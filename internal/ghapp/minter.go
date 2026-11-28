@@ -5,6 +5,7 @@ import (
 	"crypto/rsa"
 	"errors"
 	"fmt"
+	"log"
 	"maps"
 	"slices"
 	"strings"
@@ -31,6 +32,28 @@ type Minted struct {
 
 type installKey struct{ app, owner string }
 
+// NotInstalledError says the App is not installed on Owner. InstallURL is the
+// App's install page (a ValidInstallURL), or "" when it could not be read.
+// It unwraps to ErrNotInstalled, so errors.Is(err, ErrNotInstalled) holds.
+type NotInstalledError struct{ Owner, InstallURL string }
+
+func (e *NotInstalledError) Error() string {
+	return "the GitHub App is not installed on " + e.Owner
+}
+
+func (e *NotInstalledError) Unwrap() error { return ErrNotInstalled }
+
+// RepoList is the repositories an installation reaches; Truncated says the
+// list stopped at the read limit.
+type RepoList struct {
+	Names     []string
+	Truncated bool
+}
+
+// revokeTimeout bounds the revoke of a repository-list token, which runs even
+// after the caller's context is cancelled.
+const revokeTimeout = 5 * time.Second
+
 // Minter turns a MintInput into an installation token. It caches each App's
 // loaded key and each (app, owner) installation id; the JWT is signed per call.
 type Minter struct {
@@ -45,6 +68,7 @@ type Minter struct {
 	mu    sync.Mutex
 	keys  map[string]*rsa.PrivateKey
 	insts map[installKey]int64
+	slugs map[string]string // App name -> its slug, for the install link
 }
 
 func NewMinter(apps []config.GitHubApp, c Client) *Minter {
@@ -54,6 +78,7 @@ func NewMinter(apps []config.GitHubApp, c Client) *Minter {
 		now:    time.Now,
 		keys:   map[string]*rsa.PrivateKey{},
 		insts:  map[installKey]int64{},
+		slugs:  map[string]string{},
 	}
 	for _, a := range apps {
 		m.apps[a.Name] = a
@@ -63,7 +88,7 @@ func NewMinter(apps []config.GitHubApp, c Client) *Minter {
 
 // SetApps replaces the App definitions, safe to call while mints are in
 // flight (Check and Mint read them under the same lock, so each sees the old
-// or the new set, never a mix). A cached key or installation id of an App that
+// or the new set, never a mix). A cached key, slug or installation id of an App that
 // was removed or redefined is dropped, so the next mint loads from the new
 // definition; one still in flight finishes with the copy it already holds.
 func (m *Minter) SetApps(apps []config.GitHubApp) {
@@ -76,6 +101,7 @@ func (m *Minter) SetApps(apps []config.GitHubApp) {
 	for name, old := range m.apps {
 		if cur, ok := next[name]; !ok || cur != old {
 			delete(m.keys, name)
+			delete(m.slugs, name)
 			for k := range m.insts {
 				if k.app == name {
 					delete(m.insts, k)
@@ -172,6 +198,9 @@ func (m *Minter) Mint(ctx context.Context, in MintInput) (Minted, error) {
 	m.mu.Unlock()
 	if !cached {
 		id, err = m.client.InstallationID(ctx, jwt, in.Owner, in.Repos[0])
+		if errors.Is(err, ErrNotInstalled) {
+			return Minted{}, &NotInstalledError{Owner: in.Owner, InstallURL: m.installURL(ctx, in.App, jwt)}
+		}
 		if err != nil {
 			return Minted{}, err
 		}
@@ -191,6 +220,104 @@ func (m *Minter) Mint(ctx context.Context, in MintInput) (Minted, error) {
 		return Minted{}, err
 	}
 	return Minted{Token: tok, InstallationID: id}, nil
+}
+
+// installURL is the App's install page, "" on any failure: the link is a
+// convenience and never changes the outcome. The slug is cached per App.
+func (m *Minter) installURL(ctx context.Context, app, jwt string) string {
+	m.mu.Lock()
+	slug, ok := m.slugs[app]
+	m.mu.Unlock()
+	if !ok {
+		var err error
+		if slug, err = m.client.AppSlug(ctx, jwt); err != nil {
+			return ""
+		}
+		m.mu.Lock()
+		m.slugs[app] = slug
+		m.mu.Unlock()
+	}
+	return InstallURL(slug)
+}
+
+// appJWT signs a short App JWT for app and refuses an owner that is not a
+// legal GitHub owner, before any request.
+func (m *Minter) appJWT(app, owner string) (string, error) {
+	if !config.ValidGitHubOwner(owner) {
+		return "", errors.New("not a valid GitHub owner name")
+	}
+	a, key, err := m.key(app)
+	if err != nil {
+		return "", err
+	}
+	return SignJWT(key, a.ClientID, m.now())
+}
+
+// installation is Installation with the JWT already signed; cached reports
+// that the id came from the Mint cache.
+func (m *Minter) installation(ctx context.Context, app, owner, jwt string) (id int64, cached bool, err error) {
+	ik := installKey{app, strings.ToLower(owner)}
+	m.mu.Lock()
+	id, cached = m.insts[ik]
+	m.mu.Unlock()
+	if cached {
+		return id, true, nil
+	}
+	id, err = m.client.FindInstallation(ctx, jwt, owner)
+	if errors.Is(err, ErrNotInstalled) {
+		return 0, false, &NotInstalledError{Owner: owner, InstallURL: m.installURL(ctx, app, jwt)}
+	}
+	return id, false, err
+}
+
+// Installation returns the id of app's installation on owner, or a
+// *NotInstalledError. It reads the cache Mint fills but never writes it:
+// Mint's own lookup also proves a repository is visible.
+func (m *Minter) Installation(ctx context.Context, app, owner string) (int64, error) {
+	jwt, err := m.appJWT(app, owner)
+	if err != nil {
+		return 0, err
+	}
+	id, _, err := m.installation(ctx, app, owner, jwt)
+	return id, err
+}
+
+// Repos lists the repositories app's installation on owner reaches. It mints
+// a read-only metadata token for the call and revokes it before returning,
+// even when the listing failed or ctx was cancelled; the token never leaves
+// this function.
+func (m *Minter) Repos(ctx context.Context, app, owner string) (RepoList, error) {
+	jwt, err := m.appJWT(app, owner)
+	if err != nil {
+		return RepoList{}, err
+	}
+	id, cached, err := m.installation(ctx, app, owner, jwt)
+	if err != nil {
+		return RepoList{}, err
+	}
+	tok, err := m.client.CreateMetadataToken(ctx, jwt, id)
+	if err != nil {
+		// A stale cached id (App uninstalled, then reinstalled) must not stick.
+		var ae *APIError
+		if cached && errors.As(err, &ae) && ae.Status == 404 {
+			m.mu.Lock()
+			delete(m.insts, installKey{app, strings.ToLower(owner)})
+			m.mu.Unlock()
+		}
+		return RepoList{}, err
+	}
+	defer func() {
+		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), revokeTimeout)
+		defer cancel()
+		if err := m.client.Revoke(rctx, tok.Value); err != nil {
+			log.Printf("ghapp: revoking the repository-list token for %s failed: %v", app, err)
+		}
+	}()
+	names, truncated, err := m.client.ListRepos(ctx, tok.Value)
+	if err != nil {
+		return RepoList{}, err
+	}
+	return RepoList{Names: names, Truncated: truncated}, nil
 }
 
 // Revoke invalidates an installation token.
