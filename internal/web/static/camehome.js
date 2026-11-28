@@ -18,6 +18,28 @@ const CAME_HOME_PRUNE_HINT = "git refuses any branch that is not merged into the
 const CAME_HOME_POLL_MS = 3000;
 const CAME_HOME_POLL_MAX_MS = 5 * 60 * 1000;
 
+// Why a return did not run, by the fixed word the return gave, with the next step where there is one. An unknown word
+// (a newer server) is shown as it is.
+const CAME_HOME_WHY = {
+  "in-use": "a session was using the private copy. Try again when it stops.",
+  unavailable: "the box layer was not available. Start Docker or the box VM, then try again.",
+  "other-instance": "another CuliBox is using this copy.",
+  "no-base": "the repo has no main or master branch.",
+  deferred: "it ran out of time. Try again.",
+};
+
+// cameHomeLastText: the line for GET's `last`, "" when it names no reason.
+function cameHomeLastText(last) {
+  if (!last || typeof last !== "object") return "";
+  let why = "";
+  if (typeof last.skipped === "string" && last.skipped !== "") {
+    why = Object.prototype.hasOwnProperty.call(CAME_HOME_WHY, last.skipped) ? CAME_HOME_WHY[last.skipped] : last.skipped + ".";
+  } else if (typeof last.error === "string" && last.error !== "") {
+    why = "it failed: " + last.error + ".";
+  }
+  return why ? "Last Bring work home did not run: " + why : "";
+}
+
 const cameHomePlural = (n, one, many) => n + (n === 1 ? one : many);
 
 // cameHomeModel: what the section shows, from GET /api/profiles/{name}/branches, or null when there is
@@ -25,7 +47,8 @@ const cameHomePlural = (n, one, many) => n + (n === 1 ? one : many);
 // rows: one per box/* branch {branch, ahead, review, flagged, record, name, aheadText, flaggedText}.
 // merged: {text, prune} for the branches already on the base, or null. empty: the line for a repo with
 // nothing waiting. error: a state the server named (no base, git failed). cut: the list stopped at its
-// bound, so the count is not complete. returning: a return is running. last: why the last Bring work
+// bound, so the count is not complete. skipped: branches left out for a name CuliBox does not use, so the
+// list is not total (and never says "nothing waiting"). returning: a return is running. last: why the last Bring work
 // home did not run, as a line, "" when it did.
 function cameHomeModel(d) {
   if (!d || typeof d !== "object") return null;
@@ -46,11 +69,7 @@ function cameHomeModel(d) {
     });
   }
   const merged = Array.isArray(d.merged) ? d.merged.filter((m) => typeof m === "string" && m !== "") : [];
-  let last = "";
-  if (d.last && typeof d.last === "object") {
-    const why = typeof d.last.skipped === "string" && d.last.skipped !== "" ? d.last.skipped : typeof d.last.error === "string" ? d.last.error : "";
-    if (why) last = "Last Bring work home did not run: " + why + ".";
-  }
+  const skipped = typeof d.skipped === "number" && d.skipped > 0 ? d.skipped : 0;
   return {
     title: CAME_HOME_TITLE,
     note: error ? "" : "box/* branches in " + d.repo + " with commits that are not on " + base + ". Review them in your repo; CuliBox does not merge them.",
@@ -58,11 +77,14 @@ function cameHomeModel(d) {
     merged: merged.length
       ? { text: cameHomePlural(merged.length, " box/* branch is", " box/* branches are") + " already on " + base + ".", prune: typeof d.prune === "string" ? d.prune : "" }
       : null,
-    empty: !error && !rows.length ? "Nothing waiting: no box/* branch has commits that are not on " + base + "." : "",
+    empty: !error && !skipped && !rows.length ? "Nothing waiting: no box/* branch has commits that are not on " + base + "." : "",
     error,
     cut: d.cut === true ? CAME_HOME_CUT : "",
+    skipped: skipped
+      ? skipped + (skipped === 1 ? " box/* branch with a name CuliBox does not use is" : " box/* branches with names CuliBox does not use are") + " not listed."
+      : "",
     returning: d.returning === true ? CAME_HOME_RETURNING : "",
-    last,
+    last: cameHomeLastText(d.last),
   };
 }
 
@@ -126,7 +148,7 @@ function cameHomeDraw(model, hooks) {
     card.append(m);
   }
   sec.append(card);
-  for (const s of [model.cut, model.returning, model.last]) if (s) sec.append(cameHomeMk("p", "pfv-came-status", s));
+  for (const s of [model.cut, model.skipped, model.returning, model.last]) if (s) sec.append(cameHomeMk("p", "pfv-came-status", s));
   return sec;
 }
 

@@ -119,14 +119,11 @@ function notHomeCommand(profile, base, nh) {
   }
 }
 
-// notHomeBring: whether the profile page draws one "Bring work home now" for these not-home branches.
-// "button": some branch is one a plain return brings, and no branch is not-ff. "held": a branch needs
-// its typed command first, because the button's return is forced and would overwrite box/<branch> on the
-// host. "": no branch for the button at all.
+// notHomeBring: whether the profile page draws one "Bring work home now" for these not-home branches: some
+// branch is one a plain return can bring. The button's return only fast-forwards (the server never overwrites a
+// host box/<branch>), so a not-ff branch beside it stays not home and keeps its typed command.
 function notHomeBring(branches) {
-  const list = Array.isArray(branches) ? branches : [];
-  if (!list.some((b) => notHomeAction(b) === "bringhome")) return "";
-  return list.some((b) => b && b.reason === "not-ff") ? "held" : "button";
+  return (Array.isArray(branches) ? branches : []).some((b) => notHomeAction(b) === "bringhome");
 }
 
 // notHomeFix: the action for nh's reason. Commands are backticked; -base is

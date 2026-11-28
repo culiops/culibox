@@ -746,14 +746,12 @@ async function cloneShow(nh, over) {
   return { t, ws };
 }
 const BRING = "Bring work home now";
-const HELD_LINE = "A branch here needs its command first. Bring work home now would overwrite it on the host.";
 
 test("U5: a not-home branch that a plain return can bring shows one Bring work home now, which starts the return", async () => {
   const { t, ws } = await cloneShow({ base: "main", branches: [{ branch: "a", reason: "off" }, { branch: "b", reason: "deferred" }, { branch: "c", reason: "checked-out" }] });
   const btns = byText(ws, "button", BRING);
   assert.strictEqual(btns.length, 1, "one button for the whole profile");
   assert.ok(hasCls("btn")(btns[0]) && hasCls("btn-sm")(btns[0]) && hasCls("pfv-nh-act")(btns[0]));
-  assert.deepStrictEqual(texts(ws, "pfv-nh-held"), [], "no held-back line");
   // The button covers the off and deferred rows; checked-out has no action, so its words stay.
   assert.deepStrictEqual(byCls(ws, "pfv-nh-row").map((r) => texts(r, "pfv-nh-fix").length), [0, 0, 1]);
   assert.strictEqual(byText(ws, "button", "Copy command").length, 0);
@@ -772,13 +770,12 @@ test("U5: a refused Bring work home says why, as an error toast", async () => {
   assert.deepStrictEqual(t.box.toasts, [["Bring work home failed: already bringing this profile's work home", "error"]]);
 });
 
-test("U5: while a branch is not-ff there is no Bring work home now, a line says why, and every row keeps its way", async () => {
+test("U5: a not-ff row beside plain ones keeps its Copy command, and the one button is still drawn", async () => {
   const { t, ws } = await cloneShow({ base: "main", branches: [{ branch: "a", reason: "off" }, { branch: "b", reason: "deferred" }, { branch: "c", reason: "not-ff" }] });
-  assert.strictEqual(byText(ws, "button", BRING).length, 0, "the forced return would overwrite box/c on the host");
-  assert.deepStrictEqual(texts(ws, "pfv-nh-held"), [HELD_LINE]);
+  assert.strictEqual(byText(ws, "button", BRING).length, 1, "the return only fast-forwards, so it cannot overwrite box/c");
   const rows = byCls(ws, "pfv-nh-row");
   assert.strictEqual(rows.length, 3);
-  assert.deepStrictEqual(rows.map((r) => texts(r, "pfv-nh-fix").length), [1, 1, 1], "no button, so no row loses its fix text");
+  assert.deepStrictEqual(rows.map((r) => texts(r, "pfv-nh-fix").length), [0, 0, 1]);
   assert.match(texts(rows[2], "pfv-nh-fix")[0], /overwrites box\/c$/);
   const copy = byText(rows[2], "button", "Copy command");
   assert.strictEqual(copy.length, 1);
@@ -788,10 +785,16 @@ test("U5: while a branch is not-ff there is no Bring work home now, a line says 
   assert.strictEqual(byText(ws, "button", "Copy command").length, 1, "only the override row has a copy button");
 });
 
+test("U5: a branch over the size cap has plain text and neither button nor command", async () => {
+  const { ws } = await cloneShow({ base: "main", branches: [{ branch: "t", reason: "too-large" }] });
+  assert.strictEqual(byText(ws, "button", BRING).length, 0);
+  assert.strictEqual(byText(ws, "button", "Copy command").length, 0);
+  assert.deepStrictEqual(texts(ws, "pfv-nh-fix"), ["Too large to bring home (over 512 MiB). Make the branch smaller in the box, then try again."]);
+});
+
 test("U5: an override that is the only thing not home keeps its command with Copy, and no button", async () => {
   const { ws } = await cloneShow({ base: "dev", branches: [{ branch: "r", reason: "refused" }] });
   assert.strictEqual(byText(ws, "button", BRING).length, 0);
-  assert.deepStrictEqual(texts(ws, "pfv-nh-held"), [], "nothing was held back: the button would have had nothing to bring");
   assert.strictEqual(byText(ws, "button", "Copy command").length, 1);
 });
 

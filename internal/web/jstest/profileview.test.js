@@ -359,23 +359,24 @@ test("a box layer whose daemon cannot be used says why, on a box profile and qui
   assert.strictEqual(noLayer.lines.length, 4);
 });
 
-test("U5: a plain return's branches carry no fix text while the button is drawn, and keep it while a not-ff holds the button back", () => {
+test("U5: a plain return's branches carry no fix text, a not-ff beside them keeps its command, and too-large names no action of the button's", () => {
   const mk = (branches) => {
     const nh = { base: "main", branches };
     const view = { name: "gitops-clone", editable: true, source: "runtime", runtime: "box", bin: "claude", claude: true, default_cwd: "/home/you/box-clones/k", clone_of: "/home/you/work/k", auto_return: true, not_home: nh };
     return byId(pfvReadView({ view, doc: { name: "gitops-clone", bin: "claude", clone_of: view.clone_of, default_cwd: view.default_cwd }, meta, creds, boxRuntime: "runc", bundleImports: true, defs }), "workspace");
   };
-  const plain = mk([{ branch: "a", reason: "off" }, { branch: "b", reason: "deferred" }, { branch: "t", reason: "too-large" }]);
-  assert.strictEqual(plain.notHome.bring, "button");
-  assert.deepStrictEqual(plain.rows.filter((r) => r.kind === "Not home").map((r) => [r.act, r.fix === ""]), [["bringhome", true], ["bringhome", true], ["", false]]);
-  assert.match(plain.rows.filter((r) => r.kind === "Not home")[2].fix, /Bring work home now/, "too-large keeps its fix text");
-  const held = mk([{ branch: "a", reason: "off" }, { branch: "c", reason: "not-ff" }]);
-  assert.strictEqual(held.notHome.bring, "held");
-  const hr = held.rows.filter((r) => r.kind === "Not home");
-  assert.deepStrictEqual(hr.map((r) => r.act), ["bringhome", "command"]);
-  assert.strictEqual(hr[0].fix, "`culibox clone fetch gitops-clone a`", "no button, so the row keeps its way");
-  assert.strictEqual(hr[1].cmd, "culibox clone fetch gitops-clone c");
-  assert.strictEqual(mk([{ branch: "c", reason: "not-ff" }]).notHome.bring, "", "nothing a button could bring");
+  const rowsOf = (ws) => ws.rows.filter((r) => r.kind === "Not home");
+  const mixed = mk([{ branch: "a", reason: "off" }, { branch: "b", reason: "deferred" }, { branch: "c", reason: "not-ff" }]);
+  assert.strictEqual(mixed.notHome.bring, true, "the button is drawn even with a not-ff row");
+  assert.deepStrictEqual(rowsOf(mixed).map((r) => [r.act, r.fix === ""]), [["bringhome", true], ["bringhome", true], ["command", false]]);
+  assert.strictEqual(rowsOf(mixed)[2].cmd, "culibox clone fetch gitops-clone c");
+  assert.match(rowsOf(mixed)[2].fix, /overwrites box\/c$/);
+  const big = rowsOf(mk([{ branch: "t", reason: "too-large" }]))[0];
+  assert.strictEqual(big.act, "");
+  assert.strictEqual(big.fix, "Too large to bring home (over 512 MiB). Make the branch smaller in the box, then try again.");
+  assert.ok(!/Bring work home now|culibox clone fetch/.test(big.fix), "both fail at the cap");
+  assert.strictEqual(notHomeFix("gitops-clone", "main", { branch: "t", reason: "too-large" }), 'use "Bring work home now", or `culibox clone fetch gitops-clone t`', "the shared (phone) text is unchanged");
+  assert.strictEqual(mk([{ branch: "c", reason: "not-ff" }]).notHome.bring, false, "nothing a button could bring");
 });
 
 test("private copy workspace lists not-home branches with today's reason text", () => {
@@ -408,7 +409,7 @@ test("private copy workspace lists not-home branches with today's reason text", 
   assert.strictEqual(b.scope, "box/bump-ingress-chart is checked out in your repo, so it did not move");
   assert.strictEqual(b.fix, "switch your repo off box/bump-ingress-chart; it comes home at the next exit or spawn");
   assert.strictEqual(b.sub, "checked out at /home/you/work/k8s-gitops", "the server's detail rides along as today's form shows it");
-  assert.deepStrictEqual(ws.notHome, { label: notHomeLabel(notHome), title: notHomeTitle(notHome), name: "gitops-clone", bring: "" });
+  assert.deepStrictEqual(ws.notHome, { label: notHomeLabel(notHome), title: notHomeTitle(notHome), name: "gitops-clone", bring: false });
   assert.deepStrictEqual([a.act, b.act], ["command", ""], "not-ff keeps a typed command; a branch checked out has no action");
   assert.strictEqual(a.cmd, "culibox clone fetch -base master gitops-clone fix-drift");
   assert.strictEqual(b.cmd, "");

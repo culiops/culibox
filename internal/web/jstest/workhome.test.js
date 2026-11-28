@@ -576,13 +576,13 @@ test("notHomeCommand: the command inside notHomeFix's backticks, with -base only
   for (const r of ["off", "deferred", "failed", "too-large", "checked-out", "name", "x"]) assert.strictEqual(w.notHomeCommand("p", "main", { branch: "b", reason: r }), "", r);
 });
 
-test("notHomeBring: one button for plain returns, held back while any branch is not-ff", () => {
+test("notHomeBring: one button whenever a plain return can bring any branch, a not-ff beside it included", () => {
   const nh = (...rs) => rs.map((reason, i) => ({ branch: "b" + i, reason }));
-  assert.strictEqual(w.notHomeBring(nh("off", "deferred")), "button");
-  assert.strictEqual(w.notHomeBring(nh("off", "deferred", "not-ff")), "held");
-  assert.strictEqual(w.notHomeBring(nh("not-ff")), "", "nothing a button could bring");
-  assert.strictEqual(w.notHomeBring(nh("refused", "too-large", "checked-out")), "");
-  assert.strictEqual(w.notHomeBring(nh("failed", "refused")), "button");
-  assert.strictEqual(w.notHomeBring([]), "");
-  assert.strictEqual(w.notHomeBring(null), "");
+  assert.strictEqual(w.notHomeBring(nh("off", "deferred")), true);
+  assert.strictEqual(w.notHomeBring(nh("off", "deferred", "not-ff")), true, "the return only fast-forwards: it cannot overwrite the not-ff branch");
+  assert.strictEqual(w.notHomeBring(nh("failed", "refused")), true);
+  assert.strictEqual(w.notHomeBring(nh("not-ff")), false, "nothing a button could bring");
+  assert.strictEqual(w.notHomeBring(nh("refused", "too-large", "checked-out", "name")), false);
+  assert.strictEqual(w.notHomeBring([]), false);
+  assert.strictEqual(w.notHomeBring(null), false);
 });

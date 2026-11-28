@@ -238,6 +238,10 @@ function pfvAgentBlock(view, doc, a, edit, defs) {
   return { id: "agent", label: "Agent", applies: "", lines: [main, sub], rows, edit, add: "", count: rows.length, note: "" };
 }
 
+// The desktop row for a branch over the 512 MiB cap: neither Bring work home now nor a fetch can take it, so it names no action
+// of theirs (the phone's Settings form keeps notHomeFix's text).
+const PFV_TOO_LARGE_FIX = "Too large to bring home (over 512 MiB). Make the branch smaller in the box, then try again.";
+
 // pfvWorkspaceBlock: the folder the sessions work in. A private copy lists the
 // folder it copies, where the copy lives and, as today's profile form does, the
 // branches that did not come home with their reason and fix.
@@ -247,7 +251,7 @@ function pfvWorkspaceBlock(view, doc, host, edit) {
   const cloneOf = host ? "" : pfvText(pfvField(view, doc, "clone_of"));
   const rows = [];
   let notHome = null;
-  let bring = "";
+  let bring = false;
   if (cloneOf) {
     const auto = view.auto_return === true;
     rows.push(pfvRow("Folder", "Private copy of " + short(cloneOf), {
@@ -269,14 +273,13 @@ function pfvWorkspaceBlock(view, doc, host, edit) {
     const reason = pfvDep("notHomeReasonText", "./workhome.js"), fix = pfvDep("notHomeFix", "./workhome.js");
     const action = pfvDep("notHomeAction", "./workhome.js"), command = pfvDep("notHomeCommand", "./workhome.js");
     const name = view.name || doc.name || "";
-    // One button brings every "bringhome" branch home, so those rows carry no fix text of their own. While a not-ff branch
-    // holds the button back (notHomeBring), they keep it: the fix is then the way.
+    // One button brings every "bringhome" branch home, so those rows carry no fix text of their own.
     bring = pfvDep("notHomeBring", "./workhome.js")(branches);
     for (const b of branches) {
       const act = action(b);
       rows.push(pfvRow("Not home", b.branch || "", {
         sub: b.detail || "", scope: reason(b), act, cmd: command(name, nh.base, b),
-        fix: act === "bringhome" && bring === "button" ? "" : fix(name, nh.base, b),
+        fix: act === "bringhome" ? "" : b.reason === "too-large" ? PFV_TOO_LARGE_FIX : fix(name, nh.base, b),
       }));
     }
     const label = pfvDep("notHomeLabel", "./workhome.js")(nh);

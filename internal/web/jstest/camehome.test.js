@@ -50,9 +50,25 @@ test("cameHomeModel: null, empty, error, cut, returning and the last return that
   assert.strictEqual(err.note, "");
   assert.strictEqual(C.cameHomeModel(Object.assign(D(), { cut: true })).cut, "Showing the first 50.");
   assert.strictEqual(C.cameHomeModel(Object.assign(D(), { returning: true })).returning, "Bringing work home…");
-  assert.strictEqual(C.cameHomeModel(Object.assign(D(), { last: { at: "2026-11-28T10:00:00Z", skipped: "deferred", error: "" } })).last, "Last Bring work home did not run: deferred.");
-  assert.strictEqual(C.cameHomeModel(Object.assign(D(), { last: { at: "2026-11-28T10:00:00Z", skipped: "", error: "git failed" } })).last, "Last Bring work home did not run: git failed.");
+  const lastOf = (last) => C.cameHomeModel(Object.assign(D(), { last })).last;
+  const HEAD = "Last Bring work home did not run: ";
+  assert.strictEqual(lastOf({ at: "t", skipped: "in-use" }), HEAD + "a session was using the private copy. Try again when it stops.");
+  assert.strictEqual(lastOf({ at: "t", skipped: "unavailable" }), HEAD + "the box layer was not available. Start Docker or the box VM, then try again.");
+  assert.strictEqual(lastOf({ at: "t", skipped: "other-instance" }), HEAD + "another CuliBox is using this copy.");
+  assert.strictEqual(lastOf({ at: "t", skipped: "no-base" }), HEAD + "the repo has no main or master branch.");
+  assert.strictEqual(lastOf({ at: "t", skipped: "deferred" }), HEAD + "it ran out of time. Try again.");
+  assert.strictEqual(lastOf({ at: "t", skipped: "new-word" }), HEAD + "new-word.", "an unknown word is shown as it is");
+  assert.strictEqual(lastOf({ at: "t", skipped: "", error: "git failed" }), HEAD + "it failed: git failed.");
+  assert.strictEqual(lastOf({ at: "t", skipped: "toString" }), HEAD + "toString.", "a word is never looked up on the prototype");
   assert.strictEqual(C.cameHomeModel(Object.assign(D(), { last: { at: "x" } })).last, "", "a last with no reason says nothing");
+});
+
+test("cameHomeModel: skipped refs say the list is not total, and the empty state does not claim nothing is waiting", () => {
+  const none = C.cameHomeModel({ repo: "/r", base: "main", branches: [], merged: [], skipped: 2 });
+  assert.strictEqual(none.skipped, "2 box/* branches with names CuliBox does not use are not listed.");
+  assert.strictEqual(none.empty, "");
+  assert.strictEqual(C.cameHomeModel(Object.assign(D(), { skipped: 1 })).skipped, "1 box/* branch with a name CuliBox does not use is not listed.");
+  assert.strictEqual(C.cameHomeModel(D()).skipped, "");
 });
 
 test("cameHomeModel: a merged list with no prune command offers none; an unusable row is left out", () => {
@@ -132,10 +148,10 @@ test("a copy that fails says what to do, as an error", async () => {
 });
 
 test("the section says when the list is cut, when a return runs, and why the last one did not", async () => {
-  const c = load({ api: async () => Object.assign(D(), { cut: true, returning: true, last: { at: "t", skipped: "deferred" } }), setTimeout: () => 0 });
+  const c = load({ api: async () => Object.assign(D(), { cut: true, skipped: 1, returning: true, last: { at: "t", skipped: "deferred" } }), setTimeout: () => 0 });
   const host = mount(c, "p");
   await c.cameHomeReload("p");
-  assert.deepStrictEqual(cls(host, "pfv-came-status").map((n) => n.textContent), ["Showing the first 50.", "Bringing work home…", "Last Bring work home did not run: deferred."]);
+  assert.deepStrictEqual(cls(host, "pfv-came-status").map((n) => n.textContent), ["Showing the first 50.", "1 box/* branch with a name CuliBox does not use is not listed.", "Bringing work home…", "Last Bring work home did not run: it ran out of time. Try again."]);
 });
 
 test("a repo with nothing waiting says so, and an error is shown as the server worded it", async () => {
