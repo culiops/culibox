@@ -979,6 +979,7 @@ if (typeof module !== "undefined" && module.exports) {
     CRED_D4, CRED_N3, CRED_FILE_BAD, CRED_D4_REMEDY,
     GH_ROUTE_CHOICES, GH_PAT_SUGGESTION, ghPatValueWarning, GH_APP_HELP, credDeleteText, credColumnCount,
     CRED_TABLE_MIN_WIDTH, credTablesAt, credSignIn, credClock,
+    ssoPanelNodes, ssoFlowNodes, ssoSourceStart, ssoSourceWatch,
   };
 }
 
@@ -2661,69 +2662,95 @@ function awsVerdictNode(row, v) {
   return awsEl("div", "amberbox", v.verdict.text);
 }
 
-function awsSignInNode(row) {
+// trustedSSOURL lives in elevation.js (the session's own SSO card makes the same check).
+const credTrustedSSOURL = (uri) => (typeof trustedSSOURL === "function" ? trustedSSOURL : require("./elevation.js").trustedSSOURL)(uri);
+
+// ssoFlowNodes: the states of a sign-in that has started, as nodes: "cmd" (the host command), "ok", "failed" (Try
+// again calls onRetry) and waiting (the address, the code). Nothing for no sign-in or one that is gone: the caller
+// draws its Sign in button then. A sign-in address is a link only when the server marks it uri_trusted and
+// trustedSSOURL agrees; any other is plain text with a warning. Server strings go in as text only.
+function ssoFlowNodes(sso, profile, onRetry) {
+  if (!sso || sso.state === "gone") return [];
+  if (sso.state === "cmd") {
+    return [
+      awsEl("p", "hint", "This page could not start the sign-in here. Run this on the host, then check again:"),
+      awsEl("code", "cmd", sso.command),
+    ];
+  }
+  const st = sso.st || {};
+  if (st.state === "ok") return [awsLine("ok", "✓", "Signed in as " + profile + ".")];
+  if (st.state === "failed") {
+    const l = awsEl("div", "l");
+    l.appendChild(awsEl("span", "bdg prod", "Sign-in failed"));
+    l.appendChild(awsBtn("Try again", "", onRetry));
+    return [l];
+  }
+  const nodes = [awsEl("p", "hint", "Open this address in any browser, sign in, and enter the code:")];
+  if (st.uri_trusted && credTrustedSSOURL(st.uri)) {
+    const a = awsEl("a", "lnk", st.uri);
+    a.href = st.uri;
+    a.target = "_blank";
+    a.rel = "noopener noreferrer";
+    nodes.push(a);
+  } else if (st.uri) {
+    nodes.push(awsEl("code", "cmd", st.uri));
+    nodes.push(awsEl("p", "hint", "That address is not on AWS's usual sign-in domains. Check it before you sign in."));
+  }
+  if (st.code) nodes.push(awsEl("div", "ssocode", st.code));
+  nodes.push(awsEl("p", "hint", "Waiting for you to finish…"));
+  return nodes;
+}
+
+// ssoPanelNodes: the sign-in panel for one source profile. `sso` is the state kept for it (undefined before any
+// sign-in, { state: "gone", msg }, { state: "cmd", command } or { st }); `onStart` is the Sign in / Try again
+// click; `busy` disables Sign in while the row is working.
+function ssoPanelNodes(sso, profile, onStart, busy) {
   const wrap = awsEl("div", "ssopanel");
-  const sso = awsFlow && awsFlow.sso[row.source_profile];
   if (!sso || sso.state === "gone") {
     const l = awsEl("div", "l");
     l.appendChild(awsEl("span", "bdg warnb", "SSO expired"));
     l.appendChild(awsEl("span", null, "Sign in again on this host."));
-    const b = awsBtn("Sign in", "", () => awsSSOStart(row));
-    b.disabled = !!row.busy;
+    const b = awsBtn("Sign in", "", onStart);
+    b.disabled = !!busy;
     l.appendChild(b);
     wrap.appendChild(l);
     if (sso && sso.msg) wrap.appendChild(awsEl("p", "hint", sso.msg));
     return wrap;
   }
-  if (sso.state === "cmd") {
-    wrap.appendChild(awsEl("p", "hint", "This page could not start the sign-in here. Run this on the host, then check again:"));
-    wrap.appendChild(awsEl("code", "cmd", sso.command));
-    return wrap;
-  }
-  const st = sso.st || {};
-  if (st.state === "ok") {
-    wrap.appendChild(awsLine("ok", "✓", "Signed in as " + row.source_profile + "."));
-  } else if (st.state === "failed") {
-    const l = awsEl("div", "l");
-    l.appendChild(awsEl("span", "bdg prod", "Sign-in failed"));
-    l.appendChild(awsBtn("Try again", "", () => awsSSOStart(row)));
-    wrap.appendChild(l);
-  } else {
-    wrap.appendChild(awsEl("p", "hint", "Open this address in any browser, sign in, and enter the code:"));
-    if (st.uri_trusted && /^https:\/\//.test(st.uri || "")) {
-      const a = awsEl("a", "lnk", st.uri);
-      a.href = st.uri;
-      a.target = "_blank";
-      a.rel = "noopener noreferrer";
-      wrap.appendChild(a);
-    } else if (st.uri) {
-      wrap.appendChild(awsEl("code", "cmd", st.uri));
-      wrap.appendChild(awsEl("p", "hint", "That address is not on AWS's usual sign-in domains. Check it before you sign in."));
-    }
-    if (st.code) wrap.appendChild(awsEl("div", "ssocode", st.code));
-    wrap.appendChild(awsEl("p", "hint", "Waiting for you to finish…"));
-  }
+  for (const n of ssoFlowNodes(sso, profile, onStart)) wrap.appendChild(n);
   return wrap;
+}
+
+function awsSignInNode(row) {
+  return ssoPanelNodes(awsFlow && awsFlow.sso[row.source_profile], row.source_profile, () => awsSSOStart(row), !!row.busy);
+}
+
+// ssoSourceStart: ask the host to begin signing in a source profile. Gives { st } (the flow that began),
+// { state: "cmd", command } when the host could not start it and says what to run, or { error } for any other failure.
+async function ssoSourceStart(profile) {
+  try {
+    const st = await api("/api/credentials/aws/sso-login", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ source_profile: profile }) });
+    return { st };
+  } catch (e) {
+    if (e.status === 502 && e.body && e.body.command) return { state: "cmd", command: String(e.body.command) };
+    return { error: e };
+  }
 }
 
 async function awsSSOStart(row) {
   const f = awsFlow;
   const prof = row.source_profile;
   row.err = "";
-  let st;
-  try {
-    st = await api("/api/credentials/aws/sso-login", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ source_profile: prof }) });
-  } catch (e) {
-    if (awsFlow !== f) return;
-    if (e.status === 502 && e.body && e.body.command) f.sso[prof] = { state: "cmd", command: String(e.body.command) };
-    else row.err = awsErrText(e);
+  const r = await ssoSourceStart(prof);
+  if (awsFlow !== f) return;
+  if (r.error) {
+    row.err = awsErrText(r.error);
     awsRepaintProfileRows(prof);
     return;
   }
-  if (awsFlow !== f) return;
-  f.sso[prof] = { st };
+  f.sso[prof] = r;
   awsRepaintProfileRows(prof);
-  awsSSOPoll(f, prof);
+  if (r.st) awsSSOPoll(f, prof);
 }
 
 // awsRepaintProfileRows: every row signed by this profile shows the same sign-in panel.
@@ -2738,41 +2765,50 @@ function awsSSOTimedOut() {
   return { state: "gone", msg: "Sign-in timed out. Press Sign in to start another." };
 }
 
-function awsSSOPoll(f, prof) {
+// ssoSourceWatch: poll a source profile's sign-in every AWS_SSO_POLL_MS and give back the interval id. hooks:
+// alive() is false once the caller no longer wants answers (the watch stops at the next tick); onState(v) gets
+// each state to keep ({ st }, or { state: "gone", msg } after a time-out, a 404 or another failure); onEnd(state)
+// runs once on "ok" or "failed", after the watch stops; onStop(id) runs on every stop. A poll still in flight when
+// the watch stops (time-out, failure, done) never calls back, so it cannot repaint "Waiting…" over the final state.
+function ssoSourceWatch(profile, hooks) {
   const started = Date.now();
-  // A poll still in flight when polling stops (time-out, failure, done) must not
-  // repaint "Waiting…" over the final state.
   let stopped = false;
-  const stop = () => { stopped = true; clearInterval(timer); f.timers.delete(timer); };
+  const stop = () => { stopped = true; clearInterval(timer); hooks.onStop(timer); };
   const timer = setInterval(async () => {
     if (stopped) return;
-    if (awsFlow !== f) { stop(); return; }
+    if (!hooks.alive()) { stop(); return; }
     if (Date.now() - started > AWS_SSO_POLL_MAX) {
       // Back to the "Sign in" state with a note, never stuck on "Waiting…".
       stop();
-      f.sso[prof] = awsSSOTimedOut();
-      awsRepaintProfileRows(prof);
+      hooks.onState(awsSSOTimedOut());
       return;
     }
     let st;
     try {
-      st = await api("/api/credentials/aws/sso-login?profile=" + encodeURIComponent(prof));
+      st = await api("/api/credentials/aws/sso-login?profile=" + encodeURIComponent(profile));
     } catch (e) {
-      if (awsFlow !== f || stopped) return;
+      if (!hooks.alive() || stopped) return;
       stop();
-      f.sso[prof] = { state: "gone", msg: e.status === 404 ? "No sign-in is in progress any more. Press Sign in to start another." : awsErrText(e) };
-      awsRepaintProfileRows(prof);
+      hooks.onState({ state: "gone", msg: e.status === 404 ? "No sign-in is in progress any more. Press Sign in to start another." : awsErrText(e) });
       return;
     }
-    if (awsFlow !== f || stopped) return;
-    f.sso[prof] = { st };
-    awsRepaintProfileRows(prof);
+    if (!hooks.alive() || stopped) return;
+    hooks.onState({ st });
     if (st.state === "ok" || st.state === "failed") {
       stop();
-      if (st.state === "ok") awsAfterSignIn(f, prof);
+      hooks.onEnd(st.state);
     }
   }, AWS_SSO_POLL_MS);
-  f.timers.add(timer);
+  return timer;
+}
+
+function awsSSOPoll(f, prof) {
+  f.timers.add(ssoSourceWatch(prof, {
+    alive: () => awsFlow === f,
+    onState: (v) => { f.sso[prof] = v; awsRepaintProfileRows(prof); },
+    onEnd: (state) => { if (state === "ok") awsAfterSignIn(f, prof); },
+    onStop: (id) => f.timers.delete(id),
+  }));
 }
 
 // awsAfterSignIn: pick up what the expired session interrupted, once per row.

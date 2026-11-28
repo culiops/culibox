@@ -555,3 +555,34 @@ test("pathBreakNodes: text nodes with a wbr after each slash, the text itself un
   assert.strictEqual(nodes.map((n) => n.textContent).join(""), "a/b/c.md");
   assert.deepStrictEqual(pathBreakNodes("", doc), []);
 });
+
+// U5: the profile page's not-home hints become actions.
+const w = require("../static/workhome.js");
+
+test("notHomeAction: a plain return is a button, an override stays a typed command, the rest has none", () => {
+  for (const r of ["off", "deferred", "failed", "new-reason"]) assert.strictEqual(w.notHomeAction({ reason: r }), "bringhome", r);
+  for (const r of ["not-ff", "refused"]) assert.strictEqual(w.notHomeAction({ reason: r }), "command", r);
+  // too-large is the 512 MiB cap: a button can only fail again, so it keeps its fix text.
+  for (const r of ["too-large", "checked-out", "name"]) assert.strictEqual(w.notHomeAction({ reason: r }), "", r);
+  assert.strictEqual(w.notHomeAction(null), "bringhome", "no row: the unknown case");
+});
+
+test("notHomeCommand: the command inside notHomeFix's backticks, with -base only off main", () => {
+  assert.strictEqual(w.notHomeCommand("p", "main", { branch: "b", reason: "not-ff" }), "culibox clone fetch p b");
+  assert.strictEqual(w.notHomeCommand("p", "", { branch: "b", reason: "not-ff" }), "culibox clone fetch p b");
+  assert.strictEqual(w.notHomeCommand("p", "dev", { branch: "b", reason: "refused" }), "culibox clone fetch -allow-old-history -base dev p b");
+  assert.ok(w.notHomeFix("p", "dev", { branch: "b", reason: "refused" }, true).includes("`" + w.notHomeCommand("p", "dev", { branch: "b", reason: "refused" }) + "`"));
+  assert.ok(w.notHomeFix("p", "main", { branch: "b", reason: "not-ff" }, true).startsWith("`" + w.notHomeCommand("p", "main", { branch: "b", reason: "not-ff" }) + "`"));
+  for (const r of ["off", "deferred", "failed", "too-large", "checked-out", "name", "x"]) assert.strictEqual(w.notHomeCommand("p", "main", { branch: "b", reason: r }), "", r);
+});
+
+test("notHomeBring: one button whenever a plain return can bring any branch, a not-ff beside it included", () => {
+  const nh = (...rs) => rs.map((reason, i) => ({ branch: "b" + i, reason }));
+  assert.strictEqual(w.notHomeBring(nh("off", "deferred")), true);
+  assert.strictEqual(w.notHomeBring(nh("off", "deferred", "not-ff")), true, "the return only fast-forwards: it cannot overwrite the not-ff branch");
+  assert.strictEqual(w.notHomeBring(nh("failed", "refused")), true);
+  assert.strictEqual(w.notHomeBring(nh("not-ff")), false, "nothing a button could bring");
+  assert.strictEqual(w.notHomeBring(nh("refused", "too-large", "checked-out", "name")), false);
+  assert.strictEqual(w.notHomeBring([]), false);
+  assert.strictEqual(w.notHomeBring(null), false);
+});

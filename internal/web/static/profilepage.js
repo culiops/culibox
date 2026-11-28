@@ -428,10 +428,25 @@ function pfvDrawBranches(notHome, rows) {
   const chip = pfvMk("span", "pfv-nh-chip", notHome.label);
   if (notHome.title) chip.setAttribute("title", notHome.title);
   box.append(chip);
+  // One button brings every branch a plain return can. It only fast-forwards: a branch the host moved on stays not home
+  // (not-ff) and keeps its typed command below.
+  if (notHome.bring) {
+    const go = pfvMk("button", "btn btn-sm pfv-nh-act", "Bring work home now");
+    go.type = "button";
+    go.onclick = () => cameHomeBringHome(notHome.name, go);
+    box.append(go);
+  }
   for (const r of rows) {
     const nr = pfvMk("div", "pfv-nh-row");
     nr.append(pfvMk("span", "pfv-nh-why", r.scope));
     if (r.fix) nr.append(pfvMk("span", "pfv-nh-fix", r.fix));
+    if (r.act === "command" && r.cmd) {
+      const copy = pfvMk("button", "btn btn-ghost btn-sm", "Copy command");
+      copy.type = "button";
+      copy.setAttribute("aria-label", "Copy the command for box/" + r.name);
+      copy.onclick = () => cameHomeCopy(r.cmd);
+      nr.append(copy);
+    }
     if (r.sub) nr.append(pfvMk("span", "pfv-nh-detail", r.sub));
     box.append(nr);
   }
@@ -606,7 +621,8 @@ function pfvRender() {
   if (pfvState.created !== "" && pfvState.created === pfvState.name) kids.push(pfvNextSteps(rv));
   kids.push(heading, ...pfvDrawSheets(rv, known));
   // What boxes keep for this profile (keptview.js): drawn from what was last fetched, refreshed by pfvShow.
-  kids.push(keptHost(pfvState.name));
+  // Before it, what came home from a private copy (camehome.js): empty for a profile that is not one.
+  kids.push(cameHomeHost(pfvState.name), keptHost(pfvState.name));
   root.replaceChildren(...kids);
   pfvMenu = null;
   pfvDrawn = pfvKey();
@@ -741,6 +757,7 @@ async function pfvShow(name) {
   if (same) pfvRefresh();
   else pfvRender();
   keptReload(pick);
+  cameHomeReload(pick);
 }
 
 // pfvNextAfter: the profile to show once `name` is gone: the one after it in list order,

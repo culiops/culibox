@@ -253,7 +253,7 @@ test("killDialogDeskOpts: a long path stays one mono part (the CSS wraps it), an
 // --- confirmKill (app.js): the desktop gets the M5.2 copy, the phone keeps today's -------------
 // app.js is the page itself and exports nothing, so the real function is cut out of it and run
 // against the real shellnest.js / fsops.js helpers with the page's globals faked.
-function confirmKillEnv(width, sessions, answer, profiles) {
+function confirmKillEnv(width, sessions, answer, profiles, realNotHome) {
   const fs = require("node:fs");
   const path = require("node:path");
   const vm = require("node:vm");
@@ -270,10 +270,16 @@ function confirmKillEnv(width, sessions, answer, profiles) {
     mobileActive: (w) => Number(w) <= 700,
     askChoice: async (o) => { asked.push(o); return answer; },
     killSessions: async (ids) => { killed.push(...ids); },
+    // The stub reads `nh` off the session; realNotHome swaps it for the page's own function over the real workhome.js.
+    sessionNotHomeLine: (s) => s.nh || "",
     Promise, Array,
   };
   const ctx = vm.createContext(box);
   for (const f of ["fsops.js", "shellnest.js", "spawnpreview.js"]) new vm.Script(fs.readFileSync(path.join(__dirname, "..", "static", f), "utf8"), { filename: f }).runInContext(ctx);
+  if (realNotHome) {
+    for (const f of ["handbackmodel.js", "workhome.js"]) new vm.Script(fs.readFileSync(path.join(__dirname, "..", "static", f), "utf8"), { filename: f }).runInContext(ctx);
+    vm.runInContext("sessionNotHomeLine = (s) => sessionNotHome(s, profiles.find((x) => x.name === s.agent));", ctx);
+  }
   new vm.Script(code, { filename: "app.js:confirmKill" }).runInContext(ctx);
   return { run: (id, name) => ctx.confirmKill(id, name), asked, killed };
 }
@@ -412,4 +418,106 @@ test("confirmKill on the phone keeps today's dialog byte for byte", async () => 
   await t.run("p", "agent-box");
   assert.deepStrictEqual(plain(t.asked), [n.killDialogOpts("agent-box", "p", 1)]);
   assert.deepStrictEqual(t.killed, ["p"]);
+});
+
+// --- End asks only when something is at stake (U10) ---------------------------------------------
+test("endNeedsAsk (U10): only a live session, live shells or work not home ask before End", () => {
+  assert.strictEqual(n.endNeedsAsk({ exited: true }, 0, ""), false);
+  assert.strictEqual(n.endNeedsAsk({ exited: true }, 1, ""), true);
+  assert.strictEqual(n.endNeedsAsk({ exited: true }, 0, "1 branch not home"), true);
+  assert.strictEqual(n.endNeedsAsk({ exited: false }, 0, ""), true);
+  assert.strictEqual(n.endNeedsAsk(undefined, 0, ""), true);
+});
+
+test("killDialogDeskOpts (U10): an exited session says it already stopped, never 'The agent stops now'", () => {
+  const o = n.killDialogDeskOpts("agent-box", "p", [], "~/x", { exited: true, notHome: "" });
+  assert.strictEqual(o.body, "agent-box has already stopped. Ending it removes it from the sidebar, and it can't be restarted after that.");
+  assert.doesNotMatch(JSON.stringify(plain(o)), /agent stops/);
+  assert.strictEqual(n.killDialogDeskOpts("agent-box", "p", [], "~/x").body, "The agent stops now and agent-box leaves the sidebar. An ended session can't be restarted.");
+});
+
+test("killDialogDeskOpts (U10): work not home is the last note, with its count", () => {
+  const o = n.killDialogDeskOpts("agent-box", "p", [], "", { exited: false, notHome: "1 branch not home \u00b7 3 files not committed" });
+  assert.deepStrictEqual(plain(o.notes.at(-1)), ["Not home yet: 1 branch not home \u00b7 3 files not committed. It stays in the private copy until it comes home."]);
+  // With shells open the shell note stays and the not-home note still comes last.
+  const w = n.killDialogDeskOpts("agent-box", "p", ["shell 1"], "~/x", { exited: false, notHome: "2 branches not home" });
+  assert.strictEqual(w.notes.length, 3);
+  assert.match(JSON.stringify(plain(w.notes[1])), /It has 1 shell open/);
+  assert.match(JSON.stringify(plain(w.notes[2])), /Not home yet: 2 branches not home/);
+  assert.deepStrictEqual(plain(n.killDialogDeskOpts("a", "p", ["shell 1"], "~/x")), plain(n.killDialogDeskOpts("a", "p", ["shell 1"], "~/x", { exited: false, notHome: "" })));
+});
+
+test("confirmKill on the desktop (U10): an exited session with nothing pending ends without a question", async () => {
+  const t = confirmKillEnv(1280, [{ id: "x", name: "done", status: "exited", exited: true }], "cancel");
+  await t.run("x", "done");
+  assert.deepStrictEqual(t.asked, []);
+  assert.deepStrictEqual(t.killed, ["x"]);
+});
+
+test("confirmKill on the desktop (U10): an exited session with a live shell still asks", async () => {
+  const sessions = [
+    { id: "x", name: "done", exited: true, cwd: "/home/u/w" },
+    { id: "sh", name: "sh", parent_id: "x", status: "live" },
+  ];
+  const t = confirmKillEnv(1280, sessions, "cancel");
+  await t.run("x", "done");
+  assert.strictEqual(t.asked.length, 1);
+  assert.strictEqual(t.asked[0].body, "done has already stopped. Ending it removes it from the sidebar, and it can't be restarted after that.");
+  assert.deepStrictEqual(t.killed, []);
+});
+
+test("confirmKill on the desktop (U10): a live session still asks, with today's body", async () => {
+  const t = confirmKillEnv(1280, [{ id: "x", name: "run", status: "live", exited: false }], "cancel");
+  await t.run("x", "run");
+  assert.strictEqual(t.asked.length, 1);
+  assert.match(t.asked[0].body, /^The agent stops now/);
+  assert.deepStrictEqual(t.killed, []);
+});
+
+test("confirmKill on the desktop (U10): an exited nested shell and an exited shell-profile session end without a question", async () => {
+  const nested = confirmKillEnv(1280, [{ id: "p", name: "p", status: "live" }, { id: "s", name: "sh", parent_id: "p", exited: true }], "cancel");
+  await nested.run("s", "sh");
+  assert.deepStrictEqual(nested.asked, []);
+  assert.deepStrictEqual(nested.killed, ["s"]);
+  const bash = confirmKillEnv(1280, [{ id: "b", name: "bash-1", agent: "bash", exited: true }], "cancel", SHELL_PROFILES);
+  await bash.run("b", "bash-1");
+  assert.deepStrictEqual(bash.asked, []);
+  assert.deepStrictEqual(bash.killed, ["b"]);
+});
+
+test("confirmKill on the desktop (U10): an exited clone session with work not home asks, with the count", async () => {
+  const t = confirmKillEnv(1280, [{ id: "c", name: "copy", exited: true, clone_of: "/r", nh: "2 branches not home" }], "cancel");
+  await t.run("c", "copy");
+  assert.strictEqual(t.asked.length, 1);
+  assert.match(JSON.stringify(t.asked[0].notes), /Not home yet: 2 branches not home/);
+  assert.deepStrictEqual(t.killed, []);
+});
+
+test("confirmKill on the desktop (U10): an exited clone session with nothing not home ends without a question", async () => {
+  const t = confirmKillEnv(1280, [{ id: "c", name: "copy", exited: true, clone_of: "/r", nh: "" }], "cancel");
+  await t.run("c", "copy");
+  assert.deepStrictEqual(t.asked, []);
+  assert.deepStrictEqual(t.killed, ["c"]);
+});
+
+test("confirmKill on the desktop (U10): the profile's not_home is the fallback when the session has no return", async () => {
+  const profiles = [{ name: "work", runtime: "box", bin: "claude", not_home: { branches: [{ branch: "a", reason: "off" }, { branch: "b", reason: "off" }], uncommitted: 3 } }];
+  const sessions = [{ id: "c", name: "copy", agent: "work", exited: true, clone_of: "/r" }];
+  const t = confirmKillEnv(1280, sessions, "cancel", profiles, true);
+  await t.run("c", "copy");
+  assert.strictEqual(t.asked.length, 1);
+  assert.deepStrictEqual(plain(t.asked[0].notes.at(-1)), ["Not home yet: 2 branches not home \u00b7 3 files not committed. It stays in the private copy until it comes home."]);
+  assert.deepStrictEqual(t.killed, []);
+  // A profile with nothing not home: the same exited session ends at once.
+  const clean = confirmKillEnv(1280, sessions, "cancel", [{ name: "work", runtime: "box", bin: "claude" }], true);
+  await clean.run("c", "copy");
+  assert.deepStrictEqual(clean.asked, []);
+  assert.deepStrictEqual(clean.killed, ["c"]);
+});
+
+test("confirmKill on the phone (U10): an exited session still asks today's question", async () => {
+  const t = confirmKillEnv(390, [{ id: "x", name: "done", exited: true }], "cancel");
+  await t.run("x", "done");
+  assert.deepStrictEqual(plain(t.asked), [n.killDialogOpts("done", "x", 0)]);
+  assert.deepStrictEqual(t.killed, []);
 });

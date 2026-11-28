@@ -3455,6 +3455,40 @@ function pruneSSODone() {
   }
 }
 
+// ssoDoneToast: the toast and the kept line for a sign-in this tab just finished. The toast carries
+// "Tell it to retry" only where the session already takes replies (ssoRetryOffer on the live record).
+function ssoDoneToast(id) {
+  const s = lastSessions.find((x) => x.id === id);
+  const offer = ssoRetryOffer(s);
+  showToast(SSO_DONE_TOAST, offer ? { link: { label: "Tell it to retry", run: () => ssoRetry(id) } } : {});
+  markSSODone(id);
+}
+
+// ssoRetriesSending: the ids with a retry in flight, so a second press while it goes sends nothing.
+const ssoRetriesSending = new Set();
+
+// ssoRetry: "Tell it to retry". Reads the live session again (replies can be switched off between the sign-in
+// and the press) and sends the fixed SSO_RETRY_TEXT through sendReplyFor, the one reply path, which maps
+// 403/409/410/400 and which Manager.SendMessage gates server-side. Sends nothing when the offer is gone.
+async function ssoRetry(id) {
+  const s = lastSessions.find((x) => x.id === id);
+  if (!ssoRetryOffer(s)) {
+    // Say which: replies off for everyone, the session left the list, it ended, or it never opted in to replies.
+    showToast(globalThis.repliesEnabled !== true ? "Replies are not enabled for this session."
+      : !s ? "That session is gone."
+        : s.exited ? "That session has stopped."
+          : "This session does not take replies.", { error: true });
+    return;
+  }
+  if (ssoRetriesSending.has(id)) return;
+  ssoRetriesSending.add(id);
+  try {
+    if (await sendReplyFor(s, SSO_RETRY_TEXT)) dismissSSODone(id);
+  } finally {
+    ssoRetriesSending.delete(id);
+  }
+}
+
 // dismissSSODone: the ✕.
 function dismissSSODone(id) {
   ssoDone.delete(id);
@@ -3535,7 +3569,7 @@ async function ssoPollTick(id, last) {
   const login = ssoLoginOf(body.sso, ssoTarget(id));
   const state = login ? login.state : "";
   if (last) {
-    if (state === "ok") { showToast(SSO_DONE_TOAST); markSSODone(id); }
+    if (state === "ok") { ssoDoneToast(id); }
     return;
   }
   if (!ssoPollers.has(id)) return; // stopped while the request was in flight
@@ -3543,7 +3577,7 @@ async function ssoPollTick(id, last) {
   ssoAdopt(id, body);
   if (state !== "waiting") {
     stopSSOPoll(id);
-    if (state === "ok") { showToast(SSO_DONE_TOAST); markSSODone(id); }
+    if (state === "ok") { ssoDoneToast(id); }
   }
   if (ssoLocalSig(id) !== before || state !== "waiting") refreshSessions();
 }
@@ -3589,7 +3623,7 @@ async function ssoSignIn(s) {
   if (status === 200 && body && body.login) {
     ssoFlows.set(id, body.login);
     if (body.login.state === "waiting") startSSOPoll(id);
-    else if (body.login.state === "ok") { showToast(SSO_DONE_TOAST); markSSODone(id); }
+    else if (body.login.state === "ok") { ssoDoneToast(id); }
   } else if (status === 502) {
     ssoFlows.set(id, { fallback: (body && body.command) || ssoCommand(id) });
   } else {
@@ -4729,8 +4763,9 @@ function syncCritRmRow() {
 // containment while naming this one.
 $("agent").addEventListener("change", () => {
   renderOptions();
+  const carried = applySpawnCarry();
   syncRuntimeField();
-  syncSpawnAccount();
+  syncSpawnAccount(carried);
   applyProfileCwd();
   syncSpawnExtras(true);
   syncSpawnPreview();
@@ -6481,10 +6516,23 @@ async function spawnSession(req, opts) {
   let recents = null;
   try { recents = wsRecentsPush(loadRecentWorkspaces(), req.cwd || ""); } catch (_) {}
   try {
-    localStorage.setItem(LAST_SPAWN_KEY, JSON.stringify({
-      agent: req.agent, cwd: req.cwd || "", options: req.options || {},
-    }));
+    localStorage.setItem(LAST_SPAWN_KEY, JSON.stringify({ agent: req.agent, cwd: req.cwd || "" }));
   } catch (_) {}
+  // The New session dialog also remembers this profile's model, effort and account (U2), on the desktop only (the phone keeps
+  // today's behaviour). Its own try: a full storage must not cost the writes around it, nor the session.
+  if (opts.remember === true && drawerDesktop()) {
+    try {
+      // A legacy bypass bool the Permission mode control owns (Bypass in its older form) is never recorded: the mode is the
+      // control the user sees, so one start carries one note for it, not two.
+      const prof = profiles.find((x) => x.name === req.agent);
+      const kept = Object.assign({}, req.options || {});
+      if (prof && enumOwnsLegacyBypass(prof.options, prof.bin)) {
+        for (const o of prof.options) if (o && o.bypass === true) delete kept[o.key];
+      }
+      const store = spawnChoicesRecord(spawnChoicesRead(localStorage.getItem(SPAWN_CHOICES_KEY)), req.agent, kept, req.account || "", Date.now());
+      localStorage.setItem(SPAWN_CHOICES_KEY, JSON.stringify(store));
+    } catch (_) {}
+  }
   // Its own try: a full storage must not cost the last-spawn write above.
   if (recents) try { localStorage.setItem(RECENT_WS_KEY, JSON.stringify({ v: 1, paths: recents })); } catch (_) {}
   {
@@ -6675,6 +6723,40 @@ function applySpawnPrefill(pf) {
   syncSpawnExtras(false);
 }
 
+// spawnCarryNoteSet writes the line under the form about what the last start had that this one does not carry; "" hides it.
+function spawnCarryNoteSet(text) {
+  const el = $("spawn-carry-note");
+  if (!el) return;
+  el.textContent = text;
+  el.hidden = text === "";
+}
+
+// applySpawnCarry opens the form on this profile's last model, effort and account (U2), after renderOptions has drawn the
+// profile's own defaults. Desktop only; the phone returns undefined and touches nothing. spawnCarryPlan never lets a choice
+// through that gives the agent more than the profile does: those are named in the note instead. The tier, the workspace, the
+// replies box and the first message are never read from the store. Returns the account to start the select on.
+function applySpawnCarry() {
+  if (!drawerDesktop()) return undefined;
+  const p = currentProfile();
+  let raw = null;
+  try { raw = localStorage.getItem(SPAWN_CHOICES_KEY); } catch (_) {}
+  const store = spawnChoicesRead(raw);
+  // Own property only: a profile named like an Object.prototype key has no entry.
+  if (!p || !Object.prototype.hasOwnProperty.call(store.profiles, p.name)) { spawnCarryNoteSet(""); return undefined; }
+  const plan = spawnCarryPlan(store.profiles[p.name], p, accountsCache);
+  for (const ctrl of $("spawn").querySelectorAll("[data-key]")) {
+    const k = ctrl.dataset.key;
+    if (!Object.prototype.hasOwnProperty.call(plan.options, k)) continue;
+    const v = plan.options[k];
+    if (ctrl.dataset.type === "bool") ctrl.checked = v === true;
+    else if (ctrl.classList.contains("seg")) setSegValue(ctrl, String(v));
+    else ctrl.value = String(v);
+  }
+  spawnCarryNoteSet(spawnCarryNote(plan.dropped));
+  syncSpawnExtras(false);
+  return plan.account;
+}
+
 // spawnPromptDraft keeps a first message whose spawn failed, so reopening the
 // dialog does not make the operator retype it.
 let spawnPromptDraft = "";
@@ -6780,10 +6862,16 @@ async function openSpawnDialog(preselectAgent, prefill) {
   const want = preselectAgent && profiles.some((p) => p.name === preselectAgent)
     ? preselectAgent
     : pickSpawnProfile(profiles, last, window.shellProfile || "");
+  // A Duplicate's own values win where its prefill applies (same profile); everywhere else the profile's last model, effort and
+  // account are put back over the profile's defaults.
+  const prefillApplies = !!(prefill && prefill.agent && want === prefill.agent);
+  let carried;
   if (want) {
     $("agent").value = want;
     renderOptions();
+    if (!prefillApplies) carried = applySpawnCarry();
   }
+  if (prefillApplies) spawnCarryNoteSet("");
   // The seg's own list never changes here (only which button is active
   // might), but rebuilding against the just-set #agent.value is simplest and
   // cheap — a handful of DOM nodes, rebuilt on every dialog open already.
@@ -6794,7 +6882,7 @@ async function openSpawnDialog(preselectAgent, prefill) {
   hideSpawnNotShared();
   loadSpawnVMFilter(); // not awaited: the picker reads the filter when it draws
   // A Duplicate's account applies only where its prefill does (same profile).
-  syncSpawnAccount(prefill && want === prefill.agent ? prefill.account : undefined);
+  syncSpawnAccount(prefillApplies ? prefill.account : carried);
   $("spawn-prompt").value = spawnPromptDraft;
   spawnPromptDraft = "";
   syncSpawnExtras(true);
@@ -7245,7 +7333,7 @@ $("spawn").addEventListener("submit", async (ev) => {
     for (let again = true, asked = false; again;) {
       again = false;
       try {
-        await spawnSession(toSend, { onCreated: closeSpawn });
+        await spawnSession(toSend, { onCreated: closeSpawn, remember: true });
       } catch (e) {
         if (asked || !spawnRefusedNeedsCopy(e.status, e.code) || !e.body || !e.body.repo) throw e;
         asked = true;
@@ -7952,9 +8040,15 @@ async function confirmKill(id, name) {
   // gives no Files note.
   const session = lastSessions.find((s) => s.id === id);
   const shellSession = !!session && spawnIsShellProfile(profiles.find((p) => p.name === session.agent));
-  const outcome = await askChoice(mobileActive(window.innerWidth) || shellSession || isNestedShell(session, lastSessions)
+  const mobile = mobileActive(window.innerWidth);
+  // End asks only when something is at stake: a running agent, live shells, or clone work not home yet. An exited
+  // session with none of those ends at once on the desktop (a shell has no clone work, so it follows the same rule).
+  const nh = session && session.clone_of ? sessionNotHomeLine(session) : "";
+  if (!mobile && !endNeedsAsk(session, shells.length, nh)) { await killSessions([id]); return; }
+  const outcome = await askChoice(mobile || shellSession || isNestedShell(session, lastSessions)
     ? killDialogOpts(name, id, shells.length)
-    : killDialogDeskOpts(name, id, shells.map((s) => shellLabel(s, lastSessions)), session && session.cwd ? shortPath(session.cwd) : ""));
+    : killDialogDeskOpts(name, id, shells.map((s) => shellLabel(s, lastSessions)), session && session.cwd ? shortPath(session.cwd) : "",
+      { exited: !!(session && session.exited), notHome: nh }));
   // "End session only" leaves the shells running as top-level rows (the parent
   // is gone, so nothing nests them any more).
   const ids = killIdsFor(outcome, id, shells);

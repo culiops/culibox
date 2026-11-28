@@ -886,6 +886,17 @@ function askFitHint(hint) {
   if (hint.scrollWidth > hint.clientWidth + 1) hint.classList.toggle("is-clipped", true);
 }
 
+// askFocusTarget: which control a new ask dialog focuses. A danger confirm
+// (end a session, delete, discard) opens on Cancel on the desktop, so Enter
+// never ends or deletes by itself (#200); the phone keeps OK.
+function askFocusTarget(opts, mobile) {
+  if (opts.input) return "input";
+  if (opts.focusCancel) return "cancel";
+  if (opts.footless) return "x"; // no footer to land in
+  if (opts.danger === true && !mobile) return "cancel";
+  return "ok";
+}
+
 // askDialog is the single code path both public helpers use. Every close route
 // (OK, Cancel, ×, Esc, backdrop) resolves the promise exactly once: a caller
 // awaiting a dialog that never settles is stuck forever with no error to show.
@@ -977,9 +988,12 @@ function askDialog(opts) {
     // descendant, which is the ×, making Enter and Space a cancel. focusCancel
     // puts it on Cancel instead, for a question whose "yes" must never be one
     // keypress away (the host switch, discarding unsaved profile changes).
-    if (opts.input) input.focus();
-    else if (opts.focusCancel) document.getElementById("ask-cancel").focus();
-    else if (opts.footless) document.getElementById("ask-x").focus(); // no footer to land in
+    // #200: a danger confirm opens on Cancel on the desktop; the phone keeps OK.
+    const mobile = typeof mobileActive === "function" && mobileActive(window.innerWidth);
+    const target = askFocusTarget(opts, mobile);
+    if (target === "input") input.focus();
+    else if (target === "cancel") document.getElementById("ask-cancel").focus();
+    else if (target === "x") document.getElementById("ask-x").focus(); // no footer to land in
     else ok.focus();
   });
 }
@@ -1055,6 +1069,7 @@ if (typeof module !== "undefined" && module.exports) {
     promptValue,
     shouldRefocusTerminal,
     askIsBusy,
+    askFocusTarget,
     shortcutContext,
     setDialogError,
   };

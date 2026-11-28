@@ -1013,6 +1013,32 @@ func TestReturnWorkLiveSkipMatrix(t *testing.T) {
 	}
 }
 
+// The two "now" triggers reach the clone layer in different modes: the session
+// menu's forces, the profile page's only fast-forwards, and the profile's
+// auto-return switch holds neither back.
+func TestReturnWorkNowTriggersPickTheirMode(t *testing.T) {
+	for _, c := range []struct {
+		trig string
+		off  bool
+		want clone.ReturnMode
+	}{
+		{session.ReturnNow, false, clone.ReturnForced},
+		{session.ReturnNow, true, clone.ReturnForced},
+		{session.ReturnNowFastForward, false, clone.ReturnAuto},
+		{session.ReturnNowFastForward, true, clone.ReturnAuto},
+	} {
+		f := newRefreshFake(t)
+		dir := cloneDir(t)
+		sum := f.h.ReturnWork(context.Background(), config.Clone{Of: "/r", Dir: dir, NoAutoReturn: c.off}, session.ReturnOpts{Trigger: c.trig})
+		if sum.Skipped != "" || f.retCount() != 1 {
+			t.Fatalf("%s off=%v: %+v, %d return call(s)", c.trig, c.off, sum, f.retCount())
+		}
+		if got := f.lastRet(t).Mode; got != c.want {
+			t.Errorf("%s off=%v: the clone layer got mode %v, want %v", c.trig, c.off, got, c.want)
+		}
+	}
+}
+
 // Whatever the trigger, a box of another instance still skips the return.
 func TestReturnWorkOtherInstanceSkipsEveryTrigger(t *testing.T) {
 	for _, trig := range []string{session.ReturnOnIdle, session.ReturnOnHost} {
@@ -1042,6 +1068,9 @@ func TestReturnModeOf(t *testing.T) {
 		{session.ReturnOnHost, true, clone.ReturnDry},
 		{session.ReturnNow, false, clone.ReturnForced},
 		{session.ReturnNow, true, clone.ReturnForced},
+		// The profile page's press: not held back by the switch, never forced.
+		{session.ReturnNowFastForward, false, clone.ReturnAuto},
+		{session.ReturnNowFastForward, true, clone.ReturnAuto},
 	} {
 		if got := returnModeOf(config.Clone{NoAutoReturn: c.off}, c.trig); got != c.want {
 			t.Errorf("%s off=%v: mode %v, want %v", c.trig, c.off, got, c.want)

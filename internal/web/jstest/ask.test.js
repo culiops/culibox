@@ -502,3 +502,33 @@ test("shell.js builds notes with createElement (no innerHTML): a path in a note 
   assert.ok(at >= 0, "askNoteNodes");
   assert.ok(!/innerHTML/.test(src.slice(at, src.indexOf("\n}\n", at))), "no innerHTML in the notes builder");
 });
+
+test("askFocusTarget (#200): a danger confirm opens on Cancel on the desktop and on OK on the phone", () => {
+  const t = askEnv();
+  assert.strictEqual(t.ctx.askFocusTarget({ danger: true }, false), "cancel");
+  assert.strictEqual(t.ctx.askFocusTarget({ danger: true }, true), "ok");
+  assert.strictEqual(t.ctx.askFocusTarget({}, false), "ok");
+  assert.strictEqual(t.ctx.askFocusTarget({ danger: true, input: true }, false), "input");
+  assert.strictEqual(t.ctx.askFocusTarget({ footless: true, danger: true }, false), "x");
+  assert.strictEqual(t.ctx.askFocusTarget({ focusCancel: true }, true), "cancel");
+});
+
+test("askDialog (#200): each destructive builder opens on Cancel on the desktop and on OK on the phone", async () => {
+  const n = require("../static/shellnest.js");
+  const kinds = {
+    endDesk: n.killDialogDeskOpts("agent-box", "p", ["shell 1"], "~/x"),
+    endPhone: n.killDialogOpts("agent-box", "p", 0),
+    discard: require("../static/drawerfiles.js").discardAsk("a.txt"),
+    forget: require("../static/keptview.js").keptForgetAsk("home/x"),
+    saveHost: require("../static/profileform.js").containmentConfirm("host", "p"),
+  };
+  for (const [kind, opts] of Object.entries(kinds)) {
+    for (const [w, want] of [[1280, "ask-cancel"], [390, "ask-ok"]]) {
+      const t = askEnv({ ctx: { window: { innerWidth: w }, mobileActive: (x) => x <= 700 } });
+      const p = t.ctx.askChoice(opts);
+      assert.strictEqual(t.focus(), t.els[want], kind + " at " + w);
+      t.els["ask-modal"].close("cancel");
+      await p;
+    }
+  }
+});

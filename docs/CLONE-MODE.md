@@ -61,6 +61,8 @@ CuliBox never commits for the agent. Uncommitted files do not come home, so the 
 
 `box/main` can move while you review it. Review the commit the box's handoff names (`git log -p main..<sha>`), not the moving `box/main`.
 
+**What came home.** A private copy's profile page lists each `box/<branch>` in your repo that has commits not on `main` (else `master`): how many, how many of its files are flagged for review, and a button that copies the exact review command (`git -C <repo> log -p main..box/<branch>`). It never merges from there: that stays yours, or the `clone_merge_home` opt-in's. Branches that did not come home show one **Bring work home now** where a plain return can bring them. That button only fast-forwards: it never overwrites a `box/<branch>` on your repo, so a branch the host moved on stays not home (`not-ff`) and keeps its `culibox clone fetch` command, with a copy button; `refused` (old history) does the same. A branch that is too large, checked out in your repo, or badly named has no command: its row says what to change. With `clone_merge_home` on, the button also runs the same audited merge the idle pass does. `culibox doctor` counts the `box/*` branches already merged into `main` and prints the `git branch -d` line to remove them; CuliBox does not delete them.
+
 ```sh
 culibox clone fetch [-config <path>] [-base <branch>] [-allow-old-history] <profile> <branch>
 ```
