@@ -215,7 +215,10 @@ func boxTierResults(goos string, f boxFacts, token Result) []Result {
 	}
 	if goos != "darwin" {
 		if f.DockerErr != nil {
-			return []Result{{Warn, ck, "docker not found: host tier only (" + f.DockerErr.Error() + ")"}}
+			// CuliBox needs a local Docker Engine and refuses Docker Desktop for
+			// Linux (docs/INSTALL.md), so there is no one command to give: the
+			// Engine's page and the Debian/Ubuntu package.
+			return []Result{{Warn, ck, "docker not found: host tier only. Install Docker Engine, not Docker Desktop: https://docs.docker.com/engine/install/ (Debian or Ubuntu: sudo apt install docker.io) (" + f.DockerErr.Error() + ")"}}
 		}
 		if f.DaemonErr != nil {
 			// #154: the layer exists, but a boxed spawn is refused. The words match
@@ -225,6 +228,13 @@ func boxTierResults(goos string, f boxFacts, token Result) []Result {
 		}
 		out = append(out, Result{Pass, ck, "docker found"})
 		out = append(out, runtimeRows(f)...)
+		// A boxed spawn runs `docker run --pull=never`, so no usable image means
+		// no boxed session. Only the doctor reads the image (init's BoxTier does
+		// not), so no facts, no row. A WARN here, as the daemon row: the host
+		// tier still works.
+		if f.ImageName != "" || f.ImageErr != nil {
+			out = append(out, imageRows(f, Warn)...)
+		}
 		out = append(out, imageUpdateRows(f.ImageReport)...)
 		stopped()
 		// The token does not depend on the tier's state, but a tier that ended on
@@ -280,27 +290,7 @@ func boxTierResults(goos string, f boxFacts, token Result) []Result {
 	if f.Status.MountType != "virtiofs" {
 		out = append(out, Result{Warn, "box VM mounts", f.Status.MountType + " is about 3.5x slower than virtiofs; run `culibox box setup -recreate`"})
 	}
-	if f.ImageErr == nil && !f.Image.Present && f.LegacyName != "" && f.Legacy.Present {
-		// An upgraded install: the next serve (or box setup) tags the old default
-		// as the new one. Said as it is, not as a missing image.
-		detail := "present as " + f.LegacyName + "; becomes " + f.ImageName + " on the next serve"
-		switch fatal, msg := f.Legacy.CheckFor(f.LegacyName, f.ServerArch); {
-		case fatal:
-			out = append(out, Result{Fail, "box image", detail + ", but " + msg})
-		case msg != "":
-			out = append(out, Result{Warn, "box image", detail + "; " + msg})
-		default:
-			out = append(out, Result{Pass, "box image", detail})
-		}
-	} else if f.ImageErr != nil {
-		out = append(out, Result{Fail, "box image", f.ImageErr.Error()})
-	} else if fatal, msg := f.Image.CheckFor(f.ImageName, f.ServerArch); fatal {
-		out = append(out, Result{Fail, "box image", msg})
-	} else if msg != "" {
-		out = append(out, Result{Warn, "box image", msg})
-	} else {
-		out = append(out, Result{Pass, "box image", "current, linux/" + f.ServerArch})
-	}
+	out = append(out, imageRows(f, Fail)...)
 	out = append(out, imageUpdateRows(f.ImageReport)...)
 	if f.ProbeRan {
 		if f.ProbeErr != nil {
@@ -322,6 +312,36 @@ func boxTierResults(goos string, f boxFacts, token Result) []Result {
 	}
 	stopped()
 	return append(out, token)
+}
+
+// imageRows is the "box image" row: the image a boxed session needs (it runs
+// with --pull=never), graded against the daemon. fatal is the status of a
+// problem that stops boxed sessions: Fail on macOS, Warn on Linux, where the
+// host tier still works (the daemon row's class).
+func imageRows(f boxFacts, fatal string) []Result {
+	var out []Result
+	if f.ImageErr == nil && !f.Image.Present && f.LegacyName != "" && f.Legacy.Present {
+		// An upgraded install: the next serve (or box setup) tags the old default
+		// as the new one. Said as it is, not as a missing image.
+		detail := "present as " + f.LegacyName + "; becomes " + f.ImageName + " on the next serve"
+		switch bad, msg := f.Legacy.CheckFor(f.LegacyName, f.ServerArch); {
+		case bad:
+			out = append(out, Result{fatal, "box image", detail + ", but " + msg})
+		case msg != "":
+			out = append(out, Result{Warn, "box image", detail + "; " + msg})
+		default:
+			out = append(out, Result{Pass, "box image", detail})
+		}
+	} else if f.ImageErr != nil {
+		out = append(out, Result{fatal, "box image", f.ImageErr.Error()})
+	} else if bad, msg := f.Image.CheckFor(f.ImageName, f.ServerArch); bad {
+		out = append(out, Result{fatal, "box image", msg})
+	} else if msg != "" {
+		out = append(out, Result{Warn, "box image", msg})
+	} else {
+		out = append(out, Result{Pass, "box image", "current, linux/" + f.ServerArch})
+	}
+	return out
 }
 
 // runtimeRows is the isolation runtime Docker offers new boxes, as asked now
@@ -439,7 +459,11 @@ func gatherFacts(c config.Config, dataDir, home, goos string, protected []box.Pr
 			f.Runtime, f.RuntimeErr = readRuntime(ctx, cli)
 			f.Stopped = stoppedBoxes(ctx, cli, instance)
 			if describe {
-				f.ServerArch, f.ImageInfo = describeImage(ctx, boximage.Docker{Bin: bin}, c.BoxImageOrDefault())
+				// The image row's facts, then the update rows' (describeImage reads
+				// the arch again, which is harmless).
+				img := boximage.Docker{Bin: bin}
+				readImageFacts(ctx, img, c, &f)
+				_, f.ImageInfo = describeImage(ctx, img, c.BoxImageOrDefault())
 			}
 		}
 		return f
@@ -511,9 +535,30 @@ func gatherFacts(c config.Config, dataDir, home, goos string, protected []box.Pr
 	f.RuntimeRan = true
 	f.Runtime, f.RuntimeErr = readRuntime(ctx, cli)
 	img := boximage.Docker{Bin: bin, Args: vc.DockerArgs()}
+	readImageFacts(ctx, img, c, &f)
+	if f.ImageName == "" {
+		return f // the daemon's arch could not be read: ImageErr says so
+	}
+	image := f.ImageName
+	if describe && f.ImageErr == nil {
+		_, f.ImageInfo = describeImage(ctx, img, image)
+	}
+	if f.ImageErr == nil && f.Image.Present {
+		f.ProbeRan = true
+		f.ProbeErr = boxvm.ProbeLoopback(ctx, boxvm.ThrowawayProbe(cli, image))
+	}
+	f.Stopped = stoppedBoxes(ctx, cli, instance)
+	return f
+}
+
+// readImageFacts reads what the "box image" row grades: the daemon's arch, the
+// configured image and, when the unset default is missing, the pre-rename
+// default. An arch that cannot be read sets ImageErr and leaves ImageName "".
+func readImageFacts(ctx context.Context, img boximage.Docker, c config.Config, f *boxFacts) {
+	var err error
 	if f.ServerArch, err = img.ServerArch(ctx); err != nil {
 		f.ImageErr = err
-		return f
+		return
 	}
 	image := c.BoxImageOrDefault()
 	f.ImageName = image
@@ -524,15 +569,6 @@ func gatherFacts(c config.Config, dataDir, home, goos string, protected []box.Pr
 			f.LegacyName, f.Legacy = config.LegacyDefaultBoxImage, old
 		}
 	}
-	if describe && f.ImageErr == nil {
-		_, f.ImageInfo = describeImage(ctx, img, image)
-	}
-	if f.ImageErr == nil && f.Image.Present {
-		f.ProbeRan = true
-		f.ProbeErr = boxvm.ProbeLoopback(ctx, boxvm.ThrowawayProbe(cli, image))
-	}
-	f.Stopped = stoppedBoxes(ctx, cli, instance)
-	return f
 }
 
 // describeImage asks the daemon for its arch and the image's facts, bounded like
