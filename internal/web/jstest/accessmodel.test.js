@@ -54,6 +54,17 @@ test("an unknown runtime is host, never box (fail loud)", () => {
   assert.strictEqual(model({ session: sess({ runtime: "weird" }) }).containment.tier, "host");
 });
 
+test("accessModel (U5): a clone session's not-home line rides on the containment card", () => {
+  const m = model({ session: sess({ clone_of: "/r", runtime: "box", clone: {} }), aws: null, notHome: "1 branch not home" });
+  assert.strictEqual(m.containment.clone.notHome, "1 branch not home");
+  assert.strictEqual(m.containment.clone.bringHome, true);
+  // no input: an empty line; a host session with a clone_of has no menu item, so no button
+  const none = model({ session: sess({ clone_of: "/r", runtime: "box" }), aws: null }).containment.clone;
+  assert.strictEqual(none.notHome, "");
+  assert.strictEqual(model({ session: sess({ clone_of: "/r", runtime: "host" }), aws: null, notHome: "x" }).containment.clone.bringHome, false);
+  assert.strictEqual(model({ session: sess({ clone: {}, runtime: "box" }), aws: null }).containment.clone.bringHome, false, "no clone_of: no button");
+});
+
 test("containment: network, account, runtime, started, model, effort, readable paths, clone, drops", () => {
   const egress = { egress: { mode: "allowlist", allowed: 41, denied: 2 } };
   const m = model({

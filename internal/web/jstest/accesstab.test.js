@@ -141,6 +141,71 @@ test("containment is a card with four cells (Tier, Workspace, Network, Agent acc
   assert.strictEqual(kvs.children[3].querySelector("span").textContent, "opus-5.5");
 });
 
+// ---- U5: the clone block says what is not home ----------------------------------------------------------
+
+const cloneBox = (over) => claudeBox(Object.assign({ clone_of: "/home/u/src", clone: {} }, over));
+const homeBtn = (host) => btn(host, "Bring work home now");
+
+test("the clone block (U5): Bring work home now sits beside the not-home line and calls the session's bring-home", async () => {
+  const s = cloneBox();
+  const calls = [];
+  const p = await mount(s, null, { sessionNotHomeLine: () => "1 branch not home", bringHomeNow: async (x) => { calls.push(x); } });
+  const kvs = p.host.querySelector(".ac-kvs");
+  const i = kvs.children.findIndex((c) => c.textContent === "Cloned from");
+  const block = kvs.children[i + 1];
+  const line = block.children.find((c) => c.textContent === "1 branch not home");
+  assert.ok(line && has(line, "t-sm", "w-600"), "the not-home line is a bold t-sm line");
+  assert.ok(!classes(line).includes("c-warn"), "never amber here (F2)");
+  const b = homeBtn(p.host);
+  assert.ok(b && has(b, "btn", "btn-sm", "ac-home") && b.parentNode === block, "the button is in the same block");
+  assert.ok(block.children.indexOf(b) > block.children.indexOf(line), "after the line");
+  b.onclick();
+  await tick();
+  assert.strictEqual(calls.length, 1);
+  assert.strictEqual(calls[0].id, "s1", "called with the session");
+});
+
+test("the clone block (U5): commits the host does not have draw the button with no not-home line", async () => {
+  const p = await mount(cloneBox({ clone: { head_in_host: false, branch: "feat", base: "main", ahead: 2 } }), null, { sessionNotHomeLine: () => "" });
+  assert.ok(homeBtn(p.host), "head_in_host === false is enough");
+});
+
+test("the clone block (U5): nothing not home and nothing unsent means no button", async () => {
+  const quiet = await mount(cloneBox(), null, { sessionNotHomeLine: () => "" });
+  assert.strictEqual(homeBtn(quiet.host), undefined);
+  const home = await mount(cloneBox({ clone: { head_in_host: true } }), null, { sessionNotHomeLine: () => "" });
+  assert.strictEqual(homeBtn(home.host), undefined, "head_in_host true is home");
+  // a session that is not a clone, and one on the host (no menu item), never gets it
+  const plain = await mount(claudeBox(), null, { sessionNotHomeLine: () => "1 branch not home" });
+  assert.strictEqual(homeBtn(plain.host), undefined);
+  const hostSess = await mount(cloneBox({ runtime: "host" }), null, { sessionNotHomeLine: () => "1 branch not home" });
+  assert.strictEqual(homeBtn(hostSess.host), undefined);
+});
+
+test("the clone block (U5): a box string is text, and a double press starts one return", async () => {
+  let release;
+  const calls = [];
+  const evil = '<img src=x onerror=alert(1)> branch not home';
+  const p = await mount(cloneBox(), null, {
+    sessionNotHomeLine: () => evil,
+    bringHomeNow: (x) => { calls.push(x.id); return new Promise((r) => { release = r; }); },
+  });
+  const line = p.host.querySelector(".ac-kvs").querySelectorAll("div").find((d) => d.textContent === evil);
+  assert.ok(line, "the string is a text node's content, whole");
+  assert.strictEqual(line.children.length, 0, "no element was made from it");
+  const b = homeBtn(p.host);
+  b.onclick();
+  b.onclick();
+  assert.strictEqual(calls.length, 1, "the second press is refused while the first is out");
+  assert.strictEqual(b.attrs["aria-disabled"], "true");
+  release();
+  await tick();
+  assert.strictEqual(b.attrs["aria-disabled"], undefined, "the button is usable again afterwards");
+  b.onclick();
+  assert.strictEqual(calls.length, 2);
+  release();
+});
+
 test("a session with no usage reading draws only the Started row, and one with no start time draws no kvs at all", async () => {
   const a = await mount(claudeBox(), status());
   assert.deepStrictEqual(a.host.querySelector(".ac-kvs").children.map((c) => c.textContent).filter((t) => t === "Started" || t === "Model"), ["Started"]);

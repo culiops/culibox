@@ -35,6 +35,7 @@ const accData = new Map();   // sid -> {aws, egress, at, inflight, loaded, faile
 const accDrafts = new Map(); // sid -> the open grant panel's draft {conn, minutes, reason, typed}
 const accErrs = new Map();   // sid -> the panel's inline error text
 const accBusy = new Set();   // sids with a grant or drop in flight
+const accReturning = new Set(); // sids with a "Bring work home now" in flight: a second press starts no second return
 const accViews = new Map();  // sid -> repaint(force) of the view mounted for it
 const accSignIns = new Map(); // sid -> the Sign in pressed in an SSO cell: {conn, starting, command, login, doneAt}
 const accSignInTimers = new Map(); // sid -> the interval that re-reads the status while that sign-in waits
@@ -314,8 +315,12 @@ function accContainment(c, s) {
   if (c.clone) {
     const lines = [];
     if (c.clone.of) lines.push(accEl("div", "mono t-sm", c.clone.of));
+    if (c.clone.notHome) lines.push(accEl("div", "t-sm w-600", c.clone.notHome));
     for (const w of c.clone.warn) lines.push(accEl("div", "t-sm w-600", w));
     for (const i of c.clone.info) lines.push(accEl("div", "t-sm muted", i));
+    // The existing session action (the menu's "Bring work home now"), only where there is something to bring: the row's
+    // not-home line, or commits the host does not have (head_in_host false). No new endpoint, no merge.
+    if (c.clone.bringHome && (c.clone.notHome || (s.clone && s.clone.head_in_host === false))) lines.push(accBringHome(s));
     kv("Cloned from", lines, "", true);
   }
   if (c.dropped) kv("Left out of the box", c.dropped.v);
@@ -326,6 +331,24 @@ function accContainment(c, s) {
   if (c.policy) kv("Egress policy", c.policy.v, c.policy.chip ? "w-600" : "");
   if (kvs.children.length) card.appendChild(kvs);
   return card;
+}
+
+// accBringHome: "Bring work home now" for a clone session. aria-disabled (never [disabled], as accBtn) while its own
+// request is out; the press is refused then, so a double press starts one return.
+function accBringHome(s) {
+  const b = accEl("button", "btn btn-sm ac-home", "Bring work home now");
+  b.type = "button";
+  if (accReturning.has(s.id)) b.setAttribute("aria-disabled", "true");
+  b.onclick = async () => {
+    if (accReturning.has(s.id)) return;
+    accReturning.add(s.id);
+    b.setAttribute("aria-disabled", "true");
+    try { await bringHomeNow(s); } finally {
+      accReturning.delete(s.id);
+      b.removeAttribute("aria-disabled");
+    }
+  };
+  return b;
 }
 
 // accBtn: a row button. While the session has a request out it is aria-disabled and refuses the press; it is never
@@ -737,7 +760,8 @@ function mountAccess(host, sid0) {
     const usage = tab && typeof tab.usage === "function" ? tab.usage() : null;
     const now = Date.now();
     model = accessModel({ session: s, aws: d && d.aws, egress: d && d.egress,
-      meta: { box_runtime: typeof boxRuntime === "string" ? boxRuntime : "" }, usage, nowMs: now, desktop: true }); // pane views are desktop-only
+      meta: { box_runtime: typeof boxRuntime === "string" ? boxRuntime : "" }, usage, nowMs: now, desktop: true, // pane views are desktop-only
+      notHome: s.clone_of && typeof sessionNotHomeLine === "function" ? sessionNotHomeLine(s) : "" });
     ctx.sid = sid;
     ctx.repaint = paint;
 
