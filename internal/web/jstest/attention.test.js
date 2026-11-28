@@ -6,7 +6,7 @@ const assert = require("node:assert");
 const fs = require("node:fs");
 const path = require("node:path");
 const { notifyBodyFor } = require("../static/notifymodel.js");
-const { needsYou, attentionClass, sessionDot, tabNeedWhy, needLabel, cardContent, needsTransitions, NEEDS_REARM_MS, notifyAvailability, notifyRowCopy, notifyChecked, notifyPoll, sha256Hex, answerState, answerErrorText, staleExpanded, maskHint, ssoDoneKeep } = require("../static/attention.js");
+const { needsYou, attentionClass, sessionDot, tabNeedWhy, needLabel, cardContent, needsTransitions, NEEDS_REARM_MS, notifyAvailability, notifyRowCopy, notifyChecked, notifyPoll, sha256Hex, answerState, answerErrorText, staleExpanded, maskHint, ssoDoneKeep, ASK_RUNES_MAX, askCut, ASK_REPLIES_OFF_REASON, ASK_STRIP_REPLIES_OFF_REASON, ASK_STRIP_CUT_REPLIES_OFF_REASON, askStripReason } = require("../static/attention.js");
 
 test("needLabel names the two needs, and nothing that is not waiting", () => {
   assert.strictEqual(needLabel({ activity: "waiting", need: "ask" }), "asks");
@@ -329,12 +329,36 @@ test("answerState: Yes/No unlock only once the full command on screen was expand
   assert.strictEqual(answerState(null, true, "").show, false);
 });
 
+test("askCut: exactly 80 runes ending in the ellipsis is cut; anything else is not (#145)", () => {
+  assert.equal(askCut("Bash(" + "x".repeat(74) + "…"), true);        // exactly 80 runes
+  assert.equal(askCut("Bash(" + "x".repeat(73) + "…"), false);       // 79 runes: not what the server cuts to
+  assert.equal(askCut("Bash(" + "x".repeat(75)), false);             // 80 runes, no ellipsis
+  assert.equal(askCut("Bash(" + "x".repeat(79)), false);             // longer, no ellipsis: not a server cut
+  assert.equal(askCut(""), false); assert.equal(askCut(undefined), false);
+  assert.equal(askCut("Bash(" + "é".repeat(74) + "…"), true);        // counted in runes, not bytes
+});
+test("ASK_RUNES_MAX mirrors askMax in peek.go (#145)", () => {
+  const go = fs.readFileSync(path.join(__dirname, "../../session/peek.go"), "utf8");
+  assert.equal(Number(/const askMax = (\d+)/.exec(go)[1]), ASK_RUNES_MAX);
+});
+test("askStripReason: only the replies-off reason changes, and a cut ask says it is cut (#145)", () => {
+  const cut = { ask: "Bash(" + "x".repeat(74) + "…" };
+  assert.equal(askStripReason(cut, ASK_REPLIES_OFF_REASON), ASK_STRIP_CUT_REPLIES_OFF_REASON);
+  assert.equal(askStripReason({ ask: "Bash(ls)" }, ASK_REPLIES_OFF_REASON), ASK_STRIP_REPLIES_OFF_REASON);
+  assert.equal(askStripReason(null, ASK_REPLIES_OFF_REASON), ASK_STRIP_REPLIES_OFF_REASON);
+  assert.equal(askStripReason(cut, "Expand to see the full command first"), "Expand to see the full command first");
+  assert.equal(askStripReason(cut, ""), "");
+  assert.match(ASK_STRIP_REPLIES_OFF_REASON, /"replies_enabled": true in config\.json and restart CuliBox/);
+  assert.match(ASK_STRIP_CUT_REPLIES_OFF_REASON, /cut at 80 characters/i);
+});
+
 test("answerState: with remote replies off an ask says why it has no Yes/No (F50)", () => {
   const ask = { need: "ask", replyable: true, claude: true, activity: "waiting", ask_full: "Bash(touch a)" };
   const prev = globalThis.repliesEnabled;
   try {
     globalThis.repliesEnabled = false;
     const want = { show: false, enabled: false, title: "", note: "", reason: "Answer in the terminal · remote replies are off" };
+    assert.strictEqual(ASK_REPLIES_OFF_REASON, want.reason, "the phone's line is today's text, named");
     assert.deepStrictEqual(answerState(ask, false, undefined), want);
     assert.deepStrictEqual(answerState(ask, true, "Bash(touch a)"), want, "expanded or not");
     // The kill switch closes the path whatever the session's own opt-in says.

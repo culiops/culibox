@@ -3198,7 +3198,7 @@ function renderNeedsBody(s, opts) {
   body.appendChild(acts);
   // The one line that says why an ask has no live Yes/No (answerState): replies
   // off (F50), not expanded yet (F51), or a prompt too long to show here.
-  const askWhy = ans.note || ans.reason;
+  const askWhy = inStrip ? askStripReason(s, ans.note || ans.reason) : (ans.note || ans.reason);
   if (askWhy) {
     const why = document.createElement("span");
     why.className = "peek-why";

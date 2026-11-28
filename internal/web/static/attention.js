@@ -404,6 +404,8 @@ function sha256Hex(str) {
   return h.map((x) => x.toString(16).padStart(8, "0")).join("");
 }
 
+const ASK_REPLIES_OFF_REASON = "Answer in the terminal · remote replies are off";
+
 // answerState: whether an ask card offers 1 Yes / No, and whether they are
 // live. Offered only when the server sent ask_full — it does so only for a
 // replyable, registry-blocked claude with exactly one pending call. Live only
@@ -420,13 +422,31 @@ function answerState(s, expanded, seenAskFull) {
   // answered "off" is named: before /api/meta answers (undefined) the paths are
   // closed all the same, but nothing yet says the operator switched them off.
   if (globalThis.repliesEnabled !== true) {
-    return v.need === "ask" && globalThis.repliesEnabled === false ? { ...off, reason: "Answer in the terminal · remote replies are off" } : off;
+    return v.need === "ask" && globalThis.repliesEnabled === false ? { ...off, reason: ASK_REPLIES_OFF_REASON } : off;
   }
   if (v.need !== "ask" || !v.replyable) return off;
   if (!v.ask_full) return { show: false, enabled: false, title: "", note: "Answer this one in the terminal — the full prompt can't be shown here.", reason: "" };
   if (!expanded) { const why = "Expand to see the full command first"; return { show: true, enabled: false, title: why, note: "", reason: why }; }
   if (seenAskFull !== v.ask_full) { const why = "The prompt changed — collapse and expand to review it"; return { show: true, enabled: false, title: why, note: "", reason: why }; }
   return { show: true, enabled: true, title: "", note: "", reason: "" };
+}
+
+// The desktop ask strip says more than the phone card when replies are off
+// (#145, U9): where replies are turned on, and, when the shown command is cut,
+// that the terminal has all of it. Strip-only copy: the phone card keeps
+// ASK_REPLIES_OFF_REASON. ASK_RUNES_MAX mirrors askMax in internal/session/peek.go
+// (a test pins the two together); the server cuts to that many runes with a
+// trailing "…", so a command is cut only when it is exactly that long and ends so.
+const ASK_RUNES_MAX = 80;
+const ASK_STRIP_REPLIES_OFF_REASON = 'Answer in the terminal · remote replies are off · to allow them, set "replies_enabled": true in config.json and restart CuliBox';
+const ASK_STRIP_CUT_REPLIES_OFF_REASON = 'Command cut at 80 characters · the terminal shows all of it · remote replies are off · to answer here, set "replies_enabled": true in config.json and restart CuliBox';
+function askCut(ask) {
+  const r = Array.from(ask || "");
+  return r.length === ASK_RUNES_MAX && r[r.length - 1] === "\u2026";
+}
+function askStripReason(s, reason) {
+  if (reason !== ASK_REPLIES_OFF_REASON) return reason;
+  return askCut(s && s.ask) ? ASK_STRIP_CUT_REPLIES_OFF_REASON : ASK_STRIP_REPLIES_OFF_REASON;
 }
 
 // answerErrorText: the toast for a refused answer. The two 409s differ: the
@@ -473,5 +493,6 @@ function ssoDoneKeep(prevActivity, activity, exited) {
 if (typeof module !== "undefined" && module.exports) {
   module.exports = { needsYou, attentionClass, connSSOSources, storeLockedText, sessionDot, tabNeedWhy, ssoExpiredText, needLabel, plainSummary, cardContent, needsTransitions, NEEDS_REARM_MS,
     notifyAvailability, notifyRowCopy, NOTIFY_PREF_ROWS, NOTIFY_ALWAYS_ON, NOTIFY_FIREFOX, REMOTE_ACCESS_DOC, REMOTE_ACCESS_PHRASE, notifyChecked, notifyWanted, setNotifyWanted, notifyPoll,
-    sha256Hex, answerState, answerErrorText, staleExpanded, maskHint, ssoDoneKeep };
+    sha256Hex, answerState, answerErrorText, staleExpanded, maskHint, ssoDoneKeep,
+    ASK_RUNES_MAX, askCut, ASK_REPLIES_OFF_REASON, ASK_STRIP_REPLIES_OFF_REASON, ASK_STRIP_CUT_REPLIES_OFF_REASON, askStripReason };
 }
