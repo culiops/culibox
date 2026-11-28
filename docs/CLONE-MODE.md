@@ -83,6 +83,18 @@ Commit subjects are printed with control characters replaced, because a box wrot
 
 **Keeping the clone current.** At each spawn of an existing clone, CuliBox fast-forwards the clone's local `main` (else `master`) from the host, in a throwaway container with no network, and shows the result in the spawn toast and the steer rail. It is best effort and never fails a spawn. It skips a clone that a live session or another instance's box is using, and never touches a checked-out feature branch's work tree. `clone fetch` refuses a branch that carries history host `main` no longer has (for example after a rebase or force-push), or whose clone history CuliBox cannot verify, such as a clone with no recorded base. `clone fetch`, and auto-return, also refuse a branch that carries a commit your repo still holds but no branch or tag there reaches any more. It cannot see a commit that has since been pruned (by any means) and was never a recorded base tip, unless the latest `git filter-repo` `commit-map` names it (a second filter-repo run overwrites that map), nor a commit that was already behind a `box/*` branch when the record was first seeded. `-allow-old-history` overrides these after you have reviewed the branch. A daemon restart aborts a `clone fetch` that is in flight; run it again.
 
+## Starting a clone over
+
+There is no "recreate the clone" button. To clear a warning that says the clone's history is unverified, or that host `main` was rewritten and a branch still carries the old history, start the clone over by hand:
+
+1. End every session of the profile.
+2. Bring the work you want to keep home. `culibox clone fetch <profile> <branch>` for each branch. If it refuses a branch because its history is unverified, check the branch first, then run `culibox clone fetch -allow-old-history <profile> <branch>`. The flag widens what comes home, so do not use it on a branch you have not reviewed.
+3. Move the clone folder aside (the profile's `default_cwd`, by default `~/box-clones/<profile>`): rename it, for example to `<profile>-old`. Do not delete it yet.
+4. Start a new session of the profile. With the folder gone, CuliBox makes a fresh copy of `clone_of` and records a verified base.
+5. Review what came home as `box/<branch>` in `clone_of` as usual. When you are done with the old folder, delete it yourself.
+
+Your old folder stays where you moved it; nothing is deleted for you. The new copy starts from the host's current `main`, so work that was only in the old folder and not brought home is not in it.
+
 ## Merging into your branch
 
 By default CuliBox never changes a branch you work on: the box's work arrives as `box/<branch>` and you merge it. A profile can opt in to a merge instead, with `clone_merge_home` (a checkbox under "Bring work home automatically", which must stay on; the two fields cannot be combined). It is off by default, per profile.

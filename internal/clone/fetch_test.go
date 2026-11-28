@@ -910,7 +910,7 @@ func TestFetchRefusesUnrelatedHistory(t *testing.T) {
 		x.req.Branch, x.req.AllowOldHistory = "orphan", allow
 		_, err := x.fetch()
 		if err == nil || !strings.Contains(err.Error(), "refusing orphan: it shares no history with main in "+x.of) ||
-			!strings.Contains(err.Error(), "git rebase origin/main") {
+			!strings.Contains(err.Error(), "git rebase origin/main, or start the clone over (docs/CLONE-MODE.md, \"Starting a clone over\")") {
 			t.Fatalf("allow=%v: err = %v, want a shares-no-history refusal", allow, err)
 		}
 		x.noBoxRef("orphan")
@@ -923,7 +923,7 @@ func TestFetchRefusesStaleHistory(t *testing.T) {
 	old := x.rewriteHostMain()
 	_, err := x.fetch()
 	if err == nil || !strings.Contains(err.Error(), "refusing feat: it carries history host main no longer has (recorded tip "+old[:12]+
-		" is an ancestor of feat)") || !strings.Contains(err.Error(), "git rebase origin/main") ||
+		" is an ancestor of feat)") || !strings.Contains(err.Error(), "git rebase origin/main, or start the clone over (docs/CLONE-MODE.md, \"Starting a clone over\"). ") ||
 		!strings.Contains(err.Error(), "do not point a ref at them") {
 		t.Fatalf("err = %v, want a stale-history refusal naming %s", err, old[:12])
 	}
@@ -993,7 +993,7 @@ func TestFetchRefusesUnverifiedRecord(t *testing.T) {
 		tc.setup(x)
 		_, err := x.fetch()
 		if err == nil || !strings.Contains(err.Error(), "clone fetch: this clone's history is unverified (created before refresh tracking); "+
-			"recreate the clone, or pass -allow-old-history once you have checked feat") {
+			"start the clone over (docs/CLONE-MODE.md, \"Starting a clone over\"), or pass -allow-old-history once you have checked feat") {
 			t.Fatalf("%s: err = %v, want the unverified refusal", tc.name, err)
 		}
 		if x.dock.calls != 0 {
@@ -1865,7 +1865,7 @@ func TestFetchRefusalReasons(t *testing.T) {
 	_, err = x.fetch()
 	wantReason(t, err, ReasonRefused)
 	if want := "clone fetch: this clone's history is unverified (created before refresh tracking); " +
-		"recreate the clone, or pass -allow-old-history once you have checked feat"; err.Error() != want {
+		"start the clone over (docs/CLONE-MODE.md, \"Starting a clone over\"), or pass -allow-old-history once you have checked feat"; err.Error() != want {
 		t.Errorf("unverified: err = %q, want %q", err, want)
 	}
 
