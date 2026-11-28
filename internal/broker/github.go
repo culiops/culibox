@@ -495,16 +495,33 @@ func (b *Broker) ghMintFailed(w http.ResponseWriter, base Row, sid, owner string
 		b.ghFail(w, base, OutcomeStoreUnavailable, http.StatusServiceUnavailable,
 			boxUnavailableMsg(ue.Kind), sanitizeN(ue.Error(), maxUnavailableLen))
 	case errors.Is(err, ghapp.ErrNotInstalled):
-		msg := "install the GitHub App on " + owner
+		msg := ghNotInstalledMsg(owner, err)
 		b.ghFail(w, base, OutcomeNotInstalled, http.StatusForbidden, msg, msg)
 	case errors.As(err, &se):
 		msg := "GitHub refused the token scope: " + sanitize(se.Msg)
 		b.ghFail(w, base, OutcomeScopeError, http.StatusForbidden, msg, msg)
 	default:
 		// The box gets a static message: the detail can name host key paths.
-		b.ghFail(w, base, OutcomeGitHubError, http.StatusBadGateway,
-			"GitHub token request failed; see the CuliBox audit log on the host", sanitize(err.Error()))
+		// The Audit page lists the request but not this text, so the host log carries it.
+		detail := sanitize(err.Error())
+		log.Printf("broker: GitHub token for session %s failed: %s", sid, detail)
+		b.ghFail(w, base, OutcomeGitHubError, http.StatusBadGateway, ghFailedBoxMsg, detail)
 	}
+}
+
+// ghFailedBoxMsg is all a box learns of a failed GitHub token request: the
+// error text can carry GitHub's wording or a host path.
+const ghFailedBoxMsg = "GitHub token request failed; the reason is in CuliBox's log on the host, and the Audit page lists the failed request"
+
+// ghNotInstalledMsg says where to act when the App is not installed on owner,
+// with the App's install link when the error carries one of the expected shape.
+func ghNotInstalledMsg(owner string, err error) string {
+	msg := "install the GitHub App on " + owner + ", or add this repository to its installation"
+	var ni *ghapp.NotInstalledError
+	if errors.As(err, &ni) && ghapp.ValidInstallURL(ni.InstallURL) {
+		msg += ": " + ni.InstallURL
+	}
+	return msg
 }
 
 // ghFail records a failed request and replies; boxMsg goes to the box, hostMsg
