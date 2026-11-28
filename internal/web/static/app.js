@@ -6823,7 +6823,19 @@ function emptyStateInput() {
     sessions: sessionsLoaded && bootRestoreDone ? lastSessions : null,
     profiles: profilesLoaded ? profiles : null,
     recent: readRecent(deskStorage()),
+    // Nothing was ever started in this browser: with bare config profiles that is the first run right after `culibox init`.
+    fresh: !loadLastSpawn() && readRecent(deskStorage()).length === 0,
+    startTier: firstStartTier(),
   };
+}
+
+// firstStartTier: the tier New session opens on, for Welcome step 1: the effective runtime of the profile
+// pickSpawnProfile names ("box" after init, "host" on a zero-config instance); "" before profiles load.
+function firstStartTier() {
+  if (!profilesLoaded || !Array.isArray(profiles)) return "";
+  const name = pickSpawnProfile(profiles, loadLastSpawn(), window.shellProfile || "");
+  const p = profiles.find((x) => x.name === name);
+  return p && typeof p.runtime === "string" ? p.runtime : "";
 }
 
 function emptyEl(tag, cls, text) {
@@ -6878,7 +6890,7 @@ function emptyNoneEl(m) {
   return root;
 }
 
-function emptyFirstEl() {
+function emptyFirstEl(m) {
   const root = emptyEl("div", "placeholder empst empst-first");
   root.append(
     emptyHero("first"),
@@ -6926,7 +6938,7 @@ function emptyFirstEl() {
     step2.append(why);
   }
   steps.append(
-    step(1, "Start an agent", "Claude Code on this machine, in a folder you choose. Works now.", "New session", "pbtn", () => openSpawnDialog()),
+    step(1, "Start an agent", emptyFirstStartLine({ tier: m && m.startTier, metaLoaded, boxRuntime, daemonReason: boxDaemonReason }), "New session", "pbtn", () => openSpawnDialog()),
     step2,
     step(3, "Connect your cloud", "AWS SSO, or GitHub (an App or a token). Read-only by default; you choose where agents may write.", "Add credentials", "btn",
       () => openSettings("creds")),
@@ -6944,14 +6956,14 @@ function desktopEmptyState() {
   const m = emptyStateModel(emptyStateInput());
   if (!m.kind) return null;
   emptyShownKey = emptyStateKey(m);
-  return m.kind === "first" ? emptyFirstEl() : emptyNoneEl(m);
+  return m.kind === "first" ? emptyFirstEl(m) : emptyNoneEl(m);
 }
 
 function emptyStateKey(m) {
   return JSON.stringify([m.kind, metaLoaded, !!boxRuntime, boxRuntime ? boxDaemonReason : boxUnavailableReason, m.profiles.map((n) => {
     const p = profiles.find((x) => x.name === n);
     return [n, p ? profileTouchLine(p, metaLoaded ? boxRuntime : undefined) : ""];
-  })]);
+  }), m.startTier || ""]);
 }
 
 // refreshEmptyState: the poll, a profile load or the meta answer changed what

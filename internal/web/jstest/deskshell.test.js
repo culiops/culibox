@@ -317,6 +317,7 @@ test("emptyStateModel: first run, none open, and recent profiles that still exis
 // #15: the server says where each profile came from (source), and only a
 // built-in counts as "nothing set up yet". A profile from config.json is the
 // user's own work even though the editor cannot edit it.
+// Without the fresh signal (nothing ever started in this browser) a config profile is still the user's own.
 test("emptyStateModel: config.json profiles are the user's own", () => {
   const cfg = [{ name: "claude", source: "config", editable: false }];
   assert.equal(d.emptyStateModel({ sessions: [], profiles: cfg, recent: [] }).kind, "none");
@@ -1152,4 +1153,29 @@ test("deskContainmentChip's title names the kinds on this machine's login; uncha
   assert.equal(own.title, plain.title + " Uses this machine's login: GitHub.");
   assert.equal(own.text, plain.text);
   assert.equal(d.deskContainmentChip({ ...working, host_own_login: ["github"] }, "runc").title, d.deskContainmentChip(working, "runc").title, "a boxed session never says it");
+});
+
+const initProfiles = [{ name: "claude", source: "config", editable: false }, { name: "zsh", source: "builtin" }];
+test("emptyStateModel: right after init (bare config profiles, nothing ever started in this browser) is first run", () => {
+  assert.equal(d.emptyStateModel({ sessions: [], profiles: initProfiles, recent: [], fresh: true }).kind, "first");
+  assert.equal(d.emptyStateModel({ sessions: [], profiles: initProfiles, recent: [], fresh: false }).kind, "none", "a session was started here once");
+  assert.equal(d.emptyStateModel({ sessions: [], profiles: initProfiles, recent: [] }).kind, "none", "no signal is not fresh");
+  assert.equal(d.emptyStateModel({ sessions: [working], profiles: initProfiles, recent: [], fresh: true }).kind, "none");
+  for (const extra of [{ default_cwd: "/w" }, { clone_of: "/r" }, { aws_connections: ["dev"] }, { aws_inline: { label: "x" } },
+    { github_owners: ["o"] }, { tokens: ["t"] }, { context_paths: ["/p"] }, { egress_allow: ["x.com"] }])
+    assert.equal(d.emptyStateModel({ sessions: [], profiles: [{ ...initProfiles[0], ...extra }], recent: [], fresh: true }).kind, "none", JSON.stringify(extra));
+  assert.equal(d.emptyStateModel({ sessions: [], profiles: [initProfiles[0], { name: "mine", source: "runtime", editable: true }], recent: [], fresh: true }).kind, "none");
+});
+test("emptyStateModel: first run carries the tier New session starts on; anything else carries none", () => {
+  assert.equal(d.emptyStateModel({ sessions: [], profiles: initProfiles, recent: [], fresh: true, startTier: "box" }).startTier, "box");
+  assert.equal(d.emptyStateModel({ sessions: [working], profiles: initProfiles, recent: [], fresh: true, startTier: "box" }).startTier, "");
+});
+test("emptyFirstStartLine: the host line stays; a boxed start says so, and that Docker is needed until it is there", () => {
+  const host = "Claude Code on this machine, in a folder you choose. Works now.";
+  assert.equal(d.emptyFirstStartLine({ tier: "host" }), host);
+  assert.equal(d.emptyFirstStartLine({ tier: "" }), host);
+  assert.equal(d.emptyFirstStartLine({ tier: "box", metaLoaded: true, boxRuntime: "runc", daemonReason: "" }), "Claude Code in a box that sees only the folder you choose. Works now.");
+  for (const o of [{ boxRuntime: "" }, { boxRuntime: "runc", daemonReason: "Docker is not running" }])
+    assert.equal(d.emptyFirstStartLine({ tier: "box", metaLoaded: true, ...o }), "Claude Code in a box that sees only the folder you choose. Needs Docker (step 2).");
+  assert.equal(d.emptyFirstStartLine({ tier: "box", metaLoaded: false }), "Claude Code in a box that sees only the folder you choose.");
 });
