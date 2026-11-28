@@ -223,9 +223,9 @@ test("index.html: the desktop nodes exist and the scripts load in dependency ord
   assert.ok(at("spawnpreview.js") < at("spawnpanel.js") && at("spawnpanel.js") < at("app.js"));
 });
 
-test("base CSS hides the desktop-only nodes, so a phone never draws them", () => {
+test("base CSS hides the desktop-only nodes, so a phone never draws them (the reach box is the phone's too, #143)", () => {
   const css = read("app.css");
-  assert.match(css, /#spawn-plist,\s*#spawn-reach,\s*#spawn-ownlogin,\s*#spawn-foot-hint,\s*\.spawn-lbl-model\s*\{\s*display:\s*none;\s*\}/);
+  assert.match(css, /#spawn-plist,\s*#spawn-ownlogin,\s*#spawn-foot-hint,\s*\.spawn-lbl-model\s*\{\s*display:\s*none;\s*\}/);
 });
 
 test("Ctrl/Cmd+Enter is wired on the whole spawn form, not only the first message", () => {
@@ -951,12 +951,12 @@ test("desktop.css: the reach grid is 88px | 1fr (room for a 14px glyph and Domai
   assert.match(ruleOf(".sr-prod"), /color:\s*var\(--red\)/, "PROD stays red");
 });
 
-test("the reach box is painted on the desktop only (the phone hides it and never draws it)", () => {
-  assert.match(read("app.css"), /#spawn-plist,\s*#spawn-reach,\s*#spawn-ownlogin,\s*#spawn-foot-hint,\s*\.spawn-lbl-model\s*\{\s*display:\s*none;\s*\}/);
+test("the reach box is painted on the phone too (#143); the profile list and own-login stay desktop-only", () => {
+  assert.match(read("app.css"), /#spawn-plist,\s*#spawn-ownlogin,\s*#spawn-foot-hint,\s*\.spawn-lbl-model\s*\{\s*display:\s*none;\s*\}/);
   const sync = read("spawnpanel.js");
   const at = sync.indexOf("function syncSpawnPreview");
   const fn = sync.slice(at, sync.indexOf("\n}\n", at));
-  assert.ok(fn.indexOf("if (!spawnPanelOn())") < fn.indexOf("renderSpawnReach()"), "renderSpawnReach is behind the desktop gate");
+  assert.ok(fn.indexOf("renderSpawnReach()") < fn.indexOf("if (!spawnPanelOn())"), "renderSpawnReach is before the desktop gate");
   assert.match(sync.slice(sync.indexOf("function renderSpawnReach"), sync.indexOf("function paintReachRows")), /cwdFull:\s*spawnCwdFor\(w\)/);
 });
 
@@ -1040,11 +1040,24 @@ function captionPage(over) {
     onSpawnCwdChanged: () => { ctx.changed = (ctx.changed || 0) + 1; }, spawnWsNoteFor, spawnWsIdleNote,
     // applyProfileCwd's inputs: the box's text, the remembered last spawn, the roots, the tier, and the pure choice.
     $: (id) => (id === "spawn-ws-input" ? { value: picker.typed === null ? picker.v : picker.typed } : null),
-    loadLastSpawn: () => ctx.last, last: null, workspacesCache: WS, segValue: () => ctx.tier, spawnWhere: () => ({ runtime: ctx.tier }), tier: "host", spawnCwdReselect, spawnGroupHolds,
+    loadLastSpawn: () => ctx.last, last: null, workspacesCache: WS, segValue: () => ctx.tier, spawnWhere: () => ({ runtime: ctx.tier }), tier: "host", spawnCwdReselect, spawnGroupHolds, configCwd: "",
   }, over));
   vm.runInContext("let spawnWsSource = '', spawnWsPrefill = '';\n" + ["setSpawnCwd", "spawnWsCaption", "getCwd", "applyProfileCwd"].map(appFn).join("\n"), ctx);
   return { ctx, picker, state: () => Array.from(vm.runInContext("[spawnWsSource, spawnWsPrefill]", ctx)) };
 }
+
+test("a profile switch: the config's folder is re-chosen while untouched, and a folder the user typed stops claiming 'Default workspace'", () => {
+  const pg = captionPage({ configCwd: "/home/u/work" });
+  pg.ctx.profile = { name: "bash" };
+  pg.ctx.setSpawnCwd("/home/u/work", "config");
+  assert.strictEqual(pg.ctx.spawnWsCaption(3), "Default workspace · type to filter · ↵ to pick");
+  pg.ctx.applyProfileCwd(); // untouched: chosen again, still the config's folder
+  assert.deepStrictEqual(pg.state(), ["config", "/home/u/work"]);
+  pg.picker.v = "/home/u/mine"; // the user's own folder
+  pg.ctx.applyProfileCwd();
+  assert.deepStrictEqual(pg.state(), ["", "/home/u/work"], "the source claim is dropped, the folder stays");
+  assert.strictEqual(pg.picker.v, "/home/u/mine");
+});
 
 test("the caption names the source while the field still holds the prefilled value, on the desktop only", () => {
   const pg = captionPage();
@@ -1155,7 +1168,7 @@ test("New session builds its picker inline, with the last used folder and the so
   assert.match(init, /lastUsed:\s*\(\) =>[^}]*loadLastSpawn\(\)/);
   assert.match(init, /idleText:\s*spawnWsCaption\b/);
   const open = appFn("openSpawnDialog");
-  assert.match(open, /const choice = spawnCwdChoice\(\{ profile: currentProfile\(\), last, workspaces: workspacesCache, tier: spawnWhere\(\)\.runtime \|\| "", skipScratch: drawerDesktop\(\) \}\);/);
+  assert.match(open, /const choice = spawnCwdChoice\(\{ profile: currentProfile\(\), last, workspaces: workspacesCache, tier: spawnWhere\(\)\.runtime \|\| "", skipScratch: drawerDesktop\(\), configCwd \}\);/);
   assert.match(open, /setSpawnCwd\(choice\.cwd, choice\.source\);/);
   assert.match(open, /spawnWsPicker\.showIdleNote\(\)/);
   assert.ok(open.indexOf("setSpawnCwd(choice.cwd") < open.indexOf("spawnWsPicker.showIdleNote()"));
@@ -1324,13 +1337,20 @@ test("row without an id draws no glyph (the old shape), and a hostile id draws n
   }
 });
 
-test("desktop.css: the reach label without a glyph is indented 20px, the glyph has 6px after it, and nothing of it reaches the phone", () => {
+test("desktop.css: the reach label without a glyph is indented 20px, the glyph has 6px after it, and the phone's reach rules live only in its own block (#143)", () => {
   assert.match(ruleOf(".sr-k:not(.has-ic)"), /padding-left:\s*20px/);
   assert.match(ruleOf(".sr-k .ui-icon"), /margin-right:\s*6px/);
   assert.match(ruleOf(".sr-k.has-ic"), /white-space:\s*nowrap/);
   const all = stripC(read("desktop.css")), app = stripC(read("app.css"));
   assert.ok(all.indexOf(".sr-k:not(.has-ic)") > all.indexOf("@media (min-width: 701px) {"), "inside the desktop block");
-  assert.doesNotMatch(app, /\.sr-(k|grid)/, "the phone's stylesheet has no reach rule");
+  // The phone's own .sr-* rules (spawn-reach-phone.test.js) are inside a max-width: 700px block; none leaks out of it.
+  let outside = app;
+  for (let at = outside.indexOf("@media (max-width: 700px)"); at >= 0; at = outside.indexOf("@media (max-width: 700px)")) {
+    let depth = 0, i = outside.indexOf("{", at);
+    do { depth += outside[i] === "{" ? 1 : outside[i] === "}" ? -1 : 0; i++; } while (depth > 0);
+    outside = outside.slice(0, at) + outside.slice(i);
+  }
+  assert.doesNotMatch(outside, /\.sr-(k|grid)/, "no reach rule outside the phone's own block");
 });
 
 // #374: an acknowledged sso_direct connection says "Full access" from the server's full_access boolean, nothing else.
@@ -1607,4 +1627,24 @@ test("spawnSignIn: close and reopen clear the interval of each live watch, and a
   log.watches[2].onStop(10); // the watch stopped itself
   closed[1]();
   assert.deepStrictEqual(log.cleared, [8, 9], "a stopped watch is not cleared again");
+});
+
+test("spawnCwdChoice: the config's default_cwd comes after the profile's own and its last folder, before the first usable workspace", () => {
+  const p = { name: "claude" };
+  const c = "/home/u/work";
+  assert.deepStrictEqual(spawnCwdChoice({ profile: p, last: null, workspaces: WS, tier: "box", configCwd: c }), { cwd: c, source: "config" });
+  assert.deepStrictEqual(spawnCwdChoice({ profile: { ...p, default_cwd: "/home/u/d" }, workspaces: WS, tier: "box", configCwd: c }), { cwd: "/home/u/d", source: "profile" });
+  assert.deepStrictEqual(spawnCwdChoice({ profile: p, last: { agent: "claude", cwd: "/home/u/p" }, workspaces: WS, tier: "box", configCwd: c }), { cwd: "/home/u/p", source: "last" });
+  assert.deepStrictEqual(spawnCwdChoice({ profile: p, last: { agent: "bash", cwd: "/home/u/p" }, workspaces: WS, tier: "box", configCwd: c }), { cwd: c, source: "config" });
+  assert.deepStrictEqual(spawnCwdChoice({ profile: p, last: null, workspaces: WS, tier: "box", configCwd: "" }), { cwd: "/home/u/proj", source: "default" });
+});
+
+test("spawnWsNoteFor: a folder from the config says it is the default workspace", () => {
+  assert.strictEqual(spawnWsNoteFor("config", 3, "/home/u/work"), "Default workspace · type to filter · ↵ to pick");
+});
+
+test("spawnCwdReselect: a config prefill is the dialog's, so a profile switch chooses again", () => {
+  const o = { source: "config", prefill: "/home/u/work", cwd: "/home/u/work", text: "/home/u/work", profile: { name: "b", default_cwd: "/home/u/b" }, configCwd: "/home/u/work" };
+  assert.deepStrictEqual(spawnCwdReselect(o), { cwd: "/home/u/b", source: "profile" });
+  assert.strictEqual(spawnCwdReselect({ ...o, text: "/home/u/typed" }), null);
 });

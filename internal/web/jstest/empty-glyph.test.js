@@ -31,7 +31,7 @@ function page() {
   const ctx = vm.createContext({
     document: doc, console, profiles: [], boxRuntime: true, boxUnavailableReason: "", boxDaemonReason: "", metaLoaded: true,
     drawerDesktop: () => true, openSpawnDialog() {}, openSettings() {}, $: () => new Node("div", doc), setDisabledReason() {},
-    shortcutHint: () => "Ctrl+Shift+K", IS_MAC: false,
+    shortcutHint: () => "Ctrl+Shift+K", IS_MAC: false, emptyFirstStartLine: require("../static/deskshell.js").emptyFirstStartLine,
   });
   for (const f of ["icons.js", "iconmap.js", "svgicon.js"]) new vm.Script(read(f).replace(/^const /gm, "var "), { filename: f }).runInContext(ctx);
   vm.runInContext("function emptyHint() { return document.createElement('div'); }\n" + ["emptyEl", "emptyHero", "emptyNoneEl", "emptyFirstEl"].map((n) => fnSource(APP, n)).join("\n"), ctx);

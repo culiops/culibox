@@ -1,0 +1,215 @@
+"use strict";
+// #143: the phone's New session shows the "This agent will be able to" box, as the desktop does. Source level for the wiring (the
+// gate order in syncSpawnPreview, spawnPanelOpen, spawnCredsRefetch) and the CSS, and a vm run of renderSpawnReach over the fake
+// DOM for the painted rows. The browser check (390x800) is the controller's.
+const test = require("node:test");
+const assert = require("node:assert");
+const fs = require("node:fs");
+const path = require("node:path");
+const vm = require("node:vm");
+const { Node: FakeNode, Text } = require("./fakedom.js");
+// The real append takes strings (paintReachRows appends a label and a name as text); the shared fake takes nodes only.
+class Node extends FakeNode {
+  append(...cs) { super.append(...cs.map((c) => (typeof c === "string" ? new Text(c) : c))); }
+}
+const { reachRows, spawnBoxGate, spawnReachNeedsBox, spawnStoreLocked } = require("../static/spawnpreview.js");
+
+const STATIC = path.join(__dirname, "..", "static");
+const read = (f) => fs.readFileSync(path.join(STATIC, f), "utf8");
+
+// The text of the `{ ... }` that opens at `open` (the index of its "{"), braces balanced.
+function braced(src, open) {
+  let depth = 0;
+  for (let i = open; i < src.length; i++) {
+    if (src[i] === "{") depth++;
+    else if (src[i] === "}" && --depth === 0) return src.slice(open + 1, i);
+  }
+  throw new Error("unbalanced braces");
+}
+// A top-level function's source, from "function name(" to its closing brace at column 0.
+function fnSrc(file, name) {
+  const src = read(file);
+  const m = new RegExp("^(?:async )?function " + name + "\\(", "m").exec(src);
+  assert.ok(m, name + " is a top-level function of " + file);
+  const end = src.indexOf("\n}\n", m.index);
+  assert.ok(end > m.index, name + " ends at column 0");
+  return src.slice(m.index, end + 2);
+}
+const rulesOf = (css) => [...css.replace(/\/\*[\s\S]*?\*\//g, "").matchAll(/([^{}]+)\{([^{}]*)\}/g)].map((m) => ({ sel: m[1].trim().split(/\s*,\s*/), body: m[2].replace(/\s+/g, " ").trim() }));
+
+// Every `@media (max-width: 700px) { ... }` block of app.css, as one text.
+function phoneCss() {
+  const css = read("app.css");
+  let out = "";
+  for (const m of css.matchAll(/@media \(max-width: 700px\)\s*\{/g)) out += braced(css, m.index + m[0].length - 1) + "\n";
+  return out;
+}
+const phoneRule = (sel) => rulesOf(phoneCss()).filter((r) => r.sel.includes(sel)).map((r) => r.body).join(" ");
+
+test("app.css no longer hides #spawn-reach on the phone", () => {
+  const css = read("app.css");
+  assert.match(css, /#spawn-plist, #spawn-ownlogin, #spawn-foot-hint, \.spawn-lbl-model \{ display: none; \}/);
+  for (const r of rulesOf(css)) {
+    if (!/display:\s*none/.test(r.body)) continue;
+    for (const s of r.sel) {
+      if (!s.includes("#spawn-reach")) continue;
+      assert.ok(/:empty$|\[hidden\]$/.test(s), "#spawn-reach is hidden only when empty or [hidden]: " + s);
+    }
+  }
+});
+
+test("syncSpawnPreview paints the reach box before the desktop gate, and the profile list and own-login stay behind it", () => {
+  const fn = fnSrc("spawnpanel.js", "syncSpawnPreview");
+  const gate = fn.indexOf("if (!spawnPanelOn())");
+  assert.ok(gate > 0);
+  assert.ok(fn.indexOf("renderSpawnReach()") > 0 && fn.indexOf("renderSpawnReach()") < gate, "renderSpawnReach runs on the phone too");
+  assert.ok(fn.indexOf("renderSpawnOwnLogin()") > gate, "own-login is desktop-only");
+  assert.ok(fn.indexOf("spawnPlistSelect()") > gate, "the profile list is desktop-only");
+});
+
+test("spawnCredsRefetch and spawnPanelOpen read the credential state on the phone too; only the profile list is desktop-only", () => {
+  assert.ok(!/spawnPanelOn/.test(fnSrc("spawnpanel.js", "spawnCredsRefetch")), "no desktop guard on the credentials read");
+  const open = fnSrc("spawnpanel.js", "spawnPanelOpen");
+  const gate = open.indexOf("if (!spawnPanelOn()) return;");
+  assert.ok(gate > 0);
+  assert.ok(open.indexOf("spawnCredsRefetch()") > 0 && open.indexOf("spawnCredsRefetch()") < gate, "creds are read before the gate");
+  assert.ok(open.indexOf("renderSpawnPlist()") > gate, "the profile list is built behind the gate");
+});
+
+test("the phone's reach box has its own rules (a card, two columns, muted keys, a PROD chip, a warn row), and an empty box draws nothing", () => {
+  const box = phoneRule("#spawn-reach");
+  assert.match(box, /background:\s*var\(--panel\)/);
+  assert.match(box, /border:\s*1px solid var\(--border\)/);
+  assert.match(box, /padding:\s*\d+px \d+px/);
+  assert.match(phoneRule("#spawn-reach:empty"), /display:\s*none/, "no empty padded card");
+  assert.match(phoneRule(".sr-title"), /font-size:\s*12px/);
+  assert.match(phoneRule(".sr-title"), /font-weight:\s*600/);
+  assert.match(phoneRule(".sr-grid"), /grid-template-columns:\s*88px minmax\(0, 1fr\)/);
+  assert.match(phoneRule(".sr-row"), /display:\s*contents/);
+  assert.match(phoneRule(".sr-k"), /color:\s*var\(--muted\)/);
+  assert.match(phoneRule(".sr-v"), /color:\s*var\(--fg\)/);
+  assert.match(phoneRule(".sr-prod"), /color:\s*var\(--danger\)/, "PROD stays a red cue");
+  assert.match(phoneRule(".sr-prod"), /border:\s*1px solid var\(--danger\)/);
+  assert.match(phoneRule("#spawn-reach .c-red"), /color:\s*var\(--danger\)/, "the full-access part is red; .c-red is desktop.css's, so the phone needs its own");
+  assert.match(phoneRule(".sr-row.tone-warn .sr-v"), /color:\s*var\(--warn\)/, "the warn row uses --warn, never --warn-fg (an agent needs you)");
+});
+
+test("no phone .sr-* rule reads a desktop-only token (it would silently drop the declaration)", () => {
+  const desk = read("desktop.css");
+  const rootAt = desk.indexOf(":root {");
+  assert.ok(rootAt > 0, "desktop.css has a :root block");
+  const declared = (css) => new Set([...css.matchAll(/(--[a-z0-9-]+)\s*:/g)].map((m) => m[1]));
+  const deskRoot = declared(braced(desk, desk.indexOf("{", rootAt)));
+  const phoneHas = new Set([...declared(read("tokens.css")), ...declared(braced(read("app.css"), read("app.css").indexOf("{", read("app.css").indexOf(":root {")))) ]);
+  const deskOnly = [...deskRoot].filter((t) => !phoneHas.has(t));
+  assert.ok(deskOnly.includes("--red") && deskOnly.includes("--sp-2"), "the computed set holds the tokens the phone lacks: " + deskOnly.slice(0, 6));
+  for (const t of ["--panel", "--border", "--fg", "--muted", "--danger", "--warn"]) assert.ok(phoneHas.has(t), t + " exists on the phone");
+  let checked = 0;
+  for (const r of rulesOf(phoneCss())) {
+    if (!r.sel.some((s) => /\.sr-|#spawn-reach/.test(s))) continue;
+    checked++;
+    for (const m of r.body.matchAll(/var\(\s*(--[a-z0-9-]+)\s*(,)?/g)) {
+      if (!deskOnly.includes(m[1])) continue;
+      assert.ok(m[2], r.sel.join(", ") + " reads desktop-only " + m[1] + " with no fallback");
+    }
+  }
+  assert.ok(checked >= 8, "the phone .sr-* rules were found: " + checked);
+});
+
+test("both .sr-* rule sets point at each other, so a change is made in both", () => {
+  assert.match(read("desktop.css"), /app\.css's phone block/);
+  assert.match(read("app.css"), /desktop\.css's \.sr-\* rules/);
+});
+
+// ---- renderSpawnReach over a fake DOM ---------------------------------------------------------------------------
+
+const awsProfile = { name: "aws-ops", runtime: "box", runtime_asked: "box", bin: "claude", aws_connections: ["staging"], github_owners: ["culiops"] };
+const awscEntries = [{ name: "staging", prod: true, write_capable: true }];
+
+function page(over) {
+  const reach = new Node("div");
+  const acctRow = new Node("div"); acctRow.hidden = true;
+  const calls = [];
+  const ctx = vm.createContext(Object.assign({
+    console, Object, Array, String,
+    window: { innerWidth: 390 },
+    document: { createElement: (t) => new Node(t) },
+    mobileActive: (w) => Number(w) <= 700,
+    $: (id) => (id === "spawn-reach" ? reach : id === "spawn-account-row" ? acctRow : null),
+    profile: awsProfile, metaLoaded: true, boxRuntime: "runc", boxUnavailableReason: "", boxDaemonReason: "",
+    awscEntries, stEntries: [], bundleImports: [], spawnCreds: null,
+    currentProfile: () => ctx.profile,
+    spawnGateInput: () => ({ profile: ctx.profile, metaLoaded: ctx.metaLoaded, boxRuntime: ctx.boxRuntime, boxUnavailableReason: ctx.boxUnavailableReason, boxDaemonReason: ctx.boxDaemonReason, tier: "box" }),
+    spawnWhere: () => ({ runtime: "box" }),
+    spawnCurrentTier: () => "box",
+    spawnCwdFor: () => "/home/u/infra", shortPath: (p) => p.replace("/home/u", "~"),
+    spawnOwnLoginPicked: () => [],
+    iconOf: () => "", ICON_REACH: {}, uiIcon: () => new Node("svg"),
+    spawnBoxGate, spawnReachNeedsBox,
+    reachRows: (o) => { calls.push(o); return reachRows(o); },
+  }, over));
+  vm.runInContext(["spawnPanelEl", "renderSpawnReach", "paintReachRows"].map((n) => fnSrc("spawnpanel.js", n)).join("\n"), ctx);
+  return { ctx, reach, calls };
+}
+// What the box drew: the title, and one [key, value text] per row.
+const drawn = (box) => box.children.map((c) => (c.className === "sr-grid" ? c.children.map((r) => [r.children[0].textContent, r.children[1].textContent]) : c.textContent));
+
+test("renderSpawnReach on the phone asks reachRows for the phone's words and paints the same rows as the desktop", () => {
+  const locked = { store: { initialized: true, locked: true, platform: "linux" }, aws: [] };
+  assert.strictEqual(spawnStoreLocked(locked), true);
+  const on = (width) => {
+    const p = page({ window: { innerWidth: width } });
+    p.ctx.spawnCreds = locked;
+    p.ctx.renderSpawnReach();
+    return p;
+  };
+  const phone = on(390), desk = on(1280);
+  assert.strictEqual(phone.calls.length, 1);
+  assert.strictEqual(phone.calls[0].desktop, false);
+  assert.strictEqual(desk.calls[0].desktop, true);
+  const rows = (p) => drawn(p.reach)[1];
+  assert.ok(rows(phone).length >= 3, "files, aws and the store at least: " + JSON.stringify(rows(phone)));
+  const store = (r) => r.find((x) => x[0] === "Store");
+  assert.ok(store(rows(phone)) && /before spawn$/.test(store(rows(phone))[1]), JSON.stringify(store(rows(phone))));
+  assert.ok(/before starting$/.test(store(rows(desk))[1]));
+  const strip = (r) => r.map((x) => (x[0] === "Store" ? [x[0], x[1].replace(/spawn$|starting$/, "")] : x));
+  assert.deepStrictEqual(strip(rows(phone)), strip(rows(desk)), "the phone differs from the desktop only in the Store verb");
+  assert.strictEqual(drawn(phone.reach)[0], "This agent will be able to");
+  // The prod connection keeps its PROD tag, which the phone's CSS draws in --danger.
+  assert.ok(phone.reach.querySelector(".sr-prod"));
+});
+
+test("renderSpawnReach with no profile paints nothing (an empty box, which the phone's :empty rule hides) and does not throw", () => {
+  const p = page({ profile: null });
+  p.reach.append(new Node("div"));
+  assert.doesNotThrow(() => p.ctx.renderSpawnReach());
+  assert.strictEqual(p.reach.children.length, 0);
+  assert.strictEqual(p.calls.length, 0);
+});
+
+test("renderSpawnReach with a box-less machine paints the needs-a-box rows alone, not the host rows", () => {
+  const p = page({ boxRuntime: "", boxUnavailableReason: "Docker is not installed" });
+  assert.doesNotThrow(() => p.ctx.renderSpawnReach());
+  assert.strictEqual(p.calls.length, 0, "reachRows would describe the host");
+  const want = spawnReachNeedsBox("Docker is not installed").map((r) => [r.k, r.v]);
+  assert.deepStrictEqual(drawn(p.reach), ["This agent will be able to", want]);
+  assert.ok(p.reach.querySelector(".tone-warn"));
+});
+
+test("renderSpawnReach with the store locked and no creds answer yet does not throw and draws the box", () => {
+  for (const creds of [null, { store: { initialized: true, locked: true, platform: "linux" } }, { aws: null, store: null }]) {
+    const p = page();
+    p.ctx.spawnCreds = creds;
+    assert.doesNotThrow(() => p.ctx.renderSpawnReach(), JSON.stringify(creds));
+    const d = drawn(p.reach);
+    assert.strictEqual(d[0], "This agent will be able to");
+    assert.ok(d[1].length >= 1, "never a title over an empty grid");
+  }
+});
+
+test("the phone draws a row as a label and a value only: paintReachRows has no control in it (a Sign in button would be the desktop's)", () => {
+  const src = fnSrc("spawnpanel.js", "paintReachRows");
+  // Tripwire (Batch B's sign-in state, F14): when B adds a Sign in button or flow panel to paintReachRows it must draw only a text
+  // line on the phone (!spawnPanelOn()), and this test then moves to say so.
+  assert.ok(!/"button"|onclick|addEventListener/.test(src), "a control in paintReachRows must be desktop-only (spawnPanelOn())");
+});

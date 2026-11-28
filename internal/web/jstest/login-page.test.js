@@ -72,6 +72,7 @@ function load({ search = "", hash = "", headOnly = false } = {}) {
     err: new El("err", log, tagOf("err")),
     expired: new El("expired", log, tagOf("expired")),
     "err-field": new El("err-field", log, tagOf("err-field")),
+    "err-hint": new El("err-hint", log, tagOf("err-hint")),
     signing: new El("signing", log, tagOf("signing")),
     password: new El("password", log),
   };
@@ -117,6 +118,8 @@ function load({ search = "", hash = "", headOnly = false } = {}) {
   return { el, button, form, classes, location, replaced, log, pageshow, lines };
 }
 
+const TOKEN_HINT = "The login token is the file login.token in CuliBox's data dir; culibox doctor shows where that is.";
+
 test("the page has one head script and one body script", () => {
   assert.strictEqual(headScripts.length, 1, "the token-mode class is set by a <head> script, before first paint");
   assert.strictEqual(bodyScripts.length, 1);
@@ -133,6 +136,7 @@ test("the card's fixed copy", () => {
   assert.strictEqual(tagOf("err").text, "Wrong password or token.");
   assert.strictEqual(tagOf("expired").text, "Your login expired, sign in again.");
   assert.strictEqual(tagOf("signing").text, "Signing in…");
+  assert.strictEqual(tagOf("err-hint").text, TOKEN_HINT);
 });
 
 // Rewritten on purpose (UI plan 7, task 12, M8.8b): the wrong-credential line used to sit in a
@@ -160,6 +164,35 @@ test("?e=1 shows the error under the field too, marks the field invalid, and not
     assert.strictEqual(q.el.password.classList.contains("is-invalid"), false, search);
     assert.strictEqual(q.el.password.getAttribute("aria-invalid"), null, search);
   }
+});
+
+// U9-4: after a failed login the page says where the token is. /login is public, so the line is
+// fixed text (the file name and the doctor pointer), never a real path.
+test("?e=1 also shows where the login token is, on the phone and the desktop", () => {
+  const p = load({ search: "?e=1" });
+  assert.strictEqual(p.el["err-hint"].hidden, false);
+  assert.ok(bodyHtml.indexOf('id="err-hint"') > bodyHtml.indexOf('id="err-field"') && bodyHtml.indexOf('id="err-hint"') < bodyHtml.indexOf("<button"), "the hint sits under the field error, above the button");
+  // On the phone .field-error is display:none, so the hint must not be tied to it: it has its own
+  // rule outside the desktop block, and nothing there hides it.
+  const style = [...headHtml.matchAll(/<style[^>]*>([\s\S]*?)<\/style>/g)].map((m) => m[1]).join("\n").replace(/\/\*[\s\S]*?\*\//g, "");
+  const outside = style.slice(0, style.indexOf("@media (min-width: 701px)"));
+  assert.match(tagOf("err-hint").attrs, /class="hint"/);
+  assert.match(outside, /\.hint\s*\{[^}]*font-size/, "the hint has its own rule outside the desktop block");
+  assert.doesNotMatch(outside, /\.hint[^{]*\{[^}]*display:\s*none/, "and that rule does not hide it");
+  assert.doesNotMatch(outside, /\.field-error[^{]*\.hint|\.hint[^{]*\.field-error/, "the hint is not grouped with the field error that the phone hides");
+});
+
+test("the token hint starts hidden, and a plain visit or ?reason=expired never shows it", () => {
+  assert.match(tagOf("err-hint").attrs, /\bhidden\b/);
+  for (const search of ["", "?reason=expired", "?e=0", "?e=11"]) {
+    assert.strictEqual(load({ search }).el["err-hint"].hidden, true, JSON.stringify(search));
+  }
+});
+
+test("the token hint is fixed text: the file name and the doctor pointer, no path", () => {
+  assert.strictEqual(tagOf("err-hint").text, TOKEN_HINT);
+  assert.doesNotMatch(tagOf("err-hint").text, /\/|~/);
+  assert.doesNotMatch(tagOf("err-hint").text, /</, "plain text, no nested tags");
 });
 
 test("typing after a wrong guess clears the red border (the error is about the old value)", () => {
@@ -226,6 +259,13 @@ test("nothing from the URL reaches the DOM, and no HTML is ever written", () => 
   // And with a recognised one: only the page's own fixed strings are written (here: a hidden flag).
   const q = load({ search: "?reason=expired" });
   assert.deepStrictEqual(q.log, [["expired", "hidden", false]]);
+  assert.strictEqual(q.el["err-hint"].hidden, true, "the token hint stays hidden");
+  assert.strictEqual(q.el["err-hint"].textContent, TOKEN_HINT, "and its text is the page's own");
+  // ?e=1 with a hostile value elsewhere in the URL: the hint text is still only the fixed line.
+  const r = load({ search: "?e=1&reason=" + encodeURIComponent(evil), hash: "#x=" + evil });
+  assert.strictEqual(r.el["err-hint"].hidden, false);
+  assert.strictEqual(r.el["err-hint"].textContent, TOKEN_HINT);
+  assert.ok(!r.log.some((e) => e[1] === "textContent"), "no text is written to any element");
   for (const s of [...headScripts, ...bodyScripts]) {
     assert.doesNotMatch(s, /innerHTML|outerHTML|insertAdjacentHTML|document\.write|eval\(|new Function/);
     assert.doesNotMatch(s, /textContent\s*=\s*[^"'\n;]*location|\.value\s*=\s*[^;\n]*location\.search/);

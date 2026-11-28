@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/culiops/culibox/internal/abduco"
 	"github.com/culiops/culibox/internal/account"
 	"github.com/culiops/culibox/internal/box"
 	"github.com/culiops/culibox/internal/broker"
@@ -136,10 +137,12 @@ var sha256HexRe = regexp.MustCompile(`^[0-9a-f]{64}$`)
 // what the caller just sent (a workspace that cannot be contained, a directory
 // that belongs to a clone-mode box, a first message that was refused, an
 // account that cannot run the profile) or a containment remedy
-// (ErrBoxUnavailable: a command or path, never an env value) is shown;
-// anything else stays generic
-// and the detail goes to the server log only. None of these messages carries
-// the prompt text.
+// (ErrBoxUnavailable: a command or path, never an env value) is shown. Four
+// more classes whose reason is safe to show get a fixed sentence that names no
+// path, binary, account or profile (an unknown profile, a program that is not
+// installed, an account with no token, a session socket path that is too long).
+// Anything else stays generic, points at the log, and the detail goes to the
+// server log only. None of these messages carries the prompt text.
 func writeSpawnErr(w http.ResponseWriter, agent, home string, err error) {
 	log.Printf("spawn agent=%q: %v", agent, err)
 	switch {
@@ -190,10 +193,29 @@ func writeSpawnErr(w http.ResponseWriter, agent, home string, err error) {
 		errors.Is(err, launcher.ErrSecretUnresolved),
 		errors.Is(err, launcher.ErrAccountConflict):
 		writeErr(w, http.StatusBadRequest, err.Error())
+	case errors.Is(err, launcher.ErrUnknownAgent):
+		// Fixed: the wrapped error names the profile, which stays in the log above.
+		writeErr(w, http.StatusBadRequest, unknownAgentMsg)
+	case errors.Is(err, launcher.ErrBinNotFound):
+		// Fixed: the wrapped error names the profile and the binary, which stay in the log above.
+		writeErr(w, http.StatusBadRequest, launcher.ErrBinNotFound.Error())
+	case errors.Is(err, launcher.ErrAccountNoToken):
+		writeErr(w, http.StatusBadRequest, launcher.ErrAccountNoToken.Error())
+	case errors.Is(err, abduco.ErrSocketPathTooLong):
+		// Fixed: the wrapped error holds the session id and the byte counts.
+		writeErr(w, http.StatusBadRequest, abduco.ErrSocketPathTooLong.Error())
 	default:
-		writeErr(w, http.StatusBadRequest, "could not start session")
+		writeErr(w, http.StatusBadRequest, spawnFailedMsg)
 	}
 }
+
+// spawnFailedMsg is the generic spawn refusal: the reason is in the server log.
+// The prefix is matched by tests and kept stable.
+const spawnFailedMsg = "could not start session; the reason is in CuliBox's log (the terminal running culibox serve, or service.log in the data root)"
+
+// unknownAgentMsg is the spawn refusal for a profile that is gone, for example
+// one deleted in another tab after this page loaded.
+const unknownAgentMsg = "this profile no longer exists: reload the page and pick another"
 
 // profilesNewerSpawnMsg is the spawn refusal shown while profiles.json was
 // written by a newer CuliBox (#291); `culibox doctor` shows the versions.

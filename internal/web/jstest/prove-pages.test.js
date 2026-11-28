@@ -374,11 +374,24 @@ function auditEnv() {
   };
   const ctx = { document, window: { innerWidth: 1440 }, lastSessions: [], console, AbortController, fetch: async () => ({}) };
   vm.createContext(ctx);
-  for (const f of ["icons.js", "svgicon.js", "iconmap.js", "accessmodel.js", "auditmodel.js", "auditpage.js"]) new vm.Script(read(f), { filename: f }).runInContext(ctx);
+  for (const f of ["icons.js", "svgicon.js", "iconmap.js", "pending.js", "accessmodel.js", "auditmodel.js", "auditpage.js"]) new vm.Script(read(f), { filename: f }).runInContext(ctx);
   return { ctx, dlg, run: (code) => vm.runInContext(code, ctx), el: (id) => findId(dlg, id) };
 }
 
 const stripJsComments = (s) => s.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/.*$/gm, "");
+
+test("Audit's loading row is one cell holding the shared pending line; failed and empty rows keep their text", () => {
+  const { run, el } = auditEnv();
+  run('auData.events = []; auData.listState = "loading"; auPaintTable();');
+  const row = el("au-body").children[0];
+  assert.strictEqual(row.children.length, 1, "one cell");
+  const line = row.children[0].children[0];
+  assert.ok(line, "the cell holds a node");
+  assert.deepStrictEqual([...line.cls], ["pending-line", "pending-late"]);
+  assert.strictEqual(line.textContent, "Loading…");
+  run('auData.listState = "failed"; auPaintTable();');
+  assert.strictEqual(el("au-body").children[0].textContent, "Could not read the audit log.");
+});
 
 test("Audit controls mark the active item with aria-pressed, not .on", () => {
   const { run, el } = auditEnv();
@@ -1238,7 +1251,8 @@ function analyticsEnv(file = "analytics.js") {
     const q = /from=([\d-]+)&to=([\d-]+)/.exec(path);
     return Promise.resolve(q ? { from: q[1], to: q[2] } : {});
   };
-  const ctx = { document, window: { innerWidth: 1440 }, api, openDialog() {}, console };
+  // pending.js is a classic script the page loads first; its region is a stub here, and a test that looks at it swaps its own in.
+  const ctx = { document, window: { innerWidth: 1440 }, api, openDialog() {}, pendingRegion: () => () => {}, console };
   vm.createContext(ctx);
   // The page's icon scripts come first: the Tools card heads draw a glyph (#168 G3), as the browser has them in the shared scope.
   new vm.Script(ICON_SRC, { filename: "icons" }).runInContext(ctx);
@@ -1337,11 +1351,15 @@ test("the head names the window a range press asked for while it loads and after
   // A load that has not answered yet: the 7d window is in the head already, the body says Loading….
   let release;
   ctx.api = () => new Promise((r) => { release = r; });
+  const pending = [];
+  ctx.pendingRegion = (_c, text) => { const rec = [text, false]; pending.push(rec); return () => { rec[1] = true; }; };
   el("an-prange").onclick({ target: el("an-prange").elements[0] });
   const seven = `${run("AN.from")} → ${run("AN.to")}`;
   assert.notStrictEqual(seven, "2026-10-09 → 2026-11-07");
   assert.strictEqual(desc(), `API value of your Claude Code usage at list rates, not what a subscription bills · ${seven} (UTC)`, "the window being loaded, not the one before it");
-  assert.strictEqual(el("analytics-body").textContent, "Loading…");
+  // On the desktop page the body says nothing at 0 ms: the pending line comes after PENDING_DELAY_MS, only if the answer is slow.
+  assert.strictEqual(el("analytics-body").textContent, "");
+  assert.deepStrictEqual(pending, [["Loading…", false]], "a pending region on the body, not yet cleared");
   release({});
   await settle();
   // A load that fails: the body says so and the head still names the pressed window, not the last loaded one.
@@ -1352,6 +1370,36 @@ test("the head names the window a range press asked for while it loads and after
   assert.strictEqual(el("analytics-body").textContent, "Could not load analytics.");
   assert.strictEqual(desc(), `API value of your Claude Code usage at list rates, not what a subscription bills · ${ninety} (UTC)`);
   assert.notStrictEqual(ninety, seven);
+});
+
+test("anLoad: the pending line is cleared on every exit, and the phone modal keeps today's Loading… text with no pending region", async () => {
+  const { run, el, page, ctx } = analyticsEnv();
+  const regions = [];
+  ctx.pendingRegion = (_c, text) => { const rec = [text, false]; regions.push(rec); return () => { rec[1] = true; }; };
+  // Desktop page, answer ok then failure: the region is cleared both times.
+  page(true);
+  run('AN.from = "2026-10-09"; AN.to = "2026-11-07"; AN.data = null;');
+  await run("anLoad()");
+  ctx.api = () => Promise.reject(new Error("down"));
+  await run("anLoad()");
+  assert.deepStrictEqual(regions, [["Loading…", true], ["Loading…", true]]);
+  // A newer load clears an older load's line at once, so two lines never stack.
+  const releases = [];
+  ctx.api = () => new Promise((r) => releases.push(r));
+  regions.length = 0;
+  const first = run("anLoad()");
+  const second = run("anLoad()");
+  assert.deepStrictEqual(regions, [["Loading…", true], ["Loading…", false]], "the older one is cleared when the newer starts");
+  for (const r of releases) r({});
+  await first; await second;
+  assert.ok(regions.every((r) => r[1]));
+  // Phone: the text is there at once, as it always was, and no pending region is made.
+  page(false);
+  regions.length = 0;
+  ctx.api = () => new Promise(() => {});
+  run("anLoad()");
+  assert.strictEqual(el("analytics-body").textContent, "Loading…");
+  assert.deepStrictEqual(regions, []);
 });
 
 test("a phone modal's page nodes are never touched: anSyncPageControls is a no-op unless the dialog is the page", () => {

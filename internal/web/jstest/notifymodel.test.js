@@ -808,3 +808,18 @@ test("paneBarModel: no bar carries an exit code or a duration, and an unknown ki
   }
   assert.strictEqual(m.paneBarModel("nope", "", ""), null);
 });
+
+test("a background turn gives no notification, no title count and no chip cause", () => {
+  const S = { id: "b", name: "b", claude: true, activity: "waiting", need: "turn", background: true, attention: "background" };
+  const before = sess("b");
+  assert.deepEqual(m.notifyStep(m.notifyStep(null, [before], ctx()).next, [S], ctx()).notes, []);
+  assert.deepEqual(m.causeKeys(S), []);
+  assert.equal(m.titleState([S], { ok: true }, "", 1).title, "CuliBox");
+  assert.deepEqual(m.blockedCauses([S]), []);
+  const plain = Object.assign({}, S);
+  delete plain.background;
+  plain.attention = "done";
+  const done = run([before], [plain]);
+  assert.equal(done.notes.length, 1, "the same session without background is the Done note");
+  assert.equal(done.notes[0].tag, "ab:b:done");
+});

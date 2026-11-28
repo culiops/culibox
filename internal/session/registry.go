@@ -68,10 +68,12 @@ const regStaleAfter = 60 * time.Second
 // the fallback only with no entry (codex, an unreadable or drifted registry) or
 // a status we have not seen yet. Exit and detach always dominate.
 //
-// shell reads "working", not "your turn": the agent resumes by itself when the
-// background shell finishes, so a needs-you there is false and would fire a
-// second time at the real end of the turn. The UI has no distinct "background"
-// state, and adding one is a product call, not part of this fix (#77).
+// shell reads "working", not "your turn", for its first regStaleAfter of PTY
+// silence: the agent resumes by itself when the background shell finishes, so a
+// needs-you there is false and would fire a second time at the real end of the
+// turn (#77). Past that minute the PTY rule decides ("waiting", need "turn"),
+// and List marks that late case Info.Background so the UI shows it as its own
+// neutral state instead of a needs-you finished turn (backgroundTurn, #104).
 //
 // src is what decided: srcAgent (the registry) or srcPTY (the fallback); ""
 // for an exited or detached session.
@@ -99,6 +101,16 @@ const (
 	srcAgent = "agent"
 	srcPTY   = "pty"
 )
+
+// backgroundTurn reports a finished turn whose agent still says a background
+// task runs: the registry status is shell and the need List settled is "turn".
+// It never holds for an ask, a sign-in or a locked store (their need is not
+// "turn"), so a registry the agent can forge cannot hide a prompt with it; the
+// only thing a forged shell changes is a finished turn reading quieter. It does
+// not touch replyActivity or replyGate: replies are accepted exactly as before.
+func backgroundTurn(reg, need string) bool {
+	return reg == regStatusShell && need == "turn"
+}
 
 // replyActivity is the activity SendMessage's guard judges a reply by. Unlike
 // regActivity (what the dot shows), the registry may only TIGHTEN the PTY

@@ -13,6 +13,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
 const { iconStubs } = require("./iconpage.js");
+const { ASK_REPLIES_OFF_REASON, ASK_STRIP_REPLIES_OFF_REASON, ASK_STRIP_CUT_REPLIES_OFF_REASON } = require("../static/attention.js");
 
 const STATIC = path.join(__dirname, "..", "static");
 const read = (f) => fs.readFileSync(path.join(STATIC, f), "utf8");
@@ -108,7 +109,7 @@ function page(over) {
     window: { innerWidth: 1440 }, console, Promise, JSON, Date: { now: () => clock.now }, Set, Map, String, Array, Number, Object,
     setTimeout: clock.setTimeout, clearTimeout: clock.clearTimeout,
     showToast: (m, o) => toasts.push({ m, o }),
-    cardContent: att.cardContent, answerState: att.answerState, maskHint: att.maskHint, bashCommand: desk.bashCommand,
+    cardContent: att.cardContent, answerState: att.answerState, askStripReason: att.askStripReason, maskHint: att.maskHint, bashCommand: desk.bashCommand,
     sendState: peek.sendState, replyTextError: peek.replyTextError,
     lastSessions: [], pendingAnswers: new Set(), cardPeekCache: new Map(), cardAskSeen: new Map(), cardExpanded: new Set(),
     refreshSessions: () => Promise.resolve(),
@@ -151,7 +152,7 @@ test("F50: replies off, an ask strip has no Yes/No and says where to answer", ()
   const p = page({ repliesEnabled: false });
   const b = body(p, ASK, false);
   assert.strictEqual(yesNo(b).length, 0, "no Yes/No");
-  assert.deepStrictEqual(lines(b), ["git push origin main", "[acts]", "Answer in the terminal · remote replies are off"]);
+  assert.deepStrictEqual(lines(b), ["git push origin main", "[acts]", ASK_STRIP_REPLIES_OFF_REASON]);
   assert.ok(b.byClass("peek-why").length === 1, "the line is the strip's .peek-why");
   // Open terminal is still the way to answer.
   assert.deepStrictEqual(b.byClass("nacts")[0].buttons().map((x) => x.textContent), ["Open terminal"]);
@@ -161,6 +162,29 @@ test("F50: replies off, an ask strip has no Yes/No and says where to answer", ()
   // Not yet heard from /api/meta: no claim.
   const q = page({ repliesEnabled: undefined });
   assert.strictEqual(body(q, ASK, false).byClass("peek-why").length, 0);
+});
+
+test("#145: replies off, a cut command in the strip says it is cut and where replies are turned on", () => {
+  const cutAsk = "Bash(" + "x".repeat(74) + "…";
+  assert.strictEqual(Array.from(cutAsk).length, 80);
+  const s = { ...ASK, ask: cutAsk, ask_full: undefined };
+  const b = body(page({ repliesEnabled: false }), s, false);
+  assert.deepStrictEqual(lines(b), ["x".repeat(74) + "…", "[acts]", ASK_STRIP_CUT_REPLIES_OFF_REASON]);
+  // 79 runes with the ellipsis, and 80 or 79 runes without it, are not cuts.
+  for (const ask of ["Bash(" + "x".repeat(73) + "…", "Bash(" + "x".repeat(75), "Bash(" + "x".repeat(74)]) {
+    const t = body(page({ repliesEnabled: false }), { ...ASK, ask, ask_full: undefined }, false);
+    assert.strictEqual(t.byClass("peek-why")[0].textContent, ASK_STRIP_REPLIES_OFF_REASON, ask.length + " chars");
+  }
+});
+
+test("#145: the phone card (strip: false) keeps today's replies-off line, even for a cut ask", () => {
+  const cutAsk = "Bash(" + "x".repeat(74) + "…";
+  const p = page({ repliesEnabled: false });
+  const s = { ...ASK, ask: cutAsk, ask_full: undefined };
+  p.box.lastSessions = [s];
+  const b = p.box.renderNeedsBody(s, { strip: false });
+  assert.strictEqual(b.byClass("peek-why")[0].textContent, ASK_REPLIES_OFF_REASON);
+  assert.strictEqual(ASK_REPLIES_OFF_REASON, "Answer in the terminal · remote replies are off");
 });
 
 test("F51: replies on and collapsed, the reason Yes/No are disabled is a line, not only a tooltip", () => {
@@ -812,4 +836,9 @@ test("syncStrip: a send in flight does not keep a strip whose need has cleared o
   p.box.lastSessions = [];
   p.cell.syncStrip();
   assert.strictEqual(p.cell._strip, null, "the session is gone: the strip goes");
+});
+
+test("#104: buildNeedStrip draws the neutral .is-done strip for a finished turn and for a background turn", () => {
+  const src = fnSrc(read("tabs.js"), "buildNeedStrip");
+  assert.match(src, /model\.tone === "done" \|\| model\.tone === "background"\) strip\.classList\.add\("is-done"\)/);
 });

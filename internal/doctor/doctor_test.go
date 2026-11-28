@@ -876,3 +876,12 @@ func TestChecksAppendsTheCLICloneBranchRowsOnlyWhenSet(t *testing.T) {
 		t.Fatal("CloneBranches ran without a deadline")
 	}
 }
+
+func TestDoctor_RegistryNothingToCompareIsInfo(t *testing.T) {
+	in := input(t)
+	in.Home = t.TempDir()
+	out, _ := run(in)
+	if !strings.Contains(out, "INFO claude registry: nothing to compare") || strings.Contains(out, "WARN claude registry") {
+		t.Fatalf("registry row:\n%s", out)
+	}
+}

@@ -420,12 +420,14 @@ function paintReachRows(box, rows, opts) {
   box.replaceChildren(...kids);
 }
 
-// syncSpawnPreview: everything the desktop dialog derives from the form. Called
+// syncSpawnPreview: everything the dialog derives from the form. Called
 // from the places the form already re-derives itself (profile change, tier or
-// workspace change, account change), so it never needs a poll. A no-op on mobile.
+// workspace change, account change), so it never needs a poll. The reach box is
+// the phone's too (#143); the profile list, own-login and the name placeholder are the desktop's.
 function syncSpawnPreview() {
   syncSpawnGate();
   syncSpawnCopyLine();
+  renderSpawnReach();
   const nm = $("sess-name");
   if (!spawnPanelOn()) {
     if (nm && nm.placeholder !== SPAWN_NAME_DEFAULT_PLACEHOLDER) nm.placeholder = SPAWN_NAME_DEFAULT_PLACEHOLDER;
@@ -433,7 +435,6 @@ function syncSpawnPreview() {
   }
   spawnPlistSelect();
   renderSpawnOwnLogin();
-  renderSpawnReach();
   if (nm) nm.placeholder = spawnNamePlaceholder(getCwd());
 }
 
@@ -523,13 +524,12 @@ async function spawnSignIn(profile) {
 function spawnPanelOpen() {
   spawnSSOReset();
   syncSpawnPreview();
+  spawnCredsRefetch(); // the phone's reach box has a Store row too
   if (!spawnPanelOn()) return;
   renderSpawnPlist();
-  spawnCredsRefetch();
 }
 
 async function spawnCredsRefetch() {
-  if (!spawnPanelOn()) return;
   const seq = ++spawnCredsSeq;
   let got = null;
   try {

@@ -2227,14 +2227,16 @@ async function restartSession(s, trigger) {
 }
 
 // restartNeedsCopy: the restart of a session in a git folder was refused (needs_copy). The conversion dialog; when the profile holds
-// its copy, the same agent, name, options and account start there as a new session (an ended in-place session cannot come back).
+// its copy (or the dialog made a new profile for it, r.profile), the same agent, name, options and account start there as a new
+// session (an ended in-place session cannot come back).
 async function restartNeedsCopy(s, refusal) {
   const prof = profiles.find((x) => x.name === s.agent);
   const r = await copyDialogRun(refusal, { profileName: s.agent, profile: prof, home: window.HOME_DIR || "", hostOk: false });
   if (!r || r.host) return;
   try {
     await spawnSession(spawnPayload({
-      agent: s.agent, name: s.name, cwd: r.dir, options: s.options || {}, runtime: "box", clone: true, account: s.account || "", profile: prof,
+      agent: r.profile || s.agent, name: s.name, cwd: r.dir, options: s.options || {}, runtime: "box", clone: true, account: s.account || "",
+      profile: profiles.find((x) => x.name === (r.profile || s.agent)) || prof,
     }));
   } catch (e) {
     showToast("Start failed: " + e.message, { error: true });
@@ -3198,7 +3200,7 @@ function renderNeedsBody(s, opts) {
   body.appendChild(acts);
   // The one line that says why an ask has no live Yes/No (answerState): replies
   // off (F50), not expanded yet (F51), or a prompt too long to show here.
-  const askWhy = ans.note || ans.reason;
+  const askWhy = inStrip ? askStripReason(s, ans.note || ans.reason) : (ans.note || ans.reason);
   if (askWhy) {
     const why = document.createElement("span");
     why.className = "peek-why";
@@ -4230,7 +4232,7 @@ function initNotifyToggle(refused) {
   const avail = notifyAvailability(window.isSecureContext, perm);
   cb.disabled = !avail.enabled;
   cb.checked = avail.enabled && notifyChecked(notifyWanted(), perm);
-  const copy = notifyRowCopy(avail.state, cb.checked, window.location.origin, perm);
+  const copy = notifyRowCopy(avail.state, cb.checked, window.location.origin, perm, globalThis.listensOnLoopback === true);
   if (refused && avail.state === "ready") copy.helper = "Permission was not granted, so notifications stay off.";
   paintNotifyWhy(why, copy, () => {
     initNotifyToggle();
@@ -4510,6 +4512,23 @@ async function loadProfiles(retry = true) {
 function currentProfile() {
   return profiles.find((p) => p.name === $("agent").value);
 }
+// spawnAdoptProfile: the copy dialog made a new profile and the New session dialog is to start it. refreshProfilesQuiet rebuilt the
+// profile list but not #agent, so the option is added here and picked. No change event: its handler runs renderOptions, which would
+// reset the option picks the user made in this dialog; the seg, the list and the cards are redrawn directly. The next loadProfiles
+// rebuilds the select from the list as usual.
+function spawnAdoptProfile(name) {
+  const sel = $("agent");
+  if (!sel || !name) return;
+  if (!Array.from(sel.options).some((o) => o.value === name)) {
+    const o = document.createElement("option");
+    o.value = name; o.textContent = name;
+    sel.append(o);
+  }
+  sel.value = name;
+  renderProfileSeg();
+  renderSpawnPlist();
+  renderTierPick();
+}
 // renderProfileSeg keeps the segmented Profile control (D5) in sync with the
 // canonical <select id="agent">: every other reader (currentProfile, the
 // spawn request's own req.agent, syncRuntimeField/applyProfileCwd) still goes
@@ -4752,11 +4771,11 @@ function applyProfileCwd() {
   if (!p.default_cwd) {
     const again = spawnCwdReselect({
       source: spawnWsSource, prefill: spawnWsPrefill, cwd: getCwd(), text: $("spawn-ws-input").value,
-      profile: p, last: loadLastSpawn(), workspaces: workspacesCache, tier: spawnWhere().runtime || "", skipScratch: drawerDesktop(),
+      profile: p, last: loadLastSpawn(), workspaces: workspacesCache, tier: spawnWhere().runtime || "", skipScratch: drawerDesktop(), configCwd,
     });
     if (!again) {
       // The folder stays (the user's), and it is no more the previous source's: the help line must stop claiming it.
-      if (spawnWsSource === "profile" || spawnWsSource === "last") {
+      if (spawnWsSource === "profile" || spawnWsSource === "last" || spawnWsSource === "config") {
         spawnWsSource = "";
         if (spawnWsPicker && drawerDesktop()) spawnWsPicker.showIdleNote();
       }
@@ -6206,7 +6225,7 @@ async function loadWorkspaces() {
 // search text, lives with the factory.
 let spawnWsPicker = null;
 
-// Where the field's prefilled value came from (spawnCwdChoice's source: "profile", "last", "default") and what that value
+// Where the field's prefilled value came from (spawnCwdChoice's source: "profile", "last", "config", "default") and what that value
 // was. On the desktop the help line under the field names the source for as long as the field still holds that value
 // (frames M4.1 and M4.2); a pick or typing something else drops it. "" is no claim (a Duplicate's folder, a carried-over one).
 let spawnWsSource = "", spawnWsPrefill = "";
@@ -6421,6 +6440,9 @@ let cloneUnavailable = "";
 // box-less instance and before meta loads, so "no containment here" may only be
 // concluded after a positive answer (see readForm); until then it fails closed.
 let metaLoaded = false;
+// configCwd: the config's top-level default_cwd (/api/meta default_cwd, the folder `culibox init` asked for), "" when
+// unset. New session opens on it when the profile has no folder of its own and was not started before (spawnCwdChoice).
+let configCwd = "";
 
 // The last spawn is remembered only to PRE-FILL the form, never to act on its
 // own: the form is always shown, so a stale value can be seen and changed
@@ -6853,7 +6875,7 @@ async function openSpawnDialog(preselectAgent, prefill) {
   // last cwd that is unusable on this tier is still restored; the warning below
   // names why, so choosing box vs. host stays the user's call, not a silent discard.
   // The source rides along: the help line under the field names it.
-  const choice = spawnCwdChoice({ profile: currentProfile(), last, workspaces: workspacesCache, tier: spawnWhere().runtime || "", skipScratch: drawerDesktop() });
+  const choice = spawnCwdChoice({ profile: currentProfile(), last, workspaces: workspacesCache, tier: spawnWhere().runtime || "", skipScratch: drawerDesktop(), configCwd });
   setSpawnCwd(choice.cwd, choice.source);
   if (prefill) {
     // A group's + names a workspace and no profile: that is not a profile gone missing, so no toast.
@@ -6885,7 +6907,19 @@ function emptyStateInput() {
     sessions: sessionsLoaded && bootRestoreDone ? lastSessions : null,
     profiles: profilesLoaded ? profiles : null,
     recent: readRecent(deskStorage()),
+    // Nothing was ever started in this browser: with bare config profiles that is the first run right after `culibox init`.
+    fresh: !loadLastSpawn() && readRecent(deskStorage()).length === 0,
+    startTier: firstStartTier(),
   };
+}
+
+// firstStartTier: the tier New session opens on, for Welcome step 1: the effective runtime of the profile
+// pickSpawnProfile names ("box" after init, "host" on a zero-config instance); "" before profiles load.
+function firstStartTier() {
+  if (!profilesLoaded || !Array.isArray(profiles)) return "";
+  const name = pickSpawnProfile(profiles, loadLastSpawn(), window.shellProfile || "");
+  const p = profiles.find((x) => x.name === name);
+  return p && typeof p.runtime === "string" ? p.runtime : "";
 }
 
 function emptyEl(tag, cls, text) {
@@ -6940,7 +6974,7 @@ function emptyNoneEl(m) {
   return root;
 }
 
-function emptyFirstEl() {
+function emptyFirstEl(m) {
   const root = emptyEl("div", "placeholder empst empst-first");
   root.append(
     emptyHero("first"),
@@ -6988,7 +7022,7 @@ function emptyFirstEl() {
     step2.append(why);
   }
   steps.append(
-    step(1, "Start an agent", "Claude Code on this machine, in a folder you choose. Works now.", "New session", "pbtn", () => openSpawnDialog()),
+    step(1, "Start an agent", emptyFirstStartLine({ tier: m && m.startTier, metaLoaded, boxRuntime, daemonReason: boxDaemonReason }), "New session", "pbtn", () => openSpawnDialog()),
     step2,
     step(3, "Connect your cloud", "AWS SSO, or GitHub (an App or a token). Read-only by default; you choose where agents may write.", "Add credentials", "btn",
       () => openSettings("creds")),
@@ -7006,14 +7040,14 @@ function desktopEmptyState() {
   const m = emptyStateModel(emptyStateInput());
   if (!m.kind) return null;
   emptyShownKey = emptyStateKey(m);
-  return m.kind === "first" ? emptyFirstEl() : emptyNoneEl(m);
+  return m.kind === "first" ? emptyFirstEl(m) : emptyNoneEl(m);
 }
 
 function emptyStateKey(m) {
   return JSON.stringify([m.kind, metaLoaded, !!boxRuntime, boxRuntime ? boxDaemonReason : boxUnavailableReason, m.profiles.map((n) => {
     const p = profiles.find((x) => x.name === n);
     return [n, p ? profileTouchLine(p, metaLoaded ? boxRuntime : undefined) : ""];
-  })]);
+  }), m.startTier || ""]);
 }
 
 // refreshEmptyState: the poll, a profile load or the meta answer changed what
@@ -7170,6 +7204,7 @@ async function spawnNeedsCopy(refusal) {
     setSpawnCwd(refusal.repo, "");
     onSpawnCwdChanged();
   }
+  if (r.profile) spawnAdoptProfile(r.profile);
   return r;
 }
 
@@ -7233,7 +7268,7 @@ $("spawn").addEventListener("submit", async (ev) => {
   // this signed-in browser). Duplicate, the bearer API and scripts never send it, nor does the phone (spawnAddsRoot).
   if (spawnAddsRoot()) req.add_root = true;
   if (copied) {
-    Object.assign(req, { runtime: "box", clone: true, cwd: copied.dir });
+    Object.assign(req, { runtime: "box", clone: true, cwd: copied.dir }, copied.profile ? { agent: copied.profile } : {});
     delete req.host_own_login; // a Box clone has no machine login to take
   }
   const draft = $("spawn-prompt").value;
@@ -7287,7 +7322,7 @@ $("spawn").addEventListener("submit", async (ev) => {
         const made = await spawnNeedsCopy(e.body);
         if (!made) break;
         spawnBusyAgain();
-        toSend = Object.assign({}, req, { runtime: "box", clone: true, cwd: made.dir });
+        toSend = Object.assign({}, req, { runtime: "box", clone: true, cwd: made.dir }, made.profile ? { agent: made.profile } : {});
         again = true;
       }
     }
@@ -8200,6 +8235,7 @@ async function currentShellProfile() {
     window.shellProfile = (meta && meta.shell_profile) || "";
     boxRuntime = (meta && meta.box_runtime) || "";
     metaLoaded = true;
+    configCwd = (meta && meta.default_cwd) || "";
     cloneUnavailable = (meta && meta.clone_unavailable) || "";
     boxUnavailableReason = (meta && meta.box_unavailable_reason) || "";
     boxDaemonReason = (meta && meta.box_daemon_reason) || "";
@@ -8374,11 +8410,14 @@ initMobileShell();
     const meta = await api("/api/meta");
     // Whether replies are on gates every reply surface; closed until this answers.
     globalThis.repliesEnabled = !!(meta && meta.replies === true);
+    // Whether the server listens on loopback: Settings' notification steps name 127.0.0.1 only then (#207).
+    globalThis.listensOnLoopback = !!(meta && meta.loopback_bind === true);
     // Quick-shell profile first: it is independent of the env badge, so it must
     // be captured before the no-badge early return below.
     window.shellProfile = (meta && meta.shell_profile) || "";
     boxRuntime = (meta && meta.box_runtime) || "";
     metaLoaded = true;
+    configCwd = (meta && meta.default_cwd) || "";
     cloneUnavailable = (meta && meta.clone_unavailable) || "";
     boxUnavailableReason = (meta && meta.box_unavailable_reason) || "";
     boxDaemonReason = (meta && meta.box_daemon_reason) || "";

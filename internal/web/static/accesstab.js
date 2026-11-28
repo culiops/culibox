@@ -683,8 +683,10 @@ function accEventsCard(m, d, nowMs, sid) {
   full.onclick = () => openAudit({ session: sid });
   card.appendChild(accCardHead("Recent credential events", accEl("span", "t-sm muted", "Last " + ACCESS_EVENTS + " ·"), full));
   if (!m.events.length) {
-    const msg = d && d.failed && !d.loaded ? "Could not read the credential log." : d && d.loaded ? "No credential events yet." : "Loading…";
-    card.appendChild(accEl("div", "ac-empty", msg));
+    const loading = !(d && (d.loaded || d.failed));
+    const empty = accEl("div", "ac-empty", loading ? undefined : d.failed && !d.loaded ? "Could not read the credential log." : "No credential events yet.");
+    if (loading) empty.appendChild(pendingLine("Loading…"));
+    card.appendChild(empty);
     return card;
   }
   const table = accEl("table", "tbl ac-tbl");

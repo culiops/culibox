@@ -46,6 +46,9 @@ const (
 	Pass = "PASS"
 	Warn = "WARN"
 	Fail = "FAIL"
+	// Info is a row with nothing to check and nothing to act on; it never
+	// changes the exit code.
+	Info = "INFO"
 )
 
 // probeRoot is where the roundtrip probe makes its throwaway dir. /tmp keeps
@@ -695,7 +698,7 @@ func checkClaudeRegistry(home string) []Result {
 		out = append(out, Result{st, "claude registry", fmt.Sprintf("pid %d: claude=%s culibox=%s match=%v", e.Pid, theirs, ours, match)})
 	}
 	if len(out) == 0 {
-		return []Result{{Warn, "claude registry", "no running Claude Code session to compare; start `claude` in another terminal and rerun"}}
+		return []Result{{Info, "claude registry", "nothing to compare: no Claude Code session is running (start one and rerun doctor to check transcript attribution)"}}
 	}
 	return out
 }

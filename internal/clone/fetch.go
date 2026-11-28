@@ -418,7 +418,7 @@ func Fetch(ctx context.Context, g Git, d Docker, r FetchRequest) (res FetchResul
 	if unverified != "" {
 		if !r.AllowOldHistory {
 			msg := fmt.Sprintf("clone fetch: this clone's history is unverified (created before refresh tracking); "+
-				"recreate the clone, or pass -allow-old-history once you have checked %s", r.Branch)
+				"start the clone over (docs/CLONE-MODE.md, \"Starting a clone over\"), or pass -allow-old-history once you have checked %s", r.Branch)
 			if recErr != nil {
 				msg += " (" + unverified + ")"
 			}
@@ -487,7 +487,7 @@ func Fetch(ctx context.Context, g Git, d Docker, r FetchRequest) (res FetchResul
 	}
 	if n == 0 {
 		return res, refused(ReasonRefused, fmt.Errorf("clone fetch: refusing %s: it shares no history with %s in %s (the bundle has no prerequisite commits). "+
-			"In the box: git rebase origin/%s, or recreate the clone", r.Branch, r.Base, c.Of, rebase))
+			"In the box: git rebase origin/%s, or start the clone over (docs/CLONE-MODE.md, \"Starting a clone over\")", r.Branch, r.Base, c.Of, rebase))
 	}
 
 	// 6b. git does not fsck the objects of a bundle fetch (measured, git 2.43:
@@ -582,7 +582,7 @@ func Fetch(ctx context.Context, g Git, d Docker, r FetchRequest) (res FetchResul
 		if hit != "" {
 			if !r.AllowOldHistory {
 				return res, refused(ReasonRefused, fmt.Errorf("clone fetch: refusing %s: it carries history host %s no longer has (recorded tip %s is an ancestor of %s). "+
-					"In the box: git rebase origin/%s, or recreate the clone. The refused objects stay unreachable in %s until git gc; "+
+					"In the box: git rebase origin/%s, or start the clone over (docs/CLONE-MODE.md, \"Starting a clone over\"). The refused objects stay unreachable in %s until git gc; "+
 					"a push sends only reachable objects, so do not point a ref at them.", r.Branch, bb, hit[:12], r.Branch, bb, c.Of))
 			}
 			overridden = append(overridden, fmt.Sprintf("recorded tip %s of host %s is an ancestor of %s", hit[:12], bb, r.Branch))

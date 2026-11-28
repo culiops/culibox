@@ -40,7 +40,7 @@ const NOTIFY_PREF_DEFAULTS = { master: true, block: true, done: true, ended: tru
 const NOTIFY_BATCH_MIN = 3;
 const NOTIFY_TOOL_MAX = 40;
 
-// notifyClassOf: "block" | "done" | "" (exited sessions are "").
+// notifyClassOf: "block" | "done" | "background" | "" (exited sessions are ""). Only block and done notify.
 function notifyClassOf(s) {
   return nmDep("attentionClass")(s);
 }

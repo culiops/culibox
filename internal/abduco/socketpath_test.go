@@ -1,12 +1,29 @@
 package abduco
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
 )
+
+func TestCheckSocketPathTooLongIsTheSentinel(t *testing.T) {
+	err := CheckSocketPath("/tmp/"+strings.Repeat("d", 120), "u", "claude-1", "h")
+	if !errors.Is(err, ErrSocketPathTooLong) || !strings.Contains(err.Error(), "claude-1") {
+		t.Fatalf("got %v", err)
+	}
+	if !strings.Contains(err.Error(), "abduco_socket_dir") {
+		t.Fatalf("the remedy words must stay in the logged text: %v", err)
+	}
+	if strings.Contains(ErrSocketPathTooLong.Error(), "/tmp") || strings.Contains(ErrSocketPathTooLong.Error(), "claude") {
+		t.Fatalf("the sentinel text must carry no path or session id: %q", ErrSocketPathTooLong)
+	}
+	if err := CheckSocketPath("/tmp/s", "u", "claude-1", "h"); err != nil {
+		t.Fatalf("a short path must pass: %v", err)
+	}
+}
 
 func TestSocketPathFormula(t *testing.T) {
 	got := SocketPath("/tmp/s", "alice", "claude-1", "mbp.local")

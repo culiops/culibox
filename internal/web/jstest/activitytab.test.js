@@ -45,7 +45,7 @@ function page() {
   };
   box.globalThis = box;
   const ctx = vm.createContext(box);
-  for (const f of ["icons.js", "svgicon.js", "iconmap.js", "attribution.js", "duration.js", "activitymodel.js", "activitytab.js"]) {
+  for (const f of ["icons.js", "svgicon.js", "iconmap.js", "attribution.js", "duration.js", "pending.js", "activitymodel.js", "activitytab.js"]) {
     new vm.Script(fs.readFileSync(path.join(STATIC, f), "utf8"), { filename: f }).runInContext(ctx);
   }
   return { box, doc, host: doc.createElement("div") };
@@ -507,6 +507,10 @@ test("before the first reply the table says Loading…, and the Files card shows
   box.lastSessions = [claude("s1")];
   box.paneViewRenderers.activity(host, "s1");
   assert.match(rowsOf(host)[0].textContent, /Loading…/);
+  const line = rowsOf(host)[0].querySelector(".pending-line");
+  assert.ok(line, "the table's loading row holds the shared pending line");
+  assert.strictEqual(line.textContent, "Loading…");
+  assert.ok(classes(line).includes("pending-late"), "shown after the delay by CSS, no timer");
   const files = host.querySelectorAll(".act-side section.card")[1];
   assert.strictEqual(files.querySelector(".card-head h2").textContent, "Files changed");
   assert.strictEqual(files.querySelector(".card-head .t-sm.muted.tnum").textContent, "—");

@@ -1459,14 +1459,19 @@
     /* The Spawn button predates .busy and has never dimmed; keep its pixels. */
     #spawn .busy { opacity: 1; }
     .pending-line { font-size: 12px; color: var(--muted); padding: 4px 0; }
+    /* pendingLine (pending.js): painted with the content but shown only after PENDING_DELAY_MS (300), by an animation delay
+       instead of a timer, so a painter that rebuilds its DOM on every repaint needs no timer that dies with the node. */
+    .pending-late { opacity: 0; animation: pending-late-in 0s linear 300ms forwards; }
+    @keyframes pending-late-in { to { opacity: 1; } }
     /* In the file tree the line is a row among rows: the tree's own font, the
        row padding, and --ft-indent (set by ftRenderDir to the width of the
        branch prefix) so it sits where the children will appear. */
     #filetree .pending-line { font-size: inherit; padding: .11lh .55ch .11lh calc(.55ch + var(--ft-indent, 0ch)); }
     /* Desktop-only parts of the New session dialog (desktop.css shows them above
-       700px): the profile list, the reach box, the footer hint, and the "Model ·"
-       lead of the Effort label. Not rendered at all on a phone. */
-    #spawn-plist, #spawn-reach, #spawn-ownlogin, #spawn-foot-hint, .spawn-lbl-model { display: none; }
+       700px): the profile list, the own-login choice, the footer hint, and the "Model ·"
+       lead of the Effort label. Not rendered at all on a phone. The reach box is the
+       phone's too (#143): its phone rules are in the max-width: 700px block below. */
+    #spawn-plist, #spawn-ownlogin, #spawn-foot-hint, .spawn-lbl-model { display: none; }
     /* The tier cards, the account hint and the desktop label of the Where it runs row: desktop only, like the rule above (desktop.css shows them). */
     #tierpick, #spawn-acct-hint, #runtime-row .tp-lbl { display: none; }
     /* Desktop-only parts of the Settings page (desktop.css shows them on the
@@ -2927,6 +2932,23 @@
       #settings-modal:not(.as-page) #vmfolders .vmf-asktitle { display: block; }
       #settings-modal:not(.as-page) #vmfolders .vmf-fieldbox > .dlg-err { color: var(--danger); }
       #spawn input.is-invalid { border-color: var(--danger); }
+      /* The reach box ("This agent will be able to", #143): what reachRows says, as a card like the sheet's other blocks. The same
+         .sr-* classes as desktop.css's reach box, which has its own rules (desktop.css's .sr-* rules); keep the two in step. Only
+         tokens the phone has (the desktop-only --red, --sp-*, --t-* do not exist here and would silently drop the declaration),
+         so literal px. An empty box draws no card. */
+      #spawn-reach { display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; background: var(--panel); border: 1px solid var(--border); min-width: 0; }
+      #spawn-reach:empty { display: none; }
+      .sr-title { font-size: 12px; font-weight: 600; color: var(--fg); }
+      .sr-grid { display: grid; grid-template-columns: 88px minmax(0, 1fr); column-gap: 12px; row-gap: 4px; align-items: baseline; }
+      .sr-row { display: contents; }
+      .sr-k { font-size: 12px; color: var(--muted); }
+      .sr-k.has-ic { white-space: nowrap; }
+      .sr-k .ui-icon { margin-right: 6px; }
+      .sr-k:not(.has-ic) { padding-left: 20px; }
+      .sr-v { min-width: 0; overflow-wrap: anywhere; font-size: 13px; color: var(--fg); }
+      #spawn-reach .c-red { color: var(--danger); }
+      .sr-row.tone-warn .sr-v { color: var(--warn); }
+      .sr-prod { margin: 0 6px; padding: 0 5px; border: 1px solid var(--danger); border-radius: var(--r-chip, 3px); font-size: 11px; font-weight: 600; letter-spacing: .05em; color: var(--danger); }
       #spawn-ws-row.ns-on > #spawn-ws-note { display: none; }
       #settings-modal:not(.as-page) #vmfolders .hint { margin-top: 0; }
       #settings-modal:not(.as-page) #vmfolders .vmf-ptitle { display: flex; align-items: center; gap: 8px; font-weight: 700; margin-top: 14px; }
