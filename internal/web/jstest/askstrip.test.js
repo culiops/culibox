@@ -627,9 +627,9 @@ test("F63 (U3): a session that stopped taking replies is not typed into", async 
   sessions[0].replyable = false; // revoked between the sign-in and the press
   await run();
   assert.deepStrictEqual(p.sent, []);
-  assert.deepStrictEqual(p.toasts, ["Replies are not enabled for this session."]);
+  assert.deepStrictEqual(p.toasts, ["This session does not take replies."], "not replyable");
   assert.strictEqual(p.toastOpts[p.toastOpts.length - 1].error, true);
-  // an ended session, a session that left the list, and replies off server-side are the same
+  // an ended session, a session that left the list, and replies off server-side each say their own cause
   p.toasts.length = 0;
   sessions[1].exited = true;
   await p.api.ssoRetry("g");
@@ -638,7 +638,12 @@ test("F63 (U3): a session that stopped taking replies is not typed into", async 
   sessions[0].replyable = true;
   await p.api.ssoRetry("a");
   assert.deepStrictEqual(p.sent, []);
-  assert.strictEqual(p.toasts.length, 3);
+  assert.deepStrictEqual(p.toasts, ["That session has stopped.", "That session is gone.", "Replies are not enabled for this session."]);
+  // replies off wins over a gone or stopped session: it is the one thing the user can change
+  p.toasts.length = 0;
+  await p.api.ssoRetry("g");
+  await p.api.ssoRetry("gone");
+  assert.deepStrictEqual(p.toasts, ["Replies are not enabled for this session.", "Replies are not enabled for this session."]);
 });
 
 test("buildSSODoneLine (U3): the kept line carries Tell it to retry only where replies are taken", () => {

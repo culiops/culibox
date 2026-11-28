@@ -3458,7 +3458,11 @@ const ssoRetriesSending = new Set();
 async function ssoRetry(id) {
   const s = lastSessions.find((x) => x.id === id);
   if (!ssoRetryOffer(s)) {
-    showToast("Replies are not enabled for this session.", { error: true });
+    // Say which: replies off for everyone, the session left the list, it ended, or it never opted in to replies.
+    showToast(globalThis.repliesEnabled !== true ? "Replies are not enabled for this session."
+      : !s ? "That session is gone."
+        : s.exited ? "That session has stopped."
+          : "This session does not take replies.", { error: true });
     return;
   }
   if (ssoRetriesSending.has(id)) return;
