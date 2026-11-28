@@ -826,7 +826,7 @@ class RNode {
 }
 function reachPanel() {
   const vm = require("node:vm");
-  const ctx = vm.createContext({ document: { createElement: (t) => new RNode(t), createElementNS: (ns, t) => new RNode(t) }, console });
+  const ctx = vm.createContext({ document: { createElement: (t) => new RNode(t), createElementNS: (ns, t) => new RNode(t) }, console, desktop: true, drawerDesktop: () => ctx.desktop });
   for (const f of ["icons.js", "iconmap.js", "svgicon.js"]) new vm.Script(read(f).replace(/^const /gm, "var "), { filename: f }).runInContext(ctx);
   new vm.Script(read("spawnpanel.js"), { filename: "spawnpanel.js" }).runInContext(ctx);
   return ctx;
@@ -1623,6 +1623,7 @@ test("spawnSignIn: close and reopen clear the interval of each live watch, and a
   ctx.spawnPanelOn = () => false;
   ctx.spawnPanelOpen();
   assert.deepStrictEqual(log.cleared, [8, 9], "reopen clears the next one");
+  ctx.spawnPanelOn = () => true; // the stub above was for the reopen only; sign-in is the desktop's
   await ctx.spawnSignIn("third"); // id 10
   log.watches[2].onStop(10); // the watch stopped itself
   closed[1]();

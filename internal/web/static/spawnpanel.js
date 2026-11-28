@@ -374,7 +374,8 @@ function paintReachRows(box, rows, opts) {
   // U3: an AWS row's sign-in line, then Sign in when the state needs it (calls spawnSignIn for the row's source profile).
   const signInNodes = (s) => {
     const line = spawnPanelEl("span", "sr-signin" + (s.tone === "warn" ? " tone-warn" : ""), "Sign-in: " + s.text);
-    if (!s.needsSignIn) return [line];
+    // The Sign in button and its flow are the desktop's (#143): the phone says the state as text only.
+    if (!s.needsSignIn || !spawnPanelOn()) return [line];
     const b = spawnPanelEl("button", "btn btn-sm sr-signin-btn", "Sign in");
     b.type = "button";
     b.setAttribute("aria-label", "Sign in to " + s.profile);
@@ -411,7 +412,7 @@ function paintReachRows(box, rows, opts) {
     grid.append(row);
     // The flow of a profile signing in is drawn once, under the first row that uses it.
     const p = r.signin && r.signin.profile;
-    if (p && spawnSSO.has(p) && !flowShown.has(p)) {
+    if (p && spawnPanelOn() && spawnSSO.has(p) && !flowShown.has(p)) {
       flowShown.add(p);
       grid.append(signInFlow(p));
     }
@@ -486,6 +487,7 @@ function spawnSSOWaiting(profile) {
 // its progress in spawnSSO. Ignored while a start for that profile is out or its sign-in is still waiting. When the sign-in ends "ok" the flow is
 // dropped and the credentials are read again, so the row says "signed in until ..." from the host's own cache.
 async function spawnSignIn(profile) {
+  if (!spawnPanelOn()) return; // sign-in controls are the desktop's: no start, no watch on the phone
   if (spawnSSOStarting.has(profile) || spawnSSOWaiting(profile)) return;
   if (!spawnSSOCloseHooked) {
     const dlg = $("spawn-modal");

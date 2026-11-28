@@ -207,9 +207,49 @@ test("renderSpawnReach with the store locked and no creds answer yet does not th
   }
 });
 
-test("the phone draws a row as a label and a value only: paintReachRows has no control in it (a Sign in button would be the desktop's)", () => {
+test("the phone draws a sign-in row as text only: no Sign in button, no flow, no onclick; the desktop still draws the button", () => {
+  const vmx = require("node:vm");
+  const signin = { text: "expired", tone: "warn", needsSignIn: true, profile: "corp" };
+  const rows = [{ k: "AWS", id: "aws", v: "a · read only", name: "a", signin }, { k: "AWS", id: "aws", v: "b · read only", name: "b", signin }];
+  const flow = (p) => p.ctx.spawnSSO.set("corp", { st: { state: "waiting" } });
+  const paint = (desktop) => {
+    const p = page({ drawerDesktop: () => desktop, ssoFlowNodes: () => [new Node("p")], spawnSSOStarting: new Set(), spawnSSOWaiting: () => false, spawnSignIn: () => { p.started++; } });
+    p.started = 0;
+    vmx.runInContext("var spawnSSO = new Map();", p.ctx);
+    vmx.runInContext(["spawnPanelOn"].map((n) => fnSrc("spawnpanel.js", n)).join("\n"), p.ctx);
+    flow(p);
+    p.ctx.paintReachRows(p.reach, rows, {});
+    return p;
+  };
+  const anyOnclick = (n) => !!n.onclick || (n.children || []).some(anyOnclick);
+  const phone = paint(false);
+  assert.strictEqual(phone.reach.querySelectorAll(".sr-signin").length, 2, "the state is said as text on the phone");
+  assert.strictEqual(phone.reach.querySelectorAll(".sr-signin")[0].textContent, "Sign-in: expired");
+  assert.ok(phone.reach.querySelectorAll(".sr-signin")[0].className.includes("tone-warn"));
+  assert.strictEqual(phone.reach.querySelectorAll(".sr-signin-btn").length, 0, "no Sign in button on the phone");
+  assert.strictEqual(phone.reach.querySelectorAll(".sr-ssoflow").length, 0, "no flow panel on the phone");
+  assert.ok(!anyOnclick(phone.reach), "nothing on the phone is clickable");
+  assert.strictEqual(phone.started, 0);
+  const desk = paint(true);
+  assert.strictEqual(desk.reach.querySelectorAll(".sr-signin-btn").length, 2, "the desktop draws the button");
+  assert.strictEqual(desk.reach.querySelectorAll(".sr-ssoflow").length, 1, "and the flow, once");
+});
+
+test("spawnSignIn never starts or watches on the phone", async () => {
+  const log = { starts: 0, watches: 0 };
+  const ctx = vm.createContext({
+    console, Set, Map, drawerDesktop: () => false, $: () => null, renderSpawnReach: () => {},
+    ssoSourceStart: async () => { log.starts++; return { st: { state: "waiting" } }; },
+    ssoSourceWatch: () => { log.watches++; return 1; },
+  });
+  vm.runInContext(["let spawnSSO = new Map(), spawnSSOStarting = new Set(), spawnSSOTimers = new Set(), spawnSSOGen = 0, spawnSSOCloseHooked = false;", fnSrc("spawnpanel.js", "spawnPanelOn"), fnSrc("spawnpanel.js", "spawnSSOWaiting"), fnSrc("spawnpanel.js", "spawnSignIn")].join("\n"), ctx);
+  await ctx.spawnSignIn("corp");
+  assert.deepStrictEqual(log, { starts: 0, watches: 0 });
+});
+
+test("source: paintReachRows draws its button and flow behind spawnPanelOn(), and spawnSignIn returns first thing on the phone", () => {
   const src = fnSrc("spawnpanel.js", "paintReachRows");
-  // Tripwire (Batch B's sign-in state, F14): when B adds a Sign in button or flow panel to paintReachRows it must draw only a text
-  // line on the phone (!spawnPanelOn()), and this test then moves to say so.
-  assert.ok(!/"button"|onclick|addEventListener/.test(src), "a control in paintReachRows must be desktop-only (spawnPanelOn())");
+  assert.match(src, /!s\.needsSignIn \|\| !spawnPanelOn\(\)/);
+  assert.match(src, /p && spawnPanelOn\(\) && spawnSSO\.has\(p\)/);
+  assert.match(fnSrc("spawnpanel.js", "spawnSignIn"), /^async function spawnSignIn\(profile\) \{\n  if \(!spawnPanelOn\(\)\) return;/);
 });
