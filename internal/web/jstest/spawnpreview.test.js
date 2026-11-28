@@ -1485,7 +1485,8 @@ function signInCtx(start) {
   ctx.awsErrText = (er) => "ERR " + er.message;
   ctx.ssoSourceStart = async (p) => { log.starts++; return start(p); };
   ctx.ssoSourceWatch = (p, hooks) => { log.watches.push(hooks); return 7 + log.watches.length; };
-  ctx.clearInterval = () => {};
+  log.cleared = [];
+  ctx.clearInterval = (id) => { log.cleared.push(id); };
   return { ctx, log, dlg };
 }
 // JSON round trip: a value made inside the vm context has that realm's prototypes, which deepStrictEqual compares.
@@ -1502,9 +1503,11 @@ test("spawnSignIn: a started flow is kept, watched, and a finished sign-in clear
   assert.strictEqual(h.alive(), true);
   h.onState({ st: { state: "ok" } });
   assert.deepStrictEqual(spawnSSOGet(ctx, "corp"), { st: { state: "ok" } });
+  const rendersBefore = log.renders;
   h.onEnd("ok");
   assert.strictEqual(spawnSSOHas(ctx, "corp"), false);
   assert.strictEqual(log.refetch, 1);
+  assert.ok(log.renders > rendersBefore, "the box repaints at once, not only when the re-read lands");
   assert.doesNotThrow(() => h.onStop(1), "onStop is mandatory and callable");
 });
 test("spawnSignIn: a failed flow stays so Try again can run it again", async () => {
@@ -1564,4 +1567,44 @@ test("spawnSignIn: closing the dialog makes the watch not alive and a start that
   await p;
   assert.strictEqual(spawnSSOHas(ctx, "corp"), false);
   assert.strictEqual(log.watches.length, 0);
+});
+test("spawnSignIn: a second press while the sign-in is waiting starts nothing; the button is disabled; Try again after a failure still works", async () => {
+  const { ctx, log } = signInCtx(() => ({ st: { state: "waiting" } }));
+  await ctx.spawnSignIn("corp");
+  await ctx.spawnSignIn("corp");
+  assert.strictEqual(log.starts, 1);
+  assert.strictEqual(log.watches.length, 1);
+  ctx.ssoFlowNodes = () => [];
+  const row = [{ k: "AWS", id: "aws", v: "a", name: "a", signin: { text: "expired", tone: "warn", needsSignIn: true, profile: "corp" } }];
+  const box = new RNode("div");
+  ctx.paintReachRows(box, row, {});
+  assert.strictEqual(box.find("sr-signin-btn")[0].disabled, true);
+  log.watches[0].onState({ st: { state: "failed" } });
+  const box2 = new RNode("div");
+  ctx.paintReachRows(box2, row, {});
+  assert.strictEqual(box2.find("sr-signin-btn")[0].disabled, false);
+  await ctx.spawnSignIn("corp");
+  assert.strictEqual(log.starts, 2);
+});
+test("spawnSignIn: a host-command or gone flow does not block another press", async () => {
+  const { ctx, log } = signInCtx(() => ({ state: "cmd", command: "aws sso login" }));
+  await ctx.spawnSignIn("corp");
+  await ctx.spawnSignIn("corp");
+  assert.strictEqual(log.starts, 2);
+});
+test("spawnSignIn: close and reopen clear the interval of each live watch, and a watch that stopped is not cleared again", async () => {
+  const { ctx, log } = signInCtx(() => ({ st: { state: "waiting" } }));
+  await ctx.spawnSignIn("corp"); // watch id 8
+  const closed = log.closeListeners.find(([ev]) => ev === "close");
+  closed[1]();
+  assert.deepStrictEqual(log.cleared, [8], "close clears the watch's interval");
+  await ctx.spawnSignIn("other"); // id 9
+  ctx.syncSpawnPreview = () => {};
+  ctx.spawnPanelOn = () => false;
+  ctx.spawnPanelOpen();
+  assert.deepStrictEqual(log.cleared, [8, 9], "reopen clears the next one");
+  await ctx.spawnSignIn("third"); // id 10
+  log.watches[2].onStop(10); // the watch stopped itself
+  closed[1]();
+  assert.deepStrictEqual(log.cleared, [8, 9], "a stopped watch is not cleared again");
 });

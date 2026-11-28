@@ -378,7 +378,7 @@ function paintReachRows(box, rows, opts) {
     const b = spawnPanelEl("button", "btn btn-sm sr-signin-btn", "Sign in");
     b.type = "button";
     b.setAttribute("aria-label", "Sign in to " + s.profile);
-    b.disabled = spawnSSOStarting.has(s.profile);
+    b.disabled = spawnSSOStarting.has(s.profile) || spawnSSOWaiting(s.profile);
     b.onclick = () => spawnSignIn(s.profile);
     return [line, b];
   };
@@ -474,11 +474,18 @@ function spawnSSOReset() {
   spawnSSOTimers.clear();
 }
 
+// spawnSSOWaiting: a sign-in for the profile has begun and is still in progress (its watch is running). A finished
+// one ("ok", "failed"), a host command and a gone flow are not: Sign in or Try again may start another.
+function spawnSSOWaiting(profile) {
+  const f = spawnSSO.get(profile);
+  return !!(f && f.st && f.st.state !== "ok" && f.st.state !== "failed");
+}
+
 // spawnSignIn: start the device sign-in for a source profile, the same one the Credentials screen starts, and keep
-// its progress in spawnSSO. Ignored while a start for that profile is out. When the sign-in ends "ok" the flow is
+// its progress in spawnSSO. Ignored while a start for that profile is out or its sign-in is still waiting. When the sign-in ends "ok" the flow is
 // dropped and the credentials are read again, so the row says "signed in until ..." from the host's own cache.
 async function spawnSignIn(profile) {
-  if (spawnSSOStarting.has(profile)) return;
+  if (spawnSSOStarting.has(profile) || spawnSSOWaiting(profile)) return;
   if (!spawnSSOCloseHooked) {
     const dlg = $("spawn-modal");
     if (dlg && dlg.addEventListener) {
@@ -500,7 +507,8 @@ async function spawnSignIn(profile) {
       const id = ssoSourceWatch(profile, {
         alive: () => gen === spawnSSOGen,
         onState: (v) => { spawnSSO.set(profile, v); renderSpawnReach(); },
-        onEnd: (s) => { if (s === "ok") { spawnSSO.delete(profile); spawnCredsRefetch(); } },
+        // Repaint now: if the re-read fails, the stale "Signed in as" card must not stay.
+        onEnd: (s) => { if (s === "ok") { spawnSSO.delete(profile); renderSpawnReach(); spawnCredsRefetch(); } },
         onStop: (t) => spawnSSOTimers.delete(t),
       });
       spawnSSOTimers.add(id);
