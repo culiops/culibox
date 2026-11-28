@@ -8,7 +8,7 @@ const {
   templateForm, fromTemplateBody, valueFieldCleared, credUniqueName, credKeep, credState, credErrText,
   tokenEditBody, appBody, storeCreateCheck, valueIdsText, CRED_SECRET_KEYS, ghKeyID, awsSSOTimedOut, credTemplateSuffixes,
   credTableRows, credTableHead, awsRolesShown, awsAgentRolePick, awsRolesNote, AWS_AGENT_ROLE_DOC,
-  awsIsWriteRole, awsWriteRolePick, awsAgentRolePickAny, awsSignerOf, awsAgentRoleCommand, CRED_TRUST_HELP,
+  awsIsWriteRole, awsWriteRolePick, awsSignerOf, awsAgentRoleCommand, CRED_TRUST_HELP,
   awsGateView, awsGateBoxEmpty, awsModeText, awsAckBody, awsHoursFromExpiry, awsDataReadName, awsRowStateFor,
   GH_ROUTE_CHOICES, GH_PAT_SUGGESTION, ghPatValueWarning, GH_APP_HELP, credDeleteText, credColumnCount,
   credTablesAt, AWS_REGIONS, awsRegionSuggest, awsProfileSuggest, credGroupIcon,
@@ -674,11 +674,18 @@ test("awsAgentRolePick: the module's pair picks agentbox-agent; a write role nev
   assert.strictEqual(awsAgentRolePick(roleList("AgentBox-Agent-Write", "Admin"), ""), "");
 });
 
-test("awsAgentRolePickAny: the phone keeps the old rule, one agentbox-* role of any kind", () => {
-  assert.strictEqual(awsAgentRolePickAny(roleList("agentbox-agent", "agentbox-agent-write"), ""), "");
+test("awsAgentRolePick on the phone: write-only leaves the base empty, the pair picks agentbox-agent, never a write role", () => {
+  // The phone calls the same pick as the desktop; it has no write preselect and no new note (awsRolesNote's phone flag).
   const w = roleList("agentbox-agent-write", "Admin");
-  assert.strictEqual(awsAgentRolePickAny(w, ""), w[0].arn);
-  assert.strictEqual(awsAgentRolePickAny(w, "arn:aws:iam::210987654321:role/Admin"), "");
+  assert.strictEqual(awsAgentRolePick(w, ""), "");
+  const pair = roleList("agentbox-agent", "agentbox-agent-write");
+  assert.strictEqual(awsAgentRolePick(pair, ""), pair[0].arn);
+  const phoneNote = awsRolesNote({ roles: w }, true);
+  assert.strictEqual(phoneNote.text, "Or type the role ARN yourself if the list does not show it.");
+  assert.strictEqual(phoneNote.doc, false);
+  assert.deepStrictEqual(awsRolesNote({ roles: pair }, true), awsRolesNote({ roles: pair }));
+  assert.match(awsRolesNote({ roles: w }).text, /No agentbox-\* role here/);
+  assert.strictEqual(awsRolesNote({ roles: roleList("Admin") }, true).doc, true);
 });
 
 test("awsIsWriteRole and awsWriteRolePick: one write role, only into an empty elevate field", () => {

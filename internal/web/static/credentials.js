@@ -525,18 +525,11 @@ function awsRolePickFrom(list, current) {
   return list.length === 1 ? list[0].arn : "";
 }
 
-// awsAgentRolePick: the base role to preselect: the one agentbox-* role that is
-// not a write role (the module makes agentbox-agent and agentbox-agent-write; the
-// base field never gets the write one).
+// awsAgentRolePick: the base role to preselect, on the phone too: the one agentbox-* role
+// that is not a write role (the module makes agentbox-agent and agentbox-agent-write; the
+// base field never gets the write one, so a write-only list leaves it empty).
 function awsAgentRolePick(roles, current) {
   return awsRolePickFrom((roles || []).filter((r) => awsIsAgentRole(r) && !awsIsWriteRole(r)), current);
-}
-
-// awsAgentRolePickAny: the phone's base-role rule, as it was before the write role
-// had its own pick: the one agentbox-* role, write or not. The phone is frozen
-// (#340), so only the desktop page uses awsAgentRolePick.
-function awsAgentRolePickAny(roles, current) {
-  return awsRolePickFrom((roles || []).filter(awsIsAgentRole), current);
 }
 
 // awsWriteRolePick: the elevate role to fill in, only while the elevate field is
@@ -549,14 +542,16 @@ function awsWriteRolePick(roles, current) {
 // awsRolesNote: the line under a roles listing, whether it links the agent role
 // doc (an empty or capped list, or one without an agentbox-* base role) and whether
 // the terraform line is worth printing (create: nothing to pick, not a refusal).
-function awsRolesNote(res) {
+// phone: the frozen phone page gets no new text, so a write-only list reads as it always
+// did there (the wording below is the desktop's).
+function awsRolesNote(res, phone) {
   if (!res || res.sso_expired) return { text: "", doc: false, create: false };
   if (res.access_denied) return { text: "This profile can't list roles; type the role name", doc: false, create: false };
   if (res.failed) return { text: "Could not list the roles. Type the role ARN yourself.", doc: false, create: false };
   const roles = res.roles || [];
   if (!roles.length) return { text: "No roles found for this profile. Create the agent role, or type the role ARN yourself.", doc: true, create: true };
   if (res.capped) return { text: "Showing the first " + roles.length + " roles, agentbox-* first. If the agent role is not here, create it or type its ARN.", doc: true, create: false };
-  if (!roles.some((r) => awsIsAgentRole(r) && !awsIsWriteRole(r))) return { text: "No agentbox-* role here. Create the agent role, or type the role ARN yourself.", doc: true, create: true };
+  if (!roles.some((r) => awsIsAgentRole(r) && (phone || !awsIsWriteRole(r)))) return { text: "No agentbox-* role here. Create the agent role, or type the role ARN yourself.", doc: true, create: true };
   return { text: "Or type the role ARN yourself if the list does not show it.", doc: false, create: false };
 }
 
@@ -1044,7 +1039,7 @@ if (typeof module !== "undefined" && module.exports) {
     awsConnName, awsRowFromProfile, rowSaveState, awsSplitList, awsRoleARN, awsConnFromRow, awsCheckView, awsErrText,
     AWS_REGIONS, awsRegionSuggest, awsProfileSuggest,
     awsGateView, awsAckBody, awsModeText, awsHoursFromExpiry, awsDataReadName, awsRowStateFor,
-    awsRolesShown, awsAgentRolePick, awsAgentRolePickAny, awsWriteRolePick, awsIsWriteRole, awsRolesNote, awsSignerOf, awsAgentRoleCommand, CRED_TRUST_HELP, AWS_AGENT_ROLE_DOC, awsFootNote, awsFootReasons, setDisabledReason,
+    awsRolesShown, awsAgentRolePick, awsWriteRolePick, awsIsWriteRole, awsRolesNote, awsSignerOf, awsAgentRoleCommand, CRED_TRUST_HELP, AWS_AGENT_ROLE_DOC, awsFootNote, awsFootReasons, setDisabledReason,
     CRED_D4, CRED_N3, CRED_FILE_BAD, CRED_D4_REMEDY,
     GH_ROUTE_CHOICES, GH_PAT_SUGGESTION, ghPatValueWarning, GH_APP_HELP, credDeleteText, credColumnCount,
     CRED_TABLE_MIN_WIDTH, credTablesAt, credSignIn, credClock,
@@ -2945,14 +2940,14 @@ async function awsFindRoles(row) {
     row.roles = null;
     row.rolesFilter = "";
     if (res.sso_expired) row.signIn = "roles";
-    const note = awsRolesNote(res);
+    const desktop = credPageMode();
+    const note = awsRolesNote(res, !desktop);
     row.rolesNote = note.text;
     row.rolesDoc = note.doc;
     row.rolesCreate = note.create;
     if (res.roles && res.roles.length && !res.sso_expired) {
       row.roles = res.roles;
-      const desktop = credPageMode();
-      const pick = (desktop ? awsAgentRolePick : awsAgentRolePickAny)(res.roles, row.role_arn);
+      const pick = awsAgentRolePick(res.roles, row.role_arn);
       if (pick) {
         row.role_arn = pick;
         row.roleInput.value = pick;
