@@ -133,8 +133,8 @@ function sideCostLabel(cost) {
   cost = Number(cost) || 0;
   const usd = sideCostDep("usd", "./analytics.js");
   const r = Math.round(cost);
-  const amount = cost < 1 || r >= 1000 ? usd(r >= 1000 ? r : cost) : "$" + r;
-  const exact = "$" + Number(cost).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const amount = r >= 1000 ? usd(r) : cost < 1 ? usd(cost) : "$" + r;
+  const exact = "$" + cost.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   return { text: "≈ " + amount + " today", title: "Exact: " + exact + ". " + SIDE_COST_TITLE };
 }
 

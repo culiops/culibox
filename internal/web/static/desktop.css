@@ -696,10 +696,12 @@
   #side-foot .side-links button { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
   #side-foot .side-links button[hidden] { display: none; }
   @container (max-width: 239px) { #side-foot .side-links .ui-icon { display: none; } }
-  /* #358: with the cost shown the row holds the cost (about 84px for "≈ $10.0k today"), the 4px gap and the three words
-     (about 172px without glyphs), 260px with the margin; the glyphs go first so "today" stays on the links line, and the
-     wrap above is the last fallback. A footer without a cost keeps the 239px rule. */
-  @container (max-width: 260px) { #side-foot .xlinks:has(> .xcost:not([hidden])) .side-links .ui-icon { display: none; } }
+  /* #358: with the cost shown the glyphs go before the cost would wrap, so "today" stays on the links line. Computed, not
+     yet measured in a browser: the row needs the cost (about 84px for "≈ $10.0k today"), the 4px gap and the three links
+     with glyphs (232px), less the 8px right margin = about 312px, rounded up to 320. Wider than that the glyphs fit
+     beside the cost; narrower, they hide (the words alone need about 252px). The wrap above is the last fallback. A footer
+     without a cost keeps the 239px rule. */
+  @container (max-width: 320px) { #side-foot .xlinks:has(> .xcost:not([hidden])) .side-links .ui-icon { display: none; } }
   #side-foot .xlinks > .side-links { margin: 0 -8px 0 auto; }
   #side-foot .xcost { color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; text-decoration: underline dotted var(--faint); text-underline-offset: 3px; cursor: help; }
   #side-foot .xcost[hidden] { display: none; }
