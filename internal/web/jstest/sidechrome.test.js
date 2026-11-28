@@ -220,6 +220,16 @@ test("the foot drops the link glyphs when the cost is shown and the row is narro
   assert.match(cssRule("#side-foot .xlinks"), /flex-wrap: wrap;/);   // unchanged: the cost is never cut
 });
 
+test("with the cost shown the foot tightens the gap and the button padding (rung 3), and only then", () => {
+  const on = "#side-foot \\.xlinks:has\\(> \\.xcost:not\\(\\[hidden\\]\\)\\)";
+  assert.match(css, new RegExp("\n  " + on + " \\{ column-gap: 0; \\}"));
+  assert.match(css, new RegExp("\n  " + on + " > \\.side-links \\{ margin-right: -6px; \\}"));
+  assert.match(css, new RegExp("\n  " + on + " \\.side-links button \\{ padding-left: 6px; padding-right: 6px; \\}"));
+  assert.match(cssRule("#side-foot .side-links button"), /display: inline-flex;/);   // the cost-less foot's rules are untouched
+  assert.match(cssRule("#side-foot .xlinks > .side-links"), /margin: 0 -8px 0 auto;/);
+  assert.match(css, /@container \(max-width: 310px\) \{ #side-foot \.xlinks:has/);
+});
+
 test("with the cost hidden, the links keep today's left edge", () => {
   assert.match(cssRule("#side-foot .xcost[hidden] + .side-links"), /margin-left: -8px;/);
   assert.match(cssRule("#side-foot .xcost[hidden]"), /display: none;/);

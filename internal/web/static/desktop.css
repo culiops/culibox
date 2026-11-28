@@ -695,12 +695,18 @@
   #side-foot .side-links button { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
   #side-foot .side-links button[hidden] { display: none; }
   @container (max-width: 239px) { #side-foot .side-links .ui-icon { display: none; } }
-  /* #358: with the cost shown the glyphs go before the cost would wrap, so "today" stays on the links line. Computed, not
-     yet measured in a browser: the row needs the cost (about 84px for "≈ $10.0k today"), the 4px gap and the three links
-     with glyphs (232px), less the 8px right margin = about 312px, rounded up to 320. Wider than that the glyphs fit
-     beside the cost; narrower, they hide (the words alone need about 252px). The wrap above is the last fallback. A footer
-     without a cost keeps the 239px rule. */
-  @container (max-width: 320px) { #side-foot .xlinks:has(> .xcost:not([hidden])) .side-links .ui-icon { display: none; } }
+  /* #358: with the cost shown the row is kept to one line, so "today" stays beside the links. Measured in-box Chromium at
+     1280x900: "≈ $10.0k today" is 86.8px, the three buttons are 175.9px without glyphs and 235.9px with (2px between
+     buttons), the row is the sidebar less 33px (257px at the default 290px). At the usual 8px button padding and 4px gap
+     the words need 86.8 + 4 + 175.9 + 4 - 8 = 263px: 6px more than the default row has. Rung 3 takes 2px off each side of
+     every button (6px, the right margin follows so the last word keeps its edge) and the 4px gap: the words then need
+     86.8 + 0 + 163.9 + 4 - 6 = 248.7px (8.3px spare at 257px). The glyphs come back only where they fit beside the
+     cost: 86.8 + 0 + 223.9 + 4 - 6 = 308.7px, rounded up to 310. Narrower than that they hide; the wrap above is the
+     last fallback. A footer without a cost keeps the 8px padding and the 239px rule. */
+  @container (max-width: 310px) { #side-foot .xlinks:has(> .xcost:not([hidden])) .side-links .ui-icon { display: none; } }
+  #side-foot .xlinks:has(> .xcost:not([hidden])) { column-gap: 0; }
+  #side-foot .xlinks:has(> .xcost:not([hidden])) > .side-links { margin-right: -6px; }
+  #side-foot .xlinks:has(> .xcost:not([hidden])) .side-links button { padding-left: 6px; padding-right: 6px; }
   #side-foot .xlinks > .side-links { margin: 0 -8px 0 auto; }
   #side-foot .xcost { color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; text-decoration: underline dotted var(--faint); text-underline-offset: 3px; cursor: help; }
   #side-foot .xcost[hidden] { display: none; }
