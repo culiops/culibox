@@ -15,8 +15,11 @@ function needsYou(s) {
 
 // attentionClass: how a session asks for the operator on the desktop sidebar, in
 // one word: "block" (an agent is blocked on you: an ask, an expired sign-in, a
-// locked store, a prompt it cannot name), "done" (it finished its turn) or ""
-// (nothing to look at; an exited session never asks). It only DRAWS and GROUPS
+// locked store, a prompt it cannot name), "done" (it finished its turn),
+// "background" (it finished its turn but reports a background task still
+// running: neutral, nothing is waiting on you) or "" (nothing to look at; an
+// exited session never asks). Everything keyed on "block" or "done" ignores
+// "background", so it gives no notification, title count or chip cause. It only DRAWS and GROUPS
 // (the desktop's rows, dots and strip): needsYou above stays what the tab title,
 // the favicon and the notifications count, so a finished turn is still counted
 // there (Plan 7 changes that). The server sends the word as `attention`
@@ -27,10 +30,10 @@ function needsYou(s) {
 // needsYou, and outranks a finished turn.
 function attentionClass(s) {
   if (!s) return "";
-  if (s.attention === "block" || s.attention === "done") return s.attention;
+  if (s.attention === "block" || s.attention === "done" || s.attention === "background") return s.attention;
   if (s.exited) return "";
   if (s.need === "ask" || s.need === "sso" || s.need === "store_locked" || connSSOSources(s).length > 0) return "block";
-  if (s.need === "turn") return "done";
+  if (s.need === "turn") return s.background === true ? "background" : "done";
   return s.activity === "waiting" ? "block" : "";
 }
 

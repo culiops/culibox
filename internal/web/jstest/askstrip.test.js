@@ -743,3 +743,8 @@ test("syncStrip: a send in flight does not keep a strip whose need has cleared o
   p.cell.syncStrip();
   assert.strictEqual(p.cell._strip, null, "the session is gone: the strip goes");
 });
+
+test("#104: buildNeedStrip draws the neutral .is-done strip for a finished turn and for a background turn", () => {
+  const src = fnSrc(read("tabs.js"), "buildNeedStrip");
+  assert.match(src, /model\.tone === "done" \|\| model\.tone === "background"\) strip\.classList\.add\("is-done"\)/);
+});

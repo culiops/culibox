@@ -823,10 +823,17 @@ type Info struct {
 	AskFull string `json:"ask_full,omitempty"`
 	// Attention is how the session asks for the operator, one word for the
 	// desktop sidebar's groups: "block" (blocked on you), "done" (finished its
-	// turn) or empty. Derived from Exited, Activity and Need (see attentionOf),
+	// turn), "background" (finished its turn, a background task still running)
+	// or empty. Derived from Exited, Activity, Need and Background (see attentionOf),
 	// so it is provider-neutral and never set on an exited session. Filled by
 	// List only, after every raise above has settled.
 	Attention string `json:"attention,omitempty"`
+	// Background: the agent reports a background task still running while its
+	// turn is finished (the registry says shell, after regStaleAfter of PTY
+	// silence; Need is "turn"). Provider-neutral, never set with another need,
+	// and the desktop shows it as its own neutral state with no needs-you
+	// notification (see backgroundTurn). Filled by List only.
+	Background bool `json:"background,omitempty"`
 	// Resumable: an exited claude (host, or a non-exclusive box) whose
 	// conversation id is known — Restart will try to continue it (`--resume`);
 	// for a boxed one that still depends on the transcript being in the box at
@@ -3794,6 +3801,9 @@ func (m *Manager) List() []Info {
 				applyStoreNeed(&out[i])
 			}
 		}
+		// After the sign-in and store raises above: Need is final here, so Background
+		// can never accompany an "sso" or "store_locked" need.
+		out[i].Background = backgroundTurn(reg, out[i].Need)
 		out[i].Attention = attentionOf(out[i])
 	}
 	return out

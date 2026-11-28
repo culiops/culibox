@@ -80,7 +80,7 @@ function deskWsGroups(sessions, collapsed) {
   const list = sessions || [];
   const kids = deskDep("shellChildren")(list);
   const nested = deskDep("isNestedShell");
-  const rank = (s) => { const a = attn(s); return a === "block" ? 0 : a === "done" ? 1 : s.activity === "working" ? 2 : 3; };
+  const rank = (s) => { const a = attn(s); return a === "block" ? 0 : a === "done" ? 1 : a === "background" || s.activity === "working" ? 2 : 3; };
   const nameOf = (s) => String(s.name || s.id || "");
   const cmp = (a, b) => rank(a) - rank(b) || nameOf(a).localeCompare(nameOf(b)) || String(a.id).localeCompare(String(b.id));
   const byRoot = new Map();
@@ -197,6 +197,9 @@ function deskContainmentChip(s, boxRuntime) {
   return { text: t.text, tone: host ? "host" : "box", title, icon: host ? "host" : s && s.clone_of ? "clone" : "box" };
 }
 
+// The state words of a finished turn whose agent still reports a background
+// task (attention "background", #104): the dot title, the row line and the strip label.
+const BACKGROUND_TURN_WORDS = "your turn \u00b7 background task running";
 const DESK_CLONE_TITLE = "Contained: runs in a box on a private copy of the repo.";
 
 // rowChip: the ONE chip on a sidebar row. An open write window outranks the
@@ -255,6 +258,7 @@ function rowSubline(s, opts) {
   const attn = deskDep("attentionClass")(s);
   const conn = attn === "block" ? "" : deskDep("connStateLabel")(deskConnState(s, opts));
   if (conn) return { text: conn, amber: false };
+  if (attn === "background") return { text: BACKGROUND_TURN_WORDS, amber: false };
   if (attn === "done") return { text: deskDep("plainSummary")(s.summary) || "your turn", amber: false };
   if (attn === "block") {
     // A named connection's expired sign-in on an agent that is not itself
@@ -324,7 +328,8 @@ function deskDot(s, opts) {
   const a = deskDep("attentionClass")(v);
   const act = deskDep("activityClass");
   let dot;
-  if (a === "done") dot = { cls: act("idle").cls, title: "your turn" };
+  if (a === "background") dot = { cls: act("idle").cls, title: BACKGROUND_TURN_WORDS };
+  else if (a === "done") dot = { cls: act("idle").cls, title: "your turn" };
   else if (!a && deskDep("needsYou")(v)) dot = act(v.activity);
   else dot = deskDep("sessionDot")(v);
   const conn = a === "block" ? "" : deskDep("connStateLabel")(deskConnState(v, opts));
@@ -468,15 +473,17 @@ function drawerFor(state, kind, sessionId) {
 
 // needStripModel: the ask strip under a pane header, null unless the session
 // asks for you. cardContent's text is the command for an ask, else the need's own
-// sentence. tone is "block" for a session blocked on you (amber) and "done" for
+// sentence. tone is "block" for a session blocked on you (amber), "done" for
 // a finished turn (F21-B: neutral; the strip stays because it carries the reply
-// field). An exited session has no strip: it never asks.
+// field) and "background" for a finished turn with a background task still
+// running (neutral too, #104). An exited session has no strip: it never asks.
 function needStripModel(s) {
   const tone = deskDep("attentionClass")(s);
   if (!tone || !deskDep("needsYou")(s)) return null;
   const c = deskDep("cardContent")(s);
   // A waiting session can have no named need; label it as the row's dot does.
-  return { label: deskDep("needLabel")(s) || deskDep("sessionDot")(s).title || "waiting", text: c.text, tone };
+  const label = tone === "background" ? BACKGROUND_TURN_WORDS : deskDep("needLabel")(s) || deskDep("sessionDot")(s).title || "waiting";
+  return { label, text: c.text, tone };
 }
 
 // stripLabel: the strip's visible label, in sentence case. An ask reads "Asks to

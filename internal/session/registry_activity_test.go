@@ -330,3 +330,88 @@ func TestSendMessageRegistryOnlyTightens(t *testing.T) {
 		}
 	}
 }
+
+// backgroundTurn is the one place a finished turn with a background task is
+// told apart from a plain finished turn. It reads only the registry status the
+// agent reports and the need List settled, so a prompt can never be hidden.
+func TestBackgroundTurn(t *testing.T) {
+	cases := []struct {
+		reg, need string
+		want      bool
+	}{
+		{regStatusShell, "turn", true},
+		{regStatusShell, "", false},
+		{regStatusShell, "ask", false},
+		{regStatusShell, "sso", false},
+		{regStatusShell, "store_locked", false},
+		{regStatusIdle, "turn", false},
+		{regStatusBusy, "turn", false},
+		{"", "turn", false},
+	}
+	for _, c := range cases {
+		if got := backgroundTurn(c.reg, c.need); got != c.want {
+			t.Errorf("backgroundTurn(%q, %q) = %v, want %v", c.reg, c.need, got, c.want)
+		}
+	}
+}
+
+// List marks a finished turn whose agent still reports a background task, and
+// only that one: the first minute still reads working, a plain idle turn stays
+// "done", and a forged shell never hides an ask. Replies stay accepted.
+func TestListMarksABackgroundTurn(t *testing.T) {
+	cases := []struct {
+		name, reg string
+		silent    time.Duration
+		pending   bool // the transcript ends on a tool_use
+		activity  string
+		need      string
+		attention string
+		bg        bool
+		reply     bool // ReplyReady and SendMessage both accept
+	}{
+		{"shell, quiet past the stale limit", regStatusShell, 2 * time.Minute, false, "waiting", "turn", "background", true, true},
+		{"shell, recently active", regStatusShell, 30 * time.Second, false, "working", "", "", false, true},
+		{"idle, quiet", regStatusIdle, 2 * time.Minute, false, "waiting", "turn", "done", false, true},
+		{"forged shell + pending tool_use stays block", regStatusShell, 2 * time.Minute, true, "waiting", "ask", "block", false, false},
+	}
+	for _, c := range cases {
+		m, home := newLocatorManager(t)
+		writeReg(t, home, 101, regJSON(101, "aaaa-1", "5000", c.reg))
+		if c.pending {
+			pending := `{"message":{"role":"assistant","content":[{"type":"tool_use","name":"Bash","input":{"command":"ls"}}]}}` + "\n"
+			if err := os.WriteFile(home+"/.claude/projects/"+projectSlug(locCwd)+"/aaaa-1.jsonl", []byte(pending), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		s := m.sessions["s1"]
+		s.claudeSessionID = "aaaa-1"
+		s.replyable = true
+		s.lastActivityAt = time.Now().Add(-c.silent)
+		devnull, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = devnull.Close() })
+		s.ptmx = devnull
+		var got *Info
+		for _, i := range m.List() {
+			if i.ID == "s1" {
+				i := i
+				got = &i
+			}
+		}
+		if got == nil {
+			t.Fatalf("%s: s1 not listed", c.name)
+		}
+		if got.Activity != c.activity || got.Need != c.need || got.Attention != c.attention || got.Background != c.bg {
+			t.Errorf("%s: activity/need/attention/background = %q/%q/%q/%v, want %q/%q/%q/%v", c.name,
+				got.Activity, got.Need, got.Attention, got.Background, c.activity, c.need, c.attention, c.bg)
+		}
+		if got.ReplyReady == nil || *got.ReplyReady != c.reply {
+			t.Errorf("%s: reply_ready = %v, want %v", c.name, got.ReplyReady, c.reply)
+		}
+		if sendErr := m.SendMessage("s1", "next step"); (sendErr == nil) != c.reply {
+			t.Errorf("%s: SendMessage err = %v, want accepted=%v", c.name, sendErr, c.reply)
+		}
+	}
+}

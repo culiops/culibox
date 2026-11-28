@@ -605,6 +605,15 @@ test("attentionClass: the server's word wins over the client's reading, only for
   assert.strictEqual(attentionClass({ activity: "waiting", need: "ask", attention: "nonsense" }), "block", "an unknown word falls back to deriving");
 });
 
+test("attentionClass: a finished turn with a background task is its own word, from the server or derived", () => {
+  assert.strictEqual(attentionClass({ activity: "waiting", need: "turn", background: true, attention: "background" }), "background");
+  assert.strictEqual(attentionClass({ activity: "waiting", need: "turn", background: true }), "background", "an older payload without attention");
+  assert.strictEqual(attentionClass({ activity: "waiting", need: "turn" }), "done", "no flag, a plain finished turn");
+  assert.strictEqual(attentionClass({ activity: "waiting", need: "ask", background: true }), "block", "an ask outranks the flag");
+  assert.strictEqual(attentionClass({ exited: true, activity: "done", need: "turn", background: true }), "", "an exited session never asks");
+  assert.strictEqual(attentionClass({ activity: "working", background: true }), "");
+});
+
 test("attentionClass: an expired connection sign-in blocks even with no need on the record (older payload)", () => {
   assert.strictEqual(attentionClass({ activity: "working", aws_connections: [{ name: "a", sso_expired: "acme" }] }), "block");
   assert.strictEqual(attentionClass({ activity: "waiting", need: "turn", aws_connections: [{ name: "a", sso_expired: "acme" }] }), "block", "sign-in outranks a finished turn");
