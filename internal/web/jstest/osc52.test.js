@@ -684,7 +684,15 @@ function builtTab() {
     docDown,
     docUp: (o) => { for (const [type, fn, cap] of [...listeners]) if (type === "mouseup" && cap) fn({ type: "mouseup", clientX: 0, clientY: 0, ...o }); },
     // The real order: the document's capture listener hears a press before the pane.
-    paneDown: (o) => { docDown(); for (const fn of tab.termEl.handlers.mousedown) fn(mouse(o)); },
+    // Like a real press, which defaults to a plain click at (0, 0). xterm's own
+    // mousedown focuses its textarea BEFORE the termEl handler runs, so the rig
+    // does too: only a focus read in the capture phase (docDown) can then tell
+    // that the pane did not have focus when the press started.
+    paneDown: (o) => {
+      docDown();
+      global.document.activeElement = textarea;
+      for (const fn of tab.termEl.handlers.mousedown) fn(mouse({ clientX: 0, clientY: 0, detail: 1, ...o }));
+    },
     cleanup: () => { for (const k of ["IS_MAC", "window", "location", "WebSocket", "api", "document", "Terminal", "FitAddon", "WebglAddon"]) delete global[k]; },
   };
 }

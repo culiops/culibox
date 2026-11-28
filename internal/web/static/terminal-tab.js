@@ -1376,6 +1376,8 @@ function osc52PressArms(press, up) {
 // Anything wider is exposure for nothing: Cmd+C and Ctrl+Shift+C send no bytes
 // to the PTY, and opening on every keydown would let the agent time a write to
 // each keystroke of a reply.
+// This only says which inputs may open it. A mouse press also has to pass
+// osc52PressArms on its release, so a click that only focuses the pane does not.
 function osc52Gesture(e, mouseMode, mac) {
   if (!mouseMode || mouseMode === "none") return false;
   if (e.type === "mousedown") return e.button === 0 && !(mac ? e.altKey : e.shiftKey);
