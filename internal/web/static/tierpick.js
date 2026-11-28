@@ -130,7 +130,7 @@ function tierGitRepo(git) {
 // tierCloneState: Box · clone needs the server to offer clone mode and a clone setup that is for this workspace: its repo or its
 // clone dir, or a folder inside either (the session then starts in the copy). A git folder the profile's clone setup is
 // not for (none yet, or one for another repo) is offered the conversion instead (convert: true): the card opens the private-copy
-// dialog, which says what blocks it, if anything ("already makes private copies of …").
+// dialog, which says what it does: converts the profile, or makes a new one when the profile must stay as it is.
 // o = {profile, cwd, home, cloneUnavailable, short, git}.
 function tierCloneState(o) {
   const p = o.profile || {};

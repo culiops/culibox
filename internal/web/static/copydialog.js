@@ -12,16 +12,15 @@
 const CD_NOT_SEE = "The box will not see uncommitted, untracked or gitignored files.";
 const CD_LFS = "Git LFS files arrive as pointer files.";
 const CD_NO_DISK = "Not enough free disk";
-const CD_FOLDER_FIRST = "Set this profile's folder to the repo first.";
 const CD_HOME = "This folder is inside the git repo at your home directory. Pick Host, or move the folder out of that repo.";
 const CD_HOME_UNKNOWN = "CuliBox could not tell whether this repo is your home directory. Pick Host, or update CuliBox.";
-const CD_HOST_PROFILE = "This profile runs on Host. A private copy runs in a box: switch the profile to Box first.";
-const CD_BUILT_IN = "This profile is built in and cannot be changed. Duplicate it in Settings first.";
-const CD_CONFIG = "This profile is defined in the config file and cannot be changed here. Duplicate it in Settings first.";
-const CD_SHELL = "This is the profile + Shell starts. As a private copy of one repo, every later + Shell would open in that copy: use another profile.";
 const CD_BODY = "The agent works on its own copy of the repo. Its work comes home as box/<branch> branches in your repo, for you to review and merge. Your folder is untouched.";
 const CD_WORKTREE = "A linked git worktree cannot be boxed or copied.";
 const CD_ACK_LABEL = "The .git folder here existed before any box ran in this folder.";
+// CD_NAME_MAX: the longest name a profile made here gets. Inferred (not measured here) from abduco/socketpath.go: on darwin the
+// session socket is /tmp/agent-box-<uid>-<8 hex>/abduco/<user>/<name>-<n>@<host>, 103 bytes in all, and a 25-character host
+// and an 8-character user leave about 28 for the name.
+const CD_NAME_MAX = 24;
 
 // cdFmt: a byte count as people read it (upload.js's humanBytes, a global in the page and its export under node).
 function cdFmt(n) {
@@ -55,18 +54,90 @@ function cdChangesLine(name, repo) {
   return "This changes the profile " + String(name || "") + ": it will work on private copies of " + String(repo || "") + " from now on.";
 }
 
+// cdKeepsProfile: true when converting this profile in place would change something the source profile must keep, so the dialog
+// makes a new profile instead and leaves the source as it is: a built-in or config-file profile (it cannot be edited), the one
+// + Shell starts (every later shell would open in the copy), a Host profile (the save would switch it to Box), one that copies
+// another repo (the save would replace that), one whose folder is elsewhere (the save would replace it).
+// ctx = {home, profileName, shellProfile}.
+function cdKeepsProfile(refusal, profile, ctx) {
+  const r = refusal || {};
+  const p = profile || {};
+  const c = ctx || {};
+  const name = c.profileName || p.name || "";
+  if (p.editable === false) return true;
+  if (c.shellProfile && name === c.shellProfile) return true;
+  if (p.runtime === "host") return true;
+  if (typeof p.clone_of === "string" && p.clone_of.trim() !== "" && cdNorm(p.clone_of, c.home) !== cdNorm(r.repo, c.home)) return true;
+  return typeof p.default_cwd === "string" && p.default_cwd.trim() !== "" && !cdUnder(p.default_cwd, r.repo, c.home);
+}
+
+// cdNewProfileLine: what Start does when it makes a new profile: said before it is done, with the source named as unchanged.
+function cdNewProfileLine(source, name, repo) {
+  return "This makes a new profile, " + String(name || "") + ", with the settings of " + String(source || "") + ", that works on private copies of " +
+    String(repo || "") + ". " + String(source || "") + " is not changed.";
+}
+
+// cdAlreadyLine: the profiles that already work on private copies of this repo, so the user can pick one of them instead.
+function cdAlreadyLine(names) {
+  return "Already working on private copies of this repo: " + (names || []).join(", ") + ". Pick one of them in New session to use its copy.";
+}
+
+// cdSlug: a name part as a copy-folder name is made of: runs of anything outside [A-Za-z0-9._-] become one "-", and the ends lose
+// the "." and "-" a profile name may not start with or end on.
+function cdSlug(s) {
+  return String(s == null ? "" : s).replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^[.-]+/, "").replace(/[-.]+$/, "");
+}
+
+// cdNewProfileName: "<source>-<repo folder>", at most CD_NAME_MAX bytes, "-2", "-3", ... until it is not in `taken`.
+function cdNewProfileName(source, repo, taken) {
+  const last = String(repo || "").split("/").filter((x) => x !== "").pop();
+  const base = ((cdSlug(source) || "profile") + "-" + (cdSlug(last) || "copy")).slice(0, CD_NAME_MAX).replace(/[-.]+$/, "");
+  const used = new Set(taken || []);
+  if (!used.has(base)) return base;
+  for (let n = 2; ; n++) {
+    const suffix = "-" + n;
+    const cand = base.slice(0, CD_NAME_MAX - suffix.length).replace(/[-.]+$/, "") + suffix;
+    if (!used.has(cand)) return cand;
+  }
+}
+
+// cdNewProfileDir: the folder the new profile's copies go in: the server's suggested folder (<home>/box-clones/<profile>) with
+// the new name in place of the profile's, "-2", "-3", ... while another profile has it. "" when there is no suggestion or no name.
+function cdNewProfileDir(suggested, name, taken) {
+  const s = String(suggested || "").replace(/\/+$/, "");
+  const cut = s.lastIndexOf("/");
+  if (s === "" || cut < 0 || !name) return "";
+  const parent = s.slice(0, cut);
+  const used = new Set((taken || []).map((x) => String(x).replace(/\/+$/, "")));
+  let dir = parent + "/" + name;
+  for (let n = 2; used.has(dir); n++) dir = parent + "/" + name + "-" + n;
+  return dir;
+}
+
+// cdNewProfileDoc: the profile the dialog creates: the source as Duplicate copies it, on Box, a private copy of `repo` in `dir`.
+// Its clone settings (clone_share, clone_no_auto_return, clone_merge_home) are for the source's own repo and stay behind; no
+// ack_merge_home is ever sent. ack is the user's say-so the server asked for (ack_inplace_history). A fresh object.
+function cdNewProfileDoc(src, name, repo, dir, ack) {
+  const dup = typeof pfvDuplicateDoc === "function" ? pfvDuplicateDoc : require("./profileedit.js").pfvDuplicateDoc;
+  const out = cdSavedDoc(dup(src, name, { tier: "box", boxAvailable: true }), repo, dir, ack);
+  for (const k of ["clone_share", "clone_no_auto_return", "clone_merge_home"]) delete out[k];
+  return out;
+}
+
 // copyDialogModel: what the conversion dialog shows and whether Start may go on.
 //   refusal  the needs_copy body ({error, repo, suggested, worktree, inside, lfs}) or cdRefusalFromCheck's likeness
 //   estimate POST /api/clone/estimate's answer, null while it is out or when it was refused (ctx.estimateError says why)
 //   profile  the profile that would be converted (a ProfileView)
-//   ctx      {home, ackAsked, estimateError, profileName, shellProfile}; home only expands a ~ in the profile's own folder;
-//            profileName is the profile the save changes (the profile's own name when absent); shellProfile is the one + Shell
-//            starts (window.shellProfile), which is never converted
+//   ctx      {home, ackAsked, estimateError, profileName, shellProfile, newName, repoProfiles}; home only expands a ~ in the
+//            profile's own folder; profileName is the profile the save changes (the profile's own name when absent); shellProfile
+//            is the one + Shell starts (window.shellProfile), which is never changed; newName is the name of the new profile made
+//            when this one must stay as it is (cdKeepsProfile), repoProfiles the profiles that already copy this repo
 // The refusal's git_home is the SERVER's verdict that the repo is the home directory (resolved paths): the page never compares
 // paths for it, and a refusal without the flag (an older server) is not converted.
-// -> {repo, suggested, body, lines, canConvert, needsAck, worktreeOnly, hostOnly, loading}. `hostOnly`: nothing here can be
-// converted, so the only way on is Host (a linked worktree, or a folder inside the repo at the home directory). `body` is the
-// dialog's text: what a copy is, and which profile it changes (only when nothing blocks the change).
+// -> {repo, suggested, body, lines, canConvert, needsAck, worktreeOnly, hostOnly, loading, newProfile}. `hostOnly`: nothing here
+// can be converted, so the only way on is Host (a linked worktree, or a folder inside the repo at the home directory). `body` is
+// the dialog's text: what a copy is, and which profile it changes or makes. `newProfile` is the new profile's name, "" when the
+// profile is converted in place; a profile that must stay as it is with no newName (an older caller) is not converted.
 function copyDialogModel(refusal, estimate, profile, ctx) {
   const r = refusal || {};
   const p = profile || {};
@@ -74,7 +145,7 @@ function copyDialogModel(refusal, estimate, profile, ctx) {
   const name = c.profileName || p.name || "";
   const m = {
     repo: r.repo || "", suggested: r.suggested || "", body: CD_BODY, lines: [], canConvert: false,
-    needsAck: !!c.ackAsked, worktreeOnly: !!r.worktree, hostOnly: false, loading: false,
+    needsAck: !!c.ackAsked, worktreeOnly: !!r.worktree, hostOnly: false, loading: false, newProfile: "",
   };
   if (r.worktree) {
     m.hostOnly = true;
@@ -100,21 +171,12 @@ function copyDialogModel(refusal, estimate, profile, ctx) {
   }
   m.lines.push(CD_NOT_SEE);
   if (r.lfs || (est && est.lfs)) m.lines.push(CD_LFS);
-  const blocks = [];
-  if (p.editable === false) blocks.push(p.source === "config" ? CD_CONFIG : CD_BUILT_IN);
-  // + Shell starts this profile in whatever folder it is asked for: made a copy of one repo, every later shell would open there.
-  if (c.shellProfile && name === c.shellProfile) blocks.push(CD_SHELL);
-  if (p.runtime === "host") blocks.push(CD_HOST_PROFILE);
-  // A profile that already makes copies of another repo would have that replaced by the save: a separate profile is the way.
-  if (typeof p.clone_of === "string" && p.clone_of.trim() !== "" && cdNorm(p.clone_of, c.home) !== cdNorm(r.repo, c.home)) {
-    blocks.push("This profile already makes private copies of " + p.clone_of + ". Use a separate profile for this repo.");
-  }
-  // The profile's folder is what becomes the copy's place, so one that is elsewhere is the user's to settle first.
-  if (typeof p.default_cwd === "string" && p.default_cwd.trim() !== "" && !cdUnder(p.default_cwd, r.repo, c.home)) blocks.push(CD_FOLDER_FIRST);
-  m.lines.push(...blocks);
-  // What Start does to the profile, only when this profile can be changed at all: a block line already says why it cannot.
-  if (blocks.length === 0) m.body = CD_BODY + " " + cdChangesLine(name, r.repo);
-  m.canConvert = !!est && est.enough !== false && blocks.length === 0;
+  const keep = cdKeepsProfile(r, p, c);
+  m.newProfile = keep ? String(c.newName || "") : "";
+  if (keep && Array.isArray(c.repoProfiles) && c.repoProfiles.length > 0) m.lines.push(cdAlreadyLine(c.repoProfiles));
+  // What Start does, said before it is done: change this profile, or make a new one and leave this one alone.
+  m.body = CD_BODY + (keep ? (m.newProfile !== "" ? " " + cdNewProfileLine(name, m.newProfile, r.repo) : "") : " " + cdChangesLine(name, r.repo));
+  m.canConvert = !!est && est.enough !== false && (!keep || m.newProfile !== "");
   return m;
 }
 
@@ -293,7 +355,8 @@ async function copyDialogAsk(refusal, o) {
   const profile = o.profile || {};
   const sizes = o.sizes instanceof Map ? o.sizes : new Map();
   const shellProfile = typeof window !== "undefined" && window && typeof window.shellProfile === "string" ? window.shellProfile : "";
-  const ctx = { home: o.home || "", ackAsked: !!o.ackAsked, estimateError: "", profileName: o.profileName || "", shellProfile };
+  const ctx = { home: o.home || "", ackAsked: !!o.ackAsked, estimateError: "", profileName: o.profileName || "", shellProfile,
+    newName: o.newName || "", repoProfiles: Array.isArray(o.repoProfiles) ? o.repoProfiles : [] };
   let est = null;
   const first = copyDialogModel(refusal, null, profile, ctx);
   const nodes = [];
@@ -369,7 +432,7 @@ async function copyDialogAsk(refusal, o) {
     body: first.body,
     confirmLabel: hostOffer ? "Use Host" : first.hostOnly ? "Close" : "Make the copy and start",
     cancelLabel: first.hostOnly ? "Close" : "Cancel", info: first.hostOnly && !hostOffer,
-    input: !first.hostOnly, label: "Copy location", value: o.dir || refusal.suggested || "",
+    input: !first.hostOnly, label: "Copy location", value: o.dir || (first.newProfile ? o.newDir : refusal.suggested) || "",
   };
   const asked = askDialog(opts);
   // askDialog has run up to showing the card: the controls exist now. Start waits for the estimate. The listener is this
@@ -422,6 +485,7 @@ async function copyDialogRun(refusal, o) {
 if (typeof module !== "undefined" && module.exports) {
   module.exports = {
     copyDialogModel, cdEstimateBody, cdMergeFree, cdChangesLine, cdRefusalFromCheck, cdSavedDoc, cdIsInplaceHistory, cdSaveWithAck, cdSaveWithAcks, cdIsMergeHomeAck, cdMergeHomeDialog, cdSizeLine,
-    CD_NOT_SEE, CD_LFS, CD_NO_DISK, CD_FOLDER_FIRST, CD_HOME, CD_HOME_UNKNOWN, CD_ACK_LABEL, CD_BUILT_IN, CD_CONFIG, CD_SHELL, CD_BODY,
+    cdKeepsProfile, cdNewProfileName, cdNewProfileDir, cdNewProfileDoc, cdNewProfileLine, cdAlreadyLine,
+    CD_NOT_SEE, CD_LFS, CD_NO_DISK, CD_HOME, CD_HOME_UNKNOWN, CD_ACK_LABEL, CD_BODY, CD_NAME_MAX,
   };
 }
