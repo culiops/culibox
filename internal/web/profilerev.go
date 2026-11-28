@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"reflect"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -263,6 +264,13 @@ func isInPlaceHistory(err error) bool {
 	return errors.As(err, &ih)
 }
 
+// isGitHubNotInstalled reports whether err is a save refused because a GitHub
+// App is not installed on an owner (a *GitHubNotInstalledError).
+func isGitHubNotInstalled(err error) bool {
+	var ni *GitHubNotInstalledError
+	return errors.As(err, &ni)
+}
+
 // isMergeHomeAck reports whether err is a save refused until the user
 // acknowledges turning clone_merge_home on (a *MergeHomeAckError).
 func isMergeHomeAck(err error) bool {
@@ -293,6 +301,19 @@ func writeSaveErr(w http.ResponseWriter, err error) {
 		// A 400 the editor turns into a confirmation: the same save with
 		// ack_merge_home set goes through.
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error(), "code": "merge_home_ack", "field": "clone_merge_home"})
+	case isGitHubNotInstalled(err):
+		// A 400 the page turns into the install link beside the owner field. Only
+		// the fixed sentence, the owner and a link of the App page's shape go back.
+		var ni *GitHubNotInstalledError
+		errors.As(err, &ni)
+		body := map[string]string{
+			"error": err.Error(), "code": "github_not_installed",
+			"field": "github.owners[" + strconv.Itoa(ni.Index) + "].owner", "owner": ni.Owner,
+		}
+		if u := ni.installURL(); u != "" {
+			body["install_url"] = u
+		}
+		writeJSON(w, http.StatusBadRequest, body)
 	case errors.Is(err, store.ErrChangedOnDisk):
 		writeErrCode(w, http.StatusConflict, profilesFileChangedMsg, "profiles_file_changed")
 	case errors.Is(err, store.ErrUnreadable):

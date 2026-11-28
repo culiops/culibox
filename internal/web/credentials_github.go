@@ -6,6 +6,7 @@ import (
 	"log"
 	"net/http"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/culiops/culibox/internal/broker"
@@ -127,4 +128,89 @@ func writeGitHubReposErr(w http.ResponseWriter, app, owner string, err error) {
 		}
 		writeErr(w, http.StatusBadGateway, "could not list the repositories on GitHub; try again")
 	}
+}
+
+// GitHubNotInstalledError is a profile save refused because a GitHub App
+// owner entry names an owner the App is definitely not installed on. Index is
+// the entry's place in github.owners. InstallURL is kept only when it has the
+// App install page's shape.
+type GitHubNotInstalledError struct {
+	Index                  int
+	App, Owner, InstallURL string
+}
+
+func (e *GitHubNotInstalledError) Error() string {
+	msg := "the GitHub App \"" + e.App + "\" is not installed on " + e.Owner + "; "
+	if u := e.installURL(); u != "" {
+		return msg + "install it at " + u + ", then save again"
+	}
+	return msg + "install it from the App's page on GitHub, then save again"
+}
+
+// installURL is InstallURL when it is the App install page's shape, else "".
+func (e *GitHubNotInstalledError) installURL() string {
+	if ghapp.ValidInstallURL(e.InstallURL) {
+		return e.InstallURL
+	}
+	return ""
+}
+
+// ghUncheckedWarning is the save warning for an owner whose App installation
+// could not be checked: the save stands.
+func ghUncheckedWarning(app, owner, reason string) string {
+	return "the GitHub App \"" + app + "\" was not checked for " + owner + " (" + reason + "); if it is not installed there, sessions get no GitHub token"
+}
+
+// githubInstallCheck asks GitHub whether each App owner entry p adds is
+// installed. prev is the stored profile a PUT replaces (nil for a create): an
+// (App, owner) pair it already holds is not checked again. Only a definite "not
+// installed" is an error; a check that cannot run (GitHub unreachable, the
+// store locked, the call budget spent) is a warning and the save stands. All
+// the calls share one ghReposTimeout and the ghLimit budget. Nothing is checked
+// when the host has no GitHub App service.
+func (s *Server) githubInstallCheck(ctx context.Context, p config.AgentConfig, prev *config.AgentConfig) ([]string, error) {
+	if s.CredGitHub == nil || p.GitHub == nil {
+		return nil, nil
+	}
+	held := func(app, owner string) bool {
+		if prev == nil || prev.GitHub == nil {
+			return false
+		}
+		return slices.ContainsFunc(prev.GitHub.Owners, func(o config.GitHubOwner) bool {
+			return o.App == app && strings.EqualFold(o.Owner, owner)
+		})
+	}
+	ctx, cancel := context.WithTimeout(ctx, ghReposTimeout)
+	defer cancel()
+	var warnings []string
+	var seen []string
+	for i, o := range p.GitHub.Owners {
+		if o.App == "" || !config.ValidGitHubOwner(o.Owner) || held(o.App, o.Owner) {
+			continue
+		}
+		key := o.App + "\x00" + strings.ToLower(o.Owner)
+		if slices.Contains(seen, key) {
+			continue
+		}
+		seen = append(seen, key)
+		if _, ok := s.ghLimit.allow(); !ok {
+			warnings = append(warnings, ghUncheckedWarning(o.App, o.Owner, "too many GitHub calls, try again in a minute"))
+			continue
+		}
+		_, err := s.CredGitHub.Installation(ctx, o.App, o.Owner)
+		if err == nil {
+			continue
+		}
+		if errors.Is(err, ghapp.ErrNotInstalled) {
+			e := &GitHubNotInstalledError{Index: i, App: o.App, Owner: o.Owner}
+			var ni *ghapp.NotInstalledError
+			if errors.As(err, &ni) && ghapp.ValidInstallURL(ni.InstallURL) {
+				e.InstallURL = ni.InstallURL
+			}
+			return nil, e
+		}
+		log.Printf("profile %q: checking the GitHub App %q on %s: %v", p.Name, o.App, o.Owner, err)
+		warnings = append(warnings, ghUncheckedWarning(o.App, o.Owner, ghReason(err)))
+	}
+	return warnings, nil
 }

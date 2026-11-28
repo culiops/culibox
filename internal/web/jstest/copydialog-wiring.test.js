@@ -273,6 +273,20 @@ test("copyDialogRun: another failure of the create comes back with 'Could not ma
   assert.strictEqual(asks[1].ackAsked, false);
 });
 
+test("copyDialogRun: a create refused for an uninstalled GitHub App comes back with the server's sentence, link as text", async () => {
+  const sentence = 'the GitHub App "main" is not installed on culiops; install it at https://github.com/apps/culibox-main/installations/new, then save again';
+  const t = world({
+    profiles: [{ name: "claude", source: "config", editable: false }],
+    api: async (p, op) => { if (op && op.method === "POST") throw Object.assign(new Error(sentence), { status: 400, code: "github_not_installed" }); return { name: "claude", rev: "r1" }; },
+  });
+  const asks = [];
+  t.box.record = (a) => { asks.push(a); return asks.length === 1 ? { outcome: "confirm", dir: "/c/d", ack: false } : { outcome: "cancel", dir: "", ack: false }; };
+  t.run("copyDialogAsk = async (r, a) => record(a);");
+  const r = await t.run("copyDialogRun(" + JSON.stringify(refusal) + ", " + JSON.stringify({ profileName: "claude", profile: { name: "claude", editable: false, source: "config" }, home: "/home/u" }) + ")");
+  assert.strictEqual(r, null);
+  assert.strictEqual(asks[1].note, "Could not make the new profile: " + sentence);
+});
+
 function fnSource(src, name) {
   const m = new RegExp("(?:async )?function " + name + "\\s*\\(").exec(src);
   assert.ok(m, name + " not found");
