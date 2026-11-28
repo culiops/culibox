@@ -496,6 +496,12 @@ const AWS_AGENT_ROLE_DOC = "https://github.com/culiops/culibox/blob/main/docs/aw
 // (IAM role names ignore case).
 function awsIsAgentRole(r) { return String(r && r.name).toLowerCase().startsWith("agentbox-"); }
 
+// awsIsWriteRole: the module's second role, agentbox-<...>-write (agentbox-agent-write).
+function awsIsWriteRole(r) {
+  const n = String(r && r.name).toLowerCase();
+  return n.startsWith("agentbox-") && n.endsWith("-write");
+}
+
 // awsRolesShown: the roles to render for a filter (a case-insensitive name
 // substring), at most `limit` of them, plus the chosen role wherever it sits so
 // the selection never disappears. `matched` counts every match.
@@ -510,28 +516,85 @@ function awsRolesShown(roles, filter, limit, chosen) {
   return { list, matched: hits.length };
 }
 
-// awsAgentRolePick: the role to preselect after a listing: the one agentbox-*
-// role, but only while the role field is empty or the bare "...:role/" prefix,
-// so nothing the operator typed is replaced. Several agent roles (say
-// agentbox-agent and agentbox-agent-write) are the operator's call.
-function awsAgentRolePick(roles, current) {
+// awsRolePickFrom: the one role of `list` to preselect after a listing, but only
+// while `current` is empty or the bare "...:role/" prefix, so nothing the operator
+// typed is replaced. Several candidates are the operator's call.
+function awsRolePickFrom(list, current) {
   const cur = String(current || "").trim();
   if (cur && !/^arn:aws[a-z-]*:iam::[0-9]{12}:role\/$/.test(cur)) return "";
-  const agent = (roles || []).filter(awsIsAgentRole);
-  return agent.length === 1 ? agent[0].arn : "";
+  return list.length === 1 ? list[0].arn : "";
 }
 
-// awsRolesNote: the line under a roles listing, and whether it links the agent
-// role doc: an empty or capped list, or one without an agentbox-* role.
+// awsAgentRolePick: the base role to preselect: the one agentbox-* role that is
+// not a write role (the module makes agentbox-agent and agentbox-agent-write; the
+// base field never gets the write one).
+function awsAgentRolePick(roles, current) {
+  return awsRolePickFrom((roles || []).filter((r) => awsIsAgentRole(r) && !awsIsWriteRole(r)), current);
+}
+
+// awsAgentRolePickAny: the phone's base-role rule, as it was before the write role
+// had its own pick: the one agentbox-* role, write or not. The phone is frozen
+// (#340), so only the desktop page uses awsAgentRolePick.
+function awsAgentRolePickAny(roles, current) {
+  return awsRolePickFrom((roles || []).filter(awsIsAgentRole), current);
+}
+
+// awsWriteRolePick: the elevate role to fill in, only while the elevate field is
+// empty and exactly one write role is listed.
+function awsWriteRolePick(roles, current) {
+  if (String(current || "").trim()) return "";
+  return awsRolePickFrom((roles || []).filter(awsIsWriteRole), "");
+}
+
+// awsRolesNote: the line under a roles listing, whether it links the agent role
+// doc (an empty or capped list, or one without an agentbox-* base role) and whether
+// the terraform line is worth printing (create: nothing to pick, not a refusal).
 function awsRolesNote(res) {
-  if (!res || res.sso_expired) return { text: "", doc: false };
-  if (res.access_denied) return { text: "This profile can't list roles; type the role name", doc: false };
-  if (res.failed) return { text: "Could not list the roles. Type the role ARN yourself.", doc: false };
+  if (!res || res.sso_expired) return { text: "", doc: false, create: false };
+  if (res.access_denied) return { text: "This profile can't list roles; type the role name", doc: false, create: false };
+  if (res.failed) return { text: "Could not list the roles. Type the role ARN yourself.", doc: false, create: false };
   const roles = res.roles || [];
-  if (!roles.length) return { text: "No roles found for this profile. Create the agent role, or type the role ARN yourself.", doc: true };
-  if (res.capped) return { text: "Showing the first " + roles.length + " roles, agentbox-* first. If the agent role is not here, create it or type its ARN.", doc: true };
-  if (!roles.some(awsIsAgentRole)) return { text: "No agentbox-* role here. Create the agent role, or type the role ARN yourself.", doc: true };
-  return { text: "Or type the role ARN yourself if the list does not show it.", doc: false };
+  if (!roles.length) return { text: "No roles found for this profile. Create the agent role, or type the role ARN yourself.", doc: true, create: true };
+  if (res.capped) return { text: "Showing the first " + roles.length + " roles, agentbox-* first. If the agent role is not here, create it or type its ARN.", doc: true, create: false };
+  if (!roles.some((r) => awsIsAgentRole(r) && !awsIsWriteRole(r))) return { text: "No agentbox-* role here. Create the agent role, or type the role ARN yourself.", doc: true, create: true };
+  return { text: "Or type the role ARN yourself if the list does not show it.", doc: false, create: false };
+}
+
+// awsSignerOf: who signs for a row, as the agent-role module needs it: the signing
+// profile, its account and, for an SSO profile, the permission set. The account is
+// the row's own when it has one.
+function awsSignerOf(profiles, row) {
+  const r = row || {};
+  const p = (profiles || []).find((x) => x && x.name === r.source_profile) || {};
+  return {
+    profile: r.source_profile || "",
+    account: r.accountId || p.sso_account_id || "",
+    permissionSet: p.kind === "sso" ? p.sso_role_name || "" : "",
+  };
+}
+
+const AWS_PROFILE_NAME_RE = /^[A-Za-z0-9._-]{1,64}$/;
+const AWS_PERMSET_RE = /^[A-Za-z0-9+=,.@_-]{1,32}$/;
+
+// awsAgentRoleCommand: the terraform plan line (and the lines before it) that
+// creates the agent roles, from docs/aws/agent-role/README.md. CuliBox prints it,
+// never runs it. A profile or permission-set name that is not plain (it comes from
+// ~/.aws/config) never reaches the text: a placeholder stands in and filled is false.
+function awsAgentRoleCommand(signer) {
+  const s = signer || {};
+  const okP = AWS_PROFILE_NAME_RE.test(s.profile || "") && !String(s.profile).startsWith("-");
+  const okS = AWS_PERMSET_RE.test(s.permissionSet || "");
+  const P = okP ? s.profile : "<profile>";
+  const PS = okS ? s.permissionSet : "<PermissionSet>";
+  return {
+    text: [
+      "git clone --depth 1 https://github.com/culiops/culibox.git && cd culibox/docs/aws/agent-role",
+      "aws sts get-caller-identity --profile " + P + " || aws sso login --profile " + P,
+      "terraform init",
+      "AWS_PROFILE=" + P + " terraform plan -var 'sso_permission_sets=[\"" + PS + "\"]' -state=\"$HOME/.local/state/agentbox/agent-role.tfstate\" -out tf.plan",
+    ].join("\n"),
+    filled: okP && okS,
+  };
 }
 
 // awsConnFromRow: the connection object the save routes take. Fields that are
@@ -711,9 +774,9 @@ const CRED_TRUST_HELP = "The role does not trust the signer. Ask the account adm
 // probe; actions and needsAck are for a "writes" verdict. An "error" assume also
 // covers a probe that assumed fine and then could not finish, so it never claims
 // the assume failed.
-function awsCheckView(res) {
+function awsCheckView(res, signer) {
   const r = res || {};
-  const out = { assume: r.assume || "", badge: "", text: "", tone: "warn", verdict: null, actions: [], needsAck: false, signIn: false };
+  const out = { assume: r.assume || "", badge: "", text: "", tone: "warn", verdict: null, actions: [], needsAck: false, signIn: false, principal: "" };
   switch (r.assume) {
     case "ok":
       out.tone = "ok";
@@ -726,6 +789,12 @@ function awsCheckView(res) {
       out.badge = "Trust missing";
       out.tone = "bad";
       out.text = CRED_TRUST_HELP;
+      if (signer && AWS_PERMSET_RE.test(signer.permissionSet || "")) {
+        const ps = signer.permissionSet;
+        out.text = "The role does not let " + ps + " assume it. If you made it with the agent-role module, add \"" + ps + "\" to sso_permission_sets, then plan and apply again. " +
+          ps + " itself must also allow sts:AssumeRole and sts:SetSourceIdentity on the role. CuliBox changes neither.";
+        out.principal = "arn:aws:iam::" + (/^[0-9]{12}$/.test(signer.account || "") ? signer.account : "<account>") + ":role/aws-reserved/sso.amazonaws.com/*AWSReservedSSO_" + ps + "_*";
+      }
       break;
     case "sso_expired":
       out.badge = "SSO expired";
@@ -975,7 +1044,7 @@ if (typeof module !== "undefined" && module.exports) {
     awsConnName, awsRowFromProfile, rowSaveState, awsSplitList, awsRoleARN, awsConnFromRow, awsCheckView, awsErrText,
     AWS_REGIONS, awsRegionSuggest, awsProfileSuggest,
     awsGateView, awsAckBody, awsModeText, awsHoursFromExpiry, awsDataReadName, awsRowStateFor,
-    awsRolesShown, awsAgentRolePick, awsRolesNote, AWS_AGENT_ROLE_DOC, awsFootNote, awsFootReasons, setDisabledReason,
+    awsRolesShown, awsAgentRolePick, awsAgentRolePickAny, awsWriteRolePick, awsIsWriteRole, awsRolesNote, awsSignerOf, awsAgentRoleCommand, CRED_TRUST_HELP, AWS_AGENT_ROLE_DOC, awsFootNote, awsFootReasons, setDisabledReason,
     CRED_D4, CRED_N3, CRED_FILE_BAD, CRED_D4_REMEDY,
     GH_ROUTE_CHOICES, GH_PAT_SUGGESTION, ghPatValueWarning, GH_APP_HELP, credDeleteText, credColumnCount,
     CRED_TABLE_MIN_WIDTH, credTablesAt, credSignIn, credClock,
@@ -2050,7 +2119,7 @@ function awsNewRow(base, extra) {
     ...base, ...extra, id: ++awsRowSeq, description: "", egress: "", s3: "", elevRole: "", elevMinutes: "60", elevIAM: false, elevBoxPrefix: "", elevPass: "",
     assume: null, verdict: null, actions: [], reason: "", reasonText: "", acked: false,
     mode: "", gate: null, hours: 0, fullAck: false, ackStale: false,
-    busy: "", err: "", roles: null, rolesNote: "", rolesDoc: false, rolesFilter: "", rolesFilterIn: null, signIn: "", el: null, res: null, rolesBox: null, roleInput: null,
+    busy: "", err: "", roles: null, rolesNote: "", rolesDoc: false, rolesCreate: false, rolesFilter: "", rolesFilterIn: null, signIn: "", el: null, res: null, rolesBox: null, roleInput: null,
   };
 }
 
@@ -2351,6 +2420,13 @@ function awsBuildRow(row) {
   adv.appendChild(s3f.col);
   const elf = awsField(row, "elevRole", "Elevate role ARN (optional)", { full: true, repaints: true, placeholder: "arn:aws:iam::<account>:role/<write role>" });
   adv.appendChild(elf.col);
+  // A write role filled in by Find roles is shown, never silent: a note under the field, which goes once the operator edits the field.
+  row.elevInput = elf.inp;
+  row.advDetails = det;
+  row.elevNoteEl = awsEl("p", "hint", "");
+  row.elevNoteEl.hidden = true;
+  elf.col.appendChild(row.elevNoteEl);
+  elf.inp.addEventListener("input", () => { row.elevNoteEl.hidden = true; });
   const mcol = awsEl("div", "fcol");
   const mlab = awsEl("label", "flab", "Elevate window");
   mlab.htmlFor = "aws-r" + row.id + "-mins";
@@ -2386,7 +2462,7 @@ function awsBuildRow(row) {
   row.modeHidden = [s3f.col, elf.col, mcol, icol, pf.col].concat(boxHint ? [boxHint] : []);
   row.modeClear = () => {
     row.s3 = ""; s3f.inp.value = "";
-    row.elevRole = ""; elf.inp.value = "";
+    row.elevRole = ""; elf.inp.value = ""; row.elevNoteEl.hidden = true;
     row.elevMinutes = "60"; sel.value = "60";
     row.elevIAM = false; icb.checked = false; iwarn.hidden = true;
     row.elevPass = ""; pf.inp.value = "";
@@ -2504,7 +2580,8 @@ function awsPaintRoles(row) {
         awsPaintFoot();
       };
       lab.append(rb, document.createTextNode(" " + r.name));
-      if (awsIsAgentRole(r)) lab.appendChild(awsEl("span", "bdg rolebdg", "agent role"));
+      if (awsIsWriteRole(r) && credPageMode()) lab.appendChild(awsEl("span", "bdg rolebdg", "write role"));
+      else if (awsIsAgentRole(r)) lab.appendChild(awsEl("span", "bdg rolebdg", "agent role"));
       else if (r.sso_trust) lab.appendChild(awsEl("span", "bdg rolebdg", "trusts your account"));
       grp.appendChild(lab);
     }
@@ -2515,15 +2592,38 @@ function awsPaintRoles(row) {
     }
   }
   if (row.rolesNote) {
+    // The terraform line is drawn on the desktop page only; the phone keeps the note and the guide link.
+    const cmd = row.rolesCreate && credPageMode() ? awsAgentRoleCommand(awsSignerOf(awsFlow && awsFlow.profiles, row)) : null;
     const p = awsEl("p", "hint", row.rolesNote);
+    nodes.push(p);
     if (row.rolesDoc) {
       const a = awsEl("a", "lnk", "How to create the agent role");
       a.href = AWS_AGENT_ROLE_DOC; a.target = "_blank"; a.rel = "noopener noreferrer";
-      p.append(" ", a);
+      if (!cmd) p.append(" ", a);
+      else nodes.push(awsAgentRoleCmdNodes(row, cmd, a));
     }
-    nodes.push(p);
   }
   row.rolesListBox.replaceChildren(...nodes);
+}
+
+// awsAgentRoleCmdNodes: the terraform plan line for the agent-role module: the command, a Copy button, what the
+// line does and does not do, and the guide link. CuliBox prints it and never runs it.
+function awsAgentRoleCmdNodes(row, cmd, guideLink) {
+  const box = awsEl("div", "rolecmd");
+  box.appendChild(awsEl("pre", "cmd", cmd.text));
+  const cp = awsBtn("Copy", "", () => copyText(cmd.text, (ok) => {
+    cp.textContent = ok ? "Copied" : "Could not copy";
+    setTimeout(() => { cp.textContent = "Copy"; }, 1500);
+  }));
+  box.appendChild(cp);
+  const account = awsSignerOf(awsFlow && awsFlow.profiles, row).account;
+  const acct = /^[0-9]{12}$/.test(account) ? "account " + account : "this account";
+  const p = awsEl("p", "hint", "CuliBox prints this and never runs it. It creates agentbox-agent and agentbox-agent-write in " + acct +
+    ". Read the plan before you apply it; the guide has the apply step.");
+  if (!cmd.filled) p.append(" The agent-role module trusts IAM Identity Center permission sets only; fill in yours.");
+  p.append(" ", guideLink);
+  box.appendChild(p);
+  return box;
 }
 
 function awsLine(cls, glyph, text) {
@@ -2554,7 +2654,9 @@ function awsPaintRes(row) {
       if (g.signIn) needSignIn = true;
     }
   } else if (row.assume) {
-    const v = awsCheckView({ assume: row.assume, verdict: row.verdict, actions: row.actions, reason: row.reason, reason_text: row.reasonText });
+    // The permission set is named on the desktop page only; the phone's Trust missing keeps the general sentence.
+    const v = awsCheckView({ assume: row.assume, verdict: row.verdict, actions: row.actions, reason: row.reason, reason_text: row.reasonText },
+      credPageMode() ? awsSignerOf(awsFlow && awsFlow.profiles, row) : null);
     if (v.assume === "ok") {
       if (awsFlow && awsFlow.opts && awsFlow.opts.head && !v.needsAck && v.verdict.cls === "ok") {
         // The drawer's one line, as the mockup draws it: "Assume worked. No broad write access found". A row with an elevate role
@@ -2573,6 +2675,11 @@ function awsPaintRes(row) {
       l.appendChild(awsEl("span", "bdg " + (v.tone === "bad" ? "prod" : "warnb"), v.badge));
       l.appendChild(awsEl("span", null, v.text));
       nodes.push(l);
+      if (v.principal) {
+        const pl = awsEl("div", "l");
+        pl.append(awsEl("span", null, "Trusted principal needed: "), awsEl("code", "cmd", v.principal));
+        nodes.push(pl);
+      }
     }
   }
   if (needSignIn) nodes.push(awsSignInNode(row));
@@ -2828,7 +2935,7 @@ async function awsFindRoles(row) {
   const f = awsFlow;
   if (row.busy) return;
   if (!row.source_profile) { row.err = "There is no profile to look up roles with."; awsPaintRes(row); return; }
-  row.busy = "roles"; row.err = ""; row.signIn = ""; row.rolesNote = "";
+  row.busy = "roles"; row.err = ""; row.signIn = ""; row.rolesNote = ""; row.rolesCreate = false;
   awsPaintRes(row);
   const body = { source_profile: row.source_profile };
   if (row.accountId) body.account_id = row.accountId;
@@ -2841,13 +2948,26 @@ async function awsFindRoles(row) {
     const note = awsRolesNote(res);
     row.rolesNote = note.text;
     row.rolesDoc = note.doc;
+    row.rolesCreate = note.create;
     if (res.roles && res.roles.length && !res.sso_expired) {
       row.roles = res.roles;
-      const pick = awsAgentRolePick(res.roles, row.role_arn);
+      const desktop = credPageMode();
+      const pick = (desktop ? awsAgentRolePick : awsAgentRolePickAny)(res.roles, row.role_arn);
       if (pick) {
         row.role_arn = pick;
         row.roleInput.value = pick;
         awsInvalidate(row);
+      }
+      // A new connection also gets its write role as the elevate role, shown (Advanced opened, a note); an edit never does,
+      // so an existing connection cannot silently gain write. Each write window still needs the operator's grant.
+      const wpick = desktop && row.kind !== "edit" && row.mode !== "sso_direct" ? awsWriteRolePick(res.roles, row.elevRole) : "";
+      if (wpick) {
+        row.elevRole = wpick;
+        row.elevInput.value = wpick;
+        row.advDetails.open = true;
+        row.elevNoteEl.textContent = "Filled in from this account: " + res.roles.find((r) => r.arn === wpick).name +
+          ". Each write window still needs your grant. Clear it if this connection should never write.";
+        row.elevNoteEl.hidden = false;
       }
     }
   } catch (e) {

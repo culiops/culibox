@@ -8,6 +8,7 @@ const {
   templateForm, fromTemplateBody, valueFieldCleared, credUniqueName, credKeep, credState, credErrText,
   tokenEditBody, appBody, storeCreateCheck, valueIdsText, CRED_SECRET_KEYS, ghKeyID, awsSSOTimedOut, credTemplateSuffixes,
   credTableRows, credTableHead, awsRolesShown, awsAgentRolePick, awsRolesNote, AWS_AGENT_ROLE_DOC,
+  awsIsWriteRole, awsWriteRolePick, awsAgentRolePickAny, awsSignerOf, awsAgentRoleCommand, CRED_TRUST_HELP,
   awsGateView, awsGateBoxEmpty, awsModeText, awsAckBody, awsHoursFromExpiry, awsDataReadName, awsRowStateFor,
   GH_ROUTE_CHOICES, GH_PAT_SUGGESTION, ghPatValueWarning, GH_APP_HELP, credDeleteText, credColumnCount,
   credTablesAt, AWS_REGIONS, awsRegionSuggest, awsProfileSuggest, credGroupIcon,
@@ -661,9 +662,48 @@ test("awsAgentRolePick: never overrides a typed role, never guesses between seve
   assert.strictEqual(awsAgentRolePick(roles, "arn:aws:iam::210987654321:role/Admin"), "");
   assert.strictEqual(awsAgentRolePick(roles, "Admin"), "");
   assert.strictEqual(awsAgentRolePick(roles, "arn:aws:iam::21098765432:role/Ad"), "");
-  assert.strictEqual(awsAgentRolePick(roleList("agentbox-agent", "agentbox-agent-write"), ""), "");
+  assert.strictEqual(awsAgentRolePick(roleList("agentbox-agent", "agentbox-ci"), ""), "");
   assert.strictEqual(awsAgentRolePick(roleList("Admin"), ""), "");
   assert.strictEqual(awsAgentRolePick([], ""), "");
+});
+
+test("awsAgentRolePick: the module's pair picks agentbox-agent; a write role never fills the base field", () => {
+  const pair = roleList("agentbox-agent", "agentbox-agent-write");
+  assert.strictEqual(awsAgentRolePick(pair, ""), pair[0].arn);
+  assert.strictEqual(awsAgentRolePick(roleList("agentbox-agent-write"), ""), "");
+  assert.strictEqual(awsAgentRolePick(roleList("AgentBox-Agent-Write", "Admin"), ""), "");
+});
+
+test("awsAgentRolePickAny: the phone keeps the old rule, one agentbox-* role of any kind", () => {
+  assert.strictEqual(awsAgentRolePickAny(roleList("agentbox-agent", "agentbox-agent-write"), ""), "");
+  const w = roleList("agentbox-agent-write", "Admin");
+  assert.strictEqual(awsAgentRolePickAny(w, ""), w[0].arn);
+  assert.strictEqual(awsAgentRolePickAny(w, "arn:aws:iam::210987654321:role/Admin"), "");
+});
+
+test("awsIsWriteRole and awsWriteRolePick: one write role, only into an empty elevate field", () => {
+  const pair = roleList("agentbox-agent", "agentbox-agent-write");
+  assert.strictEqual(awsIsWriteRole(pair[1]), true);
+  assert.strictEqual(awsIsWriteRole(pair[0]), false);
+  assert.strictEqual(awsIsWriteRole({ name: "write" }), false);
+  assert.strictEqual(awsWriteRolePick(pair, ""), pair[1].arn);
+  assert.strictEqual(awsWriteRolePick(pair, "  "), pair[1].arn);
+  assert.strictEqual(awsWriteRolePick(pair, "arn:aws:iam::210987654321:role/x"), "");
+  assert.strictEqual(awsWriteRolePick(roleList("agentbox-agent-write", "agentbox-ci-write"), ""), "");
+  assert.strictEqual(awsWriteRolePick(roleList("agentbox-agent"), ""), "");
+  const up = roleList("AgentBox-Agent-WRITE");
+  assert.strictEqual(awsWriteRolePick(up, ""), up[0].arn);
+});
+
+test("awsRolesNote: create is true for no role, or no non-write agentbox-* role; false for the rest", () => {
+  assert.strictEqual(awsRolesNote({ roles: [] }).create, true);
+  assert.strictEqual(awsRolesNote({ roles: roleList("Admin") }).create, true);
+  const w = awsRolesNote({ roles: roleList("agentbox-agent-write") });
+  assert.strictEqual(w.create, true);
+  assert.match(w.text, /agentbox-/);
+  assert.strictEqual(awsRolesNote({ roles: roleList("agentbox-agent") }).create, false);
+  assert.strictEqual(awsRolesNote({ roles: roleList("agentbox-agent", "agentbox-agent-write") }).create, false);
+  assert.strictEqual(awsRolesNote({ roles: roleList("Admin"), capped: true }).create, false);
 });
 
 test("awsRolesNote: an empty, capped or agent-role-less list points at the agent role doc", () => {
@@ -683,9 +723,58 @@ test("awsRolesNote: an empty, capped or agent-role-less list points at the agent
 });
 
 test("awsRolesNote: denied, failed and SSO-expired listings keep their own notes, no doc link", () => {
-  assert.deepStrictEqual(awsRolesNote({ access_denied: true }), { text: "This profile can't list roles; type the role name", doc: false });
-  assert.deepStrictEqual(awsRolesNote({ failed: true }), { text: "Could not list the roles. Type the role ARN yourself.", doc: false });
-  assert.deepStrictEqual(awsRolesNote({ sso_expired: true }), { text: "", doc: false });
+  assert.deepStrictEqual(awsRolesNote({ access_denied: true }), { text: "This profile can't list roles; type the role name", doc: false, create: false });
+  assert.deepStrictEqual(awsRolesNote({ failed: true }), { text: "Could not list the roles. Type the role ARN yourself.", doc: false, create: false });
+  assert.deepStrictEqual(awsRolesNote({ sso_expired: true }), { text: "", doc: false, create: false });
+});
+
+test("awsSignerOf: the signing profile, its account and, for SSO, the permission set", () => {
+  const sso = { name: "corp", kind: "sso", sso_account_id: "210987654321", sso_role_name: "Dev" };
+  assert.deepStrictEqual(awsSignerOf([sso], { source_profile: "corp", accountId: "" }), { profile: "corp", account: "210987654321", permissionSet: "Dev" });
+  assert.strictEqual(awsSignerOf([sso], { source_profile: "corp", accountId: "111111111111" }).account, "111111111111");
+  const ar = { name: "ar", kind: "assume-role", sso_account_id: "210987654321", sso_role_name: "Dev" };
+  assert.strictEqual(awsSignerOf([ar], { source_profile: "ar", accountId: "" }).permissionSet, "");
+  assert.deepStrictEqual(awsSignerOf([], { source_profile: "x" }), { profile: "x", account: "", permissionSet: "" });
+});
+
+test("awsAgentRoleCommand: the four lines of the guide with the profile and permission set filled in", () => {
+  const c = awsAgentRoleCommand({ profile: "corp-admin", account: "210987654321", permissionSet: "AdministratorAccess" });
+  assert.strictEqual(c.filled, true);
+  assert.strictEqual(c.text, [
+    "git clone --depth 1 https://github.com/culiops/culibox.git && cd culibox/docs/aws/agent-role",
+    "aws sts get-caller-identity --profile corp-admin || aws sso login --profile corp-admin",
+    "terraform init",
+    "AWS_PROFILE=corp-admin terraform plan -var 'sso_permission_sets=[\"AdministratorAccess\"]' -state=\"$HOME/.local/state/agentbox/agent-role.tfstate\" -out tf.plan",
+  ].join("\n"));
+});
+
+test("awsAgentRoleCommand: a name with shell characters never reaches the text", () => {
+  const bad = awsAgentRoleCommand({ profile: "corp", account: "210987654321", permissionSet: "Admin'; rm -rf ~" });
+  assert.strictEqual(bad.filled, false);
+  assert.ok(bad.text.includes("<PermissionSet>"));
+  assert.ok(!bad.text.includes("rm -rf"));
+  assert.ok(bad.text.includes("--profile corp"));
+  const dash = awsAgentRoleCommand({ profile: "-x", permissionSet: "Dev" });
+  assert.ok(dash.text.includes("<profile>"));
+  assert.strictEqual(dash.filled, false);
+  const sub = awsAgentRoleCommand({ profile: "a$(id)", permissionSet: "Dev" });
+  assert.ok(!sub.text.includes("$(id)"));
+  assert.strictEqual(awsAgentRoleCommand({ profile: "corp", permissionSet: "" }).filled, false);
+  assert.ok(!awsAgentRoleCommand({ profile: "p".repeat(65), permissionSet: "Dev" }).text.includes("ppp"));
+});
+
+test("awsCheckView: Trust missing names the permission set and the principal; without one it keeps the general sentence", () => {
+  const v = awsCheckView({ assume: "denied" }, { account: "210987654321", permissionSet: "AdministratorAccess" });
+  assert.strictEqual(v.badge, "Trust missing");
+  assert.ok(v.text.includes('"AdministratorAccess" to sso_permission_sets'));
+  assert.ok(v.text.includes("sts:SetSourceIdentity"));
+  assert.strictEqual(v.principal, "arn:aws:iam::210987654321:role/aws-reserved/sso.amazonaws.com/*AWSReservedSSO_AdministratorAccess_*");
+  const g = awsCheckView({ assume: "denied" });
+  assert.strictEqual(g.text, CRED_TRUST_HELP);
+  assert.strictEqual(g.principal, "");
+  assert.strictEqual(awsCheckView({ assume: "denied" }, { account: "210987654321", permissionSet: "" }).text, CRED_TRUST_HELP);
+  assert.strictEqual(awsCheckView({ assume: "denied" }, { account: "1", permissionSet: "Dev" }).principal.startsWith("arn:aws:iam::<account>:"), true);
+  assert.strictEqual(awsCheckView({ assume: "denied" }, { account: "210987654321", permissionSet: "A'; rm" }).text, CRED_TRUST_HELP);
 });
 
 // --- sso_direct: the mode text, the gate verdict, the connection body ----------
