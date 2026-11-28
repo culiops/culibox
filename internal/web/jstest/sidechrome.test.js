@@ -22,13 +22,20 @@ test("xlay words for 1, 2 and 4", () => {
   assert.equal(SC.xlayAria(4), "Layout: 4 panes");
 });
 
-test("sideCostLabel: an approximate amount for today, in the Analytics page's format", () => {
-  assert.equal(SC.sideCostLabel(454.2).text, "≈ $454 today");
-  assert.equal(SC.sideCostLabel(99.5).text, "≈ $99.50 today");
-  assert.equal(SC.sideCostLabel(12345).text, "≈ $12.3k today");
-  assert.equal(SC.sideCostLabel(0).text, "≈ $0.00 today");
-  assert.equal(SC.sideCostLabel(1).title, "Token usage today (UTC) priced at API list rates. A subscription does not bill this.");
-  assert.equal(SC.SIDE_COST_TITLE, SC.sideCostLabel(1).title);
+test("sideCostLabel: whole dollars from $1, the Analytics k format from $1000, cents below $1", () => {
+  const t = (n) => SC.sideCostLabel(n).text;
+  assert.equal(t(37.57), "≈ $38 today");
+  assert.equal(t(454.2), "≈ $454 today");
+  assert.equal(t(99.5), "≈ $100 today");
+  assert.equal(t(999.6), "≈ $1.0k today");   // rounds up to 1000: the k form, never "$1000"
+  assert.equal(t(12345), "≈ $12.3k today");
+  assert.equal(t(0.42), "≈ $0.42 today");
+  assert.equal(t(0), "≈ $0.00 today");
+});
+test("sideCostLabel: the tooltip gives the exact amount and the API-price note", () => {
+  assert.equal(SC.sideCostLabel(37.57).title, "Exact: $37.57. " + SC.SIDE_COST_TITLE);
+  assert.equal(SC.sideCostLabel(12345.678).title, "Exact: $12,345.68. " + SC.SIDE_COST_TITLE);
+  assert.match(SC.SIDE_COST_TITLE, /API list rates/);
 });
 
 test("sidechrome.js loads after kitmenu.js and before tabs.js", () => {
@@ -176,8 +183,8 @@ const foot = (() => {
   return s.slice(0, s.indexOf("</aside>"));
 })();
 // cssRule: the declarations of the rule whose selector is exactly `sel` (desktop.css).
+const css = read("desktop.css");
 function cssRule(sel) {
-  const css = read("desktop.css");
   const at = css.indexOf("\n  " + sel + " {");
   assert.ok(at > 0, sel + " rule not found");
   return css.slice(css.indexOf("{", at) + 1, css.indexOf("}", at));
@@ -206,6 +213,11 @@ test("the cost line wraps instead of truncating", () => {
   const cost = cssRule("#side-foot .xcost");
   assert.match(cost, /white-space: nowrap;/);
   assert.ok(!/overflow|text-overflow|max-width/.test(cost), "never cut: " + cost);
+});
+
+test("the foot drops the link glyphs when the cost is shown and the row is narrow, and still wraps as the last fallback", () => {
+  assert.match(css, /@container \(max-width: \d+px\) \{ #side-foot \.xlinks:has\(> \.xcost:not\(\[hidden\]\)\) \.side-links \.ui-icon \{ display: none; \} \}/);
+  assert.match(cssRule("#side-foot .xlinks"), /flex-wrap: wrap;/);   // unchanged: the cost is never cut
 });
 
 test("with the cost hidden, the links keep today's left edge", () => {

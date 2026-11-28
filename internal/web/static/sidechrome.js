@@ -125,10 +125,17 @@ function sideCostDep(name, file) {
   return typeof globalThis[name] === "function" ? globalThis[name] : require(file)[name];
 }
 
-// sideCostLabel: the foot's cost. The amount is the Analytics page's usd(), so the same number reads the same
-// way in both places; "≈" and the tooltip say it is list-price value, not a bill.
+// sideCostLabel: the foot's cost, short enough to share the links line (#358). Whole dollars from $1 so the row
+// stays narrow; below $1 and from $1000 the amount is the Analytics page's usd() (cents, then "$1.0k"), so a big
+// number reads the same way in both places. A cost that rounds up to 1000 takes the k form, never "$1000". "≈" and
+// the tooltip say it is list-price value, not a bill; the tooltip carries the exact amount the label rounds off.
 function sideCostLabel(cost) {
-  return { text: "≈ " + sideCostDep("usd", "./analytics.js")(cost) + " today", title: SIDE_COST_TITLE };
+  cost = Number(cost) || 0;
+  const usd = sideCostDep("usd", "./analytics.js");
+  const r = Math.round(cost);
+  const amount = cost < 1 || r >= 1000 ? usd(r >= 1000 ? r : cost) : "$" + r;
+  const exact = "$" + Number(cost).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  return { text: "≈ " + amount + " today", title: "Exact: " + exact + ". " + SIDE_COST_TITLE };
 }
 
 if (typeof module !== "undefined" && module.exports) {
