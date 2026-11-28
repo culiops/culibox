@@ -2645,31 +2645,39 @@ function renderSession(s, opts) {
   const tab = terminalTabFor(s.id);
   const takenOver = compact && !!tab && tab.status() === "taken over";
   const act = compact ? deskDot(s, { takenOver }) : sessionDot(s);
-  const adot = document.createElement("span");
-  adot.className = act.cls;
   // Someone else is holding this session from another browser. It rides ON the
   // activity dot as an outline rather than as a second marker: the row has one
   // status light, and a second square beside it read as a second state.
   const elsewhere = attachedElsewhere(s, !!tab && tab.status() === "connected");
-  if (elsewhere) adot.classList.add("watching");
-  // An open write window rings the dot in red (the kit's .dot.is-elevated, digest M6.4). Where
-  // "viewed elsewhere" also holds, desktop.css draws both rings. The phone's rows are never compact.
-  if (compact && sessionElevated(s, Date.now())) adot.classList.add("is-elevated");
   // A taken-over row keeps the outline (another tab holds the session) but its
   // tooltip is the connection word alone: "open in another tab" already says who.
   const viewed = elsewhere && !takenOver;
-  const label = viewed
-    ? (act.title ? act.title + "; someone is viewing this session elsewhere"
-                 : "Someone is viewing this session elsewhere")
-    : act.title;
-  if (label) {
-    adot.title = viewed
-      ? "Someone is viewing this session in another browser or device. Opening it here disconnects them."
+  // What runs here, as a logo before the name: desktop only, the phone row has none. On the desktop row the logo
+  // carries the state (#377).
+  const ak = compact ? deskKindEl(s, { dot: act, watching: elsewhere, viewed }) : null;
+  // A row with a logo has no dot; a row without one (profiles not loaded, a renamed profile) keeps its dot, so a row
+  // never loses its state. The phone's rows have no logo and keep the dot.
+  if (!ak) {
+    const adot = document.createElement("span");
+    adot.className = act.cls;
+    if (elsewhere) adot.classList.add("watching");
+    // An open write window rings the dot in red (the kit's .dot.is-elevated, digest M6.4). Where
+    // "viewed elsewhere" also holds, desktop.css draws both rings. The phone's rows are never compact.
+    if (compact && sessionElevated(s, Date.now())) adot.classList.add("is-elevated");
+    const viewedAria = DESK_VIEWED_ARIA.slice(2);
+    const label = viewed
+      ? (act.title ? act.title + DESK_VIEWED_ARIA
+                   : viewedAria.charAt(0).toUpperCase() + viewedAria.slice(1))
       : act.title;
-    adot.setAttribute("role", "img");
-    adot.setAttribute("aria-label", label);
+    if (label) {
+      adot.title = viewed
+        ? DESK_VIEWED_TITLE
+        : act.title;
+      adot.setAttribute("role", "img");
+      adot.setAttribute("aria-label", label);
+    }
+    li.appendChild(adot);
   }
-  li.appendChild(adot);
 
   const grow = document.createElement("div");
   grow.className = "grow";
@@ -2685,8 +2693,6 @@ function renderSession(s, opts) {
   // "↳ shell N". Mobile never passes compact, so its rows are unchanged.
   const nested = compact && isNestedShell(s, lastSessions);
   nm.textContent = nested ? shellLabel(s, lastSessions) : (s.name || s.id);
-  // What runs here, as an icon before the name: desktop only, the phone row has none.
-  const ak = compact ? deskKindEl(s) : null;
   if (ak) sname.appendChild(ak);
   sname.appendChild(nm);
   grow.appendChild(sname);
@@ -2696,7 +2702,7 @@ function renderSession(s, opts) {
     arrow.className = "nest-arrow";
     arrow.setAttribute("aria-hidden", "true");
     arrow.append(uiIcon(ICON_ROW.nested, { size: 12 })); // ↳ as the corner-down-right glyph (#168); nested is desktop-only
-    li.insertBefore(arrow, adot);
+    li.insertBefore(arrow, li.firstChild);
   }
 
   if (!compact) {
@@ -2808,12 +2814,21 @@ function renderSession(s, opts) {
 // deskKindEl: the glyph before a desktop row's name, from deskRowKind: the terminal for a plain-shell
 // profile, the Claude mark for a Claude session; null when neither (profiles not loaded yet, or the profile
 // was deleted or renamed and the session is not a Claude one).
-function deskKindEl(s) {
+function deskKindEl(s, opts) {
   const k = deskRowKind(s, profiles.find((p) => p.name === s.agent));
   if (!k) return null;
   const ak = document.createElement("span");
   ak.className = "ak";
   ak.title = k.title;
+  if (opts && opts.dot) {
+    // The logo carries the state the dot used to (#377): the kind and the state as classes for desktop.css, the
+    // words as the tooltip and the accessible name. watching: someone views this session elsewhere (a ring).
+    ak.className = "ak ak-" + k.kind + " ak-" + deskLogoState(opts.dot) + (opts.watching ? " ak-watching" : "");
+    const lab = deskLogoLabel(k.title, opts.dot, !!opts.viewed);
+    ak.title = lab.title;
+    ak.setAttribute("role", "img");
+    ak.setAttribute("aria-label", lab.aria);
+  }
   ak.append(uiIcon(k.kind === "claude" ? ICON_LOCKED["agent-claude"] : ICON_LOCKED.shell, { size: 13 }));
   return ak;
 }

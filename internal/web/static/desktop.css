@@ -58,6 +58,9 @@
     --fam-tf: #a48cf2; --fam-yaml: #5fb6e3; --fam-md: #8ea4c8; --fam-script: #d49ad1; --fam-build: #56c2c8;
     --bg: #0d0f12; --panel: #14171b; --fg: #e6e8eb; --muted: #8b939e;
     --accent: #6ea8fe; --ok: #4ccf8a;
+    /* The working-agent mark colour on a session row's logo: Anthropic orange. A provider without its own value falls back to
+       --fg (see .ak-working). Desktop only; tokens.css never carries it. */
+    --agent-brand: #d97757;
     /* Analytics chart palette (S4 Task 8; UI plan 5 Task 6, call 8): categorical, no green/amber/red (those are status colours)
        and no magenta. Slots 1-5 are the frame's colours (digest-design §E1); 6 and 7 are the added light grey and olive (hue 68,
        29 degrees from --amber). A hue is >= 25 degrees from --ok, --amber and --red, or the colour is grey. Series that can touch
@@ -868,6 +871,29 @@
   /* The kind icon before the name (terminal or the Claude mark). The sub-line starts under the name: 13px of icon plus
      .sname's 6px gap. */
   #sessions .drow .sname .ak { flex: none; display: inline-flex; color: var(--muted); }
+  /* The logo carries the row's state (#377), so the sidebar row has no dot. Colour = state; idle, ended, reconnecting and unknown
+     keep the --muted above. Each rule names .sname so it out-specifies that base rule. Waiting adds a 1.5px amber ring and a
+     viewer elsewhere a 2px --fg ring: both are pseudo-elements around the logo (never an outline, which Safari 16 draws square),
+     out of flow, so no row shifts. */
+  #sessions .drow .sname .ak-working { color: var(--fg); }
+  #sessions .drow .sname .ak-claude.ak-working { color: var(--agent-brand); }
+  #sessions .drow .sname .ak-waiting { color: var(--warn-fg); position: relative; }
+  #sessions .drow .sname .ak-waiting::after {
+    content: ""; position: absolute; inset: -3px; border: 1.5px solid var(--warn-fg); border-radius: 50%; pointer-events: none;
+  }
+  #sessions .drow .sname .ak-crashed { color: var(--danger); }
+  #sessions .drow .sname .ak-watching { position: relative; }
+  #sessions .drow .sname .ak-watching::before {
+    content: ""; position: absolute; inset: -3px; border: 2px solid var(--fg); border-radius: 50%; pointer-events: none;
+  }
+  /* Both at once: the viewer ring steps out one pixel and thins to 1.5px. -5px ended 1px from the name (touching its first letter,
+     and the nested row's arrow); -4px clears it by 2px. The amber ring (-3px) paints over the viewer ring's inner 0.5px. */
+  #sessions .drow .sname .ak-waiting.ak-watching::before { inset: -4px; border: 1.5px solid var(--fg); }
+  /* Can't reach / signed out: the logo drops its state colour and the amber ring, like the stale dot (the hollow dot's red write
+     ring is not a logo concern). The viewer's ring stays, as the stale dot keeps its outline. Doubled .ak so it out-specifies
+     the highest colour rule above (.ak-claude.ak-working) whatever the order. */
+  #sessions.sess-stale .drow .sname .ak.ak { color: var(--muted); }
+  #sessions.sess-stale .drow .sname .ak.ak::after { display: none; }
   #sessions .drow.nested .ak svg { width: 12px; height: 12px; }
   #sessions .drow:not(.nested):has(.ak) .sub { padding-left: 19px; }
   #sessions .drow:not(.nested) .nm { font-weight: var(--w-medium); line-height: var(--lh-md); }

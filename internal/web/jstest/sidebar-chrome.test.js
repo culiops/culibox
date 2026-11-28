@@ -524,7 +524,7 @@ test("a nested row's ↳ is drawn as corner-down-right at 12 where renderSession
   const rs = fn(app, "renderSession");
   const at = rs.indexOf('arrow.className = "nest-arrow"');
   assert.ok(at > 0, "the arrow is built in renderSession's nested branch");
-  const branch = rs.slice(rs.lastIndexOf("if (nested)", at), rs.indexOf("li.insertBefore(arrow, adot)", at));
+  const branch = rs.slice(rs.lastIndexOf("if (nested)", at), rs.indexOf("li.insertBefore(arrow, li.firstChild)", at));
   assert.match(branch, /arrow\.setAttribute\("aria-hidden", "true"\)/);
   assert.match(branch, /arrow\.append\(uiIcon\(ICON_ROW\.nested, \{ size: 12 \}\)\)/);
   assert.ok(!/u21B3|↳"/.test(branch.replace(/\/\/.*$/gm, "")), "no ↳ text left in the branch");

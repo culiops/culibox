@@ -251,8 +251,8 @@ test("sidebar kind and tier chip: the Claude mark and terminal at 13, the chip g
 
 test("the compact row puts the kind icon before the name; the phone row has none", () => {
   const src = fnSrc(read("app.js"), "renderSession");
-  const at = src.indexOf("compact ? deskKindEl(s)");
-  assert.ok(at > 0, "deskKindEl(s) sits behind compact ?");
+  const at = src.indexOf("compact ? deskKindEl(s, {");
+  assert.ok(at > 0, "deskKindEl(s, { sits behind compact ?");
   assert.ok(at < src.indexOf("sname.appendChild(nm)"), "and before the name is added");
   assert.strictEqual(src.split("deskKindEl(").length - 1, 1, "once");
 });
