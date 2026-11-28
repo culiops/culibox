@@ -170,6 +170,30 @@ test("the clone block (U5): commits the host does not have draw the button with 
   assert.ok(homeBtn(p.host), "head_in_host === false is enough");
 });
 
+test("the clone block (U5): the button follows head_in_host itself, not the copy string (a rewritten clone says no 'not sent to host')", async () => {
+  const s = cloneBox({ clone: { head_in_host: false, rewritten: true, refreshed: true, branch: "feat", base: "main" } });
+  const p = await mount(s, null, { sessionNotHomeLine: () => "" });
+  assert.ok(!p.host.textContent.includes("not sent to host"), "the string is not drawn for a rewritten clone, so a string match would draw no button");
+  assert.ok(homeBtn(p.host), "head_in_host false alone draws it");
+  // the return lands: the flag flips and the next poll repaints without the button
+  p.box.lastSessions = [Object.assign({}, s, { clone: Object.assign({}, s.clone, { head_in_host: true }) })];
+  p.lex("accViews").get("s1")(false);
+  assert.strictEqual(homeBtn(p.host), undefined, "gone once the work is home, though nothing else on the card changed");
+});
+
+test("the clone block (U5): a repaint while a return is out leaves a usable button when it ends", async () => {
+  let release;
+  const p = await mount(cloneBox(), null, { sessionNotHomeLine: () => "1 branch not home", bringHomeNow: () => new Promise((r) => { release = r; }) });
+  homeBtn(p.host).onclick();
+  p.lex("accViews").get("s1")(true); // a repaint draws a new button while the request is out
+  const mid = homeBtn(p.host);
+  assert.strictEqual(mid.attrs["aria-disabled"], "true", "disabled while out");
+  release();
+  await tick();
+  const after = homeBtn(p.host);
+  assert.strictEqual(after.attrs["aria-disabled"], undefined, "the button now on screen is usable");
+});
+
 test("the clone block (U5): nothing not home and nothing unsent means no button", async () => {
   const quiet = await mount(cloneBox(), null, { sessionNotHomeLine: () => "" });
   assert.strictEqual(homeBtn(quiet.host), undefined);

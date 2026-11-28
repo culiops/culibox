@@ -62,6 +62,10 @@ test("accessModel (U5): a clone session's not-home line rides on the containment
   const none = model({ session: sess({ clone_of: "/r", runtime: "box" }), aws: null }).containment.clone;
   assert.strictEqual(none.notHome, "");
   assert.strictEqual(model({ session: sess({ clone_of: "/r", runtime: "host" }), aws: null, notHome: "x" }).containment.clone.bringHome, false);
+  const sent = (clone) => model({ session: sess({ clone_of: "/r", runtime: "box", clone }), aws: null }).containment.clone.notSent;
+  assert.strictEqual(sent({ head_in_host: false, rewritten: true }), true, "from the flag, whatever the info lines say");
+  assert.strictEqual(sent({ head_in_host: true }), false);
+  assert.strictEqual(sent({}), false);
   assert.strictEqual(model({ session: sess({ clone: {}, runtime: "box" }), aws: null }).containment.clone.bringHome, false, "no clone_of: no button");
 });
 

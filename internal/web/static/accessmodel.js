@@ -285,8 +285,9 @@ function accessModel(o) {
     model: u.model ? String(u.model) : "",
     effort: u.effort ? String(u.effort) : "",
     readable: Array.isArray(s.context_paths) ? s.context_paths.map(String) : [],
-    // notHome is the row's own not-home line (the caller computes it); bringHome says the session's menu has "Bring work home now".
-    clone: s.clone_of || s.clone ? { of: s.clone_of || "", warn: cp.warn, info: cp.info, notHome: x.notHome || "", bringHome: !!(s.clone_of && s.runtime === "box") } : null,
+    // notHome is the row's own not-home line (the caller computes it); notSent is the clone's head_in_host === false (in
+    // the model so the view's repaint key sees it); bringHome says the session's menu has "Bring work home now".
+    clone: s.clone_of || s.clone ? { of: s.clone_of || "", warn: cp.warn, info: cp.info, notHome: x.notHome || "", notSent: !!(s.clone && s.clone.head_in_host === false), bringHome: !!(s.clone_of && s.runtime === "box") } : null,
     dropped: drops || null,
     hostDropped: hostDropped || null,
     hostOwnLogin: hostOwnLogin || null,

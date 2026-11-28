@@ -320,7 +320,7 @@ function accContainment(c, s) {
     for (const i of c.clone.info) lines.push(accEl("div", "t-sm muted", i));
     // The existing session action (the menu's "Bring work home now"), only where there is something to bring: the row's
     // not-home line, or commits the host does not have (head_in_host false). No new endpoint, no merge.
-    if (c.clone.bringHome && (c.clone.notHome || (s.clone && s.clone.head_in_host === false))) lines.push(accBringHome(s));
+    if (c.clone.bringHome && (c.clone.notHome || c.clone.notSent)) lines.push(accBringHome(s));
     kv("Cloned from", lines, "", true);
   }
   if (c.dropped) kv("Left out of the box", c.dropped.v);
@@ -346,6 +346,9 @@ function accBringHome(s) {
     try { await bringHomeNow(s); } finally {
       accReturning.delete(s.id);
       b.removeAttribute("aria-disabled");
+      // A repaint while the request was out drew a new, aria-disabled button; this one is detached. Paint again.
+      const v = accViews.get(s.id);
+      if (v) v(true);
     }
   };
   return b;
