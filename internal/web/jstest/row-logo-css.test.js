@@ -138,7 +138,7 @@ test("crashed: danger colour", () => {
   assert.strictEqual(decl(one(S + ".ak-crashed"), "color"), "var(--danger)");
 });
 
-test("viewed elsewhere: a 2px foreground ring, moved out to -5px when the amber ring is there too", () => {
+test("viewed elsewhere: a 2px foreground ring, moved out to -4px (clear of the name) when the amber ring is there too", () => {
   assert.strictEqual(decl(one(S + ".ak-watching"), "position"), "relative");
   const ring = one(S + ".ak-watching::before");
   assert.strictEqual(decl(ring, "content"), '""');
@@ -148,7 +148,7 @@ test("viewed elsewhere: a 2px foreground ring, moved out to -5px when the amber 
   assert.strictEqual(decl(ring, "border-radius"), "50%");
   assert.strictEqual(decl(ring, "pointer-events"), "none");
   const both = one(S + ".ak-waiting.ak-watching::before");
-  assert.strictEqual(decl(both, "inset"), "-5px");
+  assert.strictEqual(decl(both, "inset"), "-4px");
   assert.strictEqual(decl(both, "border"), "1.5px solid var(--fg)");
   // Same property, same pseudo-element as the plain ring: only the later and heavier rule moves it.
   assert.ok(cmp(both.spec, ring.spec) > 0 && both.pos > ring.pos);

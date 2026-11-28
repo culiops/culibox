@@ -886,7 +886,9 @@
   #sessions .drow .sname .ak-watching::before {
     content: ""; position: absolute; inset: -3px; border: 2px solid var(--fg); border-radius: 50%; pointer-events: none;
   }
-  #sessions .drow .sname .ak-waiting.ak-watching::before { inset: -5px; border: 1.5px solid var(--fg); }
+  /* Both at once: the viewer ring steps out one pixel and thins to 1.5px. -5px ended 1px from the name (touching its first letter,
+     and the nested row's arrow); -4px clears it by 2px. The amber ring (-3px) paints over the viewer ring's inner 0.5px. */
+  #sessions .drow .sname .ak-waiting.ak-watching::before { inset: -4px; border: 1.5px solid var(--fg); }
   /* Can't reach / signed out: the logo drops its state colour and the amber ring, like the stale dot (the hollow dot's red write
      ring is not a logo concern). The viewer's ring stays, as the stale dot keeps its outline. Doubled .ak so it out-specifies
      the highest colour rule above (.ak-claude.ak-working) whatever the order. */
