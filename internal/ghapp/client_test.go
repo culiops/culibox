@@ -230,6 +230,25 @@ func TestClientFindInstallationNone(t *testing.T) {
 	}
 }
 
+// A 200 whose body is not a list (null, an object) is a malformed answer, never
+// "not installed": that answer refuses a profile save.
+func TestClientFindInstallationMalformedIsNotNotInstalled(t *testing.T) {
+	for _, body := range []string{`null`, `{}`, ``} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, body) }))
+		_, err := Client{BaseURL: srv.URL}.FindInstallation(context.Background(), "j", "acme")
+		srv.Close()
+		var ae *APIError
+		if errors.Is(err, ErrNotInstalled) || !errors.As(err, &ae) || !strings.Contains(ae.Msg, "malformed") {
+			t.Errorf("body %q: err = %v", body, err)
+		}
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, `[]`) }))
+	defer srv.Close()
+	if _, err := (Client{BaseURL: srv.URL}).FindInstallation(context.Background(), "j", "acme"); !errors.Is(err, ErrNotInstalled) {
+		t.Errorf("an empty list is not installed: %v", err)
+	}
+}
+
 func TestClientFindInstallationPageCap(t *testing.T) {
 	var n atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

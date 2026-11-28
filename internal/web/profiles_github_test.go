@@ -199,7 +199,7 @@ func TestProfileSaveInstallCheckUnavailableWarns(t *testing.T) {
 		}
 	}
 	rec := postProfile(s, ghProfileBody("p10", "", ghOwnerCuliops))
-	if rec.Code != 201 || !strings.Contains(rec.Body.String(), "was not checked for culiops (too many GitHub calls, try again in a minute)") {
+	if rec.Code != 201 || !strings.Contains(rec.Body.String(), "was not checked for culiops (too many GitHub calls just now)") {
 		t.Fatalf("11th: %d %s", rec.Code, rec.Body)
 	}
 	if len(gh.calls) != 10 {
@@ -217,5 +217,56 @@ func TestProfileSaveSkipsPATOwnersAndNoService(t *testing.T) {
 	rec := postProfile(s, ghProfileBody("p", "", ghOwnerCuliops))
 	if rec.Code != 201 || strings.Contains(rec.Body.String(), "GitHub App") {
 		t.Fatalf("no service: %d %s", rec.Code, rec.Body)
+	}
+}
+
+// An invalid save is refused on its own error before any GitHub call, even when
+// the App would also be refused.
+func TestProfileSaveValidatesBeforeTheInstallCheck(t *testing.T) {
+	s, gh := ghSaveServer(t)
+	gh.err = &ghapp.NotInstalledError{Owner: "culiops"}
+	rec := postProfile(s, ghProfileBody("", "", ghOwnerCuliops))
+	if rec.Code != 400 || apiBody(t, rec)["code"] != nil || apiBody(t, rec)["field"] != "name" || len(gh.calls) != 0 || s.ghLimit.n != 0 {
+		t.Fatalf("post: %d %s calls %v budget %d", rec.Code, rec.Body, gh.calls, s.ghLimit.n)
+	}
+	gh.err = nil
+	if rec := postProfile(s, ghProfileBody("p", "", ghOwnerCuliops)); rec.Code != 201 {
+		t.Fatalf("seed: %d %s", rec.Code, rec.Body)
+	}
+	gh.calls, gh.err = nil, &ghapp.NotInstalledError{Owner: "acme"}
+	bad := strings.Replace(ghProfileBody("p", "", `[{"owner":"culiops","app":"main","repos":["x"]},{"owner":"acme","app":"main","repos":["x"]}]`), `"bin":"claude"`, `"bin":""`, 1)
+	rec = putProfile(t, s, "p", bad)
+	if rec.Code != 400 || apiBody(t, rec)["code"] != nil || apiBody(t, rec)["field"] != "bin" || len(gh.calls) != 0 {
+		t.Fatalf("put: %d %s calls %v", rec.Code, rec.Body, gh.calls)
+	}
+}
+
+// Once the context is done, an owner is not checked and takes no budget.
+func TestGitHubInstallCheckDoneContextSpendsNoBudget(t *testing.T) {
+	s, gh := ghSaveServer(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	p := config.AgentConfig{Name: "p", GitHub: &config.GitHubBinding{Owners: []config.GitHubOwner{
+		{Owner: "culiops", App: "main"}, {Owner: "acme", App: "main"}}}}
+	w, err := s.githubInstallCheck(ctx, p, nil)
+	if err != nil || len(w) != 2 || len(gh.calls) != 0 || s.ghLimit.n != 0 {
+		t.Fatalf("warnings %v err %v calls %v budget %d", w, err, gh.calls, s.ghLimit.n)
+	}
+	if !strings.Contains(w[0], "was not checked for culiops (GitHub could not be reached)") {
+		t.Errorf("warning = %q", w[0])
+	}
+}
+
+// An invalid owner is not asked about, and one (App, owner) pair is checked once
+// however often or in whatever case it is repeated.
+func TestGitHubInstallCheckSkipsInvalidOwnerAndDedupes(t *testing.T) {
+	s, gh := ghSaveServer(t)
+	p := config.AgentConfig{Name: "p", GitHub: &config.GitHubBinding{Owners: []config.GitHubOwner{
+		{Owner: "-bad", App: "main"}, {Owner: "culiops", App: "main"}, {Owner: "Culiops", App: "main"}, {Owner: "culiops", App: "other"}}}}
+	if w, err := s.githubInstallCheck(context.Background(), p, nil); err != nil || len(w) != 0 {
+		t.Fatalf("warnings %v err %v", w, err)
+	}
+	if want := []string{"installation main culiops", "installation other culiops"}; !slices.Equal(gh.calls, want) {
+		t.Fatalf("calls = %v, want %v", gh.calls, want)
 	}
 }

@@ -193,15 +193,24 @@ func (s *Server) githubInstallCheck(ctx context.Context, p config.AgentConfig, p
 			continue
 		}
 		seen = append(seen, key)
+		if ctx.Err() != nil {
+			// The 20 s are spent (or the caller left): no more budget for this save.
+			log.Printf("profile %q: GitHub App %q on %s: could-not-check (time spent)", p.Name, o.App, o.Owner)
+			warnings = append(warnings, ghUncheckedWarning(o.App, o.Owner, ghReason(ctx.Err())))
+			continue
+		}
 		if _, ok := s.ghLimit.allow(); !ok {
-			warnings = append(warnings, ghUncheckedWarning(o.App, o.Owner, "too many GitHub calls, try again in a minute"))
+			log.Printf("profile %q: GitHub App %q on %s: could-not-check (call budget spent)", p.Name, o.App, o.Owner)
+			warnings = append(warnings, ghUncheckedWarning(o.App, o.Owner, "too many GitHub calls just now"))
 			continue
 		}
 		_, err := s.CredGitHub.Installation(ctx, o.App, o.Owner)
 		if err == nil {
+			log.Printf("profile %q: GitHub App %q on %s: installed", p.Name, o.App, o.Owner)
 			continue
 		}
 		if errors.Is(err, ghapp.ErrNotInstalled) {
+			log.Printf("profile %q: GitHub App %q on %s: not-installed", p.Name, o.App, o.Owner)
 			e := &GitHubNotInstalledError{Index: i, App: o.App, Owner: o.Owner}
 			var ni *ghapp.NotInstalledError
 			if errors.As(err, &ni) && ghapp.ValidInstallURL(ni.InstallURL) {
@@ -209,7 +218,7 @@ func (s *Server) githubInstallCheck(ctx context.Context, p config.AgentConfig, p
 			}
 			return nil, e
 		}
-		log.Printf("profile %q: checking the GitHub App %q on %s: %v", p.Name, o.App, o.Owner, err)
+		log.Printf("profile %q: GitHub App %q on %s: could-not-check: %v", p.Name, o.App, o.Owner, err)
 		warnings = append(warnings, ghUncheckedWarning(o.App, o.Owner, ghReason(err)))
 	}
 	return warnings, nil

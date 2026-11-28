@@ -36,6 +36,11 @@ func (s *Server) handleProfiles(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		p := doc.AgentConfig
+		// An invalid profile is refused on its own error before any GitHub call.
+		if err := config.ValidateProfile(p, s.Profiles.optDefs); err != nil {
+			writeSaveErr(w, err)
+			return
+		}
 		ghWarnings, err := s.githubInstallCheck(r.Context(), p, nil)
 		if err != nil {
 			writeSaveErr(w, err)
@@ -112,6 +117,10 @@ func (s *Server) handleProfile(w http.ResponseWriter, r *http.Request) {
 		var prev *config.AgentConfig
 		if old, ok := s.Profiles.Get(name); ok {
 			prev = &old
+		}
+		if err := config.ValidateProfile(p, s.Profiles.optDefs); err != nil {
+			writeSaveErr(w, err)
+			return
 		}
 		ghWarnings, err := s.githubInstallCheck(r.Context(), p, prev)
 		if err != nil {

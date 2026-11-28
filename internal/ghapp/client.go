@@ -225,7 +225,9 @@ func (c Client) FindInstallation(ctx context.Context, jwt, owner string) (int64,
 				Login string `json:"login"`
 			} `json:"account"`
 		}
-		if json.Unmarshal(data, &list) != nil {
+		// A JSON null decodes without error to a nil list: that is not "no
+		// installations" ([] is), so it must not read as "not installed".
+		if json.Unmarshal(data, &list) != nil || list == nil {
 			return 0, &APIError{Status: status, Msg: "malformed installations response"}
 		}
 		for _, in := range list {
