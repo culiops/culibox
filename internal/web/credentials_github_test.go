@@ -14,6 +14,7 @@ import (
 	"github.com/culiops/culibox/internal/credfile"
 	"github.com/culiops/culibox/internal/credref"
 	"github.com/culiops/culibox/internal/ghapp"
+	"github.com/culiops/culibox/internal/secretstore"
 )
 
 // fakeGHApps is a GitHubAppService with a recorded call list and canned answers.
@@ -173,12 +174,26 @@ func TestAppReposUpstreamErrorIsGeneric(t *testing.T) {
 	}
 }
 
+// A failure on this machine (the Keychain or the store directory) is not
+// reported as GitHub's: the fixed local sentence, never the raw text.
+func TestAppReposLocalFailureSaysSo(t *testing.T) {
+	a := newGHRoutes(t)
+	a.gh.err = fmt.Errorf("GitHub App \"bot\": %w", &secretstore.UnavailableError{Kind: secretstore.KindStoreUnreadable, Reason: "open /home/x/store: denied"})
+	code, m, raw := a.call("POST", reposPath, `{"owner":"culiops"}`)
+	if code != http.StatusBadGateway || strings.Contains(raw, "/home/x") || m["error"] != "could not list the repositories (the credential store could not be read); fix that and try again" {
+		t.Fatalf("%d %s", code, raw)
+	}
+}
+
 func TestGHReason(t *testing.T) {
 	for _, tc := range []struct {
 		err  error
 		want string
 	}{
 		{fmt.Errorf("x: %w", credref.ErrLocked), "the credential store is locked"},
+		{&secretstore.UnavailableError{Kind: secretstore.KindStoreUnreadable, Reason: "/home/x"}, "the credential store could not be read"},
+		{&secretstore.UnavailableError{Kind: secretstore.KindAccess}, "the Keychain could not be read"},
+		{&secretstore.UnavailableError{Kind: secretstore.KindKeyLost}, "the Keychain could not be read"},
 		{errors.New("boom /home/x"), "GitHub could not be reached"},
 	} {
 		if got := ghReason(tc.err); got != tc.want {

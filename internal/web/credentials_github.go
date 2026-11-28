@@ -32,15 +32,27 @@ type GitHubAppService interface {
 // the token, every page of the list and the revoke.
 const ghReposTimeout = 20 * time.Second
 
-// ghReason is the fixed sentence for why a GitHub App call could not be made:
-// it never carries GitHub's text or a host path.
-func ghReason(err error) string {
+// ghLocalReason is the fixed sentence for a failure that happened on this
+// machine before or instead of any GitHub answer (the store is locked, the
+// Keychain or the store directory could not be read). ok is false for
+// everything else. It never carries GitHub's text or a host path.
+func ghLocalReason(err error) (reason string, ok bool) {
 	var unavailable *secretstore.UnavailableError
 	switch {
 	case errors.Is(err, credref.ErrLocked):
-		return "the credential store is locked"
+		return "the credential store is locked", true
+	case errors.As(err, &unavailable) && unavailable.Kind == secretstore.KindStoreUnreadable:
+		return "the credential store could not be read", true
 	case errors.As(err, &unavailable):
-		return "the Keychain could not be read"
+		return "the Keychain could not be read", true
+	}
+	return "", false
+}
+
+// ghReason is the fixed sentence for why a GitHub App call could not be made.
+func ghReason(err error) string {
+	if reason, ok := ghLocalReason(err); ok {
+		return reason
 	}
 	return "GitHub could not be reached"
 }
@@ -108,6 +120,11 @@ func writeGitHubReposErr(w http.ResponseWriter, app, owner string, err error) {
 		writeErrCode(w, http.StatusLocked, "the credential store is locked; unlock it and try again", "store_locked")
 	default:
 		log.Printf("credentials: github repos: %v", err)
+		if reason, ok := ghLocalReason(err); ok {
+			// Not GitHub's doing: say what failed here, not that GitHub did.
+			writeErr(w, http.StatusBadGateway, "could not list the repositories ("+reason+"); fix that and try again")
+			return
+		}
 		writeErr(w, http.StatusBadGateway, "could not list the repositories on GitHub; try again")
 	}
 }
