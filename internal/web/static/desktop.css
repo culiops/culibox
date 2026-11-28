@@ -2870,7 +2870,7 @@
   #spawn-reach .sr-ssoflow { grid-column: 1 / -1; display: flex; flex-direction: column; gap: var(--sp-1); padding: var(--sp-2) var(--sp-3); border: 1px solid var(--line); border-radius: var(--r-card); background: var(--raise); }
   #spawn-reach .ssopanel { display: flex; flex-direction: column; gap: var(--sp-1); }
   #spawn-reach .sr-ssoflow .hint { margin: 0; font-size: var(--t-sm); line-height: var(--lh-sm); color: var(--muted); overflow-wrap: anywhere; }
-  #spawn-reach .ssocode { font-family: var(--font-mono); font-size: var(--t-lg); letter-spacing: .12em; font-weight: 700; color: var(--fg); }
+  #spawn-reach .ssocode { font-family: var(--font-mono); font-size: var(--t-lg); letter-spacing: .12em; font-weight: 600; color: var(--fg); }
   #spawn-reach .cmd { font-family: var(--font-mono); font-size: var(--t-xs); overflow-wrap: anywhere; color: var(--fg); }
   #spawn-reach .sr-ssoflow .l { display: flex; flex-wrap: wrap; gap: var(--sp-1) var(--sp-2); align-items: baseline; font-size: var(--t-sm); line-height: var(--lh-sm); overflow-wrap: anywhere; }
   #spawn-reach .sr-ssoflow .l.ok { color: var(--ok); }
