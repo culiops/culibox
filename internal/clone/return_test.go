@@ -922,3 +922,26 @@ func TestReturnStateMergeCarry(t *testing.T) {
 		t.Errorf("state Merge = %+v, %v; want it dropped after a refusal", st.Merge, err)
 	}
 }
+
+// The profile page's return is ReturnAuto: a diverged host box/<b> is kept and
+// reported not-ff, while a fast-forwardable branch comes home in the same run.
+// Unlike the forced mode (below), nothing the host committed is overwritten.
+func TestReturnAutoKeepsADivergedBoxRefAndMovesTheRest(t *testing.T) {
+	x := newReturnFx(t)
+	racer := strings.TrimSpace(gitIn(t, x.of, "", "commit-tree", "-m", "racer", "main^{tree}"))
+	fixtureGit(t, x.of, "update-ref", "refs/heads/box/feat", racer)
+	x.req.Clone.NoAutoReturn = true // the clone layer never reads the switch: the caller picks the mode
+	res := x.ret(ReturnAuto)
+	if want := []string{"box/main"}; !slices.Equal(res.Home, want) {
+		t.Errorf("Home = %q, want %q", res.Home, want)
+	}
+	if want := []string{"feat:not-ff"}; !slices.Equal(branchesOf(res.NotHome), want) {
+		t.Errorf("NotHome = %q, want %q", branchesOf(res.NotHome), want)
+	}
+	if got, _ := x.ofRev("refs/heads/box/feat"); got != racer {
+		t.Errorf("box/feat = %s, want the host's commit %s kept", got, racer)
+	}
+	if got, err := x.ofRev("refs/heads/box/main"); err != nil || got == "" {
+		t.Errorf("the fast-forwardable branch did not come home: %q, %v", got, err)
+	}
+}

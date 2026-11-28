@@ -133,7 +133,9 @@ func (c *cameHome) Branches(ctx context.Context, profile string) (web.CameHomeVi
 	return v, nil
 }
 
-// BringHome starts the same return "Bring work home now" runs, in the
+// BringHome starts a return like the session menu's "Bring work home now" but
+// fast-forward only (session.ReturnNowFastForward): a box/<b> the host has
+// moved on is reported not-ff and kept, never overwritten. It runs in the
 // background and bounded by session.BackgroundReturnTimeout. ReturnWork takes
 // the clone's lock, records what a branch flagged and never moves a checked-out
 // box/<b>. The return is audited before it starts; with no audit sink nothing
@@ -176,7 +178,7 @@ func (c *cameHome) BringHome(profile, actor string) error {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), session.BackgroundReturnTimeout)
 		defer cancel()
-		sum := c.ret(ctx, cl, session.ReturnOpts{Trigger: session.ReturnNow})
+		sum := c.ret(ctx, cl, session.ReturnOpts{Trigger: session.ReturnNowFastForward})
 		c.finish(profile, sum)
 	}()
 	return nil

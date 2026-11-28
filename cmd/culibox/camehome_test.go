@@ -240,8 +240,13 @@ func TestCameHomeBringHomeAuditsFirstAndRefusesWithoutAudit(t *testing.T) {
 	if !reflect.DeepEqual(f.order, []string{"audit", "ret"}) {
 		t.Fatalf("order %v: the audit must come before the return", f.order)
 	}
-	if f.rets[0].Trigger != session.ReturnNow {
-		t.Fatalf("trigger %q", f.rets[0].Trigger)
+	// Fast-forward only: the page cannot tell which branches are diverged, and
+	// a forced return would overwrite a box/<b> the user committed on.
+	if f.rets[0].Trigger != session.ReturnNowFastForward {
+		t.Fatalf("trigger %q, want %q", f.rets[0].Trigger, session.ReturnNowFastForward)
+	}
+	if got := returnModeOf(f.cl, f.rets[0].Trigger); got != clone.ReturnAuto {
+		t.Fatalf("the service's trigger resolves to mode %v, want fast-forward only (%v)", got, clone.ReturnAuto)
 	}
 }
 
