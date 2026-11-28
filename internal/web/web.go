@@ -128,6 +128,11 @@ type Server struct {
 	// none can be read or forgotten. Never a typed nil.
 	Kept KeptService
 
+	// CameHome lists a private copy's box/* branches and brings its work home,
+	// behind /api/profiles/{name}/branches and /bring-home. Nil → both answer
+	// 404. Never a typed nil.
+	CameHome CameHomeService
+
 	// BoxTrees reports, per fs request, the host trees a box can write: denied
 	// ones are refused, contained ones (boxed workspaces) are served only through
 	// os.Root so a box-planted symlink cannot reach host files. Nil → no boxed

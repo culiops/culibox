@@ -1017,6 +1017,11 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 	if boxes != nil {
 		srv.Kept = boxes // never a typed nil
 	}
+	// The profile page's Came home list and Bring work home now. Listing needs
+	// no box layer, so this sits outside the boxes branch.
+	if h != nil {
+		srv.CameHome = newCameHome(h, flagged)
+	}
 	// A companion shell runs the verified quick-shell profile, read when used.
 	api.QuickShell = srv.QuickShell
 	// The macOS VM state for the New session dialog; nil without the box layer.
