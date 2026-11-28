@@ -168,13 +168,14 @@ function accSignInWaiting(e) {
   return !!e && (e.starting || (!!e.login && e.login.state === "waiting"));
 }
 
-// accSignInShown: whether the flow under the row is still worth drawing: any state but a finished one that is older
-// than the daemon keeps it.
-function accSignInShown(e, nowMs) {
+// accSignInShown: whether the flow under the row is still worth drawing. While the request is out, while the sign-in
+// waits, and for the daemon's keep time after an ok, yes. A failed flow or a host command is only a way back to Sign in:
+// it stays while the row still needs one (`needs`), and goes once the connection is signed in some other way.
+function accSignInShown(e, nowMs, needs) {
   if (!e) return false;
-  if (e.command) return true;
-  if (!e.login) return false;
-  return e.login.state !== "ok" || nowMs - (e.doneAt || 0) < ACC_SIGNIN_DONE_MS;
+  if (e.starting || (e.login && e.login.state === "waiting")) return true;
+  if (e.login && e.login.state === "ok") return nowMs - (e.doneAt || 0) < ACC_SIGNIN_DONE_MS;
+  return !!needs && !!(e.command || e.login);
 }
 
 // accSignInSso: the {st} / {state: "cmd"} shape ssoFlowNodes draws, or null while nothing has come back.
@@ -591,7 +592,7 @@ function accCreds(m, s, ctx) {
     const owned = forRow && s.need === "sso";
     const blk = accRowBlock(r, ctx, owned);
     const e = accSignIns.get(sid);
-    const flow = !owned && r.kind === "aws" && e && e.conn === r.name && accSignInShown(e, Date.now())
+    const flow = !owned && r.kind === "aws" && e && e.conn === r.name && accSignInShown(e, Date.now(), !!(r.ssoWhen && r.ssoWhen.needsSignIn))
       ? ssoFlowNodes(accSignInSso(e), r.name, () => accSignIn(sid, r.name)) : [];
     if (owned) {
       const wrap = accEl("div", "ac-sso");
@@ -752,7 +753,9 @@ function mountAccess(host, sid0) {
     const sso = s.need === "sso" && model.creds.ssoFor ? JSON.stringify([ssoModel(s), ssoStarting.has(sid)]) : "";
     const hasCreds = model.creds.rows.length > 0;
     const si = accSignIns.get(sid);
-    if (si && !si.starting && !accSignInShown(si, now)) accSignIns.delete(sid); // a finished line the daemon no longer keeps
+    const sir = si && model.creds.rows.find((x) => x.name === si.conn);
+    // A line the flow no longer needs: an ok the daemon no longer keeps, or a failure or host command once the row is signed in.
+    if (si && !accSignInShown(si, now, !!(sir && sir.ssoWhen && sir.ssoWhen.needsSignIn))) accSignIns.delete(sid);
     const flow = accSignIns.get(sid);
     const k2 = JSON.stringify([model.creds, sso, s.need === "sso", accDrafts.get(sid) ? accDrafts.get(sid).conn : "",
       accBusy.has(sid), accErrs.get(sid) || "", flow ? [flow.conn, flow.starting, flow.command, flow.login] : 0]);

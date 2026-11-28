@@ -678,6 +678,27 @@ test("Sign in (U3): a host that cannot start it shows its command; a refusal toa
   assert.strictEqual(f.posts.length, 2, "Try again is the same Sign in");
 });
 
+test("Sign in (U3): a failed flow or a host command goes once the connection is signed in some other way", async () => {
+  for (const [name, reply] of [
+    ["a failed flow", { status: 200, body: { login: { state: "failed" } } }],
+    ["a host command", { status: 502, body: { error: "x", command: "aws sso login --profile corp" } }],
+  ]) {
+    let signin = { state: "expired" };
+    const p = await mountSign(claudeBox(), () => signinAws(signin), async () => reply);
+    btn(ssoCellOf(p.host), "Sign in").onclick();
+    await tick();
+    assert.ok(p.host.querySelector(".ac-sso .flow-stub"), name + " shows under the row while the row still needs a sign-in");
+    signin = { state: "signed_in", until: left(40) }; // signed in on the Credentials screen, in New session, or on the host
+    await p.lex("accLoad")("s1", true); // the next status read
+    assert.match(ssoCellOf(p.host).children[1].textContent, /^expires in 40 min$/, name);
+    assert.strictEqual(buttons(ssoCellOf(p.host)).length, 0);
+    assert.strictEqual(p.host.querySelector(".ac-sso"), null, name + " is gone once the row is signed in");
+    signin = { state: "expired" }; // and it does not come back by itself
+    await p.lex("accLoad")("s1", true);
+    assert.strictEqual(p.host.querySelector(".ac-sso"), null, name + " does not return");
+  }
+});
+
 test("Sign in (U3): while the agent waits on that sign-in the card below owns it: no second Sign in, no second flow", async () => {
   const s = claudeBox({ need: "sso", aws_connections: [conn({ sso_expired: true })] });
   const { host, box } = await mount(s, signinAws({ state: "expired" }, { sso: { sources: [{ expired: true, names: ["culipulse-prod"] }] } }));
