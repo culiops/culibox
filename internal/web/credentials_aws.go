@@ -520,18 +520,23 @@ func (s *Server) credAWSSSO(w http.ResponseWriter, r *http.Request, _ string) {
 		var le *SSOLoginError
 		if errors.As(err, &le) {
 			log.Printf("credentials: sso login: %v", le)
-			writeJSON(w, http.StatusBadGateway, map[string]string{
-				"error":   "could not start the AWS sign-in here; run the command on the host",
-				"command": le.Command,
-			})
+			command := le.Command
+			if command == "" {
+				command = ssologin.HostCommand(req.SourceProfile)
+			}
+			writeJSON(w, http.StatusBadGateway, map[string]string{"error": ssoStartFailedText, "command": command})
 			return
 		}
 		log.Printf("credentials: sso login: %v", err)
-		writeErr(w, http.StatusInternalServerError, "could not start the AWS sign-in")
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": ssoStartFailedText, "command": ssologin.HostCommand(req.SourceProfile)})
 		return
 	}
 	writeJSON(w, http.StatusOK, st)
 }
+
+// ssoStartFailedText is what the page is told when the sign-in cannot start here;
+// the command beside it is what to run instead. Never the error itself.
+const ssoStartFailedText = "could not start the AWS sign-in here; run the command on the host"
 
 // awsSaveReq is the body of an AWS connection create or replace.
 type awsSaveReq struct {

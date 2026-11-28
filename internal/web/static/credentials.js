@@ -1043,7 +1043,7 @@ if (typeof module !== "undefined" && module.exports) {
     CRED_D4, CRED_N3, CRED_FILE_BAD, CRED_D4_REMEDY,
     GH_ROUTE_CHOICES, GH_PAT_SUGGESTION, ghPatValueWarning, GH_APP_HELP, credDeleteText, credColumnCount,
     CRED_TABLE_MIN_WIDTH, credTablesAt, credSignIn, credClock,
-    ssoPanelNodes, ssoFlowNodes, ssoSourceStart, ssoSourceWatch,
+    ssoPanelNodes, ssoFlowNodes, ssoSourceStart, ssoSourceWatch, awsSSOStartFailure,
   };
 }
 
@@ -2827,6 +2827,13 @@ function awsSignInNode(row) {
   return ssoPanelNodes(awsFlow && awsFlow.sso[row.source_profile], row.source_profile, () => awsSSOStart(row), !!row.busy);
 }
 
+// awsSSOStartFailure: the host command a failed sign-in start carries (any status, the server fills it from a
+// validated profile name), as a { state: "cmd", command } flow state, or null when the failure has none.
+function awsSSOStartFailure(e) {
+  const c = e && e.body && e.body.command;
+  return typeof c === "string" && c ? { state: "cmd", command: c } : null;
+}
+
 // ssoSourceStart: ask the host to begin signing in a source profile. Gives { st } (the flow that began),
 // { state: "cmd", command } when the host could not start it and says what to run, or { error } for any other failure.
 async function ssoSourceStart(profile) {
@@ -2834,8 +2841,7 @@ async function ssoSourceStart(profile) {
     const st = await api("/api/credentials/aws/sso-login", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ source_profile: profile }) });
     return { st };
   } catch (e) {
-    if (e.status === 502 && e.body && e.body.command) return { state: "cmd", command: String(e.body.command) };
-    return { error: e };
+    return awsSSOStartFailure(e) || { error: e };
   }
 }
 

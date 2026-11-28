@@ -224,10 +224,23 @@ test("ssoSourceStart: a start, a host command, and any other failure", async () 
   assert.deepStrictEqual(p.box.calls[0], { path: "/api/credentials/aws/sso-login", method: "POST", body: { source_profile: "corp" } });
   p.box.answers.push({ reject: { status: 502, body: { command: "aws sso login --profile corp" } } });
   assert.deepStrictEqual(plain(await p.box.ssoSourceStart("corp")), { state: "cmd", command: "aws sso login --profile corp" });
-  const e502 = { status: 502, body: {} }, e400 = { status: 400, message: "bad" };
-  for (const e of [e502, e400]) {
+  p.box.answers.push({ reject: { status: 500, body: { command: "aws sso login --profile corp" } } });
+  assert.deepStrictEqual(plain(await p.box.ssoSourceStart("corp")), { state: "cmd", command: "aws sso login --profile corp" });
+  const e502 = { status: 502, body: {} }, e400 = { status: 400, message: "bad" }, e500 = { status: 500, body: { command: 7 } };
+  for (const e of [e502, e400, e500]) {
     p.box.answers.push({ reject: e });
     assert.strictEqual((await p.box.ssoSourceStart("corp")).error, e);
+  }
+});
+
+test("awsSSOStartFailure: any status with a non-empty string command is the host command", () => {
+  const { awsSSOStartFailure } = page().box;
+  const cmd = "aws sso login --profile p";
+  for (const status of [500, 502]) {
+    assert.deepStrictEqual(plain(awsSSOStartFailure({ status, body: { command: cmd } })), { state: "cmd", command: cmd });
+  }
+  for (const e of [{ status: 400, body: { error: "x" } }, { status: 500, body: { command: 7 } }, { status: 500, body: { command: "" } }, { status: 500 }, null]) {
+    assert.strictEqual(awsSSOStartFailure(e), null);
   }
 });
 

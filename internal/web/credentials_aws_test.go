@@ -575,6 +575,29 @@ func TestSSOLoginUnavailable(t *testing.T) {
 	}
 }
 
+func TestSSOLoginFailureGivesHostCommand(t *testing.T) {
+	const want = "aws sso login --profile p"
+	a := newAWSRoutes(t)
+	// Not an SSOLoginError (another implementation): the page still gets the command, never the error or a path.
+	a.svc.ssoErr = errors.New("exec: /home/u/bin/aws: permission denied")
+	code, body, _ := a.call("POST", pathAWS+"/sso-login", `{"source_profile":"p"}`)
+	if code != http.StatusInternalServerError || body["command"] != want {
+		t.Fatalf("%d %v", code, body)
+	}
+	if body["error"] != "could not start the AWS sign-in here; run the command on the host" {
+		t.Fatalf("error text %q", body["error"])
+	}
+	if strings.Contains(fmt.Sprint(body), "/home") {
+		t.Fatalf("a host path reached the page: %v", body)
+	}
+	// An SSOLoginError with no command of its own gets the same one.
+	a.svc.ssoErr = &SSOLoginError{Err: errors.New("x")}
+	code, body, _ = a.call("POST", pathAWS+"/sso-login", `{"source_profile":"p"}`)
+	if code != http.StatusBadGateway || body["command"] != want {
+		t.Fatalf("%d %v", code, body)
+	}
+}
+
 func TestHostProfilesRoute(t *testing.T) {
 	a := newAWSRoutes(t) // first: it points AWS_CONFIG_FILE at nothing, this test then overrides it
 	cfg := t.TempDir() + "/config"

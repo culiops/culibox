@@ -345,7 +345,7 @@ func (s *awsCredService) ssoKey(profile string) string {
 // SSOStart begins (or joins) the device sign-in for the profile. A failure, or
 // no aws CLI, is a web.SSOLoginError carrying the command the human can run.
 func (s *awsCredService) SSOStart(profile string) (ssologin.State, error) {
-	command := hostLoginCommand(profile)
+	command := ssologin.HostCommand(profile)
 	if command == "" {
 		return ssologin.State{}, &web.SSOLoginError{Err: errors.New("the profile name is not valid")}
 	}
