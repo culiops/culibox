@@ -7902,9 +7902,15 @@ async function confirmKill(id, name) {
   // gives no Files note.
   const session = lastSessions.find((s) => s.id === id);
   const shellSession = !!session && spawnIsShellProfile(profiles.find((p) => p.name === session.agent));
-  const outcome = await askChoice(mobileActive(window.innerWidth) || shellSession || isNestedShell(session, lastSessions)
+  const mobile = mobileActive(window.innerWidth);
+  // End asks only when something is at stake: a running agent, live shells, or clone work not home yet. An exited
+  // session with none of those ends at once on the desktop (a shell has no clone work, so it follows the same rule).
+  const nh = session && session.clone_of ? sessionNotHomeLine(session) : "";
+  if (!mobile && !endNeedsAsk(session, shells.length, nh)) { await killSessions([id]); return; }
+  const outcome = await askChoice(mobile || shellSession || isNestedShell(session, lastSessions)
     ? killDialogOpts(name, id, shells.length)
-    : killDialogDeskOpts(name, id, shells.map((s) => shellLabel(s, lastSessions)), session && session.cwd ? shortPath(session.cwd) : ""));
+    : killDialogDeskOpts(name, id, shells.map((s) => shellLabel(s, lastSessions)), session && session.cwd ? shortPath(session.cwd) : "",
+      { exited: !!(session && session.exited), notHome: nh }));
   // "End session only" leaves the shells running as top-level rows (the parent
   // is gone, so nothing nests them any more).
   const ids = killIdsFor(outcome, id, shells);
