@@ -47,6 +47,14 @@ test("the five approved tokens have the kit values", () => {
   });
 });
 
+test("--agent-brand is the working-agent mark colour, desktop only, with non-text contrast on --panel (#377)", () => {
+  expectTokens({ "--agent-brand": "#d97757" });
+  const panel = tok.get("--panel");
+  // Measured 5.76 on #14171b (5.7 on #14181d). A non-text mark needs 3:1.
+  assert.ok(contrast(tok.get("--agent-brand"), panel) >= 3, "agent-brand on panel " + contrast(tok.get("--agent-brand"), panel));
+  assert.ok(!read("tokens.css").includes("--agent-brand"), "mobile tokens never carry it");
+});
+
 test("kit tokens exist", () => {
   expectTokens({
     "--on-fill": "#0d0f12",
