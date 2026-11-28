@@ -39,6 +39,35 @@ func TestBuild_UnknownAgent(t *testing.T) {
 	}
 }
 
+func TestBuild_UnknownAgentIsTheSentinel(t *testing.T) {
+	l := New(nil, fakeResolver{}, nil)
+	_, _, err := l.Build(SpawnSpec{Agent: "nope"})
+	if !errors.Is(err, ErrUnknownAgent) {
+		t.Fatalf("Build: %v, want ErrUnknownAgent", err)
+	}
+	if !strings.Contains(err.Error(), `"nope"`) {
+		t.Fatalf("the wrapped text keeps the profile name for the log: %v", err)
+	}
+	if _, err := l.BinFor(SpawnSpec{Agent: "nope"}); !errors.Is(err, ErrUnknownAgent) {
+		t.Fatalf("BinFor: %v, want ErrUnknownAgent", err)
+	}
+}
+
+func TestBuild_MissingHostBinIsTheSentinel(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	l := New([]config.AgentConfig{{Name: "ghost", Bin: "culibox-no-such-agent"}}, fakeResolver{}, nil)
+	_, _, err := l.Build(SpawnSpec{Agent: "ghost", Cwd: t.TempDir(), Runtime: config.RuntimeHost})
+	if !errors.Is(err, ErrBinNotFound) {
+		t.Fatalf("Build: %v, want ErrBinNotFound", err)
+	}
+	if strings.Contains(ErrBinNotFound.Error(), "culibox-no-such-agent") {
+		t.Fatalf("the shown sentence names no binary: %q", ErrBinNotFound)
+	}
+	if !strings.Contains(err.Error(), "culibox-no-such-agent") {
+		t.Fatalf("the wrapped text keeps the binary name for the log: %v", err)
+	}
+}
+
 func TestBuild_CleanExcludesDaemonSecrets(t *testing.T) {
 	t.Setenv("HOME", "/home/x")
 	t.Setenv("DECOY_SECRET", "leaked") // a daemon-only secret
