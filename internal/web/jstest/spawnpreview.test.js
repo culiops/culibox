@@ -221,9 +221,9 @@ test("index.html: the desktop nodes exist and the scripts load in dependency ord
   assert.ok(at("spawnpreview.js") < at("spawnpanel.js") && at("spawnpanel.js") < at("app.js"));
 });
 
-test("base CSS hides the desktop-only nodes, so a phone never draws them", () => {
+test("base CSS hides the desktop-only nodes, so a phone never draws them (the reach box is the phone's too, #143)", () => {
   const css = read("app.css");
-  assert.match(css, /#spawn-plist,\s*#spawn-reach,\s*#spawn-ownlogin,\s*#spawn-foot-hint,\s*\.spawn-lbl-model\s*\{\s*display:\s*none;\s*\}/);
+  assert.match(css, /#spawn-plist,\s*#spawn-ownlogin,\s*#spawn-foot-hint,\s*\.spawn-lbl-model\s*\{\s*display:\s*none;\s*\}/);
 });
 
 test("Ctrl/Cmd+Enter is wired on the whole spawn form, not only the first message", () => {
@@ -921,12 +921,12 @@ test("desktop.css: the reach grid is 88px | 1fr (room for a 14px glyph and Domai
   assert.match(ruleOf(".sr-prod"), /color:\s*var\(--red\)/, "PROD stays red");
 });
 
-test("the reach box is painted on the desktop only (the phone hides it and never draws it)", () => {
-  assert.match(read("app.css"), /#spawn-plist,\s*#spawn-reach,\s*#spawn-ownlogin,\s*#spawn-foot-hint,\s*\.spawn-lbl-model\s*\{\s*display:\s*none;\s*\}/);
+test("the reach box is painted on the phone too (#143); the profile list and own-login stay desktop-only", () => {
+  assert.match(read("app.css"), /#spawn-plist,\s*#spawn-ownlogin,\s*#spawn-foot-hint,\s*\.spawn-lbl-model\s*\{\s*display:\s*none;\s*\}/);
   const sync = read("spawnpanel.js");
   const at = sync.indexOf("function syncSpawnPreview");
   const fn = sync.slice(at, sync.indexOf("\n}\n", at));
-  assert.ok(fn.indexOf("if (!spawnPanelOn())") < fn.indexOf("renderSpawnReach()"), "renderSpawnReach is behind the desktop gate");
+  assert.ok(fn.indexOf("renderSpawnReach()") < fn.indexOf("if (!spawnPanelOn())"), "renderSpawnReach is before the desktop gate");
   assert.match(sync.slice(sync.indexOf("function renderSpawnReach"), sync.indexOf("function paintReachRows")), /cwdFull:\s*spawnCwdFor\(w\)/);
 });
 
@@ -1294,13 +1294,20 @@ test("row without an id draws no glyph (the old shape), and a hostile id draws n
   }
 });
 
-test("desktop.css: the reach label without a glyph is indented 20px, the glyph has 6px after it, and nothing of it reaches the phone", () => {
+test("desktop.css: the reach label without a glyph is indented 20px, the glyph has 6px after it, and the phone's reach rules live only in its own block (#143)", () => {
   assert.match(ruleOf(".sr-k:not(.has-ic)"), /padding-left:\s*20px/);
   assert.match(ruleOf(".sr-k .ui-icon"), /margin-right:\s*6px/);
   assert.match(ruleOf(".sr-k.has-ic"), /white-space:\s*nowrap/);
   const all = stripC(read("desktop.css")), app = stripC(read("app.css"));
   assert.ok(all.indexOf(".sr-k:not(.has-ic)") > all.indexOf("@media (min-width: 701px) {"), "inside the desktop block");
-  assert.doesNotMatch(app, /\.sr-(k|grid)/, "the phone's stylesheet has no reach rule");
+  // The phone's own .sr-* rules (spawn-reach-phone.test.js) are inside a max-width: 700px block; none leaks out of it.
+  let outside = app;
+  for (let at = outside.indexOf("@media (max-width: 700px)"); at >= 0; at = outside.indexOf("@media (max-width: 700px)")) {
+    let depth = 0, i = outside.indexOf("{", at);
+    do { depth += outside[i] === "{" ? 1 : outside[i] === "}" ? -1 : 0; i++; } while (depth > 0);
+    outside = outside.slice(0, at) + outside.slice(i);
+  }
+  assert.doesNotMatch(outside, /\.sr-(k|grid)/, "no reach rule outside the phone's own block");
 });
 
 // #374: an acknowledged sso_direct connection says "Full access" from the server's full_access boolean, nothing else.
