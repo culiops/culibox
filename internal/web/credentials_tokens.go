@@ -220,8 +220,13 @@ func (s *Server) handleCredGitHubApps(w http.ResponseWriter, r *http.Request) {
 	rest := strings.TrimPrefix(r.URL.Path, credAppsPrefix)
 	name := strings.TrimPrefix(rest, "/")
 	var allow []string
+	repos := false
 	switch {
 	case rest == "":
+		allow = []string{http.MethodPost}
+	case isAppReposPath(rest):
+		repos = true
+		name = strings.TrimSuffix(name, "/repos")
 		allow = []string{http.MethodPost}
 	case !strings.HasPrefix(rest, "/") || strings.Contains(name, "/") || name == "":
 		writeErr(w, http.StatusNotFound, "not found")
@@ -237,6 +242,10 @@ func (s *Server) handleCredGitHubApps(w http.ResponseWriter, r *http.Request) {
 	if !credGate(w, r, true) {
 		return
 	}
+	if repos {
+		s.credAppRepos(w, r, name)
+		return
+	}
 	switch r.Method {
 	case http.MethodPost:
 		s.credAppSave(w, r, "", true)
@@ -249,6 +258,13 @@ func (s *Server) handleCredGitHubApps(w http.ResponseWriter, r *http.Request) {
 		}
 		w.WriteHeader(http.StatusNoContent)
 	}
+}
+
+// isAppReposPath says rest is "/{name}/repos" with one path segment for name
+// (an App itself named "repos" is "/repos", not this route).
+func isAppReposPath(rest string) bool {
+	name, ok := strings.CutSuffix(strings.TrimPrefix(rest, "/"), "/repos")
+	return strings.HasPrefix(rest, "/") && ok && name != "" && !strings.Contains(name, "/")
 }
 
 type appSaveReq struct {

@@ -146,7 +146,7 @@ func (e elevationService) SSOLogin(id, name string) (ssologin.State, error) {
 	if !ok {
 		return ssologin.State{}, web.ErrConnectionName
 	}
-	command := hostLoginCommand(p)
+	command := ssologin.HostCommand(p)
 	if command == "" { // a restored binding is not re-validated at load: do it here
 		return ssologin.State{}, &web.SSOLoginError{Err: errors.New("the session's source profile name is not valid")}
 	}
@@ -221,16 +221,6 @@ func recordedProfile(s *session.Session, name string) (string, bool) {
 		return "", false
 	}
 	return s.AWS.SourceProfile, true
-}
-
-// hostLoginCommand is the command a human can run on the host to sign in
-// for profile p, or "" when p is not a name the sign-in accepts: the string is
-// pasted into a shell, so it is only built from a validated name.
-func hostLoginCommand(p string) string {
-	if !ssologin.ValidProfile(p) {
-		return ""
-	}
-	return "aws sso login --profile " + p
 }
 
 // claimCheck is the broker's grant-time check (spec correction 8): no other
@@ -362,7 +352,7 @@ func (e elevationService) ssoStatus(id string) (web.SSOStatus, bool) {
 	if !out.Expired && out.Login == nil {
 		return web.SSOStatus{}, false
 	}
-	out.Command = hostLoginCommand(p) // "" when the recorded name is not valid
+	out.Command = ssologin.HostCommand(p) // "" when the recorded name is not valid
 	return out, true
 }
 
@@ -383,7 +373,7 @@ func (e elevationService) connSSOStatus(id string, conns []config.AWSConnection)
 		if !seen {
 			i = len(out.Sources)
 			at[key] = i
-			out.Sources = append(out.Sources, web.SSOSource{Source: key, Command: hostLoginCommand(c.SourceProfile)})
+			out.Sources = append(out.Sources, web.SSOSource{Source: key, Command: ssologin.HostCommand(c.SourceProfile)})
 		}
 		src := &out.Sources[i]
 		src.Names = append(src.Names, c.Name)

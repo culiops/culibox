@@ -616,12 +616,12 @@ func TestBoxStepLinuxSetupOnly(t *testing.T) {
 	}
 }
 
-func finishStep(t *testing.T, cfg config.Config, rc int) (int, string) {
+func finishStep(t *testing.T, cfg config.Config, rc int, failed ...doctor.Result) (int, string) {
 	t.Helper()
 	d := (&fakeInit{}).deps("linux")
-	d.doctor = func(_ config.Config, _ config.Source, _ []string, w io.Writer) int {
+	d.doctor = func(_ config.Config, _ config.Source, _ []string, w io.Writer) (int, []doctor.Result) {
 		io.WriteString(w, "PASS config: fake\n")
-		return rc
+		return rc, failed
 	}
 	var out bytes.Buffer
 	code := initFinishStep(newTestUI("", &out), cfg, config.Source{}, nil, t.TempDir(), d)
@@ -650,9 +650,79 @@ func TestFinishPrintsLoginURL(t *testing.T) {
 }
 
 func TestFinishDoctorFailExits1(t *testing.T) {
-	code, out := finishStep(t, config.Config{BindAddr: "127.0.0.1:8899"}, 1)
+	cfg := config.Config{BindAddr: "127.0.0.1:8899"}
+	code, out := finishStep(t, cfg, 1)
 	if code != 1 || !strings.Contains(out, "stopped:") || !strings.Contains(out, "culibox serve") {
 		t.Fatalf("exit %d: %s", code, out)
+	}
+	// One credential row does not excuse another kind of FAIL beside it.
+	code, out = finishStep(t, cfg, 1,
+		doctor.Result{Status: doctor.Fail, Check: "box image", Detail: "missing"},
+		doctor.Result{Status: doctor.Fail, Check: "aws-connection gone", Detail: "source_profile gone missing"})
+	if code != 1 || !strings.Contains(out, "stopped:") || strings.Contains(out, "needs attention") {
+		t.Fatalf("exit %d: %s", code, out)
+	}
+}
+
+// #366: a broken AWS connection is not a broken CuliBox. Step 8 still prints
+// the login URL, lists the connection with its fix, and finishes.
+func TestFinishCredentialOnlyFailFinishes(t *testing.T) {
+	code, out := finishStep(t, config.Config{BindAddr: "127.0.0.1:8899"}, 1, doctor.Result{
+		Status: doctor.Fail, Check: "aws-connection gone",
+		Detail: "source_profile gone missing; fix: create it with `aws configure sso --profile gone`"})
+	if code != 0 {
+		t.Fatalf("exit %d: %s", code, out)
+	}
+	for _, w := range []string{"Then open: http://127.0.0.1:8899/login#token=",
+		"needs attention (CuliBox is ready; these credentials are not):",
+		"  aws-connection gone: source_profile gone missing", "aws configure sso --profile gone", "  done"} {
+		if !strings.Contains(out, w) {
+			t.Errorf("output lacks %q:\n%s", w, out)
+		}
+	}
+	if strings.Contains(out, "stopped:") {
+		t.Errorf("a credential-only FAIL must not stop init:\n%s", out)
+	}
+	if strings.Index(out, "Then open:") > strings.Index(out, "needs attention") {
+		t.Errorf("the login URL comes before the credentials list:\n%s", out)
+	}
+}
+
+func TestFinishReadOnlyGateFailFinishes(t *testing.T) {
+	code, out := finishStep(t, config.Config{BindAddr: "127.0.0.1:8899"}, 1,
+		doctor.Result{Status: doctor.Fail, Check: "aws-connection x read-only gate", Detail: "write role is not gated"},
+		doctor.Result{Status: doctor.Fail, Check: "aws-binding y", Detail: "cannot assume"})
+	if code != 0 || !strings.Contains(out, "needs attention") || strings.Contains(out, "stopped:") {
+		t.Fatalf("exit %d: %s", code, out)
+	}
+}
+
+// A login that cannot be prepared sets the exit code too; with no failed row
+// that must never read as "only credentials failed".
+func TestFinishLoginFailureStillStops(t *testing.T) {
+	t.Setenv("CB_INIT_TEST_NOPW", "")
+	code, out := finishStep(t, config.Config{BindAddr: "127.0.0.1:8899", PasswordEnv: "CB_INIT_TEST_NOPW"}, 0)
+	if code != 1 || !strings.Contains(out, "the login cannot be prepared") || !strings.Contains(out, "stopped:") ||
+		strings.Contains(out, "needs attention") || strings.Contains(out, "  done") {
+		t.Fatalf("exit %d: %s", code, out)
+	}
+	// Even with a credential row listed: the login is what failed.
+	code, out = finishStep(t, config.Config{BindAddr: "127.0.0.1:8899", PasswordEnv: "CB_INIT_TEST_NOPW"}, 1,
+		doctor.Result{Status: doctor.Fail, Check: "aws-connection gone", Detail: "x"})
+	if code != 1 || !strings.Contains(out, "stopped:") || strings.Contains(out, "  done") {
+		t.Fatalf("exit %d: %s", code, out)
+	}
+}
+
+func TestCredentialRow(t *testing.T) {
+	for check, want := range map[string]bool{
+		"aws-connection prod": true, "aws-connection prod base role": true, "aws-binding dev": true,
+		"aws-binding dev read-only gate": true, "aws-binding": false, "aws-connections x": false,
+		"box image": false, "": false,
+	} {
+		if got := credentialRow(check); got != want {
+			t.Errorf("credentialRow(%q) = %v, want %v", check, got, want)
+		}
 	}
 }
 
@@ -676,9 +746,9 @@ func TestInitWritesConfigThenUsesIt(t *testing.T) {
 	d := f.deps("linux")
 	var setupCwd, doctorCwd string
 	d.boxSetup = func(c config.Config, _ []string, _ io.Writer) int { setupCwd = c.DefaultCwd; return 0 }
-	d.doctor = func(c config.Config, _ config.Source, _ []string, _ io.Writer) int {
+	d.doctor = func(c config.Config, _ config.Source, _ []string, _ io.Writer) (int, []doctor.Result) {
 		doctorCwd = c.DefaultCwd
-		return 0
+		return 0, nil
 	}
 	var out bytes.Buffer
 	if code := runInit(cliArgs{Cmd: "init"}, home, strings.NewReader(wsAnswer+initRest), true, &out, d); code != 0 {
@@ -766,10 +836,10 @@ func TestInitRerunConfiguredMachine(t *testing.T) {
 	bf := &boxFake{ready: true, vmUp: true, covered: ws}
 	bf.apply(&d)
 	doctorRan := false
-	d.doctor = func(_ config.Config, _ config.Source, _ []string, w io.Writer) int {
+	d.doctor = func(_ config.Config, _ config.Source, _ []string, w io.Writer) (int, []doctor.Result) {
 		doctorRan = true
 		io.WriteString(w, "PASS boxed claude token: fake\n")
-		return 0
+		return 0, nil
 	}
 	var out bytes.Buffer
 	code := runInit(cliArgs{Cmd: "init"}, home, strings.NewReader("\n\n\n"), true, &out, d)

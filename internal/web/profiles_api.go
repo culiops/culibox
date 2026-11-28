@@ -36,6 +36,16 @@ func (s *Server) handleProfiles(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		p := doc.AgentConfig
+		// An invalid profile is refused on its own error before any GitHub call.
+		if err := config.ValidateProfile(p, s.Profiles.optDefs); err != nil {
+			writeSaveErr(w, err)
+			return
+		}
+		ghWarnings, err := s.githubInstallCheck(r.Context(), p, nil)
+		if err != nil {
+			writeSaveErr(w, err)
+			return
+		}
 		rev, err := s.Profiles.CreateWith(p, SaveOpts{AckInPlaceHistory: doc.AckInPlaceHistory, AckMergeHome: doc.AckMergeHome})
 		if err != nil {
 			writeSaveErr(w, err)
@@ -45,7 +55,7 @@ func (s *Server) handleProfiles(w http.ResponseWriter, r *http.Request) {
 			Name     string   `json:"name"`
 			Rev      string   `json:"rev"`
 			Warnings []string `json:"warnings,omitempty"`
-		}{p.Name, rev, saveWarnings(s, p)}
+		}{p.Name, rev, append(saveWarnings(s, p), ghWarnings...)}
 		writeJSON(w, http.StatusCreated, created)
 	default:
 		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
@@ -104,6 +114,19 @@ func (s *Server) handleProfile(w http.ResponseWriter, r *http.Request) {
 		}
 		p := doc.AgentConfig
 		p.Name = name // the path is authoritative for the name
+		var prev *config.AgentConfig
+		if old, ok := s.Profiles.Get(name); ok {
+			prev = &old
+		}
+		if err := config.ValidateProfile(p, s.Profiles.optDefs); err != nil {
+			writeSaveErr(w, err)
+			return
+		}
+		ghWarnings, err := s.githubInstallCheck(r.Context(), p, prev)
+		if err != nil {
+			writeSaveErr(w, err)
+			return
+		}
 		rev, err := s.Profiles.UpdateWith(p, *doc.Rev, SaveOpts{AckInPlaceHistory: doc.AckInPlaceHistory, AckMergeHome: doc.AckMergeHome})
 		if err != nil {
 			writeSaveErr(w, err)
@@ -114,7 +137,7 @@ func (s *Server) handleProfile(w http.ResponseWriter, r *http.Request) {
 		saved := struct {
 			Rev      string   `json:"rev"`
 			Warnings []string `json:"warnings,omitempty"`
-		}{rev, saveWarnings(s, p)}
+		}{rev, append(saveWarnings(s, p), ghWarnings...)}
 		writeJSON(w, http.StatusOK, saved)
 	case http.MethodDelete:
 		// The revision the page opened the profile at, in the query (a DELETE has

@@ -9,14 +9,30 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
+	"sort"
+	"strings"
 	"time"
+
+	"github.com/culiops/culibox/internal/config"
 )
 
 const (
 	defaultBaseURL = "https://api.github.com"
 	maxErrLen      = 300
 	maxRespBytes   = 1 << 20
+
+	installPageSize = 100 // /app/installations
+	installMaxPages = 10
+	repoPageSize    = 50 // a repository object is several KB; do caps a body at 1 MiB
+	repoMaxPages    = 20
+
+	// MaxListedRepos is the most repository names ListRepos returns.
+	MaxListedRepos = repoPageSize * repoMaxPages
 )
+
+// slugRe is a GitHub App slug as CuliBox accepts it (lower-case, no slashes).
+var slugRe = regexp.MustCompile("^[a-z0-9][a-z0-9-]{0,99}$")
 
 // ErrNotInstalled means the App is not installed on the owner (or cannot see
 // the repository).
@@ -154,6 +170,20 @@ func (c Client) CreateToken(ctx context.Context, jwt string, id int64, repos []s
 		Repositories []string          `json:"repositories"`
 		Permissions  map[string]string `json:"permissions"`
 	}{repos, perms}
+	return c.createToken(ctx, jwt, id, body)
+}
+
+// CreateMetadataToken mints an installation token that can only read
+// repository metadata. It names no repositories, so it covers every
+// repository the installation reaches.
+func (c Client) CreateMetadataToken(ctx context.Context, jwt string, id int64) (Token, error) {
+	body := struct {
+		Permissions map[string]string `json:"permissions"`
+	}{map[string]string{"metadata": "read"}}
+	return c.createToken(ctx, jwt, id, body)
+}
+
+func (c Client) createToken(ctx context.Context, jwt string, id int64, body any) (Token, error) {
 	path := fmt.Sprintf("/app/installations/%d/access_tokens", id)
 	status, data, err := c.do(ctx, http.MethodPost, path, jwt, body)
 	if err != nil {
@@ -174,6 +204,127 @@ func (c Client) CreateToken(ctx context.Context, jwt string, id int64, repos []s
 		return Token{}, &APIError{Status: status, Msg: "malformed token response"}
 	}
 	return Token{Value: out.Token, ExpiresAt: out.ExpiresAt}, nil
+}
+
+// FindInstallation returns the id of the App's installation on owner (App JWT
+// auth), matching the account login case-insensitively. It reads at most
+// 1000 installations; past that it says so rather than claim "not installed".
+func (c Client) FindInstallation(ctx context.Context, jwt, owner string) (int64, error) {
+	for page := 1; page <= installMaxPages; page++ {
+		path := fmt.Sprintf("/app/installations?per_page=%d&page=%d", installPageSize, page)
+		status, data, err := c.do(ctx, http.MethodGet, path, jwt, nil)
+		if err != nil {
+			return 0, err
+		}
+		if status != http.StatusOK {
+			return 0, &APIError{Status: status, Msg: apiMessage(data)}
+		}
+		var list []struct {
+			ID      int64 `json:"id"`
+			Account struct {
+				Login string `json:"login"`
+			} `json:"account"`
+		}
+		// A JSON null decodes without error to a nil list: that is not "no
+		// installations" ([] is), so it must not read as "not installed".
+		if json.Unmarshal(data, &list) != nil || list == nil {
+			return 0, &APIError{Status: status, Msg: "malformed installations response"}
+		}
+		for _, in := range list {
+			if in.ID != 0 && strings.EqualFold(in.Account.Login, owner) {
+				return in.ID, nil
+			}
+		}
+		if len(list) < installPageSize {
+			return 0, ErrNotInstalled
+		}
+	}
+	return 0, &APIError{Msg: "more than 1000 installations; not searched further"}
+}
+
+// AppSlug reads the App's own slug (App JWT auth).
+func (c Client) AppSlug(ctx context.Context, jwt string) (string, error) {
+	status, data, err := c.do(ctx, http.MethodGet, "/app", jwt, nil)
+	if err != nil {
+		return "", err
+	}
+	if status != http.StatusOK {
+		return "", &APIError{Status: status, Msg: apiMessage(data)}
+	}
+	var out struct {
+		Slug string `json:"slug"`
+	}
+	if json.Unmarshal(data, &out) != nil || !slugRe.MatchString(out.Slug) {
+		return "", &APIError{Status: status, Msg: "malformed app response"}
+	}
+	return out.Slug, nil
+}
+
+// ListRepos lists the repositories an installation token reaches: names that
+// are legal repository names, de-duplicated and sorted case-insensitively. It
+// reads at most 20 pages of 50; truncated says it stopped at that limit.
+func (c Client) ListRepos(ctx context.Context, token string) (names []string, truncated bool, err error) {
+	seen := map[string]bool{}
+	for page := 1; page <= repoMaxPages; page++ {
+		path := fmt.Sprintf("/installation/repositories?per_page=%d&page=%d", repoPageSize, page)
+		status, data, err := c.do(ctx, http.MethodGet, path, token, nil)
+		if err != nil {
+			return nil, false, err
+		}
+		if status != http.StatusOK {
+			return nil, false, &APIError{Status: status, Msg: apiMessage(data)}
+		}
+		var out struct {
+			Repositories []struct {
+				Name string `json:"name"`
+			} `json:"repositories"`
+		}
+		if json.Unmarshal(data, &out) != nil {
+			return nil, false, &APIError{Status: status, Msg: "malformed repositories response"}
+		}
+		for _, r := range out.Repositories {
+			key := strings.ToLower(r.Name)
+			if !config.ValidGitHubRepo(r.Name) || seen[key] {
+				continue
+			}
+			seen[key] = true
+			names = append(names, r.Name)
+		}
+		if len(out.Repositories) < repoPageSize {
+			break
+		}
+		if page == repoMaxPages {
+			truncated = true
+		}
+	}
+	sort.Slice(names, func(i, j int) bool { return strings.ToLower(names[i]) < strings.ToLower(names[j]) })
+	return names, truncated, nil
+}
+
+// InstallURL is the page where the App is installed on an account; "" when
+// slug is not a plain App slug. It is the only link shape CuliBox sends to a
+// browser or a box.
+func InstallURL(slug string) string {
+	if !slugRe.MatchString(slug) {
+		return ""
+	}
+	return installURLPrefix + slug + installURLSuffix
+}
+
+const (
+	installURLPrefix = "https://github.com/apps/"
+	installURLSuffix = "/installations/new"
+)
+
+// ValidInstallURL reports whether u is exactly what InstallURL returns for
+// some slug.
+func ValidInstallURL(u string) bool {
+	slug, ok := strings.CutPrefix(u, installURLPrefix)
+	if !ok {
+		return false
+	}
+	slug, ok = strings.CutSuffix(slug, installURLSuffix)
+	return ok && InstallURL(slug) == u
 }
 
 // Revoke invalidates an installation token (authenticated by the token itself).

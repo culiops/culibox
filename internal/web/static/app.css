@@ -458,6 +458,7 @@
     :is(#creds, #cred-drawer) .ssopanel .hint { margin: 0; }
     :is(#creds, #cred-drawer) .ssocode { font-size: 18px; letter-spacing: .12em; font-weight: 700; }
     :is(#creds, #cred-drawer) .cmd { font: inherit; overflow-wrap: anywhere; color: var(--fg); }
+    :is(#creds, #cred-drawer) pre.cmd { margin: 0 0 6px; padding: 8px 10px; border: 1px solid var(--border); background: var(--bg); font-family: var(--font-mono, monospace); font-size: 11.5px; white-space: pre-wrap; }
     :is(#creds, #cred-drawer) .confirm { grid-column: 1 / -1; border: 1px solid var(--accent); background: var(--sel-soft); padding: 12px 14px; font-size: 12px; line-height: 1.6; display: flex; flex-direction: column; gap: 10px; }
     :is(#creds, #cred-drawer) .confirm p { margin: 0; overflow-wrap: anywhere; }
     :is(#creds, #cred-drawer) .confirm .btns { display: flex; flex-wrap: wrap; gap: 8px; }

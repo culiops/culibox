@@ -505,7 +505,9 @@ function pfeFieldText(field, sentence) {
 //   kind "gone"   409 profile_changed with gone (the profile was deleted meanwhile):
 //                 there is nothing to reload, so the page offers something else
 //   kind "field"  a 400 that names a field: `field` is its path and `block` the block
-//                 that owns it ("" when none does, e.g. the name)
+//                 that owns it ("" when none does, e.g. the name); a field refusal
+//                 that has a link to give (github_not_installed) also carries `href`, "" when the
+//                 link is not the App install page's
 //   kind "block"  anything else: shown at the top of the open block (block and field "")
 // text is in words. The server's refusals about a vanished folder, an undefined
 // credential, a relative path and a box-only setting on host are worded here (spec 5.6:
@@ -517,6 +519,15 @@ function pfvSaveError(status, body) {
     return b.gone === true
       ? { kind: "gone", block: "", field: "", text: PFE_GONE_TEXT }
       : { kind: "stale", block: "", field: "", text: PFE_STALE_TEXT };
+  }
+  if (status === 400 && b.code === "github_not_installed" && typeof b.field === "string" && b.field !== "") {
+    // The App is not installed on the owner: the page says so in its own words and links the install page when the server's link is that page's.
+    const owner = typeof b.owner === "string" ? b.owner : "";
+    return {
+      kind: "field", block: pfvBlockForField(b.field), field: b.field,
+      text: "The GitHub App is not installed on " + owner + "; install it, then save again.",
+      href: pfeDep("ghInstallURLOK", "./profileform.js")(b.install_url) ? b.install_url : "",
+    };
   }
   const sentence = pfeSentence(b.error);
   if (status === 400 && typeof b.field === "string" && b.field !== "") {

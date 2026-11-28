@@ -68,6 +68,16 @@ func Args(profile string) []string {
 	return []string{"sso", "login", "--profile", profile, "--use-device-code", "--no-browser"}
 }
 
+// HostCommand is the command a human can run on the host to sign in for
+// profile p, or "" when p is not a name the sign-in accepts: the string is
+// pasted into a shell, so it is only built from a validated name.
+func HostCommand(p string) string {
+	if !validProfile(p) {
+		return ""
+	}
+	return "aws sso login --profile " + p
+}
+
 // ValidProfile reports whether p is a profile name the sign-in will run with:
 // callers check it before putting a name in a command a human will paste.
 func ValidProfile(p string) bool { return validProfile(p) }

@@ -5438,6 +5438,200 @@ test("GitHub permissions are listed writable first, in the mockup's order; Repos
   assert.deepStrictEqual(t.box.puts[0].github.owners[0].repos, ["payments-api", "runbooks"]);
 });
 
+// --- Choose from GitHub and the install link (pfv-cloud.js, profilepage.js) ---------------------------------------------------
+
+const INSTALL = "https://github.com/apps/acme-app/installations/new";
+const flush = () => new Promise((r) => setImmediate(r));
+// A page whose "Choose from GitHub" is answered by `answer(path, body)`; the asks are in t.asks.
+const pickerPage = async (answer, doc) => {
+  const t = cloudPage({}, doc);
+  const real = t.box.api;
+  t.asks = [];
+  t.box.api = async (p, o) => {
+    if (/^\/api\/credentials\/github-apps\//.test(p)) {
+      t.asks.push([p, (o && o.method) || "GET", JSON.parse(o.body)]);
+      return answer(p, JSON.parse(o.body));
+    }
+    return real(p, o);
+  };
+  await t.box.pfvShow("aws-ops");
+  clickBtn(blockOf(t, "cloud"), "Edit");
+  return t;
+};
+const ghBox = (t) => byCls(blockOf(t, "cloud"), "pfv-ghpick")[0];
+const choose = async (t) => { clickBtn(ghBox(t), "Choose from GitHub"); await flush(); };
+const repoTicks = (t) => byCls(ghBox(t), "pfv-check").map((l) => [texts(l, "pfv-check-t")[0], l.all((n) => n.tag === "input")[0].checked]);
+
+test("Choose from GitHub: an App owner lists the installation's repositories, ticks what the field names, and ticking edits the field", async () => {
+  const t = await pickerPage(() => ({ repos: ["payments-api", "runbooks", "web"], truncated: false }));
+  assert.strictEqual(byText(ghBox(t), "button", "Choose from GitHub")[0].className, "btn btn-ghost btn-sm");
+  await choose(t);
+  assert.deepStrictEqual(t.asks, [["/api/credentials/github-apps/acme-app/repos", "POST", { owner: "culiops" }]]);
+  assert.deepStrictEqual(repoTicks(t), [["payments-api", true], ["runbooks", false], ["web", false]]);
+  assert.strictEqual(byCls(ghBox(t), "pfv-ctl").length, 0, "12 names or fewer: no filter");
+  const tickRepo = (name, on) => { const cb = field(t, "gh:0:repo:" + name); cb.checked = on; cb.onchange(); };
+  tickRepo("web", true);
+  assert.strictEqual(field(t, "gh:0:repos").value, "payments-api, web");
+  assert.deepStrictEqual(repoTicks(t), [["payments-api", true], ["runbooks", false], ["web", true]]);
+  tickRepo("payments-api", false);
+  assert.strictEqual(field(t, "gh:0:repos").value, "web");
+  assert.strictEqual(unsavedNote(t).hidden, false);
+  byText(rowFor(t, "cloud", "AWS", "staging-read"), "button", "Remove")[0].click();
+  assert.strictEqual(await saveBlock(t, "cloud"), true);
+  assert.deepStrictEqual(t.box.puts[0].github.owners[0].repos, ["web"]);
+});
+
+test("Choose from GitHub: names typed that the App does not list stay in the field", async () => {
+  const t = await pickerPage(() => ({ repos: ["a", "b"], truncated: false }));
+  typeInto(field(t, "gh:0:repos"), "docs, A");
+  await choose(t);
+  assert.deepStrictEqual(repoTicks(t), [["a", true], ["b", false]]);
+  const cb = field(t, "gh:0:repo:b");
+  cb.checked = true;
+  cb.onchange();
+  assert.strictEqual(field(t, "gh:0:repos").value, "docs, A, b");
+});
+
+test("Choose from GitHub: no owner typed says so and asks nothing; no repositories, a truncated list and a failure are said in words", async () => {
+  let answer = () => ({ repos: [], truncated: false });
+  const t = await pickerPage((p, b) => answer(p, b));
+  typeInto(field(t, "gh:0:owner"), "  ");
+  await choose(t);
+  assert.deepStrictEqual(texts(ghBox(t), "pfv-hint"), ["Type the org or user first."]);
+  assert.strictEqual(t.asks.length, 0);
+  typeInto(field(t, "gh:0:owner"), "-bad");
+  await choose(t);
+  assert.strictEqual(t.asks.length, 0, "not a GitHub login");
+  typeInto(field(t, "gh:0:owner"), "acme");
+  assert.deepStrictEqual(texts(ghBox(t), "pfv-hint"), [], "another owner: the hint about the old one is gone");
+  await choose(t);
+  assert.deepStrictEqual(texts(ghBox(t), "pfv-hint"), ["The App's installation on acme has no repositories."]);
+  answer = () => ({ repos: ["x"], truncated: true });
+  await choose(t);
+  assert.deepStrictEqual(texts(ghBox(t), "pfv-hint"), ["Showing the first 1000 repositories."]);
+  answer = () => { throw apiErr(502, { error: "could not list the repositories on GitHub; try again" }); };
+  await choose(t);
+  assert.deepStrictEqual(texts(ghBox(t), "pfv-ferr"), ["could not list the repositories on GitHub; try again"]);
+  assert.strictEqual(byText(ghBox(t), "a", "Install on GitHub").length, 0);
+});
+
+test("Choose from GitHub: the ask shows Reading... while it waits, and the list is dropped when the owner or the login changes", async () => {
+  let release;
+  const t = await pickerPage(() => new Promise((r) => { release = () => r({ repos: ["x"], truncated: false }); }));
+  clickBtn(ghBox(t), "Choose from GitHub");
+  assert.deepStrictEqual(texts(ghBox(t), "pfv-hint"), ["Reading the App's repositories…"]);
+  clickBtn(ghBox(t), "Choose from GitHub");
+  assert.strictEqual(t.asks.length, 1, "one ask at a time");
+  release();
+  await flush();
+  assert.deepStrictEqual(repoTicks(t), [["x", false]]);
+  typeInto(field(t, "gh:0:owner"), "other");
+  assert.deepStrictEqual(repoTicks(t), [], "another owner: the list is gone");
+  assert.strictEqual(byText(ghBox(t), "button", "Choose from GitHub").length, 1);
+  typeInto(field(t, "gh:0:owner"), "culiops");
+  await choose(t);
+  assert.strictEqual(repoTicks(t).length, 0, "still waiting on the second ask");
+  field(t, "gh:0:pick").value = "token:gh-pat";
+  field(t, "gh:0:pick").onchange();
+  assert.strictEqual(byCls(blockOf(t, "cloud"), "pfv-ghpick").length, 0, "a token owner has no picker");
+  release();
+  await flush();
+  assert.strictEqual(byCls(blockOf(t, "cloud"), "pfv-ghpick").length, 0);
+});
+
+test("Choose from GitHub: a long list gets a filter and shows at most 50 names", async () => {
+  const names = Array.from({ length: 60 }, (_, i) => "Repo-" + i);
+  const t = await pickerPage(() => ({ repos: names, truncated: false }));
+  await choose(t);
+  assert.strictEqual(repoTicks(t).length, 50);
+  assert.deepStrictEqual(texts(ghBox(t), "pfv-hint"), ["Showing the first 50 of 60. Filter to narrow the list."]);
+  const f = field(t, "gh:0:repofilter");
+  assert.strictEqual(f.getAttribute("placeholder"), "Filter");
+  typeInto(f, "repo-5");
+  assert.strictEqual(field(t, "gh:0:repofilter"), f, "typing in the filter does not draw the field again");
+  assert.deepStrictEqual(repoTicks(t).map((r) => r[0]), ["Repo-5", "Repo-50", "Repo-51", "Repo-52", "Repo-53", "Repo-54", "Repo-55", "Repo-56", "Repo-57", "Repo-58", "Repo-59"]);
+  typeInto(f, "zzz");
+  assert.deepStrictEqual(texts(ghBox(t), "pfv-hint"), ["No repository matches."]);
+});
+
+test("Choose from GitHub: a failure with no HTTP status says a fixed sentence, not the browser's own words", async () => {
+  let fail = () => { throw new TypeError("Failed to fetch"); };
+  const t = await pickerPage(() => fail());
+  await choose(t);
+  assert.deepStrictEqual(texts(ghBox(t), "pfv-ferr"), ["Could not read the App's repositories."]);
+  fail = () => { throw Object.assign(new Error("signal timed out"), { name: "TimeoutError" }); };
+  await choose(t);
+  assert.deepStrictEqual(texts(ghBox(t), "pfv-ferr"), ["Could not read the App's repositories."]);
+  fail = () => { throw apiErr(429, { error: "too many repository reads; try again in a minute" }); };
+  await choose(t);
+  assert.deepStrictEqual(texts(ghBox(t), "pfv-ferr"), ["too many repository reads; try again in a minute"], "a host sentence still shows");
+});
+
+test("Choose from GitHub: an App that is not installed says so and links the install page, only when the link has that shape", async () => {
+  let url = INSTALL;
+  const t = await pickerPage(() => { throw apiErr(404, { error: "x", code: "not_installed", install_url: url }); });
+  await choose(t);
+  assert.deepStrictEqual(texts(ghBox(t), "pfv-ferr")[0], "The GitHub App is not installed on culiops. Install on GitHub");
+  const a = byText(ghBox(t), "a", "Install on GitHub")[0];
+  assert.strictEqual(a.href, INSTALL);
+  assert.strictEqual(a.target, "_blank");
+  assert.strictEqual(a.rel, "noopener noreferrer");
+  assert.strictEqual(a.className, "lnk");
+  url = "javascript:alert(1)";
+  await choose(t);
+  assert.deepStrictEqual(texts(ghBox(t), "pfv-ferr"), ["The GitHub App is not installed on culiops."]);
+  assert.strictEqual(byText(ghBox(t), "a", "Install on GitHub").length, 0);
+});
+
+test("a save refused because the App is not installed says so under the owner and links the install page", async () => {
+  const t = cloudPage();
+  await t.box.pfvShow("aws-ops");
+  clickBtn(blockOf(t, "cloud"), "Edit");
+  byText(rowFor(t, "cloud", "AWS", "staging-read"), "button", "Remove")[0].click();
+  t.box.putFail = apiErr(400, { error: "the GitHub App \"acme-app\" is not installed on culiops; install it at " + INSTALL + ", then save again", code: "github_not_installed", field: "github.owners[0].owner", owner: "culiops", install_url: INSTALL });
+  await saveBlock(t, "cloud");
+  assert.deepStrictEqual(texts(blockOf(t, "cloud"), "pfv-ferr"), ["The GitHub App is not installed on culiops; install it, then save again. Install on GitHub"]);
+  const a = byText(blockOf(t, "cloud"), "a", "Install on GitHub");
+  assert.strictEqual(a.length, 1);
+  assert.strictEqual(a[0].href, INSTALL);
+  assert.strictEqual(a[0].rel, "noopener noreferrer");
+  assert.ok(field(t, "gh:0:owner").className.includes("pfv-bad"));
+  typeInto(field(t, "gh:0:owner"), "culiops2");
+  assert.strictEqual(texts(blockOf(t, "cloud"), "pfv-ferr").join(""), "", "typing over the owner takes the refusal and its link away");
+  assert.strictEqual(byText(blockOf(t, "cloud"), "a", "Install on GitHub").length, 0);
+});
+
+test("a refused save after a not-installed answer from Choose from GitHub shows the fact once, at the owner field with its link", async () => {
+  const t = await pickerPage(() => { throw apiErr(404, { error: "x", code: "not_installed", install_url: INSTALL }); });
+  await choose(t);
+  assert.deepStrictEqual(texts(ghBox(t), "pfv-ferr"), ["The GitHub App is not installed on culiops. Install on GitHub"], "before the save the picker says it");
+  byText(rowFor(t, "cloud", "AWS", "staging-read"), "button", "Remove")[0].click();
+  t.box.putFail = apiErr(400, { error: "x", code: "github_not_installed", field: "github.owners[0].owner", owner: "culiops", install_url: INSTALL });
+  await saveBlock(t, "cloud");
+  assert.deepStrictEqual(texts(blockOf(t, "cloud"), "pfv-ferr"), ["The GitHub App is not installed on culiops; install it, then save again. Install on GitHub"]);
+  assert.strictEqual(byText(blockOf(t, "cloud"), "a", "Install on GitHub").length, 1);
+  assert.strictEqual(texts(ghBox(t), "pfv-ferr").length, 0, "the picker does not say it again");
+  assert.strictEqual(byText(ghBox(t), "button", "Choose from GitHub").length, 1, "the button stays");
+  // A picker failure the save does not repeat is still shown.
+  const u = await pickerPage(() => { throw apiErr(502, { error: "could not list the repositories on GitHub; try again" }); });
+  await choose(u);
+  byText(rowFor(u, "cloud", "AWS", "staging-read"), "button", "Remove")[0].click();
+  u.box.putFail = apiErr(400, { error: "x", code: "github_not_installed", field: "github.owners[0].owner", owner: "culiops", install_url: INSTALL });
+  await saveBlock(u, "cloud");
+  assert.strictEqual(texts(blockOf(u, "cloud"), "pfv-ferr").length, 2, "a different message is not a repeat");
+});
+
+test("a refused save with an install link that is not the App page's shows the sentence and no link", async () => {
+  const t = cloudPage();
+  await t.box.pfvShow("aws-ops");
+  clickBtn(blockOf(t, "cloud"), "Edit");
+  byText(rowFor(t, "cloud", "AWS", "staging-read"), "button", "Remove")[0].click();
+  t.box.putFail = apiErr(400, { error: "x", code: "github_not_installed", field: "github.owners[0].owner", owner: "culiops", install_url: "https://github.com.evil/apps/a/installations/new" });
+  await saveBlock(t, "cloud");
+  assert.deepStrictEqual(texts(blockOf(t, "cloud"), "pfv-ferr"), ["The GitHub App is not installed on culiops; install it, then save again."]);
+  assert.strictEqual(byText(blockOf(t, "cloud"), "a", "Install on GitHub").length, 0);
+});
+
 test("Effort not set says who decides, until one is lit", async () => {
   const t = page();
   await t.box.pfvShow("infra-terraform");

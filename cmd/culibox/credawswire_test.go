@@ -457,3 +457,12 @@ func TestAWSServiceForWithoutBrokerHasNoGate(t *testing.T) {
 		t.Fatalf("%+v", res)
 	}
 }
+
+func TestGitHubServiceForNilBroker(t *testing.T) {
+	if githubServiceFor(nil) != nil {
+		t.Fatal("a nil broker must give an untyped nil")
+	}
+	if githubServiceFor(&brokerService{}) != nil {
+		t.Fatal("a broker without an App minter must give an untyped nil")
+	}
+}

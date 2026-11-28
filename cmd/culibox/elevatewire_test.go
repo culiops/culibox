@@ -520,14 +520,6 @@ func TestSignInCommandOnlyForAValidProfile(t *testing.T) {
 	if st, ok := e.ssoStatus("aws-1"); ok && st.Command != "" {
 		t.Errorf("status carries %q for an invalid profile", st.Command)
 	}
-	for _, p := range []string{"-x", "a b", "a$(b)", ""} {
-		if hostLoginCommand(p) != "" {
-			t.Errorf("hostLoginCommand(%q) built a command", p)
-		}
-	}
-	if hostLoginCommand("sandbox-admin") != "aws sso login --profile sandbox-admin" {
-		t.Error("a valid profile must build the command")
-	}
 }
 
 // GET .../aws polls grantContext every 3 s during a sign-in: it must not list

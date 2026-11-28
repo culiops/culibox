@@ -2713,8 +2713,14 @@ test("names are mono, 'nothing' is muted, PROD and the seed mark are chips (§A6
   assert.ok(classesOf(gh.cells[0].querySelector("div.c-main")).includes("mono"));
   // Used by: muted exactly when it says "nothing" (§A6: the AWS row's profile name is plain, the GitHub App's "nothing" is muted).
   const usedBy = [awsRows[0].rows[0].cells[4], awsRows[1].rows[0].cells[4], gh.cells[3]];
-  assert.deepStrictEqual(usedBy.map((c) => c.textContent), ["gate-test-profile", "nothing", "nothing"]);
+  // The cell's own text is its .c-main; an ok AWS row also holds the Use in profile button (read apart, below).
+  assert.deepStrictEqual(usedBy.map((c) => c.querySelector("div.c-main").textContent), ["gate-test-profile", "nothing", "nothing"]);
   assert.deepStrictEqual(usedBy.map((c) => classesOf(c).includes("muted")), [false, true, true]);
+  for (const c of [usedBy[0], usedBy[1]]) {
+    const acts = c.querySelectorAll("button.c-act");
+    assert.deepStrictEqual(acts.map((b) => b.textContent), ["Use in profile\u2026"], "an ok AWS row's Used by cell holds one Use in profile button");
+  }
+  assert.strictEqual(gh.cells[3].querySelectorAll("button").length, 0, "a GitHub App row has none");
 });
 
 test("table head and body share one colgroup (G16), and the head cells are the kit's .tbl ones", () => {
@@ -3025,6 +3031,111 @@ async function ackPage(checkRes, post) {
   return { p, opts };
 }
 
+// Task 7: the write-role preselect, its note and the other new AWS add/edit pieces are drawn on the desktop page only (F9).
+const ROLE_ACCT = "arn:aws:iam::210987654321:role/";
+const pairRoles = ["agentbox-agent", "agentbox-agent-write"].map((n) => ({ name: n, arn: ROLE_ACCT + n }));
+const ssoHostProfile = { name: "corp", kind: "sso", sso_account_id: "210987654321", sso_role_name: "AdministratorAccess", region: "eu-west-1", selectable: true };
+function rolesReply(roles) {
+  return (path) => {
+    if (path === "/api/credentials/aws/host-profiles") return { profiles: [ssoHostProfile] };
+    if (path === "/api/credentials/aws/roles") return { roles };
+    return {};
+  };
+}
+// An add flow with the SSO profile ticked and Find roles answered; returns the row.
+async function findRolesPage(asPage, roles = pairRoles) {
+  const p = page({ tab: true, asPage });
+  const { opts } = hostOpts();
+  p.box.reply = rolesReply(roles);
+  p.box.awsOpenAdd(opts);
+  await settle();
+  const tick = opts.host.querySelectorAll("input").find((i) => i.type === "checkbox");
+  tick.checked = true; tick.onchange();
+  await vmEval(p, "awsFindRoles(awsFlow.rows[0])");
+  await settle();
+  return { p, opts, row: vmEval(p, "awsFlow.rows[0]") };
+}
+
+test("T7 desktop add: Find roles fills the write role as the elevate role, opens Advanced and shows the note", async () => {
+  const { opts, row } = await findRolesPage(true);
+  assert.strictEqual(row.role_arn, ROLE_ACCT + "agentbox-agent");
+  assert.strictEqual(row.elevRole, ROLE_ACCT + "agentbox-agent-write");
+  assert.strictEqual(row.elevInput.value, row.elevRole);
+  assert.strictEqual(row.advDetails.open, true);
+  assert.strictEqual(row.elevNoteEl.hidden, false);
+  assert.ok(row.elevNoteEl.textContent.includes("Filled in from this account: agentbox-agent-write"), row.elevNoteEl.textContent);
+  assert.ok(opts.host.querySelectorAll("span").some((b) => b.className.includes("rolebdg") && b.textContent === "write role"));
+});
+
+test("T7 phone add: the base is agentbox-agent, no write preselect, no write role badge, no command block", async () => {
+  const { opts, row } = await findRolesPage(false);
+  assert.strictEqual(row.role_arn, ROLE_ACCT + "agentbox-agent");
+  assert.strictEqual(row.elevRole, "");
+  assert.strictEqual(row.elevInput.value, "");
+  assert.strictEqual(row.advDetails.open, false);
+  assert.strictEqual(row.elevNoteEl.hidden, true);
+  assert.ok(!opts.host.querySelectorAll("span").some((b) => b.textContent === "write role"));
+  assert.strictEqual(opts.host.querySelectorAll("pre").length, 0);
+});
+
+test("T7 desktop and phone: an empty role list prints the terraform line on the desktop only", async () => {
+  const d = await findRolesPage(true, []);
+  const pre = d.opts.host.querySelectorAll("pre");
+  assert.strictEqual(pre.length, 1);
+  assert.ok(pre[0].textContent.includes("-var 'sso_permission_sets=[\"AdministratorAccess\"]'"), pre[0].textContent);
+  assert.ok(d.opts.host.querySelectorAll("button").some((b) => b.textContent === "Copy"));
+  const ph = await findRolesPage(false, []);
+  assert.strictEqual(ph.opts.host.querySelectorAll("pre").length, 0);
+  assert.ok(!ph.opts.host.querySelectorAll("button").some((b) => b.textContent === "Copy"));
+  assert.ok(ph.opts.host.querySelectorAll("a").some((a) => a.textContent === "How to create the agent role"), "the guide link stays");
+});
+
+test("T7 edit: Find roles never fills the elevate role", async () => {
+  const p = page({ tab: true });
+  p.box.reply = rolesReply(pairRoles);
+  p.box.awsOpenEdit({ name: "web-conn", source_profile: "corp", role_arn: "", region: "eu-west-1", mode: "assume" });
+  await settle();
+  await vmEval(p, "awsFindRoles(awsFlow.rows[0])");
+  await settle();
+  const row = vmEval(p, "awsFlow.rows[0]");
+  assert.ok(row.roles && row.roles.length === 2, "the listing was read");
+  assert.strictEqual(row.elevRole, "");
+  assert.strictEqual(row.elevNoteEl.hidden, true);
+});
+
+test("T7 sso_direct: Find roles never fills the elevate role", async () => {
+  const p = page({ tab: true });
+  const { opts } = hostOpts();
+  p.box.reply = rolesReply(pairRoles);
+  p.box.awsOpenAdd(opts);
+  await settle();
+  const tick = opts.host.querySelectorAll("input").find((i) => i.type === "checkbox");
+  tick.checked = true; tick.onchange();
+  vmEval(p, 'awsSetMode(awsFlow.rows[0], "sso_direct")');
+  await vmEval(p, "awsFindRoles(awsFlow.rows[0])");
+  await settle();
+  const row = vmEval(p, "awsFlow.rows[0]");
+  assert.ok(row.roles && row.roles.length === 2, "the listing was read");
+  assert.strictEqual(row.elevRole, "");
+  assert.strictEqual(row.elevNoteEl.hidden, true);
+});
+
+test("T7 Trust missing: the desktop names the permission set and the principal; the phone keeps the general sentence", async () => {
+  const help = (p) => vmEval(p, "CRED_TRUST_HELP");
+  const d = await findRolesPage(true);
+  d.row.assume = "denied";
+  vmEval(d.p, "awsPaintRes(awsFlow.rows[0])");
+  assert.ok(d.opts.host.textContent.includes('add "AdministratorAccess" to sso_permission_sets'), "desktop names the permission set");
+  assert.ok(d.opts.host.textContent.includes("Trusted principal needed:"));
+  assert.ok(d.opts.host.querySelectorAll("code").some((c) => c.textContent === "arn:aws:iam::210987654321:role/aws-reserved/sso.amazonaws.com/*AWSReservedSSO_AdministratorAccess_*"));
+  const ph = await findRolesPage(false);
+  ph.row.assume = "denied";
+  vmEval(ph.p, "awsPaintRes(awsFlow.rows[0])");
+  assert.ok(ph.opts.host.textContent.includes(help(ph.p)), "phone: today's sentence");
+  assert.ok(!ph.opts.host.textContent.includes("Trusted principal needed"));
+  assert.ok(!ph.opts.host.textContent.includes("sso_permission_sets"));
+});
+
 test("the roles note's agent-role link carries the app's link class", async () => {
   const p = page({ tab: true });
   const { opts } = hostOpts();
@@ -3127,4 +3238,666 @@ test("sso_direct ack on an edit of a full-access connection: the note says it is
   await p.box.awsSaveAll();
   assert.strictEqual(puts().length, 2);
   assert.deepStrictEqual(puts()[1].body.ack_full_access, { refused: ["iam:*"], missing_perms: [] });
+});
+
+// --- "Use in profile…": the desktop page adds a connection to a Box profile after naming the access ---------------------------
+
+const USE_PROFILES = [
+  { name: "p-host", editable: true, source: "runtime", runtime: "host" },
+  { name: "p-box", editable: true, source: "runtime", runtime: "box", aws_connections: ["other"] },
+  { name: "cfg", source: "config", runtime: "box" },
+];
+const USE_DOC = { name: "p-box", rev: "rev1", schema: "sch1", runtime: "box", bin: "claude", aws_connections: ["other"], github: { owners: [] } };
+
+// A page with the profile page's globals the Use panel calls: the revision/schema helpers (profileform.js, the real ones), the
+// page's schema pin, the save path (cdSendProfile goes through the page's api, so p.calls sees it) and the two list refreshes.
+function usePage(opts, entries, replies) {
+  const p = page({ width: 900, ...opts });
+  new vm.Script(fs.readFileSync(path.join(STATIC, "profileform.js"), "utf8"), { filename: "profileform.js" }).runInContext(vm.createContext(p.box));
+  p.box.pfSchema = { get: () => "sch-page" };
+  p.box.cdSendProfile = (pth, method, body) => p.box.api(pth, { method, headers: {}, body: JSON.stringify(body) });
+  p.box.listsRefreshed = 0; p.box.quietRefreshed = 0;
+  p.box.refreshCredLists = () => { p.box.listsRefreshed++; };
+  p.box.refreshProfilesQuiet = () => { p.box.quietRefreshed++; };
+  const r = Object.assign({ list: USE_PROFILES, doc: USE_DOC }, replies);
+  p.box.reply = (pth, opt) => {
+    if (pth === "/api/profiles") return typeof r.list === "function" ? r.list() : r.list;
+    if (opt && opt.method === "PUT") { if (r.put) return r.put(JSON.parse(opt.body)); return { rev: "rev2" }; }
+    return typeof r.doc === "function" ? r.doc() : r.doc;
+  };
+  p.box.renderCredentials(m23View({ aws: entries || [aws("sandbox", { used_by: [] })] }));
+  return p;
+}
+const usePanel = (p) => p.byId["creds-body"].querySelector(".cred-use");
+const useBtn = (p) => p.byId["creds-body"].querySelectorAll("button").find((b) => b.className.includes("c-act"));
+const panelBtn = (p, label) => usePanel(p).querySelectorAll("button").find((b) => b.textContent === label);
+const choose = (p, name) => { const sel = usePanel(p).querySelector("select"); sel.value = name; sel.onchange(); };
+const writes = (p) => p.calls.filter((c) => c.method !== "GET");
+
+test("Use in profile: the button opens one panel that reads the profiles, lists the ineligible ones disabled with their reason, and picks nothing", async () => {
+  const p = usePage();
+  const b = useBtn(p);
+  assert.strictEqual(b.getAttribute("aria-label"), "Use in profile… sandbox");
+  assert.ok(b.parent.parent.cells && b.parent.parent.cells.indexOf(b.parent) === 4, "in the Used by cell");
+  b.onclick();
+  assert.match(usePanel(p).textContent, /Loading profiles/, "drawn at once, before the list answers");
+  await settle();
+  const panel = usePanel(p);
+  assert.strictEqual(panel.querySelector("p").textContent, "Use sandbox in a profile");
+  const opts = panel.querySelectorAll("option");
+  assert.deepStrictEqual(opts.map((o) => [o.textContent, !!o.disabled]), [
+    ["Choose a profile…", false],
+    ["cfg — set in the config file", true],
+    ["p-box", false],
+    ["p-host — runs on this machine; set it to Box on its page first", true],
+  ]);
+  assert.strictEqual(panel.querySelector("select").value, "", "nothing is preselected");
+  assert.strictEqual(panelBtn(p, "Add to profile").disabled, true, "Add waits for a choice");
+  assert.ok(panel.textContent.includes("Running sessions keep what they have."));
+  assert.strictEqual(Node.active, panel.querySelector("select"), "focus lands on the picker");
+  assert.deepStrictEqual(p.calls, [{ path: "/api/profiles", method: "GET" }]);
+});
+
+test("Use in profile: a choice names the access (role, write windows, full access, PROD) before anything is saved", async () => {
+  const p = usePage({}, [aws("sandbox", { prod: true, elevate: { role_arn: "arn:aws:iam::123456789012:role/agentbox-agent-write", max_minutes: 60 } })]);
+  useBtn(p).onclick();
+  await settle();
+  choose(p, "p-box");
+  const line = usePanel(p).querySelectorAll("p").find((x) => x.className === "cred-use-line");
+  assert.strictEqual(line.textContent, "Sessions of p-box started from now on can use sandbox (account 123456789012, agentbox-agent) · write windows on request (agentbox-agent-write) · PROD");
+  assert.strictEqual(panelBtn(p, "Add to profile").disabled, false);
+  assert.deepStrictEqual(writes(p), [], "a choice writes nothing");
+});
+
+test("Use in profile: Add reads the profile, saves it with the connection added, its revision and the page's schema, then reloads", async () => {
+  const p = usePage();
+  useBtn(p).onclick();
+  await settle();
+  choose(p, "p-box");
+  panelBtn(p, "Add to profile").onclick();
+  assert.strictEqual(panelBtn(p, "Add to profile").disabled, true, "busy: no second press");
+  assert.strictEqual(panelBtn(p, "Cancel").disabled, true);
+  await settle();
+  assert.deepStrictEqual(p.calls.slice(1), [
+    { path: "/api/profiles/p-box", method: "GET" },
+    { path: "/api/profiles/p-box", method: "PUT", body: { name: "p-box", rev: "rev1", schema: "sch-page", runtime: "box", bin: "claude", aws_connections: ["other", "sandbox"], github: { owners: [] } } },
+  ]);
+  assert.strictEqual(p.box.reloaded, 1);
+  assert.strictEqual(p.box.listsRefreshed, 1);
+  assert.strictEqual(p.box.quietRefreshed, 1);
+  const panel = usePanel(p);
+  assert.ok(panel.textContent.includes("Added sandbox to p-box."), "the panel stays to say so");
+  assert.strictEqual(panel.querySelectorAll("select").length, 0);
+  assert.deepStrictEqual(panel.querySelectorAll("button").map((b) => b.textContent), ["Close"]);
+  panelBtn(p, "Close").onclick();
+  assert.strictEqual(usePanel(p), null);
+});
+
+test("Use in profile: a profile edited elsewhere (409 profile_changed) says so, and the one save wrote nothing", async () => {
+  const stale = Object.assign(new Error("the profile changed since you opened it"), { status: 409, code: "profile_changed", body: {} });
+  const p = usePage({}, null, { put: () => { throw stale; } });
+  useBtn(p).onclick();
+  await settle();
+  choose(p, "p-box");
+  panelBtn(p, "Add to profile").onclick();
+  await settle();
+  assert.strictEqual(usePanel(p).querySelector(".ent-err").textContent, "p-box changed meanwhile. Try again.");
+  assert.strictEqual(p.calls.filter((c) => c.method === "PUT").length, 1, "one attempt, no retry");
+  assert.strictEqual(p.box.reloaded, 0);
+  assert.strictEqual(panelBtn(p, "Add to profile").disabled, false, "can try again");
+  assert.strictEqual(usePanel(p).querySelector("select").value, "p-box", "the choice is kept");
+});
+
+test("Use in profile: any other refusal shows the server's words and keeps the panel", async () => {
+  const p = usePage({}, null, { put: () => { throw Object.assign(new Error("aws_connections: too many"), { status: 400 }); } });
+  useBtn(p).onclick();
+  await settle();
+  choose(p, "p-box");
+  panelBtn(p, "Add to profile").onclick();
+  await settle();
+  assert.strictEqual(usePanel(p).querySelector(".ent-err").textContent, "aws_connections: too many");
+  assert.strictEqual(p.box.reloaded, 0);
+});
+
+test("Use in profile: a profile that grew an old-style AWS setting since the list was read is not written", async () => {
+  const p = usePage({}, null, { doc: { ...USE_DOC, aws: { source_profile: "x" } } });
+  useBtn(p).onclick();
+  await settle();
+  choose(p, "p-box");
+  panelBtn(p, "Add to profile").onclick();
+  await settle();
+  assert.strictEqual(usePanel(p).querySelector(".ent-err").textContent, "p-box has an old-style AWS setting; move it to a connection first.");
+  assert.deepStrictEqual(writes(p), []);
+});
+
+test("Use in profile: a profile that already uses it since the list was read is not written either", async () => {
+  const p = usePage({}, null, { doc: { ...USE_DOC, aws_connections: ["other", "sandbox"] } });
+  useBtn(p).onclick();
+  await settle();
+  choose(p, "p-box");
+  panelBtn(p, "Add to profile").onclick();
+  await settle();
+  assert.strictEqual(usePanel(p).querySelector(".ent-err").textContent, "p-box already uses sandbox.");
+  assert.deepStrictEqual(writes(p), []);
+});
+
+test("Use in profile: with no profile that can take it the panel says where to make one, and Add stays off", async () => {
+  const p = usePage({}, null, { list: [USE_PROFILES[0], USE_PROFILES[2]] });
+  useBtn(p).onclick();
+  await settle();
+  assert.ok(usePanel(p).textContent.includes("No editable Box profile yet. Create one in Settings › Profiles."));
+  assert.strictEqual(panelBtn(p, "Add to profile").disabled, true);
+  const none = usePage({}, null, { list: [] });
+  useBtn(none).onclick();
+  await settle();
+  assert.ok(usePanel(none).textContent.includes("No editable Box profile yet."));
+});
+
+test("Use in profile: a profile list that cannot be read is said, and Cancel closes the panel", async () => {
+  const p = usePage({}, null, { list: () => { throw new Error("Failed to fetch"); } });
+  useBtn(p).onclick();
+  await settle();
+  assert.strictEqual(usePanel(p).querySelector(".ent-err").textContent, "Could not load the profiles: Failed to fetch");
+  assert.strictEqual(usePanel(p).querySelectorAll("select").length, 0);
+  panelBtn(p, "Cancel").onclick();
+  assert.strictEqual(usePanel(p), null);
+});
+
+test("Use in profile: one panel at a time, kept through another repaint, text only", async () => {
+  const p = usePage({}, [aws("sandbox"), aws("staging")]);
+  const btns = () => p.byId["creds-body"].querySelectorAll("button").filter((b) => b.className.includes("c-act"));
+  assert.strictEqual(btns().length, 2);
+  btns()[0].onclick();
+  await settle();
+  choose(p, "p-box");
+  // a repaint from elsewhere (a width change, a reload) keeps the panel; the choice is the state's
+  p.box.renderCredentials(m23View({ aws: [aws("sandbox"), aws("staging")] }));
+  assert.strictEqual(p.byId["creds-body"].querySelectorAll(".cred-use").length, 1);
+  assert.strictEqual(usePanel(p).querySelector("select").value, "p-box");
+  btns()[1].onclick();
+  await settle();
+  assert.strictEqual(p.byId["creds-body"].querySelectorAll(".cred-use").length, 1, "the first panel is replaced");
+  assert.ok(usePanel(p).textContent.startsWith("Use staging in a profile"));
+  assert.strictEqual(usePanel(p).querySelector("select").value, "", "and the new one starts with no choice");
+});
+
+test("Use in profile: a profile name is text, never markup", async () => {
+  const p = usePage({}, null, { list: [{ name: "<img src=x onerror=alert(1)>", source: "runtime", runtime: "box" }] });
+  useBtn(p).onclick();
+  await settle();
+  const o = usePanel(p).querySelectorAll("option")[1];
+  assert.strictEqual(o.textContent, "<img src=x onerror=alert(1)>");
+  assert.strictEqual(usePanel(p).querySelectorAll("img").length, 0);
+});
+
+test("Use in profile: a panel for a connection that is gone is forgotten, and the page's close forgets it too", async () => {
+  const p = usePage({}, [aws("sandbox"), aws("staging")]);
+  useBtn(p).onclick();
+  await settle();
+  p.box.renderCredentials(m23View({ aws: [aws("staging")] }));
+  assert.strictEqual(usePanel(p), null);
+  p.box.renderCredentials(m23View({ aws: [aws("sandbox"), aws("staging")] }));
+  assert.strictEqual(usePanel(p), null, "it does not come back");
+  useBtn(p).onclick();
+  await settle();
+  assert.ok(usePanel(p));
+  p.byId["settings-modal"].fire("close");
+  p.box.renderCredentials(m23View({ aws: [aws("sandbox"), aws("staging")] }));
+  assert.strictEqual(usePanel(p), null, "closing Settings forgets a half-made choice");
+});
+
+test("Use in profile: a narrow desktop page draws it in the card; an invalid connection has none", async () => {
+  const p = usePage({ width: 300 }, [aws("sandbox"), aws("broken", { status: "invalid", error: "bad" })]);
+  const cards = sectionOf(p.byId["creds-body"], "aws").querySelectorAll("article");
+  assert.strictEqual(cards.length, 2);
+  assert.deepStrictEqual(cards.map((c) => c.querySelectorAll("button").filter((b) => b.className.includes("c-act")).length), [1, 0]);
+  cards[0].querySelectorAll("button").find((b) => b.className.includes("c-act")).onclick();
+  await settle();
+  assert.ok(usePanel(p) && usePanel(p).closest("article"), "the panel is in the card's body");
+});
+
+test("Use in profile: the phone has no button, and nothing opens from a call either", async () => {
+  for (const width of [300, 900]) {
+    const p = usePage({ asPage: false, width });
+    assert.strictEqual(p.byId["creds-body"].querySelectorAll("button").filter((b) => b.className.includes("c-act") || b.textContent.includes("Use in profile")).length, 0);
+    p.box.credUseOpen(aws("sandbox"));
+    await settle();
+    assert.deepStrictEqual(p.calls, [], "no profile read");
+    assert.strictEqual(usePanel(p), null);
+  }
+});
+
+// --- Sign in from an AWS connection's row: the desktop page starts the host's device sign-in and shows it under the row -------
+
+const SSO_URI = "https://device.sso.us-east-1.amazonaws.com/?user_code=ABCD-EFGH";
+const ssoPending = { state: "pending", uri: SSO_URI, uri_trusted: true, code: "ABCD-EFGH" };
+const ssoEntry = (name, profile, state, over) => aws(name, { source_profile: profile, signin: { state: state || "never" }, ...over });
+
+// A page with a fake setInterval/clearInterval (a test fires a tick by hand) and a scripted sign-in route: `start` answers the POST,
+// `poll` the GET (a function or a value; a { reject } value throws).
+function signPage(opts, entries, script) {
+  const p = page({ width: 900, ...opts });
+  // elevation.js loads before credentials.js on the page and owns trustedSSOURL, the link rule; here it loads after, which is the same at call time.
+  new vm.Script(fs.readFileSync(path.join(STATIC, "elevation.js"), "utf8"), { filename: "elevation.js" }).runInContext(vm.createContext(p.box));
+  p.box.URL = URL; // trustedSSOURL parses the address
+  const timers = new Map();
+  let seq = 0;
+  p.box.setInterval = (fn) => { timers.set(++seq, fn); return seq; };
+  p.box.clearInterval = (id) => { timers.delete(id); };
+  p.timers = timers;
+  p.tick = async (id) => { const fn = id === undefined ? [...timers.values()][0] : timers.get(id); await fn(); await settle(); };
+  const sc = Object.assign({ start: ssoPending, poll: ssoPending }, script);
+  p.box.reply = (pth, opt) => {
+    const post = opt && opt.method === "POST";
+    const v = post ? sc.start : sc.poll;
+    const out = typeof v === "function" ? v(pth, opt) : v;
+    if (out && out.reject) return Promise.reject(out.reject);
+    return out;
+  };
+  p.view = m23View({ aws: entries || [ssoEntry("sandbox", "corp")] });
+  p.box.renderCredentials(p.view);
+  return p;
+}
+const signBtns = (p) => p.byId["creds-body"].querySelectorAll("button").filter((b) => b.textContent === "Sign in");
+const ssoHolders = (p) => p.byId["creds-body"].querySelectorAll(".cred-sso");
+const ssoCalls = (p) => p.calls.filter((c) => c.path.startsWith("/api/credentials/aws/sso-login"));
+const stErr = (status, body) => Object.assign(new Error("x"), { status, body });
+
+test("Sign in: a connection that is not signed in has a Sign in button named for its row, in the sign-in cell; a signed-in one has none", () => {
+  const p = signPage({}, [ssoEntry("sandbox", "corp"), ssoEntry("staging", "corp2", "expired"), ssoEntry("live", "corp3", "signed_in"), ssoEntry("bad", "", "never")]);
+  const bs = signBtns(p);
+  assert.deepStrictEqual(bs.map((b) => b.getAttribute("aria-label")), ["Sign in sandbox", "Sign in staging"]);
+  assert.ok(bs[0].parent.parent.cells.indexOf(bs[0].parent) === 2, "in the third cell");
+  assert.ok(!bs[0].parent.textContent.includes("Edit, then Check"), "the hint is replaced by the button");
+  assert.strictEqual(p.calls.length, 0, "nothing starts on its own");
+});
+
+test("Sign in: the press starts the host's sign-in for the row's source profile and shows its address as a link and its code under the row", async () => {
+  const p = signPage();
+  signBtns(p)[0].onclick();
+  assert.match(ssoHolders(p)[0].textContent, /Starting the sign-in/, "drawn at once, before the host answers");
+  await settle();
+  assert.deepStrictEqual(ssoCalls(p), [{ path: "/api/credentials/aws/sso-login", method: "POST", body: { source_profile: "corp" } }]);
+  const h = ssoHolders(p);
+  assert.strictEqual(h.length, 1);
+  assert.ok(h[0].closest("tr.ctab-x"), "in the row's extra line");
+  const a = h[0].querySelector("a");
+  assert.strictEqual(a.href, SSO_URI);
+  assert.strictEqual(a.rel, "noopener noreferrer");
+  assert.ok(h[0].querySelector(".ssocode").textContent === "ABCD-EFGH");
+  assert.strictEqual(p.timers.size, 1, "one watch");
+});
+
+test("Sign in: an address the page does not trust is text with a warning, never a link", async () => {
+  const p = signPage({}, null, { start: { state: "pending", uri: "https://evil.example/x", uri_trusted: true, code: "C" } });
+  signBtns(p)[0].onclick();
+  await settle();
+  assert.strictEqual(ssoHolders(p)[0].querySelectorAll("a").length, 0);
+  assert.match(ssoHolders(p)[0].textContent, /evil\.example/);
+  assert.match(ssoHolders(p)[0].textContent, /not on AWS's usual sign-in domains/);
+});
+
+test("Sign in: two connections on one profile share one start and one watch, both rows show it, and a second press is ignored", async () => {
+  const p = signPage({}, [ssoEntry("sandbox", "corp"), ssoEntry("staging", "corp", "expired"), ssoEntry("other", "elsewhere")]);
+  const bs = signBtns(p);
+  bs[0].onclick();
+  bs[1].onclick(); // while the start is out
+  await settle();
+  bs[1].onclick(); // while waiting
+  await settle();
+  assert.strictEqual(ssoCalls(p).length, 1, "one POST");
+  assert.strictEqual(p.timers.size, 1);
+  const h = ssoHolders(p);
+  assert.strictEqual(h.length, 2, "the other profile's row has none");
+  assert.deepStrictEqual(h.map((x) => x.dataset.ssoProfile), ["corp", "corp"]);
+  await p.tick();
+  assert.strictEqual(ssoCalls(p).length, 2, "one poll for both rows");
+  assert.strictEqual(ssoCalls(p)[1].path, "/api/credentials/aws/sso-login?profile=corp");
+});
+
+test("Sign in: when the host says ok the rows are read again once, the watch stops, and the profile can be signed in again", async () => {
+  const p = signPage({}, [ssoEntry("sandbox", "corp"), ssoEntry("staging", "corp", "expired")], { poll: { state: "ok" } });
+  signBtns(p)[0].onclick();
+  await settle();
+  assert.strictEqual(p.box.reloaded, 0);
+  await p.tick();
+  assert.strictEqual(p.box.reloaded, 1, "loadCredentials ran once");
+  assert.strictEqual(p.timers.size, 0, "the watch stopped");
+  assert.match(ssoHolders(p)[0].textContent, /Signed in as corp/, "the line stays until the reload replaces the page");
+  p.box.renderCredentials(p.view);
+  assert.strictEqual(ssoHolders(p).length, 0, "the flow is dropped: a repaint draws no panel");
+});
+
+test("Sign in: a failed sign-in shows Try again, which starts another", async () => {
+  const p = signPage({}, null, { poll: { state: "failed" } });
+  signBtns(p)[0].onclick();
+  await settle();
+  await p.tick();
+  assert.strictEqual(p.timers.size, 0);
+  const retry = ssoHolders(p)[0].querySelectorAll("button").find((b) => b.textContent === "Try again");
+  assert.ok(retry);
+  retry.onclick();
+  await settle();
+  assert.strictEqual(ssoCalls(p).filter((c) => c.method === "POST").length, 2);
+  assert.strictEqual(p.timers.size, 1);
+});
+
+test("Sign in: a 404 while waiting says no sign-in is in progress and leaves the row's Sign in to start another", async () => {
+  const p = signPage({}, null, { poll: { reject: stErr(404) } });
+  signBtns(p)[0].onclick();
+  await settle();
+  await p.tick();
+  assert.strictEqual(p.timers.size, 0);
+  assert.strictEqual(ssoHolders(p)[0].textContent, "No sign-in is in progress any more. Press Sign in to start another.");
+  assert.strictEqual(signBtns(p).length, 1);
+  signBtns(p)[0].onclick();
+  await settle();
+  assert.strictEqual(ssoCalls(p).filter((c) => c.method === "POST").length, 2);
+});
+
+test("Sign in: a start the page cannot make shows the host command, or the plain error, as text", async () => {
+  const p = signPage({}, null, { start: () => ({ reject: stErr(502, { command: "aws sso login --profile corp" }) }) });
+  signBtns(p)[0].onclick();
+  await settle();
+  assert.match(ssoHolders(p)[0].textContent, /Run this on the host/);
+  assert.strictEqual(ssoHolders(p)[0].querySelector("code").textContent, "aws sso login --profile corp");
+  assert.strictEqual(p.timers.size, 0, "no watch for a command");
+  const q = signPage({}, null, { start: () => ({ reject: stErr(429, null) }) });
+  signBtns(q)[0].onclick();
+  await settle();
+  assert.strictEqual(ssoHolders(q).length, 1);
+  assert.ok(ssoHolders(q)[0].textContent.length > 0 && !ssoHolders(q)[0].textContent.includes("Starting"));
+  assert.strictEqual(q.timers.size, 0);
+});
+
+test("Sign in: closing Settings stops the watch, and a start still out when it closed writes nothing", async () => {
+  const p = signPage();
+  signBtns(p)[0].onclick();
+  await settle();
+  assert.strictEqual(p.timers.size, 1);
+  p.byId["settings-modal"].fire("close");
+  assert.strictEqual(p.timers.size, 0, "the interval is cleared");
+  p.box.renderCredentials(p.view);
+  assert.strictEqual(ssoHolders(p).length, 0, "the flow is forgotten");
+  // a start that answers after a close and a reopen
+  let release;
+  const q = signPage({}, null, { start: () => new Promise((r) => { release = r; }) });
+  signBtns(q)[0].onclick();
+  q.byId["settings-modal"].fire("close");
+  release(ssoPending);
+  await settle();
+  assert.strictEqual(q.timers.size, 0, "no watch from the closed generation");
+  q.box.renderCredentials(q.view);
+  assert.strictEqual(ssoHolders(q).length, 0);
+});
+
+test("Sign in: a tick repaints only the profile's own panels, and leaves another row's open delete confirmation and its focus alone", async () => {
+  const p = signPage({}, [ssoEntry("sandbox", "corp"), ssoEntry("live", "other", "signed_in")]);
+  signBtns(p)[0].onclick();
+  await settle();
+  const live = p.byId["creds-body"].querySelectorAll("tbody").find((t) => t.textContent.includes("live"));
+  live.querySelectorAll("button").find((b) => b.textContent === "Delete").onclick();
+  const confirm = live.querySelector(".confirm");
+  const cancel = confirm.querySelectorAll("button").find((b) => b.textContent === "Cancel");
+  cancel.focus();
+  assert.strictEqual(Node.active, cancel);
+  const body = p.byId["creds-body"];
+  const before = body.children.slice();
+  const holder = ssoHolders(p)[0];
+  p.box.reply = () => ({ state: "pending", uri: SSO_URI, uri_trusted: true, code: "NEW-CODE" });
+  await p.tick();
+  assert.strictEqual(ssoHolders(p)[0], holder, "the holder is the same node");
+  assert.strictEqual(holder.querySelector(".ssocode").textContent, "NEW-CODE", "its content is new");
+  assert.deepStrictEqual(body.children, before, "the page was not rebuilt");
+  assert.strictEqual(live.querySelector(".confirm"), confirm, "the other row's confirmation is the same node");
+  assert.strictEqual(Node.active, cancel, "focus did not move");
+});
+
+test("Sign in: on a narrow desktop page the card has the button and the panel; the phone has neither and a call starts nothing", async () => {
+  const p = signPage({ width: 300 });
+  const card = sectionOf(p.byId["creds-body"], "aws").querySelectorAll("article")[0];
+  const b = card.querySelectorAll("button").find((x) => x.textContent === "Sign in");
+  assert.ok(b);
+  b.onclick();
+  await settle();
+  const again = sectionOf(p.byId["creds-body"], "aws").querySelectorAll("article")[0];
+  assert.ok(again === card, "the press did not rebuild the page");
+  assert.ok(again.querySelector(".cred-sso"), "the panel is in the card");
+  for (const width of [300, 900]) {
+    const q = signPage({ asPage: false, width });
+    assert.strictEqual(signBtns(q).length, 0);
+    await q.box.credRowSignIn("corp");
+    assert.deepStrictEqual(q.calls, [], "no start");
+    assert.strictEqual(q.timers.size, 0);
+  }
+});
+
+test("Sign in: a source profile name the route would refuse (leading dash, a space) gets no button", () => {
+  const p = signPage({}, [ssoEntry("a", "-x"), ssoEntry("b", "has space")]);
+  assert.strictEqual(signBtns(p).length, 0, "a profile name the route would refuse has no button");
+  assert.ok(p.byId["creds-body"].querySelectorAll("img").length === 0);
+});
+
+// The panel is refilled in place: nothing a state change does rebuilds the page (an open delete confirmation on another row, and
+// where focus is, are the user's), as the sign-in panel's ticks do not either.
+function useTwoRows(replies) {
+  const p = usePage({}, [aws("sandbox"), aws("staging")], replies);
+  const rows = p.byId["creds-body"].querySelectorAll("tbody").filter((t) => t.rows[0].cells.length > 4);
+  const rowB = rows.find((t) => t.rows[0].cells[0].textContent.startsWith("staging"));
+  const rowA = rows.find((t) => t.rows[0].cells[0].textContent.startsWith("sandbox"));
+  rowB.rows[0].querySelectorAll("button").find((b) => b.textContent === "Delete").onclick();
+  const confirm = rowB.querySelector(".confirm");
+  assert.ok(confirm, "an open delete confirmation on the other row");
+  return { p, rowA, rowB, confirm, openA: () => rowA.rows[0].querySelectorAll("button").find((b) => b.className.includes("c-act")).onclick() };
+}
+
+test("Use in profile: opening it, the list arriving, a choice, a refused Add and Close leave another row's open delete confirmation in place", async () => {
+  const { p, rowB, confirm, openA } = useTwoRows({ put: () => { throw Object.assign(new Error("refused"), { status: 400 }); } });
+  const body = p.byId["creds-body"];
+  const first = body.children.slice();
+  const keep = confirm.querySelectorAll("button").find((b) => b.textContent === "Cancel");
+  openA();
+  assert.ok(rowB.querySelector(".confirm") === confirm, "after the open");
+  keep.focus(); // the user moves on while the list is still out
+  await settle(); // the list arrives
+  assert.ok(rowB.querySelector(".confirm") === confirm, "after the list");
+  assert.ok(usePanel(p), "the panel is there");
+  assert.strictEqual(Node.active, keep, "the list arriving does not steal focus from where the user is");
+  assert.deepStrictEqual(body.children, first, "the page's own nodes were never replaced");
+  choose(p, "p-box");
+  panelBtn(p, "Add to profile").onclick();
+  await settle();
+  assert.strictEqual(usePanel(p).querySelector(".ent-err").textContent, "refused");
+  assert.ok(rowB.querySelector(".confirm") === confirm, "after a refused Add");
+  assert.strictEqual(Node.active, keep, "and focus is still the user's");
+  assert.deepStrictEqual(body.children, first);
+  panelBtn(p, "Cancel").onclick();
+  assert.strictEqual(usePanel(p), null);
+  assert.ok(rowB.querySelector(".confirm") === confirm, "after Close");
+  assert.deepStrictEqual(body.children, first);
+});
+
+test("Use in profile: focus moves into the panel on the user's own open, follows the picker once the list is in, and Close gives it back to the row's button", async () => {
+  const { p, rowA, openA } = useTwoRows();
+  const btn = rowA.rows[0].querySelectorAll("button").find((b) => b.className.includes("c-act"));
+  openA();
+  assert.strictEqual(Node.active, panelBtn(p, "Cancel"), "the list is not in yet: the one control there is");
+  await settle();
+  assert.strictEqual(Node.active, usePanel(p).querySelector("select"), "it was inside the panel, so it follows to the picker");
+  panelBtn(p, "Cancel").onclick();
+  assert.strictEqual(Node.active, btn, "back on Use in profile…");
+  assert.strictEqual(rowA.querySelectorAll("tr.ctab-x").length, 0, "the extra row it made is gone with it");
+});
+
+test("Use in profile: it comes after the row's error and warning, last in the extra row, and closing keeps what else the row holds", async () => {
+  const p = usePage({}, [aws("sandbox", { error: "could not read the role", base: { state: "writes", actions: ["s3:PutObject"] } })]);
+  const tb = p.byId["creds-body"].querySelectorAll("tbody").find((t) => t.rows[0].cells.length > 4);
+  assert.deepStrictEqual(tb.querySelector(".ctab-ex").children.map((c) => c.className), ["ent-err", "warnbox"]);
+  tb.rows[0].querySelectorAll("button").find((b) => b.className.includes("c-act")).onclick();
+  await settle();
+  assert.deepStrictEqual(tb.querySelector(".ctab-ex").children.map((c) => c.className), ["ent-err", "warnbox", "cred-use"]);
+  panelBtn(p, "Cancel").onclick();
+  assert.deepStrictEqual(tb.querySelector(".ctab-ex").children.map((c) => c.className), ["ent-err", "warnbox"], "the row keeps the problem lines");
+});
+
+test("Use in profile: opening it on another connection takes the first panel and its row away, and a full repaint draws it again from the state", async () => {
+  const { p, rowA, rowB, openA } = useTwoRows();
+  openA();
+  await settle();
+  assert.strictEqual(rowA.querySelectorAll(".cred-use").length, 1);
+  rowB.rows[0].querySelectorAll("button").find((b) => b.className.includes("c-act")).onclick();
+  await settle();
+  assert.strictEqual(p.byId["creds-body"].querySelectorAll(".cred-use").length, 1);
+  assert.strictEqual(rowA.querySelectorAll("tr.ctab-x").length, 0, "A's extra row went with its panel");
+  choose(p, "p-box");
+  p.box.renderCredentials(m23View({ aws: [aws("sandbox"), aws("staging")] }));
+  assert.strictEqual(usePanel(p).querySelector("select").value, "p-box", "the full paint (the reload after a save) keeps the choice");
+});
+
+test("Sign in: the first press puts the panel in place: the pressed button keeps focus, another row's open delete confirmation stays, and it sits before a Use panel", async () => {
+  const p = signPage({}, [ssoEntry("sandbox", "corp"), ssoEntry("live", "other", "signed_in")]);
+  const live = p.byId["creds-body"].querySelectorAll("tbody").find((t) => t.textContent.includes("live"));
+  live.querySelectorAll("button").find((b) => b.textContent === "Delete").onclick();
+  const confirm = live.querySelector(".confirm");
+  const body = p.byId["creds-body"];
+  const before = body.children.slice();
+  const b = signBtns(p)[0];
+  b.focus();
+  b.onclick();
+  assert.deepStrictEqual(body.children, before, "the page was not rebuilt");
+  assert.strictEqual(live.querySelector(".confirm"), confirm, "the other row's confirmation is the same node");
+  assert.strictEqual(Node.active, b, "focus is still on the pressed button");
+  assert.match(ssoHolders(p)[0].textContent, /Starting the sign-in/);
+  assert.strictEqual(ssoHolders(p)[0].getAttribute("aria-live"), "polite");
+  await settle();
+  assert.strictEqual(ssoHolders(p)[0].querySelector(".ssocode").textContent, "ABCD-EFGH");
+  assert.deepStrictEqual(body.children, before);
+  assert.strictEqual(Node.active, b);
+  // F16: with the Use panel already open on the row, the sign-in panel goes before it.
+  const q = signPage({}, [ssoEntry("sandbox", "corp")], null);
+  const lst = [{ name: "p-box", source: "runtime", runtime: "box" }];
+  const orig = q.box.reply;
+  q.box.reply = (pth, opt) => (pth === "/api/profiles" ? lst : orig(pth, opt));
+  q.box.pfSchema = { get: () => "s" };
+  const tbq = q.byId["creds-body"].querySelectorAll("tbody").find((t) => t.rows[0].cells.length > 4);
+  tbq.rows[0].querySelectorAll("button").find((x) => x.className.includes("c-act") && x.textContent.startsWith("Use")).onclick();
+  await settle();
+  signBtns(q)[0].onclick();
+  await settle();
+  assert.deepStrictEqual(tbq.querySelector(".ctab-ex").children.map((c) => c.className), ["cred-sso", "cred-use"]);
+});
+
+test("Sign in: a narrow desktop card shows the Sign in button in place of the sign-in hint; the phone card keeps the hint", () => {
+  const p = signPage({ width: 300 });
+  const card = sectionOf(p.byId["creds-body"], "aws").querySelectorAll("article")[0];
+  assert.ok(!card.textContent.includes("Sign-in"), "no Sign-in line next to the button");
+  const phone = signPage({ asPage: false, width: 300 });
+  const pc = sectionOf(phone.byId["creds-body"], "aws").querySelectorAll("article")[0];
+  assert.ok(pc.textContent.includes("Sign-in"), "the phone card is as it was");
+});
+
+test("Use in profile: its done line is a polite live region", async () => {
+  const p = usePage();
+  useBtn(p).onclick();
+  await settle();
+  choose(p, "p-box");
+  panelBtn(p, "Add to profile").onclick();
+  await settle();
+  const done = usePanel(p).querySelectorAll("p").find((x) => x.textContent === "Added sandbox to p-box.");
+  assert.strictEqual(done.getAttribute("aria-live"), "polite");
+});
+
+// --- A connection whose source profile this machine does not have: the fix line, and Change profile -------------------------
+
+const goneEntry = (name, over) => aws(name, { source_profile: "gone-prof", signin: { state: "no_profile" }, ...over });
+const FIX_WEB = "gone-prof is not in this machine's AWS config. Create it with: aws configure sso --profile gone-prof. Or use Change profile to pick one this machine has.";
+const FIX_CFG = "gone-prof is not in this machine's AWS config. Create it with: aws configure sso --profile gone-prof. Or change source_profile in config.json to a profile this machine has.";
+function gonePage(opts, entries, reply) {
+  const p = page({ tab: true, width: 900, ...opts });
+  p.box.reply = reply || (() => ({ profiles: [{ name: "sandbox", kind: "sso", region: "", selectable: true }] }));
+  p.box.renderCredentials(m23View({ aws: entries || [goneEntry("sandbox")] }));
+  return p;
+}
+const changeBtns = (p) => p.byId["creds-body"].querySelectorAll("button").filter((b) => b.textContent === "Change profile");
+
+test("Missing profile: the table row says the two fixes under it and has a Change profile button named for it; a config.json row says the file fix and has no button", () => {
+  const p = gonePage({}, [goneEntry("web-one"), goneEntry("seed-one", { source: "config" })]);
+  const hints = p.byId["creds-body"].querySelectorAll("p.hint").filter((h) => h.closest("div.ctab-ex"));
+  assert.deepStrictEqual(hints.map((h) => h.textContent), [FIX_WEB, FIX_CFG]);
+  const bs = changeBtns(p);
+  assert.deepStrictEqual(bs.map((b) => b.getAttribute("aria-label")), ["Change profile web-one"]);
+  assert.ok(bs[0].parent.parent.cells.indexOf(bs[0].parent) === 2, "in the sign-in cell");
+  assert.strictEqual(p.calls.length, 0, "nothing runs until it is pressed");
+});
+
+test("Missing profile: the fix line sits after the error and the write warning, and the Use panel opens after it", async () => {
+  const p = usePage({}, [goneEntry("sandbox", { error: "boom", base: { state: "writes", actions: ["s3:PutObject"] } })]);
+  const tb = p.byId["creds-body"].querySelectorAll("tbody").find((t) => t.rows[0].cells.length > 4);
+  assert.deepStrictEqual(tb.querySelector(".ctab-ex").children.map((c) => c.className.split(" ")[0]), ["ent-err", "warnbox", "hint"]);
+  tb.rows[0].querySelectorAll("button").find((b) => b.className.includes("c-act") && b.textContent.startsWith("Use")).onclick();
+  await settle();
+  assert.deepStrictEqual(tb.querySelector(".ctab-ex").children.map((c) => c.className.split(" ")[0]), ["ent-err", "warnbox", "hint", "cred-use"]);
+  panelBtn(p, "Cancel").onclick();
+  assert.deepStrictEqual(tb.querySelector(".ctab-ex").children.map((c) => c.className.split(" ")[0]), ["ent-err", "warnbox", "hint"], "closing keeps the fix line");
+});
+
+test("Missing profile: a narrow desktop page draws the line and the button in the card; the phone draws neither", () => {
+  const n = gonePage({ width: 300 });
+  const card = n.byId["creds-body"].querySelector("article");
+  assert.ok(card.querySelectorAll("p.hint").some((h) => h.textContent === FIX_WEB));
+  assert.strictEqual(card.querySelectorAll("button").filter((b) => b.textContent === "Change profile").length, 1);
+  for (const width of [300, 900]) {
+    const ph = gonePage({ asPage: false, width });
+    assert.ok(!ph.byId["creds-body"].textContent.includes("aws configure sso"), "no fix line on the phone");
+    assert.strictEqual(changeBtns(ph).length, 0, "no button on the phone");
+  }
+});
+
+test("Missing profile: a connection that is not missing its profile has no line and no button", () => {
+  const p = gonePage({}, [aws("fine", { source_profile: "corp", signin: { state: "signed_in" } }), goneEntry("bad", { status: "invalid", error: "x" })]);
+  assert.ok(!p.byId["creds-body"].textContent.includes("aws configure sso"));
+  assert.strictEqual(changeBtns(p).length, 0);
+});
+
+test("Missing profile: Change profile opens the edit view on the Source profile field, focused and selected, and its list fills from this machine's profiles", async () => {
+  const p = gonePage();
+  let selected = 0;
+  const pending = p.byId["creds-body"].querySelectorAll("button").filter((b) => b.textContent === "Change profile")[0];
+  const origCreate = p.doc.createElement;
+  p.doc.createElement = (t) => { const n = origCreate(t); if (t === "input") n.select = () => { n.selectedBy = true; selected++; }; return n; };
+  pending.onclick();
+  const input = p.byId["creds-body"].querySelectorAll("input").find((i) => i.id && i.id.endsWith("-source_profile"));
+  assert.ok(input, "the edit view is drawn at once");
+  assert.strictEqual(p.doc.activeElement, input, "focus is on the field");
+  assert.strictEqual(input.value, "gone-prof");
+  assert.ok(input.selectedBy && selected === 1, "its text is selected");
+  assert.ok(!input.readOnly, "editable");
+  await settle();
+  const dl = p.byId["creds-body"].querySelectorAll("datalist").find((d) => d.id === input.attrs.list);
+  assert.deepStrictEqual(dl.children.map((o) => o.value), ["sandbox"]);
+});
+
+test("Missing profile: the ordinary Edit does not take focus", () => {
+  const p = page({ tab: true });
+  p.box.reply = () => ({ profiles: [] });
+  Node.active = null;
+  p.box.awsOpenEdit(editEntry);
+  assert.strictEqual(p.doc.activeElement, null);
+});
+
+test("Sign in: in a narrow card the in-place panel goes where a full paint puts it, between the Sign in button and the Use button", async () => {
+  const p = signPage({ width: 300 });
+  p.box.pfSchema = { get: () => "s" };
+  const orig = p.box.reply;
+  p.box.reply = (pth, opt) => (pth === "/api/profiles" ? [{ name: "p-box", source: "runtime", runtime: "box" }] : orig(pth, opt));
+  const card = () => sectionOf(p.byId["creds-body"], "aws").querySelectorAll("article")[0];
+  const order = (c) => c.querySelector(".ent-body").children.map((n) => n.className.includes("cred-sso") ? "sso" : n.className.includes("cred-use") ? "use-panel" : n.tag === "button" ? n.textContent : "").filter(Boolean);
+  card().querySelectorAll("button").find((b) => b.textContent.startsWith("Use in profile")).onclick();
+  await settle();
+  card().querySelectorAll("button").find((b) => b.textContent === "Sign in").onclick();
+  await settle();
+  const inPlace = order(card());
+  assert.deepStrictEqual(inPlace, ["Sign in", "sso", "Use in profile…", "use-panel"]);
+  p.box.renderCredentials(p.view);
+  assert.deepStrictEqual(order(card()), inPlace, "a full paint draws the same order");
 });

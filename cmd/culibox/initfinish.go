@@ -315,12 +315,16 @@ func sameFolder(a, b string) bool {
 }
 
 // initFinishStep is step 8: doctor, then how to start CuliBox and the URL to
-// open (creating login.token when absent, as serve would). Its exit code is
-// doctor's: 0 when no row failed.
+// open (creating login.token when absent, as serve would). It exits 0 when no
+// doctor row failed, and also when every failed row is an AWS connection or
+// binding row and the login was prepared: those are listed under "needs
+// attention" with their fix, since CuliBox itself is ready (#366). Any other
+// FAIL, or a login that cannot be prepared, stops with exit 1.
 func initFinishStep(u *initUI, cfg config.Config, src config.Source, cfgFiles []string, dataDir string, d initDeps) int {
 	u.begin("doctor and login URL")
-	rc := d.doctor(cfg, src, cfgFiles, u.out)
+	rc, failed := d.doctor(cfg, src, cfgFiles, u.out)
 	login, err := auth.ResolveLogin(cfg, dataDir)
+	loginReady := err == nil
 	if err != nil {
 		u.say("the login cannot be prepared: %v", err)
 		rc = 1
@@ -338,11 +342,35 @@ func initFinishStep(u *initUI, cfg config.Config, src config.Source, cfgFiles []
 		}
 	}
 	if rc != 0 {
-		u.stopped("doctor found a problem (the FAIL lines above); fix it, check with `culibox doctor`, then start CuliBox with culibox serve")
-		return 1
+		if !loginReady || !onlyCredentialRows(failed) {
+			u.stopped("doctor found a problem (the FAIL lines above); fix it, check with `culibox doctor`, then start CuliBox with culibox serve")
+			return 1
+		}
+		u.say("needs attention (CuliBox is ready; these credentials are not):")
+		for _, r := range failed {
+			u.say("  %s: %s", r.Check, r.Detail)
+		}
 	}
 	u.done()
 	return 0
+}
+
+// credentialRow is true for a doctor row about an AWS connection or a profile
+// binding (its sign-in, role or read-only gate): a problem with one cloud
+// account's access, not with CuliBox.
+func credentialRow(check string) bool {
+	return strings.HasPrefix(check, "aws-connection ") || strings.HasPrefix(check, "aws-binding ")
+}
+
+// onlyCredentialRows is true when there is at least one failed row and every
+// one is a credential row. An empty list is not "all credential rows".
+func onlyCredentialRows(failed []doctor.Result) bool {
+	for _, r := range failed {
+		if !credentialRow(r.Check) {
+			return false
+		}
+	}
+	return len(failed) > 0
 }
 
 func initHint(u *initUI, hint string) {
@@ -559,9 +587,9 @@ func initBoxSetup(cfg config.Config, cfgFiles []string, home string, w io.Writer
 }
 
 // initDoctor is `culibox doctor` with the Input main builds for it.
-func initDoctor(cfg config.Config, src config.Source, cfgFiles []string, home string, w io.Writer) int {
+func initDoctor(cfg config.Config, src config.Source, cfgFiles []string, home string, w io.Writer) (int, []doctor.Result) {
 	_, notice, envErr := config.HomeEnv(os.Getenv)
 	merged, cred := mergeCredentials(cfg, home)
-	return doctor.Run(w, doctor.Input{Config: merged, Source: src, Home: home, XDGConfig: xdgConfigHome(), Commit: buildCommit(),
+	return doctor.RunFailed(w, doctor.Input{Config: merged, Source: src, Home: home, XDGConfig: xdgConfigHome(), Commit: buildCommit(),
 		CredErrors: cred.Problems(), ConfigFiles: cfgFiles, EnvNotice: notice, EnvErr: envErr})
 }

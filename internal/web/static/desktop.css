@@ -3653,6 +3653,15 @@
   /* The actions cell (§B4 `td.num > .m2-acts`): right-aligned, 5px above and below, the buttons 4px apart. */
   #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) .ctab .ctab-act { width: 1%; padding-top: 5px; padding-bottom: 5px; text-align: right; white-space: nowrap; }
   #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) .ctab .ent-act { justify-content: flex-end; gap: 4px; }
+  /* "Use in profile…" (credentials.js credUsePanel): the button under the Used by text, and the panel under the row (or in the card). */
+  #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) .c-act { margin-top: 4px; }
+  #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) .cred-use { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; border: 1px solid var(--accent); background: var(--sel-soft); border-radius: var(--r-ctl); padding: 12px 14px; font-size: var(--t-sm); line-height: var(--lh-sm); }
+  #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) .cred-use p { margin: 0; overflow-wrap: anywhere; }
+  #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) .cred-use .cred-use-t { font-weight: 600; }
+  #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) .cred-use select { max-width: 100%; }
+  #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) .cred-use .btns { display: flex; flex-wrap: wrap; gap: 8px; }
+  /* The row's sign-in panel: the host command in the mono face, as in the Credentials dialog and the New session reach box (app.css gives a bare .cmd the page's own font). */
+  #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) .cred-sso .cmd { font-family: var(--font-mono); font-size: var(--t-xs); overflow-wrap: anywhere; color: var(--fg); }
   #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) .ctab .ctab-x > td { padding: 0; }
   #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) .ctab .ctab-ex > * { margin: 0 16px 12px; }
 
@@ -4605,6 +4614,11 @@
   #page-host > #settings-modal.as-page #pfv .pfv-cust[aria-expanded="true"] { margin-bottom: 10px; }
   /* A permission and its Read/Write control: side by side while they fit, the control under it (at the left) when they do not. */
   #page-host > #settings-modal.as-page #pfv .pfv-perm { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 2px 12px; justify-self: stretch; min-height: 30px; }
+  /* "Choose from GitHub": the button, then what the App's installation answered, a list of checkboxes under the Repos field. */
+  #page-host > #settings-modal.as-page #pfv .pfv-ghpick { display: grid; gap: 6px; justify-items: start; min-width: 0; }
+  #page-host > #settings-modal.as-page #pfv .pfv-ghpick .pfv-ctl { justify-self: stretch; }
+  #page-host > #settings-modal.as-page #pfv .pfv-ghlist { display: grid; gap: 6px; max-width: 100%; min-width: 0; overflow-wrap: anywhere; }
+  #page-host > #settings-modal.as-page #pfv a.lnk { color: var(--accent); text-decoration: underline; cursor: pointer; }
   #page-host > #settings-modal.as-page #pfv .pfv-warnw { margin-top: 8px; font-size: var(--t-sm); color: var(--red); }
   /* The "+ Add" picker (the mockup's .pop.picker): a popover that hangs under its link and covers what follows. 420px at most and never wider
      than the form it sits in, so a narrow window cannot push it out of the page; a name or a line under it breaks rather than widen it.

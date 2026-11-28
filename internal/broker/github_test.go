@@ -221,8 +221,11 @@ func TestGitHubErrorOutcomes(t *testing.T) {
 		outcome Outcome
 	}{
 		"not installed": {ghapp.ErrNotInstalled, 403, OutcomeNotInstalled},
-		"scope":         {&ghapp.ScopeError{Msg: "repo x not accessible"}, 403, OutcomeScopeError},
-		"generic":       {errors.New("boom"), 502, OutcomeGitHubError},
+		"not installed with link": {&ghapp.NotInstalledError{Owner: "culiops", InstallURL: "https://github.com/apps/cb/installations/new"},
+			403, OutcomeNotInstalled},
+		"not installed bad link": {&ghapp.NotInstalledError{Owner: "culiops", InstallURL: "javascript:x"}, 403, OutcomeNotInstalled},
+		"scope":                  {&ghapp.ScopeError{Msg: "repo x not accessible"}, 403, OutcomeScopeError},
+		"generic":                {errors.New("boom"), 502, OutcomeGitHubError},
 	} {
 		t.Run(name, func(t *testing.T) {
 			b, fg, rec, _ := ghSetup(t, map[string]SessionView{"s": ghLive()})
@@ -239,8 +242,30 @@ func TestGitHubErrorOutcomes(t *testing.T) {
 			}
 			switch c.outcome {
 			case OutcomeNotInstalled:
-				if !strings.Contains(w.Body.String(), "install the GitHub App on culiops") {
+				if !strings.Contains(w.Body.String(), "install the GitHub App on culiops, or add this repository to its installation") {
 					t.Fatalf("body: %s", w.Body)
+				}
+				switch name {
+				case "not installed with link":
+					want := "install the GitHub App on culiops, or add this repository to its installation: https://github.com/apps/cb/installations/new"
+					if !strings.Contains(w.Body.String(), want) || !strings.Contains(rec.rows[0].Error, want) {
+						t.Fatalf("body %s row %q", w.Body, rec.rows[0].Error)
+					}
+				case "not installed bad link":
+					if strings.Contains(w.Body.String(), "javascript") || strings.Contains(rec.rows[0].Error, "javascript") ||
+						strings.Contains(w.Body.String(), "installation:") || strings.Contains(rec.rows[0].Error, "installation:") {
+						t.Fatalf("bad link leaked: body %s row %q", w.Body, rec.rows[0].Error)
+					}
+				}
+			case OutcomeGitHubError:
+				var out struct {
+					Error string `json:"error"`
+				}
+				if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil || out.Error != ghFailedBoxMsg || strings.Contains(w.Body.String(), "boom") {
+					t.Fatalf("body: %s", w.Body)
+				}
+				if !strings.Contains(rec.rows[0].Error, "boom") {
+					t.Fatalf("row error %q", rec.rows[0].Error)
 				}
 			case OutcomeScopeError:
 				if !strings.Contains(w.Body.String(), "repo x not accessible") {
@@ -968,5 +993,20 @@ func TestGitHubMintReplyCarriesPermissions(t *testing.T) {
 				t.Fatalf("%s: permissions %v want %v", name, got, want)
 			}
 		}
+	}
+}
+
+func TestGitHubGenericFailureLogsCleanedDetail(t *testing.T) {
+	var buf bytes.Buffer
+	log.SetOutput(&buf)
+	defer log.SetOutput(os.Stderr)
+	b, fg, _, _ := ghSetup(t, map[string]SessionView{"s": ghLive()})
+	fg.err = errors.New("boom\nsecond line")
+	if w := ghCall(b, tokA("s"), ghBody); w.Code != 502 {
+		t.Fatalf("status %d", w.Code)
+	}
+	out := buf.String()
+	if !strings.Contains(out, "session s failed: ") || !strings.Contains(out, "boom") || strings.Count(out, "\n") != 1 {
+		t.Fatalf("log: %q", out)
 	}
 }
