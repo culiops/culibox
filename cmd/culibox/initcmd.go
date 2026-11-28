@@ -18,6 +18,7 @@ import (
 	"github.com/culiops/culibox/internal/abduco"
 	"github.com/culiops/culibox/internal/boxvm"
 	"github.com/culiops/culibox/internal/config"
+	"github.com/culiops/culibox/internal/doctor"
 	"github.com/culiops/culibox/internal/secretstore"
 )
 
@@ -43,10 +44,10 @@ type initDeps struct {
 	boxReady      func(cfg config.Config, cfgFiles []string, dataDir string) bool // see initBoxReady
 	boxSetup      func(cfg config.Config, cfgFiles []string, w io.Writer) int     // `culibox box setup`
 	shareAdd      func(cfg config.Config, cfgFiles []string, dataDir, path string) (coveredBy string, err error)
-	shareState    func(cfg config.Config, cfgFiles []string, dataDir, workspace string) (string, error)   // "applied" when the VM has the workspace, else `box share list`'s state
-	vmStopped     func(cfg config.Config, dataDir string) bool                                            // set up and provably not running; never starts it
-	shareApply    func(cfg config.Config, cfgFiles []string, dataDir string, force bool, w io.Writer) int // `culibox box share apply [-force]`
-	doctor        func(cfg config.Config, src config.Source, cfgFiles []string, w io.Writer) int
+	shareState    func(cfg config.Config, cfgFiles []string, dataDir, workspace string) (string, error)             // "applied" when the VM has the workspace, else `box share list`'s state
+	vmStopped     func(cfg config.Config, dataDir string) bool                                                      // set up and provably not running; never starts it
+	shareApply    func(cfg config.Config, cfgFiles []string, dataDir string, force bool, w io.Writer) int           // `culibox box share apply [-force]`
+	doctor        func(cfg config.Config, src config.Source, cfgFiles []string, w io.Writer) (int, []doctor.Result) // the FAIL rows too, redacted as printed
 	newKeeper     func(dataDir string) secretstore.Keeper
 }
 
@@ -95,7 +96,7 @@ func realInitDeps(home string) initDeps {
 		shareApply: func(cfg config.Config, cfgFiles []string, _ string, force bool, w io.Writer) int {
 			return initShareApply(cfg, cfgFiles, home, force, w)
 		},
-		doctor: func(cfg config.Config, src config.Source, cfgFiles []string, w io.Writer) int {
+		doctor: func(cfg config.Config, src config.Source, cfgFiles []string, w io.Writer) (int, []doctor.Result) {
 			return initDoctor(cfg, src, cfgFiles, home, w)
 		},
 		newKeeper: func(dataDir string) secretstore.Keeper { return newKeeper(dataDir) },
@@ -235,8 +236,10 @@ func runInitCheck(a cliArgs, home string, getenv func(string) string, out io.Wri
 // each printing one result line. Re-running continues from where the machine
 // is. It needs a terminal on stdin (it asks questions): without one it says
 // what it would check and exits 2. A step that stops exits 1 with the command
-// to finish by hand. A run that gets through all eight steps exits with
-// doctor's code: 0 when no check failed.
+// to finish by hand. A run that gets through all eight steps exits 0 when no
+// doctor check failed, and also when the only FAILs are AWS connection or
+// binding rows (the login URL is printed and those rows are listed as needing
+// attention); any other FAIL, or a login that cannot be prepared, exits 1.
 func runInit(a cliArgs, home string, in io.Reader, inTTY bool, out io.Writer, d initDeps) int {
 	if a.Check {
 		return runInitCheck(a, home, d.getenv, out)

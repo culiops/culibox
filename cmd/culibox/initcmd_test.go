@@ -12,6 +12,7 @@ import (
 
 	"github.com/culiops/culibox/internal/abduco"
 	"github.com/culiops/culibox/internal/config"
+	"github.com/culiops/culibox/internal/doctor"
 	"github.com/culiops/culibox/internal/secretstore"
 )
 
@@ -62,7 +63,7 @@ func (f *fakeInit) deps(goos string) initDeps {
 		shareState: func(config.Config, []string, string, string) (string, error) { return "applied", nil },
 		vmStopped:  func(config.Config, string) bool { return false },
 		shareApply: func(config.Config, []string, string, bool, io.Writer) int { return 0 },
-		doctor:     func(config.Config, config.Source, []string, io.Writer) int { return 0 },
+		doctor:     func(config.Config, config.Source, []string, io.Writer) (int, []doctor.Result) { return 0, nil },
 	}
 }
 
