@@ -338,6 +338,30 @@ function deskDot(s, opts) {
   return conn ? { cls: dot.cls, title: conn } : dot;
 }
 
+// The two viewed-elsewhere texts, defined once: deskLogoLabel (the logo) and renderSession's fallback dot (a row with no logo)
+// both read them, so the sentence cannot drift between the two. ARIA is the suffix after the state word; TITLE is the tooltip body.
+const DESK_VIEWED_ARIA = "; someone is viewing this session elsewhere";
+const DESK_VIEWED_TITLE = "Someone is viewing this session in another browser or device. Opening it here disconnects them.";
+
+// deskLogoState: the sidebar row's provider logo carries the state the dot used to (#377). It is derived from deskDot's result so
+// the two cannot disagree; deskDot itself is shared with the pane header and the palette and stays. Matches class tokens, not
+// substrings. Only working, waiting and crashed colour the logo; every other class, a missing cls or a null dot is muted.
+function deskLogoState(dot) {
+  const toks = dot && typeof dot.cls === "string" ? dot.cls.split(/\s+/) : [];
+  if (toks.includes("working")) return "working";
+  if (toks.includes("waiting")) return "waiting";
+  if (toks.includes("crashed")) return "crashed";
+  return "muted";
+}
+
+// deskLogoLabel: the logo's accessible name and tooltip, "<kind> · <state word>". Viewed from another browser, aria adds a clause
+// and the tooltip becomes the kind and state word, a newline, then the full sentence.
+function deskLogoLabel(kindTitle, dot, viewed) {
+  const base = kindTitle + (dot && dot.title ? " \u00b7 " + dot.title : "");
+  if (!viewed) return { title: base, aria: base };
+  return { title: base + "\n" + DESK_VIEWED_TITLE, aria: base + DESK_VIEWED_ARIA };
+}
+
 // deskWriteChip: the one red chip, "aws <conn> · WRITE · 23m": which connection
 // has a write window open and how long it has left. When several are open it
 // names the count and shows the soonest to lapse, the one that ends first being
@@ -711,6 +735,6 @@ function paneTabsClass(defs) {
 }
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { deskContainmentChip, deskWsLabels, deskWsGroups, deskWsHeaderSig, wsCollapsedRead, wsCollapsedWrite, wsCollapsedToggle, DESK_WS_COLLAPSED_KEY, DESK_WS_COLLAPSED_CAP, deskGroups, deskOrder, jumpOrder, nextNeedsYou, deskConnState, deskDot, headerDot, sessionElevated, elevatedCount, costTodayRange, rowChip, deskRowKind, tabSwitchFacts, DESK_CLONE_TITLE, rowSubline, bashCommand,
+  module.exports = { deskContainmentChip, deskWsLabels, deskWsGroups, deskWsHeaderSig, wsCollapsedRead, wsCollapsedWrite, wsCollapsedToggle, DESK_WS_COLLAPSED_KEY, DESK_WS_COLLAPSED_CAP, deskGroups, deskOrder, jumpOrder, nextNeedsYou, deskConnState, deskDot, deskLogoState, deskLogoLabel, DESK_VIEWED_ARIA, DESK_VIEWED_TITLE, headerDot, sessionElevated, elevatedCount, costTodayRange, rowChip, deskRowKind, tabSwitchFacts, DESK_CLONE_TITLE, rowSubline, bashCommand,
     paneHeaderModel, fmtSessionCost, headerSyncKey, drawerFor, needStripModel, stripLabel, stripKey, stripHoldKey, emptyStateModel, emptyFirstStartLine, deskBareProfile, pushRecentProfile, readRecent, writeRecent, deskStorage, bootFlags, paneTitle, paneTabs, paneFilesToggle, paneTabsClass, modelLabel, metaUnitsOff };
 }
