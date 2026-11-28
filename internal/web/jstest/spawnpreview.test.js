@@ -2,6 +2,7 @@
 // spawnpreview.js: the New session dialog's pure decisions (spec 5.6).
 const test = require("node:test");
 const assert = require("node:assert");
+const { reachSignIn } = require("../static/spawnpreview.js");
 const { profileTouchLine, profileKind, reachRows, reachModel, pickSpawnProfile, pickSpawnCwd, spawnCwdChoice, spawnCwdReselect, spawnGroupHolds, spawnBoxOwnedHit, spawnBoxOwnedLine, spawnWsNoteFor, spawnAcctHint, spawnNamePlaceholder, spawnHotkeyAction, ghReachValue } = require("../static/spawnpreview.js");
 const { AWS_FULL_ACCESS_TEXT } = require("../static/sessionrow.js");
 const { spawnWsIdleNote } = require("../static/dirpicker.js");
@@ -15,6 +16,7 @@ const creds = (over) => Object.assign({
   store: { initialized: true, locked: false, platform: "linux" },
   aws: [{ name: "culipulse-prod", prod: true, elevate: { role_arn: "arn:x", max_minutes: 60, allow_iam: false } }],
 }, over);
+const NOW = Date.parse("2026-11-28T10:00:00Z");
 const byK = (rows, k) => rows.filter((r) => r.k === k);
 
 test("touch line: box with aws and gh", () => {
@@ -780,6 +782,34 @@ test("reach rows: Reads is all machine text, and only the default account's ~/.c
   assert.deepStrictEqual(named, { k: "Account", id: "account", v: "work" });
 });
 
+test("reach rows (U3): an AWS row carries its connection's sign-in state; host-login, inline and unknown rows do not", () => {
+  const c = { store: { initialized: false }, aws: [{ name: "culipulse-prod", status: "ok", source_profile: "corp", signin: { state: "signed_in", until: new Date(NOW + 10 * 60000).toISOString() } }] };
+  const rows = reachRows({ profile: sre, tier: "box", cwd: "~/x", meta, creds: c, nowMs: NOW });
+  assert.deepStrictEqual(byK(rows, "AWS")[0].signin, { text: "expires in 10 min", tone: "warn", needsSignIn: true, profile: "corp" });
+  assert.strictEqual(byK(reachRows({ profile: sre, tier: "box", cwd: "~/x", meta, creds: null, nowMs: NOW }), "AWS")[0].signin, undefined);
+  assert.strictEqual(byK(reachRows({ profile: sre, tier: "host", cwd: "~", meta, creds: c, ownLogin: ["aws"], nowMs: NOW }), "AWS")[0].signin, undefined);
+  const other = { aws: [{ name: "someone-else", status: "ok", source_profile: "corp", signin: { state: "never" } }] };
+  assert.strictEqual(byK(reachRows({ profile: sre, tier: "box", cwd: "~/x", meta, creds: other, nowMs: NOW }), "AWS")[0].signin, undefined);
+});
+test("reach rows (U3): without nowMs the clock is Date.now()", () => {
+  const c = { aws: [{ name: "culipulse-prod", status: "ok", source_profile: "corp", signin: { state: "signed_in", until: new Date(Date.now() + 10 * 60000).toISOString() } }] };
+  const s = byK(reachRows({ profile: sre, tier: "box", cwd: "~/x", meta, creds: c }), "AWS")[0].signin;
+  assert.match(s.text, /^expires in (9|10) min$/);
+});
+test("reachSignIn: a config that is not ok, or no source profile, never offers Sign in", () => {
+  assert.strictEqual(reachSignIn("a", { aws: [{ name: "a", status: "invalid", signin: { state: "never" } }] }, NOW), null);
+  assert.strictEqual(reachSignIn("a", null, NOW), null);
+  assert.strictEqual(reachSignIn("a", { aws: [] }, NOW), null);
+  assert.strictEqual(reachSignIn("a", { aws: [{ name: "a", status: "ok", source_profile: "", signin: { state: "never" } }] }, NOW).needsSignIn, false);
+  assert.strictEqual(reachSignIn("a", { aws: [{ name: "a", status: "ok", source_profile: "corp", signin: { state: "never" } }] }, NOW).needsSignIn, true);
+});
+test("reachSignIn: every broker state either gets a line or nothing, never a negative count", () => {
+  const of = (state, until) => reachSignIn("a", { aws: [{ name: "a", status: "ok", source_profile: "corp", signin: { state, until } }] }, NOW);
+  for (const st of ["not_sso", "unknown", "something-new"]) assert.strictEqual(of(st), null, st);
+  for (const st of ["signed_in", "renewable", "expired", "never", "incomplete", "no_profile"]) assert.ok(of(st) && of(st).text !== "", st);
+  assert.ok(!/-\d/.test(of("signed_in", new Date(NOW - 5 * 60000).toISOString()).text));
+});
+
 // paintReachRows: the DOM half, run against a tiny fake DOM with the real spawnpanel.js.
 class RNode {
   constructor(tag) { this.tag = tag; this.children = []; this.className = ""; this.attrs = {}; this.title = ""; this._text = ""; }
@@ -796,7 +826,7 @@ class RNode {
 }
 function reachPanel() {
   const vm = require("node:vm");
-  const ctx = vm.createContext({ document: { createElement: (t) => new RNode(t), createElementNS: (ns, t) => new RNode(t) }, console });
+  const ctx = vm.createContext({ document: { createElement: (t) => new RNode(t), createElementNS: (ns, t) => new RNode(t) }, console, desktop: true, drawerDesktop: () => ctx.desktop });
   for (const f of ["icons.js", "iconmap.js", "svgicon.js"]) new vm.Script(read(f).replace(/^const /gm, "var "), { filename: f }).runInContext(ctx);
   new vm.Script(read("spawnpanel.js"), { filename: "spawnpanel.js" }).runInContext(ctx);
   return ctx;
@@ -1403,6 +1433,201 @@ test("reachRows on Host: a kind on this machine's login is one row saying so, wi
   assert.deepEqual(gh.filter((r) => r.id === "aws"), base.filter((r) => r.id === "aws"));
   const boxBase = reachRows({ profile: prof, tier: "box", meta });
   assert.deepEqual(reachRows({ profile: prof, tier: "box", meta, ownLogin: ["aws", "github"] }), boxBase);
+});
+
+test("paintReachRows (U3): the sign-in line is text, amber when it needs you, and Sign in names its profile", () => {
+  const ctx = reachPanel();
+  const box = new RNode("div");
+  ctx.paintReachRows(box, [{ k: "AWS", id: "aws", v: "a · read only", name: "a", signin: { text: "expired", tone: "warn", needsSignIn: true, profile: "corp" } }], {});
+  const line = box.find("sr-signin")[0];
+  assert.strictEqual(line.textContent, "Sign-in: expired");
+  assert.ok(line.has("tone-warn"));
+  const btn = box.find("sr-signin-btn")[0];
+  assert.strictEqual(btn.getAttribute("aria-label"), "Sign in to corp");
+  assert.strictEqual(btn.textContent, "Sign in");
+  assert.ok(btn.has("btn") && btn.has("btn-sm"));
+  assert.strictEqual(box.find("sr-v")[0].find("sr-signin").length, 1, "the line sits in the value cell");
+});
+test("paintReachRows (U3): a state that needs nothing has no button and no amber; a row without signin draws none", () => {
+  const ctx = reachPanel();
+  const box = new RNode("div");
+  ctx.paintReachRows(box, [
+    { k: "AWS", id: "aws", v: "a · read only", name: "a", signin: { text: "signed in until 11:00", tone: "ok", needsSignIn: false, profile: "corp" } },
+    { k: "AWS", id: "aws", v: "b · read only", name: "b" },
+  ], {});
+  assert.strictEqual(box.find("sr-signin").length, 1);
+  assert.ok(!box.find("sr-signin")[0].has("tone-warn"));
+  assert.strictEqual(box.find("sr-signin-btn").length, 0);
+});
+test("paintReachRows (U3): the flow for a profile is drawn once, under the first row that uses it", () => {
+  const ctx = reachPanel();
+  ctx.ssoFlowNodes = () => [new RNode("p")];
+  const vm = require("node:vm");
+  vm.runInContext('spawnSSO.set("corp", {st:{state:"waiting"}})', ctx);
+  const box = new RNode("div");
+  const sg = { text: "expired", tone: "warn", needsSignIn: true, profile: "corp" };
+  ctx.paintReachRows(box, [
+    { k: "AWS", id: "aws", v: "a · read only", name: "a", signin: sg },
+    { k: "AWS", id: "aws", v: "b · read only", name: "b", signin: sg },
+  ], {});
+  assert.strictEqual(box.find("sr-ssoflow").length, 1);
+  const grid = box.find("sr-grid")[0];
+  assert.deepStrictEqual(grid.children.map((c) => c.className.split(" ")[0]), ["sr-row", "sr-ssoflow", "sr-row"], "under the first row, before the second");
+});
+test("paintReachRows (U3): a gone flow shows its message as a hint, and the Sign in button stays", () => {
+  const ctx = reachPanel();
+  ctx.ssoFlowNodes = () => [];
+  const vm = require("node:vm");
+  vm.runInContext('spawnSSO.set("corp", {state:"gone", msg:"Sign-in timed out."})', ctx);
+  const box = new RNode("div");
+  ctx.paintReachRows(box, [{ k: "AWS", id: "aws", v: "a", name: "a", signin: { text: "expired", tone: "warn", needsSignIn: true, profile: "corp" } }], {});
+  const hint = box.find("sr-ssoflow")[0].find("hint")[0];
+  assert.strictEqual(hint.textContent, "Sign-in timed out.");
+  assert.strictEqual(box.find("sr-signin-btn").length, 1);
+});
+test("paintReachRows (U3): a flow whose rows say nothing about sign-in is not drawn", () => {
+  const ctx = reachPanel();
+  const vm = require("node:vm");
+  vm.runInContext('spawnSSO.set("corp", {st:{state:"waiting"}})', ctx);
+  const box = new RNode("div");
+  ctx.paintReachRows(box, [{ k: "AWS", id: "aws", v: "a", name: "a" }], {});
+  assert.strictEqual(box.find("sr-ssoflow").length, 0);
+});
+
+// spawnSignIn: the flow driver, with the credentials.js calls stubbed.
+function signInCtx(start) {
+  const ctx = reachPanel();
+  const log = { renders: 0, refetch: 0, watches: [], starts: 0, closeListeners: [] };
+  const dlg = { open: true, addEventListener: (ev, fn) => log.closeListeners.push([ev, fn]) };
+  ctx.$ = (id) => (id === "spawn-modal" ? dlg : null);
+  ctx.renderSpawnReach = () => { log.renders++; };
+  ctx.spawnCredsRefetch = () => { log.refetch++; };
+  ctx.awsErrText = (er) => "ERR " + er.message;
+  ctx.ssoSourceStart = async (p) => { log.starts++; return start(p); };
+  ctx.ssoSourceWatch = (p, hooks) => { log.watches.push(hooks); return 7 + log.watches.length; };
+  log.cleared = [];
+  ctx.clearInterval = (id) => { log.cleared.push(id); };
+  return { ctx, log, dlg };
+}
+// JSON round trip: a value made inside the vm context has that realm's prototypes, which deepStrictEqual compares.
+const spawnSSOGet = (ctx, p) => JSON.parse(JSON.stringify(require("node:vm").runInContext("spawnSSO.get(" + JSON.stringify(p) + ")", ctx)));
+const spawnSSOHas = (ctx, p) => require("node:vm").runInContext("spawnSSO.has(" + JSON.stringify(p) + ")", ctx);
+
+test("spawnSignIn: a started flow is kept, watched, and a finished sign-in clears it and re-reads the credentials", async () => {
+  const { ctx, log } = signInCtx(() => ({ st: { state: "waiting", code: "ABCD" } }));
+  await ctx.spawnSignIn("corp");
+  assert.deepStrictEqual(spawnSSOGet(ctx, "corp"), { st: { state: "waiting", code: "ABCD" } });
+  assert.strictEqual(log.watches.length, 1);
+  assert.ok(log.renders >= 1);
+  const h = log.watches[0];
+  assert.strictEqual(h.alive(), true);
+  h.onState({ st: { state: "ok" } });
+  assert.deepStrictEqual(spawnSSOGet(ctx, "corp"), { st: { state: "ok" } });
+  const rendersBefore = log.renders;
+  h.onEnd("ok");
+  assert.strictEqual(spawnSSOHas(ctx, "corp"), false);
+  assert.strictEqual(log.refetch, 1);
+  assert.ok(log.renders > rendersBefore, "the box repaints at once, not only when the re-read lands");
+  assert.doesNotThrow(() => h.onStop(1), "onStop is mandatory and callable");
+});
+test("spawnSignIn: a failed flow stays so Try again can run it again", async () => {
+  const { ctx, log } = signInCtx(() => ({ st: { state: "waiting" } }));
+  await ctx.spawnSignIn("corp");
+  const h = log.watches[0];
+  h.onState({ st: { state: "failed" } });
+  h.onEnd("failed");
+  assert.deepStrictEqual(spawnSSOGet(ctx, "corp"), { st: { state: "failed" } });
+  assert.strictEqual(log.refetch, 0);
+  await ctx.spawnSignIn("corp");
+  assert.strictEqual(log.starts, 2);
+});
+test("spawnSignIn: the host command is stored as is, an error as a gone flow with the sentence; neither starts a watch", async () => {
+  let a = signInCtx(() => ({ state: "cmd", command: "aws sso login --profile corp" }));
+  await a.ctx.spawnSignIn("corp");
+  assert.deepStrictEqual(spawnSSOGet(a.ctx, "corp"), { state: "cmd", command: "aws sso login --profile corp" });
+  assert.strictEqual(a.log.watches.length, 0);
+  a = signInCtx(() => ({ error: new Error("no broker") }));
+  await a.ctx.spawnSignIn("corp");
+  assert.deepStrictEqual(spawnSSOGet(a.ctx, "corp"), { state: "gone", msg: "ERR no broker" });
+  assert.strictEqual(a.log.watches.length, 0);
+});
+test("spawnSignIn: ignored while a start for that profile is out; another profile is not held up", async () => {
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  const { ctx, log } = signInCtx(async () => { await gate; return { st: { state: "waiting" } }; });
+  const first = ctx.spawnSignIn("corp");
+  await ctx.spawnSignIn("corp");
+  assert.strictEqual(log.starts, 1, "the second press did not ask again");
+  const other = ctx.spawnSignIn("other");
+  assert.strictEqual(log.starts, 2);
+  release();
+  await Promise.all([first, other]);
+  assert.strictEqual(log.watches.length, 2, "one watch each, none for the ignored press");
+});
+test("spawnPanelOpen: reopening clears the flows, and a watch of the old open stops being alive (a close and reopen within one tick too)", async () => {
+  const { ctx, log } = signInCtx(() => ({ st: { state: "waiting" } }));
+  await ctx.spawnSignIn("corp");
+  const h = log.watches[0];
+  assert.strictEqual(h.alive(), true);
+  ctx.syncSpawnPreview = () => {};
+  ctx.spawnPanelOn = () => false;
+  ctx.spawnPanelOpen();
+  assert.strictEqual(spawnSSOHas(ctx, "corp"), false);
+  assert.strictEqual(h.alive(), false, "the dialog is still open, yet the old watch is not alive");
+});
+test("spawnSignIn: closing the dialog makes the watch not alive and a start that finishes after the close is dropped", async () => {
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  const { ctx, log } = signInCtx(async () => { await gate; return { st: { state: "waiting" } }; });
+  const p = ctx.spawnSignIn("corp");
+  const closed = log.closeListeners.find(([ev]) => ev === "close");
+  assert.ok(closed, "a close listener is registered on the dialog");
+  closed[1]();
+  release();
+  await p;
+  assert.strictEqual(spawnSSOHas(ctx, "corp"), false);
+  assert.strictEqual(log.watches.length, 0);
+});
+test("spawnSignIn: a second press while the sign-in is waiting starts nothing; the button is disabled; Try again after a failure still works", async () => {
+  const { ctx, log } = signInCtx(() => ({ st: { state: "waiting" } }));
+  await ctx.spawnSignIn("corp");
+  await ctx.spawnSignIn("corp");
+  assert.strictEqual(log.starts, 1);
+  assert.strictEqual(log.watches.length, 1);
+  ctx.ssoFlowNodes = () => [];
+  const row = [{ k: "AWS", id: "aws", v: "a", name: "a", signin: { text: "expired", tone: "warn", needsSignIn: true, profile: "corp" } }];
+  const box = new RNode("div");
+  ctx.paintReachRows(box, row, {});
+  assert.strictEqual(box.find("sr-signin-btn")[0].disabled, true);
+  log.watches[0].onState({ st: { state: "failed" } });
+  const box2 = new RNode("div");
+  ctx.paintReachRows(box2, row, {});
+  assert.strictEqual(box2.find("sr-signin-btn")[0].disabled, false);
+  await ctx.spawnSignIn("corp");
+  assert.strictEqual(log.starts, 2);
+});
+test("spawnSignIn: a host-command or gone flow does not block another press", async () => {
+  const { ctx, log } = signInCtx(() => ({ state: "cmd", command: "aws sso login" }));
+  await ctx.spawnSignIn("corp");
+  await ctx.spawnSignIn("corp");
+  assert.strictEqual(log.starts, 2);
+});
+test("spawnSignIn: close and reopen clear the interval of each live watch, and a watch that stopped is not cleared again", async () => {
+  const { ctx, log } = signInCtx(() => ({ st: { state: "waiting" } }));
+  await ctx.spawnSignIn("corp"); // watch id 8
+  const closed = log.closeListeners.find(([ev]) => ev === "close");
+  closed[1]();
+  assert.deepStrictEqual(log.cleared, [8], "close clears the watch's interval");
+  await ctx.spawnSignIn("other"); // id 9
+  ctx.syncSpawnPreview = () => {};
+  ctx.spawnPanelOn = () => false;
+  ctx.spawnPanelOpen();
+  assert.deepStrictEqual(log.cleared, [8, 9], "reopen clears the next one");
+  ctx.spawnPanelOn = () => true; // the stub above was for the reopen only; sign-in is the desktop's
+  await ctx.spawnSignIn("third"); // id 10
+  log.watches[2].onStop(10); // the watch stopped itself
+  closed[1]();
+  assert.deepStrictEqual(log.cleared, [8, 9], "a stopped watch is not cleared again");
 });
 
 test("spawnCwdChoice: the config's default_cwd comes after the profile's own and its last folder, before the first usable workspace", () => {

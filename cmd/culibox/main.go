@@ -151,6 +151,7 @@ func main() {
 			// Only here may doctor ask the registry; the bug report and the
 			// in-app doctor read the cache alone.
 			in.LiveImageCheck = true
+			in.CloneBranches = cloneBranchRows(cfg, home)
 			os.Exit(doctor.Run(os.Stdout, in))
 		}
 		host, _ := os.Hostname()
@@ -917,6 +918,7 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 			api.Elevation = es
 			status.Elevation = brokerSvc.Hooks.B.Elevation
 			status.SSO = es.ssoStatus
+			status.SignIn = es.signInByConn
 			status.Grant = es.grantContext
 		}
 		api.AWS = status
@@ -1016,6 +1018,11 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 	// The profile view's kept box folders; none without the box layer.
 	if boxes != nil {
 		srv.Kept = boxes // never a typed nil
+	}
+	// The profile page's Came home list and Bring work home now. Listing needs
+	// no box layer, so this sits outside the boxes branch.
+	if h != nil {
+		srv.CameHome = newCameHome(h, flagged)
 	}
 	// A companion shell runs the verified quick-shell profile, read when used.
 	api.QuickShell = srv.QuickShell

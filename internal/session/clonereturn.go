@@ -21,6 +21,10 @@ const (
 	ReturnOnIdle  = "idle"
 	ReturnOnHost  = "host"
 	ReturnNow     = "now"
+	// ReturnNowFastForward is the profile page's "Bring work home now": an
+	// explicit press like ReturnNow (the profile's auto-return switch does not
+	// hold it back), but it never overwrites a box/<b> the host has moved on.
+	ReturnNowFastForward = "now-ff"
 )
 
 // cloneSpawnReturnBudget bounds the spawn-time return, run before the refresh

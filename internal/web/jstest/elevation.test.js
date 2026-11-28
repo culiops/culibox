@@ -1,6 +1,8 @@
 "use strict";
 const test = require("node:test");
 const assert = require("node:assert");
+const e = require("../static/elevation.js");
+const { hhmm } = require("../static/sessionrow.js");
 const { connPickerKind, grantPanel, grantBody, grantErrorText, trustedSSOURL, ssoCard, dropToast, ssoLoginOf, ssoCommandOf, ssoSignInName } = require("../static/elevation.js");
 
 const WRITE = "arn:aws:iam::123456789012:role/agentbox-agent-write";
@@ -294,4 +296,58 @@ test("elevDrop: DELETE with no body; failures carry the toast text", async () =>
   await assert.rejects(elevDrop("s"), (e) => e.message === "That session is gone." && e.status === 410);
   assert.strictEqual(dropErrorText(0), "Drop failed: no connection.");
   assert.strictEqual(dropErrorText(500), "Drop failed (500).");
+});
+
+const now = Date.parse("2026-11-28T10:00:00Z");
+const at = (min) => new Date(now + min * 60000).toISOString();
+test("ssoSignInWhen: minutes rounded up; amber with Sign in from 15 min down; plain up to an hour; a clock time after", () => {
+  assert.deepStrictEqual(e.ssoSignInWhen({ state: "signed_in", until: at(12) }, now), { text: "expires in 12 min", tone: "warn", needsSignIn: true });
+  assert.deepStrictEqual(e.ssoSignInWhen({ state: "signed_in", until: at(15) }, now), { text: "expires in 15 min", tone: "warn", needsSignIn: true });
+  assert.deepStrictEqual(e.ssoSignInWhen({ state: "signed_in", until: at(16) }, now), { text: "expires in 16 min", tone: "ok", needsSignIn: false });
+  assert.deepStrictEqual(e.ssoSignInWhen({ state: "signed_in", until: at(60) }, now), { text: "expires in 60 min", tone: "ok", needsSignIn: false });
+  assert.deepStrictEqual(e.ssoSignInWhen({ state: "signed_in", until: at(90) }, now), { text: "signed in until " + hhmm(at(90)), tone: "ok", needsSignIn: false });
+  assert.deepStrictEqual(e.ssoSignInWhen({ state: "signed_in", until: new Date(now + 61000).toISOString() }, now), { text: "expires in 2 min", tone: "warn", needsSignIn: true }, "61 s is 2 min, rounded up");
+  assert.deepStrictEqual(e.ssoSignInWhen({ state: "signed_in" }, now), { text: "signed in", tone: "ok", needsSignIn: false });
+});
+test("ssoSignInWhen: an until already past reads 'may have expired' and offers Sign in, never a negative count", () => {
+  assert.deepStrictEqual(e.ssoSignInWhen({ state: "signed_in", until: at(-3) }, now), { text: "may have expired", tone: "warn", needsSignIn: true });
+  assert.deepStrictEqual(e.ssoSignInWhen({ state: "signed_in", until: at(0) }, now), { text: "may have expired", tone: "warn", needsSignIn: true });
+});
+test("ssoSignInWhen: an until that is not a date reads as signed in with no time, never NaN", () => {
+  assert.deepStrictEqual(e.ssoSignInWhen({ state: "signed_in", until: "soon" }, now), { text: "signed in", tone: "ok", needsSignIn: false });
+});
+test("ssoSignInWhen: expired and never offer Sign in; renewable is neutral; incomplete and no_profile say so without a button", () => {
+  assert.deepStrictEqual(e.ssoSignInWhen({ state: "expired" }, now), { text: "expired", tone: "warn", needsSignIn: true });
+  assert.deepStrictEqual(e.ssoSignInWhen({ state: "never" }, now), { text: "not signed in", tone: "warn", needsSignIn: true });
+  assert.deepStrictEqual(e.ssoSignInWhen({ state: "renewable" }, now), { text: "renews on use", tone: "", needsSignIn: false });
+  assert.deepStrictEqual(e.ssoSignInWhen({ state: "incomplete" }, now), { text: "SSO profile incomplete", tone: "warn", needsSignIn: false });
+  assert.deepStrictEqual(e.ssoSignInWhen({ state: "no_profile" }, now), { text: "profile not in the AWS config", tone: "warn", needsSignIn: false });
+});
+test("ssoSignInWhen: not_sso, unknown, an unrecognised state and garbage say nothing", () => {
+  for (const x of [{ state: "not_sso" }, { state: "unknown" }, { state: "weird" }, { state: "constructor" }, null, undefined, {}, { state: 7 }, "expired"]) assert.strictEqual(e.ssoSignInWhen(x, now), null);
+});
+
+test("ssoRetryOffer: only a live session that already takes replies, with replies on", () => {
+  const was = globalThis.repliesEnabled;
+  try {
+    globalThis.repliesEnabled = true;
+    assert.strictEqual(e.ssoRetryOffer({ replyable: true }), true);
+    assert.strictEqual(e.ssoRetryOffer({ replyable: false }), false);
+    assert.strictEqual(e.ssoRetryOffer({ replyable: true, exited: true }), false);
+    assert.strictEqual(e.ssoRetryOffer({}), false);
+    assert.strictEqual(e.ssoRetryOffer(undefined), false);
+    globalThis.repliesEnabled = false;
+    assert.strictEqual(e.ssoRetryOffer({ replyable: true }), false);
+    globalThis.repliesEnabled = undefined;
+    assert.strictEqual(e.ssoRetryOffer({ replyable: true }), false, "replies on only when the server said so");
+    // Not a check on which agent it is: a session of any provider with the capability is offered.
+    globalThis.repliesEnabled = true;
+    assert.strictEqual(e.ssoRetryOffer({ replyable: true, claude: false, agent: "other" }), true);
+  } finally {
+    globalThis.repliesEnabled = was;
+  }
+});
+
+test("SSO_RETRY_TEXT is the fixed sentence", () => {
+  assert.strictEqual(e.SSO_RETRY_TEXT, "The AWS sign-in is renewed. Retry the step that failed.");
 });

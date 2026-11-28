@@ -341,13 +341,17 @@ func (h *cloneHooks) copyEstimate(ctx context.Context, of, dir string) (clone.Es
 	return clone.EstimateCopy(ctx, g, of, dir)
 }
 
-// returnModeOf is how a trigger returns a clone's branches: "now" forces, the
-// profile's switch off only records what is not home (every other trigger,
-// idle and host included), otherwise fast-forward only.
+// returnModeOf is how a trigger returns a clone's branches: "now" (the session
+// menu) forces; "now-ff" (the profile page) is an explicit press that ignores the
+// profile's switch but only fast-forwards, so a diverged box/<b> is reported
+// not-ff and kept; with the switch off every other trigger (idle and host
+// included) only records what is not home; otherwise fast-forward only.
 func returnModeOf(c config.Clone, trigger string) clone.ReturnMode {
 	switch {
 	case trigger == session.ReturnNow:
 		return clone.ReturnForced
+	case trigger == session.ReturnNowFastForward:
+		return clone.ReturnAuto
 	case c.NoAutoReturn:
 		return clone.ReturnDry
 	}

@@ -86,18 +86,57 @@ function notHomeTitle(st) {
   return lines.join("\n");
 }
 
+// notHomeFetch: the typed command that fetches one box branch by hand. -base is shown only when the
+// base is not main (an empty base means main); flags is "" or "-allow-old-history ". The fix text and
+// the copyable command both come from here, so they cannot drift.
+function notHomeFetch(profile, base, branch, flags) {
+  const B = base && base !== "main" ? "-base " + base + " " : "";
+  return "culibox clone fetch " + flags + B + profile + " " + branch;
+}
+
+// notHomeAction: what the profile page offers for nh. "bringhome": the Bring work home button
+// (off, deferred, failed and a reason a newer server added). "command": a typed command to copy;
+// overriding a host branch or old history stays a human decision. "": nothing a click or a command
+// can do (the 512 MiB cap, a branch checked out in the repo, a bad name): the fix text says what to do.
+function notHomeAction(nh) {
+  switch (nh && nh.reason) {
+    case "not-ff":
+    case "refused": return "command";
+    case "too-large":
+    case "checked-out":
+    case "name": return "";
+    default: return "bringhome";
+  }
+}
+
+// notHomeCommand: the command inside notHomeFix's backticks for a "command" reason, "" otherwise.
+function notHomeCommand(profile, base, nh) {
+  const branch = (nh && nh.branch) || "";
+  switch (nh && nh.reason) {
+    case "not-ff": return notHomeFetch(profile, base, branch, "");
+    case "refused": return notHomeFetch(profile, base, branch, "-allow-old-history ");
+    default: return "";
+  }
+}
+
+// notHomeBring: whether the profile page draws one "Bring work home now" for these not-home branches: some
+// branch is one a plain return can bring. The button's return only fast-forwards (the server never overwrites a
+// host box/<branch>), so a not-ff branch beside it stays not home and keeps its typed command.
+function notHomeBring(branches) {
+  return (Array.isArray(branches) ? branches : []).some((b) => notHomeAction(b) === "bringhome");
+}
+
 // notHomeFix: the action for nh's reason. Commands are backticked; -base is
 // shown only when the base is not main (an empty base means main).
 function notHomeFix(profile, base, nh, desktop) {
   const branch = (nh && nh.branch) || "";
-  const B = base && base !== "main" ? "-base " + base + " " : "";
-  const pull = "`culibox clone fetch " + B + profile + " " + branch + "`";
+  const pull = "`" + notHomeFetch(profile, base, branch, "") + "`";
   switch (nh && nh.reason) {
     case "off": return pull;
     case "not-ff": return pull + " overwrites box/" + branch;
     case "checked-out": return "switch your repo off box/" + branch + "; it comes home at the next exit or " + (desktop ? "start" : "spawn");
     case "refused":
-      return "rebase it in the box onto origin/" + (base || "main") + "; or, after checking it, `culibox clone fetch -allow-old-history " + B + profile + " " + branch + "`";
+      return "rebase it in the box onto origin/" + (base || "main") + "; or, after checking it, `" + notHomeCommand(profile, base, nh) + "`";
     case "name": return "rename the branch in the box";
     default: return 'use "Bring work home now", or ' + pull;
   }
@@ -368,5 +407,5 @@ function returnNews(seen, cloneIds, sessions) {
 }
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { workHomeSuffix, notHomeCount, notHomeLabel, notHomeReasonText, notHomeTitle, notHomeFix, returnToastText, returnSig, notHomeNews, returnNews, uncommittedLabel, notHomeLine, hostReturnToast, notHomeSig, sessionNotHome, notHomePrefix, notHomeHostSigs, mergeReasonText, mergeToastPart, mergeSig, mergeLastLine, mergeHomeLine, mergeRefused, pathBreakParts, pathBreakNodes };
+  module.exports = { workHomeSuffix, notHomeCount, notHomeLabel, notHomeReasonText, notHomeTitle, notHomeFix, notHomeAction, notHomeCommand, notHomeBring, returnToastText, returnSig, notHomeNews, returnNews, uncommittedLabel, notHomeLine, hostReturnToast, notHomeSig, sessionNotHome, notHomePrefix, notHomeHostSigs, mergeReasonText, mergeToastPart, mergeSig, mergeLastLine, mergeHomeLine, mergeRefused, pathBreakParts, pathBreakNodes };
 }

@@ -115,25 +115,36 @@ const KILL_ALT_NAME_MAX = 24;
 // leaving a sentence about nothing. Both answers mean what killIdsFor says:
 // confirm ends the parent and its shells, alt the parent only. One shell is the
 // frame's "End both"; two or more keep today's "End all", since "both" would not
-// be true. The phone keeps killDialogOpts.
-function killDialogDeskOpts(name, id, shellNames, cwd) {
+// be true. The phone keeps killDialogOpts. `more` is optional: { exited, notHome }. An exited session's body says it
+// already stopped (the agent is not about to stop), and a clone session's not-home line is the last note; leaving `more`
+// out gives the live-session options, word for word.
+function killDialogDeskOpts(name, id, shellNames, cwd, more) {
   const label = name || id;
   const names = shellNames || [];
   const n = names.length;
+  const exited = !!(more && more.exited);
+  const notHome = (more && more.notHome) || "";
   const notes = [];
   if (cwd) notes.push(["Files in its workspace, ", { mono: cwd }, ", are not touched."]);
   const opts = {
     title: "End session " + label + "?",
-    body: "The agent stops now and " + label + " leaves the sidebar. An ended session can't be restarted.",
+    body: exited
+      ? label + " has already stopped. Ending it removes it from the sidebar, and it can't be restarted after that."
+      : "The agent stops now and " + label + " leaves the sidebar. An ended session can't be restarted.",
     notes,
     confirmLabel: "End session",
     danger: true,
     cls: "end",
   };
-  if (!(n > 0)) return opts;
+  const homeNote = notHome ? ["Not home yet: " + notHome + ". It stays in the private copy until it comes home."] : null;
+  if (!(n > 0)) {
+    if (homeNote) notes.push(homeNote);
+    return opts;
+  }
   const only = "\u201cEnd " + label + " only\u201d";
   notes.push(["It has " + n + (n === 1 ? " shell" : " shells") + " open, " + shellList(names) + ". " + only +
     " keeps " + (n === 1 ? "that shell running as its own row." : "those shells running as their own rows.")]);
+  if (homeNote) notes.push(homeNote);
   opts.confirmLabel = n === 1 ? "End both" : "End all";
   // The footer is one row in a 480px card: a long name must not push " only" off the button (the CSS ellipsis would end it at
   // "End payments-platform-sre-produc…", which next to "End both" no longer says it ends the session alone). The NAME is
@@ -142,6 +153,13 @@ function killDialogDeskOpts(name, id, shellNames, cwd) {
   opts.altLabel = "End " + shellMidTrunc(label, KILL_ALT_NAME_MAX) + " only";
   opts.altTitle = "End " + label + " only";
   return opts;
+}
+
+// endNeedsAsk: whether End must ask on the desktop. Only something at stake asks: a session still running, a live shell
+// that would end with it, or clone work not home yet (`notHome` is the not-home line, "" for none). A session the list no
+// longer holds asks, since nothing is known about it.
+function endNeedsAsk(session, liveShells, notHome) {
+  return !session || !session.exited || liveShells > 0 || notHome !== "";
 }
 
 // killIdsFor: which sessions to end for the user's answer, parent first.
@@ -158,5 +176,5 @@ function shellEndList(labels) {
 }
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { shellEndList, shellChildren, isNestedShell, shellLabel, liveShellsOf, killDialogOpts, killDialogDeskOpts, killIdsFor, shellMidTrunc };
+  module.exports = { shellEndList, shellChildren, isNestedShell, shellLabel, liveShellsOf, killDialogOpts, killDialogDeskOpts, endNeedsAsk, killIdsFor, shellMidTrunc };
 }

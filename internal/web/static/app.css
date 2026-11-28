@@ -2948,6 +2948,10 @@
       .sr-v { min-width: 0; overflow-wrap: anywhere; font-size: 13px; color: var(--fg); }
       #spawn-reach .c-red { color: var(--danger); }
       .sr-row.tone-warn .sr-v { color: var(--warn); }
+      /* An AWS row's sign-in state (#143): text only on the phone, on its own line under the row's value, in the warn colour when
+         the state needs attention (same tone as desktop.css's reach box). Without these the line runs on after "read only". */
+      #spawn-reach .sr-signin { display: block; margin-top: 2px; font-size: 12px; color: var(--muted); }
+      #spawn-reach .sr-signin.tone-warn { color: var(--warn); }
       .sr-prod { margin: 0 6px; padding: 0 5px; border: 1px solid var(--danger); border-radius: var(--r-chip, 3px); font-size: 11px; font-weight: 600; letter-spacing: .05em; color: var(--danger); }
       #spawn-ws-row.ns-on > #spawn-ws-note { display: none; }
       #settings-modal:not(.as-page) #vmfolders .hint { margin-top: 0; }

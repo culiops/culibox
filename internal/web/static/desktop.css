@@ -2353,6 +2353,7 @@
   .ac-cells { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); }
   .ac-cell { display: flex; flex-direction: column; gap: 2px; padding: var(--sp-3) var(--sp-4); min-width: 0; overflow-wrap: anywhere; }
   .ac-cell + .ac-cell { border-left: 1px solid var(--line); }
+  .ac-home { margin-top: var(--sp-2); }
   .ac-kvs { display: grid; grid-template-columns: 140px minmax(0, 1fr); row-gap: var(--sp-1); padding: var(--sp-3) var(--sp-4); border-top: 1px solid var(--line); overflow-wrap: anywhere; }
 
   /* Cloud credentials (§B6): one grid per connection, 2fr then three 1fr and a 160px cell the buttons sit at the right of. Its
@@ -2371,6 +2372,16 @@
   .ac-note { white-space: normal; overflow-wrap: anywhere; }
   .ac-sso { padding: 0 var(--sp-4) var(--sp-3); }
   .ac-sso .ssocard { background: var(--raise); border: 1px solid var(--line); border-radius: var(--r-ctl); padding: var(--sp-3); }
+  /* The flow a Sign in in the SSO cell starts: the Credentials screen's sign-in pieces (.hint, .cmd, .l, .lnk, .bdg, .ssocode), whose
+     rules there are scoped to #creds, restated for this view. */
+  .ac-sso > .hint, .ac-sso > .l, .ac-sso > .cmd, .ac-sso > .ssocode { margin: 0 0 var(--sp-1); font-size: var(--t-sm); line-height: var(--lh-sm); overflow-wrap: anywhere; }
+  .ac-sso > .hint { color: var(--muted); }
+  .ac-sso > .l { display: flex; flex-wrap: wrap; gap: var(--sp-1) var(--sp-2); align-items: baseline; }
+  .ac-sso > .l.ok { color: var(--ok); }
+  .ac-sso > .cmd { display: block; font-family: var(--font-mono); font-size: var(--t-xs); color: var(--fg); }
+  .ac-sso > .ssocode { font-family: var(--font-mono); font-size: var(--t-lg); letter-spacing: .12em; font-weight: 600; color: var(--fg); }
+  .ac-sso a.lnk { color: var(--accent); text-decoration: underline; cursor: pointer; overflow-wrap: anywhere; }
+  .ac-sso .bdg.prod { color: var(--red); font-weight: 600; }
 
   /* The inline grant panel (not drawn: its parts are the kit's). A box under the row, inset to the row's 16px sides. */
   .ac-panel { display: flex; flex-direction: column; gap: var(--sp-3); margin: 0 var(--sp-4) var(--sp-3); padding: var(--sp-3); background: var(--bg); border: 1px solid var(--line); border-radius: var(--r-ctl); overflow-wrap: anywhere; }
@@ -2735,6 +2746,8 @@
   #spawn > #spawn-replies-row { order: 7; }
   #spawn > #spawn-warn-row { order: 8; }
   #spawn > #spawn-adv { order: 9; }
+  /* What the last start had that this one does not carry (applySpawnCarry): under the options, above the reach box. */
+  #spawn > #spawn-carry-note { order: 9; }
   #spawn > #spawn-ownlogin { order: 10; }
   #spawn > #spawn-reach { order: 10; }
   #spawn > #spawn-unlock { order: 11; }
@@ -2860,6 +2873,22 @@
   .sr-own-note { font-size: var(--t-sm); line-height: var(--lh-sm); color: var(--amber); }
   #spawn-reach code { font-family: var(--font-mono); font-size: var(--t-xs); }
   .sr-row.tone-warn .sr-v { color: var(--amber); }
+  /* U3: an AWS row's sign-in line and Sign in, after the value; wraps with it. Amber only for "needs you" (expired, ends
+     within 15 minutes); the rest is muted status text. */
+  #spawn-reach .sr-signin { display: inline-block; white-space: nowrap; margin-left: var(--sp-2); font-size: var(--t-sm); line-height: var(--lh-sm); color: var(--muted); }
+  #spawn-reach .sr-signin.tone-warn { color: var(--amber); }
+  #spawn-reach .sr-signin-btn { margin-left: var(--sp-2); vertical-align: baseline; }
+  /* The flow under the row: the Credentials screen's sign-in pieces (.ssopanel, .ssocode, .hint, .cmd, .l, .lnk, .bdg), whose
+     rules there are scoped to #creds, restated here. It spans both grid columns. */
+  #spawn-reach .sr-ssoflow { grid-column: 1 / -1; display: flex; flex-direction: column; gap: var(--sp-1); padding: var(--sp-2) var(--sp-3); border: 1px solid var(--line); border-radius: var(--r-card); background: var(--raise); }
+  #spawn-reach .ssopanel { display: flex; flex-direction: column; gap: var(--sp-1); }
+  #spawn-reach .sr-ssoflow .hint { margin: 0; font-size: var(--t-sm); line-height: var(--lh-sm); color: var(--muted); overflow-wrap: anywhere; }
+  #spawn-reach .ssocode { font-family: var(--font-mono); font-size: var(--t-lg); letter-spacing: .12em; font-weight: 600; color: var(--fg); }
+  #spawn-reach .cmd { font-family: var(--font-mono); font-size: var(--t-xs); overflow-wrap: anywhere; color: var(--fg); }
+  #spawn-reach .sr-ssoflow .l { display: flex; flex-wrap: wrap; gap: var(--sp-1) var(--sp-2); align-items: baseline; font-size: var(--t-sm); line-height: var(--lh-sm); overflow-wrap: anywhere; }
+  #spawn-reach .sr-ssoflow .l.ok { color: var(--ok); }
+  #spawn-reach .sr-ssoflow a.lnk { color: var(--accent); text-decoration: underline; cursor: pointer; overflow-wrap: anywhere; }
+  #spawn-reach .sr-ssoflow .bdg.prod { color: var(--red); font-weight: 600; }
   .sr-prod {
     margin: 0 6px; padding: 0 5px; border: 1px solid var(--red); border-radius: var(--r-chip);
     font-size: var(--t-xs); font-weight: 600; letter-spacing: .05em; color: var(--red);
@@ -4339,6 +4368,24 @@
   #page-host > #settings-modal.as-page #pfv .pfv-kept-nk { padding: 12px 20px; font-size: var(--t-sm); color: var(--muted); }
   #page-host > #settings-modal.as-page #pfv .pfv-kept-nkh { font-weight: 600; margin-bottom: 4px; }
   #page-host > #settings-modal.as-page #pfv .pfv-kept-nkrow { overflow-wrap: anywhere; }
+
+  /* Came home (camehome.js): the box/* branches a private copy brought home, one row each, under the sheet and above Kept from boxes. The
+     branch names came from a box, so long ones wrap anywhere instead of widening the page. */
+  #page-host > #settings-modal.as-page #pfv .pfv-came-sec { margin-top: 24px; }
+  #page-host > #settings-modal.as-page #pfv .pfv-came-note { margin: -4px 0 10px; font-size: var(--t-sm); color: var(--muted); }
+  #page-host > #settings-modal.as-page #pfv .pfv-came-row, #page-host > #settings-modal.as-page #pfv .pfv-came-merged { padding: 12px 20px; }
+  #page-host > #settings-modal.as-page #pfv .pfv-came-row + .pfv-came-row, #page-host > #settings-modal.as-page #pfv .pfv-came-row + .pfv-came-merged { border-top: 1px solid var(--line); }
+  #page-host > #settings-modal.as-page #pfv .pfv-came-main { display: flex; align-items: baseline; gap: 12px; }
+  #page-host > #settings-modal.as-page #pfv .pfv-came-line { flex: 1 1 auto; min-width: 0; display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; overflow-wrap: anywhere; font-size: var(--t-md); }
+  #page-host > #settings-modal.as-page #pfv .pfv-came-name { font-family: var(--font-mono); }
+  #page-host > #settings-modal.as-page #pfv .pfv-came-meta, #page-host > #settings-modal.as-page #pfv .pfv-came-flag { font-size: var(--t-sm); color: var(--muted); }
+  #page-host > #settings-modal.as-page #pfv .pfv-came-flag { color: var(--warn-fg); }
+  #page-host > #settings-modal.as-page #pfv .pfv-came-acts { display: inline-flex; align-items: baseline; gap: 12px; flex: none; }
+  #page-host > #settings-modal.as-page #pfv .pfv-came-msg { padding: 12px 20px; font-size: var(--t-md); }
+  #page-host > #settings-modal.as-page #pfv .pfv-came-msg + .pfv-came-merged { border-top: 1px solid var(--line); }
+  #page-host > #settings-modal.as-page #pfv .pfv-came-err { color: var(--red); }
+  #page-host > #settings-modal.as-page #pfv .pfv-came-hint { margin: 4px 0 0; font-size: var(--t-sm); color: var(--muted); }
+  #page-host > #settings-modal.as-page #pfv .pfv-came-status { margin: 8px 0 0; font-size: var(--t-sm); color: var(--muted); }
   #page-host > #settings-modal.as-page #pfv .pfv-block { display: grid; grid-template-columns: 132px minmax(0, 1fr) auto; column-gap: 24px; align-items: start; position: relative; padding: 14px 16px 14px 20px; }
   #page-host > #settings-modal.as-page #pfv .pfv-block + .pfv-block { border-top: 1px solid var(--line); }
   /* No hover tint on a row (§B2: "No hover tint on blocks (none defined)"): the frame's rows do not light up; Edit's own hover is the kit's. */
@@ -4401,6 +4448,8 @@
   #page-host > #settings-modal.as-page #pfv .pfv-nh-why { font-size: var(--t-sm); }
   #page-host > #settings-modal.as-page #pfv .pfv-nh-fix { font-family: var(--font-mono); font-size: var(--t-sm); }
   #page-host > #settings-modal.as-page #pfv .pfv-nh-detail { font-size: var(--t-sm); }
+  #page-host > #settings-modal.as-page #pfv .pfv-nh-act { justify-self: start; }
+  #page-host > #settings-modal.as-page #pfv .pfv-nh-row .btn { justify-self: start; margin-top: 4px; }
 
   /* Advanced (§B2): a normal block, the seventh of the card, with no collapse. Its label carries the count under the name (§A2 `.m2-advst`: 12/18,
      --muted, 400, in the label's column); with nothing set the helper is its value, with something set the list of what is. */

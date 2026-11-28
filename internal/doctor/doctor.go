@@ -90,6 +90,10 @@ type Input struct {
 	// when the cached answer is due. Only the CLI `culibox doctor` sets it: the
 	// in-app doctor, the bug report and the init wizard read the cache alone.
 	LiveImageCheck bool
+	// CloneBranches returns the rows about each private copy's box/* branches.
+	// CLI only: the in-app doctor and the bug report never run git in a user's
+	// repo. Checks gives it a 30 s context and appends its rows last.
+	CloneBranches func(ctx context.Context) []Result
 }
 
 // protectedFor is the protected-directory list serve and the CLI build
@@ -306,8 +310,16 @@ func Checks(in Input) []Result {
 		out = append(out, CheckEgressPort(c))
 	}
 	out = append(out, checkClaudeRegistry(in.Home)...)
+	if in.CloneBranches != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), cloneBranchesBudget)
+		defer cancel()
+		out = append(out, in.CloneBranches(ctx)...)
+	}
 	return out
 }
+
+// cloneBranchesBudget bounds the CLI's host git calls in the repos behind clone profiles.
+const cloneBranchesBudget = 30 * time.Second
 
 // dataDirOf is the absolute data dir every check uses.
 func dataDirOf(in Input) string {

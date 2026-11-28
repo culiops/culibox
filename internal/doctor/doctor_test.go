@@ -2,6 +2,7 @@ package doctor
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -844,6 +845,35 @@ func TestRedactHomesUsesTheGivenSpelling(t *testing.T) {
 	}
 	if got := ResolveHome(resolved); got != "" {
 		t.Fatalf("ResolveHome(resolved) = %q, want empty when nothing differs", got)
+	}
+}
+
+// CloneBranches is the CLI's: its rows come last, with a deadline, and a doctor
+// without it (the in-app one, the bug report) has no "clone-branches" row.
+func TestChecksAppendsTheCLICloneBranchRowsOnlyWhenSet(t *testing.T) {
+	has := func(rs []Result) bool {
+		for _, r := range rs {
+			if strings.HasPrefix(r.Check, "clone-branches") {
+				return true
+			}
+		}
+		return false
+	}
+	if has(Checks(input(t))) {
+		t.Fatal("a doctor without CloneBranches has a clone-branches row")
+	}
+	in := input(t)
+	var deadline bool
+	in.CloneBranches = func(ctx context.Context) []Result {
+		_, deadline = ctx.Deadline()
+		return []Result{{Pass, "clone-branches p", "1 box/* branch(es) in /r already merged into main"}}
+	}
+	rs := Checks(in)
+	if last := rs[len(rs)-1]; last.Check != "clone-branches p" || last.Status != Pass {
+		t.Fatalf("last row = %+v", last)
+	}
+	if !deadline {
+		t.Fatal("CloneBranches ran without a deadline")
 	}
 }
 
