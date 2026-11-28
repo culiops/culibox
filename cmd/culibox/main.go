@@ -543,7 +543,7 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 	if l, err := newBoxLayer(cfg, dataDir, home, runtime.GOOS, boxvm.ExecRunner{}, protected); err != nil {
 		// Not fatal: without containment the console still runs, on the host
 		// tier, and says so rather than pretending to be contained.
-		log.Printf("containment unavailable (%v); every session will run on the host tier", err)
+		log.Print(boxUnavailableLogLine(err))
 		boxUnavailable = boxUnavailableReason(err)
 	} else {
 		layer, boxes = l, l.boxes

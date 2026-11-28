@@ -59,3 +59,15 @@ func TestBoxUnavailableReasonFromTheLookups(t *testing.T) {
 		t.Errorf("LookColima message lost its install hint: %v", err)
 	}
 }
+
+func TestBoxUnavailableLogLine(t *testing.T) {
+	got := boxUnavailableLogLine(errors.New("docker: not found"))
+	for _, w := range []string{"containment unavailable (docker: not found)", "boxed sessions are refused", "culibox doctor", "host tier still start"} {
+		if !strings.Contains(got, w) {
+			t.Errorf("want %q in %q", w, got)
+		}
+	}
+	if strings.Contains(got, "every session will run on the host tier") {
+		t.Errorf("old claim: %q", got)
+	}
+}

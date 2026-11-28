@@ -846,3 +846,12 @@ func TestRedactHomesUsesTheGivenSpelling(t *testing.T) {
 		t.Fatalf("ResolveHome(resolved) = %q, want empty when nothing differs", got)
 	}
 }
+
+func TestDoctor_RegistryNothingToCompareIsInfo(t *testing.T) {
+	in := input(t)
+	in.Home = t.TempDir()
+	out, _ := run(in)
+	if !strings.Contains(out, "INFO claude registry: nothing to compare") || strings.Contains(out, "WARN claude registry") {
+		t.Fatalf("registry row:\n%s", out)
+	}
+}
