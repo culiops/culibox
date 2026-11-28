@@ -90,10 +90,10 @@ There is no "recreate the clone" button. To clear a warning that says the clone'
 1. End every session of the profile.
 2. Bring the work you want to keep home. `culibox clone fetch <profile> <branch>` for each branch. If it refuses a branch because its history is unverified, check the branch first, then run `culibox clone fetch -allow-old-history <profile> <branch>`. The flag widens what comes home, so do not use it on a branch you have not reviewed.
 3. Move the clone folder aside (the profile's `default_cwd`, by default `~/box-clones/<profile>`): rename it, for example to `<profile>-old`. Do not delete it yet.
-4. Start a new session of the profile. With the folder gone, CuliBox makes a fresh copy of `clone_of` and records a verified base.
+4. Start a new session of the profile. With the folder gone, CuliBox makes a fresh copy of `clone_of` and records a trusted base (with no base branch on the host, it removes the record instead).
 5. Review what came home as `box/<branch>` in `clone_of` as usual. When you are done with the old folder, delete it yourself.
 
-Your old folder stays where you moved it; nothing is deleted for you. The new copy starts from the host's current `main`, so work that was only in the old folder and not brought home is not in it.
+Your old folder stays where you moved it; nothing is deleted for you. The new copy is made from the repo as it is on the host now, so work that was only in the old folder and not brought home is not in it.
 
 ## Merging into your branch
 

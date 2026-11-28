@@ -349,7 +349,7 @@ test("askStripReason: only the replies-off reason changes, and a cut ask says it
   assert.equal(askStripReason(cut, "Expand to see the full command first"), "Expand to see the full command first");
   assert.equal(askStripReason(cut, ""), "");
   assert.match(ASK_STRIP_REPLIES_OFF_REASON, /"replies_enabled": true in config\.json and restart CuliBox/);
-  assert.match(ASK_STRIP_CUT_REPLIES_OFF_REASON, /cut at 80 characters/i);
+  assert.match(ASK_STRIP_CUT_REPLIES_OFF_REASON, /^Command is cut · the terminal shows all of it · /);
 });
 
 test("answerState: with remote replies off an ask says why it has no Yes/No (F50)", () => {

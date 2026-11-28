@@ -9,9 +9,11 @@
 // square with no accessible name is a control a screen reader announces as
 // "button" and nothing more.
 
-// railAttention: "block" (blocked on you), "done" (finished its turn) or "" — what
-// the desktop's dots draw (attentionClass, attention.js). A finished turn is no
-// longer an alert here: the rail's dot is neutral and the hover says it is your turn.
+// railAttention: "block" (blocked on you), "done" (finished its turn), "background"
+// (finished its turn with a background task still running) or "" — what the
+// desktop's dots draw (attentionClass, attention.js). A finished turn is no longer
+// an alert here: the rail's dot is neutral and the hover says it is your turn.
+// "background" is quiet: the rail shows the plain name, with no suffix.
 function railAttention(s) {
   return (typeof attentionClass === "function" ? attentionClass : require("./attention.js").attentionClass)(s);
 }

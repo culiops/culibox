@@ -442,7 +442,7 @@ function answerState(s, expanded, seenAskFull) {
 // trailing "…", so a command is cut only when it is exactly that long and ends so.
 const ASK_RUNES_MAX = 80;
 const ASK_STRIP_REPLIES_OFF_REASON = 'Answer in the terminal · remote replies are off · to allow them, set "replies_enabled": true in config.json and restart CuliBox';
-const ASK_STRIP_CUT_REPLIES_OFF_REASON = 'Command cut at 80 characters · the terminal shows all of it · remote replies are off · to answer here, set "replies_enabled": true in config.json and restart CuliBox';
+const ASK_STRIP_CUT_REPLIES_OFF_REASON = 'Command is cut · the terminal shows all of it · remote replies are off · to answer here, set "replies_enabled": true in config.json and restart CuliBox';
 function askCut(ask) {
   const r = Array.from(ask || "");
   return r.length === ASK_RUNES_MAX && r[r.length - 1] === "\u2026";

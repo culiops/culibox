@@ -72,7 +72,8 @@ function deskWsLabels(roots) {
 // shells. Groups holding a row blocked on you (attentionClass "block", so an
 // exited session's stale need does not count) come first; within each of those
 // two tiers Other is last and the rest go by label, then path. Inside a group:
-// blocked, then finished-turn, then working, then the rest, ties by name, then
+// blocked, then finished-turn, then working (a finished turn with a background
+// task still running ranks with working), then the rest, ties by name, then
 // id, each row followed by its nested shells. A collapsed group keeps its
 // sessions, its waiting count and its dots: only the sidebar hides the rows.
 function deskWsGroups(sessions, collapsed) {
@@ -246,7 +247,8 @@ function tabSwitchFacts(t, sessions, profiles) {
 
 // rowSubline: the row's second line. What the session needs, in amber, when it
 // is blocked on you; otherwise its summary, else the activity word the old row
-// showed. A finished turn (F21-B) reads its summary like any session at rest, muted,
+// showed. A finished turn with a background task still running (attention
+// "background") reads BACKGROUND_TURN_WORDS, muted, whatever its summary. A finished turn (F21-B) reads its summary like any session at rest, muted,
 // or "your turn" when the agent left none: the group header already says it is
 // done, so no "your turn:" prefix and no amber. (No idle duration: the session
 // record carries none.) A sign-in line carries view: "access": a click opens the

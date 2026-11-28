@@ -396,7 +396,6 @@ func TestListMarksABackgroundTurn(t *testing.T) {
 		var got *Info
 		for _, i := range m.List() {
 			if i.ID == "s1" {
-				i := i
 				got = &i
 			}
 		}
