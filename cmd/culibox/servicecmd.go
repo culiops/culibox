@@ -212,7 +212,7 @@ func serviceInstall(ctx context.Context, a cliArgs, cfg config.Config, home, env
 	fmt.Fprintf(w, "log: %s\n", logPath)
 	fmt.Fprintf(w, "open http://%s/login; the login token is in %s\n", cfg.BindAddr, filepath.Join(dataDir, "login.token"))
 	writeLinger(w, d.Plat)
-	fmt.Fprintf(w, "after replacing the culibox binary or changing PATH, run culibox service install again\n")
+	fmt.Fprintf(w, "after replacing the culibox binary, run culibox service restart; after changing PATH or moving it, run culibox service install again\n")
 	return 0
 }
 

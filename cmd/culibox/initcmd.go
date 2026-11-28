@@ -212,6 +212,7 @@ func (u *initUI) stopped(next string) {
 // file is found, 3 when CuliBox would run on built-in defaults, 1 when the
 // lookup itself fails.
 func runInitCheck(a cliArgs, home string, getenv func(string) string, out io.Writer) int {
+	// main normally catches HomeEnv and Resolve errors first (exit 1 via log.Fatalf), so these error branches cover direct calls.
 	envHome, _, err := config.HomeEnv(getenv)
 	if err != nil {
 		fmt.Fprintf(out, "culibox init -check: %v\n", err)
