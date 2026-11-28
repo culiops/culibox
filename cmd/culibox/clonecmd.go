@@ -62,6 +62,13 @@ func cloneDocker(ctx context.Context, cfg config.Config, goos, dataDir, home str
 	return clone.ExecDocker{Bin: l.dockerBin, Args: l.dockerArgs}, nil
 }
 
+// boxedRecordError is cliCloneOwner's refusal to read the boxed-workspace
+// record (corrupt, or from a newer CuliBox); any other error is the profile store's.
+type boxedRecordError struct{ err error }
+
+func (e *boxedRecordError) Error() string { return "boxed workspace record: " + e.err.Error() }
+func (e *boxedRecordError) Unwrap() error { return e.err }
+
 // cliCloneOwner is what the CLI knows about clone profiles without a daemon:
 // every profile (the store read-only, then the config seeds it does not hold,
 // as in the daemon) and the cloneHooks whose checkOf refuses a box-owned
@@ -85,7 +92,7 @@ func cliCloneOwner(cfg config.Config, dataDir string) (all []config.AgentConfig,
 	}
 	boxed, _, err := boxedws.Open(dataDir, nil)
 	if err != nil {
-		return nil, nil, fmt.Errorf("boxed workspace record: %w", err)
+		return nil, nil, &boxedRecordError{err}
 	}
 	owner = &cloneHooks{
 		clones: func() []config.Clone { return launcher.ClonesOf(all) },

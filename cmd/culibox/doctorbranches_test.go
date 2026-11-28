@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -112,5 +114,61 @@ func TestCloneBranchRowsNeverPrintAnInvalidBranchName(t *testing.T) {
 	d := f.rows(t)[0].Detail
 	if !strings.Contains(d, "1 box/* branch(es)") || !strings.HasSuffix(d, "git branch -d box/old") || strings.Contains(d, "#") {
 		t.Fatalf("detail = %q", d)
+	}
+}
+
+// With more refs than the cap on a side, the count is a floor, never a total.
+func TestCloneBranchRowsSayAtLeastWhenTheListIsCut(t *testing.T) {
+	f := newBranchesFix(t)
+	for i := 0; i <= maxDoctorBranches; i++ { // maxDoctorBranches+1 merged, plus box/old
+		f.git("branch", fmt.Sprintf("box/m%03d", i))
+	}
+	d := f.rows(t)[0].Detail
+	if !strings.Contains(d, fmt.Sprintf("at least %d box/* branch(es)", maxDoctorBranches)) {
+		t.Fatalf("detail = %.200q", d)
+	}
+}
+
+// No git on PATH: one WARN naming the repo, never a silent pass.
+func TestCloneBranchRowsWarnWhenGitIsMissing(t *testing.T) {
+	f := newBranchesFix(t)
+	old := doctorGit
+	doctorGit = func() (clone.Git, error) { return nil, errors.New("git not found on PATH") }
+	t.Cleanup(func() { doctorGit = old })
+	rows := f.rows(t)
+	if len(rows) != 1 || rows[0].Status != doctor.Warn ||
+		rows[0].Detail != "could not list box/* branches in "+f.repo+": git not found on PATH" {
+		t.Fatalf("rows = %+v", rows)
+	}
+}
+
+// A diagnostic creates nothing: an empty home has no data root, and the rows
+// leave it that way.
+func TestCloneBranchRowsCreateNoDataDir(t *testing.T) {
+	home := t.TempDir()
+	cfg := config.Config{} // data root resolves under home
+	data := cfg.ResolvedDataDir(home)
+	if rows := cloneBranchRows(cfg, home)(context.Background()); len(rows) != 0 {
+		t.Fatalf("rows = %+v", rows)
+	}
+	if _, err := os.Stat(data); !os.IsNotExist(err) {
+		t.Fatalf("data dir %s exists after a doctor run: %v", data, err)
+	}
+	if entries, _ := os.ReadDir(home); len(entries) != 0 {
+		t.Fatalf("home gained %v", entries)
+	}
+}
+
+// An unreadable boxed record is a WARN: without it no clone_of can be told
+// host-owned, and doctor has no other row for it.
+func TestCloneBranchRowsWarnOnACorruptBoxedRecord(t *testing.T) {
+	f := newBranchesFix(t)
+	if err := os.WriteFile(filepath.Join(f.data, "boxed-workspaces.json"), []byte("{not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rows := f.rows(t)
+	if len(rows) != 1 || rows[0].Status != doctor.Warn || rows[0].Check != "clone-branches" ||
+		!strings.HasPrefix(rows[0].Detail, "could not read the boxed workspace record: ") {
+		t.Fatalf("rows = %+v", rows)
 	}
 }

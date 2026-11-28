@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -35,9 +37,21 @@ func cloneBranchRows(cfg config.Config, home string) func(ctx context.Context) [
 		if err != nil {
 			return nil
 		}
+		// A diagnostic never creates the data root: boxedws.Open would. With no
+		// data dir there is no store, no boxed record and nothing to prune.
+		if _, err := os.Stat(dataDir); err != nil {
+			return nil
+		}
 		all, owner, err := cliCloneOwner(cfg, dataDir)
+		var rec *boxedRecordError
+		if errors.As(err, &rec) {
+			// Doctor never reads the boxed record, so no other row says this;
+			// without it no clone_of can be told host-owned and no row is possible.
+			return []doctor.Result{{Status: doctor.Warn, Check: "clone-branches",
+				Detail: "could not read the boxed workspace record: " + clone.Sanitize(rec.err.Error())}}
+		}
 		if err != nil {
-			return nil // the profile store and the boxed record have their own rows
+			return nil // the profile store has its own row (checkProfilesFormat)
 		}
 		var clones []config.Clone
 		for _, c := range launcher.ClonesOf(all) {
