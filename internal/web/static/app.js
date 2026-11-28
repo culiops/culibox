@@ -4200,7 +4200,7 @@ function initNotifyToggle(refused) {
   const avail = notifyAvailability(window.isSecureContext, perm);
   cb.disabled = !avail.enabled;
   cb.checked = avail.enabled && notifyChecked(notifyWanted(), perm);
-  const copy = notifyRowCopy(avail.state, cb.checked, window.location.origin, perm);
+  const copy = notifyRowCopy(avail.state, cb.checked, window.location.origin, perm, globalThis.listensOnLoopback === true);
   if (refused && avail.state === "ready") copy.helper = "Permission was not granted, so notifications stay off.";
   paintNotifyWhy(why, copy, () => {
     initNotifyToggle();
@@ -8284,6 +8284,8 @@ initMobileShell();
     const meta = await api("/api/meta");
     // Whether replies are on gates every reply surface; closed until this answers.
     globalThis.repliesEnabled = !!(meta && meta.replies === true);
+    // Whether the server listens on loopback: Settings' notification steps name 127.0.0.1 only then (#207).
+    globalThis.listensOnLoopback = !!(meta && meta.loopback_bind === true);
     // Quick-shell profile first: it is independent of the env badge, so it must
     // be captured before the no-badge early return below.
     window.shellProfile = (meta && meta.shell_profile) || "";

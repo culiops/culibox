@@ -245,26 +245,29 @@ function notifyLocalhost(origin) {
 // notifyRowCopy: the words of Settings > Appearance > Alerts, for the state notifyAvailability named (the wording is
 // frame M8.1: a http origin (a), available (b), blocked (d)). Pure, and the page origin is interpolated here but only
 // ever drawn as text (app.js paintNotifyWhy). `wantedOn` is whether the switch is on. `permission` is optional: with
-// "granted" a switch that is off needs no prompt, so the line does not promise one.
+// "granted" a switch that is off needs no prompt, so the line does not promise one. `loopback` is whether the server
+// listens on loopback (/api/meta loopback_bind); only `true` keeps the "open 127.0.0.1" step.
 //   helper     one line under the switch (available, or no Notification), else ""
 //   para       the paragraph of a state with a way out (http, blocked), else ""; paraMono: its machine-text parts, in order
 //   heading    the list's heading ("How to enable" on http), else ""
 //   steps      the list: {lead?, text, mono?}; `mono` names the parts of `text` that are machine text, in order
 //   checkAgain the browser can be asked again (blocked), so the row offers Check again
 // The helper names all three classes (frame M8.1b): Ended fires now (UI plan 7).
-function notifyRowCopy(state, wantedOn, origin, permission) {
+function notifyRowCopy(state, wantedOn, origin, permission, loopback) {
   const copy = (o) => Object.assign({ helper: "", para: "", paraMono: [], heading: "", steps: [], checkAgain: false }, o);
   if (state === "insecure") {
     const page = notifyOrigin(origin);
     const local = notifyLocalhost(origin);
+    const steps = [];
+    // The 127.0.0.1 step only works when the server listens on loopback (that is the only bind whose allowed Hosts
+    // include 127.0.0.1, #207); an unanswered or non-true `loopback` leaves it out.
+    if (loopback === true) steps.push({ text: "On the machine CuliBox runs on, open " + local + ". Localhost counts as secure.", mono: [local] });
+    steps.push({ text: "From another device, put HTTPS in front of CuliBox yourself, for example tailscale serve or your own reverse proxy, and open that https:// address.", mono: ["tailscale serve", "https://"] });
     return copy({
       para: "Not available at this address. Browsers allow notifications only on https:// or localhost pages" + (page ? ", and this page is " + page + "." : "."),
       paraMono: page ? ["https://", page] : ["https://"],
       heading: "How to enable",
-      steps: [
-        { text: "On the machine CuliBox runs on, open " + local + ". Localhost counts as secure.", mono: [local] },
-        { text: "From another device, put HTTPS in front of CuliBox yourself, for example tailscale serve or your own reverse proxy, and open that https:// address.", mono: ["tailscale serve", "https://"] },
-      ],
+      steps,
     });
   }
   if (state === "denied") {

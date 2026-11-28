@@ -70,6 +70,9 @@ type Server struct {
 	// RepliesEnabled mirrors config replies_enabled and is published in
 	// /api/meta so the client fails closed (reply UI off until it says true).
 	RepliesEnabled bool
+	// LoopbackBind: the listener is on a loopback address, so 127.0.0.1 is an
+	// allowed Host; published as loopback_bind (#207).
+	LoopbackBind bool
 	// BoxRuntime is the isolation runtime new boxes get ("runc"/"sysbox-runc");
 	// nil when containment is unavailable and every session runs on the host
 	// tier (published as ""). Called on every /api/meta, never cached: a runtime
@@ -343,6 +346,7 @@ func (s *Server) Handler() http.Handler {
 			"analytics":         s.Analytics != nil,
 			"audit":             s.Audit != nil,
 			"replies":           s.RepliesEnabled,
+			"loopback_bind":     s.LoopbackBind,
 			"commit":            s.Commit,
 			"version":           s.Version,
 			// The profile wire format this build knows, for API clients. The page

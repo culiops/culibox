@@ -1227,6 +1227,7 @@ func configureServer(srv *web.Server, cfg config.Config) {
 	srv.AllowedHosts = cfg.HostAllowlist()
 	srv.EnvLabel = cfg.EnvLabel
 	srv.RepliesEnabled = cfg.RepliesEnabled
+	srv.LoopbackBind = config.LoopbackBind(cfg.BindAddr)
 	srv.EnvColor = cfg.EnvColor
 	srv.MaxUploadBytes = cfg.UploadLimit()
 	srv.MaxArchiveBytes = archiveBytes

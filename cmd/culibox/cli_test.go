@@ -394,6 +394,31 @@ func TestConfigureServer_RepliesEnabledWired(t *testing.T) {
 	}
 }
 
+// The page shows its "open http://127.0.0.1" step only when the listener is on
+// loopback (#207), so configureServer must derive that from bind_addr.
+func TestConfigureServer_LoopbackBindWired(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		cfg  config.Config
+		want bool
+	}{
+		{"127.0.0.1", config.Config{BindAddr: "127.0.0.1:8899"}, true},
+		{"localhost", config.Config{BindAddr: "localhost:8899"}, true},
+		{"ipv6 loopback", config.Config{BindAddr: "[::1]:8899"}, true},
+		{"tailnet address", config.Config{BindAddr: "100.64.0.1:8899"}, false},
+		{"wildcard", config.Config{BindAddr: "0.0.0.0:8899"}, false},
+		{"empty", config.Config{BindAddr: ""}, false},
+		{"wildcard bind hides the step even when a loopback host is allowed: conservative",
+			config.Config{BindAddr: "0.0.0.0:8899", AllowedHosts: []string{"127.0.0.1:8899"}}, false},
+	} {
+		srv := &web.Server{}
+		configureServer(srv, c.cfg)
+		if srv.LoopbackBind != c.want {
+			t.Errorf("%s: LoopbackBind = %v, want %v", c.name, srv.LoopbackBind, c.want)
+		}
+	}
+}
+
 func TestParseBoxShare(t *testing.T) {
 	ok := []struct {
 		argv           []string

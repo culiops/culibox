@@ -155,7 +155,7 @@ test("notifyAvailability names the state: insecure, unsupported, denied or ready
 });
 
 test("notifyRowCopy, http origin: says it is not available here, names the page, and gives the two ways out (M8.1 a)", () => {
-  const c = notifyRowCopy("insecure", false, "http://192.0.2.10:8899");
+  const c = notifyRowCopy("insecure", false, "http://192.0.2.10:8899", undefined, true);
   assert.strictEqual(c.para, "Not available at this address. Browsers allow notifications only on https:// or localhost pages, and this page is http://192.0.2.10:8899.");
   assert.deepEqual(c.paraMono, ["https://", "http://192.0.2.10:8899"], "the parts of the paragraph that are machine text, in order");
   assert.strictEqual(c.heading, "How to enable");
@@ -171,11 +171,28 @@ test("notifyRowCopy, http origin: says it is not available here, names the page,
     for (const m of t.mono) { const i = t.text.indexOf(m, at); assert.ok(i >= 0, m + " is in: " + t.text); at = i + m.length; }
   }
   // Whether the user is opted in changes nothing on a page that cannot ask.
-  assert.deepEqual(notifyRowCopy("insecure", true, "http://192.0.2.10:8899"), c);
+  assert.deepEqual(notifyRowCopy("insecure", true, "http://192.0.2.10:8899", undefined, true), c);
+});
+
+test("notifyRowCopy, http origin on a loopback listener: keeps the 127.0.0.1 step with the page's port", () => {
+  const c = notifyRowCopy("insecure", false, "http://192.0.2.10:8899", undefined, true);
+  assert.deepEqual(c.steps.map((s) => s.text), [
+    "On the machine CuliBox runs on, open http://127.0.0.1:8899. Localhost counts as secure.",
+    "From another device, put HTTPS in front of CuliBox yourself, for example tailscale serve or your own reverse proxy, and open that https:// address.",
+  ]);
+});
+test("notifyRowCopy, http origin on a non-loopback listener, or one nobody has said yet: only the https step", () => {
+  for (const lb of [false, undefined, null, "true"]) {
+    const c = notifyRowCopy("insecure", false, "http://192.0.2.10:8899", undefined, lb);
+    assert.equal(c.steps.length, 1, String(lb));
+    assert.match(c.steps[0].text, /^From another device, put HTTPS in front of CuliBox yourself/);
+    assert.ok(!JSON.stringify(c).includes("127.0.0.1"), "no loopback address anywhere: " + String(lb));
+    assert.equal(c.heading, "How to enable");
+  }
 });
 
 test("notifyRowCopy, http origin: the localhost address keeps the page's port, and has none when the page has none", () => {
-  const step = (origin) => notifyRowCopy("insecure", false, origin).steps[0].text;
+  const step = (origin) => notifyRowCopy("insecure", false, origin, undefined, true).steps[0].text;
   assert.strictEqual(step("http://192.0.2.10:8899"), "On the machine CuliBox runs on, open http://127.0.0.1:8899. Localhost counts as secure.");
   // No port (the default 80): http://127.0.0.1, not http://127.0.0.1:
   assert.strictEqual(step("http://box.example"), "On the machine CuliBox runs on, open http://127.0.0.1. Localhost counts as secure.");
@@ -185,7 +202,7 @@ test("notifyRowCopy, http origin: the localhost address keeps the page's port, a
   assert.strictEqual(step("http://[fd7a:115c::1]:8899"), "On the machine CuliBox runs on, open http://127.0.0.1:8899. Localhost counts as secure.");
   // A page that does not say where it is (or text that is not an origin) makes no claim about the port or the address.
   for (const o of ["", undefined, null, "null", "not a url"]) {
-    const c = notifyRowCopy("insecure", false, o);
+    const c = notifyRowCopy("insecure", false, o, undefined, true);
     assert.strictEqual(c.steps[0].text, "On the machine CuliBox runs on, open http://127.0.0.1. Localhost counts as secure.", String(o));
     assert.strictEqual(c.para, "Not available at this address. Browsers allow notifications only on https:// or localhost pages.", String(o));
     assert.deepEqual(c.paraMono, ["https://"], String(o));
