@@ -2,10 +2,14 @@ package ghapp
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
+	"sort"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -170,5 +174,301 @@ func TestClientNoRedirectFollow(t *testing.T) {
 	}
 	if hits.Load() != 0 {
 		t.Fatal("redirect was followed")
+	}
+}
+
+func TestClientFindInstallationAcrossPages(t *testing.T) {
+	var pages []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "GET" || r.URL.Path != "/app/installations" {
+			t.Errorf("%s %s", r.Method, r.URL.Path)
+		}
+		checkHeaders(t, r, "j")
+		q := r.URL.Query()
+		if q.Get("per_page") != "100" {
+			t.Errorf("per_page = %q", q.Get("per_page"))
+		}
+		pages = append(pages, q.Get("page"))
+		if q.Get("page") == "1" {
+			var sb strings.Builder
+			sb.WriteString("[")
+			for i := 0; i < 100; i++ {
+				if i > 0 {
+					sb.WriteString(",")
+				}
+				fmt.Fprintf(&sb, `{"id":%d,"account":{"login":"a%d"}}`, i+1, i)
+			}
+			sb.WriteString("]")
+			io.WriteString(w, sb.String())
+			return
+		}
+		io.WriteString(w, `[{"id":77,"account":{"login":"Acme"}}]`)
+	}))
+	defer srv.Close()
+	id, err := Client{BaseURL: srv.URL}.FindInstallation(context.Background(), "j", "acme")
+	if err != nil || id != 77 {
+		t.Fatalf("id=%d err=%v", id, err)
+	}
+	if strings.Join(pages, ",") != "1,2" {
+		t.Fatalf("pages = %v", pages)
+	}
+}
+
+func TestClientFindInstallationNone(t *testing.T) {
+	var n atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n.Add(1)
+		io.WriteString(w, `[{"id":1,"account":{"login":"other"}}]`)
+	}))
+	defer srv.Close()
+	_, err := Client{BaseURL: srv.URL}.FindInstallation(context.Background(), "j", "acme")
+	if !errors.Is(err, ErrNotInstalled) {
+		t.Fatalf("err = %v", err)
+	}
+	if n.Load() != 1 {
+		t.Fatalf("requests = %d", n.Load())
+	}
+}
+
+func TestClientFindInstallationPageCap(t *testing.T) {
+	var n atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n.Add(1)
+		var sb strings.Builder
+		sb.WriteString("[")
+		for i := 0; i < 100; i++ {
+			if i > 0 {
+				sb.WriteString(",")
+			}
+			fmt.Fprintf(&sb, `{"id":%d,"account":{"login":"a%d"}}`, i+1, i)
+		}
+		sb.WriteString("]")
+		io.WriteString(w, sb.String())
+	}))
+	defer srv.Close()
+	_, err := Client{BaseURL: srv.URL}.FindInstallation(context.Background(), "j", "acme")
+	var ae *APIError
+	if !errors.As(err, &ae) || errors.Is(err, ErrNotInstalled) {
+		t.Fatalf("err = %v", err)
+	}
+	if ae.Msg != "more than 1000 installations; not searched further" {
+		t.Fatalf("msg = %q", ae.Msg)
+	}
+	if n.Load() != 10 {
+		t.Fatalf("requests = %d", n.Load())
+	}
+}
+
+func TestClientFindInstallationNon200(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(401)
+		io.WriteString(w, `{"message":"Bad credentials"}`)
+	}))
+	defer srv.Close()
+	_, err := Client{BaseURL: srv.URL}.FindInstallation(context.Background(), "j", "acme")
+	var ae *APIError
+	if !errors.As(err, &ae) || ae.Status != 401 {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestClientAppSlug(t *testing.T) {
+	cases := []struct {
+		name   string
+		status int
+		body   string
+		want   string
+		bad    int // 0 = success; else the APIError status expected
+	}{
+		{"ok", 200, `{"slug":"cb-dev"}`, "cb-dev", 0},
+		{"bad slug", 200, `{"slug":"Bad/Slug"}`, "", 200},
+		{"unauthorized", 401, `{"message":"A JSON web token could not be decoded"}`, "", 401},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != "GET" || r.URL.Path != "/app" {
+					t.Errorf("%s %s", r.Method, r.URL.Path)
+				}
+				checkHeaders(t, r, "j")
+				w.WriteHeader(tc.status)
+				io.WriteString(w, tc.body)
+			}))
+			defer srv.Close()
+			got, err := Client{BaseURL: srv.URL}.AppSlug(context.Background(), "j")
+			if tc.bad == 0 {
+				if err != nil || got != tc.want {
+					t.Fatalf("got=%q err=%v", got, err)
+				}
+				return
+			}
+			var ae *APIError
+			if !errors.As(err, &ae) || ae.Status != tc.bad || got != "" {
+				t.Fatalf("got=%q err=%v", got, err)
+			}
+		})
+	}
+}
+
+func TestClientCreateMetadataTokenBody(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "POST" || r.URL.Path != "/app/installations/9/access_tokens" {
+			t.Errorf("%s %s", r.Method, r.URL.Path)
+		}
+		checkHeaders(t, r, "j")
+		var got map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
+			t.Error(err)
+		}
+		want := map[string]any{"permissions": map[string]any{"metadata": "read"}}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("body = %v", got)
+		}
+		w.WriteHeader(201)
+		io.WriteString(w, `{"token":"ghs_l","expires_at":"2026-10-19T12:00:00Z"}`)
+	}))
+	defer srv.Close()
+	tok, err := Client{BaseURL: srv.URL}.CreateMetadataToken(context.Background(), "j", 9)
+	if err != nil || tok.Value != "ghs_l" {
+		t.Fatalf("tok=%+v err=%v", tok, err)
+	}
+}
+
+func TestClientCreateMetadataTokenErrors(t *testing.T) {
+	for status, check := range map[int]func(error) bool{
+		422: func(err error) bool { var se *ScopeError; return errors.As(err, &se) },
+		403: func(err error) bool { var ae *APIError; return errors.As(err, &ae) && ae.Status == 403 },
+	} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(status)
+			io.WriteString(w, `{"message":"no"}`)
+		}))
+		_, err := Client{BaseURL: srv.URL}.CreateMetadataToken(context.Background(), "j", 9)
+		srv.Close()
+		if !check(err) {
+			t.Errorf("status %d: err = %v", status, err)
+		}
+	}
+}
+
+// repoPage writes a /installation/repositories page of n repositories named
+// by name(i).
+func repoPage(w io.Writer, n int, name func(i int) string) {
+	items := make([]string, n)
+	for i := range items {
+		items[i] = fmt.Sprintf(`{"name":%q}`, name(i))
+	}
+	fmt.Fprintf(w, `{"total_count":9999,"repositories":[%s]}`, strings.Join(items, ","))
+}
+
+func TestClientListRepos(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "GET" || r.URL.Path != "/installation/repositories" {
+			t.Errorf("%s %s", r.Method, r.URL.Path)
+		}
+		checkHeaders(t, r, "ghs_l")
+		q := r.URL.Query()
+		if q.Get("per_page") != "50" {
+			t.Errorf("per_page = %q", q.Get("per_page"))
+		}
+		switch q.Get("page") {
+		case "1":
+			repoPage(w, 50, func(i int) string {
+				switch i {
+				case 0:
+					return "bad name"
+				case 1:
+					return "API"
+				case 2:
+					return "api"
+				}
+				return fmt.Sprintf("r%02d", i)
+			})
+		case "2":
+			repoPage(w, 3, func(i int) string { return fmt.Sprintf("z%d", i) })
+		default:
+			t.Errorf("page = %q", q.Get("page"))
+		}
+	}))
+	defer srv.Close()
+	names, truncated, err := Client{BaseURL: srv.URL}.ListRepos(context.Background(), "ghs_l")
+	if err != nil || truncated {
+		t.Fatalf("err=%v truncated=%v", err, truncated)
+	}
+	if len(names) != 51 { // 50 - bad name - one of API/api + 3
+		t.Fatalf("len = %d: %v", len(names), names)
+	}
+	apis := 0
+	for _, n := range names {
+		if n == "bad name" {
+			t.Errorf("kept %q", n)
+		}
+		if strings.EqualFold(n, "api") {
+			apis++
+		}
+	}
+	if apis != 1 {
+		t.Errorf("api entries = %d", apis)
+	}
+	if !sort.SliceIsSorted(names, func(i, j int) bool { return strings.ToLower(names[i]) < strings.ToLower(names[j]) }) {
+		t.Errorf("not sorted: %v", names)
+	}
+}
+
+func TestClientListReposTruncates(t *testing.T) {
+	var n atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n.Add(1)
+		page := r.URL.Query().Get("page")
+		repoPage(w, 50, func(i int) string { return fmt.Sprintf("r%s-%d", page, i) })
+	}))
+	defer srv.Close()
+	names, truncated, err := Client{BaseURL: srv.URL}.ListRepos(context.Background(), "ghs_l")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n.Load() != 20 || len(names) != MaxListedRepos || !truncated {
+		t.Fatalf("requests=%d len=%d truncated=%v", n.Load(), len(names), truncated)
+	}
+}
+
+func TestClientListReposNon200(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(403)
+		io.WriteString(w, `{"message":"nope"}`)
+	}))
+	defer srv.Close()
+	_, _, err := Client{BaseURL: srv.URL}.ListRepos(context.Background(), "t")
+	var ae *APIError
+	if !errors.As(err, &ae) || ae.Status != 403 {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestInstallURLShape(t *testing.T) {
+	if got := InstallURL("cb-dev"); got != "https://github.com/apps/cb-dev/installations/new" {
+		t.Errorf("InstallURL = %q", got)
+	}
+	for _, s := range []string{"CB", "a/b", "", "-a", strings.Repeat("a", 101)} {
+		if got := InstallURL(s); got != "" {
+			t.Errorf("InstallURL(%q) = %q", s, got)
+		}
+	}
+	if !ValidInstallURL("https://github.com/apps/cb-dev/installations/new") {
+		t.Error("good URL refused")
+	}
+	for _, u := range []string{
+		"http://github.com/apps/x/installations/new",
+		"https://github.com.evil/apps/x/installations/new",
+		"https://github.com/apps/x/installations/new?x=1",
+		"https://github.com/apps/x/installations/new#f",
+		"https://github.com/apps/X/installations/new",
+		"https://github.com/apps//installations/new",
+		"javascript:alert(1)",
+		"",
+	} {
+		if ValidInstallURL(u) {
+			t.Errorf("ValidInstallURL(%q) = true", u)
+		}
 	}
 }
