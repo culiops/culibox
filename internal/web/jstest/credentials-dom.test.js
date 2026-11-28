@@ -3466,3 +3466,213 @@ test("Use in profile: the phone has no button, and nothing opens from a call eit
     assert.strictEqual(usePanel(p), null);
   }
 });
+
+// --- Sign in from an AWS connection's row: the desktop page starts the host's device sign-in and shows it under the row -------
+
+const SSO_URI = "https://device.sso.us-east-1.amazonaws.com/?user_code=ABCD-EFGH";
+const ssoPending = { state: "pending", uri: SSO_URI, uri_trusted: true, code: "ABCD-EFGH" };
+const ssoEntry = (name, profile, state, over) => aws(name, { source_profile: profile, signin: { state: state || "never" }, ...over });
+
+// A page with a fake setInterval/clearInterval (a test fires a tick by hand) and a scripted sign-in route: `start` answers the POST,
+// `poll` the GET (a function or a value; a { reject } value throws).
+function signPage(opts, entries, script) {
+  const p = page({ width: 900, ...opts });
+  // elevation.js loads before credentials.js on the page and owns trustedSSOURL, the link rule; here it loads after, which is the same at call time.
+  new vm.Script(fs.readFileSync(path.join(STATIC, "elevation.js"), "utf8"), { filename: "elevation.js" }).runInContext(vm.createContext(p.box));
+  p.box.URL = URL; // trustedSSOURL parses the address
+  const timers = new Map();
+  let seq = 0;
+  p.box.setInterval = (fn) => { timers.set(++seq, fn); return seq; };
+  p.box.clearInterval = (id) => { timers.delete(id); };
+  p.timers = timers;
+  p.tick = async (id) => { const fn = id === undefined ? [...timers.values()][0] : timers.get(id); await fn(); await settle(); };
+  const sc = Object.assign({ start: ssoPending, poll: ssoPending }, script);
+  p.box.reply = (pth, opt) => {
+    const post = opt && opt.method === "POST";
+    const v = post ? sc.start : sc.poll;
+    const out = typeof v === "function" ? v(pth, opt) : v;
+    if (out && out.reject) return Promise.reject(out.reject);
+    return out;
+  };
+  p.view = m23View({ aws: entries || [ssoEntry("sandbox", "corp")] });
+  p.box.renderCredentials(p.view);
+  return p;
+}
+const signBtns = (p) => p.byId["creds-body"].querySelectorAll("button").filter((b) => b.textContent === "Sign in");
+const ssoHolders = (p) => p.byId["creds-body"].querySelectorAll(".cred-sso");
+const ssoCalls = (p) => p.calls.filter((c) => c.path.startsWith("/api/credentials/aws/sso-login"));
+const stErr = (status, body) => Object.assign(new Error("x"), { status, body });
+
+test("Sign in: a connection that is not signed in has a Sign in button named for its row, in the sign-in cell; a signed-in one has none", () => {
+  const p = signPage({}, [ssoEntry("sandbox", "corp"), ssoEntry("staging", "corp2", "expired"), ssoEntry("live", "corp3", "signed_in"), ssoEntry("bad", "", "never")]);
+  const bs = signBtns(p);
+  assert.deepStrictEqual(bs.map((b) => b.getAttribute("aria-label")), ["Sign in sandbox", "Sign in staging"]);
+  assert.ok(bs[0].parent.parent.cells.indexOf(bs[0].parent) === 2, "in the third cell");
+  assert.ok(!bs[0].parent.textContent.includes("Edit, then Check"), "the hint is replaced by the button");
+  assert.strictEqual(p.calls.length, 0, "nothing starts on its own");
+});
+
+test("Sign in: the press starts the host's sign-in for the row's source profile and shows its address as a link and its code under the row", async () => {
+  const p = signPage();
+  signBtns(p)[0].onclick();
+  assert.match(ssoHolders(p)[0].textContent, /Starting the sign-in/, "drawn at once, before the host answers");
+  await settle();
+  assert.deepStrictEqual(ssoCalls(p), [{ path: "/api/credentials/aws/sso-login", method: "POST", body: { source_profile: "corp" } }]);
+  const h = ssoHolders(p);
+  assert.strictEqual(h.length, 1);
+  assert.ok(h[0].closest("tr.ctab-x"), "in the row's extra line");
+  const a = h[0].querySelector("a");
+  assert.strictEqual(a.href, SSO_URI);
+  assert.strictEqual(a.rel, "noopener noreferrer");
+  assert.ok(h[0].querySelector(".ssocode").textContent === "ABCD-EFGH");
+  assert.strictEqual(p.timers.size, 1, "one watch");
+});
+
+test("Sign in: an address the page does not trust is text with a warning, never a link", async () => {
+  const p = signPage({}, null, { start: { state: "pending", uri: "https://evil.example/x", uri_trusted: true, code: "C" } });
+  signBtns(p)[0].onclick();
+  await settle();
+  assert.strictEqual(ssoHolders(p)[0].querySelectorAll("a").length, 0);
+  assert.match(ssoHolders(p)[0].textContent, /evil\.example/);
+  assert.match(ssoHolders(p)[0].textContent, /not on AWS's usual sign-in domains/);
+});
+
+test("Sign in: two connections on one profile share one start and one watch, both rows show it, and a second press is ignored", async () => {
+  const p = signPage({}, [ssoEntry("sandbox", "corp"), ssoEntry("staging", "corp", "expired"), ssoEntry("other", "elsewhere")]);
+  const bs = signBtns(p);
+  bs[0].onclick();
+  bs[1].onclick(); // while the start is out
+  await settle();
+  bs[1].onclick(); // while waiting
+  await settle();
+  assert.strictEqual(ssoCalls(p).length, 1, "one POST");
+  assert.strictEqual(p.timers.size, 1);
+  const h = ssoHolders(p);
+  assert.strictEqual(h.length, 2, "the other profile's row has none");
+  assert.deepStrictEqual(h.map((x) => x.dataset.ssoProfile), ["corp", "corp"]);
+  await p.tick();
+  assert.strictEqual(ssoCalls(p).length, 2, "one poll for both rows");
+  assert.strictEqual(ssoCalls(p)[1].path, "/api/credentials/aws/sso-login?profile=corp");
+});
+
+test("Sign in: when the host says ok the rows are read again once, the watch stops, and the profile can be signed in again", async () => {
+  const p = signPage({}, [ssoEntry("sandbox", "corp"), ssoEntry("staging", "corp", "expired")], { poll: { state: "ok" } });
+  signBtns(p)[0].onclick();
+  await settle();
+  assert.strictEqual(p.box.reloaded, 0);
+  await p.tick();
+  assert.strictEqual(p.box.reloaded, 1, "loadCredentials ran once");
+  assert.strictEqual(p.timers.size, 0, "the watch stopped");
+  assert.match(ssoHolders(p)[0].textContent, /Signed in as corp/, "the line stays until the reload replaces the page");
+  p.box.renderCredentials(p.view);
+  assert.strictEqual(ssoHolders(p).length, 0, "the flow is dropped: a repaint draws no panel");
+});
+
+test("Sign in: a failed sign-in shows Try again, which starts another", async () => {
+  const p = signPage({}, null, { poll: { state: "failed" } });
+  signBtns(p)[0].onclick();
+  await settle();
+  await p.tick();
+  assert.strictEqual(p.timers.size, 0);
+  const retry = ssoHolders(p)[0].querySelectorAll("button").find((b) => b.textContent === "Try again");
+  assert.ok(retry);
+  retry.onclick();
+  await settle();
+  assert.strictEqual(ssoCalls(p).filter((c) => c.method === "POST").length, 2);
+  assert.strictEqual(p.timers.size, 1);
+});
+
+test("Sign in: a 404 while waiting says no sign-in is in progress and leaves the row's Sign in to start another", async () => {
+  const p = signPage({}, null, { poll: { reject: stErr(404) } });
+  signBtns(p)[0].onclick();
+  await settle();
+  await p.tick();
+  assert.strictEqual(p.timers.size, 0);
+  assert.strictEqual(ssoHolders(p)[0].textContent, "No sign-in is in progress any more. Press Sign in to start another.");
+  assert.strictEqual(signBtns(p).length, 1);
+  signBtns(p)[0].onclick();
+  await settle();
+  assert.strictEqual(ssoCalls(p).filter((c) => c.method === "POST").length, 2);
+});
+
+test("Sign in: a start the page cannot make shows the host command, or the plain error, as text", async () => {
+  const p = signPage({}, null, { start: () => ({ reject: stErr(502, { command: "aws sso login --profile corp" }) }) });
+  signBtns(p)[0].onclick();
+  await settle();
+  assert.match(ssoHolders(p)[0].textContent, /Run this on the host/);
+  assert.strictEqual(ssoHolders(p)[0].querySelector("code").textContent, "aws sso login --profile corp");
+  assert.strictEqual(p.timers.size, 0, "no watch for a command");
+  const q = signPage({}, null, { start: () => ({ reject: stErr(429, null) }) });
+  signBtns(q)[0].onclick();
+  await settle();
+  assert.strictEqual(ssoHolders(q).length, 1);
+  assert.ok(ssoHolders(q)[0].textContent.length > 0 && !ssoHolders(q)[0].textContent.includes("Starting"));
+  assert.strictEqual(q.timers.size, 0);
+});
+
+test("Sign in: closing Settings stops the watch, and a start still out when it closed writes nothing", async () => {
+  const p = signPage();
+  signBtns(p)[0].onclick();
+  await settle();
+  assert.strictEqual(p.timers.size, 1);
+  p.byId["settings-modal"].fire("close");
+  assert.strictEqual(p.timers.size, 0, "the interval is cleared");
+  p.box.renderCredentials(p.view);
+  assert.strictEqual(ssoHolders(p).length, 0, "the flow is forgotten");
+  // a start that answers after a close and a reopen
+  let release;
+  const q = signPage({}, null, { start: () => new Promise((r) => { release = r; }) });
+  signBtns(q)[0].onclick();
+  q.byId["settings-modal"].fire("close");
+  release(ssoPending);
+  await settle();
+  assert.strictEqual(q.timers.size, 0, "no watch from the closed generation");
+  q.box.renderCredentials(q.view);
+  assert.strictEqual(ssoHolders(q).length, 0);
+});
+
+test("Sign in: a tick repaints only the profile's own panels, and leaves another row's open delete confirmation and its focus alone", async () => {
+  const p = signPage({}, [ssoEntry("sandbox", "corp"), ssoEntry("live", "other", "signed_in")]);
+  signBtns(p)[0].onclick();
+  await settle();
+  const live = p.byId["creds-body"].querySelectorAll("tbody").find((t) => t.textContent.includes("live"));
+  live.querySelectorAll("button").find((b) => b.textContent === "Delete").onclick();
+  const confirm = live.querySelector(".confirm");
+  const cancel = confirm.querySelectorAll("button").find((b) => b.textContent === "Cancel");
+  cancel.focus();
+  assert.strictEqual(Node.active, cancel);
+  const body = p.byId["creds-body"];
+  const before = body.children.slice();
+  const holder = ssoHolders(p)[0];
+  p.box.reply = () => ({ state: "pending", uri: SSO_URI, uri_trusted: true, code: "NEW-CODE" });
+  await p.tick();
+  assert.strictEqual(ssoHolders(p)[0], holder, "the holder is the same node");
+  assert.strictEqual(holder.querySelector(".ssocode").textContent, "NEW-CODE", "its content is new");
+  assert.deepStrictEqual(body.children, before, "the page was not rebuilt");
+  assert.strictEqual(live.querySelector(".confirm"), confirm, "the other row's confirmation is the same node");
+  assert.strictEqual(Node.active, cancel, "focus did not move");
+});
+
+test("Sign in: on a narrow desktop page the card has the button and the panel; the phone has neither and a call starts nothing", async () => {
+  const p = signPage({ width: 300 });
+  const card = sectionOf(p.byId["creds-body"], "aws").querySelectorAll("article")[0];
+  const b = card.querySelectorAll("button").find((x) => x.textContent === "Sign in");
+  assert.ok(b);
+  b.onclick();
+  await settle();
+  const again = sectionOf(p.byId["creds-body"], "aws").querySelectorAll("article")[0];
+  assert.ok(again.querySelector(".cred-sso"), "the panel is in the card (the press drew the page once, so the card is a new node)");
+  for (const width of [300, 900]) {
+    const q = signPage({ asPage: false, width });
+    assert.strictEqual(signBtns(q).length, 0);
+    await q.box.credRowSignIn("corp");
+    assert.deepStrictEqual(q.calls, [], "no start");
+    assert.strictEqual(q.timers.size, 0);
+  }
+});
+
+test("Sign in: a source profile name the route would refuse (leading dash, a space) gets no button", () => {
+  const p = signPage({}, [ssoEntry("a", "-x"), ssoEntry("b", "has space")]);
+  assert.strictEqual(signBtns(p).length, 0, "a profile name the route would refuse has no button");
+  assert.ok(p.byId["creds-body"].querySelectorAll("img").length === 0);
+});

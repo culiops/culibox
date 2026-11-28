@@ -563,6 +563,22 @@ func TestSSOLoginRoutes(t *testing.T) {
 	}
 }
 
+// A connection that comes from config.json has no Edit, but its row signs in: the route takes any valid profile name, it does not
+// look the connection up, so the seed's profile starts a flow.
+func TestSSOLoginStartsForAConfigConnectionsProfile(t *testing.T) {
+	a := newAWSRoutes(t)
+	a.fx = newCredFixture(t, config.Config{AWSConnections: []config.AWSConnection{awsConn("seed", "corp", arnRead)}}, nil)
+	a.srv = &Server{Creds: a.fx.cm, CredAWS: a.svc, CredAudit: a.fx.rec}
+	a.svc.sso = ssologin.State{State: ssologin.StateWaiting, URI: "https://device.sso.us-east-1.amazonaws.com/", URITrusted: true, Code: "ABCD-EFGH"}
+	code, body, _ := a.call("POST", pathAWS+"/sso-login", `{"source_profile":"corp"}`)
+	if code != 200 || body["state"] != "waiting" {
+		t.Fatalf("%d %v", code, body)
+	}
+	if !slices.Contains(a.svc.calls, "sso:corp") {
+		t.Fatalf("the host was not asked to sign in corp: %v", a.svc.calls)
+	}
+}
+
 func TestSSOLoginUnavailable(t *testing.T) {
 	a := newAWSRoutes(t)
 	a.svc.ssoErr = &SSOLoginError{Command: "aws sso login --profile p", Err: errors.New("the aws CLI is not on the daemon's PATH")}

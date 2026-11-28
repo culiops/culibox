@@ -322,8 +322,14 @@ function credElevateText(el) {
 
 // credAWSActions: what an AWS entry's row offers besides Edit and Delete. `use`: add the connection to a Box profile; a
 // config.json connection included, because the change is to the profile, not to the connection. Each field is read on its own.
+// `signin`: the connection is not signed in (never, or expired) and its source profile is one the host's sign-in route takes
+// (the route's own rule: letters, digits . _ -, 1-64, no leading dash).
 function credAWSActions(e) {
-  return { use: !!e && e.kind === "aws" && e.status === "ok" };
+  const ok = !!e && e.kind === "aws" && e.status === "ok";
+  const state = ok && e.signin ? e.signin.state : "";
+  const sp = ok ? e.source_profile : "";
+  const profileOK = typeof sp === "string" && /^[A-Za-z0-9._-]{1,64}$/.test(sp) && !sp.startsWith("-");
+  return { use: ok, signin: ok && (state === "never" || state === "expired") && profileOK };
 }
 
 const CRED_USE_LABEL = "Use in profile\u2026";
@@ -389,6 +395,9 @@ function credTableRow(key, e) {
     // The third cell is the sign-in state, not the config's status (#141): "Ready" there meant only "the entry parses".
     const si = credSignIn(e, new Date());
     const st = { text: si.text, cls: si.cls, kind: "st", sub: si.sub };
+    // A connection that is not signed in has its own Sign in button in this cell, so the "Edit, then Check" hint and the host
+    // command are not repeated under it (the phone card still shows them: it draws credSignIn's sub).
+    if (credAWSActions(e).signin) { st.sub = ""; st.action = { id: "signin", label: "Sign in" }; }
     // "Use in profile…" sits in the cell it acts on (the profiles that use this connection), so the actions column stays Edit / Delete.
     const usedAws = credAWSActions(e).use ? Object.assign({}, used, { action: { id: "use", label: CRED_USE_LABEL } }) : used;
     return {
@@ -1258,6 +1267,12 @@ function credAWSCard(e) {
     }
   }
   // "Use in profile…" is the desktop page's (a narrow page draws cards); the phone's card is as it was.
+  if (credPageMode() && credAWSActions(e).signin) {
+    const si = credCellAction({ id: "signin", label: "Sign in" }, e, null);
+    if (si) body.push(si);
+    const sso = credRowSignInPanel(e);
+    if (sso) body.push(sso);
+  }
   if (credPageMode() && credAWSActions(e).use) {
     const use = credCellAction({ id: "use", label: CRED_USE_LABEL }, e, null);
     if (use) body.push(use);
@@ -1527,6 +1542,8 @@ function credTable(g) {
       box.appendChild(credEl("div", "remedy", CRED_D4_REMEDY));
       ex.appendChild(box);
     }
+    const sso = credRowSignInPanel(r.entry);
+    if (sso) credEntryExtra(tb).appendChild(sso);
     const use = credUsePanel(r.entry);
     if (use) credEntryExtra(tb).appendChild(use);
     table.appendChild(tb);
@@ -3323,6 +3340,109 @@ function awsDelete(entry, reload, btn) {
   card.appendChild(box);
 }
 
+// --- Sign in from an AWS connection's row (desktop page only) --------------------------------------------------------------
+//
+// The same device sign-in the New session dialog starts (spawnSignIn), kept per source profile: two connections on one profile
+// share one flow and both show it. credRowSSO maps a profile to what ssoFlowNodes draws ({ st }, { state: "cmd", command } or
+// { state: "gone", msg }); credRowSSOStarting holds the profiles whose start request is out. credRowGen counts closes of
+// Settings: a start or a watch belongs to the generation it began in, so one from a closed (or closed and reopened) page never
+// writes into the next. A tick repaints only this profile's panels (.cred-sso), never the page: a full repaint would drop an
+// open delete confirmation, the Use panel's focus and a typed filter. The page is read again once, when the sign-in is done.
+const credRowSSO = new Map();
+const credRowSSOStarting = new Set();
+const credRowSSOTimers = new Set();
+let credRowGen = 0;
+let credRowSSOHooked = false;
+
+function credRowSSOReset() {
+  credRowGen++;
+  credRowSSO.clear();
+  credRowSSOStarting.clear();
+  for (const id of credRowSSOTimers) clearInterval(id);
+  credRowSSOTimers.clear();
+}
+
+// credRowSSOWaiting: a sign-in for the profile has begun and is still in progress. A finished one, a host command and a gone
+// flow are not: Sign in or Try again may start another.
+function credRowSSOWaiting(profile) {
+  const f = credRowSSO.get(profile);
+  return !!(f && f.st && f.st.state !== "ok" && f.st.state !== "failed");
+}
+
+// credRowSSONodes: what the profile's panels hold now.
+function credRowSSONodes(profile) {
+  if (credRowSSOStarting.has(profile)) return [awsEl("p", "hint", "Starting the sign-in\u2026")];
+  const f = credRowSSO.get(profile);
+  if (!f) return [];
+  if (f.state === "gone") return f.msg ? [awsEl("p", "hint", f.msg)] : [];
+  return ssoFlowNodes(f, profile, () => credRowSignIn(profile));
+}
+
+// credRowSignInPanel: the holder under a row that offers Sign in, once a flow for its profile exists. null otherwise.
+function credRowSignInPanel(entry) {
+  if (!credPageMode() || !credAWSActions(entry).signin) return null;
+  const p = entry.source_profile;
+  if (!credRowSSOStarting.has(p) && !credRowSSO.has(p)) return null;
+  const box = credEl("div", "cred-sso");
+  box.dataset.ssoProfile = p;
+  box.setAttribute("role", "group");
+  box.setAttribute("aria-label", "Sign in to " + p);
+  box.replaceChildren(...credRowSSONodes(p));
+  return box;
+}
+
+// credRowSSOPaint: redraw this profile's panels in place. With `draw`, when none is on the page yet (a press, or a page that
+// was held back from repainting) the page is drawn once so the panel appears; a poll tick never does that.
+function credRowSSOPaint(profile, draw) {
+  const host = document.getElementById("creds-body");
+  let n = 0;
+  if (host) {
+    for (const h of host.querySelectorAll(".cred-sso")) {
+      if (h.dataset.ssoProfile !== profile) continue;
+      h.replaceChildren(...credRowSSONodes(profile));
+      n++;
+    }
+  }
+  if (!n && draw && credView) renderCredentials(credView);
+}
+
+// credRowSignIn: start the device sign-in for a source profile from its row. Ignored while its start is out or its sign-in is
+// still waiting. When it ends "ok" the flow is dropped and the credentials are read again, so every row on the profile says
+// "Signed in" from the host's own cache.
+async function credRowSignIn(profile) {
+  if (!credPageMode()) return; // the Sign in button is the desktop page's: no start, no watch on the phone
+  if (credRowSSOStarting.has(profile) || credRowSSOWaiting(profile)) return;
+  if (!credRowSSOHooked) {
+    const dlg = document.getElementById("settings-modal");
+    if (dlg && typeof dlg.addEventListener === "function") {
+      dlg.addEventListener("close", credRowSSOReset);
+      credRowSSOHooked = true;
+    }
+  }
+  const gen = credRowGen;
+  credRowSSOStarting.add(profile);
+  credRowSSOPaint(profile, true);
+  const r = await ssoSourceStart(profile);
+  if (gen !== credRowGen) return;
+  credRowSSOStarting.delete(profile);
+  if (r.error) {
+    credRowSSO.set(profile, { state: "gone", msg: awsErrText(r.error) });
+  } else {
+    credRowSSO.set(profile, r);
+    if (r.st) {
+      const id = ssoSourceWatch(profile, {
+        alive: () => gen === credRowGen,
+        onState: (v) => { credRowSSO.set(profile, v); credRowSSOPaint(profile); },
+        // The panel keeps its "Signed in as ..." line until the reload below replaces the page.
+        onEnd: (s) => { if (s === "ok") { credRowSSO.delete(profile); loadCredentials(); } },
+        onStop: (t) => credRowSSOTimers.delete(t),
+      });
+      credRowSSOTimers.add(id);
+    }
+  }
+  credRowSSOPaint(profile, true);
+}
+
 // --- "Use in profile…" on an AWS connection (desktop page only) ------------------------------------------------------
 //
 // One panel at a time, under the connection's row (or in its card on a narrow page). It names what the profile's sessions
@@ -3484,7 +3604,7 @@ function credUsePanel(entry) {
 
 (function awsWire() {
   if (typeof document === "undefined") return;
-  credActionHandlers.aws = { add: () => awsOpenAdd(), edit: (entry) => awsOpenEdit(entry), delete: awsDelete, use: (entry) => credUseOpen(entry) };
+  credActionHandlers.aws = { add: () => awsOpenAdd(), edit: (entry) => awsOpenEdit(entry), delete: awsDelete, use: (entry) => credUseOpen(entry), signin: (entry) => credRowSignIn(entry.source_profile) };
   const on = (id, fn) => { const e = document.getElementById(id); if (e) e.onclick = awsUnlessOff(e, fn); };
   on("aws-check-all", () => awsCheckAll());
   on("aws-save", () => awsSaveAll());

@@ -90,13 +90,24 @@ test("credSignIn: an entry whose config is not ok keeps the config status, whate
 
 test("credTableRows aws: the third cell is the sign-in state, or the config status when the config is not ok", () => {
   const rows = credTableRows({ key: "aws", entries: [
-    awsE("a", { signin: sin("never") }),
-    awsE("b", { signin: sin("expired") }),
-    awsE("c", { status: "invalid" }),
+    awsE("a", { source_profile: "corp", signin: sin("never") }),
+    awsE("b", { source_profile: "corp", signin: sin("expired") }),
+    awsE("c", { status: "invalid", source_profile: "corp" }),
   ] });
   assert.deepStrictEqual(rows.map((r) => [r.cells[2].kind, r.cells[2].text, r.cells[2].cls]),
     [["st", "Not signed in", "idle"], ["st", "Sign-in expired", "locked"], ["st", "Invalid", "invalid"]]);
-  assert.match(rows[0].cells[2].sub, /Edit/);
+  // The table row has its own Sign in button, so the "Edit, then Check" hint is gone (the phone card keeps it: see credSignIn).
+  assert.strictEqual(rows[0].cells[2].sub, "");
+  assert.deepStrictEqual(rows[0].cells[2].action, { id: "signin", label: "Sign in" });
+  assert.deepStrictEqual(rows[1].cells[2].action, { id: "signin", label: "Sign in" });
+  assert.strictEqual(rows[1].cells[2].sub, "");
+  assert.strictEqual(rows[2].cells[2].action, undefined, "an entry whose config is not ok has none");
+});
+
+test("credTableRows aws: a signed-in row keeps its until line and has no Sign in action", () => {
+  const rows = credTableRows({ key: "aws", entries: [awsE("a", { source_profile: "corp", signin: sin("signed_in", { until: "2999-01-01T12:00:00Z" }) })] });
+  assert.strictEqual(rows[0].cells[2].action, undefined);
+  assert.match(rows[0].cells[2].sub, /^until /);
 });
 
 test("credAWSCard: the phone card shows the same sign-in state as the table", () => {

@@ -1305,6 +1305,20 @@ test("credAWSActions: use is offered for an ok AWS entry, config.json ones inclu
   assert.strictEqual(credAWSActions(null).use, false);
 });
 
+test("credAWSActions: signin is offered for an ok AWS entry that is not signed in or whose sign-in expired, on a usable source profile", () => {
+  const e = (over) => ({ kind: "aws", status: "ok", source: "web", source_profile: "corp", signin: { state: "never" }, ...over });
+  assert.strictEqual(credAWSActions(e()).signin, true);
+  assert.strictEqual(credAWSActions(e({ signin: { state: "expired" } })).signin, true);
+  assert.strictEqual(credAWSActions(e({ source: "config" })).signin, true, "a config.json connection signs in too");
+  for (const state of ["signed_in", "renewable", "no_profile", "", "unknown"]) assert.strictEqual(credAWSActions(e({ signin: { state } })).signin, false, state);
+  assert.strictEqual(credAWSActions(e({ signin: undefined })).signin, false);
+  for (const sp of ["", "-x", "a b", "a/b", "x".repeat(65), undefined, 7]) assert.strictEqual(credAWSActions(e({ source_profile: sp })).signin, false, String(sp));
+  assert.strictEqual(credAWSActions(e({ source_profile: "x".repeat(64) })).signin, true);
+  assert.strictEqual(credAWSActions(e({ status: "invalid" })).signin, false);
+  assert.strictEqual(credAWSActions(e({ kind: "token" })).signin, false);
+  assert.strictEqual(credAWSActions(null).signin, false);
+});
+
 test("credUseChoices: only an editable Box profile that is not at its limit is ok, each other one says why", () => {
   const conns = (n) => Array.from({ length: n }, (_, i) => "c" + i);
   const profiles = [
