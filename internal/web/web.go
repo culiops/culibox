@@ -225,6 +225,11 @@ type Server struct {
 	CredAWS       AWSCredService
 	CredAudit     CredRecorder
 	credLimit     callLimiter
+	// CredGitHub lists the repositories a GitHub App's installation reaches
+	// (the "Choose from GitHub" route): nil when no broker is running, never
+	// a typed nil. ghLimit is its own 10/min budget, apart from AWS's.
+	CredGitHub GitHubAppService
+	ghLimit    callLimiter
 
 	// Analytics serves the token/prompt analytics endpoints and view. Nil → the
 	// feature is disabled: no routes registered, no data shown.

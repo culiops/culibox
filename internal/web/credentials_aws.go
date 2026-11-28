@@ -224,9 +224,14 @@ func decodeBytesStrict(raw []byte, dst any) bool {
 // credAudit appends one AWS-setup row. A row that cannot be written stops the
 // call it describes.
 func (s *Server) credAudit(w http.ResponseWriter, action, detail string) bool {
+	return s.credAuditKind(w, credfile.KindAWS, action, detail)
+}
+
+// credAuditKind is credAudit for a row of the given credential kind.
+func (s *Server) credAuditKind(w http.ResponseWriter, kind, action, detail string) bool {
 	var err error = errors.New("no audit recorder is wired")
 	if s.CredAudit != nil {
-		err = s.CredAudit.RecordCred(broker.CredEvent{Action: action, Kind: credfile.KindAWS, Actor: storeActor, Detail: detail})
+		err = s.CredAudit.RecordCred(broker.CredEvent{Action: action, Kind: kind, Actor: storeActor, Detail: detail})
 	}
 	if err != nil {
 		log.Printf("credentials: audit %s: %v", action, err)
@@ -248,9 +253,14 @@ func (s *Server) credLimited(w http.ResponseWriter) bool {
 
 // writeRateLimited answers 429 with Retry-After rounded up to whole seconds.
 func writeRateLimited(w http.ResponseWriter, wait time.Duration) {
+	writeRateLimitedFor(w, wait, "AWS")
+}
+
+// writeRateLimitedFor is writeRateLimited for the calls of one service (what).
+func writeRateLimitedFor(w http.ResponseWriter, wait time.Duration, what string) {
 	secs := max(int((wait+time.Second-1)/time.Second), 1)
 	w.Header().Set("Retry-After", strconv.Itoa(secs))
-	writeErr(w, http.StatusTooManyRequests, fmt.Sprintf("too many AWS calls: try again in %d seconds", secs))
+	writeErr(w, http.StatusTooManyRequests, fmt.Sprintf("too many %s calls: try again in %d seconds", what, secs))
 }
 
 func writeNoBroker(w http.ResponseWriter) {

@@ -1008,9 +1008,10 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 		StorePlaintextCopies: ptCopies,
 		SeccompProbe:         seccompProbe,
 
-		Creds:     creds,
-		CredAWS:   credAWS,
-		CredAudit: storeAudit,
+		Creds:      creds,
+		CredAWS:    credAWS,
+		CredAudit:  storeAudit,
+		CredGitHub: githubServiceFor(brokerSvc),
 
 		Version: version,
 		Commit:  buildCommit(),

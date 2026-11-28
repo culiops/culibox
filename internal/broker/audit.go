@@ -330,6 +330,9 @@ const (
 	CredChecked       = "aws_checked"
 	CredSSOStarted    = "aws_sso_started"
 	CredSSOResult     = "aws_sso_result"
+	// CredGitHubReposListed records a listing of the repositories a GitHub
+	// App's installation reaches (Detail "<app> <owner>").
+	CredGitHubReposListed = "github_repos_listed"
 	// CredHostOwnLogin records a Host session started on this machine's own
 	// GitHub and/or AWS login instead of the credential binding (#375).
 	CredHostOwnLogin = "host_own_login"

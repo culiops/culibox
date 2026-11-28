@@ -101,6 +101,16 @@ func awsServiceFor(b *brokerService, rec web.CredRecorder) (web.BaseRoleChecker,
 	return svc, svc
 }
 
+// githubServiceFor is the GitHub App service for a running broker: untyped nil
+// with no broker or no App minter, so the route reads "no broker" instead of
+// calling through a typed nil.
+func githubServiceFor(b *brokerService) web.GitHubAppService {
+	if b == nil || b.GitHub == nil {
+		return nil
+	}
+	return b.GitHub
+}
+
 // Check mints the base role the way a spawn does (the same session policy,
 // under a throwaway "check-" session name) and has the role simulate its own
 // write access: broker.ProbeRole, behind a timeout.
