@@ -2850,6 +2850,22 @@
   .sr-own-note { font-size: var(--t-sm); line-height: var(--lh-sm); color: var(--amber); }
   #spawn-reach code { font-family: var(--font-mono); font-size: var(--t-xs); }
   .sr-row.tone-warn .sr-v { color: var(--amber); }
+  /* U3: an AWS row's sign-in line and Sign in, after the value; wraps with it. Amber only for "needs you" (expired, ends
+     within 15 minutes); the rest is muted status text. */
+  #spawn-reach .sr-signin { display: inline-block; white-space: nowrap; margin-left: var(--sp-2); font-size: var(--t-sm); line-height: var(--lh-sm); color: var(--muted); }
+  #spawn-reach .sr-signin.tone-warn { color: var(--amber); }
+  #spawn-reach .sr-signin-btn { margin-left: var(--sp-2); vertical-align: baseline; }
+  /* The flow under the row: the Credentials screen's sign-in pieces (.ssopanel, .ssocode, .hint, .cmd, .l, .lnk, .bdg), whose
+     rules there are scoped to #creds, restated here. It spans both grid columns. */
+  #spawn-reach .sr-ssoflow { grid-column: 1 / -1; display: flex; flex-direction: column; gap: var(--sp-1); padding: var(--sp-2) var(--sp-3); border: 1px solid var(--line); border-radius: var(--r-card); background: var(--raise); }
+  #spawn-reach .ssopanel { display: flex; flex-direction: column; gap: var(--sp-1); }
+  #spawn-reach .sr-ssoflow .hint { margin: 0; font-size: var(--t-sm); line-height: var(--lh-sm); color: var(--muted); overflow-wrap: anywhere; }
+  #spawn-reach .ssocode { font-family: var(--font-mono); font-size: var(--t-lg); letter-spacing: .12em; font-weight: 700; color: var(--fg); }
+  #spawn-reach .cmd { font-family: var(--font-mono); font-size: var(--t-xs); overflow-wrap: anywhere; color: var(--fg); }
+  #spawn-reach .sr-ssoflow .l { display: flex; flex-wrap: wrap; gap: var(--sp-1) var(--sp-2); align-items: baseline; font-size: var(--t-sm); line-height: var(--lh-sm); overflow-wrap: anywhere; }
+  #spawn-reach .sr-ssoflow .l.ok { color: var(--ok); }
+  #spawn-reach .sr-ssoflow a.lnk { color: var(--accent); text-decoration: underline; cursor: pointer; overflow-wrap: anywhere; }
+  #spawn-reach .sr-ssoflow .bdg.prod { color: var(--red); font-weight: 600; }
   .sr-prod {
     margin: 0 6px; padding: 0 5px; border: 1px solid var(--red); border-radius: var(--r-chip);
     font-size: var(--t-xs); font-weight: 600; letter-spacing: .05em; color: var(--red);

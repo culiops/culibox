@@ -407,6 +407,8 @@ function reachWorkHome(p, repo) {
 // is for PROD and write only (the PROD flag, full access), a host session is told
 // in words.
 // Reads, Imports and Domains come after Tokens; on host there are none of them.
+// signin (an AWS row only, never "this machine's login"): reachSignIn's line for that connection, read at x.nowMs
+// (a number, else Date.now()).
 // #375: the per-kind choice on a Host session. A kind is offered when the profile binds it (tokens always go through the
 // binding, so they never are). GitHub carries a note when its binding cannot push.
 const OWN_LOGIN_BINDING = "Use the binding";
@@ -453,6 +455,7 @@ function reachRows(o) {
 
   // #375: on Host only, a kind on this machine's login is one row saying so (no connection, no full-access part).
   const own = x.tier === "host" && Array.isArray(x.ownLogin) ? x.ownLogin : [];
+  const nowMs = typeof x.nowMs === "number" ? x.nowMs : Date.now();
   let ownAws = false;
   for (const it of m.cloud.filter((i) => i.kind === "AWS" || i.kind === "Old-style AWS")) {
     if (own.includes("aws")) {
@@ -469,6 +472,8 @@ function reachRows(o) {
     const row = { k: "AWS", id: "aws", v, name: it.name };
     if (f.prod) row.prod = true;
     if (f.fullAccess) row.danger = spawnFullText(); // the server's full_access only
+    const signin = reachSignIn(it.name, x.creds, nowMs);
+    if (signin) row.signin = signin;
     rows.push(row);
   }
 
@@ -495,6 +500,21 @@ function reachRows(o) {
   }
   if (m.store) rows.push({ k: "Store", id: "store", v: m.store.v, tone: m.store.tone });
   return rows;
+}
+
+// reachSignIn: the sign-in line of one AWS connection in the reach box, from the credentials list's entry of that
+// name. Null when there is no list, no such entry, or its config is not "ok" (a broken connection has no sign-in worth
+// offering). `profile` is the source profile Sign in would start; with none there is nothing to sign in to, so
+// needsSignIn is false whatever the state says.
+//  -> null | { text, tone, needsSignIn, profile }
+function reachSignIn(name, creds, nowMs) {
+  const list = creds && Array.isArray(creds.aws) ? creds.aws : [];
+  const entry = list.find((a) => a && a.name === name);
+  if (!entry || entry.status !== "ok") return null;
+  const w = spawnDep("ssoSignInWhen", "./elevation.js")(entry.signin, nowMs);
+  if (!w) return null;
+  const profile = typeof entry.source_profile === "string" ? entry.source_profile : "";
+  return { text: w.text, tone: w.tone, needsSignIn: w.needsSignIn && profile !== "", profile };
 }
 
 // pickSpawnProfile: the profile the dialog opens on. The last used one when it
@@ -662,5 +682,5 @@ function spawnNamePlaceholder(cwd) {
 }
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { OWN_LOGIN_BINDING, OWN_LOGIN_MACHINE, OWN_LOGIN_VALUE, ownLoginNoPush, ownLoginChoices, spawnIsShellProfile, profileTouchLine, profileKind, reachRows, reachModel, pickSpawnProfile, pickSpawnCwd, spawnCwdChoice, spawnCwdReselect, spawnGroupHolds, spawnBoxOwnedHit, spawnBoxOwnedLine, spawnWsNoteFor, spawnAcctHint, spawnNamePlaceholder, spawnHotkeyAction, spawnStoreLocked, spawnTierOf, ghReachValue, spawnNeedsBox, spawnBoxGate, spawnReachNeedsBox, spawnBoxRefusalLine };
+  module.exports = { OWN_LOGIN_BINDING, OWN_LOGIN_MACHINE, OWN_LOGIN_VALUE, ownLoginNoPush, ownLoginChoices, spawnIsShellProfile, profileTouchLine, profileKind, reachRows, reachSignIn, reachModel, pickSpawnProfile, pickSpawnCwd, spawnCwdChoice, spawnCwdReselect, spawnGroupHolds, spawnBoxOwnedHit, spawnBoxOwnedLine, spawnWsNoteFor, spawnAcctHint, spawnNamePlaceholder, spawnHotkeyAction, spawnStoreLocked, spawnTierOf, ghReachValue, spawnNeedsBox, spawnBoxGate, spawnReachNeedsBox, spawnBoxRefusalLine };
 }

@@ -257,6 +257,35 @@ function ssoCard(s, st) {
   };
 }
 
+// ssoSignInWhen: the line the New session reach box writes under an AWS connection about its source profile's
+// sign-in (`signin` is the {state, until?} the credentials list carries), and whether to offer Sign in. Null for a
+// state with nothing useful to say (not an SSO profile, could not be read, or one this page does not know): no
+// line is better than a wrong one. An expiry already past reads "may have expired" (the cache is a local read, so
+// the time is the cache's word, not AWS's), never a negative count.
+//  -> null | { text, tone: "ok" | "warn" | "", needsSignIn }
+function ssoSignInWhen(signin, nowMs) {
+  const state = signin && typeof signin.state === "string" ? signin.state : "";
+  const line = (text, tone, needsSignIn) => ({ text, tone, needsSignIn });
+  switch (state) {
+    case "signed_in": {
+      const t = typeof signin.until === "string" && signin.until !== "" ? Date.parse(signin.until) : NaN;
+      if (!Number.isFinite(t)) return line("signed in", "ok", false);
+      const mins = Math.ceil((t - nowMs) / 60000);
+      if (mins <= 0) return line("may have expired", "warn", true);
+      if (mins <= 15) return line("expires in " + mins + " min", "warn", true);
+      if (mins <= 60) return line("expires in " + mins + " min", "ok", false);
+      const at = elevHHMM(signin.until);
+      return line(at ? "signed in until " + at : "signed in", "ok", false);
+    }
+    case "expired": return line("expired", "warn", true);
+    case "never": return line("not signed in", "warn", true);
+    case "renewable": return line("renews on use", "", false);
+    case "incomplete": return line("SSO profile incomplete", "warn", false);
+    case "no_profile": return line("profile not in the AWS config", "warn", false);
+    default: return null;
+  }
+}
+
 // dropToast: after a Drop, when do the credentials already issued stop working.
 function dropToast(view) {
   const t = view && view.last_valid ? elevHHMM(view.last_valid) : "";
@@ -266,5 +295,5 @@ function dropToast(view) {
 }
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { connPickerKind, grantPanel, grantBody, grantErrorText, dropErrorText, elevGrant, elevDrop, trustedSSOURL, ssoCard, dropToast, ssoLoginOf, ssoCommandOf, ssoSignInName };
+  module.exports = { connPickerKind, grantPanel, grantBody, grantErrorText, dropErrorText, elevGrant, elevDrop, trustedSSOURL, ssoCard, dropToast, ssoLoginOf, ssoCommandOf, ssoSignInName, ssoSignInWhen };
 }
