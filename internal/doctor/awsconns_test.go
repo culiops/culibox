@@ -89,7 +89,7 @@ func TestDoctorAWSConnLines(t *testing.T) {
 	want := map[string][2]string{
 		"aws-connection staging": {Pass, "source_profile corp-sso ok; sso valid; elevate no"},
 		"aws-connection prod":    {Pass, "source_profile corp-sso ok; sso valid; elevate yes"},
-		"aws-connection gone":    {Fail, "source_profile no-such-profile missing; sso n/a; elevate no"},
+		"aws-connection gone":    {Fail, "source_profile no-such-profile missing; sso n/a; elevate no; fix: create it with `aws configure sso --profile no-such-profile`, or edit the connection in Settings › Credentials to use one of this machine's 2 AWS profiles (list them: `aws configure list-profiles`)"},
 		"aws-connection old":     {Pass, "source_profile legacy ok; sso n/a; elevate no"},
 	}
 	for k, w := range want {
@@ -132,6 +132,50 @@ func TestDoctorAWSConnNoCLI(t *testing.T) {
 	rs := noBase(checkAWSConns(context.Background(), c, nil, nil, failRunner{}, noneProbe))
 	if len(rs) != 1 || rs[0].Status != Warn || !strings.Contains(rs[0].Detail, "cannot check") {
 		t.Errorf("got %v, want one WARN 'cannot check'", rs)
+	}
+	if strings.Contains(rs[0].Detail, "aws configure sso") || strings.Contains(rs[0].Detail, "fix:") {
+		t.Errorf("no aws CLI: the line must claim no missing profile and no fix, got %q", rs[0].Detail)
+	}
+}
+
+func TestDoctorMissingProfileFixNamesNoOtherProfile(t *testing.T) {
+	f := &fakeAWS{profiles: []string{"corp-sso", "acme-org-prod"}}
+	c := config.Config{AWSConnections: []config.AWSConnection{conn("gone", "no-such-profile", false)}}
+	rs := checkAWSConns(context.Background(), c, nil, nil, f, noneProbe)
+	if len(rs) != 2 {
+		t.Fatalf("want the connection line and its base-role line, got %v", rs)
+	}
+	for _, r := range rs {
+		if strings.Contains(r.Detail, "corp-sso") || strings.Contains(r.Detail, "acme-org-prod") {
+			t.Errorf("%s names another profile of this machine: %q", r.Check, r.Detail)
+		}
+	}
+	if !strings.Contains(rs[0].Detail, "this machine's 2 AWS profiles") || !strings.Contains(rs[0].Detail, "; fix: ") {
+		t.Errorf("the connection line must carry the fix with a count, got %q", rs[0].Detail)
+	}
+	if strings.Contains(rs[1].Detail, "fix:") {
+		t.Errorf("the base-role line must not carry the fix, got %q", rs[1].Detail)
+	}
+}
+
+func TestDoctorMissingProfileFixNoProfiles(t *testing.T) {
+	f := &fakeAWS{profiles: nil}
+	c := config.Config{AWSConnections: []config.AWSConnection{conn("gone", "no-such-profile", false)}}
+	rs := checkAWSConns(context.Background(), c, nil, nil, f, noneProbe)
+	want := "; fix: create it with `aws configure sso --profile no-such-profile` (this machine has no AWS profile yet)"
+	if rs[0].Status != Fail || !strings.HasSuffix(rs[0].Detail, want) {
+		t.Errorf("got %s %q, want a FAIL ending %q", rs[0].Status, rs[0].Detail, want)
+	}
+}
+
+func TestMissingProfileFixRefusesUnsafeName(t *testing.T) {
+	for _, src := range []string{"", "-x", "--profile", "a b", "a;b", strings.Repeat("a", 65), "a`b"} {
+		if got := missingProfileFix(src, 1, "w"); got != "" {
+			t.Errorf("missingProfileFix(%q) = %q, want no fix (the name would be printed in a command)", src, got)
+		}
+	}
+	if got := missingProfileFix("ok.name_1-x", 1, "w"); !strings.Contains(got, "--profile ok.name_1-x`") {
+		t.Errorf("a valid name was refused: %q", got)
 	}
 }
 
@@ -302,7 +346,7 @@ func TestDoctorLegacyBindings(t *testing.T) {
 	if rs[0].Check != "aws-binding a" || rs[0].Status != Pass || !strings.HasPrefix(rs[0].Detail, "base role store-role:") {
 		t.Errorf("a = %v, want the store's role (store overrides the seed)", rs[0])
 	}
-	if rs[1].Check != "aws-binding b" || rs[1].Status != Warn || rs[1].Detail != "base role not checked: source_profile gone missing" {
+	if rs[1].Check != "aws-binding b" || rs[1].Status != Warn || rs[1].Detail != "base role not checked: source_profile gone missing; fix: create it with `aws configure sso --profile gone`, or change the profile's AWS setting in Settings › Profiles to use one of this machine's 1 AWS profile (list them: `aws configure list-profiles`)" {
 		t.Errorf("b = %v", rs[1])
 	}
 }

@@ -107,21 +107,42 @@ type Result struct{ Status, Check, Detail string }
 
 // Run prints every check and returns the exit code: 1 if any check failed.
 func Run(w io.Writer, in Input) int {
+	code, _ := RunFailed(w, in)
+	return code
+}
+
+// RunFailed is Run that also returns the FAIL rows, with the same redaction
+// the printed lines got, for a caller that shows only what failed.
+func RunFailed(w io.Writer, in Input) (int, []Result) {
 	host, _ := os.Hostname()
-	return runWithHost(w, in, host)
+	return runWithHostFailed(w, in, host)
 }
 
 // runWithHost is Run with the machine's hostname injected, for the tests.
 func runWithHost(w io.Writer, in Input, host string) int {
+	code, _ := runWithHostFailed(w, in, host)
+	return code
+}
+
+func runWithHostFailed(w io.Writer, in Input, host string) (int, []Result) {
+	resolved := ResolveHome(in.Home) // before Checks, as it always was: see ResolveHome
+	return printResults(w, Checks(in), in.Home, resolved, host)
+}
+
+// printResults prints each row as one line, redacted, and returns the exit code
+// (1 if any row failed) and the failed rows as printed.
+func printResults(w io.Writer, rs []Result, home, resolved, host string) (int, []Result) {
 	code := 0
-	resolved := ResolveHome(in.Home)
-	for _, r := range Checks(in) {
-		fmt.Fprintf(w, "%s %s: %s\n", r.Status, r.Check, RedactHomes(r.Detail, in.Home, resolved, host))
+	var failed []Result
+	for _, r := range rs {
+		r.Detail = RedactHomes(r.Detail, home, resolved, host)
+		fmt.Fprintf(w, "%s %s: %s\n", r.Status, r.Check, r.Detail)
 		if r.Status == Fail {
 			code = 1
+			failed = append(failed, r)
 		}
 	}
-	return code
+	return code, failed
 }
 
 // ResolveHome is the home as filepath.EvalSymlinks spells it, or "" when that

@@ -885,3 +885,17 @@ func TestDoctor_RegistryNothingToCompareIsInfo(t *testing.T) {
 		t.Fatalf("registry row:\n%s", out)
 	}
 }
+
+func TestPrintResultsReturnsRedactedFailRows(t *testing.T) {
+	var b strings.Builder
+	code, failed := printResults(&b, []Result{{Pass, "a", "fine"}, {Fail, "b", "/home/u/x"}}, "/home/u", "", "")
+	if code != 1 {
+		t.Errorf("code = %d, want 1", code)
+	}
+	if len(failed) != 1 || failed[0] != (Result{Fail, "b", "~/x"}) {
+		t.Errorf("failed = %v, want only the redacted FAIL row", failed)
+	}
+	if n := strings.Count(b.String(), "\n"); n != 2 {
+		t.Errorf("printed %d lines, want 2: %q", n, b.String())
+	}
+}

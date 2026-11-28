@@ -3,7 +3,9 @@ package doctor
 import (
 	"context"
 	"fmt"
+	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -185,8 +187,11 @@ func checkAWSConnsGate(ctx context.Context, c config.Config, stored []config.Age
 		if conn.Elevate != nil {
 			elevate = "yes"
 		}
-		out = append(out, Result{status, "aws-connection " + conn.Name,
-			"source_profile " + src + " " + srcState + "; sso " + state + "; elevate " + elevate})
+		detail := "source_profile " + src + " " + srcState + "; sso " + state + "; elevate " + elevate
+		if srcState == "missing" {
+			detail += missingProfileFix(src, len(have), "edit the connection in Settings › Credentials")
+		}
+		out = append(out, Result{status, "aws-connection " + conn.Name, detail})
 		if conn.SSODirect() {
 			out = append(out, gateLine("aws-connection "+conn.Name+" read-only gate", conn.AWSBinding, conn.Name, conn.FullAccessAck, skip))
 			continue
@@ -197,7 +202,8 @@ func checkAWSConnsGate(ctx context.Context, c config.Config, stored []config.Age
 		skip := ""
 		if cliOK {
 			if !have[p.AWS.SourceProfile] {
-				skip = "source_profile " + p.AWS.SourceProfile + " missing"
+				skip = "source_profile " + p.AWS.SourceProfile + " missing" +
+					missingProfileFix(p.AWS.SourceProfile, len(have), "change the profile's AWS setting in Settings › Profiles")
 			} else if ssoState(p.AWS.SourceProfile) == "expired" {
 				skip = "sso expired"
 			}
@@ -212,6 +218,30 @@ func checkAWSConnsGate(ctx context.Context, c config.Config, stored []config.Age
 		out = append(out, *storeLine)
 	}
 	return out
+}
+
+// sourceProfileInCommand is what a source profile name must match to be printed
+// inside a command: the config's own rule, and no leading dash (the CLI would
+// read it as a flag).
+var sourceProfileInCommand = regexp.MustCompile(`^[A-Za-z0-9._][A-Za-z0-9._-]{0,63}$`)
+
+// missingProfileFix is the sentence appended to a missing source_profile line:
+// create the profile, or use one this machine already has. It names only src
+// (the entry's own profile) and counts the others, so the doctor output stays
+// safe to paste. An src that is not a plain profile name gets no fix, since it
+// would be printed inside a command.
+func missingProfileFix(src string, n int, where string) string {
+	if !sourceProfileInCommand.MatchString(src) {
+		return ""
+	}
+	create := "; fix: create it with `aws configure sso --profile " + src + "`"
+	switch {
+	case n <= 0:
+		return create + " (this machine has no AWS profile yet)"
+	case n == 1:
+		return create + ", or " + where + " to use one of this machine's 1 AWS profile (list them: `aws configure list-profiles`)"
+	}
+	return create + ", or " + where + " to use one of this machine's " + strconv.Itoa(n) + " AWS profiles (list them: `aws configure list-profiles`)"
 }
 
 // legacyBindings is every profile with an inline AWS binding, sorted by name:
