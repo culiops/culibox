@@ -593,8 +593,9 @@ function pickSpawnCwd(o) {
 
 // spawnWsNoteFor: the help line under the Workspace field while it still holds what the dialog opened on (frames
 // M4.1 and M4.2): "Last used · 48 project roots · type to filter · ↵ to pick", "From the profile · type to
-// filter · ↵ to pick" (no count: the profile named the folder, the roots are not what is being offered), and the
-// plain caption for a default. "group" (a group header's +) names the folder's last segment: the field shows the full path.
+// filter · ↵ to pick" (no count: the profile named the folder, the roots are not what is being offered),
+// "Default workspace · type to filter · ↵ to pick" (source "config": the configured default workspace, no count
+// either), and the plain caption for a default. "group" (a group header's +) names the folder's last segment: the field shows the full path.
 function spawnWsNoteFor(source, count, cwd) {
   const idle = spawnDep("spawnWsIdleNote", "./dirpicker.js");
   if (source === "group") {

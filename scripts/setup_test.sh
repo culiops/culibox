@@ -587,8 +587,9 @@ case_upgrade_configured_restart_fails() {
   installed v0.0.1
   STUB_CONFIGURED_RC=0 STUB_SERVICE_RC=1 run_setup
   ok_rc "a restart that fails does not fail the upgrade"
-  says "the service was not restarted (see above)" "it says the service was not restarted"
-  says "culibox service install" "it prints the install hint"
+  says "the service did not restart cleanly (see above)" "it says the service did not restart cleanly"
+  says "check its log" "it points at the service log"
+  says "$C/home/.local/bin/culibox\" service install" "it prints the install hint with the installed binary path"
   init_not_run "init does not run"
   ran "doctor" "doctor runs"
 }

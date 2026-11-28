@@ -513,7 +513,7 @@ restart_culibox() {
       note "its first start backs up the data root and logs how to restore it (docs/UPGRADING.md)"
       ;;
     *)
-      note "the service was not restarted (see above); to restart it on this culibox, run: culibox service install"
+      note "the service did not restart cleanly (see above); check its log, or run: \"$BIN\" service install"
       ;;
   esac
 }

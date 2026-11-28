@@ -38,8 +38,7 @@ var ErrSocketPathTooLong = errors.New("the session's socket path is too long for
 func CheckSocketPath(dir, user, id, host string) error {
 	p := SocketPath(dir, user, id, host)
 	if n, lim := len(p), SocketPathLimit(); n > lim {
-		return fmt.Errorf("abduco socket path for session %q is %d bytes, over the %d-byte limit on %s; "+
-			"use a shorter profile name or set abduco_socket_dir to a shorter directory: %w", id, n, lim, runtime.GOOS, ErrSocketPathTooLong)
+		return fmt.Errorf("abduco socket path for session %q is %d bytes, over the %d-byte limit on %s: %w", id, n, lim, runtime.GOOS, ErrSocketPathTooLong)
 	}
 	return nil
 }
