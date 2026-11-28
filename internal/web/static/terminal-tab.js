@@ -505,7 +505,12 @@ class TerminalTab {
     // from an earlier press (see armOsc52). Heard on the document in the capture
     // phase, so a control that cancels its own mousedown cannot hide the press.
     // Removed in dispose(): one listener per live tab, none left behind.
-    this.onDocMouseDown = () => this.dropOsc52Release();
+    // It also records whether this pane already had focus, BEFORE xterm or the
+    // pane's own handler can move it (see armOsc52).
+    this.onDocMouseDown = () => {
+      this.dropOsc52Release();
+      this.hadFocusAtPress = this.paneFocused();
+    };
     document.addEventListener("mousedown", this.onDocMouseDown, true);
     if (this.term.parser && this.term.parser.registerOscHandler) {
       // true = consumed: xterm has no OSC 52 handler of its own to fall back to.
@@ -652,13 +657,34 @@ class TerminalTab {
   // the browser), and the next release anywhere, even a Shift+drag's, must not
   // arm on its behalf. A press in ANOTHER pane or control does the same through
   // the document listener (onDocMouseDown), which runs first on a press here.
+  //
+  // A press that only focuses the pane is not a request to copy: the program
+  // turns mouse reporting on itself, so a click that merely moves focus here (or
+  // activates the browser window) must not open the window. osc52PressArms
+  // decides from the focus the pane had at the press (onDocMouseDown read it
+  // first), the click count and how far the release moved.
   armOsc52(e) {
     this.dropOsc52Release();
+    // Read once and cleared, so a later press cannot reuse it. undefined (no
+    // document listener ran first) falls back to the live state.
+    const hadFocus = this.hadFocusAtPress === undefined ? this.paneFocused() : this.hadFocusAtPress;
+    this.hadFocusAtPress = undefined;
     if (this.replaying() || !osc52Gesture(e, this.term.modes.mouseTrackingMode, IS_MAC)) return;
+    const press = { x: e.clientX, y: e.clientY, detail: e.detail, hadFocus };
     // The release checks again: a press made before a reconnect can end inside
     // the replay it did not see.
-    this.osc52Up = () => { this.osc52Up = null; if (!this.replaying()) this.gestureAt = Date.now(); };
+    this.osc52Up = (ev) => {
+      this.osc52Up = null;
+      if (!this.replaying() && osc52PressArms(press, ev || {})) this.gestureAt = Date.now();
+    };
     document.addEventListener("mouseup", this.osc52Up, { once: true, capture: true });
+  }
+
+  // paneFocused reports whether the user's keyboard focus is in this pane's
+  // terminal inside a focused browser window: the one place that decides it, for
+  // the write (onOsc52) and for the press (onDocMouseDown, armOsc52).
+  paneFocused() {
+    return document.hasFocus() && document.activeElement === this.term.textarea;
   }
 
   // dropOsc52Release forgets a release that a press is still waiting on.
@@ -704,7 +730,7 @@ class TerminalTab {
     const v = osc52Decision(data, {
       now: Date.now(),
       armedAt: this.gestureAt,
-      focused: document.hasFocus() && document.activeElement === this.term.textarea,
+      focused: this.paneFocused(),
       visible: document.visibilityState === "visible" && hasSize(this.termEl.clientWidth, this.termEl.clientHeight),
     });
     if (v.action !== "write") {
@@ -1324,6 +1350,21 @@ function osc52Decision(data, st) {
   return { action: "write", text };
 }
 
+// OSC52_DRAG_PX is how far a release must land from its press to count as a drag
+// rather than a click's jitter (basis: guess, tuned with the host's browser row).
+const OSC52_DRAG_PX = 4;
+
+// osc52PressArms says whether a press osc52Gesture accepted opens the window on
+// its release. press = { x, y, detail, hadFocus }, up = { clientX, clientY };
+// either may lack fields. A press that only focused the pane does not arm,
+// unless it is a double or triple click or the release moved OSC52_DRAG_PX or
+// more: those are a selection, which is what a program copies. A missing
+// coordinate gives NaN, which is not a drag.
+function osc52PressArms(press, up) {
+  if (press.hadFocus === true || press.detail >= 2) return true;
+  return Math.hypot(up.clientX - press.x, up.clientY - press.y) >= OSC52_DRAG_PX;
+}
+
 // osc52Gesture reports whether a user input opens the OSC 52 window. Claude
 // Code copies through OSC 52 only for its own selection, which exists only while
 // it has mouse reporting on (mouseMode, from term.modes), and only at two
@@ -1360,5 +1401,5 @@ function termKeyAction(e, mac, hasSelection) {
 }
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { TerminalTab, openTerminalUrl, termTheme, currentTermTheme, applyTermThemeAll, resizeToSend, makeWebglPool, webglCapFor, webglPool, loadWebgl, dropWebgl, termKeyAction, osc52Decision, osc52Gesture, osc52Lines, osc52HintText, isBrokenMouseReport, resolveTermPath, classifyTermPath, hasSize, cellHeightOf, measureCellHeight, touchScrollStep, installTouchScroll, appOwnsMouse, emitWheel, installSwipe };
+  module.exports = { TerminalTab, openTerminalUrl, termTheme, currentTermTheme, applyTermThemeAll, resizeToSend, makeWebglPool, webglCapFor, webglPool, loadWebgl, dropWebgl, termKeyAction, osc52Decision, osc52Gesture, osc52PressArms, osc52Lines, osc52HintText, isBrokenMouseReport, resolveTermPath, classifyTermPath, hasSize, cellHeightOf, measureCellHeight, touchScrollStep, installTouchScroll, appOwnsMouse, emitWheel, installSwipe };
 }
