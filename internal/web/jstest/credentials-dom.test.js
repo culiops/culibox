@@ -3806,3 +3806,81 @@ test("Use in profile: its done line is a polite live region", async () => {
   const done = usePanel(p).querySelectorAll("p").find((x) => x.textContent === "Added sandbox to p-box.");
   assert.strictEqual(done.getAttribute("aria-live"), "polite");
 });
+
+// --- A connection whose source profile this machine does not have: the fix line, and Change profile -------------------------
+
+const goneEntry = (name, over) => aws(name, { source_profile: "gone-prof", signin: { state: "no_profile" }, ...over });
+const FIX_WEB = "gone-prof is not in this machine's AWS config. Create it with: aws configure sso --profile gone-prof. Or use Change profile to pick one this machine has.";
+const FIX_CFG = "gone-prof is not in this machine's AWS config. Create it with: aws configure sso --profile gone-prof. Or change source_profile in config.json to a profile this machine has.";
+function gonePage(opts, entries, reply) {
+  const p = page({ tab: true, width: 900, ...opts });
+  p.box.reply = reply || (() => ({ profiles: [{ name: "sandbox", kind: "sso", region: "", selectable: true }] }));
+  p.box.renderCredentials(m23View({ aws: entries || [goneEntry("sandbox")] }));
+  return p;
+}
+const changeBtns = (p) => p.byId["creds-body"].querySelectorAll("button").filter((b) => b.textContent === "Change profile");
+
+test("Missing profile: the table row says the two fixes under it and has a Change profile button named for it; a config.json row says the file fix and has no button", () => {
+  const p = gonePage({}, [goneEntry("web-one"), goneEntry("seed-one", { source: "config" })]);
+  const hints = p.byId["creds-body"].querySelectorAll("p.hint").filter((h) => h.closest("div.ctab-ex"));
+  assert.deepStrictEqual(hints.map((h) => h.textContent), [FIX_WEB, FIX_CFG]);
+  const bs = changeBtns(p);
+  assert.deepStrictEqual(bs.map((b) => b.getAttribute("aria-label")), ["Change profile web-one"]);
+  assert.ok(bs[0].parent.parent.cells.indexOf(bs[0].parent) === 2, "in the sign-in cell");
+  assert.strictEqual(p.calls.length, 0, "nothing runs until it is pressed");
+});
+
+test("Missing profile: the fix line sits after the error and the write warning, and the Use panel opens after it", async () => {
+  const p = usePage({}, [goneEntry("sandbox", { error: "boom", base: { state: "writes", actions: ["s3:PutObject"] } })]);
+  const tb = p.byId["creds-body"].querySelectorAll("tbody").find((t) => t.rows[0].cells.length > 4);
+  assert.deepStrictEqual(tb.querySelector(".ctab-ex").children.map((c) => c.className.split(" ")[0]), ["ent-err", "warnbox", "hint"]);
+  tb.rows[0].querySelectorAll("button").find((b) => b.className.includes("c-act") && b.textContent.startsWith("Use")).onclick();
+  await settle();
+  assert.deepStrictEqual(tb.querySelector(".ctab-ex").children.map((c) => c.className.split(" ")[0]), ["ent-err", "warnbox", "hint", "cred-use"]);
+  panelBtn(p, "Cancel").onclick();
+  assert.deepStrictEqual(tb.querySelector(".ctab-ex").children.map((c) => c.className.split(" ")[0]), ["ent-err", "warnbox", "hint"], "closing keeps the fix line");
+});
+
+test("Missing profile: a narrow desktop page draws the line and the button in the card; the phone draws neither", () => {
+  const n = gonePage({ width: 300 });
+  const card = n.byId["creds-body"].querySelector("article");
+  assert.ok(card.querySelectorAll("p.hint").some((h) => h.textContent === FIX_WEB));
+  assert.strictEqual(card.querySelectorAll("button").filter((b) => b.textContent === "Change profile").length, 1);
+  for (const width of [300, 900]) {
+    const ph = gonePage({ asPage: false, width });
+    assert.ok(!ph.byId["creds-body"].textContent.includes("aws configure sso"), "no fix line on the phone");
+    assert.strictEqual(changeBtns(ph).length, 0, "no button on the phone");
+  }
+});
+
+test("Missing profile: a connection that is not missing its profile has no line and no button", () => {
+  const p = gonePage({}, [aws("fine", { source_profile: "corp", signin: { state: "signed_in" } }), goneEntry("bad", { status: "invalid", error: "x" })]);
+  assert.ok(!p.byId["creds-body"].textContent.includes("aws configure sso"));
+  assert.strictEqual(changeBtns(p).length, 0);
+});
+
+test("Missing profile: Change profile opens the edit view on the Source profile field, focused and selected, and its list fills from this machine's profiles", async () => {
+  const p = gonePage();
+  let selected = 0;
+  const pending = p.byId["creds-body"].querySelectorAll("button").filter((b) => b.textContent === "Change profile")[0];
+  const origCreate = p.doc.createElement;
+  p.doc.createElement = (t) => { const n = origCreate(t); if (t === "input") n.select = () => { n.selectedBy = true; selected++; }; return n; };
+  pending.onclick();
+  const input = p.byId["creds-body"].querySelectorAll("input").find((i) => i.id && i.id.endsWith("-source_profile"));
+  assert.ok(input, "the edit view is drawn at once");
+  assert.strictEqual(p.doc.activeElement, input, "focus is on the field");
+  assert.strictEqual(input.value, "gone-prof");
+  assert.ok(input.selectedBy && selected === 1, "its text is selected");
+  assert.ok(!input.readOnly, "editable");
+  await settle();
+  const dl = p.byId["creds-body"].querySelectorAll("datalist").find((d) => d.id === input.attrs.list);
+  assert.deepStrictEqual(dl.children.map((o) => o.value), ["sandbox"]);
+});
+
+test("Missing profile: the ordinary Edit does not take focus", () => {
+  const p = page({ tab: true });
+  p.box.reply = () => ({ profiles: [] });
+  Node.active = null;
+  p.box.awsOpenEdit(editEntry);
+  assert.strictEqual(p.doc.activeElement, null);
+});

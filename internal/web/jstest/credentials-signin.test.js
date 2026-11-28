@@ -4,7 +4,7 @@ const test = require("node:test");
 const assert = require("node:assert");
 const fs = require("node:fs");
 const path = require("node:path");
-const { credSignIn, credTableRows } = require("../static/credentials.js");
+const { credSignIn, credTableRows, credMissingProfileFix, credAWSActions } = require("../static/credentials.js");
 
 const NOW = new Date(2026, 10, 16, 12, 0, 0); // local time, so the clock-time expectations hold in any zone
 const iso = (d) => d.toISOString();
@@ -81,6 +81,42 @@ test("credSignIn: a source profile missing from the AWS config is amber, not rea
   const s = credSignIn({ status: "ok", source_profile: "gone", signin: sin("no_profile") }, NOW);
   assert.deepStrictEqual([s.cls, s.text], ["locked", "Profile not found"]);
   assert.match(s.sub, /gone/);
+});
+
+test("credMissingProfileFix: a web entry is told to create the profile or use Change profile; a config.json one to edit the file", () => {
+  const gone = { status: "ok", source_profile: "gone", signin: sin("no_profile") };
+  assert.strictEqual(credMissingProfileFix({ ...gone, kind: "aws", source: "web" }),
+    "gone is not in this machine's AWS config. Create it with: aws configure sso --profile gone. Or use Change profile to pick one this machine has.");
+  assert.strictEqual(credMissingProfileFix({ ...gone, kind: "aws", source: "config" }),
+    "gone is not in this machine's AWS config. Create it with: aws configure sso --profile gone. Or change source_profile in config.json to a profile this machine has.");
+});
+
+test("credMissingProfileFix: nothing for another state, a config that is not ok, or an entry with no source profile", () => {
+  const web = { kind: "aws", source: "web", source_profile: "corp" };
+  assert.strictEqual(credMissingProfileFix({ ...web, status: "ok", signin: sin("never") }), "");
+  assert.strictEqual(credMissingProfileFix({ ...web, status: "invalid", signin: sin("no_profile") }), "");
+  assert.strictEqual(credMissingProfileFix({ ...web, source_profile: "", status: "ok", signin: sin("no_profile") }), "");
+  assert.strictEqual(credMissingProfileFix({ ...web, status: "ok" }), "");
+  assert.strictEqual(credMissingProfileFix(null), "");
+});
+
+test("credAWSActions: fixprofile is for a web entry whose profile is missing, not a config.json one", () => {
+  const e = (over) => ({ kind: "aws", status: "ok", source: "web", source_profile: "gone", signin: sin("no_profile"), ...over });
+  assert.strictEqual(credAWSActions(e()).fixprofile, true);
+  assert.strictEqual(credAWSActions(e({ source: "config" })).fixprofile, false, "Edit does not change a config.json entry");
+  assert.strictEqual(credAWSActions(e({ signin: sin("never") })).fixprofile, false);
+  assert.strictEqual(credAWSActions(e({ signin: sin("no_profile") })).signin, false, "the two buttons are never both offered");
+});
+
+test("credTableRows aws: a web connection with a missing profile has a Change profile action in the sign-in cell; a config.json one has none", () => {
+  const rows = credTableRows({ key: "aws", entries: [
+    awsE("a", { source_profile: "gone", signin: sin("no_profile") }),
+    awsE("b", { source_profile: "gone", signin: sin("no_profile"), source: "config" }),
+  ] });
+  assert.deepStrictEqual(rows[0].cells[2].action, { id: "fixprofile", label: "Change profile" });
+  assert.strictEqual(rows[0].cells[2].text, "Profile not found");
+  assert.match(rows[0].cells[2].sub, /gone/);
+  assert.strictEqual(rows[1].cells[2].action, undefined);
 });
 
 test("credSignIn: an entry whose config is not ok keeps the config status, whatever the cache says", () => {

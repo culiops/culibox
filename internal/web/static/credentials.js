@@ -323,13 +323,29 @@ function credElevateText(el) {
 // credAWSActions: what an AWS entry's row offers besides Edit and Delete. `use`: add the connection to a Box profile; a
 // config.json connection included, because the change is to the profile, not to the connection. Each field is read on its own.
 // `signin`: the connection is not signed in (never, or expired) and its source profile is one the host's sign-in route takes
-// (the route's own rule: letters, digits . _ -, 1-64, no leading dash).
+// (the route's own rule: letters, digits . _ -, 1-64, no leading dash). `fixprofile`: the source profile is not in this
+// machine's AWS config and the connection is one Edit can change (a web one; a config.json one is changed in the file).
 function credAWSActions(e) {
   const ok = !!e && e.kind === "aws" && e.status === "ok";
   const state = ok && e.signin ? e.signin.state : "";
   const sp = ok ? e.source_profile : "";
   const profileOK = typeof sp === "string" && /^[A-Za-z0-9._-]{1,64}$/.test(sp) && !sp.startsWith("-");
-  return { use: ok, signin: ok && (state === "never" || state === "expired") && profileOK };
+  return { use: ok, signin: ok && (state === "never" || state === "expired") && profileOK, fixprofile: state === "no_profile" && entryActions(e).includes("edit") };
+}
+
+// credMissingProfileFix: the line under a row whose source profile this machine's AWS config does not have: the two ways out.
+// It names only the connection's own profile. "" for any other state, an invalid entry, or an entry with no source_profile.
+function credMissingProfileFix(e) {
+  if (!e || e.status !== "ok" || !e.signin || e.signin.state !== "no_profile" || !e.source_profile) return "";
+  const x = e.source_profile;
+  const other = entryActions(e).includes("edit") ? "Or use Change profile to pick one this machine has." : "Or change source_profile in config.json to a profile this machine has.";
+  return x + " is not in this machine's AWS config. Create it with: aws configure sso --profile " + x + ". " + other;
+}
+
+// credMissingProfileNode: that line as a hint for the desktop page; null on the phone or when there is nothing to say.
+function credMissingProfileNode(e) {
+  const t = credPageMode() ? credMissingProfileFix(e) : "";
+  return t ? credEl("p", "hint", t) : null;
 }
 
 const CRED_USE_LABEL = "Use in profile\u2026";
@@ -400,6 +416,8 @@ function credTableRow(key, e) {
     if (credAWSActions(e).signin) { st.sub = ""; st.action = { id: "signin", label: "Sign in" }; }
     // "Use in profile…" sits in the cell it acts on (the profiles that use this connection), so the actions column stays Edit / Delete.
     const usedAws = credAWSActions(e).use ? Object.assign({}, used, { action: { id: "use", label: CRED_USE_LABEL } }) : used;
+    // A missing profile has its own Change profile button in the same cell (a web connection; a config.json one has the line only).
+    if (credAWSActions(e).fixprofile) st.action = { id: "fixprofile", label: "Change profile" };
     return {
       cells: [
         { text: e.name, mono: true, tag: e.prod ? "PROD" : "", seed: isSeed(e), sub: credElevateText(e.elevate) },
@@ -1115,7 +1133,7 @@ if (typeof module !== "undefined" && module.exports) {
     GH_ROUTE_CHOICES, GH_PAT_SUGGESTION, ghPatValueWarning, GH_APP_HELP, credDeleteText, credColumnCount,
     CRED_TABLE_MIN_WIDTH, credTablesAt, credSignIn, credClock,
     ssoPanelNodes, ssoFlowNodes, ssoSourceStart, ssoSourceWatch, awsSSOStartFailure,
-    credAWSActions, credUseChoices, credBindBody, credUseLine,
+    credAWSActions, credMissingProfileFix, credUseChoices, credBindBody, credUseLine,
   };
 }
 
@@ -1268,6 +1286,12 @@ function credAWSCard(e) {
     }
   }
   // "Use in profile…" is the desktop page's (a narrow page draws cards); the phone's card is as it was.
+  const fix = credMissingProfileNode(e);
+  if (fix) body.push(fix);
+  if (credPageMode() && credAWSActions(e).fixprofile) {
+    const b = credCellAction({ id: "fixprofile", label: "Change profile" }, e, null);
+    if (b) body.push(b);
+  }
   if (credPageMode() && credAWSActions(e).signin) {
     const si = credCellAction({ id: "signin", label: "Sign in" }, e, null);
     if (si) body.push(si);
@@ -1543,6 +1567,8 @@ function credTable(g) {
       box.appendChild(credEl("div", "remedy", CRED_D4_REMEDY));
       ex.appendChild(box);
     }
+    const fix = credMissingProfileNode(r.entry);
+    if (fix) credEntryExtra(tb).appendChild(fix);
     const sso = credRowSignInPanel(r.entry);
     if (sso) credEntryExtra(tb).appendChild(sso);
     const use = credUsePanel(r.entry);
@@ -2193,7 +2219,7 @@ function awsOpenAdd(opts) {
 // awsOpenEdit: the same row for one existing web connection. The read model
 // carries every field a save replaces (egress_allow, s3_read, elevate included),
 // so an edit never drops one it did not show.
-function awsOpenEdit(entry) {
+function awsOpenEdit(entry, opts) {
   const el = entry.elevate || null;
   const row = awsNewRow({
     name: entry.name, source_profile: entry.source_profile || "", role_arn: entry.role_arn || "", region: entry.region || "",
@@ -2211,6 +2237,12 @@ function awsOpenEdit(entry) {
   row.orig = { source_profile: row.source_profile, role_arn: row.role_arn, mode: row.mode, full_access: entry.full_access === true };
   awsFlow = { mode: "edit", rows: [row], profiles: [], selected: new Set(), sso: {}, timers: new Set(), saving: false, msg: "", loadErr: "" };
   awsPaintFlow();
+  // Change profile lands on the field to change, its text selected so typing replaces it (the list fills in once the host answers).
+  const want = opts && opts.focus === "source_profile" && row.inputs && row.inputs.source_profile;
+  if (want) {
+    want.focus();
+    if (typeof want.select === "function") want.select();
+  }
   // The form is drawn at once; its suggestion lists fill when the host's profiles are read. A failure leaves
   // them empty (awsPaintProfiles has no list to show it in on an edit): the fields stay plain free text.
   return awsLoadProfiles(awsFlow);
@@ -2399,6 +2431,7 @@ function awsField(row, key, label, opts) {
   inp.value = row[key] || "";
   inp.autocomplete = "off";
   inp.spellcheck = false;
+  (row.inputs = row.inputs || {})[key] = inp;
   if (o.placeholder) inp.placeholder = o.placeholder;
   if (o.readonly) { inp.readOnly = true; inp.classList.add("ro"); }
   // A suggestion list: a native <datalist>, so the input stays free text. The list is filled by the caller
@@ -3701,7 +3734,7 @@ function credUseNodes(entry, st) {
 
 (function awsWire() {
   if (typeof document === "undefined") return;
-  credActionHandlers.aws = { add: () => awsOpenAdd(), edit: (entry) => awsOpenEdit(entry), delete: awsDelete, use: (entry, tb, btn) => credUseOpen(entry, tb, btn), signin: (entry) => credRowSignIn(entry.source_profile) };
+  credActionHandlers.aws = { add: () => awsOpenAdd(), edit: (entry) => awsOpenEdit(entry), delete: awsDelete, use: (entry, tb, btn) => credUseOpen(entry, tb, btn), signin: (entry) => credRowSignIn(entry.source_profile), fixprofile: (entry) => awsOpenEdit(entry, { focus: "source_profile" }) };
   const on = (id, fn) => { const e = document.getElementById(id); if (e) e.onclick = awsUnlessOff(e, fn); };
   on("aws-check-all", () => awsCheckAll());
   on("aws-save", () => awsSaveAll());
