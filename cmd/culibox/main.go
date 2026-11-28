@@ -944,6 +944,7 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 	linkTrust := linktrust.NewService(dataDir, web.LinkTrustAudit(storeAudit), time.Now)
 
 	srv := &web.Server{
+		ConfigCwd:        cfg.DefaultCwd,
 		Imports:          bundleImports,
 		API:              api,
 		Session:          sess,

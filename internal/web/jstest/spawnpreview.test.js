@@ -1010,11 +1010,24 @@ function captionPage(over) {
     onSpawnCwdChanged: () => { ctx.changed = (ctx.changed || 0) + 1; }, spawnWsNoteFor, spawnWsIdleNote,
     // applyProfileCwd's inputs: the box's text, the remembered last spawn, the roots, the tier, and the pure choice.
     $: (id) => (id === "spawn-ws-input" ? { value: picker.typed === null ? picker.v : picker.typed } : null),
-    loadLastSpawn: () => ctx.last, last: null, workspacesCache: WS, segValue: () => ctx.tier, spawnWhere: () => ({ runtime: ctx.tier }), tier: "host", spawnCwdReselect, spawnGroupHolds,
+    loadLastSpawn: () => ctx.last, last: null, workspacesCache: WS, segValue: () => ctx.tier, spawnWhere: () => ({ runtime: ctx.tier }), tier: "host", spawnCwdReselect, spawnGroupHolds, configCwd: "",
   }, over));
   vm.runInContext("let spawnWsSource = '', spawnWsPrefill = '';\n" + ["setSpawnCwd", "spawnWsCaption", "getCwd", "applyProfileCwd"].map(appFn).join("\n"), ctx);
   return { ctx, picker, state: () => Array.from(vm.runInContext("[spawnWsSource, spawnWsPrefill]", ctx)) };
 }
+
+test("a profile switch: the config's folder is re-chosen while untouched, and a folder the user typed stops claiming 'Default workspace'", () => {
+  const pg = captionPage({ configCwd: "/home/u/work" });
+  pg.ctx.profile = { name: "bash" };
+  pg.ctx.setSpawnCwd("/home/u/work", "config");
+  assert.strictEqual(pg.ctx.spawnWsCaption(3), "Default workspace · type to filter · ↵ to pick");
+  pg.ctx.applyProfileCwd(); // untouched: chosen again, still the config's folder
+  assert.deepStrictEqual(pg.state(), ["config", "/home/u/work"]);
+  pg.picker.v = "/home/u/mine"; // the user's own folder
+  pg.ctx.applyProfileCwd();
+  assert.deepStrictEqual(pg.state(), ["", "/home/u/work"], "the source claim is dropped, the folder stays");
+  assert.strictEqual(pg.picker.v, "/home/u/mine");
+});
 
 test("the caption names the source while the field still holds the prefilled value, on the desktop only", () => {
   const pg = captionPage();
@@ -1125,7 +1138,7 @@ test("New session builds its picker inline, with the last used folder and the so
   assert.match(init, /lastUsed:\s*\(\) =>[^}]*loadLastSpawn\(\)/);
   assert.match(init, /idleText:\s*spawnWsCaption\b/);
   const open = appFn("openSpawnDialog");
-  assert.match(open, /const choice = spawnCwdChoice\(\{ profile: currentProfile\(\), last, workspaces: workspacesCache, tier: spawnWhere\(\)\.runtime \|\| "", skipScratch: drawerDesktop\(\) \}\);/);
+  assert.match(open, /const choice = spawnCwdChoice\(\{ profile: currentProfile\(\), last, workspaces: workspacesCache, tier: spawnWhere\(\)\.runtime \|\| "", skipScratch: drawerDesktop\(\), configCwd \}\);/);
   assert.match(open, /setSpawnCwd\(choice\.cwd, choice\.source\);/);
   assert.match(open, /spawnWsPicker\.showIdleNote\(\)/);
   assert.ok(open.indexOf("setSpawnCwd(choice.cwd") < open.indexOf("spawnWsPicker.showIdleNote()"));
@@ -1383,4 +1396,24 @@ test("reachRows on Host: a kind on this machine's login is one row saying so, wi
   assert.deepEqual(gh.filter((r) => r.id === "aws"), base.filter((r) => r.id === "aws"));
   const boxBase = reachRows({ profile: prof, tier: "box", meta });
   assert.deepEqual(reachRows({ profile: prof, tier: "box", meta, ownLogin: ["aws", "github"] }), boxBase);
+});
+
+test("spawnCwdChoice: the config's default_cwd comes after the profile's own and its last folder, before the first usable workspace", () => {
+  const p = { name: "claude" };
+  const c = "/home/u/work";
+  assert.deepStrictEqual(spawnCwdChoice({ profile: p, last: null, workspaces: WS, tier: "box", configCwd: c }), { cwd: c, source: "config" });
+  assert.deepStrictEqual(spawnCwdChoice({ profile: { ...p, default_cwd: "/home/u/d" }, workspaces: WS, tier: "box", configCwd: c }), { cwd: "/home/u/d", source: "profile" });
+  assert.deepStrictEqual(spawnCwdChoice({ profile: p, last: { agent: "claude", cwd: "/home/u/p" }, workspaces: WS, tier: "box", configCwd: c }), { cwd: "/home/u/p", source: "last" });
+  assert.deepStrictEqual(spawnCwdChoice({ profile: p, last: { agent: "bash", cwd: "/home/u/p" }, workspaces: WS, tier: "box", configCwd: c }), { cwd: c, source: "config" });
+  assert.deepStrictEqual(spawnCwdChoice({ profile: p, last: null, workspaces: WS, tier: "box", configCwd: "" }), { cwd: "/home/u/proj", source: "default" });
+});
+
+test("spawnWsNoteFor: a folder from the config says it is the default workspace", () => {
+  assert.strictEqual(spawnWsNoteFor("config", 3, "/home/u/work"), "Default workspace · type to filter · ↵ to pick");
+});
+
+test("spawnCwdReselect: a config prefill is the dialog's, so a profile switch chooses again", () => {
+  const o = { source: "config", prefill: "/home/u/work", cwd: "/home/u/work", text: "/home/u/work", profile: { name: "b", default_cwd: "/home/u/b" }, configCwd: "/home/u/work" };
+  assert.deepStrictEqual(spawnCwdReselect(o), { cwd: "/home/u/b", source: "profile" });
+  assert.strictEqual(spawnCwdReselect({ ...o, text: "/home/u/typed" }), null);
 });

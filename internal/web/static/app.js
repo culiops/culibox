@@ -4740,11 +4740,11 @@ function applyProfileCwd() {
   if (!p.default_cwd) {
     const again = spawnCwdReselect({
       source: spawnWsSource, prefill: spawnWsPrefill, cwd: getCwd(), text: $("spawn-ws-input").value,
-      profile: p, last: loadLastSpawn(), workspaces: workspacesCache, tier: spawnWhere().runtime || "", skipScratch: drawerDesktop(),
+      profile: p, last: loadLastSpawn(), workspaces: workspacesCache, tier: spawnWhere().runtime || "", skipScratch: drawerDesktop(), configCwd,
     });
     if (!again) {
       // The folder stays (the user's), and it is no more the previous source's: the help line must stop claiming it.
-      if (spawnWsSource === "profile" || spawnWsSource === "last") {
+      if (spawnWsSource === "profile" || spawnWsSource === "last" || spawnWsSource === "config") {
         spawnWsSource = "";
         if (spawnWsPicker && drawerDesktop()) spawnWsPicker.showIdleNote();
       }
@@ -6194,7 +6194,7 @@ async function loadWorkspaces() {
 // search text, lives with the factory.
 let spawnWsPicker = null;
 
-// Where the field's prefilled value came from (spawnCwdChoice's source: "profile", "last", "default") and what that value
+// Where the field's prefilled value came from (spawnCwdChoice's source: "profile", "last", "config", "default") and what that value
 // was. On the desktop the help line under the field names the source for as long as the field still holds that value
 // (frames M4.1 and M4.2); a pick or typing something else drops it. "" is no claim (a Duplicate's folder, a carried-over one).
 let spawnWsSource = "", spawnWsPrefill = "";
@@ -6409,6 +6409,9 @@ let cloneUnavailable = "";
 // box-less instance and before meta loads, so "no containment here" may only be
 // concluded after a positive answer (see readForm); until then it fails closed.
 let metaLoaded = false;
+// configCwd: the config's top-level default_cwd (/api/meta default_cwd, the folder `culibox init` asked for), "" when
+// unset. New session opens on it when the profile has no folder of its own and was not started before (spawnCwdChoice).
+let configCwd = "";
 
 // The last spawn is remembered only to PRE-FILL the form, never to act on its
 // own: the form is always shown, so a stale value can be seen and changed
@@ -6788,7 +6791,7 @@ async function openSpawnDialog(preselectAgent, prefill) {
   // last cwd that is unusable on this tier is still restored; the warning below
   // names why, so choosing box vs. host stays the user's call, not a silent discard.
   // The source rides along: the help line under the field names it.
-  const choice = spawnCwdChoice({ profile: currentProfile(), last, workspaces: workspacesCache, tier: spawnWhere().runtime || "", skipScratch: drawerDesktop() });
+  const choice = spawnCwdChoice({ profile: currentProfile(), last, workspaces: workspacesCache, tier: spawnWhere().runtime || "", skipScratch: drawerDesktop(), configCwd });
   setSpawnCwd(choice.cwd, choice.source);
   if (prefill) {
     // A group's + names a workspace and no profile: that is not a profile gone missing, so no toast.
@@ -8130,6 +8133,7 @@ async function currentShellProfile() {
     window.shellProfile = (meta && meta.shell_profile) || "";
     boxRuntime = (meta && meta.box_runtime) || "";
     metaLoaded = true;
+    configCwd = (meta && meta.default_cwd) || "";
     cloneUnavailable = (meta && meta.clone_unavailable) || "";
     boxUnavailableReason = (meta && meta.box_unavailable_reason) || "";
     boxDaemonReason = (meta && meta.box_daemon_reason) || "";
@@ -8309,6 +8313,7 @@ initMobileShell();
     window.shellProfile = (meta && meta.shell_profile) || "";
     boxRuntime = (meta && meta.box_runtime) || "";
     metaLoaded = true;
+    configCwd = (meta && meta.default_cwd) || "";
     cloneUnavailable = (meta && meta.clone_unavailable) || "";
     boxUnavailableReason = (meta && meta.box_unavailable_reason) || "";
     boxDaemonReason = (meta && meta.box_daemon_reason) || "";

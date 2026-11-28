@@ -1331,3 +1331,14 @@ test("a runtime change forgets the kinds put on this machine's login, Host -> Bo
   pg.run('tierSegChanged("box")');
   assert.strictEqual(resets, 4);
 });
+
+test("the page reads /api/meta default_cwd and hands it to every workspace choice", () => {
+  assert.match(appFnSrc("openSpawnDialog"), /spawnCwdChoice\(\{[^}]*configCwd[^}]*\}\)/);
+  assert.match(appFnSrc("applyProfileCwd"), /spawnCwdReselect\(\{[\s\S]*configCwd[\s\S]*\}\)/);
+  assert.match(appFnSrc("currentShellProfile"), /configCwd = \(meta && meta\.default_cwd\) \|\| "";/);
+  assert.match(readStatic("app.js"), /\(async function initEnv[\s\S]*?configCwd = \(meta && meta\.default_cwd\) \|\| "";/);
+});
+
+test("applyProfileCwd: a folder that stays after a profile switch stops claiming the config as its source", () => {
+  assert.match(appFnSrc("applyProfileCwd"), /spawnWsSource === "profile" \|\| spawnWsSource === "last" \|\| spawnWsSource === "config"/);
+});
