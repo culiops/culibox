@@ -92,6 +92,11 @@ test("the phone's reach box has its own rules (a card, two columns, muted keys, 
   assert.match(phoneRule(".sr-prod"), /border:\s*1px solid var\(--danger\)/);
   assert.match(phoneRule("#spawn-reach .c-red"), /color:\s*var\(--danger\)/, "the full-access part is red; .c-red is desktop.css's, so the phone needs its own");
   assert.match(phoneRule(".sr-row.tone-warn .sr-v"), /color:\s*var\(--warn\)/, "the warn row uses --warn, never --warn-fg (an agent needs you)");
+  // The AWS row's sign-in line (#143): its own line, muted, and the warn colour in the warn tone, like the desktop reach box.
+  assert.match(phoneRule("#spawn-reach .sr-signin"), /display:\s*block/, "its own line, not run on after the row's value");
+  assert.match(phoneRule("#spawn-reach .sr-signin"), /color:\s*var\(--muted\)/);
+  assert.match(phoneRule("#spawn-reach .sr-signin.tone-warn"), /color:\s*var\(--warn\)/, "--warn, never --warn-fg");
+  assert.ok(!/--warn-fg/.test(phoneRule("#spawn-reach .sr-signin.tone-warn")));
 });
 
 test("no phone .sr-* rule reads a desktop-only token (it would silently drop the declaration)", () => {
@@ -226,6 +231,14 @@ test("the phone draws a sign-in row as text only: no Sign in button, no flow, no
   assert.strictEqual(phone.reach.querySelectorAll(".sr-signin").length, 2, "the state is said as text on the phone");
   assert.strictEqual(phone.reach.querySelectorAll(".sr-signin")[0].textContent, "Sign-in: expired");
   assert.ok(phone.reach.querySelectorAll(".sr-signin")[0].className.includes("tone-warn"));
+  // A separate element of its own (the stylesheet puts it on its own line), not text run into the value: the value's own
+  // text node stays "a · read only", and the line is a span child of the value cell carrying the warn class.
+  const cell = phone.reach.querySelectorAll(".sr-v")[0];
+  const line = phone.reach.querySelectorAll(".sr-signin")[0];
+  assert.strictEqual(line.tag, "span");
+  assert.strictEqual(line.parentNode, cell, "a child of the AWS row's value cell");
+  assert.deepStrictEqual(line.className.split(/\s+/), ["sr-signin", "tone-warn"], "the warn class, on the line itself");
+  assert.strictEqual(cell.textContent, "a \u00b7 read onlySign-in: expired", "without the stylesheet the texts abut: the line must be its own block");
   assert.strictEqual(phone.reach.querySelectorAll(".sr-signin-btn").length, 0, "no Sign in button on the phone");
   assert.strictEqual(phone.reach.querySelectorAll(".sr-ssoflow").length, 0, "no flow panel on the phone");
   assert.ok(!anyOnclick(phone.reach), "nothing on the phone is clickable");
