@@ -511,6 +511,24 @@ func TestMinterInstallationRefusesBadOwner(t *testing.T) {
 	}
 }
 
+// The owner check runs before the key is loaded: an App whose key file is
+// missing, and an unknown App, both answer with the owner refusal.
+func TestMinterInstallationChecksOwnerBeforeKey(t *testing.T) {
+	_, c := newGHFake(t, map[string]http.HandlerFunc{})
+	missing := filepath.Join(t.TempDir(), "missing.pem")
+	m := NewMinter([]config.GitHubApp{{Name: "app", ClientID: "cid", PrivateKey: config.KeyRef{Type: "file", Path: missing}}}, c)
+	for _, app := range []string{"app", "nope"} {
+		_, err := m.Installation(context.Background(), app, "a/b")
+		if err == nil || !strings.Contains(err.Error(), "not a valid GitHub owner name") {
+			t.Fatalf("Installation(%q, a/b) err = %v, want the owner refusal", app, err)
+		}
+		_, err = m.Repos(context.Background(), app, "a/b")
+		if err == nil || !strings.Contains(err.Error(), "not a valid GitHub owner name") {
+			t.Fatalf("Repos(%q, a/b) err = %v, want the owner refusal", app, err)
+		}
+	}
+}
+
 func TestSetAppsDropsCachedSlug(t *testing.T) {
 	f, c := newGHFake(t, map[string]http.HandlerFunc{
 		"GET /app/installations": serve(200, `[]`),
@@ -531,5 +549,42 @@ func TestSetAppsDropsCachedSlug(t *testing.T) {
 	m.Installation(context.Background(), "app", "acme")
 	if n := f.count("GET /app"); n != 2 {
 		t.Fatalf("a redefined App must drop its slug, /app calls = %d, want 2", n)
+	}
+}
+
+// A SetApps that redefines the App while its slug is being read must not leave
+// the old App's slug cached for the new App.
+func TestInstallURLDoesNotCacheSlugOfRedefinedApp(t *testing.T) {
+	var m *Minter
+	p := writeKey(t, t.TempDir(), "k.pem", 0o600, false, genKey(t))
+	app := func(cid string) []config.GitHubApp {
+		return []config.GitHubApp{{Name: "app", ClientID: cid, PrivateKey: config.KeyRef{Type: "file", Path: p}}}
+	}
+	slug := "old-app"
+	f, c := newGHFake(t, map[string]http.HandlerFunc{
+		"GET /app/installations": serve(200, `[]`),
+	})
+	f.handlers["GET /app"] = func(w http.ResponseWriter, r *http.Request) {
+		m.SetApps(app("cid2")) // redefined while this lookup is in flight
+		io.WriteString(w, `{"slug":"`+slug+`"}`)
+	}
+	m = NewMinter(app("cid"), c)
+	_, err := m.Installation(context.Background(), "app", "acme")
+	var ni *NotInstalledError
+	if !errors.As(err, &ni) {
+		t.Fatalf("err = %v", err)
+	}
+	m.mu.Lock()
+	_, cached := m.slugs["app"]
+	m.mu.Unlock()
+	if cached {
+		t.Fatal("the old App's slug was cached for the redefined App")
+	}
+	// The new App's own answer carries its own link.
+	slug = "new-app"
+	f.handlers["GET /app"] = serve(200, `{"slug":"new-app"}`)
+	_, err = m.Installation(context.Background(), "app", "acme")
+	if !errors.As(err, &ni) || ni.InstallURL != "https://github.com/apps/new-app/installations/new" {
+		t.Fatalf("err = %v (%+v)", err, ni)
 	}
 }

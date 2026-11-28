@@ -199,7 +199,7 @@ func (m *Minter) Mint(ctx context.Context, in MintInput) (Minted, error) {
 	if !cached {
 		id, err = m.client.InstallationID(ctx, jwt, in.Owner, in.Repos[0])
 		if errors.Is(err, ErrNotInstalled) {
-			return Minted{}, &NotInstalledError{Owner: in.Owner, InstallURL: m.installURL(ctx, in.App, jwt)}
+			return Minted{}, &NotInstalledError{Owner: in.Owner, InstallURL: m.installURL(ctx, a, jwt)}
 		}
 		if err != nil {
 			return Minted{}, err
@@ -223,10 +223,12 @@ func (m *Minter) Mint(ctx context.Context, in MintInput) (Minted, error) {
 }
 
 // installURL is the App's install page, "" on any failure: the link is a
-// convenience and never changes the outcome. The slug is cached per App.
-func (m *Minter) installURL(ctx context.Context, app, jwt string) string {
+// convenience and never changes the outcome. The slug is cached per App, and
+// only while a is still the App's definition: a SetApps that redefined it while
+// the lookup ran must not be left with the old App's link.
+func (m *Minter) installURL(ctx context.Context, a config.GitHubApp, jwt string) string {
 	m.mu.Lock()
-	slug, ok := m.slugs[app]
+	slug, ok := m.slugs[a.Name]
 	m.mu.Unlock()
 	if !ok {
 		var err error
@@ -234,29 +236,33 @@ func (m *Minter) installURL(ctx context.Context, app, jwt string) string {
 			return ""
 		}
 		m.mu.Lock()
-		m.slugs[app] = slug
+		if m.apps[a.Name] == a {
+			m.slugs[a.Name] = slug
+		}
 		m.mu.Unlock()
 	}
 	return InstallURL(slug)
 }
 
-// appJWT signs a short App JWT for app and refuses an owner that is not a
-// legal GitHub owner, before any request.
-func (m *Minter) appJWT(app, owner string) (string, error) {
+// appJWT signs a short App JWT for app and returns the definition it signed
+// with. It refuses an owner that is not a legal GitHub owner first, before the
+// key is loaded or any request is made.
+func (m *Minter) appJWT(app, owner string) (config.GitHubApp, string, error) {
 	if !config.ValidGitHubOwner(owner) {
-		return "", errors.New("not a valid GitHub owner name")
+		return config.GitHubApp{}, "", errors.New("not a valid GitHub owner name")
 	}
 	a, key, err := m.key(app)
 	if err != nil {
-		return "", err
+		return a, "", err
 	}
-	return SignJWT(key, a.ClientID, m.now())
+	jwt, err := SignJWT(key, a.ClientID, m.now())
+	return a, jwt, err
 }
 
 // installation is Installation with the JWT already signed; cached reports
 // that the id came from the Mint cache.
-func (m *Minter) installation(ctx context.Context, app, owner, jwt string) (id int64, cached bool, err error) {
-	ik := installKey{app, strings.ToLower(owner)}
+func (m *Minter) installation(ctx context.Context, a config.GitHubApp, owner, jwt string) (id int64, cached bool, err error) {
+	ik := installKey{a.Name, strings.ToLower(owner)}
 	m.mu.Lock()
 	id, cached = m.insts[ik]
 	m.mu.Unlock()
@@ -265,7 +271,7 @@ func (m *Minter) installation(ctx context.Context, app, owner, jwt string) (id i
 	}
 	id, err = m.client.FindInstallation(ctx, jwt, owner)
 	if errors.Is(err, ErrNotInstalled) {
-		return 0, false, &NotInstalledError{Owner: owner, InstallURL: m.installURL(ctx, app, jwt)}
+		return 0, false, &NotInstalledError{Owner: owner, InstallURL: m.installURL(ctx, a, jwt)}
 	}
 	return id, false, err
 }
@@ -274,11 +280,11 @@ func (m *Minter) installation(ctx context.Context, app, owner, jwt string) (id i
 // *NotInstalledError. It reads the cache Mint fills but never writes it:
 // Mint's own lookup also proves a repository is visible.
 func (m *Minter) Installation(ctx context.Context, app, owner string) (int64, error) {
-	jwt, err := m.appJWT(app, owner)
+	a, jwt, err := m.appJWT(app, owner)
 	if err != nil {
 		return 0, err
 	}
-	id, _, err := m.installation(ctx, app, owner, jwt)
+	id, _, err := m.installation(ctx, a, owner, jwt)
 	return id, err
 }
 
@@ -287,11 +293,11 @@ func (m *Minter) Installation(ctx context.Context, app, owner string) (int64, er
 // even when the listing failed or ctx was cancelled; the token never leaves
 // this function.
 func (m *Minter) Repos(ctx context.Context, app, owner string) (RepoList, error) {
-	jwt, err := m.appJWT(app, owner)
+	a, jwt, err := m.appJWT(app, owner)
 	if err != nil {
 		return RepoList{}, err
 	}
-	id, cached, err := m.installation(ctx, app, owner, jwt)
+	id, cached, err := m.installation(ctx, a, owner, jwt)
 	if err != nil {
 		return RepoList{}, err
 	}
