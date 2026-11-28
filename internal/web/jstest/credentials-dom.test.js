@@ -3025,6 +3025,111 @@ async function ackPage(checkRes, post) {
   return { p, opts };
 }
 
+// Task 7: the write-role preselect, its note and the other new AWS add/edit pieces are drawn on the desktop page only (F9).
+const ROLE_ACCT = "arn:aws:iam::210987654321:role/";
+const pairRoles = ["agentbox-agent", "agentbox-agent-write"].map((n) => ({ name: n, arn: ROLE_ACCT + n }));
+const ssoHostProfile = { name: "corp", kind: "sso", sso_account_id: "210987654321", sso_role_name: "AdministratorAccess", region: "eu-west-1", selectable: true };
+function rolesReply(roles) {
+  return (path) => {
+    if (path === "/api/credentials/aws/host-profiles") return { profiles: [ssoHostProfile] };
+    if (path === "/api/credentials/aws/roles") return { roles };
+    return {};
+  };
+}
+// An add flow with the SSO profile ticked and Find roles answered; returns the row.
+async function findRolesPage(asPage, roles = pairRoles) {
+  const p = page({ tab: true, asPage });
+  const { opts } = hostOpts();
+  p.box.reply = rolesReply(roles);
+  p.box.awsOpenAdd(opts);
+  await settle();
+  const tick = opts.host.querySelectorAll("input").find((i) => i.type === "checkbox");
+  tick.checked = true; tick.onchange();
+  await vmEval(p, "awsFindRoles(awsFlow.rows[0])");
+  await settle();
+  return { p, opts, row: vmEval(p, "awsFlow.rows[0]") };
+}
+
+test("T7 desktop add: Find roles fills the write role as the elevate role, opens Advanced and shows the note", async () => {
+  const { opts, row } = await findRolesPage(true);
+  assert.strictEqual(row.role_arn, ROLE_ACCT + "agentbox-agent");
+  assert.strictEqual(row.elevRole, ROLE_ACCT + "agentbox-agent-write");
+  assert.strictEqual(row.elevInput.value, row.elevRole);
+  assert.strictEqual(row.advDetails.open, true);
+  assert.strictEqual(row.elevNoteEl.hidden, false);
+  assert.ok(row.elevNoteEl.textContent.includes("Filled in from this account: agentbox-agent-write"), row.elevNoteEl.textContent);
+  assert.ok(opts.host.querySelectorAll("span").some((b) => b.className.includes("rolebdg") && b.textContent === "write role"));
+});
+
+test("T7 phone add: the base is agentbox-agent, no write preselect, no write role badge, no command block", async () => {
+  const { opts, row } = await findRolesPage(false);
+  assert.strictEqual(row.role_arn, ROLE_ACCT + "agentbox-agent");
+  assert.strictEqual(row.elevRole, "");
+  assert.strictEqual(row.elevInput.value, "");
+  assert.strictEqual(row.advDetails.open, false);
+  assert.strictEqual(row.elevNoteEl.hidden, true);
+  assert.ok(!opts.host.querySelectorAll("span").some((b) => b.textContent === "write role"));
+  assert.strictEqual(opts.host.querySelectorAll("pre").length, 0);
+});
+
+test("T7 desktop and phone: an empty role list prints the terraform line on the desktop only", async () => {
+  const d = await findRolesPage(true, []);
+  const pre = d.opts.host.querySelectorAll("pre");
+  assert.strictEqual(pre.length, 1);
+  assert.ok(pre[0].textContent.includes("-var 'sso_permission_sets=[\"AdministratorAccess\"]'"), pre[0].textContent);
+  assert.ok(d.opts.host.querySelectorAll("button").some((b) => b.textContent === "Copy"));
+  const ph = await findRolesPage(false, []);
+  assert.strictEqual(ph.opts.host.querySelectorAll("pre").length, 0);
+  assert.ok(!ph.opts.host.querySelectorAll("button").some((b) => b.textContent === "Copy"));
+  assert.ok(ph.opts.host.querySelectorAll("a").some((a) => a.textContent === "How to create the agent role"), "the guide link stays");
+});
+
+test("T7 edit: Find roles never fills the elevate role", async () => {
+  const p = page({ tab: true });
+  p.box.reply = rolesReply(pairRoles);
+  p.box.awsOpenEdit({ name: "web-conn", source_profile: "corp", role_arn: "", region: "eu-west-1", mode: "assume" });
+  await settle();
+  await vmEval(p, "awsFindRoles(awsFlow.rows[0])");
+  await settle();
+  const row = vmEval(p, "awsFlow.rows[0]");
+  assert.ok(row.roles && row.roles.length === 2, "the listing was read");
+  assert.strictEqual(row.elevRole, "");
+  assert.strictEqual(row.elevNoteEl.hidden, true);
+});
+
+test("T7 sso_direct: Find roles never fills the elevate role", async () => {
+  const p = page({ tab: true });
+  const { opts } = hostOpts();
+  p.box.reply = rolesReply(pairRoles);
+  p.box.awsOpenAdd(opts);
+  await settle();
+  const tick = opts.host.querySelectorAll("input").find((i) => i.type === "checkbox");
+  tick.checked = true; tick.onchange();
+  vmEval(p, 'awsSetMode(awsFlow.rows[0], "sso_direct")');
+  await vmEval(p, "awsFindRoles(awsFlow.rows[0])");
+  await settle();
+  const row = vmEval(p, "awsFlow.rows[0]");
+  assert.ok(row.roles && row.roles.length === 2, "the listing was read");
+  assert.strictEqual(row.elevRole, "");
+  assert.strictEqual(row.elevNoteEl.hidden, true);
+});
+
+test("T7 Trust missing: the desktop names the permission set and the principal; the phone keeps the general sentence", async () => {
+  const help = (p) => vmEval(p, "CRED_TRUST_HELP");
+  const d = await findRolesPage(true);
+  d.row.assume = "denied";
+  vmEval(d.p, "awsPaintRes(awsFlow.rows[0])");
+  assert.ok(d.opts.host.textContent.includes('add "AdministratorAccess" to sso_permission_sets'), "desktop names the permission set");
+  assert.ok(d.opts.host.textContent.includes("Trusted principal needed:"));
+  assert.ok(d.opts.host.querySelectorAll("code").some((c) => c.textContent === "arn:aws:iam::210987654321:role/aws-reserved/sso.amazonaws.com/*AWSReservedSSO_AdministratorAccess_*"));
+  const ph = await findRolesPage(false);
+  ph.row.assume = "denied";
+  vmEval(ph.p, "awsPaintRes(awsFlow.rows[0])");
+  assert.ok(ph.opts.host.textContent.includes(help(ph.p)), "phone: today's sentence");
+  assert.ok(!ph.opts.host.textContent.includes("Trusted principal needed"));
+  assert.ok(!ph.opts.host.textContent.includes("sso_permission_sets"));
+});
+
 test("the roles note's agent-role link carries the app's link class", async () => {
   const p = page({ tab: true });
   const { opts } = hostOpts();
