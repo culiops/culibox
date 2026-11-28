@@ -61,7 +61,7 @@ function page() {
   };
   box.globalThis = box;
   const ctx = vm.createContext(box);
-  for (const f of ["duration.js", "tier.js", "sessionrow.js", "steerrail.js", "elevation.js", "accessmodel.js", "accesstab.js", "elevbanner.js"]) {
+  for (const f of ["duration.js", "pending.js", "tier.js", "sessionrow.js", "steerrail.js", "elevation.js", "accessmodel.js", "accesstab.js", "elevbanner.js"]) {
     new vm.Script(read(f), { filename: f }).runInContext(ctx);
   }
   box.elevGrant = async (sid, o) => { box.grants.push({ sid, ...o }); return null; };
@@ -631,6 +631,19 @@ test("an events card with nothing to show says why, without a table", async () =
   p.box.paneViewRenderers.access(p.host, "s1");
   await tick();
   assert.match(p.host.querySelector(".ac-events").textContent, /Could not read the credential log\./);
+});
+
+test("before the first read the events card holds the shared pending line, not a plain Loading… text", () => {
+  const p = page();
+  p.box.lastSessions = [claudeBox()];
+  p.box.fetch = () => new Promise(() => {});
+  p.box.paneViewRenderers.access(p.host, "s1");
+  const card = p.host.querySelector(".ac-events");
+  const line = card.querySelector(".pending-line");
+  assert.ok(line, "the pending line is in the events card");
+  assert.strictEqual(line.textContent, "Loading…");
+  assert.ok(has(line, "pending-late"), "delayed by CSS");
+  assert.doesNotMatch(card.textContent, /No credential events yet|Could not read/);
 });
 
 test("write-window decisions that could not be read say so under the table", async () => {

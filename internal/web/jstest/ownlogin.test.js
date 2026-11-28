@@ -159,9 +159,9 @@ test("the submit sends spawnOwnLoginPicked() as hostOwnLogin and drops it when t
   assert.match(app, /tierReset\(\);[^\n]*\n\s*spawnOwnLoginReset\(\);/);
 });
 
-test("#spawn-ownlogin is hidden on the phone like #spawn-reach and sits before it (#375)", () => {
+test("#spawn-ownlogin is hidden on the phone like #spawn-plist and sits before #spawn-reach (#375)", () => {
   const css = read("app.css");
-  assert.match(css, /#spawn-plist, #spawn-reach, #spawn-ownlogin,/);
+  assert.match(css, /#spawn-plist, #spawn-ownlogin,/);
   const html = read("index.html");
   const a = html.indexOf('id="spawn-ownlogin"');
   assert.ok(a > 0 && a < html.indexOf('id="spawn-reach"'));

@@ -600,7 +600,7 @@ test("field labels are sentence case; .grp-label is the only uppercase kit rule 
 
 // One disabled look on desktop (#171, "Added from the #169 box session", M7): opacity .42 and
 // cursor: not-allowed, #169's rule. The bespoke looks (.ph-shell, .dock-add, .cell-sh, #ft-refresh,
-// #analytics-refresh, the dialog .btn at .45/.5/.6 and cursor: default; .pfv-opt and #ft-menu muted at
+// #analytics-refresh, the dialog .btn at .45/.5/.6 and cursor: default; #ft-menu muted at
 // full opacity) are folded into it. A disabled rule in desktop.css keeps only what is not the look
 // (text-decoration, a hover fill, filter). Where a heavier rule would give a disabled control a look of
 // its own (a shared app.css rule, or a page rule's resting cursor: pointer), ONE desktop rule restates
@@ -611,8 +611,9 @@ const ONE_LOOK = ':is(button, input, select, textarea):is(:disabled, [aria-disab
 const NOT_BUSY = ':where(:not(.busy, [aria-busy="true"]))';
 const RESTATED = [
   ".cell-sh:disabled", "#ft-refresh[disabled]", "#analytics-refresh:disabled", "#ask-ok:disabled", "#bug-modal .btn:disabled",
-  "#page-host > #settings-modal.as-page #pfv .pfv-opt:disabled",
 ];
+// OWN_LOOK: a disabled rule that deliberately keeps its own look. An Added option is information, not an unavailable action (#192).
+const OWN_LOOK = ["#page-host > #settings-modal.as-page #pfv .pfv-opt:disabled"];
 const MUTED_RESET = ["#ft-menu button:disabled", "#ft-refresh[disabled]"];
 const bareSel = (sel) => sel.replace(/:where\((?:[^()]|\([^()]*\))*\)/g, "").replace(/:not\((?:[^()]|\([^()]*\))*\)/g, "");
 // isDisabledPart: a selector that matches a closed control: :disabled, [disabled], [aria-disabled="true"] or the
@@ -620,11 +621,11 @@ const bareSel = (sel) => sel.replace(/:where\((?:[^()]|\([^()]*\))*\)/g, "").rep
 const isDisabledPart = (p) => /:disabled|\[disabled\]|\[aria-disabled=["']?true|\.off(?![\w-])/.test(bareSel(p));
 const isRestate = (r) => JSON.stringify(r.decls) === JSON.stringify([["opacity", ".42"], ["cursor", "not-allowed"]]) &&
   parts(r.selector).every((p) => p.endsWith(NOT_BUSY) && p !== ONE_LOOK);
-// lookOffenders: disabled rules of `src` other than #169's and the restate rule that set opacity or cursor.
+// lookOffenders: disabled rules of `src` other than #169's, the restate rule and OWN_LOOK that set opacity or cursor.
 function lookOffenders(src) {
   const out = [];
   for (const r of parseRules(src)) {
-    if (!parts(r.selector).some(isDisabledPart) || r.selector === ONE_LOOK || isRestate(r)) continue;
+    if (!parts(r.selector).some(isDisabledPart) || r.selector === ONE_LOOK || isRestate(r) || OWN_LOOK.includes(r.selector)) continue;
     for (const [p, v] of r.decls) if (p === "opacity" || p === "cursor") out.push(r.selector + " { " + p + ": " + v + " }");
   }
   return out;
@@ -660,6 +661,21 @@ test("one disabled look: no other disabled rule in desktop.css sets an opacity o
   const reset = rules.find((r) => JSON.stringify(parts(r.selector)) === JSON.stringify(MUTED_RESET));
   assert.ok(reset, "the muted disabled colours of app.css are reset on desktop");
   assert.deepStrictEqual(reset.decls, [["color", "var(--fg)"]], "to the controls' resting colour");
+});
+
+test("#192: an Added option keeps full opacity and the text colour, and its tag is a quiet chip", () => {
+  const rules = parseRules(stripComments(raw));
+  const rule = (sel) => rules.find((r) => r.selector === sel);
+  const css = (r) => r.decls.map(([p, v]) => p + ": " + v + ";").join(" ");
+  const opt = rule(OWN_LOOK[0]);   // the picker's own look
+  assert.ok(opt, "the Added option has its own rule");
+  assert.match(css(opt), /opacity: 1;/); assert.match(css(opt), /color: var\(--fg\);/); assert.match(css(opt), /cursor: default;/);
+  const tagRule = rule("#page-host > #settings-modal.as-page #pfv .pfv-opt-r");
+  assert.ok(tagRule, "the tag has a rule");
+  const tag = css(tagRule);
+  assert.match(tag, /border-radius: var\(--r-chip\);/);
+  assert.match(tag, /box-shadow: inset 0 0 0 1px var\(--line\);/);
+  assert.ok(!/opacity/.test(tag), "the tag is not dimmed");
 });
 
 test("one disabled look: every heavier shared app.css disabled look is answered on desktop", () => {

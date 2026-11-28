@@ -91,15 +91,16 @@ function reconcileRows(ul, sessions, render, sigOf) {
 // the row's kind icon (which appears when the profile list lands).
 // A field the row does not render must NOT be here, or the row re-renders (and
 // drops focus) for nothing.
-// The row's attention (blocked / finished turn, attentionClass) is derived from
-// exited, activity, need and aws_connections, which the sig already lists.
+// The row's attention (blocked / finished turn / finished turn with a background
+// task, attentionClass) is derived from exited, activity, need, background and
+// aws_connections, which the sig already lists.
 function rowSig(s, local) {
   const v = s || {};
   const l = local || {};
   return JSON.stringify([
     v.id, v.parent_id || "", l.shellLabel || "", v.name || "", v.agent || "", v.cwd || "", v.runtime || "",
     v.activity || "", v.need || "", v.ask || "", v.ask_full || "", v.summary || "",
-    !!v.replyable, !!v.attached, !!v.claude, !!v.exited,
+    !!v.replyable, !!v.attached, !!v.claude, !!v.exited, !!v.background,
     !!l.killing, !!l.heldHere, !!l.takenOver, typeof l.pct === "number" ? l.pct : null,
     // The kind icon (deskRowKind): null until the profile list lands, then the terminal or the Claude mark.
     l.kind ? l.kind.kind + ":" + l.kind.title : "",

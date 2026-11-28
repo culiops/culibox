@@ -863,6 +863,7 @@ class Cell {
     const sh = document.createElement("button");
     sh.className = "cell-sh"; sh.textContent = "+sh";
     sh.title = "New shell beside this session, same directory and tier (" + shortcutHint("shell.below", IS_MAC) + ")";
+    sh.setAttribute("aria-label", "New shell beside this session");
     sh.hidden = !window.shellProfile; // no detected shell → no quick shell
     // spawnShellIn disables the button while in flight (and shows a bare "…" if
     // it is slow, to keep the chip its size), so the ignored second click is
@@ -1407,8 +1408,9 @@ function buildNeedStrip(s, model, onSize) {
     rich = !!(c.sso || c.unlock);
     if (rich) strip.classList.add("rich");
     if (cardExpanded.has(s.id)) strip.classList.add("open");
-    // A finished turn is neutral (F21-B); only an agent blocked on you is amber.
-    if (model.tone === "done") strip.classList.add("is-done");
+    // A finished turn is neutral (F21-B), with or without a background task
+    // (#104); only an agent blocked on you is amber.
+    if (model.tone === "done" || model.tone === "background") strip.classList.add("is-done");
     const label = document.createElement("span");
     label.className = "ns-label";
     label.textContent = stripLabel(model.label);

@@ -433,10 +433,10 @@ test("cloneRow: unsent work names the fetch command; detached has none", () => {
 test("cloneRow: rewritten is a warning naming stale branches, or 'may carry'", () => {
   const r = cloneRow({ clone: { rewritten: true, refreshed: true, base: "main", stale_branches: ["a", "b"] } });
   assert.strictEqual(r.chip, "v warn");
-  assert.ok(r.v.startsWith("Host main was rewritten since this clone last saw it. Branches a, b still carry the old history: rebase them onto origin/main or recreate the clone before `clone fetch`."));
+  assert.ok(r.v.startsWith("Host main was rewritten since this clone last saw it. Branches a, b still carry the old history: rebase them onto origin/main, or start the clone over before `clone fetch` (docs/CLONE-MODE.md, \"Starting a clone over\")."));
   const m = cloneRow({ clone: { rewritten: true, refreshed: false, base: "main", stale_branches: [] } });
   assert.strictEqual(m.chip, "v warn");
-  assert.ok(m.v.includes("Branches may carry the old history: rebase them onto origin/main or recreate the clone before `clone fetch`."));
+  assert.ok(m.v.includes("Branches may carry the old history: rebase them onto origin/main, or start the clone over before `clone fetch` (docs/CLONE-MODE.md, \"Starting a clone over\")."));
   assert.strictEqual(cloneLevel({ rewritten: true, refreshed: false }), "warn");
 });
 
@@ -481,7 +481,23 @@ test("cloneRow: error and unverified are warnings", () => {
   const r = cloneRow({ clone: { error: "x", unverified: true } });
   assert.strictEqual(r.chip, "v warn");
   assert.ok(r.v.includes("Clone not refreshed: x; the box is on older code."));
-  assert.ok(r.v.includes("This clone's history is unverified: created before refresh tracking. Recreate the clone to clear this."));
+  assert.ok(r.v.includes("This clone's history is unverified (made before refresh tracking). To clear it: end its sessions, bring each branch home with `culibox clone fetch -allow-old-history <profile> <branch>` after you have checked it, move the clone folder aside, then start a new session. CuliBox makes a fresh copy (docs/CLONE-MODE.md, \"Starting a clone over\")."));
+  // With a profile, the command names it.
+  const p = cloneRow({ agent: "ab", clone: { unverified: true } });
+  assert.ok(p.v.includes("`culibox clone fetch -allow-old-history ab <branch>` after you have checked it"));
+});
+
+test("cloneParts: no clause says a bare 'recreate'; each dead end points at Starting a clone over", () => {
+  const inputs = [
+    { rewritten: true, refreshed: true, base: "main", stale_branches: ["a"] },
+    { rewritten: true, refreshed: false, base: "main", stale_branches: [] },
+    { unverified: true },
+  ];
+  for (const c of inputs) {
+    const out = JSON.stringify(cloneParts(c, "ab"));
+    assert.ok(!/ecreate/.test(out), out);
+    assert.ok(out.includes("Starting a clone over"), out);
+  }
 });
 
 test("cloneRow: an error beside a completed refresh does not say the box is on older code", () => {
@@ -497,6 +513,10 @@ test("toastCloneSuffix: one warn clause, else one short info clause", () => {
   assert.strictEqual(toastCloneSuffix({ clone: { error: "x" } }), " \u00b7 Clone not refreshed: x; the box is on older code.");
   assert.strictEqual(cloneLevel({ error: "x" }), "warn");
   const s = { agent: "ab", clone: { refreshed: true, base: "main", head_in_host: false, branch: "f", ahead: 1 } };
+  // The spawn toast still carries exactly one clause. The unverified one is long
+  // for a toast; Task 13 row 11 looks at it.
+  assert.strictEqual(toastCloneSuffix({ agent: "ab", clone: { unverified: true } }),
+    " \u00b7 This clone's history is unverified (made before refresh tracking). To clear it: end its sessions, bring each branch home with `culibox clone fetch -allow-old-history ab <branch>` after you have checked it, move the clone folder aside, then start a new session. CuliBox makes a fresh copy (docs/CLONE-MODE.md, \"Starting a clone over\").");
   assert.strictEqual(toastCloneSuffix(s), " \u00b7 clone: branch f: 1 commit not sent to host (`culibox clone fetch ab f`)");
   assert.strictEqual(toastCloneSuffix({ clone: { skipped: "in-use" } }), " \u00b7 clone: not refreshed: another session is using this clone");
   assert.strictEqual(toastCloneSuffix({ clone: { refreshed: true, base: "main" } }), " \u00b7 clone: up to date with host main");

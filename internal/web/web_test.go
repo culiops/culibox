@@ -323,6 +323,22 @@ func TestHandleMetaReplies(t *testing.T) {
 	}
 }
 
+// "loopback_bind" is always present and fails closed: false unless the Server
+// was told its listener is on a loopback address. It carries no address.
+func TestHandleMetaLoopbackBind(t *testing.T) {
+	for _, on := range []bool{false, true} {
+		got := metaGet(t, &Server{AllowedHosts: []string{"example.com"}, LoopbackBind: on})
+		v, present := got["loopback_bind"]
+		if !present || v != on {
+			t.Errorf("LoopbackBind=%v: loopback_bind = %v (present=%v), want %v", on, v, present, on)
+		}
+	}
+	got := metaGet(t, &Server{AllowedHosts: []string{"example.com"}})
+	if v, present := got["loopback_bind"]; !present || v != false {
+		t.Errorf("default Server: loopback_bind = %v (present=%v), want false", v, present)
+	}
+}
+
 // box_unavailable_reason says why boxes are off: present only when there is no
 // box runtime AND the layer failed to build; absent when boxes work.
 func TestHandleMetaBoxUnavailableReason(t *testing.T) {

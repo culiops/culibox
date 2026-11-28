@@ -1780,7 +1780,7 @@ function lift(name) {
 const NOTIFY_ON = "When this tab is not focused: blocked on you, done, ended. This browser only.";
 const NOTIFY_C = "When this tab is not focused. This browser only.";   // (c): on and granted; the class rows name the classes
 const NOTIFY_ASK = " Your browser asks for permission when you turn it on.";
-function makeNotifyDom({ secure = true, perm = "default", origin = "https://box.example", wanted = false, prompt = "granted", phone = false } = {}) {
+function makeNotifyDom({ secure = true, perm = "default", origin = "https://box.example", wanted = false, prompt = "granted", phone = false, loopback } = {}) {
   const el = (tag, id, cls) => { const n = new FNode(tag); if (id) n.id = id; if (cls) n.className = cls; return n; };
   const root = el("div");
   const row = root.appendChild(el("div", "fsrow-alerts", "fsrow card-row"));
@@ -1794,6 +1794,7 @@ function makeNotifyDom({ secure = true, perm = "default", origin = "https://box.
     localStorage: { getItem: (k) => (store.has(k) ? store.get(k) : null), setItem: (k, v) => store.set(k, String(v)), removeItem: (k) => store.delete(k) },
     console,
   };
+  if (loopback !== undefined) ctx.listensOnLoopback = loopback; // what initEnv sets from /api/meta loopback_bind; unset until it answers
   ctx.$ = (id) => ctx.document.getElementById(id);
   if (perm !== "unsupported") {
     ctx.shown = [];
@@ -1812,7 +1813,7 @@ const monos = (n) => withCls(n, "mono").map((m) => m.textContent);
 
 test("on an http page the row says it is not available there, names the page and gives the two ways out; the switch stays off and disabled", () => {
   const origin = "http://192.0.2.10:8899";
-  const { ctx, cb, why } = makeNotifyDom({ secure: false, perm: "default", origin });
+  const { ctx, cb, why } = makeNotifyDom({ secure: false, perm: "default", origin, loopback: true });
   ctx.initNotifyToggle();
   assert.strictEqual(cb.disabled, true);
   assert.strictEqual(cb.checked, false);
@@ -1918,13 +1919,22 @@ test("permission granted but the switch off: the helper does not promise a promp
   assert.strictEqual(why.textContent, NOTIFY_ON);
 });
 
+test("on an http page the 127.0.0.1 step shows only once /api/meta said the server listens on loopback (#207)", () => {
+  for (const loopback of [undefined, false]) {
+    const { ctx, why } = makeNotifyDom({ secure: false, perm: "default", origin: "http://192.0.2.10:8899", loopback });
+    ctx.initNotifyToggle();
+    assert.ok(!why.textContent.includes("127.0.0.1"), "no loopback address: " + String(loopback));
+    assert.match(why.textContent, /From another device, put HTTPS in front of CuliBox yourself/);
+  }
+});
+
 test("no Notification at all: the secure page says the browser lacks it, and an http page still says how to get HTTPS", () => {
   const a = makeNotifyDom({ perm: "unsupported", secure: true });
   a.ctx.initNotifyToggle();
   assert.strictEqual(a.cb.disabled, true);
   assert.strictEqual(a.why.textContent, "This browser does not support notifications.");
   assert.strictEqual(classesOf(a.why).includes("notify-block"), false);
-  const b = makeNotifyDom({ perm: "unsupported", secure: false, origin: "http://box.lan:9000" });
+  const b = makeNotifyDom({ perm: "unsupported", secure: false, origin: "http://box.lan:9000", loopback: true });
   b.ctx.initNotifyToggle();
   assert.match(b.why.textContent, /^Not available at this address\./);
   assert.match(b.why.textContent, /open http:\/\/127\.0\.0\.1:9000\./);
@@ -2050,7 +2060,7 @@ test("state (b), available and off: no class rows, no Message text, no Send test
 });
 
 test("state (a), http: the how-to list, then the row Meanwhile, in this tab with the chime; the guide is linked on words the copy already has", () => {
-  const d = makeNotifyDom({ secure: false, perm: "default", origin: "http://box.example:8899" });
+  const d = makeNotifyDom({ secure: false, perm: "default", origin: "http://box.example:8899", loopback: true });
   d.ctx.initNotifyToggle();
   assert.deepStrictEqual(prefTitles(d), [CHIME_T]);
   assert.deepStrictEqual(rowLabels(d), ["Notifications", "Meanwhile, in this tab"]);

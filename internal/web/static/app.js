@@ -3200,7 +3200,7 @@ function renderNeedsBody(s, opts) {
   body.appendChild(acts);
   // The one line that says why an ask has no live Yes/No (answerState): replies
   // off (F50), not expanded yet (F51), or a prompt too long to show here.
-  const askWhy = ans.note || ans.reason;
+  const askWhy = inStrip ? askStripReason(s, ans.note || ans.reason) : (ans.note || ans.reason);
   if (askWhy) {
     const why = document.createElement("span");
     why.className = "peek-why";
@@ -4202,7 +4202,7 @@ function initNotifyToggle(refused) {
   const avail = notifyAvailability(window.isSecureContext, perm);
   cb.disabled = !avail.enabled;
   cb.checked = avail.enabled && notifyChecked(notifyWanted(), perm);
-  const copy = notifyRowCopy(avail.state, cb.checked, window.location.origin, perm);
+  const copy = notifyRowCopy(avail.state, cb.checked, window.location.origin, perm, globalThis.listensOnLoopback === true);
   if (refused && avail.state === "ready") copy.helper = "Permission was not granted, so notifications stay off.";
   paintNotifyWhy(why, copy, () => {
     initNotifyToggle();
@@ -8320,6 +8320,8 @@ initMobileShell();
     const meta = await api("/api/meta");
     // Whether replies are on gates every reply surface; closed until this answers.
     globalThis.repliesEnabled = !!(meta && meta.replies === true);
+    // Whether the server listens on loopback: Settings' notification steps name 127.0.0.1 only then (#207).
+    globalThis.listensOnLoopback = !!(meta && meta.loopback_bind === true);
     // Quick-shell profile first: it is independent of the env badge, so it must
     // be captured before the no-badge early return below.
     window.shellProfile = (meta && meta.shell_profile) || "";

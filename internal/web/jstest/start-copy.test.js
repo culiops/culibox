@@ -58,6 +58,18 @@ test("pane placeholder: index.html keeps the phone's words; the desktop boot wri
   assert.match(read("app.js"), /Start or open a session\. Panes appear here\./);
 });
 
+test("index.html: the only user-visible Spawn wording is the phone's two pinned strings", () => {
+  // Visible text = text nodes outside <script>/<style>/comments, plus the attributes a user can read or hear.
+  const html = read("index.html")
+    .replace(/<!--[\s\S]*?-->/g, "")
+    .replace(/<(script|style)\b[\s\S]*?<\/\1>/gi, "");
+  const seen = [];
+  for (const m of html.matchAll(/>([^<>]+)</g)) if (/spawn/i.test(m[1])) seen.push(m[1].trim());
+  for (const m of html.matchAll(/\b(?:title|placeholder|aria-label|alt|value)="([^"]*)"/g)) if (/spawn/i.test(m[1])) seen.push(m[1].trim());
+  // The desktop boot rewrites both (the placeholder above, spawnSubmitLabel for the button); the phone keeps them.
+  assert.deepStrictEqual(seen.sort(), ["Spawn ⏎", "Spawn or open a session. Panes appear here."].sort());
+});
+
 test("started toast: desktop Started, phone Spawned", () => {
   const app = read("app.js");
   assert.match(app, /mobileActive\(window\.innerWidth\) \? "Spawned" : "Started"/);

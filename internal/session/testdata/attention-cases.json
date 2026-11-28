@@ -8,5 +8,9 @@
   {"name": "idle is nothing", "info": {"activity": "idle"}, "want": ""},
   {"name": "working is nothing", "info": {"activity": "working"}, "want": ""},
   {"name": "detached is nothing", "info": {"activity": "detached"}, "want": ""},
-  {"name": "crashed exited session is nothing", "info": {"exited": true, "activity": "crashed"}, "want": ""}
+  {"name": "crashed exited session is nothing", "info": {"exited": true, "activity": "crashed"}, "want": ""},
+  {"name": "finished turn with a background task is background", "info": {"activity": "waiting", "need": "turn", "background": true}, "want": "background"},
+  {"name": "background flag on a working session is nothing", "info": {"activity": "working", "background": true}, "want": ""},
+  {"name": "background flag on an exited session is nothing", "info": {"exited": true, "activity": "done", "need": "turn", "background": true}, "want": ""},
+  {"name": "an ask outranks the background flag", "info": {"activity": "waiting", "need": "ask", "background": true}, "want": "block"}
 ]

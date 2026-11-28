@@ -1155,6 +1155,44 @@ test("deskContainmentChip's title names the kinds on this machine's login; uncha
   assert.equal(d.deskContainmentChip({ ...working, host_own_login: ["github"] }, "runc").title, d.deskContainmentChip(working, "runc").title, "a boxed session never says it");
 });
 
+// --- #104: a finished turn with a background task running is its own neutral state ---
+const BG = { id: "bg", name: "bg", activity: "waiting", need: "turn", claude: true, background: true, summary: "kicked off the build", attention: "background" };
+const BG_WORDS = "your turn \u00b7 background task running";
+
+test("background turn: the dot is the neutral idle dot, titled with the state words", () => {
+  const idleDot = require("../static/activity.js").activityClass("idle");
+  assert.deepEqual(d.deskDot(BG), { cls: idleDot.cls, title: BG_WORDS });
+  assert.deepEqual(d.deskDot(noAttn(BG)), { cls: idleDot.cls, title: BG_WORDS });
+  assert.equal(d.deskDot(BG).cls.includes("waiting"), false);
+});
+
+test("background turn: the row sub-line is the state words, not amber", () => {
+  assert.deepEqual(d.rowSubline(BG), { text: BG_WORDS, amber: false });
+  assert.deepEqual(d.rowSubline(noAttn(BG)), { text: BG_WORDS, amber: false });
+});
+
+test("background turn: the strip is labelled with the state words, tone background", () => {
+  const m = d.needStripModel(BG);
+  assert.equal(m.label, BG_WORDS);
+  assert.equal(m.tone, "background");
+  assert.equal(m.text, require("../static/attention.js").cardContent(BG).text);
+  assert.equal(d.stripLabel(m.label), "Your turn \u00b7 background task running");
+});
+
+test("background turn: sorts after block and done, with the working rows (rank 2, ties by name)", () => {
+  const w = { id: "w", name: "w", activity: "working", workspace_root: "/r" };
+  const dn = { id: "dn", name: "dn", activity: "waiting", need: "turn", attention: "done", workspace_root: "/r" };
+  const bl = { id: "bl", name: "bl", activity: "waiting", need: "ask", attention: "block", workspace_root: "/r" };
+  const b = { ...BG, id: "a-bg", name: "a-bg", workspace_root: "/r" };
+  const g = d.deskWsGroups([w, b, dn, bl]);
+  assert.deepEqual(g[0].sessions.map((s) => s.id), ["bl", "dn", "a-bg", "w"]);
+});
+
+test("background turn: Next that needs you skips it", () => {
+  assert.equal(d.nextNeedsYou([BG], null), null);
+  assert.equal(d.nextNeedsYou([BG, A.turn], null).id, "turn");
+});
+
 const initProfiles = [{ name: "claude", source: "config", editable: false }, { name: "zsh", source: "builtin" }];
 test("emptyStateModel: right after init (bare config profiles, nothing ever started in this browser) is first run", () => {
   assert.equal(d.emptyStateModel({ sessions: [], profiles: initProfiles, recent: [], fresh: true }).kind, "first");
