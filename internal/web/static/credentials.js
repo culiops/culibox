@@ -1239,7 +1239,8 @@ function credAWSCard(e) {
   meta.push(["Used by", usedByText(e.used_by)]);
   // The card's chip is the sign-in state (the table's third cell), not the config's "Ready" (#141); its detail line is a row.
   const si = credSignIn(e, new Date());
-  if (e.status === "ok" && si.sub) meta.push(["Sign-in", si.sub]);
+  // On the desktop page a row that can sign in has the Sign in button in place of its hint (as the table's sign-in cell does).
+  if (e.status === "ok" && si.sub && !(credPageMode() && credAWSActions(e).signin)) meta.push(["Sign-in", si.sub]);
   const body = [credMeta(meta)];
   const full = direct && e.full_access === true;
   if (e.status === "ok" && direct) {
@@ -3382,12 +3383,42 @@ function credRowSignInPanel(entry) {
   if (!credPageMode() || !credAWSActions(entry).signin) return null;
   const p = entry.source_profile;
   if (!credRowSSOStarting.has(p) && !credRowSSO.has(p)) return null;
+  const box = credRowSSOHolder(p);
+  box.replaceChildren(...credRowSSONodes(p));
+  return box;
+}
+
+// credRowSSOHolder: the empty holder of a profile's sign-in panel. It is a live region: the code, the wait and the end are
+// read out as they change, without taking focus.
+function credRowSSOHolder(p) {
   const box = credEl("div", "cred-sso");
   box.dataset.ssoProfile = p;
   box.setAttribute("role", "group");
   box.setAttribute("aria-label", "Sign in to " + p);
-  box.replaceChildren(...credRowSSONodes(p));
+  box.setAttribute("aria-live", "polite");
   return box;
+}
+
+// credRowSSOPlace: the first press. The holder goes into the extra line (or the card) of every row that signs in with this
+// profile, in place: the page is not rebuilt, so the pressed button keeps focus and another row's open confirmation stays. It
+// goes before the Use panel (the extra row's order is the problem, the sign-in, then the Use panel). Returns how many it placed.
+function credRowSSOPlace(profile) {
+  const host = document.getElementById("creds-body");
+  const rows = credView && Array.isArray(credView.aws) ? credView.aws : [];
+  if (!host) return 0;
+  let n = 0;
+  for (const e of rows) {
+    if (e.source_profile !== profile || !credAWSActions(e).signin) continue;
+    const btn = host.querySelectorAll("button").find((b) => b.getAttribute("aria-label") === "Sign in " + e.name);
+    const at = btn ? credUseHost(btn) : null;
+    if (!at) continue;
+    const h = credRowSSOHolder(profile);
+    h.replaceChildren(...credRowSSONodes(profile));
+    const use = at.querySelector(".cred-use");
+    if (use && use.parent === at) at.insertBefore(h, use); else at.appendChild(h);
+    n++;
+  }
+  return n;
 }
 
 // credRowSSOPaint: redraw this profile's panels in place. With `draw`, when none is on the page yet (a press, or a page that
@@ -3399,7 +3430,7 @@ function credRowSSOPaint(profile, draw) {
     h.replaceChildren(...credRowSSONodes(profile));
     n++;
   }
-  if (!n && draw && credView) renderCredentials(credView);
+  if (!n && draw && !credRowSSOPlace(profile) && credView) renderCredentials(credView);
 }
 
 // credRowSignIn: start the device sign-in for a source profile from its row. Ignored while its start is out or its sign-in is
@@ -3617,6 +3648,7 @@ function credUseNodes(entry, st) {
   cancel.onclick = () => credUseClose();
   const msg = credEl("p", st.done ? "hint" : "ent-err", st.msg);
   msg.setAttribute("role", st.done ? "status" : "alert");
+  if (st.done) msg.setAttribute("aria-live", "polite");
   msg.hidden = !st.msg;
   const btns = credEl("div", "btns");
   if (st.done) {

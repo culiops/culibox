@@ -3661,7 +3661,8 @@ test("Sign in: on a narrow desktop page the card has the button and the panel; t
   b.onclick();
   await settle();
   const again = sectionOf(p.byId["creds-body"], "aws").querySelectorAll("article")[0];
-  assert.ok(again.querySelector(".cred-sso"), "the panel is in the card (the press drew the page once, so the card is a new node)");
+  assert.ok(again === card, "the press did not rebuild the page");
+  assert.ok(again.querySelector(".cred-sso"), "the panel is in the card");
   for (const width of [300, 900]) {
     const q = signPage({ asPage: false, width });
     assert.strictEqual(signBtns(q).length, 0);
@@ -3751,4 +3752,57 @@ test("Use in profile: opening it on another connection takes the first panel and
   choose(p, "p-box");
   p.box.renderCredentials(m23View({ aws: [aws("sandbox"), aws("staging")] }));
   assert.strictEqual(usePanel(p).querySelector("select").value, "p-box", "the full paint (the reload after a save) keeps the choice");
+});
+
+test("Sign in: the first press puts the panel in place: the pressed button keeps focus, another row's open delete confirmation stays, and it sits before a Use panel", async () => {
+  const p = signPage({}, [ssoEntry("sandbox", "corp"), ssoEntry("live", "other", "signed_in")]);
+  const live = p.byId["creds-body"].querySelectorAll("tbody").find((t) => t.textContent.includes("live"));
+  live.querySelectorAll("button").find((b) => b.textContent === "Delete").onclick();
+  const confirm = live.querySelector(".confirm");
+  const body = p.byId["creds-body"];
+  const before = body.children.slice();
+  const b = signBtns(p)[0];
+  b.focus();
+  b.onclick();
+  assert.deepStrictEqual(body.children, before, "the page was not rebuilt");
+  assert.strictEqual(live.querySelector(".confirm"), confirm, "the other row's confirmation is the same node");
+  assert.strictEqual(Node.active, b, "focus is still on the pressed button");
+  assert.match(ssoHolders(p)[0].textContent, /Starting the sign-in/);
+  assert.strictEqual(ssoHolders(p)[0].getAttribute("aria-live"), "polite");
+  await settle();
+  assert.strictEqual(ssoHolders(p)[0].querySelector(".ssocode").textContent, "ABCD-EFGH");
+  assert.deepStrictEqual(body.children, before);
+  assert.strictEqual(Node.active, b);
+  // F16: with the Use panel already open on the row, the sign-in panel goes before it.
+  const q = signPage({}, [ssoEntry("sandbox", "corp")], null);
+  const lst = [{ name: "p-box", source: "runtime", runtime: "box" }];
+  const orig = q.box.reply;
+  q.box.reply = (pth, opt) => (pth === "/api/profiles" ? lst : orig(pth, opt));
+  q.box.pfSchema = { get: () => "s" };
+  const tbq = q.byId["creds-body"].querySelectorAll("tbody").find((t) => t.rows[0].cells.length > 4);
+  tbq.rows[0].querySelectorAll("button").find((x) => x.className.includes("c-act") && x.textContent.startsWith("Use")).onclick();
+  await settle();
+  signBtns(q)[0].onclick();
+  await settle();
+  assert.deepStrictEqual(tbq.querySelector(".ctab-ex").children.map((c) => c.className), ["cred-sso", "cred-use"]);
+});
+
+test("Sign in: a narrow desktop card shows the Sign in button in place of the sign-in hint; the phone card keeps the hint", () => {
+  const p = signPage({ width: 300 });
+  const card = sectionOf(p.byId["creds-body"], "aws").querySelectorAll("article")[0];
+  assert.ok(!card.textContent.includes("Sign-in"), "no Sign-in line next to the button");
+  const phone = signPage({ asPage: false, width: 300 });
+  const pc = sectionOf(phone.byId["creds-body"], "aws").querySelectorAll("article")[0];
+  assert.ok(pc.textContent.includes("Sign-in"), "the phone card is as it was");
+});
+
+test("Use in profile: its done line is a polite live region", async () => {
+  const p = usePage();
+  useBtn(p).onclick();
+  await settle();
+  choose(p, "p-box");
+  panelBtn(p, "Add to profile").onclick();
+  await settle();
+  const done = usePanel(p).querySelectorAll("p").find((x) => x.textContent === "Added sandbox to p-box.");
+  assert.strictEqual(done.getAttribute("aria-live"), "polite");
 });
