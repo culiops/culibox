@@ -1,11 +1,15 @@
 #!/bin/sh
-# Install a checksum-verified culibox into ${PREFIX:-$HOME/.local/bin}, then run
-# `culibox init`. Everything else (config, VM, token, doctor) is init's job, in Go.
+# Install a checksum-verified culibox into ${PREFIX:-$HOME/.local/bin}. On a fresh
+# install it then runs `culibox init`, which does everything else (config, VM, token,
+# doctor) in Go. On an install that is already set up it does not ask the init questions
+# again: it restarts the service when there is one (or prints the line to restart it),
+# brings the box image up to date on Linux (on macOS it prints the line), then runs
+# `culibox doctor`. `--init` runs init instead.
 # A release tarball that carries abduco gets it installed next to culibox, where
 # culibox looks first; with --from-source, abduco is built from its pinned source
 # when none is installed and cc and make are there.
 #
-#   setup.sh [--version vX.Y.Z] [--from-source] [--prefix DIR]
+#   setup.sh [--version vX.Y.Z] [--from-source] [--prefix DIR] [--init]
 #
 # Without --version it installs the newest published release. With --from-source it
 # builds that release from a fresh clone instead of downloading a binary; the binary is
@@ -29,11 +33,12 @@ cleanup() {
   if [ -n "$WORK" ]; then rm -rf "$WORK"; fi
 }
 usage() {
-  echo "usage: setup.sh [--version vX.Y.Z] [--from-source] [--prefix DIR]"
+  echo "usage: setup.sh [--version vX.Y.Z] [--from-source] [--prefix DIR] [--init]"
 }
 
 VERSION=
 FROM_SOURCE=0
+RUN_INIT=0
 PREFIX=${PREFIX:-}
 while [ $# -gt 0 ]; do
   case $1 in
@@ -48,6 +53,10 @@ while [ $# -gt 0 ]; do
       ;;
     --from-source)
       FROM_SOURCE=1
+      shift
+      ;;
+    --init)
+      RUN_INIT=1
       shift
       ;;
     --prefix)
@@ -482,6 +491,64 @@ if [ -n "$found" ] && [ "$found" != "$BIN" ]; then
   note "note: 'culibox' on your PATH currently resolves to $found, not $BIN"
 fi
 
-# ---- 6. init ------------------------------------------------------------------------
-say "running culibox init"
-exec "$BIN" init
+# ---- 6. init, or restart and doctor --------------------------------------------------
+# A fresh install (no config yet) runs init, as it always did; so does --init, and so does
+# any answer but "configured" from `init -check` (an older release without the flag, a
+# config that does not load). An install that is already set up keeps its answers: the
+# service is restarted when there is one (the new version backs up the data root at its
+# first start), the box image is brought up to date on Linux (the line is printed on
+# macOS), then doctor.
+
+# restart_culibox: restart the service so the new binary runs; where there is none, say how.
+# Its own output is left visible: the "(see above)" note depends on it.
+restart_culibox() {
+  rc_rc=0
+  "$BIN" service restart || rc_rc=$?
+  case $rc_rc in
+    0)
+      note "its first start backs up the data root; the service log names the backup and how to restore it (docs/UPGRADING.md)"
+      ;;
+    3)
+      note "Restart CuliBox to use $VERSION: stop the culibox serve that is running (Ctrl-C), then run: culibox serve"
+      note "its first start backs up the data root and logs how to restore it (docs/UPGRADING.md)"
+      ;;
+    *)
+      note "the service was not restarted (see above); to restart it on this culibox, run: culibox service install"
+      ;;
+  esac
+}
+
+# update_box_image: `culibox box setup` is its own check (nothing is pulled when the image
+# is current). Linux runs it when docker is there; a failure is a note, never a failed setup.
+# macOS only prints the line: it can start or change the box VM, which is the user's call.
+update_box_image() {
+  if [ "$OS" = darwin ]; then
+    note "if culibox doctor below says the box image is out of date, run: culibox box setup (it can start or change the box VM, so it is not run for you)"
+    return 0
+  fi
+  command -v docker >/dev/null 2>&1 || return 0
+  say "updating the box image (culibox box setup; nothing is pulled when it is current)"
+  if ! "$BIN" box setup; then
+    note "box setup did not finish (see above); run: culibox box setup"
+  fi
+}
+
+if [ "$RUN_INIT" = 1 ]; then
+  say "running culibox init"
+  exec "$BIN" init
+fi
+ck_rc=0
+"$BIN" init -check >/dev/null 2>&1 || ck_rc=$?
+if [ "$ck_rc" -ne 0 ]; then
+  say "running culibox init"
+  exec "$BIN" init
+fi
+say "CuliBox is already set up, so culibox init does not run (run it yourself to change the setup, or pass --init)"
+if [ "$INSTALLED" = "$VERSION" ]; then
+  note "culibox $VERSION was already installed: nothing to restart"
+else
+  restart_culibox
+  update_box_image
+fi
+say "running culibox doctor"
+exec "$BIN" doctor

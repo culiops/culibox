@@ -59,7 +59,7 @@ sh setup.sh
 culibox serve
 ```
 
-The installer verifies checksums, installs into `~/.local/bin` without `sudo`, and runs the guided `culibox init`. Read `setup.sh` before you run it. CuliBox listens on `127.0.0.1:8899` and prints a login URL; open it in a browser on the same machine.
+The installer verifies checksums, installs into `~/.local/bin` without `sudo`, and on a first install runs the guided `culibox init` (an upgrade restarts CuliBox and runs `culibox doctor` instead). Read `setup.sh` before you run it. CuliBox listens on `127.0.0.1:8899` and prints a login URL; open it in a browser on the same machine.
 
 ## What you get
 

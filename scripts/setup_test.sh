@@ -9,8 +9,10 @@
 #   curl    maps the GitHub release URLs onto $C/rel/<tag>/<file>; a miss fails like a 404
 #   gh      optional (absent unless a case adds it); STUB_VIS, STUB_ATTEST_RC
 #   git/go  optional; `git clone` writes a go.mod, `go build` writes a fake binary
-# The fake culibox prints `culibox <tag> (abc)` for `version` and appends `init <args>`
-# to $LOG otherwise. Everything lives under the mktemp dir, removed on exit. Nothing
+# The fake culibox prints `culibox <tag> (abc)` for `version` and appends its arguments
+# to $LOG as one line otherwise (`init`, `init -check`, `service restart`, `box setup`,
+# `doctor`); STUB_CONFIGURED_RC, STUB_SERVICE_RC, STUB_BOX_RC and STUB_DOCTOR_RC set the
+# exit codes of `init -check`, `service restart`, `box setup` and `doctor`. Everything lives under the mktemp dir, removed on exit. Nothing
 # here touches the network or installs anything outside it.
 set -euo pipefail
 
@@ -52,7 +54,13 @@ cat >"$tmp/mkfake" <<'EOF'
 cat >"$2" <<FAKE
 #!/bin/sh
 if [ "\${1:-}" = version ]; then echo "culibox $1 (abc)"; exit 0; fi
-echo "init \$*" >>"\$LOG"
+echo "\$*" >>"\$LOG"
+case "\$*" in
+"init -check") exit "\${STUB_CONFIGURED_RC:-3}" ;;
+"service restart") echo "stub service restart"; exit "\${STUB_SERVICE_RC:-3}" ;;
+"box setup") exit "\${STUB_BOX_RC:-0}" ;;
+doctor) exit "\${STUB_DOCTOR_RC:-0}" ;;
+esac
 FAKE
 chmod 755 "$2"
 EOF
@@ -191,6 +199,12 @@ build)
 *) echo "stub go: unexpected call: $*" >&2; exit 1 ;;
 esac
 EOF
+# docker is only ever looked up (`command -v docker`); a case that wants one adds `use docker`.
+cat >"$tmp/stubdefs/docker" <<'EOF'
+#!/bin/sh
+echo "stub docker: unexpected call: $*" >&2
+exit 1
+EOF
 # Without a working sha256sum on PATH, setup.sh must fall back to shasum -a 256.
 cat >"$tmp/stubdefs/shasum" <<EOF
 #!/bin/sh
@@ -262,6 +276,8 @@ run_setup() {
     STUB_ABDUCO_INSTALL_FAIL="${STUB_ABDUCO_INSTALL_FAIL:-}" \
     STUB_API="${STUB_API:-}" STUB_GH_VIEW_ERR="${STUB_GH_VIEW_ERR:-}" \
     STUB_GH_VIEW_NOTICE="${STUB_GH_VIEW_NOTICE:-}" \
+    STUB_CONFIGURED_RC="${STUB_CONFIGURED_RC:-3}" STUB_SERVICE_RC="${STUB_SERVICE_RC:-3}" \
+    STUB_BOX_RC="${STUB_BOX_RC:-0}" STUB_DOCTOR_RC="${STUB_DOCTOR_RC:-0}" \
     "$SH" "$script" "$@" >"$C/out" 2>&1 </dev/null || rc=$?
 }
 show() { sed 's/^/        | /' "$C/out" | tail -12 >&2 || true; }
@@ -298,11 +314,23 @@ installed_is() { # VER MESSAGE
   [ -x "$PFX/culibox" ] && got=$(version_of "$PFX/culibox")
   if [ "$got" = "$1" ]; then pass "$2"; else fail "$2 (installed is $got, want $1)"; fi
 }
-init_ran() { # MESSAGE
-  if grep -q '^init' "$LOG" 2>/dev/null; then pass "$1"; else fail "$1 (no init in $LOG)"; show; fi
+init_ran() { # MESSAGE: a line exactly `init` (not `init -check`)
+  if grep -qx 'init' "$LOG" 2>/dev/null; then pass "$1"; else fail "$1 (no init line in $LOG: $(cat "$LOG" 2>/dev/null))"; show; fi
 }
 init_not_run() { # MESSAGE
-  if [ -s "$LOG" ]; then fail "$1 ($(cat "$LOG"))"; else pass "$1"; fi
+  if grep -qx 'init' "$LOG" 2>/dev/null; then fail "$1 ($(cat "$LOG"))"; else pass "$1"; fi
+}
+ran() { # CMD MESSAGE: the fake culibox was run with exactly these arguments
+  if grep -qxF -- "$1" "$LOG" 2>/dev/null; then pass "$2"; else fail "$2 (no '$1' line in $LOG: $(cat "$LOG" 2>/dev/null))"; show; fi
+}
+not_ran() { # CMD MESSAGE
+  if grep -qxF -- "$1" "$LOG" 2>/dev/null; then fail "$2 ($(cat "$LOG"))"; else pass "$2"; fi
+}
+before() { # CMD1 CMD2 MESSAGE: both ran, and the first line of CMD1 comes before CMD2's
+  local a b
+  a=$(grep -nxF -- "$1" "$LOG" 2>/dev/null | head -1 | cut -d: -f1 || true)
+  b=$(grep -nxF -- "$2" "$LOG" 2>/dev/null | head -1 | cut -d: -f1 || true)
+  if [ -n "$a" ] && [ -n "$b" ] && [ "$a" -lt "$b" ]; then pass "$3"; else fail "$3 ('$1' at line ${a:-none}, '$2' at line ${b:-none})"; fi
 }
 called() { # PATTERN MESSAGE: a stub was called with this
   if grep -q -- "$1" "$C/calls"; then pass "$2"; else fail "$2 (no call matching '$1')"; fi
@@ -516,6 +544,180 @@ case_upgrade_keeps_prev() {
   says "$PFX/culibox.prev" "the rollback line names the .prev path"
   says "docs/UPGRADING.md" "the rollback points at the data restore"
   if [ -e "$PFX/culibox.new" ]; then fail "no culibox.new is left behind"; else pass "no culibox.new is left behind"; fi
+}
+# ---- upgrade: restart and check, not init -------------------------------------------------
+# An install that is already set up (`init -check` says 0) keeps its answers: init does not
+# run; the service restarts, the box image is brought up to date on Linux, doctor runs.
+case_upgrade_configured_restarts_service() {
+  newcase upgrade_service
+  mkrelease "$min" latest
+  installed v0.0.1
+  use docker
+  STUB_CONFIGURED_RC=0 STUB_SERVICE_RC=0 run_setup
+  ok_rc "an upgrade of a set-up install succeeds"
+  installed_is "$min" "the new version is installed"
+  init_not_run "init does not run on an upgrade"
+  ran "service restart" "the service is restarted"
+  ran "doctor" "doctor runs"
+  ran "box setup" "the box image step runs (Linux, docker present)"
+  before "service restart" "box setup" "the restart comes before the box image step"
+  before "box setup" "doctor" "the box image step comes before doctor"
+  says "already set up" "it says why init did not run"
+  says "backs up the data root" "it says the restart takes the backup"
+  says "stub service restart" "the restart's own output is shown, not swallowed"
+  silent "culibox service install" "no install hint after a restart that worked"
+}
+case_upgrade_configured_no_service() {
+  newcase upgrade_no_service
+  mkrelease "$min" latest
+  installed v0.0.1
+  STUB_CONFIGURED_RC=0 STUB_SERVICE_RC=3 run_setup
+  ok_rc "an upgrade without an installed service succeeds"
+  init_not_run "init does not run"
+  ran "service restart" "the restart was tried"
+  says "Restart CuliBox to use $min" "it says to restart, with the new version"
+  says "culibox serve" "it prints the serve line"
+  says "Ctrl-C" "it says how to stop the running one"
+  says "backs up the data root" "it says the first start takes the backup"
+  ran "doctor" "doctor runs"
+}
+case_upgrade_configured_restart_fails() {
+  newcase upgrade_restart_fails
+  mkrelease "$min" latest
+  installed v0.0.1
+  STUB_CONFIGURED_RC=0 STUB_SERVICE_RC=1 run_setup
+  ok_rc "a restart that fails does not fail the upgrade"
+  says "the service was not restarted (see above)" "it says the service was not restarted"
+  says "culibox service install" "it prints the install hint"
+  init_not_run "init does not run"
+  ran "doctor" "doctor runs"
+}
+case_upgrade_init_flag() {
+  newcase upgrade_init_flag
+  mkrelease "$min" latest
+  installed v0.0.1
+  use docker
+  STUB_CONFIGURED_RC=0 STUB_SERVICE_RC=0 run_setup --init
+  ok_rc "--init on a set-up install succeeds"
+  init_ran "--init runs init"
+  not_ran "service restart" "--init does not restart the service"
+  not_ran "doctor" "--init leaves doctor to init"
+  not_ran "box setup" "--init leaves the box image to init"
+  not_ran "init -check" "--init does not ask whether it is set up"
+}
+case_upgrade_old_binary_runs_init() {
+  newcase upgrade_old_binary
+  mkrelease "$min" latest
+  installed v0.0.1
+  use docker
+  STUB_CONFIGURED_RC=2 run_setup
+  ok_rc "a binary without init -check falls back to init"
+  init_ran "init runs when -check cannot answer"
+  not_ran "service restart" "no restart"
+  not_ran "box setup" "init owns the box image"
+}
+case_upgrade_check_error_runs_init() {
+  newcase upgrade_check_error
+  mkrelease "$min" latest
+  installed v0.0.1
+  use docker
+  STUB_CONFIGURED_RC=1 run_setup
+  ok_rc "a config that does not load falls back to init"
+  init_ran "init runs when -check errors"
+  not_ran "service restart" "no restart"
+  not_ran "box setup" "init owns the box image"
+}
+case_same_version_configured() {
+  newcase same_version_configured
+  mkrelease "$min" latest
+  installed "$min"
+  use docker
+  STUB_CONFIGURED_RC=0 STUB_SERVICE_RC=0 run_setup
+  ok_rc "an up-to-date set-up install is fine"
+  init_not_run "init does not run"
+  not_ran "service restart" "nothing is restarted when the version did not change"
+  not_ran "box setup" "no box image step when the version did not change"
+  ran "doctor" "doctor runs"
+  says "nothing to restart" "it says nothing was restarted"
+  says "already installed" "it says the version was already there"
+}
+case_doctor_exit_code_is_setups() {
+  newcase doctor_rc
+  mkrelease "$min" latest
+  installed v0.0.1
+  STUB_CONFIGURED_RC=0 STUB_DOCTOR_RC=1 run_setup
+  if [ "$rc" -eq 1 ]; then pass "setup.sh exits with doctor's code"; else fail "setup.sh exits with doctor's code (exit $rc, want 1)"; show; fi
+  ran "doctor" "doctor ran"
+}
+case_fresh_install_runs_init() {
+  newcase fresh_init
+  mkrelease "$min" latest
+  use docker
+  STUB_CONFIGURED_RC=3 run_setup
+  ok_rc "a fresh install succeeds"
+  init_ran "a fresh install runs init"
+  not_ran "service restart" "nothing to restart on a fresh install"
+  not_ran "doctor" "setup.sh does not run doctor itself (init does)"
+  not_ran "box setup" "init owns the box image"
+  silent "already set up" "it does not claim the install was set up"
+}
+case_upgrade_linux_updates_image() {
+  newcase upgrade_linux_image
+  mkrelease "$min" latest
+  installed v0.0.1
+  use docker
+  STUB_CONFIGURED_RC=0 STUB_SERVICE_RC=3 run_setup
+  ok_rc "a Linux upgrade with Docker succeeds"
+  ran "box setup" "the box image is updated also when the service is not installed"
+  before "service restart" "box setup" "the image step comes after the restart attempt"
+  before "box setup" "doctor" "the image step comes before doctor"
+  says "updating the box image" "the step is announced"
+  silent "did not finish" "no failure note when it worked"
+  silent "if culibox doctor below" "the macOS line is not printed on Linux"
+}
+case_upgrade_linux_image_fails() {
+  newcase upgrade_linux_image_fails
+  mkrelease "$min" latest
+  installed v0.0.1
+  use docker
+  STUB_CONFIGURED_RC=0 STUB_SERVICE_RC=0 STUB_BOX_RC=1 run_setup
+  ok_rc "a box setup that fails does not fail the upgrade"
+  ran "box setup" "box setup was tried"
+  says "box setup did not finish (see above)" "it says it did not finish"
+  says "run: culibox box setup" "it says how to retry"
+  ran "doctor" "doctor still runs"
+}
+case_upgrade_linux_no_docker() {
+  newcase upgrade_linux_no_docker
+  mkrelease "$min" latest
+  installed v0.0.1
+  STUB_CONFIGURED_RC=0 STUB_SERVICE_RC=0 run_setup
+  ok_rc "an upgrade without Docker succeeds"
+  not_ran "box setup" "box setup is not run without docker on PATH"
+  silent "box image" "and nothing is said about the box image"
+  silent "box setup" "no box setup noise either"
+  ran "doctor" "doctor runs"
+}
+case_upgrade_darwin_prints_box_setup() {
+  newcase upgrade_darwin
+  mkrelease "$min" latest
+  installed v0.0.1
+  use docker
+  STUB_OS=Darwin STUB_CONFIGURED_RC=0 STUB_SERVICE_RC=0 run_setup
+  ok_rc "a macOS upgrade succeeds"
+  not_ran "box setup" "box setup is never run on macOS (it can start or change the VM)"
+  says "run: culibox box setup" "the line is printed"
+  says "so it is not run for you" "it says why it is not run"
+  ran "service restart" "the service restart still runs"
+  ran "doctor" "doctor runs"
+}
+case_upgrade_darwin_same_version_silent() {
+  newcase same_version_darwin
+  mkrelease "$min" latest
+  installed "$min"
+  STUB_OS=Darwin STUB_CONFIGURED_RC=0 run_setup
+  ok_rc "a macOS same-version run succeeds"
+  silent "run: culibox box setup" "the box setup line is not printed when the version did not change"
 }
 case_unsupported_arch() {
   newcase arch
