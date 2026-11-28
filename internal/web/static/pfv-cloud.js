@@ -537,7 +537,8 @@ async function pfcGhChoose(rec, i, g) {
       st.msg = "The GitHub App is not installed on " + owner + ".";
       st.href = ghInstallURLOK(body.install_url) ? body.install_url : "";
     } else {
-      st.msg = e && e.message ? String(e.message) : "Could not read the App's repositories.";
+      // Only a sentence the host sent (an HTTP status is set) is shown; a failed fetch has the browser's own words ("Failed to fetch").
+      st.msg = e && e.status && e.message ? String(e.message) : "Could not read the App's repositories.";
     }
   }
   // The row may have been given another login or owner, or the page left, while GitHub answered: then this answer is not wanted.

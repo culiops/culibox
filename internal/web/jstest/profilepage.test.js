@@ -5554,6 +5554,19 @@ test("Choose from GitHub: a long list gets a filter and shows at most 50 names",
   assert.deepStrictEqual(texts(ghBox(t), "pfv-hint"), ["No repository matches."]);
 });
 
+test("Choose from GitHub: a failure with no HTTP status says a fixed sentence, not the browser's own words", async () => {
+  let fail = () => { throw new TypeError("Failed to fetch"); };
+  const t = await pickerPage(() => fail());
+  await choose(t);
+  assert.deepStrictEqual(texts(ghBox(t), "pfv-ferr"), ["Could not read the App's repositories."]);
+  fail = () => { throw Object.assign(new Error("signal timed out"), { name: "TimeoutError" }); };
+  await choose(t);
+  assert.deepStrictEqual(texts(ghBox(t), "pfv-ferr"), ["Could not read the App's repositories."]);
+  fail = () => { throw apiErr(429, { error: "too many repository reads; try again in a minute" }); };
+  await choose(t);
+  assert.deepStrictEqual(texts(ghBox(t), "pfv-ferr"), ["too many repository reads; try again in a minute"], "a host sentence still shows");
+});
+
 test("Choose from GitHub: an App that is not installed says so and links the install page, only when the link has that shape", async () => {
   let url = INSTALL;
   const t = await pickerPage(() => { throw apiErr(404, { error: "x", code: "not_installed", install_url: url }); });
