@@ -7,6 +7,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/culiops/culibox/internal/broker"
 	"github.com/culiops/culibox/internal/clone"
@@ -30,7 +31,8 @@ type cameHome struct {
 	ret     func(context.Context, config.Clone, session.ReturnOpts) session.ReturnSummary // hooks.ReturnWork
 
 	mu        sync.Mutex
-	returning map[string]bool // profile -> a bring-home is running
+	returning map[string]bool              // profile -> a bring-home is running
+	last      map[string]*web.CameHomeLast // profile -> its latest bring-home that did not do its job
 }
 
 func newCameHome(h *cloneHooks, f *flaggedView) *cameHome {
@@ -42,6 +44,7 @@ func newCameHome(h *cloneHooks, f *flaggedView) *cameHome {
 		},
 		ret:       h.ReturnWork,
 		returning: map[string]bool{},
+		last:      map[string]*web.CameHomeLast{},
 	}
 }
 
@@ -125,6 +128,7 @@ func (c *cameHome) Branches(ctx context.Context, profile string) (web.CameHomeVi
 	}
 	c.mu.Lock()
 	v.Returning = c.returning[profile]
+	v.Last = c.last[profile]
 	c.mu.Unlock()
 	return v, nil
 }
@@ -170,12 +174,31 @@ func (c *cameHome) BringHome(profile, actor string) error {
 		return err
 	}
 	go func() {
-		defer done()
 		ctx, cancel := context.WithTimeout(context.Background(), session.BackgroundReturnTimeout)
 		defer cancel()
-		c.ret(ctx, cl, session.ReturnOpts{Trigger: session.ReturnNow})
+		sum := c.ret(ctx, cl, session.ReturnOpts{Trigger: session.ReturnNow})
+		c.finish(profile, sum)
 	}()
 	return nil
+}
+
+// finish records how a return ended and frees the profile, in one step so the
+// page never sees "not returning" without the reason. A return that was skipped
+// (clone mode unavailable, a session using the clone, docker down, a refused
+// clone_of) or failed returns a summary, not an error: the click answered 202
+// before it ran, so without this nothing would say why no branch came home. A
+// return that did its job clears the earlier note.
+func (c *cameHome) finish(profile string, sum session.ReturnSummary) {
+	skipped, errText := clone.Sanitize(sum.Skipped), clone.Sanitize(sum.Error)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	delete(c.returning, profile)
+	if skipped == "" && errText == "" {
+		delete(c.last, profile)
+		return
+	}
+	log.Printf("came home: bring %q home did not finish: skipped=%q error=%q", profile, skipped, errText)
+	c.last[profile] = &web.CameHomeLast{At: time.Now().UTC().Format(time.RFC3339), Skipped: skipped, Error: errText}
 }
 
 var _ web.CameHomeService = (*cameHome)(nil)

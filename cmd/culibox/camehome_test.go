@@ -3,10 +3,12 @@ package main
 import (
 	"context"
 	"errors"
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -190,7 +192,7 @@ func TestCameHomeListFailureAndNoBaseAreStates(t *testing.T) {
 		return clone.BoxBranchList{}, errors.New("boom\x1b[31m")
 	}
 	v, err := f.c.Branches(context.Background(), "cl")
-	if err != nil || v.Error == "" || v.Error[:len("could not list the box/* branches: ")] != "could not list the box/* branches: " {
+	if err != nil || !strings.HasPrefix(v.Error, "could not list the box/* branches: ") {
 		t.Fatalf("%v %+v", err, v)
 	}
 	if want := clone.Sanitize("boom\x1b[31m"); v.Error != "could not list the box/* branches: "+want {
@@ -348,5 +350,66 @@ func TestCameHomeDefaultListCountsAheadWithRealGit(t *testing.T) {
 	}
 	if !reflect.DeepEqual(v.Merged, []string{"old"}) || v.Base != "main" {
 		t.Fatalf("view %+v", v)
+	}
+}
+
+// A return the click started but that was skipped or failed says why in the
+// next list, and in the log; a later one that did its job clears the note.
+func TestCameHomeLastOutcomeOfASkippedReturn(t *testing.T) {
+	var logged strings.Builder
+	log.SetOutput(&logged)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+
+	f := newCameHomeFix(t, "")
+	outcome := session.ReturnSummary{Skipped: clone.SkipInUse}
+	f.c.ret = func(context.Context, config.Clone, session.ReturnOpts) session.ReturnSummary { return outcome }
+	idle := func() web.CameHomeView {
+		t.Helper()
+		var v web.CameHomeView
+		waitFor(t, "the return to end", func() bool {
+			var err error
+			if v, err = f.c.Branches(context.Background(), "cl"); err != nil {
+				t.Fatal(err)
+			}
+			return !v.Returning
+		})
+		return v
+	}
+
+	if v := idle(); v.Last != nil {
+		t.Fatalf("Last = %+v before any return", v.Last)
+	}
+	before := time.Now().UTC().Add(-2 * time.Second)
+	if err := f.c.BringHome("cl", "web"); err != nil {
+		t.Fatal(err)
+	}
+	v := idle()
+	if v.Last == nil || v.Last.Skipped != clone.SkipInUse || v.Last.Error != "" {
+		t.Fatalf("Last = %+v, want skipped %q", v.Last, clone.SkipInUse)
+	}
+	if at, err := time.Parse(time.RFC3339, v.Last.At); err != nil || at.Before(before) || at.Location() != time.UTC {
+		t.Fatalf("At = %q (%v), want a recent UTC RFC3339 time", v.Last.At, err)
+	}
+	if out := logged.String(); !strings.Contains(out, `"cl"`) || !strings.Contains(out, clone.SkipInUse) {
+		t.Fatalf("no log line naming the profile and the reason: %q", out)
+	}
+
+	// A failure: the text is sanitized and bounded, never raw.
+	outcome = session.ReturnSummary{Error: "docker said \x1b[31m" + strings.Repeat("x", 5000)}
+	if err := f.c.BringHome("cl", "web"); err != nil {
+		t.Fatal(err)
+	}
+	v = idle()
+	if v.Last == nil || v.Last.Skipped != "" || v.Last.Error == "" || strings.ContainsRune(v.Last.Error, '\x1b') || len([]rune(v.Last.Error)) > 200 {
+		t.Fatalf("Last = %+v, want a sanitized error of at most 200 runes", v.Last)
+	}
+
+	// One that did its job clears it.
+	outcome = session.ReturnSummary{Home: []string{"feat"}}
+	if err := f.c.BringHome("cl", "web"); err != nil {
+		t.Fatal(err)
+	}
+	if v := idle(); v.Last != nil {
+		t.Fatalf("Last = %+v after a return that worked", v.Last)
 	}
 }

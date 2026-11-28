@@ -34,9 +34,21 @@ type CameHomeView struct {
 	Skipped   int  `json:"skipped,omitempty"`
 	Cut       bool `json:"cut,omitempty"`
 	Returning bool `json:"returning,omitempty"`
+	// Last is how the latest Bring work home from this page ended when it did
+	// not do its job; absent when there was none or the latest one succeeded.
+	Last *CameHomeLast `json:"last,omitempty"`
 	// Error is a state to show (no base, a box-owned clone_of, git failed),
 	// already sanitized.
 	Error string `json:"error,omitempty"`
+}
+
+// CameHomeLast is a return that was skipped or failed, so the page can say why
+// instead of showing nothing. Skipped is the return's fixed reason word and
+// Error a short sanitized text; one of them is set.
+type CameHomeLast struct {
+	At      string `json:"at"` // RFC3339, UTC
+	Skipped string `json:"skipped,omitempty"`
+	Error   string `json:"error,omitempty"`
 }
 
 // CameHomeBranch is one box/* branch with commits its base lacks.

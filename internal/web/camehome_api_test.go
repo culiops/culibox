@@ -196,3 +196,24 @@ func TestCameHomeRouteDoesNotShadowProfileNames(t *testing.T) {
 		t.Errorf("a profile named branches has the route branches/bring-home, got %q %q %v", b, sub, ok)
 	}
 }
+
+func TestCameHomeLastIsOnTheWireOnlyWhenThereIsOne(t *testing.T) {
+	f := &fakeCameHome{view: CameHomeView{Repo: "/r", Base: "main"}}
+	s := cameHomeSrv(f)
+	get := func() map[string]json.RawMessage {
+		t.Helper()
+		w := do(s.handleProfile, storeReq("GET", "/api/profiles/cl/branches", "", "", credCookie))
+		var raw map[string]json.RawMessage
+		if err := json.Unmarshal(w.Body.Bytes(), &raw); err != nil || w.Code != 200 {
+			t.Fatalf("%d %v %s", w.Code, err, w.Body)
+		}
+		return raw
+	}
+	if _, ok := get()["last"]; ok {
+		t.Fatal("last present with no failed return")
+	}
+	f.view.Last = &CameHomeLast{At: "2026-11-28T10:00:00Z", Skipped: "in-use"}
+	if got := string(get()["last"]); got != `{"at":"2026-11-28T10:00:00Z","skipped":"in-use"}` {
+		t.Fatalf("last = %s", got)
+	}
+}
