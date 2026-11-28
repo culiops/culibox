@@ -3,7 +3,7 @@
 // halves are pure functions so the rules can be read and tested without a DOM.
 const test = require("node:test");
 const assert = require("node:assert");
-const { ghBindingFromForm, ghFormError, ghPermLevels, ghWriteWarning, ghRouteOf, ghUsableTokens, GH_PERMS, GH_DEFAULT_PERMS, GH_WRITABLE } = require("../static/profileform.js");
+const { ghRepoChoices, ghReposToggle, ghReposShown, ghInstallURLOK, ghBindingFromForm, ghFormError, ghPermLevels, ghWriteWarning, ghRouteOf, ghUsableTokens, GH_PERMS, GH_DEFAULT_PERMS, GH_WRITABLE } = require("../static/profileform.js");
 const { ghRowText, ghRailRows } = require("../static/steerrail.js");
 
 const allDefaults = () => Object.fromEntries(GH_PERMS.map((k) => [k, GH_DEFAULT_PERMS.includes(k) ? "read" : "off"]));
@@ -220,4 +220,41 @@ test("ghUsableTokens keeps GitHub tokens by provider or by host, in input order"
   ]);
   assert.deepStrictEqual(got.map((e) => e.name), ["gh-pat", "legacy"]);
   assert.deepStrictEqual(ghUsableTokens(undefined), []);
+});
+
+test("ghRepoChoices ticks the typed names the App lists and keeps the rest as extra", () => {
+  assert.deepStrictEqual(ghRepoChoices("API, docs\nold", ["api", "web"]), { rows: [{ name: "api", on: true }, { name: "web", on: false }], extra: ["docs", "old"] });
+  assert.deepStrictEqual(ghRepoChoices("", ["a"]), { rows: [{ name: "a", on: false }], extra: [] });
+});
+
+test("ghReposToggle adds once, removes case-insensitively and keeps the typed order", () => {
+  assert.strictEqual(ghReposToggle("api, docs", "web", true), "api, docs, web");
+  assert.strictEqual(ghReposToggle("API, docs", "api", false), "docs");
+  assert.strictEqual(ghReposToggle("api", "api", true), "api");
+  assert.strictEqual(ghReposToggle("api\nweb docs", "web", false), "api, docs");
+  assert.strictEqual(ghReposToggle("", "web", true), "web");
+});
+
+test("ghReposShown filters case-insensitively and caps the list, saying how many matched", () => {
+  const names = Array.from({ length: 60 }, (_, i) => "Repo-" + i);
+  const all = ghReposShown(names, "", 50);
+  assert.strictEqual(all.list.length, 50);
+  assert.strictEqual(all.matched, 60);
+  assert.deepStrictEqual(all.list.slice(0, 2), ["Repo-0", "Repo-1"]);
+  const seven = ghReposShown(names, "7", 50);
+  assert.deepStrictEqual(seven.list, ["Repo-7", "Repo-17", "Repo-27", "Repo-37", "Repo-47", "Repo-57"]);
+  assert.strictEqual(seven.matched, 6);
+  assert.strictEqual(ghReposShown(names, "REPO-5", 50).matched, 11);
+  assert.deepStrictEqual(ghReposShown(names, "zzz", 50), { list: [], matched: 0 });
+});
+
+test("ghInstallURLOK accepts only the App install page's shape", () => {
+  assert.strictEqual(ghInstallURLOK("https://github.com/apps/cb-dev/installations/new"), true);
+  for (const bad of [
+    "http://github.com/apps/x/installations/new", "https://github.com.evil/apps/x/installations/new", "https://github.com/apps/X/installations/new",
+    "https://github.com/apps/x/installations/new?x=1", "https://github.com/apps/x/installations/new#a", "javascript:alert(1)", "https://github.com/apps/-x/installations/new",
+    "https://github.com/apps/" + "a".repeat(101) + "/installations/new", "", undefined, null, 5,
+  ]) assert.strictEqual(ghInstallURLOK(bad), false, String(bad));
+  assert.strictEqual(ghInstallURLOK("https://github.com/apps/" + "a".repeat(100) + "/installations/new"), true);
+  assert.strictEqual(ghInstallURLOK("https://github.com/apps/x/installations/new\n"), false);
 });

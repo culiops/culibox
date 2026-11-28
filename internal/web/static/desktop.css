@@ -4579,6 +4579,11 @@
   #page-host > #settings-modal.as-page #pfv .pfv-cust[aria-expanded="true"] { margin-bottom: 10px; }
   /* A permission and its Read/Write control: side by side while they fit, the control under it (at the left) when they do not. */
   #page-host > #settings-modal.as-page #pfv .pfv-perm { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 2px 12px; justify-self: stretch; min-height: 30px; }
+  /* "Choose from GitHub": the button, then what the App's installation answered, a list of checkboxes under the Repos field. */
+  #page-host > #settings-modal.as-page #pfv .pfv-ghpick { display: grid; gap: 6px; justify-items: start; min-width: 0; }
+  #page-host > #settings-modal.as-page #pfv .pfv-ghpick .pfv-ctl { justify-self: stretch; }
+  #page-host > #settings-modal.as-page #pfv .pfv-ghlist { display: grid; gap: 6px; max-width: 100%; min-width: 0; overflow-wrap: anywhere; }
+  #page-host > #settings-modal.as-page #pfv a.lnk { color: var(--accent); text-decoration: underline; cursor: pointer; }
   #page-host > #settings-modal.as-page #pfv .pfv-warnw { margin-top: 8px; font-size: var(--t-sm); color: var(--red); }
   /* The "+ Add" picker (the mockup's .pop.picker): a popover that hangs under its link and covers what follows. 420px at most and never wider
      than the form it sits in, so a narrow window cannot push it out of the page; a name or a line under it breaks rather than widen it.
