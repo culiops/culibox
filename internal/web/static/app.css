@@ -1459,6 +1459,10 @@
     /* The Spawn button predates .busy and has never dimmed; keep its pixels. */
     #spawn .busy { opacity: 1; }
     .pending-line { font-size: 12px; color: var(--muted); padding: 4px 0; }
+    /* pendingLine (pending.js): painted with the content but shown only after PENDING_DELAY_MS (300), by an animation delay
+       instead of a timer, so a painter that rebuilds its DOM on every repaint needs no timer that dies with the node. */
+    .pending-late { opacity: 0; animation: pending-late-in 0s linear 300ms forwards; }
+    @keyframes pending-late-in { to { opacity: 1; } }
     /* In the file tree the line is a row among rows: the tree's own font, the
        row padding, and --ft-indent (set by ftRenderDir to the width of the
        branch prefix) so it sits where the children will appear. */

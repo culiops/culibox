@@ -746,59 +746,72 @@ function anSessionMedian(rows) {
 // order: only the newest load may write AN.data or draw, so the page never shows the figures of a different Where, range or
 // Compare than the controls say.
 let anLoadSeq = 0;
+// The desktop page's pending line of the load in flight: a newer load clears it at once, so an older load's timer cannot paint a
+// second line under the newer one's.
+let anLoadDone = () => {};
 
 async function anLoad() {
   const body = document.getElementById("analytics-body");
   if (!body) return;
   const seq = ++anLoadSeq;
-  body.replaceChildren(anEmpty("Loading…"));
-  const win = `from=${AN.from}&to=${AN.to}`;
-  const q = `${win}&where=${encodeURIComponent(AN.where)}`; // one code path: an empty where is "All"
-  let summary, models, workspaces, sessions, drivers, where;
+  anLoadDone();
+  // The body is blanked on purpose (stale figures under a different Where or range would break the rule above). The desktop page
+  // says Loading… only if the answer is slow (pending.js); the phone's modal keeps its text at once.
+  let done = () => {};
+  if (anIsPage()) { body.replaceChildren(); done = pendingRegion(body, "Loading…"); }
+  else body.replaceChildren(anEmpty("Loading…"));
+  anLoadDone = done;
   try {
-    [summary, models, workspaces, sessions, drivers, where] = await Promise.all([
-      api(`/api/analytics/summary?${q}`),
-      api(`/api/analytics/models?${q}`),
-      api(`/api/analytics/workspaces?${q}`),
-      api(`/api/analytics/session-costs?${q}`),
-      api(`/api/analytics/drivers?${q}`),
-      api(`/api/analytics/where?${win}`),
-    ]);
-  } catch (_) {
-    // The newest load failed: the window it was to replace is dropped with it, so no later draw (a tab switch) shows the figures
-    // of a Where or range the controls no longer say; that draw shows the failure again.
-    if (seq === anLoadSeq) { AN.data = null; AN.failed = true; body.replaceChildren(anEmpty(AN_LOAD_FAILED)); }
-    return;
+    const win = `from=${AN.from}&to=${AN.to}`;
+    const q = `${win}&where=${encodeURIComponent(AN.where)}`; // one code path: an empty where is "All"
+    let summary, models, workspaces, sessions, drivers, where;
+    try {
+      [summary, models, workspaces, sessions, drivers, where] = await Promise.all([
+        api(`/api/analytics/summary?${q}`),
+        api(`/api/analytics/models?${q}`),
+        api(`/api/analytics/workspaces?${q}`),
+        api(`/api/analytics/session-costs?${q}`),
+        api(`/api/analytics/drivers?${q}`),
+        api(`/api/analytics/where?${win}`),
+      ]);
+    } catch (_) {
+      // The newest load failed: the window it was to replace is dropped with it, so no later draw (a tab switch) shows the figures
+      // of a Where or range the controls no longer say; that draw shows the failure again.
+      if (seq === anLoadSeq) { AN.data = null; AN.failed = true; body.replaceChildren(anEmpty(AN_LOAD_FAILED)); }
+      return;
+    }
+    if (seq !== anLoadSeq) return; // a newer load has been asked for: this answer is for a filter that is no longer chosen
+    AN.failed = false;
+    const byDayModel = (summary && summary.byDayModel) || [];
+    const sessRows = (sessions && sessions.sessions) || [];
+    AN.whereOpts = (where && where.options) || [];
+    AN.data = {
+      from: summary ? summary.from : AN.from,
+      to: summary ? summary.to : AN.to,
+      costByDay: foldCostByDay(byDayModel),
+      byModel: normModels((models && models.byModel) || []),
+      workspaces: anWorkspaceRows(workspaces),
+      drivers: anDriverCards(drivers),
+      driverTiles: anDriverTiles(drivers),
+      modelMedians: anModelMedians(sessions && sessions.modelCosts),
+      sessions: sessRows,
+      topSessions: topSessionsByCost(sessRows, 18),
+      sessionCount: distinctSessions(sessRows),
+      median: anSessionMedian(sessRows),
+      cmp: null,
+    };
+    AN.data.cache = anCacheOfModels(AN.data.byModel);
+    AN.data.models = AN.data.costByDay.models;
+    AN.data.pricedModels = pricedModelIds(AN.data.byModel); // for legends: drop $0 models
+    if (AN.compare) {
+      const cmp = await anLoadCompare();
+      if (seq !== anLoadSeq) return;
+      AN.data.cmp = cmp;
+    }
+    anRender();
+  } finally {
+    done();
   }
-  if (seq !== anLoadSeq) return; // a newer load has been asked for: this answer is for a filter that is no longer chosen
-  AN.failed = false;
-  const byDayModel = (summary && summary.byDayModel) || [];
-  const sessRows = (sessions && sessions.sessions) || [];
-  AN.whereOpts = (where && where.options) || [];
-  AN.data = {
-    from: summary ? summary.from : AN.from,
-    to: summary ? summary.to : AN.to,
-    costByDay: foldCostByDay(byDayModel),
-    byModel: normModels((models && models.byModel) || []),
-    workspaces: anWorkspaceRows(workspaces),
-    drivers: anDriverCards(drivers),
-    driverTiles: anDriverTiles(drivers),
-    modelMedians: anModelMedians(sessions && sessions.modelCosts),
-    sessions: sessRows,
-    topSessions: topSessionsByCost(sessRows, 18),
-    sessionCount: distinctSessions(sessRows),
-    median: anSessionMedian(sessRows),
-    cmp: null,
-  };
-  AN.data.cache = anCacheOfModels(AN.data.byModel);
-  AN.data.models = AN.data.costByDay.models;
-  AN.data.pricedModels = pricedModelIds(AN.data.byModel); // for legends: drop $0 models
-  if (AN.compare) {
-    const cmp = await anLoadCompare();
-    if (seq !== anLoadSeq) return;
-    AN.data.cmp = cmp;
-  }
-  anRender();
 }
 
 // anLoadCompare: the window before this one (equal length), only what the Overview's four tiles need: its API value, sessions,

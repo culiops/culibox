@@ -863,6 +863,7 @@ class Cell {
     const sh = document.createElement("button");
     sh.className = "cell-sh"; sh.textContent = "+sh";
     sh.title = "New shell beside this session, same directory and tier (" + shortcutHint("shell.below", IS_MAC) + ")";
+    sh.setAttribute("aria-label", "New shell beside this session");
     sh.hidden = !window.shellProfile; // no detected shell → no quick shell
     // spawnShellIn disables the button while in flight (and shows a bare "…" if
     // it is slow, to keep the chip its size), so the ignored second click is

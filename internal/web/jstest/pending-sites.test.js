@@ -145,3 +145,44 @@ test("the tree's pending line takes the tree font and indents like a child row",
   assert.match(css, /#filetree \.pending-line\s*\{[^}]*--ft-indent/);
   assert.match(body(read("filetree.js"), "ftRenderDir"), /--ft-indent/);
 });
+
+test("anLoad: on the desktop page a pending region replaces the blanking Loading… (cleared in finally); the phone keeps its text", () => {
+  const b = body(read("analytics.js"), "anLoad");
+  const region = b.indexOf('pendingRegion(body, "Loading…")');
+  assert.ok(region >= 0, "pendingRegion on the body");
+  assert.ok(region < b.indexOf("api("), "the pending region starts before the first api( call");
+  assert.match(b, /if \(anIsPage\(\)\) \{[^}]*pendingRegion\(body, "Loading…"\)[^}]*\}\s*else body\.replaceChildren\(anEmpty\("Loading…"\)\)/, "gated on the desktop page; the phone's text is as it was");
+  assert.strictEqual(b.split('anEmpty("Loading…")').length - 1, 1, "the only Loading… text left is the phone's");
+  assert.match(finallyBlock(b, region), /done\(\)/);
+});
+
+test("auPaintTable: the loading row holds a pendingLine, not Loading… text", () => {
+  const b = body(read("auditpage.js"), "auPaintTable");
+  assert.match(b, /pendingLine\("Loading…"\)/);
+  assert.ok(!/auMessageRow\("Loading…"/.test(b), "no Loading… handed to auMessageRow");
+  assert.ok(!/"Loading…"[^)]*"au-empty"/.test(b));
+});
+
+test("accEventsCard and actFilesCard / actEmptyText callers use pendingLine for the loading state", () => {
+  const acc = body(read("accesstab.js"), "accEventsCard");
+  assert.match(acc, /pendingLine\("Loading…"\)/);
+  assert.ok(!/accEl\([^)]*"Loading…"/.test(acc), "no Loading… text handed to accEl");
+  assert.ok(!/: "Loading…"/.test(acc), "no Loading… string left as the message");
+  const actSrc = read("activitytab.js");
+  const files = body(actSrc, "actFilesCard");
+  assert.match(files, /pendingLine\("Loading…"\)/);
+  assert.ok(!/actEl\([^)]*"Loading…"/.test(files), "no Loading… text handed to actEl");
+  assert.ok(!/: "Loading…"/.test(files));
+  // The table's empty text is a plain string for the empty states; loading is a line of its own.
+  assert.ok(!/"Loading…"/.test(body(actSrc, "actEmptyText")), "actEmptyText no longer carries Loading…");
+  assert.match(actSrc, /pendingLine\("Loading…"\)/);
+});
+
+test("the +sh chip is labelled for a screen reader (its own block, not the Shell button's)", () => {
+  const src = read("tabs.js");
+  const from = src.indexOf('className = "cell-sh"');
+  assert.ok(from >= 0, "the chip is built in tabs.js");
+  const to = src.indexOf("ctl.append(sh", from);
+  assert.ok(to > from);
+  assert.match(src.slice(from, to), /sh\.setAttribute\("aria-label", "New shell beside this session"\)/);
+});

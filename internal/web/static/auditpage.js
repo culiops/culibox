@@ -129,9 +129,11 @@ function auRow(ev, names) {
   return tr;
 }
 
-function auMessageRow(text, cls) {
+// auMessageRow: one centred cell. `what` is the text, or a node (the pending line) that is put in as it is.
+function auMessageRow(what, cls) {
   const tr = document.createElement("tr");
-  const td = auText("td", cls, text);
+  const td = typeof what === "string" ? auText("td", cls, what) : auText("td", cls);
+  if (typeof what !== "string") td.appendChild(what);
   td.colSpan = 5;
   tr.appendChild(td);
   return tr;
@@ -141,7 +143,7 @@ function auPaintTable() {
   const body = auEl("au-body");
   if (!body) return;
   if (auData.listState === "loading" && !auData.events.length) {
-    body.replaceChildren(auMessageRow("Loading…", "au-empty"));
+    body.replaceChildren(auMessageRow(pendingLine("Loading…"), "au-empty"));
   } else if (auData.listState === "failed" && !auData.events.length) {
     body.replaceChildren(auMessageRow("Could not read the audit log.", "au-empty au-bad"));
   } else if (!auData.events.length) {

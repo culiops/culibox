@@ -195,7 +195,7 @@ function actRowEl(r) {
   return tr;
 }
 
-// actTable: the card around the event table. With no rows its one row says why (`empty`).
+// actTable: the card around the event table. With no rows its one row says why (`empty`: a text, or a node such as the pending line).
 function actTable(rows, empty) {
   const card = actEl("div", "card act-card");
   const table = actEl("table", "tbl act-tbl");
@@ -211,7 +211,8 @@ function actTable(rows, empty) {
   if (rows.length) {
     for (const r of rows) body.appendChild(actRowEl(r));
   } else {
-    const td = actEl("td", "act-empty", empty);
+    const td = actEl("td", "act-empty", typeof empty === "string" ? empty : undefined);
+    if (typeof empty !== "string") td.appendChild(empty);
     td.setAttribute("colspan", "4");
     body.appendChild(actEl("tr")).appendChild(td);
   }
@@ -220,9 +221,10 @@ function actTable(rows, empty) {
   return card;
 }
 
-// actEmptyText: what the table says when it has no rows.
+// actEmptyText: what the table says when it has no rows and the read is over (a failed first read, or a loaded empty list).
+// Before the first reply there is no text: the caller shows the pending line.
 function actEmptyText(st, filter) {
-  if (!st.loaded) return st.failed ? "Could not read the activity." : "Loading…";
+  if (!st.loaded) return "Could not read the activity.";
   return filter === "all" ? "No activity yet." : "Nothing matches this filter.";
 }
 
@@ -292,7 +294,7 @@ function actFilesCard(files, st) {
   card.appendChild(actHead("Files changed", actEl("span", "t-sm muted tnum", st.loaded ? String(files.length) : "—")));
   const body = actEl("div", "act-cardbody");
   if (!st.loaded) {
-    body.appendChild(actEl("p", "t-sm muted", st.failed ? "Could not read the activity." : "Loading…"));
+    body.appendChild(st.failed ? actEl("p", "t-sm muted", "Could not read the activity.") : pendingLine("Loading…"));
   } else if (!files.length) {
     body.appendChild(actEl("p", "t-sm muted", "No files changed yet."));
   }
@@ -533,7 +535,7 @@ function mountActivity(host, sid0) {
     const kl = JSON.stringify([model.rows, st.loaded, st.failed, st.filter, model.notClaude]);
     if (force || kl !== keys.list) {
       keys.list = kl;
-      put(slots.list, model.rows.length ? actTable(model.rows) : model.notClaude ? null : actTable([], actEmptyText(st, st.filter)));
+      put(slots.list, model.rows.length ? actTable(model.rows) : model.notClaude ? null : actTable([], st.loaded || st.failed ? actEmptyText(st, st.filter) : pendingLine("Loading…")));
     }
 
     const kf = JSON.stringify([model.more, model.partial, st.loadingMore, st.olderErr]);
