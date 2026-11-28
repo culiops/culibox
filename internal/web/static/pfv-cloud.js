@@ -567,7 +567,7 @@ function pfcGhListDraw(rec, i, g, st, repoKey, box) {
 
 // pfcGhPicker: the button and what the last ask answered, under the Repos field. wrap.refill() draws it again from the state (the
 // owner typed over, say) without drawing the form again.
-function pfcGhPicker(rec, i, g, repoKey) {
+function pfcGhPicker(rec, i, g, repoKey, ownerKey) {
   const wrap = pfvMk("div", "pfv-ghpick");
   const fill = () => {
     const btn = pfvMk("button", "btn btn-ghost btn-sm", "Choose from GitHub");
@@ -579,6 +579,8 @@ function pfcGhPicker(rec, i, g, repoKey) {
     if (st && st.state === "loading") {
       btn.setAttribute("aria-busy", "true");
       kids.push(pfvMk("p", "pfv-hint", "Reading the App's repositories\u2026"));
+    } else if (st && st.state === "error" && st.href && ownerKey && rec.ferrs.some((x) => x.field === ownerKey)) {
+      // A refused save says the same thing (the App is not installed on this owner) at the owner field, with the link: once is enough.
     } else if (st && st.state === "error") {
       const p = pfvMk("p", st.soft ? "pfv-hint" : "pfv-ferr", st.msg);
       if (st.href) p.append(" ", pfvInstallLink(st.href));
@@ -634,7 +636,7 @@ function pfcGithubFields(rec, c, i, at, withPerms) {
   const reposBox = pfvFieldBox(rec, key("repos"), "Repos", repos, ["Comma separated."]);
   out.append(ownBox, reposBox);
   if (g.pick.startsWith("app:")) {
-    pick = pfcGhPicker(rec, i, g, key("repos"));
+    pick = pfcGhPicker(rec, i, g, key("repos"), key("owner"));
     out.append(pick);
   }
   if (withPerms) out.append(pfcPermsField(rec, c));

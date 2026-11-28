@@ -5601,6 +5601,26 @@ test("a save refused because the App is not installed says so under the owner an
   assert.strictEqual(byText(blockOf(t, "cloud"), "a", "Install on GitHub").length, 0);
 });
 
+test("a refused save after a not-installed answer from Choose from GitHub shows the fact once, at the owner field with its link", async () => {
+  const t = await pickerPage(() => { throw apiErr(404, { error: "x", code: "not_installed", install_url: INSTALL }); });
+  await choose(t);
+  assert.deepStrictEqual(texts(ghBox(t), "pfv-ferr"), ["The GitHub App is not installed on culiops. Install on GitHub"], "before the save the picker says it");
+  byText(rowFor(t, "cloud", "AWS", "staging-read"), "button", "Remove")[0].click();
+  t.box.putFail = apiErr(400, { error: "x", code: "github_not_installed", field: "github.owners[0].owner", owner: "culiops", install_url: INSTALL });
+  await saveBlock(t, "cloud");
+  assert.deepStrictEqual(texts(blockOf(t, "cloud"), "pfv-ferr"), ["The GitHub App is not installed on culiops; install it, then save again. Install on GitHub"]);
+  assert.strictEqual(byText(blockOf(t, "cloud"), "a", "Install on GitHub").length, 1);
+  assert.strictEqual(texts(ghBox(t), "pfv-ferr").length, 0, "the picker does not say it again");
+  assert.strictEqual(byText(ghBox(t), "button", "Choose from GitHub").length, 1, "the button stays");
+  // A picker failure the save does not repeat is still shown.
+  const u = await pickerPage(() => { throw apiErr(502, { error: "could not list the repositories on GitHub; try again" }); });
+  await choose(u);
+  byText(rowFor(u, "cloud", "AWS", "staging-read"), "button", "Remove")[0].click();
+  u.box.putFail = apiErr(400, { error: "x", code: "github_not_installed", field: "github.owners[0].owner", owner: "culiops", install_url: INSTALL });
+  await saveBlock(u, "cloud");
+  assert.strictEqual(texts(blockOf(u, "cloud"), "pfv-ferr").length, 2, "a different message is not a repeat");
+});
+
 test("a refused save with an install link that is not the App page's shows the sentence and no link", async () => {
   const t = cloudPage();
   await t.box.pfvShow("aws-ops");
