@@ -2713,8 +2713,14 @@ test("names are mono, 'nothing' is muted, PROD and the seed mark are chips (§A6
   assert.ok(classesOf(gh.cells[0].querySelector("div.c-main")).includes("mono"));
   // Used by: muted exactly when it says "nothing" (§A6: the AWS row's profile name is plain, the GitHub App's "nothing" is muted).
   const usedBy = [awsRows[0].rows[0].cells[4], awsRows[1].rows[0].cells[4], gh.cells[3]];
-  assert.deepStrictEqual(usedBy.map((c) => c.textContent), ["gate-test-profile", "nothing", "nothing"]);
+  // The cell's own text is its .c-main; an ok AWS row also holds the Use in profile button (read apart, below).
+  assert.deepStrictEqual(usedBy.map((c) => c.querySelector("div.c-main").textContent), ["gate-test-profile", "nothing", "nothing"]);
   assert.deepStrictEqual(usedBy.map((c) => classesOf(c).includes("muted")), [false, true, true]);
+  for (const c of [usedBy[0], usedBy[1]]) {
+    const acts = c.querySelectorAll("button.c-act");
+    assert.deepStrictEqual(acts.map((b) => b.textContent), ["Use in profile\u2026"], "an ok AWS row's Used by cell holds one Use in profile button");
+  }
+  assert.strictEqual(gh.cells[3].querySelectorAll("button").length, 0, "a GitHub App row has none");
 });
 
 test("table head and body share one colgroup (G16), and the head cells are the kit's .tbl ones", () => {
@@ -3232,4 +3238,231 @@ test("sso_direct ack on an edit of a full-access connection: the note says it is
   await p.box.awsSaveAll();
   assert.strictEqual(puts().length, 2);
   assert.deepStrictEqual(puts()[1].body.ack_full_access, { refused: ["iam:*"], missing_perms: [] });
+});
+
+// --- "Use in profile…": the desktop page adds a connection to a Box profile after naming the access ---------------------------
+
+const USE_PROFILES = [
+  { name: "p-host", editable: true, source: "runtime", runtime: "host" },
+  { name: "p-box", editable: true, source: "runtime", runtime: "box", aws_connections: ["other"] },
+  { name: "cfg", source: "config", runtime: "box" },
+];
+const USE_DOC = { name: "p-box", rev: "rev1", schema: "sch1", runtime: "box", bin: "claude", aws_connections: ["other"], github: { owners: [] } };
+
+// A page with the profile page's globals the Use panel calls: the revision/schema helpers (profileform.js, the real ones), the
+// page's schema pin, the save path (cdSendProfile goes through the page's api, so p.calls sees it) and the two list refreshes.
+function usePage(opts, entries, replies) {
+  const p = page({ width: 900, ...opts });
+  new vm.Script(fs.readFileSync(path.join(STATIC, "profileform.js"), "utf8"), { filename: "profileform.js" }).runInContext(vm.createContext(p.box));
+  p.box.pfSchema = { get: () => "sch-page" };
+  p.box.cdSendProfile = (pth, method, body) => p.box.api(pth, { method, headers: {}, body: JSON.stringify(body) });
+  p.box.listsRefreshed = 0; p.box.quietRefreshed = 0;
+  p.box.refreshCredLists = () => { p.box.listsRefreshed++; };
+  p.box.refreshProfilesQuiet = () => { p.box.quietRefreshed++; };
+  const r = Object.assign({ list: USE_PROFILES, doc: USE_DOC }, replies);
+  p.box.reply = (pth, opt) => {
+    if (pth === "/api/profiles") return typeof r.list === "function" ? r.list() : r.list;
+    if (opt && opt.method === "PUT") { if (r.put) return r.put(JSON.parse(opt.body)); return { rev: "rev2" }; }
+    return typeof r.doc === "function" ? r.doc() : r.doc;
+  };
+  p.box.renderCredentials(m23View({ aws: entries || [aws("sandbox", { used_by: [] })] }));
+  return p;
+}
+const usePanel = (p) => p.byId["creds-body"].querySelector(".cred-use");
+const useBtn = (p) => p.byId["creds-body"].querySelectorAll("button").find((b) => b.className.includes("c-act"));
+const panelBtn = (p, label) => usePanel(p).querySelectorAll("button").find((b) => b.textContent === label);
+const choose = (p, name) => { const sel = usePanel(p).querySelector("select"); sel.value = name; sel.onchange(); };
+const writes = (p) => p.calls.filter((c) => c.method !== "GET");
+
+test("Use in profile: the button opens one panel that reads the profiles, lists the ineligible ones disabled with their reason, and picks nothing", async () => {
+  const p = usePage();
+  const b = useBtn(p);
+  assert.strictEqual(b.getAttribute("aria-label"), "Use in profile… sandbox");
+  assert.ok(b.parent.parent.cells && b.parent.parent.cells.indexOf(b.parent) === 4, "in the Used by cell");
+  b.onclick();
+  assert.match(usePanel(p).textContent, /Loading profiles/, "drawn at once, before the list answers");
+  await settle();
+  const panel = usePanel(p);
+  assert.strictEqual(panel.querySelector("p").textContent, "Use sandbox in a profile");
+  const opts = panel.querySelectorAll("option");
+  assert.deepStrictEqual(opts.map((o) => [o.textContent, !!o.disabled]), [
+    ["Choose a profile…", false],
+    ["cfg — set in the config file", true],
+    ["p-box", false],
+    ["p-host — runs on this machine; set it to Box on its page first", true],
+  ]);
+  assert.strictEqual(panel.querySelector("select").value, "", "nothing is preselected");
+  assert.strictEqual(panelBtn(p, "Add to profile").disabled, true, "Add waits for a choice");
+  assert.ok(panel.textContent.includes("Running sessions keep what they have."));
+  assert.strictEqual(Node.active, panel.querySelector("select"), "focus lands on the picker");
+  assert.deepStrictEqual(p.calls, [{ path: "/api/profiles", method: "GET" }]);
+});
+
+test("Use in profile: a choice names the access (role, write windows, full access, PROD) before anything is saved", async () => {
+  const p = usePage({}, [aws("sandbox", { prod: true, elevate: { role_arn: "arn:aws:iam::123456789012:role/agentbox-agent-write", max_minutes: 60 } })]);
+  useBtn(p).onclick();
+  await settle();
+  choose(p, "p-box");
+  const line = usePanel(p).querySelectorAll("p").find((x) => x.className === "cred-use-line");
+  assert.strictEqual(line.textContent, "Sessions of p-box started from now on can use sandbox (account 123456789012, agentbox-agent) · write windows on request (agentbox-agent-write) · PROD");
+  assert.strictEqual(panelBtn(p, "Add to profile").disabled, false);
+  assert.deepStrictEqual(writes(p), [], "a choice writes nothing");
+});
+
+test("Use in profile: Add reads the profile, saves it with the connection added, its revision and the page's schema, then reloads", async () => {
+  const p = usePage();
+  useBtn(p).onclick();
+  await settle();
+  choose(p, "p-box");
+  panelBtn(p, "Add to profile").onclick();
+  assert.strictEqual(panelBtn(p, "Add to profile").disabled, true, "busy: no second press");
+  assert.strictEqual(panelBtn(p, "Cancel").disabled, true);
+  await settle();
+  assert.deepStrictEqual(p.calls.slice(1), [
+    { path: "/api/profiles/p-box", method: "GET" },
+    { path: "/api/profiles/p-box", method: "PUT", body: { name: "p-box", rev: "rev1", schema: "sch-page", runtime: "box", bin: "claude", aws_connections: ["other", "sandbox"], github: { owners: [] } } },
+  ]);
+  assert.strictEqual(p.box.reloaded, 1);
+  assert.strictEqual(p.box.listsRefreshed, 1);
+  assert.strictEqual(p.box.quietRefreshed, 1);
+  const panel = usePanel(p);
+  assert.ok(panel.textContent.includes("Added sandbox to p-box."), "the panel stays to say so");
+  assert.strictEqual(panel.querySelectorAll("select").length, 0);
+  assert.deepStrictEqual(panel.querySelectorAll("button").map((b) => b.textContent), ["Close"]);
+  panelBtn(p, "Close").onclick();
+  assert.strictEqual(usePanel(p), null);
+});
+
+test("Use in profile: a profile edited elsewhere (409 profile_changed) says so, and the one save wrote nothing", async () => {
+  const stale = Object.assign(new Error("the profile changed since you opened it"), { status: 409, code: "profile_changed", body: {} });
+  const p = usePage({}, null, { put: () => { throw stale; } });
+  useBtn(p).onclick();
+  await settle();
+  choose(p, "p-box");
+  panelBtn(p, "Add to profile").onclick();
+  await settle();
+  assert.strictEqual(usePanel(p).querySelector(".ent-err").textContent, "p-box changed meanwhile. Try again.");
+  assert.strictEqual(p.calls.filter((c) => c.method === "PUT").length, 1, "one attempt, no retry");
+  assert.strictEqual(p.box.reloaded, 0);
+  assert.strictEqual(panelBtn(p, "Add to profile").disabled, false, "can try again");
+  assert.strictEqual(usePanel(p).querySelector("select").value, "p-box", "the choice is kept");
+});
+
+test("Use in profile: any other refusal shows the server's words and keeps the panel", async () => {
+  const p = usePage({}, null, { put: () => { throw Object.assign(new Error("aws_connections: too many"), { status: 400 }); } });
+  useBtn(p).onclick();
+  await settle();
+  choose(p, "p-box");
+  panelBtn(p, "Add to profile").onclick();
+  await settle();
+  assert.strictEqual(usePanel(p).querySelector(".ent-err").textContent, "aws_connections: too many");
+  assert.strictEqual(p.box.reloaded, 0);
+});
+
+test("Use in profile: a profile that grew an old-style AWS setting since the list was read is not written", async () => {
+  const p = usePage({}, null, { doc: { ...USE_DOC, aws: { source_profile: "x" } } });
+  useBtn(p).onclick();
+  await settle();
+  choose(p, "p-box");
+  panelBtn(p, "Add to profile").onclick();
+  await settle();
+  assert.strictEqual(usePanel(p).querySelector(".ent-err").textContent, "p-box has an old-style AWS setting; move it to a connection first.");
+  assert.deepStrictEqual(writes(p), []);
+});
+
+test("Use in profile: a profile that already uses it since the list was read is not written either", async () => {
+  const p = usePage({}, null, { doc: { ...USE_DOC, aws_connections: ["other", "sandbox"] } });
+  useBtn(p).onclick();
+  await settle();
+  choose(p, "p-box");
+  panelBtn(p, "Add to profile").onclick();
+  await settle();
+  assert.strictEqual(usePanel(p).querySelector(".ent-err").textContent, "p-box already uses sandbox.");
+  assert.deepStrictEqual(writes(p), []);
+});
+
+test("Use in profile: with no profile that can take it the panel says where to make one, and Add stays off", async () => {
+  const p = usePage({}, null, { list: [USE_PROFILES[0], USE_PROFILES[2]] });
+  useBtn(p).onclick();
+  await settle();
+  assert.ok(usePanel(p).textContent.includes("No editable Box profile yet. Create one in Settings › Profiles."));
+  assert.strictEqual(panelBtn(p, "Add to profile").disabled, true);
+  const none = usePage({}, null, { list: [] });
+  useBtn(none).onclick();
+  await settle();
+  assert.ok(usePanel(none).textContent.includes("No editable Box profile yet."));
+});
+
+test("Use in profile: a profile list that cannot be read is said, and Cancel closes the panel", async () => {
+  const p = usePage({}, null, { list: () => { throw new Error("Failed to fetch"); } });
+  useBtn(p).onclick();
+  await settle();
+  assert.strictEqual(usePanel(p).querySelector(".ent-err").textContent, "Could not load the profiles: Failed to fetch");
+  assert.strictEqual(usePanel(p).querySelectorAll("select").length, 0);
+  panelBtn(p, "Cancel").onclick();
+  assert.strictEqual(usePanel(p), null);
+});
+
+test("Use in profile: one panel at a time, kept through another repaint, text only", async () => {
+  const p = usePage({}, [aws("sandbox"), aws("staging")]);
+  const btns = () => p.byId["creds-body"].querySelectorAll("button").filter((b) => b.className.includes("c-act"));
+  assert.strictEqual(btns().length, 2);
+  btns()[0].onclick();
+  await settle();
+  choose(p, "p-box");
+  // a repaint from elsewhere (a width change, a reload) keeps the panel; the choice is the state's
+  p.box.renderCredentials(m23View({ aws: [aws("sandbox"), aws("staging")] }));
+  assert.strictEqual(p.byId["creds-body"].querySelectorAll(".cred-use").length, 1);
+  assert.strictEqual(usePanel(p).querySelector("select").value, "p-box");
+  btns()[1].onclick();
+  await settle();
+  assert.strictEqual(p.byId["creds-body"].querySelectorAll(".cred-use").length, 1, "the first panel is replaced");
+  assert.ok(usePanel(p).textContent.startsWith("Use staging in a profile"));
+  assert.strictEqual(usePanel(p).querySelector("select").value, "", "and the new one starts with no choice");
+});
+
+test("Use in profile: a profile name is text, never markup", async () => {
+  const p = usePage({}, null, { list: [{ name: "<img src=x onerror=alert(1)>", source: "runtime", runtime: "box" }] });
+  useBtn(p).onclick();
+  await settle();
+  const o = usePanel(p).querySelectorAll("option")[1];
+  assert.strictEqual(o.textContent, "<img src=x onerror=alert(1)>");
+  assert.strictEqual(usePanel(p).querySelectorAll("img").length, 0);
+});
+
+test("Use in profile: a panel for a connection that is gone is forgotten, and the page's close forgets it too", async () => {
+  const p = usePage({}, [aws("sandbox"), aws("staging")]);
+  useBtn(p).onclick();
+  await settle();
+  p.box.renderCredentials(m23View({ aws: [aws("staging")] }));
+  assert.strictEqual(usePanel(p), null);
+  p.box.renderCredentials(m23View({ aws: [aws("sandbox"), aws("staging")] }));
+  assert.strictEqual(usePanel(p), null, "it does not come back");
+  useBtn(p).onclick();
+  await settle();
+  assert.ok(usePanel(p));
+  p.byId["settings-modal"].fire("close");
+  p.box.renderCredentials(m23View({ aws: [aws("sandbox"), aws("staging")] }));
+  assert.strictEqual(usePanel(p), null, "closing Settings forgets a half-made choice");
+});
+
+test("Use in profile: a narrow desktop page draws it in the card; an invalid connection has none", async () => {
+  const p = usePage({ width: 300 }, [aws("sandbox"), aws("broken", { status: "invalid", error: "bad" })]);
+  const cards = sectionOf(p.byId["creds-body"], "aws").querySelectorAll("article");
+  assert.strictEqual(cards.length, 2);
+  assert.deepStrictEqual(cards.map((c) => c.querySelectorAll("button").filter((b) => b.className.includes("c-act")).length), [1, 0]);
+  cards[0].querySelectorAll("button").find((b) => b.className.includes("c-act")).onclick();
+  await settle();
+  assert.ok(usePanel(p) && usePanel(p).closest("article"), "the panel is in the card's body");
+});
+
+test("Use in profile: the phone has no button, and nothing opens from a call either", async () => {
+  for (const width of [300, 900]) {
+    const p = usePage({ asPage: false, width });
+    assert.strictEqual(p.byId["creds-body"].querySelectorAll("button").filter((b) => b.className.includes("c-act") || b.textContent.includes("Use in profile")).length, 0);
+    p.box.credUseOpen(aws("sandbox"));
+    await settle();
+    assert.deepStrictEqual(p.calls, [], "no profile read");
+    assert.strictEqual(usePanel(p), null);
+  }
 });

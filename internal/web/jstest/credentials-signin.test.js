@@ -112,3 +112,11 @@ test("css: the neutral sign-in chip exists on the phone and on the page, scoped 
   assert.match(app, /:is\(#creds, #cred-drawer\) \.st\.idle \{/);
   assert.match(desk, /:is\(#creds, #cred-drawer\) \.st\.idle \{/);
 });
+
+test("credTableRows aws: an ok entry's Used by cell carries the Use in profile action, an invalid one has none", () => {
+  const rows = credTableRows({ key: "aws", entries: [awsE("a"), awsE("b", { source: "config" }), awsE("c", { status: "invalid" })] });
+  assert.deepStrictEqual(rows[0].cells[4].action, { id: "use", label: "Use in profile\u2026" });
+  assert.deepStrictEqual(rows[1].cells[4].action, { id: "use", label: "Use in profile\u2026" });
+  assert.strictEqual(rows[2].cells[4].action, undefined);
+  for (const r of rows) for (const i of [0, 1, 2, 3]) assert.strictEqual(r.cells[i].action, undefined, "only the Used by cell");
+});

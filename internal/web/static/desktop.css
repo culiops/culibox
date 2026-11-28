@@ -3627,6 +3627,13 @@
   /* The actions cell (§B4 `td.num > .m2-acts`): right-aligned, 5px above and below, the buttons 4px apart. */
   #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) .ctab .ctab-act { width: 1%; padding-top: 5px; padding-bottom: 5px; text-align: right; white-space: nowrap; }
   #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) .ctab .ent-act { justify-content: flex-end; gap: 4px; }
+  /* "Use in profile…" (credentials.js credUsePanel): the button under the Used by text, and the panel under the row (or in the card). */
+  #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) .c-act { margin-top: 4px; }
+  #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) .cred-use { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; border: 1px solid var(--accent); background: var(--sel-soft); border-radius: var(--r-ctl); padding: 12px 14px; font-size: var(--t-sm); line-height: var(--lh-sm); }
+  #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) .cred-use p { margin: 0; overflow-wrap: anywhere; }
+  #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) .cred-use .cred-use-t { font-weight: 600; }
+  #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) .cred-use select { max-width: 100%; }
+  #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) .cred-use .btns { display: flex; flex-wrap: wrap; gap: 8px; }
   #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) .ctab .ctab-x > td { padding: 0; }
   #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) .ctab .ctab-ex > * { margin: 0 16px 12px; }
 

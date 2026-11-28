@@ -320,6 +320,66 @@ function credElevateText(el) {
   return "elevate: " + credRoleName(el.role_arn) + (el.max_minutes ? " · max " + el.max_minutes + "m" : "");
 }
 
+// credAWSActions: what an AWS entry's row offers besides Edit and Delete. `use`: add the connection to a Box profile; a
+// config.json connection included, because the change is to the profile, not to the connection. Each field is read on its own.
+function credAWSActions(e) {
+  return { use: !!e && e.kind === "aws" && e.status === "ok" };
+}
+
+const CRED_USE_LABEL = "Use in profile\u2026";
+// The most connections one profile may bind (internal/config/awsconn.go maxBoundAWSConnections).
+const CRED_MAX_BOUND_CONNS = 16;
+
+// credUseChoices: every profile as {name, ok, why}, by name, for the "Use in profile…" picker. A profile that cannot take the
+// connection is listed with the first reason it cannot (it is not hidden: "where is my profile?" has an answer). `profiles` is
+// GET /api/profiles; `source` is config | builtin | runtime, `runtime` the tier it runs on.
+function credUseChoices(profiles, entry) {
+  const conn = entry && entry.name;
+  const why = (p) => {
+    const bound = Array.isArray(p.aws_connections) ? p.aws_connections : [];
+    if (bound.includes(conn)) return "already uses it";
+    if (p.source === "config") return "set in the config file";
+    if (p.source === "builtin") return "built in";
+    if (p.runtime !== "box") return "runs on this machine; set it to Box on its page first";
+    if (p.aws_inline) return "has an old-style AWS setting; move it to a connection first";
+    if (bound.length >= CRED_MAX_BOUND_CONNS) return "has " + CRED_MAX_BOUND_CONNS + " connections already";
+    return "";
+  };
+  return (Array.isArray(profiles) ? profiles : []).map((p) => {
+    const w = why(p);
+    return { name: p.name, ok: w === "", why: w };
+  }).sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+}
+
+// credBindBody: the save body that adds `conn` to the stored profile `doc` (GET /api/profiles/<name>): the doc as it is, with no
+// rev or schema (the caller adds the page's), the connection once at the end, and the Box tier written when the doc names none
+// (the server wants it explicit, awsconn.go). null when the doc has the old inline `aws` setting: that is moved first, not mixed.
+function credBindBody(doc, conn) {
+  if (!doc || doc.aws) return null;
+  const out = Object.assign({}, doc);
+  delete out.rev;
+  delete out.schema;
+  const list = Array.isArray(doc.aws_connections) ? doc.aws_connections.slice() : [];
+  if (!list.includes(conn)) list.push(conn);
+  out.aws_connections = list;
+  if (!out.runtime) out.runtime = "box";
+  return out;
+}
+
+// credUseLine: the access the profile's sessions get, said before the save. Role and account of the connection, a write window
+// on request (its elevate role), a full-access acknowledgement, PROD.
+function credUseLine(entry, profile) {
+  const e = entry || {};
+  const parts = [];
+  if (e.account_id) parts.push("account " + e.account_id);
+  parts.push(e.mode === "sso_direct" ? CRED_SSO_DIRECT_LABEL : credRoleName(e.role_arn));
+  let line = "Sessions of " + profile + " started from now on can use " + e.name + " (" + parts.join(", ") + ")";
+  if (e.elevate) line += " \u00b7 write windows on request (" + credRoleName(e.elevate.role_arn) + ")";
+  if (e.full_access === true) line += " \u00b7 full access";
+  if (e.prod) line += " \u00b7 PROD";
+  return line;
+}
+
 // credTableRow: the cells of one row. A name is machine text (mono, frame M2.3 §A6) and "nothing" under Used by is muted.
 function credTableRow(key, e) {
   const used = { text: usedByText(e.used_by), muted: !(Array.isArray(e.used_by) && e.used_by.some(Boolean)) };
@@ -329,11 +389,13 @@ function credTableRow(key, e) {
     // The third cell is the sign-in state, not the config's status (#141): "Ready" there meant only "the entry parses".
     const si = credSignIn(e, new Date());
     const st = { text: si.text, cls: si.cls, kind: "st", sub: si.sub };
+    // "Use in profile…" sits in the cell it acts on (the profiles that use this connection), so the actions column stays Edit / Delete.
+    const usedAws = credAWSActions(e).use ? Object.assign({}, used, { action: { id: "use", label: CRED_USE_LABEL } }) : used;
     return {
       cells: [
         { text: e.name, mono: true, tag: e.prod ? "PROD" : "", seed: isSeed(e), sub: credElevateText(e.elevate) },
         { text: e.account_id || "", sub: e.mode === "sso_direct" ? CRED_SSO_DIRECT_LABEL : credRoleName(e.role_arn), mono: true, subMono: e.mode !== "sso_direct" },
-        st, probe, used,
+        st, probe, usedAws,
       ],
       danger: e.status === "ok" && probe.cls === "bad",
       fullAccess: e.mode === "sso_direct" && e.full_access === true,
@@ -1044,6 +1106,7 @@ if (typeof module !== "undefined" && module.exports) {
     GH_ROUTE_CHOICES, GH_PAT_SUGGESTION, ghPatValueWarning, GH_APP_HELP, credDeleteText, credColumnCount,
     CRED_TABLE_MIN_WIDTH, credTablesAt, credSignIn, credClock,
     ssoPanelNodes, ssoFlowNodes, ssoSourceStart, ssoSourceWatch, awsSSOStartFailure,
+    credAWSActions, credUseChoices, credBindBody, credUseLine,
   };
 }
 
@@ -1193,6 +1256,13 @@ function credAWSCard(e) {
       v.appendChild(t);
       body.push(v);
     }
+  }
+  // "Use in profile…" is the desktop page's (a narrow page draws cards); the phone's card is as it was.
+  if (credPageMode() && credAWSActions(e).use) {
+    const use = credCellAction({ id: "use", label: CRED_USE_LABEL }, e, null);
+    if (use) body.push(use);
+    const panel = credUsePanel(e);
+    if (panel) body.push(panel);
   }
   return credCard(e, e.name, e.label, body, { danger: e.status === "ok" && (full || verdict.cls === "bad"), chip: si });
 }
@@ -1370,7 +1440,7 @@ function credEntryExtra(tb) {
 
 // credCellNode: one cell of a table row (only the page's tables are drawn from it). PROD is the kit's red chip, "from
 // config.json" a neutral one, and a Missing status a neutral chip (credStatusNode); "nothing" under Used by is muted.
-function credCellNode(c) {
+function credCellNode(c, ctx) {
   const td = credEl("td", c.muted ? "muted" : "");
   if (c.title) td.title = c.title;
   const main = credEl("div", "c-main" + (c.mono ? " mono" : ""));
@@ -1387,7 +1457,21 @@ function credCellNode(c) {
   if (c.seed) main.appendChild(credEl("span", "chip", "from config.json"));
   td.appendChild(main);
   if (c.sub) td.appendChild(c.subMono ? credMonoSub(c.sub) : credEl("div", "c-sub", c.sub));
+  const act = c.action && ctx ? credCellAction(c.action, ctx.entry, ctx.tb) : null;
+  if (act) td.appendChild(act);
   return td;
+}
+
+// credCellAction: a cell's own action (the kit's small ghost button, named for its row), run through the entry kind's
+// credActionHandlers like Edit and Delete. Nothing is drawn for a kind that has no handler for it (never a dead button).
+function credCellAction(action, entry, tb) {
+  const h = credActionHandlers[entry.kind] || {};
+  if (typeof h[action.id] !== "function") return null;
+  const b = credEl("button", "btn btn-ghost btn-sm c-act", action.label);
+  b.type = "button";
+  b.setAttribute("aria-label", action.label + " " + entry.name);
+  b.onclick = () => h[action.id](entry, tb);
+  return b;
 }
 
 // credMonoSub: a machine value's sub-line (hosts, a role). Where its column is too
@@ -1425,7 +1509,7 @@ function credTable(g) {
   for (const r of credTableRows(g)) {
     const tb = credEl("tbody", "crow");
     const row = credEl("tr", r.danger ? "danger" : "");
-    for (const c of r.cells) row.appendChild(credCellNode(c));
+    for (const c of r.cells) row.appendChild(credCellNode(c, { entry: r.entry, tb }));
     const act = credEl("td", "ctab-act");
     act.appendChild(credActions(r.entry, loadCredentials, true));
     row.appendChild(act);
@@ -1443,6 +1527,8 @@ function credTable(g) {
       box.appendChild(credEl("div", "remedy", CRED_D4_REMEDY));
       ex.appendChild(box);
     }
+    const use = credUsePanel(r.entry);
+    if (use) credEntryExtra(tb).appendChild(use);
     table.appendChild(tb);
   }
   return table;
@@ -1828,6 +1914,7 @@ function renderCredentials(view) {
   if (credPaintedTables && credGrowNeed(host)) credPaint(host, view);
   credScrollPending();
   credAddMenuRefocus();
+  credUseFocus();
 }
 
 // credPaint: one paint of the whole body. The mode this paint draws in (credSection
@@ -1835,6 +1922,7 @@ function renderCredentials(view) {
 // kept for credWatchWidth.
 function credPaint(host, view) {
   credPaintedTables = credTableMode();
+  credUseDrawn = false;
   const nodes = [credStrip(view), ...credBanners(view)];
   const groups = credGroups(view);
   const hasTokens = groups.some((g) => g.key.startsWith("token:"));
@@ -1844,6 +1932,8 @@ function credPaint(host, view) {
     nodes.push(credSection(g));
   }
   host.replaceChildren(...nodes);
+  // A Use panel whose connection is no longer drawn (deleted, or the phone) is forgotten, not kept for a later paint.
+  if (credUse && !credUseDrawn) credUse = null;
 }
 
 // credGrowNeed: after a table paint, measure the tables and, if any section sticks
@@ -3233,9 +3323,168 @@ function awsDelete(entry, reload, btn) {
   card.appendChild(box);
 }
 
+// --- "Use in profile…" on an AWS connection (desktop page only) ------------------------------------------------------
+//
+// One panel at a time, under the connection's row (or in its card on a narrow page). It names what the profile's sessions
+// will be able to reach before anything is saved, then adds the connection to the profile through the profile's own PUT (the
+// same validation, revision check and audit row as the profile page). State is credUse, so renderCredentials redraws it.
+
+let credUse = null; // {conn, profiles (null until read), pick, busy, msg, done}
+let credUseDrawn = false;
+let credUseFocusWanted = false;
+let credUseWired = false;
+
+// credUseRepaint: draw the panel again from credUse (the page's repaint; the table is rebuilt from the cached view).
+function credUseRepaint(focus) {
+  credUseFocusWanted = !!focus;
+  if (credView) renderCredentials(credView);
+}
+
+// credUseFocus: after a paint that asked for it, focus goes to the panel's picker, else its first button.
+function credUseFocus() {
+  if (!credUseFocusWanted) return;
+  credUseFocusWanted = false;
+  const host = document.getElementById("creds-body");
+  const panel = host ? host.querySelector(".cred-use") : null;
+  const el = panel ? (panel.querySelector("select") || panel.querySelector("button")) : null;
+  if (el && !el.disabled && typeof el.focus === "function") el.focus();
+}
+
+// credUseOpen: the row's "Use in profile…". Reads the profiles, then draws the panel for them.
+function credUseOpen(entry) {
+  if (!credPageMode() || !credAWSActions(entry).use) return;
+  if (credUse && credUse.conn === entry.name) { credUseRepaint(true); return; }
+  const st = { conn: entry.name, profiles: null, pick: "", busy: false, msg: "", done: false };
+  credUse = st;
+  if (!credUseWired) {
+    credUseWired = true;
+    // Closing Settings forgets a half-made choice: the list it was made from may be old when the page is opened again.
+    const m = document.getElementById("settings-modal");
+    if (m && typeof m.addEventListener === "function") m.addEventListener("close", () => { credUse = null; });
+  }
+  credUseRepaint(true);
+  api("/api/profiles").then((list) => {
+    if (credUse !== st) return;
+    st.profiles = Array.isArray(list) ? list : [];
+    credUseRepaint(true);
+  }, (e) => {
+    if (credUse !== st) return;
+    st.msg = "Could not load the profiles: " + ((e && e.message) || "Something went wrong");
+    credUseRepaint(true);
+  });
+}
+
+function credUseClose() {
+  credUse = null;
+  credUseRepaint(false);
+}
+
+// credUseAdd: read the profile as it is now, add the connection, save with its revision. Nothing is written when the profile
+// moved since it was read (409 profile_changed, which the save itself decides) or holds the old inline AWS setting.
+async function credUseAdd(st) {
+  if (credUse !== st || st.busy || st.done || !st.pick) return;
+  const profile = st.pick;
+  st.busy = true;
+  st.msg = "";
+  credUseRepaint(false);
+  const path = "/api/profiles/" + encodeURIComponent(profile);
+  let saved = false;
+  try {
+    const doc = await api(path);
+    const body = credBindBody(doc, st.conn);
+    if (!body) {
+      st.msg = profile + " has an old-style AWS setting; move it to a connection first.";
+    } else if ((doc.aws_connections || []).includes(st.conn)) {
+      st.msg = profile + " already uses " + st.conn + ".";
+    } else {
+      await cdSendProfile(path, "PUT", withSchema(withRev(body, doc), pfSchema.get()));
+      saved = true;
+    }
+  } catch (e) {
+    st.msg = staleSave(e) ? profile + " changed meanwhile. Try again." : (e && e.message) || "Something went wrong";
+  }
+  st.busy = false;
+  if (!saved) {
+    if (credUse === st) credUseRepaint(true);
+    return;
+  }
+  st.done = true;
+  st.msg = "Added " + st.conn + " to " + profile + ".";
+  if (credUse === st) credUseRepaint(true);
+  await loadCredentials();
+  if (typeof refreshCredLists === "function") refreshCredLists();
+  // The spawn dialog's "touches" line reads this list: it must show the new binding.
+  if (typeof refreshProfilesQuiet === "function") refreshProfilesQuiet();
+}
+
+// credUsePanel: the panel for this entry, or null when it is another connection's, or the page is the phone's.
+function credUsePanel(entry) {
+  const st = credUse;
+  if (!st || entry.kind !== "aws" || st.conn !== entry.name || !credPageMode()) return null;
+  credUseDrawn = true;
+  const box = credEl("div", "cred-use");
+  box.setAttribute("role", "group");
+  box.setAttribute("aria-label", "Use " + entry.name + " in a profile");
+  box.appendChild(credEl("p", "cred-use-t", "Use " + entry.name + " in a profile"));
+  const cancel = credEl("button", "btn", st.done ? "Close" : "Cancel");
+  cancel.type = "button";
+  cancel.disabled = st.busy;
+  cancel.onclick = () => credUseClose();
+  const msg = credEl("p", st.done ? "hint" : "ent-err", st.msg);
+  msg.setAttribute("role", st.done ? "status" : "alert");
+  msg.hidden = !st.msg;
+  const btns = credEl("div", "btns");
+  if (st.done) {
+    btns.appendChild(cancel);
+    box.append(msg, btns);
+    return box;
+  }
+  if (!st.profiles) {
+    if (!st.msg) box.appendChild(credEl("p", "hint", "Loading profiles\u2026"));
+    btns.appendChild(cancel);
+    box.append(msg, btns);
+    return box;
+  }
+  const choices = credUseChoices(st.profiles, entry);
+  if (!choices.some((c) => c.ok)) box.appendChild(credEl("p", "hint", "No editable Box profile yet. Create one in Settings \u203a Profiles."));
+  const lab = credEl("label", "flab", "Profile");
+  lab.htmlFor = "cred-use-pick";
+  const sel = document.createElement("select");
+  sel.id = "cred-use-pick";
+  sel.className = "fld";
+  sel.disabled = st.busy || !choices.length;
+  const none = document.createElement("option");
+  none.value = "";
+  none.textContent = "Choose a profile\u2026";
+  sel.appendChild(none);
+  for (const c of choices) {
+    const o = document.createElement("option");
+    o.value = c.name;
+    o.textContent = c.ok ? c.name : c.name + " \u2014 " + c.why;
+    o.disabled = !c.ok;
+    sel.appendChild(o);
+  }
+  sel.value = st.pick;
+  const line = credEl("p", "cred-use-line");
+  const add = credEl("button", "btn pri", "Add to profile");
+  add.type = "button";
+  // The line says what the choice gives, and the button waits for a choice: nothing is picked for the user.
+  const sync = () => {
+    line.textContent = st.pick ? credUseLine(entry, st.pick) : "";
+    line.hidden = !st.pick;
+    add.disabled = !st.pick || st.busy;
+  };
+  sel.onchange = () => { st.pick = sel.value; st.msg = ""; msg.hidden = true; msg.textContent = ""; sync(); };
+  add.onclick = () => credUseAdd(st);
+  sync();
+  btns.append(add, cancel);
+  box.append(lab, sel, line, credEl("p", "hint", "Running sessions keep what they have."), msg, btns);
+  return box;
+}
+
 (function awsWire() {
   if (typeof document === "undefined") return;
-  credActionHandlers.aws = { add: () => awsOpenAdd(), edit: (entry) => awsOpenEdit(entry), delete: awsDelete };
+  credActionHandlers.aws = { add: () => awsOpenAdd(), edit: (entry) => awsOpenEdit(entry), delete: awsDelete, use: (entry) => credUseOpen(entry) };
   const on = (id, fn) => { const e = document.getElementById(id); if (e) e.onclick = awsUnlessOff(e, fn); };
   on("aws-check-all", () => awsCheckAll());
   on("aws-save", () => awsSaveAll());
