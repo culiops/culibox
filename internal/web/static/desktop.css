@@ -155,13 +155,12 @@
   /* The same look, restated at their own weight where a heavier rule would win: app.css's
      shared disabled looks (.cell-sh .45, #ft-refresh, #bug-modal .btn and #ask-ok .5, each
      with cursor: default; the phone keeps them) and the resting cursor: pointer of
-     #analytics-refresh (app.css) and the profile page's .pfv-opt. */
+     #analytics-refresh (app.css). */
   .cell-sh:disabled:where(:not(.busy, [aria-busy="true"])),
   #ft-refresh[disabled]:where(:not(.busy, [aria-busy="true"])),
   #analytics-refresh:disabled:where(:not(.busy, [aria-busy="true"])),
   #ask-ok:disabled:where(:not(.busy, [aria-busy="true"])),
-  #bug-modal .btn:disabled:where(:not(.busy, [aria-busy="true"])),
-  #page-host > #settings-modal.as-page #pfv .pfv-opt:disabled:where(:not(.busy, [aria-busy="true"])) { opacity: .42; cursor: not-allowed; }
+  #bug-modal .btn:disabled:where(:not(.busy, [aria-busy="true"])) { opacity: .42; cursor: not-allowed; }
   /* The .42 dims a control's own colours; app.css's muted disabled text would be dimmed twice. */
   #ft-menu button:disabled, #ft-refresh[disabled] { color: var(--fg); }
 
@@ -4560,15 +4559,19 @@
   #page-host > #settings-modal.as-page #pfv .pfv-opt:disabled:hover { background: transparent; }
   #page-host > #settings-modal.as-page #pfv .pfv-opt:focus-visible { background: var(--raise); outline: 2px solid var(--accent); outline-offset: -2px; }
   /* primitives.css strikes every disabled control through; an option that is Added is not struck (the mockup's).
-     It is dimmed like every disabled control (the rules after #169's). */
-  #page-host > #settings-modal.as-page #pfv .pfv-opt:disabled { text-decoration: none; }
+     Nor is it dimmed: an Added option is information, not an unavailable action (#192), so it keeps full opacity and the text colour
+     (the one disabled look's opacity and not-allowed cursor are not restated for it) and says "Added" in a quiet chip (.pfv-opt-r). */
+  #page-host > #settings-modal.as-page #pfv .pfv-opt:disabled { text-decoration: none; opacity: 1; color: var(--fg); cursor: default; }
   #page-host > #settings-modal.as-page #pfv .pfv-opt-t { display: flex; flex-wrap: wrap; align-items: center; gap: 0 8px; font-weight: 500; overflow-wrap: anywhere; }
   /* An item's own kind glyph (the Also reachable picker's Folder / Domain) sits 6px before its title, not the 8px gap the title's other
      children keep: -2px of margin takes 2px off the glyph's gap only. */
   #page-host > #settings-modal.as-page #pfv .pfv-opt-t > .ui-icon { margin-right: -2px; }
   #page-host > #settings-modal.as-page #pfv .pfv-create .pfv-opt-t { color: var(--accent); }
   #page-host > #settings-modal.as-page #pfv .pfv-opt-s { display: block; font-size: var(--t-sm); color: var(--muted); overflow-wrap: anywhere; }
-  #page-host > #settings-modal.as-page #pfv .pfv-opt-r { flex: none; font-size: var(--t-sm); color: var(--muted); }
+  #page-host > #settings-modal.as-page #pfv .pfv-opt-r {
+    flex: none; align-self: center; height: var(--lh-xs); padding: 0 6px; border-radius: var(--r-chip); box-shadow: inset 0 0 0 1px var(--line);
+    color: var(--muted); font-size: var(--t-xs); line-height: var(--lh-xs); font-weight: var(--w-medium); white-space: nowrap;
+  }
   /* The foot (§B3, §C7 `.dlg-foot`): the block's last row, across the card's whole width: 12px 20px, 8px between, a --line rule on top. The block's
      padding is 14px 16px 14px 20px, so the foot bleeds out by the right and left of it (the narrow steps say theirs). Its children are the status
      (what is unsaved, what is wrong, what else Save takes along, what saving costs: the kit's `.hint`, which fills the row), then Cancel (or Discard)
