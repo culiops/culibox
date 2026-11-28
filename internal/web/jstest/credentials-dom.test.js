@@ -3676,3 +3676,79 @@ test("Sign in: a source profile name the route would refuse (leading dash, a spa
   assert.strictEqual(signBtns(p).length, 0, "a profile name the route would refuse has no button");
   assert.ok(p.byId["creds-body"].querySelectorAll("img").length === 0);
 });
+
+// The panel is refilled in place: nothing a state change does rebuilds the page (an open delete confirmation on another row, and
+// where focus is, are the user's), as the sign-in panel's ticks do not either.
+function useTwoRows(replies) {
+  const p = usePage({}, [aws("sandbox"), aws("staging")], replies);
+  const rows = p.byId["creds-body"].querySelectorAll("tbody").filter((t) => t.rows[0].cells.length > 4);
+  const rowB = rows.find((t) => t.rows[0].cells[0].textContent.startsWith("staging"));
+  const rowA = rows.find((t) => t.rows[0].cells[0].textContent.startsWith("sandbox"));
+  rowB.rows[0].querySelectorAll("button").find((b) => b.textContent === "Delete").onclick();
+  const confirm = rowB.querySelector(".confirm");
+  assert.ok(confirm, "an open delete confirmation on the other row");
+  return { p, rowA, rowB, confirm, openA: () => rowA.rows[0].querySelectorAll("button").find((b) => b.className.includes("c-act")).onclick() };
+}
+
+test("Use in profile: opening it, the list arriving, a choice, a refused Add and Close leave another row's open delete confirmation in place", async () => {
+  const { p, rowB, confirm, openA } = useTwoRows({ put: () => { throw Object.assign(new Error("refused"), { status: 400 }); } });
+  const body = p.byId["creds-body"];
+  const first = body.children.slice();
+  const keep = confirm.querySelectorAll("button").find((b) => b.textContent === "Cancel");
+  openA();
+  assert.ok(rowB.querySelector(".confirm") === confirm, "after the open");
+  keep.focus(); // the user moves on while the list is still out
+  await settle(); // the list arrives
+  assert.ok(rowB.querySelector(".confirm") === confirm, "after the list");
+  assert.ok(usePanel(p), "the panel is there");
+  assert.strictEqual(Node.active, keep, "the list arriving does not steal focus from where the user is");
+  assert.deepStrictEqual(body.children, first, "the page's own nodes were never replaced");
+  choose(p, "p-box");
+  panelBtn(p, "Add to profile").onclick();
+  await settle();
+  assert.strictEqual(usePanel(p).querySelector(".ent-err").textContent, "refused");
+  assert.ok(rowB.querySelector(".confirm") === confirm, "after a refused Add");
+  assert.strictEqual(Node.active, keep, "and focus is still the user's");
+  assert.deepStrictEqual(body.children, first);
+  panelBtn(p, "Cancel").onclick();
+  assert.strictEqual(usePanel(p), null);
+  assert.ok(rowB.querySelector(".confirm") === confirm, "after Close");
+  assert.deepStrictEqual(body.children, first);
+});
+
+test("Use in profile: focus moves into the panel on the user's own open, follows the picker once the list is in, and Close gives it back to the row's button", async () => {
+  const { p, rowA, openA } = useTwoRows();
+  const btn = rowA.rows[0].querySelectorAll("button").find((b) => b.className.includes("c-act"));
+  openA();
+  assert.strictEqual(Node.active, panelBtn(p, "Cancel"), "the list is not in yet: the one control there is");
+  await settle();
+  assert.strictEqual(Node.active, usePanel(p).querySelector("select"), "it was inside the panel, so it follows to the picker");
+  panelBtn(p, "Cancel").onclick();
+  assert.strictEqual(Node.active, btn, "back on Use in profile…");
+  assert.strictEqual(rowA.querySelectorAll("tr.ctab-x").length, 0, "the extra row it made is gone with it");
+});
+
+test("Use in profile: it comes after the row's error and warning, last in the extra row, and closing keeps what else the row holds", async () => {
+  const p = usePage({}, [aws("sandbox", { error: "could not read the role", base: { state: "writes", actions: ["s3:PutObject"] } })]);
+  const tb = p.byId["creds-body"].querySelectorAll("tbody").find((t) => t.rows[0].cells.length > 4);
+  assert.deepStrictEqual(tb.querySelector(".ctab-ex").children.map((c) => c.className), ["ent-err", "warnbox"]);
+  tb.rows[0].querySelectorAll("button").find((b) => b.className.includes("c-act")).onclick();
+  await settle();
+  assert.deepStrictEqual(tb.querySelector(".ctab-ex").children.map((c) => c.className), ["ent-err", "warnbox", "cred-use"]);
+  panelBtn(p, "Cancel").onclick();
+  assert.deepStrictEqual(tb.querySelector(".ctab-ex").children.map((c) => c.className), ["ent-err", "warnbox"], "the row keeps the problem lines");
+});
+
+test("Use in profile: opening it on another connection takes the first panel and its row away, and a full repaint draws it again from the state", async () => {
+  const { p, rowA, rowB, openA } = useTwoRows();
+  openA();
+  await settle();
+  assert.strictEqual(rowA.querySelectorAll(".cred-use").length, 1);
+  rowB.rows[0].querySelectorAll("button").find((b) => b.className.includes("c-act")).onclick();
+  await settle();
+  assert.strictEqual(p.byId["creds-body"].querySelectorAll(".cred-use").length, 1);
+  assert.strictEqual(rowA.querySelectorAll("tr.ctab-x").length, 0, "A's extra row went with its panel");
+  choose(p, "p-box");
+  p.box.renderCredentials(m23View({ aws: [aws("sandbox"), aws("staging")] }));
+  assert.strictEqual(usePanel(p).querySelector("select").value, "p-box", "the full paint (the reload after a save) keeps the choice");
+});

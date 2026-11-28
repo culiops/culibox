@@ -1485,7 +1485,7 @@ function credCellAction(action, entry, tb) {
   const b = credEl("button", "btn btn-ghost btn-sm c-act", action.label);
   b.type = "button";
   b.setAttribute("aria-label", action.label + " " + entry.name);
-  b.onclick = () => h[action.id](entry, tb);
+  b.onclick = () => h[action.id](entry, tb, b);
   return b;
 }
 
@@ -1931,7 +1931,6 @@ function renderCredentials(view) {
   if (credPaintedTables && credGrowNeed(host)) credPaint(host, view);
   credScrollPending();
   credAddMenuRefocus();
-  credUseFocus();
 }
 
 // credPaint: one paint of the whole body. The mode this paint draws in (credSection
@@ -3394,14 +3393,11 @@ function credRowSignInPanel(entry) {
 // credRowSSOPaint: redraw this profile's panels in place. With `draw`, when none is on the page yet (a press, or a page that
 // was held back from repainting) the page is drawn once so the panel appears; a poll tick never does that.
 function credRowSSOPaint(profile, draw) {
-  const host = document.getElementById("creds-body");
   let n = 0;
-  if (host) {
-    for (const h of host.querySelectorAll(".cred-sso")) {
-      if (h.dataset.ssoProfile !== profile) continue;
-      h.replaceChildren(...credRowSSONodes(profile));
-      n++;
-    }
+  for (const h of credHolders("cred-sso")) {
+    if (h.dataset.ssoProfile !== profile) continue;
+    h.replaceChildren(...credRowSSONodes(profile));
+    n++;
   }
   if (!n && draw && credView) renderCredentials(credView);
 }
@@ -3447,34 +3443,75 @@ async function credRowSignIn(profile) {
 //
 // One panel at a time, under the connection's row (or in its card on a narrow page). It names what the profile's sessions
 // will be able to reach before anything is saved, then adds the connection to the profile through the profile's own PUT (the
-// same validation, revision check and audit row as the profile page). State is credUse, so renderCredentials redraws it.
+// same validation, revision check and audit row as the profile page). State is credUse; the panel is a holder (.cred-use) that
+// is refilled in place, like the sign-in panel's: a state change (the profile list arriving, Add pressed, a refusal) never
+// rebuilds the page, which would drop an open delete confirmation or steal focus. A full paint draws the holder from credUse
+// too, so the one reload after a save and a width repaint keep it. Opening adds the holder to the row's extra row, closing
+// takes it (and the extra row, once empty) away.
 
-let credUse = null; // {conn, profiles (null until read), pick, busy, msg, done}
+let credUse = null; // {conn, profiles (null until read), pick, busy, msg, done, focusPending}
 let credUseDrawn = false;
-let credUseFocusWanted = false;
 let credUseWired = false;
 
-// credUseRepaint: draw the panel again from credUse (the page's repaint; the table is rebuilt from the cached view).
-function credUseRepaint(focus) {
-  credUseFocusWanted = !!focus;
-  if (credView) renderCredentials(credView);
-}
-
-// credUseFocus: after a paint that asked for it, focus goes to the panel's picker, else its first button.
-function credUseFocus() {
-  if (!credUseFocusWanted) return;
-  credUseFocusWanted = false;
+// credHolders: the panel holders of one class that are on the page now (the Use panel's and the sign-in panel's).
+function credHolders(cls) {
   const host = document.getElementById("creds-body");
-  const panel = host ? host.querySelector(".cred-use") : null;
-  const el = panel ? (panel.querySelector("select") || panel.querySelector("button")) : null;
-  if (el && !el.disabled && typeof el.focus === "function") el.focus();
+  return host ? host.querySelectorAll("." + cls) : [];
 }
 
-// credUseOpen: the row's "Use in profile…". Reads the profiles, then draws the panel for them.
-function credUseOpen(entry) {
+// credUseEntry: the connection's entry in the page's cached view.
+function credUseEntry(conn) {
+  return credView && Array.isArray(credView.aws) ? credView.aws.find((e) => e.name === conn) || null : null;
+}
+
+// credUseFirstFocusable: the picker, else the first enabled button, of a panel.
+function credUseFirstFocusable(holder) {
+  const sel = holder.querySelector("select");
+  if (sel && !sel.disabled) return sel;
+  return holder.querySelectorAll("button").find((b) => !b.disabled) || null;
+}
+
+// credUseFill: (re)draw one holder's content from credUse. Focus moves into the panel only when the user opened it, or when it
+// was already inside it before the redraw (the redraw dropped it), or when it was due and nothing could take it yet (Add
+// pressed, the controls off). A redraw that nobody is looking into never moves focus.
+function credUseFill(holder, entry, st, userOpen) {
+  const doc = document;
+  const had = !!doc.activeElement && holder.contains(doc.activeElement);
+  holder.replaceChildren(...credUseNodes(entry, st));
+  if (!(userOpen || had || st.focusPending)) return;
+  const el = credUseFirstFocusable(holder);
+  st.focusPending = !el;
+  if (el && typeof el.focus === "function") el.focus();
+}
+
+// credUsePaint: redraw the panel in place. Another connection's holder (and its extra row) is taken away.
+function credUsePaint() {
+  const st = credUse;
+  for (const h of credHolders("cred-use")) {
+    const entry = st && h.dataset.useConn === st.conn ? credUseEntry(st.conn) : null;
+    if (entry) credUseFill(h, entry, st, false);
+    else credDismissConfirm(h);
+  }
+}
+
+// credUseHost: where a row's holder goes: the table row's extra row, or the card's body.
+function credUseHost(btn) {
+  const card = btn && btn.closest ? btn.closest(".ent") : null;
+  if (card) return card.querySelector(".ent-body") || card;
+  return credEntryHost(btn);
+}
+
+// credUseOpen: the row's "Use in profile…". Draws the panel at once and reads the profiles; the list fills it in place.
+function credUseOpen(entry, tb, btn) {
   if (!credPageMode() || !credAWSActions(entry).use) return;
-  if (credUse && credUse.conn === entry.name) { credUseRepaint(true); return; }
-  const st = { conn: entry.name, profiles: null, pick: "", busy: false, msg: "", done: false };
+  const had = credUse && credUse.conn === entry.name;
+  if (had) {
+    const h = credHolders("cred-use")[0];
+    const el = h ? credUseFirstFocusable(h) : null;
+    if (el) el.focus();
+    return;
+  }
+  const st = { conn: entry.name, profiles: null, pick: "", busy: false, msg: "", done: false, focusPending: false };
   credUse = st;
   if (!credUseWired) {
     credUseWired = true;
@@ -3482,21 +3519,34 @@ function credUseOpen(entry) {
     const m = document.getElementById("settings-modal");
     if (m && typeof m.addEventListener === "function") m.addEventListener("close", () => { credUse = null; });
   }
-  credUseRepaint(true);
+  for (const h of credHolders("cred-use")) credDismissConfirm(h); // another connection's
+  const host = credUseHost(btn);
+  if (host) {
+    const holder = credUseHolder(entry);
+    host.appendChild(holder);
+    credUseFill(holder, entry, st, true);
+  } else if (credView) {
+    renderCredentials(credView); // no button to place it under (not reached from the page's own buttons)
+  }
   api("/api/profiles").then((list) => {
     if (credUse !== st) return;
     st.profiles = Array.isArray(list) ? list : [];
-    credUseRepaint(true);
+    credUsePaint();
   }, (e) => {
     if (credUse !== st) return;
     st.msg = "Could not load the profiles: " + ((e && e.message) || "Something went wrong");
-    credUseRepaint(true);
+    credUsePaint();
   });
 }
 
+// credUseClose: Cancel and Close take the panel away and hand focus back to the row's own button.
 function credUseClose() {
+  const holder = credHolders("cred-use")[0];
+  const row = holder ? holder.closest("tbody") || holder.closest(".ent") : null;
   credUse = null;
-  credUseRepaint(false);
+  if (holder) credDismissConfirm(holder);
+  const back = row ? row.querySelectorAll("button").find((b) => (b.getAttribute("aria-label") || "").startsWith(CRED_USE_LABEL)) : null;
+  if (back) back.focus();
 }
 
 // credUseAdd: read the profile as it is now, add the connection, save with its revision. Nothing is written when the profile
@@ -3506,7 +3556,7 @@ async function credUseAdd(st) {
   const profile = st.pick;
   st.busy = true;
   st.msg = "";
-  credUseRepaint(false);
+  credUsePaint();
   const path = "/api/profiles/" + encodeURIComponent(profile);
   let saved = false;
   try {
@@ -3525,27 +3575,42 @@ async function credUseAdd(st) {
   }
   st.busy = false;
   if (!saved) {
-    if (credUse === st) credUseRepaint(true);
+    if (credUse === st) credUsePaint();
     return;
   }
   st.done = true;
   st.msg = "Added " + st.conn + " to " + profile + ".";
-  if (credUse === st) credUseRepaint(true);
+  if (credUse === st) credUsePaint();
+  // The one full repaint: the row's Used by cell says the profile now.
   await loadCredentials();
   if (typeof refreshCredLists === "function") refreshCredLists();
   // The spawn dialog's "touches" line reads this list: it must show the new binding.
   if (typeof refreshProfilesQuiet === "function") refreshProfilesQuiet();
 }
 
-// credUsePanel: the panel for this entry, or null when it is another connection's, or the page is the phone's.
+// credUseHolder: the empty holder for this connection's panel.
+function credUseHolder(entry) {
+  const box = credEl("div", "cred-use");
+  box.dataset.useConn = entry.name;
+  box.setAttribute("role", "group");
+  box.setAttribute("aria-label", "Use " + entry.name + " in a profile");
+  return box;
+}
+
+// credUsePanel: the holder, filled, for a full paint of this entry; null when it is another connection's, or the page is the
+// phone's. (A full paint never moves focus: that is credUseFill's rule, and a paint is not the user's open.)
 function credUsePanel(entry) {
   const st = credUse;
   if (!st || entry.kind !== "aws" || st.conn !== entry.name || !credPageMode()) return null;
   credUseDrawn = true;
-  const box = credEl("div", "cred-use");
-  box.setAttribute("role", "group");
-  box.setAttribute("aria-label", "Use " + entry.name + " in a profile");
-  box.appendChild(credEl("p", "cred-use-t", "Use " + entry.name + " in a profile"));
+  const box = credUseHolder(entry);
+  box.replaceChildren(...credUseNodes(entry, st));
+  return box;
+}
+
+// credUseNodes: what the panel holds for the state it is in.
+function credUseNodes(entry, st) {
+  const out = [credEl("p", "cred-use-t", "Use " + entry.name + " in a profile")];
   const cancel = credEl("button", "btn", st.done ? "Close" : "Cancel");
   cancel.type = "button";
   cancel.disabled = st.busy;
@@ -3556,17 +3621,17 @@ function credUsePanel(entry) {
   const btns = credEl("div", "btns");
   if (st.done) {
     btns.appendChild(cancel);
-    box.append(msg, btns);
-    return box;
+    out.push(msg, btns);
+    return out;
   }
   if (!st.profiles) {
-    if (!st.msg) box.appendChild(credEl("p", "hint", "Loading profiles\u2026"));
+    if (!st.msg) out.push(credEl("p", "hint", "Loading profiles\u2026"));
     btns.appendChild(cancel);
-    box.append(msg, btns);
-    return box;
+    out.push(msg, btns);
+    return out;
   }
   const choices = credUseChoices(st.profiles, entry);
-  if (!choices.some((c) => c.ok)) box.appendChild(credEl("p", "hint", "No editable Box profile yet. Create one in Settings \u203a Profiles."));
+  if (!choices.some((c) => c.ok)) out.push(credEl("p", "hint", "No editable Box profile yet. Create one in Settings \u203a Profiles."));
   const lab = credEl("label", "flab", "Profile");
   lab.htmlFor = "cred-use-pick";
   const sel = document.createElement("select");
@@ -3598,13 +3663,13 @@ function credUsePanel(entry) {
   add.onclick = () => credUseAdd(st);
   sync();
   btns.append(add, cancel);
-  box.append(lab, sel, line, credEl("p", "hint", "Running sessions keep what they have."), msg, btns);
-  return box;
+  out.push(lab, sel, line, credEl("p", "hint", "Running sessions keep what they have."), msg, btns);
+  return out;
 }
 
 (function awsWire() {
   if (typeof document === "undefined") return;
-  credActionHandlers.aws = { add: () => awsOpenAdd(), edit: (entry) => awsOpenEdit(entry), delete: awsDelete, use: (entry) => credUseOpen(entry), signin: (entry) => credRowSignIn(entry.source_profile) };
+  credActionHandlers.aws = { add: () => awsOpenAdd(), edit: (entry) => awsOpenEdit(entry), delete: awsDelete, use: (entry, tb, btn) => credUseOpen(entry, tb, btn), signin: (entry) => credRowSignIn(entry.source_profile) };
   const on = (id, fn) => { const e = document.getElementById(id); if (e) e.onclick = awsUnlessOff(e, fn); };
   on("aws-check-all", () => awsCheckAll());
   on("aws-save", () => awsSaveAll());
