@@ -175,6 +175,19 @@ test("css: the neutral sign-in chip exists on the phone and on the page, scoped 
   assert.match(desk, /:is\(#creds, #cred-drawer\) \.st\.idle \{/);
 });
 
+test("css: the host command in a row's sign-in panel (.cred-sso) is in the mono face on the credentials page, from the tokens", () => {
+  const desk = fs.readFileSync(path.join(__dirname, "../static/desktop.css"), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+  const m = /#page-host > #settings-modal\.as-page :is\(#creds, #cred-drawer\) \.cred-sso \.cmd \{([^}]*)\}/.exec(desk);
+  assert.ok(m, "a .cred-sso .cmd rule on the page, written for the tab and the drawer");
+  assert.match(m[1], /font-family: var\(--font-mono\)/);
+  assert.match(m[1], /font-size: var\(--t-xs\)/);
+  assert.doesNotMatch(m[1], /font-weight: 700|\d+px/);
+  // The command the panel draws is a .cmd inside the .cred-sso holder (ssoFlowNodes), so the rule reaches it.
+  const src = fs.readFileSync(path.join(__dirname, "../static/credentials.js"), "utf8");
+  assert.match(src, /awsEl\("code", "cmd", sso\.command\)/);
+  assert.match(src, /credEl\("div", "cred-sso"\)/);
+});
+
 test("credTableRows aws: an ok entry's Used by cell carries the Use in profile action, an invalid one has none", () => {
   const rows = credTableRows({ key: "aws", entries: [awsE("a"), awsE("b", { source: "config" }), awsE("c", { status: "invalid" })] });
   assert.deepStrictEqual(rows[0].cells[4].action, { id: "use", label: "Use in profile\u2026" });

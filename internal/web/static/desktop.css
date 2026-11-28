@@ -3660,6 +3660,8 @@
   #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) .cred-use .cred-use-t { font-weight: 600; }
   #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) .cred-use select { max-width: 100%; }
   #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) .cred-use .btns { display: flex; flex-wrap: wrap; gap: 8px; }
+  /* The row's sign-in panel: the host command in the mono face, as in the Credentials dialog and the New session reach box (app.css gives a bare .cmd the page's own font). */
+  #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) .cred-sso .cmd { font-family: var(--font-mono); font-size: var(--t-xs); overflow-wrap: anywhere; color: var(--fg); }
   #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) .ctab .ctab-x > td { padding: 0; }
   #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) .ctab .ctab-ex > * { margin: 0 16px 12px; }
 
