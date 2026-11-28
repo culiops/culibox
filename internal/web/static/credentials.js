@@ -328,16 +328,27 @@ function credElevateText(el) {
 function credAWSActions(e) {
   const ok = !!e && e.kind === "aws" && e.status === "ok";
   const state = ok && e.signin ? e.signin.state : "";
-  const sp = ok ? e.source_profile : "";
-  const profileOK = typeof sp === "string" && /^[A-Za-z0-9._-]{1,64}$/.test(sp) && !sp.startsWith("-");
-  return { use: ok, signin: ok && (state === "never" || state === "expired") && profileOK, fixprofile: state === "no_profile" && entryActions(e).includes("edit") };
+  const profileOK = credProfileNameOK(ok ? e.source_profile : "");
+  return { use: ok, signin: ok && (state === "never" || state === "expired") && profileOK, fixprofile: state === "no_profile" && profileOK && entryActions(e).includes("edit") };
+}
+
+// credProfileNameOK: a source profile a printed command or the sign-in route may carry (the route's own rule: letters, digits
+// . _ -, 1-64, no leading dash; the same rule doctor and ssologin.HostCommand apply).
+function credProfileNameOK(sp) {
+  return typeof sp === "string" && /^[A-Za-z0-9._-]{1,64}$/.test(sp) && !sp.startsWith("-");
 }
 
 // credMissingProfileFix: the line under a row whose source profile this machine's AWS config does not have: the two ways out.
 // It names only the connection's own profile. "" for any other state, an invalid entry, or an entry with no source_profile.
+// A name the sign-in rule refuses (a leading dash, say) is named without a command to paste, and without the Change profile
+// button's sentence (credAWSActions offers no button for it either): Edit is the way out.
 function credMissingProfileFix(e) {
   if (!e || e.status !== "ok" || !e.signin || e.signin.state !== "no_profile" || !e.source_profile) return "";
   const x = e.source_profile;
+  if (!credProfileNameOK(x)) {
+    const way = entryActions(e).includes("edit") ? "Use Edit to pick one this machine has." : "Change source_profile in config.json to a profile this machine has.";
+    return x + " is not in this machine's AWS config. " + way;
+  }
   const other = entryActions(e).includes("edit") ? "Or use Change profile to pick one this machine has." : "Or change source_profile in config.json to a profile this machine has.";
   return x + " is not in this machine's AWS config. Create it with: aws configure sso --profile " + x + ". " + other;
 }
@@ -1133,7 +1144,7 @@ if (typeof module !== "undefined" && module.exports) {
     GH_ROUTE_CHOICES, GH_PAT_SUGGESTION, ghPatValueWarning, GH_APP_HELP, credDeleteText, credColumnCount,
     CRED_TABLE_MIN_WIDTH, credTablesAt, credSignIn, credClock,
     ssoPanelNodes, ssoFlowNodes, ssoSourceStart, ssoSourceWatch, awsSSOStartFailure,
-    credAWSActions, credMissingProfileFix, credUseChoices, credBindBody, credUseLine,
+    credAWSActions, credProfileNameOK, credMissingProfileFix, credUseChoices, credBindBody, credUseLine,
   };
 }
 

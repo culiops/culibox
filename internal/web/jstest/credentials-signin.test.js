@@ -100,6 +100,21 @@ test("credMissingProfileFix: nothing for another state, a config that is not ok,
   assert.strictEqual(credMissingProfileFix(null), "");
 });
 
+test("credMissingProfileFix: a name the sign-in rule refuses is named with no command to paste, and no Change profile button", () => {
+  const e = (sp, over) => ({ kind: "aws", status: "ok", source: "web", source_profile: sp, signin: sin("no_profile"), ...over });
+  const t = credMissingProfileFix(e("-x"));
+  assert.strictEqual(t, "-x is not in this machine's AWS config. Use Edit to pick one this machine has.");
+  assert.ok(!t.includes("aws configure"), t);
+  assert.strictEqual(credMissingProfileFix(e("-x", { source: "config" })), "-x is not in this machine's AWS config. Change source_profile in config.json to a profile this machine has.");
+  assert.ok(!credMissingProfileFix(e("a b")).includes("aws configure"));
+  assert.ok(!credMissingProfileFix(e("x".repeat(65))).includes("aws configure"));
+  assert.strictEqual(credMissingProfileFix(e("")), "");
+  assert.match(credMissingProfileFix(e("corp-1.dev_x")), /Create it with: aws configure sso --profile corp-1\.dev_x\./);
+  assert.strictEqual(credAWSActions(e("-x")).fixprofile, false);
+  assert.strictEqual(credAWSActions(e("")).fixprofile, false);
+  assert.strictEqual(credAWSActions(e("corp-1.dev_x")).fixprofile, true);
+});
+
 test("credAWSActions: fixprofile is for a web entry whose profile is missing, not a config.json one", () => {
   const e = (over) => ({ kind: "aws", status: "ok", source: "web", source_profile: "gone", signin: sin("no_profile"), ...over });
   assert.strictEqual(credAWSActions(e()).fixprofile, true);
