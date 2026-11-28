@@ -2360,6 +2360,16 @@
   .ac-note { white-space: normal; overflow-wrap: anywhere; }
   .ac-sso { padding: 0 var(--sp-4) var(--sp-3); }
   .ac-sso .ssocard { background: var(--raise); border: 1px solid var(--line); border-radius: var(--r-ctl); padding: var(--sp-3); }
+  /* The flow a Sign in in the SSO cell starts: the Credentials screen's sign-in pieces (.hint, .cmd, .l, .lnk, .bdg, .ssocode), whose
+     rules there are scoped to #creds, restated for this view. */
+  .ac-sso > .hint, .ac-sso > .l, .ac-sso > .cmd, .ac-sso > .ssocode { margin: 0 0 var(--sp-1); font-size: var(--t-sm); line-height: var(--lh-sm); overflow-wrap: anywhere; }
+  .ac-sso > .hint { color: var(--muted); }
+  .ac-sso > .l { display: flex; flex-wrap: wrap; gap: var(--sp-1) var(--sp-2); align-items: baseline; }
+  .ac-sso > .l.ok { color: var(--ok); }
+  .ac-sso > .cmd { display: block; font-family: var(--font-mono); font-size: var(--t-xs); color: var(--fg); }
+  .ac-sso > .ssocode { font-family: var(--font-mono); font-size: var(--t-lg); letter-spacing: .12em; font-weight: 600; color: var(--fg); }
+  .ac-sso a.lnk { color: var(--accent); text-decoration: underline; cursor: pointer; overflow-wrap: anywhere; }
+  .ac-sso .bdg.prod { color: var(--red); font-weight: 600; }
 
   /* The inline grant panel (not drawn: its parts are the kit's). A box under the row, inset to the row's 16px sides. */
   .ac-panel { display: flex; flex-direction: column; gap: var(--sp-3); margin: 0 var(--sp-4) var(--sp-3); padding: var(--sp-3); background: var(--bg); border: 1px solid var(--line); border-radius: var(--r-ctl); overflow-wrap: anywhere; }

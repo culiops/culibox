@@ -226,6 +226,39 @@ test("SSO state is never a guess: valid only when a non-expired source names the
   assert.ok(odd.every((r) => r.sso !== "valid"), "malformed sources claim nothing");
 });
 
+test("accessModel (U3): a connection's recorded sign-in shows minutes left; the broker's expired flag still wins", () => {
+  const until = new Date(NOW + 12 * 60000).toISOString();
+  const m = model({ session: sess({ aws_connections: [{ name: "a", account_id: "1" }] }), aws: status({ connections: [{ name: "a", signin: { state: "signed_in", until } }] }), nowMs: NOW });
+  assert.deepStrictEqual(m.creds.rows[0].ssoWhen, { text: "expires in 12 min", tone: "warn", needsSignIn: true });
+  const x = model({ session: sess({ aws_connections: [{ name: "a", account_id: "1", sso_expired: "corp" }] }), aws: status({ connections: [{ name: "a", signin: { state: "signed_in", until } }] }), nowMs: NOW });
+  assert.strictEqual(x.creds.rows[0].sso, "expired");
+  assert.strictEqual(x.creds.rows[0].ssoWhen.text, "expires in 12 min", "the model still carries the recorded line; the cell shows the flag first");
+});
+
+test("accessModel (U3): each connection reads its own signin; no signin, a legacy binding or an unknown state says nothing", () => {
+  const e = require("../static/elevation.js");
+  const until = new Date(NOW + 90 * 60000).toISOString();
+  const cs = [conn({ name: "a", prod: false }), conn({ name: "b", prod: false }), conn({ name: "c", prod: false }), conn({ name: "d", prod: false })];
+  const aws = status({ connections: [
+    { name: "a", signin: { state: "signed_in", until } },
+    { name: "b", signin: { state: "expired" } },
+    { name: "c", signin: { state: "not_a_state_this_page_knows" } },
+  ] });
+  const rows = model({ session: sess({ aws_connections: cs }), aws }).creds.rows;
+  const w = (n) => rows.find((r) => r.name === n).ssoWhen;
+  assert.deepStrictEqual(w("a"), e.ssoSignInWhen({ state: "signed_in", until }, NOW));
+  assert.strictEqual(w("a").needsSignIn, false);
+  assert.deepStrictEqual(w("b"), { text: "expired", tone: "warn", needsSignIn: true });
+  assert.strictEqual(w("c"), null, "a state this page does not know says nothing");
+  assert.strictEqual(w("d"), null, "a connection the reply has no signin for says nothing");
+  const before = model({ session: sess({ aws_connections: cs }), aws: null }).creds.rows;
+  assert.ok(before.every((r) => r.ssoWhen === null), "before /aws loads nothing is claimed");
+  const legacy = model({ session: sess({ aws_connections: undefined, aws: { account_id: "1", role_arn: BASE, label: "x" } }), aws: status({ signin: { state: "expired" } }) }).creds.rows;
+  assert.ok(legacy.every((r) => r.ssoWhen === null), "a legacy binding has no signin");
+  const past = model({ session: sess({ aws_connections: [conn({ name: "a" })] }), aws: status({ connections: [{ name: "a", signin: { state: "signed_in", until: new Date(NOW - 5 * 60000).toISOString() } }] }) }).creds.rows[0].ssoWhen;
+  assert.strictEqual(past.text, "may have expired", "a past expiry never reads as a negative count");
+});
+
 test("a running sign-in flow keeps the card even before the flag flips", () => {
   const sso = { sources: [{ names: ["culipulse-prod"], expired: false, login: { state: "waiting", code: "ABCD" } }] };
   assert.strictEqual(model({ session: sess(), aws: status({ sso }) }).creds.ssoFor, "culipulse-prod");
