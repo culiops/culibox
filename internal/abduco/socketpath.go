@@ -28,13 +28,17 @@ func SocketPath(dir, user, id, host string) string {
 	return filepath.Join(dir, "abduco", user, id+"@"+host)
 }
 
+// ErrSocketPathTooLong is wrapped by CheckSocketPath. Its text is fixed and
+// carries no path, so a caller may show it; the wrapped error holds the size and
+// the session id for the server log.
+var ErrSocketPathTooLong = errors.New("the session's socket path is too long for this system: use a shorter profile name, or set abduco_socket_dir to a shorter folder")
+
 // CheckSocketPath refuses an id whose socket path would exceed the limit. It
 // counts bytes, as the kernel does.
 func CheckSocketPath(dir, user, id, host string) error {
 	p := SocketPath(dir, user, id, host)
 	if n, lim := len(p), SocketPathLimit(); n > lim {
-		return fmt.Errorf("abduco socket path for session %q is %d bytes, over the %d-byte limit on %s; "+
-			"use a shorter profile name or set abduco_socket_dir to a shorter directory", id, n, lim, runtime.GOOS)
+		return fmt.Errorf("abduco socket path for session %q is %d bytes, over the %d-byte limit on %s: %w", id, n, lim, runtime.GOOS, ErrSocketPathTooLong)
 	}
 	return nil
 }

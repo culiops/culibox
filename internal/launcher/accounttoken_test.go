@@ -81,9 +81,15 @@ func TestBuild_OwnStoreTokenMissingFails(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "no token is saved") || strings.Contains(err.Error(), "secret_sources") {
 		t.Fatalf("a missing own token must fail the spawn and point at Settings, not secret_sources: %v", err)
 	}
+	if !errors.Is(err, ErrAccountNoToken) {
+		t.Fatalf("a missing own token must be ErrAccountNoToken: %v", err)
+	}
+	if strings.Contains(ErrAccountNoToken.Error(), "work") {
+		t.Fatalf("the shown sentence names no account: %q", ErrAccountNoToken)
+	}
 	// No store wired at all (a launcher built without one) behaves the same.
 	l2 := tokenLauncher(acct, nil, nil)
-	if _, _, err := l2.Build(SpawnSpec{Agent: "c", Account: "work", Runtime: config.RuntimeHost}); err == nil {
-		t.Fatal("no store fallback: the spawn must fail")
+	if _, _, err := l2.Build(SpawnSpec{Agent: "c", Account: "work", Runtime: config.RuntimeHost}); !errors.Is(err, ErrAccountNoToken) {
+		t.Fatalf("no store fallback: the spawn must fail with ErrAccountNoToken, got %v", err)
 	}
 }

@@ -59,6 +59,9 @@
     /* M8.8b (#177): the wrong-credential line under the field, a spinner beside "Signing in…". Off here, on
        in the desktop block below, so the phone page keeps the pixels it had. */
     .field-error, .signing .spin { display: none; }
+    /* After a failed login (?e=1): where the token is. Shown on the phone and the desktop alike, so it
+       is not tied to .field-error (which the phone hides). Fixed text; /login is public, so no path. */
+    .hint { color: var(--muted); font-size: 12px; line-height: 1.5; margin: 8px 0 0; }
     [hidden] { display: none; }
     @media (min-width: 701px) {
       /* Label: the kit's .field-label (12px, 500, fg). */
@@ -101,6 +104,7 @@
       <label for="password">Password or login token</label>
       <input id="password" name="password" type="password" autocomplete="current-password" autofocus required>
       <p class="field-error" id="err-field" hidden>Wrong password or token.</p>
+      <p class="hint" id="err-hint" hidden>The login token is the file login.token in CuliBox's data dir; culibox doctor shows where that is.</p>
       <button type="submit">Log in</button>
     </form>
   </main>
@@ -122,6 +126,8 @@
         document.getElementById("err").hidden = false;
         // Desktop draws the error under the field (the block above is the phone's).
         document.getElementById("err-field").hidden = false;
+        // Both layouts: says where the login token is (fixed text in the markup).
+        document.getElementById("err-hint").hidden = false;
         pw.classList.add("is-invalid");
         pw.setAttribute("aria-invalid", "true");
         pw.setAttribute("aria-describedby", "err-field");

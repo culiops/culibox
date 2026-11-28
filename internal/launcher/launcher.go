@@ -275,6 +275,18 @@ var (
 	// configured source has. The wrapped text names the secret and the fix (never
 	// a value), so it is shown to the caller (#336).
 	ErrSecretUnresolved = errors.New("a secret this profile declares cannot be found")
+	// ErrUnknownAgent: the spawn names a profile that does not exist (any more).
+	// The wrapped text is "launcher: unknown agent <name>"; the page shows a fixed
+	// sentence of its own, never this text.
+	ErrUnknownAgent = errors.New("launcher: unknown agent")
+	// ErrBinNotFound: a host-tier profile's program is not on the PATH the spawn
+	// resolves it against. The text is fixed and names no path or binary, so it is
+	// shown to the caller; the wrapped error holds the profile and binary name for
+	// the server log only.
+	ErrBinNotFound = errors.New("the profile's program is not installed, or is not on the PATH CuliBox runs with: install it, or set the profile's program to its full path (a CuliBox service uses the PATH of the shell that ran culibox service install)")
+	// ErrAccountNoToken: the account owns a pasted token and none is saved. Fixed
+	// text, no account or secret name; the wrapped error names the account for the log.
+	ErrAccountNoToken = errors.New("no token is saved for this account: paste one in Settings → Agent accounts")
 )
 
 // storedOutside is the optional part of a SecretResolver that tells a name no
@@ -352,7 +364,7 @@ func (l *AgentLauncher) resolveAccountToken(a account.Account) (string, bool, er
 func (l *AgentLauncher) AccountFor(spec SpawnSpec) (account.Resolved, error) {
 	cfg, ok := l.agent(spec.Agent)
 	if !ok {
-		return account.Resolved{}, fmt.Errorf("launcher: unknown agent %q", spec.Agent)
+		return account.Resolved{}, fmt.Errorf("%w %q", ErrUnknownAgent, spec.Agent)
 	}
 	name := spec.Account
 	if name == "" {
@@ -489,7 +501,7 @@ func New(agents []config.AgentConfig, resolver SecretResolver, optionDefs []conf
 func (l *AgentLauncher) RuntimeFor(spec SpawnSpec) (string, error) {
 	cfg, ok := l.agent(spec.Agent)
 	if !ok {
-		return "", fmt.Errorf("launcher: unknown agent %q", spec.Agent)
+		return "", fmt.Errorf("%w %q", ErrUnknownAgent, spec.Agent)
 	}
 	if spec.Runtime != "" {
 		return spec.Runtime, nil
@@ -505,7 +517,7 @@ func (l *AgentLauncher) RuntimeFor(spec SpawnSpec) (string, error) {
 func (l *AgentLauncher) RequestedRuntime(spec SpawnSpec) (string, error) {
 	cfg, ok := l.agent(spec.Agent)
 	if !ok {
-		return "", fmt.Errorf("launcher: unknown agent %q", spec.Agent)
+		return "", fmt.Errorf("%w %q", ErrUnknownAgent, spec.Agent)
 	}
 	if spec.Runtime != "" {
 		return spec.Runtime, nil
@@ -525,7 +537,7 @@ func (l *AgentLauncher) RequestedRuntime(spec SpawnSpec) (string, error) {
 func (l *AgentLauncher) BinFor(spec SpawnSpec) (string, error) {
 	cfg, ok := l.agent(spec.Agent)
 	if !ok {
-		return "", fmt.Errorf("launcher: unknown agent %q", spec.Agent)
+		return "", fmt.Errorf("%w %q", ErrUnknownAgent, spec.Agent)
 	}
 	return cfg.Bin, nil
 }
@@ -766,7 +778,7 @@ func (l *AgentLauncher) CloneFor(agent string) (*config.Clone, error) {
 func (l *AgentLauncher) HostBlockFor(agent string) (string, error) {
 	cfg, ok := l.agent(agent)
 	if !ok {
-		return "", fmt.Errorf("launcher: unknown agent %q", agent)
+		return "", fmt.Errorf("%w %q", ErrUnknownAgent, agent)
 	}
 	return config.HostBlock(cfg), nil
 }
@@ -777,7 +789,7 @@ func (l *AgentLauncher) HostBlockFor(agent string) (string, error) {
 func (l *AgentLauncher) HostDropsFor(agent string) ([]string, error) {
 	cfg, ok := l.agent(agent)
 	if !ok {
-		return nil, fmt.Errorf("launcher: unknown agent %q", agent)
+		return nil, fmt.Errorf("%w %q", ErrUnknownAgent, agent)
 	}
 	return config.HostDrops(cfg, l.optionDefs), nil
 }
@@ -788,7 +800,7 @@ func (l *AgentLauncher) HostDropsFor(agent string) ([]string, error) {
 func (l *AgentLauncher) HostGuardrailFor(agent string) ([]string, error) {
 	cfg, ok := l.agent(agent)
 	if !ok {
-		return nil, fmt.Errorf("launcher: unknown agent %q", agent)
+		return nil, fmt.Errorf("%w %q", ErrUnknownAgent, agent)
 	}
 	return config.HostGuardrail(cfg), nil
 }
@@ -885,7 +897,7 @@ func (l *AgentLauncher) Build(spec SpawnSpec) ([]string, []string, error) {
 	}
 	cfg, ok := l.agent(spec.Agent)
 	if !ok {
-		return nil, nil, fmt.Errorf("launcher: unknown agent %q", spec.Agent)
+		return nil, nil, fmt.Errorf("%w %q", ErrUnknownAgent, spec.Agent)
 	}
 
 	// Validate the first message and the resume id BEFORE anything reads a
@@ -1002,7 +1014,7 @@ func (l *AgentLauncher) Build(spec SpawnSpec) ([]string, []string, error) {
 			}
 			if !ok {
 				if acct.OwnsStoreToken() { // a pasted token needs no secret_sources entry
-					return nil, nil, fmt.Errorf("launcher: account %q: no token is saved for it (paste one in Settings → Agent accounts)", acct.Name)
+					return nil, nil, fmt.Errorf("launcher: account %q: %w", acct.Name, ErrAccountNoToken)
 				}
 				return nil, nil, fmt.Errorf("launcher: account %q: token secret %s is not resolvable (check secret_sources)", acct.Name, acct.TokenSecret)
 			}
@@ -1316,7 +1328,7 @@ func (l *AgentLauncher) argv(cfg config.AgentConfig, cmd []string, pathv string,
 	}
 	bin, err := lookPathIn(cmd[0], pathv)
 	if err != nil {
-		return nil, fmt.Errorf("launcher: agent %q binary %q not found on its PATH", cfg.Name, cmd[0])
+		return nil, fmt.Errorf("launcher: agent %q binary %q not found on its PATH: %w", cfg.Name, cmd[0], ErrBinNotFound)
 	}
 	return append([]string{bin}, cmd[1:]...), nil
 }

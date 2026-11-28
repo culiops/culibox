@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"os/exec"
 
 	"github.com/culiops/culibox/internal/boxvm"
@@ -27,4 +28,12 @@ func boxUnavailableReason(err error) string {
 		return "colima is not installed"
 	}
 	return "run `culibox doctor` for details"
+}
+
+// boxUnavailableLogLine is the boot log line when the containment layer could
+// not be built. It goes to the log, not the browser, so it carries err. A session
+// that asks for a box (its profile or default_runtime) is refused until this is
+// fixed; only one that asks for none runs on the host tier (session.go).
+func boxUnavailableLogLine(err error) string {
+	return fmt.Sprintf("containment unavailable (%v): boxed sessions are refused until it is fixed (run culibox doctor); sessions on the host tier still start", err)
 }

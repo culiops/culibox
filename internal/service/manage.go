@@ -110,6 +110,29 @@ func (p Platform) Install(ctx context.Context, s Spec) error {
 	return nil
 }
 
+// Restart starts the installed service again so it runs the binary now on
+// disk. It never writes the unit: Install is for changing what runs and with
+// which PATH, Restart only picks up a replaced program. On macOS it is the
+// bootout + bootstrap Install runs, so no other launchctl verb is involved.
+func (p Platform) Restart(ctx context.Context) error {
+	if err := p.Reachable(ctx); err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(ctx, manageTimeout)
+	defer cancel()
+	if p.GOOS == "darwin" {
+		if err := p.bootout(ctx); err != nil {
+			return err
+		}
+		if _, err := p.Run.Run(ctx, nil, "launchctl", "bootstrap", p.domain(), p.UnitPath()); err != nil {
+			return fmt.Errorf("%w (if launchd says the service is disabled: launchctl enable %s, then try again)", err, p.target())
+		}
+		return nil
+	}
+	_, err := p.Run.Run(ctx, nil, "systemctl", "--user", "restart", SystemdUnit)
+	return err
+}
+
 // Uninstall stops the service and removes the file, only when the file is
 // ours. When the service cannot be stopped the file stays: a running service
 // nobody can find is worse than a leftover file.

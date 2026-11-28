@@ -78,6 +78,73 @@ func newTestUI(in string, out io.Writer) *initUI {
 	return &initUI{br: bufio.NewReader(strings.NewReader(in)), out: out, step: 0, total: 8}
 }
 
+func TestParseInitCheck(t *testing.T) {
+	got, err := parseArgs([]string{"init", "-check"})
+	if err != nil || got != (cliArgs{Cmd: "init", Check: true}) {
+		t.Errorf("init -check = %+v, %v", got, err)
+	}
+	got, err = parseArgs([]string{"init", "-check", "-config", "c.json"})
+	if err != nil || !got.Check || got.ConfigPath != "c.json" || !got.ConfigSet {
+		t.Errorf("init -check -config = %+v, %v", got, err)
+	}
+	for _, bad := range [][]string{{"serve", "-check"}, {"-check"}, {"doctor", "-check"}, {"service", "status", "-check"}} {
+		if _, err := parseArgs(bad); err == nil || !strings.Contains(err.Error(), "-check only applies to init") {
+			t.Errorf("parseArgs(%q) = %v, want \"-check only applies to init\"", bad, err)
+		}
+	}
+	if got, err := parseArgs([]string{"init"}); err != nil || got.Check {
+		t.Errorf("init without -check = %+v, %v", got, err)
+	}
+	if !strings.Contains(usage, "culibox init [-check]") {
+		t.Error("usage does not list init -check")
+	}
+}
+
+func TestInitCheck(t *testing.T) {
+	home := initHome(t)
+	var out bytes.Buffer
+	f := &fakeInit{have: map[string]bool{}}
+	code := runInit(cliArgs{Cmd: "init", Check: true}, home, strings.NewReader(""), false, &out, f.deps("linux"))
+	if code != 3 || !strings.Contains(out.String(), "no config file: CuliBox runs on built-in defaults") {
+		t.Fatalf("%d %q", code, out.String())
+	}
+	root := filepath.Join(home, ".local", "share", "culibox")
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cfgPath := filepath.Join(root, "config.json")
+	if err := os.WriteFile(cfgPath, []byte(`{"agents":[{"name":"claude","bin":"claude"}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	code = runInit(cliArgs{Cmd: "init", Check: true}, home, strings.NewReader(""), false, &out, f.deps("linux"))
+	if code != 0 || !strings.Contains(out.String(), "config: "+cfgPath) {
+		t.Fatalf("%d %q", code, out.String())
+	}
+	if len(f.runs) != 0 {
+		t.Errorf("init -check ran programs: %v", f.runs)
+	}
+}
+
+func TestInitCheckResolveError(t *testing.T) {
+	home := initHome(t)
+	root := filepath.Join(home, ".local", "share", "culibox")
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "config.json"), []byte(`{not json`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	f := &fakeInit{have: map[string]bool{}}
+	if code := runInit(cliArgs{Cmd: "init", Check: true}, home, strings.NewReader(""), false, &out, f.deps("linux")); code != 1 {
+		t.Fatalf("%d %q", code, out.String())
+	}
+	if !strings.Contains(out.String(), "culibox init -check:") {
+		t.Errorf("error not labelled: %q", out.String())
+	}
+}
+
 func TestInitRequiresTTY(t *testing.T) {
 	var out bytes.Buffer
 	f := &fakeInit{have: map[string]bool{}}

@@ -788,3 +788,97 @@ func TestClaudeBoxTokenLockedOnly(t *testing.T) {
 		t.Fatal("a pass is not locked-only")
 	}
 }
+
+// U9-1: a Linux host without docker is told which Docker to install: the
+// Engine, not Desktop (INSTALL.md), with the Debian/Ubuntu package.
+func TestBoxTierLinuxDockerMissingNamesTheInstall(t *testing.T) {
+	d := detail(boxTierResults("linux", boxFacts{DockerErr: errors.New("exec: \"docker\": executable file not found in $PATH")}, tokenOK))
+	for _, w := range []string{
+		"WARN boxed tier: docker not found: host tier only",
+		"https://docs.docker.com/engine/install/",
+		"not Docker Desktop",
+		"sudo apt install docker.io",
+		"executable file not found in $PATH",
+	} {
+		if !strings.Contains(d, w) {
+			t.Errorf("want %q in:\n%s", w, d)
+		}
+	}
+}
+
+// U9-2: a boxed spawn runs `docker run --pull=never`, so a Linux host with
+// docker and no usable image cannot start one. Doctor says so as a WARN (the
+// daemon row's class), never a FAIL: the host tier still works.
+func TestBoxTierLinuxImageRow(t *testing.T) {
+	cur := boximage.Hash()
+	const img = "culiops/culibox:base"
+	for _, tc := range []struct {
+		name         string
+		f            boxFacts
+		status, want string
+	}{
+		{"missing", boxFacts{ImageName: img, ServerArch: "amd64"}, Warn, "box image not set up; run `culibox box setup`"},
+		{"other arch", boxFacts{ImageName: img, ServerArch: "amd64", Image: boximage.ImageState{Present: true, Arch: "arm64", Hash: cur}}, Warn, "run `culibox box setup`"},
+		{"older", boxFacts{ImageName: img, ServerArch: "amd64", Image: boximage.ImageState{Present: true, Arch: "amd64", Hash: "old"}}, Warn, "older than this CuliBox"},
+		{"current", boxFacts{ImageName: img, ServerArch: "amd64", Image: boximage.ImageState{Present: true, Arch: "amd64", Hash: cur}}, Pass, "current, linux/amd64"},
+		{"legacy", boxFacts{ImageName: img, ServerArch: "amd64", LegacyName: config.LegacyDefaultBoxImage, Legacy: boximage.ImageState{Present: true, Arch: "amd64", Hash: cur}}, Pass, "becomes culiops/culibox:base on the next serve"},
+		{"inspect error", boxFacts{ImageName: img, ImageErr: errors.New("daemon gone")}, Warn, "daemon gone"},
+		{"arch unreadable", boxFacts{ImageErr: errors.New("docker version: exit 1")}, Warn, "docker version: exit 1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rs := boxTierResults("linux", tc.f, tokenOK)
+			if worst(rs) == Fail {
+				t.Errorf("a Linux image problem is a WARN, never a FAIL:\n%s", detail(rs))
+			}
+			imgAt, tokAt, n := -1, -1, 0
+			for i, r := range rs {
+				switch r.Check {
+				case "box image":
+					imgAt, n = i, n+1
+					if r.Status != tc.status || !strings.Contains(r.Detail, tc.want) {
+						t.Errorf("row = %s %q, want %s containing %q", r.Status, r.Detail, tc.status, tc.want)
+					}
+				case tokenOK.Check:
+					tokAt = i
+				}
+			}
+			if n != 1 {
+				t.Fatalf("want exactly one box image row, got %d:\n%s", n, detail(rs))
+			}
+			if tokAt < 0 || imgAt > tokAt {
+				t.Errorf("the image row sits before the token row:\n%s", detail(rs))
+			}
+		})
+	}
+}
+
+// init's BoxTier reads no image facts, so its Linux rows do not change.
+func TestBoxTierLinuxNoImageRowWithoutImageFacts(t *testing.T) {
+	if d := detail(boxTierResults("linux", boxFacts{}, tokenOK)); strings.Contains(d, "box image") {
+		t.Fatalf("init's BoxTier reads no image facts, so it gets no image row:\n%s", d)
+	}
+}
+
+// Only the doctor (describe on) reads the image on Linux; init's path does not.
+func TestGatherFactsReadsTheImageOnLinuxOnlyForTheDoctor(t *testing.T) {
+	bin := filepath.Join(t.TempDir(), "docker")
+	script := "#!/bin/sh\n" +
+		"for a in \"$@\"; do\n" +
+		"  if [ \"$a\" = version ]; then echo amd64; exit 0; fi\n" +
+		"  if [ \"$a\" = inspect ]; then echo 'amd64|" + boximage.Hash() + "'; exit 0; fi\n" +
+		"done\nexit 0\n"
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.Config{DockerBin: bin}
+	if f := gatherBoxFacts(cfg, t.TempDir(), t.TempDir(), "linux", nil); f.ImageName != "" || f.Image.Present {
+		t.Errorf("init's path reads no image facts: name=%q image=%+v", f.ImageName, f.Image)
+	}
+	f := gatherFacts(cfg, t.TempDir(), t.TempDir(), "linux", nil, true)
+	if f.ImageName != cfg.BoxImageOrDefault() || f.ImageErr != nil || !f.Image.Present || f.ServerArch != "amd64" {
+		t.Fatalf("doctor facts: name=%q image=%+v err=%v arch=%q", f.ImageName, f.Image, f.ImageErr, f.ServerArch)
+	}
+	if f.Image.Hash != boximage.Hash() || f.Image.Arch != "amd64" {
+		t.Errorf("image = %+v, want amd64 with the current hash", f.Image)
+	}
+}

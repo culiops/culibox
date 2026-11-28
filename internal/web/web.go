@@ -153,6 +153,9 @@ type Server struct {
 	// Commit is the build's commit, published in /api/meta so the UI and a bug
 	// report can name the build.
 	Commit string
+	// ConfigCwd is the config's top-level default_cwd (the folder `culibox init` asked for), "" when unset; /api/meta
+	// publishes it as default_cwd so New session can fall back to it.
+	ConfigCwd string
 	// Version is the release (git describe of a vX.Y.Z tag), shown in the
 	// header and the About tab. Empty when the build was not stamped.
 	Version string
@@ -350,6 +353,11 @@ func (s *Server) Handler() http.Handler {
 			// profileform.js (serveProfileForm), so form and schema cannot come
 			// from two builds across a restart.
 			"profile_schema": profileSchema(),
+		}
+		// The config's top-level default_cwd, only when set: New session opens on it
+		// when the profile has no folder of its own and was not started before.
+		if s.ConfigCwd != "" {
+			meta["default_cwd"] = s.ConfigCwd
 		}
 		// Why there are no boxes (the layer failed to build), so the profile page
 		// can say so; absent when boxes work or nothing said why.
