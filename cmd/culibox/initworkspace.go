@@ -90,8 +90,14 @@ func initWorkspaceStep(u *initUI, cfg config.Config, dataDir, home string, cfgFi
 				continue
 			}
 			u.say("created %s", p)
+			if n := workspaceGitNote(p); n != "" {
+				u.say("%s", n)
+			}
 			u.done()
 			return p, true
+		}
+		if n := workspaceGitNote(p); n != "" {
+			u.say("%s", n)
 		}
 		if cfg.DefaultCwd != "" && cfg.DefaultCwd == p {
 			u.already("default_cwd is " + p)
@@ -103,6 +109,26 @@ func initWorkspaceStep(u *initUI, cfg config.Config, dataDir, home string, cfgFi
 	}
 	u.stopped(fmt.Sprintf("no usable workspace folder after %d tries; run culibox init again and pick a project folder, not your home or CuliBox's own folders", workspaceTries))
 	return "", false
+}
+
+// workspaceGitNote is the sentence init says about a workspace p that is in a
+// git work tree: what a boxed session will do with it. "" when p is not in one,
+// or its git state cannot be read (the first session then says what is wrong).
+func workspaceGitNote(p string) string {
+	err := box.NeedsCopy(p)
+	var nc *box.NeedsCopyError
+	if !errors.As(err, &nc) {
+		return ""
+	}
+	switch {
+	case nc.Worktree:
+		return p + " is a linked git worktree: a box can neither use it in place nor copy it; pick the main checkout, or run its sessions on Host"
+	case nc.HomeRepo:
+		return p + " is inside the git repo at your home folder: a box cannot copy it; pick a folder outside that repo, or run its sessions on Host"
+	case nc.Inside:
+		return p + " is inside the git repo " + nc.Repo + ": boxed sessions work on a private copy of that repo, and CuliBox offers to set that up the first time you start one"
+	}
+	return p + " is a git repo: boxed sessions work on a private copy of it, and CuliBox offers to set that up the first time you start one"
 }
 
 // hostGiB is the host RAM in whole GiB, rounded to the nearest (8 GB Macs
