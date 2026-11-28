@@ -2724,6 +2724,8 @@
   #spawn > #spawn-replies-row { order: 7; }
   #spawn > #spawn-warn-row { order: 8; }
   #spawn > #spawn-adv { order: 9; }
+  /* What the last start had that this one does not carry (applySpawnCarry): under the options, above the reach box. */
+  #spawn > #spawn-carry-note { order: 9; }
   #spawn > #spawn-ownlogin { order: 10; }
   #spawn > #spawn-reach { order: 10; }
   #spawn > #spawn-unlock { order: 11; }

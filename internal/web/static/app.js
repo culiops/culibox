@@ -4695,8 +4695,9 @@ function syncCritRmRow() {
 // containment while naming this one.
 $("agent").addEventListener("change", () => {
   renderOptions();
+  const carried = applySpawnCarry();
   syncRuntimeField();
-  syncSpawnAccount();
+  syncSpawnAccount(carried);
   applyProfileCwd();
   syncSpawnExtras(true);
   syncSpawnPreview();
@@ -6444,10 +6445,23 @@ async function spawnSession(req, opts) {
   let recents = null;
   try { recents = wsRecentsPush(loadRecentWorkspaces(), req.cwd || ""); } catch (_) {}
   try {
-    localStorage.setItem(LAST_SPAWN_KEY, JSON.stringify({
-      agent: req.agent, cwd: req.cwd || "", options: req.options || {},
-    }));
+    localStorage.setItem(LAST_SPAWN_KEY, JSON.stringify({ agent: req.agent, cwd: req.cwd || "" }));
   } catch (_) {}
+  // The New session dialog also remembers this profile's model, effort and account (U2), on the desktop only (the phone keeps
+  // today's behaviour). Its own try: a full storage must not cost the writes around it, nor the session.
+  if (opts.remember === true && drawerDesktop()) {
+    try {
+      // A legacy bypass bool the Permission mode control owns (Bypass in its older form) is never recorded: the mode is the
+      // control the user sees, so one start carries one note for it, not two.
+      const prof = profiles.find((x) => x.name === req.agent);
+      const kept = Object.assign({}, req.options || {});
+      if (prof && enumOwnsLegacyBypass(prof.options, prof.bin)) {
+        for (const o of prof.options) if (o && o.bypass === true) delete kept[o.key];
+      }
+      const store = spawnChoicesRecord(spawnChoicesRead(localStorage.getItem(SPAWN_CHOICES_KEY)), req.agent, kept, req.account || "", Date.now());
+      localStorage.setItem(SPAWN_CHOICES_KEY, JSON.stringify(store));
+    } catch (_) {}
+  }
   // Its own try: a full storage must not cost the last-spawn write above.
   if (recents) try { localStorage.setItem(RECENT_WS_KEY, JSON.stringify({ v: 1, paths: recents })); } catch (_) {}
   {
@@ -6638,6 +6652,40 @@ function applySpawnPrefill(pf) {
   syncSpawnExtras(false);
 }
 
+// spawnCarryNoteSet writes the line under the form about what the last start had that this one does not carry; "" hides it.
+function spawnCarryNoteSet(text) {
+  const el = $("spawn-carry-note");
+  if (!el) return;
+  el.textContent = text;
+  el.hidden = text === "";
+}
+
+// applySpawnCarry opens the form on this profile's last model, effort and account (U2), after renderOptions has drawn the
+// profile's own defaults. Desktop only; the phone returns undefined and touches nothing. spawnCarryPlan never lets a choice
+// through that gives the agent more than the profile does: those are named in the note instead. The tier, the workspace, the
+// replies box and the first message are never read from the store. Returns the account to start the select on.
+function applySpawnCarry() {
+  if (!drawerDesktop()) return undefined;
+  const p = currentProfile();
+  let raw = null;
+  try { raw = localStorage.getItem(SPAWN_CHOICES_KEY); } catch (_) {}
+  const store = spawnChoicesRead(raw);
+  // Own property only: a profile named like an Object.prototype key has no entry.
+  if (!p || !Object.prototype.hasOwnProperty.call(store.profiles, p.name)) { spawnCarryNoteSet(""); return undefined; }
+  const plan = spawnCarryPlan(store.profiles[p.name], p, accountsCache);
+  for (const ctrl of $("spawn").querySelectorAll("[data-key]")) {
+    const k = ctrl.dataset.key;
+    if (!Object.prototype.hasOwnProperty.call(plan.options, k)) continue;
+    const v = plan.options[k];
+    if (ctrl.dataset.type === "bool") ctrl.checked = v === true;
+    else if (ctrl.classList.contains("seg")) setSegValue(ctrl, String(v));
+    else ctrl.value = String(v);
+  }
+  spawnCarryNoteSet(spawnCarryNote(plan.dropped));
+  syncSpawnExtras(false);
+  return plan.account;
+}
+
 // spawnPromptDraft keeps a first message whose spawn failed, so reopening the
 // dialog does not make the operator retype it.
 let spawnPromptDraft = "";
@@ -6743,10 +6791,16 @@ async function openSpawnDialog(preselectAgent, prefill) {
   const want = preselectAgent && profiles.some((p) => p.name === preselectAgent)
     ? preselectAgent
     : pickSpawnProfile(profiles, last, window.shellProfile || "");
+  // A Duplicate's own values win where its prefill applies (same profile); everywhere else the profile's last model, effort and
+  // account are put back over the profile's defaults.
+  const prefillApplies = !!(prefill && prefill.agent && want === prefill.agent);
+  let carried;
   if (want) {
     $("agent").value = want;
     renderOptions();
+    if (!prefillApplies) carried = applySpawnCarry();
   }
+  if (prefillApplies) spawnCarryNoteSet("");
   // The seg's own list never changes here (only which button is active
   // might), but rebuilding against the just-set #agent.value is simplest and
   // cheap — a handful of DOM nodes, rebuilt on every dialog open already.
@@ -6757,7 +6811,7 @@ async function openSpawnDialog(preselectAgent, prefill) {
   hideSpawnNotShared();
   loadSpawnVMFilter(); // not awaited: the picker reads the filter when it draws
   // A Duplicate's account applies only where its prefill does (same profile).
-  syncSpawnAccount(prefill && want === prefill.agent ? prefill.account : undefined);
+  syncSpawnAccount(prefillApplies ? prefill.account : carried);
   $("spawn-prompt").value = spawnPromptDraft;
   spawnPromptDraft = "";
   syncSpawnExtras(true);
@@ -7195,7 +7249,7 @@ $("spawn").addEventListener("submit", async (ev) => {
     for (let again = true, asked = false; again;) {
       again = false;
       try {
-        await spawnSession(toSend, { onCreated: closeSpawn });
+        await spawnSession(toSend, { onCreated: closeSpawn, remember: true });
       } catch (e) {
         if (asked || !spawnRefusedNeedsCopy(e.status, e.code) || !e.body || !e.body.repo) throw e;
         asked = true;
