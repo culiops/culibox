@@ -318,8 +318,9 @@ function accContainment(c, s) {
     if (c.clone.notHome) lines.push(accEl("div", "t-sm w-600", c.clone.notHome));
     for (const w of c.clone.warn) lines.push(accEl("div", "t-sm w-600", w));
     for (const i of c.clone.info) lines.push(accEl("div", "t-sm muted", i));
-    // The existing session action (the menu's "Bring work home now"), only where there is something to bring: the row's
-    // not-home line, or commits the host does not have (head_in_host false). No new endpoint, no merge.
+    // "Bring work home now" through the profile's fast-forward-only route (the one the profile page uses), only where there
+    // is something to bring: the row's not-home line, or commits the host does not have (head_in_host false). The
+    // session menu's own item is the forced one; this view never forces. No merge.
     if (c.clone.bringHome && (c.clone.notHome || c.clone.notSent)) lines.push(accBringHome(s));
     kv("Cloned from", lines, "", true);
   }
@@ -333,6 +334,20 @@ function accContainment(c, s) {
   return card;
 }
 
+// accBringHomeRequest: start the return for the session's profile (one clone per profile) on the fast-forward-only
+// profile route, not the session's forced one: a box/<b> the host moved on its own is never overwritten from here. The
+// server answers 202 once it runs, or why it will not (409: not a clone, or a return already running). The refusal
+// text goes in a toast as text.
+async function accBringHomeRequest(s) {
+  try {
+    await api("/api/profiles/" + encodeURIComponent(s.agent) + "/bring-home", { method: "POST" });
+  } catch (e) {
+    showToast("Bring work home failed: " + (e && e.message ? e.message : "unknown error"), { error: true });
+    return;
+  }
+  showToast("Bringing work home\u2026");
+}
+
 // accBringHome: "Bring work home now" for a clone session. aria-disabled (never [disabled], as accBtn) while its own
 // request is out; the press is refused then, so a double press starts one return.
 function accBringHome(s) {
@@ -343,7 +358,7 @@ function accBringHome(s) {
     if (accReturning.has(s.id)) return;
     accReturning.add(s.id);
     b.setAttribute("aria-disabled", "true");
-    try { await bringHomeNow(s); } finally {
+    try { await accBringHomeRequest(s); } finally {
       accReturning.delete(s.id);
       b.removeAttribute("aria-disabled");
       // A repaint while the request was out drew a new, aria-disabled button; this one is detached. Paint again.
