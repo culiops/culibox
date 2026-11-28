@@ -62,6 +62,39 @@ func cloneDocker(ctx context.Context, cfg config.Config, goos, dataDir, home str
 	return clone.ExecDocker{Bin: l.dockerBin, Args: l.dockerArgs}, nil
 }
 
+// cliCloneOwner is what the CLI knows about clone profiles without a daemon:
+// every profile (the store read-only, then the config seeds it does not hold,
+// as in the daemon) and the cloneHooks whose checkOf refuses a box-owned
+// clone_of. The record of boxed workspaces is read too: a folder boxed in place
+// without git is never a clone source, and an unreadable record fails closed, as
+// in the daemon. `clone fetch` and `doctor` both use it.
+func cliCloneOwner(cfg config.Config, dataDir string) (all []config.AgentConfig, owner *cloneHooks, err error) {
+	st, err := store.Open(profilesPathFor(cfg, dataDir))
+	if err != nil {
+		return nil, nil, err
+	}
+	all = st.List()
+	have := map[string]bool{}
+	for _, s := range all {
+		have[s.Name] = true
+	}
+	for _, s := range cfg.Agents {
+		if !have[s.Name] {
+			all = append(all, s)
+		}
+	}
+	boxed, _, err := boxedws.Open(dataDir, nil)
+	if err != nil {
+		return nil, nil, fmt.Errorf("boxed workspace record: %w", err)
+	}
+	owner = &cloneHooks{
+		clones: func() []config.Clone { return launcher.ClonesOf(all) },
+		file:   filepath.Join(dataDir, cloneDirsFile),
+		boxed:  boxed,
+	}
+	return all, owner, nil
+}
+
 // runClone serves `agent-box clone fetch`: it brings a clone-mode profile's
 // branch home as box/<branch> in clone_of. It reads the profile store without
 // writing it, so it is safe to run while agent-box serves (a daemon restart aborts it; rerun).
@@ -74,19 +107,21 @@ func runClone(a cliArgs, cfg config.Config, home, goos string, cfgFiles []string
 	if err != nil {
 		return fail("%v", err)
 	}
-	profilesPath := profilesPathFor(cfg, dataDir)
-	st, err := store.Open(profilesPath)
+	// clone_of must be host-owned: a box-written .git there would run its hooks
+	// in the host git calls below. Same live-profiles + clone-dirs-record check
+	// as the daemon, read-only.
+	all, owner, err := cliCloneOwner(cfg, dataDir)
 	if err != nil {
 		return fail("%v", err)
 	}
-	// The store overrides a config seed of the same name, as in the daemon.
-	p, ok := st.Get(a.Profile)
-	if !ok {
-		for _, s := range cfg.Agents {
-			if s.Name == a.Profile {
-				p, ok = s, true
-				break
-			}
+	// The store overrides a config seed of the same name, as in the daemon:
+	// all lists the store first, then the seeds it does not hold.
+	var p config.AgentConfig
+	ok := false
+	for _, s := range all {
+		if s.Name == a.Profile {
+			p, ok = s, true
+			break
 		}
 	}
 	if !ok {
@@ -107,30 +142,6 @@ func runClone(a cliArgs, cfg config.Config, home, goos string, cfgFiles []string
 	}
 	if c == nil {
 		return fail("profile %q has no clone_of", a.Profile)
-	}
-	// clone_of must be host-owned: a box-written .git there would run its hooks
-	// in the host git calls below. Same live-profiles + clone-dirs-record check
-	// as the daemon, read-only.
-	all := st.List()
-	have := map[string]bool{}
-	for _, s := range all {
-		have[s.Name] = true
-	}
-	for _, s := range cfg.Agents {
-		if !have[s.Name] {
-			all = append(all, s)
-		}
-	}
-	// The record of boxed workspaces too: a folder boxed in place without git is
-	// never a clone source. An unreadable record fails closed, as in the daemon.
-	boxed, _, err := boxedws.Open(dataDir, nil)
-	if err != nil {
-		return fail("boxed workspace record: %v", err)
-	}
-	owner := &cloneHooks{
-		clones: func() []config.Clone { return launcher.ClonesOf(all) },
-		file:   filepath.Join(dataDir, cloneDirsFile),
-		boxed:  boxed,
 	}
 	if err := owner.checkOf(c.Of); err != nil {
 		return fail("%v", err)
