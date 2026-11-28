@@ -130,7 +130,8 @@ function page(over) {
   els["settings-modal"].classList.add("as-page");
   const doc = {
     createElement: (t) => new Node(t), createElementNS: (_ns, t) => new Node(t), createTextNode: (t) => new Text(t),
-    getElementById: (id) => els[id] || null,
+    // A section the page drew (camehome.js finds its host by id to repaint it) is found inside the page root.
+    getElementById: (id) => els[id] || els["pfv-in"].all((n) => n.id === id)[0] || null,
     // What the page listens for on the document (a click anywhere else closes the header menu and the "+ Add" picker).
     listeners: {}, addEventListener(ev, fn) { (doc.listeners[ev] = doc.listeners[ev] || []).push(fn); },
     get activeElement() { return Node.focused || null; },
@@ -143,7 +144,7 @@ function page(over) {
     profiles: PROFILES.slice(), profilesLoaded: true, selectedProfile: "", metaLoaded: true,
     boxRuntime: "runc", boxUnavailableReason: "", bundleImports: true, optionDefs: OPTION_DEFS,
     accountsCache: [{ name: "work" }], acctChoices: ACCT.acctChoices, ACCT_DEFAULT: ACCT.ACCT_DEFAULT,
-    withPending: PENDING.withPending, pfSchema: SCHEMA(), docs: {}, puts: [], posts: [], asked: [], revN: 1,
+    withPending: PENDING.withPending, branchGets: [], branches: { repo: "/r", base: "main", branches: [], merged: [] }, toasts: [], copied: [], pfSchema: SCHEMA(), docs: {}, puts: [], posts: [], asked: [], revN: 1,
     awscEntries: [{ name: "prod-read", prod: true, write_capable: true, account_id: "222222222222", region: "eu-west-1" }, { name: "staging-read", account_id: "111111111111", region: "eu-west-1" }],
     stEntries: [{ name: "grafana-prod", prod: true, env: ["GRAFANA_SERVICE_ACCOUNT_TOKEN"], hosts: [{ host: "grafana.acme.example.com", port: 443 }] }],
     pfCredsView: { store: { initialized: true, locked: false }, aws: [] },
@@ -156,6 +157,8 @@ function page(over) {
       const method = (opt && opt.method) || "GET";
       // What boxes keep for the profile (keptview.js): nothing here, and not a call these tests count.
       if (method === "GET" && /^\/api\/profiles\/[^/]+\/kept$/.test(p)) return { stores: [] };
+      // What came home from a private copy (camehome.js): the test's own answer, and not a call these tests count.
+      if (method === "GET" && /^\/api\/profiles\/[^/]+\/branches$/.test(p)) { box.branchGets.push(p); if (box.branchesFail) throw box.branchesFail; return box.branches; }
       calls.push(method + " " + p);
       if (box.apiFail) throw box.apiFail;
       const m = /^\/api\/profiles\/([^/]+)$/.exec(p);
@@ -199,6 +202,8 @@ function page(over) {
     setDialogError: (id, m) => { calls.push("error:" + m); },
     // settingshead.js settingsEscButton closes the page through it (shell.js).
     closeDialogFromUI: (id) => { calls.push("close:" + id); },
+    showToast: (m, o) => { box.toasts.push([m, o && o.error ? "error" : ""]); },
+    copyText: (t, done) => { box.copied.push(t); done(true); },
   }, over);
   box.globalThis = box;
   const ctx = vm.createContext(box);
@@ -206,7 +211,7 @@ function page(over) {
     new vm.Script(fs.readFileSync(path.join(STATIC, f), "utf8"), { filename: f }).runInContext(ctx);
   }
   for (const fn of ["buildSeg", "optApplies"]) new vm.Script(appFn(fn), { filename: "app.js:" + fn }).runInContext(ctx);
-  for (const f of ["keptview.js", "profilepage.js", "pfv-workspace.js", "pfv-cloud.js", "pfv-advanced.js", "pfv-new.js"]) new vm.Script(fs.readFileSync(path.join(STATIC, f), "utf8"), { filename: f }).runInContext(ctx);
+  for (const f of ["camehome.js", "keptview.js", "profilepage.js", "pfv-workspace.js", "pfv-cloud.js", "pfv-advanced.js", "pfv-new.js"]) new vm.Script(fs.readFileSync(path.join(STATIC, f), "utf8"), { filename: f }).runInContext(ctx);
   return { box, els, calls, doc, run: (code) => new vm.Script(code).runInContext(ctx) };
 }
 
@@ -727,6 +732,109 @@ test("a private copy shows its branches that did not come home in the Workspace 
   assert.strictEqual(byCls(ws, "pfv-nh-row").length, 2);
   assert.deepStrictEqual(texts(ws, "pfv-nh-why")[0], "box/fix-drift on the host has commits this branch lacks");
   assert.match(texts(ws, "pfv-nh-fix")[0], /overwrites box\/fix-drift$/);
+});
+
+// A private copy's page, drawn: the profile row carries clone_of and not_home; the document is the minimal one.
+async function cloneShow(nh, over) {
+  const prof = view("gitops-clone", { default_cwd: "/home/you/box-clones/k8s-gitops", clone_of: "/home/you/work/k8s-gitops", auto_return: true, not_home: nh });
+  const t = page(Object.assign({ profiles: [prof] }, over));
+  const real = t.box.api;
+  t.box.api = async (p, o) => (p === "/api/profiles/gitops-clone" ? { name: "gitops-clone", bin: "claude", runtime: "box" } : real(p, o));
+  await t.box.pfvShow("gitops-clone");
+  await new Promise((r) => setImmediate(r));
+  const ws = byCls(t.els["pfv-in"], "pfv-block").find((b) => b.dataset.block === "workspace");
+  return { t, ws };
+}
+const BRING = "Bring work home now";
+const HELD_LINE = "A branch here needs its command first. Bring work home now would overwrite it on the host.";
+
+test("U5: a not-home branch that a plain return can bring shows one Bring work home now, which starts the return", async () => {
+  const { t, ws } = await cloneShow({ base: "main", branches: [{ branch: "a", reason: "off" }, { branch: "b", reason: "deferred" }, { branch: "c", reason: "checked-out" }] });
+  const btns = byText(ws, "button", BRING);
+  assert.strictEqual(btns.length, 1, "one button for the whole profile");
+  assert.ok(hasCls("btn")(btns[0]) && hasCls("btn-sm")(btns[0]) && hasCls("pfv-nh-act")(btns[0]));
+  assert.deepStrictEqual(texts(ws, "pfv-nh-held"), [], "no held-back line");
+  // The button covers the off and deferred rows; checked-out has no action, so its words stay.
+  assert.deepStrictEqual(byCls(ws, "pfv-nh-row").map((r) => texts(r, "pfv-nh-fix").length), [0, 0, 1]);
+  assert.strictEqual(byText(ws, "button", "Copy command").length, 0);
+  t.calls.length = 0;
+  await btns[0].click();
+  assert.deepStrictEqual(t.calls.filter((c) => c.startsWith("POST ")), ["POST /api/profiles/gitops-clone/bring-home"]);
+  assert.deepStrictEqual(t.box.toasts, [["Bringing work home…", ""]]);
+  assert.strictEqual(t.box.branchGets.length, 2, "the list is read again after the return started");
+});
+
+test("U5: a refused Bring work home says why, as an error toast", async () => {
+  const { t, ws } = await cloneShow({ base: "main", branches: [{ branch: "a", reason: "failed" }] });
+  const real = t.box.api;
+  t.box.api = async (p, o) => { if (o && o.method === "POST") throw new Error("already bringing this profile's work home"); return real(p, o); };
+  await byText(ws, "button", BRING)[0].click();
+  assert.deepStrictEqual(t.box.toasts, [["Bring work home failed: already bringing this profile's work home", "error"]]);
+});
+
+test("U5: while a branch is not-ff there is no Bring work home now, a line says why, and every row keeps its way", async () => {
+  const { t, ws } = await cloneShow({ base: "main", branches: [{ branch: "a", reason: "off" }, { branch: "b", reason: "deferred" }, { branch: "c", reason: "not-ff" }] });
+  assert.strictEqual(byText(ws, "button", BRING).length, 0, "the forced return would overwrite box/c on the host");
+  assert.deepStrictEqual(texts(ws, "pfv-nh-held"), [HELD_LINE]);
+  const rows = byCls(ws, "pfv-nh-row");
+  assert.strictEqual(rows.length, 3);
+  assert.deepStrictEqual(rows.map((r) => texts(r, "pfv-nh-fix").length), [1, 1, 1], "no button, so no row loses its fix text");
+  assert.match(texts(rows[2], "pfv-nh-fix")[0], /overwrites box\/c$/);
+  const copy = byText(rows[2], "button", "Copy command");
+  assert.strictEqual(copy.length, 1);
+  await copy[0].click();
+  assert.deepStrictEqual(t.box.copied, ["culibox clone fetch gitops-clone c"]);
+  assert.deepStrictEqual(t.box.toasts, [["Command copied", ""]]);
+  assert.strictEqual(byText(ws, "button", "Copy command").length, 1, "only the override row has a copy button");
+});
+
+test("U5: an override that is the only thing not home keeps its command with Copy, and no button", async () => {
+  const { ws } = await cloneShow({ base: "dev", branches: [{ branch: "r", reason: "refused" }] });
+  assert.strictEqual(byText(ws, "button", BRING).length, 0);
+  assert.deepStrictEqual(texts(ws, "pfv-nh-held"), [], "nothing was held back: the button would have had nothing to bring");
+  assert.strictEqual(byText(ws, "button", "Copy command").length, 1);
+});
+
+test("U5: the Came home section is drawn after the blocks and before Kept from boxes, from GET .../branches", async () => {
+  const branches = {
+    repo: "/home/you/work/k8s-gitops", base: "main",
+    branches: [{ branch: "feat", ahead: 2, review: "git -C /home/you/work/k8s-gitops log -p main..box/feat", flagged: 1, record: "r1" }],
+    merged: ["old"], prune: "git -C /home/you/work/k8s-gitops branch -d box/old",
+  };
+  const { t } = await cloneShow(null, { branches });
+  assert.deepStrictEqual(t.box.branchGets, ["/api/profiles/gitops-clone/branches"]);
+  const kids = t.els["pfv-in"].children.map((n) => n.className);
+  const came = kids.indexOf("pfv-came"), kept = kids.indexOf("pfv-kept");
+  assert.ok(came > 0 && kept === came + 1, "Came home sits right before Kept from boxes: " + kids.join(","));
+  const sec = byCls(t.els["pfv-in"], "pfv-came")[0];
+  assert.deepStrictEqual(texts(sec, "pfv-sheet-h"), ["Came home"]);
+  assert.deepStrictEqual(texts(sec, "pfv-came-name"), ["box/feat"]);
+  assert.deepStrictEqual(texts(sec, "pfv-came-meta"), ["2 commits not on main"]);
+  assert.deepStrictEqual(texts(sec, "pfv-came-flag"), ["1 file flagged"]);
+  const opened = [];
+  t.box.openHandback = (sel) => opened.push(sel);
+  byText(sec, "button", "Review")[0].click();
+  assert.deepStrictEqual(opened, ["r1"]);
+  byText(sec, "button", "Copy review command")[0].click();
+  byText(sec, "button", "Copy prune command")[0].click();
+  assert.deepStrictEqual(t.box.copied, ["git -C /home/you/work/k8s-gitops log -p main..box/feat", "git -C /home/you/work/k8s-gitops branch -d box/old"]);
+  assert.ok(!byText(sec, "button", BRING).length && !sec.all((n) => n.tag === "button" && /merge/i.test(n.textContent) && !/already/.test(n.textContent)).length, "no merge control");
+});
+
+test("U5: a profile that is not a private copy asks for no branches and draws no Came home", async () => {
+  const t = page();
+  await t.box.pfvShow("aws-ops");
+  await new Promise((r) => setImmediate(r));
+  assert.deepStrictEqual(t.box.branchGets, []);
+  assert.deepStrictEqual(byCls(t.els["pfv-in"], "pfv-came").map((n) => n.children.length), [0], "the host is there and empty");
+});
+
+test("U5: a 409 from the list leaves no Came home section; any other failure draws none either", async () => {
+  for (const status of [409, 500]) {
+    const { t } = await cloneShow(null, { branchesFail: Object.assign(new Error("x"), { status }) });
+    assert.strictEqual(t.box.branchGets.length, 1, String(status));
+    assert.deepStrictEqual(byCls(t.els["pfv-in"], "pfv-came").map((n) => n.children.length), [0], String(status));
+  }
 });
 
 test("a profile with flagged files shows the count as a link that opens its review (#346)", async () => {

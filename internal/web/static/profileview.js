@@ -247,6 +247,7 @@ function pfvWorkspaceBlock(view, doc, host, edit) {
   const cloneOf = host ? "" : pfvText(pfvField(view, doc, "clone_of"));
   const rows = [];
   let notHome = null;
+  let bring = "";
   if (cloneOf) {
     const auto = view.auto_return === true;
     rows.push(pfvRow("Folder", "Private copy of " + short(cloneOf), {
@@ -266,13 +267,22 @@ function pfvWorkspaceBlock(view, doc, host, edit) {
     const nh = view.not_home;
     const branches = nh && Array.isArray(nh.branches) ? nh.branches : [];
     const reason = pfvDep("notHomeReasonText", "./workhome.js"), fix = pfvDep("notHomeFix", "./workhome.js");
+    const action = pfvDep("notHomeAction", "./workhome.js"), command = pfvDep("notHomeCommand", "./workhome.js");
+    const name = view.name || doc.name || "";
+    // One button brings every "bringhome" branch home, so those rows carry no fix text of their own. While a not-ff branch
+    // holds the button back (notHomeBring), they keep it: the fix is then the way.
+    bring = pfvDep("notHomeBring", "./workhome.js")(branches);
     for (const b of branches) {
-      rows.push(pfvRow("Not home", b.branch || "", { sub: b.detail || "", scope: reason(b), fix: fix(view.name || doc.name || "", nh.base, b) }));
+      const act = action(b);
+      rows.push(pfvRow("Not home", b.branch || "", {
+        sub: b.detail || "", scope: reason(b), act, cmd: command(name, nh.base, b),
+        fix: act === "bringhome" && bring === "button" ? "" : fix(name, nh.base, b),
+      }));
     }
     const label = pfvDep("notHomeLabel", "./workhome.js")(nh);
     if (!branches.length && nh && nh.error) rows.push(pfvRow("Not home", "", { scope: label + ": " + nh.error, fix: "" }));
     const line = pfvDep("notHomeLine", "./workhome.js")(nh);
-    if (line) notHome = { label: line, title: pfvDep("notHomeTitle", "./workhome.js")(nh) };
+    if (line) notHome = { label: line, title: pfvDep("notHomeTitle", "./workhome.js")(nh), name, bring };
   } else if (host) {
     rows.push(pfvRow("Folder", cwd ? short(cwd) : "No default folder", { sub: cwd ? "Sessions start here" : "Picked in New session", scope: PFV_HOST_SCOPE }));
   } else {
