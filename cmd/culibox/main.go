@@ -917,6 +917,7 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 			api.Elevation = es
 			status.Elevation = brokerSvc.Hooks.B.Elevation
 			status.SSO = es.ssoStatus
+			status.SignIn = es.signInByConn
 			status.Grant = es.grantContext
 		}
 		api.AWS = status
