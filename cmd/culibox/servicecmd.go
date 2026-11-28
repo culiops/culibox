@@ -132,6 +132,8 @@ func runService(a cliArgs, cfg config.Config, home, envHome string, d serviceDep
 		return 0
 	case "status":
 		return serviceStatus(ctx, d, logPath, w)
+	case "restart":
+		return serviceRestart(ctx, d, logPath, w)
 	}
 	return serviceInstall(ctx, a, cfg, home, envHome, dataDir, logPath, d, w, fail)
 }
@@ -252,6 +254,49 @@ func writeLinger(w io.Writer, p service.Platform) {
 		fmt.Fprintf(w, "linger: off, so when you log out the service stops AND its running agent sessions are killed; it starts again at your next login.\n")
 		fmt.Fprintf(w, "  To keep it and its sessions running after logout, and start it at boot: loginctl enable-linger %s (it may ask for an admin password)\n", p.User)
 	}
+}
+
+// serviceRestart starts the installed service again so it runs the binary now
+// on disk, and never writes the unit file (install rewrites it with the PATH of
+// the shell it runs in; restart must not). Exit 0 restarted and running, 3 not
+// installed, 1 anything else: the supervisor could not be asked, the unit runs
+// another culibox than this one, the restart failed, or the service is not up
+// two seconds later.
+func serviceRestart(ctx context.Context, d serviceDeps, logPath string, w io.Writer) int {
+	fail := func(format string, args ...any) int {
+		fmt.Fprintf(w, "culibox service restart: %s\n", fmt.Sprintf(format, args...))
+		return 1
+	}
+	st, err := d.Plat.Status(ctx)
+	if err != nil {
+		return fail("%v", err)
+	}
+	if st.File != service.Ours {
+		fmt.Fprintf(w, "not installed; nothing to restart (culibox service install adds it)\n")
+		return 3
+	}
+	exe, err := d.Exe()
+	if err != nil {
+		return fail("cannot tell which culibox is running: %v", err)
+	}
+	if exe = filepath.Clean(exe); st.Exe != "" && exe != st.Exe {
+		return fail("the service runs %s, not this culibox (%s); run culibox service install to switch it", st.Exe, exe)
+	}
+	if err := d.Plat.Restart(ctx); err != nil {
+		return fail("%v", err)
+	}
+	// Type=simple and launchd report a start before serve has bound: look once
+	// more after a moment, as install does.
+	d.Plat.Sleep(2 * time.Second)
+	st, err = d.Plat.Status(ctx)
+	if err != nil {
+		return fail("restarted, but could not tell whether the service is running: %v; see %s", err, logPath)
+	}
+	if !st.Running {
+		return fail("restarted, but the service is not running (%s); see %s", st.Detail, logPath)
+	}
+	fmt.Fprintf(w, "restarted the service; log: %s\n", logPath)
+	return 0
 }
 
 // serviceStatus exits 0 when installed and running, 3 when not installed or

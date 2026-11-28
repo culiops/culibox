@@ -37,7 +37,7 @@ const usage = `usage:
   culibox [serve] [-config <path>]                     run the web control-plane
   culibox doctor  [-config <path>]                     check this machine; prints no secrets
   culibox bug-report [-config <path>]                  redacted diagnostic bundle to paste into a bug report (macOS: | pbcopy)
-  culibox init [-config <path>]                        guided first-time setup: dependencies, folders, VM size, Claude token, box, doctor (needs a terminal)
+  culibox init [-check] [-config <path>]               guided first-time setup: dependencies, folders, VM size, Claude token, box, doctor (needs a terminal); -check only says whether a config file exists (exit 0 yes, 3 no)
   culibox box setup [-rebuild] [-recreate] [-force] [-no-prune|-prune-local]   build or pull the box image, then remove the image it replaced and old box images a registry can supply again; -no-prune keeps all (macOS: also the box VM)
   culibox box status                                   list boxes (macOS: and the box VM)
   culibox box stop [-force]                            macOS: stop the box VM
@@ -45,7 +45,7 @@ const usage = `usage:
   culibox clone fetch [-config <path>] [-base <branch>] [-allow-old-history] <profile> <branch>   bring a clone-mode box's branch home as box/<branch>; safe while culibox serves (a daemon restart aborts it; rerun)
   culibox store init|status|unlock|lock|passwd|list [-config <path>]   the encrypted value store
   culibox store set|rm [-config <path>] <id>           put a value (read from stdin, never argv) or delete one
-  culibox service install|uninstall|status [-config <path>]   run serve as a systemd --user service (Linux) or a LaunchAgent (macOS); loopback only, opt-in
+  culibox service install|uninstall|status|restart [-config <path>]   run serve as a systemd --user service (Linux) or a LaunchAgent (macOS); loopback only, opt-in
   culibox version                                      print the version and commit
 
 Everything culibox writes, its config.json included, lives in one data root:
@@ -55,7 +55,7 @@ A ~/.local/share/agent-box from before the rename is moved there by serve, when 
 
 type cliArgs struct {
 	Cmd        string // "serve" | "doctor" | "bug-report" | "init" | "box" | "clone" | "store" | "service" | "version"
-	Sub        string // box: "setup" | "stop" | "status" | "share"; clone: "fetch"; store: "init" | "status" | ... | "list"; service: "install" | "uninstall" | "status"
+	Sub        string // box: "setup" | "stop" | "status" | "share"; clone: "fetch"; store: "init" | "status" | ... | "list"; service: "install" | "uninstall" | "status" | "restart"
 	ID         string // store set|rm: the value id
 	ConfigPath string
 	ConfigSet  bool // -config given explicitly
@@ -78,6 +78,10 @@ type cliArgs struct {
 	// Service: serve was started by `culibox service` (the unit passes
 	// -service): it refuses a non-loopback bind and password mode at every start.
 	Service bool
+
+	// Check: init -check only says whether a config file exists (no questions,
+	// no terminal); setup.sh asks it to tell a first install from an upgrade.
+	Check bool
 }
 
 // storeSubs are the `agent-box store` subcommands. There is no get: a value
@@ -85,9 +89,9 @@ type cliArgs struct {
 var storeSubs = []string{"init", "status", "unlock", "lock", "passwd", "set", "rm", "list"}
 
 // serviceSubs are the `culibox service` subcommands.
-var serviceSubs = []string{"install", "uninstall", "status"}
+var serviceSubs = []string{"install", "uninstall", "status", "restart"}
 
-const serviceNeedsSub = "service needs a subcommand: install, uninstall or status"
+const serviceNeedsSub = "service needs a subcommand: install, uninstall, status or restart"
 
 const storeNeedsSub = "store needs a subcommand: init, status, unlock, lock, passwd, set, rm or list"
 
@@ -169,6 +173,7 @@ func parseArgs(argv []string) (cliArgs, error) {
 	ro := fs.Bool("ro", false, "box share add: share the folder read-only")
 	base := fs.String("base", "", "clone fetch: the branch in clone_of the fetched range starts after (default main)")
 	asService := fs.Bool("service", false, "serve: started by culibox service; refuse a non-loopback bind_addr and password_env")
+	check := fs.Bool("check", false, "init: say whether a config file exists (exit 0 yes, 3 no) and do nothing else")
 	allowOld := fs.Bool("allow-old-history", false, "clone fetch: fetch a branch whose history CuliBox cannot verify, or that carries history host main rewrote away (printed as a warning)")
 	if err := fs.Parse(argv); err != nil {
 		return cliArgs{}, err
@@ -228,6 +233,9 @@ func parseArgs(argv []string) (cliArgs, error) {
 	if *asService && cmd != "serve" {
 		return cliArgs{}, errors.New("-service only applies to serve")
 	}
+	if *check && cmd != "init" {
+		return cliArgs{}, errors.New("-check only applies to init")
+	}
 	if *allowOld && cmd != "clone" {
 		return cliArgs{}, errors.New("-allow-old-history only applies to clone fetch")
 	}
@@ -242,7 +250,7 @@ func parseArgs(argv []string) (cliArgs, error) {
 	return cliArgs{Cmd: cmd, Sub: sub, ConfigPath: *path, ConfigSet: set,
 		Rebuild: *rebuild, Recreate: *recreate, NoPrune: *noPrune, PruneLocal: *pruneLocal, Force: *force,
 		Profile: profile, Branch: branch, Base: *base, ID: id, AllowOldHistory: *allowOld,
-		ReadOnly: *ro, ShareAction: shareAction, SharePath: sharePath, Service: *asService}, nil
+		ReadOnly: *ro, ShareAction: shareAction, SharePath: sharePath, Service: *asService, Check: *check}, nil
 }
 
 // shareActions are the `agent-box box share` actions, with how many <dir>s each takes.

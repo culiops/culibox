@@ -206,6 +206,30 @@ func (u *initUI) stopped(next string) {
 	}
 }
 
+// runInitCheck is `culibox init -check`: it says whether a config file exists
+// and asks nothing, so a script (setup.sh) can tell a first install from an
+// upgrade with the same lookup serve uses. Exit 0 and `config: <path>` when a
+// file is found, 3 when CuliBox would run on built-in defaults, 1 when the
+// lookup itself fails.
+func runInitCheck(a cliArgs, home string, getenv func(string) string, out io.Writer) int {
+	envHome, _, err := config.HomeEnv(getenv)
+	if err != nil {
+		fmt.Fprintf(out, "culibox init -check: %v\n", err)
+		return 1
+	}
+	_, src, err := config.Resolve(a.ConfigPath, a.ConfigSet, home, getenv("XDG_CONFIG_HOME"), envHome)
+	if err != nil {
+		fmt.Fprintf(out, "culibox init -check: config: %v\n", err)
+		return 1
+	}
+	if src.Default {
+		fmt.Fprintln(out, "no config file: CuliBox runs on built-in defaults")
+		return 3
+	}
+	fmt.Fprintf(out, "config: %s\n", src.Path)
+	return 0
+}
+
 // runInit serves `culibox init`: a guided first-time setup, one step at a time,
 // each printing one result line. Re-running continues from where the machine
 // is. It needs a terminal on stdin (it asks questions): without one it says
@@ -213,6 +237,9 @@ func (u *initUI) stopped(next string) {
 // to finish by hand. A run that gets through all eight steps exits with
 // doctor's code: 0 when no check failed.
 func runInit(a cliArgs, home string, in io.Reader, inTTY bool, out io.Writer, d initDeps) int {
+	if a.Check {
+		return runInitCheck(a, home, d.getenv, out)
+	}
 	if !inTTY {
 		fmt.Fprintln(out, "culibox init checks, in order: the programs it needs (abduco, docker, colima on macOS, claude),")
 		fmt.Fprintln(out, "the data folder, your workspace folder, the box VM size (macOS), the Claude token, the box, and doctor.")
