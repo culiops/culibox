@@ -340,6 +340,110 @@ func TestVMSizeStepExistingVM(t *testing.T) {
 	}
 }
 
+func TestWorkspaceGitNote(t *testing.T) {
+	home, _ := wsHome(t)
+	home, _ = filepath.EvalSymlinks(home) // macOS: /var is a link to /private/var
+	t.Setenv("HOME", home)
+	// mode: "none" makes the folder only, "dir" gives it a .git directory,
+	// "file" a .git file (a linked worktree).
+	mk := func(p, mode string) string {
+		t.Helper()
+		if err := os.MkdirAll(p, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		switch mode {
+		case "none":
+		case "dir":
+			if err := os.Mkdir(filepath.Join(p, ".git"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		case "file":
+			if err := os.WriteFile(filepath.Join(p, ".git"), []byte("gitdir: /elsewhere/.git/worktrees/wt\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		default:
+			t.Fatalf("unknown mode %q", mode)
+		}
+		return p
+	}
+	plain := mk(filepath.Join(home, "plain"), "none")
+	repo := mk(filepath.Join(home, "repo"), "dir")
+	sub := mk(filepath.Join(repo, "sub"), "none")
+	wt := mk(filepath.Join(home, "wt"), "file")
+	for _, tc := range []struct{ p, want string }{
+		{plain, ""},
+		{repo, repo + " is a git repo: boxed sessions work on a private copy of it, and CuliBox offers to set that up the first time you start one"},
+		{sub, sub + " is inside the git repo " + repo + ": boxed sessions work on a private copy of that repo, and CuliBox offers to set that up the first time you start one"},
+		{wt, wt + " is a linked git worktree: a box can neither use it in place nor copy it; pick the main checkout, or run its sessions on Host"},
+	} {
+		if got := workspaceGitNote(tc.p); got != tc.want {
+			t.Errorf("%s: got %q want %q", tc.p, got, tc.want)
+		}
+	}
+}
+
+func TestWorkspaceGitNoteHomeIsARepo(t *testing.T) {
+	home, _ := wsHome(t)
+	// resolvedHome() resolves symlinks in $HOME, so HOME must already be
+	// resolved (macOS: /var is a link to /private/var).
+	home, _ = filepath.EvalSymlinks(home)
+	t.Setenv("HOME", home)
+	if err := os.Mkdir(filepath.Join(home, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	proj := filepath.Join(home, "proj")
+	if err := os.Mkdir(proj, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	want := proj + " is inside the git repo at your home folder: a box cannot copy it; pick a folder outside that repo, or run its sessions on Host"
+	if got := workspaceGitNote(proj); got != want {
+		t.Errorf("got %q want %q", got, want)
+	}
+}
+
+func TestWorkspaceStepSaysPrivateCopyForARepo(t *testing.T) {
+	home, dataDir := wsHome(t)
+	// normalizeWorkspace resolves symlinks in the folder, so the paths the
+	// note is compared with must be resolved too (macOS: /var -> /private/var).
+	home, _ = filepath.EvalSymlinks(home)
+	dataDir = filepath.Join(home, ".local", "share", "culibox")
+	t.Setenv("HOME", home)
+	proj := filepath.Join(home, "proj")
+	if err := os.MkdirAll(filepath.Join(proj, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	got, ok := initWorkspaceStep(newTestUI("\n", &out), config.Config{DefaultCwd: proj}, dataDir, home, nil, initDeps{})
+	if !ok || got != proj {
+		t.Fatalf("got %q,%v: %s", got, ok, out.String())
+	}
+	s := out.String()
+	note := proj + " is a git repo: boxed sessions work on a private copy of it"
+	if n := strings.Count(s, note); n != 1 {
+		t.Fatalf("git note appears %d times, want 1: %s", n, s)
+	}
+	if !strings.Contains(s, "already done") {
+		t.Fatalf("want already done: %s", s)
+	}
+	if strings.Index(s, note) > strings.Index(s, "already done") {
+		t.Fatalf("the git note must come before already done: %s", s)
+	}
+
+	// A plain folder says nothing about a private copy.
+	plain := filepath.Join(home, "plain")
+	if err := os.Mkdir(plain, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	got, ok = initWorkspaceStep(newTestUI("\n", &out), config.Config{DefaultCwd: plain}, dataDir, home, nil, initDeps{})
+	if !ok || got != plain {
+		t.Fatalf("got %q,%v: %s", got, ok, out.String())
+	}
+	if strings.Contains(out.String(), "private copy") {
+		t.Fatalf("a plain folder must not mention a private copy: %s", out.String())
+	}
+}
+
 func TestVMSizeStepLinuxSkips(t *testing.T) {
 	var out bytes.Buffer
 	d := (&fakeInit{}).deps("linux") // no hostSize or vmSetUp: they must not be called

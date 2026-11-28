@@ -547,20 +547,45 @@ function deskHash(str) {
 // while profiles have not loaded and there are no sessions, so the first-run
 // screen never flashes at someone with custom profiles or live sessions.
 // profiles: up to three recently spawned profile names that still exist.
-function emptyStateModel({ sessions, profiles, recent }) {
+// Right after `culibox init` the only profile that is not built in is the config agent init
+// wrote, with nothing set beyond its program and account (deskBareProfile). That is first run
+// too, but only when nothing was ever started in this browser (fresh): a session started
+// here once means the user has been through it. startTier is the tier New session opens on
+// (app.js firstStartTier); it is only carried for "first", where Welcome step 1 says it.
+function deskBareProfile(p) {
+  if (!p || p.source !== "config") return false;
+  const list = (v) => Array.isArray(v) && v.length > 0;
+  return !p.default_cwd && !p.clone_of && !list(p.aws_connections) && !p.aws_inline
+    && !list(p.github_owners) && !list(p.tokens) && !list(p.context_paths) && !list(p.egress_allow);
+}
+
+function emptyStateModel({ sessions, profiles, recent, fresh, startTier }) {
   const ps = Array.isArray(profiles) ? profiles : [];
   const have = new Set(ps.map((p) => p.name));
   const names = (Array.isArray(recent) ? recent : []).filter((n) => have.has(n)).slice(0, DESK_RECENT_MAX);
   const hasSessions = Array.isArray(sessions) && sessions.length > 0;
   // sessions == null: the list has not arrived. Saying "first" or "none" now
   // could be wrong either way, so say nothing.
-  if (sessions == null) return { kind: null, profiles: names };
+  if (sessions == null) return { kind: null, profiles: names, startTier: "" };
   let kind = "none";
   if (!hasSessions) {
     if (!ps.length) kind = null;
     else if (ps.every((p) => p.source === "builtin")) kind = "first";
+    else if (fresh === true && ps.every((p) => p.source === "builtin" || deskBareProfile(p))) kind = "first";
   }
-  return { kind, profiles: names };
+  return { kind, profiles: names, startTier: kind === "first" ? String(startTier || "") : "" };
+}
+
+// emptyFirstStartLine: Welcome step 1. The tier is the one New session opens on: a zero-config
+// instance starts on the host, after init a box. A boxed start needs Docker, which step 2 covers;
+// nothing is claimed about it before /api/meta has answered.
+const EMPTY_FIRST_HOST = "Claude Code on this machine, in a folder you choose. Works now.";
+const EMPTY_FIRST_BOX = "Claude Code in a box that sees only the folder you choose.";
+const EMPTY_FIRST_BOX_WAIT = EMPTY_FIRST_BOX + " Needs Docker (step 2).";
+function emptyFirstStartLine({ tier, metaLoaded, boxRuntime, daemonReason } = {}) {
+  if (tier !== "box") return EMPTY_FIRST_HOST;
+  if (!metaLoaded) return EMPTY_FIRST_BOX;
+  return boxRuntime && !daemonReason ? EMPTY_FIRST_BOX + " Works now." : EMPTY_FIRST_BOX_WAIT;
 }
 
 // pushRecentProfile: the recent-profiles list after spawning with `name`.
@@ -687,5 +712,5 @@ function paneTabsClass(defs) {
 
 if (typeof module !== "undefined" && module.exports) {
   module.exports = { deskContainmentChip, deskWsLabels, deskWsGroups, deskWsHeaderSig, wsCollapsedRead, wsCollapsedWrite, wsCollapsedToggle, DESK_WS_COLLAPSED_KEY, DESK_WS_COLLAPSED_CAP, deskGroups, deskOrder, jumpOrder, nextNeedsYou, deskConnState, deskDot, headerDot, sessionElevated, elevatedCount, costTodayRange, rowChip, deskRowKind, tabSwitchFacts, DESK_CLONE_TITLE, rowSubline, bashCommand,
-    paneHeaderModel, fmtSessionCost, headerSyncKey, drawerFor, needStripModel, stripLabel, stripKey, stripHoldKey, emptyStateModel, pushRecentProfile, readRecent, writeRecent, deskStorage, bootFlags, paneTitle, paneTabs, paneFilesToggle, paneTabsClass, modelLabel, metaUnitsOff };
+    paneHeaderModel, fmtSessionCost, headerSyncKey, drawerFor, needStripModel, stripLabel, stripKey, stripHoldKey, emptyStateModel, emptyFirstStartLine, deskBareProfile, pushRecentProfile, readRecent, writeRecent, deskStorage, bootFlags, paneTitle, paneTabs, paneFilesToggle, paneTabsClass, modelLabel, metaUnitsOff };
 }

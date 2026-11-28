@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"os"
@@ -30,6 +31,142 @@ func TestParseService(t *testing.T) {
 		if _, err := parseArgs(bad); err == nil {
 			t.Errorf("parseArgs(%q): want error", bad)
 		}
+	}
+}
+
+func TestParseServiceRestart(t *testing.T) {
+	got, err := parseArgs([]string{"service", "restart"})
+	if err != nil || got != (cliArgs{Cmd: "service", Sub: "restart"}) {
+		t.Errorf("service restart = %+v, %v", got, err)
+	}
+	if !strings.Contains(serviceNeedsSub, "restart") {
+		t.Errorf("serviceNeedsSub does not list restart: %q", serviceNeedsSub)
+	}
+	if _, err := parseArgs([]string{"service"}); err == nil || !strings.Contains(err.Error(), "restart") {
+		t.Errorf("bare service: %v", err)
+	}
+	if _, err := parseArgs([]string{"service", "restart", "extra"}); err == nil {
+		t.Error("service restart extra: want error")
+	}
+	if !strings.Contains(usage, "culibox service install|uninstall|status|restart") {
+		t.Error("usage does not list service restart")
+	}
+}
+
+func TestServiceRestart(t *testing.T) {
+	f := newUnitFixture(t)
+	if code, out := f.run(t, "restart"); code != 3 || !strings.Contains(out, "not installed; nothing to restart (culibox service install adds it)") {
+		t.Errorf("absent: %d %s", code, out)
+	}
+	if len(f.runner.calls) != 0 {
+		t.Errorf("an absent unit asked the supervisor: %q", f.runner.calls)
+	}
+	f.run(t, "install")
+	before, err := os.ReadFile(f.deps.Plat.UnitPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.runner.calls = nil
+	code, out := f.run(t, "restart")
+	restarted := slices.ContainsFunc(f.runner.calls, func(c string) bool { return strings.HasPrefix(c, "systemctl --user restart ") })
+	if code != 0 || !strings.Contains(out, "restarted the service; log: "+filepath.Join(f.cfg.DataDir, "service.log")) || !restarted {
+		t.Errorf("%d %s %v", code, out, f.runner.calls)
+	}
+	for _, c := range f.runner.calls {
+		if strings.Contains(c, "daemon-reload") || strings.Contains(c, " enable ") {
+			t.Errorf("restart ran %q", c)
+		}
+	}
+	if after, _ := os.ReadFile(f.deps.Plat.UnitPath()); !bytes.Equal(before, after) {
+		t.Error("restart rewrote the unit")
+	}
+	f.runner.calls = nil
+	f.deps.Exe = func() (string, error) { return "/usr/local/bin/culibox", nil }
+	code, out = f.run(t, "restart")
+	if code != 1 || !strings.Contains(out, "the service runs /home/u/.local/bin/culibox, not this culibox (/usr/local/bin/culibox); run culibox service install to switch it") {
+		t.Errorf("other binary: %d %s", code, out)
+	}
+	if slices.ContainsFunc(f.runner.calls, func(c string) bool { return strings.Contains(c, " restart ") }) {
+		t.Error("another binary's service was restarted")
+	}
+}
+
+func TestServiceRestartForeignFile(t *testing.T) {
+	f := newUnitFixture(t)
+	if err := os.MkdirAll(filepath.Dir(f.deps.Plat.UnitPath()), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(f.deps.Plat.UnitPath(), []byte("[Unit]\nmine\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	code, out := f.run(t, "restart")
+	if code != 3 || !strings.Contains(out, "not installed; nothing to restart") {
+		t.Errorf("foreign: %d %s", code, out)
+	}
+	if slices.ContainsFunc(f.runner.calls, func(c string) bool { return strings.Contains(c, " restart ") }) {
+		t.Error("a foreign unit was restarted")
+	}
+}
+
+func TestServiceRestartSupervisorUnreachable(t *testing.T) {
+	f := newUnitFixture(t)
+	f.run(t, "install")
+	f.runner.fail = map[string]string{"systemctl --user is-active": "Failed to connect to bus\n"}
+	f.runner.calls = nil
+	code, out := f.run(t, "restart")
+	if code != 1 || !strings.Contains(out, "culibox service restart:") {
+		t.Errorf("%d %s", code, out)
+	}
+	if slices.ContainsFunc(f.runner.calls, func(c string) bool { return strings.Contains(c, " restart ") }) {
+		t.Error("restart ran although the supervisor could not be asked")
+	}
+}
+
+func TestServiceRestartFails(t *testing.T) {
+	f := newUnitFixture(t)
+	f.run(t, "install")
+	f.runner.fail = map[string]string{"systemctl --user restart": "Job failed\n"}
+	if code, out := f.run(t, "restart"); code != 1 || !strings.Contains(out, "culibox service restart:") {
+		t.Errorf("%d %s", code, out)
+	}
+}
+
+func TestServiceRestartNotRunningAfter(t *testing.T) {
+	f := newUnitFixture(t)
+	f.run(t, "install")
+	f.runner.active, f.runner.stayDown = false, true
+	code, out := f.run(t, "restart")
+	if code != 1 || !strings.Contains(out, "restarted, but the service is not running") ||
+		!strings.Contains(out, filepath.Join(f.cfg.DataDir, "service.log")) {
+		t.Errorf("%d %s", code, out)
+	}
+	if strings.Contains(out, "restarted the service") {
+		t.Errorf("claims success: %s", out)
+	}
+}
+
+func TestServiceRestartLaunchd(t *testing.T) {
+	f := newUnitFixture(t)
+	f.deps.Plat.GOOS = "darwin"
+	if code, out := f.run(t, "install"); code != 0 {
+		t.Fatalf("install: %d %s", code, out)
+	}
+	before, err := os.ReadFile(f.deps.Plat.UnitPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.runner.calls = nil
+	code, out := f.run(t, "restart")
+	if code != 0 || !strings.Contains(out, "restarted the service") {
+		t.Fatalf("%d %s %q", code, out, f.runner.calls)
+	}
+	boot := slices.IndexFunc(f.runner.calls, func(c string) bool { return strings.HasPrefix(c, "launchctl bootout ") })
+	strap := slices.IndexFunc(f.runner.calls, func(c string) bool { return strings.HasPrefix(c, "launchctl bootstrap ") })
+	if boot < 0 || strap < boot {
+		t.Errorf("want bootout then bootstrap: %q", f.runner.calls)
+	}
+	if after, _ := os.ReadFile(f.deps.Plat.UnitPath()); !bytes.Equal(before, after) {
+		t.Error("restart rewrote the plist")
 	}
 }
 

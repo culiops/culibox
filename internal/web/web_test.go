@@ -641,3 +641,26 @@ func TestMetaSecretSources(t *testing.T) {
 		t.Fatal("secret_sources present with no sources configured")
 	}
 }
+
+// TestHandleMetaDefaultCwd: /api/meta carries the config's top-level default_cwd
+// (the folder `culibox init` asked for) only when it is set.
+func TestHandleMetaDefaultCwd(t *testing.T) {
+	for _, tc := range []struct {
+		cwd  string
+		want any
+	}{{"/home/u/work", "/home/u/work"}, {"", nil}} {
+		pm := NewProfileManager([]config.AgentConfig{{Name: "zsh", Bin: "/usr/bin/zsh"}}, nil, "", nil, newFakeStore(), func([]config.AgentConfig) {})
+		s := &Server{AllowedHosts: []string{"example.com"}, Profiles: pm, ConfigCwd: tc.cwd}
+		got := metaGet(t, s)
+		v, present := got["default_cwd"]
+		if tc.want == nil {
+			if present {
+				t.Errorf("ConfigCwd %q: default_cwd = %v, want the key absent", tc.cwd, v)
+			}
+			continue
+		}
+		if v != tc.want {
+			t.Errorf("ConfigCwd %q: default_cwd = %v, want %v", tc.cwd, v, tc.want)
+		}
+	}
+}

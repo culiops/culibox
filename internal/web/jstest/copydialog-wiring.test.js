@@ -18,6 +18,8 @@ function world(over) {
     withSchema: (b, s) => Object.assign({}, b, { schema: s }),
     pfSchema: { get: () => "s1" },
     refreshProfilesQuiet: async () => { calls.push("refresh"); },
+    profiles: [],
+    pfvDuplicateDoc: (src, name, o) => { const d = Object.assign({}, src, { name, runtime: o.tier }); delete d.rev; delete d.schema; return d; },
   }, over);
   box.globalThis = box;
   const ctx = vm.createContext(box);
@@ -146,4 +148,174 @@ test("the one warning dialog is built once: both forms' checkbox (through wmMerg
   assert.match(read("app.js"), /wmMergeTurnOn\([^;]*cdAskMergeHome\)/);
   assert.match(read("copydialog.js"), /cdMergeHomeDialog\(repo\)/);
   assert.match(read("copydialog.js"), /cdAskMergeHome\(/);
+});
+
+test("copyDialogRun: a config profile gets a new profile: the source is read, the copy is POSTed, the source is never PUT", async () => {
+  const t = world({ profiles: [{ name: "claude", source: "config", editable: false }, { name: "x", default_cwd: "/home/u/box-clones/claude-repo" }] });
+  const asked = [];
+  t.box.record = (a) => { asked.push(a); return { outcome: "confirm", dir: a.newDir, ack: false }; };
+  t.run("copyDialogAsk = async (r, a) => record(a);");
+  const cfg = { profileName: "claude", profile: { name: "claude", editable: false, source: "config" }, home: "/home/u", hostOk: true };
+  const r = await t.run("copyDialogRun(" + JSON.stringify(refusal) + ", " + JSON.stringify(cfg) + ")");
+  assert.strictEqual(asked[0].newName, "claude-repo");
+  assert.strictEqual(asked[0].newDir, "/home/u/box-clones/claude-repo-2", "x already holds that folder");
+  assert.strictEqual(JSON.stringify(r), JSON.stringify({ dir: "/home/u/box-clones/claude-repo-2", profile: "claude-repo" }));
+  assert.strictEqual(t.calls[0][0], "/api/profiles/claude", "the source is read first");
+  const post = t.calls.find((c) => c[1] === "POST");
+  assert.strictEqual(post[0], "/api/profiles");
+  assert.deepStrictEqual([post[2].name, post[2].runtime, post[2].clone_of, post[2].default_cwd, post[2].schema, "rev" in post[2]],
+    ["claude-repo", "box", "/home/u/repo", "/home/u/box-clones/claude-repo-2", "s1", false]);
+  assert.ok(!t.calls.some((c) => c[1] === "PUT"), "the source is never written");
+  assert.strictEqual(t.calls[t.calls.length - 1], "refresh");
+});
+
+test("copyDialogRun: another profile's ~ folder equal to the default copy folder moves the offer to -2", async () => {
+  const t = world({ profiles: [{ name: "claude", source: "config", editable: false }, { name: "x", default_cwd: "~/box-clones/claude-repo" }] });
+  const asked = [];
+  t.box.record = (a) => { asked.push(a); return { outcome: "cancel", dir: "", ack: false }; };
+  t.run("copyDialogAsk = async (r, a) => record(a);");
+  await t.run("copyDialogRun(" + JSON.stringify(refusal) + ", " + JSON.stringify({ profileName: "claude", profile: { name: "claude", editable: false, source: "config" }, home: "/home/u" }) + ")");
+  assert.strictEqual(asked[0].newDir, "/home/u/box-clones/claude-repo-2");
+});
+
+test("copyDialogRun: the dialog is told which profiles already copy this repo, and a plain profile is still converted in place", async () => {
+  const t = world({ profiles: [{ name: "claude", source: "config", editable: false }, { name: "a", clone_of: "/home/u/repo/" }, { name: "b", clone_of: "~/repo" }, { name: "c", clone_of: "/home/u/other" }] });
+  const asked = [];
+  t.box.record = (a) => { asked.push(a); return { outcome: "cancel", dir: "", ack: false }; };
+  t.run("copyDialogAsk = async (r, a) => record(a);");
+  await t.run("copyDialogRun(" + JSON.stringify(refusal) + ", " + JSON.stringify({ profileName: "claude", profile: { name: "claude", editable: false, source: "config" }, home: "/home/u" }) + ")");
+  assert.deepStrictEqual(Array.from(asked[0].repoProfiles), ["a", "b"]);
+  // an editable profile is changed as before: a PUT, no POST, no profile in the answer
+  const u = world({ profiles: [{ name: "claude" }] });
+  u.box.record = () => ({ outcome: "confirm", dir: "/home/u/box-clones/claude", ack: false });
+  u.run("copyDialogAsk = async (r, a) => record(a);");
+  const r = await u.run("copyDialogRun(" + JSON.stringify(refusal) + ", " + JSON.stringify(o) + ")");
+  assert.strictEqual(JSON.stringify(r), JSON.stringify({ dir: "/home/u/box-clones/claude" }));
+  assert.ok(u.calls.some((c) => c[1] === "PUT"));
+  assert.ok(!u.calls.some((c) => c[1] === "POST"));
+});
+
+test("copyDialogRun: a name taken meanwhile (409 profile_exists) refreshes the list and asks again with the next free name", async () => {
+  let posts = 0;
+  const t = world({ profiles: [{ name: "claude", source: "config", editable: false }] });
+  t.box.api = async (p, op) => {
+    if (op && op.method === "POST") { if (++posts === 1) throw Object.assign(new Error("a profile with this name already exists; nothing was saved"), { status: 409, code: "profile_exists" }); return { name: JSON.parse(op.body).name }; }
+    return { name: "claude", bin: "claude", rev: "r1", schema: "s1" };
+  };
+  t.box.refreshProfilesQuiet = async () => { t.box.profiles = [{ name: "claude", source: "config", editable: false }, { name: "claude-repo" }]; };
+  const asked = [];
+  t.box.record = (a) => { asked.push(a); return { outcome: "confirm", dir: a.newDir, ack: false }; };
+  t.run("copyDialogAsk = async (r, a) => record(a);");
+  const r = await t.run("copyDialogRun(" + JSON.stringify(refusal) + ", " + JSON.stringify({ profileName: "claude", profile: { name: "claude", editable: false, source: "config" }, home: "/home/u" }) + ")");
+  assert.deepStrictEqual(asked.map((a) => a.newName), ["claude-repo", "claude-repo-2"]);
+  assert.match(asked[1].note, /already exists/);
+  assert.strictEqual(asked[1].newDir, "/home/u/box-clones/claude-repo-2");
+  assert.strictEqual(asked[1].dir, "", "the folder the dialog offered is not kept: the next one offers the new name's");
+  assert.strictEqual(r.profile, "claude-repo-2");
+  assert.strictEqual(r.dir, "/home/u/box-clones/claude-repo-2");
+});
+
+test("copyDialogRun: a name taken meanwhile keeps the folder the user typed", async () => {
+  let posts = 0;
+  const t = world({ profiles: [{ name: "claude", source: "config", editable: false }] });
+  t.box.api = async (p, op) => {
+    if (op && op.method === "POST") { if (++posts === 1) throw Object.assign(new Error("exists"), { status: 409, code: "profile_exists" }); return { name: JSON.parse(op.body).name }; }
+    return { name: "claude", rev: "r1" };
+  };
+  const asked = [];
+  t.box.record = (a) => { asked.push(a); return { outcome: "confirm", dir: "/home/u/mine", ack: false }; };
+  t.run("copyDialogAsk = async (r, a) => record(a);");
+  await t.run("copyDialogRun(" + JSON.stringify(refusal) + ", " + JSON.stringify({ profileName: "claude", profile: { name: "claude", editable: false, source: "config" }, home: "/home/u" }) + ")");
+  assert.strictEqual(asked[1].dir, "/home/u/mine");
+});
+
+test("copyDialogRun: inplace_history on the create reopens the dialog with the box; the ticked box resends the POST with the ack", async () => {
+  const posts = [];
+  const t = world({
+    profiles: [{ name: "claude", source: "config", editable: false }],
+    api: async (p, op) => {
+      if (op && op.method === "POST") {
+        const body = JSON.parse(op.body);
+        posts.push(body);
+        if (!body.ack_inplace_history) throw Object.assign(new Error("the .git may be box-written"), { status: 400, code: "inplace_history" });
+        return { name: body.name };
+      }
+      return { name: "claude", rev: "r1" };
+    },
+  });
+  const asks = [];
+  t.box.record = (a) => { asks.push(a); return asks.length === 1 ? { outcome: "confirm", dir: "/c/d", ack: false } : { outcome: "confirm", dir: "/c/d", ack: true }; };
+  t.run("copyDialogAsk = async (r, a) => record(a);");
+  const r = await t.run("copyDialogRun(" + JSON.stringify(refusal) + ", " + JSON.stringify({ profileName: "claude", profile: { name: "claude", editable: false, source: "config" }, home: "/home/u" }) + ")");
+  assert.strictEqual(posts.length, 2);
+  assert.strictEqual(asks[0].ackAsked, false);
+  assert.strictEqual(asks[1].ackAsked, true);
+  assert.strictEqual(asks[1].note, "the .git may be box-written");
+  assert.strictEqual(asks[1].dir, "/c/d", "the location the user typed stays");
+  assert.strictEqual(posts[0].ack_inplace_history, undefined);
+  assert.strictEqual(posts[1].ack_inplace_history, true);
+  assert.strictEqual(posts[1].name, "claude-repo");
+  assert.strictEqual(r.profile, "claude-repo");
+  assert.strictEqual(r.dir, "/c/d");
+});
+
+test("copyDialogRun: another failure of the create comes back with 'Could not make the new profile: ', and a back-out ends it", async () => {
+  const t = world({
+    profiles: [{ name: "claude", source: "config", editable: false }],
+    api: async (p, op) => { if (op && op.method === "POST") throw Object.assign(new Error("a copy must be under your home"), { status: 400 }); return { name: "claude", rev: "r1" }; },
+  });
+  const asks = [];
+  t.box.record = (a) => { asks.push(a); return asks.length === 1 ? { outcome: "confirm", dir: "/etc/x", ack: false } : { outcome: "cancel", dir: "", ack: false }; };
+  t.run("copyDialogAsk = async (r, a) => record(a);");
+  const r = await t.run("copyDialogRun(" + JSON.stringify(refusal) + ", " + JSON.stringify({ profileName: "claude", profile: { name: "claude", editable: false, source: "config" }, home: "/home/u" }) + ")");
+  assert.strictEqual(r, null);
+  assert.strictEqual(asks[1].note, "Could not make the new profile: a copy must be under your home");
+  assert.strictEqual(asks[1].ackAsked, false);
+});
+
+function fnSource(src, name) {
+  const m = new RegExp("(?:async )?function " + name + "\\s*\\(").exec(src);
+  assert.ok(m, name + " not found");
+  const open = src.indexOf("{", src.indexOf(")", m.index));
+  let depth = 0;
+  for (let i = open; i < src.length; i++) {
+    if (src[i] === "{") depth++;
+    else if (src[i] === "}" && --depth === 0) return src.slice(m.index, i + 1);
+  }
+  throw new Error("unbalanced braces in " + name);
+}
+
+test("spawnAdoptProfile adds the new profile's option once, selects it, and fires no change event (the dialog's option picks stay)", () => {
+  const sel = { options: [{ value: "claude" }], value: "claude", events: [], append(o) { this.options.push(o); }, dispatchEvent(e) { this.events.push(e); } };
+  const stubs = { seg: 0, plist: 0, tier: 0 };
+  const box = {
+    $: (id) => (id === "agent" ? sel : null),
+    document: { createElement: () => ({ value: "", textContent: "" }) },
+    renderProfileSeg: () => { stubs.seg++; },
+    renderSpawnPlist: () => { stubs.plist++; },
+    renderTierPick: () => { stubs.tier++; },
+  };
+  const ctx = vm.createContext(box);
+  vm.runInContext(fnSource(read("app.js"), "spawnAdoptProfile") + "\nspawnAdoptProfile('claude-repo'); spawnAdoptProfile('claude-repo');", ctx);
+  assert.deepStrictEqual(sel.options.map((x) => x.value), ["claude", "claude-repo"], "one option for the new profile, however often it is adopted");
+  assert.strictEqual(sel.options[1].textContent, "claude-repo");
+  assert.strictEqual(sel.value, "claude-repo");
+  assert.strictEqual(sel.events.length, 0, "no change event: renderOptions would reset the dialog's option picks");
+  assert.deepStrictEqual([stubs.seg, stubs.plist, stubs.tier], [2, 2, 2]);
+});
+
+test("the page starts the new profile: card path, needs_copy retry and Restart send agent = the new profile", () => {
+  const app = read("app.js");
+  assert.match(app, /if \(r\.profile\) spawnAdoptProfile\(r\.profile\);/);
+  assert.match(app, /if \(copied\) \{\s*Object\.assign\(req, \{ runtime: "box", clone: true, cwd: copied\.dir \}, copied\.profile \? \{ agent: copied\.profile \} : \{\}\);/);
+  assert.match(app, /toSend = Object\.assign\(\{\}, req, \{ runtime: "box", clone: true, cwd: made\.dir \}, made\.profile \? \{ agent: made\.profile \} : \{\}\);/);
+  assert.match(app, /agent: r\.profile \|\| s\.agent/);
+  assert.match(app, /profile: profiles\.find\(\(x\) => x\.name === \(r\.profile \|\| s\.agent\)\) \|\| prof/);
+});
+
+test("the CLONE-MODE doc says the dialog makes a new profile and leaves the original unchanged", () => {
+  const doc = fs.readFileSync(path.join(__dirname, "..", "..", "..", "docs", "CLONE-MODE.md"), "utf8");
+  assert.match(doc, /makes a new profile instead, named `<profile>-<repo folder>`/);
+  assert.match(doc, /It leaves the original unchanged and starts the new one/);
+  assert.doesNotMatch(doc, /It names the profile it changes|also for a profile whose copy is of another repo|Use a separate profile/);
 });

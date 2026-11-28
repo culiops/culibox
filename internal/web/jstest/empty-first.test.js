@@ -36,6 +36,7 @@ function page({ boxRuntime = "", reason = "", daemon = "", metaLoaded = true, de
   });
   new vm.Script(read("credentials.js").match(/function setDisabledReason[\s\S]*?\n}\n/)[0], { filename: "setDisabledReason" }).runInContext(ctx);
   new vm.Script(require("./iconpage.js").ICON_SRC.replace(/^const /gm, "var "), { filename: "icons" }).runInContext(ctx);
+  ctx.emptyFirstStartLine = require("../static/deskshell.js").emptyFirstStartLine;
   vm.runInContext(["emptyEl", "emptyHero", "emptyFirstEl", "emptyStateKey"].map((n) => fnSource(APP, n)).join("\n"), ctx);
   return { ctx, opened };
 }
@@ -136,4 +137,14 @@ test("the repaint key changes when the daemon reason does, with a layer only", (
   const k = (boxRuntime, daemon) => page({ boxRuntime, daemon }).ctx.emptyStateKey({ kind: "first", profiles: [] });
   assert.notStrictEqual(k("runc", "Docker is not running"), k("runc", ""));
   assert.strictEqual(k("", "Docker is not running"), k("", ""));
+});
+
+test("step 1 follows the model's tier: a boxed first profile is not called 'on this machine'", () => {
+  const step1 = (root) => byClass(root, "empst-step")[0];
+  assert.ok(step1(page({ boxRuntime: "runc" }).ctx.emptyFirstEl({ startTier: "box" })).textContent.includes("in a box that sees only the folder you choose. Works now."));
+  assert.ok(step1(page({ boxRuntime: "runc" }).ctx.emptyFirstEl()).textContent.includes("on this machine"));
+});
+test("the empty-state key carries the tier, so the screen repaints when the profiles arrive", () => {
+  const { ctx } = page();
+  assert.notStrictEqual(ctx.emptyStateKey({ kind: "first", profiles: [], startTier: "box" }), ctx.emptyStateKey({ kind: "first", profiles: [], startTier: "" }));
 });

@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/culiops/culibox/internal/abduco"
 	"github.com/culiops/culibox/internal/account"
 	"github.com/culiops/culibox/internal/box"
 	"github.com/culiops/culibox/internal/launcher"
@@ -787,8 +788,47 @@ func TestSpawnErrHidesDetailByDefault(t *testing.T) {
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("code %d want 400", rec.Code)
 	}
-	if got := rec.Body.String(); got != `{"error":"could not start session"}`+"\n" {
+	if !strings.HasPrefix(spawnFailedMsg, "could not start session") {
+		t.Fatalf("spawnFailedMsg = %q, must keep the prefix other tests and the page match", spawnFailedMsg)
+	}
+	want, _ := json.Marshal(map[string]string{"error": spawnFailedMsg})
+	if got := rec.Body.String(); got != string(want)+"\n" {
 		t.Fatalf("body = %q, want exactly the generic message — no secret name, path, or detail", got)
+	}
+}
+
+// TestSpawnErrShowsFixedReasons: four failure classes whose reason is safe to
+// show get a fixed sentence. The wrapped detail (a binary path, a session id, a
+// profile name) never reaches the body.
+func TestSpawnErrShowsFixedReasons(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+		want string
+	}{
+		{"unknown profile", fmt.Errorf("%w %q", launcher.ErrUnknownAgent, "gone"), unknownAgentMsg},
+		{"program missing", fmt.Errorf("launcher: agent %q binary %q not found on its PATH: %w", "claude", "/opt/secret-dir/claude", launcher.ErrBinNotFound), launcher.ErrBinNotFound.Error()},
+		{"no account token", fmt.Errorf("launcher: account %q: %w", "box", launcher.ErrAccountNoToken), launcher.ErrAccountNoToken.Error()},
+		{"socket path", fmt.Errorf("abduco socket path for session %q is %d bytes, over the %d-byte limit on %s: %w", "claude-repo-1", 120, 103, "darwin", abduco.ErrSocketPathTooLong), abduco.ErrSocketPathTooLong.Error()},
+	} {
+		a := &API{Sessions: &mockSvc{spawnErr: tc.err}}
+		rec := httptest.NewRecorder()
+		a.handleSessions(rec, postReq("/api/sessions", `{"agent":"claude","cwd":"/w"}`))
+		var got struct {
+			Error string `json:"error"`
+		}
+		_ = json.NewDecoder(rec.Body).Decode(&got)
+		if rec.Code != http.StatusBadRequest || got.Error != tc.want {
+			t.Errorf("%s: %d %q, want 400 %q", tc.name, rec.Code, got.Error, tc.want)
+		}
+		for _, leak := range []string{"/opt/secret-dir", "gone", "claude-repo-1", `"box"`} {
+			if strings.Contains(got.Error, leak) {
+				t.Errorf("%s: body leaks %q: %q", tc.name, leak, got.Error)
+			}
+		}
+	}
+	if !strings.Contains(unknownAgentMsg, "no longer exists") {
+		t.Errorf("unknownAgentMsg = %q", unknownAgentMsg)
 	}
 }
 
@@ -948,7 +988,11 @@ func TestRestartErrHidesDetailByDefault(t *testing.T) {
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("code %d want 400", rec.Code)
 	}
-	if got := rec.Body.String(); got != `{"error":"could not start session"}`+"\n" {
+	if !strings.HasPrefix(spawnFailedMsg, "could not start session") {
+		t.Fatalf("spawnFailedMsg = %q, must keep the prefix other tests and the page match", spawnFailedMsg)
+	}
+	want, _ := json.Marshal(map[string]string{"error": spawnFailedMsg})
+	if got := rec.Body.String(); got != string(want)+"\n" {
 		t.Fatalf("body = %q, want exactly the generic message — no secret name, path, or detail", got)
 	}
 }

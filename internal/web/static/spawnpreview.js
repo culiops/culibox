@@ -513,30 +513,31 @@ function pickSpawnProfile(profiles, last, shellProfile) {
 // spawnCwdChoice: the workspace the dialog opens on, and where it came from (the help line under the field says
 // so: "From the profile", "Last used"). The profile's own default wins (it always did); then the last spawn's
 // directory, but only when that spawn was of THIS profile, so a leftover directory of another profile is never
-// prefilled; then the first workspace usable on the tier.
+// prefilled; then o.configCwd (the config's top-level default_cwd, "" when unset); then the first workspace usable on the tier.
 //   o.skipScratch (default false; the desktop passes true): a last directory under /tmp is not prefilled either (the
 //   session of a throwaway run, F38: it reads as a leftover test path). Off, the answer is the one the dialog always
 //   gave, which is what the phone keeps.
-//   -> {cwd, source: "profile" | "last" | "default"}
+//   -> {cwd, source: "profile" | "last" | "config" | "default"}
 function spawnCwdChoice(o) {
   const x = o || {};
   const p = x.profile || {};
   if (p.default_cwd) return { cwd: p.default_cwd, source: "profile" };
   const last = x.last;
   if (last && last.cwd && p.name && last.agent === p.name && !(x.skipScratch === true && spawnScratchCwd(last.cwd))) return { cwd: last.cwd, source: "last" };
+  if (typeof x.configCwd === "string" && x.configCwd !== "") return { cwd: x.configCwd, source: "config" };
   return { cwd: spawnDep("defaultWorkspace", "./tier.js")(x.workspaces || [], x.tier), source: "default" };
 }
 
 // spawnCwdReselect: the profile was switched while the dialog was open and the new one has no default_cwd. What the field
 // holds is only kept when the user put it there: a folder the dialog (or the previous profile) filled in is another
 // profile's leftover, which spawnCwdChoice never prefills, so the choice made at open is made again for the new profile.
-// The field counts as "filled in" while its source is "profile" or "last" and both the resolved folder (o.cwd) and the text
+// The field counts as "filled in" while its source is "profile", "last" or "config" and both the resolved folder (o.cwd) and the text
 // in the box (o.text) still equal what was filled (o.prefill); anything typed, picked or carried over (a Duplicate has no
 // source) is the user's and stays: null. Takes spawnCwdChoice's fields too.
 //   -> {cwd, source} | null
 function spawnCwdReselect(o) {
   const x = o || {};
-  if (x.source !== "profile" && x.source !== "last") return null;
+  if (x.source !== "profile" && x.source !== "last" && x.source !== "config") return null;
   const prefill = String(x.prefill == null ? "" : x.prefill);
   if (String(x.cwd == null ? "" : x.cwd) !== prefill || String(x.text == null ? "" : x.text) !== prefill) return null;
   return spawnCwdChoice(x);
@@ -592,8 +593,9 @@ function pickSpawnCwd(o) {
 
 // spawnWsNoteFor: the help line under the Workspace field while it still holds what the dialog opened on (frames
 // M4.1 and M4.2): "Last used · 48 project roots · type to filter · ↵ to pick", "From the profile · type to
-// filter · ↵ to pick" (no count: the profile named the folder, the roots are not what is being offered), and the
-// plain caption for a default. "group" (a group header's +) names the folder's last segment: the field shows the full path.
+// filter · ↵ to pick" (no count: the profile named the folder, the roots are not what is being offered),
+// "Default workspace · type to filter · ↵ to pick" (source "config": the configured default workspace, no count
+// either), and the plain caption for a default. "group" (a group header's +) names the folder's last segment: the field shows the full path.
 function spawnWsNoteFor(source, count, cwd) {
   const idle = spawnDep("spawnWsIdleNote", "./dirpicker.js");
   if (source === "group") {
@@ -602,6 +604,7 @@ function spawnWsNoteFor(source, count, cwd) {
   }
   if (source === "last") return "Last used · " + idle(count);
   if (source === "profile") return "From the profile · type to filter · \u21b5 to pick";
+  if (source === "config") return "Default workspace · type to filter · ↵ to pick";
   return idle(count);
 }
 
