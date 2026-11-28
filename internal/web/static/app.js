@@ -2227,14 +2227,16 @@ async function restartSession(s, trigger) {
 }
 
 // restartNeedsCopy: the restart of a session in a git folder was refused (needs_copy). The conversion dialog; when the profile holds
-// its copy, the same agent, name, options and account start there as a new session (an ended in-place session cannot come back).
+// its copy (or the dialog made a new profile for it, r.profile), the same agent, name, options and account start there as a new
+// session (an ended in-place session cannot come back).
 async function restartNeedsCopy(s, refusal) {
   const prof = profiles.find((x) => x.name === s.agent);
   const r = await copyDialogRun(refusal, { profileName: s.agent, profile: prof, home: window.HOME_DIR || "", hostOk: false });
   if (!r || r.host) return;
   try {
     await spawnSession(spawnPayload({
-      agent: s.agent, name: s.name, cwd: r.dir, options: s.options || {}, runtime: "box", clone: true, account: s.account || "", profile: prof,
+      agent: r.profile || s.agent, name: s.name, cwd: r.dir, options: s.options || {}, runtime: "box", clone: true, account: s.account || "",
+      profile: profiles.find((x) => x.name === (r.profile || s.agent)) || prof,
     }));
   } catch (e) {
     showToast("Start failed: " + e.message, { error: true });
@@ -4479,6 +4481,23 @@ async function loadProfiles(retry = true) {
 }
 function currentProfile() {
   return profiles.find((p) => p.name === $("agent").value);
+}
+// spawnAdoptProfile: the copy dialog made a new profile and the New session dialog is to start it. refreshProfilesQuiet rebuilt the
+// profile list but not #agent, so the option is added here and picked. No change event: its handler runs renderOptions, which would
+// reset the option picks the user made in this dialog; the seg, the list and the cards are redrawn directly. The next loadProfiles
+// rebuilds the select from the list as usual.
+function spawnAdoptProfile(name) {
+  const sel = $("agent");
+  if (!sel || !name) return;
+  if (!Array.from(sel.options).some((o) => o.value === name)) {
+    const o = document.createElement("option");
+    o.value = name; o.textContent = name;
+    sel.append(o);
+  }
+  sel.value = name;
+  renderProfileSeg();
+  renderSpawnPlist();
+  renderTierPick();
 }
 // renderProfileSeg keeps the segmented Profile control (D5) in sync with the
 // canonical <select id="agent">: every other reader (currentProfile, the
@@ -7086,6 +7105,7 @@ async function spawnNeedsCopy(refusal) {
     setSpawnCwd(refusal.repo, "");
     onSpawnCwdChanged();
   }
+  if (r.profile) spawnAdoptProfile(r.profile);
   return r;
 }
 
@@ -7149,7 +7169,7 @@ $("spawn").addEventListener("submit", async (ev) => {
   // this signed-in browser). Duplicate, the bearer API and scripts never send it, nor does the phone (spawnAddsRoot).
   if (spawnAddsRoot()) req.add_root = true;
   if (copied) {
-    Object.assign(req, { runtime: "box", clone: true, cwd: copied.dir });
+    Object.assign(req, { runtime: "box", clone: true, cwd: copied.dir }, copied.profile ? { agent: copied.profile } : {});
     delete req.host_own_login; // a Box clone has no machine login to take
   }
   const draft = $("spawn-prompt").value;
@@ -7203,7 +7223,7 @@ $("spawn").addEventListener("submit", async (ev) => {
         const made = await spawnNeedsCopy(e.body);
         if (!made) break;
         spawnBusyAgain();
-        toSend = Object.assign({}, req, { runtime: "box", clone: true, cwd: made.dir });
+        toSend = Object.assign({}, req, { runtime: "box", clone: true, cwd: made.dir }, made.profile ? { agent: made.profile } : {});
         again = true;
       }
     }

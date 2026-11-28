@@ -338,6 +338,14 @@ async function cdConvertProfile(name, repo, dir, ack) {
   return api(path, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
 }
 
+// cdCreateProfile: make a NEW profile that is a private copy of `repo`, from the settings of `source`: read the source, POST the copy
+// (the create path pfv-new.js takes: the page's schema, no rev). The source is never written.
+async function cdCreateProfile(source, name, repo, dir, ack) {
+  const doc = await api("/api/profiles/" + encodeURIComponent(source));
+  const body = withSchema(cdNewProfileDoc(doc, name, repo, dir, ack), pfSchema.get());
+  return api("/api/profiles", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+}
+
 // CD_ESTIMATE_TIMEOUT_MS: how long one estimate may take before the dialog says so (the server stops the walk at 5 s and the listing
 // of a very large repo gets the rest of its 30 s; a location edit asks only for the free space).
 const CD_ESTIMATE_TIMEOUT_MS = 15000;
@@ -452,10 +460,11 @@ async function copyDialogAsk(refusal, o) {
   return { outcome: "confirm", dir: String(r.value || "").trim(), ack: !!(ack && ack.input.checked) };
 }
 
-// copyDialogRun: the whole conversion. Asks, makes the profile a private copy (ack_inplace_history when the server asked about the
-// .git and the user ticked the box), and says what happened: {dir} when the profile now holds the copy, {host: true} when the
-// user chose Host, null when they backed out. A save that fails comes back into the dialog with the server's words, and the repo
-// is not measured again (o.sizes).
+// copyDialogRun: the whole conversion. Asks, then makes the profile a private copy (ack_inplace_history when the server asked about
+// the .git and the user ticked the box) or, for a profile that must stay as it is (cdKeepsProfile), makes a NEW profile that is one
+// and leaves this one unchanged. Says what happened: {dir} when the profile now holds the copy, {dir, profile} when a new profile
+// does, {host: true} when the user chose Host, null when they backed out. A save that fails comes back into the dialog with the
+// server's words (a name taken meanwhile asks again with the next free one), and the repo is not measured again (o.sizes).
 // o = {profileName, profile, home, hostOk}; o.profile is the ProfileView (editable, source, runtime, default_cwd).
 async function copyDialogRun(refusal, o) {
   let ackAsked = false;
@@ -463,20 +472,39 @@ async function copyDialogRun(refusal, o) {
   let dir = "";
   const sizes = new Map();
   for (;;) {
-    const r = await copyDialogAsk(refusal, { profile: o.profile, profileName: o.profileName, home: o.home, hostOk: o.hostOk, dir, ackAsked, note, sizes });
+    // Read each turn: a name taken meanwhile is in the refreshed list.
+    const list = typeof profiles !== "undefined" && Array.isArray(profiles) ? profiles : [];
+    const shellProfile = typeof window !== "undefined" && window && typeof window.shellProfile === "string" ? window.shellProfile : "";
+    const keep = cdKeepsProfile(refusal, o.profile, { home: o.home, profileName: o.profileName, shellProfile });
+    let newName = "";
+    let newDir = "";
+    let repoProfiles = [];
+    if (keep) {
+      newName = cdNewProfileName(o.profileName, refusal.repo, list.map((x) => x.name));
+      newDir = cdNewProfileDir(refusal.suggested, newName, list.map((x) => x.default_cwd).filter((x) => typeof x === "string" && x !== ""));
+      repoProfiles = list.filter((x) => typeof x.clone_of === "string" && cdNorm(x.clone_of, o.home) === cdNorm(refusal.repo, o.home)).map((x) => x.name);
+    }
+    const r = await copyDialogAsk(refusal, { profile: o.profile, profileName: o.profileName, home: o.home, hostOk: o.hostOk, dir, ackAsked, note, sizes, newName, newDir, repoProfiles });
     if (r.outcome === "host") return { host: true };
     if (r.outcome !== "confirm") return null;
     dir = r.dir;
     try {
-      await cdConvertProfile(o.profileName, refusal.repo, dir, r.ack);
+      if (keep) await cdCreateProfile(o.profileName, newName, refusal.repo, dir, r.ack);
+      else await cdConvertProfile(o.profileName, refusal.repo, dir, r.ack);
       if (typeof refreshProfilesQuiet === "function") await refreshProfilesQuiet();
-      return { dir };
+      return keep ? { dir, profile: newName } : { dir };
     } catch (e) {
-      if (cdIsInplaceHistory(e) && !ackAsked) {
+      if (keep && e && e.status === 409 && (e.code === "profile_exists" || (e.body && e.body.code === "profile_exists"))) {
+        // Taken meanwhile (another tab, a session): the list was behind. The next turn offers the next free name; the folder the dialog
+        // offered goes with the old name, one the user typed stays.
+        if (typeof refreshProfilesQuiet === "function") await refreshProfilesQuiet();
+        note = e.message;
+        if (dir === newDir) dir = "";
+      } else if (cdIsInplaceHistory(e) && !ackAsked) {
         ackAsked = true;
         note = e.message;
       } else {
-        note = "Could not make this profile a private copy: " + (e && e.message ? e.message : "no answer");
+        note = (keep ? "Could not make the new profile: " : "Could not make this profile a private copy: ") + (e && e.message ? e.message : "no answer");
       }
     }
   }

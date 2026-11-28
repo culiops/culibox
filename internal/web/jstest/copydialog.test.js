@@ -91,6 +91,29 @@ test("cdKeepsProfile: the profiles a conversion must not change", () => {
     assert.strictEqual(cdKeepsProfile(refusal, p, { home }), false, JSON.stringify(p));
 });
 
+test("cdKeepsProfile boundaries: a sibling that shares a name prefix is elsewhere, ~ forms are inside, empty fields are not a reason", () => {
+  const keeps = (p, ctx) => cdKeepsProfile(refusal, { ...plain, ...p }, { home, ...ctx });
+  // /home/u/repo2 is NOT inside /home/u/repo: a profile with that folder or that clone_of keeps its settings
+  assert.strictEqual(keeps({ default_cwd: "/home/u/repo2" }), true);
+  assert.strictEqual(keeps({ default_cwd: "/home/u/repo2/pkg" }), true);
+  assert.strictEqual(keeps({ clone_of: "/home/u/repo2" }), true);
+  // the repo itself, a folder in it, trailing slashes and the ~ form are inside
+  assert.strictEqual(keeps({ default_cwd: "/home/u/repo" }), false);
+  assert.strictEqual(keeps({ default_cwd: "/home/u/repo/" }), false);
+  assert.strictEqual(keeps({ default_cwd: "~/repo/pkg/" }), false);
+  assert.strictEqual(keeps({ default_cwd: "~/repo" }), false);
+  assert.strictEqual(keeps({ clone_of: "~/repo" }), false);
+  assert.strictEqual(keeps({ clone_of: "/home/u/repo/" }), false);
+  // without a home the ~ form cannot be told apart from the repo: it is elsewhere, so the profile is kept (the safe side)
+  assert.strictEqual(cdKeepsProfile(refusal, { ...plain, default_cwd: "~/repo/pkg/" }, {}), true);
+  // empty or blank fields say nothing
+  for (const v of ["", "   ", undefined, null]) {
+    assert.strictEqual(keeps({ default_cwd: v }), false, "default_cwd " + JSON.stringify(v));
+    assert.strictEqual(keeps({ clone_of: v }), false, "clone_of " + JSON.stringify(v));
+  }
+  assert.strictEqual(keeps({ default_cwd: "", clone_of: "" }), false);
+});
+
 test("a kept profile gets a new profile: Start goes on, the body names it and says the source stays", () => {
   for (const [p, ctx] of KEEP) {
     const m = copyDialogModel(refusal, est, p, { home, newName: "claude-repo", ...ctx });
