@@ -3438,6 +3438,36 @@ function pruneSSODone() {
   }
 }
 
+// ssoDoneToast: the toast and the kept line for a sign-in this tab just finished. The toast carries
+// "Tell it to retry" only where the session already takes replies (ssoRetryOffer on the live record).
+function ssoDoneToast(id) {
+  const s = lastSessions.find((x) => x.id === id);
+  const offer = ssoRetryOffer(s);
+  showToast(SSO_DONE_TOAST, offer ? { link: { label: "Tell it to retry", run: () => ssoRetry(id) } } : {});
+  markSSODone(id);
+}
+
+// ssoRetriesSending: the ids with a retry in flight, so a second press while it goes sends nothing.
+const ssoRetriesSending = new Set();
+
+// ssoRetry: "Tell it to retry". Reads the live session again (replies can be switched off between the sign-in
+// and the press) and sends the fixed SSO_RETRY_TEXT through sendReplyFor, the one reply path, which maps
+// 403/409/410/400 and which Manager.SendMessage gates server-side. Sends nothing when the offer is gone.
+async function ssoRetry(id) {
+  const s = lastSessions.find((x) => x.id === id);
+  if (!ssoRetryOffer(s)) {
+    showToast("Replies are not enabled for this session.", { error: true });
+    return;
+  }
+  if (ssoRetriesSending.has(id)) return;
+  ssoRetriesSending.add(id);
+  try {
+    if (await sendReplyFor(s, SSO_RETRY_TEXT)) dismissSSODone(id);
+  } finally {
+    ssoRetriesSending.delete(id);
+  }
+}
+
 // dismissSSODone: the ✕.
 function dismissSSODone(id) {
   ssoDone.delete(id);
@@ -3518,7 +3548,7 @@ async function ssoPollTick(id, last) {
   const login = ssoLoginOf(body.sso, ssoTarget(id));
   const state = login ? login.state : "";
   if (last) {
-    if (state === "ok") { showToast(SSO_DONE_TOAST); markSSODone(id); }
+    if (state === "ok") { ssoDoneToast(id); }
     return;
   }
   if (!ssoPollers.has(id)) return; // stopped while the request was in flight
@@ -3526,7 +3556,7 @@ async function ssoPollTick(id, last) {
   ssoAdopt(id, body);
   if (state !== "waiting") {
     stopSSOPoll(id);
-    if (state === "ok") { showToast(SSO_DONE_TOAST); markSSODone(id); }
+    if (state === "ok") { ssoDoneToast(id); }
   }
   if (ssoLocalSig(id) !== before || state !== "waiting") refreshSessions();
 }
@@ -3572,7 +3602,7 @@ async function ssoSignIn(s) {
   if (status === 200 && body && body.login) {
     ssoFlows.set(id, body.login);
     if (body.login.state === "waiting") startSSOPoll(id);
-    else if (body.login.state === "ok") { showToast(SSO_DONE_TOAST); markSSODone(id); }
+    else if (body.login.state === "ok") { ssoDoneToast(id); }
   } else if (status === 502) {
     ssoFlows.set(id, { fallback: (body && body.command) || ssoCommand(id) });
   } else {

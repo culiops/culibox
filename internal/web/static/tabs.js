@@ -1380,7 +1380,17 @@ function buildSSODoneLine(s) {
   x.title = "Dismiss";
   x.append(uiIcon(ICON_ACTION.close, { size: 14 }));
   x.onclick = (e) => { e.stopPropagation(); dismissSSODone(s.id); };
-  row.append(txt, x);
+  // Only where the session already takes replies: one press sends the fixed retry text through the reply path.
+  if (ssoRetryOffer(s)) {
+    const retry = document.createElement("button");
+    retry.type = "button";
+    retry.className = "btn btn-sm";
+    retry.textContent = "Tell it to retry";
+    retry.onclick = (e) => { e.stopPropagation(); ssoRetry(s.id); };
+    row.append(txt, retry, x);
+  } else {
+    row.append(txt, x);
+  }
   return row;
 }
 

@@ -286,6 +286,17 @@ function ssoSignInWhen(signin, nowMs) {
   }
 }
 
+// SSO_RETRY_TEXT: the one line "Tell it to retry" sends after an AWS sign-in. Fixed: nothing from the agent, the
+// server or the user is in it, so a click can only ever send these words.
+const SSO_RETRY_TEXT = "The AWS sign-in is renewed. Retry the step that failed.";
+
+// ssoRetryOffer: whether "Tell it to retry" is offered for session `s`. The same capability sendState (peek.js)
+// reads: replies switched on, the session opted in (replyable) and still running. No check on which agent it is:
+// the server's SendMessage makes that call, and the send goes only through the existing reply path.
+function ssoRetryOffer(s) {
+  return globalThis.repliesEnabled === true && !!s && s.replyable === true && !s.exited;
+}
+
 // dropToast: after a Drop, when do the credentials already issued stop working.
 function dropToast(view) {
   const t = view && view.last_valid ? elevHHMM(view.last_valid) : "";
@@ -295,5 +306,5 @@ function dropToast(view) {
 }
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { connPickerKind, grantPanel, grantBody, grantErrorText, dropErrorText, elevGrant, elevDrop, trustedSSOURL, ssoCard, dropToast, ssoLoginOf, ssoCommandOf, ssoSignInName, ssoSignInWhen };
+  module.exports = { connPickerKind, grantPanel, grantBody, grantErrorText, dropErrorText, elevGrant, elevDrop, trustedSSOURL, ssoCard, dropToast, ssoLoginOf, ssoCommandOf, ssoSignInName, ssoSignInWhen, SSO_RETRY_TEXT, ssoRetryOffer };
 }

@@ -326,3 +326,28 @@ test("ssoSignInWhen: expired and never offer Sign in; renewable is neutral; inco
 test("ssoSignInWhen: not_sso, unknown, an unrecognised state and garbage say nothing", () => {
   for (const x of [{ state: "not_sso" }, { state: "unknown" }, { state: "weird" }, { state: "constructor" }, null, undefined, {}, { state: 7 }, "expired"]) assert.strictEqual(e.ssoSignInWhen(x, now), null);
 });
+
+test("ssoRetryOffer: only a live session that already takes replies, with replies on", () => {
+  const was = globalThis.repliesEnabled;
+  try {
+    globalThis.repliesEnabled = true;
+    assert.strictEqual(e.ssoRetryOffer({ replyable: true }), true);
+    assert.strictEqual(e.ssoRetryOffer({ replyable: false }), false);
+    assert.strictEqual(e.ssoRetryOffer({ replyable: true, exited: true }), false);
+    assert.strictEqual(e.ssoRetryOffer({}), false);
+    assert.strictEqual(e.ssoRetryOffer(undefined), false);
+    globalThis.repliesEnabled = false;
+    assert.strictEqual(e.ssoRetryOffer({ replyable: true }), false);
+    globalThis.repliesEnabled = undefined;
+    assert.strictEqual(e.ssoRetryOffer({ replyable: true }), false, "replies on only when the server said so");
+    // Not a check on which agent it is: a session of any provider with the capability is offered.
+    globalThis.repliesEnabled = true;
+    assert.strictEqual(e.ssoRetryOffer({ replyable: true, claude: false, agent: "other" }), true);
+  } finally {
+    globalThis.repliesEnabled = was;
+  }
+});
+
+test("SSO_RETRY_TEXT is the fixed sentence", () => {
+  assert.strictEqual(e.SSO_RETRY_TEXT, "The AWS sign-in is renewed. Retry the step that failed.");
+});
