@@ -342,6 +342,7 @@ func TestVMSizeStepExistingVM(t *testing.T) {
 
 func TestWorkspaceGitNote(t *testing.T) {
 	home, _ := wsHome(t)
+	home, _ = filepath.EvalSymlinks(home) // macOS: /var is a link to /private/var
 	t.Setenv("HOME", home)
 	// mode: "none" makes the folder only, "dir" gives it a .git directory,
 	// "file" a .git file (a linked worktree).
@@ -383,6 +384,9 @@ func TestWorkspaceGitNote(t *testing.T) {
 
 func TestWorkspaceGitNoteHomeIsARepo(t *testing.T) {
 	home, _ := wsHome(t)
+	// resolvedHome() resolves symlinks in $HOME, so HOME must already be
+	// resolved (macOS: /var is a link to /private/var).
+	home, _ = filepath.EvalSymlinks(home)
 	t.Setenv("HOME", home)
 	if err := os.Mkdir(filepath.Join(home, ".git"), 0o755); err != nil {
 		t.Fatal(err)
@@ -399,6 +403,10 @@ func TestWorkspaceGitNoteHomeIsARepo(t *testing.T) {
 
 func TestWorkspaceStepSaysPrivateCopyForARepo(t *testing.T) {
 	home, dataDir := wsHome(t)
+	// normalizeWorkspace resolves symlinks in the folder, so the paths the
+	// note is compared with must be resolved too (macOS: /var -> /private/var).
+	home, _ = filepath.EvalSymlinks(home)
+	dataDir = filepath.Join(home, ".local", "share", "culibox")
 	t.Setenv("HOME", home)
 	proj := filepath.Join(home, "proj")
 	if err := os.MkdirAll(filepath.Join(proj, ".git"), 0o755); err != nil {
