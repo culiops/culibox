@@ -3884,3 +3884,20 @@ test("Missing profile: the ordinary Edit does not take focus", () => {
   p.box.awsOpenEdit(editEntry);
   assert.strictEqual(p.doc.activeElement, null);
 });
+
+test("Sign in: in a narrow card the in-place panel goes where a full paint puts it, between the Sign in button and the Use button", async () => {
+  const p = signPage({ width: 300 });
+  p.box.pfSchema = { get: () => "s" };
+  const orig = p.box.reply;
+  p.box.reply = (pth, opt) => (pth === "/api/profiles" ? [{ name: "p-box", source: "runtime", runtime: "box" }] : orig(pth, opt));
+  const card = () => sectionOf(p.byId["creds-body"], "aws").querySelectorAll("article")[0];
+  const order = (c) => c.querySelector(".ent-body").children.map((n) => n.className.includes("cred-sso") ? "sso" : n.className.includes("cred-use") ? "use-panel" : n.tag === "button" ? n.textContent : "").filter(Boolean);
+  card().querySelectorAll("button").find((b) => b.textContent.startsWith("Use in profile")).onclick();
+  await settle();
+  card().querySelectorAll("button").find((b) => b.textContent === "Sign in").onclick();
+  await settle();
+  const inPlace = order(card());
+  assert.deepStrictEqual(inPlace, ["Sign in", "sso", "Use in profile…", "use-panel"]);
+  p.box.renderCredentials(p.view);
+  assert.deepStrictEqual(order(card()), inPlace, "a full paint draws the same order");
+});

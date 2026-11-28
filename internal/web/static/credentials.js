@@ -3434,7 +3434,7 @@ function credRowSSOHolder(p) {
 
 // credRowSSOPlace: the first press. The holder goes into the extra line (or the card) of every row that signs in with this
 // profile, in place: the page is not rebuilt, so the pressed button keeps focus and another row's open confirmation stays. It
-// goes before the Use panel (the extra row's order is the problem, the sign-in, then the Use panel). Returns how many it placed.
+// goes before the Use panel and button (the extra row's order is the problem, the sign-in, then the Use panel). Returns how many it placed.
 function credRowSSOPlace(profile) {
   const host = document.getElementById("creds-body");
   const rows = credView && Array.isArray(credView.aws) ? credView.aws : [];
@@ -3442,13 +3442,14 @@ function credRowSSOPlace(profile) {
   let n = 0;
   for (const e of rows) {
     if (e.source_profile !== profile || !credAWSActions(e).signin) continue;
-    const btn = host.querySelectorAll("button").find((b) => b.getAttribute("aria-label") === "Sign in " + e.name);
+    const btn = Array.from(host.querySelectorAll("button")).find((b) => b.getAttribute("aria-label") === "Sign in " + e.name);
     const at = btn ? credUseHost(btn) : null;
     if (!at) continue;
     const h = credRowSSOHolder(profile);
     h.replaceChildren(...credRowSSONodes(profile));
-    const use = at.querySelector(".cred-use");
-    if (use && use.parent === at) at.insertBefore(h, use); else at.appendChild(h);
+    // Where a full paint puts it: before the Use panel, and in a card before the Use button too.
+    const after = Array.from(at.children).find((c) => c.classList && (c.classList.contains("cred-use") || (c.getAttribute("aria-label") || "").startsWith(CRED_USE_LABEL)));
+    if (after) at.insertBefore(h, after); else at.appendChild(h);
     n++;
   }
   return n;
@@ -3532,7 +3533,7 @@ function credUseEntry(conn) {
 function credUseFirstFocusable(holder) {
   const sel = holder.querySelector("select");
   if (sel && !sel.disabled) return sel;
-  return holder.querySelectorAll("button").find((b) => !b.disabled) || null;
+  return Array.from(holder.querySelectorAll("button")).find((b) => !b.disabled) || null;
 }
 
 // credUseFill: (re)draw one holder's content from credUse. Focus moves into the panel only when the user opened it, or when it
@@ -3609,7 +3610,7 @@ function credUseClose() {
   const row = holder ? holder.closest("tbody") || holder.closest(".ent") : null;
   credUse = null;
   if (holder) credDismissConfirm(holder);
-  const back = row ? row.querySelectorAll("button").find((b) => (b.getAttribute("aria-label") || "").startsWith(CRED_USE_LABEL)) : null;
+  const back = row ? Array.from(row.querySelectorAll("button")).find((b) => (b.getAttribute("aria-label") || "").startsWith(CRED_USE_LABEL)) : null;
   if (back) back.focus();
 }
 

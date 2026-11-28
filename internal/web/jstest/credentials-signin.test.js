@@ -167,3 +167,52 @@ test("credTableRows aws: an ok entry's Used by cell carries the Use in profile a
   assert.strictEqual(rows[2].cells[4].action, undefined);
   for (const r of rows) for (const i of [0, 1, 2, 3]) assert.strictEqual(r.cells[i].action, undefined, "only the Used by cell");
 });
+
+// A guard against what the fake DOM of credentials-dom.test.js hides: its querySelectorAll answers a plain Array, a browser's a NodeList (and
+// children an HTMLCollection) with no find / filter / map / some / every / slice / indexOf / includes. A call like that throws in a browser
+// and passes here. Array.from(...) first. The fake's own `.parent` is not a DOM property either (parentNode is).
+const ARRAY_ONLY = "find|filter|map|some|every|reduce|slice|indexOf|includes|concat|flatMap|findIndex";
+const STR = '(?:"[^"\\n]*"|\'[^\'\\n]*\'|`[^`\\n]*`)';
+// querySelectorAll( <strings or anything without parentheses> ).<array method>(
+const NODELIST_ARRAY = new RegExp("querySelectorAll\\((?:" + STR + "|[^()\\n])*\\)\\s*\\.(?:" + ARRAY_ONLY + ")\\(", "g");
+const CHILDREN_ARRAY = new RegExp("\\.(?:children|childNodes)\\s*\\.(?:" + ARRAY_ONLY + ")\\(", "g");
+// `.parent` that is not parentNode / parentElement / a longer name; a word boundary after it, then not `Node`/`Element`.
+const FAKE_PARENT = /\.parent\b(?!Node|Element)/g;
+
+function arrayOnlyCalls(src) {
+  const hits = [];
+  for (const re of [NODELIST_ARRAY, CHILDREN_ARRAY]) {
+    re.lastIndex = 0;
+    let m;
+    while ((m = re.exec(src))) hits.push(src.slice(0, m.index).split("\n").length + ": " + m[0].slice(0, 70));
+  }
+  return hits;
+}
+
+test("page scripts call no Array method straight on a querySelectorAll / children result (a browser's NodeList has none)", () => {
+  const dir = path.join(__dirname, "../static");
+  const bad = [];
+  for (const f of fs.readdirSync(dir).filter((n) => n.endsWith(".js"))) {
+    for (const h of arrayOnlyCalls(fs.readFileSync(path.join(dir, f), "utf8"))) bad.push(f + ":" + h);
+  }
+  assert.deepStrictEqual(bad, [], "wrap the result in Array.from(...) first");
+});
+
+test("credentials.js reads no `.parent` (the fake DOM's own property; a node has parentNode)", () => {
+  const src = fs.readFileSync(path.join(__dirname, "../static/credentials.js"), "utf8");
+  const bad = [];
+  src.split("\n").forEach((l, i) => { if (FAKE_PARENT.test(l)) bad.push(i + 1 + ": " + l.trim()); FAKE_PARENT.lastIndex = 0; });
+  assert.deepStrictEqual(bad, []);
+});
+
+test("the array-method guard sees the calls it is for (the code it was written after, and the shapes around it)", () => {
+  assert.strictEqual(arrayOnlyCalls('host.querySelectorAll("button").find((b) => b.disabled)').length, 1);
+  assert.strictEqual(arrayOnlyCalls('x.querySelectorAll(".a, .b:not(.c)").filter(f)').length, 1, "a selector with its own parentheses");
+  assert.strictEqual(arrayOnlyCalls("x.querySelectorAll(sel).map(f)").length, 1);
+  assert.strictEqual(arrayOnlyCalls("at.children.find((c) => c.x)").length, 1);
+  assert.strictEqual(arrayOnlyCalls('Array.from(x.querySelectorAll("button")).find(f)').length, 0);
+  assert.strictEqual(arrayOnlyCalls('x.querySelectorAll("a").forEach(f)').length, 0, "forEach is on a NodeList");
+  assert.ok(FAKE_PARENT.test("use.parent === at"));
+  FAKE_PARENT.lastIndex = 0;
+  assert.ok(!FAKE_PARENT.test("a.parentNode === b || a.parentElement"));
+});
