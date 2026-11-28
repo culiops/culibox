@@ -481,7 +481,7 @@ async function copyDialogRun(refusal, o) {
     let repoProfiles = [];
     if (keep) {
       newName = cdNewProfileName(o.profileName, refusal.repo, list.map((x) => x.name));
-      newDir = cdNewProfileDir(refusal.suggested, newName, list.map((x) => x.default_cwd).filter((x) => typeof x === "string" && x !== ""));
+      newDir = cdNewProfileDir(refusal.suggested, newName, list.map((x) => cdNorm(x.default_cwd, o.home)).filter((x) => x !== ""));
       repoProfiles = list.filter((x) => typeof x.clone_of === "string" && cdNorm(x.clone_of, o.home) === cdNorm(refusal.repo, o.home)).map((x) => x.name);
     }
     const r = await copyDialogAsk(refusal, { profile: o.profile, profileName: o.profileName, home: o.home, hostOk: o.hostOk, dir, ackAsked, note, sizes, newName, newDir, repoProfiles });

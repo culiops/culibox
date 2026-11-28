@@ -169,6 +169,15 @@ test("copyDialogRun: a config profile gets a new profile: the source is read, th
   assert.strictEqual(t.calls[t.calls.length - 1], "refresh");
 });
 
+test("copyDialogRun: another profile's ~ folder equal to the default copy folder moves the offer to -2", async () => {
+  const t = world({ profiles: [{ name: "claude", source: "config", editable: false }, { name: "x", default_cwd: "~/box-clones/claude-repo" }] });
+  const asked = [];
+  t.box.record = (a) => { asked.push(a); return { outcome: "cancel", dir: "", ack: false }; };
+  t.run("copyDialogAsk = async (r, a) => record(a);");
+  await t.run("copyDialogRun(" + JSON.stringify(refusal) + ", " + JSON.stringify({ profileName: "claude", profile: { name: "claude", editable: false, source: "config" }, home: "/home/u" }) + ")");
+  assert.strictEqual(asked[0].newDir, "/home/u/box-clones/claude-repo-2");
+});
+
 test("copyDialogRun: the dialog is told which profiles already copy this repo, and a plain profile is still converted in place", async () => {
   const t = world({ profiles: [{ name: "claude", source: "config", editable: false }, { name: "a", clone_of: "/home/u/repo/" }, { name: "b", clone_of: "~/repo" }, { name: "c", clone_of: "/home/u/other" }] });
   const asked = [];
