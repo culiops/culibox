@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -20,7 +21,7 @@ const (
 	tokAcctID = "ACCT_CLAUDE_BOX_TOKEN"
 )
 
-// tokFix is the seams step 5 runs through: a fake keeper, a no-echo reader that
+// tokFix is the seams step 6 runs through: a fake keeper, a no-echo reader that
 // hands out scripted answers (and fails once they run out, like a closed
 // terminal), and a recorder for run.
 type tokFix struct {
@@ -31,6 +32,8 @@ type tokFix struct {
 	nReads  int
 	runs    [][]string
 	runErr  error
+	// storedNow is what the last run said: the token was stored in that run.
+	storedNow bool
 }
 
 func newTokFix(t *testing.T, linux bool, reads ...string) *tokFix {
@@ -75,7 +78,7 @@ func (f *tokFix) accountsPath() string { return filepath.Join(f.dataDir, "accoun
 func (f *tokFix) run(in string, cfg config.Config) (name string, ok bool, out string) {
 	f.t.Helper()
 	var b bytes.Buffer
-	name, ok = initTokenStep(newTestUI(in, &b), cfg, f.dataDir, f.deps())
+	name, f.storedNow, ok = initTokenStep(newTestUI(in, &b), cfg, f.dataDir, f.deps())
 	noToken(f.t, b.String())
 	return name, ok, b.String()
 }
@@ -153,7 +156,7 @@ func (f *tokFix) wantLinked() {
 
 func TestTokenStepFreshDarwin(t *testing.T) {
 	f := newTokFix(t, false, tokTest)
-	name, ok, out := f.run("n\n", config.Config{})
+	name, ok, out := f.run("y\nn\n", config.Config{})
 	if !ok || name != "claude-box" {
 		t.Fatalf("got %q,%v: %s", name, ok, out)
 	}
@@ -168,11 +171,14 @@ func TestTokenStepFreshDarwin(t *testing.T) {
 	if f.store().Status().PassphraseMode || f.nReads != 1 {
 		t.Fatalf("darwin must not ask a passphrase (reads=%d)", f.nReads)
 	}
+	if !strings.Contains(out, initStoreKeychain) || strings.Contains(out, "Passphrase") {
+		t.Fatalf("darwin says the Keychain holds the key and asks no passphrase: %s", out)
+	}
 }
 
 func TestTokenStepRunsSetupToken(t *testing.T) {
 	f := newTokFix(t, false, tokTest)
-	name, ok, out := f.run("\n", config.Config{})
+	name, ok, out := f.run("y\n\n", config.Config{})
 	if !ok || name != "claude-box" {
 		t.Fatalf("got %q,%v: %s", name, ok, out)
 	}
@@ -185,7 +191,7 @@ func TestTokenStepRunsSetupToken(t *testing.T) {
 func TestTokenStepSetupTokenUsesTheClaudeAgentBin(t *testing.T) {
 	f := newTokFix(t, false, tokTest)
 	cfg := config.Config{Agents: []config.AgentConfig{{Name: "codex", Bin: "/x/codex"}, {Name: "claude", Bin: "/opt/bin/claude"}}}
-	if _, ok, out := f.run("\n", cfg); !ok {
+	if _, ok, out := f.run("y\n\n", cfg); !ok {
 		t.Fatalf("out=%s", out)
 	}
 	if len(f.runs) != 1 || strings.Join(f.runs[0], " ") != "/opt/bin/claude setup-token" {
@@ -196,7 +202,7 @@ func TestTokenStepSetupTokenUsesTheClaudeAgentBin(t *testing.T) {
 func TestTokenStepSetupTokenFailureStillOffersThePaste(t *testing.T) {
 	f := newTokFix(t, false, tokTest)
 	f.runErr = errors.New("exit status 1")
-	name, ok, out := f.run("\n", config.Config{})
+	name, ok, out := f.run("y\n\n", config.Config{})
 	if !ok || name != "claude-box" {
 		t.Fatalf("got %q,%v: %s", name, ok, out)
 	}
@@ -219,6 +225,9 @@ func TestTokenStepAlreadyDone(t *testing.T) {
 		t.Fatalf("out=%s", out)
 	}
 	after, _ := f.store().List()
+	if f.storedNow {
+		t.Fatal("a kept token was not stored in this run")
+	}
 	if len(after) != 1 || !after[0].Updated.Equal(before[0].Updated) || f.nReads != 0 || len(f.runs) != 0 {
 		t.Fatalf("a kept token must not be touched: reads=%d runs=%v", f.nReads, f.runs)
 	}
@@ -238,8 +247,8 @@ func TestTokenStepReplace(t *testing.T) {
 	f := newTokFix(t, false, tokTest)
 	f.seed("")
 	name, ok, out := f.run("y\nn\n", config.Config{})
-	if !ok || name != "claude-box" {
-		t.Fatalf("got %q,%v: %s", name, ok, out)
+	if !ok || name != "claude-box" || !f.storedNow {
+		t.Fatalf("got %q,%v,%v: %s", name, f.storedNow, ok, out)
 	}
 	f.wantToken(tokTest)
 	f.wantLinked()
@@ -266,7 +275,7 @@ func TestTokenStepAccountWithoutTokenInStoreIsNotDone(t *testing.T) {
 	if err := f.store().Remove(tokAcctID, "t"); err != nil {
 		t.Fatal(err)
 	}
-	name, ok, out := f.run("n\n", config.Config{})
+	name, ok, out := f.run("y\nn\n", config.Config{})
 	if !ok || name != "claude-box" || strings.Contains(out, "already done") || strings.Contains(out, "Replace") {
 		t.Fatalf("got %q,%v: %s", name, ok, out)
 	}
@@ -304,7 +313,7 @@ func TestTokenStepForeignAccountUntouched(t *testing.T) {
 
 func TestTokenStepFreshLinuxAsksPassphrase(t *testing.T) {
 	f := newTokFix(t, true, "short", tokPass, tokPass, tokTest)
-	name, ok, out := f.run("n\n", config.Config{})
+	name, ok, out := f.run("y\nn\n", config.Config{})
 	if !ok || name != "claude-box" {
 		t.Fatalf("got %q,%v: %s", name, ok, out)
 	}
@@ -335,7 +344,7 @@ func TestTokenStepFreshLinuxAsksPassphrase(t *testing.T) {
 
 func TestTokenStepLinuxPassphraseMismatchReasks(t *testing.T) {
 	f := newTokFix(t, true, tokPass, "a different passphrase", tokPass, tokPass, tokTest)
-	name, ok, out := f.run("n\n", config.Config{})
+	name, ok, out := f.run("y\nn\n", config.Config{})
 	if !ok || name != "claude-box" || !strings.Contains(out, "do not match") {
 		t.Fatalf("got %q,%v: %s", name, ok, out)
 	}
@@ -347,7 +356,7 @@ func TestTokenStepLinuxPassphraseMismatchReasks(t *testing.T) {
 
 func TestTokenStepLinuxPassphraseGivesUp(t *testing.T) {
 	f := newTokFix(t, true, "a", "b", "c")
-	name, ok, out := f.run("n\n", config.Config{})
+	name, ok, out := f.run("y\nn\n", config.Config{})
 	if ok || name != "" || !strings.Contains(out, "stopped:") || !strings.Contains(out, "culibox store init") {
 		t.Fatalf("got %q,%v: %s", name, ok, out)
 	}
@@ -364,7 +373,7 @@ func TestTokenStepLockedStoreStillSets(t *testing.T) {
 	if !f.store().Status().Locked {
 		t.Fatal("setup: store should be locked")
 	}
-	name, ok, out := f.run("n\n", config.Config{})
+	name, ok, out := f.run("y\nn\n", config.Config{})
 	if !ok || name != "claude-box" {
 		t.Fatalf("got %q,%v: %s", name, ok, out)
 	}
@@ -379,7 +388,7 @@ func TestTokenStepLockedStoreStillSets(t *testing.T) {
 
 func TestTokenStepEmptyToken(t *testing.T) {
 	f := newTokFix(t, false, "", "  \n")
-	name, ok, out := f.run("n\n", config.Config{})
+	name, ok, out := f.run("y\nn\n", config.Config{})
 	if !ok || name != "" {
 		t.Fatalf("got %q,%v: %s", name, ok, out)
 	}
@@ -396,7 +405,7 @@ func TestTokenStepEmptyToken(t *testing.T) {
 
 func TestTokenStepReadErrorIsSkipped(t *testing.T) {
 	f := newTokFix(t, false)
-	name, ok, out := f.run("n\n", config.Config{})
+	name, ok, out := f.run("y\nn\n", config.Config{})
 	if !ok || name != "" || !strings.Contains(out, "skipped:") {
 		t.Fatalf("got %q,%v: %s", name, ok, out)
 	}
@@ -404,7 +413,7 @@ func TestTokenStepReadErrorIsSkipped(t *testing.T) {
 
 func TestTokenStepWhitespaceTrimmedAndInnerWhitespaceReasks(t *testing.T) {
 	f := newTokFix(t, false, tokTest+" extra", "  "+tokTest+"\r\n")
-	name, ok, out := f.run("n\n", config.Config{})
+	name, ok, out := f.run("y\nn\n", config.Config{})
 	if !ok || name != "claude-box" || f.nReads != 2 {
 		t.Fatalf("got %q,%v reads=%d: %s", name, ok, f.nReads, out)
 	}
@@ -417,7 +426,7 @@ func TestTokenStepWhitespaceTrimmedAndInnerWhitespaceReasks(t *testing.T) {
 func TestTokenStepOddPrefixConfirms(t *testing.T) {
 	const odd = "TESTTOKEN-no-prefix"
 	f := newTokFix(t, false, odd)
-	name, ok, out := f.run("n\ny\n", config.Config{})
+	name, ok, out := f.run("y\nn\ny\n", config.Config{})
 	if !ok || name != "claude-box" {
 		t.Fatalf("got %q,%v: %s", name, ok, out)
 	}
@@ -429,7 +438,7 @@ func TestTokenStepOddPrefixConfirms(t *testing.T) {
 
 func TestTokenStepOddPrefixDeclinedReasksOnceThenSkips(t *testing.T) {
 	f := newTokFix(t, false, "nope", "still-nope")
-	name, ok, out := f.run("n\nn\nn\n", config.Config{})
+	name, ok, out := f.run("y\nn\nn\nn\n", config.Config{})
 	if !ok || name != "" || !strings.Contains(out, "skipped:") || f.nReads != 2 {
 		t.Fatalf("got %q,%v reads=%d: %s", name, ok, f.nReads, out)
 	}
@@ -440,7 +449,7 @@ func TestTokenStepOddPrefixDeclinedReasksOnceThenSkips(t *testing.T) {
 
 func TestTokenStepOddPrefixEnterIsNo(t *testing.T) {
 	f := newTokFix(t, false, "nope", tokTest)
-	name, ok, out := f.run("n\n\n", config.Config{})
+	name, ok, out := f.run("y\nn\n\n", config.Config{})
 	if !ok || name != "claude-box" {
 		t.Fatalf("got %q,%v: %s", name, ok, out)
 	}
@@ -450,7 +459,7 @@ func TestTokenStepOddPrefixEnterIsNo(t *testing.T) {
 func TestTokenStepKeychainUnavailableStops(t *testing.T) {
 	f := newTokFix(t, false, tokTest)
 	f.k.FailSave(&secretstore.UnavailableError{Kind: secretstore.KindAccess, Reason: "keychain locked"})
-	name, ok, out := f.run("n\n", config.Config{})
+	name, ok, out := f.run("y\nn\n", config.Config{})
 	if ok || name != "" || !strings.Contains(out, "stopped:") || !strings.Contains(out, "Unlock the login keychain") {
 		t.Fatalf("got %q,%v: %s", name, ok, out)
 	}
@@ -474,7 +483,7 @@ func TestTokenStepKeychainUnavailableOnExistingStoreStopsBeforeAnyPrompt(t *test
 func TestTokenStepSetFailureNeverShowsTheToken(t *testing.T) {
 	huge := "sk-ant-" + strings.Repeat("A", secretstore.MaxValueBytes+1)
 	f := newTokFix(t, false, huge)
-	name, ok, out := f.run("n\n", config.Config{})
+	name, ok, out := f.run("y\nn\n", config.Config{})
 	if ok || name != "" || !strings.Contains(out, "stopped:") {
 		t.Fatalf("got %q,%v: %s", name, ok, out)
 	}
@@ -495,7 +504,7 @@ func TestTokenStepWipesTheTokenBuffer(t *testing.T) {
 		return held, nil
 	}
 	var b bytes.Buffer
-	if _, ok := initTokenStep(newTestUI("n\n", &b), config.Config{}, f.dataDir, d); !ok {
+	if _, _, ok := initTokenStep(newTestUI("y\nn\n", &b), config.Config{}, f.dataDir, d); !ok {
 		t.Fatal(b.String())
 	}
 	if strings.Contains(string(held), "TESTTOKEN") {
@@ -529,7 +538,7 @@ func TestTokenStepKeepsAnAccountAddedWhileItWaited(t *testing.T) {
 		return nil
 	}
 	var b bytes.Buffer
-	name, ok := initTokenStep(newTestUI("\n", &b), config.Config{}, f.dataDir, d)
+	name, _, ok := initTokenStep(newTestUI("y\n\n", &b), config.Config{}, f.dataDir, d)
 	noToken(t, b.String())
 	if !ok || name != "claude-box" {
 		t.Fatalf("got %q,%v: %s", name, ok, b.String())
@@ -551,7 +560,7 @@ func TestTokenStepForeignAccountAppearingWhileItWaitedIsLeftAlone(t *testing.T) 
 		return nil
 	}
 	var b bytes.Buffer
-	name, ok := initTokenStep(newTestUI("\n", &b), config.Config{}, f.dataDir, d)
+	name, _, ok := initTokenStep(newTestUI("y\n\n", &b), config.Config{}, f.dataDir, d)
 	noToken(t, b.String())
 	if !ok || name != "" || !strings.Contains(b.String(), "skipped:") {
 		t.Fatalf("got %q,%v: %s", name, ok, b.String())
@@ -573,7 +582,7 @@ func TestTokenStepNoRestartLineWhenNothingWasCreated(t *testing.T) {
 
 func TestTokenStepNeverWritesConfig(t *testing.T) {
 	f := newTokFix(t, false, tokTest)
-	f.run("n\n", config.Config{})
+	f.run("y\nn\n", config.Config{})
 	var found []string
 	filepath.WalkDir(filepath.Dir(f.dataDir), func(p string, _ os.DirEntry, _ error) error {
 		if filepath.Base(p) == "config.json" {
@@ -582,6 +591,108 @@ func TestTokenStepNeverWritesConfig(t *testing.T) {
 		return nil
 	})
 	if len(found) != 0 {
-		t.Fatalf("step 5 must not write config.json: %v", found)
+		t.Fatalf("step 6 must not write config.json: %v", found)
 	}
+}
+
+func TestTokenStepNoMakesNothing(t *testing.T) {
+	for _, linux := range []bool{false, true} {
+		f := newTokFix(t, linux, tokTest)
+		name, ok, out := f.run("n\n", config.Config{})
+		if !ok || name != "" || !strings.Contains(out, "  skipped: "+initTokenSkipped+"\n") {
+			t.Fatalf("linux=%v got %q,%v: %s", linux, name, ok, out)
+		}
+		if f.nReads != 0 || len(f.runs) != 0 || f.store().Status().Initialized {
+			t.Fatalf("linux=%v: a no reads nothing, runs nothing, makes no store", linux)
+		}
+		for _, p := range []string{filepath.Join(f.dataDir, "store"), f.accountsPath()} {
+			if _, err := os.Stat(p); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("linux=%v: %s exists", linux, p)
+			}
+		}
+	}
+}
+
+// A no on an existing store that holds no claude-box token changes nothing:
+// no read, no run, no token, no account.
+func TestTokenStepNoOnAnExistingStoreWithoutTheTokenMakesNothing(t *testing.T) {
+	for _, linux := range []bool{false, true} {
+		f := newTokFix(t, linux, tokTest)
+		var pass []byte
+		if linux {
+			pass = []byte(tokPass)
+		}
+		if err := f.store().Init(pass, "t"); err != nil {
+			t.Fatal(err)
+		}
+		name, ok, out := f.run("n\n", config.Config{})
+		if !ok || name != "" || !strings.Contains(out, "  skipped: "+initTokenSkipped+"\n") {
+			t.Fatalf("linux=%v got %q,%v: %s", linux, name, ok, out)
+		}
+		if f.nReads != 0 || len(f.runs) != 0 {
+			t.Fatalf("linux=%v: a no reads nothing and runs nothing (reads=%d runs=%v)", linux, f.nReads, f.runs)
+		}
+		if has, err := storeHasID(f.store(), tokAcctID); err != nil || has {
+			t.Fatalf("linux=%v: no token may be stored: %v %v", linux, has, err)
+		}
+		if _, err := os.Stat(f.accountsPath()); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("linux=%v: no accounts file", linux)
+		}
+	}
+}
+
+func TestTokenStepSaysWhyBeforeThePassphrase(t *testing.T) {
+	f := newTokFix(t, true, tokPass, tokPass, tokTest)
+	_, ok, out := f.run("y\nn\n", config.Config{Store: config.StoreConfig{UnlockTTL: "12h"}})
+	if !ok {
+		t.Fatal(out)
+	}
+	order := []string{initTokenWhy, initTokenWhyHost, initTokenAsk + " [Y/n]",
+		initPassphraseWhy(12 * time.Hour)[0], "after 12 hours, you type it again", initPassphraseWhy(time.Hour)[2],
+		"Passphrase (input hidden)", initSetupTokenWhat, initSetupTokenAsk + " [Y/n]", "Paste the token"}
+	at := -1
+	for _, w := range order {
+		i := strings.Index(out, w)
+		if i <= at {
+			t.Fatalf("%q missing or out of order:\n%s", w, out)
+		}
+		at = i
+	}
+	if strings.Contains(out, initStoreKeychain) {
+		t.Fatal("no Keychain line on Linux")
+	}
+	if !strings.Contains(out, fmt.Sprintf("at least %d characters", secretstore.MinPassphraseChars)) {
+		t.Fatalf("the minimum length is said: %s", out)
+	}
+}
+
+func TestInitTTLText(t *testing.T) {
+	for d, want := range map[time.Duration]string{168 * time.Hour: "7 days", 24 * time.Hour: "1 day", 12 * time.Hour: "12 hours", time.Hour: "1 hour", 90 * time.Minute: "1h30m0s"} {
+		if got := initTTLText(d); got != want {
+			t.Errorf("%v: %q, want %q", d, got, want)
+		}
+	}
+}
+
+func TestTokenStepKeyringFailureThenRerunSavesTheToken(t *testing.T) {
+	f := newTokFix(t, true, tokPass, tokPass, tokTest)
+	f.k.FailSave(errors.New("keyctl: operation not permitted"))
+	name, ok, out := f.run("y\n", config.Config{})
+	if ok || name != "" || !strings.Contains(out, "the store was created but cannot be unlocked here (") ||
+		!strings.Contains(out, "Run culibox init again: it can still save the token.") ||
+		!strings.Contains(out, "a container with default seccomp blocks (see docs/STORE.md)") ||
+		strings.Contains(out, "run culibox store unlock, then culibox init again") {
+		t.Fatalf("got %q,%v: %s", name, ok, out)
+	}
+	// The re-run the text names: the store is there and locked; Set works on it.
+	name, ok, out = f.run("y\nn\n", config.Config{})
+	if !ok || name != "claude-box" || f.nReads != 3 {
+		t.Fatalf("rerun got %q,%v reads=%d: %s", name, ok, f.nReads, out)
+	}
+	f.k.FailSave(nil)
+	if err := f.store().Unlock([]byte(tokPass), time.Minute, "t"); err != nil {
+		t.Fatal(err)
+	}
+	f.wantToken(tokTest)
+	f.wantLinked()
 }

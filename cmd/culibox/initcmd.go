@@ -16,10 +16,12 @@ import (
 	"golang.org/x/term"
 
 	"github.com/culiops/culibox/internal/abduco"
+	"github.com/culiops/culibox/internal/box"
 	"github.com/culiops/culibox/internal/boxvm"
 	"github.com/culiops/culibox/internal/config"
 	"github.com/culiops/culibox/internal/doctor"
 	"github.com/culiops/culibox/internal/secretstore"
+	"github.com/culiops/culibox/internal/upgradebackup"
 )
 
 // initSteps is the number of steps `culibox init` prints in "step N/8".
@@ -32,6 +34,10 @@ type initDeps struct {
 	goos     string
 	getenv   func(string) string // CULIBOX_HOME, AGENT_BOX_HOME, XDG_CONFIG_HOME
 	lookPath func(string) (string, error)
+	// dockerPing asks the Docker daemon whether it answers (Linux step 1); an
+	// error from box.CLIClient.Ping keeps its class for box.DaemonFix.
+	dockerPing func(cfg config.Config) error
+	self       func() string // this binary's own path (exePath); "" or "culibox" when unknown
 	// resolveAbduco is serve's abduco lookup (next to culibox, then PATH); nil
 	// means a plain lookPath, as for every other dependency.
 	resolveAbduco func(configured string) (abduco.Resolved, error)
@@ -49,15 +55,26 @@ type initDeps struct {
 	shareApply    func(cfg config.Config, cfgFiles []string, dataDir string, force bool, w io.Writer) int           // `culibox box share apply [-force]`
 	doctor        func(cfg config.Config, src config.Source, cfgFiles []string, w io.Writer) (int, []doctor.Result) // the FAIL rows too, redacted as printed
 	newKeeper     func(dataDir string) secretstore.Keeper
+	stamp         func(dataDir string) error // records this build in a data root init created
 }
 
 // realInitDeps wires init to this machine; home is the user's home, as main
 // resolved it.
 func realInitDeps(home string) initDeps {
 	return initDeps{
-		goos:          runtime.GOOS,
-		getenv:        os.Getenv,
-		lookPath:      exec.LookPath,
+		goos:     runtime.GOOS,
+		getenv:   os.Getenv,
+		lookPath: exec.LookPath,
+		self:     exePath,
+		dockerPing: func(cfg config.Config) error {
+			bin, err := box.LookDocker(cfg.DockerBin)
+			if err != nil {
+				return err
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), box.ProbeTimeout)
+			defer cancel()
+			return box.CLIClient{Bin: bin}.Ping(ctx)
+		},
 		resolveAbduco: abduco.DefaultLookup().Resolve,
 		run: func(name string, args ...string) error {
 			c := exec.Command(name, args...)
@@ -100,6 +117,7 @@ func realInitDeps(home string) initDeps {
 			return initDoctor(cfg, src, cfgFiles, home, w)
 		},
 		newKeeper: func(dataDir string) secretstore.Keeper { return newKeeper(dataDir) },
+		stamp:     func(dir string) error { return upgradebackup.WriteStamp(dir, version, buildCommit()) },
 	}
 }
 
@@ -123,6 +141,40 @@ type initUI struct {
 	br          *bufio.Reader
 	out         io.Writer
 	step, total int
+	// noConfig is true while no config file exists, so a stop also says not to
+	// start serve (it would run sessions on the host). cmd is how a stop line
+	// names this binary; empty means "culibox".
+	noConfig bool
+	cmd      string
+}
+
+// initNoConfigStop is the line every stop prints while there is no config file.
+const initNoConfigStop = "Do not start `culibox serve` yet: with no config file it runs sessions on your host, not in a box."
+
+// cmdName is what a stop line calls this binary.
+func (u *initUI) cmdName() string {
+	if u.cmd == "" {
+		return "culibox"
+	}
+	return u.cmd
+}
+
+// initCmdName is how to type this binary: "culibox" when the shell would run
+// this very file, otherwise its quoted absolute path (a tarball run from
+// Downloads, or another culibox earlier on PATH).
+func initCmdName(d initDeps) string {
+	self := d.self()
+	if self == "" || self == "culibox" {
+		return "culibox"
+	}
+	if p, err := d.lookPath("culibox"); err == nil {
+		a, errA := filepath.EvalSymlinks(p)
+		b, errB := filepath.EvalSymlinks(self)
+		if errA == nil && errB == nil && a == b {
+			return "culibox"
+		}
+	}
+	return shellQuote(self)
 }
 
 // ask prints q with "[Y/n]" (def true) or "[y/N]" and returns the answer. An
@@ -195,11 +247,23 @@ func (u *initUI) say(format string, args ...any) {
 
 func (u *initUI) done()              { fmt.Fprintln(u.out, "  done") }
 func (u *initUI) already(why string) { fmt.Fprintf(u.out, "  already done: %s\n", why) }
-func (u *initUI) skipped(why string) { fmt.Fprintf(u.out, "  skipped: %s\n", why) }
+func (u *initUI) skipped(why string) { fmt.Fprintf(u.out, "  skipped: %s\n", u.named(why)) }
+
+// named makes "culibox init" in s say how to type this binary (see cmdName).
+func (u *initUI) named(s string) string {
+	if n := u.cmdName(); n != "culibox" {
+		return strings.ReplaceAll(s, "culibox init", n+" init")
+	}
+	return s
+}
 
 // stopped ends the run: next is what to do by hand. Later lines of a multi-line
 // next are indented under the first.
 func (u *initUI) stopped(next string) {
+	next = u.named(next)
+	if u.noConfig {
+		next = strings.TrimRight(next, "\n") + "\n" + initNoConfigStop
+	}
 	lines := strings.Split(strings.TrimRight(next, "\n"), "\n")
 	fmt.Fprintf(u.out, "  stopped: %s\n", lines[0])
 	for _, l := range lines[1:] {
@@ -225,7 +289,7 @@ func runInitCheck(a cliArgs, home string, getenv func(string) string, out io.Wri
 		return 1
 	}
 	if src.Default {
-		fmt.Fprintln(out, "no config file: CuliBox runs on built-in defaults")
+		fmt.Fprintln(out, "no config file: CuliBox runs on built-in defaults, so sessions run on the host tier (not contained). Run culibox init.")
 		return 3
 	}
 	fmt.Fprintf(out, "config: %s\n", src.Path)
@@ -246,7 +310,7 @@ func runInit(a cliArgs, home string, in io.Reader, inTTY bool, out io.Writer, d 
 	}
 	if !inTTY {
 		fmt.Fprintln(out, "culibox init checks, in order: the programs it needs (abduco, docker, colima on macOS, claude),")
-		fmt.Fprintln(out, "the data folder, your workspace folder, the box VM size (macOS), the Claude token, the box, and doctor.")
+		fmt.Fprintln(out, "the data folder, your workspace folder, the box VM size (macOS), the config file, the Claude token, the box, and doctor.")
 		fmt.Fprintln(out, "culibox init needs a terminal: it asks questions. Run it in an interactive shell.")
 		return 2
 	}
@@ -263,12 +327,12 @@ func runInit(a cliArgs, home string, in io.Reader, inTTY bool, out io.Writer, d 
 		fmt.Fprintf(out, "culibox init: config: %v\n", err)
 		return 1
 	}
-	u := &initUI{br: bufio.NewReader(in), out: out, total: initSteps}
+	u := &initUI{br: bufio.NewReader(in), out: out, total: initSteps, noConfig: src.Default, cmd: initCmdName(d)}
 
 	if !initDepsStep(u, cfg, d) {
 		return 1
 	}
-	dataDir, ok := initDataRootStep(u, cfg, src, home)
+	dataDir, ok := initDataRootStep(u, cfg, src, home, d)
 	if !ok {
 		return 1
 	}
@@ -285,12 +349,20 @@ func runInit(a cliArgs, home string, in io.Reader, inTTY bool, out io.Writer, d 
 	if !ok {
 		return 1
 	}
-	acct, ok := initTokenStep(u, cfg, dataDir, d)
+	// The config goes to disk before the token step, so a stop there keeps the
+	// workspace answer. claude gets no account here: it is linked below, and
+	// only once the token is in the store.
+	target := initConfigTarget(a, src)
+	edit := config.InitEdit{DefaultCwd: workspace, VMCPUs: cpus, VMMemoryGiB: gib}
+	if !initConfigStep(u, target, edit) {
+		return 1
+	}
+	u.noConfig = false
+	acct, storedNow, ok := initTokenStep(u, cfg, dataDir, d)
 	if !ok {
 		return 1
 	}
-	edit := config.InitEdit{DefaultCwd: workspace, VMCPUs: cpus, VMMemoryGiB: gib, Account: acct}
-	if !initConfigStep(u, initConfigTarget(a, src), edit) {
+	if acct != "" && !initLinkAccount(u, target, acct, storedNow) {
 		return 1
 	}
 	// Box setup and doctor run with the config as it is on disk now.
@@ -307,8 +379,9 @@ func runInit(a cliArgs, home string, in io.Reader, inTTY bool, out io.Writer, d 
 
 // initDataRootStep is step 2: the data root, resolved exactly as the other
 // commands do (config.Resolve picked it; cfg.DataDir is where it points),
-// created 0700 when absent. It returns the absolute data dir.
-func initDataRootStep(u *initUI, cfg config.Config, src config.Source, home string) (string, bool) {
+// created 0700 when absent and then stamped with this build, so the first serve
+// makes no upgrade backup of an empty root. It returns the absolute data dir.
+func initDataRootStep(u *initUI, cfg config.Config, src config.Source, home string, d initDeps) (string, bool) {
 	u.begin("data root")
 	dataDir, err := filepath.Abs(cfg.ResolvedDataDir(home))
 	if err != nil {
@@ -331,6 +404,9 @@ func initDataRootStep(u *initUI, cfg config.Config, src config.Source, home stri
 	if err := os.MkdirAll(dataDir, 0o700); err != nil {
 		u.stopped(fmt.Sprintf("%s cannot be created (%v); create it with `mkdir -p -m 700 %s`, then run culibox init again", dataDir, err, dataDir))
 		return "", false
+	}
+	if err := d.stamp(dataDir); err != nil {
+		u.say("could not record this version in %s (%v); the first culibox serve then saves a backup copy of the data root, which is harmless", dataDir, err)
 	}
 	u.say("created %s (%s)", dataDir, why)
 	u.done()

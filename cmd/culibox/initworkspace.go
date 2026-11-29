@@ -3,8 +3,10 @@ package main
 import (
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -14,6 +16,15 @@ import (
 
 // workspaceTries is how many answers step 3 takes before it stops.
 const workspaceTries = 3
+
+// What step 3 says once before it asks: one project folder is the advice, and
+// what a box does with a git repo or any other folder.
+const (
+	workspaceAdviceRepo  = "Give one project folder. If it is a git repo, boxed sessions work on a private copy: your files and checked-out branch are not touched, and the agent's work comes back as box/<branch> branches."
+	workspaceAdviceOther = "Any other folder is shared read/write: the agent can change everything in it, and nothing outside it."
+	workspaceAdviceLater = "This is only the default for New session. You can pick other folders later."
+	workspacePrompt      = "Workspace folder:"
+)
 
 // normalizeWorkspace turns what the user typed into the absolute, cleaned path
 // the rules are checked against: a leading "~" is home, a relative path is
@@ -51,9 +62,21 @@ func normalizeWorkspace(typed, home string) (string, error) {
 // answers. It returns the absolute, symlink-resolved path.
 func initWorkspaceStep(u *initUI, cfg config.Config, dataDir, home string, cfgFiles []string, d initDeps) (string, bool) {
 	u.begin("workspace folder")
+	u.say("%s", workspaceAdviceRepo)
+	u.say("%s", workspaceAdviceOther)
+	u.say("%s", workspaceAdviceLater)
 	protected := protectedDirsOf(cfg, dataDir, cfgFiles)
+	// The configured folder in the form the answers are compared in (symlinks
+	// resolved), so a hand-written default_cwd that runs through a link (a /home
+	// that is a link to /var/home) still counts as the same folder.
+	current := cfg.DefaultCwd
+	if current != "" {
+		if n, err := normalizeWorkspace(current, home); err == nil {
+			current = n
+		}
+	}
 	for try := 0; try < workspaceTries; try++ {
-		typed, ok := u.line("Workspace folder (where your agents work; it is mounted into the box):", cfg.DefaultCwd)
+		typed, ok := u.line(workspacePrompt, cfg.DefaultCwd)
 		if !ok {
 			u.stopped("no workspace folder was given; run culibox init again and type one")
 			return "", false
@@ -98,8 +121,18 @@ func initWorkspaceStep(u *initUI, cfg config.Config, dataDir, home string, cfgFi
 		}
 		if n := workspaceGitNote(p); n != "" {
 			u.say("%s", n)
+		} else if repo := heldRepo(p); repo != "" {
+			// Boxing a folder in place that already holds repos blocks them as
+			// clone_of (docs/CLONE-MODE.md, GitGuarded), so say it first. A
+			// default_cwd that already is such a folder is kept with no
+			// question: it was chosen before, and a default-No question would
+			// loop every re-run into a stop (ruling D-R2).
+			u.say("%s", parentRepoWarning(p, repo))
+			if current != p && !u.ask("Use this folder anyway?", false) {
+				continue
+			}
 		}
-		if cfg.DefaultCwd != "" && cfg.DefaultCwd == p {
+		if current != "" && current == p {
 			u.already("default_cwd is " + p)
 			return p, true
 		}
@@ -129,6 +162,87 @@ func workspaceGitNote(p string) string {
 		return p + " is inside the git repo " + nc.Repo + ": boxed sessions work on a private copy of that repo, and CuliBox offers to set that up the first time you start one"
 	}
 	return p + " is a git repo: boxed sessions work on a private copy of it, and CuliBox offers to set that up the first time you start one"
+}
+
+// The bounds of the scan for git repos inside the workspace: the folder's
+// children and grandchildren, and a cap on the entries read in all.
+const (
+	repoScanDepth   = 2
+	repoScanEntries = 2000
+)
+
+// parentRepoWarning is the sentence before the "Use this folder anyway?"
+// question: p holds the git repo repo.
+func parentRepoWarning(p, repo string) string {
+	return p + " holds git repos (for example " + repo + "). If a box runs on this folder, those repos can never get a private copy later: a box may have written their .git (docs/CLONE-MODE.md, \"A folder boxed in place before it was a repo\")."
+}
+
+// heldRepo is the first git repo inside p (breadth first, by name), as an
+// absolute path, or "" when none is found within the bounds.
+func heldRepo(p string) string { return heldRepoWithin(p, repoScanDepth, repoScanEntries) }
+
+// heldRepoWithin looks depth levels below p and reads at most maxEntries
+// directory entries in all (past that it gives up with ""). A folder counts
+// when it has a .git entry (folder or file). Symlinks are never followed, a
+// .git folder is never entered, a repo is not searched further, and a folder
+// that cannot be read is skipped.
+func heldRepoWithin(p string, depth, maxEntries int) string {
+	type item struct {
+		dir   string
+		level int
+	}
+	queue := []item{{p, 0}}
+	left := maxEntries
+	for len(queue) > 0 {
+		cur := queue[0]
+		queue = queue[1:]
+		names, ok := readDirBounded(cur.dir, left)
+		if !ok {
+			return ""
+		}
+		left -= len(names)
+		for _, e := range names {
+			if e.name == ".git" || !e.dir {
+				continue
+			}
+			child := filepath.Join(cur.dir, e.name)
+			if _, err := os.Lstat(filepath.Join(child, ".git")); err == nil {
+				return child
+			}
+			if cur.level+1 < depth {
+				queue = append(queue, item{child, cur.level + 1})
+			}
+		}
+	}
+	return ""
+}
+
+type scanEntry struct {
+	name string
+	dir  bool // a real directory; a symlink is never one
+}
+
+// readDirBounded reads the entries of dir sorted by name, never more than limit
+// of them: ok is false when the folder holds more than limit (the scan's entry
+// bound is spent). A folder that cannot be read gives no entries and ok true.
+func readDirBounded(dir string, limit int) (entries []scanEntry, ok bool) {
+	f, err := os.Open(dir)
+	if err != nil {
+		return nil, true
+	}
+	defer f.Close()
+	des, err := f.ReadDir(limit + 1)
+	if len(des) > limit {
+		return nil, false
+	}
+	if err != nil && err != io.EOF && len(des) == 0 {
+		return nil, true
+	}
+	for _, de := range des {
+		entries = append(entries, scanEntry{de.Name(), de.Type().IsDir()})
+	}
+	sort.Slice(entries, func(i, j int) bool { return entries[i].name < entries[j].name })
+	return entries, true
 }
 
 // hostGiB is the host RAM in whole GiB, rounded to the nearest (8 GB Macs

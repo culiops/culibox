@@ -172,13 +172,21 @@ func startFacts(out rootmove.Outcome) config.StartFacts {
 	return config.StartFacts{RootMoved: out.Moved, ConfigRelinked: out.XDGRelinked}
 }
 
+// serveNoConfigLine is logged when serve starts with no config file: every
+// session then runs on the host tier.
+const serveNoConfigLine = "no config file: sessions run on the host tier, not contained. Run culibox init."
+
 // serveStartWarnings logs the WARN for a config read from the culibox ~/.config
-// file before the data root moved (#266). Only `serve` logs it (doctor has its
-// own row), and only for a config that loaded: main calls it right after
-// config.Resolve, so a later refusal (validateBoot) cannot skip it.
+// file before the data root moved (#266), and says so when there is no config
+// file at all. Only `serve` logs them (doctor has its own rows), and only for a
+// config that loaded: main calls it right after config.Resolve, so a later
+// refusal (validateBoot) cannot skip it.
 func serveStartWarnings(cmd string, src config.Source, cfgErr error, f config.StartFacts, logf func(string, ...any)) {
 	if cmd != "serve" || cfgErr != nil {
 		return
+	}
+	if src.Default {
+		logf("%s", serveNoConfigLine)
 	}
 	if w := src.UnvettedWarning(f); w != "" {
 		logf("WARNING: %s", w)

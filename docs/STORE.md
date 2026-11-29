@@ -30,7 +30,7 @@ An id is 1 to 64 characters of letters, digits, `_` and `-`, starting with a let
 
 **After a reboot the store is locked.** Anything that needs a store value is then refused until someone unlocks: a spawn fails with `store is locked`, and a running boxed session's next token fetch gets a 503. If the Claude token is in the store, that means every Claude session. A host-tier agent hits this too.
 
-**The Claude token.** The usual way is an agent account: **Settings → Agent accounts** takes a pasted token for a Claude account and stores it as `ACCT_<NAME>_TOKEN` (`culibox init` does this for the `claude-box` account).
+**The Claude token.** The usual way is an agent account: **Settings → Agent accounts** takes a pasted token for a Claude account and stores it as `ACCT_<NAME>_TOKEN` (`culibox init` offers this for the `claude-box` account. It can skip the token, and then no store is made.)
 
 **Moving a Claude token you keep in the daemon's environment.** If the token still comes from `CLAUDE_CODE_OAUTH_TOKEN` in the daemon's environment, you can move it into the store:
 
