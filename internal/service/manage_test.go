@@ -222,6 +222,61 @@ func TestUninstallUnitSystemdNeverLoaded(t *testing.T) {
 	}
 }
 
+func TestRestartSystemd(t *testing.T) {
+	r := &fakeRunner{}
+	p := testPlat(t, "linux", r)
+	if err := p.Restart(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(r.calls, "systemctl --user restart "+SystemdUnit) {
+		t.Fatalf("no restart: %q", r.calls)
+	}
+	for _, c := range r.calls {
+		if strings.Contains(c, "daemon-reload") || strings.Contains(c, "enable") {
+			t.Errorf("restart ran %q", c)
+		}
+	}
+	if _, err := os.Lstat(p.UnitPath()); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("restart created the unit file: %v", err)
+	}
+}
+
+func TestRestartLaunchd(t *testing.T) {
+	r := (&fakeRunner{}).on("launchctl print gui/501/dev.culiops.culibox",
+		reply{"state = running\n", nil}, reply{notFound, errExit})
+	p := testPlat(t, "darwin", r)
+	writeOurs(t, p)
+	before, err := os.ReadFile(p.UnitPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Restart(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	boot := slices.Index(r.calls, "launchctl bootout gui/501/dev.culiops.culibox")
+	strap := slices.Index(r.calls, "launchctl bootstrap gui/501 "+p.UnitPath())
+	if boot < 0 || strap < boot {
+		t.Fatalf("want bootout then bootstrap, calls %q", r.calls)
+	}
+	if after, _ := os.ReadFile(p.UnitPath()); string(after) != string(before) {
+		t.Error("restart rewrote the plist")
+	}
+}
+
+func TestRestartUnreachable(t *testing.T) {
+	r := (&fakeRunner{}).on("systemctl --user show-environment", reply{"Failed to connect to bus: No medium found\n", errExit})
+	p := testPlat(t, "linux", r)
+	err := p.Restart(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "not reachable") {
+		t.Fatalf("err %v", err)
+	}
+	for _, c := range r.calls {
+		if strings.Contains(c, "restart") {
+			t.Errorf("restart attempted: %q", c)
+		}
+	}
+}
+
 func TestBootoutInProgressStillPolls(t *testing.T) {
 	r := (&fakeRunner{}).
 		on("launchctl print gui/501/dev.culiops.culibox", reply{"state = running\n", nil}, reply{notFound, errExit}).

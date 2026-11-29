@@ -9,9 +9,11 @@
 // square with no accessible name is a control a screen reader announces as
 // "button" and nothing more.
 
-// railAttention: "block" (blocked on you), "done" (finished its turn) or "" — what
-// the desktop's dots draw (attentionClass, attention.js). A finished turn is no
-// longer an alert here: the rail's dot is neutral and the hover says it is your turn.
+// railAttention: "block" (blocked on you), "done" (finished its turn), "background"
+// (finished its turn with a background task still running) or "" — what the
+// desktop's dots draw (attentionClass, attention.js). A finished turn is no longer
+// an alert here: the rail's dot is neutral and the hover says it is your turn.
+// "background" is quiet: the rail shows the plain name, with no suffix.
 function railAttention(s) {
   return (typeof attentionClass === "function" ? attentionClass : require("./attention.js").attentionClass)(s);
 }
@@ -288,7 +290,7 @@ function cloneClauses(c, profile) {
   if (c.rewritten && (stale.length || !c.refreshed)) {
     out.warn.push("Host " + b + " was rewritten since this clone last saw it. " +
       (stale.length ? "Branches " + stale.join(", ") + " still carry the old history" : "Branches may carry the old history") +
-      ": rebase them onto origin/" + b + " or recreate the clone before `clone fetch`.");
+      ": rebase them onto origin/" + b + ", or start the clone over before `clone fetch` (docs/CLONE-MODE.md, \"Starting a clone over\").");
   } else if (c.rewritten) {
     out.info.push("host " + b + " was rewritten earlier; no branch here carries the old history");
   }
@@ -297,7 +299,13 @@ function cloneClauses(c, profile) {
     // mean the box is on older code.
     out.warn.push(c.refreshed ? "Clone refreshed, but " + c.error + "." : "Clone not refreshed: " + c.error + "; the box is on older code.");
   }
-  if (c.unverified) out.warn.push("This clone's history is unverified: created before refresh tracking. Recreate the clone to clear this.");
+  // No recreate action exists: the manual route is in docs/CLONE-MODE.md. The
+  // -allow-old-history flag widens what comes home, so the clause keeps "after
+  // you have checked it".
+  if (c.unverified) {
+    out.warn.push("This clone's history is unverified (made before refresh tracking). To clear it: end its sessions, bring each branch home with `culibox clone fetch -allow-old-history " +
+      (profile || "<profile>") + " <branch>` after you have checked it, move the clone folder aside, then start a new session. CuliBox makes a fresh copy (docs/CLONE-MODE.md, \"Starting a clone over\").");
+  }
   if (c.head_in_host === false && !c.rewritten) {
     if (!br) out.unsent = "detached HEAD: commits not sent to host";
     else {

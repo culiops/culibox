@@ -1,0 +1,174 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/culiops/culibox/internal/clone"
+	"github.com/culiops/culibox/internal/config"
+	"github.com/culiops/culibox/internal/doctor"
+)
+
+// branchesFix is a data root, a config with one clone profile "cl" whose
+// clone_of is a real repo on main with box/old merged and box/feat ahead.
+type branchesFix struct {
+	cfg  config.Config
+	home string
+	data string
+	repo string
+	git  func(args ...string)
+}
+
+func newBranchesFix(t *testing.T) *branchesFix {
+	t.Helper()
+	bin, err := exec.LookPath("git")
+	if err != nil {
+		t.Skip("no git")
+	}
+	root := t.TempDir()
+	f := &branchesFix{home: filepath.Join(root, "home"), data: filepath.Join(root, "data")}
+	if err := os.MkdirAll(f.data, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	f.repo = gitRepo(t, filepath.Join(root, "repo"))
+	f.git = func(args ...string) {
+		t.Helper()
+		cmd := exec.Command(bin, append([]string{"-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"}, args...)...)
+		cmd.Dir = f.repo
+		cmd.Env = []string{"HOME=" + t.TempDir(), "PATH=" + os.Getenv("PATH"), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_SYSTEM=/dev/null"}
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	f.git("init", "-q", "-b", "main")
+	f.git("commit", "-q", "--allow-empty", "-m", "base")
+	f.git("branch", "box/old")
+	f.git("checkout", "-q", "-b", "box/feat")
+	f.git("commit", "-q", "--allow-empty", "-m", "one")
+	f.git("checkout", "-q", "main")
+	f.cfg = config.Config{DataDir: f.data, Agents: []config.AgentConfig{cloneProfile("cl", f.repo, filepath.Join(root, "copy"))}}
+	return f
+}
+
+func (f *branchesFix) rows(t *testing.T) []doctor.Result {
+	t.Helper()
+	return cloneBranchRows(f.cfg, f.home)(context.Background())
+}
+
+func TestCloneBranchRowsCountsMergedAndPrintsThePrune(t *testing.T) {
+	f := newBranchesFix(t)
+	rows := f.rows(t)
+	if len(rows) != 1 || rows[0].Check != "clone-branches cl" || rows[0].Status != doctor.Pass {
+		t.Fatalf("rows = %+v", rows)
+	}
+	d := rows[0].Detail
+	if !strings.Contains(d, "1 box/* branch(es) in "+f.repo+" already merged into main") ||
+		!strings.HasSuffix(d, "git branch -d box/old") || strings.Contains(d, "box/feat") || strings.Contains(d, " -C ") {
+		t.Fatalf("detail = %q", d)
+	}
+}
+
+func TestCloneBranchRowsSilentWithNothingMerged(t *testing.T) {
+	f := newBranchesFix(t)
+	f.git("branch", "-D", "box/old")
+	if rows := f.rows(t); len(rows) != 0 {
+		t.Fatalf("rows = %+v", rows)
+	}
+}
+
+func TestCloneBranchRowsSkipABoxOwnedCloneOf(t *testing.T) {
+	f := newBranchesFix(t)
+	// clone_of is a directory agent-box made: a box could have written its .git.
+	if err := os.WriteFile(filepath.Join(f.data, cloneDirsFile), []byte(f.repo+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ran := 0
+	old := doctorGit
+	doctorGit = func() (clone.Git, error) { ran++; return clone.NewExecGit() }
+	t.Cleanup(func() { doctorGit = old })
+	if rows := f.rows(t); len(rows) != 0 || ran != 0 {
+		t.Fatalf("rows = %+v, git looked up %d times", rows, ran)
+	}
+}
+
+func TestCloneBranchRowsWarnWhenGitFails(t *testing.T) {
+	f := newBranchesFix(t)
+	f.cfg.Agents[0].CloneOf = filepath.Join(filepath.Dir(f.repo), "gone")
+	rows := f.rows(t)
+	if len(rows) != 1 || rows[0].Status != doctor.Warn || rows[0].Check != "clone-branches cl" ||
+		!strings.HasPrefix(rows[0].Detail, "could not list box/* branches in "+f.cfg.Agents[0].CloneOf+": ") {
+		t.Fatalf("rows = %+v", rows)
+	}
+}
+
+// A box/* name ValidBranch refuses is never printed in a command to copy.
+func TestCloneBranchRowsNeverPrintAnInvalidBranchName(t *testing.T) {
+	f := newBranchesFix(t)
+	f.git("branch", "box/a#b")
+	d := f.rows(t)[0].Detail
+	if !strings.Contains(d, "1 box/* branch(es)") || !strings.HasSuffix(d, "git branch -d box/old") || strings.Contains(d, "#") {
+		t.Fatalf("detail = %q", d)
+	}
+}
+
+// With more refs than the cap on a side, the count is a floor, never a total.
+func TestCloneBranchRowsSayAtLeastWhenTheListIsCut(t *testing.T) {
+	f := newBranchesFix(t)
+	for i := 0; i <= maxDoctorBranches; i++ { // maxDoctorBranches+1 merged, plus box/old
+		f.git("branch", fmt.Sprintf("box/m%03d", i))
+	}
+	d := f.rows(t)[0].Detail
+	if !strings.Contains(d, fmt.Sprintf("at least %d box/* branch(es)", maxDoctorBranches)) {
+		t.Fatalf("detail = %.200q", d)
+	}
+}
+
+// No git on PATH: one WARN naming the repo, never a silent pass.
+func TestCloneBranchRowsWarnWhenGitIsMissing(t *testing.T) {
+	f := newBranchesFix(t)
+	old := doctorGit
+	doctorGit = func() (clone.Git, error) { return nil, errors.New("git not found on PATH") }
+	t.Cleanup(func() { doctorGit = old })
+	rows := f.rows(t)
+	if len(rows) != 1 || rows[0].Status != doctor.Warn ||
+		rows[0].Detail != "could not list box/* branches in "+f.repo+": git not found on PATH" {
+		t.Fatalf("rows = %+v", rows)
+	}
+}
+
+// A diagnostic creates nothing: an empty home has no data root, and the rows
+// leave it that way.
+func TestCloneBranchRowsCreateNoDataDir(t *testing.T) {
+	home := t.TempDir()
+	cfg := config.Config{} // data root resolves under home
+	data := cfg.ResolvedDataDir(home)
+	if rows := cloneBranchRows(cfg, home)(context.Background()); len(rows) != 0 {
+		t.Fatalf("rows = %+v", rows)
+	}
+	if _, err := os.Stat(data); !os.IsNotExist(err) {
+		t.Fatalf("data dir %s exists after a doctor run: %v", data, err)
+	}
+	if entries, _ := os.ReadDir(home); len(entries) != 0 {
+		t.Fatalf("home gained %v", entries)
+	}
+}
+
+// An unreadable boxed record is a WARN: without it no clone_of can be told
+// host-owned, and doctor has no other row for it.
+func TestCloneBranchRowsWarnOnACorruptBoxedRecord(t *testing.T) {
+	f := newBranchesFix(t)
+	if err := os.WriteFile(filepath.Join(f.data, "boxed-workspaces.json"), []byte("{not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rows := f.rows(t)
+	if len(rows) != 1 || rows[0].Status != doctor.Warn || rows[0].Check != "clone-branches" ||
+		!strings.HasPrefix(rows[0].Detail, "could not read the boxed workspace record: ") {
+		t.Fatalf("rows = %+v", rows)
+	}
+}

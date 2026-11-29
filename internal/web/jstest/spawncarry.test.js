@@ -1,0 +1,143 @@
+"use strict";
+const test = require("node:test");
+const assert = require("node:assert");
+const f = require("../static/spawnform.js");
+// Fixtures are local to this file: the profile, its Permission mode enum and the accounts the carry rules read.
+const CARRY_MODE = { key: "permission_mode", label: "Permission mode", type: "enum", choices: ["manual", "acceptEdits", "auto", "plan", "bypassPermissions"] };
+const CARRY_MODEL = { key: "model", label: "Model", type: "enum", choices: ["fable", "opus", "sonnet", "haiku"] };
+const CARRY_EFFORT = { key: "effort", label: "Effort", type: "enum", choices: ["low", "medium", "high", "xhigh", "max"] };
+const CARRY_CRIT = { key: "skip_critical_rm_prompt", label: "Skip the critical-rm prompt", type: "bool", tier: "box" };
+const carryProf = (mode, over) => Object.assign({ name: "p", claude: true, options: [CARRY_MODEL, CARRY_EFFORT, Object.assign({}, CARRY_MODE, { value: mode }), CARRY_CRIT] }, over);
+const CARRY_ACCTS = [{ name: "default", default: true }, { name: "work" }, { name: "mine", inherit_personal: true }];
+
+test("spawnChoicesRead: anything but the v1 shape is an empty store", () => {
+  for (const raw of [null, "", "{", "[]", '{"v":2,"profiles":{}}', '{"v":1,"profiles":[]}']) assert.deepStrictEqual(f.spawnChoicesRead(raw), { v: 1, profiles: {} }, String(raw));
+  const s = f.spawnChoicesRead('{"v":1,"profiles":{"p":{"t":5,"options":{"model":"opus","x":{"a":1}},"account":"work"},"q":7}}');
+  assert.deepStrictEqual(s.profiles, { p: { t: 5, options: { model: "opus" }, account: "work" } });
+});
+
+test("spawnChoicesRead: an entry with a bad time, options or account is dropped", () => {
+  const s = f.spawnChoicesRead(JSON.stringify({ v: 1, profiles: {
+    ok: { t: 1, options: { a: true, b: "x", c: 3, d: null }, account: "" },
+    noTime: { t: "1", options: {}, account: "" },
+    noOpts: { t: 1, options: [], account: "" },
+    noAcct: { t: 1, options: {} },
+  } }));
+  assert.deepStrictEqual(s, { v: 1, profiles: { ok: { t: 1, options: { a: true, b: "x" }, account: "" } } });
+});
+
+test("spawnChoicesRecord: newest per profile, at most 20 profiles, oldest dropped", () => {
+  let s = f.spawnChoicesRead(null);
+  for (let i = 0; i < 21; i++) s = f.spawnChoicesRecord(s, "p" + i, { model: "opus" }, "", 1000 + i);
+  assert.strictEqual(Object.keys(s.profiles).length, 20);
+  assert.ok(!("p0" in s.profiles));
+  s = f.spawnChoicesRecord(s, "p5", { effort: "high" }, "work", 5000);
+  assert.deepStrictEqual(s.profiles.p5, { t: 5000, options: { effort: "high" }, account: "work" });
+});
+
+test("spawnChoicesRecord: returns a new store, keeps only bool and string option values", () => {
+  const before = f.spawnChoicesRead(null);
+  const after = f.spawnChoicesRecord(before, "p", { model: "opus", n: 3, o: { a: 1 }, b: false, z: null }, "work", 7);
+  assert.deepStrictEqual(before, { v: 1, profiles: {} });
+  assert.deepStrictEqual(after.profiles.p.options, { model: "opus", b: false });
+});
+
+test("spawnCarryPlan: model and effort carry when the profile still offers them", () => {
+  const r = f.spawnCarryPlan({ options: { model: "opus", effort: "high" } }, carryProf("manual"), CARRY_ACCTS);
+  assert.deepStrictEqual(r.options, { model: "opus", effort: "high" });
+  assert.deepStrictEqual(r.dropped, []);
+});
+
+test("spawnCarryPlan: a value the profile no longer offers is dropped, silently", () => {
+  const r = f.spawnCarryPlan({ options: { model: "gpt-x", effort: "" } }, carryProf("manual"), CARRY_ACCTS);
+  assert.deepStrictEqual(r.options, {});
+  assert.deepStrictEqual(r.dropped, []);
+  const gone = f.spawnCarryPlan({ options: { model: "opus" } }, carryProf("manual", { options: [CARRY_EFFORT] }), CARRY_ACCTS);
+  assert.deepStrictEqual(gone.options, {});
+  assert.deepStrictEqual(gone.dropped, []);
+});
+
+test("spawnCarryPlan: a key that is not a carry key is not carried, and nothing is said", () => {
+  const other = { key: "theme", label: "Theme", type: "enum", choices: ["dark", "light"] };
+  const r = f.spawnCarryPlan({ options: { theme: "dark" } }, carryProf("manual", { options: [other] }), CARRY_ACCTS);
+  assert.deepStrictEqual(r.options, {});
+  assert.deepStrictEqual(r.dropped, []);
+});
+
+test("spawnCarryPlan: a wider mode resets to the profile default and is named in the note", () => {
+  const r = f.spawnCarryPlan({ options: { permission_mode: "bypassPermissions" } }, carryProf("manual"), CARRY_ACCTS);
+  assert.ok(!("permission_mode" in r.options));
+  assert.deepStrictEqual(r.dropped, [{ label: "Permission mode", value: "Bypass" }]);
+  assert.strictEqual(f.spawnCarryNote(r.dropped), "Not carried over from your last start: Permission mode Bypass. Choose again if this session needs it.");
+});
+
+test("spawnCarryPlan: a narrower or equal mode carries; acceptEdits over a Manual default does not", () => {
+  assert.deepStrictEqual(f.spawnCarryPlan({ options: { permission_mode: "plan" } }, carryProf("auto"), CARRY_ACCTS).options, { permission_mode: "plan" });
+  assert.deepStrictEqual(f.spawnCarryPlan({ options: { permission_mode: "acceptEdits" } }, carryProf("manual"), CARRY_ACCTS).dropped, [{ label: "Permission mode", value: "Accept edits" }]);
+});
+
+test("spawnCarryPlan: a mode equal to the default, empty, or not offered says nothing", () => {
+  for (const last of ["manual", "", "dontAsk"]) {
+    const r = f.spawnCarryPlan({ options: { permission_mode: last } }, carryProf("manual"), CARRY_ACCTS);
+    assert.deepStrictEqual(r, { options: {}, account: undefined, dropped: [] }, last);
+  }
+});
+
+test("spawnCarryPlan: the default mode comes from the legacy bypass bool when the enum is empty", () => {
+  const legacy = { key: "dangerously", label: "Skip permissions", type: "bool", value: true };
+  const p = carryProf("", { legacy_bypass_key: "dangerously", options: [Object.assign({}, CARRY_MODE, { value: "" }), legacy] });
+  assert.deepStrictEqual(f.spawnCarryPlan({ options: { permission_mode: "auto" } }, p, CARRY_ACCTS).options, { permission_mode: "auto" });
+  const off = Object.assign({}, p, { options: [Object.assign({}, CARRY_MODE, { value: "" }), Object.assign({}, legacy, { value: false })] });
+  assert.deepStrictEqual(f.spawnCarryPlan({ options: { permission_mode: "auto" } }, off, CARRY_ACCTS).dropped, [{ label: "Permission mode", value: "Auto" }]);
+});
+
+test("permModeWidens: an unknown choice on either side fails closed", () => {
+  assert.strictEqual(f.permModeWidens("dontAsk", "manual"), true);
+  assert.strictEqual(f.permModeWidens("plan", "custom"), true);
+  assert.strictEqual(f.permModeWidens("manual", ""), false);
+  assert.strictEqual(f.permModeWidens("acceptEdits", ""), true);
+  assert.strictEqual(f.permModeWidens("plan", "manual"), false);
+  assert.strictEqual(f.permModeWidens("toString", "manual"), true);
+});
+
+test("spawnCarryPlan: a bool turned on last time is never carried and is named", () => {
+  const r = f.spawnCarryPlan({ options: { skip_critical_rm_prompt: true } }, carryProf("bypassPermissions"), CARRY_ACCTS);
+  assert.deepStrictEqual(r.options, {});
+  assert.deepStrictEqual(r.dropped, [{ label: "Skip the critical-rm prompt", value: "on" }]);
+});
+
+test("spawnCarryPlan: a bool the profile already has on, or that was off, says nothing", () => {
+  const on = carryProf("manual", { options: [Object.assign({}, CARRY_CRIT, { value: true })] });
+  assert.deepStrictEqual(f.spawnCarryPlan({ options: { skip_critical_rm_prompt: true } }, on, CARRY_ACCTS).dropped, []);
+  assert.deepStrictEqual(f.spawnCarryPlan({ options: { skip_critical_rm_prompt: false } }, carryProf("manual"), CARRY_ACCTS).dropped, []);
+});
+
+test("spawnCarryPlan: an account carries unless it brings the personal config the profile's own does not", () => {
+  assert.strictEqual(f.spawnCarryPlan({ account: "work" }, carryProf("manual", { account: "mine" }), CARRY_ACCTS).account, "work");
+  const wide = f.spawnCarryPlan({ account: "default" }, carryProf("manual", { account: "work" }), CARRY_ACCTS);
+  assert.strictEqual(wide.account, undefined);
+  assert.deepStrictEqual(wide.dropped, [{ label: "Agent account", value: "default" }]);
+  assert.strictEqual(f.spawnCarryPlan({ account: "gone" }, carryProf("manual"), CARRY_ACCTS).account, undefined);
+  assert.strictEqual(f.spawnCarryPlan({ account: "work" }, carryProf("manual", { claude: false }), CARRY_ACCTS).account, undefined);
+});
+
+test("spawnCarryPlan: an inherit_personal account over a plain-account profile is reset and named", () => {
+  const r = f.spawnCarryPlan({ account: "mine" }, carryProf("manual", { account: "work" }), CARRY_ACCTS);
+  assert.strictEqual(r.account, undefined);
+  assert.deepStrictEqual(r.dropped, [{ label: "Agent account", value: "mine" }]);
+});
+
+test("spawnCarryPlan: an account carries when the profile's own already brings the personal config, or is the same", () => {
+  assert.strictEqual(f.spawnCarryPlan({ account: "default" }, carryProf("manual", { account: "mine" }), CARRY_ACCTS).account, "default");
+  assert.strictEqual(f.spawnCarryPlan({ account: "mine" }, carryProf("manual"), CARRY_ACCTS).account, "mine");
+  const same = f.spawnCarryPlan({ account: "work" }, carryProf("manual", { account: "work" }), CARRY_ACCTS);
+  assert.deepStrictEqual(same, { options: {}, account: undefined, dropped: [] });
+  assert.strictEqual(f.spawnCarryPlan({ account: "" }, carryProf("manual"), CARRY_ACCTS).account, undefined);
+});
+
+test("spawnCarryNote: empty for nothing, one line naming everything otherwise", () => {
+  assert.strictEqual(f.spawnCarryNote([]), "");
+  assert.strictEqual(
+    f.spawnCarryNote([{ label: "Permission mode", value: "Bypass" }, { label: "Agent account", value: "default" }]),
+    "Not carried over from your last start: Permission mode Bypass, Agent account default. Choose again if this session needs it.");
+});

@@ -1,7 +1,9 @@
 "use strict";
 const test = require("node:test");
 const assert = require("node:assert");
-const { PENDING_DELAY_MS, withPending, pendingRegion, pendingToast } = require("../static/pending.js");
+const { PENDING_DELAY_MS, withPending, pendingRegion, pendingLine, pendingToast } = require("../static/pending.js");
+const fs = require("node:fs");
+const path = require("node:path");
 
 function fakeEl(text) {
   const classes = new Set();
@@ -471,4 +473,20 @@ test("a button with an icon child gets the same child nodes back when the work e
   await p;
   assert.strictEqual(el.restored.length, 2);
   assert.strictEqual(el.restored[0], icon);
+});
+
+test("pendingLine: a .pending-line.pending-late with the text, built without a timer", () => {
+  installDocument(null);
+  const line = pendingLine("Loading…");
+  assert.strictEqual(line.className, "pending-line pending-late");
+  assert.strictEqual(line.textContent, "Loading…");
+});
+
+test("the CSS delay of .pending-late equals PENDING_DELAY_MS", () => {
+  const css = fs.readFileSync(path.join(__dirname, "..", "static", "app.css"), "utf8");
+  const m = /\.pending-late \{[^}]*animation: pending-late-in 0s linear (\d+)ms forwards/.exec(css);
+  assert.ok(m, ".pending-late rule with the delayed animation");
+  assert.strictEqual(Number(m[1]), PENDING_DELAY_MS);
+  assert.match(css, /\.pending-late \{[^}]*opacity: 0/);
+  assert.match(css, /@keyframes pending-late-in \{ to \{ opacity: 1; \} \}/);
 });

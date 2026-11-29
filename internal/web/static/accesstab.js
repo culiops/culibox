@@ -35,7 +35,12 @@ const accData = new Map();   // sid -> {aws, egress, at, inflight, loaded, faile
 const accDrafts = new Map(); // sid -> the open grant panel's draft {conn, minutes, reason, typed}
 const accErrs = new Map();   // sid -> the panel's inline error text
 const accBusy = new Set();   // sids with a grant or drop in flight
+const accReturning = new Set(); // sids with a "Bring work home now" in flight: a second press starts no second return
 const accViews = new Map();  // sid -> repaint(force) of the view mounted for it
+const accSignIns = new Map(); // sid -> the Sign in pressed in an SSO cell: {conn, starting, command, login, doneAt}
+const accSignInTimers = new Map(); // sid -> the interval that re-reads the status while that sign-in waits
+const ACC_SIGNIN_POLL_MS = 3000;
+const ACC_SIGNIN_DONE_MS = 120000; // how long "Signed in as ..." stays (the daemon keeps a finished flow for 2 minutes)
 
 function accEl(tag, cls, text) {
   const e = document.createElement(tag);
@@ -125,7 +130,8 @@ function accLoad(sid, force) {
 function accPrune() {
   if (!lastSessions.length) return;
   const live = new Set(lastSessions.map((s) => s.id));
-  for (const m of [accData, accDrafts, accErrs]) for (const id of [...m.keys()]) if (!live.has(id)) m.delete(id);
+  for (const m of [accData, accDrafts, accErrs, accSignIns]) for (const id of [...m.keys()]) if (!live.has(id)) m.delete(id);
+  for (const id of [...accSignInTimers.keys()]) if (!live.has(id)) accSignInStop(id);
 }
 
 // --- actions -------------------------------------------------------------------
@@ -150,6 +156,104 @@ async function accGrant(sid, row, repaint) {
     accBusy.delete(sid);
   }
   repaint(true);
+}
+
+// --- Sign in, in the SSO cell (U3, ruling F3) ------------------------------------------------------------------------
+// The session's own route: POST /api/sessions/{id}/aws/sso-login names the connection, and the daemon resolves the source
+// profile it recorded for this session (the browser never sends one). The flow is then read back through the status the
+// view already loads (GET .../aws carries `sso.sources[].login`), so there is no second poll route; while a flow waits
+// one interval re-reads that status, and it stops when the flow ends, the view closes or the session changes.
+
+// accSignInWaiting: a press whose request is out, or whose sign-in has not ended. A second press is ignored then.
+function accSignInWaiting(e) {
+  return !!e && (e.starting || (!!e.login && e.login.state === "waiting"));
+}
+
+// accSignInShown: whether the flow under the row is still worth drawing. While the request is out, while the sign-in
+// waits, and for the daemon's keep time after an ok, yes. A failed flow or a host command is only a way back to Sign in:
+// it stays while the row still needs one (`needs`), and goes once the connection is signed in some other way.
+function accSignInShown(e, nowMs, needs) {
+  if (!e) return false;
+  if (e.starting || (e.login && e.login.state === "waiting")) return true;
+  if (e.login && e.login.state === "ok") return nowMs - (e.doneAt || 0) < ACC_SIGNIN_DONE_MS;
+  return !!needs && !!(e.command || e.login);
+}
+
+// accSignInSso: the {st} / {state: "cmd"} shape ssoFlowNodes draws, or null while nothing has come back.
+function accSignInSso(e) {
+  if (!e) return null;
+  if (e.command) return { state: "cmd", command: e.command };
+  return e.login ? { st: e.login } : null;
+}
+
+function accSignInStop(sid) {
+  const id = accSignInTimers.get(sid);
+  if (id !== undefined) clearInterval(id);
+  accSignInTimers.delete(sid);
+}
+
+function accSignInWatch(sid) {
+  const e0 = accSignIns.get(sid);
+  if (accSignInTimers.has(sid) || !e0 || !e0.login || e0.login.state !== "waiting") return;
+  let reading = false;
+  accSignInTimers.set(sid, setInterval(async () => {
+    const e = accSignIns.get(sid);
+    if (!accViews.has(sid) || !e || !e.login || e.login.state !== "waiting") { accSignInStop(sid); return; }
+    if (reading) return;
+    reading = true;
+    try {
+      const read = accLoad(sid, true); // undefined while another read is out: try again next tick
+      if (!read) return;
+      await read;
+      if (accSignIns.get(sid) !== e || !accViews.has(sid)) return;
+      const d = accData.get(sid);
+      if (!d || d.failed || !d.aws) return;
+      const l = ssoLoginOf(d.aws.sso, e.conn);
+      if (!l) { accSignIns.delete(sid); accSignInStop(sid); } else {
+        e.login = l;
+        if (l.state === "ok") e.doneAt = Date.now();
+        if (l.state !== "waiting") accSignInStop(sid);
+      }
+      if (l && l.state === "ok" && typeof refreshSessions === "function") refreshSessions();
+      const v = accViews.get(sid);
+      if (v) v(false);
+    } finally { reading = false; }
+  }, ACC_SIGNIN_POLL_MS));
+}
+
+// accSignIn: start the sign-in for connection `conn` of session `sid`. Ignored while a start is out or a flow waits.
+async function accSignIn(sid, conn) {
+  if (accSignInWaiting(accSignIns.get(sid))) return;
+  const e = { conn, starting: true, command: "", login: null, doneAt: 0 };
+  accSignIns.set(sid, e);
+  const repaint = () => { const v = accViews.get(sid); if (v) v(true); };
+  repaint();
+  let status = 0;
+  let body = null;
+  try {
+    const res = await fetch("/api/sessions/" + encodeURIComponent(sid) + "/aws/sso-login",
+      { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: conn }) });
+    status = res.status;
+    try { body = await res.json(); } catch (_) { body = null; }
+  } catch (_) { status = 0; }
+  if (accSignIns.get(sid) !== e) return; // the session left the list while the request was out
+  e.starting = false;
+  if (status === 200 && body && body.login) {
+    e.login = body.login;
+    if (e.login.state === "ok") e.doneAt = Date.now();
+    accSignInWatch(sid);
+    if (e.login.state === "ok") accLoad(sid, true);
+  } else if (status === 502) {
+    e.command = String((body && body.command) || "");
+    if (!e.command) accSignIns.delete(sid);
+  } else {
+    accSignIns.delete(sid);
+    showToast(status === 0 ? "Sign-in failed: no connection."
+      : status === 403 ? "Only a signed-in browser session can start an AWS sign-in."
+        : status === 404 || status === 410 ? "That session is gone."
+          : "Sign-in failed (" + status + ").", { error: true });
+  }
+  repaint();
 }
 
 // accDrop: true when the daemon dropped the window, false when the press was refused (a request already
@@ -211,8 +315,13 @@ function accContainment(c, s) {
   if (c.clone) {
     const lines = [];
     if (c.clone.of) lines.push(accEl("div", "mono t-sm", c.clone.of));
+    if (c.clone.notHome) lines.push(accEl("div", "t-sm w-600", c.clone.notHome));
     for (const w of c.clone.warn) lines.push(accEl("div", "t-sm w-600", w));
     for (const i of c.clone.info) lines.push(accEl("div", "t-sm muted", i));
+    // "Bring work home now" through the profile's fast-forward-only route (the one the profile page uses), only where there
+    // is something to bring: the row's not-home line, or commits the host does not have (head_in_host false). The
+    // session menu's own item is the forced one; this view never forces. No merge.
+    if (c.clone.bringHome && (c.clone.notHome || c.clone.notSent)) lines.push(accBringHome(s));
     kv("Cloned from", lines, "", true);
   }
   if (c.dropped) kv("Left out of the box", c.dropped.v);
@@ -223,6 +332,41 @@ function accContainment(c, s) {
   if (c.policy) kv("Egress policy", c.policy.v, c.policy.chip ? "w-600" : "");
   if (kvs.children.length) card.appendChild(kvs);
   return card;
+}
+
+// accBringHomeRequest: start the return for the session's profile (one clone per profile) on the fast-forward-only
+// profile route, not the session's forced one: a box/<b> the host moved on its own is never overwritten from here. The
+// server answers 202 once it runs, or why it will not (409: not a clone, or a return already running). The refusal
+// text goes in a toast as text.
+async function accBringHomeRequest(s) {
+  try {
+    await api("/api/profiles/" + encodeURIComponent(s.agent) + "/bring-home", { method: "POST" });
+  } catch (e) {
+    showToast("Bring work home failed: " + (e && e.message ? e.message : "unknown error"), { error: true });
+    return;
+  }
+  showToast("Bringing work home\u2026");
+}
+
+// accBringHome: "Bring work home now" for a clone session. aria-disabled (never [disabled], as accBtn) while its own
+// request is out; the press is refused then, so a double press starts one return.
+function accBringHome(s) {
+  const b = accEl("button", "btn btn-sm ac-home", "Bring work home now");
+  b.type = "button";
+  if (accReturning.has(s.id)) b.setAttribute("aria-disabled", "true");
+  b.onclick = async () => {
+    if (accReturning.has(s.id)) return;
+    accReturning.add(s.id);
+    b.setAttribute("aria-disabled", "true");
+    try { await accBringHomeRequest(s); } finally {
+      accReturning.delete(s.id);
+      b.removeAttribute("aria-disabled");
+      // A repaint while the request was out drew a new, aria-disabled button; this one is detached. Paint again.
+      const v = accViews.get(s.id);
+      if (v) v(true);
+    }
+  };
+  return b;
 }
 
 // accBtn: a row button. While the session has a request out it is aria-disabled and refuses the press; it is never
@@ -238,7 +382,31 @@ function accBtn(text, off, why, fn, sid, conn, act) {
   return b;
 }
 
-function accRowBlock(r, ctx) {
+// accSSOCell: the SSO cell. The broker's expired flag is red (an error). Otherwise what the connection's recorded
+// sign-in says (accessmodel's ssoWhen): "ok" green, a warning bold, a plain note plain. Never amber: that is for an
+// agent blocked on the user. Then today's valid / dash. Sign in sits in the cell when the sign-in needs it, unless the
+// sign-in card below the row (an agent waiting on it) is already the way in. `owned` says it is.
+function accSSOCell(r, ctx, owned) {
+  const w = r.ssoWhen;
+  let content;
+  if (r.sso === "expired") content = [accEl("span", "c-red", r.sso)];
+  else if (w) {
+    const cls = w.tone === "ok" ? "c-ok" : w.tone === "warn" ? "w-600" : "";
+    content = cls ? [accEl("span", cls, w.text)] : w.text;
+  } else content = r.sso === "valid" ? [accEl("span", "c-ok", r.sso)] : r.sso || "\u2014";
+  const cell = accCell("SSO", content);
+  if (w && w.needsSignIn && !owned) {
+    const { sid } = ctx;
+    const e = accSignIns.get(sid);
+    const off = accSignInWaiting(e);
+    const b = accBtn("Sign in", off, "A sign-in is in progress.", () => accSignIn(sid, r.name), sid, r.name, "signin");
+    b.setAttribute("aria-label", "Sign in to " + r.name);
+    cell.appendChild(b);
+  }
+  return cell;
+}
+
+function accRowBlock(r, ctx, owned) {
   const { sid, repaint, rowByName } = ctx;
   const blk = accEl("div", "ac-blk");
   const row = accEl("div", "ac-conn");
@@ -265,8 +433,7 @@ function accRowBlock(r, ctx) {
   const time = (t) => (t ? tone("tnum", t) : "—");
   if (r.kind === "aws") {
     row.appendChild(accCell("Scope", r.scope === "read" ? r.scope : tone("c-red w-500", r.scope)));
-    // An expired sign-in is an error (the broker's sso_expired), so it is red; amber is only for an agent blocked on the user.
-    row.appendChild(accCell("SSO", r.sso === "valid" ? tone("c-ok", r.sso) : r.sso === "expired" ? tone("c-red", r.sso) : r.sso || "—"));
+    row.appendChild(accSSOCell(r, ctx, owned));
     row.appendChild(accCell("Last credential", time(r.last)));
   } else {
     row.appendChild(accCell("Scope", r.scope || "—"));
@@ -461,11 +628,24 @@ function accCreds(m, s, ctx) {
   card.appendChild(accCardHead("Cloud credentials", m.creds.head ? accEl("span", "t-sm muted tnum", m.creds.head) : null));
   const d = accDrafts.get(sid);
   for (const r of m.creds.rows) {
-    const blk = accRowBlock(r, ctx);
-    if (m.creds.ssoFor === r.name && r.kind === "aws") {
+    // The agent's own sign-in card (renderSSOBody) owns the row it hangs under while the agent waits on a sign-in.
+    const forRow = m.creds.ssoFor === r.name && r.kind === "aws";
+    const owned = forRow && s.need === "sso";
+    const blk = accRowBlock(r, ctx, owned);
+    const e = accSignIns.get(sid);
+    const flow = !owned && r.kind === "aws" && e && e.conn === r.name && accSignInShown(e, Date.now(), !!(r.ssoWhen && r.ssoWhen.needsSignIn))
+      ? ssoFlowNodes(accSignInSso(e), r.name, () => accSignIn(sid, r.name)) : [];
+    if (owned) {
       const wrap = accEl("div", "ac-sso");
-      if (s.need === "sso") wrap.appendChild(renderSSOBody(s, { bare: true }));
-      else wrap.appendChild(accEl("p", "t-sm muted", "AWS sign-in expired. The sign-in card appears here once the agent is no longer waiting on a prompt."));
+      wrap.appendChild(renderSSOBody(s, { bare: true }));
+      blk.appendChild(wrap);
+    } else if (flow.length) {
+      const wrap = accEl("div", "ac-sso");
+      wrap.append(...flow);
+      blk.appendChild(wrap);
+    } else if (forRow) {
+      const wrap = accEl("div", "ac-sso");
+      wrap.appendChild(accEl("p", "t-sm muted", "AWS sign-in expired. The sign-in card appears here once the agent is no longer waiting on a prompt."));
       blk.appendChild(wrap);
     }
     if (d && d.conn === r.name && r.grant) blk.appendChild(accPanel(r, d, ctx));
@@ -518,8 +698,10 @@ function accEventsCard(m, d, nowMs, sid) {
   full.onclick = () => openAudit({ session: sid });
   card.appendChild(accCardHead("Recent credential events", accEl("span", "t-sm muted", "Last " + ACCESS_EVENTS + " ·"), full));
   if (!m.events.length) {
-    const msg = d && d.failed && !d.loaded ? "Could not read the credential log." : d && d.loaded ? "No credential events yet." : "Loading…";
-    card.appendChild(accEl("div", "ac-empty", msg));
+    const loading = !(d && (d.loaded || d.failed));
+    const empty = accEl("div", "ac-empty", loading ? undefined : d.failed && !d.loaded ? "Could not read the credential log." : "No credential events yet.");
+    if (loading) empty.appendChild(pendingLine("Loading…"));
+    card.appendChild(empty);
     return card;
   }
   const table = accEl("table", "tbl ac-tbl");
@@ -598,7 +780,8 @@ function mountAccess(host, sid0) {
     const usage = tab && typeof tab.usage === "function" ? tab.usage() : null;
     const now = Date.now();
     model = accessModel({ session: s, aws: d && d.aws, egress: d && d.egress,
-      meta: { box_runtime: typeof boxRuntime === "string" ? boxRuntime : "" }, usage, nowMs: now, desktop: true }); // pane views are desktop-only
+      meta: { box_runtime: typeof boxRuntime === "string" ? boxRuntime : "" }, usage, nowMs: now, desktop: true, // pane views are desktop-only
+      notHome: s.clone_of && typeof sessionNotHomeLine === "function" ? sessionNotHomeLine(s) : "" });
     ctx.sid = sid;
     ctx.repaint = paint;
 
@@ -613,8 +796,13 @@ function mountAccess(host, sid0) {
     }
     const sso = s.need === "sso" && model.creds.ssoFor ? JSON.stringify([ssoModel(s), ssoStarting.has(sid)]) : "";
     const hasCreds = model.creds.rows.length > 0;
+    const si = accSignIns.get(sid);
+    const sir = si && model.creds.rows.find((x) => x.name === si.conn);
+    // A line the flow no longer needs: an ok the daemon no longer keeps, or a failure or host command once the row is signed in.
+    if (si && !accSignInShown(si, now, !!(sir && sir.ssoWhen && sir.ssoWhen.needsSignIn))) accSignIns.delete(sid);
+    const flow = accSignIns.get(sid);
     const k2 = JSON.stringify([model.creds, sso, s.need === "sso", accDrafts.get(sid) ? accDrafts.get(sid).conn : "",
-      accBusy.has(sid), accErrs.get(sid) || ""]);
+      accBusy.has(sid), accErrs.get(sid) || "", flow ? [flow.conn, flow.starting, flow.command, flow.login] : 0]);
     if (!hasCreds) {
       if (keys.creds !== "-") { keys.creds = "-"; fill(slots.creds, null); }
     } else if ((force || k2 !== keys.creds) && (force || !typing())) {
@@ -638,14 +826,16 @@ function mountAccess(host, sid0) {
 
   accViews.set(sid, paint);
   accLoad(sid, true);
+  accSignInWatch(sid); // a sign-in pressed before this view was remounted is still being read
   paint(true);
 
   return {
     update(next) {
       if (next && next !== sid) {
-        if (accViews.get(sid) === paint) accViews.delete(sid);
+        if (accViews.get(sid) === paint) { accViews.delete(sid); accSignInStop(sid); }
         sid = next;
         accViews.set(sid, paint);
+        accSignInWatch(sid);
         keys.cont = keys.creds = keys.events = "";
         // Focus in the old session's grant panel would make typing() hold the
         // credentials section back, leaving that panel (and its Enter) under
@@ -664,7 +854,7 @@ function mountAccess(host, sid0) {
     },
     dispose() {
       disposed = true;
-      if (accViews.get(sid) === paint) accViews.delete(sid);
+      if (accViews.get(sid) === paint) { accViews.delete(sid); accSignInStop(sid); }
     },
   };
 }

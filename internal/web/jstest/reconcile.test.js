@@ -141,7 +141,7 @@ test("rowSig changes on every field a row or card renders, and only those", () =
   const s0 = rowSig(base, local);
   assert.strictEqual(rowSig(Object.assign({}, base), Object.assign({}, local)), s0);
   for (const [k, v] of Object.entries({ name: "m", activity: "working", need: "ask", ask: "Bash(x)",
-    ask_full: "Bash(x y)", summary: "bye", replyable: true, attached: true, cwd: "/y" })) {
+    ask_full: "Bash(x y)", summary: "bye", replyable: true, attached: true, cwd: "/y", background: true })) {
     assert.notStrictEqual(rowSig(Object.assign({}, base, { [k]: v }), local), s0, k);
   }
   for (const [k, v] of Object.entries({ killing: true, heldHere: true, pct: 11, replies: true, sending: true, expanded: true, answering: true, elev: true, takenOver: true })) {

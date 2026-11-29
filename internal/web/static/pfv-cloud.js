@@ -485,6 +485,127 @@ function pfcPermsField(rec, c) {
   return box;
 }
 
+// --- Choose from GitHub ---------------------------------------------------------------------------------------------------
+//
+// The Repos field of a row that signs in with a GitHub App can be filled from the App's installation on the owner: the host asks
+// GitHub (POST /api/credentials/github-apps/<app>/repos) and the repositories come back as checkboxes. State per row, in
+// rec.ui.ghRepos[i]: {app, owner, state: "loading" | "list" | "error", names, truncated, filter, msg, soft, href}. It belongs to the
+// App and owner it was asked for: a row signed in with another login or given another owner drops it. The typed names stay in the
+// field whatever the list holds (ghReposToggle only adds or takes out the one name ticked).
+
+const PFC_GH_OWNER = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/;
+const PFC_GH_FILTER_FROM = 12; // a longer list gets a filter
+const PFC_GH_SHOWN = 50;
+
+// pfcGhState: row i's picker state while it still belongs to the row's App and owner, else dropped (undefined).
+function pfcGhState(rec, i, g) {
+  const all = rec.ui.ghRepos;
+  const st = all ? all[i] : undefined;
+  if (st && (st.app !== g.pick.slice(4) || !g.pick.startsWith("app:") || st.owner !== String(g.owner).trim())) {
+    delete all[i];
+    return undefined;
+  }
+  return st;
+}
+
+// pfcGhChoose: the button: ask the host which repositories the App's installation on the owner reaches.
+async function pfcGhChoose(rec, i, g) {
+  const owner = String(g.owner).trim();
+  const app = g.pick.slice(4);
+  rec.ui.ghRepos = rec.ui.ghRepos || {};
+  const was = pfcGhState(rec, i, g);
+  if (was && was.state === "loading") return;
+  if (!PFC_GH_OWNER.test(owner)) {
+    rec.ui.ghRepos[i] = { app, owner, state: "error", msg: "Type the org or user first.", soft: true };
+    pfvRedrawForm(rec);
+    return;
+  }
+  const st = { app, owner, state: "loading", names: [], truncated: false, filter: "", msg: "", soft: false, href: "" };
+  rec.ui.ghRepos[i] = st;
+  pfvRedrawForm(rec);
+  try {
+    const res = await api("/api/credentials/github-apps/" + encodeURIComponent(app) + "/repos", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ owner }),
+    });
+    st.names = res && Array.isArray(res.repos) ? res.repos.filter((n) => typeof n === "string") : [];
+    st.truncated = !!(res && res.truncated);
+    st.state = "list";
+  } catch (e) {
+    const body = e && e.body && typeof e.body === "object" ? e.body : {};
+    st.state = "error";
+    if (e && e.status === 404 && body.code === "not_installed") {
+      st.msg = "The GitHub App is not installed on " + owner + ".";
+      st.href = ghInstallURLOK(body.install_url) ? body.install_url : "";
+    } else {
+      // Only a sentence the host sent (an HTTP status is set) is shown; a failed fetch has the browser's own words ("Failed to fetch").
+      st.msg = e && e.status && e.message ? String(e.message) : "Could not read the App's repositories.";
+    }
+  }
+  // The row may have been given another login or owner, or the page left, while GitHub answered: then this answer is not wanted.
+  if (pfvState.edits[rec.id] === rec && rec.ui.ghRepos && rec.ui.ghRepos[i] === st) pfvRedrawForm(rec);
+}
+
+// pfcGhListDraw: the checkboxes for the names (filtered and capped), into `box`.
+function pfcGhListDraw(rec, i, g, st, repoKey, box) {
+  const shown = ghReposShown(st.names, st.filter, PFC_GH_SHOWN);
+  const choices = new Map(ghRepoChoices(g.repos, shown.list).rows.map((r) => [r.name, r.on]));
+  const kids = [];
+  for (const name of shown.list) {
+    const lab = pfvMk("label", "pfv-check");
+    const cb = pfvMk("input");
+    cb.type = "checkbox";
+    cb.checked = choices.get(name) === true;
+    cb.onchange = () => { g.repos = ghReposToggle(g.repos, name, cb.checked); pfvChanged(rec, repoKey); };
+    pfvReg(rec, "gh:" + i + ":repo:" + name, cb);
+    lab.append(cb, pfvMk("span", "pfv-check-t", name));
+    kids.push(lab);
+  }
+  if (st.names.length > 0 && shown.matched === 0) kids.push(pfvMk("p", "pfv-hint", "No repository matches."));
+  else if (shown.matched > shown.list.length) kids.push(pfvMk("p", "pfv-hint", "Showing the first " + shown.list.length + " of " + shown.matched + ". Filter to narrow the list."));
+  box.replaceChildren(...kids);
+}
+
+// pfcGhPicker: the button and what the last ask answered, under the Repos field. wrap.refill() draws it again from the state (the
+// owner typed over, say) without drawing the form again.
+function pfcGhPicker(rec, i, g, repoKey, ownerKey) {
+  const wrap = pfvMk("div", "pfv-ghpick");
+  const fill = () => {
+    const btn = pfvMk("button", "btn btn-ghost btn-sm", "Choose from GitHub");
+    btn.type = "button";
+    btn.onclick = () => { pfcGhChoose(rec, i, g); };
+    pfvReg(rec, "gh:" + i + ":choose", btn);
+    const kids = [btn];
+    const st = pfcGhState(rec, i, g);
+    if (st && st.state === "loading") {
+      btn.setAttribute("aria-busy", "true");
+      kids.push(pfvMk("p", "pfv-hint", "Reading the App's repositories\u2026"));
+    } else if (st && st.state === "error" && st.href && ownerKey && rec.ferrs.some((x) => x.field === ownerKey)) {
+      // A refused save says the same thing (the App is not installed on this owner) at the owner field, with the link: once is enough.
+    } else if (st && st.state === "error") {
+      const p = pfvMk("p", st.soft ? "pfv-hint" : "pfv-ferr", st.msg);
+      if (st.href) p.append(" ", pfvInstallLink(st.href));
+      kids.push(p);
+    } else if (st && st.names.length === 0) {
+      kids.push(pfvMk("p", "pfv-hint", "The App's installation on " + st.owner + " has no repositories."));
+    } else if (st) {
+      const list = pfvMk("div", "pfv-ghlist");
+      if (st.names.length > PFC_GH_FILTER_FROM) {
+        const f = pfvTextCtl(rec, "gh:" + i + ":repofilter", st.filter, true, (val) => { st.filter = val; pfcGhListDraw(rec, i, g, st, repoKey, list); }, () => {});
+        f.setAttribute("placeholder", "Filter");
+        f.setAttribute("aria-label", "Filter the App's repositories");
+        kids.push(f);
+      }
+      pfcGhListDraw(rec, i, g, st, repoKey, list);
+      kids.push(list);
+      if (st.truncated) kids.push(pfvMk("p", "pfv-hint", "Showing the first 1000 repositories."));
+    }
+    wrap.replaceChildren(...kids);
+  };
+  wrap.refill = fill;
+  fill();
+  return wrap;
+}
+
 // pfcGithubFields: one owner's fields: how it signs in, the login, its repositories and (on the row that holds them,
 // for the owners that use an App) the permissions. at: the index the server names the row by, -1 when it is not sent.
 function pfcGithubFields(rec, c, i, at, withPerms) {
@@ -499,7 +620,14 @@ function pfcGithubFields(rec, c, i, at, withPerms) {
   } else {
     out.append(pfvMk("p", "pfv-hint", PFC_NO_LOGINS));
   }
-  const own = pfvTextCtl(rec, "gh:" + i + ":owner", g.owner, true, (val) => { g.owner = val; ownBox.clear(); pfvPaint(); }, () => {});
+  let pick = null; // "Choose from GitHub", for a row signed in with an App
+  const own = pfvTextCtl(rec, "gh:" + i + ":owner", g.owner, true, (val) => {
+    g.owner = val;
+    ownBox.clear();
+    // A list read for the old owner is not this owner's: it goes, and the picker is drawn again.
+    if (pick && rec.ui.ghRepos && rec.ui.ghRepos[i] && !pfcGhState(rec, i, g)) pick.refill();
+    pfvPaint();
+  }, () => {});
   own.setAttribute("placeholder", "culiops");
   const ownBox = pfvFieldBox(rec, key("owner"), "GitHub org or user", own, []);
   // One line, comma separated (a paste with line breaks is read the same: pfcRepos splits on both).
@@ -507,6 +635,10 @@ function pfcGithubFields(rec, c, i, at, withPerms) {
   repos.setAttribute("placeholder", "payments-api, runbooks");
   const reposBox = pfvFieldBox(rec, key("repos"), "Repos", repos, ["Comma separated."]);
   out.append(ownBox, reposBox);
+  if (g.pick.startsWith("app:")) {
+    pick = pfcGhPicker(rec, i, g, key("repos"), key("owner"));
+    out.append(pick);
+  }
   if (withPerms) out.append(pfcPermsField(rec, c));
   return out;
 }

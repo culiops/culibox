@@ -101,6 +101,16 @@ func awsServiceFor(b *brokerService, rec web.CredRecorder) (web.BaseRoleChecker,
 	return svc, svc
 }
 
+// githubServiceFor is the GitHub App service for a running broker: untyped nil
+// with no broker or no App minter, so the route reads "no broker" instead of
+// calling through a typed nil.
+func githubServiceFor(b *brokerService) web.GitHubAppService {
+	if b == nil || b.GitHub == nil {
+		return nil
+	}
+	return b.GitHub
+}
+
 // Check mints the base role the way a spawn does (the same session policy,
 // under a throwaway "check-" session name) and has the role simulate its own
 // write access: broker.ProbeRole, behind a timeout.
@@ -335,7 +345,7 @@ func (s *awsCredService) ssoKey(profile string) string {
 // SSOStart begins (or joins) the device sign-in for the profile. A failure, or
 // no aws CLI, is a web.SSOLoginError carrying the command the human can run.
 func (s *awsCredService) SSOStart(profile string) (ssologin.State, error) {
-	command := hostLoginCommand(profile)
+	command := ssologin.HostCommand(profile)
 	if command == "" {
 		return ssologin.State{}, &web.SSOLoginError{Err: errors.New("the profile name is not valid")}
 	}

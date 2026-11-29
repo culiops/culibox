@@ -56,12 +56,26 @@ function page() {
     showToast: (m, o) => box.toasts.push([m, !!(o && o.error)]),
     refreshSessions() {},
     ssoStarting: new Set(), ssoModel: () => ({}),
+    // Fake timers: a test fires an interval by hand and can see which are still live.
+    timers: new Map(),
+    setInterval: (fn) => { box.timerSeq = (box.timerSeq || 0) + 1; box.timers.set(box.timerSeq, fn); return box.timerSeq; },
+    clearInterval: (id) => { box.timers.delete(id); },
+    // credentials.js's ssoFlowNodes is its own test's: here it records what it was asked and draws one node per state.
+    flowCalls: [],
+    ssoFlowNodes: (sso, profile, onRetry) => {
+      box.flowCalls.push({ sso, profile, onRetry });
+      if (!sso) return [];
+      const n = doc.createElement("p");
+      n.className = "flow-stub";
+      n.textContent = sso.state === "cmd" ? "cmd:" + sso.command : (sso.st && sso.st.state) + ":" + profile;
+      return [n];
+    },
     renderSSOBody: () => { const d = doc.createElement("div"); d.className = "ssocard"; return d; },
     fetch: async () => ({ status: 204 }),
   };
   box.globalThis = box;
   const ctx = vm.createContext(box);
-  for (const f of ["duration.js", "tier.js", "sessionrow.js", "steerrail.js", "elevation.js", "accessmodel.js", "accesstab.js", "elevbanner.js"]) {
+  for (const f of ["duration.js", "pending.js", "tier.js", "sessionrow.js", "steerrail.js", "elevation.js", "accessmodel.js", "accesstab.js", "elevbanner.js"]) {
     new vm.Script(read(f), { filename: f }).runInContext(ctx);
   }
   box.elevGrant = async (sid, o) => { box.grants.push({ sid, ...o }); return null; };
@@ -125,6 +139,132 @@ test("containment is a card with four cells (Tier, Workspace, Network, Agent acc
   assert.strictEqual(kvs.children[3].textContent, "opus-5.5 · high");
   assert.ok(has(kvs.children[3].querySelector("span"), "mono", "t-sm"), "the model name is mono, its effort is sans");
   assert.strictEqual(kvs.children[3].querySelector("span").textContent, "opus-5.5");
+});
+
+// ---- U5: the clone block says what is not home ----------------------------------------------------------
+
+const cloneBox = (over) => claudeBox(Object.assign({ clone_of: "/home/u/src", clone: {} }, over));
+const homeBtn = (host) => btn(host, "Bring work home now");
+
+// The press goes to the profile's fast-forward-only route: `api` records the path and options and answers per `answer`.
+const homeApi = (calls, answer) => async (path, opts) => { calls.push([path, opts && opts.method]); if (answer) return answer(path); return { started: true }; };
+const refuse = (status, message) => () => { const e = new Error(message); e.status = status; throw e; };
+
+test("the clone block (U5): Bring work home now sits beside the not-home line and POSTs the profile's bring-home", async () => {
+  const s = cloneBox({ agent: "my agent/x" });
+  const calls = [];
+  const sessionCalls = [];
+  const p = await mount(s, null, { sessionNotHomeLine: () => "1 branch not home", api: homeApi(calls), bringHomeNow: async (x) => { sessionCalls.push(x); } });
+  const kvs = p.host.querySelector(".ac-kvs");
+  const i = kvs.children.findIndex((c) => c.textContent === "Cloned from");
+  const block = kvs.children[i + 1];
+  const line = block.children.find((c) => c.textContent === "1 branch not home");
+  assert.ok(line && has(line, "t-sm", "w-600"), "the not-home line is a bold t-sm line");
+  assert.ok(!classes(line).includes("c-warn"), "never amber here (F2)");
+  const b = homeBtn(p.host);
+  assert.ok(b && has(b, "btn", "btn-sm", "ac-home") && b.parentNode === block, "the button is in the same block");
+  assert.ok(block.children.indexOf(b) > block.children.indexOf(line), "after the line");
+  b.onclick();
+  await tick();
+  assert.deepStrictEqual(calls, [["/api/profiles/my%20agent%2Fx/bring-home", "POST"]], "the ff-only profile route, name encoded");
+  assert.strictEqual(sessionCalls.length, 0, "never the session's forced route");
+  assert.deepStrictEqual(p.box.toasts, [["Bringing work home\u2026", false]]);
+});
+
+test("the clone block (U5): a refusal (409 busy or not a clone) toasts its text and the button is usable again", async () => {
+  for (const [status, msg] of [[409, "a return is already running"], [409, "not a private copy"], [503, "<b>the box layer</b> is not available"]]) {
+    const calls = [];
+    const p = await mount(cloneBox(), null, { sessionNotHomeLine: () => "1 branch not home", api: homeApi(calls, refuse(status, msg)) });
+    const b = homeBtn(p.host);
+    b.onclick();
+    assert.strictEqual(b.attrs["aria-disabled"], "true");
+    await tick();
+    assert.deepStrictEqual(p.box.toasts, [["Bring work home failed: " + msg, true]], "an error toast carrying the server's text");
+    assert.strictEqual(homeBtn(p.host).attrs["aria-disabled"], undefined, "re-enabled");
+    assert.strictEqual(calls.length, 1);
+  }
+});
+
+test("the clone block (U5): a not-fast-forward not-home line never reaches the session's forced route", async () => {
+  const s = cloneBox({ clone: { head_in_host: false } });
+  const calls = [];
+  const sessionCalls = [];
+  const p = await mount(s, null, {
+    sessionNotHomeLine: () => "box/feat is not a fast-forward of your branch; not brought home",
+    api: homeApi(calls), bringHomeNow: async (x) => { sessionCalls.push(x); },
+    postSessionAction: async (...a) => { sessionCalls.push(a); return { ok: true }; },
+    fetch: async (u, o) => { calls.push(["fetch " + u, o && o.method]); return { status: 204 }; },
+  });
+  homeBtn(p.host).onclick();
+  await tick();
+  assert.deepStrictEqual(sessionCalls, []);
+  assert.ok(!calls.some((c) => /\/api\/sessions\/[^/]+\/bring-home/.test(c[0])), "no /api/sessions/{id}/bring-home");
+  assert.ok(calls.some((c) => c[0] === "/api/profiles/claude/bring-home"));
+});
+
+test("the clone block (U5): commits the host does not have draw the button with no not-home line", async () => {
+  const p = await mount(cloneBox({ clone: { head_in_host: false, branch: "feat", base: "main", ahead: 2 } }), null, { sessionNotHomeLine: () => "" });
+  assert.ok(homeBtn(p.host), "head_in_host === false is enough");
+});
+
+test("the clone block (U5): the button follows head_in_host itself, not the copy string (a rewritten clone says no 'not sent to host')", async () => {
+  const s = cloneBox({ clone: { head_in_host: false, rewritten: true, refreshed: true, branch: "feat", base: "main" } });
+  const p = await mount(s, null, { sessionNotHomeLine: () => "" });
+  assert.ok(!p.host.textContent.includes("not sent to host"), "the string is not drawn for a rewritten clone, so a string match would draw no button");
+  assert.ok(homeBtn(p.host), "head_in_host false alone draws it");
+  // the return lands: the flag flips and the next poll repaints without the button
+  p.box.lastSessions = [Object.assign({}, s, { clone: Object.assign({}, s.clone, { head_in_host: true }) })];
+  p.lex("accViews").get("s1")(false);
+  assert.strictEqual(homeBtn(p.host), undefined, "gone once the work is home, though nothing else on the card changed");
+});
+
+test("the clone block (U5): a repaint while a return is out leaves a usable button when it ends", async () => {
+  let release;
+  const p = await mount(cloneBox(), null, { sessionNotHomeLine: () => "1 branch not home", api: () => new Promise((r) => { release = r; }) });
+  homeBtn(p.host).onclick();
+  p.lex("accViews").get("s1")(true); // a repaint draws a new button while the request is out
+  const mid = homeBtn(p.host);
+  assert.strictEqual(mid.attrs["aria-disabled"], "true", "disabled while out");
+  release();
+  await tick();
+  const after = homeBtn(p.host);
+  assert.strictEqual(after.attrs["aria-disabled"], undefined, "the button now on screen is usable");
+});
+
+test("the clone block (U5): nothing not home and nothing unsent means no button", async () => {
+  const quiet = await mount(cloneBox(), null, { sessionNotHomeLine: () => "" });
+  assert.strictEqual(homeBtn(quiet.host), undefined);
+  const home = await mount(cloneBox({ clone: { head_in_host: true } }), null, { sessionNotHomeLine: () => "" });
+  assert.strictEqual(homeBtn(home.host), undefined, "head_in_host true is home");
+  // a session that is not a clone, and one on the host (no menu item), never gets it
+  const plain = await mount(claudeBox(), null, { sessionNotHomeLine: () => "1 branch not home" });
+  assert.strictEqual(homeBtn(plain.host), undefined);
+  const hostSess = await mount(cloneBox({ runtime: "host" }), null, { sessionNotHomeLine: () => "1 branch not home" });
+  assert.strictEqual(homeBtn(hostSess.host), undefined);
+});
+
+test("the clone block (U5): a box string is text, and a double press starts one return", async () => {
+  let release;
+  const calls = [];
+  const evil = '<img src=x onerror=alert(1)> branch not home';
+  const p = await mount(cloneBox(), null, {
+    sessionNotHomeLine: () => evil,
+    api: (path) => { calls.push(path); return new Promise((r) => { release = r; }); },
+  });
+  const line = p.host.querySelector(".ac-kvs").querySelectorAll("div").find((d) => d.textContent === evil);
+  assert.ok(line, "the string is a text node's content, whole");
+  assert.strictEqual(line.children.length, 0, "no element was made from it");
+  const b = homeBtn(p.host);
+  b.onclick();
+  b.onclick();
+  assert.strictEqual(calls.length, 1, "the second press is refused while the first is out");
+  assert.strictEqual(b.attrs["aria-disabled"], "true");
+  release();
+  await tick();
+  assert.strictEqual(b.attrs["aria-disabled"], undefined, "the button is usable again afterwards");
+  b.onclick();
+  assert.strictEqual(calls.length, 2);
+  release();
 });
 
 test("a session with no usage reading draws only the Started row, and one with no start time draws no kvs at all", async () => {
@@ -490,6 +630,213 @@ test("SSO expired: the cell says so in red (an error, never amber) and the sign-
   assert.ok(blk.children.indexOf(sso) > blk.children.indexOf(row));
 });
 
+// ---- U3: the SSO cell says when the sign-in ends, and signs in right there ----------------------------------------------
+
+const left = (min) => new Date(Date.now() + (min - 0.5) * MIN).toISOString(); // ceil() reads exactly `min`, a moment of test time later too
+const signinAws = (signin, over) => status(Object.assign({ connections: [{ name: "culipulse-prod", stats: { mints: 2, last_mint: ago(30) }, signin }] }, over));
+const ssoCellOf = (host) => host.querySelector(".ac-conn").children[2];
+// A page whose fetch answers the status (a GET of .../aws) from `get()` and the sign-in POST from `post(body)`.
+async function mountSign(s, get, post) {
+  const posts = [];
+  const p = page();
+  p.box.lastSessions = [s];
+  p.box.fetch = async (url, init) => {
+    if (init && init.method === "POST") {
+      posts.push({ url, body: JSON.parse(init.body), init });
+      const r = await post(posts.length);
+      return { status: r.status, json: async () => r.body };
+    }
+    const aws = get();
+    return /\/aws$/.test(url) && aws ? { status: 200, json: async () => aws } : { status: 204 };
+  };
+  p.posts = posts;
+  p.handle = p.box.paneViewRenderers.access(p.host, s.id);
+  await tick();
+  return p;
+}
+const fireTimers = async (p) => { for (const fn of [...p.box.timers.values()]) await fn(); await tick(); };
+
+test("the SSO cell (U3): minutes left read bold, never amber; the broker's expired flag stays red; a long sign-in reads green", async () => {
+  const soon = await mount(claudeBox(), signinAws({ state: "signed_in", until: left(12) }));
+  let cell = ssoCellOf(soon.host);
+  assert.strictEqual(cell.children[1].children[0].textContent, "expires in 12 min");
+  assert.ok(has(cell.children[1].children[0], "w-600") && !has(cell.children[1].children[0], "c-amber") && !has(cell.children[1].children[0], "c-ok"));
+  const ok = await mount(claudeBox(), signinAws({ state: "signed_in", until: left(40) }));
+  assert.ok(has(ssoCellOf(ok.host).children[1].children[0], "c-ok"), "an hour or less but over 15 min is green");
+  assert.strictEqual(ssoCellOf(ok.host).children[1].children[0].textContent, "expires in 40 min");
+  const renews = await mount(claudeBox(), signinAws({ state: "renewable" }));
+  cell = ssoCellOf(renews.host);
+  assert.strictEqual(cell.children[1].textContent, "renews on use");
+  assert.strictEqual(cell.children[1].children.length, 0, "a plain note is plain text, no tone span");
+  const flagged = await mount(claudeBox({ aws_connections: [conn({ sso_expired: true })] }), signinAws({ state: "signed_in", until: left(12) }, { sso: { sources: [{ expired: true, names: ["culipulse-prod"] }] } }));
+  cell = ssoCellOf(flagged.host);
+  assert.strictEqual(cell.children[1].children[0].textContent, "expired", "the broker's flag wins over the recorded line");
+  assert.ok(has(cell.children[1].children[0], "c-red"));
+  const none = await mount(claudeBox(), status());
+  assert.strictEqual(ssoCellOf(none.host).children[1].textContent, "valid", "no signin: today's text");
+  assert.strictEqual(buttons(ssoCellOf(none.host)).length, 0);
+});
+
+test("the SSO cell (U3): Sign in appears only when the sign-in needs it, and the state shows no button when it does not", async () => {
+  for (const [signin, wantBtn] of [
+    [{ state: "signed_in", until: left(12) }, true], [{ state: "signed_in", until: left(-3) }, true], [{ state: "expired" }, true], [{ state: "never" }, true],
+    [{ state: "signed_in", until: left(40) }, false], [{ state: "renewable" }, false], [{ state: "incomplete" }, false], [{ state: "no_profile" }, false],
+  ]) {
+    const { host } = await mount(claudeBox(), signinAws(signin));
+    assert.strictEqual(buttons(ssoCellOf(host)).length, wantBtn ? 1 : 0, JSON.stringify(signin));
+  }
+  const { host } = await mount(claudeBox(), signinAws({ state: "expired" }));
+  const b = btn(ssoCellOf(host), "Sign in");
+  assert.strictEqual(b.getAttribute("aria-label"), "Sign in to culipulse-prod");
+  assert.strictEqual(b.dataset.acAct, "signin");
+});
+
+test("Sign in (U3): posts the connection's name to the session's own sso-login route and draws the flow with ssoFlowNodes", async () => {
+  const login = { state: "waiting", uri: "https://device.sso.us-east-1.amazonaws.com/", uri_trusted: true, code: "ABCD-EFGH" };
+  const p = await mountSign(claudeBox(), () => signinAws({ state: "expired" }), async () => ({ status: 200, body: { login } }));
+  btn(ssoCellOf(p.host), "Sign in").onclick();
+  await tick();
+  assert.strictEqual(p.posts.length, 1);
+  assert.strictEqual(p.posts[0].url, "/api/sessions/s1/aws/sso-login", "the existing session route, no new endpoint");
+  assert.deepStrictEqual(p.posts[0].body, { name: "culipulse-prod" });
+  assert.strictEqual(p.posts[0].init.headers["Content-Type"], "application/json");
+  const wrap = p.host.querySelector(".ac-sso");
+  assert.ok(wrap, "the flow hangs under the row");
+  assert.strictEqual(wrap.querySelector(".flow-stub").textContent, "waiting:culipulse-prod");
+  const call = p.box.flowCalls[p.box.flowCalls.length - 1];
+  assert.strictEqual(JSON.stringify(call.sso), JSON.stringify({ st: login }), "the daemon's flow, as ssoFlowNodes reads it");
+  assert.strictEqual(call.profile, "culipulse-prod");
+  assert.strictEqual(btn(ssoCellOf(p.host), "Sign in").getAttribute("aria-disabled"), "true", "Sign in is inert while the flow waits");
+  assert.strictEqual(p.box.timers.size, 1, "one watch runs while the flow waits");
+});
+
+test("Sign in (U3): a second press while the request is out or the flow waits is ignored", async () => {
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  const login = { state: "waiting", uri: "https://device.sso.us-east-1.amazonaws.com/", uri_trusted: true, code: "ABCD" };
+  const p = await mountSign(claudeBox(), () => signinAws({ state: "expired" }), async () => { await gate; return { status: 200, body: { login } }; });
+  const press = () => btn(ssoCellOf(p.host), "Sign in").onclick();
+  press();
+  await tick();
+  press();
+  press();
+  assert.strictEqual(p.posts.length, 1, "pressed twice while the request is out: one request");
+  release();
+  await tick();
+  await tick();
+  press();
+  assert.strictEqual(p.posts.length, 1, "pressed while the flow waits: still one request");
+  assert.strictEqual(p.box.timers.size, 1, "and one watch");
+});
+
+test("Sign in (U3): the watch re-reads the status, follows the flow to ok and stops; the line is the daemon's own state", async () => {
+  const waiting = { state: "waiting", uri: "https://device.sso.us-east-1.amazonaws.com/", uri_trusted: true, code: "ABCD" };
+  let reads = 0;
+  let login = waiting;
+  const sources = () => ({ sso: { sources: [{ expired: false, names: ["culipulse-prod"], login }] } });
+  const p = await mountSign(claudeBox(), () => { reads++; return signinAws(login.state === "ok" ? { state: "signed_in", until: iso(480) } : { state: "expired" }, sources()); },
+    async () => ({ status: 200, body: { login: waiting } }));
+  btn(ssoCellOf(p.host), "Sign in").onclick();
+  await tick();
+  const r0 = reads;
+  await fireTimers(p);
+  assert.ok(reads > r0, "a tick re-reads the status");
+  assert.strictEqual(p.host.querySelector(".flow-stub").textContent, "waiting:culipulse-prod");
+  login = { state: "ok" };
+  await fireTimers(p);
+  assert.strictEqual(p.host.querySelector(".flow-stub").textContent, "ok:culipulse-prod");
+  assert.strictEqual(p.box.timers.size, 0, "the watch stopped when the flow ended");
+  assert.strictEqual(buttons(ssoCellOf(p.host)).length, 0, "the re-read says signed in, so Sign in is gone");
+  assert.match(ssoCellOf(p.host).children[1].textContent, /^signed in until \d\d:\d\d$/);
+});
+
+test("Sign in (U3): the watch stops when the view closes or the session changes, and a flow the daemon dropped returns Sign in", async () => {
+  const waiting = { state: "waiting", uri: "https://device.sso.us-east-1.amazonaws.com/", uri_trusted: true, code: "ABCD" };
+  const mk = () => mountSign(claudeBox(), () => signinAws({ state: "expired" }), async () => ({ status: 200, body: { login: waiting } }));
+  const a = await mk();
+  btn(ssoCellOf(a.host), "Sign in").onclick();
+  await tick();
+  assert.strictEqual(a.box.timers.size, 1);
+  a.handle.dispose();
+  assert.strictEqual(a.box.timers.size, 0, "closing the view stops the watch");
+
+  const b = await mk();
+  b.box.lastSessions = [claudeBox(), claudeBox({ id: "s2" })];
+  btn(ssoCellOf(b.host), "Sign in").onclick();
+  await tick();
+  assert.strictEqual(b.box.timers.size, 1);
+  b.handle.update("s2");
+  assert.strictEqual(b.box.timers.size, 0, "another session stops the first one's watch");
+
+  const c = await mk(); // the status carries no flow for the connection: the daemon dropped it
+  btn(ssoCellOf(c.host), "Sign in").onclick();
+  await tick();
+  await fireTimers(c);
+  assert.strictEqual(c.box.timers.size, 0);
+  assert.strictEqual(c.host.querySelector(".ac-sso"), null, "no flow left to draw");
+  assert.strictEqual(btn(ssoCellOf(c.host), "Sign in").getAttribute("aria-disabled"), null, "Sign in is live again");
+});
+
+test("Sign in (U3): a host that cannot start it shows its command; a refusal toasts; Try again starts another", async () => {
+  const cmd = await mountSign(claudeBox(), () => signinAws({ state: "expired" }), async () => ({ status: 502, body: { error: "x", command: "aws sso login --profile corp" } }));
+  btn(ssoCellOf(cmd.host), "Sign in").onclick();
+  await tick();
+  assert.strictEqual(cmd.host.querySelector(".flow-stub").textContent, "cmd:aws sso login --profile corp");
+  assert.strictEqual(cmd.box.timers.size, 0);
+  btn(ssoCellOf(cmd.host), "Sign in").onclick();
+  await tick();
+  assert.strictEqual(cmd.posts.length, 2, "Sign in is not stuck after a 502");
+
+  const no = await mountSign(claudeBox(), () => signinAws({ state: "expired" }), async () => ({ status: 403, body: { error: "x" } }));
+  btn(ssoCellOf(no.host), "Sign in").onclick();
+  await tick();
+  assert.deepStrictEqual(no.box.toasts, [["Only a signed-in browser session can start an AWS sign-in.", true]]);
+  assert.strictEqual(no.host.querySelector(".ac-sso"), null);
+
+  const failed = { state: "failed" };
+  const f = await mountSign(claudeBox(), () => signinAws({ state: "expired" }), async (n) => ({ status: 200, body: { login: n === 1 ? failed : { state: "waiting", code: "Z" } } }));
+  btn(ssoCellOf(f.host), "Sign in").onclick();
+  await tick();
+  const retry = f.box.flowCalls[f.box.flowCalls.length - 1];
+  assert.strictEqual(JSON.stringify(retry.sso), JSON.stringify({ st: failed }));
+  retry.onRetry();
+  await tick();
+  assert.strictEqual(f.posts.length, 2, "Try again is the same Sign in");
+});
+
+test("Sign in (U3): a failed flow or a host command goes once the connection is signed in some other way", async () => {
+  for (const [name, reply] of [
+    ["a failed flow", { status: 200, body: { login: { state: "failed" } } }],
+    ["a host command", { status: 502, body: { error: "x", command: "aws sso login --profile corp" } }],
+  ]) {
+    let signin = { state: "expired" };
+    const p = await mountSign(claudeBox(), () => signinAws(signin), async () => reply);
+    btn(ssoCellOf(p.host), "Sign in").onclick();
+    await tick();
+    assert.ok(p.host.querySelector(".ac-sso .flow-stub"), name + " shows under the row while the row still needs a sign-in");
+    signin = { state: "signed_in", until: left(40) }; // signed in on the Credentials screen, in New session, or on the host
+    await p.lex("accLoad")("s1", true); // the next status read
+    assert.match(ssoCellOf(p.host).children[1].textContent, /^expires in 40 min$/, name);
+    assert.strictEqual(buttons(ssoCellOf(p.host)).length, 0);
+    assert.strictEqual(p.host.querySelector(".ac-sso"), null, name + " is gone once the row is signed in");
+    signin = { state: "expired" }; // and it does not come back by itself
+    await p.lex("accLoad")("s1", true);
+    assert.strictEqual(p.host.querySelector(".ac-sso"), null, name + " does not return");
+  }
+});
+
+test("Sign in (U3): while the agent waits on that sign-in the card below owns it: no second Sign in, no second flow", async () => {
+  const s = claudeBox({ need: "sso", aws_connections: [conn({ sso_expired: true })] });
+  const { host, box } = await mount(s, signinAws({ state: "expired" }, { sso: { sources: [{ expired: true, names: ["culipulse-prod"] }] } }));
+  assert.strictEqual(buttons(ssoCellOf(host)).length, 0);
+  assert.ok(host.querySelector(".ac-sso .ssocard"));
+  assert.strictEqual(box.flowCalls.length, 0);
+  const idle = claudeBox({ aws_connections: [conn({ sso_expired: true })] }); // flagged, the agent not blocked on it
+  const q = await mount(idle, signinAws({ state: "expired" }, { sso: { sources: [{ expired: true, names: ["culipulse-prod"] }] } }));
+  assert.strictEqual(ssoCellOf(q.host).children[1].children[0].textContent, "expired");
+  assert.strictEqual(buttons(ssoCellOf(q.host)).length, 1, "the placeholder promises a card later; Sign in works now");
+});
+
 test("a sign-in status that is neither valid nor expired stays neutral text, and nothing in the Access view is amber", async () => {
   // The model names only valid / expired / unknown ("" for static keys or a status not read yet); an unknown one is a dash.
   const { host } = await mount(claudeBox({ aws_connections: [conn()] }), status({ sso: { sources: [] } }));
@@ -631,6 +978,19 @@ test("an events card with nothing to show says why, without a table", async () =
   p.box.paneViewRenderers.access(p.host, "s1");
   await tick();
   assert.match(p.host.querySelector(".ac-events").textContent, /Could not read the credential log\./);
+});
+
+test("before the first read the events card holds the shared pending line, not a plain Loading… text", () => {
+  const p = page();
+  p.box.lastSessions = [claudeBox()];
+  p.box.fetch = () => new Promise(() => {});
+  p.box.paneViewRenderers.access(p.host, "s1");
+  const card = p.host.querySelector(".ac-events");
+  const line = card.querySelector(".pending-line");
+  assert.ok(line, "the pending line is in the events card");
+  assert.strictEqual(line.textContent, "Loading…");
+  assert.ok(has(line, "pending-late"), "delayed by CSS");
+  assert.doesNotMatch(card.textContent, /No credential events yet|Could not read/);
 });
 
 test("write-window decisions that could not be read say so under the table", async () => {

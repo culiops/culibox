@@ -146,6 +146,10 @@ func TestHostGitNeverLazyFetches(t *testing.T) {
 			t.Errorf("BaseBranch = %q, %v; want master (main names a missing commit)", b, err)
 		}
 	})
+	t.Run("ListBoxBranches", func(t *testing.T) {
+		_, _ = ListBoxBranches(ctx, g, of, 50, true)
+		noMarker(t)
+	})
 	t.Run("HeadInHost", func(t *testing.T) {
 		in := HeadInHost(ctx, g, of, missing)
 		noMarker(t)

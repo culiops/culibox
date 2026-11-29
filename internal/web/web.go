@@ -70,6 +70,9 @@ type Server struct {
 	// RepliesEnabled mirrors config replies_enabled and is published in
 	// /api/meta so the client fails closed (reply UI off until it says true).
 	RepliesEnabled bool
+	// LoopbackBind: the listener is on a loopback address, so 127.0.0.1 is an
+	// allowed Host; published as loopback_bind (#207).
+	LoopbackBind bool
 	// BoxRuntime is the isolation runtime new boxes get ("runc"/"sysbox-runc");
 	// nil when containment is unavailable and every session runs on the host
 	// tier (published as ""). Called on every /api/meta, never cached: a runtime
@@ -128,6 +131,11 @@ type Server struct {
 	// none can be read or forgotten. Never a typed nil.
 	Kept KeptService
 
+	// CameHome lists a private copy's box/* branches and brings its work home,
+	// behind /api/profiles/{name}/branches and /bring-home. Nil → both answer
+	// 404. Never a typed nil.
+	CameHome CameHomeService
+
 	// BoxTrees reports, per fs request, the host trees a box can write: denied
 	// ones are refused, contained ones (boxed workspaces) are served only through
 	// os.Root so a box-planted symlink cannot reach host files. Nil → no boxed
@@ -153,6 +161,9 @@ type Server struct {
 	// Commit is the build's commit, published in /api/meta so the UI and a bug
 	// report can name the build.
 	Commit string
+	// ConfigCwd is the config's top-level default_cwd (the folder `culibox init` asked for), "" when unset; /api/meta
+	// publishes it as default_cwd so New session can fall back to it.
+	ConfigCwd string
 	// Version is the release (git describe of a vX.Y.Z tag), shown in the
 	// header and the About tab. Empty when the build was not stamped.
 	Version string
@@ -214,6 +225,11 @@ type Server struct {
 	CredAWS       AWSCredService
 	CredAudit     CredRecorder
 	credLimit     callLimiter
+	// CredGitHub lists the repositories a GitHub App's installation reaches
+	// (the "Choose from GitHub" route): nil when no broker is running, never
+	// a typed nil. ghLimit is its own 10/min budget, apart from AWS's.
+	CredGitHub GitHubAppService
+	ghLimit    callLimiter
 
 	// Analytics serves the token/prompt analytics endpoints and view. Nil → the
 	// feature is disabled: no routes registered, no data shown.
@@ -343,6 +359,7 @@ func (s *Server) Handler() http.Handler {
 			"analytics":         s.Analytics != nil,
 			"audit":             s.Audit != nil,
 			"replies":           s.RepliesEnabled,
+			"loopback_bind":     s.LoopbackBind,
 			"commit":            s.Commit,
 			"version":           s.Version,
 			// The profile wire format this build knows, for API clients. The page
@@ -350,6 +367,11 @@ func (s *Server) Handler() http.Handler {
 			// profileform.js (serveProfileForm), so form and schema cannot come
 			// from two builds across a restart.
 			"profile_schema": profileSchema(),
+		}
+		// The config's top-level default_cwd, only when set: New session opens on it
+		// when the profile has no folder of its own and was not started before.
+		if s.ConfigCwd != "" {
+			meta["default_cwd"] = s.ConfigCwd
 		}
 		// Why there are no boxes (the layer failed to build), so the profile page
 		// can say so; absent when boxes work or nothing said why.

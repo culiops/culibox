@@ -2,6 +2,7 @@ package doctor
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -844,5 +845,57 @@ func TestRedactHomesUsesTheGivenSpelling(t *testing.T) {
 	}
 	if got := ResolveHome(resolved); got != "" {
 		t.Fatalf("ResolveHome(resolved) = %q, want empty when nothing differs", got)
+	}
+}
+
+// CloneBranches is the CLI's: its rows come last, with a deadline, and a doctor
+// without it (the in-app one, the bug report) has no "clone-branches" row.
+func TestChecksAppendsTheCLICloneBranchRowsOnlyWhenSet(t *testing.T) {
+	has := func(rs []Result) bool {
+		for _, r := range rs {
+			if strings.HasPrefix(r.Check, "clone-branches") {
+				return true
+			}
+		}
+		return false
+	}
+	if has(Checks(input(t))) {
+		t.Fatal("a doctor without CloneBranches has a clone-branches row")
+	}
+	in := input(t)
+	var deadline bool
+	in.CloneBranches = func(ctx context.Context) []Result {
+		_, deadline = ctx.Deadline()
+		return []Result{{Pass, "clone-branches p", "1 box/* branch(es) in /r already merged into main"}}
+	}
+	rs := Checks(in)
+	if last := rs[len(rs)-1]; last.Check != "clone-branches p" || last.Status != Pass {
+		t.Fatalf("last row = %+v", last)
+	}
+	if !deadline {
+		t.Fatal("CloneBranches ran without a deadline")
+	}
+}
+
+func TestDoctor_RegistryNothingToCompareIsInfo(t *testing.T) {
+	in := input(t)
+	in.Home = t.TempDir()
+	out, _ := run(in)
+	if !strings.Contains(out, "INFO claude registry: nothing to compare") || strings.Contains(out, "WARN claude registry") {
+		t.Fatalf("registry row:\n%s", out)
+	}
+}
+
+func TestPrintResultsReturnsRedactedFailRows(t *testing.T) {
+	var b strings.Builder
+	code, failed := printResults(&b, []Result{{Pass, "a", "fine"}, {Fail, "b", "/home/u/x"}}, "/home/u", "", "")
+	if code != 1 {
+		t.Errorf("code = %d, want 1", code)
+	}
+	if len(failed) != 1 || failed[0] != (Result{Fail, "b", "~/x"}) {
+		t.Errorf("failed = %v, want only the redacted FAIL row", failed)
+	}
+	if n := strings.Count(b.String(), "\n"); n != 2 {
+		t.Errorf("printed %d lines, want 2: %q", n, b.String())
 	}
 }

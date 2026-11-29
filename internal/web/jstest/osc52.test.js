@@ -4,7 +4,7 @@
 // copy in that same, visible, focused pane (see osc52Decision).
 const test = require("node:test");
 const assert = require("node:assert");
-const { osc52Decision, osc52Gesture, osc52Lines, osc52HintText } = require("../static/terminal-tab.js");
+const { osc52Decision, osc52Gesture, osc52PressArms, osc52Lines, osc52HintText } = require("../static/terminal-tab.js");
 
 // b64 builds the payload the way Claude Code does: base64 of the UTF-8 bytes.
 const b64 = (s) => Buffer.from(s, "utf8").toString("base64");
@@ -240,6 +240,7 @@ function harness(copyOK = true) {
     termEl: { clientWidth: 800, clientHeight: 400 },
     term: { textarea, focus: () => log.focused++, input: (d) => log.sent.push(d) },
     ws: { readyState: 1, send: (d) => log.sent.push(d) },
+    paneFocused: TerminalTab.prototype.paneFocused,
   };
   return { tab, log, osc: (data) => TerminalTab.prototype.onOsc52.call(tab, data) };
 }
@@ -401,12 +402,14 @@ test("a press that does not open the window drops a release still pending", () =
   // release anywhere, here a Shift+drag's (the user's own copy), must not arm.
   const listeners = [];
   global.IS_MAC = false;
+  const textarea = {};
   global.document = {
+    hasFocus: () => true, activeElement: textarea, // a press in the focused pane: it arms its release
     addEventListener: (type, fn) => listeners.push([type, fn]),
     removeEventListener: (type, fn) => { const i = listeners.findIndex((l) => l[0] === type && l[1] === fn); if (i >= 0) listeners.splice(i, 1); },
   };
   const tab = Object.create(TerminalTab.prototype);
-  Object.assign(tab, { gestureAt: 0, term: { modes: { mouseTrackingMode: "any" } } });
+  Object.assign(tab, { gestureAt: 0, term: { textarea, modes: { mouseTrackingMode: "any" } } });
   try {
     tab.armOsc52(mouse());
     tab.armOsc52(mouse({ shiftKey: true }));
@@ -673,13 +676,23 @@ function builtTab() {
   };
   global.FitAddon = { FitAddon: class { fit() {} } };
   global.WebglAddon = { WebglAddon: class {} };
+  const docDown = (o) => { for (const [type, fn, cap] of [...listeners]) if (type === "mousedown" && cap) fn({ type: "mousedown", ...o }); };
   const tab = new TerminalTab("s1", "one");
   tab.replay.hold = 0; // connect() holds gestures for the replay; this is about what follows it
   return {
     tab, listeners,
-    docDown: () => { for (const [type, fn, cap] of [...listeners]) if (type === "mousedown" && cap) fn({ type: "mousedown" }); },
-    docUp: () => { for (const [type, fn, cap] of [...listeners]) if (type === "mouseup" && cap) fn({ type: "mouseup" }); },
-    paneDown: (o) => { for (const fn of tab.termEl.handlers.mousedown) fn(mouse(o)); },
+    docDown,
+    docUp: (o) => { for (const [type, fn, cap] of [...listeners]) if (type === "mouseup" && cap) fn({ type: "mouseup", clientX: 0, clientY: 0, ...o }); },
+    // The real order: the document's capture listener hears a press before the pane.
+    // Like a real press, which defaults to a plain click at (0, 0). xterm's own
+    // mousedown focuses its textarea BEFORE the termEl handler runs, so the rig
+    // does too: only a focus read in the capture phase (docDown) can then tell
+    // that the pane did not have focus when the press started.
+    paneDown: (o) => {
+      docDown();
+      global.document.activeElement = textarea;
+      for (const fn of tab.termEl.handlers.mousedown) fn(mouse({ clientX: 0, clientY: 0, detail: 1, ...o }));
+    },
     cleanup: () => { for (const k of ["IS_MAC", "window", "location", "WebSocket", "api", "document", "Terminal", "FitAddon", "WebglAddon"]) delete global[k]; },
   };
 }
@@ -714,4 +727,44 @@ test("dispose removes every document listener the tab added", () => {
     r.tab.dispose();
     assert.deepStrictEqual(r.listeners.map((l) => l[0]), []);
   } finally { r.cleanup(); }
+});
+
+// --- a press that only focuses the pane is not a request to copy (#98) ----------
+// The agent turns mouse reporting on, so without this a click that merely moves
+// focus into the pane (or activates the browser window) would open the window.
+test("pure: osc52PressArms table", () => {
+  const P = (o) => ({ x: 10, y: 10, detail: 1, hadFocus: false, ...o });
+  assert.strictEqual(osc52PressArms(P({ hadFocus: true }), { clientX: 10, clientY: 10 }), true);   // plain click in a focused pane: unchanged
+  assert.strictEqual(osc52PressArms(P(), { clientX: 10, clientY: 10 }), false);                    // focus-only click
+  assert.strictEqual(osc52PressArms(P(), { clientX: 13, clientY: 10 }), false);                    // 3 px: jitter
+  assert.strictEqual(osc52PressArms(P(), { clientX: 14, clientY: 10 }), true);                     // 4 px: a drag
+  assert.strictEqual(osc52PressArms(P({ detail: 2 }), { clientX: 10, clientY: 10 }), true);        // double click
+  assert.strictEqual(osc52PressArms(P({ detail: 3 }), { clientX: 10, clientY: 10 }), true);        // triple click
+  assert.strictEqual(osc52PressArms(P(), {}), false);                                              // a release with no coordinates
+});
+test("a press that only moves focus into the pane does not arm its release", () => {
+  const r = builtTab();
+  try { global.document.activeElement = {}; r.paneDown(); r.docUp(); assert.strictEqual(r.tab.gestureAt, 0); } finally { r.cleanup(); }
+});
+test("a press that activates an unfocused browser window does not arm", () => {
+  const r = builtTab();
+  try { global.document.hasFocus = () => false; r.paneDown(); r.docUp(); assert.strictEqual(r.tab.gestureAt, 0); } finally { r.cleanup(); }
+});
+test("a drag that starts on an unfocused pane still arms", () => {
+  const r = builtTab();
+  try { global.document.activeElement = {}; r.paneDown({ clientX: 10, clientY: 10 }); r.docUp({ clientX: 80, clientY: 10 }); assert.ok(r.tab.gestureAt > 0); } finally { r.cleanup(); }
+});
+test("a double and a triple click on an unfocused pane still arm", () => {
+  for (const detail of [2, 3]) {
+    const r = builtTab();
+    try { global.document.activeElement = {}; r.paneDown({ detail }); r.docUp(); assert.ok(r.tab.gestureAt > 0, "detail " + detail); } finally { r.cleanup(); }
+  }
+});
+test("a release that moved 3 px on an unfocused pane does not arm", () => {
+  const r = builtTab();
+  try { global.document.activeElement = {}; r.paneDown({ clientX: 10, clientY: 10 }); r.docUp({ clientX: 13, clientY: 10 }); assert.strictEqual(r.tab.gestureAt, 0); } finally { r.cleanup(); }
+});
+test("Ctrl+C still arms, focus or not", () => {
+  const r = builtTab();
+  try { global.document.activeElement = {}; r.tab.armOsc52Key(key({ ctrlKey: true })); assert.ok(r.tab.gestureAt > 0); } finally { r.cleanup(); }
 });

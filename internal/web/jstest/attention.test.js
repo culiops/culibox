@@ -6,7 +6,7 @@ const assert = require("node:assert");
 const fs = require("node:fs");
 const path = require("node:path");
 const { notifyBodyFor } = require("../static/notifymodel.js");
-const { needsYou, attentionClass, sessionDot, tabNeedWhy, needLabel, cardContent, needsTransitions, NEEDS_REARM_MS, notifyAvailability, notifyRowCopy, notifyChecked, notifyPoll, sha256Hex, answerState, answerErrorText, staleExpanded, maskHint, ssoDoneKeep } = require("../static/attention.js");
+const { needsYou, attentionClass, sessionDot, tabNeedWhy, needLabel, cardContent, needsTransitions, NEEDS_REARM_MS, notifyAvailability, notifyRowCopy, notifyChecked, notifyPoll, sha256Hex, answerState, answerErrorText, staleExpanded, maskHint, ssoDoneKeep, ASK_RUNES_MAX, askCut, ASK_REPLIES_OFF_REASON, ASK_STRIP_REPLIES_OFF_REASON, ASK_STRIP_CUT_REPLIES_OFF_REASON, askStripReason } = require("../static/attention.js");
 
 test("needLabel names the two needs, and nothing that is not waiting", () => {
   assert.strictEqual(needLabel({ activity: "waiting", need: "ask" }), "asks");
@@ -155,7 +155,7 @@ test("notifyAvailability names the state: insecure, unsupported, denied or ready
 });
 
 test("notifyRowCopy, http origin: says it is not available here, names the page, and gives the two ways out (M8.1 a)", () => {
-  const c = notifyRowCopy("insecure", false, "http://192.0.2.10:8899");
+  const c = notifyRowCopy("insecure", false, "http://192.0.2.10:8899", undefined, true);
   assert.strictEqual(c.para, "Not available at this address. Browsers allow notifications only on https:// or localhost pages, and this page is http://192.0.2.10:8899.");
   assert.deepEqual(c.paraMono, ["https://", "http://192.0.2.10:8899"], "the parts of the paragraph that are machine text, in order");
   assert.strictEqual(c.heading, "How to enable");
@@ -171,11 +171,28 @@ test("notifyRowCopy, http origin: says it is not available here, names the page,
     for (const m of t.mono) { const i = t.text.indexOf(m, at); assert.ok(i >= 0, m + " is in: " + t.text); at = i + m.length; }
   }
   // Whether the user is opted in changes nothing on a page that cannot ask.
-  assert.deepEqual(notifyRowCopy("insecure", true, "http://192.0.2.10:8899"), c);
+  assert.deepEqual(notifyRowCopy("insecure", true, "http://192.0.2.10:8899", undefined, true), c);
+});
+
+test("notifyRowCopy, http origin on a loopback listener: keeps the 127.0.0.1 step with the page's port", () => {
+  const c = notifyRowCopy("insecure", false, "http://192.0.2.10:8899", undefined, true);
+  assert.deepEqual(c.steps.map((s) => s.text), [
+    "On the machine CuliBox runs on, open http://127.0.0.1:8899. Localhost counts as secure.",
+    "From another device, put HTTPS in front of CuliBox yourself, for example tailscale serve or your own reverse proxy, and open that https:// address.",
+  ]);
+});
+test("notifyRowCopy, http origin on a non-loopback listener, or one nobody has said yet: only the https step", () => {
+  for (const lb of [false, undefined, null, "true"]) {
+    const c = notifyRowCopy("insecure", false, "http://192.0.2.10:8899", undefined, lb);
+    assert.equal(c.steps.length, 1, String(lb));
+    assert.match(c.steps[0].text, /^From another device, put HTTPS in front of CuliBox yourself/);
+    assert.ok(!JSON.stringify(c).includes("127.0.0.1"), "no loopback address anywhere: " + String(lb));
+    assert.equal(c.heading, "How to enable");
+  }
 });
 
 test("notifyRowCopy, http origin: the localhost address keeps the page's port, and has none when the page has none", () => {
-  const step = (origin) => notifyRowCopy("insecure", false, origin).steps[0].text;
+  const step = (origin) => notifyRowCopy("insecure", false, origin, undefined, true).steps[0].text;
   assert.strictEqual(step("http://192.0.2.10:8899"), "On the machine CuliBox runs on, open http://127.0.0.1:8899. Localhost counts as secure.");
   // No port (the default 80): http://127.0.0.1, not http://127.0.0.1:
   assert.strictEqual(step("http://box.example"), "On the machine CuliBox runs on, open http://127.0.0.1. Localhost counts as secure.");
@@ -185,7 +202,7 @@ test("notifyRowCopy, http origin: the localhost address keeps the page's port, a
   assert.strictEqual(step("http://[fd7a:115c::1]:8899"), "On the machine CuliBox runs on, open http://127.0.0.1:8899. Localhost counts as secure.");
   // A page that does not say where it is (or text that is not an origin) makes no claim about the port or the address.
   for (const o of ["", undefined, null, "null", "not a url"]) {
-    const c = notifyRowCopy("insecure", false, o);
+    const c = notifyRowCopy("insecure", false, o, undefined, true);
     assert.strictEqual(c.steps[0].text, "On the machine CuliBox runs on, open http://127.0.0.1. Localhost counts as secure.", String(o));
     assert.strictEqual(c.para, "Not available at this address. Browsers allow notifications only on https:// or localhost pages.", String(o));
     assert.deepEqual(c.paraMono, ["https://"], String(o));
@@ -312,12 +329,36 @@ test("answerState: Yes/No unlock only once the full command on screen was expand
   assert.strictEqual(answerState(null, true, "").show, false);
 });
 
+test("askCut: exactly 80 runes ending in the ellipsis is cut; anything else is not (#145)", () => {
+  assert.equal(askCut("Bash(" + "x".repeat(74) + "…"), true);        // exactly 80 runes
+  assert.equal(askCut("Bash(" + "x".repeat(73) + "…"), false);       // 79 runes: not what the server cuts to
+  assert.equal(askCut("Bash(" + "x".repeat(75)), false);             // 80 runes, no ellipsis
+  assert.equal(askCut("Bash(" + "x".repeat(79)), false);             // longer, no ellipsis: not a server cut
+  assert.equal(askCut(""), false); assert.equal(askCut(undefined), false);
+  assert.equal(askCut("Bash(" + "é".repeat(74) + "…"), true);        // counted in runes, not bytes
+});
+test("ASK_RUNES_MAX mirrors askMax in peek.go (#145)", () => {
+  const go = fs.readFileSync(path.join(__dirname, "../../session/peek.go"), "utf8");
+  assert.equal(Number(/const askMax = (\d+)/.exec(go)[1]), ASK_RUNES_MAX);
+});
+test("askStripReason: only the replies-off reason changes, and a cut ask says it is cut (#145)", () => {
+  const cut = { ask: "Bash(" + "x".repeat(74) + "…" };
+  assert.equal(askStripReason(cut, ASK_REPLIES_OFF_REASON), ASK_STRIP_CUT_REPLIES_OFF_REASON);
+  assert.equal(askStripReason({ ask: "Bash(ls)" }, ASK_REPLIES_OFF_REASON), ASK_STRIP_REPLIES_OFF_REASON);
+  assert.equal(askStripReason(null, ASK_REPLIES_OFF_REASON), ASK_STRIP_REPLIES_OFF_REASON);
+  assert.equal(askStripReason(cut, "Expand to see the full command first"), "Expand to see the full command first");
+  assert.equal(askStripReason(cut, ""), "");
+  assert.match(ASK_STRIP_REPLIES_OFF_REASON, /"replies_enabled": true in config\.json and restart CuliBox/);
+  assert.match(ASK_STRIP_CUT_REPLIES_OFF_REASON, /^Command is cut · the terminal shows all of it · /);
+});
+
 test("answerState: with remote replies off an ask says why it has no Yes/No (F50)", () => {
   const ask = { need: "ask", replyable: true, claude: true, activity: "waiting", ask_full: "Bash(touch a)" };
   const prev = globalThis.repliesEnabled;
   try {
     globalThis.repliesEnabled = false;
     const want = { show: false, enabled: false, title: "", note: "", reason: "Answer in the terminal · remote replies are off" };
+    assert.strictEqual(ASK_REPLIES_OFF_REASON, want.reason, "the phone's line is today's text, named");
     assert.deepStrictEqual(answerState(ask, false, undefined), want);
     assert.deepStrictEqual(answerState(ask, true, "Bash(touch a)"), want, "expanded or not");
     // The kill switch closes the path whatever the session's own opt-in says.
@@ -562,6 +603,15 @@ test("attentionClass: the server's word wins over the client's reading, only for
   assert.strictEqual(attentionClass({ activity: "working", attention: "block" }), "block");
   assert.strictEqual(attentionClass({ activity: "waiting", need: "ask", attention: "done" }), "done");
   assert.strictEqual(attentionClass({ activity: "waiting", need: "ask", attention: "nonsense" }), "block", "an unknown word falls back to deriving");
+});
+
+test("attentionClass: a finished turn with a background task is its own word, from the server or derived", () => {
+  assert.strictEqual(attentionClass({ activity: "waiting", need: "turn", background: true, attention: "background" }), "background");
+  assert.strictEqual(attentionClass({ activity: "waiting", need: "turn", background: true }), "background", "an older payload without attention");
+  assert.strictEqual(attentionClass({ activity: "waiting", need: "turn" }), "done", "no flag, a plain finished turn");
+  assert.strictEqual(attentionClass({ activity: "waiting", need: "ask", background: true }), "block", "an ask outranks the flag");
+  assert.strictEqual(attentionClass({ exited: true, activity: "done", need: "turn", background: true }), "", "an exited session never asks");
+  assert.strictEqual(attentionClass({ activity: "working", background: true }), "");
 });
 
 test("attentionClass: an expired connection sign-in blocks even with no need on the record (older payload)", () => {

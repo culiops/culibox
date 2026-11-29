@@ -371,6 +371,26 @@ function paintReachRows(box, rows, opts) {
     }
     return v;
   };
+  // U3: an AWS row's sign-in line, then Sign in when the state needs it (calls spawnSignIn for the row's source profile).
+  const signInNodes = (s) => {
+    const line = spawnPanelEl("span", "sr-signin" + (s.tone === "warn" ? " tone-warn" : ""), "Sign-in: " + s.text);
+    // The Sign in button and its flow are the desktop's (#143): the phone says the state as text only.
+    if (!s.needsSignIn || !spawnPanelOn()) return [line];
+    const b = spawnPanelEl("button", "btn btn-sm sr-signin-btn", "Sign in");
+    b.type = "button";
+    b.setAttribute("aria-label", "Sign in to " + s.profile);
+    b.disabled = spawnSSOStarting.has(s.profile) || spawnSSOWaiting(s.profile);
+    b.onclick = () => spawnSignIn(s.profile);
+    return [line, b];
+  };
+  const signInFlow = (profile) => {
+    const state = spawnSSO.get(profile);
+    const flow = spawnPanelEl("div", "sr-ssoflow");
+    flow.append(...ssoFlowNodes(state, profile, () => spawnSignIn(profile)));
+    if (state && state.state === "gone" && state.msg) flow.append(spawnPanelEl("p", "hint", state.msg));
+    return flow;
+  };
+  const flowShown = new Set();
   const kids = [];
   if (o.title) kids.push(spawnPanelEl("div", "sr-title", o.title));
   const grid = spawnPanelEl("div", "sr-grid");
@@ -386,19 +406,29 @@ function paintReachRows(box, rows, opts) {
       k.append(uiIcon(glyph, { size: 14 }));
     }
     k.append(r.k);
-    row.append(k, value(r, "sr-v"));
+    const v = value(r, "sr-v");
+    if (r.signin) v.append(...signInNodes(r.signin));
+    row.append(k, v);
     grid.append(row);
+    // The flow of a profile signing in is drawn once, under the first row that uses it.
+    const p = r.signin && r.signin.profile;
+    if (p && spawnPanelOn() && spawnSSO.has(p) && !flowShown.has(p)) {
+      flowShown.add(p);
+      grid.append(signInFlow(p));
+    }
   }
   kids.push(grid);
   box.replaceChildren(...kids);
 }
 
-// syncSpawnPreview: everything the desktop dialog derives from the form. Called
+// syncSpawnPreview: everything the dialog derives from the form. Called
 // from the places the form already re-derives itself (profile change, tier or
-// workspace change, account change), so it never needs a poll. A no-op on mobile.
+// workspace change, account change), so it never needs a poll. The reach box is
+// the phone's too (#143); the profile list, own-login and the name placeholder are the desktop's.
 function syncSpawnPreview() {
   syncSpawnGate();
   syncSpawnCopyLine();
+  renderSpawnReach();
   const nm = $("sess-name");
   if (!spawnPanelOn()) {
     if (nm && nm.placeholder !== SPAWN_NAME_DEFAULT_PLACEHOLDER) nm.placeholder = SPAWN_NAME_DEFAULT_PLACEHOLDER;
@@ -406,7 +436,6 @@ function syncSpawnPreview() {
   }
   spawnPlistSelect();
   renderSpawnOwnLogin();
-  renderSpawnReach();
   if (nm) nm.placeholder = spawnNamePlaceholder(getCwd());
 }
 
@@ -426,18 +455,83 @@ function syncSpawnCopyLine() {
   el.hidden = inPlace || text === "";
 }
 
+// U3: the sign-in flows started from the reach box. spawnSSO maps a source profile to the state ssoPanelNodes and
+// ssoFlowNodes draw ({ st }, { state: "cmd", command } or { state: "gone", msg }); spawnSSOStarting holds the
+// profiles whose start request is out. spawnSSOGen counts dialog opens and closes: a watch or a start belongs to the
+// generation it began in, so one from a dialog that was closed, or closed and reopened inside a single poll tick,
+// never writes into the next one. spawnSSOTimers holds each live watch's interval so a close can clear it.
+const spawnSSO = new Map();
+const spawnSSOStarting = new Set();
+const spawnSSOTimers = new Set();
+let spawnSSOGen = 0;
+let spawnSSOCloseHooked = false;
+
+// spawnSSOReset: forget every flow and stop every watch. The generation moves on, so a poll still in flight when
+// this runs finds its watch not alive and never calls back.
+function spawnSSOReset() {
+  spawnSSOGen++;
+  spawnSSO.clear();
+  spawnSSOStarting.clear();
+  for (const id of spawnSSOTimers) clearInterval(id);
+  spawnSSOTimers.clear();
+}
+
+// spawnSSOWaiting: a sign-in for the profile has begun and is still in progress (its watch is running). A finished
+// one ("ok", "failed"), a host command and a gone flow are not: Sign in or Try again may start another.
+function spawnSSOWaiting(profile) {
+  const f = spawnSSO.get(profile);
+  return !!(f && f.st && f.st.state !== "ok" && f.st.state !== "failed");
+}
+
+// spawnSignIn: start the device sign-in for a source profile, the same one the Credentials screen starts, and keep
+// its progress in spawnSSO. Ignored while a start for that profile is out or its sign-in is still waiting. When the sign-in ends "ok" the flow is
+// dropped and the credentials are read again, so the row says "signed in until ..." from the host's own cache.
+async function spawnSignIn(profile) {
+  if (!spawnPanelOn()) return; // sign-in controls are the desktop's: no start, no watch on the phone
+  if (spawnSSOStarting.has(profile) || spawnSSOWaiting(profile)) return;
+  if (!spawnSSOCloseHooked) {
+    const dlg = $("spawn-modal");
+    if (dlg && dlg.addEventListener) {
+      dlg.addEventListener("close", spawnSSOReset);
+      spawnSSOCloseHooked = true;
+    }
+  }
+  const gen = spawnSSOGen;
+  spawnSSOStarting.add(profile);
+  renderSpawnReach();
+  const r = await ssoSourceStart(profile);
+  if (gen !== spawnSSOGen) return;
+  spawnSSOStarting.delete(profile);
+  if (r.error) {
+    spawnSSO.set(profile, { state: "gone", msg: awsErrText(r.error) });
+  } else {
+    spawnSSO.set(profile, r);
+    if (r.st) {
+      const id = ssoSourceWatch(profile, {
+        alive: () => gen === spawnSSOGen,
+        onState: (v) => { spawnSSO.set(profile, v); renderSpawnReach(); },
+        // Repaint now: if the re-read fails, the stale "Signed in as" card must not stay.
+        onEnd: (s) => { if (s === "ok") { spawnSSO.delete(profile); renderSpawnReach(); spawnCredsRefetch(); } },
+        onStop: (t) => spawnSSOTimers.delete(t),
+      });
+      spawnSSOTimers.add(id);
+    }
+  }
+  renderSpawnReach();
+}
+
 // spawnPanelOpen: the dialog is about to show. Build the list, paint the box from
 // what is known, then fetch the credential state (store lock, elevate windows)
 // and repaint. A failed or stale read leaves the box as it was: never throws.
 function spawnPanelOpen() {
+  spawnSSOReset();
   syncSpawnPreview();
+  spawnCredsRefetch(); // the phone's reach box has a Store row too
   if (!spawnPanelOn()) return;
   renderSpawnPlist();
-  spawnCredsRefetch();
 }
 
 async function spawnCredsRefetch() {
-  if (!spawnPanelOn()) return;
   const seq = ++spawnCredsSeq;
   let got = null;
   try {

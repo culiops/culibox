@@ -310,3 +310,32 @@ func TestAWSStatusConnectionElevationAndSSOState(t *testing.T) {
 		t.Fatalf("an inactive window marked a connection: %s", raw)
 	}
 }
+
+func TestAWSStatusConnectionSignInForTheBrowserOnly(t *testing.T) {
+	ad := connAdapter(connSessionInfo())
+	until := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
+	ad.SignIn = func(string) map[string]broker.SignIn {
+		return map[string]broker.SignIn{"sbx-a": {State: broker.SignedIn, Until: until}}
+	}
+	raw := func(cookie bool) string {
+		st, _ := ad.AWSStatusFor("claude-5", cookie)
+		b, _ := json.Marshal(st)
+		return string(b)
+	}
+	if !strings.Contains(raw(true), `"signin":{"state":"signed_in","until":"2026-11-28T12:00:00Z"}`) {
+		t.Fatalf("browser reply: %s", raw(true))
+	}
+	if strings.Count(raw(true), `"signin"`) != 1 {
+		t.Fatalf("only the connection the map names carries a state: %s", raw(true))
+	}
+	if strings.Contains(raw(false), `"signin"`) {
+		t.Fatal("a token caller never gets the sign-in state")
+	}
+	// A read with no expiry leaves "until" out.
+	ad.SignIn = func(string) map[string]broker.SignIn {
+		return map[string]broker.SignIn{"sbx-b": {State: broker.SignInExpired}}
+	}
+	if got := raw(true); !strings.Contains(got, `"signin":{"state":"expired"}`) {
+		t.Fatalf("no until: %s", got)
+	}
+}

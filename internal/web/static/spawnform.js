@@ -122,6 +122,117 @@ function effectiveBypass(profile, options) {
     || o[BYPASS_OPTION_KEY] === true);
 }
 
+// Per-profile memory of the last Start (U2). Pure: no DOM, no storage; app.js reads and writes the string. What a spawn carries
+// forward is a widening decision, so the rules below never carry a choice that lets the agent do more than the profile's own.
+const SPAWN_CHOICES_KEY = "agent-box:spawnChoices";
+const SPAWN_CHOICES_MAX = 20;
+const SPAWN_CARRY_KEYS = ["model", "effort", "effortLevel"];
+// PERM_MODE_RANK: what the agent may do without asking, least to most (the founder-approved PERM_MODE_LINES).
+const PERM_MODE_RANK = { plan: 0, manual: 1, acceptEdits: 2, auto: 3, bypassPermissions: 4 };
+
+const carryHasOwn = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
+const carryIsObject = (v) => !!v && typeof v === "object" && !Array.isArray(v);
+const carryKeepValues = (options) => {
+  const out = {};
+  if (!carryIsObject(options)) return out;
+  for (const k of Object.keys(options)) if (typeof options[k] === "boolean" || typeof options[k] === "string") out[k] = options[k];
+  return out;
+};
+
+// spawnChoicesRead: the stored string as a store. Anything but the v1 shape is an empty store; an entry that is not
+// { t: number, options: object, account: string } is dropped, and so is an option value that is not a bool or a string.
+function spawnChoicesRead(raw) {
+  const empty = () => ({ v: 1, profiles: {} });
+  let data;
+  try { data = JSON.parse(raw); } catch (e) { return empty(); }
+  if (!carryIsObject(data) || data.v !== 1 || !carryIsObject(data.profiles)) return empty();
+  const store = empty();
+  for (const name of Object.keys(data.profiles)) {
+    const e = data.profiles[name];
+    if (!carryIsObject(e) || typeof e.t !== "number" || !isFinite(e.t) || !carryIsObject(e.options) || typeof e.account !== "string") continue;
+    store.profiles[name] = { t: e.t, options: carryKeepValues(e.options), account: e.account };
+  }
+  return store;
+}
+
+// spawnChoicesRecord: a new store with this Start as the profile's entry. Past SPAWN_CHOICES_MAX profiles the oldest goes.
+function spawnChoicesRecord(store, agent, options, account, nowMs) {
+  const profiles = Object.assign({}, store && carryIsObject(store.profiles) ? store.profiles : {});
+  profiles[agent] = { t: nowMs, options: carryKeepValues(options), account: typeof account === "string" ? account : "" };
+  const names = Object.keys(profiles);
+  if (names.length > SPAWN_CHOICES_MAX) {
+    names.sort((a, b) => profiles[a].t - profiles[b].t);
+    for (const n of names.slice(0, names.length - SPAWN_CHOICES_MAX)) delete profiles[n];
+  }
+  return { v: 1, profiles };
+}
+
+// permModeWidens: would `last` let the agent do more than the profile default `def`? True unless last is a known mode ranked at or
+// below def. An empty def is the agent's own default, at least Manual. A def the rank does not know ranks below everything,
+// so only the same value gets through (the caller checks that first).
+function permModeWidens(last, def) {
+  if (!carryHasOwn(PERM_MODE_RANK, last)) return true;
+  const rankDef = carryHasOwn(PERM_MODE_RANK, def) ? PERM_MODE_RANK[def] : def === "" ? PERM_MODE_RANK.manual : -1;
+  return PERM_MODE_RANK[last] > rankDef;
+}
+
+// acctBringsPersonal: the account mounts the personal config bundle (skills, MCP servers): the default account, or one set
+// inherit_personal (session.go and launcher.go).
+function acctBringsPersonal(name, accounts) {
+  if (name === "default") return true;
+  return (Array.isArray(accounts) ? accounts : []).some((a) => !!a && a.name === name && a.inherit_personal === true);
+}
+
+// spawnCarryPlan: what of the profile's last Start to put back in the form. `entry` is { options, account }; `dropped` is what
+// would have widened the run, for spawnCarryNote. A value the profile no longer offers is dropped without a word.
+function spawnCarryPlan(entry, profile, accounts) {
+  const e = entry || {};
+  const last = carryIsObject(e.options) ? e.options : {};
+  const defs = Array.isArray(profile && profile.options) ? profile.options : [];
+  const plan = { options: {}, account: undefined, dropped: [] };
+  const defOf = (key) => defs.find((o) => o && o.key === key);
+  const offers = (o, v) => !!o && o.type === "enum" && typeof v === "string" && v !== "" && Array.isArray(o.choices) && o.choices.includes(v);
+
+  for (const k of SPAWN_CARRY_KEYS) {
+    if (offers(defOf(k), last[k])) plan.options[k] = last[k];
+  }
+
+  const modeDef = defOf(PERM_MODE_KEY);
+  const lastMode = last[PERM_MODE_KEY];
+  if (offers(modeDef, lastMode)) {
+    const legacyKey = profile.legacy_bypass_key;
+    const legacyDef = legacyKey ? defOf(legacyKey) : undefined;
+    const cur = { [PERM_MODE_KEY]: modeDef.value };
+    if (legacyKey) cur[legacyKey] = legacyDef ? legacyDef.value : undefined;
+    const def = effectiveMode(cur, legacyKey);
+    if (lastMode !== def) {
+      if (!permModeWidens(lastMode, def)) plan.options[PERM_MODE_KEY] = lastMode;
+      else plan.dropped.push({ label: "Permission mode", value: permModeLabel(lastMode) });
+    }
+  }
+
+  for (const o of defs) {
+    if (o && o.type === "bool" && last[o.key] === true && o.value !== true) plan.dropped.push({ label: o.label || o.key, value: "on" });
+  }
+
+  if (profile && profile.claude) {
+    const own = profile.account || "default";
+    const acct = e.account;
+    const known = acct === "default" || (Array.isArray(accounts) ? accounts : []).some((a) => !!a && a.name === acct);
+    if (typeof acct === "string" && acct !== "" && acct !== own && known) {
+      if (acctBringsPersonal(acct, accounts) && !acctBringsPersonal(own, accounts)) plan.dropped.push({ label: "Agent account", value: acct });
+      else plan.account = acct;
+    }
+  }
+  return plan;
+}
+
+// spawnCarryNote: the one line under the form for what spawnCarryPlan left out; "" for none.
+function spawnCarryNote(dropped) {
+  if (!Array.isArray(dropped) || dropped.length === 0) return "";
+  return "Not carried over from your last start: " + dropped.map((d) => d.label + " " + d.value).join(", ") + ". Choose again if this session needs it.";
+}
+
 // critRmView: the critical-rm row for the card picked. Hidden off a box; dimmed unless the run is in bypass; otherwise the
 // line for a clone (plain) or in place (strong). `where` is spawnWhere().
 function critRmView(where, bypass) {
@@ -326,5 +437,6 @@ if (typeof module !== "undefined" && module.exports) {
     runtimeSegChoices, spawnPayload, spawnPrefill, isSubmitHotkey, spawnProgressText, spawnSubmitLabel, spawnFootHint,
     PLIST_SEARCH_MIN, profileMatches,
     PERM_MODE_KEY, BYPASS_MODE, CRIT_RM_KEY, PERM_MODE_LABELS, PERM_MODE_LINES, CRIT_RM_COPY, permModeLabel, permModeLine, enumOwnsLegacyBypass, isLegacyBypassDef, legacyBypassKeyFromDefs, legacyKeysOwnedByEnum, optionDefApplies, effectiveMode, effectiveBypass, critRmView,
+    SPAWN_CHOICES_KEY, SPAWN_CHOICES_MAX, SPAWN_CARRY_KEYS, PERM_MODE_RANK, spawnChoicesRead, spawnChoicesRecord, permModeWidens, acctBringsPersonal, spawnCarryPlan, spawnCarryNote,
   };
 }

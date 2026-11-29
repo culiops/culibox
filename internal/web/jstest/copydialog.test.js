@@ -5,7 +5,8 @@ const test = require("node:test");
 const assert = require("node:assert");
 const {
   copyDialogModel, cdEstimateBody, cdMergeFree, cdChangesLine, cdRefusalFromCheck, cdSavedDoc, cdIsInplaceHistory, cdSaveWithAck, cdSaveWithAcks, cdIsMergeHomeAck, cdMergeHomeDialog, cdSizeLine,
-  CD_NOT_SEE, CD_LFS, CD_NO_DISK, CD_FOLDER_FIRST, CD_HOME, CD_HOME_UNKNOWN, CD_ACK_LABEL, CD_BUILT_IN, CD_CONFIG, CD_SHELL, CD_BODY,
+  cdKeepsProfile, cdNewProfileName, cdNewProfileDir, cdNewProfileDoc, cdNewProfileLine, cdAlreadyLine,
+  CD_NOT_SEE, CD_LFS, CD_NO_DISK, CD_HOME, CD_HOME_UNKNOWN, CD_ACK_LABEL, CD_BODY, CD_NAME_MAX,
 } = require("../static/copydialog.js");
 
 const MB = 1 << 20;
@@ -53,18 +54,6 @@ test("not enough free disk: said, and no conversion", () => {
   assert.strictEqual(CD_NO_DISK, "Not enough free disk");
 });
 
-test("a profile folder outside the repo must be set to the repo first; the repo itself or inside it is fine", () => {
-  const out = copyDialogModel(refusal, est, { ...plain, default_cwd: "/home/u/elsewhere" }, { home });
-  assert.strictEqual(out.canConvert, false);
-  assert.ok(out.lines.includes(CD_FOLDER_FIRST));
-  assert.strictEqual(CD_FOLDER_FIRST, "Set this profile's folder to the repo first.");
-  assert.strictEqual(copyDialogModel(refusal, est, { ...plain, default_cwd: "/home/u/repo" }, { home }).canConvert, true);
-  assert.strictEqual(copyDialogModel(refusal, est, { ...plain, default_cwd: "~/repo/pkg/" }, { home }).canConvert, true);
-  assert.strictEqual(copyDialogModel(refusal, est, { ...plain, default_cwd: "" }, { home }).canConvert, true);
-  // A sibling that only shares a name prefix is outside.
-  assert.strictEqual(copyDialogModel(refusal, est, { ...plain, default_cwd: "/home/u/repo2" }, { home }).canConvert, false);
-});
-
 test("the server's git_home verdict decides: a home repo is never converted, whatever the page's own home says", () => {
   const m = copyDialogModel({ ...refusal, git_home: true, inside: true }, est, plain, { home });
   assert.strictEqual(m.canConvert, false);
@@ -87,12 +76,118 @@ test("a refusal without git_home (an older server) is not converted", () => {
   assert.deepStrictEqual(m.lines, [CD_HOME_UNKNOWN]);
 });
 
-test("a profile that already makes copies of another repo is not converted; the same repo or none is", () => {
-  const other = copyDialogModel(refusal, est, { ...plain, clone_of: "/home/u/other", default_cwd: "" }, { home });
-  assert.strictEqual(other.canConvert, false);
-  assert.ok(other.lines.includes("This profile already makes private copies of /home/u/other. Use a separate profile for this repo."));
-  assert.strictEqual(copyDialogModel(refusal, est, { ...plain, clone_of: "~/repo/" }, { home }).canConvert, true);
-  assert.strictEqual(copyDialogModel(refusal, est, { ...plain, clone_of: "" }, { home }).canConvert, true);
+const KEEP = [
+  [{ ...plain, editable: false, source: "builtin" }, {}],
+  [{ ...plain, editable: false, source: "config" }, {}],
+  [{ name: "zsh" }, { profileName: "zsh", shellProfile: "zsh" }],
+  [{ ...plain, runtime: "host" }, {}],
+  [{ ...plain, clone_of: "/home/u/other" }, {}],
+  [{ ...plain, default_cwd: "/home/u/elsewhere" }, {}],
+];
+
+test("cdKeepsProfile: the profiles a conversion must not change", () => {
+  for (const [p, ctx] of KEEP) assert.strictEqual(cdKeepsProfile(refusal, p, { home, ...ctx }), true, JSON.stringify(p));
+  for (const p of [plain, { ...plain, default_cwd: "/home/u/repo/sub" }, { ...plain, clone_of: "/home/u/repo" }, { ...plain, editable: true, source: "runtime" }])
+    assert.strictEqual(cdKeepsProfile(refusal, p, { home }), false, JSON.stringify(p));
+});
+
+test("cdKeepsProfile boundaries: a sibling that shares a name prefix is elsewhere, ~ forms are inside, empty fields are not a reason", () => {
+  const keeps = (p, ctx) => cdKeepsProfile(refusal, { ...plain, ...p }, { home, ...ctx });
+  // /home/u/repo2 is NOT inside /home/u/repo: a profile with that folder or that clone_of keeps its settings
+  assert.strictEqual(keeps({ default_cwd: "/home/u/repo2" }), true);
+  assert.strictEqual(keeps({ default_cwd: "/home/u/repo2/pkg" }), true);
+  assert.strictEqual(keeps({ clone_of: "/home/u/repo2" }), true);
+  // the repo itself, a folder in it, trailing slashes and the ~ form are inside
+  assert.strictEqual(keeps({ default_cwd: "/home/u/repo" }), false);
+  assert.strictEqual(keeps({ default_cwd: "/home/u/repo/" }), false);
+  assert.strictEqual(keeps({ default_cwd: "~/repo/pkg/" }), false);
+  assert.strictEqual(keeps({ default_cwd: "~/repo" }), false);
+  assert.strictEqual(keeps({ clone_of: "~/repo" }), false);
+  assert.strictEqual(keeps({ clone_of: "/home/u/repo/" }), false);
+  // without a home the ~ form cannot be told apart from the repo: it is elsewhere, so the profile is kept (the safe side)
+  assert.strictEqual(cdKeepsProfile(refusal, { ...plain, default_cwd: "~/repo/pkg/" }, {}), true);
+  // empty or blank fields say nothing
+  for (const v of ["", "   ", undefined, null]) {
+    assert.strictEqual(keeps({ default_cwd: v }), false, "default_cwd " + JSON.stringify(v));
+    assert.strictEqual(keeps({ clone_of: v }), false, "clone_of " + JSON.stringify(v));
+  }
+  assert.strictEqual(keeps({ default_cwd: "", clone_of: "" }), false);
+});
+
+test("a kept profile gets a new profile: Start goes on, the body names it and says the source stays", () => {
+  for (const [p, ctx] of KEEP) {
+    const m = copyDialogModel(refusal, est, p, { home, newName: "claude-repo", ...ctx });
+    const src = ctx.profileName || p.name;
+    assert.strictEqual(m.canConvert, true, JSON.stringify(p));
+    assert.strictEqual(m.newProfile, "claude-repo");
+    assert.strictEqual(m.body, CD_BODY + " " + cdNewProfileLine(src, "claude-repo", "/home/u/repo"));
+    assert.ok(!m.lines.some((l) => /Duplicate it|switch the profile to Box|separate profile|folder to the repo first|use another profile/.test(l)), m.lines.join("|"));
+  }
+  assert.strictEqual(cdNewProfileLine("claude", "claude-repo", "/home/u/repo"),
+    "This makes a new profile, claude-repo, with the settings of claude, that works on private copies of /home/u/repo. claude is not changed.");
+});
+
+test("a kept profile with no new name (an older caller) is not converted; not enough disk still stops it", () => {
+  const cfg = { ...plain, editable: false, source: "config" };
+  assert.strictEqual(copyDialogModel(refusal, est, cfg, { home }).canConvert, false);
+  assert.strictEqual(copyDialogModel(refusal, est, cfg, { home }).newProfile, "");
+  assert.strictEqual(copyDialogModel(refusal, { ...est, enough: false }, cfg, { home, newName: "claude-repo" }).canConvert, false);
+});
+
+test("a convertible profile is changed as before: no new profile", () => {
+  const m = copyDialogModel(refusal, est, plain, { home, profileName: "claude", newName: "ignored" });
+  assert.strictEqual(m.newProfile, "");
+  assert.strictEqual(m.body, CD_BODY + " " + cdChangesLine("claude", "/home/u/repo"));
+  // Not enough disk is no block on the profile: the change is still what Start would do once there is room.
+  assert.strictEqual(copyDialogModel(refusal, { ...est, enough: false }, plain, { home }).body, CD_BODY + " " + cdChangesLine("claude", "/home/u/repo"));
+});
+
+test("the profiles that already copy this repo are named in a kept profile's dialog", () => {
+  const m = copyDialogModel(refusal, est, { ...plain, editable: false, source: "config" }, { home, newName: "claude-repo-2", repoProfiles: ["claude-repo"] });
+  assert.ok(m.lines.includes(cdAlreadyLine(["claude-repo"])));
+  assert.strictEqual(cdAlreadyLine(["a", "b"]), "Already working on private copies of this repo: a, b. Pick one of them in New session to use its copy.");
+  assert.ok(!copyDialogModel(refusal, est, plain, { home, repoProfiles: ["x"] }).lines.includes(cdAlreadyLine(["x"])), "only when a new profile would be made");
+});
+
+test("cdNewProfileName: <source>-<repo folder>, a clean copy-folder name, at most 24 bytes, unique", () => {
+  assert.strictEqual(CD_NAME_MAX, 24);
+  const cases = [
+    ["claude", "/home/u/payments-api", [], "claude-payments-api"],
+    ["claude", "/home/u/payments-api", ["claude-payments-api"], "claude-payments-api-2"],
+    ["claude", "/home/u/payments-api", ["claude-payments-api", "claude-payments-api-2"], "claude-payments-api-3"],
+    ["claude", "/home/u/My Repo!", [], "claude-My-Repo"],
+    ["claude", "/home/u/.dotfiles", [], "claude-dotfiles"],
+    ["claude copy", "/w/x", [], "claude-copy-x"],
+    ["claude", "/w/日本", [], "claude-copy"],
+    ["日本", "/w/x", [], "profile-x"],
+    ["claude", "/w/an-extremely-long-repository-name", [], "claude-an-extremely-long"],
+    ["claude", "/w/an-extremely-long-repository-name", ["claude-an-extremely-long"], "claude-an-extremely-lo-2"],
+  ];
+  for (const [src, repo, taken, want] of cases) {
+    const got = cdNewProfileName(src, repo, taken);
+    assert.strictEqual(got, want, src + " " + repo);
+    assert.match(got, /^[A-Za-z0-9_][A-Za-z0-9._-]{0,23}$/);
+  }
+});
+
+test("cdNewProfileDir: the server's suggested folder with the new name, unique among the profiles' folders", () => {
+  assert.strictEqual(cdNewProfileDir("/home/u/box-clones/claude", "claude-repo", []), "/home/u/box-clones/claude-repo");
+  assert.strictEqual(cdNewProfileDir("/home/u/box-clones/claude/", "claude-repo", ["/home/u/box-clones/claude-repo"]), "/home/u/box-clones/claude-repo-2");
+  assert.strictEqual(cdNewProfileDir("", "claude-repo", []), "");
+  assert.strictEqual(cdNewProfileDir("/home/u/box-clones/claude", "", []), "");
+});
+
+test("cdNewProfileDoc: the source as Duplicate copies it, on Box, a private copy of this repo; its clone settings for another repo stay behind", () => {
+  const src = { name: "claude", bin: "claude", rev: "r1", schema: "s1", account: "claude-box", options: { model: "opus" }, runtime: "box",
+    aws_connections: ["dev"], clone_of: "/home/u/other", default_cwd: "/home/u/box-clones/claude", clone_share: ["CLAUDE.md"], clone_no_auto_return: true, clone_merge_home: true };
+  const out = cdNewProfileDoc(src, "claude-repo", "/home/u/repo", "/home/u/box-clones/claude-repo", false);
+  assert.deepStrictEqual(out, { name: "claude-repo", bin: "claude", account: "claude-box", options: { model: "opus" }, runtime: "box",
+    aws_connections: ["dev"], clone_of: "/home/u/repo", default_cwd: "/home/u/box-clones/claude-repo" });
+  assert.strictEqual(src.clone_merge_home, true, "the source doc is not mutated");
+  assert.strictEqual(cdNewProfileDoc({ name: "h", bin: "bash", runtime: "host" }, "h-repo", "/r", "/c", false).runtime, "box", "a Host source becomes a Box profile");
+  const acked = cdNewProfileDoc(src, "n", "/r", "/c", true);
+  assert.strictEqual(acked.ack_inplace_history, true);
+  assert.ok(!("ack_merge_home" in acked));
 });
 
 test("no estimate yet or a refused one: nothing to convert with, and the error is said", () => {
@@ -110,12 +205,6 @@ test("needsAck follows the server asking for the history confirmation", () => {
   assert.strictEqual(copyDialogModel(refusal, est, plain, { home, ackAsked: true }).needsAck, true);
   assert.strictEqual(copyDialogModel(refusal, est, plain, { home }).needsAck, false);
   assert.strictEqual(CD_ACK_LABEL, "The .git folder here existed before any box ran in this folder.");
-});
-
-test("a profile saved as Host is not converted behind the user's back", () => {
-  const m = copyDialogModel(refusal, est, { ...plain, runtime: "host" }, { home });
-  assert.strictEqual(m.canConvert, false);
-  assert.ok(m.lines.includes("This profile runs on Host. A private copy runs in a box: switch the profile to Box first."));
 });
 
 test("cdEstimateBody: a full estimate first; once the repo is measured, the free space alone against its sizes", () => {
@@ -137,41 +226,6 @@ test("the dialog body names the profile it changes and what it does from now on"
   assert.strictEqual(m.body, CD_BODY + " " + cdChangesLine("claude", "/home/u/repo"));
   assert.strictEqual(copyDialogModel(refusal, est, plain, { home }).body, m.body, "the profile's own name when none is given");
   assert.strictEqual(copyDialogModel({ ...refusal, worktree: true }, est, plain, { home }).body, "", "nothing is changed for a worktree");
-});
-
-// #371 N-3: a profile that cannot be changed is not told it will be.
-test("a blocked profile's dialog does not say it changes the profile", () => {
-  for (const [p, ctx] of [
-    [{ ...plain, editable: false, source: "builtin" }, {}],
-    [{ ...plain, runtime: "host" }, {}],
-    [{ ...plain, clone_of: "/home/u/other" }, {}],
-    [{ ...plain, default_cwd: "/elsewhere" }, {}],
-    [{ name: "zsh" }, { shellProfile: "zsh" }],
-  ]) {
-    const m = copyDialogModel(refusal, est, p, { home, ...ctx });
-    assert.strictEqual(m.canConvert, false, JSON.stringify(p));
-    assert.strictEqual(m.body, CD_BODY, JSON.stringify(p));
-  }
-  // Not enough disk is no block on the profile: the change is still what Start would do once there is room.
-  assert.strictEqual(copyDialogModel(refusal, { ...est, enough: false }, plain, { home }).body, CD_BODY + " " + cdChangesLine("claude", "/home/u/repo"));
-});
-
-test("the quick-shell profile is never converted: every later + Shell would open in the copy", () => {
-  const m = copyDialogModel(refusal, est, { name: "zsh" }, { home, profileName: "zsh", shellProfile: "zsh" });
-  assert.strictEqual(m.canConvert, false);
-  assert.ok(m.lines.includes(CD_SHELL), JSON.stringify(m.lines));
-  assert.strictEqual(copyDialogModel(refusal, est, plain, { home, profileName: "claude", shellProfile: "zsh" }).canConvert, true);
-  assert.strictEqual(copyDialogModel(refusal, est, plain, { home, profileName: "claude", shellProfile: "" }).canConvert, true);
-});
-
-test("a profile that cannot be edited: built in, or defined in the config file, each said as it is", () => {
-  const b = copyDialogModel(refusal, est, { ...plain, editable: false, source: "builtin" }, { home });
-  assert.strictEqual(b.canConvert, false);
-  assert.ok(b.lines.includes(CD_BUILT_IN) && !b.lines.includes(CD_CONFIG));
-  const c = copyDialogModel(refusal, est, { ...plain, editable: false, source: "config" }, { home });
-  assert.strictEqual(c.canConvert, false);
-  assert.ok(c.lines.includes(CD_CONFIG) && !c.lines.includes(CD_BUILT_IN));
-  assert.match(CD_CONFIG, /defined in the config file/);
 });
 
 test("cdRefusalFromCheck: a workspace check of a git folder as the refusal the dialog reads, with the server's suggestion and home verdict", () => {
@@ -404,13 +458,16 @@ test("the dialog names the profile it changes, and has a warning strip only for 
   await noted;
 });
 
-test("the quick-shell profile is blocked in the dialog itself (window.shellProfile)", async () => {
+test("a kept profile's dialog (the quick-shell one): the location is the new profile's folder, Start comes on once the copy fits", async () => {
   const pg = cdPage();
   pg.box.window.shellProfile = "zsh";
-  const done = pg.box.copyDialogAsk(refusal, { profile: { name: "zsh" }, profileName: "zsh", home });
+  const done = pg.box.copyDialogAsk(refusal, { profile: { name: "zsh" }, profileName: "zsh", home, newName: "zsh-repo", newDir: "/home/u/box-clones/zsh-repo" });
+  assert.strictEqual(pg.asks[0].opts.value, "/home/u/box-clones/zsh-repo");
+  assert.deepStrictEqual(pg.calls[0].body, { of: "/home/u/repo", dir: "/home/u/box-clones/zsh-repo" });
+  assert.ok(pg.asks[0].opts.body.endsWith(cdNewProfileLine("zsh", "zsh-repo", "/home/u/repo")));
   pg.calls[0].resolve(est);
   await pg.settle();
-  assert.strictEqual(pg.els["ask-ok"].disabled, true);
+  assert.strictEqual(pg.els["ask-ok"].disabled, false);
   pg.asks[0].resolve({ outcome: "cancel", value: "" });
   await done;
 });

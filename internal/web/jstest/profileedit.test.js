@@ -850,3 +850,14 @@ test("mergeBlock workspace: an ack left from an earlier save is not carried into
   const again = pfvMergeBlock(acked, "workspace", { mode: "copy", folder: "/src/repo", copyDir: plain.default_cwd, mergeHome: true });
   assert.strictEqual("ack_merge_home" in again, false);
 });
+
+test("save error github_not_installed names the owner and carries the install link only when it has the right shape", () => {
+  const body = { error: "x", code: "github_not_installed", field: "github.owners[1].owner", owner: "acme", install_url: "https://github.com/apps/cb/installations/new" };
+  const text = "The GitHub App is not installed on acme; install it, then save again.";
+  assert.deepStrictEqual(pfvSaveError(400, body), { kind: "field", block: "cloud", field: "github.owners[1].owner", text, href: "https://github.com/apps/cb/installations/new" });
+  for (const url of ["javascript:x", "https://github.com.evil/apps/cb/installations/new", undefined]) {
+    assert.deepStrictEqual(pfvSaveError(400, Object.assign({}, body, { install_url: url })), { kind: "field", block: "cloud", field: "github.owners[1].owner", text, href: "" });
+  }
+  // Other field refusals carry no href.
+  assert.ok(!("href" in pfvSaveError(400, { error: "x", field: "aws_connections[0]" })));
+});

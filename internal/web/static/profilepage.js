@@ -428,10 +428,25 @@ function pfvDrawBranches(notHome, rows) {
   const chip = pfvMk("span", "pfv-nh-chip", notHome.label);
   if (notHome.title) chip.setAttribute("title", notHome.title);
   box.append(chip);
+  // One button brings every branch a plain return can. It only fast-forwards: a branch the host moved on stays not home
+  // (not-ff) and keeps its typed command below.
+  if (notHome.bring) {
+    const go = pfvMk("button", "btn btn-sm pfv-nh-act", "Bring work home now");
+    go.type = "button";
+    go.onclick = () => cameHomeBringHome(notHome.name, go);
+    box.append(go);
+  }
   for (const r of rows) {
     const nr = pfvMk("div", "pfv-nh-row");
     nr.append(pfvMk("span", "pfv-nh-why", r.scope));
     if (r.fix) nr.append(pfvMk("span", "pfv-nh-fix", r.fix));
+    if (r.act === "command" && r.cmd) {
+      const copy = pfvMk("button", "btn btn-ghost btn-sm", "Copy command");
+      copy.type = "button";
+      copy.setAttribute("aria-label", "Copy the command for box/" + r.name);
+      copy.onclick = () => cameHomeCopy(r.cmd);
+      nr.append(copy);
+    }
     if (r.sub) nr.append(pfvMk("span", "pfv-nh-detail", r.sub));
     box.append(nr);
   }
@@ -606,7 +621,8 @@ function pfvRender() {
   if (pfvState.created !== "" && pfvState.created === pfvState.name) kids.push(pfvNextSteps(rv));
   kids.push(heading, ...pfvDrawSheets(rv, known));
   // What boxes keep for this profile (keptview.js): drawn from what was last fetched, refreshed by pfvShow.
-  kids.push(keptHost(pfvState.name));
+  // Before it, what came home from a private copy (camehome.js): empty for a profile that is not one.
+  kids.push(cameHomeHost(pfvState.name), keptHost(pfvState.name));
   root.replaceChildren(...kids);
   pfvMenu = null;
   pfvDrawn = pfvKey();
@@ -741,6 +757,7 @@ async function pfvShow(name) {
   if (same) pfvRefresh();
   else pfvRender();
   keptReload(pick);
+  cameHomeReload(pick);
 }
 
 // pfvNextAfter: the profile to show once `name` is gone: the one after it in list order,
@@ -1666,6 +1683,22 @@ function pfvFerr(rec, key) {
   return e.text;
 }
 
+// pfvFerrHref: the link a refusal for a field carries (the install page of a GitHub App that is not installed), "" for none. Only a link
+// in the App install page's shape is ever drawn (ghInstallURLOK): the save error already checked it, and this is the second check.
+function pfvFerrHref(rec, key) {
+  const e = rec.ferrs.find((x) => pfvFieldIs(x.field, key));
+  return e && typeof e.href === "string" && ghInstallURLOK(e.href) ? e.href : "";
+}
+
+// pfvInstallLink: the "Install on GitHub" link, opened in a new tab. href passed ghInstallURLOK.
+function pfvInstallLink(href) {
+  const a = pfvMk("a", "lnk", "Install on GitHub");
+  a.href = href;
+  a.target = "_blank";
+  a.rel = "noopener noreferrer";
+  return a;
+}
+
 // pfvFieldBox: a label, the control, and under it the hint, or in its place the refusal for errKey
 // (the control then wears the error border). tag "fieldset" for a group of controls. w.clear() takes the
 // refusal away in place (the hint comes back) for a control that changes without the form being drawn
@@ -1681,7 +1714,8 @@ function pfvFieldBox(rec, errKey, label, control, hint, tag) {
     control.classList.toggle("pfv-bad", err !== "");
     if (err === "" && hints.length === 0) {
       pfvOk(control);
-      if (below) below.hidden = true;
+      // Hidden and emptied: a refusal's link is not left behind for a screen reader or a Tab.
+      if (below) { below.hidden = true; below.replaceChildren(); }
       return;
     }
     if (!below) {
@@ -1691,9 +1725,11 @@ function pfvFieldBox(rec, errKey, label, control, hint, tag) {
     below.hidden = false;
     below.className = err ? "pfv-ferr" : "pfv-hint";
     below.replaceChildren(...(err ? [err] : hints));
+    if (err && href) below.append(" ", pfvInstallLink(href));
     if (err) pfvBad(rec, control, below);
     else pfvOk(control);
   };
+  const href = pfvFerrHref(rec, errKey);
   paint(pfvFerr(rec, errKey));
   w.clear = () => {
     rec.ferrs = rec.ferrs.filter((e) => !pfvFieldIs(e.field, errKey));
@@ -2353,11 +2389,11 @@ function pfvShowError(err, fromId) {
     from.top = { kind: r.kind, text: r.text };
   } else if (model && r.block !== from.id) {
     const rec = pfvOpenRepair(r.block);
-    rec.ferrs = [{ field: r.field, text: r.text }];
+    rec.ferrs = [{ field: r.field, text: r.text, href: r.href }];
     const head = /^[^.[\]]+/.exec(r.field);
     from.top = { kind: "repair", target: r.block, text: "Not saved: " + (PFV_THING.get(head ? head[0] : "") || "a setting") + " in " + model.label + " needs a fix first." };
   } else if (model) {
-    from.ferrs = [{ field: r.field, text: r.text }];
+    from.ferrs = [{ field: r.field, text: r.text, href: r.href }];
   } else {
     from.top = { kind: "error", text: r.text };
   }

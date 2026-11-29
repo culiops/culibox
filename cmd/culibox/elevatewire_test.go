@@ -520,14 +520,6 @@ func TestSignInCommandOnlyForAValidProfile(t *testing.T) {
 	if st, ok := e.ssoStatus("aws-1"); ok && st.Command != "" {
 		t.Errorf("status carries %q for an invalid profile", st.Command)
 	}
-	for _, p := range []string{"-x", "a b", "a$(b)", ""} {
-		if hostLoginCommand(p) != "" {
-			t.Errorf("hostLoginCommand(%q) built a command", p)
-		}
-	}
-	if hostLoginCommand("sandbox-admin") != "aws sso login --profile sandbox-admin" {
-		t.Error("a valid profile must build the command")
-	}
 }
 
 // GET .../aws polls grantContext every 3 s during a sign-in: it must not list
@@ -617,5 +609,63 @@ func TestConnectionBoundSessionElevatesPerConnection(t *testing.T) {
 	}
 	if _, err := e.Drop("c-1", broker.CredCookie); err != nil {
 		t.Errorf("Drop: %v", err)
+	}
+}
+
+func TestSignInByConnReadsTheRecordedProfiles(t *testing.T) {
+	var asked []string
+	s := boundSess("aws-1")
+	s.AWS = nil
+	conn := func(name, prof, mode string) config.AWSConnection {
+		return config.AWSConnection{Name: name, AWSBinding: config.AWSBinding{SourceProfile: prof, Mode: mode}}
+	}
+	s.AWSConns = []config.AWSConnection{conn("a", "corp", ""), conn("b", "corp", ""), conn("d", "corp", config.AWSModeSSODirect), conn("bad", "-x", "")}
+	until := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
+	e := elevationService{get: func(id string) (*session.Session, bool) { return s, id == "aws-1" },
+		signIn: func(_ context.Context, p string, direct bool, _ time.Time) broker.SignIn {
+			asked = append(asked, fmt.Sprintf("%s/%v", p, direct))
+			return broker.SignIn{State: broker.SignedIn, Until: until}
+		}}
+	got := e.signInByConn("aws-1")
+	if len(got) != 3 || got["a"].Until != until || got["b"].Until != until || got["d"].State != broker.SignedIn {
+		t.Fatalf("got %v", got)
+	}
+	if _, ok := got["bad"]; ok {
+		t.Fatal("an invalid recorded profile name is never read")
+	}
+	if !slices.Equal(asked, []string{"corp/false", "corp/true"}) {
+		t.Fatalf("reads %v, want one per (profile, direct)", asked)
+	}
+	if e.signInByConn("other") != nil {
+		t.Fatal("an unknown session id gets nothing")
+	}
+}
+
+func TestSignInByConnIsNilForExitedOrLegacySessions(t *testing.T) {
+	fail := func(context.Context, string, bool, time.Time) broker.SignIn {
+		t.Fatal("no read")
+		return broker.SignIn{}
+	}
+	legacy := boundSess("aws-1") // the legacy inline binding
+	e := elevationService{get: func(string) (*session.Session, bool) { return legacy, true }, signIn: fail}
+	if e.signInByConn("aws-1") != nil {
+		t.Fatal("legacy: nil")
+	}
+	// A named-connection session is read while live and nil once it has exited:
+	// the exit test is what stops the read, so the session must otherwise qualify.
+	named := boundSess("aws-1")
+	named.AWS = nil
+	named.AWSConns = []config.AWSConnection{{Name: "a", AWSBinding: config.AWSBinding{SourceProfile: "corp"}}}
+	e = elevationService{get: func(string) (*session.Session, bool) { return named, true }, signIn: fail,
+		exited: func(*session.Session) bool { return true }}
+	if e.signInByConn("aws-1") != nil {
+		t.Fatal("exited: nil")
+	}
+	e.exited = func(*session.Session) bool { return false }
+	e.signIn = func(context.Context, string, bool, time.Time) broker.SignIn {
+		return broker.SignIn{State: broker.SignInExpired}
+	}
+	if got := e.signInByConn("aws-1"); len(got) != 1 || got["a"].State != broker.SignInExpired {
+		t.Fatalf("live named session: %v", got)
 	}
 }

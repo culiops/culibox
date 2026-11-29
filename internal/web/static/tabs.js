@@ -863,6 +863,7 @@ class Cell {
     const sh = document.createElement("button");
     sh.className = "cell-sh"; sh.textContent = "+sh";
     sh.title = "New shell beside this session, same directory and tier (" + shortcutHint("shell.below", IS_MAC) + ")";
+    sh.setAttribute("aria-label", "New shell beside this session");
     sh.hidden = !window.shellProfile; // no detected shell → no quick shell
     // spawnShellIn disables the button while in flight (and shows a bare "…" if
     // it is slow, to keep the chip its size), so the ignored second click is
@@ -1380,7 +1381,17 @@ function buildSSODoneLine(s) {
   x.title = "Dismiss";
   x.append(uiIcon(ICON_ACTION.close, { size: 14 }));
   x.onclick = (e) => { e.stopPropagation(); dismissSSODone(s.id); };
-  row.append(txt, x);
+  // Only where the session already takes replies: one press sends the fixed retry text through the reply path.
+  if (ssoRetryOffer(s)) {
+    const retry = document.createElement("button");
+    retry.type = "button";
+    retry.className = "btn btn-sm";
+    retry.textContent = "Tell it to retry";
+    retry.onclick = (e) => { e.stopPropagation(); ssoRetry(s.id); };
+    row.append(txt, retry, x);
+  } else {
+    row.append(txt, x);
+  }
   return row;
 }
 
@@ -1407,8 +1418,9 @@ function buildNeedStrip(s, model, onSize) {
     rich = !!(c.sso || c.unlock);
     if (rich) strip.classList.add("rich");
     if (cardExpanded.has(s.id)) strip.classList.add("open");
-    // A finished turn is neutral (F21-B); only an agent blocked on you is amber.
-    if (model.tone === "done") strip.classList.add("is-done");
+    // A finished turn is neutral (F21-B), with or without a background task
+    // (#104); only an agent blocked on you is amber.
+    if (model.tone === "done" || model.tone === "background") strip.classList.add("is-done");
     const label = document.createElement("span");
     label.className = "ns-label";
     label.textContent = stripLabel(model.label);

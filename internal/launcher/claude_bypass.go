@@ -34,7 +34,7 @@ func (l *AgentLauncher) BypassesPermissions(spec SpawnSpec) bool {
 func (l *AgentLauncher) BoxOnlyOptionFor(spec SpawnSpec) (string, error) {
 	cfg, ok := l.agent(spec.Agent)
 	if !ok {
-		return "", fmt.Errorf("launcher: unknown agent %q", spec.Agent)
+		return "", fmt.Errorf("%w %q", ErrUnknownAgent, spec.Agent)
 	}
 	return config.BoxOnlyOptionReason(l.optionDefs, l.acceptedOverrides(cfg, spec)), nil
 }

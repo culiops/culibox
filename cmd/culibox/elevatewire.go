@@ -44,7 +44,14 @@ type elevationService struct {
 	claim   boxCheck                    // box.Manager.ClaimForGrant: the grant's own check
 	exited  func(*session.Session) bool // nil = (*session.Session).Exited; a seam for tests
 	hosts   *hostFolders                // Host sessions' folders for the box layer's hook (#360); nil = none
+	// signIn reads a source profile's sign-in state from the local token cache
+	// (direct: an sso_direct connection's stricter reading); nil = broker.SignInOf,
+	// or broker.SignInOfDirect when direct. A seam for tests.
+	signIn func(ctx context.Context, profile string, direct bool, now time.Time) broker.SignIn
 }
+
+// signInReadTimeout bounds one sign-in read: the status reply waits on it.
+const signInReadTimeout = 2 * time.Second
 
 // boxCheck is the box layer's answer to "what stands in the way of a grant in
 // this folder".
@@ -139,7 +146,7 @@ func (e elevationService) SSOLogin(id, name string) (ssologin.State, error) {
 	if !ok {
 		return ssologin.State{}, web.ErrConnectionName
 	}
-	command := hostLoginCommand(p)
+	command := ssologin.HostCommand(p)
 	if command == "" { // a restored binding is not re-validated at load: do it here
 		return ssologin.State{}, &web.SSOLoginError{Err: errors.New("the session's source profile name is not valid")}
 	}
@@ -152,6 +159,50 @@ func (e elevationService) SSOLogin(id, name string) (ssologin.State, error) {
 		return ssologin.State{}, &web.SSOLoginError{Command: command, Err: err}
 	}
 	return st, nil
+}
+
+// signInByConn is each named connection's sign-in state, by connection name,
+// for the session's status reply. The source is the profile the session recorded
+// at spawn (the one its mints use), never the current config, and a recorded
+// name that is not a valid profile is not read. nil unless the session is live,
+// broker-served and has named connections: the legacy inline binding gets none.
+// Each (profile, direct) pair is read once per call, with a short timeout. The
+// reads come from the local token cache and carry no secret out.
+func (e elevationService) signInByConn(id string) map[string]broker.SignIn {
+	s, ok := e.bound(id)
+	if !ok || len(s.AWSConns) == 0 {
+		return nil
+	}
+	read := e.signIn
+	if read == nil {
+		read = func(ctx context.Context, p string, direct bool, now time.Time) broker.SignIn {
+			if direct {
+				return broker.SignInOfDirect(ctx, p, now)
+			}
+			return broker.SignInOf(ctx, p, now)
+		}
+	}
+	type key struct {
+		profile string
+		direct  bool
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), signInReadTimeout)
+	defer cancel()
+	now, seen := time.Now(), map[key]broker.SignIn{}
+	out := make(map[string]broker.SignIn, len(s.AWSConns))
+	for _, c := range s.AWSConns {
+		if !ssologin.ValidProfile(c.SourceProfile) {
+			continue
+		}
+		k := key{c.SourceProfile, c.SSODirect()}
+		r, ok := seen[k]
+		if !ok {
+			r = read(ctx, k.profile, k.direct, now)
+			seen[k] = r
+		}
+		out[c.Name] = r
+	}
+	return out
 }
 
 // recordedProfile is the source profile recorded for name on session s: the
@@ -170,16 +221,6 @@ func recordedProfile(s *session.Session, name string) (string, bool) {
 		return "", false
 	}
 	return s.AWS.SourceProfile, true
-}
-
-// hostLoginCommand is the command a human can run on the host to sign in
-// for profile p, or "" when p is not a name the sign-in accepts: the string is
-// pasted into a shell, so it is only built from a validated name.
-func hostLoginCommand(p string) string {
-	if !ssologin.ValidProfile(p) {
-		return ""
-	}
-	return "aws sso login --profile " + p
 }
 
 // claimCheck is the broker's grant-time check (spec correction 8): no other
@@ -311,7 +352,7 @@ func (e elevationService) ssoStatus(id string) (web.SSOStatus, bool) {
 	if !out.Expired && out.Login == nil {
 		return web.SSOStatus{}, false
 	}
-	out.Command = hostLoginCommand(p) // "" when the recorded name is not valid
+	out.Command = ssologin.HostCommand(p) // "" when the recorded name is not valid
 	return out, true
 }
 
@@ -332,7 +373,7 @@ func (e elevationService) connSSOStatus(id string, conns []config.AWSConnection)
 		if !seen {
 			i = len(out.Sources)
 			at[key] = i
-			out.Sources = append(out.Sources, web.SSOSource{Source: key, Command: hostLoginCommand(c.SourceProfile)})
+			out.Sources = append(out.Sources, web.SSOSource{Source: key, Command: ssologin.HostCommand(c.SourceProfile)})
 		}
 		src := &out.Sources[i]
 		src.Names = append(src.Names, c.Name)

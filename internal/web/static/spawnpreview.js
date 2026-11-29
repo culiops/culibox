@@ -407,6 +407,8 @@ function reachWorkHome(p, repo) {
 // is for PROD and write only (the PROD flag, full access), a host session is told
 // in words.
 // Reads, Imports and Domains come after Tokens; on host there are none of them.
+// signin (an AWS row only, never "this machine's login"): reachSignIn's line for that connection, read at x.nowMs
+// (a number, else Date.now()).
 // #375: the per-kind choice on a Host session. A kind is offered when the profile binds it (tokens always go through the
 // binding, so they never are). GitHub carries a note when its binding cannot push.
 const OWN_LOGIN_BINDING = "Use the binding";
@@ -453,6 +455,7 @@ function reachRows(o) {
 
   // #375: on Host only, a kind on this machine's login is one row saying so (no connection, no full-access part).
   const own = x.tier === "host" && Array.isArray(x.ownLogin) ? x.ownLogin : [];
+  const nowMs = typeof x.nowMs === "number" ? x.nowMs : Date.now();
   let ownAws = false;
   for (const it of m.cloud.filter((i) => i.kind === "AWS" || i.kind === "Old-style AWS")) {
     if (own.includes("aws")) {
@@ -469,6 +472,8 @@ function reachRows(o) {
     const row = { k: "AWS", id: "aws", v, name: it.name };
     if (f.prod) row.prod = true;
     if (f.fullAccess) row.danger = spawnFullText(); // the server's full_access only
+    const signin = reachSignIn(it.name, x.creds, nowMs);
+    if (signin) row.signin = signin;
     rows.push(row);
   }
 
@@ -497,6 +502,21 @@ function reachRows(o) {
   return rows;
 }
 
+// reachSignIn: the sign-in line of one AWS connection in the reach box, from the credentials list's entry of that
+// name. Null when there is no list, no such entry, or its config is not "ok" (a broken connection has no sign-in worth
+// offering). `profile` is the source profile Sign in would start; with none there is nothing to sign in to, so
+// needsSignIn is false whatever the state says.
+//  -> null | { text, tone, needsSignIn, profile }
+function reachSignIn(name, creds, nowMs) {
+  const list = creds && Array.isArray(creds.aws) ? creds.aws : [];
+  const entry = list.find((a) => a && a.name === name);
+  if (!entry || entry.status !== "ok") return null;
+  const w = spawnDep("ssoSignInWhen", "./elevation.js")(entry.signin, nowMs);
+  if (!w) return null;
+  const profile = typeof entry.source_profile === "string" ? entry.source_profile : "";
+  return { text: w.text, tone: w.tone, needsSignIn: w.needsSignIn && profile !== "", profile };
+}
+
 // pickSpawnProfile: the profile the dialog opens on. The last used one when it
 // still exists, otherwise the first that is not the quick-shell profile; the
 // shell profile is never the default pick, even when it was the last used (it
@@ -513,30 +533,31 @@ function pickSpawnProfile(profiles, last, shellProfile) {
 // spawnCwdChoice: the workspace the dialog opens on, and where it came from (the help line under the field says
 // so: "From the profile", "Last used"). The profile's own default wins (it always did); then the last spawn's
 // directory, but only when that spawn was of THIS profile, so a leftover directory of another profile is never
-// prefilled; then the first workspace usable on the tier.
+// prefilled; then o.configCwd (the config's top-level default_cwd, "" when unset); then the first workspace usable on the tier.
 //   o.skipScratch (default false; the desktop passes true): a last directory under /tmp is not prefilled either (the
 //   session of a throwaway run, F38: it reads as a leftover test path). Off, the answer is the one the dialog always
 //   gave, which is what the phone keeps.
-//   -> {cwd, source: "profile" | "last" | "default"}
+//   -> {cwd, source: "profile" | "last" | "config" | "default"}
 function spawnCwdChoice(o) {
   const x = o || {};
   const p = x.profile || {};
   if (p.default_cwd) return { cwd: p.default_cwd, source: "profile" };
   const last = x.last;
   if (last && last.cwd && p.name && last.agent === p.name && !(x.skipScratch === true && spawnScratchCwd(last.cwd))) return { cwd: last.cwd, source: "last" };
+  if (typeof x.configCwd === "string" && x.configCwd !== "") return { cwd: x.configCwd, source: "config" };
   return { cwd: spawnDep("defaultWorkspace", "./tier.js")(x.workspaces || [], x.tier), source: "default" };
 }
 
 // spawnCwdReselect: the profile was switched while the dialog was open and the new one has no default_cwd. What the field
 // holds is only kept when the user put it there: a folder the dialog (or the previous profile) filled in is another
 // profile's leftover, which spawnCwdChoice never prefills, so the choice made at open is made again for the new profile.
-// The field counts as "filled in" while its source is "profile" or "last" and both the resolved folder (o.cwd) and the text
+// The field counts as "filled in" while its source is "profile", "last" or "config" and both the resolved folder (o.cwd) and the text
 // in the box (o.text) still equal what was filled (o.prefill); anything typed, picked or carried over (a Duplicate has no
 // source) is the user's and stays: null. Takes spawnCwdChoice's fields too.
 //   -> {cwd, source} | null
 function spawnCwdReselect(o) {
   const x = o || {};
-  if (x.source !== "profile" && x.source !== "last") return null;
+  if (x.source !== "profile" && x.source !== "last" && x.source !== "config") return null;
   const prefill = String(x.prefill == null ? "" : x.prefill);
   if (String(x.cwd == null ? "" : x.cwd) !== prefill || String(x.text == null ? "" : x.text) !== prefill) return null;
   return spawnCwdChoice(x);
@@ -592,8 +613,9 @@ function pickSpawnCwd(o) {
 
 // spawnWsNoteFor: the help line under the Workspace field while it still holds what the dialog opened on (frames
 // M4.1 and M4.2): "Last used · 48 project roots · type to filter · ↵ to pick", "From the profile · type to
-// filter · ↵ to pick" (no count: the profile named the folder, the roots are not what is being offered), and the
-// plain caption for a default. "group" (a group header's +) names the folder's last segment: the field shows the full path.
+// filter · ↵ to pick" (no count: the profile named the folder, the roots are not what is being offered),
+// "Default workspace · type to filter · ↵ to pick" (source "config": the configured default workspace, no count
+// either), and the plain caption for a default. "group" (a group header's +) names the folder's last segment: the field shows the full path.
 function spawnWsNoteFor(source, count, cwd) {
   const idle = spawnDep("spawnWsIdleNote", "./dirpicker.js");
   if (source === "group") {
@@ -602,6 +624,7 @@ function spawnWsNoteFor(source, count, cwd) {
   }
   if (source === "last") return "Last used · " + idle(count);
   if (source === "profile") return "From the profile · type to filter · \u21b5 to pick";
+  if (source === "config") return "Default workspace · type to filter · ↵ to pick";
   return idle(count);
 }
 
@@ -662,5 +685,5 @@ function spawnNamePlaceholder(cwd) {
 }
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { OWN_LOGIN_BINDING, OWN_LOGIN_MACHINE, OWN_LOGIN_VALUE, ownLoginNoPush, ownLoginChoices, spawnIsShellProfile, profileTouchLine, profileKind, reachRows, reachModel, pickSpawnProfile, pickSpawnCwd, spawnCwdChoice, spawnCwdReselect, spawnGroupHolds, spawnBoxOwnedHit, spawnBoxOwnedLine, spawnWsNoteFor, spawnAcctHint, spawnNamePlaceholder, spawnHotkeyAction, spawnStoreLocked, spawnTierOf, ghReachValue, spawnNeedsBox, spawnBoxGate, spawnReachNeedsBox, spawnBoxRefusalLine };
+  module.exports = { OWN_LOGIN_BINDING, OWN_LOGIN_MACHINE, OWN_LOGIN_VALUE, ownLoginNoPush, ownLoginChoices, spawnIsShellProfile, profileTouchLine, profileKind, reachRows, reachSignIn, reachModel, pickSpawnProfile, pickSpawnCwd, spawnCwdChoice, spawnCwdReselect, spawnGroupHolds, spawnBoxOwnedHit, spawnBoxOwnedLine, spawnWsNoteFor, spawnAcctHint, spawnNamePlaceholder, spawnHotkeyAction, spawnStoreLocked, spawnTierOf, ghReachValue, spawnNeedsBox, spawnBoxGate, spawnReachNeedsBox, spawnBoxRefusalLine };
 }

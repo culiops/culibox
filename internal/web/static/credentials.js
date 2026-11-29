@@ -320,6 +320,99 @@ function credElevateText(el) {
   return "elevate: " + credRoleName(el.role_arn) + (el.max_minutes ? " · max " + el.max_minutes + "m" : "");
 }
 
+// credAWSActions: what an AWS entry's row offers besides Edit and Delete. `use`: add the connection to a Box profile; a
+// config.json connection included, because the change is to the profile, not to the connection. Each field is read on its own.
+// `signin`: the connection is not signed in (never, or expired) and its source profile is one the host's sign-in route takes
+// (the route's own rule: letters, digits . _ -, 1-64, no leading dash). `fixprofile`: the source profile is not in this
+// machine's AWS config and the connection is one Edit can change (a web one; a config.json one is changed in the file).
+function credAWSActions(e) {
+  const ok = !!e && e.kind === "aws" && e.status === "ok";
+  const state = ok && e.signin ? e.signin.state : "";
+  const profileOK = credProfileNameOK(ok ? e.source_profile : "");
+  return { use: ok, signin: ok && (state === "never" || state === "expired") && profileOK, fixprofile: state === "no_profile" && profileOK && entryActions(e).includes("edit") };
+}
+
+// credProfileNameOK: a source profile a printed command or the sign-in route may carry (the route's own rule: letters, digits
+// . _ -, 1-64, no leading dash; the same rule doctor and ssologin.HostCommand apply).
+function credProfileNameOK(sp) {
+  return typeof sp === "string" && /^[A-Za-z0-9._-]{1,64}$/.test(sp) && !sp.startsWith("-");
+}
+
+// credMissingProfileFix: the line under a row whose source profile this machine's AWS config does not have: the two ways out.
+// It names only the connection's own profile. "" for any other state, an invalid entry, or an entry with no source_profile.
+// A name the sign-in rule refuses (a leading dash, say) is named without a command to paste, and without the Change profile
+// button's sentence (credAWSActions offers no button for it either): Edit is the way out.
+function credMissingProfileFix(e) {
+  if (!e || e.status !== "ok" || !e.signin || e.signin.state !== "no_profile" || !e.source_profile) return "";
+  const x = e.source_profile;
+  if (!credProfileNameOK(x)) {
+    const way = entryActions(e).includes("edit") ? "Use Edit to pick one this machine has." : "Change source_profile in config.json to a profile this machine has.";
+    return x + " is not in this machine's AWS config. " + way;
+  }
+  const other = entryActions(e).includes("edit") ? "Or use Change profile to pick one this machine has." : "Or change source_profile in config.json to a profile this machine has.";
+  return x + " is not in this machine's AWS config. Create it with: aws configure sso --profile " + x + ". " + other;
+}
+
+// credMissingProfileNode: that line as a hint for the desktop page; null on the phone or when there is nothing to say.
+function credMissingProfileNode(e) {
+  const t = credPageMode() ? credMissingProfileFix(e) : "";
+  return t ? credEl("p", "hint", t) : null;
+}
+
+const CRED_USE_LABEL = "Use in profile\u2026";
+// The most connections one profile may bind (internal/config/awsconn.go maxBoundAWSConnections).
+const CRED_MAX_BOUND_CONNS = 16;
+
+// credUseChoices: every profile as {name, ok, why}, by name, for the "Use in profile…" picker. A profile that cannot take the
+// connection is listed with the first reason it cannot (it is not hidden: "where is my profile?" has an answer). `profiles` is
+// GET /api/profiles; `source` is config | builtin | runtime, `runtime` the tier it runs on.
+function credUseChoices(profiles, entry) {
+  const conn = entry && entry.name;
+  const why = (p) => {
+    const bound = Array.isArray(p.aws_connections) ? p.aws_connections : [];
+    if (bound.includes(conn)) return "already uses it";
+    if (p.source === "config") return "set in the config file";
+    if (p.source === "builtin") return "built in";
+    if (p.runtime !== "box") return "runs on this machine; set it to Box on its page first";
+    if (p.aws_inline) return "has an old-style AWS setting; move it to a connection first";
+    if (bound.length >= CRED_MAX_BOUND_CONNS) return "has " + CRED_MAX_BOUND_CONNS + " connections already";
+    return "";
+  };
+  return (Array.isArray(profiles) ? profiles : []).map((p) => {
+    const w = why(p);
+    return { name: p.name, ok: w === "", why: w };
+  }).sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+}
+
+// credBindBody: the save body that adds `conn` to the stored profile `doc` (GET /api/profiles/<name>): the doc as it is, with no
+// rev or schema (the caller adds the page's), the connection once at the end, and the Box tier written when the doc names none
+// (the server wants it explicit, awsconn.go). null when the doc has the old inline `aws` setting: that is moved first, not mixed.
+function credBindBody(doc, conn) {
+  if (!doc || doc.aws) return null;
+  const out = Object.assign({}, doc);
+  delete out.rev;
+  delete out.schema;
+  const list = Array.isArray(doc.aws_connections) ? doc.aws_connections.slice() : [];
+  if (!list.includes(conn)) list.push(conn);
+  out.aws_connections = list;
+  if (!out.runtime) out.runtime = "box";
+  return out;
+}
+
+// credUseLine: the access the profile's sessions get, said before the save. Role and account of the connection, a write window
+// on request (its elevate role), a full-access acknowledgement, PROD.
+function credUseLine(entry, profile) {
+  const e = entry || {};
+  const parts = [];
+  if (e.account_id) parts.push("account " + e.account_id);
+  parts.push(e.mode === "sso_direct" ? CRED_SSO_DIRECT_LABEL : credRoleName(e.role_arn));
+  let line = "Sessions of " + profile + " started from now on can use " + e.name + " (" + parts.join(", ") + ")";
+  if (e.elevate) line += " \u00b7 write windows on request (" + credRoleName(e.elevate.role_arn) + ")";
+  if (e.full_access === true) line += " \u00b7 full access";
+  if (e.prod) line += " \u00b7 PROD";
+  return line;
+}
+
 // credTableRow: the cells of one row. A name is machine text (mono, frame M2.3 §A6) and "nothing" under Used by is muted.
 function credTableRow(key, e) {
   const used = { text: usedByText(e.used_by), muted: !(Array.isArray(e.used_by) && e.used_by.some(Boolean)) };
@@ -329,11 +422,18 @@ function credTableRow(key, e) {
     // The third cell is the sign-in state, not the config's status (#141): "Ready" there meant only "the entry parses".
     const si = credSignIn(e, new Date());
     const st = { text: si.text, cls: si.cls, kind: "st", sub: si.sub };
+    // A connection that is not signed in has its own Sign in button in this cell, so the "Edit, then Check" hint and the host
+    // command are not repeated under it (the phone card still shows them: it draws credSignIn's sub).
+    if (credAWSActions(e).signin) { st.sub = ""; st.action = { id: "signin", label: "Sign in" }; }
+    // "Use in profile…" sits in the cell it acts on (the profiles that use this connection), so the actions column stays Edit / Delete.
+    const usedAws = credAWSActions(e).use ? Object.assign({}, used, { action: { id: "use", label: CRED_USE_LABEL } }) : used;
+    // A missing profile has its own Change profile button in the same cell (a web connection; a config.json one has the line only).
+    if (credAWSActions(e).fixprofile) st.action = { id: "fixprofile", label: "Change profile" };
     return {
       cells: [
         { text: e.name, mono: true, tag: e.prod ? "PROD" : "", seed: isSeed(e), sub: credElevateText(e.elevate) },
         { text: e.account_id || "", sub: e.mode === "sso_direct" ? CRED_SSO_DIRECT_LABEL : credRoleName(e.role_arn), mono: true, subMono: e.mode !== "sso_direct" },
-        st, probe, used,
+        st, probe, usedAws,
       ],
       danger: e.status === "ok" && probe.cls === "bad",
       fullAccess: e.mode === "sso_direct" && e.full_access === true,
@@ -496,6 +596,12 @@ const AWS_AGENT_ROLE_DOC = "https://github.com/culiops/culibox/blob/main/docs/aw
 // (IAM role names ignore case).
 function awsIsAgentRole(r) { return String(r && r.name).toLowerCase().startsWith("agentbox-"); }
 
+// awsIsWriteRole: the module's second role, agentbox-<...>-write (agentbox-agent-write).
+function awsIsWriteRole(r) {
+  const n = String(r && r.name).toLowerCase();
+  return n.startsWith("agentbox-") && n.endsWith("-write");
+}
+
 // awsRolesShown: the roles to render for a filter (a case-insensitive name
 // substring), at most `limit` of them, plus the chosen role wherever it sits so
 // the selection never disappears. `matched` counts every match.
@@ -510,28 +616,80 @@ function awsRolesShown(roles, filter, limit, chosen) {
   return { list, matched: hits.length };
 }
 
-// awsAgentRolePick: the role to preselect after a listing: the one agentbox-*
-// role, but only while the role field is empty or the bare "...:role/" prefix,
-// so nothing the operator typed is replaced. Several agent roles (say
-// agentbox-agent and agentbox-agent-write) are the operator's call.
-function awsAgentRolePick(roles, current) {
+// awsRolePickFrom: the one role of `list` to preselect after a listing, but only
+// while `current` is empty or the bare "...:role/" prefix, so nothing the operator
+// typed is replaced. Several candidates are the operator's call.
+function awsRolePickFrom(list, current) {
   const cur = String(current || "").trim();
   if (cur && !/^arn:aws[a-z-]*:iam::[0-9]{12}:role\/$/.test(cur)) return "";
-  const agent = (roles || []).filter(awsIsAgentRole);
-  return agent.length === 1 ? agent[0].arn : "";
+  return list.length === 1 ? list[0].arn : "";
 }
 
-// awsRolesNote: the line under a roles listing, and whether it links the agent
-// role doc: an empty or capped list, or one without an agentbox-* role.
-function awsRolesNote(res) {
-  if (!res || res.sso_expired) return { text: "", doc: false };
-  if (res.access_denied) return { text: "This profile can't list roles; type the role name", doc: false };
-  if (res.failed) return { text: "Could not list the roles. Type the role ARN yourself.", doc: false };
+// awsAgentRolePick: the base role to preselect, on the phone too: the one agentbox-* role
+// that is not a write role (the module makes agentbox-agent and agentbox-agent-write; the
+// base field never gets the write one, so a write-only list leaves it empty).
+function awsAgentRolePick(roles, current) {
+  return awsRolePickFrom((roles || []).filter((r) => awsIsAgentRole(r) && !awsIsWriteRole(r)), current);
+}
+
+// awsWriteRolePick: the elevate role to fill in, only while the elevate field is
+// empty and exactly one write role is listed.
+function awsWriteRolePick(roles, current) {
+  if (String(current || "").trim()) return "";
+  return awsRolePickFrom((roles || []).filter(awsIsWriteRole), "");
+}
+
+// awsRolesNote: the line under a roles listing, whether it links the agent role
+// doc (an empty or capped list, or one without an agentbox-* base role) and whether
+// the terraform line is worth printing (create: nothing to pick, not a refusal).
+// phone: the frozen phone page gets no new text, so a write-only list reads as it always
+// did there (the wording below is the desktop's).
+function awsRolesNote(res, phone) {
+  if (!res || res.sso_expired) return { text: "", doc: false, create: false };
+  if (res.access_denied) return { text: "This profile can't list roles; type the role name", doc: false, create: false };
+  if (res.failed) return { text: "Could not list the roles. Type the role ARN yourself.", doc: false, create: false };
   const roles = res.roles || [];
-  if (!roles.length) return { text: "No roles found for this profile. Create the agent role, or type the role ARN yourself.", doc: true };
-  if (res.capped) return { text: "Showing the first " + roles.length + " roles, agentbox-* first. If the agent role is not here, create it or type its ARN.", doc: true };
-  if (!roles.some(awsIsAgentRole)) return { text: "No agentbox-* role here. Create the agent role, or type the role ARN yourself.", doc: true };
-  return { text: "Or type the role ARN yourself if the list does not show it.", doc: false };
+  if (!roles.length) return { text: "No roles found for this profile. Create the agent role, or type the role ARN yourself.", doc: true, create: true };
+  if (res.capped) return { text: "Showing the first " + roles.length + " roles, agentbox-* first. If the agent role is not here, create it or type its ARN.", doc: true, create: false };
+  if (!roles.some((r) => awsIsAgentRole(r) && (phone || !awsIsWriteRole(r)))) return { text: "No agentbox-* role here. Create the agent role, or type the role ARN yourself.", doc: true, create: true };
+  return { text: "Or type the role ARN yourself if the list does not show it.", doc: false, create: false };
+}
+
+// awsSignerOf: who signs for a row, as the agent-role module needs it: the signing
+// profile, its account and, for an SSO profile, the permission set. The account is
+// the row's own when it has one.
+function awsSignerOf(profiles, row) {
+  const r = row || {};
+  const p = (profiles || []).find((x) => x && x.name === r.source_profile) || {};
+  return {
+    profile: r.source_profile || "",
+    account: r.accountId || p.sso_account_id || "",
+    permissionSet: p.kind === "sso" ? p.sso_role_name || "" : "",
+  };
+}
+
+const AWS_PROFILE_NAME_RE = /^[A-Za-z0-9._-]{1,64}$/;
+const AWS_PERMSET_RE = /^[A-Za-z0-9+=,.@_-]{1,32}$/;
+
+// awsAgentRoleCommand: the terraform plan line (and the lines before it) that
+// creates the agent roles, from docs/aws/agent-role/README.md. CuliBox prints it,
+// never runs it. A profile or permission-set name that is not plain (it comes from
+// ~/.aws/config) never reaches the text: a placeholder stands in and filled is false.
+function awsAgentRoleCommand(signer) {
+  const s = signer || {};
+  const okP = AWS_PROFILE_NAME_RE.test(s.profile || "") && !String(s.profile).startsWith("-");
+  const okS = AWS_PERMSET_RE.test(s.permissionSet || "");
+  const P = okP ? s.profile : "<profile>";
+  const PS = okS ? s.permissionSet : "<PermissionSet>";
+  return {
+    text: [
+      "git clone --depth 1 https://github.com/culiops/culibox.git && cd culibox/docs/aws/agent-role",
+      "aws sts get-caller-identity --profile " + P + " || aws sso login --profile " + P,
+      "terraform init",
+      "AWS_PROFILE=" + P + " terraform plan -var 'sso_permission_sets=[\"" + PS + "\"]' -state=\"$HOME/.local/state/agentbox/agent-role.tfstate\" -out tf.plan",
+    ].join("\n"),
+    filled: okP && okS,
+  };
 }
 
 // awsConnFromRow: the connection object the save routes take. Fields that are
@@ -711,9 +869,9 @@ const CRED_TRUST_HELP = "The role does not trust the signer. Ask the account adm
 // probe; actions and needsAck are for a "writes" verdict. An "error" assume also
 // covers a probe that assumed fine and then could not finish, so it never claims
 // the assume failed.
-function awsCheckView(res) {
+function awsCheckView(res, signer) {
   const r = res || {};
-  const out = { assume: r.assume || "", badge: "", text: "", tone: "warn", verdict: null, actions: [], needsAck: false, signIn: false };
+  const out = { assume: r.assume || "", badge: "", text: "", tone: "warn", verdict: null, actions: [], needsAck: false, signIn: false, principal: "" };
   switch (r.assume) {
     case "ok":
       out.tone = "ok";
@@ -726,6 +884,12 @@ function awsCheckView(res) {
       out.badge = "Trust missing";
       out.tone = "bad";
       out.text = CRED_TRUST_HELP;
+      if (signer && AWS_PERMSET_RE.test(signer.permissionSet || "")) {
+        const ps = signer.permissionSet;
+        out.text = "The role does not let " + ps + " assume it. If you made it with the agent-role module, add \"" + ps + "\" to sso_permission_sets, then plan and apply again. " +
+          ps + " itself must also allow sts:AssumeRole and sts:SetSourceIdentity on the role. CuliBox changes neither.";
+        out.principal = "arn:aws:iam::" + (/^[0-9]{12}$/.test(signer.account || "") ? signer.account : "<account>") + ":role/aws-reserved/sso.amazonaws.com/*AWSReservedSSO_" + ps + "_*";
+      }
       break;
     case "sso_expired":
       out.badge = "SSO expired";
@@ -975,10 +1139,12 @@ if (typeof module !== "undefined" && module.exports) {
     awsConnName, awsRowFromProfile, rowSaveState, awsSplitList, awsRoleARN, awsConnFromRow, awsCheckView, awsErrText,
     AWS_REGIONS, awsRegionSuggest, awsProfileSuggest,
     awsGateView, awsAckBody, awsModeText, awsHoursFromExpiry, awsDataReadName, awsRowStateFor,
-    awsRolesShown, awsAgentRolePick, awsRolesNote, AWS_AGENT_ROLE_DOC, awsFootNote, awsFootReasons, setDisabledReason,
+    awsRolesShown, awsAgentRolePick, awsWriteRolePick, awsIsWriteRole, awsRolesNote, awsSignerOf, awsAgentRoleCommand, CRED_TRUST_HELP, AWS_AGENT_ROLE_DOC, awsFootNote, awsFootReasons, setDisabledReason,
     CRED_D4, CRED_N3, CRED_FILE_BAD, CRED_D4_REMEDY,
     GH_ROUTE_CHOICES, GH_PAT_SUGGESTION, ghPatValueWarning, GH_APP_HELP, credDeleteText, credColumnCount,
     CRED_TABLE_MIN_WIDTH, credTablesAt, credSignIn, credClock,
+    ssoPanelNodes, ssoFlowNodes, ssoSourceStart, ssoSourceWatch, awsSSOStartFailure,
+    credAWSActions, credProfileNameOK, credMissingProfileFix, credUseChoices, credBindBody, credUseLine,
   };
 }
 
@@ -1102,7 +1268,8 @@ function credAWSCard(e) {
   meta.push(["Used by", usedByText(e.used_by)]);
   // The card's chip is the sign-in state (the table's third cell), not the config's "Ready" (#141); its detail line is a row.
   const si = credSignIn(e, new Date());
-  if (e.status === "ok" && si.sub) meta.push(["Sign-in", si.sub]);
+  // On the desktop page a row that can sign in has the Sign in button in place of its hint (as the table's sign-in cell does).
+  if (e.status === "ok" && si.sub && !(credPageMode() && credAWSActions(e).signin)) meta.push(["Sign-in", si.sub]);
   const body = [credMeta(meta)];
   const full = direct && e.full_access === true;
   if (e.status === "ok" && direct) {
@@ -1128,6 +1295,25 @@ function credAWSCard(e) {
       v.appendChild(t);
       body.push(v);
     }
+  }
+  // "Use in profile…" is the desktop page's (a narrow page draws cards); the phone's card is as it was.
+  const fix = credMissingProfileNode(e);
+  if (fix) body.push(fix);
+  if (credPageMode() && credAWSActions(e).fixprofile) {
+    const b = credCellAction({ id: "fixprofile", label: "Change profile" }, e, null);
+    if (b) body.push(b);
+  }
+  if (credPageMode() && credAWSActions(e).signin) {
+    const si = credCellAction({ id: "signin", label: "Sign in" }, e, null);
+    if (si) body.push(si);
+    const sso = credRowSignInPanel(e);
+    if (sso) body.push(sso);
+  }
+  if (credPageMode() && credAWSActions(e).use) {
+    const use = credCellAction({ id: "use", label: CRED_USE_LABEL }, e, null);
+    if (use) body.push(use);
+    const panel = credUsePanel(e);
+    if (panel) body.push(panel);
   }
   return credCard(e, e.name, e.label, body, { danger: e.status === "ok" && (full || verdict.cls === "bad"), chip: si });
 }
@@ -1305,7 +1491,7 @@ function credEntryExtra(tb) {
 
 // credCellNode: one cell of a table row (only the page's tables are drawn from it). PROD is the kit's red chip, "from
 // config.json" a neutral one, and a Missing status a neutral chip (credStatusNode); "nothing" under Used by is muted.
-function credCellNode(c) {
+function credCellNode(c, ctx) {
   const td = credEl("td", c.muted ? "muted" : "");
   if (c.title) td.title = c.title;
   const main = credEl("div", "c-main" + (c.mono ? " mono" : ""));
@@ -1322,7 +1508,21 @@ function credCellNode(c) {
   if (c.seed) main.appendChild(credEl("span", "chip", "from config.json"));
   td.appendChild(main);
   if (c.sub) td.appendChild(c.subMono ? credMonoSub(c.sub) : credEl("div", "c-sub", c.sub));
+  const act = c.action && ctx ? credCellAction(c.action, ctx.entry, ctx.tb) : null;
+  if (act) td.appendChild(act);
   return td;
+}
+
+// credCellAction: a cell's own action (the kit's small ghost button, named for its row), run through the entry kind's
+// credActionHandlers like Edit and Delete. Nothing is drawn for a kind that has no handler for it (never a dead button).
+function credCellAction(action, entry, tb) {
+  const h = credActionHandlers[entry.kind] || {};
+  if (typeof h[action.id] !== "function") return null;
+  const b = credEl("button", "btn btn-ghost btn-sm c-act", action.label);
+  b.type = "button";
+  b.setAttribute("aria-label", action.label + " " + entry.name);
+  b.onclick = () => h[action.id](entry, tb, b);
+  return b;
 }
 
 // credMonoSub: a machine value's sub-line (hosts, a role). Where its column is too
@@ -1360,7 +1560,7 @@ function credTable(g) {
   for (const r of credTableRows(g)) {
     const tb = credEl("tbody", "crow");
     const row = credEl("tr", r.danger ? "danger" : "");
-    for (const c of r.cells) row.appendChild(credCellNode(c));
+    for (const c of r.cells) row.appendChild(credCellNode(c, { entry: r.entry, tb }));
     const act = credEl("td", "ctab-act");
     act.appendChild(credActions(r.entry, loadCredentials, true));
     row.appendChild(act);
@@ -1378,6 +1578,12 @@ function credTable(g) {
       box.appendChild(credEl("div", "remedy", CRED_D4_REMEDY));
       ex.appendChild(box);
     }
+    const fix = credMissingProfileNode(r.entry);
+    if (fix) credEntryExtra(tb).appendChild(fix);
+    const sso = credRowSignInPanel(r.entry);
+    if (sso) credEntryExtra(tb).appendChild(sso);
+    const use = credUsePanel(r.entry);
+    if (use) credEntryExtra(tb).appendChild(use);
     table.appendChild(tb);
   }
   return table;
@@ -1770,6 +1976,7 @@ function renderCredentials(view) {
 // kept for credWatchWidth.
 function credPaint(host, view) {
   credPaintedTables = credTableMode();
+  credUseDrawn = false;
   const nodes = [credStrip(view), ...credBanners(view)];
   const groups = credGroups(view);
   const hasTokens = groups.some((g) => g.key.startsWith("token:"));
@@ -1779,6 +1986,8 @@ function credPaint(host, view) {
     nodes.push(credSection(g));
   }
   host.replaceChildren(...nodes);
+  // A Use panel whose connection is no longer drawn (deleted, or the phone) is forgotten, not kept for a later paint.
+  if (credUse && !credUseDrawn) credUse = null;
 }
 
 // credGrowNeed: after a table paint, measure the tables and, if any section sticks
@@ -2021,7 +2230,7 @@ function awsOpenAdd(opts) {
 // awsOpenEdit: the same row for one existing web connection. The read model
 // carries every field a save replaces (egress_allow, s3_read, elevate included),
 // so an edit never drops one it did not show.
-function awsOpenEdit(entry) {
+function awsOpenEdit(entry, opts) {
   const el = entry.elevate || null;
   const row = awsNewRow({
     name: entry.name, source_profile: entry.source_profile || "", role_arn: entry.role_arn || "", region: entry.region || "",
@@ -2039,6 +2248,12 @@ function awsOpenEdit(entry) {
   row.orig = { source_profile: row.source_profile, role_arn: row.role_arn, mode: row.mode, full_access: entry.full_access === true };
   awsFlow = { mode: "edit", rows: [row], profiles: [], selected: new Set(), sso: {}, timers: new Set(), saving: false, msg: "", loadErr: "" };
   awsPaintFlow();
+  // Change profile lands on the field to change, its text selected so typing replaces it (the list fills in once the host answers).
+  const want = opts && opts.focus === "source_profile" && row.inputs && row.inputs.source_profile;
+  if (want) {
+    want.focus();
+    if (typeof want.select === "function") want.select();
+  }
   // The form is drawn at once; its suggestion lists fill when the host's profiles are read. A failure leaves
   // them empty (awsPaintProfiles has no list to show it in on an edit): the fields stay plain free text.
   return awsLoadProfiles(awsFlow);
@@ -2049,7 +2264,7 @@ function awsNewRow(base, extra) {
     ...base, ...extra, id: ++awsRowSeq, description: "", egress: "", s3: "", elevRole: "", elevMinutes: "60", elevIAM: false, elevBoxPrefix: "", elevPass: "",
     assume: null, verdict: null, actions: [], reason: "", reasonText: "", acked: false,
     mode: "", gate: null, hours: 0, fullAck: false, ackStale: false,
-    busy: "", err: "", roles: null, rolesNote: "", rolesDoc: false, rolesFilter: "", rolesFilterIn: null, signIn: "", el: null, res: null, rolesBox: null, roleInput: null,
+    busy: "", err: "", roles: null, rolesNote: "", rolesDoc: false, rolesCreate: false, rolesFilter: "", rolesFilterIn: null, signIn: "", el: null, res: null, rolesBox: null, roleInput: null,
   };
 }
 
@@ -2227,6 +2442,7 @@ function awsField(row, key, label, opts) {
   inp.value = row[key] || "";
   inp.autocomplete = "off";
   inp.spellcheck = false;
+  (row.inputs = row.inputs || {})[key] = inp;
   if (o.placeholder) inp.placeholder = o.placeholder;
   if (o.readonly) { inp.readOnly = true; inp.classList.add("ro"); }
   // A suggestion list: a native <datalist>, so the input stays free text. The list is filled by the caller
@@ -2350,6 +2566,13 @@ function awsBuildRow(row) {
   adv.appendChild(s3f.col);
   const elf = awsField(row, "elevRole", "Elevate role ARN (optional)", { full: true, repaints: true, placeholder: "arn:aws:iam::<account>:role/<write role>" });
   adv.appendChild(elf.col);
+  // A write role filled in by Find roles is shown, never silent: a note under the field, which goes once the operator edits the field.
+  row.elevInput = elf.inp;
+  row.advDetails = det;
+  row.elevNoteEl = awsEl("p", "hint", "");
+  row.elevNoteEl.hidden = true;
+  elf.col.appendChild(row.elevNoteEl);
+  elf.inp.addEventListener("input", () => { row.elevNoteEl.hidden = true; });
   const mcol = awsEl("div", "fcol");
   const mlab = awsEl("label", "flab", "Elevate window");
   mlab.htmlFor = "aws-r" + row.id + "-mins";
@@ -2385,7 +2608,7 @@ function awsBuildRow(row) {
   row.modeHidden = [s3f.col, elf.col, mcol, icol, pf.col].concat(boxHint ? [boxHint] : []);
   row.modeClear = () => {
     row.s3 = ""; s3f.inp.value = "";
-    row.elevRole = ""; elf.inp.value = "";
+    row.elevRole = ""; elf.inp.value = ""; row.elevNoteEl.hidden = true;
     row.elevMinutes = "60"; sel.value = "60";
     row.elevIAM = false; icb.checked = false; iwarn.hidden = true;
     row.elevPass = ""; pf.inp.value = "";
@@ -2503,7 +2726,8 @@ function awsPaintRoles(row) {
         awsPaintFoot();
       };
       lab.append(rb, document.createTextNode(" " + r.name));
-      if (awsIsAgentRole(r)) lab.appendChild(awsEl("span", "bdg rolebdg", "agent role"));
+      if (awsIsWriteRole(r) && credPageMode()) lab.appendChild(awsEl("span", "bdg rolebdg", "write role"));
+      else if (awsIsAgentRole(r)) lab.appendChild(awsEl("span", "bdg rolebdg", "agent role"));
       else if (r.sso_trust) lab.appendChild(awsEl("span", "bdg rolebdg", "trusts your account"));
       grp.appendChild(lab);
     }
@@ -2514,15 +2738,38 @@ function awsPaintRoles(row) {
     }
   }
   if (row.rolesNote) {
+    // The terraform line is drawn on the desktop page only; the phone keeps the note and the guide link.
+    const cmd = row.rolesCreate && credPageMode() ? awsAgentRoleCommand(awsSignerOf(awsFlow && awsFlow.profiles, row)) : null;
     const p = awsEl("p", "hint", row.rolesNote);
+    nodes.push(p);
     if (row.rolesDoc) {
       const a = awsEl("a", "lnk", "How to create the agent role");
       a.href = AWS_AGENT_ROLE_DOC; a.target = "_blank"; a.rel = "noopener noreferrer";
-      p.append(" ", a);
+      if (!cmd) p.append(" ", a);
+      else nodes.push(awsAgentRoleCmdNodes(row, cmd, a));
     }
-    nodes.push(p);
   }
   row.rolesListBox.replaceChildren(...nodes);
+}
+
+// awsAgentRoleCmdNodes: the terraform plan line for the agent-role module: the command, a Copy button, what the
+// line does and does not do, and the guide link. CuliBox prints it and never runs it.
+function awsAgentRoleCmdNodes(row, cmd, guideLink) {
+  const box = awsEl("div", "rolecmd");
+  box.appendChild(awsEl("pre", "cmd", cmd.text));
+  const cp = awsBtn("Copy", "", () => copyText(cmd.text, (ok) => {
+    cp.textContent = ok ? "Copied" : "Could not copy";
+    setTimeout(() => { cp.textContent = "Copy"; }, 1500);
+  }));
+  box.appendChild(cp);
+  const account = awsSignerOf(awsFlow && awsFlow.profiles, row).account;
+  const acct = /^[0-9]{12}$/.test(account) ? "account " + account : "this account";
+  const p = awsEl("p", "hint", "CuliBox prints this and never runs it. It creates agentbox-agent and agentbox-agent-write in " + acct +
+    ". Read the plan before you apply it; the guide has the apply step.");
+  if (!cmd.filled) p.append(" The agent-role module trusts IAM Identity Center permission sets only; fill in yours.");
+  p.append(" ", guideLink);
+  box.appendChild(p);
+  return box;
 }
 
 function awsLine(cls, glyph, text) {
@@ -2553,7 +2800,9 @@ function awsPaintRes(row) {
       if (g.signIn) needSignIn = true;
     }
   } else if (row.assume) {
-    const v = awsCheckView({ assume: row.assume, verdict: row.verdict, actions: row.actions, reason: row.reason, reason_text: row.reasonText });
+    // The permission set is named on the desktop page only; the phone's Trust missing keeps the general sentence.
+    const v = awsCheckView({ assume: row.assume, verdict: row.verdict, actions: row.actions, reason: row.reason, reason_text: row.reasonText },
+      credPageMode() ? awsSignerOf(awsFlow && awsFlow.profiles, row) : null);
     if (v.assume === "ok") {
       if (awsFlow && awsFlow.opts && awsFlow.opts.head && !v.needsAck && v.verdict.cls === "ok") {
         // The drawer's one line, as the mockup draws it: "Assume worked. No broad write access found". A row with an elevate role
@@ -2572,6 +2821,11 @@ function awsPaintRes(row) {
       l.appendChild(awsEl("span", "bdg " + (v.tone === "bad" ? "prod" : "warnb"), v.badge));
       l.appendChild(awsEl("span", null, v.text));
       nodes.push(l);
+      if (v.principal) {
+        const pl = awsEl("div", "l");
+        pl.append(awsEl("span", null, "Trusted principal needed: "), awsEl("code", "cmd", v.principal));
+        nodes.push(pl);
+      }
     }
   }
   if (needSignIn) nodes.push(awsSignInNode(row));
@@ -2661,69 +2915,101 @@ function awsVerdictNode(row, v) {
   return awsEl("div", "amberbox", v.verdict.text);
 }
 
-function awsSignInNode(row) {
+// trustedSSOURL lives in elevation.js (the session's own SSO card makes the same check).
+const credTrustedSSOURL = (uri) => (typeof trustedSSOURL === "function" ? trustedSSOURL : require("./elevation.js").trustedSSOURL)(uri);
+
+// ssoFlowNodes: the states of a sign-in that has started, as nodes: "cmd" (the host command), "ok", "failed" (Try
+// again calls onRetry) and waiting (the address, the code). Nothing for no sign-in or one that is gone: the caller
+// draws its Sign in button then. A sign-in address is a link only when the server marks it uri_trusted and
+// trustedSSOURL agrees; any other is plain text with a warning. Server strings go in as text only.
+function ssoFlowNodes(sso, profile, onRetry) {
+  if (!sso || sso.state === "gone") return [];
+  if (sso.state === "cmd") {
+    return [
+      awsEl("p", "hint", "This page could not start the sign-in here. Run this on the host, then check again:"),
+      awsEl("code", "cmd", sso.command),
+    ];
+  }
+  const st = sso.st || {};
+  if (st.state === "ok") return [awsLine("ok", "✓", "Signed in as " + profile + ".")];
+  if (st.state === "failed") {
+    const l = awsEl("div", "l");
+    l.appendChild(awsEl("span", "bdg prod", "Sign-in failed"));
+    l.appendChild(awsBtn("Try again", "", onRetry));
+    return [l];
+  }
+  const nodes = [awsEl("p", "hint", "Open this address in any browser, sign in, and enter the code:")];
+  if (st.uri_trusted && credTrustedSSOURL(st.uri)) {
+    const a = awsEl("a", "lnk", st.uri);
+    a.href = st.uri;
+    a.target = "_blank";
+    a.rel = "noopener noreferrer";
+    nodes.push(a);
+  } else if (st.uri) {
+    nodes.push(awsEl("code", "cmd", st.uri));
+    nodes.push(awsEl("p", "hint", "That address is not on AWS's usual sign-in domains. Check it before you sign in."));
+  }
+  if (st.code) nodes.push(awsEl("div", "ssocode", st.code));
+  nodes.push(awsEl("p", "hint", "Waiting for you to finish…"));
+  return nodes;
+}
+
+// ssoPanelNodes: the sign-in panel for one source profile. `sso` is the state kept for it (undefined before any
+// sign-in, { state: "gone", msg }, { state: "cmd", command } or { st }); `onStart` is the Sign in / Try again
+// click; `busy` disables Sign in while the row is working.
+function ssoPanelNodes(sso, profile, onStart, busy) {
   const wrap = awsEl("div", "ssopanel");
-  const sso = awsFlow && awsFlow.sso[row.source_profile];
   if (!sso || sso.state === "gone") {
     const l = awsEl("div", "l");
     l.appendChild(awsEl("span", "bdg warnb", "SSO expired"));
     l.appendChild(awsEl("span", null, "Sign in again on this host."));
-    const b = awsBtn("Sign in", "", () => awsSSOStart(row));
-    b.disabled = !!row.busy;
+    const b = awsBtn("Sign in", "", onStart);
+    b.disabled = !!busy;
     l.appendChild(b);
     wrap.appendChild(l);
     if (sso && sso.msg) wrap.appendChild(awsEl("p", "hint", sso.msg));
     return wrap;
   }
-  if (sso.state === "cmd") {
-    wrap.appendChild(awsEl("p", "hint", "This page could not start the sign-in here. Run this on the host, then check again:"));
-    wrap.appendChild(awsEl("code", "cmd", sso.command));
-    return wrap;
-  }
-  const st = sso.st || {};
-  if (st.state === "ok") {
-    wrap.appendChild(awsLine("ok", "✓", "Signed in as " + row.source_profile + "."));
-  } else if (st.state === "failed") {
-    const l = awsEl("div", "l");
-    l.appendChild(awsEl("span", "bdg prod", "Sign-in failed"));
-    l.appendChild(awsBtn("Try again", "", () => awsSSOStart(row)));
-    wrap.appendChild(l);
-  } else {
-    wrap.appendChild(awsEl("p", "hint", "Open this address in any browser, sign in, and enter the code:"));
-    if (st.uri_trusted && /^https:\/\//.test(st.uri || "")) {
-      const a = awsEl("a", "lnk", st.uri);
-      a.href = st.uri;
-      a.target = "_blank";
-      a.rel = "noopener noreferrer";
-      wrap.appendChild(a);
-    } else if (st.uri) {
-      wrap.appendChild(awsEl("code", "cmd", st.uri));
-      wrap.appendChild(awsEl("p", "hint", "That address is not on AWS's usual sign-in domains. Check it before you sign in."));
-    }
-    if (st.code) wrap.appendChild(awsEl("div", "ssocode", st.code));
-    wrap.appendChild(awsEl("p", "hint", "Waiting for you to finish…"));
-  }
+  for (const n of ssoFlowNodes(sso, profile, onStart)) wrap.appendChild(n);
   return wrap;
+}
+
+function awsSignInNode(row) {
+  return ssoPanelNodes(awsFlow && awsFlow.sso[row.source_profile], row.source_profile, () => awsSSOStart(row), !!row.busy);
+}
+
+// awsSSOStartFailure: the host command a failed sign-in start carries (any status, the server fills it from a
+// validated profile name), as a { state: "cmd", command } flow state, or null when the failure has none.
+function awsSSOStartFailure(e) {
+  const c = e && e.body && e.body.command;
+  return typeof c === "string" && c ? { state: "cmd", command: c } : null;
+}
+
+// ssoSourceStart: ask the host to begin signing in a source profile. Gives { st } (the flow that began),
+// { state: "cmd", command } when the host could not start it and says what to run, or { error } for any other failure.
+async function ssoSourceStart(profile) {
+  try {
+    const st = await api("/api/credentials/aws/sso-login", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ source_profile: profile }) });
+    return { st };
+  } catch (e) {
+    return awsSSOStartFailure(e) || { error: e };
+  }
 }
 
 async function awsSSOStart(row) {
   const f = awsFlow;
   const prof = row.source_profile;
   row.err = "";
-  let st;
-  try {
-    st = await api("/api/credentials/aws/sso-login", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ source_profile: prof }) });
-  } catch (e) {
-    if (awsFlow !== f) return;
-    if (e.status === 502 && e.body && e.body.command) f.sso[prof] = { state: "cmd", command: String(e.body.command) };
-    else row.err = awsErrText(e);
+  const r = await ssoSourceStart(prof);
+  if (awsFlow !== f) return;
+  if (r.error) {
+    row.err = awsErrText(r.error);
     awsRepaintProfileRows(prof);
     return;
   }
-  if (awsFlow !== f) return;
-  f.sso[prof] = { st };
+  f.sso[prof] = r;
   awsRepaintProfileRows(prof);
-  awsSSOPoll(f, prof);
+  if (r.st) awsSSOPoll(f, prof);
 }
 
 // awsRepaintProfileRows: every row signed by this profile shows the same sign-in panel.
@@ -2738,41 +3024,50 @@ function awsSSOTimedOut() {
   return { state: "gone", msg: "Sign-in timed out. Press Sign in to start another." };
 }
 
-function awsSSOPoll(f, prof) {
+// ssoSourceWatch: poll a source profile's sign-in every AWS_SSO_POLL_MS and give back the interval id. hooks:
+// alive() is false once the caller no longer wants answers (the watch stops at the next tick); onState(v) gets
+// each state to keep ({ st }, or { state: "gone", msg } after a time-out, a 404 or another failure); onEnd(state)
+// runs once on "ok" or "failed", after the watch stops; onStop(id) runs on every stop. A poll still in flight when
+// the watch stops (time-out, failure, done) never calls back, so it cannot repaint "Waiting…" over the final state.
+function ssoSourceWatch(profile, hooks) {
   const started = Date.now();
-  // A poll still in flight when polling stops (time-out, failure, done) must not
-  // repaint "Waiting…" over the final state.
   let stopped = false;
-  const stop = () => { stopped = true; clearInterval(timer); f.timers.delete(timer); };
+  const stop = () => { stopped = true; clearInterval(timer); hooks.onStop(timer); };
   const timer = setInterval(async () => {
     if (stopped) return;
-    if (awsFlow !== f) { stop(); return; }
+    if (!hooks.alive()) { stop(); return; }
     if (Date.now() - started > AWS_SSO_POLL_MAX) {
       // Back to the "Sign in" state with a note, never stuck on "Waiting…".
       stop();
-      f.sso[prof] = awsSSOTimedOut();
-      awsRepaintProfileRows(prof);
+      hooks.onState(awsSSOTimedOut());
       return;
     }
     let st;
     try {
-      st = await api("/api/credentials/aws/sso-login?profile=" + encodeURIComponent(prof));
+      st = await api("/api/credentials/aws/sso-login?profile=" + encodeURIComponent(profile));
     } catch (e) {
-      if (awsFlow !== f || stopped) return;
+      if (!hooks.alive() || stopped) return;
       stop();
-      f.sso[prof] = { state: "gone", msg: e.status === 404 ? "No sign-in is in progress any more. Press Sign in to start another." : awsErrText(e) };
-      awsRepaintProfileRows(prof);
+      hooks.onState({ state: "gone", msg: e.status === 404 ? "No sign-in is in progress any more. Press Sign in to start another." : awsErrText(e) });
       return;
     }
-    if (awsFlow !== f || stopped) return;
-    f.sso[prof] = { st };
-    awsRepaintProfileRows(prof);
+    if (!hooks.alive() || stopped) return;
+    hooks.onState({ st });
     if (st.state === "ok" || st.state === "failed") {
       stop();
-      if (st.state === "ok") awsAfterSignIn(f, prof);
+      hooks.onEnd(st.state);
     }
   }, AWS_SSO_POLL_MS);
-  f.timers.add(timer);
+  return timer;
+}
+
+function awsSSOPoll(f, prof) {
+  f.timers.add(ssoSourceWatch(prof, {
+    alive: () => awsFlow === f,
+    onState: (v) => { f.sso[prof] = v; awsRepaintProfileRows(prof); },
+    onEnd: (state) => { if (state === "ok") awsAfterSignIn(f, prof); },
+    onStop: (id) => f.timers.delete(id),
+  }));
 }
 
 // awsAfterSignIn: pick up what the expired session interrupted, once per row.
@@ -2792,7 +3087,7 @@ async function awsFindRoles(row) {
   const f = awsFlow;
   if (row.busy) return;
   if (!row.source_profile) { row.err = "There is no profile to look up roles with."; awsPaintRes(row); return; }
-  row.busy = "roles"; row.err = ""; row.signIn = ""; row.rolesNote = "";
+  row.busy = "roles"; row.err = ""; row.signIn = ""; row.rolesNote = ""; row.rolesCreate = false;
   awsPaintRes(row);
   const body = { source_profile: row.source_profile };
   if (row.accountId) body.account_id = row.accountId;
@@ -2802,9 +3097,11 @@ async function awsFindRoles(row) {
     row.roles = null;
     row.rolesFilter = "";
     if (res.sso_expired) row.signIn = "roles";
-    const note = awsRolesNote(res);
+    const desktop = credPageMode();
+    const note = awsRolesNote(res, !desktop);
     row.rolesNote = note.text;
     row.rolesDoc = note.doc;
+    row.rolesCreate = note.create;
     if (res.roles && res.roles.length && !res.sso_expired) {
       row.roles = res.roles;
       const pick = awsAgentRolePick(res.roles, row.role_arn);
@@ -2812,6 +3109,17 @@ async function awsFindRoles(row) {
         row.role_arn = pick;
         row.roleInput.value = pick;
         awsInvalidate(row);
+      }
+      // A new connection also gets its write role as the elevate role, shown (Advanced opened, a note); an edit never does,
+      // so an existing connection cannot silently gain write. Each write window still needs the operator's grant.
+      const wpick = desktop && row.kind !== "edit" && row.mode !== "sso_direct" ? awsWriteRolePick(res.roles, row.elevRole) : "";
+      if (wpick) {
+        row.elevRole = wpick;
+        row.elevInput.value = wpick;
+        row.advDetails.open = true;
+        row.elevNoteEl.textContent = "Filled in from this account: " + res.roles.find((r) => r.arn === wpick).name +
+          ". Each write window still needs your grant. Clear it if this connection should never write.";
+        row.elevNoteEl.hidden = false;
       }
     }
   } catch (e) {
@@ -3076,9 +3384,369 @@ function awsDelete(entry, reload, btn) {
   card.appendChild(box);
 }
 
+// --- Sign in from an AWS connection's row (desktop page only) --------------------------------------------------------------
+//
+// The same device sign-in the New session dialog starts (spawnSignIn), kept per source profile: two connections on one profile
+// share one flow and both show it. credRowSSO maps a profile to what ssoFlowNodes draws ({ st }, { state: "cmd", command } or
+// { state: "gone", msg }); credRowSSOStarting holds the profiles whose start request is out. credRowGen counts closes of
+// Settings: a start or a watch belongs to the generation it began in, so one from a closed (or closed and reopened) page never
+// writes into the next. A tick repaints only this profile's panels (.cred-sso), never the page: a full repaint would drop an
+// open delete confirmation, the Use panel's focus and a typed filter. The page is read again once, when the sign-in is done.
+const credRowSSO = new Map();
+const credRowSSOStarting = new Set();
+const credRowSSOTimers = new Set();
+let credRowGen = 0;
+let credRowSSOHooked = false;
+
+function credRowSSOReset() {
+  credRowGen++;
+  credRowSSO.clear();
+  credRowSSOStarting.clear();
+  for (const id of credRowSSOTimers) clearInterval(id);
+  credRowSSOTimers.clear();
+}
+
+// credRowSSOWaiting: a sign-in for the profile has begun and is still in progress. A finished one, a host command and a gone
+// flow are not: Sign in or Try again may start another.
+function credRowSSOWaiting(profile) {
+  const f = credRowSSO.get(profile);
+  return !!(f && f.st && f.st.state !== "ok" && f.st.state !== "failed");
+}
+
+// credRowSSONodes: what the profile's panels hold now.
+function credRowSSONodes(profile) {
+  if (credRowSSOStarting.has(profile)) return [awsEl("p", "hint", "Starting the sign-in\u2026")];
+  const f = credRowSSO.get(profile);
+  if (!f) return [];
+  if (f.state === "gone") return f.msg ? [awsEl("p", "hint", f.msg)] : [];
+  return ssoFlowNodes(f, profile, () => credRowSignIn(profile));
+}
+
+// credRowSignInPanel: the holder under a row that offers Sign in, once a flow for its profile exists. null otherwise.
+function credRowSignInPanel(entry) {
+  if (!credPageMode() || !credAWSActions(entry).signin) return null;
+  const p = entry.source_profile;
+  if (!credRowSSOStarting.has(p) && !credRowSSO.has(p)) return null;
+  const box = credRowSSOHolder(p);
+  box.replaceChildren(...credRowSSONodes(p));
+  return box;
+}
+
+// credRowSSOHolder: the empty holder of a profile's sign-in panel. It is a live region: the code, the wait and the end are
+// read out as they change, without taking focus.
+function credRowSSOHolder(p) {
+  const box = credEl("div", "cred-sso");
+  box.dataset.ssoProfile = p;
+  box.setAttribute("role", "group");
+  box.setAttribute("aria-label", "Sign in to " + p);
+  box.setAttribute("aria-live", "polite");
+  return box;
+}
+
+// credRowSSOPlace: the first press. The holder goes into the extra line (or the card) of every row that signs in with this
+// profile, in place: the page is not rebuilt, so the pressed button keeps focus and another row's open confirmation stays. It
+// goes before the Use panel and button (the extra row's order is the problem, the sign-in, then the Use panel). Returns how many it placed.
+function credRowSSOPlace(profile) {
+  const host = document.getElementById("creds-body");
+  const rows = credView && Array.isArray(credView.aws) ? credView.aws : [];
+  if (!host) return 0;
+  let n = 0;
+  for (const e of rows) {
+    if (e.source_profile !== profile || !credAWSActions(e).signin) continue;
+    const btn = Array.from(host.querySelectorAll("button")).find((b) => b.getAttribute("aria-label") === "Sign in " + e.name);
+    const at = btn ? credUseHost(btn) : null;
+    if (!at) continue;
+    const h = credRowSSOHolder(profile);
+    h.replaceChildren(...credRowSSONodes(profile));
+    // Where a full paint puts it: before the Use panel, and in a card before the Use button too.
+    const after = Array.from(at.children).find((c) => c.classList && (c.classList.contains("cred-use") || (c.getAttribute("aria-label") || "").startsWith(CRED_USE_LABEL)));
+    if (after) at.insertBefore(h, after); else at.appendChild(h);
+    n++;
+  }
+  return n;
+}
+
+// credRowSSOPaint: redraw this profile's panels in place. With `draw`, when none is on the page yet (a press, or a page that
+// was held back from repainting) the page is drawn once so the panel appears; a poll tick never does that.
+function credRowSSOPaint(profile, draw) {
+  let n = 0;
+  for (const h of credHolders("cred-sso")) {
+    if (h.dataset.ssoProfile !== profile) continue;
+    h.replaceChildren(...credRowSSONodes(profile));
+    n++;
+  }
+  if (!n && draw && !credRowSSOPlace(profile) && credView) renderCredentials(credView);
+}
+
+// credRowSignIn: start the device sign-in for a source profile from its row. Ignored while its start is out or its sign-in is
+// still waiting. When it ends "ok" the flow is dropped and the credentials are read again, so every row on the profile says
+// "Signed in" from the host's own cache.
+async function credRowSignIn(profile) {
+  if (!credPageMode()) return; // the Sign in button is the desktop page's: no start, no watch on the phone
+  if (credRowSSOStarting.has(profile) || credRowSSOWaiting(profile)) return;
+  if (!credRowSSOHooked) {
+    const dlg = document.getElementById("settings-modal");
+    if (dlg && typeof dlg.addEventListener === "function") {
+      dlg.addEventListener("close", credRowSSOReset);
+      credRowSSOHooked = true;
+    }
+  }
+  const gen = credRowGen;
+  credRowSSOStarting.add(profile);
+  credRowSSOPaint(profile, true);
+  const r = await ssoSourceStart(profile);
+  if (gen !== credRowGen) return;
+  credRowSSOStarting.delete(profile);
+  if (r.error) {
+    credRowSSO.set(profile, { state: "gone", msg: awsErrText(r.error) });
+  } else {
+    credRowSSO.set(profile, r);
+    if (r.st) {
+      const id = ssoSourceWatch(profile, {
+        alive: () => gen === credRowGen,
+        onState: (v) => { credRowSSO.set(profile, v); credRowSSOPaint(profile); },
+        // The panel keeps its "Signed in as ..." line until the reload below replaces the page.
+        onEnd: (s) => { if (s === "ok") { credRowSSO.delete(profile); loadCredentials(); } },
+        onStop: (t) => credRowSSOTimers.delete(t),
+      });
+      credRowSSOTimers.add(id);
+    }
+  }
+  credRowSSOPaint(profile, true);
+}
+
+// --- "Use in profile…" on an AWS connection (desktop page only) ------------------------------------------------------
+//
+// One panel at a time, under the connection's row (or in its card on a narrow page). It names what the profile's sessions
+// will be able to reach before anything is saved, then adds the connection to the profile through the profile's own PUT (the
+// same validation, revision check and audit row as the profile page). State is credUse; the panel is a holder (.cred-use) that
+// is refilled in place, like the sign-in panel's: a state change (the profile list arriving, Add pressed, a refusal) never
+// rebuilds the page, which would drop an open delete confirmation or steal focus. A full paint draws the holder from credUse
+// too, so the one reload after a save and a width repaint keep it. Opening adds the holder to the row's extra row, closing
+// takes it (and the extra row, once empty) away.
+
+let credUse = null; // {conn, profiles (null until read), pick, busy, msg, done, focusPending}
+let credUseDrawn = false;
+let credUseWired = false;
+
+// credHolders: the panel holders of one class that are on the page now (the Use panel's and the sign-in panel's).
+function credHolders(cls) {
+  const host = document.getElementById("creds-body");
+  return host ? host.querySelectorAll("." + cls) : [];
+}
+
+// credUseEntry: the connection's entry in the page's cached view.
+function credUseEntry(conn) {
+  return credView && Array.isArray(credView.aws) ? credView.aws.find((e) => e.name === conn) || null : null;
+}
+
+// credUseFirstFocusable: the picker, else the first enabled button, of a panel.
+function credUseFirstFocusable(holder) {
+  const sel = holder.querySelector("select");
+  if (sel && !sel.disabled) return sel;
+  return Array.from(holder.querySelectorAll("button")).find((b) => !b.disabled) || null;
+}
+
+// credUseFill: (re)draw one holder's content from credUse. Focus moves into the panel only when the user opened it, or when it
+// was already inside it before the redraw (the redraw dropped it), or when it was due and nothing could take it yet (Add
+// pressed, the controls off). A redraw that nobody is looking into never moves focus.
+function credUseFill(holder, entry, st, userOpen) {
+  const doc = document;
+  const had = !!doc.activeElement && holder.contains(doc.activeElement);
+  holder.replaceChildren(...credUseNodes(entry, st));
+  if (!(userOpen || had || st.focusPending)) return;
+  const el = credUseFirstFocusable(holder);
+  st.focusPending = !el;
+  if (el && typeof el.focus === "function") el.focus();
+}
+
+// credUsePaint: redraw the panel in place. Another connection's holder (and its extra row) is taken away.
+function credUsePaint() {
+  const st = credUse;
+  for (const h of credHolders("cred-use")) {
+    const entry = st && h.dataset.useConn === st.conn ? credUseEntry(st.conn) : null;
+    if (entry) credUseFill(h, entry, st, false);
+    else credDismissConfirm(h);
+  }
+}
+
+// credUseHost: where a row's holder goes: the table row's extra row, or the card's body.
+function credUseHost(btn) {
+  const card = btn && btn.closest ? btn.closest(".ent") : null;
+  if (card) return card.querySelector(".ent-body") || card;
+  return credEntryHost(btn);
+}
+
+// credUseOpen: the row's "Use in profile…". Draws the panel at once and reads the profiles; the list fills it in place.
+function credUseOpen(entry, tb, btn) {
+  if (!credPageMode() || !credAWSActions(entry).use) return;
+  const had = credUse && credUse.conn === entry.name;
+  if (had) {
+    const h = credHolders("cred-use")[0];
+    const el = h ? credUseFirstFocusable(h) : null;
+    if (el) el.focus();
+    return;
+  }
+  const st = { conn: entry.name, profiles: null, pick: "", busy: false, msg: "", done: false, focusPending: false };
+  credUse = st;
+  if (!credUseWired) {
+    credUseWired = true;
+    // Closing Settings forgets a half-made choice: the list it was made from may be old when the page is opened again.
+    const m = document.getElementById("settings-modal");
+    if (m && typeof m.addEventListener === "function") m.addEventListener("close", () => { credUse = null; });
+  }
+  for (const h of credHolders("cred-use")) credDismissConfirm(h); // another connection's
+  const host = credUseHost(btn);
+  if (host) {
+    const holder = credUseHolder(entry);
+    host.appendChild(holder);
+    credUseFill(holder, entry, st, true);
+  } else if (credView) {
+    renderCredentials(credView); // no button to place it under (not reached from the page's own buttons)
+  }
+  api("/api/profiles").then((list) => {
+    if (credUse !== st) return;
+    st.profiles = Array.isArray(list) ? list : [];
+    credUsePaint();
+  }, (e) => {
+    if (credUse !== st) return;
+    st.msg = "Could not load the profiles: " + ((e && e.message) || "Something went wrong");
+    credUsePaint();
+  });
+}
+
+// credUseClose: Cancel and Close take the panel away and hand focus back to the row's own button.
+function credUseClose() {
+  const holder = credHolders("cred-use")[0];
+  const row = holder ? holder.closest("tbody") || holder.closest(".ent") : null;
+  credUse = null;
+  if (holder) credDismissConfirm(holder);
+  const back = row ? Array.from(row.querySelectorAll("button")).find((b) => (b.getAttribute("aria-label") || "").startsWith(CRED_USE_LABEL)) : null;
+  if (back) back.focus();
+}
+
+// credUseAdd: read the profile as it is now, add the connection, save with its revision. Nothing is written when the profile
+// moved since it was read (409 profile_changed, which the save itself decides) or holds the old inline AWS setting.
+async function credUseAdd(st) {
+  if (credUse !== st || st.busy || st.done || !st.pick) return;
+  const profile = st.pick;
+  st.busy = true;
+  st.msg = "";
+  credUsePaint();
+  const path = "/api/profiles/" + encodeURIComponent(profile);
+  let saved = false;
+  try {
+    const doc = await api(path);
+    const body = credBindBody(doc, st.conn);
+    if (!body) {
+      st.msg = profile + " has an old-style AWS setting; move it to a connection first.";
+    } else if ((doc.aws_connections || []).includes(st.conn)) {
+      st.msg = profile + " already uses " + st.conn + ".";
+    } else {
+      await cdSendProfile(path, "PUT", withSchema(withRev(body, doc), pfSchema.get()));
+      saved = true;
+    }
+  } catch (e) {
+    st.msg = staleSave(e) ? profile + " changed meanwhile. Try again." : (e && e.message) || "Something went wrong";
+  }
+  st.busy = false;
+  if (!saved) {
+    if (credUse === st) credUsePaint();
+    return;
+  }
+  st.done = true;
+  st.msg = "Added " + st.conn + " to " + profile + ".";
+  if (credUse === st) credUsePaint();
+  // The one full repaint: the row's Used by cell says the profile now.
+  await loadCredentials();
+  if (typeof refreshCredLists === "function") refreshCredLists();
+  // The spawn dialog's "touches" line reads this list: it must show the new binding.
+  if (typeof refreshProfilesQuiet === "function") refreshProfilesQuiet();
+}
+
+// credUseHolder: the empty holder for this connection's panel.
+function credUseHolder(entry) {
+  const box = credEl("div", "cred-use");
+  box.dataset.useConn = entry.name;
+  box.setAttribute("role", "group");
+  box.setAttribute("aria-label", "Use " + entry.name + " in a profile");
+  return box;
+}
+
+// credUsePanel: the holder, filled, for a full paint of this entry; null when it is another connection's, or the page is the
+// phone's. (A full paint never moves focus: that is credUseFill's rule, and a paint is not the user's open.)
+function credUsePanel(entry) {
+  const st = credUse;
+  if (!st || entry.kind !== "aws" || st.conn !== entry.name || !credPageMode()) return null;
+  credUseDrawn = true;
+  const box = credUseHolder(entry);
+  box.replaceChildren(...credUseNodes(entry, st));
+  return box;
+}
+
+// credUseNodes: what the panel holds for the state it is in.
+function credUseNodes(entry, st) {
+  const out = [credEl("p", "cred-use-t", "Use " + entry.name + " in a profile")];
+  const cancel = credEl("button", "btn", st.done ? "Close" : "Cancel");
+  cancel.type = "button";
+  cancel.disabled = st.busy;
+  cancel.onclick = () => credUseClose();
+  const msg = credEl("p", st.done ? "hint" : "ent-err", st.msg);
+  msg.setAttribute("role", st.done ? "status" : "alert");
+  if (st.done) msg.setAttribute("aria-live", "polite");
+  msg.hidden = !st.msg;
+  const btns = credEl("div", "btns");
+  if (st.done) {
+    btns.appendChild(cancel);
+    out.push(msg, btns);
+    return out;
+  }
+  if (!st.profiles) {
+    if (!st.msg) out.push(credEl("p", "hint", "Loading profiles\u2026"));
+    btns.appendChild(cancel);
+    out.push(msg, btns);
+    return out;
+  }
+  const choices = credUseChoices(st.profiles, entry);
+  if (!choices.some((c) => c.ok)) out.push(credEl("p", "hint", "No editable Box profile yet. Create one in Settings \u203a Profiles."));
+  const lab = credEl("label", "flab", "Profile");
+  lab.htmlFor = "cred-use-pick";
+  const sel = document.createElement("select");
+  sel.id = "cred-use-pick";
+  sel.className = "fld";
+  sel.disabled = st.busy || !choices.length;
+  const none = document.createElement("option");
+  none.value = "";
+  none.textContent = "Choose a profile\u2026";
+  sel.appendChild(none);
+  for (const c of choices) {
+    const o = document.createElement("option");
+    o.value = c.name;
+    o.textContent = c.ok ? c.name : c.name + " \u2014 " + c.why;
+    o.disabled = !c.ok;
+    sel.appendChild(o);
+  }
+  sel.value = st.pick;
+  const line = credEl("p", "cred-use-line");
+  const add = credEl("button", "btn pri", "Add to profile");
+  add.type = "button";
+  // The line says what the choice gives, and the button waits for a choice: nothing is picked for the user.
+  const sync = () => {
+    line.textContent = st.pick ? credUseLine(entry, st.pick) : "";
+    line.hidden = !st.pick;
+    add.disabled = !st.pick || st.busy;
+  };
+  sel.onchange = () => { st.pick = sel.value; st.msg = ""; msg.hidden = true; msg.textContent = ""; sync(); };
+  add.onclick = () => credUseAdd(st);
+  sync();
+  btns.append(add, cancel);
+  out.push(lab, sel, line, credEl("p", "hint", "Running sessions keep what they have."), msg, btns);
+  return out;
+}
+
 (function awsWire() {
   if (typeof document === "undefined") return;
-  credActionHandlers.aws = { add: () => awsOpenAdd(), edit: (entry) => awsOpenEdit(entry), delete: awsDelete };
+  credActionHandlers.aws = { add: () => awsOpenAdd(), edit: (entry) => awsOpenEdit(entry), delete: awsDelete, use: (entry, tb, btn) => credUseOpen(entry, tb, btn), signin: (entry) => credRowSignIn(entry.source_profile), fixprofile: (entry) => awsOpenEdit(entry, { focus: "source_profile" }) };
   const on = (id, fn) => { const e = document.getElementById(id); if (e) e.onclick = awsUnlessOff(e, fn); };
   on("aws-check-all", () => awsCheckAll());
   on("aws-save", () => awsSaveAll());

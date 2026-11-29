@@ -195,6 +195,21 @@ func TestArgsAreFixedAndTheProfileIsChecked(t *testing.T) {
 	}
 }
 
+func TestHostCommand(t *testing.T) {
+	if got := HostCommand("corp"); got != "aws sso login --profile corp" {
+		t.Errorf("HostCommand(corp) = %q", got)
+	}
+	if got := HostCommand("sandbox-admin"); got != "aws sso login --profile sandbox-admin" {
+		t.Errorf("HostCommand(sandbox-admin) = %q", got)
+	}
+	// The string is pasted into a shell: only a validated name builds one.
+	for _, p := range []string{"-x", "a b", "a$(b)", ""} {
+		if got := HostCommand(p); got != "" {
+			t.Errorf("HostCommand(%q) = %q, want none", p, got)
+		}
+	}
+}
+
 func TestCuratedEnv(t *testing.T) {
 	in := []string{"HOME=/h", "PATH=/p", "CLAUDE_CODE_OAUTH_TOKEN=secret", "AB_PROD_PASS=secret", "AWS_PROFILE=other",
 		"AWS_CONFIG_FILE=/c", "LANG=C.UTF-8", "HTTPS_PROXY=http://p:3128", "AWS_ACCESS_KEY_ID=AKIA"}

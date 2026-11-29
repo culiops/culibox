@@ -15,8 +15,11 @@ function needsYou(s) {
 
 // attentionClass: how a session asks for the operator on the desktop sidebar, in
 // one word: "block" (an agent is blocked on you: an ask, an expired sign-in, a
-// locked store, a prompt it cannot name), "done" (it finished its turn) or ""
-// (nothing to look at; an exited session never asks). It only DRAWS and GROUPS
+// locked store, a prompt it cannot name), "done" (it finished its turn),
+// "background" (it finished its turn but reports a background task still
+// running: neutral, nothing is waiting on you) or "" (nothing to look at; an
+// exited session never asks). Everything keyed on "block" or "done" ignores
+// "background", so it gives no notification, title count or chip cause. It only DRAWS and GROUPS
 // (the desktop's rows, dots and strip): needsYou above stays what the tab title,
 // the favicon and the notifications count, so a finished turn is still counted
 // there (Plan 7 changes that). The server sends the word as `attention`
@@ -27,10 +30,10 @@ function needsYou(s) {
 // needsYou, and outranks a finished turn.
 function attentionClass(s) {
   if (!s) return "";
-  if (s.attention === "block" || s.attention === "done") return s.attention;
+  if (s.attention === "block" || s.attention === "done" || s.attention === "background") return s.attention;
   if (s.exited) return "";
   if (s.need === "ask" || s.need === "sso" || s.need === "store_locked" || connSSOSources(s).length > 0) return "block";
-  if (s.need === "turn") return "done";
+  if (s.need === "turn") return s.background === true ? "background" : "done";
   return s.activity === "waiting" ? "block" : "";
 }
 
@@ -245,26 +248,29 @@ function notifyLocalhost(origin) {
 // notifyRowCopy: the words of Settings > Appearance > Alerts, for the state notifyAvailability named (the wording is
 // frame M8.1: a http origin (a), available (b), blocked (d)). Pure, and the page origin is interpolated here but only
 // ever drawn as text (app.js paintNotifyWhy). `wantedOn` is whether the switch is on. `permission` is optional: with
-// "granted" a switch that is off needs no prompt, so the line does not promise one.
+// "granted" a switch that is off needs no prompt, so the line does not promise one. `loopback` is whether the server
+// listens on loopback (/api/meta loopback_bind); only `true` keeps the "open 127.0.0.1" step.
 //   helper     one line under the switch (available, or no Notification), else ""
 //   para       the paragraph of a state with a way out (http, blocked), else ""; paraMono: its machine-text parts, in order
 //   heading    the list's heading ("How to enable" on http), else ""
 //   steps      the list: {lead?, text, mono?}; `mono` names the parts of `text` that are machine text, in order
 //   checkAgain the browser can be asked again (blocked), so the row offers Check again
 // The helper names all three classes (frame M8.1b): Ended fires now (UI plan 7).
-function notifyRowCopy(state, wantedOn, origin, permission) {
+function notifyRowCopy(state, wantedOn, origin, permission, loopback) {
   const copy = (o) => Object.assign({ helper: "", para: "", paraMono: [], heading: "", steps: [], checkAgain: false }, o);
   if (state === "insecure") {
     const page = notifyOrigin(origin);
     const local = notifyLocalhost(origin);
+    const steps = [];
+    // The 127.0.0.1 step only works when the server listens on loopback (that is the only bind whose allowed Hosts
+    // include 127.0.0.1, #207); an unanswered or non-true `loopback` leaves it out.
+    if (loopback === true) steps.push({ text: "On the machine CuliBox runs on, open " + local + ". Localhost counts as secure.", mono: [local] });
+    steps.push({ text: "From another device, put HTTPS in front of CuliBox yourself, for example tailscale serve or your own reverse proxy, and open that https:// address.", mono: ["tailscale serve", "https://"] });
     return copy({
       para: "Not available at this address. Browsers allow notifications only on https:// or localhost pages" + (page ? ", and this page is " + page + "." : "."),
       paraMono: page ? ["https://", page] : ["https://"],
       heading: "How to enable",
-      steps: [
-        { text: "On the machine CuliBox runs on, open " + local + ". Localhost counts as secure.", mono: [local] },
-        { text: "From another device, put HTTPS in front of CuliBox yourself, for example tailscale serve or your own reverse proxy, and open that https:// address.", mono: ["tailscale serve", "https://"] },
-      ],
+      steps,
     });
   }
   if (state === "denied") {
@@ -401,6 +407,8 @@ function sha256Hex(str) {
   return h.map((x) => x.toString(16).padStart(8, "0")).join("");
 }
 
+const ASK_REPLIES_OFF_REASON = "Answer in the terminal · remote replies are off";
+
 // answerState: whether an ask card offers 1 Yes / No, and whether they are
 // live. Offered only when the server sent ask_full — it does so only for a
 // replyable, registry-blocked claude with exactly one pending call. Live only
@@ -417,13 +425,31 @@ function answerState(s, expanded, seenAskFull) {
   // answered "off" is named: before /api/meta answers (undefined) the paths are
   // closed all the same, but nothing yet says the operator switched them off.
   if (globalThis.repliesEnabled !== true) {
-    return v.need === "ask" && globalThis.repliesEnabled === false ? { ...off, reason: "Answer in the terminal · remote replies are off" } : off;
+    return v.need === "ask" && globalThis.repliesEnabled === false ? { ...off, reason: ASK_REPLIES_OFF_REASON } : off;
   }
   if (v.need !== "ask" || !v.replyable) return off;
   if (!v.ask_full) return { show: false, enabled: false, title: "", note: "Answer this one in the terminal — the full prompt can't be shown here.", reason: "" };
   if (!expanded) { const why = "Expand to see the full command first"; return { show: true, enabled: false, title: why, note: "", reason: why }; }
   if (seenAskFull !== v.ask_full) { const why = "The prompt changed — collapse and expand to review it"; return { show: true, enabled: false, title: why, note: "", reason: why }; }
   return { show: true, enabled: true, title: "", note: "", reason: "" };
+}
+
+// The desktop ask strip says more than the phone card when replies are off
+// (#145, U9): where replies are turned on, and, when the shown command is cut,
+// that the terminal has all of it. Strip-only copy: the phone card keeps
+// ASK_REPLIES_OFF_REASON. ASK_RUNES_MAX mirrors askMax in internal/session/peek.go
+// (a test pins the two together); the server cuts to that many runes with a
+// trailing "…", so a command is cut only when it is exactly that long and ends so.
+const ASK_RUNES_MAX = 80;
+const ASK_STRIP_REPLIES_OFF_REASON = 'Answer in the terminal · remote replies are off · to allow them, set "replies_enabled": true in config.json and restart CuliBox';
+const ASK_STRIP_CUT_REPLIES_OFF_REASON = 'Command is cut · the terminal shows all of it · remote replies are off · to answer here, set "replies_enabled": true in config.json and restart CuliBox';
+function askCut(ask) {
+  const r = Array.from(ask || "");
+  return r.length === ASK_RUNES_MAX && r[r.length - 1] === "\u2026";
+}
+function askStripReason(s, reason) {
+  if (reason !== ASK_REPLIES_OFF_REASON) return reason;
+  return askCut(s && s.ask) ? ASK_STRIP_CUT_REPLIES_OFF_REASON : ASK_STRIP_REPLIES_OFF_REASON;
 }
 
 // answerErrorText: the toast for a refused answer. The two 409s differ: the
@@ -470,5 +496,6 @@ function ssoDoneKeep(prevActivity, activity, exited) {
 if (typeof module !== "undefined" && module.exports) {
   module.exports = { needsYou, attentionClass, connSSOSources, storeLockedText, sessionDot, tabNeedWhy, ssoExpiredText, needLabel, plainSummary, cardContent, needsTransitions, NEEDS_REARM_MS,
     notifyAvailability, notifyRowCopy, NOTIFY_PREF_ROWS, NOTIFY_ALWAYS_ON, NOTIFY_FIREFOX, REMOTE_ACCESS_DOC, REMOTE_ACCESS_PHRASE, notifyChecked, notifyWanted, setNotifyWanted, notifyPoll,
-    sha256Hex, answerState, answerErrorText, staleExpanded, maskHint, ssoDoneKeep };
+    sha256Hex, answerState, answerErrorText, staleExpanded, maskHint, ssoDoneKeep,
+    ASK_RUNES_MAX, askCut, ASK_REPLIES_OFF_REASON, ASK_STRIP_REPLIES_OFF_REASON, ASK_STRIP_CUT_REPLIES_OFF_REASON, askStripReason };
 }

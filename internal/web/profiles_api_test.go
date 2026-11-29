@@ -1299,3 +1299,62 @@ func TestMergeHomeNeedsAck(t *testing.T) {
 		t.Fatalf("PUT with ack: %d %s", r.Code, r.Body)
 	}
 }
+
+// "Use in profile…" on the Credentials page reads a stored Box profile, appends a connection to aws_connections and PUTs what it
+// read back with the doc's own rev and the page's schema (credentials.js credBindBody). This pins that a GET document is accepted
+// as a PUT body as it is, that the connection is then listed, and that the save is one audited update.
+func TestProfilePutRoundTripsAddedConnection(t *testing.T) {
+	pm := NewProfileManager(nil, nil, config.RuntimeBox, nil, newFakeStore(), func([]config.AgentConfig) {})
+	pm.SetAWSConnections([]config.AWSConnection{
+		{Name: "sandbox", AWSBinding: config.AWSBinding{SourceProfile: "p", RoleARN: "arn:aws:iam::123456789012:role/agentbox-agent", Region: "us-east-1"}},
+		{Name: "staging", AWSBinding: config.AWSBinding{SourceProfile: "p", RoleARN: "arn:aws:iam::123456789012:role/agentbox-agent", Region: "us-east-1"}},
+	})
+	rec := &fakeCredRec{}
+	pm.SetAudit(rec)
+	s := &Server{Profiles: pm}
+	if r := postProfile(s, `{"name":"infra","bin":"claude","runtime":"box","aws_connections":["sandbox"]}`); r.Code != 201 {
+		t.Fatalf("create: %d %s", r.Code, r.Body)
+	}
+	before := len(rec.actions())
+
+	get := httptest.NewRecorder()
+	s.handleProfile(get, httptest.NewRequest("GET", "/api/profiles/infra", nil))
+	if get.Code != 200 {
+		t.Fatalf("GET: %d %s", get.Code, get.Body)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(get.Body.Bytes(), &doc); err != nil {
+		t.Fatal(err)
+	}
+	if doc["rev"] == "" || doc["schema"] != profileSchema() {
+		t.Fatalf("GET carries no rev or schema: %s", get.Body)
+	}
+	doc["aws_connections"] = append(doc["aws_connections"].([]any), "staging")
+	body, _ := json.Marshal(doc)
+	put := httptest.NewRecorder()
+	s.handleProfile(put, httptest.NewRequest("PUT", "/api/profiles/infra", bytes.NewReader(body)))
+	if !savedClean(put) {
+		t.Fatalf("PUT of the GET document with a connection added: %d %s, want 200 and a rev", put.Code, put.Body)
+	}
+
+	list := httptest.NewRecorder()
+	s.handleProfiles(list, httptest.NewRequest("GET", "/api/profiles", nil))
+	var views []ProfileView
+	if err := json.Unmarshal(list.Body.Bytes(), &views); err != nil {
+		t.Fatal(err)
+	}
+	if len(views) != 1 || !reflect.DeepEqual(views[0].AWSConnections, []string{"sandbox", "staging"}) {
+		t.Fatalf("the list after the save: %+v", views)
+	}
+	got := rec.actions()[before:]
+	if len(got) != 1 || got[0] != broker.CredUpdated {
+		t.Fatalf("audit rows after the PUT = %v, want one %q", got, broker.CredUpdated)
+	}
+
+	// The same body again is a stale save: the doc's rev is the one before the first PUT.
+	again := httptest.NewRecorder()
+	s.handleProfile(again, httptest.NewRequest("PUT", "/api/profiles/infra", bytes.NewReader(body)))
+	if again.Code != 409 || apiCode(t, again) != "profile_changed" {
+		t.Fatalf("a PUT at the old rev: %d %s, want 409 profile_changed", again.Code, again.Body)
+	}
+}

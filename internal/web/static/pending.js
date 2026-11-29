@@ -92,6 +92,18 @@ function pendingRegion(container, text) {
   };
 }
 
+// pendingLine(text) -> a `.pending-line.pending-late` node, for painters that
+// rebuild their DOM on every repaint (a setTimeout would die with the node).
+// There is no timer: app.css fades the line in after PENDING_DELAY_MS with an
+// animation delay, so a load that answers first shows nothing and a repaint
+// restarts the delay. pendingRegion stays for loaders with a stable container.
+function pendingLine(text) {
+  const line = document.createElement("div");
+  line.className = "pending-line pending-late";
+  line.textContent = text;
+  return line;
+}
+
 // pendingToast(text) -> done(result?): for waits with no container of their
 // own. After the delay it shows a pending toast. done() clears the timer and
 // takes the toast away; done(result), result = { msg, opts }, turns it into the
@@ -163,5 +175,5 @@ function hidePendingToast(text) {
 }
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { PENDING_DELAY_MS, withPending, pendingRegion, pendingToast };
+  module.exports = { PENDING_DELAY_MS, withPending, pendingRegion, pendingLine, pendingToast };
 }

@@ -151,6 +151,7 @@ func main() {
 			// Only here may doctor ask the registry; the bug report and the
 			// in-app doctor read the cache alone.
 			in.LiveImageCheck = true
+			in.CloneBranches = cloneBranchRows(cfg, home)
 			os.Exit(doctor.Run(os.Stdout, in))
 		}
 		host, _ := os.Hostname()
@@ -543,7 +544,7 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 	if l, err := newBoxLayer(cfg, dataDir, home, runtime.GOOS, boxvm.ExecRunner{}, protected); err != nil {
 		// Not fatal: without containment the console still runs, on the host
 		// tier, and says so rather than pretending to be contained.
-		log.Printf("containment unavailable (%v); every session will run on the host tier", err)
+		log.Print(boxUnavailableLogLine(err))
 		boxUnavailable = boxUnavailableReason(err)
 	} else {
 		layer, boxes = l, l.boxes
@@ -917,6 +918,7 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 			api.Elevation = es
 			status.Elevation = brokerSvc.Hooks.B.Elevation
 			status.SSO = es.ssoStatus
+			status.SignIn = es.signInByConn
 			status.Grant = es.grantContext
 		}
 		api.AWS = status
@@ -944,6 +946,7 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 	linkTrust := linktrust.NewService(dataDir, web.LinkTrustAudit(storeAudit), time.Now)
 
 	srv := &web.Server{
+		ConfigCwd:        cfg.DefaultCwd,
 		Imports:          bundleImports,
 		API:              api,
 		Session:          sess,
@@ -1005,9 +1008,10 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 		StorePlaintextCopies: ptCopies,
 		SeccompProbe:         seccompProbe,
 
-		Creds:     creds,
-		CredAWS:   credAWS,
-		CredAudit: storeAudit,
+		Creds:      creds,
+		CredAWS:    credAWS,
+		CredAudit:  storeAudit,
+		CredGitHub: githubServiceFor(brokerSvc),
 
 		Version: version,
 		Commit:  buildCommit(),
@@ -1015,6 +1019,11 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 	// The profile view's kept box folders; none without the box layer.
 	if boxes != nil {
 		srv.Kept = boxes // never a typed nil
+	}
+	// The profile page's Came home list and Bring work home now. Listing needs
+	// no box layer, so this sits outside the boxes branch.
+	if h != nil {
+		srv.CameHome = newCameHome(h, flagged)
 	}
 	// A companion shell runs the verified quick-shell profile, read when used.
 	api.QuickShell = srv.QuickShell
@@ -1227,6 +1236,7 @@ func configureServer(srv *web.Server, cfg config.Config) {
 	srv.AllowedHosts = cfg.HostAllowlist()
 	srv.EnvLabel = cfg.EnvLabel
 	srv.RepliesEnabled = cfg.RepliesEnabled
+	srv.LoopbackBind = config.LoopbackBind(cfg.BindAddr)
 	srv.EnvColor = cfg.EnvColor
 	srv.MaxUploadBytes = cfg.UploadLimit()
 	srv.MaxArchiveBytes = archiveBytes

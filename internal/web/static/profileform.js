@@ -562,6 +562,50 @@ function profileListLabels(p) {
   return { badge: p.editable ? "" : profileSourceLabel(p.source) };
 }
 
+// --- GitHub App repository picker (profile page, "Choose from GitHub") --------------------------------------------------
+
+// ghTypedRepos: the names typed in the Repos field, split as pfcRepos and ghBindingFromForm split them.
+const ghTypedRepos = (typed) => String(typed || "").split(/[\s,]+/).filter(Boolean);
+
+// ghRepoChoices: the App's repositories as rows (on: the field already names it, whatever the case), and the typed names the App
+// does not list (extra, typed order): they stay in the field, the picker never takes a typed name away.
+function ghRepoChoices(typed, listed) {
+  const names = ghTypedRepos(typed);
+  const have = new Set(names.map((n) => n.toLowerCase()));
+  const lower = new Set((listed || []).map((n) => String(n).toLowerCase()));
+  return {
+    rows: (listed || []).map((name) => ({ name, on: have.has(String(name).toLowerCase()) })),
+    extra: names.filter((n) => !lower.has(n.toLowerCase())),
+  };
+}
+
+// ghReposToggle: the Repos field after `name` is ticked (added once, at the end) or unticked (taken out whatever its case), the
+// other names in their typed order, joined as the field is written.
+function ghReposToggle(typed, name, on) {
+  const names = ghTypedRepos(typed);
+  const at = names.findIndex((n) => n.toLowerCase() === String(name).toLowerCase());
+  if (on) {
+    if (at < 0) names.push(name);
+  } else {
+    return names.filter((n) => n.toLowerCase() !== String(name).toLowerCase()).join(", ");
+  }
+  return names.join(", ");
+}
+
+// ghReposShown: the names that contain the filter (any case), the first `limit` of them, and how many matched in all.
+function ghReposShown(names, filter, limit) {
+  const f = String(filter || "").trim().toLowerCase();
+  const hit = (names || []).filter((n) => f === "" || String(n).toLowerCase().includes(f));
+  return { list: hit.slice(0, limit), matched: hit.length };
+}
+
+// ghInstallURLOK: an install link is drawn as a link only in the one shape GitHub's App install page has (the server checks
+// the same, ghapp.ValidInstallURL): https, github.com, /apps/<slug>/installations/new, nothing after.
+const GH_INSTALL_URL = /^https:\/\/github\.com\/apps\/[a-z0-9][a-z0-9-]{0,99}\/installations\/new$/;
+function ghInstallURLOK(u) {
+  return typeof u === "string" && GH_INSTALL_URL.test(u);
+}
+
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { autoReturnToSend, mergeHomeToSend, saveTarget, duplicateDraft, ticksAfterRefresh, awscPickerRows, awscExclusiveState, awscToSend, stGroups, stEntryLine, stTokensToSend, editorState, saveLabel, duplicateName, containmentConfirm, deleteProfileAsk, segValue, setSegValue, awsFieldsState, segFromRuntime, profileNeedsBox, runtimeToSend, contextPathsFromText, contextPathsToText, contextWarningsText, contextRowState, replyableToSend, GH_PERMS, GH_DEFAULT_PERMS, GH_WRITABLE, ghPermLevels, ghBindingFromForm, ghFormError, ghWriteWarning, ghRouteOf, ghUsableTokens, inlineAWSSummary, awsInlineToSend, convertConnName, convertAWSConfirm, convertAWSErrText, egressAllowFromText, egressAllowToText, egressToSend, withRev, withSavedRev, deletePath, withSchema, schemaPin, staleSave, profileSourceLabel, profileListLabels };
+  module.exports = { autoReturnToSend, mergeHomeToSend, saveTarget, duplicateDraft, ticksAfterRefresh, awscPickerRows, awscExclusiveState, awscToSend, stGroups, stEntryLine, stTokensToSend, editorState, saveLabel, duplicateName, containmentConfirm, deleteProfileAsk, segValue, setSegValue, awsFieldsState, segFromRuntime, profileNeedsBox, runtimeToSend, contextPathsFromText, contextPathsToText, contextWarningsText, contextRowState, replyableToSend, GH_PERMS, GH_DEFAULT_PERMS, GH_WRITABLE, ghRepoChoices, ghReposToggle, ghReposShown, ghInstallURLOK, ghPermLevels, ghBindingFromForm, ghFormError, ghWriteWarning, ghRouteOf, ghUsableTokens, inlineAWSSummary, awsInlineToSend, convertConnName, convertAWSConfirm, convertAWSErrText, egressAllowFromText, egressAllowToText, egressToSend, withRev, withSavedRev, deletePath, withSchema, schemaPin, staleSave, profileSourceLabel, profileListLabels };
 }

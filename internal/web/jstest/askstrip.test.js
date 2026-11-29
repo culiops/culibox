@@ -13,6 +13,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
 const { iconStubs } = require("./iconpage.js");
+const { ASK_REPLIES_OFF_REASON, ASK_STRIP_REPLIES_OFF_REASON, ASK_STRIP_CUT_REPLIES_OFF_REASON } = require("../static/attention.js");
 
 const STATIC = path.join(__dirname, "..", "static");
 const read = (f) => fs.readFileSync(path.join(STATIC, f), "utf8");
@@ -108,7 +109,7 @@ function page(over) {
     window: { innerWidth: 1440 }, console, Promise, JSON, Date: { now: () => clock.now }, Set, Map, String, Array, Number, Object,
     setTimeout: clock.setTimeout, clearTimeout: clock.clearTimeout,
     showToast: (m, o) => toasts.push({ m, o }),
-    cardContent: att.cardContent, answerState: att.answerState, maskHint: att.maskHint, bashCommand: desk.bashCommand,
+    cardContent: att.cardContent, answerState: att.answerState, askStripReason: att.askStripReason, maskHint: att.maskHint, bashCommand: desk.bashCommand,
     sendState: peek.sendState, replyTextError: peek.replyTextError,
     lastSessions: [], pendingAnswers: new Set(), cardPeekCache: new Map(), cardAskSeen: new Map(), cardExpanded: new Set(),
     refreshSessions: () => Promise.resolve(),
@@ -151,7 +152,7 @@ test("F50: replies off, an ask strip has no Yes/No and says where to answer", ()
   const p = page({ repliesEnabled: false });
   const b = body(p, ASK, false);
   assert.strictEqual(yesNo(b).length, 0, "no Yes/No");
-  assert.deepStrictEqual(lines(b), ["git push origin main", "[acts]", "Answer in the terminal · remote replies are off"]);
+  assert.deepStrictEqual(lines(b), ["git push origin main", "[acts]", ASK_STRIP_REPLIES_OFF_REASON]);
   assert.ok(b.byClass("peek-why").length === 1, "the line is the strip's .peek-why");
   // Open terminal is still the way to answer.
   assert.deepStrictEqual(b.byClass("nacts")[0].buttons().map((x) => x.textContent), ["Open terminal"]);
@@ -161,6 +162,29 @@ test("F50: replies off, an ask strip has no Yes/No and says where to answer", ()
   // Not yet heard from /api/meta: no claim.
   const q = page({ repliesEnabled: undefined });
   assert.strictEqual(body(q, ASK, false).byClass("peek-why").length, 0);
+});
+
+test("#145: replies off, a cut command in the strip says it is cut and where replies are turned on", () => {
+  const cutAsk = "Bash(" + "x".repeat(74) + "…";
+  assert.strictEqual(Array.from(cutAsk).length, 80);
+  const s = { ...ASK, ask: cutAsk, ask_full: undefined };
+  const b = body(page({ repliesEnabled: false }), s, false);
+  assert.deepStrictEqual(lines(b), ["x".repeat(74) + "…", "[acts]", ASK_STRIP_CUT_REPLIES_OFF_REASON]);
+  // 79 runes with the ellipsis, and 80 or 79 runes without it, are not cuts.
+  for (const ask of ["Bash(" + "x".repeat(73) + "…", "Bash(" + "x".repeat(75), "Bash(" + "x".repeat(74)]) {
+    const t = body(page({ repliesEnabled: false }), { ...ASK, ask, ask_full: undefined }, false);
+    assert.strictEqual(t.byClass("peek-why")[0].textContent, ASK_STRIP_REPLIES_OFF_REASON, ask.length + " chars");
+  }
+});
+
+test("#145: the phone card (strip: false) keeps today's replies-off line, even for a cut ask", () => {
+  const cutAsk = "Bash(" + "x".repeat(74) + "…";
+  const p = page({ repliesEnabled: false });
+  const s = { ...ASK, ask: cutAsk, ask_full: undefined };
+  p.box.lastSessions = [s];
+  const b = p.box.renderNeedsBody(s, { strip: false });
+  assert.strictEqual(b.byClass("peek-why")[0].textContent, ASK_REPLIES_OFF_REASON);
+  assert.strictEqual(ASK_REPLIES_OFF_REASON, "Answer in the terminal · remote replies are off");
 });
 
 test("F51: replies on and collapsed, the reason Yes/No are disabled is a line, not only a tooltip", () => {
@@ -429,22 +453,26 @@ test("F65: the phone keeps its Sent toast (sendReplyFor with no options, buildRe
 function ssoPage(sessions) {
   const clock = clockFor();
   const toasts = [];
+  const toastOpts = [];
+  const sent = [];
   const synced = [];
   const appSrc = read("app.js");
   const box = {
     console, Promise, JSON, Set, Map, String, Array,
     window: { innerWidth: 1440 }, mobileActive: () => false,
-    lastSessions: sessions, showToast: (m) => toasts.push(m), ssoDoneKeep: att.ssoDoneKeep, connSSOSources: att.connSSOSources,
+    lastSessions: sessions, showToast: (m, o) => { toasts.push(m); toastOpts.push(o); }, ssoDoneKeep: att.ssoDoneKeep, connSSOSources: att.connSSOSources,
     cells: [{ repaintReply: () => synced.push("repaint") }],
+    sendReplyFor: async (s, text) => { sent.push([s.id, text]); return true; },
   };
   const ctx = vm.createContext(box);
   new vm.Script([
+    read("elevation.js"), // the page's own ssoRetryOffer and SSO_RETRY_TEXT, reading this context's repliesEnabled
     declSrc(appSrc, "SSO_DONE_TOAST"), declSrc(appSrc, "ssoDone"), declSrc(appSrc, "ssoDoneHeard"),
     fnSrc(appSrc, "markSSODone"), fnSrc(appSrc, "pruneSSODone"), fnSrc(appSrc, "dismissSSODone"), fnSrc(appSrc, "ssoDoneShown"),
-    fnSrc(appSrc, "ssoDoneFirstShow"),
-    "globalThis.api = { markSSODone, pruneSSODone, dismissSSODone, ssoDoneShown, ssoDoneFirstShow, ssoDone, ssoDoneHeard, SSO_DONE_TOAST };",
+    fnSrc(appSrc, "ssoDoneFirstShow"), fnSrc(appSrc, "ssoDoneToast"), declSrc(appSrc, "ssoRetriesSending"), fnSrc(appSrc, "ssoRetry"),
+    "globalThis.api = { markSSODone, pruneSSODone, dismissSSODone, ssoDoneShown, ssoDoneFirstShow, ssoDone, ssoDoneHeard, SSO_DONE_TOAST, ssoDoneToast, ssoRetry };",
   ].join("\n")).runInContext(ctx);
-  return { box, api: box.api, synced, toasts, clock };
+  return { box, api: box.api, synced, toasts, toastOpts, sent, clock };
 }
 
 test("F63: a finished sign-in is kept per session, with the activity it saw, and repainted", () => {
@@ -489,10 +517,14 @@ test("F63: the toast sites keep their exact call, each followed by the mark; the
   const app = read("app.js");
   const tick = fnSrc(app, "ssoPollTick");
   const signIn = fnSrc(app, "ssoSignIn");
-  assert.strictEqual((tick.match(/showToast\(SSO_DONE_TOAST\);/g) || []).length, 2);
-  assert.strictEqual((signIn.match(/showToast\(SSO_DONE_TOAST\);/g) || []).length, 1);
-  assert.strictEqual((tick.match(/markSSODone\(id\);/g) || []).length, 2);
-  assert.strictEqual((signIn.match(/markSSODone\(id\);/g) || []).length, 1);
+  // Each site calls ssoDoneToast(id), which is the one place that toasts and marks (U3: it adds the retry offer).
+  assert.strictEqual((tick.match(/ssoDoneToast\(id\);/g) || []).length, 2);
+  assert.strictEqual((signIn.match(/ssoDoneToast\(id\);/g) || []).length, 1);
+  assert.strictEqual((tick + signIn).includes("showToast(SSO_DONE_TOAST"), false);
+  assert.strictEqual((tick + signIn).includes("markSSODone("), false);
+  const done = fnSrc(app, "ssoDoneToast");
+  assert.strictEqual((done.match(/showToast\(SSO_DONE_TOAST, /g) || []).length, 1);
+  assert.strictEqual((done.match(/markSSODone\(id\);/g) || []).length, 1);
   assert.match(app, /const SSO_DONE_TOAST = "Signed in\. The agent's next AWS call works\. Tell it to retry if it stopped\.";/);
   // refreshSessions sweeps the kept lines right after pruneSSO, before the panes repaint.
   const poll = fnSrc(app, "refreshSessionsRun");
@@ -508,12 +540,12 @@ test("F63: buildNeedStrip draws the line with a ✕, alone as a neutral strip or
     const box = {
       document: { createElement: (t) => new Node(t) }, cardContent: () => ({}), cardExpanded: new Set(), stripLabel: (l) => l,
       renderNeedsBody: () => new Node("div"), ResizeObserver: undefined, SSO_DONE_TOAST: "Signed in. The agent's next AWS call works. Tell it to retry if it stopped.",
-      ssoDoneShown: () => done, dismissSSODone: (id) => dismissed.push(id),
+      ssoDoneShown: () => done, dismissSSODone: (id) => dismissed.push(id), ssoRetry() {},
       ssoDoneFirstShow: (id) => { if (heard.has(id)) return false; heard.add(id); return true; },
       ...iconStubs(() => new Node("svg")),
     };
       const ctx = vm.createContext(box);
-    new vm.Script(fnSrc(tabs, "buildSSODoneLine") + "\n" + fnSrc(tabs, "buildNeedStrip") + "\nglobalThis.buildNeedStrip = buildNeedStrip;").runInContext(ctx);
+    new vm.Script(read("elevation.js") + "\n" + fnSrc(tabs, "buildSSODoneLine") + "\n" + fnSrc(tabs, "buildNeedStrip") + "\nglobalThis.buildNeedStrip = buildNeedStrip;").runInContext(ctx);
     return { build: box.buildNeedStrip, dismissed };
   };
   const m = mk(true);
@@ -544,15 +576,106 @@ test("F63: buildNeedStrip draws the line with a ✕, alone as a neutral strip or
   assert.strictEqual(none.byClass("ssodone").length, 0);
 });
 
+test("F63 (U3): the done toast offers Tell it to retry only for a replyable session; the press sends the fixed text through the reply path", async () => {
+  const p = ssoPage([{ id: "a", activity: "waiting", replyable: true }, { id: "b", activity: "waiting", replyable: false }]);
+  p.box.repliesEnabled = true;
+  p.api.ssoDoneToast("a");
+  assert.strictEqual(p.toasts[0], p.api.SSO_DONE_TOAST);
+  assert.strictEqual(p.toastOpts[0].link.label, "Tell it to retry");
+  assert.strictEqual(p.api.ssoDone.has("a"), true, "the kept line is marked next to the toast");
+  p.api.ssoDoneToast("b");
+  assert.strictEqual(p.toasts[1], p.api.SSO_DONE_TOAST);
+  assert.strictEqual(p.toastOpts[1].link, undefined, "a session that does not take replies gets no offer");
+  assert.strictEqual(p.api.ssoDone.has("b"), true);
+  // Replies switched off server-side: no offer for anyone.
+  p.box.repliesEnabled = false;
+  p.api.ssoDoneToast("a");
+  assert.strictEqual(p.toastOpts[2].link, undefined);
+  p.box.repliesEnabled = true;
+  p.api.ssoDoneToast("a");
+  await p.toastOpts[3].link.run();
+  assert.deepStrictEqual(p.sent, [["a", "The AWS sign-in is renewed. Retry the step that failed."]]);
+  assert.strictEqual(p.api.ssoDoneShown({ id: "a", need: "turn" }), false, "a sent retry takes the kept line away");
+  assert.strictEqual(p.toasts.length, 4, "no error toast on the happy path");
+});
+
+test("F63 (U3): a failed send keeps the line; a second press while one is in flight sends nothing", async () => {
+  const p = ssoPage([{ id: "a", activity: "waiting", replyable: true }]);
+  p.box.repliesEnabled = true;
+  let release;
+  p.box.sendReplyFor = (s, text) => { p.sent.push([s.id, text]); return new Promise((r) => { release = r; }); };
+  p.api.markSSODone("a");
+  const first = p.api.ssoRetry("a");
+  await p.api.ssoRetry("a");
+  assert.strictEqual(p.sent.length, 1, "the second press is ignored while the first is out");
+  release(false);
+  await first;
+  assert.strictEqual(p.api.ssoDone.has("a"), true, "a refused send leaves the line for another try");
+  p.box.sendReplyFor = async (s, text) => { p.sent.push([s.id, text]); return true; };
+  await p.api.ssoRetry("a");
+  assert.strictEqual(p.sent.length, 2);
+  assert.strictEqual(p.api.ssoDone.has("a"), false);
+});
+
+test("F63 (U3): a session that stopped taking replies is not typed into", async () => {
+  const sessions = [{ id: "a", activity: "waiting", replyable: true }, { id: "g", activity: "waiting", replyable: true }];
+  const p = ssoPage(sessions);
+  p.box.repliesEnabled = true;
+  p.api.ssoDoneToast("a");
+  const run = p.toastOpts[0].link.run;
+  p.toasts.length = 0;
+  sessions[0].replyable = false; // revoked between the sign-in and the press
+  await run();
+  assert.deepStrictEqual(p.sent, []);
+  assert.deepStrictEqual(p.toasts, ["This session does not take replies."], "not replyable");
+  assert.strictEqual(p.toastOpts[p.toastOpts.length - 1].error, true);
+  // an ended session, a session that left the list, and replies off server-side each say their own cause
+  p.toasts.length = 0;
+  sessions[1].exited = true;
+  await p.api.ssoRetry("g");
+  await p.api.ssoRetry("gone");
+  p.box.repliesEnabled = false;
+  sessions[0].replyable = true;
+  await p.api.ssoRetry("a");
+  assert.deepStrictEqual(p.sent, []);
+  assert.deepStrictEqual(p.toasts, ["That session has stopped.", "That session is gone.", "Replies are not enabled for this session."]);
+  // replies off wins over a gone or stopped session: it is the one thing the user can change
+  p.toasts.length = 0;
+  await p.api.ssoRetry("g");
+  await p.api.ssoRetry("gone");
+  assert.deepStrictEqual(p.toasts, ["Replies are not enabled for this session.", "Replies are not enabled for this session."]);
+});
+
+test("buildSSODoneLine (U3): the kept line carries Tell it to retry only where replies are taken", () => {
+  const tabs = read("tabs.js");
+  const retried = [];
+  const box = { document: { createElement: (t) => new Node(t) }, SSO_DONE_TOAST: "Signed in.", dismissSSODone() {}, ssoDoneFirstShow: () => false,
+    ssoRetry: (id) => retried.push(id), ...iconStubs(() => new Node("svg")) };
+  const ctx = vm.createContext(box);
+  new vm.Script(read("elevation.js") + "\n" + fnSrc(tabs, "buildSSODoneLine") + "\nglobalThis.build = buildSSODoneLine;").runInContext(ctx);
+  box.repliesEnabled = true;
+  const withOffer = box.build({ id: "a", replyable: true });
+  const btns = withOffer.buttons();
+  assert.deepStrictEqual(btns.map((b) => b.textContent), ["Tell it to retry", ""], "the retry sits before the dismiss x");
+  assert.strictEqual(btns[1].getAttribute("aria-label"), "Dismiss");
+  btns[0].onclick({ stopPropagation() {} });
+  assert.deepStrictEqual(retried, ["a"]);
+  for (const s of [{ id: "b", replyable: false }, { id: "c", replyable: true, exited: true }, { id: "d" }]) {
+    assert.deepStrictEqual(box.build(s).buttons().map((b) => b.getAttribute("aria-label")), ["Dismiss"], JSON.stringify(s));
+  }
+  box.repliesEnabled = false;
+  assert.deepStrictEqual(box.build({ id: "a", replyable: true }).buttons().map((b) => b.getAttribute("aria-label")), ["Dismiss"]);
+});
+
 // The line is a live region the first time it appears for a sign-in, so a screen reader reads it once;
 // a strip rebuild (a poll that moved something else) draws it again without the role and stays quiet.
 test("F63: the kept line is role=status only the first time it appears; a rebuild is silent", () => {
   const tabs = read("tabs.js");
   const heard = new Set();
-  const box = { document: { createElement: (t) => new Node(t) }, SSO_DONE_TOAST: "Signed in.", dismissSSODone() {}, ...iconStubs(() => new Node("svg")),
+  const box = { document: { createElement: (t) => new Node(t) }, SSO_DONE_TOAST: "Signed in.", dismissSSODone() {}, ssoRetry() {}, ...iconStubs(() => new Node("svg")),
     ssoDoneFirstShow: (id) => { if (heard.has(id)) return false; heard.add(id); return true; } };
   const ctx = vm.createContext(box);
-  new vm.Script(fnSrc(tabs, "buildSSODoneLine") + "\nglobalThis.build = buildSSODoneLine;").runInContext(ctx);
+  new vm.Script(read("elevation.js") + "\n" + fnSrc(tabs, "buildSSODoneLine") + "\nglobalThis.build = buildSSODoneLine;").runInContext(ctx);
   const first = box.build({ id: "a" });
   assert.strictEqual(first.getAttribute("role"), "status", "first appearance: announced");
   const again = box.build({ id: "a" });
@@ -718,4 +841,9 @@ test("syncStrip: a send in flight does not keep a strip whose need has cleared o
   p.box.lastSessions = [];
   p.cell.syncStrip();
   assert.strictEqual(p.cell._strip, null, "the session is gone: the strip goes");
+});
+
+test("#104: buildNeedStrip draws the neutral .is-done strip for a finished turn and for a background turn", () => {
+  const src = fnSrc(read("tabs.js"), "buildNeedStrip");
+  assert.match(src, /model\.tone === "done" \|\| model\.tone === "background"\) strip\.classList\.add\("is-done"\)/);
 });

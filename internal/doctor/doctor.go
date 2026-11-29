@@ -46,6 +46,9 @@ const (
 	Pass = "PASS"
 	Warn = "WARN"
 	Fail = "FAIL"
+	// Info is a row with nothing to check and nothing to act on; it never
+	// changes the exit code.
+	Info = "INFO"
 )
 
 // probeRoot is where the roundtrip probe makes its throwaway dir. /tmp keeps
@@ -87,6 +90,10 @@ type Input struct {
 	// when the cached answer is due. Only the CLI `culibox doctor` sets it: the
 	// in-app doctor, the bug report and the init wizard read the cache alone.
 	LiveImageCheck bool
+	// CloneBranches returns the rows about each private copy's box/* branches.
+	// CLI only: the in-app doctor and the bug report never run git in a user's
+	// repo. Checks gives it a 30 s context and appends its rows last.
+	CloneBranches func(ctx context.Context) []Result
 }
 
 // protectedFor is the protected-directory list serve and the CLI build
@@ -100,21 +107,42 @@ type Result struct{ Status, Check, Detail string }
 
 // Run prints every check and returns the exit code: 1 if any check failed.
 func Run(w io.Writer, in Input) int {
+	code, _ := RunFailed(w, in)
+	return code
+}
+
+// RunFailed is Run that also returns the FAIL rows, with the same redaction
+// the printed lines got, for a caller that shows only what failed.
+func RunFailed(w io.Writer, in Input) (int, []Result) {
 	host, _ := os.Hostname()
-	return runWithHost(w, in, host)
+	return runWithHostFailed(w, in, host)
 }
 
 // runWithHost is Run with the machine's hostname injected, for the tests.
 func runWithHost(w io.Writer, in Input, host string) int {
+	code, _ := runWithHostFailed(w, in, host)
+	return code
+}
+
+func runWithHostFailed(w io.Writer, in Input, host string) (int, []Result) {
+	resolved := ResolveHome(in.Home) // before Checks, as it always was: see ResolveHome
+	return printResults(w, Checks(in), in.Home, resolved, host)
+}
+
+// printResults prints each row as one line, redacted, and returns the exit code
+// (1 if any row failed) and the failed rows as printed.
+func printResults(w io.Writer, rs []Result, home, resolved, host string) (int, []Result) {
 	code := 0
-	resolved := ResolveHome(in.Home)
-	for _, r := range Checks(in) {
-		fmt.Fprintf(w, "%s %s: %s\n", r.Status, r.Check, RedactHomes(r.Detail, in.Home, resolved, host))
+	var failed []Result
+	for _, r := range rs {
+		r.Detail = RedactHomes(r.Detail, home, resolved, host)
+		fmt.Fprintf(w, "%s %s: %s\n", r.Status, r.Check, r.Detail)
 		if r.Status == Fail {
 			code = 1
+			failed = append(failed, r)
 		}
 	}
-	return code
+	return code, failed
 }
 
 // ResolveHome is the home as filepath.EvalSymlinks spells it, or "" when that
@@ -303,8 +331,16 @@ func Checks(in Input) []Result {
 		out = append(out, CheckEgressPort(c))
 	}
 	out = append(out, checkClaudeRegistry(in.Home)...)
+	if in.CloneBranches != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), cloneBranchesBudget)
+		defer cancel()
+		out = append(out, in.CloneBranches(ctx)...)
+	}
 	return out
 }
+
+// cloneBranchesBudget bounds the CLI's host git calls in the repos behind clone profiles.
+const cloneBranchesBudget = 30 * time.Second
 
 // dataDirOf is the absolute data dir every check uses.
 func dataDirOf(in Input) string {
@@ -683,7 +719,7 @@ func checkClaudeRegistry(home string) []Result {
 		out = append(out, Result{st, "claude registry", fmt.Sprintf("pid %d: claude=%s culibox=%s match=%v", e.Pid, theirs, ours, match)})
 	}
 	if len(out) == 0 {
-		return []Result{{Warn, "claude registry", "no running Claude Code session to compare; start `claude` in another terminal and rerun"}}
+		return []Result{{Info, "claude registry", "nothing to compare: no Claude Code session is running (start one and rerun doctor to check transcript attribution)"}}
 	}
 	return out
 }

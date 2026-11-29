@@ -2,9 +2,10 @@ package session
 
 // attentionOf says how a listed session asks for the operator, in one word the
 // desktop sidebar can group by: "block" (an agent is blocked on you), "done"
-// (it finished its turn) or "" (nothing to look at).
+// (it finished its turn), "background" (it finished its turn but a background
+// task is still running: neutral, no needs-you) or "" (nothing to look at).
 //
-// It reads only Exited, Activity and Need, which List has already settled, and
+// It reads only Exited, Activity, Need and Background, which List has already settled, and
 // makes no agent check: a codex or shell session whose Need is "sso" or
 // "store_locked", or whose activity is "waiting", is judged the same way as a
 // claude one. An exited session is always "": applyAWSState can still leave
@@ -23,6 +24,9 @@ package session
 func attentionOf(in Info) string {
 	if in.Exited {
 		return ""
+	}
+	if in.Need == "turn" && in.Background {
+		return "background"
 	}
 	switch in.Need {
 	case "ask", "sso", "store_locked":

@@ -204,7 +204,7 @@ function accWindowNote(c, aws, nowMs) {
 
 // accRow: one AWS connection's row.
 function accRow(c, o) {
-  const { aws, conns, nowMs, stats, hostWarning, legacy } = o;
+  const { aws, conns, nowMs, stats, hostWarning, legacy, signin } = o;
   const roleName = accDep("roleName", "./sessionrow.js");
   const roleText = accDep("roleText", "./sessionrow.js");
   const hhmm = accDep("hhmm", "./sessionrow.js");
@@ -233,6 +233,9 @@ function accRow(c, o) {
     scope: live ? "write (elevated)" : b && b.full ? "full access" : "read",
     mode: c.mode === "sso_direct" ? "sso_direct" : "",
     sso: accSSO(c, aws),
+    // U3: what the connection's recorded sign-in says (Task 5's `signin`, the browser's reply only), as the New session
+    // reach box words it: null when there is nothing to say (a legacy binding, static keys, a reply for a token holder).
+    ssoWhen: accDep("ssoSignInWhen", "./elevation.js")(signin, nowMs),
     last: stats ? (t ? hhmm(stats.last_mint) : "never") : "",
     actions: list,
     window: accWindowNote(c, aws, nowMs),
@@ -282,7 +285,9 @@ function accessModel(o) {
     model: u.model ? String(u.model) : "",
     effort: u.effort ? String(u.effort) : "",
     readable: Array.isArray(s.context_paths) ? s.context_paths.map(String) : [],
-    clone: s.clone_of || s.clone ? { of: s.clone_of || "", warn: cp.warn, info: cp.info } : null,
+    // notHome is the row's own not-home line (the caller computes it); notSent is the clone's head_in_host === false (in
+    // the model so the view's repaint key sees it); bringHome says the view may offer "Bring work home now" (the profile route, fast-forward only).
+    clone: s.clone_of || s.clone ? { of: s.clone_of || "", warn: cp.warn, info: cp.info, notHome: x.notHome || "", notSent: !!(s.clone && s.clone.head_in_host === false), bringHome: !!(s.clone_of && s.runtime === "box") } : null,
     dropped: drops || null,
     hostDropped: hostDropped || null,
     hostOwnLogin: hostOwnLogin || null,
@@ -301,6 +306,7 @@ function accessModel(o) {
     .map((c) => accRow(c, {
       aws, conns, nowMs: now, legacy, hostWarning: host, desktop: x.desktop === true,
       stats: legacy ? (aws && aws.stats) || null : (byName.get(c.name) || {}).stats || null,
+      signin: legacy ? null : (byName.get(c.name) || {}).signin || null,
     }));
 
   // GitHub and static tokens: the broker's rows for them, as the rail showed.

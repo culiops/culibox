@@ -8,9 +8,11 @@ const {
   templateForm, fromTemplateBody, valueFieldCleared, credUniqueName, credKeep, credState, credErrText,
   tokenEditBody, appBody, storeCreateCheck, valueIdsText, CRED_SECRET_KEYS, ghKeyID, awsSSOTimedOut, credTemplateSuffixes,
   credTableRows, credTableHead, awsRolesShown, awsAgentRolePick, awsRolesNote, AWS_AGENT_ROLE_DOC,
+  awsIsWriteRole, awsWriteRolePick, awsSignerOf, awsAgentRoleCommand, CRED_TRUST_HELP,
   awsGateView, awsGateBoxEmpty, awsModeText, awsAckBody, awsHoursFromExpiry, awsDataReadName, awsRowStateFor,
   GH_ROUTE_CHOICES, GH_PAT_SUGGESTION, ghPatValueWarning, GH_APP_HELP, credDeleteText, credColumnCount,
   credTablesAt, AWS_REGIONS, awsRegionSuggest, awsProfileSuggest, credGroupIcon,
+  credAWSActions, credUseChoices, credBindBody, credUseLine,
 } = require("../static/credentials.js");
 
 const view = (over) => ({
@@ -661,9 +663,55 @@ test("awsAgentRolePick: never overrides a typed role, never guesses between seve
   assert.strictEqual(awsAgentRolePick(roles, "arn:aws:iam::210987654321:role/Admin"), "");
   assert.strictEqual(awsAgentRolePick(roles, "Admin"), "");
   assert.strictEqual(awsAgentRolePick(roles, "arn:aws:iam::21098765432:role/Ad"), "");
-  assert.strictEqual(awsAgentRolePick(roleList("agentbox-agent", "agentbox-agent-write"), ""), "");
+  assert.strictEqual(awsAgentRolePick(roleList("agentbox-agent", "agentbox-ci"), ""), "");
   assert.strictEqual(awsAgentRolePick(roleList("Admin"), ""), "");
   assert.strictEqual(awsAgentRolePick([], ""), "");
+});
+
+test("awsAgentRolePick: the module's pair picks agentbox-agent; a write role never fills the base field", () => {
+  const pair = roleList("agentbox-agent", "agentbox-agent-write");
+  assert.strictEqual(awsAgentRolePick(pair, ""), pair[0].arn);
+  assert.strictEqual(awsAgentRolePick(roleList("agentbox-agent-write"), ""), "");
+  assert.strictEqual(awsAgentRolePick(roleList("AgentBox-Agent-Write", "Admin"), ""), "");
+});
+
+test("awsAgentRolePick on the phone: write-only leaves the base empty, the pair picks agentbox-agent, never a write role", () => {
+  // The phone calls the same pick as the desktop; it has no write preselect and no new note (awsRolesNote's phone flag).
+  const w = roleList("agentbox-agent-write", "Admin");
+  assert.strictEqual(awsAgentRolePick(w, ""), "");
+  const pair = roleList("agentbox-agent", "agentbox-agent-write");
+  assert.strictEqual(awsAgentRolePick(pair, ""), pair[0].arn);
+  const phoneNote = awsRolesNote({ roles: w }, true);
+  assert.strictEqual(phoneNote.text, "Or type the role ARN yourself if the list does not show it.");
+  assert.strictEqual(phoneNote.doc, false);
+  assert.deepStrictEqual(awsRolesNote({ roles: pair }, true), awsRolesNote({ roles: pair }));
+  assert.match(awsRolesNote({ roles: w }).text, /No agentbox-\* role here/);
+  assert.strictEqual(awsRolesNote({ roles: roleList("Admin") }, true).doc, true);
+});
+
+test("awsIsWriteRole and awsWriteRolePick: one write role, only into an empty elevate field", () => {
+  const pair = roleList("agentbox-agent", "agentbox-agent-write");
+  assert.strictEqual(awsIsWriteRole(pair[1]), true);
+  assert.strictEqual(awsIsWriteRole(pair[0]), false);
+  assert.strictEqual(awsIsWriteRole({ name: "write" }), false);
+  assert.strictEqual(awsWriteRolePick(pair, ""), pair[1].arn);
+  assert.strictEqual(awsWriteRolePick(pair, "  "), pair[1].arn);
+  assert.strictEqual(awsWriteRolePick(pair, "arn:aws:iam::210987654321:role/x"), "");
+  assert.strictEqual(awsWriteRolePick(roleList("agentbox-agent-write", "agentbox-ci-write"), ""), "");
+  assert.strictEqual(awsWriteRolePick(roleList("agentbox-agent"), ""), "");
+  const up = roleList("AgentBox-Agent-WRITE");
+  assert.strictEqual(awsWriteRolePick(up, ""), up[0].arn);
+});
+
+test("awsRolesNote: create is true for no role, or no non-write agentbox-* role; false for the rest", () => {
+  assert.strictEqual(awsRolesNote({ roles: [] }).create, true);
+  assert.strictEqual(awsRolesNote({ roles: roleList("Admin") }).create, true);
+  const w = awsRolesNote({ roles: roleList("agentbox-agent-write") });
+  assert.strictEqual(w.create, true);
+  assert.match(w.text, /agentbox-/);
+  assert.strictEqual(awsRolesNote({ roles: roleList("agentbox-agent") }).create, false);
+  assert.strictEqual(awsRolesNote({ roles: roleList("agentbox-agent", "agentbox-agent-write") }).create, false);
+  assert.strictEqual(awsRolesNote({ roles: roleList("Admin"), capped: true }).create, false);
 });
 
 test("awsRolesNote: an empty, capped or agent-role-less list points at the agent role doc", () => {
@@ -683,9 +731,58 @@ test("awsRolesNote: an empty, capped or agent-role-less list points at the agent
 });
 
 test("awsRolesNote: denied, failed and SSO-expired listings keep their own notes, no doc link", () => {
-  assert.deepStrictEqual(awsRolesNote({ access_denied: true }), { text: "This profile can't list roles; type the role name", doc: false });
-  assert.deepStrictEqual(awsRolesNote({ failed: true }), { text: "Could not list the roles. Type the role ARN yourself.", doc: false });
-  assert.deepStrictEqual(awsRolesNote({ sso_expired: true }), { text: "", doc: false });
+  assert.deepStrictEqual(awsRolesNote({ access_denied: true }), { text: "This profile can't list roles; type the role name", doc: false, create: false });
+  assert.deepStrictEqual(awsRolesNote({ failed: true }), { text: "Could not list the roles. Type the role ARN yourself.", doc: false, create: false });
+  assert.deepStrictEqual(awsRolesNote({ sso_expired: true }), { text: "", doc: false, create: false });
+});
+
+test("awsSignerOf: the signing profile, its account and, for SSO, the permission set", () => {
+  const sso = { name: "corp", kind: "sso", sso_account_id: "210987654321", sso_role_name: "Dev" };
+  assert.deepStrictEqual(awsSignerOf([sso], { source_profile: "corp", accountId: "" }), { profile: "corp", account: "210987654321", permissionSet: "Dev" });
+  assert.strictEqual(awsSignerOf([sso], { source_profile: "corp", accountId: "111111111111" }).account, "111111111111");
+  const ar = { name: "ar", kind: "assume-role", sso_account_id: "210987654321", sso_role_name: "Dev" };
+  assert.strictEqual(awsSignerOf([ar], { source_profile: "ar", accountId: "" }).permissionSet, "");
+  assert.deepStrictEqual(awsSignerOf([], { source_profile: "x" }), { profile: "x", account: "", permissionSet: "" });
+});
+
+test("awsAgentRoleCommand: the four lines of the guide with the profile and permission set filled in", () => {
+  const c = awsAgentRoleCommand({ profile: "corp-admin", account: "210987654321", permissionSet: "AdministratorAccess" });
+  assert.strictEqual(c.filled, true);
+  assert.strictEqual(c.text, [
+    "git clone --depth 1 https://github.com/culiops/culibox.git && cd culibox/docs/aws/agent-role",
+    "aws sts get-caller-identity --profile corp-admin || aws sso login --profile corp-admin",
+    "terraform init",
+    "AWS_PROFILE=corp-admin terraform plan -var 'sso_permission_sets=[\"AdministratorAccess\"]' -state=\"$HOME/.local/state/agentbox/agent-role.tfstate\" -out tf.plan",
+  ].join("\n"));
+});
+
+test("awsAgentRoleCommand: a name with shell characters never reaches the text", () => {
+  const bad = awsAgentRoleCommand({ profile: "corp", account: "210987654321", permissionSet: "Admin'; rm -rf ~" });
+  assert.strictEqual(bad.filled, false);
+  assert.ok(bad.text.includes("<PermissionSet>"));
+  assert.ok(!bad.text.includes("rm -rf"));
+  assert.ok(bad.text.includes("--profile corp"));
+  const dash = awsAgentRoleCommand({ profile: "-x", permissionSet: "Dev" });
+  assert.ok(dash.text.includes("<profile>"));
+  assert.strictEqual(dash.filled, false);
+  const sub = awsAgentRoleCommand({ profile: "a$(id)", permissionSet: "Dev" });
+  assert.ok(!sub.text.includes("$(id)"));
+  assert.strictEqual(awsAgentRoleCommand({ profile: "corp", permissionSet: "" }).filled, false);
+  assert.ok(!awsAgentRoleCommand({ profile: "p".repeat(65), permissionSet: "Dev" }).text.includes("ppp"));
+});
+
+test("awsCheckView: Trust missing names the permission set and the principal; without one it keeps the general sentence", () => {
+  const v = awsCheckView({ assume: "denied" }, { account: "210987654321", permissionSet: "AdministratorAccess" });
+  assert.strictEqual(v.badge, "Trust missing");
+  assert.ok(v.text.includes('"AdministratorAccess" to sso_permission_sets'));
+  assert.ok(v.text.includes("sts:SetSourceIdentity"));
+  assert.strictEqual(v.principal, "arn:aws:iam::210987654321:role/aws-reserved/sso.amazonaws.com/*AWSReservedSSO_AdministratorAccess_*");
+  const g = awsCheckView({ assume: "denied" });
+  assert.strictEqual(g.text, CRED_TRUST_HELP);
+  assert.strictEqual(g.principal, "");
+  assert.strictEqual(awsCheckView({ assume: "denied" }, { account: "210987654321", permissionSet: "" }).text, CRED_TRUST_HELP);
+  assert.strictEqual(awsCheckView({ assume: "denied" }, { account: "1", permissionSet: "Dev" }).principal.startsWith("arn:aws:iam::<account>:"), true);
+  assert.strictEqual(awsCheckView({ assume: "denied" }, { account: "210987654321", permissionSet: "A'; rm" }).text, CRED_TRUST_HELP);
 });
 
 // --- sso_direct: the mode text, the gate verdict, the connection body ----------
@@ -1196,4 +1293,86 @@ test("rowSaveState: a stale acknowledgement stops orig.full_access counting unti
   assert.deepStrictEqual(rowSaveState({ mode: "sso_direct", gate: g, orig }), { canSave: true, needsAck: false });
   assert.deepStrictEqual(rowSaveState({ mode: "sso_direct", gate: g, orig, ackStale: true }), { canSave: false, needsAck: true });
   assert.deepStrictEqual(rowSaveState({ mode: "sso_direct", gate: g, orig, ackStale: true, fullAck: true }), { canSave: true, needsAck: false });
+});
+
+// --- "Use in profile…": which profiles may take a connection, the body that adds it, the line that names the access ---
+
+test("credAWSActions: use is offered for an ok AWS entry, config.json ones included, and for nothing else", () => {
+  assert.strictEqual(credAWSActions({ kind: "aws", status: "ok", source: "web" }).use, true);
+  assert.strictEqual(credAWSActions({ kind: "aws", status: "ok", source: "config" }).use, true);
+  assert.strictEqual(credAWSActions({ kind: "aws", status: "invalid" }).use, false);
+  assert.strictEqual(credAWSActions({ kind: "token", status: "ok" }).use, false);
+  assert.strictEqual(credAWSActions(null).use, false);
+});
+
+test("credAWSActions: signin is offered for an ok AWS entry that is not signed in or whose sign-in expired, on a usable source profile", () => {
+  const e = (over) => ({ kind: "aws", status: "ok", source: "web", source_profile: "corp", signin: { state: "never" }, ...over });
+  assert.strictEqual(credAWSActions(e()).signin, true);
+  assert.strictEqual(credAWSActions(e({ signin: { state: "expired" } })).signin, true);
+  assert.strictEqual(credAWSActions(e({ source: "config" })).signin, true, "a config.json connection signs in too");
+  for (const state of ["signed_in", "renewable", "no_profile", "", "unknown"]) assert.strictEqual(credAWSActions(e({ signin: { state } })).signin, false, state);
+  assert.strictEqual(credAWSActions(e({ signin: undefined })).signin, false);
+  for (const sp of ["", "-x", "a b", "a/b", "x".repeat(65), undefined, 7]) assert.strictEqual(credAWSActions(e({ source_profile: sp })).signin, false, String(sp));
+  assert.strictEqual(credAWSActions(e({ source_profile: "x".repeat(64) })).signin, true);
+  assert.strictEqual(credAWSActions(e({ status: "invalid" })).signin, false);
+  assert.strictEqual(credAWSActions(e({ kind: "token" })).signin, false);
+  assert.strictEqual(credAWSActions(null).signin, false);
+});
+
+test("credUseChoices: only an editable Box profile that is not at its limit is ok, each other one says why", () => {
+  const conns = (n) => Array.from({ length: n }, (_, i) => "c" + i);
+  const profiles = [
+    { name: "p6", source: "runtime", runtime: "box", aws_connections: conns(16) },
+    { name: "p1", editable: true, source: "runtime", runtime: "box" },
+    { name: "p2", source: "runtime", runtime: "host" },
+    { name: "p3", source: "config" },
+    { name: "p4", source: "runtime", runtime: "box", aws_connections: ["sandbox"] },
+    { name: "p5", source: "runtime", runtime: "box", aws_inline: { source_profile: "x" } },
+    { name: "p7", source: "builtin", runtime: "box" },
+  ];
+  assert.deepStrictEqual(credUseChoices(profiles, { name: "sandbox" }), [
+    { name: "p1", ok: true, why: "" },
+    { name: "p2", ok: false, why: "runs on this machine; set it to Box on its page first" },
+    { name: "p3", ok: false, why: "set in the config file" },
+    { name: "p4", ok: false, why: "already uses it" },
+    { name: "p5", ok: false, why: "has an old-style AWS setting; move it to a connection first" },
+    { name: "p6", ok: false, why: "has 16 connections already" },
+    { name: "p7", ok: false, why: "built in" },
+  ]);
+  assert.deepStrictEqual(credUseChoices(null, { name: "sandbox" }), []);
+  // The first reason wins: a config-file profile that already uses it says so, not that it is in the file.
+  assert.strictEqual(credUseChoices([{ name: "a", source: "config", aws_connections: ["sandbox"] }], { name: "sandbox" })[0].why, "already uses it");
+  // 15 is not at the limit.
+  assert.strictEqual(credUseChoices([{ name: "a", source: "runtime", runtime: "box", aws_connections: conns(15) }], { name: "sandbox" })[0].ok, true);
+});
+
+test("credBindBody: the doc without rev and schema, the connection appended once, the tier written when the doc names none", () => {
+  const doc = { name: "p1", rev: "r", schema: "s", runtime: "", aws_connections: ["a"], github: { owners: [] } };
+  assert.deepStrictEqual(credBindBody(doc, "sandbox"), { name: "p1", runtime: "box", aws_connections: ["a", "sandbox"], github: { owners: [] } });
+  assert.deepStrictEqual(doc.aws_connections, ["a"], "the doc is not mutated");
+  assert.strictEqual(doc.rev, "r");
+  const had = credBindBody({ name: "p1", rev: "r", runtime: "box", aws_connections: ["a", "sandbox"] }, "sandbox");
+  assert.deepStrictEqual(had.aws_connections, ["a", "sandbox"]);
+  assert.strictEqual(had.runtime, "box");
+  assert.deepStrictEqual(credBindBody({ name: "p1", runtime: "box" }, "sandbox").aws_connections, ["sandbox"]);
+  assert.strictEqual(credBindBody({ name: "p1", runtime: "box", aws: { source_profile: "x" } }, "sandbox"), null);
+  assert.strictEqual(credBindBody(null, "sandbox"), null);
+});
+
+test("credUseLine: what a profile's new sessions can reach, in the order account, role, write windows, full access, PROD", () => {
+  const arn = "arn:aws:iam::123456789012:role/agentbox-agent";
+  const e = { name: "sandbox", account_id: "123456789012", role_arn: arn, prod: true };
+  assert.strictEqual(credUseLine(e, "p1"), "Sessions of p1 started from now on can use sandbox (account 123456789012, agentbox-agent) \u00b7 PROD");
+  assert.strictEqual(credUseLine({ ...e, prod: false }, "p1"), "Sessions of p1 started from now on can use sandbox (account 123456789012, agentbox-agent)");
+  assert.strictEqual(credUseLine({ ...e, prod: false, mode: "sso_direct", role_arn: "" }, "p1"),
+    "Sessions of p1 started from now on can use sandbox (account 123456789012, SSO role directly)");
+  // F11: the elevate role and a full-access ack are the access that matters most.
+  const el = { role_arn: "arn:aws:iam::123456789012:role/agentbox-agent-write", max_minutes: 60 };
+  assert.strictEqual(credUseLine({ ...e, elevate: el }, "p1"),
+    "Sessions of p1 started from now on can use sandbox (account 123456789012, agentbox-agent) \u00b7 write windows on request (agentbox-agent-write) \u00b7 PROD");
+  assert.strictEqual(credUseLine({ ...e, prod: false, mode: "sso_direct", role_arn: "", full_access: true }, "p1"),
+    "Sessions of p1 started from now on can use sandbox (account 123456789012, SSO role directly) \u00b7 full access");
+  assert.strictEqual(credUseLine({ ...e, mode: "sso_direct", role_arn: "", elevate: el, full_access: true }, "p1"),
+    "Sessions of p1 started from now on can use sandbox (account 123456789012, SSO role directly) \u00b7 write windows on request (agentbox-agent-write) \u00b7 full access \u00b7 PROD");
+  assert.strictEqual(credUseLine({ ...e, prod: false, mode: "sso_direct", role_arn: "", full_access: false }, "p1").includes("full access"), false);
 });

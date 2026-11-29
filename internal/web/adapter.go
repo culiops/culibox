@@ -105,6 +105,10 @@ type AWSStatusAdapter struct {
 	// SSO is the session's AWS sign-in state, with the host command and any
 	// running flow; nil or ok false leaves the reply without an sso object.
 	SSO func(id string) (SSOStatus, bool)
+	// SignIn is each named connection's sign-in state by connection name (the
+	// recorded source profile's, read from the local token cache). Only the
+	// browser session's reply carries it; nil = none.
+	SignIn func(id string) map[string]broker.SignIn
 	// Approvals is the session's write-window log, newest first: rows at or
 	// after sinceTS (unix seconds; the session's creation, so a recycled id
 	// never shows an earlier session's rows) and at most limit. nil = the
@@ -151,9 +155,21 @@ func (a AWSStatusAdapter) AWSStatusFor(id string, cookie bool) (any, bool) {
 		if a.ConnStats != nil {
 			cs = a.ConnStats(id)
 		}
+		var signIns map[string]broker.SignIn
+		if cookie && a.SignIn != nil { // the sign-in state is for the browser session only
+			signIns = a.SignIn(id)
+		}
 		conns = make([]connStatus, 0, len(info.AWSConnections))
 		for _, c := range info.AWSConnections {
-			conns = append(conns, connStatus{AWSConnInfo: c, Stats: cs[c.Name]})
+			cst := connStatus{AWSConnInfo: c, Stats: cs[c.Name]}
+			if r, ok := signIns[c.Name]; ok {
+				cst.SignIn = &credSignInBody{State: string(r.State)}
+				if !r.Until.IsZero() {
+					u := r.Until.UTC()
+					cst.SignIn.Until = &u
+				}
+			}
+			conns = append(conns, cst)
 		}
 		out["connections"] = conns
 	}
@@ -308,7 +324,8 @@ func redactedLogin(l *ssologin.State) *ssologin.State {
 // connection plus the broker's counters for it.
 type connStatus struct {
 	session.AWSConnInfo
-	Stats broker.Stats `json:"stats"`
+	Stats  broker.Stats    `json:"stats"`
+	SignIn *credSignInBody `json:"signin,omitempty"` // browser session only
 }
 
 // connsCanElevate: at least one connection names an elevate role.
