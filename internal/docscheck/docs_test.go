@@ -348,6 +348,10 @@ func TestInstallRequirements(t *testing.T) {
 			t.Errorf("From source lacks %q", want)
 		}
 	}
+	// "This is what ..." must follow the heading directly, or "This" points at the Go sentence.
+	if !strings.HasPrefix(from, "\nThis is what `setup.sh --from-source` and `culibox init` do for you.\n\nYou need Go") {
+		t.Error("From source opens with 'This is what ... do for you.', then the Go/Node sentence")
+	}
 }
 
 func tableRows(sec string) [][]string {
@@ -481,6 +485,9 @@ func TestInstallMaintenance(t *testing.T) {
 	svc, mt, up := strings.Index(md, "\n## Run as a service\n"), strings.Index(md, "\n## Maintenance\n"), strings.Index(md, "\n## Upgrading\n")
 	if !(svc >= 0 && svc < mt && mt < up) {
 		t.Error("Maintenance sits between Run as a service and Upgrading")
+	}
+	if n := strings.Index(md, "\n## Notes on older releases\n"); !(mt < n && n < up) {
+		t.Error("Notes on older releases sits after Maintenance and before Upgrading")
 	}
 	if !strings.Contains(section(t, md, 2, "From source (manual)"), "[Maintenance](#maintenance)") {
 		t.Error("step 3 points at Maintenance")
