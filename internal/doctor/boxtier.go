@@ -383,10 +383,8 @@ func daemonRow(err error) string {
 	const lead = "docker found, but "
 	const effect = ": boxed sessions cannot start"
 	switch {
-	case errors.Is(err, box.ErrDockerNotRunning):
-		return lead + box.DaemonReason(err) + effect + " until it is (start the Docker service, for example `sudo systemctl start docker`)"
-	case errors.Is(err, box.ErrDockerDenied):
-		return lead + box.DaemonReason(err) + effect + " (add your user to the docker group and sign in again, or use rootless Docker)"
+	case errors.Is(err, box.ErrDockerNotRunning), errors.Is(err, box.ErrDockerDenied):
+		return lead + box.DaemonReason(err) + effect + ". " + box.DaemonFix(err)
 	}
 	msg, _, _ := strings.Cut(err.Error(), "\n")
 	return lead + "the Docker daemon did not answer" + effect + "; run `docker info` to see why (" + msg + ")"
