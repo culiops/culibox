@@ -4,7 +4,7 @@
 // a screen reader cannot name is not a button anyone can use.
 const test = require("node:test");
 const assert = require("node:assert");
-const { railItems, railMeta, startedText, ctxFill, ctxEmptyNote, ctxUsedText, awsStatsRows, egressRow, policyRow, dropLabel, toastDropsSuffix, dropsRow, hostOwnLoginRow, lockedRow, cloneParts, cloneLevel, cloneRow, toastCloneSuffix } = require("../static/steerrail.js");
+const { railItems, railMeta, startedText, ctxFill, ctxEmptyNote, ctxUsedText, awsStatsRows, egressRow, policyRow, dropLabel, toastDropsSuffix, dropsRow, hostOwnLoginRow, lockedRow, cloneParts, cloneLevel, cloneRow, toastCloneSuffix, kvRow } = require("../static/steerrail.js");
 // steerrail.js is a browser script: withCommas is usage.js's global there.
 globalThis.withCommas = require("../static/usage.js").withCommas;
 // The real tierBadge, not a hand-written stand-in: the point of the change these
@@ -414,6 +414,48 @@ test("cloneRow: up to date is an info row with the fetch-origin tooltip", () => 
   assert.strictEqual(r.chip, undefined);
   assert.ok(r.title.includes("git fetch origin"));
   assert.strictEqual(cloneLevel({ refreshed: true }), "info");
+});
+
+test("cloneRow: the 'Starting a clone over' citation is a link; the toast keeps plain text", () => {
+  const s = { agent: "ab", clone: { rewritten: true, refreshed: false, base: "main" } };
+  const r = cloneRow(s);
+  assert.deepStrictEqual(r.doc, { text: 'docs/CLONE-MODE.md, "Starting a clone over"', path: "docs/CLONE-MODE.md#starting-a-clone-over" });
+  assert.ok(r.v.includes(r.doc.text));
+  assert.ok(toastCloneSuffix(s).includes("docs/CLONE-MODE.md"), "toast unchanged");
+  assert.strictEqual(cloneRow({ agent: "ab", clone: { refreshed: true, base: "main", head_in_host: true } }).doc, undefined);
+});
+
+test("kvRow with a doc: the text before, a link with doc.text, the text after; every node is text or an anchor", () => {
+  const { Node, Text } = require("./fakedom.js");
+  const doc = {};
+  doc.createElement = (t) => new Node(t, doc);
+  doc.createTextNode = (t) => new Text(t);
+  const keep = globalThis.document;
+  globalThis.document = doc;
+  try {
+    const t = '<b>x</b> (docs/CLONE-MODE.md, "Starting a clone over"). then <i>more</i>';
+    const row = kvRow("clone", t, true, undefined, "tip", { text: 'docs/CLONE-MODE.md, "Starting a clone over"', path: "docs/CLONE-MODE.md#starting-a-clone-over" });
+    const v = row.children[1];
+    assert.deepStrictEqual(v.children.map((n) => (n instanceof Text ? "text" : n.tag)), ["text", "a", "text"]);
+    assert.strictEqual(v.children[0].textContent, "<b>x</b> (");
+    assert.strictEqual(v.children[1].textContent, 'docs/CLONE-MODE.md, "Starting a clone over"');
+    assert.strictEqual(v.children[1].href, "https://github.com/culiops/culibox/blob/main/docs/CLONE-MODE.md#starting-a-clone-over");
+    assert.strictEqual(v.children[1].target, "_blank");
+    assert.strictEqual(v.children[1].rel, "noopener noreferrer");
+    assert.ok(v.children[1].className.split(/\s+/).includes("docs-cite"));
+    assert.ok(!v.children[1].className.split(/\s+/).includes("docs-link"), "the phone keeps the citation's words");
+    assert.strictEqual(v.children[2].textContent, "). then <i>more</i>");
+    assert.strictEqual(v.textContent, t);
+    assert.strictEqual(v.title, "tip");
+    // no doc, or a doc whose text is not in the value: the row is the plain one it was
+    for (const d of [undefined, { text: "nowhere", path: "docs/X.md" }]) {
+      const p = kvRow("clone", t, true, undefined, undefined, d).children[1];
+      assert.strictEqual(p.children.length, 0);
+      assert.strictEqual(p.textContent, t);
+    }
+  } finally {
+    if (keep === undefined) delete globalThis.document; else globalThis.document = keep;
+  }
 });
 
 test("cloneRow: unsent work names the fetch command; detached has none", () => {

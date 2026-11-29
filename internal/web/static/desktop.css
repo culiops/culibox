@@ -697,6 +697,7 @@
      the words never wrap or clip. */
   #side-foot .side-links button { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
   #side-foot .side-links button[hidden] { display: none; }
+  #side-foot .side-links a.docs-link { display: inline-flex; align-items: center; white-space: nowrap; }
   @container (max-width: 239px) { #side-foot .side-links .ui-icon { display: none; } }
   /* #358: with the cost shown the row is kept to one line, so "today" stays beside the links. Measured in-box Chromium at
      1280x900: "≈ $10.0k today" is 86.8px, the three buttons are 175.9px without glyphs and 235.9px with (2px between
@@ -710,6 +711,7 @@
   #side-foot .xlinks:has(> .xcost:not([hidden])) { column-gap: 0; }
   #side-foot .xlinks:has(> .xcost:not([hidden])) > .side-links { margin-right: -6px; }
   #side-foot .xlinks:has(> .xcost:not([hidden])) .side-links button { padding-left: 6px; padding-right: 6px; }
+  #side-foot .xlinks:has(> .xcost:not([hidden])) .side-links a.docs-link { padding-left: 6px; padding-right: 6px; }
   #side-foot .xlinks > .side-links { margin: 0 -8px 0 auto; }
   #side-foot .xcost { color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; text-decoration: underline dotted var(--faint); text-underline-offset: 3px; cursor: help; }
   #side-foot .xcost[hidden] { display: none; }
@@ -736,12 +738,24 @@
     background: transparent; color: var(--muted); border: 0; border-radius: var(--r-ctl);
   }
   .side-links button:hover { color: var(--fg); background: var(--raise); }
+  /* Docs (#side-docs) is a link to the public docs, not a page of this app: the same footer word as the buttons, an <a>. */
+  .side-links a.docs-link { padding: 5px 8px; font: var(--t-sm) var(--font-ui); color: var(--muted); text-decoration: none; border-radius: var(--r-ctl); position: relative; }
+  .side-links a.docs-link:hover { color: var(--fg); background: var(--raise); }
   .side-links button[hidden] { display: none; }
   .side-links .on { color: var(--fg); font-weight: 600; } /* the open page's link */
+  /* The links to the public docs (docslinks.js): hidden by app.css below this width, shown here. a.docs-link and p.docs-link outweigh
+     app.css's .docs-link. The sidebar's, About's and the tier cards' own places are styled where they sit. (Not in the kit section above: its guard wants a [hidden] partner for every display.) */
+  a.docs-link { display: inline; }
+  p.docs-link { display: block; }
+  a.docs-cite { color: var(--accent); pointer-events: auto; cursor: pointer; }
+  a.docs-cite:hover { text-decoration: underline; text-underline-offset: 2px; }
+  #ask-modal.lk-ask a.docs-link { display: inline-block; margin-top: 8px; font-size: var(--t-sm); }
   /* "Audit · Analytics · Settings": a dot between shown links, in the 2px gap,
      outside the button's hover fill. */
   .side-links button { position: relative; }
-  .side-links button:not([hidden]) ~ button:not([hidden])::before {
+  .side-links button:not([hidden]) ~ button:not([hidden])::before,
+  .side-links a.docs-link ~ button:not([hidden])::before,
+  .side-links button:not([hidden]) ~ a.docs-link::before {
     content: "·"; position: absolute; left: -1px; top: 50%; transform: translate(-50%, -50%);
     font-weight: 400; color: var(--muted); pointer-events: none;
   }
@@ -2714,6 +2728,8 @@
   #spawn #runtime-row .tp-lbl { display: inline; }
   #spawn > #runtime-row { grid-column: 1 / -1; }
   #spawn #runtime-row > .tierpick { display: flex; flex-direction: column; gap: 6px; }
+  /* "How containment works": the link after the cards, in its own element (never inside the radiogroup). Empty it takes no room. */
+  #spawn #runtime-row > .tierpick-doc:not(:empty) { margin-top: 6px; font-size: var(--t-sm); }
   #spawn .tierpick .tp { display: grid; grid-template-columns: 18px 16px minmax(0, 1fr); column-gap: 8px; align-items: start; padding: 9px 12px;
                          border: 1px solid var(--line); border-radius: var(--r-ctl); background: transparent; color: var(--fg); text-align: left; cursor: pointer; font: inherit; }
   #spawn .tierpick .tp:hover { background: var(--hover); }
@@ -3493,6 +3509,8 @@
   #page-host > #settings-modal.as-page > #about > #about-image .bi-fine { color: var(--muted); font-size: var(--t-sm); line-height: var(--lh-sm); }
   #page-host > #settings-modal.as-page > #about > #about-image .bi-note { color: var(--muted); font-size: var(--t-sm); }
   #page-host > #settings-modal.as-page > #about > #about-image .bi-link { color: var(--fg); text-decoration: underline; }
+  /* The Docs link is a row of that card, like the one below it. */
+  #page-host > #settings-modal.as-page > #about > p.docs-link { margin: 0; padding: 12px 16px; border-top: 1px solid var(--line); background: var(--panel); font-size: var(--t-md); line-height: var(--lh-md); }
   #page-host > #settings-modal.as-page > #about > p:has(> #kbd-open-about) { margin: 0; padding: 12px 16px; border-top: 1px solid var(--line); background: var(--panel); }
   #page-host > #settings-modal.as-page > #about > .hint { margin: 0; padding: 12px 16px; border-top: 1px solid var(--line); border-radius: 0 0 var(--r-card) var(--r-card); background: var(--panel); }
 

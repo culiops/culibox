@@ -317,12 +317,13 @@ function tpPage(over) {
   const seg = doc.createElement("div");
   seg.dataset.value = "box";
   const ws = doc.createElement("input");
+  const pdoc = doc.createElement("div"); // #tierpick-doc: the link's own element, a sibling after the radiogroup
   const calls = [];
   const box = {
     console, document: doc, window: { HOME_DIR: "/home/u" },
     boxRuntime: "runc", cloneUnavailable: "", desktop: true, profile: clone, cwd: "/home/u/clones/repo",
-    seg, pick, calls,
-    $: (id) => (id === "tierpick" ? pick : id === "runtime-seg" ? seg : id === "spawn-ws-input" ? ws : null),
+    seg, pick, pdoc, calls,
+    $: (id) => (id === "tierpick" ? pick : id === "tierpick-doc" ? pdoc : id === "runtime-seg" ? seg : id === "spawn-ws-input" ? ws : null),
     currentProfile: () => box.profile,
     getCwd: () => box.cwd,
     shortPath: (p) => short(p),
@@ -343,13 +344,13 @@ function tpPage(over) {
   };
   Object.assign(box, over || {});
   const ctx = vm.createContext(box);
-  vm.runInContext(ICON_SRC + "\n" + readStatic("tier.js") + "\n" + readStatic("tierpick.js"), ctx);
+  vm.runInContext(ICON_SRC + "\n" + readStatic("tier.js") + "\n" + readStatic("docslinks.js") + "\n" + readStatic("tierpick.js"), ctx);
   // An object a vm script returns has the vm's own prototypes, which deepStrictEqual refuses: hand back a plain copy.
   const run = (code) => {
     const r = vm.runInContext(code, ctx);
     return r && typeof r === "object" ? JSON.parse(JSON.stringify(r)) : r;
   };
-  return { ctx, doc, pick, seg, ws, calls, run };
+  return { ctx, doc, pick, pdoc, seg, ws, calls, run };
 }
 
 const cardsOf = (pg) => pg.pick.querySelectorAll("button.tp");
@@ -1532,4 +1533,29 @@ test("the page reads /api/meta default_cwd and hands it to every workspace choic
 
 test("applyProfileCwd: a folder that stays after a profile switch stops claiming the config as its source", () => {
   assert.match(appFnSrc("applyProfileCwd"), /spawnWsSource === "profile" \|\| spawnWsSource === "last" \|\| spawnWsSource === "config"/);
+});
+
+test("renderTierPick: How containment works is a link in its own element after the cards, on the desktop only (C-L3)", () => {
+  const pg = tpPage();
+  pg.run("renderTierPick()");
+  const links = pg.pdoc.querySelectorAll("a.docs-link");
+  assert.strictEqual(links.length, 1);
+  assert.strictEqual(links[0].textContent, "How containment works");
+  assert.match(links[0].href, /\/blob\/main\/docs\/SECURITY\.md$/);
+  assert.strictEqual(pg.pick.querySelectorAll("a").length, 0, "never inside the radiogroup");
+  assert.strictEqual(pg.pick.children.length, 3);
+  pg.run("renderTierPick()");
+  assert.strictEqual(pg.pdoc.querySelectorAll("a.docs-link").length, 1, "a redraw leaves one");
+  pg.ctx.desktop = false;
+  pg.run("renderTierPick()");
+  assert.strictEqual(pg.pdoc.children.length, 0, "the phone has none");
+  pg.ctx.desktop = true;
+  pg.run("renderTierPick()");
+  assert.strictEqual(pg.pdoc.querySelectorAll("a.docs-link").length, 1);
+  pg.ctx.boxRuntime = "";
+  pg.run("renderTierPick()");
+  assert.strictEqual(pg.pdoc.children.length, 0, "no box layer: none");
+  const bare = tpPage();
+  bare.ctx.$ = (id) => (id === "tierpick" ? bare.pick : null);
+  assert.doesNotThrow(() => bare.run("renderTierPick()"), "a page without #tierpick-doc still renders");
 });

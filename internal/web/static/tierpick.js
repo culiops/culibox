@@ -323,10 +323,21 @@ function tierCard(c) {
   return b;
 }
 
+// tierDocLink: "How containment works" under the cards, in #tierpick-doc: its own element after the radiogroup, never a child of it
+// (a link inside role="radiogroup" is wrong, and the cards are the group's only children). Desktop with a box layer only; anything
+// else empties it. docslinks.js is a page global (a vm test that does not load it draws no link).
+function tierDocLink(show) {
+  const slot = $("tierpick-doc");
+  if (!slot) return;
+  const a = show && typeof docsLinkEl === "function" ? docsLinkEl("How containment works", "docs/SECURITY.md") : null;
+  if (a) slot.replaceChildren(a); else slot.replaceChildren();
+}
+
 // renderTierPick: redraw the three cards from the live dialog. Not drawn without a box layer.
 function renderTierPick() {
   const el = $("tierpick");
   if (!el) return;
+  tierDocLink(!!boxRuntime && drawerDesktop());
   if (!boxRuntime) {
     // No box layer: nothing is drawn, and nothing of an earlier draw stays.
     el.replaceChildren();

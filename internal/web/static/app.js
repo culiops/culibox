@@ -7204,12 +7204,7 @@ function emptyFirstEl(m) {
   const hint = emptyEl("div", "empst-hint");
   const lead = emptyEl("span", "", "Settings \u2192 ");
   lead.append(emptyLink("Profiles", () => openSettings("manage")), emptyEl("span", "", " \u00b7 "), emptyLink("Credentials", () => openSettings("creds")));
-  // Until Task 14's docsLinkEl: the same link with a literal href.
-  const docs = emptyEl("a", "link", "How CuliBox works");
-  docs.href = "https://github.com/culiops/culibox/blob/main/README.md";
-  docs.target = "_blank";
-  docs.rel = "noopener noreferrer";
-  hint.append(lead, docs);
+  hint.append(lead, docsLinkEl("How CuliBox works", "README.md"));
   root.append(steps, hint);
   return root;
 }
@@ -8668,6 +8663,7 @@ initMobileShell();
     if (globalThis.repliesEnabled && typeof renderSteerRail === "function") renderSteerRail(); // the rail was built before this answer
     if (window.shellProfile || globalThis.repliesEnabled) cells.forEach((c) => c.renderBar()); // reveal +sh, and the reply strip of a waiting pane
     sysSeeVersion(meta && meta.version);
+    docsSetVersion(meta && meta.version); // the Docs links (sidebar, About, Welcome, ...) point at this build's tag
     const ver = $("version-badge"), vl = versionLabel(meta && meta.version);
     if (ver && vl) { ver.textContent = vl; ver.title = "CuliBox " + meta.version; ver.hidden = false; }
     const sideVer = $("side-version");
@@ -8753,6 +8749,7 @@ setInterval(async () => {
   try {
     const m = await api("/api/meta");
     sysSeeVersion(m && m.version); // a different build than this tab booted with -> the "updated" banner
+    docsSetVersion(m && m.version);
     globalThis.repliesEnabled = !!(m && m.replies === true);
     lastRateLimits = (m && m.rate_limits) || null;
     renderRateLimits(lastRateLimits);

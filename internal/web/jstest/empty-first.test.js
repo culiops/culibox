@@ -43,6 +43,7 @@ function page({ boxRuntime = "", reason = "", daemon = "", metaLoaded = true, de
     refreshEmptyStateCalls: 0,
   });
   new vm.Script(require("./iconpage.js").ICON_SRC.replace(/^const /gm, "var "), { filename: "icons" }).runInContext(ctx);
+  new vm.Script(fs.readFileSync(path.join(__dirname, "..", "static", "docslinks.js"), "utf8"), { filename: "docslinks" }).runInContext(ctx);
   const d = require("../static/deskshell.js");
   ctx.emptyFirstStartLine = d.emptyFirstStartLine;
   ctx.emptyFirstTokenLine = d.emptyFirstTokenLine;
@@ -227,6 +228,11 @@ test("the footer's Settings words are links, plus How CuliBox works", () => {
   assert.strictEqual(a.textContent, "How CuliBox works");
   assert.strictEqual(a.target, "_blank");
   assert.strictEqual(a.rel, "noopener noreferrer");
+  assert.strictEqual(a.href, "https://github.com/culiops/culibox/blob/main/README.md", "Task 14's helper, not a literal");
+  assert.ok(a.className.split(/\s+/).includes("docs-link"));
+  ctx.docsSetVersion("v0.40.0");
+  const b = all(byClass(ctx.emptyFirstEl({ startTier: "box" }), "empst-hint").pop()).find((n) => n.tag === "a");
+  assert.strictEqual(b.href, "https://github.com/culiops/culibox/blob/v0.40.0/README.md", "pinned to the running version");
 });
 
 test("the repaint key follows the token state and the next step", () => {

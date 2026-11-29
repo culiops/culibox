@@ -34,7 +34,7 @@ function page() {
     shortcutHint: () => "Ctrl+Shift+K", IS_MAC: false, emptyFirstStartLine: require("../static/deskshell.js").emptyFirstStartLine,
     emptyFirstTokenLine: require("../static/deskshell.js").emptyFirstTokenLine, emptyFirstDocker: require("../static/deskshell.js").emptyFirstDocker,
   });
-  for (const f of ["icons.js", "iconmap.js", "svgicon.js"]) new vm.Script(read(f).replace(/^const /gm, "var "), { filename: f }).runInContext(ctx);
+  for (const f of ["icons.js", "iconmap.js", "svgicon.js", "docslinks.js"]) new vm.Script(read(f).replace(/^const /gm, "var "), { filename: f }).runInContext(ctx);
   vm.runInContext("function emptyHint() { return document.createElement('div'); }\n" + ["emptyEl", "emptyLink", "emptyHero", "emptyNoneEl", "emptyFirstEl"].map((n) => fnSource(APP, n)).join("\n"), ctx);
   return ctx;
 }

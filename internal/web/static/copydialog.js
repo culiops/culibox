@@ -383,6 +383,8 @@ async function copyDialogAsk(refusal, o) {
   nodes.push(cdEl("p", "lk-meta", first.hostOnly ? "This folder is in a git repo:" : "The box gets a private copy of this repo:"), repoBox);
   const lines = cdEl("div", "cd-lines");
   nodes.push(lines);
+  // Desktop only: the phone gets no docs links. docslinks.js and drawerDesktop are page globals (a test page that lacks them draws none).
+  if (typeof drawerDesktop === "function" && drawerDesktop() && typeof docsLinkEl === "function") nodes.push(docsLinkEl("How containment works", "docs/CLONE-MODE.md"));
   // The Use buttons take the plain line's place. Drawn once: the names do not change while the dialog is open.
   const useNames = o.useOk === true ? first.already : [];
   let picked = "";
