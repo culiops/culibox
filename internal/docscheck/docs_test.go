@@ -192,3 +192,43 @@ func TestHero(t *testing.T) {
 		t.Error("the hero image needs alt text of at least 10 characters")
 	}
 }
+
+const needText = "Linux, or macOS 13+ on Apple Silicon; Docker Engine (on macOS, colima, which `culibox init` installs with your OK); Claude Code with a Claude subscription. Anthropic API keys and Amazon Bedrock are not supported."
+
+func quickStart(t *testing.T) string {
+	t.Helper()
+	r := rd(t, "README.md")
+	i := strings.Index(r, "\n## Quick start\n")
+	if i < 0 {
+		t.Fatal("no Quick start heading")
+	}
+	rest := r[i+1:]
+	if j := strings.Index(rest[3:], "\n## "); j >= 0 {
+		rest = rest[:j+3]
+	}
+	return rest
+}
+
+// F5: a "You need" line under the title block, Quick start directly under it, the story after.
+func TestReadmeLeadsWithWhatYouNeed(t *testing.T) {
+	r := rd(t, "README.md")
+	need := "**You need:** " + needText + " Intel macOS is untested."
+	hero := strings.Index(r, heroTODO)
+	if h := strings.Index(r, "docs/images/hero.png"); h >= 0 {
+		hero = h
+	}
+	div, n := strings.Index(r, "</div>"), strings.Index(r, need)
+	qs, why := strings.Index(r, "\n## Quick start\n"), strings.Index(r, "\n## Why I built this\n")
+	if !(div >= 0 && div < hero && hero < n && n < qs && qs < why) {
+		t.Fatalf("want title block, hero, You need, Quick start, Why I built this in that order; got %d %d %d %d %d %d", div, hero, n, qs, why, len(r))
+	}
+	if strings.TrimSpace(r[n+len(need):qs]) != "" {
+		t.Error("Quick start must follow the You need line directly")
+	}
+	if strings.Contains(r, "Boxed sessions also need Docker on Linux, or") {
+		t.Error("the old Quick start intro is replaced by the You need line")
+	}
+	if !strings.Contains(r, "[Quick start](#quick-start)") {
+		t.Error("the nav link to Quick start is kept")
+	}
+}

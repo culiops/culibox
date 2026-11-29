@@ -14,6 +14,18 @@ A self-hosted control panel to run, watch, contain and steer Claude Code session
 
 <!-- TODO: Add docs/images/hero.gif. -->
 
+**You need:** Linux, or macOS 13+ on Apple Silicon; Docker Engine (on macOS, colima, which `culibox init` installs with your OK); Claude Code with a Claude subscription. Anthropic API keys and Amazon Bedrock are not supported. Intel macOS is untested.
+
+## Quick start
+
+```sh
+curl -fsSLO https://github.com/culiops/culibox/releases/latest/download/setup.sh
+sh setup.sh
+culibox serve
+```
+
+The installer verifies checksums, installs into `~/.local/bin` without `sudo`, and on a first install runs the guided `culibox init` (an upgrade restarts CuliBox and runs `culibox doctor` instead). Read `setup.sh` before you run it. CuliBox listens on `127.0.0.1:8899` and prints a login URL; open it in a browser on the same machine.
+
 ## Why I built this
 
 I built CuliBox because every day I have to let AI agents work inside systems containing SSH keys, cloud access and third-party services such as GitHub, Grafana, Sentry and Jira. Giving an agent a terminal is useful right up until you remember that the terminal is running as you.
@@ -48,18 +60,6 @@ A normal coding agent launched from your terminal receives whatever your termina
 One sharp edge: with no config file at all, sessions run on the uncontained host tier. Once a config file exists, boxes are the default. `culibox init` includes a step for this, so do not skip through setup like you are accepting cookie banners.
 
 ![The boundary around a CuliBox box: host keys, credentials and services stay outside; access crosses explicit gates.](docs/images/box-boundary.svg)
-
-## Quick start
-
-You need Linux or macOS and Claude Code. Boxed sessions also need Docker on Linux, or `colima` and `docker` on macOS 13+ on Apple Silicon. Intel macOS is untested.
-
-```sh
-curl -fsSLO https://github.com/culiops/culibox/releases/latest/download/setup.sh
-sh setup.sh
-culibox serve
-```
-
-The installer verifies checksums, installs into `~/.local/bin` without `sudo`, and on a first install runs the guided `culibox init` (an upgrade restarts CuliBox and runs `culibox doctor` instead). Read `setup.sh` before you run it. CuliBox listens on `127.0.0.1:8899` and prints a login URL; open it in a browser on the same machine.
 
 ## What you get
 
