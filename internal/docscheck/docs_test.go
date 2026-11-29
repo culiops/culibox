@@ -411,3 +411,38 @@ func TestInstallTarballVersion(t *testing.T) {
 		}
 	}
 }
+
+func TestInstallSetupShSection(t *testing.T) {
+	s := section(t, rd(t, installMD), 2, "Install with setup.sh")
+	if strings.Contains(s, "short POSIX") {
+		t.Error(`"short" goes: setup.sh is hundreds of lines`)
+	}
+	if n := strings.Count(s, "\n- "); n < 4 {
+		t.Errorf("the setup.sh paragraph is now a list of at least 4 items, got %d", n)
+	}
+	for _, fact := range []string{
+		"never uses `sudo`", "temporary folder that it removes", "brew install go", "restarts `culibox service`",
+		"`culibox box setup`", "`culibox doctor`", "`--from-source`", "`--init`", "`--prefix DIR`", "`--version vX.Y.Z`",
+		"[What `culibox init` asks](#what-culibox-init-asks)",
+	} {
+		if !strings.Contains(s, fact) {
+			t.Errorf("setup.sh list lost %q", fact)
+		}
+	}
+}
+
+func TestInstallHistoryLivesInNote(t *testing.T) {
+	md := rd(t, installMD)
+	note := section(t, md, 2, "Notes on older releases")
+	for _, v := range []string{"v0.35.0", "v0.36.0"} {
+		if !strings.Contains(note, v) {
+			t.Errorf("the note on older releases lost %s", v)
+		}
+	}
+	rest := strings.Replace(md, note, "", 1)
+	for _, v := range []string{"v0.35", "v0.36", "0.36.0", "0.35.0"} {
+		if strings.Contains(rest, v) {
+			t.Errorf("%s outside the note on older releases", v)
+		}
+	}
+}

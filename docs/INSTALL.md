@@ -21,7 +21,7 @@ curl -fsSLO https://github.com/culiops/culibox/releases/latest/download/setup.sh
 sh setup.sh
 ```
 
-Every release from `v0.36.0` attaches `setup.sh`, and its `SHA256SUMS` lists it. To check the file you downloaded, fetch the newest release's `SHA256SUMS` and compare (on macOS, use `shasum -a 256 -c -`):
+Every release attaches `setup.sh`, and its `SHA256SUMS` lists it. To check the file you downloaded, fetch the newest release's `SHA256SUMS` and compare (on macOS, use `shasum -a 256 -c -`):
 
 ```sh
 curl -fsSLO https://github.com/culiops/culibox/releases/latest/download/SHA256SUMS
@@ -30,9 +30,14 @@ grep ' setup.sh$' SHA256SUMS | sha256sum -c -
 
 Without `--version`, the installer installs the newest published release, whichever release its own copy came from.
 
-`setup.sh` is a short POSIX `sh` script. It installs a checksum-verified `culibox` into `~/.local/bin` (it never uses `sudo` and installs only under that folder; it downloads and builds in a temporary folder that it removes, and with `--from-source` on macOS it may run `brew install go` after an explicit `y`), then, on a first install, runs `culibox init`; on an install that is already set up it does not ask the init questions again, but restarts `culibox service` when it is installed (or prints the line to restart `culibox serve`), runs `culibox box setup` on Linux when Docker is there (it pulls only when the box image is not current; on macOS it prints that line instead), and runs `culibox doctor`. When the release tarball holds `abduco` (from `v0.36.0`), it installs that next to `culibox`, where CuliBox looks first; for an older release it leaves abduco to you. With `--from-source` it builds the pinned abduco when none is installed and `cc` and `make` are present, and otherwise says how to install it. `init` is a guided setup that checks the programs CuliBox needs (offering `brew install` on macOS, one package at a time, and only printing commands on Linux), your workspace folder, the macOS box VM size, a Claude token, the config file, `box setup` and `culibox doctor`. Each of its 8 steps prints one result line, and you can run it again at any time to continue. Every step of both, so you can do it by hand, is in [docs/MACOS.md](MACOS.md#install). Options: `--version vX.Y.Z`, `--from-source` (build that release instead of downloading a binary), `--prefix DIR` and `--init` (run `culibox init` even on an install that is already set up).
+`setup.sh` is a POSIX `sh` script; read it before you run it. It:
 
-`setup.sh` refuses a release older than `v0.35.0`, the first one that includes `culibox init`. To build from source instead, follow [From source (manual)](#from-source-manual).
+- installs a checksum-verified `culibox` into `~/.local/bin`. It never uses `sudo` and installs only under that folder. It downloads and builds in a temporary folder that it removes, and with `--from-source` on macOS it may run `brew install go` after an explicit `y`;
+- installs `abduco` next to `culibox` when the release tarball holds one, which is where CuliBox looks first. With `--from-source` it builds the pinned abduco when none is installed and `cc` and `make` are present, and otherwise says how to install it;
+- on a first install, runs `culibox init`, a guided setup (its questions are in [What `culibox init` asks](#what-culibox-init-asks)). Every step of both is in [docs/MACOS.md](MACOS.md#install) if you want to do it by hand;
+- on an install that is already set up, does not ask the init questions again. It restarts `culibox service` when it is installed (or prints the line to restart `culibox serve`), runs `culibox box setup` on Linux when Docker is there (it pulls only when the box image is not current; on macOS it prints that line instead), and runs `culibox doctor`.
+
+Options: `--version vX.Y.Z`, `--from-source` (build that release instead of downloading a binary), `--prefix DIR` and `--init` (run `culibox init` even on an install that is already set up).
 
 Then start CuliBox:
 
@@ -59,7 +64,7 @@ CuliBox listens on `127.0.0.1:8899` and prints a login URL with a login token. O
 
 ## Install from a release tarball
 
-Each release on the [Releases page](https://github.com/culiops/culibox/releases) has a tarball for Linux and for macOS, each for amd64 and arm64, and a `SHA256SUMS` file. A tarball holds `culibox`, `abduco`, `LICENSE`, `LICENSE.abduco` (abduco's licence) and `README.md`; tarballs before `v0.36.0` hold no `abduco`. It does not include Docker; see [Requirements](#requirements). Keep `abduco` in the same folder as `culibox`: CuliBox uses it from there when neither the file nor its folder can be changed by another account (see `abduco_bin` in [docs/CONFIG.md](CONFIG.md)). To build from source instead, use [From source (manual)](#from-source-manual). The [setup.sh installer](#install-with-setupsh) does the download and the check below for you.
+Each release on the [Releases page](https://github.com/culiops/culibox/releases) has a tarball for Linux and for macOS, each for amd64 and arm64, and a `SHA256SUMS` file. A tarball holds `culibox`, `abduco`, `LICENSE`, `LICENSE.abduco` (abduco's licence) and `README.md`. It does not include Docker; see [Requirements](#requirements). Keep `abduco` in the same folder as `culibox`: CuliBox uses it from there when neither the file nor its folder can be changed by another account (see `abduco_bin` in [docs/CONFIG.md](CONFIG.md)). To build from source instead, use [From source (manual)](#from-source-manual). The [setup.sh installer](#install-with-setupsh) does the download and the check below for you.
 
 On Linux (use `arm64` on an ARM machine, and set `VERSION` to the newest number on the [Releases page](https://github.com/culiops/culibox/releases), without the leading `v`):
 
@@ -184,6 +189,11 @@ On Linux this is a `systemd --user` unit, `~/.config/systemd/user/culibox-serve.
 - **Linux: logging out.** A `systemd --user` service stops when your last login session ends, and starts at your next login. Its running agent sessions are killed then too, because they run under your user manager, which stops with it (a `culibox serve` you started yourself in a terminal does not have this problem with systemd's default `KillUserProcesses=no`). To keep the service and its sessions running after logout, and start it at boot, enable lingering once: `loginctl enable-linger $USER` (it may ask for an admin password). `install`, `status` and `doctor` say whether it is on. CuliBox never runs it for you.
 - **Uninstall** removes only the unit file, and only if CuliBox wrote it (it looks for a marker line and never follows a symlink). It keeps `service.log` and everything else in the data root.
 - `culibox doctor` has a `service` row: not installed, installed and running, or what is wrong.
+
+## Notes on older releases
+
+- `setup.sh` is attached to every release from `v0.36.0`, and it refuses a release older than `v0.35.0`, the first one that includes `culibox init`. To use an older release, follow [From source (manual)](#from-source-manual).
+- Release tarballs from `v0.36.0` hold `abduco` next to `culibox`. Tarballs before that hold none, and `setup.sh` then leaves abduco to you.
 
 ## Upgrading
 
