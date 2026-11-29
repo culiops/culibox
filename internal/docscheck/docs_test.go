@@ -254,7 +254,7 @@ var sameMachineRE = regexp.MustCompile(`browser on the same (machine|Mac)`)
 // N8: "open it on the same machine" is true for the loopback bind and useless from a laptop;
 // the remote hint must follow within a few lines.
 func TestSameMachineHasRemoteHint(t *testing.T) {
-	files := []string{"README.md", "docs/INSTALL.md"} // Task 11 adds docs/MACOS.md
+	files := []string{"README.md", "docs/INSTALL.md", "docs/MACOS.md"}
 	for _, f := range files {
 		src := rd(t, f)
 		if !sameMachineRE.MatchString(src) {
@@ -492,5 +492,29 @@ func TestInstallMaintenance(t *testing.T) {
 	}
 	if !strings.Contains(section(t, md, 2, "From source (manual)"), "[Maintenance](#maintenance)") {
 		t.Error("step 3 points at Maintenance")
+	}
+}
+
+func TestMacosInitSteps(t *testing.T) {
+	sec := section(t, rd(t, "docs/MACOS.md"), 3, "What `culibox init` does")
+	for _, want := range []string{
+		"[INSTALL.md](INSTALL.md#what-culibox-init-asks)",
+		"Give one project folder",
+		"Use this folder anyway? [y/N]",
+		"Set up a Claude token for boxes now? [Y/n]",
+		"no store and no account",
+		"no passphrase",
+		"ssh -L",
+	} {
+		if !strings.Contains(sec, want) {
+			t.Errorf("MACOS.md init section lacks %q", want)
+		}
+	}
+	if !strings.Contains(sec, "== step N/8") {
+		t.Error("the 8-step shape stays (the headings and steps are linked from CONFIG.md)")
+	}
+	c, k := strings.Index(sec, "**Config.**"), strings.Index(sec, "**Claude token.**")
+	if c < 0 || k < 0 || c > k {
+		t.Error("MACOS.md init section lists **Config.** before **Claude token.**, as init runs them")
 	}
 }
