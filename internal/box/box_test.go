@@ -392,8 +392,8 @@ func TestBoxingTheHomeDirectoryIsRefused(t *testing.T) {
 	if err == nil {
 		t.Fatal("boxing the home directory must be refused; it mounts the whole home into the box")
 	}
-	if !strings.Contains(err.Error(), "host") {
-		t.Fatalf("the error must name the way forward (trusted-host): %v", err)
+	if !strings.Contains(err.Error(), "Host (not contained)") {
+		t.Fatalf("the error must name the way forward (Host, not contained): %v", err)
 	}
 }
 

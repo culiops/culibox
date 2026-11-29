@@ -100,7 +100,7 @@ test("reach box for a box profile with no boxes: says it needs one and why, neve
 });
 
 test("refusal line (desktop dialog): plain words from what the page knows, the server's sentence otherwise", () => {
-  const msg = 'containment unavailable: this session asks for runtime box, and this instance has no box layer (see the boot log); set the profile\'s tier to host (or send runtime "host") or fix containment';
+  const msg = "containment unavailable: boxes are not available: Docker was not found when CuliBox started. Install Docker Engine, run `culibox box setup`, then restart CuliBox: stop `culibox serve` (Ctrl+C) and start it again. To run this session without a box, start it on Host (not contained).";
   const noLayer = spawnBoxRefusalLine({ ...NONE, message: msg });
   assert.strictEqual(noLayer, "Boxes are unavailable on this machine: Docker is not installed. Sessions with this profile can't start until Docker is installed.");
   assert.ok(!/runtime|tier|boot log/.test(noLayer), "no API words");

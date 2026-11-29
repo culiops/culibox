@@ -98,7 +98,12 @@ func (d Docker) command(ctx context.Context, args ...string) *exec.Cmd {
 func (d Docker) ServerArch(ctx context.Context) (string, error) {
 	out, err := d.command(ctx, "version", "--format", "{{.Server.Arch}}").Output()
 	if err != nil {
-		return "", fmt.Errorf("docker version: %w", err)
+		oe := &OutputError{Err: fmt.Errorf("docker version: %w", err)}
+		var ee *exec.ExitError
+		if errors.As(err, &ee) {
+			oe.Tail = strings.TrimSpace(string(ee.Stderr))
+		}
+		return "", oe
 	}
 	return strings.TrimSpace(string(out)), nil
 }
@@ -131,10 +136,18 @@ func AdoptLegacyDefault(ctx context.Context, d interface {
 		return false, err
 	}
 	if err := d.Tag(ctx, legacy, image); err != nil {
-		return false, err
+		return false, &AdoptTagError{Err: err}
 	}
 	return true, nil
 }
+
+// AdoptTagError is AdoptLegacyDefault failing at `docker tag`, after a legacy
+// image was seen. Any other error from it is an image inspect. Its text is the
+// tag error's own.
+type AdoptTagError struct{ Err error }
+
+func (e *AdoptTagError) Error() string { return e.Err.Error() }
+func (e *AdoptTagError) Unwrap() error { return e.Err }
 
 // extraCAName is the context file the Dockerfile COPYs. It is always present,
 // empty when no CA is configured, so a COPY never fails and the argv is the
@@ -175,6 +188,19 @@ type OutputError struct {
 
 func (e *OutputError) Error() string { return e.Err.Error() }
 func (e *OutputError) Unwrap() error { return e.Err }
+
+// WithTail is err's text plus, for an *OutputError, docker's own words after it.
+// It is for terminal output only: docker's words can name a socket under the user's
+// home folder, so they are kept out of Error() and never sent to the browser.
+func WithTail(err error) string {
+	var oe *OutputError
+	if errors.As(err, &oe) {
+		if tail := strings.TrimSpace(oe.Tail); tail != "" {
+			return err.Error() + ": " + tail
+		}
+	}
+	return err.Error()
+}
 
 // tailWriter keeps the last tailLen bytes written to it. It compacts at twice
 // that, so memory is bounded and the copying is amortized.

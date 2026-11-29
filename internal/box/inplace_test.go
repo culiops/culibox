@@ -149,7 +149,7 @@ func TestInPlaceSubdirOfRepo(t *testing.T) {
 		{name: "enclosing submodules", setup: func(t *testing.T, repo string) {
 			gitRepo(t, repo, "")
 			writeFile(t, filepath.Join(repo, ".gitmodules"), "[submodule \"lib\"]\n\tpath = sub/lib\n")
-		}, refuse: "trusted host"},
+		}, refuse: "Host instead (not contained)"},
 		{name: "enclosing include", setup: func(t *testing.T, repo string) {
 			gitRepo(t, repo, "[include]\n\tpath = x\n")
 		}, refuse: "include"},
@@ -376,7 +376,7 @@ func TestInPlaceRefuses(t *testing.T) {
 		{"submodules", func(t *testing.T, ws string) {
 			gitRepo(t, ws, "")
 			writeFile(t, filepath.Join(ws, ".gitmodules"), "")
-		}, "trusted host"},
+		}, "Host instead (not contained)"},
 		{"symlinked .git", func(t *testing.T, ws string) {
 			gitRepo(t, filepath.Join(ws, "real"), "")
 			symlink(t, "real/.git", filepath.Join(ws, ".git"))
@@ -757,7 +757,7 @@ func TestInPlaceRefusesCoreWorktreeAndBare(t *testing.T) {
 				if strings.HasPrefix(name, "bare") {
 					key = "core.bare"
 				}
-				if !strings.Contains(err.Error(), key) || !strings.Contains(err.Error(), "trusted host") {
+				if !strings.Contains(err.Error(), key) || !strings.Contains(err.Error(), "Host instead (not contained)") {
 					t.Fatalf("the refusal must name %s and the way out: %v", key, err)
 				}
 				top := ws

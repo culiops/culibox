@@ -836,8 +836,8 @@ func TestSpawnErrShowsFixedReasons(t *testing.T) {
 // exception: a wrapped box.ErrUnboxableWorkspace's own message (which names
 // the cwd the caller just supplied) must reach the client.
 func TestSpawnErrShowsUnboxableWorkspace(t *testing.T) {
-	wrapped := fmt.Errorf("%w: /home/op (is $HOME). Pick a project directory, "+
-		`or choose "Run on trusted host" to run it uncontained on purpose`, box.ErrUnboxableWorkspace)
+	wrapped := fmt.Errorf("%w: /home/op (is $HOME). Pick a project folder, "+
+		"or start it on Host (not contained) if you mean the agent to run as you.", box.ErrUnboxableWorkspace)
 	a := &API{Sessions: &mockSvc{spawnErr: wrapped}}
 	rec := httptest.NewRecorder()
 	a.handleSessions(rec, postReq("/api/sessions", `{"agent":"claude","cwd":"/home/op"}`))
@@ -1001,8 +1001,8 @@ func TestRestartErrHidesDetailByDefault(t *testing.T) {
 // restart path (a restarted session can hit an unboxable cwd too, e.g. the
 // workspace was replaced by a symlink since the original spawn).
 func TestRestartErrShowsUnboxableWorkspace(t *testing.T) {
-	wrapped := fmt.Errorf("%w: /home/op (is $HOME). Pick a project directory, "+
-		`or choose "Run on trusted host" to run it uncontained on purpose`, box.ErrUnboxableWorkspace)
+	wrapped := fmt.Errorf("%w: /home/op (is $HOME). Pick a project folder, "+
+		"or start it on Host (not contained) if you mean the agent to run as you.", box.ErrUnboxableWorkspace)
 	a := &API{Sessions: &mockSvc{restartErr: wrapped}}
 	rec := httptest.NewRecorder()
 	a.handleSession(rec, postReq("/api/sessions/claude-3/restart", ""))
@@ -1199,7 +1199,7 @@ func TestSpawnErrShowsBoxUnavailableMessage(t *testing.T) {
 // line instead of a toast: the status stays 400 and the message stays the server's sentence. A refusal with a
 // code of its own (a restarting VM) keeps that one, and one that is not about containment gets none.
 func TestSpawnErrBoxUnavailableHasACode(t *testing.T) {
-	msg := `this session asks for runtime box, and this instance has no box layer (see the boot log); set the profile's tier to host (or send runtime "host") or fix containment`
+	msg := "boxes are not available: Docker was not found when CuliBox started. Install Docker Engine, run `culibox box setup`, then restart CuliBox: stop `culibox serve` (Ctrl+C) and start it again. To run this session without a box, start it on Host (not contained)."
 	rec := httptest.NewRecorder()
 	writeSpawnErr(rec, "claude", "", fmt.Errorf("%w: %s", box.ErrBoxUnavailable, msg))
 	if rec.Code != http.StatusBadRequest {

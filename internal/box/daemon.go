@@ -76,6 +76,18 @@ func classifyDaemonErr(err error) error {
 	return err
 }
 
+// The two short reasons the page matches word for word (profileview.js
+// pfvUnavailable and pfvDaemonRefuses, spawnpreview.js spawnBoxRefusalLine), and
+// the fix that goes with each. The reasons never change: new words go in the
+// fixes, which every surface shows beside the reason (doctor, box setup, init,
+// the spawn refusal, /api/meta box_next_step).
+const (
+	ReasonDockerNotRunning = "Docker is not running"
+	ReasonDockerDenied     = "no permission to use Docker"
+	FixDockerNotRunning    = "Start the Docker service (for example `sudo systemctl start docker`)."
+	FixDockerDenied        = "Add your user to the docker group, then sign in again."
+)
+
 // DaemonReason is the plain sentence for a probe error ("" for nil), for the
 // profile page and a refused spawn. Never err's own text: it can hold a socket
 // path, and this goes to the browser.
@@ -84,11 +96,35 @@ func DaemonReason(err error) string {
 	case err == nil:
 		return ""
 	case errors.Is(err, ErrDockerNotRunning):
-		return "Docker is not running"
+		return ReasonDockerNotRunning
 	case errors.Is(err, ErrDockerDenied):
-		return "no permission to use Docker"
+		return ReasonDockerDenied
 	}
 	return "run `culibox doctor` for details"
+}
+
+// DaemonFix is the one sentence that fixes a classified probe error, "" for nil
+// and for anything unclassified or timed out: a fix there would be a guess.
+func DaemonFix(err error) string {
+	switch {
+	case errors.Is(err, ErrDockerNotRunning):
+		return FixDockerNotRunning
+	case errors.Is(err, ErrDockerDenied):
+		return FixDockerDenied
+	}
+	return ""
+}
+
+// DaemonFixFor is DaemonFix for a caller that holds the short reason (as
+// DaemonReason returned it) and not the error. "" for any other text.
+func DaemonFixFor(reason string) string {
+	switch reason {
+	case ReasonDockerNotRunning:
+		return FixDockerNotRunning
+	case ReasonDockerDenied:
+		return FixDockerDenied
+	}
+	return ""
 }
 
 // daemonDownErr is a docker error classifyDaemonErr reads as

@@ -277,13 +277,28 @@ func TestSpawnWithoutBoxesFallsBackToHost(t *testing.T) {
 // and the message names the way out (the editor's tier, or the request's runtime).
 func TestSpawnAskingBoxWithoutBoxesIsRefusedActionably(t *testing.T) {
 	m := NewManager(tieredLauncher{argv: []string{"sh", "-c", "sleep 30"}, runtime: config.RuntimeHost}, nil, 1<<16, time.Minute)
-	_, err := m.Spawn(launcher.SpawnSpec{Agent: "bash", Runtime: config.RuntimeBox})
-	if !errors.Is(err, box.ErrBoxUnavailable) {
-		t.Fatalf("want ErrBoxUnavailable, got %v", err)
-	}
-	want := `this session asks for runtime box, and this instance has no box layer (see the boot log); set the profile's tier to host (or send runtime "host") or fix containment`
-	if !strings.Contains(err.Error(), want) {
-		t.Fatalf("message = %q, want it to contain %q", err.Error(), want)
+	const host = " To run this session without a box, start it on Host (not contained)."
+	const fallback = "boxes are not available: CuliBox could not set up boxes when it started. Run `culibox doctor` to see why." + host
+	next := "Docker was not found when CuliBox started. Install Docker Engine, run `culibox box setup`, then restart CuliBox: `culibox service restart`."
+	for _, tc := range []struct {
+		name string
+		set  func() string
+		want string
+	}{
+		{"nothing wired", nil, fallback},
+		{"a next step", func() string { return next }, "boxes are not available: " + next + host},
+		{"an empty next step", func() string { return "" }, fallback},
+	} {
+		m.SetNoBoxNext(tc.set)
+		_, err := m.Spawn(launcher.SpawnSpec{Agent: "bash", Runtime: config.RuntimeBox})
+		if !errors.Is(err, box.ErrBoxUnavailable) || !strings.HasSuffix(err.Error(), "containment unavailable: "+tc.want) {
+			t.Fatalf("%s: refusal = %v, want it to end with %q", tc.name, err, tc.want)
+		}
+		for _, api := range []string{"runtime box", "box layer", "boot log", "send runtime", "tier to host"} {
+			if strings.Contains(err.Error(), api) {
+				t.Errorf("%s: API words %q in %q", tc.name, api, err.Error())
+			}
+		}
 	}
 }
 

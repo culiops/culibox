@@ -191,10 +191,13 @@ func TestBoxTierLinuxDaemonClasses(t *testing.T) {
 		name string
 		err  error
 		want []string
+		row  string // the whole boxed-tier detail
 	}{
-		{"stopped", fmt.Errorf("%w: docker info: exit status 1: Cannot connect", box.ErrDockerNotRunning), []string{"Docker is not running", "systemctl start docker"}},
-		{"not permitted", fmt.Errorf("%w: docker info: exit status 1", box.ErrDockerDenied), []string{"no permission to use Docker", "docker group"}},
-		{"other", errors.New("docker info: exit status 1: error getting credentials"), []string{"did not answer", "docker info"}},
+		{"stopped", fmt.Errorf("%w: docker info: exit status 1: Cannot connect", box.ErrDockerNotRunning), []string{"Docker is not running", "systemctl start docker"},
+			"docker found, but Docker is not running: boxed sessions cannot start. Start the Docker service (for example `sudo systemctl start docker`)."},
+		{"not permitted", fmt.Errorf("%w: docker info: exit status 1", box.ErrDockerDenied), []string{"no permission to use Docker", "docker group"},
+			"docker found, but no permission to use Docker: boxed sessions cannot start. Add your user to the docker group, then sign in again."},
+		{"other", errors.New("docker info: exit status 1: error getting credentials"), []string{"did not answer", "docker info"}, ""},
 	} {
 		rs := boxTierResults("linux", boxFacts{DaemonErr: tc.err, Stopped: []string{"ab-box-2"}}, tokenOK)
 		d := detail(rs)
@@ -205,6 +208,9 @@ func TestBoxTierLinuxDaemonClasses(t *testing.T) {
 			if !strings.Contains(d, w) {
 				t.Errorf("%s: want %q in:\n%s", tc.name, w, d)
 			}
+		}
+		if tc.row != "" && !strings.Contains(d, "WARN boxed tier: "+tc.row) {
+			t.Errorf("%s: want the row %q in:\n%s", tc.name, tc.row, d)
 		}
 		if strings.Contains(d, "PASS boxed tier") || strings.Contains(d, "stopped boxes") {
 			t.Errorf("%s: an unusable daemon is not 'docker found' and lists no boxes:\n%s", tc.name, d)

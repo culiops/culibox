@@ -122,6 +122,29 @@ func TestDaemonReasonSentences(t *testing.T) {
 	}
 }
 
+// DC20: one fix sentence per refused class, shared by doctor, box setup, init, the spawn refusal and
+// /api/meta. Nothing for the unclassified or timed-out probe: a fix there would be a guess.
+func TestDaemonFixSentences(t *testing.T) {
+	raw := errors.New("dial unix /var/run/docker.sock: connect: permission denied")
+	for _, tc := range []struct {
+		err  error
+		want string
+	}{
+		{nil, ""},
+		{errors.Join(ErrDockerNotRunning, raw), "Start the Docker service (for example `sudo systemctl start docker`)."},
+		{errors.Join(ErrDockerDenied, raw), "Add your user to the docker group, then sign in again."},
+		{raw, ""},
+		{context.DeadlineExceeded, ""},
+	} {
+		if got := DaemonFix(tc.err); got != tc.want {
+			t.Errorf("DaemonFix(%v) = %q, want %q", tc.err, got, tc.want)
+		}
+		if got := DaemonFixFor(DaemonReason(tc.err)); got != tc.want {
+			t.Errorf("DaemonFixFor(%q) = %q, want %q", DaemonReason(tc.err), got, tc.want)
+		}
+	}
+}
+
 // deadlineClient records whether the boot-time runtime check was given a bound.
 type deadlineClient struct {
 	*fakeClient
