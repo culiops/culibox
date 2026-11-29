@@ -228,14 +228,45 @@ function pfvAgentModeRows(view, doc, defs, bin) {
   return rows;
 }
 
-function pfvAgentBlock(view, doc, a, edit, defs) {
+const PFV_HOST_LOGIN = "Signs in on Host with your Claude login (~/.claude).";
+
+// pfvAccountLoginTail: the words after a named account's name, from its login_state (the reach box and the account row say the same).
+function pfvAccountLoginTail(st) {
+  if (st === "token" || st === "token_unavailable") return " (setup-token)";
+  if (st === "token_locked") return " (setup-token, store locked)";
+  if (st === "token_missing") return " (token not found)";
+  if (st === "logged_in") return " (Host only)";
+  return " (no login yet)";
+}
+// pfvAgentLogin: the Agent block's second line, and whether it offers the token paste. A profile on the default account signs in
+// with ~/.claude on Host; in a box it never does (a box cannot read it), so a Box profile says what its next box session uses
+// (boxLogin, boxlogin.js' one rule: {account, state}) and offers the paste only where there is no token. A profile pinned to a
+// named account says what that account's login is, from the account list.
+function pfvAgentLogin(acct, host, accounts, boxLogin) {
+  if (acct && acct !== "default") {
+    const a = (Array.isArray(accounts) ? accounts : []).find((x) => !!x && x.name === acct);
+    if (!a) return { line: "Signs in with the " + acct + " account", tokenAction: false };
+    const tail = pfvAccountLoginTail(a.login_state);
+    return { line: "Signs in with the " + acct + " account" + tail, tokenAction: false };
+  }
+  if (host) return { line: "Signs in with the default Claude login (~/.claude)", tokenAction: false };
+  const bl = boxLogin && typeof boxLogin === "object" ? boxLogin : {};
+  const via = bl.account === "default" ? "" : bl.account;
+  if (bl.state === "none") return { line: PFV_HOST_LOGIN + " In a box: no token yet; the box asks you to log in, and that login stays in that box.", tokenAction: true };
+  if (bl.state === "token") return { line: PFV_HOST_LOGIN + " In a box: " + (via ? "the " + via + " account's setup-token, your last pick in New session." : "the Claude token from this profile's secrets."), tokenAction: false };
+  if (bl.state === "locked") return { line: PFV_HOST_LOGIN + " In a box: its setup-token, once the store is unlocked.", tokenAction: false };
+  return { line: PFV_HOST_LOGIN, tokenAction: false };
+}
+
+function pfvAgentBlock(view, doc, a, edit, defs, host, accounts, boxLogin) {
   const withParts = [a.model || (a.claude ? "its default model" : ""), a.effort ? a.effort + " effort" : ""].filter(Boolean);
   const main = (a.claude ? "Claude Code" : a.bin || "agent") + (withParts.length ? " with " + withParts.join(", ") : "");
   if (!a.claude) return { id: "agent", label: "Agent", applies: "", lines: [main], rows: [], edit, add: "", count: 0, note: "" };
-  const acct = pfvText(pfvField(view, doc, "account"));
-  const sub = acct && acct !== "default" ? "Signs in with the " + acct + " Claude login" : "Signs in with the default Claude login (~/.claude)";
+  const login = pfvAgentLogin(pfvText(pfvField(view, doc, "account")), host, accounts, boxLogin);
   const rows = pfvAgentModeRows(view, doc, defs, pfvText(pfvField(view, doc, "bin")) || a.bin);
-  return { id: "agent", label: "Agent", applies: "", lines: [main, sub], rows, edit, add: "", count: rows.length, note: "" };
+  const b = { id: "agent", label: "Agent", applies: "", lines: [main, login.line], rows, edit, add: "", count: rows.length, note: "" };
+  if (login.tokenAction) b.tokenAction = true;
+  return b;
 }
 
 // The desktop row for a branch over the 512 MiB cap: neither Bring work home now nor a fetch can take it, so it names no action
@@ -391,7 +422,7 @@ function pfvReadView(o) {
   const blocks = [
     pfvRunsBlock(host, copy, unavailable, x.boxUnavailableReason, edit, refused, unavailable ? "" : pfvText(x.boxDaemonReason), pfvPreselectWord(tier, copy)),
     pfvWorkspaceBlock(view, doc, host, edit),
-    pfvAgentBlock(view, doc, a, edit, x.defs),
+    pfvAgentBlock(view, doc, a, edit, x.defs, host, x.accounts, x.boxLogin),
   ];
 
   // Cloud, Also reachable and Network describe what a Box session of this profile gets, whatever tier it is stored with;

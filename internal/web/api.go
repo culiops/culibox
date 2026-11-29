@@ -282,14 +282,23 @@ func (a *API) handleSessions(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		cwd := strings.TrimSpace(req.Cwd)
-		// An omitted cwd means "the profile's own": the UI pre-fills it, but an API
-		// client (or a clone profile whose default_cwd is the clone) would otherwise
-		// land in DefaultCwd. No existence check — a clone's first spawn creates it.
-		if cwd == "" && a.ProfileCwd != nil {
-			cwd = strings.TrimSpace(a.ProfileCwd(req.Agent))
-		}
-		if cwd == "" {
-			cwd = a.DefaultCwd // default working dir ($HOME unless configured)
+		if req.Login {
+			// A login session runs in its account's own folder, which the session
+			// layer picks: the caller sends no folder, and none is filled in here.
+			if cwd != "" || req.AddRoot {
+				writeErr(w, http.StatusBadRequest, "a login session runs in its account's own folder: send no cwd or add_root")
+				return
+			}
+		} else {
+			// An omitted cwd means "the profile's own": the UI pre-fills it, but an API
+			// client (or a clone profile whose default_cwd is the clone) would otherwise
+			// land in DefaultCwd. No existence check — a clone's first spawn creates it.
+			if cwd == "" && a.ProfileCwd != nil {
+				cwd = strings.TrimSpace(a.ProfileCwd(req.Agent))
+			}
+			if cwd == "" {
+				cwd = a.DefaultCwd // default working dir ($HOME unless configured)
+			}
 		}
 		// Name is a free-form display label (blank → working-dir default), so a
 		// spawn no longer fails on the name.

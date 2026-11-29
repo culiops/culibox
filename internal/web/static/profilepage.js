@@ -147,6 +147,8 @@ function pfvInputs() {
     boxDaemonReason: typeof boxDaemonReason === "string" ? boxDaemonReason : "",
     bundleImports: typeof bundleImports === "boolean" ? bundleImports : false,
     defs: typeof optionDefs !== "undefined" ? optionDefs : [],
+    accounts: typeof accountsCache !== "undefined" && Array.isArray(accountsCache) ? accountsCache : [],
+    boxLogin: typeof boxLoginNow === "function" && pfvState.view ? boxLoginNow(pfvState.view) : null,
   };
 }
 
@@ -494,6 +496,14 @@ function pfvDrawBody(b, known, rec) {
     const add = pfvDrawLink(b.add, "pfv-add");
     add.onclick = () => pfvOpenAdd(b.id);
     body.append(add);
+  }
+  // The Agent block with no Claude token for a box: paste one here. The slot holds boxlogin.js' form; the profile is not written
+  // (the paste stores a token and remembers the account for this profile's next New session only).
+  if (b.tokenAction) {
+    const link = pfvDrawLink("Paste a setup-token", "pfv-token");
+    const slot = pfvMk("div", "pfv-token-slot");
+    link.onclick = () => boxLoginMount(slot, { rememberFor: pfvState.name, onSaved: () => pfvRender(), onCancel: () => slot.replaceChildren() });
+    body.append(link, slot);
   }
   // Offered by the read model only where it can be used.
   if (b.switchToBox) {
@@ -2098,9 +2108,8 @@ function pfvAccountChoices(account) {
 }
 
 // pfvNoLoginHint: the #340 sentence (app.js paintSpawnAcctHint) for the account the form holds, as hint pieces, or []. It is said only
-// when it is exact (spawnpreview.js spawnAcctHint): the profile's saved tier is Box, the chosen account is the profile's own and is
-// `default`, and the daemon says a boxed claude of the profile has no login (box_claude_credential "no": no Claude token among its
-// secrets either). A host session reads ~/.claude, so it has nothing to say.
+// when it is exact (spawnpreview.js spawnAcctHint, over boxlogin.js' one rule): the profile's saved tier is Box and the account the
+// form holds has no Claude token for boxes. A host session reads ~/.claude, so it has nothing to say.
 function pfvNoLoginHint(c, account) {
   if (typeof spawnAcctHint !== "function") return [];
   const accounts = typeof accountsCache !== "undefined" && Array.isArray(accountsCache) ? accountsCache : [];
@@ -2109,7 +2118,7 @@ function pfvNoLoginHint(c, account) {
     chosen: account || "default", accounts, where: { runtime: c.tier },
   });
   if (!h || h.kind !== "nologin") return [];
-  return [pfvMk("code", "", "default"), " has no login inside a box. Pick an account with a token. "];
+  return [pfvMk("code", "", h.account), " has no Claude token for boxes. A box will ask you to log in, and that login stays only in that box. Pick an account with a token. "];
 }
 
 // pfvPermModeField: the Permission mode control, with the line for the mode in force under it. On a profile that holds the older

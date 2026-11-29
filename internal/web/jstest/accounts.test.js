@@ -121,7 +121,7 @@ test("acctLoginProfile skips a profile whose Host run would drop bindings (#359)
 
 test("acctLoginText names each state", () => {
   assert.equal(acctLoginText("token"), "token");
-  assert.equal(acctLoginText("logged_in"), "logged in");
+  assert.equal(acctLoginText("logged_in"), "logged in on this machine (Host only)");
   assert.equal(acctLoginText("unknown"), "login unknown");
   assert.equal(acctLoginText("weird"), "weird");
   assert.equal(acctLoginText(undefined), "login unknown");
@@ -155,7 +155,7 @@ test("acctLoginText covers the token states", () => {
   assert.equal(acctLoginText("token"), "token");
   assert.equal(acctLoginText("token_locked"), "token (store locked)");
   assert.equal(acctLoginText("token_missing"), "token not found");
-  assert.equal(acctLoginText("logged_in"), "logged in");
+  assert.equal(acctLoginText("logged_in"), "logged in on this machine (Host only)");
 });
 
 const { acctTokenStateText, acctCanToken } = require("../static/accounts.js");

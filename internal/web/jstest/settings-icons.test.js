@@ -139,3 +139,12 @@ test("Add account has the shared plus at 14, keeping its words", () => {
   assert.equal(b.children[0].getAttribute("width"), "14");
   assert.equal(b.textContent, "Add account");
 });
+
+test("account row: the Log in button says it runs on this machine and not for boxes, with the title that explains", () => {
+  const ctx = ctxWith(["accounts.js"], fakeDoc(), { renderRateLimitsInto: () => 0 });
+  const li = ctx.acctRow({ name: "work", provider: "claude", login_state: "token", config_dir: "/h/.claude-work" }, null, 0);
+  const btn = Array.from(li.querySelectorAll("button")).find((b) => b.textContent === require("../static/accounts.js").ACCT_LOGIN_LABEL);
+  assert.ok(btn, "a button reads the label");
+  assert.equal(btn.textContent, "Log in on this machine (not for boxes)");
+  assert.equal(btn.title, require("../static/accounts.js").ACCT_LOGIN_TITLE);
+});

@@ -102,6 +102,46 @@ func (s *Store) Close() error { return s.root.Close() }
 // CLAUDE_CONFIG_DIR or beside it.
 func (s *Store) Root(name string) string { return filepath.Join(s.accountsRoot, name) }
 
+// LoginDir is the account's own login folder, <Root>/login: where a host login
+// session for this account runs, so the credentials it writes stay with the
+// account. It is made ready here: created 0700 through the data root if missing,
+// refused when it is anything but a plain directory (a symlink or a file is
+// never followed), and narrowed to 0700 when wider. It is never emptied. The
+// default account has none: its login lives in the user's own config dir.
+func (s *Store) LoginDir(name string) (string, error) {
+	if name == "" || name == Default {
+		return "", errors.New("the default account has no login folder")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.byName[name]; !ok {
+		return "", fmt.Errorf("%w %q", ErrUnknown, name)
+	}
+	acctRel := filepath.Join(accountsDir, name)
+	if fi, err := s.root.Lstat(acctRel); err == nil && !fi.IsDir() {
+		return "", fmt.Errorf("account %q: %s is not a plain folder", name, s.Root(name))
+	} else if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return "", err
+	}
+	rel := filepath.Join(acctRel, "login")
+	if err := s.root.MkdirAll(rel, 0o700); err != nil {
+		return "", err
+	}
+	fi, err := s.root.Lstat(rel)
+	if err != nil {
+		return "", err
+	}
+	if !fi.IsDir() {
+		return "", fmt.Errorf("account %q: %s is not a plain folder", name, filepath.Join(s.Root(name), "login"))
+	}
+	if fi.Mode().Perm() != 0o700 {
+		if err := s.root.Chmod(rel, 0o700); err != nil {
+			return "", err
+		}
+	}
+	return filepath.Join(s.Root(name), "login"), nil
+}
+
 func (s *Store) resolvedLocked(a Account) Resolved {
 	return Resolved{Account: a, ConfigDir: filepath.Join(s.Root(a.Name), "claude")}
 }
