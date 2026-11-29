@@ -1,0 +1,266 @@
+"use strict";
+// boxlogin.js, the DOM half (#384): the shared "paste a setup-token for boxes" component and boxLoginNow, against the shared fake DOM
+// (the repo has no jsdom). The real boxlogin.js runs in a vm; the page globals it leans on (api, the store, the account list, the
+// dialogs) are stubs that record what they were asked. acctTokenId, acctPutBody and the spawn-choices functions are the page's own.
+const test = require("node:test");
+const assert = require("node:assert");
+const fs = require("node:fs");
+const path = require("node:path");
+const vm = require("node:vm");
+const { Node, Text } = require("./fakedom.js");
+
+const STATIC = path.join(__dirname, "..", "static");
+const accountsJs = require("../static/accounts.js");
+const spawnformJs = require("../static/spawnform.js");
+const SRC = fs.readFileSync(path.join(STATIC, "boxlogin.js"), "utf8");
+
+const ID = "ACCT_CLAUDE_BOX_TOKEN";
+const DEFAULT = { name: "default", default: true, login_state: "logged_in" };
+
+// One page. `script` maps "METHOD path" to a result or a function (a thrown value rejects); an unlisted call answers null.
+function page(over) {
+  const doc = { activeElement: null };
+  doc.createElement = (t) => new Node(t, doc);
+  doc.createTextNode = (t) => new Text(t);
+  const ls = {};
+  const box = {
+    document: doc, console, Date, JSON, Promise, Array, Object,
+    calls: [], log: [], saved: [], asked: [], script: {}, answers: [],
+    storeState: { initialized: true }, credView: null, accountsCache: [DEFAULT],
+    localStorage: { getItem: (k) => (k in ls ? ls[k] : null), setItem: (k, v) => { ls[k] = String(v); } },
+    ls,
+    acctTokenId: accountsJs.acctTokenId, acctPutBody: accountsJs.acctPutBody,
+    spawnChoicesRead: spawnformJs.spawnChoicesRead, spawnChoicesRecord: spawnformJs.spawnChoicesRecord, spawnCarryPlan: spawnformJs.spawnCarryPlan,
+    SPAWN_CHOICES_KEY: spawnformJs.SPAWN_CHOICES_KEY,
+    api: async (p, o) => {
+      const method = (o && o.method) || "GET";
+      const body = o && o.body ? JSON.parse(o.body) : undefined;
+      box.calls.push([method, p, body]);
+      const r = box.script[method + " " + p];
+      if (typeof r === "function") return r(body);
+      if (r instanceof Error) throw r;
+      return r === undefined ? null : r;
+    },
+    credRefreshView: async () => { box.log.push("credRefreshView"); return true; },
+    credStoreCreateNode: (onDone, hold, lead, secondary) => {
+      box.log.push("credStoreCreateNode");
+      box.storeArgs = { hold, lead, secondary };
+      box.storeDone = onDone;
+      const n = doc.createElement("div");
+      n.className = "storecreate";
+      n.textContent = "Create the encrypted store";
+      return n;
+    },
+    fetchAccounts: async () => { box.log.push("fetchAccounts"); return true; },
+    refreshStore: async () => { box.log.push("refreshStore"); },
+    askPrompt: async (o) => { box.asked.push(o); return box.answers.length ? box.answers.shift() : null; },
+  };
+  Object.assign(box, over || {});
+  vm.createContext(box);
+  // The pure half pulls spawnform.js / accounts.js through require when a name is not a page global; the page has them as globals.
+  new vm.Script(SRC, { filename: "boxlogin.js" }).runInContext(box);
+  return box;
+}
+
+const tick = () => new Promise((r) => setImmediate(r));
+const all = (host, sel) => Array.from(host.querySelectorAll(sel));
+const field = (host) => all(host, "input")[0];
+const button = (host, label) => all(host, "button").find((b) => b.textContent === label);
+const alertText = (host) => (all(host, "div").find((d) => d.getAttribute("role") === "alert") || { textContent: "<none>" }).textContent;
+const writes = (box) => box.calls.filter((c) => c[0] !== "GET");
+const accountCalls = (box) => box.calls.filter((c) => c[1].startsWith("/api/accounts"));
+
+async function mounted(box, opts) {
+  const host = box.document.createElement("div");
+  host.appendChild(box.document.createElement("span")); // an old child: mount replaces the host's children
+  await box.boxLoginMount(host, opts);
+  return host;
+}
+async function paste(box, host, value) {
+  field(host).value = value;
+  await button(host, "Save token").onclick();
+}
+
+test("no store: the store view is read first, then the store form; once made, only the paste field (no stale store line)", async () => {
+  const box = page({ storeState: { initialized: false } });
+  const host = await mounted(box, {});
+  assert.deepStrictEqual(box.log, ["credRefreshView", "credStoreCreateNode"]);
+  assert.strictEqual(box.storeArgs.secondary, true);
+  assert.strictEqual(box.storeArgs.hold, false);
+  assert.ok(box.storeArgs.lead.includes("encrypted store"));
+  assert.ok(host.textContent.includes("Create the encrypted store"));
+  assert.strictEqual(all(host, "input").length, 0, "no paste field before the store exists");
+
+  box.storeState = { initialized: true };
+  await box.storeDone();
+  assert.ok(!host.textContent.includes("Create the encrypted store"), "the store line does not survive the store");
+  assert.ok(all(host, "input").some((i) => i.getAttribute("type") === "password" || i.type === "password"));
+  assert.strictEqual(alertText(host), "");
+});
+
+test("claude-box is made with its token: the value, then the account naming it; no profile is written", async () => {
+  const box = page();
+  const host = await mounted(box, { onSaved: (n) => box.saved.push(n) });
+  await paste(box, host, "tok-1");
+  assert.deepStrictEqual(writes(box), [
+    ["PUT", "/api/store/values/" + ID, { value: "tok-1" }],
+    ["POST", "/api/accounts", { name: "claude-box", provider: "claude", token_secret: ID }],
+  ]);
+  assert.ok(!box.calls.some((c) => c[1].startsWith("/api/profiles")), "no profile is written");
+  assert.strictEqual(field(host).value, "");
+  assert.ok(box.log.includes("fetchAccounts") && box.log.includes("refreshStore"));
+  assert.deepStrictEqual(box.saved, ["claude-box"]);
+  assert.deepStrictEqual(box.ls, {}, "nothing remembered without rememberFor");
+});
+
+test("an existing claude-box: reused when shaped, linked when it has no token, asked a new name otherwise", async () => {
+  const cb = { name: "claude-box", provider: "claude" };
+
+  let box = page({ accountsCache: [DEFAULT, { ...cb, token_secret: ID }] });
+  let host = await mounted(box, { onSaved: (n) => box.saved.push(n) });
+  await paste(box, host, "tok-2");
+  assert.deepStrictEqual(writes(box), [["PUT", "/api/store/values/" + ID, { value: "tok-2" }]]);
+  assert.deepStrictEqual(accountCalls(box).filter((c) => c[0] !== "GET"), []);
+  assert.deepStrictEqual(box.saved, ["claude-box"]);
+
+  box = page({ accountsCache: [DEFAULT, { ...cb, token_secret: "" }] });
+  host = await mounted(box, {});
+  await paste(box, host, "tok-3");
+  assert.deepStrictEqual(writes(box), [
+    ["PUT", "/api/store/values/" + ID, { value: "tok-3" }],
+    ["PUT", "/api/accounts/claude-box", { token_secret: ID, inherit_personal: false }],
+  ]);
+
+  const personal = { ...cb, inherit_personal: true, token_secret: "" };
+  box = page({ accountsCache: [DEFAULT, personal] });
+  box.answers.push("box-2");
+  host = await mounted(box, { onSaved: (n) => box.saved.push(n) });
+  await paste(box, host, "tok-4");
+  assert.strictEqual(box.asked.length, 1);
+  assert.deepStrictEqual(
+    { title: box.asked[0].title, label: box.asked[0].label, placeholder: box.asked[0].placeholder, confirmLabel: box.asked[0].confirmLabel },
+    { title: "Name the token account", label: "Name", placeholder: "claude-box-2", confirmLabel: "Create" });
+  assert.ok(box.asked[0].body.includes("An account named claude-box already exists"));
+  assert.deepStrictEqual(writes(box), [
+    ["PUT", "/api/store/values/ACCT_BOX_2_TOKEN", { value: "tok-4" }],
+    ["POST", "/api/accounts", { name: "box-2", provider: "claude", token_secret: "ACCT_BOX_2_TOKEN" }],
+  ]);
+  assert.deepStrictEqual(box.saved, ["box-2"]);
+
+  box = page({ accountsCache: [DEFAULT, personal] });
+  box.answers.push(null);
+  host = await mounted(box, { onSaved: (n) => box.saved.push(n) });
+  await paste(box, host, "tok-5");
+  assert.deepStrictEqual(writes(box), [], "a dismissed name sends nothing");
+  assert.strictEqual(field(host).value, "");
+  assert.deepStrictEqual(box.saved, []);
+
+  // A name that would land on another account's token, or that the server would refuse, sends nothing either.
+  for (const bad of ["claude-box", "default", "Work Box", ""]) {
+    box = page({ accountsCache: [DEFAULT, personal] });
+    box.answers.push(bad);
+    host = await mounted(box, {});
+    await paste(box, host, "tok-6");
+    assert.deepStrictEqual(writes(box), [], "refused name " + JSON.stringify(bad));
+    assert.notStrictEqual(alertText(host), "");
+    assert.strictEqual(field(host).value, "");
+  }
+});
+
+test("opts.account puts the token on that account", async () => {
+  const box = page({ accountsCache: [DEFAULT, { name: "work", provider: "claude", login_state: "logged_in" }] });
+  const host = await mounted(box, { account: "work", onSaved: (n) => box.saved.push(n) });
+  await paste(box, host, "tok-7");
+  assert.deepStrictEqual(writes(box), [
+    ["PUT", "/api/store/values/ACCT_WORK_TOKEN", { value: "tok-7" }],
+    ["PUT", "/api/accounts/work", { token_secret: "ACCT_WORK_TOKEN", inherit_personal: false }],
+  ]);
+  assert.deepStrictEqual(box.saved, ["work"]);
+});
+
+test("rememberFor writes the remembered account and keeps the profile's other choices; without it nothing is written", async () => {
+  const key = spawnformJs.SPAWN_CHOICES_KEY;
+  const before = JSON.stringify({ v: 1, profiles: { claude: { t: 1, options: { model: "opus" }, account: "" } } });
+  let box = page();
+  box.ls[key] = before;
+  let host = await mounted(box, { rememberFor: "claude" });
+  await paste(box, host, "tok-8");
+  const got = JSON.parse(box.ls[key]);
+  assert.strictEqual(got.profiles.claude.account, "claude-box");
+  assert.deepStrictEqual(got.profiles.claude.options, { model: "opus" });
+
+  box = page();
+  box.ls[key] = before;
+  host = await mounted(box, {});
+  await paste(box, host, "tok-9");
+  assert.strictEqual(box.ls[key], before);
+});
+
+test("an empty paste sends nothing; a refused save shows the server's words as text and keeps the form", async () => {
+  const box = page();
+  const host = await mounted(box, { onSaved: (n) => box.saved.push(n) });
+  await paste(box, host, "");
+  assert.strictEqual(alertText(host), "Paste the token first.");
+  assert.deepStrictEqual(box.calls.filter((c) => c[0] !== "GET"), []);
+
+  box.script["PUT /api/store/values/" + ID] = Object.assign(new Error("store is locked"), { code: "locked", status: 423 });
+  await paste(box, host, "<b>tok</b>");
+  assert.strictEqual(alertText(host), "Saving the token failed: store is locked");
+  assert.deepStrictEqual(box.saved, []);
+  assert.strictEqual(field(host).value, "");
+  assert.ok(button(host, "Save token") && !button(host, "Save token").disabled, "the form stays, usable again");
+  assert.deepStrictEqual(writes(box).map((c) => c[0] + " " + c[1]), ["PUT /api/store/values/" + ID]);
+
+  // The value is stored but the account step is refused: said so, the field still empty.
+  box.script["PUT /api/store/values/" + ID] = null;
+  box.script["POST /api/accounts"] = Object.assign(new Error("name taken"), { status: 409 });
+  await paste(box, host, "tok-10");
+  assert.strictEqual(alertText(host), "The token is stored, but the account could not be created: name taken");
+  assert.strictEqual(field(host).value, "");
+  assert.deepStrictEqual(box.saved, []);
+});
+
+test("the form: a password field set like the account row's, the help line with its <code>, Save, Cancel only when asked", async () => {
+  const box = page();
+  let host = await mounted(box, {});
+  const f = field(host);
+  assert.strictEqual(f.type, "password");
+  assert.strictEqual(f.autocomplete, "new-password");
+  assert.strictEqual(f.getAttribute("autocorrect"), "off");
+  assert.strictEqual(f.spellcheck, false);
+  assert.strictEqual(f.placeholder, "Paste a setup-token");
+  const code = all(host, "code");
+  assert.strictEqual(code.length, 1);
+  assert.strictEqual(code[0].textContent, "claude setup-token");
+  assert.ok(host.textContent.includes("On a machine with no browser, run it on your laptop and paste the result here."));
+  assert.ok(!host.textContent.includes("`"));
+  assert.ok(button(host, "Save token"));
+  assert.strictEqual(button(host, "Cancel"), undefined);
+
+  let cancelled = 0;
+  host = await mounted(box, { onCancel: () => { cancelled++; } });
+  button(host, "Cancel").click();
+  assert.strictEqual(cancelled, 1);
+
+  // Enter in the field clicks Save.
+  const f2 = field(host);
+  f2.value = "tok-11";
+  let prevented = false;
+  f2.onkeydown({ key: "Enter", preventDefault() { prevented = true; } });
+  await tick();
+  await tick();
+  assert.ok(prevented);
+  assert.strictEqual(writes(box)[0][1], "/api/store/values/" + ID);
+});
+
+test("boxLoginNow reads the stored choice and the account list", () => {
+  const key = spawnformJs.SPAWN_CHOICES_KEY;
+  const claude = { name: "claude", claude: true, box_claude_credential: "no" };
+  const box = page({ accountsCache: [DEFAULT, { name: "claude-box", provider: "claude", token_secret: ID, login_state: "token" }] });
+  box.ls[key] = JSON.stringify({ v: 1, profiles: { claude: { t: 1, options: {}, account: "claude-box" } } });
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(box.boxLoginNow(claude))), { account: "claude-box", state: "token" });
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(box.boxLoginNow(null))), { account: "", state: "" });
+  // Storage that throws: the profile's own account, not a crash.
+  box.localStorage = { getItem() { throw new Error("denied"); } };
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(box.boxLoginNow(claude))), { account: "default", state: "none" });
+});
