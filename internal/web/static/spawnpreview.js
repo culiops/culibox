@@ -354,7 +354,6 @@ function reachModel(o) {
     }
   }
 
-  const acct = String(p.account || "");
   return {
     files: host ? "your whole user account" : (x.cwd || "the workspace") + " read/write · nothing else on this machine",
     // A private copy: the box edits its own copy; the original's history is mounted read-only.
@@ -364,13 +363,25 @@ function reachModel(o) {
     reachable,
     tokenNote: tokens.length ? SPAWN_TOKEN_NOTE : "",
     network,
-    account: p.claude ? (acct && acct !== "default" ? acct : "default (~/.claude)") : "",
+    account: p.claude ? spawnAccountLine(p, x.chosen, x.accounts, host) : "",
     // The desktop dialog says "starting"; the phone's words stay (Plan 7, founder call 1: `desktop` is set by the caller).
     store: spawnStoreLocked(x.creds) && cloud.length ? { v: "credential store locked — unlock before " + (x.desktop ? "starting" : "spawn"), tone: "warn" } : null,
   };
 }
 
 const SPAWN_CLAUDE_HOME = "~/.claude";
+// spawnAccountLine: the reach box's Account row for a claude profile. `chosen` is the account the dialog has picked (it
+// wins over the profile's pin as the name); boxLoginState still reads the profile's OWN pin, so a pinned profile with
+// `default` chosen is never guessed at (it says "" and the row is the bare name). Host: the name, or the ~/.claude text.
+function spawnAccountLine(p, chosen, accounts, host) {
+  const name = String(chosen || p.account || "") || "default";
+  if (host) return name === "default" ? "default (" + SPAWN_CLAUDE_HOME + ")" : name;
+  const st = spawnDep("boxLoginState", "./boxlogin.js")(p, name, accounts);
+  if (st === "none") return name + " · no token for boxes (a box asks you to log in)";
+  if (st === "token") return name === "default" ? "default · token from this profile's secrets" : name + " · setup-token";
+  if (st === "locked") return name + " · setup-token (store locked)";
+  return name;
+}
 // spawnExpand: `text` with its leading `short` path put back as `full`; text that does not start with `short` (or an
 // absent `full`) comes back as it was, so a tooltip never says more than the row does.
 function spawnExpand(text, short, full) {
@@ -387,8 +398,10 @@ function reachWorkHome(p, repo) {
 
 // reachRows: the rows of the "This agent will be able to" box, projected from
 // reachModel (one line per fact; the profile page draws the same model in blocks).
-//   profile  the ProfileView (with the account the form currently shows, if the
-//            caller overrides it)
+//   profile  the ProfileView, as the server has it (its own account pin included)
+//   chosen   the account the form currently shows, if any: the Account row's name (the profile's pin is still what the
+//            login rule reads)
+//   accounts GET /api/accounts: the Account row on Box says whether that account has a token
 //   tier     "box" | "host" as the form currently has it
 //   cwd      the workspace as it is to be shown (home written ~)
 //   cwdFull  the same workspace as the field holds it: the row's tooltip says this one
@@ -629,11 +642,12 @@ function spawnWsNoteFor(source, count, cwd) {
 }
 
 // spawnAcctHint: the one line under the Agent account row, or null. o = {profile, chosen, accounts, where}.
-//   {kind:"locked", text}  the chosen account's token is in the locked store, or (inside a box) the profile's own login is;
-//   {kind:"nologin", uses} `default` has no login inside a box; `uses` are the token accounts that would work, in list order.
-// The no-login hint is shown only when it is exact: box_claude_credential describes the profile with its OWN account, so it
-// speaks for `chosen` only when chosen is that account. It is "" for a profile with no Claude login to check, so a shell or
-// any other agent never gets the hint.
+//   {kind:"locked", text}                    the chosen account's token is in the locked store, or (inside a box) the profile's own is;
+//   {kind:"nologin", account, uses}          the account a box would use (`chosen`, any account) has no Claude token; `uses` are the
+//                                            token accounts that would work instead, in list order (never `default`, never `chosen`).
+// boxlogin.js' boxLoginState is the one rule: it says "" (draw nothing) when the page cannot tell, so a shell, any other agent or a
+// pinned profile whose secrets hide the answer never gets the line. A host /login is no box token, so every account without one is
+// said, not only `default`.
 const SPAWN_ACCT_LOCKED = "This account needs the store unlocked.";
 function spawnAcctHint(o) {
   const x = o || {};
@@ -642,17 +656,16 @@ function spawnAcctHint(o) {
   const chosen = x.chosen || "default";
   const mine = accounts.find((a) => a && a.name === chosen);
   if (mine && mine.login_state === "token_locked") return { kind: "locked", text: SPAWN_ACCT_LOCKED };
-  if (!x.where || x.where.runtime !== "box" || chosen !== (p.account || "default")) return null;
-  if (p.box_claude_credential === "locked") return { kind: "locked", text: SPAWN_ACCT_LOCKED };
-  if (p.box_claude_credential === "no" && chosen === "default") {
-    const byName = new Map(accounts.map((a) => [a && a.name, a]));
-    const uses = spawnDep("acctChoices", "./accounts.js")(accounts).filter((n) => {
-      const st = byName.get(n) && byName.get(n).login_state;
-      return n !== "default" && (st === "token" || st === "token_locked");
-    });
-    return { kind: "nologin", uses };
-  }
-  return null;
+  if (!x.where || x.where.runtime !== "box") return null;
+  const st = spawnDep("boxLoginState", "./boxlogin.js")(p, chosen, accounts);
+  if (st === "locked") return { kind: "locked", text: SPAWN_ACCT_LOCKED };
+  if (st !== "none") return null;
+  const byName = new Map(accounts.map((a) => [a && a.name, a]));
+  const uses = spawnDep("acctChoices", "./accounts.js")(accounts).filter((n) => {
+    const ls = byName.get(n) && byName.get(n).login_state;
+    return n !== "default" && n !== chosen && (ls === "token" || ls === "token_locked");
+  });
+  return { kind: "nologin", account: chosen, uses };
 }
 
 // spawnHotkeyAction: what a submit of the New session form does (the Spawn button,

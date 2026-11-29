@@ -52,8 +52,9 @@ var sameDirAsWS = func(p string, fi, wsFi fs.FileInfo) bool { return os.SameFile
 // caller refuses or guards on "inside", so folding case only adds refusals.
 func underWS(p, ws string) bool { return underMount(p, []string{ws}, inPlaceFold) }
 
-// inPlaceTrustedHost is the way out of a refusal that has no local fix.
-const inPlaceTrustedHost = "Run it on the trusted host instead (clone-mode profiles are coming)"
+// inPlaceTrustedHost is the way out of a refusal: Host, with its consequence. It is
+// a full sentence: standalone sites follow ". ", and lowerFirst sites follow ", or ".
+const inPlaceTrustedHost = "Start it on Host instead (not contained)."
 
 // inPlaceGuardFiles are guarded only when present: binding a file that does not
 // exist would make docker create it. clone.MergeDenyNames starts from this list

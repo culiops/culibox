@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"path/filepath"
@@ -20,6 +21,12 @@ func runBox(a cliArgs, cfg config.Config, home string, cfgFiles []string, w io.W
 	if runtime.GOOS == "darwin" {
 		return runBoxDarwin(a, cfg, home, cfgFiles, w)
 	}
+	return runBoxLinux(a, cfg, home, cfgFiles, w)
+}
+
+// runBoxLinux is `culibox box …` on Linux. It is separate from runBox so tests can
+// run it on any OS; darwin never comes here, so it never runs the daemon probe.
+func runBoxLinux(a cliArgs, cfg config.Config, home string, cfgFiles []string, w io.Writer) int {
 	if a.Sub == "share" {
 		fmt.Fprintln(w, "culibox box share: only on macOS, where boxes run in CuliBox's own VM")
 		return 1
@@ -30,6 +37,18 @@ func runBox(a cliArgs, cfg config.Config, home string, cfgFiles []string, w io.W
 		return 1
 	}
 	ctx := context.Background()
+	if a.Sub == "setup" || a.Sub == "status" {
+		// The daemon first: a stopped or not-permitted one is the whole answer, with its
+		// fix. Any other ping result goes on, as the boxed spawn does (boxdaemon.go): the
+		// image check that follows shows docker's own words, and a refusal here would be a guess.
+		pctx, cancel := context.WithTimeout(ctx, box.ProbeTimeout)
+		perr := box.CLIClient{Bin: bin}.Ping(pctx)
+		cancel()
+		if line := daemonFailLine(perr); line != "" {
+			fmt.Fprintln(w, line)
+			return 1
+		}
+	}
 	switch a.Sub {
 	case "setup":
 		set, err := cfg.ExtraCA()
@@ -70,9 +89,14 @@ func adoptDefaultImage(ctx context.Context, d boximage.Docker, cfg config.Config
 		return
 	}
 	adopted, err := boximage.AdoptLegacyDefault(ctx, d, config.DefaultBoxImage, config.LegacyDefaultBoxImage)
+	var tagErr *boximage.AdoptTagError
 	switch {
-	case err != nil:
+	case errors.As(err, &tagErr):
 		fmt.Fprintf(w, "WARN image: could not adopt %s as %s: %v\n", config.LegacyDefaultBoxImage, config.DefaultBoxImage, err)
+	case err != nil:
+		// An image inspect failed (the new name's or the legacy one's): the image
+		// check that follows shows the daemon's trouble again, and a WARN here
+		// would name a legacy image the user may never have had.
 	case adopted:
 		fmt.Fprintln(w, adoptedImageMsg)
 	}
@@ -114,7 +138,7 @@ func pullFrom(cfgBoxImage, image, published string, rebuild bool) string {
 func boxSetupImageRefs(ctx context.Context, d boximage.Docker, image, from string, rebuild bool, now time.Time, goos string, w io.Writer) (int, []string) {
 	arch, err := d.ServerArch(ctx)
 	if err != nil {
-		fmt.Fprintf(w, "FAIL image: %v\n", err)
+		fmt.Fprintf(w, "FAIL image: %s\n", boximage.WithTail(err))
 		return 1, nil
 	}
 	st, err := d.Inspect(ctx, image)
@@ -204,7 +228,7 @@ func setupPublished(ctx context.Context, d boximage.Docker, image, from, arch, g
 	pulled := false
 	if !st.Present || st.Arch != arch || st.Hash != boximage.Hash() {
 		pulled = true
-		fmt.Fprintf(w, "pulling %s for linux/%s ...\n", from, arch)
+		fmt.Fprintf(w, "pulling %s for linux/%s (about 4 GB, first time only) ...\n", from, arch)
 		if err := d.Pull(ctx, from, arch, w); err != nil {
 			hintPullFailure(ctx, w, d, goos, err)
 			return fallback(err.Error())
@@ -291,7 +315,7 @@ func boxSetupRemote(ctx context.Context, d boximage.Docker, image, arch string, 
 func boxImageStatus(ctx context.Context, d boximage.Docker, image string, w io.Writer) int {
 	arch, err := d.ServerArch(ctx)
 	if err != nil {
-		fmt.Fprintf(w, "FAIL image: %v\n", err)
+		fmt.Fprintf(w, "FAIL image: %s\n", boximage.WithTail(err))
 		return 1
 	}
 	st, err := d.Inspect(ctx, image)

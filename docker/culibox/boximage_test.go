@@ -2000,10 +2000,31 @@ func TestAdoptLegacyDefault(t *testing.T) {
 	f := &fakeInspector{present: map[string]bool{legacy: true}, tagErr: errors.New("tag boom")}
 	if got, err := AdoptLegacyDefault(context.Background(), f, img, legacy); got || err == nil {
 		t.Errorf("a failed tag must be an error and not adopted: %v, %v", got, err)
+	} else if te := (*AdoptTagError)(nil); !errors.As(err, &te) || err.Error() != "tag boom" {
+		t.Errorf("a failed tag must be an *AdoptTagError with the tag error's text: %T %v", err, err)
 	}
 	f = &fakeInspector{err: errors.New("daemon down")}
 	if got, err := AdoptLegacyDefault(context.Background(), f, img, legacy); got || err == nil || len(f.tagged) != 0 {
 		t.Errorf("an inspect error must be an error and tag nothing: %v, %v, %v", got, err, f.tagged)
+	} else if te := (*AdoptTagError)(nil); errors.As(err, &te) {
+		t.Errorf("an inspect error must not be an *AdoptTagError: %v", err)
+	}
+}
+
+// ServerArch keeps docker's words for the terminal (WithTail) and out of Error(), which darwin's
+// spawn refusal sends to the browser (it can name the VM socket under the user's home).
+func TestServerArchFailureCarriesDockersWords(t *testing.T) {
+	bin, _ := fakeDocker(t, "echo 'Cannot connect to the Docker daemon at unix:///x/docker.sock' >&2; exit 1\n")
+	_, err := (Docker{Bin: bin}).ServerArch(context.Background())
+	var oe *OutputError
+	if !errors.As(err, &oe) || err.Error() != "docker version: exit status 1" {
+		t.Fatalf("err = %v", err)
+	}
+	if got := WithTail(err); got != "docker version: exit status 1: Cannot connect to the Docker daemon at unix:///x/docker.sock" {
+		t.Fatalf("WithTail = %q", got)
+	}
+	if got := WithTail(errors.New("plain")); got != "plain" {
+		t.Fatalf("WithTail(plain) = %q", got)
 	}
 }
 

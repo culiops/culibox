@@ -241,6 +241,15 @@ type AccountForResolver interface {
 	AccountFor(spec launcher.SpawnSpec) (account.Resolved, error)
 }
 
+// LoginDirResolver is implemented by launchers that can name an account's own
+// login folder, the only folder a login session runs in (#384). Optional, like
+// AccountForResolver: without it a login spawn is refused. The production
+// launcher is the one object the Manager holds, so Spawn finds this by type
+// assertion on it, the way it finds AccountFor.
+type LoginDirResolver interface {
+	LoginDir(account string) (string, error)
+}
+
 // ReplyResolver is implemented by launchers that know a profile's reply
 // default. Optional, like BinResolver: without it every session starts with
 // replies off.
@@ -1006,6 +1015,10 @@ type Session struct {
 	// Both immutable after publication; neither is on the wire but the first.
 	HostOwnLogin []string
 	hostOwnActor string
+	// Login marks a session that exists only to sign an account in (#384). It
+	// runs in the account's own login folder, and a Restart or a reattach keeps
+	// it a login session. Immutable after publication.
+	Login bool
 	// HostBroker is Info.HostBroker: a host session holding (or, restored after
 	// a restart whose HostFor failed, owning) its own broker socket and dir.
 	// HostDir is that dir ("" when unknown); never on the wire. Both immutable
@@ -1767,9 +1780,10 @@ type Manager struct {
 	counters  map[string]int
 	ringCap   int
 	retention time.Duration
-	boxes     Boxes       // nil = containment unavailable; every spawn is host tier
-	bundles   Bundles     // nil = boxed sessions run without user config
-	broker    BrokerHooks // nil = credential broker not running; bound profiles are refused
+	boxes     Boxes         // nil = containment unavailable; every spawn is host tier
+	noBoxNext func() string // next step for a boxed spawn with no box layer; nil or "" = the doctor fallback
+	bundles   Bundles       // nil = boxed sessions run without user config
+	broker    BrokerHooks   // nil = credential broker not running; bound profiles are refused
 	// hostBudget and hostGrace override hostReturnBudget and hostReturnGrace
 	// (tests only; zero means the default).
 	hostBudget, hostGrace time.Duration
@@ -1986,6 +2000,15 @@ func (m *Manager) SetBoxes(b Boxes) {
 	m.mu.Unlock()
 }
 
+// SetNoBoxNext installs the next step a boxed spawn is told when this instance
+// has no box layer (from the boot's build error). Nil, or a func that returns
+// "", means the generic doctor sentence.
+func (m *Manager) SetNoBoxNext(f func() string) {
+	m.mu.Lock()
+	m.noBoxNext = f
+	m.mu.Unlock()
+}
+
 // refusal is a spawn refusal whose text is the whole message. It reports
 // box.ErrUnboxableWorkspace, so the UI shows it verbatim (writeSpawnErr), without
 // that sentinel's "workspace cannot be contained" prefix, which misleads for a
@@ -2024,10 +2047,13 @@ func hostBindRefusal(msg string, cause error) error {
 // box layer the answer is host — containment is never assumed, only granted,
 // and never silently withdrawn from a request that named it: with no box layer,
 // a spawn that asked for box (its own Runtime, else the profile's or instance's
-// tier via TierRequester) is refused rather than quietly run uncontained.
+// tier via TierRequester) is refused rather than quietly run uncontained. The
+// refusal puts the safe fix first, then Host with its consequence; the fix text
+// comes from the boot's build error through SetNoBoxNext.
 func (m *Manager) runtimeFor(spec launcher.SpawnSpec) (string, error) {
 	m.mu.Lock()
 	boxes := m.boxes
+	noBoxNext := m.noBoxNext
 	m.mu.Unlock()
 	if boxes == nil {
 		asked := spec.Runtime
@@ -2039,7 +2065,14 @@ func (m *Manager) runtimeFor(spec launcher.SpawnSpec) (string, error) {
 			}
 		}
 		if asked == config.RuntimeBox {
-			return "", fmt.Errorf("%w: this session asks for runtime box, and this instance has no box layer (see the boot log); set the profile's tier to host (or send runtime \"host\") or fix containment", box.ErrBoxUnavailable)
+			next := ""
+			if noBoxNext != nil {
+				next = noBoxNext()
+			}
+			if next == "" {
+				next = "CuliBox could not set up boxes when it started. Run `culibox doctor` to see why."
+			}
+			return "", fmt.Errorf("%w: boxes are not available: %s To run this session without a box, start it on Host (not contained).", box.ErrBoxUnavailable, next)
 		}
 		return config.RuntimeHost, nil
 	}
@@ -2192,6 +2225,28 @@ func (m *Manager) Spawn(spec launcher.SpawnSpec) (*Session, error) {
 			return nil, err
 		}
 		acct = r
+	}
+	// A login session (#384) exists only to sign an account in: it runs in that
+	// account's own empty login folder and nowhere else, so a login can never
+	// start in, or read, a work folder. Checked before anything is prepared or
+	// started. A login on the default account or in a box is left to Build's own
+	// refusals. The cause of a failure goes to the log, never into the error the
+	// browser shows (it would carry a path).
+	if spec.Login && !acct.IsDefault && runtime != config.RuntimeBox {
+		lr, ok := m.launcher.(LoginDirResolver)
+		if !ok {
+			log.Printf("session: login for account %q refused: the launcher has no login folder", acct.Name)
+			return nil, fmt.Errorf("%w: account %q's login folder cannot be made ready; the reason is in CuliBox's log", launcher.ErrAccountConflict, acct.Name)
+		}
+		dir, err := lr.LoginDir(acct.Name)
+		if err != nil {
+			log.Printf("session: login for account %q refused: %v", acct.Name, err)
+			return nil, fmt.Errorf("%w: account %q's login folder cannot be made ready; the reason is in CuliBox's log", launcher.ErrAccountConflict, acct.Name)
+		}
+		if spec.Cwd != "" && filepath.Clean(spec.Cwd) != filepath.Clean(dir) {
+			return nil, fmt.Errorf("%w: a login session runs only in account %q's own folder", launcher.ErrAccountConflict, acct.Name)
+		}
+		spec.Cwd = dir
 	}
 	acctName, cfgDir := "", ""
 	if !acct.IsDefault {
@@ -3065,6 +3120,7 @@ func (m *Manager) Spawn(spec launcher.SpawnSpec) (*Session, error) {
 	if len(own) > 0 {
 		sess.hostOwnActor = ownActor
 	}
+	sess.Login = spec.Login && !acct.IsDefault && runtime != config.RuntimeBox
 	sess.HostBroker, sess.HostDir = heldHost, hostDir // published: the session now owns the Host socket and dir
 	sess.BrokerNonce = nonce
 	sess.EgressNonce = enonce
@@ -3104,7 +3160,7 @@ func (m *Manager) Spawn(spec launcher.SpawnSpec) (*Session, error) {
 	if sc != nil {
 		sc.put(id, sessionMeta{Agent: spec.Agent, Name: name, Cwd: spec.Cwd, Workspace: wsPath, TranscriptKey: transcriptKey, Created: created, Runtime: runtime, Box: boxName,
 			Replyable: replyable, Submitted: boolPtr(submitted), Options: opts,
-			Account: acctName, ConfigDir: cfgDir, AWS: binding, AWSConns: awsConns, GitHub: ghBinding, Tokens: tokens, PATs: pats, EgressAllow: egressAllow, EgressOpen: egressOpen, EgressLive: liveMeta, BrokerNonce: nonce, EgressNonce: enonce, BundleDrops: bundleDrops, HostDropped: slices.Clone(hostDropped), HostOwnLogin: slices.Clone(own), HostOwnActor: sess.hostOwnActor, HostBroker: heldHost, Clone: cloneInfo.copy(), Exclusive: exclusive,
+			Account: acctName, ConfigDir: cfgDir, AWS: binding, AWSConns: awsConns, GitHub: ghBinding, Tokens: tokens, PATs: pats, EgressAllow: egressAllow, EgressOpen: egressOpen, EgressLive: liveMeta, BrokerNonce: nonce, EgressNonce: enonce, BundleDrops: bundleDrops, HostDropped: slices.Clone(hostDropped), HostOwnLogin: slices.Clone(own), HostOwnActor: sess.hostOwnActor, Login: sess.Login, HostBroker: heldHost, Clone: cloneInfo.copy(), Exclusive: exclusive,
 			ContextPaths: slices.Clone(ctxPaths), CloneOf: sess.CloneOf, WorkspaceRoot: wsRoot, LockedFiles: slices.Clone(lockedFiles),
 			BaseAccess: maps.Clone(baseAccess), SSODirect: maps.Clone(ssoInfo), ParentID: spec.ParentID, CostComplete: sess.costComplete})
 	}
@@ -4241,6 +4297,7 @@ func (m *Manager) reattach(id string, md sessionMeta) error {
 	if runtime == config.RuntimeHost {
 		sess.HostOwnLogin = slices.Clone(md.HostOwnLogin)
 		sess.hostOwnActor = md.HostOwnActor
+		sess.Login = md.Login
 	}
 	sess.HostBroker = md.HostBroker && runtime == config.RuntimeHost
 	sess.HostDir = hostDir

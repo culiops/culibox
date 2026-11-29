@@ -385,6 +385,48 @@ func TestHandleMetaBoxDaemonReason(t *testing.T) {
 	}
 }
 
+// Design 2026-11-29 contract 1: box_next_step says what to do about box_unavailable_reason or
+// box_daemon_reason and never replaces them; box_install_url comes only with the first.
+func TestHandleMetaBoxNextStep(t *testing.T) {
+	const step = "Docker was not found when CuliBox started. Install Docker Engine, run `culibox box setup`, then restart CuliBox: `culibox service restart`."
+	const url = "https://docs.docker.com/engine/install/"
+	h := []string{"example.com"}
+	got := metaGet(t, &Server{AllowedHosts: h, API: &API{}, BoxUnavailableReason: "Docker is not installed", BoxNextStep: func() (string, string) { return step, url }})
+	if got["box_unavailable_reason"] != "Docker is not installed" || got["box_next_step"] != step || got["box_install_url"] != url {
+		t.Errorf("no layer: %v / %v / %v", got["box_unavailable_reason"], got["box_next_step"], got["box_install_url"])
+	}
+	got = metaGet(t, &Server{AllowedHosts: h, API: &API{}, BoxUnavailableReason: "colima is not installed", BoxNextStep: func() (string, string) { return "colima was not found \u2026", "" }})
+	if _, ok := got["box_install_url"]; ok || got["box_next_step"] != "colima was not found \u2026" {
+		t.Errorf("no install page: %v", got)
+	}
+	got = metaGet(t, &Server{AllowedHosts: h, API: &API{}, BoxUnavailableReason: "run `culibox doctor` for details"})
+	for _, k := range []string{"box_next_step", "box_install_url"} {
+		if _, ok := got[k]; ok {
+			t.Errorf("another cause: %s published", k)
+		}
+	}
+	asked := false
+	got = metaGet(t, &Server{AllowedHosts: h, API: &API{}, BoxRuntime: fixedRuntime("runc"), BoxUnavailableReason: "Docker is not installed",
+		BoxNextStep: func() (string, string) { asked = true; return step, url }})
+	if _, ok := got["box_next_step"]; ok || asked {
+		t.Errorf("a layer exists: next step published (%v) or asked (%v)", ok, asked)
+	}
+	for reason, want := range map[string]string{
+		"Docker is not running":            "Start the Docker service (for example `sudo systemctl start docker`).",
+		"no permission to use Docker":      "Add your user to the docker group, then sign in again.",
+		"run `culibox doctor` for details": "",
+	} {
+		got = metaGet(t, &Server{AllowedHosts: h, API: &API{}, BoxRuntime: fixedRuntime("runc"), BoxDaemonReason: func() string { return reason }})
+		v, ok := got["box_next_step"]
+		if got["box_daemon_reason"] != reason || (want == "" && ok) || (want != "" && v != want) {
+			t.Errorf("daemon %q: reason %v, next step %v (present %v)", reason, got["box_daemon_reason"], v, ok)
+		}
+		if _, ok := got["box_install_url"]; ok {
+			t.Errorf("daemon %q: install url published", reason)
+		}
+	}
+}
+
 func fixedRuntime(rt string) func() string { return func() string { return rt } }
 
 // #334: box_runtime is read on every request, not cached at boot: the runtime a

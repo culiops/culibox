@@ -128,6 +128,32 @@ func TestAPI_ForwardsLogin(t *testing.T) {
 	}
 }
 
+func TestAPI_LoginTakesNoFolder(t *testing.T) {
+	svc := &mockSvc{spawnInfo: session.Info{ID: "x"}}
+	a := &API{Sessions: svc, DefaultCwd: "/home/u/work", ProfileCwd: func(string) string { return "/home/u/repo" }}
+	post := func(body string) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		a.handleSessions(rec, httptest.NewRequest("POST", "/api/sessions", strings.NewReader(body)))
+		return rec
+	}
+	if rec := post(`{"agent":"claude","account":"work","login":true,"cwd":""}`); rec.Code != 201 || svc.spawnedCwd != "" {
+		t.Fatalf("login: code %d cwd %q, want 201 and no folder from the profile or the default", rec.Code, svc.spawnedCwd)
+	}
+	for _, body := range []string{
+		`{"agent":"claude","account":"work","login":true,"cwd":"/home/u/repo"}`,
+		`{"agent":"claude","account":"work","login":true,"add_root":true}`,
+	} {
+		svc.spawnedCwd, svc.spawnedLogin = "unset", false
+		rec := post(body)
+		if rec.Code != 400 || !strings.Contains(rec.Body.String(), "a login session runs in its account's own folder") || svc.spawnedLogin {
+			t.Fatalf("%s: code %d body %s", body, rec.Code, rec.Body.String())
+		}
+	}
+	if post(`{"agent":"claude"}`); svc.spawnedCwd != "/home/u/repo" {
+		t.Fatalf("a normal spawn still gets the profile's folder: %q", svc.spawnedCwd)
+	}
+}
+
 // Account refusals name only what the caller just chose, so they are shown
 // instead of the generic "could not start session".
 func TestAPI_SpawnAccountRefusalsAreShown(t *testing.T) {
@@ -836,8 +862,8 @@ func TestSpawnErrShowsFixedReasons(t *testing.T) {
 // exception: a wrapped box.ErrUnboxableWorkspace's own message (which names
 // the cwd the caller just supplied) must reach the client.
 func TestSpawnErrShowsUnboxableWorkspace(t *testing.T) {
-	wrapped := fmt.Errorf("%w: /home/op (is $HOME). Pick a project directory, "+
-		`or choose "Run on trusted host" to run it uncontained on purpose`, box.ErrUnboxableWorkspace)
+	wrapped := fmt.Errorf("%w: /home/op (is $HOME). Pick a project folder, "+
+		"or start it on Host (not contained) if you mean the agent to run as you.", box.ErrUnboxableWorkspace)
 	a := &API{Sessions: &mockSvc{spawnErr: wrapped}}
 	rec := httptest.NewRecorder()
 	a.handleSessions(rec, postReq("/api/sessions", `{"agent":"claude","cwd":"/home/op"}`))
@@ -1001,8 +1027,8 @@ func TestRestartErrHidesDetailByDefault(t *testing.T) {
 // restart path (a restarted session can hit an unboxable cwd too, e.g. the
 // workspace was replaced by a symlink since the original spawn).
 func TestRestartErrShowsUnboxableWorkspace(t *testing.T) {
-	wrapped := fmt.Errorf("%w: /home/op (is $HOME). Pick a project directory, "+
-		`or choose "Run on trusted host" to run it uncontained on purpose`, box.ErrUnboxableWorkspace)
+	wrapped := fmt.Errorf("%w: /home/op (is $HOME). Pick a project folder, "+
+		"or start it on Host (not contained) if you mean the agent to run as you.", box.ErrUnboxableWorkspace)
 	a := &API{Sessions: &mockSvc{restartErr: wrapped}}
 	rec := httptest.NewRecorder()
 	a.handleSession(rec, postReq("/api/sessions/claude-3/restart", ""))
@@ -1199,7 +1225,7 @@ func TestSpawnErrShowsBoxUnavailableMessage(t *testing.T) {
 // line instead of a toast: the status stays 400 and the message stays the server's sentence. A refusal with a
 // code of its own (a restarting VM) keeps that one, and one that is not about containment gets none.
 func TestSpawnErrBoxUnavailableHasACode(t *testing.T) {
-	msg := `this session asks for runtime box, and this instance has no box layer (see the boot log); set the profile's tier to host (or send runtime "host") or fix containment`
+	msg := "boxes are not available: Docker was not found when CuliBox started. Install Docker Engine, run `culibox box setup`, then restart CuliBox: stop `culibox serve` (Ctrl+C) and start it again. To run this session without a box, start it on Host (not contained)."
 	rec := httptest.NewRecorder()
 	writeSpawnErr(rec, "claude", "", fmt.Errorf("%w: %s", box.ErrBoxUnavailable, msg))
 	if rec.Code != http.StatusBadRequest {

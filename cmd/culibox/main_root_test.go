@@ -648,3 +648,18 @@ func TestResumeUnderExplicitConfigIgnoresDefaultConfigs(t *testing.T) {
 		t.Error("the decoy config in ~/.config/culibox picked the rewrite target")
 	}
 }
+
+func TestServeStartWarningsNoConfig(t *testing.T) {
+	var logs []string
+	logf := func(f string, a ...any) { logs = append(logs, fmt.Sprintf(f, a...)) }
+	serveStartWarnings("serve", config.Source{Default: true}, nil, config.StartFacts{}, logf)
+	if len(logs) != 1 || logs[0] != serveNoConfigLine {
+		t.Fatalf("%q", logs)
+	}
+	logs = nil
+	serveStartWarnings("doctor", config.Source{Default: true}, nil, config.StartFacts{}, logf)
+	serveStartWarnings("serve", config.Source{Default: true}, errors.New("x"), config.StartFacts{}, logf)
+	if len(logs) != 0 {
+		t.Fatalf("serve only, and only when the config loaded: %q", logs)
+	}
+}

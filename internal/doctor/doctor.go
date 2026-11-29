@@ -285,7 +285,7 @@ func Checks(in Input) []Result {
 	if err := in.Config.Validate(); err != nil {
 		return append(out, Result{Fail, "config", in.Source.String() + ": " + err.Error()})
 	}
-	out = append(out, Result{Pass, "config", in.Source.String()})
+	out = append(out, configRow(in))
 	out = append(out, checkConfigFileWarn(in)...)
 	out = append(out, checkExtraCA(in.Config, time.Now())...)
 	out = append(out, checkCredFile(in))
@@ -359,8 +359,9 @@ type BoxTierReport struct {
 	// Token is the boxed claude token row (ClaudeBoxToken). On both OSes it is
 	// in Rows unless an earlier row ended the tier (docker or colima missing).
 	Token Result
-	// TokenLockedOnly: Token is a WARN only because the store is locked; no
-	// agent lacks a credential for any other reason.
+	// TokenLockedOnly: Token is a WARN only because the store is locked: the
+	// token an agent needs, or one an offered account holds, is in the locked
+	// store. An agent may still lack a token of its own (the offered-locked case).
 	TokenLockedOnly bool
 	facts           boxFacts
 }
@@ -384,6 +385,7 @@ func gatherBoxTier(in Input, dataDir string, vst credref.StoreGetter, withImage 
 		bf.ImageReport = imageReport(in, dataDir, bf)
 	}
 	token, lockedOnly := claudeBoxToken(c, vst, AccountStoreFor(c, dataDir), storerefs.ReadAccounts(dataDir))
+	token = noConfigTokenRow(in.Source, token)
 	return BoxTierReport{Rows: boxTierResults(runtime.GOOS, bf, token), Token: token, TokenLockedOnly: lockedOnly, facts: bf}
 }
 
@@ -443,6 +445,19 @@ func rootStory(in Input, dir, goos string) string {
 		return " (moved from " + legacy + "; a link remains at the old path)"
 	}
 	return ""
+}
+
+// configRow is the config row once the config is valid. No file means sessions
+// run on the host tier (not contained), so it warns; a file that sets the host
+// default is noted, not warned, because the user chose it.
+func configRow(in Input) Result {
+	switch {
+	case in.Source.Default:
+		return Result{Warn, "config", "no config file: sessions run on the host tier (not contained). Run culibox init."}
+	case in.Config.DefaultRuntime == config.RuntimeHost:
+		return Result{Info, "config", in.Source.String() + ": default tier is host (not contained)"}
+	}
+	return Result{Pass, "config", in.Source.String()}
 }
 
 func checkAuth(c config.Config, dataDir string) Result {

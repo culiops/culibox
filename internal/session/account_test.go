@@ -2,6 +2,9 @@ package session
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -236,3 +239,217 @@ func TestRestartKeepsTheSessionsAccount(t *testing.T) {
 		})
 	}
 }
+
+// loginLauncher is specLauncher plus a LoginDir: a per-account folder under dir,
+// or err when set (a launcher whose account store cannot make the folder ready).
+type loginLauncher struct {
+	*specLauncher
+	dir string
+	err error
+}
+
+func (l *loginLauncher) LoginDir(name string) (string, error) {
+	if l.err != nil {
+		return "", l.err
+	}
+	return filepath.Join(l.dir, name), nil
+}
+
+func newLoginLauncher(t *testing.T) *loginLauncher {
+	t.Helper()
+	d := filepath.Join(t.TempDir(), "login")
+	if err := os.MkdirAll(filepath.Join(d, "work"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return &loginLauncher{
+		specLauncher: &specLauncher{ctlLauncher: &ctlLauncher{argv: []string{"sh", "-c", "sleep 30"}, bin: "/usr/bin/claude"}},
+		dir:          d,
+	}
+}
+
+// A login session runs in its account's own folder, whether or not the caller
+// named a folder, and the sidecar records it; a plain session writes no trace.
+func TestLoginSpawnRunsInAccountFolder(t *testing.T) {
+	l := newLoginLauncher(t)
+	fb := newFakeBackend()
+	m := NewManager(l, fb, 1<<16, time.Minute)
+	path := filepath.Join(t.TempDir(), "sessions.json")
+	if err := m.SetSidecarPath(path); err != nil {
+		t.Fatal(err)
+	}
+	want := filepath.Join(l.dir, "work")
+	s, err := m.Spawn(launcher.SpawnSpec{Agent: "claude", Account: "work", Runtime: config.RuntimeHost, Login: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = m.Kill(s.ID) })
+	if s.Cwd != want || !s.Login {
+		t.Fatalf("Cwd=%q Login=%v, want %q true", s.Cwd, s.Login, want)
+	}
+	if got := l.last().Cwd; got != want {
+		t.Fatalf("the launcher saw Cwd=%q, want %q", got, want)
+	}
+	fb.mu.Lock()
+	cwds := append([]string{}, fb.cwds...)
+	fb.mu.Unlock()
+	if len(cwds) != 1 || cwds[0] != want {
+		t.Fatalf("backend Create cwds = %v, want [%s]", cwds, want)
+	}
+	if md := sidecarEntry(t, path, s.ID); !md.Login || md.Cwd != want {
+		t.Fatalf("sidecar entry = %+v", md)
+	}
+
+	// A plain session of the same account keeps its folder and writes no "login".
+	plain := t.TempDir()
+	p, err := m.Spawn(launcher.SpawnSpec{Agent: "claude", Account: "work", Runtime: config.RuntimeHost, Cwd: plain})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = m.Kill(p.ID) })
+	if p.Cwd != plain || p.Login {
+		t.Fatalf("plain Cwd=%q Login=%v, want %q false", p.Cwd, p.Login, plain)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var all map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &all); err != nil {
+		t.Fatal(err)
+	}
+	for id, body := range all {
+		if id == p.ID && strings.Contains(string(body), `"login"`) {
+			t.Fatalf("a plain session's sidecar entry has a login key: %s", body)
+		}
+	}
+	if _, ok := all[p.ID]; !ok {
+		t.Fatalf("sidecar has no entry for the plain session: %s", raw)
+	}
+}
+
+// A login session is never started anywhere but its account's folder.
+func TestLoginSpawnRefusesAnotherFolder(t *testing.T) {
+	l := newLoginLauncher(t)
+	fb := newFakeBackend()
+	m := NewManager(l, fb, 1<<16, time.Minute)
+	if err := m.SetSidecarPath(filepath.Join(t.TempDir(), "sessions.json")); err != nil {
+		t.Fatal(err)
+	}
+	_, err := m.Spawn(launcher.SpawnSpec{Agent: "claude", Account: "work", Runtime: config.RuntimeHost, Login: true, Cwd: t.TempDir()})
+	if !errors.Is(err, launcher.ErrAccountConflict) {
+		t.Fatalf("err = %v, want ErrAccountConflict", err)
+	}
+	fb.mu.Lock()
+	n := len(fb.created)
+	fb.mu.Unlock()
+	if n != 0 || len(l.specs) != 0 {
+		t.Fatalf("a refused login spawn created %d sessions and built %d commands", n, len(l.specs))
+	}
+
+	// The account folder itself, spelled with a redundant element, is accepted.
+	own := filepath.Join(l.dir, "work")
+	s, err := m.Spawn(launcher.SpawnSpec{Agent: "claude", Account: "work", Runtime: config.RuntimeHost, Login: true, Cwd: own + "/./"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = m.Kill(s.ID) })
+	if s.Cwd != own {
+		t.Fatalf("Cwd=%q want %q", s.Cwd, own)
+	}
+}
+
+// With no login folder to run in, a login session is refused before anything
+// starts, and the error does not carry a path.
+func TestLoginSpawnWithoutLoginFolderIsRefused(t *testing.T) {
+	secretDir := t.TempDir()
+	plain := &specLauncher{ctlLauncher: &ctlLauncher{argv: []string{"sh", "-c", "sleep 30"}, bin: "/usr/bin/claude"}}
+	cases := map[string]launcher.Builder{
+		"no LoginDir":    plain,
+		"LoginDir fails": &loginLauncher{specLauncher: plain, err: fmt.Errorf("mkdir %s: permission denied", secretDir)},
+	}
+	for name, l := range cases {
+		t.Run(name, func(t *testing.T) {
+			fb := newFakeBackend()
+			m := NewManager(l, fb, 1<<16, time.Minute)
+			if err := m.SetSidecarPath(filepath.Join(t.TempDir(), "sessions.json")); err != nil {
+				t.Fatal(err)
+			}
+			_, err := m.Spawn(launcher.SpawnSpec{Agent: "claude", Account: "work", Runtime: config.RuntimeHost, Login: true})
+			if !errors.Is(err, launcher.ErrAccountConflict) {
+				t.Fatalf("err = %v, want ErrAccountConflict", err)
+			}
+			if strings.Contains(err.Error(), "/") || strings.Contains(err.Error(), secretDir) {
+				t.Fatalf("the error carries a path: %q", err)
+			}
+			fb.mu.Lock()
+			n := len(fb.created)
+			fb.mu.Unlock()
+			if n != 0 || len(plain.specs) != 0 {
+				t.Fatalf("a refused login spawn created %d sessions and built %d commands", n, len(plain.specs))
+			}
+		})
+	}
+}
+
+// Restart of a login session is a login session in the same folder.
+func TestRestartKeepsLoginMode(t *testing.T) {
+	l := newLoginLauncher(t)
+	l.argv = []string{"sh", "-c", "exit 0"}
+	m := NewManager(l, nil, 1<<16, time.Minute)
+	if err := m.SetSidecarPath(filepath.Join(t.TempDir(), "sessions.json")); err != nil {
+		t.Fatal(err)
+	}
+	old := exitedSession(t, m, launcher.SpawnSpec{Agent: "claude", Account: "work", Runtime: config.RuntimeHost, Login: true})
+	ns, err := m.Restart(old.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = m.Kill(ns.ID) })
+	want := filepath.Join(l.dir, "work")
+	if got := l.last(); !got.Login || got.Cwd != want {
+		t.Fatalf("restart spec Login=%v Cwd=%q, want true %q", got.Login, got.Cwd, want)
+	}
+	if !ns.Login || ns.Cwd != want {
+		t.Fatalf("restarted Login=%v Cwd=%q, want true %q", ns.Login, ns.Cwd, want)
+	}
+}
+
+// A daemon restart reattaches a login session still in login mode.
+func TestReconcileRestoresLogin(t *testing.T) {
+	l := newLoginLauncher(t)
+	path := filepath.Join(t.TempDir(), "sessions.json")
+	fb := newFakeBackend()
+	m := NewManager(l, fb, 1<<16, time.Minute)
+	if err := m.SetSidecarPath(path); err != nil {
+		t.Fatal(err)
+	}
+	s, err := m.Spawn(launcher.SpawnSpec{Agent: "claude", Account: "work", Runtime: config.RuntimeHost, Login: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = m.Kill(s.ID) })
+
+	fb.seedLive(s.ID)
+	m2 := NewManager(l, fb, 1<<16, time.Minute)
+	if err := m2.SetSidecarPath(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := m2.Reconcile(); err != nil {
+		t.Fatal(err)
+	}
+	r, ok := m2.Get(s.ID)
+	if !ok {
+		t.Fatal("session not reattached")
+	}
+	t.Cleanup(func() { _ = m2.Kill(r.ID) })
+	if !r.Login {
+		t.Fatal("a reattached login session lost its login mode")
+	}
+}
+
+// The production launcher is the one object the Manager holds, so it must keep
+// answering both resolvers, or a real login spawn would be refused.
+var (
+	_ LoginDirResolver   = (*launcher.AgentLauncher)(nil)
+	_ AccountForResolver = (*launcher.AgentLauncher)(nil)
+)

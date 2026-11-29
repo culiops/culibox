@@ -69,7 +69,7 @@ test("aws-ops read view has the eight blocks in order", () => {
   assert.deepStrictEqual(ws.rows.map((r) => [r.kind, r.name, r.scope]), [["Folder", "/home/you/work/payments-api", "Read and write"]]);
   assert.strictEqual(ws.rows[0].sub, "Edits the folder directly, not a private copy", "the words b-aws-1440-full.png shows");
 
-  assert.deepStrictEqual(byId(v, "agent").lines, ["Claude Code with claude-opus-5-5, high effort", "Signs in with the default Claude login (~/.claude)"]);
+  assert.deepStrictEqual(byId(v, "agent").lines, ["Claude Code with claude-opus-5-5, high effort", "Signs in on Host with your Claude login (~/.claude)."]);
   assert.deepStrictEqual(byId(v, "advanced").lines.length, 1);
   assert.strictEqual(byId(v, "advanced").count, 0);
   assert.strictEqual(byId(v, "advanced").open, false);
@@ -110,7 +110,7 @@ test("a profile with nothing bound still lists Cloud and Also reachable, empty, 
   assert.deepStrictEqual(byId(v, "reachable").rows.map((r) => r.name), ["CLAUDE.md imports"]);
   assert.strictEqual(byId(v, "reachable").add, "+ Add folder or domain");
   assert.strictEqual(v.header.agentLine, "Claude Code · agent's default model");
-  assert.deepStrictEqual(byId(v, "agent").lines, ["Claude Code with its default model", "Signs in with the default Claude login (~/.claude)"]);
+  assert.deepStrictEqual(byId(v, "agent").lines, ["Claude Code with its default model", "Signs in on Host with your Claude login (~/.claude)."]);
   // Even with bundling off there is nothing to list, and the block still says so and offers the add.
   const bare = pfvReadView({ view, doc: {}, meta, creds, boxRuntime: "runc", bundleImports: false });
   assert.deepStrictEqual(byId(bare, "reachable").rows, []);
@@ -531,9 +531,37 @@ test("agent line omits unset parts", () => {
 
 test("a named agent account is said; the default account reads as the default login", () => {
   const v = pfvReadView(awsIn({ view: { ...awsOpsView, account: "work" } }));
-  assert.strictEqual(byId(v, "agent").lines[1], "Signs in with the work Claude login");
+  assert.strictEqual(byId(v, "agent").lines[1], "Signs in with the work account");
   const d = pfvReadView(awsIn({ view: { ...awsOpsView, account: "default" } }));
-  assert.strictEqual(byId(d, "agent").lines[1], "Signs in with the default Claude login (~/.claude)");
+  assert.strictEqual(byId(d, "agent").lines[1], "Signs in on Host with your Claude login (~/.claude).");
+});
+
+test("Agent block: never says a box uses ~/.claude", () => {
+  const agent = (over, boxLogin, accounts) => byId(pfvReadView({ view: Object.assign({ name: "claude", claude: true, runtime: "box" }, over), doc: {}, boxLogin, accounts }), "agent");
+  const H = "Signs in on Host with your Claude login (~/.claude).";
+  let b = agent({}, { account: "default", state: "none" });
+  assert.strictEqual(b.lines[1], H + " In a box: no token yet; the box asks you to log in, and that login stays in that box.");
+  assert.strictEqual(b.tokenAction, true);
+  assert.strictEqual(agent({}, { account: "default", state: "token" }).lines[1], H + " In a box: the Claude token from this profile's secrets.");
+  assert.strictEqual(agent({}, { account: "claude-box", state: "token" }).lines[1], H + " In a box: the claude-box account's setup-token, your last pick in New session.");
+  assert.strictEqual(agent({}, { account: "default", state: "locked" }).lines[1], H + " In a box: its setup-token, once the store is unlocked.");
+  assert.strictEqual(agent({}, null).lines[1], H);
+  assert.strictEqual(agent({}, { account: "", state: "" }).lines[1], H);
+  assert.ok(!agent({}, { account: "default", state: "token" }).tokenAction);
+  assert.ok(!agent({}, null).tokenAction);
+  assert.strictEqual(agent({ runtime: "host" }, null).lines[1], "Signs in with the default Claude login (~/.claude)");
+  assert.ok(!agent({ runtime: "host" }, { account: "default", state: "none" }).tokenAction, "a host profile reads ~/.claude: no paste");
+  const acc = (st) => [{ name: "work", login_state: st }];
+  assert.strictEqual(agent({ account: "work" }, null, acc("token")).lines[1], "Signs in with the work account (setup-token)");
+  assert.strictEqual(agent({ account: "work" }, null, acc("token_unavailable")).lines[1], "Signs in with the work account (setup-token)");
+  assert.strictEqual(agent({ account: "work" }, null, acc("token_locked")).lines[1], "Signs in with the work account (setup-token, store locked)");
+  assert.strictEqual(agent({ account: "work" }, null, acc("logged_in")).lines[1], "Signs in with the work account (Host only)");
+  assert.strictEqual(agent({ account: "work" }, null, acc("token_missing")).lines[1], "Signs in with the work account (token not found)");
+  assert.strictEqual(agent({ account: "work" }, null, acc("")).lines[1], "Signs in with the work account (no login yet)");
+  assert.strictEqual(agent({ account: "work" }, null, acc("none")).lines[1], "Signs in with the work account (no login yet)");
+  assert.strictEqual(agent({ account: "work" }, null, []).lines[1], "Signs in with the work account");
+  assert.strictEqual(agent({ account: "work", runtime: "host" }, null, acc("logged_in")).lines[1], "Signs in with the work account (Host only)", "either tier");
+  assert.ok(!agent({ account: "work" }, { account: "work", state: "none" }, acc("token_missing")).tokenAction, "a named account has no paste here");
 });
 
 test("advanced count is 0 for replies off and imports on", () => {

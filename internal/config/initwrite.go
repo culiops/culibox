@@ -137,25 +137,7 @@ func PlanInitWrite(existing []byte, e InitEdit) (out []byte, skipped []string, e
 		d.top["box_vm_memory_gib"] = rawJSON(e.VMMemoryGiB)
 	}
 
-	hasClaude := false
-	for _, a := range d.agents {
-		// The claude agent is found by name or by binary name, the same rule
-		// init's dependency step uses to pick the binary it runs.
-		if rawStr(a["name"]) != claudeBin && filepath.Base(rawStr(a["bin"])) != claudeBin {
-			continue
-		}
-		hasClaude = true
-		if e.Account == "" {
-			continue
-		}
-		switch cur := rawStr(a["account"]); cur {
-		case "":
-			a["account"] = rawJSON(e.Account)
-		case e.Account:
-		default:
-			skipped = append(skipped, rawStr(a["name"]))
-		}
-	}
+	_, skipped, hasClaude := linkClaudeAccount(d.agents, e.Account)
 	if !hasClaude {
 		a := defaultClaudeEntry()
 		if e.Account != "" {
@@ -164,18 +146,80 @@ func PlanInitWrite(existing []byte, e InitEdit) (out []byte, skipped []string, e
 		d.agents = append(d.agents, a)
 	}
 
-	out, err = d.render()
+	out, err = d.renderValid()
 	if err != nil {
 		return nil, nil, err
+	}
+	return out, skipped, nil
+}
+
+// renderValid renders the document and checks it the way Load plus Validate
+// would, so a plan never hands back a file the daemon would refuse.
+func (d initDoc) renderValid() ([]byte, error) {
+	out, err := d.render()
+	if err != nil {
+		return nil, err
 	}
 	c, err := parseConfig(out)
 	if err == nil {
 		err = c.Validate()
 	}
 	if err != nil {
-		return nil, nil, fmt.Errorf("the edited config would be invalid: %w", err)
+		return nil, fmt.Errorf("the edited config would be invalid: %w", err)
 	}
-	return out, skipped, nil
+	return out, nil
+}
+
+// isClaudeEntry reports whether an agent entry is the claude agent, by name or
+// by binary name (the rule init's dependency step also follows).
+func isClaudeEntry(a map[string]json.RawMessage) bool {
+	return rawStr(a["name"]) == claudeBin || filepath.Base(rawStr(a["bin"])) == claudeBin
+}
+
+// linkClaudeAccount sets "account" on every claude agent that has none. linked
+// are the agents it set; skipped those already on another account; an agent
+// already on account is neither. found says whether any claude agent exists.
+// account == "" changes nothing.
+func linkClaudeAccount(agents []map[string]json.RawMessage, account string) (linked, skipped []string, found bool) {
+	for _, a := range agents {
+		if !isClaudeEntry(a) {
+			continue
+		}
+		found = true
+		if account == "" {
+			continue
+		}
+		switch cur := rawStr(a["account"]); cur {
+		case "":
+			a["account"] = rawJSON(account)
+			linked = append(linked, rawStr(a["name"]))
+		case account:
+		default:
+			skipped = append(skipped, rawStr(a["name"]))
+		}
+	}
+	return linked, skipped, found
+}
+
+// PlanAccountLink sets "account": account on every claude agent that has none,
+// and changes nothing else in existing. linked are the agents it set; skipped
+// those already on another account; found says whether the file lists any
+// claude agent. existing == nil is an error (no config file). With no claude
+// agent, out is existing normalized and both lists are empty. The result must
+// parse and Validate, else err.
+func PlanAccountLink(existing []byte, account string) (out []byte, linked, skipped []string, found bool, err error) {
+	if existing == nil {
+		return nil, nil, nil, false, errors.New("no config file")
+	}
+	d, err := parseInitDoc(existing)
+	if err != nil {
+		return nil, nil, nil, false, err
+	}
+	linked, skipped, found = linkClaudeAccount(d.agents, account)
+	if out, err = d.renderValid(); err != nil {
+		return nil, nil, nil, false, err
+	}
+	return out, linked, skipped, found, nil
 }
 
 // NormalizeJSON re-renders an existing config the way PlanInitWrite does, so a

@@ -5,6 +5,26 @@
 const ACCT_DEFAULT = "default";
 const ACCT_STALE_SEC = 5 * 3600;
 
+// The Log in button on an account row starts Claude Code on this machine, outside any box. The words are the Host
+// card's: the consequence is said before anything starts, and Cancel starts nothing. Boxes cannot use this login.
+const ACCT_LOGIN_LABEL = "Log in on this machine (not for boxes)";
+const ACCT_LOGIN_TITLE = "Starts Claude Code on this machine, not contained, so you can run /login. Boxes cannot use this login.";
+const ACCT_LOGIN_CONFIRM = {
+  title: "Log in on this machine?",
+  body: "This starts Claude Code on this machine, not in a box. It runs as you: your whole account, every file, key and network this machine has. It opens in an empty folder of its own, with the default permission mode, so it asks before it acts. Run /login in it, then end the session. Boxes cannot use this login: for boxes, paste a setup-token.",
+  confirmLabel: "Start on this machine",
+};
+const ACCT_LOGIN_TOAST = "Run /login in the new session, then end it.";
+
+// The desktop page's token line (#384): pasting a setup-token for boxes is each claude account's first action, and the
+// `default` row says boxes cannot use its login (it holds the one made on this machine) and offers the claude-box flow.
+const ACCT_PASTE_LABEL = "Paste a setup-token (for boxes)";
+const ACCT_DEFAULT_LINE = "Boxes cannot use this login.";
+const ACCT_DEFAULT_ACTION = "Set up a token for boxes";
+function acctBoxSavedNote(name) {
+  return 'Token saved for "' + name + '". New session now picks this account for claude.';
+}
+
 // acctLimitsMap accepts /api/meta.rate_limits in either shape: the per-account
 // map, or the pre-accounts flat object (one poll can straddle a deploy).
 function acctLimitsMap(rl) {
@@ -171,7 +191,7 @@ function acctLoginText(state) {
   return {
     token: "token", token_locked: "token (store locked)", token_unavailable: "token (Keychain unavailable)",
     token_missing: "token not found",
-    logged_in: "logged in", unknown: "login unknown",
+    logged_in: "logged in on this machine (Host only)", unknown: "login unknown",
   }[state] || state;
 }
 
@@ -347,6 +367,19 @@ function acctRow(a, limits, now) {
   meters.appendChild(ag);
   li.appendChild(meters);
 
+  const page = acctPageMode();
+  if (a.default) {
+    const line = document.createElement("p");
+    line.className = "hint";
+    line.textContent = ACCT_DEFAULT_LINE;
+    li.appendChild(line);
+    // The phone gets the line only (#340 freeze): the paste form is the desktop page's.
+    if (page) li.appendChild(acctDeskSlot(acctDefaultSlotFill));
+  }
+  // On the desktop page the token line comes first: pasting a token for boxes is the account's main action. The phone keeps
+  // today's line (acctTokenBox) after the actions.
+  if (!a.default && page && acctCanToken(a)) li.appendChild(acctDeskSlot((slot) => acctDeskTokenFill(a, slot)));
+
   if (!a.default) {
     const row = document.createElement("div");
     row.className = "acct-actions";
@@ -363,7 +396,8 @@ function acctRow(a, limits, now) {
       const login = document.createElement("button");
       login.type = "button";
       login.className = "btn";
-      login.textContent = "Log in";
+      login.textContent = ACCT_LOGIN_LABEL;
+      login.title = ACCT_LOGIN_TITLE;
       login.onclick = () => acctLogin(a.name);
       row.appendChild(login);
     }
@@ -375,9 +409,49 @@ function acctRow(a, limits, now) {
     del.onclick = () => acctDelete(a.name);
     row.appendChild(del);
     li.appendChild(row);
-    if (acctCanToken(a)) li.appendChild(acctTokenBox(a, false));
+    if (!page && acctCanToken(a)) li.appendChild(acctTokenBox(a, false));
   }
   return li;
+}
+
+// acctDeskSlot: the desktop page's token line, one stable host. fill(slot) draws its resting state; the shared component
+// (boxLoginMount) replaces the slot's children, and its Cancel calls fill again.
+function acctDeskSlot(fill) {
+  const slot = document.createElement("div");
+  slot.className = "acct-token";
+  fill(slot);
+  return slot;
+}
+
+// acctBoxLoginOpts: what every mount on this page passes to boxLoginMount. The account it saves for is `account` (absent: claude-box).
+function acctBoxLoginOpts(account, slot, fill) {
+  const o = {
+    rememberFor: BOX_LOGIN_PROFILE,
+    onSaved: async (name) => {
+      await loadAccounts();
+      setAcctNote(acctBoxSavedNote(name));
+    },
+    onCancel: () => { slot.replaceChildren(); fill(slot); },
+  };
+  if (account) o.account = account;
+  return o;
+}
+
+function acctDeskTokenFill(a, slot) {
+  const fill = (s) => acctDeskTokenFill(a, s);
+  const open = () => boxLoginMount(slot, acctBoxLoginOpts(a.name, slot, fill));
+  if (acctTokenMode(a, null) === "set") {
+    const t = document.createElement("span");
+    t.className = "acct-token-state";
+    t.textContent = acctTokenStateText(a.login_state, a.token_secret);
+    slot.append(t, acctBtn("Replace token", "btn", open), acctBtn("Remove token", "btn dgr", () => acctTokenRemove(a)));
+    return;
+  }
+  slot.appendChild(acctBtn(ACCT_PASTE_LABEL, "btn", open));
+}
+
+function acctDefaultSlotFill(slot) {
+  slot.appendChild(acctBtn(ACCT_DEFAULT_ACTION, "btn", () => boxLoginMount(slot, acctBoxLoginOpts("", slot, acctDefaultSlotFill))));
 }
 
 // acctPageMode: Settings is the desktop page (#settings-modal.as-page), not the
@@ -625,18 +699,22 @@ async function acctDelete(name) {
 // tier (a box keeps its own config dir, so a login there would not land in
 // the account); the user runs /login in it. login:true makes the launcher drop
 // the profile's personal auth so only the account's CLAUDE_CONFIG_DIR applies.
+// It asks first, in the Host card's words (focus on Cancel); Cancel starts nothing. The session runs in the account's own
+// empty folder (the server picks it: cwd stays ""), and is no "successful start": record:false keeps it out of the last
+// spawn, recent folders and profile, and remembered choices.
 // A refusal stays in the dialog rather than vanishing.
 async function acctLogin(name) {
   setAcctErr("");
   setAcctNote("");
   const p = acctLoginProfile(profiles);
   if (!p) { setAcctErr("Log in needs a claude profile that has no agent account set and can run on this machine."); return; }
+  if (!(await askConfirm(Object.assign({ focusCancel: true }, ACCT_LOGIN_CONFIRM)))) return;
   let started;
   try {
     started = await spawnSession(spawnPayload({
       agent: p.name, account: name, runtime: "host", login: true, name: "login: " + name,
       cwd: "", options: {}, profile: p,
-    }), { toast: false });
+    }), { toast: false, record: false });
   } catch (e) {
     setAcctErr("Log in failed: " + e.message);
     return;
@@ -644,7 +722,7 @@ async function acctLogin(name) {
   // null: the open profile page asked about unsaved changes and they were kept, so no session was started.
   if (!started) return;
   closeDialog("settings-modal");
-  showToast("Run /login in the new session");
+  showToast(ACCT_LOGIN_TOAST);
 }
 
 // syncRateLimitsAccount redraws the header meters when the account they
@@ -682,7 +760,7 @@ if (typeof document !== "undefined") {
 
 if (typeof module !== "undefined" && module.exports) {
   module.exports = {
-    ACCT_DEFAULT, ACCT_STALE_SEC, acctLimitsMap, acctFor, acctLimitsAge, acctBadge, acctOptionLabel,
+    ACCT_DEFAULT, ACCT_STALE_SEC, ACCT_LOGIN_LABEL, ACCT_LOGIN_TITLE, ACCT_LOGIN_CONFIRM, ACCT_LOGIN_TOAST, ACCT_PASTE_LABEL, ACCT_DEFAULT_LINE, ACCT_DEFAULT_ACTION, acctBoxSavedNote, acctLimitsMap, acctFor, acctLimitsAge, acctBadge, acctOptionLabel,
     acctAgeNote, acctBestLimits, acctWinAge,
     acctChoices, acctPutBody, acctSpawnPick, acctLoginProfile, acctLoginText,
     acctTokenId, acctTokenOwned, acctTokenMode, acctTokenStateText, acctCanToken,
