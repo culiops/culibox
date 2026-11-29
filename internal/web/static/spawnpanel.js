@@ -77,7 +77,8 @@ function syncSpawnGate() {
   }
   // Not while a spawn is in flight: the submit handler holds the button disabled and puts its label back itself.
   const go = $("spawn").querySelector('button[type="submit"]');
-  if (go && !spawnBusy) setDisabledReason(go, g.blocked, g.text, true);
+  // The phone gets a real `disabled` (it looks off, no press is taken); the desktop keeps aria-disabled so the reason stays hoverable.
+  if (go && !spawnBusy) setDisabledReason(go, g.blocked, g.text, spawnPanelOn());
   if (spawnGateErr && g.text !== spawnGateErr) {
     const err = $("spawn-err");
     if (err && err.textContent === spawnGateErr) setDialogError("spawn-modal", "");
@@ -92,6 +93,15 @@ function syncSpawnGate() {
     }
   }
   return g;
+}
+
+// spawnGateReveal: the phone's gated Spawn is disabled and takes no press, so the reason is shown when the gate engages: the
+// error line (the dialog's last element, under the fixed Spawn footer) is scrolled into view, clear of the footer (app.css
+// scroll-margin-bottom). Only our own gate text, never another note there; no scroll when it is already on screen.
+function spawnGateReveal() {
+  if (spawnPanelOn() || !spawnGateErr) return;
+  const err = $("spawn-err");
+  if (err && err.textContent === spawnGateErr && typeof err.scrollIntoView === "function") err.scrollIntoView({ block: "nearest" });
 }
 
 // spawnPlistPick: a click on a profile. The same two steps the Profile seg takes.

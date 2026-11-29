@@ -633,7 +633,9 @@ function emptyFirstDocker({ metaLoaded, boxRuntime, reason, daemon, next, instal
   if (!metaLoaded) return none;
   const step = typeof next === "string" ? next : "";
   if (!boxRuntime) {
-    const href = step ? (installUrl || "") : EMPTY_DOCKER_INSTALL;
+    // The server's link is used only when it is https; anything else is no link (defense in depth).
+    const given = typeof installUrl === "string" && /^https:\/\//i.test(installUrl.trim()) ? installUrl.trim() : "";
+    const href = step ? given : EMPTY_DOCKER_INSTALL;
     return { found: " (not found)", why: String(reason || ""), next: step, link: href ? { text: "How to install Docker", href } : null };
   }
   if (daemon) return { found: " (found)", why: "Boxes can't start right now: " + daemon + ".", next: step, link: null };

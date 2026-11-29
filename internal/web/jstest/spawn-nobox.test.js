@@ -145,6 +145,8 @@ function dialog(over) {
   const nobox = mk("div"); nobox.hidden = true;
   const go = mk("button");
   const err = mk("div");
+  err.scrolls = [];
+  err.scrollIntoView = (o) => { err.scrolls.push(o); };
   const els = { "spawn-nobox": nobox, "spawn-err": err, "spawn-go": go };
   const ctx = vm.createContext({
     document: { createElement: mk }, console,
@@ -161,7 +163,7 @@ function dialog(over) {
   vm.runInContext(read("credentials.js").match(/function setDisabledReason[\s\S]*?\n}\n/)[0], ctx);
   vm.runInContext(["spawnNeedsBox", "spawnBoxGate", "spawnPhoneGate", "spawnReachNeedsBox", "spawnBoxRefusalLine"].map((n) => fnSource(read("spawnpreview.js"), n)).join("\n"), ctx);
   ctx.spawnDep = (name, file) => require(path.join(STATIC, file))[name]; // the browser reads the page global
-  vm.runInContext(["spawnPanelOn", "spawnPanelEl", "spawnGateInput", "syncSpawnGate"].map((n) => fnSource(read("spawnpanel.js"), n)).join("\n"), ctx);
+  vm.runInContext(["spawnPanelOn", "spawnPanelEl", "spawnGateInput", "syncSpawnGate", "spawnGateReveal"].map((n) => fnSource(read("spawnpanel.js"), n)).join("\n"), ctx);
   return { ctx, nobox, go, err };
 }
 const all = (n, out = []) => { out.push(n); for (const c of n.children) all(c, out); return out; };
@@ -200,12 +202,51 @@ test("syncSpawnGate, phone: no box layer + a box profile: Start waits, the reaso
   const g = ctx.syncSpawnGate();
   assert.strictEqual(g.blocked, true);
   assert.strictEqual(nobox.hidden, true, "no new phone layout");
-  assert.strictEqual(go.attrs["aria-disabled"], "true");
+  // M-1: the phone's gated Spawn is a real disabled (it looks off and takes no press); the desktop keeps aria-disabled.
+  assert.strictEqual(go.disabled, true);
+  assert.strictEqual(go.attrs["aria-disabled"], undefined);
+  assert.strictEqual(go.attrs.title, undefined);
   assert.strictEqual(err.textContent, "Boxes are unavailable on this machine: Docker is not installed. " + NEXT);
   ctx.profile = hostProfile;
   ctx.syncSpawnGate();
   assert.strictEqual(err.textContent, "", "a host profile: the line goes and Start is live");
+  assert.strictEqual(go.disabled, false);
   assert.strictEqual(go.attrs["aria-disabled"], undefined);
+});
+
+test("syncSpawnGate, desktop: Spawn stays aria-disabled, never the disabled attribute (M-1 changes the phone only)", () => {
+  const { ctx, go } = dialog();
+  ctx.syncSpawnGate();
+  assert.strictEqual(go.disabled, false);
+  assert.strictEqual(go.attrs["aria-disabled"], "true");
+});
+
+// E1: a disabled Spawn gets no press, so the reason is brought into view when the gate engages (the dialog opens on it), not on a press.
+test("spawnGateReveal, phone: scrolls the gate's own reason into view once; nothing on the desktop, with no gate, or for another note", () => {
+  const { ctx, err } = dialog({ desktop: false, boxNextStep: NEXT });
+  ctx.spawnGateReveal();
+  assert.deepStrictEqual(err.scrolls, [], "no gate text yet: nothing to show");
+  ctx.syncSpawnGate();
+  err.scrolls.length = 0; // the setDialogError of the real page scrolls too; the spy here is only the reveal's
+  ctx.spawnGateReveal();
+  assert.strictEqual(JSON.stringify(err.scrolls), '[{"block":"nearest"}]');
+  err.textContent = "Could not refresh profiles: x";
+  ctx.spawnGateReveal();
+  assert.strictEqual(err.scrolls.length, 1, "another note is not scrolled to as if it were the reason");
+  const desk = dialog({ desktop: true });
+  desk.ctx.syncSpawnGate();
+  desk.ctx.spawnGateReveal();
+  assert.deepStrictEqual(desk.err.scrolls, []);
+});
+
+test("source: the dialog opens on the reveal, after the name field's focus; the error line is an alert, and clears the fixed footer", () => {
+  const open = fnSource(APP, "openSpawnDialog");
+  assert.ok(open.indexOf("spawnGateReveal()") > open.indexOf('$("sess-name").focus()'), "after the focus, which can scroll the form back up");
+  assert.match(read("index.html"), /<div class="dlg-err span2" id="spawn-err" role="alert"><\/div>/);
+  const css = read("app.css");
+  assert.match(css, /#spawn-modal #spawn-err \{ scroll-margin-bottom: 76px; \}/);
+  assert.match(css, /#spawn-modal \.dlg-body \{ padding: 16px 13px 76px; \}/, "the 76px is the body's footer room");
+  assert.match(css, /#spawn-modal \.spawn-actions \{\s*position: fixed;[^}]*height: 64px;/);
 });
 
 test("syncSpawnGate, phone: a daemon problem is not gated (the server re-checks; its refusal comes back to the dialog)", () => {
@@ -381,6 +422,15 @@ test("syncSpawnGate draws the install link when the gate has one, as a link that
   c2.syncSpawnGate();
   assert.ok(!n2.children.some((n) => n.tag === "a"), "no link without the server's next step");
 });
+test("install link: only an https URL is ever an href (M-4)", () => {
+  for (const bad of ["javascript:alert(1)", "http://docs.docker.com/", "//docs.docker.com/", "data:text/html,x", "docs.docker.com", "  ftp://x"]) {
+    assert.strictEqual(spawnBoxGate({ ...NONE, profile: boxProfile, tier: "", boxNextStep: NEXT, boxInstallUrl: bad }).link, "", bad);
+    const { ctx, nobox } = dialog({ boxNextStep: NEXT, boxInstallUrl: bad });
+    ctx.syncSpawnGate();
+    assert.ok(!nobox.children.some((n) => n.tag === "a"), "no link drawn for " + bad);
+  }
+  assert.strictEqual(spawnBoxGate({ ...NONE, profile: boxProfile, tier: "", boxNextStep: NEXT, boxInstallUrl: "  HTTPS://docs.docker.com/engine/install/ " }).link, "HTTPS://docs.docker.com/engine/install/", "trimmed, scheme case-insensitive");
+});
 test("source: New session and the profile page hand the page's next step to the pure functions", () => {
   assert.match(read("spawnpanel.js"), /function spawnGateInput\(\) \{[\s\S]*?boxNextStep, boxInstallUrl/);
   const app = read("app.js");
@@ -390,6 +440,8 @@ test("source: New session and the profile page hand the page's next step to the 
   assert.strictEqual((app.match(/applyBoxMeta\(/g) || []).length, 5, "definition, refreshBoxMeta, currentShellProfile, initEnv, the tick");
   assert.ok(!/boxDaemonReason = (\(meta|meta)/.test(app));
   assert.match(app, /applyBoxMeta\(m\); refreshEmptyState\(\);/);
+  // M-3: the 30 s tick writes the box globals only after the first answer was read, and only from an object.
+  assert.match(app, /if \(metaLoaded && m && typeof m === "object"\) \{ applyBoxMeta\(m\); refreshEmptyState\(\); \}/);
   const spawnErr = app.match(/spawnBoxRefusalLine\(\{[^}]*\}\)/g) || [];
   assert.ok(spawnErr.length >= 2 && spawnErr.every((c) => /boxNextStep/.test(c)), "restart's toast and the dialog's line both pass it");
 });
@@ -413,6 +465,7 @@ test("a failed start after the copy dialog made a profile remembers it apart fro
   const at = h.indexOf("if (spawnRefusedLocked(e.status");
   const submitCatch = h.slice(h.lastIndexOf("} catch (e) {", at), h.indexOf("} finally {", at));
   assert.match(submitCatch, /localStorage\.setItem\(SPAWN_TRIED_KEY/);
+  assert.match(submitCatch, /if \(madeProfile && drawerDesktop\(\)\) try \{ localStorage\.setItem\(SPAWN_TRIED_KEY/, "M-2: written on the desktop only (F4)");
   assert.ok(!/LAST_SPAWN_KEY|RECENT_WS_KEY|loadLastSpawn/.test(submitCatch), "never the last-spawn record or a recent: Welcome must stay");
   assert.ok(submitCatch.indexOf("SPAWN_TRIED_KEY") < submitCatch.indexOf("if (spawnRefusedLocked"), "written before any branch, so every branch keeps it");
   // C-L7: only a successful start clears it: inside the record branch, so a host login (record:false) never does.
@@ -428,11 +481,15 @@ test("the tried record is its own key: not the last spawn, not the recent list",
   assert.match(APP, /const SPAWN_TRIED_KEY = "agent-box:spawnTried";/);
   const load = fnSource(APP, "loadSpawnTried");
   assert.ok(!/LAST_SPAWN_KEY|RECENT_WS_KEY/.test(load));
-  const ctx = vm.createContext({ localStorage: { getItem: () => '{"agent":"claude-repo"}' } });
+  const ctx = vm.createContext({ localStorage: { getItem: () => '{"agent":"claude-repo"}' }, drawerDesktop: () => true });
   vm.runInContext('const SPAWN_TRIED_KEY = "k";\n' + load + "\nthis.v = loadSpawnTried();", ctx);
   assert.strictEqual(ctx.v, "claude-repo");
+  // M-2 (F4): the phone reads no tried profile, so it keeps today's pick
+  const phone = vm.createContext({ localStorage: { getItem: () => '{"agent":"claude-repo"}' }, drawerDesktop: () => false });
+  vm.runInContext('const SPAWN_TRIED_KEY = "k";\n' + load + "\nthis.v = loadSpawnTried();", phone);
+  assert.strictEqual(phone.v, "");
   for (const bad of ["", "null", "{", '{"agent":3}', '"x"']) {
-    const c = vm.createContext({ localStorage: { getItem: () => bad } });
+    const c = vm.createContext({ localStorage: { getItem: () => bad }, drawerDesktop: () => true });
     vm.runInContext('const SPAWN_TRIED_KEY = "k";\n' + load + "\nthis.v = loadSpawnTried();", c);
     assert.strictEqual(c.v, "", JSON.stringify(bad));
   }

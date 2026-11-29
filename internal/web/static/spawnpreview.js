@@ -110,7 +110,9 @@ function spawnBoxGate(o) {
     // A profile that names host says nothing more, as on its page: the reason alone.
     const more = refused || p.runtime_asked !== "host" ? u.consequence : "";
     // The install link rides only with the server's next step (a macOS server sends none), so without one the gate is today's.
-    const url = typeof x.boxInstallUrl === "string" ? x.boxInstallUrl.trim() : "";
+    // Only an https link is ever an href (defense in depth: the value is the server's own constant).
+    const url0 = typeof x.boxInstallUrl === "string" ? x.boxInstallUrl.trim() : "";
+    const url = /^https:\/\//i.test(url0) ? url0 : "";
     return withText({ show: true, tone: refused ? "error" : "quiet", line: u.line, more, blocked: refused, noLayer: true, link: next ? url : "" });
   }
   const daemon = typeof x.boxDaemonReason === "string" ? x.boxDaemonReason.trim() : "";

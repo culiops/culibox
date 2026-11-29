@@ -1245,6 +1245,11 @@ test("emptyFirstDocker: the server's next step and link when given, today's link
   assert.strictEqual(d.emptyFirstDocker({ metaLoaded: true, boxRuntime: "", reason: "colima is not installed", next: NEXT, installUrl: "" }).link, null, "macOS: no link");
   assert.deepStrictEqual(d.emptyFirstDocker({ metaLoaded: true, boxRuntime: "", reason: "Docker is not installed" }),
     { found: " (not found)", why: "Docker is not installed", next: "", link: LINK }, "fallback: today's text and link");
+  // M-4: only an https link is an href; anything else is no link (with a next step), and the fallback link is unchanged
+  for (const bad of ["javascript:alert(1)", "http://docs.docker.com/", "//docs.docker.com/", "data:text/html,x"]) {
+    assert.strictEqual(d.emptyFirstDocker({ metaLoaded: true, boxRuntime: "", reason: "Docker is not installed", next: NEXT, installUrl: bad }).link, null, bad);
+  }
+  assert.deepStrictEqual(d.emptyFirstDocker({ metaLoaded: true, boxRuntime: "", reason: "x", next: NEXT, installUrl: " HTTPS://example.org/i " }).link, { text: "How to install Docker", href: "HTTPS://example.org/i" });
   assert.deepStrictEqual(d.emptyFirstDocker({ metaLoaded: true, boxRuntime: "runc", daemon: "Docker is not running", next: "Start the Docker service." }),
     { found: " (found)", why: "Boxes can't start right now: Docker is not running.", next: "Start the Docker service.", link: null });
   assert.deepStrictEqual(d.emptyFirstDocker({ metaLoaded: true, boxRuntime: "runc", daemon: "" }), { found: " (found)", why: "", next: "", link: null });

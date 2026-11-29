@@ -3112,6 +3112,9 @@
       /* Bottom padding reserves room for the fixed footer below so the last
          field (the warnbox) never renders underneath it. */
       #spawn-modal .dlg-body { padding: 16px 13px 76px; }
+      /* The error line is the form's last element, so a scrollIntoView of it ("nearest", setDialogError and spawnGateReveal) would park
+         it under the fixed footer below. Its scroll margin is the footer's 64px plus 12px of air: it stops clear of it (E1). */
+      #spawn-modal #spawn-err { scroll-margin-bottom: 76px; }
       /* Cancel / Spawn become the M8 "vbar": a 64px footer pinned to the
          screen's bottom edge regardless of scroll position, both buttons
          growing to share the row instead of hugging the right edge like the

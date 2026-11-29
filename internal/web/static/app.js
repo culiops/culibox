@@ -6544,6 +6544,7 @@ function loadRecentWorkspaces() {
 }
 
 function loadSpawnTried() {
+  if (!drawerDesktop()) return ""; // the phone keeps no tried profile (F4: text fixes, the check and the gate only)
   try {
     const v = JSON.parse(localStorage.getItem(SPAWN_TRIED_KEY) || "null");
     return v && typeof v.agent === "string" ? v.agent : "";
@@ -7026,6 +7027,7 @@ async function openSpawnDialog(preselectAgent, prefill) {
   setDialogError("spawn-modal", fresh ? "" : "Could not refresh profiles — showing the settings loaded earlier. Reopen to retry.");
   syncSpawnGate(); // the line was just reset: the phone's no-box reason goes back on it
   $("sess-name").focus();
+  spawnGateReveal(); // after the focus above, which may scroll the form back to its top
 }
 
 // --- desktop empty states (spec 5.9) -----------------------------------------
@@ -7581,7 +7583,7 @@ $("spawn").addEventListener("submit", async (ev) => {
   } catch (e) {
     // The start failed after the copy dialog made a profile: remember it so New session opens on it next time (every branch below).
     // Not the last spawn: nothing started, so Welcome stays. Its own try: a full storage must not cost the error handling.
-    if (madeProfile) try { localStorage.setItem(SPAWN_TRIED_KEY, JSON.stringify({ agent: madeProfile })); } catch (_) {}
+    if (madeProfile && drawerDesktop()) try { localStorage.setItem(SPAWN_TRIED_KEY, JSON.stringify({ agent: madeProfile })); } catch (_) {}
     if (spawnRefusedLocked(e.status, e.code)) {
       showSpawnUnlock(e.message); // dialog and form values stay as they were
     } else if (spawnRefusedNotShared(e.status, e.code)) {
@@ -8793,7 +8795,8 @@ setInterval(async () => {
     if (typeof vmaFromMeta === "function") vmaFromMeta(m && m.vm_apply); // the box VM restart: start the global poller if one runs
     // The server re-probes Docker every 15 s: Welcome and the Docker sentences follow it without a reload. boxRuntime cannot change
     // without a restart, and the submit handler re-reads the box fields before it refuses.
-    if (m && typeof m === "object") { applyBoxMeta(m); refreshEmptyState(); }
+    // Not before the first answer has been read (metaLoaded): the globals stay as they are until then.
+    if (metaLoaded && m && typeof m === "object") { applyBoxMeta(m); refreshEmptyState(); }
   } catch (_) {}
   // The store's lock state moves on the same slow cadence (TTL expiry, a lock
   // or unlock from the CLI), so it rides this tick rather than a timer of its own.
