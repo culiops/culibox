@@ -7124,6 +7124,19 @@ function emptyNoneEl(m) {
 // which would wipe a half-typed token or store passphrase, so refreshEmptyState holds while it is set. onSaved/onCancel clear it
 // before they repaint; desktopEmptyState clears it too, since a fresh Welcome node has no component in it.
 let welcomeTokenOpen = false;
+// The node and the host element the component is mounted in, and whether its mount is still in flight (the store-details read is
+// awaited before anything is drawn). welcomeHeld() is the one question every repaint asks: the hold is real only while the component
+// can take input (a field in the host) or is still being drawn. A component that finished with no field (the store details could
+// not be read: just an error line) protects nothing, so the hold drops itself and "Paste a setup-token" works again.
+let welcomeNode = null;
+let welcomeForm = null;
+let welcomeFormMounting = false;
+function welcomeHeld() {
+  if (!welcomeTokenOpen) return false;
+  if (welcomeFormMounting || (welcomeForm && welcomeForm.querySelector("input"))) return true;
+  welcomeTokenOpen = false;
+  return false;
+}
 
 function emptyLink(label, run) {
   const b = emptyEl("button", "link", label);
@@ -7166,12 +7179,18 @@ function emptyFirstEl(m) {
     tok.append(emptyEl("span", "", tl.text));
     if (tl.action === "setup") {
       const form = emptyEl("div", "empst-token-form");
-      const close = () => { welcomeTokenOpen = false; form.replaceChildren(); refreshEmptyState(); };
+      // A stale form (its node was dropped, e.g. at phone width) must not clear the hold of a newer one.
+      const close = () => { if (welcomeForm !== form) return; welcomeTokenOpen = false; welcomeFormMounting = false; form.replaceChildren(); refreshEmptyState(); };
       tok.append(emptyEl("span", "", " "), emptyLink(tl.label, () => {
-        if (welcomeTokenOpen) return;
+        if (welcomeHeld()) return;
         welcomeTokenOpen = true;
+        welcomeFormMounting = true;
+        welcomeNode = root;
+        welcomeForm = form;
         const p = firstStartProfile();
-        Promise.resolve(boxLoginMount(form, { rememberFor: p ? p.name : "", onSaved: close, onCancel: close })).catch(() => { welcomeTokenOpen = false; });
+        Promise.resolve(boxLoginMount(form, { rememberFor: p ? p.name : "", onSaved: close, onCancel: close }))
+          .catch(() => {})
+          .then(() => { if (welcomeForm === form) welcomeFormMounting = false; });
       }));
       step1.append(tok, form);
     } else {
@@ -7204,7 +7223,7 @@ function emptyFirstEl(m) {
   const hint = emptyEl("div", "empst-hint");
   const lead = emptyEl("span", "", "Settings \u2192 ");
   lead.append(emptyLink("Profiles", () => openSettings("manage")), emptyEl("span", "", " \u00b7 "), emptyLink("Credentials", () => openSettings("creds")));
-  hint.append(lead, docsLinkEl("How CuliBox works", "README.md"));
+  hint.append(lead, emptyEl("span", "", "\u00b7"), docsLinkEl("How CuliBox works", "README.md"));
   root.append(steps, hint);
   return root;
 }
@@ -7213,12 +7232,31 @@ function emptyFirstEl(m) {
 // (mobile, a pane has a tab, or nothing is known yet: the pane's own "Click a
 // session" note then stands in).
 function desktopEmptyState() {
+  // The sidebar toggle, the steer rail, the layout picker and a resize all call renderGrid directly. While the paste component is
+  // open in the Welcome node on screen, that same node is handed back (a rebuild would wipe the typed token or passphrase) and
+  // the key it was drawn for is kept, so refreshEmptyState repaints when the component closes. Anything else drops the hold: a
+  // node drawn now has no component in it, and leaving the desktop (no Welcome on the phone) drops the form with the node.
+  const keep = welcomeHeld() ? welcomeNode : null;
+  const keptKey = emptyShownKey;
+  const keptMounting = welcomeFormMounting;
   emptyShownKey = "";
   welcomeShown = false;
-  welcomeTokenOpen = false; // a node drawn now has no component in it
+  welcomeTokenOpen = false;
+  welcomeFormMounting = false;
+  welcomeNode = null;
+  welcomeForm = null;
   if (!drawerDesktop() || cells.some((c) => c.tabs.length)) return null;
   const m = emptyStateModel(emptyStateInput());
   if (!m.kind) return null;
+  if (keep && m.kind === "first") {
+    welcomeTokenOpen = true;
+    welcomeNode = keep;
+    welcomeForm = keep.querySelector(".empst-token-form");
+    welcomeFormMounting = keptMounting;
+    welcomeShown = true;
+    emptyShownKey = keptKey;
+    return keep;
+  }
   emptyShownKey = emptyStateKey(m);
   welcomeShown = m.kind === "first";
   // Welcome step 1 needs the account list; a page that never loaded it asks once and repaints when it answers.
@@ -7253,7 +7291,7 @@ function emptyStateKey(m) {
 // the empty state should say; repaint only when it did.
 function refreshEmptyState() {
   if (!drawerDesktop() || cells.some((c) => c.tabs.length)) return;
-  if (welcomeTokenOpen) return; // C-L5: a repaint would wipe the open token form
+  if (welcomeHeld()) return; // C-L5: a repaint would wipe the open token form
   const m = emptyStateModel(emptyStateInput());
   const key = m.kind ? emptyStateKey(m) : "";
   if (key !== emptyShownKey) renderGrid();

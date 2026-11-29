@@ -49,7 +49,7 @@ function page({ boxRuntime = "", reason = "", daemon = "", metaLoaded = true, de
   ctx.emptyFirstTokenLine = d.emptyFirstTokenLine;
   ctx.emptyFirstDocker = d.emptyFirstDocker;
   ctx.refreshEmptyState = () => { ctx.refreshEmptyStateCalls++; };
-  vm.runInContext("var welcomeTokenOpen = false;\n" + ["emptyEl", "emptyLink", "emptyHero", "emptyFirstEl", "emptyStateKey"].map((n) => fnSource(APP, n)).join("\n"), ctx);
+  vm.runInContext("var welcomeTokenOpen = false, welcomeNode = null, welcomeForm = null, welcomeFormMounting = false;\n" + ["emptyEl", "emptyLink", "emptyHero", "welcomeHeld", "emptyFirstEl", "emptyStateKey"].map((n) => fnSource(APP, n)).join("\n"), ctx);
   return { ctx, opened, mounts };
 }
 const all = (n, out = []) => { out.push(n); for (const c of n.children) all(c, out); return out; };
@@ -214,6 +214,26 @@ test("C-L5: while the component is open the empty state is held; saving or cance
   assert.strictEqual(ctx.refreshEmptyStateCalls, 2);
 });
 
+test("I2: a component that finished with no field to type in does not freeze Welcome; Paste works again", async () => {
+  const { ctx, mounts } = page({ boxRuntime: "runc" });
+  const s1 = byClass(ctx.emptyFirstEl({ startTier: "box", token: "none" }), "empst-step")[0];
+  const paste = () => all(s1).find((n) => n.textContent === "Paste a setup-token");
+  paste().onclick();
+  assert.strictEqual(vm.runInContext("welcomeHeld()", ctx), true, "held while the mount is in flight");
+  await new Promise((r) => setImmediate(r)); // the mount finished: it drew only an error line (the store details could not be read)
+  mounts[0].host.append(Object.assign(ctx.document.createElement("div"), { className: "ent-err" }));
+  assert.strictEqual(vm.runInContext("welcomeHeld()", ctx), false, "no field: nothing to protect");
+  assert.strictEqual(vm.runInContext("welcomeTokenOpen", ctx), false);
+  paste().onclick();
+  assert.strictEqual(mounts.length, 2, "Paste mounts again");
+  // A finished mount that drew a field (the paste field, or the store form's) keeps its hold.
+  await new Promise((r) => setImmediate(r));
+  mounts[1].host.replaceChildren(ctx.document.createElement("input"));
+  assert.strictEqual(vm.runInContext("welcomeHeld()", ctx), true);
+  paste().onclick();
+  assert.strictEqual(mounts.length, 2, "an open form is not mounted over");
+});
+
 test("the footer's Settings words are links, plus How CuliBox works", () => {
   const { ctx, opened } = page();
   const hint = byClass(ctx.emptyFirstEl({ startTier: "box" }), "empst-hint").pop();
@@ -226,6 +246,8 @@ test("the footer's Settings words are links, plus How CuliBox works", () => {
   }
   const a = all(hint).find((n) => n.tag === "a");
   assert.strictEqual(a.textContent, "How CuliBox works");
+  assert.ok(hint.textContent.includes("\u00b7"), "a dot between the Settings links and the docs link");
+  assert.ok(hint.children.findIndex((c) => c.textContent === "\u00b7") === hint.children.indexOf(a) - 1, "the dot sits right before How CuliBox works");
   assert.strictEqual(a.target, "_blank");
   assert.strictEqual(a.rel, "noopener noreferrer");
   assert.strictEqual(a.href, "https://github.com/culiops/culibox/blob/main/README.md", "Task 14's helper, not a literal");

@@ -7,6 +7,7 @@ const assert = require("node:assert");
 const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
+const { Node } = require("./fakedom.js");
 
 const APP = fs.readFileSync(path.join(__dirname, "..", "static", "app.js"), "utf8");
 function fnSource(name) {
@@ -22,11 +23,21 @@ function fnSource(name) {
 }
 const tick = () => new Promise((r) => setImmediate(r));
 
+// A Welcome node as emptyFirstEl draws it: the token form host inside step 1.
+function welcomeNodeFor() {
+  const doc = { createElement: (t) => new Node(t, doc) };
+  const root = new Node("div", doc);
+  const host = new Node("div", doc);
+  host.className = "empst-token-form";
+  root.append(host);
+  return root;
+}
+
 function page({ desktop = true, tabs = [], accountsCache = [] } = {}) {
   const log = [];
   const ctx = vm.createContext({
     drawerDesktop: () => desktop, cells: [{ tabs }], accountsCache, console, Promise,
-    key: "k1", node: { first: true },
+    key: "k1", node: welcomeNodeFor(),
     emptyStateInput: () => ({}),
     emptyStateModel: () => ({ kind: ctx.kind || "first", profiles: [] }),
     emptyStateKey: () => ctx.key,
@@ -35,8 +46,16 @@ function page({ desktop = true, tabs = [], accountsCache = [] } = {}) {
     fetchAccounts: async () => { log.push("accounts"); }, refreshProfilesQuiet: async () => { log.push("profiles"); },
     emptyShownKey: "",
   });
-  vm.runInContext("var welcomeTokenOpen = false, welcomeShown = false, welcomeAccountsAsked = false;\n" + ["desktopEmptyState", "welcomeStoreUnlocked", "refreshEmptyState"].map(fnSource).join("\n"), ctx);
+  vm.runInContext("var welcomeTokenOpen = false, welcomeNode = null, welcomeForm = null, welcomeFormMounting = false, welcomeShown = false, welcomeAccountsAsked = false;\n" + ["welcomeHeld", "desktopEmptyState", "welcomeStoreUnlocked", "refreshEmptyState"].map(fnSource).join("\n"), ctx);
   return { ctx, log };
+}
+
+// What the click handler sets when it mounts the component into the node on screen, with a field in the host.
+function openForm(ctx) {
+  const host = ctx.node.querySelector(".empst-token-form");
+  host.append(Object.assign(new Node("input", ctx.node.doc), {}));
+  ctx.host = host;
+  vm.runInContext("welcomeTokenOpen = true; welcomeNode = node; welcomeForm = host", ctx);
 }
 
 test("C-L5: a key change while the paste component is mounted does not repaint; after it closes, it does", () => {
@@ -47,7 +66,7 @@ test("C-L5: a key change while the paste component is mounted does not repaint; 
   ctx.refreshEmptyState();
   assert.deepStrictEqual(log, ["renderGrid"], "a key change repaints");
   log.length = 0;
-  vm.runInContext("welcomeTokenOpen = true", ctx); // the component is mounted
+  openForm(ctx); // the component is mounted
   ctx.key = "k3";
   ctx.refreshEmptyState();
   assert.deepStrictEqual(log, [], "held while the form is open: no renderGrid");
@@ -58,9 +77,69 @@ test("C-L5: a key change while the paste component is mounted does not repaint; 
 
 test("a freshly drawn Welcome has no component in it, so a stale hold is dropped", () => {
   const { ctx } = page();
-  vm.runInContext("welcomeTokenOpen = true", ctx);
+  vm.runInContext("welcomeTokenOpen = true", ctx); // a hold with no node and no form behind it
   ctx.desktopEmptyState();
   assert.strictEqual(vm.runInContext("welcomeTokenOpen", ctx), false);
+});
+
+test("I1: renderGrid while the component is open gets the same Welcome node back, even if the key changed; closing repaints", () => {
+  const { ctx, log } = page();
+  const first = ctx.desktopEmptyState();
+  ctx.node = welcomeNodeFor(); // what a rebuild would draw
+  ctx.host = null;
+  const shown = ctx.node;
+  // the click handler's state, on the node on screen
+  const onScreen = first;
+  ctx.node = onScreen;
+  openForm(ctx);
+  ctx.node = shown; // emptyFirstEl would now return a different node
+  ctx.key = "k2";
+  log.length = 0;
+  assert.strictEqual(ctx.desktopEmptyState(), onScreen, "the node on screen, with the typed field, is handed back");
+  assert.strictEqual(ctx.desktopEmptyState(), onScreen, "and again on the next direct renderGrid");
+  assert.ok(!log.includes("first"), "Welcome was not rebuilt");
+  assert.strictEqual(vm.runInContext("welcomeTokenOpen", ctx), true, "the hold survives");
+  ctx.refreshEmptyState();
+  assert.deepStrictEqual(log, [], "still held: no repaint");
+  // closed: the key it was drawn for is the old one, so the repaint happens
+  vm.runInContext("welcomeTokenOpen = false", ctx);
+  ctx.refreshEmptyState();
+  assert.deepStrictEqual(log, ["renderGrid"]);
+});
+
+test("I1: leaving the desktop drops Welcome, its form and the hold (no Welcome on the phone)", () => {
+  const { ctx } = page();
+  const first = ctx.desktopEmptyState();
+  ctx.node = first;
+  openForm(ctx);
+  ctx.drawerDesktop = () => false;
+  assert.strictEqual(ctx.desktopEmptyState(), null);
+  assert.strictEqual(vm.runInContext("welcomeTokenOpen", ctx), false);
+  assert.strictEqual(vm.runInContext("welcomeNode", ctx), null);
+  assert.strictEqual(vm.runInContext("welcomeForm", ctx), null);
+  ctx.drawerDesktop = () => true;
+  ctx.node = welcomeNodeFor();
+  assert.strictEqual(ctx.desktopEmptyState(), ctx.node, "back on the desktop: a fresh Welcome, not the old node");
+});
+
+test("I1: a pane opening ends Welcome and the hold", () => {
+  const { ctx } = page();
+  ctx.node = ctx.desktopEmptyState();
+  openForm(ctx);
+  ctx.cells[0].tabs.push({});
+  assert.strictEqual(ctx.desktopEmptyState(), null);
+  assert.strictEqual(vm.runInContext("welcomeTokenOpen", ctx), false);
+});
+
+test("I2: a hold whose component has no field left (nothing to type in) drops itself", () => {
+  const { ctx, log } = page();
+  ctx.node = ctx.desktopEmptyState();
+  openForm(ctx);
+  ctx.host.replaceChildren(); // the mount finished with only an error line
+  ctx.key = "k2";
+  log.length = 0;
+  ctx.refreshEmptyState();
+  assert.deepStrictEqual(log, ["renderGrid"], "Welcome repaints again");
 });
 
 test("Welcome asks for the account list once when it has none, and repaints when it answers", async () => {
