@@ -560,10 +560,11 @@ func TestLinuxLayerHasNoVMAndNoDockerArgs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// No adoption for a pinned image; the hook is only the daemon check (#154),
-	// which passes when docker's answer is neither of the two refused classes.
+	// No adoption for a pinned image; the hook is the daemon check (#154) and the
+	// image check, which pass when docker answers neither a refused class nor
+	// "No such image".
 	if p := pinned.options(config.Config{DockerBin: "/bin/sh", BoxImage: "me/img:1"}).Prepare; p == nil || p(context.Background()) != nil {
-		t.Fatal("a pinned box_image's linux hook is the daemon check alone")
+		t.Fatal("a pinned box_image's linux hook is the daemon check and the image check, which pass when docker answers neither refused class nor 'No such image'")
 	}
 	o.Prepare = nil
 	if o.Verify != nil || o.Reachable != nil || o.Shares != nil || o.VMIDs != nil || len(o.DockerArgs) != 0 || o.LockGuards {
@@ -1495,7 +1496,7 @@ image)
   for a; do ref=$a; done
   f="$d/img-$(echo "$ref" | tr '/:' '__')"
   [ -f "$f" ] && cat "$f" || { echo "Error: No such image: $ref" >&2; exit 1; } ;;
-tag) touch "$d/tagged" ;;
+tag) touch "$d/tagged"; s="$d/img-$(echo "$2" | tr '/:' '__')"; [ -f "$s" ] && cp "$s" "$d/img-$(echo "$3" | tr '/:' '__')" ;;
 esac
 exit 0
 `
@@ -1509,7 +1510,7 @@ exit 0
 }
 
 func TestAdoptImageOnlyWhenUnset(t *testing.T) {
-	d := adoptDocker(t, config.LegacyDefaultBoxImage)
+	d := adoptDocker(t, config.LegacyDefaultBoxImage, "me/img:1")
 	l, err := newBoxLayer(config.Config{DockerBin: d.bin, BoxImage: "me/img:1"}, t.TempDir(), t.TempDir(), "linux", nil, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -1518,8 +1519,12 @@ func TestAdoptImageOnlyWhenUnset(t *testing.T) {
 	if err := l.boxes.Prepare(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if got := d.log(); strings.Contains(got, "image") || strings.Contains(got, "tag") {
-		t.Fatalf("a pinned box_image must never inspect or tag: %s", got)
+	// The pinned image itself is checked now (it is present here); the legacy
+	// default is never inspected, and nothing is tagged.
+	for _, line := range strings.Split(d.log(), "\n") {
+		if strings.HasPrefix(line, "tag") || strings.Contains(line, config.LegacyDefaultBoxImage) {
+			t.Fatalf("a pinned box_image must never adopt (no tag, no legacy-default line): %s", d.log())
+		}
 	}
 	// Unset: the same layer shape adopts, through the manager's Prepare hook.
 	d = adoptDocker(t, config.LegacyDefaultBoxImage)
@@ -1537,6 +1542,48 @@ func TestAdoptImageOnlyWhenUnset(t *testing.T) {
 		if strings.Contains(line, "rmi") || strings.Contains(line, "image rm") {
 			t.Fatalf("the old tag must be kept: %s", d.log())
 		}
+	}
+}
+
+// DC19: before `docker run --pull=never` fails with only a log line, a Linux boxed spawn whose box image
+// is missing is refused with the command that gets it (coded box_unavailable: the dialog stays open).
+func TestLinuxPrepareRefusesAMissingImage(t *testing.T) {
+	ctx := context.Background()
+	layer := func(d *fakeDocker, image string) *boxLayer {
+		t.Helper()
+		l, err := newBoxLayer(config.Config{DockerBin: d.bin, BoxImage: image}, t.TempDir(), t.TempDir(), "linux", nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return l
+	}
+	d := adoptDocker(t)
+	err := layer(d, "").boxes.Prepare(ctx)
+	if want := "containment unavailable: The box image is not on this machine: run `culibox box setup` (the box image is about 4 GB)."; !errors.Is(err, box.ErrBoxUnavailable) || err.Error() != want {
+		t.Fatalf("missing default image: %v", err)
+	}
+	// The legacy default adopted under the new name is present (Review Focus 4).
+	d = adoptDocker(t, config.LegacyDefaultBoxImage)
+	if err := layer(d, "").boxes.Prepare(ctx); err != nil {
+		t.Fatalf("an adopted image was refused: %v\n%s", err, d.log())
+	}
+	// A pinned remote image: its own sentence, and the check never pulls.
+	remote := "ghcr.io/culiops/culibox@sha256:" + strings.Repeat("b", 64)
+	d = adoptDocker(t)
+	err = layer(d, remote).boxes.Prepare(ctx)
+	if !errors.Is(err, box.ErrBoxUnavailable) || !strings.Contains(err.Error(), "box image "+remote+" is not on this daemon; run `culibox box setup` to pull it") || strings.Contains(d.log(), "pull") {
+		t.Fatalf("missing remote image: %v\n%s", err, d.log())
+	}
+	// A pinned dated tag that is missing: never "box setup downloads it".
+	err = layer(adoptDocker(t), "culiops/culibox:2026-10-18").boxes.Prepare(ctx)
+	if err == nil || !strings.Contains(err.Error(), "pinned box image culiops/culibox:2026-10-18 is missing") {
+		t.Fatalf("missing pin: %v", err)
+	}
+	// An inspect that fails for another reason is not a refusal: docker run says what is wrong.
+	d = adoptDocker(t)
+	d.set(t, "down", "")
+	if err := layer(d, "me/img:1").boxes.Prepare(ctx); err != nil {
+		t.Fatalf("a guess was refused: %v", err)
 	}
 }
 
