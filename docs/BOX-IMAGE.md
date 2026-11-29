@@ -9,8 +9,8 @@ test fails when the two drift apart.
 ## Base image
 
 `node:24-bookworm-slim`, pinned by digest `sha256:873f586f3794f52281bd039bf02c048a0be08fde619338f9941bad1eb6b34530`.
-It carries Node.js, npm and the Debian packages of the base itself, which change only when this digest is
-bumped.
+It carries Node.js and the Debian packages of the base itself, which change only when this digest is
+bumped. npm comes from its own pin (below).
 
 ## Pinned tools and MCP servers
 

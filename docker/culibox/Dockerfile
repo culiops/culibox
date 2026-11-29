@@ -91,7 +91,8 @@ RUN f=/usr/local/share/ca-certificates/agent-box-extra.crt; if [ -s "$f" ]; then
 # RUN refuses. Set before the first RUN that calls terraform, go or claude:
 #   DISABLE_UPDATES=1            Claude Code: no self-update (measured 2026-10-19 to
 #                                work as a process env, so no settings entry is needed)
-#   DO_NOT_TRACK=1               gh (device-id file), mcp-grafana, others
+#   DO_NOT_TRACK=1               gh (device-id file), mcp-grafana, sentry-mcp (its
+#                                built-in Sentry telemetry), others
 #   GRAFANA_USAGE_STATS=disabled mcp-grafana's usage statistics
 #   CHECKPOINT_DISABLE=1         terraform's checkpoint call and its /root/.terraform.d
 #   FASTMCP_CHECK_FOR_UPDATES=off mcp-atlassian checks PyPI on every start otherwise
@@ -130,6 +131,9 @@ ARG AWSCLI_SHA256_AARCH64=4c5f080c6c294eb0da77734c4520f5b5089cf45a4ee757ca34ddf7
 #   https://releases.hashicorp.com/terraform/1.17.2/terraform_1.17.2_SHA256SUMS
 # On a version bump the new sums MUST be checked against the signed
 # SHA256SUMS(.sig) (HashiCorp release key), not just copied from the download.
+# 1.17 rather than the 1.16.7 patch: 1.16.7 still carries go-jose 4.1.4 and
+# klauspost/compress 1.19.1, findings of the weekly scan (#357). A repo that
+# pins `~> 1.16.0` without a .terraform-version gets 1.16 with `tfenv install`.
 ARG TERRAFORM_SHA256_AMD64=e6f16b2f0b137ee5729caa8c4e79a3bae4ee261acd198a1fcfa8584a6296605b
 ARG TERRAFORM_SHA256_ARM64=858e08c181a76b6b223e8c767a8e983922eebe2d062db949a2de66ce040c368c
 ARG TERRAFORM_VERSION=1.17.2
@@ -286,6 +290,9 @@ RUN printf '%s\n' '#!/bin/sh' '# Go refuses a missing GOTMPDIR; the home is a bi
 # artefacts, recompute both sums, compare them with the same sources.
 
 # --- apt extras ---
+# RESIDUAL (#357): bookworm's fzf is built with go1.19.8, findings of the weekly
+# scan that no bookworm package fixes. libpam's fix (1.5.2-6+deb12u3) reaches the
+# image with a newer base digest: the base image ships libpam and no RUN upgrades it.
 # make, dnsutils (dig) and netcat-openbsd (nc) are absent from the slim base;
 # openssl is already there (named so the dependency is written down); xz-utils is
 # needed to unpack the shellcheck release (.tar.xz); python3-pytest runs Python test
@@ -350,6 +357,8 @@ RUN set -eu; \
 # kubeconform 0.8.0 (released 2026-06-04). Sums from the release's CHECKSUMS file,
 # which matches the GitHub asset digests:
 #   https://github.com/yannh/kubeconform/releases/download/v0.8.0/CHECKSUMS
+# RESIDUAL (#357): built with go1.26.3 and golang.org/x/text 0.37.0, findings of
+# the weekly scan; 0.8.0 is the newest release.
 ARG KUBECONFORM_VERSION=0.8.0
 ARG KUBECONFORM_SHA256_AMD64=9bc2bffbf71f261128533edaf912153948b7ff238f9a531ae6d34466ec287883
 ARG KUBECONFORM_SHA256_ARM64=1f53fc8e81258197a35e8603054162a5af1de8c5af13746c71ab680d9534ed87
@@ -428,6 +437,8 @@ RUN set -eu; \
 # jsonnetfmt), so no Go toolchain is built here. Sums from the release's
 # checksums.txt, which matches the GitHub asset digests:
 #   https://github.com/google/go-jsonnet/releases/download/v0.22.0/checksums.txt
+# RESIDUAL (#357): built with go1.24.13, a finding of the weekly scan; 0.22.0 is
+# the newest release.
 ARG JSONNET_VERSION=0.22.0
 ARG JSONNET_SHA256_AMD64=e87a93ea44e34da92c15636205c7f2240bf3ac92d00ccb855dbb4e7e03ea6941
 ARG JSONNET_SHA256_ARM64=3016b049254cb92548ba99304b6f44ec3795e6173f908e3ce3c5add57243fe20
@@ -469,6 +480,8 @@ RUN set -eu; \
 # s5cmd 2.3.0 (released 2024-12-16; the module needs 2.2.0 or later). Sums from the
 # release's s5cmd_checksums.txt:
 #   https://github.com/peak/s5cmd/releases/download/v2.3.0/s5cmd_checksums.txt
+# RESIDUAL (#357): built with go1.22.10, 27 findings of the weekly scan; 2.3.0 is
+# the newest release (none since 2024-12).
 ARG S5CMD_VERSION=2.3.0
 ARG S5CMD_SHA256_AMD64=de0fdbfa3aceae55e069ba81a0fc17b2026567637603734a387b2fca06c299b4
 ARG S5CMD_SHA256_ARM64=1439f0d00ecedcd2a2f1f2c6749bbb0152b2257bf5086f29646ec8ae38798e24
@@ -721,11 +734,13 @@ RUN NODE_EXTRA_CA_CERTS=/etc/ssl/certs/ca-certificates.crt npm install -g @sentr
 # missing hash. The amd64 install and `pip check` were run for real; the arm64
 # wheels were fetched with `pip download --require-hashes` but not executed.
 # Updated 2026-11-29 for the weekly scan (#357), mcp-atlassian unchanged: the same
-# compile (uv 0.11.6, plus --exclude-newer 2026-11-15 and the current pins as
+# compile, run with uv 0.11.6 this time (plus --exclude-newer 2026-11-15 and the current pins as
 # constraints so nothing else moved) with dnspython>=2.9.2, oauthlib>=4.0.1 and
 # setuptools>=78.1.1 added. Three pins changed: dnspython 2.9.0 -> 2.9.2, oauthlib
 # 4.0.0 -> 4.0.1, and setuptools 84.2.1 added (it replaces the setuptools 66.1.1
-# that bookworm's venv seeds; pip upgrades it in place). Hashes are the PyPI wheel
+# that bookworm's venv seeds; pip upgrades it in place). 84.2.1 ships no
+# pkg_resources; nothing in the venv imports it (checked in the built image, and
+# `mcp_atlassian` imports). Hashes are the PyPI wheel
 # digests. RESIDUAL: soupsieve stays 2.10; its fixed 4.x releases need Python
 # >= 3.11.5 and bookworm has 3.11.2.
 # To bump: change MCP_ATLASSIAN_VERSION to a release at least two weeks old,

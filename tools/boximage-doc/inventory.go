@@ -191,8 +191,8 @@ func Render(dockerfile []byte) (string, error) {
 
 	w("## Base image\n\n")
 	w("`%s`, pinned by digest `sha256:%s`.\n", inv.baseImage, inv.baseDigest)
-	w("It carries Node.js, npm and the Debian packages of the base itself, which change only when this digest is\n")
-	w("bumped.\n\n")
+	w("It carries Node.js and the Debian packages of the base itself, which change only when this digest is\n")
+	w("bumped. npm comes from its own pin (below).\n\n")
 
 	w("## Pinned tools and MCP servers\n\n")
 	w("| Tool | Version | Kind | Source | Checked by |\n|---|---|---|---|---|\n")
