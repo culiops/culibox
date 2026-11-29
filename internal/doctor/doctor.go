@@ -285,7 +285,7 @@ func Checks(in Input) []Result {
 	if err := in.Config.Validate(); err != nil {
 		return append(out, Result{Fail, "config", in.Source.String() + ": " + err.Error()})
 	}
-	out = append(out, Result{Pass, "config", in.Source.String()})
+	out = append(out, configRow(in))
 	out = append(out, checkConfigFileWarn(in)...)
 	out = append(out, checkExtraCA(in.Config, time.Now())...)
 	out = append(out, checkCredFile(in))
@@ -443,6 +443,19 @@ func rootStory(in Input, dir, goos string) string {
 		return " (moved from " + legacy + "; a link remains at the old path)"
 	}
 	return ""
+}
+
+// configRow is the config row once the config is valid. No file means sessions
+// run on the host tier (not contained), so it warns; a file that sets the host
+// default is noted, not warned, because the user chose it.
+func configRow(in Input) Result {
+	switch {
+	case in.Source.Default:
+		return Result{Warn, "config", "no config file: sessions run on the host tier (not contained). Run culibox init."}
+	case in.Config.DefaultRuntime == config.RuntimeHost:
+		return Result{Info, "config", in.Source.String() + ": default tier is host (not contained)"}
+	}
+	return Result{Pass, "config", in.Source.String()}
 }
 
 func checkAuth(c config.Config, dataDir string) Result {
