@@ -305,3 +305,17 @@ test("boxLoginNow reads the stored choice and the account list", () => {
   box.localStorage = { getItem() { throw new Error("denied"); } };
   assert.deepStrictEqual(JSON.parse(JSON.stringify(box.boxLoginNow(claude))), { account: "default", state: "none" });
 });
+
+test("everything the component draws sits in one .boxlogin root: the store form, its read error and the paste form (the styles are scoped to it)", async () => {
+  for (const [over, probe] of [
+    [{ storeState: { initialized: false }, server: { initialized: false } }, ".storecreate"],
+    [{ storeState: { initialized: false }, refreshOK: false }, ".ent-err"],
+    [{}, "input"],
+  ]) {
+    const box = page(over);
+    const host = await mounted(box, {});
+    assert.strictEqual(host.children.length, 1, probe);
+    assert.strictEqual(host.children[0].className, "boxlogin", probe);
+    assert.ok(all(host.children[0], probe).length >= 1, probe + " is inside the root");
+  }
+});

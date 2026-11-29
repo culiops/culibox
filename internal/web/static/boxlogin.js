@@ -187,13 +187,19 @@ async function boxLoginMount(host, opts) {
     if (!(await credRefreshView())) {
       const bad = boxLoginEl("div", "ent-err", "Could not read the encrypted store's details. Close this and try again.");
       bad.setAttribute("role", "alert");
-      host.replaceChildren(bad);
+      const root = boxLoginEl("div", "boxlogin");
+      root.appendChild(bad);
+      host.replaceChildren(root);
       return;
     }
     // onDone re-reads the store first (credRefreshView is what updates storeState), as the other store forms do, so the
     // re-mount sees the store that now exists and goes straight to the paste field.
     const made = async () => { await credRefreshView(); return boxLoginMount(host, o); };
-    host.replaceChildren(credStoreCreateNode(made, false, BOX_LOGIN_STORE_LEAD, true));
+    // Everything the component draws sits in one .boxlogin root: its styles (app.css) are scoped to it, not to the host, so the
+    // store form looks the same wherever it opens (the Credentials rules are scoped to Credentials).
+    const root = boxLoginEl("div", "boxlogin");
+    root.appendChild(credStoreCreateNode(made, false, BOX_LOGIN_STORE_LEAD, true));
+    host.replaceChildren(root);
     return;
   }
   const inp = document.createElement("input");

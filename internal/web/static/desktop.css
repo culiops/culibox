@@ -4867,6 +4867,10 @@
   #page-host > #settings-modal.as-page > #cred-drawer > #cred-drawer-body .storecreate .btn { justify-self: start; height: 32px; padding: 0 12px; border: 0; }
   /* Create the encrypted store is a secondary here: the foot's Save is the view's primary. */
   #page-host > #settings-modal.as-page > #cred-drawer > #cred-drawer-body .storecreate .btn:where(:not(.pri)) { background: var(--line); color: var(--fg); font-weight: 500; }
+  /* The token paste's store form (boxlogin.js) wears the same card wherever it opens: the drawer's rules above are scoped to the drawer. */
+  .boxlogin .storecreate { margin-top: 8px; padding: 14px; border: 0; border-radius: var(--r-card); background: var(--raise); }
+  .boxlogin .storecreate .btn { height: 32px; padding: 0 12px; border: 0; }
+  .boxlogin .storecreate .btn:where(:not(.pri)) { background: var(--line); color: var(--fg); font-weight: 500; }
   /* The foot's buttons are the kit footer's (named in the .dft .btn rule above: 28px, 0 12px, --t-md, 500). What stays here is the
      drawer's own look for Cancel: no fill until hovered. */
   #page-host > #settings-modal.as-page > #cred-drawer > #cred-drawer-foot > .btn:nth-last-child(2):where(:not(.pri)) { background: transparent; }

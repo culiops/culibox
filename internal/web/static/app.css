@@ -1768,6 +1768,15 @@
     .acct-token > .boxlogin { flex: 1 1 100%; min-width: 0; }
     .boxlogin .ent-err { margin: 6px 0 0; color: var(--danger); font-size: 11.5px; overflow-wrap: anywhere; }
     .boxlogin .ent-err:empty { display: none; }
+    /* Its store form (credStoreCreateNode) when there is no encrypted store yet: the Credentials rules for it are scoped to
+       #creds / #cred-drawer, so they are mirrored here, scoped to the component. */
+    .boxlogin .storecreate { display: flex; flex-direction: column; gap: 10px; padding: 12px 14px; border: 1px solid var(--warn); background: var(--warn-bg); min-width: 0; margin-top: 8px; }
+    .boxlogin .storecreate .lead { margin: 0; font-weight: 500; }
+    .boxlogin .storecreate .hint { margin: 0; }
+    .boxlogin .storecreate .fcol { min-width: 0; }
+    .boxlogin .storecreate .fld { width: 100%; box-sizing: border-box; min-width: 0; }
+    .boxlogin .storecreate .ent-err { margin: 0; }
+    .boxlogin .storecreate .btn { align-self: flex-start; }
     /* --- font sizes (now a settings tab) ---------------------------------- */
     /* One row per surface: a fixed label column so the four steppers line up,
        the stepper, then a sample that takes the rest. The sample does not wrap —
