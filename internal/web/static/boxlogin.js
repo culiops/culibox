@@ -104,6 +104,20 @@ function boxLoginRememberWrite(profileName, account) {
   } catch (_) { /* storage off: the account is simply not remembered */ }
 }
 
+// boxLoginGuard: Enter inside the component is the component's own and goes no further. It opens inside other forms (New session's
+// <form id=spawn>): an Enter that bubbled out would submit that form, or reach the dialog's Start shortcut (Ctrl/Cmd+Enter), and start
+// a session while a token is being pasted or the store made. The root listener runs after the fields' own handlers (bubble order), so
+// the token field's Enter still saves. A button keeps its own Enter (it activates on keydown; it is type=button, so it submits nothing).
+function boxLoginGuard(root) {
+  root.addEventListener("keydown", (e) => {
+    if (e.key !== "Enter") return;
+    if (e.target && e.target.tagName === "BUTTON") return;
+    e.preventDefault();
+    e.stopPropagation();
+  });
+  return root;
+}
+
 function boxLoginFind(name) {
   return (Array.isArray(accountsCache) ? accountsCache : []).find((x) => !!x && x.name === name) || null;
 }
@@ -187,7 +201,7 @@ async function boxLoginMount(host, opts) {
     if (!(await credRefreshView())) {
       const bad = boxLoginEl("div", "ent-err", "Could not read the encrypted store's details. Close this and try again.");
       bad.setAttribute("role", "alert");
-      const root = boxLoginEl("div", "boxlogin");
+      const root = boxLoginGuard(boxLoginEl("div", "boxlogin"));
       root.appendChild(bad);
       host.replaceChildren(root);
       return;
@@ -197,7 +211,7 @@ async function boxLoginMount(host, opts) {
     const made = async () => { await credRefreshView(); return boxLoginMount(host, o); };
     // Everything the component draws sits in one .boxlogin root: its styles (app.css) are scoped to it, not to the host, so the
     // store form looks the same wherever it opens (the Credentials rules are scoped to Credentials).
-    const root = boxLoginEl("div", "boxlogin");
+    const root = boxLoginGuard(boxLoginEl("div", "boxlogin"));
     root.appendChild(credStoreCreateNode(made, false, BOX_LOGIN_STORE_LEAD, true));
     host.replaceChildren(root);
     return;
@@ -226,7 +240,7 @@ async function boxLoginMount(host, opts) {
     cancel.onclick = () => { inp.value = ""; o.onCancel(); };
     row.appendChild(cancel);
   }
-  const box = boxLoginEl("div", "boxlogin");
+  const box = boxLoginGuard(boxLoginEl("div", "boxlogin"));
   box.append(boxLoginHelpNode(), row, err);
   host.replaceChildren(box);
 }

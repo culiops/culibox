@@ -7,7 +7,7 @@ const assert = require("node:assert");
 const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
-const { Node, Text } = require("./fakedom.js");
+const { Node, Text, EvNode } = require("./fakedom.js");
 
 const STATIC = path.join(__dirname, "..", "static");
 const accountsJs = require("../static/accounts.js");
@@ -20,7 +20,7 @@ const DEFAULT = { name: "default", default: true, login_state: "logged_in" };
 // One page. `script` maps "METHOD path" to a result or a function (a thrown value rejects); an unlisted call answers null.
 function page(over) {
   const doc = { activeElement: null };
-  doc.createElement = (t) => new Node(t, doc);
+  doc.createElement = (t) => new EvNode(t, doc); // EvNode: the component's root takes a keydown listener
   doc.createTextNode = (t) => new Text(t);
   const ls = {};
   const box = {
@@ -318,4 +318,119 @@ test("everything the component draws sits in one .boxlogin root: the store form,
     assert.strictEqual(host.children[0].className, "boxlogin", probe);
     assert.ok(all(host.children[0], probe).length >= 1, probe + " is inside the root");
   }
+});
+
+// Enter inside the component never leaves it: it opens inside <form id=spawn>, where an Enter that bubbled would submit the form or reach
+// the dialog's Start shortcut. The component's own Enter (the token field saving) still works.
+function evPage(over) {
+  const doc = { activeElement: null };
+  doc.createElement = (t) => new EvNode(t, doc);
+  doc.createTextNode = (t) => new Text(t);
+  return page(Object.assign({
+    document: doc,
+    credStoreCreateNode: () => {
+      const n = doc.createElement("div");
+      n.className = "storecreate";
+      n.appendChild(Object.assign(doc.createElement("input"), { type: "password" }));
+      const b = doc.createElement("button");
+      b.textContent = "Create the encrypted store";
+      n.appendChild(b);
+      return n;
+    },
+  }, over));
+}
+const key = (target, over) => {
+  const e = Object.assign({ type: "keydown", key: "Enter", bubbles: true, target }, over);
+  const reached = [];
+  // the dialog's Start shortcut sits on an ancestor of the host (<form id=spawn>)
+  let top = target;
+  while (top.parent) top = top.parent;
+  top.addEventListener("keydown", () => reached.push(1));
+  target.dispatchEvent(e);
+  return { e, reached };
+};
+
+test("Enter in the token field saves (once per press) and goes no further, with or without Ctrl/Cmd", async () => {
+  const box = evPage({ script: { ["PUT /api/store/values/" + ID]: null } });
+  const form = box.document.createElement("form");
+  const host = box.document.createElement("div");
+  form.appendChild(host);
+  await box.boxLoginMount(host, {});
+  let saves = 0;
+  const save = button(host, "Save token");
+  const own = save.onclick;
+  save.onclick = (...a) => { saves++; return own(...a); };
+  for (const mod of [{}, { ctrlKey: true }, { metaKey: true }]) {
+    field(host).value = "";
+    const { e, reached } = key(field(host), mod);
+    assert.strictEqual(e.defaultPrevented, true);
+    assert.strictEqual(e.propagationStopped, true);
+    assert.strictEqual(reached.length, 0, "the form never sees it");
+  }
+  assert.strictEqual(saves, 3, "the field's own Enter handler still ran (Save clicked each time)");
+  await tick();
+});
+
+test("Enter in a store-form input is prevented and stopped; a button keeps its own Enter", async () => {
+  const box = evPage({ storeState: { initialized: false }, server: { initialized: false } });
+  const host = box.document.createElement("div");
+  await box.boxLoginMount(host, {});
+  const inp = field(host);
+  for (const mod of [{}, { ctrlKey: true }]) {
+    const { e, reached } = key(inp, mod);
+    assert.strictEqual(e.defaultPrevented, true);
+    assert.strictEqual(e.propagationStopped, true);
+    assert.strictEqual(reached.length, 0);
+  }
+  const btn = all(host, "button")[0];
+  btn.tagName = "BUTTON"; // the fake Node has no tagName; a real element does
+  const { e } = key(btn, {});
+  assert.strictEqual(e.defaultPrevented, false, "a button's Enter activates it");
+  assert.strictEqual(key(inp, { key: "a" }).e.defaultPrevented, false, "other keys are untouched");
+});
+
+test("Ctrl/Cmd+Enter inside the paste host (New session) never reaches the dialog's Start shortcut", async () => {
+  // The real shortcut listener, cut out of app.js, on a fake <form id=spawn> that holds the real component.
+  const app = fs.readFileSync(path.join(STATIC, "app.js"), "utf8");
+  const at = app.indexOf('$("spawn").addEventListener("keydown"');
+  assert.ok(at > 0, "the Start shortcut listener");
+  const handler = app.slice(app.indexOf("(e) =>", at), app.indexOf("\n  });", at) + 5).replace(/\)\s*;?\s*$/, "").replace(/\}\s*$/, "}");
+  const box = evPage({ script: { ["PUT /api/store/values/" + ID]: null } });
+  const spawn = box.document.createElement("form");
+  const host = box.document.createElement("div");
+  host.id = "spawn-acct-paste";
+  spawn.appendChild(host);
+  const started = [];
+  spawn.requestSubmit = () => started.push(1);
+  const ctx = vm.createContext({ $: () => spawn, isSubmitHotkey: (e) => e.key === "Enter" && (e.ctrlKey || e.metaKey), IS_MAC: false });
+  const shortcut = vm.runInContext("(" + handler + ")", ctx);
+  spawn.addEventListener("keydown", (e) => shortcut.call(spawn, e));
+  // control: the shortcut does start from a plain field of the form
+  const plain = box.document.createElement("input");
+  spawn.appendChild(plain);
+  plain.dispatchEvent({ type: "keydown", key: "Enter", ctrlKey: true, bubbles: true });
+  assert.strictEqual(started.length, 1, "control: the form's own fields still start a session");
+  started.length = 0;
+  await box.boxLoginMount(host, {});
+  field(host).value = "";
+  for (const mod of [{ ctrlKey: true }, { metaKey: true }, {}]) field(host).dispatchEvent(Object.assign({ type: "keydown", key: "Enter", bubbles: true }, mod));
+  assert.strictEqual(started.length, 0, "no session starts from the token field");
+  await tick();
+});
+
+test("every .boxlogin root the component draws guards Enter: the paste form, the store form and the store read error", async () => {
+  const roots = [];
+  for (const over of [{}, { storeState: { initialized: false }, server: { initialized: false } }, { storeState: { initialized: false }, refreshOK: false }]) {
+    const box = evPage(over);
+    const host = box.document.createElement("div");
+    await box.boxLoginMount(host, {});
+    const root = all(host, "div").find((d) => d.className === "boxlogin");
+    assert.ok(root, "a .boxlogin root");
+    const { e, reached } = key(root.children[0], {});
+    assert.strictEqual(e.defaultPrevented, true);
+    assert.strictEqual(e.propagationStopped, true);
+    assert.strictEqual(reached.length, 0);
+    roots.push(root);
+  }
+  assert.strictEqual(roots.length, 3);
 });

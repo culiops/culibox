@@ -112,7 +112,7 @@ class Node {
 class EvNode extends Node {
   constructor(tag, doc) { super(tag, doc); this.ev = {}; }
   // Listeners run in the order added, after the element's own on<type> handler; the event gets target / currentTarget and a
-  // preventDefault that sets defaultPrevented. It does not bubble unless the event says so. Returns false when prevented.
+  // preventDefault that sets defaultPrevented, and a stopPropagation that sets propagationStopped (which ends the bubbling). It does not bubble unless the event says so. Returns false when prevented.
   addEventListener(type, fn) { (this.ev[type] = this.ev[type] || []).push(fn); }
   removeEventListener(type, fn) { this.ev[type] = (this.ev[type] || []).filter((f) => f !== fn); }
   dispatchEvent(e) {
@@ -120,9 +120,10 @@ class EvNode extends Node {
     e.currentTarget = this;
     if (!e.preventDefault) e.preventDefault = function () { this.defaultPrevented = true; };
     e.defaultPrevented = !!e.defaultPrevented;
+    if (!e.stopPropagation) e.stopPropagation = function () { this.propagationStopped = true; };
     if (typeof this["on" + e.type] === "function") this["on" + e.type](e);
     for (const fn of [...(this.ev[e.type] || [])]) fn(e);
-    if (e.bubbles && this.parent instanceof EvNode) this.parent.dispatchEvent(e);
+    if (e.bubbles && !e.propagationStopped && this.parent instanceof EvNode) this.parent.dispatchEvent(e);
     return !e.defaultPrevented;
   }
 }
