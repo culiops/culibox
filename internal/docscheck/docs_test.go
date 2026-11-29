@@ -1,6 +1,7 @@
 package docscheck
 
 import (
+	"bytes"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -143,6 +144,9 @@ func TestInboundAnchorsResolve(t *testing.T) {
 		b, e := os.ReadFile(p)
 		if e != nil {
 			return e
+		}
+		if !bytes.Contains(b, []byte(".md#")) {
+			return nil
 		}
 		for _, m := range inboundRE.FindAllStringSubmatch(string(b), -1) {
 			name, anchor := m[1], m[2]
@@ -291,7 +295,6 @@ func TestReadmeGlossesAndSharpEdge(t *testing.T) {
 	firstUse(t, r, "write window", "unless you grant a write window, a time-limited write grant you approve")
 	firstUse(t, r, "profile", "a profile (a saved session setup) can widen it")
 	firstUse(t, r, "tier", "host tier (the agent runs as you, outside any box)")
-	// [verify against batch D after it merges]
 	const edge = "`culibox init` writes a config that makes boxes the default; do not start `culibox serve` before init finishes, and do not skip through setup like you are accepting cookie banners."
 	if !strings.Contains(r, edge) {
 		t.Error("line 48 clause not replaced as pinned (rulings 2)")
@@ -553,22 +556,32 @@ func initSource(t *testing.T) string {
 func TestInitDocsMatchCode(t *testing.T) {
 	code := initSource(t)
 	sec := section(t, rd(t, installMD), 3, "What `culibox init` asks")
-	// the step names are the u.begin titles, one table row each
-	var titles []string
-	for _, m := range regexp.MustCompile(`u\.begin\("([^"]+)"\)`).FindAllStringSubmatch(code, -1) {
-		titles = append(titles, m[1])
-	}
 	rows := tableRows(sec)
-	if m := regexp.MustCompile(`initSteps\s*=\s*(\d+)`).FindStringSubmatch(code); m == nil || strconv.Itoa(len(rows)) != m[1] || len(titles) != len(rows) {
-		t.Fatalf("init has %d begin() calls, the table has %d rows", len(titles), len(rows))
+	if m := regexp.MustCompile(`initSteps\s*=\s*(\d+)`).FindStringSubmatch(code); m == nil || strconv.Itoa(len(rows)) != m[1] {
+		t.Fatalf("init has initSteps=%v, the table has %d rows", m, len(rows))
 	}
-	for _, title := range titles {
-		found := false
-		for _, r := range rows {
-			found = found || strings.HasPrefix(strings.ToLower(r[0]), strings.ToLower(title))
+	// The order the steps run in is the order of the step calls in runInit
+	// (`initXxxStep(u, ...)`, the first argument being the UI). Each step
+	// function opens with u.begin("<title>"): that title is the table row's
+	// first cell, so the rows must follow the call order. initLinkAccount also
+	// takes u but is not a numbered step: it never calls begin, and is skipped.
+	body := code[strings.Index(code, "func runInit("):]
+	body = body[:strings.Index(body, "\n}\n")]
+	var titles []string
+	for _, c := range regexp.MustCompile(`\b(init\w+Step)\(u,`).FindAllStringSubmatch(body, -1) {
+		fn := code[strings.Index(code, "func "+c[1]+"("):]
+		b := regexp.MustCompile(`u\.begin\("([^"]+)"\)`).FindStringSubmatch(fn)
+		if b == nil {
+			t.Fatalf("%s has no u.begin title", c[1])
 		}
-		if !found {
-			t.Errorf("init step %q has no table row", title)
+		titles = append(titles, b[1])
+	}
+	if len(titles) != len(rows) {
+		t.Fatalf("runInit calls %d step functions (%v), the table has %d rows", len(titles), titles, len(rows))
+	}
+	for i, title := range titles {
+		if !strings.HasPrefix(strings.ToLower(rows[i][0]), strings.ToLower(title)) {
+			t.Errorf("row %d is %q, but init's step %d is %q: the table must follow the order the steps run", i+1, rows[i][0], i+1, title)
 		}
 	}
 	// prompts and sentences the table quotes; each must be in the code as printed
