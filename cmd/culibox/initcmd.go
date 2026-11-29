@@ -20,6 +20,7 @@ import (
 	"github.com/culiops/culibox/internal/config"
 	"github.com/culiops/culibox/internal/doctor"
 	"github.com/culiops/culibox/internal/secretstore"
+	"github.com/culiops/culibox/internal/upgradebackup"
 )
 
 // initSteps is the number of steps `culibox init` prints in "step N/8".
@@ -49,6 +50,7 @@ type initDeps struct {
 	shareApply    func(cfg config.Config, cfgFiles []string, dataDir string, force bool, w io.Writer) int           // `culibox box share apply [-force]`
 	doctor        func(cfg config.Config, src config.Source, cfgFiles []string, w io.Writer) (int, []doctor.Result) // the FAIL rows too, redacted as printed
 	newKeeper     func(dataDir string) secretstore.Keeper
+	stamp         func(dataDir string) error // records this build in a data root init created
 }
 
 // realInitDeps wires init to this machine; home is the user's home, as main
@@ -100,6 +102,7 @@ func realInitDeps(home string) initDeps {
 			return initDoctor(cfg, src, cfgFiles, home, w)
 		},
 		newKeeper: func(dataDir string) secretstore.Keeper { return newKeeper(dataDir) },
+		stamp:     func(dir string) error { return upgradebackup.WriteStamp(dir, version, buildCommit()) },
 	}
 }
 
@@ -268,7 +271,7 @@ func runInit(a cliArgs, home string, in io.Reader, inTTY bool, out io.Writer, d 
 	if !initDepsStep(u, cfg, d) {
 		return 1
 	}
-	dataDir, ok := initDataRootStep(u, cfg, src, home)
+	dataDir, ok := initDataRootStep(u, cfg, src, home, d)
 	if !ok {
 		return 1
 	}
@@ -307,8 +310,9 @@ func runInit(a cliArgs, home string, in io.Reader, inTTY bool, out io.Writer, d 
 
 // initDataRootStep is step 2: the data root, resolved exactly as the other
 // commands do (config.Resolve picked it; cfg.DataDir is where it points),
-// created 0700 when absent. It returns the absolute data dir.
-func initDataRootStep(u *initUI, cfg config.Config, src config.Source, home string) (string, bool) {
+// created 0700 when absent and then stamped with this build, so the first serve
+// makes no upgrade backup of an empty root. It returns the absolute data dir.
+func initDataRootStep(u *initUI, cfg config.Config, src config.Source, home string, d initDeps) (string, bool) {
 	u.begin("data root")
 	dataDir, err := filepath.Abs(cfg.ResolvedDataDir(home))
 	if err != nil {
@@ -331,6 +335,9 @@ func initDataRootStep(u *initUI, cfg config.Config, src config.Source, home stri
 	if err := os.MkdirAll(dataDir, 0o700); err != nil {
 		u.stopped(fmt.Sprintf("%s cannot be created (%v); create it with `mkdir -p -m 700 %s`, then run culibox init again", dataDir, err, dataDir))
 		return "", false
+	}
+	if err := d.stamp(dataDir); err != nil {
+		u.say("could not record this version in %s (%v); the first culibox serve then saves a backup copy of the data root, which is harmless", dataDir, err)
 	}
 	u.say("created %s (%s)", dataDir, why)
 	u.done()

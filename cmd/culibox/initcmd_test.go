@@ -20,11 +20,13 @@ import (
 // whose run records its calls. A recorded run can install a name (install), as
 // a real `brew install` would.
 type fakeInit struct {
-	have    map[string]bool
-	runs    [][]string
-	runErr  error
-	install map[string]string // "brew install colima" -> name that becomes found
-	env     map[string]string
+	have     map[string]bool
+	runs     [][]string
+	runErr   error
+	install  map[string]string // "brew install colima" -> name that becomes found
+	env      map[string]string
+	stamped  []string // data roots init stamped
+	stampErr error
 }
 
 func (f *fakeInit) deps(goos string) initDeps {
@@ -64,6 +66,10 @@ func (f *fakeInit) deps(goos string) initDeps {
 		vmStopped:  func(config.Config, string) bool { return false },
 		shareApply: func(config.Config, []string, string, bool, io.Writer) int { return 0 },
 		doctor:     func(config.Config, config.Source, []string, io.Writer) (int, []doctor.Result) { return 0, nil },
+		stamp: func(dir string) error {
+			f.stamped = append(f.stamped, dir)
+			return f.stampErr
+		},
 	}
 }
 
@@ -614,11 +620,43 @@ func TestInitStopsAtDepsWithExit1(t *testing.T) {
 
 func TestRealInitDepsAreWired(t *testing.T) {
 	d := realInitDeps(t.TempDir())
-	if d.vmSetUp == nil || d.boxReady == nil || d.boxSetup == nil || d.shareAdd == nil || d.shareState == nil || d.shareApply == nil || d.vmStopped == nil || d.doctor == nil || d.newKeeper == nil {
+	if d.vmSetUp == nil || d.boxReady == nil || d.boxSetup == nil || d.shareAdd == nil || d.shareState == nil || d.shareApply == nil || d.vmStopped == nil || d.doctor == nil || d.newKeeper == nil || d.stamp == nil {
 		t.Fatal("every seam must be wired")
 	}
 	if d.goos == "" || d.getenv == nil || d.lookPath == nil || d.run == nil || d.readSecret == nil || d.hostSize == nil || d.macOSMajor == nil || d.osRelease == nil {
 		t.Fatal("real seams missing")
+	}
+}
+
+func TestInitDataRootStampsOnlyWhatItCreated(t *testing.T) {
+	home := initHome(t)
+	root := filepath.Join(home, ".local", "share", "culibox")
+	f := &fakeInit{have: allHave("abduco", "docker", "claude")}
+	var out bytes.Buffer
+	if code := runInit(cliArgs{Cmd: "init"}, home, strings.NewReader(wsAnswer+initRest), true, &out, f.deps("linux")); code != 0 {
+		t.Fatalf("exit %d: %s", code, out.String())
+	}
+	if len(f.stamped) != 1 || f.stamped[0] != root {
+		t.Fatalf("a created root is stamped once: %v", f.stamped)
+	}
+	f2 := &fakeInit{have: allHave("abduco", "docker", "claude")}
+	out.Reset()
+	// The root exists now; step 3 then stops on end of input, which is fine: step 2 already ran.
+	runInit(cliArgs{Cmd: "init"}, home, strings.NewReader(""), true, &out, f2.deps("linux"))
+	if len(f2.stamped) != 0 {
+		t.Fatalf("an existing root keeps serve's own rule: %v", f2.stamped)
+	}
+}
+
+func TestInitDataRootStampFailureGoesOn(t *testing.T) {
+	home := initHome(t)
+	f := &fakeInit{have: allHave("abduco", "docker", "claude"), stampErr: errors.New("disk full")}
+	var out bytes.Buffer
+	if code := runInit(cliArgs{Cmd: "init"}, home, strings.NewReader(wsAnswer+initRest), true, &out, f.deps("linux")); code != 0 {
+		t.Fatalf("a stamp failure must not stop init: %d %s", code, out.String())
+	}
+	if !strings.Contains(out.String(), "could not record this version in") || !strings.Contains(out.String(), "disk full") {
+		t.Fatal(out.String())
 	}
 }
 
