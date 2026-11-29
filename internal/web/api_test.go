@@ -128,6 +128,32 @@ func TestAPI_ForwardsLogin(t *testing.T) {
 	}
 }
 
+func TestAPI_LoginTakesNoFolder(t *testing.T) {
+	svc := &mockSvc{spawnInfo: session.Info{ID: "x"}}
+	a := &API{Sessions: svc, DefaultCwd: "/home/u/work", ProfileCwd: func(string) string { return "/home/u/repo" }}
+	post := func(body string) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		a.handleSessions(rec, httptest.NewRequest("POST", "/api/sessions", strings.NewReader(body)))
+		return rec
+	}
+	if rec := post(`{"agent":"claude","account":"work","login":true,"cwd":""}`); rec.Code != 201 || svc.spawnedCwd != "" {
+		t.Fatalf("login: code %d cwd %q, want 201 and no folder from the profile or the default", rec.Code, svc.spawnedCwd)
+	}
+	for _, body := range []string{
+		`{"agent":"claude","account":"work","login":true,"cwd":"/home/u/repo"}`,
+		`{"agent":"claude","account":"work","login":true,"add_root":true}`,
+	} {
+		svc.spawnedCwd, svc.spawnedLogin = "unset", false
+		rec := post(body)
+		if rec.Code != 400 || !strings.Contains(rec.Body.String(), "a login session runs in its account's own folder") || svc.spawnedLogin {
+			t.Fatalf("%s: code %d body %s", body, rec.Code, rec.Body.String())
+		}
+	}
+	if post(`{"agent":"claude"}`); svc.spawnedCwd != "/home/u/repo" {
+		t.Fatalf("a normal spawn still gets the profile's folder: %q", svc.spawnedCwd)
+	}
+}
+
 // Account refusals name only what the caller just chose, so they are shown
 // instead of the generic "could not start session".
 func TestAPI_SpawnAccountRefusalsAreShown(t *testing.T) {
