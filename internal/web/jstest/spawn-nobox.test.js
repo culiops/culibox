@@ -250,6 +250,21 @@ test("submit: a blocked Spawn never posts and says why; the containment refusal 
   assert.match(submit.slice(submit.indexOf("} finally {")), /syncSpawnGate\(\)/);
 });
 
+test("submit: a refusal that names your input stays in the dialog on the desktop, with the form as it was", () => {
+  const arm = submit.slice(submit.indexOf("spawnRefusedNamesInput(e.status, e.code)"), submit.indexOf("} else {", submit.indexOf("spawnRefusedNamesInput(e.status, e.code)")));
+  assert.ok(arm.length > 0, "the arm exists");
+  assert.match(arm, /drawerDesktop\(\)/, "the phone keeps its toast for these (F4: no new phone behaviour)");
+  assert.match(arm, /setDialogError\("spawn-modal", spawnUnavailMsg\)/);
+  assert.match(arm, /spawnInputRefusalLine\(e\.code, e\.message\)/);
+  assert.ok(!arm.includes("closeSpawn()") && !arm.includes("showToast"));
+  assert.ok(submit.indexOf("spawnRefusedNamesInput(") < submit.indexOf('showToast("Spawn failed: "'), "before the toast fallback");
+});
+
+test("restart: a box_unavailable refusal is said in the page's plain words", () => {
+  const fn = APP.slice(APP.indexOf("async function restartSessionRun"), APP.indexOf("restartedByMe.add(s.id)"));
+  assert.match(fn, /spawnRefusedBoxUnavailable\(res\.status, code\)[\s\S]*spawnBoxRefusalLine\(\{ message: msg,/);
+});
+
 test("the dialog has the block, above the fields, and the no-layer red 'cannot be boxed' warning is not drawn on the desktop", () => {
   assert.match(HTML, /<div class="span2" id="spawn-nobox" role="status" hidden><\/div>/);
   assert.ok(HTML.indexOf('id="spawn-nobox"') < HTML.indexOf('id="spawn-ws-row"'));

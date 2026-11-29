@@ -2269,7 +2269,9 @@ async function restartSessionRun(s) {
     // (refreshStore) is where the passphrase goes. 503 store_unavailable = the
     // Keychain failed: its message names the fix, and there is nothing to type.
     const named = (res.status === 400 || res.status === 423 || spawnRefusedUnavailable(res.status, code)) && msg;
-    showToast(named ? "Restart failed: " + msg : actionFailText("restart", res.status), { error: true });
+    // A box refusal is said in the page's plain words (the same line the dialog shows); boxNextStep arrives with the next-step task.
+    const shown = spawnRefusedBoxUnavailable(res.status, code) ? spawnBoxRefusalLine({ message: msg, metaLoaded, boxRuntime, boxUnavailableReason, boxDaemonReason, boxNextStep: "" }) : msg;
+    showToast(named ? "Restart failed: " + shown : actionFailText("restart", res.status), { error: true });
     if (res.status === 423) refreshStore();
     await refreshSessions();
     return;
@@ -7404,6 +7406,12 @@ $("spawn").addEventListener("submit", async (ev) => {
       spawnUnavailMsg = spawnBoxRefusalLine({ message: e.message, metaLoaded, boxRuntime, boxUnavailableReason, boxDaemonReason });
       setDialogError("spawn-modal", spawnUnavailMsg);
       refreshBoxMeta().then(syncSpawnPreview); // the reason may have changed since the page loaded; the block follows it
+    } else if (spawnRefusedNamesInput(e.status, e.code) && drawerDesktop()) {
+      // A refusal about the folder, account or program the user chose (a copy folder, a profile setting a box cannot honour, an
+      // account with no token, a program that is not installed): the dialog stays open with the form as it was so the choice can
+      // change. The phone keeps its toast (F4).
+      spawnUnavailMsg = spawnInputRefusalLine(e.code, e.message);
+      setDialogError("spawn-modal", spawnUnavailMsg);
     } else {
       closeSpawn();
       spawnPromptDraft = draft; // reopening New session restores it
