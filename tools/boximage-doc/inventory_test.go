@@ -58,8 +58,8 @@ func TestRenderListsPinsAndPackages(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, want := range []string{
-		"| kubectl | 1.37.1 |",
-		"dc26ae92c9fb15cf6b1d63e20f0944b2efe0f115b20e00be48fb23fceb061c54",
+		"| kubectl | 1.37.2 |",
+		"873f586f3794f52281bd039bf02c048a0be08fde619338f9941bad1eb6b34530",
 		"`gcc`", "`libc6-dev`", "`chromium`", "`zsh`", "`git`",
 		"| `playwright` |",
 		"CGO_ENABLED=1 go test -race",

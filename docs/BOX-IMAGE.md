@@ -8,34 +8,35 @@ test fails when the two drift apart.
 
 ## Base image
 
-`node:24-bookworm-slim`, pinned by digest `sha256:dc26ae92c9fb15cf6b1d63e20f0944b2efe0f115b20e00be48fb23fceb061c54`.
-It carries Node.js, npm and the Debian packages of the base itself, which change only when this digest is
-bumped.
+`node:24-bookworm-slim`, pinned by digest `sha256:873f586f3794f52281bd039bf02c048a0be08fde619338f9941bad1eb6b34530`.
+It carries Node.js and the Debian packages of the base itself, which change only when this digest is
+bumped. npm comes from its own pin (below).
 
 ## Pinned tools and MCP servers
 
 | Tool | Version | Kind | Source | Checked by |
 |---|---|---|---|---|
 | abduco | 0.6 | tool | github.com/martanne/abduco release tarball | sha256, pinned; built from source in a separate stage, only the binary is copied |
-| aws (AWS CLI v2) | 2.38.1 | tool | awscli.amazonaws.com | sha256 per arch, pinned |
-| terraform | 1.16.6 | tool | releases.hashicorp.com | sha256 per arch, pinned, taken from HashiCorp's signed SHA256SUMS |
+| aws (AWS CLI v2) | 2.40.3 | tool | awscli.amazonaws.com | sha256 per arch, pinned |
+| terraform | 1.17.2 | tool | releases.hashicorp.com | sha256 per arch, pinned, taken from HashiCorp's signed SHA256SUMS |
 | go | 1.26.11 | tool | go.dev/dl | sha256 per arch, pinned |
+| npm (replaces the base image's) | 11.21.2 | tool | npm registry | version pin only: npm checks the registry's integrity, no hash is pinned here; its dependencies are bundled in the package, nothing else resolves |
 | @playwright/mcp (with Debian chromium) | 0.0.83 | MCP server | npm registry | version pin only: npm checks the registry's integrity, no hash is pinned here, and its dependencies resolve at build time |
-| kubectl | 1.37.1 | tool | dl.k8s.io | sha256 per arch, pinned |
-| helm | 4.3.0 | tool | get.helm.sh | sha256 per arch, pinned |
+| kubectl | 1.37.2 | tool | dl.k8s.io | sha256 per arch, pinned |
+| helm | 4.3.2 | tool | get.helm.sh | sha256 per arch, pinned |
 | kubeconform | 0.8.0 | tool | github.com/yannh/kubeconform releases | sha256 per arch, pinned |
-| stern | 1.34.0 | tool | github.com/stern/stern releases | sha256 per arch, pinned |
-| yq | 4.54.1 | tool | github.com/mikefarah/yq releases | sha256 per arch, pinned |
+| stern | 1.35.0 | tool | github.com/stern/stern releases | sha256 per arch, pinned |
+| yq | 4.54.3 | tool | github.com/mikefarah/yq releases | sha256 per arch, pinned |
 | shellcheck | 0.11.0 | tool | github.com/koalaman/shellcheck releases | sha256 per arch, pinned (GitHub asset digest) |
 | jsonnet, jsonnetfmt | 0.22.0 | tool | github.com/google/go-jsonnet releases | sha256 per arch, pinned |
 | duckdb | 2.0.0 | tool | github.com/duckdb/duckdb releases | sha256 per arch, pinned (GitHub asset digest) |
 | s5cmd | 2.3.0 | tool | github.com/peak/s5cmd releases | sha256 per arch, pinned |
-| tflint | 0.64.0 | tool | github.com/terraform-linters/tflint releases | sha256 per arch, pinned |
-| tflint-ruleset-aws | 0.49.0 | tool | github.com/terraform-linters/tflint-ruleset-aws releases | sha256 per arch, pinned |
+| tflint | 0.66.0 | tool | github.com/terraform-linters/tflint releases | sha256 per arch, pinned |
+| tflint-ruleset-aws | 0.50.0 | tool | github.com/terraform-linters/tflint-ruleset-aws releases | sha256 per arch, pinned |
 | tfenv | 3.2.2 | tool | github.com/tfutils/tfenv source tarball | sha256, pinned; `tfenv install` checks HashiCorp's signature with a fingerprint-pinned key |
-| gh | 2.102.0 | tool | github.com/cli/cli releases | sha256 per arch, pinned |
-| mcp-grafana | 2.0.0 | MCP server | github.com/grafana/mcp-grafana releases | sha256 per arch, pinned |
-| @sentry/mcp-server | 0.42.0 | MCP server | npm registry | version pin only: npm checks the registry's integrity, no hash is pinned here, and its dependencies resolve at build time |
+| gh | 2.104.0 | tool | github.com/cli/cli releases | sha256 per arch, pinned |
+| mcp-grafana | 2.3.0 | MCP server | github.com/grafana/mcp-grafana releases | sha256 per arch, pinned |
+| @sentry/mcp-server | 0.49.0 | MCP server | npm registry | version pin only: npm checks the registry's integrity, no hash is pinned here; its dependencies are bundled in the package, nothing else resolves |
 | mcp-atlassian | 0.23.1 | MCP server | PyPI | pip hash lock per arch (--require-hashes, wheels only) |
 | Claude Code (@anthropic-ai/claude-code) | 2.1.325 | tool | npm registry | version pin only: npm checks the registry's integrity, no hash is pinned here, and its dependencies resolve at build time |
 

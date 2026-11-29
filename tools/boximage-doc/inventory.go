@@ -22,6 +22,7 @@ type toolInfo struct {
 const (
 	sha256Arch = "sha256 per arch, pinned"
 	npmPin     = "version pin only: npm checks the registry's integrity, no hash is pinned here, and its dependencies resolve at build time"
+	npmBundled = "version pin only: npm checks the registry's integrity, no hash is pinned here; its dependencies are bundled in the package, nothing else resolves"
 )
 
 // tools is keyed by the ARG name without _VERSION. TestEveryVersionArgIsDescribed
@@ -46,7 +47,8 @@ var tools = map[string]toolInfo{
 	"TFENV":              {"tfenv", "tool", "github.com/tfutils/tfenv source tarball", "sha256, pinned; `tfenv install` checks HashiCorp's signature with a fingerprint-pinned key"},
 	"GH":                 {"gh", "tool", "github.com/cli/cli releases", sha256Arch},
 	"GRAFANA_MCP":        {"mcp-grafana", "MCP server", "github.com/grafana/mcp-grafana releases", sha256Arch},
-	"SENTRY_MCP":         {"@sentry/mcp-server", "MCP server", "npm registry", npmPin},
+	"NPM":                {"npm (replaces the base image's)", "tool", "npm registry", npmBundled},
+	"SENTRY_MCP":         {"@sentry/mcp-server", "MCP server", "npm registry", npmBundled},
 	"MCP_ATLASSIAN":      {"mcp-atlassian", "MCP server", "PyPI", "pip hash lock per arch (--require-hashes, wheels only)"},
 	"CLAUDE_CODE":        {"Claude Code (@anthropic-ai/claude-code)", "tool", "npm registry", npmPin},
 }
@@ -189,8 +191,8 @@ func Render(dockerfile []byte) (string, error) {
 
 	w("## Base image\n\n")
 	w("`%s`, pinned by digest `sha256:%s`.\n", inv.baseImage, inv.baseDigest)
-	w("It carries Node.js, npm and the Debian packages of the base itself, which change only when this digest is\n")
-	w("bumped.\n\n")
+	w("It carries Node.js and the Debian packages of the base itself, which change only when this digest is\n")
+	w("bumped. npm comes from its own pin (below).\n\n")
 
 	w("## Pinned tools and MCP servers\n\n")
 	w("| Tool | Version | Kind | Source | Checked by |\n|---|---|---|---|---|\n")
