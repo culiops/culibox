@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -334,5 +336,34 @@ func TestWriteFileAtomicRemovesTempOnFailure(t *testing.T) {
 	}
 	if ents, _ := os.ReadDir(dir); len(ents) != 1 {
 		t.Errorf("temp file left behind: %v", ents)
+	}
+}
+
+func TestPlanAccountLink(t *testing.T) {
+	in := `{"bind_addr":"127.0.0.1:8899","default_cwd":"/w/p","default_runtime":"box","zeta":{"keep":[1,2]},
+"agents":[{"name":"claude","bin":"claude","extra":true},{"name":"ops","bin":"/opt/claude","account":"work"},{"name":"sh","bin":"/bin/sh"}]}`
+	out, linked, skipped, err := PlanAccountLink([]byte(in), "claude-box")
+	if err != nil || !slices.Equal(linked, []string{"claude"}) || !slices.Equal(skipped, []string{"ops"}) {
+		t.Fatalf("%v %v %v", linked, skipped, err)
+	}
+	var before, after map[string]any
+	json.Unmarshal([]byte(in), &before)
+	json.Unmarshal(out, &after)
+	before["agents"].([]any)[0].(map[string]any)["account"] = "claude-box"
+	if !reflect.DeepEqual(before, after) {
+		t.Fatalf("only the account key may change:\n%s", out)
+	}
+	again, linked2, _, err := PlanAccountLink(out, "claude-box")
+	if err != nil || !bytes.Equal(again, out) || len(linked2) != 0 {
+		t.Fatalf("a second link changes nothing: %v %v", linked2, err)
+	}
+	if _, _, _, err := PlanAccountLink(nil, "claude-box"); err == nil {
+		t.Fatal("no file is an error")
+	}
+	noClaude := `{"bind_addr":"127.0.0.1:8899","agents":[{"name":"sh","bin":"/bin/sh"}]}`
+	o, l, s, err := PlanAccountLink([]byte(noClaude), "claude-box")
+	norm, _ := NormalizeJSON([]byte(noClaude))
+	if err != nil || len(l)+len(s) != 0 || !bytes.Equal(o, norm) {
+		t.Fatalf("no claude agent: nothing linked, nothing added: %s %v %v %v", o, l, s, err)
 	}
 }
