@@ -200,8 +200,12 @@ function tierModel(o) {
       rest,
     ],
     clone: [
-      { k: "Your folder", v: [{ b: "untouched." }, { t: " The agent works on its own copy of the repo." }] },
-      { k: "Its work", v: [{ t: "comes home as " }, { code: "box/<branch>" }, { t: " branches in your repo, for you to review and merge." }] },
+      { k: "Your folder", v: [{ b: "files and checked-out branch not touched." }, { t: " The agent works on its own copy of the repo." }] },
+      // The server omits auto_return when it is false. A profile with no copy yet gets the conversion, which drops
+      // clone_no_auto_return, so its new copy brings work home after each turn: the default sentence holds for it.
+      p.clone_of && p.auto_return !== true
+        ? { k: "Its work", v: [{ t: "comes home when you press Bring work home now." }] }
+        : { k: "Its work", v: [{ t: "comes home after each agent turn as " }, { code: "box/<branch>" }, { t: " branches in your repo, for you to review and merge." }] },
       rest,
     ],
     host: [

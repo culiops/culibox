@@ -206,6 +206,16 @@ test("tierModel keeps an enabled pick, drops a disabled one, and follows the wor
   assert.strictEqual(m.pick, "box");
 });
 
+test("clone card: files and branch not touched; work comes home after each turn, or on Bring work home now when auto-return is off", () => {
+  const card = (p) => tierModel({ profile: p, cwd: "/home/u/repo", home, picked: "", short }).cards.find((c) => c.key === "clone");
+  const txt = (rows) => rows.map((r) => r.k + ": " + r.v.map((x) => x.b || x.t || x.code).join("")).join(" | ");
+  assert.strictEqual(txt(card({ name: "claude" }).rows.slice(0, 2)),
+    "Your folder: files and checked-out branch not touched. The agent works on its own copy of the repo. | Its work: comes home after each agent turn as box/<branch> branches in your repo, for you to review and merge.");
+  assert.strictEqual(txt(card({ name: "c", clone_of: "/home/u/repo", default_cwd: "/home/u/box-clones/c" }).rows.slice(1, 2)), "Its work: comes home when you press Bring work home now.");
+  assert.strictEqual(txt(card({ name: "c", clone_of: "/home/u/repo", default_cwd: "/home/u/box-clones/c", auto_return: true }).rows.slice(1, 2)).startsWith("Its work: comes home after each agent turn"), true);
+  assert.ok(!JSON.stringify(card({ name: "claude" }).rows).includes("untouched"));
+});
+
 test("tierModel card text is the issue's wording", () => {
   const m = tierModel({ profile: plain, cwd: "/home/u/repo", home, picked: "", short });
   assert.deepStrictEqual(m.cards.map((c) => c.key), ["box", "clone", "host"]);
@@ -217,8 +227,8 @@ test("tierModel card text is the issue's wording", () => {
   assert.strictEqual(flat(rowOf(box, "Rest of machine")), "hidden");
 
   assert.deepStrictEqual(cl.rows.map((r) => r.k), ["Your folder", "Its work", "Rest of machine"]);
-  assert.strictEqual(flat(rowOf(cl, "Your folder")), "untouched. The agent works on its own copy of the repo.");
-  assert.strictEqual(flat(rowOf(cl, "Its work")), "comes home as box/<branch> branches in your repo, for you to review and merge.");
+  assert.strictEqual(flat(rowOf(cl, "Your folder")), "files and checked-out branch not touched. The agent works on its own copy of the repo.");
+  assert.strictEqual(flat(rowOf(cl, "Its work")), "comes home after each agent turn as box/<branch> branches in your repo, for you to review and merge.");
   assert.strictEqual(rowOf(cl, "Its work").v.find((s) => s.code).code, "box/<branch>");
   assert.strictEqual(flat(rowOf(cl, "Rest of machine")), "hidden");
 
@@ -229,7 +239,7 @@ test("tierModel card text is the issue's wording", () => {
 
   // The bold lead of each consequence is a b seg, not plain text.
   assert.strictEqual(rowOf(box, "Your folder").v[0].b, "edited live.");
-  assert.strictEqual(rowOf(cl, "Your folder").v[0].b, "untouched.");
+  assert.strictEqual(rowOf(cl, "Your folder").v[0].b, "files and checked-out branch not touched.");
 
   // No workspace: the in-place text names the workspace.
   const none = tierModel({ profile: plain, cwd: "", home, picked: "", short });
@@ -350,7 +360,7 @@ test("renderTierPick draws three cards, the pick pressed, a disabled card with i
 });
 
 test("renderTierPick draws the card text: title, default tag, rows with b and code, the icon and the radio", () => {
-  const pg = tpPage();
+  const pg = tpPage({ profile: { ...clone, auto_return: true } });
   pg.run("renderTierPick()");
   assert.strictEqual(pg.pick.dataset.value, "clone", "a clone profile at its clone dir pre-selects the clone card");
   const [box, cl, host] = cardsOf(pg);
@@ -372,11 +382,11 @@ test("renderTierPick draws the card text: title, default tag, rows with b and co
   const vs = (c) => c.querySelectorAll(".tp-v").map((n) => n.textContent);
   assert.deepStrictEqual(ks(cl), ["Your folder", "Its work", "Rest of machine"]);
   assert.deepStrictEqual(vs(cl), [
-    "untouched. The agent works on its own copy of the repo.",
-    "comes home as box/<branch> branches in your repo, for you to review and merge.",
+    "files and checked-out branch not touched. The agent works on its own copy of the repo.",
+    "comes home after each agent turn as box/<branch> branches in your repo, for you to review and merge.",
     "hidden",
   ]);
-  assert.strictEqual(cl.querySelector(".tp-v b").textContent, "untouched.");
+  assert.strictEqual(cl.querySelector(".tp-v b").textContent, "files and checked-out branch not touched.");
   assert.strictEqual(cl.querySelector(".tp-v code").textContent, "box/<branch>");
   assert.deepStrictEqual(vs(box), [
     "edited live. Each change lands in ~/repo as the agent makes it, uncommitted work included.",

@@ -14,7 +14,7 @@ const CD_LFS = "Git LFS files arrive as pointer files.";
 const CD_NO_DISK = "Not enough free disk";
 const CD_HOME = "This folder is inside the git repo at your home directory. Pick Host, or move the folder out of that repo.";
 const CD_HOME_UNKNOWN = "CuliBox could not tell whether this repo is your home directory. Pick Host, or update CuliBox.";
-const CD_BODY = "The agent works on its own copy of the repo. Its work comes home as box/<branch> branches in your repo, for you to review and merge. Your folder is untouched.";
+const CD_BODY = "The agent works on its own copy of the repo. Your files and checked-out branch are not touched. About 10 seconds after each agent turn, CuliBox adds or updates box/<branch> branches in your repo's .git for you to review. It does not merge them unless you turn that on in the profile.";
 const CD_WORKTREE = "A linked git worktree cannot be boxed or copied.";
 const CD_ACK_LABEL = "The .git folder here existed before any box ran in this folder.";
 // CD_NAME_MAX: the longest name a profile made here gets. Inferred (not measured here) from abduco/socketpath.go: on darwin the
@@ -369,7 +369,7 @@ async function copyDialogAsk(refusal, o) {
   const first = copyDialogModel(refusal, null, profile, ctx);
   const nodes = [];
   const repoBox = cdEl("div", "lk-url", refusal.repo);
-  nodes.push(cdEl("p", "lk-meta", first.hostOnly ? "This folder is in a git repo:" : "A git repo boxes as a private copy of it:"), repoBox);
+  nodes.push(cdEl("p", "lk-meta", first.hostOnly ? "This folder is in a git repo:" : "The box gets a private copy of this repo:"), repoBox);
   const lines = cdEl("div", "cd-lines");
   nodes.push(lines);
   // The note (a refused save, the server's question) only when there is one: an empty warning strip reads as a broken warning.

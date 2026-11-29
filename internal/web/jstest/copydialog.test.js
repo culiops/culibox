@@ -477,3 +477,12 @@ test("a hidden lk-warn is not drawn: display flex must not beat the hidden attri
     assert.match(fs.readFileSync(path.join(STATIC, f), "utf8"), /#ask-modal \.lk-warn\[hidden\][^{]*\{ display: none; \}/, f);
   }
 });
+
+test("CD_BODY says the files and branch stay, when branches are written into .git, and that merging is opt-in", () => {
+  assert.strictEqual(CD_BODY, "The agent works on its own copy of the repo. Your files and checked-out branch are not touched. About 10 seconds after each agent turn, CuliBox adds or updates box/<branch> branches in your repo's .git for you to review. It does not merge them unless you turn that on in the profile.");
+});
+
+test("the dialog's repo line is plain English", () => {
+  const src = fs.readFileSync(path.join(__dirname, "..", "static", "copydialog.js"), "utf8");
+  assert.ok(src.includes('"The box gets a private copy of this repo:"') && !src.includes("boxes as a private copy of it"));
+});
