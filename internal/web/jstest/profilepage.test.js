@@ -7468,6 +7468,56 @@ test("Folder it can read names the secret patterns", async () => {
   assert.ok(sub.includes("Read only"), sub);
 });
 
+// #384: the Agent block says which login a box uses; with no token it offers the paste in place, for the profile shown.
+test("Agent block: a Box profile with no Claude token offers Paste a setup-token, which mounts the paste for this profile and writes nothing", async () => {
+  const noTok = (over, name) => page({ profiles: [PROFILES[0], PROFILES[1], view(name || "infra-terraform", Object.assign({ box_claude_credential: "no" }, over)), PROFILES[3]] });
+  const t = noTok();
+  const mounts = [];
+  t.box.boxLoginMount = async (host, opts) => { mounts.push({ host, opts }); };
+  await t.box.pfvShow("infra-terraform");
+  const agent = () => blockOf(t, "agent");
+  const H = "Signs in on Host with your Claude login (~/.claude).";
+  assert.ok(texts(agent(), "pfv-sub").includes(H + " In a box: no token yet; the box asks you to log in, and that login stays in that box."), texts(agent(), "pfv-sub").join("|"));
+  const link = byText(agent(), "button", "Paste a setup-token");
+  assert.strictEqual(link.length, 1);
+  assert.ok(link[0].className.includes("pfv-token"));
+  assert.strictEqual(byCls(agent(), "pfv-token-slot").length, 1, "an empty slot sits beside the link");
+  assert.strictEqual(byCls(agent(), "pfv-token-slot")[0].children.length, 0);
+  const puts = t.calls.length;
+  link[0].click();
+  assert.strictEqual(mounts.length, 1);
+  assert.strictEqual(mounts[0].host, byCls(agent(), "pfv-token-slot")[0]);
+  assert.strictEqual(mounts[0].opts.rememberFor, "infra-terraform", "the profile shown: the line speaks for its next box session");
+  assert.strictEqual(t.calls.slice(puts).filter((c) => /put|save/i.test(c)).length, 0, "the profile is never written");
+  // Cancel empties the slot; saved repaints the page.
+  const slot = byCls(agent(), "pfv-token-slot")[0];
+  slot.append(new Node("span"));
+  mounts[0].opts.onCancel();
+  assert.strictEqual(slot.children.length, 0);
+  let renders = 0;
+  const orig = t.box.pfvRender;
+  t.box.pfvRender = () => { renders++; return orig(); };
+  mounts[0].opts.onSaved("claude-box");
+  assert.strictEqual(renders, 1);
+  // With a token: the line says where it comes from and offers nothing.
+  const y = noTok({ box_claude_credential: "yes" });
+  await y.box.pfvShow("infra-terraform");
+  assert.ok(texts(blockOf(y, "agent"), "pfv-sub").includes(H + " In a box: the Claude token from this profile's secrets."));
+  assert.strictEqual(byText(blockOf(y, "agent"), "button", "Paste a setup-token").length, 0);
+  // A host profile reads ~/.claude: no paste, the old words.
+  const h = page({ profiles: [PROFILES[0], PROFILES[1], PROFILES[2], view("runbook-host", { runtime: "host", box_claude_credential: "no" })] });
+  await h.box.pfvShow("runbook-host");
+  assert.ok(texts(blockOf(h, "agent"), "pfv-sub").includes("Signs in with the default Claude login (~/.claude)"));
+  assert.strictEqual(byText(blockOf(h, "agent"), "button", "Paste a setup-token").length, 0);
+  // A named account: its own line from the account list, no paste.
+  const w = noTok({ account: "work" });
+  w.box.accountsCache = [{ name: "work", login_state: "token" }];
+  w.box.docs["infra-terraform"] = Object.assign({}, DOCS["infra-terraform"], { account: "work" });
+  await w.box.pfvShow("infra-terraform");
+  assert.ok(texts(blockOf(w, "agent"), "pfv-sub").includes("Signs in with the work account (setup-token)"), texts(blockOf(w, "agent"), "pfv-sub").join("|"));
+  assert.strictEqual(byText(blockOf(w, "agent"), "button", "Paste a setup-token").length, 0);
+});
+
 test("default has no Claude token for boxes", async () => {
   const noLogin = (over) => page({ profiles: [PROFILES[0], PROFILES[1], view("infra-terraform", Object.assign({ box_claude_credential: "no" }, over)), PROFILES[3]] });
   const hint = (t) => hintsOf(field(t, "account").parent).join("");

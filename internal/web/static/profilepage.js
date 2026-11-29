@@ -147,6 +147,8 @@ function pfvInputs() {
     boxDaemonReason: typeof boxDaemonReason === "string" ? boxDaemonReason : "",
     bundleImports: typeof bundleImports === "boolean" ? bundleImports : false,
     defs: typeof optionDefs !== "undefined" ? optionDefs : [],
+    accounts: typeof accountsCache !== "undefined" && Array.isArray(accountsCache) ? accountsCache : [],
+    boxLogin: typeof boxLoginNow === "function" && pfvState.view ? boxLoginNow(pfvState.view) : null,
   };
 }
 
@@ -494,6 +496,14 @@ function pfvDrawBody(b, known, rec) {
     const add = pfvDrawLink(b.add, "pfv-add");
     add.onclick = () => pfvOpenAdd(b.id);
     body.append(add);
+  }
+  // The Agent block with no Claude token for a box: paste one here. The slot holds boxlogin.js' form; the profile is not written
+  // (the paste stores a token and remembers the account for this profile's next New session only).
+  if (b.tokenAction) {
+    const link = pfvDrawLink("Paste a setup-token", "pfv-token");
+    const slot = pfvMk("div", "pfv-token-slot");
+    link.onclick = () => boxLoginMount(slot, { rememberFor: pfvState.name, onSaved: () => pfvRender(), onCancel: () => slot.replaceChildren() });
+    body.append(link, slot);
   }
   // Offered by the read model only where it can be used.
   if (b.switchToBox) {

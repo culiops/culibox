@@ -4474,6 +4474,10 @@
      accent button it is not). Under the helper line of an empty block it is 10px down: `.m2-bc` gap 2 + `.m2-add` margin-top 8 (§B2). */
   #page-host > #settings-modal.as-page #pfv .pfv-add { display: block; width: fit-content; margin-top: 12px; padding: 0; border-radius: 0; font: 400 var(--t-sm)/var(--lh-sm) var(--font-ui); }
   #page-host > #settings-modal.as-page #pfv .pfv-sub + .pfv-add { margin-top: 10px; }
+  /* Paste a setup-token (the Agent block with no Claude token for a box): the same link as + Add, and the slot the paste form opens in. */
+  #page-host > #settings-modal.as-page #pfv .pfv-token { display: block; width: fit-content; margin-top: 10px; padding: 0; border-radius: 0; font: 400 var(--t-sm)/var(--lh-sm) var(--font-ui); }
+  #page-host > #settings-modal.as-page #pfv .pfv-token-slot { margin-top: 8px; max-width: 460px; }
+  #page-host > #settings-modal.as-page #pfv .pfv-token-slot:empty { display: none; }
 
   /* Branches that did not come home: today's amber chip and rows (the old list and form). */
   /* #346: the profile page's "N files flagged for your review" link, in the warning tone. */
