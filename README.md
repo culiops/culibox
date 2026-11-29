@@ -12,7 +12,7 @@ A self-hosted control panel to run, watch, contain and steer Claude Code session
 
 </div>
 
-<!-- TODO: Add docs/images/hero.gif. -->
+![CuliBox sessions page: three sessions, one waiting for the user, two open side by side](docs/images/hero.png)
 
 **You need:** Linux, or macOS 13+ on Apple Silicon; Docker Engine (on macOS, colima, which `culibox init` installs with your OK); Claude Code with a Claude subscription. Anthropic API keys and Amazon Bedrock are not supported. Intel macOS is untested.
 
