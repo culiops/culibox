@@ -6511,33 +6511,37 @@ async function spawnSession(req, opts) {
     body: JSON.stringify(req),
   });
   if (opts.onCreated) opts.onCreated(s);
-  // Read before the last spawn is rewritten: an empty recents list falls back to the previous last folder. A convenience:
-  // nothing here may stop the session from opening.
-  let recents = null;
-  try { recents = wsRecentsPush(loadRecentWorkspaces(), req.cwd || ""); } catch (_) {}
-  try {
-    localStorage.setItem(LAST_SPAWN_KEY, JSON.stringify({ agent: req.agent, cwd: req.cwd || "" }));
-  } catch (_) {}
-  // The New session dialog also remembers this profile's model, effort and account (U2), on the desktop only (the phone keeps
-  // today's behaviour). Its own try: a full storage must not cost the writes around it, nor the session.
-  if (opts.remember === true && drawerDesktop()) {
+  // opts.record === false: this start is no "successful start" (a host login in an account's own folder): it writes no last
+  // spawn, recent folder, recent profile or remembered choice, so nothing that reads those (New session defaults, Welcome) sees it.
+  if (opts.record !== false) {
+    // Read before the last spawn is rewritten: an empty recents list falls back to the previous last folder. A convenience:
+    // nothing here may stop the session from opening.
+    let recents = null;
+    try { recents = wsRecentsPush(loadRecentWorkspaces(), req.cwd || ""); } catch (_) {}
     try {
-      // A legacy bypass bool the Permission mode control owns (Bypass in its older form) is never recorded: the mode is the
-      // control the user sees, so one start carries one note for it, not two.
-      const prof = profiles.find((x) => x.name === req.agent);
-      const kept = Object.assign({}, req.options || {});
-      if (prof && enumOwnsLegacyBypass(prof.options, prof.bin)) {
-        for (const o of prof.options) if (o && o.bypass === true) delete kept[o.key];
-      }
-      const store = spawnChoicesRecord(spawnChoicesRead(localStorage.getItem(SPAWN_CHOICES_KEY)), req.agent, kept, req.account || "", Date.now());
-      localStorage.setItem(SPAWN_CHOICES_KEY, JSON.stringify(store));
+      localStorage.setItem(LAST_SPAWN_KEY, JSON.stringify({ agent: req.agent, cwd: req.cwd || "" }));
     } catch (_) {}
-  }
-  // Its own try: a full storage must not cost the last-spawn write above.
-  if (recents) try { localStorage.setItem(RECENT_WS_KEY, JSON.stringify({ v: 1, paths: recents })); } catch (_) {}
-  {
-    const st = deskStorage();
-    writeRecent(st, pushRecentProfile(readRecent(st), req.agent));
+    // The New session dialog also remembers this profile's model, effort and account (U2), on the desktop only (the phone keeps
+    // today's behaviour). Its own try: a full storage must not cost the writes around it, nor the session.
+    if (opts.remember === true && drawerDesktop()) {
+      try {
+        // A legacy bypass bool the Permission mode control owns (Bypass in its older form) is never recorded: the mode is the
+        // control the user sees, so one start carries one note for it, not two.
+        const prof = profiles.find((x) => x.name === req.agent);
+        const kept = Object.assign({}, req.options || {});
+        if (prof && enumOwnsLegacyBypass(prof.options, prof.bin)) {
+          for (const o of prof.options) if (o && o.bypass === true) delete kept[o.key];
+        }
+        const store = spawnChoicesRecord(spawnChoicesRead(localStorage.getItem(SPAWN_CHOICES_KEY)), req.agent, kept, req.account || "", Date.now());
+        localStorage.setItem(SPAWN_CHOICES_KEY, JSON.stringify(store));
+      } catch (_) {}
+    }
+    // Its own try: a full storage must not cost the last-spawn write above.
+    if (recents) try { localStorage.setItem(RECENT_WS_KEY, JSON.stringify({ v: 1, paths: recents })); } catch (_) {}
+    {
+      const st = deskStorage();
+      writeRecent(st, pushRecentProfile(readRecent(st), req.agent));
+    }
   }
   await refreshSessions();
   // A Start that added a root: the page learns it before the pane opens, so the new session's Files dock follows its folder.
