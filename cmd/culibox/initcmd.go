@@ -283,7 +283,7 @@ func runInitCheck(a cliArgs, home string, getenv func(string) string, out io.Wri
 		return 1
 	}
 	if src.Default {
-		fmt.Fprintln(out, "no config file: CuliBox runs on built-in defaults")
+		fmt.Fprintln(out, "no config file: CuliBox runs on built-in defaults, so sessions run on the host tier (not contained). Run culibox init.")
 		return 3
 	}
 	fmt.Fprintf(out, "config: %s\n", src.Path)

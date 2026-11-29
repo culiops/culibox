@@ -125,6 +125,9 @@ func TestInitCheck(t *testing.T) {
 	if code != 3 || !strings.Contains(out.String(), "no config file: CuliBox runs on built-in defaults") {
 		t.Fatalf("%d %q", code, out.String())
 	}
+	if !strings.Contains(out.String(), "sessions run on the host tier (not contained)") {
+		t.Errorf("init -check does not name the tier: %q", out.String())
+	}
 	root := filepath.Join(home, ".local", "share", "culibox")
 	if err := os.MkdirAll(root, 0o700); err != nil {
 		t.Fatal(err)
