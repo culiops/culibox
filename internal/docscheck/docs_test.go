@@ -398,3 +398,16 @@ func TestInstallInitTable(t *testing.T) {
 		t.Error("init only offers the token and account now (DC8); the sentence at the end of From source step 3 says so")
 	}
 }
+
+func TestInstallTarballVersion(t *testing.T) {
+	md := rd(t, installMD)
+	if regexp.MustCompile(`(?m)^VERSION=[0-9]`).MatchString(md) {
+		t.Error("a literal VERSION is a copy-paste default that goes stale")
+	}
+	s := section(t, md, 2, "Install from a release tarball")
+	for _, want := range []string{"VERSION=X.Y.Z", "newest number on the [Releases page](https://github.com/culiops/culibox/releases)", "without the leading `v`"} {
+		if !strings.Contains(s, want) {
+			t.Errorf("tarball recipe lacks %q", want)
+		}
+	}
+}

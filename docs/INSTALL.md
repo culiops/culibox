@@ -61,10 +61,10 @@ CuliBox listens on `127.0.0.1:8899` and prints a login URL with a login token. O
 
 Each release on the [Releases page](https://github.com/culiops/culibox/releases) has a tarball for Linux and for macOS, each for amd64 and arm64, and a `SHA256SUMS` file. A tarball holds `culibox`, `abduco`, `LICENSE`, `LICENSE.abduco` (abduco's licence) and `README.md`; tarballs before `v0.36.0` hold no `abduco`. It does not include Docker; see [Requirements](#requirements). Keep `abduco` in the same folder as `culibox`: CuliBox uses it from there when neither the file nor its folder can be changed by another account (see `abduco_bin` in [docs/CONFIG.md](CONFIG.md)). To build from source instead, use [From source (manual)](#from-source-manual). The [setup.sh installer](#install-with-setupsh) does the download and the check below for you.
 
-On Linux (use `arm64` on an ARM machine, and the release you want in place of `0.36.0`):
+On Linux (use `arm64` on an ARM machine, and set `VERSION` to the newest number on the [Releases page](https://github.com/culiops/culibox/releases), without the leading `v`):
 
 ```sh
-VERSION=0.36.0
+VERSION=X.Y.Z
 OS=linux
 ARCH=amd64
 base=https://github.com/culiops/culibox/releases/download/v$VERSION
