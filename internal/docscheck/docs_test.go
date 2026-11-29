@@ -463,3 +463,21 @@ func TestInstallOptionalLabelAndPathNote(t *testing.T) {
 		t.Error("the PATH note follows the serve command")
 	}
 }
+
+func TestInstallMaintenance(t *testing.T) {
+	md := rd(t, installMD)
+	m := section(t, md, 2, "Maintenance")
+	if !strings.HasPrefix(strings.TrimSpace(m), "After a successful `box setup`, it removes the old box images that are safe to lose") {
+		t.Error("Maintenance starts with the moved pruning paragraph")
+	}
+	if strings.Count(md, "it removes the old box images that are safe to lose") != 1 {
+		t.Error("the pruning paragraph is moved, not copied")
+	}
+	svc, mt, up := strings.Index(md, "\n## Run as a service\n"), strings.Index(md, "\n## Maintenance\n"), strings.Index(md, "\n## Upgrading\n")
+	if !(svc >= 0 && svc < mt && mt < up) {
+		t.Error("Maintenance sits between Run as a service and Upgrading")
+	}
+	if !strings.Contains(section(t, md, 2, "From source (manual)"), "[Maintenance](#maintenance)") {
+		t.Error("step 3 points at Maintenance")
+	}
+}
