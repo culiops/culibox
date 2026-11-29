@@ -96,6 +96,24 @@ func writeStamp(root *os.Root, version, commit string) error {
 	return syncRoot(root)
 }
 
+// WriteStamp records version and commit as the data root's stamp, so a data
+// root that init just created starts out at the running version and the first
+// serve takes no backup. A dev build (empty version) does nothing, as Run does.
+func WriteStamp(dataDir, version, commit string) error {
+	if version == "" {
+		return nil
+	}
+	root, err := os.OpenRoot(dataDir)
+	if err != nil {
+		return fmt.Errorf("write stamp: %w", err)
+	}
+	defer root.Close()
+	if err := writeStamp(root, version, commit); err != nil {
+		return fmt.Errorf("write stamp: %w", err)
+	}
+	return nil
+}
+
 // syncRoot fsyncs the data root directory itself.
 func syncRoot(root *os.Root) error {
 	d, err := root.Open(".")
