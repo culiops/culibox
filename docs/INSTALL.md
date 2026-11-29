@@ -4,12 +4,13 @@ The short version is the [Quick start in the README](../README.md#quick-start). 
 
 ## Requirements
 
-- Go 1.26.11 or newer (see `go.mod`) to build.
-- Linux or macOS. macOS needs 13+ on Apple Silicon (Intel is untested) for the boxed tier.
-- [abduco](https://www.brain-dump.org/projects/abduco/). It is required; the daemon will not start without it. Release tarballs from `v0.36.0` include it, and `setup.sh` installs it next to `culibox`. CuliBox uses the `abduco` in the same folder as the `culibox` binary first, then one on `PATH` (see `abduco_bin` in [docs/CONFIG.md](CONFIG.md)). Building from source, you install it yourself: see [From source (manual)](#from-source-manual).
-- For the boxed tier: Docker on Linux, or `colima` and `docker` on macOS. On Linux the docker daemon must run on the same machine and see host files as they are (a local Docker Engine). A VM-backed or remote daemon (for example Docker Desktop for Linux or a remote docker context) is not supported for boxed sessions: CuliBox refuses to start a box there, because it cannot confirm the box got the folder that was checked.
-- The agent CLI you want to run. Claude Code (`claude`) is the supported agent. Other terminal programs can be configured as agents (a shell, for example), but status, usage and reply features are Claude Code only.
-- Node.js, only to run the browser-side tests in development.
+What a release install (the installer or a tarball) needs:
+
+- Linux, or macOS 13+ on Apple Silicon (Intel is untested for the boxed tier).
+- Docker Engine. On macOS, `colima` and `docker` instead (`culibox init` offers to install them with `brew`). Not Docker Desktop on Linux. On Linux the docker daemon must run on the same machine and see host files as they are (a local Docker Engine). A VM-backed or remote daemon (for example Docker Desktop for Linux or a remote docker context) is not supported for boxed sessions: CuliBox refuses to start a box there, because it cannot confirm the box got the folder that was checked.
+- Claude Code (`claude`), signed in with a Claude subscription. Anthropic API keys and Amazon Bedrock are not supported. Other terminal programs can be configured as agents (a shell, for example), but status, usage and reply features are Claude Code only.
+- Disk: the box image is about 4 GB. `culibox init` downloads it (on macOS it also creates the box VM).
+- [abduco](https://www.brain-dump.org/projects/abduco/). It is required; the daemon will not start without it. Release tarballs and `setup.sh` put it next to `culibox`. CuliBox uses the `abduco` in the same folder as the `culibox` binary first, then one on `PATH` (see `abduco_bin` in [docs/CONFIG.md](CONFIG.md)). Building from source, you install it yourself: see [From source (manual)](#from-source-manual).
 
 ## Install with setup.sh
 
@@ -84,6 +85,8 @@ xattr -d com.apple.quarantine culibox abduco
 Releases are checked on a Mac in batches, so a new release usually starts as not verified. The block's last line, "Last macOS-verified release", names the newest verified release at the time this release was cut. It is not updated afterwards, so check the Releases page to see whether a newer release has been verified since. If you want a verified macOS build, pick the newest release marked ✅. The amd64 build is checked on an Apple Silicon Mac under Rosetta 2, not on Intel hardware. How the check works is in [docs/MACOS.md](MACOS.md#release-verification).
 
 ## From source (manual)
+
+You need Go 1.26.11 or newer (see `go.mod`) to build. Node.js is needed only to run the browser-side tests in development.
 
 This is what `setup.sh --from-source` and `culibox init` do for you.
 

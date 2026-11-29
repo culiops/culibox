@@ -313,3 +313,36 @@ func TestReadmeFAQAndDocsTable(t *testing.T) {
 		t.Error("the API-key question follows 'Can I use another agent?'")
 	}
 }
+
+const installMD = "docs/INSTALL.md"
+
+func TestInstallRequirements(t *testing.T) {
+	md := rd(t, installMD)
+	req := section(t, md, 2, "Requirements")
+	last := -1
+	for _, want := range []string{
+		"Linux, or macOS 13+ on Apple Silicon",
+		"Docker Engine",
+		"Not Docker Desktop on Linux.",
+		"Claude Code",
+		"API keys and Amazon Bedrock are not supported",
+		"about 4 GB",
+	} {
+		i := strings.Index(req, want)
+		if i < 0 || i < last {
+			t.Errorf("Requirements: %q missing or out of order (want OS, Docker, not Desktop, Claude, unsupported, size)", want)
+		}
+		last = max(last, i)
+	}
+	for _, no := range []string{"Go 1.26", "Node.js"} {
+		if strings.Contains(req, no) {
+			t.Errorf("Requirements still lists %q; it belongs under From source", no)
+		}
+	}
+	from := section(t, md, 2, "From source (manual)")
+	for _, want := range []string{"Go 1.26.11 or newer (see `go.mod`)", "Node.js"} {
+		if !strings.Contains(from, want) {
+			t.Errorf("From source lacks %q", want)
+		}
+	}
+}
