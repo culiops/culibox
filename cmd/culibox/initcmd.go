@@ -16,6 +16,7 @@ import (
 	"golang.org/x/term"
 
 	"github.com/culiops/culibox/internal/abduco"
+	"github.com/culiops/culibox/internal/box"
 	"github.com/culiops/culibox/internal/boxvm"
 	"github.com/culiops/culibox/internal/config"
 	"github.com/culiops/culibox/internal/doctor"
@@ -33,7 +34,10 @@ type initDeps struct {
 	goos     string
 	getenv   func(string) string // CULIBOX_HOME, AGENT_BOX_HOME, XDG_CONFIG_HOME
 	lookPath func(string) (string, error)
-	self     func() string // this binary's own path (exePath); "" or "culibox" when unknown
+	// dockerPing asks the Docker daemon whether it answers (Linux step 1); an
+	// error from box.CLIClient.Ping keeps its class for box.DaemonFix.
+	dockerPing func(cfg config.Config) error
+	self       func() string // this binary's own path (exePath); "" or "culibox" when unknown
 	// resolveAbduco is serve's abduco lookup (next to culibox, then PATH); nil
 	// means a plain lookPath, as for every other dependency.
 	resolveAbduco func(configured string) (abduco.Resolved, error)
@@ -58,10 +62,19 @@ type initDeps struct {
 // resolved it.
 func realInitDeps(home string) initDeps {
 	return initDeps{
-		goos:          runtime.GOOS,
-		getenv:        os.Getenv,
-		lookPath:      exec.LookPath,
-		self:          exePath,
+		goos:     runtime.GOOS,
+		getenv:   os.Getenv,
+		lookPath: exec.LookPath,
+		self:     exePath,
+		dockerPing: func(cfg config.Config) error {
+			bin, err := box.LookDocker(cfg.DockerBin)
+			if err != nil {
+				return err
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), box.ProbeTimeout)
+			defer cancel()
+			return box.CLIClient{Bin: bin}.Ping(ctx)
+		},
 		resolveAbduco: abduco.DefaultLookup().Resolve,
 		run: func(name string, args ...string) error {
 			c := exec.Command(name, args...)

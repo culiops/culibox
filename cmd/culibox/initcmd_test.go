@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -11,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/culiops/culibox/internal/abduco"
+	"github.com/culiops/culibox/internal/box"
 	"github.com/culiops/culibox/internal/config"
 	"github.com/culiops/culibox/internal/doctor"
 	"github.com/culiops/culibox/internal/secretstore"
@@ -27,6 +29,8 @@ type fakeInit struct {
 	env      map[string]string
 	stamped  []string // data roots init stamped
 	stampErr error
+	pingErr  error // what the Docker daemon probe answers
+	pinged   int   // how many times it was asked
 }
 
 func (f *fakeInit) deps(goos string) initDeps {
@@ -34,6 +38,10 @@ func (f *fakeInit) deps(goos string) initDeps {
 		goos:   goos,
 		getenv: func(k string) string { return f.env[k] },
 		self:   func() string { return "" },
+		dockerPing: func(config.Config) error {
+			f.pinged++
+			return f.pingErr
+		},
 		lookPath: func(n string) (string, error) {
 			if f.have[n] {
 				return "/bin/" + n, nil
@@ -624,7 +632,7 @@ func TestInitStopsAtDepsWithExit1(t *testing.T) {
 
 func TestRealInitDepsAreWired(t *testing.T) {
 	d := realInitDeps(t.TempDir())
-	if d.vmSetUp == nil || d.boxReady == nil || d.boxSetup == nil || d.shareAdd == nil || d.shareState == nil || d.shareApply == nil || d.vmStopped == nil || d.doctor == nil || d.newKeeper == nil || d.stamp == nil || d.self == nil {
+	if d.vmSetUp == nil || d.boxReady == nil || d.boxSetup == nil || d.shareAdd == nil || d.shareState == nil || d.shareApply == nil || d.vmStopped == nil || d.doctor == nil || d.newKeeper == nil || d.stamp == nil || d.self == nil || d.dockerPing == nil {
 		t.Fatal("every seam must be wired")
 	}
 	if d.goos == "" || d.getenv == nil || d.lookPath == nil || d.run == nil || d.readSecret == nil || d.hostSize == nil || d.macOSMajor == nil || d.osRelease == nil {
@@ -821,5 +829,41 @@ func TestStoppedNamesTheBinaryAndWarnsWithoutConfig(t *testing.T) {
 	u.stopped("x")
 	if strings.Contains(out.String(), "Do not start") {
 		t.Fatal("no serve warning once a config exists")
+	}
+}
+
+func TestDepsLinuxDaemonRefusalStops(t *testing.T) {
+	for _, base := range []error{box.ErrDockerNotRunning, box.ErrDockerDenied} {
+		err := fmt.Errorf("%w: docker info: exit status 1", base)
+		f := &fakeInit{have: allHave("abduco", "docker", "claude"), pingErr: err}
+		var out bytes.Buffer
+		if initDepsStep(newTestUI("", &out), config.Config{}, f.deps("linux")) {
+			t.Fatalf("%v must stop", base)
+		}
+		want := "stopped: " + box.DaemonReason(err) + ". " + box.DaemonFix(err)
+		if !strings.Contains(out.String(), want) || !strings.Contains(out.String(), "then run culibox init again") {
+			t.Fatalf("want %q in %s", want, out.String())
+		}
+	}
+}
+
+func TestDepsLinuxDaemonUnclassifiedGoesOn(t *testing.T) {
+	f := &fakeInit{have: allHave("abduco", "docker", "claude"), pingErr: errors.New("docker info: exit status 1: error getting credentials")}
+	var out bytes.Buffer
+	if !initDepsStep(newTestUI("", &out), config.Config{}, f.deps("linux")) {
+		t.Fatal(out.String())
+	}
+	if !strings.Contains(out.String(), "the Docker daemon did not answer") || !strings.Contains(out.String(), "error getting credentials") {
+		t.Fatal(out.String())
+	}
+}
+
+func TestDepsDaemonProbeOnlyOnLinuxWithDocker(t *testing.T) {
+	f := &fakeInit{have: allHave("brew", "abduco", "docker", "colima", "claude")}
+	initDepsStep(newTestUI("", io.Discard), config.Config{}, f.deps("darwin"))
+	f2 := &fakeInit{have: allHave("abduco", "claude")} // docker missing: the install stop, no probe
+	initDepsStep(newTestUI("", io.Discard), config.Config{}, f2.deps("linux"))
+	if f.pinged != 0 || f2.pinged != 0 {
+		t.Fatalf("darwin (VM starts in step 7) and a missing docker are not probed: %d %d", f.pinged, f2.pinged)
 	}
 }
