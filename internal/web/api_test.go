@@ -836,8 +836,8 @@ func TestSpawnErrShowsFixedReasons(t *testing.T) {
 // exception: a wrapped box.ErrUnboxableWorkspace's own message (which names
 // the cwd the caller just supplied) must reach the client.
 func TestSpawnErrShowsUnboxableWorkspace(t *testing.T) {
-	wrapped := fmt.Errorf("%w: /home/op (is $HOME). Pick a project directory, "+
-		`or choose "Run on trusted host" to run it uncontained on purpose`, box.ErrUnboxableWorkspace)
+	wrapped := fmt.Errorf("%w: /home/op (is $HOME). Pick a project folder, "+
+		"or start it on Host (not contained) if you mean the agent to run as you.", box.ErrUnboxableWorkspace)
 	a := &API{Sessions: &mockSvc{spawnErr: wrapped}}
 	rec := httptest.NewRecorder()
 	a.handleSessions(rec, postReq("/api/sessions", `{"agent":"claude","cwd":"/home/op"}`))
@@ -1001,8 +1001,8 @@ func TestRestartErrHidesDetailByDefault(t *testing.T) {
 // restart path (a restarted session can hit an unboxable cwd too, e.g. the
 // workspace was replaced by a symlink since the original spawn).
 func TestRestartErrShowsUnboxableWorkspace(t *testing.T) {
-	wrapped := fmt.Errorf("%w: /home/op (is $HOME). Pick a project directory, "+
-		`or choose "Run on trusted host" to run it uncontained on purpose`, box.ErrUnboxableWorkspace)
+	wrapped := fmt.Errorf("%w: /home/op (is $HOME). Pick a project folder, "+
+		"or start it on Host (not contained) if you mean the agent to run as you.", box.ErrUnboxableWorkspace)
 	a := &API{Sessions: &mockSvc{restartErr: wrapped}}
 	rec := httptest.NewRecorder()
 	a.handleSession(rec, postReq("/api/sessions/claude-3/restart", ""))
