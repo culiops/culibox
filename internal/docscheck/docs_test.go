@@ -394,7 +394,7 @@ func TestInstallInitTable(t *testing.T) {
 		"Any other folder is shared read/write",
 		"A folder boxed in place before it was a repo",
 		"[CLONE-MODE.md](CLONE-MODE.md#a-git-repo-boxes-as-a-private-copy)",
-		"Use this folder anyway? [y/N]",
+		"Use this folder anyway? [y/N]`. Answering No asks for the folder again, so you can give one repo.",
 		"Set up a Claude token for boxes now? [Y/n]",
 		"no store and no account",
 		"`culibox store unlock`",
@@ -436,6 +436,7 @@ func TestInstallSetupShSection(t *testing.T) {
 		"never uses `sudo`", "temporary folder that it removes", "brew install go", "restarts `culibox service`",
 		"`culibox box setup`", "`culibox doctor`", "`--from-source`", "`--init`", "`--prefix DIR`", "`--version vX.Y.Z`",
 		"[What `culibox init` asks](#what-culibox-init-asks)",
+		"Every step of `setup.sh` and `culibox init`, so you can do it by hand, is in [docs/MACOS.md](MACOS.md#install)",
 	} {
 		if !strings.Contains(s, fact) {
 			t.Errorf("setup.sh list lost %q", fact)
