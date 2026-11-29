@@ -6469,7 +6469,15 @@ function spawnPhoneGitRepo() {
   if (drawerDesktop() || !spawnWsCheck || spawnCurrentTier() !== "box") return "";
   const p = currentProfile();
   if (p && p.clone_of) return "";
-  return typeof spawnWsCheck.git_repo === "string" ? spawnWsCheck.git_repo : "";
+  return spawnCopyPossible() ? spawnWsCheck.git_repo : "";
+}
+// spawnCopyPossible: whether the check's git folder can be copied at all, so a line or a row may promise a private copy. A linked
+// worktree and a repo at the home folder never are (the server refuses to box them and the private-copy dialog offers Host only):
+// the dialog's own verdict (copyDialogModel hostOnly, from the check as cdRefusalFromCheck reads it), not a second copy of the rule.
+// False for a folder that is not git, and for a check without the server's git_home verdict.
+function spawnCopyPossible() {
+  const refusal = cdRefusalFromCheck(spawnWsCheck);
+  return !!refusal && !copyDialogModel(refusal, null, null, null).hostOnly;
 }
 
 // boxRuntime is the isolation runtime the daemon detected ("runc"/"sysbox-runc"),

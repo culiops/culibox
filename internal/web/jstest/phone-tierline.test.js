@@ -54,12 +54,13 @@ function page({ desktop = true, check = null, cwd = "", profile = { name: "claud
     $: (id) => find(line, id),
   });
   vm.runInContext(fnSource(read("spawnpanel.js"), "spawnCurrentTier"), ctx);
-  vm.runInContext(["spawnPhoneGitRepo", "updateTierExplain"].map((n) => fnSource(APP, n)).join("\n"), ctx);
+  Object.assign(ctx, require("../static/copydialog.js")); // the dialog's own verdict on a folder it cannot copy
+  vm.runInContext(["spawnCopyPossible", "spawnPhoneGitRepo", "updateTierExplain"].map((n) => fnSource(APP, n)).join("\n"), ctx);
   return { ctx, line, el: (id) => (id === "tier-explain-box" ? line : find(line, id)) };
 }
 
 test("phone, a git folder: the box line says it works on a private copy of the repo", () => {
-  const p = page({ desktop: false, check: { git_repo: "/home/u/work/repo" }, cwd: "/home/u/work/repo", profile: { name: "claude" }, seg: "box" });
+  const p = page({ desktop: false, check: { git_repo: "/home/u/work/repo", git_home: false }, cwd: "/home/u/work/repo", profile: { name: "claude" }, seg: "box" });
   p.ctx.updateTierExplain();
   assert.strictEqual(p.el("tier-explain-box").textContent, "box: works on a private copy of ~/work/repo.");
   assert.strictEqual(p.line.children[0].tag, "b", "box stays the bold word");
@@ -67,21 +68,31 @@ test("phone, a git folder: the box line says it works on a private copy of the r
 });
 
 test("phone, a git folder with the seg empty and a box layer: still the box tier, so the same words", () => {
-  const p = page({ desktop: false, check: { git_repo: "/home/u/r" }, cwd: "/home/u/r/sub", seg: "" });
+  const p = page({ desktop: false, check: { git_repo: "/home/u/r", git_home: false }, cwd: "/home/u/r/sub", seg: "" });
   assert.strictEqual(p.ctx.spawnPhoneGitRepo(), "/home/u/r");
 });
 
 test("phone, not a git folder (or no answer yet), or a profile that already holds a copy: the line is today's", () => {
-  for (const o of [{ check: null }, { check: { git_repo: "" } }, { check: { git_repo: "/home/u/r" }, profile: { name: "c", clone_of: "/home/u/r" } }]) {
+  for (const o of [{ check: null }, { check: { git_repo: "" } }, { check: { git_repo: "/home/u/r", git_home: false }, profile: { name: "c", clone_of: "/home/u/r" } }]) {
     const p = page({ desktop: false, cwd: "/home/u/w", profile: { name: "claude" }, seg: "box", ...o });
     p.ctx.updateTierExplain();
     assert.strictEqual(p.el("tier-explain-box").textContent, "box — the agent sees only ~/w.");
   }
 });
 
+test("phone, a linked worktree or a repo at the home folder (or no git_home verdict): no copy is promised, today's line", () => {
+  for (const check of [{ git_repo: "/home/u/r", git_worktree: true, git_home: false }, { git_repo: "/home/u/r", git_home: true }, { git_repo: "/home/u/r", git_worktree: true, git_home: true }, { git_repo: "/home/u/r" }]) {
+    const p = page({ desktop: false, check, cwd: "/home/u/r", seg: "box" });
+    assert.strictEqual(p.ctx.spawnPhoneGitRepo(), "", JSON.stringify(check));
+    p.ctx.updateTierExplain();
+    assert.strictEqual(p.el("tier-explain-box").textContent, "box — the agent sees only ~/r.", JSON.stringify(check));
+  }
+  assert.strictEqual(page({ desktop: false, check: { git_repo: "/home/u/r", git_worktree: false, git_home: false }, seg: "box" }).ctx.spawnPhoneGitRepo(), "/home/u/r");
+});
+
 test("phone on the host tier, or with no box layer: no repo, today's line", () => {
   for (const o of [{ seg: "host" }, { boxRuntime: "", seg: "" }]) {
-    const p = page({ desktop: false, check: { git_repo: "/home/u/r" }, cwd: "/home/u/r", ...o });
+    const p = page({ desktop: false, check: { git_repo: "/home/u/r", git_home: false }, cwd: "/home/u/r", ...o });
     assert.strictEqual(p.ctx.spawnPhoneGitRepo(), "", JSON.stringify(o));
     p.ctx.updateTierExplain();
     assert.strictEqual(p.el("tier-explain-box").textContent, "box — the agent sees only ~/r.");
@@ -89,14 +100,14 @@ test("phone on the host tier, or with no box layer: no repo, today's line", () =
 });
 
 test("desktop never reads the answer for the line: today's line, whatever the check says", () => {
-  const p = page({ desktop: true, check: { git_repo: "/home/u/r" }, cwd: "/home/u/r", seg: "box" });
+  const p = page({ desktop: true, check: { git_repo: "/home/u/r", git_home: false }, cwd: "/home/u/r", seg: "box" });
   assert.strictEqual(p.ctx.spawnPhoneGitRepo(), "");
   p.ctx.updateTierExplain();
   assert.strictEqual(p.el("tier-explain-box").textContent, "box — the agent sees only ~/r.");
 });
 
 test("the line goes back to today's words, with its folder span, when the repo goes away; the folder follows a later change", () => {
-  const p = page({ desktop: false, check: { git_repo: "/home/u/r" }, cwd: "/home/u/r", seg: "box" });
+  const p = page({ desktop: false, check: { git_repo: "/home/u/r", git_home: false }, cwd: "/home/u/r", seg: "box" });
   p.ctx.updateTierExplain();
   assert.strictEqual(p.line.textContent, "box: works on a private copy of ~/r.");
   p.ctx.spawnWsCheck = null;
@@ -115,7 +126,7 @@ test("the line goes back to today's words, with its folder span, when the repo g
 test("updateTierExplain never writes innerHTML: the repo path reaches the line as text", () => {
   const src = fnSource(APP, "updateTierExplain");
   assert.ok(!/innerHTML/.test(src.replace(/\/\/.*$/gm, "")));
-  const p = page({ desktop: false, check: { git_repo: "/home/u/<img src=x>" }, cwd: "/home/u/x", seg: "box" });
+  const p = page({ desktop: false, check: { git_repo: "/home/u/<img src=x>", git_home: false }, cwd: "/home/u/x", seg: "box" });
   p.ctx.updateTierExplain();
   assert.strictEqual(p.line.textContent, "box: works on a private copy of ~/<img src=x>.");
   assert.strictEqual(p.line.children.every((c) => c.tag === "b" || c instanceof Text), true);

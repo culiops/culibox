@@ -12,6 +12,7 @@ const { Node: FakeNode, Text } = require("./fakedom.js");
 class Node extends FakeNode {
   append(...cs) { super.append(...cs.map((c) => (typeof c === "string" ? new Text(c) : c))); }
 }
+const { copyDialogModel, cdRefusalFromCheck } = require("../static/copydialog.js");
 const { reachRows, spawnBoxGate, spawnReachNeedsBox, spawnStoreLocked } = require("../static/spawnpreview.js");
 
 const STATIC = path.join(__dirname, "..", "static");
@@ -150,11 +151,12 @@ function page(over) {
     spawnCwdFor: () => "/home/u/infra", shortPath: (p) => p.replace("/home/u", "~"),
     spawnOwnLoginPicked: () => [],
     spawnPhoneGitRepo: () => "",
+    spawnWsCheck: null, copyDialogModel, cdRefusalFromCheck, // spawnCopyPossible below is app.js's own, over the dialog's own verdict
     iconOf: () => "", ICON_REACH: {}, uiIcon: () => new Node("svg"),
     spawnBoxGate, spawnReachNeedsBox,
     reachRows: (o) => { calls.push(o); return reachRows(o); },
   }, over));
-  vm.runInContext(["spawnPanelEl", "renderSpawnReach", "paintReachRows"].map((n) => fnSrc("spawnpanel.js", n)).join("\n"), ctx);
+  vm.runInContext(["spawnPanelEl", "renderSpawnReach", "paintReachRows"].map((n) => fnSrc("spawnpanel.js", n)).join("\n") + "\n" + fnSrc("app.js", "spawnCopyPossible"), ctx);
   return { ctx, reach, calls };
 }
 // What the box drew: the title, and one [key, value text] per row.
@@ -311,9 +313,10 @@ test("source: paintReachRows draws its button and flow behind spawnPanelOn(), an
 
 test("renderSpawnReach on Box · clone with a git repo checked and no copy yet paints a private copy of the repo, not the repo read/write", () => {
   const tierGitRepo = (g) => (g && typeof g.repo === "string" ? g.repo : "");
-  const on = (convert) => {
+  const on = (convert, check = { git_repo: "/home/u/work/repo", git_worktree: false, git_home: false }) => {
     const p = page({
       spawnWhere: () => ({ runtime: "box", clone: true }),
+      spawnWsCheck: check,
       tierGitNow: () => ({ repo: "/home/u/work/repo" }), tierGitRepo, tierConvertNow: () => convert,
     });
     p.ctx.renderSpawnReach();
@@ -328,6 +331,13 @@ test("renderSpawnReach on Box · clone with a git repo checked and no copy yet p
   const no = on(false);
   assert.ok(!no.calls[0].copyOf);
   assert.strictEqual(drawn(no.reach)[1][0][1], "~/infra read/write · nothing else on this machine");
+  // A linked worktree and a repo at the home folder are never copied (the dialog offers Host only): no copy rows, today's Files row.
+  for (const check of [{ git_repo: "/home/u/work/repo", git_worktree: true, git_home: false }, { git_repo: "/home/u/work/repo", git_worktree: false, git_home: true }, { git_repo: "/home/u/work/repo" }]) {
+    const hostOnly = on(true, check);
+    assert.ok(!hostOnly.calls[0].copyOf, JSON.stringify(check));
+    const keys = drawn(hostOnly.reach)[1].map((r) => r[0]);
+    assert.ok(!keys.includes("Original") && !drawn(hostOnly.reach)[1][0][1].includes("private copy"), JSON.stringify([check, keys]));
+  }
   // clone not picked: today's row even when a conversion would be offered
   const inPlace = page({ spawnWhere: () => ({ runtime: "box", clone: false }), tierGitNow: () => ({ repo: "/home/u/work/repo" }), tierGitRepo, tierConvertNow: () => true });
   inPlace.ctx.renderSpawnReach();

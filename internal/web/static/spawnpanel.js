@@ -343,8 +343,9 @@ function renderSpawnReach() {
   const acct = !$("spawn-account-row").hidden ? $("spawn-account").value : "";
   const w = spawnWhere(); // clone is the card's: false drops the copy's rows, true adds Work home, absent (the phone) is the profile's
   // The private copy Start will make of the repo the check found: only on the desktop, with Box · clone picked and a profile
-  // whose copy is not of this repo. The path is the repo top, not a folder inside it.
-  const copyOf = w.clone === true && tierConvertNow() ? shortPath(tierGitRepo(tierGitNow())) : "";
+  // whose copy is not of this repo. The path is the repo top, not a folder inside it. Never for a linked worktree or a repo at the
+  // home folder: no copy is made of those (spawnCopyPossible), so no row promises one.
+  const copyOf = w.clone === true && tierConvertNow() && spawnCopyPossible() ? shortPath(tierGitRepo(tierGitNow())) : "";
   // The phone has no cards: for a git folder its Start is refused and the private-copy dialog makes the copy (app.js spawnNeedsCopy),
   // so its rows are the same copy rows.
   const phoneRepo = spawnPhoneGitRepo();
