@@ -254,9 +254,12 @@ var sameMachineRE = regexp.MustCompile(`browser on the same (machine|Mac)`)
 // N8: "open it on the same machine" is true for the loopback bind and useless from a laptop;
 // the remote hint must follow within a few lines.
 func TestSameMachineHasRemoteHint(t *testing.T) {
-	files := []string{"README.md"} // Task 9 adds docs/INSTALL.md, Task 11 adds docs/MACOS.md
+	files := []string{"README.md", "docs/INSTALL.md"} // Task 11 adds docs/MACOS.md
 	for _, f := range files {
 		src := rd(t, f)
+		if !sameMachineRE.MatchString(src) {
+			t.Errorf("%s: no same-machine sentence found; the test would pass vacuously (was the phrase reworded?)", f)
+		}
 		for _, loc := range sameMachineRE.FindAllStringIndex(src, -1) {
 			rest := src[loc[1]:]
 			if len(rest) > 900 {
@@ -444,5 +447,19 @@ func TestInstallHistoryLivesInNote(t *testing.T) {
 		if strings.Contains(rest, v) {
 			t.Errorf("%s outside the note on older releases", v)
 		}
+	}
+}
+
+func TestInstallOptionalLabelAndPathNote(t *testing.T) {
+	md := rd(t, installMD)
+	if !strings.Contains(md, "**2. Optional: try it without a box (not contained: the agent runs as you).**") {
+		t.Error("step 2 label not relabelled")
+	}
+	if strings.Contains(md, "Try it uncontained") {
+		t.Error("the old label is gone")
+	}
+	s := section(t, md, 2, "Install with setup.sh")
+	if !strings.Contains(s, "If `culibox: command not found`, `~/.local/bin` is not on your `PATH`: run `~/.local/bin/culibox serve`") {
+		t.Error("the PATH note follows the serve command")
 	}
 }

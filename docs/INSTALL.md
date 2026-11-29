@@ -47,6 +47,10 @@ culibox serve
 
 CuliBox listens on `127.0.0.1:8899` and prints a login URL with a login token. Open it in a browser on the same machine. The token is generated on the first start and kept in `login.token` in the data root; it stays valid across restarts until you delete that file (which makes a new one).
 
+If `culibox: command not found`, `~/.local/bin` is not on your `PATH`: run `~/.local/bin/culibox serve`, and add that folder to your `PATH`.
+
+On another machine, such as a remote server? Forward the port from your laptop with `ssh -L 8899:127.0.0.1:8899 <user>@<host>` (use your `bind_addr` port in place of 8899), then open the same URL there. See [Remote access](REMOTE-ACCESS.md).
+
 ### What `culibox init` asks
 
 `culibox init` is a guided first-time setup. It needs a terminal, because it asks questions. Each step prints `== step N/8: <what>` and one result line; a step that stops tells you what to run, and you can run `culibox init` again at any time to continue. On macOS the steps are the same, with the differences in [macOS](MACOS.md#what-culibox-init-does).
@@ -130,13 +134,15 @@ That leaves `~/.local/bin/abduco`, in the folder CuliBox looks in first, and `do
 
 Add `~/.local/bin` to your `PATH` if it is not there. Releases are `vX.Y.Z` git tags. `scripts/version.sh` prints the checkout's version (`v0.1.0`, or `v0.1.0-3-g<sha>` for 3 commits past the tag). The header shows it, and the About tab and `culibox bug-report` name it. A build without the flag works but shows no version.
 
-**2. Try it uncontained.** With no config file, CuliBox runs one `claude` agent on the **host** tier (not contained):
+**2. Optional: try it without a box (not contained: the agent runs as you).** With no config file, CuliBox runs one `claude` agent on the **host** tier (not contained):
 
 ```sh
 culibox serve
 ```
 
 It prints a login URL with a login token. Open it in a browser on the same machine. The token is kept in `login.token` in the data root and stays valid until you delete the file.
+
+Opening it from another machine: `ssh -L 8899:127.0.0.1:8899 <user>@<host>`, then the same URL (see [Remote access](REMOTE-ACCESS.md)).
 
 **3. Turn on boxes.** Get the box image (on macOS this also creates the VM; see [docs/MACOS.md](MACOS.md)):
 
