@@ -41,7 +41,13 @@ function page(over) {
       if (r instanceof Error) throw r;
       return r === undefined ? null : r;
     },
-    credRefreshView: async () => { box.log.push("credRefreshView"); return true; },
+    // The page's credRefreshView re-reads GET /api/store into storeState; `server` is what that read answers.
+    credRefreshView: async () => {
+      box.log.push("credRefreshView");
+      if (box.refreshOK === false) return false;
+      if (box.server) box.storeState = box.server;
+      return true;
+    },
     credStoreCreateNode: (onDone, hold, lead, secondary) => {
       box.log.push("credStoreCreateNode");
       box.storeArgs = { hold, lead, secondary };
@@ -82,7 +88,8 @@ async function paste(box, host, value) {
 }
 
 test("no store: the store view is read first, then the store form; once made, only the paste field (no stale store line)", async () => {
-  const box = page({ storeState: { initialized: false } });
+  // storeState is the page's old value; only the stubbed refresh (the real credRefreshView re-reads /api/store) may flip it.
+  const box = page({ storeState: { initialized: false }, server: { initialized: false } });
   const host = await mounted(box, {});
   assert.deepStrictEqual(box.log, ["credRefreshView", "credStoreCreateNode"]);
   assert.strictEqual(box.storeArgs.secondary, true);
@@ -91,11 +98,22 @@ test("no store: the store view is read first, then the store form; once made, on
   assert.ok(host.textContent.includes("Create the encrypted store"));
   assert.strictEqual(all(host, "input").length, 0, "no paste field before the store exists");
 
-  box.storeState = { initialized: true };
+  box.server = { initialized: true }; // the store is made on the server; the page learns it only by re-reading
+  assert.strictEqual(box.storeState.initialized, false);
   await box.storeDone();
   assert.ok(!host.textContent.includes("Create the encrypted store"), "the store line does not survive the store");
-  assert.ok(all(host, "input").some((i) => i.getAttribute("type") === "password" || i.type === "password"));
+  assert.ok(all(host, "input").some((i) => i.type === "password"));
   assert.strictEqual(alertText(host), "");
+  assert.strictEqual(box.log.filter((l) => l === "credStoreCreateNode").length, 1, "the store form is not drawn a second time");
+});
+
+test("no store and the store details cannot be read: an error line, not a store form that could ask the wrong thing", async () => {
+  const box = page({ storeState: { initialized: false }, refreshOK: false });
+  const host = await mounted(box, {});
+  assert.ok(!box.log.includes("credStoreCreateNode"));
+  assert.ok(!host.textContent.includes("Create the encrypted store"));
+  assert.strictEqual(alertText(host), "Could not read the encrypted store's details. Close this and try again.");
+  assert.strictEqual(all(host, "input").length, 0);
 });
 
 test("claude-box is made with its token: the value, then the account naming it; no profile is written", async () => {
@@ -154,6 +172,29 @@ test("an existing claude-box: reused when shaped, linked when it has no token, a
   assert.deepStrictEqual(writes(box), [], "a dismissed name sends nothing");
   assert.strictEqual(field(host).value, "");
   assert.deepStrictEqual(box.saved, []);
+
+  // An account this flow made earlier under another name is reused by that name, linked when it has no token.
+  for (const [ts, expectWrites] of [
+    ["ACCT_BOX_2_TOKEN", [["PUT", "/api/store/values/ACCT_BOX_2_TOKEN", { value: "tok-7" }]]],
+    ["", [["PUT", "/api/store/values/ACCT_BOX_2_TOKEN", { value: "tok-7" }], ["PUT", "/api/accounts/box-2", { token_secret: "ACCT_BOX_2_TOKEN", inherit_personal: false }]]],
+  ]) {
+    box = page({ accountsCache: [DEFAULT, personal, { name: "box-2", provider: "claude", token_secret: ts }] });
+    box.answers.push("box-2");
+    host = await mounted(box, { onSaved: (n) => box.saved.push(n) });
+    await paste(box, host, "tok-7");
+    assert.deepStrictEqual(writes(box), expectWrites, "reused box-2 with token_secret " + JSON.stringify(ts));
+    assert.deepStrictEqual(box.saved, ["box-2"]);
+    assert.strictEqual(alertText(host), "");
+  }
+  // But one set up another way (a token under a different id, or the personal login) is still refused.
+  for (const other of [{ token_secret: "MY_TOKEN" }, { inherit_personal: true }]) {
+    box = page({ accountsCache: [DEFAULT, personal, { name: "box-2", provider: "claude", ...other }] });
+    box.answers.push("box-2");
+    host = await mounted(box, {});
+    await paste(box, host, "tok-8");
+    assert.deepStrictEqual(writes(box), [], "box-2 set up another way");
+    assert.ok(alertText(host).includes("set up another way"));
+  }
 
   // A name that would land on another account's token, or that the server would refuse, sends nothing either.
   for (const bad of ["claude-box", "default", "Work Box", ""]) {

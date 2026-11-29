@@ -44,10 +44,11 @@ function boxLoginNextAccount(profile, choices, accounts) {
 }
 
 // boxLoginShaped: an existing claude-box the flow may reuse, init's "shaped" test (cmd/culibox/inittoken.go) once linked.
-function boxLoginShaped(a) {
+// `name` is the account the token will go on (default claude-box): its own token id is the one that counts as init's shape.
+function boxLoginShaped(a, name) {
   if (!a || a.provider !== "claude" || a.inherit_personal === true) return false;
   const ts = a.token_secret;
-  return !ts || ts === blDep("acctTokenId", "./accounts.js")(BOX_LOGIN_ACCOUNT);
+  return !ts || ts === blDep("acctTokenId", "./accounts.js")(name || BOX_LOGIN_ACCOUNT);
 }
 
 // boxLoginRemember: a new choices store with this account remembered for the profile, its other choices kept.
@@ -134,7 +135,7 @@ async function boxLoginSave(inp, err, btn, o) {
           return;
         }
         existing = boxLoginFind(name);
-        if (existing && !boxLoginShaped(existing)) {
+        if (existing && !boxLoginShaped(existing, name)) {
           err.textContent = "An account named \"" + name + "\" already exists and is set up another way. Pick another name.";
           return;
         }
@@ -181,8 +182,18 @@ async function boxLoginSave(inp, err, btn, o) {
 async function boxLoginMount(host, opts) {
   const o = opts || {};
   if (!(storeState && storeState.initialized)) {
-    await credRefreshView(); // the server's own passphrase_mode, so Linux still asks for the passphrase
-    host.replaceChildren(credStoreCreateNode(() => boxLoginMount(host, o), false, BOX_LOGIN_STORE_LEAD, true));
+    // The server's own passphrase_mode, so Linux still asks for the passphrase. Without it the form would show the macOS
+    // no-passphrase text, so a failed read is an error line instead.
+    if (!(await credRefreshView())) {
+      const bad = boxLoginEl("div", "ent-err", "Could not read the encrypted store's details. Close this and try again.");
+      bad.setAttribute("role", "alert");
+      host.replaceChildren(bad);
+      return;
+    }
+    // onDone re-reads the store first (credRefreshView is what updates storeState), as the other store forms do, so the
+    // re-mount sees the store that now exists and goes straight to the paste field.
+    const made = async () => { await credRefreshView(); return boxLoginMount(host, o); };
+    host.replaceChildren(credStoreCreateNode(made, false, BOX_LOGIN_STORE_LEAD, true));
     return;
   }
   const inp = document.createElement("input");
