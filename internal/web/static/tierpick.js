@@ -194,20 +194,29 @@ function tierModel(o) {
   else if (cwd !== "") ws = short(cwd);
 
   const rest = { k: "Rest of machine", v: [{ t: "hidden" }] };
+  // The clone rows. The server omits auto_return when it is false. A profile with no copy yet gets the conversion, which drops
+  // clone_no_auto_return, so its new copy brings work home after each turn: the default sentence holds for it.
+  // merge_home (#370): MergeHome runs only after an automatic return (clone/return.go, ReturnAuto), never after the forced
+  // "Bring work home now", and only fast-forwards the checked-out branch to its box/<branch> (clean tracked files, nothing guarded).
+  const autoOff = !!p.clone_of && p.auto_return !== true;
+  const mergeHome = p.merge_home === true && !autoOff;
+  const cloneRows = [
+    mergeHome
+      ? { k: "Your folder", v: [{ b: "not touched while the agent works." }, { t: " The agent works on its own copy of the repo." }] }
+      : { k: "Your folder", v: [{ b: "files and checked-out branch not touched." }, { t: " The agent works on its own copy of the repo." }] },
+    autoOff
+      ? { k: "Its work", v: [{ t: "comes home when you press Bring work home now." }] }
+      : mergeHome
+        ? { k: "Its work", v: [{ t: "comes home after each agent turn as " }, { code: "box/<branch>" }, { t: " branches in your repo. Then your checked-out branch is fast-forwarded to its box/<branch> when that is possible (no diverged commits, no uncommitted changes to tracked files). Otherwise the box/<branch> branch stays for you to review." }] }
+        : { k: "Its work", v: [{ t: "comes home after each agent turn as " }, { code: "box/<branch>" }, { t: " branches in your repo, for you to review and merge." }] },
+    rest,
+  ];
   const rows = {
     box: [
       { k: "Your folder", v: [{ b: "edited live." }, { t: " Each change lands in " + ws + " as the agent makes it, uncommitted work included." }] },
       rest,
     ],
-    clone: [
-      { k: "Your folder", v: [{ b: "files and checked-out branch not touched." }, { t: " The agent works on its own copy of the repo." }] },
-      // The server omits auto_return when it is false. A profile with no copy yet gets the conversion, which drops
-      // clone_no_auto_return, so its new copy brings work home after each turn: the default sentence holds for it.
-      p.clone_of && p.auto_return !== true
-        ? { k: "Its work", v: [{ t: "comes home when you press Bring work home now." }] }
-        : { k: "Its work", v: [{ t: "comes home after each agent turn as " }, { code: "box/<branch>" }, { t: " branches in your repo, for you to review and merge." }] },
-      rest,
-    ],
+    clone: cloneRows,
     host: [
       { k: "Your folder", v: [{ b: "edited live." }] },
       { k: "Rest of machine", v: [{ b: "your whole account:" }, { t: " every file, key and network this machine has." }] },

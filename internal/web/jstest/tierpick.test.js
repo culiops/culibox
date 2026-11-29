@@ -216,6 +216,25 @@ test("clone card: files and branch not touched; work comes home after each turn,
   assert.ok(!JSON.stringify(card({ name: "claude" }).rows).includes("untouched"));
 });
 
+test("clone card with merge_home: says a fast-forward into the checked-out branch after each turn, and only when auto-return is on", () => {
+  const card = (p) => tierModel({ profile: p, cwd: "/home/u/repo", home, picked: "", short }).cards.find((c) => c.key === "clone");
+  const txt = (rows) => rows.map((r) => r.k + ": " + r.v.map((x) => x.b || x.t || x.code).join("")).join(" | ");
+  const mh = { name: "c", clone_of: "/home/u/repo", default_cwd: "/home/u/box-clones/c", merge_home: true };
+  // Auto-return on: the merge runs after each automatic return (internal/clone/return.go, ReturnAuto), fast-forward only.
+  assert.strictEqual(txt(card({ ...mh, auto_return: true }).rows.slice(0, 2)),
+    "Your folder: not touched while the agent works. The agent works on its own copy of the repo. | Its work: comes home after each agent turn as box/<branch> branches in your repo. Then your checked-out branch is fast-forwarded to its box/<branch> when that is possible (no diverged commits, no uncommitted changes to tracked files). Otherwise the box/<branch> branch stays for you to review.");
+  assert.ok(!JSON.stringify(card({ ...mh, auto_return: true }).rows).includes("not touched.") && !txt(card({ ...mh, auto_return: true }).rows).includes("checked-out branch not touched"));
+  // A profile with no copy yet gets the conversion, which turns auto-return on: same words.
+  assert.ok(txt(card({ name: "c", merge_home: true }).rows.slice(1, 2)).includes("fast-forwarded"));
+  // Auto-return off: Bring work home now is a forced fetch and never merges, so the card must not promise a merge.
+  const off = card(mh);
+  assert.strictEqual(txt(off.rows.slice(0, 2)),
+    "Your folder: files and checked-out branch not touched. The agent works on its own copy of the repo. | Its work: comes home when you press Bring work home now.");
+  assert.ok(!txt(off.rows).includes("fast-forward"));
+  // merge_home false or absent keeps the plain wording.
+  assert.ok(!txt(card({ ...mh, merge_home: false, auto_return: true }).rows).includes("fast-forward"));
+});
+
 test("tierModel card text is the issue's wording", () => {
   const m = tierModel({ profile: plain, cwd: "/home/u/repo", home, picked: "", short });
   assert.deepStrictEqual(m.cards.map((c) => c.key), ["box", "clone", "host"]);
