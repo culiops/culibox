@@ -29,12 +29,13 @@ function fnSource(src, name) {
 function page() {
   const doc = { createElement: (t) => new Node(t, doc), createElementNS: (ns, t) => new Node(t, doc) };
   const ctx = vm.createContext({
-    document: doc, console, profiles: [], boxRuntime: true, boxUnavailableReason: "", boxDaemonReason: "", metaLoaded: true,
+    document: doc, console, profiles: [], boxRuntime: true, boxUnavailableReason: "", boxDaemonReason: "", boxNextStep: "", boxInstallUrl: "", metaLoaded: true,
     drawerDesktop: () => true, openSpawnDialog() {}, openSettings() {}, $: () => new Node("div", doc), setDisabledReason() {},
     shortcutHint: () => "Ctrl+Shift+K", IS_MAC: false, emptyFirstStartLine: require("../static/deskshell.js").emptyFirstStartLine,
+    emptyFirstTokenLine: require("../static/deskshell.js").emptyFirstTokenLine, emptyFirstDocker: require("../static/deskshell.js").emptyFirstDocker,
   });
   for (const f of ["icons.js", "iconmap.js", "svgicon.js"]) new vm.Script(read(f).replace(/^const /gm, "var "), { filename: f }).runInContext(ctx);
-  vm.runInContext("function emptyHint() { return document.createElement('div'); }\n" + ["emptyEl", "emptyHero", "emptyNoneEl", "emptyFirstEl"].map((n) => fnSource(APP, n)).join("\n"), ctx);
+  vm.runInContext("function emptyHint() { return document.createElement('div'); }\n" + ["emptyEl", "emptyLink", "emptyHero", "emptyNoneEl", "emptyFirstEl"].map((n) => fnSource(APP, n)).join("\n"), ctx);
   return ctx;
 }
 

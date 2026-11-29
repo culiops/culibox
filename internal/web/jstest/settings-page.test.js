@@ -282,8 +282,9 @@ test("the old form's desktop-only drivers are gone, and the wiring the phone and
   }
   // The phone: syncPfMode re-derives the work-mode display on every edit in the form (it used to hang off #pf-adv's parent).
   assert.match(APP, /for \(const ev of \["input", "change", "click"\]\) \$\("manage"\)\.querySelector\("\.ped"\)\.addEventListener\(ev, syncPfMode\)/);
-  // The desktop entry into New profile that is not the page's own: the empty state's "Create box profile" presses the old button.
-  assert.match(APP, /openSettings\("manage"\); \$\("pf-new"\)\.click\(\)/);
+  // Welcome no longer has a button that presses the old "+ new profile" (batch C Task 12: step 2 has no button); the old button's
+  // own wiring below is what the phone and Settings still use.
+  assert.doesNotMatch(APP, /openSettings\("manage"\); \$\("pf-new"\)\.click\(\)/);
   assert.match(APP, /\$\("pf-new"\)\.addEventListener\("click", \(\) => \{[^}]*pfvNew\(\); return;/);
   // The page reads the credentials view (the reach words' elevate minutes) and is told when it changes.
   assert.match(body(APP, "refreshPfCreds"), /pfCredsView = got;\s*if \(typeof pfvMetaChanged === "function"\) pfvMetaChanged\(\);/);

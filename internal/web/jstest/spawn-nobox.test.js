@@ -420,7 +420,7 @@ test("a failed start after the copy dialog made a profile remembers it apart fro
   assert.match(sess, /localStorage\.removeItem\(SPAWN_TRIED_KEY\)/);
   const rec = sess.slice(sess.indexOf("if (opts.record !== false) {"));
   assert.ok(rec.includes("SPAWN_TRIED_KEY") && sess.indexOf("SPAWN_TRIED_KEY") > sess.indexOf("if (opts.record !== false) {"), "inside the record branch");
-  assert.match(fnSource(APP, "firstStartTier"), /loadSpawnTried\(\)/);
+  assert.match(fnSource(APP, "firstStartProfile"), /loadSpawnTried\(\)/); // Task 12: the tier and the token line share this one pick
   assert.match(fnSource(APP, "openSpawnDialog"), /loadSpawnTried\(\)/);
 });
 

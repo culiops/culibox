@@ -7042,15 +7042,29 @@ function emptyStateInput() {
     // Nothing was ever started in this browser: with bare config profiles that is the first run right after `culibox init`.
     fresh: !loadLastSpawn() && readRecent(deskStorage()).length === 0,
     startTier: firstStartTier(),
+    // The box Claude-token state for step 1: batch A's one rule over the account list and the WHOLE remembered-choices store, the
+    // profile New session opens on. Desktop only (Welcome is never drawn on the phone). "" until the accounts have loaded.
+    token: drawerDesktop() ? welcomeToken({ profile: firstStartProfile(), accounts: accountsCache, choices: spawnChoicesRead(welcomeChoicesRaw()) }) : "",
   };
 }
 
-// firstStartTier: the tier New session opens on, for Welcome step 1: the effective runtime of the profile
-// pickSpawnProfile names ("box" after init, "host" on a zero-config instance); "" before profiles load.
-function firstStartTier() {
-  if (!profilesLoaded || !Array.isArray(profiles)) return "";
+// welcomeChoicesRaw: the remembered-choices store's raw text; storage can be off.
+function welcomeChoicesRaw() {
+  try { return localStorage.getItem(SPAWN_CHOICES_KEY); } catch (_) { return null; }
+}
+
+// firstStartProfile: the profile New session opens on (pickSpawnProfile's pick), or null before profiles load. The tier and the
+// token line of Welcome step 1 both read this one pick.
+function firstStartProfile() {
+  if (!profilesLoaded || !Array.isArray(profiles)) return null;
   const name = pickSpawnProfile(profiles, loadLastSpawn(), window.shellProfile || "", loadSpawnTried());
-  const p = profiles.find((x) => x.name === name);
+  return profiles.find((x) => x.name === name) || null;
+}
+
+// firstStartTier: the tier New session opens on, for Welcome step 1: the effective runtime of that profile
+// ("box" after init, "host" on a zero-config instance); "" before profiles load.
+function firstStartTier() {
+  const p = firstStartProfile();
   return p && typeof p.runtime === "string" ? p.runtime : "";
 }
 
@@ -7106,6 +7120,18 @@ function emptyNoneEl(m) {
   return root;
 }
 
+// welcomeTokenOpen: batch A's paste component is mounted in Welcome step 1 (C-L5). Welcome is rebuilt wholesale on any key change,
+// which would wipe a half-typed token or store passphrase, so refreshEmptyState holds while it is set. onSaved/onCancel clear it
+// before they repaint; desktopEmptyState clears it too, since a fresh Welcome node has no component in it.
+let welcomeTokenOpen = false;
+
+function emptyLink(label, run) {
+  const b = emptyEl("button", "link", label);
+  b.type = "button";
+  b.onclick = run;
+  return b;
+}
+
 function emptyFirstEl(m) {
   const root = emptyEl("div", "placeholder empst empst-first");
   root.append(
@@ -7113,53 +7139,78 @@ function emptyFirstEl(m) {
     emptyEl("h1", "empst-title", "Welcome to CuliBox"),
     emptyEl("p", "empst-sub", "Run AI agents, keep them contained, and let them touch your cloud safely. Three steps:"),
   );
-  const docker = !metaLoaded ? "" : (boxRuntime ? " (found)" : " (not found)");
-  const step = (n, title, desc, label, cls, run) => {
+  const desktop = drawerDesktop();
+  const dk = emptyFirstDocker({ metaLoaded, boxRuntime, reason: boxUnavailableReason, daemon: boxDaemonReason, next: boxNextStep, installUrl: boxInstallUrl });
+  // btn is null for step 2: Docker has no button here, only the state and what to do about it (founder F3).
+  const step = (n, title, desc, btn) => {
     const el = emptyEl("div", "empst-step");
+    el.append(emptyEl("span", "empst-n", String(n)), emptyEl("b", "empst-t", title));
+    if (btn) el.append(btn);
+    el.append(emptyEl("small", "empst-d", desc));
+    return el;
+  };
+  const button = (label, cls, run) => {
     const btn = emptyEl("button", cls, label);
     btn.type = "button";
     btn.onclick = run;
-    el.append(emptyEl("span", "empst-n", String(n)), emptyEl("b", "empst-t", title), btn, emptyEl("small", "empst-d", desc));
-    return el;
+    return btn;
   };
+  const tier = m && m.startTier;
+  const step1 = step(1, "Start an agent", emptyFirstStartLine({ tier, metaLoaded, boxRuntime, daemonReason: boxDaemonReason, token: m && m.token }), button("New session", "pbtn", () => openSpawnDialog()));
+  // Desktop only: the box Claude-token state and its action, from the one rule New session uses. Setup mounts batch A's paste
+  // component in the host below the line, in place (no account: the claude-box flow, remembered for the profile New session opens
+  // on). Unlock is the sidebar's own passphrase field. Nothing is drawn until the accounts have loaded.
+  const tl = desktop && tier === "box" ? emptyFirstTokenLine(m && m.token) : null;
+  if (tl) {
+    const tok = emptyEl("div", "empst-token");
+    tok.append(emptyEl("span", "", tl.text));
+    if (tl.action === "setup") {
+      const form = emptyEl("div", "empst-token-form");
+      const close = () => { welcomeTokenOpen = false; form.replaceChildren(); refreshEmptyState(); };
+      tok.append(emptyEl("span", "", " "), emptyLink(tl.label, () => {
+        if (welcomeTokenOpen) return;
+        welcomeTokenOpen = true;
+        const p = firstStartProfile();
+        Promise.resolve(boxLoginMount(form, { rememberFor: p ? p.name : "", onSaved: close, onCancel: close })).catch(() => { welcomeTokenOpen = false; });
+      }));
+      step1.append(tok, form);
+    } else {
+      if (tl.action === "unlock") tok.append(emptyEl("span", "", " "), emptyLink(tl.label, () => storeFocusField()));
+      step1.append(tok);
+    }
+  }
+  const step2 = step(2, "Put it in a box", "A container that sees only its workspace. Needs Docker" + dk.found + ".", null);
+  // Desktop only (the phone never shows this node; the guard keeps it so). Metadata has answered: the server's plain reason (a text
+  // node), its next step as it comes (backticks and all) and the install link when there is one. Each only when non-empty.
+  if (desktop && (dk.why || dk.next || dk.link)) {
+    const why = emptyEl("div", "empst-why");
+    if (dk.why) why.append(emptyEl("span", "empst-reason", dk.why));
+    if (dk.next) why.append(emptyEl("span", "empst-next", dk.next));
+    if (dk.link) {
+      const a = emptyEl("a", "link", dk.link.text);
+      a.href = dk.link.href;
+      a.target = "_blank";
+      a.rel = "noopener noreferrer";
+      why.append(a);
+    }
+    step2.append(why);
+  }
   const steps = emptyEl("div", "empst-steps");
-  // Desktop only (the phone never shows this node; the guard keeps it so). Metadata has answered and there is no
-  // box layer: step 2 keeps its D18 copy and adds the server's plain reason (a text node), the install link and a
-  // disabled button (DD§A11, DC§9). Nothing is claimed before /api/meta answers, and an empty reason draws no line.
-  const noBox = drawerDesktop() && metaLoaded && !boxRuntime;
-  const step2 = step(2, "Put it in a box", "A container that sees only its workspace. Needs Docker" + docker + ".", "Create box profile", "btn",
-    // The same press as "+ new profile" in Settings: one profile form. A new
-    // profile already opens on the box tier.
-    () => { openSettings("manage"); $("pf-new").click(); });
-  if (noBox) {
-    const btn = step2.querySelector("button");
-    btn.onclick = null;
-    // aria-disabled + title, as every desktop control that cannot act yet (setDisabledReason): the reason stays hoverable.
-    setDisabledReason(btn, true, boxUnavailableReason, true);
-    const why = emptyEl("div", "empst-why");
-    if (boxUnavailableReason) why.append(emptyEl("span", "empst-reason", boxUnavailableReason));
-    const a = emptyEl("a", "link", "How to install Docker");
-    a.href = "https://docs.docker.com/engine/install/";
-    a.target = "_blank";
-    a.rel = "noopener noreferrer";
-    why.append(a);
-    step2.append(why);
-  }
-  if (drawerDesktop() && metaLoaded && boxRuntime && boxDaemonReason) {
-    // The layer exists (Docker is installed) but its daemon cannot be used right now (#154): the
-    // button stays enabled, since a profile can still be made, and the server's plain reason says why
-    // a box cannot start. A text node, like the no-layer reason above; no install link.
-    const why = emptyEl("div", "empst-why");
-    why.append(emptyEl("span", "empst-reason", "Boxes can't start right now: " + boxDaemonReason + "."));
-    step2.append(why);
-  }
   steps.append(
-    step(1, "Start an agent", emptyFirstStartLine({ tier: m && m.startTier, metaLoaded, boxRuntime, daemonReason: boxDaemonReason }), "New session", "pbtn", () => openSpawnDialog()),
+    step1,
     step2,
-    step(3, "Connect your cloud", "AWS SSO, or GitHub (an App or a token). Read-only by default; you choose where agents may write.", "Add credentials", "btn",
-      () => openSettings("creds")),
+    step(3, "Connect your cloud", "AWS SSO, or GitHub (an App or a token). Read-only by default; you choose where agents may write.", button("Add credentials", "btn", () => openSettings("creds"))),
   );
-  root.append(steps, emptyEl("div", "empst-hint", "Settings \u2192 Profiles \u00b7 Credentials"));
+  const hint = emptyEl("div", "empst-hint");
+  const lead = emptyEl("span", "", "Settings \u2192 ");
+  lead.append(emptyLink("Profiles", () => openSettings("manage")), emptyEl("span", "", " \u00b7 "), emptyLink("Credentials", () => openSettings("creds")));
+  // Until Task 14's docsLinkEl: the same link with a literal href.
+  const docs = emptyEl("a", "link", "How CuliBox works");
+  docs.href = "https://github.com/culiops/culibox/blob/main/README.md";
+  docs.target = "_blank";
+  docs.rel = "noopener noreferrer";
+  hint.append(lead, docs);
+  root.append(steps, hint);
   return root;
 }
 
@@ -7168,24 +7219,46 @@ function emptyFirstEl(m) {
 // session" note then stands in).
 function desktopEmptyState() {
   emptyShownKey = "";
+  welcomeShown = false;
+  welcomeTokenOpen = false; // a node drawn now has no component in it
   if (!drawerDesktop() || cells.some((c) => c.tabs.length)) return null;
   const m = emptyStateModel(emptyStateInput());
   if (!m.kind) return null;
   emptyShownKey = emptyStateKey(m);
+  welcomeShown = m.kind === "first";
+  // Welcome step 1 needs the account list; a page that never loaded it asks once and repaints when it answers.
+  if (welcomeShown && !welcomeAccountsAsked && !(Array.isArray(accountsCache) && accountsCache.length)) {
+    welcomeAccountsAsked = true;
+    fetchAccounts().then(refreshEmptyState);
+  }
   return m.kind === "first" ? emptyFirstEl(m) : emptyNoneEl(m);
 }
 
+// welcomeShown: the node on screen is Welcome (set by desktopEmptyState). welcomeAccountsAsked: the account list was asked for once
+// for it. welcomeStoreUnlocked is called by store.js's refreshStore when the store goes from locked to unlocked (C-L6): the sidebar
+// unlock re-reads neither /api/accounts (token_locked) nor /api/profiles (box_claude_credential), so Welcome would keep saying
+// "saved, store locked". The same two reads New session's hint does.
+let welcomeShown = false;
+let welcomeAccountsAsked = false;
+function welcomeStoreUnlocked() {
+  if (!welcomeShown || !drawerDesktop()) return;
+  Promise.all([fetchAccounts(), refreshProfilesQuiet()]).then(refreshEmptyState);
+}
+
+// The repaint key: what Welcome and the "none" screen say. Welcome's token state and the server's next step are in it, so
+// either changing repaints the screen.
 function emptyStateKey(m) {
   return JSON.stringify([m.kind, metaLoaded, !!boxRuntime, boxRuntime ? boxDaemonReason : boxUnavailableReason, m.profiles.map((n) => {
     const p = profiles.find((x) => x.name === n);
     return [n, p ? profileTouchLine(p, metaLoaded ? boxRuntime : undefined) : ""];
-  }), m.startTier || ""]);
+  }), m.startTier || "", m.token || "", boxNextStep, boxInstallUrl]);
 }
 
 // refreshEmptyState: the poll, a profile load or the meta answer changed what
 // the empty state should say; repaint only when it did.
 function refreshEmptyState() {
   if (!drawerDesktop() || cells.some((c) => c.tabs.length)) return;
+  if (welcomeTokenOpen) return; // C-L5: a repaint would wipe the open token form
   const m = emptyStateModel(emptyStateInput());
   const key = m.kind ? emptyStateKey(m) : "";
   if (key !== emptyShownKey) renderGrid();

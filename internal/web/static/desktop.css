@@ -2240,7 +2240,11 @@
   .empst-first .empst-hint { line-height: var(--lh-sm); }
   /* Docker not found: the server's plain reason, then the install link, under the description. */
   .empst-why { grid-column: 2; display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 12px; min-width: 0; font-size: var(--t-sm); line-height: var(--lh-sm); }
-  .empst-reason { color: var(--muted); min-width: 0; overflow-wrap: anywhere; }
+  .empst-reason, .empst-next { color: var(--muted); min-width: 0; overflow-wrap: anywhere; }
+  /* Step 1's Claude-token line and, under it, batch A's paste component (its own styles are scoped to .boxlogin). */
+  .empst-token { grid-column: 2; min-width: 0; font-size: var(--t-sm); line-height: var(--lh-sm); color: var(--muted); overflow-wrap: anywhere; }
+  .empst-token-form { grid-column: 2; min-width: 0; }
+  .empst-token-form:empty { display: none; }
   .empst-hint { display: flex; flex-wrap: wrap; gap: 14px; color: var(--muted); font-size: var(--t-sm); }
   .empst-kbd {
     font: var(--t-xs) var(--font-mono); border: 1px solid var(--line); border-bottom-width: 2px;

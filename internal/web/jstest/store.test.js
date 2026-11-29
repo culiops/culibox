@@ -592,3 +592,25 @@ test("T9 R23: signed out, Unlock… opens a collapsed sidebar and focuses the si
   assert.strictEqual(act.textContent, "Sign in again");
   assert.strictEqual(p.doc.activeElement, act);
 });
+
+// Batch C Task 12 (C-L6): the sidebar unlock re-reads neither /api/accounts nor /api/profiles, so Welcome (app.js) hears of a
+// locked -> unlocked change through refreshStore and re-reads both itself. Only that transition calls it.
+test("refreshStore tells Welcome when the store goes from locked to unlocked, and only then", async () => {
+  const p = await storePage(); // first read: locked
+  let heard = 0;
+  p.box.welcomeStoreUnlocked = () => { heard++; };
+  await p.box.refreshStore(); // still locked
+  assert.strictEqual(heard, 0);
+  p.box.state = { ...base, locked: false };
+  await p.box.refreshStore();
+  assert.strictEqual(heard, 1, "locked -> unlocked");
+  await p.box.refreshStore(); // unlocked -> unlocked
+  assert.strictEqual(heard, 1);
+  p.box.state = { ...base, locked: true };
+  await p.box.refreshStore();
+  assert.strictEqual(heard, 1, "unlocked -> locked says nothing");
+  const first = await storePage({ state: { ...base, locked: false } });
+  first.box.welcomeStoreUnlocked = () => { heard++; };
+  await first.box.refreshStore();
+  assert.strictEqual(heard, 1, "a store that was never seen locked is not a transition");
+});
