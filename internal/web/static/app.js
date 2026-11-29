@@ -4536,8 +4536,10 @@ function currentProfile() {
 // spawnAdoptProfile: the copy dialog made a new profile and the New session dialog is to start it. refreshProfilesQuiet rebuilt the
 // profile list but not #agent, so the option is added here and picked. No change event: its handler runs renderOptions, which would
 // reset the option picks the user made in this dialog; the seg, the list and the cards are redrawn directly. The next loadProfiles
-// rebuilds the select from the list as usual.
-function spawnAdoptProfile(name) {
+// rebuilds the select from the list as usual. That is right for a profile the dialog just made (a duplicate of the one in the form).
+// `pick` (the Use button's: a profile that already existed and may differ): the change event is fired too, exactly as if the user had
+// picked the profile in the form, so its options, tier, account and preview replace the previous profile's.
+function spawnAdoptProfile(name, pick) {
   const sel = $("agent");
   if (!sel || !name) return;
   if (!Array.from(sel.options).some((o) => o.value === name)) {
@@ -4549,6 +4551,7 @@ function spawnAdoptProfile(name) {
   renderProfileSeg();
   renderSpawnPlist();
   renderTierPick();
+  if (pick === true) sel.dispatchEvent(new Event("change"));
 }
 // renderProfileSeg keeps the segmented Profile control (D5) in sync with the
 // canonical <select id="agent">: every other reader (currentProfile, the
@@ -7325,8 +7328,15 @@ async function spawnNeedsCopy(refusal) {
   const r = await copyDialogRun(refusal, { profileName: $("agent").value, profile: prof, home, hostOk: tierHostState(prof).ok, useOk: drawerDesktop() });
   if (!r) return null;
   if (r.use) {
-    // A copy that already exists: the dialog only picks it. The user presses Start (nothing is made, nothing started).
-    spawnAdoptProfile(r.use);
+    // A copy that already exists: the dialog only picks it, the way the user's own pick in the form would (the change event). The
+    // user presses Start (nothing is made, nothing started). The workspace ends where a made profile leaves it, on the repo: the
+    // change moved it to the profile's copy folder, and Start sends that folder for the clone card either way (spawnCwdFor).
+    spawnAdoptProfile(r.use, true);
+    if (!tierSamePath(getCwd(), refusal.repo, home)) {
+      setSpawnCwd(refusal.repo, "");
+      onSpawnCwdChanged();
+    }
+    syncSpawnPreview();
     return null;
   }
   if (r.host) {

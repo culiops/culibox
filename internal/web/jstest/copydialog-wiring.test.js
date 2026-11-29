@@ -348,9 +348,55 @@ test("the CLONE-MODE doc says the dialog makes a new profile and leaves the orig
   assert.doesNotMatch(doc, /It names the profile it changes|also for a profile whose copy is of another repo|Use a separate profile/);
 });
 
+test("Use <profile> leaves the form as picking that profile would, and the workspace where a made profile leaves it", async () => {
+  const app = read("app.js");
+  // What the real change handler re-derives (pinned below), modelled by what the form then holds.
+  const handler = /\$\("agent"\)\.addEventListener\("change", \(\) => \{([^]*?)\n\}\);/.exec(app)[1];
+  for (const fn of ["renderOptions", "syncRuntimeField", "syncSpawnAccount", "applyProfileCwd", "syncSpawnPreview"]) assert.ok(handler.includes(fn + "("), fn);
+  const repo = "/home/u/repo";
+  const profs = {
+    claude: { name: "claude", editable: false, options: ["claude-opts"], runtime: "box", account: "a-claude", default_cwd: "" },
+    "claude-repo": { name: "claude-repo", clone_of: repo, options: ["repo-opts"], runtime: "box", account: "a-repo", default_cwd: "/home/u/box-clones/claude-repo" },
+  };
+  async function run(answer, startCwd) {
+    const form = { cwd: startCwd, options: ["claude-opts"], account: "a-claude", tier: "box", preview: 0 };
+    const sel = { value: "claude", options: [{ value: "claude" }], append(o) { this.options.push(o); }, dispatchEvent(e) { this.events = (this.events || 0) + 1; if (e.type === "change") change(); } };
+    const change = () => {
+      const p = profs[sel.value];
+      form.options = p.options; form.account = p.account; form.tier = p.runtime;
+      if (p.default_cwd) form.cwd = p.default_cwd; // applyProfileCwd
+      form.preview++;
+    };
+    const box = {
+      $: (id) => (id === "agent" ? sel : null), Event: function (type) { this.type = type; },
+      document: { createElement: () => ({ value: "", textContent: "" }) },
+      window: { HOME_DIR: "/home/u" },
+      renderProfileSeg() {}, renderSpawnPlist() {}, renderTierPick() {}, onSpawnCwdChanged() {}, syncSpawnPreview() { form.preview++; },
+      currentProfile: () => profs[sel.value], tierHostState: () => ({ ok: true }), drawerDesktop: () => true,
+      tierSamePath: (a, b) => a === b, getCwd: () => form.cwd, setSpawnCwd: (p) => { form.cwd = p; },
+      copyDialogRun: async () => answer,
+    };
+    const ctx = vm.createContext(box);
+    vm.runInContext(["spawnAdoptProfile", "spawnNeedsCopy"].map((n) => fnSource(app, n)).join("\n"), ctx);
+    const got = await vm.runInContext("spawnNeedsCopy(" + JSON.stringify({ repo }) + ")", ctx);
+    return { form, sel, got };
+  }
+  for (const start of [repo, "/home/u/elsewhere"]) {
+    const used = await run({ use: "claude-repo" }, start);
+    assert.strictEqual(used.got, null, "Use only picks: the user presses Start");
+    assert.strictEqual(used.sel.value, "claude-repo");
+    assert.deepStrictEqual([used.form.options, used.form.account, used.form.tier], [["repo-opts"], "a-repo", "box"], "the adopted profile's, not the previous one's");
+    assert.ok(used.form.preview > 0);
+    const made = await run({ dir: "/home/u/box-clones/claude-repo", profile: "claude-repo" }, start);
+    assert.strictEqual(used.form.cwd, made.form.cwd, "the workspace is the same for Use and for a made profile (" + start + ")");
+    assert.strictEqual(used.form.cwd, repo);
+    assert.strictEqual(made.sel.events, undefined, "the made-profile path stays without a change event");
+  }
+});
+
 test("spawnNeedsCopy asks for Use buttons on the desktop only and adopts the profile without starting; Restart asks for none", () => {
   const app = read("app.js");
   assert.match(fnSource(app, "spawnNeedsCopy"), /hostOk: tierHostState\(prof\)\.ok, useOk: drawerDesktop\(\)/);
-  assert.match(fnSource(app, "spawnNeedsCopy"), /if \(r\.use\) \{\s*(?:\/\/[^\n]*\s*)?spawnAdoptProfile\(r\.use\);\s*return null;/);
+  assert.match(fnSource(app, "spawnNeedsCopy"), /if \(r\.use\) \{\s*(?:\/\/[^\n]*\s*)*spawnAdoptProfile\(r\.use, true\);/);
   assert.doesNotMatch(fnSource(app, "restartNeedsCopy"), /useOk/);
 });
