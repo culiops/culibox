@@ -141,7 +141,11 @@ test("the repaint key changes when the daemon reason does, with a layer only", (
 
 test("step 1 follows the model's tier: a boxed first profile is not called 'on this machine'", () => {
   const step1 = (root) => byClass(root, "empst-step")[0];
-  assert.ok(step1(page({ boxRuntime: "runc" }).ctx.emptyFirstEl({ startTier: "box" })).textContent.includes("in a box that sees only the folder you choose. Works now."));
+  // T11: "Works now." for a box needs a box token set (model.token === "token"); T12 passes it from welcomeToken. Until then the
+  // boxed line says the box and no longer promises it works.
+  const boxed = step1(page({ boxRuntime: "runc" }).ctx.emptyFirstEl({ startTier: "box" })).textContent;
+  assert.ok(boxed.includes("in a box that sees only the folder you choose."));
+  assert.ok(!boxed.includes("on this machine") && !boxed.includes("Works now."));
   assert.ok(step1(page({ boxRuntime: "runc" }).ctx.emptyFirstEl()).textContent.includes("on this machine"));
 });
 test("the empty-state key carries the tier, so the screen repaints when the profiles arrive", () => {

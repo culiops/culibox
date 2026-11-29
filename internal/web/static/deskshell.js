@@ -30,13 +30,16 @@ function deskDep(name) {
     spawnIsShellProfile: typeof spawnIsShellProfile === "function" ? spawnIsShellProfile : null,
     claudeKindOf: typeof claudeKindOf === "function" ? claudeKindOf : null,
     hostOwnLoginRow: typeof hostOwnLoginRow === "function" ? hostOwnLoginRow : null,
+    boxLoginNextAccount: typeof boxLoginNextAccount === "function" ? boxLoginNextAccount : null,
+    boxLoginState: typeof boxLoginState === "function" ? boxLoginState : null,
   };
   if (g[name]) return g[name];
   const mod = { needsYou: "./attention.js", attentionClass: "./attention.js", activityClass: "./activity.js", cardContent: "./attention.js", plainSummary: "./attention.js",
     needLabel: "./attention.js", connSSOSources: "./attention.js", sessionDot: "./attention.js", tierBadge: "./tier.js",
     isElevated: "./sessionrow.js", minutesLeft: "./sessionrow.js", awsBadgeParts: "./sessionrow.js",
     isNestedShell: "./shellnest.js", shellChildren: "./shellnest.js", shortModel: "./analytics.js", connStateLabel: "./activity.js",
-    spawnIsShellProfile: "./spawnpreview.js", claudeKindOf: "./claudemark.js", hostOwnLoginRow: "./steerrail.js" }[name];
+    spawnIsShellProfile: "./spawnpreview.js", claudeKindOf: "./claudemark.js", hostOwnLoginRow: "./steerrail.js",
+    boxLoginNextAccount: "./boxlogin.js", boxLoginState: "./boxlogin.js" }[name];
   return require(mod)[name];
 }
 
@@ -560,56 +563,81 @@ function deskHash(str) {
   return t.length + ":" + h.toString(16);
 }
 
-// emptyStateModel: which empty state the pane area shows. "first": nothing has
-// ever been set up (no sessions, and every profile is one CuliBox built in: the
-// server marks those source:"builtin"). A profile from the user's config.json
-// ("config") or saved in the UI ("runtime") is the user's own, so it is never
-// first run, and neither is a profile with no source. "none": anything else
-// with no pane open (the caller only asks when that is so), including sessions
-// that exist while the profiles are still loading: a blank pane would be worse
-// than "No session open". null while the session list is unknown (null), or
-// while profiles have not loaded and there are no sessions, so the first-run
-// screen never flashes at someone with custom profiles or live sessions.
+// emptyStateModel: which empty state the pane area shows. "first" (Welcome, design DC23): the session list is known and
+// empty, profiles have loaded, and nothing has been started successfully in this browser (fresh === true), whatever the
+// profiles' source. A profile the user made, or a copy the dialog made for a start that failed, does not end Welcome; only a
+// successful start does. "none": anything else with no pane open (the caller only asks when that is so), including sessions
+// that exist while the profiles are still loading: a blank pane would be worse than "No session open", and no `fresh` signal
+// is not fresh. null while the session list is unknown (null), or while profiles have not loaded and there are no sessions,
+// so the first-run screen never flashes at someone with live sessions.
 // profiles: up to three recently spawned profile names that still exist.
-// Right after `culibox init` the only profile that is not built in is the config agent init
-// wrote, with nothing set beyond its program and account (deskBareProfile). That is first run
-// too, but only when nothing was ever started in this browser (fresh): a session started
-// here once means the user has been through it. startTier is the tier New session opens on
-// (app.js firstStartTier); it is only carried for "first", where Welcome step 1 says it.
-function deskBareProfile(p) {
-  if (!p || p.source !== "config") return false;
-  const list = (v) => Array.isArray(v) && v.length > 0;
-  return !p.default_cwd && !p.clone_of && !list(p.aws_connections) && !p.aws_inline
-    && !list(p.github_owners) && !list(p.tokens) && !list(p.context_paths) && !list(p.egress_allow);
-}
-
-function emptyStateModel({ sessions, profiles, recent, fresh, startTier }) {
+// startTier is the tier New session opens on (app.js firstStartTier) and token is the box Claude-token state
+// (welcomeToken: "token" | "locked" | "none" | ""); both are only carried for "first", where Welcome step 1 says them.
+function emptyStateModel({ sessions, profiles, recent, fresh, startTier, token }) {
   const ps = Array.isArray(profiles) ? profiles : [];
   const have = new Set(ps.map((p) => p.name));
   const names = (Array.isArray(recent) ? recent : []).filter((n) => have.has(n)).slice(0, DESK_RECENT_MAX);
   const hasSessions = Array.isArray(sessions) && sessions.length > 0;
   // sessions == null: the list has not arrived. Saying "first" or "none" now
   // could be wrong either way, so say nothing.
-  if (sessions == null) return { kind: null, profiles: names, startTier: "" };
+  if (sessions == null) return { kind: null, profiles: names, startTier: "", token: "" };
   let kind = "none";
   if (!hasSessions) {
     if (!ps.length) kind = null;
-    else if (ps.every((p) => p.source === "builtin")) kind = "first";
-    else if (fresh === true && ps.every((p) => p.source === "builtin" || deskBareProfile(p))) kind = "first";
+    else if (fresh === true) kind = "first";
   }
-  return { kind, profiles: names, startTier: kind === "first" ? String(startTier || "") : "" };
+  return { kind, profiles: names, startTier: kind === "first" ? String(startTier || "") : "", token: kind === "first" ? String(token || "") : "" };
+}
+
+// welcomeToken: the box Claude-token state Welcome step 1 shows, from batch A's one rule (boxlogin.js): the account the profile's
+// next box session would use, then whether it has a token. "token" | "locked" | "none", or "" when nothing can be said: no
+// profile, or the account list has not loaded (/api/accounts always lists `default`, so an empty list is "not loaded", never
+// "no token"). choices is the whole remembered-choices store (spawnChoicesRead). Pure: the caller passes what it has.
+function welcomeToken({ profile, accounts, choices } = {}) {
+  if (!profile || !Array.isArray(accounts) || !accounts.length) return "";
+  const account = deskDep("boxLoginNextAccount")(profile, choices, accounts);
+  return deskDep("boxLoginState")(profile, account, accounts);
 }
 
 // emptyFirstStartLine: Welcome step 1. The tier is the one New session opens on: a zero-config
-// instance starts on the host, after init a box. A boxed start needs Docker, which step 2 covers;
-// nothing is claimed about it before /api/meta has answered.
+// instance starts on the host, after init a box. A boxed start needs Docker, which step 2 covers, and a
+// Claude login for the box: "Works now." is said only when Docker is usable and a box token is set. Nothing is
+// claimed about either before /api/meta (or the account list) has answered.
 const EMPTY_FIRST_HOST = "Claude Code on this machine, in a folder you choose. Works now.";
 const EMPTY_FIRST_BOX = "Claude Code in a box that sees only the folder you choose.";
 const EMPTY_FIRST_BOX_WAIT = EMPTY_FIRST_BOX + " Needs Docker (step 2).";
-function emptyFirstStartLine({ tier, metaLoaded, boxRuntime, daemonReason } = {}) {
+function emptyFirstStartLine({ tier, metaLoaded, boxRuntime, daemonReason, token } = {}) {
   if (tier !== "box") return EMPTY_FIRST_HOST;
   if (!metaLoaded) return EMPTY_FIRST_BOX;
-  return boxRuntime && !daemonReason ? EMPTY_FIRST_BOX + " Works now." : EMPTY_FIRST_BOX_WAIT;
+  if (!boxRuntime || daemonReason) return EMPTY_FIRST_BOX_WAIT;
+  return token === "token" ? EMPTY_FIRST_BOX + " Works now." : EMPTY_FIRST_BOX;
+}
+
+// emptyFirstTokenLine: the second line of Welcome step 1, the box Claude-token state, or null while it is unknown. action is
+// what the button does: "setup" opens the paste-a-setup-token form, "unlock" focuses the store's passphrase field, "" none.
+// A locked store is "saved, store locked", never "not set". The words match New session's.
+function emptyFirstTokenLine(state) {
+  if (state === "token") return { text: "Claude token for boxes: set.", action: "", label: "" };
+  if (state === "none") return { text: "Claude token for boxes: not set. A box will ask you to log in, and that login stays only in that box.", action: "setup", label: "Paste a setup-token" };
+  if (state === "locked") return { text: "Claude token for boxes: saved, store locked.", action: "unlock", label: "Unlock" };
+  return null;
+}
+
+// emptyFirstDocker: what Welcome step 2 says about Docker. `found` is the suffix of the step's description; `why` the server's
+// plain reason (a text node); `next` the server's next step (box_next_step, may be ""); `link` the install link. With no box
+// layer the link is the server's (box_install_url, absent on macOS), or today's docs link when the server gave no next step.
+// With a layer whose daemon cannot be used, the reason is the "Boxes can't start" line and there is no link. All empty before meta.
+const EMPTY_DOCKER_INSTALL = "https://docs.docker.com/engine/install/";
+function emptyFirstDocker({ metaLoaded, boxRuntime, reason, daemon, next, installUrl } = {}) {
+  const none = { found: "", why: "", next: "", link: null };
+  if (!metaLoaded) return none;
+  const step = typeof next === "string" ? next : "";
+  if (!boxRuntime) {
+    const href = step ? (installUrl || "") : EMPTY_DOCKER_INSTALL;
+    return { found: " (not found)", why: String(reason || ""), next: step, link: href ? { text: "How to install Docker", href } : null };
+  }
+  if (daemon) return { found: " (found)", why: "Boxes can't start right now: " + daemon + ".", next: step, link: null };
+  return { found: " (found)", why: "", next: "", link: null };
 }
 
 // pushRecentProfile: the recent-profiles list after spawning with `name`.
@@ -736,5 +764,5 @@ function paneTabsClass(defs) {
 
 if (typeof module !== "undefined" && module.exports) {
   module.exports = { deskContainmentChip, deskWsLabels, deskWsGroups, deskWsHeaderSig, wsCollapsedRead, wsCollapsedWrite, wsCollapsedToggle, DESK_WS_COLLAPSED_KEY, DESK_WS_COLLAPSED_CAP, deskGroups, deskOrder, jumpOrder, nextNeedsYou, deskConnState, deskDot, deskLogoState, deskLogoLabel, DESK_VIEWED_ARIA, DESK_VIEWED_TITLE, headerDot, sessionElevated, elevatedCount, costTodayRange, rowChip, deskRowKind, tabSwitchFacts, DESK_CLONE_TITLE, rowSubline, bashCommand,
-    paneHeaderModel, fmtSessionCost, headerSyncKey, drawerFor, needStripModel, stripLabel, stripKey, stripHoldKey, emptyStateModel, emptyFirstStartLine, deskBareProfile, pushRecentProfile, readRecent, writeRecent, deskStorage, bootFlags, paneTitle, paneTabs, paneFilesToggle, paneTabsClass, modelLabel, metaUnitsOff };
+    paneHeaderModel, fmtSessionCost, headerSyncKey, drawerFor, needStripModel, stripLabel, stripKey, stripHoldKey, emptyStateModel, emptyFirstStartLine, emptyFirstTokenLine, emptyFirstDocker, welcomeToken, pushRecentProfile, readRecent, writeRecent, deskStorage, bootFlags, paneTitle, paneTabs, paneFilesToggle, paneTabsClass, modelLabel, metaUnitsOff };
 }
