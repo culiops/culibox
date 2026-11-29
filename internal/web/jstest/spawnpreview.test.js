@@ -26,8 +26,8 @@ test("touch line: box with aws and gh", () => {
 test("touch line: box with several names, clone and nothing", () => {
   assert.strictEqual(profileTouchLine({ runtime: "box", aws_connections: ["a", "b"] }), "aws a, b");
   assert.strictEqual(profileTouchLine({ runtime: "box", clone_of: "learning-hubs" }), "private copy of learning-hubs");
-  assert.strictEqual(profileTouchLine({ runtime: "box" }), "no credentials");
-  assert.strictEqual(profileTouchLine({}), "no credentials");
+  assert.strictEqual(profileTouchLine({ runtime: "box" }), "");
+  assert.strictEqual(profileTouchLine({}), "");
 });
 
 // The server sends clone_of as an absolute path; the page writes home as ~ everywhere else (fsops.js shortPath reads
@@ -54,17 +54,17 @@ test("touch line: before the home directory is known the path is left as the ser
 });
 
 test("touch line: a host profile reads like any other: its credentials, or none", () => {
-  assert.strictEqual(profileTouchLine({ runtime: "host", bin: "claude", claude: true }), "no credentials");
-  assert.strictEqual(profileTouchLine({ runtime: "host", bin: "bash" }), "no credentials");
-  assert.strictEqual(profileTouchLine({ runtime: "host", bin: "/bin/zsh" }), "no credentials");
+  assert.strictEqual(profileTouchLine({ runtime: "host", bin: "claude", claude: true }), "");
+  assert.strictEqual(profileTouchLine({ runtime: "host", bin: "bash" }), "");
+  assert.strictEqual(profileTouchLine({ runtime: "host", bin: "/bin/zsh" }), "");
 });
 
 test("touch line: box only is appended when the server blocks Host, after whatever else the line says", () => {
   const blocked = "this profile has credential bindings (AWS sandbox, GitHub), so it runs only in a box";
   assert.strictEqual(profileTouchLine({ runtime: "box", aws_connections: ["sandbox"], host_block: blocked }), "aws sandbox · box only");
-  assert.strictEqual(profileTouchLine({ runtime: "box", host_block: blocked }), "no credentials · box only");
-  assert.strictEqual(profileTouchLine({ runtime: "box", host_block: "" }), "no credentials");
-  assert.strictEqual(profileTouchLine({ runtime: "box", host_block: undefined }), "no credentials");
+  assert.strictEqual(profileTouchLine({ runtime: "box", host_block: blocked }), "box only");
+  assert.strictEqual(profileTouchLine({ runtime: "box", host_block: "" }), "");
+  assert.strictEqual(profileTouchLine({ runtime: "box", host_block: undefined }), "");
   assert.strictEqual(profileTouchLine({ runtime: "box", runtime_asked: "box", host_block: blocked }, ""), "needs a box · unavailable", "no layer: the needs-a-box line is unchanged");
 });
 
@@ -287,7 +287,7 @@ const legacy = { name: "legacy", runtime: "box", bin: "claude", claude: true, aw
 test("touch line: an inline AWS binding is named like a connection", () => {
   assert.strictEqual(profileTouchLine(legacy), "aws legacy-prod");
   assert.strictEqual(profileTouchLine({ runtime: "box", aws_connections: ["a"], aws_inline: { name: "b" } }), "aws a, b");
-  assert.strictEqual(profileTouchLine({ runtime: "box", aws_inline: {} }), "no credentials", "an unnamed inline entry is left out, never guessed");
+  assert.strictEqual(profileTouchLine({ runtime: "box", aws_inline: {} }), "", "an unnamed inline entry is left out, never guessed");
 });
 
 test("reach rows: an inline AWS binding gets an AWS row with its PROD flag and elevate window", () => {
@@ -1705,4 +1705,11 @@ test("reach: copyOf is ignored on Host, without clone:true, and for a profile th
   assert.strictEqual(reachRows({ ...base, tier: "box" })[0].v, "~/w read/write · nothing else on this machine");
   const has = reachRows({ ...base, tier: "box", clone: true, profile: { name: "c", clone_of: "/home/u/w", auto_return: true } });
   assert.ok(!has[0].v.includes("made when you start"));
+});
+
+test("touch line: nothing bound reads as nothing, never 'no credentials' (it read as 'not signed in')", () => {
+  assert.strictEqual(profileTouchLine({ name: "claude" }, "runc"), "");
+  assert.strictEqual(profileTouchLine({ name: "h", runtime: "host" }, "runc"), "", "Host too: the line leaves the tier to the cards (#340)");
+  assert.strictEqual(profileTouchLine({ name: "b", host_block: "x" }, "runc"), "box only");
+  assert.strictEqual(profileTouchLine({ name: "b", runtime: "box", runtime_asked: "box" }, ""), "needs a box · unavailable");
 });

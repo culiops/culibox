@@ -44,8 +44,9 @@ function spawnTierOf(profile, boxRuntime) {
 }
 
 // profileTouchLine: what a session of this profile can reach, in a line:
-//   aws culipulse-prod · gh culiops     no credentials     aws sandbox · box only
-// It says nothing of the tier: the New session dialog's cards say where a session runs (#340). "box only" is the server's
+//   aws culipulse-prod · gh culiops     (empty: nothing bound)     aws sandbox · box only
+// With nothing bound and no private copy the line is "": "no credentials" read as "not signed in" (DC21). A lone "box only" has
+// no leading separator. It says nothing of the tier: the New session dialog's cards say where a session runs (#340). "box only" is the server's
 // host_block, the profile cannot run on the host. A private copy's source is written with the home prefix as ~ (frame M4.1,
 // "private copy of ~/culiops-agent-box"), the way every other path on the page is: shortPath (fsops.js) reads the page's
 // HOME_DIR and leaves a path outside home whole.
@@ -63,7 +64,6 @@ function profileTouchLine(p, boxRuntime) {
   if (gh.length) parts.push("gh " + gh.join(", "));
   if (tok.length) parts.push("tok " + tok.join(", "));
   if (prof.clone_of) parts.push("private copy of " + spawnDep("shortPath", "./fsops.js")(prof.clone_of));
-  if (!parts.length) parts.push("no credentials");
   // The server says Host is refused for this profile (S1 host_block): the row says so in two words; the sentence is the dialog's.
   if (typeof prof.host_block === "string" && prof.host_block !== "") parts.push("box only");
   return parts.join(" · ");

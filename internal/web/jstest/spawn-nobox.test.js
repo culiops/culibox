@@ -26,8 +26,8 @@ const NONE = { metaLoaded: true, boxRuntime: "", boxUnavailableReason: "Docker i
 test("touch line: a profile that needs a box does not read 'host · not contained' when there is no box layer", () => {
   for (const p of [boxProfile, copyProfile, ctxProfile]) assert.strictEqual(profileTouchLine(p, ""), "needs a box · unavailable", p.name);
   // A profile that asks for nothing really does run on this machine, uncontained; a host one says what it is.
-  assert.strictEqual(profileTouchLine(plainProfile, ""), "no credentials");
-  assert.strictEqual(profileTouchLine(hostProfile, ""), "no credentials");
+  assert.strictEqual(profileTouchLine(plainProfile, ""), "");
+  assert.strictEqual(profileTouchLine(hostProfile, ""), "");
   // With a layer, or before /api/meta answered, nothing changes.
   assert.strictEqual(profileTouchLine(boxProfile, "runc"), "aws staging");
   assert.strictEqual(profileTouchLine(boxProfile, undefined), "aws staging");
