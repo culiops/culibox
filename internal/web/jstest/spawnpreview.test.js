@@ -1713,3 +1713,12 @@ test("touch line: nothing bound reads as nothing, never 'no credentials' (it rea
   assert.strictEqual(profileTouchLine({ name: "b", host_block: "x" }, "runc"), "box only");
   assert.strictEqual(profileTouchLine({ name: "b", runtime: "box", runtime_asked: "box" }, ""), "needs a box · unavailable");
 });
+
+test("pickSpawnProfile: a profile the copy dialog made for a start that failed is picked next, while it exists", () => {
+  const list = [{ name: "claude" }, { name: "claude-repo" }, { name: "zsh" }];
+  assert.strictEqual(pickSpawnProfile(list, { agent: "claude" }, "zsh", "claude-repo"), "claude-repo");
+  assert.strictEqual(pickSpawnProfile(list, { agent: "claude" }, "zsh", "gone"), "claude", "deleted since: today's pick");
+  assert.strictEqual(pickSpawnProfile(list, { agent: "claude" }, "zsh", "zsh"), "claude", "never the shell");
+  assert.strictEqual(pickSpawnProfile(list, { agent: "claude" }, "zsh"), "claude", "no record: unchanged");
+  assert.strictEqual(pickSpawnProfile(list, null, "zsh", "claude-repo"), "claude-repo", "with no last spawn too (a first start)");
+});

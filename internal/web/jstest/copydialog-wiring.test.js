@@ -39,6 +39,20 @@ test("copyDialogRun: a confirmed dialog saves the profile as a copy (clone_of, d
   assert.strictEqual(t.calls[t.calls.length - 1], "refresh");
 });
 
+test("copyDialogRun: Use <name> in the dialog comes back as {use: name} with no profile saved; useOk is passed on, and Restart passes none", async () => {
+  const t = world({ profiles: [{ name: "claude", source: "config", editable: false }, { name: "claude-repo", clone_of: "/home/u/repo" }] });
+  const asked = [];
+  t.box.record = (a) => { asked.push(a); return { outcome: "use", profile: "claude-repo" }; };
+  t.run("copyDialogAsk = async (r, a) => record(a);");
+  const cfg = { profileName: "claude", profile: { name: "claude", editable: false, source: "config" }, home: "/home/u", hostOk: true };
+  const r = await t.run("copyDialogRun(" + JSON.stringify(refusal) + ", " + JSON.stringify(Object.assign({ useOk: true }, cfg)) + ")");
+  assert.strictEqual(JSON.stringify(r), JSON.stringify({ use: "claude-repo" }));
+  assert.strictEqual(asked[0].useOk, true);
+  assert.deepStrictEqual(t.calls, [], "no read, no POST, no refresh");
+  await t.run("copyDialogRun(" + JSON.stringify(refusal) + ", " + JSON.stringify(cfg) + ")");
+  assert.strictEqual(asked[1].useOk, false, "without o.useOk the dialog gets none");
+});
+
 test("copyDialogRun: backing out or picking Host saves nothing", async () => {
   for (const [out, want] of [["cancel", null], ["host", { host: true }]]) {
     const t = world({});
@@ -107,7 +121,7 @@ test("the page opens the dialog from a needs_copy refusal of a start and of a re
   assert.match(app, /if \(tierConvertNow\(\)\) \{\s*const refusal = await spawnCopyRefusal\(\);\s*if \(!refusal\) return;\s*copied = await spawnNeedsCopy\(refusal\);/);
   // The card path asks the server for this profile (its suggested folder and home verdict), and the retry asks outside the busy state.
   assert.match(app, /"\/api\/workspace\/check\?path=" \+ encodeURIComponent\(getCwd\(\)\) \+ "&profile=" \+ encodeURIComponent\(\$\("agent"\)\.value\)/);
-  assert.match(app, /asked = true;\s*spawnIdle\(\);\s*const made = await spawnNeedsCopy\(e\.body\);\s*if \(!made\) break;\s*spawnBusyAgain\(\);/);
+  assert.match(app, /asked = true;\s*spawnIdle\(\);\s*const made = await spawnNeedsCopy\(e\.body\);\s*if \(!made\) break;\s*(?:if \(made\.profile\) madeProfile = made\.profile;\s*)?spawnBusyAgain\(\);/);
   // The cards follow the check: a git answer turns Box · in place off.
   assert.match(app, /function setSpawnWsCheck\(check\) \{\s*spawnWsCheck = check;\s*renderTierPick\(\);/);
   const html = read("index.html");
@@ -332,4 +346,11 @@ test("the CLONE-MODE doc says the dialog makes a new profile and leaves the orig
   assert.match(doc, /makes a new profile instead, named `<profile>-<repo folder>`/);
   assert.match(doc, /It leaves the original unchanged and starts the new one/);
   assert.doesNotMatch(doc, /It names the profile it changes|also for a profile whose copy is of another repo|Use a separate profile/);
+});
+
+test("spawnNeedsCopy asks for Use buttons on the desktop only and adopts the profile without starting; Restart asks for none", () => {
+  const app = read("app.js");
+  assert.match(fnSource(app, "spawnNeedsCopy"), /hostOk: tierHostState\(prof\)\.ok, useOk: drawerDesktop\(\)/);
+  assert.match(fnSource(app, "spawnNeedsCopy"), /if \(r\.use\) \{\s*(?:\/\/[^\n]*\s*)?spawnAdoptProfile\(r\.use\);\s*return null;/);
+  assert.doesNotMatch(fnSource(app, "restartNeedsCopy"), /useOk/);
 });

@@ -4211,6 +4211,8 @@
   #ask-modal .lk-dim { color: var(--muted); }
   #ask-modal .lk-host { font-weight: var(--w-semibold); color: var(--fg); }
   #ask-modal .lk-meta, #ask-modal .lk-note, #ask-modal .lk-hint { margin: var(--sp-2) 0 0; font-size: var(--t-sm); line-height: var(--lh-sm); color: var(--muted); overflow-wrap: anywhere; }
+  #ask-modal .cd-use { display: flex; flex-wrap: wrap; gap: var(--sp-2); margin-top: var(--sp-2); }
+  #ask-modal .cd-use .lk-meta { flex: 1 0 100%; margin: 0; }
   #ask-modal .lk-note { margin-top: var(--sp-3); }
   #ask-modal .lk-mono { font-family: var(--font-mono); color: var(--fg); }
   #ask-modal .lk-warn {

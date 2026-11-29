@@ -77,9 +77,13 @@ function cdNewProfileLine(source, name, repo) {
     String(repo || "") + ". " + String(source || "") + " is not changed.";
 }
 
+// cdAlreadyLead: the line above the Use buttons (the desktop's form of cdAlreadyLine).
+const cdAlreadyLead = "Already working on private copies of this repo:";
+
 // cdAlreadyLine: the profiles that already work on private copies of this repo, so the user can pick one of them instead.
+// The plain line is the phone's and Restart's: the desktop's New session shows Use buttons instead (copyDialogAsk).
 function cdAlreadyLine(names) {
-  return "Already working on private copies of this repo: " + (names || []).join(", ") + ". Pick one of them in New session to use its copy.";
+  return cdAlreadyLead + " " + (names || []).join(", ") + ". Pick one of them in New session to use its copy.";
 }
 
 // cdSlug: a name part as a copy-folder name is made of: runs of anything outside [A-Za-z0-9._-] become one "-", and the ends lose
@@ -134,7 +138,9 @@ function cdNewProfileDoc(src, name, repo, dir, ack) {
 //            when this one must stay as it is (cdKeepsProfile), repoProfiles the profiles that already copy this repo
 // The refusal's git_home is the SERVER's verdict that the repo is the home directory (resolved paths): the page never compares
 // paths for it, and a refusal without the flag (an older server) is not converted.
-// -> {repo, suggested, body, lines, canConvert, needsAck, worktreeOnly, hostOnly, loading, newProfile}. `hostOnly`: nothing here
+// -> {repo, suggested, body, lines, canConvert, needsAck, worktreeOnly, hostOnly, loading, newProfile, already}. `already` is
+// the repoProfiles when a new profile would be made, else []: the desktop draws them as Use buttons (lines keeps the plain line).
+// `hostOnly`: nothing here
 // can be converted, so the only way on is Host (a linked worktree, or a folder inside the repo at the home directory). `body` is
 // the dialog's text: what a copy is, and which profile it changes or makes. `newProfile` is the new profile's name, "" when the
 // profile is converted in place; a profile that must stay as it is with no newName (an older caller) is not converted.
@@ -145,7 +151,7 @@ function copyDialogModel(refusal, estimate, profile, ctx) {
   const name = c.profileName || p.name || "";
   const m = {
     repo: r.repo || "", suggested: r.suggested || "", body: CD_BODY, lines: [], canConvert: false,
-    needsAck: !!c.ackAsked, worktreeOnly: !!r.worktree, hostOnly: false, loading: false, newProfile: "",
+    needsAck: !!c.ackAsked, worktreeOnly: !!r.worktree, hostOnly: false, loading: false, newProfile: "", already: [],
   };
   if (r.worktree) {
     m.hostOnly = true;
@@ -173,7 +179,10 @@ function copyDialogModel(refusal, estimate, profile, ctx) {
   if (r.lfs || (est && est.lfs)) m.lines.push(CD_LFS);
   const keep = cdKeepsProfile(r, p, c);
   m.newProfile = keep ? String(c.newName || "") : "";
-  if (keep && Array.isArray(c.repoProfiles) && c.repoProfiles.length > 0) m.lines.push(cdAlreadyLine(c.repoProfiles));
+  if (keep && Array.isArray(c.repoProfiles) && c.repoProfiles.length > 0) {
+    m.already = c.repoProfiles.slice();
+    m.lines.push(cdAlreadyLine(c.repoProfiles));
+  }
   // What Start does, said before it is done: change this profile, or make a new one and leave this one alone.
   m.body = CD_BODY + (keep ? (m.newProfile !== "" ? " " + cdNewProfileLine(name, m.newProfile, r.repo) : "") : " " + cdChangesLine(name, r.repo));
   m.canConvert = !!est && est.enough !== false && (!keep || m.newProfile !== "");
@@ -351,7 +360,9 @@ async function cdCreateProfile(source, name, repo, dir, ack) {
 const CD_ESTIMATE_TIMEOUT_MS = 15000;
 
 // copyDialogAsk: the conversion dialog once. o = {profile, profileName, home, dir, ackAsked, note, hostOk, sizes}. Resolves
-// {outcome: "confirm"|"host"|"cancel", dir, ack}. "host" only for a folder nothing here can convert, when Host is on offer.
+// {outcome: "confirm"|"host"|"cancel"|"use", dir, ack}. "host" only for a folder nothing here can convert, when Host is on offer.
+// o.useOk (the desktop's New session only): the profiles already copying this repo are Use buttons, not a plain line; a press closes
+// the dialog and answers {outcome: "use", profile}.
 // The estimate is read for the location in the field, again 400 ms after it is edited; Start stays off until it says the copy fits.
 // o.sizes (a Map, repo -> full estimate) keeps the repo's measured sizes across the dialog's openings: once the repo is measured, an
 // edit of the location asks only for the free space there. A newer request aborts the one still out, and closing the dialog
@@ -372,6 +383,24 @@ async function copyDialogAsk(refusal, o) {
   nodes.push(cdEl("p", "lk-meta", first.hostOnly ? "This folder is in a git repo:" : "The box gets a private copy of this repo:"), repoBox);
   const lines = cdEl("div", "cd-lines");
   nodes.push(lines);
+  // The Use buttons take the plain line's place. Drawn once: the names do not change while the dialog is open.
+  const useNames = o.useOk === true ? first.already : [];
+  let picked = "";
+  if (useNames.length > 0) {
+    const useBox = cdEl("div", "cd-use");
+    useBox.append(cdEl("p", "lk-meta", cdAlreadyLead));
+    for (const n of useNames) {
+      const b = cdEl("button", "btn btn-sm", "Use " + n);
+      b.type = "button";
+      b.addEventListener("click", () => {
+        picked = n;
+        const cancel = document.getElementById("ask-cancel");
+        if (cancel) cancel.click();
+      });
+      useBox.append(b);
+    }
+    nodes.push(useBox);
+  }
   // The note (a refused save, the server's question) only when there is one: an empty warning strip reads as a broken warning.
   if (o.note) {
     const note = cdEl("div", "lk-warn");
@@ -385,7 +414,8 @@ async function copyDialogAsk(refusal, o) {
   const ok = () => document.getElementById("ask-ok");
   const draw = () => {
     const m = copyDialogModel(refusal, est, profile, ctx);
-    const kids = m.lines.map((t) => cdEl("p", "lk-meta", t));
+    const plain = cdAlreadyLine(m.already);
+    const kids = m.lines.filter((t) => !(useNames.length > 0 && t === plain)).map((t) => cdEl("p", "lk-meta", t));
     if (m.loading) kids.push(cdEl("p", "lk-meta", "Measuring the copy…"));
     lines.replaceChildren(...kids);
     if (!first.hostOnly && ok()) ok().disabled = !(m.canConvert && (!ack || ack.input.checked));
@@ -455,6 +485,7 @@ async function copyDialogAsk(refusal, o) {
   clearTimeout(timer);
   if (inflight) inflight.abort();
   if (field) field.removeEventListener("input", onInput);
+  if (picked !== "") return { outcome: "use", dir: "", ack: false, profile: picked };
   if (hostOffer && r.outcome === "confirm") return { outcome: "host", dir: "", ack: false };
   if (first.hostOnly || r.outcome !== "confirm") return { outcome: "cancel", dir: "", ack: false };
   return { outcome: "confirm", dir: String(r.value || "").trim(), ack: !!(ack && ack.input.checked) };
@@ -463,9 +494,10 @@ async function copyDialogAsk(refusal, o) {
 // copyDialogRun: the whole conversion. Asks, then makes the profile a private copy (ack_inplace_history when the server asked about
 // the .git and the user ticked the box) or, for a profile that must stay as it is (cdKeepsProfile), makes a NEW profile that is one
 // and leaves this one unchanged. Says what happened: {dir} when the profile now holds the copy, {dir, profile} when a new profile
-// does, {host: true} when the user chose Host, null when they backed out. A save that fails comes back into the dialog with the
+// does, {host: true} when the user chose Host, {use: name} when they pressed Use <name> for a copy that already exists (o.useOk; nothing
+// is saved), null when they backed out. A save that fails comes back into the dialog with the
 // server's words (a name taken meanwhile asks again with the next free one), and the repo is not measured again (o.sizes).
-// o = {profileName, profile, home, hostOk}; o.profile is the ProfileView (editable, source, runtime, default_cwd).
+// o = {profileName, profile, home, hostOk, useOk}; o.profile is the ProfileView (editable, source, runtime, default_cwd).
 async function copyDialogRun(refusal, o) {
   let ackAsked = false;
   let note = "";
@@ -484,8 +516,9 @@ async function copyDialogRun(refusal, o) {
       newDir = cdNewProfileDir(refusal.suggested, newName, list.map((x) => cdNorm(x.default_cwd, o.home)).filter((x) => x !== ""));
       repoProfiles = list.filter((x) => typeof x.clone_of === "string" && cdNorm(x.clone_of, o.home) === cdNorm(refusal.repo, o.home)).map((x) => x.name);
     }
-    const r = await copyDialogAsk(refusal, { profile: o.profile, profileName: o.profileName, home: o.home, hostOk: o.hostOk, dir, ackAsked, note, sizes, newName, newDir, repoProfiles });
+    const r = await copyDialogAsk(refusal, { profile: o.profile, profileName: o.profileName, home: o.home, hostOk: o.hostOk, useOk: o.useOk === true, dir, ackAsked, note, sizes, newName, newDir, repoProfiles });
     if (r.outcome === "host") return { host: true };
+    if (r.outcome === "use" && typeof r.profile === "string" && r.profile !== "") return { use: r.profile };
     if (r.outcome !== "confirm") return null;
     dir = r.dir;
     try {
@@ -513,7 +546,7 @@ async function copyDialogRun(refusal, o) {
 if (typeof module !== "undefined" && module.exports) {
   module.exports = {
     copyDialogModel, cdEstimateBody, cdMergeFree, cdChangesLine, cdRefusalFromCheck, cdSavedDoc, cdIsInplaceHistory, cdSaveWithAck, cdSaveWithAcks, cdIsMergeHomeAck, cdMergeHomeDialog, cdSizeLine,
-    cdKeepsProfile, cdNewProfileName, cdNewProfileDir, cdNewProfileDoc, cdNewProfileLine, cdAlreadyLine,
+    cdKeepsProfile, cdNewProfileName, cdNewProfileDir, cdNewProfileDoc, cdNewProfileLine, cdAlreadyLine, cdAlreadyLead,
     CD_NOT_SEE, CD_LFS, CD_NO_DISK, CD_HOME, CD_HOME_UNKNOWN, CD_ACK_LABEL, CD_BODY, CD_NAME_MAX,
   };
 }

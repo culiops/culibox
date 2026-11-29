@@ -563,9 +563,11 @@ function reachSignIn(name, creds, nowMs) {
 // pickSpawnProfile: the profile the dialog opens on. The last used one when it
 // still exists, otherwise the first that is not the quick-shell profile; the
 // shell profile is never the default pick, even when it was the last used (it
-// is one click away in the list).
-function pickSpawnProfile(profiles, last, shellProfile) {
+// is one click away in the list). `tried` (a profile the copy dialog made for a
+// start that then failed) wins while it exists and is not the shell profile.
+function pickSpawnProfile(profiles, last, shellProfile, tried) {
   const list = Array.isArray(profiles) ? profiles : [];
+  if (typeof tried === "string" && tried !== "" && tried !== shellProfile && list.some((p) => p.name === tried)) return tried;
   const lastName = last && typeof last.agent === "string" ? last.agent : "";
   if (lastName && lastName !== shellProfile && list.some((p) => p.name === lastName)) return lastName;
   const first = list.find((p) => p.name !== shellProfile);

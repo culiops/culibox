@@ -405,3 +405,35 @@ test("applyBoxMeta sets all five box globals from one answer, and a missing key 
   ctx.apply(null);
   assert.deepStrictEqual(read5(), ["", "", "", "", ""]);
 });
+
+// ---- the profile the copy dialog made for a start that failed (batch C task 10) ---------------------------------
+
+test("a failed start after the copy dialog made a profile remembers it apart from lastSpawn, and a success forgets it", () => {
+  const h = APP.slice(APP.indexOf('$("spawn").addEventListener("submit"'));
+  const at = h.indexOf("if (spawnRefusedLocked(e.status");
+  const submitCatch = h.slice(h.lastIndexOf("} catch (e) {", at), h.indexOf("} finally {", at));
+  assert.match(submitCatch, /localStorage\.setItem\(SPAWN_TRIED_KEY/);
+  assert.ok(!/LAST_SPAWN_KEY|RECENT_WS_KEY|loadLastSpawn/.test(submitCatch), "never the last-spawn record or a recent: Welcome must stay");
+  assert.ok(submitCatch.indexOf("SPAWN_TRIED_KEY") < submitCatch.indexOf("if (spawnRefusedLocked"), "written before any branch, so every branch keeps it");
+  // C-L7: only a successful start clears it: inside the record branch, so a host login (record:false) never does.
+  const sess = fnSource(APP, "spawnSession");
+  assert.match(sess, /localStorage\.removeItem\(SPAWN_TRIED_KEY\)/);
+  const rec = sess.slice(sess.indexOf("if (opts.record !== false) {"));
+  assert.ok(rec.includes("SPAWN_TRIED_KEY") && sess.indexOf("SPAWN_TRIED_KEY") > sess.indexOf("if (opts.record !== false) {"), "inside the record branch");
+  assert.match(fnSource(APP, "firstStartTier"), /loadSpawnTried\(\)/);
+  assert.match(fnSource(APP, "openSpawnDialog"), /loadSpawnTried\(\)/);
+});
+
+test("the tried record is its own key: not the last spawn, not the recent list", () => {
+  assert.match(APP, /const SPAWN_TRIED_KEY = "agent-box:spawnTried";/);
+  const load = fnSource(APP, "loadSpawnTried");
+  assert.ok(!/LAST_SPAWN_KEY|RECENT_WS_KEY/.test(load));
+  const ctx = vm.createContext({ localStorage: { getItem: () => '{"agent":"claude-repo"}' } });
+  vm.runInContext('const SPAWN_TRIED_KEY = "k";\n' + load + "\nthis.v = loadSpawnTried();", ctx);
+  assert.strictEqual(ctx.v, "claude-repo");
+  for (const bad of ["", "null", "{", '{"agent":3}', '"x"']) {
+    const c = vm.createContext({ localStorage: { getItem: () => bad } });
+    vm.runInContext('const SPAWN_TRIED_KEY = "k";\n' + load + "\nthis.v = loadSpawnTried();", c);
+    assert.strictEqual(c.v, "", JSON.stringify(bad));
+  }
+});

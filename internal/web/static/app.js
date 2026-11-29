@@ -6527,6 +6527,9 @@ let configCwd = "";
 // own: the form is always shown, so a stale value can be seen and changed
 // before anything starts.
 const LAST_SPAWN_KEY = "agent-box:lastSpawn";
+// The profile the copy dialog made for a start that then failed ({agent}): New session opens on it next time, so the copy is easy to
+// get back to. Not the last spawn and not a recent: nothing was started, so Welcome stays. A successful start clears it.
+const SPAWN_TRIED_KEY = "agent-box:spawnTried";
 // The New session picker's Recent group (#343 slice 4): the folders the last sessions started in, newest first, in this
 // browser. wspicker.js owns the format (wsRecentsRead, wsRecentsPush); nothing stored reads as the last spawn's folder.
 const RECENT_WS_KEY = "agent-box:recentWorkspaces";
@@ -6535,6 +6538,15 @@ function loadRecentWorkspaces() {
   try { raw = localStorage.getItem(RECENT_WS_KEY); } catch (_) {}
   const l = loadLastSpawn();
   return wsRecentsRead(raw, l && typeof l.cwd === "string" ? l.cwd : "");
+}
+
+function loadSpawnTried() {
+  try {
+    const v = JSON.parse(localStorage.getItem(SPAWN_TRIED_KEY) || "null");
+    return v && typeof v.agent === "string" ? v.agent : "";
+  } catch (_) {
+    return "";
+  }
 }
 
 function loadLastSpawn() {
@@ -6574,6 +6586,8 @@ async function spawnSession(req, opts) {
   // opts.record === false: this start is no "successful start" (a host login in an account's own folder): it writes no last
   // spawn, recent folder, recent profile or remembered choice, so nothing that reads those (New session defaults, Welcome) sees it.
   if (opts.record !== false) {
+    // A start worked: the profile a failed try left to come back to (spawnTried) is no longer needed. Its own try.
+    try { localStorage.removeItem(SPAWN_TRIED_KEY); } catch (_) {}
     // Read before the last spawn is rewritten: an empty recents list falls back to the previous last folder. A convenience:
     // nothing here may stop the session from opening.
     let recents = null;
@@ -6956,7 +6970,7 @@ async function openSpawnDialog(preselectAgent, prefill) {
   // default pick is the last used, never the quick-shell profile.
   const want = preselectAgent && profiles.some((p) => p.name === preselectAgent)
     ? preselectAgent
-    : pickSpawnProfile(profiles, last, window.shellProfile || "");
+    : pickSpawnProfile(profiles, last, window.shellProfile || "", loadSpawnTried());
   // A Duplicate's own values win where its prefill applies (same profile); everywhere else the profile's last model, effort and
   // account are put back over the profile's defaults.
   const prefillApplies = !!(prefill && prefill.agent && want === prefill.agent);
@@ -7032,7 +7046,7 @@ function emptyStateInput() {
 // pickSpawnProfile names ("box" after init, "host" on a zero-config instance); "" before profiles load.
 function firstStartTier() {
   if (!profilesLoaded || !Array.isArray(profiles)) return "";
-  const name = pickSpawnProfile(profiles, loadLastSpawn(), window.shellProfile || "");
+  const name = pickSpawnProfile(profiles, loadLastSpawn(), window.shellProfile || "", loadSpawnTried());
   const p = profiles.find((x) => x.name === name);
   return p && typeof p.runtime === "string" ? p.runtime : "";
 }
@@ -7308,8 +7322,13 @@ async function spawnCopyRefusal() {
 async function spawnNeedsCopy(refusal) {
   const prof = currentProfile();
   const home = window.HOME_DIR || "";
-  const r = await copyDialogRun(refusal, { profileName: $("agent").value, profile: prof, home, hostOk: tierHostState(prof).ok });
+  const r = await copyDialogRun(refusal, { profileName: $("agent").value, profile: prof, home, hostOk: tierHostState(prof).ok, useOk: drawerDesktop() });
   if (!r) return null;
+  if (r.use) {
+    // A copy that already exists: the dialog only picks it. The user presses Start (nothing is made, nothing started).
+    spawnAdoptProfile(r.use);
+    return null;
+  }
   if (r.host) {
     if (drawerDesktop()) tierPick("host");
     else { setSegValue($("runtime-seg"), "host"); tierSegChanged("host"); }
@@ -7362,11 +7381,13 @@ $("spawn").addEventListener("submit", async (ev) => {
   // A git folder on the clone card of a profile with no copy yet: the private-copy dialog first (it makes the profile's copy), then the
   // session starts in it. Before the busy state, like the Host question above: backing out leaves the dialog as it was.
   let copied = null;
+  let madeProfile = ""; // a profile the copy dialog made for this try: a failure remembers it (SPAWN_TRIED_KEY)
   if (tierConvertNow()) {
     const refusal = await spawnCopyRefusal();
     if (!refusal) return;
     copied = await spawnNeedsCopy(refusal);
     if (!copied) return;
+    if (copied.profile) madeProfile = copied.profile;
   }
   spawnBusy = true;
   const goBtn = $("spawn").querySelector('button[type="submit"]');
@@ -7436,12 +7457,16 @@ $("spawn").addEventListener("submit", async (ev) => {
         spawnIdle();
         const made = await spawnNeedsCopy(e.body);
         if (!made) break;
+        if (made.profile) madeProfile = made.profile;
         spawnBusyAgain();
         toSend = Object.assign({}, req, { runtime: "box", clone: true, cwd: made.dir }, made.profile ? { agent: made.profile } : {});
         again = true;
       }
     }
   } catch (e) {
+    // The start failed after the copy dialog made a profile: remember it so New session opens on it next time (every branch below).
+    // Not the last spawn: nothing started, so Welcome stays. Its own try: a full storage must not cost the error handling.
+    if (madeProfile) try { localStorage.setItem(SPAWN_TRIED_KEY, JSON.stringify({ agent: madeProfile })); } catch (_) {}
     if (spawnRefusedLocked(e.status, e.code)) {
       showSpawnUnlock(e.message); // dialog and form values stay as they were
     } else if (spawnRefusedNotShared(e.status, e.code)) {
