@@ -94,8 +94,9 @@ func adoptDefaultImage(ctx context.Context, d boximage.Docker, cfg config.Config
 	case errors.As(err, &tagErr):
 		fmt.Fprintf(w, "WARN image: could not adopt %s as %s: %v\n", config.LegacyDefaultBoxImage, config.DefaultBoxImage, err)
 	case err != nil:
-		// An image inspect failed: the error is the daemon's, the image check that follows
-		// prints it, and the old WARN named a legacy image the user never had.
+		// An image inspect failed (the new name's or the legacy one's): the image
+		// check that follows shows the daemon's trouble again, and a WARN here
+		// would name a legacy image the user may never have had.
 	case adopted:
 		fmt.Fprintln(w, adoptedImageMsg)
 	}

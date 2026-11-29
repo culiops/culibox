@@ -146,9 +146,10 @@ func layerRuntime(l *boxLayer) func() string {
 
 // refuseUnusableDaemon is the boxed spawn's first check on Linux: a daemon
 // that is stopped, or that this user may not use, is refused with the reason
-// as ErrBoxUnavailable with the fix sentence (shown to the user as is) instead of failing later as
-// "could not start session". Any other probe failure passes: the spawn's own
-// docker calls report what is wrong, and a refusal here would be a guess.
+// and the fix sentence (shown to the user as is), as ErrBoxUnavailable,
+// instead of failing later as "could not start session". Any other probe
+// failure passes: the spawn's own docker calls report what is wrong, and a
+// refusal here would be a guess.
 func (l *boxLayer) refuseUnusableDaemon(ctx context.Context) error {
 	err := l.daemon.Check(ctx)
 	if errors.Is(err, box.ErrDockerNotRunning) || errors.Is(err, box.ErrDockerDenied) {

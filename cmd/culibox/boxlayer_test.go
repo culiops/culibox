@@ -1576,7 +1576,7 @@ func TestLinuxPrepareRefusesAMissingImage(t *testing.T) {
 	}
 	// A pinned dated tag that is missing: never "box setup downloads it".
 	err = layer(adoptDocker(t), "culiops/culibox:2026-10-18").boxes.Prepare(ctx)
-	if err == nil || !strings.Contains(err.Error(), "pinned box image culiops/culibox:2026-10-18 is missing") {
+	if !errors.Is(err, box.ErrBoxUnavailable) || !strings.Contains(err.Error(), "pinned box image culiops/culibox:2026-10-18 is missing") {
 		t.Fatalf("missing pin: %v", err)
 	}
 	// An inspect that fails for another reason is not a refusal: docker run says what is wrong.
@@ -1584,6 +1584,22 @@ func TestLinuxPrepareRefusesAMissingImage(t *testing.T) {
 	d.set(t, "down", "")
 	if err := layer(d, "me/img:1").boxes.Prepare(ctx); err != nil {
 		t.Fatalf("a guess was refused: %v", err)
+	}
+}
+
+// A box image that is present is never refused here, whatever its architecture
+// or age: the stale or wrong-arch case is the spawn's to report, not Prepare's.
+func TestLinuxImageRefusalNeverRefusesAPresentImage(t *testing.T) {
+	st := boximage.ImageState{Present: true, Arch: "not-the-host-arch", Hash: "old"}
+	for _, image := range []string{
+		config.DefaultBoxImage,
+		"me/img:1",
+		"ghcr.io/culiops/culibox@sha256:" + strings.Repeat("a", 64),
+		"culiops/culibox:2026-10-18",
+	} {
+		if msg := linuxImageRefusal(image, st); msg != "" {
+			t.Errorf("%s: a present image was refused: %q", image, msg)
+		}
 	}
 }
 

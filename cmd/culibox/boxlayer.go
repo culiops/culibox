@@ -312,10 +312,9 @@ func (l *boxLayer) options(cfg config.Config) box.Options {
 	}
 	if l.vm == nil {
 		o.Prepare = l.prepareLinux
-	}
-	if l.vm != nil {
-		// darwin: prepare adopts first, then checks the image, so it replaces
-		// the Linux hook above rather than running next to it.
+	} else {
+		// darwin: its prepare starts the VM, adopts the legacy default, then
+		// checks the image; the Linux hook (prepareLinux) is not set here.
 		o.Prepare = l.prepare
 		o.Verify = l.verify
 		// #72: the context-path identity, read in the VM (Linux records it on the
