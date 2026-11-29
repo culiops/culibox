@@ -223,7 +223,6 @@ test("I2: a component that finished with no field to type in does not freeze Wel
   await new Promise((r) => setImmediate(r)); // the mount finished: it drew only an error line (the store details could not be read)
   mounts[0].host.append(Object.assign(ctx.document.createElement("div"), { className: "ent-err" }));
   assert.strictEqual(vm.runInContext("welcomeHeld()", ctx), false, "no field: nothing to protect");
-  assert.strictEqual(vm.runInContext("welcomeTokenOpen", ctx), false);
   paste().onclick();
   assert.strictEqual(mounts.length, 2, "Paste mounts again");
   // A finished mount that drew a field (the paste field, or the store form's) keeps its hold.
@@ -232,6 +231,24 @@ test("I2: a component that finished with no field to type in does not freeze Wel
   assert.strictEqual(vm.runInContext("welcomeHeld()", ctx), true);
   paste().onclick();
   assert.strictEqual(mounts.length, 2, "an open form is not mounted over");
+});
+
+test("macOS shape: the store form has a button and no field, then Create re-mounts the paste field into the same host; Paste does not mount over it", async () => {
+  const { ctx, mounts } = page({ boxRuntime: "runc" });
+  const s1 = byClass(ctx.emptyFirstEl({ startTier: "box", token: "none" }), "empst-step")[0];
+  const paste = () => all(s1).find((n) => n.textContent === "Paste a setup-token");
+  paste().onclick();
+  const host = mounts[0].host;
+  await new Promise((r) => setImmediate(r));
+  host.replaceChildren(ctx.document.createElement("button")); // credStoreCreateNode on macOS: one button, no passphrase
+  assert.strictEqual(vm.runInContext("welcomeHeld()", ctx), false, "nothing typed yet: not in force");
+  const field = ctx.document.createElement("input"); // Create finished: boxLoginMount re-draws into the same host
+  host.replaceChildren(field);
+  assert.strictEqual(vm.runInContext("welcomeHeld()", ctx), true, "back in force once the field appears");
+  assert.strictEqual(vm.runInContext("welcomeTokenOpen", ctx), true, "the flag was never cleared by a look");
+  paste().onclick();
+  assert.strictEqual(mounts.length, 1, "Paste does not mount over the typed field");
+  assert.strictEqual(host.children[0], field);
 });
 
 test("the footer's Settings words are links, plus How CuliBox works", () => {

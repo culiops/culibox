@@ -131,6 +131,25 @@ test("I1: a pane opening ends Welcome and the hold", () => {
   assert.strictEqual(vm.runInContext("welcomeTokenOpen", ctx), false);
 });
 
+test("macOS shape: after the store is made the paste field appears in the same host and renderGrid keeps the node and the typed value", () => {
+  const { ctx, log } = page();
+  const first = ctx.desktopEmptyState();
+  ctx.node = first;
+  openForm(ctx);
+  ctx.host.replaceChildren(new Node("button", first.doc)); // the store form: a button, no field
+  assert.strictEqual(vm.runInContext("welcomeHeld()", ctx), false);
+  const field = new Node("input", first.doc); // Create finished: the paste field
+  ctx.host.replaceChildren(field);
+  field.value = "sk-ant-typed";
+  ctx.node = welcomeNodeFor();
+  ctx.key = "k2";
+  log.length = 0;
+  assert.strictEqual(ctx.desktopEmptyState(), first, "same Welcome node");
+  assert.strictEqual(first.querySelector("input").value, "sk-ant-typed", "the typed value is still there");
+  ctx.refreshEmptyState();
+  assert.deepStrictEqual(log, [], "no repaint");
+});
+
 test("I2: a hold whose component has no field left (nothing to type in) drops itself", () => {
   const { ctx, log } = page();
   ctx.node = ctx.desktopEmptyState();

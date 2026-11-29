@@ -7127,15 +7127,14 @@ let welcomeTokenOpen = false;
 // The node and the host element the component is mounted in, and whether its mount is still in flight (the store-details read is
 // awaited before anything is drawn). welcomeHeld() is the one question every repaint asks: the hold is real only while the component
 // can take input (a field in the host) or is still being drawn. A component that finished with no field (the store details could
-// not be read: just an error line) protects nothing, so the hold drops itself and "Paste a setup-token" works again.
+// not be read: just an error line) protects nothing, so the hold is simply not in force and "Paste a setup-token" works again (and it is back as soon as a field appears).
 let welcomeNode = null;
 let welcomeForm = null;
 let welcomeFormMounting = false;
 function welcomeHeld() {
-  if (!welcomeTokenOpen) return false;
-  if (welcomeFormMounting || (welcomeForm && welcomeForm.querySelector("input"))) return true;
-  welcomeTokenOpen = false;
-  return false;
+  // Read-only on purpose: the component re-mounts into the same host after the store is made (macOS: one button and no field first,
+  // then the paste field), so "no field now" must not end the hold for good. Only close and desktopEmptyState clear the flag.
+  return welcomeTokenOpen && (welcomeFormMounting || !!(welcomeForm && welcomeForm.querySelector("input")));
 }
 
 function emptyLink(label, run) {
