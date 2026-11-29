@@ -1685,3 +1685,24 @@ test("spawnCwdReselect: a config prefill is the dialog's, so a profile switch ch
   assert.deepStrictEqual(spawnCwdReselect(o), { cwd: "/home/u/b", source: "profile" });
   assert.strictEqual(spawnCwdReselect({ ...o, text: "/home/u/typed" }), null);
 });
+
+test("reach, Box · clone with no copy yet: a private copy made when you start, the original's .git read-only, work home as branches", () => {
+  const rows = reachRows({ profile: { name: "claude", claude: true, network: "open" }, tier: "box", clone: true, copyOf: "~/work/repo", cwd: "~/work/repo" });
+  const v = Object.fromEntries(rows.map((r) => [r.k, r.v]));
+  assert.strictEqual(v.Files, "a private copy of ~/work/repo, made when you start · read/write");
+  assert.strictEqual(v.Original, "~/work/repo/.git read-only · the box cannot change your history");
+  assert.strictEqual(v["Work home"], "as box/<branch> branches in ~/work/repo");
+  assert.deepStrictEqual(rows.slice(0, 3).map((r) => r.k), ["Files", "Original", "Work home"]);
+  assert.strictEqual(rows[0].path, "~/work/repo");
+  assert.strictEqual(rows[1].path, "~/work/repo/.git");
+  assert.ok(!rows.some((r) => / read\/write · nothing else/.test(r.v) && r.v.startsWith("~/work/repo")), "never the repo itself read/write");
+});
+
+test("reach: copyOf is ignored on Host, without clone:true, and for a profile that already holds a copy", () => {
+  const base = { profile: { name: "c", claude: true }, cwd: "~/w", copyOf: "~/w" };
+  assert.strictEqual(reachRows({ ...base, tier: "host", clone: true })[0].v, "your whole user account");
+  assert.strictEqual(reachRows({ ...base, tier: "box", clone: false })[0].v, "~/w read/write · nothing else on this machine");
+  assert.strictEqual(reachRows({ ...base, tier: "box" })[0].v, "~/w read/write · nothing else on this machine");
+  const has = reachRows({ ...base, tier: "box", clone: true, profile: { name: "c", clone_of: "/home/u/w", auto_return: true } });
+  assert.ok(!has[0].v.includes("made when you start"));
+});

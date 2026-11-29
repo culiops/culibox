@@ -6319,6 +6319,7 @@ function setSpawnWsCheck(check) {
   renderTierPick(); // a git folder turns Box · in place off and the clone card into the conversion (the check carries git_repo)
   paintSpawnAcctHint(); // the account line reads the card that call just pre-selected (spawnWhere)
   paintSpawnWsCheck();
+  renderSpawnReach(); // the check answer arrives after the first paint: the reach box names the copy of the repo it found
   syncSpawnGate();
 }
 function paintSpawnWsCheck() {

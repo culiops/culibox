@@ -285,3 +285,41 @@ test("source: paintReachRows draws its button and flow behind spawnPanelOn(), an
   assert.match(src, /p && spawnPanelOn\(\) && spawnSSO\.has\(p\)/);
   assert.match(fnSrc("spawnpanel.js", "spawnSignIn"), /^async function spawnSignIn\(profile\) \{\n  if \(!spawnPanelOn\(\)\) return;/);
 });
+
+test("renderSpawnReach on Box · clone with a git repo checked and no copy yet paints a private copy of the repo, not the repo read/write", () => {
+  const tierGitRepo = (g) => (g && typeof g.repo === "string" ? g.repo : "");
+  const on = (convert) => {
+    const p = page({
+      spawnWhere: () => ({ runtime: "box", clone: true }),
+      tierGitNow: () => ({ repo: "/home/u/work/repo" }), tierGitRepo, tierConvertNow: () => convert,
+    });
+    p.ctx.renderSpawnReach();
+    return p;
+  };
+  const yes = on(true);
+  assert.strictEqual(yes.calls[0].copyOf, "~/work/repo");
+  const rows = drawn(yes.reach)[1];
+  assert.ok(rows[0][1].startsWith("a private copy of ~/work/repo, made when you start"), JSON.stringify(rows[0]));
+  assert.strictEqual(rows[1][0], "Original");
+  assert.strictEqual(rows[2][0], "Work home");
+  const no = on(false);
+  assert.ok(!no.calls[0].copyOf);
+  assert.strictEqual(drawn(no.reach)[1][0][1], "~/infra read/write · nothing else on this machine");
+  // clone not picked: today's row even when a conversion would be offered
+  const inPlace = page({ spawnWhere: () => ({ runtime: "box", clone: false }), tierGitNow: () => ({ repo: "/home/u/work/repo" }), tierGitRepo, tierConvertNow: () => true });
+  inPlace.ctx.renderSpawnReach();
+  assert.ok(!inPlace.calls[0].copyOf);
+});
+
+test("setSpawnWsCheck repaints the reach box from the check answer (C-L4), through renderSpawnReach only", () => {
+  const seen = [];
+  const ctx = vm.createContext({
+    spawnWsCheck: null, renderTierPick() {}, paintSpawnAcctHint() {}, paintSpawnWsCheck() {}, syncSpawnGate() {},
+    renderSpawnReach: () => seen.push(ctx.spawnWsCheck),
+    syncSpawnPreview: () => seen.push("whole preview"),
+  });
+  vm.runInContext(fnSrc("app.js", "setSpawnWsCheck"), ctx);
+  const check = { git_repo: "/home/u/work/repo" };
+  ctx.setSpawnWsCheck(check);
+  assert.deepStrictEqual(seen, [check], "the reach box repaints once, after the check is stored");
+});

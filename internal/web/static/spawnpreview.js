@@ -440,6 +440,8 @@ function reachWorkHome(p, repo) {
 // is for PROD and write only (the PROD flag, full access), a host session is told
 // in words.
 // Reads, Imports and Domains come after Tokens; on host there are none of them.
+// copyOf (reachRows only, with clone: true on a Box session whose profile holds no copy yet): the repo a private copy will be made
+// of, as shown (~ for home). It turns Files into the copy and adds Original and Work home before the copy exists.
 // signin (an AWS row only, never "this machine's login"): reachSignIn's line for that connection, read at x.nowMs
 // (a number, else Date.now()).
 // #375: the per-kind choice on a Host session. A kind is offered when the profile binds it (tokens always go through the
@@ -477,7 +479,15 @@ function reachRows(o) {
     if (full !== m.files) files.full = full;
   }
   const rows = [files];
-  if (m.original) {
+  // Box · clone picked on a git repo, before the copy exists (copyOf, the repo top): the session runs in a private copy made at
+  // Start, so the repo itself is never "read/write" here. The files row is the copy; the original's history is read-only.
+  if (x.copyOf && x.clone === true && x.tier !== "host" && !(x.profile && x.profile.clone_of)) {
+    files.v = "a private copy of " + x.copyOf + ", made when you start · read/write";
+    files.path = x.copyOf;
+    delete files.full;
+    rows.push({ k: "Original", id: "original", v: x.copyOf + "/.git read-only · the box cannot change your history", path: x.copyOf + "/.git" });
+    rows.push({ k: "Work home", id: "workhome", v: "as box/<branch> branches in " + x.copyOf });
+  } else if (m.original) {
     const clone = String(x.profile && x.profile.clone_of || "");
     const row = { k: "Original", id: "original", v: m.original, path: shortOf(clone) + "/.git" };
     const full = spawnExpand(m.original, shortOf(clone), clone);

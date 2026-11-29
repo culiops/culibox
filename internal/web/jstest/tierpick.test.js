@@ -306,6 +306,7 @@ function tpPage(over) {
     syncSpawnCopyLine: () => calls.push(["syncSpawnCopyLine"]),
     syncSpawnPreview: () => calls.push(["syncSpawnPreview"]),
     paintSpawnAcctHint: () => calls.push(["paintSpawnAcctHint"]),
+    renderSpawnReach: () => {}, // setSpawnWsCheck repaints the reach box (C-L4); not in `calls`, whose order is pinned
     // app.js's critical-rm row (#342): counted apart from `calls`, whose order the tests below pin.
     critSyncs: 0, syncCritRmRow: () => { box.critSyncs++; },
     // spawnpanel.js's per-kind "this machine's login" pick (#375): none unless a test gives some.
