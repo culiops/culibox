@@ -230,6 +230,14 @@ function pfvAgentModeRows(view, doc, defs, bin) {
 
 const PFV_HOST_LOGIN = "Signs in on Host with your Claude login (~/.claude).";
 
+// pfvAccountLoginTail: the words after a named account's name, from its login_state (the reach box and the account row say the same).
+function pfvAccountLoginTail(st) {
+  if (st === "token" || st === "token_unavailable") return " (setup-token)";
+  if (st === "token_locked") return " (setup-token, store locked)";
+  if (st === "token_missing") return " (token not found)";
+  if (st === "logged_in") return " (Host only)";
+  return " (no login yet)";
+}
 // pfvAgentLogin: the Agent block's second line, and whether it offers the token paste. A profile on the default account signs in
 // with ~/.claude on Host; in a box it never does (a box cannot read it), so a Box profile says what its next box session uses
 // (boxLogin, boxlogin.js' one rule: {account, state}) and offers the paste only where there is no token. A profile pinned to a
@@ -238,8 +246,7 @@ function pfvAgentLogin(acct, host, accounts, boxLogin) {
   if (acct && acct !== "default") {
     const a = (Array.isArray(accounts) ? accounts : []).find((x) => !!x && x.name === acct);
     if (!a) return { line: "Signs in with the " + acct + " account", tokenAction: false };
-    const st = a.login_state;
-    const tail = st === "token" || st === "token_locked" || st === "token_unavailable" ? " (setup-token)" : st === "logged_in" ? " (Host only)" : " (no login yet)";
+    const tail = pfvAccountLoginTail(a.login_state);
     return { line: "Signs in with the " + acct + " account" + tail, tokenAction: false };
   }
   if (host) return { line: "Signs in with the default Claude login (~/.claude)", tokenAction: false };

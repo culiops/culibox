@@ -7497,8 +7497,20 @@ test("Agent block: a Box profile with no Claude token offers Paste a setup-token
   let renders = 0;
   const orig = t.box.pfvRender;
   t.box.pfvRender = () => { renders++; return orig(); };
+  // Saved, end state: what Save leaves behind (the account list with claude-box, this profile's remembered pick) and the real
+  // pfvRender's result: the Agent block now names the token and offers no paste. (Not the spy: pfvRender is put back first.)
+  t.box.pfvRender = orig;
+  const store = {};
+  t.box.localStorage = { getItem: (k) => (k in store ? store[k] : null), setItem: (k, v) => { store[k] = String(v); } };
+  t.box.accountsCache = [{ name: "claude-box", provider: "claude", login_state: "token", token_secret: "ACCT_CLAUDE_BOX_TOKEN" }];
+  t.box.boxLoginRememberWrite("infra-terraform", "claude-box");
+  t.box.pfvRender = () => { renders++; return orig(); };
   mounts[0].opts.onSaved("claude-box");
   assert.strictEqual(renders, 1);
+  t.box.pfvRender = orig;
+  t.box.pfvRender();
+  assert.ok(texts(agent(), "pfv-sub").includes(H + " In a box: the claude-box account's setup-token, your last pick in New session."), texts(agent(), "pfv-sub").join("|"));
+  assert.strictEqual(byText(agent(), "button", "Paste a setup-token").length, 0, "the token line replaced the paste link");
   // With a token: the line says where it comes from and offers nothing.
   const y = noTok({ box_claude_credential: "yes" });
   await y.box.pfvShow("infra-terraform");

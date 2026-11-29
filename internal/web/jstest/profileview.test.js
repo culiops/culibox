@@ -553,9 +553,12 @@ test("Agent block: never says a box uses ~/.claude", () => {
   assert.ok(!agent({ runtime: "host" }, { account: "default", state: "none" }).tokenAction, "a host profile reads ~/.claude: no paste");
   const acc = (st) => [{ name: "work", login_state: st }];
   assert.strictEqual(agent({ account: "work" }, null, acc("token")).lines[1], "Signs in with the work account (setup-token)");
-  assert.strictEqual(agent({ account: "work" }, null, acc("token_locked")).lines[1], "Signs in with the work account (setup-token)");
+  assert.strictEqual(agent({ account: "work" }, null, acc("token_unavailable")).lines[1], "Signs in with the work account (setup-token)");
+  assert.strictEqual(agent({ account: "work" }, null, acc("token_locked")).lines[1], "Signs in with the work account (setup-token, store locked)");
   assert.strictEqual(agent({ account: "work" }, null, acc("logged_in")).lines[1], "Signs in with the work account (Host only)");
-  assert.strictEqual(agent({ account: "work" }, null, acc("token_missing")).lines[1], "Signs in with the work account (no login yet)");
+  assert.strictEqual(agent({ account: "work" }, null, acc("token_missing")).lines[1], "Signs in with the work account (token not found)");
+  assert.strictEqual(agent({ account: "work" }, null, acc("")).lines[1], "Signs in with the work account (no login yet)");
+  assert.strictEqual(agent({ account: "work" }, null, acc("none")).lines[1], "Signs in with the work account (no login yet)");
   assert.strictEqual(agent({ account: "work" }, null, []).lines[1], "Signs in with the work account");
   assert.strictEqual(agent({ account: "work", runtime: "host" }, null, acc("logged_in")).lines[1], "Signs in with the work account (Host only)", "either tier");
   assert.ok(!agent({ account: "work" }, { account: "work", state: "none" }, acc("token_missing")).tokenAction, "a named account has no paste here");
