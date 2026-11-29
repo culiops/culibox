@@ -888,3 +888,73 @@ func TestGatherFactsReadsTheImageOnLinuxOnlyForTheDoctor(t *testing.T) {
 		t.Errorf("image = %+v, want amd64 with the current hash", f.Image)
 	}
 }
+
+func TestClaudeBoxTokenOfferedAccounts(t *testing.T) {
+	c := config.Config{DefaultRuntime: config.RuntimeBox, Agents: []config.AgentConfig{{Name: "claude", Bin: "claude"}}}
+	own := func(n string) account.Account {
+		return account.Account{Name: n, Provider: account.ProviderClaude, TokenSecret: account.TokenID(n)}
+	}
+	full := stubStore{vals: map[string]string{account.TokenID("web-tok"): "x", account.TokenID("b"): "y", "OTHER": "z"}}
+
+	r := ClaudeBoxToken(c, nil, full, []account.Account{own("web-tok")})
+	if r.Status != Pass || !strings.Contains(r.Detail, "web-tok") || !strings.Contains(r.Detail, "New session") {
+		t.Fatalf("a web-made token account passes and is named: %+v", r)
+	}
+	r = ClaudeBoxToken(c, nil, full, []account.Account{own("web-tok"), own("b")})
+	if r.Status != Pass || !strings.Contains(r.Detail, "b, web-tok") {
+		t.Fatalf("sorted names: %+v", r)
+	}
+	for name, tc := range map[string]struct {
+		st    credref.StoreGetter
+		accts []account.Account
+	}{
+		"inherit login":    {full, []account.Account{{Name: "p", Provider: account.ProviderClaude, InheritPersonal: true}}},
+		"another token id": {full, []account.Account{{Name: "p", Provider: account.ProviderClaude, TokenSecret: "OTHER"}}},
+		"default account":  {full, []account.Account{{Name: account.Default, Provider: account.ProviderClaude, TokenSecret: account.TokenID(account.Default)}}},
+		"codex provider":   {full, []account.Account{{Name: "web-tok", Provider: account.ProviderCodex, TokenSecret: account.TokenID("web-tok")}}},
+		"value missing":    {stubStore{}, []account.Account{own("web-tok")}},
+		"no store":         {nil, []account.Account{own("web-tok")}},
+		"no accounts":      {full, nil},
+	} {
+		if r := ClaudeBoxToken(c, nil, tc.st, tc.accts); r.Status != Warn {
+			t.Errorf("%s: must not pass: %+v", name, r)
+		}
+	}
+
+	// R4 + DP3: a locked store never passes, and the fix is the unlock, not a new token.
+	r, lockedOnly := claudeBoxToken(c, nil, stubStore{err: credref.ErrLocked}, []account.Account{own("web-tok")})
+	if r.Status != Warn || !lockedOnly || !strings.Contains(r.Detail, "store unlock") || strings.Contains(r.Detail, "culibox init") {
+		t.Fatalf("locked store: want the unlock fix and no init advice: %+v lockedOnly=%v", r, lockedOnly)
+	}
+	if got := offeredTokenAccounts(stubStore{err: credref.ErrLocked}, []account.Account{own("web-tok")}); len(got) != 0 {
+		t.Fatalf("a locked store offers nothing: %v", got)
+	}
+}
+
+func TestClaudeBoxTokenWordsFollowDC4a(t *testing.T) {
+	r := ClaudeBoxToken(config.Config{DefaultRuntime: config.RuntimeBox, Agents: []config.AgentConfig{{Name: "claude", Bin: "claude"}}}, nil, nil, nil)
+	for _, w := range []string{"no Claude token for boxes; a box asks you to log in, and that login stays in that box", `"culibox init"`, "Paste a setup-token (for boxes)"} {
+		if !strings.Contains(r.Detail, w) {
+			t.Errorf("missing %q: %s", w, r.Detail)
+		}
+	}
+	for _, bad := range []string{"ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", `"account"`, "/login"} {
+		if strings.Contains(r.Detail, bad) {
+			t.Errorf("%q must not be advertised: %s", bad, r.Detail)
+		}
+	}
+}
+
+func TestNoConfigTokenRow(t *testing.T) {
+	pass := Result{Pass, "boxed claude token", noBoxedClaude}
+	if got := noConfigTokenRow(config.Source{Default: true}, pass); got.Detail != noBoxedClaudeNoConfig || got.Status != Pass {
+		t.Fatalf("%+v", got)
+	}
+	if got := noConfigTokenRow(config.Source{Path: "/x"}, pass); got != pass {
+		t.Fatalf("%+v", got)
+	}
+	warn := Result{Warn, "boxed claude token", "agent(s) x: …"}
+	if got := noConfigTokenRow(config.Source{Default: true}, warn); got != warn {
+		t.Fatalf("only the no-agent PASS is reworded: %+v", got)
+	}
+}

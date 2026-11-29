@@ -384,6 +384,7 @@ func gatherBoxTier(in Input, dataDir string, vst credref.StoreGetter, withImage 
 		bf.ImageReport = imageReport(in, dataDir, bf)
 	}
 	token, lockedOnly := claudeBoxToken(c, vst, AccountStoreFor(c, dataDir), storerefs.ReadAccounts(dataDir))
+	token = noConfigTokenRow(in.Source, token)
 	return BoxTierReport{Rows: boxTierResults(runtime.GOOS, bf, token), Token: token, TokenLockedOnly: lockedOnly, facts: bf}
 }
 
