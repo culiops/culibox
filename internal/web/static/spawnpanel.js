@@ -45,9 +45,10 @@ let spawnGateErr = "";
 // syncSpawnGate: what the dialog says about boxes (#142). #spawn-nobox shows "Boxes are unavailable on this machine: <reason>."
 // (red when the profile on screen needs one, quiet otherwise), and Spawn is aria-disabled with the reason as its title while it is
 // blocked: still hoverable, as every desktop control that cannot act yet (setDisabledReason); the submit handler refuses it. The
-// desktop only: on the phone the block stays hidden and Spawn stays live, as it was. Returns the gate, for the submit handler.
+// phone has no block (F4): Spawn waits only when there is no box layer for a profile that needs one, and the reason is written on the
+// dialog's error line instead. Returns the gate, for the submit handler.
 function syncSpawnGate() {
-  let g = spawnBoxGate(spawnPanelOn() ? spawnGateInput() : undefined);
+  let g = spawnPanelOn() ? spawnBoxGate(spawnGateInput()) : spawnPhoneGate(spawnBoxGate(spawnGateInput()));
   // The workspace line's own block (app.js): the box tier is picked and the box would refuse the folder (a Mac's VM cannot see it).
   // Not a boxes-unavailable case, so the submit handler need not re-read the daemon: noLayer says so.
   const wsWhy = typeof spawnWsCheckBlock === "function" ? spawnWsCheckBlock() : "";
@@ -81,6 +82,14 @@ function syncSpawnGate() {
     const err = $("spawn-err");
     if (err && err.textContent === spawnGateErr) setDialogError("spawn-modal", "");
     spawnGateErr = "";
+  }
+  // The phone: the reason is the dialog's error line, when that is empty or still ours. Another note there is not overwritten.
+  if (!spawnPanelOn() && g.blocked) {
+    const err = $("spawn-err");
+    if (err && (err.textContent === "" || err.textContent === spawnGateErr)) {
+      setDialogError("spawn-modal", g.text);
+      spawnGateErr = g.text;
+    }
   }
   return g;
 }

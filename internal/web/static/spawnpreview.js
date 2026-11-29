@@ -126,6 +126,15 @@ function spawnBoxGate(o) {
   return none;
 }
 
+// spawnPhoneGate: the phone's share of spawnBoxGate (F4/D15/#340: no new control, no new layout). Start waits, with the reason, only when
+// there is no box layer and the profile needs one. The daemon cases are not gated here (the server re-checks them and its refusal comes
+// back to the dialog), and the block is never drawn (the phone has no #spawn-nobox): the reason rides the dialog's error line.
+function spawnPhoneGate(g) {
+  const x = g || {};
+  const blocked = x.blocked === true && x.noLayer === true;
+  return { show: false, tone: "", line: "", more: "", blocked, noLayer: blocked, text: blocked ? x.text || "" : "", link: "" };
+}
+
 // spawnReachNeedsBox: the reach box's rows for a profile that needs a box when there is none. reachRows would describe the host
 // ("Files: your whole user account", "Network: not contained") for a session that will not start there.
 function spawnReachNeedsBox(reason) {
@@ -709,5 +718,5 @@ function spawnNamePlaceholder(cwd) {
 }
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { OWN_LOGIN_BINDING, OWN_LOGIN_MACHINE, OWN_LOGIN_VALUE, ownLoginNoPush, ownLoginChoices, spawnIsShellProfile, profileTouchLine, profileKind, reachRows, reachSignIn, reachModel, pickSpawnProfile, pickSpawnCwd, spawnCwdChoice, spawnCwdReselect, spawnGroupHolds, spawnBoxOwnedHit, spawnBoxOwnedLine, spawnWsNoteFor, spawnAcctHint, spawnNamePlaceholder, spawnHotkeyAction, spawnStoreLocked, spawnTierOf, ghReachValue, spawnNeedsBox, spawnBoxGate, spawnReachNeedsBox, spawnBoxRefusalLine };
+  module.exports = { OWN_LOGIN_BINDING, OWN_LOGIN_MACHINE, OWN_LOGIN_VALUE, ownLoginNoPush, ownLoginChoices, spawnIsShellProfile, profileTouchLine, profileKind, reachRows, reachSignIn, reachModel, pickSpawnProfile, pickSpawnCwd, spawnCwdChoice, spawnCwdReselect, spawnGroupHolds, spawnBoxOwnedHit, spawnBoxOwnedLine, spawnWsNoteFor, spawnAcctHint, spawnNamePlaceholder, spawnHotkeyAction, spawnStoreLocked, spawnTierOf, ghReachValue, spawnNeedsBox, spawnBoxGate, spawnPhoneGate, spawnReachNeedsBox, spawnBoxRefusalLine };
 }

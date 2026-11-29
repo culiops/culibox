@@ -6964,6 +6964,7 @@ async function openSpawnDialog(preselectAgent, prefill) {
   paintSpawnChrome();
   openDialog("spawn-modal");
   setDialogError("spawn-modal", fresh ? "" : "Could not refresh profiles — showing the settings loaded earlier. Reopen to retry.");
+  syncSpawnGate(); // the line was just reset: the phone's no-box reason goes back on it
   $("sess-name").focus();
 }
 
@@ -7290,7 +7291,7 @@ $("spawn").addEventListener("submit", async (ev) => {
   }
   spawnWsPicker.close(); // the field shows the directory in use; an open list is just left over
   // A box profile with no boxes (or a box whose daemon is down) is not sent: the server would refuse it. The reason is already
-  // on the dialog; the error line repeats it so a press does not look dead. Desktop only: on the phone the gate is never blocked.
+  // on the dialog; the error line repeats it so a press does not look dead. The phone is blocked only with no box layer (spawnPhoneGate).
   let gate = syncSpawnGate();
   if (gate.blocked && !gate.noLayer) {
     // The daemon was down when the dialog opened; the server re-checks it live, so Docker may be back since. Ask again before
@@ -7411,10 +7412,10 @@ $("spawn").addEventListener("submit", async (ev) => {
       // and form values stay as they were.
       spawnUnavailMsg = e.message;
       setDialogError("spawn-modal", e.message);
-    } else if (spawnRefusedBoxUnavailable(e.status, e.code) && drawerDesktop()) {
+    } else if (spawnRefusedBoxUnavailable(e.status, e.code)) {
       // The containment refusal (no box layer, the daemon went away since the page loaded, egress control down, ...): the
       // dialog stays open with the form as it was (name, first message, workspace, options) and the line says why in plain
-      // words; the server's sentence is shown as it is when the page has nothing plainer. The phone keeps its toast (#142).
+      // words; the server's sentence is shown as it is when the page has nothing plainer. The phone too: its raw sentence never reaches a toast.
       spawnUnavailMsg = spawnBoxRefusalLine({ message: e.message, metaLoaded, boxRuntime, boxUnavailableReason, boxDaemonReason, boxNextStep });
       setDialogError("spawn-modal", spawnUnavailMsg);
       refreshBoxMeta().then(syncSpawnPreview); // the reason may have changed since the page loaded; the block follows it

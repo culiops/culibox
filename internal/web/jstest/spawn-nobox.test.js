@@ -10,7 +10,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
 const { Node } = require("./fakedom.js");
-const { profileTouchLine, spawnBoxGate, spawnReachNeedsBox, spawnBoxRefusalLine } = require("../static/spawnpreview.js");
+const { profileTouchLine, spawnBoxGate, spawnPhoneGate, spawnReachNeedsBox, spawnBoxRefusalLine } = require("../static/spawnpreview.js");
 const { spawnRefusedBoxUnavailable } = require("../static/spawnform.js");
 
 const STATIC = path.join(__dirname, "..", "static");
@@ -159,7 +159,7 @@ function dialog(over) {
     ...over,
   });
   vm.runInContext(read("credentials.js").match(/function setDisabledReason[\s\S]*?\n}\n/)[0], ctx);
-  vm.runInContext(["spawnNeedsBox", "spawnBoxGate", "spawnReachNeedsBox", "spawnBoxRefusalLine"].map((n) => fnSource(read("spawnpreview.js"), n)).join("\n"), ctx);
+  vm.runInContext(["spawnNeedsBox", "spawnBoxGate", "spawnPhoneGate", "spawnReachNeedsBox", "spawnBoxRefusalLine"].map((n) => fnSource(read("spawnpreview.js"), n)).join("\n"), ctx);
   ctx.spawnDep = (name, file) => require(path.join(STATIC, file))[name]; // the browser reads the page global
   vm.runInContext(["spawnPanelOn", "spawnPanelEl", "spawnGateInput", "syncSpawnGate"].map((n) => fnSource(read("spawnpanel.js"), n)).join("\n"), ctx);
   return { ctx, nobox, go, err };
@@ -195,11 +195,41 @@ test("syncSpawnGate: a host profile gets the quiet line and a live Spawn; boxes 
   assert.strictEqual(go.attrs["aria-disabled"], undefined);
 });
 
-test("syncSpawnGate: the phone is untouched (hidden block, live Spawn), and an in-flight Spawn is not re-enabled", () => {
-  const { ctx, nobox, go } = dialog({ desktop: false });
-  assert.strictEqual(ctx.syncSpawnGate().blocked, false);
-  assert.strictEqual(nobox.hidden, true);
+test("syncSpawnGate, phone: no box layer + a box profile: Start waits, the reason and next step are on the error line, no block drawn", () => {
+  const { ctx, nobox, go, err } = dialog({ desktop: false, boxNextStep: NEXT });
+  const g = ctx.syncSpawnGate();
+  assert.strictEqual(g.blocked, true);
+  assert.strictEqual(nobox.hidden, true, "no new phone layout");
+  assert.strictEqual(go.attrs["aria-disabled"], "true");
+  assert.strictEqual(err.textContent, "Boxes are unavailable on this machine: Docker is not installed. " + NEXT);
+  ctx.profile = hostProfile;
+  ctx.syncSpawnGate();
+  assert.strictEqual(err.textContent, "", "a host profile: the line goes and Start is live");
   assert.strictEqual(go.attrs["aria-disabled"], undefined);
+});
+
+test("syncSpawnGate, phone: a daemon problem is not gated (the server re-checks; its refusal comes back to the dialog)", () => {
+  const { ctx, go } = dialog({ desktop: false, boxRuntime: "runc", boxDaemonReason: "Docker is not running" });
+  assert.strictEqual(ctx.syncSpawnGate().blocked, false);
+  assert.strictEqual(go.attrs["aria-disabled"], undefined);
+});
+
+test("spawnPhoneGate: blocked only for no layer; never draws the block; text only when blocked", () => {
+  const none = spawnBoxGate({ ...NONE, profile: boxProfile, tier: "" });
+  const p = spawnPhoneGate(none);
+  assert.deepStrictEqual([p.blocked, p.noLayer, p.show, p.text], [true, true, false, none.text]);
+  const daemon = spawnPhoneGate(spawnBoxGate({ metaLoaded: true, boxRuntime: "runc", boxDaemonReason: "Docker is not running", profile: boxProfile, tier: "box" }));
+  assert.deepStrictEqual([daemon.blocked, daemon.show, daemon.text], [false, false, ""]);
+  const host = spawnPhoneGate(spawnBoxGate({ ...NONE, profile: hostProfile, tier: "" }));
+  assert.deepStrictEqual([host.blocked, host.show, host.text], [false, false, ""]);
+  assert.deepStrictEqual([spawnPhoneGate(undefined).blocked, spawnPhoneGate(undefined).show], [false, false]);
+});
+
+test("syncSpawnGate, phone: another note on the error line is not overwritten, and an in-flight Spawn is not re-enabled", () => {
+  const { ctx, err } = dialog({ desktop: false });
+  err.textContent = "Could not refresh profiles: x";
+  ctx.syncSpawnGate();
+  assert.strictEqual(err.textContent, "Could not refresh profiles: x");
   const busy = dialog({ spawnBusy: true });
   busy.go.disabled = true;
   busy.ctx.syncSpawnGate();
@@ -226,7 +256,7 @@ const APP = read("app.js");
 const HTML = read("index.html");
 const submit = APP.slice(APP.indexOf('$("spawn").addEventListener("submit"'), APP.indexOf("// The row's actions menu."));
 
-test("submit: a blocked Spawn never posts and says why; the containment refusal stays in the dialog on the desktop only", () => {
+test("submit: a blocked Spawn never posts and says why; the containment refusal stays in the dialog", () => {
   assert.ok(submit.length > 500, "submit handler found");
   const gate = submit.indexOf("syncSpawnGate()");
   const busy = submit.indexOf("spawnBusy = true", submit.indexOf("return;", submit.indexOf("setDialogError(\"spawn-modal\", gate.text)"))); // the one that starts the POST
@@ -235,7 +265,6 @@ test("submit: a blocked Spawn never posts and says why; the containment refusal 
   const branch = submit.indexOf("spawnRefusedBoxUnavailable(e.status, e.code)");
   const toast = submit.indexOf('showToast("Spawn failed: "');
   assert.ok(branch > 0 && branch < toast, "the dialog branch comes before the toast fallback");
-  assert.match(submit.slice(branch, branch + 200), /drawerDesktop\(\)/, "the phone keeps its toast (#142 criterion 9)");
   const arm = submit.slice(branch, submit.indexOf("} else {", branch));
   assert.match(arm, /spawnUnavailMsg = spawnBoxRefusalLine\(/);
   assert.match(arm, /setDialogError\("spawn-modal", spawnUnavailMsg\)/, "the stale line is cleared on the next try like the Keychain one");
@@ -248,6 +277,17 @@ test("submit: a blocked Spawn never posts and says why; the containment refusal 
   assert.match(retry, /if \(gate\.blocked && !gate\.noLayer\) \{[\s\S]*spawnBusy = true;[\s\S]*await refreshBoxMeta\(\)[\s\S]*spawnBusy = false;[\s\S]*gate = syncSpawnGate\(\);/);
   // Re-synced once the button is restored, so a blocked profile is not left looking live.
   assert.match(submit.slice(submit.indexOf("} finally {")), /syncSpawnGate\(\)/);
+});
+
+test("submit: the containment refusal stays in the dialog on the phone too; the raw sentence never reaches a toast", () => {
+  const branch = submit.indexOf("spawnRefusedBoxUnavailable(e.status, e.code)");
+  assert.doesNotMatch(submit.slice(branch, branch + 80), /drawerDesktop\(\)/);
+});
+
+test("opening the dialog re-syncs the gate after it resets the error line, so the phone's reason is not wiped", () => {
+  const open = fnSource(APP, "openSpawnDialog");
+  const reset = open.indexOf('setDialogError("spawn-modal", fresh ?');
+  assert.ok(reset > 0 && open.indexOf("syncSpawnGate()", reset) > reset);
 });
 
 test("submit: a refusal that names your input stays in the dialog on the desktop, with the form as it was", () => {
