@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"path/filepath"
 	"slices"
@@ -429,7 +430,7 @@ func initFinishStep(u *initUI, cfg config.Config, src config.Source, cfgFiles []
 		u.say("the login cannot be prepared: %v", err)
 		rc = 1
 	} else {
-		u.say("Start CuliBox: culibox serve")
+		u.say("Start CuliBox: %s serve", u.cmdName())
 		if login.Mode == auth.ModePassword {
 			// The token-mode URL without a token is the login page itself.
 			url, hint := loginURLFor(cfg, "")
@@ -439,6 +440,9 @@ func initFinishStep(u *initUI, cfg config.Config, src config.Source, cfgFiles []
 			url, hint := loginURLFor(cfg, login.Secret)
 			u.say("Then open: %s", url)
 			initHint(u, hint)
+		}
+		if fwd := initForwardLine(cfg.BindAddr); fwd != "" {
+			u.say("%s", fwd)
 		}
 	}
 	if rc != 0 {
@@ -453,6 +457,24 @@ func initFinishStep(u *initUI, cfg config.Config, src config.Source, cfgFiles []
 	}
 	u.done()
 	return 0
+}
+
+// initForwardLine tells how to reach a loopback-only CuliBox from another
+// machine: an ssh port forward, then the same URL. It is "" for any other bind
+// (the URL already works from elsewhere, or there is no port to forward).
+// "<this host>" is literal text: no hostname is ever printed.
+func initForwardLine(bindAddr string) string {
+	if !config.LoopbackBind(bindAddr) {
+		return ""
+	}
+	host, port, err := net.SplitHostPort(bindAddr)
+	if err != nil {
+		return ""
+	}
+	if strings.Contains(host, ":") {
+		host = "[" + host + "]"
+	}
+	return fmt.Sprintf("On another machine? Forward the port: `ssh -L %s:%s:%s <this host>`, then open the same URL there (docs/REMOTE-ACCESS.md).", port, host, port)
 }
 
 // credentialRow is true for a doctor row about an AWS connection or a profile

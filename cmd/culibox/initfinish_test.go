@@ -740,15 +740,44 @@ func TestBoxStepLinuxSetupOnly(t *testing.T) {
 }
 
 func finishStep(t *testing.T, cfg config.Config, rc int, failed ...doctor.Result) (int, string) {
+	return finishStepSelf(t, "", cfg, rc, failed...)
+}
+
+// finishStepSelf is finishStep with d.self returning self ("" is the default
+// fake, which is "culibox"); u.cmd is set as runInit sets it.
+func finishStepSelf(t *testing.T, self string, cfg config.Config, rc int, failed ...doctor.Result) (int, string) {
 	t.Helper()
 	d := (&fakeInit{}).deps("linux")
+	if self != "" {
+		d.self = func() string { return self }
+	}
 	d.doctor = func(_ config.Config, _ config.Source, _ []string, w io.Writer) (int, []doctor.Result) {
 		io.WriteString(w, "PASS config: fake\n")
 		return rc, failed
 	}
 	var out bytes.Buffer
-	code := initFinishStep(newTestUI("", &out), cfg, config.Source{}, nil, t.TempDir(), d)
+	u := newTestUI("", &out)
+	u.cmd = initCmdName(d)
+	code := initFinishStep(u, cfg, config.Source{}, nil, t.TempDir(), d)
 	return code, out.String()
+}
+
+func TestInitForwardLine(t *testing.T) {
+	for bind, want := range map[string]string{
+		"127.0.0.1:8899":  "`ssh -L 8899:127.0.0.1:8899 <this host>`",
+		"localhost:9000":  "`ssh -L 9000:localhost:9000 <this host>`",
+		"[::1]:8899":      "`ssh -L 8899:[::1]:8899 <this host>`",
+		"0.0.0.0:8899":    "",
+		"192.0.2.10:8899": "",
+	} {
+		got := initForwardLine(bind)
+		if (want == "") != (got == "") || !strings.Contains(got, want) {
+			t.Errorf("%s: %q", bind, got)
+		}
+		if got != "" && !strings.Contains(got, "docs/REMOTE-ACCESS.md") {
+			t.Errorf("%s: no pointer to the remote-access doc: %q", bind, got)
+		}
+	}
 }
 
 func TestFinishPrintsLoginURL(t *testing.T) {
@@ -761,11 +790,25 @@ func TestFinishPrintsLoginURL(t *testing.T) {
 			t.Errorf("output lacks %q:\n%s", w, out)
 		}
 	}
+	open, fwd := strings.Index(out, "Then open:"), strings.Index(out, "On another machine? Forward the port: `ssh -L 8899:127.0.0.1:8899 <this host>`")
+	if open < 0 || fwd < open {
+		t.Errorf("the forward line must follow Then open:\n%s", out)
+	}
+
+	// A culibox that the shell would not run is named by its path.
+	self := filepath.Join(t.TempDir(), "culibox")
+	_, out = finishStepSelf(t, self, config.Config{BindAddr: "127.0.0.1:8899"}, 0)
+	if !strings.Contains(out, "Start CuliBox: "+self+" serve") {
+		t.Errorf("the binary is not named by its path:\n%s", out)
+	}
 
 	t.Setenv("CB_INIT_TEST_PW", "a-long-enough-password")
 	code, out = finishStep(t, config.Config{BindAddr: "127.0.0.1:8899", PasswordEnv: "CB_INIT_TEST_PW"}, 0)
 	if code != 0 || !strings.Contains(out, "password") || strings.Contains(out, "#token=") {
 		t.Fatalf("exit %d: %s", code, out)
+	}
+	if !strings.Contains(out, "`ssh -L 8899:127.0.0.1:8899 <this host>`") {
+		t.Fatalf("password mode lacks the forward line: %s", out)
 	}
 	if strings.Contains(out, "a-long-enough-password") {
 		t.Fatalf("the password was printed: %s", out)
