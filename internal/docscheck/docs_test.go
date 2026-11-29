@@ -371,7 +371,12 @@ func TestInstallInitTable(t *testing.T) {
 	if len(rows) != 8 {
 		t.Fatalf("want 8 steps, got %d", len(rows))
 	}
-	for i, title := range []string{"Dependencies", "Data root", "Workspace folder", "VM size (macOS only)", "Claude token", "Config", "Box setup", "Doctor and login URL"} {
+	for i, r := range rows {
+		if len(r) != 3 {
+			t.Errorf("row %d has %d cells, want 3", i+1, len(r))
+		}
+	}
+	for i, title := range []string{"Dependencies", "Data root", "Workspace folder", "VM size (macOS only)", "Config", "Claude token", "Box setup", "Doctor and login URL"} {
 		if !strings.HasPrefix(rows[i][0], title) {
 			t.Errorf("row %d starts %q, want %q", i+1, rows[i][0], title)
 		}
