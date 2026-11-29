@@ -29,6 +29,8 @@ const PFV_MISSING = "Not found in Credentials";
 // Kept in step with profileedit.js PFE_AGENT_OPTIONS (the keys the Agent block's form owns); a test pins that they agree.
 const PFV_AGENT_OPTIONS = ["model", "effort", "effortLevel", "permission_mode", "skip_critical_rm_prompt"];
 const PFV_HOST_SCOPE = "Read and write, like anything else you own";
+// The title of the page section that holds Can reach on a box profile (hostAlt): what Host would reach instead of the box.
+const PFV_HOST_ALT_TITLE = "If you start it on Host instead";
 
 const pfvText = (v) => (typeof v === "string" ? v.trim() : "");
 const pfvList = (v) => (Array.isArray(v) ? v.filter((x) => typeof x === "string" && x !== "") : []);
@@ -394,6 +396,8 @@ function pfvRunsBlock(host, copy, unavailable, reason, edit, refused, daemon, pr
 //   blocks  [{id, label, applies, lines, rows, edit, add, count, note}], every profile, in this order:
 //     runs, workspace, agent, cloud, reachable, network, canreach, advanced
 //     (the tier is not a fixed property of a profile: the page shows every section)
+//     canreach also carries hostAlt: true on a box profile, whose page draws it under a closed "If you start it
+//     on Host instead" and not in the sheet; false on a Host profile (the block order and ids do not change)
 //   applies "box" on cloud, reachable and network (what a Box session gets), "host" on canreach
 //           (what a Host session gets), "" on the others. A row carries it too: "host" on Advanced's
 //           Starting environment, "box" on its CLAUDE.md imports, "" otherwise.
@@ -472,6 +476,9 @@ function pfvReadView(o) {
     ],
     // Offered on a host profile only, and only when it can be used: with no box layer the reason is already in Runs in.
     switchToBox: edit && !unavailable && host,
+    // A box profile's page draws this block outside the sheet, in a closed "If you start it on Host instead" section (DC22), not as
+    // a thing this agent will be able to do. A Host profile keeps it in the sheet.
+    hostAlt: tier === "box",
   });
 
   const adv = pfvAdvancedItems(doc, tier, x.defs, pfvText(pfvField(view, doc, "bin")) || a.bin);
@@ -490,5 +497,5 @@ function pfvReadView(o) {
 }
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { pfvReadView, pfvAdvancedCount, pfvAdvancedItems, pfvPreselectWord, pfvUnavailable, pfvRefusedWithoutBox, pfvDaemonRefuses };
+  module.exports = { PFV_HOST_ALT_TITLE, pfvReadView, pfvAdvancedCount, pfvAdvancedItems, pfvPreselectWord, pfvUnavailable, pfvRefusedWithoutBox, pfvDaemonRefuses };
 }

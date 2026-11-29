@@ -4390,6 +4390,12 @@
   #page-host > #settings-modal.as-page #pfv .pfv-sheet-h { margin-bottom: 10px; font-size: var(--t-lg); line-height: var(--lh-lg); font-weight: 600; }
   #page-host > #settings-modal.as-page #pfv .pfv-sheet { background: var(--panel); border-radius: var(--r-card); }
   #page-host > #settings-modal.as-page #pfv .pfv-sheet + .pfv-sheet { margin-top: 12px; }
+  /* What Host would reach instead, on a box profile (profilepage.js pfvDrawHostAlt): a card of its own under the sheets, closed until the native
+     summary is opened. The block inside is the sheet's own block, so it takes the sheet's three columns. */
+  #page-host > #settings-modal.as-page #pfv .pfv-hostalt { margin-top: 12px; background: var(--panel); border-radius: var(--r-card); }
+  #page-host > #settings-modal.as-page #pfv .pfv-hostalt > summary { padding: 14px 20px; font-size: var(--t-md); font-weight: 500; color: var(--muted); cursor: pointer; border-radius: var(--r-card); }
+  #page-host > #settings-modal.as-page #pfv .pfv-hostalt > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  #page-host > #settings-modal.as-page #pfv .pfv-hostalt[open] > summary { border-bottom: 1px solid var(--line); border-radius: var(--r-card) var(--r-card) 0 0; }
 
   /* Kept from boxes (keptview.js): what boxed agents wrote outside the repo, one row per folder under the sheet. Box-chosen names, so
      long ones wrap anywhere instead of widening the page. */

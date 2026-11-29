@@ -6,7 +6,7 @@ const test = require("node:test");
 const assert = require("node:assert");
 const fs = require("node:fs");
 const path = require("node:path");
-const { pfvReadView, pfvAdvancedCount, pfvAdvancedItems, pfvPreselectWord, pfvUnavailable } = require("../static/profileview.js");
+const { PFV_HOST_ALT_TITLE, pfvReadView, pfvAdvancedCount, pfvAdvancedItems, pfvPreselectWord, pfvUnavailable } = require("../static/profileview.js");
 const { reachModel } = require("../static/spawnpreview.js");
 const { notHomeReasonText, notHomeFix, notHomeLabel, notHomeTitle } = require("../static/workhome.js");
 
@@ -774,4 +774,11 @@ test("Runs in: the server's next step replaces the 'can't start until' tail, and
   assert.deepStrictEqual(daemon("Docker is not running", dn).slice(0, 3), ["In a box", "Boxes can't start right now: Docker is not running.", dn]);
   assert.strictEqual(daemon("Docker is not running", "")[2], "Sessions with this profile can't start until that is fixed.");
   assert.strictEqual(daemon("run `culibox doctor` for details", dn)[2], "Sessions with this profile may fail to start.");
+});
+
+test("Can reach is the Host alternative on a box profile, and part of the page on a Host profile", () => {
+  assert.strictEqual(byId(pfvReadView(awsIn()), "canreach").hostAlt, true);
+  assert.strictEqual(byId(pfvReadView(hostIn()), "canreach").hostAlt, false);
+  assert.deepStrictEqual(byId(pfvReadView(awsIn()), "canreach").lines.slice(0, 2), ["Everything you can", "Your whole home, your SSH keys, the Docker socket and any website."], "the words stay");
+  assert.strictEqual(PFV_HOST_ALT_TITLE, "If you start it on Host instead");
 });
