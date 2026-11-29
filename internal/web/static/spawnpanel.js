@@ -345,13 +345,16 @@ function renderSpawnReach() {
   // The private copy Start will make of the repo the check found: only on the desktop, with Box · clone picked and a profile
   // whose copy is not of this repo. The path is the repo top, not a folder inside it.
   const copyOf = w.clone === true && tierConvertNow() ? shortPath(tierGitRepo(tierGitNow())) : "";
+  // The phone has no cards: for a git folder its Start is refused and the private-copy dialog makes the copy (app.js spawnNeedsCopy),
+  // so its rows are the same copy rows.
+  const phoneRepo = spawnPhoneGitRepo();
   const rows = reachRows({
     profile: p,
     chosen: acct, // the account on screen names the row; the profile keeps its own pin for what the login rule can know (#384)
     accounts: accountsCache,
     tier: spawnCurrentTier(),
-    clone: w.clone,
-    copyOf,
+    clone: phoneRepo ? true : w.clone,
+    copyOf: phoneRepo ? shortPath(phoneRepo) : copyOf,
     cwd: shortPath(spawnCwdFor(w)),
     cwdFull: spawnCwdFor(w),
     meta: { aws_connections: awscEntries, static_tokens: stEntries },

@@ -116,7 +116,7 @@ function lineWorld(state) {
     $: (id) => (id === "spawn-ws-check" ? el : null),
     document: { createElement: (t) => new Node(t) },
     drawerDesktop: () => true,
-    renderTierPick: () => {}, paintSpawnAcctHint: () => {}, renderSpawnReach: () => {}, /* the check answer repaints the reach box (C-L4) */ /* the account line reads the card renderTierPick pre-selects (#384) */ // setSpawnWsCheck redraws the cards: a git folder turns Box · in place off
+    renderTierPick: () => {}, paintSpawnAcctHint: () => {}, renderSpawnReach: () => {}, /* the check answer repaints the reach box (C-L4) */ updateTierExplain: () => {}, /* and the phone's box line (R2) */ /* the account line reads the card renderTierPick pre-selects (#384) */ // setSpawnWsCheck redraws the cards: a git folder turns Box · in place off
     spawnWhere: () => ({ runtime: "box", clone: false }),
     spawnCurrentTier: () => "box",
     syncSpawnGate: () => calls.push("gate"),
@@ -223,11 +223,12 @@ test("syncSpawnGate: no tier card to pick disables Start with its reason", () =>
   assert.strictEqual(box.syncSpawnGate().blocked, false);
 });
 
-test("the picker is built with the check line on the desktop only, and the markup has the line's element", () => {
+test("the picker asks the check on the phone too (R2) while the line stays the desktop's, and the markup has the line's element", () => {
   const app = src("app.js");
   const at = app.indexOf("spawnWsPicker = createWsPicker({");
   const call = app.slice(at, app.indexOf("});", at));
-  assert.match(call, /onCheck: setSpawnWsCheck, checkOn: drawerDesktop/);
+  assert.match(call, /onCheck: setSpawnWsCheck, checkOn: \(\) => true/);
+  assert.match(src("app.js").match(/function spawnWsCheckOn\(\)[^\n]*/)[0], /drawerDesktop\(\)/, "the line and the Start block read the answer on the desktop only");
   assert.match(src("index.html"), /<div class="spawn-ws-check" id="spawn-ws-check" role="status" hidden><\/div>/);
   assert.match(src("desktop.css"), /\.spawn-ws-check\[hidden\] \{ display: none; \}/);
 });

@@ -258,7 +258,8 @@ function tierEl(tag, cls, text) {
 }
 
 // tierGitNow: what the workspace check found for the folder in the field ({repo, worktree, inside}), null for a folder that is not
-// git or no check yet (the phone never checks: a git folder is refused at Start and opens the same dialog from that).
+// git or no check yet. The phone asks too (R2) but its answer feeds only the box line and the reach box (spawnPhoneGitRepo): this
+// stays desktop-read, so the phone's cards and Start still see no git and a git folder is refused at Start and opens the same dialog.
 function tierGitNow() {
   const c = typeof spawnWsCheck !== "undefined" ? spawnWsCheck : null;
   return c && typeof c.git_repo === "string" && c.git_repo !== "" ? { repo: c.git_repo, worktree: c.git_worktree === true, inside: c.git_inside === true } : null;

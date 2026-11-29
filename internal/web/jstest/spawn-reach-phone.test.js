@@ -149,6 +149,7 @@ function page(over) {
     spawnCurrentTier: () => "box",
     spawnCwdFor: () => "/home/u/infra", shortPath: (p) => p.replace("/home/u", "~"),
     spawnOwnLoginPicked: () => [],
+    spawnPhoneGitRepo: () => "",
     iconOf: () => "", ICON_REACH: {}, uiIcon: () => new Node("svg"),
     spawnBoxGate, spawnReachNeedsBox,
     reachRows: (o) => { calls.push(o); return reachRows(o); },
@@ -182,6 +183,28 @@ test("renderSpawnReach on the phone asks reachRows for the phone's words and pai
   assert.strictEqual(drawn(phone.reach)[0], "This agent will be able to");
   // The prod connection keeps its PROD tag, which the phone's CSS draws in --danger.
   assert.ok(phone.reach.querySelector(".sr-prod"));
+});
+
+test("renderSpawnReach on the phone, a git folder (spawnPhoneGitRepo): the rows start with the private copy, the original and the work home (R2)", () => {
+  const p = page({ spawnPhoneGitRepo: () => "/home/u/work/repo" });
+  p.ctx.renderSpawnReach();
+  assert.strictEqual(p.calls[0].clone, true);
+  assert.strictEqual(p.calls[0].copyOf, "~/work/repo");
+  const rows = drawn(p.reach)[1];
+  assert.deepStrictEqual(rows.slice(0, 3).map((r) => r[0]), ["Files", "Original", "Work home"]);
+  assert.strictEqual(rows[0][1], "a private copy of ~/work/repo, made when you start · read/write");
+  assert.strictEqual(rows[1][1], "~/work/repo/.git read-only · the box cannot change your history");
+  assert.strictEqual(rows[2][1], "as box/<branch> branches in ~/work/repo");
+});
+
+test("renderSpawnReach on the phone with no repo (spawnPhoneGitRepo \"\"): the rows are today's, with no copy rows", () => {
+  const p = page({});
+  p.ctx.renderSpawnReach();
+  assert.strictEqual(p.calls[0].clone, undefined);
+  assert.strictEqual(p.calls[0].copyOf, "");
+  const keys = drawn(p.reach)[1].map((r) => r[0]);
+  assert.ok(!keys.includes("Original") && !keys.includes("Work home"), JSON.stringify(keys));
+  assert.ok(/read\/write/.test(drawn(p.reach)[1][0][1]) && !/private copy/.test(drawn(p.reach)[1][0][1]));
 });
 
 test("renderSpawnReach hands reachRows the profile as it is, the account on screen as `chosen`, and the account list (#384, R-L1)", () => {
@@ -314,7 +337,7 @@ test("renderSpawnReach on Box · clone with a git repo checked and no copy yet p
 test("setSpawnWsCheck repaints the reach box from the check answer (C-L4), through renderSpawnReach only", () => {
   const seen = [];
   const ctx = vm.createContext({
-    spawnWsCheck: null, renderTierPick() {}, paintSpawnAcctHint() {}, paintSpawnWsCheck() {}, syncSpawnGate() {},
+    spawnWsCheck: null, renderTierPick() {}, paintSpawnAcctHint() {}, paintSpawnWsCheck() {}, updateTierExplain() {}, syncSpawnGate() {},
     renderSpawnReach: () => seen.push(ctx.spawnWsCheck),
     syncSpawnPreview: () => seen.push("whole preview"),
   });

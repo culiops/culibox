@@ -6265,8 +6265,9 @@ function initSpawnWsPicker() {
     paths: drawerDesktop,
     recents: () => (drawerDesktop() ? loadRecentWorkspaces() : []),
     idleText: spawnWsCaption,
-    // The one line under the field: what Start here does to the workspace roots (wspicker.js's wsCheckLine). Desktop only.
-    onCheck: setSpawnWsCheck, checkOn: drawerDesktop,
+    // The one line under the field: what Start here does to the workspace roots (wspicker.js's wsCheckLine). Desktop only. The
+    // phone asks too (R2), but only its box line and its reach box read the answer (spawnPhoneGitRepo).
+    onCheck: setSpawnWsCheck, checkOn: () => true,
     // The project folders found outside home (spec 6.8) are offered on the desktop only, under the project roots.
     otherPlaces: drawerDesktop,
     filter: (path) => { const f = spawnVMFilterFor(spawnWhere().runtime || "", spawnVMFilter); return f ? f(path) : true; },
@@ -6301,7 +6302,9 @@ async function loadSpawnVMFilter() {
   syncSpawnVMFilter();
 }
 
-// The /api/workspace/check answer for the folder in the field, null while there is none (desktop only: the phone never asks).
+// The /api/workspace/check answer for the folder in the field, null while there is none. The phone asks too (R2), read-only,
+// for two things only: the box line (updateTierExplain) and the reach box (renderSpawnReach), both through spawnPhoneGitRepo,
+// so they can say a git folder is worked on in a private copy. Everything else reads it on the desktop only.
 // The line under the field and the Start gate are both drawn from it and the tier on screen (wsCheckLine / wsCheckBlock), so a
 // tier switch redraws them without another read. A clone card starts in the profile's own copy and never adds a root, so
 // it shows no line and blocks nothing.
@@ -6319,6 +6322,7 @@ function setSpawnWsCheck(check) {
   renderTierPick(); // a git folder turns Box · in place off and the clone card into the conversion (the check carries git_repo)
   paintSpawnAcctHint(); // the account line reads the card that call just pre-selected (spawnWhere)
   paintSpawnWsCheck();
+  updateTierExplain(); // the phone's box line names the copy of the repo it found
   renderSpawnReach(); // the check answer arrives after the first paint: the reach box names the copy of the repo it found
   syncSpawnGate();
 }
@@ -6433,10 +6437,39 @@ function setSpawnWsNote(text) {
 // resolve, a profile's default_cwd landing (applyProfileCwd), and a tier
 // switch (both via onSpawnCwdChanged/updateRuntimeWarning).
 function updateTierExplain() {
+  const line = $("tier-explain-box");
+  if (!line) return;
+  const repo = spawnPhoneGitRepo();
   const cwdEl = $("tier-explain-cwd");
-  if (!cwdEl) return;
+  if (!repo && cwdEl) {
+    const cwd = getCwd();
+    cwdEl.textContent = cwd ? shortPath(cwd) : "the working dir";
+    return;
+  }
+  // The line is rebuilt as nodes and text, never innerHTML: the phone's git folder says the copy, and going back to today's
+  // words needs the cwd span again.
+  const word = document.createElement("b");
+  word.textContent = "box";
+  if (repo) {
+    line.replaceChildren(word, document.createTextNode(": works on a private copy of " + shortPath(repo) + "."));
+    return;
+  }
   const cwd = getCwd();
-  cwdEl.textContent = cwd ? shortPath(cwd) : "the working dir";
+  const span = document.createElement("span");
+  span.id = "tier-explain-cwd";
+  span.textContent = cwd ? shortPath(cwd) : "the working dir";
+  line.replaceChildren(word, document.createTextNode(" — the agent sees only "), span, document.createTextNode("."));
+}
+// spawnPhoneGitRepo: the repo the workspace check found for the folder in the field, "" when the phone has nothing to say about
+// a copy. Phone only (R2): the desktop reads the check through the cards and the copy dialog. "" too when the profile already
+// holds a copy (clone_of: the session runs in it, not in a new one), when the form is on the host, or when there is no
+// answer or the folder is not git. The phone sends no clone choice: Start on a git folder is refused (needs_copy) and the
+// private-copy dialog makes the copy, so this is only what the box line and the reach box tell beforehand.
+function spawnPhoneGitRepo() {
+  if (drawerDesktop() || !spawnWsCheck || spawnCurrentTier() !== "box") return "";
+  const p = currentProfile();
+  if (p && p.clone_of) return "";
+  return typeof spawnWsCheck.git_repo === "string" ? spawnWsCheck.git_repo : "";
 }
 
 // boxRuntime is the isolation runtime the daemon detected ("runc"/"sysbox-runc"),
@@ -6841,6 +6874,7 @@ function updateSpawnBoxOwned() {
 // which still runs regardless of what this function decides to show.
 function updateRuntimeWarning() {
   syncSpawnPreview(); // tier or workspace changed: the desktop reach box follows
+  updateTierExplain(); // the phone's box line names a copy only while the seg is on Box
   syncSpawnVMFilter(); // a box lists only shared folders; a host session lists them all
   updateSpawnBoxOwned();
   paintSpawnWsCheck(); // the line follows the tier and the clone card
