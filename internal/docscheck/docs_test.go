@@ -505,6 +505,10 @@ func TestMacosInitSteps(t *testing.T) {
 		"no store and no account",
 		"no passphrase",
 		"ssh -L",
+		"<this host>",
+		"it sets no `account` yet (step 6 does, once a token is stored)",
+		"Link the claude profile to account claude-box?",
+		"`needs attention`",
 	} {
 		if !strings.Contains(sec, want) {
 			t.Errorf("MACOS.md init section lacks %q", want)
@@ -525,5 +529,61 @@ func TestUpgradingAndStoreLines(t *testing.T) {
 	}
 	if !strings.Contains(rd(t, "docs/STORE.md"), "It can skip the token, and then no store is made.") {
 		t.Error("STORE lacks the skip sentence")
+	}
+}
+
+// initSource is the text of cmd/culibox/init*.go without the tests, so a doc
+// can be checked against what init prints.
+func initSource(t *testing.T) string {
+	t.Helper()
+	files, _ := filepath.Glob(filepath.Join(root, "cmd/culibox/init*.go"))
+	var b strings.Builder
+	for _, f := range files {
+		if !strings.HasSuffix(f, "_test.go") {
+			src, err := os.ReadFile(f)
+			if err != nil {
+				t.Fatal(err)
+			}
+			b.Write(src)
+		}
+	}
+	return b.String()
+}
+
+func TestInitDocsMatchCode(t *testing.T) {
+	code := initSource(t)
+	sec := section(t, rd(t, installMD), 3, "What `culibox init` asks")
+	// the step names are the u.begin titles, one table row each
+	var titles []string
+	for _, m := range regexp.MustCompile(`u\.begin\("([^"]+)"\)`).FindAllStringSubmatch(code, -1) {
+		titles = append(titles, m[1])
+	}
+	rows := tableRows(sec)
+	if m := regexp.MustCompile(`initSteps\s*=\s*(\d+)`).FindStringSubmatch(code); m == nil || strconv.Itoa(len(rows)) != m[1] || len(titles) != len(rows) {
+		t.Fatalf("init has %d begin() calls, the table has %d rows", len(titles), len(rows))
+	}
+	for _, title := range titles {
+		found := false
+		for _, r := range rows {
+			found = found || strings.HasPrefix(strings.ToLower(r[0]), strings.ToLower(title))
+		}
+		if !found {
+			t.Errorf("init step %q has no table row", title)
+		}
+	}
+	// prompts and sentences the table quotes; each must be in the code as printed
+	for _, q := range []string{
+		"Workspace folder:",
+		"Set up a Claude token for boxes now?",
+		"Use this folder anyway?",
+		"Do not start `culibox serve` yet",
+		"ssh -L",
+	} {
+		if !strings.Contains(sec, q) {
+			t.Errorf("table does not quote %q", q)
+		}
+		if !strings.Contains(code, q) {
+			t.Errorf("the table quotes %q but cmd/culibox/init*.go does not print it: fix the table to the merged text", q)
+		}
 	}
 }
