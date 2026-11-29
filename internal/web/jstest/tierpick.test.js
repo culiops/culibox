@@ -798,7 +798,7 @@ function acctPage(over) {
     openSettings: (tab) => calls.push(["openSettings", tab]),
   });
   Object.assign(ctx, over || {});
-  vm.runInContext(appFnSrc("paintSpawnAcctHint"), ctx);
+  vm.runInContext(appFnSrc("spawnAcctPasteClose") + "\n" + appFnSrc("paintSpawnAcctHint"), ctx);
   return Object.assign(pg, { hint, paste, row, sel });
 }
 
@@ -811,6 +811,12 @@ test("paintSpawnAcctHint draws Use buttons that switch the account", () => {
   assert.deepStrictEqual(btns.map((b) => b.textContent), ["Use: claude-box", "Use: work", "Paste a setup-token"]);
   assert.ok(btns.every((b) => hasClass(b, "btn") && hasClass(b, "btn-sm")));
   assert.strictEqual(pg.hint.querySelectorAll("code")[0].textContent, "default");
+  // The line is a wrapping flex row: the account and its sentence are ONE item (a span), the buttons are items of their own.
+  const items = pg.hint.children;
+  assert.deepStrictEqual(items.map((n) => n.tag), ["span", "button", "button", "button"], "one sentence item, then the three buttons");
+  assert.strictEqual(items[0].children[0].tag, "code");
+  assert.strictEqual(items[0].children[0].textContent, "default");
+  assert.ok(items[0].textContent.startsWith("default has no Claude token for boxes. A box will ask you to log in"), items[0].textContent);
   assert.ok(!pg.hint.textContent.includes("Settings"), "the Settings link is gone");
   btns[0].click();
   assert.strictEqual(pg.sel.value, "claude-box");
@@ -881,6 +887,86 @@ test("paintSpawnAcctHint closes the paste form when Use switches to an account w
   pg.hint.querySelectorAll("button").filter((b) => b.textContent === "Use: claude-box")[0].click();
   assert.strictEqual(pg.hint.hidden, true);
   assert.strictEqual(pg.paste.hidden, true);
+});
+
+test("the New session paste form: the desktop rule shows it (display), the phone's base rule hides it (C1)", () => {
+  const desk = readStatic("desktop.css");
+  const m = /#spawn > #spawn-acct-paste:not\(\[hidden\]\)\s*\{([^}]*)\}/.exec(desk);
+  assert.ok(m, "the desktop rule");
+  assert.match(m[1], /display:\s*block/, "without a display the base rule's none wins and the form never shows");
+  assert.match(m[1], /order:\s*6/);
+  assert.ok(desk.indexOf(m[0]) > desk.indexOf("@media (min-width: 701px)"), "inside the desktop block: the phone stays hidden");
+  assert.match(readStatic("app.css"), /#spawn-acct-paste[^{]*\{\s*display:\s*none/, "the base rule hides it");
+});
+
+test("an unsaved token never survives close and reopen: opening New session empties and hides the paste form (I1)", () => {
+  const pg = acctPage();
+  pg.run("paintSpawnAcctHint()");
+  pg.hint.querySelectorAll("button").filter((b) => b.textContent === "Paste a setup-token")[0].click();
+  const typed = pg.doc.createElement("input");
+  typed.value = "sk-ant-oat01-half-typed";
+  pg.paste.appendChild(typed);
+  assert.strictEqual(pg.paste.hidden, false);
+  // The dialog closes (the form stays in the DOM), then it opens again: the first thing openSpawnDialog does is this reset.
+  pg.run("spawnAcctPasteClose()");
+  assert.strictEqual(pg.paste.children.length, 0, "the field is gone, and with it the token");
+  assert.strictEqual(pg.paste.hidden, true);
+  pg.run("paintSpawnAcctHint()");
+  assert.strictEqual(pg.paste.hidden, true, "the line is drawn again, the form is closed until asked");
+  assert.strictEqual(pg.paste.children.length, 0);
+  // And openSpawnDialog does call it, before anything paints the account line.
+  const open = appFnSrc("openSpawnDialog");
+  assert.ok(open.indexOf("spawnAcctPasteClose()") > 0);
+  assert.ok(open.indexOf("spawnAcctPasteClose()") < open.indexOf("syncSpawnAccount("), "before the first paint of the line");
+  assert.ok(open.indexOf("spawnAcctPasteClose()") < open.indexOf("syncRuntimeField()"));
+});
+
+test("a workspace change repaints the account line after the cards re-select (M1)", () => {
+  const pg = tpPage();
+  const calls = pg.calls;
+  Object.assign(pg.ctx, {
+    renderTierPick: () => calls.push(["renderTierPick"]),
+    hideSpawnNotShared: () => {}, updateTierExplain: () => {}, paintSpawnWsCheck: () => {}, syncSpawnGate: () => {},
+  });
+  vm.runInContext(appFnSrc("onSpawnCwdChanged") + "\n" + appFnSrc("setSpawnWsCheck"), pg.ctx);
+  for (const code of ["onSpawnCwdChanged()", "setSpawnWsCheck(null)"]) {
+    calls.length = 0;
+    pg.run(code);
+    const names = calls.map((c) => c[0]);
+    const at = names.indexOf("renderTierPick");
+    assert.ok(at >= 0, code + " renders the cards");
+    assert.strictEqual(names[at + 1], "paintSpawnAcctHint", code + ": the line is repainted right after the cards");
+  }
+});
+
+test("New session Saved, end state: the select holds claude-box, the line is gone and the paste host is empty and hidden (M11)", async () => {
+  const { acctSpawnPick, acctLimitsMap, acctOptionLabel } = require("../static/accounts.js");
+  const accountsBefore = [{ name: "default", default: true, login_state: "logged_in" }];
+  const pg = acctPage({
+    accountsCache: accountsBefore,
+    profile: { name: "claude", claude: true, box_claude_credential: "no" },
+    acctSpawnPick, acctLimitsMap, acctOptionLabel, lastRateLimits: null,
+    renderSpawnReach: () => {}, syncSpawnPreview: () => {},
+    boxLoginMount: (host, opts) => pg.calls.push(["boxLoginMount", host, opts]),
+  });
+  // The page's real fetch lands the new account; paintSpawnAccount is the page's own (not the spy acctPage installs).
+  pg.ctx.fetchAccounts = async () => {
+    pg.ctx.accountsCache = [{ name: "default", default: true, login_state: "logged_in" }, { name: "claude-box", provider: "claude", login_state: "token" }];
+  };
+  vm.runInContext(appFnSrc("paintSpawnAccount"), pg.ctx); // the real one replaces the spy
+  pg.row.hidden = true;
+  pg.run("paintSpawnAcctHint()");
+  assert.strictEqual(pg.hint.hidden, false, "before: the no-token line");
+  pg.hint.querySelectorAll("button").filter((b) => b.textContent === "Paste a setup-token")[0].click();
+  pg.paste.appendChild(pg.doc.createElement("input")); // what the component drew
+  const mount = pg.calls.filter((c) => c[0] === "boxLoginMount")[0];
+  await mount[2].onSaved("claude-box");
+  assert.strictEqual(pg.sel.value, "claude-box", "the select is on the new account");
+  assert.strictEqual(pg.row.hidden, false, "two accounts now: the select is offered");
+  assert.strictEqual(pg.hint.hidden, true, "claude-box has a token: no line");
+  assert.strictEqual(pg.hint.children.length, 0);
+  assert.strictEqual(pg.paste.hidden, true);
+  assert.strictEqual(pg.paste.children.length, 0, "the paste host is empty");
 });
 
 test("no static script says \"no login inside a box\" (design criterion 4: box_claude_credential checks tokens only)", () => {

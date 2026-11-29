@@ -6315,6 +6315,7 @@ function spawnWsCheckBlock() { return spawnWsCheckOn() ? wsCheckBlock(spawnWsChe
 function setSpawnWsCheck(check) {
   spawnWsCheck = check;
   renderTierPick(); // a git folder turns Box · in place off and the clone card into the conversion (the check carries git_repo)
+  paintSpawnAcctHint(); // the account line reads the card that call just pre-selected (spawnWhere)
   paintSpawnWsCheck();
   syncSpawnGate();
 }
@@ -6412,6 +6413,7 @@ function getCwd() { return spawnWsPicker ? spawnWsPicker.value() : ""; }
 // unboxable-workspace warning never lag behind what will actually be spawned.
 function onSpawnCwdChanged() {
   renderTierPick(); // the cards name the workspace, and a clone profile's pre-selection follows it
+  paintSpawnAcctHint(); // the account line reads the card that call just pre-selected (spawnWhere)
   hideSpawnNotShared();
   updateTierExplain();
   updateRuntimeWarning();
@@ -6648,6 +6650,15 @@ function paintSpawnAccount(prefillAccount) {
   paintSpawnAcctHint();
 }
 
+// spawnAcctPasteClose: empties and hides the token paste host. A half-typed token is only ever in that form's password field, so
+// this is what makes sure it never outlives the line (paintSpawnAcctHint) or the dialog (openSpawnDialog).
+function spawnAcctPasteClose() {
+  const paste = $("spawn-acct-paste");
+  if (!paste) return;
+  paste.replaceChildren();
+  paste.hidden = true;
+}
+
 // paintSpawnAcctHint: the hint under the account row (spawnAcctHint decides it): the store is locked, or the account a box would use
 // has no Claude token. Desktop only, and drawn from what the dialog shows now: the account the select holds (else the profile's own)
 // and the card picked. It does nothing for the account it is about once `Use: <name>` switches it. The no-token line can open the
@@ -6657,11 +6668,7 @@ function paintSpawnAcctHint() {
   const el = $("spawn-acct-hint");
   if (!el) return;
   const paste = $("spawn-acct-paste");
-  const closePaste = () => {
-    if (!paste) return;
-    paste.replaceChildren();
-    paste.hidden = true;
-  };
+  const closePaste = spawnAcctPasteClose;
   const prof = currentProfile() || {};
   const chosen = $("spawn-account-row").hidden ? (prof.account || "default") : ($("spawn-account").value || "default");
   const h = drawerDesktop() ? spawnAcctHint({ profile: prof, chosen, accounts: accountsCache, where: spawnWhere() }) : null;
@@ -6683,9 +6690,12 @@ function paintSpawnAcctHint() {
     el.append(t, link("Unlock", () => showSpawnUnlock(h.text, { retry: false })));
     return;
   }
+  // The account and the sentence are ONE flex item (the line is a wrapping flex row), so the name does not sit alone on its own line.
   const code = document.createElement("code");
   code.textContent = h.account;
-  el.append(code, document.createTextNode(" has no Claude token for boxes. A box will ask you to log in, and that login stays only in that box."));
+  const said = document.createElement("span");
+  said.append(code, document.createTextNode(" has no Claude token for boxes. A box will ask you to log in, and that login stays only in that box."));
+  el.append(said);
   const btn = (text, fn) => {
     const b = document.createElement("button");
     b.type = "button";
@@ -6883,6 +6893,7 @@ async function openSpawnDialog(preselectAgent, prefill) {
   } finally {
     spawnOpening = false;
   }
+  spawnAcctPasteClose(); // an unsaved token never survives close and reopen: the paste form starts empty and hidden
   const last = loadLastSpawn();
   // An explicit profile (palette, Start, Duplicate) is honoured as asked; the
   // default pick is the last used, never the quick-shell profile.
