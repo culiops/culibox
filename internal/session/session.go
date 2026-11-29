@@ -1780,9 +1780,10 @@ type Manager struct {
 	counters  map[string]int
 	ringCap   int
 	retention time.Duration
-	boxes     Boxes       // nil = containment unavailable; every spawn is host tier
-	bundles   Bundles     // nil = boxed sessions run without user config
-	broker    BrokerHooks // nil = credential broker not running; bound profiles are refused
+	boxes     Boxes         // nil = containment unavailable; every spawn is host tier
+	noBoxNext func() string // next step for a boxed spawn with no box layer; nil or "" = the doctor fallback
+	bundles   Bundles       // nil = boxed sessions run without user config
+	broker    BrokerHooks   // nil = credential broker not running; bound profiles are refused
 	// hostBudget and hostGrace override hostReturnBudget and hostReturnGrace
 	// (tests only; zero means the default).
 	hostBudget, hostGrace time.Duration
@@ -1999,6 +2000,15 @@ func (m *Manager) SetBoxes(b Boxes) {
 	m.mu.Unlock()
 }
 
+// SetNoBoxNext installs the next step a boxed spawn is told when this instance
+// has no box layer (from the boot's build error). Nil, or a func that returns
+// "", means the generic doctor sentence.
+func (m *Manager) SetNoBoxNext(f func() string) {
+	m.mu.Lock()
+	m.noBoxNext = f
+	m.mu.Unlock()
+}
+
 // refusal is a spawn refusal whose text is the whole message. It reports
 // box.ErrUnboxableWorkspace, so the UI shows it verbatim (writeSpawnErr), without
 // that sentinel's "workspace cannot be contained" prefix, which misleads for a
@@ -2037,10 +2047,13 @@ func hostBindRefusal(msg string, cause error) error {
 // box layer the answer is host — containment is never assumed, only granted,
 // and never silently withdrawn from a request that named it: with no box layer,
 // a spawn that asked for box (its own Runtime, else the profile's or instance's
-// tier via TierRequester) is refused rather than quietly run uncontained.
+// tier via TierRequester) is refused rather than quietly run uncontained. The
+// refusal puts the safe fix first, then Host with its consequence; the fix text
+// comes from the boot's build error through SetNoBoxNext.
 func (m *Manager) runtimeFor(spec launcher.SpawnSpec) (string, error) {
 	m.mu.Lock()
 	boxes := m.boxes
+	noBoxNext := m.noBoxNext
 	m.mu.Unlock()
 	if boxes == nil {
 		asked := spec.Runtime
@@ -2052,7 +2065,14 @@ func (m *Manager) runtimeFor(spec launcher.SpawnSpec) (string, error) {
 			}
 		}
 		if asked == config.RuntimeBox {
-			return "", fmt.Errorf("%w: this session asks for runtime box, and this instance has no box layer (see the boot log); set the profile's tier to host (or send runtime \"host\") or fix containment", box.ErrBoxUnavailable)
+			next := ""
+			if noBoxNext != nil {
+				next = noBoxNext()
+			}
+			if next == "" {
+				next = "CuliBox could not set up boxes when it started. Run `culibox doctor` to see why."
+			}
+			return "", fmt.Errorf("%w: boxes are not available: %s To run this session without a box, start it on Host (not contained).", box.ErrBoxUnavailable, next)
 		}
 		return config.RuntimeHost, nil
 	}

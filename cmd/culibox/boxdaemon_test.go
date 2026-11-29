@@ -43,13 +43,14 @@ func TestLinuxLayerSaysWhyTheDaemonCannotBeUsed(t *testing.T) {
 		code   int
 		reason string // "" = healthy
 		refuse bool   // a boxed spawn is refused
+		fix    string // the sentence after the reason in the refusal
 	}{
-		{"healthy", "", 0, "", false},
-		{"stopped", stoppedText, 1, "Docker is not running", true},
-		{"not permitted", deniedText, 1, "no permission to use Docker", true},
+		{"healthy", "", 0, "", false, ""},
+		{"stopped", stoppedText, 1, "Docker is not running", true, "Start the Docker service (for example `sudo systemctl start docker`)."},
+		{"not permitted", deniedText, 1, "no permission to use Docker", true, "Add your user to the docker group, then sign in again."},
 		// Neither class: shown with the doctor pointer, but not a refusal of its own: the
 		// spawn's later docker calls say what failed, and a refusal here would be a guess.
-		{"other", "error getting credentials - err: exit status 1", 1, "run `culibox doctor` for details", false},
+		{"other", "error getting credentials - err: exit status 1", 1, "run `culibox doctor` for details", false, ""},
 	} {
 		cfg := config.Config{DockerBin: daemonDocker(t, tc.stderr, tc.code), BoxImage: "me/img:1"}
 		l, err := newBoxLayer(cfg, t.TempDir(), t.TempDir(), "linux", nil, nil)
@@ -67,6 +68,9 @@ func TestLinuxLayerSaysWhyTheDaemonCannotBeUsed(t *testing.T) {
 			}
 			if strings.Contains(err.Error(), "/var/run") {
 				t.Errorf("%s: the refusal carries docker's own text: %v", tc.name, err)
+			}
+			if want := "containment unavailable: " + tc.reason + ". " + tc.fix; err.Error() != want {
+				t.Fatalf("%s: refusal = %q, want %q", tc.name, err.Error(), want)
 			}
 		case err != nil:
 			t.Errorf("%s: a boxed spawn must not be refused here: %v", tc.name, err)

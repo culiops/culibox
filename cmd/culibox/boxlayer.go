@@ -310,32 +310,11 @@ func (l *boxLayer) options(cfg config.Config) box.Options {
 			return (*f)(broker.CredEvent{Action: action, Kind: "box", Name: name, Actor: actor, Detail: detail})
 		},
 	}
-	if l.adoptable {
-		// Linux: the legacy default is adopted before a spawn, retried until the
-		// daemon answers. No error reaches the spawn (the image check that
-		// follows says what is missing).
-		o.Prepare = func(ctx context.Context) error {
-			l.adoptImage(ctx)
-			return nil
-		}
-	}
-	if l.daemon != nil {
-		// Linux (#154): a stopped or not-permitted daemon refuses the spawn with
-		// its reason before anything else asks docker for something.
-		adopt := o.Prepare
-		o.Prepare = func(ctx context.Context) error {
-			if err := l.refuseUnusableDaemon(ctx); err != nil {
-				return err
-			}
-			if adopt != nil {
-				return adopt(ctx)
-			}
-			return nil
-		}
-	}
-	if l.vm != nil {
-		// darwin: prepare adopts first, then checks the image, so it replaces
-		// the Linux hook above rather than running next to it.
+	if l.vm == nil {
+		o.Prepare = l.prepareLinux
+	} else {
+		// darwin: its prepare starts the VM, adopts the legacy default, then
+		// checks the image; the Linux hook (prepareLinux) is not set here.
 		o.Prepare = l.prepare
 		o.Verify = l.verify
 		// #72: the context-path identity, read in the VM (Linux records it on the
@@ -387,6 +366,52 @@ func (l *boxLayer) adoptImage(ctx context.Context) {
 	if adopted {
 		log.Print(adoptedImageMsg)
 	}
+}
+
+// prepareLinux is the Linux boxed spawn's Prepare hook (#154, DC19), in order:
+//  1. a stopped or not-permitted daemon is refused with its reason and fix;
+//  2. the legacy default image is adopted under the new name (box_image unset);
+//  3. a box image that is missing is refused with the command that gets it.
+//
+// The image check refuses only a MISSING image, which `docker run --pull=never`
+// fails on anyway, so what is refused does not change; the spawn just says so
+// sooner and names the fix. A wrong-architecture or older image still runs on
+// Linux, as before, and an inspect that fails for another reason passes: the
+// spawn's own docker calls report what is wrong, and a refusal here would be a
+// guess. Darwin's prepare replaces this hook.
+func (l *boxLayer) prepareLinux(ctx context.Context) error {
+	if l.daemon != nil {
+		if err := l.refuseUnusableDaemon(ctx); err != nil {
+			return err
+		}
+	}
+	l.adoptImage(ctx)
+	ictx, cancel := context.WithTimeout(ctx, imageCheckTimeout)
+	defer cancel()
+	st, err := l.img.Inspect(ictx, l.image)
+	if err != nil {
+		return nil
+	}
+	if msg := linuxImageRefusal(l.image, st); msg != "" {
+		return fmt.Errorf("%w: %s", box.ErrBoxUnavailable, msg)
+	}
+	return nil
+}
+
+// linuxImageRefusal is the sentence for a box image that is not on this
+// machine, or "" when it is present (any architecture or age). A remote or
+// dated image gets ImageState.CheckFor's own sentence (for a missing image it
+// never reads the architecture). Any other name is a local one, which `box
+// setup` builds or pulls, so the sentence does not say which.
+func linuxImageRefusal(image string, st boximage.ImageState) string {
+	if st.Present {
+		return ""
+	}
+	if boximage.IsRemote(image) || boximage.IsDated(image) {
+		_, msg := st.CheckFor(image, "")
+		return msg
+	}
+	return "The box image is not on this machine: run `culibox box setup` (the box image is about 4 GB)."
 }
 
 // prepare readies the VM for a boxed spawn: started (lazily), and holding an
