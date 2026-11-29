@@ -71,3 +71,19 @@ func TestBoxUnavailableLogLine(t *testing.T) {
 		t.Errorf("old claim: %q", got)
 	}
 }
+
+// Design 2026-11-29 contract 4: the page matches these four short reasons word for word
+// (profileview.js pfvUnavailable and pfvDaemonRefuses, spawnpreview.js spawnBoxRefusalLine).
+// They never change. New words go in /api/meta box_next_step, which sits beside them.
+func TestShortBoxReasonsNeverChange(t *testing.T) {
+	for _, tc := range []struct{ got, want string }{
+		{boxUnavailableReason(&exec.Error{Name: "docker", Err: exec.ErrNotFound}), "Docker is not installed"},
+		{boxUnavailableReason(fmt.Errorf("layer: %w", boxvm.ErrColimaNotFound)), "colima is not installed"},
+		{box.DaemonReason(fmt.Errorf("%w: x", box.ErrDockerNotRunning)), "Docker is not running"},
+		{box.DaemonReason(fmt.Errorf("%w: x", box.ErrDockerDenied)), "no permission to use Docker"},
+	} {
+		if tc.got != tc.want {
+			t.Errorf("short reason = %q, want %q (the UI matches it exactly)", tc.got, tc.want)
+		}
+	}
+}

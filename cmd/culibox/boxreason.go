@@ -8,6 +8,12 @@ import (
 	"github.com/culiops/culibox/internal/boxvm"
 )
 
+// The two short reasons the page matches word for word. They never change.
+const (
+	reasonDockerNotInstalled = "Docker is not installed"
+	reasonColimaNotInstalled = "colima is not installed"
+)
+
 // boxUnavailableReason is the sentence the profile page shows when the
 // containment layer could not be built ("Boxes are unavailable on this machine:
 // <reason>"). It maps only what the build error identifies: docker not found,
@@ -23,9 +29,9 @@ import (
 func boxUnavailableReason(err error) string {
 	switch {
 	case errors.Is(err, exec.ErrNotFound):
-		return "Docker is not installed"
+		return reasonDockerNotInstalled
 	case errors.Is(err, boxvm.ErrColimaNotFound):
-		return "colima is not installed"
+		return reasonColimaNotInstalled
 	}
 	return "run `culibox doctor` for details"
 }
