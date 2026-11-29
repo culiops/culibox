@@ -4,12 +4,13 @@ The short version is the [Quick start in the README](../README.md#quick-start). 
 
 ## Requirements
 
-- Go 1.26.11 or newer (see `go.mod`) to build.
-- Linux or macOS. macOS needs 13+ on Apple Silicon (Intel is untested) for the boxed tier.
-- [abduco](https://www.brain-dump.org/projects/abduco/). It is required; the daemon will not start without it. Release tarballs from `v0.36.0` include it, and `setup.sh` installs it next to `culibox`. CuliBox uses the `abduco` in the same folder as the `culibox` binary first, then one on `PATH` (see `abduco_bin` in [docs/CONFIG.md](CONFIG.md)). Building from source, you install it yourself: see [From source (manual)](#from-source-manual).
-- For the boxed tier: Docker on Linux, or `colima` and `docker` on macOS. On Linux the docker daemon must run on the same machine and see host files as they are (a local Docker Engine). A VM-backed or remote daemon (for example Docker Desktop for Linux or a remote docker context) is not supported for boxed sessions: CuliBox refuses to start a box there, because it cannot confirm the box got the folder that was checked.
-- The agent CLI you want to run. Claude Code (`claude`) is the supported agent. Other terminal programs can be configured as agents (a shell, for example), but status, usage and reply features are Claude Code only.
-- Node.js, only to run the browser-side tests in development.
+What a release install (the installer or a tarball) needs:
+
+- Linux, or macOS 13+ on Apple Silicon (Intel is untested for the boxed tier).
+- Docker Engine. On macOS, `colima` and `docker` instead (`culibox init` offers to install them with `brew`). Not Docker Desktop on Linux. On Linux the docker daemon must run on the same machine and see host files as they are (a local Docker Engine). A VM-backed or remote daemon (for example Docker Desktop for Linux or a remote docker context) is not supported for boxed sessions: CuliBox refuses to start a box there, because it cannot confirm the box got the folder that was checked.
+- Claude Code (`claude`), signed in with a Claude subscription. Anthropic API keys and Amazon Bedrock are not supported. Other terminal programs can be configured as agents (a shell, for example), but status, usage and reply features are Claude Code only.
+- Disk: the box image is about 4 GB. `culibox init` downloads it (on macOS it also creates the box VM).
+- [abduco](https://www.brain-dump.org/projects/abduco/). It is required; the daemon will not start without it. Release tarballs and `setup.sh` put it next to `culibox`. CuliBox uses the `abduco` in the same folder as the `culibox` binary first, then one on `PATH` (see `abduco_bin` in [docs/CONFIG.md](CONFIG.md)). Building from source, you install it yourself: see [From source (manual)](#from-source-manual).
 
 ## Install with setup.sh
 
@@ -20,7 +21,7 @@ curl -fsSLO https://github.com/culiops/culibox/releases/latest/download/setup.sh
 sh setup.sh
 ```
 
-Every release from `v0.36.0` attaches `setup.sh`, and its `SHA256SUMS` lists it. To check the file you downloaded, fetch the newest release's `SHA256SUMS` and compare (on macOS, use `shasum -a 256 -c -`):
+Every release attaches `setup.sh`, and its `SHA256SUMS` lists it. To check the file you downloaded, fetch the newest release's `SHA256SUMS` and compare (on macOS, use `shasum -a 256 -c -`):
 
 ```sh
 curl -fsSLO https://github.com/culiops/culibox/releases/latest/download/SHA256SUMS
@@ -29,9 +30,14 @@ grep ' setup.sh$' SHA256SUMS | sha256sum -c -
 
 Without `--version`, the installer installs the newest published release, whichever release its own copy came from.
 
-`setup.sh` is a short POSIX `sh` script. It installs a checksum-verified `culibox` into `~/.local/bin` (it never uses `sudo` and installs only under that folder; it downloads and builds in a temporary folder that it removes, and with `--from-source` on macOS it may run `brew install go` after an explicit `y`), then, on a first install, runs `culibox init`; on an install that is already set up it does not ask the init questions again, but restarts `culibox service` when it is installed (or prints the line to restart `culibox serve`), runs `culibox box setup` on Linux when Docker is there (it pulls only when the box image is not current; on macOS it prints that line instead), and runs `culibox doctor`. When the release tarball holds `abduco` (from `v0.36.0`), it installs that next to `culibox`, where CuliBox looks first; for an older release it leaves abduco to you. With `--from-source` it builds the pinned abduco when none is installed and `cc` and `make` are present, and otherwise says how to install it. `init` is a guided setup that checks the programs CuliBox needs (offering `brew install` on macOS, one package at a time, and only printing commands on Linux), your workspace folder, the macOS box VM size, a Claude token, the config file, `box setup` and `culibox doctor`. Each of its 8 steps prints one result line, and you can run it again at any time to continue. Every step of both, so you can do it by hand, is in [docs/MACOS.md](MACOS.md#install). Options: `--version vX.Y.Z`, `--from-source` (build that release instead of downloading a binary), `--prefix DIR` and `--init` (run `culibox init` even on an install that is already set up).
+`setup.sh` is a POSIX `sh` script; read it before you run it. It:
 
-`setup.sh` refuses a release older than `v0.35.0`, the first one that includes `culibox init`. To build from source instead, follow [From source (manual)](#from-source-manual).
+- installs a checksum-verified `culibox` into `~/.local/bin`. It never uses `sudo` and installs only under that folder. It downloads and builds in a temporary folder that it removes, and with `--from-source` on macOS it may run `brew install go` after an explicit `y`;
+- installs `abduco` next to `culibox` when the release tarball holds one, which is where CuliBox looks first. With `--from-source` it builds the pinned abduco when none is installed and `cc` and `make` are present, and otherwise says how to install it;
+- on a first install, runs `culibox init`, a guided setup (its questions are in [What `culibox init` asks](#what-culibox-init-asks)). Every step of `setup.sh` and `culibox init`, so you can do it by hand, is in [docs/MACOS.md](MACOS.md#install);
+- on an install that is already set up, does not ask the init questions again. It restarts `culibox service` when it is installed (or prints the line to restart `culibox serve`), runs `culibox box setup` on Linux when Docker is there (it pulls only when the box image is not current; on macOS it prints that line instead), and runs `culibox doctor`.
+
+Options: `--version vX.Y.Z`, `--from-source` (build that release instead of downloading a binary), `--prefix DIR` and `--init` (run `culibox init` even on an install that is already set up).
 
 Then start CuliBox:
 
@@ -41,14 +47,33 @@ culibox serve
 
 CuliBox listens on `127.0.0.1:8899` and prints a login URL with a login token. Open it in a browser on the same machine. The token is generated on the first start and kept in `login.token` in the data root; it stays valid across restarts until you delete that file (which makes a new one).
 
+If `culibox: command not found`, `~/.local/bin` is not on your `PATH`: run `~/.local/bin/culibox serve`, and add that folder to your `PATH`.
+
+On another machine, such as a remote server? Forward the port from your laptop with `ssh -L 8899:127.0.0.1:8899 <user>@<host>` (use your `bind_addr` port in place of 8899), then open the same URL there. See [Remote access](REMOTE-ACCESS.md).
+
+### What `culibox init` asks
+
+`culibox init` is a guided first-time setup. It needs a terminal, because it asks questions. Each step prints `== step N/8: <what>` and one result line; a step that stops tells you what to run, and you can run `culibox init` again at any time to continue. On macOS the steps are the same, with the differences in [macOS](MACOS.md#what-culibox-init-does).
+
+| Step | What it asks | Why |
+|---|---|---|
+| Dependencies | `abduco`, `docker` and `claude` must be on your `PATH` (and `colima` on macOS). On macOS it asks, per missing program, whether to `brew install` it (default No). On Linux it asks nothing: it prints the install commands and stops. | Boxes need Docker, and the agent is Claude Code. Do not start `culibox serve` yet after a stop here: with no config file it runs sessions on your host, not in a box. On Linux it also checks that the Docker daemon is running and that you may use it. |
+| Data root | Nothing. It creates `~/.local/share/culibox` (or `$CULIBOX_HOME`), mode 0700. | Config, the login token, the store and logs live there. |
+| Workspace folder | `Workspace folder:`. Give one project folder. If it is a git repo, boxed sessions work on a private copy: your files and checked-out branch are not touched, and the agent's work comes back as `box/<branch>` branches. Any other folder is shared read/write: the agent can change everything in it, and nothing outside it. If the folder is not a repo but holds git repos, init warns that those repos can never get a private copy once a box runs on it (see [CLONE-MODE.md](CLONE-MODE.md#a-git-repo-boxes-as-a-private-copy), "A folder boxed in place before it was a repo") and asks `Use this folder anyway? [y/N]`. Answering No asks for the folder again, so you can give one repo. | This is only the default for New session. You can pick other folders later. It cannot be your home folder or CuliBox's own folders. |
+| VM size (macOS only) | CPUs and RAM for the box VM. Enter accepts the proposal. | The box VM runs the boxes on a Mac. |
+| Config | Shows the config it will write and asks you to confirm. | `default_runtime: box` makes boxes the default. With no config file, sessions run on the uncontained host tier. The config is on disk before the token step, so stopping later keeps your workspace answer. |
+| Claude token | `Set up a Claude token for boxes now? [Y/n]`. No means no store and no account, and init goes on. Yes: on Linux, a passphrase for the encrypted store; then `claude setup-token` opens a browser to sign in, and you paste the token (input hidden). No browser, for example over SSH? Answer n there, run `claude setup-token` on a machine with a browser, and paste the token. On macOS the store's key is kept in your Keychain, so there is no passphrase. | Boxes never get your personal Claude login. They need their own token. After init, `claude` sessions on Host use this token too, not your personal login. On Linux you type the passphrase again after a reboot or after 7 days by default (`store.unlock_ttl`; use `culibox store unlock`, or Unlock in the web page); until then sessions that use the token do not start. Agents in boxes cannot read the store. If you skip, a boxed `claude` asks you to log in inside each box; add a token later with `culibox init`, or in Settings, Agent accounts, Paste a setup-token (for boxes). |
+| Box setup | Only if the box is already set up: `Run box setup again?` On macOS, whether to apply the workspace to the box VM. | The first run downloads the box image (about 4 GB). On macOS it also creates the VM. |
+| Doctor and login URL | Nothing. | Runs `culibox doctor`, then prints how to start CuliBox (the full path when the folder is not on your `PATH`) and the login URL. While the bind is loopback it also prints the `ssh -L` line for opening the page from another machine. |
+
 ## Install from a release tarball
 
-Each release on the [Releases page](https://github.com/culiops/culibox/releases) has a tarball for Linux and for macOS, each for amd64 and arm64, and a `SHA256SUMS` file. A tarball holds `culibox`, `abduco`, `LICENSE`, `LICENSE.abduco` (abduco's licence) and `README.md`; tarballs before `v0.36.0` hold no `abduco`. It does not include Docker; see [Requirements](#requirements). Keep `abduco` in the same folder as `culibox`: CuliBox uses it from there when neither the file nor its folder can be changed by another account (see `abduco_bin` in [docs/CONFIG.md](CONFIG.md)). To build from source instead, use [From source (manual)](#from-source-manual). The [setup.sh installer](#install-with-setupsh) does the download and the check below for you.
+Each release on the [Releases page](https://github.com/culiops/culibox/releases) has a tarball for Linux and for macOS, each for amd64 and arm64, and a `SHA256SUMS` file. A tarball holds `culibox`, `abduco`, `LICENSE`, `LICENSE.abduco` (abduco's licence) and `README.md`. It does not include Docker; see [Requirements](#requirements). Keep `abduco` in the same folder as `culibox`: CuliBox uses it from there when neither the file nor its folder can be changed by another account (see `abduco_bin` in [docs/CONFIG.md](CONFIG.md)). To build from source instead, use [From source (manual)](#from-source-manual). The [setup.sh installer](#install-with-setupsh) does the download and the check below for you.
 
-On Linux (use `arm64` on an ARM machine, and the release you want in place of `0.36.0`):
+On Linux (use `arm64` on an ARM machine, and set `VERSION` to the newest number on the [Releases page](https://github.com/culiops/culibox/releases), without the leading `v`):
 
 ```sh
-VERSION=0.36.0
+VERSION=X.Y.Z
 OS=linux
 ARCH=amd64
 base=https://github.com/culiops/culibox/releases/download/v$VERSION
@@ -87,6 +112,8 @@ Releases are checked on a Mac in batches, so a new release usually starts as not
 
 This is what `setup.sh --from-source` and `culibox init` do for you.
 
+You need Go 1.26.11 or newer (see `go.mod`) to build. Node.js is needed only to run the browser-side tests in development.
+
 **1. Build.** Build into `~/.local/bin`, not into the source folder: a folder that holds a program CuliBox runs can only be shared with the box VM read-only.
 
 ```sh
@@ -107,13 +134,15 @@ That leaves `~/.local/bin/abduco`, in the folder CuliBox looks in first, and `do
 
 Add `~/.local/bin` to your `PATH` if it is not there. Releases are `vX.Y.Z` git tags. `scripts/version.sh` prints the checkout's version (`v0.1.0`, or `v0.1.0-3-g<sha>` for 3 commits past the tag). The header shows it, and the About tab and `culibox bug-report` name it. A build without the flag works but shows no version.
 
-**2. Try it uncontained.** With no config file, CuliBox runs one `claude` agent on the **host** tier (not contained):
+**2. Optional: try it without a box (not contained: the agent runs as you).** With no config file, CuliBox runs one `claude` agent on the **host** tier (not contained):
 
 ```sh
 culibox serve
 ```
 
 It prints a login URL with a login token. Open it in a browser on the same machine. The token is kept in `login.token` in the data root and stays valid until you delete the file.
+
+Opening it from another machine: `ssh -L 8899:127.0.0.1:8899 <user>@<host>`, then the same URL (see [Remote access](REMOTE-ACCESS.md)).
 
 **3. Turn on boxes.** Get the box image (on macOS this also creates the VM; see [docs/MACOS.md](MACOS.md)):
 
@@ -127,7 +156,7 @@ If the pull fails (offline, registry down, egress blocked, or a TLS-intercepting
 
 `box setup` tags every local build with its date (for example `culiops/culibox:2026-10-18`) and prints how to pin it. To pull a particular published image instead, set `"box_image": "ghcr.io/culiops/culibox@sha256:<digest>"` (the digest is in the CI job summary, or from `docker buildx imagetools inspect ghcr.io/culiops/culibox:base`) and run `box setup`: it pulls the image for your daemon's architecture and never builds it. Pin by digest, never by `:base`.
 
-After a successful `box setup`, it removes the old box images that are safe to lose, since each image is about 4 GB and an upgrade used to leave the previous one behind for good. By default that is only (a) an image a registry can supply again (named only under `ghcr.io/culiops/culibox` or the older `ghcr.io/culiops/agent-box`, with a registry digest: the worst case is a `box setup` pull), and (b) the one image this `box setup` orphaned, the one the configured name pointed at before the pull or build moved it (the `:base` upgrade leak). Exception to know about: (b) is usually a local build and still carries the dated tag its own build gave it, the one an earlier `box setup` told you to pin. It is removed all the same, and the output says so. If another CuliBox on this Docker is pinned to that tag from a config `box setup` cannot see (its own `CULIBOX_HOME` or `-config`) and has no box running, it loses the image, and needs `culibox box setup -rebuild` and its `box_image` updated to the new dated tag. `-no-prune` is the opt-out. Every other unused box image built here cannot be pulled again, and another CuliBox on this Docker may pin it (boxes are removed when idle, so "no container" is the normal state of another instance, and `box setup` cannot see a config kept at another path). So it is listed with its size and a `docker image rm` line (on macOS the line carries the box VM's `--host` and `--config`, quoted for the shell), and `culibox box setup -prune-local` removes ALL the listed images. `-no-prune` keeps everything. Always kept, in every mode: the image(s) this setup just made (also the new dated tag a `-rebuild` builds on a pinned instance), every image a container uses (running or stopped), every image a `box_image` pins in a config it can see (this instance's, the two default data roots', the `~/.config` ones), whatever is tagged `culiops/culibox:base` or the older `culiops/agent-box:base` (what an instance with no `box_image`, or a CuliBox from before the rename, runs), and an image that a saved upgrade backup's config pins as a dated tag or `:base` (a rollback that restores the backup needs it; it can only be built here). Images kept only for a default name or a backup are listed with their size and the command that frees them. A `box_image` in another config that is not a valid image reference is skipped with a warning. A box image is one that carries CuliBox's Dockerfile label and is named only under `culiops/culibox`, `culiops/agent-box` or their `ghcr.io` forms; anything else, such as an image you built from the box image, is never touched. The output names each removed image and the bytes freed (an upper bound: layers a kept image shares stay), and a failed removal is a warning, never a failed setup. Docker's build cache is not touched: it is shared with your other projects (`docker builder prune` clears it).
+After a successful `box setup` it also removes old box images that are safe to lose (each is about 4 GB). What it keeps, what it lists and how to opt out are in [Maintenance](#maintenance).
 
 Then put this in `~/.local/share/culibox/config.json` and run `culibox serve` again:
 
@@ -142,7 +171,7 @@ Then put this in `~/.local/share/culibox/config.json` and run `culibox serve` ag
 }
 ```
 
-Open `http://127.0.0.1:8899` (use the printed login URL the first time). Sessions are boxed unless a profile says `"runtime": "host"`. The workspace folder must not be your home directory, because a box mounts the whole workspace. Claude Code needs a login inside the box: create a long-lived token with `claude setup-token` and paste it on an agent account's row in Settings → Agent accounts, then choose that account on the claude profile (Settings → Profiles), or add `"account": "<name>"` to the claude agent in `config.json` (see [Features](FEATURES.md); `culibox init` does all of this for an account named `claude-box`).
+Open `http://127.0.0.1:8899` (use the printed login URL the first time). Sessions are boxed unless a profile says `"runtime": "host"`. The workspace folder must not be your home directory, because a box mounts the whole workspace. Claude Code needs a login inside the box: create a long-lived token with `claude setup-token` and paste it on an agent account's row in Settings → Agent accounts, then choose that account on the claude profile (Settings → Profiles), or add `"account": "<name>"` to the claude agent in `config.json` (see [Features](FEATURES.md); `culibox init` offers all of this for an account named `claude-box`).
 
 Every key is in [Configuration](CONFIG.md); [config.example.json](../config.example.json) is a fuller example. Only one CuliBox can serve a data root at a time.
 
@@ -166,6 +195,15 @@ On Linux this is a `systemd --user` unit, `~/.config/systemd/user/culibox-serve.
 - **Linux: logging out.** A `systemd --user` service stops when your last login session ends, and starts at your next login. Its running agent sessions are killed then too, because they run under your user manager, which stops with it (a `culibox serve` you started yourself in a terminal does not have this problem with systemd's default `KillUserProcesses=no`). To keep the service and its sessions running after logout, and start it at boot, enable lingering once: `loginctl enable-linger $USER` (it may ask for an admin password). `install`, `status` and `doctor` say whether it is on. CuliBox never runs it for you.
 - **Uninstall** removes only the unit file, and only if CuliBox wrote it (it looks for a marker line and never follows a symlink). It keeps `service.log` and everything else in the data root.
 - `culibox doctor` has a `service` row: not installed, installed and running, or what is wrong.
+
+## Maintenance
+
+After a successful `box setup`, it removes the old box images that are safe to lose, since each image is about 4 GB and an upgrade used to leave the previous one behind for good. By default that is only (a) an image a registry can supply again (named only under `ghcr.io/culiops/culibox` or the older `ghcr.io/culiops/agent-box`, with a registry digest: the worst case is a `box setup` pull), and (b) the one image this `box setup` orphaned, the one the configured name pointed at before the pull or build moved it (the `:base` upgrade leak). Exception to know about: (b) is usually a local build and still carries the dated tag its own build gave it, the one an earlier `box setup` told you to pin. It is removed all the same, and the output says so. If another CuliBox on this Docker is pinned to that tag from a config `box setup` cannot see (its own `CULIBOX_HOME` or `-config`) and has no box running, it loses the image, and needs `culibox box setup -rebuild` and its `box_image` updated to the new dated tag. `-no-prune` is the opt-out. Every other unused box image built here cannot be pulled again, and another CuliBox on this Docker may pin it (boxes are removed when idle, so "no container" is the normal state of another instance, and `box setup` cannot see a config kept at another path). So it is listed with its size and a `docker image rm` line (on macOS the line carries the box VM's `--host` and `--config`, quoted for the shell), and `culibox box setup -prune-local` removes ALL the listed images. `-no-prune` keeps everything. Always kept, in every mode: the image(s) this setup just made (also the new dated tag a `-rebuild` builds on a pinned instance), every image a container uses (running or stopped), every image a `box_image` pins in a config it can see (this instance's, the two default data roots', the `~/.config` ones), whatever is tagged `culiops/culibox:base` or the older `culiops/agent-box:base` (what an instance with no `box_image`, or a CuliBox from before the rename, runs), and an image that a saved upgrade backup's config pins as a dated tag or `:base` (a rollback that restores the backup needs it; it can only be built here). Images kept only for a default name or a backup are listed with their size and the command that frees them. A `box_image` in another config that is not a valid image reference is skipped with a warning. A box image is one that carries CuliBox's Dockerfile label and is named only under `culiops/culibox`, `culiops/agent-box` or their `ghcr.io` forms; anything else, such as an image you built from the box image, is never touched. The output names each removed image and the bytes freed (an upper bound: layers a kept image shares stay), and a failed removal is a warning, never a failed setup. Docker's build cache is not touched: it is shared with your other projects (`docker builder prune` clears it).
+
+## Notes on older releases
+
+- `setup.sh` is attached to every release from `v0.36.0`, and it refuses a release older than `v0.35.0`, the first one that includes `culibox init`. To use an older release, follow [From source (manual)](#from-source-manual).
+- Release tarballs from `v0.36.0` hold `abduco` next to `culibox`. Tarballs before that hold none, and `setup.sh` then leaves abduco to you.
 
 ## Upgrading
 
