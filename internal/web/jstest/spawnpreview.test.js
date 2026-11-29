@@ -1698,13 +1698,30 @@ test("reach, Box · clone with no copy yet: a private copy made when you start, 
   assert.ok(!rows.some((r) => / read\/write · nothing else/.test(r.v) && r.v.startsWith("~/work/repo")), "never the repo itself read/write");
 });
 
-test("reach: copyOf is ignored on Host, without clone:true, and for a profile that already holds a copy", () => {
+test("reach: copyOf is ignored on Host and without clone:true", () => {
   const base = { profile: { name: "c", claude: true }, cwd: "~/w", copyOf: "~/w" };
   assert.strictEqual(reachRows({ ...base, tier: "host", clone: true })[0].v, "your whole user account");
   assert.strictEqual(reachRows({ ...base, tier: "box", clone: false })[0].v, "~/w read/write · nothing else on this machine");
   assert.strictEqual(reachRows({ ...base, tier: "box" })[0].v, "~/w read/write · nothing else on this machine");
-  const has = reachRows({ ...base, tier: "box", clone: true, profile: { name: "c", clone_of: "/home/u/w", auto_return: true } });
-  assert.ok(!has[0].v.includes("made when you start"));
+});
+
+// I-1 (final review): the caller sends copyOf only when Start will make a NEW copy. That includes a profile whose copy is of another
+// repo: its own rows (its copy, its original) would describe the wrong repo, so the rows are the new copy's. A profile whose copy is
+// of this repo gets no copyOf from the caller and keeps its own rows.
+test("reach, Box · clone: a copy profile of ANOTHER repo shows the new copy's rows; of this repo, its own rows", () => {
+  const profA = { name: "claude-repoA", claude: true, clone_of: "/home/u/work/repoA", default_cwd: "/home/u/box-clones/claude-repoA", auto_return: true };
+  const other = reachRows({ profile: profA, tier: "box", clone: true, copyOf: "~/work/repoB", cwd: "~/work/repoB" });
+  const v = Object.fromEntries(other.map((r) => [r.k, r.v]));
+  assert.strictEqual(v.Files, "a private copy of ~/work/repoB, made when you start · read/write");
+  assert.strictEqual(v.Original, "~/work/repoB/.git read-only · the box cannot change your history");
+  assert.strictEqual(v["Work home"], "as box/<branch> branches in ~/work/repoB");
+  assert.ok(!other.some((r) => /repoA/.test(r.v + (r.path || ""))), "nothing says repoA");
+  assert.strictEqual(other[0].path, "~/work/repoB");
+  // this repo's own copy: no copyOf, the profile's own rows
+  const own = reachRows({ profile: profA, tier: "box", clone: true, cwd: "~/box-clones/claude-repoA" });
+  assert.ok(!own[0].v.includes("made when you start"));
+  assert.match(own[0].v, /^~\/box-clones\/claude-repoA read\/write/);
+  assert.ok(own.some((r) => r.k === "Original" && /repoA/.test(r.path)), "its own original");
 });
 
 test("touch line: nothing bound reads as nothing, never 'no credentials' (it read as 'not signed in')", () => {

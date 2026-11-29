@@ -480,8 +480,10 @@ function reachRows(o) {
   }
   const rows = [files];
   // Box · clone picked on a git repo, before the copy exists (copyOf, the repo top): the session runs in a private copy made at
-  // Start, so the repo itself is never "read/write" here. The files row is the copy; the original's history is read-only.
-  if (x.copyOf && x.clone === true && x.tier !== "host" && !(x.profile && x.profile.clone_of)) {
+  // Start, so the repo itself is never "read/write" here. The caller sends copyOf only when Start will make a new copy, and that
+  // includes a profile whose copy is of ANOTHER repo (its own rows would describe the wrong repo); a profile whose copy is of this
+  // repo gets no copyOf and keeps its own rows below. The files row is the copy; the original's history is read-only.
+  if (x.copyOf && x.clone === true && x.tier !== "host") {
     files.v = "a private copy of " + x.copyOf + ", made when you start · read/write";
     files.path = x.copyOf;
     delete files.full;
