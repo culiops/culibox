@@ -694,7 +694,8 @@
   #side-foot .xlinks { display: flex; flex-wrap: wrap; align-items: center; column-gap: 4px; row-gap: 2px; font-size: var(--t-sm); container-type: inline-size; }
   /* #168: each footer link is one line, glyph then word, 6px apart (inline-flex, nowrap: the glyph never stacks over the word).
      When the three do not fit side by side (measured: the three need 232px of row, so the row is 240px wide at a sidebar of about 272px; the query leaves 8px spare) the row drops the glyphs, so
-     the words never wrap or clip. */
+     the words never wrap or clip. With Docs the row has four links; the 239px rule still sets when the glyphs go (it was measured for the
+     three, and the glyphs are the first thing to drop). What then keeps the four words in the row down to the 200px minimum is the 209px rung below. */
   #side-foot .side-links button { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
   #side-foot .side-links button[hidden] { display: none; }
   #side-foot .side-links a.docs-link { display: inline-flex; align-items: center; white-space: nowrap; }
@@ -716,6 +717,27 @@
   #side-foot .xcost { color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; text-decoration: underline dotted var(--faint); text-underline-offset: 3px; cursor: help; }
   #side-foot .xcost[hidden] { display: none; }
   #side-foot .xcost[hidden] + .side-links { margin-left: -8px; }
+  /* Docs made it four links (Audit, Analytics, Docs, Settings), and at the splitter's 200px minimum "Settings" was cut. Measured in-box
+     Chromium (T15 E6b): with the glyphs already hidden the four words end at x=227 at 200px against a sidebar edge of 200, and they
+     fit from a sidebar of about 230px (a container of 197px). So below a container of 209px (a sidebar of about 242px, the 33px less
+     the row has, which keeps 12px of room over that 230) the row drops to its tightest: 3px of padding a side, no gap, the margins
+     following so the first word keeps the 16px edge and the last stays 6px in from the right. That takes about 46px off the four
+     words (estimated from the 8px padding and 2px gap it replaces, not re-measured). The cost's own 6px padding above is overridden
+     here: at these widths it wraps to its own line and the links have the row to themselves. If they still do not fit (a larger
+     font), the row wraps rather than clip: Settings drops to a second line, never hidden, and Docs and Settings are never dropped. */
+  /* All four shown, with glyphs: about 272px of row (the three measured at 232 plus Docs's 38px word and padding and a 2px gap) against
+     the 255px a 239px container gives (the row has 8px of its padding to each side). So with Audit and Analytics both on, the glyphs go
+     below a container of 263px (a sidebar of about 296px: the 272 and 8px spare, less the 16px of margins), which includes the default
+     290px. Any other three or two links fit with glyphs above 239px (Analytics, Docs, Settings is the widest, about 211px). */
+  @container (max-width: 263px) { #side-foot .side-links:has(#side-audit:not([hidden])):has(#side-analytics:not([hidden])) .ui-icon { display: none; } }
+  #side-foot .side-links { flex-wrap: wrap; justify-content: flex-end; row-gap: 2px; }
+  @container (max-width: 209px) {
+    #side-foot .side-links, #side-foot .xlinks:has(> .xcost:not([hidden])) .side-links { column-gap: 0; }
+    #side-foot .side-links button, #side-foot .side-links a.docs-link,
+    #side-foot .xlinks:has(> .xcost:not([hidden])) .side-links button, #side-foot .xlinks:has(> .xcost:not([hidden])) .side-links a.docs-link { padding-left: 3px; padding-right: 3px; }
+    #side-foot .xlinks > .side-links, #side-foot .xlinks:has(> .xcost:not([hidden])) > .side-links { margin: 0 -6px 0 auto; }
+    #side-foot .xcost[hidden] + .side-links { margin-left: -3px; }
+  }
   /* The elevated window has its own row, shown only while one is open: 12px --muted like #side-store. */
   #side-elevated { font-size: var(--t-sm); color: var(--muted); font-variant-numeric: tabular-nums; }
   #side-elevated[hidden] { display: none; }
