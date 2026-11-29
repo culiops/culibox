@@ -62,6 +62,16 @@ func (l *AgentLauncher) loginAskFirst(cfg config.AgentConfig, opts map[string]an
 	return config.AskFirstOptions(l.optionDefs, cfg.Bin, opts)
 }
 
+// loginCannotAskFirst reports whether a login session's composed command fails
+// to put Claude Code in the asking mode although the permission_mode option
+// applies to the profile's bin. A declared def replaces the built-in whole, so
+// one without a "manual" choice (or without a flag) emits no --permission-mode
+// and the session would run in whatever mode is inherited.
+func (l *AgentLauncher) loginCannotAskFirst(cfg config.AgentConfig, cmd []string) bool {
+	d, ok := l.optionDefs[config.PermissionModeKey]
+	return ok && d.AppliesTo(cfg.Bin) && !config.ArgsAskFirst(cmd)
+}
+
 // claudeDrops reports the critical-rm option as dropped when the merged
 // options (before the gate) have it on and the profile does not bypass.
 func (l *AgentLauncher) claudeDrops(cfg config.AgentConfig, merged map[string]any) []OptionDrop {

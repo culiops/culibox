@@ -3,6 +3,7 @@ package config
 import (
 	"fmt"
 	"sort"
+	"strings"
 )
 
 // Claude Code's permission rules (#342). Generic option code never checks "is
@@ -38,6 +39,23 @@ func ArgsBypass(args []string) bool {
 		}
 	}
 	return false
+}
+
+// ArgsAskFirst reports whether the last --permission-mode in args (two args or
+// one) is ManualMode: the mode Claude Code will actually run in is the one that
+// asks first. No --permission-mode at all reads as false, since Claude Code
+// would then use whatever mode its settings inherit.
+func ArgsAskFirst(args []string) bool {
+	last := ""
+	for i, a := range args {
+		switch {
+		case strings.HasPrefix(a, "--permission-mode="):
+			last = strings.TrimPrefix(a, "--permission-mode=")
+		case a == "--permission-mode" && i+1 < len(args):
+			last = args[i+1]
+		}
+	}
+	return last == ManualMode
 }
 
 // IsLegacyBypassDef reports whether d is the older single-bool form of bypass:

@@ -1074,6 +1074,10 @@ func (l *AgentLauncher) Build(spec SpawnSpec) ([]string, []string, error) {
 		return nil, nil, fmt.Errorf("%w: profile %q skips permission checks in its arguments, and a login session never does; Log in uses a claude profile without that", ErrAccountConflict, cfg.Name)
 	}
 
+	if spec.Login && l.loginCannotAskFirst(cfg, cmd) {
+		return nil, nil, fmt.Errorf("%w: profile %q cannot start Claude in the asking permission mode (its permission_mode option has no \"manual\" choice), and a login session always asks first", ErrAccountConflict, cfg.Name)
+	}
+
 	argv, err := l.argv(cfg, cmd, env["PATH"], boxed)
 	if err != nil {
 		return nil, nil, err

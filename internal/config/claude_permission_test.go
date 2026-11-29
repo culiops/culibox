@@ -285,3 +285,22 @@ func TestAskFirstOptions(t *testing.T) {
 		t.Fatal("a def that does not apply to the bin is not set")
 	}
 }
+
+func TestArgsAskFirst(t *testing.T) {
+	for _, c := range []struct {
+		args []string
+		want bool
+	}{
+		{nil, false},
+		{[]string{"--permission-mode", "manual"}, true},
+		{[]string{"--permission-mode=manual"}, true},
+		{[]string{"--permission-mode", "plan"}, false},
+		{[]string{"--permission-mode", "manual", "--permission-mode", "plan"}, false},
+		{[]string{"--permission-mode", "plan", "--permission-mode=manual"}, true},
+		{[]string{"--permission-mode"}, false},
+	} {
+		if got := ArgsAskFirst(c.args); got != c.want {
+			t.Errorf("ArgsAskFirst(%v) = %v, want %v", c.args, got, c.want)
+		}
+	}
+}

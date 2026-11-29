@@ -544,3 +544,31 @@ func TestLauncherLoginDir(t *testing.T) {
 		t.Fatalf("err = %v, want the resolver's", err)
 	}
 }
+
+// A declared permission_mode def replaces the built-in whole. One whose choices
+// lack "manual" (or that has no flag) cannot put Claude in the asking mode, so a
+// login session on it is refused instead of running in the inherited mode.
+func TestBuild_LoginModeRefusesProfileThatCannotAskFirst(t *testing.T) {
+	defs := map[string][]config.OptionDef{
+		"no manual choice": {{Key: config.PermissionModeKey, Type: config.OptEnum, Flag: "--permission-mode",
+			Choices: []string{"plan", "auto"}, Bins: []string{"claude"}}},
+		"no flag": {{Key: config.PermissionModeKey, Type: config.OptEnum,
+			Choices: []string{"manual", "plan"}, Bins: []string{"claude"}}},
+	}
+	for name, d := range defs {
+		l := New([]config.AgentConfig{{Name: "claude", Bin: "/usr/bin/claude", Base: config.BaseInherit}}, fakeResolver{}, d)
+		l.SetAccounts(fakeAccounts{"work": workAcct("/data/accounts/work/claude")})
+		spec := SpawnSpec{Agent: "claude", Account: "work", Runtime: config.RuntimeHost, Login: true}
+		_, _, err := l.Build(spec)
+		if !errors.Is(err, ErrAccountConflict) {
+			t.Fatalf("%s: err = %v, want ErrAccountConflict", name, err)
+		}
+		if !strings.Contains(err.Error(), `"claude"`) || !strings.Contains(err.Error(), "asking permission mode") {
+			t.Fatalf("%s: message does not name the profile and the reason: %v", name, err)
+		}
+		spec.Login = false
+		if _, _, err := l.Build(spec); err != nil {
+			t.Fatalf("%s: outside login this rule must not refuse: %v", name, err)
+		}
+	}
+}
