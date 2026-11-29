@@ -2,6 +2,7 @@ package config
 
 import (
 	"errors"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -262,5 +263,25 @@ func TestValidateRefusesBoxOnlyEnvWithoutBoxTier(t *testing.T) {
 	// The built-in def passes.
 	if err := Defaults().Validate(); err != nil {
 		t.Fatalf("defaults: %v", err)
+	}
+}
+
+func TestAskFirstOptions(t *testing.T) {
+	defs := map[string]OptionDef{
+		PermissionModeKey: {Key: PermissionModeKey, Type: OptEnum, Choices: []string{"manual", "acceptEdits", "auto", "plan", BypassMode}, Flag: "--permission-mode", Bins: []string{"claude"}},
+		"skipperm":        {Key: "skipperm", Type: OptBool, Flag: legacyBypassFlag, Bins: []string{"claude"}},
+		CriticalRmKey:     {Key: CriticalRmKey, Type: OptBool, Env: CriticalRmEnv, Bins: []string{"claude"}, Tier: RuntimeBox},
+		"model":           {Key: "model", Type: OptEnum, Choices: []string{"opus"}, Flag: "--model", Bins: []string{"claude"}},
+	}
+	in := map[string]any{PermissionModeKey: BypassMode, "skipperm": true, CriticalRmKey: true, "model": "opus"}
+	got := AskFirstOptions(defs, "/usr/bin/claude", in)
+	if !reflect.DeepEqual(got, map[string]any{PermissionModeKey: ManualMode, "model": "opus"}) {
+		t.Fatalf("got %v", got)
+	}
+	if in[PermissionModeKey] != BypassMode || in["skipperm"] != true || in[CriticalRmKey] != true || len(in) != 4 {
+		t.Fatalf("input changed: %v", in)
+	}
+	if _, ok := AskFirstOptions(defs, "/bin/other", map[string]any{})[PermissionModeKey]; ok {
+		t.Fatal("a def that does not apply to the bin is not set")
 	}
 }

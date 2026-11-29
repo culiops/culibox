@@ -55,6 +55,13 @@ func (l *AgentLauncher) claudeGateOptions(cfg config.AgentConfig, opts map[strin
 	return out
 }
 
+// loginAskFirst is the options a login session runs with: ask-first, whatever
+// the profile's defaults or the request's overrides say (config.AskFirstOptions).
+// opts is not changed.
+func (l *AgentLauncher) loginAskFirst(cfg config.AgentConfig, opts map[string]any) map[string]any {
+	return config.AskFirstOptions(l.optionDefs, cfg.Bin, opts)
+}
+
 // claudeDrops reports the critical-rm option as dropped when the merged
 // options (before the gate) have it on and the profile does not bypass.
 func (l *AgentLauncher) claudeDrops(cfg config.AgentConfig, merged map[string]any) []OptionDrop {

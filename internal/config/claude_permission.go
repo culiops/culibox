@@ -10,6 +10,7 @@ import (
 const (
 	PermissionModeKey = "permission_mode"
 	BypassMode        = "bypassPermissions"
+	ManualMode        = "manual"
 	CriticalRmKey     = "skip_critical_rm_prompt"
 	CriticalRmEnv     = "CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS"
 	NeedsBypassReason = "needs Permission mode: Bypass"
@@ -99,6 +100,27 @@ func SupersedeLegacyBypass(defs map[string]OptionDef, opts map[string]any) map[s
 			continue
 		}
 		out[k] = v
+	}
+	return out
+}
+
+// AskFirstOptions returns a copy of opts that makes Claude Code ask before it
+// acts: every legacy bypass bool and the critical-rm option are dropped, and
+// permission_mode is set to ManualMode when that def applies to bin. The input
+// is never changed.
+func AskFirstOptions(defs map[string]OptionDef, bin string, opts map[string]any) map[string]any {
+	out := make(map[string]any, len(opts)+1)
+	for k, v := range opts {
+		if k == CriticalRmKey {
+			continue
+		}
+		if d, ok := defs[k]; ok && IsLegacyBypassDef(d) {
+			continue
+		}
+		out[k] = v
+	}
+	if d, ok := defs[PermissionModeKey]; ok && d.AppliesTo(bin) {
+		out[PermissionModeKey] = ManualMode
 	}
 	return out
 }
