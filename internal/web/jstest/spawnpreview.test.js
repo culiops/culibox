@@ -1236,24 +1236,29 @@ test("spawnBoxOwnedLine: says why, and names the original folder to use", () => 
   }
 });
 
-test("spawnAcctHint: only an exact no-login, the locked store, nothing else", () => {
-  const accounts = [{ name: "default", default: true, login_state: "logged_in" }, { name: "claude-box", login_state: "token" }, { name: "work", login_state: "token_locked" }];
+test("spawnAcctHint: no token for the account the box would use, for any chosen account; the locked store; nothing else", () => {
+  const accounts = [{ name: "default", default: true, login_state: "logged_in" }, { name: "claude-box", login_state: "token" },
+    { name: "work", login_state: "token_locked" }, { name: "mine", login_state: "logged_in" }];
   const box = { runtime: "box", clone: false }, host = { runtime: "host", clone: false };
   const locked = { kind: "locked", text: "This account needs the store unlocked." };
   const h = (profile, chosen, where, acc) => spawnAcctHint({ profile, chosen, accounts: acc || accounts, where });
-  assert.deepStrictEqual(h({ box_claude_credential: "no" }, "default", box), { kind: "nologin", uses: ["claude-box", "work"] });
+  assert.deepStrictEqual(h({ box_claude_credential: "no" }, "default", box), { kind: "nologin", account: "default", uses: ["claude-box", "work"] });
+  assert.deepStrictEqual(h({ box_claude_credential: "yes" }, "mine", box), { kind: "nologin", account: "mine", uses: ["claude-box", "work"] }, "a host /login is no box token (missed 1)");
+  assert.deepStrictEqual(h({ account: "claude-box", box_claude_credential: "no" }, "default", box), { kind: "nologin", account: "default", uses: ["claude-box", "work"] }, "\"no\" proves no secret either");
+  assert.strictEqual(h({ account: "claude-box", box_claude_credential: "yes" }, "default", box), null, "R1: cannot tell, no guess");
+  assert.strictEqual(h({ box_claude_credential: "no" }, "claude-box", box), null);
   assert.strictEqual(h({ box_claude_credential: "no" }, "default", host), null, "the Host card has no box login to lack");
   assert.strictEqual(h({ box_claude_credential: "no" }, "default", {}), null, "no box layer: no tier");
-  assert.strictEqual(h({ account: "claude-box", box_claude_credential: "yes" }, "default", box), null, "default is not the profile's own account");
-  assert.strictEqual(h({ account: "claude-box", box_claude_credential: "no" }, "default", box), null, "inexact: the field describes claude-box");
   assert.strictEqual(h({ box_claude_credential: "" }, "default", box), null, "a shell or non-claude profile");
   assert.strictEqual(h({}, "default", box), null);
+  // the locked cases of the older table stay as they were
   assert.deepStrictEqual(h({ box_claude_credential: "locked" }, "default", box), locked);
   assert.strictEqual(h({ box_claude_credential: "locked" }, "default", host), null);
   assert.deepStrictEqual(h({ box_claude_credential: "yes" }, "work", box), locked);
   assert.deepStrictEqual(h({ box_claude_credential: "" }, "work", host), locked, "a locked account is locked on any card");
   assert.strictEqual(h({ account: "work", box_claude_credential: "yes" }, "claude-box", box), null);
-  assert.deepStrictEqual(h({ box_claude_credential: "no" }, "default", box, [{ name: "default", default: true }]), { kind: "nologin", uses: [] });
+  assert.deepStrictEqual(h({ box_claude_credential: "no" }, "default", box, [{ name: "default", default: true }]), { kind: "nologin", account: "default", uses: [] });
+  assert.deepStrictEqual(h({ box_claude_credential: "no" }, "mine", box, [{ name: "default", default: true }, { name: "mine", login_state: "logged_in" }]), { kind: "nologin", account: "mine", uses: [] }, "never offers the chosen account as its own substitute");
 });
 
 // #168 G1 22-28: a reach row and a profile item declare their kind, and the glyph is drawn from that id, never from the label.

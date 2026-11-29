@@ -629,11 +629,12 @@ function spawnWsNoteFor(source, count, cwd) {
 }
 
 // spawnAcctHint: the one line under the Agent account row, or null. o = {profile, chosen, accounts, where}.
-//   {kind:"locked", text}  the chosen account's token is in the locked store, or (inside a box) the profile's own login is;
-//   {kind:"nologin", uses} `default` has no login inside a box; `uses` are the token accounts that would work, in list order.
-// The no-login hint is shown only when it is exact: box_claude_credential describes the profile with its OWN account, so it
-// speaks for `chosen` only when chosen is that account. It is "" for a profile with no Claude login to check, so a shell or
-// any other agent never gets the hint.
+//   {kind:"locked", text}                    the chosen account's token is in the locked store, or (inside a box) the profile's own is;
+//   {kind:"nologin", account, uses}          the account a box would use (`chosen`, any account) has no Claude token; `uses` are the
+//                                            token accounts that would work instead, in list order (never `default`, never `chosen`).
+// boxlogin.js' boxLoginState is the one rule: it says "" (draw nothing) when the page cannot tell, so a shell, any other agent or a
+// pinned profile whose secrets hide the answer never gets the line. A host /login is no box token, so every account without one is
+// said, not only `default`.
 const SPAWN_ACCT_LOCKED = "This account needs the store unlocked.";
 function spawnAcctHint(o) {
   const x = o || {};
@@ -642,17 +643,16 @@ function spawnAcctHint(o) {
   const chosen = x.chosen || "default";
   const mine = accounts.find((a) => a && a.name === chosen);
   if (mine && mine.login_state === "token_locked") return { kind: "locked", text: SPAWN_ACCT_LOCKED };
-  if (!x.where || x.where.runtime !== "box" || chosen !== (p.account || "default")) return null;
-  if (p.box_claude_credential === "locked") return { kind: "locked", text: SPAWN_ACCT_LOCKED };
-  if (p.box_claude_credential === "no" && chosen === "default") {
-    const byName = new Map(accounts.map((a) => [a && a.name, a]));
-    const uses = spawnDep("acctChoices", "./accounts.js")(accounts).filter((n) => {
-      const st = byName.get(n) && byName.get(n).login_state;
-      return n !== "default" && (st === "token" || st === "token_locked");
-    });
-    return { kind: "nologin", uses };
-  }
-  return null;
+  if (!x.where || x.where.runtime !== "box") return null;
+  const st = spawnDep("boxLoginState", "./boxlogin.js")(p, chosen, accounts);
+  if (st === "locked") return { kind: "locked", text: SPAWN_ACCT_LOCKED };
+  if (st !== "none") return null;
+  const byName = new Map(accounts.map((a) => [a && a.name, a]));
+  const uses = spawnDep("acctChoices", "./accounts.js")(accounts).filter((n) => {
+    const ls = byName.get(n) && byName.get(n).login_state;
+    return n !== "default" && n !== chosen && (ls === "token" || ls === "token_locked");
+  });
+  return { kind: "nologin", account: chosen, uses };
 }
 
 // spawnHotkeyAction: what a submit of the New session form does (the Spawn button,

@@ -1473,8 +1473,8 @@
        lead of the Effort label. Not rendered at all on a phone. The reach box is the
        phone's too (#143): its phone rules are in the max-width: 700px block below. */
     #spawn-plist, #spawn-ownlogin, #spawn-foot-hint, .spawn-lbl-model { display: none; }
-    /* The tier cards, the account hint and the desktop label of the Where it runs row: desktop only, like the rule above (desktop.css shows them). */
-    #tierpick, #spawn-acct-hint, #runtime-row .tp-lbl { display: none; }
+    /* The tier cards, the account hint and its token paste, and the desktop label of the Where it runs row: desktop only, like the rule above (desktop.css shows them). */
+    #tierpick, #spawn-acct-hint, #spawn-acct-paste, #runtime-row .tp-lbl { display: none; }
     /* Desktop-only parts of the Settings page (desktop.css shows them on the
        page above 700px): the nav's group labels, the profile form's Can touch
        box, section heads and Advanced fold, Discard, About's runtime line, the nav's

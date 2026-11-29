@@ -6646,17 +6646,26 @@ function paintSpawnAccount(prefillAccount) {
   paintSpawnAcctHint();
 }
 
-// paintSpawnAcctHint: the hint under the account row (spawnAcctHint decides it): the store is locked, or `default` has no login
-// inside a box. Desktop only, and drawn from what the dialog shows now: the account the select holds (else the profile's own) and
-// the card picked. It does nothing for the account it is about once `Use: <name>` switches it.
+// paintSpawnAcctHint: the hint under the account row (spawnAcctHint decides it): the store is locked, or the account a box would use
+// has no Claude token. Desktop only, and drawn from what the dialog shows now: the account the select holds (else the profile's own)
+// and the card picked. It does nothing for the account it is about once `Use: <name>` switches it. The no-token line can open the
+// token paste in #spawn-acct-paste; that form is left alone by a repaint that still draws the line (the accounts fetch landing, Use
+// pressed for no change) and goes with the line when it goes.
 function paintSpawnAcctHint() {
   const el = $("spawn-acct-hint");
   if (!el) return;
+  const paste = $("spawn-acct-paste");
+  const closePaste = () => {
+    if (!paste) return;
+    paste.replaceChildren();
+    paste.hidden = true;
+  };
   const prof = currentProfile() || {};
   const chosen = $("spawn-account-row").hidden ? (prof.account || "default") : ($("spawn-account").value || "default");
   const h = drawerDesktop() ? spawnAcctHint({ profile: prof, chosen, accounts: accountsCache, where: spawnWhere() }) : null;
   el.replaceChildren();
   el.hidden = h === null;
+  if (h === null || h.kind !== "nologin") closePaste();
   if (h === null) return;
   const link = (text, fn) => {
     const b = document.createElement("button");
@@ -6673,22 +6682,34 @@ function paintSpawnAcctHint() {
     return;
   }
   const code = document.createElement("code");
-  code.textContent = "default";
-  el.append(code, document.createTextNode(" has no login inside a box."));
-  for (const name of h.uses) {
+  code.textContent = h.account;
+  el.append(code, document.createTextNode(" has no Claude token for boxes. A box will ask you to log in, and that login stays only in that box."));
+  const btn = (text, fn) => {
     const b = document.createElement("button");
     b.type = "button";
     b.className = "btn btn-sm";
-    b.textContent = "Use: " + name;
-    b.onclick = () => {
+    b.textContent = text;
+    b.onclick = fn;
+    return b;
+  };
+  for (const name of h.uses) {
+    el.append(btn("Use: " + name, () => {
       $("spawn-account").value = name;
       syncSpawnPreview();
       paintSpawnAcctHint();
-    };
-    el.append(b);
+    }));
   }
-  // No token account to switch to: Settings is the way to make one. The dialog closes as its own data-close buttons do.
-  if (h.uses.length === 0) el.append(link("Settings \u2192 Agent accounts", () => { closeDialogFromUI("spawn-modal"); openSettings("accounts"); }));
+  if (!paste) return;
+  // The component makes (or reuses) claude-box and stores the token; no rememberFor, because Start remembers the account (below).
+  // Saved: fetch the accounts and repaint the select on the new account, which ends this line and so closes the form.
+  el.append(btn("Paste a setup-token", () => {
+    if (!paste.hidden) return; // already open: a second click must not wipe what was typed
+    paste.hidden = false;
+    boxLoginMount(paste, {
+      onSaved: async (name) => { await fetchAccounts(); paintSpawnAccount(name); },
+      onCancel: closePaste,
+    });
+  }));
 }
 
 // syncSpawnExtras shows the first-message field and the replies toggle only

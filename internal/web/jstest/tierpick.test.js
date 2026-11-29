@@ -772,6 +772,8 @@ function acctPage(over) {
   const pg = tpPage();
   const doc = pg.doc;
   const hint = doc.createElement("div");
+  const paste = doc.createElement("div");
+  paste.hidden = true;
   const row = doc.createElement("div");
   row.hidden = false;
   const sel = doc.createElement("select");
@@ -779,11 +781,16 @@ function acctPage(over) {
   const calls = pg.calls;
   const { spawnAcctHint } = require("../static/spawnpreview.js");
   const { acctChoices } = require("../static/accounts.js");
+  const { boxLoginState } = require("../static/boxlogin.js");
   const ctx = pg.ctx;
   Object.assign(ctx, {
-    $: (id) => ({ "spawn-acct-hint": hint, "spawn-account-row": row, "spawn-account": sel, tierpick: pg.pick, "runtime-seg": pg.seg })[id] || null,
+    $: (id) => ({ "spawn-acct-hint": hint, "spawn-acct-paste": paste, "spawn-account-row": row, "spawn-account": sel, tierpick: pg.pick, "runtime-seg": pg.seg })[id] || null,
     accountsCache: [{ name: "default", default: true, login_state: "logged_in" }, { name: "claude-box", login_state: "token" }, { name: "work", login_state: "token_locked" }],
-    spawnAcctHint, acctChoices,
+    spawnAcctHint, acctChoices, boxLoginState,
+    // the Task 6 component and the two repaints Save leads to: spies (the component itself is tested in boxlogin-dom.test.js)
+    boxLoginMount: (host, opts) => calls.push(["boxLoginMount", host, opts]),
+    fetchAccounts: async () => { calls.push(["fetchAccounts"]); },
+    paintSpawnAccount: (name) => calls.push(["paintSpawnAccount", name]),
     spawnWhere: () => ({ runtime: "box", clone: false }),
     profile: { name: "claude", box_claude_credential: "no" },
     showSpawnUnlock: (msg, opts) => calls.push(["showSpawnUnlock", msg, opts]),
@@ -792,34 +799,95 @@ function acctPage(over) {
   });
   Object.assign(ctx, over || {});
   vm.runInContext(appFnSrc("paintSpawnAcctHint"), ctx);
-  return Object.assign(pg, { hint, row, sel });
+  return Object.assign(pg, { hint, paste, row, sel });
 }
 
 test("paintSpawnAcctHint draws Use buttons that switch the account", () => {
   const pg = acctPage();
   pg.run("paintSpawnAcctHint()");
   assert.strictEqual(pg.hint.hidden, false);
-  assert.ok(pg.hint.textContent.startsWith("default has no login inside a box."), pg.hint.textContent);
+  assert.ok(pg.hint.textContent.startsWith("default has no Claude token for boxes. A box will ask you to log in, and that login stays only in that box."), pg.hint.textContent);
   const btns = pg.hint.querySelectorAll("button");
-  assert.deepStrictEqual(btns.map((b) => b.textContent), ["Use: claude-box", "Use: work"]);
+  assert.deepStrictEqual(btns.map((b) => b.textContent), ["Use: claude-box", "Use: work", "Paste a setup-token"]);
   assert.ok(btns.every((b) => hasClass(b, "btn") && hasClass(b, "btn-sm")));
   assert.strictEqual(pg.hint.querySelectorAll("code")[0].textContent, "default");
+  assert.ok(!pg.hint.textContent.includes("Settings"), "the Settings link is gone");
   btns[0].click();
   assert.strictEqual(pg.sel.value, "claude-box");
   assert.ok(pg.calls.some((c) => c[0] === "syncSpawnPreview"));
   assert.strictEqual(pg.hint.hidden, true, "claude-box is not the profile's own account: nothing to warn about");
 });
 
-test("paintSpawnAcctHint: no token account offers Settings, which closes the dialog like its data-close button", () => {
+test("paintSpawnAcctHint: the line for any chosen account names it; Paste a setup-token opens the component in place", async () => {
   const pg = acctPage({ accountsCache: [{ name: "default", default: true }] });
   pg.row.hidden = true; // one account: the select is not offered, the chosen account is the profile's own
   pg.run("paintSpawnAcctHint()");
-  assert.ok(pg.hint.textContent.startsWith("default has no login inside a box."));
+  assert.strictEqual(pg.hint.textContent.indexOf("default has no Claude token for boxes."), 0);
   const btns = pg.hint.querySelectorAll("button");
-  assert.deepStrictEqual(btns.map((b) => b.textContent), ["Settings → Agent accounts"]);
-  assert.ok(hasClass(btns[0], "link"));
+  assert.deepStrictEqual(btns.map((b) => b.textContent), ["Paste a setup-token"]);
+  assert.ok(hasClass(btns[0], "btn") && hasClass(btns[0], "btn-sm"));
+  assert.strictEqual(pg.paste.hidden, true, "closed until asked");
   btns[0].click();
-  assert.deepStrictEqual(pg.calls.filter((c) => c[0] === "closeDialogFromUI" || c[0] === "openSettings"), [["closeDialogFromUI", "spawn-modal"], ["openSettings", "accounts"]]);
+  assert.strictEqual(pg.paste.hidden, false);
+  const mounts = pg.calls.filter((c) => c[0] === "boxLoginMount");
+  assert.strictEqual(mounts.length, 1);
+  assert.strictEqual(mounts[0][1], pg.paste, "mounted in the paste host");
+  assert.ok(!("rememberFor" in mounts[0][2]) && !("account" in mounts[0][2]), "Start remembers the account; the component makes claude-box");
+  await mounts[0][2].onSaved("claude-box");
+  assert.deepStrictEqual(pg.calls.filter((c) => c[0] === "fetchAccounts" || c[0] === "paintSpawnAccount"), [["fetchAccounts"], ["paintSpawnAccount", "claude-box"]]);
+  mounts[0][2].onCancel();
+  assert.strictEqual(pg.paste.hidden, true, "Cancel closes the form");
+  assert.strictEqual(pg.paste.children.length, 0);
+});
+
+test("paintSpawnAcctHint speaks for the chosen account, not only the profile's own", () => {
+  const pg = acctPage({ accountsCache: [{ name: "default", default: true, login_state: "logged_in" }, { name: "mine", login_state: "logged_in" }] });
+  pg.sel.value = "mine";
+  pg.run("paintSpawnAcctHint()");
+  assert.strictEqual(pg.hint.hidden, false);
+  assert.strictEqual(pg.hint.querySelectorAll("code")[0].textContent, "mine");
+  assert.ok(pg.hint.textContent.startsWith("mine has no Claude token for boxes."), pg.hint.textContent);
+});
+
+test("paintSpawnAcctHint keeps an open paste form while the line stays, and closes it when the line goes", () => {
+  const pg = acctPage();
+  pg.run("paintSpawnAcctHint()");
+  pg.hint.querySelectorAll("button").filter((b) => b.textContent === "Paste a setup-token")[0].click();
+  assert.strictEqual(pg.paste.hidden, false);
+  const typed = pg.doc.createElement("input"); // stands in for what the component drew (and what the user typed)
+  pg.paste.appendChild(typed);
+  pg.run("paintSpawnAcctHint()"); // the accounts fetch landed, or Use pressed for no change
+  assert.strictEqual(pg.paste.hidden, false, "still open");
+  assert.strictEqual(pg.paste.children[0], typed, "the same field, not a new one");
+  assert.strictEqual(pg.calls.filter((c) => c[0] === "boxLoginMount").length, 1, "not mounted again");
+  pg.ctx.spawnWhere = () => ({ runtime: "host", clone: false });
+  pg.run("paintSpawnAcctHint()");
+  assert.strictEqual(pg.paste.children.length, 0, "the line went: the form went with it");
+  assert.strictEqual(pg.paste.hidden, true);
+  // the phone draws no line and no form either
+  pg.ctx.spawnWhere = () => ({ runtime: "box", clone: false });
+  pg.run("paintSpawnAcctHint()");
+  pg.hint.querySelectorAll("button").filter((b) => b.textContent === "Paste a setup-token")[0].click();
+  pg.ctx.desktop = false;
+  pg.run("paintSpawnAcctHint()");
+  assert.strictEqual(pg.paste.hidden, true, "the phone");
+  assert.strictEqual(pg.paste.children.length, 0);
+});
+
+test("paintSpawnAcctHint closes the paste form when Use switches to an account with a token", () => {
+  const pg = acctPage();
+  pg.run("paintSpawnAcctHint()");
+  pg.hint.querySelectorAll("button").filter((b) => b.textContent === "Paste a setup-token")[0].click();
+  pg.hint.querySelectorAll("button").filter((b) => b.textContent === "Use: claude-box")[0].click();
+  assert.strictEqual(pg.hint.hidden, true);
+  assert.strictEqual(pg.paste.hidden, true);
+});
+
+test("no static script says \"no login inside a box\" (design criterion 4: box_claude_credential checks tokens only)", () => {
+  const dir = path.join(__dirname, "../static");
+  for (const f of fs.readdirSync(dir).filter((n) => n.endsWith(".js"))) {
+    assert.ok(!fs.readFileSync(path.join(dir, f), "utf8").includes("no login inside a box"), f);
+  }
 });
 
 test("paintSpawnAcctHint: the locked store says so, with Unlock; nothing on Host, a non-claude profile, a named account on default, or the phone", () => {
@@ -842,7 +910,11 @@ test("paintSpawnAcctHint: the locked store says so, with Unlock; nothing on Host
   pg = acctPage({ profile: { name: "claude", account: "claude-box", box_claude_credential: "no" } });
   pg.sel.value = "default";
   pg.run("paintSpawnAcctHint()");
-  assert.strictEqual(pg.hint.hidden, true, "a named-account profile switched to default");
+  assert.strictEqual(pg.hint.hidden, false, "a named-account profile switched to default: \"no\" proves no secret either");
+  pg = acctPage({ profile: { name: "claude", account: "claude-box", box_claude_credential: "yes" } });
+  pg.sel.value = "default";
+  pg.run("paintSpawnAcctHint()");
+  assert.strictEqual(pg.hint.hidden, true, "a named-account profile switched to default, with a secret: cannot tell, no guess");
   pg = acctPage({ desktop: false });
   pg.run("paintSpawnAcctHint()");
   assert.strictEqual(pg.hint.hidden, true, "the phone");

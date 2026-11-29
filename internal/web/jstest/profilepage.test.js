@@ -207,7 +207,7 @@ function page(over) {
   }, over);
   box.globalThis = box;
   const ctx = vm.createContext(box);
-  for (const f of ["icons.js", "iconmap.js", "svgicon.js", "kitmenu.js", "fsops.js", "handbackmodel.js", "workhome.js", "workmode.js", "sessionrow.js", "spawnpreview.js", "spawnform.js", "profileform.js", "copydialog.js", "importsmodel.js", "envrows.js", "profileview.js", "profileedit.js", "settingshead.js"]) {
+  for (const f of ["icons.js", "iconmap.js", "svgicon.js", "kitmenu.js", "fsops.js", "handbackmodel.js", "workhome.js", "workmode.js", "sessionrow.js", "spawnpreview.js", "spawnform.js", "boxlogin.js", "profileform.js", "copydialog.js", "importsmodel.js", "envrows.js", "profileview.js", "profileedit.js", "settingshead.js"]) {
     new vm.Script(fs.readFileSync(path.join(STATIC, f), "utf8"), { filename: f }).runInContext(ctx);
   }
   for (const fn of ["buildSeg", "optApplies"]) new vm.Script(appFn(fn), { filename: "app.js:" + fn }).runInContext(ctx);
@@ -7468,35 +7468,41 @@ test("Folder it can read names the secret patterns", async () => {
   assert.ok(sub.includes("Read only"), sub);
 });
 
-test("default has no login inside a box", async () => {
+test("default has no Claude token for boxes", async () => {
   const noLogin = (over) => page({ profiles: [PROFILES[0], PROFILES[1], view("infra-terraform", Object.assign({ box_claude_credential: "no" }, over)), PROFILES[3]] });
   const hint = (t) => hintsOf(field(t, "account").parent).join("");
   const t = noLogin();
   await t.box.pfvShow("infra-terraform");
   clickBtn(blockOf(t, "agent"), "Edit");
-  assert.ok(hint(t).startsWith("default has no login inside a box."), hint(t));
+  assert.ok(hint(t).startsWith("default has no Claude token for boxes. A box will ask you to log in, and that login stays only in that box."), hint(t));
   assert.ok(hint(t).includes("Agent accounts"), "the existing line stays");
   // Host tier: a host session reads ~/.claude, so there is nothing to say.
   const h = page({ profiles: [PROFILES[0], PROFILES[1], PROFILES[2], view("runbook-host", { runtime: "host", box_claude_credential: "no" })] });
   await h.box.pfvShow("runbook-host");
   clickBtn(blockOf(h, "agent"), "Edit");
-  assert.ok(!hint(h).includes("no login"), hint(h));
-  // A token account: it has one.
+  assert.ok(!hint(h).includes("no Claude token"), hint(h));
+  // A token account: it has one. An account with no token is said too, by its own name (the fixture's `work` has no login_state).
+  const nt = noLogin({ account: "work" });
+  nt.box.docs["infra-terraform"] = Object.assign({}, DOCS["infra-terraform"], { account: "work" });
+  await nt.box.pfvShow("infra-terraform");
+  clickBtn(blockOf(nt, "agent"), "Edit");
+  assert.ok(hint(nt).startsWith("work has no Claude token for boxes."), hint(nt));
   const w = noLogin({ account: "work" });
+  w.box.accountsCache = [{ name: "work", login_state: "token" }];
   w.box.docs["infra-terraform"] = Object.assign({}, DOCS["infra-terraform"], { account: "work" });
   await w.box.pfvShow("infra-terraform");
   clickBtn(blockOf(w, "agent"), "Edit");
-  assert.ok(!hint(w).includes("no login"), hint(w));
+  assert.ok(!hint(w).includes("no Claude token"), hint(w));
   // A profile that carries a Claude token secret has a login, so the sentence would be false.
   const y = noLogin({ box_claude_credential: "yes" });
   await y.box.pfvShow("infra-terraform");
   clickBtn(blockOf(y, "agent"), "Edit");
-  assert.ok(!hint(y).includes("no login"), hint(y));
+  assert.ok(!hint(y).includes("no Claude token"), hint(y));
   // Nothing known (no source wired, or a profile not yet answered): nothing is claimed.
   const n = page();
   await n.box.pfvShow("infra-terraform");
   clickBtn(blockOf(n, "agent"), "Edit");
-  assert.ok(!hint(n).includes("no login"), hint(n));
+  assert.ok(!hint(n).includes("no Claude token"), hint(n));
 });
 
 test("unresolved secret warning reads plainly", async () => {
