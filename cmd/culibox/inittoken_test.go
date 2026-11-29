@@ -645,3 +645,26 @@ func TestInitTTLText(t *testing.T) {
 		}
 	}
 }
+
+func TestTokenStepKeyringFailureThenRerunSavesTheToken(t *testing.T) {
+	f := newTokFix(t, true, tokPass, tokPass, tokTest)
+	f.k.FailSave(errors.New("keyctl: operation not permitted"))
+	name, ok, out := f.run("y\n", config.Config{})
+	if ok || name != "" || !strings.Contains(out, "the store was created but cannot be unlocked here (") ||
+		!strings.Contains(out, "Run culibox init again: it can still save the token.") ||
+		!strings.Contains(out, "a container with default seccomp blocks (see docs/STORE.md)") ||
+		strings.Contains(out, "run culibox store unlock, then culibox init again") {
+		t.Fatalf("got %q,%v: %s", name, ok, out)
+	}
+	// The re-run the text names: the store is there and locked; Set works on it.
+	name, ok, out = f.run("y\nn\n", config.Config{})
+	if !ok || name != "claude-box" || f.nReads != 3 {
+		t.Fatalf("rerun got %q,%v reads=%d: %s", name, ok, f.nReads, out)
+	}
+	f.k.FailSave(nil)
+	if err := f.store().Unlock([]byte(tokPass), time.Minute, "t"); err != nil {
+		t.Fatal(err)
+	}
+	f.wantToken(tokTest)
+	f.wantLinked()
+}

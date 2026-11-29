@@ -231,6 +231,14 @@ func initStoreFailed(u *initUI, err error) {
 	u.stopped(storeErrText(err) + "; fix that, then run culibox init again")
 }
 
+// initKeyringStop is the stop line when a new Linux store cannot be unlocked
+// here. The store exists and is locked, and the token step can save into a
+// locked store, so running init again is the order that works.
+func initKeyringStop(err error) string {
+	return "the store was created but cannot be unlocked here (" + storeErrText(err) + "). Run culibox init again: it can still save the token. " +
+		"Sessions that use it need a working kernel keyring, which a container with default seccomp blocks (see docs/STORE.md)."
+}
+
 // initStoreInit creates the store: on macOS the master key goes to the Keychain
 // with no passphrase; on Linux it asks for a new one (hidden, twice, at least
 // secretstore.MinPassphraseChars) and unlocks the new store with it, like
@@ -258,7 +266,7 @@ func initStoreInit(u *initUI, st *secretstore.Store, cfg config.Config, d initDe
 		// Init leaves the store locked on purpose; unlock it with the passphrase
 		// just typed, so there is no second prompt.
 		if err := st.Unlock(pass, cfg.StoreUnlockTTL(), storeActor); err != nil {
-			u.stopped("the store was created but unlocking it failed (" + storeErrText(err) + "); run culibox store unlock, then culibox init again")
+			u.stopped(initKeyringStop(err))
 			return false
 		}
 	}
