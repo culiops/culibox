@@ -162,3 +162,14 @@ func nextStepFunc(n *boxNextStep) func() (string, string) {
 	}
 	return n.Step
 }
+
+// daemonFailLine is the CLI line for a Docker daemon that cannot be used: "FAIL
+// docker: <reason>. <fix>" when it is stopped or not permitted, "" for any other
+// answer (the caller goes on, and the step that fails says why).
+func daemonFailLine(err error) string {
+	fix := box.DaemonFix(err)
+	if fix == "" {
+		return ""
+	}
+	return "FAIL docker: " + box.DaemonReason(err) + ". " + fix
+}
