@@ -858,6 +858,49 @@ func TestSpawnErrShowsFixedReasons(t *testing.T) {
 	}
 }
 
+// plainRefusal mirrors session.refusal: its text is the whole message, and it
+// unwraps to box.ErrUnboxableWorkspace (a profile-setting or Host-binding refusal).
+type plainRefusal string
+
+func (r plainRefusal) Error() string { return string(r) }
+func (r plainRefusal) Unwrap() error { return box.ErrUnboxableWorkspace }
+
+// TestSpawnErrCodesUserInputRefusals: the refusals that name the user's own
+// input carry a code so the New session dialog can keep them; message and 400
+// are unchanged. unboxable_workspace covers every refusal wrapped in that
+// sentinel, profile settings included.
+func TestSpawnErrCodesUserInputRefusals(t *testing.T) {
+	for _, tc := range []struct {
+		name, code string
+		err        error
+		want       string // the message, unchanged
+	}{
+		{"box-owned", "box_owned", fmt.Errorf("box-owned directory: /w/box-clones/x is inside a copy: %w", box.ErrBoxOwned), "box-owned directory: /w/box-clones/x is inside a copy: " + box.ErrBoxOwned.Error()},
+		{"unboxable", "unboxable_workspace", fmt.Errorf("/home/u (is $HOME): %w", box.ErrUnboxableWorkspace), "/home/u (is $HOME): " + box.ErrUnboxableWorkspace.Error()},
+		{"profile setting", "unboxable_workspace", plainRefusal(`profile "claude": a setting the box cannot honour`), `profile "claude": a setting the box cannot honour`},
+		{"no token", "account_no_token", fmt.Errorf("launcher: account %q: %w", "work", launcher.ErrAccountNoToken), launcher.ErrAccountNoToken.Error()},
+		{"no program", "bin_not_found", fmt.Errorf("launcher: agent %q binary %q: %w", "claude", "/opt/x/claude", launcher.ErrBinNotFound), launcher.ErrBinNotFound.Error()},
+	} {
+		a := &API{Sessions: &mockSvc{spawnErr: tc.err}}
+		rec := httptest.NewRecorder()
+		a.handleSessions(rec, postReq("/api/sessions", `{"agent":"claude","cwd":"/w"}`))
+		var got struct{ Error, Code string }
+		_ = json.NewDecoder(rec.Body).Decode(&got)
+		if rec.Code != http.StatusBadRequest || got.Code != tc.code || got.Error != tc.want {
+			t.Errorf("%s: %d code=%q error=%q", tc.name, rec.Code, got.Code, got.Error)
+		}
+	}
+	// A held workspace and the generic failure keep no code.
+	for _, err := range []error{fmt.Errorf("x: %w", box.ErrWorkspaceHeld), errors.New("boom")} {
+		a := &API{Sessions: &mockSvc{spawnErr: err}}
+		rec := httptest.NewRecorder()
+		a.handleSessions(rec, postReq("/api/sessions", `{"agent":"claude","cwd":"/w"}`))
+		if strings.Contains(rec.Body.String(), `"code"`) {
+			t.Errorf("%v: unexpected code: %s", err, rec.Body.String())
+		}
+	}
+}
+
 // TestSpawnErrShowsUnboxableWorkspace is writeSpawnErr's one actionable
 // exception: a wrapped box.ErrUnboxableWorkspace's own message (which names
 // the cwd the caller just supplied) must reach the client.
@@ -1246,8 +1289,8 @@ func TestSpawnErrBoxUnavailableHasACode(t *testing.T) {
 	}
 	rec = httptest.NewRecorder()
 	writeSpawnErr(rec, "claude", "", fmt.Errorf("%w: /c is inside the clone", box.ErrBoxOwned))
-	if strings.Contains(rec.Body.String(), `"code"`) {
-		t.Fatalf("a box-owned refusal must not borrow the containment code: %s", rec.Body.String())
+	if strings.Contains(rec.Body.String(), `"box_unavailable"`) || !strings.Contains(rec.Body.String(), `"code":"box_owned"`) {
+		t.Fatalf("a box-owned refusal has its own code, not the containment one: %s", rec.Body.String())
 	}
 	rec = httptest.NewRecorder()
 	writeSpawnErr(rec, "claude", "", box.ErrVMRestarting)
