@@ -9,6 +9,9 @@
 #   docker buildx imagetools inspect node:24-bookworm-slim
 # Bumped 2026-11-24 to the index Docker Hub served the weekly scan (#357): Node
 # 24.22.1 and Debian's current apt, which fix the scan's node and apt findings.
+# Bumped again 2026-11-29 to the index Docker Hub served that day (built
+# 2026-11-24, Node 24.22.3): the rebuild takes Debian's current chromium and
+# libpam security updates (#357).
 # Every stage must carry the same digest (a test enforces it). Bumping the base is
 # a manual edit of both FROM lines, which changes the Dockerfile hash on purpose.
 # RESIDUAL, accepted: apt packages (git, python3, chromium, make, ...)
@@ -21,7 +24,7 @@
 #   https://github.com/martanne/abduco/releases/download/v0.6/abduco-0.6.tar.gz
 # To bump: change ABDUCO_VERSION, download the tarball, recompute the sum and
 # compare it with Homebrew's Formula/a/abduco.rb.
-FROM node:24-bookworm-slim@sha256:dc26ae92c9fb15cf6b1d63e20f0944b2efe0f115b20e00be48fb23fceb061c54 AS abduco-build
+FROM node:24-bookworm-slim@sha256:873f586f3794f52281bd039bf02c048a0be08fde619338f9941bad1eb6b34530 AS abduco-build
 ARG ABDUCO_VERSION=0.6
 ARG ABDUCO_SHA256=c90909e13fa95770b5afc3b59f311b3d3d2fdfae23f9569fa4f96a3e192a35f4
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -54,7 +57,7 @@ RUN set -eu; \
 # HashiCorp extending the key's expiry changes the file (and so this sum): that is
 # a manual bump, not a failure to work around. (tfenv's own bundled copy of the
 # key expired on 2026-04-18, which is why it is replaced.)
-FROM node:24-bookworm-slim@sha256:dc26ae92c9fb15cf6b1d63e20f0944b2efe0f115b20e00be48fb23fceb061c54 AS hashicorp-key
+FROM node:24-bookworm-slim@sha256:873f586f3794f52281bd039bf02c048a0be08fde619338f9941bad1eb6b34530 AS hashicorp-key
 ARG HASHICORP_PGP_FPR=C874011F0AB405110D02105534365D9472D7468F
 ARG HASHICORP_PGP_SHA256=c2f5bc1163bd8d15a711616b587bcede212d045a5b8b52df01c74095897cd065
 RUN apt-get update && apt-get install -y --no-install-recommends gnupg curl ca-certificates \
@@ -71,7 +74,7 @@ RUN set -eu; \
     mkdir -p /out; gpg --dearmor -o /out/hashicorp-keys.pgp /tmp/hashicorp-key.txt; \
     [ -s /out/hashicorp-keys.pgp ]
 
-FROM node:24-bookworm-slim@sha256:dc26ae92c9fb15cf6b1d63e20f0944b2efe0f115b20e00be48fb23fceb061c54
+FROM node:24-bookworm-slim@sha256:873f586f3794f52281bd039bf02c048a0be08fde619338f9941bad1eb6b34530
 
 # Links the published ghcr package to this repository.
 LABEL org.opencontainers.image.source="https://github.com/culiops/culibox"
@@ -109,22 +112,27 @@ RUN apt-get update && apt-get install -y --no-install-recommends python3 python3
 # Cloud tooling for bound sessions. Credentials never live in the image: the
 # AWS CLI and terraform reach the agent-box broker through credential_process.
 #
-# AWS CLI v2 2.38.1, pinned by version AND per-arch SHA256 (computed once from
+# AWS CLI v2 2.40.3 (tagged 2026-11-13), pinned by version AND per-arch SHA256 (computed once from
 # the pinned download):
-#   https://awscli.amazonaws.com/awscli-exe-linux-x86_64-2.38.1.zip
-#   https://awscli.amazonaws.com/awscli-exe-linux-aarch64-2.38.1.zip
-# To bump: change AWSCLI_VERSION, download both zips, recompute both sums.
-ARG AWSCLI_VERSION=2.38.1
-ARG AWSCLI_SHA256_X86_64=b11ed416d91f4251da363a17706938eeaf0e520745754c104c0c1890dd8363c7
-ARG AWSCLI_SHA256_AARCH64=91360c0adb2ae508334ff657dce4787b598b443a11cf3dc58e08b74f12e16009
-# Terraform 1.16.6, pinned by version AND per-arch SHA256, taken from (and
-# cross-checked against the zips and) HashiCorp's SHA256SUMS:
-#   https://releases.hashicorp.com/terraform/1.16.6/terraform_1.16.6_SHA256SUMS
+#   https://awscli.amazonaws.com/awscli-exe-linux-x86_64-2.40.3.zip
+#   https://awscli.amazonaws.com/awscli-exe-linux-aarch64-2.40.3.zip
+# RESIDUAL (#357): 2.40.3 bundles Python 3.14.8; the scan's libpython findings are
+# fixed in 3.14.10, which first ships in a release younger than two weeks
+# (2.42.5, 2026-11-27). Take it on the next bump.
+# To bump: take a release at least two weeks old, change AWSCLI_VERSION, download
+# both zips, recompute both sums.
+ARG AWSCLI_VERSION=2.40.3
+ARG AWSCLI_SHA256_X86_64=4770c06c4ecfc8ba94b60d89e6c7018ab7ea2cf5341b1ef05f6f93c5d6e8b705
+ARG AWSCLI_SHA256_AARCH64=4c5f080c6c294eb0da77734c4520f5b5089cf45a4ee757ca34ddf7f9e512e66a
+# Terraform 1.17.2 (released 2026-11-11), pinned by version AND per-arch SHA256,
+# taken from HashiCorp's SHA256SUMS, whose .sig was verified on 2026-11-29 with
+# the pinned HashiCorp key (good signature, primary key HASHICORP_PGP_FPR):
+#   https://releases.hashicorp.com/terraform/1.17.2/terraform_1.17.2_SHA256SUMS
 # On a version bump the new sums MUST be checked against the signed
 # SHA256SUMS(.sig) (HashiCorp release key), not just copied from the download.
-ARG TERRAFORM_SHA256_AMD64=38034b38d03096399a7a1264a14561a8029b2b496fd1f169452656e53968f1b7
-ARG TERRAFORM_SHA256_ARM64=a750b5a11038f165846b2658c40c88cd7070aa67a61bab431a14ba27928ea9ea
-ARG TERRAFORM_VERSION=1.16.6
+ARG TERRAFORM_SHA256_AMD64=e6f16b2f0b137ee5729caa8c4e79a3bae4ee261acd198a1fcfa8584a6296605b
+ARG TERRAFORM_SHA256_ARM64=858e08c181a76b6b223e8c767a8e983922eebe2d062db949a2de66ce040c368c
+ARG TERRAFORM_VERSION=1.17.2
 RUN set -eu; \
     arch="$(uname -m)"; \
     case "$arch" in \
@@ -201,6 +209,20 @@ ENV CGO_ENABLED=0
 # Built in the abduco-build stage above (see there for source, pin and bump).
 COPY --from=abduco-build /out/abduco /usr/local/bin/abduco
 RUN abduco -v 2>&1 | grep -q 'abduco-0.6'
+
+# --- npm ---
+# npm 11.21.2 (published 2026-11-04) replaces the npm the base image bundles (Node
+# 24.22.3 ships npm 11.19.1, whose bundled undici 6.28.0 and brace-expansion 5.0.9
+# are findings of the weekly scan, #357; 11.21.2 bundles undici 6.29.1 and
+# brace-expansion 5.0.12). Pinned by version; npm checks the tarball against the
+# registry's integrity field (sha512-7HPApk+AflMUavSseL1Pm6CnYqMIHk53x+KmuhqmTDqPkjPMgxIpTPcTqsE91EKNw4gFBJV9fnXiSdGm1DXq9A==),
+# no integrity pin is held here. Every npm install below runs with it.
+# To bump: take a release at least two weeks old, or drop this block once the base
+# image's own npm is at least as new.
+ARG NPM_VERSION=11.21.2
+RUN NODE_EXTRA_CA_CERTS=/etc/ssl/certs/ca-certificates.crt npm install -g npm@${NPM_VERSION} \
+    && npm cache clean --force && rm -rf /root/.npm \
+    && test "$(npm --version)" = "${NPM_VERSION}"
 
 # --- Playwright MCP + Chromium ---
 # Debian's chromium (apt-signed; security fixes arrive with every rebuild, and
@@ -288,12 +310,14 @@ RUN printf '%s\n' 'path-include=/usr/share/doc/fzf/examples/*.zsh' > /etc/dpkg/d
     && test -r /usr/share/doc/fzf/examples/completion.zsh
 
 # --- kubernetes tools ---
-# kubectl 1.37.1 (released 2026-09-23). Sums from the per-binary .sha256 files:
-#   https://dl.k8s.io/release/v1.37.1/bin/linux/amd64/kubectl.sha256
-#   https://dl.k8s.io/release/v1.37.1/bin/linux/arm64/kubectl.sha256
-ARG KUBECTL_VERSION=1.37.1
-ARG KUBECTL_SHA256_AMD64=65691ff77eb6fa44c908b77a1082c9f092c3b9733b5cefabec0d1104890e21a8
-ARG KUBECTL_SHA256_ARM64=ff749f4b78d9c4f1ec87307df9b50119ed819e2094aa9810cb9acffc3286c8c7
+# kubectl 1.37.2 (released 2026-10-28). Sums from the per-binary .sha256 files:
+#   https://dl.k8s.io/release/v1.37.2/bin/linux/amd64/kubectl.sha256
+#   https://dl.k8s.io/release/v1.37.2/bin/linux/arm64/kubectl.sha256
+# RESIDUAL (#357): built with golang.org/x/net 0.57.0 (the scan's fix is 0.60.0);
+# 1.37.3 still carries 0.57.0, so no release clears it yet.
+ARG KUBECTL_VERSION=1.37.2
+ARG KUBECTL_SHA256_AMD64=c04487523e7aa7d1493f7808174c899db93d7a9cf57531420cd76b9bd415f8f4
+ARG KUBECTL_SHA256_ARM64=fcc16f63186659d9722014b7e02d5fdd2d4e669cb8c0ab66365d7d3b8ba03509
 RUN set -eu; \
     case "$(dpkg --print-architecture)" in \
       amd64) a=amd64; sum="$KUBECTL_SHA256_AMD64" ;; \
@@ -305,12 +329,12 @@ RUN set -eu; \
     install -m 0755 /tmp/kubectl /usr/local/bin/kubectl; rm -f /tmp/kubectl; \
     kubectl version --client | grep -q "v${KUBECTL_VERSION}"
 
-# Helm 4.3.0 (released 2026-09-09). Sums from the release's .sha256sum files:
-#   https://get.helm.sh/helm-v4.3.0-linux-amd64.tar.gz.sha256sum
-#   https://get.helm.sh/helm-v4.3.0-linux-arm64.tar.gz.sha256sum
-ARG HELM_VERSION=4.3.0
-ARG HELM_SHA256_AMD64=86584a54def73570558f66f5111cc53dfed56689637ae32c1201205d494f54fb
-ARG HELM_SHA256_ARM64=31c5794dd55c66a51e6b7d2e2ac7a114ae8b1de41ff1d9ba51748ac973b06a08
+# Helm 4.3.2 (released 2026-11-13). Sums from the release's .sha256sum files:
+#   https://get.helm.sh/helm-v4.3.2-linux-amd64.tar.gz.sha256sum
+#   https://get.helm.sh/helm-v4.3.2-linux-arm64.tar.gz.sha256sum
+ARG HELM_VERSION=4.3.2
+ARG HELM_SHA256_AMD64=d1c0278d46beab79582d7e50f5b3dc206944ba8e577cde618513fd07daa53983
+ARG HELM_SHA256_ARM64=df31cb61680ef728f82c770e5280dd565617bee6b039d37e85c677288be4bbb0
 RUN set -eu; \
     case "$(dpkg --print-architecture)" in \
       amd64) a=amd64; sum="$HELM_SHA256_AMD64" ;; \
@@ -341,12 +365,14 @@ RUN set -eu; \
     install -m 0755 /tmp/kubeconform/kubeconform /usr/local/bin/kubeconform; rm -rf /tmp/kubeconform /tmp/kubeconform.tar.gz; \
     kubeconform -v | grep -q "${KUBECONFORM_VERSION}"
 
-# stern 1.34.0 (released 2026-05-02). Sums from the release's checksums.txt, which
+# stern 1.35.0 (released 2026-10-22). Sums from the release's checksums.txt, which
 # matches the GitHub asset digests:
-#   https://github.com/stern/stern/releases/download/v1.34.0/checksums.txt
-ARG STERN_VERSION=1.34.0
-ARG STERN_SHA256_AMD64=7754adfa653939240f7d20fff4ada9b69cda40c9e70732301f67bb8045f1ef3e
-ARG STERN_SHA256_ARM64=e215cfc5e42d71e93b77d3fac8f0df7d736271f44b2d92a5b417eaa588edff3a
+#   https://github.com/stern/stern/releases/download/v1.35.0/checksums.txt
+# RESIDUAL (#357): built with golang.org/x/net 0.57.0 (the scan's fix is 0.60.0);
+# 1.35.0 is the newest release.
+ARG STERN_VERSION=1.35.0
+ARG STERN_SHA256_AMD64=03729b01a8fcfab25f6ea53389bd38bc37400ff86d90cd2dcda541f248cf843e
+ARG STERN_SHA256_ARM64=b12f5e2ee0d01f6f21e0759cced0be2d8df9cd4e93e6a3cf11393170ae0f43cf
 RUN set -eu; \
     case "$(dpkg --print-architecture)" in \
       amd64) a=amd64; sum="$STERN_SHA256_AMD64" ;; \
@@ -360,14 +386,14 @@ RUN set -eu; \
     stern --version | grep -q "${STERN_VERSION}"
 
 # --- lint, config and jsonnet tools ---
-# yq (mikefarah) 4.54.1 (released 2026-09-29), the raw linux binary. Sums from the
+# yq (mikefarah) 4.54.3 (released 2026-11-09), the raw linux binary. Sums from the
 # release's `checksums` file: the SHA-256 column is the 18th hash, per
 # `checksums_hashes_order`; it matches the GitHub asset digests:
-#   https://github.com/mikefarah/yq/releases/download/v4.54.1/checksums
-#   https://github.com/mikefarah/yq/releases/download/v4.54.1/checksums_hashes_order
-ARG YQ_VERSION=4.54.1
-ARG YQ_SHA256_AMD64=8e34fc298390875de416e6a4afcb8cabeceb25d9aa8506c1a2f9353cf702ea5f
-ARG YQ_SHA256_ARM64=189088da0c6429ec5178dfaab1a114805f6cab0b61b165ab236efedf1d57a71b
+#   https://github.com/mikefarah/yq/releases/download/v4.54.3/checksums
+#   https://github.com/mikefarah/yq/releases/download/v4.54.3/checksums_hashes_order
+ARG YQ_VERSION=4.54.3
+ARG YQ_SHA256_AMD64=129534601871538efe0ba4c5e62a34fb1d5f469bcb975c4fddeb467d82974973
+ARG YQ_SHA256_ARM64=89f69310b61b68d1245065a1241d1fc843f7a36cd6103ffd77ad987613bd1b67
 RUN set -eu; \
     case "$(dpkg --print-architecture)" in \
       amd64) a=amd64; sum="$YQ_SHA256_AMD64" ;; \
@@ -459,12 +485,12 @@ RUN set -eu; \
     s5cmd version | grep -q "v${S5CMD_VERSION}"
 
 # --- tflint + its AWS ruleset ---
-# tflint 0.64.0 (released 2026-07-17). Sums from the release's checksums.txt, which
+# tflint 0.66.0 (released 2026-11-08). Sums from the release's checksums.txt, which
 # matches the GitHub asset digests:
-#   https://github.com/terraform-linters/tflint/releases/download/v0.64.0/checksums.txt
-ARG TFLINT_VERSION=0.64.0
-ARG TFLINT_SHA256_AMD64=cca9d13e2e1d7a2c627af60ff899a3c9b74212899416aeb96ec764d2ef954537
-ARG TFLINT_SHA256_ARM64=560da89aacf59389d4eb029730dd5b109b7288096c32f2726a0d9e783a5ea8eb
+#   https://github.com/terraform-linters/tflint/releases/download/v0.66.0/checksums.txt
+ARG TFLINT_VERSION=0.66.0
+ARG TFLINT_SHA256_AMD64=22be11cadc25cd02401e94c0ccc91aa63467debb8485c2a755d98f4c0a9d1e2e
+ARG TFLINT_SHA256_ARM64=1105a0a5ddee7cdac7957a3475571a946b839192ea1bc0c722c6c4686001067e
 RUN set -eu; \
     case "$(dpkg --print-architecture)" in \
       amd64) a=amd64; sum="$TFLINT_SHA256_AMD64" ;; \
@@ -477,10 +503,10 @@ RUN set -eu; \
     install -m 0755 /tmp/tflint/tflint /usr/local/bin/tflint; rm -rf /tmp/tflint /tmp/tflint.zip; \
     tflint --version | grep -q "TFLint version ${TFLINT_VERSION}"
 
-# tflint-ruleset-aws 0.49.0 (released 2026-09-19), baked in so no box ever runs
+# tflint-ruleset-aws 0.50.0 (released 2026-10-23), baked in so no box ever runs
 # `tflint --init` (which would download a plugin at run time). Sums from the
 # release's checksums.txt, which matches the GitHub asset digests:
-#   https://github.com/terraform-linters/tflint-ruleset-aws/releases/download/v0.49.0/checksums.txt
+#   https://github.com/terraform-linters/tflint-ruleset-aws/releases/download/v0.50.0/checksums.txt
 # tflint verifies a plugin's signature/attestation only when IT installs the
 # plugin; the plugin is installed here instead, so the sha256 pin against the
 # release's checksums.txt IS the verification.
@@ -497,9 +523,9 @@ RUN set -eu; \
 # purpose: such a variable would outrank a repo's own config or init path.
 # The last two lines check the config parses and the linked plugin loads at the
 # pinned version, using a throwaway HOME.
-ARG TFLINT_RULESET_AWS_VERSION=0.49.0
-ARG TFLINT_RULESET_AWS_SHA256_AMD64=98a530130d33efd49408f3d0ab9198072192ede413cc2a2ce38295d0922eb1c6
-ARG TFLINT_RULESET_AWS_SHA256_ARM64=94f4f965a959d1699ae59687ffccc25031f8aaeae6f49756e5d8ca6e36d9f95b
+ARG TFLINT_RULESET_AWS_VERSION=0.50.0
+ARG TFLINT_RULESET_AWS_SHA256_AMD64=cdd433fdbc0929e7b9f9709dd9e72237fdfe1fc235674445c284b1e4b94a5c26
+ARG TFLINT_RULESET_AWS_SHA256_ARM64=9be425f8a8e32b118b03a6f368d381aa8b9bebece5e4f9bb7d028e96ca9e0ee2
 RUN set -eu; \
     case "$(dpkg --print-architecture)" in \
       amd64) a=amd64; sum="$TFLINT_RULESET_AWS_SHA256_AMD64" ;; \
@@ -588,20 +614,20 @@ RUN set -eu; \
     rm -rf /tmp/tfenv-check /tmp/tfenv-check-home /root/.terraform.d
 
 # --- gh (GitHub CLI) ---
-# gh 2.102.0 (released 2026-09-30), pinned by version AND per-arch SHA256. Both
+# gh 2.104.0 (released 2026-11-12), pinned by version AND per-arch SHA256. Both
 # sums were computed from the downloaded tarballs and match the release's
-# gh_2.102.0_checksums.txt and the GitHub asset digests:
-#   https://github.com/cli/cli/releases/download/v2.102.0/gh_2.102.0_linux_amd64.tar.gz
-#   https://github.com/cli/cli/releases/download/v2.102.0/gh_2.102.0_linux_arm64.tar.gz
+# gh_2.104.0_checksums.txt:
+#   https://github.com/cli/cli/releases/download/v2.104.0/gh_2.104.0_linux_amd64.tar.gz
+#   https://github.com/cli/cli/releases/download/v2.104.0/gh_2.104.0_linux_arm64.tar.gz
 # To bump: take a stable release at least two weeks old, download both tarballs,
 # recompute the sums and compare them with that release's checksums file.
 # It lives in /opt/gh and no token is ever set in the image. /usr/local/bin/gh is a
 # shim: when a GitHub-bound session mounts the broker's wrapper it runs that
 # (which fetches a short-lived token from the broker and runs the real gh);
 # otherwise it runs the real gh untouched.
-ARG GH_VERSION=2.102.0
-ARG GH_SHA256_AMD64=bb766f710eef8ede859c18578c72c327597cd4c8a85b06001b1f3843c6019386
-ARG GH_SHA256_ARM64=7862c86c72f43df3a2d93ddde6f473285b4e2af61b494849846827e513ef6484
+ARG GH_VERSION=2.104.0
+ARG GH_SHA256_AMD64=98cb101ad87dbbd3f6b2f2bfcbd43197ccd07643140121d8a9cfaa91eadbc24e
+ARG GH_SHA256_ARM64=cb34cefc6f4e77b90731374a2b737516bb8f3033c6ca46aa949e5344f68069e3
 RUN set -eu; \
     case "$(dpkg --print-architecture)" in \
       amd64) a=amd64; sum="$GH_SHA256_AMD64" ;; \
@@ -626,22 +652,21 @@ RUN printf '%s\n' '#!/bin/sh' '[ -f /opt/agentbox/agentbox-env.js ] && exec node
     && chmod 0755 /usr/local/bin/agentbox-env
 
 # --- mcp-grafana ---
-# mcp-grafana v2.0.0 (released 2026-10-01), the Grafana MCP server, pinned by version
-# AND per-arch SHA256. v2.0.0 rather than the newer v2.0.2 (2026-10-07) because of
-# the two-week rule: v2.0.2 was 12 days old when this was pinned. Both sums were
-# computed from the downloaded tarballs and match the release's checksums.txt and
-# the GitHub asset digests:
-#   https://github.com/grafana/mcp-grafana/releases/download/v2.0.0/mcp-grafana_2.0.0_checksums.txt
-#   https://github.com/grafana/mcp-grafana/releases/download/v2.0.0/mcp-grafana_Linux_x86_64.tar.gz
-#   https://github.com/grafana/mcp-grafana/releases/download/v2.0.0/mcp-grafana_Linux_arm64.tar.gz
+# mcp-grafana v2.3.0 (released 2026-11-10), the Grafana MCP server, pinned by version
+# AND per-arch SHA256. v2.3.0 rather than the newer v2.4.0 (2026-11-24) because of
+# the two-week rule. Both sums were computed from the downloaded tarballs and match
+# the release's checksums.txt and the GitHub asset digests:
+#   https://github.com/grafana/mcp-grafana/releases/download/v2.3.0/mcp-grafana_2.3.0_checksums.txt
+#   https://github.com/grafana/mcp-grafana/releases/download/v2.3.0/mcp-grafana_Linux_x86_64.tar.gz
+#   https://github.com/grafana/mcp-grafana/releases/download/v2.3.0/mcp-grafana_Linux_arm64.tar.gz
 # The tarball is flat (the binary is at the archive root) and `mcp-grafana --version`
 # prints the bare version. It is NOT in /etc/agent-box/mcp.json: it needs a Grafana
 # URL and a token, so a session declares it only when it binds a token for it.
 # To bump: take a release at least two weeks old, download both tarballs, recompute
 # the sums and compare them with that release's checksums file.
-ARG GRAFANA_MCP_VERSION=2.0.0
-ARG GRAFANA_MCP_SHA256_AMD64=0a0dde2c882c24fedcce79a07d97b232f71730c744b84a09b6b0735c2ca3d024
-ARG GRAFANA_MCP_SHA256_ARM64=5b29581cad5ce21a0db67c655e5e7e71a9163b4e1ba1b518559baa3c54133a28
+ARG GRAFANA_MCP_VERSION=2.3.0
+ARG GRAFANA_MCP_SHA256_AMD64=f808ea13d236e549a9fffa14b28398d30b5393623141307c916e26f5e7746671
+ARG GRAFANA_MCP_SHA256_ARM64=33ec8d857df1215bf833e57351990b8654e193a5066350af59735d7d8c040ee9
 RUN set -eu; \
     case "$(dpkg --print-architecture)" in \
       amd64) a=x86_64; sum="$GRAFANA_MCP_SHA256_AMD64" ;; \
@@ -655,23 +680,22 @@ RUN set -eu; \
     mcp-grafana --version | grep -q "${GRAFANA_MCP_VERSION}"
 
 # --- sentry-mcp ---
-# @sentry/mcp-server 0.42.0 (published 2026-09-25) from npm, pinned by version. The
-# package's binary is sentry-mcp (`--version` prints `@sentry/mcp-server 0.42.0`);
-# it needs Node >= 22.13 (the base has 24) and adds about 136 MB. Not in
-# /etc/agent-box/mcp.json, for the same reason as mcp-grafana.
-# RESIDUAL, accepted (same class as @playwright/mcp above): the tarball ships no
-# npm-shrinkwrap.json or lockfile, so its transitive dependencies (the exact
-# @sentry/node 11.0.0-rc.0, and the ranges dotenv ^16.6.1 and zod ^4.4.3) resolve
-# at build time and are only as pinned as the npm registry. npm checks each tarball
-# against the registry's integrity field, but this build holds no integrity pin of
-# its own. The top-level integrity, for a manual check, from `npm view
-# @sentry/mcp-server@0.42.0 dist.integrity`:
-#   sha512-KmwfBOUMzJdcxeM9Iv6EN4XEjXbGyopTeKizgQr46pW35NTFTRBddVepZytVITS4pnx5pXj6bRHadSowaaRHQQ==
+# @sentry/mcp-server 0.49.0 (published 2026-11-07) from npm, pinned by version. The
+# package's binary is sentry-mcp (`--version` prints `@sentry/mcp-server 0.49.0`);
+# it needs Node >= 22.15 (the base has 24). Not in /etc/agent-box/mcp.json, for the
+# same reason as mcp-grafana. Since 0.48.0 the package is one bundled
+# dist/sentry-mcp.cjs and declares no runtime dependencies, so npm resolves nothing
+# else at build time (0.42.0 pinned @modelcontextprotocol/sdk 1.30.0 exactly, a
+# finding of the weekly scan, #357). npm checks the tarball against the registry's
+# integrity field, but this build holds no integrity pin of its own (same class as
+# @playwright/mcp above). The integrity, for a manual check, from `npm view
+# @sentry/mcp-server@0.49.0 dist.integrity`:
+#   sha512-pMMJj+MZMDejiVidD3n/acZJMnVrQf+SVdL0frownGAxLM6z7IfHtO6lWk5oT/toRS2piFGMTu7lTEeNQZeFTg==
 # The npm cache is removed in the same RUN so it never lands in a layer.
 # To bump: change SENTRY_MCP_VERSION to a release at least two weeks old, compare
 # the new dist.integrity with the tarball's sha512, and re-check that
 # `sentry-mcp --version` still resolves.
-ARG SENTRY_MCP_VERSION=0.42.0
+ARG SENTRY_MCP_VERSION=0.49.0
 RUN NODE_EXTRA_CA_CERTS=/etc/ssl/certs/ca-certificates.crt npm install -g @sentry/mcp-server@${SENTRY_MCP_VERSION} \
     && npm cache clean --force && rm -rf /root/.npm \
     && command -v sentry-mcp \
@@ -682,7 +706,7 @@ RUN NODE_EXTRA_CA_CERTS=/etc/ssl/certs/ca-certificates.crt npm install -g @sentr
 # server, in its own venv (python3-venv, see the python3 block), installed from a
 # HASH LOCK with `--require-hashes --only-binary :all: --no-deps`: pip refuses any
 # file whose sha256 is not in the lock, and builds nothing from source, so the
-# 106 transitive dependencies are pinned like the server itself. The build context
+# 107 transitive dependencies are pinned like the server itself. The build context
 # holds only this Dockerfile, so the lock is inlined below (about 250 lines) and
 # removed again in the same RUN. About 193 MB. Not in /etc/agent-box/mcp.json, for
 # the same reason as mcp-grafana.
@@ -696,6 +720,14 @@ RUN NODE_EXTRA_CA_CERTS=/etc/ssl/certs/ca-certificates.crt npm install -g @sentr
 # intersected with uv's hashes). A platform outside that set fails closed on a
 # missing hash. The amd64 install and `pip check` were run for real; the arm64
 # wheels were fetched with `pip download --require-hashes` but not executed.
+# Updated 2026-11-29 for the weekly scan (#357), mcp-atlassian unchanged: the same
+# compile (uv 0.11.6, plus --exclude-newer 2026-11-15 and the current pins as
+# constraints so nothing else moved) with dnspython>=2.9.2, oauthlib>=4.0.1 and
+# setuptools>=78.1.1 added. Three pins changed: dnspython 2.9.0 -> 2.9.2, oauthlib
+# 4.0.0 -> 4.0.1, and setuptools 84.2.1 added (it replaces the setuptools 66.1.1
+# that bookworm's venv seeds; pip upgrades it in place). Hashes are the PyPI wheel
+# digests. RESIDUAL: soupsieve stays 2.10; its fixed 4.x releases need Python
+# >= 3.11.5 and bookworm has 3.11.2.
 # To bump: change MCP_ATLASSIAN_VERSION to a release at least two weeks old,
 # regenerate both platform locks as above, re-trim, replace the printf lines below
 # (and the version in the lock's first pin), and re-run both arch installs.
@@ -703,6 +735,7 @@ ARG MCP_ATLASSIAN_VERSION=0.23.1
 RUN set -eu; \
     printf '%s\n' \
       '# mcp-atlassian 0.23.1 hash lock for the agent-box image (cp311, py3-none-any, manylinux x86_64 + aarch64 wheels only).' \
+      '# Updated 2026-11-29 (#357): dnspython 2.9.2, oauthlib 4.0.1, setuptools 84.2.1 (added); 108 pins.' \
       '# Generated 2026-10-19: uv 0.12.23 `uv pip compile --python-platform {x86_64,aarch64}-manylinux_2_28 --python-version 3.11' \
       '#   --generate-hashes --no-build` on `mcp-atlassian==0.23.1` (both platforms gave the identical 107 pins), then the hash list' \
       '#   was trimmed to wheels installable on Debian bookworm / Python 3.11 on amd64 or arm64 (PyPI JSON files API, packaging.tags).' \
@@ -765,8 +798,8 @@ RUN set -eu; \
       '    --hash=sha256:5da2a5d65164e03008621fc4795946b88a722b881398b5dfa58afa6218342cff' \
       'deprecated==1.3.1 \' \
       '    --hash=sha256:597bfef186b6f60181535a29fbe44865ce137a5079f295b479886c82729d5f3f' \
-      'dnspython==2.9.0 \' \
-      '    --hash=sha256:9a4aedb833c3c1b49214d04d44d3032ab7a9135f7c1d29a549b4ff78fd82fda9' \
+      'dnspython==2.9.2 \' \
+      '    --hash=sha256:af15f7d385a6ae2fb35a796fde2138004c8c42c7389090e2addc83e3b3340fd8' \
       'docstring-parser==0.18.0 \' \
       '    --hash=sha256:b3fcbed555c47d8479be0796ef7e19c2670d428d72e96da63f3a40122860374b' \
       'email-validator==2.3.0 \' \
@@ -836,8 +869,8 @@ RUN set -eu; \
       '    --hash=sha256:84008a41e51615a49fc9966191ff91509e3c40b939176e643fd50a5c2196b8f8' \
       'more-itertools==11.2.1 \' \
       '    --hash=sha256:35a7377edd1dd6608dcb2cdf534ded55ea32d49448875ad042cd3f879fb1ded0' \
-      'oauthlib==4.0.0 \' \
-      '    --hash=sha256:624c28c13a0a59cabf9747dfa52af63be3e512a7f2714df16e91b5b3a145e6cd' \
+      'oauthlib==4.0.1 \' \
+      '    --hash=sha256:498a298876e996301950a5b053d12c31628bb7b895db03666430c69ce182eb61' \
       'openapi-pydantic==0.6.0 \' \
       '    --hash=sha256:8bd6d548a250da37db96f461bcd52b3468e8834ad7d6db14b00a6b2ebbd163a3' \
       'opentelemetry-api==1.45.1 \' \
@@ -905,6 +938,8 @@ RUN set -eu; \
       '    --hash=sha256:e01b3c878c8641913e688edd1b3f08658c6783d29cf6b826bd3c0d1ae7a1ffaa' \
       'secretstorage==3.5.0 \' \
       '    --hash=sha256:0ce65888c0725fcb2c5bc0fdb8e5438eece02c523557ea40ce0703c266248137' \
+      'setuptools==84.2.1 \' \
+      '    --hash=sha256:ca140b45d5325a9478f880e351484f62fef15f336462e449ca0c03c873d589c2' \
       'six==1.17.0 \' \
       '    --hash=sha256:4721f391ed90541fddacab5acf947aa0d3dc7d27b2e1e8eda2be8970586c3274' \
       'sniffio==1.3.1 \' \

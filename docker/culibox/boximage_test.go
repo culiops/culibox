@@ -1672,8 +1672,8 @@ func TestDockerfileNpmPipUseSystemStore(t *testing.T) {
 			}
 		}
 	}
-	if npm != 3 || pip != 1 {
-		t.Errorf("found %d npm installs and %d pip installs, want 3 and 1", npm, pip)
+	if npm != 4 || pip != 1 {
+		t.Errorf("found %d npm installs and %d pip installs, want 4 and 1", npm, pip)
 	}
 }
 
