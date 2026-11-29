@@ -268,3 +268,48 @@ func TestSameMachineHasRemoteHint(t *testing.T) {
 		}
 	}
 }
+
+// firstUse: the first occurrence of term in the README sits inside the glossed snippet.
+func firstUse(t *testing.T, r, term, snippet string) {
+	t.Helper()
+	s := strings.Index(r, snippet)
+	if s < 0 {
+		t.Errorf("README lacks %q", snippet)
+		return
+	}
+	if i := strings.Index(r, term); i < s || i >= s+len(snippet) {
+		t.Errorf("first use of %q (byte %d) is not in %q (byte %d)", term, i, snippet, s)
+	}
+}
+
+func TestReadmeGlossesAndSharpEdge(t *testing.T) {
+	r := rd(t, "README.md")
+	firstUse(t, r, "Minted", "Minted (issued fresh per session), valid for 15 minutes")
+	firstUse(t, r, "write window", "unless you grant a write window, a time-limited write grant you approve")
+	firstUse(t, r, "profile", "a profile (a saved session setup) can widen it")
+	firstUse(t, r, "tier", "host tier (the agent runs as you, outside any box)")
+	// [verify against batch D after it merges]
+	const edge = "`culibox init` writes a config that makes boxes the default; do not start `culibox serve` before init finishes, and do not skip through setup like you are accepting cookie banners."
+	if !strings.Contains(r, edge) {
+		t.Error("line 48 clause not replaced as pinned (rulings 2)")
+	}
+	if strings.Contains(r, "includes a step for this") {
+		t.Error("the vague clause is gone")
+	}
+}
+
+func TestReadmeFAQAndDocsTable(t *testing.T) {
+	r := rd(t, "README.md")
+	for _, want := range []string{
+		"### Can I use an Anthropic API key or Amazon Bedrock?\n\nNot today. CuliBox supports Claude Code signed in with a Claude subscription; boxes use a token from `claude setup-token`.",
+		"| [Install](docs/INSTALL.md) | Requirements, what `culibox init` asks, the installer,",
+	} {
+		if !strings.Contains(r, want) {
+			t.Errorf("README lacks %q", want)
+		}
+	}
+	faq := r[strings.Index(r, "## FAQ"):]
+	if i, j := strings.Index(faq, "### Can I use another agent?"), strings.Index(faq, "### Can I use an Anthropic API key"); !(i >= 0 && i < j) {
+		t.Error("the API-key question follows 'Can I use another agent?'")
+	}
+}
