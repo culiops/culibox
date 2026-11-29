@@ -33,6 +33,7 @@ func (f *fakeInit) deps(goos string) initDeps {
 	return initDeps{
 		goos:   goos,
 		getenv: func(k string) string { return f.env[k] },
+		self:   func() string { return "" },
 		lookPath: func(n string) (string, error) {
 			if f.have[n] {
 				return "/bin/" + n, nil
@@ -613,6 +614,9 @@ func TestInitStopsAtDepsWithExit1(t *testing.T) {
 	if strings.Contains(out.String(), "step 2/8") {
 		t.Fatalf("a stopped step must end the chain: %s", out.String())
 	}
+	if !strings.Contains(out.String(), initNoConfigStop) {
+		t.Fatalf("a stop with no config file must say not to start serve: %s", out.String())
+	}
 	if _, err := os.Stat(filepath.Join(home, ".local")); err == nil {
 		t.Fatal("nothing may be created before the dependencies are in place")
 	}
@@ -620,7 +624,7 @@ func TestInitStopsAtDepsWithExit1(t *testing.T) {
 
 func TestRealInitDepsAreWired(t *testing.T) {
 	d := realInitDeps(t.TempDir())
-	if d.vmSetUp == nil || d.boxReady == nil || d.boxSetup == nil || d.shareAdd == nil || d.shareState == nil || d.shareApply == nil || d.vmStopped == nil || d.doctor == nil || d.newKeeper == nil || d.stamp == nil {
+	if d.vmSetUp == nil || d.boxReady == nil || d.boxSetup == nil || d.shareAdd == nil || d.shareState == nil || d.shareApply == nil || d.vmStopped == nil || d.doctor == nil || d.newKeeper == nil || d.stamp == nil || d.self == nil {
 		t.Fatal("every seam must be wired")
 	}
 	if d.goos == "" || d.getenv == nil || d.lookPath == nil || d.run == nil || d.readSecret == nil || d.hostSize == nil || d.macOSMajor == nil || d.osRelease == nil {
@@ -748,5 +752,74 @@ func TestInitHaveAbducoBundled(t *testing.T) {
 	// abduco_bin unset: the resolver gets "" so the next-to-culibox lookup runs.
 	if len(asked) == 0 || asked[0] != "" {
 		t.Fatalf("resolver got %q, want \"\"", asked)
+	}
+}
+
+func TestInitCmdName(t *testing.T) {
+	dir := t.TempDir()
+	self := filepath.Join(dir, "culibox")
+	other := filepath.Join(t.TempDir(), "culibox")
+	link := filepath.Join(t.TempDir(), "culibox")
+	spaced := filepath.Join(t.TempDir(), "my bin", "culibox")
+	for _, p := range []string{self, other, spaced} {
+		os.MkdirAll(filepath.Dir(p), 0o755)
+		os.WriteFile(p, []byte("x"), 0o755)
+	}
+	os.Symlink(self, link)
+	look := func(p string, err error) func(string) (string, error) {
+		return func(string) (string, error) { return p, err }
+	}
+	// t.TempDir can sit behind a link (macOS /var -> /private/var), so the
+	// path init names is compared resolved; a quoted one keeps its quotes.
+	norm := func(s string) string {
+		if s == "culibox" {
+			return s
+		}
+		quoted := strings.HasPrefix(s, "'")
+		r, err := filepath.EvalSymlinks(strings.Trim(s, "'"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if quoted {
+			return "'" + r + "'"
+		}
+		return r
+	}
+	cases := []struct {
+		name, self string
+		look       func(string) (string, error)
+		want       string
+	}{
+		{"unknown", "", look("", errors.New("x")), "culibox"},
+		{"exePath fallback", "culibox", look("", errors.New("x")), "culibox"},
+		{"on PATH", self, look(self, nil), "culibox"},
+		{"on PATH through a link", self, look(link, nil), "culibox"},
+		{"another culibox first", self, look(other, nil), self},
+		{"not on PATH", self, look("", errors.New("not found")), self},
+		{"a space in the path", spaced, look("", errors.New("not found")), "'" + spaced + "'"},
+	}
+	for _, c := range cases {
+		d := initDeps{self: func() string { return c.self }, lookPath: c.look}
+		if got := initCmdName(d); norm(got) != norm(c.want) {
+			t.Errorf("%s: got %q, want %q", c.name, got, c.want)
+		}
+	}
+}
+
+func TestStoppedNamesTheBinaryAndWarnsWithoutConfig(t *testing.T) {
+	var out bytes.Buffer
+	u := newTestUI("", &out)
+	u.cmd, u.noConfig = "/opt/x/culibox", true
+	u.stopped("fix it, run culibox store init, then culibox init again")
+	want := "  stopped: fix it, run culibox store init, then /opt/x/culibox init again\n" +
+		"           Do not start `culibox serve` yet: with no config file it runs sessions on your host, not in a box.\n"
+	if out.String() != want {
+		t.Fatalf("got\n%q\nwant\n%q", out.String(), want)
+	}
+	out.Reset()
+	u.noConfig = false
+	u.stopped("x")
+	if strings.Contains(out.String(), "Do not start") {
+		t.Fatal("no serve warning once a config exists")
 	}
 }

@@ -33,6 +33,7 @@ type initDeps struct {
 	goos     string
 	getenv   func(string) string // CULIBOX_HOME, AGENT_BOX_HOME, XDG_CONFIG_HOME
 	lookPath func(string) (string, error)
+	self     func() string // this binary's own path (exePath); "" or "culibox" when unknown
 	// resolveAbduco is serve's abduco lookup (next to culibox, then PATH); nil
 	// means a plain lookPath, as for every other dependency.
 	resolveAbduco func(configured string) (abduco.Resolved, error)
@@ -60,6 +61,7 @@ func realInitDeps(home string) initDeps {
 		goos:          runtime.GOOS,
 		getenv:        os.Getenv,
 		lookPath:      exec.LookPath,
+		self:          exePath,
 		resolveAbduco: abduco.DefaultLookup().Resolve,
 		run: func(name string, args ...string) error {
 			c := exec.Command(name, args...)
@@ -126,6 +128,40 @@ type initUI struct {
 	br          *bufio.Reader
 	out         io.Writer
 	step, total int
+	// noConfig is true while no config file exists, so a stop also says not to
+	// start serve (it would run sessions on the host). cmd is how a stop line
+	// names this binary; empty means "culibox".
+	noConfig bool
+	cmd      string
+}
+
+// initNoConfigStop is the line every stop prints while there is no config file.
+const initNoConfigStop = "Do not start `culibox serve` yet: with no config file it runs sessions on your host, not in a box."
+
+// cmdName is what a stop line calls this binary.
+func (u *initUI) cmdName() string {
+	if u.cmd == "" {
+		return "culibox"
+	}
+	return u.cmd
+}
+
+// initCmdName is how to type this binary: "culibox" when the shell would run
+// this very file, otherwise its quoted absolute path (a tarball run from
+// Downloads, or another culibox earlier on PATH).
+func initCmdName(d initDeps) string {
+	self := d.self()
+	if self == "" || self == "culibox" {
+		return "culibox"
+	}
+	if p, err := d.lookPath("culibox"); err == nil {
+		a, errA := filepath.EvalSymlinks(p)
+		b, errB := filepath.EvalSymlinks(self)
+		if errA == nil && errB == nil && a == b {
+			return "culibox"
+		}
+	}
+	return shellQuote(self)
 }
 
 // ask prints q with "[Y/n]" (def true) or "[y/N]" and returns the answer. An
@@ -203,6 +239,12 @@ func (u *initUI) skipped(why string) { fmt.Fprintf(u.out, "  skipped: %s\n", why
 // stopped ends the run: next is what to do by hand. Later lines of a multi-line
 // next are indented under the first.
 func (u *initUI) stopped(next string) {
+	if n := u.cmdName(); n != "culibox" {
+		next = strings.ReplaceAll(next, "culibox init", n+" init")
+	}
+	if u.noConfig {
+		next = strings.TrimRight(next, "\n") + "\n" + initNoConfigStop
+	}
 	lines := strings.Split(strings.TrimRight(next, "\n"), "\n")
 	fmt.Fprintf(u.out, "  stopped: %s\n", lines[0])
 	for _, l := range lines[1:] {
@@ -266,7 +308,7 @@ func runInit(a cliArgs, home string, in io.Reader, inTTY bool, out io.Writer, d 
 		fmt.Fprintf(out, "culibox init: config: %v\n", err)
 		return 1
 	}
-	u := &initUI{br: bufio.NewReader(in), out: out, total: initSteps}
+	u := &initUI{br: bufio.NewReader(in), out: out, total: initSteps, noConfig: src.Default, cmd: initCmdName(d)}
 
 	if !initDepsStep(u, cfg, d) {
 		return 1
