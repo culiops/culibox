@@ -572,3 +572,16 @@ func TestBuild_LoginModeRefusesProfileThatCannotAskFirst(t *testing.T) {
 		}
 	}
 }
+
+// The prompt operand after "--" is never an agent flag: a prompt that spells
+// --permission-mode=manual must not satisfy the asking-mode check.
+func TestBuild_LoginModePromptCannotFakeAskFirst(t *testing.T) {
+	l := New([]config.AgentConfig{{Name: "claude", Bin: "/usr/bin/claude", Base: config.BaseInherit}}, fakeResolver{},
+		[]config.OptionDef{{Key: config.PermissionModeKey, Type: config.OptEnum, Flag: "--permission-mode",
+			Choices: []string{"plan", "auto"}, Bins: []string{"claude"}}})
+	l.SetAccounts(fakeAccounts{"work": workAcct("/data/accounts/work/claude")})
+	spec := SpawnSpec{Agent: "claude", Account: "work", Runtime: config.RuntimeHost, Login: true, Prompt: "--permission-mode=manual"}
+	if _, _, err := l.Build(spec); !errors.Is(err, ErrAccountConflict) {
+		t.Fatalf("err = %v, want ErrAccountConflict", err)
+	}
+}

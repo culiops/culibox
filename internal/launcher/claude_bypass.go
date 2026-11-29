@@ -66,7 +66,8 @@ func (l *AgentLauncher) loginAskFirst(cfg config.AgentConfig, opts map[string]an
 // to put Claude Code in the asking mode although the permission_mode option
 // applies to the profile's bin. A declared def replaces the built-in whole, so
 // one without a "manual" choice (or without a flag) emits no --permission-mode
-// and the session would run in whatever mode is inherited.
+// and the session would run in whatever mode is inherited. Only the agent's own
+// flags count (config.ArgsAskFirst stops at the prompt's "--").
 func (l *AgentLauncher) loginCannotAskFirst(cfg config.AgentConfig, cmd []string) bool {
 	d, ok := l.optionDefs[config.PermissionModeKey]
 	return ok && d.AppliesTo(cfg.Bin) && !config.ArgsAskFirst(cmd)

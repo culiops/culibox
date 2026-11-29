@@ -44,10 +44,14 @@ func ArgsBypass(args []string) bool {
 // ArgsAskFirst reports whether the last --permission-mode in args (two args or
 // one) is ManualMode: the mode Claude Code will actually run in is the one that
 // asks first. No --permission-mode at all reads as false, since Claude Code
-// would then use whatever mode its settings inherit.
+// would then use whatever mode its settings inherit. Scanning stops at the first
+// "--": what follows is the prompt operand, never a flag.
 func ArgsAskFirst(args []string) bool {
 	last := ""
 	for i, a := range args {
+		if a == "--" {
+			break
+		}
 		switch {
 		case strings.HasPrefix(a, "--permission-mode="):
 			last = strings.TrimPrefix(a, "--permission-mode=")

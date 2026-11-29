@@ -298,6 +298,9 @@ func TestArgsAskFirst(t *testing.T) {
 		{[]string{"--permission-mode", "manual", "--permission-mode", "plan"}, false},
 		{[]string{"--permission-mode", "plan", "--permission-mode=manual"}, true},
 		{[]string{"--permission-mode"}, false},
+		{[]string{"--model", "opus", "--", "--permission-mode=manual"}, false},
+		{[]string{"--", "--permission-mode", "manual"}, false},
+		{[]string{"--permission-mode", "manual", "--", "--permission-mode=plan"}, true},
 	} {
 		if got := ArgsAskFirst(c.args); got != c.want {
 			t.Errorf("ArgsAskFirst(%v) = %v, want %v", c.args, got, c.want)
