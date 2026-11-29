@@ -439,8 +439,25 @@ func TestWorkspaceStepSaysPrivateCopyForARepo(t *testing.T) {
 	if !ok || got != plain {
 		t.Fatalf("got %q,%v: %s", got, ok, out.String())
 	}
-	if strings.Contains(out.String(), "private copy") {
+	if strings.Contains(out.String(), plain+" is a git repo") {
 		t.Fatalf("a plain folder must not mention a private copy: %s", out.String())
+	}
+}
+
+func TestWorkspaceStepAdvisesOneProjectOnce(t *testing.T) {
+	home, dataDir := wsHome(t)
+	var out bytes.Buffer
+	if _, ok := initWorkspaceStep(newTestUI("~\n~/work\ny\n", &out), config.Config{}, dataDir, home, nil, initDeps{}); !ok {
+		t.Fatal(out.String())
+	}
+	s := out.String()
+	for _, l := range []string{workspaceAdviceRepo, workspaceAdviceOther, workspaceAdviceLater} {
+		if strings.Count(s, "  "+l+"\n") != 1 {
+			t.Errorf("want %q once:\n%s", l, s)
+		}
+	}
+	if strings.Count(s, "  Workspace folder: ") != 2 || strings.Index(s, workspaceAdviceLater) > strings.Index(s, "Workspace folder:") {
+		t.Fatalf("advice before the first prompt, prompt per try:\n%s", s)
 	}
 }
 

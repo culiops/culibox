@@ -15,6 +15,15 @@ import (
 // workspaceTries is how many answers step 3 takes before it stops.
 const workspaceTries = 3
 
+// What step 3 says once before it asks: one project folder is the advice, and
+// what a box does with a git repo or any other folder.
+const (
+	workspaceAdviceRepo  = "Give one project folder. If it is a git repo, boxed sessions work on a private copy: your files and checked-out branch are not touched, and the agent's work comes back as box/<branch> branches."
+	workspaceAdviceOther = "Any other folder is shared read/write: the agent can change everything in it, and nothing outside it."
+	workspaceAdviceLater = "This is only the default for New session. You can pick other folders later."
+	workspacePrompt      = "Workspace folder:"
+)
+
 // normalizeWorkspace turns what the user typed into the absolute, cleaned path
 // the rules are checked against: a leading "~" is home, a relative path is
 // taken from the current directory, and a path that exists has its symlinks
@@ -51,9 +60,12 @@ func normalizeWorkspace(typed, home string) (string, error) {
 // answers. It returns the absolute, symlink-resolved path.
 func initWorkspaceStep(u *initUI, cfg config.Config, dataDir, home string, cfgFiles []string, d initDeps) (string, bool) {
 	u.begin("workspace folder")
+	u.say("%s", workspaceAdviceRepo)
+	u.say("%s", workspaceAdviceOther)
+	u.say("%s", workspaceAdviceLater)
 	protected := protectedDirsOf(cfg, dataDir, cfgFiles)
 	for try := 0; try < workspaceTries; try++ {
-		typed, ok := u.line("Workspace folder (where your agents work; it is mounted into the box):", cfg.DefaultCwd)
+		typed, ok := u.line(workspacePrompt, cfg.DefaultCwd)
 		if !ok {
 			u.stopped("no workspace folder was given; run culibox init again and type one")
 			return "", false
