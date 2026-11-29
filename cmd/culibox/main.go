@@ -548,6 +548,9 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 		log.Print(boxUnavailableLogLine(err))
 		boxUnavailable = boxUnavailableReason(err)
 		boxNext = newBoxNextStep(err, cfg, runtime.GOOS, asService)
+		if boxNext != nil {
+			mgr.SetNoBoxNext(func() string { s, _ := boxNext.Step(); return s })
+		}
 	} else {
 		layer, boxes = l, l.boxes
 		// The keep pass writes box_kept/box_kept_held rows, from the first

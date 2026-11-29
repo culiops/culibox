@@ -1199,7 +1199,7 @@ func TestSpawnErrShowsBoxUnavailableMessage(t *testing.T) {
 // line instead of a toast: the status stays 400 and the message stays the server's sentence. A refusal with a
 // code of its own (a restarting VM) keeps that one, and one that is not about containment gets none.
 func TestSpawnErrBoxUnavailableHasACode(t *testing.T) {
-	msg := `this session asks for runtime box, and this instance has no box layer (see the boot log); set the profile's tier to host (or send runtime "host") or fix containment`
+	msg := "boxes are not available: Docker was not found when CuliBox started. Install Docker Engine, run `culibox box setup`, then restart CuliBox: stop `culibox serve` (Ctrl+C) and start it again. To run this session without a box, start it on Host (not contained)."
 	rec := httptest.NewRecorder()
 	writeSpawnErr(rec, "claude", "", fmt.Errorf("%w: %s", box.ErrBoxUnavailable, msg))
 	if rec.Code != http.StatusBadRequest {
