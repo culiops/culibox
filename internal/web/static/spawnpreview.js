@@ -354,7 +354,6 @@ function reachModel(o) {
     }
   }
 
-  const acct = String(p.account || "");
   return {
     files: host ? "your whole user account" : (x.cwd || "the workspace") + " read/write · nothing else on this machine",
     // A private copy: the box edits its own copy; the original's history is mounted read-only.
@@ -364,13 +363,25 @@ function reachModel(o) {
     reachable,
     tokenNote: tokens.length ? SPAWN_TOKEN_NOTE : "",
     network,
-    account: p.claude ? (acct && acct !== "default" ? acct : "default (~/.claude)") : "",
+    account: p.claude ? spawnAccountLine(p, x.chosen, x.accounts, host) : "",
     // The desktop dialog says "starting"; the phone's words stay (Plan 7, founder call 1: `desktop` is set by the caller).
     store: spawnStoreLocked(x.creds) && cloud.length ? { v: "credential store locked — unlock before " + (x.desktop ? "starting" : "spawn"), tone: "warn" } : null,
   };
 }
 
 const SPAWN_CLAUDE_HOME = "~/.claude";
+// spawnAccountLine: the reach box's Account row for a claude profile. `chosen` is the account the dialog has picked (it
+// wins over the profile's pin as the name); boxLoginState still reads the profile's OWN pin, so a pinned profile with
+// `default` chosen is never guessed at (it says "" and the row is the bare name). Host: the name, or the ~/.claude text.
+function spawnAccountLine(p, chosen, accounts, host) {
+  const name = String(chosen || p.account || "") || "default";
+  if (host) return name === "default" ? "default (" + SPAWN_CLAUDE_HOME + ")" : name;
+  const st = spawnDep("boxLoginState", "./boxlogin.js")(p, name, accounts);
+  if (st === "none") return name + " · no token for boxes (a box asks you to log in)";
+  if (st === "token") return name === "default" ? "default · token from this profile's secrets" : name + " · setup-token";
+  if (st === "locked") return name + " · setup-token (store locked)";
+  return name;
+}
 // spawnExpand: `text` with its leading `short` path put back as `full`; text that does not start with `short` (or an
 // absent `full`) comes back as it was, so a tooltip never says more than the row does.
 function spawnExpand(text, short, full) {
@@ -387,8 +398,10 @@ function reachWorkHome(p, repo) {
 
 // reachRows: the rows of the "This agent will be able to" box, projected from
 // reachModel (one line per fact; the profile page draws the same model in blocks).
-//   profile  the ProfileView (with the account the form currently shows, if the
-//            caller overrides it)
+//   profile  the ProfileView, as the server has it (its own account pin included)
+//   chosen   the account the form currently shows, if any: the Account row's name (the profile's pin is still what the
+//            login rule reads)
+//   accounts GET /api/accounts: the Account row on Box says whether that account has a token
 //   tier     "box" | "host" as the form currently has it
 //   cwd      the workspace as it is to be shown (home written ~)
 //   cwdFull  the same workspace as the field holds it: the row's tooltip says this one

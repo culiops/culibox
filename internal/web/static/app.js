@@ -6614,8 +6614,9 @@ function syncSpawnAccount(prefillAccount) {
   fetchAccounts().then(() => {
     if (acctChoices(accountsCache, "").join(",") === before) {
       // Same names, so the select stays; but a login_state can have changed (the store locked or unlocked since the last fetch),
-      // and the account hint reads it.
+      // and the account hint and the reach box's Account row read it.
       paintSpawnAcctHint();
+      renderSpawnReach();
       return;
     }
     paintSpawnAccount($("spawn-account-row").hidden ? prefillAccount : $("spawn-account").value);
@@ -6630,6 +6631,7 @@ function paintSpawnAccount(prefillAccount) {
     row.hidden = true;
     sel.replaceChildren();
     paintSpawnAcctHint(); // one account only: the hint can still say `default` has no login, with Settings as the way out
+    renderSpawnReach();
     return;
   }
   const lims = acctLimitsMap(lastRateLimits);

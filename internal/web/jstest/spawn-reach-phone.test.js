@@ -142,7 +142,7 @@ function page(over) {
     mobileActive: (w) => Number(w) <= 700,
     $: (id) => (id === "spawn-reach" ? reach : id === "spawn-account-row" ? acctRow : null),
     profile: awsProfile, metaLoaded: true, boxRuntime: "runc", boxUnavailableReason: "", boxDaemonReason: "",
-    awscEntries, stEntries: [], bundleImports: [], spawnCreds: null,
+    awscEntries, stEntries: [], bundleImports: [], spawnCreds: null, accountsCache: [],
     currentProfile: () => ctx.profile,
     spawnGateInput: () => ({ profile: ctx.profile, metaLoaded: ctx.metaLoaded, boxRuntime: ctx.boxRuntime, boxUnavailableReason: ctx.boxUnavailableReason, boxDaemonReason: ctx.boxDaemonReason, tier: "box" }),
     spawnWhere: () => ({ runtime: "box" }),
@@ -182,6 +182,25 @@ test("renderSpawnReach on the phone asks reachRows for the phone's words and pai
   assert.strictEqual(drawn(phone.reach)[0], "This agent will be able to");
   // The prod connection keeps its PROD tag, which the phone's CSS draws in --danger.
   assert.ok(phone.reach.querySelector(".sr-prod"));
+});
+
+test("renderSpawnReach hands reachRows the profile as it is, the account on screen as `chosen`, and the account list (#384, R-L1)", () => {
+  const acctSel = { value: "default" };
+  const pinned = Object.assign({}, awsProfile, { claude: true, account: "claude-box", box_claude_credential: "yes" });
+  const accounts = [{ name: "claude-box", login_state: "token" }];
+  const p = page({
+    profile: pinned, accountsCache: accounts,
+    $: (id) => (id === "spawn-reach" ? p.reach : id === "spawn-account-row" ? { hidden: false } : id === "spawn-account" ? acctSel : null),
+  });
+  p.ctx.renderSpawnReach();
+  assert.strictEqual(p.calls[0].profile, pinned, "the profile's own pin is untouched");
+  assert.strictEqual(p.calls[0].chosen, "default");
+  assert.strictEqual(p.calls[0].accounts, accounts);
+  const acct = drawn(p.reach)[1].find((r) => r[0] === "Account");
+  assert.strictEqual(acct[1], "default", "pinned profile + default chosen + a secrets token: no guess");
+  acctSel.value = "claude-box";
+  p.ctx.renderSpawnReach();
+  assert.strictEqual(drawn(p.reach)[1].find((r) => r[0] === "Account")[1], "claude-box · setup-token");
 });
 
 test("renderSpawnReach with no profile paints nothing (an empty box, which the phone's :empty rule hides) and does not throw", () => {
