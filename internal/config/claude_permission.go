@@ -3,6 +3,7 @@ package config
 import (
 	"fmt"
 	"sort"
+	"strings"
 )
 
 // Claude Code's permission rules (#342). Generic option code never checks "is
@@ -10,6 +11,7 @@ import (
 const (
 	PermissionModeKey = "permission_mode"
 	BypassMode        = "bypassPermissions"
+	ManualMode        = "manual"
 	CriticalRmKey     = "skip_critical_rm_prompt"
 	CriticalRmEnv     = "CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS"
 	NeedsBypassReason = "needs Permission mode: Bypass"
@@ -37,6 +39,27 @@ func ArgsBypass(args []string) bool {
 		}
 	}
 	return false
+}
+
+// ArgsAskFirst reports whether the last --permission-mode in args (two args or
+// one) is ManualMode: the mode Claude Code will actually run in is the one that
+// asks first. No --permission-mode at all reads as false, since Claude Code
+// would then use whatever mode its settings inherit. Scanning stops at the first
+// "--": what follows is the prompt operand, never a flag.
+func ArgsAskFirst(args []string) bool {
+	last := ""
+	for i, a := range args {
+		if a == "--" {
+			break
+		}
+		switch {
+		case strings.HasPrefix(a, "--permission-mode="):
+			last = strings.TrimPrefix(a, "--permission-mode=")
+		case a == "--permission-mode" && i+1 < len(args):
+			last = args[i+1]
+		}
+	}
+	return last == ManualMode
 }
 
 // IsLegacyBypassDef reports whether d is the older single-bool form of bypass:
@@ -99,6 +122,27 @@ func SupersedeLegacyBypass(defs map[string]OptionDef, opts map[string]any) map[s
 			continue
 		}
 		out[k] = v
+	}
+	return out
+}
+
+// AskFirstOptions returns a copy of opts that makes Claude Code ask before it
+// acts: every legacy bypass bool and the critical-rm option are dropped, and
+// permission_mode is set to ManualMode when that def applies to bin. The input
+// is never changed.
+func AskFirstOptions(defs map[string]OptionDef, bin string, opts map[string]any) map[string]any {
+	out := make(map[string]any, len(opts)+1)
+	for k, v := range opts {
+		if k == CriticalRmKey {
+			continue
+		}
+		if d, ok := defs[k]; ok && IsLegacyBypassDef(d) {
+			continue
+		}
+		out[k] = v
+	}
+	if d, ok := defs[PermissionModeKey]; ok && d.AppliesTo(bin) {
+		out[PermissionModeKey] = ManualMode
 	}
 	return out
 }

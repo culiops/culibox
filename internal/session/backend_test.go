@@ -22,6 +22,7 @@ type fakeBackend struct {
 	attached map[string]*exec.Cmd // attach process per id (so we can crash/kill it)
 	list     []string             // ids returned by List (live sockets)
 	created  []string
+	cwds     []string // the cwd each Create was given
 	killed   []string
 }
 
@@ -32,6 +33,7 @@ func newFakeBackend() *fakeBackend {
 func (f *fakeBackend) Create(id, cwd string, argv, env []string) error {
 	f.mu.Lock()
 	f.created = append(f.created, id)
+	f.cwds = append(f.cwds, cwd)
 	f.alive[id] = true
 	f.mu.Unlock()
 	return nil

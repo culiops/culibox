@@ -333,6 +333,24 @@ func (l *AgentLauncher) SetAccounts(r AccountResolver) {
 	l.mu.Unlock()
 }
 
+// loginDirResolver is optionally implemented by the account resolver:
+// LoginDir is the account's own empty login folder (*account.Store does).
+type loginDirResolver interface {
+	LoginDir(name string) (string, error)
+}
+
+// LoginDir returns the account's login folder from the account resolver, or an
+// error when the resolver has none.
+func (l *AgentLauncher) LoginDir(name string) (string, error) {
+	l.mu.Lock()
+	r := l.accounts
+	l.mu.Unlock()
+	if ld, ok := r.(loginDirResolver); ok {
+		return ld.LoginDir(name)
+	}
+	return "", errors.New("launcher: these accounts have no login folder")
+}
+
 // SetAccountTokenStore installs the store-only resolver behind an account's own
 // pasted token (see acctTokenStore). Call at boot.
 func (l *AgentLauncher) SetAccountTokenStore(r SecretResolver) {
@@ -974,6 +992,9 @@ func (l *AgentLauncher) Build(spec SpawnSpec) ([]string, []string, error) {
 		opts = config.StripBoxOnly(l.optionDefs, opts)
 	}
 	opts = l.claudeGateOptions(cfg, opts)
+	if spec.Login {
+		opts = l.loginAskFirst(cfg, opts)
+	}
 	l.applyOptionEnv(opts, env)
 
 	if !acct.IsDefault { // never let the daemon's own login reach another account
@@ -1047,6 +1068,14 @@ func (l *AgentLauncher) Build(spec SpawnSpec) ([]string, []string, error) {
 	// "--" cannot cover).
 	if p := strings.TrimSpace(spec.Prompt); p != "" {
 		cmd = append(cmd, "--", p)
+	}
+
+	if spec.Login && config.ArgsBypass(cmd) {
+		return nil, nil, fmt.Errorf("%w: profile %q skips permission checks in its arguments, and a login session never does; Log in uses a claude profile without that", ErrAccountConflict, cfg.Name)
+	}
+
+	if spec.Login && l.loginCannotAskFirst(cfg, cmd) {
+		return nil, nil, fmt.Errorf("%w: profile %q cannot start Claude in the asking permission mode (its permission_mode option has no \"manual\" choice), and a login session always asks first", ErrAccountConflict, cfg.Name)
 	}
 
 	argv, err := l.argv(cfg, cmd, env["PATH"], boxed)

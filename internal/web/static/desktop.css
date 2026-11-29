@@ -2769,6 +2769,7 @@
   #spawn > #spawn-account-row { order: 6; }
   #spawn > #spawn-acct-hint:not([hidden]) { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; order: 6; font-size: var(--t-sm); color: var(--fg); }
   #spawn > #spawn-acct-hint code { font-family: var(--font-mono); font-size: var(--t-xs); }
+  #spawn > #spawn-acct-paste:not([hidden]) { display: block; order: 6; }
   #spawn > #spawn-replies-row { order: 7; }
   #spawn > #spawn-warn-row { order: 8; }
   #spawn > #spawn-adv { order: 9; }
@@ -3469,6 +3470,8 @@
   #page-host > #settings-modal.as-page > #accounts > #acct-list { overflow: hidden; border-radius: var(--r-card); background: var(--panel); }
   #page-host > #settings-modal.as-page > #accounts > #acct-list > .acct-row { padding: 14px 16px; border-bottom: 0; }
   #page-host > #settings-modal.as-page > #accounts > #acct-list > .acct-row + .acct-row { border-top: 1px solid var(--line); }
+  /* The token line sits above the actions line on this page (accounts.js): the same 8px as the row's other lines. */
+  #page-host > #settings-modal.as-page > #accounts > #acct-list > .acct-row > .acct-token + .acct-actions { margin-top: 8px; }
   #page-host > #settings-modal.as-page > #about > #about-runtime { display: block; margin: 0; padding: 12px 16px; border-radius: var(--r-card) var(--r-card) 0 0; background: var(--panel); font-size: var(--t-md); line-height: var(--lh-md); color: var(--fg); }
   /* The Box image rows (boximage.js): each group (Box image, For this version, Weekly scan) is one more row of the same
      card, divided like the others; a label column and a value column, lines 4px apart. Digests are machine text
@@ -4473,6 +4476,10 @@
      accent button it is not). Under the helper line of an empty block it is 10px down: `.m2-bc` gap 2 + `.m2-add` margin-top 8 (§B2). */
   #page-host > #settings-modal.as-page #pfv .pfv-add { display: block; width: fit-content; margin-top: 12px; padding: 0; border-radius: 0; font: 400 var(--t-sm)/var(--lh-sm) var(--font-ui); }
   #page-host > #settings-modal.as-page #pfv .pfv-sub + .pfv-add { margin-top: 10px; }
+  /* Paste a setup-token (the Agent block with no Claude token for a box): the same link as + Add, and the slot the paste form opens in. */
+  #page-host > #settings-modal.as-page #pfv .pfv-token { display: block; width: fit-content; margin-top: 10px; padding: 0; border-radius: 0; font: 400 var(--t-sm)/var(--lh-sm) var(--font-ui); }
+  #page-host > #settings-modal.as-page #pfv .pfv-token-slot { margin-top: 8px; max-width: 460px; }
+  #page-host > #settings-modal.as-page #pfv .pfv-token-slot:empty { display: none; }
 
   /* Branches that did not come home: today's amber chip and rows (the old list and form). */
   /* #346: the profile page's "N files flagged for your review" link, in the warning tone. */
@@ -4866,6 +4873,10 @@
   #page-host > #settings-modal.as-page > #cred-drawer > #cred-drawer-body .storecreate .btn { justify-self: start; height: 32px; padding: 0 12px; border: 0; }
   /* Create the encrypted store is a secondary here: the foot's Save is the view's primary. */
   #page-host > #settings-modal.as-page > #cred-drawer > #cred-drawer-body .storecreate .btn:where(:not(.pri)) { background: var(--line); color: var(--fg); font-weight: 500; }
+  /* The token paste's store form (boxlogin.js) wears the same card wherever it opens: the drawer's rules above are scoped to the drawer. */
+  .boxlogin .storecreate { margin-top: 8px; padding: 14px; border: 0; border-radius: var(--r-card); background: var(--raise); }
+  .boxlogin .storecreate .btn { height: 32px; padding: 0 12px; border: 0; }
+  .boxlogin .storecreate .btn:where(:not(.pri)) { background: var(--line); color: var(--fg); font-weight: 500; }
   /* The foot's buttons are the kit footer's (named in the .dft .btn rule above: 28px, 0 12px, --t-md, 500). What stays here is the
      drawer's own look for Cancel: no fill until hovered. */
   #page-host > #settings-modal.as-page > #cred-drawer > #cred-drawer-foot > .btn:nth-last-child(2):where(:not(.pri)) { background: transparent; }

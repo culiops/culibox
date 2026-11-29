@@ -214,17 +214,58 @@ test("app.js spawnSession asks BEFORE the POST: Keep editing starts nothing and 
   assert.deepStrictEqual([posts, created, made, t.w.asked], [["/api/sessions"], ["s9"], ["s9"], 1]);
 });
 
-test("accounts.js acctLogin does not claim a login session started when the spawn was held", async () => {
-  const log = [];
+test("accounts.js acctLogin asks first in the Host card's words; Cancel starts nothing", async () => {
+  const log = [], asked = [], spawned = [];
+  const acct = require("../static/accounts.js");
   const t = world([["accounts.js", "acctLogin"]], {
     setAcctErr: (m) => { if (m) log.push("err:" + m); }, setAcctNote() {}, acctLoginProfile: () => ({ name: "claude" }), profiles: [], spawnPayload: (x) => x,
+    ACCT_LOGIN_CONFIRM: acct.ACCT_LOGIN_CONFIRM, ACCT_LOGIN_TOAST: acct.ACCT_LOGIN_TOAST,
+    askConfirm: (o) => { asked.push(o); return Promise.resolve(false); },
+    spawnSession: (req, o) => { spawned.push([req, o]); return Promise.resolve({ id: "s1" }); },
+    closeDialog: (id) => log.push("close:" + id), showToast: (m) => log.push("toast:" + m),
+  });
+  await t.box.acctLogin("work");
+  assert.deepStrictEqual([log, spawned.length], [[], 0]);
+  assert.strictEqual(asked[0].title, "Log in on this machine?");
+  assert.strictEqual(asked[0].confirmLabel, "Start on this machine");
+  assert.strictEqual(asked[0].focusCancel, true);
+  assert.ok(asked[0].body.includes("your whole account, every file, key and network this machine has"));
+  t.box.askConfirm = () => Promise.resolve(true);
+  await t.box.acctLogin("work");
+  assert.deepStrictEqual({ ...spawned[0][1] }, { toast: false, record: false }); // spread: the vm realm has its own Object.prototype
+  assert.strictEqual(spawned[0][0].cwd, "", "the folder is left to the server");
+  assert.deepStrictEqual(log, ["close:settings-modal", "toast:Run /login in the new session, then end it."]);
+});
+
+test("accounts.js acctLogin does not claim a login session started when the spawn was held", async () => {
+  const log = [];
+  const acct = require("../static/accounts.js");
+  const t = world([["accounts.js", "acctLogin"]], {
+    setAcctErr: (m) => { if (m) log.push("err:" + m); }, setAcctNote() {}, acctLoginProfile: () => ({ name: "claude" }), profiles: [], spawnPayload: (x) => x,
+    ACCT_LOGIN_CONFIRM: acct.ACCT_LOGIN_CONFIRM, ACCT_LOGIN_TOAST: acct.ACCT_LOGIN_TOAST, askConfirm: () => Promise.resolve(true),
     spawnSession: () => Promise.resolve(null), closeDialog: (id) => log.push("close:" + id), showToast: (m) => log.push("toast:" + m),
   });
   await t.box.acctLogin("work");
   assert.deepStrictEqual(log, [], "no 'Run /login' toast and no Settings close for a session that never started");
-  t.box.spawnSession = () => Promise.resolve({ id: "s1" });
-  await t.box.acctLogin("work");
-  assert.deepStrictEqual(log, ["close:settings-modal", "toast:Run /login in the new session"]);
+});
+
+test("app.js spawnSession with record:false writes no last spawn, recent folder, recent profile or remembered choice", async () => {
+  const writes = [];
+  let recent = 0;
+  const t = world([["app.js", "spawnSession"]], {
+    api: () => Promise.resolve({ id: "s9", name: "n" }),
+    LAST_SPAWN_KEY: "last", RECENT_WS_KEY: "recent", SPAWN_CHOICES_KEY: "choices",
+    localStorage: { setItem: (k, v) => writes.push(k), getItem: () => null },
+    deskStorage: () => ({}), writeRecent: () => { recent++; }, readRecent: () => [], pushRecentProfile: () => [],
+    loadRecentWorkspaces: () => [], wsRecentsPush: () => ["/w"], drawerDesktop: () => true, profiles: [{ name: "claude", options: [] }],
+    enumOwnsLegacyBypass: () => false, spawnChoicesRead: () => ({}), spawnChoicesRecord: () => ({}),
+    refreshSessions: () => Promise.resolve(), openTerminal() {},
+  });
+  const req = { agent: "claude", cwd: "/w", options: {} };
+  await t.box.spawnSession(req, { toast: false, record: false, remember: true });
+  assert.deepStrictEqual([writes, recent], [[], 0]);
+  await t.box.spawnSession(req, { toast: false, remember: true });
+  assert.deepStrictEqual([writes, recent], [["last", "choices", "recent"], 1]);
 });
 
 // --- palette.js ------------------------------------------------------------------------------------------------

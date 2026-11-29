@@ -775,7 +775,7 @@ test("copy list names every binding in read-view words", () => {
   assert.deepStrictEqual(item("reachable").rows.map(strip), block("reachable").rows.map(strip));
   assert.deepStrictEqual(item("reachable").rows.map((r) => r.name), ["/home/you/other-repo/docs", "CLAUDE.md imports", "api.example.com", "*.example.org"]);
   // The agent line and the network sentence are the read view's.
-  assert.deepStrictEqual(item("agent").lines, ["Claude Code with claude-opus-5-5, high effort", "Signs in with the default Claude login (~/.claude)"]);
+  assert.deepStrictEqual(item("agent").lines, ["Claude Code with claude-opus-5-5, high effort", "Signs in on Host with your Claude login (~/.claude)."]);
   assert.deepStrictEqual(item("network").lines, block("network").lines);
   // Advanced is a count: "None set", or how many and what.
   assert.deepStrictEqual(item("advanced").lines, ["None set"]);

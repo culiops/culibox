@@ -6315,6 +6315,7 @@ function spawnWsCheckBlock() { return spawnWsCheckOn() ? wsCheckBlock(spawnWsChe
 function setSpawnWsCheck(check) {
   spawnWsCheck = check;
   renderTierPick(); // a git folder turns Box · in place off and the clone card into the conversion (the check carries git_repo)
+  paintSpawnAcctHint(); // the account line reads the card that call just pre-selected (spawnWhere)
   paintSpawnWsCheck();
   syncSpawnGate();
 }
@@ -6412,6 +6413,7 @@ function getCwd() { return spawnWsPicker ? spawnWsPicker.value() : ""; }
 // unboxable-workspace warning never lag behind what will actually be spawned.
 function onSpawnCwdChanged() {
   renderTierPick(); // the cards name the workspace, and a clone profile's pre-selection follows it
+  paintSpawnAcctHint(); // the account line reads the card that call just pre-selected (spawnWhere)
   hideSpawnNotShared();
   updateTierExplain();
   updateRuntimeWarning();
@@ -6511,33 +6513,37 @@ async function spawnSession(req, opts) {
     body: JSON.stringify(req),
   });
   if (opts.onCreated) opts.onCreated(s);
-  // Read before the last spawn is rewritten: an empty recents list falls back to the previous last folder. A convenience:
-  // nothing here may stop the session from opening.
-  let recents = null;
-  try { recents = wsRecentsPush(loadRecentWorkspaces(), req.cwd || ""); } catch (_) {}
-  try {
-    localStorage.setItem(LAST_SPAWN_KEY, JSON.stringify({ agent: req.agent, cwd: req.cwd || "" }));
-  } catch (_) {}
-  // The New session dialog also remembers this profile's model, effort and account (U2), on the desktop only (the phone keeps
-  // today's behaviour). Its own try: a full storage must not cost the writes around it, nor the session.
-  if (opts.remember === true && drawerDesktop()) {
+  // opts.record === false: this start is no "successful start" (a host login in an account's own folder): it writes no last
+  // spawn, recent folder, recent profile or remembered choice, so nothing that reads those (New session defaults, Welcome) sees it.
+  if (opts.record !== false) {
+    // Read before the last spawn is rewritten: an empty recents list falls back to the previous last folder. A convenience:
+    // nothing here may stop the session from opening.
+    let recents = null;
+    try { recents = wsRecentsPush(loadRecentWorkspaces(), req.cwd || ""); } catch (_) {}
     try {
-      // A legacy bypass bool the Permission mode control owns (Bypass in its older form) is never recorded: the mode is the
-      // control the user sees, so one start carries one note for it, not two.
-      const prof = profiles.find((x) => x.name === req.agent);
-      const kept = Object.assign({}, req.options || {});
-      if (prof && enumOwnsLegacyBypass(prof.options, prof.bin)) {
-        for (const o of prof.options) if (o && o.bypass === true) delete kept[o.key];
-      }
-      const store = spawnChoicesRecord(spawnChoicesRead(localStorage.getItem(SPAWN_CHOICES_KEY)), req.agent, kept, req.account || "", Date.now());
-      localStorage.setItem(SPAWN_CHOICES_KEY, JSON.stringify(store));
+      localStorage.setItem(LAST_SPAWN_KEY, JSON.stringify({ agent: req.agent, cwd: req.cwd || "" }));
     } catch (_) {}
-  }
-  // Its own try: a full storage must not cost the last-spawn write above.
-  if (recents) try { localStorage.setItem(RECENT_WS_KEY, JSON.stringify({ v: 1, paths: recents })); } catch (_) {}
-  {
-    const st = deskStorage();
-    writeRecent(st, pushRecentProfile(readRecent(st), req.agent));
+    // The New session dialog also remembers this profile's model, effort and account (U2), on the desktop only (the phone keeps
+    // today's behaviour). Its own try: a full storage must not cost the writes around it, nor the session.
+    if (opts.remember === true && drawerDesktop()) {
+      try {
+        // A legacy bypass bool the Permission mode control owns (Bypass in its older form) is never recorded: the mode is the
+        // control the user sees, so one start carries one note for it, not two.
+        const prof = profiles.find((x) => x.name === req.agent);
+        const kept = Object.assign({}, req.options || {});
+        if (prof && enumOwnsLegacyBypass(prof.options, prof.bin)) {
+          for (const o of prof.options) if (o && o.bypass === true) delete kept[o.key];
+        }
+        const store = spawnChoicesRecord(spawnChoicesRead(localStorage.getItem(SPAWN_CHOICES_KEY)), req.agent, kept, req.account || "", Date.now());
+        localStorage.setItem(SPAWN_CHOICES_KEY, JSON.stringify(store));
+      } catch (_) {}
+    }
+    // Its own try: a full storage must not cost the last-spawn write above.
+    if (recents) try { localStorage.setItem(RECENT_WS_KEY, JSON.stringify({ v: 1, paths: recents })); } catch (_) {}
+    {
+      const st = deskStorage();
+      writeRecent(st, pushRecentProfile(readRecent(st), req.agent));
+    }
   }
   await refreshSessions();
   // A Start that added a root: the page learns it before the pane opens, so the new session's Files dock follows its folder.
@@ -6610,8 +6616,9 @@ function syncSpawnAccount(prefillAccount) {
   fetchAccounts().then(() => {
     if (acctChoices(accountsCache, "").join(",") === before) {
       // Same names, so the select stays; but a login_state can have changed (the store locked or unlocked since the last fetch),
-      // and the account hint reads it.
+      // and the account hint and the reach box's Account row read it.
       paintSpawnAcctHint();
+      renderSpawnReach();
       return;
     }
     paintSpawnAccount($("spawn-account-row").hidden ? prefillAccount : $("spawn-account").value);
@@ -6626,6 +6633,7 @@ function paintSpawnAccount(prefillAccount) {
     row.hidden = true;
     sel.replaceChildren();
     paintSpawnAcctHint(); // one account only: the hint can still say `default` has no login, with Settings as the way out
+    renderSpawnReach();
     return;
   }
   const lims = acctLimitsMap(lastRateLimits);
@@ -6642,17 +6650,31 @@ function paintSpawnAccount(prefillAccount) {
   paintSpawnAcctHint();
 }
 
-// paintSpawnAcctHint: the hint under the account row (spawnAcctHint decides it): the store is locked, or `default` has no login
-// inside a box. Desktop only, and drawn from what the dialog shows now: the account the select holds (else the profile's own) and
-// the card picked. It does nothing for the account it is about once `Use: <name>` switches it.
+// spawnAcctPasteClose: empties and hides the token paste host. A half-typed token is only ever in that form's password field, so
+// this is what makes sure it never outlives the line (paintSpawnAcctHint) or the dialog (openSpawnDialog).
+function spawnAcctPasteClose() {
+  const paste = $("spawn-acct-paste");
+  if (!paste) return;
+  paste.replaceChildren();
+  paste.hidden = true;
+}
+
+// paintSpawnAcctHint: the hint under the account row (spawnAcctHint decides it): the store is locked, or the account a box would use
+// has no Claude token. Desktop only, and drawn from what the dialog shows now: the account the select holds (else the profile's own)
+// and the card picked. It does nothing for the account it is about once `Use: <name>` switches it. The no-token line can open the
+// token paste in #spawn-acct-paste; that form is left alone by a repaint that still draws the line (the accounts fetch landing, Use
+// pressed for no change) and goes with the line when it goes.
 function paintSpawnAcctHint() {
   const el = $("spawn-acct-hint");
   if (!el) return;
+  const paste = $("spawn-acct-paste");
+  const closePaste = spawnAcctPasteClose;
   const prof = currentProfile() || {};
   const chosen = $("spawn-account-row").hidden ? (prof.account || "default") : ($("spawn-account").value || "default");
   const h = drawerDesktop() ? spawnAcctHint({ profile: prof, chosen, accounts: accountsCache, where: spawnWhere() }) : null;
   el.replaceChildren();
   el.hidden = h === null;
+  if (h === null || h.kind !== "nologin") closePaste();
   if (h === null) return;
   const link = (text, fn) => {
     const b = document.createElement("button");
@@ -6668,23 +6690,38 @@ function paintSpawnAcctHint() {
     el.append(t, link("Unlock", () => showSpawnUnlock(h.text, { retry: false })));
     return;
   }
+  // The account and the sentence are ONE flex item (the line is a wrapping flex row), so the name does not sit alone on its own line.
   const code = document.createElement("code");
-  code.textContent = "default";
-  el.append(code, document.createTextNode(" has no login inside a box."));
-  for (const name of h.uses) {
+  code.textContent = h.account;
+  const said = document.createElement("span");
+  said.append(code, document.createTextNode(" has no Claude token for boxes. A box will ask you to log in, and that login stays only in that box."));
+  el.append(said);
+  const btn = (text, fn) => {
     const b = document.createElement("button");
     b.type = "button";
     b.className = "btn btn-sm";
-    b.textContent = "Use: " + name;
-    b.onclick = () => {
+    b.textContent = text;
+    b.onclick = fn;
+    return b;
+  };
+  for (const name of h.uses) {
+    el.append(btn("Use: " + name, () => {
       $("spawn-account").value = name;
       syncSpawnPreview();
       paintSpawnAcctHint();
-    };
-    el.append(b);
+    }));
   }
-  // No token account to switch to: Settings is the way to make one. The dialog closes as its own data-close buttons do.
-  if (h.uses.length === 0) el.append(link("Settings \u2192 Agent accounts", () => { closeDialogFromUI("spawn-modal"); openSettings("accounts"); }));
+  if (!paste) return;
+  // The component makes (or reuses) claude-box and stores the token; no rememberFor, because Start remembers the account (below).
+  // Saved: fetch the accounts and repaint the select on the new account, which ends this line and so closes the form.
+  el.append(btn("Paste a setup-token", () => {
+    if (!paste.hidden) return; // already open: a second click must not wipe what was typed
+    paste.hidden = false;
+    boxLoginMount(paste, {
+      onSaved: async (name) => { await fetchAccounts(); paintSpawnAccount(name); },
+      onCancel: closePaste,
+    });
+  }));
 }
 
 // syncSpawnExtras shows the first-message field and the replies toggle only
@@ -6856,6 +6893,7 @@ async function openSpawnDialog(preselectAgent, prefill) {
   } finally {
     spawnOpening = false;
   }
+  spawnAcctPasteClose(); // an unsaved token never survives close and reopen: the paste form starts empty and hidden
   const last = loadLastSpawn();
   // An explicit profile (palette, Start, Duplicate) is honoured as asked; the
   // default pick is the last used, never the quick-shell profile.

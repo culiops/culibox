@@ -327,7 +327,9 @@ function renderSpawnReach() {
   const acct = !$("spawn-account-row").hidden ? $("spawn-account").value : "";
   const w = spawnWhere(); // clone is the card's: false drops the copy's rows, true adds Work home, absent (the phone) is the profile's
   const rows = reachRows({
-    profile: acct ? Object.assign({}, p, { account: acct }) : p,
+    profile: p,
+    chosen: acct, // the account on screen names the row; the profile keeps its own pin for what the login rule can know (#384)
+    accounts: accountsCache,
     tier: spawnCurrentTier(),
     clone: w.clone,
     cwd: shortPath(spawnCwdFor(w)),
