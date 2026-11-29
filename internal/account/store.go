@@ -117,7 +117,13 @@ func (s *Store) LoginDir(name string) (string, error) {
 	if _, ok := s.byName[name]; !ok {
 		return "", fmt.Errorf("%w %q", ErrUnknown, name)
 	}
-	rel := filepath.Join(accountsDir, name, "login")
+	acctRel := filepath.Join(accountsDir, name)
+	if fi, err := s.root.Lstat(acctRel); err == nil && !fi.IsDir() {
+		return "", fmt.Errorf("account %q: %s is not a plain folder", name, s.Root(name))
+	} else if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return "", err
+	}
+	rel := filepath.Join(acctRel, "login")
 	if err := s.root.MkdirAll(rel, 0o700); err != nil {
 		return "", err
 	}

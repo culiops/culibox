@@ -235,6 +235,48 @@ func TestLoginDir_Refusals(t *testing.T) {
 			t.Fatalf("the link was replaced: %v %v", fi, err)
 		}
 	})
+	// os.Root follows a relative link that stays inside the data root (an
+	// absolute one always counts as escaping), so these two links are the case
+	// only LoginDir's own Lstat checks stop.
+	t.Run("symlink to a folder inside the data root", func(t *testing.T) {
+		s, login := newWork(t)
+		other := filepath.Join(filepath.Dir(filepath.Dir(login)), "other")
+		if err := os.MkdirAll(other, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(filepath.Join("..", "other"), login); err != nil {
+			t.Fatal(err)
+		}
+		if dir, err := s.LoginDir("work"); err == nil {
+			t.Fatalf("LoginDir through an in-root symlink = %q, nil; want an error", dir)
+		}
+		if ents, _ := os.ReadDir(other); len(ents) != 0 {
+			t.Fatalf("the link target was touched: %v", ents)
+		}
+		if fi, err := os.Lstat(login); err != nil || fi.Mode()&os.ModeSymlink == 0 {
+			t.Fatalf("the link was replaced: %v %v", fi, err)
+		}
+	})
+	t.Run("account folder is a symlink inside the data root", func(t *testing.T) {
+		s, login := newWork(t)
+		acct := filepath.Dir(login)
+		other := filepath.Join(filepath.Dir(acct), "other")
+		if err := os.MkdirAll(other, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.RemoveAll(acct); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink("other", acct); err != nil {
+			t.Fatal(err)
+		}
+		if dir, err := s.LoginDir("work"); err == nil {
+			t.Fatalf("LoginDir under a linked account folder = %q, nil; want an error", dir)
+		}
+		if ents, _ := os.ReadDir(other); len(ents) != 0 {
+			t.Fatalf("the link target was touched: %v", ents)
+		}
+	})
 	t.Run("regular file", func(t *testing.T) {
 		s, login := newWork(t)
 		if err := os.WriteFile(login, []byte("x"), 0o600); err != nil {
