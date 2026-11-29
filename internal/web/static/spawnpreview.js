@@ -89,31 +89,38 @@ function spawnNeedsBox(p) {
 //   o.boxRuntime /api/meta box_runtime; "" = no box layer
 //   o.boxUnavailableReason /api/meta box_unavailable_reason, o.boxDaemonReason box_daemon_reason (#154): a layer exists but its daemon
 //                cannot be used right now
+//   o.boxNextStep /api/meta box_next_step (absent or "" on an older server or when there is nothing to do): the sentence for what to do
+//                now. It is `more` for a refused profile (no layer, or a daemon down for one of the two named reasons), in place of the
+//                "can't start until" tail; shown as it comes, backticks and all. o.boxInstallUrl box_install_url: a link, Linux only.
 //   o.tier       the Containment seg's value ("box", "host", "" while the seg is hidden)
-// -> {show, tone: "error" | "quiet" | "", line, more, blocked, noLayer, text}; text is line and more as one sentence when blocked,
-// the words a blocked Spawn shows. The sentences are the profile page's (profileview.js), so the two pages cannot disagree.
+// -> {show, tone: "error" | "quiet" | "", line, more, blocked, noLayer, text, link}; text is line and more as one sentence when blocked,
+// the words a blocked Spawn shows. link is the install page ("" unless there is no layer and the server gave a next step too). The sentences are the profile page's (profileview.js), so the two pages cannot disagree.
 //   no layer, the profile needs a box: blocked, red.   no layer, it does not: the reason only, quiet (it runs on this machine).
 //   layer, daemon down, the box tier on screen: blocked for the two named reasons, a warning for any other.
 function spawnBoxGate(o) {
   const x = o || {};
-  const none = { show: false, tone: "", line: "", more: "", blocked: false, noLayer: false, text: "" };
+  const none = { show: false, tone: "", line: "", more: "", blocked: false, noLayer: false, text: "", link: "" };
   const p = x.profile;
   if (x.metaLoaded !== true || !p || typeof p !== "object") return none;
   const withText = (g) => Object.assign(g, { text: g.blocked ? g.line + " " + g.more : "" });
   if (x.boxRuntime === "") {
     const refused = spawnNeedsBox(p);
-    const u = spawnDep("pfvUnavailable", "./profileview.js")(x.boxUnavailableReason, refused);
+    const next = typeof x.boxNextStep === "string" ? x.boxNextStep.trim() : "";
+    const u = spawnDep("pfvUnavailable", "./profileview.js")(x.boxUnavailableReason, refused, next);
     // A profile that names host says nothing more, as on its page: the reason alone.
     const more = refused || p.runtime_asked !== "host" ? u.consequence : "";
-    return withText({ show: true, tone: refused ? "error" : "quiet", line: u.line, more, blocked: refused, noLayer: true });
+    // The install link rides only with the server's next step (a macOS server sends none), so without one the gate is today's.
+    const url = typeof x.boxInstallUrl === "string" ? x.boxInstallUrl.trim() : "";
+    return withText({ show: true, tone: refused ? "error" : "quiet", line: u.line, more, blocked: refused, noLayer: true, link: next ? url : "" });
   }
   const daemon = typeof x.boxDaemonReason === "string" ? x.boxDaemonReason.trim() : "";
   if (daemon && x.tier !== "host") {
     const refuses = spawnDep("pfvDaemonRefuses", "./profileview.js")(daemon);
+    const step = refuses && typeof x.boxNextStep === "string" ? x.boxNextStep.trim() : "";
     return withText({
       show: true, tone: "error", line: "Boxes can't start right now: " + daemon + ".",
-      more: refuses ? "Sessions with this profile can't start until that is fixed." : "Sessions with this profile may fail to start.",
-      blocked: refuses, noLayer: false,
+      more: refuses ? step || "Sessions with this profile can't start until that is fixed." : "Sessions with this profile may fail to start.",
+      blocked: refuses, noLayer: false, link: "",
     });
   }
   return none;
@@ -132,16 +139,20 @@ function spawnReachNeedsBox(reason) {
 // spawnBoxRefusalLine: the dialog's error line for the server's containment refusal (code box_unavailable). The sentence most such
 // refusals carry names the remedy and is shown as it is; the one for a missing box layer talks about "runtime", "tier" and the boot log,
 // so while the page knows why boxes are unavailable it says that in the profile page's words instead.
-//   o.message the server's sentence; the rest as spawnBoxGate's
+//   o.message the server's sentence; the rest as spawnBoxGate's (boxNextStep ends the line when the server gave one)
 function spawnBoxRefusalLine(o) {
   const x = o || {};
   if (x.metaLoaded === true && x.boxRuntime === "") {
-    const u = spawnDep("pfvUnavailable", "./profileview.js")(x.boxUnavailableReason, true);
+    const next = typeof x.boxNextStep === "string" ? x.boxNextStep.trim() : "";
+    const u = spawnDep("pfvUnavailable", "./profileview.js")(x.boxUnavailableReason, true, next);
     return u.line + " " + u.consequence;
   }
   const daemon = typeof x.boxDaemonReason === "string" ? x.boxDaemonReason.trim() : "";
   // Only for the two reasons the layer refuses for: the doctor pointer is vaguer than the server's own sentence, which is kept.
-  if (x.metaLoaded === true && x.boxRuntime && daemon && spawnDep("pfvDaemonRefuses", "./profileview.js")(daemon)) return "Boxes can't start right now: " + daemon + ".";
+  if (x.metaLoaded === true && x.boxRuntime && daemon && spawnDep("pfvDaemonRefuses", "./profileview.js")(daemon)) {
+    const step = typeof x.boxNextStep === "string" ? x.boxNextStep.trim() : "";
+    return "Boxes can't start right now: " + daemon + "." + (step ? " " + step : "");
+  }
   return String(x.message == null ? "" : x.message);
 }
 

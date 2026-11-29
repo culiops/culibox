@@ -8049,3 +8049,8 @@ test("merge switch: while disabled the label is dimmed too (pfv-off), and the re
   assert.strictEqual(lab().classList.contains("pfv-off"), false);
   assert.strictEqual(lab().title, "");
 });
+
+test("pfvInputs passes the page's next step to the read view", () => {
+  const src = fs.readFileSync(path.join(STATIC, "profilepage.js"), "utf8");
+  assert.match(src, /function pfvInputs\(\)[\s\S]*?boxNextStep: typeof boxNextStep === "string" \? boxNextStep : ""/);
+});

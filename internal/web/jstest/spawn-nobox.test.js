@@ -63,7 +63,7 @@ test("gate, no box layer: a profile that does not need one is not blocked and th
 });
 
 test("gate: says nothing before /api/meta answers, with no profile, or with boxes working", () => {
-  const none = { show: false, tone: "", line: "", more: "", blocked: false, noLayer: false, text: "" };
+  const none = { show: false, tone: "", line: "", more: "", blocked: false, noLayer: false, text: "", link: "" };
   assert.deepStrictEqual(spawnBoxGate({ ...NONE, metaLoaded: false, profile: boxProfile, tier: "" }), none);
   assert.deepStrictEqual(spawnBoxGate({ ...NONE, profile: null, tier: "" }), none);
   assert.deepStrictEqual(spawnBoxGate({ metaLoaded: true, boxRuntime: "runc", boxUnavailableReason: "", boxDaemonReason: "", profile: boxProfile, tier: "box" }), none);
@@ -148,7 +148,7 @@ function dialog(over) {
   const els = { "spawn-nobox": nobox, "spawn-err": err, "spawn-go": go };
   const ctx = vm.createContext({
     document: { createElement: mk }, console,
-    metaLoaded: true, boxRuntime: "", boxUnavailableReason: "Docker is not installed", boxDaemonReason: "", spawnBusy: false, spawnGateErr: "",
+    metaLoaded: true, boxRuntime: "", boxUnavailableReason: "Docker is not installed", boxDaemonReason: "", boxNextStep: "", boxInstallUrl: "", spawnBusy: false, spawnGateErr: "",
     desktop: true, profile: boxProfile, tier: "",
     drawerDesktop: () => ctx.desktop,
     currentProfile: () => ctx.profile,
@@ -282,7 +282,8 @@ test("opening the dialog re-reads the box fields of /api/meta, in parallel with 
   assert.ok(start > 0 && start < profiles && profiles < join && join < open.indexOf("syncRuntimeField()"), "started first, joined before the tier and the gate are derived");
   const fn = fnSource(APP, "refreshBoxMeta");
   assert.match(fn, /deadlineSignal\(5000\)/, "a stalled answer must not hang the open");
-  for (const k of ["box_runtime", "box_unavailable_reason", "box_daemon_reason"]) assert.ok(fn.includes("meta." + k), k);
+  assert.match(fn, /applyBoxMeta\(meta\)/, "the box fields are set by the one shared reader");
+  for (const k of ["box_runtime", "box_unavailable_reason", "box_daemon_reason", "box_next_step", "box_install_url"]) assert.ok(fnSource(APP, "applyBoxMeta").includes("m." + k), k);
   assert.match(fn, /catch \(_\) \{/, "a failed read keeps what the page has");
   assert.match(fn, /if \(!metaLoaded\) return;/, "before the page's own first read there is nothing to refresh");
   assert.ok(!/metaLoaded\s*=/.test(fn), "it never marks the meta loaded, which would claim fields it did not read");
@@ -295,4 +296,72 @@ test("Docker back since the dialog opened: the same profile is no longer blocked
   ctx.boxDaemonReason = ""; // what refreshBoxMeta stores once /api/meta says it is healthy
   assert.strictEqual(ctx.syncSpawnGate().blocked, false, "so the request is sent");
   assert.strictEqual(go.attrs["aria-disabled"], undefined);
+});
+
+const NEXT = "Docker was not found when CuliBox started. Install Docker Engine, run `culibox box setup`, then restart CuliBox: stop culibox serve (Ctrl+C) and start it again.";
+const DNEXT = "Start the Docker service (for example `sudo systemctl start docker`).";
+const URL = "https://docs.docker.com/engine/install/";
+test("next step: every Docker sentence uses it when the server sends one, and today's tail when it does not", () => {
+  // no layer, refused profile
+  const g = spawnBoxGate({ ...NONE, profile: boxProfile, tier: "", boxNextStep: NEXT, boxInstallUrl: URL });
+  assert.strictEqual(g.line, "Boxes are unavailable on this machine: Docker is not installed.");
+  assert.strictEqual(g.more, NEXT);
+  assert.strictEqual(g.text, g.line + " " + NEXT);
+  assert.strictEqual(g.link, URL);
+  const old = spawnBoxGate({ ...NONE, profile: boxProfile, tier: "" });
+  assert.strictEqual(old.more, "Sessions with this profile can't start until Docker is installed.");
+  assert.strictEqual(old.link, "", "no link without the server's next step (Welcome keeps its own fallback link)");
+  for (const absent of [undefined, ""]) assert.strictEqual(spawnBoxGate({ ...NONE, profile: boxProfile, tier: "", boxNextStep: absent }).more, old.more);
+  assert.strictEqual(spawnBoxGate({ ...NONE, profile: boxProfile, tier: "", boxNextStep: NEXT, boxInstallUrl: "" }).link, "", "macOS: no link");
+  // a profile that does not need a box: today's quiet consequence, never the next step
+  assert.strictEqual(spawnBoxGate({ ...NONE, profile: plainProfile, tier: "", boxNextStep: NEXT }).more, spawnBoxGate({ ...NONE, profile: plainProfile, tier: "" }).more);
+  // daemon down
+  const d = { metaLoaded: true, boxRuntime: "runc", boxDaemonReason: "Docker is not running", profile: boxProfile, tier: "box" };
+  assert.strictEqual(spawnBoxGate({ ...d, boxNextStep: DNEXT }).more, DNEXT);
+  assert.strictEqual(spawnBoxGate(d).more, "Sessions with this profile can't start until that is fixed.");
+  // desktop refusal line
+  assert.strictEqual(spawnBoxRefusalLine({ ...NONE, message: "x", boxNextStep: NEXT }), "Boxes are unavailable on this machine: Docker is not installed. " + NEXT);
+  assert.strictEqual(spawnBoxRefusalLine({ ...d, message: "x", boxNextStep: DNEXT }), "Boxes can't start right now: Docker is not running. " + DNEXT);
+  assert.strictEqual(spawnBoxRefusalLine({ ...d, message: "x" }), "Boxes can't start right now: Docker is not running.", "today's line without it");
+  // no "undefined", no double space, anywhere
+  for (const s of [g.text, old.text, spawnBoxRefusalLine({ ...NONE, message: "x" })]) assert.ok(!/undefined|  /.test(s), s);
+});
+test("the four short reasons are still matched word for word (batch B contract 4)", () => {
+  for (const r of ["Docker is not installed", "colima is not installed"]) assert.match(spawnBoxGate({ ...NONE, boxUnavailableReason: r, profile: boxProfile, tier: "" }).line, new RegExp(r));
+  for (const r of ["Docker is not running", "no permission to use Docker"]) assert.strictEqual(spawnBoxGate({ metaLoaded: true, boxRuntime: "runc", boxDaemonReason: r, profile: boxProfile, tier: "box" }).blocked, true, r);
+});
+test("syncSpawnGate draws the install link when the gate has one, as a link that opens a new tab", () => {
+  const { ctx, nobox } = dialog({ boxNextStep: NEXT, boxInstallUrl: URL });
+  ctx.syncSpawnGate();
+  const a = nobox.children.find((n) => n.tag === "a");
+  assert.ok(a && a.href === URL && a.target === "_blank" && a.rel === "noopener noreferrer" && a.textContent === "How to install Docker");
+  assert.strictEqual(a.className, "link nb-link");
+  assert.strictEqual(nobox.children[1].textContent, NEXT, "the next step is the second line, as text");
+  const { ctx: c2, nobox: n2 } = dialog({});
+  c2.syncSpawnGate();
+  assert.ok(!n2.children.some((n) => n.tag === "a"), "no link without the server's next step");
+});
+test("source: New session and the profile page hand the page's next step to the pure functions", () => {
+  assert.match(read("spawnpanel.js"), /function spawnGateInput\(\) \{[\s\S]*?boxNextStep, boxInstallUrl/);
+  const app = read("app.js");
+  assert.ok(!/boxNextStep: ""/.test(app), "Task 2's placeholder is gone");
+  assert.match(app, /function applyBoxMeta\(/);
+  // the three readers and the 30 s tick share it; none sets a box field on its own any more
+  assert.strictEqual((app.match(/applyBoxMeta\(/g) || []).length, 5, "definition, refreshBoxMeta, currentShellProfile, initEnv, the tick");
+  assert.ok(!/boxDaemonReason = (\(meta|meta)/.test(app));
+  assert.match(app, /applyBoxMeta\(m\); refreshEmptyState\(\);/);
+  const spawnErr = app.match(/spawnBoxRefusalLine\(\{[^}]*\}\)/g) || [];
+  assert.ok(spawnErr.length >= 2 && spawnErr.every((c) => /boxNextStep/.test(c)), "restart's toast and the dialog's line both pass it");
+});
+
+test("applyBoxMeta sets all five box globals from one answer, and a missing key reads as empty", () => {
+  const ctx = vm.createContext({ boxRuntime: "x", boxUnavailableReason: "x", boxDaemonReason: "x", boxNextStep: "x", boxInstallUrl: "x" });
+  vm.runInContext(fnSource(APP, "applyBoxMeta") + "\nthis.apply = applyBoxMeta;", ctx);
+  const read5 = () => [ctx.boxRuntime, ctx.boxUnavailableReason, ctx.boxDaemonReason, ctx.boxNextStep, ctx.boxInstallUrl];
+  ctx.apply({ box_runtime: "", box_unavailable_reason: "Docker is not installed", box_next_step: NEXT, box_install_url: URL });
+  assert.deepStrictEqual(read5(), ["", "Docker is not installed", "", NEXT, URL]);
+  ctx.apply({ box_runtime: "runc" }); // B sends the two keys ABSENT when there is nothing to say
+  assert.deepStrictEqual(read5(), ["runc", "", "", "", ""]);
+  ctx.apply(null);
+  assert.deepStrictEqual(read5(), ["", "", "", "", ""]);
 });

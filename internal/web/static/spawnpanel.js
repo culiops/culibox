@@ -35,7 +35,7 @@ function spawnCurrentTier() {
 
 // spawnGateInput: what spawnBoxGate reads, from the page's own state.
 function spawnGateInput() {
-  return { profile: currentProfile(), metaLoaded, boxRuntime, boxUnavailableReason, boxDaemonReason, tier: spawnWhere().runtime || "" };
+  return { profile: currentProfile(), metaLoaded, boxRuntime, boxUnavailableReason, boxDaemonReason, boxNextStep, boxInstallUrl, tier: spawnWhere().runtime || "" };
 }
 
 // The sentence a blocked submit wrote on the dialog's error line (spawnGateErr), so syncSpawnGate clears it, and only it, once the
@@ -64,6 +64,13 @@ function syncSpawnGate() {
     if (g.show) {
       kids.push(spawnPanelEl("span", "nb-line", g.line));
       if (g.more) kids.push(spawnPanelEl("span", "nb-more", g.more));
+      if (g.link) {
+        const a = spawnPanelEl("a", "link nb-link", "How to install Docker");
+        a.href = g.link;
+        a.target = "_blank";
+        a.rel = "noopener noreferrer";
+        kids.push(a);
+      }
     }
     el.replaceChildren(...kids);
   }

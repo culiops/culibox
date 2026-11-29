@@ -146,11 +146,15 @@ function pfvGithubLogins(doc) {
 // this machine refuses. Then the line says so. A profile that asks for nothing and
 // holds neither only RESOLVES to box: with no box layer such a session runs on this
 // machine, with no container, so the line says that instead (internal/session runtimeFor).
-function pfvUnavailable(reason, refused) {
+// next: /api/meta's box_next_step, the server's one sentence for what to do now (absent or "" on an older
+// server). A refused session says it in place of the "can't start until" tail; shown as it comes, backticks and all.
+function pfvUnavailable(reason, refused, next) {
   const r = pfvText(reason);
   const m = /^(Docker|colima) is not installed$/i.exec(r);
   let consequence;
-  if (refused) consequence = "Sessions with this profile can't start until " + (m ? m[1] + " is installed" : "boxes are available") + ".";
+  const n = pfvText(next);
+  if (refused && n) consequence = n;
+  else if (refused) consequence = "Sessions with this profile can't start until " + (m ? m[1] + " is installed" : "boxes are available") + ".";
   else consequence = (m ? "Until it is" : "Until boxes are available") + ", sessions start on this machine, uncontained.";
   return {
     line: "Boxes are unavailable on this machine" + (r ? ": " + r : "") + ".",
@@ -335,9 +339,11 @@ function pfvWorkspaceBlock(view, doc, host, edit) {
 // daemon: /api/meta's box_daemon_reason (#154), why a box layer that exists cannot be used right now
 // ("Docker is not running"); "" when it can, and never given while there is no layer.
 // preselect: the last line, what New session pre-selects (pfvPreselectWord). It follows every other line, so toneAt stays put.
-function pfvRunsBlock(host, copy, unavailable, reason, edit, refused, daemon, preselect) {
+// next: /api/meta's box_next_step: the third line of a box profile that is refused (no layer, or a daemon down for one of the two
+// named reasons), in place of "can't start until ..."; "" or absent keeps today's words. A host profile's quiet line never takes it.
+function pfvRunsBlock(host, copy, unavailable, reason, edit, refused, daemon, preselect, next) {
   const b = { id: "runs", label: "Runs in", applies: "", lines: [], rows: [], edit, add: "", count: 0, note: "" };
-  const u = pfvUnavailable(reason, refused);
+  const u = pfvUnavailable(reason, refused, next);
   const dline = daemon ? "Boxes can't start right now: " + daemon + "." : "";
   if (daemon && host) {
     // Quiet, like the no-layer reason below: this profile does not need a box.
@@ -346,7 +352,8 @@ function pfvRunsBlock(host, copy, unavailable, reason, edit, refused, daemon, pr
     // The two named reasons refuse every session of a box profile (the layer's Prepare). Any other
     // (the doctor pointer) is not refused there: the spawn's own docker calls may still work.
     const refusing = pfvDaemonRefuses(daemon);
-    b.lines.push("In a box", dline, refusing ? "Sessions with this profile can't start until that is fixed." : "Sessions with this profile may fail to start.");
+    const step = refusing ? pfvText(next) : "";
+    b.lines.push("In a box", dline, refusing ? step || "Sessions with this profile can't start until that is fixed." : "Sessions with this profile may fail to start.");
     b.tone = "error";
     b.toneAt = 1;
   } else if (host) {
@@ -377,6 +384,8 @@ function pfvRunsBlock(host, copy, unavailable, reason, edit, refused, daemon, pr
 //   o.boxUnavailableReason /api/meta box_unavailable_reason, a clause
 //   o.boxDaemonReason      /api/meta box_daemon_reason, a clause: the layer exists but its
 //                          docker daemon cannot be used right now (#154); "" or absent when it can
+//   o.boxNextStep          /api/meta box_next_step: the server's sentence for what to do about boxes now; absent or ""
+//                          keeps today's words (Runs in's third line of a refused box profile)
 //   o.bundleImports        /api/meta bundle_imports
 //   o.defs                 GET /api/options, to name an Advanced option
 // Returns {header, note, blocks}:
@@ -420,7 +429,7 @@ function pfvReadView(o) {
   const refused = pfvRefusedWithoutBox(view, doc, copy);
 
   const blocks = [
-    pfvRunsBlock(host, copy, unavailable, x.boxUnavailableReason, edit, refused, unavailable ? "" : pfvText(x.boxDaemonReason), pfvPreselectWord(tier, copy)),
+    pfvRunsBlock(host, copy, unavailable, x.boxUnavailableReason, edit, refused, unavailable ? "" : pfvText(x.boxDaemonReason), pfvPreselectWord(tier, copy), pfvText(x.boxNextStep)),
     pfvWorkspaceBlock(view, doc, host, edit),
     pfvAgentBlock(view, doc, a, edit, x.defs, host, x.accounts, x.boxLogin),
   ];

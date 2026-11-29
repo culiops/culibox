@@ -145,6 +145,7 @@ function pfvInputs() {
     boxRuntime: meta ? boxRuntime : undefined,
     boxUnavailableReason: typeof boxUnavailableReason === "string" ? boxUnavailableReason : "",
     boxDaemonReason: typeof boxDaemonReason === "string" ? boxDaemonReason : "",
+    boxNextStep: typeof boxNextStep === "string" ? boxNextStep : "",
     bundleImports: typeof bundleImports === "boolean" ? bundleImports : false,
     defs: typeof optionDefs !== "undefined" ? optionDefs : [],
     accounts: typeof accountsCache !== "undefined" && Array.isArray(accountsCache) ? accountsCache : [],

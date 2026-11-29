@@ -2269,8 +2269,8 @@ async function restartSessionRun(s) {
     // (refreshStore) is where the passphrase goes. 503 store_unavailable = the
     // Keychain failed: its message names the fix, and there is nothing to type.
     const named = (res.status === 400 || res.status === 423 || spawnRefusedUnavailable(res.status, code)) && msg;
-    // A box refusal is said in the page's plain words (the same line the dialog shows); boxNextStep arrives with the next-step task.
-    const shown = spawnRefusedBoxUnavailable(res.status, code) ? spawnBoxRefusalLine({ message: msg, metaLoaded, boxRuntime, boxUnavailableReason, boxDaemonReason, boxNextStep: "" }) : msg;
+    // A box refusal is said in the page's plain words (the same line the dialog shows); boxNextStep is the server's next step, when there is one.
+    const shown = spawnRefusedBoxUnavailable(res.status, code) ? spawnBoxRefusalLine({ message: msg, metaLoaded, boxRuntime, boxUnavailableReason, boxDaemonReason, boxNextStep }) : msg;
     showToast(named ? "Restart failed: " + shown : actionFailText("restart", res.status), { error: true });
     if (res.status === 423) refreshStore();
     await refreshSessions();
@@ -6451,6 +6451,20 @@ let boxUnavailableReason = "";
 // can. Unlike the reason above, boxRuntime stays set, so no default flips to the host
 // tier; the pages only explain.
 let boxDaemonReason = "";
+// boxNextStep / boxInstallUrl: /api/meta box_next_step (one sentence for what to do about Docker now, with its backticks)
+// and box_install_url (a link, Linux only). "" when the server sends none (the fields are absent then), and every Docker
+// sentence on the page keeps its own words. applyBoxMeta sets all five box globals from one answer.
+let boxNextStep = "";
+let boxInstallUrl = "";
+// applyBoxMeta: the box fields of one /api/meta answer. A missing key reads as "".
+function applyBoxMeta(meta) {
+  const m = meta && typeof meta === "object" ? meta : {};
+  boxRuntime = m.box_runtime || "";
+  boxUnavailableReason = m.box_unavailable_reason || "";
+  boxDaemonReason = m.box_daemon_reason || "";
+  boxNextStep = m.box_next_step || "";
+  boxInstallUrl = m.box_install_url || "";
+}
 // bundleImports: /api/bundle/imports exists on this instance (/api/meta
 // bundle_imports). The route is only registered when the CLAUDE.md bundle is on,
 // so with this false the page does not ask (it would answer 404 on every load).
@@ -6878,9 +6892,7 @@ async function refreshBoxMeta() {
   try {
     const meta = await api("/api/meta", { signal: deadlineSignal(5000) });
     if (!meta || typeof meta !== "object") return;
-    boxRuntime = meta.box_runtime || "";
-    boxUnavailableReason = meta.box_unavailable_reason || "";
-    boxDaemonReason = meta.box_daemon_reason || "";
+    applyBoxMeta(meta);
   } catch (_) { /* the values the page already holds */ }
 }
 async function openSpawnDialog(preselectAgent, prefill) {
@@ -7403,7 +7415,7 @@ $("spawn").addEventListener("submit", async (ev) => {
       // The containment refusal (no box layer, the daemon went away since the page loaded, egress control down, ...): the
       // dialog stays open with the form as it was (name, first message, workspace, options) and the line says why in plain
       // words; the server's sentence is shown as it is when the page has nothing plainer. The phone keeps its toast (#142).
-      spawnUnavailMsg = spawnBoxRefusalLine({ message: e.message, metaLoaded, boxRuntime, boxUnavailableReason, boxDaemonReason });
+      spawnUnavailMsg = spawnBoxRefusalLine({ message: e.message, metaLoaded, boxRuntime, boxUnavailableReason, boxDaemonReason, boxNextStep });
       setDialogError("spawn-modal", spawnUnavailMsg);
       refreshBoxMeta().then(syncSpawnPreview); // the reason may have changed since the page loaded; the block follows it
     } else if (spawnRefusedNamesInput(e.status, e.code) && drawerDesktop()) {
@@ -8298,12 +8310,10 @@ async function currentShellProfile() {
     const meta = await api("/api/meta");
     globalThis.repliesEnabled = !!(meta && meta.replies === true);
     window.shellProfile = (meta && meta.shell_profile) || "";
-    boxRuntime = (meta && meta.box_runtime) || "";
+    applyBoxMeta(meta);
     metaLoaded = true;
     configCwd = (meta && meta.default_cwd) || "";
     cloneUnavailable = (meta && meta.clone_unavailable) || "";
-    boxUnavailableReason = (meta && meta.box_unavailable_reason) || "";
-    boxDaemonReason = (meta && meta.box_daemon_reason) || "";
     bundleImports = !!(meta && meta.bundle_imports);
     refreshEmptyState();
     cells.forEach((c) => c.renderBar()); // reflect a profile that appeared/disappeared
@@ -8480,12 +8490,10 @@ initMobileShell();
     // Quick-shell profile first: it is independent of the env badge, so it must
     // be captured before the no-badge early return below.
     window.shellProfile = (meta && meta.shell_profile) || "";
-    boxRuntime = (meta && meta.box_runtime) || "";
+    applyBoxMeta(meta);
     metaLoaded = true;
     configCwd = (meta && meta.default_cwd) || "";
     cloneUnavailable = (meta && meta.clone_unavailable) || "";
-    boxUnavailableReason = (meta && meta.box_unavailable_reason) || "";
-    boxDaemonReason = (meta && meta.box_daemon_reason) || "";
     bundleImports = !!(meta && meta.bundle_imports);
     refreshEmptyState();
     if (seq === credListsSeq) applyCredLists(meta); // the Tokens, connections and App pickers, now that the names are known
@@ -8597,6 +8605,9 @@ setInterval(async () => {
     lastRateLimits = (m && m.rate_limits) || null;
     renderRateLimits(lastRateLimits);
     if (typeof vmaFromMeta === "function") vmaFromMeta(m && m.vm_apply); // the box VM restart: start the global poller if one runs
+    // The server re-probes Docker every 15 s: Welcome and the Docker sentences follow it without a reload. boxRuntime cannot change
+    // without a restart, and the submit handler re-reads the box fields before it refuses.
+    if (m && typeof m === "object") { applyBoxMeta(m); refreshEmptyState(); }
   } catch (_) {}
   // The store's lock state moves on the same slow cadence (TTL expiry, a lock
   // or unlock from the CLI), so it rides this tick rather than a timer of its own.

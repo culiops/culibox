@@ -128,10 +128,13 @@ test("the meta reads set bundleImports and boxUnavailableReason beside boxRuntim
   assert.match(APP, /let bundleImports = false;/);
   assert.match(APP, /let boxUnavailableReason = "";/);
   assert.strictEqual((APP.match(/bundleImports = !!\(meta && meta\.bundle_imports\);/g) || []).length, 2);
-  assert.strictEqual((APP.match(/boxUnavailableReason = \(meta && meta\.box_unavailable_reason\) \|\| "";/g) || []).length, 2);
+  // The box fields are read in one place (applyBoxMeta), which the three meta readers and the 30 s tick call.
+  assert.strictEqual((APP.match(/boxUnavailableReason = m\.box_unavailable_reason \|\| "";/g) || []).length, 1);
   assert.match(APP, /let boxDaemonReason = "";/);
-  assert.strictEqual((APP.match(/boxDaemonReason = \(meta && meta\.box_daemon_reason\) \|\| "";/g) || []).length, 2);
-  for (const name of ["bundleImports", "boxUnavailableReason", "boxDaemonReason"]) {
+  assert.strictEqual((APP.match(/boxDaemonReason = m\.box_daemon_reason \|\| "";/g) || []).length, 1);
+  assert.strictEqual((APP.match(/boxNextStep = m\.box_next_step \|\| "";/g) || []).length, 1);
+  assert.strictEqual((APP.match(/boxInstallUrl = m\.box_install_url \|\| "";/g) || []).length, 1);
+  for (const name of ["bundleImports", "boxUnavailableReason", "boxDaemonReason", "boxNextStep", "boxInstallUrl"]) {
     const decl = new RegExp("^(?:let|const|var|function)\\s+" + name + "\\b", "m");
     const owners = fs.readdirSync(STATIC).filter((f) => f.endsWith(".js") && decl.test(read(f)));
     assert.deepStrictEqual(owners, ["app.js"], name + " is declared once, in app.js");
