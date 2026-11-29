@@ -97,6 +97,13 @@ type Server struct {
 	// reload right after the user starts Docker), and never otherwise. Published as "box_daemon_reason" only while BoxRuntime is set; nil
 	// on macOS and in every build without a local daemon to ask. Never raw error text.
 	BoxDaemonReason func() string
+	// BoxNextStep says what to do about BoxUnavailableReason: a fixed sentence
+	// (or more) and, when there is an install page, its URL; "" for either when
+	// there is none. Called only while BoxRuntime is empty and
+	// BoxUnavailableReason is set. It answers from memory or a LookPath, never
+	// from docker, and never carries raw error text. Published as
+	// "box_next_step" and "box_install_url". nil → neither is published.
+	BoxNextStep func() (step, installURL string)
 	// CloneUnavailable is why clone mode cannot run on this instance; empty when
 	// it can. Published in /api/meta as "clone_unavailable".
 	CloneUnavailable string
@@ -377,6 +384,16 @@ func (s *Server) Handler() http.Handler {
 		// can say so; absent when boxes work or nothing said why.
 		if boxRuntime == "" && s.BoxUnavailableReason != "" {
 			meta["box_unavailable_reason"] = s.BoxUnavailableReason
+			// What to do about it. Absent for a cause with no next step.
+			if s.BoxNextStep != nil {
+				step, installURL := s.BoxNextStep()
+				if step != "" {
+					meta["box_next_step"] = step
+				}
+				if installURL != "" {
+					meta["box_install_url"] = installURL
+				}
+			}
 		}
 		// A layer that exists whose daemon cannot be used right now. A sibling of
 		// the reason above, not the same field: box_runtime stays set, because
@@ -385,6 +402,11 @@ func (s *Server) Handler() http.Handler {
 		if boxRuntime != "" && s.BoxDaemonReason != nil {
 			if r := s.BoxDaemonReason(); r != "" {
 				meta["box_daemon_reason"] = r
+				// The fix for the two causes that have one; the pointer to
+				// `culibox doctor` has none.
+				if fix := box.DaemonFixFor(r); fix != "" {
+					meta["box_next_step"] = fix
+				}
 			}
 		}
 		// Whether /api/bundle/imports exists on this instance, so the page does
