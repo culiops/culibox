@@ -58,7 +58,7 @@ func TestLineDiffElidesFarContext(t *testing.T) {
 	}
 }
 
-// cfgStep runs step 6 against target with the answers in in.
+// cfgStep runs step 5 against target with the answers in in.
 func cfgStep(target, in string, e config.InitEdit) (bool, string) {
 	var out bytes.Buffer
 	ok := initConfigStep(newTestUI(in, &out), target, e)
@@ -222,6 +222,129 @@ func TestConfigStepBrokenFileStops(t *testing.T) {
 	ok, out := cfgStep(target, "y\n", config.InitEdit{DefaultCwd: "/w/proj"})
 	if ok || !strings.Contains(out, "stopped:") {
 		t.Fatalf("ok=%v out=%s", ok, out)
+	}
+}
+
+func TestInitLinkLeavesAnotherAccount(t *testing.T) {
+	target := filepath.Join(t.TempDir(), "config.json")
+	if err := os.WriteFile(target, []byte(`{"bind_addr":"127.0.0.1:8899","agents":[{"name":"claude","bin":"claude","account":"work"}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	before, _ := os.ReadFile(target)
+	for _, storedNow := range []bool{true, false} {
+		var out bytes.Buffer
+		if !initLinkAccount(newTestUI("y\n", &out), target, "claude-box", storedNow) {
+			t.Fatal(out.String())
+		}
+		after, _ := os.ReadFile(target)
+		s := out.String()
+		if !bytes.Equal(before, after) || !strings.Contains(s, "agent claude is linked to another account; init leaves it as it is") || strings.Contains(s, "now signs in") || strings.Contains(s, "Link the") {
+			t.Fatalf("storedNow=%v: %s\n%s", storedNow, after, s)
+		}
+	}
+}
+
+func TestInitLinkRefusesASymlinkTarget(t *testing.T) {
+	dir := t.TempDir()
+	real := filepath.Join(dir, "real.json")
+	cfg := `{"bind_addr":"127.0.0.1:8899","agents":[{"name":"claude","bin":"claude"}]}`
+	if err := os.WriteFile(real, []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(dir, "config.json")
+	if err := os.Symlink(real, target); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if initLinkAccount(newTestUI("", &out), target, "claude-box", true) {
+		t.Fatalf("a symlink target must stop: %s", out.String())
+	}
+	s := out.String()
+	if !strings.Contains(s, "stopped: the token is stored as account claude-box") || !strings.Contains(s, "run culibox init again") || strings.Contains(s, "now signs in") {
+		t.Fatal(s)
+	}
+	if b, _ := os.ReadFile(real); string(b) != cfg {
+		t.Fatal("the link target was changed")
+	}
+	if fi, _ := os.Lstat(target); fi.Mode()&os.ModeSymlink == 0 {
+		t.Fatal("the link was replaced")
+	}
+}
+
+func TestInitLinkStoredNowLinksSilently(t *testing.T) {
+	target := filepath.Join(t.TempDir(), "config.json")
+	if err := os.WriteFile(target, []byte(`{"bind_addr":"127.0.0.1:8899","default_cwd":"/w","agents":[{"name":"claude","bin":"claude"},{"name":"other","bin":"codex"}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if !initLinkAccount(newTestUI("", &out), target, "claude-box", true) {
+		t.Fatal(out.String())
+	}
+	c, err := config.Load(target)
+	if err != nil || c.DefaultCwd != "/w" || len(c.Agents) != 2 || c.Agents[0].Account != "claude-box" || c.Agents[1].Account != "" {
+		t.Fatalf("%+v %v", c, err)
+	}
+	if strings.TrimSpace(out.String()) != "account claude-box holds the token; the claude profile now signs in with it (on Host too)" {
+		t.Fatalf("out=%q", out.String())
+	}
+	// Run again: already linked, nothing to say, nothing written.
+	before, _ := os.ReadFile(target)
+	out.Reset()
+	for _, storedNow := range []bool{true, false} {
+		if !initLinkAccount(newTestUI("", &out), target, "claude-box", storedNow) || out.Len() != 0 {
+			t.Fatalf("already linked must be silent: %q", out.String())
+		}
+	}
+	if after, _ := os.ReadFile(target); !bytes.Equal(before, after) {
+		t.Fatal("already linked must not write")
+	}
+}
+
+func TestInitLinkKeptTokenEOFIsNo(t *testing.T) {
+	target := filepath.Join(t.TempDir(), "config.json")
+	cfg := `{"bind_addr":"127.0.0.1:8899","agents":[{"name":"claude","bin":"claude"}]}`
+	if err := os.WriteFile(target, []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if !initLinkAccount(newTestUI("", &out), target, "claude-box", false) {
+		t.Fatalf("a no is never a stop: %s", out.String())
+	}
+	s := out.String()
+	if b, _ := os.ReadFile(target); string(b) != cfg {
+		t.Fatalf("end of input must not link: %s", b)
+	}
+	for _, w := range []string{target, `"account": "claude-box"`, "Link the claude profile to account claude-box? [y/N]", "init leaves " + target + " as it is"} {
+		if !strings.Contains(s, w) {
+			t.Errorf("missing %q in:\n%s", w, s)
+		}
+	}
+}
+
+func TestInitLinkNoClaudeAgent(t *testing.T) {
+	target := filepath.Join(t.TempDir(), "config.json")
+	cfg := `{"bind_addr":"127.0.0.1:8899","agents":[{"name":"other","bin":"codex"}]}`
+	if err := os.WriteFile(target, []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if !initLinkAccount(newTestUI("", &out), target, "claude-box", true) {
+		t.Fatal(out.String())
+	}
+	if b, _ := os.ReadFile(target); string(b) != cfg {
+		t.Fatalf("no claude agent: nothing to write: %s", b)
+	}
+	if want := target + " has no claude agent; in New session, pick the claude-box account"; !strings.Contains(out.String(), want) {
+		t.Fatalf("out=%s", out.String())
+	}
+}
+
+func TestInitLinkedLine(t *testing.T) {
+	if got := initLinkedLine("claude-box", []string{"claude"}); got != "account claude-box holds the token; the claude profile now signs in with it (on Host too)" {
+		t.Error(got)
+	}
+	if got := initLinkedLine("claude-box", []string{"claude", "claude2"}); got != "account claude-box holds the token; the profiles claude, claude2 now sign in with it (on Host too)" {
+		t.Error(got)
 	}
 }
 
@@ -763,7 +886,7 @@ func TestInitWritesConfigThenUsesIt(t *testing.T) {
 	if err != nil || c.DefaultCwd != ws || c.DefaultRuntime != config.RuntimeBox {
 		t.Fatalf("config %+v %v", c, err)
 	}
-	for _, w := range []string{"== step 6/8: config", "== step 7/8: box setup", "== step 8/8: doctor and login URL"} {
+	for _, w := range []string{"== step 5/8: config", "== step 6/8: Claude token", "== step 7/8: box setup", "== step 8/8: doctor and login URL"} {
 		if !strings.Contains(out.String(), w) {
 			t.Errorf("output lacks %q:\n%s", w, out.String())
 		}

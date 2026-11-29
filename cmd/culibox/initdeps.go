@@ -36,7 +36,7 @@ func (p initDep) label() string {
 
 // initClaudeBin is the claude agent's binary: by name or by binary name (as
 // doctor's box-tier rows and the config writer pick it), else plain `claude`.
-// Step 1 looks for it and step 5 runs `setup-token` with it.
+// Step 1 looks for it and step 6 runs `setup-token` with it.
 func initClaudeBin(cfg config.Config) string {
 	for _, a := range cfg.Agents {
 		if a.Bin != "" && (a.Name == "claude" || filepath.Base(a.Bin) == "claude") {

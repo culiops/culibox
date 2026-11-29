@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -23,7 +24,7 @@ import (
 	"github.com/culiops/culibox/internal/vmshares"
 )
 
-// initConfigTarget is the file step 6 writes: -config when given, else the
+// initConfigTarget is the file step 5 writes: -config when given, else the
 // file config.Resolve read, else config.json in the data root.
 func initConfigTarget(a cliArgs, src config.Source) string {
 	if a.ConfigSet {
@@ -38,11 +39,13 @@ func initConfigTarget(a cliArgs, src config.Source) string {
 	return filepath.Join(src.Root.Path, "config.json")
 }
 
-// initConfigStep is step 6: the config keys steps 3-5 settled, written once.
-// A new file is shown in full and written on a yes (the default); an existing
-// one is shown as a diff of its normalized form and changed only on an explicit
-// yes. Nothing to change is "already done" with no write. The Claude token is
-// not in e, so it can never reach the file or the output.
+// initConfigStep is step 5: the config keys steps 3-4 settled, written once,
+// before the token step, so a stop there still leaves the workspace answer on
+// disk. A new file is shown in full and written on a yes (the default); an
+// existing one is shown as a diff of its normalized form and changed only on an
+// explicit yes. Nothing to change is "already done" with no write. The Claude
+// token is not in e, so it can never reach the file or the output; the claude
+// agent's account is linked later, by initLinkAccount, once the token is stored.
 func initConfigStep(u *initUI, target string, e config.InitEdit) bool {
 	u.begin("config")
 	existing, err := os.ReadFile(target)
@@ -58,9 +61,7 @@ func initConfigStep(u *initUI, target string, e config.InitEdit) bool {
 		u.stopped(fmt.Sprintf("init cannot edit %s: %v; fix the file by hand, then run culibox init again", target, err))
 		return false
 	}
-	for _, name := range skipped {
-		u.say("agent %s is linked to another account; init leaves it as it is", name)
-	}
+	initSayOtherAccount(u, skipped)
 	var before []byte
 	if existing != nil {
 		if before, err = config.NormalizeJSON(existing); err != nil {
@@ -105,6 +106,105 @@ func initConfigStep(u *initUI, target string, e config.InitEdit) bool {
 	u.say("wrote %s", target)
 	u.done()
 	return true
+}
+
+// initSayOtherAccount names each claude agent init leaves on another account.
+// Step 5 and the link after step 6 say it the same way.
+func initSayOtherAccount(u *initUI, names []string) {
+	for _, name := range names {
+		u.say("agent %s is linked to another account; init leaves it as it is", name)
+	}
+}
+
+// initLinkAccount is the second, account-only config write, after step 6 has
+// the token: every claude agent with no account gets "account": acct, and
+// nothing else in target changes. It runs only with a token in the store, so
+// claude is never pinned to an account with no token. storedNow says the token
+// was stored in this run: then the link is what the user just set up and is
+// written with no question. A token kept from an earlier run links only on an
+// explicit yes (default no); a no leaves the file and goes on. An agent already
+// on acct, or a file with nothing to change, is a silent no-op. It returns
+// false when it stopped.
+func initLinkAccount(u *initUI, target, acct string, storedNow bool) bool {
+	fail := func(err error) bool {
+		u.stopped(fmt.Sprintf("the token is stored as account %s, but %s could not be updated (%v); run culibox init again", acct, target, err))
+		return false
+	}
+	existing, err := os.ReadFile(target)
+	if err != nil {
+		return fail(err)
+	}
+	out, linked, skipped, err := config.PlanAccountLink(existing, acct)
+	if err != nil {
+		return fail(err)
+	}
+	initSayOtherAccount(u, skipped)
+	before, err := config.NormalizeJSON(existing)
+	if err != nil {
+		return fail(err)
+	}
+	if bytes.Equal(before, out) {
+		if len(skipped) == 0 && !initHasClaudeAgent(existing) {
+			u.say("%s has no claude agent; in New session, pick the %s account", target, acct)
+		}
+		return true
+	}
+	if !storedNow {
+		u.say("in %s, %s gets \"account\": %q", target, initAgentsPhrase(linked), acct)
+		if !u.ask(initLinkQuestion(acct, linked), false) {
+			u.say("init leaves %s as it is; in New session, pick the %s account to use the token", target, acct)
+			return true
+		}
+	}
+	if err := config.WriteFileAtomic(target, out); err != nil {
+		// As in step 5: a failed directory sync after the rename leaves the new
+		// file in place.
+		if b, rerr := os.ReadFile(target); rerr != nil || !bytes.Equal(b, out) {
+			return fail(err)
+		}
+	}
+	u.say("%s", initLinkedLine(acct, linked))
+	return true
+}
+
+// initHasClaudeAgent says whether the config file b lists a claude agent, by
+// name or by binary name (the rule config.PlanAccountLink follows). A file it
+// cannot read counts as having one, so nothing is said about it.
+func initHasClaudeAgent(b []byte) bool {
+	var c config.Config
+	if err := json.Unmarshal(b, &c); err != nil {
+		return true
+	}
+	for _, a := range c.Agents {
+		if a.Name == "claude" || filepath.Base(a.Bin) == "claude" {
+			return true
+		}
+	}
+	return false
+}
+
+// initAgentsPhrase is "agent claude" or "agents a, b".
+func initAgentsPhrase(names []string) string {
+	if len(names) == 1 {
+		return "agent " + names[0]
+	}
+	return "agents " + strings.Join(names, ", ")
+}
+
+// initLinkQuestion asks before a kept token's account is linked.
+func initLinkQuestion(acct string, linked []string) string {
+	if len(linked) == 1 && linked[0] == "claude" {
+		return fmt.Sprintf("Link the claude profile to account %s?", acct)
+	}
+	return fmt.Sprintf("Link the profiles %s to account %s?", strings.Join(linked, ", "), acct)
+}
+
+// initLinkedLine is the line printed once the link is written.
+func initLinkedLine(acct string, linked []string) string {
+	if len(linked) == 1 && linked[0] == "claude" {
+		return fmt.Sprintf("account %s holds the token; the claude profile now signs in with it (on Host too)", acct)
+	}
+	return fmt.Sprintf("account %s holds the token; the profiles %s now sign in with it (on Host too)", acct, strings.Join(linked, ", "))
 }
 
 // indentLines puts prefix before every line of s.
@@ -446,7 +546,7 @@ func initBoxReadyFrom(goos string, rep doctor.BoxTierReport, tokenStored, imageC
 }
 
 // initTokenStored says whether the store holds the claude-box token, by the
-// same list step 5 reads (no passphrase, no decryption).
+// same list step 6 reads (no passphrase, no decryption).
 func initTokenStored(dataDir string, k secretstore.Keeper) bool {
 	ok, err := storeHasID(secretstore.Open(dataDir, k, nil), account.TokenID(initAccountName))
 	return err == nil && ok

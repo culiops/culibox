@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/culiops/culibox/internal/abduco"
+	"github.com/culiops/culibox/internal/account"
 	"github.com/culiops/culibox/internal/box"
 	"github.com/culiops/culibox/internal/config"
 	"github.com/culiops/culibox/internal/doctor"
@@ -493,9 +494,9 @@ func initHome(t *testing.T) string {
 // wsAnswer answers step 3 with a folder under home that init creates.
 const wsAnswer = "~/work\ny\n"
 
-// initRest answers the rest of a fresh run after wsAnswer: no `claude
-// setup-token` (the token is then skipped) and yes to writing the new config.
-const initRest = "n\n\n"
+// initRest answers the rest of a fresh run after wsAnswer: yes to writing the
+// new config, then no `claude setup-token` (the token is then skipped).
+const initRest = "\nn\n"
 
 func TestInitDataRootCreates(t *testing.T) {
 	home := initHome(t)
@@ -698,7 +699,7 @@ func TestInitStopsWhenNoWorkspaceIsGiven(t *testing.T) {
 	}
 }
 
-func TestInitRunsTheTokenStepAfterVMSize(t *testing.T) {
+func TestInitRunsTheTokenStepAfterTheConfig(t *testing.T) {
 	home := initHome(t)
 	f := &fakeInit{have: allHave("abduco", "docker", "claude")}
 	d := f.deps("linux")
@@ -714,15 +715,169 @@ func TestInitRunsTheTokenStepAfterVMSize(t *testing.T) {
 		return []byte(r), nil
 	}
 	var out bytes.Buffer
-	if code := runInit(cliArgs{Cmd: "init"}, home, strings.NewReader(wsAnswer+initRest), true, &out, d); code != 0 {
+	if code := runInit(cliArgs{Cmd: "init"}, home, strings.NewReader(wsAnswer+"\n"+"n\n"), true, &out, d); code != 0 {
 		t.Fatalf("exit %d: %s", code, out.String())
 	}
-	if !strings.Contains(out.String(), "== step 5/8: Claude token") {
-		t.Fatalf("out=%s", out.String())
+	s := out.String()
+	cfgAt, tokAt := strings.Index(s, "== step 5/8: config"), strings.Index(s, "== step 6/8: Claude token")
+	if cfgAt < 0 || tokAt < cfgAt {
+		t.Fatalf("the config step must come before the token step:\n%s", s)
 	}
-	noToken(t, out.String())
+	noToken(t, s)
 	if len(reads) != 0 {
 		t.Fatalf("token step did not read its answers: %v", reads)
+	}
+	c, err := config.Load(filepath.Join(home, ".local", "share", "culibox", "config.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	linked := false
+	for _, a := range c.Agents {
+		if a.Name == "claude" && a.Account == initAccountName {
+			linked = true
+		}
+	}
+	if !linked || !strings.Contains(s, initLinkedLine(initAccountName, []string{"claude"})) {
+		t.Fatalf("claude must be linked once the token is stored: %+v\n%s", c.Agents, s)
+	}
+	if strings.Contains(s, "Link the claude profile") {
+		t.Fatalf("a token stored in this run links without a question:\n%s", s)
+	}
+}
+
+// Review Focus 1: whatever stops the token step, the workspace answer is on
+// disk and claude is not pinned to an account with no token.
+func TestInitStopInTheTokenStepKeepsConfigUnpinned(t *testing.T) {
+	for name, tc := range map[string]struct {
+		reads []string
+		setup func(k *secretstore.FakeKeeper)
+		code  int
+	}{
+		"no passphrase":   {nil, nil, 1},
+		"keyring failure": {[]string{tokPass, tokPass}, func(k *secretstore.FakeKeeper) { k.FailSave(errors.New("keyctl: operation not permitted")) }, 1},
+		"no token pasted": {[]string{tokPass, tokPass}, nil, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			home := initHome(t)
+			f := &fakeInit{have: allHave("abduco", "docker", "claude")}
+			d := f.deps("linux")
+			k := secretstore.NewFakeKeeper(true)
+			if tc.setup != nil {
+				tc.setup(k)
+			}
+			d.newKeeper = func(string) secretstore.Keeper { return k }
+			reads := tc.reads
+			d.readSecret = func() ([]byte, error) {
+				if len(reads) == 0 {
+					return nil, errors.New("no terminal")
+				}
+				r := reads[0]
+				reads = reads[1:]
+				return []byte(r), nil
+			}
+			var out bytes.Buffer
+			code := runInit(cliArgs{Cmd: "init"}, home, strings.NewReader(wsAnswer+"\n"+"n\n"), true, &out, d)
+			if code != tc.code {
+				t.Fatalf("exit %d: %s", code, out.String())
+			}
+			c, err := config.Load(filepath.Join(home, ".local", "share", "culibox", "config.json"))
+			if err != nil || c.DefaultCwd != filepath.Join(home, "work") || c.DefaultRuntime != config.RuntimeBox {
+				t.Fatalf("config %+v %v", c, err)
+			}
+			for _, a := range c.Agents {
+				if a.Account != "" {
+					t.Fatalf("claude pinned without a stored token: %+v", a)
+				}
+			}
+			if strings.Contains(out.String(), "Do not start `culibox serve` yet") {
+				t.Fatal("the config exists: no serve warning")
+			}
+		})
+	}
+}
+
+// keptTokenMachine is a data root whose store holds the claude-box token and
+// whose accounts file has the claude-box account, as an earlier init left it,
+// and a config written by an init from before the link (claude on no account).
+func keptTokenMachine(t *testing.T) (home, target string, k *secretstore.FakeKeeper) {
+	t.Helper()
+	home = initHome(t)
+	dataDir := filepath.Join(home, ".local", "share", "culibox")
+	ws := filepath.Join(home, "work")
+	for _, dir := range []string{dataDir, ws} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	plan, _, err := config.PlanInitWrite(nil, config.InitEdit{DefaultCwd: ws})
+	if err != nil {
+		t.Fatal(err)
+	}
+	target = filepath.Join(dataDir, "config.json")
+	if err := config.WriteFileAtomic(target, plan); err != nil {
+		t.Fatal(err)
+	}
+	k = secretstore.NewFakeKeeper(false)
+	st := secretstore.Open(dataDir, k, nil)
+	if err := st.Init(nil, "t"); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Set(account.TokenID(initAccountName), []byte(tokTest), "t"); err != nil {
+		t.Fatal(err)
+	}
+	as, err := account.Open(filepath.Join(dataDir, "accounts.json"), dataDir, filepath.Join(home, "claude-default"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := as.Create(account.Account{Name: initAccountName, Provider: account.ProviderClaude, TokenSecret: account.TokenID(initAccountName)}); err != nil {
+		t.Fatal(err)
+	}
+	as.Close()
+	return home, target, k
+}
+
+// DP2: a token kept from an earlier run links claude only on an explicit yes.
+func TestInitKeptTokenAsksBeforeLinking(t *testing.T) {
+	for name, tc := range map[string]struct {
+		answer string
+		linked bool
+	}{
+		"enter is no": {"\n", false},
+		"yes links":   {"y\n", true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			home, target, k := keptTokenMachine(t)
+			before, _ := os.ReadFile(target)
+			f := &fakeInit{have: allHave("abduco", "docker", "claude")}
+			d := f.deps("linux")
+			d.newKeeper = func(string) secretstore.Keeper { return k }
+			var out bytes.Buffer
+			// workspace (Enter keeps it), config already done, Replace the token? (Enter
+			// keeps it), then the link question.
+			code := runInit(cliArgs{Cmd: "init"}, home, strings.NewReader("\n\n"+tc.answer), true, &out, d)
+			s := out.String()
+			if code != 0 {
+				t.Fatalf("exit %d: %s", code, s)
+			}
+			noToken(t, s)
+			if !strings.Contains(s, "Link the claude profile to account claude-box? [y/N]") {
+				t.Fatalf("a kept token must ask before linking:\n%s", s)
+			}
+			after, _ := os.ReadFile(target)
+			c, err := config.Load(target)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.linked {
+				if len(c.Agents) != 1 || c.Agents[0].Account != initAccountName || !strings.Contains(s, initLinkedLine(initAccountName, []string{"claude"})) {
+					t.Fatalf("a yes links claude: %s\n%s", after, s)
+				}
+				return
+			}
+			if !bytes.Equal(before, after) || strings.Contains(s, "now signs in") || strings.Contains(s, "stopped:") {
+				t.Fatalf("a no leaves the config as it is and goes on: %s\n%s", after, s)
+			}
+		})
 	}
 }
 
@@ -733,7 +888,7 @@ func TestInitStopsWhenTheTokenStepStops(t *testing.T) {
 	k := secretstore.NewFakeKeeper(true) // readSecret fails: the passphrase cannot be read
 	d.newKeeper = func(string) secretstore.Keeper { return k }
 	var out bytes.Buffer
-	if code := runInit(cliArgs{Cmd: "init"}, home, strings.NewReader(wsAnswer+"n\n"), true, &out, d); code != 1 {
+	if code := runInit(cliArgs{Cmd: "init"}, home, strings.NewReader(wsAnswer+"\n"), true, &out, d); code != 1 {
 		t.Fatalf("exit %d: %s", code, out.String())
 	}
 	if !strings.Contains(out.String(), "stopped:") {

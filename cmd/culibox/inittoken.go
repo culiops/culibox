@@ -24,16 +24,19 @@ const (
 	initPassphraseAttempts = 3
 )
 
-// initTokenStep is step 5: the box's Claude token, kept in the encrypted store
+// initTokenStep is step 6: the box's Claude token, kept in the encrypted store
 // as account.TokenID("claude-box") with an account of that name pointing at it.
 // It returns the account name when the account is ready to link ("claude-box"),
 // "" when the step was skipped (ok stays true), and ok=false when it stopped.
+// storedNow is true only when this run stored the token; a token kept from an
+// earlier run ("Replace the token?" answered no) is false, so the link after
+// this step asks first.
 //
 // The token is read with no echo, never printed, logged, put in a message or
 // written to config.json, and its bytes are wiped once the store has it. Every
 // message below is built from fixed text, ids, paths and store errors (which
 // carry no value).
-func initTokenStep(u *initUI, cfg config.Config, dataDir string, d initDeps) (string, bool) {
+func initTokenStep(u *initUI, cfg config.Config, dataDir string, d initDeps) (acct string, storedNow, ok bool) {
 	u.begin("Claude token")
 	tokenID := account.TokenID(initAccountName)
 
@@ -43,12 +46,12 @@ func initTokenStep(u *initUI, cfg config.Config, dataDir string, d initDeps) (st
 	accts, haveAccount, foreign, err := initOpenAccount(dataDir, tokenID)
 	if err != nil {
 		u.stopped(fmt.Sprintf("the accounts file cannot be read (%v); fix that, then run culibox init again", err))
-		return "", false
+		return "", false, false
 	}
 	accts.Close()
 	if foreign {
 		u.skipped(initForeignAccountWhy)
-		return "", true
+		return "", false, true
 	}
 
 	audit := &lazyAudit{path: filepath.Join(dataDir, "audit.db")}
@@ -58,52 +61,52 @@ func initTokenStep(u *initUI, cfg config.Config, dataDir string, d initDeps) (st
 	status := st.Status()
 	if status.Unavailable != nil {
 		u.stopped(status.Unavailable.Fix())
-		return "", false
+		return "", false, false
 	}
 	if status.Initialized {
 		// List never decrypts, so a locked store answers without a passphrase.
 		stored, err := storeHasID(st, tokenID)
 		if err != nil {
 			u.stopped(storeErrText(err) + "; fix that, then run culibox init again")
-			return "", false
+			return "", false, false
 		}
 		if haveAccount && stored {
 			if !u.ask("Replace the token?", false) {
 				u.already(fmt.Sprintf("account %s with its token in the store", initAccountName))
-				return initAccountName, true
+				return initAccountName, false, true
 			}
 		}
 	} else if !initStoreInit(u, st, cfg, d) {
-		return "", false
+		return "", false, false
 	}
 
 	token := initReadToken(u, cfg, d)
 	if token == nil {
 		u.skipped("no token was given; run culibox init again when you have one")
-		return "", true
+		return "", false, true
 	}
 	err = st.Set(tokenID, token, storeActor)
 	wipe(token)
 	if err != nil {
 		initStoreFailed(u, err)
-		return "", false
+		return "", false, false
 	}
 	// The token is in the store first, so the account never points at nothing.
 	accts, haveAccount, foreign, err = initOpenAccount(dataDir, tokenID)
 	if err != nil {
 		u.stopped(fmt.Sprintf("the token is stored as %s but the accounts file cannot be read (%v); run culibox init again", tokenID, err))
-		return "", false
+		return "", false, false
 	}
 	defer accts.Close()
 	if foreign {
 		u.skipped(fmt.Sprintf("the token is stored as %s, but an account named %s appeared meanwhile that is not the one init makes; %s", tokenID, initAccountName, initForeignAccountWhy))
-		return "", true
+		return "", false, true
 	}
 	created := false
 	if !haveAccount {
 		if _, err := accts.Create(account.Account{Name: initAccountName, Provider: account.ProviderClaude, TokenSecret: tokenID}); err != nil {
 			u.stopped(fmt.Sprintf("the token is stored as %s but account %s could not be created (%v); run culibox init again", tokenID, initAccountName, err))
-			return "", false
+			return "", false, false
 		}
 		created = true
 	}
@@ -112,7 +115,7 @@ func initTokenStep(u *initUI, cfg config.Config, dataDir string, d initDeps) (st
 		u.say("if culibox serve is already running, restart it so it picks up the %s account", initAccountName)
 	}
 	u.done()
-	return initAccountName, true
+	return initAccountName, true, true
 }
 
 // storeHasID says whether the store lists id. List never decrypts, so a

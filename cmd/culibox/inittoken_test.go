@@ -20,7 +20,7 @@ const (
 	tokAcctID = "ACCT_CLAUDE_BOX_TOKEN"
 )
 
-// tokFix is the seams step 5 runs through: a fake keeper, a no-echo reader that
+// tokFix is the seams step 6 runs through: a fake keeper, a no-echo reader that
 // hands out scripted answers (and fails once they run out, like a closed
 // terminal), and a recorder for run.
 type tokFix struct {
@@ -31,6 +31,8 @@ type tokFix struct {
 	nReads  int
 	runs    [][]string
 	runErr  error
+	// storedNow is what the last run said: the token was stored in that run.
+	storedNow bool
 }
 
 func newTokFix(t *testing.T, linux bool, reads ...string) *tokFix {
@@ -75,7 +77,7 @@ func (f *tokFix) accountsPath() string { return filepath.Join(f.dataDir, "accoun
 func (f *tokFix) run(in string, cfg config.Config) (name string, ok bool, out string) {
 	f.t.Helper()
 	var b bytes.Buffer
-	name, ok = initTokenStep(newTestUI(in, &b), cfg, f.dataDir, f.deps())
+	name, f.storedNow, ok = initTokenStep(newTestUI(in, &b), cfg, f.dataDir, f.deps())
 	noToken(f.t, b.String())
 	return name, ok, b.String()
 }
@@ -219,6 +221,9 @@ func TestTokenStepAlreadyDone(t *testing.T) {
 		t.Fatalf("out=%s", out)
 	}
 	after, _ := f.store().List()
+	if f.storedNow {
+		t.Fatal("a kept token was not stored in this run")
+	}
 	if len(after) != 1 || !after[0].Updated.Equal(before[0].Updated) || f.nReads != 0 || len(f.runs) != 0 {
 		t.Fatalf("a kept token must not be touched: reads=%d runs=%v", f.nReads, f.runs)
 	}
@@ -238,8 +243,8 @@ func TestTokenStepReplace(t *testing.T) {
 	f := newTokFix(t, false, tokTest)
 	f.seed("")
 	name, ok, out := f.run("y\nn\n", config.Config{})
-	if !ok || name != "claude-box" {
-		t.Fatalf("got %q,%v: %s", name, ok, out)
+	if !ok || name != "claude-box" || !f.storedNow {
+		t.Fatalf("got %q,%v,%v: %s", name, f.storedNow, ok, out)
 	}
 	f.wantToken(tokTest)
 	f.wantLinked()
@@ -495,7 +500,7 @@ func TestTokenStepWipesTheTokenBuffer(t *testing.T) {
 		return held, nil
 	}
 	var b bytes.Buffer
-	if _, ok := initTokenStep(newTestUI("n\n", &b), config.Config{}, f.dataDir, d); !ok {
+	if _, _, ok := initTokenStep(newTestUI("n\n", &b), config.Config{}, f.dataDir, d); !ok {
 		t.Fatal(b.String())
 	}
 	if strings.Contains(string(held), "TESTTOKEN") {
@@ -529,7 +534,7 @@ func TestTokenStepKeepsAnAccountAddedWhileItWaited(t *testing.T) {
 		return nil
 	}
 	var b bytes.Buffer
-	name, ok := initTokenStep(newTestUI("\n", &b), config.Config{}, f.dataDir, d)
+	name, _, ok := initTokenStep(newTestUI("\n", &b), config.Config{}, f.dataDir, d)
 	noToken(t, b.String())
 	if !ok || name != "claude-box" {
 		t.Fatalf("got %q,%v: %s", name, ok, b.String())
@@ -551,7 +556,7 @@ func TestTokenStepForeignAccountAppearingWhileItWaitedIsLeftAlone(t *testing.T) 
 		return nil
 	}
 	var b bytes.Buffer
-	name, ok := initTokenStep(newTestUI("\n", &b), config.Config{}, f.dataDir, d)
+	name, _, ok := initTokenStep(newTestUI("\n", &b), config.Config{}, f.dataDir, d)
 	noToken(t, b.String())
 	if !ok || name != "" || !strings.Contains(b.String(), "skipped:") {
 		t.Fatalf("got %q,%v: %s", name, ok, b.String())
@@ -582,6 +587,6 @@ func TestTokenStepNeverWritesConfig(t *testing.T) {
 		return nil
 	})
 	if len(found) != 0 {
-		t.Fatalf("step 5 must not write config.json: %v", found)
+		t.Fatalf("step 6 must not write config.json: %v", found)
 	}
 }

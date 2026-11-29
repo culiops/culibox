@@ -304,7 +304,7 @@ func runInit(a cliArgs, home string, in io.Reader, inTTY bool, out io.Writer, d 
 	}
 	if !inTTY {
 		fmt.Fprintln(out, "culibox init checks, in order: the programs it needs (abduco, docker, colima on macOS, claude),")
-		fmt.Fprintln(out, "the data folder, your workspace folder, the box VM size (macOS), the Claude token, the box, and doctor.")
+		fmt.Fprintln(out, "the data folder, your workspace folder, the box VM size (macOS), the config file, the Claude token, the box, and doctor.")
 		fmt.Fprintln(out, "culibox init needs a terminal: it asks questions. Run it in an interactive shell.")
 		return 2
 	}
@@ -343,12 +343,20 @@ func runInit(a cliArgs, home string, in io.Reader, inTTY bool, out io.Writer, d 
 	if !ok {
 		return 1
 	}
-	acct, ok := initTokenStep(u, cfg, dataDir, d)
+	// The config goes to disk before the token step, so a stop there keeps the
+	// workspace answer. claude gets no account here: it is linked below, and
+	// only once the token is in the store.
+	target := initConfigTarget(a, src)
+	edit := config.InitEdit{DefaultCwd: workspace, VMCPUs: cpus, VMMemoryGiB: gib}
+	if !initConfigStep(u, target, edit) {
+		return 1
+	}
+	u.noConfig = false
+	acct, storedNow, ok := initTokenStep(u, cfg, dataDir, d)
 	if !ok {
 		return 1
 	}
-	edit := config.InitEdit{DefaultCwd: workspace, VMCPUs: cpus, VMMemoryGiB: gib, Account: acct}
-	if !initConfigStep(u, initConfigTarget(a, src), edit) {
+	if acct != "" && !initLinkAccount(u, target, acct, storedNow) {
 		return 1
 	}
 	// Box setup and doctor run with the config as it is on disk now.
