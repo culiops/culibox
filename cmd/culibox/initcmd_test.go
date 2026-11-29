@@ -715,7 +715,7 @@ func TestInitRunsTheTokenStepAfterTheConfig(t *testing.T) {
 		return []byte(r), nil
 	}
 	var out bytes.Buffer
-	if code := runInit(cliArgs{Cmd: "init"}, home, strings.NewReader(wsAnswer+"\n"+"n\n"), true, &out, d); code != 0 {
+	if code := runInit(cliArgs{Cmd: "init"}, home, strings.NewReader(wsAnswer+"\n"+"\n"+"n\n"), true, &out, d); code != 0 {
 		t.Fatalf("exit %d: %s", code, out.String())
 	}
 	s := out.String()
@@ -776,7 +776,7 @@ func TestInitStopInTheTokenStepKeepsConfigUnpinned(t *testing.T) {
 				return []byte(r), nil
 			}
 			var out bytes.Buffer
-			code := runInit(cliArgs{Cmd: "init"}, home, strings.NewReader(wsAnswer+"\n"+"n\n"), true, &out, d)
+			code := runInit(cliArgs{Cmd: "init"}, home, strings.NewReader(wsAnswer+"\n"+"\n"+"n\n"), true, &out, d)
 			if code != tc.code {
 				t.Fatalf("exit %d: %s", code, out.String())
 			}
@@ -888,7 +888,7 @@ func TestInitStopsWhenTheTokenStepStops(t *testing.T) {
 	k := secretstore.NewFakeKeeper(true) // readSecret fails: the passphrase cannot be read
 	d.newKeeper = func(string) secretstore.Keeper { return k }
 	var out bytes.Buffer
-	if code := runInit(cliArgs{Cmd: "init"}, home, strings.NewReader(wsAnswer+"\n"), true, &out, d); code != 1 {
+	if code := runInit(cliArgs{Cmd: "init"}, home, strings.NewReader(wsAnswer+"\n\n"), true, &out, d); code != 1 {
 		t.Fatalf("exit %d: %s", code, out.String())
 	}
 	if !strings.Contains(out.String(), "stopped:") {

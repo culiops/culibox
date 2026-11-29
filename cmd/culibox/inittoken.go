@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -16,6 +17,57 @@ import (
 
 // initAccountName is the account init links the box Claude token to.
 const initAccountName = "claude-box"
+
+// The words of the token step: why a secret is asked for, what is skipped on a
+// no, and what `claude setup-token` does.
+const (
+	initTokenWhy       = "Boxes never get your personal Claude login. They need their own token, from `claude setup-token`."
+	initTokenWhyHost   = "After init, `claude` sessions on Host use this token too, not your personal login."
+	initTokenAsk       = "Set up a Claude token for boxes now?"
+	initTokenSkipped   = "no token. A boxed claude asks you to log in inside each box. Add one later: run culibox init again, or Settings → Agent accounts → Paste a setup-token (for boxes)."
+	initStoreKeychain  = "The store's key is kept in your macOS Keychain: no passphrase."
+	initSetupTokenWhat = "`claude setup-token` opens a browser to sign in to your Claude account, then prints a token. No browser here (for example over SSH)? Answer n, run it on a machine with a browser, and paste the token."
+	initSetupTokenAsk  = "Run `claude setup-token` now?"
+)
+
+// initPassphraseWhy are the Linux lines said before the passphrase is asked.
+func initPassphraseWhy(ttl time.Duration) []string {
+	return []string{
+		fmt.Sprintf("CuliBox keeps the token in an encrypted store on this machine. Choose a passphrase for it (at least %d characters).", secretstore.MinPassphraseChars),
+		"After a reboot, or after " + initTTLText(ttl) + ", you type it again (`culibox store unlock`, or Unlock in the web page). Until then, claude sessions that use the token do not start, on a box or on Host.",
+		"Agents in boxes cannot read the store.",
+	}
+}
+
+// initTTLText says a duration in whole days or whole hours when it is one,
+// else as Go prints it.
+func initTTLText(d time.Duration) string {
+	plural := func(n time.Duration, unit string) string {
+		if n == 1 {
+			return fmt.Sprintf("1 %s", unit)
+		}
+		return fmt.Sprintf("%d %ss", n, unit)
+	}
+	switch {
+	case d > 0 && d%(24*time.Hour) == 0:
+		return plural(d/(24*time.Hour), "day")
+	case d > 0 && d%time.Hour == 0:
+		return plural(d/time.Hour, "hour")
+	}
+	return d.String()
+}
+
+// initTokenWanted says why the step asks for a secret, then asks first. A no
+// is a skip: nothing is created, read or run.
+func initTokenWanted(u *initUI) bool {
+	u.say("%s", initTokenWhy)
+	u.say("%s", initTokenWhyHost)
+	if u.ask(initTokenAsk, true) {
+		return true
+	}
+	u.skipped(initTokenSkipped)
+	return false
+}
 
 // How many times a token, or a new passphrase, is asked for before the step
 // gives up.
@@ -59,11 +111,11 @@ func initTokenStep(u *initUI, cfg config.Config, dataDir string, d initDeps) (ac
 	st := secretstore.Open(dataDir, d.newKeeper(dataDir), audit)
 
 	status := st.Status()
-	if status.Unavailable != nil {
-		u.stopped(status.Unavailable.Fix())
-		return "", false, false
-	}
 	if status.Initialized {
+		if status.Unavailable != nil {
+			u.stopped(status.Unavailable.Fix())
+			return "", false, false
+		}
 		// List never decrypts, so a locked store answers without a passphrase.
 		stored, err := storeHasID(st, tokenID)
 		if err != nil {
@@ -71,13 +123,26 @@ func initTokenStep(u *initUI, cfg config.Config, dataDir string, d initDeps) (ac
 			return "", false, false
 		}
 		if haveAccount && stored {
+			// A yes here is the consent: no second question.
 			if !u.ask("Replace the token?", false) {
 				u.already(fmt.Sprintf("account %s with its token in the store", initAccountName))
 				return initAccountName, false, true
 			}
+		} else if !initTokenWanted(u) {
+			return "", false, true
 		}
-	} else if !initStoreInit(u, st, cfg, d) {
-		return "", false, false
+	} else {
+		// A no leaves no store, no account, nothing on disk.
+		if !initTokenWanted(u) {
+			return "", false, true
+		}
+		if status.Unavailable != nil {
+			u.stopped(status.Unavailable.Fix())
+			return "", false, false
+		}
+		if !initStoreInit(u, st, cfg, d) {
+			return "", false, false
+		}
 	}
 
 	token := initReadToken(u, cfg, d)
@@ -173,12 +238,17 @@ func initStoreFailed(u *initUI, err error) {
 func initStoreInit(u *initUI, st *secretstore.Store, cfg config.Config, d initDeps) bool {
 	var pass []byte
 	if st.Status().PassphraseMode {
-		u.say("the store is new: choose a passphrase for it (at least %d characters; you type it again to unlock the store)", secretstore.MinPassphraseChars)
+		for _, l := range initPassphraseWhy(cfg.StoreUnlockTTL()) {
+			u.say("%s", l)
+		}
 		if pass = initNewPassphrase(u, d); pass == nil {
 			u.stopped("no passphrase was set; run culibox store init, then culibox init again")
 			return false
 		}
 		defer wipe(pass)
+	}
+	if pass == nil {
+		u.say("%s", initStoreKeychain)
 	}
 	if err := st.Init(pass, storeActor); err != nil {
 		initStoreFailed(u, err)
@@ -237,7 +307,8 @@ func initNewPassphrase(u *initUI, d initDeps) []byte {
 // initReadToken offers `claude setup-token`, then reads the pasted token. nil
 // means none was given. The caller wipes the result.
 func initReadToken(u *initUI, cfg config.Config, d initDeps) []byte {
-	if u.ask("Run `claude setup-token` now? It opens a browser to log in.", true) {
+	u.say("%s", initSetupTokenWhat)
+	if u.ask(initSetupTokenAsk, true) {
 		bin := initClaudeBin(cfg)
 		if err := d.run(bin, "setup-token"); err != nil {
 			u.say("`claude setup-token` did not finish (%v); you can still paste a token you made another way", err)
