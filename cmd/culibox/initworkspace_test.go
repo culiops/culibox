@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -467,5 +468,253 @@ func TestVMSizeStepLinuxSkips(t *testing.T) {
 	c, g, ok := initVMSizeStep(newTestUI("", &out), config.Config{}, "/d", d)
 	if !ok || c != 0 || g != 0 || !strings.Contains(out.String(), "skipped") {
 		t.Fatalf("got %d,%d,%v: %s", c, g, ok, out.String())
+	}
+}
+
+// mkRepo makes dir/.git; file=true makes .git a file (a submodule or worktree).
+func mkRepo(t *testing.T, dir string, file bool) {
+	t.Helper()
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	g := filepath.Join(dir, ".git")
+	if file {
+		if err := os.WriteFile(g, []byte("gitdir: ../elsewhere\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	if err := os.Mkdir(g, 0o755); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestWorkspaceStepParentFolderWarns(t *testing.T) {
+	home, dataDir := wsHome(t)
+	home, _ = filepath.EvalSymlinks(home)
+	t.Setenv("HOME", home)
+	code := filepath.Join(home, "code")
+	mkRepo(t, filepath.Join(code, "api"), false)
+	mkRepo(t, filepath.Join(code, "web"), false)
+
+	var out bytes.Buffer // "n" asks again; the repo itself is then taken with no question
+	got, ok := initWorkspaceStep(newTestUI("~/code\nn\n~/code/api\n", &out), config.Config{}, dataDir, home, nil, initDeps{})
+	if !ok || got != filepath.Join(code, "api") {
+		t.Fatalf("got %q,%v: %s", got, ok, out.String())
+	}
+	s := out.String()
+	if !strings.Contains(s, parentRepoWarning(code, filepath.Join(code, "api"))) || strings.Count(s, "Use this folder anyway? [y/N]") != 1 {
+		t.Fatal(s)
+	}
+
+	out.Reset() // "y" keeps the parent as given
+	if got, ok := initWorkspaceStep(newTestUI("~/code\ny\n", &out), config.Config{}, dataDir, home, nil, initDeps{}); !ok || got != code {
+		t.Fatalf("got %q,%v: %s", got, ok, out.String())
+	}
+
+	out.Reset() // Enter is No; end of input after that stops
+	if _, ok := initWorkspaceStep(newTestUI("~/code\n\n", &out), config.Config{}, dataDir, home, nil, initDeps{}); ok {
+		t.Fatalf("Enter must not accept: %s", out.String())
+	}
+}
+
+func TestWorkspaceStepParentDefaultIsKeptOnRerun(t *testing.T) { // R2
+	home, dataDir := wsHome(t)
+	home, _ = filepath.EvalSymlinks(home)
+	t.Setenv("HOME", home)
+	code := filepath.Join(home, "code")
+	mkRepo(t, filepath.Join(code, "api"), false)
+	var out bytes.Buffer
+	got, ok := initWorkspaceStep(newTestUI("\n", &out), config.Config{DefaultCwd: code}, dataDir, home, nil, initDeps{})
+	if !ok || got != code || !strings.Contains(out.String(), "holds git repos") || strings.Contains(out.String(), "anyway?") || !strings.Contains(out.String(), "already done") {
+		t.Fatalf("got %q,%v: %s", got, ok, out.String())
+	}
+}
+
+func TestWorkspaceStepNoQuestionWithoutHeldRepos(t *testing.T) {
+	home, dataDir := wsHome(t)
+	home, _ = filepath.EvalSymlinks(home)
+	t.Setenv("HOME", home)
+
+	plain := filepath.Join(home, "plain")
+	for _, d := range []string{"a", "b/c"} {
+		if err := os.MkdirAll(filepath.Join(plain, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	solo := filepath.Join(home, "solo") // a repo itself: the git note, not the parent warning
+	mkRepo(t, solo, false)
+	deep := filepath.Join(home, "deep") // a repo three levels down is past the bound
+	mkRepo(t, filepath.Join(deep, "x", "y", "z"), false)
+
+	cases := []struct{ name, in, want string }{
+		{"plain folder with plain subfolders", "~/plain\n", plain},
+		{"a repo itself", "~/solo\n", solo},
+		{"a repo past the depth bound", "~/deep\n", deep},
+		{"a folder init creates", "~/fresh\ny\n", filepath.Join(home, "fresh")},
+	}
+	for _, c := range cases {
+		var out bytes.Buffer
+		got, ok := initWorkspaceStep(newTestUI(c.in, &out), config.Config{}, dataDir, home, nil, initDeps{})
+		s := out.String()
+		if !ok || got != c.want {
+			t.Errorf("%s: got %q,%v: %s", c.name, got, ok, s)
+		}
+		if strings.Contains(s, "holds git repos") || strings.Contains(s, "anyway?") {
+			t.Errorf("%s: warned or asked: %s", c.name, s)
+		}
+	}
+}
+
+func TestHeldRepoBounds(t *testing.T) {
+	outside := t.TempDir()
+	mkRepo(t, filepath.Join(outside, "repoX"), false)
+
+	// build makes the case's layout under a fresh root; want is the repo it
+	// must name (relative to the root), "" for none.
+	cases := []struct {
+		name  string
+		build func(t *testing.T, root string)
+		depth int
+		max   int
+		want  string
+	}{
+		{"plain folders only", func(t *testing.T, root string) {
+			mkdirs(t, root, "a", "b/c")
+		}, 2, 100, ""},
+		{"a repo with a .git folder", func(t *testing.T, root string) {
+			mkRepo(t, filepath.Join(root, "c"), false)
+		}, 2, 100, "c"},
+		{"a .git FILE counts", func(t *testing.T, root string) {
+			mkRepo(t, filepath.Join(root, "c"), true)
+		}, 2, 100, "c"},
+		{"a grandchild repo is found", func(t *testing.T, root string) {
+			mkRepo(t, filepath.Join(root, "d", "e"), false)
+		}, 2, 100, "d/e"},
+		{"the shallowest repo wins over an earlier name deeper", func(t *testing.T, root string) {
+			mkRepo(t, filepath.Join(root, "a", "deep"), false)
+			mkRepo(t, filepath.Join(root, "z"), false)
+		}, 2, 100, "z"},
+		{"by name among siblings", func(t *testing.T, root string) {
+			mkRepo(t, filepath.Join(root, "m"), false)
+			mkRepo(t, filepath.Join(root, "b"), false)
+		}, 2, 100, "b"},
+		{"a repo deeper than the depth bound", func(t *testing.T, root string) {
+			mkRepo(t, filepath.Join(root, "d", "e", "f"), false)
+		}, 2, 100, ""},
+		{"a symlink to a repo is not followed", func(t *testing.T, root string) {
+			if err := os.Symlink(filepath.Join(outside, "repoX"), filepath.Join(root, "b")); err != nil {
+				t.Fatal(err)
+			}
+			mkdirs(t, root, "a")
+		}, 2, 100, ""},
+		{"a symlink to a folder that holds a repo is not followed", func(t *testing.T, root string) {
+			if err := os.Symlink(outside, filepath.Join(root, "b")); err != nil {
+				t.Fatal(err)
+			}
+		}, 2, 100, ""},
+		{"a symlink loop is not followed", func(t *testing.T, root string) {
+			if err := os.Symlink(".", filepath.Join(root, "loop")); err != nil {
+				t.Fatal(err)
+			}
+			mkdirs(t, root, "a")
+			if err := os.Symlink("..", filepath.Join(root, "a", "up")); err != nil {
+				t.Fatal(err)
+			}
+		}, 2, 100, ""},
+		{"a repo reached only through a loop is not found", func(t *testing.T, root string) {
+			mkRepo(t, filepath.Join(root, "real"), false)
+			if err := os.Symlink(".", filepath.Join(root, "aaa")); err != nil {
+				t.Fatal(err)
+			}
+		}, 2, 100, "real"},
+		{"an unreadable folder is skipped without error", func(t *testing.T, root string) {
+			if os.Geteuid() == 0 {
+				t.Skip("root reads a chmod 000 folder")
+			}
+			locked := filepath.Join(root, "locked")
+			mkRepo(t, filepath.Join(locked, "hidden"), false)
+			if err := os.Chmod(locked, 0); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { os.Chmod(locked, 0o755) })
+			mkRepo(t, filepath.Join(root, "ok"), false)
+		}, 2, 100, "ok"},
+		{"only an unreadable folder", func(t *testing.T, root string) {
+			if os.Geteuid() == 0 {
+				t.Skip("root reads a chmod 000 folder")
+			}
+			locked := filepath.Join(root, "locked")
+			mkdirs(t, root, "locked")
+			if err := os.Chmod(locked, 0); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { os.Chmod(locked, 0o755) })
+		}, 2, 100, ""},
+		{"past the entry bound", func(t *testing.T, root string) {
+			for i := 0; i < 10; i++ {
+				mkdirs(t, root, "a"+strconv.Itoa(i))
+			}
+			mkRepo(t, filepath.Join(root, "z"), false)
+		}, 2, 5, ""},
+		{"inside the entry bound", func(t *testing.T, root string) {
+			for i := 0; i < 10; i++ {
+				mkdirs(t, root, "a"+strconv.Itoa(i))
+			}
+			mkRepo(t, filepath.Join(root, "z"), false)
+		}, 2, 100, "z"},
+		{"the root's own .git is never entered", func(t *testing.T, root string) {
+			mkRepo(t, filepath.Join(root, ".git", "x"), false)
+		}, 2, 100, ""},
+		{"a repo is not searched further", func(t *testing.T, root string) {
+			mkRepo(t, filepath.Join(root, "a"), false)
+			mkRepo(t, filepath.Join(root, "a", "inner"), false)
+		}, 2, 100, "a"},
+		{"depth 1 sees children only", func(t *testing.T, root string) {
+			mkRepo(t, filepath.Join(root, "d", "e"), false)
+		}, 1, 100, ""},
+		{"a plain file is no repo", func(t *testing.T, root string) {
+			if err := os.WriteFile(filepath.Join(root, "f"), nil, 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}, 2, 100, ""},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			root := t.TempDir()
+			c.build(t, root)
+			want := ""
+			if c.want != "" {
+				want = filepath.Join(root, filepath.FromSlash(c.want))
+			}
+			if got := heldRepoWithin(root, c.depth, c.max); got != want {
+				t.Errorf("heldRepoWithin(%d, %d) = %q, want %q", c.depth, c.max, got, want)
+			}
+		})
+	}
+
+	t.Run("the default bounds", func(t *testing.T) {
+		root := t.TempDir()
+		mkRepo(t, filepath.Join(root, "p", "q"), false)
+		if got := heldRepo(root); got != filepath.Join(root, "p", "q") {
+			t.Errorf("heldRepo = %q", got)
+		}
+		if repoScanDepth != 2 || repoScanEntries != 2000 {
+			t.Errorf("bounds changed: %d, %d", repoScanDepth, repoScanEntries)
+		}
+	})
+	t.Run("a missing folder is no repo", func(t *testing.T) {
+		if got := heldRepo(filepath.Join(t.TempDir(), "nope")); got != "" {
+			t.Errorf("heldRepo = %q", got)
+		}
+	})
+}
+
+func mkdirs(t *testing.T, root string, rel ...string) {
+	t.Helper()
+	for _, r := range rel {
+		if err := os.MkdirAll(filepath.Join(root, r), 0o755); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
