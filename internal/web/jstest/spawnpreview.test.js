@@ -26,8 +26,8 @@ test("touch line: box with aws and gh", () => {
 test("touch line: box with several names, clone and nothing", () => {
   assert.strictEqual(profileTouchLine({ runtime: "box", aws_connections: ["a", "b"] }), "aws a, b");
   assert.strictEqual(profileTouchLine({ runtime: "box", clone_of: "learning-hubs" }), "private copy of learning-hubs");
-  assert.strictEqual(profileTouchLine({ runtime: "box" }), "no credentials");
-  assert.strictEqual(profileTouchLine({}), "no credentials");
+  assert.strictEqual(profileTouchLine({ runtime: "box" }), "");
+  assert.strictEqual(profileTouchLine({}), "");
 });
 
 // The server sends clone_of as an absolute path; the page writes home as ~ everywhere else (fsops.js shortPath reads
@@ -54,17 +54,17 @@ test("touch line: before the home directory is known the path is left as the ser
 });
 
 test("touch line: a host profile reads like any other: its credentials, or none", () => {
-  assert.strictEqual(profileTouchLine({ runtime: "host", bin: "claude", claude: true }), "no credentials");
-  assert.strictEqual(profileTouchLine({ runtime: "host", bin: "bash" }), "no credentials");
-  assert.strictEqual(profileTouchLine({ runtime: "host", bin: "/bin/zsh" }), "no credentials");
+  assert.strictEqual(profileTouchLine({ runtime: "host", bin: "claude", claude: true }), "");
+  assert.strictEqual(profileTouchLine({ runtime: "host", bin: "bash" }), "");
+  assert.strictEqual(profileTouchLine({ runtime: "host", bin: "/bin/zsh" }), "");
 });
 
 test("touch line: box only is appended when the server blocks Host, after whatever else the line says", () => {
   const blocked = "this profile has credential bindings (AWS sandbox, GitHub), so it runs only in a box";
   assert.strictEqual(profileTouchLine({ runtime: "box", aws_connections: ["sandbox"], host_block: blocked }), "aws sandbox · box only");
-  assert.strictEqual(profileTouchLine({ runtime: "box", host_block: blocked }), "no credentials · box only");
-  assert.strictEqual(profileTouchLine({ runtime: "box", host_block: "" }), "no credentials");
-  assert.strictEqual(profileTouchLine({ runtime: "box", host_block: undefined }), "no credentials");
+  assert.strictEqual(profileTouchLine({ runtime: "box", host_block: blocked }), "box only");
+  assert.strictEqual(profileTouchLine({ runtime: "box", host_block: "" }), "");
+  assert.strictEqual(profileTouchLine({ runtime: "box", host_block: undefined }), "");
   assert.strictEqual(profileTouchLine({ runtime: "box", runtime_asked: "box", host_block: blocked }, ""), "needs a box · unavailable", "no layer: the needs-a-box line is unchanged");
 });
 
@@ -287,7 +287,7 @@ const legacy = { name: "legacy", runtime: "box", bin: "claude", claude: true, aw
 test("touch line: an inline AWS binding is named like a connection", () => {
   assert.strictEqual(profileTouchLine(legacy), "aws legacy-prod");
   assert.strictEqual(profileTouchLine({ runtime: "box", aws_connections: ["a"], aws_inline: { name: "b" } }), "aws a, b");
-  assert.strictEqual(profileTouchLine({ runtime: "box", aws_inline: {} }), "no credentials", "an unnamed inline entry is left out, never guessed");
+  assert.strictEqual(profileTouchLine({ runtime: "box", aws_inline: {} }), "", "an unnamed inline entry is left out, never guessed");
 });
 
 test("reach rows: an inline AWS binding gets an AWS row with its PROD flag and elevate window", () => {
@@ -1684,4 +1684,58 @@ test("spawnCwdReselect: a config prefill is the dialog's, so a profile switch ch
   const o = { source: "config", prefill: "/home/u/work", cwd: "/home/u/work", text: "/home/u/work", profile: { name: "b", default_cwd: "/home/u/b" }, configCwd: "/home/u/work" };
   assert.deepStrictEqual(spawnCwdReselect(o), { cwd: "/home/u/b", source: "profile" });
   assert.strictEqual(spawnCwdReselect({ ...o, text: "/home/u/typed" }), null);
+});
+
+test("reach, Box · clone with no copy yet: a private copy made when you start, the original's .git read-only, work home as branches", () => {
+  const rows = reachRows({ profile: { name: "claude", claude: true, network: "open" }, tier: "box", clone: true, copyOf: "~/work/repo", cwd: "~/work/repo" });
+  const v = Object.fromEntries(rows.map((r) => [r.k, r.v]));
+  assert.strictEqual(v.Files, "a private copy of ~/work/repo, made when you start · read/write");
+  assert.strictEqual(v.Original, "~/work/repo/.git read-only · the box cannot change your history");
+  assert.strictEqual(v["Work home"], "as box/<branch> branches in ~/work/repo");
+  assert.deepStrictEqual(rows.slice(0, 3).map((r) => r.k), ["Files", "Original", "Work home"]);
+  assert.strictEqual(rows[0].path, "~/work/repo");
+  assert.strictEqual(rows[1].path, "~/work/repo/.git");
+  assert.ok(!rows.some((r) => / read\/write · nothing else/.test(r.v) && r.v.startsWith("~/work/repo")), "never the repo itself read/write");
+});
+
+test("reach: copyOf is ignored on Host and without clone:true", () => {
+  const base = { profile: { name: "c", claude: true }, cwd: "~/w", copyOf: "~/w" };
+  assert.strictEqual(reachRows({ ...base, tier: "host", clone: true })[0].v, "your whole user account");
+  assert.strictEqual(reachRows({ ...base, tier: "box", clone: false })[0].v, "~/w read/write · nothing else on this machine");
+  assert.strictEqual(reachRows({ ...base, tier: "box" })[0].v, "~/w read/write · nothing else on this machine");
+});
+
+// I-1 (final review): the caller sends copyOf only when Start will make a NEW copy. That includes a profile whose copy is of another
+// repo: its own rows (its copy, its original) would describe the wrong repo, so the rows are the new copy's. A profile whose copy is
+// of this repo gets no copyOf from the caller and keeps its own rows.
+test("reach, Box · clone: a copy profile of ANOTHER repo shows the new copy's rows; of this repo, its own rows", () => {
+  const profA = { name: "claude-repoA", claude: true, clone_of: "/home/u/work/repoA", default_cwd: "/home/u/box-clones/claude-repoA", auto_return: true };
+  const other = reachRows({ profile: profA, tier: "box", clone: true, copyOf: "~/work/repoB", cwd: "~/work/repoB" });
+  const v = Object.fromEntries(other.map((r) => [r.k, r.v]));
+  assert.strictEqual(v.Files, "a private copy of ~/work/repoB, made when you start · read/write");
+  assert.strictEqual(v.Original, "~/work/repoB/.git read-only · the box cannot change your history");
+  assert.strictEqual(v["Work home"], "as box/<branch> branches in ~/work/repoB");
+  assert.ok(!other.some((r) => /repoA/.test(r.v + (r.path || ""))), "nothing says repoA");
+  assert.strictEqual(other[0].path, "~/work/repoB");
+  // this repo's own copy: no copyOf, the profile's own rows
+  const own = reachRows({ profile: profA, tier: "box", clone: true, cwd: "~/box-clones/claude-repoA" });
+  assert.ok(!own[0].v.includes("made when you start"));
+  assert.match(own[0].v, /^~\/box-clones\/claude-repoA read\/write/);
+  assert.ok(own.some((r) => r.k === "Original" && /repoA/.test(r.path)), "its own original");
+});
+
+test("touch line: nothing bound reads as nothing, never 'no credentials' (it read as 'not signed in')", () => {
+  assert.strictEqual(profileTouchLine({ name: "claude" }, "runc"), "");
+  assert.strictEqual(profileTouchLine({ name: "h", runtime: "host" }, "runc"), "", "Host too: the line leaves the tier to the cards (#340)");
+  assert.strictEqual(profileTouchLine({ name: "b", host_block: "x" }, "runc"), "box only");
+  assert.strictEqual(profileTouchLine({ name: "b", runtime: "box", runtime_asked: "box" }, ""), "needs a box · unavailable");
+});
+
+test("pickSpawnProfile: a profile the copy dialog made for a start that failed is picked next, while it exists", () => {
+  const list = [{ name: "claude" }, { name: "claude-repo" }, { name: "zsh" }];
+  assert.strictEqual(pickSpawnProfile(list, { agent: "claude" }, "zsh", "claude-repo"), "claude-repo");
+  assert.strictEqual(pickSpawnProfile(list, { agent: "claude" }, "zsh", "gone"), "claude", "deleted since: today's pick");
+  assert.strictEqual(pickSpawnProfile(list, { agent: "claude" }, "zsh", "zsh"), "claude", "never the shell");
+  assert.strictEqual(pickSpawnProfile(list, { agent: "claude" }, "zsh"), "claude", "no record: unchanged");
+  assert.strictEqual(pickSpawnProfile(list, null, "zsh", "claude-repo"), "claude-repo", "with no last spawn too (a first start)");
 });

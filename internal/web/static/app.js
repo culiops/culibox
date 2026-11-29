@@ -2269,7 +2269,9 @@ async function restartSessionRun(s) {
     // (refreshStore) is where the passphrase goes. 503 store_unavailable = the
     // Keychain failed: its message names the fix, and there is nothing to type.
     const named = (res.status === 400 || res.status === 423 || spawnRefusedUnavailable(res.status, code)) && msg;
-    showToast(named ? "Restart failed: " + msg : actionFailText("restart", res.status), { error: true });
+    // A box refusal is said in the page's plain words (the same line the dialog shows); boxNextStep is the server's next step, when there is one.
+    const shown = spawnRefusedBoxUnavailable(res.status, code) ? spawnBoxRefusalLine({ message: msg, metaLoaded, boxRuntime, boxUnavailableReason, boxDaemonReason, boxNextStep }) : msg;
+    showToast(named ? "Restart failed: " + shown : actionFailText("restart", res.status), { error: true });
     if (res.status === 423) refreshStore();
     await refreshSessions();
     return;
@@ -4534,8 +4536,10 @@ function currentProfile() {
 // spawnAdoptProfile: the copy dialog made a new profile and the New session dialog is to start it. refreshProfilesQuiet rebuilt the
 // profile list but not #agent, so the option is added here and picked. No change event: its handler runs renderOptions, which would
 // reset the option picks the user made in this dialog; the seg, the list and the cards are redrawn directly. The next loadProfiles
-// rebuilds the select from the list as usual.
-function spawnAdoptProfile(name) {
+// rebuilds the select from the list as usual. That is right for a profile the dialog just made (a duplicate of the one in the form).
+// `pick` (the Use button's: a profile that already existed and may differ): the change event is fired too, exactly as if the user had
+// picked the profile in the form, so its options, tier, account and preview replace the previous profile's.
+function spawnAdoptProfile(name, pick) {
   const sel = $("agent");
   if (!sel || !name) return;
   if (!Array.from(sel.options).some((o) => o.value === name)) {
@@ -4547,6 +4551,7 @@ function spawnAdoptProfile(name) {
   renderProfileSeg();
   renderSpawnPlist();
   renderTierPick();
+  if (pick === true) sel.dispatchEvent(new Event("change"));
 }
 // renderProfileSeg keeps the segmented Profile control (D5) in sync with the
 // canonical <select id="agent">: every other reader (currentProfile, the
@@ -6263,8 +6268,9 @@ function initSpawnWsPicker() {
     paths: drawerDesktop,
     recents: () => (drawerDesktop() ? loadRecentWorkspaces() : []),
     idleText: spawnWsCaption,
-    // The one line under the field: what Start here does to the workspace roots (wspicker.js's wsCheckLine). Desktop only.
-    onCheck: setSpawnWsCheck, checkOn: drawerDesktop,
+    // The one line under the field: what Start here does to the workspace roots (wspicker.js's wsCheckLine). Desktop only. The
+    // phone asks too (R2), but only its box line and its reach box read the answer (spawnPhoneGitRepo).
+    onCheck: setSpawnWsCheck, checkOn: () => true,
     // The project folders found outside home (spec 6.8) are offered on the desktop only, under the project roots.
     otherPlaces: drawerDesktop,
     filter: (path) => { const f = spawnVMFilterFor(spawnWhere().runtime || "", spawnVMFilter); return f ? f(path) : true; },
@@ -6299,7 +6305,9 @@ async function loadSpawnVMFilter() {
   syncSpawnVMFilter();
 }
 
-// The /api/workspace/check answer for the folder in the field, null while there is none (desktop only: the phone never asks).
+// The /api/workspace/check answer for the folder in the field, null while there is none. The phone asks too (R2), read-only,
+// for two things only: the box line (updateTierExplain) and the reach box (renderSpawnReach), both through spawnPhoneGitRepo,
+// so they can say a git folder is worked on in a private copy. Everything else reads it on the desktop only.
 // The line under the field and the Start gate are both drawn from it and the tier on screen (wsCheckLine / wsCheckBlock), so a
 // tier switch redraws them without another read. A clone card starts in the profile's own copy and never adds a root, so
 // it shows no line and blocks nothing.
@@ -6317,6 +6325,8 @@ function setSpawnWsCheck(check) {
   renderTierPick(); // a git folder turns Box · in place off and the clone card into the conversion (the check carries git_repo)
   paintSpawnAcctHint(); // the account line reads the card that call just pre-selected (spawnWhere)
   paintSpawnWsCheck();
+  updateTierExplain(); // the phone's box line names the copy of the repo it found
+  renderSpawnReach(); // the check answer arrives after the first paint: the reach box names the copy of the repo it found
   syncSpawnGate();
 }
 function paintSpawnWsCheck() {
@@ -6430,10 +6440,47 @@ function setSpawnWsNote(text) {
 // resolve, a profile's default_cwd landing (applyProfileCwd), and a tier
 // switch (both via onSpawnCwdChanged/updateRuntimeWarning).
 function updateTierExplain() {
+  const line = $("tier-explain-box");
+  if (!line) return;
+  const repo = spawnPhoneGitRepo();
   const cwdEl = $("tier-explain-cwd");
-  if (!cwdEl) return;
+  if (!repo && cwdEl) {
+    const cwd = getCwd();
+    cwdEl.textContent = cwd ? shortPath(cwd) : "the working dir";
+    return;
+  }
+  // The line is rebuilt as nodes and text, never innerHTML: the phone's git folder says the copy, and going back to today's
+  // words needs the cwd span again.
+  const word = document.createElement("b");
+  word.textContent = "box";
+  if (repo) {
+    line.replaceChildren(word, document.createTextNode(": works on a private copy of " + shortPath(repo) + "."));
+    return;
+  }
   const cwd = getCwd();
-  cwdEl.textContent = cwd ? shortPath(cwd) : "the working dir";
+  const span = document.createElement("span");
+  span.id = "tier-explain-cwd";
+  span.textContent = cwd ? shortPath(cwd) : "the working dir";
+  line.replaceChildren(word, document.createTextNode(" — the agent sees only "), span, document.createTextNode("."));
+}
+// spawnPhoneGitRepo: the repo the workspace check found for the folder in the field, "" when the phone has nothing to say about
+// a copy. Phone only (R2): the desktop reads the check through the cards and the copy dialog. "" too when the profile already
+// holds a copy (clone_of: the session runs in it, not in a new one), when the form is on the host, or when there is no
+// answer or the folder is not git. The phone sends no clone choice: Start on a git folder is refused (needs_copy) and the
+// private-copy dialog makes the copy, so this is only what the box line and the reach box tell beforehand.
+function spawnPhoneGitRepo() {
+  if (drawerDesktop() || !spawnWsCheck || spawnCurrentTier() !== "box") return "";
+  const p = currentProfile();
+  if (p && p.clone_of) return "";
+  return spawnCopyPossible() ? spawnWsCheck.git_repo : "";
+}
+// spawnCopyPossible: whether the check's git folder can be copied at all, so a line or a row may promise a private copy. A linked
+// worktree and a repo at the home folder never are (the server refuses to box them and the private-copy dialog offers Host only):
+// the dialog's own verdict (copyDialogModel hostOnly, from the check as cdRefusalFromCheck reads it), not a second copy of the rule.
+// False for a folder that is not git, and for a check without the server's git_home verdict.
+function spawnCopyPossible() {
+  const refusal = cdRefusalFromCheck(spawnWsCheck);
+  return !!refusal && !copyDialogModel(refusal, null, null, null).hostOnly;
 }
 
 // boxRuntime is the isolation runtime the daemon detected ("runc"/"sysbox-runc"),
@@ -6449,6 +6496,20 @@ let boxUnavailableReason = "";
 // can. Unlike the reason above, boxRuntime stays set, so no default flips to the host
 // tier; the pages only explain.
 let boxDaemonReason = "";
+// boxNextStep / boxInstallUrl: /api/meta box_next_step (one sentence for what to do about Docker now, with its backticks)
+// and box_install_url (a link, Linux only). "" when the server sends none (the fields are absent then), and every Docker
+// sentence on the page keeps its own words. applyBoxMeta sets all five box globals from one answer.
+let boxNextStep = "";
+let boxInstallUrl = "";
+// applyBoxMeta: the box fields of one /api/meta answer. A missing key reads as "".
+function applyBoxMeta(meta) {
+  const m = meta && typeof meta === "object" ? meta : {};
+  boxRuntime = m.box_runtime || "";
+  boxUnavailableReason = m.box_unavailable_reason || "";
+  boxDaemonReason = m.box_daemon_reason || "";
+  boxNextStep = m.box_next_step || "";
+  boxInstallUrl = m.box_install_url || "";
+}
 // bundleImports: /api/bundle/imports exists on this instance (/api/meta
 // bundle_imports). The route is only registered when the CLAUDE.md bundle is on,
 // so with this false the page does not ask (it would answer 404 on every load).
@@ -6469,6 +6530,9 @@ let configCwd = "";
 // own: the form is always shown, so a stale value can be seen and changed
 // before anything starts.
 const LAST_SPAWN_KEY = "agent-box:lastSpawn";
+// The profile the copy dialog made for a start that then failed ({agent}): New session opens on it next time, so the copy is easy to
+// get back to. Not the last spawn and not a recent: nothing was started, so Welcome stays. A successful start clears it.
+const SPAWN_TRIED_KEY = "agent-box:spawnTried";
 // The New session picker's Recent group (#343 slice 4): the folders the last sessions started in, newest first, in this
 // browser. wspicker.js owns the format (wsRecentsRead, wsRecentsPush); nothing stored reads as the last spawn's folder.
 const RECENT_WS_KEY = "agent-box:recentWorkspaces";
@@ -6477,6 +6541,16 @@ function loadRecentWorkspaces() {
   try { raw = localStorage.getItem(RECENT_WS_KEY); } catch (_) {}
   const l = loadLastSpawn();
   return wsRecentsRead(raw, l && typeof l.cwd === "string" ? l.cwd : "");
+}
+
+function loadSpawnTried() {
+  if (!drawerDesktop()) return ""; // the phone keeps no tried profile (F4: text fixes, the check and the gate only)
+  try {
+    const v = JSON.parse(localStorage.getItem(SPAWN_TRIED_KEY) || "null");
+    return v && typeof v.agent === "string" ? v.agent : "";
+  } catch (_) {
+    return "";
+  }
 }
 
 function loadLastSpawn() {
@@ -6516,6 +6590,8 @@ async function spawnSession(req, opts) {
   // opts.record === false: this start is no "successful start" (a host login in an account's own folder): it writes no last
   // spawn, recent folder, recent profile or remembered choice, so nothing that reads those (New session defaults, Welcome) sees it.
   if (opts.record !== false) {
+    // A start worked: the profile a failed try left to come back to (spawnTried) is no longer needed. Its own try.
+    try { localStorage.removeItem(SPAWN_TRIED_KEY); } catch (_) {}
     // Read before the last spawn is rewritten: an empty recents list falls back to the previous last folder. A convenience:
     // nothing here may stop the session from opening.
     let recents = null;
@@ -6824,6 +6900,7 @@ function updateSpawnBoxOwned() {
 // which still runs regardless of what this function decides to show.
 function updateRuntimeWarning() {
   syncSpawnPreview(); // tier or workspace changed: the desktop reach box follows
+  updateTierExplain(); // the phone's box line names a copy only while the seg is on Box
   syncSpawnVMFilter(); // a box lists only shared folders; a host session lists them all
   updateSpawnBoxOwned();
   paintSpawnWsCheck(); // the line follows the tier and the clone card
@@ -6876,9 +6953,7 @@ async function refreshBoxMeta() {
   try {
     const meta = await api("/api/meta", { signal: deadlineSignal(5000) });
     if (!meta || typeof meta !== "object") return;
-    boxRuntime = meta.box_runtime || "";
-    boxUnavailableReason = meta.box_unavailable_reason || "";
-    boxDaemonReason = meta.box_daemon_reason || "";
+    applyBoxMeta(meta);
   } catch (_) { /* the values the page already holds */ }
 }
 async function openSpawnDialog(preselectAgent, prefill) {
@@ -6899,7 +6974,7 @@ async function openSpawnDialog(preselectAgent, prefill) {
   // default pick is the last used, never the quick-shell profile.
   const want = preselectAgent && profiles.some((p) => p.name === preselectAgent)
     ? preselectAgent
-    : pickSpawnProfile(profiles, last, window.shellProfile || "");
+    : pickSpawnProfile(profiles, last, window.shellProfile || "", loadSpawnTried());
   // A Duplicate's own values win where its prefill applies (same profile); everywhere else the profile's last model, effort and
   // account are put back over the profile's defaults.
   const prefillApplies = !!(prefill && prefill.agent && want === prefill.agent);
@@ -6950,7 +7025,9 @@ async function openSpawnDialog(preselectAgent, prefill) {
   paintSpawnChrome();
   openDialog("spawn-modal");
   setDialogError("spawn-modal", fresh ? "" : "Could not refresh profiles — showing the settings loaded earlier. Reopen to retry.");
+  syncSpawnGate(); // the line was just reset: the phone's no-box reason goes back on it
   $("sess-name").focus();
+  spawnGateReveal(); // after the focus above, which may scroll the form back to its top
 }
 
 // --- desktop empty states (spec 5.9) -----------------------------------------
@@ -6967,15 +7044,29 @@ function emptyStateInput() {
     // Nothing was ever started in this browser: with bare config profiles that is the first run right after `culibox init`.
     fresh: !loadLastSpawn() && readRecent(deskStorage()).length === 0,
     startTier: firstStartTier(),
+    // The box Claude-token state for step 1: batch A's one rule over the account list and the WHOLE remembered-choices store, the
+    // profile New session opens on. Desktop only (Welcome is never drawn on the phone). "" until the accounts have loaded.
+    token: drawerDesktop() ? welcomeToken({ profile: firstStartProfile(), accounts: accountsCache, choices: spawnChoicesRead(welcomeChoicesRaw()) }) : "",
   };
 }
 
-// firstStartTier: the tier New session opens on, for Welcome step 1: the effective runtime of the profile
-// pickSpawnProfile names ("box" after init, "host" on a zero-config instance); "" before profiles load.
+// welcomeChoicesRaw: the remembered-choices store's raw text; storage can be off.
+function welcomeChoicesRaw() {
+  try { return localStorage.getItem(SPAWN_CHOICES_KEY); } catch (_) { return null; }
+}
+
+// firstStartProfile: the profile New session opens on (pickSpawnProfile's pick), or null before profiles load. The tier and the
+// token line of Welcome step 1 both read this one pick.
+function firstStartProfile() {
+  if (!profilesLoaded || !Array.isArray(profiles)) return null;
+  const name = pickSpawnProfile(profiles, loadLastSpawn(), window.shellProfile || "", loadSpawnTried());
+  return profiles.find((x) => x.name === name) || null;
+}
+
+// firstStartTier: the tier New session opens on, for Welcome step 1: the effective runtime of that profile
+// ("box" after init, "host" on a zero-config instance); "" before profiles load.
 function firstStartTier() {
-  if (!profilesLoaded || !Array.isArray(profiles)) return "";
-  const name = pickSpawnProfile(profiles, loadLastSpawn(), window.shellProfile || "");
-  const p = profiles.find((x) => x.name === name);
+  const p = firstStartProfile();
   return p && typeof p.runtime === "string" ? p.runtime : "";
 }
 
@@ -7031,6 +7122,30 @@ function emptyNoneEl(m) {
   return root;
 }
 
+// welcomeTokenOpen: batch A's paste component is mounted in Welcome step 1 (C-L5). Welcome is rebuilt wholesale on any key change,
+// which would wipe a half-typed token or store passphrase, so refreshEmptyState holds while it is set. onSaved/onCancel clear it
+// before they repaint; desktopEmptyState clears it too, since a fresh Welcome node has no component in it.
+let welcomeTokenOpen = false;
+// The node and the host element the component is mounted in, and whether its mount is still in flight (the store-details read is
+// awaited before anything is drawn). welcomeHeld() is the one question every repaint asks: the hold is real only while the component
+// can take input (a field in the host) or is still being drawn. A component that finished with no field (the store details could
+// not be read: just an error line) protects nothing, so the hold is simply not in force and "Paste a setup-token" works again (and it is back as soon as a field appears).
+let welcomeNode = null;
+let welcomeForm = null;
+let welcomeFormMounting = false;
+function welcomeHeld() {
+  // Read-only on purpose: the component re-mounts into the same host after the store is made (macOS: one button and no field first,
+  // then the paste field), so "no field now" must not end the hold for good. Only close and desktopEmptyState clear the flag.
+  return welcomeTokenOpen && (welcomeFormMounting || !!(welcomeForm && welcomeForm.querySelector("input")));
+}
+
+function emptyLink(label, run) {
+  const b = emptyEl("button", "link", label);
+  b.type = "button";
+  b.onclick = run;
+  return b;
+}
+
 function emptyFirstEl(m) {
   const root = emptyEl("div", "placeholder empst empst-first");
   root.append(
@@ -7038,53 +7153,79 @@ function emptyFirstEl(m) {
     emptyEl("h1", "empst-title", "Welcome to CuliBox"),
     emptyEl("p", "empst-sub", "Run AI agents, keep them contained, and let them touch your cloud safely. Three steps:"),
   );
-  const docker = !metaLoaded ? "" : (boxRuntime ? " (found)" : " (not found)");
-  const step = (n, title, desc, label, cls, run) => {
+  const desktop = drawerDesktop();
+  const dk = emptyFirstDocker({ metaLoaded, boxRuntime, reason: boxUnavailableReason, daemon: boxDaemonReason, next: boxNextStep, installUrl: boxInstallUrl });
+  // btn is null for step 2: Docker has no button here, only the state and what to do about it (founder F3).
+  const step = (n, title, desc, btn) => {
     const el = emptyEl("div", "empst-step");
+    el.append(emptyEl("span", "empst-n", String(n)), emptyEl("b", "empst-t", title));
+    if (btn) el.append(btn);
+    el.append(emptyEl("small", "empst-d", desc));
+    return el;
+  };
+  const button = (label, cls, run) => {
     const btn = emptyEl("button", cls, label);
     btn.type = "button";
     btn.onclick = run;
-    el.append(emptyEl("span", "empst-n", String(n)), emptyEl("b", "empst-t", title), btn, emptyEl("small", "empst-d", desc));
-    return el;
+    return btn;
   };
+  const tier = m && m.startTier;
+  const step1 = step(1, "Start an agent", emptyFirstStartLine({ tier, metaLoaded, boxRuntime, daemonReason: boxDaemonReason, token: m && m.token }), button("New session", "pbtn", () => openSpawnDialog()));
+  // Desktop only: the box Claude-token state and its action, from the one rule New session uses. Setup mounts batch A's paste
+  // component in the host below the line, in place (no account: the claude-box flow, remembered for the profile New session opens
+  // on). Unlock is the sidebar's own passphrase field. Nothing is drawn until the accounts have loaded.
+  const tl = desktop && tier === "box" ? emptyFirstTokenLine(m && m.token) : null;
+  if (tl) {
+    const tok = emptyEl("div", "empst-token");
+    tok.append(emptyEl("span", "", tl.text));
+    if (tl.action === "setup") {
+      const form = emptyEl("div", "empst-token-form");
+      // A stale form (its node was dropped, e.g. at phone width) must not clear the hold of a newer one.
+      const close = () => { if (welcomeForm !== form) return; welcomeTokenOpen = false; welcomeFormMounting = false; form.replaceChildren(); refreshEmptyState(); };
+      tok.append(emptyEl("span", "", " "), emptyLink(tl.label, () => {
+        if (welcomeHeld()) return;
+        welcomeTokenOpen = true;
+        welcomeFormMounting = true;
+        welcomeNode = root;
+        welcomeForm = form;
+        const p = firstStartProfile();
+        Promise.resolve(boxLoginMount(form, { rememberFor: p ? p.name : "", onSaved: close, onCancel: close }))
+          .catch(() => {})
+          .then(() => { if (welcomeForm === form) welcomeFormMounting = false; });
+      }));
+      step1.append(tok, form);
+    } else {
+      if (tl.action === "unlock") tok.append(emptyEl("span", "", " "), emptyLink(tl.label, () => storeFocusField()));
+      step1.append(tok);
+    }
+  }
+  const step2 = step(2, "Put it in a box", "A container that sees only its workspace. Needs Docker" + dk.found + ".", null);
+  // Desktop only (the phone never shows this node; the guard keeps it so). Metadata has answered: the server's plain reason (a text
+  // node), its next step as it comes (backticks and all) and the install link when there is one. Each only when non-empty.
+  if (desktop && (dk.why || dk.next || dk.link)) {
+    const why = emptyEl("div", "empst-why");
+    if (dk.why) why.append(emptyEl("span", "empst-reason", dk.why));
+    if (dk.next) why.append(emptyEl("span", "empst-next", dk.next));
+    if (dk.link) {
+      const a = emptyEl("a", "link", dk.link.text);
+      a.href = dk.link.href;
+      a.target = "_blank";
+      a.rel = "noopener noreferrer";
+      why.append(a);
+    }
+    step2.append(why);
+  }
   const steps = emptyEl("div", "empst-steps");
-  // Desktop only (the phone never shows this node; the guard keeps it so). Metadata has answered and there is no
-  // box layer: step 2 keeps its D18 copy and adds the server's plain reason (a text node), the install link and a
-  // disabled button (DD§A11, DC§9). Nothing is claimed before /api/meta answers, and an empty reason draws no line.
-  const noBox = drawerDesktop() && metaLoaded && !boxRuntime;
-  const step2 = step(2, "Put it in a box", "A container that sees only its workspace. Needs Docker" + docker + ".", "Create box profile", "btn",
-    // The same press as "+ new profile" in Settings: one profile form. A new
-    // profile already opens on the box tier.
-    () => { openSettings("manage"); $("pf-new").click(); });
-  if (noBox) {
-    const btn = step2.querySelector("button");
-    btn.onclick = null;
-    // aria-disabled + title, as every desktop control that cannot act yet (setDisabledReason): the reason stays hoverable.
-    setDisabledReason(btn, true, boxUnavailableReason, true);
-    const why = emptyEl("div", "empst-why");
-    if (boxUnavailableReason) why.append(emptyEl("span", "empst-reason", boxUnavailableReason));
-    const a = emptyEl("a", "link", "How to install Docker");
-    a.href = "https://docs.docker.com/engine/install/";
-    a.target = "_blank";
-    a.rel = "noopener noreferrer";
-    why.append(a);
-    step2.append(why);
-  }
-  if (drawerDesktop() && metaLoaded && boxRuntime && boxDaemonReason) {
-    // The layer exists (Docker is installed) but its daemon cannot be used right now (#154): the
-    // button stays enabled, since a profile can still be made, and the server's plain reason says why
-    // a box cannot start. A text node, like the no-layer reason above; no install link.
-    const why = emptyEl("div", "empst-why");
-    why.append(emptyEl("span", "empst-reason", "Boxes can't start right now: " + boxDaemonReason + "."));
-    step2.append(why);
-  }
   steps.append(
-    step(1, "Start an agent", emptyFirstStartLine({ tier: m && m.startTier, metaLoaded, boxRuntime, daemonReason: boxDaemonReason }), "New session", "pbtn", () => openSpawnDialog()),
+    step1,
     step2,
-    step(3, "Connect your cloud", "AWS SSO, or GitHub (an App or a token). Read-only by default; you choose where agents may write.", "Add credentials", "btn",
-      () => openSettings("creds")),
+    step(3, "Connect your cloud", "AWS SSO, or GitHub (an App or a token). Read-only by default; you choose where agents may write.", button("Add credentials", "btn", () => openSettings("creds"))),
   );
-  root.append(steps, emptyEl("div", "empst-hint", "Settings \u2192 Profiles \u00b7 Credentials"));
+  const hint = emptyEl("div", "empst-hint");
+  const lead = emptyEl("span", "", "Settings \u2192 ");
+  lead.append(emptyLink("Profiles", () => openSettings("manage")), emptyEl("span", "", " \u00b7 "), emptyLink("Credentials", () => openSettings("creds")));
+  hint.append(lead, emptyEl("span", "", "\u00b7"), docsLinkEl("How CuliBox works", "README.md"));
+  root.append(steps, hint);
   return root;
 }
 
@@ -7092,25 +7233,66 @@ function emptyFirstEl(m) {
 // (mobile, a pane has a tab, or nothing is known yet: the pane's own "Click a
 // session" note then stands in).
 function desktopEmptyState() {
+  // The sidebar toggle, the steer rail, the layout picker and a resize all call renderGrid directly. While the paste component is
+  // open in the Welcome node on screen, that same node is handed back (a rebuild would wipe the typed token or passphrase) and
+  // the key it was drawn for is kept, so refreshEmptyState repaints when the component closes. Anything else drops the hold: a
+  // node drawn now has no component in it, and leaving the desktop (no Welcome on the phone) drops the form with the node.
+  const keep = welcomeHeld() ? welcomeNode : null;
+  const keptKey = emptyShownKey;
+  const keptMounting = welcomeFormMounting;
   emptyShownKey = "";
+  welcomeShown = false;
+  welcomeTokenOpen = false;
+  welcomeFormMounting = false;
+  welcomeNode = null;
+  welcomeForm = null;
   if (!drawerDesktop() || cells.some((c) => c.tabs.length)) return null;
   const m = emptyStateModel(emptyStateInput());
   if (!m.kind) return null;
+  if (keep && m.kind === "first") {
+    welcomeTokenOpen = true;
+    welcomeNode = keep;
+    welcomeForm = keep.querySelector(".empst-token-form");
+    welcomeFormMounting = keptMounting;
+    welcomeShown = true;
+    emptyShownKey = keptKey;
+    return keep;
+  }
   emptyShownKey = emptyStateKey(m);
+  welcomeShown = m.kind === "first";
+  // Welcome step 1 needs the account list; a page that never loaded it asks once and repaints when it answers.
+  if (welcomeShown && !welcomeAccountsAsked && !(Array.isArray(accountsCache) && accountsCache.length)) {
+    welcomeAccountsAsked = true;
+    fetchAccounts().then(refreshEmptyState);
+  }
   return m.kind === "first" ? emptyFirstEl(m) : emptyNoneEl(m);
 }
 
+// welcomeShown: the node on screen is Welcome (set by desktopEmptyState). welcomeAccountsAsked: the account list was asked for once
+// for it. welcomeStoreUnlocked is called by store.js's refreshStore when the store goes from locked to unlocked (C-L6): the sidebar
+// unlock re-reads neither /api/accounts (token_locked) nor /api/profiles (box_claude_credential), so Welcome would keep saying
+// "saved, store locked". The same two reads New session's hint does.
+let welcomeShown = false;
+let welcomeAccountsAsked = false;
+function welcomeStoreUnlocked() {
+  if (!welcomeShown || !drawerDesktop()) return;
+  Promise.all([fetchAccounts(), refreshProfilesQuiet()]).then(refreshEmptyState);
+}
+
+// The repaint key: what Welcome and the "none" screen say. Welcome's token state and the server's next step are in it, so
+// either changing repaints the screen.
 function emptyStateKey(m) {
   return JSON.stringify([m.kind, metaLoaded, !!boxRuntime, boxRuntime ? boxDaemonReason : boxUnavailableReason, m.profiles.map((n) => {
     const p = profiles.find((x) => x.name === n);
     return [n, p ? profileTouchLine(p, metaLoaded ? boxRuntime : undefined) : ""];
-  }), m.startTier || ""]);
+  }), m.startTier || "", m.token || "", boxNextStep, boxInstallUrl]);
 }
 
 // refreshEmptyState: the poll, a profile load or the meta answer changed what
 // the empty state should say; repaint only when it did.
 function refreshEmptyState() {
   if (!drawerDesktop() || cells.some((c) => c.tabs.length)) return;
+  if (welcomeHeld()) return; // C-L5: a repaint would wipe the open token form
   const m = emptyStateModel(emptyStateInput());
   const key = m.kind ? emptyStateKey(m) : "";
   if (key !== emptyShownKey) renderGrid();
@@ -7250,8 +7432,20 @@ async function spawnCopyRefusal() {
 async function spawnNeedsCopy(refusal) {
   const prof = currentProfile();
   const home = window.HOME_DIR || "";
-  const r = await copyDialogRun(refusal, { profileName: $("agent").value, profile: prof, home, hostOk: tierHostState(prof).ok });
+  const r = await copyDialogRun(refusal, { profileName: $("agent").value, profile: prof, home, hostOk: tierHostState(prof).ok, useOk: drawerDesktop() });
   if (!r) return null;
+  if (r.use) {
+    // A copy that already exists: the dialog only picks it, the way the user's own pick in the form would (the change event). The
+    // user presses Start (nothing is made, nothing started). The workspace ends where a made profile leaves it, on the repo: the
+    // change moved it to the profile's copy folder, and Start sends that folder for the clone card either way (spawnCwdFor).
+    spawnAdoptProfile(r.use, true);
+    if (!tierSamePath(getCwd(), refusal.repo, home)) {
+      setSpawnCwd(refusal.repo, "");
+      onSpawnCwdChanged();
+    }
+    syncSpawnPreview();
+    return null;
+  }
   if (r.host) {
     if (drawerDesktop()) tierPick("host");
     else { setSegValue($("runtime-seg"), "host"); tierSegChanged("host"); }
@@ -7276,7 +7470,7 @@ $("spawn").addEventListener("submit", async (ev) => {
   }
   spawnWsPicker.close(); // the field shows the directory in use; an open list is just left over
   // A box profile with no boxes (or a box whose daemon is down) is not sent: the server would refuse it. The reason is already
-  // on the dialog; the error line repeats it so a press does not look dead. Desktop only: on the phone the gate is never blocked.
+  // on the dialog; the error line repeats it so a press does not look dead. The phone is blocked only with no box layer (spawnPhoneGate).
   let gate = syncSpawnGate();
   if (gate.blocked && !gate.noLayer) {
     // The daemon was down when the dialog opened; the server re-checks it live, so Docker may be back since. Ask again before
@@ -7304,11 +7498,13 @@ $("spawn").addEventListener("submit", async (ev) => {
   // A git folder on the clone card of a profile with no copy yet: the private-copy dialog first (it makes the profile's copy), then the
   // session starts in it. Before the busy state, like the Host question above: backing out leaves the dialog as it was.
   let copied = null;
+  let madeProfile = ""; // a profile the copy dialog made for this try: a failure remembers it (SPAWN_TRIED_KEY)
   if (tierConvertNow()) {
     const refusal = await spawnCopyRefusal();
     if (!refusal) return;
     copied = await spawnNeedsCopy(refusal);
     if (!copied) return;
+    if (copied.profile) madeProfile = copied.profile;
   }
   spawnBusy = true;
   const goBtn = $("spawn").querySelector('button[type="submit"]');
@@ -7378,12 +7574,16 @@ $("spawn").addEventListener("submit", async (ev) => {
         spawnIdle();
         const made = await spawnNeedsCopy(e.body);
         if (!made) break;
+        if (made.profile) madeProfile = made.profile;
         spawnBusyAgain();
         toSend = Object.assign({}, req, { runtime: "box", clone: true, cwd: made.dir }, made.profile ? { agent: made.profile } : {});
         again = true;
       }
     }
   } catch (e) {
+    // The start failed after the copy dialog made a profile: remember it so New session opens on it next time (every branch below).
+    // Not the last spawn: nothing started, so Welcome stays. Its own try: a full storage must not cost the error handling.
+    if (madeProfile && drawerDesktop()) try { localStorage.setItem(SPAWN_TRIED_KEY, JSON.stringify({ agent: madeProfile })); } catch (_) {}
     if (spawnRefusedLocked(e.status, e.code)) {
       showSpawnUnlock(e.message); // dialog and form values stay as they were
     } else if (spawnRefusedNotShared(e.status, e.code)) {
@@ -7397,13 +7597,19 @@ $("spawn").addEventListener("submit", async (ev) => {
       // and form values stay as they were.
       spawnUnavailMsg = e.message;
       setDialogError("spawn-modal", e.message);
-    } else if (spawnRefusedBoxUnavailable(e.status, e.code) && drawerDesktop()) {
+    } else if (spawnRefusedBoxUnavailable(e.status, e.code)) {
       // The containment refusal (no box layer, the daemon went away since the page loaded, egress control down, ...): the
       // dialog stays open with the form as it was (name, first message, workspace, options) and the line says why in plain
-      // words; the server's sentence is shown as it is when the page has nothing plainer. The phone keeps its toast (#142).
-      spawnUnavailMsg = spawnBoxRefusalLine({ message: e.message, metaLoaded, boxRuntime, boxUnavailableReason, boxDaemonReason });
+      // words; the server's sentence is shown as it is when the page has nothing plainer. The phone too: its raw sentence never reaches a toast.
+      spawnUnavailMsg = spawnBoxRefusalLine({ message: e.message, metaLoaded, boxRuntime, boxUnavailableReason, boxDaemonReason, boxNextStep });
       setDialogError("spawn-modal", spawnUnavailMsg);
       refreshBoxMeta().then(syncSpawnPreview); // the reason may have changed since the page loaded; the block follows it
+    } else if (spawnRefusedNamesInput(e.status, e.code) && drawerDesktop()) {
+      // A refusal about the folder, account or program the user chose (a copy folder, a profile setting a box cannot honour, an
+      // account with no token, a program that is not installed): the dialog stays open with the form as it was so the choice can
+      // change. The phone keeps its toast (F4).
+      spawnUnavailMsg = spawnInputRefusalLine(e.code, e.message);
+      setDialogError("spawn-modal", spawnUnavailMsg);
     } else {
       closeSpawn();
       spawnPromptDraft = draft; // reopening New session restores it
@@ -8290,12 +8496,10 @@ async function currentShellProfile() {
     const meta = await api("/api/meta");
     globalThis.repliesEnabled = !!(meta && meta.replies === true);
     window.shellProfile = (meta && meta.shell_profile) || "";
-    boxRuntime = (meta && meta.box_runtime) || "";
+    applyBoxMeta(meta);
     metaLoaded = true;
     configCwd = (meta && meta.default_cwd) || "";
     cloneUnavailable = (meta && meta.clone_unavailable) || "";
-    boxUnavailableReason = (meta && meta.box_unavailable_reason) || "";
-    boxDaemonReason = (meta && meta.box_daemon_reason) || "";
     bundleImports = !!(meta && meta.bundle_imports);
     refreshEmptyState();
     cells.forEach((c) => c.renderBar()); // reflect a profile that appeared/disappeared
@@ -8472,12 +8676,10 @@ initMobileShell();
     // Quick-shell profile first: it is independent of the env badge, so it must
     // be captured before the no-badge early return below.
     window.shellProfile = (meta && meta.shell_profile) || "";
-    boxRuntime = (meta && meta.box_runtime) || "";
+    applyBoxMeta(meta);
     metaLoaded = true;
     configCwd = (meta && meta.default_cwd) || "";
     cloneUnavailable = (meta && meta.clone_unavailable) || "";
-    boxUnavailableReason = (meta && meta.box_unavailable_reason) || "";
-    boxDaemonReason = (meta && meta.box_daemon_reason) || "";
     bundleImports = !!(meta && meta.bundle_imports);
     refreshEmptyState();
     if (seq === credListsSeq) applyCredLists(meta); // the Tokens, connections and App pickers, now that the names are known
@@ -8500,6 +8702,7 @@ initMobileShell();
     if (globalThis.repliesEnabled && typeof renderSteerRail === "function") renderSteerRail(); // the rail was built before this answer
     if (window.shellProfile || globalThis.repliesEnabled) cells.forEach((c) => c.renderBar()); // reveal +sh, and the reply strip of a waiting pane
     sysSeeVersion(meta && meta.version);
+    docsSetVersion(meta && meta.version); // the Docs links (sidebar, About, Welcome, ...) point at this build's tag
     const ver = $("version-badge"), vl = versionLabel(meta && meta.version);
     if (ver && vl) { ver.textContent = vl; ver.title = "CuliBox " + meta.version; ver.hidden = false; }
     const sideVer = $("side-version");
@@ -8585,10 +8788,15 @@ setInterval(async () => {
   try {
     const m = await api("/api/meta");
     sysSeeVersion(m && m.version); // a different build than this tab booted with -> the "updated" banner
+    docsSetVersion(m && m.version);
     globalThis.repliesEnabled = !!(m && m.replies === true);
     lastRateLimits = (m && m.rate_limits) || null;
     renderRateLimits(lastRateLimits);
     if (typeof vmaFromMeta === "function") vmaFromMeta(m && m.vm_apply); // the box VM restart: start the global poller if one runs
+    // The server re-probes Docker every 15 s: Welcome and the Docker sentences follow it without a reload. boxRuntime cannot change
+    // without a restart, and the submit handler re-reads the box fields before it refuses.
+    // Not before the first answer has been read (metaLoaded): the globals stay as they are until then.
+    if (metaLoaded && m && typeof m === "object") { applyBoxMeta(m); refreshEmptyState(); }
   } catch (_) {}
   // The store's lock state moves on the same slow cadence (TTL expiry, a lock
   // or unlock from the CLI), so it rides this tick rather than a timer of its own.

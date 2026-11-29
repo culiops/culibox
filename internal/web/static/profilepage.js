@@ -145,6 +145,7 @@ function pfvInputs() {
     boxRuntime: meta ? boxRuntime : undefined,
     boxUnavailableReason: typeof boxUnavailableReason === "string" ? boxUnavailableReason : "",
     boxDaemonReason: typeof boxDaemonReason === "string" ? boxDaemonReason : "",
+    boxNextStep: typeof boxNextStep === "string" ? boxNextStep : "",
     bundleImports: typeof bundleImports === "boolean" ? bundleImports : false,
     defs: typeof optionDefs !== "undefined" ? optionDefs : [],
     accounts: typeof accountsCache !== "undefined" && Array.isArray(accountsCache) ? accountsCache : [],
@@ -630,12 +631,22 @@ function pfvRender() {
   // Right after Create: what the new profile may need next (pfv-new.js).
   if (pfvState.created !== "" && pfvState.created === pfvState.name) kids.push(pfvNextSteps(rv));
   kids.push(heading, ...pfvDrawSheets(rv, known));
+  // A box profile's Can reach is what Host would reach, not what this agent will be able to do: its own section, closed (DC22).
+  // The summary is the native control. It sits outside the sheets, so a block in edit never splits around it.
+  for (const b of rv.blocks) if (b.hostAlt) kids.push(pfvDrawHostAlt(b));
   // What boxes keep for this profile (keptview.js): drawn from what was last fetched, refreshed by pfvShow.
   // Before it, what came home from a private copy (camehome.js): empty for a profile that is not one.
   kids.push(cameHomeHost(pfvState.name), keptHost(pfvState.name));
   root.replaceChildren(...kids);
   pfvMenu = null;
   pfvDrawn = pfvKey();
+}
+
+// pfvDrawHostAlt: the block a box profile's page shows as the Host alternative, in a native <details> closed by default.
+function pfvDrawHostAlt(b) {
+  const d = pfvMk("details", "pfv-hostalt");
+  d.append(pfvMk("summary", "", PFV_HOST_ALT_TITLE), pfvDrawBlock(b, []));
+  return d;
 }
 
 // pfvDrawSheets: the blocks as cards. One card holds them all (frame M2.1: Advanced is its last block); a block in edit is the card of its
@@ -646,6 +657,7 @@ function pfvDrawSheets(rv, known) {
   let card = null;
   let cardOpen = false;
   for (const b of rv.blocks) {
+    if (b.hostAlt) continue; // drawn by pfvDrawHostAlt, under the sheets
     const open = !!pfvState.edits[b.id];
     if (card === null || open || cardOpen) {
       card = pfvMk("div", "pfv-sheet");
@@ -1166,8 +1178,7 @@ function pfvLeaving() {
   return true;
 }
 
-// pfvHold: a way out that is not the page's own (the old "+ new profile" button's entry point in app.js, which the empty state's
-// "Create box profile" presses):
+// pfvHold: a way out that is not the page's own (the old "+ new profile" button's entry point in app.js):
 // true when the page is asking whether to drop unsaved changes, and `again` runs if the answer is Discard. false
 // means nothing is asked and the caller goes on.
 function pfvHold(again) {

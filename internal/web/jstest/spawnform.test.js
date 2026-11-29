@@ -6,6 +6,7 @@ const assert = require("node:assert");
 const {
   BYPASS_OPTION_KEY, isClaudeBinName, promptFieldVisible, repliesFieldVisible, bypassWarningShown,
   runtimeSegChoices, spawnPayload, spawnPrefill, isSubmitHotkey, spawnProgressText,
+  spawnRefusedNamesInput, spawnInputRefusalLine, SPAWN_KEPT_CODES, SPAWN_BOX_OWNED_LINE,
   PERM_MODE_LABELS, PERM_MODE_LINES, CRIT_RM_COPY, permModeLabel, permModeLine, enumOwnsLegacyBypass, legacyBypassKeyFromDefs, legacyKeysOwnedByEnum, effectiveMode, effectiveBypass, critRmView,
 } = require("../static/spawnform.js");
 const { spawnRuntimeDefault } = require("../static/tier.js");
@@ -355,4 +356,19 @@ test("spawnPayload sends host_own_login only when it holds a kind; Duplicate nev
   assert.ok(!("host_own_login" in spawnPayload({ agent: "p", runtime: "host" })));
   const pre = spawnPrefill({ agent: "p", runtime: "host", host_own_login: ["github"] });
   assert.ok(!("host_own_login" in pre) && !("hostOwnLogin" in pre));
+});
+
+test("spawnRefusedNamesInput: a 400 with one of the four codes, nothing else", () => {
+  assert.deepStrictEqual(SPAWN_KEPT_CODES, ["box_owned", "unboxable_workspace", "account_no_token", "bin_not_found"]);
+  for (const c of ["box_owned", "unboxable_workspace", "account_no_token", "bin_not_found"]) assert.strictEqual(spawnRefusedNamesInput(400, c), true, c);
+  for (const [s, c] of [[400, ""], [400, "box_unavailable"], [400, "needs_copy"], [423, "box_owned"], [503, "bin_not_found"], [400, undefined]])
+    assert.strictEqual(spawnRefusedNamesInput(s, c), false, s + " " + c);
+});
+
+test("spawnInputRefusalLine: the box-owned refusal in plain words, the others as the server says them", () => {
+  assert.strictEqual(SPAWN_BOX_OWNED_LINE, "This folder is the agent's private copy. Pick the original repo instead.");
+  assert.strictEqual(spawnInputRefusalLine("box_owned", "box-owned directory: /x/box-clones/r is inside \u2026; host tools must never run there (use culibox clone fetch)"),
+    "This folder is the agent's private copy. Pick the original repo instead.");
+  assert.strictEqual(spawnInputRefusalLine("bin_not_found", "the profile's program is not installed \u2026"), "the profile's program is not installed \u2026");
+  assert.strictEqual(spawnInputRefusalLine("unboxable_workspace", undefined), "");
 });

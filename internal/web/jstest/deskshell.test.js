@@ -302,11 +302,11 @@ test("stripKey moves with reply_ready; stripHoldKey does not (#77)", () => {
 
 test("emptyStateModel: first run, none open, and recent profiles that still exist", () => {
   const builtin = [{ name: "claude", source: "builtin" }];
-  assert.equal(d.emptyStateModel({ sessions: [], profiles: builtin, recent: [] }).kind, "first");
-  assert.equal(d.emptyStateModel({ sessions: [working], profiles: builtin, recent: [] }).kind, "none");
+  assert.equal(d.emptyStateModel({ sessions: [], profiles: builtin, recent: [], fresh: true }).kind, "first");
+  assert.equal(d.emptyStateModel({ sessions: [working], profiles: builtin, recent: [], fresh: true }).kind, "none");
   // the real /api/profiles marks a built-in with source:"builtin"
-  assert.equal(d.emptyStateModel({ sessions: [], profiles: [{ name: "claude", source: "builtin", editable: false }], recent: [] }).kind, "first");
-  assert.equal(d.emptyStateModel({ sessions: [], profiles: [{ name: "claude", source: "builtin", editable: false }, { name: "mine", source: "runtime", editable: true }], recent: [] }).kind, "none", "custom profiles, no sessions: never a blank pane");
+  assert.equal(d.emptyStateModel({ sessions: [], profiles: [{ name: "claude", source: "builtin", editable: false }], recent: [], fresh: true }).kind, "first");
+  assert.equal(d.emptyStateModel({ sessions: [], profiles: [{ name: "claude", source: "builtin", editable: false }, { name: "mine", source: "runtime", editable: true }], recent: [], fresh: false }).kind, "none", "a start was recorded here: never a blank pane");
   const r = d.emptyStateModel({ sessions: [working], profiles: [{ name: "claude", source: "builtin", editable: false }, { name: "hubs-dev", source: "runtime", editable: true }], recent: ["gone", "hubs-dev"] });
   assert.deepEqual(r.profiles, ["hubs-dev"]);
   const many = ["a", "b", "c", "d"].map((name) => ({ name, source: "runtime", editable: true }));
@@ -314,32 +314,21 @@ test("emptyStateModel: first run, none open, and recent profiles that still exis
   assert.deepEqual(d.emptyStateModel({ sessions: [], profiles: null, recent: null }).profiles, []);
 });
 
-// #15: the server says where each profile came from (source), and only a
-// built-in counts as "nothing set up yet". A profile from config.json is the
-// user's own work even though the editor cannot edit it.
-// Without the fresh signal (nothing ever started in this browser) a config profile is still the user's own.
-test("emptyStateModel: config.json profiles are the user's own", () => {
-  const cfg = [{ name: "claude", source: "config", editable: false }];
-  assert.equal(d.emptyStateModel({ sessions: [], profiles: cfg, recent: [] }).kind, "none");
-});
-
-test("emptyStateModel: every profile built in is first run", () => {
-  const builtin = [{ name: "claude", source: "builtin" }, { name: "zsh", source: "builtin" }];
-  assert.equal(d.emptyStateModel({ sessions: [], profiles: builtin, recent: [] }).kind, "first");
-});
-
-test("emptyStateModel: one built-in and one config profile is not first run", () => {
-  const mixed = [{ name: "claude", source: "builtin" }, { name: "ops", source: "config", editable: false }];
-  assert.equal(d.emptyStateModel({ sessions: [], profiles: mixed, recent: [] }).kind, "none");
-});
-
-test("emptyStateModel: a runtime profile next to a built-in is not first run", () => {
-  const mixed = [{ name: "claude", source: "builtin" }, { name: "mine", source: "runtime", editable: true }];
-  assert.equal(d.emptyStateModel({ sessions: [], profiles: mixed, recent: [] }).kind, "none");
-});
-
-test("emptyStateModel: a profile with no source is not built-in", () => {
-  assert.equal(d.emptyStateModel({ sessions: [], profiles: [{ name: "claude", editable: false }], recent: [] }).kind, "none");
+// DC23 (#384): Welcome shows until the first successful start, whatever the profiles' source. The signal is `fresh`
+// (no start recorded in this browser); without it nothing is claimed ("none"), so a missing signal never shows Welcome.
+test("emptyStateModel (DC23): config.json, runtime, built-in, mixed and source-less profiles are all first run while fresh", () => {
+  const profileSets = [
+    [{ name: "claude", source: "config", editable: false }],
+    [{ name: "claude", source: "builtin" }, { name: "zsh", source: "builtin" }],
+    [{ name: "claude", source: "builtin" }, { name: "ops", source: "config", editable: false }],
+    [{ name: "claude", source: "builtin" }, { name: "mine", source: "runtime", editable: true }],
+    [{ name: "claude", editable: false }],
+  ];
+  for (const profiles of profileSets) {
+    assert.equal(d.emptyStateModel({ sessions: [], profiles, recent: [], fresh: true }).kind, "first", JSON.stringify(profiles));
+    assert.equal(d.emptyStateModel({ sessions: [], profiles, recent: [], fresh: false }).kind, "none", "a start was recorded here");
+    assert.equal(d.emptyStateModel({ sessions: [], profiles, recent: [] }).kind, "none", "no signal is not fresh");
+  }
 });
 
 test("pushRecentProfile: most recent first, de-duplicated, max three", () => {
@@ -445,7 +434,8 @@ test("emptyStateModel is silent while the session list is unknown", () => {
   const builtin = [{ name: "claude", source: "builtin", editable: false }];
   assert.equal(d.emptyStateModel({ sessions: null, profiles: builtin, recent: [] }).kind, null, "no first-run flash for a user with live sessions");
   assert.equal(d.emptyStateModel({ sessions: undefined, profiles: builtin, recent: [] }).kind, null);
-  assert.equal(d.emptyStateModel({ sessions: [], profiles: builtin, recent: [] }).kind, "first", "a known empty list still means first run");
+  assert.equal(d.emptyStateModel({ sessions: [], profiles: builtin, recent: [] }).kind, "none", "C-L8: no fresh signal is not first run");
+  assert.equal(d.emptyStateModel({ sessions: [], profiles: builtin, recent: [], fresh: true }).kind, "first", "a known empty list and a fresh browser still mean first run");
 });
 
 test("deskStorage returns null when reading localStorage throws, and the helpers cope", () => {
@@ -1194,26 +1184,74 @@ test("background turn: Next that needs you skips it", () => {
 });
 
 const initProfiles = [{ name: "claude", source: "config", editable: false }, { name: "zsh", source: "builtin" }];
-test("emptyStateModel: right after init (bare config profiles, nothing ever started in this browser) is first run", () => {
-  assert.equal(d.emptyStateModel({ sessions: [], profiles: initProfiles, recent: [], fresh: true }).kind, "first");
-  assert.equal(d.emptyStateModel({ sessions: [], profiles: initProfiles, recent: [], fresh: false }).kind, "none", "a session was started here once");
-  assert.equal(d.emptyStateModel({ sessions: [], profiles: initProfiles, recent: [] }).kind, "none", "no signal is not fresh");
-  assert.equal(d.emptyStateModel({ sessions: [working], profiles: initProfiles, recent: [], fresh: true }).kind, "none");
-  for (const extra of [{ default_cwd: "/w" }, { clone_of: "/r" }, { aws_connections: ["dev"] }, { aws_inline: { label: "x" } },
-    { github_owners: ["o"] }, { tokens: ["t"] }, { context_paths: ["/p"] }, { egress_allow: ["x.com"] }])
-    assert.equal(d.emptyStateModel({ sessions: [], profiles: [{ ...initProfiles[0], ...extra }], recent: [], fresh: true }).kind, "none", JSON.stringify(extra));
-  assert.equal(d.emptyStateModel({ sessions: [], profiles: [initProfiles[0], { name: "mine", source: "runtime", editable: true }], recent: [], fresh: true }).kind, "none");
+test("emptyStateModel (DC23): Welcome while no session and no successful start in this browser, whatever the profiles' source", () => {
+  const builtin = [{ name: "claude", source: "builtin" }];
+  const cfg = [{ name: "claude", source: "config", editable: false }];
+  const mixed = [{ name: "claude", source: "builtin" }, { name: "ops", source: "config", editable: false }];
+  for (const profiles of [builtin, cfg, mixed, [{ name: "mine", source: "runtime", editable: true }], initProfiles])
+    assert.equal(d.emptyStateModel({ sessions: [], profiles, recent: [], fresh: true }).kind, "first", JSON.stringify(profiles));
+  assert.equal(d.emptyStateModel({ sessions: [], profiles: builtin, recent: [], fresh: false }).kind, "none", "a start was recorded here");
+  assert.equal(d.emptyStateModel({ sessions: [], profiles: builtin, recent: [] }).kind, "none", "no signal is not fresh");
+  assert.equal(d.emptyStateModel({ sessions: [working], profiles: builtin, recent: [], fresh: true }).kind, "none");
+  assert.equal(d.emptyStateModel({ sessions: [], profiles: [], recent: [], fresh: true }).kind, null, "profiles not loaded");
+  assert.equal(d.emptyStateModel({ sessions: null, profiles: builtin, recent: [], fresh: true }).kind, null, "sessions not loaded");
+  // a profile with settings (a copy the dialog made for a start that failed) no longer decides anything
+  for (const extra of [{ default_cwd: "/w" }, { clone_of: "/r" }, { aws_connections: ["dev"] }, { github_owners: ["o"] }, { tokens: ["t"] }])
+    assert.equal(d.emptyStateModel({ sessions: [], profiles: [{ ...initProfiles[0], ...extra }], recent: [], fresh: true }).kind, "first", JSON.stringify(extra));
+});
+test("emptyStateModel: a profile made by the copy dialog for a start that failed keeps Welcome (fresh stays true)", () => {
+  const made = [...initProfiles, { name: "claude-repo", source: "runtime", editable: true, clone_of: "/w/r", default_cwd: "/w/box-clones/claude-repo" }];
+  assert.equal(d.emptyStateModel({ sessions: [], profiles: made, recent: [], fresh: true }).kind, "first");
+});
+test("emptyStateModel: the box token state is carried for first run only", () => {
+  for (const token of ["token", "none", "locked", ""])
+    assert.equal(d.emptyStateModel({ sessions: [], profiles: initProfiles, recent: [], fresh: true, token }).token, token);
+  assert.equal(d.emptyStateModel({ sessions: [], profiles: initProfiles, recent: [], fresh: true }).token, "");
+  assert.equal(d.emptyStateModel({ sessions: [working], profiles: initProfiles, recent: [], fresh: true, token: "token" }).token, "");
+  assert.equal(d.emptyStateModel({ sessions: [], profiles: initProfiles, recent: [], fresh: false, token: "token" }).token, "");
+  assert.equal(d.emptyStateModel({ sessions: null, profiles: initProfiles, recent: [], fresh: true, token: "token" }).token, "");
 });
 test("emptyStateModel: first run carries the tier New session starts on; anything else carries none", () => {
   assert.equal(d.emptyStateModel({ sessions: [], profiles: initProfiles, recent: [], fresh: true, startTier: "box" }).startTier, "box");
   assert.equal(d.emptyStateModel({ sessions: [working], profiles: initProfiles, recent: [], fresh: true, startTier: "box" }).startTier, "");
 });
-test("emptyFirstStartLine: the host line stays; a boxed start says so, and that Docker is needed until it is there", () => {
+test("emptyFirstStartLine: 'Works now.' for a box only with Docker usable and a box token set", () => {
   const host = "Claude Code on this machine, in a folder you choose. Works now.";
   assert.equal(d.emptyFirstStartLine({ tier: "host" }), host);
   assert.equal(d.emptyFirstStartLine({ tier: "" }), host);
-  assert.equal(d.emptyFirstStartLine({ tier: "box", metaLoaded: true, boxRuntime: "runc", daemonReason: "" }), "Claude Code in a box that sees only the folder you choose. Works now.");
+  assert.equal(d.emptyFirstStartLine({ tier: "host", token: "none" }), host, "host: as today");
+  const ok = { tier: "box", metaLoaded: true, boxRuntime: "runc", daemonReason: "" };
+  assert.equal(d.emptyFirstStartLine({ ...ok, token: "token" }), "Claude Code in a box that sees only the folder you choose. Works now.");
+  for (const token of ["none", "locked", "", undefined])
+    assert.equal(d.emptyFirstStartLine({ ...ok, token }), "Claude Code in a box that sees only the folder you choose.", String(token));
   for (const o of [{ boxRuntime: "" }, { boxRuntime: "runc", daemonReason: "Docker is not running" }])
-    assert.equal(d.emptyFirstStartLine({ tier: "box", metaLoaded: true, ...o }), "Claude Code in a box that sees only the folder you choose. Needs Docker (step 2).");
-  assert.equal(d.emptyFirstStartLine({ tier: "box", metaLoaded: false }), "Claude Code in a box that sees only the folder you choose.");
+    assert.equal(d.emptyFirstStartLine({ ...ok, ...o, token: "token" }), "Claude Code in a box that sees only the folder you choose. Needs Docker (step 2).");
+  assert.equal(d.emptyFirstStartLine({ tier: "box", metaLoaded: false, token: "token" }), "Claude Code in a box that sees only the folder you choose.");
+});
+test("emptyFirstTokenLine: three states and nothing while unknown; locked never reads as 'not set'", () => {
+  assert.deepStrictEqual(d.emptyFirstTokenLine("token"), { text: "Claude token for boxes: set.", action: "", label: "" });
+  assert.deepStrictEqual(d.emptyFirstTokenLine("none"), { text: "Claude token for boxes: not set. A box will ask you to log in, and that login stays only in that box.", action: "setup", label: "Paste a setup-token" });
+  assert.deepStrictEqual(d.emptyFirstTokenLine("locked"), { text: "Claude token for boxes: saved, store locked.", action: "unlock", label: "Unlock" });
+  assert.strictEqual(d.emptyFirstTokenLine(""), null);
+  assert.strictEqual(d.emptyFirstTokenLine(undefined), null);
+  assert.ok(!/not set/.test(d.emptyFirstTokenLine("locked").text));
+  for (const s of ["token", "none", "locked"]) assert.ok(!/no login inside a box/.test(d.emptyFirstTokenLine(s).text));
+});
+test("emptyFirstDocker: the server's next step and link when given, today's link when not", () => {
+  const NEXT = "Docker was not found when CuliBox started. Install it, then restart CuliBox.";
+  const LINK = { text: "How to install Docker", href: "https://docs.docker.com/engine/install/" };
+  assert.deepStrictEqual(d.emptyFirstDocker({ metaLoaded: true, boxRuntime: "", reason: "Docker is not installed", next: NEXT, installUrl: LINK.href }),
+    { found: " (not found)", why: "Docker is not installed", next: NEXT, link: LINK });
+  assert.strictEqual(d.emptyFirstDocker({ metaLoaded: true, boxRuntime: "", reason: "colima is not installed", next: NEXT, installUrl: "" }).link, null, "macOS: no link");
+  assert.deepStrictEqual(d.emptyFirstDocker({ metaLoaded: true, boxRuntime: "", reason: "Docker is not installed" }),
+    { found: " (not found)", why: "Docker is not installed", next: "", link: LINK }, "fallback: today's text and link");
+  // M-4: only an https link is an href; anything else is no link (with a next step), and the fallback link is unchanged
+  for (const bad of ["javascript:alert(1)", "http://docs.docker.com/", "//docs.docker.com/", "data:text/html,x"]) {
+    assert.strictEqual(d.emptyFirstDocker({ metaLoaded: true, boxRuntime: "", reason: "Docker is not installed", next: NEXT, installUrl: bad }).link, null, bad);
+  }
+  assert.deepStrictEqual(d.emptyFirstDocker({ metaLoaded: true, boxRuntime: "", reason: "x", next: NEXT, installUrl: " HTTPS://example.org/i " }).link, { text: "How to install Docker", href: "HTTPS://example.org/i" });
+  assert.deepStrictEqual(d.emptyFirstDocker({ metaLoaded: true, boxRuntime: "runc", daemon: "Docker is not running", next: "Start the Docker service." }),
+    { found: " (found)", why: "Boxes can't start right now: Docker is not running.", next: "Start the Docker service.", link: null });
+  assert.deepStrictEqual(d.emptyFirstDocker({ metaLoaded: true, boxRuntime: "runc", daemon: "" }), { found: " (found)", why: "", next: "", link: null });
+  assert.deepStrictEqual(d.emptyFirstDocker({ metaLoaded: false }), { found: "", why: "", next: "", link: null });
 });

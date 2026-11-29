@@ -206,6 +206,35 @@ test("tierModel keeps an enabled pick, drops a disabled one, and follows the wor
   assert.strictEqual(m.pick, "box");
 });
 
+test("clone card: files and branch not touched; work comes home after each turn, or on Bring work home now when auto-return is off", () => {
+  const card = (p) => tierModel({ profile: p, cwd: "/home/u/repo", home, picked: "", short }).cards.find((c) => c.key === "clone");
+  const txt = (rows) => rows.map((r) => r.k + ": " + r.v.map((x) => x.b || x.t || x.code).join("")).join(" | ");
+  assert.strictEqual(txt(card({ name: "claude" }).rows.slice(0, 2)),
+    "Your folder: files and checked-out branch not touched. The agent works on its own copy of the repo. | Its work: comes home after each agent turn as box/<branch> branches in your repo, for you to review and merge.");
+  assert.strictEqual(txt(card({ name: "c", clone_of: "/home/u/repo", default_cwd: "/home/u/box-clones/c" }).rows.slice(1, 2)), "Its work: comes home when you press Bring work home now.");
+  assert.strictEqual(txt(card({ name: "c", clone_of: "/home/u/repo", default_cwd: "/home/u/box-clones/c", auto_return: true }).rows.slice(1, 2)).startsWith("Its work: comes home after each agent turn"), true);
+  assert.ok(!JSON.stringify(card({ name: "claude" }).rows).includes("untouched"));
+});
+
+test("clone card with merge_home: says a fast-forward into the checked-out branch after each turn, and only when auto-return is on", () => {
+  const card = (p) => tierModel({ profile: p, cwd: "/home/u/repo", home, picked: "", short }).cards.find((c) => c.key === "clone");
+  const txt = (rows) => rows.map((r) => r.k + ": " + r.v.map((x) => x.b || x.t || x.code).join("")).join(" | ");
+  const mh = { name: "c", clone_of: "/home/u/repo", default_cwd: "/home/u/box-clones/c", merge_home: true };
+  // Auto-return on: the merge runs after each automatic return (internal/clone/return.go, ReturnAuto), fast-forward only.
+  assert.strictEqual(txt(card({ ...mh, auto_return: true }).rows.slice(0, 2)),
+    "Your folder: not touched while the agent works. The agent works on its own copy of the repo. | Its work: comes home after each agent turn as box/<branch> branches in your repo. Then your checked-out branch is fast-forwarded to its box/<branch> when that is possible (no diverged commits, no uncommitted changes to tracked files). Otherwise the box/<branch> branch stays for you to review.");
+  assert.ok(!JSON.stringify(card({ ...mh, auto_return: true }).rows).includes("not touched.") && !txt(card({ ...mh, auto_return: true }).rows).includes("checked-out branch not touched"));
+  // A profile with no copy yet gets the conversion, which turns auto-return on: same words.
+  assert.ok(txt(card({ name: "c", merge_home: true }).rows.slice(1, 2)).includes("fast-forwarded"));
+  // Auto-return off: Bring work home now is a forced fetch and never merges, so the card must not promise a merge.
+  const off = card(mh);
+  assert.strictEqual(txt(off.rows.slice(0, 2)),
+    "Your folder: files and checked-out branch not touched. The agent works on its own copy of the repo. | Its work: comes home when you press Bring work home now.");
+  assert.ok(!txt(off.rows).includes("fast-forward"));
+  // merge_home false or absent keeps the plain wording.
+  assert.ok(!txt(card({ ...mh, merge_home: false, auto_return: true }).rows).includes("fast-forward"));
+});
+
 test("tierModel card text is the issue's wording", () => {
   const m = tierModel({ profile: plain, cwd: "/home/u/repo", home, picked: "", short });
   assert.deepStrictEqual(m.cards.map((c) => c.key), ["box", "clone", "host"]);
@@ -217,8 +246,8 @@ test("tierModel card text is the issue's wording", () => {
   assert.strictEqual(flat(rowOf(box, "Rest of machine")), "hidden");
 
   assert.deepStrictEqual(cl.rows.map((r) => r.k), ["Your folder", "Its work", "Rest of machine"]);
-  assert.strictEqual(flat(rowOf(cl, "Your folder")), "untouched. The agent works on its own copy of the repo.");
-  assert.strictEqual(flat(rowOf(cl, "Its work")), "comes home as box/<branch> branches in your repo, for you to review and merge.");
+  assert.strictEqual(flat(rowOf(cl, "Your folder")), "files and checked-out branch not touched. The agent works on its own copy of the repo.");
+  assert.strictEqual(flat(rowOf(cl, "Its work")), "comes home after each agent turn as box/<branch> branches in your repo, for you to review and merge.");
   assert.strictEqual(rowOf(cl, "Its work").v.find((s) => s.code).code, "box/<branch>");
   assert.strictEqual(flat(rowOf(cl, "Rest of machine")), "hidden");
 
@@ -229,7 +258,7 @@ test("tierModel card text is the issue's wording", () => {
 
   // The bold lead of each consequence is a b seg, not plain text.
   assert.strictEqual(rowOf(box, "Your folder").v[0].b, "edited live.");
-  assert.strictEqual(rowOf(cl, "Your folder").v[0].b, "untouched.");
+  assert.strictEqual(rowOf(cl, "Your folder").v[0].b, "files and checked-out branch not touched.");
 
   // No workspace: the in-place text names the workspace.
   const none = tierModel({ profile: plain, cwd: "", home, picked: "", short });
@@ -288,12 +317,13 @@ function tpPage(over) {
   const seg = doc.createElement("div");
   seg.dataset.value = "box";
   const ws = doc.createElement("input");
+  const pdoc = doc.createElement("div"); // #tierpick-doc: the link's own element, a sibling after the radiogroup
   const calls = [];
   const box = {
     console, document: doc, window: { HOME_DIR: "/home/u" },
     boxRuntime: "runc", cloneUnavailable: "", desktop: true, profile: clone, cwd: "/home/u/clones/repo",
-    seg, pick, calls,
-    $: (id) => (id === "tierpick" ? pick : id === "runtime-seg" ? seg : id === "spawn-ws-input" ? ws : null),
+    seg, pick, pdoc, calls,
+    $: (id) => (id === "tierpick" ? pick : id === "tierpick-doc" ? pdoc : id === "runtime-seg" ? seg : id === "spawn-ws-input" ? ws : null),
     currentProfile: () => box.profile,
     getCwd: () => box.cwd,
     shortPath: (p) => short(p),
@@ -306,6 +336,7 @@ function tpPage(over) {
     syncSpawnCopyLine: () => calls.push(["syncSpawnCopyLine"]),
     syncSpawnPreview: () => calls.push(["syncSpawnPreview"]),
     paintSpawnAcctHint: () => calls.push(["paintSpawnAcctHint"]),
+    renderSpawnReach: () => {}, // setSpawnWsCheck repaints the reach box (C-L4); not in `calls`, whose order is pinned
     // app.js's critical-rm row (#342): counted apart from `calls`, whose order the tests below pin.
     critSyncs: 0, syncCritRmRow: () => { box.critSyncs++; },
     // spawnpanel.js's per-kind "this machine's login" pick (#375): none unless a test gives some.
@@ -313,13 +344,13 @@ function tpPage(over) {
   };
   Object.assign(box, over || {});
   const ctx = vm.createContext(box);
-  vm.runInContext(ICON_SRC + "\n" + readStatic("tier.js") + "\n" + readStatic("tierpick.js"), ctx);
+  vm.runInContext(ICON_SRC + "\n" + readStatic("tier.js") + "\n" + readStatic("docslinks.js") + "\n" + readStatic("tierpick.js"), ctx);
   // An object a vm script returns has the vm's own prototypes, which deepStrictEqual refuses: hand back a plain copy.
   const run = (code) => {
     const r = vm.runInContext(code, ctx);
     return r && typeof r === "object" ? JSON.parse(JSON.stringify(r)) : r;
   };
-  return { ctx, doc, pick, seg, ws, calls, run };
+  return { ctx, doc, pick, pdoc, seg, ws, calls, run };
 }
 
 const cardsOf = (pg) => pg.pick.querySelectorAll("button.tp");
@@ -349,7 +380,7 @@ test("renderTierPick draws three cards, the pick pressed, a disabled card with i
 });
 
 test("renderTierPick draws the card text: title, default tag, rows with b and code, the icon and the radio", () => {
-  const pg = tpPage();
+  const pg = tpPage({ profile: { ...clone, auto_return: true } });
   pg.run("renderTierPick()");
   assert.strictEqual(pg.pick.dataset.value, "clone", "a clone profile at its clone dir pre-selects the clone card");
   const [box, cl, host] = cardsOf(pg);
@@ -371,11 +402,11 @@ test("renderTierPick draws the card text: title, default tag, rows with b and co
   const vs = (c) => c.querySelectorAll(".tp-v").map((n) => n.textContent);
   assert.deepStrictEqual(ks(cl), ["Your folder", "Its work", "Rest of machine"]);
   assert.deepStrictEqual(vs(cl), [
-    "untouched. The agent works on its own copy of the repo.",
-    "comes home as box/<branch> branches in your repo, for you to review and merge.",
+    "files and checked-out branch not touched. The agent works on its own copy of the repo.",
+    "comes home after each agent turn as box/<branch> branches in your repo, for you to review and merge.",
     "hidden",
   ]);
-  assert.strictEqual(cl.querySelector(".tp-v b").textContent, "untouched.");
+  assert.strictEqual(cl.querySelector(".tp-v b").textContent, "files and checked-out branch not touched.");
   assert.strictEqual(cl.querySelector(".tp-v code").textContent, "box/<branch>");
   assert.deepStrictEqual(vs(box), [
     "edited live. Each change lands in ~/repo as the agent makes it, uncommitted work included.",
@@ -1502,4 +1533,29 @@ test("the page reads /api/meta default_cwd and hands it to every workspace choic
 
 test("applyProfileCwd: a folder that stays after a profile switch stops claiming the config as its source", () => {
   assert.match(appFnSrc("applyProfileCwd"), /spawnWsSource === "profile" \|\| spawnWsSource === "last" \|\| spawnWsSource === "config"/);
+});
+
+test("renderTierPick: How containment works is a link in its own element after the cards, on the desktop only (C-L3)", () => {
+  const pg = tpPage();
+  pg.run("renderTierPick()");
+  const links = pg.pdoc.querySelectorAll("a.docs-link");
+  assert.strictEqual(links.length, 1);
+  assert.strictEqual(links[0].textContent, "How containment works");
+  assert.match(links[0].href, /\/blob\/main\/docs\/SECURITY\.md$/);
+  assert.strictEqual(pg.pick.querySelectorAll("a").length, 0, "never inside the radiogroup");
+  assert.strictEqual(pg.pick.children.length, 3);
+  pg.run("renderTierPick()");
+  assert.strictEqual(pg.pdoc.querySelectorAll("a.docs-link").length, 1, "a redraw leaves one");
+  pg.ctx.desktop = false;
+  pg.run("renderTierPick()");
+  assert.strictEqual(pg.pdoc.children.length, 0, "the phone has none");
+  pg.ctx.desktop = true;
+  pg.run("renderTierPick()");
+  assert.strictEqual(pg.pdoc.querySelectorAll("a.docs-link").length, 1);
+  pg.ctx.boxRuntime = "";
+  pg.run("renderTierPick()");
+  assert.strictEqual(pg.pdoc.children.length, 0, "no box layer: none");
+  const bare = tpPage();
+  bare.ctx.$ = (id) => (id === "tierpick" ? bare.pick : null);
+  assert.doesNotThrow(() => bare.run("renderTierPick()"), "a page without #tierpick-doc still renders");
 });

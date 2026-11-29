@@ -350,18 +350,24 @@ function cloneLevel(c) {
   return cloneClauses(c, "").warn.length ? "warn" : "info";
 }
 
+// CLONE_DOC: the citation cloneClauses prints and the page it is in the docs (kvRow draws the text as a link to it).
+const CLONE_DOC = { text: 'docs/CLONE-MODE.md, "Starting a clone over"', path: "docs/CLONE-MODE.md#starting-a-clone-over" };
+
 // cloneRow: the rail's "clone" row, one wrapping line. null without s.clone.
 // `s.agent` is the profile name used in the `clone fetch` hint.
 function cloneRow(s) {
   const c = s && s.clone;
   if (!c) return null;
   const p = cloneParts(c, s.agent);
+  const v = [...p.warn, ...p.info].join(" \u00b7 ");
   return {
     k: "clone",
-    v: [...p.warn, ...p.info].join(" \u00b7 "),
+    v,
     wrap: true,
     chip: p.warn.length ? "v warn" : undefined,
     title: "In the box, `git fetch origin` refreshes origin/" + (c.base || "main") + " at any time.",
+    // The citation in the sentence is a link on the desktop (kvRow); the toast keeps it as plain text.
+    ...(v.includes(CLONE_DOC.text) ? { doc: { ...CLONE_DOC } } : {}),
   };
 }
 
@@ -622,7 +628,7 @@ function renderSteerFacts(s) {
     if (meta.tier.title) b.title = meta.tier.title;
     hrow.appendChild(b);
   }
-  head.replaceChildren(hrow, ...meta.rows.map((r) => (r.kind ? connRowEl(s, r) : kvRow(r.k, r.v, r.wrap, r.chip, r.title))));
+  head.replaceChildren(hrow, ...meta.rows.map((r) => (r.kind ? connRowEl(s, r) : kvRow(r.k, r.v, r.wrap, r.chip, r.title, r.doc))));
 
   // 2 — how full the window is. Drawn only when there is a number to draw.
   ctx.replaceChildren(railTitle("Context window"));
@@ -713,7 +719,10 @@ function connRowEl(s, r) {
   return box;
 }
 
-function kvRow(k, v, wrap, chip, title) {
+// docs: {text, path}, a citation inside v. Its first occurrence is drawn as a link to the docs (docslinks.js), the rest of v as text. A
+// docs whose text is not in v changes nothing. The link is class docs-cite, not docs-link: on the phone it keeps its words and is not a
+// link (the phone gets no docs links), so the sentence around it still reads.
+function kvRow(k, v, wrap, chip, title, docs) {
   const row = document.createElement("div");
   row.className = wrap ? "kv wrap" : "kv";
   const a = document.createElement("span");
@@ -722,7 +731,15 @@ function kvRow(k, v, wrap, chip, title) {
   // chip: the value is a status badge (the red production marker), not muted
   // text — it keeps its own colour and is never clipped.
   b.className = chip || "v";
-  b.textContent = v;
+  const at = docs && docs.text ? v.indexOf(docs.text) : -1;
+  if (at < 0) {
+    b.textContent = v;
+  } else {
+    const dl = typeof docsLinkEl === "function" ? docsLinkEl : require("./docslinks.js").docsLinkEl;
+    const a = dl(docs.text, docs.path);
+    a.className = "link docs-cite";
+    b.append(document.createTextNode(v.slice(0, at)), a, document.createTextNode(v.slice(at + docs.text.length)));
+  }
   b.title = title || v;
   row.append(a, b);
   return row;
@@ -1438,5 +1455,5 @@ function stRailRows(st) {
 }
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { stRowText, stRailRows, railItems, railMeta, startedText, ctxFill, ctxEmptyNote, ctxUsedText, awsStatsRows, egressRow, policyRow, dropLabel, toastDropsSuffix, dropsRow, hostDroppedRow, hostOwnLoginRow, lockedRow, cloneParts, cloneLevel, cloneRow, toastCloneSuffix, ghRowText, ghRailRows };
+  module.exports = { stRowText, stRailRows, railItems, railMeta, startedText, ctxFill, ctxEmptyNote, ctxUsedText, awsStatsRows, egressRow, policyRow, dropLabel, toastDropsSuffix, dropsRow, hostDroppedRow, hostOwnLoginRow, lockedRow, cloneParts, cloneLevel, cloneRow, toastCloneSuffix, kvRow, ghRowText, ghRailRows };
 }

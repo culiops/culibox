@@ -44,8 +44,9 @@ function spawnTierOf(profile, boxRuntime) {
 }
 
 // profileTouchLine: what a session of this profile can reach, in a line:
-//   aws culipulse-prod · gh culiops     no credentials     aws sandbox · box only
-// It says nothing of the tier: the New session dialog's cards say where a session runs (#340). "box only" is the server's
+//   aws culipulse-prod · gh culiops     (empty: nothing bound)     aws sandbox · box only
+// With nothing bound and no private copy the line is "": "no credentials" read as "not signed in" (DC21). A lone "box only" has
+// no leading separator. It says nothing of the tier: the New session dialog's cards say where a session runs (#340). "box only" is the server's
 // host_block, the profile cannot run on the host. A private copy's source is written with the home prefix as ~ (frame M4.1,
 // "private copy of ~/culiops-agent-box"), the way every other path on the page is: shortPath (fsops.js) reads the page's
 // HOME_DIR and leaves a path outside home whole.
@@ -63,7 +64,6 @@ function profileTouchLine(p, boxRuntime) {
   if (gh.length) parts.push("gh " + gh.join(", "));
   if (tok.length) parts.push("tok " + tok.join(", "));
   if (prof.clone_of) parts.push("private copy of " + spawnDep("shortPath", "./fsops.js")(prof.clone_of));
-  if (!parts.length) parts.push("no credentials");
   // The server says Host is refused for this profile (S1 host_block): the row says so in two words; the sentence is the dialog's.
   if (typeof prof.host_block === "string" && prof.host_block !== "") parts.push("box only");
   return parts.join(" · ");
@@ -89,34 +89,52 @@ function spawnNeedsBox(p) {
 //   o.boxRuntime /api/meta box_runtime; "" = no box layer
 //   o.boxUnavailableReason /api/meta box_unavailable_reason, o.boxDaemonReason box_daemon_reason (#154): a layer exists but its daemon
 //                cannot be used right now
+//   o.boxNextStep /api/meta box_next_step (absent or "" on an older server or when there is nothing to do): the sentence for what to do
+//                now. It is `more` for a refused profile (no layer, or a daemon down for one of the two named reasons), in place of the
+//                "can't start until" tail; shown as it comes, backticks and all. o.boxInstallUrl box_install_url: a link, Linux only.
 //   o.tier       the Containment seg's value ("box", "host", "" while the seg is hidden)
-// -> {show, tone: "error" | "quiet" | "", line, more, blocked, noLayer, text}; text is line and more as one sentence when blocked,
-// the words a blocked Spawn shows. The sentences are the profile page's (profileview.js), so the two pages cannot disagree.
+// -> {show, tone: "error" | "quiet" | "", line, more, blocked, noLayer, text, link}; text is line and more as one sentence when blocked,
+// the words a blocked Spawn shows. link is the install page ("" unless there is no layer and the server gave a next step too). The sentences are the profile page's (profileview.js), so the two pages cannot disagree.
 //   no layer, the profile needs a box: blocked, red.   no layer, it does not: the reason only, quiet (it runs on this machine).
 //   layer, daemon down, the box tier on screen: blocked for the two named reasons, a warning for any other.
 function spawnBoxGate(o) {
   const x = o || {};
-  const none = { show: false, tone: "", line: "", more: "", blocked: false, noLayer: false, text: "" };
+  const none = { show: false, tone: "", line: "", more: "", blocked: false, noLayer: false, text: "", link: "" };
   const p = x.profile;
   if (x.metaLoaded !== true || !p || typeof p !== "object") return none;
   const withText = (g) => Object.assign(g, { text: g.blocked ? g.line + " " + g.more : "" });
   if (x.boxRuntime === "") {
     const refused = spawnNeedsBox(p);
-    const u = spawnDep("pfvUnavailable", "./profileview.js")(x.boxUnavailableReason, refused);
+    const next = typeof x.boxNextStep === "string" ? x.boxNextStep.trim() : "";
+    const u = spawnDep("pfvUnavailable", "./profileview.js")(x.boxUnavailableReason, refused, next);
     // A profile that names host says nothing more, as on its page: the reason alone.
     const more = refused || p.runtime_asked !== "host" ? u.consequence : "";
-    return withText({ show: true, tone: refused ? "error" : "quiet", line: u.line, more, blocked: refused, noLayer: true });
+    // The install link rides only with the server's next step (a macOS server sends none), so without one the gate is today's.
+    // Only an https link is ever an href (defense in depth: the value is the server's own constant).
+    const url0 = typeof x.boxInstallUrl === "string" ? x.boxInstallUrl.trim() : "";
+    const url = /^https:\/\//i.test(url0) ? url0 : "";
+    return withText({ show: true, tone: refused ? "error" : "quiet", line: u.line, more, blocked: refused, noLayer: true, link: next ? url : "" });
   }
   const daemon = typeof x.boxDaemonReason === "string" ? x.boxDaemonReason.trim() : "";
   if (daemon && x.tier !== "host") {
     const refuses = spawnDep("pfvDaemonRefuses", "./profileview.js")(daemon);
+    const step = refuses && typeof x.boxNextStep === "string" ? x.boxNextStep.trim() : "";
     return withText({
       show: true, tone: "error", line: "Boxes can't start right now: " + daemon + ".",
-      more: refuses ? "Sessions with this profile can't start until that is fixed." : "Sessions with this profile may fail to start.",
-      blocked: refuses, noLayer: false,
+      more: refuses ? step || "Sessions with this profile can't start until that is fixed." : "Sessions with this profile may fail to start.",
+      blocked: refuses, noLayer: false, link: "",
     });
   }
   return none;
+}
+
+// spawnPhoneGate: the phone's share of spawnBoxGate (F4/D15/#340: no new control, no new layout). Start waits, with the reason, only when
+// there is no box layer and the profile needs one. The daemon cases are not gated here (the server re-checks them and its refusal comes
+// back to the dialog), and the block is never drawn (the phone has no #spawn-nobox): the reason rides the dialog's error line.
+function spawnPhoneGate(g) {
+  const x = g || {};
+  const blocked = x.blocked === true && x.noLayer === true;
+  return { show: false, tone: "", line: "", more: "", blocked, noLayer: blocked, text: blocked ? x.text || "" : "", link: "" };
 }
 
 // spawnReachNeedsBox: the reach box's rows for a profile that needs a box when there is none. reachRows would describe the host
@@ -132,16 +150,20 @@ function spawnReachNeedsBox(reason) {
 // spawnBoxRefusalLine: the dialog's error line for the server's containment refusal (code box_unavailable). The sentence most such
 // refusals carry names the remedy and is shown as it is; the one for a missing box layer talks about "runtime", "tier" and the boot log,
 // so while the page knows why boxes are unavailable it says that in the profile page's words instead.
-//   o.message the server's sentence; the rest as spawnBoxGate's
+//   o.message the server's sentence; the rest as spawnBoxGate's (boxNextStep ends the line when the server gave one)
 function spawnBoxRefusalLine(o) {
   const x = o || {};
   if (x.metaLoaded === true && x.boxRuntime === "") {
-    const u = spawnDep("pfvUnavailable", "./profileview.js")(x.boxUnavailableReason, true);
+    const next = typeof x.boxNextStep === "string" ? x.boxNextStep.trim() : "";
+    const u = spawnDep("pfvUnavailable", "./profileview.js")(x.boxUnavailableReason, true, next);
     return u.line + " " + u.consequence;
   }
   const daemon = typeof x.boxDaemonReason === "string" ? x.boxDaemonReason.trim() : "";
   // Only for the two reasons the layer refuses for: the doctor pointer is vaguer than the server's own sentence, which is kept.
-  if (x.metaLoaded === true && x.boxRuntime && daemon && spawnDep("pfvDaemonRefuses", "./profileview.js")(daemon)) return "Boxes can't start right now: " + daemon + ".";
+  if (x.metaLoaded === true && x.boxRuntime && daemon && spawnDep("pfvDaemonRefuses", "./profileview.js")(daemon)) {
+    const step = typeof x.boxNextStep === "string" ? x.boxNextStep.trim() : "";
+    return "Boxes can't start right now: " + daemon + "." + (step ? " " + step : "");
+  }
   return String(x.message == null ? "" : x.message);
 }
 
@@ -420,6 +442,8 @@ function reachWorkHome(p, repo) {
 // is for PROD and write only (the PROD flag, full access), a host session is told
 // in words.
 // Reads, Imports and Domains come after Tokens; on host there are none of them.
+// copyOf (reachRows only, with clone: true on a Box session whose profile holds no copy yet): the repo a private copy will be made
+// of, as shown (~ for home). It turns Files into the copy and adds Original and Work home before the copy exists.
 // signin (an AWS row only, never "this machine's login"): reachSignIn's line for that connection, read at x.nowMs
 // (a number, else Date.now()).
 // #375: the per-kind choice on a Host session. A kind is offered when the profile binds it (tokens always go through the
@@ -457,7 +481,17 @@ function reachRows(o) {
     if (full !== m.files) files.full = full;
   }
   const rows = [files];
-  if (m.original) {
+  // Box · clone picked on a git repo, before the copy exists (copyOf, the repo top): the session runs in a private copy made at
+  // Start, so the repo itself is never "read/write" here. The caller sends copyOf only when Start will make a new copy, and that
+  // includes a profile whose copy is of ANOTHER repo (its own rows would describe the wrong repo); a profile whose copy is of this
+  // repo gets no copyOf and keeps its own rows below. The files row is the copy; the original's history is read-only.
+  if (x.copyOf && x.clone === true && x.tier !== "host") {
+    files.v = "a private copy of " + x.copyOf + ", made when you start · read/write";
+    files.path = x.copyOf;
+    delete files.full;
+    rows.push({ k: "Original", id: "original", v: x.copyOf + "/.git read-only · the box cannot change your history", path: x.copyOf + "/.git" });
+    rows.push({ k: "Work home", id: "workhome", v: "as box/<branch> branches in " + x.copyOf });
+  } else if (m.original) {
     const clone = String(x.profile && x.profile.clone_of || "");
     const row = { k: "Original", id: "original", v: m.original, path: shortOf(clone) + "/.git" };
     const full = spawnExpand(m.original, shortOf(clone), clone);
@@ -533,9 +567,11 @@ function reachSignIn(name, creds, nowMs) {
 // pickSpawnProfile: the profile the dialog opens on. The last used one when it
 // still exists, otherwise the first that is not the quick-shell profile; the
 // shell profile is never the default pick, even when it was the last used (it
-// is one click away in the list).
-function pickSpawnProfile(profiles, last, shellProfile) {
+// is one click away in the list). `tried` (a profile the copy dialog made for a
+// start that then failed) wins while it exists and is not the shell profile.
+function pickSpawnProfile(profiles, last, shellProfile, tried) {
   const list = Array.isArray(profiles) ? profiles : [];
+  if (typeof tried === "string" && tried !== "" && tried !== shellProfile && list.some((p) => p.name === tried)) return tried;
   const lastName = last && typeof last.agent === "string" ? last.agent : "";
   if (lastName && lastName !== shellProfile && list.some((p) => p.name === lastName)) return lastName;
   const first = list.find((p) => p.name !== shellProfile);
@@ -698,5 +734,5 @@ function spawnNamePlaceholder(cwd) {
 }
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { OWN_LOGIN_BINDING, OWN_LOGIN_MACHINE, OWN_LOGIN_VALUE, ownLoginNoPush, ownLoginChoices, spawnIsShellProfile, profileTouchLine, profileKind, reachRows, reachSignIn, reachModel, pickSpawnProfile, pickSpawnCwd, spawnCwdChoice, spawnCwdReselect, spawnGroupHolds, spawnBoxOwnedHit, spawnBoxOwnedLine, spawnWsNoteFor, spawnAcctHint, spawnNamePlaceholder, spawnHotkeyAction, spawnStoreLocked, spawnTierOf, ghReachValue, spawnNeedsBox, spawnBoxGate, spawnReachNeedsBox, spawnBoxRefusalLine };
+  module.exports = { OWN_LOGIN_BINDING, OWN_LOGIN_MACHINE, OWN_LOGIN_VALUE, ownLoginNoPush, ownLoginChoices, spawnIsShellProfile, profileTouchLine, profileKind, reachRows, reachSignIn, reachModel, pickSpawnProfile, pickSpawnCwd, spawnCwdChoice, spawnCwdReselect, spawnGroupHolds, spawnBoxOwnedHit, spawnBoxOwnedLine, spawnWsNoteFor, spawnAcctHint, spawnNamePlaceholder, spawnHotkeyAction, spawnStoreLocked, spawnTierOf, ghReachValue, spawnNeedsBox, spawnBoxGate, spawnPhoneGate, spawnReachNeedsBox, spawnBoxRefusalLine };
 }

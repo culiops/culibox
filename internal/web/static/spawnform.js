@@ -373,6 +373,26 @@ function spawnRefusedBoxUnavailable(status, code) {
   return status === 400 && code === "box_unavailable";
 }
 
+// SPAWN_KEPT_CODES: the refusals that name something the user chose (their folder, account or program). The desktop dialog stays
+// open on them with the form as it was, so the choice can be changed (Task 1 of batch C put these codes on the server's 400s;
+// "unboxable_workspace" covers every refusal that wraps ErrUnboxableWorkspace, the profile settings ones included).
+const SPAWN_KEPT_CODES = ["box_owned", "unboxable_workspace", "account_no_token", "bin_not_found"];
+
+// spawnRefusedNamesInput: a 400 carrying one of SPAWN_KEPT_CODES.
+function spawnRefusedNamesInput(status, code) {
+  return status === 400 && SPAWN_KEPT_CODES.includes(code);
+}
+
+// The box_owned refusal's server text carries a path and talks about host tools; the page says it in plain words.
+const SPAWN_BOX_OWNED_LINE = "This folder is the agent's private copy. Pick the original repo instead.";
+
+// spawnInputRefusalLine(code, message): the dialog's line for a kept refusal. box_owned is the fixed sentence; any other code
+// shows the server's own sentence as it is ("" when there is none).
+function spawnInputRefusalLine(code, message) {
+  if (code === "box_owned") return SPAWN_BOX_OWNED_LINE;
+  return String(message == null ? "" : message);
+}
+
 // The M9.9 sentence, after the folder's path (the path itself is drawn as code).
 const SPAWN_NOT_SHARED_TAIL = " is not shared with the box VM, so a box can’t use it.";
 const SPAWN_VM_SEES_HELP = "The list offers only folders the box VM can see.";
@@ -432,7 +452,7 @@ function spawnProgressText(seconds, runtime) {
 
 if (typeof module !== "undefined" && module.exports) {
   module.exports = {
-    spawnRefusedLocked, spawnRefusedUnavailable, spawnRefusedBoxUnavailable, spawnRefusedNotShared, spawnRefusedNeedsCopy, spawnRefusedRestarting, spawnNotSharedLine, vmShareFilter, spawnShareMode, spawnVMFilterFor, spawnLatest,
+    spawnRefusedLocked, spawnRefusedUnavailable, spawnRefusedBoxUnavailable, spawnRefusedNamesInput, spawnInputRefusalLine, SPAWN_KEPT_CODES, SPAWN_BOX_OWNED_LINE, spawnRefusedNotShared, spawnRefusedNeedsCopy, spawnRefusedRestarting, spawnNotSharedLine, vmShareFilter, spawnShareMode, spawnVMFilterFor, spawnLatest,
     SPAWN_NOT_SHARED_TAIL, SPAWN_VM_SEES_HELP, BYPASS_OPTION_KEY, isClaudeBinName, promptFieldVisible, repliesFieldVisible, bypassWarningShown,
     runtimeSegChoices, spawnPayload, spawnPrefill, isSubmitHotkey, spawnProgressText, spawnSubmitLabel, spawnFootHint,
     PLIST_SEARCH_MIN, profileMatches,

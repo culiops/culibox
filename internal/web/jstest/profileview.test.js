@@ -6,7 +6,7 @@ const test = require("node:test");
 const assert = require("node:assert");
 const fs = require("node:fs");
 const path = require("node:path");
-const { pfvReadView, pfvAdvancedCount, pfvAdvancedItems, pfvPreselectWord } = require("../static/profileview.js");
+const { PFV_HOST_ALT_TITLE, pfvReadView, pfvAdvancedCount, pfvAdvancedItems, pfvPreselectWord, pfvUnavailable } = require("../static/profileview.js");
 const { reachModel } = require("../static/spawnpreview.js");
 const { notHomeReasonText, notHomeFix, notHomeLabel, notHomeTitle } = require("../static/workhome.js");
 
@@ -756,4 +756,29 @@ test("private copy workspace with the merge switch on: its line, then the last m
   assert.strictEqual(refused[1].sub, "box/<b>main not merged into <b>main: <b>main has uncommitted changes", "text only: the page sets textContent");
   const merged = mk({ merge_home: true, not_home: { at: "2026-11-25T10:00:00Z", merge: { at: "2026-11-25T10:00:00Z", branch: "main", merged: true, commits: 2, files: 3 } } });
   assert.match(merged[1].sub, /^merged box\/main into main at .+/);
+});
+
+test("Runs in: the server's next step replaces the 'can't start until' tail, and the old tail stays without it", () => {
+  const next = "Docker was not found when CuliBox started. Install Docker Engine, run `culibox box setup`, then restart CuliBox: `culibox service restart`.";
+  const runs = (o) => pfvReadView(awsIn({ boxRuntime: "", boxUnavailableReason: "Docker is not installed", ...o })).blocks[0].lines;
+  assert.deepStrictEqual(runs({ boxNextStep: next }).slice(0, 3), ["In a box", "Boxes are unavailable on this machine: Docker is not installed.", next]);
+  assert.strictEqual(runs({})[2], "Sessions with this profile can't start until Docker is installed.");
+  for (const absent of [undefined, ""]) assert.strictEqual(runs({ boxNextStep: absent })[2], runs({})[2]);
+  assert.strictEqual(pfvUnavailable("Docker is not installed", false, next).consequence, "Until it is, sessions start on this machine, uncontained.", "not refused: the consequence is about where it runs, unchanged");
+  // the quiet host branch never takes it
+  const hostRuns = pfvReadView({ view: hostView, doc: hostDoc, meta, creds, boxRuntime: "", boxUnavailableReason: "Docker is not installed", boxNextStep: next, bundleImports: true, defs }).blocks[0].lines;
+  assert.ok(!hostRuns.includes(next));
+  // daemon down: a refusing daemon's third line is the next step; a non-refusing one keeps today's
+  const dn = "Start the Docker service (for example `sudo systemctl start docker`).";
+  const daemon = (r, n) => pfvReadView(awsIn({ boxDaemonReason: r, boxNextStep: n })).blocks[0].lines;
+  assert.deepStrictEqual(daemon("Docker is not running", dn).slice(0, 3), ["In a box", "Boxes can't start right now: Docker is not running.", dn]);
+  assert.strictEqual(daemon("Docker is not running", "")[2], "Sessions with this profile can't start until that is fixed.");
+  assert.strictEqual(daemon("run `culibox doctor` for details", dn)[2], "Sessions with this profile may fail to start.");
+});
+
+test("Can reach is the Host alternative on a box profile, and part of the page on a Host profile", () => {
+  assert.strictEqual(byId(pfvReadView(awsIn()), "canreach").hostAlt, true);
+  assert.strictEqual(byId(pfvReadView(hostIn()), "canreach").hostAlt, false);
+  assert.deepStrictEqual(byId(pfvReadView(awsIn()), "canreach").lines.slice(0, 2), ["Everything you can", "Your whole home, your SSH keys, the Docker socket and any website."], "the words stay");
+  assert.strictEqual(PFV_HOST_ALT_TITLE, "If you start it on Host instead");
 });

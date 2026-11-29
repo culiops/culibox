@@ -1490,6 +1490,11 @@
     #settings-tabs :is(.t, #set-signout) > .ui-icon, .acct-prov .ui-icon { display: none; }
     /* About's Box image rows are the desktop page's (desktop.css shows them). Its own rule, as the list above is pinned. */
     #about-image { display: none; }
+    /* The links to the public docs (docslinks.js) are the desktop's: the phone gets none (F4). Its own rule, as the list above is pinned.
+       desktop.css shows them on the page above 700px. A citation inside a rail sentence (.docs-cite) stays on the phone as plain words:
+       it keeps its colour and takes no tap. */
+    .docs-link { display: none; }
+    .docs-cite { color: inherit; text-decoration: none; pointer-events: none; cursor: inherit; }
     /* The Appearance page's "Shortcuts" row label (app.js fsShortcutsLabel builds it; desktop.css
        shows it on the page above 700px). Its own rule: the list above is pinned. */
     #fs-kbd-lbl { display: none; }
@@ -3107,6 +3112,9 @@
       /* Bottom padding reserves room for the fixed footer below so the last
          field (the warnbox) never renders underneath it. */
       #spawn-modal .dlg-body { padding: 16px 13px 76px; }
+      /* The error line is the form's last element, so a scrollIntoView of it ("nearest", setDialogError and spawnGateReveal) would park
+         it under the fixed footer below. Its scroll margin is the footer's 64px plus 12px of air: it stops clear of it (E1). */
+      #spawn-modal #spawn-err { scroll-margin-bottom: 76px; }
       /* Cancel / Spawn become the M8 "vbar": a 64px footer pinned to the
          screen's bottom edge regardless of scroll position, both buttons
          growing to share the row instead of hugging the right edge like the

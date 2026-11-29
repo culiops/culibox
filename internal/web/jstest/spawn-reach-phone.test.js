@@ -12,6 +12,7 @@ const { Node: FakeNode, Text } = require("./fakedom.js");
 class Node extends FakeNode {
   append(...cs) { super.append(...cs.map((c) => (typeof c === "string" ? new Text(c) : c))); }
 }
+const { copyDialogModel, cdRefusalFromCheck } = require("../static/copydialog.js");
 const { reachRows, spawnBoxGate, spawnReachNeedsBox, spawnStoreLocked } = require("../static/spawnpreview.js");
 
 const STATIC = path.join(__dirname, "..", "static");
@@ -149,11 +150,13 @@ function page(over) {
     spawnCurrentTier: () => "box",
     spawnCwdFor: () => "/home/u/infra", shortPath: (p) => p.replace("/home/u", "~"),
     spawnOwnLoginPicked: () => [],
+    spawnPhoneGitRepo: () => "",
+    spawnWsCheck: null, copyDialogModel, cdRefusalFromCheck, // spawnCopyPossible below is app.js's own, over the dialog's own verdict
     iconOf: () => "", ICON_REACH: {}, uiIcon: () => new Node("svg"),
     spawnBoxGate, spawnReachNeedsBox,
     reachRows: (o) => { calls.push(o); return reachRows(o); },
   }, over));
-  vm.runInContext(["spawnPanelEl", "renderSpawnReach", "paintReachRows"].map((n) => fnSrc("spawnpanel.js", n)).join("\n"), ctx);
+  vm.runInContext(["spawnPanelEl", "renderSpawnReach", "paintReachRows"].map((n) => fnSrc("spawnpanel.js", n)).join("\n") + "\n" + fnSrc("app.js", "spawnCopyPossible"), ctx);
   return { ctx, reach, calls };
 }
 // What the box drew: the title, and one [key, value text] per row.
@@ -182,6 +185,28 @@ test("renderSpawnReach on the phone asks reachRows for the phone's words and pai
   assert.strictEqual(drawn(phone.reach)[0], "This agent will be able to");
   // The prod connection keeps its PROD tag, which the phone's CSS draws in --danger.
   assert.ok(phone.reach.querySelector(".sr-prod"));
+});
+
+test("renderSpawnReach on the phone, a git folder (spawnPhoneGitRepo): the rows start with the private copy, the original and the work home (R2)", () => {
+  const p = page({ spawnPhoneGitRepo: () => "/home/u/work/repo" });
+  p.ctx.renderSpawnReach();
+  assert.strictEqual(p.calls[0].clone, true);
+  assert.strictEqual(p.calls[0].copyOf, "~/work/repo");
+  const rows = drawn(p.reach)[1];
+  assert.deepStrictEqual(rows.slice(0, 3).map((r) => r[0]), ["Files", "Original", "Work home"]);
+  assert.strictEqual(rows[0][1], "a private copy of ~/work/repo, made when you start · read/write");
+  assert.strictEqual(rows[1][1], "~/work/repo/.git read-only · the box cannot change your history");
+  assert.strictEqual(rows[2][1], "as box/<branch> branches in ~/work/repo");
+});
+
+test("renderSpawnReach on the phone with no repo (spawnPhoneGitRepo \"\"): the rows are today's, with no copy rows", () => {
+  const p = page({});
+  p.ctx.renderSpawnReach();
+  assert.strictEqual(p.calls[0].clone, undefined);
+  assert.strictEqual(p.calls[0].copyOf, "");
+  const keys = drawn(p.reach)[1].map((r) => r[0]);
+  assert.ok(!keys.includes("Original") && !keys.includes("Work home"), JSON.stringify(keys));
+  assert.ok(/read\/write/.test(drawn(p.reach)[1][0][1]) && !/private copy/.test(drawn(p.reach)[1][0][1]));
 });
 
 test("renderSpawnReach hands reachRows the profile as it is, the account on screen as `chosen`, and the account list (#384, R-L1)", () => {
@@ -284,4 +309,50 @@ test("source: paintReachRows draws its button and flow behind spawnPanelOn(), an
   assert.match(src, /!s\.needsSignIn \|\| !spawnPanelOn\(\)/);
   assert.match(src, /p && spawnPanelOn\(\) && spawnSSO\.has\(p\)/);
   assert.match(fnSrc("spawnpanel.js", "spawnSignIn"), /^async function spawnSignIn\(profile\) \{\n  if \(!spawnPanelOn\(\)\) return;/);
+});
+
+test("renderSpawnReach on Box · clone with a git repo checked and no copy yet paints a private copy of the repo, not the repo read/write", () => {
+  const tierGitRepo = (g) => (g && typeof g.repo === "string" ? g.repo : "");
+  const on = (convert, check = { git_repo: "/home/u/work/repo", git_worktree: false, git_home: false }) => {
+    const p = page({
+      spawnWhere: () => ({ runtime: "box", clone: true }),
+      spawnWsCheck: check,
+      tierGitNow: () => ({ repo: "/home/u/work/repo" }), tierGitRepo, tierConvertNow: () => convert,
+    });
+    p.ctx.renderSpawnReach();
+    return p;
+  };
+  const yes = on(true);
+  assert.strictEqual(yes.calls[0].copyOf, "~/work/repo");
+  const rows = drawn(yes.reach)[1];
+  assert.ok(rows[0][1].startsWith("a private copy of ~/work/repo, made when you start"), JSON.stringify(rows[0]));
+  assert.strictEqual(rows[1][0], "Original");
+  assert.strictEqual(rows[2][0], "Work home");
+  const no = on(false);
+  assert.ok(!no.calls[0].copyOf);
+  assert.strictEqual(drawn(no.reach)[1][0][1], "~/infra read/write · nothing else on this machine");
+  // A linked worktree and a repo at the home folder are never copied (the dialog offers Host only): no copy rows, today's Files row.
+  for (const check of [{ git_repo: "/home/u/work/repo", git_worktree: true, git_home: false }, { git_repo: "/home/u/work/repo", git_worktree: false, git_home: true }, { git_repo: "/home/u/work/repo" }]) {
+    const hostOnly = on(true, check);
+    assert.ok(!hostOnly.calls[0].copyOf, JSON.stringify(check));
+    const keys = drawn(hostOnly.reach)[1].map((r) => r[0]);
+    assert.ok(!keys.includes("Original") && !drawn(hostOnly.reach)[1][0][1].includes("private copy"), JSON.stringify([check, keys]));
+  }
+  // clone not picked: today's row even when a conversion would be offered
+  const inPlace = page({ spawnWhere: () => ({ runtime: "box", clone: false }), tierGitNow: () => ({ repo: "/home/u/work/repo" }), tierGitRepo, tierConvertNow: () => true });
+  inPlace.ctx.renderSpawnReach();
+  assert.ok(!inPlace.calls[0].copyOf);
+});
+
+test("setSpawnWsCheck repaints the reach box from the check answer (C-L4), through renderSpawnReach only", () => {
+  const seen = [];
+  const ctx = vm.createContext({
+    spawnWsCheck: null, renderTierPick() {}, paintSpawnAcctHint() {}, paintSpawnWsCheck() {}, updateTierExplain() {}, syncSpawnGate() {},
+    renderSpawnReach: () => seen.push(ctx.spawnWsCheck),
+    syncSpawnPreview: () => seen.push("whole preview"),
+  });
+  vm.runInContext(fnSrc("app.js", "setSpawnWsCheck"), ctx);
+  const check = { git_repo: "/home/u/work/repo" };
+  ctx.setSpawnWsCheck(check);
+  assert.deepStrictEqual(seen, [check], "the reach box repaints once, after the check is stored");
 });

@@ -230,6 +230,28 @@ test("with the cost shown the foot tightens the gap and the button padding (rung
   assert.match(css, /@container \(max-width: 310px\) \{ #side-foot \.xlinks:has/);
 });
 
+// I-2 / E6b: with Docs the footer has four links, and at the splitter's 200px minimum Settings was cut. Pinned: the rungs exist, the
+// narrowest one tightens padding and gap (and wins over the cost's 6px), the row wraps as the last fallback, and no link is ever hidden.
+test("the four-link foot fits at the 200px minimum sidebar: a 209px rung tightens, glyphs go earlier with Audit and Analytics, the row wraps last", () => {
+  assert.match(read("shell.js"), /SIDEBAR_MIN = 200,/, "the minimum the rungs are sized for");
+  const rung = /@container \(max-width: 209px\) \{([\s\S]*?)\n  \}/.exec(css);
+  assert.ok(rung, "the 209px container rung exists");
+  const r = rung[1];
+  assert.match(r, /#side-foot \.side-links button, #side-foot \.side-links a\.docs-link,/);
+  assert.match(r, /\.xcost:not\(\[hidden\]\)\) \.side-links a\.docs-link \{ padding-left: 3px; padding-right: 3px; \}/, "Docs and the buttons, with and without the cost");
+  assert.match(r, /column-gap: 0;/);
+  assert.match(r, /margin: 0 -6px 0 auto;/);
+  assert.match(r, /#side-foot \.xcost\[hidden\] \+ \.side-links \{ margin-left: -3px; \}/);
+  assert.ok(css.indexOf("@container (max-width: 209px)") > css.indexOf("#side-foot .xlinks:has(> .xcost:not([hidden])) .side-links button { padding-left: 6px"), "after the cost's 6px, so it wins at equal specificity");
+  assert.match(css, /@container \(max-width: 263px\) \{ #side-foot \.side-links:has\(#side-audit:not\(\[hidden\]\)\):has\(#side-analytics:not\(\[hidden\]\)\) \.ui-icon \{ display: none; \} \}/);
+  assert.match(css, /\n  #side-foot \.side-links \{ flex-wrap: wrap; justify-content: flex-end; row-gap: 2px; \}/);
+  // nothing in the foot rules hides Docs or Settings, in the rungs or out of them
+  const foot = css.slice(css.indexOf("#side-foot .xlinks {"), css.indexOf("/* The elevated window"));
+  assert.ok(!/#side-(docs|settings)|docs-link[^{]*\{[^}]*display: none/.test(foot), "Docs and Settings are never dropped");
+  // the default measured numbers are in the comment
+  assert.match(css, /fit from a sidebar of about 230px/);
+});
+
 test("with the cost hidden, the links keep today's left edge", () => {
   assert.match(cssRule("#side-foot .xcost[hidden] + .side-links"), /margin-left: -8px;/);
   assert.match(cssRule("#side-foot .xcost[hidden]"), /display: none;/);

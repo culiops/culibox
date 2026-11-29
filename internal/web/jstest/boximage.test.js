@@ -307,7 +307,7 @@ test("a phone does not fetch; a desktop width does; no matchMedia fetches", asyn
 // --- wiring ---------------------------------------------------------------------------------------------------------------------
 test("index.html: the hidden container follows the runtime line and the script sits beside bugreport.js", () => {
   const html = read("index.html");
-  assert.match(html, /<p id="about-runtime"><\/p>\s*<div id="about-image" hidden><\/div>\s*<p><button type="button" class="btn" id="kbd-open-about">/);
+  assert.match(html, /<p id="about-runtime"><\/p>\s*<div id="about-image" hidden><\/div>\s*<p class="docs-link">[^\n]*<\/p>\s*<p><button type="button" class="btn" id="kbd-open-about">/);
   assert.ok(html.includes('<script src="/boximage.js"></script>'));
   assert.ok(html.indexOf('<script src="/boximage.js"></script>') > html.indexOf('<script src="/bugreport.js"></script>'));
 });

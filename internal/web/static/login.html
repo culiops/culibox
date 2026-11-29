@@ -138,14 +138,17 @@
       // A wrong guess sleeps the POST for up to 5 s. Show that it is working and refuse
       // a second submit, which would only add another failure. The field goes readOnly,
       // not disabled: a disabled field is not submitted.
-      form.addEventListener("submit", function (ev) {
-        if (busy) { ev.preventDefault(); return; }
+      function startBusy() {
         busy = true;
         btn.textContent = "Checking…";
         btn.disabled = true;
         btn.setAttribute("aria-busy", "true");
         pw.readOnly = true;
         pw.classList.add("is-disabled");
+      }
+      form.addEventListener("submit", function (ev) {
+        if (busy) { ev.preventDefault(); return; }
+        startBusy();
       });
       // The red border is about the old guess: typing a new one clears it.
       pw.addEventListener("input", function () {
@@ -172,12 +175,24 @@
       // never reaches the server; strip it from the URL bar and history before
       // anything else, then submit it as the password. A wrong token comes back
       // as /login?e=1 with no fragment, so this cannot loop (and the form shows).
-      const m = /(?:^|&)token=([A-Za-z0-9_-]+)/.exec(location.hash.slice(1));
-      if (m) {
+      // It runs at load and on every hashchange: a printed link pasted into a tab
+      // that is already open on /login only changes the fragment, so no load happens.
+      // The token goes only into the field that is submitted: never into the DOM as
+      // text, a log, or a second request. A second token while a submit is in flight
+      // is dropped (and stripped from the address bar), never put in the field.
+      function tokenFromHash() {
+        const m = /(?:^|&)token=([A-Za-z0-9_-]+)/.exec(location.hash.slice(1));
+        if (!m) return;
         history.replaceState(null, "", location.pathname + location.search);
+        if (busy) return;
+        document.documentElement.classList.add("token-mode");
         pw.value = m[1];
+        // form.submit() skips the submit event, so mark the page busy here too.
+        startBusy();
         form.submit();
       }
+      window.addEventListener("hashchange", tokenFromHash);
+      tokenFromHash();
     })();
   </script>
 </body>

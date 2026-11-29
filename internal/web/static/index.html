@@ -114,6 +114,7 @@
           <div class="side-links">
             <button id="side-audit" type="button" hidden><svg data-uicon="scroll-text" width="14" height="14" aria-hidden="true"></svg>Audit</button>
             <button id="side-analytics" type="button" hidden><svg data-uicon="chart-no-axes-column" width="14" height="14" aria-hidden="true"></svg>Analytics</button>
+            <a id="side-docs" class="docs-link" target="_blank" rel="noopener noreferrer" data-docs-path="docs/">Docs</a>
             <button id="side-settings" type="button"><svg data-uicon="settings" width="14" height="14" aria-hidden="true"></svg>Settings</button>
           </div>
         </div>
@@ -301,6 +302,7 @@
           <label><span class="tp-lbl-ph">Containment</span><span class="tp-lbl">Where it runs</span></label>
           <div class="seg" id="runtime-seg" data-value="" role="group" aria-label="Containment"></div>
           <div class="tierpick" id="tierpick" role="radiogroup" aria-label="Where it runs" data-value=""></div>
+          <div class="tierpick-doc" id="tierpick-doc"></div>
         </div>
         <div id="effort-row">
           <label><span class="spawn-lbl-model">Model &middot; </span>Effort</label>
@@ -313,7 +315,7 @@
         <div class="span2" id="spawn-acct-hint" role="status" hidden></div>
         <div class="span2" id="spawn-acct-paste" hidden></div>
         <div class="span2 form-hint" id="tier-explain" style="display:none">
-          <div><b>box</b> — the agent sees only <span id="tier-explain-cwd"></span>.</div>
+          <div id="tier-explain-box"><b>box</b> — the agent sees only <span id="tier-explain-cwd"></span>.</div>
           <div><b class="dgr">host</b> — the agent has your whole account.</div>
         </div>
         <div class="span2" id="spawn-warn-row">
@@ -331,7 +333,7 @@
         <div class="span2" id="spawn-ownlogin" role="group" aria-label="Credentials on Host" hidden></div>
         <div class="span2" id="spawn-reach" role="group" aria-label="This agent will be able to"></div>
         <div class="span2 spawn-unlock" id="spawn-unlock" role="region" aria-label="Unlock the secret store" hidden></div>
-        <div class="dlg-err span2" id="spawn-err"></div>
+        <div class="dlg-err span2" id="spawn-err" role="alert"></div>
         <div class="spawn-actions span2">
           <span class="spawn-progress" id="spawn-progress" role="status" aria-live="polite" hidden></span>
           <span id="spawn-foot-hint"></span>
@@ -634,6 +636,7 @@
       <p id="about-version">CuliBox</p>
       <p id="about-runtime"></p>
       <div id="about-image" hidden></div>
+      <p class="docs-link"><a id="about-docs" class="link" target="_blank" rel="noopener noreferrer" data-docs-path="docs/">Docs</a></p>
       <p><button type="button" class="btn" id="kbd-open-about">Keyboard shortcuts</button></p>
       <p class="hint">Something not working? Build a report with your version, settings and a health check, with secrets and paths redacted. You review the text before anything leaves this page.</p>
       <p><button type="button" class="btn" id="bug-open">Report a problem</button></p>
@@ -923,6 +926,7 @@
   <div id="session-menu" class="menu" role="menu" aria-label="Session actions"></div>
   <script src="/fontprefs.js"></script>
   <script src="/viewerprefs.js"></script>
+  <script src="/docslinks.js"></script>
   <script src="/links.js"></script>
   <script src="/linkgate.js"></script>
   <script src="/deadline.js"></script>

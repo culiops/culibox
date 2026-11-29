@@ -469,6 +469,7 @@ async function lockStore() {
 // everything renders nothing. A failed poll keeps the last state (a flaky
 // moment must not flash the banner off or on).
 async function refreshStore() {
+  const wasLocked = !!(storeState && storeState.locked);
   try {
     const res = await fetch("/api/store");
     if (res.status === 404) storeState = null;
@@ -479,6 +480,8 @@ async function refreshStore() {
   }
   paintStoreBanner();
   paintSideStore(storeState, Date.now());
+  // Locked -> unlocked: Welcome (app.js) re-reads the account list and the profiles the lock hid.
+  if (wasLocked && storeState && !storeState.locked && typeof welcomeStoreUnlocked === "function") welcomeStoreUnlocked();
 }
 
 function initStore() {
