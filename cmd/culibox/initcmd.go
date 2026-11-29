@@ -247,14 +247,20 @@ func (u *initUI) say(format string, args ...any) {
 
 func (u *initUI) done()              { fmt.Fprintln(u.out, "  done") }
 func (u *initUI) already(why string) { fmt.Fprintf(u.out, "  already done: %s\n", why) }
-func (u *initUI) skipped(why string) { fmt.Fprintf(u.out, "  skipped: %s\n", why) }
+func (u *initUI) skipped(why string) { fmt.Fprintf(u.out, "  skipped: %s\n", u.named(why)) }
+
+// named makes "culibox init" in s say how to type this binary (see cmdName).
+func (u *initUI) named(s string) string {
+	if n := u.cmdName(); n != "culibox" {
+		return strings.ReplaceAll(s, "culibox init", n+" init")
+	}
+	return s
+}
 
 // stopped ends the run: next is what to do by hand. Later lines of a multi-line
 // next are indented under the first.
 func (u *initUI) stopped(next string) {
-	if n := u.cmdName(); n != "culibox" {
-		next = strings.ReplaceAll(next, "culibox init", n+" init")
-	}
+	next = u.named(next)
 	if u.noConfig {
 		next = strings.TrimRight(next, "\n") + "\n" + initNoConfigStop
 	}

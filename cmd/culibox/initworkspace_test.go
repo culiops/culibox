@@ -531,6 +531,25 @@ func TestWorkspaceStepParentDefaultIsKeptOnRerun(t *testing.T) { // R2
 	}
 }
 
+// D-R2 with a default_cwd that reaches its folder through a link (a /home that
+// is a link to /var/home): Enter keeps it, as it does for the resolved path.
+func TestWorkspaceStepParentDefaultThroughASymlinkIsKept(t *testing.T) {
+	home, dataDir := wsHome(t)
+	home, _ = filepath.EvalSymlinks(home)
+	t.Setenv("HOME", home)
+	real := filepath.Join(home, "real")
+	code := filepath.Join(real, "code")
+	mkRepo(t, filepath.Join(code, "api"), false)
+	if err := os.Symlink(real, filepath.Join(home, "lnk")); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	got, ok := initWorkspaceStep(newTestUI("\n", &out), config.Config{DefaultCwd: filepath.Join(home, "lnk", "code")}, dataDir, home, nil, initDeps{})
+	if !ok || got != code || !strings.Contains(out.String(), "holds git repos") || strings.Contains(out.String(), "anyway?") || !strings.Contains(out.String(), "already done") {
+		t.Fatalf("got %q,%v: %s", got, ok, out.String())
+	}
+}
+
 func TestWorkspaceStepNoQuestionWithoutHeldRepos(t *testing.T) {
 	home, dataDir := wsHome(t)
 	home, _ = filepath.EvalSymlinks(home)
@@ -622,7 +641,7 @@ func TestHeldRepoBounds(t *testing.T) {
 				t.Fatal(err)
 			}
 		}, 2, 100, ""},
-		{"a repo reached only through a loop is not found", func(t *testing.T, root string) {
+		{"a loop beside a repo does not hide it", func(t *testing.T, root string) {
 			mkRepo(t, filepath.Join(root, "real"), false)
 			if err := os.Symlink(".", filepath.Join(root, "aaa")); err != nil {
 				t.Fatal(err)
@@ -640,6 +659,18 @@ func TestHeldRepoBounds(t *testing.T) {
 			t.Cleanup(func() { os.Chmod(locked, 0o755) })
 			mkRepo(t, filepath.Join(root, "ok"), false)
 		}, 2, 100, "ok"},
+		{"the scan goes on past an unreadable folder", func(t *testing.T, root string) {
+			if os.Geteuid() == 0 {
+				t.Skip("root reads a chmod 000 folder")
+			}
+			locked := filepath.Join(root, "locked")
+			mkdirs(t, root, "locked")
+			if err := os.Chmod(locked, 0); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { os.Chmod(locked, 0o755) })
+			mkRepo(t, filepath.Join(root, "z", "r"), false)
+		}, 2, 100, "z/r"},
 		{"only an unreadable folder", func(t *testing.T, root string) {
 			if os.Geteuid() == 0 {
 				t.Skip("root reads a chmod 000 folder")

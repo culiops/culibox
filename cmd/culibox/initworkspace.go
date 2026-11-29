@@ -66,6 +66,15 @@ func initWorkspaceStep(u *initUI, cfg config.Config, dataDir, home string, cfgFi
 	u.say("%s", workspaceAdviceOther)
 	u.say("%s", workspaceAdviceLater)
 	protected := protectedDirsOf(cfg, dataDir, cfgFiles)
+	// The configured folder in the form the answers are compared in (symlinks
+	// resolved), so a hand-written default_cwd that runs through a link (a /home
+	// that is a link to /var/home) still counts as the same folder.
+	current := cfg.DefaultCwd
+	if current != "" {
+		if n, err := normalizeWorkspace(current, home); err == nil {
+			current = n
+		}
+	}
 	for try := 0; try < workspaceTries; try++ {
 		typed, ok := u.line(workspacePrompt, cfg.DefaultCwd)
 		if !ok {
@@ -113,17 +122,17 @@ func initWorkspaceStep(u *initUI, cfg config.Config, dataDir, home string, cfgFi
 		if n := workspaceGitNote(p); n != "" {
 			u.say("%s", n)
 		} else if repo := heldRepo(p); repo != "" {
-			// Boxing a folder in place that later gains repos blocks them as
+			// Boxing a folder in place that already holds repos blocks them as
 			// clone_of (docs/CLONE-MODE.md, GitGuarded), so say it first. A
 			// default_cwd that already is such a folder is kept with no
 			// question: it was chosen before, and a default-No question would
 			// loop every re-run into a stop (ruling D-R2).
 			u.say("%s", parentRepoWarning(p, repo))
-			if cfg.DefaultCwd != p && !u.ask("Use this folder anyway?", false) {
+			if current != p && !u.ask("Use this folder anyway?", false) {
 				continue
 			}
 		}
-		if cfg.DefaultCwd != "" && cfg.DefaultCwd == p {
+		if current != "" && current == p {
 			u.already("default_cwd is " + p)
 			return p, true
 		}
@@ -213,17 +222,17 @@ type scanEntry struct {
 	dir  bool // a real directory; a symlink is never one
 }
 
-// readDirBounded reads the entries of dir sorted by name, never more than max
-// of them: ok is false when the folder holds more than max (the scan's entry
+// readDirBounded reads the entries of dir sorted by name, never more than limit
+// of them: ok is false when the folder holds more than limit (the scan's entry
 // bound is spent). A folder that cannot be read gives no entries and ok true.
-func readDirBounded(dir string, max int) (entries []scanEntry, ok bool) {
+func readDirBounded(dir string, limit int) (entries []scanEntry, ok bool) {
 	f, err := os.Open(dir)
 	if err != nil {
 		return nil, true
 	}
 	defer f.Close()
-	des, err := f.ReadDir(max + 1)
-	if len(des) > max {
+	des, err := f.ReadDir(limit + 1)
+	if len(des) > limit {
 		return nil, false
 	}
 	if err != nil && err != io.EOF && len(des) == 0 {

@@ -926,8 +926,36 @@ func TestClaudeBoxTokenOfferedAccounts(t *testing.T) {
 	if r.Status != Warn || !lockedOnly || !strings.Contains(r.Detail, "store unlock") || strings.Contains(r.Detail, "culibox init") {
 		t.Fatalf("locked store: want the unlock fix and no init advice: %+v lockedOnly=%v", r, lockedOnly)
 	}
-	if got := offeredTokenAccounts(stubStore{err: credref.ErrLocked}, []account.Account{own("web-tok")}); len(got) != 0 {
-		t.Fatalf("a locked store offers nothing: %v", got)
+	if got, locked := scanOfferedTokens(stubStore{err: credref.ErrLocked}, []account.Account{own("web-tok")}); len(got) != 0 || len(locked) != 1 {
+		t.Fatalf("a locked store offers nothing readable: %v %v", got, locked)
+	}
+}
+
+// lockedIDStore answers ErrLocked for the ids in locked and reads the rest from vals.
+type lockedIDStore struct {
+	stubStore
+	locked map[string]bool
+}
+
+func (s lockedIDStore) Get(id string) ([]byte, error) {
+	if s.locked[id] {
+		return nil, credref.ErrLocked
+	}
+	return s.stubStore.Get(id)
+}
+
+func TestClaudeBoxTokenOneReadableOneLockedOfferedAccountPasses(t *testing.T) {
+	c := config.Config{DefaultRuntime: config.RuntimeBox, Agents: []config.AgentConfig{{Name: "claude", Bin: "claude"}}}
+	own := func(n string) account.Account {
+		return account.Account{Name: n, Provider: account.ProviderClaude, TokenSecret: account.TokenID(n)}
+	}
+	st := lockedIDStore{
+		stubStore: stubStore{vals: map[string]string{account.TokenID("ok-acct"): "x"}},
+		locked:    map[string]bool{account.TokenID("locked-acct"): true},
+	}
+	r, lockedOnly := claudeBoxToken(c, nil, st, []account.Account{own("ok-acct"), own("locked-acct")})
+	if r.Status != Pass || lockedOnly || !strings.Contains(r.Detail, "ok-acct") || strings.Contains(r.Detail, "locked-acct") {
+		t.Fatalf("one readable offered account is enough, and the locked one is not named: %+v lockedOnly=%v", r, lockedOnly)
 	}
 }
 

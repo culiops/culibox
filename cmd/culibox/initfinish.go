@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -135,7 +134,7 @@ func initLinkAccount(u *initUI, target, acct string, storedNow bool) bool {
 	if err != nil {
 		return fail(err)
 	}
-	out, linked, skipped, err := config.PlanAccountLink(existing, acct)
+	out, linked, skipped, found, err := config.PlanAccountLink(existing, acct)
 	if err != nil {
 		return fail(err)
 	}
@@ -145,10 +144,17 @@ func initLinkAccount(u *initUI, target, acct string, storedNow bool) bool {
 		return fail(err)
 	}
 	if bytes.Equal(before, out) {
-		if len(skipped) == 0 && !initHasClaudeAgent(existing) {
+		if len(skipped) == 0 && !found {
 			u.say("%s has no claude agent; in New session, pick the %s account", target, acct)
 		}
 		return true
+	}
+	// A symlinked config is never written through (WriteFileAtomic refuses it),
+	// and running init again would stop the same way, so say step 5's way out
+	// before asking anything.
+	if fi, lerr := os.Lstat(target); lerr == nil && fi.Mode()&os.ModeSymlink != 0 {
+		u.stopped(fmt.Sprintf("the token is stored as account %s, but %s is a symlink and init never writes through one; run culibox init -config <the real file>, or add \"account\": %q to the claude agent by hand", acct, target, acct))
+		return false
 	}
 	if !storedNow {
 		u.say("in %s, %s gets \"account\": %q", target, initAgentsPhrase(linked), acct)
@@ -168,22 +174,6 @@ func initLinkAccount(u *initUI, target, acct string, storedNow bool) bool {
 	return true
 }
 
-// initHasClaudeAgent says whether the config file b lists a claude agent, by
-// name or by binary name (the rule config.PlanAccountLink follows). A file it
-// cannot read counts as having one, so nothing is said about it.
-func initHasClaudeAgent(b []byte) bool {
-	var c config.Config
-	if err := json.Unmarshal(b, &c); err != nil {
-		return true
-	}
-	for _, a := range c.Agents {
-		if a.Name == "claude" || filepath.Base(a.Bin) == "claude" {
-			return true
-		}
-	}
-	return false
-}
-
 // initAgentsPhrase is "agent claude" or "agents a, b".
 func initAgentsPhrase(names []string) string {
 	if len(names) == 1 {
@@ -194,16 +184,16 @@ func initAgentsPhrase(names []string) string {
 
 // initLinkQuestion asks before a kept token's account is linked.
 func initLinkQuestion(acct string, linked []string) string {
-	if len(linked) == 1 && linked[0] == "claude" {
-		return fmt.Sprintf("Link the claude profile to account %s?", acct)
+	if len(linked) == 1 {
+		return fmt.Sprintf("Link the %s profile to account %s?", linked[0], acct)
 	}
 	return fmt.Sprintf("Link the profiles %s to account %s?", strings.Join(linked, ", "), acct)
 }
 
 // initLinkedLine is the line printed once the link is written.
 func initLinkedLine(acct string, linked []string) string {
-	if len(linked) == 1 && linked[0] == "claude" {
-		return fmt.Sprintf("account %s holds the token; the claude profile now signs in with it (on Host too)", acct)
+	if len(linked) == 1 {
+		return fmt.Sprintf("account %s holds the token; the %s profile now signs in with it (on Host too)", acct, linked[0])
 	}
 	return fmt.Sprintf("account %s holds the token; the profiles %s now sign in with it (on Host too)", acct, strings.Join(linked, ", "))
 }
@@ -447,7 +437,7 @@ func initFinishStep(u *initUI, cfg config.Config, src config.Source, cfgFiles []
 	}
 	if rc != 0 {
 		if !loginReady || !onlyCredentialRows(failed) {
-			u.stopped("doctor found a problem (the FAIL lines above); fix it, check with `culibox doctor`, then start CuliBox with culibox serve")
+			u.stopped(fmt.Sprintf("doctor found a problem (the FAIL lines above); fix it, check with `%s doctor`, then start CuliBox with %s serve", u.cmdName(), u.cmdName()))
 			return 1
 		}
 		u.say("needs attention (CuliBox is ready; these credentials are not):")

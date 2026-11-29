@@ -255,19 +255,40 @@ func TestInitLinkRefusesASymlinkTarget(t *testing.T) {
 	if err := os.Symlink(real, target); err != nil {
 		t.Fatal(err)
 	}
+	// With a kept token the user is never asked first: a yes would fail anyway.
+	for _, storedNow := range []bool{true, false} {
+		var out bytes.Buffer
+		if initLinkAccount(newTestUI("y\n", &out), target, "claude-box", storedNow) {
+			t.Fatalf("a symlink target must stop: %s", out.String())
+		}
+		s := out.String()
+		if !strings.Contains(s, "stopped: the token is stored as account claude-box, but "+target+" is a symlink and init never writes through one; run culibox init -config <the real file>, or add \"account\": \"claude-box\" to the claude agent by hand") ||
+			strings.Contains(s, "now signs in") || strings.Contains(s, "Link the") || strings.Contains(s, "run culibox init again") {
+			t.Fatalf("storedNow=%v: %s", storedNow, s)
+		}
+		if b, _ := os.ReadFile(real); string(b) != cfg {
+			t.Fatal("the link target was changed")
+		}
+		if fi, _ := os.Lstat(target); fi.Mode()&os.ModeSymlink == 0 {
+			t.Fatal("the link was replaced")
+		}
+	}
+}
+
+// A profile that is not named claude is called by its own name, in the
+// question and in the line printed after the write.
+func TestInitLinkSingularNamesTheOneProfile(t *testing.T) {
+	target := filepath.Join(t.TempDir(), "config.json")
+	if err := os.WriteFile(target, []byte(`{"bind_addr":"127.0.0.1:8899","agents":[{"name":"ops","bin":"/opt/claude"}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	var out bytes.Buffer
-	if initLinkAccount(newTestUI("", &out), target, "claude-box", true) {
-		t.Fatalf("a symlink target must stop: %s", out.String())
+	if !initLinkAccount(newTestUI("y\n", &out), target, "claude-box", false) {
+		t.Fatal(out.String())
 	}
 	s := out.String()
-	if !strings.Contains(s, "stopped: the token is stored as account claude-box") || !strings.Contains(s, "run culibox init again") || strings.Contains(s, "now signs in") {
+	if !strings.Contains(s, "Link the ops profile to account claude-box? [y/N]") || !strings.Contains(s, "the ops profile now signs in with it") || strings.Contains(s, "profiles ops") {
 		t.Fatal(s)
-	}
-	if b, _ := os.ReadFile(real); string(b) != cfg {
-		t.Fatal("the link target was changed")
-	}
-	if fi, _ := os.Lstat(target); fi.Mode()&os.ModeSymlink == 0 {
-		t.Fatal("the link was replaced")
 	}
 }
 
@@ -827,6 +848,19 @@ func TestFinishDoctorFailExits1(t *testing.T) {
 		doctor.Result{Status: doctor.Fail, Check: "aws-connection gone", Detail: "source_profile gone missing"})
 	if code != 1 || !strings.Contains(out, "stopped:") || strings.Contains(out, "needs attention") {
 		t.Fatalf("exit %d: %s", code, out)
+	}
+}
+
+// DC13: the doctor-failure stop is also the closing instruction, so it names
+// this binary by its path when the shell would not find it.
+func TestFinishDoctorFailStopNamesTheBinaryByPath(t *testing.T) {
+	self := filepath.Join(t.TempDir(), "culibox")
+	code, out := finishStepSelf(t, self, config.Config{BindAddr: "127.0.0.1:8899"}, 1)
+	if code != 1 || !strings.Contains(out, "check with `"+self+" doctor`, then start CuliBox with "+self+" serve") {
+		t.Fatalf("exit %d: %s", code, out)
+	}
+	if strings.Contains(out, "`culibox doctor`") || strings.Contains(out, " culibox serve") {
+		t.Fatalf("a bare culibox in the stop line: %s", out)
 	}
 }
 

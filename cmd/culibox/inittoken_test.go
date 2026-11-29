@@ -613,6 +613,34 @@ func TestTokenStepNoMakesNothing(t *testing.T) {
 	}
 }
 
+// A no on an existing store that holds no claude-box token changes nothing:
+// no read, no run, no token, no account.
+func TestTokenStepNoOnAnExistingStoreWithoutTheTokenMakesNothing(t *testing.T) {
+	for _, linux := range []bool{false, true} {
+		f := newTokFix(t, linux, tokTest)
+		var pass []byte
+		if linux {
+			pass = []byte(tokPass)
+		}
+		if err := f.store().Init(pass, "t"); err != nil {
+			t.Fatal(err)
+		}
+		name, ok, out := f.run("n\n", config.Config{})
+		if !ok || name != "" || !strings.Contains(out, "  skipped: "+initTokenSkipped+"\n") {
+			t.Fatalf("linux=%v got %q,%v: %s", linux, name, ok, out)
+		}
+		if f.nReads != 0 || len(f.runs) != 0 {
+			t.Fatalf("linux=%v: a no reads nothing and runs nothing (reads=%d runs=%v)", linux, f.nReads, f.runs)
+		}
+		if has, err := storeHasID(f.store(), tokAcctID); err != nil || has {
+			t.Fatalf("linux=%v: no token may be stored: %v %v", linux, has, err)
+		}
+		if _, err := os.Stat(f.accountsPath()); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("linux=%v: no accounts file", linux)
+		}
+	}
+}
+
 func TestTokenStepSaysWhyBeforeThePassphrase(t *testing.T) {
 	f := newTokFix(t, true, tokPass, tokPass, tokTest)
 	_, ok, out := f.run("y\nn\n", config.Config{Store: config.StoreConfig{UnlockTTL: "12h"}})

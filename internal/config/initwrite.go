@@ -203,22 +203,23 @@ func linkClaudeAccount(agents []map[string]json.RawMessage, account string) (lin
 
 // PlanAccountLink sets "account": account on every claude agent that has none,
 // and changes nothing else in existing. linked are the agents it set; skipped
-// those already on another account. existing == nil is an error (no config
-// file). With no claude agent, out is existing normalized and both lists are
-// empty. The result must parse and Validate, else err.
-func PlanAccountLink(existing []byte, account string) (out []byte, linked, skipped []string, err error) {
+// those already on another account; found says whether the file lists any
+// claude agent. existing == nil is an error (no config file). With no claude
+// agent, out is existing normalized and both lists are empty. The result must
+// parse and Validate, else err.
+func PlanAccountLink(existing []byte, account string) (out []byte, linked, skipped []string, found bool, err error) {
 	if existing == nil {
-		return nil, nil, nil, errors.New("no config file")
+		return nil, nil, nil, false, errors.New("no config file")
 	}
 	d, err := parseInitDoc(existing)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, false, err
 	}
-	linked, skipped, _ = linkClaudeAccount(d.agents, account)
+	linked, skipped, found = linkClaudeAccount(d.agents, account)
 	if out, err = d.renderValid(); err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, false, err
 	}
-	return out, linked, skipped, nil
+	return out, linked, skipped, found, nil
 }
 
 // NormalizeJSON re-renders an existing config the way PlanInitWrite does, so a

@@ -359,8 +359,9 @@ type BoxTierReport struct {
 	// Token is the boxed claude token row (ClaudeBoxToken). On both OSes it is
 	// in Rows unless an earlier row ended the tier (docker or colima missing).
 	Token Result
-	// TokenLockedOnly: Token is a WARN only because the store is locked; no
-	// agent lacks a credential for any other reason.
+	// TokenLockedOnly: Token is a WARN only because the store is locked: the
+	// token an agent needs, or one an offered account holds, is in the locked
+	// store. An agent may still lack a token of its own (the offered-locked case).
 	TokenLockedOnly bool
 	facts           boxFacts
 }

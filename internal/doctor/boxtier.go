@@ -23,8 +23,9 @@ import (
 	"github.com/culiops/culibox/internal/vmshares"
 )
 
-// ClaudeBoxToken checks that every boxed claude agent in config.json names a
-// Claude credential its secret sources resolve. On macOS Claude Code keeps its
+// ClaudeBoxToken checks that every boxed claude agent in config.json has a
+// Claude credential its secret sources resolve, or that a claude account New
+// session offers a box has its own token that reads now. On macOS Claude Code keeps its
 // login in the Keychain, which a box cannot read, and agent-box deliberately
 // does not copy it: the box gets a token made for it. Values are never printed.
 // Only config.json agents are checked; UI-created profiles are not visible here.
@@ -43,8 +44,9 @@ func ClaudeBoxToken(c config.Config, st credref.StoreGetter, acctStore credref.S
 }
 
 // claudeBoxToken is ClaudeBoxToken; lockedOnly is true when the row is a WARN
-// only because the store is locked (no agent is missing a credential or hit a
-// Keychain failure).
+// only because the store is locked: an agent's own token, or an offered
+// account's token, sits in a locked store, and no agent hit a Keychain failure.
+// An agent can still lack a token of its own then (the offered-locked case).
 func claudeBoxToken(c config.Config, st credref.StoreGetter, acctStore credref.StoreGetter, accts []account.Account) (r Result, lockedOnly bool) {
 	const check = "boxed claude token"
 	res, rerr := secretchain.New(c.SecretSources, st)
@@ -133,14 +135,6 @@ func noConfigTokenRow(src config.Source, r Result) Result {
 		r.Detail = noBoxedClaudeNoConfig
 	}
 	return r
-}
-
-// offeredTokenAccounts are the accounts New session offers a box ("Use:
-// <name>"): claude accounts with their own pasted token (OwnsStoreToken) whose
-// value reads now. Sorted. A locked or unreadable store offers none (R4).
-func offeredTokenAccounts(acctStore credref.StoreGetter, accts []account.Account) []string {
-	offered, _ := scanOfferedTokens(acctStore, accts)
-	return offered
 }
 
 // scanOfferedTokens splits the token accounts into those whose value reads now

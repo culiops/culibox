@@ -884,6 +884,57 @@ func TestInitKeptTokenAsksBeforeLinking(t *testing.T) {
 	}
 }
 
+// Acceptance 1: a no at the token question ends the whole run with exit 0, the
+// config on disk and claude on no account, and no store or accounts file made.
+func TestInitNoTokenFinishesWithNoStoreAndNoAccount(t *testing.T) {
+	home := initHome(t)
+	f := &fakeInit{have: allHave("abduco", "docker", "claude")}
+	d := f.deps("linux")
+	reads := 0
+	d.readSecret = func() ([]byte, error) { reads++; return nil, errors.New("no terminal") }
+	var out bytes.Buffer
+	// workspace, yes to writing the config, then n to the token question.
+	if code := runInit(cliArgs{Cmd: "init"}, home, strings.NewReader(wsAnswer+initRest), true, &out, d); code != 0 {
+		t.Fatalf("exit %d: %s", code, out.String())
+	}
+	dataDir := filepath.Join(home, ".local", "share", "culibox")
+	c, err := config.Load(filepath.Join(dataDir, "config.json"))
+	if err != nil || c.DefaultCwd != filepath.Join(home, "work") {
+		t.Fatalf("config %+v %v", c, err)
+	}
+	for _, a := range c.Agents {
+		if a.Account != "" {
+			t.Fatalf("claude pinned without a token: %+v", a)
+		}
+	}
+	for _, p := range []string{filepath.Join(dataDir, "store"), filepath.Join(dataDir, "accounts.json")} {
+		if _, err := os.Stat(p); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("%s must not exist after a no", p)
+		}
+	}
+	if reads != 0 || !strings.Contains(out.String(), "skipped: "+initTokenSkipped) {
+		t.Fatalf("reads=%d: %s", reads, out.String())
+	}
+}
+
+// R3: a no to step 5's write leaves a fresh install with no config, so the
+// stop says not to start serve.
+func TestInitNoToTheConfigWriteStillWarnsAboutServe(t *testing.T) {
+	home := initHome(t)
+	f := &fakeInit{have: allHave("abduco", "docker", "claude")}
+	var out bytes.Buffer
+	if code := runInit(cliArgs{Cmd: "init"}, home, strings.NewReader(wsAnswer+"n\n"), true, &out, f.deps("linux")); code != 1 {
+		t.Fatalf("exit %d: %s", code, out.String())
+	}
+	s := out.String()
+	if !strings.Contains(s, "stopped: no config was written") || !strings.Contains(s, "Do not start `culibox serve` yet") {
+		t.Fatal(s)
+	}
+	if _, err := os.Stat(filepath.Join(home, ".local", "share", "culibox", "config.json")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("a no must write nothing")
+	}
+}
+
 func TestInitStopsWhenTheTokenStepStops(t *testing.T) {
 	home := initHome(t)
 	f := &fakeInit{have: allHave("abduco", "docker", "claude")}
@@ -987,6 +1038,30 @@ func TestStoppedNamesTheBinaryAndWarnsWithoutConfig(t *testing.T) {
 	u.stopped("x")
 	if strings.Contains(out.String(), "Do not start") {
 		t.Fatal("no serve warning once a config exists")
+	}
+}
+
+// DC13: a skip line that says "run culibox init again" names the binary the
+// way a stop line does.
+func TestSkippedNamesTheBinary(t *testing.T) {
+	var out bytes.Buffer
+	u := newTestUI("", &out)
+	u.cmd = "'/opt/my bin/culibox'"
+	u.skipped("no token was given; run culibox init again when you have one")
+	want := "  skipped: no token was given; run '/opt/my bin/culibox' init again when you have one\n"
+	if out.String() != want {
+		t.Fatalf("got %q want %q", out.String(), want)
+	}
+	out.Reset()
+	u.skipped(initTokenSkipped)
+	if !strings.Contains(out.String(), "Add one later: run '/opt/my bin/culibox' init again") || strings.Contains(out.String(), " culibox init") {
+		t.Fatal(out.String())
+	}
+	out.Reset()
+	u.cmd = ""
+	u.skipped("run culibox init again")
+	if out.String() != "  skipped: run culibox init again\n" {
+		t.Fatal(out.String())
 	}
 }
 
