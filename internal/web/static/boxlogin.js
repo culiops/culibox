@@ -213,6 +213,13 @@ async function boxLoginMount(host, opts) {
     // store form looks the same wherever it opens (the Credentials rules are scoped to Credentials).
     const root = boxLoginGuard(boxLoginEl("div", "boxlogin"));
     root.appendChild(credStoreCreateNode(made, false, BOX_LOGIN_STORE_LEAD, true));
+    // The host can step back out (its slot returns to rest), as the paste field's own Cancel does.
+    if (typeof o.onCancel === "function") {
+      const cancel = boxLoginEl("button", "btn", "Cancel");
+      cancel.type = "button";
+      cancel.onclick = () => o.onCancel();
+      root.appendChild(cancel);
+    }
     host.replaceChildren(root);
     return;
   }

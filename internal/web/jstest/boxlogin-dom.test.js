@@ -107,6 +107,26 @@ test("no store: the store view is read first, then the store form; once made, on
   assert.strictEqual(box.log.filter((l) => l === "credStoreCreateNode").length, 1, "the store form is not drawn a second time");
 });
 
+test("no store, onCancel set: a Cancel button next to the store form, inside the guarded root, calls onCancel; none without onCancel (M5)", async () => {
+  const box = page({ storeState: { initialized: false }, server: { initialized: false } });
+  let cancels = 0;
+  const host = await mounted(box, { onCancel: () => { cancels++; } });
+  const root = all(host, "div").find((d) => d.className === "boxlogin");
+  assert.ok(root, "the guarded .boxlogin root");
+  const cancel = button(host, "Cancel");
+  assert.ok(cancel, "a Cancel button");
+  assert.strictEqual(cancel.type, "button");
+  assert.strictEqual(cancel.className, "btn");
+  assert.ok(root.children.includes(cancel), "inside the root, so Enter handling and the styles reach it");
+  assert.ok(root.textContent.includes("Create the encrypted store"), "next to the store form");
+  assert.strictEqual(cancels, 0);
+  cancel.onclick();
+  assert.strictEqual(cancels, 1);
+  const plain = page({ storeState: { initialized: false }, server: { initialized: false } });
+  const bare = await mounted(plain, {});
+  assert.strictEqual(button(bare, "Cancel"), undefined, "no onCancel: no Cancel");
+});
+
 test("no store and the store details cannot be read: an error line, not a store form that could ask the wrong thing", async () => {
   const box = page({ storeState: { initialized: false }, refreshOK: false });
   const host = await mounted(box, {});
