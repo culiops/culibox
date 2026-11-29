@@ -1224,16 +1224,23 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 	if login.Mode == auth.ModeToken {
 		// The only place the token is ever printed.
 		url, hint := loginURLFor(cfg, login.Secret)
-		if hint != "" {
-			hint = "\n           (" + hint + ")"
-		}
-		fmt.Fprintf(os.Stderr, "\nculibox: open %s%s\n           (token stored in %s)\n\n",
-			url, hint, login.TokenPath)
+		fmt.Fprint(os.Stderr, loginBanner(url, hint, login.TokenPath))
 	}
 	if err := httpSrv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		log.Fatal(err)
 	}
 	log.Printf("culibox stopped")
+}
+
+// loginBanner is what serve prints to stderr in token mode: the login URL, an
+// optional hint on its own line, where the token is stored, and what to do
+// with the URL.
+func loginBanner(url, hint, tokenPath string) string {
+	if hint != "" {
+		hint = "\n           (" + hint + ")"
+	}
+	return fmt.Sprintf("\nculibox: open %s%s\n           (token stored in %s)\n           Open it in a browser and choose New session.\n\n",
+		url, hint, tokenPath)
 }
 
 // configureServer sets the web server fields that come straight from config.

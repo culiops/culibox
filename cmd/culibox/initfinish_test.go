@@ -58,7 +58,7 @@ func TestLineDiffElidesFarContext(t *testing.T) {
 	}
 }
 
-// cfgStep runs step 6 against target with the answers in in.
+// cfgStep runs step 5 against target with the answers in in.
 func cfgStep(target, in string, e config.InitEdit) (bool, string) {
 	var out bytes.Buffer
 	ok := initConfigStep(newTestUI(in, &out), target, e)
@@ -222,6 +222,150 @@ func TestConfigStepBrokenFileStops(t *testing.T) {
 	ok, out := cfgStep(target, "y\n", config.InitEdit{DefaultCwd: "/w/proj"})
 	if ok || !strings.Contains(out, "stopped:") {
 		t.Fatalf("ok=%v out=%s", ok, out)
+	}
+}
+
+func TestInitLinkLeavesAnotherAccount(t *testing.T) {
+	target := filepath.Join(t.TempDir(), "config.json")
+	if err := os.WriteFile(target, []byte(`{"bind_addr":"127.0.0.1:8899","agents":[{"name":"claude","bin":"claude","account":"work"}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	before, _ := os.ReadFile(target)
+	for _, storedNow := range []bool{true, false} {
+		var out bytes.Buffer
+		if !initLinkAccount(newTestUI("y\n", &out), target, "claude-box", storedNow) {
+			t.Fatal(out.String())
+		}
+		after, _ := os.ReadFile(target)
+		s := out.String()
+		if !bytes.Equal(before, after) || !strings.Contains(s, "agent claude is linked to another account; init leaves it as it is") || strings.Contains(s, "now signs in") || strings.Contains(s, "Link the") {
+			t.Fatalf("storedNow=%v: %s\n%s", storedNow, after, s)
+		}
+	}
+}
+
+func TestInitLinkRefusesASymlinkTarget(t *testing.T) {
+	dir := t.TempDir()
+	real := filepath.Join(dir, "real.json")
+	cfg := `{"bind_addr":"127.0.0.1:8899","agents":[{"name":"claude","bin":"claude"}]}`
+	if err := os.WriteFile(real, []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(dir, "config.json")
+	if err := os.Symlink(real, target); err != nil {
+		t.Fatal(err)
+	}
+	// With a kept token the user is never asked first: a yes would fail anyway.
+	for _, storedNow := range []bool{true, false} {
+		var out bytes.Buffer
+		if initLinkAccount(newTestUI("y\n", &out), target, "claude-box", storedNow) {
+			t.Fatalf("a symlink target must stop: %s", out.String())
+		}
+		s := out.String()
+		if !strings.Contains(s, "stopped: the token is stored as account claude-box, but "+target+" is a symlink and init never writes through one; run culibox init -config <the real file>, or add \"account\": \"claude-box\" to the claude agent by hand") ||
+			strings.Contains(s, "now signs in") || strings.Contains(s, "Link the") || strings.Contains(s, "run culibox init again") {
+			t.Fatalf("storedNow=%v: %s", storedNow, s)
+		}
+		if b, _ := os.ReadFile(real); string(b) != cfg {
+			t.Fatal("the link target was changed")
+		}
+		if fi, _ := os.Lstat(target); fi.Mode()&os.ModeSymlink == 0 {
+			t.Fatal("the link was replaced")
+		}
+	}
+}
+
+// A profile that is not named claude is called by its own name, in the
+// question and in the line printed after the write.
+func TestInitLinkSingularNamesTheOneProfile(t *testing.T) {
+	target := filepath.Join(t.TempDir(), "config.json")
+	if err := os.WriteFile(target, []byte(`{"bind_addr":"127.0.0.1:8899","agents":[{"name":"ops","bin":"/opt/claude"}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if !initLinkAccount(newTestUI("y\n", &out), target, "claude-box", false) {
+		t.Fatal(out.String())
+	}
+	s := out.String()
+	if !strings.Contains(s, "Link the ops profile to account claude-box? [y/N]") || !strings.Contains(s, "the ops profile now signs in with it") || strings.Contains(s, "profiles ops") {
+		t.Fatal(s)
+	}
+}
+
+func TestInitLinkStoredNowLinksSilently(t *testing.T) {
+	target := filepath.Join(t.TempDir(), "config.json")
+	if err := os.WriteFile(target, []byte(`{"bind_addr":"127.0.0.1:8899","default_cwd":"/w","agents":[{"name":"claude","bin":"claude"},{"name":"other","bin":"codex"}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if !initLinkAccount(newTestUI("", &out), target, "claude-box", true) {
+		t.Fatal(out.String())
+	}
+	c, err := config.Load(target)
+	if err != nil || c.DefaultCwd != "/w" || len(c.Agents) != 2 || c.Agents[0].Account != "claude-box" || c.Agents[1].Account != "" {
+		t.Fatalf("%+v %v", c, err)
+	}
+	if strings.TrimSpace(out.String()) != "account claude-box holds the token; the claude profile now signs in with it (on Host too)" {
+		t.Fatalf("out=%q", out.String())
+	}
+	// Run again: already linked, nothing to say, nothing written.
+	before, _ := os.ReadFile(target)
+	out.Reset()
+	for _, storedNow := range []bool{true, false} {
+		if !initLinkAccount(newTestUI("", &out), target, "claude-box", storedNow) || out.Len() != 0 {
+			t.Fatalf("already linked must be silent: %q", out.String())
+		}
+	}
+	if after, _ := os.ReadFile(target); !bytes.Equal(before, after) {
+		t.Fatal("already linked must not write")
+	}
+}
+
+func TestInitLinkKeptTokenEOFIsNo(t *testing.T) {
+	target := filepath.Join(t.TempDir(), "config.json")
+	cfg := `{"bind_addr":"127.0.0.1:8899","agents":[{"name":"claude","bin":"claude"}]}`
+	if err := os.WriteFile(target, []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if !initLinkAccount(newTestUI("", &out), target, "claude-box", false) {
+		t.Fatalf("a no is never a stop: %s", out.String())
+	}
+	s := out.String()
+	if b, _ := os.ReadFile(target); string(b) != cfg {
+		t.Fatalf("end of input must not link: %s", b)
+	}
+	for _, w := range []string{target, `"account": "claude-box"`, "Link the claude profile to account claude-box? [y/N]", "init leaves " + target + " as it is"} {
+		if !strings.Contains(s, w) {
+			t.Errorf("missing %q in:\n%s", w, s)
+		}
+	}
+}
+
+func TestInitLinkNoClaudeAgent(t *testing.T) {
+	target := filepath.Join(t.TempDir(), "config.json")
+	cfg := `{"bind_addr":"127.0.0.1:8899","agents":[{"name":"other","bin":"codex"}]}`
+	if err := os.WriteFile(target, []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if !initLinkAccount(newTestUI("", &out), target, "claude-box", true) {
+		t.Fatal(out.String())
+	}
+	if b, _ := os.ReadFile(target); string(b) != cfg {
+		t.Fatalf("no claude agent: nothing to write: %s", b)
+	}
+	if want := target + " has no claude agent; in New session, pick the claude-box account"; !strings.Contains(out.String(), want) {
+		t.Fatalf("out=%s", out.String())
+	}
+}
+
+func TestInitLinkedLine(t *testing.T) {
+	if got := initLinkedLine("claude-box", []string{"claude"}); got != "account claude-box holds the token; the claude profile now signs in with it (on Host too)" {
+		t.Error(got)
+	}
+	if got := initLinkedLine("claude-box", []string{"claude", "claude2"}); got != "account claude-box holds the token; the profiles claude, claude2 now sign in with it (on Host too)" {
+		t.Error(got)
 	}
 }
 
@@ -617,15 +761,44 @@ func TestBoxStepLinuxSetupOnly(t *testing.T) {
 }
 
 func finishStep(t *testing.T, cfg config.Config, rc int, failed ...doctor.Result) (int, string) {
+	return finishStepSelf(t, "", cfg, rc, failed...)
+}
+
+// finishStepSelf is finishStep with d.self returning self ("" is the default
+// fake, which is "culibox"); u.cmd is set as runInit sets it.
+func finishStepSelf(t *testing.T, self string, cfg config.Config, rc int, failed ...doctor.Result) (int, string) {
 	t.Helper()
 	d := (&fakeInit{}).deps("linux")
+	if self != "" {
+		d.self = func() string { return self }
+	}
 	d.doctor = func(_ config.Config, _ config.Source, _ []string, w io.Writer) (int, []doctor.Result) {
 		io.WriteString(w, "PASS config: fake\n")
 		return rc, failed
 	}
 	var out bytes.Buffer
-	code := initFinishStep(newTestUI("", &out), cfg, config.Source{}, nil, t.TempDir(), d)
+	u := newTestUI("", &out)
+	u.cmd = initCmdName(d)
+	code := initFinishStep(u, cfg, config.Source{}, nil, t.TempDir(), d)
 	return code, out.String()
+}
+
+func TestInitForwardLine(t *testing.T) {
+	for bind, want := range map[string]string{
+		"127.0.0.1:8899":  "`ssh -L 8899:127.0.0.1:8899 <this host>`",
+		"localhost:9000":  "`ssh -L 9000:localhost:9000 <this host>`",
+		"[::1]:8899":      "`ssh -L 8899:[::1]:8899 <this host>`",
+		"0.0.0.0:8899":    "",
+		"192.0.2.10:8899": "",
+	} {
+		got := initForwardLine(bind)
+		if (want == "") != (got == "") || !strings.Contains(got, want) {
+			t.Errorf("%s: %q", bind, got)
+		}
+		if got != "" && !strings.Contains(got, "docs/REMOTE-ACCESS.md") {
+			t.Errorf("%s: no pointer to the remote-access doc: %q", bind, got)
+		}
+	}
 }
 
 func TestFinishPrintsLoginURL(t *testing.T) {
@@ -638,11 +811,25 @@ func TestFinishPrintsLoginURL(t *testing.T) {
 			t.Errorf("output lacks %q:\n%s", w, out)
 		}
 	}
+	open, fwd := strings.Index(out, "Then open:"), strings.Index(out, "On another machine? Forward the port: `ssh -L 8899:127.0.0.1:8899 <this host>`")
+	if open < 0 || fwd < open {
+		t.Errorf("the forward line must follow Then open:\n%s", out)
+	}
+
+	// A culibox that the shell would not run is named by its path.
+	self := filepath.Join(t.TempDir(), "culibox")
+	_, out = finishStepSelf(t, self, config.Config{BindAddr: "127.0.0.1:8899"}, 0)
+	if !strings.Contains(out, "Start CuliBox: "+self+" serve") {
+		t.Errorf("the binary is not named by its path:\n%s", out)
+	}
 
 	t.Setenv("CB_INIT_TEST_PW", "a-long-enough-password")
 	code, out = finishStep(t, config.Config{BindAddr: "127.0.0.1:8899", PasswordEnv: "CB_INIT_TEST_PW"}, 0)
 	if code != 0 || !strings.Contains(out, "password") || strings.Contains(out, "#token=") {
 		t.Fatalf("exit %d: %s", code, out)
+	}
+	if !strings.Contains(out, "`ssh -L 8899:127.0.0.1:8899 <this host>`") {
+		t.Fatalf("password mode lacks the forward line: %s", out)
 	}
 	if strings.Contains(out, "a-long-enough-password") {
 		t.Fatalf("the password was printed: %s", out)
@@ -661,6 +848,19 @@ func TestFinishDoctorFailExits1(t *testing.T) {
 		doctor.Result{Status: doctor.Fail, Check: "aws-connection gone", Detail: "source_profile gone missing"})
 	if code != 1 || !strings.Contains(out, "stopped:") || strings.Contains(out, "needs attention") {
 		t.Fatalf("exit %d: %s", code, out)
+	}
+}
+
+// DC13: the doctor-failure stop is also the closing instruction, so it names
+// this binary by its path when the shell would not find it.
+func TestFinishDoctorFailStopNamesTheBinaryByPath(t *testing.T) {
+	self := filepath.Join(t.TempDir(), "culibox")
+	code, out := finishStepSelf(t, self, config.Config{BindAddr: "127.0.0.1:8899"}, 1)
+	if code != 1 || !strings.Contains(out, "check with `"+self+" doctor`, then start CuliBox with "+self+" serve") {
+		t.Fatalf("exit %d: %s", code, out)
+	}
+	if strings.Contains(out, "`culibox doctor`") || strings.Contains(out, " culibox serve") {
+		t.Fatalf("a bare culibox in the stop line: %s", out)
 	}
 }
 
@@ -763,7 +963,7 @@ func TestInitWritesConfigThenUsesIt(t *testing.T) {
 	if err != nil || c.DefaultCwd != ws || c.DefaultRuntime != config.RuntimeBox {
 		t.Fatalf("config %+v %v", c, err)
 	}
-	for _, w := range []string{"== step 6/8: config", "== step 7/8: box setup", "== step 8/8: doctor and login URL"} {
+	for _, w := range []string{"== step 5/8: config", "== step 6/8: Claude token", "== step 7/8: box setup", "== step 8/8: doctor and login URL"} {
 		if !strings.Contains(out.String(), w) {
 			t.Errorf("output lacks %q:\n%s", w, out.String())
 		}

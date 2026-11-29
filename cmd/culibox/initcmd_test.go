@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -11,6 +12,8 @@ import (
 	"testing"
 
 	"github.com/culiops/culibox/internal/abduco"
+	"github.com/culiops/culibox/internal/account"
+	"github.com/culiops/culibox/internal/box"
 	"github.com/culiops/culibox/internal/config"
 	"github.com/culiops/culibox/internal/doctor"
 	"github.com/culiops/culibox/internal/secretstore"
@@ -20,17 +23,26 @@ import (
 // whose run records its calls. A recorded run can install a name (install), as
 // a real `brew install` would.
 type fakeInit struct {
-	have    map[string]bool
-	runs    [][]string
-	runErr  error
-	install map[string]string // "brew install colima" -> name that becomes found
-	env     map[string]string
+	have     map[string]bool
+	runs     [][]string
+	runErr   error
+	install  map[string]string // "brew install colima" -> name that becomes found
+	env      map[string]string
+	stamped  []string // data roots init stamped
+	stampErr error
+	pingErr  error // what the Docker daemon probe answers
+	pinged   int   // how many times it was asked
 }
 
 func (f *fakeInit) deps(goos string) initDeps {
 	return initDeps{
 		goos:   goos,
 		getenv: func(k string) string { return f.env[k] },
+		self:   func() string { return "" },
+		dockerPing: func(config.Config) error {
+			f.pinged++
+			return f.pingErr
+		},
 		lookPath: func(n string) (string, error) {
 			if f.have[n] {
 				return "/bin/" + n, nil
@@ -64,6 +76,10 @@ func (f *fakeInit) deps(goos string) initDeps {
 		vmStopped:  func(config.Config, string) bool { return false },
 		shareApply: func(config.Config, []string, string, bool, io.Writer) int { return 0 },
 		doctor:     func(config.Config, config.Source, []string, io.Writer) (int, []doctor.Result) { return 0, nil },
+		stamp: func(dir string) error {
+			f.stamped = append(f.stamped, dir)
+			return f.stampErr
+		},
 	}
 }
 
@@ -108,6 +124,9 @@ func TestInitCheck(t *testing.T) {
 	code := runInit(cliArgs{Cmd: "init", Check: true}, home, strings.NewReader(""), false, &out, f.deps("linux"))
 	if code != 3 || !strings.Contains(out.String(), "no config file: CuliBox runs on built-in defaults") {
 		t.Fatalf("%d %q", code, out.String())
+	}
+	if !strings.Contains(out.String(), "sessions run on the host tier (not contained)") {
+		t.Errorf("init -check does not name the tier: %q", out.String())
 	}
 	root := filepath.Join(home, ".local", "share", "culibox")
 	if err := os.MkdirAll(root, 0o700); err != nil {
@@ -478,9 +497,9 @@ func initHome(t *testing.T) string {
 // wsAnswer answers step 3 with a folder under home that init creates.
 const wsAnswer = "~/work\ny\n"
 
-// initRest answers the rest of a fresh run after wsAnswer: no `claude
-// setup-token` (the token is then skipped) and yes to writing the new config.
-const initRest = "n\n\n"
+// initRest answers the rest of a fresh run after wsAnswer: yes to writing the
+// new config, then no `claude setup-token` (the token is then skipped).
+const initRest = "\nn\n"
 
 func TestInitDataRootCreates(t *testing.T) {
 	home := initHome(t)
@@ -607,6 +626,9 @@ func TestInitStopsAtDepsWithExit1(t *testing.T) {
 	if strings.Contains(out.String(), "step 2/8") {
 		t.Fatalf("a stopped step must end the chain: %s", out.String())
 	}
+	if !strings.Contains(out.String(), initNoConfigStop) {
+		t.Fatalf("a stop with no config file must say not to start serve: %s", out.String())
+	}
 	if _, err := os.Stat(filepath.Join(home, ".local")); err == nil {
 		t.Fatal("nothing may be created before the dependencies are in place")
 	}
@@ -614,11 +636,43 @@ func TestInitStopsAtDepsWithExit1(t *testing.T) {
 
 func TestRealInitDepsAreWired(t *testing.T) {
 	d := realInitDeps(t.TempDir())
-	if d.vmSetUp == nil || d.boxReady == nil || d.boxSetup == nil || d.shareAdd == nil || d.shareState == nil || d.shareApply == nil || d.vmStopped == nil || d.doctor == nil || d.newKeeper == nil {
+	if d.vmSetUp == nil || d.boxReady == nil || d.boxSetup == nil || d.shareAdd == nil || d.shareState == nil || d.shareApply == nil || d.vmStopped == nil || d.doctor == nil || d.newKeeper == nil || d.stamp == nil || d.self == nil || d.dockerPing == nil {
 		t.Fatal("every seam must be wired")
 	}
 	if d.goos == "" || d.getenv == nil || d.lookPath == nil || d.run == nil || d.readSecret == nil || d.hostSize == nil || d.macOSMajor == nil || d.osRelease == nil {
 		t.Fatal("real seams missing")
+	}
+}
+
+func TestInitDataRootStampsOnlyWhatItCreated(t *testing.T) {
+	home := initHome(t)
+	root := filepath.Join(home, ".local", "share", "culibox")
+	f := &fakeInit{have: allHave("abduco", "docker", "claude")}
+	var out bytes.Buffer
+	if code := runInit(cliArgs{Cmd: "init"}, home, strings.NewReader(wsAnswer+initRest), true, &out, f.deps("linux")); code != 0 {
+		t.Fatalf("exit %d: %s", code, out.String())
+	}
+	if len(f.stamped) != 1 || f.stamped[0] != root {
+		t.Fatalf("a created root is stamped once: %v", f.stamped)
+	}
+	f2 := &fakeInit{have: allHave("abduco", "docker", "claude")}
+	out.Reset()
+	// The root exists now; step 3 then stops on end of input, which is fine: step 2 already ran.
+	runInit(cliArgs{Cmd: "init"}, home, strings.NewReader(""), true, &out, f2.deps("linux"))
+	if len(f2.stamped) != 0 {
+		t.Fatalf("an existing root keeps serve's own rule: %v", f2.stamped)
+	}
+}
+
+func TestInitDataRootStampFailureGoesOn(t *testing.T) {
+	home := initHome(t)
+	f := &fakeInit{have: allHave("abduco", "docker", "claude"), stampErr: errors.New("disk full")}
+	var out bytes.Buffer
+	if code := runInit(cliArgs{Cmd: "init"}, home, strings.NewReader(wsAnswer+initRest), true, &out, f.deps("linux")); code != 0 {
+		t.Fatalf("a stamp failure must not stop init: %d %s", code, out.String())
+	}
+	if !strings.Contains(out.String(), "could not record this version in") || !strings.Contains(out.String(), "disk full") {
+		t.Fatal(out.String())
 	}
 }
 
@@ -648,7 +702,7 @@ func TestInitStopsWhenNoWorkspaceIsGiven(t *testing.T) {
 	}
 }
 
-func TestInitRunsTheTokenStepAfterVMSize(t *testing.T) {
+func TestInitRunsTheTokenStepAfterTheConfig(t *testing.T) {
 	home := initHome(t)
 	f := &fakeInit{have: allHave("abduco", "docker", "claude")}
 	d := f.deps("linux")
@@ -664,15 +718,220 @@ func TestInitRunsTheTokenStepAfterVMSize(t *testing.T) {
 		return []byte(r), nil
 	}
 	var out bytes.Buffer
+	if code := runInit(cliArgs{Cmd: "init"}, home, strings.NewReader(wsAnswer+"\n"+"\n"+"n\n"), true, &out, d); code != 0 {
+		t.Fatalf("exit %d: %s", code, out.String())
+	}
+	s := out.String()
+	cfgAt, tokAt := strings.Index(s, "== step 5/8: config"), strings.Index(s, "== step 6/8: Claude token")
+	if cfgAt < 0 || tokAt < cfgAt {
+		t.Fatalf("the config step must come before the token step:\n%s", s)
+	}
+	noToken(t, s)
+	if len(reads) != 0 {
+		t.Fatalf("token step did not read its answers: %v", reads)
+	}
+	c, err := config.Load(filepath.Join(home, ".local", "share", "culibox", "config.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	linked := false
+	for _, a := range c.Agents {
+		if a.Name == "claude" && a.Account == initAccountName {
+			linked = true
+		}
+	}
+	if !linked || !strings.Contains(s, initLinkedLine(initAccountName, []string{"claude"})) {
+		t.Fatalf("claude must be linked once the token is stored: %+v\n%s", c.Agents, s)
+	}
+	if strings.Contains(s, "Link the claude profile") {
+		t.Fatalf("a token stored in this run links without a question:\n%s", s)
+	}
+}
+
+// Review Focus 1: whatever stops the token step, the workspace answer is on
+// disk and claude is not pinned to an account with no token.
+func TestInitStopInTheTokenStepKeepsConfigUnpinned(t *testing.T) {
+	for name, tc := range map[string]struct {
+		reads []string
+		setup func(k *secretstore.FakeKeeper)
+		code  int
+	}{
+		"no passphrase":   {nil, nil, 1},
+		"keyring failure": {[]string{tokPass, tokPass}, func(k *secretstore.FakeKeeper) { k.FailSave(errors.New("keyctl: operation not permitted")) }, 1},
+		"no token pasted": {[]string{tokPass, tokPass}, nil, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			home := initHome(t)
+			f := &fakeInit{have: allHave("abduco", "docker", "claude")}
+			d := f.deps("linux")
+			k := secretstore.NewFakeKeeper(true)
+			if tc.setup != nil {
+				tc.setup(k)
+			}
+			d.newKeeper = func(string) secretstore.Keeper { return k }
+			reads := tc.reads
+			d.readSecret = func() ([]byte, error) {
+				if len(reads) == 0 {
+					return nil, errors.New("no terminal")
+				}
+				r := reads[0]
+				reads = reads[1:]
+				return []byte(r), nil
+			}
+			var out bytes.Buffer
+			code := runInit(cliArgs{Cmd: "init"}, home, strings.NewReader(wsAnswer+"\n"+"\n"+"n\n"), true, &out, d)
+			if code != tc.code {
+				t.Fatalf("exit %d: %s", code, out.String())
+			}
+			c, err := config.Load(filepath.Join(home, ".local", "share", "culibox", "config.json"))
+			if err != nil || c.DefaultCwd != filepath.Join(home, "work") || c.DefaultRuntime != config.RuntimeBox {
+				t.Fatalf("config %+v %v", c, err)
+			}
+			for _, a := range c.Agents {
+				if a.Account != "" {
+					t.Fatalf("claude pinned without a stored token: %+v", a)
+				}
+			}
+			if strings.Contains(out.String(), "Do not start `culibox serve` yet") {
+				t.Fatal("the config exists: no serve warning")
+			}
+		})
+	}
+}
+
+// keptTokenMachine is a data root whose store holds the claude-box token and
+// whose accounts file has the claude-box account, as an earlier init left it,
+// and a config written by an init from before the link (claude on no account).
+func keptTokenMachine(t *testing.T) (home, target string, k *secretstore.FakeKeeper) {
+	t.Helper()
+	home = initHome(t)
+	dataDir := filepath.Join(home, ".local", "share", "culibox")
+	ws := filepath.Join(home, "work")
+	for _, dir := range []string{dataDir, ws} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	plan, _, err := config.PlanInitWrite(nil, config.InitEdit{DefaultCwd: ws})
+	if err != nil {
+		t.Fatal(err)
+	}
+	target = filepath.Join(dataDir, "config.json")
+	if err := config.WriteFileAtomic(target, plan); err != nil {
+		t.Fatal(err)
+	}
+	k = secretstore.NewFakeKeeper(false)
+	st := secretstore.Open(dataDir, k, nil)
+	if err := st.Init(nil, "t"); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Set(account.TokenID(initAccountName), []byte(tokTest), "t"); err != nil {
+		t.Fatal(err)
+	}
+	as, err := account.Open(filepath.Join(dataDir, "accounts.json"), dataDir, filepath.Join(home, "claude-default"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := as.Create(account.Account{Name: initAccountName, Provider: account.ProviderClaude, TokenSecret: account.TokenID(initAccountName)}); err != nil {
+		t.Fatal(err)
+	}
+	as.Close()
+	return home, target, k
+}
+
+// DP2: a token kept from an earlier run links claude only on an explicit yes.
+func TestInitKeptTokenAsksBeforeLinking(t *testing.T) {
+	for name, tc := range map[string]struct {
+		answer string
+		linked bool
+	}{
+		"enter is no": {"\n", false},
+		"yes links":   {"y\n", true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			home, target, k := keptTokenMachine(t)
+			before, _ := os.ReadFile(target)
+			f := &fakeInit{have: allHave("abduco", "docker", "claude")}
+			d := f.deps("linux")
+			d.newKeeper = func(string) secretstore.Keeper { return k }
+			var out bytes.Buffer
+			// workspace (Enter keeps it), config already done, Replace the token? (Enter
+			// keeps it), then the link question.
+			code := runInit(cliArgs{Cmd: "init"}, home, strings.NewReader("\n\n"+tc.answer), true, &out, d)
+			s := out.String()
+			if code != 0 {
+				t.Fatalf("exit %d: %s", code, s)
+			}
+			noToken(t, s)
+			if !strings.Contains(s, "Link the claude profile to account claude-box? [y/N]") {
+				t.Fatalf("a kept token must ask before linking:\n%s", s)
+			}
+			after, _ := os.ReadFile(target)
+			c, err := config.Load(target)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.linked {
+				if len(c.Agents) != 1 || c.Agents[0].Account != initAccountName || !strings.Contains(s, initLinkedLine(initAccountName, []string{"claude"})) {
+					t.Fatalf("a yes links claude: %s\n%s", after, s)
+				}
+				return
+			}
+			if !bytes.Equal(before, after) || strings.Contains(s, "now signs in") || strings.Contains(s, "stopped:") {
+				t.Fatalf("a no leaves the config as it is and goes on: %s\n%s", after, s)
+			}
+		})
+	}
+}
+
+// Acceptance 1: a no at the token question ends the whole run with exit 0, the
+// config on disk and claude on no account, and no store or accounts file made.
+func TestInitNoTokenFinishesWithNoStoreAndNoAccount(t *testing.T) {
+	home := initHome(t)
+	f := &fakeInit{have: allHave("abduco", "docker", "claude")}
+	d := f.deps("linux")
+	reads := 0
+	d.readSecret = func() ([]byte, error) { reads++; return nil, errors.New("no terminal") }
+	var out bytes.Buffer
+	// workspace, yes to writing the config, then n to the token question.
 	if code := runInit(cliArgs{Cmd: "init"}, home, strings.NewReader(wsAnswer+initRest), true, &out, d); code != 0 {
 		t.Fatalf("exit %d: %s", code, out.String())
 	}
-	if !strings.Contains(out.String(), "== step 5/8: Claude token") {
-		t.Fatalf("out=%s", out.String())
+	dataDir := filepath.Join(home, ".local", "share", "culibox")
+	c, err := config.Load(filepath.Join(dataDir, "config.json"))
+	if err != nil || c.DefaultCwd != filepath.Join(home, "work") {
+		t.Fatalf("config %+v %v", c, err)
 	}
-	noToken(t, out.String())
-	if len(reads) != 0 {
-		t.Fatalf("token step did not read its answers: %v", reads)
+	for _, a := range c.Agents {
+		if a.Account != "" {
+			t.Fatalf("claude pinned without a token: %+v", a)
+		}
+	}
+	for _, p := range []string{filepath.Join(dataDir, "store"), filepath.Join(dataDir, "accounts.json")} {
+		if _, err := os.Stat(p); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("%s must not exist after a no", p)
+		}
+	}
+	if reads != 0 || !strings.Contains(out.String(), "skipped: "+initTokenSkipped) {
+		t.Fatalf("reads=%d: %s", reads, out.String())
+	}
+}
+
+// R3: a no to step 5's write leaves a fresh install with no config, so the
+// stop says not to start serve.
+func TestInitNoToTheConfigWriteStillWarnsAboutServe(t *testing.T) {
+	home := initHome(t)
+	f := &fakeInit{have: allHave("abduco", "docker", "claude")}
+	var out bytes.Buffer
+	if code := runInit(cliArgs{Cmd: "init"}, home, strings.NewReader(wsAnswer+"n\n"), true, &out, f.deps("linux")); code != 1 {
+		t.Fatalf("exit %d: %s", code, out.String())
+	}
+	s := out.String()
+	if !strings.Contains(s, "stopped: no config was written") || !strings.Contains(s, "Do not start `culibox serve` yet") {
+		t.Fatal(s)
+	}
+	if _, err := os.Stat(filepath.Join(home, ".local", "share", "culibox", "config.json")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("a no must write nothing")
 	}
 }
 
@@ -683,7 +942,7 @@ func TestInitStopsWhenTheTokenStepStops(t *testing.T) {
 	k := secretstore.NewFakeKeeper(true) // readSecret fails: the passphrase cannot be read
 	d.newKeeper = func(string) secretstore.Keeper { return k }
 	var out bytes.Buffer
-	if code := runInit(cliArgs{Cmd: "init"}, home, strings.NewReader(wsAnswer+"n\n"), true, &out, d); code != 1 {
+	if code := runInit(cliArgs{Cmd: "init"}, home, strings.NewReader(wsAnswer+"\n\n"), true, &out, d); code != 1 {
 		t.Fatalf("exit %d: %s", code, out.String())
 	}
 	if !strings.Contains(out.String(), "stopped:") {
@@ -710,5 +969,134 @@ func TestInitHaveAbducoBundled(t *testing.T) {
 	// abduco_bin unset: the resolver gets "" so the next-to-culibox lookup runs.
 	if len(asked) == 0 || asked[0] != "" {
 		t.Fatalf("resolver got %q, want \"\"", asked)
+	}
+}
+
+func TestInitCmdName(t *testing.T) {
+	dir := t.TempDir()
+	self := filepath.Join(dir, "culibox")
+	other := filepath.Join(t.TempDir(), "culibox")
+	link := filepath.Join(t.TempDir(), "culibox")
+	spaced := filepath.Join(t.TempDir(), "my bin", "culibox")
+	for _, p := range []string{self, other, spaced} {
+		os.MkdirAll(filepath.Dir(p), 0o755)
+		os.WriteFile(p, []byte("x"), 0o755)
+	}
+	os.Symlink(self, link)
+	look := func(p string, err error) func(string) (string, error) {
+		return func(string) (string, error) { return p, err }
+	}
+	// t.TempDir can sit behind a link (macOS /var -> /private/var), so the
+	// path init names is compared resolved; a quoted one keeps its quotes.
+	norm := func(s string) string {
+		if s == "culibox" {
+			return s
+		}
+		quoted := strings.HasPrefix(s, "'")
+		r, err := filepath.EvalSymlinks(strings.Trim(s, "'"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if quoted {
+			return "'" + r + "'"
+		}
+		return r
+	}
+	cases := []struct {
+		name, self string
+		look       func(string) (string, error)
+		want       string
+	}{
+		{"unknown", "", look("", errors.New("x")), "culibox"},
+		{"exePath fallback", "culibox", look("", errors.New("x")), "culibox"},
+		{"on PATH", self, look(self, nil), "culibox"},
+		{"on PATH through a link", self, look(link, nil), "culibox"},
+		{"another culibox first", self, look(other, nil), self},
+		{"not on PATH", self, look("", errors.New("not found")), self},
+		{"a space in the path", spaced, look("", errors.New("not found")), "'" + spaced + "'"},
+	}
+	for _, c := range cases {
+		d := initDeps{self: func() string { return c.self }, lookPath: c.look}
+		if got := initCmdName(d); norm(got) != norm(c.want) {
+			t.Errorf("%s: got %q, want %q", c.name, got, c.want)
+		}
+	}
+}
+
+func TestStoppedNamesTheBinaryAndWarnsWithoutConfig(t *testing.T) {
+	var out bytes.Buffer
+	u := newTestUI("", &out)
+	u.cmd, u.noConfig = "/opt/x/culibox", true
+	u.stopped("fix it, run culibox store init, then culibox init again")
+	want := "  stopped: fix it, run culibox store init, then /opt/x/culibox init again\n" +
+		"           Do not start `culibox serve` yet: with no config file it runs sessions on your host, not in a box.\n"
+	if out.String() != want {
+		t.Fatalf("got\n%q\nwant\n%q", out.String(), want)
+	}
+	out.Reset()
+	u.noConfig = false
+	u.stopped("x")
+	if strings.Contains(out.String(), "Do not start") {
+		t.Fatal("no serve warning once a config exists")
+	}
+}
+
+// DC13: a skip line that says "run culibox init again" names the binary the
+// way a stop line does.
+func TestSkippedNamesTheBinary(t *testing.T) {
+	var out bytes.Buffer
+	u := newTestUI("", &out)
+	u.cmd = "'/opt/my bin/culibox'"
+	u.skipped("no token was given; run culibox init again when you have one")
+	want := "  skipped: no token was given; run '/opt/my bin/culibox' init again when you have one\n"
+	if out.String() != want {
+		t.Fatalf("got %q want %q", out.String(), want)
+	}
+	out.Reset()
+	u.skipped(initTokenSkipped)
+	if !strings.Contains(out.String(), "Add one later: run '/opt/my bin/culibox' init again") || strings.Contains(out.String(), " culibox init") {
+		t.Fatal(out.String())
+	}
+	out.Reset()
+	u.cmd = ""
+	u.skipped("run culibox init again")
+	if out.String() != "  skipped: run culibox init again\n" {
+		t.Fatal(out.String())
+	}
+}
+
+func TestDepsLinuxDaemonRefusalStops(t *testing.T) {
+	for _, base := range []error{box.ErrDockerNotRunning, box.ErrDockerDenied} {
+		err := fmt.Errorf("%w: docker info: exit status 1", base)
+		f := &fakeInit{have: allHave("abduco", "docker", "claude"), pingErr: err}
+		var out bytes.Buffer
+		if initDepsStep(newTestUI("", &out), config.Config{}, f.deps("linux")) {
+			t.Fatalf("%v must stop", base)
+		}
+		want := "stopped: " + box.DaemonReason(err) + ". " + box.DaemonFix(err)
+		if !strings.Contains(out.String(), want) || !strings.Contains(out.String(), "then run culibox init again") {
+			t.Fatalf("want %q in %s", want, out.String())
+		}
+	}
+}
+
+func TestDepsLinuxDaemonUnclassifiedGoesOn(t *testing.T) {
+	f := &fakeInit{have: allHave("abduco", "docker", "claude"), pingErr: errors.New("docker info: exit status 1: error getting credentials")}
+	var out bytes.Buffer
+	if !initDepsStep(newTestUI("", &out), config.Config{}, f.deps("linux")) {
+		t.Fatal(out.String())
+	}
+	if !strings.Contains(out.String(), "the Docker daemon did not answer") || !strings.Contains(out.String(), "error getting credentials") {
+		t.Fatal(out.String())
+	}
+}
+
+func TestDepsDaemonProbeOnlyOnLinuxWithDocker(t *testing.T) {
+	f := &fakeInit{have: allHave("brew", "abduco", "docker", "colima", "claude")}
+	initDepsStep(newTestUI("", io.Discard), config.Config{}, f.deps("darwin"))
+	f2 := &fakeInit{have: allHave("abduco", "claude")} // docker missing: the install stop, no probe
+	initDepsStep(newTestUI("", io.Discard), config.Config{}, f2.deps("linux"))
+	if f.pinged != 0 || f2.pinged != 0 {
+		t.Fatalf("darwin (VM starts in step 7) and a missing docker are not probed: %d %d", f.pinged, f2.pinged)
 	}
 }

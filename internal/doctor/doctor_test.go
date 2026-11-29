@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -897,5 +898,28 @@ func TestPrintResultsReturnsRedactedFailRows(t *testing.T) {
 	}
 	if n := strings.Count(b.String(), "\n"); n != 2 {
 		t.Errorf("printed %d lines, want 2: %q", n, b.String())
+	}
+}
+
+func TestDoctorConfigRow(t *testing.T) {
+	cases := []struct {
+		src  config.Source
+		rt   string
+		want Result
+	}{
+		{config.Source{Default: true}, config.RuntimeHost, Result{Warn, "config", "no config file: sessions run on the host tier (not contained). Run culibox init."}},
+		{config.Source{Path: "/x/config.json"}, config.RuntimeHost, Result{Info, "config", "/x/config.json: default tier is host (not contained)"}},
+		{config.Source{Path: "/x/config.json"}, config.RuntimeBox, Result{Pass, "config", "/x/config.json"}},
+		{config.Source{Path: "/x/config.json"}, "", Result{Pass, "config", "/x/config.json"}},
+	}
+	for _, c := range cases {
+		if got := configRow(Input{Source: c.src, Config: config.Config{DefaultRuntime: c.rt}}); got != c.want {
+			t.Errorf("%+v %q: %+v", c.src, c.rt, got)
+		}
+	}
+	in := input(t)
+	in.Source = config.Source{Default: true}
+	if rs := Checks(in); !slices.ContainsFunc(rs, func(r Result) bool { return r.Status == Warn && r.Check == "config" }) {
+		t.Fatal("Checks must carry the WARN")
 	}
 }

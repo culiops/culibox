@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/culiops/culibox/internal/box"
 	"github.com/culiops/culibox/internal/config"
 )
 
@@ -35,7 +36,7 @@ func (p initDep) label() string {
 
 // initClaudeBin is the claude agent's binary: by name or by binary name (as
 // doctor's box-tier rows and the config writer pick it), else plain `claude`.
-// Step 1 looks for it and step 5 runs `setup-token` with it.
+// Step 1 looks for it and step 6 runs `setup-token` with it.
 func initClaudeBin(cfg config.Config) string {
 	for _, a := range cfg.Agents {
 		if a.Bin != "" && (a.Name == "claude" || filepath.Base(a.Bin) == "claude") {
@@ -108,6 +109,19 @@ func initDepsStep(u *initUI, cfg config.Config, d initDeps) bool {
 		}
 	}
 	if len(missing) == 0 {
+		// Linux: the Docker daemon is on this machine, so ask it now. macOS skips
+		// this: its daemon is the box VM, which step 7 sets up and starts.
+		if !darwin {
+			if err := d.dockerPing(cfg); err != nil {
+				if fix := box.DaemonFix(err); fix != "" {
+					u.stopped(box.DaemonReason(err) + ". " + fix + "\nthen run culibox init again")
+					return false
+				}
+				// Any other answer: go on. `box setup` (step 7) fails loudly if it matters.
+				reason, _, _ := strings.Cut(err.Error(), "\n")
+				u.say("docker found, but the Docker daemon did not answer (%s); box setup (step 7) says more", reason)
+			}
+		}
 		names := make([]string, len(all))
 		for i, p := range all {
 			names[i] = p.name

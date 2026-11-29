@@ -23,8 +23,9 @@ import (
 	"github.com/culiops/culibox/internal/vmshares"
 )
 
-// ClaudeBoxToken checks that every boxed claude agent in config.json names a
-// Claude credential its secret sources resolve. On macOS Claude Code keeps its
+// ClaudeBoxToken checks that every boxed claude agent in config.json has a
+// Claude credential its secret sources resolve, or that a claude account New
+// session offers a box has its own token that reads now. On macOS Claude Code keeps its
 // login in the Keychain, which a box cannot read, and agent-box deliberately
 // does not copy it: the box gets a token made for it. Values are never printed.
 // Only config.json agents are checked; UI-created profiles are not visible here.
@@ -43,8 +44,9 @@ func ClaudeBoxToken(c config.Config, st credref.StoreGetter, acctStore credref.S
 }
 
 // claudeBoxToken is ClaudeBoxToken; lockedOnly is true when the row is a WARN
-// only because the store is locked (no agent is missing a credential or hit a
-// Keychain failure).
+// only because the store is locked: an agent's own token, or an offered
+// account's token, sits in a locked store, and no agent hit a Keychain failure.
+// An agent can still lack a token of its own then (the offered-locked case).
 func claudeBoxToken(c config.Config, st credref.StoreGetter, acctStore credref.StoreGetter, accts []account.Account) (r Result, lockedOnly bool) {
 	const check = "boxed claude token"
 	res, rerr := secretchain.New(c.SecretSources, st)
@@ -95,7 +97,7 @@ func claudeBoxToken(c config.Config, st credref.StoreGetter, acctStore credref.S
 	}
 	switch {
 	case boxed == 0:
-		return Result{Pass, check, "no boxed claude agent in config.json"}, false
+		return Result{Pass, check, noBoxedClaude}, false
 	case len(unavailableAgents) > 0:
 		return Result{Fail, check, "agent(s) " + strings.Join(unavailableAgents, ", ") +
 			": the Claude token is in the store, but " + unavailable.Error()}, false
@@ -103,11 +105,58 @@ func claudeBoxToken(c config.Config, st credref.StoreGetter, acctStore credref.S
 		return Result{Warn, check, "agent(s) " + strings.Join(locked, ", ") +
 			`: the Claude token is in the store, which is locked — unlock it ("culibox store unlock")`}, len(missing) == 0
 	case len(missing) > 0:
-		return Result{Warn, check, "agent(s) " + strings.Join(missing, ", ") +
-			" have no Claude token that resolves (account or CLAUDE_CODE_OAUTH_TOKEN/ANTHROPIC_API_KEY secret); a boxed claude will ask to /login. " +
-			`Run "culibox init", or paste a setup-token under Settings → Agent accounts and set "account": "<name>" on the claude agent`}, false
+		offered, offeredLocked := scanOfferedTokens(acctStore, accts)
+		agents := "agent(s) " + strings.Join(missing, ", ")
+		switch {
+		case len(offered) > 0:
+			// New session offers these accounts to a box, so a box has a token to use.
+			return Result{Pass, check, agents + " have no Claude token of their own; account(s) " +
+				strings.Join(offered, ", ") + ` have one for boxes: pick it in New session (the "Use:" button) if it is not chosen yet`}, false
+		case len(offeredLocked) > 0:
+			return Result{Warn, check, agents + " have no Claude token of their own; account(s) " +
+				strings.Join(offeredLocked, ", ") + ` have one in the store, which is locked: unlock it ("culibox store unlock")`}, true
+		}
+		return Result{Warn, check, agents + ": no Claude token for boxes; a box asks you to log in, and that login stays in that box. " +
+			`Run "culibox init", or paste one in Settings → Agent accounts → Paste a setup-token (for boxes)`}, false
 	}
 	return Result{Pass, check, fmt.Sprintf("%d boxed claude agent(s) have a credential", boxed)}, false
+}
+
+const (
+	noBoxedClaude         = "no boxed claude agent in config.json"
+	noBoxedClaudeNoConfig = "no boxed claude agent (no config file)"
+)
+
+// noConfigTokenRow swaps the detail for noBoxedClaudeNoConfig when src.Default
+// and r is the no-boxed-agent PASS: with no config file there is no agent to
+// check, and sessions run on Host.
+func noConfigTokenRow(src config.Source, r Result) Result {
+	if src.Default && r.Status == Pass && r.Detail == noBoxedClaude {
+		r.Detail = noBoxedClaudeNoConfig
+	}
+	return r
+}
+
+// scanOfferedTokens splits the token accounts into those whose value reads now
+// and those whose read failed only because the store is locked. Both sorted.
+func scanOfferedTokens(acctStore credref.StoreGetter, accts []account.Account) (readable, locked []string) {
+	if acctStore == nil {
+		return nil, nil
+	}
+	for _, a := range accts {
+		if a.Provider != account.ProviderClaude || !a.OwnsStoreToken() {
+			continue
+		}
+		switch _, err := acctStore.Get(a.TokenSecret); {
+		case err == nil:
+			readable = append(readable, a.Name)
+		case errors.Is(err, credref.ErrLocked):
+			locked = append(locked, a.Name)
+		}
+	}
+	sort.Strings(readable)
+	sort.Strings(locked)
+	return readable, locked
 }
 
 // presenceOf maps a read error to a Presence: nil is Present, a locked store is
