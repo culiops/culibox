@@ -232,3 +232,39 @@ func TestReadmeLeadsWithWhatYouNeed(t *testing.T) {
 		t.Error("the nav link to Quick start is kept")
 	}
 }
+
+func TestReadmeQuickStartFacts(t *testing.T) {
+	qs := quickStart(t)
+	for _, want := range []string{
+		"asks for your workspace folder, offers to set up a Claude token for boxes (with a passphrase for the encrypted store on Linux), and downloads the box image (about 4 GB)",
+		"If `culibox: command not found`, run `~/.local/bin/culibox serve`",
+		"On a remote machine, forward the port (`ssh -L 8899:127.0.0.1:8899 <host>`) and open the URL on your laptop. See [Remote access](docs/REMOTE-ACCESS.md).",
+	} {
+		if !strings.Contains(qs, want) {
+			t.Errorf("Quick start lacks %q", want)
+		}
+	}
+	if i := strings.Index(qs, "culibox serve\n```"); i < 0 || i > strings.Index(qs, "asks for your workspace folder") {
+		t.Error("the three commands come first, the facts after them")
+	}
+}
+
+var sameMachineRE = regexp.MustCompile(`browser on the same (machine|Mac)`)
+
+// N8: "open it on the same machine" is true for the loopback bind and useless from a laptop;
+// the remote hint must follow within a few lines.
+func TestSameMachineHasRemoteHint(t *testing.T) {
+	files := []string{"README.md"} // Task 9 adds docs/INSTALL.md, Task 11 adds docs/MACOS.md
+	for _, f := range files {
+		src := rd(t, f)
+		for _, loc := range sameMachineRE.FindAllStringIndex(src, -1) {
+			rest := src[loc[1]:]
+			if len(rest) > 900 {
+				rest = rest[:900]
+			}
+			if !strings.Contains(rest, "ssh -L") {
+				t.Errorf("%s: a same-machine sentence at byte %d has no `ssh -L` hint within 900 bytes", f, loc[0])
+			}
+		}
+	}
+}

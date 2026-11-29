@@ -26,6 +26,10 @@ culibox serve
 
 The installer verifies checksums, installs into `~/.local/bin` without `sudo`, and on a first install runs the guided `culibox init` (an upgrade restarts CuliBox and runs `culibox doctor` instead). Read `setup.sh` before you run it. CuliBox listens on `127.0.0.1:8899` and prints a login URL; open it in a browser on the same machine.
 
+- `culibox init` asks for your workspace folder, offers to set up a Claude token for boxes (with a passphrase for the encrypted store on Linux), and downloads the box image (about 4 GB).
+- If `culibox: command not found`, run `~/.local/bin/culibox serve`.
+- On a remote machine, forward the port (`ssh -L 8899:127.0.0.1:8899 <host>`) and open the URL on your laptop. See [Remote access](docs/REMOTE-ACCESS.md).
+
 ## Why I built this
 
 I built CuliBox because every day I have to let AI agents work inside systems containing SSH keys, cloud access and third-party services such as GitHub, Grafana, Sentry and Jira. Giving an agent a terminal is useful right up until you remember that the terminal is running as you.
