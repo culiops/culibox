@@ -518,3 +518,12 @@ func TestMacosInitSteps(t *testing.T) {
 		t.Error("MACOS.md init section lists **Config.** before **Claude token.**, as init runs them")
 	}
 }
+
+func TestUpgradingAndStoreLines(t *testing.T) {
+	if !strings.Contains(rd(t, "docs/UPGRADING.md"), "A fresh install's first start makes no backup: `culibox init` stamps a data root it creates as current.") {
+		t.Error("UPGRADING step 3 lacks the fresh-install sentence (DC12)")
+	}
+	if !strings.Contains(rd(t, "docs/STORE.md"), "It can skip the token, and then no store is made.") {
+		t.Error("STORE lacks the skip sentence")
+	}
+}
