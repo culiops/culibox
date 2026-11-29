@@ -1,0 +1,194 @@
+package docscheck
+
+import (
+	"io/fs"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"testing"
+)
+
+const root = "../.."
+
+// The five files this batch edits.
+var docFiles = []string{"README.md", "docs/INSTALL.md", "docs/MACOS.md", "docs/UPGRADING.md", "docs/STORE.md"}
+
+func rd(t *testing.T, rel string) string {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join(root, rel))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+var fenceRE = regexp.MustCompile("(?s)```.*?```")
+
+func outsideFences(md string) string { return fenceRE.ReplaceAllString(md, "") }
+
+var (
+	slugDrop  = regexp.MustCompile(`[^\p{L}\p{N} _-]`)
+	headingRE = regexp.MustCompile(`^#{1,6}\s+(.+?)\s*$`)
+	anchorRE  = regexp.MustCompile(`<a\s+(?:id|name)="([^"]+)"`)
+)
+
+// slug is GitHub's anchor for a heading: lower case, backticks and punctuation dropped, spaces to hyphens.
+func slug(h string) string {
+	h = strings.ToLower(strings.TrimSpace(strings.ReplaceAll(h, "`", "")))
+	return strings.ReplaceAll(slugDrop.ReplaceAllString(h, ""), " ", "-")
+}
+
+func headingSlugs(md string) map[string]bool {
+	out := map[string]bool{}
+	for _, l := range strings.Split(outsideFences(md), "\n") {
+		for _, m := range anchorRE.FindAllStringSubmatch(l, -1) {
+			out[m[1]] = true
+		}
+		if m := headingRE.FindStringSubmatch(l); m != nil {
+			out[slug(m[1])] = true
+		}
+	}
+	return out
+}
+
+func section(t *testing.T, md string, level int, title string) string {
+	t.Helper()
+	head := "\n" + strings.Repeat("#", level) + " " + title + "\n"
+	i := strings.Index(md, head)
+	if i < 0 {
+		t.Fatalf("no %q heading at level %d", title, level)
+	}
+	rest := md[i+len(head):]
+	if loc := regexp.MustCompile(`\n#{1,` + strconv.Itoa(level) + `} `).FindStringIndex(rest); loc != nil {
+		rest = rest[:loc[0]]
+	}
+	return rest
+}
+
+func TestSlug(t *testing.T) {
+	for in, want := range map[string]string{
+		"What `culibox init` does": "what-culibox-init-does",
+		"Security, read this":      "security-read-this",
+		"From source (manual)":     "from-source-manual",
+		"Run as a service":         "run-as-a-service",
+	} {
+		if got := slug(in); got != want {
+			t.Errorf("slug(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+var linkRE = regexp.MustCompile(`\]\(([^)\s]+)\)`)
+
+// Every relative link in the five files points at a file that exists and, for a .md target, at a heading that exists.
+func TestRelativeLinksResolve(t *testing.T) {
+	for _, f := range docFiles {
+		for _, m := range linkRE.FindAllStringSubmatch(outsideFences(rd(t, f)), -1) {
+			target := m[1]
+			if strings.HasPrefix(target, "http://") || strings.HasPrefix(target, "https://") || strings.HasPrefix(target, "mailto:") {
+				continue
+			}
+			file, anchor, _ := strings.Cut(target, "#")
+			path := f
+			if file != "" {
+				path = filepath.ToSlash(filepath.Join(filepath.Dir(f), file))
+				if _, err := os.Stat(filepath.Join(root, path)); err != nil {
+					t.Errorf("%s links to %s: %v", f, target, err)
+					continue
+				}
+			}
+			if anchor != "" && strings.HasSuffix(path, ".md") && !headingSlugs(rd(t, path))[anchor] {
+				t.Errorf("%s links to %s: no heading with that anchor", f, target)
+			}
+		}
+	}
+}
+
+var inboundRE = regexp.MustCompile(`\b(INSTALL|MACOS|UPGRADING|STORE)\.md#([A-Za-z0-9_-]+)|\b(README)\.md#(quick-start)\b`)
+
+// Anything anywhere (other docs, Go, scripts) that links into INSTALL, MACOS, UPGRADING, STORE
+// (or README#quick-start) must hit a heading that still exists. README anchors other than
+// #quick-start are not checked: FEATURES.md and AWS.md already point at three README headings
+// that do not exist (a pre-existing gap, outside this batch).
+func TestInboundAnchorsResolve(t *testing.T) {
+	target := map[string]string{"INSTALL": "docs/INSTALL.md", "MACOS": "docs/MACOS.md", "UPGRADING": "docs/UPGRADING.md", "STORE": "docs/STORE.md", "README": "README.md"}
+	slugs := map[string]map[string]bool{}
+	for k, p := range target {
+		slugs[k] = headingSlugs(rd(t, p))
+	}
+	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			switch d.Name() {
+			case ".git", ".claude", ".superpowers", "node_modules", "handover", "superpowers", "vendor":
+				return fs.SkipDir
+			}
+			return nil
+		}
+		if !d.Type().IsRegular() {
+			return nil
+		}
+		switch filepath.Ext(p) {
+		case ".md", ".go", ".sh", ".html", ".js":
+		default:
+			return nil
+		}
+		if fi, e := d.Info(); e != nil || fi.Size() > 1<<20 {
+			return nil
+		}
+		b, e := os.ReadFile(p)
+		if e != nil {
+			return e
+		}
+		for _, m := range inboundRE.FindAllStringSubmatch(string(b), -1) {
+			name, anchor := m[1], m[2]
+			if name == "" {
+				name, anchor = m[3], m[4]
+			}
+			if !slugs[name][anchor] {
+				t.Errorf("%s links to %s.md#%s: no such heading", p, name, anchor)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// House style (design §4): no em dashes in public copy.
+func TestNoEmDash(t *testing.T) {
+	for _, f := range docFiles {
+		if strings.Contains(rd(t, f), "—") {
+			t.Errorf("%s has an em dash", f)
+		}
+	}
+}
+
+const heroTODO = "<!-- TODO: Add docs/images/hero.gif. -->"
+
+// Until the founder picks a screenshot the TODO stays. Once README embeds docs/images/hero.png,
+// the file must exist, be a PNG and have alt text.
+func TestHero(t *testing.T) {
+	r := rd(t, "README.md")
+	if !strings.Contains(r, "docs/images/hero.png") {
+		if !strings.Contains(r, heroTODO) {
+			t.Fatal("README has neither the hero TODO nor docs/images/hero.png")
+		}
+		return
+	}
+	b, err := os.ReadFile(filepath.Join(root, "docs/images/hero.png"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(b) < 8 || string(b[1:4]) != "PNG" {
+		t.Error("docs/images/hero.png is not a PNG")
+	}
+	if !regexp.MustCompile(`!\[[^\]]{10,}\]\(docs/images/hero\.png\)`).MatchString(r) {
+		t.Error("the hero image needs alt text of at least 10 characters")
+	}
+}
