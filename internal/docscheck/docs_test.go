@@ -346,3 +346,55 @@ func TestInstallRequirements(t *testing.T) {
 		}
 	}
 }
+
+func tableRows(sec string) [][]string {
+	var rows [][]string
+	for _, l := range strings.Split(sec, "\n") {
+		if strings.HasPrefix(l, "| ") && !strings.HasPrefix(l, "| Step") && !strings.HasPrefix(l, "|---") {
+			cells := strings.Split(strings.Trim(l, "| "), " | ")
+			rows = append(rows, cells)
+		}
+	}
+	return rows
+}
+
+func TestInstallInitTable(t *testing.T) {
+	md := rd(t, installMD)
+	sec := section(t, md, 3, "What `culibox init` asks")
+	if !strings.Contains(sec, "| Step | What it asks | Why |") {
+		t.Error("table header is Step | What it asks | Why")
+	}
+	rows := tableRows(sec)
+	if len(rows) != 8 {
+		t.Fatalf("want 8 steps, got %d", len(rows))
+	}
+	for i, title := range []string{"Dependencies", "Data root", "Workspace folder", "VM size (macOS only)", "Claude token", "Config", "Box setup", "Doctor and login URL"} {
+		if !strings.HasPrefix(rows[i][0], title) {
+			t.Errorf("row %d starts %q, want %q", i+1, rows[i][0], title)
+		}
+	}
+	// the design's pinned copy (Batch D, F6, DC8 to DC13)
+	for _, want := range []string{
+		"Do not start `culibox serve` yet",
+		"Workspace folder:",
+		"Give one project folder.",
+		"your files and checked-out branch are not touched",
+		"Any other folder is shared read/write",
+		"A folder boxed in place before it was a repo",
+		"[CLONE-MODE.md](CLONE-MODE.md#a-git-repo-boxes-as-a-private-copy)",
+		"Use this folder anyway? [y/N]",
+		"Set up a Claude token for boxes now? [Y/n]",
+		"no store and no account",
+		"`culibox store unlock`",
+		"`claude` sessions on Host use this token too",
+		"about 4 GB",
+		"ssh -L",
+	} {
+		if !strings.Contains(sec, want) {
+			t.Errorf("init table lacks %q", want)
+		}
+	}
+	if strings.Contains(md, "`culibox init` does all of this") {
+		t.Error("init only offers the token and account now (DC8); the sentence at the end of From source step 3 says so")
+	}
+}
