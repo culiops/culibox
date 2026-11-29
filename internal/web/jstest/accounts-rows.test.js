@@ -149,3 +149,11 @@ test("a saved token reloads the list and says New session now picks it", async (
   assert.deepEqual(box.log, ["loadAccounts", "note"], "the list reloads first, then the note");
   assert.deepEqual(box.notes, [A.acctBoxSavedNote("claude-box")]);
 });
+
+test("desktop page: the token line sits 8px above the actions line it precedes, inside the desktop block only (M3)", () => {
+  const desk = fs.readFileSync(path.join(__dirname, "..", "static", "desktop.css"), "utf8");
+  const m = /\.acct-row > \.acct-token \+ \.acct-actions\s*\{([^}]*)\}/.exec(desk);
+  assert.ok(m, "the rule");
+  assert.match(m[1], /margin-top:\s*8px/);
+  assert.ok(desk.indexOf(m[0]) > desk.indexOf("@media (min-width: 701px)"), "desktop only: the phone keeps its order (actions, then the token line)");
+});

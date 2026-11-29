@@ -3470,6 +3470,8 @@
   #page-host > #settings-modal.as-page > #accounts > #acct-list { overflow: hidden; border-radius: var(--r-card); background: var(--panel); }
   #page-host > #settings-modal.as-page > #accounts > #acct-list > .acct-row { padding: 14px 16px; border-bottom: 0; }
   #page-host > #settings-modal.as-page > #accounts > #acct-list > .acct-row + .acct-row { border-top: 1px solid var(--line); }
+  /* The token line sits above the actions line on this page (accounts.js): the same 8px as the row's other lines. */
+  #page-host > #settings-modal.as-page > #accounts > #acct-list > .acct-row > .acct-token + .acct-actions { margin-top: 8px; }
   #page-host > #settings-modal.as-page > #about > #about-runtime { display: block; margin: 0; padding: 12px 16px; border-radius: var(--r-card) var(--r-card) 0 0; background: var(--panel); font-size: var(--t-md); line-height: var(--lh-md); color: var(--fg); }
   /* The Box image rows (boximage.js): each group (Box image, For this version, Weekly scan) is one more row of the same
      card, divided like the others; a label column and a value column, lines 4px apart. Digests are machine text
