@@ -47,10 +47,11 @@ func maybeMoveDataRoot(cmd, configPath string, configSet bool, envHome, home, xd
 			}
 			return runRootMove(home, xdg, goos, configPath, true, logf)
 		}
-		out := rootmove.Outcome{Reason: "serve -config is set; the move only reads the default config"}
+		out := rootmove.Outcome{Reason: "serve -config is set; the move only reads the default config",
+			Until: "serve moves it only on a start without -config"}
 		if ri, err := config.ResolveRoot(home, ""); err == nil && ri.Kind == config.RootLegacy {
 			_, legacy := config.DefaultRoots(home)
-			logKeptRoot(logf, goos, ri.Path, legacy, out.Reason)
+			logKeptRoot(logf, goos, ri.Path, legacy, out)
 		}
 		return out, nil
 	}
@@ -103,7 +104,8 @@ func runRootMove(home, xdg, goos, configPath string, configSet bool, logf func(s
 	newRoot, legacy := config.DefaultRoots(home)
 	var out rootmove.Outcome
 	if src.Root.Kind == config.RootLegacy && !src.Default && setsDataDir(src.Path) {
-		out = rootmove.Outcome{Reason: "config.json sets data_dir"}
+		out = rootmove.Outcome{Reason: "config.json sets data_dir",
+			Until: "serve does not move it while the config in use sets data_dir"}
 	} else {
 		cfgText, _ := os.ReadFile(src.Path) // "" with built-in defaults
 		credRoot := legacy
@@ -129,26 +131,32 @@ func runRootMove(home, xdg, goos, configPath string, configSet bool, logf func(s
 		}
 	}
 	if !out.Moved && out.Reason != "" {
-		logKeptRoot(logf, goos, src.Root.Path, legacy, out.Reason)
+		logKeptRoot(logf, goos, src.Root.Path, legacy, out)
 	}
 	return out, nil
 }
 
-// logKeptRoot says why serve left the root in place and whether the next start
-// can change that. A Mac's box VM keeps absolute paths into its root, so that
-// root stays for good (rootmove precondition (f)) whatever else stopped the
-// move first, and a retry promise would be false. Any other reason can clear
-// (a lock released, a session ended, a config edited), so the retry stands.
-// The VM line is only for the old root (legacy): while a move is pending the
-// logged root is the new one, and a Mac installed after the rename keeps its VM
-// there, so a foreign journal or a held lock still needs the user and is
-// named. VMKeepsRoot is false off darwin.
-func logKeptRoot(logf func(string, ...any), goos, root, legacy, reason string) {
+// logKeptRoot says why serve left the root in place and what would let it
+// move. A Mac's box VM keeps absolute paths into its root, so that root stays
+// for good (rootmove precondition (f)) whatever else stopped the move first:
+// nothing CuliBox does removes the VM (a recreate builds it in the same
+// folder). Otherwise out.Until names what has to change first (-config, a
+// data_dir, a path inside the root, a link, a path in the way), and only a
+// reason without one (a lock released, a session ended, a passing error)
+// gets the retry promise. The VM line is only for the old root (legacy):
+// while a move is pending the logged root is the new one, and a Mac installed
+// after the rename keeps its VM there, so a foreign journal or a held lock
+// still needs the user and is named. VMKeepsRoot is false off darwin.
+func logKeptRoot(logf func(string, ...any), goos, root, legacy string, out rootmove.Outcome) {
 	if filepath.Clean(root) == filepath.Clean(legacy) && rootmove.VMKeepsRoot(goos, root) {
 		logf("data root: kept at %s for good: the box VM lives here and keeps paths into it, so serve never moves it. Nothing to do.", root)
 		return
 	}
-	logf("data root: kept at %s (%s); the next serve start tries again", root, reason)
+	next := out.Until
+	if next == "" {
+		next = "the next serve start tries again"
+	}
+	logf("data root: kept at %s (%s); %s", root, out.Reason, next)
 }
 
 // moveXDGConfig moves ~/.config/agent-box/config.json to ~/.config/culibox/

@@ -426,7 +426,7 @@ func rootStory(in Input, dir, goos string) string {
 	switch root.Kind {
 	case config.RootLegacy:
 		if rootmove.VMKeepsRoot(goos, dir) {
-			return " (kept in place: the box VM lives here; it cannot follow a move without box setup -recreate)"
+			return " (kept in place for good: the box VM lives here and keeps paths into it)"
 		}
 		if in.RootNote != "" {
 			return " (kept in place: " + in.RootNote + ")"

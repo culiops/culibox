@@ -148,7 +148,7 @@ func TestMoveDataRootSkipsExplicitDataDir(t *testing.T) {
 	if fi, err := os.Lstat(e.legacy); err != nil || !fi.IsDir() {
 		t.Fatal("the legacy root must stay")
 	}
-	if !strings.Contains(strings.Join(e.logs, "\n"), "data root: kept at "+e.legacy+" (config.json sets data_dir); the next serve start tries again") {
+	if !strings.Contains(strings.Join(e.logs, "\n"), "data root: kept at "+e.legacy+" (config.json sets data_dir); serve does not move it while the config in use sets data_dir") {
 		t.Fatalf("logs: %v", e.logs)
 	}
 }
@@ -781,5 +781,102 @@ func TestKeptRootLogVMInNewRootDuringPendingMoveIsNotFinal(t *testing.T) {
 				t.Errorf("a pending move needs the user; it is not final: %v", e.logs)
 			}
 		})
+	}
+}
+
+// Every kept line says why the root stays and what would let it move (#239):
+// "the next serve start tries again" only where a retry alone can succeed (a
+// lock released, a session ended); a -config flag, a data_dir, a path inside
+// the old root, a link, or a new path in the way each stay until that changes,
+// so the line names that condition instead.
+func TestKeptRootLogSaysWhatLetsItMove(t *testing.T) {
+	const retry = "the next serve start tries again"
+	for _, tc := range []struct {
+		name      string
+		configSet bool
+		setup     func(*testing.T, *rootEnv)
+		reason    string
+		until     string // "" = a genuine retry
+	}{
+		{"serve -config is set", true, func(*testing.T, *rootEnv) {}, "serve -config is set",
+			"serve moves it only on a start without -config"},
+		{"config.json sets data_dir", false, func(t *testing.T, e *rootEnv) {
+			writeFile(t, filepath.Join(e.legacy, "config.json"), `{"data_dir":"`+filepath.Join(e.home, "elsewhere")+`"}`)
+		}, "config.json sets data_dir", "serve does not move it while the config in use sets data_dir"},
+		{"config.json names a path inside", false, func(t *testing.T, e *rootEnv) {
+			writeFile(t, filepath.Join(e.legacy, "config.json"), `{"profiles_path":"`+filepath.Join(e.legacy, "p.json")+`"}`)
+		}, "config.json names a path inside", "serve does not move it while a config file names a path inside it"},
+		{"the old root is a link", false, func(t *testing.T, e *rootEnv) {
+			real := filepath.Join(e.home, "real-root")
+			if err := os.MkdirAll(real, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Remove(e.legacy); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(real, e.legacy); err != nil {
+				t.Fatal(err)
+			}
+		}, "not a real directory", "serve moves only a real folder"},
+		{"the new path is a link to the old root", false, func(t *testing.T, e *rootEnv) {
+			if err := os.Symlink(e.legacy, e.newRoot); err != nil {
+				t.Fatal(err)
+			}
+		}, "exists and is not an empty directory", "serve moves it only when that path is absent or an empty folder"},
+		{"another serve holds it", false, func(t *testing.T, e *rootEnv) {
+			release, err := instancelock.Acquire(e.legacy)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(release)
+		}, "another serve holds it", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newRootEnv(t)
+			tc.setup(t, e)
+			cfgPath := ""
+			if tc.configSet {
+				cfgPath = filepath.Join(e.home, "my.json")
+				writeFile(t, cfgPath, `{}`)
+			}
+			out, err := maybeMoveDataRoot("serve", cfgPath, tc.configSet, "", e.home, e.xdg, "linux", e.logf)
+			if err != nil || out.Moved || !strings.Contains(out.Reason, tc.reason) {
+				t.Fatalf("%+v %v", out, err)
+			}
+			logs := strings.Join(e.logs, "\n")
+			if !strings.Contains(logs, "data root: kept at "+e.legacy+" (") || !strings.Contains(logs, tc.reason) {
+				t.Fatalf("the kept line must name the root and the reason: %v", e.logs)
+			}
+			if tc.until == "" {
+				if !strings.Contains(logs, retry) {
+					t.Errorf("a retry can help here, so the line says so: %v", e.logs)
+				}
+				return
+			}
+			if strings.Contains(logs, retry) {
+				t.Errorf("a retry alone cannot move it; the line must not promise one: %v", e.logs)
+			}
+			if !strings.Contains(logs, tc.until) {
+				t.Errorf("the line must say what lets it move (%q): %v", tc.until, e.logs)
+			}
+		})
+	}
+}
+
+// A journal that names another old root is not this serve's to finish: the
+// line says nothing moves until that file is gone, not that a retry helps.
+func TestKeptRootLogForeignJournalNeedsTheUser(t *testing.T) {
+	e := newRootEnv(t)
+	if err := os.RemoveAll(e.legacy); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(e.newRoot, rootmove.JournalName), "/elsewhere\n0123456789abcdef\n")
+	out, err := maybeMoveDataRoot("serve", "", false, "", e.home, e.xdg, "linux", e.logf)
+	if err != nil || out.Moved || !strings.Contains(out.Reason, "names /elsewhere") {
+		t.Fatalf("%+v %v", out, err)
+	}
+	logs := strings.Join(e.logs, "\n")
+	if strings.Contains(logs, "the next serve start tries again") || !strings.Contains(logs, "nothing changes until that file is removed") {
+		t.Errorf("logs: %v", e.logs)
 	}
 }

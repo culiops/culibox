@@ -274,6 +274,35 @@ func TestMoveSkipsLiveSessions(t *testing.T) {
 	e.assertUnlocked(e.legacy)
 }
 
+// Until is set only where a retry alone cannot move the root (#239): running
+// sessions and a held lock clear by themselves; a path inside the root, a link
+// or a new path in the way need a change first.
+func TestMoveUntilOnlyForReasonsARetryCannotClear(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		setup func(*env)
+		until bool
+	}{
+		{"sessions running", func(e *env) { e.d.Live = func() (int, error) { return 2, nil } }, false},
+		{"lock held", func(e *env) {
+			e.d.Lock = func(string) (func(), error) { return nil, instancelock.ErrLocked }
+		}, false},
+		{"config names a path inside", func(e *env) {
+			e.d.ConfigTexts = []string{`{"profiles_path":"` + e.legacy + `/p.json"}`, ""}
+		}, true},
+		{"new path holds files", func(e *env) { write(e.t, filepath.Join(e.newDir, "x"), "x") }, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newEnv(t, "linux", true)
+			tc.setup(e)
+			out := e.run()
+			if out.Moved || out.Reason == "" || (out.Until != "") != tc.until {
+				t.Fatalf("Outcome = %+v, want Until set: %v", out, tc.until)
+			}
+		})
+	}
+}
+
 func TestMoveSkipsWhenSessionsUncountable(t *testing.T) {
 	e := newEnv(t, "linux", true)
 	e.d.Live = func() (int, error) { return 0, errors.New("walk failed") }
