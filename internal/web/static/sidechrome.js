@@ -135,7 +135,9 @@ function sideCostLabel(cost) {
   const r = Math.round(cost);
   const amount = r >= 1000 ? usd(r) : cost < 1 ? usd(cost) : "$" + r;
   const exact = "$" + cost.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-  return { text: "≈ " + amount + " today", title: "Exact: " + exact + ". " + SIDE_COST_TITLE };
+  // amount is the label without " today": the footer draws " today" in its own span (.xcost-day) so the sidebar can drop the word
+  // where the cost and all four links would not fit on one line (#358, desktop.css). The tooltip still says "today".
+  return { text: "≈ " + amount + " today", amount: "≈ " + amount, title: "Exact: " + exact + ". " + SIDE_COST_TITLE };
 }
 
 if (typeof module !== "undefined" && module.exports) {

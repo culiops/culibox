@@ -32,6 +32,14 @@ test("sideCostLabel: whole dollars from $1, the Analytics k format from $1000, c
   assert.equal(t(0.42), "≈ $0.42 today");
   assert.equal(t(0), "≈ $0.00 today");
 });
+test("sideCostLabel: amount is the label without \" today\" (the footer draws today in its own span)", () => {
+  for (const n of [37.57, 999.6, 12345, 0.42]) {
+    const lab = SC.sideCostLabel(n);
+    assert.equal(lab.amount + " today", lab.text);
+  }
+  assert.equal(SC.sideCostLabel(37.57).amount, "≈ $38");
+  assert.match(SC.SIDE_COST_TITLE, /today/, "the tooltip still says today when the word is dropped");
+});
 test("sideCostLabel: the tooltip gives the exact amount and the API-price note", () => {
   assert.equal(SC.sideCostLabel(37.57).title, "Exact: $37.57. " + SC.SIDE_COST_TITLE);
   assert.equal(SC.sideCostLabel(12345.678).title, "Exact: $12,345.68. " + SC.SIDE_COST_TITLE);
@@ -203,7 +211,10 @@ test("the foot: elevated, store, then the cost and the links on one line", () =>
 test("paintSideCost writes the label and the tooltip from sideCostLabel", () => {
   const body = fnSrc(read("app.js"), "paintSideCost");
   assert.match(body, /sideCostLabel\(/);
-  assert.match(body, /el\.textContent = lab\.text;/);
+  assert.match(body, /el\.textContent = lab\.amount;/);
+  assert.match(body, /day\.className = "xcost-day";/);
+  assert.match(body, /day\.textContent = " today";/);
+  assert.match(body, /el\.appendChild\(day\);/);
   assert.match(body, /el\.title = lab\.title;/);
   assert.ok(!body.includes('"Spend today'), "no Spend wording is left");
 });
@@ -297,4 +308,16 @@ test("Analytics API value tooltip is range-neutral; the sidebar keeps today (UTC
   const AN = require("../static/analytics.js");
   assert.equal(AN.AN_API_VALUE_TITLE, "Token usage priced at API list rates. A subscription does not bill this.");
   assert.equal(SC.SIDE_COST_TITLE, "Token usage today (UTC) priced at API list rates. A subscription does not bill this.");
+});
+
+// #358 regression (v0.51.0): with Docs the four links and "≈ $28 today" no longer fit the default 257px row, so the cost wrapped
+// above the links. Pinned: with Audit and Analytics both on, " today" goes below a 290px row and the glyphs below a 360px row.
+test("with the cost and all four links, today and the glyphs drop so the default sidebar keeps one line", () => {
+  const day = /@container \(max-width: 289px\) \{ #side-foot \.xlinks:has\(#side-audit:not\(\[hidden\]\)\):has\(#side-analytics:not\(\[hidden\]\)\) \.xcost-day \{([^}]*)\} \}/.exec(css);
+  assert.ok(day, "the 289px rung drops today");
+  assert.match(day[1], /position: absolute; width: 1px; height: 1px;[^}]*clip: rect\(0 0 0 0\);/, "visually hidden, so a screen reader still reads today");
+  assert.ok(!/display: none/.test(day[1]), "not display: none (that drops it from the accessibility tree)");
+  assert.match(css, /@container \(max-width: 359px\) \{ #side-foot \.xlinks:has\(> \.xcost:not\(\[hidden\]\)\):has\(#side-audit:not\(\[hidden\]\)\):has\(#side-analytics:not\(\[hidden\]\)\) \.side-links \.ui-icon \{ display: none; \} \}/);
+  // the cost itself is never hidden or cut by these rungs
+  assert.ok(!/\.xcost \{[^}]*display: none/.test(css.replace("#side-foot .xcost[hidden] { display: none; }", "")), "the cost is never hidden");
 });
