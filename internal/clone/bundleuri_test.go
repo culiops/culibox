@@ -2,6 +2,7 @@ package clone
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -12,6 +13,14 @@ import (
 func plantedBundle(t *testing.T) (path, sha string) {
 	t.Helper()
 	other := makeOf(t, true)
+	// makeOf repos built in the same second have byte-identical commits: one
+	// more commit makes this history its own, so its tip is never already in
+	// the fixture's clone_of.
+	if err := os.WriteFile(filepath.Join(other, "planted"), []byte("planted"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	fixtureGit(t, other, "add", "planted")
+	fixtureGit(t, other, "commit", "-q", "-m", "planted")
 	path = filepath.Join(t.TempDir(), "planted.bundle")
 	fixtureGit(t, other, "bundle", "create", path, "HEAD", "--all")
 	g, err := NewExecGit()
@@ -37,7 +46,7 @@ func hasObject(g Git, repo, sha string) bool {
 }
 
 // bundleURIHonoured is the control: does this git fetch a planted
-// fetch.bundleURI at all (git 2.42+)? On an older git the planted key does
+// fetch.bundleURI at all (a newer git; 2.39 does not)? On an older git the planted key does
 // nothing either way, so the test below proves nothing there.
 func bundleURIHonoured(t *testing.T, bundle string) bool {
 	t.Helper()
@@ -59,9 +68,12 @@ func bundleURIHonoured(t *testing.T, bundle string) bool {
 func TestFetchIgnoresAPlantedBundleURI(t *testing.T) {
 	bundle, planted := plantedBundle(t)
 	if !bundleURIHonoured(t, bundle) {
-		t.Skip("this git ignores fetch.bundleURI (before 2.42); the host's git 2.43 runs this test")
+		t.Skip("this git ignores fetch.bundleURI (2.39 does); the host's git 2.43 runs this test")
 	}
 	x := newFetchFx(t)
+	if hasObject(x.rec.g, x.of, planted) || hasBundleRefs(t, x.rec.g, x.of) {
+		t.Fatal("the fixture already holds the planted commit or a refs/bundles ref; the test would prove nothing")
+	}
 	fixtureGit(t, x.of, "config", "fetch.bundleURI", bundle)
 	if _, err := x.fetch(); err != nil {
 		t.Fatal(err)

@@ -124,7 +124,7 @@ func fileOnlyEnv() []string {
 // transport, gets the file transport back from fileOnlyEnv, not from a flag.
 //
 // fetch.bundleURI= and transfer.bundleURI=false: a fetch-time bundle list
-// (git 2.42+) is read from the repo's config and is not a transport, so
+// (a newer git; 2.39 has neither key) is read from the repo's config and is not a transport, so
 // GIT_ALLOW_PROTOCOL does not stop it. A list planted in clone_of's config
 // made the bundle import also bring objects and refs/bundles/* from a host
 // path, outside the quarantine ref and its checks (measured on git 2.43 by the
