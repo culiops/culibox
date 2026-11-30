@@ -68,6 +68,16 @@ func newHandbackHooks(dataDir string, owned func(string) bool) *handbackHooks {
 	}
 }
 
+// scanStart is the start a scan of an in-place workspace records: the clock
+// less session.HandbackSkew. The next scan's window starts at the record, and
+// a file's change time comes from a coarser clock than time.Now (on Linux it
+// can read earlier than a time.Now taken before the change), so without the
+// margin a change made just after this start could be missed by both scans.
+// The record is the one place the margin is taken, so every window derived from
+// it has it, and a window rolled back to its own start (a scan that could not
+// walk) does not get it twice.
+func (h *handbackHooks) scanStart() time.Time { return h.now().Add(-session.HandbackSkew) }
+
 // unknownStartNote is the report's own sentence when a scan has no usable
 // start: the session's start time was lost (a restart adopted it) and no
 // earlier scan of the workspace is on record.
@@ -133,7 +143,8 @@ func openWorkspace(path string) (*os.Root, error) {
 // at `since`. With sinceKnown false the start is a guess: the last scan on
 // record replaces it, and with none the record says files before the guess
 // were not checked. The scan's start is taken before the walk, so a file
-// written during it is seen by the next scan. A walk that stopped early
+// written during it is seen by the next scan; it is recorded a margin early
+// (scanStart), so a change made just after it is too. A walk that stopped early
 // (Report.Incomplete: its time budget, the entry or candidate cap, a cancel)
 // moves the window on too: left in place, the candidates of the old window
 // would be read and hashed again by every exit and stop scan. The record says
@@ -156,7 +167,7 @@ func (h *handbackHooks) ScanInPlace(ctx context.Context, workspace string, since
 // session's exit scan or the box-stop scan, and is written into the record.
 func (h *handbackHooks) scanInPlace(ctx context.Context, workspace string, since time.Time, sinceKnown bool, kind string) (session.HandbackNote, error) {
 	key := handback.InPlaceKey(workspace)
-	scanAt := h.now()
+	scanAt := h.scanStart()
 	note := ""
 	info, haveLast, err := h.store.LastScanInfo(key)
 	last := info.At
@@ -316,7 +327,7 @@ func (h *handbackHooks) OnStop(name, workspace string) {
 		if h.exitPending(workspace) {
 			return // the session's exit scan is still running and writes the record
 		}
-		if _, err := h.recordUnscanned(workspace, h.now(), handback.ScanStop, noEarlierScanNote); err != nil {
+		if _, err := h.recordUnscanned(workspace, h.scanStart(), handback.ScanStop, noEarlierScanNote); err != nil {
 			log.Printf("handback: box %s stopped; %v", name, err)
 		}
 		return

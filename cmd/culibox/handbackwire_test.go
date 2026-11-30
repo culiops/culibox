@@ -101,7 +101,7 @@ func TestScanInPlace(t *testing.T) {
 	t.Run("a known start scans from it and records the scan start", func(t *testing.T) {
 		h := newStubHandback(t, nil)
 		h.rep = onePDF()
-		before := h.clock
+		before := h.clock.Add(-session.HandbackSkew) // the next window opens a margin early
 		note, err := h.ScanInPlace(context.Background(), ws, started, true)
 		if err != nil {
 			t.Fatal(err)
@@ -167,7 +167,7 @@ func TestScanInPlace(t *testing.T) {
 	t.Run("a truncated scan moves the window and says what it did not check", func(t *testing.T) {
 		h := newStubHandback(t, nil)
 		h.rep = handback.Report{Truncated: "walk time budget of 30s reached", Incomplete: true}
-		before := h.clock
+		before := h.clock.Add(-session.HandbackSkew)
 		if _, err := h.ScanInPlace(context.Background(), ws, started, true); err != nil {
 			t.Fatal(err)
 		}
@@ -468,7 +468,7 @@ func TestOnStopScansInPlaceWorkspace(t *testing.T) {
 	// record says so, and the next stop scans from this one.
 	t.Run("a workspace with no record is not scanned but recorded as not checked", func(t *testing.T) {
 		h := newStubHandback(t, func(string) bool { return false })
-		at := h.clock
+		at := h.clock.Add(-session.HandbackSkew)
 		h.OnStop("box-1", ws)
 		if c := h.got(); len(c) != 0 {
 			t.Fatalf("inspect calls = %+v, want none", c)
@@ -755,7 +755,7 @@ func TestScanInPlaceWindowRollbackIsForScansThatCouldNotWalk(t *testing.T) {
 	t.Run("a truncated but complete walk advances the window", func(t *testing.T) {
 		h := newStubHandback(t, nil)
 		h.rep = handback.Report{Truncated: "3 entries could not be read"}
-		before := h.clock
+		before := h.clock.Add(-session.HandbackSkew)
 		if _, err := h.ScanInPlace(context.Background(), ws, started, true); err != nil {
 			t.Fatal(err)
 		}
@@ -766,7 +766,7 @@ func TestScanInPlaceWindowRollbackIsForScansThatCouldNotWalk(t *testing.T) {
 	t.Run("an incomplete walk advances the window and is marked incomplete", func(t *testing.T) {
 		h := newStubHandback(t, nil)
 		h.rep = handback.Report{Truncated: "time budget of 30s used up", Incomplete: true}
-		before := h.clock
+		before := h.clock.Add(-session.HandbackSkew)
 		if _, err := h.ScanInPlace(context.Background(), ws, started, true); err != nil {
 			t.Fatal(err)
 		}
@@ -966,6 +966,8 @@ func TestScanInPlaceCappedScanCostsOnce(t *testing.T) {
 	}
 	h := newHandbackHooks(t.TempDir(), nil)
 	h.limits = handback.Limits{Candidates: 2}
+	// The files are older than the margin the next window opens with (#396).
+	h.now = func() time.Time { return time.Now().Add(session.HandbackSkew) }
 	key := handback.InPlaceKey(ws)
 
 	note, err := h.ScanInPlace(context.Background(), ws, time.Now().Add(-time.Hour), true)
@@ -1009,6 +1011,7 @@ func TestScanInPlaceEntryCapIsSaidEveryTime(t *testing.T) {
 	}
 	h := newHandbackHooks(t.TempDir(), nil)
 	h.limits = handback.Limits{Entries: 3}
+	h.now = func() time.Time { return time.Now().Add(session.HandbackSkew) } // as above
 	key := handback.InPlaceKey(ws)
 	if _, err := h.ScanInPlace(context.Background(), ws, time.Now().Add(-time.Hour), true); err != nil {
 		t.Fatal(err)
@@ -1025,4 +1028,135 @@ func TestScanInPlaceEntryCapIsSaidEveryTime(t *testing.T) {
 	if rec.Inspected != 0 || !strings.Contains(rec.Truncated, "entry cap of 3") {
 		t.Fatalf("scan 2: record = %+v, want no head read again and the cap said again", rec)
 	}
+}
+
+// #396: on Linux the kernel stamps a change time from a coarse clock that runs
+// behind time.Now, so a change made just after a scan began can carry a change
+// time before the start that scan recorded. Here the hooks' clock runs lag
+// ahead of the file system's (exaggerated, so the test does not depend on the
+// kernel): a file written right after a scan has a change time before that
+// scan's clock reading, and the next scan must still flag it.
+func TestScanInPlaceWindowHasAClockMargin(t *testing.T) {
+	const lag = time.Second // less than session.HandbackSkew
+	// changeAfter runs scan (the first scan or record of ws), then writes a
+	// disguised executable into ws.
+	changeAfter := func(t *testing.T, scan func(t *testing.T, h *handbackHooks, ws string)) (*handbackHooks, string) {
+		t.Helper()
+		ws := realDir(t)
+		h := newHandbackHooks(t.TempDir(), func(string) bool { return false })
+		h.now = func() time.Time { return time.Now().Add(lag) }
+		start := time.Now()
+		scan(t, h, ws)
+		if err := os.WriteFile(filepath.Join(ws, "late.pdf"), elfExecHead(), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if took := time.Since(start); took >= lag {
+			t.Fatalf("setup took %v, not under %v: the change does not fall before the scan's clock reading", took, lag)
+		}
+		return h, ws
+	}
+	exitScan := func(t *testing.T, h *handbackHooks, ws string) {
+		t.Helper()
+		if _, err := h.ScanInPlace(context.Background(), ws, time.Now().Add(-time.Hour), true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	flagged := func(t *testing.T, h *handbackHooks, ws string) {
+		t.Helper()
+		if r := recordOf(t, h.store, handback.InPlaceKey(ws)); len(r.Flags) != 1 || r.Flags[0].Path != "late.pdf" {
+			t.Fatalf("record = %+v, want late.pdf flagged", r)
+		}
+	}
+	t.Run("the next exit scan flags it", func(t *testing.T) {
+		h, ws := changeAfter(t, exitScan)
+		// A session that started long after: only the reach-back to the last
+		// scan covers the change.
+		note, err := h.ScanInPlace(context.Background(), ws, time.Now().Add(time.Hour), true)
+		if err != nil || note.Count != 1 {
+			t.Fatalf("note = %+v, %v; want late.pdf flagged", note, err)
+		}
+		flagged(t, h, ws)
+	})
+	t.Run("an exit scan with an unknown start flags it", func(t *testing.T) {
+		h, ws := changeAfter(t, exitScan)
+		note, err := h.ScanInPlace(context.Background(), ws, time.Now().Add(time.Hour), false)
+		if err != nil || note.Count != 1 {
+			t.Fatalf("note = %+v, %v; want late.pdf flagged", note, err)
+		}
+		flagged(t, h, ws)
+	})
+	t.Run("the box-stop scan flags it", func(t *testing.T) {
+		h, ws := changeAfter(t, exitScan)
+		h.OnStop("box-1", ws)
+		flagged(t, h, ws)
+	})
+	t.Run("after a stop with no earlier scan, the next stop flags it", func(t *testing.T) {
+		h, ws := changeAfter(t, func(_ *testing.T, h *handbackHooks, ws string) { h.OnStop("box-1", ws) })
+		if r := recordOf(t, h.store, handback.InPlaceKey(ws)); r.Truncated != noEarlierScanNote {
+			t.Fatalf("setup: record = %+v, want the no-earlier-scan note", r)
+		}
+		h.OnStop("box-1", ws)
+		flagged(t, h, ws)
+	})
+}
+
+// #396: the margin makes a scan read again what changed in the moments before
+// the previous scan began. That must not add to what the user is shown.
+func TestScanInPlaceWindowMarginAddsNoFlag(t *testing.T) {
+	withPDF := func(t *testing.T) (*handbackHooks, string) {
+		t.Helper()
+		ws := realDir(t)
+		if err := os.WriteFile(filepath.Join(ws, "a.pdf"), elfExecHead(), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return newHandbackHooks(t.TempDir(), func(string) bool { return false }), ws
+	}
+	firstScan := func(t *testing.T, h *handbackHooks, ws string) handback.Record {
+		t.Helper()
+		if note, err := h.ScanInPlace(context.Background(), ws, time.Now().Add(-time.Hour), true); err != nil || note.Count != 1 {
+			t.Fatalf("scan 1: note = %+v, %v", note, err)
+		}
+		return recordOf(t, h.store, handback.InPlaceKey(ws))
+	}
+	t.Run("a tree unchanged since before the margin flags nothing new", func(t *testing.T) {
+		h, ws := withPDF(t)
+		// a.pdf changed more than the margin before scan 1 began.
+		h.now = func() time.Time { return time.Now().Add(session.HandbackSkew + time.Second) }
+		rec := firstScan(t, h, ws)
+		note, err := h.ScanInPlace(context.Background(), ws, time.Now().Add(time.Hour), true)
+		if err != nil || note.Count != 0 {
+			t.Fatalf("exit scan: note = %+v, %v; want nothing flagged", note, err)
+		}
+		h.OnStop("box-1", ws)
+		if r := recordOf(t, h.store, handback.InPlaceKey(ws)); len(r.Flags) != 1 || r.Revision != rec.Revision || r.Inspected != 0 {
+			t.Fatalf("record = %+v, want the one flag, revision %d and nothing read again", r, rec.Revision)
+		}
+	})
+	t.Run("a flagged file read again in the margin is listed once", func(t *testing.T) {
+		h, ws := withPDF(t)
+		rec := firstScan(t, h, ws)
+		h.OnStop("box-1", ws) // a.pdf changed just before scan 1: read again
+		r := recordOf(t, h.store, handback.InPlaceKey(ws))
+		if r.Inspected != 1 {
+			t.Fatalf("record = %+v, want a.pdf read again in the margin", r)
+		}
+		if len(r.Flags) != 1 || r.Flags[0].Path != "a.pdf" || r.Revision != rec.Revision {
+			t.Fatalf("record = %+v, want a.pdf listed once and revision %d unchanged", r, rec.Revision)
+		}
+	})
+	t.Run("a reviewed file read again in the margin is not flagged again", func(t *testing.T) {
+		h, ws := withPDF(t)
+		rec := firstScan(t, h, ws)
+		if err := h.store.Reviewed(rec.ID, rec.Revision); err != nil {
+			t.Fatal(err)
+		}
+		note, err := h.ScanInPlace(context.Background(), ws, time.Now().Add(time.Hour), true)
+		if err != nil || note.Count != 0 {
+			t.Fatalf("exit scan: note = %+v, %v; a.pdf was reviewed", note, err)
+		}
+		h.OnStop("box-1", ws)
+		if p, err := h.store.Pending(); err != nil || len(p) != 0 {
+			t.Fatalf("pending = %+v, %v; want nothing", p, err)
+		}
+	})
 }

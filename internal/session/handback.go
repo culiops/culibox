@@ -14,10 +14,12 @@ import (
 // own 30 s budget plus the hashing of what it flagged.
 const handbackScanTimeout = 45 * time.Second
 
-// handbackSkew is how far before a session's recorded start the scan window
+// HandbackSkew is how far before a session's recorded start the scan window
 // opens, so a file written in the first moments (the clock read and the box
-// start are not the same instant) is not missed.
-const handbackSkew = 2 * time.Second
+// start are not the same instant) is not missed. The handback hooks open every
+// later window the same margin before the previous scan's start: a file's
+// change time comes from a coarser clock than time.Now and can read earlier.
+const HandbackSkew = 2 * time.Second
 
 // HandbackNote says that a scan of a workspace (or the return of a clone
 // branch) flagged files for the user's review, without the files themselves:
@@ -117,7 +119,7 @@ func (m *Manager) handbackWork(sess *Session) {
 			log.Printf("session %s: handback scan of %q stopped with an internal error: %v", sess.ID, sess.workspace, r)
 		}
 	}()
-	since := sess.Created.Add(-handbackSkew)
+	since := sess.Created.Add(-HandbackSkew)
 	if sess.workspace == "" {
 		// spawnWorkspace could not vouch for the path: nothing is walked, but
 		// the user is told, not only the log.
