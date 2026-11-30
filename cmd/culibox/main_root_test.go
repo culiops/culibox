@@ -10,6 +10,7 @@ import (
 
 	"github.com/culiops/culibox/internal/analytics"
 	"github.com/culiops/culibox/internal/config"
+	"github.com/culiops/culibox/internal/doctor"
 	"github.com/culiops/culibox/internal/instancelock"
 	"github.com/culiops/culibox/internal/rootmove"
 	"github.com/culiops/culibox/internal/secretstore"
@@ -115,7 +116,7 @@ func TestMoveDataRootBindsDeps(t *testing.T) {
 
 func TestMoveDataRootSkipsWithEnvHome(t *testing.T) {
 	e := newRootEnv(t)
-	out, err := maybeMoveDataRoot("serve", "", false, "/somewhere/else", e.home, e.xdg, "linux", e.logf)
+	out, err := maybeMoveDataRoot("serve", "", false, false, "/somewhere/else", e.home, e.xdg, "linux", e.logf)
 	if err != nil || out.Moved || out.Reason != "" {
 		t.Fatalf("%+v %v", out, err)
 	}
@@ -123,7 +124,7 @@ func TestMoveDataRootSkipsWithEnvHome(t *testing.T) {
 		t.Fatal("the legacy root must stay untouched with a root env var")
 	}
 	// Only serve moves.
-	if _, err := maybeMoveDataRoot("doctor", "", false, "", e.home, e.xdg, "linux", e.logf); err != nil {
+	if _, err := maybeMoveDataRoot("doctor", "", false, false, "", e.home, e.xdg, "linux", e.logf); err != nil {
 		t.Fatal(err)
 	}
 	if fi, _ := os.Lstat(e.legacy); !fi.IsDir() {
@@ -133,7 +134,7 @@ func TestMoveDataRootSkipsWithEnvHome(t *testing.T) {
 		t.Fatalf("new root exists: %v", err)
 	}
 	// And with no env var, serve does.
-	if out, err := maybeMoveDataRoot("serve", "", false, "", e.home, e.xdg, "linux", e.logf); err != nil || !out.Moved {
+	if out, err := maybeMoveDataRoot("serve", "", false, false, "", e.home, e.xdg, "linux", e.logf); err != nil || !out.Moved {
 		t.Fatalf("serve: %+v %v", out, err)
 	}
 }
@@ -293,7 +294,7 @@ func TestMoveDataRootSkipsExplicitConfig(t *testing.T) {
 	t.Cleanup(func() { rootmoveXDG = real })
 	explicit := filepath.Join(e.home, "x.json")
 	writeFile(t, explicit, `{"bind_addr":"127.0.0.1:8899"}`)
-	out, err := maybeMoveDataRoot("serve", explicit, true, "", e.home, e.xdg, "linux", e.logf)
+	out, err := maybeMoveDataRoot("serve", explicit, true, false, "", e.home, e.xdg, "linux", e.logf)
 	if err != nil || out.Moved || !strings.Contains(out.Reason, "-config") {
 		t.Fatalf("%+v %v", out, err)
 	}
@@ -330,7 +331,7 @@ func TestMoveDataRootResumesUnderExplicitConfig(t *testing.T) {
 	t.Cleanup(func() { rootmoveXDG = real })
 	explicit := filepath.Join(e.home, "x.json") // no data_dir: the instance uses the default root
 	writeFile(t, explicit, `{"bind_addr":"127.0.0.1:8899"}`)
-	out, err := maybeMoveDataRoot("serve", explicit, true, "", e.home, e.xdg, "linux", e.logf)
+	out, err := maybeMoveDataRoot("serve", explicit, true, false, "", e.home, e.xdg, "linux", e.logf)
 	if err != nil || !out.Moved || !out.Resumed {
 		t.Fatalf("%+v %v; logs %v", out, err, e.logs)
 	}
@@ -364,7 +365,7 @@ func TestMoveDataRootExplicitConfigSkipsResumeOutsideItsRoot(t *testing.T) {
 	pendingMove(t, e, e.legacy+"\n"+secretstore.KeyHash(e.legacy)+"\n")
 	explicit := filepath.Join(e.home, "x.json")
 	writeFile(t, explicit, `{"data_dir":"`+filepath.Join(e.home, "elsewhere")+`"}`)
-	out, err := maybeMoveDataRoot("serve", explicit, true, "", e.home, e.xdg, "linux", e.logf)
+	out, err := maybeMoveDataRoot("serve", explicit, true, false, "", e.home, e.xdg, "linux", e.logf)
 	if err != nil || out.Moved || out.Resumed || !strings.Contains(out.Reason, "data_dir") {
 		t.Fatalf("%+v %v", out, err)
 	}
@@ -386,7 +387,7 @@ func TestMoveDataRootExplicitConfigIgnoresBadJournalOutsideItsRoot(t *testing.T)
 	pendingMove(t, e, "not a journal")
 	explicit := filepath.Join(e.home, "x.json")
 	writeFile(t, explicit, `{"data_dir":"`+filepath.Join(e.home, "elsewhere")+`"}`)
-	out, err := maybeMoveDataRoot("serve", explicit, true, "", e.home, e.xdg, "linux", e.logf)
+	out, err := maybeMoveDataRoot("serve", explicit, true, false, "", e.home, e.xdg, "linux", e.logf)
 	if err != nil || out.Moved {
 		t.Fatalf("%+v %v", out, err)
 	}
@@ -402,7 +403,7 @@ func TestMoveDataRootExplicitConfigResumesInItsOwnRoot(t *testing.T) {
 	pendingMove(t, e, e.legacy+"\n"+secretstore.KeyHash(e.legacy)+"\n")
 	explicit := filepath.Join(e.home, "x.json")
 	writeFile(t, explicit, `{"data_dir":"`+e.newRoot+`/"}`)
-	out, err := maybeMoveDataRoot("serve", explicit, true, "", e.home, e.xdg, "linux", e.logf)
+	out, err := maybeMoveDataRoot("serve", explicit, true, false, "", e.home, e.xdg, "linux", e.logf)
 	if err != nil || !out.Moved || !out.Resumed {
 		t.Fatalf("%+v %v; logs %v", out, err, e.logs)
 	}
@@ -411,7 +412,7 @@ func TestMoveDataRootExplicitConfigResumesInItsOwnRoot(t *testing.T) {
 	pendingMove(t, e, "not a journal")
 	explicit = filepath.Join(e.home, "x.json")
 	writeFile(t, explicit, `{"data_dir":"`+e.newRoot+`"}`)
-	if _, err := maybeMoveDataRoot("serve", explicit, true, "", e.home, e.xdg, "linux", e.logf); err == nil {
+	if _, err := maybeMoveDataRoot("serve", explicit, true, false, "", e.home, e.xdg, "linux", e.logf); err == nil {
 		t.Fatal("a bad journal in the instance's own root must stop serve")
 	}
 }
@@ -430,7 +431,7 @@ func TestMoveDataRootExplicitConfigSkipsResumeForLegacyDataDirOrBadConfig(t *tes
 			pendingMove(t, e, e.legacy+"\n"+secretstore.KeyHash(e.legacy)+"\n")
 			explicit := filepath.Join(e.home, "x.json")
 			writeFile(t, explicit, strings.Replace(body, "LEGACY", e.legacy, 1))
-			out, err := maybeMoveDataRoot("serve", explicit, true, "", e.home, e.xdg, "linux", e.logf)
+			out, err := maybeMoveDataRoot("serve", explicit, true, false, "", e.home, e.xdg, "linux", e.logf)
 			if err != nil || out.Moved || out.Reason == "" {
 				t.Fatalf("%+v %v", out, err)
 			}
@@ -624,7 +625,7 @@ func TestResumeUnderExplicitConfigIgnoresDefaultConfigs(t *testing.T) {
 	explicit := filepath.Join(e.home, "x.json")
 	writeFile(t, explicit, `{"bind_addr":"127.0.0.1:8899","analytics":{"db_path":"`+own+`"}}`)
 
-	out, err := maybeMoveDataRoot("serve", explicit, true, "", e.home, e.xdg, "linux", e.logf)
+	out, err := maybeMoveDataRoot("serve", explicit, true, false, "", e.home, e.xdg, "linux", e.logf)
 	if err != nil || !out.Moved || !out.Resumed {
 		t.Fatalf("%+v %v; logs %v", out, err, e.logs)
 	}
@@ -711,7 +712,7 @@ func TestKeptRootLogSaysWhetherARetryCanHelp(t *testing.T) {
 				cfgPath = filepath.Join(e.home, "my.json")
 				writeFile(t, cfgPath, `{}`)
 			}
-			out, err := maybeMoveDataRoot("serve", cfgPath, tc.configSet, "", e.home, e.xdg, tc.goos, e.logf)
+			out, err := maybeMoveDataRoot("serve", cfgPath, tc.configSet, false, "", e.home, e.xdg, tc.goos, e.logf)
 			if err != nil || out.Moved || !strings.Contains(out.Reason, tc.reason) {
 				t.Fatalf("%+v %v", out, err)
 			}
@@ -769,7 +770,7 @@ func TestKeptRootLogVMInNewRootDuringPendingMoveIsNotFinal(t *testing.T) {
 				cfgPath = filepath.Join(e.home, "my.json")
 				writeFile(t, cfgPath, `{}`)
 			}
-			out, err := maybeMoveDataRoot("serve", cfgPath, tc.configSet, "", e.home, e.xdg, "darwin", e.logf)
+			out, err := maybeMoveDataRoot("serve", cfgPath, tc.configSet, false, "", e.home, e.xdg, "darwin", e.logf)
 			if err != nil || out.Moved || !strings.Contains(out.Reason, tc.reason) {
 				t.Fatalf("%+v %v", out, err)
 			}
@@ -839,7 +840,7 @@ func TestKeptRootLogSaysWhatLetsItMove(t *testing.T) {
 				cfgPath = filepath.Join(e.home, "my.json")
 				writeFile(t, cfgPath, `{}`)
 			}
-			out, err := maybeMoveDataRoot("serve", cfgPath, tc.configSet, "", e.home, e.xdg, "linux", e.logf)
+			out, err := maybeMoveDataRoot("serve", cfgPath, tc.configSet, false, "", e.home, e.xdg, "linux", e.logf)
 			if err != nil || out.Moved || !strings.Contains(out.Reason, tc.reason) {
 				t.Fatalf("%+v %v", out, err)
 			}
@@ -871,12 +872,109 @@ func TestKeptRootLogForeignJournalNeedsTheUser(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeFile(t, filepath.Join(e.newRoot, rootmove.JournalName), "/elsewhere\n0123456789abcdef\n")
-	out, err := maybeMoveDataRoot("serve", "", false, "", e.home, e.xdg, "linux", e.logf)
+	out, err := maybeMoveDataRoot("serve", "", false, false, "", e.home, e.xdg, "linux", e.logf)
 	if err != nil || out.Moved || !strings.Contains(out.Reason, "names /elsewhere") {
 		t.Fatalf("%+v %v", out, err)
 	}
 	logs := strings.Join(e.logs, "\n")
 	if strings.Contains(logs, "the next serve start tries again") || !strings.Contains(logs, "nothing changes until that file is removed") {
 		t.Errorf("logs: %v", e.logs)
+	}
+}
+
+// The service never moves the data root by itself (#239): its unit names paths
+// in the root it was installed for, so a move under it would leave the unit
+// pointing through the old path. The old root stays, the log says why and what
+// moves it, and nothing else about the start changes. Without -service the
+// move runs as before. Both OSes (the VM case is the next test).
+func TestServiceNeverMovesTheRoot(t *testing.T) {
+	const (
+		why  = "serve runs as the service, which never moves it"
+		next = "only a culibox serve run by hand, with the service stopped, can move it"
+	)
+	for _, goos := range []string{"darwin", "linux"} {
+		t.Run(goos, func(t *testing.T) {
+			e := newRootEnv(t)
+			out, err := maybeMoveDataRoot("serve", "", false, true, "", e.home, e.xdg, goos, e.logf)
+			if err != nil || out.Moved || out.Reason != why {
+				t.Fatalf("%+v %v", out, err)
+			}
+			if fi, err := os.Lstat(e.legacy); err != nil || !fi.IsDir() || fi.Mode()&os.ModeSymlink != 0 {
+				t.Fatalf("the old root moved under the service: %v", err)
+			}
+			if _, err := os.Lstat(e.newRoot); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("new root exists: %v", err)
+			}
+			want := "data root: kept at " + e.legacy + " (" + why + "); " + next
+			if logs := strings.Join(e.logs, "\n"); !strings.Contains(logs, want) || strings.Contains(logs, "tries again") {
+				t.Fatalf("want %q in %v", want, e.logs)
+			}
+
+			// The same root without -service: today's move.
+			e.logs = nil
+			if out, err := maybeMoveDataRoot("serve", "", false, false, "", e.home, e.xdg, goos, e.logf); err != nil || !out.Moved {
+				t.Fatalf("without -service: %+v %v", out, err)
+			}
+		})
+	}
+}
+
+// A root the Mac's box VM keeps stays for good whoever runs serve: under the
+// service that is the clearer line (nothing moves it, not even a serve by
+// hand), so the VM line wins over the service line.
+func TestServiceVMKeptRootLogsForGood(t *testing.T) {
+	e := newRootEnv(t)
+	if err := os.MkdirAll(filepath.Join(e.legacy, "vm"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	out, err := maybeMoveDataRoot("serve", "", false, true, "", e.home, e.xdg, "darwin", e.logf)
+	if err != nil || out.Moved {
+		t.Fatalf("%+v %v", out, err)
+	}
+	logs := strings.Join(e.logs, "\n")
+	if !strings.Contains(logs, "data root: kept at "+e.legacy+" for good") || strings.Contains(logs, "runs as the service") {
+		t.Fatalf("logs: %v", e.logs)
+	}
+}
+
+// A move a serve run by hand started and a kill interrupted is finished under
+// the service too: the rename already happened, and only finishing it puts the
+// link back at the old path the unit may name.
+func TestServiceFinishesAnInterruptedMove(t *testing.T) {
+	e := newRootEnv(t)
+	if err := os.Remove(e.legacy); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(e.newRoot, "config.json"), `{"bind_addr":"127.0.0.1:8899"}`)
+	writeFile(t, filepath.Join(e.newRoot, rootmove.JournalName), e.legacy+"\n"+secretstore.KeyHash(e.legacy)+"\n")
+	out, err := maybeMoveDataRoot("serve", "", false, true, "", e.home, e.xdg, "darwin", e.logf)
+	if err != nil || !out.Moved || !out.Resumed {
+		t.Fatalf("%+v %v; logs %v", out, err, e.logs)
+	}
+	if fi, err := os.Lstat(e.legacy); err != nil || fi.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("no link left: %v", err)
+	}
+}
+
+// The in-app doctor (fed serve's RootNote) explains a root the service kept in
+// CuliBox words, not as a move the next start will make.
+func TestServiceKeptRootReadsRightInDoctor(t *testing.T) {
+	e := newRootEnv(t)
+	out, err := maybeMoveDataRoot("serve", "", false, true, "", e.home, e.xdg, "linux", e.logf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, src, err := config.Resolve("", false, e.home, e.xdg, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var row string
+	for _, r := range doctor.Checks(doctor.Input{Config: cfg, Source: src, Home: e.home, XDGConfig: e.xdg, RootNote: out.Reason}) {
+		if r.Check == "data dir" {
+			row = r.Detail
+		}
+	}
+	if !strings.Contains(row, "(kept in place: serve runs as the service, which never moves it)") || strings.Contains(row, "moves it to") {
+		t.Fatalf("data dir row: %q", row)
 	}
 }

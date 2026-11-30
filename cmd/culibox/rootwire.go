@@ -35,7 +35,13 @@ var rootmoveXDG = rootmove.MoveXDGConfig
 // finished only when that instance's data dir is the new root (#273): only then
 // is the folder holding the journal protected from its boxes; otherwise the
 // journal could be a box's.
-func maybeMoveDataRoot(cmd, configPath string, configSet bool, envHome, home, xdg, goos string, logf func(string, ...any)) (rootmove.Outcome, error) {
+//
+// service (serve -service, started by culibox service) never starts a move
+// (#239): the unit names paths in the root it was installed for, so the old
+// root stays and the log says what moves it (keepRootForService). An
+// interrupted move is still finished: a serve run by hand already renamed the
+// root, and finishing it puts the link back at the old path the unit may name.
+func maybeMoveDataRoot(cmd, configPath string, configSet, service bool, envHome, home, xdg, goos string, logf func(string, ...any)) (rootmove.Outcome, error) {
 	if cmd != "serve" || envHome != "" {
 		return rootmove.Outcome{}, nil
 	}
@@ -55,7 +61,35 @@ func maybeMoveDataRoot(cmd, configPath string, configSet bool, envHome, home, xd
 		}
 		return out, nil
 	}
+	if newRoot, legacy := config.DefaultRoots(home); service && !rootmove.Pending(newRoot, legacy) {
+		return keepRootForService(home, xdg, goos, logf)
+	}
 	return moveDataRoot(home, xdg, goos, logf)
+}
+
+// The service's reason for keeping the old root, and what moves it. The
+// reason also reaches doctor's data dir row as "(kept in place: <reason>)".
+const (
+	serviceKeptReason = "serve runs as the service, which never moves it"
+	serviceKeptUntil  = "only a culibox serve run by hand, with the service stopped, can move it"
+)
+
+// keepRootForService is moveDataRoot under the service: the same ~/.config
+// step, but the old root is never moved. A root the box VM keeps still gets
+// its "for good" line (logKeptRoot): that is the clearer one, since not even a
+// serve run by hand moves it.
+func keepRootForService(home, xdg, goos string, logf func(string, ...any)) (rootmove.Outcome, error) {
+	ri, err := config.ResolveRoot(home, "")
+	if err != nil {
+		return rootmove.Outcome{}, nil
+	}
+	out := rootmove.Outcome{XDGRelinked: moveXDGConfig(config.XDGBase(home, xdg), ri.Path, logf)}
+	if ri.Kind == config.RootLegacy {
+		out.Reason, out.Until = serviceKeptReason, serviceKeptUntil
+		_, legacy := config.DefaultRoots(home)
+		logKeptRoot(logf, goos, ri.Path, legacy, out)
+	}
+	return out, nil
 }
 
 // moveDataRoot is serve's one-time data root move (spec D2): it runs in main
