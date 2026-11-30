@@ -21,6 +21,53 @@ var doctorGit = func() (clone.Git, error) { return clone.NewExecGit() }
 // maxDoctorBranches caps each side of ListBoxBranches for the doctor.
 const maxDoctorBranches = 200
 
+// doctorLazyFetch is the probe behind the clone-git row; a test swaps it. found
+// is false when there is no git on PATH.
+var doctorLazyFetch = func(ctx context.Context) (honoured, found bool, err error) {
+	g, err := clone.NewExecGit()
+	if err != nil {
+		return false, false, nil
+	}
+	honoured, err = clone.LazyFetchHonoured(ctx, g)
+	return honoured, true, err
+}
+
+// cloneDoctorRows is the CLI doctor's rows about private copies: the host git
+// they rely on, then each clone profile's box/* branches.
+func cloneDoctorRows(cfg config.Config, home string) func(ctx context.Context) []doctor.Result {
+	branches := cloneBranchRows(cfg, home)
+	return func(ctx context.Context) []doctor.Result {
+		return append(cloneGitRows(ctx), branches(ctx)...)
+	}
+}
+
+// cloneGitRows is one row on whether the host git honours GIT_NO_LAZY_FETCH
+// (#372), measured by clone.LazyFetchHonoured. On a git that ignores it, the
+// first copy's git clone and the bundle import, which read a copy's source
+// through the file transport, could lazy-fetch from a promisor remote the
+// source's config declares and run the command that config names. CuliBox
+// refuses such a config only where it recorded that a box ran in place, so the
+// gap is shown here, not hidden. No git on PATH is no row: the clone-branches
+// rows name that per profile, and clone mode cannot run.
+func cloneGitRows(ctx context.Context) []doctor.Result {
+	honoured, found, err := doctorLazyFetch(ctx)
+	switch {
+	case !found:
+		return nil
+	case err != nil:
+		return []doctor.Result{{Status: doctor.Warn, Check: "clone-git",
+			Detail: "could not check whether the host git honours GIT_NO_LAZY_FETCH: " + clone.Sanitize(err.Error())}}
+	case !honoured:
+		return []doctor.Result{{Status: doctor.Warn, Check: "clone-git",
+			Detail: "the host git ignores GIT_NO_LAZY_FETCH (an older git build). " +
+				"Making a private copy, and bringing a box's branch home, can then fetch from a promisor remote in the source repo's git config and run a command named there. " +
+				"CuliBox refuses such a config in a folder it recorded as boxed in place, but cannot tell a box-written repo it never recorded, such as one moved out of such a folder. " +
+				"Upgrade git to close this (see Known limits in docs/SECURITY.md)"}}
+	}
+	return []doctor.Result{{Status: doctor.Pass, Check: "clone-git",
+		Detail: "the host git honours GIT_NO_LAZY_FETCH: its calls in a private copy's source never fetch a missing object"}}
+}
+
 // cloneBranchRows is the CLI doctor's rows about private copies: for each clone
 // profile whose clone_of is host-owned, one row naming the box/* branches
 // already merged into the base and the command that removes them. CuliBox never

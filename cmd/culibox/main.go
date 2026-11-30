@@ -151,7 +151,7 @@ func main() {
 			// Only here may doctor ask the registry; the bug report and the
 			// in-app doctor read the cache alone.
 			in.LiveImageCheck = true
-			in.CloneBranches = cloneBranchRows(cfg, home)
+			in.CloneBranches = cloneDoctorRows(cfg, home)
 			os.Exit(doctor.Run(os.Stdout, in))
 		}
 		host, _ := os.Hostname()

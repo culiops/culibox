@@ -159,6 +159,55 @@ func TestCloneBranchRowsCreateNoDataDir(t *testing.T) {
 	}
 }
 
+// The clone-git row says whether the host git honours GIT_NO_LAZY_FETCH, and
+// comes before the branch rows; a git that ignores it, or a probe that fails,
+// is a WARN, never a silent pass; no git is no row (#372).
+func TestCloneGitRow(t *testing.T) {
+	probe := func(honoured, found bool, err error) {
+		old := doctorLazyFetch
+		doctorLazyFetch = func(context.Context) (bool, bool, error) { return honoured, found, err }
+		t.Cleanup(func() { doctorLazyFetch = old })
+	}
+	home := t.TempDir()
+	rows := func() []doctor.Result { return cloneDoctorRows(config.Config{}, home)(context.Background()) }
+
+	probe(true, true, nil)
+	if r := rows(); len(r) != 1 || r[0].Check != "clone-git" || r[0].Status != doctor.Pass {
+		t.Errorf("honoured: rows = %+v", r)
+	}
+	probe(false, true, nil)
+	if r := rows(); len(r) != 1 || r[0].Status != doctor.Warn || !strings.Contains(r[0].Detail, "ignores GIT_NO_LAZY_FETCH") ||
+		!strings.Contains(r[0].Detail, "Upgrade git") {
+		t.Errorf("ignored: rows = %+v", r)
+	}
+	probe(false, true, errors.New("boom"))
+	if r := rows(); len(r) != 1 || r[0].Status != doctor.Warn || !strings.HasSuffix(r[0].Detail, ": boom") {
+		t.Errorf("probe error: rows = %+v", r)
+	}
+	probe(false, false, nil)
+	if r := rows(); len(r) != 0 {
+		t.Errorf("no git: rows = %+v", r)
+	}
+
+	f := newBranchesFix(t)
+	probe(false, true, nil)
+	r := cloneDoctorRows(f.cfg, f.home)(context.Background())
+	if len(r) != 2 || r[0].Check != "clone-git" || r[1].Check != "clone-branches cl" {
+		t.Errorf("with a clone profile: rows = %+v, want clone-git then clone-branches cl", r)
+	}
+}
+
+// The real probe on this host's git returns an answer, not an error.
+func TestCloneGitRowRealProbe(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("no git")
+	}
+	_, found, err := doctorLazyFetch(context.Background())
+	if !found || err != nil {
+		t.Fatalf("doctorLazyFetch: found=%v err=%v", found, err)
+	}
+}
+
 // An unreadable boxed record is a WARN: without it no clone_of can be told
 // host-owned, and doctor has no other row for it.
 func TestCloneBranchRowsWarnOnACorruptBoxedRecord(t *testing.T) {
