@@ -95,7 +95,9 @@ Mac login, not over ssh: a LaunchAgent belongs to your GUI login session, and it
 runs while you are logged in. The box VM still starts only with the first boxed
 session. The service gets the `PATH` of the shell you ran `install` from, so
 Homebrew's `/opt/homebrew/bin` (docker, colima, git, claude) is found; run
-`install` again after you change `PATH` or replace the `culibox` binary.
+`install` again after you change `PATH` or replace the `culibox` binary (move the
+new file into place, never `cp` it over the running one; see
+[Upgrading](UPGRADING.md#how-to-upgrade)).
 `culibox service status` shows whether it runs, `culibox service uninstall`
 unloads it and removes the plist (only one CuliBox wrote), and sessions survive
 both. Logs go to `service.log` in the data root. The rules and refusals are in
