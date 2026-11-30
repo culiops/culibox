@@ -38,10 +38,11 @@ const dockerRequirementsURL = "https://github.com/culiops/culibox/blob/main/docs
 func dockerHostFilesRow(v box.DaemonView) Result {
 	r := dockerHostFilesVerdict(v)
 	if v.EnvSet {
-		// `culibox doctor` runs in a shell, and the CuliBox service does not inherit
-		// DOCKER_HOST or DOCKER_CONTEXT from it (serviceEnv), so the two can judge
-		// different daemons.
-		r.Detail += " (DOCKER_HOST or DOCKER_CONTEXT is set in this process's environment; a CuliBox service started elsewhere does not inherit it and may use another daemon)"
+		// `culibox doctor` runs in a shell, and the CuliBox service's own unit does
+		// not write DOCKER_HOST or DOCKER_CONTEXT (serviceEnv), though a systemd user
+		// manager may still pass them on, so the two can judge different daemons. In
+		// the in-app doctor "where doctor ran" is the service itself.
+		r.Detail += " (DOCKER_HOST or DOCKER_CONTEXT is set where doctor ran; CuliBox's service and its sessions may not see it and then use the current docker context's daemon; prefer `docker context use`)"
 	}
 	return r
 }

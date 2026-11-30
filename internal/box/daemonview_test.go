@@ -49,8 +49,14 @@ func TestDaemonViewReadsTheDaemonAndItsEndpoint(t *testing.T) {
 		}
 		// Asked in every env: the env is never trusted over docker.
 		b, _ := os.ReadFile(log)
-		if !strings.Contains(string(b), "context inspect") {
+		ci, inf := strings.Index(string(b), "context inspect"), strings.Index(string(b), "info ")
+		if ci < 0 {
 			t.Errorf("%s: `docker context inspect` was not asked (argv: %s)", tc.name, b)
+		}
+		// The local endpoint read goes first: a slow `docker info` (an ssh:// remote)
+		// must not use up the probe's budget and leave the endpoint empty.
+		if ci >= 0 && inf >= 0 && ci > inf {
+			t.Errorf("%s: `docker context inspect` must run before `docker info` (argv: %s)", tc.name, b)
 		}
 	}
 }

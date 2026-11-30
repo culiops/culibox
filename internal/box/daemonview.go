@@ -34,6 +34,10 @@ type DaemonView struct {
 // error means the daemon gave no answer: the caller adds nothing beyond what
 // Ping already said.
 func (c CLIClient) DaemonView(ctx context.Context) (DaemonView, error) {
+	// The endpoint first: it is local and never touches the daemon, while `docker
+	// info` over a slow ssh:// remote can use up the shared budget, which would
+	// leave the endpoint empty and turn the remote case into "could not be read".
+	endpoint := c.endpoint(ctx)
 	cmd := c.command(ctx, "info", "--format", "{{.OperatingSystem}}\n{{.Name}}")
 	cmd.WaitDelay = time.Second
 	out, err := cmd.Output()
@@ -55,7 +59,7 @@ func (c CLIClient) DaemonView(ctx context.Context) (DaemonView, error) {
 	return DaemonView{
 		OperatingSystem: strings.TrimSpace(osName),
 		Name:            strings.TrimSpace(name),
-		Endpoint:        c.endpoint(ctx),
+		Endpoint:        endpoint,
 		EnvSet:          os.Getenv("DOCKER_HOST") != "" || os.Getenv("DOCKER_CONTEXT") != "",
 	}, nil
 }
