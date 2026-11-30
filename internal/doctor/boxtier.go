@@ -188,6 +188,11 @@ type boxFacts struct {
 	RuntimeRan bool
 	Runtime    string
 	RuntimeErr error
+	// DaemonView is what the daemon and the CLI's endpoint say about where the
+	// daemon runs (Linux only, once the daemon answered; #119). nil with ViewErr
+	// nil: not asked. ViewErr: asked, and docker gave no answer (no row).
+	DaemonView *box.DaemonView
+	ViewErr    error
 	ColimaErr  error  // darwin only
 	MacOSMajor int    // darwin only; 0 = unknown
 	ColimaVer  string // darwin only; "" = unknown
@@ -276,6 +281,12 @@ func boxTierResults(goos string, f boxFacts, token Result) []Result {
 			return append(out, token)
 		}
 		out = append(out, Result{Pass, ck, "docker found"})
+		// Linux only (this branch): on macOS the boxes run in CuliBox's own VM,
+		// whose workspace identity is read inside it, so the user's daemon says
+		// nothing about them (#119).
+		if f.DaemonView != nil {
+			out = append(out, dockerHostFilesRow(*f.DaemonView))
+		}
 		out = append(out, runtimeRows(f)...)
 		// A boxed spawn runs `docker run --pull=never`, so no usable image means
 		// no boxed session. Only the doctor reads the image (init's BoxTier does
@@ -427,6 +438,18 @@ func readRuntime(ctx context.Context, cli box.CLIClient) (string, error) {
 	return box.RuntimeRunc, nil
 }
 
+// readDaemonView asks where the daemon runs (#119), bounded like the daemon
+// probe. The error is returned apart from the view so a failed read adds no row.
+func readDaemonView(ctx context.Context, cli box.CLIClient) (*box.DaemonView, error) {
+	pctx, cancel := context.WithTimeout(ctx, box.ProbeTimeout)
+	defer cancel()
+	v, err := cli.DaemonView(pctx)
+	if err != nil {
+		return nil, err
+	}
+	return &v, nil
+}
+
 // daemonRow words a Linux docker whose daemon cannot be used: the page's
 // sentence first, then what the user can do about it. Doctor prints on the
 // user's own terminal, so the unclassified case may say what docker answered.
@@ -538,6 +561,7 @@ func gatherFacts(c config.Config, dataDir, home, goos string, protected []box.Pr
 		if f.DaemonErr == nil {
 			f.RuntimeRan = true
 			f.Runtime, f.RuntimeErr = readRuntime(ctx, cli)
+			f.DaemonView, f.ViewErr = readDaemonView(ctx, cli)
 			f.Stopped = stoppedBoxes(ctx, cli, instance)
 			if describe {
 				// The image row's facts, then the update rows' (describeImage reads
