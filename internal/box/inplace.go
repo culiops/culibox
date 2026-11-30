@@ -1110,6 +1110,17 @@ func GitConfigPromisor(data []byte) (declares, worktreeConfig, valid bool) {
 	return declares, worktreeConfig, valid
 }
 
+// GitConfigIncludes reports whether one git config file has an [include] or
+// [includeIf …] section (any case, with or without a path), read as
+// GitConfigPromisor reads it: git then also reads the files those sections
+// name, which no reader here follows. It is false for a file git would reject
+// before such a section; the caller tells that apart with GitConfigPromisor's
+// valid.
+func GitConfigIncludes(data []byte) bool {
+	include, _ := cfgEntries(data, func(string, string, string, bool) bool { return false })
+	return include
+}
+
 // gitBool is git's reading of a boolean value (git_parse_maybe_bool, then
 // git_parse_int): a key with no value is true; true, yes and on are true; false,
 // no, off and the empty value are false; an integer (any base strtoimax takes,

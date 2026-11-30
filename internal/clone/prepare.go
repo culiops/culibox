@@ -124,16 +124,28 @@ func ofConfig(root *os.Root, name string) ([]byte, string) {
 // PartialCloneWhy says why the repo of is, or may be, a partial clone, "" when
 // it is not: its .git/config (and .git/config.worktree when it turns
 // extensions.worktreeConfig on) declares a partial clone or a promisor remote
-// (box.GitConfigPromisor), or cannot be read as git would. git then fetches any
-// object the repo lacks from that remote, running the commands the config names.
-// Every host git call in clone_of that needs no transport forbids them all; the
-// two that read clone_of through one, the first copy's git clone and the bundle
-// import, rely on GIT_NO_LAZY_FETCH, which an older git ignores. A partial clone
-// of the user's own is a working clone_of, so this is not a CheckOf rule: the
-// daemon refuses it only for a folder whose .git a box may have written (#371).
-// A declaration in a file an [include] pulls in is not seen (a stated limit). A
-// repo that does not exist is "": the checks that need it report that.
+// (box.GitConfigPromisor), includes another file with an [include] or
+// [includeIf …] section (box.GitConfigIncludes: a declaration there cannot be
+// seen, so the answer is "cannot tell", #372), or cannot be read as git would.
+// git then fetches any object the repo lacks from that remote, running the
+// commands the config names. Every host git call in clone_of that needs no
+// transport has none (CleanEnv); the two that read clone_of through the file
+// transport, the first copy's git clone and the bundle import, rely on
+// GIT_NO_LAZY_FETCH to keep a promisor remote over that transport from running
+// its uploadpack, and an older git ignores the variable (fileOnlyEnv). A partial
+// clone of the user's own, or a config that includes the user's own files, is a
+// working clone_of, so this is not a CheckOf rule: the daemon refuses it for a
+// folder whose .git a box may have written (#371), and for every clone_of when
+// the host git ignores GIT_NO_LAZY_FETCH (#372). A repo that does not
+// exist is "": the checks that need it report that.
 func PartialCloneWhy(of string) string {
+	return partialCloneWhy(of, true)
+}
+
+// partialCloneWhy is PartialCloneWhy; with includes false a config that
+// includes another file passes (the copy estimate: its git calls reach no
+// transport, and it sizes such a repo as before).
+func partialCloneWhy(of string, includes bool) string {
 	root, err := os.OpenRoot(of)
 	if errors.Is(err, fs.ErrNotExist) {
 		return ""
@@ -151,6 +163,9 @@ func PartialCloneWhy(of string) string {
 		declares, worktree, _ := box.GitConfigPromisor(data)
 		if declares {
 			return "is a partial clone: its " + files[i] + " declares a promisor remote (extensions.partialClone, or a remote's promisor or partialclonefilter)"
+		}
+		if includes && box.GitConfigIncludes(data) {
+			return "may be a partial clone: its " + files[i] + " includes another file ([include] or [includeIf]), which CuliBox does not read, so it cannot tell whether a promisor remote is declared there"
 		}
 		if worktree && i == 0 {
 			files = append(files, ".git/config.worktree")

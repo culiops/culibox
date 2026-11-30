@@ -232,6 +232,10 @@ func TestDeclaresPromisor(t *testing.T) {
 		{"promisor spelled false", "[remote \"o\"]\n\tpromisor = false\n", false},
 		{"the word only in a value", "[remote \"o\"]\n\turl = /srv/promisor\n", false},
 		{"a config git would reject", "[core\n", true},
+		// The estimate still sizes a repo whose config includes another file:
+		// its git calls can reach no transport (#372 refuses the include only
+		// where a box may have written the config, PartialCloneWhy).
+		{"an [include]", "[include]\n\tpath = other.cfg\n", false},
 	} {
 		if got := declaresPromisor(cfg(t, c.body)); got != c.want {
 			t.Errorf("%s: declaresPromisor = %v, want %v", c.name, got, c.want)

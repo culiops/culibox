@@ -148,7 +148,8 @@ func (s *scriptDocker) RunStream(ctx context.Context, args []string, stdout io.W
 		s.t.Fatalf("no sh entrypoint in %q", args)
 	}
 	cmd := exec.CommandContext(ctx, "sh", args[i+3:]...)
-	cmd.Env = append(append(append(CleanEnv(), env...), "HOME="+s.home), s.env...)
+	// The container's git, not a host call: no host transport rule (#372).
+	cmd.Env = append(append(append(anyProtocol(CleanEnv()), env...), "HOME="+s.home), s.env...)
 	cmd.Dir = s.cwd
 	var errb bytes.Buffer
 	cmd.Stdout, cmd.Stderr = stdout, &errb

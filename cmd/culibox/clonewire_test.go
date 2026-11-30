@@ -92,6 +92,9 @@ func testHooks(t *testing.T, clones func() []config.Clone) *cloneHooks {
 		prepare: func(context.Context, clone.Env, config.Clone, bool) (box.CloneMounts, bool, error) {
 			return box.CloneMounts{}, false, nil
 		},
+		// A host git that honours GIT_NO_LAZY_FETCH, whatever git the test host
+		// has: the old-git refusal is tested on its own (clonelazy_test.go).
+		lazy: &lazyGate{probe: func(context.Context) (bool, error) { return true, nil }},
 	}
 }
 
@@ -2380,6 +2383,98 @@ func TestCheckOfRefusesAPartialCloneABoxMayHaveWritten(t *testing.T) {
 			t.Fatalf("clone.CheckOf of a partial clone = %v, want nil", err)
 		}
 	})
+}
+
+// A promisor remote declared in a file the config pulls in with [include] or
+// [includeIf] is read by git but not by CuliBox, so where a box may have written
+// the config, any include section is refused as "cannot tell" (#372). The
+// fixture proves the copy's git clone runs the included remote's command on an
+// old git (lazyGit), with the repo also re-allowing the file transport.
+func TestCheckOfRefusesAnIncludeABoxMayHaveWritten(t *testing.T) {
+	g, err := clone.NewExecGit()
+	if err != nil {
+		t.Skip("git not on PATH")
+	}
+	ctx := context.Background()
+	home := t.TempDir()
+	of := filepath.Join(home, "legacy")
+	scratch := t.TempDir()
+	marker := filepath.Join(scratch, "MARKER")
+	if strings.Contains(marker, "'") {
+		t.Skip("the temp dir has a quote in it")
+	}
+	if err := os.MkdirAll(of, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	env := append(clone.CleanEnv(), "GIT_AUTHOR_NAME=F", "GIT_AUTHOR_EMAIL=f@x", "GIT_COMMITTER_NAME=F", "GIT_COMMITTER_EMAIL=f@x")
+	run := func(args ...string) string {
+		out, err := g.Run(ctx, of, env, args...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	if err := os.WriteFile(filepath.Join(of, "f.txt"), []byte("secret\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	run("init", "-q", "-b", "master")
+	run("add", "f.txt")
+	run("commit", "-q", "-m", "f")
+	if err := os.WriteFile(filepath.Join(of, ".git", "refs", "heads", "main"), []byte(strings.Repeat("2", 40)+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, sect := range []string{"include", `includeIf "gitdir:` + of + `/"`} {
+		t.Run(sect, func(t *testing.T) {
+			inc := filepath.Join(scratch, "included.cfg")
+			cfg := fmt.Sprintf("[remote \"origin\"]\n\turl = %s\n\tpromisor = true\n\tuploadpack = touch '%s'; false\n[protocol \"file\"]\n\tallow = always\n",
+				filepath.Join(home, "nowhere"), marker)
+			if err := os.WriteFile(inc, []byte(cfg), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			// Written again after the fixture's clone: git's lazy fetch records
+			// the promisor in .git/config itself (measured, git 2.39.5).
+			writeConfig := func() {
+				base := "[core]\n\trepositoryformatversion = 0\n\tfilemode = true\n\tbare = false\n"
+				if err := os.WriteFile(filepath.Join(of, ".git", "config"), []byte(base+"["+sect+"]\n\tpath = "+inc+"\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			writeConfig()
+			_, _ = clone.EnsureClone(ctx, lazyGit{g}, config.Clone{Of: of, Dir: filepath.Join(t.TempDir(), "copy")}, home)
+			if _, err := os.Stat(marker); err != nil {
+				t.Skip("this git does not lazy-fetch through a local clone of the fixture")
+			}
+			os.Remove(marker)
+			writeConfig()
+
+			reg, _ := inPlaceRegistry(t)
+			if err := reg.Add(of); err != nil { // no flag: boxed in place before the record kept one
+				t.Fatal(err)
+			}
+			h := testHooks(t, noClones)
+			h.boxed = reg
+			h.env = clone.Env{Git: lazyGit{g}, Home: home}
+			h.prepare = clone.Prepare
+			err := h.checkOf(of)
+			if !errors.Is(err, box.ErrUnboxableWorkspace) || !strings.Contains(fmt.Sprint(err), "includes another file") ||
+				!strings.Contains(fmt.Sprint(err), of+" was boxed in place before CuliBox recorded whether it was a git repo") {
+				t.Fatalf("checkOf = %v, want the include refusal naming the entry", err)
+			}
+			// The way out is named, as for a folder boxed without git: remove the
+			// include, or mark the folder's .git as the user's own.
+			if msg := fmt.Sprint(err); !strings.Contains(msg, "remove the [include]") || !strings.Contains(msg, `"git_guarded"`) ||
+				!strings.Contains(msg, "update git") {
+				t.Fatalf("checkOf = %v, want the ways out named", err)
+			}
+			dir := filepath.Join(t.TempDir(), "copy")
+			if _, _, err := h.Prepare(ctx, config.Clone{Of: of, Dir: dir}, false); !errors.Is(err, box.ErrUnboxableWorkspace) {
+				t.Fatalf("Prepare = %v, want the refusal", err)
+			}
+			if _, err := os.Stat(marker); err == nil {
+				t.Fatal("the first copy ran the included promisor remote's command on the host")
+			}
+		})
+	}
 }
 
 func TestDoReturnPassesMergeAudit(t *testing.T) {

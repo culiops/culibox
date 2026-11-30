@@ -46,17 +46,27 @@ func NewExecGit() (ExecGit, error) {
 
 // CleanEnv is the environment of every host git exec: no inherited variables
 // (no GIT_DIR, GIT_EXEC_PATH, GIT_SSH_COMMAND, credentials, proxies), no system
-// or user config, no prompts. Callers that need the user's global config
-// replace GIT_CONFIG_GLOBAL and HOME explicitly (see globalEnv).
+// or user config, no prompts, no transport. Callers that need the user's global
+// config replace GIT_CONFIG_GLOBAL and HOME explicitly (see globalEnv); the two
+// calls that need the file transport use fileOnlyEnv.
 //
 // GIT_NO_LAZY_FETCH=1: a repo whose config declares a promisor remote
 // (extensions.partialClone, remote.<name>.promisor) makes git fetch any object
 // it lacks from that remote, which runs the remote's uploadpack or
 // core.sshCommand, both commands from that config (#371 S1, reproduced with git
 // 2.39.5). A box that once wrote clone_of's .git can declare one. The variable
-// turns the lazy fetch off (measured: git 2.39.5 honours it; a git older than
-// the May 2024 releases ignores it, which is why hardenFlags also forbids every
-// transport).
+// turns the lazy fetch off on a git that knows it (measured: git 2.39.5 honours
+// it). An older git build ignores it, and `culibox doctor` says so
+// (LazyFetchHonoured, which measures rather than reads the version).
+//
+// GIT_ALLOW_PROTOCOL= (empty): no transport at all, so a lazy fetch that a git
+// ignoring GIT_NO_LAZY_FETCH starts fails before it runs anything. git reads
+// this variable before any config, so no protocol.<name>.allow in the repo's
+// own config can re-allow a transport, as it can past hardenFlags'
+// protocol.allow=never (#372; measured, git 2.39.5 with lazy fetching on: the
+// repo's protocol.file.allow=always beat -c protocol.allow=never and ran the
+// remote's command; with the empty variable git said "transport 'file' not
+// allowed" and ran nothing).
 func CleanEnv() []string {
 	return []string{
 		"PATH=/usr/bin:/bin",
@@ -67,7 +77,30 @@ func CleanEnv() []string {
 		"GIT_TERMINAL_PROMPT=0",
 		"GIT_PAGER=cat",
 		"GIT_NO_LAZY_FETCH=1",
+		"GIT_ALLOW_PROTOCOL=",
 	}
+}
+
+// fileOnlyEnv is CleanEnv with the file transport allowed and no other. Only
+// two host calls get it, the two that read clone_of through git's transport:
+// the first copy's `git clone` (a local clone checks the file transport, and
+// runs git upload-pack in clone_of) and the bundle import into clone_of (a
+// bundle is read through the file transport). A promisor remote over any other
+// transport (ssh, ext::, http) fails there whatever the repo's config allows.
+// One over the file transport does not: on a git that ignores
+// GIT_NO_LAZY_FETCH, a lazy fetch in either call runs that remote's uploadpack,
+// a command from clone_of's config. So the daemon refuses a clone_of whose
+// config declares a promisor remote or includes another file before either call
+// runs (PartialCloneWhy, the daemon's checkOf): where a box may have written
+// that config, on any git; anywhere, on a git that ignores the variable.
+func fileOnlyEnv() []string {
+	env := CleanEnv()
+	for i, kv := range env {
+		if kv == "GIT_ALLOW_PROTOCOL=" {
+			env[i] = "GIT_ALLOW_PROTOCOL=file"
+		}
+	}
+	return env
 }
 
 // hardenFlags are the git options every host git call in a user repo
@@ -83,26 +116,23 @@ func CleanEnv() []string {
 // maintenance.auto=false and gc.auto=0 turn that off for CuliBox's own calls
 // only; the user's git still maintains the repo as before.
 //
-// protocol.allow=never: no call here needs a transport, and a lazy fetch (see
-// CleanEnv) goes through one, so forbidding them all closes it on a git that
-// ignores GIT_NO_LAZY_FETCH (measured, git 2.39.5: "transport 'file' not
-// allowed", "transport 'ssh' not allowed", nothing run). It also refuses a
-// fetch from a bundle file, so the bundle fetch into clone_of re-allows the file
-// transport alone (fileTransport). That call and the first copy's `git clone`
-// (create.go: not hardened, it runs in no repo, and its -c configures the new
-// repo, so it may use any transport) are the two that read clone_of through a
-// transport; on a git without GIT_NO_LAZY_FETCH they could still lazy-fetch.
-// The daemon refuses a partial clone as clone_of where a box may have written
-// its config (PartialCloneWhy); the user's own partial clone is allowed.
+// protocol.allow=never: no call here needs a transport. It is only a second
+// line behind CleanEnv's empty GIT_ALLOW_PROTOCOL, and a weaker one: git reads
+// protocol.<name>.allow before protocol.allow, so a repo config that sets the
+// per-protocol key beats this flag (#372). The environment decides first, so
+// the bundle import, the one hardened call that reads a file through git's
+// transport, gets the file transport back from fileOnlyEnv, not from a flag.
+//
+// fetch.bundleURI= and transfer.bundleURI=false: a fetch-time bundle list
+// (a newer git; 2.39 has neither key) is read from the repo's config and is not a transport, so
+// GIT_ALLOW_PROTOCOL does not stop it. A list planted in clone_of's config
+// made the bundle import also bring objects and refs/bundles/* from a host
+// path, outside the quarantine ref and its checks (measured on git 2.43 by the
+// #372 host review; an empty fetch.bundleURI on the command line fetched
+// nothing extra). An older git ignores both keys.
 var hardenFlags = []string{"-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false",
-	"-c", "maintenance.auto=false", "-c", "gc.auto=0", "-c", "protocol.allow=never"}
-
-// fileTransport, after hardenFlags, lets one call read a local file through
-// git's transport (a bundle) while every other transport stays forbidden. A
-// lazy fetch over the file transport is then stopped by GIT_NO_LAZY_FETCH alone
-// (and, where a box may have written clone_of's config, by the daemon's refusal
-// of a partial clone).
-var fileTransport = []string{"-c", "protocol.file.allow=always"}
+	"-c", "maintenance.auto=false", "-c", "gc.auto=0", "-c", "protocol.allow=never",
+	"-c", "fetch.bundleURI=", "-c", "transfer.bundleURI=false"}
 
 // hardened is args with hardenFlags in front, before the subcommand (and before
 // any caller -c, which is for the fetch's fsck options).

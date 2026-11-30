@@ -90,7 +90,8 @@ type Input struct {
 	// when the cached answer is due. Only the CLI `culibox doctor` sets it: the
 	// in-app doctor, the bug report and the init wizard read the cache alone.
 	LiveImageCheck bool
-	// CloneBranches returns the rows about each private copy's box/* branches.
+	// CloneBranches returns the rows about private copies: the host git they
+	// rely on (clone-git) and each copy's box/* branches.
 	// CLI only: the in-app doctor and the bug report never run git in a user's
 	// repo. Checks gives it a 30 s context and appends its rows last.
 	CloneBranches func(ctx context.Context) []Result
