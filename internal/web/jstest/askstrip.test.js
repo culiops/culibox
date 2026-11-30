@@ -444,8 +444,9 @@ test("F65: the phone keeps its Sent toast (sendReplyFor with no options, buildRe
   const tabs = read("tabs.js");
   const strip = fnSrc(tabs, "buildReplyStrip");
   assert.match(strip, /fld\.value = "";\n\s+showToast\("Sent"\);/);
-  // The whole function, byte for byte as on main (the phone's reply strip, postOnce included).
-  assert.strictEqual(sha(strip), "83d748364cdb1e31f2e4bf86254172a686a6966e9c7cdfb26f048c43b183df23");
+  // The whole function, byte for byte as pinned (the phone's reply strip, postOnce included). Re-pinned in #104
+  // when paint began to build its gate with sheetGateInput (the same input as the reply sheet).
+  assert.strictEqual(sha(strip), "58b509597595321ace199e7929e5bdcf8c0ea52fe06d084e09e70c93303c69f0");
   assert.strictEqual(sha(fnSrc(read("app.js"), "renderNeedsCard")), "9f31bf795d9a4b8487bf77bd62d967f84a12965c23e0611974dacda46e7f3853");
 });
 
@@ -846,4 +847,85 @@ test("syncStrip: a send in flight does not keep a strip whose need has cleared o
 test("#104: buildNeedStrip draws the neutral .is-done strip for a finished turn and for a background turn", () => {
   const src = fnSrc(read("tabs.js"), "buildNeedStrip");
   assert.match(src, /model\.tone === "done" \|\| model\.tone === "background"\) strip\.classList\.add\("is-done"\)/);
+});
+
+// --- #104 items 2 and 3: the reply controls read the poll's live copy -----------------------
+// The pane's reply strip (tabs.js) builds its gate the way the mobile reply sheet does
+// (sheetGateInput): reply_ready decides over the /peek pending flag it froze at its last send.
+function stripPage(sessions) {
+  const clock = clockFor();
+  const toasts = [];
+  const posts = [];
+  const box = {
+    document: { createElement: (t) => new Node(t) },
+    window: { innerWidth: 390 }, console, Promise, JSON, Array,
+    lastSessions: sessions, repliesEnabled: true, sessionsLoaded: true,
+    sendState: peek.sendState, sheetGateInput: peek.sheetGateInput, offerEnableReplies: peek.offerEnableReplies, replyTextError: peek.replyTextError,
+    buildEnableRepliesButton: () => new Node("button"),
+    showToast: (m, o) => toasts.push({ m, o }),
+    fetch: async (url, init) => {
+      posts.push({ url, init });
+      if (/\/peek$/.test(url)) return { status: 200, json: async () => ({ pending: box.peekPending }) };
+      return { status: 204 };
+    },
+    peekPending: false,
+  };
+  const ctx = vm.createContext(box);
+  new vm.Script(fnSrc(read("tabs.js"), "buildReplyStrip") + "\nglobalThis.buildReplyStrip = buildReplyStrip;").runInContext(ctx);
+  globalThis.repliesEnabled = true;
+  return { box, toasts, posts, clock };
+}
+const READY = { id: "s1", name: "s1", claude: true, activity: "waiting", need: "turn", replyable: true, reply_ready: true };
+
+test("#104: the pane strip trusts reply_ready over the pending flag its last /peek left behind", async () => {
+  const p = stripPage([READY]);
+  const strip = p.box.buildReplyStrip({ id: "s1" });
+  const sendBtn = strip.buttons().find((b) => b.textContent === "send");
+  const fld = strip.all((n) => n.tag === "input")[0];
+  assert.strictEqual(sendBtn.disabled, false, "open to start with");
+  // A /peek that read a tool call in flight a moment ago (stale by the time the poll says ready).
+  p.box.peekPending = true;
+  fld.value = "go ahead";
+  await sendBtn.onclick();
+  assert.deepStrictEqual(p.toasts.map((t) => t.m), ["Sent"], "the message was sent, not refused for the stale flag");
+  strip._paint();
+  assert.strictEqual(sendBtn.disabled, false, "the repaint keeps it open");
+});
+
+test("#104: the pane strip still closes on an ask, and on a pending flag for a server without reply_ready", () => {
+  const ask = stripPage([{ ...READY, need: "ask" }]);
+  const a = ask.box.buildReplyStrip({ id: "s1" });
+  assert.strictEqual(a.buttons().find((b) => b.textContent === "send").disabled, true);
+  const old = stripPage([{ ...READY, reply_ready: undefined }]);
+  const o = old.box.buildReplyStrip({ id: "s1" });
+  assert.strictEqual(o.buttons().find((b) => b.textContent === "send").disabled, false);
+});
+
+test("#104: the pane strip closes as ended when a loaded list no longer has its session", () => {
+  const p = stripPage([READY]);
+  const strip = p.box.buildReplyStrip({ id: "s1" });
+  p.box.lastSessions = [];
+  strip._paint();
+  const sendBtn = strip.buttons().find((b) => b.textContent === "send");
+  assert.strictEqual(sendBtn.disabled, true);
+  assert.match(sendBtn.title, /ended/);
+});
+
+test("#104: the card composer reads the poll's live session, not the copy it was built with", () => {
+  const p = page();
+  const built = { ...TURN, replyable: false, reply_ready: false };
+  p.box.lastSessions = [built];
+  const c = p.box.buildCardComposer(built);
+  c.refresh();
+  const [input, send] = c.form.children;
+  assert.strictEqual(send.disabled, true, "closed: replies are off for this session");
+  // The next poll hands back a fresh object: the opt-in landed and the server is ready.
+  p.box.lastSessions = [{ ...TURN, replyable: true, reply_ready: true }];
+  c.refresh();
+  assert.strictEqual(send.disabled, false, "open on the live copy's replyable");
+  assert.strictEqual(input.disabled, false);
+  // And an ask that arrives on the live copy closes it again.
+  p.box.lastSessions = [{ ...TURN, replyable: true, reply_ready: undefined, need: "ask" }];
+  c.refresh();
+  assert.strictEqual(send.disabled, true, "closed on the live copy's ask");
 });

@@ -1508,7 +1508,10 @@ function buildReplyStrip(tab) {
   let sending = false;
   const paint = () => {
     const s = lastSessions.find((x) => x.id === tab.id);
-    const st = sendState(s ? { replyable: s.replyable, activity: s.activity, pending: knownPending || s.need === "ask", need: s.need, reply_ready: s.reply_ready } : null);
+    // The same gate input as the mobile reply sheet (peek.js sheetGateInput):
+    // knownPending is the /peek flag frozen at the last send, so it counts only
+    // without reply_ready, and a loaded list that lost the session closes it.
+    const st = sendState(sheetGateInput(lastSessions, { id: tab.id }, knownPending, typeof sessionsLoaded !== "undefined" && sessionsLoaded));
     // st is the GATE's verdict and is what post() checks; `closed` is what the
     // controls wear. They differ only while a send is in flight.
     const closed = !st.enabled || sending;
