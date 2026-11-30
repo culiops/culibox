@@ -799,3 +799,111 @@ func TestInspectDirSymlinkClimbingThroughALink(t *testing.T) {
 		t.Errorf("a/s leads to the root, inside: flagged %+v", f)
 	}
 }
+
+// putLink creates the symlink rel -> target under root, and its parent folders.
+func putLink(t *testing.T, root, rel, target string) {
+	t.Helper()
+	p := filepath.Join(root, filepath.FromSlash(rel))
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, p); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// moveIn renames from to to, both relative to root.
+func moveIn(t *testing.T, root, from, to string) {
+	t.Helper()
+	if err := os.Rename(filepath.Join(root, filepath.FromSlash(from)), filepath.Join(root, filepath.FromSlash(to))); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// windowStart returns a scan window start after everything written so far and
+// before anything written once it returns. A ctime comes from the kernel's
+// coarse clock, up to a tick behind time.Now, hence the margin on both sides.
+func windowStart() time.Time {
+	time.Sleep(30 * time.Millisecond)
+	since := time.Now()
+	time.Sleep(30 * time.Millisecond)
+	return since
+}
+
+// #361: whether a relative target leaves the workspace depends on how deep the
+// link sits. Moving its folder up changes that but not the link's own ctime: a
+// rename marks only the moved folder and its old and new parents changed.
+func TestInspectDirSymlinkMadeOutwardByMovingItsFolder(t *testing.T) {
+	root := t.TempDir()
+	putLink(t, root, "deep/in/L", "../../x") // deep/in/../../x = x: inside
+	since := windowStart()
+	if rep := scan(t, root, since, DefaultLimits()); len(rep.Flags) != 0 {
+		t.Fatalf("before the move: flags = %+v, want none", rep.Flags)
+	}
+	moveIn(t, root, "deep/in", "in") // in/../../x = ../x: outside
+	rep := scan(t, root, since, DefaultLimits())
+	f, ok := flagFor(rep, "in/L")
+	if !ok || !hasClass(f, ClassSymlinkOut) || f.Target != "../../x" {
+		t.Fatalf("in/L = %+v, %v; want symlink-outside to ../../x (flags %+v)", f, ok, rep.Flags)
+	}
+}
+
+// #361: a rename leaves everything inside the moved folder untouched, so a
+// link three folders below it is checked because a folder above it changed.
+func TestInspectDirSymlinkNestedUnderAMovedFolder(t *testing.T) {
+	root := t.TempDir()
+	putLink(t, root, "top/m/a/b/c/L", "../../../../../t") // five levels up from top/m/a/b/c: inside
+	since := windowStart()
+	moveIn(t, root, "top/m", "m") // five levels up from m/a/b/c: outside
+	rep := scan(t, root, since, DefaultLimits())
+	if f, ok := flagFor(rep, "m/a/b/c/L"); !ok || !hasClass(f, ClassSymlinkOut) {
+		t.Fatalf("m/a/b/c/L = %+v, %v; want symlink-outside (flags %+v)", f, ok, rep.Flags)
+	}
+}
+
+// #361: what a rename leaves on a filesystem that marks only the two parent
+// folders changed (all POSIX requires): the moved folder and everything in it
+// keep their old ctime. Built here without a rename: the link already sits
+// where it leads outside, and only the root, two folders above it, changes.
+func TestInspectDirSymlinkUnderAFolderWhoseParentChanged(t *testing.T) {
+	root := t.TempDir()
+	putLink(t, root, "m/a/L", "../../../x") // m/a/../../../x = ../x: outside
+	since := windowStart()
+	put(t, root, "new.txt", []byte("hello\n"), 0o644) // marks only the root changed
+	rep := scan(t, root, since, DefaultLimits())
+	if f, ok := flagFor(rep, "m/a/L"); !ok || !hasClass(f, ClassSymlinkOut) {
+		t.Fatalf("m/a/L = %+v, %v; want symlink-outside (flags %+v)", f, ok, rep.Flags)
+	}
+}
+
+// #361: no folder changed, so no link that was there before the window is
+// read, outward or not.
+func TestInspectDirUnchangedTreeReadsNoOldSymlink(t *testing.T) {
+	root := t.TempDir()
+	putLink(t, root, "abs", "/etc/passwd")
+	putLink(t, root, "a/up", "../../x")
+	putLink(t, root, "a/b/in", "../x")
+	since := windowStart()
+	rep := scan(t, root, since, DefaultLimits())
+	if len(rep.Flags) != 0 || rep.Inspected != 0 {
+		t.Fatalf("flags = %+v, inspected = %d; want none on a tree that did not change", rep.Flags, rep.Inspected)
+	}
+}
+
+// #361: a changed folder makes only the links below it candidates. The old
+// outward link under a/ is flagged once a/ changes (the reviewed set then
+// remembers it); the one under b/, which did not change, is not read.
+func TestInspectDirChangedFolderChecksOnlyItsOwnSubtree(t *testing.T) {
+	root := t.TempDir()
+	putLink(t, root, "a/sub/out", "/etc/passwd")
+	putLink(t, root, "b/out", "/etc/passwd")
+	since := windowStart()
+	put(t, root, "a/new.txt", []byte("hello\n"), 0o644) // marks only a/ changed
+	rep := scan(t, root, since, DefaultLimits())
+	if f, ok := flagFor(rep, "a/sub/out"); !ok || !hasClass(f, ClassSymlinkOut) {
+		t.Errorf("a/sub/out sits under a/, which changed: got %+v, %v", f, ok)
+	}
+	if f, ok := flagFor(rep, "b/out"); ok {
+		t.Errorf("b/out: nothing above it changed, flagged %+v", f)
+	}
+}
