@@ -890,7 +890,7 @@ func TestKeptRootLogForeignJournalNeedsTheUser(t *testing.T) {
 func TestServiceNeverMovesTheRoot(t *testing.T) {
 	const (
 		why  = "serve runs as the service, which never moves it"
-		next = "only a culibox serve run by hand, with the service stopped, can move it"
+		next = "to move it: culibox service uninstall, run culibox serve once, stop it, then culibox service install again"
 	)
 	for _, goos := range []string{"darwin", "linux"} {
 		t.Run(goos, func(t *testing.T) {

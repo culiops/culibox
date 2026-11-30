@@ -71,7 +71,7 @@ func maybeMoveDataRoot(cmd, configPath string, configSet, service bool, envHome,
 // reason also reaches doctor's data dir row as "(kept in place: <reason>)".
 const (
 	serviceKeptReason = "serve runs as the service, which never moves it"
-	serviceKeptUntil  = "only a culibox serve run by hand, with the service stopped, can move it"
+	serviceKeptUntil  = "to move it: culibox service uninstall, run culibox serve once, stop it, then culibox service install again"
 )
 
 // keepRootForService is moveDataRoot under the service: the same ~/.config
