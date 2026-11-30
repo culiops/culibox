@@ -65,7 +65,7 @@ func cloneGitRows(ctx context.Context) []doctor.Result {
 				"Upgrade git to use them (see Known limits in docs/SECURITY.md)"}}
 	}
 	return []doctor.Result{{Status: doctor.Pass, Check: "clone-git",
-		Detail: "the host git honours GIT_NO_LAZY_FETCH: its calls in a private copy's source never fetch a missing object"}}
+		Detail: "the host git honours GIT_NO_LAZY_FETCH: its calls in a private copy's source never lazy-fetch a missing object from a promisor remote"}}
 }
 
 // cloneBranchRows is the CLI doctor's rows about private copies: for each clone

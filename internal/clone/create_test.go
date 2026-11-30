@@ -354,9 +354,9 @@ func TestEnsureCloneGitArgv(t *testing.T) {
 	// V1: origin is plain <of>, so there is no `remote set-url` between the clone
 	// and the identity lookups.
 	want := []string{
-		fmt.Sprintf("|clone --no-hardlinks --template= -c core.hooksPath=/dev/null --no-recurse-submodules -- %s %s", of, repo),
-		fmt.Sprintf("%s|-c core.hooksPath=/dev/null -c core.fsmonitor=false -c maintenance.auto=false -c gc.auto=0 -c protocol.allow=never config --local --get user.name", of),
-		fmt.Sprintf("%s|-c core.hooksPath=/dev/null -c core.fsmonitor=false -c maintenance.auto=false -c gc.auto=0 -c protocol.allow=never config --local --get user.email", of),
+		fmt.Sprintf("|-c transfer.bundleURI=false clone --no-hardlinks --template= -c core.hooksPath=/dev/null --no-recurse-submodules -- %s %s", of, repo),
+		fmt.Sprintf("%s|%s config --local --get user.name", of, strings.Join(hardenFlags, " ")),
+		fmt.Sprintf("%s|%s config --local --get user.email", of, strings.Join(hardenFlags, " ")),
 		fmt.Sprintf("%s|config -- user.name Local Name", repo),
 		fmt.Sprintf("%s|config -- user.email local@example.com", repo),
 	}
@@ -377,7 +377,7 @@ func TestEnsureCloneGitArgv(t *testing.T) {
 		// The clone reads of through the file transport and gets it alone
 		// (#372); every other call gets none.
 		wantEnv := CleanEnv()
-		if len(cl.args) > 0 && cl.args[0] == "clone" {
+		if slices.Contains(cl.args, "clone") {
 			wantEnv = fileOnlyEnv()
 		}
 		if !slices.Equal(cl.env, wantEnv) {
