@@ -4,6 +4,8 @@ What an upgrade keeps, what it may reset, the backup `culibox serve` takes for y
 
 The rule: **rolling back means restoring a snapshot.** Restoring returns the data root to how it was just before the upgrade, and whatever was written after it (new sessions, audit rows, profile edits) is lost. CuliBox does not promise that an older build runs on data a newer build wrote.
 
+To remove CuliBox, or to start from nothing instead of going back one version, see [Start over or remove CuliBox](INSTALL.md#start-over-or-remove-culibox) (on a Mac: [macOS](MACOS.md#start-over-or-remove-culibox-macos)). That deletes the data root, backups included.
+
 ## How to upgrade
 
 1. **Finish work you cannot lose.** Sessions normally survive a restart, but surviving an upgrade is not guaranteed. On macOS, read the upgrade notes in [macOS](MACOS.md) first: recreating the box VM ends boxed sessions.
@@ -136,7 +138,7 @@ Nothing moves when the version that adds kept box folders first starts. A box th
 - The data root is on the Mac (`~/.local/share/culibox`), not inside the VM, so the backup and the restore work as on Linux.
 - `vm-shares.json` and `inplace-locks.json` exist only on macOS. The backup includes them when present.
 - Before a rollback, end the in-place boxed sessions under the newer CuliBox, and afterwards check for guarded files left locked: steps 0 and 5 of [Rolling back](#rolling-back).
-- The Keychain item is not copied. A restore into the same path keeps it valid. See "Restore into the same path" above.
+- The Keychain item is not copied. A restore into the same path keeps it valid. See "Restore into the same path" above. Deleting the data root does not delete the item: [Start over or remove CuliBox (macOS)](MACOS.md#start-over-or-remove-culibox-macos) lists it.
 - Security upgrades that change the box VM: see [macOS](MACOS.md), which says when `box setup -recreate` is needed.
 - CuliBox needs colima 0.10.2 or newer. On an older colima, `doctor` fails the colima row: run `brew upgrade colima`, then `culibox box setup -recreate` (the upgraded colima may not start a VM the older one made; add `-force` when the VM no longer starts). See [macOS](MACOS.md) requirements.
 

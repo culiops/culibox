@@ -99,7 +99,8 @@ Homebrew's `/opt/homebrew/bin` (docker, colima, git, claude) is found; run
 `culibox service status` shows whether it runs, `culibox service uninstall`
 unloads it and removes the plist (only one CuliBox wrote), and sessions survive
 both. Logs go to `service.log` in the data root. The rules and refusals are in
-[INSTALL.md](INSTALL.md#run-as-a-service).
+[INSTALL.md](INSTALL.md#run-as-a-service). To remove CuliBox entirely or start over, see
+[Start over or remove CuliBox (macOS)](#start-over-or-remove-culibox-macos).
 
 ## Configure
 
@@ -624,6 +625,92 @@ plain boxed spawn, without context paths, makes that too.
 - Tested only on Linux, against a stand-in for the VM read: the order of the
   read and of the box's creation, that the workspace is first in it, and the
   refusal and removal of a box whose mount changed.
+
+## Start over or remove CuliBox (macOS)
+
+CuliBox has no uninstall or reset command, on purpose. This is the manual way on a Mac, in an order that does not lose work by accident. **Start over** keeps the `culibox` program and deletes everything it stored (steps 1 to 6, then `culibox init`). **Remove CuliBox** does steps 1 to 7. What you lose, what to copy first, and the clone-mode warning are in [INSTALL.md](INSTALL.md#what-you-lose-and-what-to-copy-first); read that first, because a private copy can hold work that never reached your repo. The Linux procedure is [Start over or remove CuliBox](INSTALL.md#start-over-or-remove-culibox); the Mac differs in the VM (it holds the box containers, network and images), the login Keychain, the LaunchAgent and the socket folder.
+
+Where a Mac keeps things (`<R>` is the data folder: `$CULIBOX_HOME`, else `data_dir` from `config.json`, else `~/.local/share/culibox`, or the real `~/.local/share/agent-box` folder on an install from the agent-box days, which stays there while a box VM exists; see [From agent-box](UPGRADING.md#from-agent-box)):
+
+| What | Where (macOS) | Step |
+|---|---|---|
+| Clone-mode copies | Each clone profile's folder (`default_cwd`, by default `~/box-clones/<profile>`), listed in `<R>/clone-dirs`. Not inside `<R>`. | 1, 6 |
+| LaunchAgent | `~/Library/LaunchAgents/dev.culiops.culibox.plist`, label `dev.culiops.culibox`, in your `gui/<uid>` domain | 2 |
+| Box VM | The colima profile `agent-box`, in CuliBox's own colima home `<R>/vm` (lima's folder for it is `<R>/vm/_lima/colima-agent-box`), with a docker config in `<R>/docker`. Every box container, the egress network (`agentbox-egress-<instance>`), the relay container (`agentbox-relay-<instance>`) and the box images are inside it. | 3 |
+| Store key | A login Keychain item: service `agent-box-store`, account = the first 16 hex characters of the sha256 of the data folder's real path. After a data folder move from the agent-box name there can be a second item, named by the old path. | 4 |
+| Socket folder | `/tmp/agent-box-<uid>-<hash>`, where `<hash>` is the first 8 hex characters of the sha256 of the data folder's path (unless `abduco_socket_dir` is set). Only live session sockets. | 5 |
+| Config | `<R>/config.json`, and the fallbacks `~/.config/culibox/config.json` and `~/.config/agent-box/config.json` (under an absolute `$XDG_CONFIG_HOME` when set) | 6 |
+| Everything else | In `<R>`: sessions and their records, `boxstate/`, `accounts/`, `store/`, `audit.db`, `backups/`, `service.log`, the VM's `vm/` and `docker/`, caches | 6 |
+| Binaries | `~/.local/bin/culibox`, `culibox.prev`, `abduco`, `abduco.prev` (or the `--prefix` you gave `setup.sh`) | 7 |
+
+CuliBox never edits your docker contexts, `~/.ssh/config`, `~/.colima` or your own Keychain items, and the commands below do not either. Set `R` once and check it:
+
+    R="$HOME/.local/share/culibox"       # or your $CULIBOX_HOME, data_dir, or the real agent-box folder
+    ls -ld "$R" "$HOME/.local/share/agent-box"
+
+**1. Bring clone-mode work home.** As in [INSTALL.md](INSTALL.md#the-steps) step 1: **Bring work home now** or `culibox clone fetch <profile> <branch>` for each branch that is not home, and commit or copy out uncommitted files. List the copies with `cat "$R/clone-dirs"`. Do not run `git` inside a copy.
+
+**2. End sessions, then stop CuliBox and the LaunchAgent.** End every session in the web page (`⋯` menu, **End session…**): sessions survive a stop. Run `culibox doctor` while CuliBox still runs; it must show no `in-place locks` row. If it does, a boxed session still holds a file locked in one of your folders: follow step 0 of [Rolling back](UPGRADING.md#rolling-back) before you go on. Then:
+
+    culibox service uninstall      # unloads the LaunchAgent and removes the plist, if you used the service
+    culibox service status         # exit 3 = not running
+    pgrep -x abduco                # should print nothing; each line is a session still alive
+
+If you start CuliBox by hand, press Ctrl-C in its terminal. If the `culibox` binary is already gone, do by hand what `uninstall` does:
+
+    launchctl bootout gui/$(id -u)/dev.culiops.culibox
+    rm ~/Library/LaunchAgents/dev.culiops.culibox.plist
+
+CuliBox is stopped now, so this is the moment to copy what you want to keep.
+
+**3. Delete the box VM, and only that profile.** `culibox box status` lists the boxes. `culibox box stop` stops the VM and refuses while any box runs; if it refuses only because idle boxes are still up, and you ended every session, `culibox box stop -force` is safe. Then check what else lives in CuliBox's colima home. Only run these when `$R/vm` exists: colima ignores `COLIMA_HOME` when that folder is missing and would look at your own VMs in `~/.colima`.
+
+    [ -d "$R/vm" ] && COLIMA_HOME="$R/vm" colima list
+
+Expect one profile, `agent-box`. If a profile of your own is listed, **do not delete `$R/vm`** (nor `$R/docker`): a VM of yours lives in CuliBox's data folder and lima keeps absolute paths into it, so it cannot be moved. Delete only the `agent-box` profile below, and in step 6 delete everything else in `$R` except `vm` and `docker`. Delete the VM with the same environment CuliBox uses, so no context outside it is touched:
+
+    [ -d "$R/vm" ] && COLIMA_HOME="$R/vm" DOCKER_CONFIG="$R/docker" colima delete --profile agent-box --force
+
+This ends and removes everything in the VM: the box containers, the egress network, the relay and the box images (the next `culibox box setup` pulls or builds the image again). It is what `culibox box setup -recreate` does first. Do not use `docker system prune` or `docker context` for this: the `docker` on your Mac is not the VM's. If only the VM is broken and you want to keep everything else, do not follow this section: run `culibox box setup -recreate`.
+
+**4. Delete the store key from the login Keychain.** Do it before step 6, while the data folder still exists (the name is derived from its real path). It cannot be undone, and nothing in the store can be read afterwards; that is the point of starting over.
+
+    keychain_rm() { h=$(printf %s "$1" | shasum -a 256 | cut -c1-16); security delete-generic-password -s agent-box-store -a "$h"; }
+    keychain_rm "$(cd -P "$R" && pwd)"
+    keychain_rm "$HOME/.local/share/agent-box"
+
+The second line is the item an install from the agent-box days left behind when its data folder moved (the old item is never deleted by the move); it exits with status 44 and says the item is not found when there is none. The first prints the item it deleted. These commands name one service and one account, so they cannot touch another item. To look for strays from data folders you no longer have, search Keychain Access for `agent-box-store` and delete only items you recognise. macOS may ask you to allow the change.
+
+**5. Delete the socket folder.** With every session ended it holds nothing. Skip this if you set `abduco_socket_dir`.
+
+    rm -rf -- "/tmp/agent-box-$(id -u)-$(printf %s "$R" | shasum -a 256 | cut -c1-8)"
+
+**6. Delete the data folder, the link and the config.**
+
+    rm -rf -- "$R"
+    [ -L "$HOME/.local/share/agent-box" ] && rm -- "$HOME/.local/share/agent-box"     # the link a move left; no -r, no trailing slash
+    XDG=${XDG_CONFIG_HOME:-$HOME/.config}
+    rm -f -- "$XDG/culibox/config.json" "$XDG/agent-box/config.json"
+    rmdir "$XDG/culibox" "$XDG/agent-box" 2>/dev/null                                   # only when empty; other files there are yours
+
+If step 3 found a VM of your own, do not run `rm -rf "$R"`: list the folder with `ls -A "$R"` and delete each entry except `vm` and `docker` instead. Then delete each clone-mode copy from step 1 (`rm -rf -- <the folder>`), only after step 1 is done; after this nothing remembers that a box wrote them. For a start over, the XDG config must go too: while a `config.json` is found there, `setup.sh` treats the install as already set up and does not run `culibox init`, and `culibox init` starts from that file instead of a fresh one.
+
+**7. Remove the binaries** (removing CuliBox only):
+
+    rm -f ~/.local/bin/culibox ~/.local/bin/culibox.prev
+    rm -f ~/.local/bin/abduco ~/.local/bin/abduco.prev    # only if setup.sh or a tarball put it there
+
+Use the folder you passed to `--prefix` if you did. `colima`, `docker`, `abduco` and Claude Code that `culibox init` installed with `brew` are Homebrew's now: leave them, or `brew uninstall` the ones nothing else on your Mac needs.
+
+To start over, run `culibox init` now (it creates the VM and the store again).
+
+### Reinstalling at the same path
+
+The Keychain item is named by the data folder's path, so a new install at the same path uses the same item name. What to expect, read from the code and **not yet run on a Mac**:
+
+- **You deleted the data folder and left the Keychain item.** `culibox init` (or `culibox store init`) finds no store, makes a new key and saves it with `security add-generic-password -U`, which replaces the old item's key. The old key is not reused and nothing mismatches. A new store can be set and read.
+- **You deleted the Keychain item and kept the data folder.** The store can no longer be opened: CuliBox says the key for the store is gone, and that to start over you remove `<R>/store`, run `culibox store init` and add your tokens again.
+- **You restore or move a data folder to a different path.** The item name changes with the path, so the old key is not found there. See "Restore into the same path" in [Rolling back](UPGRADING.md#rolling-back).
 
 ## Behind a TLS-inspecting proxy
 

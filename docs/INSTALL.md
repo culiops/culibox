@@ -1,6 +1,6 @@
 # Install CuliBox
 
-The short version is the [Quick start in the README](../README.md#quick-start). This page has the details: what CuliBox needs, what the installer does, installing a release tarball by hand, building from source, and how to tell whether a macOS build is verified.
+The short version is the [Quick start in the README](../README.md#quick-start). This page has the details: what CuliBox needs, what the installer does, installing a release tarball by hand, building from source, how to tell whether a macOS build is verified, and how to [start over or remove CuliBox](#start-over-or-remove-culibox).
 
 ## Requirements
 
@@ -193,12 +193,117 @@ On Linux this is a `systemd --user` unit, `~/.config/systemd/user/culibox-serve.
 - **Sessions survive** a stop, a restart and `uninstall`; the next start reattaches them. On Linux they do not survive logging out unless lingering is on (next point).
 - **After you replace the binary**, run `culibox service restart`: it starts the service again on the new program and leaves the unit file as it is. It refuses, and says so, when the unit runs a different `culibox` than the one you ran. **After you change `PATH`** (or move the binary), run `culibox service install` again: it rewrites the unit and restarts the service. `status` and `doctor` say when the unit runs a different binary.
 - **Linux: logging out.** A `systemd --user` service stops when your last login session ends, and starts at your next login. Its running agent sessions are killed then too, because they run under your user manager, which stops with it (a `culibox serve` you started yourself in a terminal does not have this problem with systemd's default `KillUserProcesses=no`). To keep the service and its sessions running after logout, and start it at boot, enable lingering once: `loginctl enable-linger $USER` (it may ask for an admin password). `install`, `status` and `doctor` say whether it is on. CuliBox never runs it for you.
-- **Uninstall** removes only the unit file, and only if CuliBox wrote it (it looks for a marker line and never follows a symlink). It keeps `service.log` and everything else in the data root.
+- **Uninstall** removes only the unit file, and only if CuliBox wrote it (it looks for a marker line and never follows a symlink). It keeps `service.log` and everything else in the data root. To remove the rest as well, see [Start over or remove CuliBox](#start-over-or-remove-culibox).
 - `culibox doctor` has a `service` row: not installed, installed and running, or what is wrong.
 
 ## Maintenance
 
 After a successful `box setup`, it removes the old box images that are safe to lose, since each image is about 4 GB and an upgrade used to leave the previous one behind for good. By default that is only (a) an image a registry can supply again (named only under `ghcr.io/culiops/culibox` or the older `ghcr.io/culiops/agent-box`, with a registry digest: the worst case is a `box setup` pull), and (b) the one image this `box setup` orphaned, the one the configured name pointed at before the pull or build moved it (the `:base` upgrade leak). Exception to know about: (b) is usually a local build and still carries the dated tag its own build gave it, the one an earlier `box setup` told you to pin. It is removed all the same, and the output says so. If another CuliBox on this Docker is pinned to that tag from a config `box setup` cannot see (its own `CULIBOX_HOME` or `-config`) and has no box running, it loses the image, and needs `culibox box setup -rebuild` and its `box_image` updated to the new dated tag. `-no-prune` is the opt-out. Every other unused box image built here cannot be pulled again, and another CuliBox on this Docker may pin it (boxes are removed when idle, so "no container" is the normal state of another instance, and `box setup` cannot see a config kept at another path). So it is listed with its size and a `docker image rm` line (on macOS the line carries the box VM's `--host` and `--config`, quoted for the shell), and `culibox box setup -prune-local` removes ALL the listed images. `-no-prune` keeps everything. Always kept, in every mode: the image(s) this setup just made (also the new dated tag a `-rebuild` builds on a pinned instance), every image a container uses (running or stopped), every image a `box_image` pins in a config it can see (this instance's, the two default data roots', the `~/.config` ones), whatever is tagged `culiops/culibox:base` or the older `culiops/agent-box:base` (what an instance with no `box_image`, or a CuliBox from before the rename, runs), and an image that a saved upgrade backup's config pins as a dated tag or `:base` (a rollback that restores the backup needs it; it can only be built here). Images kept only for a default name or a backup are listed with their size and the command that frees them. A `box_image` in another config that is not a valid image reference is skipped with a warning. A box image is one that carries CuliBox's Dockerfile label and is named only under `culiops/culibox`, `culiops/agent-box` or their `ghcr.io` forms; anything else, such as an image you built from the box image, is never touched. The output names each removed image and the bytes freed (an upper bound: layers a kept image shares stay), and a failed removal is a warning, never a failed setup. Docker's build cache is not touched: it is shared with your other projects (`docker builder prune` clears it).
+
+## Start over or remove CuliBox
+
+CuliBox has no uninstall or reset command, on purpose: nothing in it deletes your conversations or your store for you. This is the manual way, in an order that does not lose work by accident. It covers two goals:
+
+- **Start over.** Keep the `culibox` program, delete everything it stored, then run `culibox init` again. Do steps 1 to 6.
+- **Remove CuliBox.** Do steps 1 to 7.
+
+This page is the Linux procedure. On a Mac the order is the same, but the box VM, the Keychain item, the LaunchAgent and the socket folder are different: follow [Start over or remove CuliBox (macOS)](MACOS.md#start-over-or-remove-culibox-macos). Upgrading and going back one version is a different job: see [UPGRADING.md](UPGRADING.md).
+
+### What you lose, and what to copy first
+
+Deleting the data folder (step 6) removes, for good:
+
+- **Conversations of boxed sessions** (`boxstate/`). CuliBox never removes these by itself, and a copy elsewhere is the only copy you will have.
+- **The encrypted store**, with every token in it. CuliBox cannot print a value back, so if you want a token again, keep it somewhere else first or make a new one (`claude setup-token`). Agent accounts' Claude logins and transcripts (`accounts/`) go with it.
+- **Your setup:** `config.json`, `profiles.json`, `credentials.json` (AWS connections, GitHub Apps, static tokens), `accounts.json`, the login token and signing keys (every browser is signed out and every device token stops working), the audit log (`audit.db`), the usage numbers and the upgrade backups (`backups/`, which hold old copies of the secrets).
+- **The box images** (about 4 GB each, pulled or built again by the next `culibox box setup`).
+
+To keep something, copy it to a folder outside the data folder first, while CuliBox is stopped (step 3): `config.json`, `profiles.json`, `credentials.json` (it names your connections; keep it private), `boxstate/.conversations/`, `audit.db` (with its `-wal` and `-shm` files when they exist). A copied `config.json` can be put back after `culibox init`, but nothing promises that an older file suits a newer build.
+
+Not touched by any step below: your workspaces and repos, `~/.claude`, and every Docker object that CuliBox did not label (your own containers, images, networks and volumes).
+
+### Where CuliBox keeps things
+
+`<R>` is the data folder: `$CULIBOX_HOME` when set; otherwise `data_dir` from `config.json` when set; otherwise `~/.local/share/culibox`. An install from the agent-box days may still be in `~/.local/share/agent-box` (a real folder: then that is `<R>`), or `~/.local/share/agent-box` may be a link that a move left to the new folder (see [From agent-box](UPGRADING.md#from-agent-box)). `culibox doctor` shows which folder is in use.
+
+| What | Where (Linux) | Step |
+|---|---|---|
+| Clone-mode copies | Each clone profile's folder (`default_cwd`; by default `~/box-clones/<profile>`). `<R>/clone-dirs` lists them, one path per line. Not inside `<R>`. | 1, 6 |
+| Service | `~/.config/systemd/user/culibox-serve.service` (under `$XDG_CONFIG_HOME` when your user manager has one) | 3 |
+| Box containers | Named `ab-box-<hex>`, labelled `io.culiops.agent-box.instance=<instance>` (`<instance>` is `env_label` from `config.json`, else `default`) and `io.culiops.agent-box.workspace` | 4 |
+| Egress network | `agentbox-egress-<instance>`, labelled `io.culiops.agent-box.instance=<instance>` | 4 |
+| Box images | `culiops/culibox` (`:base` and dated tags), the older `culiops/agent-box:base`, and the `ghcr.io` forms of both; every one carries the label `io.culiops.agent-box.dockerfile` | 4 |
+| Store key | Wrapped by your passphrase in `<R>/store/identity.age`. Only the unlocked copy lives outside: a kernel keyring entry named `agent-box:store:<hash>`, gone at a reboot or after `store.unlock_ttl` (7 days by default). | 5, 6 |
+| Config | `<R>/config.json`, and the fallbacks `~/.config/culibox/config.json` and `~/.config/agent-box/config.json` (under an absolute `$XDG_CONFIG_HOME` when set) | 6 |
+| Everything else | In `<R>`: sessions and their records, `boxstate/`, `accounts/`, `store/`, `audit.db`, `backups/`, `service.log`, the abduco socket folder `abduco/`, the clone records, caches | 6 |
+| Binaries | `~/.local/bin/culibox`, `culibox.prev`, `abduco`, `abduco.prev` (or the `--prefix` you gave `setup.sh`) | 7 |
+
+If `config.json` sets `profiles_path` or `abduco_socket_dir`, those are CuliBox's files and folders too; read them before you delete the config.
+
+### The steps
+
+Set `R` once and check it. Every command below uses it:
+
+    R="$HOME/.local/share/culibox"       # or your $CULIBOX_HOME, data_dir, or the real agent-box folder
+    ls -ld "$R" "$HOME/.local/share/agent-box"
+
+**1. Bring clone-mode work home. Do this first: a private copy can hold work that never reached your repo.** A box works in a copy of your repo, and only committed branches come home as `box/<branch>`. Uncommitted and untracked files never do, and a branch can be "not home" for a reason. The copy's profile page (Settings › Profiles) and the session row show "N branches not home" and how many files are not committed. For each branch that is not home, press **Bring work home now**, or run `culibox clone fetch <profile> <branch>` (see [Clone mode](CLONE-MODE.md#bringing-code-home)). For uncommitted files, start a session in the copy and ask the agent to commit them to a branch, then bring that branch home; or copy the files out by hand (check that each is a regular file, not a link a box planted). Do not run `git` or other tools inside a copy yourself: a box may have written hooks there. List your copies with `cat "$R/clone-dirs"`. They are deleted in step 6, and after that nothing remembers that a box wrote them. The `box/<branch>` branches in your own repo stay; they are yours.
+
+**2. End every session.** Sessions survive a stop of CuliBox, including `service uninstall`, so end them yourself: in the web page, open each session's `⋯` menu and choose **End session…**. A folder that a box ran in place keeps whatever the box wrote there; nothing below cleans your workspaces.
+
+**3. Stop CuliBox and remove the service.** If you use the service:
+
+    culibox service uninstall
+
+It stops the service and removes the unit (only a unit CuliBox wrote). If you start CuliBox by hand, press Ctrl-C in its terminal. Check that it is down, and that no session process is left:
+
+    culibox service status     # exit 3 = not running
+    pgrep -x abduco            # should print nothing; each line is a session still alive
+
+A line from `pgrep` is a session that is still running; go back to step 2. (It also lists an abduco you started yourself for something else.) If the `culibox` binary is already gone, do what `uninstall` does by hand:
+
+    systemctl --user disable --now culibox-serve.service
+    rm ~/.config/systemd/user/culibox-serve.service
+    systemctl --user daemon-reload
+
+Lingering (`loginctl enable-linger`) is a setting you made yourself; CuliBox never turns it on. Turn it off with `loginctl disable-linger $USER` if nothing else needs it. CuliBox is stopped now, so this is the moment to copy what you want to keep (see above).
+
+**4. Remove the box containers, network and images.** Skip this if you have no Docker or never ran a box. Use CuliBox's labels and names, never `docker system prune`. Replace `default` with your `env_label` if you set one; another CuliBox on this Docker (a DEV and a PROD, say) has a different label and is left alone.
+
+    docker ps -a --filter label=io.culiops.agent-box.instance=default --format '{{.Names}}  {{.Status}}'
+    docker rm -f <the names listed>
+    docker network rm agentbox-egress-default
+    docker ps -a --filter label=io.culiops.agent-box.ca-scratch     # leftover helper containers; normally none
+
+Then the images. Another CuliBox on this Docker may use the same image, so remove them only when you are removing all of CuliBox:
+
+    docker image ls --filter label=io.culiops.agent-box.dockerfile --format '{{.ID}}  {{.Repository}}:{{.Tag}}  {{.Size}}'
+    docker image rm <repository:tag>        # one per line whose repository is culiops/culibox or culiops/agent-box, or either with a ghcr.io/ prefix
+
+An image you built from the box image carries the same label; leave a line whose repository is not one of those four. Do not add `-f`: Docker then refuses an image a container still uses, which is the check you want. For a line whose tag is `<none>`, use its ID. Docker's build cache is shared with your other projects and is not touched.
+
+**5. Lock the store key.** `culibox store lock` clears the unlocked copy in the kernel keyring. Leaving it would be harmless (a fresh `store init` at the same path replaces it, and it expires), but locking is one line. With `CULIBOX_HOME` set, set it for this command too.
+
+    culibox store lock
+
+**6. Delete the data folder, the link and the config.**
+
+    rm -rf -- "$R"
+    [ -L "$HOME/.local/share/agent-box" ] && rm -- "$HOME/.local/share/agent-box"     # the link a move left; no -r, no trailing slash
+    XDG=${XDG_CONFIG_HOME:-$HOME/.config}
+    rm -f -- "$XDG/culibox/config.json" "$XDG/agent-box/config.json"
+    rmdir "$XDG/culibox" "$XDG/agent-box" 2>/dev/null                                   # only when empty; other files there are yours
+
+Then each copy folder from step 1 (`rm -rf -- <the folder>`), only after step 1 is done. For a start over, the XDG config must go too: while a `config.json` is found there, `setup.sh` treats the install as already set up and does not run `culibox init`, and `culibox init` starts from that file instead of a fresh one.
+
+**7. Remove the binaries** (removing CuliBox only):
+
+    rm -f ~/.local/bin/culibox ~/.local/bin/culibox.prev
+    rm -f ~/.local/bin/abduco ~/.local/bin/abduco.prev    # only if setup.sh or a tarball put it there
+
+Use the folder you passed to `--prefix` if you did. Docker, Claude Code and abduco from your package manager are not CuliBox's; leave them or remove them with your package manager.
+
+To start over, run `culibox init` now: it asks the first-install questions again, and a store made at the same path gets a new passphrase.
 
 ## Notes on older releases
 
