@@ -261,7 +261,7 @@ Apply the rules above to every `culibox` command below. The shell commands are w
 
 Set `R` (the data folder) and `ROOT` (the data root) once, from the rules above:
 
-- **Default instance:** first run `unset CULIBOX_HOME AGENT_BOX_HOME` in the shell you use for these steps, so that no `culibox` command acts on an instance you keep. `ROOT` is `$HOME/.local/share/culibox`; only when that folder does not exist or is an empty real folder, and `$HOME/.local/share/agent-box` is a real folder (not a link), use the latter. `R` is the same folder unless `config.json` sets `data_dir`, and then it is that folder. The `data dir` row of `culibox doctor` (run with the variables unset) prints `R`.
+- **Default instance:** first run `unset CULIBOX_HOME AGENT_BOX_HOME` in the shell you use for these steps, so that no `culibox` command acts on an instance you keep. `ROOT` is `$HOME/.local/share/culibox`; only when that folder does not exist or is an empty real folder, and `$HOME/.local/share/agent-box` is a real folder or a link to some other folder (a link to `culibox` is the one a move leaves, and does not count), use the latter. `R` is the same folder unless `config.json` sets `data_dir`, and then it is that folder. The `data dir` row of `culibox doctor` (run with the variables unset) prints `R`; with no `data_dir`, trust it over this rule if they differ. The row is missing when the config fails to load.
 - **Env root:** `ROOT` is your `CULIBOX_HOME` (or `AGENT_BOX_HOME`) folder. `R` is the same unless `config.json` sets `data_dir`. Skip the link and `~/.config` commands in step 6.
 - **`-config FILE`:** `R` is the `data_dir` in the file, and `ROOT` is the same folder (`ROOT="$R"`), because the data root is not part of this instance. Skip the link and `~/.config` commands in step 6 and delete the config file yourself.
 
@@ -294,7 +294,7 @@ Both should print nothing for your instance. A `culibox` line is a CuliBox still
     rm ~/.config/systemd/user/culibox-serve.service
     systemctl --user daemon-reload
 
-Lingering (`loginctl enable-linger`) is a setting you made yourself; CuliBox never turns it on. Turn it off with `loginctl disable-linger $USER` if nothing else needs it. CuliBox is stopped now, so this is the moment to copy what you want to keep (see above).
+Lingering (`loginctl enable-linger`) is a setting you made yourself; CuliBox never turns it on. If nothing else needs lingering, turn it off with `loginctl disable-linger $USER`. CuliBox is stopped now, so this is the moment to copy what you want to keep (see above).
 
 **4. Remove the box containers and network, and for a full removal the images.** Skip this if you have no Docker or never ran a box. Use CuliBox's labels and names, never `docker system prune`. Use `default` as the instance, or your `env_label` if you set one; an instance with another label is left alone, one with the same label is not (see the rules above). List first:
 
@@ -304,13 +304,13 @@ Remove each listed name (`docker rm -f` ends any process still in a box):
 
     docker rm -f NAME
 
-Then the leftover helper containers (normally none; they run with `--rm`, so only a crash leaves one) and the network. List the helpers by their labels and remove any that is left with `docker rm -f NAME`. The network's name is `agentbox-egress-` plus the instance, with odd characters turned into `-`; the label finds it whatever the name is:
+Then the leftover helper containers (normally none; they run with `--rm`, so only a crash leaves one) and the network. List the helpers by their labels, only those that are not running (a running helper may belong to another instance; the clone and `ca-scratch` labels carry the instance as their value), and remove any that is left with `docker rm -f NAME`. The network's name is `agentbox-egress-` plus the instance, with odd characters turned into `-`; the label finds it whatever the name is:
 
-    docker ps -a --filter label=io.culiops.agent-box.ca-scratch
-    docker ps -a --filter label=io.culiops.agent-box.gitstatus
-    docker ps -a --filter label=io.culiops.agent-box.clonefetch
-    docker ps -a --filter label=io.culiops.agent-box.clonerefresh
-    docker ps -a --filter label=io.culiops.agent-box.clonelist
+    docker ps -a --filter status=created --filter label=io.culiops.agent-box.ca-scratch=default
+    docker ps -a --filter status=exited --filter label=io.culiops.agent-box.gitstatus
+    docker ps -a --filter status=exited --filter label=io.culiops.agent-box.clonefetch=default
+    docker ps -a --filter status=exited --filter label=io.culiops.agent-box.clonerefresh=default
+    docker ps -a --filter status=exited --filter label=io.culiops.agent-box.clonelist=default
     docker network ls --filter label=io.culiops.agent-box.instance=default
     docker network rm agentbox-egress-default
 
@@ -340,7 +340,7 @@ Only for the **default instance**, the link a move left and the `~/.config` conf
     rm -f -- "${XDG:?}/culibox/config.json" "${XDG:?}/agent-box/config.json"
     rmdir "${XDG:?}/culibox" "${XDG:?}/agent-box" 2>/dev/null
 
-`rmdir` removes a folder only when it is empty; other files there are yours. For an instance started with `-config FILE`, delete that file yourself (`rm -f -- FILE`). Then each clone-mode copy folder you identified in step 1 (`rm -rf -- FOLDER`), only after step 1 is done and only a folder that is the copy of a clone profile. For a start over the config must go too: while a `config.json` is found in the data root, the `~/.config` folders or at `-config`, `setup.sh` treats the install as already set up and does not run `culibox init`, and `culibox init` starts from that file instead of a fresh one.
+`rmdir` removes a folder only when it is empty; other files there are yours. For an instance started with `-config FILE`, delete that file yourself (`rm -f -- FILE`). Then, only after step 1 is done, and only for a folder that is the copy of a clone profile, each clone-mode copy folder you identified in step 1 (`rm -rf -- FOLDER`). For a start over the config must go too: while a `config.json` is found in the data root, the `~/.config` folders or at `-config`, `setup.sh` treats the install as already set up and does not run `culibox init`, and `culibox init` starts from that file instead of a fresh one.
 
 **7. Remove the binaries** (removing CuliBox only; with more than one instance, only with the last):
 

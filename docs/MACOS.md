@@ -669,7 +669,7 @@ Apply the rules above to every `culibox` command below. The shell commands are w
 
 Set `R` (the data folder) and `ROOT` (the data root) once, from the rules above:
 
-- **Default instance:** first run `unset CULIBOX_HOME AGENT_BOX_HOME` in the shell you use for these steps, so that no `culibox` command acts on an instance you keep. `ROOT` is `$HOME/.local/share/culibox`; only when that folder does not exist or is an empty real folder, and `$HOME/.local/share/agent-box` is a real folder (not a link), use the latter. `R` is the same folder unless `config.json` sets `data_dir`, and then it is that folder. The `data dir` row of `culibox doctor` (run with the variables unset) prints `R`.
+- **Default instance:** first run `unset CULIBOX_HOME AGENT_BOX_HOME` in the shell you use for these steps, so that no `culibox` command acts on an instance you keep. `ROOT` is `$HOME/.local/share/culibox`; only when that folder does not exist or is an empty real folder, and `$HOME/.local/share/agent-box` is a real folder or a link to some other folder (a link to `culibox` is the one a move leaves, and does not count), use the latter. `R` is the same folder unless `config.json` sets `data_dir`, and then it is that folder. The `data dir` row of `culibox doctor` (run with the variables unset) prints `R`; with no `data_dir`, trust it over this rule if they differ. The row is missing when the config fails to load.
 - **Env root:** `ROOT` is your `CULIBOX_HOME` (or `AGENT_BOX_HOME`) folder. `R` is the same unless `config.json` sets `data_dir`. Skip the link and `~/.config` commands in step 6 and the second `keychain_rm` in step 4.
 - **`-config FILE`:** `R` is the `data_dir` in the file, and `ROOT` is the same folder (`ROOT="$R"`), because the data root is not part of this instance. Skip the link and `~/.config` commands in step 6 and the second `keychain_rm` in step 4, and delete the config file yourself.
 
@@ -739,7 +739,7 @@ Then the data root, **only when `ROOT` is a different folder from `R`** (a `data
 
     rm -rf -- "${ROOT:?}"
 
-If `rm` stops with permission errors (a box's Go module cache is read-only), run `chmod -R u+w -- "${R:?}"` (and the same for `"${ROOT:?}"`) and the `rm` again.
+If `rm` stops with permission errors (a box's Go module cache is read-only), make the folder you are deleting writable and run the `rm` again: `chmod -R u+w -- "${R:?}"` (and the same for `"${ROOT:?}"`). If you kept a VM of your own, never run that on `$R`, which would change your `vm/` too: run it on each entry of `$R` that you are deleting instead.
 
 Only for the **default instance**, the link a move left and the `~/.config` config. The link goes with `rm` alone, no `-r` and no trailing slash. Use an absolute `XDG_CONFIG_HOME` as CuliBox does, and `$HOME/.config` otherwise:
 
@@ -748,7 +748,7 @@ Only for the **default instance**, the link a move left and the `~/.config` conf
     rm -f -- "${XDG:?}/culibox/config.json" "${XDG:?}/agent-box/config.json"
     rmdir "${XDG:?}/culibox" "${XDG:?}/agent-box" 2>/dev/null
 
-`rmdir` removes a folder only when it is empty; other files there are yours. For an instance started with `-config FILE`, delete that file yourself (`rm -f -- FILE`). Then each clone-mode copy folder you identified in step 1 (`rm -rf -- FOLDER`), only after step 1 is done and only a folder that is the copy of a clone profile; after this nothing remembers that a box wrote in it. For a start over the config must go too: while a `config.json` is found in the data root, the `~/.config` folders or at `-config`, `setup.sh` treats the install as already set up and does not run `culibox init`, and `culibox init` starts from that file instead of a fresh one.
+`rmdir` removes a folder only when it is empty; other files there are yours. For an instance started with `-config FILE`, delete that file yourself (`rm -f -- FILE`). Then, only after step 1 is done, and only for a folder that is the copy of a clone profile, each clone-mode copy folder you identified in step 1 (`rm -rf -- FOLDER`); after this nothing remembers that a box wrote in it. For a start over the config must go too: while a `config.json` is found in the data root, the `~/.config` folders or at `-config`, `setup.sh` treats the install as already set up and does not run `culibox init`, and `culibox init` starts from that file instead of a fresh one.
 
 **7. Remove the binaries** (removing CuliBox only; with more than one instance, only with the last):
 
