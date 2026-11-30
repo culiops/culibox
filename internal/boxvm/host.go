@@ -43,13 +43,31 @@ func MacOSMajor(ctx context.Context) int {
 
 // ColimaVersion parses `colima version` ("colima version 0.8.1 …"), "" when
 // unknown. Colima runs with cfg's pinned environment, never the daemon's own:
-// even a version query must not touch the user's ~/.colima.
+// even a version query must not touch the user's ~/.colima. ctx should carry
+// a deadline: `colima version` also asks lima.
 func ColimaVersion(ctx context.Context, cfg Config) string {
 	if cfg.Validate() != nil {
 		return ""
 	}
 	cmd := exec.CommandContext(ctx, cfg.ColimaBin, "version")
 	cmd.Env = cfg.Env(os.Environ())
+	// colima uses COLIMA_HOME only when that folder exists; otherwise it
+	// falls back to ~/.colima, creates it and asks the user's own VMs
+	// (colima config/files.go, v0.8.1 to v0.10.3). Before the VM's folder
+	// exists (a fresh init, a first box setup), ask from an empty folder of
+	// the query's own instead.
+	if _, err := os.Stat(cfg.ColimaHome()); err != nil {
+		tmp, err := os.MkdirTemp("", "culibox-colima-version-")
+		if err != nil {
+			return ""
+		}
+		defer os.RemoveAll(tmp)
+		for i, kv := range cmd.Env {
+			if strings.HasPrefix(kv, "COLIMA_HOME=") {
+				cmd.Env[i] = "COLIMA_HOME=" + tmp
+			}
+		}
+	}
 	out, err := cmd.Output()
 	if err != nil {
 		return ""
@@ -61,16 +79,51 @@ func ColimaVersion(ctx context.Context, cfg Config) string {
 	return ""
 }
 
-// VersionAtLeast compares the major.minor of a dotted version.
-func VersionAtLeast(v string, major, minor int) bool {
-	parts := strings.SplitN(v, ".", 3)
-	if len(parts) < 2 {
-		return false
+// MinColima is the oldest colima the box VM runs on (#368). colima 0.8.1
+// through 0.10.1 add their own cache folder (~/Library/Caches/colima,
+// read-only) to the VM whenever its mount list is not empty, and the folder
+// check refuses that extra mount by design, so every boxed spawn would be
+// refused. 0.10.2 stopped adding it (sourced: colima's
+// environment/vm/lima/yaml.go across v0.8.1 to v0.10.3).
+const MinColima = "0.10.2"
+
+var minColima = [3]int{0, 10, 2}
+
+// ColimaFloor reports whether colima version v is MinColima or newer. known is
+// false when v is not a readable version ("" from a failed `colima version`
+// included), so a caller can warn instead of passing it. A pre-release or
+// build suffix (-rc1, +meta) is ignored.
+func ColimaFloor(v string) (ok, known bool) {
+	n, known := parseVersion(v)
+	if !known {
+		return false, false
 	}
-	ma, err1 := strconv.Atoi(parts[0])
-	mi, err2 := strconv.Atoi(parts[1])
-	if err1 != nil || err2 != nil {
-		return false
+	for i := range n {
+		if n[i] != minColima[i] {
+			return n[i] > minColima[i], true
+		}
 	}
-	return ma > major || (ma == major && mi >= minor)
+	return true, true
+}
+
+// parseVersion reads "major.minor[.patch]" with an optional leading v; a
+// missing patch is 0.
+func parseVersion(v string) ([3]int, bool) {
+	var n [3]int
+	v = strings.TrimPrefix(strings.TrimSpace(v), "v")
+	if i := strings.IndexAny(v, "-+"); i >= 0 {
+		v = v[:i]
+	}
+	parts := strings.Split(v, ".")
+	if len(parts) < 2 || len(parts) > 3 {
+		return n, false
+	}
+	for i, p := range parts {
+		x, err := strconv.Atoi(p)
+		if err != nil || x < 0 {
+			return n, false
+		}
+		n[i] = x
+	}
+	return n, true
 }

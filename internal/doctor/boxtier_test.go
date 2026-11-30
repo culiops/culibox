@@ -21,7 +21,7 @@ import (
 )
 
 func ok() boxFacts {
-	return boxFacts{SetUp: true, MacOSMajor: 14, ColimaVer: "0.8.1", ServerArch: "arm64", ProbeRan: true, FirewallRan: true, ImageName: "culiops/agent-box:base",
+	return boxFacts{SetUp: true, MacOSMajor: 14, ColimaVer: "0.10.3", ServerArch: "arm64", ProbeRan: true, FirewallRan: true, ImageName: "culiops/agent-box:base",
 		Status: boxvm.Status{Running: true, MountType: "virtiofs", Driver: "macOS Virtualization.Framework"},
 		Image:  boximage.ImageState{Present: true, Arch: "arm64", Hash: boximage.Hash()}}
 }
@@ -111,7 +111,19 @@ func TestBoxTierRows(t *testing.T) {
 		}, Warn, "could not check"},
 		{"socket too long", func(f *boxFacts) { f.SocketErr = errors.New("the box VM socket … Set CULIBOX_HOME") }, Fail, "CULIBOX_HOME"},
 		{"stopped boxes", func(f *boxFacts) { f.Stopped = []string{"ab-box-1"} }, Warn, "ab-box-1"},
-		{"old colima", func(f *boxFacts) { f.ColimaVer = "0.6.9" }, Warn, "0.8"},
+		{"colima below the floor", func(f *boxFacts) { f.ColimaVer = "0.8.1" }, Fail, "brew upgrade colima"},
+		{"colima 0.10.1", func(f *boxFacts) { f.ColimaVer = "0.10.1" }, Fail, "0.10.2"},
+		{"colima version unreadable", func(f *boxFacts) { f.ColimaVer = "" }, Warn, "0.10.2"},
+		{"colima version garbage", func(f *boxFacts) { f.ColimaVer = "HEAD-abc" }, Warn, "0.10.2"},
+		{"colima cache folder only", func(f *boxFacts) {
+			f.ColimaVer = "0.8.1"
+			f.MountsRan = true
+			f.MountsErr = fmt.Errorf("%w (extra /Users/a/Library/Caches/colima): %w", boxvm.ErrMountsMismatch, boxvm.ErrColimaCacheMount)
+		}, Fail, "brew upgrade colima"},
+		{"colima cache folder after the upgrade", func(f *boxFacts) {
+			f.MountsRan = true
+			f.MountsErr = fmt.Errorf("%w (extra /Users/a/Library/Caches/colima): %w", boxvm.ErrMountsMismatch, boxvm.ErrColimaCacheMount)
+		}, Fail, "colima is now 0.10.3, so run `culibox box setup -recreate`"},
 	}
 	for _, c := range cases {
 		f := ok()
@@ -984,5 +996,38 @@ func TestNoConfigTokenRow(t *testing.T) {
 	warn := Result{Warn, "boxed claude token", "agent(s) x: …"}
 	if got := noConfigTokenRow(config.Source{Default: true}, warn); got != warn {
 		t.Fatalf("only the no-agent PASS is reworded: %+v", got)
+	}
+}
+
+// Below the floor, a set-up VM also needs the recreate (an upgraded colima
+// may not start it); a VM not set up yet only needs the upgrade (#368).
+func TestBoxTierColimaFloorAdvice(t *testing.T) {
+	f := ok()
+	f.ColimaVer = "0.8.1"
+	if d := detail(boxTierResults("darwin", f, tokenOK)); !strings.Contains(d, "box setup -recreate") {
+		t.Fatalf("set-up VM: want the recreate step:\n%s", d)
+	}
+	f = ok()
+	f.ColimaVer, f.SetUp, f.RunningKnown = "0.8.1", false, true
+	rs := boxTierResults("darwin", f, tokenOK)
+	if worst(rs) != Fail || !strings.Contains(detail(rs), "brew upgrade colima") || strings.Contains(detail(rs), "-recreate") {
+		t.Fatalf("no VM yet: want the upgrade only:\n%s", detail(rs))
+	}
+	f = ok()
+	if d := detail(boxTierResults("darwin", f, tokenOK)); strings.Contains(d, "brew upgrade colima") {
+		t.Fatalf("0.10.3 must not ask for an upgrade:\n%s", d)
+	}
+}
+
+// The cache-folder mismatch must not send the user to `box share apply`,
+// which writes the same list and loops (#368).
+func TestBoxTierCacheFolderDoesNotAdviseShareApply(t *testing.T) {
+	f := ok()
+	f.MountsRan = true
+	f.MountsErr = fmt.Errorf("%w (extra /Users/a/Library/Caches/colima): %w", boxvm.ErrMountsMismatch, boxvm.ErrColimaCacheMount)
+	for _, r := range boxTierResults("darwin", f, tokenOK) {
+		if r.Check == "box VM folders" && strings.Contains(r.Detail, "share apply") {
+			t.Fatalf("advises share apply: %+v", r)
+		}
 	}
 }

@@ -40,7 +40,8 @@ type fakeColima struct {
 	hangSSH  string
 	onSSH    func() // called on each ssh (lets a test order it against docker calls)
 	calls    []string
-	failStop bool // stop fails and the VM keeps running
+	failStop bool  // stop fails and the VM keeps running
+	startErr error // start fails with this (the VM stays stopped)
 	// fixedMounts is what the guest lists after a folder-mode remount
 	// (`ssh … sh -c …`); remounts counts those calls.
 	fixedMounts string
@@ -97,6 +98,9 @@ func (f *fakeColima) Run(ctx context.Context, _ []string, _ string, args ...stri
 		}
 		return f.rules, nil
 	case "start":
+		if f.startErr != nil {
+			return "", f.startErr
+		}
 		f.running = true
 	case "stop":
 		if f.failStop {
@@ -837,6 +841,39 @@ func TestPrepareNotSetUpIsUnavailable(t *testing.T) {
 	}
 	if fc.called("start") {
 		t.Fatal("a VM that is not set up must not be started")
+	}
+}
+
+// colima before 0.10.2 adds its cache folder: the spawn is refused (the check
+// stays strict) with the upgrade advice, not "run culibox doctor" (#368).
+func TestPrepareNamesTheColimaCacheFolder(t *testing.T) {
+	l, fc, d := darwinLayer(t, false)
+	d.set(t, "image", "arm64|"+boximage.Hash()+"\n")
+	fc.mounts += "cache " + filepath.Join(l.vm.Config().Home, "Library", "Caches", "colima") + " virtiofs ro,relatime 0 0\n"
+	err := l.prepare(context.Background())
+	if !errors.Is(err, box.ErrBoxUnavailable) || !errors.Is(err, boxvm.ErrColimaCacheMount) {
+		t.Fatalf("want an unavailable box naming the colima cache folder: %v", err)
+	}
+	if !strings.Contains(err.Error(), "brew upgrade colima") || strings.Contains(err.Error(), "culibox doctor") {
+		t.Fatalf("want the upgrade advice only: %v", err)
+	}
+}
+
+// A failed start reaches the browser as CuliBox's own sentence; colima's
+// lines stay in the log (#235). The disk-shrink refusal names its fix (#368).
+func TestPrepareStartFailureKeepsColimaOutputOutOfTheError(t *testing.T) {
+	raw := `colima start: exit status 1: level=fatal msg="hostagent /Users/a/secret-path failed"`
+	l, fc, _ := darwinLayer(t, false)
+	fc.startErr = errors.New(raw)
+	err := l.prepare(context.Background())
+	if !errors.Is(err, box.ErrBoxUnavailable) || strings.Contains(err.Error(), "secret-path") || !strings.Contains(err.Error(), "box status") {
+		t.Fatalf("want a plain unavailable error: %v", err)
+	}
+	l, fc, _ = darwinLayer(t, false)
+	fc.startErr = fmt.Errorf("%s: %w", raw, boxvm.ErrVMDiskShrink)
+	err = l.prepare(context.Background())
+	if !errors.Is(err, boxvm.ErrVMDiskShrink) || strings.Contains(err.Error(), "secret-path") || !strings.Contains(err.Error(), "-recreate") {
+		t.Fatalf("want the disk-shrink advice only: %v", err)
 	}
 }
 

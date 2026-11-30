@@ -32,6 +32,12 @@ type fakeInit struct {
 	stampErr error
 	pingErr  error // what the Docker daemon probe answers
 	pinged   int   // how many times it was asked
+	// colimaVer is what `colima version` reports ("" = the default 0.10.3; set
+	// noColimaVer for no answer); `brew upgrade colima` changes it to upgradeTo.
+	colimaVer   string
+	noColimaVer bool
+	upgradeTo   string
+	verAsked    int
 }
 
 func (f *fakeInit) deps(goos string) initDeps {
@@ -58,7 +64,20 @@ func (f *fakeInit) deps(goos string) initDeps {
 			if n, ok := f.install[strings.Join(call, " ")]; ok {
 				f.have[n] = true
 			}
+			if strings.Join(call, " ") == "brew upgrade colima" && f.upgradeTo != "" {
+				f.colimaVer = f.upgradeTo
+			}
 			return nil
+		},
+		colimaVersion: func(config.Config) string {
+			f.verAsked++
+			if f.noColimaVer {
+				return ""
+			}
+			if f.colimaVer == "" {
+				return "0.10.3"
+			}
+			return f.colimaVer
 		},
 		macOSMajor: func() int { return 14 },
 		osRelease:  func() string { return "" },
@@ -267,6 +286,64 @@ func TestDepsDarwinAllPresent(t *testing.T) {
 	if len(f.runs) != 0 {
 		t.Fatalf("run called: %v", f.runs)
 	}
+}
+
+// colima below the floor (#368): step 1 offers `brew upgrade colima` the way it
+// offers installs, and stops on a no, a failed upgrade or one that did not
+// reach the floor. An unreadable version is said, not passed silently.
+func TestDepsDarwinColimaFloor(t *testing.T) {
+	all := allHave("brew", "abduco", "docker", "colima", "claude")
+	t.Run("upgrade yes", func(t *testing.T) {
+		f := &fakeInit{have: all, colimaVer: "0.8.1", upgradeTo: "0.10.3"}
+		ok, out := depsRun(t, f, "darwin", "y\n", config.Config{})
+		if !ok || len(f.runs) != 1 || strings.Join(f.runs[0], " ") != "brew upgrade colima" {
+			t.Fatalf("ok=%v runs=%v out=%q", ok, f.runs, out)
+		}
+		if !strings.Contains(out, "0.8.1") || !strings.Contains(out, "0.10.2") {
+			t.Fatalf("the question must name both versions: %q", out)
+		}
+	})
+	t.Run("upgrade no", func(t *testing.T) {
+		f := &fakeInit{have: all, colimaVer: "0.10.1"}
+		ok, out := depsRun(t, f, "darwin", "n\n", config.Config{})
+		if ok || len(f.runs) != 0 || !strings.Contains(out, "stopped") || !strings.Contains(out, "brew upgrade colima") {
+			t.Fatalf("ok=%v runs=%v out=%q", ok, f.runs, out)
+		}
+	})
+	t.Run("upgrade fails", func(t *testing.T) {
+		f := &fakeInit{have: all, colimaVer: "0.8.1", runErr: errors.New("exit status 1")}
+		ok, out := depsRun(t, f, "darwin", "y\n", config.Config{})
+		if ok || !strings.Contains(out, "stopped") {
+			t.Fatalf("ok=%v out=%q", ok, out)
+		}
+	})
+	t.Run("upgrade still too old", func(t *testing.T) {
+		f := &fakeInit{have: all, colimaVer: "0.8.1", upgradeTo: "0.9.0"}
+		ok, out := depsRun(t, f, "darwin", "y\n", config.Config{})
+		if ok || !strings.Contains(out, "0.9.0") {
+			t.Fatalf("ok=%v out=%q", ok, out)
+		}
+	})
+	t.Run("unreadable", func(t *testing.T) {
+		f := &fakeInit{have: all, noColimaVer: true}
+		ok, out := depsRun(t, f, "darwin", "", config.Config{})
+		if !ok || len(f.runs) != 0 || !strings.Contains(out, "0.10.2") {
+			t.Fatalf("ok=%v runs=%v out=%q", ok, f.runs, out)
+		}
+	})
+	t.Run("new enough", func(t *testing.T) {
+		f := &fakeInit{have: all, colimaVer: "0.10.2"}
+		ok, out := depsRun(t, f, "darwin", "", config.Config{})
+		if !ok || len(f.runs) != 0 || f.verAsked != 1 {
+			t.Fatalf("ok=%v runs=%v asked=%d out=%q", ok, f.runs, f.verAsked, out)
+		}
+	})
+	t.Run("linux never asks", func(t *testing.T) {
+		f := &fakeInit{have: allHave("abduco", "docker", "claude"), colimaVer: "0.8.1"}
+		if ok, out := depsRun(t, f, "linux", "", config.Config{}); !ok || f.verAsked != 0 {
+			t.Fatalf("ok=%v asked=%d out=%q", ok, f.verAsked, out)
+		}
+	})
 }
 
 func TestDepsDarwinMissingColimaYes(t *testing.T) {

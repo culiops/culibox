@@ -181,7 +181,15 @@ context and never edits `~/.ssh/config`.
   (see [What `culibox init` does](#what-culibox-init-does), step 6). To do it by hand, or to
   change the token later, paste a `claude setup-token` token on the account's
   row in Settings → Agent accounts; it needs no `secret_sources` entry.
-- Requirements: macOS 13+, Apple Silicon (Intel Macs untested), colima 0.8+.
+- Requirements: macOS 13+, Apple Silicon (Intel Macs untested), colima 0.10.2+.
+  colima 0.8.1 through 0.10.1 add their own cache folder to the VM, which the
+  box VM folder check refuses, so every boxed spawn would be refused. `init`
+  offers `brew upgrade colima`; `doctor` and `box setup` refuse an older one.
+- After `brew upgrade colima`, run `culibox box setup -recreate` if the VM was
+  set up with the older colima (`-recreate -force` when the VM no longer
+  starts, since no box can run in it). colima 0.10.3 with lima 2.3.0 refused to start a
+  VM made by colima 0.8.1 ("disk shrinking is not supported"; measured on a Mac,
+  2026-11-25). CuliBox names that error and the recreate when a start fails with it.
 - Not yet tested: company VPN/split-DNS from inside a box.
 - File-heavy work (`npm install`, large builds) is slower boxed than on the host
   tier: the workspace crosses a VM file share (virtiofs).

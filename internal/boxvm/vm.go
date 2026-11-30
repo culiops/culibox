@@ -35,9 +35,55 @@ func (ExecRunner) Run(ctx context.Context, env []string, bin string, args ...str
 	cmd.WaitDelay = 5 * time.Second
 	out, err := cmd.CombinedOutput()
 	if err != nil {
-		return string(out), fmt.Errorf("%s %s: %w: %s", filepath.Base(bin), args[0], err, firstLine(string(out)))
+		err = fmt.Errorf("%s %s: %w: %s", filepath.Base(bin), args[0], err, colimaErrLines(string(out)))
+		if strings.Contains(string(out), diskShrinkMsg) {
+			err = fmt.Errorf("%w: %w", err, ErrVMDiskShrink)
+		}
+		return string(out), err
 	}
 	return string(out), nil
+}
+
+// ErrStartFailed wraps a colima start that failed on a spawn. The wrapped
+// error holds colima's own lines, which belong in the log and the CLI; the
+// browser gets a CuliBox sentence instead (#235, #368).
+var ErrStartFailed = errors.New("starting the box VM")
+
+// diskShrinkMsg is what lima says when the disk size colima passes is smaller
+// than the VM's (measured on a Mac, colima 0.10.3 with lima 2.3.0, starting a
+// VM colima 0.8.1 made: "Resize instance ...'s disk from 100GiB to 0B").
+const diskShrinkMsg = "disk shrinking is not supported"
+
+// ErrVMDiskShrink is a colima start that lima refused because it would shrink
+// the VM's disk. Every later start fails the same way, so the advice is the
+// recreate (#368).
+var ErrVMDiskShrink = errors.New("this colima cannot start the box VM an older colima made (it asks to shrink the VM's disk); " +
+	"run `culibox box setup -recreate -force` (the VM cannot start, so no box runs in it; this deletes the VM's images and cache, not box homes)")
+
+// colimaErrLines is the reason to show for a failed colima command: its
+// fatal and error lines (logrus text "level=fatal|error" or the terminal form
+// "FATA[...]"/"ERRO[...]"), at most three, each cut to 300 bytes; else the
+// first line. colima prints "starting colima" first and the real error last,
+// so the first line alone said nothing (#368).
+func colimaErrLines(s string) string {
+	var picked []string
+	for _, l := range strings.Split(s, "\n") {
+		l = strings.TrimSpace(l)
+		if strings.Contains(l, "level=fatal") || strings.Contains(l, "level=error") ||
+			strings.HasPrefix(l, "FATA[") || strings.HasPrefix(l, "ERRO[") {
+			if len(l) > 300 {
+				l = strings.ToValidUTF8(l[:300], "")
+			}
+			picked = append(picked, l)
+			if len(picked) == 3 {
+				break
+			}
+		}
+	}
+	if len(picked) == 0 {
+		return firstLine(s)
+	}
+	return strings.Join(picked, "; ")
 }
 
 func firstLine(s string) string {
@@ -320,7 +366,7 @@ func (v *VM) EnsureRunning(ctx context.Context) (started bool, err error) {
 	select {
 	case err := <-done:
 		if err != nil {
-			return false, fmt.Errorf("starting the box VM: %w", err)
+			return false, fmt.Errorf("%w: %w", ErrStartFailed, err)
 		}
 		return v.claimReconcile(), nil
 	case <-ctx.Done():

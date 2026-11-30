@@ -381,3 +381,56 @@ func TestRemountScriptRunsInARealShell(t *testing.T) {
 		}
 	}
 }
+
+// colima before 0.10.2 adds its own cache folder (#368). The check stays
+// strict; only the error says why and what fixes it.
+func TestColimaCacheOnlyExtraIsNamed(t *testing.T) {
+	cacheLine := func(v *VM) string {
+		return "m " + filepath.Join(v.Config().Home, "Library", "Caches", "colima") + " virtiofs ro,relatime 0 0\n"
+	}
+	for name, c := range map[string]struct {
+		tweak     func(*VM, *guestRunner)
+		cacheOnly bool
+	}{
+		"cache only": {func(v *VM, g *guestRunner) { g.extra = cacheLine(v) }, true},
+		"cache and another extra": {func(v *VM, g *guestRunner) {
+			g.extra = cacheLine(v) + "m /Users/x virtiofs rw 0 0\n"
+		}, false},
+		"cache and a wrong mode": {func(v *VM, g *guestRunner) {
+			g.extra = cacheLine(v)
+			g.table["/Users/a/docs"] = "rw"
+		}, false},
+		"another extra only": {func(v *VM, g *guestRunner) { g.extra = "m /Users/x virtiofs rw 0 0\n" }, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			v, g := reconcileVM(t, newShares, nil)
+			c.tweak(v, g)
+			for _, check := range []func(context.Context) error{v.VerifyMounts, v.ReconcileMounts} {
+				err := check(context.Background())
+				if !errors.Is(err, ErrMountsMismatch) {
+					t.Fatalf("the check must stay strict: err = %v", err)
+				}
+				if got := errors.Is(err, ErrColimaCacheMount); got != c.cacheOnly {
+					t.Fatalf("ErrColimaCacheMount = %v, want %v (err = %v)", got, c.cacheOnly, err)
+				}
+				if c.cacheOnly && (!strings.Contains(err.Error(), MinColima) || strings.Contains(err.Error(), "share apply")) {
+					t.Fatalf("the message must name the upgrade, not share apply: %v", err)
+				}
+			}
+			if len(g.remounts) != 0 {
+				t.Fatalf("remounted: %v", g.remounts)
+			}
+		})
+	}
+}
+
+// colima's cache dir follows XDG_CACHE_HOME (and COLIMA_CACHE_HOME), so the
+// named advice must follow it too (#368 review).
+func TestColimaCacheOnlyFollowsXDGCacheHome(t *testing.T) {
+	t.Setenv("XDG_CACHE_HOME", "/Users/a/.cache")
+	v, g := reconcileVM(t, newShares, nil)
+	g.extra = "m /Users/a/.cache/colima virtiofs ro,relatime 0 0\n"
+	if err := v.VerifyMounts(context.Background()); !errors.Is(err, ErrColimaCacheMount) {
+		t.Fatalf("err = %v", err)
+	}
+}

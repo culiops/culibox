@@ -272,6 +272,10 @@ func applyErrorText(step string, err error) string {
 		return boxvm.ErrStartTimeout.Error()
 	case errors.Is(err, boxvm.ErrNeedsRecreate):
 		return boxvm.ErrNeedsRecreate.Error()
+	case errors.Is(err, boxvm.ErrVMDiskShrink): // #368: CuliBox's own sentences, safe for the browser
+		return boxvm.ErrVMDiskShrink.Error()
+	case errors.Is(err, boxvm.ErrColimaCacheMount):
+		return boxvm.ErrColimaCacheMount.Error()
 	}
 	switch step {
 	case "stop":
