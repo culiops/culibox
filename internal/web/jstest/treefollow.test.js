@@ -1,7 +1,7 @@
 "use strict";
 const test = require("node:test");
 const assert = require("node:assert");
-const { treeFollowTarget, rootableCwd, insideAnyRoot } = require("../static/filetree.js");
+const { treeFollowTarget, rootableCwd, insideAnyRoot, treeCwd } = require("../static/filetree.js");
 
 // Every case passes HOME explicitly. treeFollowTarget also reads window.HOME_DIR
 // when the argument is omitted (the shortPath/relativeTo convention in
@@ -192,4 +192,49 @@ test("with no argument the page's window.WORKSPACE_ROOTS and HOME_DIR decide; ho
   } finally {
     if (had) Object.defineProperty(globalThis, "window", had); else delete globalThis.window;
   }
+});
+
+// Mac run 2026-11-30: a session in /tmp/w on macOS (/tmp is a link to /private/tmp). The Start stored the
+// root resolved, /private/tmp/w, while the session's cwd stays the folder as typed, so the textual check
+// refused the session's own root and the Files dock said "can't be browsed here". The server now also sends the cwd
+// resolved (cwd_resolved, only when it differs), and the check compares that spelling with the resolved roots, the
+// comparison /api/fs/list makes.
+const LINKED = ["/Users/user", "/private/tmp/w"];
+const lterm = (id, cwd, cwdResolved) => ({ kind: "terminal", id, cwd, cwdResolved });
+
+test("a session typed through a link roots at its resolved folder when only that spelling is a root", () => {
+  assert.strictEqual(rootableCwd("/tmp/w", LINKED), false, "the typed spelling alone matches no root");
+  assert.strictEqual(rootableCwd("/tmp/w", LINKED, "/private/tmp/w"), true);
+  assert.strictEqual(treeCwd("/tmp/w", LINKED, "/private/tmp/w"), "/private/tmp/w");
+  assert.strictEqual(treeCwd("/tmp/w/sub", LINKED, "/private/tmp/w/sub"), "/private/tmp/w/sub");
+  assert.deepStrictEqual(treeFollowTarget(lterm("s1", "/tmp/w", "/private/tmp/w"), LINKED),
+    { root: "/private/tmp/w", key: "sess:s1" });
+});
+
+test("the typed spelling stays the root whenever it already reads inside a root", () => {
+  // A home reached through a link: the page holds both spellings of home (WORKSPACE_ROOTS + HOME_DIR).
+  const roots = ["/data/u", "/home/u"];
+  assert.strictEqual(treeCwd("/home/u/repo", roots, "/data/u/repo"), "/home/u/repo");
+  assert.deepStrictEqual(treeFollowTarget(lterm("s1", "/home/u/repo", "/data/u/repo"), roots), { root: "/home/u/repo", key: "sess:s1" });
+  // No resolved spelling (no link, or an older server): exactly the old answer.
+  assert.strictEqual(treeCwd("/srv/code/api", ROOTS, ""), "/srv/code/api");
+  assert.strictEqual(treeCwd("/srv/code/api", ROOTS, undefined), "/srv/code/api");
+  assert.strictEqual(treeCwd("/opt/x", ROOTS, undefined), "");
+});
+
+test("a folder that matches no root in either spelling is still refused, and an unknown cwd still holds", () => {
+  assert.strictEqual(rootableCwd("/tmp/other", LINKED, "/private/tmp/other"), false);
+  assert.strictEqual(treeFollowTarget(lterm("s1", "/tmp/other", "/private/tmp/other"), LINKED), null);
+  assert.strictEqual(treeCwd("/tmp/w", LINKED, "private/tmp/w"), "", "a relative spelling is never a root");
+  assert.strictEqual(treeCwd("", LINKED, "/private/tmp/w"), "", "cwd not known yet: hold");
+  assert.strictEqual(treeFollowTarget(lterm("s1", "", "/private/tmp/w"), LINKED), null);
+  // Whole components on the resolved side too.
+  assert.strictEqual(treeCwd("/tmp/w2", LINKED, "/private/tmp/w2"), "");
+});
+
+test("an agent worktree still wins over the session's own folder", () => {
+  const wt = { kind: "terminal", id: "s1", cwd: "/tmp/w", cwdResolved: "/private/tmp/w",
+    agentCwd: "/private/tmp/w/.claude/worktrees/w" };
+  assert.deepStrictEqual(treeFollowTarget(wt, LINKED),
+    { root: "/private/tmp/w/.claude/worktrees/w", key: "sess:s1@/private/tmp/w/.claude/worktrees/w" });
 });

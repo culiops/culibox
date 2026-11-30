@@ -321,12 +321,14 @@ function drawerRootTree(sessionId, explicit) {
   // A cwd /api/fs/list refuses (outside $HOME) is never a root: the tree would
   // be replaced by one "forbidden" line, and the mobile Files screen shares it.
   // Such a session leaves the tree where it is, the same as syncFocusedTree.
+  // treeCwd: the record's cwd, or its resolved spelling when only that is a root.
+  const rec = s ? treeCwd(s.cwd, undefined, s.cwd_resolved) : "";
   if (explicit) {
-    const cwd = (live && live.root) || (s && s.cwd) || "";
+    const cwd = (live && live.root) || rec;
     if (cwd && rootableCwd(cwd)) { syncTreeToRoot(cwd).catch(() => {}); return; }
   }
   if (live) { syncTreeToRoot(live.root, live.key).catch(() => {}); return; }
-  if (s && s.cwd && rootableCwd(s.cwd)) { syncTreeToRoot(s.cwd).catch(() => {}); return; }
+  if (rec) { syncTreeToRoot(rec).catch(() => {}); return; }
   syncFocusedTree();
 }
 
@@ -7714,7 +7716,7 @@ function runSessionAction(action, s) {
       // The agent's live worktree when it entered one, as drawerRootTree does.
       const t = terminalTabFor(s.id);
       const live = t ? treeFollowTarget(t) : null;
-      const root = (live && live.root) || s.cwd;
+      const root = (live && live.root) || treeCwd(s.cwd, undefined, s.cwd_resolved);
       if (root && rootableCwd(root)) syncTreeToRoot(root).catch(() => {});
       setMobileScreen("files");
     },

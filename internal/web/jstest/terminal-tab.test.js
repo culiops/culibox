@@ -999,7 +999,7 @@ test("desktop.css frames the terminal edge to edge: graphite cell, kit padding, 
 // Every URL a terminal can open goes to openAgentLink (linkgate.js), the regex provider and the OSC 8 handler alike. Built through
 // the real constructor with xterm stubbed, so the two call sites are the ones the browser runs.
 const { TerminalTab } = require("../static/terminal-tab.js");
-function linkTab(name) {
+function linkTab(name, sessions) {
   const element = () => ({
     className: "", clientWidth: 0, clientHeight: 0, firstChild: null,
     append() {}, insertBefore() {}, remove() {}, closest: () => null, querySelector: () => null,
@@ -1011,7 +1011,7 @@ function linkTab(name) {
   global.window = { innerWidth: 1200, open: (...a) => seen.opened.push(a) };
   global.location = { protocol: "http:", host: "h", hostname: "h" };
   global.WebSocket = class { constructor(url) { this.url = url; } close() {} };
-  global.api = () => Promise.resolve([]);
+  global.api = () => Promise.resolve(sessions || []);
   global.document = { createElement: element, hasFocus: () => true, activeElement: textarea, visibilityState: "visible", addEventListener() {}, removeEventListener() {} };
   global.Terminal = class {
     constructor(opts) { seen.opts = opts; this.modes = { mouseTrackingMode: "any" }; this.parser = { registerOscHandler() {} }; this.textarea = textarea; this.rows = 24; this.cols = 80; }
@@ -1075,4 +1075,24 @@ test("without the link gate loaded a terminal link opens nothing and throws noth
     assert.strictEqual(await openTerminalUrl("https://example.com/a", "s"), false);
     assert.deepStrictEqual(opened, []);
   } finally { delete global.window; }
+});
+
+// Mac run 2026-11-30: the tab keeps the session's cwd_resolved beside its cwd, so treeFollowTarget can match a folder
+// typed through a link (macOS /tmp) with the workspace roots, which are stored resolved (filetree.js treeCwd).
+test("the session's cwd_resolved rides on the tab beside its cwd", async () => {
+  const r = linkTab("w", [{ id: "s1", cwd: "/tmp/w", cwd_resolved: "/private/tmp/w", runtime: "host" }]);
+  try {
+    await new Promise((res) => setImmediate(res));
+    assert.strictEqual(r.tab.cwd, "/tmp/w");
+    assert.strictEqual(r.tab.cwdResolved, "/private/tmp/w");
+  } finally { r.cleanup(); }
+});
+
+test("a session with no link in its folder leaves cwdResolved empty", async () => {
+  const r = linkTab("w", [{ id: "s1", cwd: "/home/u/w", runtime: "host" }]);
+  try {
+    await new Promise((res) => setImmediate(res));
+    assert.strictEqual(r.tab.cwd, "/home/u/w");
+    assert.strictEqual(r.tab.cwdResolved, "");
+  } finally { r.cleanup(); }
 });
