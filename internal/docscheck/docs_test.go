@@ -177,12 +177,13 @@ func TestNoEmDash(t *testing.T) {
 // on its line, which GitHub renders as a player) or docs/images/hero.png.
 var heroVideo = regexp.MustCompile(`(?m)^https://github\.com/user-attachments/assets/[0-9a-f-]{36}$`)
 
-// heroAt returns where the README's hero starts, or -1 when it has none.
+// heroAt returns where the README's hero starts (the first video or PNG), or -1 when it has none.
 func heroAt(r string) int {
-	if loc := heroVideo.FindStringIndex(r); loc != nil {
-		return loc[0]
+	at := strings.Index(r, "docs/images/hero.png")
+	if loc := heroVideo.FindStringIndex(r); loc != nil && (at < 0 || loc[0] < at) {
+		at = loc[0]
 	}
-	return strings.Index(r, "docs/images/hero.png")
+	return at
 }
 
 // A README hero must exist. When it is docs/images/hero.png, the file must exist, be a PNG and have
