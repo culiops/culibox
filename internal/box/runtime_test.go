@@ -1,9 +1,12 @@
 package box
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"log"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -72,6 +75,29 @@ func TestRuntimeIsDetectedAgainOnceTheDaemonAnswers(t *testing.T) {
 	}
 	if f.runtimeProbes() != n {
 		t.Fatalf("a settled runtime was probed again (%d -> %d)", n, f.runtimeProbes())
+	}
+}
+
+// New never logs the failed boot probe itself (#385): one-shot commands (init,
+// box, clone) build a Manager only to ask questions, and a raw Go log line
+// there is noise. The caller that keeps the Manager (serve) reads the error
+// from BootRuntimeErr and logs it.
+func TestNewLeavesTheBootProbeNoteToTheCaller(t *testing.T) {
+	var logs bytes.Buffer
+	log.SetOutput(&logs)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	f := newFake()
+	f.setDaemon(true, errDaemonDown)
+	m := newRuntimeManager(t, f)
+	if logs.Len() != 0 {
+		t.Fatalf("New logged: %q", logs.String())
+	}
+	if err := m.BootRuntimeErr(); !errors.Is(err, ErrDockerNotRunning) {
+		t.Fatalf("BootRuntimeErr() = %v, want the probe's error", err)
+	}
+	f.setDaemon(true, nil)
+	if m := newRuntimeManager(t, f); m.BootRuntimeErr() != nil {
+		t.Fatalf("a probe that answered: BootRuntimeErr() = %v", m.BootRuntimeErr())
 	}
 }
 

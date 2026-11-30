@@ -553,6 +553,9 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 		}
 	} else {
 		layer, boxes = l, l.boxes
+		if note := l.bootRuntimeNote(); note != "" {
+			log.Print(note)
+		}
 		// The keep pass writes box_kept/box_kept_held rows, from the first
 		// boot pass on.
 		l.setAudit(storeAudit.RecordCred)

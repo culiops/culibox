@@ -404,6 +404,9 @@ type Manager struct {
 	rtKnown bool
 	rtProbe chan struct{}
 	rtTried time.Time
+	// bootRtErr is why New's probe could not read docker's runtimes (nil when
+	// it could). Set once in New, read-only after.
+	bootRtErr error
 
 	// opMu serializes start/stop of boxes against each other. mu guards only the
 	// maps below and is never held across a docker call.
@@ -549,10 +552,16 @@ func New(opts Options) (*Manager, error) {
 			m.runtime = runtimeSysbox
 		}
 	} else {
-		log.Printf("box: could not read docker's runtimes (%v); they are read again before the first box is created", err)
+		m.bootRtErr = err // logged by serve, not here (BootRuntimeErr)
 	}
 	return m, nil
 }
+
+// BootRuntimeErr is why New could not read docker's runtimes, nil when it
+// could. New does not log it: a one-shot command (init, box, clone) builds a
+// Manager only to ask questions, and a raw log line there is noise (#385).
+// serve, which keeps the Manager, logs it.
+func (m *Manager) BootRuntimeErr() error { return m.bootRtErr }
 
 // SetEgress configures the egress fence: for every box when EgressAll is set,
 // otherwise for bound boxes only. Call it once at boot, before Reconcile and
