@@ -434,6 +434,15 @@ func (l *boxLayer) prepare(ctx context.Context) error {
 			return fmt.Errorf("%w: the box VM did not answer within %s; check `culibox box status`",
 				box.ErrBoxUnavailable, prepareVMTimeout)
 		}
+		if errors.Is(err, boxvm.ErrStartFailed) {
+			// colima's own lines go to the log only; the browser gets a CuliBox
+			// sentence (#235). The disk-shrink refusal names its fix (#368).
+			log.Printf("box VM: %v", err)
+			if errors.Is(err, boxvm.ErrVMDiskShrink) {
+				return fmt.Errorf("%w: %w", box.ErrBoxUnavailable, boxvm.ErrVMDiskShrink)
+			}
+			return fmt.Errorf("%w: the box VM did not start (CuliBox's log has colima's reason); check `culibox box status` and `culibox doctor`", box.ErrBoxUnavailable)
+		}
 		return fmt.Errorf("%w: %v", box.ErrBoxUnavailable, err)
 	}
 	if started {
@@ -448,7 +457,8 @@ func (l *boxLayer) prepare(ctx context.Context) error {
 		if errors.Is(err, boxvm.ErrColimaCacheMount) {
 			// The error carries its own fix (upgrade colima, recreate); doctor
 			// would only repeat it (#368).
-			return fmt.Errorf("%w: %w", box.ErrBoxUnavailable, err)
+			log.Printf("box VM folders: %v", err)
+			return fmt.Errorf("%w: %w", box.ErrBoxUnavailable, boxvm.ErrColimaCacheMount)
 		}
 		if err != nil {
 			return fmt.Errorf("%w: the box VM's folders do not match its folder list (%v); run `culibox doctor`", box.ErrBoxUnavailable, err)

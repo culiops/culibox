@@ -35,7 +35,12 @@ var pathEscapes = map[string]int{
 	// colima before 0.10.2 mounts its cache folder (~/Library/Caches/colima) in
 	// the box VM; it is named only to recognise that extra mount and explain it
 	// (#368). Never read, written or shared.
-	"internal/boxvm/apply.go literal Library": 1,
+	"internal/boxvm/apply.go literal Library":    1,
+	"internal/boxvm/apply.go env HOME":           1, // the home as colima sees it, to match that mount
+	"internal/boxvm/apply.go env XDG_CACHE_HOME": 1, // colima's cache dir rule, to match that mount
+	// `colima version` before the VM's folder exists: colima would fall back to
+	// the user's ~/.colima, so it runs in an empty temp folder, removed after (#368).
+	"internal/boxvm/host.go os.MkdirTemp(\"\")": 1,
 	// Locating the data root itself, and the ~/.config fallback for the config file.
 	"internal/config/resolve.go literal .local":  1, // DefaultRoots; ResolvedDataDir goes through it
 	"internal/config/resolve.go literal .config": 1,

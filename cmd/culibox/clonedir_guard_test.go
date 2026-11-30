@@ -27,6 +27,7 @@ var removeAllSites = map[string]int{
 	"internal/box/keptview.go":            2, // the user's forget of a kept folder: one validated kept name (or its numbered clash copy) under boxstate/.kept/<key>/home or clash/<box>, removed from a parent reached one descriptor at a time, never through a link (two calls: the retry after the chmod walk)
 	"internal/clone/create.go":            1, // the temp dir a new clone is built in, before it is renamed into place
 	"internal/doctor/doctor.go":           1, // doctor's throwaway probe dir
+	"internal/boxvm/host.go":              1, // the os.MkdirTemp folder a `colima version` query ran in, made by that call (#368)
 	"internal/upgradebackup/copy.go":      1, // a leftover backups/.tmp-* dir, through an os.Root on the data root: only upgrade-backup copies of small files, never a clone dir (clone-dirs is copied as a file)
 	"internal/upgradebackup/retention.go": 1, // a pruned backups/<name> dir by retention, through an os.Root on the data root; the dir holds copies, never a clone dir
 	"internal/secretstore/store.go":       1, // the secret store's own dir

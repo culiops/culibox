@@ -423,3 +423,14 @@ func TestColimaCacheOnlyExtraIsNamed(t *testing.T) {
 		})
 	}
 }
+
+// colima's cache dir follows XDG_CACHE_HOME (and COLIMA_CACHE_HOME), so the
+// named advice must follow it too (#368 review).
+func TestColimaCacheOnlyFollowsXDGCacheHome(t *testing.T) {
+	t.Setenv("XDG_CACHE_HOME", "/Users/a/.cache")
+	v, g := reconcileVM(t, newShares, nil)
+	g.extra = "m /Users/a/.cache/colima virtiofs ro,relatime 0 0\n"
+	if err := v.VerifyMounts(context.Background()); !errors.Is(err, ErrColimaCacheMount) {
+		t.Fatalf("err = %v", err)
+	}
+}

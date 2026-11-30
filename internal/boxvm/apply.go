@@ -286,11 +286,27 @@ func (d mountDiff) err() error {
 	return fmt.Errorf("%w: %s", ErrMountsMismatch, strings.Join(p, "; "))
 }
 
-// colimaCacheDir is the folder colima before MinColima mounts read-only:
-// its config.CacheDir(), os.UserCacheDir()/colima, which on macOS is
-// ~/Library/Caches/colima (measured on a Mac with colima 0.8.1).
-func (c Config) colimaCacheDir() string {
-	return filepath.Join(c.Home, "Library", "Caches", "colima")
+// colimaCacheDirs are the folders colima before MinColima may mount
+// read-only as its cache: its config.CacheDir(), which is $COLIMA_CACHE_HOME,
+// else $XDG_CACHE_HOME/colima, else os.UserCacheDir()/colima, on macOS
+// ~/Library/Caches/colima (sourced: colima config/files.go; measured on a Mac
+// with colima 0.8.1). colima reads them from the environment CuliBox passes
+// through (Config.Env keeps them), and mounts the home as $HOME gives it, so
+// the unresolved home counts as well as the resolved one.
+func (c Config) colimaCacheDirs() []string {
+	var out []string
+	if d := os.Getenv("COLIMA_CACHE_HOME"); d != "" {
+		out = append(out, d)
+	}
+	if d := os.Getenv("XDG_CACHE_HOME"); d != "" {
+		out = append(out, filepath.Join(d, "colima"))
+	}
+	for _, h := range []string{c.Home, os.Getenv("HOME")} {
+		if h != "" {
+			out = append(out, filepath.Join(h, "Library", "Caches", "colima"))
+		}
+	}
+	return out
 }
 
 func (v *VM) diffMounts(ctx context.Context) (mountDiff, error) {
@@ -326,13 +342,15 @@ func (v *VM) diffMounts(ctx context.Context) (mountDiff, error) {
 			d.modeOnly = append(d.modeOnly, m)
 		}
 	}
-	cache, cacheExtra := cfg.colimaCacheDir(), false
+	caches, cacheExtra := cfg.colimaCacheDirs(), false
 	for p := range got {
 		if !seen[p] {
 			d.problems = append(d.problems, "extra "+p)
 			d.other = true
-			if p == cache || (cfg.Fold && strings.EqualFold(p, cache)) {
-				cacheExtra = true
+			for _, c := range caches {
+				if p == filepath.Clean(c) || (cfg.Fold && strings.EqualFold(p, filepath.Clean(c))) {
+					cacheExtra = true
+				}
 			}
 		}
 	}

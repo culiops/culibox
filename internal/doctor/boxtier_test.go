@@ -116,9 +116,14 @@ func TestBoxTierRows(t *testing.T) {
 		{"colima version unreadable", func(f *boxFacts) { f.ColimaVer = "" }, Warn, "0.10.2"},
 		{"colima version garbage", func(f *boxFacts) { f.ColimaVer = "HEAD-abc" }, Warn, "0.10.2"},
 		{"colima cache folder only", func(f *boxFacts) {
+			f.ColimaVer = "0.8.1"
 			f.MountsRan = true
 			f.MountsErr = fmt.Errorf("%w (extra /Users/a/Library/Caches/colima): %w", boxvm.ErrMountsMismatch, boxvm.ErrColimaCacheMount)
 		}, Fail, "brew upgrade colima"},
+		{"colima cache folder after the upgrade", func(f *boxFacts) {
+			f.MountsRan = true
+			f.MountsErr = fmt.Errorf("%w (extra /Users/a/Library/Caches/colima): %w", boxvm.ErrMountsMismatch, boxvm.ErrColimaCacheMount)
+		}, Fail, "colima is now 0.10.3, so run `culibox box setup -recreate`"},
 	}
 	for _, c := range cases {
 		f := ok()

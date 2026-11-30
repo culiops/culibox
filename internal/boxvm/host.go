@@ -43,13 +43,31 @@ func MacOSMajor(ctx context.Context) int {
 
 // ColimaVersion parses `colima version` ("colima version 0.8.1 …"), "" when
 // unknown. Colima runs with cfg's pinned environment, never the daemon's own:
-// even a version query must not touch the user's ~/.colima.
+// even a version query must not touch the user's ~/.colima. ctx should carry
+// a deadline: `colima version` also asks lima.
 func ColimaVersion(ctx context.Context, cfg Config) string {
 	if cfg.Validate() != nil {
 		return ""
 	}
 	cmd := exec.CommandContext(ctx, cfg.ColimaBin, "version")
 	cmd.Env = cfg.Env(os.Environ())
+	// colima uses COLIMA_HOME only when that folder exists; otherwise it
+	// falls back to ~/.colima, creates it and asks the user's own VMs
+	// (colima config/files.go, v0.8.1 to v0.10.3). Before the VM's folder
+	// exists (a fresh init, a first box setup), ask from an empty folder of
+	// the query's own instead.
+	if _, err := os.Stat(cfg.ColimaHome()); err != nil {
+		tmp, err := os.MkdirTemp("", "culibox-colima-version-")
+		if err != nil {
+			return ""
+		}
+		defer os.RemoveAll(tmp)
+		for i, kv := range cmd.Env {
+			if strings.HasPrefix(kv, "COLIMA_HOME=") {
+				cmd.Env[i] = "COLIMA_HOME=" + tmp
+			}
+		}
+	}
 	out, err := cmd.Output()
 	if err != nil {
 		return ""

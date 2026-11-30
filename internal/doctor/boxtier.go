@@ -474,9 +474,13 @@ func folderRows(f boxFacts) []Result {
 	switch {
 	case f.MountsRan && errors.Is(f.MountsErr, boxvm.ErrColimaCacheMount):
 		// `box share apply` writes the same list and old colima adds the
-		// folder again, so the error's own advice (upgrade, recreate) is the
-		// row (#368).
-		out = append(out, Result{Fail, ck, f.MountsErr.Error()})
+		// folder again, so the advice is the upgrade and the recreate (#368).
+		// Once colima is new enough, only the recreate is left.
+		if ok, _ := boxvm.ColimaFloor(f.ColimaVer); ok {
+			out = append(out, Result{Fail, ck, "the box VM still has the cache folder an older colima added; colima is now " + f.ColimaVer + ", so run `culibox box setup -recreate`"})
+		} else {
+			out = append(out, Result{Fail, ck, f.MountsErr.Error()})
+		}
 	case f.MountsRan && f.MountsErr != nil:
 		// Every boxed spawn is refused until this is fixed: it outranks the rest.
 		out = append(out, Result{Fail, ck, "the box VM's folders do not match its folder list (" + f.MountsErr.Error() + "); run `culibox box share apply`"})

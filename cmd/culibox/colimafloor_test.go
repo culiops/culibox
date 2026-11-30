@@ -2,8 +2,12 @@ package main
 
 import (
 	"bytes"
+	"errors"
+	"fmt"
 	"strings"
 	"testing"
+
+	"github.com/culiops/culibox/internal/boxvm"
 )
 
 // box setup refuses colima below the floor and warns on an unreadable
@@ -47,5 +51,23 @@ func TestBoxSetupColimaFloorNamesTheRecreateForASetUpVM(t *testing.T) {
 	boxSetupColimaFloor("0.8.1", false, &b)
 	if strings.Contains(b.String(), "-recreate") {
 		t.Fatalf("no VM yet, no recreate: %q", b.String())
+	}
+}
+
+// The Settings apply job shows CuliBox's own sentence for the two #368
+// failures, never colima's lines (#235).
+func TestApplyErrorTextNamesTheColimaFailures(t *testing.T) {
+	raw := errors.New(`level=fatal msg="raw colima"`)
+	for _, c := range []struct {
+		step string
+		err  error
+		want error
+	}{
+		{"start", fmt.Errorf("starting the box VM: %w: %w", raw, boxvm.ErrVMDiskShrink), boxvm.ErrVMDiskShrink},
+		{"check", fmt.Errorf("%w (x): %w", boxvm.ErrMountsMismatch, boxvm.ErrColimaCacheMount), boxvm.ErrColimaCacheMount},
+	} {
+		if got := applyErrorText(c.step, c.err); got != c.want.Error() {
+			t.Errorf("%s: got %q, want %q", c.step, got, c.want.Error())
+		}
 	}
 }
