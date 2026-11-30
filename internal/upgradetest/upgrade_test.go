@@ -5,6 +5,7 @@ package upgradetest
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"syscall"
 	"testing"
 	"time"
@@ -56,11 +57,36 @@ func phase(t *testing.T, name string, start time.Time) {
 	t.Logf("PHASE %s %v", name, time.Since(start).Round(10*time.Millisecond))
 }
 
+// storeScenarioSkip is why S1 and S2 cannot run on goos, "" when they can.
+// Both create the store, and on macOS serve runs with the scenario's throwaway
+// HOME, where macOS finds no login keychain: store init then waits on a
+// "Keychain Not Found" dialog until the API call times out (M229-B1, measured
+// on a rented Mac). Pointing a keychain at that HOME would mean changing the
+// keychain search list, which may be the real user's, so they skip before any
+// serve starts instead.
+func storeScenarioSkip(goos string) string {
+	if goos != "darwin" {
+		return ""
+	}
+	return `SKIP on macOS: serve runs with a throwaway HOME, where macOS finds no login keychain, so store init would wait on a "Keychain Not Found" dialog (M229-B1). S1 and S2 need the store; they run on Linux`
+}
+
 func TestUpgrade(t *testing.T) {
 	prev, cur := needBins(t)
 	t.Logf("upgrade %s -> %s", os.Getenv("AB_UPGRADE_PREV_VERSION"), os.Getenv("AB_UPGRADE_CUR_VERSION"))
-	t.Run("S1", func(t *testing.T) { testPinnedRoot(t, prev, cur) })
-	t.Run("S2", func(t *testing.T) { testDefaultRoot(t, prev, cur) })
+	why := storeScenarioSkip(runtime.GOOS)
+	t.Run("S1", func(t *testing.T) {
+		if why != "" {
+			t.Skip(why)
+		}
+		testPinnedRoot(t, prev, cur)
+	})
+	t.Run("S2", func(t *testing.T) {
+		if why != "" {
+			t.Skip(why)
+		}
+		testDefaultRoot(t, prev, cur)
+	})
 }
 
 // testPinnedRoot is S1: the data root pinned with AGENT_BOX_HOME, a strict

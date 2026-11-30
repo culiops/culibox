@@ -14,5 +14,5 @@
 // skip test files.
 // Run it through scripts/upgrade-test.sh, which resolves and builds both
 // binaries; go test -tags upgrade alone runs only the unit tests and skips the
-// end-to-end test.
+// end-to-end test. On macOS the end-to-end scenarios skip (storeScenarioSkip).
 package upgradetest

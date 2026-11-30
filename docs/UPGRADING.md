@@ -46,7 +46,7 @@ Outside `<R>`:
 - **The store key.** Linux: the unlocked key sits in the kernel keyring and is gone after a reboot; the passphrase unlocks `identity.age`. macOS: the master key is in the login Keychain (service `agent-box-store`, named by a hash of the data root path). It is not part of the backup.
 - **The XDG config.** `~/.config/culibox/config.json`, when you keep your config there. No upgrade rewrites it, and the backup does not copy it.
 
-Tested: on a data root filled through the previous release (host tier, no box VM), an upgrade changes no file outside a short allowlist (runtime state, the backup, the version stamp, and rows compared by content), and the automatic backup holds the pre-upgrade bytes. A binary-only rollback reads the data back, also after a column is added to every audit table. `scripts/upgrade-test.sh` runs in `scripts/test.sh` and in CI on Linux for every push to main and every release. It has not been run on macOS yet.
+Tested: on a data root filled through the previous release (host tier, no box VM), an upgrade changes no file outside a short allowlist (runtime state, the backup, the version stamp, and rows compared by content), and the automatic backup holds the pre-upgrade bytes. A binary-only rollback reads the data back, also after a column is added to every audit table. `scripts/upgrade-test.sh` runs in `scripts/test.sh` and in CI on Linux for every push to main and every release. On macOS its two scenarios skip and say why: both create the store, and under the test's throwaway home macOS finds no login keychain, so `store init` would wait on a dialog.
 
 ## What an upgrade may reset
 
