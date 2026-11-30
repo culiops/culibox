@@ -51,8 +51,8 @@ class El {
   getAttribute(k) { return k in this._attrs ? this._attrs[k] : null; }
   removeAttribute(k) { this._log.push([this.name, "-@" + k, null]); delete this._attrs[k]; }
   addEventListener(type, fn) { (this._listeners[type] = this._listeners[type] || []).push(fn); }
-  dispatch(type) {
-    const ev = { type, defaultPrevented: false, preventDefault() { this.defaultPrevented = true; } };
+  dispatch(type, extra) {
+    const ev = Object.assign({ type, defaultPrevented: false, preventDefault() { this.defaultPrevented = true; } }, extra);
     (this._listeners[type] || []).forEach((fn) => fn.call(this, ev));
     return ev;
   }
@@ -196,11 +196,46 @@ test("the token hint is fixed text: the file name and the doctor pointer, no pat
   assert.doesNotMatch(tagOf("err-hint").text, /</, "plain text, no nested tags");
 });
 
-test("typing after a wrong guess clears the red border (the error is about the old value)", () => {
+test("a real edit after a wrong guess clears the red border (the error is about the old value)", () => {
   const p = load({ search: "?e=1" });
-  p.el.password.dispatch("input");
+  p.el.password.dispatch("beforeinput", { inputType: "insertText" });
   assert.strictEqual(p.el.password.classList.contains("is-invalid"), false);
   assert.strictEqual(p.el.password.getAttribute("aria-invalid"), null);
+});
+
+test("every kind of user edit clears it: paste, delete, cut, composition", () => {
+  for (const inputType of ["insertFromPaste", "deleteContentBackward", "deleteByCut", "insertCompositionText"]) {
+    const p = load({ search: "?e=1" });
+    p.el.password.dispatch("beforeinput", { inputType });
+    assert.strictEqual(p.el.password.classList.contains("is-invalid"), false, inputType);
+  }
+});
+
+test("an input event the user did not cause (Safari AutoFill / Save Password) keeps the red border (#177)", () => {
+  const p = load({ search: "?e=1" });
+  p.el.password.value = "the saved wrong one";
+  p.el.password.dispatch("input", { inputType: "insertReplacementText" });
+  p.el.password.dispatch("input");
+  p.el.password.dispatch("change");
+  assert.strictEqual(p.el.password.classList.contains("is-invalid"), true);
+  assert.strictEqual(p.el.password.getAttribute("aria-invalid"), "true");
+  assert.strictEqual(p.el.password.getAttribute("aria-describedby"), "err-field");
+  // A replacement the browser makes in a beforeinput is not the user typing either.
+  p.el.password.dispatch("beforeinput", { inputType: "insertReplacementText" });
+  assert.strictEqual(p.el.password.classList.contains("is-invalid"), true);
+});
+
+test("after an autofill the user's own keystroke still clears it", () => {
+  const p = load({ search: "?e=1" });
+  p.el.password.dispatch("input");
+  p.el.password.dispatch("beforeinput", { inputType: "deleteContentBackward" });
+  assert.strictEqual(p.el.password.classList.contains("is-invalid"), false);
+});
+
+test("a plain visit has no red border to keep or clear", () => {
+  const p = load();
+  p.el.password.dispatch("beforeinput", { inputType: "insertText" });
+  assert.strictEqual(p.el.password.classList.contains("is-invalid"), false);
 });
 
 test("checking: the field dims (is-disabled) and Back restores it", () => {

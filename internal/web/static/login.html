@@ -150,8 +150,13 @@
         if (busy) { ev.preventDefault(); return; }
         startBusy();
       });
-      // The red border is about the old guess: typing a new one clears it.
-      pw.addEventListener("input", function () {
+      // The red border is about the old guess: the user changing the field clears it. It listens
+      // for beforeinput, which a person's typing, paste, cut and delete fire, and not for input:
+      // a browser's own fill (Safari's AutoFill, a password manager) fires input after the
+      // reload and would clear the border before anyone looked. A browser's replacement
+      // (insertReplacementText) is not the user typing either, so it is skipped.
+      pw.addEventListener("beforeinput", function (ev) {
+        if (ev.inputType === "insertReplacementText") return;
         pw.classList.remove("is-invalid");
         pw.removeAttribute("aria-invalid");
       });
