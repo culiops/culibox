@@ -663,3 +663,69 @@ func TestServeStartWarningsNoConfig(t *testing.T) {
 		t.Fatalf("serve only, and only when the config loaded: %q", logs)
 	}
 }
+
+// On a Mac whose box VM lives in the old root, serve keeps that root for good
+// (rootmove precondition (f)): the log must not promise a retry, whatever
+// check stopped the move first. The darwin path is OS-neutral (GOOS is a
+// parameter and VMKeepsRoot only reads <root>/vm), so Linux runs all of it.
+func TestKeptRootLogSaysWhetherARetryCanHelp(t *testing.T) {
+	const (
+		retry = "the next serve start tries again"
+		final = "for good"
+	)
+	lock := func(t *testing.T, e *rootEnv) {
+		t.Helper()
+		release, err := instancelock.Acquire(e.legacy)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(release)
+	}
+	vm := func(t *testing.T, e *rootEnv) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Join(e.legacy, "vm"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct {
+		name      string
+		goos      string
+		configSet bool
+		setup     []func(*testing.T, *rootEnv)
+		reason    string
+		forGood   bool
+	}{
+		{"darwin, VM in the root", "darwin", false, []func(*testing.T, *rootEnv){vm}, "the box VM lives here", true},
+		{"darwin, VM, another serve holds the lock first", "darwin", false, []func(*testing.T, *rootEnv){vm, lock}, "another serve holds it", true},
+		{"darwin, VM, serve -config set", "darwin", true, []func(*testing.T, *rootEnv){vm}, "serve -config is set", true},
+		{"darwin, no VM, lock held: a retry can help", "darwin", false, []func(*testing.T, *rootEnv){lock}, "another serve holds it", false},
+		{"linux, a vm folder means nothing", "linux", false, []func(*testing.T, *rootEnv){vm, lock}, "another serve holds it", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newRootEnv(t)
+			for _, s := range tc.setup {
+				s(t, e)
+			}
+			cfgPath := ""
+			if tc.configSet {
+				cfgPath = filepath.Join(e.home, "my.json")
+				writeFile(t, cfgPath, `{}`)
+			}
+			out, err := maybeMoveDataRoot("serve", cfgPath, tc.configSet, "", e.home, e.xdg, tc.goos, e.logf)
+			if err != nil || out.Moved || !strings.Contains(out.Reason, tc.reason) {
+				t.Fatalf("%+v %v", out, err)
+			}
+			logs := strings.Join(e.logs, "\n")
+			if !strings.Contains(logs, "data root: kept at "+e.legacy) {
+				t.Fatalf("no kept line: %v", e.logs)
+			}
+			if tc.forGood {
+				if strings.Contains(logs, retry) || !strings.Contains(logs, final) || !strings.Contains(logs, "box VM") {
+					t.Errorf("a root the VM keeps must be called final, never retried: %v", e.logs)
+				}
+			} else if !strings.Contains(logs, retry) || strings.Contains(logs, final) {
+				t.Errorf("a retry can help here, so the line says so: %v", e.logs)
+			}
+		})
+	}
+}
