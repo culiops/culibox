@@ -1,11 +1,14 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/culiops/culibox/internal/box"
+	"github.com/culiops/culibox/internal/boxvm"
 	"github.com/culiops/culibox/internal/config"
 )
 
@@ -122,6 +125,14 @@ func initDepsStep(u *initUI, cfg config.Config, d initDeps) bool {
 				u.say("docker found, but the Docker daemon did not answer (%s); box setup (step 7) says more", reason)
 			}
 		}
+		if darwin {
+			if ok, changed := initColimaFloor(u, cfg, d); !ok {
+				return false
+			} else if changed {
+				u.done()
+				return true
+			}
+		}
 		names := make([]string, len(all))
 		for i, p := range all {
 			names[i] = p.name
@@ -136,12 +147,83 @@ func initDepsStep(u *initUI, cfg config.Config, d initDeps) bool {
 		u.stopped(linuxInstallLines(missing, d.osRelease()) + "\nthen run culibox init again")
 		return false
 	}
-	return initBrewInstall(u, d, missing)
+	if !initBrewInstall(u, d, missing) {
+		return false
+	}
+	if ok, _ := initColimaFloor(u, cfg, d); !ok {
+		return false
+	}
+	u.done()
+	return true
+}
+
+// initColimaFloor checks colima against boxvm.MinColima (#368) and offers
+// `brew upgrade colima` the way step 1 offers installs: only on a yes, and a
+// no, a failed upgrade or one that still leaves colima too old stops init with
+// the line to run. A version that cannot be read is said and init goes on
+// (box setup checks it again). changed is true when it upgraded colima. It
+// stops instead when there is no brew to upgrade with.
+func initColimaFloor(u *initUI, cfg config.Config, d initDeps) (ok, changed bool) {
+	if d.colimaVersion == nil {
+		return true, false
+	}
+	v := d.colimaVersion(cfg)
+	good, known := boxvm.ColimaFloor(v)
+	switch {
+	case !known:
+		u.say("cannot read colima's version (%q); CuliBox needs colima %s or newer", v, boxvm.MinColima)
+		return true, false
+	case good:
+		return true, false
+	}
+	const upgrade = "brew upgrade colima"
+	why := fmt.Sprintf("colima %s is older than %s, which CuliBox needs (older colima adds its cache folder to the box VM, so every boxed spawn is refused)", v, boxvm.MinColima)
+	if _, err := d.lookPath("brew"); err != nil {
+		u.stopped(why + "; upgrade colima, then run culibox init again")
+		return false, false
+	}
+	if !u.ask(why+". Upgrade it with `"+upgrade+"`?", false) {
+		u.stopped("run `" + upgrade + "`, then culibox init again")
+		return false, false
+	}
+	if err := d.run("brew", "upgrade", "colima"); err != nil {
+		u.stopped(fmt.Sprintf("`%s` failed: %v; fix that, then run culibox init again", upgrade, err))
+		return false, false
+	}
+	nv := d.colimaVersion(cfg)
+	if g, k := boxvm.ColimaFloor(nv); k && !g {
+		u.stopped(fmt.Sprintf("colima is still %s after `%s`; CuliBox needs %s or newer. Upgrade it, then run culibox init again", nv, upgrade, boxvm.MinColima))
+		return false, false
+	}
+	u.say("upgraded: colima")
+	return true, true
+}
+
+// initColimaVersion is `colima version` for init's step 1, run with the
+// pinned environment of the VM config the data root would give (never the
+// user's ~/.colima); "" when colima or docker cannot be found.
+func initColimaVersion(cfg config.Config, home string) string {
+	colima, err := boxvm.LookColima(cfg.ColimaBin)
+	if err != nil {
+		return ""
+	}
+	docker, err := box.LookDocker(cfg.DockerBin)
+	if err != nil {
+		return ""
+	}
+	dataDir, err := filepath.Abs(cfg.ResolvedDataDir(home))
+	if err != nil {
+		return ""
+	}
+	cpus, mem := boxvm.HostSize()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	return boxvm.ColimaVersion(ctx, boxvm.ConfigFor(cfg, dataDir, home, colima, docker, cpus, mem))
 }
 
 // initBrewInstall asks, per missing program in order, whether to brew install
 // it. Anything declined, failed or still not found after the install stops
-// init with the brew lines for what is left.
+// init with the brew lines for what is left. The caller ends the step.
 func initBrewInstall(u *initUI, d initDeps, missing []initDep) bool {
 	if _, err := d.lookPath("brew"); err != nil {
 		var b strings.Builder
@@ -186,7 +268,6 @@ func initBrewInstall(u *initUI, d initDeps, missing []initDep) bool {
 		u.stopped(b.String())
 		return false
 	}
-	u.done()
 	return true
 }
 

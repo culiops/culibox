@@ -32,6 +32,10 @@ var pathEscapes = map[string]int{
 	// The workspace refusal list: /Library is named so it can never be a workspace
 	// or a root (a deny, never a read or a write).
 	"internal/wsroots/forbid.go literal Library": 1,
+	// colima before 0.10.2 mounts its cache folder (~/Library/Caches/colima) in
+	// the box VM; it is named only to recognise that extra mount and explain it
+	// (#368). Never read, written or shared.
+	"internal/boxvm/apply.go literal Library": 1,
 	// Locating the data root itself, and the ~/.config fallback for the config file.
 	"internal/config/resolve.go literal .local":  1, // DefaultRoots; ResolvedDataDir goes through it
 	"internal/config/resolve.go literal .config": 1,

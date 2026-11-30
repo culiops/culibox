@@ -840,6 +840,21 @@ func TestPrepareNotSetUpIsUnavailable(t *testing.T) {
 	}
 }
 
+// colima before 0.10.2 adds its cache folder: the spawn is refused (the check
+// stays strict) with the upgrade advice, not "run culibox doctor" (#368).
+func TestPrepareNamesTheColimaCacheFolder(t *testing.T) {
+	l, fc, d := darwinLayer(t, false)
+	d.set(t, "image", "arm64|"+boximage.Hash()+"\n")
+	fc.mounts += "cache " + filepath.Join(l.vm.Config().Home, "Library", "Caches", "colima") + " virtiofs ro,relatime 0 0\n"
+	err := l.prepare(context.Background())
+	if !errors.Is(err, box.ErrBoxUnavailable) || !errors.Is(err, boxvm.ErrColimaCacheMount) {
+		t.Fatalf("want an unavailable box naming the colima cache folder: %v", err)
+	}
+	if !strings.Contains(err.Error(), "brew upgrade colima") || strings.Contains(err.Error(), "culibox doctor") {
+		t.Fatalf("want the upgrade advice only: %v", err)
+	}
+}
+
 // The first boxed spawn starts the VM; every box in a freshly started VM is a
 // leftover from before it stopped, so reconcile runs once, right then.
 func TestPrepareStartsTheVMAndReconcilesOnce(t *testing.T) {

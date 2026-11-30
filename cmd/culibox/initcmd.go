@@ -45,6 +45,7 @@ type initDeps struct {
 	readSecret    func() ([]byte, error)                                          // no-echo line read
 	hostSize      func() (cpus int, memBytes uint64)                              // boxvm.HostSize
 	macOSMajor    func() int                                                      // 0 = unknown/not darwin
+	colimaVersion func(cfg config.Config) string                                  // `colima version` ("" = no answer); darwin only
 	osRelease     func() string                                                   // /etc/os-release ID ("" if none)
 	vmSetUp       func(cfg config.Config, dataDir string) bool                    // never starts the VM
 	boxReady      func(cfg config.Config, cfgFiles []string, dataDir string) bool // see initBoxReady
@@ -92,6 +93,9 @@ func realInitDeps(home string) initDeps {
 			return boxvm.MacOSMajor(ctx) // sw_vers -productVersion; 0 on error
 		},
 		osRelease: osReleaseID,
+		colimaVersion: func(cfg config.Config) string {
+			return initColimaVersion(cfg, home)
+		},
 		vmSetUp: func(cfg config.Config, dataDir string) bool {
 			return initVMSetUp(cfg, dataDir, home, runtime.GOOS)
 		},

@@ -8,10 +8,31 @@ import (
 	"testing"
 )
 
-func TestVersionAtLeast(t *testing.T) {
-	for v, want := range map[string]bool{"0.8.1": true, "0.8.0": true, "0.7.9": false, "1.0.0": true, "": false, "x.y": false} {
-		if got := VersionAtLeast(v, 0, 8); got != want {
-			t.Fatalf("VersionAtLeast(%q) = %v", v, got)
+func TestColimaFloor(t *testing.T) {
+	for _, c := range []struct {
+		v         string
+		ok, known bool
+	}{
+		// colima 0.8.1 through 0.10.1 add their cache folder to the VM's mounts (#368).
+		{"0.8.1", false, true},
+		{"0.9.0", false, true},
+		{"0.10.1", false, true},
+		{"0.10.2", true, true},
+		{"0.10.3", true, true},
+		{"v0.10.3", true, true},
+		{"0.11", true, true},
+		{"1.0.0", true, true},
+		{"0.10.2-rc1", true, true},
+		{"0.9.10", false, true},
+		{"", false, false},
+		{"x.y", false, false},
+		{"HEAD-abc123", false, false},
+		{"0", false, false},
+		{"0.10.x", false, false},
+	} {
+		ok, known := ColimaFloor(c.v)
+		if ok != c.ok || known != c.known {
+			t.Errorf("ColimaFloor(%q) = %v, %v; want %v, %v", c.v, ok, known, c.ok, c.known)
 		}
 	}
 }

@@ -145,6 +145,9 @@ func boxSetupVM(ctx context.Context, a cliArgs, cfg config.Config, l *boxLayer, 
 		fmt.Fprintf(w, "FAIL macOS %d: the box VM needs macOS 13+ (vz + virtiofs)\n", major)
 		return 1
 	}
+	if !boxSetupColimaFloor(boxvm.ColimaVersion(ctx, l.vm.Config()), l.vm.SetUp(), w) {
+		return 1
+	}
 	// -recreate deletes the VM, which ends every session in it. A "not running"
 	// reading is not enough to go ahead: Status returns it for any non-zero
 	// `colima status` exit, even while the VM runs, and then no box can be

@@ -445,6 +445,11 @@ func (l *boxLayer) prepare(ctx context.Context) error {
 		mctx, mcancel := context.WithTimeout(ctx, imageCheckTimeout)
 		err := l.verifyMounts(mctx, started)
 		mcancel()
+		if errors.Is(err, boxvm.ErrColimaCacheMount) {
+			// The error carries its own fix (upgrade colima, recreate); doctor
+			// would only repeat it (#368).
+			return fmt.Errorf("%w: %w", box.ErrBoxUnavailable, err)
+		}
 		if err != nil {
 			return fmt.Errorf("%w: the box VM's folders do not match its folder list (%v); run `culibox doctor`", box.ErrBoxUnavailable, err)
 		}

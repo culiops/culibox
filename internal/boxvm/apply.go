@@ -26,6 +26,15 @@ var ErrStartTimeout = errors.New("The VM did not start within 2 minutes.")
 // ErrMountsMismatch means the running VM's mounts differ from its colima.yaml.
 var ErrMountsMismatch = errors.New("the box VM's folders do not match what was applied")
 
+// ErrColimaCacheMount is a mismatch whose only difference is the cache folder
+// colima before MinColima adds to the VM (#368). It always comes wrapped with
+// ErrMountsMismatch: the check stays strict, only the advice differs, since
+// `box share apply` writes the same list and the old colima adds it again. The
+// recreate is in the advice because an upgraded colima refused to start a VM
+// an older one made (measured on a Mac, colima 0.8.1 to 0.10.3).
+var ErrColimaCacheMount = errors.New("colima older than " + MinColima + " adds its own cache folder to the box VM, which CuliBox refuses; " +
+	"upgrade colima (`brew upgrade colima`), then run `culibox box setup -recreate`")
+
 // Drift is how the VM differs from the config agent-box would write now.
 type Drift int
 
@@ -260,6 +269,9 @@ type mountDiff struct {
 	// wanted one); other is true when anything is missing or extra.
 	modeOnly []Mount
 	other    bool
+	// cacheOnly: every problem is the one extra folder colima before
+	// MinColima adds (its cache folder).
+	cacheOnly bool
 }
 
 func (d mountDiff) err() error {
@@ -268,7 +280,17 @@ func (d mountDiff) err() error {
 	}
 	p := append([]string(nil), d.problems...)
 	sort.Strings(p)
+	if d.cacheOnly {
+		return fmt.Errorf("%w (%s): %w", ErrMountsMismatch, strings.Join(p, "; "), ErrColimaCacheMount)
+	}
 	return fmt.Errorf("%w: %s", ErrMountsMismatch, strings.Join(p, "; "))
+}
+
+// colimaCacheDir is the folder colima before MinColima mounts read-only:
+// its config.CacheDir(), os.UserCacheDir()/colima, which on macOS is
+// ~/Library/Caches/colima (measured on a Mac with colima 0.8.1).
+func (c Config) colimaCacheDir() string {
+	return filepath.Join(c.Home, "Library", "Caches", "colima")
 }
 
 func (v *VM) diffMounts(ctx context.Context) (mountDiff, error) {
@@ -304,12 +326,17 @@ func (v *VM) diffMounts(ctx context.Context) (mountDiff, error) {
 			d.modeOnly = append(d.modeOnly, m)
 		}
 	}
+	cache, cacheExtra := cfg.colimaCacheDir(), false
 	for p := range got {
 		if !seen[p] {
 			d.problems = append(d.problems, "extra "+p)
 			d.other = true
+			if p == cache || (cfg.Fold && strings.EqualFold(p, cache)) {
+				cacheExtra = true
+			}
 		}
 	}
+	d.cacheOnly = cacheExtra && len(d.problems) == 1
 	return d, nil
 }
 

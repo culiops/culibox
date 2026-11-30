@@ -310,16 +310,18 @@ func boxTierResults(goos string, f boxFacts, token Result) []Result {
 		return []Result{{Fail, ck, f.ColimaErr.Error()}, userCtx}
 	case f.MacOSMajor != 0 && f.MacOSMajor < 13:
 		return []Result{{Fail, ck, fmt.Sprintf("macOS %d: the box VM needs macOS 13+ (vz + virtiofs)", f.MacOSMajor)}, userCtx}
+	}
+	// colima is found from here on, so its version is always judged.
+	ver := colimaVersionRows(f.ColimaVer, f.SetUp)
+	switch {
 	case f.SocketErr != nil:
-		return []Result{{Fail, ck, f.SocketErr.Error()}, userCtx}
+		return append(ver, Result{Fail, ck, f.SocketErr.Error()}, userCtx)
 	case !f.SetUp:
-		return []Result{{Warn, ck, "box VM not set up; run `culibox box setup`"}, userCtx, token}
+		return append(ver, Result{Warn, ck, "box VM not set up; run `culibox box setup`"}, userCtx, token)
 	case f.StatusErr != nil:
-		return []Result{{Fail, ck, "box VM status: " + f.StatusErr.Error()}, userCtx}
+		return append(ver, Result{Fail, ck, "box VM status: " + f.StatusErr.Error()}, userCtx)
 	}
-	if f.ColimaVer != "" && !boxvm.VersionAtLeast(f.ColimaVer, 0, 8) {
-		out = append(out, Result{Warn, "colima", "version " + f.ColimaVer + " is older than the tested 0.8; `brew upgrade colima`"})
-	}
+	out = append(out, ver...)
 	if f.Drift == boxvm.DriftMountsOnly {
 		// The folder list alone changed: "box VM folders" below says how to apply
 		// it, and a recreate is not needed.
@@ -439,6 +441,29 @@ func daemonRow(err error) string {
 	return lead + "the Docker daemon did not answer" + effect + "; run `docker info` to see why (" + msg + ")"
 }
 
+// colimaVersionRows judges colima against boxvm.MinColima (#368): below it is
+// a FAIL, with the recreate step when a VM is already set up (an upgraded
+// colima may not start a VM an older one made); a version that cannot be read
+// is a WARN, never a pass. At or above it: no row.
+func colimaVersionRows(v string, setUp bool) []Result {
+	ok, known := boxvm.ColimaFloor(v)
+	switch {
+	case !known:
+		shown := v
+		if shown == "" {
+			shown = "no answer from `colima version`"
+		}
+		return []Result{{Warn, "colima", "cannot read colima's version (" + shown + "); CuliBox needs colima " + boxvm.MinColima + " or newer"}}
+	case !ok:
+		d := "colima " + v + " is older than " + boxvm.MinColima + ", which CuliBox needs (older colima adds its cache folder to the box VM, so every boxed spawn is refused); run `brew upgrade colima`"
+		if setUp {
+			d += ", then `culibox box setup -recreate`"
+		}
+		return []Result{{Fail, "colima", d}}
+	}
+	return nil
+}
+
 // folderRows reports the box VM's folder list (darwin only; the caller gates it).
 // One "box VM folders" row: a whole-home share wins, then a changed list, then
 // a pass. A vm-shares.json that cannot be read is its own row, so it is never
@@ -447,6 +472,11 @@ func folderRows(f boxFacts) []Result {
 	const ck = "box VM folders"
 	var out []Result
 	switch {
+	case f.MountsRan && errors.Is(f.MountsErr, boxvm.ErrColimaCacheMount):
+		// `box share apply` writes the same list and old colima adds the
+		// folder again, so the error's own advice (upgrade, recreate) is the
+		// row (#368).
+		out = append(out, Result{Fail, ck, f.MountsErr.Error()})
 	case f.MountsRan && f.MountsErr != nil:
 		// Every boxed spawn is refused until this is fixed: it outranks the rest.
 		out = append(out, Result{Fail, ck, "the box VM's folders do not match its folder list (" + f.MountsErr.Error() + "); run `culibox box share apply`"})
