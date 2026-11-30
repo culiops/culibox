@@ -18,10 +18,14 @@ type DaemonView struct {
 	// ("Docker Desktop" / "docker-desktop" on Docker Desktop; a Linux
 	// distribution and the host's name on a local Engine).
 	OperatingSystem, Name string
-	// Endpoint is the daemon's address as the CLI resolves it: DOCKER_CONTEXT's
-	// context, else DOCKER_HOST, else the current context's. "" = could not be
-	// read (the view is still good for the two fields above).
+	// Endpoint is the daemon's address as the CLI resolves it: what `docker
+	// context inspect` prints for the current context, which docker picks with its
+	// own precedence and normalisation from the env a `docker run` gets. "" = could
+	// not be read (the view is still good for the two fields above).
 	Endpoint string
+	// EnvSet: DOCKER_HOST or DOCKER_CONTEXT is set in this process's environment,
+	// so another process (a service started elsewhere) may talk to another daemon.
+	EnvSet bool
 }
 
 // DaemonView asks `docker info` for the daemon's own words and resolves the
@@ -52,19 +56,18 @@ func (c CLIClient) DaemonView(ctx context.Context) (DaemonView, error) {
 		OperatingSystem: strings.TrimSpace(osName),
 		Name:            strings.TrimSpace(name),
 		Endpoint:        c.endpoint(ctx),
+		EnvSet:          os.Getenv("DOCKER_HOST") != "" || os.Getenv("DOCKER_CONTEXT") != "",
 	}, nil
 }
 
-// endpoint resolves the address the CLI would use, in the CLI's own order:
-// DOCKER_CONTEXT, then DOCKER_HOST, then the current context. Only the first
-// and last need `docker context inspect`, which does not touch the daemon. "" on
-// any failure: an endpoint nobody could read is not evidence of anything.
+// endpoint is the address docker itself resolves: `docker context inspect` with
+// no name inspects the CURRENT context, which the CLI picks (--context, -H,
+// DOCKER_HOST, DOCKER_CONTEXT, then its config) and normalises (a DOCKER_HOST
+// with no scheme is tcp://) from the same env a `docker run` gets. It never
+// reads DOCKER_HOST or DOCKER_CONTEXT itself, since any order or parsing of its
+// own would differ from docker's. It does not touch the daemon. "" on any
+// failure: an endpoint nobody could read is not evidence of anything.
 func (c CLIClient) endpoint(ctx context.Context) string {
-	if os.Getenv("DOCKER_CONTEXT") == "" {
-		if h := os.Getenv("DOCKER_HOST"); h != "" {
-			return h
-		}
-	}
 	cmd := c.command(ctx, "context", "inspect", "--format", "{{.Endpoints.docker.Host}}")
 	cmd.WaitDelay = time.Second
 	out, err := cmd.Output()

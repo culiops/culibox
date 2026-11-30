@@ -11,9 +11,12 @@ import (
 
 // #119: DaemonView says which daemon a spawn would talk to without starting a
 // container: docker's own words for it (OperatingSystem, Name) and the endpoint
-// the CLI resolved. DOCKER_CONTEXT beats DOCKER_HOST, which beats the current
-// context, so the endpoint is read from the env alone when only DOCKER_HOST is
-// set and from `docker context inspect` otherwise.
+// the CLI resolved. The endpoint is always what `docker context inspect` (no
+// name: the CURRENT context) prints, never read from the env here: docker
+// resolves DOCKER_HOST, DOCKER_CONTEXT and its config with its own precedence
+// and normalises a DOCKER_HOST with no scheme to tcp://, so only its answer is
+// the endpoint a `docker run` would use. EnvSet only says whether either
+// variable is set in this process.
 func TestDaemonViewReadsTheDaemonAndItsEndpoint(t *testing.T) {
 	const desktop = "Docker Desktop\ndocker-desktop"
 	for _, tc := range []struct {
@@ -22,12 +25,12 @@ func TestDaemonViewReadsTheDaemonAndItsEndpoint(t *testing.T) {
 		ctxOut       string
 		ctxCode      int
 		wantEndpoint string
-		wantCtxAsked bool
+		wantEnvSet   bool
 	}{
-		{name: "DOCKER_HOST alone wins, no context call", host: "tcp://203.0.113.5:2376", wantEndpoint: "tcp://203.0.113.5:2376"},
-		{name: "current context", ctxOut: "unix:///run/user/1000/docker.sock", wantEndpoint: "unix:///run/user/1000/docker.sock", wantCtxAsked: true},
-		{name: "DOCKER_CONTEXT beats DOCKER_HOST", host: "tcp://203.0.113.5:2376", dctx: "remote", ctxOut: "ssh://dev@host.example", wantEndpoint: "ssh://dev@host.example", wantCtxAsked: true},
-		{name: "context that cannot be read leaves the endpoint unknown", ctxCode: 1, wantEndpoint: "", wantCtxAsked: true},
+		{name: "current context", ctxOut: "unix:///run/user/1000/docker.sock", wantEndpoint: "unix:///run/user/1000/docker.sock"},
+		{name: "DOCKER_HOST set: docker's parsed host is the endpoint, not the raw value", host: "203.0.113.5:2376", ctxOut: "tcp://203.0.113.5:2376", wantEndpoint: "tcp://203.0.113.5:2376", wantEnvSet: true},
+		{name: "DOCKER_CONTEXT set: whatever docker resolved", host: "tcp://198.51.100.1:2376", dctx: "remote", ctxOut: "ssh://dev@host.example", wantEndpoint: "ssh://dev@host.example", wantEnvSet: true},
+		{name: "context that cannot be read leaves the endpoint unknown", ctxCode: 1, wantEndpoint: ""},
 	} {
 		t.Setenv("DOCKER_HOST", tc.host)
 		t.Setenv("DOCKER_CONTEXT", tc.dctx)
@@ -41,12 +44,13 @@ func TestDaemonViewReadsTheDaemonAndItsEndpoint(t *testing.T) {
 			t.Errorf("%s: %v", tc.name, err)
 			continue
 		}
-		if v.OperatingSystem != "Docker Desktop" || v.Name != "docker-desktop" || v.Endpoint != tc.wantEndpoint {
-			t.Errorf("%s: view = %+v, want Docker Desktop / docker-desktop / %q", tc.name, v, tc.wantEndpoint)
+		if v.OperatingSystem != "Docker Desktop" || v.Name != "docker-desktop" || v.Endpoint != tc.wantEndpoint || v.EnvSet != tc.wantEnvSet {
+			t.Errorf("%s: view = %+v, want Docker Desktop / docker-desktop / %q / EnvSet %v", tc.name, v, tc.wantEndpoint, tc.wantEnvSet)
 		}
+		// Asked in every env: the env is never trusted over docker.
 		b, _ := os.ReadFile(log)
-		if asked := strings.Contains(string(b), "context inspect"); asked != tc.wantCtxAsked {
-			t.Errorf("%s: asked `docker context inspect` = %v, want %v (argv: %s)", tc.name, asked, tc.wantCtxAsked, b)
+		if !strings.Contains(string(b), "context inspect") {
+			t.Errorf("%s: `docker context inspect` was not asked (argv: %s)", tc.name, b)
 		}
 	}
 }
