@@ -628,10 +628,15 @@ func (h *cloneHooks) checkOf(of string) error {
 	// clone_of only, so a clone profile accepted under the old rules keeps
 	// spawning; but its config may be box-written too, and a promisor remote
 	// declared there would make the copy's git clone or the bundle import, the
-	// two calls that read clone_of through a transport, run a command it names
-	// on a git without GIT_NO_LAZY_FETCH. So there, and only there, a partial
-	// clone is refused. A folder no box ran in ("none") is the user's own: a
-	// partial clone of theirs is a working clone_of.
+	// two calls that read clone_of through the file transport, run a command it
+	// names on a git without GIT_NO_LAZY_FETCH. So there, and only there, a
+	// partial clone is refused, and so is a config that includes another file,
+	// where such a remote could be declared unseen (#372). A folder outside
+	// every recorded one ("none") is taken to be the user's own: a partial clone
+	// of theirs is a working clone_of. That includes a repo a box wrote in a
+	// recorded folder and that was later moved out of it, which CuliBox cannot
+	// tell apart (a stated limit; doctor says when the host git ignores
+	// GIT_NO_LAZY_FETCH, the condition it needs).
 	if h.boxed != nil {
 		switch st, entry := h.boxed.InPlaceStatus(of); st {
 		case boxedws.StatusNonGit:
@@ -639,7 +644,7 @@ func (h *cloneHooks) checkOf(of string) error {
 		case boxedws.StatusUnknown:
 			if why := clone.PartialCloneWhy(of); why != "" {
 				return fmt.Errorf("%w: clone_of %s %s, and %s was boxed in place before CuliBox recorded whether it was a git repo, "+
-					"so a box may have written that config; a partial clone there cannot be the source of a private copy",
+					"so a box may have written that config; there, a repo whose config declares a promisor remote or includes another file cannot be the source of a private copy",
 					box.ErrUnboxableWorkspace, of, why, entry)
 			}
 		}

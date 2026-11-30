@@ -58,7 +58,7 @@ func enoughFor(git, tree, free int64) bool {
 // is the .git walk alone, Partial. Git is not run either when of's config
 // declares a promisor remote (a partial clone): listing HEAD would need the
 // objects it lacks. Otherwise git runs in of, hardened, with the clean
-// environment, neither of which lets it fetch.
+// environment, which turns lazy fetching off and allows no transport.
 func EstimateCopy(ctx context.Context, g Git, of, dir string) (Estimate, error) {
 	var e Estimate
 	e.GitBytes, e.Partial = walkGitBytes(ctx, filepath.Join(of, ".git"), maxEstimateEntries, estimateBudget)
@@ -221,10 +221,10 @@ func (s *lsTreeSum) line(l []byte) {
 // declaresPromisor is whether host git in of could lazy-fetch: PartialCloneWhy
 // says so, or cannot tell (a config that is not a plain readable file, or one
 // git would reject). Only an absent repo is a no, left for git to report. A
-// config an include pulls in is not read: the hardened flags and the clean
-// environment are what keep git from fetching.
+// config an include pulls in is not read, and an include alone is not a yes:
+// the clean environment (no transport at all) is what keeps git from fetching.
 func declaresPromisor(of string) bool {
-	return PartialCloneWhy(of) != ""
+	return partialCloneWhy(of, false) != ""
 }
 
 // usesLFS is whether the top-level .gitattributes of repo names filter=lfs. A

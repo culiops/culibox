@@ -1329,6 +1329,28 @@ func TestGitConfigPromisor(t *testing.T) {
 	}
 }
 
+// An include section of any spelling git accepts: git reads the files it names,
+// which no reader here follows (#372).
+func TestGitConfigIncludes(t *testing.T) {
+	for _, c := range []struct {
+		name, cfg string
+		want      bool
+	}{
+		{"plain", "[core]\n\tbare = false\n", false},
+		{"[include]", "[include]\n\tpath = x\n", true},
+		{"[INCLUDE] with no key", "[core]\n[INCLUDE]\n", true},
+		{"[includeIf]", "[includeIf \"gitdir:/x/\"]\n\tpath = x\n", true},
+		{"[includeif] lower case", "[includeif \"onbranch:m\"]\n\tpath = x\n", true},
+		{"[include.x] old-style subsection", "[include.x]\n\tpath = x\n", true},
+		{"the word in a key, value or comment", "# [include]\n[core]\n\tinclude = [include]\n", false},
+		{"an include after a line git rejects is not seen", "[core\n[include]\n\tpath = x\n", false},
+	} {
+		if got := GitConfigIncludes([]byte(c.cfg)); got != c.want {
+			t.Errorf("%s: GitConfigIncludes = %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
 // git's booleans (git_parse_maybe_bool, then git_parse_int).
 func TestGitBool(t *testing.T) {
 	for _, v := range []string{"", "false", "No", "OFF", "0", "00", "0x0", "0X0", "-0", "+0", "0k", "0M", "0g"} {

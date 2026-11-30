@@ -54,7 +54,9 @@ func fixtureGit(t *testing.T, dir string, args ...string) {
 	if err != nil {
 		t.Skip("no git on PATH")
 	}
-	env := append(CleanEnv(), "GIT_AUTHOR_NAME=F", "GIT_AUTHOR_EMAIL=f@x", "GIT_COMMITTER_NAME=F", "GIT_COMMITTER_EMAIL=f@x")
+	// Test setup, not the code under test: the fixture fetches between its own
+	// repos, so it gets git's default transports back (no GIT_ALLOW_PROTOCOL).
+	env := append(anyProtocol(CleanEnv()), "GIT_AUTHOR_NAME=F", "GIT_AUTHOR_EMAIL=f@x", "GIT_COMMITTER_NAME=F", "GIT_COMMITTER_EMAIL=f@x")
 	// No automatic maintenance: since git 2.47 a commit starts it detached, and it
 	// keeps rewriting the fixture's .git after the call returns (see
 	// TestFetchStartsNoAutomaticMaintenance), racing the test that reads it next.
@@ -372,8 +374,14 @@ func TestEnsureCloneGitArgv(t *testing.T) {
 				t.Errorf("process env leaked into git: %q", kv)
 			}
 		}
-		if !slices.Equal(cl.env, CleanEnv()) {
-			t.Errorf("env = %v, want CleanEnv()", cl.env)
+		// The clone reads of through the file transport and gets it alone
+		// (#372); every other call gets none.
+		wantEnv := CleanEnv()
+		if len(cl.args) > 0 && cl.args[0] == "clone" {
+			wantEnv = fileOnlyEnv()
+		}
+		if !slices.Equal(cl.env, wantEnv) {
+			t.Errorf("git %v: env = %v, want %v", cl.args, cl.env, wantEnv)
 		}
 	}
 	if !slices.Equal(got, want) {

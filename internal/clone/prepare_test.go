@@ -639,6 +639,15 @@ func TestPartialCloneWhy(t *testing.T) {
 		{"config.worktree with worktreeConfig off is not read", "[core]\n", promisor, false},
 		{"a config git would reject", "[core\n", "", true},
 		{"a config.worktree git would reject", "[extensions]\n\tworktreeConfig\n", "[core\n", true},
+		// An included file is not read, so a config that includes one cannot be
+		// told apart from a partial clone (#372).
+		{"[include]", "[include]\n\tpath = other.cfg\n", "", true},
+		{"[includeIf]", "[includeIf \"gitdir:/x/\"]\n\tpath = other.cfg\n", "", true},
+		{"[IncludeIf] in another case", "[IncludeIf \"onbranch:main\"]\n\tpath = other.cfg\n", "", true},
+		{"an empty [include]", "[core]\n[include]\n", "", true},
+		{"[include] in config.worktree with worktreeConfig on", "[extensions]\n\tworktreeConfig = true\n", "[include]\n\tpath = x\n", true},
+		{"[include] in config.worktree with worktreeConfig off is not read", "[core]\n", "[include]\n\tpath = x\n", false},
+		{"include as a key of another section", "[core]\n\tinclude = x\n", "", false},
 	} {
 		if got := PartialCloneWhy(repo(t, c.cfg, c.wt)) != ""; got != c.want {
 			t.Errorf("%s: PartialCloneWhy != \"\" is %v, want %v", c.name, got, c.want)

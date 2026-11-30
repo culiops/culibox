@@ -93,7 +93,9 @@ func ensureClone(ctx context.Context, g Git, c config.Clone, home string, est Es
 	defer os.RemoveAll(tmp)
 	repo := filepath.Join(tmp, "repo")
 
-	if _, err := g.Run(ctx, "", CleanEnv(), "clone", "--no-hardlinks", "--template=",
+	// The file transport alone: a local clone checks it, and runs git
+	// upload-pack in c.Of, where a lazy fetch must find no other (fileOnlyEnv).
+	if _, err := g.Run(ctx, "", fileOnlyEnv(), "clone", "--no-hardlinks", "--template=",
 		"-c", "core.hooksPath=/dev/null", "--no-recurse-submodules", "--", c.Of, repo); err != nil {
 		return fail(err)
 	}

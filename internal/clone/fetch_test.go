@@ -154,7 +154,8 @@ func (f *fakeDocker) RunStream(ctx context.Context, args []string, stdout io.Wri
 	}
 	gitArgs := args[i+3:] // skip --entrypoint git|sh <image>
 	cmd := exec.CommandContext(ctx, args[i+1], gitArgs...)
-	cmd.Env = append(append(append(CleanEnv(), "GIT_ALTERNATE_OBJECT_DIRECTORIES="+alt), cfgEnv...), f.env...)
+	// The container's git, not a host call: no host transport rule (#372).
+	cmd.Env = append(append(append(anyProtocol(CleanEnv()), "GIT_ALTERNATE_OBJECT_DIRECTORIES="+alt), cfgEnv...), f.env...)
 	var out, errb bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errb
 	runErr := cmd.Run()
@@ -352,12 +353,19 @@ func TestFetchNeverRunsHostGitInTheClone(t *testing.T) {
 		t.Fatal("no host git call was recorded")
 	}
 	clean := CleanEnv()
+	imports := 0
 	for _, c := range x.rec.calls {
 		if c.dir != x.of {
 			t.Errorf("git %v ran in %q, want only %q", c.args, c.dir, x.of)
 		}
-		// The history checks add GIT_NO_REPLACE_OBJECTS=1 and nothing else.
-		if !slices.Equal(c.env, clean) && !slices.Equal(c.env, append(slices.Clone(clean), "GIT_NO_REPLACE_OBJECTS=1")) {
+		// The bundle import alone gets the file transport (#372); the history
+		// checks add GIT_NO_REPLACE_OBJECTS=1 and nothing else.
+		if isBundleImport(c.args) {
+			imports++
+			if !slices.Equal(c.env, fileOnlyEnv()) {
+				t.Errorf("the bundle import %v: env = %v, want fileOnlyEnv()", c.args, c.env)
+			}
+		} else if !slices.Equal(c.env, clean) && !slices.Equal(c.env, append(slices.Clone(clean), "GIT_NO_REPLACE_OBJECTS=1")) {
 			t.Errorf("git %v: env is neither CleanEnv() nor CleanEnv()+GIT_NO_REPLACE_OBJECTS=1", c.args)
 		}
 		for _, a := range c.args {
@@ -365,6 +373,9 @@ func TestFetchNeverRunsHostGitInTheClone(t *testing.T) {
 				t.Errorf("git %v names the clone (%s)", c.args, a)
 			}
 		}
+	}
+	if imports != 1 {
+		t.Errorf("%d bundle imports recorded, want 1", imports)
 	}
 }
 

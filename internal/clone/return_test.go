@@ -552,7 +552,11 @@ func TestReturnNeverRunsHostGitInTheClone(t *testing.T) {
 		if c.dir != x.of {
 			t.Errorf("git %v ran in %q, want only %q", c.args, c.dir, x.of)
 		}
-		if !slices.Equal(c.env, clean) && !slices.Equal(c.env, append(slices.Clone(clean), "GIT_NO_REPLACE_OBJECTS=1")) {
+		if isBundleImport(c.args) {
+			if !slices.Equal(c.env, fileOnlyEnv()) {
+				t.Errorf("the bundle import %v: env = %v, want fileOnlyEnv()", c.args, c.env)
+			}
+		} else if !slices.Equal(c.env, clean) && !slices.Equal(c.env, append(slices.Clone(clean), "GIT_NO_REPLACE_OBJECTS=1")) {
 			t.Errorf("git %v: env is neither CleanEnv() nor CleanEnv()+GIT_NO_REPLACE_OBJECTS=1", c.args)
 		}
 		if !slices.Contains(c.args, "core.hooksPath=/dev/null") || !slices.Contains(c.args, "core.fsmonitor=false") {
