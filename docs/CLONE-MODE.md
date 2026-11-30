@@ -6,7 +6,7 @@ Two profile fields turn it on, and a third is an opt-in for merging work home:
 
 | Field | Meaning |
 |---|---|
-| `clone_of` | Absolute path of the host repo to copy. It must be a plain git repo with a `.git` directory (no worktree, no `commondir`, no `objects/info/alternates`) whose `.git/config` git can read, not a symlink, and not your home directory or any directory above it. A partial clone (`git clone --filter=…`) works, except in a folder that was once boxed in place before CuliBox classified it (see [below](#a-git-repo-boxes-as-a-private-copy)). |
+| `clone_of` | Absolute path of the host repo to copy. It must be a plain git repo with a `.git` directory (no worktree, no `commondir`, no `objects/info/alternates`) whose `.git/config` git can read, not a symlink, and not your home directory or any directory above it. A partial clone (`git clone --filter=…`) works, except in a folder that was once boxed in place before CuliBox classified it (see [below](#a-git-repo-boxes-as-a-private-copy)), and except when this computer's git is too old to honour `GIT_NO_LAZY_FETCH` (`culibox doctor` says so): then a repo whose `.git/config` declares a partial clone or has an `[include]` or `[includeIf]` section is refused until you update git. |
 | `clone_share` | Up to 8 paths, relative to `clone_of`, that the box can read. Example: `["CLAUDE.md", "docs/notes"]`. |
 | `clone_merge_home` | Off by default. Turns on the automatic merge of a returned `box/<branch>` into the branch you have checked out in `clone_of`. It needs `clone_of`, cannot be combined with `clone_no_auto_return`, and turning it on asks you to confirm and is audited. See [Merging into your branch](#merging-into-your-branch). |
 

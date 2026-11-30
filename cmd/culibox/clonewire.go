@@ -80,6 +80,10 @@ type cloneHooks struct {
 	// waits and then sees the first one as a live session.
 	lockMu sync.Mutex
 	locks  map[string]chan struct{}
+
+	// lazy says whether the host git honours GIT_NO_LAZY_FETCH, for checkOf
+	// (#372); nil is the process-wide hostLazyGate.
+	lazy *lazyGate
 }
 
 func (h *cloneHooks) Prepare(ctx context.Context, c config.Clone, withMemory bool) (box.CloneMounts, bool, error) {
@@ -631,12 +635,16 @@ func (h *cloneHooks) checkOf(of string) error {
 	// two calls that read clone_of through the file transport, run a command it
 	// names on a git without GIT_NO_LAZY_FETCH. So there, and only there, a
 	// partial clone is refused, and so is a config that includes another file,
-	// where such a remote could be declared unseen (#372). A folder outside
-	// every recorded one ("none") is taken to be the user's own: a partial clone
-	// of theirs is a working clone_of. That includes a repo a box wrote in a
-	// recorded folder and that was later moved out of it, which CuliBox cannot
-	// tell apart (a stated limit; doctor says when the host git ignores
-	// GIT_NO_LAZY_FETCH, the condition it needs).
+	// where such a remote could be declared unseen (#372).
+	//
+	// Elsewhere ("none": outside every recorded folder, or in one released with
+	// git_guarded true) the repo is taken to be the user's own, but CuliBox
+	// cannot tell it from a box-written repo moved out of a recorded folder. So
+	// on a host git that ignores GIT_NO_LAZY_FETCH, where those two calls could
+	// run a command from such a config, the same sources are refused whatever
+	// the record says (#372, founder option B). On a git that honours it, a
+	// partial clone of the user's own is a working clone_of. The probe runs only
+	// for such a source, and its verdict is cached (lazyGate).
 	if h.boxed != nil {
 		switch st, entry := h.boxed.InPlaceStatus(of); st {
 		case boxedws.StatusNonGit:
@@ -644,9 +652,25 @@ func (h *cloneHooks) checkOf(of string) error {
 		case boxedws.StatusUnknown:
 			if why := clone.PartialCloneWhy(of); why != "" {
 				return fmt.Errorf("%w: clone_of %s %s, and %s was boxed in place before CuliBox recorded whether it was a git repo, "+
-					"so a box may have written that config; there, a repo whose config declares a promisor remote or includes another file cannot be the source of a private copy",
-					box.ErrUnboxableWorkspace, of, why, entry)
+					"so a box may have written that config; there, a repo whose config declares a promisor remote or includes another file cannot be the source of a private copy. "+
+					"To use it: remove the [include] or [includeIf] section, or the partial-clone (promisor) remote, from that .git/config; "+
+					"or, if that .git and every file it includes are your own, not a box's: stop CuliBox, set %q to true under \"git_guarded\" in %s, and start it again "+
+					"(while this computer's git ignores GIT_NO_LAZY_FETCH, it stays refused until you update git)",
+					box.ErrUnboxableWorkspace, of, why, entry, entry, h.boxed.Path())
 			}
+		}
+	}
+	if why := clone.PartialCloneWhy(of); why != "" {
+		if ok, err := h.lazyFetch().honoured(); !ok {
+			unsure := ""
+			if err != nil {
+				unsure = ", or CuliBox could not check that it is not (" + clone.Sanitize(err.Error()) + ")"
+			}
+			// The cause comes first: a return's summary keeps only the start.
+			return fmt.Errorf("%w: clone_of %s: this computer's git is too old to stop a repository's config from running a command "+
+				"while CuliBox copies the repo or brings a box's branch home (it ignores GIT_NO_LAZY_FETCH%s), and this repo %s. "+
+				"Update git, or remove the partial-clone (promisor) remote or the [include] or [includeIf] section from that repo's .git/config",
+				box.ErrUnboxableWorkspace, of, unsure, why)
 		}
 	}
 	return nil

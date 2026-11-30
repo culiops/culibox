@@ -45,10 +45,11 @@ func cloneDoctorRows(cfg config.Config, home string) func(ctx context.Context) [
 // (#372), measured by clone.LazyFetchHonoured. On a git that ignores it, the
 // first copy's git clone and the bundle import, which read a copy's source
 // through the file transport, could lazy-fetch from a promisor remote the
-// source's config declares and run the command that config names. CuliBox
-// refuses such a config only where it recorded that a box ran in place, so the
-// gap is shown here, not hidden. No git on PATH is no row: the clone-branches
-// rows name that per profile, and clone mode cannot run.
+// source's config declares and run the command that config names, so checkOf
+// then refuses every source whose config declares one or includes another file
+// (lazyGate), the user's own partial clones too: the row says why they are
+// refused and how to lift it. No git on PATH is no row: the clone-branches rows
+// name that per profile, and clone mode cannot run.
 func cloneGitRows(ctx context.Context) []doctor.Result {
 	honoured, found, err := doctorLazyFetch(ctx)
 	switch {
@@ -59,10 +60,9 @@ func cloneGitRows(ctx context.Context) []doctor.Result {
 			Detail: "could not check whether the host git honours GIT_NO_LAZY_FETCH: " + clone.Sanitize(err.Error())}}
 	case !honoured:
 		return []doctor.Result{{Status: doctor.Warn, Check: "clone-git",
-			Detail: "the host git ignores GIT_NO_LAZY_FETCH (an older git build). " +
-				"Making a private copy, and bringing a box's branch home, can then fetch from a promisor remote in the source repo's git config and run a command named there. " +
-				"CuliBox refuses such a config in a folder it recorded as boxed in place, but cannot tell a box-written repo it never recorded, such as one moved out of such a folder. " +
-				"Upgrade git to close this (see Known limits in docs/SECURITY.md)"}}
+			Detail: "the host git ignores GIT_NO_LAZY_FETCH (an older git build), so a repo's git config could run a command while CuliBox makes a private copy of it or brings a box's branch home. " +
+				"CuliBox therefore refuses as a copy's source every repo whose .git/config declares a partial-clone (promisor) remote or includes another file ([include], [includeIf]), your own partial clones too. " +
+				"Upgrade git to use them (see Known limits in docs/SECURITY.md)"}}
 	}
 	return []doctor.Result{{Status: doctor.Pass, Check: "clone-git",
 		Detail: "the host git honours GIT_NO_LAZY_FETCH: its calls in a private copy's source never fetch a missing object"}}

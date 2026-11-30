@@ -177,7 +177,7 @@ func TestCloneGitRow(t *testing.T) {
 	}
 	probe(false, true, nil)
 	if r := rows(); len(r) != 1 || r[0].Status != doctor.Warn || !strings.Contains(r[0].Detail, "ignores GIT_NO_LAZY_FETCH") ||
-		!strings.Contains(r[0].Detail, "Upgrade git") {
+		!strings.Contains(r[0].Detail, "refuses as a copy's source") || !strings.Contains(r[0].Detail, "Upgrade git") {
 		t.Errorf("ignored: rows = %+v", r)
 	}
 	probe(false, true, errors.New("boom"))

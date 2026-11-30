@@ -89,11 +89,10 @@ func CleanEnv() []string {
 // transport (ssh, ext::, http) fails there whatever the repo's config allows.
 // One over the file transport does not: on a git that ignores
 // GIT_NO_LAZY_FETCH, a lazy fetch in either call runs that remote's uploadpack,
-// a command from clone_of's config. So where a box may have written that
-// config, the daemon refuses a clone_of whose config declares a promisor remote
-// or includes another file before either call runs (PartialCloneWhy, the
-// daemon's checkOf). A repo outside every folder CuliBox recorded as boxed in
-// place is taken to be the user's own and is not checked.
+// a command from clone_of's config. So the daemon refuses a clone_of whose
+// config declares a promisor remote or includes another file before either call
+// runs (PartialCloneWhy, the daemon's checkOf): where a box may have written
+// that config, on any git; anywhere, on a git that ignores the variable.
 func fileOnlyEnv() []string {
 	env := CleanEnv()
 	for i, kv := range env {

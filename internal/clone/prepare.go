@@ -134,8 +134,9 @@ func ofConfig(root *os.Root, name string) ([]byte, string) {
 // GIT_NO_LAZY_FETCH to keep a promisor remote over that transport from running
 // its uploadpack, and an older git ignores the variable (fileOnlyEnv). A partial
 // clone of the user's own, or a config that includes the user's own files, is a
-// working clone_of, so this is not a CheckOf rule: the daemon refuses it only
-// for a folder whose .git a box may have written (#371). A repo that does not
+// working clone_of, so this is not a CheckOf rule: the daemon refuses it for a
+// folder whose .git a box may have written (#371), and for every clone_of when
+// the host git ignores GIT_NO_LAZY_FETCH (#372). A repo that does not
 // exist is "": the checks that need it report that.
 func PartialCloneWhy(of string) string {
 	return partialCloneWhy(of, true)

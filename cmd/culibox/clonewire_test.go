@@ -92,6 +92,9 @@ func testHooks(t *testing.T, clones func() []config.Clone) *cloneHooks {
 		prepare: func(context.Context, clone.Env, config.Clone, bool) (box.CloneMounts, bool, error) {
 			return box.CloneMounts{}, false, nil
 		},
+		// A host git that honours GIT_NO_LAZY_FETCH, whatever git the test host
+		// has: the old-git refusal is tested on its own (clonelazy_test.go).
+		lazy: &lazyGate{probe: func(context.Context) (bool, error) { return true, nil }},
 	}
 }
 
@@ -2456,6 +2459,12 @@ func TestCheckOfRefusesAnIncludeABoxMayHaveWritten(t *testing.T) {
 			if !errors.Is(err, box.ErrUnboxableWorkspace) || !strings.Contains(fmt.Sprint(err), "includes another file") ||
 				!strings.Contains(fmt.Sprint(err), of+" was boxed in place before CuliBox recorded whether it was a git repo") {
 				t.Fatalf("checkOf = %v, want the include refusal naming the entry", err)
+			}
+			// The way out is named, as for a folder boxed without git: remove the
+			// include, or mark the folder's .git as the user's own.
+			if msg := fmt.Sprint(err); !strings.Contains(msg, "remove the [include]") || !strings.Contains(msg, `"git_guarded"`) ||
+				!strings.Contains(msg, "update git") {
+				t.Fatalf("checkOf = %v, want the ways out named", err)
 			}
 			dir := filepath.Join(t.TempDir(), "copy")
 			if _, _, err := h.Prepare(ctx, config.Clone{Of: of, Dir: dir}, false); !errors.Is(err, box.ErrUnboxableWorkspace) {
