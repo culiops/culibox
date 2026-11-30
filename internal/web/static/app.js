@@ -994,7 +994,11 @@ async function paintSideCost() {
     const r = costTodayRange(Date.now());
     const summary = await api("/api/analytics/summary?from=" + r.from + "&to=" + r.to);
     const lab = sideCostLabel(foldCostByDay((summary && summary.byDayModel) || []).totals.cost);
-    el.textContent = lab.text;
+    el.textContent = lab.amount;
+    const day = document.createElement("span");
+    day.className = "xcost-day";
+    day.textContent = " today";
+    el.appendChild(day);
     el.title = lab.title;
     el.hidden = false;
   } catch (_) { el.hidden = true; }

@@ -730,6 +730,17 @@
      below a container of 263px (a sidebar of about 296px: the 272 and 8px spare, less the 16px of margins), which includes the default
      290px. Any other three or two links fit with glyphs above 239px (Analytics, Docs, Settings is the widest, about 211px). */
   @container (max-width: 263px) { #side-foot .side-links:has(#side-audit:not([hidden])):has(#side-analytics:not([hidden])) .ui-icon { display: none; } }
+  /* #358 again, with Docs: the cost and all four links on one line at the default sidebar. Measured in Chromium at 1280x900, 290px
+     sidebar (a 257px row), cost shown so the links have 6px padding and no gap: Audit 41.6, Analytics 64, Docs 41, Settings 58.3
+     = 204.9px of words; "≈ $28 today" 69.2px, "≈ $10.0k today" 86.8px. With " today" the row needs 69.2 + 204.9 - 6 = 268px even
+     for $28, so the four links pushed the cost onto its own line (founder, PROD v0.51.0). Without it ("≈ $10.0k", about 54px)
+     they need about 253px, 4px under 257. So with Audit and Analytics both on, " today" (.xcost-day, paintSideCost) goes below
+     a 290px row, where "≈ $10.0k today" needs 86.8 + 204.9 - 6 = 285.7px; the tooltip still says "today". With the glyphs (on the
+     three buttons, Docs has none) "≈ $10.0k today" and the four links measure 351.6px: the row wraps at 351px and fits at 355px, so
+     the glyphs come back from a 360px row. Measured after the change at 290px: "≈ $28", "≈ $999", "≈ $10.0k" each on one line with
+     the four links. A narrower sidebar (under about 290px) still wraps rather than cut the cost or a link. */
+  @container (max-width: 289px) { #side-foot .xlinks:has(#side-audit:not([hidden])):has(#side-analytics:not([hidden])) .xcost-day { display: none; } }
+  @container (max-width: 359px) { #side-foot .xlinks:has(> .xcost:not([hidden])):has(#side-audit:not([hidden])):has(#side-analytics:not([hidden])) .side-links .ui-icon { display: none; } }
   #side-foot .side-links { flex-wrap: wrap; justify-content: flex-end; row-gap: 2px; }
   @container (max-width: 209px) {
     #side-foot .side-links, #side-foot .xlinks:has(> .xcost:not([hidden])) .side-links { column-gap: 0; }
