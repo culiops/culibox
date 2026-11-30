@@ -10,9 +10,15 @@
 //     ctx       { now: ms, focused: bool, prefs: {master, block, done, ended, message},
 //                 endedByMe: Set|Array of session ids this client ended or restarted }
 //     next      { block: Set<causeKey>, done: Set<sid>, live: Map<sid,{ended, crashed, name}>,
-//                 away: Map<key, ms> }   (the state the next poll starts from)
+//                 away: Map<key, ms>, pty: Set<causeKey> }   (the state the next poll starts from)
 //     notes     [{ title, body, tag, options, sid? }]; options carries the tag too, and
 //               sid is the session to open on click (absent for a batch)
+//     close     [tag]: the notifications to take down because their cause has left (a session's
+//               own ask: answered, idle, ended). Only ab:<sid>:block tags are ever listed: never a
+//               finished or ended one, and never the shared AWS sign-in or store ones. It is
+//               given whatever the focus or the switches are: they decide what may be shown, not
+//               what may be removed. A PTY-silence ask waits out the re-arm window first, so a
+//               blip that comes back (and announces nothing) does not lose its notification.
 //
 // State advances on every poll, even when nothing may be shown (tab focused, class switched
 // off, master off), so turning a switch on never replays old events.
@@ -118,9 +124,15 @@ function nmInSet(c, id) {
   return typeof c.has === "function" ? c.has(id) : Array.isArray(c) && c.includes(id);
 }
 
+// isAskTag: a session's own blocked tag, ab:<sid>:block (the sid may hold colons, as a shell's does).
+// The shared causes (ab:sso:<source>, ab:store), the done ones and the end ones never match.
+function isAskTag(tag) {
+  return typeof tag === "string" && /^ab:.+:block$/.test(tag) && tag.indexOf("ab:sso:") !== 0;
+}
+
 function notifyStep(prev, sessions, ctx) {
   // A failed fetch hands over no list: nothing changed, so nothing ended (R8a).
-  if (!Array.isArray(sessions)) return { next: prev, notes: [] };
+  if (!Array.isArray(sessions)) return { next: prev, notes: [], close: [] };
   const c = ctx || {};
   const prefs = Object.assign({}, NOTIFY_PREF_DEFAULTS, c.prefs || {});
   const now = typeof c.now === "number" ? c.now : 0;
@@ -143,11 +155,12 @@ function notifyStep(prev, sessions, ctx) {
     }
   }
 
-  const next = { block: new Set(), done: new Set(), live: new Map(), away: new Map() };
+  const next = { block: new Set(), done: new Set(), live: new Map(), away: new Map(), pty: new Set() };
   const fresh = []; // causes that start now and may be announced
   for (const cz of causes.values()) {
     const wasSet = cz.kind === "done" ? prev && prev.done.has(cz.sessions[0].id) : prev && prev.block.has(cz.key);
     (cz.kind === "done" ? next.done : next.block).add(cz.kind === "done" ? cz.sessions[0].id : cz.key);
+    if (cz.pty && cz.kind !== "done") next.pty.add(cz.key);
     if (!prev || wasSet) continue;
     const left = prev.away.get(cz.key);
     if (cz.pty && left !== undefined && now - left < rearm) continue;
@@ -160,6 +173,25 @@ function notifyStep(prev, sessions, ctx) {
     for (const id of prev.done) if (!causes.has("ab:" + id + ":done")) gone.push("ab:" + id + ":done");
     for (const k of gone) next.away.set(k, now);
     for (const [k, t] of prev.away) if (!causes.has(k) && !next.away.has(k)) next.away.set(k, t);
+  }
+
+  // Notifications to take down: a session's ask that is no longer a cause. A PTY ask is only
+  // closed once its re-arm window has run out without it coming back, and it is closed once:
+  // its pty mark is carried only while it waits.
+  const close = [];
+  if (prev) {
+    const check = new Set(prev.block);
+    if (prev.pty) for (const k of prev.pty) check.add(k);
+    for (const k of check) {
+      if (causes.has(k) || !isAskTag(k)) continue;
+      if (prev.pty && prev.pty.has(k)) {
+        const left = next.away.get(k);
+        if (left !== undefined && now - left < rearm) next.pty.add(k);
+        else close.push(k);
+      } else if (prev.block.has(k)) {
+        close.push(k);
+      }
+    }
   }
 
   // Re-arm entries past the window can no longer suppress anything: drop them (R8b).
@@ -180,7 +212,7 @@ function notifyStep(prev, sessions, ctx) {
   }
 
   const notes = [];
-  if (!prev || c.focused || !prefs.master) return { next, notes };
+  if (!prev || c.focused || !prefs.master) return { next, notes, close };
 
   if (prefs.block) {
     for (const cz of fresh) {
@@ -217,7 +249,7 @@ function notifyStep(prev, sessions, ctx) {
       notes.push({ title: e.name, body: notifyBodyFor({ kind: "end", crashed: e.crashed }, prefs), tag, sid: e.id, options: { tag, silent: false } });
     }
   }
-  return { next, notes };
+  return { next, notes, close };
 }
 
 // ---- Tab title and favicon (F46, DD§F, DC§2) ----
@@ -581,22 +613,48 @@ function endedClearRestarted(map, restarted, sessions) {
 // calls onOpen(note) (the page focuses the window and opens note.sid, or shows the sidebar for a
 // batch) and closes it. A browser that refuses at construction time stays silent. Returns the
 // number built.
-function deliverNotes(notes, NotificationCtor, onOpen) {
+//
+// `shown` (optional Map tag -> notification) is where the page keeps the ask notifications it
+// made, so closeNotes can take one down when its ask is over. Only a session's ask tag is kept
+// (isAskTag), which bounds the map by the sessions and keeps a finished or ended note out of
+// closeNotes' reach. A note with the same tag replaces the old one in the OS, and here.
+function deliverNotes(notes, NotificationCtor, onOpen, shown) {
   let n = 0;
   if (typeof NotificationCtor !== "function") return n;
   for (const note of notes || []) {
     try {
       const o = new NotificationCtor(note.title, Object.assign({ body: note.body }, note.options));
+      const keep = shown && isAskTag(note.tag);
+      const forget = () => { if (keep && shown.get(note.tag) === o) shown.delete(note.tag); };
       o.onclick = () => {
-        try { if (onOpen) onOpen(note); } finally { try { o.close(); } catch (_) {} }
+        try { if (onOpen) onOpen(note); } finally { forget(); try { o.close(); } catch (_) {} }
       };
+      o.onclose = forget;
+      if (keep) shown.set(note.tag, o);
       n++;
     } catch (_) { /* stay silent */ }
   }
   return n;
 }
 
+// closeNotes(shown, tags): closes the notification this page made for each ask tag and forgets it.
+// Needs no Notification global (the objects are in `shown`), so it works the same when the
+// permission was later revoked, and does nothing when nothing was shown. A tag that is not a
+// session's ask tag is skipped. Returns the number closed.
+function closeNotes(shown, tags) {
+  let n = 0;
+  if (!shown || typeof shown.get !== "function") return n;
+  for (const tag of tags || []) {
+    if (!isAskTag(tag)) continue;
+    const o = shown.get(tag);
+    if (!o) continue;
+    shown.delete(tag);
+    try { o.close(); n++; } catch (_) { /* already gone */ }
+  }
+  return n;
+}
+
 if (typeof module !== "undefined" && module.exports) {
   module.exports = { paneBarModel, notifyClassOf, causeKeys, notifyStep, notifyBodyFor, askTool, NOTIFY_PREF_DEFAULTS, titleState, blockedCauses, attnChipModel, chipDismissKey, nmChipText, chimeStep, faviconSvg, SYS_OFFLINE_MS, sysBannerModel, railMarkerModel, sysVisibilityStep, SYS_PAUSE_MS,
-    NOTIFY_PREFS, readPrefs, writePref, ENDED_BY_ME_MS, endedMark, endedLive, endedClearRestarted, deliverNotes };
+    NOTIFY_PREFS, readPrefs, writePref, ENDED_BY_ME_MS, endedMark, endedLive, endedClearRestarted, deliverNotes, closeNotes, isAskTag };
 }

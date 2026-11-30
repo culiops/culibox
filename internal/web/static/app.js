@@ -4009,6 +4009,9 @@ let sessionsLoaded = false;
 const endedByMe = new Map();
 // restartedByMe: ids whose restart succeeded; their endedByMe mark ends once a poll sees them live.
 const restartedByMe = new Set();
+// notifyShown: the ask notifications this page made (tag -> Notification), so one can be closed when
+// its ask is answered or the session goes idle. Finished and ended notes are not kept here.
+const notifyShown = new Map();
 function notifyOpen(note) {
   try { window.focus(); } catch (_) {}
   if (note.sid) {
@@ -4028,9 +4031,13 @@ function notifyTransitions() {
   });
   notifyPrev = st.next;
   endedClearRestarted(endedByMe, restartedByMe, lastSessions);
+  // An ask that is over takes its notification down (Notification Centre keeps it otherwise). This
+  // needs no permission check: it only closes objects this page made. Focus and the switches do not
+  // matter here either: they decide what may be shown, not what may be removed.
+  closeNotes(notifyShown, st.close);
   if (!st.notes.length) return;
   if (typeof Notification === "undefined" || Notification.permission !== "granted") return;
-  deliverNotes(st.notes, Notification, notifyOpen);
+  deliverNotes(st.notes, Notification, notifyOpen, notifyShown);
 }
 
 // notifyPerm: what the browser says about notifications ("unsupported" when it has no Notification at all).
