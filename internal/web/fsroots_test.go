@@ -2,6 +2,7 @@ package web
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -227,6 +228,58 @@ func TestServerFsListExtraRoot(t *testing.T) {
 	}
 }
 
+// An added root reached through a link (macOS: a session's cwd /tmp/x, the root stored resolved as /private/tmp/x,
+// Mac run 2026-11-30) lists under the root's resolved spelling, the one the Files dock roots at. The check is on the
+// resolved path: a link inside the root that leads out of every root, and a ".." out of the link, are still refused.
+func TestServerFsListExtraRootThroughALink(t *testing.T) {
+	home, extra, other := rootsFixture(t)
+	mustWrite(t, filepath.Join(extra, "a.txt"), "x")
+	mustWrite(t, filepath.Join(other, "secret.txt"), "x")
+	link := filepath.Join(other, "link-w")
+	if err := os.Symlink(extra, link); err != nil {
+		t.Skip("symlink not supported")
+	}
+	if err := os.Symlink(other, filepath.Join(extra, "out")); err != nil {
+		t.Fatal(err)
+	}
+	s := &Server{Home: home, Roots: fakeRoots{extra}}
+	list := func(path string) *httptest.ResponseRecorder {
+		rr := httptest.NewRecorder()
+		s.handleFsList(rr, httptest.NewRequest("GET", "/api/fs/list?path="+path, nil))
+		return rr
+	}
+	rr := list(link)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("list %s = %d (%s), want 200", link, rr.Code, rr.Body)
+	}
+	var got struct {
+		Path string `json:"path"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &got); err != nil || got.Path != extra {
+		t.Fatalf("path = %q (%v), want the root's resolved spelling %q", got.Path, err, extra)
+	}
+	for _, p := range []string{
+		filepath.Join(link, "out"),  // a link in the root that leads out of every root
+		filepath.Join(extra, "out"), // the same, spelled resolved
+		filepath.Join(link, ".."),   // the link's own parent, not a root
+		other,
+	} {
+		if rr := list(p); rr.Code != http.StatusForbidden {
+			t.Errorf("list %s = %d (%s), want 403", p, rr.Code, rr.Body)
+		}
+	}
+	for _, p := range []string{
+		filepath.Join(link, "out", "secret.txt"),
+		filepath.Join(link, "..", "secret.txt"),
+	} {
+		rr := httptest.NewRecorder()
+		s.handleFsRead(rr, httptest.NewRequest("GET", "/api/fs/read?path="+p, nil))
+		if rr.Code != http.StatusForbidden {
+			t.Errorf("read %s = %d (%s), want 403", p, rr.Code, rr.Body)
+		}
+	}
+}
+
 func TestResolvePreferReturnsRoot(t *testing.T) {
 	home, extra, _ := rootsFixture(t)
 	mustMkdirAll(t, filepath.Join(home, "proj"))
@@ -241,8 +294,13 @@ func TestResolvePreferReturnsRoot(t *testing.T) {
 	if _, rel, root, ok := resolvePrefer(pol, filepath.Join(extra, "api", "src")); !ok || root != extra || rel != filepath.Join("api", "src") {
 		t.Fatalf("extra prefer = rel %q root %q ok %v", rel, root, ok)
 	}
-	if _, _, _, ok := resolvePrefer(pol, extra); ok {
-		t.Fatal("a root itself must not be a prefer root")
+	// $HOME itself holds everything: nothing to prefer. An added root itself is a real preference (a session started
+	// in the folder its Start added): rel ".", rooted there.
+	if _, _, _, ok := resolvePrefer(pol, home); ok {
+		t.Fatal("home itself must not be a prefer root")
+	}
+	if abs, rel, root, ok := resolvePrefer(pol, extra); !ok || abs != extra || root != extra || rel != "." {
+		t.Fatalf("an added root itself = abs %q rel %q root %q ok %v, want itself with rel \".\"", abs, rel, root, ok)
 	}
 }
 

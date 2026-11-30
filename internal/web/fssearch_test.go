@@ -1439,6 +1439,47 @@ func TestSearchPreferUnderExtraRoot(t *testing.T) {
 	}
 }
 
+// A session started in a folder outside home works in an added root itself (a Start adds the folder, #343), so the
+// palette's and the dock's prefer is that root. It must rank the root's files first like any other preferred folder,
+// from the very first query (the root's own index still builds in the background then), and list each file once.
+// Mac run 2026-11-30: a session in /tmp/w saw only home's files, its own root's not first.
+func TestSearchPreferAnAddedRootItself(t *testing.T) {
+	home, extra, _ := rootsFixture(t)
+	mustWrite(t, filepath.Join(home, "peek.go"), "x")                    // shorter: wins on score alone
+	mustWrite(t, filepath.Join(extra, "deep", "a", "b", "peek.go"), "x") // the session's own folder
+	s := &Server{Home: home, Roots: fakeRoots{extra}}
+	want := filepath.Join(extra, "deep", "a", "b", "peek.go")
+	check := func(when string, out searchResp) {
+		t.Helper()
+		if len(out.Results) != 2 || out.Results[0].Path != want || out.Results[0].Root != extra ||
+			out.Results[0].Rel != filepath.Join("deep", "a", "b", "peek.go") || out.Results[1].Path != filepath.Join(home, "peek.go") {
+			t.Fatalf("%s: prefer=<the root> must list the root's hit first, each file once: %+v", when, out.Results)
+		}
+	}
+	_, first := doSearch(t, s, "q=peek&prefer="+url.QueryEscape(extra))
+	check("first query", first)
+	waitRootIndexes(t, s, []string{extra})
+	_, later := doSearch(t, s, "q=peek&prefer="+url.QueryEscape(extra))
+	check("once the root's index has built", later)
+}
+
+// The same root reached through a link (macOS: the session's cwd /tmp/x, the root stored as /private/tmp/x): the
+// prefer resolves to the root, and the hits carry the root's own spelling.
+func TestSearchPreferAnAddedRootThroughALink(t *testing.T) {
+	home, extra, other := rootsFixture(t)
+	mustWrite(t, filepath.Join(home, "peek.go"), "x")
+	mustWrite(t, filepath.Join(extra, "deep", "a", "b", "peek.go"), "x")
+	link := filepath.Join(other, "link-w")
+	if err := os.Symlink(extra, link); err != nil {
+		t.Skip("symlink not supported")
+	}
+	s := &Server{Home: home, Roots: fakeRoots{extra}}
+	_, out := doSearch(t, s, "q=peek&prefer="+url.QueryEscape(link))
+	if len(out.Results) != 2 || out.Results[0].Path != filepath.Join(extra, "deep", "a", "b", "peek.go") || out.Results[0].Root != extra {
+		t.Fatalf("prefer through a link to the root: %+v", out.Results)
+	}
+}
+
 // synthEntries is n index entries that all match "a": a few short real files
 // (created on disk, so they pass the per-hit check) rank first, the rest are
 // longer names that exist only in the index.

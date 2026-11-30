@@ -976,10 +976,15 @@ func statTarget(t fsTarget) (os.FileInfo, error) {
 // its path relative to the served root holding it, which is returned too (home
 // or an added root: the handler roots the hits there). Anything
 // unusable — relative, missing, not a directory, outside every root once
-// symlinks resolve, denied, or a root itself —
+// symlinks resolve, denied, or $HOME itself (everything is under it: nothing
+// to prefer) —
 // is ignored (ok=false), never an error: preferring is a ranking hint, not a
-// scope. It resolves through pol, so a prefer root inside a boxed workspace is
-// held to the same os.Root containment as the hits it will produce.
+// scope. An added root itself is a real preference (rel "."): a session started
+// outside home works in the root its Start added, and its files come first
+// like any preferred folder's. It resolves through pol, so a prefer root inside
+// a boxed workspace is held to the same os.Root containment as the hits it will
+// produce, and a prefer spelled through a link (macOS /tmp for /private/tmp)
+// lands on the root's own spelling.
 func resolvePrefer(pol fsPolicy, raw string) (abs, rel, root string, ok bool) {
 	if raw == "" {
 		return "", "", "", false
@@ -998,7 +1003,7 @@ func resolvePrefer(pol fsPolicy, raw string) (abs, rel, root string, ok bool) {
 		return "", "", "", false
 	}
 	rel, err = filepath.Rel(root, resolved)
-	if err != nil || rel == "." || strings.HasPrefix(rel, "..") {
+	if err != nil || strings.HasPrefix(rel, "..") || (rel == "." && root == pol.roots[0]) {
 		return "", "", "", false
 	}
 	// A prefer root that is itself a machine-generated/credential directory
