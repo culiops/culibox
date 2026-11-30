@@ -313,7 +313,10 @@ test("Analytics API value tooltip is range-neutral; the sidebar keeps today (UTC
 // #358 regression (v0.51.0): with Docs the four links and "≈ $28 today" no longer fit the default 257px row, so the cost wrapped
 // above the links. Pinned: with Audit and Analytics both on, " today" goes below a 290px row and the glyphs below a 360px row.
 test("with the cost and all four links, today and the glyphs drop so the default sidebar keeps one line", () => {
-  assert.match(css, /@container \(max-width: 289px\) \{ #side-foot \.xlinks:has\(#side-audit:not\(\[hidden\]\)\):has\(#side-analytics:not\(\[hidden\]\)\) \.xcost-day \{ display: none; \} \}/);
+  const day = /@container \(max-width: 289px\) \{ #side-foot \.xlinks:has\(#side-audit:not\(\[hidden\]\)\):has\(#side-analytics:not\(\[hidden\]\)\) \.xcost-day \{([^}]*)\} \}/.exec(css);
+  assert.ok(day, "the 289px rung drops today");
+  assert.match(day[1], /position: absolute; width: 1px; height: 1px;[^}]*clip: rect\(0 0 0 0\);/, "visually hidden, so a screen reader still reads today");
+  assert.ok(!/display: none/.test(day[1]), "not display: none (that drops it from the accessibility tree)");
   assert.match(css, /@container \(max-width: 359px\) \{ #side-foot \.xlinks:has\(> \.xcost:not\(\[hidden\]\)\):has\(#side-audit:not\(\[hidden\]\)\):has\(#side-analytics:not\(\[hidden\]\)\) \.side-links \.ui-icon \{ display: none; \} \}/);
   // the cost itself is never hidden or cut by these rungs
   assert.ok(!/\.xcost \{[^}]*display: none/.test(css.replace("#side-foot .xcost[hidden] { display: none; }", "")), "the cost is never hidden");

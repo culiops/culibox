@@ -739,7 +739,9 @@
      three buttons, Docs has none) "≈ $10.0k today" and the four links measure 351.6px: the row wraps at 351px and fits at 355px, so
      the glyphs come back from a 360px row. Measured after the change at 290px: "≈ $28", "≈ $999", "≈ $10.0k" each on one line with
      the four links. A narrower sidebar (under about 290px) still wraps rather than cut the cost or a link. */
-  @container (max-width: 289px) { #side-foot .xlinks:has(#side-audit:not([hidden])):has(#side-analytics:not([hidden])) .xcost-day { display: none; } }
+  /* Visually hidden, not display: none, so a screen reader still reads "≈ $28 today" (.xcost is position: relative for the clip). */
+  #side-foot .xcost { position: relative; }
+  @container (max-width: 289px) { #side-foot .xlinks:has(#side-audit:not([hidden])):has(#side-analytics:not([hidden])) .xcost-day { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; } }
   @container (max-width: 359px) { #side-foot .xlinks:has(> .xcost:not([hidden])):has(#side-audit:not([hidden])):has(#side-analytics:not([hidden])) .side-links .ui-icon { display: none; } }
   #side-foot .side-links { flex-wrap: wrap; justify-content: flex-end; row-gap: 2px; }
   @container (max-width: 209px) {
