@@ -739,7 +739,7 @@ Then the data root, **only when `ROOT` is a different folder from `R`** (a `data
 
     rm -rf -- "${ROOT:?}"
 
-If `rm` stops with permission errors (a box's Go module cache is read-only), make the folder you are deleting writable and run the `rm` again: `chmod -R u+w -- "${R:?}"` (and the same for `"${ROOT:?}"`). If you kept a VM of your own, never run that on `$R`, which would change your `vm/` too: run it on each entry of `$R` that you are deleting instead.
+If `rm` stops with permission errors (a box's Go module cache is read-only), make what you are deleting writable and run the `rm` again. If you kept a VM of your own, never run `chmod` on `$R` itself, which would change your `vm/` too: run `chmod -R u+w --` on each entry of `$R` that you are deleting. Otherwise run `chmod -R u+w -- "${R:?}"` (and the same for `"${ROOT:?}"`).
 
 Only for the **default instance**, the link a move left and the `~/.config` config. The link goes with `rm` alone, no `-r` and no trailing slash. Use an absolute `XDG_CONFIG_HOME` as CuliBox does, and `$HOME/.config` otherwise:
 
