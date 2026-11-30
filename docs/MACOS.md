@@ -145,8 +145,10 @@ context and never edits `~/.ssh/config`.
 `culibox init` runs these for you (steps 1 and 7); by hand:
 
     brew install colima docker
-    culibox box setup        # once: creates the VM, pulls the release's published image into it (or builds natively when the pull fails, with a source build, or when `box_image` is `culiops/culibox:base`), checks containment
-    culibox doctor           # the "boxed tier", "box image" and "containment" lines
+    culibox box setup
+    culibox doctor
+
+`box setup` runs once: it creates the VM, pulls the release's published image into it (or builds natively when the pull fails, with a source build, or when `box_image` is `culiops/culibox:base`) and checks containment. `doctor` then shows the "boxed tier", "box image" and "containment" lines.
 
 - `box setup` also cleans up the VM's Docker: it removes old box images a registry can supply again and the image it replaced (an instance pinned to that image's dated tag from a config `box setup` cannot see needs `box setup -rebuild` and its `box_image` updated to the new dated tag), and lists the other unused local builds with their sizes. `box setup -prune-local` removes ALL the listed ones, `-no-prune` keeps everything. The `docker image rm` lines it prints carry the VM's `--host` and `--config`, quoted for the shell, because the plain `docker` CLI on the Mac is not the VM's. The VM has one Docker for every CuliBox on the Mac, and `box setup` reads only the configs in the places [INSTALL](INSTALL.md#from-source-manual) names, which is why it never removes a local build on its own.
 - The VM starts on the first boxed spawn (expect 20–30 s) and keeps running.

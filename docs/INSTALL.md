@@ -179,10 +179,12 @@ Every key is in [Configuration](CONFIG.md); [config.example.json](../config.exam
 
 `culibox serve` runs in the foreground. To keep CuliBox running without a terminal, and start it again after a reboot, install it as a service of your own user (opt-in; nothing needs `sudo`):
 
-    culibox service install     # write the unit and start it
-    culibox service status      # installed? running? which binary? (exit 0 = running, 3 = not, 1 = could not tell)
-    culibox service restart     # run the culibox now on disk again, without rewriting the unit (exit 0 = restarted, 3 = not installed, 1 = failed)
-    culibox service uninstall   # stop it and remove the unit
+    culibox service install
+    culibox service status
+    culibox service restart
+    culibox service uninstall
+
+`install` writes the unit and starts it. `status` says whether it is installed and running and which binary it runs (exit 0 = running, 3 = not, 1 = could not tell). `restart` runs the culibox now on disk again without rewriting the unit (exit 0 = restarted, 3 = not installed, 1 = failed). `uninstall` stops it and removes the unit.
 
 On Linux this is a `systemd --user` unit, `~/.config/systemd/user/culibox-serve.service` (under your user manager's `XDG_CONFIG_HOME` when it has one); on macOS a LaunchAgent, `~/Library/LaunchAgents/dev.culiops.culibox.plist` (see [MACOS.md](MACOS.md#run)). Pass the same `-config <path>` you give `culibox serve`, if any.
 
