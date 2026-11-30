@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -1424,6 +1425,15 @@ func TestAbducoPinMatchesDockerfile(t *testing.T) {
 // `      - ` line to the next step (or the end of the job).
 func stepBlock(t *testing.T, job, needle string) string {
 	t.Helper()
+	step := findStep(job, needle)
+	if step == "" {
+		t.Fatalf("no step containing %q", needle)
+	}
+	return step
+}
+
+// findStep is stepBlock without the test: "" when no step contains needle.
+func findStep(job, needle string) string {
 	lines := strings.Split(job, "\n")
 	for i, l := range lines {
 		if !strings.Contains(l, needle) {
@@ -1439,7 +1449,6 @@ func stepBlock(t *testing.T, job, needle string) string {
 		}
 		return strings.Join(lines[start:end], "\n")
 	}
-	t.Fatalf("no step containing %q", needle)
 	return ""
 }
 
@@ -1550,12 +1559,8 @@ func TestReleaseWorkflow(t *testing.T) {
 	if !regexp.MustCompile(`(?m)^    with:\s*\n      caller: release\s*$`).MatchString(jobBlock(t, wf, "tests")) {
 		t.Error("job tests must pass `with: caller: release` to ci.yml (its concurrency group keys on it)")
 	}
+	// Every job needs verify: TestReleaseWorkflowMatchesMainGuard.
 	build, release := jobBlock(t, wf, "build"), jobBlock(t, wf, "release")
-	for name, job := range map[string]string{"tests": jobBlock(t, wf, "tests"), "build": build, "release": release} {
-		if !strings.Contains(job, "verify") {
-			t.Errorf("job %s must need verify", name)
-		}
-	}
 	for _, need := range []string{"verify", "tests", "build"} {
 		if !regexp.MustCompile(`(?m)^    needs:.*\b` + need + `\b`).MatchString(release) {
 			t.Errorf("job release must need %s", need)
@@ -1668,6 +1673,400 @@ func TestReleaseWorkflow(t *testing.T) {
 	}
 	if strings.Count(release, "GH_TOKEN: ${{ github.token }}") != 2 {
 		t.Error("GH_TOKEN must be set in exactly two steps of job release: the release list and the draft release")
+	}
+}
+
+// releaseGuardName names the step of job verify that refuses a tag whose
+// release.yml is not main's (#260).
+const releaseGuardName = "Release workflow matches main"
+
+// releaseWorkflowText is release.yml without its full-line comments.
+func releaseWorkflowText(t *testing.T) string {
+	t.Helper()
+	b, err := os.ReadFile(releaseWorkflowPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var keep []string
+	for _, l := range strings.Split(string(b), "\n") {
+		if !wfFullComment.MatchString(l) {
+			keep = append(keep, l)
+		}
+	}
+	return strings.Join(keep, "\n")
+}
+
+// wfJobs groups a workflow's lines (full-line comments dropped) by top-level
+// job, names in file order.
+func wfJobs(content string) (names []string, jobs map[string][]wfLine) {
+	jobs = map[string][]wfLine{}
+	for _, l := range parseWorkflow(content) {
+		if l.job == "" {
+			continue
+		}
+		if _, seen := jobs[l.job]; !seen {
+			names = append(names, l.job)
+		}
+		jobs[l.job] = append(jobs[l.job], l)
+	}
+	return names, jobs
+}
+
+var wfJobKey = regexp.MustCompile(`^    ([\w-]+):[ \t]*(.*)$`)
+
+// jobKey returns the value of one job-level key (indent 4, outside any script)
+// and the trimmed lines nested under it.
+func jobKey(job []wfLine, key string) (val string, under []string, ok bool) {
+	for i, l := range job {
+		if l.inScript {
+			continue
+		}
+		m := wfJobKey.FindStringSubmatch(wfTrailing.ReplaceAllString(l.text, ""))
+		if m == nil || m[1] != key {
+			continue
+		}
+		for _, u := range job[i+1:] {
+			if strings.TrimSpace(u.text) == "" {
+				continue
+			}
+			if wfIndent(u.text) <= 4 {
+				break
+			}
+			under = append(under, strings.TrimSpace(wfTrailing.ReplaceAllString(u.text, "")))
+		}
+		return strings.TrimSpace(m[2]), under, true
+	}
+	return "", nil, false
+}
+
+// jobNeeds returns a job's needs in any of the three forms: a scalar, a flow
+// list or a block list.
+func jobNeeds(job []wfLine) []string {
+	val, under, ok := jobKey(job, "needs")
+	if !ok {
+		return nil
+	}
+	var items []string
+	switch {
+	case strings.HasPrefix(val, "["):
+		items = strings.Split(strings.Trim(val, "[]"), ",")
+	case val != "":
+		items = []string{val}
+	default:
+		for _, u := range under {
+			if item, ok := strings.CutPrefix(u, "-"); ok {
+				items = append(items, item)
+			}
+		}
+	}
+	var out []string
+	for _, it := range items {
+		if it = strings.Trim(strings.TrimSpace(it), `"'`); it != "" {
+			out = append(out, it)
+		}
+	}
+	return out
+}
+
+// A status function in a job's if: replaces the implicit success(), so the job
+// can run although a job it needs failed (always(), failure(), success() || x).
+var wfStatusFunc = regexp.MustCompile(`(?i)\b(success|always|failure|cancelled)\s*\(`)
+
+// runScript returns the body of a step's `run: |` block, de-indented.
+func runScript(step string) string {
+	lines := strings.Split(step, "\n")
+	for i, l := range lines {
+		if strings.TrimPrefix(strings.TrimSpace(l), "- ") != "run: |" {
+			continue
+		}
+		var body []string
+		ind := -1
+		for _, b := range lines[i+1:] {
+			if strings.TrimSpace(b) == "" {
+				body = append(body, "")
+				continue
+			}
+			if wfIndent(b) <= wfIndent(l) {
+				break
+			}
+			if ind < 0 {
+				ind = wfIndent(b)
+			}
+			body = append(body, b[min(ind, wfIndent(b)):])
+		}
+		return strings.Join(body, "\n") + "\n"
+	}
+	return ""
+}
+
+// releaseGuardViolations checks release.yml (comments dropped) for #260: job
+// verify refuses, before anything is built, a tag whose release.yml is not the
+// same blob as main's freshly fetched one, and fails closed; every other job needs
+// verify, so a failed check skips every build, signature, upload and release.
+func releaseGuardViolations(wf string) []string {
+	var bad []string
+	names, jobs := wfJobs(wf)
+	verifyLines, ok := jobs["verify"]
+	if !ok {
+		return []string{"release.yml has no job verify (the job every other job needs)"}
+	}
+	var vb strings.Builder
+	for _, l := range verifyLines {
+		vb.WriteString(l.text + "\n")
+	}
+	verify := vb.String()
+	if strings.Contains(verify, "continue-on-error") {
+		bad = append(bad, "job verify must not use continue-on-error: a failed check must fail the job")
+	}
+	step := findStep(verify, "name: "+releaseGuardName)
+	if step == "" {
+		bad = append(bad, fmt.Sprintf("job verify has no step %q (#260)", releaseGuardName))
+	} else {
+		ifs := regexp.MustCompile(`(?m)^(?:      - |        )if:[ \t]*(.*)$`).FindAllStringSubmatch(step, -1)
+		if len(ifs) != 1 || strings.TrimSpace(ifs[0][1]) != "github.event_name == 'push'" {
+			bad = append(bad, "the guard step must run on every tag push: `if: github.event_name == 'push'` and no other condition")
+		}
+		script := runScript(step)
+		first, _, _ := strings.Cut(strings.TrimSpace(script), "\n")
+		if first != "set -euo pipefail" {
+			bad = append(bad, "the guard script must start with `set -euo pipefail` (a failed fetch or read fails the step)")
+		}
+		fetch := regexp.MustCompile(`(?m)^git fetch [^\n]*\borigin \+refs/heads/main:refs/remotes/origin/main$`).FindStringIndex(script)
+		if fetch == nil {
+			bad = append(bad, "the guard must fetch main itself with the explicit refspec `origin +refs/heads/main:refs/remotes/origin/main`")
+		}
+		for _, want := range []string{
+			".github/workflows/release.yml",
+			`git rev-parse --verify "$GITHUB_SHA^{commit}:`,
+			"git rev-parse --verify refs/remotes/origin/main:",
+			"::error::",
+			"exit 1",
+		} {
+			if !strings.Contains(script, want) {
+				bad = append(bad, fmt.Sprintf("the guard script lacks %q", want))
+			}
+		}
+		if rp := strings.Index(script, "git rev-parse"); fetch != nil && rp >= 0 && rp < fetch[0] {
+			bad = append(bad, "the guard must fetch main before it reads either file")
+		}
+		for _, soft := range []string{"|| true", "|| :", "set +e", "set +o pipefail"} {
+			if strings.Contains(script, soft) {
+				bad = append(bad, fmt.Sprintf("the guard script must fail closed, but it has %q", soft))
+			}
+		}
+	}
+	for _, name := range names {
+		if name == "verify" {
+			continue
+		}
+		needsVerify := false
+		for _, n := range jobNeeds(jobs[name]) {
+			needsVerify = needsVerify || n == "verify"
+		}
+		if !needsVerify {
+			bad = append(bad, fmt.Sprintf("job %s must need verify: it may build, sign, upload or publish only after the tag passed the checks", name))
+		}
+		if cond, under, ok := jobKey(jobs[name], "if"); ok && wfStatusFunc.MatchString(cond+" "+strings.Join(under, " ")) {
+			bad = append(bad, fmt.Sprintf("job %s: a status function in its if: lets it run after verify failed", name))
+		}
+	}
+	return bad
+}
+
+// TestReleaseWorkflowMatchesMainGuard (#260): a v* tag runs the tagged commit's
+// own release.yml, so before anything is built the run refuses a tag whose
+// release.yml differs from main's. This is defence in depth only, the v* tag
+// ruleset is the control: the check lives in the file it compares.
+func TestReleaseWorkflowMatchesMainGuard(t *testing.T) {
+	for _, msg := range releaseGuardViolations(releaseWorkflowText(t)) {
+		t.Error(msg)
+	}
+}
+
+func TestReleaseGuardCheckCatchesViolations(t *testing.T) {
+	wf := releaseWorkflowText(t)
+	if bad := releaseGuardViolations(wf); len(bad) != 0 {
+		t.Fatalf("the real release.yml is reported: %v", bad)
+	}
+	_, jobs := wfJobs(wf)
+	var vb strings.Builder
+	for _, l := range jobs["verify"] {
+		vb.WriteString(l.text + "\n")
+	}
+	guard := findStep(vb.String(), "name: "+releaseGuardName)
+	if guard == "" {
+		t.Fatal("no guard step to mutate")
+	}
+	inGuard := func(old, repl string) func(string) string {
+		return func(s string) string {
+			return strings.Replace(s, guard, strings.Replace(guard, old, repl, 1), 1)
+		}
+	}
+	replace := func(old, repl string) func(string) string {
+		return func(s string) string { return strings.Replace(s, old, repl, 1) }
+	}
+	for name, mutate := range map[string]func(string) string{
+		"guard step removed":           replace(guard+"\n", ""),
+		"guard skipped":                inGuard("if: github.event_name == 'push'", "if: false"),
+		"guard continue-on-error":      inGuard("        if: github.event_name == 'push'\n", "        if: github.event_name == 'push'\n        continue-on-error: true\n"),
+		"guard without pipefail":       inGuard("set -euo pipefail", "set -eu"),
+		"guard without the fetch":      inGuard("+refs/heads/main:refs/remotes/origin/main", ""),
+		"guard fetches another branch": inGuard("+refs/heads/main:", "+refs/heads/next:"),
+		"guard ignores a failed fetch": inGuard("+refs/heads/main:refs/remotes/origin/main", "+refs/heads/main:refs/remotes/origin/main || true"),
+		"guard never fails":            inGuard("exit 1", "exit 0"),
+		"guard reads HEAD":             inGuard(`"$GITHUB_SHA^{commit}:`, `"HEAD:`),
+		"tests without verify":         replace("    needs: verify\n", ""),
+		"build without verify":         replace("    needs: [verify, tests]\n", "    needs: [tests]\n"),
+		"release without verify":       replace("    needs: [verify, tests, build]\n", "    needs: [tests, build]\n"),
+		"release after a failure":      replace("\n    if: github.event_name == 'push'\n", "\n    if: always() && github.event_name == 'push'\n"),
+		"release on success() ||":      replace("\n    if: github.event_name == 'push'\n", "\n    if: success() || github.event_name == 'push'\n"),
+		"new job without needs": func(s string) string {
+			return s + "\n  publish:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: echo hi\n"
+		},
+	} {
+		got := mutate(wf)
+		if got == wf {
+			t.Fatalf("%s: the mutation did not apply", name)
+		}
+		if bad := releaseGuardViolations(got); len(bad) == 0 {
+			t.Errorf("%s: not reported", name)
+		}
+	}
+	// A block list of needs is read like the flow list.
+	block := replace("    needs: [verify, tests]\n", "    needs:\n      - verify\n      - tests\n")(wf)
+	if block == wf {
+		t.Fatal("block needs: the mutation did not apply")
+	}
+	if bad := releaseGuardViolations(block); len(bad) != 0 {
+		t.Errorf("block needs list reported: %v", bad)
+	}
+}
+
+// TestReleaseGuardScriptFailsClosed runs the guard step's own script against
+// local repositories: it passes only when the tagged commit's release.yml is the
+// same blob as main's after a fresh fetch, and fails on a difference, a stale
+// main, a failed fetch, or a missing file or commit (#260).
+func TestReleaseGuardScriptFailsClosed(t *testing.T) {
+	for _, bin := range []string{"bash", "git"} {
+		if _, err := exec.LookPath(bin); err != nil {
+			t.Skipf("%s not installed", bin)
+		}
+	}
+	b, err := os.ReadFile(releaseWorkflowPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	script := runScript(findStep(jobBlock(t, string(b), "verify"), "name: "+releaseGuardName))
+	if strings.TrimSpace(script) == "" {
+		t.Fatalf("job verify has no step %q with a run script", releaseGuardName)
+	}
+	dir := t.TempDir()
+	scriptPath := filepath.Join(dir, "guard.sh")
+	if err := os.WriteFile(scriptPath, []byte(script), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	home := filepath.Join(dir, "home")
+	if err := os.Mkdir(home, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// A clean environment: no GIT_* from the caller, no user or system config.
+	env := []string{
+		"PATH=" + os.Getenv("PATH"), "HOME=" + home, "LC_ALL=C", "GIT_TERMINAL_PROMPT=0",
+		"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=" + os.DevNull,
+		"GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@example.com", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@example.com",
+	}
+	git := func(args ...string) string {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Env = env
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	origin, work := filepath.Join(dir, "origin.git"), filepath.Join(dir, "work")
+	git("init", "-q", "--bare", origin)
+	git("init", "-q", work)
+	git("-C", work, "remote", "add", "origin", origin)
+	wfFile := filepath.Join(work, ".github", "workflows", "release.yml")
+	if err := os.MkdirAll(filepath.Dir(wfFile), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// commit writes release.yml (or removes it, for "") and commits on HEAD.
+	commit := func(content string) string {
+		t.Helper()
+		if content == "" {
+			_ = os.Remove(wfFile)
+		} else if err := os.WriteFile(wfFile, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		git("-C", work, "add", "-A")
+		git("-C", work, "commit", "-q", "--allow-empty", "-m", "c")
+		return git("-C", work, "rev-parse", "HEAD")
+	}
+	c1 := commit("name: release\n")
+	c2 := commit("name: release\n") // same file, a later commit
+	c3 := commit("name: release\n# hardened on main\n")
+	git("-C", work, "checkout", "-q", "-b", "side", c2)
+	side := commit("name: release\n# edited on a side branch\n")
+	git("-C", work, "checkout", "-q", "-b", "gone", c2)
+	gone := commit("")
+	git("-C", work, "tag", "-a", "-m", "v", "v1.0.0", c2)
+	tagObj := git("-C", work, "rev-parse", "refs/tags/v1.0.0")
+	if tagObj == c2 {
+		t.Fatal("v1.0.0 should be an annotated tag object")
+	}
+
+	for _, c := range []struct {
+		name      string
+		main      string // origin's main
+		localMain string // the checkout's refs/remotes/origin/main before the run
+		badURL    bool   // origin cannot be fetched
+		sha       string // GITHUB_SHA ("-" = unset)
+		pass      bool
+		annotated bool // a failure must carry the ::error:: annotation
+	}{
+		{name: "tag at main's tip", main: c2, localMain: c2, sha: c2, pass: true},
+		{name: "older commit, same release.yml", main: c2, localMain: c2, sha: c1, pass: true},
+		{name: "annotated tag object", main: c2, localMain: c2, sha: tagObj, pass: true},
+		{name: "side branch edited release.yml", main: c2, localMain: c2, sha: side, annotated: true},
+		{name: "main's release.yml moved on, stale local main", main: c3, localMain: c2, sha: c2, annotated: true},
+		{name: "fetch fails", main: c2, localMain: c2, badURL: true, sha: c2, annotated: true},
+		{name: "no release.yml at the tag", main: c2, localMain: c2, sha: gone, annotated: true},
+		{name: "no release.yml at the tag or on main", main: gone, localMain: gone, sha: gone, annotated: true},
+		{name: "unknown commit", main: c2, localMain: c2, sha: strings.Repeat("0", 40), annotated: true},
+		{name: "GITHUB_SHA unset", main: c2, localMain: c2, sha: "-"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			git("-C", work, "push", "-q", "-f", origin, c.main+":refs/heads/main")
+			git("-C", work, "update-ref", "refs/remotes/origin/main", c.localMain)
+			url := origin
+			if c.badURL {
+				url = filepath.Join(dir, "missing.git")
+			}
+			git("-C", work, "remote", "set-url", "origin", url)
+			cmd := exec.Command("bash", "-e", scriptPath)
+			cmd.Dir = work
+			cmd.Env = env
+			if c.sha != "-" {
+				cmd.Env = append(cmd.Env, "GITHUB_SHA="+c.sha)
+			}
+			out, err := cmd.CombinedOutput()
+			if c.pass {
+				if err != nil {
+					t.Fatalf("want pass, got %v:\n%s", err, out)
+				}
+				return
+			}
+			if err == nil {
+				t.Fatalf("want a failure, the guard passed:\n%s", out)
+			}
+			t.Logf("refused (%v):\n%s", err, out)
+			if c.annotated && !strings.Contains(string(out), "::error::") {
+				t.Errorf("want an ::error:: annotation:\n%s", out)
+			}
+		})
 	}
 }
 

@@ -21,10 +21,12 @@
 #   - GITHUB_TOKEN is read-only at the top; contents, id-token and attestations
 #     write are each granted once, to the release job only
 #   - a tag name reaches a script only through env:, never interpolated
-#   - a tag that is not on main fails the run at the ancestry check, before any
-#     test or build runs. This file is the tagged commit's own, so that check is a
-#     convenience, not a trust boundary: scripts/macos-verify.sh repeats it on the
-#     Mac before running anything, and the repository's tag ruleset is the control
+#   - a tag that is not on main, or whose release.yml is not main's (#260), fails
+#     the run in job verify, which every other job needs, before any test or build
+#     runs. This file is the tagged commit's own, so those checks are a
+#     convenience, not a trust boundary: scripts/macos-verify.sh repeats the
+#     ancestry check on the Mac before running anything, and the repository's v*
+#     tag ruleset is the control
 #   - GH_TOKEN is set on the two steps that call gh only, not job-wide (narrower
 #     exposure; the job's write permissions and the tag ruleset are what bound a
 #     release)
@@ -72,6 +74,28 @@ jobs:
             echo "::error::tag '$TAG' is not vX.Y.Z or vX.Y.Z-<prerelease>"
             exit 1
           fi
+      # #260: the workflow that runs is the tagged commit's own release.yml. Refuse
+      # the tag unless that file is main's (the same blob), so a tag on a commit
+      # whose release workflow drifted from main's (an older commit, a side branch)
+      # builds nothing: every other job needs this one. main is fetched here by an
+      # explicit refspec; a failed fetch or read fails the run. The fetch is
+      # anonymous (the checkout keeps no credentials), so it needs a public
+      # repository. This check lives in the file it compares, so a tag whose
+      # workflow drops it is not stopped here: the v* tag ruleset is the control.
+      - name: Release workflow matches main
+        if: github.event_name == 'push'
+        run: |
+          set -euo pipefail
+          f=.github/workflows/release.yml
+          trap 'echo "::error::could not fetch main or read $f at the tagged commit or on main, so the tag is refused"' ERR
+          git fetch --no-tags --no-recurse-submodules origin +refs/heads/main:refs/remotes/origin/main
+          tagged=$(git rev-parse --verify "$GITHUB_SHA^{commit}:$f")
+          main=$(git rev-parse --verify refs/remotes/origin/main:"$f")
+          if [ -z "$tagged" ] || [ "$tagged" != "$main" ]; then
+            echo "::error::$f at $GITHUB_SHA (blob $tagged) is not main's (blob $main): a tag is released only with main's release workflow"
+            exit 1
+          fi
+          echo "$f at $GITHUB_SHA is main's (blob $tagged)"
       # A tag that is not on main must not produce a release.
       - name: Tag is on main
         if: github.event_name == 'push'
