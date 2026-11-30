@@ -22,14 +22,17 @@ const pendingInFlight = new WeakMap();
 // If `el` has been detached by the time the delay fires (its container was
 // re-rendered), the label is shown as a pending toast instead of on the node, and
 // taken away again in the finally as pendingToast's done() does with no result.
+// `toastLabel` (optional) is the toast's text when it differs from the node's:
+// an icon-sized button labels itself "…" to keep its size, which says nothing as a toast.
 //
 // Restores only what is still its own: the text if it still reads `label`,
 // `disabled` if it is still true as we set it. If the owner rewrote either
 // while we waited (e.g. "Saved", or re-enabled), the owner wins.
-function withPending(el, label, fn) {
+function withPending(el, label, fn, toastLabel) {
   const running = pendingInFlight.get(el);
   if (running) return running;
 
+  const toastText = toastLabel || label;
   const wasDisabled = el.disabled;
   el.disabled = true;
   el.setAttribute("aria-busy", "true");
@@ -42,7 +45,7 @@ function withPending(el, label, fn) {
     // relabelling it would be invisible, so the same feedback goes to the toast.
     // (typeof guard: plain test fakes carry no isConnected and keep the in-place path.)
     if (typeof el.isConnected === "boolean" && !el.isConnected) {
-      toastShown = showPendingToast(label, seq);
+      toastShown = showPendingToast(toastText, seq);
       return;
     }
     original = el.textContent;
@@ -64,7 +67,7 @@ function withPending(el, label, fn) {
         else el.textContent = original;
       }
       if (el.disabled === true) el.disabled = wasDisabled;
-      clearPendingToast(toastShown, label);
+      clearPendingToast(toastShown, toastText);
     }
   };
   const p = run();

@@ -490,3 +490,39 @@ test("the CSS delay of .pending-late equals PENDING_DELAY_MS", () => {
   assert.match(css, /\.pending-late \{[^}]*opacity: 0/);
   assert.match(css, /@keyframes pending-late-in \{ to \{ opacity: 1; \} \}/);
 });
+
+// #42: an icon-sized trigger (the +sh chip, the dock +) labels itself "…" so it keeps its size; when the click
+// detached it, the wait still goes to a toast, and a toast that reads "…" says nothing. The caller names the toast's text.
+test("withPending: a detached element shows toastLabel, not its own bare label, as the stack entry", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { calls } = stubToasts(t, true);
+  const el = fakeEl("+sh");
+  el.isConnected = false;
+  const d = deferred();
+  const p = withPending(el, "…", () => d.promise, "Starting shell…");
+  t.mock.timers.tick(PENDING_DELAY_MS);
+  assert.deepStrictEqual(calls, [["show", "Starting shell…", { sticky: true }]]);
+  d.resolve();
+  await p;
+  assert.deepStrictEqual(calls, [["show", "Starting shell…", { sticky: true }], ["dismiss", 41]]);
+});
+
+test("withPending: a connected element still wears its own label, toastLabel unused", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { calls } = stubToasts(t, true);
+  const el = fakeEl("+sh");
+  el.isConnected = true;
+  const d = deferred();
+  const p = withPending(el, "…", () => d.promise, "Starting shell…");
+  t.mock.timers.tick(PENDING_DELAY_MS);
+  assert.strictEqual(el.textContent, "…");
+  assert.deepStrictEqual(calls, []);
+  d.resolve();
+  await p;
+  assert.strictEqual(el.textContent, "+sh");
+});
+
+test("spawnShellIn hands withPending the words for the toast, whatever the chip's label", () => {
+  const src = fs.readFileSync(path.join(__dirname, "..", "static", "app.js"), "utf8");
+  assert.match(src, /withPending\(trigger, label, \(\) => spawnShellRun\(cell, placement, false\), "Starting shell…"\)/);
+});
