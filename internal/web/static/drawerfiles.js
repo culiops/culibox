@@ -15,6 +15,25 @@ function drawerTreeBlocked(sid, cwd, rootable) {
   return !!sid && !!cwd && !rootable;
 }
 
+// drawerGoneStep: what the open dock does once a session list arrives, for the
+// session it shows. `sessions` is that list (null: a failed poll, which decides
+// nothing), `focusedSid` the session the focused pane shows (null: none), and
+// `unsaved` whether a dock tab holds an edit. While the list names the session
+// the dock is left alone ("keep"), an ended one whose row is kept included: its
+// files and changes are still there to review. Once the list no longer names it
+// (End session, or its kept row expired) the dock goes the way the session's
+// pane went: "follow" when the focused pane shows another listed session (the
+// follow asks about an edit itself), else "close", which is also what a reload
+// shows. An unsaved edit "hold"s the dock instead of closing: a poll never asks
+// and never throws an edit away.
+function drawerGoneStep(state, sessions, focusedSid, unsaved) {
+  if (!state || !state.open || !state.sessionId || !Array.isArray(sessions)) return "keep";
+  const listed = (id) => sessions.some((s) => !!s && s.id === id);
+  if (listed(state.sessionId)) return "keep";
+  if (focusedSid && focusedSid !== state.sessionId && listed(focusedSid)) return "follow";
+  return unsaved ? "hold" : "close";
+}
+
 // drawerLeavesFile: does going from `prev` to `next` drawer state take the
 // Files view away from the session it was showing? (Closing, switching to
 // Access, or moving to another session.) That is when a dirty buffer must ask.
@@ -88,5 +107,5 @@ function changedSegs(p) {
 }
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { drawerLeavesFile, discardAsk, drawerTreeBlocked, goToFileURL, hitsUnderRoot, changedSet, changedSegs };
+  module.exports = { drawerLeavesFile, drawerGoneStep, discardAsk, drawerTreeBlocked, goToFileURL, hitsUnderRoot, changedSet, changedSegs };
 }

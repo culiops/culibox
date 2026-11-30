@@ -416,6 +416,18 @@ function drawerPinCheck() {
   syncFocusedTree();
 }
 
+// drawerGoneCheck: the session list changed. A dock whose session the list no longer names (End session, or its kept
+// row expired) follows the focused pane's listed session, else closes, as a reload would show it; an unsaved edit holds
+// it open (drawerGoneStep, drawerfiles.js). Follow goes through syncFocusedTree for drawerPinCheck's reason. A listed
+// session, ended or not, keeps its dock, and a closed dock costs nothing per poll.
+function drawerGoneCheck() {
+  if (!drawerState.open || !drawerState.sessionId) return;
+  const term = cellTerminal(focusedCell);
+  const step = drawerGoneStep(drawerState, lastSessions, term ? term.id : null, typeof drawerHasUnsaved === "function" && drawerHasUnsaved());
+  if (step === "follow") syncFocusedTree();
+  else if (step === "close") closeDrawerFor(drawerState.sessionId);
+}
+
 // drawerFollowFocus: the dock's tree already follows the focused tab
 // (syncFocusedTree), so its session and its header do too, unless the dock is
 // pinned to a live session. dockFollow (docktabs.js) decides: a pin on a session
@@ -4376,6 +4388,8 @@ async function refreshSessionsRun() {
   if (drawerState.open) paintDrawerHead();
   // A pinned session that has ended is unpinned, and the dock and its tree follow focus again (dockFollow).
   drawerPinCheck();
+  // A dock whose session has left the list follows a listed session in focus, or closes (Mac run 2026-11-30).
+  drawerGoneCheck();
   // The focused session's account can only be known once the list is here.
   syncRateLimitsAccount();
   // A card's expanded state (and its cached full text) belongs to it needing

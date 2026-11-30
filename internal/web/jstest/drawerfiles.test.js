@@ -21,6 +21,30 @@ test("drawerTreeBlocked: a session whose known workspace cannot be browsed block
   assert.equal(d.drawerTreeBlocked(null, "/tmp/x", false), false, "a pane of files has no session workspace");
 });
 
+// Mac run 2026-11-30: after End session on the only session the dock kept showing its files until a reload. The dock
+// belongs to a session; once the list no longer names it, it goes the way its pane went (a reload shows no dock either).
+test("drawerGoneStep: a dock whose session left the list closes, or follows a live session in focus", () => {
+  const st = (sid, open = "files") => ({ open, sessionId: sid });
+  assert.equal(d.drawerGoneStep(st("A"), [], null, false), "close", "the only session ended");
+  assert.equal(d.drawerGoneStep(st("A"), [{ id: "B" }], null, false), "close", "focus shows no session");
+  assert.equal(d.drawerGoneStep(st("A", "access"), [{ id: "B" }], null, false), "close", "any kind of dock");
+  assert.equal(d.drawerGoneStep(st("A"), [{ id: "B" }], "B", false), "follow", "focus is on a live session: show that one");
+  assert.equal(d.drawerGoneStep(st("A"), [{ id: "B" }], "B", true), "follow", "the follow asks about an edit itself");
+});
+
+test("drawerGoneStep: an unsaved edit holds the dock; a listed, an ended-but-kept or an unknown session keeps it", () => {
+  const st = (sid, open = "files") => ({ open, sessionId: sid });
+  assert.equal(d.drawerGoneStep(st("A"), [], null, true), "hold", "a poll never asks, and never throws an edit away");
+  assert.equal(d.drawerGoneStep(st("A"), [{ id: "A" }], null, false), "keep");
+  assert.equal(d.drawerGoneStep(st("A"), [{ id: "A", exited: true }], null, false), "keep",
+    "an ended session whose row is kept stays: its files and changes are still there to review");
+  assert.equal(d.drawerGoneStep(st(null), [], null, false), "keep", "a pane of files has no session");
+  assert.equal(d.drawerGoneStep({ open: null, sessionId: "A" }, [], null, false), "keep", "the dock is closed");
+  assert.equal(d.drawerGoneStep(st("A"), null, null, false), "keep", "no list (a failed poll) decides nothing");
+  assert.equal(d.drawerGoneStep(st("A"), [null, { id: "A" }], "A", false), "keep", "odd rows are skipped");
+  assert.equal(d.drawerGoneStep(null, [], null, false), "keep");
+});
+
 test("discardAsk: the prompt names the file, exactly", () => {
   const o = d.discardAsk("app.go");
   assert.equal(o.title, "Discard unsaved changes to app.go?");
