@@ -642,7 +642,7 @@ An instance is one data folder plus the config it reads, and you can have severa
   - *`-config FILE`:* that file is the config and the `~/.config` files are not read. Without `data_dir` in the file the state goes to the data root, which is then the default (or env) instance's folder, so a second instance must set `data_dir`; the folder in `data_dir` is the whole instance.
 - **Belongs to one instance, remove only yours:** its data folder (with its `vm/` and `docker/`), its config file, its colima profile `agent-box` (each data folder has its own colima home), its socket folder, and its Keychain item (named by its data folder's path).
 - **Shared, remove only with the last instance, or after checking:** the LaunchAgent (one per user, with a fixed label; it runs whichever instance installed it, so open `~/Library/LaunchAgents/dev.culiops.culibox.plist` and check that the `CULIBOX_HOME` and `-config` it names are the instance you are removing before you uninstall it), the two `~/.config` config files, the binaries, and the **legacy Keychain item** (service `agent-box-store`, account named by the path `~/.local/share/agent-box`): it is the live store key of any instance whose data root is a real `~/.local/share/agent-box` folder.
-- **Every `culibox` command in the steps** must run the way you start that instance: with its `CULIBOX_HOME` or `AGENT_BOX_HOME` in the environment, and with its `-config FILE` after the subcommand (`culibox box stop -config FILE`, `culibox doctor -config FILE`, `culibox service uninstall -config FILE`, `culibox clone fetch -config FILE PROFILE BRANCH`). Without them the command acts on the default instance.
+- **Every `culibox` command in the steps** must run the way you start that instance: with its `CULIBOX_HOME` or `AGENT_BOX_HOME` in the environment, and with its `-config FILE` after the subcommand (`culibox box stop -config FILE`, `culibox doctor -config FILE`, `culibox service uninstall -config FILE`, `culibox clone fetch -config FILE PROFILE BRANCH`). Without them the command acts on the default instance, or on whichever instance the `CULIBOX_HOME` already exported in your shell names; for the default instance run `unset CULIBOX_HOME AGENT_BOX_HOME` first.
 
 ### Where a Mac keeps things
 
@@ -665,11 +665,11 @@ CuliBox never edits your docker contexts, `~/.ssh/config`, `~/.colima` or your o
 
 ### The steps
 
-Apply the rules above to every `culibox` command below. The shell commands are written for `zsh`, `bash` and `sh`. Paste them without adding comments: the `zsh` that macOS gives you does not treat a trailing `#` as a comment, so a pasted note can run as part of the command. Every command that deletes or changes something names its variable as `"${R:?}"` (or `ROOT`, `XDG`), which stops that one command when the variable is unset or empty; this works in `sh`, `bash` and `zsh` (measured with `zsh`, `bash` and `dash`: in a script they stop the shell; in an interactive `zsh` the failing command is skipped and a pasted block continues with its next line, which has its own check; inside `$(...)` the substitution comes out empty, which is why `keychain_rm` below refuses an empty path).
+Apply the rules above to every `culibox` command below. The shell commands are written for `zsh`, `bash` and `sh`. Paste them without adding comments: the `zsh` that macOS gives you does not treat a trailing `#` as a comment, so a pasted note can run as part of the command. Every command that deletes or changes something names its variable as `"${R:?}"` (or `ROOT`, `XDG`; the socket folder line uses `[ -n "$R" ] &&` instead), which stops that one command when the variable is unset or empty; this works in `sh`, `bash` and `zsh` (measured with `zsh`, `bash` and `dash`: in a script they stop the shell). When one fails in a pasted block, `zsh` with bracketed paste, which macOS Terminal and iTerm2 turn on by default, skips the rest of the pasted block, and `bash` skips only that line: fix the variable and paste the block again. Inside `$(...)` the substitution comes out empty instead, which is why `keychain_rm` below refuses an empty path.
 
 Set `R` (the data folder) and `ROOT` (the data root) once, from the rules above:
 
-- **Default instance:** `ROOT` is `$HOME/.local/share/culibox`; only when that folder does not exist and `$HOME/.local/share/agent-box` is a real folder (not a link), use the latter. `R` is the same folder unless `config.json` sets `data_dir`, and then it is that folder.
+- **Default instance:** first run `unset CULIBOX_HOME AGENT_BOX_HOME` in the shell you use for these steps, so that no `culibox` command acts on an instance you keep. `ROOT` is `$HOME/.local/share/culibox`; only when that folder does not exist or is an empty real folder, and `$HOME/.local/share/agent-box` is a real folder (not a link), use the latter. `R` is the same folder unless `config.json` sets `data_dir`, and then it is that folder. The `data dir` row of `culibox doctor` (run with the variables unset) prints `R`.
 - **Env root:** `ROOT` is your `CULIBOX_HOME` (or `AGENT_BOX_HOME`) folder. `R` is the same unless `config.json` sets `data_dir`. Skip the link and `~/.config` commands in step 6 and the second `keychain_rm` in step 4.
 - **`-config FILE`:** `R` is the `data_dir` in the file, and `ROOT` is the same folder (`ROOT="$R"`), because the data root is not part of this instance. Skip the link and `~/.config` commands in step 6 and the second `keychain_rm` in step 4, and delete the config file yourself.
 
@@ -711,30 +711,35 @@ This stops and removes the `agent-box` VM, and `--data` also removes the VM's Do
 
 **4. Delete the store key from the login Keychain.** Do it before step 6, while the data folder still exists (the name is derived from its real path). It cannot be undone, and nothing in the store can be read afterwards; that is the point of starting over. Define a small function once. It refuses an empty path and an unexpected hash:
 
-    keychain_rm() { [ -n "$1" ] || return 1; h=$(printf %s "$1" | shasum -a 256 | cut -c1-16); [ ${#h} -eq 16 ] && security delete-generic-password -s agent-box-store -a "$h"; }
+    keychain_rm() { [ -n "$1" ] || { echo "keychain_rm: empty path, nothing deleted" >&2; return 1; }; h=$(printf %s "$1" | shasum -a 256 | cut -c1-16); [ ${#h} -eq 16 ] && security delete-generic-password -s agent-box-store -a "$h"; }
 
 Then the item for the data folder:
 
-    keychain_rm "$(cd -P "${R:?}" && pwd)"
+    keychain_rm "$(cd -P -- "${R:?}" >/dev/null 2>&1 && pwd -P)"
 
 It prints the item it deleted. These commands name one service and one account, so they cannot touch another item. macOS may ask you to allow the change.
 
-Then, **only for the default instance, and only when `ls -ld "$HOME/.local/share/agent-box"` shows a link (`l`)**, the stale item an install from the agent-box days left under its old path when its data folder moved (the move never deletes the old item). **Skip it when `ls -ld` shows a real folder (`d`) that you keep: that folder is another instance's data root and this item is its live store key**, which cannot be recovered once deleted. The guard in the command skips it unless the path is a link; with no link at all, leave the item, or look for it in Keychain Access (search `agent-box-store`; delete only items you recognise).
+Then, **only for the default instance** (skip this for an env root or `-config` instance), the stale item an install from the agent-box days left under its old path when its data folder moved (the move never deletes the old item). **Skip it when `ls -ld "$HOME/.local/share/agent-box"` shows a real folder (`d`): that folder is another instance's data root and this item is its live store key**, which cannot be recovered once deleted. All these items share one service name and a hex account, so you cannot tell a live key from a stale one by looking at them in Keychain Access; do not delete them by hand. The guard in the command runs the deletion unless the path is a real folder (it runs when the path is a link or does not exist):
 
-    [ -L "$HOME/.local/share/agent-box" ] && keychain_rm "$(cd -P "$HOME/.local/share" && pwd)/agent-box"
+    P="$HOME/.local/share/agent-box"
+    D="$(cd -P -- "$HOME/.local/share" >/dev/null 2>&1 && pwd -P)"
+    { [ -L "$P" ] || [ ! -e "$P" ]; } && keychain_rm "${D:+$D/agent-box}"
 
 It exits with status 44 and says the item is not found when there is none.
 
 **5. Delete the socket folder.** With every session ended it holds nothing. Skip this if you set `abduco_socket_dir`.
 
-    rm -rf -- "/tmp/agent-box-$(id -u)-$(printf %s "${R:?}" | shasum -a 256 | cut -c1-8)"
+    [ -n "$R" ] && rm -rf -- "/tmp/agent-box-$(id -u)-$(printf %s "$R" | shasum -a 256 | cut -c1-8)"
 
-**6. Delete the data folder, the data root, the link and the config.** With no `data_dir`, `R` and `ROOT` are the same folder and the second command does nothing.
+**6. Delete the data folder, the data root, the link and the config.** The first command deletes `$R`, which holds the box VM in `$R/vm` and its docker config in `$R/docker`. **If step 3 listed a profile of your own, do not paste the first command**: it would delete your own VM. List the folder with `ls -A "$R"` and delete each entry except `vm` and `docker` instead. Otherwise:
 
     rm -rf -- "${R:?}"
+
+Then the data root, **only when `ROOT` is a different folder from `R`** (a `data_dir` instance). When they are the same folder, skip this command: the first one already deleted it, or, with a VM of your own, you kept it on purpose:
+
     rm -rf -- "${ROOT:?}"
 
-If step 3 found a VM of your own, do not run the first command: list the folder with `ls -A "$R"` and delete each entry except `vm` and `docker` instead. Run the second command only when `ROOT` is a different folder from `R` (a `data_dir` instance); when they are the same folder, skip it too. If `rm` stops with permission errors (a box's Go module cache is read-only), run `chmod -R u+w -- "${R:?}"` (and the same for `"${ROOT:?}"`) and the `rm` again.
+If `rm` stops with permission errors (a box's Go module cache is read-only), run `chmod -R u+w -- "${R:?}"` (and the same for `"${ROOT:?}"`) and the `rm` again.
 
 Only for the **default instance**, the link a move left and the `~/.config` config. The link goes with `rm` alone, no `-r` and no trailing slash. Use an absolute `XDG_CONFIG_HOME` as CuliBox does, and `$HOME/.config` otherwise:
 

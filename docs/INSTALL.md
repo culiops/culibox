@@ -221,7 +221,7 @@ An instance is one data folder plus the config it reads, and you can have severa
   - *`-config FILE`:* that file is the config and the `~/.config` files are not read. Without `data_dir` in the file the state goes to the data root, which is then the default (or env) instance's folder, so a second instance must set `data_dir`; the folder in `data_dir` is the whole instance.
 - **Belongs to one instance, remove only yours:** its data folder and everything in it, its config file, its Docker containers and network (see the next point), and on a Mac its VM, socket folder and Keychain item.
 - **Shared, remove only with the last instance, or after checking:** the service unit (one per user, with a fixed name; it runs whichever instance installed it, so open the unit file and check that the `CULIBOX_HOME` and `-config` it names are the instance you are removing before you uninstall it), the two `~/.config` config files, the binaries, and the box images. Docker tells instances apart only by `env_label`: two instances without different `env_label` values share the label `default`, so step 4 would remove the other one's boxes too and end its sessions. End the other instance's sessions first, or skip step 4.
-- **Every `culibox` command in the steps** must run the way you start that instance: with its `CULIBOX_HOME` or `AGENT_BOX_HOME` in the environment, and with its `-config FILE` after the subcommand (`culibox store lock -config FILE`, `culibox doctor -config FILE`, `culibox service uninstall -config FILE`, `culibox clone fetch -config FILE PROFILE BRANCH`). Without them the command acts on the default instance.
+- **Every `culibox` command in the steps** must run the way you start that instance: with its `CULIBOX_HOME` or `AGENT_BOX_HOME` in the environment, and with its `-config FILE` after the subcommand (`culibox store lock -config FILE`, `culibox doctor -config FILE`, `culibox service uninstall -config FILE`, `culibox clone fetch -config FILE PROFILE BRANCH`). Without them the command acts on the default instance, or on whichever instance the `CULIBOX_HOME` already exported in your shell names; for the default instance run `unset CULIBOX_HOME AGENT_BOX_HOME` first.
 
 ### What you lose, and what to copy first
 
@@ -257,11 +257,11 @@ If `config.json` sets `profiles_path`, `abduco_socket_dir` or `analytics.db_path
 
 ### The steps
 
-Apply the rules above to every `culibox` command below. The shell commands are written for `sh`, `bash` and `zsh`. Paste them without adding comments: `zsh` as a Mac sets it up does not treat a trailing `#` as a comment, so a pasted note can run as part of the command. Every command that deletes or changes something names its variable as `"${R:?}"` (or `ROOT`, `XDG`), which stops that one command when the variable is unset or empty; this works in `sh`, `bash` and `zsh` (measured: in a script they stop the shell, in an interactive `zsh` they skip that one line, so a pasted block continues with its next line, which has its own check).
+Apply the rules above to every `culibox` command below. The shell commands are written for `sh`, `bash` and `zsh`. Paste them without adding comments: `zsh` as a Mac sets it up does not treat a trailing `#` as a comment, so a pasted note can run as part of the command. Every command that deletes or changes something names its variable as `"${R:?}"` (or `ROOT`, `XDG`), which stops that one command when the variable is unset or empty; this works in `sh`, `bash` and `zsh` (measured: in a script they stop the shell). When one fails in a pasted block, `zsh` with bracketed paste, which macOS Terminal and iTerm2 turn on by default, skips the rest of the pasted block, and `bash` skips only that line: fix the variable and paste the block again.
 
 Set `R` (the data folder) and `ROOT` (the data root) once, from the rules above:
 
-- **Default instance:** `ROOT` is `$HOME/.local/share/culibox`; only when that folder does not exist and `$HOME/.local/share/agent-box` is a real folder (not a link), use the latter. `R` is the same folder unless `config.json` sets `data_dir`, and then it is that folder.
+- **Default instance:** first run `unset CULIBOX_HOME AGENT_BOX_HOME` in the shell you use for these steps, so that no `culibox` command acts on an instance you keep. `ROOT` is `$HOME/.local/share/culibox`; only when that folder does not exist or is an empty real folder, and `$HOME/.local/share/agent-box` is a real folder (not a link), use the latter. `R` is the same folder unless `config.json` sets `data_dir`, and then it is that folder. The `data dir` row of `culibox doctor` (run with the variables unset) prints `R`.
 - **Env root:** `ROOT` is your `CULIBOX_HOME` (or `AGENT_BOX_HOME`) folder. `R` is the same unless `config.json` sets `data_dir`. Skip the link and `~/.config` commands in step 6.
 - **`-config FILE`:** `R` is the `data_dir` in the file, and `ROOT` is the same folder (`ROOT="$R"`), because the data root is not part of this instance. Skip the link and `~/.config` commands in step 6 and delete the config file yourself.
 
@@ -318,11 +318,9 @@ Then the leftover helper containers (normally none; they run with `--rm`, so onl
 
     docker image ls --filter label=io.culiops.agent-box.dockerfile --format '{{.ID}}  {{.Repository}}:{{.Tag}}  {{.Size}}'
 
-Remove one line at a time, naming it as `repository:tag`, for each line whose repository is `culiops/culibox` or `culiops/agent-box`, or either with a `ghcr.io/` prefix:
+Remove one line at a time, naming it as `repository:tag`, and only a line whose repository is `culiops/culibox` or `culiops/agent-box`, or either with a `ghcr.io/` prefix. An image you built from the box image carries the same label: leave a line whose repository is not one of those four. Do not add `-f`: Docker then refuses an image a container still uses, which is the check you want. For a line whose tag is `<none>`, use its ID. Docker's build cache is shared with your other projects and is not touched.
 
     docker image rm REPOSITORY:TAG
-
-An image you built from the box image carries the same label; leave a line whose repository is not one of those four. Do not add `-f`: Docker then refuses an image a container still uses, which is the check you want. For a line whose tag is `<none>`, use its ID. Docker's build cache is shared with your other projects and is not touched.
 
 **5. Lock the store key.** `culibox store lock` clears the unlocked copy in the kernel keyring. Leaving it would be harmless (a fresh `store init` at the same path replaces it, and it expires), but locking is one line. Run it the way you start the instance (the rules above):
 
