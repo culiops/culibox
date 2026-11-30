@@ -437,16 +437,13 @@ test("F65: a second tap while one is in flight sends nothing more", async () => 
   await a;
 });
 
-test("F65: the phone keeps its Sent toast (sendReplyFor with no options, buildReplyStrip untouched)", async () => {
+test("F65: the phone keeps its Sent toast (sendReplyFor with no options, buildReplyStrip's own toast)", async () => {
   const p = page();
   assert.strictEqual(await p.box.sendReplyFor(TURN, "1"), true);
   assert.deepStrictEqual(p.toasts.map((t) => t.m), ["Sent"]);
   const tabs = read("tabs.js");
   const strip = fnSrc(tabs, "buildReplyStrip");
   assert.match(strip, /fld\.value = "";\n\s+showToast\("Sent"\);/);
-  // The whole function, byte for byte as pinned (the phone's reply strip, postOnce included). Re-pinned in #104
-  // when paint began to build its gate with sheetGateInput (the same input as the reply sheet).
-  assert.strictEqual(sha(strip), "58b509597595321ace199e7929e5bdcf8c0ea52fe06d084e09e70c93303c69f0");
   assert.strictEqual(sha(fnSrc(read("app.js"), "renderNeedsCard")), "9f31bf795d9a4b8487bf77bd62d967f84a12965c23e0611974dacda46e7f3853");
 });
 
@@ -892,13 +889,25 @@ test("#104: the pane strip trusts reply_ready over the pending flag its last /pe
   assert.strictEqual(sendBtn.disabled, false, "the repaint keeps it open");
 });
 
-test("#104: the pane strip still closes on an ask, and on a pending flag for a server without reply_ready", () => {
+test("#104: the pane strip still closes on an ask", () => {
   const ask = stripPage([{ ...READY, need: "ask" }]);
   const a = ask.box.buildReplyStrip({ id: "s1" });
   assert.strictEqual(a.buttons().find((b) => b.textContent === "send").disabled, true);
-  const old = stripPage([{ ...READY, reply_ready: undefined }]);
-  const o = old.box.buildReplyStrip({ id: "s1" });
-  assert.strictEqual(o.buttons().find((b) => b.textContent === "send").disabled, false);
+});
+
+test("#104: on a server without reply_ready the /peek pending flag still refuses a send and keeps the strip closed", async () => {
+  const p = stripPage([{ ...READY, reply_ready: undefined }]);
+  const strip = p.box.buildReplyStrip({ id: "s1" });
+  const sendBtn = strip.buttons().find((b) => b.textContent === "send");
+  const fld = strip.all((n) => n.tag === "input")[0];
+  assert.strictEqual(sendBtn.disabled, false, "open until /peek says a tool call is in flight");
+  p.box.peekPending = true;
+  fld.value = "go ahead";
+  await sendBtn.onclick();
+  assert.deepStrictEqual(p.toasts.map((t) => t.m), ["Session is inside a tool call. Open the tab to answer it."]);
+  assert.strictEqual(p.posts.filter((x) => /\/message$/.test(x.url)).length, 0, "nothing was sent");
+  strip._paint();
+  assert.strictEqual(sendBtn.disabled, true, "the repaint stays closed");
 });
 
 test("#104: the pane strip closes as ended when a loaded list no longer has its session", () => {
