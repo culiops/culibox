@@ -103,6 +103,15 @@ unloads it and removes the plist (only one CuliBox wrote), and sessions survive
 both. Logs go to `service.log` in the data root. The rules and refusals are in
 [INSTALL.md](INSTALL.md#run-as-a-service).
 
+## Browser notes
+
+Safari does not repaint a tab icon while a page is open. CuliBox swaps its icon to show an
+amber dot when a session needs you and a grey hollow dot when it cannot reach the server.
+In Safari the tab keeps the CuliBox logo in every state
+(measured on Safari 27.2). The state is still in the tab title: `(N)` when N things need
+you, `✓N` for N finished sessions, and an `Offline ·` prefix when the server cannot be
+reached. Settings > Alerts says the same.
+
 ## Configure
 
 Everything CuliBox writes lives in one directory, `~/.local/share/culibox`

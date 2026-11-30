@@ -4178,6 +4178,7 @@ function notifyAlertsSection(row, cb, why) {
   const head = el("div", "alerts-head");
   head.appendChild(el("h2", "section-title", "Alerts"));
   head.appendChild(el("p", "notify-note t-sm muted", NOTIFY_ALWAYS_ON));
+  head.appendChild(el("p", "notify-browser t-sm muted", NOTIFY_SAFARI));
   sec.appendChild(head);
   const card = el("div", "card alerts-card");
   const rowN = el("div", "alerts-row", "", "alerts-row-n");
