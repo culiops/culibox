@@ -49,7 +49,8 @@ func maybeMoveDataRoot(cmd, configPath string, configSet bool, envHome, home, xd
 		}
 		out := rootmove.Outcome{Reason: "serve -config is set; the move only reads the default config"}
 		if ri, err := config.ResolveRoot(home, ""); err == nil && ri.Kind == config.RootLegacy {
-			logKeptRoot(logf, goos, ri.Path, out.Reason)
+			_, legacy := config.DefaultRoots(home)
+			logKeptRoot(logf, goos, ri.Path, legacy, out.Reason)
 		}
 		return out, nil
 	}
@@ -128,7 +129,7 @@ func runRootMove(home, xdg, goos, configPath string, configSet bool, logf func(s
 		}
 	}
 	if !out.Moved && out.Reason != "" {
-		logKeptRoot(logf, goos, src.Root.Path, out.Reason)
+		logKeptRoot(logf, goos, src.Root.Path, legacy, out.Reason)
 	}
 	return out, nil
 }
@@ -138,9 +139,12 @@ func runRootMove(home, xdg, goos, configPath string, configSet bool, logf func(s
 // root stays for good (rootmove precondition (f)) whatever else stopped the
 // move first, and a retry promise would be false. Any other reason can clear
 // (a lock released, a session ended, a config edited), so the retry stands.
-// VMKeepsRoot is false off darwin.
-func logKeptRoot(logf func(string, ...any), goos, root, reason string) {
-	if rootmove.VMKeepsRoot(goos, root) {
+// The VM line is only for the old root (legacy): while a move is pending the
+// logged root is the new one, and a Mac installed after the rename keeps its VM
+// there, so a foreign journal or a held lock still needs the user and is
+// named. VMKeepsRoot is false off darwin.
+func logKeptRoot(logf func(string, ...any), goos, root, legacy, reason string) {
+	if filepath.Clean(root) == filepath.Clean(legacy) && rootmove.VMKeepsRoot(goos, root) {
 		logf("data root: kept at %s for good: the box VM lives here and keeps paths into it, so serve never moves it. Nothing to do.", root)
 		return
 	}

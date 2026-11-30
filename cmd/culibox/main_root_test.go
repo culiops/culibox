@@ -729,3 +729,57 @@ func TestKeptRootLogSaysWhetherARetryCanHelp(t *testing.T) {
 		})
 	}
 }
+
+// A Mac installed after the rename has its VM in the NEW root. While a move
+// is pending (a journal there, the old root gone) the logged root is that new
+// root, and the "for good" line is only for the OLD root the VM keeps: a
+// foreign journal or a held lock there still needs the user, so the log names
+// that reason, not "nothing to do".
+func TestKeptRootLogVMInNewRootDuringPendingMoveIsNotFinal(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		configSet bool
+		journal   func(e *rootEnv) string
+		lock      bool
+		reason    string
+	}{
+		{"foreign journal", false, func(*rootEnv) string { return "/elsewhere\n0123456789abcdef\n" }, false, "names /elsewhere"},
+		{"foreign journal, serve -config", true, func(*rootEnv) string { return "/elsewhere\n0123456789abcdef\n" }, false, "names /elsewhere"},
+		{"another serve holds the new root", false, func(e *rootEnv) string { return e.legacy + "\n" + secretstore.KeyHash(e.legacy) + "\n" }, true, "another serve holds it"},
+		{"another serve holds the new root, serve -config", true, func(e *rootEnv) string { return e.legacy + "\n" + secretstore.KeyHash(e.legacy) + "\n" }, true, "another serve holds it"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newRootEnv(t)
+			if err := os.RemoveAll(e.legacy); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.MkdirAll(filepath.Join(e.newRoot, "vm"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			writeFile(t, filepath.Join(e.newRoot, rootmove.JournalName), tc.journal(e))
+			if tc.lock {
+				release, err := instancelock.Acquire(e.newRoot)
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(release)
+			}
+			cfgPath := ""
+			if tc.configSet {
+				cfgPath = filepath.Join(e.home, "my.json")
+				writeFile(t, cfgPath, `{}`)
+			}
+			out, err := maybeMoveDataRoot("serve", cfgPath, tc.configSet, "", e.home, e.xdg, "darwin", e.logf)
+			if err != nil || out.Moved || !strings.Contains(out.Reason, tc.reason) {
+				t.Fatalf("%+v %v", out, err)
+			}
+			logs := strings.Join(e.logs, "\n")
+			if !strings.Contains(logs, "data root: kept at "+e.newRoot) || !strings.Contains(logs, tc.reason) {
+				t.Errorf("the kept line must name the reason: %v", e.logs)
+			}
+			if strings.Contains(logs, "for good") || strings.Contains(logs, "Nothing to do") {
+				t.Errorf("a pending move needs the user; it is not final: %v", e.logs)
+			}
+		})
+	}
+}
