@@ -128,6 +128,32 @@ func TestAPI_ForwardsLogin(t *testing.T) {
 	}
 }
 
+func TestAPI_LoginTakesNoFolder(t *testing.T) {
+	svc := &mockSvc{spawnInfo: session.Info{ID: "x"}}
+	a := &API{Sessions: svc, DefaultCwd: "/home/u/work", ProfileCwd: func(string) string { return "/home/u/repo" }}
+	post := func(body string) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		a.handleSessions(rec, httptest.NewRequest("POST", "/api/sessions", strings.NewReader(body)))
+		return rec
+	}
+	if rec := post(`{"agent":"claude","account":"work","login":true,"cwd":""}`); rec.Code != 201 || svc.spawnedCwd != "" {
+		t.Fatalf("login: code %d cwd %q, want 201 and no folder from the profile or the default", rec.Code, svc.spawnedCwd)
+	}
+	for _, body := range []string{
+		`{"agent":"claude","account":"work","login":true,"cwd":"/home/u/repo"}`,
+		`{"agent":"claude","account":"work","login":true,"add_root":true}`,
+	} {
+		svc.spawnedCwd, svc.spawnedLogin = "unset", false
+		rec := post(body)
+		if rec.Code != 400 || !strings.Contains(rec.Body.String(), "a login session runs in its account's own folder") || svc.spawnedLogin {
+			t.Fatalf("%s: code %d body %s", body, rec.Code, rec.Body.String())
+		}
+	}
+	if post(`{"agent":"claude"}`); svc.spawnedCwd != "/home/u/repo" {
+		t.Fatalf("a normal spawn still gets the profile's folder: %q", svc.spawnedCwd)
+	}
+}
+
 // Account refusals name only what the caller just chose, so they are shown
 // instead of the generic "could not start session".
 func TestAPI_SpawnAccountRefusalsAreShown(t *testing.T) {
@@ -832,12 +858,55 @@ func TestSpawnErrShowsFixedReasons(t *testing.T) {
 	}
 }
 
+// plainRefusal mirrors session.refusal: its text is the whole message, and it
+// unwraps to box.ErrUnboxableWorkspace (a profile-setting or Host-binding refusal).
+type plainRefusal string
+
+func (r plainRefusal) Error() string { return string(r) }
+func (r plainRefusal) Unwrap() error { return box.ErrUnboxableWorkspace }
+
+// TestSpawnErrCodesUserInputRefusals: the refusals that name the user's own
+// input carry a code so the New session dialog can keep them; message and 400
+// are unchanged. unboxable_workspace covers every refusal wrapped in that
+// sentinel, profile settings included.
+func TestSpawnErrCodesUserInputRefusals(t *testing.T) {
+	for _, tc := range []struct {
+		name, code string
+		err        error
+		want       string // the message, unchanged
+	}{
+		{"box-owned", "box_owned", fmt.Errorf("box-owned directory: /w/box-clones/x is inside a copy: %w", box.ErrBoxOwned), "box-owned directory: /w/box-clones/x is inside a copy: " + box.ErrBoxOwned.Error()},
+		{"unboxable", "unboxable_workspace", fmt.Errorf("/home/u (is $HOME): %w", box.ErrUnboxableWorkspace), "/home/u (is $HOME): " + box.ErrUnboxableWorkspace.Error()},
+		{"profile setting", "unboxable_workspace", plainRefusal(`profile "claude": a setting the box cannot honour`), `profile "claude": a setting the box cannot honour`},
+		{"no token", "account_no_token", fmt.Errorf("launcher: account %q: %w", "work", launcher.ErrAccountNoToken), launcher.ErrAccountNoToken.Error()},
+		{"no program", "bin_not_found", fmt.Errorf("launcher: agent %q binary %q: %w", "claude", "/opt/x/claude", launcher.ErrBinNotFound), launcher.ErrBinNotFound.Error()},
+	} {
+		a := &API{Sessions: &mockSvc{spawnErr: tc.err}}
+		rec := httptest.NewRecorder()
+		a.handleSessions(rec, postReq("/api/sessions", `{"agent":"claude","cwd":"/w"}`))
+		var got struct{ Error, Code string }
+		_ = json.NewDecoder(rec.Body).Decode(&got)
+		if rec.Code != http.StatusBadRequest || got.Code != tc.code || got.Error != tc.want {
+			t.Errorf("%s: %d code=%q error=%q", tc.name, rec.Code, got.Code, got.Error)
+		}
+	}
+	// A held workspace and the generic failure keep no code.
+	for _, err := range []error{fmt.Errorf("x: %w", box.ErrWorkspaceHeld), errors.New("boom")} {
+		a := &API{Sessions: &mockSvc{spawnErr: err}}
+		rec := httptest.NewRecorder()
+		a.handleSessions(rec, postReq("/api/sessions", `{"agent":"claude","cwd":"/w"}`))
+		if strings.Contains(rec.Body.String(), `"code"`) {
+			t.Errorf("%v: unexpected code: %s", err, rec.Body.String())
+		}
+	}
+}
+
 // TestSpawnErrShowsUnboxableWorkspace is writeSpawnErr's one actionable
 // exception: a wrapped box.ErrUnboxableWorkspace's own message (which names
 // the cwd the caller just supplied) must reach the client.
 func TestSpawnErrShowsUnboxableWorkspace(t *testing.T) {
-	wrapped := fmt.Errorf("%w: /home/op (is $HOME). Pick a project directory, "+
-		`or choose "Run on trusted host" to run it uncontained on purpose`, box.ErrUnboxableWorkspace)
+	wrapped := fmt.Errorf("%w: /home/op (is $HOME). Pick a project folder, "+
+		"or start it on Host (not contained) if you mean the agent to run as you.", box.ErrUnboxableWorkspace)
 	a := &API{Sessions: &mockSvc{spawnErr: wrapped}}
 	rec := httptest.NewRecorder()
 	a.handleSessions(rec, postReq("/api/sessions", `{"agent":"claude","cwd":"/home/op"}`))
@@ -1001,8 +1070,8 @@ func TestRestartErrHidesDetailByDefault(t *testing.T) {
 // restart path (a restarted session can hit an unboxable cwd too, e.g. the
 // workspace was replaced by a symlink since the original spawn).
 func TestRestartErrShowsUnboxableWorkspace(t *testing.T) {
-	wrapped := fmt.Errorf("%w: /home/op (is $HOME). Pick a project directory, "+
-		`or choose "Run on trusted host" to run it uncontained on purpose`, box.ErrUnboxableWorkspace)
+	wrapped := fmt.Errorf("%w: /home/op (is $HOME). Pick a project folder, "+
+		"or start it on Host (not contained) if you mean the agent to run as you.", box.ErrUnboxableWorkspace)
 	a := &API{Sessions: &mockSvc{restartErr: wrapped}}
 	rec := httptest.NewRecorder()
 	a.handleSession(rec, postReq("/api/sessions/claude-3/restart", ""))
@@ -1199,7 +1268,7 @@ func TestSpawnErrShowsBoxUnavailableMessage(t *testing.T) {
 // line instead of a toast: the status stays 400 and the message stays the server's sentence. A refusal with a
 // code of its own (a restarting VM) keeps that one, and one that is not about containment gets none.
 func TestSpawnErrBoxUnavailableHasACode(t *testing.T) {
-	msg := `this session asks for runtime box, and this instance has no box layer (see the boot log); set the profile's tier to host (or send runtime "host") or fix containment`
+	msg := "boxes are not available: Docker was not found when CuliBox started. Install Docker Engine, run `culibox box setup`, then restart CuliBox: stop `culibox serve` (Ctrl+C) and start it again. To run this session without a box, start it on Host (not contained)."
 	rec := httptest.NewRecorder()
 	writeSpawnErr(rec, "claude", "", fmt.Errorf("%w: %s", box.ErrBoxUnavailable, msg))
 	if rec.Code != http.StatusBadRequest {
@@ -1220,8 +1289,8 @@ func TestSpawnErrBoxUnavailableHasACode(t *testing.T) {
 	}
 	rec = httptest.NewRecorder()
 	writeSpawnErr(rec, "claude", "", fmt.Errorf("%w: /c is inside the clone", box.ErrBoxOwned))
-	if strings.Contains(rec.Body.String(), `"code"`) {
-		t.Fatalf("a box-owned refusal must not borrow the containment code: %s", rec.Body.String())
+	if strings.Contains(rec.Body.String(), `"box_unavailable"`) || !strings.Contains(rec.Body.String(), `"code":"box_owned"`) {
+		t.Fatalf("a box-owned refusal has its own code, not the containment one: %s", rec.Body.String())
 	}
 	rec = httptest.NewRecorder()
 	writeSpawnErr(rec, "claude", "", box.ErrVMRestarting)

@@ -449,3 +449,139 @@ func TestErrCodexAccountPromisesNothing(t *testing.T) {
 		t.Fatalf("ErrCodexAccount = %q, want %q", got, want)
 	}
 }
+
+// fakeLoginAccounts is a resolver that also knows the login folder, as
+// *account.Store does.
+type fakeLoginAccounts struct {
+	fakeAccounts
+	dir string
+	err error
+}
+
+func (f fakeLoginAccounts) LoginDir(name string) (string, error) {
+	if f.err != nil {
+		return "", f.err
+	}
+	return f.dir, nil
+}
+
+// A login session asks before it acts: the profile's bypass and the request's
+// own choice both lose to --permission-mode manual on the command line. Outside
+// login the request's choice still wins.
+func TestBuild_LoginModeAsksFirst(t *testing.T) {
+	l := New([]config.AgentConfig{{
+		Name: "claude", Bin: "/usr/bin/claude", Base: config.BaseInherit,
+		Options: map[string]any{
+			config.PermissionModeKey: config.BypassMode,
+			"skip_permissions":       true,
+			config.CriticalRmKey:     true,
+		},
+	}}, fakeResolver{}, permDefs())
+	l.SetAccounts(fakeAccounts{"work": workAcct("/data/accounts/work/claude")})
+	spec := SpawnSpec{Agent: "claude", Account: "work", Runtime: config.RuntimeHost, Login: true,
+		Options: map[string]any{config.PermissionModeKey: "auto"}}
+	argv, env, err := l.Build(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !argvHasPair(argv, "--permission-mode", "manual") {
+		t.Fatalf("argv has no --permission-mode manual: %v", argv)
+	}
+	if config.ArgsBypass(argv) || hasArg(argv, "auto") || hasArg(argv, "--dangerously-skip-permissions") {
+		t.Fatalf("login argv still skips or overrides: %v", argv)
+	}
+	if _, ok := envMap(env)[config.CriticalRmEnv]; ok {
+		t.Fatalf("%s reached the login session", config.CriticalRmEnv)
+	}
+
+	spec.Login = false
+	argv, _, err = l.Build(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !argvHasPair(argv, "--permission-mode", "auto") {
+		t.Fatalf("outside login the override must still win: %v", argv)
+	}
+}
+
+func TestBuild_LoginModeRefusesBypassArgs(t *testing.T) {
+	l := New([]config.AgentConfig{{
+		Name: "claude", Bin: "/usr/bin/claude", Base: config.BaseInherit,
+		Args: []string{"--dangerously-skip-permissions"},
+	}}, fakeResolver{}, permDefs())
+	l.SetAccounts(fakeAccounts{"work": workAcct("/data/accounts/work/claude")})
+	spec := SpawnSpec{Agent: "claude", Account: "work", Runtime: config.RuntimeHost, Login: true}
+	_, _, err := l.Build(spec)
+	if !errors.Is(err, ErrAccountConflict) {
+		t.Fatalf("err = %v, want ErrAccountConflict", err)
+	}
+	if !strings.Contains(err.Error(), `"claude"`) || !strings.Contains(err.Error(), "skips permission checks") {
+		t.Fatalf("message does not name the profile and the reason: %v", err)
+	}
+	spec.Login = false
+	if _, _, err := l.Build(spec); err != nil {
+		t.Fatalf("outside login this rule must not refuse: %v", err)
+	}
+}
+
+func TestLauncherLoginDir(t *testing.T) {
+	l := New(nil, fakeResolver{}, nil)
+	if _, err := l.LoginDir("work"); err == nil {
+		t.Fatal("no accounts installed: want an error")
+	}
+	l.SetAccounts(fakeAccounts{"work": workAcct("/d/work/claude")})
+	if _, err := l.LoginDir("work"); err == nil {
+		t.Fatal("a resolver without LoginDir: want an error")
+	}
+	l.SetAccounts(fakeLoginAccounts{fakeAccounts: fakeAccounts{}, dir: "/d/work/login"})
+	got, err := l.LoginDir("work")
+	if err != nil || got != "/d/work/login" {
+		t.Fatalf("LoginDir = %q, %v", got, err)
+	}
+	boom := errors.New("boom")
+	l.SetAccounts(fakeLoginAccounts{err: boom})
+	if _, err := l.LoginDir("work"); !errors.Is(err, boom) {
+		t.Fatalf("err = %v, want the resolver's", err)
+	}
+}
+
+// A declared permission_mode def replaces the built-in whole. One whose choices
+// lack "manual" (or that has no flag) cannot put Claude in the asking mode, so a
+// login session on it is refused instead of running in the inherited mode.
+func TestBuild_LoginModeRefusesProfileThatCannotAskFirst(t *testing.T) {
+	defs := map[string][]config.OptionDef{
+		"no manual choice": {{Key: config.PermissionModeKey, Type: config.OptEnum, Flag: "--permission-mode",
+			Choices: []string{"plan", "auto"}, Bins: []string{"claude"}}},
+		"no flag": {{Key: config.PermissionModeKey, Type: config.OptEnum,
+			Choices: []string{"manual", "plan"}, Bins: []string{"claude"}}},
+	}
+	for name, d := range defs {
+		l := New([]config.AgentConfig{{Name: "claude", Bin: "/usr/bin/claude", Base: config.BaseInherit}}, fakeResolver{}, d)
+		l.SetAccounts(fakeAccounts{"work": workAcct("/data/accounts/work/claude")})
+		spec := SpawnSpec{Agent: "claude", Account: "work", Runtime: config.RuntimeHost, Login: true}
+		_, _, err := l.Build(spec)
+		if !errors.Is(err, ErrAccountConflict) {
+			t.Fatalf("%s: err = %v, want ErrAccountConflict", name, err)
+		}
+		if !strings.Contains(err.Error(), `"claude"`) || !strings.Contains(err.Error(), "asking permission mode") {
+			t.Fatalf("%s: message does not name the profile and the reason: %v", name, err)
+		}
+		spec.Login = false
+		if _, _, err := l.Build(spec); err != nil {
+			t.Fatalf("%s: outside login this rule must not refuse: %v", name, err)
+		}
+	}
+}
+
+// The prompt operand after "--" is never an agent flag: a prompt that spells
+// --permission-mode=manual must not satisfy the asking-mode check.
+func TestBuild_LoginModePromptCannotFakeAskFirst(t *testing.T) {
+	l := New([]config.AgentConfig{{Name: "claude", Bin: "/usr/bin/claude", Base: config.BaseInherit}}, fakeResolver{},
+		[]config.OptionDef{{Key: config.PermissionModeKey, Type: config.OptEnum, Flag: "--permission-mode",
+			Choices: []string{"plan", "auto"}, Bins: []string{"claude"}}})
+	l.SetAccounts(fakeAccounts{"work": workAcct("/data/accounts/work/claude")})
+	spec := SpawnSpec{Agent: "claude", Account: "work", Runtime: config.RuntimeHost, Login: true, Prompt: "--permission-mode=manual"}
+	if _, _, err := l.Build(spec); !errors.Is(err, ErrAccountConflict) {
+		t.Fatalf("err = %v, want ErrAccountConflict", err)
+	}
+}

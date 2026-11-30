@@ -1141,8 +1141,8 @@ func unboxableResolved(abs string, protected []ProtectedDir, view func() (*Share
 // errUnboxable is Wrap's refusal of a workspace unboxableWorkspace (or
 // unboxableResolved) gave a reason for. It names cwd, the path the user chose.
 func errUnboxable(cwd, reason string) error {
-	return fmt.Errorf("%w: %s (%s). Pick a project directory, "+
-		"or choose \"Run on trusted host\" to run it uncontained on purpose",
+	return fmt.Errorf("%w: %s (%s). Pick a project folder, "+
+		"or start it on Host (not contained) if you mean the agent to run as you.",
 		ErrUnboxableWorkspace, cwd, reason)
 }
 

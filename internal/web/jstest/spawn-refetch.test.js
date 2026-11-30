@@ -106,10 +106,11 @@ test("no caller uses AbortSignal.timeout directly; both go through deadlineSigna
 });
 
 test("metaLoaded is set wherever boxRuntime is assigned from /api/meta", () => {
-  const assigns = APP.match(/boxRuntime = \(meta && meta\.box_runtime\) \|\| "";\s*\n\s*metaLoaded = true;/g) || [];
-  const all = APP.match(/boxRuntime = \(meta && meta\.box_runtime\) \|\| "";/g) || [];
-  assert.ok(all.length >= 2);
-  assert.strictEqual(assigns.length, all.length, "every meta assignment of boxRuntime must set metaLoaded");
+  // applyBoxMeta (app.js) is the one place boxRuntime is read from a meta answer; the two first-read callers set metaLoaded beside it.
+  const assigns = APP.match(/applyBoxMeta\(meta\);\s*\n\s*metaLoaded = true;/g) || [];
+  assert.strictEqual(assigns.length, 2, "currentShellProfile and initEnv");
+  assert.strictEqual((APP.match(/boxRuntime = m\.box_runtime \|\| "";/g) || []).length, 1);
+  assert.ok(!/boxRuntime = \(meta && meta\.box_runtime\)/.test(APP), "no reader sets boxRuntime on its own any more");
 });
 
 // The persistent New-session buttons show "Opening…" while openSpawnDialog

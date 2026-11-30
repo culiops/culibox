@@ -5,7 +5,7 @@ const test = require("node:test");
 const assert = require("node:assert");
 const {
   copyDialogModel, cdEstimateBody, cdMergeFree, cdChangesLine, cdRefusalFromCheck, cdSavedDoc, cdIsInplaceHistory, cdSaveWithAck, cdSaveWithAcks, cdIsMergeHomeAck, cdMergeHomeDialog, cdSizeLine,
-  cdKeepsProfile, cdNewProfileName, cdNewProfileDir, cdNewProfileDoc, cdNewProfileLine, cdAlreadyLine,
+  cdKeepsProfile, cdNewProfileName, cdNewProfileDir, cdNewProfileDoc, cdNewProfileLine, cdAlreadyLine, cdAlreadyLead,
   CD_NOT_SEE, CD_LFS, CD_NO_DISK, CD_HOME, CD_HOME_UNKNOWN, CD_ACK_LABEL, CD_BODY, CD_NAME_MAX,
 } = require("../static/copydialog.js");
 
@@ -147,6 +147,15 @@ test("the profiles that already copy this repo are named in a kept profile's dia
   assert.ok(m.lines.includes(cdAlreadyLine(["claude-repo"])));
   assert.strictEqual(cdAlreadyLine(["a", "b"]), "Already working on private copies of this repo: a, b. Pick one of them in New session to use its copy.");
   assert.ok(!copyDialogModel(refusal, est, plain, { home, repoProfiles: ["x"] }).lines.includes(cdAlreadyLine(["x"])), "only when a new profile would be made");
+});
+
+test("copyDialogModel: the names already copying this repo are data (for Use buttons), and the plain line stays for the phone", () => {
+  const m = copyDialogModel(refusal, est, { ...plain, editable: false, source: "config" }, { home, newName: "claude-repo-2", repoProfiles: ["claude-repo"] });
+  assert.deepStrictEqual(m.already, ["claude-repo"]);
+  assert.ok(m.lines.includes(cdAlreadyLine(["claude-repo"])));
+  assert.deepStrictEqual(copyDialogModel(refusal, est, plain, { home, repoProfiles: ["x"] }).already, [], "only when a new profile would be made");
+  assert.deepStrictEqual(copyDialogModel(refusal, est, plain, { home }).already, []);
+  assert.strictEqual(cdAlreadyLead, "Already working on private copies of this repo:");
 });
 
 test("cdNewProfileName: <source>-<repo folder>, a clean copy-folder name, at most 24 bytes, unique", () => {
@@ -356,11 +365,11 @@ const { EvNode, Text } = require("./fakedom.js");
 
 const STATIC = path.join(__dirname, "..", "static");
 
-function cdPage() {
+function cdPage(over) {
   const doc = { activeElement: null };
   doc.createElement = (t) => new EvNode(t, doc);
   doc.createTextNode = (t) => new Text(t);
-  const els = { "ask-modal": new EvNode("dialog", doc), "ask-input": new EvNode("input", doc), "ask-ok": new EvNode("button", doc) };
+  const els = { "ask-modal": new EvNode("dialog", doc), "ask-input": new EvNode("input", doc), "ask-ok": new EvNode("button", doc), "ask-cancel": new EvNode("button", doc) };
   els["ask-modal"].open = false;
   els["ask-input"].value = "";
   doc.getElementById = (id) => els[id] || null;
@@ -382,7 +391,9 @@ function cdPage() {
       return new Promise((resolve) => asks.push({ opts, resolve }));
     },
   };
+  Object.assign(box, over || {});
   const ctx = vm.createContext(box);
+  vm.runInContext(fs.readFileSync(path.join(STATIC, "docslinks.js"), "utf8"), ctx);
   vm.runInContext(fs.readFileSync(path.join(STATIC, "copydialog.js"), "utf8"), ctx);
   // fire: the pending, uncleared timers of `ms` (the 400 ms edit debounce), as if that time had passed.
   const fire = (ms) => timers.filter((t) => !t.cleared && t.ms === ms).forEach((t) => { t.cleared = true; t.fn(); });
@@ -472,8 +483,75 @@ test("a kept profile's dialog (the quick-shell one): the location is the new pro
   await done;
 });
 
+// every node under `n`, depth first (the fake DOM keeps children in .children).
+function cdAll(n, out) { out = out || []; for (const k of n.children || []) { out.push(k); cdAll(k, out); } return out; }
+const cdKept = { name: "claude", editable: false, source: "config" };
+
+test("with useOk, the profiles already copying this repo are Use buttons in place of the plain line; pressing one cancels the dialog and answers use", async () => {
+  const pg = cdPage();
+  pg.els["ask-cancel"].onclick = () => pg.asks[0].resolve({ outcome: "cancel", value: "" });
+  const done = pg.box.copyDialogAsk(refusal, { profile: cdKept, profileName: "claude", home, newName: "claude-repo-2", repoProfiles: ["claude-repo", "claude-other"], useOk: true });
+  pg.calls[0].resolve(est);
+  await pg.settle();
+  const all = pg.asks[0].opts.extra.flatMap((n) => [n, ...cdAll(n)]);
+  const buttons = all.filter((n) => n.tagName === "button" || n.tag === "button");
+  assert.deepStrictEqual(Array.from(buttons, (b) => b.textContent), ["Use claude-repo", "Use claude-other"]);
+  assert.ok(all.some((n) => n.textContent === cdAlreadyLead), "the lead line");
+  assert.ok(!all.some((n) => /Pick one of them/.test(n.textContent || "")), "no plain line next to the buttons");
+  buttons[0].dispatchEvent({ type: "click" });
+  const got = await done; // a vm object has its own prototype
+  assert.deepStrictEqual([got.outcome, got.profile], ["use", "claude-repo"]);
+});
+
+test("without useOk (Restart, the phone) there is no button: the plain line is drawn and the answer is never use", async () => {
+  const pg = cdPage();
+  const done = pg.box.copyDialogAsk(refusal, { profile: cdKept, profileName: "claude", home, newName: "claude-repo-2", repoProfiles: ["claude-repo"] });
+  pg.calls[0].resolve(est);
+  await pg.settle();
+  const all = pg.asks[0].opts.extra.flatMap((n) => [n, ...cdAll(n)]);
+  assert.strictEqual(all.filter((n) => (n.tagName || n.tag) === "button").length, 0);
+  assert.ok(all.some((n) => n.textContent === cdAlreadyLine(["claude-repo"])));
+  pg.asks[0].resolve({ outcome: "cancel", value: "" });
+  assert.strictEqual((await done).outcome, "cancel");
+});
+
 test("a hidden lk-warn is not drawn: display flex must not beat the hidden attribute (D1)", () => {
   for (const f of ["app.css", "desktop.css"]) {
     assert.match(fs.readFileSync(path.join(STATIC, f), "utf8"), /#ask-modal \.lk-warn\[hidden\][^{]*\{ display: none; \}/, f);
   }
+});
+
+test("CD_BODY says the files and branch stay, when branches are written into .git, and that merging is opt-in", () => {
+  assert.strictEqual(CD_BODY, "The agent works on its own copy of the repo. Your files and checked-out branch are not touched. About 10 seconds after each agent turn, CuliBox adds or updates box/<branch> branches in your repo's .git for you to review. It does not merge them unless you turn that on in the profile.");
+});
+
+test("the dialog's repo line is plain English", () => {
+  const src = fs.readFileSync(path.join(__dirname, "..", "static", "copydialog.js"), "utf8");
+  assert.ok(src.includes('"The box gets a private copy of this repo:"') && !src.includes("boxes as a private copy of it"));
+});
+
+// The docs link (batch C task 14): "How containment works", desktop only, after the lines.
+test("the dialog links How containment works to CLONE-MODE.md on the desktop, and the phone gets no link", async () => {
+  const desk = cdPage({ drawerDesktop: () => true });
+  const d1 = desk.box.copyDialogAsk(refusal, { profile: plain, profileName: "claude", home });
+  const links = desk.asks[0].opts.extra.filter((n) => n.tag === "a");
+  assert.strictEqual(links.length, 1);
+  assert.strictEqual(links[0].textContent, "How containment works");
+  assert.strictEqual(links[0].href, "https://github.com/culiops/culibox/blob/main/docs/CLONE-MODE.md");
+  assert.strictEqual(links[0].target, "_blank");
+  assert.strictEqual(links[0].rel, "noopener noreferrer");
+  const extra = desk.asks[0].opts.extra;
+  assert.ok(extra.indexOf(links[0]) > extra.findIndex((n) => n.className === "cd-lines"), "after the lines");
+  desk.asks[0].resolve({ outcome: "cancel", value: "" });
+  await d1;
+  const phone = cdPage({ drawerDesktop: () => false });
+  const d2 = phone.box.copyDialogAsk(refusal, { profile: plain, profileName: "claude", home });
+  assert.strictEqual(phone.asks[0].opts.extra.filter((n) => n.tag === "a").length, 0);
+  phone.asks[0].resolve({ outcome: "cancel", value: "" });
+  await d2;
+  const bare = cdPage();
+  const d3 = bare.box.copyDialogAsk(refusal, { profile: plain, profileName: "claude", home });
+  assert.strictEqual(bare.asks[0].opts.extra.filter((n) => n.tag === "a").length, 0, "no drawerDesktop: no link, no throw");
+  bare.asks[0].resolve({ outcome: "cancel", value: "" });
+  await d3;
 });

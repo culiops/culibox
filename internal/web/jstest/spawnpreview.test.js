@@ -26,8 +26,8 @@ test("touch line: box with aws and gh", () => {
 test("touch line: box with several names, clone and nothing", () => {
   assert.strictEqual(profileTouchLine({ runtime: "box", aws_connections: ["a", "b"] }), "aws a, b");
   assert.strictEqual(profileTouchLine({ runtime: "box", clone_of: "learning-hubs" }), "private copy of learning-hubs");
-  assert.strictEqual(profileTouchLine({ runtime: "box" }), "no credentials");
-  assert.strictEqual(profileTouchLine({}), "no credentials");
+  assert.strictEqual(profileTouchLine({ runtime: "box" }), "");
+  assert.strictEqual(profileTouchLine({}), "");
 });
 
 // The server sends clone_of as an absolute path; the page writes home as ~ everywhere else (fsops.js shortPath reads
@@ -54,17 +54,17 @@ test("touch line: before the home directory is known the path is left as the ser
 });
 
 test("touch line: a host profile reads like any other: its credentials, or none", () => {
-  assert.strictEqual(profileTouchLine({ runtime: "host", bin: "claude", claude: true }), "no credentials");
-  assert.strictEqual(profileTouchLine({ runtime: "host", bin: "bash" }), "no credentials");
-  assert.strictEqual(profileTouchLine({ runtime: "host", bin: "/bin/zsh" }), "no credentials");
+  assert.strictEqual(profileTouchLine({ runtime: "host", bin: "claude", claude: true }), "");
+  assert.strictEqual(profileTouchLine({ runtime: "host", bin: "bash" }), "");
+  assert.strictEqual(profileTouchLine({ runtime: "host", bin: "/bin/zsh" }), "");
 });
 
 test("touch line: box only is appended when the server blocks Host, after whatever else the line says", () => {
   const blocked = "this profile has credential bindings (AWS sandbox, GitHub), so it runs only in a box";
   assert.strictEqual(profileTouchLine({ runtime: "box", aws_connections: ["sandbox"], host_block: blocked }), "aws sandbox · box only");
-  assert.strictEqual(profileTouchLine({ runtime: "box", host_block: blocked }), "no credentials · box only");
-  assert.strictEqual(profileTouchLine({ runtime: "box", host_block: "" }), "no credentials");
-  assert.strictEqual(profileTouchLine({ runtime: "box", host_block: undefined }), "no credentials");
+  assert.strictEqual(profileTouchLine({ runtime: "box", host_block: blocked }), "box only");
+  assert.strictEqual(profileTouchLine({ runtime: "box", host_block: "" }), "");
+  assert.strictEqual(profileTouchLine({ runtime: "box", host_block: undefined }), "");
   assert.strictEqual(profileTouchLine({ runtime: "box", runtime_asked: "box", host_block: blocked }, ""), "needs a box · unavailable", "no layer: the needs-a-box line is unchanged");
 });
 
@@ -91,7 +91,7 @@ test("reach rows: a boxed claude session with a PROD connection (max window 60)"
   assert.strictEqual(aws.name, "culipulse-prod");
   assert.strictEqual(byK(rows, "GitHub")[0].v, "culiops/* · read, 1-hour tokens");
   assert.strictEqual(byK(rows, "Network")[0].v, "allowlist only");
-  assert.strictEqual(byK(rows, "Account")[0].v, "default (~/.claude)");
+  assert.strictEqual(byK(rows, "Account")[0].v, "default", "a Box row with no login fact is the bare name");
 });
 
 test("reach rows: a connection that cannot write says read only; not PROD has no tag", () => {
@@ -287,7 +287,7 @@ const legacy = { name: "legacy", runtime: "box", bin: "claude", claude: true, aw
 test("touch line: an inline AWS binding is named like a connection", () => {
   assert.strictEqual(profileTouchLine(legacy), "aws legacy-prod");
   assert.strictEqual(profileTouchLine({ runtime: "box", aws_connections: ["a"], aws_inline: { name: "b" } }), "aws a, b");
-  assert.strictEqual(profileTouchLine({ runtime: "box", aws_inline: {} }), "no credentials", "an unnamed inline entry is left out, never guessed");
+  assert.strictEqual(profileTouchLine({ runtime: "box", aws_inline: {} }), "", "an unnamed inline entry is left out, never guessed");
 });
 
 test("reach rows: an inline AWS binding gets an AWS row with its PROD flag and elevate window", () => {
@@ -455,7 +455,8 @@ test("reachModel lists aws-ops as the mockup does", () => {
   assert.strictEqual(m.network.sub, "Because this profile holds cloud access and tokens, it is limited to Anthropic, AWS, GitHub and package registries, plus the domains and token hosts above.");
   assert.strictEqual(m.files, "~/work/payments-api read/write · nothing else on this machine");
   assert.strictEqual(m.original, "");
-  assert.strictEqual(m.account, "default (~/.claude)");
+  assert.strictEqual(m.account, "default");
+  assert.strictEqual(reachModel(awsOpsIn({ tier: "host" })).account, "default (~/.claude)");
   assert.strictEqual(m.store, null);
 });
 
@@ -775,11 +776,41 @@ test("reach rows: Reads is all machine text, and only the default account's ~/.c
   const reads = byK(reachRows({ profile: { runtime: "box", context_paths: ["CLAUDE.md", "docs/superpowers"] }, tier: "box", cwd: "~/x" }), "Reads")[0];
   assert.strictEqual(reads.v, "CLAUDE.md, docs/superpowers");
   assert.strictEqual(reads.path, reads.v);
-  const dflt = byK(reachRows({ profile: { claude: true, runtime: "box" }, tier: "box", cwd: "~/x" }), "Account")[0];
+  const dflt = byK(reachRows({ profile: { claude: true, runtime: "box" }, tier: "host", cwd: "~/x" }), "Account")[0];
   assert.strictEqual(dflt.v, "default (~/.claude)");
   assert.strictEqual(dflt.path, "~/.claude");
   const named = byK(reachRows({ profile: { claude: true, runtime: "box", account: "work" }, tier: "box", cwd: "~/x" }), "Account")[0];
   assert.deepStrictEqual(named, { k: "Account", id: "account", v: "work" });
+});
+
+test("reach Account row: Box says which login the box uses; Host keeps ~/.claude", () => {
+  const accounts = [{ name: "claude-box", login_state: "token" }, { name: "work", login_state: "logged_in" }, { name: "lk", login_state: "token_locked" }];
+  const acct = (profile, tier) => reachModel({ profile: Object.assign({ claude: true }, profile), tier, cwd: "~/w", accounts }).account;
+  assert.strictEqual(acct({ box_claude_credential: "no" }, "box"), "default · no token for boxes (a box asks you to log in)");
+  assert.strictEqual(acct({ account: "claude-box", box_claude_credential: "yes" }, "box"), "claude-box · setup-token");
+  assert.strictEqual(acct({ account: "work", box_claude_credential: "no" }, "box"), "work · no token for boxes (a box asks you to log in)");
+  assert.strictEqual(acct({ account: "lk", box_claude_credential: "locked" }, "box"), "lk · setup-token (store locked)");
+  assert.strictEqual(acct({ box_claude_credential: "yes" }, "box"), "default · token from this profile's secrets");
+  assert.strictEqual(acct({ box_claude_credential: "no" }, "host"), "default (~/.claude)");
+  assert.strictEqual(acct({ account: "work" }, "host"), "work");
+  const rows = reachRows({ profile: { claude: true, box_claude_credential: "no" }, tier: "box", cwd: "~/w", accounts });
+  assert.strictEqual(rows.find((r) => r.id === "account").path, undefined, "no ~/.claude path on Box");
+});
+
+test("reach Account row: the account chosen in the dialog is named, and the profile's own pin decides what is known (R-L1)", () => {
+  const accounts = [{ name: "claude-box", login_state: "token" }, { name: "work", login_state: "none" }];
+  const acct = (profile, chosen, tier) => reachModel({ profile: Object.assign({ claude: true }, profile), chosen, tier: tier || "box", cwd: "~/w", accounts }).account;
+  // Pinned to claude-box, `default` chosen: the profile's secrets say nothing about default, so the row is the bare name, never a guess.
+  assert.strictEqual(acct({ account: "claude-box", box_claude_credential: "yes" }, "default"), "default");
+  assert.strictEqual(acct({ account: "claude-box", box_claude_credential: "locked" }, "default"), "default");
+  // ... but a pinned profile with `default` chosen that has no secrets token is known to have none.
+  assert.strictEqual(acct({ account: "claude-box", box_claude_credential: "no" }, "default"), "default · no token for boxes (a box asks you to log in)");
+  // A chosen account is read from the account list, whatever the profile pins.
+  assert.strictEqual(acct({ account: "claude-box", box_claude_credential: "yes" }, "work"), "work · no token for boxes (a box asks you to log in)");
+  assert.strictEqual(acct({ box_claude_credential: "yes" }, "claude-box"), "claude-box · setup-token");
+  // Host names the chosen account as before.
+  assert.strictEqual(acct({ account: "claude-box", box_claude_credential: "yes" }, "work", "host"), "work");
+  assert.strictEqual(acct({ account: "claude-box", box_claude_credential: "yes" }, "default", "host"), "default (~/.claude)");
 });
 
 test("reach rows (U3): an AWS row carries its connection's sign-in state; host-login, inline and unknown rows do not", () => {
@@ -1236,24 +1267,29 @@ test("spawnBoxOwnedLine: says why, and names the original folder to use", () => 
   }
 });
 
-test("spawnAcctHint: only an exact no-login, the locked store, nothing else", () => {
-  const accounts = [{ name: "default", default: true, login_state: "logged_in" }, { name: "claude-box", login_state: "token" }, { name: "work", login_state: "token_locked" }];
+test("spawnAcctHint: no token for the account the box would use, for any chosen account; the locked store; nothing else", () => {
+  const accounts = [{ name: "default", default: true, login_state: "logged_in" }, { name: "claude-box", login_state: "token" },
+    { name: "work", login_state: "token_locked" }, { name: "mine", login_state: "logged_in" }];
   const box = { runtime: "box", clone: false }, host = { runtime: "host", clone: false };
   const locked = { kind: "locked", text: "This account needs the store unlocked." };
   const h = (profile, chosen, where, acc) => spawnAcctHint({ profile, chosen, accounts: acc || accounts, where });
-  assert.deepStrictEqual(h({ box_claude_credential: "no" }, "default", box), { kind: "nologin", uses: ["claude-box", "work"] });
+  assert.deepStrictEqual(h({ box_claude_credential: "no" }, "default", box), { kind: "nologin", account: "default", uses: ["claude-box", "work"] });
+  assert.deepStrictEqual(h({ box_claude_credential: "yes" }, "mine", box), { kind: "nologin", account: "mine", uses: ["claude-box", "work"] }, "a host /login is no box token (missed 1)");
+  assert.deepStrictEqual(h({ account: "claude-box", box_claude_credential: "no" }, "default", box), { kind: "nologin", account: "default", uses: ["claude-box", "work"] }, "\"no\" proves no secret either");
+  assert.strictEqual(h({ account: "claude-box", box_claude_credential: "yes" }, "default", box), null, "R1: cannot tell, no guess");
+  assert.strictEqual(h({ box_claude_credential: "no" }, "claude-box", box), null);
   assert.strictEqual(h({ box_claude_credential: "no" }, "default", host), null, "the Host card has no box login to lack");
   assert.strictEqual(h({ box_claude_credential: "no" }, "default", {}), null, "no box layer: no tier");
-  assert.strictEqual(h({ account: "claude-box", box_claude_credential: "yes" }, "default", box), null, "default is not the profile's own account");
-  assert.strictEqual(h({ account: "claude-box", box_claude_credential: "no" }, "default", box), null, "inexact: the field describes claude-box");
   assert.strictEqual(h({ box_claude_credential: "" }, "default", box), null, "a shell or non-claude profile");
   assert.strictEqual(h({}, "default", box), null);
+  // the locked cases of the older table stay as they were
   assert.deepStrictEqual(h({ box_claude_credential: "locked" }, "default", box), locked);
   assert.strictEqual(h({ box_claude_credential: "locked" }, "default", host), null);
   assert.deepStrictEqual(h({ box_claude_credential: "yes" }, "work", box), locked);
   assert.deepStrictEqual(h({ box_claude_credential: "" }, "work", host), locked, "a locked account is locked on any card");
   assert.strictEqual(h({ account: "work", box_claude_credential: "yes" }, "claude-box", box), null);
-  assert.deepStrictEqual(h({ box_claude_credential: "no" }, "default", box, [{ name: "default", default: true }]), { kind: "nologin", uses: [] });
+  assert.deepStrictEqual(h({ box_claude_credential: "no" }, "default", box, [{ name: "default", default: true }]), { kind: "nologin", account: "default", uses: [] });
+  assert.deepStrictEqual(h({ box_claude_credential: "no" }, "mine", box, [{ name: "default", default: true }, { name: "mine", login_state: "logged_in" }]), { kind: "nologin", account: "mine", uses: [] }, "never offers the chosen account as its own substitute");
 });
 
 // #168 G1 22-28: a reach row and a profile item declare their kind, and the glyph is drawn from that id, never from the label.
@@ -1648,4 +1684,58 @@ test("spawnCwdReselect: a config prefill is the dialog's, so a profile switch ch
   const o = { source: "config", prefill: "/home/u/work", cwd: "/home/u/work", text: "/home/u/work", profile: { name: "b", default_cwd: "/home/u/b" }, configCwd: "/home/u/work" };
   assert.deepStrictEqual(spawnCwdReselect(o), { cwd: "/home/u/b", source: "profile" });
   assert.strictEqual(spawnCwdReselect({ ...o, text: "/home/u/typed" }), null);
+});
+
+test("reach, Box · clone with no copy yet: a private copy made when you start, the original's .git read-only, work home as branches", () => {
+  const rows = reachRows({ profile: { name: "claude", claude: true, network: "open" }, tier: "box", clone: true, copyOf: "~/work/repo", cwd: "~/work/repo" });
+  const v = Object.fromEntries(rows.map((r) => [r.k, r.v]));
+  assert.strictEqual(v.Files, "a private copy of ~/work/repo, made when you start · read/write");
+  assert.strictEqual(v.Original, "~/work/repo/.git read-only · the box cannot change your history");
+  assert.strictEqual(v["Work home"], "as box/<branch> branches in ~/work/repo");
+  assert.deepStrictEqual(rows.slice(0, 3).map((r) => r.k), ["Files", "Original", "Work home"]);
+  assert.strictEqual(rows[0].path, "~/work/repo");
+  assert.strictEqual(rows[1].path, "~/work/repo/.git");
+  assert.ok(!rows.some((r) => / read\/write · nothing else/.test(r.v) && r.v.startsWith("~/work/repo")), "never the repo itself read/write");
+});
+
+test("reach: copyOf is ignored on Host and without clone:true", () => {
+  const base = { profile: { name: "c", claude: true }, cwd: "~/w", copyOf: "~/w" };
+  assert.strictEqual(reachRows({ ...base, tier: "host", clone: true })[0].v, "your whole user account");
+  assert.strictEqual(reachRows({ ...base, tier: "box", clone: false })[0].v, "~/w read/write · nothing else on this machine");
+  assert.strictEqual(reachRows({ ...base, tier: "box" })[0].v, "~/w read/write · nothing else on this machine");
+});
+
+// I-1 (final review): the caller sends copyOf only when Start will make a NEW copy. That includes a profile whose copy is of another
+// repo: its own rows (its copy, its original) would describe the wrong repo, so the rows are the new copy's. A profile whose copy is
+// of this repo gets no copyOf from the caller and keeps its own rows.
+test("reach, Box · clone: a copy profile of ANOTHER repo shows the new copy's rows; of this repo, its own rows", () => {
+  const profA = { name: "claude-repoA", claude: true, clone_of: "/home/u/work/repoA", default_cwd: "/home/u/box-clones/claude-repoA", auto_return: true };
+  const other = reachRows({ profile: profA, tier: "box", clone: true, copyOf: "~/work/repoB", cwd: "~/work/repoB" });
+  const v = Object.fromEntries(other.map((r) => [r.k, r.v]));
+  assert.strictEqual(v.Files, "a private copy of ~/work/repoB, made when you start · read/write");
+  assert.strictEqual(v.Original, "~/work/repoB/.git read-only · the box cannot change your history");
+  assert.strictEqual(v["Work home"], "as box/<branch> branches in ~/work/repoB");
+  assert.ok(!other.some((r) => /repoA/.test(r.v + (r.path || ""))), "nothing says repoA");
+  assert.strictEqual(other[0].path, "~/work/repoB");
+  // this repo's own copy: no copyOf, the profile's own rows
+  const own = reachRows({ profile: profA, tier: "box", clone: true, cwd: "~/box-clones/claude-repoA" });
+  assert.ok(!own[0].v.includes("made when you start"));
+  assert.match(own[0].v, /^~\/box-clones\/claude-repoA read\/write/);
+  assert.ok(own.some((r) => r.k === "Original" && /repoA/.test(r.path)), "its own original");
+});
+
+test("touch line: nothing bound reads as nothing, never 'no credentials' (it read as 'not signed in')", () => {
+  assert.strictEqual(profileTouchLine({ name: "claude" }, "runc"), "");
+  assert.strictEqual(profileTouchLine({ name: "h", runtime: "host" }, "runc"), "", "Host too: the line leaves the tier to the cards (#340)");
+  assert.strictEqual(profileTouchLine({ name: "b", host_block: "x" }, "runc"), "box only");
+  assert.strictEqual(profileTouchLine({ name: "b", runtime: "box", runtime_asked: "box" }, ""), "needs a box · unavailable");
+});
+
+test("pickSpawnProfile: a profile the copy dialog made for a start that failed is picked next, while it exists", () => {
+  const list = [{ name: "claude" }, { name: "claude-repo" }, { name: "zsh" }];
+  assert.strictEqual(pickSpawnProfile(list, { agent: "claude" }, "zsh", "claude-repo"), "claude-repo");
+  assert.strictEqual(pickSpawnProfile(list, { agent: "claude" }, "zsh", "gone"), "claude", "deleted since: today's pick");
+  assert.strictEqual(pickSpawnProfile(list, { agent: "claude" }, "zsh", "zsh"), "claude", "never the shell");
+  assert.strictEqual(pickSpawnProfile(list, { agent: "claude" }, "zsh"), "claude", "no record: unchanged");
+  assert.strictEqual(pickSpawnProfile(list, null, "zsh", "claude-repo"), "claude-repo", "with no last spawn too (a first start)");
 });

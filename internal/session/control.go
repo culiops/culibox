@@ -146,6 +146,8 @@ func (m *Manager) Restart(id string) (*Session, error) {
 		// broker again, on a new id's socket). A box session has neither.
 		HostDropsAck: s.Runtime == config.RuntimeHost,
 		HostOwnLogin: ownLogin, Actor: ownActor,
+		// A login session restarts as one, in the same account folder (#384).
+		Login: s.Login,
 	})
 	if err != nil {
 		s.mu.Lock()

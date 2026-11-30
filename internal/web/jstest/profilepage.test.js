@@ -207,7 +207,7 @@ function page(over) {
   }, over);
   box.globalThis = box;
   const ctx = vm.createContext(box);
-  for (const f of ["icons.js", "iconmap.js", "svgicon.js", "kitmenu.js", "fsops.js", "handbackmodel.js", "workhome.js", "workmode.js", "sessionrow.js", "spawnpreview.js", "spawnform.js", "profileform.js", "copydialog.js", "importsmodel.js", "envrows.js", "profileview.js", "profileedit.js", "settingshead.js"]) {
+  for (const f of ["icons.js", "iconmap.js", "svgicon.js", "kitmenu.js", "fsops.js", "handbackmodel.js", "workhome.js", "workmode.js", "sessionrow.js", "spawnpreview.js", "spawnform.js", "boxlogin.js", "profileform.js", "copydialog.js", "importsmodel.js", "envrows.js", "profileview.js", "profileedit.js", "settingshead.js"]) {
     new vm.Script(fs.readFileSync(path.join(STATIC, f), "utf8"), { filename: f }).runInContext(ctx);
   }
   for (const fn of ["buildSeg", "optApplies"]) new vm.Script(appFn(fn), { filename: "app.js:" + fn }).runInContext(ctx);
@@ -346,7 +346,7 @@ test("pfvShow fetches the stored profile and draws the eight blocks from the rea
   assert.deepStrictEqual(texts(root, "chip"), ["box"]);
   assert.deepStrictEqual(subs(root), ["Claude Code · claude-opus-5-5 · high effort"]);
   assert.deepStrictEqual(texts(root, "pfv-sheet-h"), ["This agent will be able to"]);
-  assert.deepStrictEqual(labelNames(root), ["Runs in", "Workspace", "Agent", "Cloud and tokens", "Also reachable", "Network", "Can reach", "Advanced"]);
+  assert.deepStrictEqual(labelNames(root), ["Runs in", "Workspace", "Agent", "Cloud and tokens", "Also reachable", "Network", "Advanced", "Can reach"]);  // Can reach of a box profile is drawn last, under "If you start it on Host instead"
   // Edit on every block of an editable profile but Can reach (its action is Switch to box, offered on a host profile only), "+ Add" on the two row blocks.
   assert.strictEqual(byText(root, "button", "Edit").length, 7);
   assert.deepStrictEqual(byText(root, "button", "Edit").map((b) => b.getAttribute("aria-label")), [
@@ -654,8 +654,8 @@ test("Advanced is the last block of the one card: its count under the label, the
   assert.strictEqual(sheets.length, 1, "one card: Advanced has none of its own");
   const adv = blockOf(t, "advanced");
   assert.strictEqual(adv.parent, sheets[0]);
-  assert.deepStrictEqual(sheets[0].children.map((b) => b.dataset.block), ["runs", "workspace", "agent", "cloud", "reachable", "network", "canreach", "advanced"]);
-  assert.strictEqual(sheets[0].children[7], adv, "the eighth block");
+  assert.deepStrictEqual(sheets[0].children.map((b) => b.dataset.block), ["runs", "workspace", "agent", "cloud", "reachable", "network", "advanced"]);
+  assert.strictEqual(sheets[0].children[6], adv, "the last block of the sheet (Can reach of a box profile is under the Host section)");
   const label = byCls(adv, "pfv-label")[0];
   assert.strictEqual(label.tag, "h3");
   assert.strictEqual(labelName(label), "Advanced");
@@ -6047,7 +6047,7 @@ test("Create sends the three inputs through POST and lands on the new profile's 
   assert.deepStrictEqual(texts(root, "pfv-next-h"), ["Next, if this agent needs them"]);
   assert.deepStrictEqual(texts(root, "pfv-next-t"), ["Add cloud access", "Pick a model", "Add a folder it can read"]);
   assert.deepStrictEqual(texts(root, "pfv-next-d"), ["AWS, GitHub or a token", "Claude Code's default until you do", "Read only, outside the workspace"]);
-  assert.deepStrictEqual(labelNames(root), ["Runs in", "Workspace", "Agent", "Cloud and tokens", "Also reachable", "Network", "Can reach", "Advanced"]);
+  assert.deepStrictEqual(labelNames(root), ["Runs in", "Workspace", "Agent", "Cloud and tokens", "Also reachable", "Network", "Advanced", "Can reach"]);
   // It is in the nav, and the picker of the New page is gone.
   assert.ok(byCls(t.els["pf-navlist"], "pfv-ni-name").map((n) => n.textContent).includes("payments-readonly"));
   assert.strictEqual(t.box.pickers[0].destroyed, true);
@@ -7201,7 +7201,7 @@ test("the edited block renders as its own card: the blocks before, the editing o
   assert.strictEqual(byCls(root, "pfv-sheet").length, 1, "read view: one card");
   clickBtn(blockOf(t, "agent"), "Edit");
   const sheets = byCls(root, "pfv-sheet");
-  assert.deepStrictEqual(sheets.map(ids), [["runs", "workspace"], ["agent"], ["cloud", "reachable", "network", "canreach", "advanced"]]);
+  assert.deepStrictEqual(sheets.map(ids), [["runs", "workspace"], ["agent"], ["cloud", "reachable", "network", "advanced"]]);
   assert.strictEqual(blockOf(t, "agent").parent, sheets[1], "the editing section sits alone in its card");
   assert.strictEqual(byCls(sheets[1], "pfv-foot").length, 1, "its foot is inside that card");
   assert.deepStrictEqual(sheets.map((s) => s.parent), [root, root, root], "the three cards are siblings, in order, under the heading");
@@ -7210,13 +7210,13 @@ test("the edited block renders as its own card: the blocks before, the editing o
   // The first block and the last block: two cards, the editing one at the end it is at.
   clickBtn(blockOf(t, "agent"), "Cancel");
   clickBtn(blockOf(t, "runs"), "Edit");
-  assert.deepStrictEqual(byCls(root, "pfv-sheet").map(ids), [["runs"], ["workspace", "agent", "cloud", "reachable", "network", "canreach", "advanced"]]);
+  assert.deepStrictEqual(byCls(root, "pfv-sheet").map(ids), [["runs"], ["workspace", "agent", "cloud", "reachable", "network", "advanced"]]);
   clickBtn(blockOf(t, "runs"), "Cancel");
   clickBtn(blockOf(t, "advanced"), "Edit");
-  assert.deepStrictEqual(byCls(root, "pfv-sheet").map(ids), [["runs", "workspace", "agent", "cloud", "reachable", "network", "canreach"], ["advanced"]]);
+  assert.deepStrictEqual(byCls(root, "pfv-sheet").map(ids), [["runs", "workspace", "agent", "cloud", "reachable", "network"], ["advanced"]]);
   assert.strictEqual(blockOf(t, "advanced").parent, byCls(root, "pfv-sheet")[1]);
   clickBtn(blockOf(t, "advanced"), "Cancel");
-  assert.deepStrictEqual(byCls(root, "pfv-sheet").map(ids), [["runs", "workspace", "agent", "cloud", "reachable", "network", "canreach", "advanced"]], "closed: one card again");
+  assert.deepStrictEqual(byCls(root, "pfv-sheet").map(ids), [["runs", "workspace", "agent", "cloud", "reachable", "network", "advanced"]], "closed: one card again");
 });
 
 test("two blocks open at once are two cards: a refusal opens a second form under the first", async () => {
@@ -7226,7 +7226,7 @@ test("two blocks open at once are two cards: a refusal opens a second form under
   t.run("pfvOpenRepair('cloud')");
   t.run("pfvRender()");
   const sheets = byCls(t.els["pfv-in"], "pfv-sheet");
-  assert.deepStrictEqual(sheets.map((s) => s.children.map((b) => b.dataset.block)), [["runs", "workspace"], ["agent"], ["cloud"], ["reachable", "network", "canreach", "advanced"]]);
+  assert.deepStrictEqual(sheets.map((s) => s.children.map((b) => b.dataset.block)), [["runs", "workspace"], ["agent"], ["cloud"], ["reachable", "network", "advanced"]]);
 });
 
 test("the foot of a block in a narrow card is still the last child of its section, whichever block it is", async () => {
@@ -7468,35 +7468,103 @@ test("Folder it can read names the secret patterns", async () => {
   assert.ok(sub.includes("Read only"), sub);
 });
 
-test("default has no login inside a box", async () => {
+// #384: the Agent block says which login a box uses; with no token it offers the paste in place, for the profile shown.
+test("Agent block: a Box profile with no Claude token offers Paste a setup-token, which mounts the paste for this profile and writes nothing", async () => {
+  const noTok = (over, name) => page({ profiles: [PROFILES[0], PROFILES[1], view(name || "infra-terraform", Object.assign({ box_claude_credential: "no" }, over)), PROFILES[3]] });
+  const t = noTok();
+  const mounts = [];
+  t.box.boxLoginMount = async (host, opts) => { mounts.push({ host, opts }); };
+  await t.box.pfvShow("infra-terraform");
+  const agent = () => blockOf(t, "agent");
+  const H = "Signs in on Host with your Claude login (~/.claude).";
+  assert.ok(texts(agent(), "pfv-sub").includes(H + " In a box: no token yet; the box asks you to log in, and that login stays in that box."), texts(agent(), "pfv-sub").join("|"));
+  const link = byText(agent(), "button", "Paste a setup-token");
+  assert.strictEqual(link.length, 1);
+  assert.ok(link[0].className.includes("pfv-token"));
+  assert.strictEqual(byCls(agent(), "pfv-token-slot").length, 1, "an empty slot sits beside the link");
+  assert.strictEqual(byCls(agent(), "pfv-token-slot")[0].children.length, 0);
+  const puts = t.calls.length;
+  link[0].click();
+  assert.strictEqual(mounts.length, 1);
+  assert.strictEqual(mounts[0].host, byCls(agent(), "pfv-token-slot")[0]);
+  assert.strictEqual(mounts[0].opts.rememberFor, "infra-terraform", "the profile shown: the line speaks for its next box session");
+  assert.strictEqual(t.calls.slice(puts).filter((c) => /put|save/i.test(c)).length, 0, "the profile is never written");
+  // Cancel empties the slot; saved repaints the page.
+  const slot = byCls(agent(), "pfv-token-slot")[0];
+  slot.append(new Node("span"));
+  mounts[0].opts.onCancel();
+  assert.strictEqual(slot.children.length, 0);
+  let renders = 0;
+  const orig = t.box.pfvRender;
+  t.box.pfvRender = () => { renders++; return orig(); };
+  // Saved, end state: what Save leaves behind (the account list with claude-box, this profile's remembered pick) and the real
+  // pfvRender's result: the Agent block now names the token and offers no paste. (Not the spy: pfvRender is put back first.)
+  t.box.pfvRender = orig;
+  const store = {};
+  t.box.localStorage = { getItem: (k) => (k in store ? store[k] : null), setItem: (k, v) => { store[k] = String(v); } };
+  t.box.accountsCache = [{ name: "claude-box", provider: "claude", login_state: "token", token_secret: "ACCT_CLAUDE_BOX_TOKEN" }];
+  t.box.boxLoginRememberWrite("infra-terraform", "claude-box");
+  t.box.pfvRender = () => { renders++; return orig(); };
+  mounts[0].opts.onSaved("claude-box");
+  assert.strictEqual(renders, 1);
+  t.box.pfvRender = orig;
+  t.box.pfvRender();
+  assert.ok(texts(agent(), "pfv-sub").includes(H + " In a box: the claude-box account's setup-token, your last pick in New session."), texts(agent(), "pfv-sub").join("|"));
+  assert.strictEqual(byText(agent(), "button", "Paste a setup-token").length, 0, "the token line replaced the paste link");
+  // With a token: the line says where it comes from and offers nothing.
+  const y = noTok({ box_claude_credential: "yes" });
+  await y.box.pfvShow("infra-terraform");
+  assert.ok(texts(blockOf(y, "agent"), "pfv-sub").includes(H + " In a box: the Claude token from this profile's secrets."));
+  assert.strictEqual(byText(blockOf(y, "agent"), "button", "Paste a setup-token").length, 0);
+  // A host profile reads ~/.claude: no paste, the old words.
+  const h = page({ profiles: [PROFILES[0], PROFILES[1], PROFILES[2], view("runbook-host", { runtime: "host", box_claude_credential: "no" })] });
+  await h.box.pfvShow("runbook-host");
+  assert.ok(texts(blockOf(h, "agent"), "pfv-sub").includes("Signs in with the default Claude login (~/.claude)"));
+  assert.strictEqual(byText(blockOf(h, "agent"), "button", "Paste a setup-token").length, 0);
+  // A named account: its own line from the account list, no paste.
+  const w = noTok({ account: "work" });
+  w.box.accountsCache = [{ name: "work", login_state: "token" }];
+  w.box.docs["infra-terraform"] = Object.assign({}, DOCS["infra-terraform"], { account: "work" });
+  await w.box.pfvShow("infra-terraform");
+  assert.ok(texts(blockOf(w, "agent"), "pfv-sub").includes("Signs in with the work account (setup-token)"), texts(blockOf(w, "agent"), "pfv-sub").join("|"));
+  assert.strictEqual(byText(blockOf(w, "agent"), "button", "Paste a setup-token").length, 0);
+});
+
+test("default has no Claude token for boxes", async () => {
   const noLogin = (over) => page({ profiles: [PROFILES[0], PROFILES[1], view("infra-terraform", Object.assign({ box_claude_credential: "no" }, over)), PROFILES[3]] });
   const hint = (t) => hintsOf(field(t, "account").parent).join("");
   const t = noLogin();
   await t.box.pfvShow("infra-terraform");
   clickBtn(blockOf(t, "agent"), "Edit");
-  assert.ok(hint(t).startsWith("default has no login inside a box."), hint(t));
+  assert.ok(hint(t).startsWith("default has no Claude token for boxes. A box will ask you to log in, and that login stays only in that box."), hint(t));
   assert.ok(hint(t).includes("Agent accounts"), "the existing line stays");
   // Host tier: a host session reads ~/.claude, so there is nothing to say.
   const h = page({ profiles: [PROFILES[0], PROFILES[1], PROFILES[2], view("runbook-host", { runtime: "host", box_claude_credential: "no" })] });
   await h.box.pfvShow("runbook-host");
   clickBtn(blockOf(h, "agent"), "Edit");
-  assert.ok(!hint(h).includes("no login"), hint(h));
-  // A token account: it has one.
+  assert.ok(!hint(h).includes("no Claude token"), hint(h));
+  // A token account: it has one. An account with no token is said too, by its own name (the fixture's `work` has no login_state).
+  const nt = noLogin({ account: "work" });
+  nt.box.docs["infra-terraform"] = Object.assign({}, DOCS["infra-terraform"], { account: "work" });
+  await nt.box.pfvShow("infra-terraform");
+  clickBtn(blockOf(nt, "agent"), "Edit");
+  assert.ok(hint(nt).startsWith("work has no Claude token for boxes."), hint(nt));
   const w = noLogin({ account: "work" });
+  w.box.accountsCache = [{ name: "work", login_state: "token" }];
   w.box.docs["infra-terraform"] = Object.assign({}, DOCS["infra-terraform"], { account: "work" });
   await w.box.pfvShow("infra-terraform");
   clickBtn(blockOf(w, "agent"), "Edit");
-  assert.ok(!hint(w).includes("no login"), hint(w));
+  assert.ok(!hint(w).includes("no Claude token"), hint(w));
   // A profile that carries a Claude token secret has a login, so the sentence would be false.
   const y = noLogin({ box_claude_credential: "yes" });
   await y.box.pfvShow("infra-terraform");
   clickBtn(blockOf(y, "agent"), "Edit");
-  assert.ok(!hint(y).includes("no login"), hint(y));
+  assert.ok(!hint(y).includes("no Claude token"), hint(y));
   // Nothing known (no source wired, or a profile not yet answered): nothing is claimed.
   const n = page();
   await n.box.pfvShow("infra-terraform");
   clickBtn(blockOf(n, "agent"), "Edit");
-  assert.ok(!hint(n).includes("no login"), hint(n));
+  assert.ok(!hint(n).includes("no Claude token"), hint(n));
 });
 
 test("unresolved secret warning reads plainly", async () => {
@@ -7980,4 +8048,37 @@ test("merge switch: while disabled the label is dimmed too (pfv-off), and the re
   tick(t, "auto-return", true);
   assert.strictEqual(lab().classList.contains("pfv-off"), false);
   assert.strictEqual(lab().title, "");
+});
+
+test("pfvInputs passes the page's next step to the read view", () => {
+  const src = fs.readFileSync(path.join(STATIC, "profilepage.js"), "utf8");
+  assert.match(src, /function pfvInputs\(\)[\s\S]*?boxNextStep: typeof boxNextStep === "string" \? boxNextStep : ""/);
+});
+
+test("a box profile's page: Can reach is not under 'This agent will be able to'; it sits in a closed 'If you start it on Host instead'", async () => {
+  const t = page();
+  await t.box.pfvShow("aws-ops");
+  const root = t.els["pfv-in"];
+  const sheets = byCls(root, "pfv-sheet");
+  assert.ok(!sheets.some((s) => s.textContent.includes("Everything you can")));
+  assert.ok(!sheets.some((s) => s.children.some((b) => b.dataset.block === "canreach")));
+  const ds = root.all((n) => n.tag === "details" && hasCls("pfv-hostalt")(n));
+  assert.strictEqual(ds.length, 1);
+  const d = ds[0];
+  assert.ok(!d.open, "closed by default");
+  assert.strictEqual(d.children[0].tag, "summary");
+  assert.strictEqual(d.children[0].textContent, "If you start it on Host instead");
+  assert.ok(d.textContent.includes("Everything you can"));
+  assert.strictEqual(byCls(d, "pfv-block").length, 1);
+  assert.strictEqual(d.parent, root);
+  const kids = root.children;
+  assert.ok(kids.indexOf(d) > kids.lastIndexOf(sheets[sheets.length - 1]), "after the sheets");
+});
+
+test("a Host profile's page is unchanged: Can reach in the sheet, no Host section", async () => {
+  const t = page();
+  await t.box.pfvShow("runbook-host");
+  const root = t.els["pfv-in"];
+  assert.ok(byCls(root, "pfv-sheet").some((s) => s.textContent.includes("Everything you can")));
+  assert.ok(!root.all((n) => n.tag === "details" && hasCls("pfv-hostalt")(n)).length);
 });

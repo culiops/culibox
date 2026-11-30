@@ -163,3 +163,142 @@ func TestStoreProvisionRefusesEscapingSymlink(t *testing.T) {
 		t.Fatal("failed create must not register the account")
 	}
 }
+
+func TestLoginDir_MadeEmptyPrivateAndStable(t *testing.T) {
+	data := t.TempDir()
+	s, err := Open(filepath.Join(data, "accounts.json"), data, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if _, err := s.Create(Account{Name: "work", Provider: ProviderClaude}); err != nil {
+		t.Fatal(err)
+	}
+	dir, err := s.LoginDir("work")
+	want := filepath.Join(data, "accounts", "work", "login")
+	if err != nil || dir != want {
+		t.Fatalf("LoginDir = %q, %v; want %q", dir, err, want)
+	}
+	fi, err := os.Lstat(dir)
+	if err != nil || !fi.IsDir() || fi.Mode().Perm() != 0o700 {
+		t.Fatalf("login folder: %v %v", fi, err)
+	}
+	if ents, _ := os.ReadDir(dir); len(ents) != 0 {
+		t.Fatalf("not empty: %v", ents)
+	}
+	os.WriteFile(filepath.Join(dir, "note"), []byte("x"), 0o600)
+	if again, err := s.LoginDir("work"); err != nil || again != want {
+		t.Fatalf("second call = %q, %v", again, err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "note")); err != nil {
+		t.Fatal("LoginDir must never empty the folder")
+	}
+}
+
+func TestLoginDir_Refusals(t *testing.T) {
+	newWork := func(t *testing.T) (*Store, string) {
+		t.Helper()
+		s, data := newStore(t)
+		if _, err := s.Create(Account{Name: "work", Provider: ProviderClaude}); err != nil {
+			t.Fatal(err)
+		}
+		return s, filepath.Join(data, "accounts", "work", "login")
+	}
+
+	t.Run("default and empty", func(t *testing.T) {
+		s, _ := newStore(t)
+		for _, n := range []string{"", Default} {
+			if dir, err := s.LoginDir(n); err == nil {
+				t.Errorf("LoginDir(%q) = %q, nil; want an error", n, dir)
+			}
+		}
+	})
+	t.Run("unknown", func(t *testing.T) {
+		s, _ := newStore(t)
+		if _, err := s.LoginDir("ghost"); !errors.Is(err, ErrUnknown) {
+			t.Fatalf("err = %v, want ErrUnknown", err)
+		}
+	})
+	t.Run("symlink", func(t *testing.T) {
+		s, login := newWork(t)
+		target := t.TempDir()
+		if err := os.Symlink(target, login); err != nil {
+			t.Fatal(err)
+		}
+		if dir, err := s.LoginDir("work"); err == nil {
+			t.Fatalf("LoginDir through a symlink = %q, nil; want an error", dir)
+		}
+		if ents, _ := os.ReadDir(target); len(ents) != 0 {
+			t.Fatalf("the link target was touched: %v", ents)
+		}
+		if fi, err := os.Lstat(login); err != nil || fi.Mode()&os.ModeSymlink == 0 {
+			t.Fatalf("the link was replaced: %v %v", fi, err)
+		}
+	})
+	// os.Root follows a relative link that stays inside the data root (an
+	// absolute one always counts as escaping), so these two links are the case
+	// only LoginDir's own Lstat checks stop.
+	t.Run("symlink to a folder inside the data root", func(t *testing.T) {
+		s, login := newWork(t)
+		other := filepath.Join(filepath.Dir(filepath.Dir(login)), "other")
+		if err := os.MkdirAll(other, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(filepath.Join("..", "other"), login); err != nil {
+			t.Fatal(err)
+		}
+		if dir, err := s.LoginDir("work"); err == nil {
+			t.Fatalf("LoginDir through an in-root symlink = %q, nil; want an error", dir)
+		}
+		if ents, _ := os.ReadDir(other); len(ents) != 0 {
+			t.Fatalf("the link target was touched: %v", ents)
+		}
+		if fi, err := os.Lstat(login); err != nil || fi.Mode()&os.ModeSymlink == 0 {
+			t.Fatalf("the link was replaced: %v %v", fi, err)
+		}
+	})
+	t.Run("account folder is a symlink inside the data root", func(t *testing.T) {
+		s, login := newWork(t)
+		acct := filepath.Dir(login)
+		other := filepath.Join(filepath.Dir(acct), "other")
+		if err := os.MkdirAll(other, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.RemoveAll(acct); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink("other", acct); err != nil {
+			t.Fatal(err)
+		}
+		if dir, err := s.LoginDir("work"); err == nil {
+			t.Fatalf("LoginDir under a linked account folder = %q, nil; want an error", dir)
+		}
+		if ents, _ := os.ReadDir(other); len(ents) != 0 {
+			t.Fatalf("the link target was touched: %v", ents)
+		}
+	})
+	t.Run("regular file", func(t *testing.T) {
+		s, login := newWork(t)
+		if err := os.WriteFile(login, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if dir, err := s.LoginDir("work"); err == nil {
+			t.Fatalf("LoginDir over a file = %q, nil; want an error", dir)
+		}
+	})
+	t.Run("wide mode is narrowed", func(t *testing.T) {
+		s, login := newWork(t)
+		if err := os.Mkdir(login, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(login, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.LoginDir("work"); err != nil {
+			t.Fatal(err)
+		}
+		if fi, err := os.Lstat(login); err != nil || fi.Mode().Perm() != 0o700 {
+			t.Fatalf("mode = %v, %v; want 0700", fi, err)
+		}
+	})
+}

@@ -6,7 +6,7 @@ const test = require("node:test");
 const assert = require("node:assert");
 const fs = require("node:fs");
 const path = require("node:path");
-const { pfvReadView, pfvAdvancedCount, pfvAdvancedItems, pfvPreselectWord } = require("../static/profileview.js");
+const { PFV_HOST_ALT_TITLE, pfvReadView, pfvAdvancedCount, pfvAdvancedItems, pfvPreselectWord, pfvUnavailable } = require("../static/profileview.js");
 const { reachModel } = require("../static/spawnpreview.js");
 const { notHomeReasonText, notHomeFix, notHomeLabel, notHomeTitle } = require("../static/workhome.js");
 
@@ -69,7 +69,7 @@ test("aws-ops read view has the eight blocks in order", () => {
   assert.deepStrictEqual(ws.rows.map((r) => [r.kind, r.name, r.scope]), [["Folder", "/home/you/work/payments-api", "Read and write"]]);
   assert.strictEqual(ws.rows[0].sub, "Edits the folder directly, not a private copy", "the words b-aws-1440-full.png shows");
 
-  assert.deepStrictEqual(byId(v, "agent").lines, ["Claude Code with claude-opus-5-5, high effort", "Signs in with the default Claude login (~/.claude)"]);
+  assert.deepStrictEqual(byId(v, "agent").lines, ["Claude Code with claude-opus-5-5, high effort", "Signs in on Host with your Claude login (~/.claude)."]);
   assert.deepStrictEqual(byId(v, "advanced").lines.length, 1);
   assert.strictEqual(byId(v, "advanced").count, 0);
   assert.strictEqual(byId(v, "advanced").open, false);
@@ -110,7 +110,7 @@ test("a profile with nothing bound still lists Cloud and Also reachable, empty, 
   assert.deepStrictEqual(byId(v, "reachable").rows.map((r) => r.name), ["CLAUDE.md imports"]);
   assert.strictEqual(byId(v, "reachable").add, "+ Add folder or domain");
   assert.strictEqual(v.header.agentLine, "Claude Code · agent's default model");
-  assert.deepStrictEqual(byId(v, "agent").lines, ["Claude Code with its default model", "Signs in with the default Claude login (~/.claude)"]);
+  assert.deepStrictEqual(byId(v, "agent").lines, ["Claude Code with its default model", "Signs in on Host with your Claude login (~/.claude)."]);
   // Even with bundling off there is nothing to list, and the block still says so and offers the add.
   const bare = pfvReadView({ view, doc: {}, meta, creds, boxRuntime: "runc", bundleImports: false });
   assert.deepStrictEqual(byId(bare, "reachable").rows, []);
@@ -531,9 +531,37 @@ test("agent line omits unset parts", () => {
 
 test("a named agent account is said; the default account reads as the default login", () => {
   const v = pfvReadView(awsIn({ view: { ...awsOpsView, account: "work" } }));
-  assert.strictEqual(byId(v, "agent").lines[1], "Signs in with the work Claude login");
+  assert.strictEqual(byId(v, "agent").lines[1], "Signs in with the work account");
   const d = pfvReadView(awsIn({ view: { ...awsOpsView, account: "default" } }));
-  assert.strictEqual(byId(d, "agent").lines[1], "Signs in with the default Claude login (~/.claude)");
+  assert.strictEqual(byId(d, "agent").lines[1], "Signs in on Host with your Claude login (~/.claude).");
+});
+
+test("Agent block: never says a box uses ~/.claude", () => {
+  const agent = (over, boxLogin, accounts) => byId(pfvReadView({ view: Object.assign({ name: "claude", claude: true, runtime: "box" }, over), doc: {}, boxLogin, accounts }), "agent");
+  const H = "Signs in on Host with your Claude login (~/.claude).";
+  let b = agent({}, { account: "default", state: "none" });
+  assert.strictEqual(b.lines[1], H + " In a box: no token yet; the box asks you to log in, and that login stays in that box.");
+  assert.strictEqual(b.tokenAction, true);
+  assert.strictEqual(agent({}, { account: "default", state: "token" }).lines[1], H + " In a box: the Claude token from this profile's secrets.");
+  assert.strictEqual(agent({}, { account: "claude-box", state: "token" }).lines[1], H + " In a box: the claude-box account's setup-token, your last pick in New session.");
+  assert.strictEqual(agent({}, { account: "default", state: "locked" }).lines[1], H + " In a box: its setup-token, once the store is unlocked.");
+  assert.strictEqual(agent({}, null).lines[1], H);
+  assert.strictEqual(agent({}, { account: "", state: "" }).lines[1], H);
+  assert.ok(!agent({}, { account: "default", state: "token" }).tokenAction);
+  assert.ok(!agent({}, null).tokenAction);
+  assert.strictEqual(agent({ runtime: "host" }, null).lines[1], "Signs in with the default Claude login (~/.claude)");
+  assert.ok(!agent({ runtime: "host" }, { account: "default", state: "none" }).tokenAction, "a host profile reads ~/.claude: no paste");
+  const acc = (st) => [{ name: "work", login_state: st }];
+  assert.strictEqual(agent({ account: "work" }, null, acc("token")).lines[1], "Signs in with the work account (setup-token)");
+  assert.strictEqual(agent({ account: "work" }, null, acc("token_unavailable")).lines[1], "Signs in with the work account (setup-token)");
+  assert.strictEqual(agent({ account: "work" }, null, acc("token_locked")).lines[1], "Signs in with the work account (setup-token, store locked)");
+  assert.strictEqual(agent({ account: "work" }, null, acc("logged_in")).lines[1], "Signs in with the work account (Host only)");
+  assert.strictEqual(agent({ account: "work" }, null, acc("token_missing")).lines[1], "Signs in with the work account (token not found)");
+  assert.strictEqual(agent({ account: "work" }, null, acc("")).lines[1], "Signs in with the work account (no login yet)");
+  assert.strictEqual(agent({ account: "work" }, null, acc("none")).lines[1], "Signs in with the work account (no login yet)");
+  assert.strictEqual(agent({ account: "work" }, null, []).lines[1], "Signs in with the work account");
+  assert.strictEqual(agent({ account: "work", runtime: "host" }, null, acc("logged_in")).lines[1], "Signs in with the work account (Host only)", "either tier");
+  assert.ok(!agent({ account: "work" }, { account: "work", state: "none" }, acc("token_missing")).tokenAction, "a named account has no paste here");
 });
 
 test("advanced count is 0 for replies off and imports on", () => {
@@ -728,4 +756,29 @@ test("private copy workspace with the merge switch on: its line, then the last m
   assert.strictEqual(refused[1].sub, "box/<b>main not merged into <b>main: <b>main has uncommitted changes", "text only: the page sets textContent");
   const merged = mk({ merge_home: true, not_home: { at: "2026-11-25T10:00:00Z", merge: { at: "2026-11-25T10:00:00Z", branch: "main", merged: true, commits: 2, files: 3 } } });
   assert.match(merged[1].sub, /^merged box\/main into main at .+/);
+});
+
+test("Runs in: the server's next step replaces the 'can't start until' tail, and the old tail stays without it", () => {
+  const next = "Docker was not found when CuliBox started. Install Docker Engine, run `culibox box setup`, then restart CuliBox: `culibox service restart`.";
+  const runs = (o) => pfvReadView(awsIn({ boxRuntime: "", boxUnavailableReason: "Docker is not installed", ...o })).blocks[0].lines;
+  assert.deepStrictEqual(runs({ boxNextStep: next }).slice(0, 3), ["In a box", "Boxes are unavailable on this machine: Docker is not installed.", next]);
+  assert.strictEqual(runs({})[2], "Sessions with this profile can't start until Docker is installed.");
+  for (const absent of [undefined, ""]) assert.strictEqual(runs({ boxNextStep: absent })[2], runs({})[2]);
+  assert.strictEqual(pfvUnavailable("Docker is not installed", false, next).consequence, "Until it is, sessions start on this machine, uncontained.", "not refused: the consequence is about where it runs, unchanged");
+  // the quiet host branch never takes it
+  const hostRuns = pfvReadView({ view: hostView, doc: hostDoc, meta, creds, boxRuntime: "", boxUnavailableReason: "Docker is not installed", boxNextStep: next, bundleImports: true, defs }).blocks[0].lines;
+  assert.ok(!hostRuns.includes(next));
+  // daemon down: a refusing daemon's third line is the next step; a non-refusing one keeps today's
+  const dn = "Start the Docker service (for example `sudo systemctl start docker`).";
+  const daemon = (r, n) => pfvReadView(awsIn({ boxDaemonReason: r, boxNextStep: n })).blocks[0].lines;
+  assert.deepStrictEqual(daemon("Docker is not running", dn).slice(0, 3), ["In a box", "Boxes can't start right now: Docker is not running.", dn]);
+  assert.strictEqual(daemon("Docker is not running", "")[2], "Sessions with this profile can't start until that is fixed.");
+  assert.strictEqual(daemon("run `culibox doctor` for details", dn)[2], "Sessions with this profile may fail to start.");
+});
+
+test("Can reach is the Host alternative on a box profile, and part of the page on a Host profile", () => {
+  assert.strictEqual(byId(pfvReadView(awsIn()), "canreach").hostAlt, true);
+  assert.strictEqual(byId(pfvReadView(hostIn()), "canreach").hostAlt, false);
+  assert.deepStrictEqual(byId(pfvReadView(awsIn()), "canreach").lines.slice(0, 2), ["Everything you can", "Your whole home, your SSH keys, the Docker socket and any website."], "the words stay");
+  assert.strictEqual(PFV_HOST_ALT_TITLE, "If you start it on Host instead");
 });

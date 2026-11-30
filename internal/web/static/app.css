@@ -1473,8 +1473,8 @@
        lead of the Effort label. Not rendered at all on a phone. The reach box is the
        phone's too (#143): its phone rules are in the max-width: 700px block below. */
     #spawn-plist, #spawn-ownlogin, #spawn-foot-hint, .spawn-lbl-model { display: none; }
-    /* The tier cards, the account hint and the desktop label of the Where it runs row: desktop only, like the rule above (desktop.css shows them). */
-    #tierpick, #spawn-acct-hint, #runtime-row .tp-lbl { display: none; }
+    /* The tier cards, the account hint and its token paste, and the desktop label of the Where it runs row: desktop only, like the rule above (desktop.css shows them). */
+    #tierpick, #spawn-acct-hint, #spawn-acct-paste, #runtime-row .tp-lbl { display: none; }
     /* Desktop-only parts of the Settings page (desktop.css shows them on the
        page above 700px): the nav's group labels, the profile form's Can touch
        box, section heads and Advanced fold, Discard, About's runtime line, the nav's
@@ -1490,6 +1490,11 @@
     #settings-tabs :is(.t, #set-signout) > .ui-icon, .acct-prov .ui-icon { display: none; }
     /* About's Box image rows are the desktop page's (desktop.css shows them). Its own rule, as the list above is pinned. */
     #about-image { display: none; }
+    /* The links to the public docs (docslinks.js) are the desktop's: the phone gets none (F4). Its own rule, as the list above is pinned.
+       desktop.css shows them on the page above 700px. A citation inside a rail sentence (.docs-cite) stays on the phone as plain words:
+       it keeps its colour and takes no tap. */
+    .docs-link { display: none; }
+    .docs-cite { color: inherit; text-decoration: none; pointer-events: none; cursor: inherit; }
     /* The Appearance page's "Shortcuts" row label (app.js fsShortcutsLabel builds it; desktop.css
        shows it on the page above 700px). Its own rule: the list above is pinned. */
     #fs-kbd-lbl { display: none; }
@@ -1763,6 +1768,20 @@
     .acct-token { display: flex; gap: 1ch; align-items: center; flex-wrap: wrap; margin-top: 8px; }
     .acct-token input.fld { flex: 1 1 24ch; min-width: 0; width: auto; box-sizing: border-box; }
     .acct-token .acct-token-state, .acct-token .hint { flex: 1 1 auto; min-width: 0; margin: 0; }
+    /* The shared "paste a setup-token for boxes" component (boxlogin.js) mounted in a token line: it takes the whole line, and its
+       error reads as the Credentials errors do (their rule above is scoped to those views). */
+    .acct-token > .boxlogin { flex: 1 1 100%; min-width: 0; }
+    .boxlogin .ent-err { margin: 6px 0 0; color: var(--danger); font-size: 11.5px; overflow-wrap: anywhere; }
+    .boxlogin .ent-err:empty { display: none; }
+    /* Its store form (credStoreCreateNode) when there is no encrypted store yet: the Credentials rules for it are scoped to
+       #creds / #cred-drawer, so they are mirrored here, scoped to the component. */
+    .boxlogin .storecreate { display: flex; flex-direction: column; gap: 10px; padding: 12px 14px; border: 1px solid var(--warn); background: var(--warn-bg); min-width: 0; margin-top: 8px; }
+    .boxlogin .storecreate .lead { margin: 0; font-weight: 500; }
+    .boxlogin .storecreate .hint { margin: 0; }
+    .boxlogin .storecreate .fcol { min-width: 0; }
+    .boxlogin .storecreate .fld { width: 100%; box-sizing: border-box; min-width: 0; }
+    .boxlogin .storecreate .ent-err { margin: 0; }
+    .boxlogin .storecreate .btn { align-self: flex-start; }
     /* --- font sizes (now a settings tab) ---------------------------------- */
     /* One row per surface: a fixed label column so the four steppers line up,
        the stepper, then a sample that takes the rest. The sample does not wrap —
@@ -3093,6 +3112,9 @@
       /* Bottom padding reserves room for the fixed footer below so the last
          field (the warnbox) never renders underneath it. */
       #spawn-modal .dlg-body { padding: 16px 13px 76px; }
+      /* The error line is the form's last element, so a scrollIntoView of it ("nearest", setDialogError and spawnGateReveal) would park
+         it under the fixed footer below. Its scroll margin is the footer's 64px plus 12px of air: it stops clear of it (E1). */
+      #spawn-modal #spawn-err { scroll-margin-bottom: 76px; }
       /* Cancel / Spawn become the M8 "vbar": a 64px footer pinned to the
          screen's bottom edge regardless of scroll position, both buttons
          growing to share the row instead of hugging the right edge like the

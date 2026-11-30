@@ -694,9 +694,11 @@
   #side-foot .xlinks { display: flex; flex-wrap: wrap; align-items: center; column-gap: 4px; row-gap: 2px; font-size: var(--t-sm); container-type: inline-size; }
   /* #168: each footer link is one line, glyph then word, 6px apart (inline-flex, nowrap: the glyph never stacks over the word).
      When the three do not fit side by side (measured: the three need 232px of row, so the row is 240px wide at a sidebar of about 272px; the query leaves 8px spare) the row drops the glyphs, so
-     the words never wrap or clip. */
+     the words never wrap or clip. With Docs the row has four links; the 239px rule still sets when the glyphs go (it was measured for the
+     three, and the glyphs are the first thing to drop). What then keeps the four words in the row down to the 200px minimum is the 209px rung below. */
   #side-foot .side-links button { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
   #side-foot .side-links button[hidden] { display: none; }
+  #side-foot .side-links a.docs-link { display: inline-flex; align-items: center; white-space: nowrap; }
   @container (max-width: 239px) { #side-foot .side-links .ui-icon { display: none; } }
   /* #358: with the cost shown the row is kept to one line, so "today" stays beside the links. Measured in-box Chromium at
      1280x900: "≈ $10.0k today" is 86.8px, the three buttons are 175.9px without glyphs and 235.9px with (2px between
@@ -710,10 +712,32 @@
   #side-foot .xlinks:has(> .xcost:not([hidden])) { column-gap: 0; }
   #side-foot .xlinks:has(> .xcost:not([hidden])) > .side-links { margin-right: -6px; }
   #side-foot .xlinks:has(> .xcost:not([hidden])) .side-links button { padding-left: 6px; padding-right: 6px; }
+  #side-foot .xlinks:has(> .xcost:not([hidden])) .side-links a.docs-link { padding-left: 6px; padding-right: 6px; }
   #side-foot .xlinks > .side-links { margin: 0 -8px 0 auto; }
   #side-foot .xcost { color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; text-decoration: underline dotted var(--faint); text-underline-offset: 3px; cursor: help; }
   #side-foot .xcost[hidden] { display: none; }
   #side-foot .xcost[hidden] + .side-links { margin-left: -8px; }
+  /* Docs made it four links (Audit, Analytics, Docs, Settings), and at the splitter's 200px minimum "Settings" was cut. Measured in-box
+     Chromium (T15 E6b): with the glyphs already hidden the four words end at x=227 at 200px against a sidebar edge of 200, and they
+     fit from a sidebar of about 230px (a container of 197px). So below a container of 209px (a sidebar of about 242px, the 33px less
+     the row has, which keeps 12px of room over that 230) the row drops to its tightest: 3px of padding a side, no gap, the margins
+     following so the first word keeps the 16px edge and the last stays 6px in from the right. That takes about 46px off the four
+     words (estimated from the 8px padding and 2px gap it replaces, not re-measured). The cost's own 6px padding above is overridden
+     here: at these widths it wraps to its own line and the links have the row to themselves. If they still do not fit (a larger
+     font), the row wraps rather than clip: Settings drops to a second line, never hidden, and Docs and Settings are never dropped. */
+  /* All four shown, with glyphs: about 272px of row (the three measured at 232 plus Docs's 38px word and padding and a 2px gap) against
+     the 255px a 239px container gives (the row has 8px of its padding to each side). So with Audit and Analytics both on, the glyphs go
+     below a container of 263px (a sidebar of about 296px: the 272 and 8px spare, less the 16px of margins), which includes the default
+     290px. Any other three or two links fit with glyphs above 239px (Analytics, Docs, Settings is the widest, about 211px). */
+  @container (max-width: 263px) { #side-foot .side-links:has(#side-audit:not([hidden])):has(#side-analytics:not([hidden])) .ui-icon { display: none; } }
+  #side-foot .side-links { flex-wrap: wrap; justify-content: flex-end; row-gap: 2px; }
+  @container (max-width: 209px) {
+    #side-foot .side-links, #side-foot .xlinks:has(> .xcost:not([hidden])) .side-links { column-gap: 0; }
+    #side-foot .side-links button, #side-foot .side-links a.docs-link,
+    #side-foot .xlinks:has(> .xcost:not([hidden])) .side-links button, #side-foot .xlinks:has(> .xcost:not([hidden])) .side-links a.docs-link { padding-left: 3px; padding-right: 3px; }
+    #side-foot .xlinks > .side-links, #side-foot .xlinks:has(> .xcost:not([hidden])) > .side-links { margin: 0 -6px 0 auto; }
+    #side-foot .xcost[hidden] + .side-links { margin-left: -3px; }
+  }
   /* The elevated window has its own row, shown only while one is open: 12px --muted like #side-store. */
   #side-elevated { font-size: var(--t-sm); color: var(--muted); font-variant-numeric: tabular-nums; }
   #side-elevated[hidden] { display: none; }
@@ -736,12 +760,24 @@
     background: transparent; color: var(--muted); border: 0; border-radius: var(--r-ctl);
   }
   .side-links button:hover { color: var(--fg); background: var(--raise); }
+  /* Docs (#side-docs) is a link to the public docs, not a page of this app: the same footer word as the buttons, an <a>. */
+  .side-links a.docs-link { padding: 5px 8px; font: var(--t-sm) var(--font-ui); color: var(--muted); text-decoration: none; border-radius: var(--r-ctl); position: relative; }
+  .side-links a.docs-link:hover { color: var(--fg); background: var(--raise); }
   .side-links button[hidden] { display: none; }
   .side-links .on { color: var(--fg); font-weight: 600; } /* the open page's link */
+  /* The links to the public docs (docslinks.js): hidden by app.css below this width, shown here. a.docs-link and p.docs-link outweigh
+     app.css's .docs-link. The sidebar's, About's and the tier cards' own places are styled where they sit. (Not in the kit section above: its guard wants a [hidden] partner for every display.) */
+  a.docs-link { display: inline; }
+  p.docs-link { display: block; }
+  a.docs-cite { color: var(--accent); pointer-events: auto; cursor: pointer; }
+  a.docs-cite:hover { text-decoration: underline; text-underline-offset: 2px; }
+  #ask-modal.lk-ask a.docs-link { display: inline-block; margin-top: 8px; font-size: var(--t-sm); }
   /* "Audit · Analytics · Settings": a dot between shown links, in the 2px gap,
      outside the button's hover fill. */
   .side-links button { position: relative; }
-  .side-links button:not([hidden]) ~ button:not([hidden])::before {
+  .side-links button:not([hidden]) ~ button:not([hidden])::before,
+  .side-links a.docs-link ~ button:not([hidden])::before,
+  .side-links button:not([hidden]) ~ a.docs-link::before {
     content: "·"; position: absolute; left: -1px; top: 50%; transform: translate(-50%, -50%);
     font-weight: 400; color: var(--muted); pointer-events: none;
   }
@@ -2240,7 +2276,11 @@
   .empst-first .empst-hint { line-height: var(--lh-sm); }
   /* Docker not found: the server's plain reason, then the install link, under the description. */
   .empst-why { grid-column: 2; display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 12px; min-width: 0; font-size: var(--t-sm); line-height: var(--lh-sm); }
-  .empst-reason { color: var(--muted); min-width: 0; overflow-wrap: anywhere; }
+  .empst-reason, .empst-next { color: var(--muted); min-width: 0; overflow-wrap: anywhere; }
+  /* Step 1's Claude-token line and, under it, batch A's paste component (its own styles are scoped to .boxlogin). */
+  .empst-token { grid-column: 2; min-width: 0; font-size: var(--t-sm); line-height: var(--lh-sm); color: var(--muted); overflow-wrap: anywhere; }
+  .empst-token-form { grid-column: 2; min-width: 0; }
+  .empst-token-form:empty { display: none; }
   .empst-hint { display: flex; flex-wrap: wrap; gap: 14px; color: var(--muted); font-size: var(--t-sm); }
   .empst-kbd {
     font: var(--t-xs) var(--font-mono); border: 1px solid var(--line); border-bottom-width: 2px;
@@ -2710,6 +2750,8 @@
   #spawn #runtime-row .tp-lbl { display: inline; }
   #spawn > #runtime-row { grid-column: 1 / -1; }
   #spawn #runtime-row > .tierpick { display: flex; flex-direction: column; gap: 6px; }
+  /* "How containment works": the link after the cards, in its own element (never inside the radiogroup). Empty it takes no room. */
+  #spawn #runtime-row > .tierpick-doc:not(:empty) { margin-top: 6px; font-size: var(--t-sm); }
   #spawn .tierpick .tp { display: grid; grid-template-columns: 18px 16px minmax(0, 1fr); column-gap: 8px; align-items: start; padding: 9px 12px;
                          border: 1px solid var(--line); border-radius: var(--r-ctl); background: transparent; color: var(--fg); text-align: left; cursor: pointer; font: inherit; }
   #spawn .tierpick .tp:hover { background: var(--hover); }
@@ -2761,6 +2803,7 @@
   #spawn > #spawn-nobox.err { background: var(--red-tint); box-shadow: inset 0 0 0 1px rgba(240, 106, 106, .45); }
   #spawn > #spawn-nobox.err .nb-line { color: var(--red); font-weight: var(--w-medium); }
   #spawn > #spawn-nobox.err .nb-more { color: var(--fg); }
+  #spawn > #spawn-nobox .nb-link { align-self: flex-start; }
   #spawn > #spawn-ws-row { order: 1; }
   #spawn > #spawn-name-row { order: 2; }
   #spawn > #spawn-prompt-row { order: 3; }
@@ -2769,6 +2812,7 @@
   #spawn > #spawn-account-row { order: 6; }
   #spawn > #spawn-acct-hint:not([hidden]) { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; order: 6; font-size: var(--t-sm); color: var(--fg); }
   #spawn > #spawn-acct-hint code { font-family: var(--font-mono); font-size: var(--t-xs); }
+  #spawn > #spawn-acct-paste:not([hidden]) { display: block; order: 6; }
   #spawn > #spawn-replies-row { order: 7; }
   #spawn > #spawn-warn-row { order: 8; }
   #spawn > #spawn-adv { order: 9; }
@@ -3469,6 +3513,8 @@
   #page-host > #settings-modal.as-page > #accounts > #acct-list { overflow: hidden; border-radius: var(--r-card); background: var(--panel); }
   #page-host > #settings-modal.as-page > #accounts > #acct-list > .acct-row { padding: 14px 16px; border-bottom: 0; }
   #page-host > #settings-modal.as-page > #accounts > #acct-list > .acct-row + .acct-row { border-top: 1px solid var(--line); }
+  /* The token line sits above the actions line on this page (accounts.js): the same 8px as the row's other lines. */
+  #page-host > #settings-modal.as-page > #accounts > #acct-list > .acct-row > .acct-token + .acct-actions { margin-top: 8px; }
   #page-host > #settings-modal.as-page > #about > #about-runtime { display: block; margin: 0; padding: 12px 16px; border-radius: var(--r-card) var(--r-card) 0 0; background: var(--panel); font-size: var(--t-md); line-height: var(--lh-md); color: var(--fg); }
   /* The Box image rows (boximage.js): each group (Box image, For this version, Weekly scan) is one more row of the same
      card, divided like the others; a label column and a value column, lines 4px apart. Digests are machine text
@@ -3485,6 +3531,8 @@
   #page-host > #settings-modal.as-page > #about > #about-image .bi-fine { color: var(--muted); font-size: var(--t-sm); line-height: var(--lh-sm); }
   #page-host > #settings-modal.as-page > #about > #about-image .bi-note { color: var(--muted); font-size: var(--t-sm); }
   #page-host > #settings-modal.as-page > #about > #about-image .bi-link { color: var(--fg); text-decoration: underline; }
+  /* The Docs link is a row of that card, like the one below it. */
+  #page-host > #settings-modal.as-page > #about > p.docs-link { margin: 0; padding: 12px 16px; border-top: 1px solid var(--line); background: var(--panel); font-size: var(--t-md); line-height: var(--lh-md); }
   #page-host > #settings-modal.as-page > #about > p:has(> #kbd-open-about) { margin: 0; padding: 12px 16px; border-top: 1px solid var(--line); background: var(--panel); }
   #page-host > #settings-modal.as-page > #about > .hint { margin: 0; padding: 12px 16px; border-top: 1px solid var(--line); border-radius: 0 0 var(--r-card) var(--r-card); background: var(--panel); }
 
@@ -4207,6 +4255,8 @@
   #ask-modal .lk-dim { color: var(--muted); }
   #ask-modal .lk-host { font-weight: var(--w-semibold); color: var(--fg); }
   #ask-modal .lk-meta, #ask-modal .lk-note, #ask-modal .lk-hint { margin: var(--sp-2) 0 0; font-size: var(--t-sm); line-height: var(--lh-sm); color: var(--muted); overflow-wrap: anywhere; }
+  #ask-modal .cd-use { display: flex; flex-wrap: wrap; gap: var(--sp-2); margin-top: var(--sp-2); }
+  #ask-modal .cd-use .lk-meta { flex: 1 0 100%; margin: 0; }
   #ask-modal .lk-note { margin-top: var(--sp-3); }
   #ask-modal .lk-mono { font-family: var(--font-mono); color: var(--fg); }
   #ask-modal .lk-warn {
@@ -4386,6 +4436,12 @@
   #page-host > #settings-modal.as-page #pfv .pfv-sheet-h { margin-bottom: 10px; font-size: var(--t-lg); line-height: var(--lh-lg); font-weight: 600; }
   #page-host > #settings-modal.as-page #pfv .pfv-sheet { background: var(--panel); border-radius: var(--r-card); }
   #page-host > #settings-modal.as-page #pfv .pfv-sheet + .pfv-sheet { margin-top: 12px; }
+  /* What Host would reach instead, on a box profile (profilepage.js pfvDrawHostAlt): a card of its own under the sheets, closed until the native
+     summary is opened. The block inside is the sheet's own block, so it takes the sheet's three columns. */
+  #page-host > #settings-modal.as-page #pfv .pfv-hostalt { margin-top: 12px; background: var(--panel); border-radius: var(--r-card); }
+  #page-host > #settings-modal.as-page #pfv .pfv-hostalt > summary { padding: 14px 20px; font-size: var(--t-md); font-weight: 500; color: var(--muted); cursor: pointer; border-radius: var(--r-card); }
+  #page-host > #settings-modal.as-page #pfv .pfv-hostalt > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  #page-host > #settings-modal.as-page #pfv .pfv-hostalt[open] > summary { border-bottom: 1px solid var(--line); border-radius: var(--r-card) var(--r-card) 0 0; }
 
   /* Kept from boxes (keptview.js): what boxed agents wrote outside the repo, one row per folder under the sheet. Box-chosen names, so
      long ones wrap anywhere instead of widening the page. */
@@ -4473,6 +4529,10 @@
      accent button it is not). Under the helper line of an empty block it is 10px down: `.m2-bc` gap 2 + `.m2-add` margin-top 8 (§B2). */
   #page-host > #settings-modal.as-page #pfv .pfv-add { display: block; width: fit-content; margin-top: 12px; padding: 0; border-radius: 0; font: 400 var(--t-sm)/var(--lh-sm) var(--font-ui); }
   #page-host > #settings-modal.as-page #pfv .pfv-sub + .pfv-add { margin-top: 10px; }
+  /* Paste a setup-token (the Agent block with no Claude token for a box): the same link as + Add, and the slot the paste form opens in. */
+  #page-host > #settings-modal.as-page #pfv .pfv-token { display: block; width: fit-content; margin-top: 10px; padding: 0; border-radius: 0; font: 400 var(--t-sm)/var(--lh-sm) var(--font-ui); }
+  #page-host > #settings-modal.as-page #pfv .pfv-token-slot { margin-top: 8px; max-width: 460px; }
+  #page-host > #settings-modal.as-page #pfv .pfv-token-slot:empty { display: none; }
 
   /* Branches that did not come home: today's amber chip and rows (the old list and form). */
   /* #346: the profile page's "N files flagged for your review" link, in the warning tone. */
@@ -4866,6 +4926,10 @@
   #page-host > #settings-modal.as-page > #cred-drawer > #cred-drawer-body .storecreate .btn { justify-self: start; height: 32px; padding: 0 12px; border: 0; }
   /* Create the encrypted store is a secondary here: the foot's Save is the view's primary. */
   #page-host > #settings-modal.as-page > #cred-drawer > #cred-drawer-body .storecreate .btn:where(:not(.pri)) { background: var(--line); color: var(--fg); font-weight: 500; }
+  /* The token paste's store form (boxlogin.js) wears the same card wherever it opens: the drawer's rules above are scoped to the drawer. */
+  .boxlogin .storecreate { margin-top: 8px; padding: 14px; border: 0; border-radius: var(--r-card); background: var(--raise); }
+  .boxlogin .storecreate .btn { height: 32px; padding: 0 12px; border: 0; }
+  .boxlogin .storecreate .btn:where(:not(.pri)) { background: var(--line); color: var(--fg); font-weight: 500; }
   /* The foot's buttons are the kit footer's (named in the .dft .btn rule above: 28px, 0 12px, --t-md, 500). What stays here is the
      drawer's own look for Cancel: no fill until hovered. */
   #page-host > #settings-modal.as-page > #cred-drawer > #cred-drawer-foot > .btn:nth-last-child(2):where(:not(.pri)) { background: transparent; }

@@ -194,16 +194,29 @@ function tierModel(o) {
   else if (cwd !== "") ws = short(cwd);
 
   const rest = { k: "Rest of machine", v: [{ t: "hidden" }] };
+  // The clone rows. The server omits auto_return when it is false. A profile with no copy yet gets the conversion, which drops
+  // clone_no_auto_return, so its new copy brings work home after each turn: the default sentence holds for it.
+  // merge_home (#370): MergeHome runs only after an automatic return (clone/return.go, ReturnAuto), never after the forced
+  // "Bring work home now", and only fast-forwards the checked-out branch to its box/<branch> (clean tracked files, nothing guarded).
+  const autoOff = !!p.clone_of && p.auto_return !== true;
+  const mergeHome = p.merge_home === true && !autoOff;
+  const cloneRows = [
+    mergeHome
+      ? { k: "Your folder", v: [{ b: "not touched while the agent works." }, { t: " The agent works on its own copy of the repo." }] }
+      : { k: "Your folder", v: [{ b: "files and checked-out branch not touched." }, { t: " The agent works on its own copy of the repo." }] },
+    autoOff
+      ? { k: "Its work", v: [{ t: "comes home when you press Bring work home now." }] }
+      : mergeHome
+        ? { k: "Its work", v: [{ t: "comes home after each agent turn as " }, { code: "box/<branch>" }, { t: " branches in your repo. Then your checked-out branch is fast-forwarded to its box/<branch> when that is possible (no diverged commits, no uncommitted changes to tracked files). Otherwise the box/<branch> branch stays for you to review." }] }
+        : { k: "Its work", v: [{ t: "comes home after each agent turn as " }, { code: "box/<branch>" }, { t: " branches in your repo, for you to review and merge." }] },
+    rest,
+  ];
   const rows = {
     box: [
       { k: "Your folder", v: [{ b: "edited live." }, { t: " Each change lands in " + ws + " as the agent makes it, uncommitted work included." }] },
       rest,
     ],
-    clone: [
-      { k: "Your folder", v: [{ b: "untouched." }, { t: " The agent works on its own copy of the repo." }] },
-      { k: "Its work", v: [{ t: "comes home as " }, { code: "box/<branch>" }, { t: " branches in your repo, for you to review and merge." }] },
-      rest,
-    ],
+    clone: cloneRows,
     host: [
       { k: "Your folder", v: [{ b: "edited live." }] },
       { k: "Rest of machine", v: [{ b: "your whole account:" }, { t: " every file, key and network this machine has." }] },
@@ -258,7 +271,8 @@ function tierEl(tag, cls, text) {
 }
 
 // tierGitNow: what the workspace check found for the folder in the field ({repo, worktree, inside}), null for a folder that is not
-// git or no check yet (the phone never checks: a git folder is refused at Start and opens the same dialog from that).
+// git or no check yet. The phone asks too (R2) but its answer feeds only the box line and the reach box (spawnPhoneGitRepo): this
+// stays desktop-read, so the phone's cards and Start still see no git and a git folder is refused at Start and opens the same dialog.
 function tierGitNow() {
   const c = typeof spawnWsCheck !== "undefined" ? spawnWsCheck : null;
   return c && typeof c.git_repo === "string" && c.git_repo !== "" ? { repo: c.git_repo, worktree: c.git_worktree === true, inside: c.git_inside === true } : null;
@@ -309,10 +323,21 @@ function tierCard(c) {
   return b;
 }
 
+// tierDocLink: "How containment works" under the cards, in #tierpick-doc: its own element after the radiogroup, never a child of it
+// (a link inside role="radiogroup" is wrong, and the cards are the group's only children). Desktop with a box layer only; anything
+// else empties it. docslinks.js is a page global (a vm test that does not load it draws no link).
+function tierDocLink(show) {
+  const slot = $("tierpick-doc");
+  if (!slot) return;
+  const a = show && typeof docsLinkEl === "function" ? docsLinkEl("How containment works", "docs/SECURITY.md") : null;
+  if (a) slot.replaceChildren(a); else slot.replaceChildren();
+}
+
 // renderTierPick: redraw the three cards from the live dialog. Not drawn without a box layer.
 function renderTierPick() {
   const el = $("tierpick");
   if (!el) return;
+  tierDocLink(!!boxRuntime && drawerDesktop());
   if (!boxRuntime) {
     // No box layer: nothing is drawn, and nothing of an earlier draw stays.
     el.replaceChildren();

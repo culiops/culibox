@@ -115,7 +115,8 @@ function load({ search = "", hash = "", headOnly = false } = {}) {
   const pageshow = (persisted) => (win._listeners.pageshow || []).forEach((fn) => fn({ type: "pageshow", persisted }));
   // What a reader of the card sees from the two notice lines (the CSS hides the rest in token mode).
   const lines = () => [el.err, el.expired].filter((e) => !e.hidden).map((e) => e.textContent);
-  return { el, button, form, classes, location, replaced, log, pageshow, lines };
+  const hashchange = (h) => { location.hash = h; (win._listeners.hashchange || []).forEach((fn) => fn({ type: "hashchange" })); };
+  return { el, button, form, classes, location, replaced, log, pageshow, lines, hashchange };
 }
 
 const TOKEN_HINT = "The login token is the file login.token in CuliBox's data dir; culibox doctor shows where that is.";
@@ -254,6 +255,7 @@ test("a wrong guess on the expired page comes back as ?e=1: only the error shows
 test("nothing from the URL reaches the DOM, and no HTML is ever written", () => {
   const evil = "<img src=x onerror=alert(1)>";
   const p = load({ search: "?reason=" + encodeURIComponent(evil) + "&e=" + encodeURIComponent(evil), hash: "#x=" + evil });
+  p.hashchange("#x=" + evil);
   assert.deepStrictEqual(p.lines(), []);
   assert.deepStrictEqual(p.log, [], "no DOM write at all for an unrecognised value");
   // And with a recognised one: only the page's own fixed strings are written (here: a hidden flag).
@@ -323,6 +325,30 @@ test("#token=: the fragment is stripped, the token is the password, the form is 
   assert.strictEqual(p.location.hash, "");
   assert.strictEqual(p.form.submitted, 1);
   assert.strictEqual(p.form.valueAtSubmit, "abc_-9");
+});
+
+test("#token= pasted into an open /login tab (hashchange): token mode, fragment stripped, submitted once", () => {
+  const p = load({ hash: "" });
+  assert.strictEqual(p.form.submitted, 0);
+  p.hashchange("#token=abc_-9");
+  assert.strictEqual(p.classes.has("token-mode"), true);
+  assert.deepStrictEqual(p.replaced, ["/login"]);
+  assert.strictEqual(p.location.hash, "");
+  assert.strictEqual(p.form.submitted, 1);
+  assert.strictEqual(p.form.valueAtSubmit, "abc_-9");
+});
+
+test("hashchange to anything that is not a token does nothing; a second token while submitting is ignored", () => {
+  const p = load({ hash: "" });
+  for (const h of ["#", "#token=", "#x=1", "#token"]) p.hashchange(h);
+  assert.strictEqual(p.form.submitted, 0);
+  assert.strictEqual(p.classes.has("token-mode"), false);
+  const q = load({ hash: "#token=a" });
+  q.hashchange("#token=b");
+  assert.strictEqual(q.form.submitted, 1);
+  assert.strictEqual(q.form.valueAtSubmit, "a", "the ignored token never reaches the field");
+  assert.strictEqual(q.el.password.value, "a");
+  assert.strictEqual(q.location.hash, "", "and it does not linger in the address bar");
 });
 
 test("#token= and Back: the persisted page shows the form again, not 'Signing in…'", () => {

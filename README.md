@@ -12,7 +12,23 @@ A self-hosted control panel to run, watch, contain and steer Claude Code session
 
 </div>
 
-<!-- TODO: Add docs/images/hero.gif. -->
+![CuliBox sessions page: three sessions, one waiting for the user, two open side by side](docs/images/hero.png)
+
+**You need:** Linux, or macOS 13+ on Apple Silicon; Docker Engine (on macOS, colima, which `culibox init` installs with your OK); Claude Code with a Claude subscription. Anthropic API keys and Amazon Bedrock are not supported. Intel macOS is untested.
+
+## Quick start
+
+```sh
+curl -fsSLO https://github.com/culiops/culibox/releases/latest/download/setup.sh
+sh setup.sh
+culibox serve
+```
+
+The installer verifies checksums, installs into `~/.local/bin` without `sudo`, and on a first install runs the guided `culibox init` (an upgrade restarts CuliBox and runs `culibox doctor` instead). Read `setup.sh` before you run it. CuliBox listens on `127.0.0.1:8899` and prints a login URL; open it in a browser on the same machine.
+
+- `culibox init` asks for your workspace folder, offers to set up a Claude token for boxes (with a passphrase for the encrypted store on Linux), and downloads the box image (about 4 GB).
+- If `culibox: command not found`, run `~/.local/bin/culibox serve`.
+- On a remote machine, forward the port (`ssh -L 8899:127.0.0.1:8899 <host>`) and open the URL on your laptop. See [Remote access](docs/REMOTE-ACCESS.md).
 
 ## Why I built this
 
@@ -37,29 +53,17 @@ A normal coding agent launched from your terminal receives whatever your termina
 | `~/.ssh` | Readable | Not mounted |
 | Home directory | Readable | Not mounted; only the project folder is writable |
 | Docker socket | Readable | Not mounted |
-| AWS | Your SSO session, valid for hours | Minted per session, valid for 15 minutes, read-only role narrowed further (unless you grant a write window) |
+| AWS | Your SSO session, valid for hours | Minted (issued fresh per session), valid for 15 minutes, read-only role narrowed further (unless you grant a write window, a time-limited write grant you approve) |
 | GitHub | Your token, every repo it can access | One-hour GitHub App token, limited to listed repos and read-only by default |
 | Grafana, Sentry and Jira tokens | Sitting in your environment | Fetched per command; egress opened only to that service's hosts, for the whole session |
-| Internet | All of it | Through CuliBox's proxy: port 443, hostnames only, no private addresses, and an allowlist for boxes holding credentials (a profile can widen it). On Linux, host services listening on all addresses are reachable directly. |
+| Internet | All of it | Through CuliBox's proxy: port 443, hostnames only, no private addresses, and an allowlist for boxes holding credentials; a profile (a saved session setup) can widen it. On Linux, host services listening on all addresses are reachable directly. |
 | CloudTrail | You | The agent session (not in SSO-direct mode) |
 | Several sessions | Terminal tabs | One page showing which sessions are working, idle or waiting for you, and why |
 | Cost | Unknown | Tokens and estimated cost per model, project and session |
 
-One sharp edge: with no config file at all, sessions run on the uncontained host tier. Once a config file exists, boxes are the default. `culibox init` includes a step for this, so do not skip through setup like you are accepting cookie banners.
+One sharp edge: with no config file at all, sessions run on the uncontained host tier (the agent runs as you, outside any box). Once a config file exists, boxes are the default. `culibox init` writes a config that makes boxes the default; do not start `culibox serve` before init finishes, and do not skip through setup like you are accepting cookie banners.
 
 ![The boundary around a CuliBox box: host keys, credentials and services stay outside; access crosses explicit gates.](docs/images/box-boundary.svg)
-
-## Quick start
-
-You need Linux or macOS and Claude Code. Boxed sessions also need Docker on Linux, or `colima` and `docker` on macOS 13+ on Apple Silicon. Intel macOS is untested.
-
-```sh
-curl -fsSLO https://github.com/culiops/culibox/releases/latest/download/setup.sh
-sh setup.sh
-culibox serve
-```
-
-The installer verifies checksums, installs into `~/.local/bin` without `sudo`, and on a first install runs the guided `culibox init` (an upgrade restarts CuliBox and runs `culibox doctor` instead). Read `setup.sh` before you run it. CuliBox listens on `127.0.0.1:8899` and prints a login URL; open it in a browser on the same machine.
 
 ## What you get
 
@@ -141,6 +145,10 @@ Damage caused by an agent acting through credentials or access you granted on yo
 
 Not today. Only Claude Code is supported.
 
+### Can I use an Anthropic API key or Amazon Bedrock?
+
+Not today. CuliBox supports Claude Code signed in with a Claude subscription; boxes use a token from `claude setup-token`.
+
 ### Does the credential broker support GCP or Azure?
 
 No. AWS only.
@@ -168,7 +176,7 @@ Changes to CuliBox are made by agents inside CuliBox boxes and reviewed before l
 
 | Doc | What it covers |
 |---|---|
-| [Install](docs/INSTALL.md) | Requirements, the installer, release tarballs, building from source, macOS release verification. |
+| [Install](docs/INSTALL.md) | Requirements, what `culibox init` asks, the installer, release tarballs, building from source, macOS release verification. |
 | [Features](docs/FEATURES.md) | Every feature in detail: boxes, config bundle, box shell, credentials. |
 | [Box image](docs/BOX-IMAGE.md) | The pinned tools, MCP servers and named Debian packages in the box image, their versions, and how it is scanned. |
 | [Configuration](docs/CONFIG.md) | The data root, every `config.json` key, profile fields. |

@@ -380,6 +380,63 @@ func TestAdoptDefaultImageForTheCLI(t *testing.T) {
 	if argvLog(t, log) != "" || w.Len() != 0 {
 		t.Fatalf("a pinned box_image must not touch docker: %q %q", argvLog(t, log), w.String())
 	}
+
+	// A daemon that does not answer: no line. No legacy image was seen, so the old WARN would
+	// name an image the user never had; the image check that follows says what is wrong.
+	down := filepath.Join(t.TempDir(), "docker")
+	if err := os.WriteFile(down, []byte("#!/bin/sh\necho 'Cannot connect to the Docker daemon at unix:///x' >&2\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	w.Reset()
+	adoptDefaultImage(context.Background(), boximage.Docker{Bin: down}, config.Config{}, &w)
+	if w.Len() != 0 {
+		t.Fatalf("an inspect error must print nothing here: %q", w.String())
+	}
+
+	// A failed `docker tag` is still a WARN: nothing later would explain it.
+	tagFails := filepath.Join(t.TempDir(), "docker")
+	script := "#!/bin/sh\nif [ \"$1 $2\" = \"image inspect\" ]; then\n" +
+		"case \"$*\" in\n*" + config.LegacyDefaultBoxImage + "*) echo '[{\"Id\":\"sha256:x\"}]'; exit 0;;\n" +
+		"*) echo 'Error: No such image: x' >&2; exit 1;;\nesac\nfi\n" +
+		"if [ \"$1\" = tag ]; then echo 'tag refused' >&2; exit 1; fi\nexit 0\n"
+	if err := os.WriteFile(tagFails, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	w.Reset()
+	adoptDefaultImage(context.Background(), boximage.Docker{Bin: tagFails}, config.Config{}, &w)
+	if want := "WARN image: could not adopt " + config.LegacyDefaultBoxImage + " as " + config.DefaultBoxImage; !strings.Contains(w.String(), want) {
+		t.Fatalf("a failed tag must keep the WARN %q:\n%s", want, w.String())
+	}
+}
+
+// CLI-N6: on Linux, a stopped or not-permitted daemon is the first and only line, with its fix.
+func TestBoxSetupAndStatusSayWhyTheDaemonCannotBeUsed(t *testing.T) {
+	for _, tc := range []struct{ name, stderr, want string }{
+		{"stopped", stoppedText, "FAIL docker: Docker is not running. Start the Docker service (for example `sudo systemctl start docker`).\n"},
+		{"not permitted", deniedText, "FAIL docker: no permission to use Docker. Add your user to the docker group, then sign in again.\n"},
+	} {
+		for _, sub := range []string{"setup", "status"} {
+			var w bytes.Buffer
+			rc := runBoxLinux(cliArgs{Cmd: "box", Sub: sub}, config.Config{DockerBin: daemonDocker(t, tc.stderr, 1)}, t.TempDir(), nil, &w)
+			if rc != 1 || w.String() != tc.want {
+				t.Errorf("%s %s: rc %d, output %q, want %q", tc.name, sub, rc, w.String(), tc.want)
+			}
+		}
+	}
+}
+
+// An unclassified failure prints docker's own words, never a bare exit status.
+func TestBoxStatusShowsDockersOwnWords(t *testing.T) {
+	bin := filepath.Join(t.TempDir(), "docker")
+	script := "#!/bin/sh\ncase \"$1\" in\nversion) echo 'Error response from daemon: client version 1.99 is too new' >&2; exit 1;;\nesac\nexit 0\n"
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	var w bytes.Buffer
+	rc := runBoxLinux(cliArgs{Cmd: "box", Sub: "status"}, config.Config{DockerBin: bin}, t.TempDir(), nil, &w)
+	if want := "FAIL image: docker version: exit status 1: Error response from daemon: client version 1.99 is too new\n"; rc != 1 || !strings.Contains(w.String(), want) {
+		t.Fatalf("rc %d, output:\n%s", rc, w.String())
+	}
 }
 
 // publishedRef is a baked release ref (boximage.Published) for the tests below.
@@ -442,6 +499,7 @@ func TestBoxSetupDefaultPullsPublished(t *testing.T) {
 		t.Fatalf("built after a good pull: %v", b)
 	}
 	for _, want := range []string{"PASS image: pulled " + publishedRef + " (linux/arm64)",
+		"pulling " + publishedRef + " for linux/arm64 (about 4 GB, first time only) ...",
 		"PASS image: " + config.DefaultBoxImage + " now points at " + publishedRef,
 		`pin this instance: set "box_image": "` + publishedRef + `" in its config`} {
 		if !strings.Contains(out, want) {

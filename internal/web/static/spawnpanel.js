@@ -35,7 +35,7 @@ function spawnCurrentTier() {
 
 // spawnGateInput: what spawnBoxGate reads, from the page's own state.
 function spawnGateInput() {
-  return { profile: currentProfile(), metaLoaded, boxRuntime, boxUnavailableReason, boxDaemonReason, tier: spawnWhere().runtime || "" };
+  return { profile: currentProfile(), metaLoaded, boxRuntime, boxUnavailableReason, boxDaemonReason, boxNextStep, boxInstallUrl, tier: spawnWhere().runtime || "" };
 }
 
 // The sentence a blocked submit wrote on the dialog's error line (spawnGateErr), so syncSpawnGate clears it, and only it, once the
@@ -45,9 +45,10 @@ let spawnGateErr = "";
 // syncSpawnGate: what the dialog says about boxes (#142). #spawn-nobox shows "Boxes are unavailable on this machine: <reason>."
 // (red when the profile on screen needs one, quiet otherwise), and Spawn is aria-disabled with the reason as its title while it is
 // blocked: still hoverable, as every desktop control that cannot act yet (setDisabledReason); the submit handler refuses it. The
-// desktop only: on the phone the block stays hidden and Spawn stays live, as it was. Returns the gate, for the submit handler.
+// phone has no block (F4): Spawn waits only when there is no box layer for a profile that needs one, and the reason is written on the
+// dialog's error line instead. Returns the gate, for the submit handler.
 function syncSpawnGate() {
-  let g = spawnBoxGate(spawnPanelOn() ? spawnGateInput() : undefined);
+  let g = spawnPanelOn() ? spawnBoxGate(spawnGateInput()) : spawnPhoneGate(spawnBoxGate(spawnGateInput()));
   // The workspace line's own block (app.js): the box tier is picked and the box would refuse the folder (a Mac's VM cannot see it).
   // Not a boxes-unavailable case, so the submit handler need not re-read the daemon: noLayer says so.
   const wsWhy = typeof spawnWsCheckBlock === "function" ? spawnWsCheckBlock() : "";
@@ -64,18 +65,43 @@ function syncSpawnGate() {
     if (g.show) {
       kids.push(spawnPanelEl("span", "nb-line", g.line));
       if (g.more) kids.push(spawnPanelEl("span", "nb-more", g.more));
+      if (g.link) {
+        const a = spawnPanelEl("a", "link nb-link", "How to install Docker");
+        a.href = g.link;
+        a.target = "_blank";
+        a.rel = "noopener noreferrer";
+        kids.push(a);
+      }
     }
     el.replaceChildren(...kids);
   }
   // Not while a spawn is in flight: the submit handler holds the button disabled and puts its label back itself.
   const go = $("spawn").querySelector('button[type="submit"]');
-  if (go && !spawnBusy) setDisabledReason(go, g.blocked, g.text, true);
+  // The phone gets a real `disabled` (it looks off, no press is taken); the desktop keeps aria-disabled so the reason stays hoverable.
+  if (go && !spawnBusy) setDisabledReason(go, g.blocked, g.text, spawnPanelOn());
   if (spawnGateErr && g.text !== spawnGateErr) {
     const err = $("spawn-err");
     if (err && err.textContent === spawnGateErr) setDialogError("spawn-modal", "");
     spawnGateErr = "";
   }
+  // The phone: the reason is the dialog's error line, when that is empty or still ours. Another note there is not overwritten.
+  if (!spawnPanelOn() && g.blocked) {
+    const err = $("spawn-err");
+    if (err && (err.textContent === "" || err.textContent === spawnGateErr)) {
+      setDialogError("spawn-modal", g.text);
+      spawnGateErr = g.text;
+    }
+  }
   return g;
+}
+
+// spawnGateReveal: the phone's gated Spawn is disabled and takes no press, so the reason is shown when the gate engages: the
+// error line (the dialog's last element, under the fixed Spawn footer) is scrolled into view, clear of the footer (app.css
+// scroll-margin-bottom). Only our own gate text, never another note there; no scroll when it is already on screen.
+function spawnGateReveal() {
+  if (spawnPanelOn() || !spawnGateErr) return;
+  const err = $("spawn-err");
+  if (err && err.textContent === spawnGateErr && typeof err.scrollIntoView === "function") err.scrollIntoView({ block: "nearest" });
 }
 
 // spawnPlistPick: a click on a profile. The same two steps the Profile seg takes.
@@ -326,10 +352,20 @@ function renderSpawnReach() {
   }
   const acct = !$("spawn-account-row").hidden ? $("spawn-account").value : "";
   const w = spawnWhere(); // clone is the card's: false drops the copy's rows, true adds Work home, absent (the phone) is the profile's
+  // The private copy Start will make of the repo the check found: only on the desktop, with Box · clone picked and a profile
+  // whose copy is not of this repo. The path is the repo top, not a folder inside it. Never for a linked worktree or a repo at the
+  // home folder: no copy is made of those (spawnCopyPossible), so no row promises one.
+  const copyOf = w.clone === true && tierConvertNow() && spawnCopyPossible() ? shortPath(tierGitRepo(tierGitNow())) : "";
+  // The phone has no cards: for a git folder its Start is refused and the private-copy dialog makes the copy (app.js spawnNeedsCopy),
+  // so its rows are the same copy rows.
+  const phoneRepo = spawnPhoneGitRepo();
   const rows = reachRows({
-    profile: acct ? Object.assign({}, p, { account: acct }) : p,
+    profile: p,
+    chosen: acct, // the account on screen names the row; the profile keeps its own pin for what the login rule can know (#384)
+    accounts: accountsCache,
     tier: spawnCurrentTier(),
-    clone: w.clone,
+    clone: phoneRepo ? true : w.clone,
+    copyOf: phoneRepo ? shortPath(phoneRepo) : copyOf,
     cwd: shortPath(spawnCwdFor(w)),
     cwdFull: spawnCwdFor(w),
     meta: { aws_connections: awscEntries, static_tokens: stEntries },

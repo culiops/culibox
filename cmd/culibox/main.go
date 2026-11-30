@@ -212,7 +212,7 @@ func main() {
 	}
 	serve(cfg, baseCfg, cred.File, cred.Bad, home, cfgFiles, doctor.Input{Config: cfg, Source: src,
 		Home: home, XDGConfig: xdg, Commit: buildCommit(), CredErrors: cred.Problems(), ConfigFiles: cfgFiles,
-		EnvNotice: envNotice, RootNote: rootNote, Start: facts}, ring)
+		EnvNotice: envNotice, RootNote: rootNote, Start: facts}, ring, args.Service)
 }
 
 // boxConfigFiles: `box` uses the config files only for the macOS VM's
@@ -347,7 +347,7 @@ func buildCommit() string {
 }
 
 func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, home string, cfgFiles []string,
-	doctorIn doctor.Input, ring *logring.Ring) {
+	doctorIn doctor.Input, ring *logring.Ring, asService bool) {
 	started := time.Now()
 	// Absolute and clean: the darwin socket dir is a hash of this string, so two
 	// spellings of one dir must not yield two socket dirs.
@@ -537,7 +537,8 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 	// Containment layer. Installed BEFORE session reconcile so reattached boxed
 	// sessions can adopt their boxes; box reconcile runs AFTER, so the orphan
 	// reaper never stops a container a live session is running inside.
-	boxUnavailable := "" // why there is no box layer, when it failed to build; published in /api/meta
+	boxUnavailable := ""     // why there is no box layer, when it failed to build; published in /api/meta
+	var boxNext *boxNextStep // what to do about it; nil when the layer built or nothing is wired
 	var layer *boxLayer
 	var boxes *box.Manager
 	protected := protectedDirsOf(cfg, dataDir, cfgFiles)
@@ -546,6 +547,10 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 		// tier, and says so rather than pretending to be contained.
 		log.Print(boxUnavailableLogLine(err))
 		boxUnavailable = boxUnavailableReason(err)
+		boxNext = newBoxNextStep(err, cfg, runtime.GOOS, asService)
+		if boxNext != nil {
+			mgr.SetNoBoxNext(func() string { s, _ := boxNext.Step(); return s })
+		}
 	} else {
 		layer, boxes = l, l.boxes
 		// The keep pass writes box_kept/box_kept_held rows, from the first
@@ -970,6 +975,8 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 
 		// Why BoxRuntime is empty when the containment layer failed to build.
 		BoxUnavailableReason: boxUnavailable,
+		// What to do about it, and the Docker install page on Linux.
+		BoxNextStep: nextStepFunc(boxNext),
 		// Why a layer that exists cannot be used right now (a stopped or
 		// not-permitted docker daemon, #154); nil without a layer.
 		BoxDaemonReason: layerDaemonReason(layer),
@@ -1217,16 +1224,23 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 	if login.Mode == auth.ModeToken {
 		// The only place the token is ever printed.
 		url, hint := loginURLFor(cfg, login.Secret)
-		if hint != "" {
-			hint = "\n           (" + hint + ")"
-		}
-		fmt.Fprintf(os.Stderr, "\nculibox: open %s%s\n           (token stored in %s)\n\n",
-			url, hint, login.TokenPath)
+		fmt.Fprint(os.Stderr, loginBanner(url, hint, login.TokenPath))
 	}
 	if err := httpSrv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		log.Fatal(err)
 	}
 	log.Printf("culibox stopped")
+}
+
+// loginBanner is what serve prints to stderr in token mode: the login URL, an
+// optional hint on its own line, where the token is stored, and what to do
+// with the URL.
+func loginBanner(url, hint, tokenPath string) string {
+	if hint != "" {
+		hint = "\n           (" + hint + ")"
+	}
+	return fmt.Sprintf("\nculibox: open %s%s\n           (token stored in %s)\n           Open it in a browser and choose New session.\n\n",
+		url, hint, tokenPath)
 }
 
 // configureServer sets the web server fields that come straight from config.

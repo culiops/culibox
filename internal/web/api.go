@@ -143,6 +143,10 @@ var sha256HexRe = regexp.MustCompile(`^[0-9a-f]{64}$`)
 // installed, an account with no token, a session socket path that is too long).
 // Anything else stays generic, points at the log, and the detail goes to the
 // server log only. None of these messages carries the prompt text.
+// The refusals that name the user's own input (box_owned, unboxable_workspace,
+// account_no_token, bin_not_found) also carry a code, so the New session dialog
+// can keep them on its own line. unboxable_workspace covers every refusal
+// wrapped in box.ErrUnboxableWorkspace, profile settings and Host bindings included.
 func writeSpawnErr(w http.ResponseWriter, agent, home string, err error) {
 	log.Printf("spawn agent=%q: %v", agent, err)
 	switch {
@@ -185,8 +189,13 @@ func writeSpawnErr(w http.ResponseWriter, agent, home string, err error) {
 		// the New session dialog keep it on its own error line (#142); the text and the 400 are unchanged.
 		// After vm_restarting and not_shared, which wrap this error and have a code of their own.
 		writeErrCode(w, http.StatusBadRequest, err.Error(), "box_unavailable")
-	case errors.Is(err, box.ErrUnboxableWorkspace), errors.Is(err, box.ErrWorkspaceHeld),
-		errors.Is(err, box.ErrBoxOwned),
+	case errors.Is(err, box.ErrUnboxableWorkspace):
+		// Covers every refusal wrapped in this sentinel: an unboxable folder, a profile setting, a Host binding
+		// or a context path. All name the user's own input, so the code lets the dialog keep them (message and 400 unchanged).
+		writeErrCode(w, http.StatusBadRequest, err.Error(), "unboxable_workspace")
+	case errors.Is(err, box.ErrBoxOwned):
+		writeErrCode(w, http.StatusBadRequest, err.Error(), "box_owned")
+	case errors.Is(err, box.ErrWorkspaceHeld),
 		errors.Is(err, launcher.ErrBadPrompt),
 		errors.Is(err, launcher.ErrPromptUnsupported),
 		errors.Is(err, launcher.ErrCodexAccount), errors.Is(err, account.ErrUnknown),
@@ -198,9 +207,9 @@ func writeSpawnErr(w http.ResponseWriter, agent, home string, err error) {
 		writeErr(w, http.StatusBadRequest, unknownAgentMsg)
 	case errors.Is(err, launcher.ErrBinNotFound):
 		// Fixed: the wrapped error names the profile and the binary, which stay in the log above.
-		writeErr(w, http.StatusBadRequest, launcher.ErrBinNotFound.Error())
+		writeErrCode(w, http.StatusBadRequest, launcher.ErrBinNotFound.Error(), "bin_not_found")
 	case errors.Is(err, launcher.ErrAccountNoToken):
-		writeErr(w, http.StatusBadRequest, launcher.ErrAccountNoToken.Error())
+		writeErrCode(w, http.StatusBadRequest, launcher.ErrAccountNoToken.Error(), "account_no_token")
 	case errors.Is(err, abduco.ErrSocketPathTooLong):
 		// Fixed: the wrapped error holds the session id and the byte counts.
 		writeErr(w, http.StatusBadRequest, abduco.ErrSocketPathTooLong.Error())
@@ -282,14 +291,23 @@ func (a *API) handleSessions(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		cwd := strings.TrimSpace(req.Cwd)
-		// An omitted cwd means "the profile's own": the UI pre-fills it, but an API
-		// client (or a clone profile whose default_cwd is the clone) would otherwise
-		// land in DefaultCwd. No existence check — a clone's first spawn creates it.
-		if cwd == "" && a.ProfileCwd != nil {
-			cwd = strings.TrimSpace(a.ProfileCwd(req.Agent))
-		}
-		if cwd == "" {
-			cwd = a.DefaultCwd // default working dir ($HOME unless configured)
+		if req.Login {
+			// A login session runs in its account's own folder, which the session
+			// layer picks: the caller sends no folder, and none is filled in here.
+			if cwd != "" || req.AddRoot {
+				writeErr(w, http.StatusBadRequest, "a login session runs in its account's own folder: send no cwd or add_root")
+				return
+			}
+		} else {
+			// An omitted cwd means "the profile's own": the UI pre-fills it, but an API
+			// client (or a clone profile whose default_cwd is the clone) would otherwise
+			// land in DefaultCwd. No existence check — a clone's first spawn creates it.
+			if cwd == "" && a.ProfileCwd != nil {
+				cwd = strings.TrimSpace(a.ProfileCwd(req.Agent))
+			}
+			if cwd == "" {
+				cwd = a.DefaultCwd // default working dir ($HOME unless configured)
+			}
 		}
 		// Name is a free-form display label (blank → working-dir default), so a
 		// spawn no longer fails on the name.

@@ -145,8 +145,11 @@ function pfvInputs() {
     boxRuntime: meta ? boxRuntime : undefined,
     boxUnavailableReason: typeof boxUnavailableReason === "string" ? boxUnavailableReason : "",
     boxDaemonReason: typeof boxDaemonReason === "string" ? boxDaemonReason : "",
+    boxNextStep: typeof boxNextStep === "string" ? boxNextStep : "",
     bundleImports: typeof bundleImports === "boolean" ? bundleImports : false,
     defs: typeof optionDefs !== "undefined" ? optionDefs : [],
+    accounts: typeof accountsCache !== "undefined" && Array.isArray(accountsCache) ? accountsCache : [],
+    boxLogin: typeof boxLoginNow === "function" && pfvState.view ? boxLoginNow(pfvState.view) : null,
   };
 }
 
@@ -495,6 +498,14 @@ function pfvDrawBody(b, known, rec) {
     add.onclick = () => pfvOpenAdd(b.id);
     body.append(add);
   }
+  // The Agent block with no Claude token for a box: paste one here. The slot holds boxlogin.js' form; the profile is not written
+  // (the paste stores a token and remembers the account for this profile's next New session only).
+  if (b.tokenAction) {
+    const link = pfvDrawLink("Paste a setup-token", "pfv-token");
+    const slot = pfvMk("div", "pfv-token-slot");
+    link.onclick = () => boxLoginMount(slot, { rememberFor: pfvState.name, onSaved: () => pfvRender(), onCancel: () => slot.replaceChildren() });
+    body.append(link, slot);
+  }
   // Offered by the read model only where it can be used.
   if (b.switchToBox) {
     const act = pfvMk("div", "pfv-stmt-act");
@@ -620,12 +631,22 @@ function pfvRender() {
   // Right after Create: what the new profile may need next (pfv-new.js).
   if (pfvState.created !== "" && pfvState.created === pfvState.name) kids.push(pfvNextSteps(rv));
   kids.push(heading, ...pfvDrawSheets(rv, known));
+  // A box profile's Can reach is what Host would reach, not what this agent will be able to do: its own section, closed (DC22).
+  // The summary is the native control. It sits outside the sheets, so a block in edit never splits around it.
+  for (const b of rv.blocks) if (b.hostAlt) kids.push(pfvDrawHostAlt(b));
   // What boxes keep for this profile (keptview.js): drawn from what was last fetched, refreshed by pfvShow.
   // Before it, what came home from a private copy (camehome.js): empty for a profile that is not one.
   kids.push(cameHomeHost(pfvState.name), keptHost(pfvState.name));
   root.replaceChildren(...kids);
   pfvMenu = null;
   pfvDrawn = pfvKey();
+}
+
+// pfvDrawHostAlt: the block a box profile's page shows as the Host alternative, in a native <details> closed by default.
+function pfvDrawHostAlt(b) {
+  const d = pfvMk("details", "pfv-hostalt");
+  d.append(pfvMk("summary", "", PFV_HOST_ALT_TITLE), pfvDrawBlock(b, []));
+  return d;
 }
 
 // pfvDrawSheets: the blocks as cards. One card holds them all (frame M2.1: Advanced is its last block); a block in edit is the card of its
@@ -636,6 +657,7 @@ function pfvDrawSheets(rv, known) {
   let card = null;
   let cardOpen = false;
   for (const b of rv.blocks) {
+    if (b.hostAlt) continue; // drawn by pfvDrawHostAlt, under the sheets
     const open = !!pfvState.edits[b.id];
     if (card === null || open || cardOpen) {
       card = pfvMk("div", "pfv-sheet");
@@ -1156,8 +1178,7 @@ function pfvLeaving() {
   return true;
 }
 
-// pfvHold: a way out that is not the page's own (the old "+ new profile" button's entry point in app.js, which the empty state's
-// "Create box profile" presses):
+// pfvHold: a way out that is not the page's own (the old "+ new profile" button's entry point in app.js):
 // true when the page is asking whether to drop unsaved changes, and `again` runs if the answer is Discard. false
 // means nothing is asked and the caller goes on.
 function pfvHold(again) {
@@ -2098,9 +2119,8 @@ function pfvAccountChoices(account) {
 }
 
 // pfvNoLoginHint: the #340 sentence (app.js paintSpawnAcctHint) for the account the form holds, as hint pieces, or []. It is said only
-// when it is exact (spawnpreview.js spawnAcctHint): the profile's saved tier is Box, the chosen account is the profile's own and is
-// `default`, and the daemon says a boxed claude of the profile has no login (box_claude_credential "no": no Claude token among its
-// secrets either). A host session reads ~/.claude, so it has nothing to say.
+// when it is exact (spawnpreview.js spawnAcctHint, over boxlogin.js' one rule): the profile's saved tier is Box and the account the
+// form holds has no Claude token for boxes. A host session reads ~/.claude, so it has nothing to say.
 function pfvNoLoginHint(c, account) {
   if (typeof spawnAcctHint !== "function") return [];
   const accounts = typeof accountsCache !== "undefined" && Array.isArray(accountsCache) ? accountsCache : [];
@@ -2109,7 +2129,7 @@ function pfvNoLoginHint(c, account) {
     chosen: account || "default", accounts, where: { runtime: c.tier },
   });
   if (!h || h.kind !== "nologin") return [];
-  return [pfvMk("code", "", "default"), " has no login inside a box. Pick an account with a token. "];
+  return [pfvMk("code", "", h.account), " has no Claude token for boxes. A box will ask you to log in, and that login stays only in that box. Pick an account with a token. "];
 }
 
 // pfvPermModeField: the Permission mode control, with the line for the mode in force under it. On a profile that holds the older

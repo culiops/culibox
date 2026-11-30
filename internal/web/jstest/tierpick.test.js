@@ -206,6 +206,35 @@ test("tierModel keeps an enabled pick, drops a disabled one, and follows the wor
   assert.strictEqual(m.pick, "box");
 });
 
+test("clone card: files and branch not touched; work comes home after each turn, or on Bring work home now when auto-return is off", () => {
+  const card = (p) => tierModel({ profile: p, cwd: "/home/u/repo", home, picked: "", short }).cards.find((c) => c.key === "clone");
+  const txt = (rows) => rows.map((r) => r.k + ": " + r.v.map((x) => x.b || x.t || x.code).join("")).join(" | ");
+  assert.strictEqual(txt(card({ name: "claude" }).rows.slice(0, 2)),
+    "Your folder: files and checked-out branch not touched. The agent works on its own copy of the repo. | Its work: comes home after each agent turn as box/<branch> branches in your repo, for you to review and merge.");
+  assert.strictEqual(txt(card({ name: "c", clone_of: "/home/u/repo", default_cwd: "/home/u/box-clones/c" }).rows.slice(1, 2)), "Its work: comes home when you press Bring work home now.");
+  assert.strictEqual(txt(card({ name: "c", clone_of: "/home/u/repo", default_cwd: "/home/u/box-clones/c", auto_return: true }).rows.slice(1, 2)).startsWith("Its work: comes home after each agent turn"), true);
+  assert.ok(!JSON.stringify(card({ name: "claude" }).rows).includes("untouched"));
+});
+
+test("clone card with merge_home: says a fast-forward into the checked-out branch after each turn, and only when auto-return is on", () => {
+  const card = (p) => tierModel({ profile: p, cwd: "/home/u/repo", home, picked: "", short }).cards.find((c) => c.key === "clone");
+  const txt = (rows) => rows.map((r) => r.k + ": " + r.v.map((x) => x.b || x.t || x.code).join("")).join(" | ");
+  const mh = { name: "c", clone_of: "/home/u/repo", default_cwd: "/home/u/box-clones/c", merge_home: true };
+  // Auto-return on: the merge runs after each automatic return (internal/clone/return.go, ReturnAuto), fast-forward only.
+  assert.strictEqual(txt(card({ ...mh, auto_return: true }).rows.slice(0, 2)),
+    "Your folder: not touched while the agent works. The agent works on its own copy of the repo. | Its work: comes home after each agent turn as box/<branch> branches in your repo. Then your checked-out branch is fast-forwarded to its box/<branch> when that is possible (no diverged commits, no uncommitted changes to tracked files). Otherwise the box/<branch> branch stays for you to review.");
+  assert.ok(!JSON.stringify(card({ ...mh, auto_return: true }).rows).includes("not touched.") && !txt(card({ ...mh, auto_return: true }).rows).includes("checked-out branch not touched"));
+  // A profile with no copy yet gets the conversion, which turns auto-return on: same words.
+  assert.ok(txt(card({ name: "c", merge_home: true }).rows.slice(1, 2)).includes("fast-forwarded"));
+  // Auto-return off: Bring work home now is a forced fetch and never merges, so the card must not promise a merge.
+  const off = card(mh);
+  assert.strictEqual(txt(off.rows.slice(0, 2)),
+    "Your folder: files and checked-out branch not touched. The agent works on its own copy of the repo. | Its work: comes home when you press Bring work home now.");
+  assert.ok(!txt(off.rows).includes("fast-forward"));
+  // merge_home false or absent keeps the plain wording.
+  assert.ok(!txt(card({ ...mh, merge_home: false, auto_return: true }).rows).includes("fast-forward"));
+});
+
 test("tierModel card text is the issue's wording", () => {
   const m = tierModel({ profile: plain, cwd: "/home/u/repo", home, picked: "", short });
   assert.deepStrictEqual(m.cards.map((c) => c.key), ["box", "clone", "host"]);
@@ -217,8 +246,8 @@ test("tierModel card text is the issue's wording", () => {
   assert.strictEqual(flat(rowOf(box, "Rest of machine")), "hidden");
 
   assert.deepStrictEqual(cl.rows.map((r) => r.k), ["Your folder", "Its work", "Rest of machine"]);
-  assert.strictEqual(flat(rowOf(cl, "Your folder")), "untouched. The agent works on its own copy of the repo.");
-  assert.strictEqual(flat(rowOf(cl, "Its work")), "comes home as box/<branch> branches in your repo, for you to review and merge.");
+  assert.strictEqual(flat(rowOf(cl, "Your folder")), "files and checked-out branch not touched. The agent works on its own copy of the repo.");
+  assert.strictEqual(flat(rowOf(cl, "Its work")), "comes home after each agent turn as box/<branch> branches in your repo, for you to review and merge.");
   assert.strictEqual(rowOf(cl, "Its work").v.find((s) => s.code).code, "box/<branch>");
   assert.strictEqual(flat(rowOf(cl, "Rest of machine")), "hidden");
 
@@ -229,7 +258,7 @@ test("tierModel card text is the issue's wording", () => {
 
   // The bold lead of each consequence is a b seg, not plain text.
   assert.strictEqual(rowOf(box, "Your folder").v[0].b, "edited live.");
-  assert.strictEqual(rowOf(cl, "Your folder").v[0].b, "untouched.");
+  assert.strictEqual(rowOf(cl, "Your folder").v[0].b, "files and checked-out branch not touched.");
 
   // No workspace: the in-place text names the workspace.
   const none = tierModel({ profile: plain, cwd: "", home, picked: "", short });
@@ -288,12 +317,13 @@ function tpPage(over) {
   const seg = doc.createElement("div");
   seg.dataset.value = "box";
   const ws = doc.createElement("input");
+  const pdoc = doc.createElement("div"); // #tierpick-doc: the link's own element, a sibling after the radiogroup
   const calls = [];
   const box = {
     console, document: doc, window: { HOME_DIR: "/home/u" },
     boxRuntime: "runc", cloneUnavailable: "", desktop: true, profile: clone, cwd: "/home/u/clones/repo",
-    seg, pick, calls,
-    $: (id) => (id === "tierpick" ? pick : id === "runtime-seg" ? seg : id === "spawn-ws-input" ? ws : null),
+    seg, pick, pdoc, calls,
+    $: (id) => (id === "tierpick" ? pick : id === "tierpick-doc" ? pdoc : id === "runtime-seg" ? seg : id === "spawn-ws-input" ? ws : null),
     currentProfile: () => box.profile,
     getCwd: () => box.cwd,
     shortPath: (p) => short(p),
@@ -306,6 +336,7 @@ function tpPage(over) {
     syncSpawnCopyLine: () => calls.push(["syncSpawnCopyLine"]),
     syncSpawnPreview: () => calls.push(["syncSpawnPreview"]),
     paintSpawnAcctHint: () => calls.push(["paintSpawnAcctHint"]),
+    renderSpawnReach: () => {}, // setSpawnWsCheck repaints the reach box (C-L4); not in `calls`, whose order is pinned
     // app.js's critical-rm row (#342): counted apart from `calls`, whose order the tests below pin.
     critSyncs: 0, syncCritRmRow: () => { box.critSyncs++; },
     // spawnpanel.js's per-kind "this machine's login" pick (#375): none unless a test gives some.
@@ -313,13 +344,13 @@ function tpPage(over) {
   };
   Object.assign(box, over || {});
   const ctx = vm.createContext(box);
-  vm.runInContext(ICON_SRC + "\n" + readStatic("tier.js") + "\n" + readStatic("tierpick.js"), ctx);
+  vm.runInContext(ICON_SRC + "\n" + readStatic("tier.js") + "\n" + readStatic("docslinks.js") + "\n" + readStatic("tierpick.js"), ctx);
   // An object a vm script returns has the vm's own prototypes, which deepStrictEqual refuses: hand back a plain copy.
   const run = (code) => {
     const r = vm.runInContext(code, ctx);
     return r && typeof r === "object" ? JSON.parse(JSON.stringify(r)) : r;
   };
-  return { ctx, doc, pick, seg, ws, calls, run };
+  return { ctx, doc, pick, pdoc, seg, ws, calls, run };
 }
 
 const cardsOf = (pg) => pg.pick.querySelectorAll("button.tp");
@@ -349,7 +380,7 @@ test("renderTierPick draws three cards, the pick pressed, a disabled card with i
 });
 
 test("renderTierPick draws the card text: title, default tag, rows with b and code, the icon and the radio", () => {
-  const pg = tpPage();
+  const pg = tpPage({ profile: { ...clone, auto_return: true } });
   pg.run("renderTierPick()");
   assert.strictEqual(pg.pick.dataset.value, "clone", "a clone profile at its clone dir pre-selects the clone card");
   const [box, cl, host] = cardsOf(pg);
@@ -371,11 +402,11 @@ test("renderTierPick draws the card text: title, default tag, rows with b and co
   const vs = (c) => c.querySelectorAll(".tp-v").map((n) => n.textContent);
   assert.deepStrictEqual(ks(cl), ["Your folder", "Its work", "Rest of machine"]);
   assert.deepStrictEqual(vs(cl), [
-    "untouched. The agent works on its own copy of the repo.",
-    "comes home as box/<branch> branches in your repo, for you to review and merge.",
+    "files and checked-out branch not touched. The agent works on its own copy of the repo.",
+    "comes home after each agent turn as box/<branch> branches in your repo, for you to review and merge.",
     "hidden",
   ]);
-  assert.strictEqual(cl.querySelector(".tp-v b").textContent, "untouched.");
+  assert.strictEqual(cl.querySelector(".tp-v b").textContent, "files and checked-out branch not touched.");
   assert.strictEqual(cl.querySelector(".tp-v code").textContent, "box/<branch>");
   assert.deepStrictEqual(vs(box), [
     "edited live. Each change lands in ~/repo as the agent makes it, uncommitted work included.",
@@ -772,6 +803,8 @@ function acctPage(over) {
   const pg = tpPage();
   const doc = pg.doc;
   const hint = doc.createElement("div");
+  const paste = doc.createElement("div");
+  paste.hidden = true;
   const row = doc.createElement("div");
   row.hidden = false;
   const sel = doc.createElement("select");
@@ -779,11 +812,16 @@ function acctPage(over) {
   const calls = pg.calls;
   const { spawnAcctHint } = require("../static/spawnpreview.js");
   const { acctChoices } = require("../static/accounts.js");
+  const { boxLoginState } = require("../static/boxlogin.js");
   const ctx = pg.ctx;
   Object.assign(ctx, {
-    $: (id) => ({ "spawn-acct-hint": hint, "spawn-account-row": row, "spawn-account": sel, tierpick: pg.pick, "runtime-seg": pg.seg })[id] || null,
+    $: (id) => ({ "spawn-acct-hint": hint, "spawn-acct-paste": paste, "spawn-account-row": row, "spawn-account": sel, tierpick: pg.pick, "runtime-seg": pg.seg })[id] || null,
     accountsCache: [{ name: "default", default: true, login_state: "logged_in" }, { name: "claude-box", login_state: "token" }, { name: "work", login_state: "token_locked" }],
-    spawnAcctHint, acctChoices,
+    spawnAcctHint, acctChoices, boxLoginState,
+    // the Task 6 component and the two repaints Save leads to: spies (the component itself is tested in boxlogin-dom.test.js)
+    boxLoginMount: (host, opts) => calls.push(["boxLoginMount", host, opts]),
+    fetchAccounts: async () => { calls.push(["fetchAccounts"]); },
+    paintSpawnAccount: (name) => calls.push(["paintSpawnAccount", name]),
     spawnWhere: () => ({ runtime: "box", clone: false }),
     profile: { name: "claude", box_claude_credential: "no" },
     showSpawnUnlock: (msg, opts) => calls.push(["showSpawnUnlock", msg, opts]),
@@ -791,35 +829,182 @@ function acctPage(over) {
     openSettings: (tab) => calls.push(["openSettings", tab]),
   });
   Object.assign(ctx, over || {});
-  vm.runInContext(appFnSrc("paintSpawnAcctHint"), ctx);
-  return Object.assign(pg, { hint, row, sel });
+  vm.runInContext(appFnSrc("spawnAcctPasteClose") + "\n" + appFnSrc("paintSpawnAcctHint"), ctx);
+  return Object.assign(pg, { hint, paste, row, sel });
 }
 
 test("paintSpawnAcctHint draws Use buttons that switch the account", () => {
   const pg = acctPage();
   pg.run("paintSpawnAcctHint()");
   assert.strictEqual(pg.hint.hidden, false);
-  assert.ok(pg.hint.textContent.startsWith("default has no login inside a box."), pg.hint.textContent);
+  assert.ok(pg.hint.textContent.startsWith("default has no Claude token for boxes. A box will ask you to log in, and that login stays only in that box."), pg.hint.textContent);
   const btns = pg.hint.querySelectorAll("button");
-  assert.deepStrictEqual(btns.map((b) => b.textContent), ["Use: claude-box", "Use: work"]);
+  assert.deepStrictEqual(btns.map((b) => b.textContent), ["Use: claude-box", "Use: work", "Paste a setup-token"]);
   assert.ok(btns.every((b) => hasClass(b, "btn") && hasClass(b, "btn-sm")));
   assert.strictEqual(pg.hint.querySelectorAll("code")[0].textContent, "default");
+  // The line is a wrapping flex row: the account and its sentence are ONE item (a span), the buttons are items of their own.
+  const items = pg.hint.children;
+  assert.deepStrictEqual(items.map((n) => n.tag), ["span", "button", "button", "button"], "one sentence item, then the three buttons");
+  assert.strictEqual(items[0].children[0].tag, "code");
+  assert.strictEqual(items[0].children[0].textContent, "default");
+  assert.ok(items[0].textContent.startsWith("default has no Claude token for boxes. A box will ask you to log in"), items[0].textContent);
+  assert.ok(!pg.hint.textContent.includes("Settings"), "the Settings link is gone");
   btns[0].click();
   assert.strictEqual(pg.sel.value, "claude-box");
   assert.ok(pg.calls.some((c) => c[0] === "syncSpawnPreview"));
   assert.strictEqual(pg.hint.hidden, true, "claude-box is not the profile's own account: nothing to warn about");
 });
 
-test("paintSpawnAcctHint: no token account offers Settings, which closes the dialog like its data-close button", () => {
+test("paintSpawnAcctHint: the line for any chosen account names it; Paste a setup-token opens the component in place", async () => {
   const pg = acctPage({ accountsCache: [{ name: "default", default: true }] });
   pg.row.hidden = true; // one account: the select is not offered, the chosen account is the profile's own
   pg.run("paintSpawnAcctHint()");
-  assert.ok(pg.hint.textContent.startsWith("default has no login inside a box."));
+  assert.strictEqual(pg.hint.textContent.indexOf("default has no Claude token for boxes."), 0);
   const btns = pg.hint.querySelectorAll("button");
-  assert.deepStrictEqual(btns.map((b) => b.textContent), ["Settings → Agent accounts"]);
-  assert.ok(hasClass(btns[0], "link"));
+  assert.deepStrictEqual(btns.map((b) => b.textContent), ["Paste a setup-token"]);
+  assert.ok(hasClass(btns[0], "btn") && hasClass(btns[0], "btn-sm"));
+  assert.strictEqual(pg.paste.hidden, true, "closed until asked");
   btns[0].click();
-  assert.deepStrictEqual(pg.calls.filter((c) => c[0] === "closeDialogFromUI" || c[0] === "openSettings"), [["closeDialogFromUI", "spawn-modal"], ["openSettings", "accounts"]]);
+  assert.strictEqual(pg.paste.hidden, false);
+  const mounts = pg.calls.filter((c) => c[0] === "boxLoginMount");
+  assert.strictEqual(mounts.length, 1);
+  assert.strictEqual(mounts[0][1], pg.paste, "mounted in the paste host");
+  assert.ok(!("rememberFor" in mounts[0][2]) && !("account" in mounts[0][2]), "Start remembers the account; the component makes claude-box");
+  await mounts[0][2].onSaved("claude-box");
+  assert.deepStrictEqual(pg.calls.filter((c) => c[0] === "fetchAccounts" || c[0] === "paintSpawnAccount"), [["fetchAccounts"], ["paintSpawnAccount", "claude-box"]]);
+  mounts[0][2].onCancel();
+  assert.strictEqual(pg.paste.hidden, true, "Cancel closes the form");
+  assert.strictEqual(pg.paste.children.length, 0);
+});
+
+test("paintSpawnAcctHint speaks for the chosen account, not only the profile's own", () => {
+  const pg = acctPage({ accountsCache: [{ name: "default", default: true, login_state: "logged_in" }, { name: "mine", login_state: "logged_in" }] });
+  pg.sel.value = "mine";
+  pg.run("paintSpawnAcctHint()");
+  assert.strictEqual(pg.hint.hidden, false);
+  assert.strictEqual(pg.hint.querySelectorAll("code")[0].textContent, "mine");
+  assert.ok(pg.hint.textContent.startsWith("mine has no Claude token for boxes."), pg.hint.textContent);
+});
+
+test("paintSpawnAcctHint keeps an open paste form while the line stays, and closes it when the line goes", () => {
+  const pg = acctPage();
+  pg.run("paintSpawnAcctHint()");
+  pg.hint.querySelectorAll("button").filter((b) => b.textContent === "Paste a setup-token")[0].click();
+  assert.strictEqual(pg.paste.hidden, false);
+  const typed = pg.doc.createElement("input"); // stands in for what the component drew (and what the user typed)
+  pg.paste.appendChild(typed);
+  pg.run("paintSpawnAcctHint()"); // the accounts fetch landed, or Use pressed for no change
+  assert.strictEqual(pg.paste.hidden, false, "still open");
+  assert.strictEqual(pg.paste.children[0], typed, "the same field, not a new one");
+  assert.strictEqual(pg.calls.filter((c) => c[0] === "boxLoginMount").length, 1, "not mounted again");
+  pg.ctx.spawnWhere = () => ({ runtime: "host", clone: false });
+  pg.run("paintSpawnAcctHint()");
+  assert.strictEqual(pg.paste.children.length, 0, "the line went: the form went with it");
+  assert.strictEqual(pg.paste.hidden, true);
+  // the phone draws no line and no form either
+  pg.ctx.spawnWhere = () => ({ runtime: "box", clone: false });
+  pg.run("paintSpawnAcctHint()");
+  pg.hint.querySelectorAll("button").filter((b) => b.textContent === "Paste a setup-token")[0].click();
+  pg.ctx.desktop = false;
+  pg.run("paintSpawnAcctHint()");
+  assert.strictEqual(pg.paste.hidden, true, "the phone");
+  assert.strictEqual(pg.paste.children.length, 0);
+});
+
+test("paintSpawnAcctHint closes the paste form when Use switches to an account with a token", () => {
+  const pg = acctPage();
+  pg.run("paintSpawnAcctHint()");
+  pg.hint.querySelectorAll("button").filter((b) => b.textContent === "Paste a setup-token")[0].click();
+  pg.hint.querySelectorAll("button").filter((b) => b.textContent === "Use: claude-box")[0].click();
+  assert.strictEqual(pg.hint.hidden, true);
+  assert.strictEqual(pg.paste.hidden, true);
+});
+
+test("the New session paste form: the desktop rule shows it (display), the phone's base rule hides it (C1)", () => {
+  const desk = readStatic("desktop.css");
+  const m = /#spawn > #spawn-acct-paste:not\(\[hidden\]\)\s*\{([^}]*)\}/.exec(desk);
+  assert.ok(m, "the desktop rule");
+  assert.match(m[1], /display:\s*block/, "without a display the base rule's none wins and the form never shows");
+  assert.match(m[1], /order:\s*6/);
+  assert.ok(desk.indexOf(m[0]) > desk.indexOf("@media (min-width: 701px)"), "inside the desktop block: the phone stays hidden");
+  assert.match(readStatic("app.css"), /#spawn-acct-paste[^{]*\{\s*display:\s*none/, "the base rule hides it");
+});
+
+test("an unsaved token never survives close and reopen: opening New session empties and hides the paste form (I1)", () => {
+  const pg = acctPage();
+  pg.run("paintSpawnAcctHint()");
+  pg.hint.querySelectorAll("button").filter((b) => b.textContent === "Paste a setup-token")[0].click();
+  const typed = pg.doc.createElement("input");
+  typed.value = "sk-ant-oat01-half-typed";
+  pg.paste.appendChild(typed);
+  assert.strictEqual(pg.paste.hidden, false);
+  // The dialog closes (the form stays in the DOM), then it opens again: the first thing openSpawnDialog does is this reset.
+  pg.run("spawnAcctPasteClose()");
+  assert.strictEqual(pg.paste.children.length, 0, "the field is gone, and with it the token");
+  assert.strictEqual(pg.paste.hidden, true);
+  pg.run("paintSpawnAcctHint()");
+  assert.strictEqual(pg.paste.hidden, true, "the line is drawn again, the form is closed until asked");
+  assert.strictEqual(pg.paste.children.length, 0);
+  // And openSpawnDialog does call it, before anything paints the account line.
+  const open = appFnSrc("openSpawnDialog");
+  assert.ok(open.indexOf("spawnAcctPasteClose()") > 0);
+  assert.ok(open.indexOf("spawnAcctPasteClose()") < open.indexOf("syncSpawnAccount("), "before the first paint of the line");
+  assert.ok(open.indexOf("spawnAcctPasteClose()") < open.indexOf("syncRuntimeField()"));
+});
+
+test("a workspace change repaints the account line after the cards re-select (M1)", () => {
+  const pg = tpPage();
+  const calls = pg.calls;
+  Object.assign(pg.ctx, {
+    renderTierPick: () => calls.push(["renderTierPick"]),
+    hideSpawnNotShared: () => {}, updateTierExplain: () => {}, paintSpawnWsCheck: () => {}, syncSpawnGate: () => {},
+  });
+  vm.runInContext(appFnSrc("onSpawnCwdChanged") + "\n" + appFnSrc("setSpawnWsCheck"), pg.ctx);
+  for (const code of ["onSpawnCwdChanged()", "setSpawnWsCheck(null)"]) {
+    calls.length = 0;
+    pg.run(code);
+    const names = calls.map((c) => c[0]);
+    const at = names.indexOf("renderTierPick");
+    assert.ok(at >= 0, code + " renders the cards");
+    assert.strictEqual(names[at + 1], "paintSpawnAcctHint", code + ": the line is repainted right after the cards");
+  }
+});
+
+test("New session Saved, end state: the select holds claude-box, the line is gone and the paste host is empty and hidden (M11)", async () => {
+  const { acctSpawnPick, acctLimitsMap, acctOptionLabel } = require("../static/accounts.js");
+  const accountsBefore = [{ name: "default", default: true, login_state: "logged_in" }];
+  const pg = acctPage({
+    accountsCache: accountsBefore,
+    profile: { name: "claude", claude: true, box_claude_credential: "no" },
+    acctSpawnPick, acctLimitsMap, acctOptionLabel, lastRateLimits: null,
+    renderSpawnReach: () => {}, syncSpawnPreview: () => {},
+    boxLoginMount: (host, opts) => pg.calls.push(["boxLoginMount", host, opts]),
+  });
+  // The page's real fetch lands the new account; paintSpawnAccount is the page's own (not the spy acctPage installs).
+  pg.ctx.fetchAccounts = async () => {
+    pg.ctx.accountsCache = [{ name: "default", default: true, login_state: "logged_in" }, { name: "claude-box", provider: "claude", login_state: "token" }];
+  };
+  vm.runInContext(appFnSrc("paintSpawnAccount"), pg.ctx); // the real one replaces the spy
+  pg.row.hidden = true;
+  pg.run("paintSpawnAcctHint()");
+  assert.strictEqual(pg.hint.hidden, false, "before: the no-token line");
+  pg.hint.querySelectorAll("button").filter((b) => b.textContent === "Paste a setup-token")[0].click();
+  pg.paste.appendChild(pg.doc.createElement("input")); // what the component drew
+  const mount = pg.calls.filter((c) => c[0] === "boxLoginMount")[0];
+  await mount[2].onSaved("claude-box");
+  assert.strictEqual(pg.sel.value, "claude-box", "the select is on the new account");
+  assert.strictEqual(pg.row.hidden, false, "two accounts now: the select is offered");
+  assert.strictEqual(pg.hint.hidden, true, "claude-box has a token: no line");
+  assert.strictEqual(pg.hint.children.length, 0);
+  assert.strictEqual(pg.paste.hidden, true);
+  assert.strictEqual(pg.paste.children.length, 0, "the paste host is empty");
+});
+
+test("no static script says \"no login inside a box\" (design criterion 4: box_claude_credential checks tokens only)", () => {
+  const dir = path.join(__dirname, "../static");
+  for (const f of fs.readdirSync(dir).filter((n) => n.endsWith(".js"))) {
+    assert.ok(!fs.readFileSync(path.join(dir, f), "utf8").includes("no login inside a box"), f);
+  }
 });
 
 test("paintSpawnAcctHint: the locked store says so, with Unlock; nothing on Host, a non-claude profile, a named account on default, or the phone", () => {
@@ -842,7 +1027,11 @@ test("paintSpawnAcctHint: the locked store says so, with Unlock; nothing on Host
   pg = acctPage({ profile: { name: "claude", account: "claude-box", box_claude_credential: "no" } });
   pg.sel.value = "default";
   pg.run("paintSpawnAcctHint()");
-  assert.strictEqual(pg.hint.hidden, true, "a named-account profile switched to default");
+  assert.strictEqual(pg.hint.hidden, false, "a named-account profile switched to default: \"no\" proves no secret either");
+  pg = acctPage({ profile: { name: "claude", account: "claude-box", box_claude_credential: "yes" } });
+  pg.sel.value = "default";
+  pg.run("paintSpawnAcctHint()");
+  assert.strictEqual(pg.hint.hidden, true, "a named-account profile switched to default, with a secret: cannot tell, no guess");
   pg = acctPage({ desktop: false });
   pg.run("paintSpawnAcctHint()");
   assert.strictEqual(pg.hint.hidden, true, "the phone");
@@ -872,9 +1061,11 @@ test("the account hint is repainted by the cards, the seg, the account select an
 
 test("syncSpawnAccount repaints the account hint after the fetch even when only an account's login_state changed", async () => {
   const names = (state) => [{ name: "default", default: true, login_state: "logged_in" }, { name: "work", login_state: state }];
+  let reaches = 0;
   const pg = acctPage({
     profile: { name: "claude", account: "work", box_claude_credential: "yes" },
     accountsCache: names("token"),
+    renderSpawnReach: () => { reaches++; }, // the reach box's Account row reads the same login_state
     paintSpawnAccount: () => {}, // the select is not under test: the row stays hidden, so the chosen account is the profile's own
     fetchAccounts: async () => { pg.ctx.accountsCache = names("token_locked"); }, // same names, one login_state different
   });
@@ -886,6 +1077,7 @@ test("syncSpawnAccount repaints the account hint after the fetch even when only 
   await new Promise((r) => setImmediate(r));
   assert.strictEqual(pg.hint.hidden, false, "the fetch says token_locked: the hint must follow");
   assert.ok(pg.hint.textContent.startsWith("This account needs the store unlocked."));
+  assert.strictEqual(reaches, 1, "and the reach box's Account row is drawn again from the fresh list");
   // and the reverse: unlocked elsewhere, the stale locked hint clears
   pg.ctx.fetchAccounts = async () => { pg.ctx.accountsCache = names("token"); };
   pg.run("syncSpawnAccount()");
@@ -1341,4 +1533,29 @@ test("the page reads /api/meta default_cwd and hands it to every workspace choic
 
 test("applyProfileCwd: a folder that stays after a profile switch stops claiming the config as its source", () => {
   assert.match(appFnSrc("applyProfileCwd"), /spawnWsSource === "profile" \|\| spawnWsSource === "last" \|\| spawnWsSource === "config"/);
+});
+
+test("renderTierPick: How containment works is a link in its own element after the cards, on the desktop only (C-L3)", () => {
+  const pg = tpPage();
+  pg.run("renderTierPick()");
+  const links = pg.pdoc.querySelectorAll("a.docs-link");
+  assert.strictEqual(links.length, 1);
+  assert.strictEqual(links[0].textContent, "How containment works");
+  assert.match(links[0].href, /\/blob\/main\/docs\/SECURITY\.md$/);
+  assert.strictEqual(pg.pick.querySelectorAll("a").length, 0, "never inside the radiogroup");
+  assert.strictEqual(pg.pick.children.length, 3);
+  pg.run("renderTierPick()");
+  assert.strictEqual(pg.pdoc.querySelectorAll("a.docs-link").length, 1, "a redraw leaves one");
+  pg.ctx.desktop = false;
+  pg.run("renderTierPick()");
+  assert.strictEqual(pg.pdoc.children.length, 0, "the phone has none");
+  pg.ctx.desktop = true;
+  pg.run("renderTierPick()");
+  assert.strictEqual(pg.pdoc.querySelectorAll("a.docs-link").length, 1);
+  pg.ctx.boxRuntime = "";
+  pg.run("renderTierPick()");
+  assert.strictEqual(pg.pdoc.children.length, 0, "no box layer: none");
+  const bare = tpPage();
+  bare.ctx.$ = (id) => (id === "tierpick" ? bare.pick : null);
+  assert.doesNotThrow(() => bare.run("renderTierPick()"), "a page without #tierpick-doc still renders");
 });
