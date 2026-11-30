@@ -211,7 +211,17 @@ CuliBox has no uninstall or reset command, on purpose: nothing in it deletes you
 
 This page is the Linux procedure. On a Mac the order is the same, but the box VM, the Keychain item, the LaunchAgent and the socket folder are different: follow [Start over or remove CuliBox (macOS)](MACOS.md#start-over-or-remove-culibox-macos). Upgrading and going back one version is a different job: see [UPGRADING.md](UPGRADING.md).
 
-If you run more than one CuliBox (another data folder, say a DEV and a PROD), they share the service unit (its name is fixed, so there is one per user), the `~/.config` config files, the binaries and the box images. Remove those only together with the last instance.
+### More than one CuliBox on this machine
+
+An instance is one data folder plus the config it reads, and you can have several. Removing one must leave the others whole, so read this before you set any variable below. The rules, stated once:
+
+- **Which instance you are removing** depends on how you start it:
+  - *Default:* plain `culibox serve`, with no `CULIBOX_HOME`, no `AGENT_BOX_HOME` (the older name, still honoured) and no `-config`. Its data root is `~/.local/share/culibox`, or on an install from the agent-box days that has no such folder, the real folder `~/.local/share/agent-box`. It reads `~/.config/culibox/config.json` or `~/.config/agent-box/config.json` when the data root holds no `config.json`.
+  - *Env root:* `CULIBOX_HOME` or `AGENT_BOX_HOME` is set. That folder is the data root, always, even when `~/.local/share/agent-box` or `~/.local/share/culibox` is a real folder: those belong to another instance, so never touch them. The `~/.config` config files are not read.
+  - *`-config FILE`:* that file is the config and the `~/.config` files are not read. Without `data_dir` in the file the state goes to the data root, which is then the default (or env) instance's folder, so a second instance must set `data_dir`; the folder in `data_dir` is the whole instance.
+- **Belongs to one instance, remove only yours:** its data folder and everything in it, its config file, its Docker containers and network (see the next point), and on a Mac its VM, socket folder and Keychain item.
+- **Shared, remove only with the last instance, or after checking:** the service unit (one per user, with a fixed name; it runs whichever instance installed it, so open the unit file and check that the `CULIBOX_HOME` and `-config` it names are the instance you are removing before you uninstall it), the two `~/.config` config files, the binaries, and the box images. Docker tells instances apart only by `env_label`: two instances without different `env_label` values share the label `default`, so step 4 would remove the other one's boxes too and end its sessions. End the other instance's sessions first, or skip step 4.
+- **Every `culibox` command in the steps** must run the way you start that instance: with its `CULIBOX_HOME` or `AGENT_BOX_HOME` in the environment, and with its `-config FILE` after the subcommand (`culibox store lock -config FILE`, `culibox doctor -config FILE`, `culibox service uninstall -config FILE`, `culibox clone fetch -config FILE PROFILE BRANCH`). Without them the command acts on the default instance.
 
 ### What you lose, and what to copy first
 
@@ -228,17 +238,18 @@ Not touched by any step below: your workspaces and repos, `~/.claude`, and every
 
 ### Where CuliBox keeps things
 
-Two folders matter. The **data folder** `<R>` holds the state: `data_dir` from `config.json` when set, otherwise the data root. The **data root** is `$CULIBOX_HOME` when set, otherwise `~/.local/share/culibox`. `config.json` is read from the data root (or the `~/.config` fallbacks below) even when `data_dir` points elsewhere, so with `data_dir` set the two are different folders and both are CuliBox's. An install from the agent-box days may still be in `~/.local/share/agent-box` (a real folder: then that is the data root), or `~/.local/share/agent-box` may be a link that a move left to the new folder (see [From agent-box](UPGRADING.md#from-agent-box)). `culibox doctor` shows which folder is in use.
+Two folders matter. The **data folder** `<R>` holds the state: `data_dir` from `config.json` when set, otherwise the data root. The **data root** `<ROOT>` is the folder named in the rules above (`CULIBOX_HOME`, `AGENT_BOX_HOME` or the default). `config.json` is read from the data root (or the `~/.config` fallbacks, or the `-config` file) even when `data_dir` points elsewhere, so with `data_dir` set and no `-config` the two are different folders and both are CuliBox's. `~/.local/share/agent-box` may also be a link that a move left to the new folder (see [From agent-box](UPGRADING.md#from-agent-box)). `culibox doctor` shows which folder is in use.
 
 | What | Where (Linux) | Step |
 |---|---|---|
 | Clone-mode copies | Each clone profile's folder (`default_cwd`; by default `~/box-clones/<profile>`). Not inside the data folder. `<R>/clone-dirs` records folders CuliBox tried to use as a copy, which can include a folder of yours that it refused (see step 1). | 1, 6 |
 | Service | `~/.config/systemd/user/culibox-serve.service` (under `$XDG_CONFIG_HOME` when your user manager has one) | 3 |
 | Box containers | Named `ab-box-<hex>`, labelled `io.culiops.agent-box.instance=<instance>` (`<instance>` is `env_label` from `config.json`, else `default`) and `io.culiops.agent-box.workspace` | 4 |
+| Helper containers | Short-lived (`--rm`), so only a crash leaves one: labels `io.culiops.agent-box.gitstatus`, `.clonefetch`, `.clonerefresh`, `.clonelist` (the clone ones carry the instance as the value) and `io.culiops.agent-box.ca-scratch` | 4 |
 | Egress network | `agentbox-egress-<instance>` (characters outside letters, digits, `_`, `.` and `-` in the instance become `-`), labelled `io.culiops.agent-box.instance=<instance>` | 4 |
 | Box images | `culiops/culibox` (`:base` and dated tags), the older `culiops/agent-box:base`, and the `ghcr.io` forms of both; every one carries the label `io.culiops.agent-box.dockerfile` | 4 |
 | Store key | Wrapped by your passphrase in `<R>/store/identity.age`. Only the unlocked copy lives outside: a kernel keyring entry named `agent-box:store:<hash>`, gone at a reboot or after `store.unlock_ttl` (7 days by default). | 5, 6 |
-| Config | `config.json` in the data root, and the fallbacks `~/.config/culibox/config.json` and `~/.config/agent-box/config.json` (under an absolute `$XDG_CONFIG_HOME` when set; not read when `$CULIBOX_HOME` is set) | 6 |
+| Config | `config.json` in the data root; for the default instance also `~/.config/culibox/config.json` and `~/.config/agent-box/config.json` (under an absolute `$XDG_CONFIG_HOME` when set); or the `-config` file | 6 |
 | State | In `<R>`: sessions and their records, `boxstate/`, `accounts/`, `store/`, `audit.db`, `backups/`, `service.log`, the abduco socket folder `abduco/`, the clone records, caches | 6 |
 | Binaries | `~/.local/bin/culibox`, `culibox.prev`, `abduco`, `abduco.prev` (or the `--prefix` you gave `setup.sh`) | 7 |
 
@@ -246,21 +257,29 @@ If `config.json` sets `profiles_path`, `abduco_socket_dir` or `analytics.db_path
 
 ### The steps
 
-The commands are written for `sh`, `bash` and `zsh`. Paste them without adding comments: `zsh` as a Mac sets it up does not treat a trailing `#` as a comment, so a pasted note can run as part of the command. Set `R` (the data folder) and `ROOT` (the data root) once and check them. With no `data_dir` and no `CULIBOX_HOME`, both are the default folder:
+Apply the rules above to every `culibox` command below. The shell commands are written for `sh`, `bash` and `zsh`. Paste them without adding comments: `zsh` as a Mac sets it up does not treat a trailing `#` as a comment, so a pasted note can run as part of the command. Every command that deletes or changes something names its variable as `"${R:?}"` (or `ROOT`, `XDG`), which stops that one command when the variable is unset or empty; this works in `sh`, `bash` and `zsh` (measured: in a script they stop the shell, in an interactive `zsh` they skip that one line, so a pasted block continues with its next line, which has its own check).
+
+Set `R` (the data folder) and `ROOT` (the data root) once, from the rules above:
+
+- **Default instance:** `ROOT` is `$HOME/.local/share/culibox`; only when that folder does not exist and `$HOME/.local/share/agent-box` is a real folder (not a link), use the latter. `R` is the same folder unless `config.json` sets `data_dir`, and then it is that folder.
+- **Env root:** `ROOT` is your `CULIBOX_HOME` (or `AGENT_BOX_HOME`) folder. `R` is the same unless `config.json` sets `data_dir`. Skip the link and `~/.config` commands in step 6.
+- **`-config FILE`:** `R` is the `data_dir` in the file, and `ROOT` is the same folder (`ROOT="$R"`), because the data root is not part of this instance. Skip the link and `~/.config` commands in step 6 and delete the config file yourself.
+
+For example, the default instance with no `data_dir`:
 
     R="$HOME/.local/share/culibox"
     ROOT="$R"
-    ls -ld "$R" "$ROOT" "$HOME/.local/share/agent-box"
+    ls -ld "${R:?}" "${ROOT:?}"
 
-Change `R` to your `data_dir`, and `ROOT` to your `$CULIBOX_HOME`, when you set them. If an old `~/.local/share/agent-box` is a real folder (not a link), it is the data root: use it for `ROOT`, and for `R` unless you set `data_dir`. Every later command uses these two names.
+Check that what `ls` prints is the instance you mean to remove, and not one you keep.
 
 **1. Bring clone-mode work home. Do this first: a private copy can hold work that never reached your repo.** A box works in a copy of your repo, and only committed branches come home as `box/<branch>`. Uncommitted and untracked files never do, and a branch can be "not home" for a reason. The copy's profile page (Settings › Profiles) and the session row show "N branches not home" and how many files are not committed. For each branch that is not home, press **Bring work home now**, or run `culibox clone fetch <profile> <branch>` (see [Clone mode](CLONE-MODE.md#bringing-code-home)). For uncommitted files, start a session in the copy and ask the agent to commit them to a branch, then bring that branch home; or copy the files out by hand (check that each is a regular file, not a link a box planted). Do not run `git` or other tools inside a copy yourself: a box may have written hooks there.
 
-Know which folders are copies before you delete anything. `cat "$R/clone-dirs"` lists the folders CuliBox recorded, but CuliBox writes a folder there before it makes the copy, and keeps it listed when it refuses an existing folder that is not a copy. So the list can hold a folder you made yourself. Never delete the listed folders as a set. Delete a folder (step 6) only when it is the copy shown on a clone profile's page, whose origin is that profile's `clone_of`. After the data folder is gone, nothing remembers that a box wrote in a copy. The `box/<branch>` branches in your own repo stay; they are yours.
+Know which folders are copies before you delete anything. `cat "${R:?}/clone-dirs"` lists the folders CuliBox recorded, but CuliBox writes a folder there before it makes the copy, and keeps it listed when it refuses an existing folder that is not a copy. So the list can hold a folder you made yourself. Never delete the listed folders as a set. Delete a folder (step 6) only when it is the copy shown on a clone profile's page, whose origin is that profile's `clone_of`. After the data folder is gone, nothing remembers that a box wrote in a copy. The `box/<branch>` branches in your own repo stay; they are yours.
 
 **2. End every session.** Sessions survive a stop of CuliBox, including `service uninstall`, so end them yourself: in the web page, open each session's `⋯` menu and choose **End session…**. A folder that a box ran in place keeps whatever the box wrote there; nothing below cleans your workspaces.
 
-**3. Stop CuliBox and remove the service.** If you use the service:
+**3. Stop CuliBox and remove the service.** Only if the service runs the instance you are removing (see the rules above):
 
     culibox service uninstall
 
@@ -269,7 +288,7 @@ It stops the service and removes the unit (only a unit CuliBox wrote). If you st
     pgrep -u "$(id -u)" -x culibox
     pgrep -u "$(id -u)" -x abduco
 
-Both should print nothing. A `culibox` line is a CuliBox still running (stop it). An `abduco` line is a session still alive (go back to step 2). Another program of yours called `abduco` also shows up. If the `culibox` binary is already gone, do what `uninstall` does by hand:
+Both should print nothing for your instance. A `culibox` line is a CuliBox still running (check that it is not one you keep, then stop it). An `abduco` line is a session still alive (go back to step 2); another instance's sessions and another program of yours called `abduco` also show up. If the `culibox` binary is already gone, do what `uninstall` does by hand, again only for your instance's service:
 
     systemctl --user disable --now culibox-serve.service
     rm ~/.config/systemd/user/culibox-serve.service
@@ -277,7 +296,7 @@ Both should print nothing. A `culibox` line is a CuliBox still running (stop it)
 
 Lingering (`loginctl enable-linger`) is a setting you made yourself; CuliBox never turns it on. Turn it off with `loginctl disable-linger $USER` if nothing else needs it. CuliBox is stopped now, so this is the moment to copy what you want to keep (see above).
 
-**4. Remove the box containers and network, and for a full removal the images.** Skip this if you have no Docker or never ran a box. Use CuliBox's labels and names, never `docker system prune`. Use `default` as the instance, or your `env_label` if you set one; another CuliBox on this Docker has a different label and is left alone. List first:
+**4. Remove the box containers and network, and for a full removal the images.** Skip this if you have no Docker or never ran a box. Use CuliBox's labels and names, never `docker system prune`. Use `default` as the instance, or your `env_label` if you set one; an instance with another label is left alone, one with the same label is not (see the rules above). List first:
 
     docker ps -a --filter label=io.culiops.agent-box.instance=default --format '{{.Names}}  {{.Status}}'
 
@@ -285,9 +304,13 @@ Remove each listed name (`docker rm -f` ends any process still in a box):
 
     docker rm -f NAME
 
-Then the leftover helper containers (normally none) and the network. The network's name is `agentbox-egress-` plus the instance, with odd characters turned into `-`; the label finds it whatever the name is:
+Then the leftover helper containers (normally none; they run with `--rm`, so only a crash leaves one) and the network. List the helpers by their labels and remove any that is left with `docker rm -f NAME`. The network's name is `agentbox-egress-` plus the instance, with odd characters turned into `-`; the label finds it whatever the name is:
 
     docker ps -a --filter label=io.culiops.agent-box.ca-scratch
+    docker ps -a --filter label=io.culiops.agent-box.gitstatus
+    docker ps -a --filter label=io.culiops.agent-box.clonefetch
+    docker ps -a --filter label=io.culiops.agent-box.clonerefresh
+    docker ps -a --filter label=io.culiops.agent-box.clonelist
     docker network ls --filter label=io.culiops.agent-box.instance=default
     docker network rm agentbox-egress-default
 
@@ -301,23 +324,25 @@ Remove one line at a time, naming it as `repository:tag`, for each line whose re
 
 An image you built from the box image carries the same label; leave a line whose repository is not one of those four. Do not add `-f`: Docker then refuses an image a container still uses, which is the check you want. For a line whose tag is `<none>`, use its ID. Docker's build cache is shared with your other projects and is not touched.
 
-**5. Lock the store key.** `culibox store lock` clears the unlocked copy in the kernel keyring. Leaving it would be harmless (a fresh `store init` at the same path replaces it, and it expires), but locking is one line. With `CULIBOX_HOME` set, set it for this command too.
+**5. Lock the store key.** `culibox store lock` clears the unlocked copy in the kernel keyring. Leaving it would be harmless (a fresh `store init` at the same path replaces it, and it expires), but locking is one line. Run it the way you start the instance (the rules above):
 
     culibox store lock
 
-**6. Delete the data folder, the data root, the link and the config.** With `data_dir` unset, `R` and `ROOT` are the same folder and the second command does nothing.
+**6. Delete the data folder, the data root, the link and the config.** With no `data_dir`, `R` and `ROOT` are the same folder and the second command does nothing.
 
-    rm -rf -- "$R"
-    rm -rf -- "$ROOT"
+    rm -rf -- "${R:?}"
+    rm -rf -- "${ROOT:?}"
 
-If `rm` stops with permission errors (a box's Go module cache is read-only), run `chmod -R u+w -- "$R"` (and the same for `"$ROOT"`) and the `rm` again. Then the link a move left, and the `~/.config` config. The link goes with `rm` alone, no `-r` and no trailing slash:
+If `rm` stops with permission errors (a box's Go module cache is read-only), run `chmod -R u+w -- "${R:?}"` (and the same for `"${ROOT:?}"`) and the `rm` again.
+
+Only for the **default instance**, the link a move left and the `~/.config` config. The link goes with `rm` alone, no `-r` and no trailing slash. Use an absolute `XDG_CONFIG_HOME` as CuliBox does, and `$HOME/.config` otherwise:
 
     [ -L "$HOME/.local/share/agent-box" ] && rm -- "$HOME/.local/share/agent-box"
-    XDG=${XDG_CONFIG_HOME:-$HOME/.config}
-    rm -f -- "$XDG/culibox/config.json" "$XDG/agent-box/config.json"
-    rmdir "$XDG/culibox" "$XDG/agent-box" 2>/dev/null
+    case "$XDG_CONFIG_HOME" in /*) XDG="$XDG_CONFIG_HOME" ;; *) XDG="$HOME/.config" ;; esac
+    rm -f -- "${XDG:?}/culibox/config.json" "${XDG:?}/agent-box/config.json"
+    rmdir "${XDG:?}/culibox" "${XDG:?}/agent-box" 2>/dev/null
 
-`rmdir` removes a folder only when it is empty; other files there are yours. Then each clone-mode copy folder you identified in step 1 (`rm -rf -- FOLDER`), only after step 1 is done and only a folder that is the copy of a clone profile. For a start over the config must go too: while a `config.json` is found in the data root or the `~/.config` folders, `setup.sh` treats the install as already set up and does not run `culibox init`, and `culibox init` starts from that file instead of a fresh one.
+`rmdir` removes a folder only when it is empty; other files there are yours. For an instance started with `-config FILE`, delete that file yourself (`rm -f -- FILE`). Then each clone-mode copy folder you identified in step 1 (`rm -rf -- FOLDER`), only after step 1 is done and only a folder that is the copy of a clone profile. For a start over the config must go too: while a `config.json` is found in the data root, the `~/.config` folders or at `-config`, `setup.sh` treats the install as already set up and does not run `culibox init`, and `culibox init` starts from that file instead of a fresh one.
 
 **7. Remove the binaries** (removing CuliBox only; with more than one instance, only with the last):
 
@@ -329,7 +354,7 @@ Remove `abduco` and `abduco.prev` from the same folder only if `setup.sh` or a t
 
 Use the folder you passed to `--prefix` if you did. Docker, Claude Code and abduco from your package manager are not CuliBox's; leave them or remove them with your package manager.
 
-To start over, run `culibox init` now: it asks the first-install questions again, and a store made at the same path gets a new passphrase.
+To start over, run `culibox init` now (with the same `CULIBOX_HOME` or `-config` as before): it asks the first-install questions again, and a store made at the same path gets a new passphrase.
 
 ## Notes on older releases
 
