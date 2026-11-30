@@ -1544,8 +1544,8 @@ func TestReleaseWorkflow(t *testing.T) {
 	if !strings.Contains(anc, "if: github.event_name == 'push'") {
 		t.Error("the ancestry step must be guarded by `if: github.event_name == 'push'`")
 	}
-	if !strings.Contains(anc, `"$GITHUB_SHA" origin/main`) {
-		t.Error("the ancestry check must be `git merge-base --is-ancestor \"$GITHUB_SHA\" origin/main`")
+	if !strings.Contains(anc, `git merge-base --is-ancestor "$GITHUB_SHA" refs/remotes/origin/main`) {
+		t.Error("the ancestry check must be `git merge-base --is-ancestor \"$GITHUB_SHA\" refs/remotes/origin/main`")
 	}
 	if !regexp.MustCompile(`fetch-depth: 0`).MatchString(verify) {
 		t.Error("job verify must check out with fetch-depth: 0")
@@ -1772,6 +1772,11 @@ func jobNeeds(job []wfLine) []string {
 // can run although a job it needs failed (always(), failure(), success() || x).
 var wfStatusFunc = regexp.MustCompile(`(?i)\b(success|always|failure|cancelled)\s*\(`)
 
+var (
+	wfGitCall   = regexp.MustCompile(`(^|[\s;&|(!])git\s`)
+	wfShortMain = regexp.MustCompile(`(^|[^/\w.-])origin/main\b`)
+)
+
 // runScript returns the body of a step's `run: |` block, de-indented.
 func runScript(step string) string {
 	lines := strings.Split(step, "\n")
@@ -1817,6 +1822,14 @@ func releaseGuardViolations(wf string) []string {
 	verify := vb.String()
 	if strings.Contains(verify, "continue-on-error") {
 		bad = append(bad, "job verify must not use continue-on-error: a failed check must fail the job")
+	}
+	// git resolves a short origin/main as refs/tags/origin/main first, and the v*
+	// tag ruleset does not cover such a tag: every git call names the full ref.
+	for _, l := range verifyLines {
+		s := strings.TrimSpace(l.text)
+		if l.inScript && !strings.HasPrefix(s, "echo ") && wfGitCall.MatchString(s) && wfShortMain.MatchString(s) {
+			bad = append(bad, fmt.Sprintf("job verify line %d names main as origin/main, which a tag of that name shadows; use refs/remotes/origin/main: %s", l.n, s))
+		}
 	}
 	step := findStep(verify, "name: "+releaseGuardName)
 	if step == "" {
@@ -1932,6 +1945,20 @@ func TestReleaseGuardCheckCatchesViolations(t *testing.T) {
 			t.Errorf("%s: not reported", name)
 		}
 	}
+	// A short origin/main in either check resolves a tag of that name first.
+	for name, mutate := range map[string]func(string) string{
+		"guard reads short origin/main":  inGuard(`refs/remotes/origin/main:"$f"`, `origin/main:"$f"`),
+		"ancestry on short origin/main":  replace(`"$GITHUB_SHA" refs/remotes/origin/main`, `"$GITHUB_SHA" origin/main`),
+		"ancestry probe on short origin": replace("--quiet refs/remotes/origin/main >", "--quiet origin/main >"),
+	} {
+		got := mutate(wf)
+		if got == wf {
+			t.Fatalf("%s: the mutation did not apply", name)
+		}
+		if bad := strings.Join(releaseGuardViolations(got), "\n"); !strings.Contains(bad, "which a tag of that name shadows") {
+			t.Errorf("%s: the short name is not reported, got:\n%s", name, bad)
+		}
+	}
 	// A block list of needs is read like the flow list.
 	block := replace("    needs: [verify, tests]\n", "    needs:\n      - verify\n      - tests\n")(wf)
 	if block == wf {
@@ -1975,7 +2002,7 @@ func TestReleaseGuardScriptFailsClosed(t *testing.T) {
 		"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=" + os.DevNull,
 		"GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@example.com", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@example.com",
 	}
-	git := func(args ...string) string {
+	git := func(t *testing.T, args ...string) string {
 		t.Helper()
 		cmd := exec.Command("git", args...)
 		cmd.Env = env
@@ -1986,34 +2013,34 @@ func TestReleaseGuardScriptFailsClosed(t *testing.T) {
 		return strings.TrimSpace(string(out))
 	}
 	origin, work := filepath.Join(dir, "origin.git"), filepath.Join(dir, "work")
-	git("init", "-q", "--bare", origin)
-	git("init", "-q", work)
-	git("-C", work, "remote", "add", "origin", origin)
+	git(t, "init", "-q", "--bare", origin)
+	git(t, "init", "-q", work)
+	git(t, "-C", work, "remote", "add", "origin", origin)
 	wfFile := filepath.Join(work, ".github", "workflows", "release.yml")
 	if err := os.MkdirAll(filepath.Dir(wfFile), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	// commit writes release.yml (or removes it, for "") and commits on HEAD.
-	commit := func(content string) string {
+	commit := func(t *testing.T, content string) string {
 		t.Helper()
 		if content == "" {
 			_ = os.Remove(wfFile)
 		} else if err := os.WriteFile(wfFile, []byte(content), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		git("-C", work, "add", "-A")
-		git("-C", work, "commit", "-q", "--allow-empty", "-m", "c")
-		return git("-C", work, "rev-parse", "HEAD")
+		git(t, "-C", work, "add", "-A")
+		git(t, "-C", work, "commit", "-q", "--allow-empty", "-m", "c")
+		return git(t, "-C", work, "rev-parse", "HEAD")
 	}
-	c1 := commit("name: release\n")
-	c2 := commit("name: release\n") // same file, a later commit
-	c3 := commit("name: release\n# hardened on main\n")
-	git("-C", work, "checkout", "-q", "-b", "side", c2)
-	side := commit("name: release\n# edited on a side branch\n")
-	git("-C", work, "checkout", "-q", "-b", "gone", c2)
-	gone := commit("")
-	git("-C", work, "tag", "-a", "-m", "v", "v1.0.0", c2)
-	tagObj := git("-C", work, "rev-parse", "refs/tags/v1.0.0")
+	c1 := commit(t, "name: release\n")
+	c2 := commit(t, "name: release\n") // same file, a later commit
+	c3 := commit(t, "name: release\n# hardened on main\n")
+	git(t, "-C", work, "checkout", "-q", "-b", "side", c2)
+	side := commit(t, "name: release\n# edited on a side branch\n")
+	git(t, "-C", work, "checkout", "-q", "-b", "gone", c2)
+	gone := commit(t, "")
+	git(t, "-C", work, "tag", "-a", "-m", "v", "v1.0.0", c2)
+	tagObj := git(t, "-C", work, "rev-parse", "refs/tags/v1.0.0")
 	if tagObj == c2 {
 		t.Fatal("v1.0.0 should be an annotated tag object")
 	}
@@ -2023,6 +2050,7 @@ func TestReleaseGuardScriptFailsClosed(t *testing.T) {
 		main      string // origin's main
 		localMain string // the checkout's refs/remotes/origin/main before the run
 		badURL    bool   // origin cannot be fetched
+		shadow    string // a tag named origin/main points here during the run
 		sha       string // GITHUB_SHA ("-" = unset)
 		pass      bool
 		annotated bool // a failure must carry the ::error:: annotation
@@ -2032,6 +2060,7 @@ func TestReleaseGuardScriptFailsClosed(t *testing.T) {
 		{name: "annotated tag object", main: c2, localMain: c2, sha: tagObj, pass: true},
 		{name: "side branch edited release.yml", main: c2, localMain: c2, sha: side, annotated: true},
 		{name: "main's release.yml moved on, stale local main", main: c3, localMain: c2, sha: c2, annotated: true},
+		{name: "a tag named origin/main", main: c2, localMain: c2, shadow: side, sha: side, annotated: true},
 		{name: "fetch fails", main: c2, localMain: c2, badURL: true, sha: c2, annotated: true},
 		{name: "no release.yml at the tag", main: c2, localMain: c2, sha: gone, annotated: true},
 		{name: "no release.yml at the tag or on main", main: gone, localMain: gone, sha: gone, annotated: true},
@@ -2039,13 +2068,17 @@ func TestReleaseGuardScriptFailsClosed(t *testing.T) {
 		{name: "GITHUB_SHA unset", main: c2, localMain: c2, sha: "-"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			git("-C", work, "push", "-q", "-f", origin, c.main+":refs/heads/main")
-			git("-C", work, "update-ref", "refs/remotes/origin/main", c.localMain)
+			git(t, "-C", work, "push", "-q", "-f", origin, c.main+":refs/heads/main")
+			git(t, "-C", work, "update-ref", "refs/remotes/origin/main", c.localMain)
+			if c.shadow != "" {
+				git(t, "-C", work, "tag", "origin/main", c.shadow)
+				t.Cleanup(func() { git(t, "-C", work, "tag", "-d", "origin/main") })
+			}
 			url := origin
 			if c.badURL {
 				url = filepath.Join(dir, "missing.git")
 			}
-			git("-C", work, "remote", "set-url", "origin", url)
+			git(t, "-C", work, "remote", "set-url", "origin", url)
 			cmd := exec.Command("bash", "-e", scriptPath)
 			cmd.Dir = work
 			cmd.Env = env
