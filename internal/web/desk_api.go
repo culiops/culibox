@@ -6,6 +6,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"path/filepath"
 	"strings"
 	"unicode/utf8"
 
@@ -39,9 +40,10 @@ type DeskVM interface {
 	// NeedsShare: the VM cannot yet read and write path (not shared, shared
 	// read-only, or listed and not applied).
 	NeedsShare(path string) (bool, error)
-	// LiveBoxes names the boxes a VM restart would end. An error means they
-	// cannot be ruled out; the caller treats it as "busy".
-	LiveBoxes(ctx context.Context) ([]string, error)
+	// LiveFolders names the workspace folders of the boxes a VM restart would
+	// end (BoxInfo.Workspace), each once. An error means they cannot be ruled
+	// out; the caller treats it as "busy".
+	LiveFolders(ctx context.Context) ([]string, error)
 	// ShareAndApply lists path as a read & write VM folder and starts the apply
 	// that restarts the VM.
 	ShareAndApply(path string) (VMApply, error)
@@ -258,17 +260,29 @@ func deskShareReason(err error) string {
 // refuseWhileBoxesRun answers 409 desk_vm_busy and returns true when a VM
 // restart would end running boxes, or when they cannot be ruled out.
 func (s *Server) refuseWhileBoxesRun(w http.ResponseWriter, ctx context.Context) bool {
-	boxes, err := s.DeskVM.LiveBoxes(ctx)
+	folders, err := s.DeskVM.LiveFolders(ctx)
 	switch {
 	case err != nil:
 		log.Printf("desk: listing the running boxes: %v", err)
 		writeErrCode(w, http.StatusConflict, deskVMUnknownMsg, "desk_vm_busy")
 		return true
-	case len(boxes) > 0:
-		writeErrCode(w, http.StatusConflict, "End these boxed sessions first: "+strings.Join(boxes, ", ")+" (the VM restart would end them).", "desk_vm_busy")
+	case len(folders) > 0:
+		named := make([]string, len(folders))
+		for i, f := range folders {
+			named[i] = homeTilde(s.Home, f)
+		}
+		writeErrCode(w, http.StatusConflict, "End these boxed sessions first: "+strings.Join(named, ", ")+" (the VM restart would end them).", "desk_vm_busy")
 		return true
 	}
 	return false
+}
+
+// homeTilde is p with home spelled ~ when it is inside home, else p as it is.
+func homeTilde(home, p string) string {
+	if home != "" && strings.HasPrefix(p, home+string(filepath.Separator)) {
+		return "~" + p[len(home):]
+	}
+	return p
 }
 
 // handleDeskRepair serves POST /api/desk/repair: a new marker for a Desk that

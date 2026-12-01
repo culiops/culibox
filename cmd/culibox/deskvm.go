@@ -59,10 +59,10 @@ func (v *deskVM) NeedsShare(path string) (bool, error) {
 	}
 }
 
-// LiveBoxes names the boxes a VM restart would end: the ones noLiveBoxes
-// refuses on. An error means they cannot be ruled out.
-func (v *deskVM) LiveBoxes(ctx context.Context) ([]string, error) {
-	return liveBoxNames(ctx, v.l)
+// LiveFolders names the workspace folders of the boxes a VM restart would end:
+// the ones noLiveBoxes refuses on. An error means they cannot be ruled out.
+func (v *deskVM) LiveFolders(ctx context.Context) ([]string, error) {
+	return liveBoxFolders(ctx, v.l)
 }
 
 // ShareAndApply lists path as a read & write VM folder (nothing is written when

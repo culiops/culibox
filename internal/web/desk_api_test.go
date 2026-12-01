@@ -59,7 +59,7 @@ func (v *deskVM) log(s string) { v.mu.Lock(); v.calls = append(v.calls, s); v.mu
 func (v *deskVM) NeedsShare(string) (bool, error) {
 	return v.needs, v.needsErr
 }
-func (v *deskVM) LiveBoxes(context.Context) ([]string, error) {
+func (v *deskVM) LiveFolders(context.Context) ([]string, error) {
 	v.log("boxes")
 	return v.boxes, v.boxesErr
 }
@@ -260,11 +260,13 @@ func TestDeskCreateBodyIsStrict(t *testing.T) {
 
 func TestDeskCreateBusyVMRefusesBeforeCreating(t *testing.T) {
 	f := newDeskFix(t)
-	vm := &deskVM{needs: true, boxes: []string{"ab-box-1"}}
+	// The sessions are named by their folders (home as ~), not by docker's box names.
+	vm := &deskVM{needs: true, boxes: []string{"/Users/u/proj-a", "/Volumes/x/proj-b"}}
 	f.srv.DeskVM = vm
+	f.srv.Home = "/Users/u"
 	w := f.create("")
 	m := decodeMap(t, w)
-	if w.Code != 409 || m["code"] != "desk_vm_busy" || m["error"] != "End these boxed sessions first: ab-box-1 (the VM restart would end them)." {
+	if w.Code != 409 || m["code"] != "desk_vm_busy" || m["error"] != "End these boxed sessions first: ~/proj-a, /Volumes/x/proj-b (the VM restart would end them)." {
 		t.Fatalf("%d %v", w.Code, m)
 	}
 	if st := f.d.State(); st.Kind != desk.Absent {
@@ -315,7 +317,7 @@ func TestDeskCreateSharesAfterCreateWhenNoBoxes(t *testing.T) {
 
 func TestDeskCreateNoShareNeededSkipsTheVM(t *testing.T) {
 	f := newDeskFix(t)
-	vm := &deskVM{needs: false, boxes: []string{"ab-box-1"}}
+	vm := &deskVM{needs: false, boxes: []string{"/Users/u/proj-a"}}
 	f.srv.DeskVM = vm
 	if w := f.create(""); w.Code != 200 {
 		t.Fatalf("%d %s", w.Code, w.Body)
@@ -439,7 +441,7 @@ func TestDeskRepairRefusesAFolderNeverRecorded(t *testing.T) {
 
 func TestDeskCreateExplicitPathIsCheckedBeforeTheVMAndTheAudit(t *testing.T) {
 	f := newDeskFix(t)
-	vm := &deskVM{needs: true, boxes: []string{"ab-box-1"}}
+	vm := &deskVM{needs: true, boxes: []string{"/Users/u/proj-a"}}
 	f.srv.DeskVM = vm
 	other := filepath.Join(f.home, "other")
 	if err := os.MkdirAll(other, 0o755); err != nil {
@@ -638,7 +640,7 @@ func TestDeskCreateElsewhereWhileOursIsRefusedBeforeTheVMAndTheAudit(t *testing.
 	adds := len(f.roots.adds)
 	b := filepath.Join(f.home, "second")
 	for name, vm := range map[string]*deskVM{
-		"busy": {needs: true, boxes: []string{"ab-box-1"}},
+		"busy": {needs: true, boxes: []string{"/Users/u/proj-a"}},
 		"idle": {needs: true},
 	} {
 		f.srv.DeskVM = vm

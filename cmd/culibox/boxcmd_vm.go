@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/culiops/culibox/internal/box"
@@ -99,12 +100,14 @@ func liveBoxes(ctx context.Context, l *boxLayer) (vmRunning, stopped bool, runni
 	return true, false, running, nil
 }
 
-// liveBoxNames names the boxes a VM restart would end. Unlike noLiveBoxes, which
+// liveBoxFolders names the workspace folders of the boxes a VM restart would
+// end, each once (a box whose workspace label is empty by its name). Unlike
+// noLiveBoxes, which
 // leaves the "not running" reading to its callers, it is the whole answer, so it
 // is stricter: a VM that is not running and not confirmed stopped (colima exited
 // non-zero without saying "not running", or its socket still answers) is an
 // error, because a box may still run. Errors mean "cannot be ruled out".
-func liveBoxNames(ctx context.Context, l *boxLayer) ([]string, error) {
+func liveBoxFolders(ctx context.Context, l *boxLayer) ([]string, error) {
 	vmRunning, stopped, running, err := liveBoxes(ctx, l)
 	if err != nil {
 		return nil, err
@@ -112,11 +115,17 @@ func liveBoxNames(ctx context.Context, l *boxLayer) ([]string, error) {
 	if !vmRunning && !stopped {
 		return nil, errors.New("the box VM's state is unclear (colima did not say it is stopped)")
 	}
-	names := make([]string, 0, len(running))
+	folders := make([]string, 0, len(running))
 	for _, b := range running {
-		names = append(names, b.Name)
+		f := b.Workspace
+		if f == "" {
+			f = b.Name
+		}
+		if !slices.Contains(folders, f) {
+			folders = append(folders, f)
+		}
 	}
-	return names, nil
+	return folders, nil
 }
 
 // noLiveBoxes is the guard for an operation that ends every session in the VM
