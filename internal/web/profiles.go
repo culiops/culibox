@@ -293,6 +293,17 @@ func (m *ProfileManager) SetLocked(name string, lock func(config.AgentConfig) co
 	m.mu.Unlock()
 }
 
+// Reapply hands the launcher the merged profiles again. A locked profile's
+// fixed fields are read from live state at that moment (Desk's folder follows
+// desk.json), so a caller that changed that state calls this afterwards. It
+// takes the manager's mutex: never call it while holding Desk's lock, whose
+// save hook takes the two in the other order.
+func (m *ProfileManager) Reapply() {
+	m.mu.Lock()
+	m.apply(m.merged())
+	m.mu.Unlock()
+}
+
 // CheckLocked is nil unless p is a locked built-in profile (Desk) that changes
 // a fixed field. The API calls it before the general validation, so the user
 // is told the field is fixed rather than an error of the value they put there.

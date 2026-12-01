@@ -149,3 +149,48 @@ func (d *Desk) RecordProfileName() error {
 	f.ProfileName = name
 	return Save(d.opts.DataDir, f)
 }
+
+// NeedsClaudeReason is why Desk has no profile (and so no button) when no
+// `claude` agent is configured. /api/desk carries it with an empty profile.
+const NeedsClaudeReason = "Desk needs Claude Code configured (culibox init)."
+
+// OneClick is desk.json's one_click_profile: the profile the Desk button starts.
+// "" is Desk's own profile (also when desk.json is absent or unreadable).
+func (d *Desk) OneClick() string {
+	f, _, err := Load(d.opts.DataDir)
+	if err != nil {
+		return ""
+	}
+	return f.OneClickProfile
+}
+
+// SetOneClick writes the one-click profile into desk.json, keeping its other
+// fields and making the file when it is absent (before the folder exists too:
+// a setting made by an explicit user action). It also records the Desk
+// profile's name, like every explicit write of the file. The caller checks that
+// the profile exists. A file it cannot read is an error and is left as it is.
+// Like RecordProfileName it takes the desk lock, so never call it while holding
+// ProfileManager's mutex.
+func (d *Desk) SetOneClick(profile string) error {
+	unlock, err := d.lock()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	f, _, err := Load(d.opts.DataDir)
+	if err != nil {
+		return err
+	}
+	f.OneClickProfile = profile
+	if name := d.ProfileName(); name != "" {
+		f.ProfileName = name
+	}
+	return Save(d.opts.DataDir, f)
+}
+
+// GuidesVersion is the build that wrote the guides in Desk's folder (see the
+// package function), "" when there are none.
+func (d *Desk) GuidesVersion() string {
+	v, _ := GuidesVersion(d.Path())
+	return v
+}

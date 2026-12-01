@@ -31,7 +31,7 @@ const deskClaudeAgent = "claude"
 
 // deskNeedsClaudeReason is why Desk has no profile when no such agent exists.
 // The Desk status of /api/desk carries it with an empty profile.
-const deskNeedsClaudeReason = "Desk needs Claude Code configured (culibox init)."
+const deskNeedsClaudeReason = desk.NeedsClaudeReason
 
 // deskSeed is the built-in Desk profile for this boot, or (zero, false, reason)
 // when there is none. agents is the effective list (config agents and the

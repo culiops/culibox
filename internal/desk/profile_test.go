@@ -262,3 +262,62 @@ func TestGuidesWorkspaceError(t *testing.T) {
 		t.Fatalf("text = %q, want %q", err, want)
 	}
 }
+
+func TestSetOneClickWritesBeforeTheFolderExistsAndRecordsTheName(t *testing.T) {
+	f := newFixture(t, true)
+	if got := f.d.OneClick(); got != "" {
+		t.Fatalf("default one-click = %q", got)
+	}
+	f.d.SetProfileName("desk-culibox")
+	if err := f.d.SetOneClick("ops"); err != nil {
+		t.Fatal(err)
+	}
+	rec, exists, err := Load(f.data)
+	if err != nil || !exists || rec.OneClickProfile != "ops" || rec.ProfileName != "desk-culibox" || rec.Path != "" || rec.ID != "" {
+		t.Fatalf("record = %+v exists=%v err=%v", rec, exists, err)
+	}
+	if st := f.d.State(); st.Kind != Absent {
+		t.Fatalf("a one-click write made Desk: %+v", st)
+	}
+	if got := f.d.OneClick(); got != "ops" {
+		t.Fatalf("OneClick = %q", got)
+	}
+	// It survives a new Desk on the same data dir, and Create keeps it.
+	d2 := New(Options{Home: f.home, DataDir: f.data, DefaultInstance: true})
+	if got := d2.OneClick(); got != "ops" {
+		t.Fatalf("new Desk OneClick = %q", got)
+	}
+	if _, err := d2.Create(""); err != nil {
+		t.Fatal(err)
+	}
+	if got := d2.OneClick(); got != "ops" {
+		t.Fatalf("after Create OneClick = %q", got)
+	}
+	if err := d2.SetOneClick(""); err != nil || d2.OneClick() != "" {
+		t.Fatalf("clearing: %v %q", err, d2.OneClick())
+	}
+}
+
+func TestSetOneClickRefusesADamagedFile(t *testing.T) {
+	f := newFixture(t, true)
+	p := filepath.Join(f.data, FileName)
+	if err := os.WriteFile(p, []byte("{not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.d.SetOneClick("ops"); err == nil {
+		t.Fatal("overwrote a damaged desk.json")
+	}
+	if b, _ := os.ReadFile(p); string(b) != "{not json" {
+		t.Fatalf("file changed: %s", b)
+	}
+	if got := f.d.OneClick(); got != "" {
+		t.Fatalf("OneClick of a damaged file = %q", got)
+	}
+}
+
+func TestGuidesVersionMethodFollowsThePath(t *testing.T) {
+	f := newFixture(t, true)
+	if got := f.d.GuidesVersion(); got != "" {
+		t.Fatalf("no Desk: %q", got)
+	}
+}

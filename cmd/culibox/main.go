@@ -1006,6 +1006,8 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 		Protected:        protected,
 		Shares:           vmShares,
 		VMFolders:        vmFolders,
+		Desk:             dk,
+		DeskVM:           newDeskVM(layer, vmFolders), // nil without a box VM (Linux)
 		Terminal:         terminal.NewAttachHandler(mgr.Get),
 		BoxRuntime:       layerRuntime(layer),
 		BoxImage:         boxImageHook(cfg, dataDir, layerImageFacts(layer)),
