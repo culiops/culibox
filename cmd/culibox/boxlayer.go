@@ -436,12 +436,14 @@ func (l *boxLayer) prepare(ctx context.Context) error {
 		}
 		if errors.Is(err, boxvm.ErrStartFailed) {
 			// colima's own lines go to the log only; the browser gets a CuliBox
-			// sentence (#235). The disk-shrink refusal names its fix (#368).
+			// sentence (#235). The disk-shrink refusal names its fix (#368). The
+			// reason may also be CuliBox's own (keeping the disk size), so the
+			// sentence does not say it is colima's.
 			log.Printf("box VM: %v", err)
 			if errors.Is(err, boxvm.ErrVMDiskShrink) {
 				return fmt.Errorf("%w: %w", box.ErrBoxUnavailable, boxvm.ErrVMDiskShrink)
 			}
-			return fmt.Errorf("%w: the box VM did not start (CuliBox's log has colima's reason); check `culibox box status` and `culibox doctor`", box.ErrBoxUnavailable)
+			return fmt.Errorf("%w: the box VM did not start (CuliBox's log has the reason); check `culibox box status` and `culibox doctor`", box.ErrBoxUnavailable)
 		}
 		return fmt.Errorf("%w: %v", box.ErrBoxUnavailable, err)
 	}
