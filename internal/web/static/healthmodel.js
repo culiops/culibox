@@ -375,12 +375,22 @@ function resLineModel(u, resources) {
   return line;
 }
 
+// A process name comes from the box or the host and is not ours to trust: a name with a right-to-left override
+// (U+202E) would reorder the text after it. hlIsolate wraps it in a first-strong isolate (U+2068 ... U+2069), so
+// the name is laid out on its own and the size beside it stays where it is. An empty name stays empty.
+const HL_FSI = "\u2068";
+const HL_PDI = "\u2069";
+function hlIsolate(name) {
+  const n = String(name == null ? "" : name);
+  return n === "" ? "" : HL_FSI + n + HL_PDI;
+}
+
 // capLine(box, top): the warning under every session of a box at its memory cap, with the box's biggest process
 // (BoxTop) when the server read it. null when the box is not at its cap or its numbers are unavailable.
 function capLine(box, top) {
   if (!box || box.unavailable || !box.at_cap) return null;
   let t = "Box at its memory cap" + (box.pressure_measured === false ? " (pressure not measured)" : "") + ": slowed down, not hung.";
-  if (top) t += " Biggest: " + top.comm + " " + hlBytes(top.rss);
+  if (top) t += " Biggest: " + hlIsolate(top.comm) + " " + hlBytes(top.rss);
   return t;
 }
 
@@ -418,7 +428,7 @@ function procRowsModel(list) {
     const depth = Number(p.depth) || 0;
     const isD = p.state === "D";
     return {
-      name: String(p.comm || ""),
+      name: hlIsolate(p.comm || ""),
       tree: depth > 0 ? "└ " : "",
       indent: depth > 1 ? (depth - 1) * 10 : 0,
       pid: String(p.pid),
@@ -491,6 +501,6 @@ function diskBannerModel(report, dismissedLow) {
 if (typeof module !== "undefined" && module.exports) {
   module.exports = {
     hlBytes, hlBytesDec, hlAgo, hlTook, diskRowsModel, storageModel, diskBannerModel, culiboxModel, hlUptime,
-    hostModel, vmLine, resLineModel, capLine, oomLine, procRowsModel, procPanelHeadModel,
+    hostModel, vmLine, resLineModel, capLine, oomLine, procRowsModel, procPanelHeadModel, hlIsolate,
   };
 }

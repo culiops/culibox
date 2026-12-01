@@ -1038,7 +1038,7 @@
   #hl-pop th { position: sticky; top: 0; background: var(--panel); font-weight: var(--w-medium); color: var(--muted); text-align: right; padding: 0 0 0 8px; white-space: nowrap; border-bottom: 1px solid var(--line); }
   #hl-pop td { padding: 1px 0 1px 8px; text-align: right; white-space: nowrap; vertical-align: top; }
   #hl-pop th:first-child, #hl-pop td:first-child { text-align: left; padding-left: 0; }
-  #hl-pop td.hl-dn { font-family: var(--font-mono); max-width: 0; width: 100%; overflow: hidden; text-overflow: ellipsis; }
+  #hl-pop td.hl-dn { font-family: var(--font-mono); max-width: 0; width: 100%; overflow: hidden; text-overflow: ellipsis; unicode-bidi: isolate; }
   #hl-pop td.hl-dn .hl-tr { color: var(--muted); } /* the mockup's --faint is for rules, never text (desktop-type.test.js) */
   #hl-pop td.hl-dpid, #hl-pop td.hl-dst, #hl-pop td.hl-dage { color: var(--muted); }
   #hl-pop td.hl-dst { text-align: left; }

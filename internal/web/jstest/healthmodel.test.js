@@ -9,6 +9,8 @@ const {
 } = require("../static/healthmodel.js");
 
 const GiB = 2 ** 30;
+const FSI = "\u2068"; // first-strong isolate: a process name is untrusted text, isolated from what is around it
+const PDI = "\u2069";
 const MiB = 2 ** 20;
 const NOW = Date.parse("2026-12-01T10:00:00Z");
 const ago = (s) => new Date(NOW - s * 1000).toISOString();
@@ -513,12 +515,12 @@ test("resLineModel: measuring before the first sample; nothing for a session the
 test("capLine: at cap, with and without the biggest process, and without pressure", () => {
   const top = { box: BOX, comm: "chromium", rss: 4.5 * GiB };
   const at = bx({ mem_bytes: 5.6 * GiB, at_cap: true });
-  assert.strictEqual(capLine(at, top), "Box at its memory cap: slowed down, not hung. Biggest: chromium 4.5 GB");
+  assert.strictEqual(capLine(at, top), "Box at its memory cap: slowed down, not hung. Biggest: " + FSI + "chromium" + PDI + " 4.5 GB");
   assert.strictEqual(capLine(at, undefined), "Box at its memory cap: slowed down, not hung.");
   assert.strictEqual(capLine(bx({ at_cap: true, pressure_measured: false }), undefined),
     "Box at its memory cap (pressure not measured): slowed down, not hung.");
   assert.strictEqual(capLine(bx({ at_cap: true, pressure_measured: false }), top),
-    "Box at its memory cap (pressure not measured): slowed down, not hung. Biggest: chromium 4.5 GB");
+    "Box at its memory cap (pressure not measured): slowed down, not hung. Biggest: " + FSI + "chromium" + PDI + " 4.5 GB");
 });
 
 test("capLine: not at cap, unavailable, or no box: no line", () => {
@@ -542,9 +544,9 @@ const prow = (over) => Object.assign({ pid: 4183, ppid: 4182, comm: "claude", st
 
 test("procRowsModel: name, pid, state word, memory, CPU and age of each row, in the server's order", () => {
   const rows = procRowsModel({ procs: [prow(), prow({ pid: 5131, comm: "terraform", state: "R", rss: 96 * MiB, cpu_percent: 5, age_sec: 125, depth: 3 })] });
-  assert.deepStrictEqual(rows[0], { name: "claude", tree: "", indent: 0, pid: "4183", state: "sleeping", stateTitle: "", isD: false,
+  assert.deepStrictEqual(rows[0], { name: FSI + "claude" + PDI, tree: "", indent: 0, pid: "4183", state: "sleeping", stateTitle: "", isD: false,
     mem: "342 MB", memTitle: "", cpu: "6 %", cpuTitle: "", age: "3 h" });
-  assert.deepStrictEqual(rows[1], { name: "terraform", tree: "└ ", indent: 20, pid: "5131", state: "running", stateTitle: "", isD: false,
+  assert.deepStrictEqual(rows[1], { name: FSI + "terraform" + PDI, tree: "└ ", indent: 20, pid: "5131", state: "running", stateTitle: "", isD: false,
     mem: "96 MB", memTitle: "", cpu: "5 %", cpuTitle: "", age: "2 m" });
 });
 
@@ -622,4 +624,19 @@ test("procPanelHeadModel: measuring with no rows, unavailable and empty become a
   assert.strictEqual(procPanelHeadModel({ boxed: true, unavailable: "box processes not read", procs: [] }).msg, "unavailable: box processes not read");
   assert.strictEqual(procPanelHeadModel({ procs: [] }).msg, "no processes");
   assert.strictEqual(procPanelHeadModel(null).msg, "measuring…");
+});
+
+test("process names are isolated (FSI..PDI) from the text around them: RTL override and emoji (Review Focus 1)", () => {
+  const rlo = "ab\u202Efdp.exe"; // U+202E would reorder the size text after it if it were not isolated
+  const emoji = "node \u{1F680}";
+  const top = capLine(bx({ at_cap: true }), { box: BOX, comm: rlo, rss: 4.5 * GiB });
+  assert.strictEqual(top, "Box at its memory cap: slowed down, not hung. Biggest: " + FSI + rlo + PDI + " 4.5 GB");
+  assert.ok(top.endsWith(PDI + " 4.5 GB"), "the size text sits outside the isolates");
+  assert.strictEqual(top.split(FSI).length, 2);
+  assert.strictEqual(top.split(PDI).length, 2);
+  const rows = procRowsModel({ procs: [prow({ comm: rlo }), prow({ comm: emoji })] });
+  assert.strictEqual(rows[0].name, FSI + rlo + PDI);
+  assert.strictEqual(rows[1].name, FSI + emoji + PDI);
+  assert.strictEqual(rows[0].mem, "342 MB", "the other cells are not wrapped");
+  assert.strictEqual(procRowsModel({ procs: [prow({ comm: undefined })] })[0].name, "", "no name: no empty isolate");
 });

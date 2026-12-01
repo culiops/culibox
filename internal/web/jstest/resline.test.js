@@ -4,6 +4,8 @@
 // document.hidden, the visibilitychange listener, lastSessions and isNestedShell are the test's own.
 const test = require("node:test");
 const assert = require("node:assert");
+const FSI = "\u2068"; // process names are isolated from the text around them
+const PDI = "\u2069";
 const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
@@ -156,7 +158,7 @@ test("resRowEls: a box at its cap adds the warning under the line, with the bigg
   assert.strictEqual(cap.getAttribute("role"), "status");
   assert.strictEqual(cap.children[0].getAttribute("data-icon"), "triangle-alert");
   assert.strictEqual(cap.children[1].tag, "span");
-  assert.strictEqual(cap.textContent, "Box at its memory cap: slowed down, not hung. Biggest: chromium 4.5 GB");
+  assert.strictEqual(cap.textContent, "Box at its memory cap: slowed down, not hung. Biggest: " + FSI + "chromium" + PDI + " 4.5 GB");
 });
 
 test("resRowEls: an OOM line, highlighted when it rose since the last sample", async () => {
@@ -177,7 +179,7 @@ test("resRowEls: a process name that is markup stays text (Review Focus 1)", asy
   const holder = doc.createElement("div");
   holder.append(...box.resRowEls({ id: "sh-1" }));
   assert.strictEqual(holder.querySelector("img"), null);
-  assert.strictEqual(holder.querySelector(".hl-cap").textContent, "Box at its memory cap: slowed down, not hung. Biggest: " + evil + " 4.5 GB");
+  assert.strictEqual(holder.querySelector(".hl-cap").textContent, "Box at its memory cap: slowed down, not hung. Biggest: " + FSI + evil + PDI + " 4.5 GB");
 });
 
 test("resRowEls: nothing for a nested shell, an exited session, an unknown session, or before the first answer", async () => {
@@ -243,7 +245,7 @@ test("in place: a numbers-only answer rewrites the painted line, cap and OOM tex
   assert.strictEqual(line.querySelector(".hl-res-t").textContent, "1.3 / 5.7 GB · 80 % of 2 CPUs");
   assert.strictEqual(line.getAttribute("aria-label"), "1.3 / 5.7 GB · 80 % of 2 CPUs. Show processes");
   assert.match(line.title, /^The box's memory against its cap/);
-  assert.strictEqual(caps[0].textContent, "Box at its memory cap: slowed down, not hung. Biggest: chromium 4.7 GB");
+  assert.strictEqual(caps[0].textContent, "Box at its memory cap: slowed down, not hung. Biggest: " + FSI + "chromium" + PDI + " 4.7 GB");
   assert.strictEqual(caps[1].textContent, "2 processes in this box were killed for memory since it started");
   paintList(p, ["sh-1", "sh-2"]);
   assert.strictEqual(sessions.children[0], li, "the list's next paint keeps the row");

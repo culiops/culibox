@@ -4,6 +4,8 @@
 // answer). api, the timers, document.hidden, its listeners, lastSessions and the layout boxes are the test's own.
 const test = require("node:test");
 const assert = require("node:assert");
+const FSI = "\u2068"; // process names are isolated from the text around them
+const PDI = "\u2069";
 const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
@@ -179,14 +181,14 @@ test("the line opens one dialog beside the sidebar: head, table, note, the line 
   const trs = wrap.querySelectorAll("tbody tr");
   assert.strictEqual(trs.length, 3);
   const cells = (tr) => tr.children.map((td) => td.textContent);
-  assert.deepStrictEqual(cells(trs[0]), ["abduco", "4182", "sleeping", "2 MB", "0 %", "3 h"]);
+  assert.deepStrictEqual(cells(trs[0]), [FSI + "abduco" + PDI, "4182", "sleeping", "2 MB", "0 %", "3 h"]);
   assert.deepStrictEqual(trs[0].children.map((td) => td.className), ["hl-dn", "hl-dpid", "hl-dst", "", "", "hl-dage"]);
-  assert.deepStrictEqual(cells(trs[1]), ["└ claude", "4183", "sleeping", "342 MB", "6 %", "3 h"]);
+  assert.deepStrictEqual(cells(trs[1]), ["└ " + FSI + "claude" + PDI, "4183", "sleeping", "342 MB", "6 %", "3 h"]);
   assert.strictEqual(trs[1].querySelector(".hl-tr").textContent, "└ ");
   assert.strictEqual(trs[1].querySelector(".hl-tr").style.paddingLeft, "0px");
   assert.strictEqual(trs[2].querySelector(".hl-tr").style.paddingLeft, "30px");
   assert.strictEqual(trs[0].querySelector(".hl-tr"), null);
-  assert.strictEqual(trs[1].children[0].title, "claude");
+  assert.strictEqual(trs[1].children[0].title, FSI + "claude" + PDI);
   assert.strictEqual(trs[2].className, "is-d");
   assert.strictEqual(trs[2].children[2].textContent, "waiting (D)");
   assert.strictEqual(trs[2].children[2].title, "waiting on disk or memory");
@@ -207,7 +209,7 @@ test("a boxed session at its cap: the box title, all sessions when shared, the c
   const cap = d.querySelector(".hl-dcap");
   assert.strictEqual(cap.getAttribute("role"), "status");
   assert.strictEqual(cap.children[0].getAttribute("data-icon"), "triangle-alert");
-  assert.strictEqual(cap.textContent, "Box at its memory cap: slowed down, not hung. Biggest: chromium 4.5 GB");
+  assert.strictEqual(cap.textContent, "Box at its memory cap: slowed down, not hung. Biggest: " + FSI + "chromium" + PDI + " 4.5 GB");
   p.box.lists["sh-1"] = Object.assign({}, BOX_LIST, { shared: false });
   p.tick();
   await flush();
@@ -224,8 +226,8 @@ test("every cell is text: a process name that is markup appears literally (Revie
   assert.strictEqual(d.querySelector("b"), null);
   assert.strictEqual(d.querySelector("img"), null);
   assert.strictEqual(d.querySelector("i"), null);
-  assert.strictEqual(d.querySelector("td.hl-dn").textContent, "└ " + evil);
-  assert.strictEqual(d.querySelector("td.hl-dn").title, evil);
+  assert.strictEqual(d.querySelector("td.hl-dn").textContent, "└ " + FSI + evil + PDI);
+  assert.strictEqual(d.querySelector("td.hl-dn").title, FSI + evil + PDI);
   assert.strictEqual(d.querySelector(".hl-pop-sess").textContent, "<i>name</i>");
   assert.doesNotMatch(read("procpanel.js"), /innerHTML|insertAdjacentHTML|outerHTML/);
 });
@@ -464,4 +466,10 @@ test("wiring: a script tag before app.js; the line's click opens the panel", () 
   const css = read("desktop.css");
   assert.match(css, /#hl-pop \{ position: fixed;/);
   assert.doesNotMatch(css, /#dock-procs/, "the dock rules are not ported");
+});
+
+test("the name cell isolates its text for bidi (Review Focus 1): CSS unicode-bidi: isolate on .hl-dn", () => {
+  const css = fs.readFileSync(path.join(__dirname, "..", "static", "desktop.css"), "utf8");
+  const rule = css.split("\n").find((l) => l.includes("#hl-pop td.hl-dn {"));
+  assert.ok(rule && /unicode-bidi:\s*isolate/.test(rule), "rule: " + rule);
 });
