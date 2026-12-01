@@ -1041,6 +1041,8 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 	if layer != nil {
 		api.VMState = layer.vmStateAnswer
 	}
+	// The health page's service (#256); its VM question shares /api/vm-state's cache.
+	api.Health = newHealthService(cfg, dataDir, home, version, layer, pm, api.VMStateCached)
 	// The file tree's git badges and diffs; nil without the box layer.
 	srv.Git = gitViewFor(layer, os.Getuid(), os.Getgid())
 	sweepGitLeftovers(srv.Git)
