@@ -161,7 +161,7 @@ context and never edits `~/.ssh/config`.
 
 `box setup` runs once: it creates the VM, pulls the release's published image into it (or builds natively when the pull fails, with a source build, or when `box_image` is `culiops/culibox:base`) and checks containment. `doctor` then shows the "boxed tier", "box image" and "containment" lines.
 
-- `box setup` also cleans up the VM's Docker: it removes old box images a registry can supply again and the image it replaced (an instance pinned to that image's dated tag from a config `box setup` cannot see needs `box setup -rebuild` and its `box_image` updated to the new dated tag), and lists the other unused local builds with their sizes. `box setup -prune-local` removes ALL the listed ones, `-no-prune` keeps everything. The `docker image rm` lines it prints carry the VM's `--host` and `--config`, quoted for the shell, because the plain `docker` CLI on the Mac is not the VM's. Each data folder has its own VM (in `<data folder>/vm`), but every config that uses that data folder runs its boxes there, a `-config` file without `data_dir` included, and `box setup` reads only the configs in the places [INSTALL](INSTALL.md#from-source-manual) names, which is why it never removes a local build on its own.
+- `box setup` also cleans up the VM's Docker: it removes old box images a registry can supply again and the image it replaced (an instance pinned to that image's dated tag from a config `box setup` cannot see needs `box setup -rebuild` and its `box_image` updated to the new dated tag), and lists the other unused local builds with their sizes. `box setup -prune-local` removes ALL the listed ones, `-no-prune` keeps everything. The `docker image rm` lines it prints carry the VM's `--host` and `--config`, quoted for the shell, because the plain `docker` CLI on the Mac is not the VM's. Each data folder has its own VM (in `<data folder>/vm`). Every config that uses that data folder runs its boxes in that VM, including a `-config` file without `data_dir`. `box setup` reads only the configs in the places [INSTALL](INSTALL.md#from-source-manual) names, so it never removes a local build on its own.
 - The VM starts on the first boxed spawn (expect 20–30 s) and keeps running.
   `culibox box stop` frees its memory (default all your Mac's cores and half
   its RAM in whole GiB, at least 4 GiB; `box_vm_cpus`, `box_vm_memory_gib` in
@@ -784,7 +784,7 @@ It exits with status 44 and says the item is not found when there is none.
 
     [ -n "$R" ] && rm -rf -- "/tmp/agent-box-$(id -u)-$(printf %s "$R" | shasum -a 256 | cut -c1-8)"
 
-**6. Delete the data folder, the data root, the link and the config.** `R` or `ROOT` can be a link: a legacy `~/.local/share/agent-box` that leads to another folder, or a `CULIBOX_HOME`, `AGENT_BOX_HOME` or `data_dir` that is a link. CuliBox uses such a link as spelled, and `rm -rf` on a link removes only the link, leaving the store, the account tokens, `backups/`, `audit.db` and the VM's `vm/` behind. So first find the real folders, in two new variables. `R` and `ROOT` stay as they are, because the socket folder in step 5 is named by `R` as spelled:
+**6. Delete the data folder, the data root, the link and the config.** `R` or `ROOT` can be a link: a legacy `~/.local/share/agent-box` that leads to another folder, or a `CULIBOX_HOME`, `AGENT_BOX_HOME` or `data_dir` that is a link. CuliBox uses such a link as spelled, and `rm -rf` on a link removes only the link, leaving the store, the account tokens, `backups/`, `audit.db` and the VM's `vm/` behind. So first find the real folders, in two new variables. `R` and `ROOT` stay as they are: the blocks below use them to remove the link itself.
 
     RP="$(cd -P -- "${R:?}" >/dev/null && pwd -P)"
     ROOTP="$(cd -P -- "${ROOT:?}" >/dev/null && pwd -P)"
@@ -797,16 +797,17 @@ The next block deletes `RP`, which holds the box VM in `vm` and its docker confi
     rm -rf -- "${RP:?}"
     [ -L "${R:?}" ] && rm -- "${R:?}"
 
-Then the data root, **only when `ROOTP` is a different folder from `RP`** (a `data_dir` instance). When they are the same folder, skip these commands: the first block already deleted it, or, with a VM of your own, you kept it on purpose:
+Then the data root, **only when `ROOTP` is a different folder from `RP`** (a `data_dir` instance). With a VM of your own, also skip these commands when `RP` is inside `ROOTP`, and delete the other entries of `ROOTP` by hand. When the two are the same folder, skip these commands: the first block already deleted it, or, with a VM of your own, you kept it on purpose:
 
     rm -rf -- "${ROOTP:?}"
     [ -L "${ROOT:?}" ] && rm -- "${ROOT:?}"
 
 If `rm` stops with permission errors (a box's Go module cache is read-only), make what you are deleting writable and run the `rm` again. If you kept a VM of your own, never run `chmod` on `$RP` itself, which would change your `vm/` too: run `chmod -R u+w --` on each entry of `$RP` that you are deleting. Otherwise run `chmod -R u+w -- "${RP:?}"` (and the same for `"${ROOTP:?}"`).
 
-Only for the **default instance**, the link a move left and the `~/.config` config. The link goes with `rm` alone, no `-r` and no trailing slash. Use an absolute `XDG_CONFIG_HOME` as CuliBox does, and `$HOME/.config` otherwise:
+Only for the **default instance**, the links a move or an older setup left and the `~/.config` config. A link goes with `rm` alone, no `-r` and no trailing slash. The second line removes `~/.local/share/culibox` only when it is a link that now leads nowhere (it led to the folder you just deleted); left behind, it would make `culibox init` fail. If you kept a VM of your own and `R` is the `agent-box` link, skip the first line: that link still leads to your VM's folder. Use an absolute `XDG_CONFIG_HOME` as CuliBox does, and `$HOME/.config` otherwise:
 
     [ -L "$HOME/.local/share/agent-box" ] && rm -- "$HOME/.local/share/agent-box"
+    [ -L "$HOME/.local/share/culibox" ] && [ ! -e "$HOME/.local/share/culibox" ] && rm -- "$HOME/.local/share/culibox"
     case "$XDG_CONFIG_HOME" in /*) XDG="$XDG_CONFIG_HOME" ;; *) XDG="$HOME/.config" ;; esac
     rm -f -- "${XDG:?}/culibox/config.json" "${XDG:?}/agent-box/config.json"
     rmdir "${XDG:?}/culibox" "${XDG:?}/agent-box" 2>/dev/null

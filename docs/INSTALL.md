@@ -297,7 +297,7 @@ Both should print nothing for your instance. A `culibox` line is a CuliBox still
     U="$(systemctl --user show -p FragmentPath --value culibox-serve.service)"
     ls -l -- "${U:?}"
 
-Then:
+If `U` comes out empty (systemd never loaded the unit, or your user manager cannot be reached), the file is `culibox-serve.service` in `~/.config/systemd/user/` or in `$XDG_CONFIG_HOME/systemd/user/`: set `U` to its full path. Then:
 
     systemctl --user disable --now culibox-serve.service
     rm -- "${U:?}"
@@ -350,9 +350,10 @@ Remove one line at a time, naming it as `repository:tag`, and only a line whose 
 
 If `rm` stops with permission errors (a box's Go module cache is read-only), run `chmod -R u+w -- "${RP:?}"` (and the same for `"${ROOTP:?}"`) and the `rm` again.
 
-Only for the **default instance**, the link a move left and the `~/.config` config. The link goes with `rm` alone, no `-r` and no trailing slash. Use an absolute `XDG_CONFIG_HOME` as CuliBox does, and `$HOME/.config` otherwise:
+Only for the **default instance**, the links a move or an older setup left and the `~/.config` config. A link goes with `rm` alone, no `-r` and no trailing slash. The second line removes `~/.local/share/culibox` only when it is a link that now leads nowhere (it led to the folder you just deleted); left behind, it would make `culibox init` fail. Use an absolute `XDG_CONFIG_HOME` as CuliBox does, and `$HOME/.config` otherwise:
 
     [ -L "$HOME/.local/share/agent-box" ] && rm -- "$HOME/.local/share/agent-box"
+    [ -L "$HOME/.local/share/culibox" ] && [ ! -e "$HOME/.local/share/culibox" ] && rm -- "$HOME/.local/share/culibox"
     case "$XDG_CONFIG_HOME" in /*) XDG="$XDG_CONFIG_HOME" ;; *) XDG="$HOME/.config" ;; esac
     rm -f -- "${XDG:?}/culibox/config.json" "${XDG:?}/agent-box/config.json"
     rmdir "${XDG:?}/culibox" "${XDG:?}/agent-box" 2>/dev/null
