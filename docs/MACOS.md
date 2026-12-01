@@ -185,13 +185,15 @@ context and never edits `~/.ssh/config`.
   colima 0.8.1 through 0.10.1 add their own cache folder to the VM, which the
   box VM folder check refuses, so every boxed spawn would be refused. `init`
   offers `brew upgrade colima`; `doctor` and `box setup` refuse an older one.
-- After `brew upgrade colima`, run `culibox box setup -recreate` if the VM was
-  set up with the older colima. colima 0.10.3 with lima 2.3.0 refused to start
-  a VM made by colima 0.8.1: it asked lima to shrink the VM's 100 GiB disk
-  ("disk shrinking is not supported"; measured on a Mac, 2026-11-25 and
-  2026-11-30). CuliBox now reads the disk's size from the VM before each start
-  and passes it to colima, so such a VM starts at its old size. If a start
-  still fails with that error, CuliBox names it and the way out,
+- After `brew upgrade colima`, the box VM the older colima set up keeps its
+  disk size. colima 0.10.3 with lima 2.3.0 refused to start a VM made by
+  colima 0.8.1: it asked lima to shrink the VM's 100 GiB disk ("disk shrinking
+  is not supported"; measured on a Mac, 2026-11-25 and 2026-11-30). CuliBox now
+  reads the disk's size from the VM before each start and passes it to colima,
+  so the next start (a boxed spawn or `culibox box setup`) brings the VM up at
+  its old size. Then run `culibox doctor`: if it says the box VM still has the
+  cache folder an older colima added, run `culibox box setup -recreate`. If a
+  start still fails with the disk error, CuliBox names it and the way out,
   `culibox box setup -recreate -force` (the VM cannot start, so no box can run
   in it).
 - Not yet tested: company VPN/split-DNS from inside a box.
