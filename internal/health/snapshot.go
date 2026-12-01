@@ -46,6 +46,21 @@ type Snapshot struct {
 	Server    *Server   `json:"server,omitempty"`
 	Children  *Children `json:"children,omitempty"`
 	Boxes     []Box     `json:"boxes,omitempty"`
+	VM        *VM       `json:"vm,omitempty"`
+}
+
+// VM is the box VM's memory and docker-root disk, from inside it (macOS only).
+// MemConfigured is what the VM was given (box_vm_memory_gib); MemUsed is
+// MemTotal - MemAvailable inside the VM. Unavailable: none of the measured
+// numbers; DiskUnavailable: no disk numbers.
+type VM struct {
+	At              time.Time `json:"at"`
+	MemConfigured   int64     `json:"mem_configured"`
+	MemUsed         int64     `json:"mem_used"`
+	DiskTotal       int64     `json:"disk_total"`
+	DiskFree        int64     `json:"disk_free"`
+	DiskUnavailable string    `json:"disk_unavailable,omitempty"`
+	Unavailable     string    `json:"unavailable,omitempty"`
 }
 
 // DiskReport is the free-space part of a Snapshot (GET /api/health/disk).

@@ -96,6 +96,8 @@ func TestSnapshotStringFieldsAllowlisted(t *testing.T) {
 		"Box.CPUOf":                 "enum cap|cores",
 		"Box.PSIUnavailable":        "fixed reason text",
 		"Box.Unavailable":           "fixed reason text",
+		"VM.DiskUnavailable":        "fixed reason text",
+		"VM.Unavailable":            "fixed reason text",
 	}
 	banned := []string{"Path", "Dir", "File", "Args", "Cmd", "Env", "Title",
 		"Workspace", "Repo", "Profile", "Account", "Comm"}

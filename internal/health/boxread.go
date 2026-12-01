@@ -99,11 +99,15 @@ type BoxRead struct {
 	Unavailable string
 }
 
-// VMRead is the box VM's own numbers (macOS); nil on Linux.
+// VMRead is the box VM's own numbers (macOS); nil on Linux. MemConfigured is
+// the VM's configured memory (box_vm_memory_gib); DiskUnavailable is why the
+// docker-root disk numbers are absent while the rest are there.
 type VMRead struct {
 	Cores                  int
 	MemTotal, MemAvailable int64
 	DiskTotal, DiskFree    int64
+	MemConfigured          int64
+	DiskUnavailable        string
 	Unavailable            string
 }
 
