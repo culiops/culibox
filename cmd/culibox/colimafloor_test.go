@@ -73,6 +73,35 @@ func TestApplyErrorTextNamesTheColimaFailures(t *testing.T) {
 	}
 }
 
+// Every failure whose sentence names a recreate offers exactly that command
+// on the card's terminal line (#368). The cache-folder sentence names the
+// colima upgrade first and the recreate last; the recreate is the CuliBox
+// command. A failure that names no command keeps the card's own line.
+func TestApplyErrorCommandIsTheOneItsSentenceNames(t *testing.T) {
+	raw := errors.New(`level=fatal msg="raw colima"`)
+	for name, c := range map[string]struct {
+		step string
+		err  error
+		want string
+	}{
+		"disk shrink":     {"start", fmt.Errorf("starting the box VM: %w: %w", raw, boxvm.ErrVMDiskShrink), "culibox box setup -recreate -force"},
+		"other drift":     {"stop", boxvm.ErrNeedsRecreate, "culibox box setup -recreate"},
+		"cache folder":    {"check", fmt.Errorf("%w (x): %w", boxvm.ErrMountsMismatch, boxvm.ErrColimaCacheMount), "culibox box setup -recreate"},
+		"start failed":    {"start", fmt.Errorf("starting the box VM: %w", raw), ""},
+		"mounts differ":   {"check", fmt.Errorf("%w: x", boxvm.ErrMountsMismatch), ""},
+		"start timed out": {"start", boxvm.ErrStartTimeout, ""},
+	} {
+		got := applyErrorCommand(c.err)
+		if got != c.want {
+			t.Errorf("%s: command %q, want %q", name, got, c.want)
+			continue
+		}
+		if text := applyErrorText(c.step, c.err); got != "" && !strings.Contains(text, "`"+got+"`") {
+			t.Errorf("%s: the sentence %q does not name %q", name, text, got)
+		}
+	}
+}
+
 // The failed card's terminal line is the command its sentence names: the
 // disk-shrink sentence says to recreate, so the card must not offer
 // `box share apply`, which fails the same way (#368). Any other failure keeps

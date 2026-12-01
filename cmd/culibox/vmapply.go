@@ -289,11 +289,15 @@ func applyErrorText(step string, err error) string {
 
 // applyErrorCommand is the terminal command the failed card offers when the
 // sentence names one other than the card's `culibox box share apply`, else "".
-// A disk-shrink start fails the same way on every apply, so the card offers
-// the recreate its sentence names (#368).
+// Each of these fails the same way on every apply, so the card offers the
+// recreate its sentence names (#368). The cache-folder sentence names the
+// colima upgrade first; the recreate is its CuliBox step.
 func applyErrorCommand(err error) string {
-	if errors.Is(err, boxvm.ErrVMDiskShrink) {
+	switch {
+	case errors.Is(err, boxvm.ErrVMDiskShrink):
 		return "culibox box setup -recreate -force"
+	case errors.Is(err, boxvm.ErrNeedsRecreate), errors.Is(err, boxvm.ErrColimaCacheMount):
+		return "culibox box setup -recreate"
 	}
 	return ""
 }
