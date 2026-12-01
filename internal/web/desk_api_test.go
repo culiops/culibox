@@ -626,3 +626,36 @@ func TestDeskRoutesAndMeta(t *testing.T) {
 		t.Fatalf("meta = %v", m)
 	}
 }
+
+// Desk Ours at A, then an explicit absent folder B: refused by the first check,
+// before the VM is asked and before any audit row, busy VM or idle.
+func TestDeskCreateElsewhereWhileOursIsRefusedBeforeTheVMAndTheAudit(t *testing.T) {
+	f := newDeskFix(t)
+	if w := f.create(""); w.Code != 200 {
+		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+	rows := len(f.rec.actions())
+	adds := len(f.roots.adds)
+	b := filepath.Join(f.home, "second")
+	for name, vm := range map[string]*deskVM{
+		"busy": {needs: true, boxes: []string{"ab-box-1"}},
+		"idle": {needs: true},
+	} {
+		f.srv.DeskVM = vm
+		w := f.create(`{"path":"` + b + `"}`)
+		m := decodeMap(t, w)
+		want := "Desk already exists at " + f.path() + ". CuliBox keeps one Desk, so it will not make another at " + b + ". Move " + f.path() + " away first if you want Desk elsewhere."
+		if w.Code != 409 || m["code"] != "desk_invalid" || m["error"] != want {
+			t.Fatalf("%s: %d %v", name, w.Code, m)
+		}
+		if len(vm.calls) != 0 {
+			t.Fatalf("%s: the VM was asked: %v", name, vm.calls)
+		}
+		if got := len(f.rec.actions()); got != rows || len(f.roots.adds) != adds {
+			t.Fatalf("%s: audit rows %d (was %d), root adds %d (was %d)", name, got, rows, len(f.roots.adds), adds)
+		}
+		if _, err := os.Stat(b); !os.IsNotExist(err) {
+			t.Fatalf("%s: second folder made (%v)", name, err)
+		}
+	}
+}

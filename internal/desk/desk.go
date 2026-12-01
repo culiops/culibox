@@ -140,11 +140,15 @@ func (d *Desk) State() State {
 	return in.state()
 }
 
-// Inspect is State for any path: it runs the path checks and looks at the
-// folder, takes no lock and writes nothing. A relative or otherwise unusable
+// Inspect is State for any path: it runs the path checks, applies the
+// one-Desk rule (Invalid when Desk is Ours at another recorded path) and looks
+// at the folder, takes no lock and writes nothing. A relative or otherwise unusable
 // path is Invalid with the reason; a folder that is not Desk's is Foreign. The
 // create route uses it to refuse before it audits or touches the VM.
 func (d *Desk) Inspect(path string) State {
+	if _, err := d.ownedElsewhere(path); err != nil {
+		return State{Kind: Invalid, Path: path, Reason: err.Error()}
+	}
 	in := d.inspect(path)
 	defer in.close()
 	return in.state()
@@ -202,13 +206,8 @@ func (d *Desk) Create(path string) (State, error) {
 	}
 	defer unlock()
 	if explicit {
-		if f, _, lerr := Load(d.opts.DataDir); lerr == nil && f.ID != "" && f.Path != "" && f.Path != path {
-			rec := d.inspect(f.Path)
-			ours := rec.kind == Ours
-			rec.close()
-			if ours {
-				return rec.state(), invalidf("Desk already exists at %s. CuliBox keeps one Desk, so it will not make another at %s. Move %s away first if you want Desk elsewhere.", f.Path, path, f.Path)
-			}
+		if rec, err := d.ownedElsewhere(path); err != nil {
+			return rec, err
 		}
 	}
 	in := d.inspect(path)
@@ -224,6 +223,23 @@ func (d *Desk) Create(path string) (State, error) {
 		return st, err
 	}
 	return in.state(), in.err()
+}
+
+// ownedElsewhere is the one-Desk rule: when desk.json records a Desk that is
+// Ours at a path other than path, it returns that Desk's state and the refusal
+// (ErrInvalid, a full sentence); else zero and nil. Create enforces it under the
+// lock; Inspect applies it without one, so the route refuses early.
+func (d *Desk) ownedElsewhere(path string) (State, error) {
+	f, _, err := Load(d.opts.DataDir)
+	if err != nil || f.ID == "" || f.Path == "" || f.Path == path {
+		return State{}, nil
+	}
+	rec := d.inspect(f.Path)
+	defer rec.close()
+	if rec.kind != Ours {
+		return State{}, nil
+	}
+	return rec.state(), invalidf("Desk already exists at %s. CuliBox keeps one Desk, so it will not make another at %s. Move %s away first if you want Desk elsewhere.", f.Path, path, f.Path)
 }
 
 // Repair writes a new marker for a Desk that desk.json records at this path

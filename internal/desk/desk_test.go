@@ -692,3 +692,23 @@ func TestInspectLooksAtAnyPathWithoutWriting(t *testing.T) {
 		t.Fatalf("under lock: %+v", st)
 	}
 }
+
+func TestInspectAppliesTheOneDeskRule(t *testing.T) {
+	f := newFixture(t, true)
+	if _, err := f.d.Create(""); err != nil {
+		t.Fatal(err)
+	}
+	other := filepath.Join(f.home, "second")
+	st := f.d.Inspect(other)
+	if st.Kind != Invalid || !strings.Contains(st.Reason, "Desk already exists at "+f.desk()) {
+		t.Fatalf("Inspect(other) = %+v", st)
+	}
+	// Create keeps the same rule as the locked authority, with the same text.
+	if _, err := f.d.Create(other); err == nil || err.Error() != st.Reason {
+		t.Fatalf("Create(other) err = %v, want %q", err, st.Reason)
+	}
+	// Desk's own path is not "elsewhere".
+	if got := f.d.Inspect(f.desk()); got.Kind != Ours {
+		t.Fatalf("Inspect(own) = %+v", got)
+	}
+}
