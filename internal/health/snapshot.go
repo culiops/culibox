@@ -45,6 +45,7 @@ type Snapshot struct {
 	Storage   *Storage  `json:"storage,omitempty"`
 	Server    *Server   `json:"server,omitempty"`
 	Children  *Children `json:"children,omitempty"`
+	Boxes     []Box     `json:"boxes,omitempty"`
 }
 
 // DiskReport is the free-space part of a Snapshot (GET /api/health/disk).

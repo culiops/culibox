@@ -92,6 +92,10 @@ func TestSnapshotStringFieldsAllowlisted(t *testing.T) {
 		"Children.Method":           "enum",
 		"Children.ByKind":           "map key is the kind enum",
 		"Children.Unavailable":      "fixed reason text",
+		"Box.Name":                  "box hash name ab-box-<hex>",
+		"Box.CPUOf":                 "enum cap|cores",
+		"Box.PSIUnavailable":        "fixed reason text",
+		"Box.Unavailable":           "fixed reason text",
 	}
 	banned := []string{"Path", "Dir", "File", "Args", "Cmd", "Env", "Title",
 		"Workspace", "Repo", "Profile", "Account", "Comm"}
