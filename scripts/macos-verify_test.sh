@@ -234,11 +234,11 @@ test)
         printf '=== RUN   TestA1\n--- PASS: TestA1 (0.00s)\nPASS\nok  \tfixture/a\t0.01s\n'
       fi
       case $STUB_GO_HANG_AMD64 in
-      panic) printf 'panic: test timed out after 10m0s\nFAIL\tfixture/c\t600.004s\n' ;;
+      panic) printf 'panic: test timed out after 30m0s\nFAIL\tfixture/c\t1800.004s\n' ;;
       many)
-        for p in c e f g h i; do printf '*** Test killed with quit: ran too long (11m0s).\nFAIL\tfixture/%s\t660.012s\n' "$p"; done
+        for p in c e f g h i; do printf '*** Test killed with quit: ran too long (31m0s).\nFAIL\tfixture/%s\t1860.012s\n' "$p"; done
         ;;
-      *) printf '*** Test killed with quit: ran too long (11m0s).\nFAIL\tfixture/c\t660.012s\n' ;;
+      *) printf '*** Test killed with quit: ran too long (31m0s).\nFAIL\tfixture/c\t1860.012s\n' ;;
       esac
       [ "$STUB_GO_HANG_AMD64" = short ] && exit 1
       [ "$STUB_GO_HANG_AMD64" = build ] && printf 'FAIL\tfixture/d [build failed]\n'
@@ -248,7 +248,7 @@ test)
     *" fixture/"?" ")
       echo "RETRY $*" >>"$STUB_OUT/retry.log"
       if [ "${STUB_GO_RETRY:-}" = fail ]; then
-        printf 'panic: test timed out after 10m0s\nFAIL\tfixture/c\t600.004s\nFAIL\n'
+        printf 'panic: test timed out after 30m0s\nFAIL\tfixture/c\t1800.004s\nFAIL\n'
         exit 1
       fi
       printf '=== RUN   TestC1\n--- PASS: TestC1 (0.00s)\nPASS\nok  \tfixture/c\t2.01s\n'
