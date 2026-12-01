@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 
 	"github.com/culiops/culibox"
+	"github.com/culiops/culibox/internal/box"
 	"github.com/culiops/culibox/internal/config"
 	"github.com/culiops/culibox/internal/desk"
 	"github.com/culiops/culibox/internal/session"
@@ -22,6 +23,16 @@ type deskSpawnGate interface{ SetDesk(session.DeskPrep) }
 func wireDesk(d *desk.Desk, gate deskSpawnGate, version, commit string) {
 	d.SetGuides(culibox.Guides(), version, commit)
 	gate.SetDesk(d)
+}
+
+// newInitDesk is the Desk `culibox init` creates on a fresh install: the same
+// options as serve's, with the embedded guides set (as serve's wireDesk does),
+// so a Desk made by init has guides/ and not an empty one.
+func newInitDesk(home, dataDir string, kind config.RootKind, explicitConfig bool, protected []box.ProtectedDir, version, commit string) *desk.Desk {
+	d := desk.New(desk.Options{Home: home, DataDir: dataDir,
+		DefaultInstance: desk.IsDefaultInstance(kind, explicitConfig), Protected: protected})
+	d.SetGuides(culibox.Guides(), version, commit)
+	return d
 }
 
 // deskClaudeAgent is the config agent Desk takes its bin from: the entry

@@ -511,7 +511,7 @@ func boxStep(goos, in string, f *boxFake) (bool, string) {
 	d := (&fakeInit{}).deps(goos)
 	f.apply(&d)
 	var out bytes.Buffer
-	ok := initBoxStep(newTestUI(in, &out), config.Config{}, nil, "/data", "/w/proj", d)
+	ok := initBoxStep(newTestUI(in, &out), config.Config{}, nil, "/data", "/w/proj", nil, d)
 	return ok, out.String()
 }
 
@@ -662,7 +662,7 @@ func TestBoxStepRerunWithListedButPendingFolderOffersApply(t *testing.T) {
 	f.apply(&d)
 	f.applied = false // listed, VM does not have it
 	var out bytes.Buffer
-	ok := initBoxStep(newTestUI("\n\n", &out), config.Config{}, nil, "/data", "/w/proj", d)
+	ok := initBoxStep(newTestUI("\n\n", &out), config.Config{}, nil, "/data", "/w/proj", nil, d)
 	if !ok || calls(f) != "share /w/proj,state,copy /h/box-clones,apply,state" || !strings.Contains(out.String(), "  done") {
 		t.Fatalf("ok=%v calls=%v out=%s", ok, f.calls, out.String())
 	}
@@ -676,7 +676,7 @@ func TestBoxStepFreshVMStopsWhenShareStaysPending(t *testing.T) {
 	f.apply(&d)
 	d.shareState = func(config.Config, []string, string, string) (string, error) { return "pending", nil }
 	var out bytes.Buffer
-	ok := initBoxStep(newTestUI("", &out), config.Config{}, nil, "/data", "/w/proj", d)
+	ok := initBoxStep(newTestUI("", &out), config.Config{}, nil, "/data", "/w/proj", nil, d)
 	s := out.String()
 	if ok || !strings.Contains(s, "stopped:") || !strings.Contains(s, "culibox box share apply") || strings.Contains(s, "  done") {
 		t.Fatalf("ok=%v out=%s", ok, s)
@@ -1203,7 +1203,13 @@ func TestInitRerunConfiguredMachine(t *testing.T) {
 	if !doctorRan || !strings.Contains(s, "PASS boxed claude token: fake") || !strings.Contains(s, "/login#token=") {
 		t.Errorf("step 8 must run doctor and print the URL:\n%s", s)
 	}
+	if _, err := os.Lstat(filepath.Join(home, "culibox")); err == nil {
+		t.Error("an existing config must not get a Desk from init")
+	}
 	for _, c := range bf.calls {
+		if strings.Contains(c, "culibox") {
+			t.Errorf("no Desk share on an existing config: %v", bf.calls)
+		}
 		if c == "setup" || len(f.runs) != 0 {
 			t.Fatalf("nothing may run: calls=%v runs=%v", bf.calls, f.runs)
 		}
@@ -1288,7 +1294,7 @@ func TestBoxStepLinuxLockedStoreWithTokenIsReady(t *testing.T) {
 	setupRan := false
 	d.boxSetup = func(config.Config, []string, io.Writer) int { setupRan = true; return 0 }
 	var out bytes.Buffer
-	ok := initBoxStep(newTestUI("\n", &out), config.Config{}, nil, f.dataDir, "/w/proj", d)
+	ok := initBoxStep(newTestUI("\n", &out), config.Config{}, nil, f.dataDir, "/w/proj", nil, d)
 	s := out.String()
 	if !ok || setupRan || !strings.Contains(s, "Run box setup again? [y/N]") || !strings.Contains(s, "already done:") {
 		t.Fatalf("ok=%v setupRan=%v out=%s", ok, setupRan, s)

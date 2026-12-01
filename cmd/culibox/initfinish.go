@@ -239,7 +239,7 @@ func indentLines(s, prefix string) string {
 // Either way init reads back whether the VM has the workspace and stops unless
 // it does. A box that is already ready is "already done" unless the user asks
 // for setup again.
-func initBoxStep(u *initUI, cfg config.Config, cfgFiles []string, dataDir, workspace string, d initDeps) bool {
+func initBoxStep(u *initUI, cfg config.Config, cfgFiles []string, dataDir, workspace string, extra []string, d initDeps) bool {
 	u.begin("box setup")
 	darwin := d.goos == "darwin"
 	runSetup := true
@@ -265,16 +265,28 @@ func initBoxStep(u *initUI, cfg config.Config, cfgFiles []string, dataDir, works
 	// copied: the copy folder joined a start or restart of this step (see initCopyParent).
 	copied := false
 	readState := func() (string, bool) {
-		state, err := d.shareState(cfg, cfgFiles, dataDir, workspace)
-		if err != nil {
-			u.stopped(fmt.Sprintf("the box VM's folder state could not be read (%v); run `culibox box share list`, then culibox init again", err))
-			return "", false
+		// The state of the workspace and of every extra folder (Desk): the
+		// first one that is not applied, so a restart is asked for when any
+		// of them is missing from the VM.
+		state := ""
+		for _, f := range append([]string{workspace}, extra...) {
+			st, err := d.shareState(cfg, cfgFiles, dataDir, f)
+			if err != nil {
+				u.stopped(fmt.Sprintf("the box VM's folder state could not be read (%v); run `culibox box share list`, then culibox init again", err))
+				return "", false
+			}
+			if state == "" || state == "applied" {
+				state = st
+			}
 		}
 		return state, true
 	}
 	if fresh || stoppedVM {
 		var ok bool
 		if covered, ok = initVMFolder(u, cfg, cfgFiles, dataDir, workspace, d, fresh); !ok {
+			return false
+		}
+		if !initVMExtras(u, cfg, cfgFiles, dataDir, workspace, extra, d, fresh) {
 			return false
 		}
 	}
@@ -314,6 +326,9 @@ func initBoxStep(u *initUI, cfg config.Config, cfgFiles []string, dataDir, works
 	if !fresh && !stoppedVM {
 		var ok bool
 		if covered, ok = initVMFolder(u, cfg, cfgFiles, dataDir, workspace, d, false); !ok {
+			return false
+		}
+		if !initVMExtras(u, cfg, cfgFiles, dataDir, workspace, extra, d, false) {
 			return false
 		}
 	}
@@ -410,6 +425,23 @@ func initVMFolder(u *initUI, cfg config.Config, cfgFiles []string, dataDir, work
 		u.say("added %s to the box VM's folders", workspace)
 	}
 	return "", true
+}
+
+// initVMExtras adds the extra folders (Desk, on a fresh install) to the box
+// VM's folder list, in the same step and so the same apply as the workspace: no
+// restart of its own. A folder the list already covers is left alone. It stops
+// like the workspace does when one cannot be added. beforeSetup is as in
+// initVMFolder.
+func initVMExtras(u *initUI, cfg config.Config, cfgFiles []string, dataDir, workspace string, extra []string, d initDeps, beforeSetup bool) bool {
+	for _, f := range extra {
+		if sameFolder(f, workspace) {
+			continue
+		}
+		if _, ok := initVMFolder(u, cfg, cfgFiles, dataDir, f, d, beforeSetup); !ok {
+			return false
+		}
+	}
+	return true
 }
 
 // initCopyParent puts the folder private copies of git repos go in by default
