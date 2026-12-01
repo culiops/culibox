@@ -869,6 +869,10 @@ func TestPrepareStartFailureKeepsColimaOutputOutOfTheError(t *testing.T) {
 	if !errors.Is(err, box.ErrBoxUnavailable) || strings.Contains(err.Error(), "secret-path") || !strings.Contains(err.Error(), "box status") {
 		t.Fatalf("want a plain unavailable error: %v", err)
 	}
+	// The reason may be CuliBox's own (keeping the disk size), not colima's.
+	if !strings.Contains(err.Error(), "CuliBox's log has the reason") {
+		t.Fatalf("the sentence must not say whose reason it is: %v", err)
+	}
 	l, fc, _ = darwinLayer(t, false)
 	fc.startErr = fmt.Errorf("%s: %w", raw, boxvm.ErrVMDiskShrink)
 	err = l.prepare(context.Background())

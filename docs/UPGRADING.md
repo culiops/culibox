@@ -138,7 +138,7 @@ Nothing moves when the version that adds kept box folders first starts. A box th
 - Before a rollback, end the in-place boxed sessions under the newer CuliBox, and afterwards check for guarded files left locked: steps 0 and 5 of [Rolling back](#rolling-back).
 - The Keychain item is not copied. A restore into the same path keeps it valid. See "Restore into the same path" above.
 - Security upgrades that change the box VM: see [macOS](MACOS.md), which says when `box setup -recreate` is needed.
-- CuliBox needs colima 0.10.2 or newer. On an older colima, `doctor` fails the colima row: run `brew upgrade colima`, then `culibox box setup -recreate` (the upgraded colima may not start a VM the older one made; add `-force` when the VM no longer starts). See [macOS](MACOS.md) requirements.
+- CuliBox needs colima 0.10.2 or newer. On an older colima, `doctor` fails the colima row: run `brew upgrade colima`. CuliBox keeps the box VM's disk size, so the next start brings up a VM the older colima made. Then run `culibox doctor`: if it says the box VM still has the cache folder an older colima added, run `culibox box setup -recreate`. Use `culibox box setup -recreate -force` only if the VM cannot start. See [macOS](MACOS.md) requirements.
 
 ## From agent-box
 

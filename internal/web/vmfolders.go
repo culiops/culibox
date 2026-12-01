@@ -49,6 +49,9 @@ type VMApply struct {
 	Steps     []VMApplyStep `json:"steps"`
 	Error     string        `json:"error"`  // short, for the page
 	Detail    string        `json:"detail"` // fixed text: VMApplyDetail
+	// Command is the terminal command a failed job's card offers when Error
+	// names one other than `culibox box share apply` (the card's default).
+	Command string `json:"command,omitempty"`
 	// Raw is the error as it came (OS and colima text, data-dir paths). It is
 	// never sent to a browser; the log and the local CLI have it.
 	Raw string `json:"-"`
