@@ -40,6 +40,8 @@ const (
 	unavailCgroupCPU     = "box CPU not readable"
 	unavailNoPSI         = "kernel without PSI"
 	unavailPSIUnreadable = "memory pressure not readable"
+	// unavailPSINotMeasured: no PSI and no measured reason why.
+	unavailPSINotMeasured = "pressure not measured"
 )
 
 // At-cap thresholds (spec 7.4): memory.current at least 95 % of memory.max,
@@ -91,12 +93,12 @@ func parseCgroup(f cgroupFiles) (cgroupStat, string) {
 		return cgroupStat{}, unavailCgroupMem
 	}
 	st.MemCurrent = v
-	max, present := f["memory.max"]
+	memMax, present := f["memory.max"]
 	if !present {
 		return cgroupStat{}, unavailCgroupMem
 	}
-	if strings.TrimSpace(max) != "max" {
-		v, ok := parseCount(max)
+	if strings.TrimSpace(memMax) != "max" {
+		v, ok := parseCount(memMax)
 		if !ok {
 			return cgroupStat{}, unavailCgroupMem
 		}
@@ -110,7 +112,12 @@ func parseCgroup(f cgroupFiles) (cgroupStat, string) {
 	if !ok {
 		return cgroupStat{}, unavailCgroupMem
 	}
-	st.EventsMax, st.OOMKill = kv["max"], kv["oom_kill"]
+	evMax, hasMax := kv["max"]
+	oom, hasOOM := kv["oom_kill"]
+	if !hasMax || !hasOOM {
+		return cgroupStat{}, unavailCgroupMem
+	}
+	st.EventsMax, st.OOMKill = evMax, oom
 
 	cs, present := f["cpu.stat"]
 	if !present {
@@ -256,7 +263,7 @@ func boxFrom(name string, cur cgroupStat, prev *cgroupStat, wall time.Duration, 
 		OOMRose:        prev != nil && cur.OOMKill > prev.OOMKill,
 	}
 	if b.PSIFullAvg60 == nil && b.PSIUnavailable == "" {
-		b.PSIUnavailable = unavailNoPSI // an absent number always says why
+		b.PSIUnavailable = unavailPSINotMeasured // an absent number always says why
 	}
 	b.AtCap, b.PressureMeasured = atCap(cur, prev)
 	basis := float64(cores)

@@ -133,14 +133,20 @@ func (l LinuxCgroups) paths() (proc, root string) {
 }
 
 // ReadBoxes implements BoxReader. A box's cgroup path (the "0::" line) must
-// contain its full container id and stay under Root, else the box is
-// unavailable: a pid that is no longer the box's must not lend its numbers.
+// hold its full container id as a whole segment and stay under Root, else the
+// box is unavailable: a pid that is no longer the box's must not lend its
+// numbers. The files are read from the container's own cgroup (containerScope),
+// whichever child cgroup the init pid sits in.
 func (l LinuxCgroups) ReadBoxes(ctx context.Context, refs []BoxRef) (map[string]BoxRead, *VMRead, error) {
 	proc, root := l.paths()
 	out := make(map[string]BoxRead, len(refs))
 	if _, err := os.Stat(filepath.Join(root, "cgroup.controllers")); err != nil {
+		why := unavailCgroupRead
+		if errors.Is(err, fs.ErrNotExist) {
+			why = unavailCgroupV1 // no unified mount there
+		}
 		for _, r := range refs {
-			out[r.Name] = BoxRead{Unavailable: unavailCgroupV1}
+			out[r.Name] = BoxRead{Unavailable: why}
 		}
 		return out, nil, nil
 	}
@@ -183,17 +189,36 @@ func readBox(proc string, fsys *os.Root, r BoxRef) BoxRead {
 	if !found {
 		return BoxRead{Unavailable: unavailCgroupV1}
 	}
-	if !containerIDRe.MatchString(r.ID) || !strings.Contains(cg, r.ID) ||
-		!strings.HasPrefix(cg, "/") || path.Clean(cg) != cg || cg == "/" {
+	scope, ok := containerScope(cg, r.ID)
+	if !ok {
 		return BoxRead{Unavailable: unavailCgroupMismatch}
 	}
 	files := cgroupFiles{}
 	for _, name := range cgroupFileNames {
-		if s, err := readSmall(fsys.Open(strings.TrimPrefix(cg, "/") + "/" + name)); err == nil {
+		if s, err := readSmall(fsys.Open(scope + "/" + name)); err == nil {
 			files[name] = s
 		}
 	}
 	return BoxRead{Files: files}
+}
+
+// containerScope cuts a "0::" cgroup path right after the first segment that
+// is the container's own cgroup: "docker-<id>.scope" (systemd driver, also
+// rootless docker) or "<id>" (cgroupfs driver). The id must be a whole
+// segment, not part of a longer one. Whatever sits below is the box's own
+// doing (a child cgroup its init moved into) and never decides which caps
+// are read. The result is relative to the cgroup mount, without a leading /.
+func containerScope(cg, id string) (string, bool) {
+	if !containerIDRe.MatchString(id) || !strings.HasPrefix(cg, "/") || path.Clean(cg) != cg {
+		return "", false
+	}
+	segs := strings.Split(strings.TrimPrefix(cg, "/"), "/")
+	for i, s := range segs {
+		if s == id || s == "docker-"+id+".scope" {
+			return strings.Join(segs[:i+1], "/"), true
+		}
+	}
+	return "", false
 }
 
 // cgroupFileLimit bounds one read: these files are a few hundred bytes.

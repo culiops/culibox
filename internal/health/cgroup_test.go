@@ -104,6 +104,8 @@ func TestParseCgroup(t *testing.T) {
 		"bad cpu.max":        with(cappedFiles(), "cpu.max", "200000\n"),
 		"zero cpu period":    with(cappedFiles(), "cpu.max", "200000 0\n"),
 		"bad events":         with(cappedFiles(), "memory.events", "max twelve\n"),
+		"no oom_kill":        with(cappedFiles(), "memory.events", "low 0\nhigh 0\nmax 12\noom 1\n"),
+		"no max event":       with(cappedFiles(), "memory.events", "low 0\nhigh 0\noom 1\noom_kill 1\n"),
 	} {
 		if _, why := parseCgroup(f); why == "" {
 			t.Errorf("%s: want an unavailable reason", name)
@@ -271,7 +273,7 @@ func TestBoxJSON(t *testing.T) {
 	s := string(raw)
 	for _, k := range []string{`"boxes":[`, `"name":"ab-box-1"`, `"mem_bytes":`, `"cpu_of":"cores"`, `"cores":4`,
 		`"oom_kills":0`, `"oom_rose":false`, `"at_cap":false`, `"pressure_measured":false`, `"measuring":true`,
-		`"psi_unavailable":"kernel without PSI"`} {
+		`"psi_unavailable":"pressure not measured"`} {
 		if !strings.Contains(s, k) {
 			t.Errorf("missing %s in %s", k, s)
 		}

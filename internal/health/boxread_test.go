@@ -218,3 +218,100 @@ func TestInspectBoxesBadAnswer(t *testing.T) {
 type dockerFunc func(ctx context.Context, args []string) (string, error)
 
 func (f dockerFunc) Stdout(ctx context.Context, args []string) (string, error) { return f(ctx, args) }
+
+func TestLinuxCgroupsReadsTheContainerScope(t *testing.T) {
+	ct := newCgroupTree(t, true)
+	id := testID('a')
+	scope := "/system.slice/docker-" + id + ".scope"
+	// The scope holds the box's real numbers; the init pid sits in a child
+	// cgroup the box made, whose files say something else.
+	for name, body := range cappedFiles() {
+		ct.write(filepath.Join(ct.root, scope, name), body)
+	}
+	ct.box(100, scope+"/child", with(cappedFiles(), "memory.max", "max\n"))
+	ct.box(200, "/docker/"+id, cappedFiles()) // cgroupfs driver: files at /docker/<id>
+	ct.write(filepath.Join(ct.proc, "200", "cgroup"), "0::/docker/"+id+"/nested/deeper\n")
+	ct.box(300, "/system.slice/docker-"+id+".scope.evil", cappedFiles())
+	ct.box(400, "/docker/x"+id, cappedFiles())
+	ct.box(500, "/docker/"+id+"x", cappedFiles())
+	ct.box(600, "/system.slice/mydocker-"+id+".scope", cappedFiles())
+	refs := []BoxRef{
+		{Name: "ab-box-1", ID: id, Pid: 100},
+		{Name: "ab-box-2", ID: id, Pid: 200},
+		{Name: "ab-box-3", ID: id, Pid: 300},
+		{Name: "ab-box-4", ID: id, Pid: 400},
+		{Name: "ab-box-5", ID: id, Pid: 500},
+		{Name: "ab-box-6", ID: id, Pid: 600},
+	}
+	got, _, err := ct.reader().ReadBoxes(context.Background(), refs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := got["ab-box-1"]; r.Unavailable != "" || r.Files["memory.max"] != cappedFiles()["memory.max"] {
+		t.Errorf("init in a child cgroup: read %q (%q), want the scope's memory.max", r.Files["memory.max"], r.Unavailable)
+	}
+	if r := got["ab-box-2"]; r.Unavailable != "" || len(r.Files) != len(cappedFiles()) {
+		t.Errorf("cgroupfs /docker/<id>/nested: %+v", r)
+	}
+	for _, n := range []string{"ab-box-3", "ab-box-4", "ab-box-5", "ab-box-6"} {
+		if r := got[n]; r.Unavailable != unavailCgroupMismatch || r.Files != nil {
+			t.Errorf("%s: id only inside a longer segment: %+v, want mismatch", n, r)
+		}
+	}
+}
+
+func TestLinuxCgroupsControllersUnreadable(t *testing.T) {
+	// Root is a file, so stat of Root/cgroup.controllers fails with ENOTDIR:
+	// an error, but not "the file is missing".
+	ct := newCgroupTree(t, false)
+	file := filepath.Join(ct.root, "not-a-dir")
+	ct.write(file, "x")
+	ref := []BoxRef{{Name: "ab-box-a", ID: testID('a'), Pid: 1}}
+	got, _, err := LinuxCgroups{Proc: ct.proc, Root: file}.ReadBoxes(context.Background(), ref)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got["ab-box-a"].Unavailable != unavailCgroupRead {
+		t.Errorf("ENOTDIR: %q, want %q", got["ab-box-a"].Unavailable, unavailCgroupRead)
+	}
+
+	if os.Geteuid() == 0 {
+		return // root reads through mode 000
+	}
+	locked := filepath.Join(ct.root, "locked")
+	ct.write(filepath.Join(locked, "cgroup.controllers"), "memory\n")
+	if err := os.Chmod(locked, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(locked, 0o755) })
+	got, _, err = LinuxCgroups{Proc: ct.proc, Root: locked}.ReadBoxes(context.Background(), ref)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got["ab-box-a"].Unavailable != unavailCgroupRead {
+		t.Errorf("EACCES: %q, want %q", got["ab-box-a"].Unavailable, unavailCgroupRead)
+	}
+}
+
+func TestLinuxCgroupsSymlinkOutOfRoot(t *testing.T) {
+	ct := newCgroupTree(t, true)
+	id := testID('a')
+	scope := "/system.slice/docker-" + id + ".scope"
+	ct.box(100, scope, without(cappedFiles(), "memory.current"))
+	outside := filepath.Join(t.TempDir(), "secret")
+	ct.write(outside, "4242\n")
+	if err := os.Symlink(outside, filepath.Join(ct.root, scope, "memory.current")); err != nil {
+		t.Fatal(err)
+	}
+	got, _, err := ct.reader().ReadBoxes(context.Background(), []BoxRef{{Name: "ab-box-a", ID: id, Pid: 100}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := got["ab-box-a"]
+	if s, ok := r.Files["memory.current"]; ok {
+		t.Errorf("a symlink out of the cgroup mount was followed: %q", s)
+	}
+	if _, why := statOf(BoxRef{Pid: 100}, r); why != unavailCgroupMem {
+		t.Errorf("absent memory.current: %q, want %q", why, unavailCgroupMem)
+	}
+}
