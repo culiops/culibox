@@ -98,7 +98,9 @@ func WriteReturnState(dataDir, cloneDir string, st ReturnState) error {
 }
 
 // ForgetNotHome drops one branch's entry, leaving the rest of the state as it
-// was. No file is not an error and creates none.
+// was, except its time, which becomes now: a session's older return that still
+// lists the branch must lose to this state, which no longer does. A branch that
+// is not listed changes nothing. No file is not an error and creates none.
 func ForgetNotHome(dataDir, cloneDir, branch string) error {
 	name, err := returnStateName(cloneDir)
 	if err != nil {
@@ -122,7 +124,7 @@ func ForgetNotHome(dataDir, cloneDir, branch string) error {
 	if len(kept) == len(st.NotHome) {
 		return nil
 	}
-	st.NotHome = kept
+	st.NotHome, st.At = kept, time.Now()
 	return writeReturnStateIn(dir, name, st)
 }
 

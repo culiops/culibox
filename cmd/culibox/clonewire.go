@@ -563,8 +563,10 @@ func pathWithin(p, dir string) bool {
 }
 
 // NotHome is what the clone's return state says did not come home, for the
-// profile row. nil: no state, or nothing to show. A state that cannot be read
-// is shown as an error rather than hidden.
+// profile row. nil: no state. A state with nothing to show carries only its
+// time and base: the page weighs that time against a session's own return, so
+// a newer state with nothing left drops an older return's list. A state that
+// cannot be read is shown as an error rather than hidden.
 func (h *cloneHooks) NotHome(c config.Clone) *session.NotHomeState {
 	if h.dataDir == "" {
 		return nil
@@ -574,8 +576,11 @@ func (h *cloneHooks) NotHome(c config.Clone) *session.NotHomeState {
 		return &session.NotHomeState{Error: "cannot read what is not home: " + clone.Sanitize(err.Error())}
 	}
 	uncommitted := st.Uncommitted != nil && *st.Uncommitted > 0
-	if !ok || (len(st.NotHome) == 0 && st.Error == "" && !uncommitted && st.Merge == nil) {
+	if !ok {
 		return nil
+	}
+	if len(st.NotHome) == 0 && st.Error == "" && !uncommitted && st.Merge == nil {
+		return &session.NotHomeState{At: st.At, Base: st.Base}
 	}
 	out := &session.NotHomeState{At: st.At, Base: st.Base, Error: st.Error, Merge: mergeNoteOf(st.Merge)}
 	if uncommitted {

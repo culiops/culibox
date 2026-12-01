@@ -1153,8 +1153,10 @@ func TestNotHomeUncommittedOnly(t *testing.T) {
 		if err := clone.WriteReturnState(h.dataDir, dir, clone.ReturnState{At: at, Base: "main", Uncommitted: u}); err != nil {
 			t.Fatal(err)
 		}
-		if got := h.NotHome(c); got != nil {
-			t.Fatalf("uncommitted %v: NotHome = %+v, want nil", u, got)
+		// Nothing to show still carries the state's time, so the page can tell
+		// that this state is newer than a session's older return.
+		if got := h.NotHome(c); !reflect.DeepEqual(got, &session.NotHomeState{At: at, Base: "main"}) {
+			t.Fatalf("uncommitted %v: NotHome = %+v, want only the time and base", u, got)
 		}
 	}
 }
@@ -1364,12 +1366,14 @@ func TestCloneHooksNotHome(t *testing.T) {
 		t.Fatalf("NotHome = %+v, want %+v", got, want)
 	}
 
-	// Nothing to show and no error: nil. An error alone is worth showing.
+	// Nothing to show and no error: only the state's time and base, no branches
+	// (the page treats it as the newer word that nothing is left to bring home).
+	// An error alone is worth showing.
 	if err := clone.WriteReturnState(h.dataDir, dir, clone.ReturnState{At: at, Base: "main"}); err != nil {
 		t.Fatal(err)
 	}
-	if got := h.NotHome(c); got != nil {
-		t.Fatalf("empty not-home: %+v, want nil", got)
+	if got := h.NotHome(c); !reflect.DeepEqual(got, &session.NotHomeState{At: at, Base: "main"}) {
+		t.Fatalf("empty not-home: %+v, want only the time and base", got)
 	}
 	if err := clone.WriteReturnState(h.dataDir, dir, clone.ReturnState{At: at, Error: "listing failed"}); err != nil {
 		t.Fatal(err)

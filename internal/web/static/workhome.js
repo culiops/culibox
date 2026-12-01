@@ -132,11 +132,15 @@ function notHomeBring(branches) {
 // newer one (the profile page's press writes only the profile's state), so when both speak only the newer one
 // counts (their `at` times): an older state would ask about a branch a newer return already brought home. When
 // either has no readable `at`, both count, as one that is stale only asks a question both of whose answers are
-// safe. The server overwrites only the names it is sent, so a branch the host moved after these were read stays
-// not home and is asked about at the next press.
+// safe. A state with nothing to show still has its `at` (and no list), so when it is the newer it drops an older
+// return's list. A return with an error and no list (the host refused to run it) learned nothing, so it counts like a
+// skipped one. The server overwrites only the names it is sent, so a branch the host moved after these were read
+// stays not home and is asked about at the next press.
 function notHomeNotFF(s, profile) {
   if (!s || !s.clone_of) return [];
-  const ret = s.return && !s.return.skipped ? s.return : null;
+  const r = s.return;
+  const learned = r && !r.skipped && !(r.error && !(Array.isArray(r.not_home) && r.not_home.length));
+  const ret = learned ? r : null;
   const state = profile && profile.not_home ? profile.not_home : null;
   const lists = [];
   const tr = ret ? Date.parse(ret.at) : NaN;
@@ -169,7 +173,7 @@ function notHomeOverwriteAsk(branches) {
     notes: [[one
       ? "Overwrite replaces " + names[0] + " on the host with the box's " + branches[0] + "; the host's commits are then only in git's reflog. " +
         "Keep it leaves " + names[0] + " as it is and brings the other branches home."
-      : "Overwrite replaces those branches on the host with the box's; the host's commits are then only in git's reflog. " +
+      : "Overwrite replaces those branches on the host with the box's branches; the host's commits are then only in git's reflog. " +
         "Keep them leaves them as they are and brings the other branches home."]],
     confirmLabel: "Overwrite",
     altLabel: one ? "Keep it" : "Keep them",

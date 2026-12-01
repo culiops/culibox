@@ -605,12 +605,29 @@ test("notHomeNotFF: the not-ff branches the session's last return or the profile
   assert.deepStrictEqual(w.notHomeNotFF(sess("2026-11-30T10:00:00Z"), pst("2026-11-30T10:05:00Z", nf)), ["feat-x"], "newer profile state asks");
   assert.deepStrictEqual(w.notHomeNotFF(sess("2026-11-30T10:00:00Z", nf), pst("2026-11-30T10:05:00Z")), [], "newer profile state without it: no ask");
   assert.deepStrictEqual(w.notHomeNotFF(sess("2026-11-30T10:05:00Z", nf), pst("2026-11-30T10:00:00Z")), ["feat-x"], "newer return asks");
+  // Equal times are the usual case (one return writes both records with one time): both count, so neither side's
+  // branch is lost. The Go side writes RFC 3339 with nanoseconds and its own zone; the other side is the same instant in Z.
+  const goTime = "2026-11-30T17:05:00.123456789+07:00", zTime = "2026-11-30T10:05:00.123456789Z";
+  assert.deepStrictEqual(w.notHomeNotFF(sess(goTime, nf), pst(zTime)), ["feat-x"], "equal times: the return's branch counts");
+  assert.deepStrictEqual(w.notHomeNotFF(sess(zTime), pst(goTime, nf)), ["feat-x"], "equal times: the state's branch counts");
+  // The server's state with nothing to show carries its time and no list (cloneHooks.NotHome): when newer, it
+  // drops an older return's list (the branch came home through the profile page or `culibox clone fetch`).
+  const bare = (t) => ({ name: "p", not_home: { at: t } });
+  assert.deepStrictEqual(w.notHomeNotFF(sess("2026-11-30T10:00:00Z", nf), bare("2026-11-30T10:05:00Z")), [], "newer state with nothing left: no ask");
+  assert.deepStrictEqual(w.notHomeNotFF(sess("2026-11-30T10:05:00Z", nf), bare("2026-11-30T10:00:00Z")), ["feat-x"], "older state with nothing left: the return asks");
   // No readable time on one side: both count, as before.
   assert.deepStrictEqual(w.notHomeNotFF(sess("2026-11-30T10:05:00Z"), { name: "p", not_home: { branches: [nf] } }), ["feat-x"]);
   assert.deepStrictEqual(w.notHomeNotFF(sess("t"), pst("2026-11-30T10:05:00Z", nf)), ["feat-x"]);
   // A skipped return knows nothing; the profile's state still speaks.
   const skipped = { clone_of: "/r", return: { trigger: "now", skipped: "unavailable", not_home: [{ branch: "q", reason: "not-ff" }] } };
   assert.deepStrictEqual(w.notHomeNotFF(skipped, prof({ branch: "feat-x", reason: "not-ff" })), ["feat-x"]);
+  // A return the host refused to run (a clone_of that became box-owned) has an error and no list: it knows nothing,
+  // so it must not outrank the state that does, however fresh its time.
+  const refused = { clone_of: "/r", return: { trigger: "now", at: "2026-11-30T10:10:00Z", error: "refused" } };
+  assert.deepStrictEqual(w.notHomeNotFF(refused, pst("2026-11-30T10:00:00Z", nf)), ["feat-x"], "a refused return does not hide the state's branch");
+  // One that could not check the clone but kept the earlier list still speaks.
+  const kept = { clone_of: "/r", return: { trigger: "idle", at: "2026-11-30T10:10:00Z", error: "x", not_home: [nf] } };
+  assert.deepStrictEqual(w.notHomeNotFF(kept, null), ["feat-x"]);
   // Nothing known, malformed, or not a private copy: nothing to ask about.
   assert.deepStrictEqual(w.notHomeNotFF({ clone_of: "/r" }, null), []);
   assert.deepStrictEqual(w.notHomeNotFF({ clone_of: "/r", return: { not_home: "x" } }, { not_home: { branches: [null, { reason: "not-ff" }, { branch: "", reason: "not-ff" }] } }), []);
@@ -633,7 +650,7 @@ test("notHomeOverwriteAsk: names every branch it would overwrite, says where the
   const two = w.notHomeOverwriteAsk(["feat-x", "fix-y"]);
   assert.strictEqual(two.title, "Overwrite 2 branches?");
   assert.strictEqual(two.body, "box/feat-x and box/fix-y on the host have commits the box's branches lack.");
-  assert.deepStrictEqual(two.notes, [["Overwrite replaces those branches on the host with the box's; the host's commits are then only in git's reflog. " +
+  assert.deepStrictEqual(two.notes, [["Overwrite replaces those branches on the host with the box's branches; the host's commits are then only in git's reflog. " +
     "Keep them leaves them as they are and brings the other branches home."]]);
   assert.strictEqual(two.altLabel, "Keep them");
   assert.strictEqual(w.notHomeOverwriteAsk(["a", "b", "c"]).body, "box/a, box/b and box/c on the host have commits the box's branches lack.");
