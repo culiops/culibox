@@ -30,6 +30,9 @@ const DK_CREATE_TEXT = "Desk is a folder CuliBox makes for notes and its guides:
 const DK_VM_RESTART = "This restarts the box VM.";
 const DK_FOREIGN_PATH_LABEL = "Choose another folder for Desk";
 
+// The one-time notice of a Desk profile not called desk (spec 6.1: the user already had a desk profile), said once per name.
+const DK_NAME_SEEN_KEY = "agent-box:deskNameSeen:";
+
 const dkText = (v) => (typeof v === "string" ? v.trim() : "");
 const dkGone = (name) => "One-click profile " + (dkText(name) || "(unnamed)") + " no longer exists; choose one in Settings › Profiles";
 const dkShortDefault = (p) => (typeof shortPath === "function" ? shortPath(p) : p);
@@ -74,6 +77,23 @@ function dkButtonModel(o) {
     title += "\n" + line;
   }
   return { shown: true, disabled: false, label: isDesk ? "Desk" : name, title, gated, isDesk, name };
+}
+
+// dkNameNotice: the one-time toast for a Desk profile whose name is not "desk" (a user profile already had it: desk-culibox, ...).
+// store is localStorage (or a stand-in with getItem/setItem); the name is marked seen there as the text is returned, so the next call
+// says nothing. "" when the name is desk, absent, or already seen. A store that cannot be read or written says nothing: once is better
+// than on every click.
+function dkNameNotice(desk, store) {
+  const name = dkText(desk && desk.profile);
+  if (!name || name === "desk" || !store) return "";
+  const key = DK_NAME_SEEN_KEY + name;
+  try {
+    if (store.getItem(key)) return "";
+    store.setItem(key, "1");
+  } catch (_) {
+    return "";
+  }
+  return "You already had a profile named desk, so CuliBox's Desk profile is called " + name + ".";
 }
 
 // dkStartLabel: the words of a Desk command that is not the button itself (Welcome, the palette).
@@ -347,8 +367,17 @@ async function dkRefresh(o) {
       if (o && o.loud) showToast(dkReadFailText(e), { error: true });
     }
   }
+  if (ok && dkDesk) dkSayName();
   dkPaint();
   return ok;
+}
+
+// dkSayName: the one-time toast of a Desk profile not called desk (dkNameNotice), after a read of /api/desk.
+function dkSayName() {
+  let store = null;
+  try { store = typeof localStorage !== "undefined" ? localStorage : null; } catch (_) { store = null; }
+  const note = dkNameNotice(dkDesk, store);
+  if (note) showToast(note);
 }
 
 // dkPaintButton: one button from the model. A disabled Desk keeps its reason hoverable (aria-disabled, the click explains).
@@ -517,10 +546,20 @@ function dkOpenNotice(kind) {
   (n.pathField ? input : go).focus();
 }
 
-// dkNoticeGo: Create and start / Repair and start. Errors stay in the notice; a VM apply is waited for before the start.
+// dkNoticeGo: Create and start / Repair and start. Errors stay in the notice; a VM apply is waited for before the start. Closing the
+// notice (Cancel, Esc, the ✕) while it works cancels the start: Desk stays made and the VM restart goes on (the sidebar banner follows
+// it), but no session starts. The notice it ran for is its token: one opened again since is another run's.
 async function dkNoticeGo() {
   if (!dkNotice) return;
-  const kind = dkNotice.kind;
+  const token = dkNotice;
+  const kind = token.kind;
+  const dlg = document.getElementById("desk-modal");
+  const live = () => dkNotice === token && !!dlg && dlg.open === true;
+  // Desk was made or repaired but the notice was closed: the page shows the new Desk, and nothing starts.
+  const cancelled = () => {
+    if (typeof loadWorkspaceRoots === "function") loadWorkspaceRoots();
+    dkPaint();
+  };
   const go = document.getElementById("desk-go");
   const prog = document.getElementById("desk-progress");
   const say = (t) => { prog.textContent = t; prog.hidden = !t; };
@@ -537,14 +576,20 @@ async function dkNoticeGo() {
     const url = kind === "repair" ? "/api/desk/repair" : "/api/desk/create";
     const got = await api(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
     dkDesk = got;
-    if (got && got.vm_apply) {
+    if (got && got.vm_apply && live()) {
       say("Restarting the box VM so it can see Desk…");
       if (typeof startVMApplyPoll === "function") startVMApplyPoll(got.vm_apply);
-      const job = await dkWaitApply(got.vm_apply);
+      const job = await dkWaitApply(got.vm_apply, live);
+      if (!live()) { cancelled(); return; }
       if (!job || job.state !== "done") {
         setDialogError("desk-modal", "Desk was made, but the box VM restart did not finish: " + ((job && (job.error || job.detail)) || "it is still running or its state is unknown") + ". Press the button again to retry.");
         return;
       }
+    }
+    if (!live()) {
+      if (got && got.vm_apply && typeof startVMApplyPoll === "function") startVMApplyPoll(got.vm_apply);
+      cancelled();
+      return;
     }
     say("");
     closeDialog("desk-modal");
@@ -554,19 +599,23 @@ async function dkNoticeGo() {
     // Desk's own profile, never the one-click one: the notice promised a boxed session at Desk with no credentials.
     await deskClick(dkText(dkDesk && dkDesk.profile));
   } catch (e) {
-    setDialogError("desk-modal", e.message || "Could not change Desk.");
+    if (live()) setDialogError("desk-modal", e.message || "Could not change Desk.");
   } finally {
-    say("");
-    go.disabled = false;
+    // Not over a notice opened again since: that one is another run's.
+    if (dkNotice === token || !(dlg && dlg.open)) {
+      say("");
+      go.disabled = false;
+    }
   }
 }
 
 // dkWaitApply: follow the VM apply a create started (vmapply.js polls the same route for the sidebar banner) until it is no longer
-// running, at most five minutes. Resolves to the last job seen.
-async function dkWaitApply(job) {
+// running, at most five minutes, or until live() says the notice was closed. Resolves to the last job seen.
+async function dkWaitApply(job, live) {
   let last = job;
   const t0 = Date.now();
-  while (last && last.state === "running" && Date.now() - t0 < 5 * 60 * 1000) {
+  const on = typeof live === "function" ? live : () => true;
+  while (last && last.state === "running" && on() && Date.now() - t0 < 5 * 60 * 1000) {
     await new Promise((r) => setTimeout(r, 1000));
     try { last = await api("/api/vm-folders/apply"); } catch (e) { if (e && e.status === 404) return null; }
   }
@@ -593,7 +642,7 @@ function dkInit() {
 
 if (typeof module !== "undefined" && module.exports) {
   module.exports = {
-    DK_LOCKED_NOTE, dkButtonModel, dkStartLabel, dkWelcomeModel, dkRoute, dkNoticeKind, dkNoticeModel, dkSpawnErrKind, dkRestartNamed,
+    DK_LOCKED_NOTE, dkButtonModel, dkNameNotice, dkStartLabel, dkWelcomeModel, dkRoute, dkNoticeKind, dkNoticeModel, dkSpawnErrKind, dkRestartNamed,
     dkOneClickModel, dkOneClickBody, dkPutOneClick, dkOneClickRow, dkLockModel, dkBlockLocked, dkPhoneLockIds, dkPhoneLock, dkProfileRemove, dkResetOutcome, dkReadFailText,
   };
 }

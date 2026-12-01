@@ -309,8 +309,9 @@ test("Reset with nothing stored is information, any other refusal an error", () 
 // --- deskClick and the notice, with the page stubbed -----------------------------------------------------------------------------
 // desk.js's page part runs in a vm context whose globals are stubs that record what was asked: the plan's input, the spawn, the
 // dialog. oneClickPlan is a stub too, so each test says what the plan answers.
-function clickPage({ desk, oneClick = "desk", plan, apiFail } = {}) {
-  const log = { plans: [], spawns: [], dialogs: [], toasts: [], posts: [], notices: [] };
+// onPost(deskNow) may change the create/repair answer (a vm_apply) or act during it; onApply(n) answers the n-th poll of the VM apply.
+function clickPage({ desk, oneClick = "desk", plan, apiFail, onPost, onApply } = {}) {
+  const log = { plans: [], spawns: [], dialogs: [], toasts: [], posts: [], notices: [], applyPolls: 0, errors: [] };
   let deskNow = Object.assign(deskState({ one_click_profile: oneClick }), desk);
   const el = () => ({ textContent: "", value: "", hidden: false, disabled: false, focus() {}, open: false, showModal() { this.open = true; } });
   const els = {};
@@ -323,8 +324,9 @@ function clickPage({ desk, oneClick = "desk", plan, apiFail } = {}) {
       if (opts && opts.method === "POST") {
         log.posts.push(url);
         deskNow = Object.assign({}, deskNow, { state: "ours" });
-        return deskNow;
+        return onPost ? onPost(deskNow) : deskNow;
       }
+      if (url === "/api/vm-folders/apply" && onApply) return onApply(++log.applyPolls);
       if (url === "/api/desk") {
         if (apiFail) { const e = new Error("bad gateway"); e.status = 502; throw e; }
         return deskNow;
@@ -338,13 +340,17 @@ function clickPage({ desk, oneClick = "desk", plan, apiFail } = {}) {
     spawnSession: async (req) => { log.spawns.push(req); return { id: "s1" }; },
     openSpawnDialog: async (agent, prefill) => { log.dialogs.push(agent || ""); },
     showToast: (t, o) => log.toasts.push([t, !!(o && o.error)]),
-    spawnStoreLocked: () => false, setDialogError: () => {}, closeDialog: () => {},
+    spawnStoreLocked: () => false, setDialogError: (id, t) => { if (t) log.errors.push(t); }, closeDialog: (id) => { els[id].open = false; },
+    setTimeout: (fn) => setTimeout(fn, 0),
     toastFailText: () => ({ text: "", detail: "" }),
   });
   ctx.globalThis = ctx;
   new vm.Script(read("desk.js"), { filename: "desk.js" }).runInContext(ctx);
-  // the notice the first click opened, as dkOpenNotice records it
-  ctx.setNotice = (kind) => vm.runInContext("dkNotice = { kind: " + JSON.stringify(kind) + " }", ctx);
+  // the notice the first click opened, as dkOpenNotice records it (and shows: the dialog is open)
+  ctx.setNotice = (kind) => {
+    vm.runInContext("dkNotice = { kind: " + JSON.stringify(kind) + " }", ctx);
+    document.getElementById("desk-modal").open = true;
+  };
   ctx.setOneClick = (name) => { deskNow = Object.assign({}, deskNow, { one_click_profile: name }); };
   return { ctx, log, els };
 }
@@ -386,6 +392,40 @@ test("after Create and start, the plan is Desk's even when one click names anoth
   log.plans.length = 0;
   await ctx.deskClick();
   assert.deepStrictEqual(log.plans.map((p) => p.profileName), ["aws-ops"]);
+});
+
+test("Cancel or Esc during the VM restart wait: Desk stays made, no session starts", async () => {
+  const running = { id: "j1", state: "running" };
+  const vmPost = (now) => Object.assign({}, now, { vm_apply: running });
+  // Closed while the restart runs: the wait stops and nothing is planned or started.
+  {
+    const page = clickPage({ desk: { state: "absent" }, plan: (i) => ({ action: "spawn", prefill: prefillOf(i) }), onPost: vmPost,
+      onApply: (n) => { if (n === 1) page.els["desk-modal"].open = false; return n < 3 ? running : { id: "j1", state: "done" }; } });
+    page.ctx.setNotice("create");
+    await page.ctx.dkNoticeGo();
+    assert.deepStrictEqual(page.log.posts, ["/api/desk/create"]);
+    assert.strictEqual(page.log.plans.length, 0, "no plan after a cancel");
+    assert.strictEqual(page.log.spawns.length, 0, "no session after a cancel");
+    assert.strictEqual(page.log.applyPolls, 1, "the wait stops once the notice is closed");
+    assert.deepStrictEqual(page.log.errors, [], "nothing is said in a closed notice");
+  }
+  // Closed while the create itself runs (no VM restart): no start either.
+  {
+    const page = clickPage({ desk: { state: "absent" }, plan: (i) => ({ action: "spawn", prefill: prefillOf(i) }),
+      onPost: (now) => { page.els["desk-modal"].open = false; return now; } });
+    page.ctx.setNotice("create");
+    await page.ctx.dkNoticeGo();
+    assert.strictEqual(page.log.spawns.length, 0);
+  }
+  // Left open, the restart finishes and the session starts at Desk.
+  {
+    const page = clickPage({ desk: { state: "absent" }, plan: (i) => ({ action: "spawn", prefill: prefillOf(i) }), onPost: vmPost,
+      onApply: (n) => (n < 2 ? running : { id: "j1", state: "done" }) });
+    page.ctx.setNotice("create");
+    await page.ctx.dkNoticeGo();
+    assert.deepStrictEqual(page.log.spawns.map((r) => r.agent), ["desk"]);
+    assert.strictEqual(page.els["desk-modal"].open, false, "the notice closes before the start");
+  }
 });
 
 test("a click whose GET /api/desk fails says so and plans nothing", async () => {
@@ -516,4 +556,34 @@ test("in a browser-like context desk.js loads after oneclick.js and its rules ru
   for (const f of files.sort((a, b) => order.indexOf(a) - order.indexOf(b))) new vm.Script(read(f), { filename: f }).runInContext(ctx);
   const out = vm.runInContext("JSON.stringify([dkButtonModel(" + JSON.stringify({ desk: deskState(), profiles: [deskProfile()], meta: BOX }) + ").label, dkSpawnErrKind({status: 400, code: 'desk_guides_workspace'}), dkLockModel(" + JSON.stringify(deskProfile()) + ").note])", ctx);
   assert.deepStrictEqual(JSON.parse(out), ["Desk", "dialog", "Desk's folder, tier and credentials are fixed; the other changes are kept."]);
+});
+
+// --- the Desk profile's name (spec 6.1) --------------------------------------------------------------------------------------------
+
+const memStore = () => {
+  const m = new Map();
+  return { getItem: (k) => (m.has(k) ? m.get(k) : null), setItem: (k, v) => m.set(k, String(v)), m };
+};
+
+test("a Desk profile not called desk is said once per name", () => {
+  const st = memStore();
+  const want = "You already had a profile named desk, so CuliBox's Desk profile is called desk-culibox.";
+  assert.strictEqual(d.dkNameNotice(deskState({ profile: "desk-culibox" }), st), want);
+  assert.strictEqual(d.dkNameNotice(deskState({ profile: "desk-culibox" }), st), "", "said once");
+  assert.strictEqual(d.dkNameNotice(deskState({ profile: "desk-culibox-2" }), st),
+    "You already had a profile named desk, so CuliBox's Desk profile is called desk-culibox-2.", "a new name is said again");
+  for (const name of ["desk", "", undefined]) assert.strictEqual(d.dkNameNotice(deskState({ profile: name }), memStore()), "", String(name));
+  assert.strictEqual(d.dkNameNotice(null, memStore()), "");
+  assert.strictEqual(d.dkNameNotice(deskState({ profile: "desk-culibox" }), null), "", "no store: nothing");
+  const broken = { getItem: () => { throw new Error("denied"); }, setItem: () => {} };
+  assert.strictEqual(d.dkNameNotice(deskState({ profile: "desk-culibox" }), broken), "", "a store that throws: nothing");
+});
+
+test("the page toasts the name notice once, after a read of /api/desk", async () => {
+  const { ctx, log } = clickPage({ desk: { profile: "desk-culibox", one_click_profile: "" }, plan: () => ({ action: "refuse", reason: "r" }) });
+  ctx.localStorage = memStore();
+  await ctx.dkRefresh();
+  await ctx.dkRefresh();
+  const said = log.toasts.filter(([t]) => t.startsWith("You already had a profile named desk"));
+  assert.deepStrictEqual(said, [["You already had a profile named desk, so CuliBox's Desk profile is called desk-culibox.", false]]);
 });
