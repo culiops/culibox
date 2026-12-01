@@ -173,16 +173,27 @@ func TestNoEmDash(t *testing.T) {
 	}
 }
 
-const heroTODO = "<!-- TODO: Add docs/images/hero.gif. -->"
+// The hero under the title block is either the demo video (a GitHub user-attachments asset URL alone
+// on its line, which GitHub renders as a player) or docs/images/hero.png.
+var heroVideo = regexp.MustCompile(`(?m)^https://github\.com/user-attachments/assets/[0-9a-f-]{36}$`)
 
-// Until the founder picks a screenshot the TODO stays. Once README embeds docs/images/hero.png,
-// the file must exist, be a PNG and have alt text.
+// heroAt returns where the README's hero starts (the first video or PNG), or -1 when it has none.
+func heroAt(r string) int {
+	at := strings.Index(r, "docs/images/hero.png")
+	if loc := heroVideo.FindStringIndex(r); loc != nil && (at < 0 || loc[0] < at) {
+		at = loc[0]
+	}
+	return at
+}
+
+// A README hero must exist. When it is docs/images/hero.png, the file must exist, be a PNG and have
+// alt text.
 func TestHero(t *testing.T) {
 	r := rd(t, "README.md")
+	if heroAt(r) < 0 {
+		t.Fatal("README has no hero: neither the demo video URL nor docs/images/hero.png")
+	}
 	if !strings.Contains(r, "docs/images/hero.png") {
-		if !strings.Contains(r, heroTODO) {
-			t.Fatal("README has neither the hero TODO nor docs/images/hero.png")
-		}
 		return
 	}
 	b, err := os.ReadFile(filepath.Join(root, "docs/images/hero.png"))
@@ -217,10 +228,7 @@ func quickStart(t *testing.T) string {
 func TestReadmeLeadsWithWhatYouNeed(t *testing.T) {
 	r := rd(t, "README.md")
 	need := "**You need:** " + needText + " Intel macOS is untested."
-	hero := strings.Index(r, heroTODO)
-	if h := strings.Index(r, "docs/images/hero.png"); h >= 0 {
-		hero = h
-	}
+	hero := heroAt(r)
 	div, n := strings.Index(r, "</div>"), strings.Index(r, need)
 	qs, why := strings.Index(r, "\n## Quick start\n"), strings.Index(r, "\n## Why I built this\n")
 	if !(div >= 0 && div < hero && hero < n && n < qs && qs < why) {
