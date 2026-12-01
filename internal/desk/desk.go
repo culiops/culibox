@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/culiops/culibox/internal/box"
@@ -22,14 +23,6 @@ import (
 const MarkerName = ".culibox-desk"
 
 const markerVersion = 1
-
-// settleWait is how long a Create that lost a race waits for the winner to
-// record the Desk in desk.json (another process: the marker is written first).
-var settleWait = 1500 * time.Millisecond
-
-// freshMarker is how young a marker file must be for a mismatch to be read as
-// "a concurrent create is still writing desk.json" and not as a foreign marker.
-const freshMarker = 30 * time.Second
 
 // ErrForeign: the folder exists and CuliBox did not make it. ErrInvalid: the
 // folder, the path or desk.json cannot be used as they are. Errors that wrap
@@ -98,6 +91,9 @@ type Desk struct {
 	// profileName is the Desk profile's name when known; Save copies it into
 	// desk.json. The accessors live with the profile.
 	profileName string
+	// beforeVerify is a test hook, run before the final look of a Create or
+	// Repair.
+	beforeVerify func()
 }
 
 // New returns the Desk for o. It reads and writes nothing.
@@ -120,37 +116,80 @@ func (d *Desk) Path() string {
 func (d *Desk) State() State {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	return d.inspect(d.Path()).state()
+	in := d.inspect(d.Path())
+	defer in.close()
+	return in.state()
+}
+
+// lockName is the cross-process lock, in the data dir. Create and Repair hold
+// it from the first look to the last write, so a second process waits and then
+// simply finds Desk Ours (or refused), never half made.
+const lockName = "desk.lock"
+
+// lock takes d.mu and then an exclusive flock on <data dir>/desk.lock (it
+// blocks; the kernel drops it when the process dies). flock is per open file
+// description, so two Desks in one process exclude each other too. The
+// returned func releases both.
+func (d *Desk) lock() (func(), error) {
+	d.mu.Lock()
+	root, err := os.OpenRoot(d.opts.DataDir)
+	if err != nil {
+		d.mu.Unlock()
+		return nil, invalidf("CuliBox cannot open its data folder %s to lock Desk (%v).", d.opts.DataDir, err)
+	}
+	f, err := root.OpenFile(lockName, os.O_RDWR|os.O_CREATE, 0o600)
+	root.Close()
+	if err != nil {
+		d.mu.Unlock()
+		return nil, invalidf("CuliBox cannot open %s in its data folder (%v).", lockName, err)
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
+		f.Close()
+		d.mu.Unlock()
+		return nil, invalidf("CuliBox cannot lock %s (%v).", lockName, err)
+	}
+	return func() { f.Close(); d.mu.Unlock() }, nil
 }
 
 // Create makes Desk at path (empty = Path()): an absent folder, or an empty
 // real one. Anything else that exists is refused with ErrForeign and left
 // alone. On success the marker, README.md and CLAUDE.md are written inside
-// and desk.json records the path and id; a failure undoes what it wrote.
+// and desk.json records the path and id; a failure undoes what it wrote. It
+// never returns a state other than Ours with a nil error. While Desk is Ours
+// at another path, a different path is refused: that is the "folder is not
+// ours" flow, not a way to move Desk.
 func (d *Desk) Create(path string) (State, error) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	if path == "" {
+	explicit := path != ""
+	if !explicit {
 		path = d.Path()
 	}
-	for range 3 {
-		in := d.inspect(path)
-		switch in.kind {
-		case Ours:
-			return in.state(), nil
-		case Absent:
-			st, retry, err := d.createNew(path, in)
-			if !retry {
-				return st, err
+	// The cheap refusals first, so a bad path never touches the lock file.
+	if _, err := check(path, d.opts.Home, d.opts.DataDir, d.opts.Protected); err != nil {
+		return State{Kind: Invalid, Path: path, Reason: err.Error()}, err
+	}
+	unlock, err := d.lock()
+	if err != nil {
+		return State{Kind: Invalid, Path: path, Reason: err.Error()}, err
+	}
+	defer unlock()
+	if explicit {
+		if f, _, lerr := Load(d.opts.DataDir); lerr == nil && f.ID != "" && f.Path != "" && f.Path != path {
+			rec := d.inspect(f.Path)
+			ours := rec.kind == Ours
+			rec.close()
+			if ours {
+				return rec.state(), invalidf("Desk already exists at %s. CuliBox keeps one Desk, so it will not make another at %s. Move %s away first if you want Desk elsewhere.", f.Path, path, f.Path)
 			}
-			continue
 		}
-		if in.racing() {
-			return d.settle(path)
-		}
-		return in.state(), in.err()
 	}
 	in := d.inspect(path)
+	defer in.close()
+	switch in.kind {
+	case Ours:
+		return in.state(), nil
+	case Absent:
+		return d.createNew(path, &in)
+	}
 	return in.state(), in.err()
 }
 
@@ -158,10 +197,18 @@ func (d *Desk) Create(path string) (State, error) {
 // but whose marker is missing or changed, and changes nothing else. A folder
 // with no such record is never repaired: ErrForeign.
 func (d *Desk) Repair() (State, error) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
 	path := d.Path()
+	if _, err := check(path, d.opts.Home, d.opts.DataDir, d.opts.Protected); err != nil {
+		return State{Kind: Invalid, Path: path, Reason: err.Error()}, err
+	}
+	unlock, err := d.lock()
+	if err != nil {
+		return State{Kind: Invalid, Path: path, Reason: err.Error()}, err
+	}
+	defer unlock()
+	path = d.Path()
 	in := d.inspect(path)
+	defer in.close()
 	switch {
 	case in.kind == Ours:
 		return in.state(), nil
@@ -171,65 +218,75 @@ func (d *Desk) Repair() (State, error) {
 	default:
 		return in.state(), in.err()
 	}
-	root, err := os.OpenRoot(in.rp)
-	if err != nil {
-		return in.state(), invalidf("CuliBox cannot open %s (%v).", path, err)
-	}
-	defer root.Close()
-	if _, lerr := root.Lstat(MarkerName); lerr == nil {
-		if err := root.Remove(MarkerName); err != nil {
+	if _, lerr := in.root.Lstat(MarkerName); lerr == nil {
+		if err := in.root.Remove(MarkerName); err != nil {
 			return in.state(), &deskError{kind: ErrInvalid, cause: err,
 				msg: fmt.Sprintf("CuliBox cannot replace the marker in %s (%v). Remove %s yourself, then press Repair again.", path, err, MarkerName)}
 		}
 	}
-	id, err := d.writeMarker(root)
-	if errors.Is(err, fs.ErrExist) {
-		return d.settle(path)
-	}
+	id, err := d.writeMarker(in.root)
 	if err != nil {
 		return in.state(), &deskError{kind: ErrInvalid, cause: err, msg: fmt.Sprintf("CuliBox could not write the new marker in %s (%v).", path, err)}
 	}
-	rec := d.record(in.file, path, id)
-	if err := Save(d.opts.DataDir, rec); err != nil {
+	if err := Save(d.opts.DataDir, d.record(in.file, path, id)); err != nil {
 		// The new marker does not match desk.json yet: still Invalid, and
 		// Repair can be pressed again.
-		return d.inspect(path).state(), &deskError{kind: ErrInvalid, cause: err,
-			msg: fmt.Sprintf("CuliBox wrote the new marker but could not save %s (%v). Press Repair again.", FileName, err)}
+		return d.verify(path, &deskError{kind: ErrInvalid, cause: err,
+			msg: fmt.Sprintf("CuliBox wrote the new marker but could not save %s (%v). Press Repair again.", FileName, err)})
 	}
-	return d.inspect(path).state(), nil
+	return d.verify(path, nil)
 }
 
-// createNew makes the folder and its files. retry means the path changed under
-// us (it appeared between the inspection and the mkdir): inspect again.
-func (d *Desk) createNew(path string, in inspection) (State, bool, error) {
-	fail := func(cause error, format string, a ...any) (State, bool, error) {
+// verify looks at path once more and returns that state. A state other than
+// Ours always comes with an error (cause when given, else the state's own).
+func (d *Desk) verify(path string, cause error) (State, error) {
+	if d.beforeVerify != nil {
+		d.beforeVerify()
+	}
+	in := d.inspect(path)
+	defer in.close()
+	if in.kind == Ours {
+		return in.state(), cause
+	}
+	if cause != nil {
+		return in.state(), cause
+	}
+	if err := in.err(); err != nil {
+		return in.state(), err
+	}
+	return in.state(), invalidf("CuliBox wrote Desk at %s but it does not read back as Desk. Check the folder and try again.", path)
+}
+
+// createNew makes the folder and its files, all through one handle on the
+// folder. in.root is the inspected folder when it existed (an empty one).
+func (d *Desk) createNew(path string, in *inspection) (State, error) {
+	fail := func(cause error, format string, a ...any) (State, error) {
 		return State{Kind: Invalid, Path: path, Reason: fmt.Sprintf(format, a...)},
-			false, &deskError{kind: ErrInvalid, cause: cause, msg: fmt.Sprintf(format, a...)}
+			&deskError{kind: ErrInvalid, cause: cause, msg: fmt.Sprintf(format, a...)}
 	}
 	var made []string // names written inside, in order
 	createdDir := false
+	root := in.root
 	if !in.exists {
 		var rerr error
 		createdDir, rerr = d.makeDir(in.rp)
 		if rerr != nil {
-			if errors.Is(rerr, fs.ErrExist) {
-				return State{}, true, nil
-			}
 			var de *deskError
 			if errors.As(rerr, &de) {
-				return State{Kind: Invalid, Path: path, Reason: de.msg}, false, rerr
+				return State{Kind: Invalid, Path: path, Reason: de.msg}, rerr
 			}
 			return fail(rerr, "CuliBox could not create %s (%v).", path, rerr)
 		}
-	}
-	root, err := os.OpenRoot(in.rp)
-	if err != nil {
-		if createdDir {
-			_ = os.Remove(in.rp)
+		var oerr error
+		root, oerr = openDesk(in.rp)
+		if oerr != nil {
+			return fail(oerr, "CuliBox cannot open %s (%v).", path, oerr)
 		}
-		return fail(err, "CuliBox cannot open %s (%v).", path, err)
+		defer root.Close()
+	} else if err := root.Chmod(".", 0o700); err != nil {
+		// An adopted empty folder becomes Desk: 0700 like a new one.
+		return fail(err, "CuliBox could not make %s private (%v).", path, err)
 	}
-	defer root.Close()
 	rollback := func() {
 		for i := len(made) - 1; i >= 0; i-- {
 			_ = root.Remove(made[i])
@@ -239,11 +296,6 @@ func (d *Desk) createNew(path string, in inspection) (State, bool, error) {
 		}
 	}
 	id, err := d.writeMarker(root)
-	if errors.Is(err, fs.ErrExist) {
-		// Another process won the marker. Its folder is not ours to undo.
-		st, err := d.settle(path)
-		return st, false, err
-	}
 	if err != nil {
 		rollback()
 		return fail(err, "CuliBox could not write the marker in %s (%v).", path, err)
@@ -263,7 +315,7 @@ func (d *Desk) createNew(path string, in inspection) (State, bool, error) {
 		rollback()
 		return fail(err, "CuliBox could not save %s (%v), so Desk was not created.", FileName, err)
 	}
-	return d.inspect(path).state(), false, nil
+	return d.verify(path, nil)
 }
 
 // makeDir creates the Desk folder 0700 at rp. Missing parents are created
@@ -289,7 +341,7 @@ func (d *Desk) makeDir(rp string) (bool, error) {
 	if rel != "." && !within(anc, resolve(d.opts.Home)) {
 		return false, invalidf("%s cannot be Desk's folder because %s does not exist. CuliBox only creates missing folders inside your home folder.", rp, filepath.Dir(rp))
 	}
-	root, err := os.OpenRoot(anc)
+	root, err := openDesk(anc)
 	if err != nil {
 		return false, err
 	}
@@ -308,20 +360,23 @@ func (d *Desk) makeDir(rp string) (bool, error) {
 	return true, nil
 }
 
-// settle is for a Create or Repair that found another writer's marker: wait
-// briefly for desk.json to catch up, then report whatever is there.
-func (d *Desk) settle(path string) (State, error) {
-	deadline := time.Now().Add(settleWait)
-	for {
-		in := d.inspect(path)
-		if in.kind == Ours {
-			return in.state(), nil
-		}
-		if time.Now().After(deadline) {
-			return in.state(), in.err()
-		}
-		time.Sleep(20 * time.Millisecond)
+// openDesk is the one way this package opens a folder it is about to read or
+// write in: os.OpenRoot follows a link in the last component, so after opening
+// it requires that the handle and an Lstat of the path are the same real
+// directory. A link swapped in after the earlier look is refused here, and
+// everything after goes through the handle, not the path.
+func openDesk(path string) (*os.Root, error) {
+	root, err := os.OpenRoot(path)
+	if err != nil {
+		return nil, err
 	}
+	hst, herr := root.Stat(".")
+	lst, lerr := os.Lstat(path)
+	if herr != nil || lerr != nil || !lst.IsDir() || lst.Mode()&fs.ModeSymlink != 0 || !os.SameFile(hst, lst) {
+		root.Close()
+		return nil, fmt.Errorf("%s changed while CuliBox was opening it", path)
+	}
+	return root, nil
 }
 
 // record is the desk.json to write: the existing one's fields kept, the path
@@ -407,9 +462,16 @@ type inspection struct {
 	// markerProblem: desk.json records Desk at this path and the marker is
 	// missing, not a plain file, unreadable or has another id (Repair applies).
 	markerProblem bool
-	// fresh: the marker file was written within the last freshMarker, by file
-	// time (not the marker's own created field, which is the injectable clock).
-	fresh bool
+	// root is the open handle on the folder when it is a real directory; the
+	// caller closes it (close). The emptiness check and every later write use
+	// this handle, not the path.
+	root *os.Root
+}
+
+func (in inspection) close() {
+	if in.root != nil {
+		in.root.Close()
+	}
 }
 
 func (in inspection) state() State {
@@ -425,10 +487,6 @@ func (in inspection) err() error {
 	}
 	return nil
 }
-
-// racing reports a young marker that desk.json does not (yet) match, or one
-// that is still being written: another Create is probably in progress.
-func (in inspection) racing() bool { return in.fresh }
 
 const repairText = "Desk's marker is missing or changed. If %s is your Desk, press Repair; CuliBox writes a new marker and changes nothing else."
 
@@ -465,11 +523,11 @@ func (d *Desk) inspect(path string) inspection {
 	}
 	in.exists = true
 	recorded := f.ID != "" && f.Path == path
-	root, err := os.OpenRoot(rp)
+	root, err := openDesk(rp)
 	if err != nil {
 		return invalid(fmt.Sprintf("CuliBox cannot open %s (%v).", path, err))
 	}
-	defer root.Close()
+	in.root = root
 	// bad: the marker is not usable. With a record for this path that is a
 	// Desk to repair; without one it is somebody else's folder.
 	bad := func() inspection {
@@ -488,25 +546,17 @@ func (d *Desk) inspect(path string) inspection {
 			in.kind = Absent // an empty folder holds nothing to adopt
 			return in
 		}
-		// Not empty and no marker: foreign, unless a concurrent Create wrote
-		// its marker between the look above and the listing. Look once more.
-		mst, err = root.Lstat(MarkerName)
-		if errors.Is(err, fs.ErrNotExist) {
-			return foreign()
-		}
+		return foreign()
 	}
 	if err != nil || !mst.Mode().IsRegular() {
 		return bad()
-	}
-	if age := time.Since(mst.ModTime()); age > -freshMarker && age < freshMarker {
-		in.fresh = true
 	}
 	m, ok := readMarker(root)
 	if !ok {
 		return bad()
 	}
 	if recorded && m.ID == f.ID {
-		in.kind, in.fresh = Ours, false
+		in.kind = Ours
 		return in
 	}
 	return bad()

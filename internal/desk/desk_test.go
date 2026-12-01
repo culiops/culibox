@@ -350,9 +350,6 @@ func TestRepairOnOursIsNoop(t *testing.T) {
 }
 
 func TestMarkerIDMismatchInvalid(t *testing.T) {
-	old := settleWait
-	settleWait = 0 // the marker is fresh by file time; do not wait for a writer
-	defer func() { settleWait = old }()
 	f := newFixture(t, true)
 	if _, err := f.d.Create(""); err != nil {
 		t.Fatal(err)
@@ -474,8 +471,8 @@ func runConcurrent(t *testing.T, f fixture, mk func() *Desk) {
 		t.Fatalf("desk.json = %+v, %v, %v; marker id %q", rec, ok, err, id)
 	}
 	ents, _ := os.ReadDir(f.data)
-	if len(ents) != 1 {
-		t.Fatalf("data dir holds more than desk.json: %v", ents)
+	if len(ents) != 2 { // desk.json and desk.lock, no temp file
+		t.Fatalf("data dir holds more than desk.json and desk.lock: %v", ents)
 	}
 }
 
@@ -532,17 +529,111 @@ func TestStateReportsUnreadableRecord(t *testing.T) {
 
 func TestCreateRollsBackWhenRecordCannotBeSaved(t *testing.T) {
 	f := newFixture(t, true)
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores directory modes")
+	}
+	// desk.lock must exist already: the folder is read-only for the save only.
+	if err := os.WriteFile(filepath.Join(f.data, "desk.lock"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.Chmod(f.data, 0o500); err != nil {
 		t.Fatal(err)
 	}
 	defer os.Chmod(f.data, 0o700)
-	if os.Geteuid() == 0 {
-		t.Skip("root ignores directory modes")
-	}
 	if _, err := f.d.Create(""); err == nil {
 		t.Fatal("Create succeeded though desk.json could not be written")
 	}
 	if _, err := os.Lstat(f.desk()); err == nil {
 		t.Fatal("a half-made Desk was left behind")
 	}
+}
+
+func TestCreateAdoptsEmptyDirAs0700(t *testing.T) {
+	f := newFixture(t, true)
+	if err := os.Mkdir(f.desk(), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(f.desk(), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.d.Create(""); err != nil {
+		t.Fatal(err)
+	}
+	st, err := os.Stat(f.desk())
+	if err != nil || st.Mode().Perm() != 0o700 {
+		t.Fatalf("adopted folder mode = %v, %v; want 0700", st.Mode().Perm(), err)
+	}
+}
+
+func TestCreateOtherPathRefusedWhileOurs(t *testing.T) {
+	f := newFixture(t, true)
+	if _, err := f.d.Create(""); err != nil {
+		t.Fatal(err)
+	}
+	before, _ := os.ReadFile(filepath.Join(f.data, "desk.json"))
+	other := filepath.Join(f.home, "elsewhere")
+	st, err := f.d.Create(other)
+	if !errors.Is(err, ErrInvalid) || st.Kind != Ours || st.Path != f.desk() {
+		t.Fatalf("Create(other) = %+v, %v; want Ours at the old path with ErrInvalid", st, err)
+	}
+	if msg := err.Error(); !strings.Contains(msg, f.desk()) || !strings.Contains(msg, other) || !strings.HasSuffix(msg, ".") {
+		t.Fatalf("refusal text = %q", msg)
+	}
+	if _, serr := os.Lstat(other); serr == nil {
+		t.Fatal("a folder was made at the other path")
+	}
+	if after, _ := os.ReadFile(filepath.Join(f.data, "desk.json")); string(after) != string(before) {
+		t.Fatal("desk.json changed")
+	}
+	// The recorded path itself, spelled out, is still fine.
+	if st, err := f.d.Create(f.desk()); err != nil || st.Kind != Ours {
+		t.Fatalf("Create(recorded path) = %+v, %v", st, err)
+	}
+}
+
+func TestCreateOtherPathAllowedWhenRecordedIsNotOurs(t *testing.T) {
+	f := newFixture(t, true)
+	if _, err := f.d.Create(""); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(f.desk(), ".culibox-desk")); err != nil {
+		t.Fatal(err)
+	}
+	other := filepath.Join(f.home, "elsewhere")
+	if st, err := f.d.Create(other); err != nil || st.Kind != Ours || st.Path != other {
+		t.Fatalf("Create(other) = %+v, %v", st, err)
+	}
+}
+
+func TestCreateNeverReturnsNotOursWithoutError(t *testing.T) {
+	f := newFixture(t, true)
+	f.d.beforeVerify = func() { _ = os.Remove(filepath.Join(f.desk(), ".culibox-desk")) }
+	st, err := f.d.Create("")
+	if err == nil || st.Kind == Ours {
+		t.Fatalf("Create that ended not-Ours = %+v, %v; want an error", st, err)
+	}
+	if !strings.HasSuffix(err.Error(), ".") {
+		t.Fatalf("error is not a sentence: %q", err)
+	}
+}
+
+func TestOpenDeskRefusesALink(t *testing.T) {
+	tmp, _ := filepath.EvalSymlinks(t.TempDir())
+	real := filepath.Join(tmp, "real")
+	if err := os.Mkdir(real, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(tmp, "link")
+	if err := os.Symlink(real, link); err != nil {
+		t.Fatal(err)
+	}
+	if r, err := openDesk(link); err == nil {
+		r.Close()
+		t.Fatal("openDesk followed a symlink")
+	}
+	r, err := openDesk(real)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Close()
 }
