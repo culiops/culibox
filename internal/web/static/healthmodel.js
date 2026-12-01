@@ -393,6 +393,68 @@ function oomLine(box) {
     : n + " processes in this box were killed for memory since it started", isNew: !!box.oom_rose };
 }
 
+// ---------------------------------------------------------------- process panel (#130)
+
+// The state letter ps and docker top print (the first letter only), as a word. D is the one that matters when a
+// session looks hung, so it keeps its letter and says what it waits on in a tooltip.
+const HL_PROC_STATES = { R: "running", S: "sleeping", T: "stopped", Z: "zombie", I: "idle" };
+const HL_DASH = "—";
+
+// hlAge: a process's age, "4 s", "2 m", "3 h", "2 d" (whole units, rounded down).
+function hlAge(sec) {
+  const s = Math.max(0, Math.floor(Number(sec) || 0));
+  if (s < 60) return s + " s";
+  if (s < 3600) return Math.floor(s / 60) + " m";
+  if (s < 86400) return Math.floor(s / 3600) + " h";
+  return Math.floor(s / 86400) + " d";
+}
+
+// procRowsModel(list): one row per process of a GET /api/sessions/<id>/procs answer, in the server's order. A memory
+// the server did not measure is a dash ("not measured"), never 0; a missing CPU is a dash too, "measuring" while the
+// list has no earlier one to take rates from. `tree` and `indent` (px) draw a host list's parent tree from `depth`.
+function procRowsModel(list) {
+  const procs = (list && list.procs) || [];
+  return procs.map((p) => {
+    const depth = Number(p.depth) || 0;
+    const isD = p.state === "D";
+    return {
+      name: String(p.comm || ""),
+      tree: depth > 0 ? "└ " : "",
+      indent: depth > 1 ? (depth - 1) * 10 : 0,
+      pid: String(p.pid),
+      state: isD ? "waiting (D)" : HL_PROC_STATES[p.state] || String(p.state || ""),
+      stateTitle: isD ? "waiting on disk or memory" : "",
+      isD,
+      mem: hlPresent(p.rss) ? hlBytes(p.rss) : HL_DASH,
+      memTitle: hlPresent(p.rss) ? "" : "not measured",
+      cpu: hlPresent(p.cpu_percent) ? Math.round(Number(p.cpu_percent)) + " %" : HL_DASH,
+      cpuTitle: hlPresent(p.cpu_percent) ? "" : list.measuring ? "measuring" : "not measured",
+      age: hlAge(p.age_sec),
+    };
+  });
+}
+
+// procPanelHeadModel(list): the panel's title, its "<count> · <memory added up>" sub and the sub's tooltip, or the
+// one message that stands in for the rows (msg). A list cut at the server's cap (truncated) says how many it left out
+// and that the sum is of the rows shown; memory not measured on some row makes the sum a lower bound. null (no
+// answer yet) reads as measuring.
+function procPanelHeadModel(list) {
+  const l = list || { measuring: true };
+  const title = l.boxed ? "Processes in this box" + (l.shared ? " · all sessions" : "") : "Processes";
+  const procs = l.procs || [];
+  const msg = l.unavailable ? "unavailable: " + l.unavailable : !procs.length ? (l.measuring ? "measuring…" : "no processes") : "";
+  if (msg) return { title, sub: "", subTitle: "", msg };
+  const measured = procs.filter((p) => hlPresent(p.rss));
+  const sum = measured.reduce((a, p) => a + Number(p.rss), 0);
+  const mem = !measured.length ? "memory not measured" : (measured.length < procs.length ? "at least " : "") + hlBytes(sum);
+  const cut = Number(l.truncated) || 0;
+  const n = procs.length;
+  const sub = n + " · " + mem + (cut > 0 ? " shown · +" + cut + " not shown" : "");
+  const subTitle = hlCount(n, "process", "processes") + (cut > 0 ? " shown" : "") + ", " +
+    (measured.length ? mem + " of memory between them" : "memory not measured") + (cut > 0 ? "; " + cut + " more not shown" : "");
+  return { title, sub, subTitle, msg: "" };
+}
+
 // ---------------------------------------------------------------- banner
 
 // hlBannerBytes: like hlBytes, but a free space between 0.1 and 1 GB reads as
@@ -429,6 +491,6 @@ function diskBannerModel(report, dismissedLow) {
 if (typeof module !== "undefined" && module.exports) {
   module.exports = {
     hlBytes, hlBytesDec, hlAgo, hlTook, diskRowsModel, storageModel, diskBannerModel, culiboxModel, hlUptime,
-    hostModel, vmLine, resLineModel, capLine, oomLine,
+    hostModel, vmLine, resLineModel, capLine, oomLine, procRowsModel, procPanelHeadModel,
   };
 }

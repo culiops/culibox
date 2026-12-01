@@ -13,7 +13,7 @@
 // already painted, in place (resPaintInPlace). app.js's paintCompactRow appends resRowEls(s) after the sub-line, and
 // rowLocal carries resRowSig(id).
 //
-// The line is a button: the process panel (C7) opens from it. Until then a click does nothing (resLineClick).
+// The line is a button: it opens and closes the session's process panel (procpanel.js), and shows it pressed while open.
 
 const RES_POLL_MS = 30000;
 const RES_MEASURING_MS = 5000;
@@ -42,8 +42,12 @@ function resRowSig(id) {
   return m ? JSON.stringify(["line", !!m.cap, !!m.oom, !!(m.oom && m.oom.isNew)]) : "";
 }
 
-// resLineClick: the line was pressed. The process panel (C7) hooks in here.
-function resLineClick(_id, _btn) {}
+// resLineClick: the line was pressed: the session's process panel opens, or closes when it is the one open.
+function resLineClick(id, btn) {
+  if (typeof procPanelIsOpen !== "function") return;
+  if (procPanelIsOpen(id)) procPanelClose();
+  else procPanelOpen(id, btn);
+}
 
 // resWarn: a warning under the line (`kind` "cap" or "oom"): the triangle and the text.
 function resWarn(id, kind, cls, text) {
@@ -77,7 +81,7 @@ function resRowEls(s) {
   b.setAttribute("type", "button");
   b.className = "hl-res";
   b.dataset.sid = s.id;
-  b.setAttribute("aria-expanded", "false");
+  b.setAttribute("aria-expanded", typeof procPanelIsOpen === "function" && procPanelIsOpen(s.id) ? "true" : "false");
   const t = document.createElement("span");
   t.className = "hl-res-t";
   const tile = document.createElement("span");

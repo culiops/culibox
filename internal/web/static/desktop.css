@@ -1012,6 +1012,38 @@
   #sessions .drow .hl-cap { display: flex; gap: 6px; align-items: flex-start; margin: 4px 0 2px 19px; padding: 5px 8px; border-radius: var(--r-ctl); background: var(--amber-tint); color: var(--amber); font-size: var(--t-sm); line-height: var(--lh-sm); }
   #sessions .drow .hl-cap .ui-icon { flex: none; margin-top: 3px; }
   #sessions .drow .hl-cap.hl-oom.is-new { background: var(--red-tint); color: var(--red); }
+  /* The process panel (#130, procpanel.js; mockups 256-130 12 and 13): non-modal, 520px, its left edge on the sidebar's
+     right edge and its top level with the row, over the panes, on the kit's popover surface (.menu / #ft-menu: --panel,
+     a --line border, --r-card, --e-pop). One line per process: Name (with the └ tree of a host session), PID, State,
+     Mem, CPU, Age; the Name column takes what is left and ellipsizes. */
+  #hl-pop .hl-dcap { display: flex; gap: 6px; align-items: flex-start; margin: 0 10px 6px; padding: 5px 8px; border-radius: var(--r-ctl); background: var(--amber-tint); color: var(--amber); font-size: var(--t-sm); line-height: var(--lh-sm); }
+  #hl-pop .hl-dcap .ui-icon { flex: none; margin-top: 3px; }
+  #hl-pop .hl-dwrap { min-height: 0; overflow: auto; scrollbar-width: thin; padding: 0 6px 0 10px; }
+  #hl-pop table { width: 100%; border-collapse: collapse; font-size: var(--t-sm); line-height: 20px; color: var(--fg); font-variant-numeric: tabular-nums; }
+  #hl-pop th { position: sticky; top: 0; background: var(--panel); font-weight: var(--w-medium); color: var(--muted); text-align: right; padding: 0 0 0 8px; white-space: nowrap; border-bottom: 1px solid var(--line); }
+  #hl-pop td { padding: 1px 0 1px 8px; text-align: right; white-space: nowrap; vertical-align: top; }
+  #hl-pop th:first-child, #hl-pop td:first-child { text-align: left; padding-left: 0; }
+  #hl-pop td.hl-dn { font-family: var(--font-mono); max-width: 0; width: 100%; overflow: hidden; text-overflow: ellipsis; }
+  #hl-pop td.hl-dn .hl-tr { color: var(--muted); } /* the mockup's --faint is for rules, never text (desktop-type.test.js) */
+  #hl-pop td.hl-dpid, #hl-pop td.hl-dst, #hl-pop td.hl-dage { color: var(--muted); }
+  #hl-pop td.hl-dst { text-align: left; }
+  #hl-pop th.hl-dst { text-align: left; }
+  /* A fixed State column, so the columns do not shift as states change between refreshes. "waiting (D)" fits on one line. */
+  #hl-pop td.hl-dst, #hl-pop th.hl-dst { width: 104px; min-width: 104px; }
+  #hl-pop tr.is-d td.hl-dst { color: var(--amber); }
+  #hl-pop tbody tr:hover { background: var(--hover); }
+  /* "measuring…", "unavailable: <reason>" or "no processes" in place of the rows. */
+  #hl-pop td.hl-dmsg { text-align: left; padding-left: 0; color: var(--muted); white-space: normal; }
+  #hl-pop { position: fixed; z-index: 60; width: 520px; max-height: calc(100vh - 16px); box-sizing: border-box; display: flex; flex-direction: column;
+    background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-card); box-shadow: var(--e-pop); color: var(--fg); }
+  #hl-pop .hl-pop-head { flex: none; display: flex; align-items: center; gap: var(--sp-2); padding: 8px 8px 8px 14px; border-bottom: 1px solid var(--line); }
+  #hl-pop .hl-pop-ttl { flex: 1 1 auto; min-width: 0; display: flex; align-items: baseline; gap: 8px; }
+  #hl-pop .hl-pop-sess { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--t-md); line-height: var(--lh-md); font-weight: var(--w-semibold); }
+  #hl-pop .hl-pop-t { flex: none; font-size: var(--t-sm); line-height: var(--lh-sm); color: var(--muted); }
+  #hl-pop .hl-pop-sub { flex: none; font-size: var(--t-sm); line-height: var(--lh-sm); color: var(--muted); font-variant-numeric: tabular-nums; }
+  #hl-pop .hl-dcap { margin: 10px 14px 2px; }
+  #hl-pop .hl-dwrap { flex: 0 1 auto; padding: 6px 14px 0; }
+  #hl-pop .hl-pop-note { flex: none; margin: 0; padding: 8px 14px 10px; border-top: 1px solid var(--line); margin-top: 6px; font-size: var(--t-sm); line-height: var(--lh-sm); color: var(--muted); }
   /* A companion shell under its parent (v5-3): "↳ shell N" + the chip, indented,
      one line, no sub-line. The status dot is the shell's own, smaller than a
      session's so the row reads as a child. */

@@ -534,3 +534,92 @@ test("oomLine: singular, plural, new since the last sample", () => {
   assert.strictEqual(oomLine(bx({ oom_kills: 2, unavailable: "needs cgroup v2" })), null);
   assert.strictEqual(oomLine(undefined), null);
 });
+
+// ---------------------------------------------------------------- process panel (#130 C7)
+
+const { procRowsModel, procPanelHeadModel } = require("../static/healthmodel.js");
+const prow = (over) => Object.assign({ pid: 4183, ppid: 4182, comm: "claude", state: "S", rss: 342 * MiB, cpu_percent: 6.2, age_sec: 3 * 3600 + 5, depth: 0 }, over);
+
+test("procRowsModel: name, pid, state word, memory, CPU and age of each row, in the server's order", () => {
+  const rows = procRowsModel({ procs: [prow(), prow({ pid: 5131, comm: "terraform", state: "R", rss: 96 * MiB, cpu_percent: 5, age_sec: 125, depth: 3 })] });
+  assert.deepStrictEqual(rows[0], { name: "claude", tree: "", indent: 0, pid: "4183", state: "sleeping", stateTitle: "", isD: false,
+    mem: "342 MB", memTitle: "", cpu: "6 %", cpuTitle: "", age: "3 h" });
+  assert.deepStrictEqual(rows[1], { name: "terraform", tree: "└ ", indent: 20, pid: "5131", state: "running", stateTitle: "", isD: false,
+    mem: "96 MB", memTitle: "", cpu: "5 %", cpuTitle: "", age: "2 m" });
+});
+
+test("procRowsModel: state words; D reads waiting (D) with its tooltip", () => {
+  const st = (s) => procRowsModel({ procs: [prow({ state: s })] })[0];
+  assert.strictEqual(st("R").state, "running");
+  assert.strictEqual(st("S").state, "sleeping");
+  assert.strictEqual(st("T").state, "stopped");
+  assert.strictEqual(st("Z").state, "zombie");
+  assert.strictEqual(st("I").state, "idle");
+  const d = st("D");
+  assert.strictEqual(d.state, "waiting (D)");
+  assert.strictEqual(d.stateTitle, "waiting on disk or memory");
+  assert.strictEqual(d.isD, true);
+  assert.strictEqual(st("X").state, "X", "an unknown letter is shown as it is");
+});
+
+test("procRowsModel: age in s, m, h, d", () => {
+  const age = (s) => procRowsModel({ procs: [prow({ age_sec: s })] })[0].age;
+  assert.strictEqual(age(4), "4 s");
+  assert.strictEqual(age(59), "59 s");
+  assert.strictEqual(age(150), "2 m");
+  assert.strictEqual(age(3 * 3600 + 3599), "3 h");
+  assert.strictEqual(age(2 * 86400 + 5), "2 d");
+});
+
+test("procRowsModel: tree prefix and indent from depth (a box list is flat)", () => {
+  const r = (depth) => procRowsModel({ procs: [prow({ depth })] })[0];
+  assert.deepStrictEqual([r(0).tree, r(0).indent], ["", 0]);
+  assert.deepStrictEqual([r(1).tree, r(1).indent], ["└ ", 0]);
+  assert.deepStrictEqual([r(4).tree, r(4).indent], ["└ ", 30]);
+});
+
+test("procRowsModel: memory not measured is a dash with a tooltip, never 0; CPU absent is a dash (measuring)", () => {
+  const noRSS = prow();
+  delete noRSS.rss;
+  const noCPU = prow();
+  delete noCPU.cpu_percent;
+  const [a, b] = procRowsModel({ measuring: true, procs: [noRSS, noCPU] });
+  assert.strictEqual(a.mem, "—");
+  assert.strictEqual(a.memTitle, "not measured");
+  assert.strictEqual(b.cpu, "—");
+  assert.strictEqual(b.cpuTitle, "measuring");
+  assert.strictEqual(procRowsModel({ procs: [noCPU] })[0].cpuTitle, "not measured", "outside the first list: not measured");
+  assert.strictEqual(procRowsModel({ procs: [prow({ rss: 0, cpu_percent: 0 })] })[0].mem, "0 B", "a real 0 stays 0");
+  assert.deepStrictEqual(procRowsModel(null), []);
+  assert.deepStrictEqual(procRowsModel({ procs: null }), []);
+});
+
+test("procPanelHeadModel: title by kind; sub is the count and the memory added up", () => {
+  const two = [prow({ rss: 2 * MiB }), prow({ rss: 638 * MiB })];
+  assert.deepStrictEqual(procPanelHeadModel({ procs: two }), { title: "Processes", sub: "2 · 640 MB",
+    subTitle: "2 processes, 640 MB of memory between them", msg: "" });
+  assert.strictEqual(procPanelHeadModel({ boxed: true, procs: two }).title, "Processes in this box");
+  assert.strictEqual(procPanelHeadModel({ boxed: true, shared: true, procs: two }).title, "Processes in this box · all sessions");
+  assert.strictEqual(procPanelHeadModel({ procs: [prow()] }).subTitle, "1 process, 342 MB of memory between them");
+});
+
+test("procPanelHeadModel: a truncated list says how many are not shown and that the sum is of the shown rows (F12)", () => {
+  const h = procPanelHeadModel({ boxed: true, truncated: 12, procs: [prow({ rss: 4 * GiB }), prow({ rss: 1.6 * GiB })] });
+  assert.strictEqual(h.sub, "2 · 5.6 GB shown · +12 not shown");
+  assert.strictEqual(h.subTitle, "2 processes shown, 5.6 GB of memory between them; 12 more not shown");
+});
+
+test("procPanelHeadModel: unmeasured memory makes the sum a lower bound; none measured says so", () => {
+  const noRSS = prow();
+  delete noRSS.rss;
+  assert.strictEqual(procPanelHeadModel({ procs: [prow({ rss: 2 * MiB }), noRSS] }).sub, "2 · at least 2 MB");
+  assert.strictEqual(procPanelHeadModel({ procs: [noRSS] }).sub, "1 · memory not measured");
+});
+
+test("procPanelHeadModel: measuring with no rows, unavailable and empty become a message, with no sub", () => {
+  assert.deepStrictEqual(procPanelHeadModel({ measuring: true, procs: [] }), { title: "Processes", sub: "", subTitle: "", msg: "measuring…" });
+  assert.strictEqual(procPanelHeadModel({ measuring: true, procs: [prow()] }).msg, "", "measuring with rows shows the rows");
+  assert.strictEqual(procPanelHeadModel({ boxed: true, unavailable: "box processes not read", procs: [] }).msg, "unavailable: box processes not read");
+  assert.strictEqual(procPanelHeadModel({ procs: [] }).msg, "no processes");
+  assert.strictEqual(procPanelHeadModel(null).msg, "measuring…");
+});
