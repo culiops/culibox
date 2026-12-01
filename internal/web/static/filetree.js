@@ -719,6 +719,8 @@ async function ftRenderDir(path, container, prefix, st) {
 let ftLoading = Promise.resolve(); // settles when the newest ftLoadRoot has finished its render, remembered folders included, so ftReveal can wait for it
 // opts.fresh: the caller just changed something on disk (or the user pressed
 // refresh), so git status must be re-read rather than reused.
+// done() of the live tree's "Loading…" line for the root load now in flight (null when none).
+let ftLoadingLine = null;
 async function ftLoadRoot(opts) {
   if (!ftRootSel || !ftTreeEl) return;
   const gen = ++ftGen;
@@ -730,13 +732,17 @@ async function ftLoadRoot(opts) {
     // The top level renders in an off-DOM box, so the pending lines ftRenderDir
     // paints there are never seen. This one sits in the live tree, above
     // whatever it shows now.
+    // One line at a time: a load that starts while an older one is still listing takes over its line.
+    if (ftLoadingLine) ftLoadingLine();
     const done = pendingRegion(ftTreeEl, "Loading…");
+    ftLoadingLine = done;
     const st = { rows: [], defer: [] };
     let ro = false;
     try {
       ro = await ftRenderDir(ftRoot(), box, "", st);
     } finally {
       done();
+      if (ftLoadingLine === done) ftLoadingLine = null;
     }
     if (gen !== ftGen) return; // a newer root started meanwhile: drop this render
     ftRootResolvedPath = typeof st.resolved === "string" ? st.resolved : ftRoot();

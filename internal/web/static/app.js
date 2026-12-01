@@ -8426,11 +8426,12 @@ const shellSpawning = new WeakSet();
 // the shell request after the pending delay.
 //
 // label: the text the trigger shows while pending. Icon-sized buttons (the dock
-// "+", the "+sh" chip) pass "…" so they do not grow into a sentence.
+// "+", the "+sh" chip) pass "…" so they do not grow into a sentence; if a re-render
+// detaches the trigger, the wait is a toast, which always reads "Starting shell…".
 async function spawnShellIn(cell, placement = "below", trigger, label = "Starting shell…") {
   if (!window.shellProfile || !cell || shellSpawning.has(cell)) return;
   if (closePageHolds(() => spawnShellIn(cell, placement, trigger, label))) return;
-  if (trigger) return withPending(trigger, label, () => spawnShellRun(cell, placement, false));
+  if (trigger) return withPending(trigger, label, () => spawnShellRun(cell, placement, false), "Starting shell…");
   return spawnShellRun(cell, placement, true);
 }
 

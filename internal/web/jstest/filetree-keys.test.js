@@ -1307,3 +1307,29 @@ test("the dock's tree rows off screen skip their style and layout (content-visib
   assert.ok(!/contain-intrinsic-size:\s*auto/.test(b), "no remembered height: a --fs-tree change must reach the unseen rows");
   assert.ok(!/content-visibility/.test(ruleBody(app, ".ft-node")), "the phone's tree is untouched");
 });
+
+// #42: two root loads in flight (a refresh while the first listing is slow) each prepend a "Loading…" line to the live
+// tree. The newer load takes over the older one's line, so one is showing at a time, and none is left after both finish.
+test("overlapping root loads show one Loading line at a time, and none once both are done", async () => {
+  const w = world(1280);
+  w.run("ftRootSel = document.createElement('input');");
+  const live = new Set();
+  let started = 0;
+  w.ctx.pendingRegion = (container) => {
+    if (container !== w.tree) return () => {}; // ftRenderDir's own lines sit in an off-DOM box
+    const line = ++started;
+    live.add(line);
+    return () => live.delete(line);
+  };
+  const gates = [];
+  const base = w.ctx.api;
+  w.ctx.api = (u) => new Promise((res, rej) => gates.push(() => base(u).then(res, rej)));
+  const first = w.ctx.ftLoadRoot();
+  const second = w.ctx.ftLoadRoot();
+  assert.strictEqual(started, 2, "both loads asked for a line");
+  assert.strictEqual(live.size, 1, "only the newer load's line is showing");
+  assert.ok(live.has(2), "and it is the newer one's");
+  gates.forEach((g) => g());
+  await Promise.all([first, second]);
+  assert.strictEqual(live.size, 0, "nothing is left showing");
+});
