@@ -161,7 +161,7 @@ context and never edits `~/.ssh/config`.
 
 `box setup` runs once: it creates the VM, pulls the release's published image into it (or builds natively when the pull fails, with a source build, or when `box_image` is `culiops/culibox:base`) and checks containment. `doctor` then shows the "boxed tier", "box image" and "containment" lines.
 
-- `box setup` also cleans up the VM's Docker: it removes old box images a registry can supply again and the image it replaced (an instance pinned to that image's dated tag from a config `box setup` cannot see needs `box setup -rebuild` and its `box_image` updated to the new dated tag), and lists the other unused local builds with their sizes. `box setup -prune-local` removes ALL the listed ones, `-no-prune` keeps everything. The `docker image rm` lines it prints carry the VM's `--host` and `--config`, quoted for the shell, because the plain `docker` CLI on the Mac is not the VM's. The VM has one Docker for every CuliBox on the Mac, and `box setup` reads only the configs in the places [INSTALL](INSTALL.md#from-source-manual) names, which is why it never removes a local build on its own.
+- `box setup` also cleans up the VM's Docker: it removes old box images a registry can supply again and the image it replaced (an instance pinned to that image's dated tag from a config `box setup` cannot see needs `box setup -rebuild` and its `box_image` updated to the new dated tag), and lists the other unused local builds with their sizes. `box setup -prune-local` removes ALL the listed ones, `-no-prune` keeps everything. The `docker image rm` lines it prints carry the VM's `--host` and `--config`, quoted for the shell, because the plain `docker` CLI on the Mac is not the VM's. Each data folder has its own VM (in `<data folder>/vm`), but every config that uses that data folder runs its boxes there, a `-config` file without `data_dir` included, and `box setup` reads only the configs in the places [INSTALL](INSTALL.md#from-source-manual) names, which is why it never removes a local build on its own.
 - The VM starts on the first boxed spawn (expect 20–30 s) and keeps running.
   `culibox box stop` frees its memory (default all your Mac's cores and half
   its RAM in whole GiB, at least 4 GiB; `box_vm_cpus`, `box_vm_memory_gib` in
@@ -717,13 +717,14 @@ CuliBox never edits your docker contexts, `~/.ssh/config`, `~/.colima` or your o
 
 ### The steps
 
-Apply the rules above to every `culibox` command below. The shell commands are written for `zsh`, `bash` and `sh`. Paste them without adding comments: the `zsh` that macOS gives you does not treat a trailing `#` as a comment, so a pasted note can run as part of the command. Every command that deletes or changes something names its variable as `"${R:?}"` (or `ROOT`, `XDG`; the socket folder line uses `[ -n "$R" ] &&` instead), which stops that one command when the variable is unset or empty; this works in `sh`, `bash` and `zsh` (measured with `zsh`, `bash` and `dash`: in a script they stop the shell). When one fails in a pasted block, `zsh` with bracketed paste, which macOS Terminal and iTerm2 turn on by default, skips the rest of the pasted block, and `bash` skips only that line: fix the variable and paste the block again. Inside `$(...)` the substitution comes out empty instead, which is why `keychain_rm` below refuses an empty path.
+Apply the rules above to every `culibox` command below. The shell commands are written for `zsh`, `bash` and `sh`. Paste them without adding comments: the `zsh` that macOS gives you does not treat a trailing `#` as a comment, so a pasted note can run as part of the command. Every command that deletes or changes something names its variable as `"${R:?}"` (or `ROOT`, `RP`, `ROOTP`, `XDG`; the socket folder line uses `[ -n "$R" ] &&` instead), which stops that one command when the variable is unset or empty; this works in `sh`, `bash` and `zsh` (measured with `zsh`, `bash` and `dash`: in a script they stop the shell). When one fails in a pasted block, `zsh` with bracketed paste, which macOS Terminal and iTerm2 turn on by default, skips the rest of the pasted block, and `bash` skips only that line: fix the variable and paste the block again. Inside `$(...)` the substitution comes out empty instead, which is why `keychain_rm` below refuses an empty path.
 
 Set `R` (the data folder) and `ROOT` (the data root) once, from the rules above:
 
-- **Default instance:** first run `unset CULIBOX_HOME AGENT_BOX_HOME` in the shell you use for these steps, so that no `culibox` command acts on an instance you keep. `ROOT` is `$HOME/.local/share/culibox`; only when that folder does not exist or is an empty real folder, and `$HOME/.local/share/agent-box` is a real folder or a link to some other folder (a link to `culibox` is the one a move leaves, and does not count), use the latter. `R` is the same folder unless `config.json` sets `data_dir`, and then it is that folder. The `data dir` row of `culibox doctor` (run with the variables unset) prints `R`; with no `data_dir`, trust it over this rule if they differ. The row is missing when the config fails to load.
+- **Default instance:** first run `unset CULIBOX_HOME AGENT_BOX_HOME` in the shell you use for these steps, so that no `culibox` command acts on an instance you keep. `ROOT` is `$HOME/.local/share/agent-box` when that path exists and `$HOME/.local/share/culibox` does not exist, is an empty real folder, or is the same folder as `agent-box` under another name (for example a link to it). The one exception is the link a move leaves: when `agent-box` is a link to the real folder `culibox`, `ROOT` is `culibox`. In every other case `ROOT` is `$HOME/.local/share/culibox`. `R` is the same folder unless `config.json` sets `data_dir`, and then it is that folder. The `data dir` row of `culibox doctor` (run with the variables unset) prints `R`; with no `data_dir`, trust it over this rule if they differ. The row is missing when the config fails to load.
 - **Env root:** `ROOT` is your `CULIBOX_HOME` (or `AGENT_BOX_HOME`) folder. `R` is the same unless `config.json` sets `data_dir`. Skip the link and `~/.config` commands in step 6 and the second `keychain_rm` in step 4.
 - **`-config FILE`:** `R` is the `data_dir` in the file, and `ROOT` is the same folder (`ROOT="$R"`), because the data root is not part of this instance. Skip the link and `~/.config` commands in step 6 and the second `keychain_rm` in step 4, and delete the config file yourself.
+- **`-config FILE` with no `data_dir`:** this is not an instance of its own. Its state, VM and Keychain item are the default (or env) instance's, shared with that instance, so the steps below would delete that instance's data too. Remove only its LaunchAgent (step 2, with `-config FILE`, if the LaunchAgent runs it) and the file (`rm -f -- FILE`), and stop there. To delete the data as well, remove the instance whose data root it uses, by the rules above.
 
 For example, the default instance with no `data_dir`:
 
@@ -783,15 +784,25 @@ It exits with status 44 and says the item is not found when there is none.
 
     [ -n "$R" ] && rm -rf -- "/tmp/agent-box-$(id -u)-$(printf %s "$R" | shasum -a 256 | cut -c1-8)"
 
-**6. Delete the data folder, the data root, the link and the config.** The first command deletes `$R`, which holds the box VM in `$R/vm` and its docker config in `$R/docker`. **If step 3 listed a profile of your own, do not paste the first command**: it would delete your own VM. List the folder with `ls -A "$R"` and delete each entry except `vm` and `docker` instead. Otherwise:
+**6. Delete the data folder, the data root, the link and the config.** `R` or `ROOT` can be a link: a legacy `~/.local/share/agent-box` that leads to another folder, or a `CULIBOX_HOME`, `AGENT_BOX_HOME` or `data_dir` that is a link. CuliBox uses such a link as spelled, and `rm -rf` on a link removes only the link, leaving the store, the account tokens, `backups/`, `audit.db` and the VM's `vm/` behind. So first find the real folders, in two new variables. `R` and `ROOT` stay as they are, because the socket folder in step 5 is named by `R` as spelled:
 
-    rm -rf -- "${R:?}"
+    RP="$(cd -P -- "${R:?}" >/dev/null && pwd -P)"
+    ROOTP="$(cd -P -- "${ROOT:?}" >/dev/null && pwd -P)"
+    printf 'R     %s\nRP    %s\nROOT  %s\nROOTP %s\n' "${R:?}" "${RP:?}" "${ROOT:?}" "${ROOTP:?}"
 
-Then the data root, **only when `ROOT` is a different folder from `R`** (a `data_dir` instance). When they are the same folder, skip this command: the first one already deleted it, or, with a VM of your own, you kept it on purpose:
+`RP` and `ROOTP` are the folders the commands below delete. When `R` is a link, `RP` is the folder it leads to; otherwise it is `R` under its real name. Check that both are this instance's data, never your home folder or a folder you keep.
 
-    rm -rf -- "${ROOT:?}"
+The next block deletes `RP`, which holds the box VM in `vm` and its docker config in `docker`, and then the link `R`, if it is one. **If step 3 listed a profile of your own, do not paste it**: it would delete your own VM. List the folder with `ls -A "$RP"` and delete each entry except `vm` and `docker` instead, and keep the link. Otherwise:
 
-If `rm` stops with permission errors (a box's Go module cache is read-only), make what you are deleting writable and run the `rm` again. If you kept a VM of your own, never run `chmod` on `$R` itself, which would change your `vm/` too: run `chmod -R u+w --` on each entry of `$R` that you are deleting. Otherwise run `chmod -R u+w -- "${R:?}"` (and the same for `"${ROOT:?}"`).
+    rm -rf -- "${RP:?}"
+    [ -L "${R:?}" ] && rm -- "${R:?}"
+
+Then the data root, **only when `ROOTP` is a different folder from `RP`** (a `data_dir` instance). When they are the same folder, skip these commands: the first block already deleted it, or, with a VM of your own, you kept it on purpose:
+
+    rm -rf -- "${ROOTP:?}"
+    [ -L "${ROOT:?}" ] && rm -- "${ROOT:?}"
+
+If `rm` stops with permission errors (a box's Go module cache is read-only), make what you are deleting writable and run the `rm` again. If you kept a VM of your own, never run `chmod` on `$RP` itself, which would change your `vm/` too: run `chmod -R u+w --` on each entry of `$RP` that you are deleting. Otherwise run `chmod -R u+w -- "${RP:?}"` (and the same for `"${ROOTP:?}"`).
 
 Only for the **default instance**, the link a move left and the `~/.config` config. The link goes with `rm` alone, no `-r` and no trailing slash. Use an absolute `XDG_CONFIG_HOME` as CuliBox does, and `$HOME/.config` otherwise:
 
