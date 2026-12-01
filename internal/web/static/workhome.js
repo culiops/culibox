@@ -129,14 +129,21 @@ function notHomeBring(branches) {
 // notHomeNotFF: the branches of session s's private copy whose box/<branch> the host has moved on (reason not-ff),
 // as the session's own latest return (when it ran) or the profile's last state found them: each once, sorted. The
 // session menu's "Bring work home now" names them and asks before it overwrites them. Either source may be the
-// newer one (the profile page's press writes only the profile's state), so both count; one that is stale only
-// asks a question both of whose answers are safe. The server overwrites only the names it is sent, so a branch
-// the host moved after these were read stays not home and is asked about at the next press.
+// newer one (the profile page's press writes only the profile's state), so when both speak only the newer one
+// counts (their `at` times): an older state would ask about a branch a newer return already brought home. When
+// either has no readable `at`, both count, as one that is stale only asks a question both of whose answers are
+// safe. The server overwrites only the names it is sent, so a branch the host moved after these were read stays
+// not home and is asked about at the next press.
 function notHomeNotFF(s, profile) {
   if (!s || !s.clone_of) return [];
+  const ret = s.return && !s.return.skipped ? s.return : null;
+  const state = profile && profile.not_home ? profile.not_home : null;
   const lists = [];
-  if (s.return && !s.return.skipped) lists.push(s.return.not_home);
-  if (profile && profile.not_home) lists.push(profile.not_home.branches);
+  const tr = ret ? Date.parse(ret.at) : NaN;
+  const ts = state ? Date.parse(state.at) : NaN;
+  const bothDated = ret && state && !Number.isNaN(tr) && !Number.isNaN(ts);
+  if (ret && !(bothDated && ts > tr)) lists.push(ret.not_home);
+  if (state && !(bothDated && tr > ts)) lists.push(state.branches);
   const out = new Set();
   for (const list of lists) {
     for (const b of Array.isArray(list) ? list : []) {
@@ -160,9 +167,9 @@ function notHomeOverwriteAsk(branches) {
       ? list + " on the host has commits the box's " + branches[0] + " lacks."
       : list + " on the host have commits the box's branches lack.",
     notes: [[one
-      ? "Overwrite puts the box's " + branches[0] + " there, and the host's commits are then only in git's reflog. " +
+      ? "Overwrite replaces " + names[0] + " on the host with the box's " + branches[0] + "; the host's commits are then only in git's reflog. " +
         "Keep it leaves " + names[0] + " as it is and brings the other branches home."
-      : "Overwrite puts the box's branches there, and the host's commits are then only in git's reflog. " +
+      : "Overwrite replaces those branches on the host with the box's; the host's commits are then only in git's reflog. " +
         "Keep them leaves them as they are and brings the other branches home."]],
     confirmLabel: "Overwrite",
     altLabel: one ? "Keep it" : "Keep them",
