@@ -146,6 +146,27 @@ func TestCopiesAllowlistByteIdentical(t *testing.T) {
 	}
 }
 
+// desk.json (Desk's record: its path, id and profile name) is in the backup; the
+// desk.lock beside it is a lock file and is not.
+func TestDeskJSONIsBackedUpAndDeskLockIsNot(t *testing.T) {
+	r := t.TempDir()
+	const body = `{"version":1,"path":"/home/u/culibox","id":"0123456789abcdef0123456789abcdef","profile_name":"desk","one_click_profile":""}`
+	writeMode(t, r, "desk.json", body, 0o600)
+	writeFile(t, r, "desk.lock", "")
+	writeFile(t, r, StampName, "v0 old\n")
+	res, err := Run(opts(r, "v1"))
+	if err != nil || !res.Taken {
+		t.Fatalf("no backup: %+v, %v", res, err)
+	}
+	got := files(t, res.Dir)
+	if got["desk.json"] != "-rw------- "+body {
+		t.Errorf("desk.json in the backup = %q", got["desk.json"])
+	}
+	if _, ok := got["desk.lock"]; ok {
+		t.Error("desk.lock was copied into the backup")
+	}
+}
+
 func TestConfigOnlyWhenInRoot(t *testing.T) {
 	for _, include := range []bool{false, true} {
 		r := t.TempDir()

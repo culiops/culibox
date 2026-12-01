@@ -12,6 +12,7 @@ import (
 
 	"github.com/culiops/culibox/internal/box"
 	"github.com/culiops/culibox/internal/config"
+	"github.com/culiops/culibox/internal/desk"
 )
 
 // workspaceTries is how many answers step 3 takes before it stops.
@@ -60,11 +61,56 @@ func normalizeWorkspace(typed, home string) (string, error) {
 // no guessed one (which folders are shared is the user's risk call). A folder
 // `box` would refuse, or one that is not a folder, is asked again, up to three
 // answers. It returns the absolute, symlink-resolved path.
+//
+// On a fresh install (u.desk set) an empty answer is allowed: it starts at Desk
+// (#397), and Desk is created whether or not a project is given. On an existing
+// config (u.desk nil) nothing about Desk happens and Enter keeps default_cwd.
 func initWorkspaceStep(u *initUI, cfg config.Config, dataDir, home string, cfgFiles []string, d initDeps) (string, bool) {
 	u.begin("workspace folder")
 	u.say("%s", workspaceAdviceRepo)
 	u.say("%s", workspaceAdviceOther)
 	u.say("%s", workspaceAdviceLater)
+	offer := u.desk != nil
+	if offer {
+		// State never writes. Only an absent or already-ours Desk can be offered
+		// as the answer to Enter; anything else is said once, and the project
+		// folder stays required, as before Desk.
+		if st := u.desk.d.State(); st.Kind != desk.Absent && st.Kind != desk.Ours {
+			u.say("Desk cannot be created yet: %s Init goes on without Desk; its button shows this again and lets you choose another folder.", st.Reason)
+			offer = false
+			u.desk.failed = true
+		} else {
+			u.say("No project yet? Press Enter to start at Desk (%s), a folder CuliBox makes for notes and its guides.", u.desk.d.Path())
+		}
+	}
+	p, ok := askWorkspace(u, cfg, dataDir, home, cfgFiles, offer)
+	if !ok || u.desk == nil || u.desk.made != "" || u.desk.failed {
+		return p, ok
+	}
+	// A project was given: Desk is still made (the one-click target). A failure
+	// is said and init goes on.
+	if st, err := u.desk.d.Create(""); err != nil {
+		u.desk.failed = true
+		u.say("Desk was not created: %s", deskReason(st, err))
+	} else {
+		u.desk.made = st.Path
+		u.say("created Desk at %s", st.Path)
+	}
+	return p, true
+}
+
+// deskReason is the full sentence for a Desk that could not be created.
+func deskReason(st desk.State, err error) string {
+	if st.Reason != "" {
+		return st.Reason
+	}
+	return err.Error()
+}
+
+// askWorkspace asks for the folder, up to workspaceTries answers. offerDesk
+// lets an empty answer mean Desk: it is created then, u.desk.made is set, and
+// the Desk path comes back.
+func askWorkspace(u *initUI, cfg config.Config, dataDir, home string, cfgFiles []string, offerDesk bool) (string, bool) {
 	protected := protectedDirsOf(cfg, dataDir, cfgFiles)
 	// The configured folder in the form the answers are compared in (symlinks
 	// resolved), so a hand-written default_cwd that runs through a link (a /home
@@ -80,6 +126,19 @@ func initWorkspaceStep(u *initUI, cfg config.Config, dataDir, home string, cfgFi
 		if !ok {
 			u.stopped("no workspace folder was given; run culibox init again and type one")
 			return "", false
+		}
+		if typed == "" && offerDesk {
+			st, err := u.desk.d.Create("")
+			if err != nil {
+				u.desk.failed = true
+				u.say("Desk was not created: %s Give a project folder instead.", deskReason(st, err))
+				offerDesk = false
+				continue
+			}
+			u.desk.made = st.Path
+			u.say("created Desk at %s; the default folder for New session", st.Path)
+			u.done()
+			return st.Path, true
 		}
 		p, err := normalizeWorkspace(typed, home)
 		if err != nil {

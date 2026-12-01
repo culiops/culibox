@@ -615,6 +615,16 @@
   /* At the 200px minimum New session has 85px for its 80px label (measured): the plus would clip the word, so the row
      (a size container, below) drops it below 190px, where only the label fits. */
   @container (max-width: 189px) { #side-new .ui-icon { display: none; } }
+  /* #397: with Desk in the row the plus goes earlier (the row is 258px at the default 290px sidebar, measured), and in a
+     narrower sidebar Desk shows its glyph alone (its title and accessible name keep the words). Below a ~235px sidebar New
+     session's word ellipsizes (it fitted down to the 200px minimum before Desk joined the row). */
+  #side-desk .ui-icon { display: none; }
+  @container (max-width: 249px) { .xnewrow:has(#side-desk:not([hidden])) #side-new .ui-icon { display: none; } }
+  @container (max-width: 225px) {
+    #side-top .xnewrow #side-desk { width: var(--h-ctl); padding: 0; justify-content: center; }
+    #side-desk .ui-icon { display: block; }
+    #side-desk .desk-lbl { display: none; }
+  }
   .pbtn {
     width: 100%; padding: 8px 12px; font: 600 var(--t-md) var(--font-ui); cursor: pointer;
     background: var(--accent); color: var(--on-fill); border: 0; border-radius: var(--r-ctl);
@@ -632,6 +642,11 @@
   /* The label is centred, so the 2px side padding only shows at the 200px sidebar, where New session gets 85px for its
      80px label (measured); the ellipsis is a guard for a wider fallback font, never a two-line button. */
   #side-top .xnewrow #side-new { flex: 1; min-width: 0; margin-right: 4px; white-space: nowrap; padding: 0 2px; overflow: hidden; text-overflow: ellipsis; }
+  /* #397: Desk shares the row with New session, a secondary at the kit's 28px. Its word never shrinks (another one-click
+     profile's name ellipsizes past 96px); New session gives way, and drops its plus at the narrow widths as before. */
+  #side-top .xnewrow #side-desk { flex: none; height: var(--h-ctl); max-width: 96px; margin-right: 4px; padding: 0 10px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #side-top .xnewrow #side-desk[hidden] { display: none; }
+  #side-top .xnewrow #side-desk.desk-gated { color: var(--muted); }
   #side-top .xlay-wrap { display: inline-flex; }
   #side-top .xlay svg { display: block; }
   #side-top .xlay-wrap > .menu.xmenu:has(> .menu-item) { position: absolute; top: calc(100% + 4px); right: 0; z-index: 50; width: max-content; min-width: min(180px, 100%); max-width: 100%; }
@@ -2316,6 +2331,9 @@
   .empst-step .empst-d { grid-column: 2; font-size: var(--t-sm); }
   .empst-row .btn, .empst-step .btn, .empst-step .pbtn { grid-row: 1 / 3; align-self: center; }
   .empst-step .btn, .empst-step .pbtn { grid-column: 3; }
+  /* #397: step 1 with Desk holds two buttons, Start at Desk over New session, one width. */
+  .empst-step .empst-btns { grid-row: 1 / 3; grid-column: 3; align-self: center; display: flex; flex-direction: column; align-items: stretch; gap: 6px; }
+  .empst-guides { margin: 6px 0 0; color: var(--muted); font-size: var(--t-sm); overflow-wrap: anywhere; }
   .empst-row .btn { grid-column: 2; }
   .empst .btn {
     padding: 4px 10px; font-family: var(--font-ui); font-size: var(--t-sm); line-height: normal;
@@ -3124,6 +3142,9 @@
      than run out of the page. */
   #page-host > #settings-modal.as-page > .dbd > .set-head,
   #page-host > #settings-modal.as-page #pfv .pfv-head { display: flex; flex-wrap: wrap; align-items: flex-start; gap: var(--sp-4); padding: var(--sp-6) 0 var(--sp-5); }
+  /* #397: "One-click starts" above the page head: one quiet line, the select at the kit's control height. */
+  #page-host > #settings-modal.as-page #pfv #pfv-oneclick { padding: var(--sp-4) 0 var(--sp-3); border-bottom: 1px solid var(--border); }
+  #page-host > #settings-modal.as-page #pfv #pfv-oneclick .desk-oneclick-sel { flex: 0 1 240px; height: var(--h-ctl); }
   #page-host > #settings-modal.as-page > .dbd > .set-head .page-head-text,
   #page-host > #settings-modal.as-page #pfv .pfv-head-main { flex: 1 1 240px; min-width: 0; }
   #page-host > #settings-modal.as-page > .dbd > .set-head .page-actions,

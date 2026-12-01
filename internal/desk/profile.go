@@ -1,0 +1,184 @@
+package desk
+
+import (
+	"errors"
+	"fmt"
+	"reflect"
+	"slices"
+
+	"github.com/culiops/culibox/internal/config"
+)
+
+// BaseProfileName is the Desk profile's name when nothing else has it.
+const BaseProfileName = "desk"
+
+// AssignName is the built-in Desk profile's name. A recorded name (desk.json's
+// profile_name) is kept as it is; the first time, the first of desk,
+// desk-culibox, desk-culibox-2, ... that is not in taken. taken holds the names
+// of every other profile, so at that first choice the user's own profile is not
+// shadowed. A recorded name is not checked again: if a config agent later gets
+// that name, the Desk profile wins (the boot code warns, see deskSeed).
+func AssignName(taken []string, recorded string) string {
+	if recorded != "" {
+		return recorded
+	}
+	if !slices.Contains(taken, BaseProfileName) {
+		return BaseProfileName
+	}
+	if n := BaseProfileName + "-culibox"; !slices.Contains(taken, n) {
+		return n
+	}
+	for i := 2; ; i++ {
+		if n := fmt.Sprintf("%s-culibox-%d", BaseProfileName, i); !slices.Contains(taken, n) {
+			return n
+		}
+	}
+}
+
+// Profile is the built-in Desk profile: the agent bin of the configured Claude
+// entry, boxed and box-only, working in the Desk folder, with no binding of
+// any kind, no context paths and the default egress and options.
+func Profile(name, bin, path string) config.AgentConfig {
+	return config.AgentConfig{
+		Name:       name,
+		Bin:        bin,
+		Runtime:    config.RuntimeBox,
+		BoxOnly:    true,
+		DefaultCwd: path,
+	}
+}
+
+// LockedFields are the profile fields (by their json names) the user cannot
+// change on the Desk profile: its tier, its folder and every credential
+// (bindings, tokens and secrets).
+func LockedFields() []string {
+	return []string{"runtime", "box_only", "default_cwd", "clone_of", "aws", "aws_connections", "github", "tokens", "secrets"}
+}
+
+// Lock returns p with the locked fields forced to the Desk profile's values
+// for the folder at path. Every other field is p's own.
+func Lock(p config.AgentConfig, path string) config.AgentConfig {
+	p.Runtime = config.RuntimeBox
+	p.BoxOnly = true
+	p.DefaultCwd = path
+	p.CloneOf = ""
+	p.AWS = nil
+	p.AWSConnections = nil
+	p.GitHub = nil
+	p.Tokens = nil
+	p.Secrets = nil
+	return p
+}
+
+// LockedDiffers reports whether a and b differ in a locked field. Only those
+// fields are compared, and an empty list is the same as none.
+func LockedDiffers(a, b config.AgentConfig) bool {
+	if a.Runtime != b.Runtime || a.BoxOnly != b.BoxOnly || a.DefaultCwd != b.DefaultCwd || a.CloneOf != b.CloneOf {
+		return true
+	}
+	if !reflect.DeepEqual(a.AWS, b.AWS) || !reflect.DeepEqual(a.GitHub, b.GitHub) {
+		return true
+	}
+	return !slices.Equal(a.AWSConnections, b.AWSConnections) || !slices.Equal(a.Tokens, b.Tokens) ||
+		!slices.Equal(a.Secrets, b.Secrets)
+}
+
+// ErrGuidesWorkspace: a spawn's workspace is Desk's guides folder or inside it.
+// CuliBox replaces that folder on every guides sync, so no session may work there.
+var ErrGuidesWorkspace = errors.New("the workspace is inside Desk's guides folder")
+
+// GuidesWorkspaceError is the refusal of a spawn whose workspace path is in
+// Desk's guides folder; it is ErrGuidesWorkspace and its text is a full sentence
+// for the user.
+func GuidesWorkspaceError(path string) error {
+	return &deskError{kind: ErrGuidesWorkspace,
+		msg: path + " is inside Desk's guides folder, which CuliBox replaces; choose another folder."}
+}
+
+// ProfileName is the name of the Desk profile, as set by SetProfileName ("" =
+// not set, as in a Desk that has no profile because Claude is not configured).
+func (d *Desk) ProfileName() string {
+	d.nmu.Lock()
+	defer d.nmu.Unlock()
+	return d.profileName
+}
+
+// SetProfileName keeps the Desk profile's name in memory. It writes nothing:
+// boot never writes desk.json. Create and Repair copy the name into it, and
+// RecordProfileName writes it on its own.
+func (d *Desk) SetProfileName(name string) {
+	d.nmu.Lock()
+	d.profileName = name
+	d.nmu.Unlock()
+}
+
+// RecordProfileName writes the profile's name into desk.json, keeping its other
+// fields and making the file when it is absent. It is for an explicit user
+// action (the first save of the Desk profile's override), never for boot. With
+// no name set, or when desk.json already holds it, it writes nothing. A file it
+// cannot read is an error and is left as it is.
+func (d *Desk) RecordProfileName() error {
+	unlock, err := d.lock()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	name := d.ProfileName()
+	if name == "" {
+		return nil
+	}
+	f, _, err := Load(d.opts.DataDir)
+	if err != nil {
+		return err
+	}
+	if f.ProfileName == name {
+		return nil
+	}
+	f.ProfileName = name
+	return Save(d.opts.DataDir, f)
+}
+
+// NeedsClaudeReason is why Desk has no profile (and so no button) when no
+// `claude` agent is configured. /api/desk carries it with an empty profile.
+const NeedsClaudeReason = "Desk needs Claude Code configured (culibox init)."
+
+// OneClick is desk.json's one_click_profile: the profile the Desk button starts.
+// "" is Desk's own profile (also when desk.json is absent or unreadable).
+func (d *Desk) OneClick() string {
+	f, _, err := Load(d.opts.DataDir)
+	if err != nil {
+		return ""
+	}
+	return f.OneClickProfile
+}
+
+// SetOneClick writes the one-click profile into desk.json, keeping its other
+// fields and making the file when it is absent (before the folder exists too:
+// a setting made by an explicit user action). It also records the Desk
+// profile's name, like every explicit write of the file. The caller checks that
+// the profile exists. A file it cannot read is an error and is left as it is.
+// Like RecordProfileName it takes the desk lock, so never call it while holding
+// ProfileManager's mutex.
+func (d *Desk) SetOneClick(profile string) error {
+	unlock, err := d.lock()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	f, _, err := Load(d.opts.DataDir)
+	if err != nil {
+		return err
+	}
+	f.OneClickProfile = profile
+	if name := d.ProfileName(); name != "" {
+		f.ProfileName = name
+	}
+	return Save(d.opts.DataDir, f)
+}
+
+// GuidesVersion is the build that wrote the guides in Desk's folder (see the
+// package function), "" when there are none.
+func (d *Desk) GuidesVersion() string {
+	v, _ := GuidesVersion(d.Path())
+	return v
+}

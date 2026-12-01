@@ -221,6 +221,14 @@ function paletteProfileSpawns(list, open) {
   return list.map((p) => ({ kind: "new", label: "New session · " + p.name, hint: "", run: () => open(p.name) }));
 }
 
+// paletteDeskCommand: "Start at Desk" (#397), the Desk button's own click (deskClick), only while the button is shown and usable.
+// m is desk.js's button model; its words follow the one-click profile (dkStartLabel).
+function paletteDeskCommand(m, run) {
+  if (!m || !m.shown || m.disabled) return [];
+  const label = m.label && m.label !== "Desk" ? "Start " + m.label : "Start at Desk";
+  return [{ kind: "new", label, hint: "", run }];
+}
+
 // palettePageCommands: the page entries (S4). Desktop opens Audit, Analytics
 // and each Settings section as a page; Audit and Analytics only when the
 // server has them (`flags` mirrors /api/meta's audit/analytics, as their
@@ -249,9 +257,11 @@ function paletteOpenView(kind) {
 
 function paletteCommands(mac) {
   const cmds = [];
-  // Every spawn goes through the form: under containment the workspace choice
+  // A profile's spawn goes through the form: under containment the workspace choice
   // IS the security boundary, so the palette preselects the profile and lets
-  // the form ask the rest rather than starting an agent from a keystroke.
+  // the form ask the rest rather than starting an agent from a keystroke. Start at
+  // Desk is the Desk button's click, which spawns directly only when oneClickPlan says so (#397).
+  if (typeof dkModelNow === "function" && dkReady) cmds.push(...paletteDeskCommand(dkModelNow(), () => deskClick()));
   cmds.push(...paletteProfileSpawns(profiles, openSpawnDialog));
   cmds.push({ kind: "new", label: "New session…", hint: "", run: () => openSpawnDialog() });
   if (window.shellProfile) {
@@ -657,5 +667,5 @@ function initPalette() {
 }
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { isInsertHotkey, palSection, palGroup, palPreferDir, palSessionMatchText, palSessionSub, palAgentKind, palSessionDot, palModHint, paletteShellCommands, paletteShellSpawn, palSessionRun, paletteProfileSpawns, palettePageCommands };
+  module.exports = { isInsertHotkey, palSection, palGroup, palPreferDir, palSessionMatchText, palSessionSub, palAgentKind, palSessionDot, palModHint, paletteShellCommands, paletteShellSpawn, palSessionRun, paletteProfileSpawns, palettePageCommands, paletteDeskCommand };
 }

@@ -118,6 +118,10 @@ func (s *Server) handleProfile(w http.ResponseWriter, r *http.Request) {
 		if old, ok := s.Profiles.Get(name); ok {
 			prev = &old
 		}
+		if err := s.Profiles.CheckLocked(p); err != nil {
+			writeSaveErr(w, err)
+			return
+		}
 		if err := config.ValidateProfile(p, s.Profiles.optDefs); err != nil {
 			writeSaveErr(w, err)
 			return
@@ -147,6 +151,8 @@ func (s *Server) handleProfile(w http.ResponseWriter, r *http.Request) {
 			switch {
 			case errors.Is(err, store.ErrNotFound):
 				writeErr(w, http.StatusNotFound, "no such editable profile")
+			case errors.Is(err, ErrDeskBuiltin):
+				writeErrCode(w, http.StatusConflict, err.Error(), "desk_builtin")
 			case errors.Is(err, errDeleteRevRequired):
 				writeErrCode(w, http.StatusPreconditionRequired, deleteRevRequiredMsg, "rev_required")
 			case errors.Is(err, ErrProfileChanged):
