@@ -386,20 +386,61 @@ func TestTokenStepLockedStoreStillSets(t *testing.T) {
 	f.wantToken(tokTest)
 }
 
-func TestTokenStepEmptyToken(t *testing.T) {
-	f := newTokFix(t, false, "", "  \n")
-	name, ok, out := f.run("y\nn\n", config.Config{})
-	if !ok || name != "" {
-		t.Fatalf("got %q,%v: %s", name, ok, out)
+// Mac run 2026-11-30: with the store already made, an empty paste asked again and Ctrl-C was the way out. An empty (or
+// whitespace-only) paste now skips the step at once with the sentence that names where a token is added later, and the prompt
+// says Enter skips.
+func TestTokenStepEmptyTokenSkipsAtOnce(t *testing.T) {
+	for _, linux := range []bool{false, true} {
+		for _, paste := range []string{"", "  \n", "\r\n"} {
+			f := newTokFix(t, linux, paste, tokTest)
+			if linux {
+				f.reads = append([]string{tokPass, tokPass}, f.reads...)
+			}
+			name, ok, out := f.run("y\nn\n", config.Config{})
+			if !ok || name != "" {
+				t.Fatalf("linux=%v paste=%q got %q,%v: %s", linux, paste, name, ok, out)
+			}
+			wantReads := 1
+			if linux {
+				wantReads = 3 // the two passphrase reads, then the one empty paste
+			}
+			if f.nReads != wantReads {
+				t.Fatalf("linux=%v paste=%q: an empty paste is not asked again: reads=%d out=%s", linux, paste, f.nReads, out)
+			}
+			if !strings.Contains(out, "  skipped: "+initTokenSkipped+"\n") || strings.Contains(out, "nothing was pasted") {
+				t.Fatalf("linux=%v paste=%q: %s", linux, paste, out)
+			}
+			if !strings.Contains(out, "Paste the token (input hidden, Enter to skip): ") {
+				t.Fatalf("the prompt must say Enter skips: %s", out)
+			}
+			if _, found := f.account(); found {
+				t.Fatal("no account without a token")
+			}
+			if l, _ := f.store().List(); len(l) != 0 {
+				t.Fatalf("stored %v", l)
+			}
+		}
 	}
-	if f.nReads != 2 || !strings.Contains(out, "skipped:") {
-		t.Fatalf("re-ask once then skip: reads=%d out=%s", f.nReads, out)
-	}
-	if _, found := f.account(); found {
-		t.Fatal("no account without a token")
-	}
-	if l, _ := f.store().List(); len(l) != 0 {
-		t.Fatalf("stored %v", l)
+}
+
+// The reported case: the store was made earlier (by init or the web UI) and holds no claude-box token.
+func TestTokenStepEmptyTokenOnAnExistingStoreSkips(t *testing.T) {
+	for _, linux := range []bool{false, true} {
+		f := newTokFix(t, linux, "", tokTest)
+		var pass []byte
+		if linux {
+			pass = []byte(tokPass)
+		}
+		if err := f.store().Init(pass, "t"); err != nil {
+			t.Fatal(err)
+		}
+		name, ok, out := f.run("y\nn\n", config.Config{})
+		if !ok || name != "" || f.nReads != 1 || !strings.Contains(out, "  skipped: "+initTokenSkipped+"\n") {
+			t.Fatalf("linux=%v got %q,%v reads=%d: %s", linux, name, ok, f.nReads, out)
+		}
+		if has, err := storeHasID(f.store(), tokAcctID); err != nil || has {
+			t.Fatalf("linux=%v: no token may be stored: %v %v", linux, has, err)
+		}
 	}
 }
 

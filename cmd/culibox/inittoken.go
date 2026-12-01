@@ -147,7 +147,7 @@ func initTokenStep(u *initUI, cfg config.Config, dataDir string, d initDeps) (ac
 
 	token := initReadToken(u, cfg, d)
 	if token == nil {
-		u.skipped("no token was given; run culibox init again when you have one")
+		u.skipped(initTokenSkipped)
 		return "", false, true
 	}
 	err = st.Set(tokenID, token, storeActor)
@@ -323,7 +323,7 @@ func initReadToken(u *initUI, cfg config.Config, d initDeps) []byte {
 		}
 	}
 	for range initTokenAttempts {
-		fmt.Fprint(u.out, "  Paste the token (input hidden): ")
+		fmt.Fprint(u.out, "  Paste the token (input hidden, Enter to skip): ")
 		raw, err := d.readSecret()
 		fmt.Fprintln(u.out)
 		if err != nil {
@@ -333,7 +333,9 @@ func initReadToken(u *initUI, cfg config.Config, d initDeps) []byte {
 		tok := bytes.TrimSpace(raw) // a subslice of raw: wiping raw wipes it
 		switch {
 		case len(tok) == 0:
-			u.say("nothing was pasted")
+			// Enter alone is "skip", not "ask again": the prompt says so, and the caller names where a token is added later.
+			wipe(raw)
+			return nil
 		case bytes.IndexFunc(tok, unicode.IsSpace) >= 0:
 			u.say("a token has no spaces or line breaks in it; paste only the token")
 		case !bytes.HasPrefix(tok, []byte("sk-ant-")) && !u.ask("doesn't look like a Claude token; use it anyway?", false):
