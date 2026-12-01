@@ -47,6 +47,7 @@ type Snapshot struct {
 	Children  *Children `json:"children,omitempty"`
 	Boxes     []Box     `json:"boxes,omitempty"`
 	VM        *VM       `json:"vm,omitempty"`
+	Host      *Host     `json:"host,omitempty"`
 }
 
 // VM is the box VM's memory and docker-root disk, from inside it (macOS only).

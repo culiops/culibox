@@ -97,6 +97,8 @@ func TestSnapshotStringFieldsAllowlisted(t *testing.T) {
 		"Box.PSIUnavailable":        "fixed reason text",
 		"Box.Unavailable":           "fixed reason text",
 		"VM.DiskUnavailable":        "fixed reason text",
+		"Host.Method":               "fixed enum (proc | sysctl+ps (approximate))",
+		"Host.Unavailable":          "fixed reason text",
 		"VM.Unavailable":            "fixed reason text",
 	}
 	banned := []string{"Path", "Dir", "File", "Args", "Cmd", "Env", "Title",
