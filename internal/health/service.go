@@ -80,6 +80,10 @@ type sample struct {
 	boxOf      map[string]string   // live session id -> box name ("" = host)
 	known      bool                // boxOf is the full live set (Procs may answer "unknown")
 	lists      map[string]ProcList // watched sessions' lists, by session id
+	// unknownRuns counts the samples in a row in which the live session set
+	// could not be read (0 when it was).
+	unknownRuns int
+	vmCores     int // the box VM's cores when it answered (macOS), else 0
 }
 
 // callLimit bounds each outside call of a sample (SessionPids, SessionBoxes,
@@ -332,16 +336,20 @@ func bounded[T any](f *flight, name string, limit time.Duration, fn func(context
 	done := make(chan result, 1)
 	ctx, cancel := context.WithTimeout(context.Background(), limit)
 	go func() {
-		defer f.Store(false)
-		defer cancel()
+		r := result{err: errPanic}
+		// The flight is left before the result is handed over: a caller that
+		// has its answer can start the next call at once.
 		defer func() {
-			if r := recover(); r != nil {
-				log.Printf("health: %s panicked: %v", name, r)
-				done <- result{err: errPanic}
+			cancel()
+			f.Store(false)
+			done <- r
+		}()
+		defer func() {
+			if p := recover(); p != nil {
+				log.Printf("health: %s panicked: %v", name, p)
 			}
 		}()
-		v, err := fn(ctx)
-		done <- result{v, err}
+		r.v, r.err = fn(ctx)
 	}()
 	t := time.NewTimer(limit)
 	defer t.Stop()

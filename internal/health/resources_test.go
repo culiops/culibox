@@ -25,13 +25,17 @@ type boxDocker struct {
 	biggest     map[string]string // box name -> `top -o pid,rss,comm` output
 	failInspect bool
 	block       chan struct{} // non-nil: every call hangs until it closes
+	onTop       func()        // non-nil: runs inside every top call
 }
 
 func (d *boxDocker) Stdout(ctx context.Context, args []string) (string, error) {
 	d.mu.Lock()
 	d.calls = append(d.calls, append([]string(nil), args...))
-	block, fail := d.block, d.failInspect
+	block, fail, onTop := d.block, d.failInspect, d.onTop
 	d.mu.Unlock()
+	if onTop != nil && args[0] == "top" {
+		onTop()
+	}
 	if _, ok := ctx.Deadline(); !ok {
 		return "", errors.New("docker call without a timeout")
 	}
@@ -57,6 +61,12 @@ func (d *boxDocker) Stdout(ctx context.Context, args []string) (string, error) {
 		return d.list[args[1]], nil
 	}
 	return "", errors.New("unexpected docker call")
+}
+
+func (d *boxDocker) setList(box, out string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.list[box] = out
 }
 
 func (d *boxDocker) count(match func([]string) bool) int {
@@ -85,10 +95,11 @@ const listCols = "pid,ppid,stat,rss,etime,time,comm"
 
 // fakeBoxes is a BoxReader with canned cgroup files per box name.
 type fakeBoxes struct {
-	mu    sync.Mutex
-	files map[string]cgroupFiles
-	vm    *VMRead
-	reads [][]BoxRef
+	mu     sync.Mutex
+	files  map[string]cgroupFiles
+	vm     *VMRead
+	reads  [][]BoxRef
+	onRead func(n int) // non-nil: runs inside read n (1-based)
 }
 
 func (f *fakeBoxes) ReadBoxes(ctx context.Context, refs []BoxRef) (map[string]BoxRead, *VMRead, error) {
@@ -98,6 +109,9 @@ func (f *fakeBoxes) ReadBoxes(ctx context.Context, refs []BoxRef) (map[string]Bo
 		return nil, nil, errors.New("box read without a timeout")
 	}
 	f.reads = append(f.reads, slices.Clone(refs))
+	if f.onRead != nil {
+		f.onRead(len(f.reads))
+	}
 	out := map[string]BoxRead{}
 	for _, r := range refs {
 		out[r.Name] = BoxRead{Files: f.files[r.Name]}
@@ -216,7 +230,15 @@ func (b *boxRig) replanned(touch func()) {
 }
 
 func (b *boxRig) fast()           { b.replanned(func() { b.svc.Touch(LeaseFast) }) }
-func (b *boxRig) watch(id string) { b.replanned(func() { b.svc.Procs(id) }) }
+func (b *boxRig) watch(id string) { b.procs(id) }
+
+// procs is Procs(id) for a known session id: it also renews the fast lease,
+// so it waits for the sampler to re-plan, as watch does.
+func (b *boxRig) procs(id string) (l ProcList, ok bool) {
+	b.t.Helper()
+	b.replanned(func() { l, ok = b.svc.Procs(id) })
+	return l, ok
+}
 
 func (b *boxRig) resources() Resources {
 	b.t.Helper()
@@ -329,21 +351,21 @@ func TestSharedBox(t *testing.T) {
 	}
 	b.watch("a")
 	b.step(5 * time.Second)
-	if l, ok := b.svc.Procs("a"); !ok || !l.Shared || !l.Boxed || len(l.Procs) != 3 {
+	if l, ok := b.procs("a"); !ok || !l.Shared || !l.Boxed || len(l.Procs) != 3 {
 		t.Errorf("Procs(a) = %+v, %v", l, ok)
 	}
 }
 
 func TestProcsUnknownSession(t *testing.T) {
 	b := newBoxRig(t, map[string]string{"h1": ""}, nil)
-	if l, ok := b.svc.Procs("h1"); !ok || !l.Measuring || l.ID != "h1" {
+	if l, ok := b.procs("h1"); !ok || !l.Measuring || l.ID != "h1" {
 		t.Errorf("before any sample: %+v, %v; want measuring", l, ok)
 	}
 	b.settle()
 	if _, ok := b.svc.Procs("nope"); ok {
 		t.Error("an unknown session id was answered")
 	}
-	l, ok := b.svc.Procs("h1")
+	l, ok := b.procs("h1")
 	if !ok || l.Boxed || len(l.Procs) != 2 || l.Procs[0].Comm != "abduco" {
 		t.Errorf("Procs(h1) = %+v, %v", l, ok)
 	}
@@ -352,7 +374,7 @@ func TestProcsUnknownSession(t *testing.T) {
 func TestProcsWatchLapses(t *testing.T) {
 	b := newBoxRig(t, map[string]string{"a": "ab-box-a"}, nil)
 	b.docker.list["ab-box-a"] = topListOut
-	if l, ok := b.svc.Procs("a"); !ok || !l.Measuring {
+	if l, ok := b.procs("a"); !ok || !l.Measuring {
 		t.Fatalf("first Procs = %+v, %v", l, ok)
 	}
 	b.settle()
@@ -360,12 +382,12 @@ func TestProcsWatchLapses(t *testing.T) {
 	if lists() != 1 {
 		t.Fatalf("list calls = %d, want 1", lists())
 	}
-	l, _ := b.svc.Procs("a")
+	l, _ := b.procs("a")
 	if len(l.Procs) != 3 || !l.Measuring || l.Procs[0].Comm != "Web Content" {
 		t.Errorf("first list = %+v", l)
 	}
 	b.step(5 * time.Second)
-	if l, _ := b.svc.Procs("a"); l.Measuring {
+	if l, _ := b.procs("a"); l.Measuring {
 		t.Errorf("second list still measuring: %+v", l)
 	}
 	// No Procs call from here on; the Health tab keeps the sampler fast.
@@ -424,7 +446,7 @@ func TestNoArgsEverRequested(t *testing.T) {
 		all.Write(j)
 	}
 	for _, id := range []string{"e", "a", "h"} {
-		l, _ := b.svc.Procs(id)
+		l, _ := b.procs(id)
 		j, _ := json.Marshal(l)
 		all.Write(j)
 	}
@@ -434,10 +456,10 @@ func TestNoArgsEverRequested(t *testing.T) {
 			t.Errorf("%q reached a response: %s", bad, got)
 		}
 	}
-	if l, _ := b.svc.Procs("e"); l.Unavailable == "" || len(l.Procs) != 0 {
+	if l, _ := b.procs("e"); l.Unavailable == "" || len(l.Procs) != 0 {
 		t.Errorf("a list with a CMD column must be refused whole: %+v", l)
 	}
-	if l, _ := b.svc.Procs("a"); len(l.Procs) != 3 {
+	if l, _ := b.procs("a"); len(l.Procs) != 3 {
 		t.Errorf("the clean list is shown: %+v", l)
 	}
 	if r := b.resources(); len(r.BoxTop) != 0 {
@@ -517,7 +539,7 @@ func TestHungDockerDoesNotWedge(t *testing.T) {
 	if len(r.Boxes) != 1 || r.Boxes[0].Unavailable == "" {
 		t.Errorf("boxes = %+v", r.Boxes)
 	}
-	if l, _ := b.svc.Procs("a"); l.Unavailable == "" {
+	if l, _ := b.procs("a"); l.Unavailable == "" {
 		t.Errorf("list = %+v, want unavailable", l)
 	}
 }
@@ -605,4 +627,96 @@ func mustJSON(t *testing.T, v any) string {
 		t.Fatal(err)
 	}
 	return string(j)
+}
+
+// A box's CPU rate is over the time between the two reads' answers, not
+// between the starts of the samples they were part of.
+func TestBoxRateFromWhenTheReadReturned(t *testing.T) {
+	b := newBoxRig(t, map[string]string{"a": "ab-box-a"}, nil)
+	b.boxes.onRead = func(n int) {
+		if n == 1 {
+			b.clk.advance(2 * time.Second) // the first read answers 2 s into its sample
+		}
+	}
+	b.resources()
+	b.settle()
+	// The next slow sample starts 30 s after the first one: 28 s after its
+	// read answered. 28 s of CPU time on a 2-CPU cap over 28 s: 50 %.
+	b.boxes.set("ab-box-a", cgFiles(gib, 6*gib, 0, 1_000_000+28_000_000))
+	b.step(28 * time.Second)
+	a := b.resources().Boxes[0]
+	if a.CPUPercent == nil || *a.CPUPercent != 50 {
+		t.Errorf("box = %+v, cpu %v; want 50 over the real 28 s window", a, deref(a.CPUPercent))
+	}
+}
+
+// A box process's CPU is over the time between the two docker top answers.
+func TestBoxListRateFromWhenTopReturned(t *testing.T) {
+	b := newBoxRig(t, map[string]string{"a": "ab-box-a"}, nil)
+	b.docker.list["ab-box-a"] = "PID PPID STAT RSS ELAPSED TIME COMMAND\n7 1 S 10 01:00 00:00:00 sh\n"
+	var once sync.Once
+	b.docker.onTop = func() { once.Do(func() { b.clk.advance(2 * time.Second) }) }
+	b.watch("a") // the first list answers 2 s into its sample
+	b.docker.setList("ab-box-a", "PID PPID STAT RSS ELAPSED TIME COMMAND\n7 1 S 10 01:06 00:00:03 sh\n")
+	b.watch("a")
+	// That sample cost 2 s, so the next comes 8 s after its start: 6 s after
+	// the first answer. 3 s of CPU on a 2-CPU cap over 6 s: 25 %.
+	b.step(6 * time.Second)
+	l, _ := b.procs("a")
+	if len(l.Procs) != 1 || l.Procs[0].CPUPercent == nil || *l.Procs[0].CPUPercent != 25 {
+		t.Errorf("list = %+v; want 25 %% over the real 6 s window", l)
+	}
+}
+
+// While the session map cannot be read, a list is not "measuring" forever:
+// after more than one sample it says why.
+func TestProcsSessionsNotCountedAfterOneSample(t *testing.T) {
+	release := make(chan struct{})
+	defer close(release)
+	b := newBoxRig(t, nil, func(o *Options) {
+		o.SessionPids = nil
+		o.SessionBoxes = func() map[string]string { <-release; return nil }
+	})
+	b.svc.callMax = 20 * time.Millisecond
+	b.watch("a")
+	if l, ok := b.procs("a"); !ok || !l.Measuring || l.Unavailable != "" {
+		t.Errorf("after one sample: %+v, %v; want measuring", l, ok)
+	}
+	b.step(5 * time.Second)
+	l, ok := b.procs("a")
+	if !ok || l.Measuring || l.Unavailable != "sessions not counted" || l.ID != "a" {
+		t.Errorf("after two samples: %+v, %v; want unavailable: sessions not counted", l, ok)
+	}
+}
+
+// On macOS a box process's CPU basis, when the box itself was not read, is
+// the VM's cores, not the Mac's.
+func TestBoxListBasisVMCoresWhenBoxUnread(t *testing.T) {
+	b := newBoxRig(t, map[string]string{"a": "ab-box-a"}, func(o *Options) { o.Darwin = true })
+	b.boxes.vm = &VMRead{Cores: 2, MemTotal: 8 * gib, MemAvailable: 4 * gib}
+	b.boxes.set("ab-box-a", cgroupFiles{}) // unreadable: no cap known
+	b.docker.list["ab-box-a"] = "PID PPID STAT RSS ELAPSED TIME COMMAND\n7 1 S 10 01:00 00:00:00 sh\n"
+	b.watch("a")
+	b.docker.setList("ab-box-a", "PID PPID STAT RSS ELAPSED TIME COMMAND\n7 1 S 10 01:05 00:00:05 sh\n")
+	b.watch("a")
+	b.step(5 * time.Second)
+	if bx := b.resources().Boxes; len(bx) != 1 || bx[0].Unavailable == "" {
+		t.Fatalf("boxes = %+v, want the box unread", bx)
+	}
+	// 5 s of CPU over 5 s on the VM's 2 cores: 50 % (the host's 4 would say 25).
+	l, _ := b.procs("a")
+	if len(l.Procs) != 1 || l.Procs[0].CPUPercent == nil || *l.Procs[0].CPUPercent != 50 {
+		t.Errorf("list = %+v; want 50 %% of the VM's cores", l)
+	}
+}
+
+// A call that has returned has left its flight: the next call starts, never
+// "busy" because the previous goroutine had not cleared the flag yet.
+func TestBoundedFreeOnReturn(t *testing.T) {
+	var f flight
+	for i := 0; i < 2000; i++ {
+		if _, err := bounded(&f, "test", time.Second, func(context.Context) (int, error) { return i, nil }); err != nil {
+			t.Fatalf("call %d: %v", i, err)
+		}
+	}
 }
