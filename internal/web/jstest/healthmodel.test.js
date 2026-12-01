@@ -375,6 +375,11 @@ test("hostModel: used and total in different units keep both units; one core is 
   assert.strictEqual(m.rows[1].v, "41 % of 1 core");
 });
 
+test("hostModel: no core count prints the percent alone, never of 0 cores", () => {
+  assert.strictEqual(hostModel(host({ cores: 0 }), NOW).rows[1].v, "41 %");
+  assert.strictEqual(hostModel(host({ cores: undefined }), NOW).rows[1].v, "41 %");
+});
+
 test("hostModel: the macOS method marks Memory and CPU approximate", () => {
   const m = hostModel(host({ method: "sysctl+ps (approximate)" }), NOW);
   assert.deepStrictEqual(m.rows.map((r) => r.sub), ["approximate", "approximate", ""]);
@@ -511,9 +516,9 @@ test("capLine: at cap, with and without the biggest process, and without pressur
   assert.strictEqual(capLine(at, top), "Box at its memory cap: slowed down, not hung. Biggest: chromium 4.5 GB");
   assert.strictEqual(capLine(at, undefined), "Box at its memory cap: slowed down, not hung.");
   assert.strictEqual(capLine(bx({ at_cap: true, pressure_measured: false }), undefined),
-    "Box at its memory cap: slowed down, not hung. (pressure not measured)");
+    "Box at its memory cap (pressure not measured): slowed down, not hung.");
   assert.strictEqual(capLine(bx({ at_cap: true, pressure_measured: false }), top),
-    "Box at its memory cap: slowed down, not hung. Biggest: chromium 4.5 GB (pressure not measured)");
+    "Box at its memory cap (pressure not measured): slowed down, not hung. Biggest: chromium 4.5 GB");
 });
 
 test("capLine: not at cap, unavailable, or no box: no line", () => {

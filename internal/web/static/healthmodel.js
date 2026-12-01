@@ -297,7 +297,8 @@ function hostModel(host, nowMs) {
   }
 
   if (hlPresent(host.cpu_percent)) {
-    rows.push(hlRes("CPU", Math.round(Number(host.cpu_percent)) + " % of " + hlCount(cores, "core", "cores"), { sub }));
+    const pct = Math.round(Number(host.cpu_percent)) + " %";
+    rows.push(hlRes("CPU", cores > 0 ? pct + " of " + hlCount(cores, "core", "cores") : pct, { sub }));
   } else if (reasons.some((r) => /^cpu/i.test(r))) {
     rows.push(hlRes("CPU", "not measured", { sub, vsub: why(/^cpu/i) }));
   } else {
@@ -378,9 +379,8 @@ function resLineModel(u, resources) {
 // (BoxTop) when the server read it. null when the box is not at its cap or its numbers are unavailable.
 function capLine(box, top) {
   if (!box || box.unavailable || !box.at_cap) return null;
-  let t = "Box at its memory cap: slowed down, not hung.";
+  let t = "Box at its memory cap" + (box.pressure_measured === false ? " (pressure not measured)" : "") + ": slowed down, not hung.";
   if (top) t += " Biggest: " + top.comm + " " + hlBytes(top.rss);
-  if (box.pressure_measured === false) t += " (pressure not measured)";
   return t;
 }
 
