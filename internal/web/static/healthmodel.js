@@ -207,19 +207,27 @@ function culiboxModel(snapshot, nowMs) {
   const model = { when: "measuring…", rows: [], note: HL_CULIBOX_NOTE };
   const s = snapshot || {};
   const srv = s.server;
-  if (s.measuring || !srv) return model;
+  // snapshot.measuring is also true while the storage walk's first run is going,
+  // with server and children already there: only a missing server means "measuring".
+  if (!srv) return model;
   model.when = "checked " + hlAgo(srv.at, now);
 
-  const cpuText = (pct, why) => hlPresent(pct) ? Math.round(Number(pct)) + " % CPU" : (why ? "CPU not measured" : "CPU measuring");
+  // The server's reasons are "; "-joined; "CPU not measured" is its exact phrase for two
+  // samples without a rate. Any other absent CPU is still being measured.
+  const reasons = srv.unavailable ? String(srv.unavailable).split("; ") : [];
+  const cpuText = hlPresent(srv.cpu_percent) ? Math.round(Number(srv.cpu_percent)) + " % CPU"
+    : (reasons.includes("CPU not measured") ? "CPU not measured" : "CPU measuring");
   const server = [
     hlPresent(srv.rss) ? hlBytes(srv.rss) : "memory not measured",
-    cpuText(srv.cpu_percent, srv.unavailable),
+    cpuText,
     (Number(srv.goroutines) || 0) + " goroutines",
     hlPresent(srv.fds) ? Number(srv.fds) + " open files" : "open files not counted",
     hlUptime(srv.uptime_sec),
   ];
   if (srv.version) server.push(srv.version);
-  model.rows.push({ k: "CuliBox server", sub: "", v: server.join(" · "), vsub: srv.unavailable ? "unavailable: " + srv.unavailable : "" });
+  // A reason the value line already states is not said twice.
+  const extra = reasons.filter((r) => !server.includes(r));
+  model.rows.push({ k: "CuliBox server", sub: "", v: server.join(" · "), vsub: extra.length ? "unavailable: " + extra.join("; ") : "" });
 
   const ch = s.children;
   const all = { k: "CuliBox + everything it runs", sub: "includes the agents of host sessions", v: "", vsub: "Boxed sessions are counted per box, on their session." };

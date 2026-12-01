@@ -285,16 +285,39 @@ test("culiboxModel: a real 0 % CPU is shown as 0 %", () => {
 });
 
 test("culiboxModel: absent rss and fds say not measured, never 0 B or 0 open files", () => {
-  const m = culiboxModel(cb(srv({ rss: undefined, fds: undefined, unavailable: "cannot read /proc" }), kids()), NOW);
+  const m = culiboxModel(cb(srv({ rss: undefined, fds: undefined, unavailable: "open files not counted; memory not measured; cannot read /proc" }), kids()), NOW);
   assert.strictEqual(m.rows[0].v, "memory not measured · 3 % CPU · 412 goroutines · open files not counted · up 3 d · v0.51.2");
   assert.strictEqual(m.rows[0].vsub, "unavailable: cannot read /proc");
   assert.ok(!/0 B|0 open/.test(m.rows[0].v));
 });
 
-test("culiboxModel: a real 0 open files is shown; an absent CPU with a reason is not measured", () => {
+test("culiboxModel: a real 0 open files is shown", () => {
   assert.match(culiboxModel(cb(srv({ fds: 0 }), kids()), NOW).rows[0].v, /· 0 open files ·/);
-  const m = culiboxModel(cb(srv({ rss: undefined, cpu_percent: undefined, fds: undefined, unavailable: "server not in the process table" }), kids()), NOW);
-  assert.match(m.rows[0].v, /^memory not measured · CPU not measured · /);
+});
+
+test("culiboxModel: CPU not measured only when the server says so; an fds-only failure stays CPU measuring", () => {
+  const fdsOnly = culiboxModel(cb(srv({ cpu_percent: undefined, fds: undefined, unavailable: "open files not counted" }), kids()), NOW).rows[0];
+  assert.match(fdsOnly.v, /^210 MB · CPU measuring · 412 goroutines · open files not counted · /);
+  assert.strictEqual(fdsOnly.vsub, "");
+  const said = culiboxModel(cb(srv({ cpu_percent: undefined, unavailable: "CPU not measured" }), kids()), NOW).rows[0];
+  assert.match(said.v, /^210 MB · CPU not measured · /);
+  assert.strictEqual(said.vsub, "");
+});
+
+test("culiboxModel: a reason the value line already states is not repeated; others are kept", () => {
+  const m = culiboxModel(cb(srv({ rss: undefined, cpu_percent: undefined, fds: undefined,
+    unavailable: "open files not counted; memory not measured; CPU not measured" }), kids()), NOW).rows[0];
+  assert.strictEqual(m.v, "memory not measured · CPU not measured · 412 goroutines · open files not counted · up 3 d · v0.51.2");
+  assert.strictEqual(m.vsub, "");
+  const t = culiboxModel(cb(srv({ rss: undefined, unavailable: "memory not measured; server not in the process table" }), kids()), NOW).rows[0];
+  assert.strictEqual(t.vsub, "unavailable: server not in the process table");
+});
+
+test("culiboxModel: measuring with a server and children shows the rows (storage is still being walked)", () => {
+  const m = culiboxModel(cb(srv(), kids(), { measuring: true }), NOW);
+  assert.strictEqual(m.when, "checked 3 s ago");
+  assert.strictEqual(m.rows.length, 3);
+  assert.strictEqual(m.rows[0].v.slice(0, 6), "210 MB");
 });
 
 test("culiboxModel: children unavailable shows the reason in place of the counts", () => {
