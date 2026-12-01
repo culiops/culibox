@@ -108,7 +108,9 @@ const storage = (over) => Object.assign({
 test("storageModel: cells, hidden zero categories, when", () => {
   const m = storageModel(storage(), NOW);
   assert.strictEqual(m.when, "measured 40 s ago (took 2.1 s)");
-  assert.deepStrictEqual(m.cells.map((c) => c.label), ["Box homes", "Agent accounts", "Bundle", "Other", "Clone copies (3)"]);
+  assert.deepStrictEqual(m.cells.map((c) => c.label), ["Box homes", "Agent accounts", "Bundle", "Other", "Clone copies"]);
+  // The count is a muted part of the label (mockup 02 draws "(3)" grey), not label text.
+  assert.deepStrictEqual(m.cells.map((c) => c.note), ["", "", "", "", "(3)"]);
   assert.strictEqual(m.cells[0].value, "5.1 GB");
   assert.strictEqual(m.cells[3].value, "0 B");
   assert.strictEqual(m.cells[4].value, "638 MB");
@@ -169,14 +171,14 @@ test("storageModel: docker block uses decimal units and CuliBox's own part", () 
   assert.strictEqual(d.heading, "Docker");
   assert.strictEqual(d.sub, "all of Docker on this machine");
   assert.deepStrictEqual(d.cells, [
-    { label: "Images", value: "21.7 GB", muted: " (14.5 GB reclaimable)" },
-    { label: "Build cache", value: "3.1 GB", muted: "" },
-    { label: "Containers", value: "1.2 GB", muted: "" },
-    { label: "Volumes", value: "1.1 GB", muted: "" },
+    { label: "Images", value: "21.7 GB", muted: " (14.5 GB reclaimable)", note: "" },
+    { label: "Build cache", value: "3.1 GB", muted: "", note: "" },
+    { label: "Containers", value: "1.2 GB", muted: "", note: "" },
+    { label: "Volumes", value: "1.1 GB", muted: "", note: "" },
   ]);
   assert.deepStrictEqual(d.own, [
-    { label: "CuliBox images (may share layers)", value: "8.2 GB", muted: "" },
-    { label: "Box containers", value: "900 MB", muted: "" },
+    { label: "CuliBox images", note: "(may share layers)", value: "8.2 GB", muted: "" },
+    { label: "Box containers", value: "900 MB", muted: "", note: "" },
   ]);
 });
 

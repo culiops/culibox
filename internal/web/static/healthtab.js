@@ -80,12 +80,15 @@ function hlDisksCard(snapshot, paths, nowMs) {
   return card;
 }
 
-// hlCell: a category | size cell; `muted` (reclaimable, unreadable, mounts) follows the size.
+// hlCell: a category | size cell; `note` (the clone count, "may share layers") follows the label and `muted`
+// (reclaimable, unreadable, mounts) the size, both grey.
 function hlCell(c) {
   const cell = hlEl("div", "hl-cell");
+  const label = hlEl("span", "", c.label);
+  if (c.note) label.append(document.createTextNode(" "), hlEl("span", "muted", c.note));
   const val = hlEl("span", "", c.value);
   if (c.muted) val.appendChild(hlEl("span", "muted", c.muted));
-  cell.append(hlEl("span", "", c.label), val);
+  cell.append(label, val);
   return cell;
 }
 

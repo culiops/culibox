@@ -111,17 +111,18 @@ const HL_STORAGE_NOTE = "Sizes are the blocks on disk. To free space, culibox bo
 
 function hlCategoryCell(c) {
   const unreadable = Number(c.unreadable) || 0, mounts = Number(c.mounts) || 0;
-  let label = HL_CATEGORY_LABELS[c.key] || String(c.key);
-  if (c.key === "clones") label += " (" + (Number(c.count) || 0) + ")";
+  const label = HL_CATEGORY_LABELS[c.key] || String(c.key);
+  // `note` is the muted part of the label (the clone count), drawn grey after it.
+  const note = c.key === "clones" ? "(" + (Number(c.count) || 0) + ")" : "";
   let muted = "";
   if (unreadable > 0) muted += " (" + unreadable + " unreadable)";
   if (mounts > 0) muted += " (" + mounts + (mounts === 1 ? " mount" : " mounts") + " not measured)";
-  return { label, value: hlBytes(c.bytes), muted };
+  return { label, note, value: hlBytes(c.bytes), muted };
 }
 
 function hlDockerCell(label, use) {
   const reclaimable = use && Number(use.reclaimable) > 0 ? " (" + hlBytesDec(use.reclaimable) + " reclaimable)" : "";
-  return { label, value: hlBytesDec(use ? use.bytes : undefined), muted: reclaimable };
+  return { label, note: "", value: hlBytesDec(use ? use.bytes : undefined), muted: reclaimable };
 }
 
 function hlDockerModel(d) {
@@ -139,9 +140,9 @@ function hlDockerModel(d) {
     hlDockerCell("Containers", d.containers),
     hlDockerCell("Volumes", d.volumes),
   ];
-  const own = (label, n) => ({ label, value: hlBytesDec(n), muted: "" });
-  if (d.culibox_images != null) out.own.push(own("CuliBox images (may share layers)", d.culibox_images));
-  if (d.box_containers != null) out.own.push(own("Box containers", d.box_containers));
+  const own = (label, note, n) => ({ label, note, value: hlBytesDec(n), muted: "" });
+  if (d.culibox_images != null) out.own.push(own("CuliBox images", "(may share layers)", d.culibox_images));
+  if (d.box_containers != null) out.own.push(own("Box containers", "", d.box_containers));
   return out;
 }
 

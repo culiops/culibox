@@ -158,6 +158,9 @@ test("renderHealth: the Storage cells and the note with the command in <code>", 
   assert.strictEqual(note.textContent,
     "Sizes are the blocks on disk. To free space, culibox box setup -prune-local removes the unused box images built here; see Docs for the rest.");
   assert.strictEqual(note.querySelector("code").textContent, "culibox box setup -prune-local");
+  // The clone count is a grey span after the label (mockup 02).
+  const clones = cls(grids[0], "hl-cell")[7];
+  assert.strictEqual(clones.children[0].querySelector(".muted").textContent, "(3)");
   assert.strictEqual(note.children.filter((c) => c.tag === "code").length, 1);
 });
 
@@ -173,6 +176,7 @@ test("renderHealth: the Linux Docker block and CuliBox's part of it", () => {
   const cellText = (g) => cls(g, "hl-cell").map((c) => c.textContent);
   assert.deepStrictEqual(cellText(grids[1]), ["Images21.7 GB (14.5 GB reclaimable)", "Build cache3.1 GB", "Containers1.2 GB", "Volumes1.1 GB"]);
   assert.strictEqual(cls(grids[1], "hl-cell")[0].querySelector(".muted").textContent, " (14.5 GB reclaimable)");
+  assert.strictEqual(cls(grids[2], "hl-cell")[0].children[0].querySelector(".muted").textContent, "(may share layers)");
   assert.deepStrictEqual(cellText(grids[2]), ["CuliBox images (may share layers)8.2 GB", "Box containers900 MB"]);
 });
 
