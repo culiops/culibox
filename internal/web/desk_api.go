@@ -18,7 +18,7 @@ import (
 // DeskService is Desk, as the routes use it. *desk.Desk satisfies it.
 type DeskService interface {
 	State() desk.State
-	// Inspect looks at any path without a lock or a write (see desk.Desk.Inspect).
+	// Inspect looks at any path under Desk's lock, without writing in the folder (see desk.Desk.Inspect).
 	Inspect(path string) desk.State
 	Create(path string) (desk.State, error)
 	Repair() (desk.State, error)
