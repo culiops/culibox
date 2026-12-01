@@ -57,6 +57,9 @@ func (a *API) handleHealth(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, "health not enabled")
 		return
 	}
+	// Asking for the snapshot is the fast lease: the sampler runs while the
+	// page keeps polling and stops by itself after it goes quiet.
+	a.Health.Touch(health.LeaseFast)
 	snap := a.Health.Health()
 	paths := map[string]string{}
 	for k, p := range a.Health.Paths() {
