@@ -221,6 +221,32 @@ test("a Desk profile in state ours with a git-looking folder is not a spawn (the
   assert.strictEqual(oneClickPlan(deskInput({ check: checkOf(DESK, { git_repo: DESK }) })).action, "dialog");
 });
 
+test("a profile that can reach more than its folder: dialog, so its reach preview is shown", () => {
+  const reason = "This profile has credentials or open network; check what it can reach.";
+  const cases = {
+    aws_inline: { aws_inline: { name: "aws", prod: false, mode: "" } },
+    aws: { aws: { label: "dev" } },
+    aws_connections: { aws_connections: ["dev"] },
+    github_owners: { github_owners: ["acme"] },
+    github: { github: { owners: [] } },
+    github_permissions: { github_permissions: { contents: "read" } },
+    tokens: { tokens: ["npm"] },
+    secrets: { secrets: ["API_KEY"] },
+    egress_open: { egress_open: true },
+  };
+  for (const [name, over] of Object.entries(cases)) {
+    const r = oneClickPlan(otherInput({ profile: Object.assign(otherProfile(), over) }));
+    assert.strictEqual(r.action, "dialog", name);
+    assert.strictEqual(r.reason, reason, name);
+    assert.deepStrictEqual(r.prefill, { agent: "notes", cwd: "/home/u/notes", runtime: "box", clone: false, options: {} }, name);
+  }
+  // Empty lists, a false switch and nulls are no reach.
+  const none = { aws_connections: [], github_owners: [], tokens: [], secrets: [], egress_open: false, aws: null, github: null, github_permissions: {} };
+  assert.strictEqual(oneClickPlan(otherInput({ profile: Object.assign(otherProfile(), none) })).action, "spawn");
+  // A box refusal still wins: it is a refusal, not a dialog.
+  assert.strictEqual(oneClickPlan(otherInput({ profile: Object.assign(otherProfile(), cases.tokens), boxReady: false })).action, "refuse");
+});
+
 test("garbage input never spawns", () => {
   for (const x of [undefined, null, {}, { profile: {} }, { profile: deskProfile() }]) assert.notStrictEqual(oneClickPlan(x).action, "spawn");
 });
@@ -258,4 +284,6 @@ test("in a browser-like context (no require, no module) oneClickPlan runs the wh
     options: [{ key: "permission_mode", type: "enum", value: "" }, { key: "dangerously_skip", type: "bool", value: true }],
   });
   assert.strictEqual(run(otherInput({ profile: legacy })).action, "dialog");
+  const bound = Object.assign(otherProfile(), { tokens: ["npm"] });
+  assert.strictEqual(run(otherInput({ profile: bound })).action, "dialog");
 });

@@ -104,6 +104,12 @@ type ProfileView struct {
 	GitHubWrite bool     `json:"github_write,omitempty"`
 	GitHubPAT   bool     `json:"github_pat,omitempty"`
 	Tokens      []string `json:"tokens,omitempty"`
+	// Secrets are the names of the profile's own secrets (never a value or a
+	// source), and EgressOpen its egress_open switch: with the bindings above
+	// they say a session can reach more than its folder, which the one-click
+	// button never starts without the dialog's reach preview.
+	Secrets    []string `json:"secrets,omitempty"`
+	EgressOpen bool     `json:"egress_open,omitempty"`
 	// Network is the posture a session of this profile reports ("allowlist",
 	// "open" or "": session.EgressMode applied to the profile's bindings).
 	Network string `json:"network,omitempty"`
@@ -846,6 +852,8 @@ func (m *ProfileManager) viewsLocked() ([]ProfileView, func(config.AgentConfig) 
 			LegacyBypassKey: config.LegacyBypassKey(m.optDefs, a),
 			Bin:             a.Bin,
 			Tokens:          slices.Clone(a.Tokens),
+			Secrets:         slices.Clone(a.Secrets),
+			EgressOpen:      a.EgressOpen,
 			// A boxed spawn has egress when it is bound or egress is mandatory
 			// (the needEgress rule of Manager.Spawn); the host tier never has it.
 			Network:        session.EgressMode(rt == config.RuntimeBox && (bound || m.egressAll), bound && !a.EgressOpen),

@@ -19,6 +19,17 @@ const OC_STATES = ["absent", "ours", "foreign", "invalid"];
 const ocText = (v) => (typeof v === "string" ? v.trim() : "");
 const ocGone = (name) => "One-click profile " + (ocText(name) || "(unnamed)") + " no longer exists; choose one in Settings › Profiles";
 
+// ocReaches: the profile can reach more than its folder: a credential binding (AWS, inline or by connection; GitHub; static tokens), its
+// own secrets, or an open network (egress_open). /api/profiles names these as aws_inline, aws_connections, github_owners and
+// github_permissions, tokens, secrets and egress_open; the config's own names (aws, github) count too. Such a start is never direct:
+// the dialog shows what it can reach.
+function ocReaches(p) {
+  const list = (v) => Array.isArray(v) && v.length > 0;
+  const obj = (v) => v != null && typeof v === "object" && !Array.isArray(v);
+  return obj(p.aws) || obj(p.aws_inline) || list(p.aws_connections) || obj(p.github) || list(p.github_owners) ||
+    (obj(p.github_permissions) && Object.keys(p.github_permissions).length > 0) || list(p.tokens) || list(p.secrets) || p.egress_open === true;
+}
+
 // The carry note (what the last Start had that this one does not carry) does not apply to a direct spawn: it sends the profile's own
 // defaults, never a remembered wider choice, so there is nothing to carry.
 
@@ -101,6 +112,7 @@ function oneClickPlan(input) {
     if (!OC_STATES.includes(state)) return dialog("Desk's state is not known yet.", prefill);
   }
 
+  if (ocReaches(p)) return dialog("This profile has credentials or open network; check what it can reach.", prefill);
   if (cwd === "") return dialog("This profile has no folder to start in.", prefill);
   if (ocText(p.clone_of) !== "") return dialog("This profile works in a private copy.", prefill);
   const check = x.check && typeof x.check === "object" ? x.check : null;
