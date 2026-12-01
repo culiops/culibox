@@ -1000,6 +1000,18 @@
     white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   }
   #sessions .drow .sub.amber { color: var(--amber); }
+  /* The CPU and memory line (#130, resline.js; mockup 256-130 05): the whole line is the process-list button (the 290px
+     column has no room for the numbers and a separate button), the small activity tile at its end says it can be pressed;
+     hover and the open state light it like the row's ⋯. Under it, a box at its memory cap (and a box whose processes the
+     kernel killed for memory) gets the amber warning; an OOM count that rose since the last sample is red. */
+  #sessions .drow .hl-res { display: flex; align-items: center; gap: 4px; max-width: calc(100% - 19px); box-sizing: border-box; margin: 0 0 0 15px; padding: 0 4px; border: 0; border-radius: var(--r-chip); background: transparent; font: inherit; font-size: var(--t-sm); line-height: var(--lh-sm); color: var(--muted); font-variant-numeric: tabular-nums; text-align: left; cursor: pointer; }
+  #sessions .drow .hl-res:hover, #sessions .drow .hl-res[aria-expanded="true"] { color: var(--fg); background: var(--raise); }
+  #sessions .drow .hl-res-t { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #sessions .drow .hl-pchip { flex: none; display: inline-grid; place-items: center; width: 18px; height: 16px; border-radius: var(--r-chip); background: var(--raise); color: var(--muted); }
+  #sessions .drow .hl-res:hover .hl-pchip, #sessions .drow .hl-res[aria-expanded="true"] .hl-pchip { background: var(--line); color: var(--fg); }
+  #sessions .drow .hl-cap { display: flex; gap: 6px; align-items: flex-start; margin: 4px 0 2px 19px; padding: 5px 8px; border-radius: var(--r-ctl); background: var(--amber-tint); color: var(--amber); font-size: var(--t-sm); line-height: var(--lh-sm); }
+  #sessions .drow .hl-cap .ui-icon { flex: none; margin-top: 3px; }
+  #sessions .drow .hl-cap.hl-oom.is-new { background: var(--red-tint); color: var(--red); }
   /* A companion shell under its parent (v5-3): "↳ shell N" + the chip, indented,
      one line, no sub-line. The status dot is the shell's own, smaller than a
      session's so the row reads as a child. */

@@ -5,6 +5,7 @@ const test = require("node:test");
 const assert = require("node:assert");
 const {
   hlBytes, hlBytesDec, hlAgo, hlTook, diskRowsModel, storageModel, diskBannerModel, culiboxModel, hlUptime,
+  hostModel, vmLine, resLineModel, capLine, oomLine,
 } = require("../static/healthmodel.js");
 
 const GiB = 2 ** 30;
@@ -350,4 +351,181 @@ test("culiboxModel: CPU rounds to a whole percent", () => {
 
 test("culiboxModel: an empty version is left out", () => {
   assert.ok(culiboxModel(cb(srv({ version: "" }), kids()), NOW).rows[0].v.endsWith("up 3 d"));
+});
+
+// ---------------------------------------------------------------- host, VM (#130, Part C)
+
+const host = (over) => Object.assign({ at: ago(3), mem_total: 11.7 * GiB, mem_available: 1.9 * GiB, cpu_percent: 41.2,
+  load: [2.3, 1.94, 1.6], cores: 6, method: "proc" }, over);
+const row = (k, v, over) => Object.assign({ k, sub: "", v, vsub: "", vtail: "", pct: null, meter: "" }, over);
+
+test("hostModel: Memory with its meter, CPU of the cores, Load with its sub, strings verbatim", () => {
+  const m = hostModel(host(), NOW);
+  assert.strictEqual(m.when, "checked 3 s ago");
+  assert.deepStrictEqual(m.rows, [
+    row("Memory", "9.8 of 11.7 GB used", { pct: 84, meter: "84 % of memory used" }),
+    row("CPU", "41 % of 6 cores"),
+    row("Load", "2.3 · 1.9 · 1.6", { vtail: " 1, 5 and 15 min" }),
+  ]);
+});
+
+test("hostModel: used and total in different units keep both units; one core is singular", () => {
+  const m = hostModel(host({ mem_total: 2 * GiB, mem_available: 2 * GiB - 900 * MiB, cores: 1 }), NOW);
+  assert.strictEqual(m.rows[0].v, "900 MB of 2 GB used");
+  assert.strictEqual(m.rows[1].v, "41 % of 1 core");
+});
+
+test("hostModel: the macOS method marks Memory and CPU approximate", () => {
+  const m = hostModel(host({ method: "sysctl+ps (approximate)" }), NOW);
+  assert.deepStrictEqual(m.rows.map((r) => r.sub), ["approximate", "approximate", ""]);
+  assert.deepStrictEqual(hostModel(host(), NOW).rows.map((r) => r.sub), ["", "", ""]);
+});
+
+test("hostModel: absent numbers read not measured with the server's reason, never 0", () => {
+  const m = hostModel(host({ mem_total: undefined, mem_available: undefined, cpu_percent: undefined, load: undefined,
+    unavailable: "MemAvailable missing; cpu not readable; load not readable" }), NOW);
+  assert.deepStrictEqual(m.rows, [
+    row("Memory", "not measured", { vsub: "unavailable: MemAvailable missing" }),
+    row("CPU", "not measured", { vsub: "unavailable: cpu not readable" }),
+    row("Load", "not measured", { vsub: "unavailable: load not readable" }),
+  ]);
+  assert.ok(!/\b0 (%|B|GB)/.test(JSON.stringify(m.rows)));
+});
+
+test("hostModel: an absent CPU with no reason is still being measured", () => {
+  assert.strictEqual(hostModel(host({ cpu_percent: undefined }), NOW).rows[1].v, "measuring");
+  assert.strictEqual(hostModel(host({ cpu_percent: 0 }), NOW).rows[1].v, "0 % of 6 cores");
+});
+
+test("hostModel: no host yet reads measuring with no rows", () => {
+  assert.deepStrictEqual(hostModel(undefined, NOW), { when: "measuring…", rows: [] });
+});
+
+const vmRec = (over) => Object.assign({ at: ago(3), mem_configured: 8 * GiB, mem_used: 3.1 * GiB, disk_total: 60 * GiB, disk_free: 20 * GiB }, over);
+
+test("vmLine: used inside the VM against what it was given", () => {
+  assert.deepStrictEqual(vmLine(vmRec()), row("Box VM", "3.1 of 8 GB used inside (8 GB reserved, box_vm_memory_gib)"));
+});
+
+test("vmLine: unavailable and disk_unavailable are shown as text; no VM, no row", () => {
+  const u = vmLine(vmRec({ mem_used: 0, disk_total: 0, disk_free: 0, unavailable: "box VM stopped" }));
+  assert.deepStrictEqual(u, row("Box VM", "unavailable on macOS: box VM stopped"));
+  const d = vmLine(vmRec({ disk_total: 0, disk_free: 0, disk_unavailable: "box VM disk not readable" }));
+  assert.strictEqual(d.v, "3.1 of 8 GB used inside (8 GB reserved, box_vm_memory_gib)");
+  assert.strictEqual(d.vsub, "disk inside: unavailable on macOS: box VM disk not readable");
+  assert.strictEqual(vmLine(undefined), null);
+});
+
+// ---------------------------------------------------------------- session line, cap, OOM
+
+const BOX = "ab-box-0123456789ab";
+const bx = (over) => Object.assign({ name: BOX, at: ago(3), mem_bytes: 1.2 * GiB, mem_cap: 5.7 * GiB, cpu_percent: 34.4,
+  cpu_cap: 2, cpu_of: "cap", cores: 6, oom_kills: 0, oom_rose: false, at_cap: false, pressure_measured: true, measuring: false }, over);
+const su = (over) => Object.assign({ id: "sh-1", box: BOX, rss: 1.2 * GiB, cpu_percent: 34.4, shared: false }, over);
+const hostSu = (over) => Object.assign({ id: "sh-2", rss: 640 * MiB, cpu_percent: 12, procs: 6, shared: false }, over);
+const res = (sessions, boxes, top) => ({ schema: 1, at: ago(3), measuring: false, sessions, boxes: boxes || [], box_top: top || [] });
+const line = (u, r) => resLineModel(u, r || res([u], [bx()]));
+const BOX_TITLE = "The box's memory against its cap, and CPU as a share of the box's 2-CPU cap. Read from the kernel every 30 s.";
+const CLICK = " Click to show the processes.";
+
+test("resLineModel: a boxed session with both caps", () => {
+  assert.deepStrictEqual(line(su()), {
+    text: "1.2 / 5.7 GB · 34 % of 2 CPUs",
+    title: BOX_TITLE + CLICK,
+    aria: "1.2 / 5.7 GB · 34 % of 2 CPUs. Show processes",
+  });
+});
+
+test("resLineModel: a box with no memory cap, or no CPU cap", () => {
+  const noMem = line(su(), res([su()], [bx({ mem_cap: undefined })]));
+  assert.strictEqual(noMem.text, "1.2 GB · 34 % of 2 CPUs");
+  assert.strictEqual(noMem.title, "The box's memory (it has no memory cap), and CPU as a share of the box's 2-CPU cap. Read from the kernel every 30 s." + CLICK);
+  const noCPU = line(su({ cpu_percent: 16.2 }), res([su()], [bx({ cpu_cap: undefined, cpu_of: "cores" })]));
+  assert.strictEqual(noCPU.text, "1.2 / 5.7 GB · 16 % of 6 cores");
+  assert.strictEqual(noCPU.title, "The box's memory against its cap, and CPU as a share of 6 cores (the box has no CPU cap). Read from the kernel every 30 s." + CLICK);
+  assert.strictEqual(line(su(), res([su()], [bx({ cpu_cap: 1 })])).text, "1.2 / 5.7 GB · 34 % of 1 CPU");
+  assert.strictEqual(line(su(), res([su()], [bx({ cpu_cap: 1.5 })])).text, "1.2 / 5.7 GB · 34 % of 1.5 CPUs");
+});
+
+test("resLineModel: a host session", () => {
+  const u = hostSu();
+  assert.deepStrictEqual(resLineModel(u, res([u])), {
+    text: "640 MB · 12 % of host",
+    title: "Memory of this session's processes, and CPU as a share of the whole host. Read every 30 s." + CLICK,
+    aria: "640 MB · 12 % of host. Show processes",
+  });
+});
+
+test("resLineModel: an absent CPU reads CPU measuring, an absent memory memory not measured, never 0", () => {
+  assert.strictEqual(line(su({ cpu_percent: undefined }), res([su()], [bx({ cpu_percent: undefined, measuring: true })])).text,
+    "1.2 / 5.7 GB · CPU measuring");
+  const u = hostSu({ cpu_percent: undefined });
+  assert.strictEqual(resLineModel(u, res([u])).text, "640 MB · CPU measuring");
+  const v = hostSu({ rss: undefined });
+  assert.strictEqual(resLineModel(v, res([v])).text, "memory not measured · 12 % of host");
+});
+
+test("resLineModel: a partial host session is a lower bound", () => {
+  const u = hostSu({ partial: true });
+  const m = resLineModel(u, res([u]));
+  assert.strictEqual(m.text, "at least 640 MB · at least 12 % of host");
+  assert.strictEqual(m.title, "Memory of this session's processes, and CPU as a share of the whole host. Read every 30 s. Some processes could not be read, so these are at least the numbers." + CLICK);
+});
+
+test("resLineModel: unavailable reads usage unavailable, the reason in the title", () => {
+  const u = { id: "sh-1", box: BOX, shared: false, unavailable: "box numbers not read" };
+  assert.deepStrictEqual(resLineModel(u, res([u], [])), {
+    text: "usage unavailable",
+    title: "Usage unavailable: box numbers not read." + CLICK,
+    aria: "usage unavailable. Show processes",
+  });
+});
+
+test("resLineModel: an unavailable box prints none of its numbers (they serialise as 0)", () => {
+  const b = bx({ mem_bytes: 0, mem_cap: undefined, cpu_percent: undefined, unavailable: "needs cgroup v2" });
+  const m = resLineModel(su(), res([su()], [b]));
+  assert.strictEqual(m.text, "usage unavailable");
+  assert.strictEqual(m.title, "Usage unavailable: needs cgroup v2." + CLICK);
+  const gone = resLineModel(su(), res([su()], []));
+  assert.strictEqual(gone.text, "usage unavailable");
+  assert.strictEqual(gone.title, "Usage unavailable: box numbers not read." + CLICK);
+});
+
+test("resLineModel: a shared box says so in the title", () => {
+  const a = su({ shared: true }), b = su({ id: "sh-3", shared: true }), c = su({ id: "sh-4", shared: true });
+  assert.strictEqual(line(a, res([a, b], [bx()])).title, BOX_TITLE + CLICK + " Shared with 1 other session.");
+  assert.strictEqual(line(a, res([a, b, c], [bx()])).title, BOX_TITLE + CLICK + " Shared with 2 other sessions.");
+});
+
+test("resLineModel: measuring before the first sample; nothing for a session the sample does not know", () => {
+  assert.deepStrictEqual(resLineModel(undefined, { schema: 1, at: ago(0), measuring: true, sessions: [], boxes: [], box_top: [] }), {
+    text: "measuring…", title: "Measuring CPU and memory." + CLICK, aria: "measuring. Show processes",
+  });
+  assert.strictEqual(resLineModel(undefined, res([])), null);
+  assert.strictEqual(resLineModel(su(), null), null);
+});
+
+test("capLine: at cap, with and without the biggest process, and without pressure", () => {
+  const top = { box: BOX, comm: "chromium", rss: 4.5 * GiB };
+  const at = bx({ mem_bytes: 5.6 * GiB, at_cap: true });
+  assert.strictEqual(capLine(at, top), "Box at its memory cap: slowed down, not hung. Biggest: chromium 4.5 GB");
+  assert.strictEqual(capLine(at, undefined), "Box at its memory cap: slowed down, not hung.");
+  assert.strictEqual(capLine(bx({ at_cap: true, pressure_measured: false }), undefined),
+    "Box at its memory cap: slowed down, not hung. (pressure not measured)");
+  assert.strictEqual(capLine(bx({ at_cap: true, pressure_measured: false }), top),
+    "Box at its memory cap: slowed down, not hung. Biggest: chromium 4.5 GB (pressure not measured)");
+});
+
+test("capLine: not at cap, unavailable, or no box: no line", () => {
+  assert.strictEqual(capLine(bx(), undefined), null);
+  assert.strictEqual(capLine(bx({ at_cap: true, unavailable: "needs cgroup v2" }), undefined), null);
+  assert.strictEqual(capLine(undefined, undefined), null);
+});
+
+test("oomLine: singular, plural, new since the last sample", () => {
+  assert.deepStrictEqual(oomLine(bx({ oom_kills: 1 })), { text: "1 process in this box was killed for memory since it started", isNew: false });
+  assert.deepStrictEqual(oomLine(bx({ oom_kills: 3, oom_rose: true })), { text: "3 processes in this box were killed for memory since it started", isNew: true });
+  assert.strictEqual(oomLine(bx()), null);
+  assert.strictEqual(oomLine(bx({ oom_kills: 2, unavailable: "needs cgroup v2" })), null);
+  assert.strictEqual(oomLine(undefined), null);
 });
