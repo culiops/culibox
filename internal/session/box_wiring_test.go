@@ -822,3 +822,42 @@ func TestHostSpawnDoesNotRecordWorkspace(t *testing.T) {
 		t.Fatal("a host spawn recorded its workspace as boxed")
 	}
 }
+
+// The sampler needs each live session's box: a boxed session maps to its box
+// name, a host session to "", an exited one to nothing.
+func TestLiveSessionBoxes(t *testing.T) {
+	m, _ := managerWithBoxes(t, []string{"sh", "-c", "sleep 30"})
+	b, err := m.Spawn(launcher.SpawnSpec{Agent: "bash", Runtime: config.RuntimeBox})
+	if err != nil {
+		t.Fatal(err)
+	}
+	x, err := m.Spawn(launcher.SpawnSpec{Agent: "bash", Runtime: config.RuntimeBox})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, err := m.Spawn(launcher.SpawnSpec{Agent: "bash", Runtime: config.RuntimeHost})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Kill(b.ID)
+	defer m.Kill(h.ID)
+	if err := m.Kill(x.ID); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-x.Done():
+	case <-time.After(5 * time.Second):
+		t.Fatal("killed session never exited")
+	}
+
+	got := m.LiveSessionBoxes()
+	if len(got) != 2 || got[b.ID] != "ab-box-test" {
+		t.Fatalf("want boxed session -> ab-box-test plus host, got %v", got)
+	}
+	if box, ok := got[h.ID]; !ok || box != "" {
+		t.Fatalf("host session must be present with an empty box, got %v", got)
+	}
+	if _, ok := got[x.ID]; ok {
+		t.Fatalf("exited session listed: %v", got)
+	}
+}

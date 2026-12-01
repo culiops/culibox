@@ -20,6 +20,7 @@ import (
 	"github.com/culiops/culibox/internal/broker"
 	"github.com/culiops/culibox/internal/config"
 	"github.com/culiops/culibox/internal/desk"
+	"github.com/culiops/culibox/internal/health"
 	"github.com/culiops/culibox/internal/launcher"
 	"github.com/culiops/culibox/internal/secretstore"
 	"github.com/culiops/culibox/internal/session"
@@ -69,6 +70,8 @@ type API struct {
 	// call at a time.
 	VMState func(ctx context.Context) string
 	vmCache vmStateCache
+	// Health serves GET /api/health and /api/health/disk (#256). nil = 404.
+	Health *health.Service
 	// Handback serves GET /api/handback and POST /api/handback/{id}/reviewed:
 	// what a boxed session handed back that the user has not reviewed (#346).
 	// nil = none wired; the list is then empty.

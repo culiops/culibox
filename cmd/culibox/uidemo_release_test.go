@@ -18,6 +18,9 @@ func TestNormalBuildHasNoUIDemo(t *testing.T) {
 	if uidemoVMFolders != nil {
 		t.Fatal("uidemoVMFolders is set in a build without the uidemo tag")
 	}
+	if uidemoHealth != nil {
+		t.Fatal("uidemoHealth is set in a build without the uidemo tag")
+	}
 }
 
 // #343: the scan's base override is a demo hook too. A normal build never reads

@@ -234,6 +234,24 @@ func (a *Adapter) InnerPid(id string) (int, bool) {
 	return inner, true
 }
 
+// SessionPids maps each listed session id to its abduco server pid, so the
+// resource sampler can sum the server and everything beneath it. A pid is kept
+// only when it passes the same ownership guard Kill uses (srvIsOurs): a reused
+// pid is dropped, never attributed to CuliBox. The guard reads argv to decide;
+// only the pid leaves this function.
+func (a *Adapter) SessionPids() map[string]int {
+	ids, _ := a.List()
+	out := make(map[string]int, len(ids))
+	for _, id := range ids {
+		_, srv, err := readPidfile(a.pidfile(id))
+		if err != nil || srv <= 1 || !a.srvIsOurs(srv, id) {
+			continue
+		}
+		out[id] = srv
+	}
+	return out
+}
+
 // Kill tears the session down: inner PROCESS GROUP (agent + children, TERM→KILL)
 // then the abduco SERVER (delist/unlink). Guarded against reused pids. Idempotent.
 func (a *Adapter) Kill(id string) error {

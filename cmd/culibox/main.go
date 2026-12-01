@@ -38,6 +38,7 @@ import (
 	"github.com/culiops/culibox/internal/desk"
 	"github.com/culiops/culibox/internal/doctor"
 	"github.com/culiops/culibox/internal/egress"
+	"github.com/culiops/culibox/internal/health"
 	"github.com/culiops/culibox/internal/instancelock"
 	"github.com/culiops/culibox/internal/launcher"
 	"github.com/culiops/culibox/internal/linktrust"
@@ -63,6 +64,10 @@ const conversationPollEvery = 5 * time.Second
 
 // uidemoVMFolders is set only by the uidemo-tagged file; nil in every normal build.
 var uidemoVMFolders func(home string) web.VMFolders
+
+// uidemoHealth is set only by the uidemo-tagged file: it swaps the health
+// service's sources for fakes. nil in every normal build.
+var uidemoHealth func(*health.Options)
 
 // uidemoScanBases is set only by the uidemo-tagged file: the folders the "Other places" scan
 // reads instead of the usual ones. nil in every normal build.
@@ -1081,6 +1086,8 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 	if layer != nil {
 		api.VMState = layer.vmStateAnswer
 	}
+	// The health page's service (#256); its VM question shares /api/vm-state's cache.
+	api.Health = newHealthService(cfg, dataDir, version, layer, pm, api.VMStateCached, adapter.SessionPids, started)
 	// The file tree's git badges and diffs; nil without the box layer.
 	srv.Git = gitViewFor(layer, os.Getuid(), os.Getgid())
 	sweepGitLeftovers(srv.Git)

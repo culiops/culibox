@@ -840,6 +840,14 @@
   #vmapply-banner-slot[hidden] { display: none; }
   #vmapply-banner-slot .vmapply-link { align-self: flex-start; padding: 0; min-height: 0; color: var(--accent); }
   #vmapply-banner-slot .vmapply-link:hover { background: transparent; text-decoration: underline; }
+  /* The low-disk banner (#256, diskbanner.js) sits under the system banner: the store's amber .banner.is-needs; critical is
+     the red tint with a red ring and title. The body is --fg (it is the warning, not a muted aside). */
+  #disk-banner-slot { flex: none; }
+  #disk-banner-slot[hidden] { display: none; }
+  #disk-banner-slot .banner-title .ui-icon { flex: none; }
+  #disk-banner-slot .banner.hl-crit { background: var(--red-tint); box-shadow: inset 0 0 0 1px rgba(240,106,106,.45); }
+  #disk-banner-slot .banner.hl-crit .banner-title { color: var(--red); }
+  #disk-banner-slot .banner p { color: var(--fg); }
   /* The store banner's one form (DD§A9 M8.7): the field, its error under it, then Unlock; stacked in the 290 px column. */
   #store-banner-slot .storeslot { display: block; }
   #store-banner-slot .storeform { flex-direction: column; align-items: stretch; gap: var(--sp-2); }
@@ -3054,6 +3062,7 @@
   #page-host > #settings-modal.as-page > #settings-tabs .t[data-tab="settings"] { order: 10; }
   #page-host > #settings-modal.as-page > #settings-tabs .t[data-tab="linktrust"] { order: 11; }
   #page-host > #settings-modal.as-page > #settings-tabs .t[data-tab="about"] { order: 12; }
+  #page-host > #settings-modal.as-page > #settings-tabs .t[data-tab="health"] { order: 13; }
   /* A row is the kit .nav-item (§C7): 30px, 0 10px, 4px radius, 13/20, hover --hover, selected --raise at 500
      (§B1.2: no accent bar). Sign out… is a row too, neutral, last: `margin-top: auto` takes the nav's free
      height, so it rests above the 12px foot padding (the frame's spacer). */
@@ -3569,6 +3578,37 @@
   #page-host > #settings-modal.as-page > #about > p.docs-link { margin: 0; padding: 12px 16px; border-top: 1px solid var(--line); background: var(--panel); font-size: var(--t-md); line-height: var(--lh-md); }
   #page-host > #settings-modal.as-page > #about > p:has(> #kbd-open-about) { margin: 0; padding: 12px 16px; border-top: 1px solid var(--line); background: var(--panel); }
   #page-host > #settings-modal.as-page > #about > .hint { margin: 0; padding: 12px 16px; border-top: 1px solid var(--line); border-radius: 0 0 var(--r-card) var(--r-card); background: var(--panel); }
+
+  /* Settings > Health (#256, healthtab.js; mockup 256-130 01/02): one kit card per section. The head is the kit's
+     .card-head geometry (12px 16px, a hairline under it), the title 13/20 600 and the age right-aligned and muted. Rows
+     are the .tbl cell look as a two-column grid; Storage is two columns of category | size. A low meter is amber, a
+     critical one red, as their chips. */
+  #health .hl-body { display: flex; flex-direction: column; gap: 16px; }
+  #health .hl-card { background: var(--panel); border-radius: var(--r-card); overflow: hidden; }
+  #health .hl-head { display: flex; align-items: baseline; gap: var(--sp-3); padding: var(--sp-3) var(--sp-4); border-bottom: 1px solid var(--line); }
+  #health .hl-title { margin: 0; font-size: var(--t-md); line-height: var(--lh-md); font-weight: 600; color: var(--fg); }
+  #health .hl-when { margin-left: auto; font-size: var(--t-sm); line-height: var(--lh-sm); color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+  #health .hl-row { display: grid; grid-template-columns: 220px minmax(0, 1fr); gap: var(--sp-3); padding: 9px var(--sp-4); border-bottom: 1px solid var(--line); font-size: var(--t-md); line-height: var(--lh-md); color: var(--fg); }
+  #health .hl-row:last-child { border-bottom: 0; }
+  #health .hl-k { min-width: 0; }
+  #health .hl-v { min-width: 0; font-variant-numeric: tabular-nums; }
+  #health .hl-sub { font-size: var(--t-sm); line-height: var(--lh-sm); color: var(--muted); }
+  #health .hl-sub.mono { font-family: var(--font-mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #health .hl-line { display: flex; align-items: center; gap: var(--sp-2); flex-wrap: wrap; }
+  #health .hl-v .meter { flex: none; width: 100%; max-width: 360px; margin-top: 6px; }
+  #health .hl-v .meter.is-low > i { background: var(--amber); }
+  #health .hl-v .meter.is-crit > i { background: var(--red); }
+  #health .hl-note { margin: 0; padding: 10px var(--sp-4); font-size: var(--t-sm); line-height: var(--lh-sm); color: var(--muted); }
+  #health .hl-row:has(+ .hl-note) { border-bottom: 1px solid var(--line); }
+  #health .hl-grid + .hl-note { padding-top: 4px; }
+  #health .hl-note code { font-family: var(--font-mono); color: var(--fg); }
+  #health .hl-grid { display: grid; grid-template-columns: 1fr 1fr; column-gap: 32px; padding: 6px var(--sp-4) 10px; }
+  #health .hl-cell { display: flex; justify-content: space-between; gap: var(--sp-3); padding: 5px 0; border-bottom: 1px solid var(--line); font-size: var(--t-md); line-height: var(--lh-md); }
+  #health .hl-grid > .hl-cell:nth-last-child(-n+2) { border-bottom: 0; }
+  #health .hl-cell > :last-child { font-variant-numeric: tabular-nums; white-space: nowrap; }
+  #health .hl-cell .muted { color: var(--muted); }
+  #health .hl-subhead { display: flex; align-items: baseline; gap: var(--sp-2); padding: 12px var(--sp-4) 0; border-top: 1px solid var(--line); font-size: var(--t-md); line-height: var(--lh-md); font-weight: 600; color: var(--fg); }
+  #health .hl-subhead .hl-sub { font-weight: 400; }
 
   /* Credentials as tables (S4 Task 6, pg-2; UI plan 4 Task 5, frame M2.3, digest-design §B4): the store strip, then one
      kit card per provider. Colour roles (D23): amber = needs you (a locked or unavailable store, a write probe not
