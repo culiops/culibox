@@ -917,17 +917,18 @@ function renderRail48() {
   const rail = $("rail48");
   if (!rail) return;
   // Dots follow the sidebar's order (needs you first), as the Alt+N numbers do.
-  const items = railItems(jumpOrder(lastSessions, mobileActive(window.innerWidth)), { focusedId: selectedSessionId(), mac: IS_MAC });
+  const desk = typeof dkModelNow === "function" && typeof dkReady !== "undefined" && dkReady ? dkModelNow() : null;
+  const items = railItems(jumpOrder(lastSessions, mobileActive(window.innerWidth)), { focusedId: selectedSessionId(), mac: IS_MAC, desk });
   // The one system-banner marker above the list (Plan 7 R19); null on a phone or with no banner.
   const marker = typeof sysRailMarkerModel === "function" ? sysRailMarkerModel() : null;
-  const key = items.map((i) => [i.kind, i.id || "", i.activity, i.on ? 1 : 0, i.alert ? 1 : 0, i.elevated ? 1 : 0, i.title || "", i.dot ? i.dot.cls : ""].join(":")).join("|")
+  const key = items.map((i) => [i.kind, i.id || "", i.activity, i.on ? 1 : 0, i.alert ? 1 : 0, i.elevated ? 1 : 0, i.title || "", i.dot ? i.dot.cls : "", i.disabled ? 1 : 0, i.gated ? 1 : 0].join(":")).join("|")
     + (marker ? "|m:" + marker.key + ":" + marker.title : "");
   if (key === rail48Key) return;
   rail48Key = key;
   const mk = (it) => {
     const b = document.createElement("button");
     b.type = "button";
-    b.className = "ri" + (it.on ? " on" : "") + (it.alert ? " alert" : "") + (it.elevated ? " is-elevated" : "") + (it.kind === "new" ? " add" : "") + (it.kind === "toggle" ? " tog btn btn-ghost btn-icon btn-sm" : "");
+    b.className = "ri" + (it.on ? " on" : "") + (it.alert ? " alert" : "") + (it.elevated ? " is-elevated" : "") + (it.kind === "new" ? " add" : "") + (it.kind === "toggle" ? " tog btn btn-ghost btn-icon btn-sm" : "") + (it.kind === "desk" ? " desk" + (it.gated ? " desk-gated" : "") : "");
     b.setAttribute("aria-label", it.label);
     // A session's hover text is its bare name (the "waiting" suffix is in the
     // accessible name and the dot's colour); the toggle and add keep their label.
@@ -942,6 +943,11 @@ function renderRail48() {
       // button's accessible name, and a freshly-opened tab is titled from this
       // argument permanently (nothing re-syncs a tab title from a later poll).
       b.onclick = () => openTerminal(it.id, it.name);
+    } else if (it.kind === "desk") {
+      // Desk (#397): its glyph, the button's whole title as the hover; a disabled Desk still explains on click.
+      b.appendChild(uiIcon("notebook-text", { size: 16 }));
+      if (it.disabled) b.setAttribute("aria-disabled", "true");
+      b.onclick = () => (it.disabled ? showToast(it.label, { error: true }) : deskClick());
     } else {
       b.textContent = it.glyph;
       b.onclick = it.kind === "toggle" ? toggleSidebar : () => openSpawnDialog();
@@ -955,7 +961,8 @@ function renderRail48() {
   // sidebar's «), the primary +, the session dots, then the quota bars at the foot;
   // renderRateLimits fills the bars. Re-parked on every rebuild because
   // replaceChildren drops them.
-  rail.replaceChildren(railLogo(), mk(items[0]), mk(items[items.length - 1]), ...(marker ? [sysRailMarkerEl(marker)] : []), mid, railMeters());
+  const tail = items.filter((i) => i.kind === "new" || i.kind === "desk").map(mk);
+  rail.replaceChildren(railLogo(), mk(items[0]), ...tail, ...(marker ? [sysRailMarkerEl(marker)] : []), mid, railMeters());
   paintRailMeters();
 }
 
@@ -2299,7 +2306,8 @@ async function restartSessionRun(s) {
     // 423 = the store is locked: its message names the way out, and the banner
     // (refreshStore) is where the passphrase goes. 503 store_unavailable = the
     // Keychain failed: its message names the fix, and there is nothing to type.
-    const named = (res.status === 400 || res.status === 423 || spawnRefusedUnavailable(res.status, code)) && msg;
+    // Desk (#397): not ready (desk_not_ready) or its guides could not be made (desk_guides): the server's sentence says which.
+    const named = (res.status === 400 || res.status === 423 || spawnRefusedUnavailable(res.status, code) || dkRestartNamed(res.status, code)) && msg;
     // A box refusal is said in the page's plain words (the same line the dialog shows); boxNextStep is the server's next step, when there is one.
     const shown = spawnRefusedBoxUnavailable(res.status, code) ? spawnBoxRefusalLine({ message: msg, metaLoaded, boxRuntime, boxUnavailableReason, boxDaemonReason, boxNextStep }) : msg;
     showToast(named ? "Restart failed: " + shown : actionFailText("restart", res.status), { error: true });
@@ -2315,6 +2323,8 @@ async function restartSessionRun(s) {
   if (!(wasDocked && dockShellBesideParent(ns))) openTerminal(ns.id, ns.name);
   const note = restartNotice(ns);
   if (note) showToast(note);
+  // A line the server wants said once at start (Desk's guides could not be refreshed), as a fresh spawn says it (spawnSession).
+  if (ns.start_notice) showToast(ns.start_notice, { warn: true });
 }
 
 // setRepliesFromMenu flips the reply opt-in from the menu or the palette.
@@ -5630,10 +5640,13 @@ function fillForm(p) {
 // only the look; the real disabled attribute is what actually closes a
 // control, and without it a dimmed button still takes a click and a
 // keystroke.
+const PF_LOCK_TEXT = "Built-in profile — read only. Duplicate it to make one you own.";
 function syncEditorActions() {
   const view = profiles.find((p) => p.name === selectedProfileName()) || null;
   const st = editorState(view);
   $("pf-lock").hidden = !st.locked;
+  $("pf-lock").textContent = PF_LOCK_TEXT; // Desk's sentence (pfDeskLock) is put back on the next profile
+  $("pf-delete").textContent = dkProfileRemove(view).label;
   for (const [id, state] of [["pf-save", st.save], ["pf-delete", st.delete], ["pf-duplicate", st.duplicate]]) {
     const b = $(id);
     b.classList.toggle("off", state === "off");
@@ -5761,6 +5774,17 @@ function syncPfMode() {
   $("pf-mode-switch").hidden = !note;
   const ghBinding = ghBindingFromForm({ owners: readGhRows(), permissions: readGhPerms() });
   $("pf-copy-gh").hidden = st.copyDisabled || !wmNeedsGitHubHint(mode, ghBinding, readStTicked(), stEntries);
+  pfDeskLock(view); // after the radios above: Desk's work mode stays fixed
+}
+// pfDeskLock: the built-in Desk (#397) is editable but for the fields it fixes: their controls are disabled and #pf-lock says so.
+// Last in every pass that re-enables controls (syncEditorActions, syncPfMode).
+function pfDeskLock(view) {
+  const lk = dkLockModel(view);
+  if (!lk) return;
+  const bar = $("pf-lock");
+  bar.textContent = lk.note;
+  bar.hidden = false;
+  dkPhoneLock($, view);
 }
 // paintPfMerge: the merge checkbox from the auto-return box and the switch (wmMergeSwitch): off and disabled without automatic
 // return, the box and its label dimmed (.pf-off) with the reason as the title.
@@ -6124,6 +6148,15 @@ async function editProfile(name) {
   return loaded;
 }
 async function deleteProfile(name) {
+  // Desk (#397) cannot be deleted: its button is Reset, which drops its stored changes and shows it again.
+  const view = profiles.find((p) => p.name === name);
+  if (view && dkProfileRemove(view).reset) {
+    const said = await dkResetProfile(name, pfLoaded);
+    if (said === null) return;
+    setDialogError("settings-modal", said);
+    if (!said) await editProfile(name);
+    return;
+  }
   // The sibling destructive action (kill session) has always confirmed; this one
   // used to delete on the first click.
   const ok = await deleteProfileAsk(name);
@@ -6182,6 +6215,8 @@ function renderProfileList() {
   }));
   // The desktop page lists the profiles in its nav instead (profilepage.js).
   if (typeof pfvRenderNav === "function") pfvRenderNav();
+  // The Desk buttons name the one-click profile's folder and tier, and the setting lists every profile (#397).
+  if (typeof dkPaint === "function") dkPaint();
 }
 $("pf-save").addEventListener("click", saveProfile);
 // newProfile() also runs once at boot (below) to seed the editor pane with a
@@ -6605,11 +6640,11 @@ function loadLastSpawn() {
 }
 
 // --- the "+ New session" button ----------------------------------------------
-// Spawning always goes through the form. Under containment the workspace is the
-// box's only writable mount, so choosing it IS choosing what the agent can
-// reach: a one-click spawn that picked a directory for you was choosing your
-// security boundary silently, and its default (home) could not be contained at
-// all. One deliberate choice per session is the honest cost of the model.
+// The rule: one click spawns directly only when oneClickPlan says "spawn" (#397); otherwise the form. Under containment the
+// workspace is the box's only writable mount, so choosing it IS choosing what the agent can reach. The Desk button (desk.js
+// deskClick) starts without the form only when the form would show nothing beyond its normal preview for that start: a box
+// profile, a folder that is already a workspace root, not a git folder, no permission warning, no locked store, a box layer
+// ready (oneclick.js has the whole list). Every other start, and every other button, goes through the form and its confirmations.
 
 // spawnSession is the single POST path for every agent spawn, so "last used"
 // and the undo toast are recorded in exactly one place. spawnShellIn
@@ -7214,7 +7249,17 @@ function emptyFirstEl(m) {
     return btn;
   };
   const tier = m && m.startTier;
-  const step1 = step(1, "Start an agent", emptyFirstStartLine({ tier, metaLoaded, boxRuntime, daemonReason: boxDaemonReason, token: m && m.token }), button("New session", "pbtn", () => openSpawnDialog()));
+  // Desk (#397, spec 6.4): "Start at Desk" is step 1's primary and New session its secondary; without Desk, New session alone.
+  const desk = typeof dkWelcome === "function" ? dkWelcome() : null;
+  let starts = button("New session", "pbtn", () => openSpawnDialog());
+  if (desk) {
+    const go = button(desk.label, "pbtn", () => (desk.disabled ? showToast(desk.title, { error: true }) : deskClick()));
+    go.title = desk.title;
+    if (desk.disabled) go.setAttribute("aria-disabled", "true");
+    starts = emptyEl("span", "empst-btns");
+    starts.append(go, button("New session", "btn", () => openSpawnDialog()));
+  }
+  const step1 = step(1, "Start an agent", emptyFirstStartLine({ tier, metaLoaded, boxRuntime, daemonReason: boxDaemonReason, token: m && m.token }), starts);
   // Desktop only: the box Claude-token state and its action, from the one rule New session uses. Setup mounts batch A's paste
   // component in the host below the line, in place (no account: the claude-box flow, remembered for the profile New session opens
   // on). Unlock is the sidebar's own passphrase field. Nothing is drawn until the accounts have loaded.
@@ -7269,7 +7314,9 @@ function emptyFirstEl(m) {
   const lead = emptyEl("span", "", "Settings \u2192 ");
   lead.append(emptyLink("Profiles", () => openSettings("manage")), emptyEl("span", "", " \u00b7 "), emptyLink("Credentials", () => openSettings("creds")));
   hint.append(lead, emptyEl("span", "", "\u00b7"), docsLinkEl("How CuliBox works", "README.md"));
+  // The guides as they are on this machine, in Desk (written when Desk is made, refreshed at every Desk start).
   root.append(steps, hint);
+  if (desk && desk.guides) root.append(emptyEl("p", "empst-guides", "Guides on this machine: " + desk.guides));
   return root;
 }
 
@@ -7329,7 +7376,7 @@ function emptyStateKey(m) {
   return JSON.stringify([m.kind, metaLoaded, !!boxRuntime, boxRuntime ? boxDaemonReason : boxUnavailableReason, m.profiles.map((n) => {
     const p = profiles.find((x) => x.name === n);
     return [n, p ? profileTouchLine(p, metaLoaded ? boxRuntime : undefined) : ""];
-  }), m.startTier || "", m.token || "", boxNextStep, boxInstallUrl]);
+  }), m.startTier || "", m.token || "", boxNextStep, boxInstallUrl, typeof dkWelcome === "function" ? dkWelcome() : null]);
 }
 
 // refreshEmptyState: the poll, a profile load or the meta answer changed what
@@ -7384,6 +7431,7 @@ function initSpawnControl() {
   $("spawn-go").onclick = () => withPending($("spawn-go"), "Opening…", () => openSpawnDialog());
   // the sidebar top's button: the same flow as "+ new"
   $("side-new").onclick = () => withPending($("side-new"), "Opening…", () => openSpawnDialog());
+  dkInit(); // the Desk buttons (#397): sidebar, phone, the notice; the rail, Welcome and the palette read it
   $("spawn-replyable").onchange = () => syncSpawnExtras(false);
   $("spawn-account").addEventListener("change", () => { syncSpawnPreview(); paintSpawnAcctHint(); });
   $("spawn-prompt-hint").textContent = shortcutHint("spawn.submit", IS_MAC) + " spawns";
@@ -7628,7 +7676,14 @@ $("spawn").addEventListener("submit", async (ev) => {
     // The start failed after the copy dialog made a profile: remember it so New session opens on it next time (every branch below).
     // Not the last spawn: nothing started, so Welcome stays. Its own try: a full storage must not cost the error handling.
     if (madeProfile && drawerDesktop()) try { localStorage.setItem(SPAWN_TRIED_KEY, JSON.stringify({ agent: madeProfile })); } catch (_) {}
-    if (spawnRefusedLocked(e.status, e.code)) {
+    if (dkSpawnErrKind(e) === "notice") {
+      // Desk is not CuliBox's yet (#397): its create, not-ours or repair notice, never a start in a folder it has not made.
+      closeSpawn();
+      await dkRefresh();
+      const kind = dkNoticeKind(dkDesk);
+      if (kind) dkOpenNotice(kind);
+      else showToast(e.message, { error: true });
+    } else if (spawnRefusedLocked(e.status, e.code)) {
       showSpawnUnlock(e.message); // dialog and form values stay as they were
     } else if (spawnRefusedNotShared(e.status, e.code)) {
       showSpawnNotShared(e.body || { error: e.message }, closeSpawn); // dialog and form values stay as they were
@@ -8547,6 +8602,7 @@ async function currentShellProfile() {
     cloneUnavailable = (meta && meta.clone_unavailable) || "";
     bundleImports = !!(meta && meta.bundle_imports);
     refreshEmptyState();
+    if (typeof dkPaint === "function") dkPaint(); // the Desk buttons say why boxes cannot start, now that the box fields are known
     cells.forEach((c) => c.renderBar()); // reflect a profile that appeared/disappeared
   } catch (_) { /* keep the cached value */ }
   return window.shellProfile;
@@ -8727,6 +8783,7 @@ initMobileShell();
     cloneUnavailable = (meta && meta.clone_unavailable) || "";
     bundleImports = !!(meta && meta.bundle_imports);
     refreshEmptyState();
+    if (typeof dkPaint === "function") dkPaint(); // the Desk buttons say why boxes cannot start, now that the box fields are known
     if (seq === credListsSeq) applyCredLists(meta); // the Tokens, connections and App pickers, now that the names are known
     const anBtn = $("analytics-open");
     if (anBtn) anBtn.hidden = !(meta && meta.analytics); // only when the feature is on
@@ -8842,6 +8899,7 @@ setInterval(async () => {
     // without a restart, and the submit handler re-reads the box fields before it refuses.
     // Not before the first answer has been read (metaLoaded): the globals stay as they are until then.
     if (metaLoaded && m && typeof m === "object") { applyBoxMeta(m); refreshEmptyState(); }
+    if (metaLoaded && typeof dkPaint === "function") dkPaint(); // the Desk buttons' box reason follows the same re-probe
   } catch (_) {}
   // The store's lock state moves on the same slow cadence (TTL expiry, a lock
   // or unlock from the CLI), so it rides this tick rather than a timer of its own.

@@ -359,7 +359,7 @@ test("spawnPayload sends host_own_login only when it holds a kind; Duplicate nev
 });
 
 test("spawnRefusedNamesInput: a 400 with one of the four codes, nothing else", () => {
-  assert.deepStrictEqual(SPAWN_KEPT_CODES, ["box_owned", "unboxable_workspace", "account_no_token", "bin_not_found"]);
+  assert.deepStrictEqual(SPAWN_KEPT_CODES, ["box_owned", "unboxable_workspace", "account_no_token", "bin_not_found", "desk_guides_workspace"]);
   for (const c of ["box_owned", "unboxable_workspace", "account_no_token", "bin_not_found"]) assert.strictEqual(spawnRefusedNamesInput(400, c), true, c);
   for (const [s, c] of [[400, ""], [400, "box_unavailable"], [400, "needs_copy"], [423, "box_owned"], [503, "bin_not_found"], [400, undefined]])
     assert.strictEqual(spawnRefusedNamesInput(s, c), false, s + " " + c);

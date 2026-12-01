@@ -59,6 +59,7 @@
         </div>
         <div class="xnewrow">
           <button id="side-new" type="button" class="pbtn"><svg data-uicon="plus" width="14" height="14" aria-hidden="true"></svg>New session</button>
+          <button id="side-desk" type="button" class="btn" hidden><svg data-uicon="notebook-text" width="14" height="14" aria-hidden="true"></svg><span class="desk-lbl">Desk</span></button>
           <span class="xlay-wrap"><button type="button" class="btn btn-ghost btn-icon btn-sm xlay" aria-haspopup="menu" aria-expanded="false" title="Layout: 4 panes (click to change)" aria-label="Layout: 4 panes"></button></span>
           <button id="side-palette" type="button" class="btn btn-ghost btn-icon btn-sm" title="Command palette" aria-label="Command palette"><svg data-uicon="search" width="14" height="14" aria-hidden="true"></svg></button>
           <button id="side-collapse" type="button" class="btn btn-ghost btn-icon btn-sm" title="Hide sidebar" aria-label="Hide sidebar"><svg data-uicon="panel-left-close" width="14" height="14" aria-hidden="true"></svg></button>
@@ -78,7 +79,10 @@
         </div>
         <div id="limits-mobile" hidden></div>
         <ul id="sessions"><li class="empty">Loading…</li></ul>
-        <button id="spawn-go-mobile" type="button" class="btn pri">+ new session</button>
+        <div id="spawn-row-mobile">
+          <button id="spawn-go-mobile" type="button" class="btn pri">+ new session</button>
+          <button id="desk-go-mobile" type="button" class="btn" hidden>Desk</button>
+        </div>
       </div>
       <div id="split-h" role="separator" aria-orientation="horizontal" title="Drag to resize"></div>
       <div id="files-pane">
@@ -369,6 +373,7 @@
 
     <div class="dbd split" id="manage" role="tabpanel" aria-labelledby="settings-tabs">
       <div class="plist">
+        <div id="pf-oneclick" class="desk-oneclick-slot" hidden></div>
         <ul id="pf-list"></ul>
         <span class="grow"></span>
         <div class="plist-foot">
@@ -740,6 +745,28 @@
     </div>
   </dialog>
 
+  <!-- Desk (#397, desk.js): the create, not-ours and repair notices. A dialog, since it makes a folder. -->
+  <dialog id="desk-modal" aria-labelledby="desk-title">
+    <div class="dhd">
+      <span class="grow" id="desk-title">Create Desk</span>
+      <button type="button" class="btn gh" data-close="desk-modal" aria-label="Close (Esc)" title="Close (Esc)">&times;</button>
+    </div>
+    <form class="dbd pad" id="desk-form" method="dialog">
+      <p id="desk-text"></p>
+      <div id="desk-path-row" hidden>
+        <label class="flab" id="desk-path-lab" for="desk-path">Choose another folder for Desk</label>
+        <input id="desk-path" class="fld" type="text" autocomplete="off" spellcheck="false" placeholder="/home/you/desk">
+      </div>
+      <p id="desk-progress" class="hint" role="status" hidden></p>
+      <div class="dlg-err" id="desk-err"></div>
+    </form>
+    <div class="dft">
+      <span class="grow"></span>
+      <button type="button" class="btn" data-close="desk-modal">Cancel</button>
+      <button type="button" class="btn pri" id="desk-go">Create and start</button>
+    </div>
+  </dialog>
+
   <dialog id="handback-modal">
     <div class="dhd">
       <span class="grow">Flagged for your review</span>
@@ -1066,6 +1093,7 @@
   <script src="/claudemark.js"></script>
   <script src="/tierpick.js"></script>
   <script src="/oneclick.js"></script>
+  <script src="/desk.js"></script>
   <script src="/copydialog.js"></script>
   <script src="/envbadge.js"></script>
   <script src="/handbackview.js"></script>

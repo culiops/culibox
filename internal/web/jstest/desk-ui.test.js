@@ -1,0 +1,417 @@
+"use strict";
+// The Desk button, its notices and the one-click setting (#397, spec 3, 6.1-6.5, 8.2). desk.js holds the rules as pure functions
+// (tested here directly) and the few DOM builders the page uses (run over the fake DOM). app.js's Welcome is cut out of its source
+// and run with them, as empty-first.test.js does.
+const test = require("node:test");
+const assert = require("node:assert");
+const fs = require("node:fs");
+const path = require("node:path");
+const vm = require("node:vm");
+const { Node, EvNode } = require("./fakedom.js");
+
+const STATIC = path.join(__dirname, "..", "static");
+const read = (f) => fs.readFileSync(path.join(STATIC, f), "utf8");
+const d = require("../static/desk.js");
+
+const DESK = "/home/u/culibox";
+const deskState = (over) => Object.assign({ path: DESK, state: "ours", reason: "", profile: "desk", one_click_profile: "desk", guides_version: "v1", needs_vm_restart: false }, over);
+const deskProfile = () => ({ name: "desk", desk: true, editable: true, source: "builtin", runtime: "box", default_cwd: DESK, locked: ["runtime", "box_only", "default_cwd", "clone_of", "aws", "aws_connections", "github", "tokens", "secrets"] });
+const notes = () => ({ name: "notes", editable: true, source: "runtime", runtime: "box", default_cwd: "/home/u/notes" });
+const hostp = () => ({ name: "ops", editable: true, source: "runtime", runtime: "host", default_cwd: "/home/u/ops" });
+const short = (p) => (p.startsWith("/home/u/") ? "~/" + p.slice(8) : p);
+const BOX = { metaLoaded: true, boxRuntime: "runc", boxUnavailableReason: "", boxNextStep: "" };
+const model = (over) => d.dkButtonModel(Object.assign({ desk: deskState(), profiles: [deskProfile(), notes(), hostp()], meta: BOX, short }, over));
+
+// --- the button ----------------------------------------------------------------------------------------------------------------
+
+test("the button is Desk by default, titled with its folder", () => {
+  const m = model();
+  assert.strictEqual(m.shown, true);
+  assert.strictEqual(m.disabled, false);
+  assert.strictEqual(m.label, "Desk");
+  assert.strictEqual(m.title, "Start a session at Desk (~/culibox)");
+  assert.strictEqual(m.isDesk, true);
+});
+
+test("a renamed Desk profile (desk-culibox) still reads Desk", () => {
+  const p = Object.assign(deskProfile(), { name: "desk-culibox" });
+  const m = model({ desk: deskState({ profile: "desk-culibox", one_click_profile: "desk-culibox" }), profiles: [p] });
+  assert.strictEqual(m.label, "Desk");
+});
+
+test("another profile chosen for one click: its name, and the title names its folder and tier", () => {
+  const m = model({ desk: deskState({ one_click_profile: "notes" }) });
+  assert.strictEqual(m.label, "notes");
+  assert.strictEqual(m.title, "Start a session with notes (~/notes, box)");
+  assert.strictEqual(m.isDesk, false);
+  const h = model({ desk: deskState({ one_click_profile: "ops" }) });
+  assert.strictEqual(h.title, "Start a session with ops (~/ops, host)");
+  const nf = model({ desk: deskState({ one_click_profile: "nofolder" }), profiles: [{ name: "nofolder", runtime: "box" }] });
+  assert.strictEqual(nf.title, "Start a session with nofolder (no folder set, box)");
+});
+
+test("a one-click profile that no longer exists: its name, and the title says to choose one", () => {
+  const m = model({ desk: deskState({ one_click_profile: "gone" }) });
+  assert.strictEqual(m.label, "gone");
+  assert.strictEqual(m.title, "One-click profile gone no longer exists; choose one in Settings › Profiles");
+  assert.strictEqual(m.disabled, false, "the click still opens New session");
+});
+
+test("no Claude agent: Desk is shown disabled with the server's reason", () => {
+  const reason = "Desk needs Claude Code configured (culibox init)";
+  const m = model({ desk: deskState({ profile: "", one_click_profile: "", reason }) });
+  assert.strictEqual(m.shown, true);
+  assert.strictEqual(m.disabled, true);
+  assert.strictEqual(m.label, "Desk");
+  assert.strictEqual(m.title, reason);
+});
+
+test("no Desk on this server (or not known yet): no button", () => {
+  assert.strictEqual(model({ desk: null }).shown, false);
+});
+
+test("no box layer: the title carries the box gate's reason and fix (spec 6.5)", () => {
+  const m = model({ meta: { metaLoaded: true, boxRuntime: "", boxUnavailableReason: "Docker is not installed", boxNextStep: "Install Docker." } });
+  assert.strictEqual(m.title, "Start a session at Desk (~/culibox)\nBoxes are unavailable on this machine: Docker is not installed. Install Docker.");
+  assert.strictEqual(m.gated, true);
+  // a Host profile is not gated by boxes
+  assert.strictEqual(model({ desk: deskState({ one_click_profile: "ops" }), meta: { metaLoaded: true, boxRuntime: "" } }).gated, false);
+});
+
+test("palette and Welcome words follow the button", () => {
+  assert.strictEqual(d.dkStartLabel(model()), "Start at Desk");
+  assert.strictEqual(d.dkStartLabel(model({ desk: deskState({ one_click_profile: "notes" }) })), "Start notes");
+});
+
+// --- where a plan goes ---------------------------------------------------------------------------------------------------------
+
+test("route: the plan's actions, a foreign Desk as its notice, a gone profile as its toast", () => {
+  const prefill = { agent: "desk", cwd: DESK, runtime: "box", clone: false, options: {} };
+  assert.strictEqual(d.dkRoute({ action: "spawn", prefill }, deskState(), true), "spawn");
+  assert.strictEqual(d.dkRoute({ action: "create", prefill }, deskState({ state: "absent" }), true), "create");
+  assert.strictEqual(d.dkRoute({ action: "repair", prefill }, deskState({ state: "invalid" }), true), "repair");
+  assert.strictEqual(d.dkRoute({ action: "dialog", reason: "x", prefill }, deskState(), true), "dialog");
+  assert.strictEqual(d.dkRoute({ action: "dialog", reason: "One-click profile x no longer exists; choose one in Settings › Profiles" }, deskState(), false), "gone");
+  const foreign = deskState({ state: "foreign", reason: "~/culibox has files CuliBox did not make." });
+  assert.strictEqual(d.dkRoute({ action: "refuse", reason: foreign.reason }, foreign, true), "foreign");
+  // the box gate refuses first: its reason is a toast, never the not-ours notice
+  assert.strictEqual(d.dkRoute({ action: "refuse", reason: "Boxes are unavailable" }, foreign, true), "refuse");
+  assert.strictEqual(d.dkRoute({ action: "refuse", reason: foreign.reason }, foreign, false), "refuse");
+});
+
+test("route runs on oneClickPlan's real answers", () => {
+  const { oneClickPlan } = require("../static/oneclick.js");
+  const meta = { box_runtime: "runc" };
+  const absent = deskState({ state: "absent" });
+  const plan = oneClickPlan({ profile: deskProfile(), profileName: "desk", desk: absent, meta, boxReady: true });
+  assert.strictEqual(d.dkRoute(plan, absent, true), "create");
+  const foreign = deskState({ state: "foreign", reason: "Not CuliBox's folder." });
+  assert.strictEqual(d.dkRoute(oneClickPlan({ profile: deskProfile(), desk: foreign, meta, boxReady: true }), foreign, true), "foreign");
+  assert.strictEqual(d.dkRoute(oneClickPlan({ profile: null, profileName: "gone", desk: deskState({ one_click_profile: "gone" }), meta }), deskState(), false), "gone");
+});
+
+// --- spawn refusals ------------------------------------------------------------------------------------------------------------
+
+test("spawn errors: desk_not_ready opens the notice, desk_guides is a toast, the dialog's refusals open the dialog", () => {
+  const e = (status, code) => ({ status, code, message: "m" });
+  assert.strictEqual(d.dkSpawnErrKind(e(409, "desk_not_ready")), "notice");
+  assert.strictEqual(d.dkSpawnErrKind(e(500, "desk_guides")), "guides");
+  for (const [s, c] of [[400, "needs_copy"], [400, "box_unavailable"], [423, "store_locked"], [400, "not_shared"], [503, "vm_restarting"], [400, "desk_guides_workspace"], [400, "bin_not_found"]])
+    assert.strictEqual(d.dkSpawnErrKind(e(s, c)), "dialog", c);
+  assert.strictEqual(d.dkSpawnErrKind(e(500, "")), "toast");
+  assert.strictEqual(d.dkSpawnErrKind(null), "toast");
+});
+
+test("desk_guides_workspace is a refusal the New session dialog keeps on its line", () => {
+  const sf = require("../static/spawnform.js");
+  assert.strictEqual(sf.spawnRefusedNamesInput(400, "desk_guides_workspace"), true);
+});
+
+test("restart: desk_not_ready and desk_guides are said with the server's message", () => {
+  assert.strictEqual(d.dkRestartNamed(409, "desk_not_ready"), true);
+  assert.strictEqual(d.dkRestartNamed(500, "desk_guides"), true);
+  assert.strictEqual(d.dkRestartNamed(409, ""), false);
+});
+
+// --- the notices ---------------------------------------------------------------------------------------------------------------
+
+const CREATE = "Desk is a folder CuliBox makes for notes and its guides: ~/culibox. CuliBox will create it and start a boxed session there with no credentials.";
+
+test("create notice: the spec 8.2 text, Create and start", () => {
+  const n = d.dkNoticeModel("create", deskState({ state: "absent" }), { short });
+  assert.strictEqual(n.text, CREATE);
+  assert.strictEqual(n.primary, "Create and start");
+  assert.strictEqual(n.pathField, false);
+});
+
+test("create notice adds the macOS sentence only when the VM must restart", () => {
+  const n = d.dkNoticeModel("create", deskState({ state: "absent", needs_vm_restart: true }), { short });
+  assert.strictEqual(n.text, CREATE + " This restarts the box VM.");
+  assert.ok(!d.dkNoticeModel("create", deskState({ state: "absent" }), { short }).text.includes("VM"));
+});
+
+test("not-ours notice: the server's reason and a folder field", () => {
+  const n = d.dkNoticeModel("foreign", deskState({ state: "foreign", reason: "~/culibox has files CuliBox did not make." }), { short });
+  assert.ok(n.text.startsWith("~/culibox has files CuliBox did not make."));
+  assert.strictEqual(n.pathField, true);
+  assert.strictEqual(n.pathLabel, "Choose another folder for Desk");
+  assert.strictEqual(n.primary, "Create and start");
+});
+
+test("repair notice: the reason and an explicit Repair", () => {
+  const n = d.dkNoticeModel("repair", deskState({ state: "invalid", reason: "The marker is damaged." }), { short });
+  assert.ok(n.text.startsWith("The marker is damaged."));
+  assert.match(n.primary, /^Repair/);
+  assert.strictEqual(n.pathField, false);
+});
+
+test("which notice a desk_not_ready answers with", () => {
+  assert.strictEqual(d.dkNoticeKind(deskState({ state: "absent" })), "create");
+  assert.strictEqual(d.dkNoticeKind(deskState({ state: "foreign" })), "foreign");
+  assert.strictEqual(d.dkNoticeKind(deskState({ state: "invalid" })), "repair");
+  assert.strictEqual(d.dkNoticeKind(deskState()), "");
+});
+
+// --- the one-click setting -----------------------------------------------------------------------------------------------------
+
+test("the setting lists every profile, Desk first, on the effective value", () => {
+  const m = d.dkOneClickModel({ desk: deskState({ one_click_profile: "notes" }), profiles: [notes(), deskProfile(), hostp()] });
+  assert.deepStrictEqual(m.options.map((o) => o.value), ["desk", "notes", "ops"]);
+  assert.strictEqual(m.options[0].label, "desk (Desk)");
+  assert.strictEqual(m.value, "notes");
+  assert.strictEqual(m.gap, "");
+});
+
+test("a deleted one-click profile shows the gap", () => {
+  const m = d.dkOneClickModel({ desk: deskState({ one_click_profile: "gone" }), profiles: [deskProfile(), notes()] });
+  assert.strictEqual(m.value, "gone");
+  assert.deepStrictEqual(m.options[m.options.length - 1], { value: "gone", label: "gone (deleted)" });
+  assert.strictEqual(m.gap, "One-click profile gone no longer exists; choose one in Settings › Profiles");
+});
+
+test("choosing Desk's own profile stores empty", () => {
+  assert.deepStrictEqual(d.dkOneClickBody("desk", deskState()), { profile: "" });
+  assert.deepStrictEqual(d.dkOneClickBody("notes", deskState()), { profile: "notes" });
+});
+
+function fakeDoc() {
+  const document = { createElement: (t) => new EvNode(t, document), createElementNS: (ns, t) => new EvNode(t, document) };
+  return document;
+}
+const all = (n, out = []) => { out.push(n); for (const c of n.children) if (c instanceof Node) all(c, out); return out; };
+
+test("the setting's row: a labelled select of every profile that PUTs on change", async () => {
+  const document = fakeDoc();
+  const calls = [];
+  const row = d.dkOneClickRow(document, d.dkOneClickModel({ desk: deskState(), profiles: [deskProfile(), notes()] }), (body) => { calls.push(body); return Promise.resolve(); });
+  const sel = all(row).find((n) => n.tag === "select");
+  assert.ok(sel, "a select");
+  assert.ok(row.textContent.includes("One-click starts"));
+  const opts = all(sel).filter((n) => n.tag === "option");
+  assert.deepStrictEqual(opts.map((o) => o.value), ["desk", "notes"]);
+  assert.strictEqual(sel.value, "desk");
+  sel.value = "notes";
+  sel.dispatchEvent({ type: "change" });
+  await Promise.resolve();
+  assert.deepStrictEqual(calls, [{ profile: "notes" }]);
+  sel.value = "desk";
+  sel.dispatchEvent({ type: "change" });
+  await Promise.resolve();
+  assert.deepStrictEqual(calls[1], { profile: "" });
+});
+
+test("PUT /api/desk/one-click is how the row saves", async () => {
+  const sent = [];
+  const api = (url, opts) => { sent.push({ url, method: opts.method, body: JSON.parse(opts.body) }); return Promise.resolve(deskState({ one_click_profile: "notes" })); };
+  const got = await d.dkPutOneClick(api, { profile: "notes" });
+  assert.deepStrictEqual(sent, [{ url: "/api/desk/one-click", method: "PUT", body: { profile: "notes" } }]);
+  assert.strictEqual(got.one_click_profile, "notes");
+});
+
+// --- locked fields -------------------------------------------------------------------------------------------------------------
+
+test("lock model: Desk's locked fields and the sentence; nothing for another profile", () => {
+  const m = d.dkLockModel(deskProfile());
+  assert.strictEqual(m.note, "Desk's folder, tier and credentials are fixed; the other changes are kept.");
+  for (const f of ["runtime", "box_only", "default_cwd", "clone_of", "aws", "aws_connections", "github", "tokens", "secrets"]) assert.ok(m.locked.has(f), f);
+  assert.strictEqual(d.dkLockModel(notes()), null);
+  assert.strictEqual(d.dkBlockLocked(deskProfile(), "runs"), true);
+  assert.strictEqual(d.dkBlockLocked(deskProfile(), "workspace"), true);
+  assert.strictEqual(d.dkBlockLocked(deskProfile(), "cloud"), true);
+  for (const b of ["agent", "reachable", "network", "advanced"]) assert.strictEqual(d.dkBlockLocked(deskProfile(), b), false, b);
+});
+
+test("the profile page: Desk is editable except its locked blocks, which are read-only with the sentence", () => {
+  const { pfvReadView } = require("../static/profileview.js");
+  const rv = pfvReadView({ view: deskProfile(), doc: { name: "desk", bin: "claude", runtime: "box", default_cwd: DESK }, boxRuntime: "runc" });
+  assert.strictEqual(rv.header.readOnly, false);
+  assert.strictEqual(rv.header.desk, true);
+  assert.strictEqual(rv.note, "Desk's folder, tier and credentials are fixed; the other changes are kept.");
+  const by = Object.fromEntries(rv.blocks.map((b) => [b.id, b]));
+  assert.strictEqual(by.runs.edit, false);
+  assert.strictEqual(by.workspace.edit, false);
+  assert.strictEqual(by.cloud.edit, false);
+  assert.strictEqual(by.cloud.add, "");
+  assert.strictEqual(by.agent.edit, true);
+  assert.strictEqual(by.reachable.edit, true);
+  assert.strictEqual(by.advanced.edit, true);
+  // a built-in that is not Desk (the quick shell) stays read-only
+  const sh = pfvReadView({ view: { name: "bash", editable: false, source: "builtin", runtime: "box" }, doc: { name: "bash", bin: "/bin/bash" }, boxRuntime: "runc" });
+  assert.strictEqual(sh.header.readOnly, true);
+});
+
+test("the phone form: Desk's locked controls render disabled, the others stay live", () => {
+  const document = fakeDoc();
+  const mk = (tag, id) => { const n = new EvNode(tag, document); if (id) n.id = id; return n; };
+  const els = {};
+  for (const id of d.dkPhoneLockIds(deskProfile())) {
+    const box = mk("div", id);
+    box.append(mk("input"), mk("button"), mk("select"));
+    els[id] = box;
+  }
+  const env = mk("div", "pf-env-rows");
+  const secretRow = mk("div");
+  secretRow.className = "kvrow ref";
+  secretRow.append(mk("input"), mk("button"));
+  const litRow = mk("div");
+  litRow.className = "kvrow";
+  litRow.append(mk("input"), mk("input"));
+  env.append(secretRow, litRow);
+  els["pf-env-rows"] = env;
+  els["pf-secret-add"] = mk("button", "pf-secret-add");
+  const model = mk("div", "pf-bin-col");
+  model.append(mk("input"));
+  els["pf-bin-col"] = model;
+  d.dkPhoneLock((id) => els[id] || null, deskProfile());
+  for (const id of d.dkPhoneLockIds(deskProfile())) for (const n of all(els[id]).slice(1)) assert.strictEqual(n.disabled, true, id + " " + n.tag);
+  assert.strictEqual(els["pf-secret-add"].disabled, true);
+  for (const n of all(secretRow).slice(1)) assert.strictEqual(n.disabled, true);
+  for (const n of all(litRow).slice(1)) assert.strictEqual(n.disabled, false);
+  assert.strictEqual(all(model)[1].disabled, false);
+  assert.ok(d.dkPhoneLockIds(deskProfile()).includes("pf-runtime-col"));
+  assert.ok(d.dkPhoneLockIds(deskProfile()).includes("pf-cwd-col"));
+  assert.deepStrictEqual(d.dkPhoneLockIds(notes()), []);
+});
+
+test("Desk's profile offers Reset, not Delete", () => {
+  assert.deepStrictEqual(d.dkProfileRemove(deskProfile()), { label: "Reset to default…", reset: true });
+  assert.deepStrictEqual(d.dkProfileRemove(notes()), { label: "Delete…", reset: false });
+});
+
+// --- Welcome -------------------------------------------------------------------------------------------------------------------
+
+function fnSource(src, name) {
+  const m = new RegExp("(?:async )?function " + name + "\\s*\\(").exec(src);
+  assert.ok(m, name + " not found");
+  const open = src.indexOf("{", src.indexOf(")", m.index));
+  let depth = 0;
+  for (let i = open; i < src.length; i++) {
+    if (src[i] === "{") depth++;
+    else if (src[i] === "}" && --depth === 0) return src.slice(m.index, i + 1);
+  }
+  throw new Error("unbalanced braces in " + name);
+}
+
+function welcome(dk) {
+  const APP = read("app.js");
+  const document = { createElement: (t) => new Node(t, document), createElementNS: (ns, t) => new Node(t, document) };
+  const opened = [];
+  const ctx = vm.createContext({
+    document, console, boxRuntime: "runc", boxUnavailableReason: "", boxDaemonReason: "", metaLoaded: true, boxNextStep: "", boxInstallUrl: "",
+    drawerDesktop: () => true,
+    openSpawnDialog: () => opened.push("spawn"), openSettings: (t) => opened.push("settings:" + t), deskClick: () => opened.push("desk"),
+    storeFocusField: () => {}, boxLoginMount: () => Promise.resolve(), firstStartProfile: () => ({ name: "claude", runtime: "box" }),
+    profiles: [], localStorage: { getItem: () => null }, refreshEmptyState: () => {},
+    dkWelcome: () => dk,
+  });
+  new vm.Script(require("./iconpage.js").ICON_SRC.replace(/^const /gm, "var "), { filename: "icons" }).runInContext(ctx);
+  new vm.Script(read("docslinks.js"), { filename: "docslinks" }).runInContext(ctx);
+  const s = require("../static/deskshell.js");
+  ctx.emptyFirstStartLine = s.emptyFirstStartLine;
+  ctx.emptyFirstTokenLine = s.emptyFirstTokenLine;
+  ctx.emptyFirstDocker = s.emptyFirstDocker;
+  vm.runInContext("var welcomeTokenOpen = false, welcomeNode = null, welcomeForm = null, welcomeFormMounting = false;\n" + ["emptyEl", "emptyLink", "emptyHero", "welcomeHeld", "emptyFirstEl"].map((n) => fnSource(APP, n)).join("\n"), ctx);
+  return { root: ctx.emptyFirstEl({ startTier: "box", token: "" }), opened };
+}
+const byClass = (root, cls) => all(root).filter((n) => n.className.split(/\s+/).includes(cls));
+
+test("Welcome step 1: Start at Desk is the primary, New session the secondary", () => {
+  const { root, opened } = welcome({ label: "Start at Desk", title: "Start a session at Desk (~/culibox)", disabled: false, guides: "~/culibox/guides" });
+  const step1 = byClass(root, "empst-step")[0];
+  const btns = all(step1).filter((n) => n.tag === "button");
+  assert.deepStrictEqual(btns.map((b) => b.textContent), ["Start at Desk", "New session"]);
+  assert.ok(btns[0].className.split(/\s+/).includes("pbtn"));
+  assert.ok(!btns[1].className.split(/\s+/).includes("pbtn"));
+  btns[0].onclick();
+  btns[1].onclick();
+  assert.deepStrictEqual(opened, ["desk", "spawn"]);
+  assert.strictEqual(byClass(root, "empst-guides")[0].textContent, "Guides on this machine: ~/culibox/guides");
+});
+
+test("Welcome without Desk keeps New session as its one button", () => {
+  const { root } = welcome(null);
+  const step1 = byClass(root, "empst-step")[0];
+  assert.deepStrictEqual(all(step1).filter((n) => n.tag === "button").map((b) => b.textContent), ["New session"]);
+  assert.strictEqual(byClass(root, "empst-guides").length, 0);
+});
+
+test("Welcome model: the guides line only for a Desk that is CuliBox's", () => {
+  const w = d.dkWelcomeModel(model(), deskState(), short);
+  assert.deepStrictEqual(w, { label: "Start at Desk", title: "Start a session at Desk (~/culibox)", disabled: false, guides: "~/culibox/guides" });
+  assert.strictEqual(d.dkWelcomeModel(model(), deskState({ state: "absent" }), short).guides, "");
+  assert.strictEqual(d.dkWelcomeModel(model({ desk: null }), null, short), null);
+});
+
+// --- the page wiring -----------------------------------------------------------------------------------------------------------
+
+test("index.html: the Desk buttons, the notice dialog, desk.js after oneclick.js and before app.js", () => {
+  const html = read("index.html");
+  assert.match(html, /<div class="xnewrow">\s*<button id="side-new"[^>]*>[\s\S]*?<\/button>\s*<button id="side-desk"/);
+  assert.match(html, /<button id="spawn-go-mobile"[^>]*>[^<]*<\/button>\s*<button id="desk-go-mobile"/);
+  assert.match(html, /<dialog id="desk-modal"/);
+  const order = [...html.matchAll(/<script src="\/([^"]+\.js)"/g)].map((m) => m[1]);
+  assert.ok(order.indexOf("desk.js") > order.indexOf("oneclick.js"));
+  assert.ok(order.indexOf("desk.js") < order.indexOf("app.js"));
+});
+
+test("app.js: the comment states the one-click rule and the restart toasts start_notice", () => {
+  const APP = read("app.js");
+  assert.ok(!APP.includes("Spawning always goes through the form."), "the old rule is gone");
+  assert.match(APP, /one click spawns directly only when oneClickPlan says "spawn" \(#397\)/i);
+  const restart = fnSource(APP, "restartSessionRun");
+  assert.match(restart, /start_notice/);
+  assert.match(restart, /dkRestartNamed/);
+});
+
+test("palette: Start at Desk runs deskClick", () => {
+  const p = require("../static/palette.js");
+  const ran = [];
+  const cmds = p.paletteDeskCommand({ shown: true, disabled: false, label: "Desk" }, () => ran.push("desk"));
+  assert.deepStrictEqual(cmds.map((c) => c.label), ["Start at Desk"]);
+  cmds[0].run();
+  assert.deepStrictEqual(ran, ["desk"]);
+  assert.deepStrictEqual(p.paletteDeskCommand({ shown: false }, () => {}), []);
+  assert.deepStrictEqual(p.paletteDeskCommand({ shown: true, disabled: true, label: "Desk" }, () => {}), []);
+});
+
+test("rail: a Desk item after the new item", () => {
+  const { railItems } = require("../static/steerrail.js");
+  const items = railItems([], { focusedId: "", mac: false, desk: { shown: true, disabled: false, label: "Desk", title: "Start a session at Desk (~/culibox)" } });
+  const i = items.findIndex((x) => x.kind === "new");
+  assert.strictEqual(items[i + 1].kind, "desk");
+  assert.strictEqual(items[i + 1].label, "Start a session at Desk (~/culibox)");
+  assert.ok(!railItems([], { focusedId: "", mac: false }).some((x) => x.kind === "desk"));
+});
+
+// Browser reality: classic scripts, no require. desk.js reads oneclick.js and app-level names by bare name; it must load and run
+// in a context with neither require nor module.
+test("in a browser-like context desk.js loads after oneclick.js and its rules run", () => {
+  const html = read("index.html");
+  const order = [...html.matchAll(/<script src="\/([^"]+\.js)"/g)].map((m) => m[1]);
+  const files = ["fsops.js", "tier.js", "spawnform.js", "profileview.js", "spawnpreview.js", "wspicker.js", "oneclick.js", "desk.js"];
+  const ctx = vm.createContext({ repliesEnabled: true });
+  assert.strictEqual(vm.runInContext("typeof require + typeof module", ctx), "undefinedundefined");
+  for (const f of files.sort((a, b) => order.indexOf(a) - order.indexOf(b))) new vm.Script(read(f), { filename: f }).runInContext(ctx);
+  const out = vm.runInContext("JSON.stringify([dkButtonModel(" + JSON.stringify({ desk: deskState(), profiles: [deskProfile()], meta: BOX }) + ").label, dkSpawnErrKind({status: 400, code: 'desk_guides_workspace'}), dkLockModel(" + JSON.stringify(deskProfile()) + ").note])", ctx);
+  assert.deepStrictEqual(JSON.parse(out), ["Desk", "dialog", "Desk's folder, tier and credentials are fixed; the other changes are kept."]);
+});

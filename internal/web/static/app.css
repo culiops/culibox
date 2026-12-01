@@ -555,7 +555,7 @@
     /* Full-width mobile-only spawn trigger (M1); desktop keeps the compact
        header "+ new" above and never shows this one. Shown only inside the
        700px block below. */
-    #spawn-go-mobile { display: none; }
+    #spawn-go-mobile, #spawn-row-mobile { display: none; }
     /* Mirrors the rule above for the Files header (T11): its three action
        icons (#ft-newdir/#ft-refresh/#ft-upload) no longer carry a shared
        class — T16 dropped .nf when it switched them to ASCII glyphs — so
@@ -2295,8 +2295,14 @@
       .card .wide .btn { flex: 1; min-height: var(--tap); font-size: 13px; text-align: center; }
       /* Full-width primary spawn trigger below the list (M1), replacing the
          compact header "+ new" as the tappable action on this screen. */
-      #spawn-go-mobile { display: block; margin: 16px 13px; min-height: var(--tap);
+      #spawn-go-mobile { display: block; margin: 0; min-height: var(--tap);
                          font-size: 13.5px; text-align: center; }
+      /* #397: "+ new session" and Desk share the row below the list, half the width each; with no Desk the
+         new-session button takes the whole row as before. */
+      #spawn-row-mobile { display: flex; gap: 8px; margin: 16px 13px; }
+      #spawn-row-mobile > .btn { flex: 1 1 0; min-width: 0; min-height: var(--tap); font-size: 13.5px; text-align: center;
+                                 overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      #spawn-row-mobile > .btn[hidden] { display: none; }
 
       /* Sessions screen: the session list fills the screen; grid + files hidden. */
       html.mobile-screen-sessions #files-pane,
@@ -2514,7 +2520,7 @@
          screen — these two outrank it (2id/2class/1type) so both survive
          whatever the desktop toggle last recorded (I1). */
       html.mobile-screen-sessions #sessions-pane > #limits-mobile:not([hidden]) { display: block; }
-      html.mobile-screen-sessions #sessions-pane > #spawn-go-mobile { display: block; }
+      html.mobile-screen-sessions #sessions-pane > #spawn-row-mobile { display: flex; }
       /* --- per-screen topbar cleanup (5a-polish) --------------------------
          The mockup gives each mobile screen a single clean topbar and folds the
          desktop's secondary pane-header bars away. Two desktop header controls
@@ -3141,3 +3147,20 @@
         padding: 8px 13px; background: var(--panel); border-top: 1px solid var(--border);
       }
     }
+
+    /* --- Desk (#397) ------------------------------------------------------------------------------------------
+       "One-click starts" at the top of Settings › Profiles (the phone's list; the desktop page's is in desktop.css),
+       and the create / not-ours / repair notice. */
+    .desk-oneclick-slot[hidden] { display: none; }
+    #pf-oneclick { padding: 10px 14px; border-bottom: 1px solid var(--border); }
+    .desk-oneclick { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+    .desk-oneclick-lab { font-size: 12.5px; color: var(--muted); white-space: nowrap; }
+    .desk-oneclick-sel { flex: 1 1 140px; min-width: 0; }
+    .desk-oneclick-gap { flex: 1 1 100%; margin: 0; font-size: 12px; line-height: 1.5; color: var(--warn); }
+    .desk-oneclick-gap[hidden] { display: none; }
+    #desk-modal { width: 460px; max-width: calc(100vw - 24px); }
+    #desk-modal #desk-text { margin: 0 0 12px; font-size: 13px; line-height: 1.55; overflow-wrap: anywhere; }
+    #desk-modal #desk-path-row { margin: 0 0 10px; }
+    #desk-modal #desk-path-row[hidden], #desk-modal #desk-progress[hidden] { display: none; }
+    #desk-modal #desk-path { width: 100%; }
+    #desk-modal #desk-progress { margin: 0 0 8px; }

@@ -382,6 +382,12 @@ function pfaEnvField(rec, host, c) {
     if (rec.ui.picker !== true) { pfvOpenPicker(rec.id); return; }
     pfvClosePicker(rec.id);
   };
+  // Desk (#397) has no secrets: they are credentials, which it fixes empty. The link stays, disabled, with the reason.
+  const view = c && c.view;
+  if (view && view.desk === true && Array.isArray(view.locked) && view.locked.includes("secrets")) {
+    addSecret.disabled = true;
+    addSecret.setAttribute("title", "Desk's folder, tier and credentials are fixed; the other changes are kept.");
+  }
   pfvReg(rec, "add", addSecret);
   wrap.append(addSecret);
   rec.ui.pickNodes = null;

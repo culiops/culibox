@@ -230,7 +230,8 @@ function pfvMenuClose(refocus) {
 // puts focus on Duplicate… and the arrow keys walk the rows (kitmenu.js). It closes on a second press, a click elsewhere
 // and Esc (which gives focus back to the ⋯ and must not also close the page). Duplicate… and Delete… close it the same
 // way, focus on the ⋯ first, so a cancelled confirm hands focus back to the ⋯ and not to the body.
-function pfvMoreMenu(name) {
+// Desk (#397) has no Delete: its item is Reset to default…, which drops its stored changes (desk.js dkProfileRemove).
+function pfvMoreMenu(name, desk) {
   const wrap = pfvMk("div", "pfv-more");
   // The kit's 28px icon button (.btn .btn-icon), a secondary: the menu below is untouched.
   const btn = pfvMk("button", "btn btn-icon");
@@ -245,7 +246,10 @@ function pfvMoreMenu(name) {
   pop.setAttribute("aria-label", name + " profile actions");
   pop.hidden = true;
   const dup = kitMenuButton("Duplicate…", "duplicate", false, () => { pfvMenuClose(true); return pfvDuplicate(); });
-  pop.append(dup, kitMenuSep(), kitMenuButton("Delete…", "delete", true, () => { pfvMenuClose(true); return pfvDelete(); }));
+  const rm = desk === true
+    ? kitMenuButton("Reset to default…", "delete", true, () => { pfvMenuClose(true); return pfvReset(); })
+    : kitMenuButton("Delete…", "delete", true, () => { pfvMenuClose(true); return pfvDelete(); });
+  pop.append(dup, kitMenuSep(), rm);
   btn.onclick = () => {
     if (pfvMenu && pfvMenu.wrap === wrap) { pfvMenuClose(false); return; }
     pfvMenuClose(false);
@@ -323,7 +327,7 @@ function pfvDrawHeader(rv, known) {
   // Read-only: Duplicate… is the way to a profile you can change, so it is the one action beside Start session and
   // there is no menu (nothing to delete). It is a secondary: Start session is the page's one primary.
   if (h.readOnly) acts.append(pfvKitBtn("Duplicate…", "", () => pfvDuplicate()));
-  else acts.append(pfvMoreMenu(h.name));
+  else acts.append(pfvMoreMenu(h.name, h.desk === true));
   acts.append(...pfvHeadTail(true));
   head.append(left, acts);
   return head;
@@ -625,7 +629,8 @@ function pfvRender() {
   const o = pfvState.doc.options && typeof pfvState.doc.options === "object" ? pfvState.doc.options : {};
   const known = typeof o.model === "string" && o.model !== "" ? [o.model] : [];
   const heading = pfvMk("h2", "pfv-sheet-h", "This agent will be able to");
-  const kids = [...pfvDrawErrors(), pfvDrawHeader(rv, known)];
+  // "One-click starts" (#397, desk.js): the setting of the Desk button, at the top of Settings › Profiles whichever profile is shown.
+  const kids = [...(typeof dkOneClickSlot === "function" ? [dkOneClickSlot()] : []), ...pfvDrawErrors(), pfvDrawHeader(rv, known)];
   if (rv.note) kids.push(pfvDrawNote(rv.note));
   for (const w of pfvState.warnings) kids.push(pfvMk("p", "pfv-warn", w));
   // Right after Create: what the new profile may need next (pfv-new.js).
@@ -825,6 +830,18 @@ async function pfvDelete() {
   try { await api(deletePath(name, pfvState.doc), { method: "DELETE" }); }
   catch (e) { pfvState.errors = ["Delete failed: " + e.message]; pfvRender(); return; }
   await pfvMoveOn(name, order);
+}
+
+// pfvReset: Desk's Reset to default (desk.js dkResetProfile), then the same profile again, from what is stored now.
+async function pfvReset() {
+  const name = pfvState.name;
+  if (!name) return;
+  const said = await dkResetProfile(name, pfvState.doc);
+  if (said === null) return;
+  pfvState.errors = said ? [said] : [];
+  if (said) { pfvRender(); return; }
+  pfvDropEdits();
+  await pfvShow(name);
 }
 
 // --- editing: the records ----------------------------------------------------------------

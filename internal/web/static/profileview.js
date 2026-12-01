@@ -391,7 +391,7 @@ function pfvRunsBlock(host, copy, unavailable, reason, edit, refused, daemon, pr
 //   o.bundleImports        /api/meta bundle_imports
 //   o.defs                 GET /api/options, to name an Advanced option
 // Returns {header, note, blocks}:
-//   header  {name, tier: "box"|"host", agentLine, readOnly, source}
+//   header  {name, tier: "box"|"host", agentLine, readOnly, source}, plus desk: true for the built-in Desk (editable but for its locked blocks)
 //   note    the quiet line of a profile defined in config.json, else ""
 //   blocks  [{id, label, applies, lines, rows, edit, add, count, note}], every profile, in this order:
 //     runs, workspace, agent, cloud, reachable, network, canreach, advanced
@@ -422,8 +422,11 @@ function pfvReadView(o) {
   const x = o || {};
   const view = x.view && typeof x.view === "object" ? x.view : {};
   const doc = x.doc && typeof x.doc === "object" ? x.doc : {};
-  const readOnly = view.editable === false || view.source === "config" || view.source === "builtin";
+  // Desk (#397) is a built-in you can edit, apart from the fields it fixes: those blocks are read-only and the note says why.
+  const desk = view.desk === true && view.editable !== false;
+  const readOnly = view.editable === false || view.source === "config" || (view.source === "builtin" && !desk);
   const edit = !readOnly;
+  const fixed = (id) => desk && pfvDep("dkBlockLocked", "./desk.js")(view, id);
   const tier = pfvTierOf(view, doc);
   const host = tier === "host";
   const unavailable = typeof x.boxRuntime === "string" && x.boxRuntime === "";
@@ -433,8 +436,8 @@ function pfvReadView(o) {
   const refused = pfvRefusedWithoutBox(view, doc, copy);
 
   const blocks = [
-    pfvRunsBlock(host, copy, unavailable, x.boxUnavailableReason, edit, refused, unavailable ? "" : pfvText(x.boxDaemonReason), pfvPreselectWord(tier, copy), pfvText(x.boxNextStep)),
-    pfvWorkspaceBlock(view, doc, host, edit),
+    pfvRunsBlock(host, copy, unavailable, x.boxUnavailableReason, edit && !fixed("runs"), refused, unavailable ? "" : pfvText(x.boxDaemonReason), pfvPreselectWord(tier, copy), pfvText(x.boxNextStep)),
+    pfvWorkspaceBlock(view, doc, host, edit && !fixed("workspace")),
     pfvAgentBlock(view, doc, a, edit, x.defs, host, x.accounts, x.boxLogin),
   ];
 
@@ -451,14 +454,15 @@ function pfvReadView(o) {
     if (it.original === true) r.original = true;
     if (typeof it.danger === "string" && it.danger !== "") r.danger = it.danger;
     if (r.missing) r.scope = PFV_MISSING;
-    if (it.kind === "Old-style AWS" && edit) r.action = "Move to a saved connection";
+    if (it.kind === "Old-style AWS" && edit && !fixed("cloud")) r.action = "Move to a saved connection";
     if (it.kind === "Domain" && pfvTierOf(view, doc) !== "box") { r.off = true; r.needsBox = true; }
     else if (it.kind === "Domain" && !pfvBound(view)) r.off = true;
     return r;
   };
   const cloud = m.cloud.map(item), reachable = m.reachable.map(item);
+  const cloudEdit = edit && !fixed("cloud");
   blocks.push({
-    id: "cloud", label: "Cloud and tokens", applies: "box", edit, add: edit ? "+ Add access" : "", rows: cloud, count: cloud.length, note: m.tokenNote,
+    id: "cloud", label: "Cloud and tokens", applies: "box", edit: cloudEdit, add: cloudEdit ? "+ Add access" : "", rows: cloud, count: cloud.length, note: m.tokenNote,
     // The value, then its helper line (frame M2.1): the page draws them as a value and a muted line, the block in edit as one sentence.
     lines: cloud.length ? [] : ["Nothing yet", "It cannot use AWS, GitHub or any token."],
   });
@@ -490,8 +494,8 @@ function pfvReadView(o) {
   });
 
   return {
-    header: { name: view.name || doc.name || "", tier, agentLine: pfvAgentLine(a), readOnly, source: view.source || "" },
-    note: readOnly ? PFV_CONFIG_NOTE : "",
+    header: { name: view.name || doc.name || "", tier, agentLine: pfvAgentLine(a), readOnly, source: view.source || "", ...(desk ? { desk: true } : {}) },
+    note: readOnly ? PFV_CONFIG_NOTE : desk ? pfvDep("dkLockModel", "./desk.js")(view).note : "",
     blocks,
   };
 }
