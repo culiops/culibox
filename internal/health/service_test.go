@@ -123,13 +123,14 @@ func TestServiceVMDiskPassedThrough(t *testing.T) {
 func TestServiceDockerRootFeedsDisk(t *testing.T) {
 	dockerDir := t.TempDir()
 	f := &fakeDocker{out: map[string]string{"system df": dfJSON, "info --format": dockerDir}}
+	clk := newLockedClock()
 	var statted []string
 	stat := func(p string) (int64, int64, uint64, error) {
 		statted = append(statted, p)
 		return 50 * gib, 100 * gib, uint64(len(p)), nil
 	}
 	s := New(Options{
-		DataDir: t.TempDir(), Docker: f, Stat: stat,
+		DataDir: t.TempDir(), Docker: f, Stat: stat, Now: clk.Now,
 		DockerView: func(context.Context) (box.DaemonView, error) { return box.DaemonView{}, nil },
 	})
 	if p := s.Paths(); p["docker"] != "" {
@@ -138,6 +139,22 @@ func TestServiceDockerRootFeedsDisk(t *testing.T) {
 	settled(t, s)
 	if got := s.Paths()["docker"]; got != dockerDir {
 		t.Errorf("Paths[docker] = %q, want %q", got, dockerDir)
+	}
+	clk.Advance(31 * time.Second) // past the 30 s disk cache, short of the storage TTL
+	statted = nil
+	var hasDocker bool
+	for _, d := range s.Disk().Disks {
+		hasDocker = hasDocker || hasRole(d, RoleDocker)
+	}
+	if !hasDocker {
+		t.Error("Disk() has no docker-role row once T2 learned the root")
+	}
+	var saw bool
+	for _, p := range statted {
+		saw = saw || p == dockerDir
+	}
+	if !saw {
+		t.Errorf("the disk checker never read the docker root %q: %q", dockerDir, statted)
 	}
 }
 

@@ -17,6 +17,9 @@ const (
 	storageTTLMult = 20 // a refresh waits 20 x what the last one cost
 )
 
+// vmAskTimeout bounds the VM-state question (a variable so a test can shorten it).
+var vmAskTimeout = 5 * time.Second
+
 // Fixed reasons for docker storage that was not asked.
 const (
 	unavailVMStopped = "box VM stopped"
@@ -99,7 +102,7 @@ func (c *StorageCache) startLocked() {
 }
 
 func (c *StorageCache) refresh() {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(context.Background()), storageTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), storageTimeout)
 	defer cancel()
 	var res Storage
 	ok := false
@@ -139,20 +142,23 @@ func (c *StorageCache) refresh() {
 // runs at the same time under its own per-call timeouts, so a slow walk does
 // not cut docker short and a slow docker does not cut the walk short.
 func (c *StorageCache) measure(ctx context.Context) Storage {
-	start := time.Now()
+	start := time.Now() // real time, for TookMS only
+	at := c.o.Now()
 	var ds *DockerStorage
 	var wg sync.WaitGroup
 	if c.o.Docker != nil {
 		wg.Add(1)
+		defer wg.Wait() // a panic in the walk must not leave docker running
 		go func() {
 			defer wg.Done()
 			defer func() {
 				if r := recover(); r != nil {
 					log.Printf("health: docker storage panicked: %v", r)
-					ds = &DockerStorage{At: start, Scope: c.scope(), Unavailable: unavailDockerSilent}
+					ds = &DockerStorage{At: at, Scope: c.scope(), Unavailable: unavailDockerSilent}
 				}
 			}()
 			ds = c.measureDocker(context.WithoutCancel(ctx))
+			ds.At = at
 		}()
 	}
 
@@ -173,7 +179,7 @@ func (c *StorageCache) measure(ctx context.Context) Storage {
 	wg.Wait()
 
 	return Storage{
-		At:         start,
+		At:         at,
 		TookMS:     time.Since(start).Milliseconds(),
 		Partial:    partial,
 		Categories: cats,
@@ -193,13 +199,13 @@ func (c *StorageCache) scope() string {
 func (c *StorageCache) measureDocker(ctx context.Context) *DockerStorage {
 	scope := c.scope()
 	if c.o.VM != nil {
-		running, known := c.o.VM.Running(ctx)
+		running, known := c.askVM(ctx)
 		if !running {
 			reason := unavailVMUnknown
 			if known {
 				reason = unavailVMStopped
 			}
-			return &DockerStorage{At: time.Now(), Scope: scope, Unavailable: reason}
+			return &DockerStorage{Scope: scope, Unavailable: reason}
 		}
 	}
 	// Docker's data folder is learned here (a docker call, so not by T0).
@@ -212,6 +218,26 @@ func (c *StorageCache) measureDocker(ctx context.Context) *DockerStorage {
 		}
 	}
 	return MeasureDocker(ctx, c.o.Docker, c.o.Instance, scope)
+}
+
+// askVM asks the VM gate under its own short timeout. The hook may ignore its
+// context, so it runs in a goroutine and a late answer is dropped: a hanging
+// hook reads as "unknown" and cannot freeze the measurement.
+func (c *StorageCache) askVM(ctx context.Context) (running, known bool) {
+	ctx, cancel := context.WithTimeout(ctx, vmAskTimeout)
+	defer cancel()
+	type answer struct{ running, known bool }
+	ch := make(chan answer, 1)
+	go func() {
+		r, k := c.o.VM.Running(ctx)
+		ch <- answer{r, k}
+	}()
+	select {
+	case a := <-ch:
+		return a.running, a.known
+	case <-ctx.Done():
+		return false, false
+	}
 }
 
 // copyStorage deep-copies the slices and the docker block.

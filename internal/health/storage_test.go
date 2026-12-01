@@ -202,10 +202,17 @@ func TestStorageExtraDBCounted(t *testing.T) {
 	writeFile(t, db, 8192)
 	c := NewStorageCache(StorageOptions{DataDir: root, ExtraDB: func() []string { return []string{db} }})
 	got := c.measure(context.Background())
+	found := false
 	for _, cat := range got.Categories {
-		if cat.Key == "databases" && cat.Bytes < 8192 {
-			t.Errorf("databases = %d, want the extra file counted", cat.Bytes)
+		if cat.Key == "databases" {
+			found = true
+			if cat.Bytes < 8192 {
+				t.Errorf("databases = %d, want the extra file counted", cat.Bytes)
+			}
 		}
+	}
+	if !found {
+		t.Error("no databases category in the result")
 	}
 }
 
@@ -272,5 +279,64 @@ func TestStorageGetCopiesAreIndependent(t *testing.T) {
 	b := c.Get()
 	if b.Categories[0].Bytes != 1 || b.Docker.Scope != ScopeMachine {
 		t.Errorf("a caller mutated the cache: %+v", b)
+	}
+}
+
+// slowDocker answers `system df` after a delay and records that it finished.
+type slowDocker struct {
+	delay time.Duration
+	done  atomic.Bool
+}
+
+func (d *slowDocker) Stdout(ctx context.Context, args []string) (string, error) {
+	time.Sleep(d.delay)
+	d.done.Store(true)
+	if len(args) > 1 && args[0] == "system" {
+		return dfJSON, nil
+	}
+	return "", nil
+}
+
+func TestStorageWalkPanicJoinsDocker(t *testing.T) {
+	d := &slowDocker{delay: 100 * time.Millisecond}
+	c := NewStorageCache(StorageOptions{
+		DataDir: t.TempDir(), Docker: d,
+		ExtraDB: func() []string { panic("walk side boom") },
+	})
+	c.Get()
+	waitFor(t, "the failed measure to settle", func() bool { return !c.Get().Measuring })
+	if !d.done.Load() {
+		t.Error("the refresh ended while docker was still running (single-flight broken)")
+	}
+}
+
+func TestStorageHangingVMHookDoesNotFreeze(t *testing.T) {
+	old := vmAskTimeout
+	vmAskTimeout = 30 * time.Millisecond
+	defer func() { vmAskTimeout = old }()
+	hang := make(chan struct{})
+	defer close(hang)
+	f := &fakeDocker{out: map[string]string{"system df": dfJSON}}
+	c := NewStorageCache(StorageOptions{
+		DataDir: t.TempDir(), Docker: f, DockerScope: ScopeCuliBox,
+		VM: NewVMGate(func(context.Context) string { <-hang; return "running" }),
+	})
+	start := time.Now()
+	got := c.measure(context.Background())
+	if d := time.Since(start); d > 2*time.Second {
+		t.Errorf("measure took %v with a hanging vm hook", d)
+	}
+	if got.Docker == nil || got.Docker.Unavailable != "box VM state unknown" || len(f.calls) != 0 {
+		t.Errorf("Docker = %+v, calls = %q", got.Docker, f.calls)
+	}
+}
+
+func TestStorageTimestampsUseTheClockSeam(t *testing.T) {
+	clk := newLockedClock()
+	f := &fakeDocker{out: map[string]string{"system df": dfJSON}}
+	c := NewStorageCache(StorageOptions{DataDir: t.TempDir(), Docker: f, Now: clk.Now})
+	got := c.measure(context.Background())
+	if !got.At.Equal(clk.Now()) || got.Docker == nil || !got.Docker.At.Equal(clk.Now()) {
+		t.Errorf("At = %v, docker At = %v, want the clock's %v", got.At, got.Docker, clk.Now())
 	}
 }
