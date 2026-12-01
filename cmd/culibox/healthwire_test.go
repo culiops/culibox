@@ -20,7 +20,7 @@ func TestNewHealthServiceNoLayer(t *testing.T) {
 	}
 	pm := web.NewProfileManager(agents, nil, "", nil, st, func([]config.AgentConfig) {})
 	data := t.TempDir()
-	svc := newHealthService(config.Config{}, data, t.TempDir(), "v0", nil, pm, func(context.Context) string { return "running" })
+	svc := newHealthService(config.Config{}, data, "v0", nil, pm, func(context.Context) string { return "running" })
 	if svc == nil {
 		t.Fatal("nil service")
 	}

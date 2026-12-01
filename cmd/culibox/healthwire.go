@@ -14,7 +14,7 @@ import (
 // vmState must be the web API's cached VM-state answer (API.VMStateCached),
 // never the raw colima hook. layer == nil (no box layer) = no docker and no VM.
 // The clone folders are read from the profiles on each call (in memory).
-func newHealthService(cfg config.Config, dataDir, home, version string, layer *boxLayer, pm *web.ProfileManager, vmState func(context.Context) string) *health.Service {
+func newHealthService(cfg config.Config, dataDir, version string, layer *boxLayer, pm *web.ProfileManager, vmState func(context.Context) string) *health.Service {
 	o := health.Options{
 		DataDir:     dataDir,
 		Version:     version,
