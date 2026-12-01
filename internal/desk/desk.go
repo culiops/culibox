@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -91,6 +92,9 @@ type Desk struct {
 	// profileName is the Desk profile's name when known; Save copies it into
 	// desk.json. The accessors live with the profile.
 	profileName string
+	// guides is where SetGuides said the user guides come from; gmu guards it.
+	gmu    sync.Mutex
+	guides *guidesSource
 	// beforeVerify is a test hook, run before the final look of a Create or
 	// Repair.
 	beforeVerify func()
@@ -188,7 +192,11 @@ func (d *Desk) Create(path string) (State, error) {
 	case Ours:
 		return in.state(), nil
 	case Absent:
-		return d.createNew(path, &in)
+		st, err := d.createNew(path, &in)
+		if err == nil {
+			d.refreshNew(st.Path)
+		}
+		return st, err
 	}
 	return in.state(), in.err()
 }
@@ -235,6 +243,22 @@ func (d *Desk) Repair() (State, error) {
 			msg: fmt.Sprintf("CuliBox wrote the new marker but could not save %s (%v). Press Repair again.", FileName, err)})
 	}
 	return d.verify(path, nil)
+}
+
+// refreshNew writes the guides and the placeholders into the Desk that Create
+// just made. A failure here does not undo Create: the folder is Desk, and the
+// next Prepare (before a spawn) does the same work again. Caller holds the lock.
+func (d *Desk) refreshNew(path string) {
+	in := d.inspect(path)
+	defer in.close()
+	if in.kind != Ours {
+		return
+	}
+	if p, err := d.prepareIn(&in); err != nil {
+		log.Printf("desk: after create: %v", err)
+	} else if p.Notice != "" {
+		log.Printf("desk: after create: %s", p.Notice)
+	}
 }
 
 // verify looks at path once more and returns that state. A state other than

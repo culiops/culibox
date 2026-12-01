@@ -1,0 +1,135 @@
+package desk
+
+import (
+	"errors"
+	"fmt"
+	"io/fs"
+	"log"
+	"path/filepath"
+	"runtime"
+	"syscall"
+
+	"github.com/culiops/culibox/internal/box"
+)
+
+// ErrNotReady: Desk is not Ours, so there is nothing to prepare. The error
+// that wraps it says why and also matches ErrForeign or ErrInvalid when that is
+// the reason.
+var ErrNotReady = errors.New("Desk is not ready")
+
+// Prepared is what a Desk spawn needs: the read-only mounts, and a Notice for
+// the user (empty when all went well).
+type Prepared struct {
+	Mounts []box.Mount
+	Notice string
+}
+
+// placeholders are created when missing, never overwritten, so the in-place
+// guard (which binds only files that exist) can make them read-only in a box.
+var placeholders = []struct{ name, text string }{
+	{"CLAUDE.local.md", ""},
+	{"AGENTS.md", ""},
+	{".mcp.json", `{"mcpServers":{}}`},
+}
+
+// Prepare gets Desk ready for a spawn: guides/ is made a real folder holding
+// exactly the guides set, the placeholders exist, and the mounts that keep
+// guides/ and the marker read-only in a box are returned. It runs under the
+// same lock as Create and Repair. It needs Desk to be Ours (ErrNotReady) and
+// never creates Desk. A refresh that fails with guides/ still a real folder is
+// a Notice, not an error; the error is for a guides/ that cannot be a real
+// folder.
+func (d *Desk) Prepare() (Prepared, error) {
+	path := d.Path()
+	if _, err := check(path, d.opts.Home, d.opts.DataDir, d.opts.Protected); err != nil {
+		return Prepared{}, notReady(State{Kind: Invalid, Path: path, Reason: err.Error()}, err)
+	}
+	unlock, err := d.lock()
+	if err != nil {
+		return Prepared{}, notReady(State{Kind: Invalid, Path: path, Reason: err.Error()}, err)
+	}
+	defer unlock()
+	path = d.Path()
+	in := d.inspect(path)
+	defer in.close()
+	if in.kind != Ours {
+		return Prepared{}, notReady(in.state(), in.err())
+	}
+	return d.prepareIn(&in)
+}
+
+func notReady(st State, cause error) error {
+	msg := fmt.Sprintf("Desk is not ready (%s).", st.Kind)
+	if st.Reason != "" {
+		msg = "Desk is not ready: " + st.Reason
+	}
+	return &deskError{kind: ErrNotReady, cause: cause, msg: msg}
+}
+
+// prepareIn is Prepare for an inspection of an Ours Desk; the caller holds the
+// lock. Everything goes through in.root.
+func (d *Desk) prepareIn(in *inspection) (Prepared, error) {
+	gr, err := ensureGuidesDir(in.root, in.rp)
+	if err != nil {
+		return Prepared{}, err
+	}
+	defer gr.Close()
+	var p Prepared
+	pl, err := d.guidesSource().plan()
+	if err == nil {
+		err = syncGuides(gr, pl)
+	}
+	if err != nil {
+		log.Printf("desk: guides refresh: %v", err)
+		p.Notice = fmt.Sprintf("Guides could not be refreshed: %v. This session sees the previous copy.", err)
+	}
+	for _, ph := range placeholders {
+		if _, err := writeIfAbsent(in.root, ph.name, ph.text); err != nil {
+			p.Notice = joinNotice(p.Notice, fmt.Sprintf("Desk could not create %s: %v. An agent could write it.", ph.name, err))
+		}
+	}
+	// An existing .claude (a folder, or anything else the user put there) stays.
+	if _, err := in.root.Lstat(".claude"); errors.Is(err, fs.ErrNotExist) {
+		if err := in.root.Mkdir(".claude", 0o755); err != nil && !errors.Is(err, fs.ErrExist) {
+			p.Notice = joinNotice(p.Notice, fmt.Sprintf("Desk could not create .claude: %v. An agent could write it.", err))
+		}
+	} else if err != nil {
+		p.Notice = joinNotice(p.Notice, fmt.Sprintf("Desk could not look at .claude: %v.", err))
+	}
+	// The identity of the folders just verified, so the box compares what docker
+	// mounted with them (box.Mount.ID).
+	gst, gerr := gr.Stat(".")
+	mst, merr := in.root.Lstat(MarkerName)
+	if gerr != nil || merr != nil || !mst.Mode().IsRegular() {
+		return Prepared{}, invalidf("CuliBox cannot confirm %s and %s in %s any more. Try again.", GuidesDir, MarkerName, in.path)
+	}
+	for _, m := range []struct {
+		name string
+		fi   fs.FileInfo
+	}{{GuidesDir, gst}, {MarkerName, mst}} {
+		host := filepath.Join(in.rp, m.name)
+		p.Mounts = append(p.Mounts, box.Mount{Host: host, Box: host, ID: fileID(m.fi), CheckID: true})
+	}
+	return p, nil
+}
+
+func joinNotice(a, b string) string {
+	if a == "" {
+		return b
+	}
+	return a + " " + b
+}
+
+// fileID is the host identity of fi for box.Mount.ID. Off Linux it is nil: a
+// Mac inode number is not the one the box sees, so there CheckID makes the box
+// layer read the identity inside the VM (box.Options.VMIDs).
+func fileID(fi fs.FileInfo) *box.FileID {
+	if runtime.GOOS != "linux" {
+		return nil
+	}
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	if !ok {
+		return nil
+	}
+	return &box.FileID{Dev: uint64(st.Dev), Ino: uint64(st.Ino)}
+}
