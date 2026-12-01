@@ -1,6 +1,7 @@
 package desk
 
 import (
+	"errors"
 	"fmt"
 	"path/filepath"
 	"reflect"
@@ -92,6 +93,18 @@ func InsideGuides(deskPath, cwd string) bool {
 		return false
 	}
 	return within(filepath.Clean(cwd), filepath.Join(filepath.Clean(deskPath), "guides"))
+}
+
+// ErrGuidesWorkspace: a spawn's workspace is Desk's guides folder or inside it.
+// CuliBox replaces that folder on every guides sync, so no session may work there.
+var ErrGuidesWorkspace = errors.New("the workspace is inside Desk's guides folder")
+
+// GuidesWorkspaceError is the refusal of a spawn whose workspace path is in
+// Desk's guides folder; it is ErrGuidesWorkspace and its text is a full sentence
+// for the user.
+func GuidesWorkspaceError(path string) error {
+	return &deskError{kind: ErrGuidesWorkspace,
+		msg: path + " is inside Desk's guides folder, which CuliBox replaces; choose another folder."}
 }
 
 // ProfileName is the name of the Desk profile, as set by SetProfileName ("" =

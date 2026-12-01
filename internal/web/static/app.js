@@ -6679,6 +6679,8 @@ async function spawnSession(req, opts) {
   if (s.root && s.root.added === false && s.root.path) {
     showToast("Session started. " + s.root.path + " was not added as a workspace root: " + (s.root.reason || "unknown reason") + ".", { warn: true });
   }
+  // A line the server wants said once at start (Desk's guides could not be refreshed), warn-styled, whatever opts.toast says.
+  if (s.start_notice) showToast(s.start_notice, { warn: true });
   if (opts.toast !== false) {
     // Report the directory the SERVER chose, not the one requested.
     const where = s.cwd || req.cwd;

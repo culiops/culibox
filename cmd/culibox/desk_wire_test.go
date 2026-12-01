@@ -2,14 +2,19 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"log"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/culiops/culibox/internal/box"
 	"github.com/culiops/culibox/internal/config"
 	"github.com/culiops/culibox/internal/desk"
+	"github.com/culiops/culibox/internal/launcher"
+	"github.com/culiops/culibox/internal/session"
 )
 
 func deskForTest(t *testing.T) (*desk.Desk, string, string) {
@@ -160,5 +165,75 @@ func TestDeskSeedWarnsWhenARecordedNameShadowsAConfigAgent(t *testing.T) {
 	deskSeed([]config.AgentConfig{claude, {Name: "desk"}}, nil, "", d3)
 	if buf.Len() != 0 {
 		t.Fatalf("unexpected warning: %q", buf.String())
+	}
+}
+
+type deskSetter struct{ got session.DeskPrep }
+
+func (s *deskSetter) SetDesk(d session.DeskPrep) { s.got = d }
+
+// wireDesk is what boot calls: the session manager gets Desk (so spawns in its
+// folder are gated and prepared) and Desk gets the guides embedded in the binary,
+// at this build's version. A missed wiring would leave guides/ empty without an
+// error, so the result is read back from disk.
+func TestWireDeskGivesGuidesAndTheSpawnGate(t *testing.T) {
+	d, _, _ := deskForTest(t)
+	set := &deskSetter{}
+	wireDesk(d, set, "v1.2.3", "abc1234")
+	if set.got != session.DeskPrep(d) {
+		t.Fatalf("the session manager was given %v, want the Desk", set.got)
+	}
+	if st, err := d.Create(""); err != nil || st.Kind != desk.Ours {
+		t.Fatalf("Create = %+v, %v", st, err)
+	}
+	for _, rel := range []string{"README.md", "ABOUT.md", filepath.Join("docs", "INSTALL.md")} {
+		b, err := os.ReadFile(filepath.Join(d.Path(), "guides", rel))
+		if err != nil || len(b) == 0 {
+			t.Fatalf("guides/%s after wireDesk and Create: %d bytes, %v", rel, len(b), err)
+		}
+		if rel == "ABOUT.md" && !strings.Contains(string(b), "v1.2.3") {
+			t.Fatalf("ABOUT.md does not carry the build's version: %s", b)
+		}
+	}
+	if v, ok := desk.GuidesVersion(d.Path()); !ok || v != "v1.2.3" {
+		t.Fatalf("guides version = %q, %v", v, ok)
+	}
+}
+
+// Boot must call wireDesk: nothing else gives the manager its Desk or Desk its
+// guides, and a Desk with neither still builds and runs.
+func TestMainCallsWireDesk(t *testing.T) {
+	b, err := os.ReadFile("main.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), "wireDesk(dk, mgr, version, commit)") {
+		t.Fatal("main.go does not call wireDesk(dk, mgr, version, commit)")
+	}
+}
+
+// The built-in Desk profile through the real launcher, on a manager with no box
+// layer: the spawn is refused as containment unavailable, in Desk's folder and
+// out of it, and no session of any tier is made. Desk never falls back to Host.
+func TestDeskProfileWithNoBoxLayerNeverRunsOnHost(t *testing.T) {
+	d, _, _ := deskForTest(t)
+	if err := os.MkdirAll(d.Path(), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	lnch := launcher.New([]config.AgentConfig{desk.Profile("desk", "sleep", d.Path())}, nil, nil)
+	mgr := session.NewManager(lnch, nil, 1<<16, time.Minute)
+	wireDesk(d, mgr, "v1", "abc")
+	for _, cwd := range []string{d.Path(), t.TempDir(), ""} {
+		s, err := mgr.Spawn(launcher.SpawnSpec{Agent: "desk", Cwd: cwd})
+		if err == nil {
+			_ = mgr.Kill(s.ID)
+			t.Fatalf("the Desk profile started in %q with no box layer (runtime %q)", cwd, s.Runtime)
+		}
+		if !errors.Is(err, box.ErrBoxUnavailable) {
+			t.Fatalf("cwd %q: err = %v, want box.ErrBoxUnavailable", cwd, err)
+		}
+	}
+	if n := len(mgr.List()); n != 0 {
+		t.Fatalf("%d sessions after refused spawns", n)
 	}
 }

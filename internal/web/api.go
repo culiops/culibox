@@ -19,6 +19,7 @@ import (
 	"github.com/culiops/culibox/internal/box"
 	"github.com/culiops/culibox/internal/broker"
 	"github.com/culiops/culibox/internal/config"
+	"github.com/culiops/culibox/internal/desk"
 	"github.com/culiops/culibox/internal/launcher"
 	"github.com/culiops/culibox/internal/secretstore"
 	"github.com/culiops/culibox/internal/session"
@@ -178,6 +179,17 @@ func writeSpawnErr(w http.ResponseWriter, agent, home string, err error) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error(), "code": "needs_copy",
 			"repo": nc.Repo, "suggested": suggestCopyDir(home, agent, nc.Repo),
 			"worktree": nc.Worktree, "inside": nc.Inside, "lfs": nc.LFS, "git_home": gitIsHome(home, nc.Repo)})
+	case errors.Is(err, desk.ErrNotReady):
+		// A spawn in Desk's folder while Desk is not CuliBox's (#397). The error's own sentence
+		// (the reason Desk is not ready) is shown; the page answers the code with its create
+		// or repair notice.
+		writeErrCode(w, http.StatusConflict, err.Error(), "desk_not_ready")
+	case errors.Is(err, desk.ErrGuides):
+		// The one failure of a ready Desk: its guides folder cannot be made a real folder.
+		writeErrCode(w, http.StatusInternalServerError, err.Error(), "desk_guides")
+	case errors.Is(err, desk.ErrGuidesWorkspace):
+		// The workspace the caller sent is Desk's guides folder or inside it.
+		writeErrCode(w, http.StatusBadRequest, err.Error(), "desk_guides_workspace")
 	case errors.Is(err, launcher.ErrProfilesNewer):
 		// A fixed text: the wrapped error names the host path of profiles.json,
 		// which stays in the log above (as writeSaveErr does for a save).

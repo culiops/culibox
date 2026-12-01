@@ -1,6 +1,7 @@
 package desk
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -248,5 +249,16 @@ func TestInsideGuides(t *testing.T) {
 	}
 	if InsideGuides("", "/guides") {
 		t.Error("no Desk path must mean no guides folder")
+	}
+}
+
+func TestGuidesWorkspaceError(t *testing.T) {
+	err := GuidesWorkspaceError("/h/culibox/guides/docs")
+	if !errors.Is(err, ErrGuidesWorkspace) || errors.Is(err, ErrNotReady) || errors.Is(err, ErrGuides) {
+		t.Fatalf("err = %v", err)
+	}
+	want := "/h/culibox/guides/docs is inside Desk's guides folder, which CuliBox replaces; choose another folder."
+	if err.Error() != want {
+		t.Fatalf("text = %q, want %q", err, want)
 	}
 }

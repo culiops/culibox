@@ -576,6 +576,7 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 		log.Printf("session sidecar unreadable (%v); starting without restart-recovery metadata", err)
 	}
 	mgr.SetIDStatePath(filepath.Join(dataDir, "session-ids.json")) // ids are never reissued
+	wireDesk(dk, mgr, version, commit)                             // Desk's guides and the spawn gate, before anything can spawn
 
 	// Containment layer. Installed BEFORE session reconcile so reattached boxed
 	// sessions can adopt their boxes; box reconcile runs AFTER, so the orphan

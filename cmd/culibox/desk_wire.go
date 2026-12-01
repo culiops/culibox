@@ -4,9 +4,25 @@ import (
 	"log"
 	"path/filepath"
 
+	"github.com/culiops/culibox"
 	"github.com/culiops/culibox/internal/config"
 	"github.com/culiops/culibox/internal/desk"
+	"github.com/culiops/culibox/internal/session"
 )
+
+// deskSpawnGate is the part of the session manager Desk is wired to.
+type deskSpawnGate interface{ SetDesk(session.DeskPrep) }
+
+// wireDesk connects Desk at boot: the guides embedded in the binary (at this
+// build's version and commit, for ABOUT.md and the guides marker) and the session
+// manager's spawn gate, which refuses a spawn in Desk's folder unless Desk is
+// CuliBox's and mounts guides/ and the marker read-only. Call it before anything
+// can create or spawn into Desk. Without the guides Desk would still make an
+// empty guides/, with no error, so the wiring is tested (TestWireDeskGivesGuidesAndTheSpawnGate).
+func wireDesk(d *desk.Desk, gate deskSpawnGate, version, commit string) {
+	d.SetGuides(culibox.Guides(), version, commit)
+	gate.SetDesk(d)
+}
 
 // deskClaudeAgent is the config agent Desk takes its bin from: the entry
 // `culibox init` writes. It is looked up by this name, not by what the bin is

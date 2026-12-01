@@ -15,6 +15,7 @@ import (
 	"github.com/culiops/culibox/internal/abduco"
 	"github.com/culiops/culibox/internal/account"
 	"github.com/culiops/culibox/internal/box"
+	"github.com/culiops/culibox/internal/desk"
 	"github.com/culiops/culibox/internal/launcher"
 	"github.com/culiops/culibox/internal/secretstore"
 	"github.com/culiops/culibox/internal/session"
@@ -1626,5 +1627,61 @@ func TestWriteSpawnErrAuditUnavailableIs503(t *testing.T) {
 	}
 	if rec.Code != http.StatusServiceUnavailable || body["code"] != "audit_unavailable" || body["error"] != session.ErrSpawnAudit.Error() {
 		t.Fatalf("got %d %v", rec.Code, body)
+	}
+}
+
+// The Desk refusals of a spawn each have a status and a stable code the page acts on
+// (#397): a Desk that is not CuliBox's is 409 desk_not_ready, a guides folder that
+// cannot be made is 500 desk_guides, and a workspace inside the guides folder is 400
+// desk_guides_workspace. The text is the error's own sentence, shown as it is.
+func TestWriteSpawnErrDesk(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		err    error
+		status int
+		code   string
+		text   string
+	}{
+		{"not ready", fmt.Errorf("spawn: %w", desk.ErrNotReady), http.StatusConflict, "desk_not_ready", "Desk is not ready"},
+		{"guides", fmt.Errorf("spawn: %w", desk.ErrGuides), http.StatusInternalServerError, "desk_guides", "Desk's guides folder cannot be used"},
+		{"guides workspace", desk.GuidesWorkspaceError("/h/culibox/guides/docs"), http.StatusBadRequest, "desk_guides_workspace",
+			"/h/culibox/guides/docs is inside Desk's guides folder, which CuliBox replaces; choose another folder."},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			writeSpawnErr(rec, "desk", "", c.err)
+			if rec.Code != c.status {
+				t.Fatalf("status = %d, want %d", rec.Code, c.status)
+			}
+			var got map[string]string
+			if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+				t.Fatal(err)
+			}
+			if got["code"] != c.code {
+				t.Fatalf("code = %q, want %q (body %v)", got["code"], c.code, got)
+			}
+			if !strings.Contains(got["error"], c.text) {
+				t.Fatalf("error = %q, want it to contain %q", got["error"], c.text)
+			}
+		})
+	}
+}
+
+// What Prepare really returns is mapped, with its own reason as the message: a
+// not-ready Desk keeps its reason, a refused guides folder keeps its sentence.
+func TestWriteSpawnErrDeskUsesTheErrorText(t *testing.T) {
+	d := desk.New(desk.Options{Home: t.TempDir(), DataDir: t.TempDir(), DefaultInstance: true})
+	_, err := d.Prepare()
+	if !errors.Is(err, desk.ErrNotReady) {
+		t.Fatalf("Prepare = %v", err)
+	}
+	rec := httptest.NewRecorder()
+	writeSpawnErr(rec, "desk", "", err)
+	var got map[string]string
+	if jerr := json.Unmarshal(rec.Body.Bytes(), &got); jerr != nil {
+		t.Fatal(jerr)
+	}
+	if rec.Code != http.StatusConflict || got["code"] != "desk_not_ready" || got["error"] != err.Error() {
+		t.Fatalf("%d %v, want 409 desk_not_ready with %q", rec.Code, got, err)
 	}
 }

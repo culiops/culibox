@@ -76,6 +76,18 @@ test("spawnSession: no `root` in the answer changes nothing", async () => {
   assert.deepStrictEqual(t.log.filter((e) => e === "workspaces" || e === "roots" || (Array.isArray(e) && /workspace root/.test(e[1]))), []);
 });
 
+test("spawnSession: a start_notice in the answer is toasted once as a warning, even with the Started toast off; none, nothing", async () => {
+  const note = "Guides could not be refreshed: disk full. This session sees the previous copy.";
+  for (const opts of [undefined, { toast: false }]) {
+    const t = spawnWorld({ id: "s1", name: "n", cwd: "/home/u/culibox", start_notice: note });
+    await t.box.spawnSession({ agent: "desk" }, opts);
+    assert.deepStrictEqual(t.log.filter((e) => Array.isArray(e) && e[1] === note), [["toast", note, true]]);
+  }
+  const clean = spawnWorld({ id: "s1", name: "n", cwd: "/home/u/culibox" });
+  await clean.box.spawnSession({ agent: "desk" });
+  assert.ok(!clean.log.some((e) => Array.isArray(e) && /refreshed/.test(e[1])));
+});
+
 // --- who sends add_root -----------------------------------------------------------------------------------------
 test("only the New session form's submit sends add_root; the account login and the payload builder do not", () => {
   const app = src("app.js");

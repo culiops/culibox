@@ -98,6 +98,13 @@ type Mount struct {
 	// inPlaceMounts already refuses for being symlinks): a config overlay is
 	// never refused for being a symlink.
 	CheckID bool
+	// ReplacedMsg, when set, is the whole refusal text for this mount when a box
+	// that was running shows a different identity at Box than the host checked
+	// (the folder or file was replaced since the box started), instead of the
+	// context-path wording. The refusal is still the context-mount kind (the
+	// same errors.Is answers). Desk's mounts set it: a Repair gives the marker a
+	// new inode, and a box that predates it must say so in Desk's words.
+	ReplacedMsg string
 	// kind says what the mount is for, which only decides the refusal when its
 	// identity does not match (mountChanged). Unexported, so a caller outside
 	// this package cannot mark its mount as the workspace.

@@ -24,6 +24,11 @@ type Prepared struct {
 	Notice string
 }
 
+// ReplacedMsg is what a refused Desk mount says when its box was running while
+// the folder or the marker was replaced (a Repair gives the marker a new inode):
+// box.Mount.ReplacedMsg of both Desk mounts.
+const ReplacedMsg = "Desk was repaired or changed while its box was running; end the Desk sessions and start again."
+
 // placeholders are created when missing, never overwritten, so the in-place
 // guard (which binds only files that exist) can make them read-only in a box.
 var placeholders = []struct{ name, text string }{
@@ -108,7 +113,7 @@ func (d *Desk) prepareIn(in *inspection) (Prepared, error) {
 		fi   fs.FileInfo
 	}{{GuidesDir, gst}, {MarkerName, mst}} {
 		host := filepath.Join(in.rp, m.name)
-		p.Mounts = append(p.Mounts, box.Mount{Host: host, Box: host, ID: fileID(m.fi), CheckID: true})
+		p.Mounts = append(p.Mounts, box.Mount{Host: host, Box: host, ID: fileID(m.fi), CheckID: true, ReplacedMsg: ReplacedMsg})
 	}
 	return p, nil
 }

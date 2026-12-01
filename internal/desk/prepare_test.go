@@ -121,6 +121,9 @@ func TestMountsReadOnlyPair(t *testing.T) {
 	}
 	want := []string{f.guides(), filepath.Join(f.desk(), ".culibox-desk")}
 	for i, m := range p.Mounts {
+		if m.ReplacedMsg != ReplacedMsg {
+			t.Fatalf("mount %d ReplacedMsg = %q, want Desk's text", i, m.ReplacedMsg)
+		}
 		if m.Host != want[i] || m.Box != want[i] || !m.CheckID || m.Optional || m.Yield {
 			t.Fatalf("mount %d = %+v, want %s with CheckID", i, m, want[i])
 		}
