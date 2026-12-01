@@ -4,7 +4,7 @@
 const test = require("node:test");
 const assert = require("node:assert");
 const {
-  hlBytes, hlBytesDec, hlAgo, hlTook, diskRowsModel, storageModel, diskBannerModel,
+  hlBytes, hlBytesDec, hlAgo, hlTook, diskRowsModel, storageModel, diskBannerModel, culiboxModel, hlUptime,
 } = require("../static/healthmodel.js");
 
 const GiB = 2 ** 30;
@@ -222,4 +222,109 @@ test("diskBannerModel: nothing to show", () => {
   assert.strictEqual(diskBannerModel(bannerReport(disk(["data"], 50 * GiB, 96 * GiB, "ok")), false), null);
   assert.strictEqual(diskBannerModel(bannerReport(disk(["data"], 0, 0, "low", { unavailable: "could not read free space" })), false), null);
   assert.strictEqual(diskBannerModel(bannerReport(disk(["data"], 8 * GiB, 96 * GiB, "low")), true), null);
+});
+
+// ---------------------------------------------------------------- CuliBox card
+
+const srv = (over) => Object.assign({
+  at: ago(3), rss: 210 * MiB, cpu_percent: 3, goroutines: 412, fds: 61, uptime_sec: 3 * 86400 + 600, version: "v0.51.2",
+}, over);
+const kids = (over) => Object.assign({
+  at: ago(3), by_kind: { abduco: 14, docker: 2, git: 0, other: 1 }, sessions: 14, method: "process-tree",
+  all: { rss: 4.1 * GiB, cpu_percent: 38, procs: 40 },
+}, over);
+const cb = (s, c, over) => Object.assign({ schema: 1, at: ago(3), server: s, children: c }, over);
+
+test("hlUptime: days, hours, minutes", () => {
+  assert.strictEqual(hlUptime(3 * 86400 + 5), "up 3 d");
+  assert.strictEqual(hlUptime(5 * 3600 + 59), "up 5 h");
+  assert.strictEqual(hlUptime(12 * 60 + 3), "up 12 min");
+  assert.strictEqual(hlUptime(20), "up 0 min");
+});
+
+test("culiboxModel: the three rows, the age and the note, strings verbatim", () => {
+  const m = culiboxModel(cb(srv(), kids()), NOW);
+  assert.strictEqual(m.when, "checked 3 s ago");
+  assert.deepStrictEqual(m.rows, [
+    { k: "CuliBox server", sub: "", v: "210 MB · 3 % CPU · 412 goroutines · 61 open files · up 3 d · v0.51.2", vsub: "" },
+    { k: "CuliBox + everything it runs", sub: "includes the agents of host sessions",
+      v: "4.1 GB · 38 % CPU · 14 sessions", vsub: "Boxed sessions are counted per box, on their session." },
+    { k: "Children now", sub: "", v: "abduco 14 · docker 2 · git 0 · other 1", vsub: "" },
+  ]);
+  assert.strictEqual(m.note, "Memory is each process's resident memory, added up: memory two processes share is counted for each. CPU is a share of the whole host (100 % = every core busy).");
+});
+
+test("culiboxModel: kinds in a fixed order, colima only above 0, a missing kind is 0", () => {
+  const order = (by) => culiboxModel(cb(srv(), kids({ by_kind: by })), NOW).rows[2].v;
+  assert.strictEqual(order({ other: 1, git: 2, docker: 3, abduco: 4 }), "abduco 4 · docker 3 · git 2 · other 1");
+  assert.strictEqual(order({ abduco: 1, colima: 2 }), "abduco 1 · docker 0 · git 0 · colima 2 · other 0");
+  assert.strictEqual(order({ abduco: 1, colima: 0 }), "abduco 1 · docker 0 · git 0 · other 0");
+});
+
+test("culiboxModel: one session is singular", () => {
+  assert.match(culiboxModel(cb(srv(), kids({ sessions: 1 })), NOW).rows[1].v, /1 session$/);
+});
+
+test("culiboxModel: measuring, or no server yet, reads measuring… and shows no rows", () => {
+  for (const s of [{ schema: 1, measuring: true }, { schema: 1 }, null, undefined]) {
+    const m = culiboxModel(s, NOW);
+    assert.strictEqual(m.when, "measuring…");
+    assert.deepStrictEqual(m.rows, []);
+  }
+});
+
+test("culiboxModel: CPU absent reads CPU measuring, never 0 %", () => {
+  const m = culiboxModel(cb(srv({ cpu_percent: undefined }), kids({ all: { rss: 4.1 * GiB, procs: 3 } })), NOW);
+  assert.match(m.rows[0].v, /^210 MB · CPU measuring · 412 goroutines/);
+  assert.match(m.rows[1].v, /^4\.1 GB · CPU measuring · 14 sessions$/);
+  assert.ok(!/ 0 % CPU/.test(m.rows[0].v + m.rows[1].v));
+});
+
+test("culiboxModel: a real 0 % CPU is shown as 0 %", () => {
+  assert.match(culiboxModel(cb(srv({ cpu_percent: 0 }), kids()), NOW).rows[0].v, /· 0 % CPU ·/);
+});
+
+test("culiboxModel: absent rss and fds say not measured, never 0 B or 0 open files", () => {
+  const m = culiboxModel(cb(srv({ rss: undefined, fds: undefined, unavailable: "cannot read /proc" }), kids()), NOW);
+  assert.strictEqual(m.rows[0].v, "memory not measured · 3 % CPU · 412 goroutines · open files not counted · up 3 d · v0.51.2");
+  assert.strictEqual(m.rows[0].vsub, "unavailable: cannot read /proc");
+  assert.ok(!/0 B|0 open/.test(m.rows[0].v));
+});
+
+test("culiboxModel: a real 0 open files is shown; an absent CPU with a reason is not measured", () => {
+  assert.match(culiboxModel(cb(srv({ fds: 0 }), kids()), NOW).rows[0].v, /· 0 open files ·/);
+  const m = culiboxModel(cb(srv({ rss: undefined, cpu_percent: undefined, fds: undefined, unavailable: "server not in the process table" }), kids()), NOW);
+  assert.match(m.rows[0].v, /^memory not measured · CPU not measured · /);
+});
+
+test("culiboxModel: children unavailable shows the reason in place of the counts", () => {
+  const m = culiboxModel(cb(srv(), kids({ unavailable: "process table not available", sessions: 0, by_kind: {}, all: { rss: 0, procs: 0 } })), NOW);
+  assert.strictEqual(m.rows[1].v, "unavailable: process table not available");
+  assert.strictEqual(m.rows[1].vsub, "");
+  assert.strictEqual(m.rows[2].v, "unavailable: process table not available");
+  assert.ok(!/0 B|0 sessions|abduco 0/.test(JSON.stringify(m.rows.slice(1))));
+});
+
+test("culiboxModel: children missing while the server is there reads measuring, not 0", () => {
+  const m = culiboxModel(cb(srv(), undefined), NOW);
+  assert.strictEqual(m.rows[1].v, "measuring…");
+  assert.strictEqual(m.rows[2].v, "measuring…");
+});
+
+test("culiboxModel: a partial total is a lower bound", () => {
+  const m = culiboxModel(cb(srv(), kids({ all: { rss: 4.1 * GiB, cpu_percent: 38, procs: 40, partial: true } })), NOW);
+  assert.strictEqual(m.rows[1].v, "at least 4.1 GB · at least 38 % CPU · 14 sessions");
+});
+
+test("culiboxModel: a partial total with no CPU keeps CPU measuring", () => {
+  const m = culiboxModel(cb(srv(), kids({ all: { rss: 4.1 * GiB, procs: 40, partial: true } })), NOW);
+  assert.strictEqual(m.rows[1].v, "at least 4.1 GB · CPU measuring · 14 sessions");
+});
+
+test("culiboxModel: CPU rounds to a whole percent", () => {
+  assert.match(culiboxModel(cb(srv({ cpu_percent: 2.6 }), kids()), NOW).rows[0].v, /· 3 % CPU ·/);
+});
+
+test("culiboxModel: an empty version is left out", () => {
+  assert.ok(culiboxModel(cb(srv({ version: "" }), kids()), NOW).rows[0].v.endsWith("up 3 d"));
 });

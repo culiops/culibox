@@ -70,6 +70,26 @@ function hlDiskRow(r) {
   return row;
 }
 
+// hlRow: a label | value row. `sub` is the muted line under the label, `vsub` the one under the value.
+function hlRow(r) {
+  const k = hlEl("div", "hl-k", r.k);
+  if (r.sub) k.appendChild(hlEl("div", "hl-sub", r.sub));
+  const v = hlEl("div", "hl-v", r.v);
+  if (r.vsub) v.appendChild(hlEl("div", "hl-sub", r.vsub));
+  const row = hlEl("div", "hl-row");
+  row.append(k, v);
+  return row;
+}
+
+// hlCuliboxCard: the CuliBox server and everything it runs (culiboxModel).
+function hlCuliboxCard(snapshot, nowMs) {
+  const m = culiboxModel(snapshot, nowMs);
+  const card = hlCard("hl-t-cb", "CuliBox", m.when);
+  for (const r of m.rows) card.appendChild(hlRow(r));
+  if (m.rows.length) card.appendChild(hlEl("p", "hl-note", m.note));
+  return card;
+}
+
 function hlDisksCard(snapshot, paths, nowMs) {
   const disks = (snapshot && snapshot.disks) || [];
   // The disks are read together; the first one's time is the card's.
@@ -138,7 +158,7 @@ function hlStorageCard(storage, nowMs) {
 function renderHealth(root, data, nowMs) {
   const snap = (data && data.snapshot) || {};
   const paths = (data && data.paths) || {};
-  root.replaceChildren(hlDisksCard(snap, paths, nowMs), hlStorageCard(snap.storage, nowMs));
+  root.replaceChildren(hlCuliboxCard(snap, nowMs), hlDisksCard(snap, paths, nowMs), hlStorageCard(snap.storage, nowMs));
 }
 
 function healthBody() {

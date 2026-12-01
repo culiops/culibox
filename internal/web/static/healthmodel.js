@@ -183,6 +183,69 @@ function storageModel(storage, nowMs) {
   return model;
 }
 
+// ---------------------------------------------------------------- CuliBox
+
+const HL_CULIBOX_NOTE = "Memory is each process's resident memory, added up: memory two processes share is counted for each. CPU is a share of the whole host (100 % = every core busy).";
+// The order the kinds are listed in; colima only when something runs under it.
+const HL_KINDS = ["abduco", "docker", "git", "colima", "other"];
+
+// hlUptime: "up 3 d", "up 5 h", "up 12 min".
+function hlUptime(sec) {
+  const s = Math.max(0, Number(sec) || 0);
+  if (s >= 86400) return "up " + Math.floor(s / 86400) + " d";
+  if (s >= 3600) return "up " + Math.floor(s / 3600) + " h";
+  return "up " + Math.floor(s / 60) + " min";
+}
+
+const hlPresent = (n) => n !== null && n !== undefined && Number.isFinite(Number(n));
+
+// culiboxModel: the CuliBox card from a snapshot. A field the server left out is
+// never printed as 0: it reads "not measured" / "not counted" / "measuring",
+// and a children failure shows its reason in place of the counts.
+function culiboxModel(snapshot, nowMs) {
+  const now = nowMs === undefined ? Date.now() : nowMs;
+  const model = { when: "measuring…", rows: [], note: HL_CULIBOX_NOTE };
+  const s = snapshot || {};
+  const srv = s.server;
+  if (s.measuring || !srv) return model;
+  model.when = "checked " + hlAgo(srv.at, now);
+
+  const cpuText = (pct, why) => hlPresent(pct) ? Math.round(Number(pct)) + " % CPU" : (why ? "CPU not measured" : "CPU measuring");
+  const server = [
+    hlPresent(srv.rss) ? hlBytes(srv.rss) : "memory not measured",
+    cpuText(srv.cpu_percent, srv.unavailable),
+    (Number(srv.goroutines) || 0) + " goroutines",
+    hlPresent(srv.fds) ? Number(srv.fds) + " open files" : "open files not counted",
+    hlUptime(srv.uptime_sec),
+  ];
+  if (srv.version) server.push(srv.version);
+  model.rows.push({ k: "CuliBox server", sub: "", v: server.join(" · "), vsub: srv.unavailable ? "unavailable: " + srv.unavailable : "" });
+
+  const ch = s.children;
+  const all = { k: "CuliBox + everything it runs", sub: "includes the agents of host sessions", v: "", vsub: "Boxed sessions are counted per box, on their session." };
+  const children = { k: "Children now", sub: "", v: "", vsub: "" };
+  if (!ch) {
+    all.v = children.v = "measuring…";
+  } else if (ch.unavailable) {
+    all.v = children.v = "unavailable: " + ch.unavailable;
+    all.vsub = "";
+  } else {
+    const total = ch.all || {};
+    const lower = total.partial ? "at least " : "";
+    const n = Number(ch.sessions) || 0;
+    all.v = [
+      lower + hlBytes(total.rss),
+      hlPresent(total.cpu_percent) ? lower + Math.round(Number(total.cpu_percent)) + " % CPU" : "CPU measuring",
+      n + (n === 1 ? " session" : " sessions"),
+    ].join(" · ");
+    const by = ch.by_kind || {};
+    children.v = HL_KINDS.filter((k) => k !== "colima" || Number(by[k]) > 0)
+      .map((k) => k + " " + (Number(by[k]) || 0)).join(" · ");
+  }
+  model.rows.push(all, children);
+  return model;
+}
+
 // ---------------------------------------------------------------- banner
 
 // hlBannerBytes: like hlBytes, but a free space between 0.1 and 1 GB reads as
@@ -217,5 +280,5 @@ function diskBannerModel(report, dismissedLow) {
 }
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { hlBytes, hlBytesDec, hlAgo, hlTook, diskRowsModel, storageModel, diskBannerModel };
+  module.exports = { hlBytes, hlBytesDec, hlAgo, hlTook, diskRowsModel, storageModel, diskBannerModel, culiboxModel, hlUptime };
 }
