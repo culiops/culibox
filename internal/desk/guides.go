@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 )
 
 // ErrGuides: guides/ cannot be made a real folder (or cannot be opened), so a
@@ -29,10 +30,15 @@ const (
 )
 
 // guidesSource is where the guides come from and the build they belong to.
+// The source never changes once SetGuides set it, so its plan (the bytes and
+// each file's sha256) is built once and reused by every Prepare.
 type guidesSource struct {
 	fsys    fs.FS
 	version string
 	commit  string
+
+	mu     sync.Mutex
+	cached *plan // nil until a plan was built without error
 }
 
 // SetGuides says where the user guides come from (the embedded docs; fsys has
@@ -65,6 +71,7 @@ func (g *guidesSource) label() string {
 type guideFile struct {
 	rel  string // slash path inside guides/
 	data []byte
+	sum  string // hex sha256 of data
 }
 
 // files reads the guides set from the source: README.md, docs/*.md (top level)
@@ -76,7 +83,7 @@ func (g *guidesSource) files() ([]guideFile, error) {
 		if err != nil {
 			return err
 		}
-		out = append(out, guideFile{rel: rel, data: b})
+		out = append(out, newGuideFile(rel, b))
 		return nil
 	}
 	if b, err := fs.Stat(g.fsys, "README.md"); err == nil && b.Mode().IsRegular() {
@@ -140,30 +147,55 @@ const aboutUnavailable = "Managed by CuliBox. " + aboutRule + " The user guides 
 // plan is what guides/ must hold: every file's bytes, and the entries each
 // folder may contain (files and the folders that lead to them).
 type plan struct {
-	files    []guideFile // the guides, then ABOUT.md; the manifest is last and separate
-	manifest []byte      // nil when there is no manifest
-	want     map[string]map[string]bool
+	files       []guideFile // the guides, then ABOUT.md; the manifest is last and separate
+	manifest    []byte      // nil when there is no manifest
+	manifestSum string      // hex sha256 of manifest
+	want        map[string]map[string]bool
 }
 
+// plan is the source's plan, built on the first call and reused after (the
+// caller only reads it). A failed build is not kept, so the next call tries
+// again.
 func (g *guidesSource) plan() (plan, error) {
+	if g == nil {
+		return buildPlan(nil)
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.cached != nil {
+		return *g.cached, nil
+	}
+	p, err := buildPlan(g)
+	if err == nil {
+		g.cached = &p
+	}
+	return p, err
+}
+
+func newGuideFile(rel string, data []byte) guideFile {
+	return guideFile{rel: rel, data: data, sum: sum(data)}
+}
+
+func buildPlan(g *guidesSource) (plan, error) {
 	var p plan
 	if g == nil || g.fsys == nil {
-		p.files = []guideFile{{rel: aboutName, data: []byte(aboutUnavailable)}}
+		p.files = []guideFile{newGuideFile(aboutName, []byte(aboutUnavailable))}
 	} else {
 		fl, err := g.files()
 		if err != nil {
 			return p, err
 		}
-		p.files = append(fl, guideFile{rel: aboutName, data: []byte(g.about())})
+		p.files = append(fl, newGuideFile(aboutName, []byte(g.about())))
 		m := manifest{Version: g.label(), Commit: g.commit, Files: map[string]string{}}
 		for _, f := range p.files {
-			m.Files[f.rel] = sum(f.data)
+			m.Files[f.rel] = f.sum
 		}
 		b, err := json.MarshalIndent(m, "", "  ")
 		if err != nil {
 			return p, err
 		}
 		p.manifest = append(b, '\n')
+		p.manifestSum = sum(p.manifest)
 	}
 	p.want = map[string]map[string]bool{}
 	mark := func(rel string) {
@@ -311,11 +343,11 @@ func syncGuides(gr *os.Root, p plan) error {
 	}
 	for _, f := range p.files {
 		if okDir[path.Dir(f.rel)] {
-			note(writeIfChanged(gr, f.rel, f.data))
+			note(writeIfChanged(gr, f.rel, f.data, f.sum))
 		}
 	}
 	if first == nil && p.manifest != nil {
-		note(writeIfChanged(gr, manifestName, p.manifest))
+		note(writeIfChanged(gr, manifestName, p.manifest, p.manifestSum))
 	}
 	return first
 }
@@ -330,14 +362,14 @@ func readNames(gr *os.Root, dir string) ([]string, error) {
 }
 
 // writeIfChanged makes rel hold data: nothing when a regular file already has
-// those bytes (compared by sha256), else a temp file in the same folder renamed
+// those bytes (its sha256 is want, data's own, computed once per plan), else a temp file in the same folder renamed
 // over it. Rename replaces a link without following it; a folder in the way is
 // removed first.
-func writeIfChanged(gr *os.Root, rel string, data []byte) error {
+func writeIfChanged(gr *os.Root, rel string, data []byte, want string) error {
 	st, err := gr.Lstat(rel)
 	switch {
 	case err == nil && st.Mode().IsRegular():
-		if st.Size() == int64(len(data)) && sameBytes(gr, rel, data) {
+		if st.Size() == int64(len(data)) && sameBytes(gr, rel, int64(len(data)), want) {
 			return nil
 		}
 	case err == nil && st.IsDir():
@@ -367,18 +399,18 @@ func writeIfChanged(gr *os.Root, rel string, data []byte) error {
 	return nil
 }
 
-func sameBytes(gr *os.Root, rel string, want []byte) bool {
+// sameBytes: the file rel (at most size+1 bytes read) hashes to want.
+func sameBytes(gr *os.Root, rel string, size int64, want string) bool {
 	f, err := gr.Open(rel)
 	if err != nil {
 		return false
 	}
 	defer f.Close()
 	h := sha256.New()
-	if _, err := io.Copy(h, io.LimitReader(f, int64(len(want))+1)); err != nil {
+	if _, err := io.Copy(h, io.LimitReader(f, size+1)); err != nil {
 		return false
 	}
-	w := sha256.Sum256(want)
-	return hex.EncodeToString(h.Sum(nil)) == hex.EncodeToString(w[:])
+	return hex.EncodeToString(h.Sum(nil)) == want
 }
 
 // GuidesVersion is the build that wrote the guides in the Desk folder at

@@ -484,3 +484,48 @@ func TestResyncTiming(t *testing.T) {
 		t.Fatalf("unchanged Prepare took %v, want under 50ms", best)
 	}
 }
+
+// countingFS counts the files read from the source.
+type countingFS struct {
+	fs.FS
+	opens int
+}
+
+func (c *countingFS) Open(name string) (fs.File, error) {
+	c.opens++
+	return c.FS.Open(name)
+}
+
+// The source never changes once set, so its plan (bytes and hashes) is built
+// once per SetGuides: a later Prepare reads nothing from it, and a new
+// SetGuides builds a new one.
+func TestGuidesPlanIsBuiltOncePerSetGuides(t *testing.T) {
+	f := newFixture(t, true)
+	src := &countingFS{FS: fstest.MapFS{"README.md": {Data: []byte("r")}, "docs/A.md": {Data: []byte("a")}}}
+	f.d.SetGuides(src, "v1.0.0", "abc")
+	if _, err := f.d.Create(""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.d.Prepare(); err != nil {
+		t.Fatal(err)
+	}
+	n := src.opens
+	if n == 0 {
+		t.Fatal("the source was never read")
+	}
+	if _, err := f.d.Prepare(); err != nil {
+		t.Fatal(err)
+	}
+	if src.opens != n {
+		t.Fatalf("a second Prepare read the source again (%d opens, was %d)", src.opens, n)
+	}
+	src2 := &countingFS{FS: fstest.MapFS{"README.md": {Data: []byte("r2")}}}
+	f.d.SetGuides(src2, "v1.0.1", "def")
+	if _, err := f.d.Prepare(); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(filepath.Join(f.d.Path(), "guides", "README.md"))
+	if src2.opens == 0 || string(b) != "r2" {
+		t.Fatalf("a new SetGuides was not used: opens=%d README=%q %v", src2.opens, b, err)
+	}
+}
