@@ -35,6 +35,18 @@ test("hlBytesDec: decimal units as docker system df prints them", () => {
   assert.strictEqual(hlBytesDec(0), "0 B");
 });
 
+test("hlBytes and hlBytesDec: a missing value is unknown, a real 0 stays 0 B", () => {
+  for (const f of [hlBytes, hlBytesDec]) {
+    assert.strictEqual(f(0), "0 B");
+    assert.strictEqual(f(undefined), "unknown");
+    assert.strictEqual(f(null), "unknown");
+    assert.strictEqual(f(NaN), "unknown");
+    assert.strictEqual(f("x"), "unknown");
+  }
+  const d = storageModel(storage({ docker: { scope: "machine" } }), NOW).docker;
+  assert.strictEqual(d.cells[0].value, "unknown");
+});
+
 test("hlAgo and hlTook", () => {
   assert.strictEqual(hlAgo(ago(3), NOW), "3 s ago");
   assert.strictEqual(hlAgo(ago(40), NOW), "40 s ago");
@@ -116,6 +128,12 @@ test("storageModel: unreadable and mounts are muted suffixes; a zero with unread
     ["Backups", " (1 unreadable) (1 mount not measured)"],
   ]);
   assert.strictEqual(storageModel(storage(), NOW).cells[0].muted, "");
+});
+
+test("storageModel: partial with no sizes means the measure failed", () => {
+  assert.strictEqual(storageModel(storage({ partial: true, categories: [] }), NOW).when, "could not be measured");
+  assert.strictEqual(storageModel(storage({ partial: true, categories: null }), NOW).when, "could not be measured");
+  assert.strictEqual(storageModel({ partial: true }, NOW).when, "could not be measured");
 });
 
 test("storageModel: partial and measuring", () => {

@@ -11,9 +11,10 @@ const HL_GIB = 1024 ** 3;
 
 // hlFmt prints n in units of 1 GB / 1 MB / 1 KB (base = 1024 or 1000): GB with
 // one decimal under 100 and an integer from 100, a trailing ".0" dropped, MB
-// and KB whole.
+// and KB whole. A missing or non-numeric n is "unknown", a real 0 is "0 B".
 function hlFmt(n, base) {
-  const v = Number(n);
+  const v = n === null || n === undefined || n === "" ? NaN : Number(n);
+  if (!Number.isFinite(v)) return "unknown";
   if (!(v > 0)) return "0 B";
   const gb = base * base * base, mb = base * base;
   if (v >= gb) {
@@ -77,7 +78,7 @@ function diskRowsModel(report, paths) {
       row.sub = "same disk as " + first.same;
     } else {
       const total = Number(d.total_bytes) || 0, free = Number(d.free_bytes) || 0;
-      row.line = hlBytes(free) + " free of " + hlBytes(total);
+      row.line = hlBytes(d.free_bytes) + " free of " + hlBytes(d.total_bytes);
       row.level = d.level || "";
       row.pct = total > 0 ? Math.max(0, Math.min(100, Math.round(((total - free) / total) * 100))) : null;
     }
@@ -119,7 +120,7 @@ function hlCategoryCell(c) {
 
 function hlDockerCell(label, use) {
   const reclaimable = use && Number(use.reclaimable) > 0 ? " (" + hlBytesDec(use.reclaimable) + " reclaimable)" : "";
-  return { label, value: hlBytesDec(use ? use.bytes : 0), muted: reclaimable };
+  return { label, value: hlBytesDec(use ? use.bytes : undefined), muted: reclaimable };
 }
 
 function hlDockerModel(d) {
@@ -154,10 +155,14 @@ function storageModel(storage, nowMs) {
     model.when = "measuring…";
     return model;
   }
-  model.when = s.partial
+  const categories = s.categories || [];
+  // partial with no sizes at all is what the server keeps after a failed or
+  // panicked first measure; it is not "stopped after 30 s".
+  if (s.partial && categories.length === 0) model.when = "could not be measured";
+  else model.when = s.partial
     ? "stopped after 30 s: at least these sizes"
     : "measured " + hlAgo(s.at, now) + " (took " + hlTook(s.took_ms) + ")";
-  for (const c of s.categories || []) {
+  for (const c of categories) {
     const shown = Number(c.bytes) > 0 || c.key === "other" || c.key === "clones" || c.unreadable > 0 || c.mounts > 0;
     if (shown) model.cells.push(hlCategoryCell(c));
   }
