@@ -1,0 +1,287 @@
+package web
+
+import (
+	"encoding/json"
+	"errors"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/culiops/culibox/internal/config"
+	"github.com/culiops/culibox/internal/desk"
+	"github.com/culiops/culibox/internal/store"
+)
+
+const deskTestPath = "/home/u/culibox"
+
+// deskPM is a manager with one config profile and the built-in Desk profile
+// named "desk", locked to deskTestPath. record counts the RecordProfileName hook.
+func deskPM(t *testing.T, fs *fakeStore, record func() error) (*ProfileManager, *[]config.AgentConfig) {
+	t.Helper()
+	var applied []config.AgentConfig
+	seeds := []config.AgentConfig{
+		{Name: "claude", Bin: "claude"},
+		desk.Profile("desk", "claude", deskTestPath),
+	}
+	opts := []config.OptionDef{{Key: "model", Label: "Model", Type: config.OptEnum, Choices: []string{"opus", "sonnet"}}}
+	pm := NewProfileManager(seeds, opts, "", nil, fs, func(a []config.AgentConfig) { applied = a })
+	pm.SetBuiltin([]string{"desk"})
+	pm.SetLocked("desk", func(p config.AgentConfig) config.AgentConfig { return desk.Lock(p, deskTestPath) })
+	if record != nil {
+		pm.SetBeforeSave("desk", record)
+	}
+	return pm, &applied
+}
+
+func deskView(t *testing.T, pm *ProfileManager) ProfileView {
+	t.Helper()
+	for _, v := range pm.Views() {
+		if v.Name == "desk" {
+			return v
+		}
+	}
+	t.Fatal("no desk view")
+	return ProfileView{}
+}
+
+func TestDeskViewIsBuiltinEditableAndLocked(t *testing.T) {
+	pm, _ := deskPM(t, newFakeStore(), nil)
+	v := deskView(t, pm)
+	if !v.Editable || v.Source != ProfileSourceBuiltin || !v.Desk {
+		t.Fatalf("view = editable %v source %q desk %v", v.Editable, v.Source, v.Desk)
+	}
+	want := []string{"runtime", "box_only", "default_cwd", "clone_of", "aws", "aws_connections", "github", "tokens"}
+	if !reflect.DeepEqual(v.Locked, want) {
+		t.Fatalf("locked = %v", v.Locked)
+	}
+	if v.Runtime != config.RuntimeBox || v.DefaultCwd != deskTestPath || !v.BoxOnly {
+		t.Fatalf("view = %+v", v)
+	}
+	// Another profile is none of that.
+	for _, o := range pm.Views() {
+		if o.Name == "claude" && (o.Desk || o.Locked != nil) {
+			t.Fatalf("claude marked as Desk: %+v", o)
+		}
+	}
+	// Still builtin and editable once an override is stored.
+	p, _ := pm.Get("desk")
+	p.Account = ""
+	if err := pm.Save(p); err != nil {
+		t.Fatal(err)
+	}
+	if v := deskView(t, pm); !v.Editable || v.Source != ProfileSourceBuiltin {
+		t.Fatalf("after override: editable %v source %q", v.Editable, v.Source)
+	}
+}
+
+func TestDeskSaveRefusesLockedChanges(t *testing.T) {
+	const msg = "Desk's folder, tier and credentials are fixed"
+	cases := map[string]func(*config.AgentConfig){
+		"runtime host": func(p *config.AgentConfig) { p.Runtime = config.RuntimeHost },
+		"box_only":     func(p *config.AgentConfig) { p.BoxOnly = false },
+		"default_cwd":  func(p *config.AgentConfig) { p.DefaultCwd = "/elsewhere" },
+		"clone_of":     func(p *config.AgentConfig) { p.CloneOf = "/repo" },
+		"tokens":       func(p *config.AgentConfig) { p.Tokens = []string{"t"} },
+		"conns":        func(p *config.AgentConfig) { p.AWSConnections = []string{"c"} },
+	}
+	for name, mut := range cases {
+		t.Run(name, func(t *testing.T) {
+			fs := newFakeStore()
+			pm, _ := deskPM(t, fs, nil)
+			p, _ := pm.Get("desk")
+			mut(&p)
+			err := pm.Save(p)
+			if err == nil || !strings.Contains(err.Error(), msg) {
+				t.Fatalf("err = %v, want %q", err, msg)
+			}
+			if _, ok := fs.m["desk"]; ok {
+				t.Fatal("a refused save was stored")
+			}
+		})
+	}
+}
+
+func TestDeskSaveKeepsEditableChanges(t *testing.T) {
+	fs := newFakeStore()
+	pm, applied := deskPM(t, fs, nil)
+	p, _ := pm.Get("desk")
+	p.Account = ""
+	p.Options = map[string]any{"model": "opus"}
+	p.EgressAllow = []string{"example.com"}
+	if err := pm.Save(p); err != nil {
+		t.Fatalf("editable change refused: %v", err)
+	}
+	got, ok := pm.Get("desk")
+	if !ok || got.Options["model"] != "opus" || len(got.EgressAllow) != 1 {
+		t.Fatalf("not kept: %+v", got)
+	}
+	if got.Runtime != config.RuntimeBox || !got.BoxOnly || got.DefaultCwd != deskTestPath {
+		t.Fatalf("locked fields lost: %+v", got)
+	}
+	var pushed config.AgentConfig
+	for _, a := range *applied {
+		if a.Name == "desk" {
+			pushed = a
+		}
+	}
+	if pushed.Options["model"] != "opus" {
+		t.Fatalf("launcher not told: %+v", pushed)
+	}
+}
+
+func TestDeskMergedForcesLockedFieldsOfAStoredOverride(t *testing.T) {
+	fs := newFakeStore()
+	// What a rolled-back binary, which treats desk as an ordinary profile, could have stored.
+	fs.m["desk"] = config.AgentConfig{
+		Name: "desk", Bin: "claude", Runtime: config.RuntimeHost, DefaultCwd: "/elsewhere",
+		AWSConnections: []string{"prod"}, Tokens: []string{"t"}, CloneOf: "/r", Account: "work",
+		Options: map[string]any{"model": "opus"},
+	}
+	pm, applied := deskPM(t, fs, nil)
+	for _, got := range []config.AgentConfig{deskGet(t, pm, "desk"), deskApplied(t, *applied, "desk")} {
+		if got.Runtime != config.RuntimeBox || !got.BoxOnly || got.DefaultCwd != deskTestPath ||
+			got.AWSConnections != nil || got.Tokens != nil || got.CloneOf != "" {
+			t.Fatalf("locked fields not forced: %+v", got)
+		}
+		if got.Account != "work" || got.Options["model"] != "opus" {
+			t.Fatalf("editable fields not kept: %+v", got)
+		}
+	}
+	// The stored copy is untouched: merged forces at read, it does not rewrite.
+	if fs.m["desk"].Runtime != config.RuntimeHost {
+		t.Fatal("merged rewrote the store")
+	}
+}
+
+func TestDeskLockedFieldsDoNotTouchOtherProfiles(t *testing.T) {
+	fs := newFakeStore()
+	fs.m["claude"] = config.AgentConfig{Name: "claude", Bin: "claude", Runtime: config.RuntimeHost, Tokens: []string{"t"}}
+	pm, _ := deskPM(t, fs, nil)
+	got := deskGet(t, pm, "claude")
+	if got.Runtime != config.RuntimeHost || len(got.Tokens) != 1 {
+		t.Fatalf("claude changed: %+v", got)
+	}
+}
+
+func TestDeskRemoveResetsAnOverrideButNotTheBuiltIn(t *testing.T) {
+	const msg = "Desk is built in and cannot be deleted; use Reset to drop your changes."
+	fs := newFakeStore()
+	pm, _ := deskPM(t, fs, nil)
+
+	// No override: the built-in itself. Both entry points refuse, with the message.
+	if err := pm.Delete("desk"); err == nil || err.Error() != msg || !errors.Is(err, ErrDeskBuiltin) {
+		t.Fatalf("Delete with no override = %v", err)
+	}
+	p := deskGet(t, pm, "desk")
+	if err := pm.Remove("desk", profileRev(p)); err == nil || err.Error() != msg {
+		t.Fatalf("Remove with no override = %v", err)
+	}
+	if _, ok := pm.Get("desk"); !ok {
+		t.Fatal("the built-in went away")
+	}
+
+	// With an override: Remove is Reset, and the built-in is back.
+	p.Options = map[string]any{"model": "opus"}
+	if err := pm.Save(p); err != nil {
+		t.Fatal(err)
+	}
+	cur := deskGet(t, pm, "desk")
+	if err := pm.Remove("desk", profileRev(cur)); err != nil {
+		t.Fatalf("Reset refused: %v", err)
+	}
+	if _, ok := fs.m["desk"]; ok {
+		t.Fatal("override not dropped")
+	}
+	if got := deskGet(t, pm, "desk"); got.Options != nil {
+		t.Fatalf("not back to the default: %+v", got)
+	}
+	// And Delete works the same way for an override.
+	if err := pm.Save(p); err != nil {
+		t.Fatal(err)
+	}
+	if err := pm.Delete("desk"); err != nil {
+		t.Fatalf("Delete of an override: %v", err)
+	}
+	// A profile that is not Desk keeps its own ErrNotFound.
+	if err := pm.Delete("claude"); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("Delete claude = %v", err)
+	}
+}
+
+func TestDeskFirstSaveRecordsTheProfileName(t *testing.T) {
+	fs := newFakeStore()
+	calls := 0
+	pm, _ := deskPM(t, fs, func() error { calls++; return nil })
+	p := deskGet(t, pm, "desk")
+	p.Options = map[string]any{"model": "opus"}
+	if err := pm.Save(p); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 1 {
+		t.Fatalf("hook ran %d times on the first save", calls)
+	}
+	// Another profile's save never runs it.
+	if err := pm.Save(config.AgentConfig{Name: "other", Bin: "claude"}); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 1 {
+		t.Fatalf("hook ran for another profile (%d)", calls)
+	}
+}
+
+func TestDeskSaveFailsWhenTheNameCannotBeRecorded(t *testing.T) {
+	fs := newFakeStore()
+	pm, _ := deskPM(t, fs, func() error { return errors.New("desk.json is damaged") })
+	p := deskGet(t, pm, "desk")
+	p.Options = map[string]any{"model": "opus"}
+	err := pm.Save(p)
+	if err == nil || !strings.Contains(err.Error(), "desk.json is damaged") {
+		t.Fatalf("err = %v", err)
+	}
+	if _, ok := fs.m["desk"]; ok {
+		t.Fatal("override written although the name was not recorded")
+	}
+}
+
+func deskGet(t *testing.T, pm *ProfileManager, name string) config.AgentConfig {
+	t.Helper()
+	p, ok := pm.Get(name)
+	if !ok {
+		t.Fatalf("no profile %q", name)
+	}
+	return p
+}
+
+func deskApplied(t *testing.T, all []config.AgentConfig, name string) config.AgentConfig {
+	t.Helper()
+	for _, a := range all {
+		if a.Name == name {
+			return a
+		}
+	}
+	t.Fatalf("%q not applied", name)
+	return config.AgentConfig{}
+}
+
+func TestDeskAPIRefusals(t *testing.T) {
+	pm, _ := deskPM(t, newFakeStore(), nil)
+	s := &Server{Profiles: pm}
+
+	// A PUT that sets the host tier is told the fields are fixed, not that box_only
+	// and host do not mix.
+	p := deskGet(t, pm, "desk")
+	rev, schema := profileRev(p), profileSchema()
+	p.Runtime = config.RuntimeHost
+	body, _ := json.Marshal(profileDoc{AgentConfig: p, Rev: &rev, Schema: &schema})
+	rec := doJSON(t, s.handleProfile, "PUT", "/api/profiles/desk", string(body))
+	if rec.Code != 400 || !strings.Contains(rec.Body.String(), "Desk's folder, tier and credentials are fixed") {
+		t.Fatalf("PUT = %d %s", rec.Code, rec.Body)
+	}
+
+	// DELETE of the built-in is a 409 with the Reset message and its own code.
+	rec = doJSON(t, s.handleProfile, "DELETE", "/api/profiles/desk?rev="+rev, "")
+	if rec.Code != 409 || !strings.Contains(rec.Body.String(), "desk_builtin") ||
+		!strings.Contains(rec.Body.String(), "Desk is built in and cannot be deleted; use Reset to drop your changes.") {
+		t.Fatalf("DELETE = %d %s", rec.Code, rec.Body)
+	}
+}

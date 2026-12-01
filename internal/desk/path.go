@@ -15,6 +15,7 @@ import (
 	"strings"
 
 	"github.com/culiops/culibox/internal/box"
+	"github.com/culiops/culibox/internal/config"
 )
 
 // DefaultPath is where a new Desk goes: ~/culibox for the default instance,
@@ -153,4 +154,20 @@ func resolve(p string) string {
 
 func invalidf(format string, a ...any) error {
 	return &deskError{kind: ErrInvalid, msg: fmt.Sprintf(format, a...)}
+}
+
+// IsDefaultInstance reports whether this is the default CuliBox instance, the
+// one whose Desk is ~/culibox: the data root is one of the usual ones (new,
+// legacy, or new with the compat link) and no -config was given. CULIBOX_HOME
+// (RootEnv) or an explicit -config names another instance, whose Desk gets the
+// hashed name so two instances never share one.
+func IsDefaultInstance(kind config.RootKind, explicitConfig bool) bool {
+	if explicitConfig {
+		return false
+	}
+	switch kind {
+	case config.RootNew, config.RootLegacy, config.RootLinked:
+		return true
+	}
+	return false
 }

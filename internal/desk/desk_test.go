@@ -109,7 +109,7 @@ func TestCreateAbsent(t *testing.T) {
 
 func TestCreateWritesProfileName(t *testing.T) {
 	f := newFixture(t, true)
-	f.d.profileName = "desk-culibox"
+	f.d.SetProfileName("desk-culibox")
 	if _, err := f.d.Create(""); err != nil {
 		t.Fatal(err)
 	}

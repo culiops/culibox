@@ -1,0 +1,217 @@
+package desk
+
+import (
+	"os"
+	"path/filepath"
+	"reflect"
+	"testing"
+
+	"github.com/culiops/culibox/internal/config"
+)
+
+func TestAssignName(t *testing.T) {
+	cases := []struct {
+		taken    []string
+		recorded string
+		want     string
+	}{
+		{nil, "", "desk"},
+		{[]string{"desk"}, "", "desk-culibox"},
+		{[]string{"desk", "desk-culibox"}, "", "desk-culibox-2"},
+		{[]string{"desk", "desk-culibox", "desk-culibox-2"}, "", "desk-culibox-3"},
+		{[]string{"desk"}, "desk", "desk"},
+		{[]string{"desk", "desk-culibox"}, "desk-culibox", "desk-culibox"},
+		{[]string{"claude", "shell"}, "", "desk"},
+	}
+	for _, c := range cases {
+		if got := AssignName(c.taken, c.recorded); got != c.want {
+			t.Errorf("AssignName(%v, %q) = %q, want %q", c.taken, c.recorded, got, c.want)
+		}
+	}
+}
+
+func TestProfileFields(t *testing.T) {
+	p := Profile("desk", "claude", "/home/u/culibox")
+	if p.Name != "desk" || p.Bin != "claude" || p.DefaultCwd != "/home/u/culibox" {
+		t.Fatalf("profile = %+v", p)
+	}
+	if p.Runtime != config.RuntimeBox || !p.BoxOnly {
+		t.Fatalf("tier = %q box_only=%v", p.Runtime, p.BoxOnly)
+	}
+	if p.AWS != nil || p.GitHub != nil || p.AWSConnections != nil || p.Tokens != nil || p.CloneOf != "" || p.ContextPaths != nil || p.Options != nil {
+		t.Fatalf("profile carries more than the spec lists: %+v", p)
+	}
+}
+
+func TestLockForcesLockedFieldsAndKeepsTheRest(t *testing.T) {
+	p := Profile("desk", "claude", "/home/u/culibox")
+	p.Runtime = "host"
+	p.BoxOnly = false
+	p.DefaultCwd = "/elsewhere"
+	p.CloneOf = "/repo"
+	p.AWS = &config.AWSBinding{}
+	p.AWSConnections = []string{"prod"}
+	p.GitHub = &config.GitHubBinding{}
+	p.Tokens = []string{"t"}
+	p.Account = "work"
+	p.Options = map[string]any{"model": "opus"}
+	p.ContextPaths = []string{"/ctx"}
+	p.EgressAllow = []string{"example.com"}
+
+	got := Lock(p, "/home/u/culibox")
+	if got.Runtime != config.RuntimeBox || !got.BoxOnly || got.DefaultCwd != "/home/u/culibox" {
+		t.Fatalf("tier/cwd not forced: %+v", got)
+	}
+	if got.CloneOf != "" || got.AWS != nil || got.GitHub != nil || got.AWSConnections != nil || got.Tokens != nil {
+		t.Fatalf("bindings not cleared: %+v", got)
+	}
+	if got.Account != "work" || got.Options["model"] != "opus" || !reflect.DeepEqual(got.ContextPaths, []string{"/ctx"}) ||
+		!reflect.DeepEqual(got.EgressAllow, []string{"example.com"}) {
+		t.Fatalf("an editable field was changed: %+v", got)
+	}
+	// Lock does not touch its argument's slices.
+	if len(p.AWSConnections) != 1 || p.AWS == nil {
+		t.Fatal("Lock mutated its input")
+	}
+}
+
+func TestLockedFieldsAreTheSpecList(t *testing.T) {
+	want := []string{"runtime", "box_only", "default_cwd", "clone_of", "aws", "aws_connections", "github", "tokens"}
+	if !reflect.DeepEqual(LockedFields(), want) {
+		t.Fatalf("LockedFields = %v", LockedFields())
+	}
+}
+
+func TestLockedDiffers(t *testing.T) {
+	base := Profile("desk", "claude", "/d")
+	if LockedDiffers(base, Lock(base, "/d")) {
+		t.Fatal("a locked profile differs from itself")
+	}
+	edited := base
+	edited.Options = map[string]any{"model": "opus"}
+	edited.Account = "x"
+	edited.EgressOpen = true
+	if LockedDiffers(edited, Lock(edited, "/d")) {
+		t.Fatal("editable fields must not count")
+	}
+	for name, mut := range map[string]func(*config.AgentConfig){
+		"runtime":  func(p *config.AgentConfig) { p.Runtime = "host" },
+		"box_only": func(p *config.AgentConfig) { p.BoxOnly = false },
+		"cwd":      func(p *config.AgentConfig) { p.DefaultCwd = "/x" },
+		"clone_of": func(p *config.AgentConfig) { p.CloneOf = "/r" },
+		"aws":      func(p *config.AgentConfig) { p.AWS = &config.AWSBinding{} },
+		"conns":    func(p *config.AgentConfig) { p.AWSConnections = []string{"a"} },
+		"github":   func(p *config.AgentConfig) { p.GitHub = &config.GitHubBinding{} },
+		"tokens":   func(p *config.AgentConfig) { p.Tokens = []string{"t"} },
+	} {
+		p := base
+		mut(&p)
+		if !LockedDiffers(p, Lock(p, "/d")) {
+			t.Errorf("%s change not seen", name)
+		}
+	}
+	// An empty and a nil list are the same.
+	p := base
+	p.Tokens = []string{}
+	p.AWSConnections = []string{}
+	if LockedDiffers(p, Lock(p, "/d")) {
+		t.Fatal("empty list counted as a change")
+	}
+}
+
+func TestIsDefaultInstance(t *testing.T) {
+	cases := []struct {
+		kind     config.RootKind
+		explicit bool
+		want     bool
+	}{
+		{config.RootNew, false, true},
+		{config.RootLegacy, false, true},
+		{config.RootLinked, false, true},
+		{config.RootEnv, false, false},
+		{config.RootNew, true, false},
+		{config.RootLegacy, true, false},
+		{config.RootLinked, true, false},
+		{config.RootEnv, true, false},
+	}
+	for _, c := range cases {
+		if got := IsDefaultInstance(c.kind, c.explicit); got != c.want {
+			t.Errorf("IsDefaultInstance(%v, %v) = %v", c.kind, c.explicit, got)
+		}
+	}
+}
+
+func TestProfileNameAccessors(t *testing.T) {
+	f := newFixture(t, true)
+	if f.d.ProfileName() != "" {
+		t.Fatal("a new Desk knows no name")
+	}
+	f.d.SetProfileName("desk-culibox")
+	if f.d.ProfileName() != "desk-culibox" {
+		t.Fatal("SetProfileName not kept")
+	}
+	if _, err := os.Stat(filepath.Join(f.data, FileName)); !os.IsNotExist(err) {
+		t.Fatalf("SetProfileName wrote desk.json (%v)", err)
+	}
+}
+
+func TestRecordProfileNameCreatesFileAndKeepsFields(t *testing.T) {
+	f := newFixture(t, true)
+	f.d.SetProfileName("desk-culibox")
+	if err := f.d.RecordProfileName(); err != nil {
+		t.Fatal(err)
+	}
+	rec, exists, err := Load(f.data)
+	if err != nil || !exists || rec.ProfileName != "desk-culibox" || rec.Path != "" || rec.ID != "" {
+		t.Fatalf("record = %+v exists=%v err=%v", rec, exists, err)
+	}
+	// A record with no path and id is not Desk: still absent, and Create fills it in.
+	if st := f.d.State(); st.Kind != Absent {
+		t.Fatalf("state = %+v", st)
+	}
+	if _, err := f.d.Create(""); err != nil {
+		t.Fatal(err)
+	}
+	rec, _, _ = Load(f.data)
+	if rec.ProfileName != "desk-culibox" || rec.ID == "" {
+		t.Fatalf("after Create = %+v", rec)
+	}
+	// Other fields survive a later record.
+	rec.OneClickProfile = "ops"
+	if err := Save(f.data, rec); err != nil {
+		t.Fatal(err)
+	}
+	f.d.SetProfileName("desk-culibox-2")
+	if err := f.d.RecordProfileName(); err != nil {
+		t.Fatal(err)
+	}
+	got, _, _ := Load(f.data)
+	if got.ProfileName != "desk-culibox-2" || got.OneClickProfile != "ops" || got.ID != rec.ID || got.Path != rec.Path {
+		t.Fatalf("record = %+v", got)
+	}
+}
+
+func TestRecordProfileNameWithNoNameWritesNothing(t *testing.T) {
+	f := newFixture(t, true)
+	if err := f.d.RecordProfileName(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(f.data, FileName)); !os.IsNotExist(err) {
+		t.Fatalf("desk.json written for no name (%v)", err)
+	}
+}
+
+func TestRecordProfileNameRefusesADamagedFile(t *testing.T) {
+	f := newFixture(t, true)
+	p := filepath.Join(f.data, FileName)
+	if err := os.WriteFile(p, []byte("{not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.d.SetProfileName("desk")
+	if err := f.d.RecordProfileName(); err == nil {
+		t.Fatal("overwrote a damaged desk.json")
+	}
+	if b, _ := os.ReadFile(p); string(b) != "{not json" {
+		t.Fatalf("file changed: %s", b)
+	}
+}

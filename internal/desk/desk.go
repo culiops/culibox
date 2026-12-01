@@ -90,7 +90,9 @@ type Desk struct {
 	opts Options
 	mu   sync.Mutex
 	// profileName is the Desk profile's name when known; Save copies it into
-	// desk.json. The accessors live with the profile.
+	// desk.json. The accessors live with the profile. nmu guards it on its own,
+	// so reading the name never waits for a Create.
+	nmu         sync.Mutex
 	profileName string
 	// guides is where SetGuides said the user guides come from; gmu guards it.
 	gmu    sync.Mutex
@@ -410,8 +412,8 @@ func (d *Desk) record(old File, path, id string) File {
 	f.Version = fileVersion
 	f.Path = path
 	f.ID = id
-	if d.profileName != "" {
-		f.ProfileName = d.profileName
+	if name := d.ProfileName(); name != "" {
+		f.ProfileName = name
 	}
 	return f
 }

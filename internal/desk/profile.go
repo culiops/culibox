@@ -1,0 +1,121 @@
+package desk
+
+import (
+	"fmt"
+	"reflect"
+	"slices"
+
+	"github.com/culiops/culibox/internal/config"
+)
+
+// BaseProfileName is the Desk profile's name when nothing else has it.
+const BaseProfileName = "desk"
+
+// AssignName is the built-in Desk profile's name. A recorded name (desk.json's
+// profile_name) is kept as it is; the first time, the first of desk,
+// desk-culibox, desk-culibox-2, ... that is not in taken. taken holds the names
+// of every other profile, so the user's own profile is never shadowed.
+func AssignName(taken []string, recorded string) string {
+	if recorded != "" {
+		return recorded
+	}
+	if !slices.Contains(taken, BaseProfileName) {
+		return BaseProfileName
+	}
+	if n := BaseProfileName + "-culibox"; !slices.Contains(taken, n) {
+		return n
+	}
+	for i := 2; ; i++ {
+		if n := fmt.Sprintf("%s-culibox-%d", BaseProfileName, i); !slices.Contains(taken, n) {
+			return n
+		}
+	}
+}
+
+// Profile is the built-in Desk profile: the agent bin of the configured Claude
+// entry, boxed and box-only, working in the Desk folder, with no binding of
+// any kind, no context paths and the default egress and options.
+func Profile(name, bin, path string) config.AgentConfig {
+	return config.AgentConfig{
+		Name:       name,
+		Bin:        bin,
+		Runtime:    config.RuntimeBox,
+		BoxOnly:    true,
+		DefaultCwd: path,
+	}
+}
+
+// LockedFields are the profile fields (by their json names) the user cannot
+// change on the Desk profile: its tier, its folder and every credential.
+func LockedFields() []string {
+	return []string{"runtime", "box_only", "default_cwd", "clone_of", "aws", "aws_connections", "github", "tokens"}
+}
+
+// Lock returns p with the locked fields forced to the Desk profile's values
+// for the folder at path. Every other field is p's own.
+func Lock(p config.AgentConfig, path string) config.AgentConfig {
+	p.Runtime = config.RuntimeBox
+	p.BoxOnly = true
+	p.DefaultCwd = path
+	p.CloneOf = ""
+	p.AWS = nil
+	p.AWSConnections = nil
+	p.GitHub = nil
+	p.Tokens = nil
+	return p
+}
+
+// LockedDiffers reports whether a and b differ in a locked field. Only those
+// fields are compared, and an empty list is the same as none.
+func LockedDiffers(a, b config.AgentConfig) bool {
+	if a.Runtime != b.Runtime || a.BoxOnly != b.BoxOnly || a.DefaultCwd != b.DefaultCwd || a.CloneOf != b.CloneOf {
+		return true
+	}
+	if !reflect.DeepEqual(a.AWS, b.AWS) || !reflect.DeepEqual(a.GitHub, b.GitHub) {
+		return true
+	}
+	return !slices.Equal(a.AWSConnections, b.AWSConnections) || !slices.Equal(a.Tokens, b.Tokens)
+}
+
+// ProfileName is the name of the Desk profile, as set by SetProfileName ("" =
+// not set, as in a Desk that has no profile because Claude is not configured).
+func (d *Desk) ProfileName() string {
+	d.nmu.Lock()
+	defer d.nmu.Unlock()
+	return d.profileName
+}
+
+// SetProfileName keeps the Desk profile's name in memory. It writes nothing:
+// boot never writes desk.json. Create and Repair copy the name into it, and
+// RecordProfileName writes it on its own.
+func (d *Desk) SetProfileName(name string) {
+	d.nmu.Lock()
+	d.profileName = name
+	d.nmu.Unlock()
+}
+
+// RecordProfileName writes the profile's name into desk.json, keeping its other
+// fields and making the file when it is absent. It is for an explicit user
+// action (the first save of the Desk profile's override), never for boot. With
+// no name set, or when desk.json already holds it, it writes nothing. A file it
+// cannot read is an error and is left as it is.
+func (d *Desk) RecordProfileName() error {
+	unlock, err := d.lock()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	name := d.ProfileName()
+	if name == "" {
+		return nil
+	}
+	f, _, err := Load(d.opts.DataDir)
+	if err != nil {
+		return err
+	}
+	if f.ProfileName == name {
+		return nil
+	}
+	f.ProfileName = name
+	return Save(d.opts.DataDir, f)
+}
