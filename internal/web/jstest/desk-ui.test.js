@@ -185,7 +185,7 @@ test("the setting lists every profile, Desk first, on the effective value", () =
 test("a deleted one-click profile shows the gap", () => {
   const m = d.dkOneClickModel({ desk: deskState({ one_click_profile: "gone" }), profiles: [deskProfile(), notes()] });
   assert.strictEqual(m.value, "gone");
-  assert.deepStrictEqual(m.options[m.options.length - 1], { value: "gone", label: "gone (deleted)" });
+  assert.deepStrictEqual(m.options[m.options.length - 1], { value: "gone", label: "gone (deleted)", disabled: true });
   assert.strictEqual(m.gap, "One-click profile gone no longer exists; choose one in Settings › Profiles");
 });
 
@@ -291,6 +291,108 @@ test("the phone form: Desk's locked controls render disabled, the others stay li
   assert.ok(d.dkPhoneLockIds(deskProfile()).includes("pf-runtime-col"));
   assert.ok(d.dkPhoneLockIds(deskProfile()).includes("pf-cwd-col"));
   assert.deepStrictEqual(d.dkPhoneLockIds(notes()), []);
+});
+
+test("the row shows a deleted one-click profile as a disabled option", () => {
+  const document = fakeDoc();
+  const row = d.dkOneClickRow(document, d.dkOneClickModel({ desk: deskState({ one_click_profile: "gone" }), profiles: [deskProfile()] }), () => Promise.resolve());
+  const opts = all(row).filter((n) => n.tag === "option");
+  assert.deepStrictEqual(opts.map((o) => [o.value, o.disabled]), [["desk", false], ["gone", true]]);
+  assert.strictEqual(all(row).find((n) => n.className === "desk-oneclick-gap").hidden, false);
+});
+
+test("Reset with nothing stored is information, any other refusal an error", () => {
+  assert.deepStrictEqual(d.dkResetOutcome({ status: 409, code: "desk_builtin", message: "x" }), { info: true, text: "Desk has no changes to reset." });
+  assert.deepStrictEqual(d.dkResetOutcome({ status: 409, code: "profile_changed", message: "changed elsewhere" }), { info: false, text: "Reset failed: changed elsewhere" });
+});
+
+// --- deskClick and the notice, with the page stubbed -----------------------------------------------------------------------------
+// desk.js's page part runs in a vm context whose globals are stubs that record what was asked: the plan's input, the spawn, the
+// dialog. oneClickPlan is a stub too, so each test says what the plan answers.
+function clickPage({ desk, oneClick = "desk", plan, apiFail } = {}) {
+  const log = { plans: [], spawns: [], dialogs: [], toasts: [], posts: [], notices: [] };
+  let deskNow = Object.assign(deskState({ one_click_profile: oneClick }), desk);
+  const el = () => ({ textContent: "", value: "", hidden: false, disabled: false, focus() {}, open: false, showModal() { this.open = true; } });
+  const els = {};
+  const document = { getElementById: (id) => (els[id] = els[id] || el()) };
+  const ctx = vm.createContext({
+    console, document, globalThis: undefined,
+    profiles: [deskProfile(), Object.assign(notes(), { name: "aws-ops", aws_connections: ["prod"] })],
+    metaLoaded: true, boxRuntime: "runc", boxUnavailableReason: "", boxDaemonReason: "", boxNextStep: "", storeState: null,
+    api: async (url, opts) => {
+      if (opts && opts.method === "POST") {
+        log.posts.push(url);
+        deskNow = Object.assign({}, deskNow, { state: "ours" });
+        return deskNow;
+      }
+      if (url === "/api/desk") {
+        if (apiFail) { const e = new Error("bad gateway"); e.status = 502; throw e; }
+        return deskNow;
+      }
+      if (url.startsWith("/api/workspace/check")) return { root: "/home/u", git_repo: "" };
+      throw new Error("unexpected " + url);
+    },
+    loadProfiles: async () => true, refreshBoxMeta: async () => {},
+    oneClickPlan: (input) => { log.plans.push(input); return plan(input); },
+    spawnPayload: (f) => ({ agent: f.agent, cwd: f.cwd }),
+    spawnSession: async (req) => { log.spawns.push(req); return { id: "s1" }; },
+    openSpawnDialog: async (agent, prefill) => { log.dialogs.push(agent || ""); },
+    showToast: (t, o) => log.toasts.push([t, !!(o && o.error)]),
+    spawnStoreLocked: () => false, setDialogError: () => {}, closeDialog: () => {},
+    toastFailText: () => ({ text: "", detail: "" }),
+  });
+  ctx.globalThis = ctx;
+  new vm.Script(read("desk.js"), { filename: "desk.js" }).runInContext(ctx);
+  // the notice the first click opened, as dkOpenNotice records it
+  ctx.setNotice = (kind) => vm.runInContext("dkNotice = { kind: " + JSON.stringify(kind) + " }", ctx);
+  ctx.setOneClick = (name) => { deskNow = Object.assign({}, deskNow, { one_click_profile: name }); };
+  return { ctx, log, els };
+}
+const prefillOf = (input) => ({ agent: input.profile ? input.profile.name : "", cwd: DESK, runtime: "box", clone: false, options: {} });
+
+test("deskClick spawns only on a spawn plan", async () => {
+  for (const [action, spawned, dialogs] of [["spawn", 1, 0], ["dialog", 0, 1], ["refuse", 0, 0]]) {
+    const { ctx, log } = clickPage({ plan: (i) => ({ action, reason: "why", prefill: prefillOf(i) }) });
+    await ctx.deskClick();
+    assert.strictEqual(log.spawns.length, spawned, action);
+    assert.strictEqual(log.dialogs.length, dialogs, action);
+    assert.strictEqual(log.plans[0].profileName, "desk", action);
+  }
+  const { ctx, log } = clickPage({ plan: (i) => ({ action: "create", prefill: prefillOf(i) }) });
+  await ctx.deskClick();
+  assert.strictEqual(log.spawns.length, 0, "create opens the notice, it does not spawn");
+});
+
+test("after Create and start, the plan is Desk's even when one click names another profile", async () => {
+  // The New session dialog's desk_not_ready opened the notice while one click is set to aws-ops (a profile with credentials).
+  const { ctx, log } = clickPage({ oneClick: "aws-ops", desk: { state: "absent" }, plan: (i) => ({ action: "spawn", prefill: prefillOf(i) }) });
+  for (const kind of ["create", "repair"]) {
+    log.plans.length = 0;
+    log.spawns.length = 0;
+    ctx.setNotice(kind);
+    await ctx.dkNoticeGo();
+    assert.deepStrictEqual(log.plans.map((p) => p.profileName), ["desk"], kind);
+    assert.strictEqual(log.plans[0].profile.name, "desk", kind);
+    assert.deepStrictEqual(log.spawns.map((r) => r.agent), ["desk"], kind);
+  }
+  // the not-ours path ("choose another folder") too
+  log.plans.length = 0;
+  ctx.setNotice("foreign");
+  ctx.document.getElementById("desk-path").value = "/home/u/other";
+  await ctx.dkNoticeGo();
+  assert.deepStrictEqual(log.posts.slice(-1), ["/api/desk/create"]);
+  assert.deepStrictEqual(log.plans.map((p) => p.profileName), ["desk"]);
+  // a plain click still plans the one-click profile
+  log.plans.length = 0;
+  await ctx.deskClick();
+  assert.deepStrictEqual(log.plans.map((p) => p.profileName), ["aws-ops"]);
+});
+
+test("a click whose GET /api/desk fails says so and plans nothing", async () => {
+  const { ctx, log } = clickPage({ apiFail: true, plan: () => ({ action: "spawn" }) });
+  await ctx.deskClick();
+  assert.strictEqual(log.plans.length, 0);
+  assert.deepStrictEqual(log.toasts, [["Could not read Desk: bad gateway. Try again.", true]]);
 });
 
 test("Desk's profile offers Reset, not Delete", () => {

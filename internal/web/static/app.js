@@ -7679,6 +7679,7 @@ $("spawn").addEventListener("submit", async (ev) => {
     if (dkSpawnErrKind(e) === "notice") {
       // Desk is not CuliBox's yet (#397): its create, not-ours or repair notice, never a start in a folder it has not made.
       closeSpawn();
+      spawnPromptDraft = draft; // reopening New session restores the typed first message
       await dkRefresh();
       const kind = dkNoticeKind(dkDesk);
       if (kind) dkOpenNotice(kind);

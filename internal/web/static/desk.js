@@ -157,6 +157,11 @@ function dkSpawnErrKind(e) {
   return "toast";
 }
 
+// dkReadFailText: the toast of a click whose GET /api/desk failed.
+function dkReadFailText(e) {
+  return "Could not read Desk: " + ((e && e.message) || "no answer") + ". Try again.";
+}
+
 // dkRestartNamed: a restart refusal whose message the restart toast shows as it is.
 function dkRestartNamed(status, code) {
   return (status === 409 && code === "desk_not_ready") || (status === 500 && code === "desk_guides");
@@ -175,7 +180,7 @@ function dkOneClickModel(o) {
   const value = dkText(desk.one_click_profile) || deskName;
   let gap = "";
   if (value && !names.includes(value)) {
-    options.push({ value, label: value + " (deleted)" });
+    options.push({ value, label: value + " (deleted)", disabled: true });
     gap = dkGone(value);
   }
   return { options, value, gap, deskName };
@@ -212,6 +217,7 @@ function dkOneClickRow(doc, m, onPick) {
     opt.value = o.value;
     opt.textContent = o.label;
     if (o.value === m.value) opt.selected = true;
+    if (o.disabled === true) opt.disabled = true; // shown so the gap is visible, never picked again
     sel.appendChild(opt);
   }
   sel.value = m.value;
@@ -274,10 +280,11 @@ function dkProfileRemove(view) {
   return view && view.desk === true ? { label: "Reset to default…", reset: true } : { label: "Delete…", reset: false };
 }
 
-// dkResetText: the message a Reset shows for a refusal. desk_builtin is a Desk with no stored changes: nothing to drop.
-function dkResetText(e) {
-  if (e && e.status === 409 && e.code === "desk_builtin") return "Desk has no changes to reset.";
-  return "Reset failed: " + ((e && e.message) || "unknown error");
+// dkResetOutcome: what a refused Reset says. desk_builtin is a Desk with no stored changes: nothing to drop, which is information
+// (a plain toast), not an error.
+function dkResetOutcome(e) {
+  if (e && e.status === 409 && e.code === "desk_builtin") return { info: true, text: "Desk has no changes to reset." };
+  return { info: false, text: "Reset failed: " + ((e && e.message) || "unknown error") };
 }
 
 // ---- the page (browser only) ------------------------------------------------------------------------------------------------------
@@ -293,13 +300,16 @@ function dkResetAsk(name) {
 }
 
 // dkResetProfile: drop Desk's stored override (DELETE on the profile, which the server answers 409 desk_builtin when there is none).
-// Resolves to "" when done, else the line to show.
+// Resolves to null when not confirmed, "" when done or there was nothing to drop (said in a toast), else the error line to show.
 async function dkResetProfile(name, doc) {
   if (!(await dkResetAsk(name))) return null;
   try {
     await api(deletePath(name, doc), { method: "DELETE" });
   } catch (e) {
-    return dkResetText(e);
+    const out = dkResetOutcome(e);
+    if (!out.info) return out.text;
+    showToast(out.text);
+    return "";
   }
   await loadProfiles(false);
   return "";
@@ -324,15 +334,21 @@ function dkWelcome() {
   return dkWelcomeModel(dkModelNow(), dkDesk);
 }
 
-// dkRefresh: GET /api/desk, then every Desk surface repaints. A server without Desk answers 404: no button.
-async function dkRefresh() {
+// dkRefresh: GET /api/desk, then every Desk surface repaints. A server without Desk answers 404: no button. Resolves false when
+// Desk could not be read (the page keeps what it had); o.loud: a click is waiting on it, so the failure is said in a toast.
+async function dkRefresh(o) {
+  let ok = true;
   try {
     dkDesk = await api("/api/desk");
   } catch (e) {
     if (e && e.status === 404) dkDesk = null;
+    else {
+      ok = false;
+      if (o && o.loud) showToast(dkReadFailText(e), { error: true });
+    }
   }
   dkPaint();
-  return dkDesk;
+  return ok;
 }
 
 // dkPaintButton: one button from the model. A disabled Desk keeps its reason hoverable (aria-disabled, the click explains).
@@ -406,16 +422,19 @@ function dkStoreLocked() {
 }
 
 // deskClick: every Desk button. Reads Desk, the profiles and the box fields fresh, asks oneClickPlan, and does what it says.
-async function deskClick() {
+// want: the profile to start instead of the one-click one. The notice passes Desk's own: it promised a boxed session at Desk with no
+// credentials, so after a create or a repair the start is Desk's whatever one click is set to.
+async function deskClick(want) {
   if (dkClickBusy) return;
   dkClickBusy = true;
   try {
-    await Promise.all([dkRefresh(), loadProfiles(false), refreshBoxMeta()]);
+    const [ok] = await Promise.all([dkRefresh({ loud: true }), loadProfiles(false), refreshBoxMeta()]);
+    if (!ok) return;
     const desk = dkDesk;
     const m = dkModelNow();
     if (!desk || !m.shown) return;
     if (m.disabled) { showToast(m.title, { error: true }); return; }
-    const name = m.name;
+    const name = dkText(want) || m.name;
     const profile = profiles.find((p) => p.name === name) || null;
     const isDesk = !!profile && profile.desk === true;
     const folder = profile ? (isDesk ? dkText(desk.path) : dkText(profile.default_cwd)) : "";
@@ -532,7 +551,8 @@ async function dkNoticeGo() {
     dkNotice = null;
     if (typeof loadWorkspaceRoots === "function") loadWorkspaceRoots();
     dkPaint();
-    await deskClick();
+    // Desk's own profile, never the one-click one: the notice promised a boxed session at Desk with no credentials.
+    await deskClick(dkText(dkDesk && dkDesk.profile));
   } catch (e) {
     setDialogError("desk-modal", e.message || "Could not change Desk.");
   } finally {
@@ -574,6 +594,6 @@ function dkInit() {
 if (typeof module !== "undefined" && module.exports) {
   module.exports = {
     DK_LOCKED_NOTE, dkButtonModel, dkStartLabel, dkWelcomeModel, dkRoute, dkNoticeKind, dkNoticeModel, dkSpawnErrKind, dkRestartNamed,
-    dkOneClickModel, dkOneClickBody, dkPutOneClick, dkOneClickRow, dkLockModel, dkBlockLocked, dkPhoneLockIds, dkPhoneLock, dkProfileRemove, dkResetText,
+    dkOneClickModel, dkOneClickBody, dkPutOneClick, dkOneClickRow, dkLockModel, dkBlockLocked, dkPhoneLockIds, dkPhoneLock, dkProfileRemove, dkResetOutcome, dkReadFailText,
   };
 }
