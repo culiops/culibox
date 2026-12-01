@@ -426,6 +426,39 @@ func TestDeskRepairRefusesAFolderNeverRecorded(t *testing.T) {
 	if w.Code != 409 || decodeMap(t, w)["code"] != "desk_foreign" {
 		t.Fatalf("%d %s", w.Code, w.Body)
 	}
+	if a := f.rec.actions(); len(a) != 0 {
+		t.Fatalf("a refused repair audited: %v", a)
+	}
+	// Nothing there at all: refused, and not audited either.
+	g := newDeskFix(t)
+	w = g.post(g.srv.handleDeskRepair, "POST", "/api/desk/repair", "")
+	if w.Code != 409 || len(g.rec.actions()) != 0 {
+		t.Fatalf("absent: %d %s %v", w.Code, w.Body, g.rec.actions())
+	}
+}
+
+func TestDeskCreateExplicitPathIsCheckedBeforeTheVMAndTheAudit(t *testing.T) {
+	f := newDeskFix(t)
+	vm := &deskVM{needs: true, boxes: []string{"ab-box-1"}}
+	f.srv.DeskVM = vm
+	other := filepath.Join(f.home, "other")
+	if err := os.MkdirAll(other, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(other, "y"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	w := f.create(`{"path":"` + other + `"}`)
+	if w.Code != 409 || decodeMap(t, w)["code"] != "desk_foreign" {
+		t.Fatalf("foreign explicit path with a busy VM: %d %s", w.Code, w.Body)
+	}
+	w = f.create(`{"path":"relative/desk"}`)
+	if w.Code != 409 || decodeMap(t, w)["code"] != "desk_invalid" {
+		t.Fatalf("relative explicit path: %d %s", w.Code, w.Body)
+	}
+	if len(vm.calls) != 0 || len(f.rec.actions()) != 0 || len(f.roots.adds) != 0 {
+		t.Fatalf("a refused path reached the VM, audit or roots: %v %v %v", vm.calls, f.rec.actions(), f.roots.adds)
+	}
 }
 
 func TestDeskOneClick(t *testing.T) {
@@ -469,25 +502,55 @@ func TestDeskOneClick(t *testing.T) {
 
 func TestDeskConcurrentCreates(t *testing.T) {
 	f := newDeskFix(t)
-	var wg sync.WaitGroup
-	codes := make([]int, 6)
-	for i := range codes {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			codes[i] = f.create("").Code
-		}()
-	}
-	wg.Wait()
-	for i, c := range codes {
-		if c != 200 {
-			t.Errorf("create %d = %d", i, c)
+	run := func(n int) {
+		var wg sync.WaitGroup
+		codes := make([]int, n)
+		for i := range codes {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				codes[i] = f.create("").Code
+			}()
+		}
+		wg.Wait()
+		for i, c := range codes {
+			if c != 200 {
+				t.Errorf("create %d = %d", i, c)
+			}
 		}
 	}
+	run(6)
 	if f.d.State().Kind != desk.Ours {
 		t.Fatal("not ours")
 	}
-	// Roots.Add is idempotent: every call but the first was "already covered", none failed.
+	// Roots.Add is idempotent: every call names Desk's folder, the second and
+	// later ones were "already covered", and none of them failed a create.
+	if len(f.roots.adds) != 6 {
+		t.Fatalf("Roots.Add calls = %v", f.roots.adds)
+	}
+	for _, p := range f.roots.adds {
+		if p != f.path() {
+			t.Fatalf("Roots.Add got %q", p)
+		}
+	}
+	if len(f.roots.seen) != 1 {
+		t.Fatalf("roots seen = %v", f.roots.seen)
+	}
+	// Racing creates may each audit before the first has made Desk; every row is a create.
+	first := f.rec.actions()
+	if len(first) < 1 || len(first) > 6 {
+		t.Fatalf("audit rows = %v", first)
+	}
+	for _, a := range first {
+		if a != "desk.create" {
+			t.Fatalf("audit = %v", first)
+		}
+	}
+	// Desk is Ours now: further creates change nothing and write no row.
+	run(6)
+	if got := f.rec.actions(); len(got) != len(first) {
+		t.Fatalf("creates of an Ours Desk audited again: %v -> %v", first, got)
+	}
 }
 
 // After a create at a path other than the default, the launcher sees the new

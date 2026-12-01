@@ -17,6 +17,8 @@ import (
 // DeskService is Desk, as the routes use it. *desk.Desk satisfies it.
 type DeskService interface {
 	State() desk.State
+	// Inspect looks at any path without a lock or a write (see desk.Desk.Inspect).
+	Inspect(path string) desk.State
 	Create(path string) (desk.State, error)
 	Repair() (desk.State, error)
 	// OneClick is the stored one-click profile ("" = Desk's own); SetOneClick
@@ -187,13 +189,15 @@ func (s *Server) handleDeskCreate(w http.ResponseWriter, r *http.Request) {
 	if !decodeDeskBody(w, r, &req) {
 		return
 	}
-	st := s.Desk.State()
-	if req.Path == "" && writeDeskState(w, st) {
-		return
+	target := req.Path
+	if target == "" {
+		target = s.Desk.State().Path
 	}
-	target := st.Path
-	if req.Path != "" {
-		target = req.Path
+	// The first check, for the default and an explicit folder alike: refuse a
+	// foreign or unusable one before the VM is asked or an audit row is written.
+	st := s.Desk.Inspect(target)
+	if writeDeskState(w, st) {
+		return
 	}
 	needsShare := false
 	if s.DeskVM != nil {
@@ -207,7 +211,7 @@ func (s *Server) handleDeskCreate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if req.Path != "" || st.Kind != desk.Ours {
+	if st.Kind != desk.Ours {
 		if err := s.deskAudit("desk.create", target, ""); err != nil {
 			log.Printf("desk: audit: %v", err)
 			writeErr(w, http.StatusServiceUnavailable, deskAuditFailedMsg)
@@ -278,7 +282,7 @@ func (s *Server) handleDeskRepair(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	st := s.Desk.State()
-	if st.Kind != desk.Ours {
+	if st.Kind == desk.Invalid {
 		if err := s.deskAudit("desk.repair", st.Path, ""); err != nil {
 			log.Printf("desk: audit: %v", err)
 			writeErr(w, http.StatusServiceUnavailable, deskAuditFailedMsg)

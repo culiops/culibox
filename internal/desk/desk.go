@@ -140,6 +140,16 @@ func (d *Desk) State() State {
 	return in.state()
 }
 
+// Inspect is State for any path: it runs the path checks and looks at the
+// folder, takes no lock and writes nothing. A relative or otherwise unusable
+// path is Invalid with the reason; a folder that is not Desk's is Foreign. The
+// create route uses it to refuse before it audits or touches the VM.
+func (d *Desk) Inspect(path string) State {
+	in := d.inspect(path)
+	defer in.close()
+	return in.state()
+}
+
 // lockName is the cross-process lock, in the data dir. Create and Repair hold
 // it from the first look to the last write, so a second process waits and then
 // simply finds Desk Ours (or refused), never half made.

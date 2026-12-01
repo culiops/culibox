@@ -75,35 +75,42 @@ func boxStatusVM(ctx context.Context, l *boxLayer, w io.Writer) int {
 // liveBoxes reads the box VM's running boxes: an idle box counts, since its
 // session ends with the VM. Fail closed: a VM whose state cannot be read, or
 // whose boxes cannot be listed, is an error, never "no boxes". vmRunning is
-// false when colima reports the VM not running (that reading also covers other
+// false when colima reports the VM not running; that reading also covers other
 // non-zero exits of `colima status`, so a caller must not act on the VM on that
-// reading alone); it is true when listing failed.
-func liveBoxes(ctx context.Context, l *boxLayer) (vmRunning bool, running []box.BoxInfo, err error) {
+// reading alone: stopped says colima itself confirmed the VM is stopped
+// (boxvm.Status.Stopped). vmRunning is true when listing failed.
+func liveBoxes(ctx context.Context, l *boxLayer) (vmRunning, stopped bool, running []box.BoxInfo, err error) {
 	st, err := l.vm.Status(ctx)
 	if err != nil {
-		return false, nil, fmt.Errorf("cannot read the box VM's state (%v)", err)
+		return false, false, nil, fmt.Errorf("cannot read the box VM's state (%v)", err)
 	}
 	if !st.Running {
-		return false, nil, nil
+		return false, st.Stopped, nil, nil
 	}
 	bs, err := l.cli.ListBoxes(ctx, box.LabelInstance)
 	if err != nil {
-		return true, nil, fmt.Errorf("listing boxes failed (%v)", err)
+		return true, false, nil, fmt.Errorf("listing boxes failed (%v)", err)
 	}
 	for _, b := range bs {
 		if b.State == "running" {
 			running = append(running, b)
 		}
 	}
-	return true, running, nil
+	return true, false, running, nil
 }
 
-// liveBoxNames names the boxes a VM restart would end, as noLiveBoxes would
-// refuse on them (same reading, same fail-closed errors).
+// liveBoxNames names the boxes a VM restart would end. Unlike noLiveBoxes, which
+// leaves the "not running" reading to its callers, it is the whole answer, so it
+// is stricter: a VM that is not running and not confirmed stopped (colima exited
+// non-zero without saying "not running", or its socket still answers) is an
+// error, because a box may still run. Errors mean "cannot be ruled out".
 func liveBoxNames(ctx context.Context, l *boxLayer) ([]string, error) {
-	_, running, err := liveBoxes(ctx, l)
+	vmRunning, stopped, running, err := liveBoxes(ctx, l)
 	if err != nil {
 		return nil, err
+	}
+	if !vmRunning && !stopped {
+		return nil, errors.New("the box VM's state is unclear (colima did not say it is stopped)")
 	}
 	names := make([]string, 0, len(running))
 	for _, b := range running {
@@ -117,7 +124,7 @@ func liveBoxNames(ctx context.Context, l *boxLayer) ([]string, error) {
 // ends too. Fail closed (see liveBoxes). vmRunning is false when colima reports
 // the VM not running; a caller must not act on the VM on that reading alone.
 func noLiveBoxes(ctx context.Context, l *boxLayer, w io.Writer) (vmRunning, ok bool) {
-	vmRunning, running, err := liveBoxes(ctx, l)
+	vmRunning, _, running, err := liveBoxes(ctx, l)
 	if err != nil {
 		fmt.Fprintf(w, "refusing: %v, so running boxes cannot be ruled out. Use -force.\n", err)
 		return vmRunning, false

@@ -54,6 +54,23 @@ func TestDeskVMLiveBoxesMatchesNoLiveBoxes(t *testing.T) {
 	}
 }
 
+// A non-zero `colima status` that does not say "not running" is not "stopped":
+// a running VM whose lima instance cannot be read looks the same. LiveBoxes
+// refuses (error), as every other VM-restarting caller does without -force;
+// noLiveBoxes keeps its reading (vmRunning false, ok true) for its callers.
+func TestDeskVMLiveBoxesRefusesAnAmbiguousVMState(t *testing.T) {
+	l, fc, d := darwinLayer(t, false)
+	fc.statusFails = "FATA[0000] error retrieving instance: lima instance unreadable"
+	d.set(t, "ps", "ab-box-1\trunning\t/Users/a/p\t2026-10-15 10:00:00 +0000 UTC\n")
+	names, err := newDeskVM(l, nil).LiveBoxes(context.Background())
+	if err == nil || names != nil || !strings.Contains(err.Error(), "unclear") {
+		t.Fatalf("LiveBoxes = %v, %v; want an error", names, err)
+	}
+	if running, ok := noLiveBoxes(context.Background(), l, io.Discard); running || !ok {
+		t.Fatalf("noLiveBoxes changed: running=%v ok=%v", running, ok)
+	}
+}
+
 func TestDeskVMLiveBoxesFailsClosedWhenTheVMStateCannotBeRead(t *testing.T) {
 	l, fc, _ := darwinLayer(t, false)
 	fc.garbled = true

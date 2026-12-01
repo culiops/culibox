@@ -657,3 +657,38 @@ func TestRecorded(t *testing.T) {
 		t.Fatal("an unreadable desk.json must count as recorded")
 	}
 }
+
+func TestInspectLooksAtAnyPathWithoutWriting(t *testing.T) {
+	f := newFixture(t, true)
+	if st := f.d.Inspect(f.desk()); st.Kind != Absent || st.Path != f.desk() {
+		t.Fatalf("absent: %+v", st)
+	}
+	if st := f.d.Inspect("relative/desk"); st.Kind != Invalid || st.Reason == "" {
+		t.Fatalf("relative: %+v", st)
+	}
+	other := filepath.Join(f.home, "other")
+	if err := os.MkdirAll(other, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(other, "x"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if st := f.d.Inspect(other); st.Kind != Foreign {
+		t.Fatalf("foreign: %+v", st)
+	}
+	if _, err := os.Stat(filepath.Join(f.data, FileName)); !os.IsNotExist(err) {
+		t.Fatal("Inspect wrote desk.json")
+	}
+	if _, err := os.Stat(filepath.Join(f.data, lockName)); !os.IsNotExist(err) {
+		t.Fatal("Inspect took the lock file")
+	}
+	// It does not wait for a Create that holds the lock.
+	unlock, err := f.d.lock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+	if st := f.d.Inspect(f.desk()); st.Kind != Absent {
+		t.Fatalf("under lock: %+v", st)
+	}
+}
