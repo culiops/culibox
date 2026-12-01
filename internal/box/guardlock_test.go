@@ -1263,3 +1263,47 @@ func TestGuardLocksRefusalQuotesTheUnlockLine(t *testing.T) {
 		t.Fatalf("want %s in %v", want, err)
 	}
 }
+
+// A read-only single-file bind the caller adds at the top of an in-place
+// workspace (Desk's marker, #397) holds for one spelling only on a Mac, as the
+// guard files' do, so it is locked with them. A folder, a file deeper in the
+// workspace and a file outside it are not.
+func TestGuardLocksExtraTopLevelFile(t *testing.T) {
+	m, _, ff := lockMgr(t)
+	ws := lockWS(t)
+	mk := filepath.Join(ws, ".culibox-desk")
+	writeFile(t, mk, "{}")
+	g := filepath.Join(ws, "guides")
+	mkdirs(t, g)
+	deep := filepath.Join(ws, "notes", "keep.md")
+	writeFile(t, deep, "x")
+	out := filepath.Join(realTemp(t), "ctx.txt")
+	writeFile(t, out, "x")
+	idOf := func(p string) *FileID {
+		fi, err := os.Lstat(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return fileInfoID(fi)
+	}
+	var extra []Mount
+	for _, p := range []string{g, mk, deep, out} {
+		extra = append(extra, Mount{Host: p, Box: p, ID: idOf(p), CheckID: true})
+	}
+	_, _, name, err := m.Wrap(context.Background(), ws, "s1", BoxKey{}, []string{"claude"}, nil, extra)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{".culibox-desk", ".git", ".mcp.json", "CLAUDE.md"}
+	if got := m.LockedFiles(name); !slices.Equal(got, want) {
+		t.Fatalf("LockedFiles = %v, want %v", got, want)
+	}
+	if !ff.flagged(t, mk) {
+		t.Fatal("the marker must carry the flag while the box runs")
+	}
+	for _, p := range []string{g, deep, out} {
+		if ff.flagged(t, p) {
+			t.Fatalf("%s must not be locked", p)
+		}
+	}
+}

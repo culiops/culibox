@@ -119,6 +119,49 @@ func inPlaceGuardsAt(wsp workspace) ([]Mount, []guardFile, error) {
 	return out, files, nil
 }
 
+// extraGuardFiles adds to files each caller's read-only self-bind (Host == Box)
+// of a regular file directly in the in-place workspace ws, such as Desk's marker
+// (#397). Its bind covers one spelling of the name on a case-insensitive Mac
+// volume, as a guard file's does, so it takes the same macOS lock. A name
+// already in files, a missing name and anything but a regular file are left out
+// (folder binds hold under every spelling; the mount's own identity check words
+// a missing or replaced file). The Lstat is taken through ws, as the guards' are.
+func extraGuardFiles(ws string, extraRO []Mount, files []guardFile) ([]guardFile, error) {
+	var root *os.Root
+	defer func() {
+		if root != nil {
+			root.Close()
+		}
+	}()
+	for _, mt := range extraRO {
+		if mt.Host != mt.Box || filepath.Dir(mt.Box) != ws {
+			continue
+		}
+		name := filepath.Base(mt.Box)
+		if slices.ContainsFunc(files, func(f guardFile) bool { return f.Name == name }) {
+			continue
+		}
+		if root == nil {
+			r, err := os.OpenRoot(ws)
+			if err != nil {
+				return nil, refuseInPlace("%s cannot be opened to derive its read-only guards (%v). %s", ws, err, inPlaceTrustedHost)
+			}
+			root = r
+		}
+		fi, err := root.Lstat(name)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, uncheckable(ws, name, err)
+		}
+		if fi.Mode().IsRegular() {
+			files = append(files, guardFile{name, fi})
+		}
+	}
+	return files, nil
+}
+
 // inPlaceDerive derives the guards, appending each guarded single file to files.
 func inPlaceDerive(wsp workspace, files *[]guardFile) ([]Mount, error) {
 	ws := wsp.Path

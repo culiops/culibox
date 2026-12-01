@@ -1328,6 +1328,9 @@ func (m *Manager) Wrap(ctx context.Context, cwd, sessionID string, key BoxKey, a
 		if err != nil {
 			return nil, nil, "", err
 		}
+		if files, err = extraGuardFiles(ws.Path, extraRO, files); err != nil {
+			return nil, nil, "", err
+		}
 		extraRO = append(slices.Clip(extraRO), m.vmView(guard)...)
 		if m.locks != nil {
 			lk = &lockReq{ws: ws.Path, files: files, session: sessionID}
