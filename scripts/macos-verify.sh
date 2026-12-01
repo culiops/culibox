@@ -287,11 +287,17 @@ fi
 # package go test killed for running too long is run once more, alone, logged to
 # test-<arch>-retry.log. Only the kill counts: a test binary's own "test timed out"
 # panic means Go had started, so it is a real hang and is not retried. More than
-# MAX_RETRIES kills are not retried at all (each costs up to 11 minutes). The arch
+# MAX_RETRIES kills are not retried at all (each costs up to 31 minutes). The arch
 # passes after retries only when go test exited 1 (test failures, not a crash), every
 # package `go list ./...` names has a result line, nothing but the killed packages
 # failed, and every retry passed. The summary names each retried package and its
 # result either way.
+#
+# Each package gets TEST_TIMEOUT, not go test's default 10 minutes: under Rosetta
+# internal/clone took about 12 minutes on a rented M2 (v0.52.1, 2026-12-01; 387 s
+# natively), so the default failed a good build with the binary's own timeout panic,
+# which is not retried. A hang before Go starts now costs TEST_TIMEOUT + 1 minute.
+TEST_TIMEOUT=30m
 MAX_RETRIES=5
 T_PASS=
 T_SUMMARY=
@@ -350,7 +356,7 @@ run_tests() {
   fi
   echo "go test ./... ($arch, $T_ENV${par:+, $par})"
   # $par unquoted on purpose: empty, or the two words -p 1.
-  if go_cmd test $par -count=1 -v ./... >"$log" 2>&1; then
+  if go_cmd test $par -timeout "$TEST_TIMEOUT" -count=1 -v ./... >"$log" 2>&1; then
     T_PASS=true
   else
     rc=$?
@@ -366,7 +372,7 @@ run_tests() {
         : >"$rlog"
         while IFS= read -r pkg; do
           echo "go test $pkg ($arch): killed for running too long in the full run, running it again alone"
-          if go_cmd test -p 1 -count=1 -v "$pkg" >>"$rlog" 2>&1 </dev/null; then
+          if go_cmd test -p 1 -timeout "$TEST_TIMEOUT" -count=1 -v "$pkg" >>"$rlog" 2>&1 </dev/null; then
             retried="$retried; $pkg timed out and passed when run again alone"
           else
             retried="$retried; $pkg timed out and failed when run again alone"
