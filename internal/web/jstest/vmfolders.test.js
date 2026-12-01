@@ -304,3 +304,25 @@ test("VM folders lock keeps its name", () => {
   assert.deepStrictEqual(["width", "height", "viewBox"].map((k) => lock.getAttribute(k)), ["12", "12", "0 0 24 24"]);
   assert.match(lock.getAttribute("class"), /\bvmf-lock\b/, "the stylesheet's hook stays");
 });
+
+// #368: the failed card's terminal line is the command its sentence names. A disk-shrink start says to recreate, and
+// `box share apply` would fail the same way; any other failure keeps the default line.
+test("failed card: the terminal line and its Copy follow the job's command, else box share apply", () => {
+  const vm = require("node:vm");
+  const { Node } = require("./fakedom.js");
+  const doc = { createElement: (t) => new Node(t), createElementNS: (_ns, t) => new Node(t) };
+  const copied = [];
+  const ctx = vm.createContext({ document: doc, console, copyText: (s) => copied.push(s) });
+  const read = (f) => fs.readFileSync(path.join(__dirname, "..", "static", f), "utf8");
+  for (const f of ["icons.js", "iconmap.js", "svgicon.js", "vmfolders.js"]) new vm.Script(read(f), { filename: f }).runInContext(ctx);
+  ctx.job = { state: "failed", error: "… run `culibox box setup -recreate -force` (…)", detail: "The full error is in the CuliBox log.", command: "culibox box setup -recreate -force" };
+  const shrink = new vm.Script("vmfFailExtras(job)").runInContext(ctx);
+  assert.strictEqual(shrink.querySelector(".vmf-cmd code").textContent, "culibox box setup -recreate -force");
+  shrink.querySelector(".vmf-cmd button").onclick();
+  assert.deepStrictEqual(copied, ["culibox box setup -recreate -force"]);
+  ctx.job = { state: "failed", error: "The VM did not start.", detail: "The full error is in the CuliBox log." };
+  const other = new vm.Script("vmfFailExtras(job)").runInContext(ctx);
+  assert.strictEqual(other.querySelector(".vmf-cmd code").textContent, "culibox box share apply");
+  other.querySelector(".vmf-cmd button").onclick();
+  assert.deepStrictEqual(copied, ["culibox box setup -recreate -force", "culibox box share apply"]);
+});

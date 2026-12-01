@@ -257,6 +257,7 @@ func (s *vmShareSvc) runJob(ctx context.Context, id int) {
 	}
 	s.job.State = "failed"
 	s.job.Error = applyErrorText(failed, err)
+	s.job.Command = applyErrorCommand(err)
 	s.job.Detail = web.VMApplyDetail
 	s.job.Raw = err.Error() // the logf below has it too; the CLI prints it, the browser never gets it
 	s.logf("box VM folders: apply failed at %s: %v", failed, err)
@@ -284,6 +285,17 @@ func applyErrorText(step string, err error) string {
 		return "The VM did not start."
 	}
 	return "A containment check failed."
+}
+
+// applyErrorCommand is the terminal command the failed card offers when the
+// sentence names one other than the card's `culibox box share apply`, else "".
+// A disk-shrink start fails the same way on every apply, so the card offers
+// the recreate its sentence names (#368).
+func applyErrorCommand(err error) string {
+	if errors.Is(err, boxvm.ErrVMDiskShrink) {
+		return "culibox box setup -recreate -force"
+	}
+	return ""
 }
 
 // layerVMControl is the real vmControl: the box layer's VM and the session manager.

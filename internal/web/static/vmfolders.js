@@ -807,9 +807,11 @@ function vmfFailExtras(job) {
   const raw = vmfEl("pre", "vmf-raw mono t-sm", job.detail || job.error || "");
   raw.hidden = true;
   wrap.append(toggle, raw, vmfEl("p", "t-md muted vmf-or", "Or try it from a terminal on this Mac:"));
+  // The server names another command when the error's sentence does (#368: the disk-shrink start says to recreate).
+  const line = job.command || VMA_CLI_TEXT;
   const cmd = vmfEl("div", "vmf-cmd");
-  cmd.appendChild(vmfEl("code", "mono", VMA_CLI_TEXT));
-  const copy = vmfBtn("Copy", "btn btn-ghost btn-sm", () => vmfCopy(VMA_CLI_TEXT, "Command copied"));
+  cmd.appendChild(vmfEl("code", "mono", line));
+  const copy = vmfBtn("Copy", "btn btn-ghost btn-sm", () => vmfCopy(line, "Command copied"));
   copy.setAttribute("aria-label", "Copy the command");
   cmd.appendChild(copy);
   wrap.appendChild(cmd);

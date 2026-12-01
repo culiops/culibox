@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/culiops/culibox/internal/boxvm"
 )
@@ -69,5 +70,38 @@ func TestApplyErrorTextNamesTheColimaFailures(t *testing.T) {
 		if got := applyErrorText(c.step, c.err); got != c.want.Error() {
 			t.Errorf("%s: got %q, want %q", c.step, got, c.want.Error())
 		}
+	}
+}
+
+// The failed card's terminal line is the command its sentence names: the
+// disk-shrink sentence says to recreate, so the card must not offer
+// `box share apply`, which fails the same way (#368). Any other failure keeps
+// the page's own line (Command empty).
+func TestApplyFailedCardOffersTheCommandItsSentenceNames(t *testing.T) {
+	shortenApplyTimeouts(t, 5*time.Second, time.Second)
+	for name, c := range map[string]struct {
+		err      error
+		wantText string
+		wantCmd  string
+	}{
+		"disk shrink": {fmt.Errorf(`colima start: level=fatal msg="raw": %w`, boxvm.ErrVMDiskShrink),
+			boxvm.ErrVMDiskShrink.Error(), "culibox box setup -recreate -force"},
+		"other start failure": {errors.New(`colima start: level=fatal msg="raw"`), "The VM did not start.", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			l, fc, _ := applyLayer(t)
+			fc.startErr = c.err
+			svc := realSvc(t, l)
+			if _, err := svc.Apply(); err != nil {
+				t.Fatal(err)
+			}
+			j := waitJob(t, svc)
+			if j.State != "failed" || j.Error != c.wantText || j.Command != c.wantCmd {
+				t.Fatalf("error %q command %q, want %q %q", j.Error, j.Command, c.wantText, c.wantCmd)
+			}
+			if c.wantCmd != "" && !strings.Contains(j.Error, "`"+c.wantCmd+"`") {
+				t.Fatalf("the sentence %q does not name %q", j.Error, c.wantCmd)
+			}
+		})
 	}
 }
