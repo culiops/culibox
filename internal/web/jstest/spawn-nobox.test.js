@@ -394,8 +394,17 @@ test("next step: every Docker sentence uses it when the server sends one, and to
   assert.strictEqual(old.link, "", "no link without the server's next step (Welcome keeps its own fallback link)");
   for (const absent of [undefined, ""]) assert.strictEqual(spawnBoxGate({ ...NONE, profile: boxProfile, tier: "", boxNextStep: absent }).more, old.more);
   assert.strictEqual(spawnBoxGate({ ...NONE, profile: boxProfile, tier: "", boxNextStep: NEXT, boxInstallUrl: "" }).link, "", "macOS: no link");
-  // a profile that does not need a box: today's quiet consequence, never the next step
-  assert.strictEqual(spawnBoxGate({ ...NONE, profile: plainProfile, tier: "", boxNextStep: NEXT }).more, spawnBoxGate({ ...NONE, profile: plainProfile, tier: "" }).more);
+  // a profile that does not need a box: today's quiet consequence, then the same next step Welcome shows (#385: New session showed
+  // only the reason on a no-colima instance); a profile that names host chose host: exactly as before, no next step; never a changed tone or a block
+  const plainOld = spawnBoxGate({ ...NONE, profile: plainProfile, tier: "" });
+  const plainNext = spawnBoxGate({ ...NONE, profile: plainProfile, tier: "", boxNextStep: NEXT, boxInstallUrl: URL });
+  assert.strictEqual(plainNext.more, plainOld.more + " " + NEXT);
+  assert.deepStrictEqual([plainNext.blocked, plainNext.tone, plainNext.text, plainNext.link], [false, "quiet", "", URL]);
+  const hostNext = spawnBoxGate({ ...NONE, profile: hostProfile, tier: "", boxNextStep: NEXT, boxInstallUrl: URL });
+  const hostOld = spawnBoxGate({ ...NONE, profile: hostProfile, tier: "" });
+  assert.deepStrictEqual([hostNext.more, hostNext.blocked, hostNext.tone, hostNext.text], ["", false, "quiet", ""]);
+  assert.deepStrictEqual({ ...hostNext, link: "" }, { ...hostOld, link: "" }, "a host profile's gate is unchanged by the next step");
+  for (const absent of [undefined, ""]) assert.strictEqual(spawnBoxGate({ ...NONE, profile: plainProfile, tier: "", boxNextStep: absent }).more, plainOld.more);
   // daemon down
   const d = { metaLoaded: true, boxRuntime: "runc", boxDaemonReason: "Docker is not running", profile: boxProfile, tier: "box" };
   assert.strictEqual(spawnBoxGate({ ...d, boxNextStep: DNEXT }).more, DNEXT);

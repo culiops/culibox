@@ -629,17 +629,19 @@ function emptyFirstTokenLine(state) {
 // With a layer whose daemon cannot be used, the reason is the "Boxes can't start" line and there is no link. All empty before meta.
 const EMPTY_DOCKER_INSTALL = "https://docs.docker.com/engine/install/";
 function emptyFirstDocker({ metaLoaded, boxRuntime, reason, daemon, next, installUrl } = {}) {
-  const none = { found: "", why: "", next: "", link: null };
+  const none = { tool: "Docker", found: "", why: "", next: "", link: null };
   if (!metaLoaded) return none;
   const step = typeof next === "string" ? next : "";
   if (!boxRuntime) {
     // The server's link is used only when it is https; anything else is no link (defense in depth).
     const given = typeof installUrl === "string" && /^https:\/\//i.test(installUrl.trim()) ? installUrl.trim() : "";
     const href = step ? given : EMPTY_DOCKER_INSTALL;
-    return { found: " (not found)", why: String(reason || ""), next: step, link: href ? { text: "How to install Docker", href } : null };
+    // macOS finds docker first, so "colima is not installed" means docker is there: the headline names colima, as the lines under it do.
+    const tool = /^colima is not installed$/i.test(String(reason || "").trim()) ? "colima" : "Docker";
+    return { tool, found: " (not found)", why: String(reason || ""), next: step, link: href ? { text: "How to install Docker", href } : null };
   }
-  if (daemon) return { found: " (found)", why: "Boxes can't start right now: " + daemon + ".", next: step, link: null };
-  return { found: " (found)", why: "", next: "", link: null };
+  if (daemon) return { tool: "Docker", found: " (found)", why: "Boxes can't start right now: " + daemon + ".", next: step, link: null };
+  return { tool: "Docker", found: " (found)", why: "", next: "", link: null };
 }
 
 // pushRecentProfile: the recent-profiles list after spawning with `name`.

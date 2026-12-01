@@ -7227,7 +7227,7 @@ function emptyFirstEl(m) {
       step1.append(tok);
     }
   }
-  const step2 = step(2, "Put it in a box", "A container that sees only its workspace. Needs Docker" + dk.found + ".", null);
+  const step2 = step(2, "Put it in a box", "A container that sees only its workspace. Needs " + dk.tool + dk.found + ".", null);
   // Desktop only (the phone never shows this node; the guard keeps it so). Metadata has answered: the server's plain reason (a text
   // node), its next step as it comes (backticks and all) and the install link when there is one. Each only when non-empty.
   if (desktop && (dk.why || dk.next || dk.link)) {

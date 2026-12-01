@@ -108,7 +108,10 @@ function spawnBoxGate(o) {
     const next = typeof x.boxNextStep === "string" ? x.boxNextStep.trim() : "";
     const u = spawnDep("pfvUnavailable", "./profileview.js")(x.boxUnavailableReason, refused, next);
     // A profile that names host says nothing more, as on its page: the reason alone.
-    const more = refused || p.runtime_asked !== "host" ? u.consequence : "";
+    // A refused session's consequence already is the next step. A profile that names no runtime keeps its quiet line and then the same
+    // next step Welcome shows, so the dialog says how to get boxes too (#385). A profile that names host chose host: it stays as it was.
+    const quiet = refused || p.runtime_asked !== "host" ? u.consequence : "";
+    const more = refused || !quiet ? quiet : [quiet, next].filter(Boolean).join(" ");
     // The install link rides only with the server's next step (a macOS server sends none), so without one the gate is today's.
     // Only an https link is ever an href (defense in depth: the value is the server's own constant).
     const url0 = typeof x.boxInstallUrl === "string" ? x.boxInstallUrl.trim() : "";
