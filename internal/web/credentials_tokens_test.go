@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
 	"net/http"
 	"net/http/httptest"
@@ -703,6 +704,26 @@ func TestStoreInitOtherFailureHidesPath(t *testing.T) {
 	a.store.initErr = errors.New("create store dir: /home/x/.agent-box/store: permission denied")
 	code, _, raw := a.call("POST", "/api/store/init", `{"passphrase":"correct horse battery"}`)
 	if code != 500 || strings.Contains(raw, "/home/x") || strings.Contains(raw, "correct horse") {
+		t.Fatalf("%d %s", code, raw)
+	}
+}
+
+// #384 (Mac run 2026-11-30): a serve with no GUI session cannot write the macOS Keychain. The UI said only "could not create the
+// store"; it now says the Keychain refused and where a serve can write it. The keeper returns a typed error (a wrapped sentinel),
+// so the handler matches it with errors.Is, not by text; the error text itself still never reaches the browser.
+func TestStoreInitKeychainRefusedSaysSo(t *testing.T) {
+	a := initStoreRoutes(t, secretstore.Status{Platform: "darwin"})
+	a.store.initErr = fmt.Errorf("save master key: %w", secretstore.ErrKeychainWrite)
+	code, m, raw := a.call("POST", "/api/store/init", ``)
+	want := "The macOS Keychain refused to save the store key, so the store was not created. A CuliBox started from the logged-in Mac session (Terminal there, or the LaunchAgent) can write it: restart it that way and try again."
+	if code != 500 || m["error"] != want || m["code"] != "keychain_write" {
+		t.Fatalf("%d %s", code, raw)
+	}
+	// Text alone is not the signal: a string that merely reads like it keeps today's line.
+	b := initStoreRoutes(t, secretstore.Status{Platform: "darwin"})
+	b.store.initErr = errors.New("save master key: keychain write failed")
+	code, m, raw = b.call("POST", "/api/store/init", ``)
+	if code != 500 || m["error"] != "could not create the store" || m["code"] != nil {
 		t.Fatalf("%d %s", code, raw)
 	}
 }

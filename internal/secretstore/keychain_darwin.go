@@ -47,7 +47,7 @@ func (k *keychainKeeper) Save(identity string, _ time.Duration) error {
 	// status. Read it back before Init writes a recipient nothing can decrypt.
 	got, _, loadErr := k.Load()
 	if runErr != nil || loadErr != nil || got != identity {
-		return errors.New("keychain write failed")
+		return ErrKeychainWrite
 	}
 	return nil
 }
