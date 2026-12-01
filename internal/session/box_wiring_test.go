@@ -45,6 +45,7 @@ type fakeBoxes struct {
 	lastEnv  []string
 	lastArgv []string
 	lastRO   []box.Mount
+	lastCwd  string // cwd the last Wrap was called with
 	releases int
 	adopts   int
 	kills    int
@@ -144,7 +145,7 @@ func (f *fakeBoxes) BoxName(_ string, key box.BoxKey) (string, error) {
 	return f.boxNameLocked(), nil
 }
 
-func (f *fakeBoxes) Wrap(_ context.Context, _ string, _ string, key box.BoxKey, argv, env []string, extraRO []box.Mount) ([]string, []string, string, error) {
+func (f *fakeBoxes) Wrap(_ context.Context, cwd string, _ string, key box.BoxKey, argv, env []string, extraRO []box.Mount) ([]string, []string, string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.wraps++
@@ -153,6 +154,7 @@ func (f *fakeBoxes) Wrap(_ context.Context, _ string, _ string, key box.BoxKey, 
 	f.lastEnv = append([]string(nil), env...)
 	f.lastArgv = append([]string(nil), argv...)
 	f.lastRO = append([]box.Mount(nil), extraRO...)
+	f.lastCwd = cwd
 	f.order.add("wrap")
 	if f.wrapErr != nil {
 		return nil, nil, "", f.wrapErr

@@ -70,6 +70,10 @@ function railItems(sessions, ctx) {
     });
   }
   out.push({ kind: "new", label: "New session", glyph: "+", on: false, alert: false, elevated: false });
+  // Desk (#397): after the +, when desk.js shows its button. The label is the button's title (where it starts, and why it
+  // cannot when no box layer exists), the accessible name and the hover alike.
+  const dk = c.desk;
+  if (dk && dk.shown) out.push({ kind: "desk", label: dk.title || dk.label, title: dk.title || dk.label, on: false, alert: false, elevated: false, disabled: !!dk.disabled, gated: !!dk.gated });
   return out;
 }
 

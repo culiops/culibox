@@ -35,6 +35,7 @@ import (
 	"github.com/culiops/culibox/internal/bundle"
 	"github.com/culiops/culibox/internal/config"
 	"github.com/culiops/culibox/internal/credref"
+	"github.com/culiops/culibox/internal/desk"
 	"github.com/culiops/culibox/internal/procinfo"
 	"github.com/culiops/culibox/internal/rootmove"
 	"github.com/culiops/culibox/internal/session"
@@ -69,6 +70,12 @@ type Input struct {
 	// unit lives when it is absolute.
 	XDGConfig string
 	Commit    string
+	// Version is the stamped release ("" for a dev build): the desk row compares
+	// it with the version that wrote Desk's guides.
+	Version string
+	// ExplicitConfig is true when -config was given: that instance's Desk has the
+	// hashed folder name, not ~/culibox (desk.IsDefaultInstance).
+	ExplicitConfig bool
 	// CredErrors describes what was wrong with the web-defined credentials file
 	// ("<kind> <name>: <err>" per skipped entry, or the file-level problem).
 	CredErrors []string
@@ -325,6 +332,7 @@ func Checks(in Input) []Result {
 	out = append(out, bt.Rows...)
 	out = append(out, guardLockRows(runtime.GOOS, bt.facts)...)
 	out = append(out, checkKeptHomes(dataDir)...)
+	out = append(out, checkDesk(in.Home, dataDir, desk.IsDefaultInstance(in.Source.Root.Kind, in.ExplicitConfig), deskRunning(in.Version, in.Commit)))
 	out = append(out, checkConversations(dataDir)...)
 	out = append(out, checkKeptStores(dataDir, c.BoxInstance(), profileNameSet(c, stored, storeErr))...)
 	if _, err := box.LookDocker(c.DockerBin); err == nil && runtime.GOOS == "linux" {

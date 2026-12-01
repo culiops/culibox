@@ -375,8 +375,9 @@ function spawnRefusedBoxUnavailable(status, code) {
 
 // SPAWN_KEPT_CODES: the refusals that name something the user chose (their folder, account or program). The desktop dialog stays
 // open on them with the form as it was, so the choice can be changed (Task 1 of batch C put these codes on the server's 400s;
-// "unboxable_workspace" covers every refusal that wraps ErrUnboxableWorkspace, the profile settings ones included).
-const SPAWN_KEPT_CODES = ["box_owned", "unboxable_workspace", "account_no_token", "bin_not_found"];
+// "unboxable_workspace" covers every refusal that wraps ErrUnboxableWorkspace, the profile settings ones included; "desk_guides_workspace"
+// is a folder inside Desk's guides, which CuliBox replaces, #397).
+const SPAWN_KEPT_CODES = ["box_owned", "unboxable_workspace", "account_no_token", "bin_not_found", "desk_guides_workspace"];
 
 // spawnRefusedNamesInput: a 400 carrying one of SPAWN_KEPT_CODES.
 function spawnRefusedNamesInput(status, code) {

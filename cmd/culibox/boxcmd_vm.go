@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/culiops/culibox/internal/box"
@@ -72,39 +73,79 @@ func boxStatusVM(ctx context.Context, l *boxLayer, w io.Writer) int {
 	return max(rc, boxListStatus(ctx, l.cli, w))
 }
 
-// noLiveBoxes is the guard for an operation that ends every session in the VM
-// (stop, setup -recreate) without -force: an idle box counts, since its session
-// ends too. Fail closed: a VM whose state cannot be read, or whose boxes cannot
-// be listed, is refused rather than read as "no boxes". vmRunning is false when
-// colima reports the VM not running; that reading also covers other non-zero
-// exits of `colima status`, so a caller must not act on the VM on that reading
-// alone.
-func noLiveBoxes(ctx context.Context, l *boxLayer, w io.Writer) (vmRunning, ok bool) {
+// liveBoxes reads the box VM's running boxes: an idle box counts, since its
+// session ends with the VM. Fail closed: a VM whose state cannot be read, or
+// whose boxes cannot be listed, is an error, never "no boxes". vmRunning is
+// false when colima reports the VM not running; that reading also covers other
+// non-zero exits of `colima status`, so a caller must not act on the VM on that
+// reading alone: stopped says colima itself confirmed the VM is stopped
+// (boxvm.Status.Stopped). vmRunning is true when listing failed.
+func liveBoxes(ctx context.Context, l *boxLayer) (vmRunning, stopped bool, running []box.BoxInfo, err error) {
 	st, err := l.vm.Status(ctx)
 	if err != nil {
-		fmt.Fprintf(w, "refusing: cannot read the box VM's state (%v), so running boxes cannot be ruled out. Use -force.\n", err)
-		return false, false
+		return false, false, nil, fmt.Errorf("cannot read the box VM's state (%v)", err)
 	}
 	if !st.Running {
-		return false, true
+		return false, st.Stopped, nil, nil
 	}
 	bs, err := l.cli.ListBoxes(ctx, box.LabelInstance)
 	if err != nil {
-		fmt.Fprintf(w, "refusing: listing boxes failed (%v), so running boxes cannot be ruled out. Use -force.\n", err)
-		return true, false
+		return true, false, nil, fmt.Errorf("listing boxes failed (%v)", err)
 	}
-	running := 0
 	for _, b := range bs {
 		if b.State == "running" {
-			running++
-			fmt.Fprintf(w, "running: %s %s\n", b.Name, b.Workspace)
+			running = append(running, b)
 		}
 	}
-	if running > 0 {
-		fmt.Fprintf(w, "refusing: %d box(es) running (idle boxes count; their sessions would end). Use -force.\n", running)
+	return true, false, running, nil
+}
+
+// liveBoxFolders names the workspace folders of the boxes a VM restart would
+// end, each once (a box whose workspace label is empty by its name). Unlike
+// noLiveBoxes, which
+// leaves the "not running" reading to its callers, it is the whole answer, so it
+// is stricter: a VM that is not running and not confirmed stopped (colima exited
+// non-zero without saying "not running", or its socket still answers) is an
+// error, because a box may still run. Errors mean "cannot be ruled out".
+func liveBoxFolders(ctx context.Context, l *boxLayer) ([]string, error) {
+	vmRunning, stopped, running, err := liveBoxes(ctx, l)
+	if err != nil {
+		return nil, err
+	}
+	if !vmRunning && !stopped {
+		return nil, errors.New("the box VM's state is unclear (colima did not say it is stopped)")
+	}
+	folders := make([]string, 0, len(running))
+	for _, b := range running {
+		f := b.Workspace
+		if f == "" {
+			f = b.Name
+		}
+		if !slices.Contains(folders, f) {
+			folders = append(folders, f)
+		}
+	}
+	return folders, nil
+}
+
+// noLiveBoxes is the guard for an operation that ends every session in the VM
+// (stop, setup -recreate) without -force: an idle box counts, since its session
+// ends too. Fail closed (see liveBoxes). vmRunning is false when colima reports
+// the VM not running; a caller must not act on the VM on that reading alone.
+func noLiveBoxes(ctx context.Context, l *boxLayer, w io.Writer) (vmRunning, ok bool) {
+	vmRunning, _, running, err := liveBoxes(ctx, l)
+	if err != nil {
+		fmt.Fprintf(w, "refusing: %v, so running boxes cannot be ruled out. Use -force.\n", err)
+		return vmRunning, false
+	}
+	for _, b := range running {
+		fmt.Fprintf(w, "running: %s %s\n", b.Name, b.Workspace)
+	}
+	if len(running) > 0 {
+		fmt.Fprintf(w, "refusing: %d box(es) running (idle boxes count; their sessions would end). Use -force.\n", len(running))
 		return true, false
 	}
-	return true, true
+	return vmRunning, true
 }
 
 // boxStopVM stops the VM, refusing while any box runs (noLiveBoxes). Without

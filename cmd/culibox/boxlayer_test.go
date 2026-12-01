@@ -33,9 +33,12 @@ type fakeColima struct {
 	socket  string // docker_socket reported while running
 	mount   string // mount_type reported while running; "" = virtiofs
 	garbled bool   // status exits 0 with output that is not colima's JSON
-	hang    bool   // status blocks until its context ends (a wedged hostagent)
-	rules   string // what `ssh … iptables -S` prints
-	mounts  string // what `ssh … cat /proc/self/mounts` prints
+	// statusFails: status exits non-zero with this output (not colima's "is not
+	// running"), as for a running VM whose lima instance cannot be read.
+	statusFails string
+	hang        bool   // status blocks until its context ends (a wedged hostagent)
+	rules       string // what `ssh … iptables -S` prints
+	mounts      string // what `ssh … cat /proc/self/mounts` prints
 	// hangSSH makes the named ssh command ("iptables" or "mounts") block until its context ends.
 	hangSSH  string
 	onSSH    func() // called on each ssh (lets a test order it against docker calls)
@@ -62,6 +65,9 @@ func (f *fakeColima) Run(ctx context.Context, _ []string, _ string, args ...stri
 		}
 		if f.garbled {
 			return "WARN something colima printed\n", nil
+		}
+		if f.statusFails != "" {
+			return f.statusFails, errors.New("exit status 1")
 		}
 		if !f.running {
 			return "colima [profile=agent-box] is not running", errors.New("exit status 1")

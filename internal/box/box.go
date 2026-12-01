@@ -98,6 +98,13 @@ type Mount struct {
 	// inPlaceMounts already refuses for being symlinks): a config overlay is
 	// never refused for being a symlink.
 	CheckID bool
+	// ReplacedMsg, when set, is the whole refusal text for this mount when a box
+	// that was running shows a different identity at Box than the host checked
+	// (the folder or file was replaced since the box started), instead of the
+	// context-path wording. The refusal is still the context-mount kind (the
+	// same errors.Is answers). Desk's mounts set it: a Repair gives the marker a
+	// new inode, and a box that predates it must say so in Desk's words.
+	ReplacedMsg string
 	// kind says what the mount is for, which only decides the refusal when its
 	// identity does not match (mountChanged). Unexported, so a caller outside
 	// this package cannot mark its mount as the workspace.
@@ -180,6 +187,11 @@ var ErrWorkspaceHeld = errors.New("workspace held")
 func Overlaps(a, b string) bool {
 	return overlaps(a, b, runtime.GOOS == "darwin")
 }
+
+// Within reports whether child is parent or below it, comparing whole
+// components, ignoring case when fold is set (the same comparison Overlaps and
+// the share check use; fold is true on macOS).
+func Within(child, parent string, fold bool) bool { return pathWithin(child, parent, fold) }
 
 // overlaps is Overlaps with the case folding as a parameter, so Linux tests can
 // pin the darwin behaviour. It shares pathWithin with ProtectedOverlap.
@@ -1266,6 +1278,9 @@ func (m *Manager) Wrap(ctx context.Context, cwd, sessionID string, key BoxKey, a
 			ErrBoxUnavailable, cwd, name, key.Expect)
 	}
 	if err := m.checkBrokerMount(name, extraRO); err != nil {
+		return nil, nil, "", err
+	}
+	if err := overlayOutsideWorkspace(ws.Path, extraRO); err != nil {
 		return nil, nil, "", err
 	}
 	var lk *lockReq // the macOS guard locks this spawn needs; nil = none
@@ -2815,5 +2830,35 @@ func (m *Manager) remove(ctx context.Context, name string) error {
 		m.forgetExclusiveLocked(name)
 	}
 	m.mu.Unlock()
+	return nil
+}
+
+// overlayOutsideWorkspace refuses an identity-checked extra mount (CheckID: a
+// context path, Desk's guides/ and marker) whose Host is inside the workspace by
+// identity while its Box path is not under the workspace's Box path. Such a
+// mount is meant to cover part of the workspace, but the box shows the
+// workspace at ws (its resolved spelling), so a mount at another spelling of the
+// same folder (a case variant on macOS, a bind alias) would leave that part
+// writable through the workspace mount. Other extras (config overlays into the
+// box's home) are not checked: they never cover the workspace.
+func overlayOutsideWorkspace(ws string, extraRO []Mount) error {
+	wst, err := os.Stat(ws)
+	if err != nil {
+		return nil // the workspace's own identity checks word this
+	}
+	for _, mt := range extraRO {
+		if !mt.CheckID || pathWithin(mt.Box, ws, false) {
+			continue
+		}
+		for p := filepath.Clean(mt.Host); ; p = filepath.Dir(p) {
+			if st, err := os.Stat(p); err == nil && os.SameFile(st, wst) {
+				return fmt.Errorf("%w: %s is inside the workspace %s, but the box would show it at %s, outside the workspace's own path, so it would stay writable there; not starting",
+					ErrBoxUnavailable, mt.Host, ws, mt.Box)
+			}
+			if filepath.Dir(p) == p {
+				break
+			}
+		}
+	}
 	return nil
 }

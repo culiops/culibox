@@ -19,6 +19,7 @@ import (
 	"github.com/culiops/culibox/internal/box"
 	"github.com/culiops/culibox/internal/boxvm"
 	"github.com/culiops/culibox/internal/config"
+	"github.com/culiops/culibox/internal/desk"
 	"github.com/culiops/culibox/internal/doctor"
 	"github.com/culiops/culibox/internal/secretstore"
 	"github.com/culiops/culibox/internal/upgradebackup"
@@ -65,9 +66,10 @@ type initDeps struct {
 	copyAdd    func(cfg config.Config, cfgFiles []string, dataDir, path string) (coveredBy string, err error)
 }
 
-// realInitDeps wires init to this machine; home is the user's home, as main
+// realInitDeps wires init to this machine; home is the user's home and
+// explicitConfig says -config was given (it picks Desk's folder), as main
 // resolved it.
-func realInitDeps(home string) initDeps {
+func realInitDeps(home string, explicitConfig bool) initDeps {
 	return initDeps{
 		goos:     runtime.GOOS,
 		getenv:   os.Getenv,
@@ -128,7 +130,7 @@ func realInitDeps(home string) initDeps {
 			return initShareApply(cfg, cfgFiles, home, force, w)
 		},
 		doctor: func(cfg config.Config, src config.Source, cfgFiles []string, w io.Writer) (int, []doctor.Result) {
-			return initDoctor(cfg, src, cfgFiles, home, w)
+			return initDoctor(cfg, src, cfgFiles, home, explicitConfig, w)
 		},
 		newKeeper: func(dataDir string) secretstore.Keeper { return newKeeper(dataDir) },
 		stamp:     func(dir string) error { return upgradebackup.WriteStamp(dir, version, buildCommit()) },
@@ -160,10 +162,31 @@ type initUI struct {
 	// names this binary; empty means "culibox".
 	noConfig bool
 	cmd      string
+	// desk is set only on a fresh install (see initDesk); nil on an existing
+	// config, where init never creates Desk.
+	desk *initDesk
+}
+
+// initDesk is Desk as init sees it on a fresh install (#397): the folder
+// object, the path once step 3 created it ("" until then), and failed once
+// creating it was refused (said once, never retried).
+type initDesk struct {
+	d      *desk.Desk
+	made   string
+	failed bool
 }
 
 // initNoConfigStop is the line every stop prints while there is no config file.
 const initNoConfigStop = "Do not start `culibox serve` yet: with no config file it runs sessions on your host, not in a box."
+
+// deskExtra is the folders init made besides the workspace that the box VM must
+// see too: Desk, when this run created it.
+func (u *initUI) deskExtra() []string {
+	if u.desk == nil || u.desk.made == "" {
+		return nil
+	}
+	return []string{u.desk.made}
+}
 
 // cmdName is what a stop line calls this binary.
 func (u *initUI) cmdName() string {
@@ -355,6 +378,9 @@ func runInit(a cliArgs, home string, in io.Reader, inTTY bool, out io.Writer, d 
 		fmt.Fprintf(out, "culibox init: config: %v\n", err)
 		return 1
 	}
+	if u.noConfig {
+		u.desk = &initDesk{d: newInitDesk(home, dataDir, src.Root.Kind, a.ConfigSet, protectedDirsOf(cfg, dataDir, cfgFiles), version, buildCommit())}
+	}
 	workspace, ok := initWorkspaceStep(u, cfg, dataDir, home, cfgFiles, d)
 	if !ok {
 		return 1
@@ -385,7 +411,7 @@ func runInit(a cliArgs, home string, in io.Reader, inTTY bool, out io.Writer, d 
 		fmt.Fprintf(out, "culibox init: config: %v\n", err)
 		return 1
 	}
-	if !initBoxStep(u, cfg, cfgFiles, dataDir, workspace, d) {
+	if !initBoxStep(u, cfg, cfgFiles, dataDir, workspace, u.deskExtra(), d) {
 		return 1
 	}
 	return initFinishStep(u, cfg, src, cfgFiles, dataDir, d)
