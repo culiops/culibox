@@ -1,0 +1,136 @@
+package health
+
+import (
+	"time"
+
+	"github.com/culiops/culibox/internal/procinfo"
+)
+
+// Descendants returns root and every process below it, root first. A root
+// that is not in procs yields nothing. Each pid appears once, so a ppid loop
+// ends.
+func Descendants(procs []procinfo.Proc, root int) []procinfo.Proc {
+	byPID := make(map[int]procinfo.Proc, len(procs))
+	kids := make(map[int][]int, len(procs))
+	for _, p := range procs {
+		byPID[p.PID] = p
+		kids[p.PPID] = append(kids[p.PPID], p.PID)
+	}
+	top, ok := byPID[root]
+	if !ok {
+		return nil
+	}
+	out := []procinfo.Proc{top}
+	seen := map[int]bool{root: true}
+	for i := 0; i < len(out); i++ {
+		for _, c := range kids[out[i].PID] {
+			if !seen[c] {
+				seen[c] = true
+				out = append(out, byPID[c])
+			}
+		}
+	}
+	return out
+}
+
+// Kinds a process is counted under (fixed enum; no process name leaves here).
+const (
+	KindAbduco = "abduco"
+	KindDocker = "docker"
+	KindGit    = "git"
+	KindColima = "colima"
+	KindOther  = "other"
+)
+
+// KindOf buckets a process by its accounting name.
+func KindOf(comm string) string {
+	switch comm {
+	case "abduco":
+		return KindAbduco
+	case "docker":
+		return KindDocker
+	case "git":
+		return KindGit
+	case "colima", "limactl", "ssh":
+		return KindColima
+	}
+	return KindOther
+}
+
+// CPUPercents is each process's CPU use between two samples, in percent of
+// one core. It is nil on the first sample (prev == nil) or when no time
+// passed. A pid that is absent from the result has an unknown rate: it
+// pre-dates prev but is missing from it, or its counter went down. A rate is
+// never negative.
+func CPUPercents(prev, cur []procinfo.Proc, prevAt, curAt time.Time) map[int]float64 {
+	if prev == nil {
+		return nil
+	}
+	wall := curAt.Sub(prevAt).Seconds()
+	if wall <= 0 {
+		return nil
+	}
+	type key struct {
+		pid   int
+		start float64
+	}
+	old := make(map[key]time.Duration, len(prev))
+	for _, p := range prev {
+		old[key{p.PID, p.StartUnix}] = p.CPUTime
+	}
+	since := float64(prevAt.UnixNano()) / 1e9
+	out := make(map[int]float64, len(cur))
+	for _, p := range cur {
+		was, ok := old[key{p.PID, p.StartUnix}]
+		switch {
+		case ok && p.CPUTime >= was:
+			out[p.PID] = (p.CPUTime - was).Seconds() / wall * 100
+		case !ok && p.StartUnix >= since:
+			out[p.PID] = p.CPUTime.Seconds() / wall * 100
+		}
+	}
+	return out
+}
+
+// Usage is the memory and CPU of a set of processes. Partial means some
+// process was skipped in a sum because its memory or its CPU is unknown.
+type Usage struct {
+	RSS        int64    `json:"rss"`
+	CPUPercent *float64 `json:"cpu_percent,omitempty"`
+	Procs      int      `json:"procs"`
+	Partial    bool     `json:"partial,omitempty"`
+}
+
+// sumUsage adds up ps. A process with RSS < 0 ("not measured") is skipped in
+// the memory sum, never counted as 0; a process with no entry in pct is
+// skipped in the CPU sum; either marks the result Partial. CPU is a percent
+// of the whole host: the sum of per-core percents over cores. It is nil when
+// pct is nil (still measuring).
+func sumUsage(ps []procinfo.Proc, pct map[int]float64, cores int) Usage {
+	if cores < 1 {
+		cores = 1
+	}
+	u := Usage{Procs: len(ps)}
+	var cpu float64
+	for _, p := range ps {
+		if p.RSS < 0 {
+			u.Partial = true
+			continue
+		}
+		u.RSS += p.RSS
+		if pct == nil {
+			continue
+		}
+		v, ok := pct[p.PID]
+		if !ok {
+			u.Partial = true
+			continue
+		}
+		cpu += v
+	}
+	if pct != nil {
+		c := cpu / float64(cores)
+		u.CPUPercent = &c
+	}
+	return u
+}

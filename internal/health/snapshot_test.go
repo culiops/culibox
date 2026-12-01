@@ -87,6 +87,11 @@ func TestSnapshotStringFieldsAllowlisted(t *testing.T) {
 		"Category.Key":              "category enum",
 		"DockerStorage.Scope":       "enum",
 		"DockerStorage.Unavailable": "fixed reason",
+		"Server.Version":            "build stamp",
+		"Server.Unavailable":        "fixed reason text",
+		"Children.Method":           "enum",
+		"Children.ByKind":           "map key is the kind enum",
+		"Children.Unavailable":      "fixed reason text",
 	}
 	banned := []string{"Path", "Dir", "File", "Args", "Cmd", "Env", "Title",
 		"Workspace", "Repo", "Profile", "Account", "Comm"}
