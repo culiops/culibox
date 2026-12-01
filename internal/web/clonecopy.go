@@ -170,10 +170,14 @@ func copyVMAt(dir, home string, shares box.SharesFunc) *copyVM {
 		}
 		return vmDisplay(p, home)
 	}
-	// holder is the first folder of list that holds p (read-only ones only, when ro).
-	holder := func(list []box.VMShare, p string, ro bool) string {
+	// holder is the first folder of list that holds p and has the wanted mode:
+	// read-only when ro, read & write when rw, any when neither.
+	holder := func(list []box.VMShare, p string, ro, rw bool) string {
 		for _, s := range list {
-			if (!ro || !s.Writable) && vmshares.Within(p, s.Path, v.Fold) {
+			if ro && s.Writable || rw && !s.Writable {
+				continue
+			}
+			if vmshares.Within(p, s.Path, v.Fold) {
 				return s.Path
 			}
 		}
@@ -194,12 +198,17 @@ func copyVMAt(dir, home string, shares box.SharesFunc) *copyVM {
 		}
 		switch {
 		case ns.ReadOnly:
-			if f := holder(v.Applied, p, true); f != "" {
+			if f := holder(v.Applied, p, true, false); f != "" {
 				return &copyVM{State: "read_only", Folder: show(f)}
 			}
 		case ns.Pending:
-			if f := holder(v.Listed, p, false); f != "" {
+			// A listed folder only helps when it is read & write: the save
+			// refuses a read-only one, so applying it would not fix this.
+			if f := holder(v.Listed, p, false, true); f != "" {
 				return &copyVM{State: "pending", Folder: show(f)}
+			}
+			if f := holder(v.Listed, p, true, false); f != "" {
+				return &copyVM{State: "read_only", Folder: show(f)}
 			}
 		}
 		parent := filepath.Dir(dir)
