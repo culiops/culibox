@@ -85,7 +85,7 @@ func serverAndChildren(procs, prevProcs []procinfo.Proc, prevAt, at time.Time, s
 		srv.RSS = &rss
 	}
 	if v, ok := pct[me.PID]; ok {
-		c := v / float64(cores)
+		c := capHost(v / float64(cores))
 		srv.CPUPercent = &c
 	}
 	srv.Unavailable = strings.Join(why, "; ")
@@ -104,9 +104,7 @@ func serverAndChildren(procs, prevProcs []procinfo.Proc, prevAt, at time.Time, s
 	for _, pid := range sessions {
 		add(Descendants(procs, pid))
 	}
-	for _, p := range kids {
-		ch.ByKind[KindOf(p.Comm)]++
-	}
+	ch.ByKind = countKinds(kids, runtime.GOOS)
 	ch.All = sumUsage(append([]procinfo.Proc{me}, kids...), pct, cores)
 	return srv, ch
 }

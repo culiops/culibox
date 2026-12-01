@@ -35,8 +35,11 @@ const (
 //   - boxes are keyed by a box hash, sessions by session id;
 //   - JSON names are snake_case; fields are added, never renamed.
 type Snapshot struct {
-	Schema    int       `json:"schema"`
-	At        time.Time `json:"at"`
+	Schema int       `json:"schema"`
+	At     time.Time `json:"at"`
+	// Measuring: some part is still being measured (storage's first walk, or
+	// no fresh process sample); each part carries its own signal
+	// (storage.measuring, a missing server).
 	Measuring bool      `json:"measuring,omitempty"`
 	Disks     []Disk    `json:"disks"`
 	Storage   *Storage  `json:"storage,omitempty"`

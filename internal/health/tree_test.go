@@ -77,12 +77,63 @@ func TestDescendantsCycleSafe(t *testing.T) {
 func TestKindOf(t *testing.T) {
 	for comm, want := range map[string]string{
 		"abduco": "abduco", "docker": "docker", "git": "git",
-		"colima": "colima", "limactl": "colima", "ssh": "colima",
+		"colima": "colima", "limactl": "colima", "ssh": "other",
 		"claude": "other", "bash": "other", "": "other",
 	} {
 		if got := KindOf(comm); got != want {
 			t.Errorf("KindOf(%q) = %q, want %q", comm, got, want)
 		}
+	}
+}
+
+func TestCountKindsSSH(t *testing.T) {
+	underColima := []procinfo.Proc{
+		{PID: 2, PPID: 1, Comm: "limactl"}, {PID: 3, PPID: 2, Comm: "ssh"},
+		{PID: 4, PPID: 3, Comm: "ssh"}, // a deeper ssh still has a colima ancestor
+	}
+	hostPush := []procinfo.Proc{
+		{PID: 2, PPID: 1, Comm: "git"}, {PID: 3, PPID: 2, Comm: "ssh"},
+	}
+	// The colima process is not in the counted set: the chain stops at pid 9.
+	orphan := []procinfo.Proc{{PID: 3, PPID: 9, Comm: "ssh"}}
+	loop := []procinfo.Proc{{PID: 5, PPID: 6, Comm: "ssh"}, {PID: 6, PPID: 5, Comm: "ssh"}}
+	for _, c := range []struct {
+		name string
+		goos string
+		ps   []procinfo.Proc
+		want map[string]int
+	}{
+		{"mac, ssh under limactl", "darwin", underColima, map[string]int{"colima": 3}},
+		{"mac, host git push over ssh", "darwin", hostPush, map[string]int{"git": 1, "other": 1}},
+		{"mac, ssh with no colima in the tree", "darwin", orphan, map[string]int{"other": 1}},
+		{"mac, ppid loop terminates", "darwin", loop, map[string]int{"other": 2}},
+		{"linux, ssh under limactl is still other", "linux", underColima, map[string]int{"colima": 1, "other": 2}},
+		{"linux, host git push over ssh", "linux", hostPush, map[string]int{"git": 1, "other": 1}},
+	} {
+		got := countKinds(c.ps, c.goos)
+		if len(got) != len(c.want) {
+			t.Errorf("%s: got %v, want %v", c.name, got, c.want)
+			continue
+		}
+		for k, n := range c.want {
+			if got[k] != n {
+				t.Errorf("%s: got %v, want %v", c.name, got, c.want)
+				break
+			}
+		}
+	}
+}
+
+func TestSumUsageCapsCPUAtWholeHost(t *testing.T) {
+	// A forward clock step made old processes look new: 10 cores' worth.
+	ps := []procinfo.Proc{{PID: 1, RSS: 1}, {PID: 2, RSS: 1}}
+	u := sumUsage(ps, map[int]float64{1: 800, 2: 800}, 4)
+	if u.CPUPercent == nil || *u.CPUPercent != 100 {
+		t.Errorf("CPUPercent = %v, want 100 (the whole host is the ceiling)", deref(u.CPUPercent))
+	}
+	u = sumUsage(ps, map[int]float64{1: 100, 2: 100}, 4)
+	if u.CPUPercent == nil || *u.CPUPercent != 50 {
+		t.Errorf("below the cap the value is untouched, got %v", deref(u.CPUPercent))
 	}
 }
 
@@ -108,8 +159,8 @@ func TestSumUsageSkipsUnmeasured(t *testing.T) {
 		t.Error("a fully measured set is not partial")
 	}
 	// Memory and CPU are summed independently: an unmeasured RSS keeps its CPU.
-	u = sumUsage([]procinfo.Proc{{PID: 1, RSS: -1}, {PID: 3, RSS: 50}}, map[int]float64{1: 100, 3: 100}, 1)
-	if u.RSS != 50 || u.CPUPercent == nil || *u.CPUPercent != 200 || !u.Partial {
+	u = sumUsage([]procinfo.Proc{{PID: 1, RSS: -1}, {PID: 3, RSS: 50}}, map[int]float64{1: 40, 3: 40}, 1)
+	if u.RSS != 50 || u.CPUPercent == nil || *u.CPUPercent != 80 || !u.Partial {
 		t.Errorf("RSS -1 must still contribute CPU: %+v", u)
 	}
 	// A proc missing from pct has unknown CPU: skipped, partial.
@@ -117,4 +168,12 @@ func TestSumUsageSkipsUnmeasured(t *testing.T) {
 	if !u.Partial || u.CPUPercent == nil || *u.CPUPercent != 100 {
 		t.Errorf("unknown CPU must be skipped and partial: %+v", u)
 	}
+}
+
+// deref prints a *float64 in a failure message: the value, or "nil".
+func deref(p *float64) any {
+	if p == nil {
+		return "nil"
+	}
+	return *p
 }

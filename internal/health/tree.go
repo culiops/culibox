@@ -42,7 +42,8 @@ const (
 	KindOther  = "other"
 )
 
-// KindOf buckets a process by its accounting name.
+// KindOf buckets a process by its accounting name alone. ssh is "other" here:
+// whether an ssh is the box VM's tunnel depends on its parents (countKinds).
 func KindOf(comm string) string {
 	switch comm {
 	case "abduco":
@@ -51,10 +52,56 @@ func KindOf(comm string) string {
 		return KindDocker
 	case "git":
 		return KindGit
-	case "colima", "limactl", "ssh":
+	case "colima", "limactl":
 		return KindColima
 	}
 	return KindOther
+}
+
+// countKinds counts ps by kind. ssh is the colima kind only on macOS and only
+// when a colima or limactl process is among its ancestors inside ps (the
+// tunnel CuliBox's own VM runs); any other ssh, such as a host session's
+// git push, is "other". goos is a parameter so tests can run both cases.
+func countKinds(ps []procinfo.Proc, goos string) map[string]int {
+	byPID := make(map[int]procinfo.Proc, len(ps))
+	for _, p := range ps {
+		byPID[p.PID] = p
+	}
+	underColima := func(p procinfo.Proc) bool {
+		seen := map[int]bool{p.PID: true}
+		for {
+			par, ok := byPID[p.PPID]
+			if !ok || seen[par.PID] {
+				return false
+			}
+			if k := KindOf(par.Comm); k == KindColima {
+				return true
+			}
+			seen[par.PID] = true
+			p = par
+		}
+	}
+	out := map[string]int{}
+	for _, p := range ps {
+		k := KindOf(p.Comm)
+		if p.Comm == "ssh" && goos == "darwin" && underColima(p) {
+			k = KindColima
+		}
+		out[k]++
+	}
+	return out
+}
+
+// hostCPUMax is the ceiling of a CPU percent of the whole host. A forward
+// clock step can make old processes look new for one sample and give a huge
+// rate; no sum can honestly exceed every core.
+const hostCPUMax = 100
+
+func capHost(c float64) float64 {
+	if c > hostCPUMax {
+		return hostCPUMax
+	}
+	return c
 }
 
 // CPUPercents is each process's CPU use between two samples, in percent of
@@ -105,7 +152,7 @@ type Usage struct {
 // with RSS < 0 ("not measured") is skipped in the memory sum, never counted as
 // 0, but still adds its known CPU; a process with no entry in pct is skipped in
 // the CPU sum; skipping either marks the result Partial. CPU is a percent
-// of the whole host: the sum of per-core percents over cores. It is nil when
+// of the whole host: the sum of per-core percents over cores, capped at 100. It is nil when
 // pct is nil (still measuring).
 func sumUsage(ps []procinfo.Proc, pct map[int]float64, cores int) Usage {
 	if cores < 1 {
@@ -129,7 +176,7 @@ func sumUsage(ps []procinfo.Proc, pct map[int]float64, cores int) Usage {
 		}
 	}
 	if pct != nil {
-		c := cpu / float64(cores)
+		c := capHost(cpu / float64(cores))
 		u.CPUPercent = &c
 	}
 	return u

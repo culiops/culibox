@@ -95,6 +95,27 @@ func TestServerStats(t *testing.T) {
 	}
 }
 
+func TestServerCPUCappedAtWholeHost(t *testing.T) {
+	const self = 100
+	start := time.Unix(1990, 0)
+	prevAt := time.Unix(2000, 0)
+	at := prevAt.Add(2 * time.Second)
+	prev := []procinfo.Proc{{PID: 7, PPID: 1, Comm: "other", StartUnix: 1, CPUTime: time.Second}}
+	// Absent from prev and "started after prevAt" (a clock step): 10 s of CPU
+	// over 2 s of wall time is 500 % of one core, more than a 1-core host.
+	procs := []procinfo.Proc{
+		{PID: self, PPID: 1, Comm: "culibox", RSS: 1, StartUnix: 2001, CPUTime: 10 * time.Second},
+		{PID: 101, PPID: self, Comm: "git", RSS: 1, StartUnix: 2001, CPUTime: 10 * time.Second},
+	}
+	srv, ch := serverAndChildren(procs, prev, prevAt, at, self, nil, start, "v", 1)
+	if srv.CPUPercent == nil || *srv.CPUPercent != 100 {
+		t.Errorf("Server CPUPercent = %v, want 100", deref(srv.CPUPercent))
+	}
+	if ch.All.CPUPercent == nil || *ch.All.CPUPercent != 100 {
+		t.Errorf("Children CPUPercent = %v, want 100", deref(ch.All.CPUPercent))
+	}
+}
+
 func TestServerNotInTableIsUnavailable(t *testing.T) {
 	srv, ch := serverAndChildren(nil, nil, time.Time{}, time.Unix(2000, 0), 100, nil, time.Unix(1990, 0), "v", 1)
 	if srv.Unavailable == "" || ch.Unavailable == "" {
