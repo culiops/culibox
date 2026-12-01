@@ -29,9 +29,16 @@ const readBatch = 1024
 // A file is a candidate when its ctime is at or after since. ctime, unlike
 // mtime, cannot be set from user space, so a box that touches a file back to
 // the year 2000 is still a candidate. The window applies to symlinks too, so
-// links that were there before the session are not reported. A file whose
-// ctime is unavailable is always a candidate. A zero field in lim falls back
-// to its default.
+// links that were there before the session are not reported, with one
+// exception: every symlink below a directory whose ctime is in the window
+// (the root included) is a candidate. Whether a relative target leaves the
+// root depends on how deep the link sits, and moving a directory changes the
+// depth of every link below it, yet a rename marks only the moved directory
+// and its old and new parents changed, never what is inside. So a link that
+// was there before is reported when a directory above it gained, lost or
+// renamed an entry, until the user marks it reviewed. A file or directory
+// whose ctime is unavailable is always in the window. A zero field in lim
+// falls back to its default.
 //
 // Nothing a box does may hide a signal without the report saying so: every
 // entry that could not be read (chmod 000, a swap mid-scan) is counted in
@@ -58,7 +65,7 @@ func InspectDir(ctx context.Context, root string, since time.Time, lim Limits) (
 func InspectRoot(ctx context.Context, r *os.Root, since time.Time, lim Limits) (Report, error) {
 	lim = withDefaults(lim)
 	s := &scanner{ctx: ctx, r: r, lim: lim, since: since, start: time.Now(), hashLeft: lim.HashTotal, flags: NewFlagSet(lim.MaxFlags)}
-	s.walkDir(".", 0)
+	s.walkDir(".", 0, false)
 
 	rep := Report{Flags: []Flag{}, Inspected: s.inspected}
 	reasons := s.reasons
@@ -181,47 +188,67 @@ func (s *scanner) halt() bool {
 	return false
 }
 
-// openDir opens the directory rel under the root. rel came from a directory
+// openDir opens the directory rel under the root and returns it with its
+// fstat (nil for the root if that fails). rel came from a directory
 // listing, so the box may have swapped it since: the Lstat must still say
 // directory and the opened file must be that same one.
-func (s *scanner) openDir(rel string) (*os.File, bool) {
+func (s *scanner) openDir(rel string) (*os.File, fs.FileInfo, bool) {
 	if rel == "." {
 		f, err := s.r.Open(".")
-		return f, err == nil
+		if err != nil {
+			return nil, nil, false
+		}
+		st, err := f.Stat()
+		if err != nil {
+			st = nil // no ctime to go by: the walk treats the root as changed
+		}
+		return f, st, true
 	}
 	lst, err := s.r.Lstat(rel)
 	if err != nil || !lst.IsDir() {
-		return nil, false
+		return nil, nil, false
 	}
 	f, err := s.r.OpenFile(rel, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK|syscall.O_DIRECTORY, 0)
 	if err != nil {
-		return nil, false
+		return nil, nil, false
 	}
 	st, err := f.Stat()
 	if err != nil || !st.IsDir() || !os.SameFile(lst, st) {
 		f.Close()
-		return nil, false
+		return nil, nil, false
 	}
-	return f, true
+	return f, st, true
+}
+
+// inWindow reports whether fi's ctime is at or after since; an unreadable
+// ctime (or no fi) counts as in the window.
+func (s *scanner) inWindow(fi fs.FileInfo) bool {
+	if fi == nil {
+		return true
+	}
+	ct, ok := ctimeOf(fi)
+	return !ok || !ct.Before(s.since)
 }
 
 // walkDir reads the directory rel (at the given depth) in batches and visits
 // every entry; subdirectories are walked as they are met, so the recursion is
-// at most the depth cap deep.
-func (s *scanner) walkDir(rel string, depth int) {
-	f, ok := s.openDir(rel)
+// at most the depth cap deep. changed is whether a directory above rel had
+// its ctime in the window; rel's own ctime is added to it here.
+func (s *scanner) walkDir(rel string, depth int, changed bool) {
+	f, st, ok := s.openDir(rel)
 	if !ok {
 		s.unreadable++
 		return
 	}
 	defer f.Close()
+	changed = changed || s.inWindow(st)
 	for {
 		if s.halt() {
 			return
 		}
 		ents, err := f.ReadDir(readBatch)
 		for _, d := range ents {
-			s.entry(rel, d, depth)
+			s.entry(rel, d, depth, changed)
 			if s.stopped {
 				return
 			}
@@ -235,8 +262,9 @@ func (s *scanner) walkDir(rel string, depth int) {
 	}
 }
 
-// entry inspects one directory entry. parent is the directory's path.
-func (s *scanner) entry(parent string, d fs.DirEntry, depth int) {
+// entry inspects one directory entry. parent is the directory's path, and
+// changed whether it or a directory above it had its ctime in the window.
+func (s *scanner) entry(parent string, d fs.DirEntry, depth int, changed bool) {
 	if s.halt() {
 		return
 	}
@@ -258,7 +286,7 @@ func (s *scanner) entry(parent string, d fs.DirEntry, depth int) {
 			s.tooDeep++
 			return
 		}
-		s.walkDir(p, depth+1)
+		s.walkDir(p, depth+1, changed)
 		return
 	}
 	isLink := t&fs.ModeSymlink != 0
@@ -268,13 +296,20 @@ func (s *scanner) entry(parent string, d fs.DirEntry, depth int) {
 	if !isLink && gitObjectStoreFile(p) {
 		return // compressed blob or pack of a repo: cannot hold a runnable head
 	}
+	if isLink && changed {
+		// The link may have moved with a directory above it, which leaves its
+		// own ctime alone: read it whatever that ctime says. The readlink
+		// takes the place of the lstat the ctime would have needed.
+		s.symlink(p)
+		return
+	}
 
 	lst, err := s.r.Lstat(p)
 	if err != nil {
 		s.unreadable++
 		return
 	}
-	if ct, ok := ctimeOf(lst); ok && ct.Before(s.since) {
+	if !s.inWindow(lst) {
 		return
 	}
 	if isLink {
