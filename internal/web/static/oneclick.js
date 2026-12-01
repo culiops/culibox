@@ -10,6 +10,7 @@
 //
 // Classic script; the names are oc-prefixed. In the browser the functions it reuses are globals; under node they are required.
 
+// ocDep: a function declared at the top level of another script (those are globalThis properties). Not for consts: see ocDialogOptions.
 function ocDep(name, file) {
   return typeof globalThis[name] === "function" ? globalThis[name] : require(file)[name];
 }
@@ -25,8 +26,10 @@ const ocGone = (name) => "One-click profile " + (ocText(name) || "(unnamed)") + 
 // value (renderOptions in app.js), the older bypass bool's row left out and read as Permission mode: Bypass while no permission_mode is
 // stored (what dialogOptions() returns). bypassWarningShown, effectiveBypass and critRmView must be asked about these, not about {}.
 function ocDialogOptions(p) {
-  const key = ocDep("PERM_MODE_KEY", "./spawnform.js");
-  const bypassMode = ocDep("BYPASS_MODE", "./spawnform.js");
+  // Top-level consts of a classic script are not globalThis properties (ocDep would miss them and reach for require), but the bare names
+  // resolve across scripts.
+  const key = typeof PERM_MODE_KEY === "string" ? PERM_MODE_KEY : require("./spawnform.js").PERM_MODE_KEY;
+  const bypassMode = typeof BYPASS_MODE === "string" ? BYPASS_MODE : require("./spawnform.js").BYPASS_MODE;
   const defs = Array.isArray(p.options) ? p.options.filter((o) => o && typeof o === "object" && typeof o.key === "string") : [];
   const legacyKey = ocText(p.legacy_bypass_key);
   const legacyOpt = legacyKey ? defs.find((o) => o.key === legacyKey) : null;

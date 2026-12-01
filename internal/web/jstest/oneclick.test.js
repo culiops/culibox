@@ -224,3 +224,38 @@ test("a Desk profile in state ours with a git-looking folder is not a spawn (the
 test("garbage input never spawns", () => {
   for (const x of [undefined, null, {}, { profile: {} }, { profile: deskProfile() }]) assert.notStrictEqual(oneClickPlan(x).action, "spawn");
 });
+
+// Regression: in the browser the scripts are classic scripts in one global scope, with no require and no module. A top-level const of
+// another script (PERM_MODE_KEY, BYPASS_MODE) is not a globalThis property, so it must be read by its bare name; the node tests above
+// cannot see that, because require() hides it. This loads the real files, in index.html's order, into a context that has neither.
+test("in a browser-like context (no require, no module) oneClickPlan runs the whole rule", () => {
+  const fs = require("node:fs");
+  const path = require("node:path");
+  const vm = require("node:vm");
+  const STATIC = path.join(__dirname, "..", "static");
+  const html = fs.readFileSync(path.join(STATIC, "index.html"), "utf8");
+  const order = [...html.matchAll(/<script src="\/([^"]+\.js)"/g)].map((m) => m[1]);
+  const at = (f) => order.indexOf(f);
+  const files = ["tier.js", "spawnform.js", "profileview.js", "spawnpreview.js", "wspicker.js", "oneclick.js"];
+  for (const f of files) assert.ok(at(f) >= 0, f + " is in index.html");
+  for (const f of files.slice(0, -1)) assert.ok(at(f) < at("oneclick.js"), f + " loads before oneclick.js");
+  const ctx = vm.createContext({ repliesEnabled: true });
+  assert.strictEqual(vm.runInContext("typeof require + typeof module", ctx), "undefinedundefined");
+  for (const f of files.sort((a, b) => at(a) - at(b))) new vm.Script(fs.readFileSync(path.join(STATIC, f), "utf8"), { filename: f }).runInContext(ctx);
+  const run = (input) => vm.runInContext("oneClickPlan(" + JSON.stringify(input) + ")", ctx);
+
+  const desk = Object.assign(deskProfile(), {
+    options: [
+      { key: "model", type: "enum", value: "" }, { key: "permission_mode", type: "enum", value: "" },
+      { key: "skip_critical_rm_prompt", type: "bool", value: false, tier: "box" },
+    ],
+  });
+  assert.strictEqual(run(deskInput({ profile: desk })).action, "spawn");
+  const bypass = Object.assign(otherProfile(), { replyable: true, options: [{ key: "permission_mode", type: "enum", value: "bypassPermissions" }] });
+  assert.strictEqual(run(otherInput({ profile: bypass })).action, "dialog");
+  const legacy = Object.assign(otherProfile(), {
+    replyable: true, legacy_bypass_key: "dangerously_skip",
+    options: [{ key: "permission_mode", type: "enum", value: "" }, { key: "dangerously_skip", type: "bool", value: true }],
+  });
+  assert.strictEqual(run(otherInput({ profile: legacy })).action, "dialog");
+});
