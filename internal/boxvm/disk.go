@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 )
 
 // keepDisk makes a start of an existing VM keep its disk size, for a VM that
@@ -84,16 +85,31 @@ func (c Config) oldVMDiskGiB() int {
 	return 0
 }
 
+var errNotRegular = errors.New("not a regular file")
+
+// openRegular opens p for reading (links followed) and refuses anything but a
+// regular file. It opens first and checks the open file, with O_NONBLOCK, so a
+// FIFO put in its place never blocks a start that holds the VM lock; a read of
+// a regular file ignores O_NONBLOCK.
+func openRegular(p string) (*os.File, fs.FileInfo, error) {
+	f, err := os.OpenFile(p, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, nil, err
+	}
+	fi, err := f.Stat()
+	if err == nil && !fi.Mode().IsRegular() {
+		err = errNotRegular
+	}
+	if err != nil {
+		f.Close()
+		return nil, nil, err
+	}
+	return f, fi, nil
+}
+
 // rawDiskSize is the size of the raw disk image at p (links followed).
 func rawDiskSize(p string) (int64, error) {
-	fi, err := os.Stat(p)
-	if err != nil {
-		return 0, err
-	}
-	if !fi.Mode().IsRegular() {
-		return 0, errors.New("not a regular file")
-	}
-	f, err := os.Open(p)
+	f, fi, err := openRegular(p)
 	if err != nil {
 		return 0, err
 	}
@@ -109,17 +125,30 @@ func rawDiskSize(p string) (int64, error) {
 	return fi.Size(), nil
 }
 
+// maxStateFile is past any state file colima writes (its commented template
+// is 8472 bytes in v0.10.3, before the values it fills in).
+const maxStateFile = 64 << 10
+
 // setStateDisk sets the top-level `disk:` line of colima's state file to n.
 // The file is left as it is when it already says n, when it is missing (colima
-// then takes --disk as it is) or when it has no such line (not a shape colima
-// writes: its template always has one).
+// then takes --disk as it is), and when it is not a file colima writes: not a
+// regular file, larger than maxStateFile, or without such a line (colima's
+// template always has one).
 func setStateDisk(path string, n int) error {
-	b, err := os.ReadFile(path)
-	if errors.Is(err, fs.ErrNotExist) {
+	f, _, err := openRegular(path)
+	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, errNotRegular) {
 		return nil
 	}
 	if err != nil {
 		return err
+	}
+	b, err := io.ReadAll(io.LimitReader(f, maxStateFile+1))
+	f.Close()
+	if err != nil {
+		return err
+	}
+	if len(b) > maxStateFile {
+		return nil
 	}
 	lines := strings.Split(string(b), "\n")
 	for i, l := range lines {

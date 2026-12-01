@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -141,6 +142,10 @@ func TestKeepDiskReadsTheSizeFromTheVM(t *testing.T) {
 			}
 			writeState(t, c, colimaState081)
 		}, "", "", 0o644},
+		"a FIFO, not a disk": {func(t *testing.T, c Config) {
+			mkfifo(t, filepath.Join(c.ColimaHome(), "_lima", "colima-agent-box", "diffdisk"))
+			writeState(t, c, colimaState081)
+		}, "", "", 0o644},
 		"state already holds the size": {func(t *testing.T, c Config) {
 			vm081(t, c)
 			writeState(t, c, keep)
@@ -182,6 +187,59 @@ func TestKeepDiskReadsTheSizeFromTheVM(t *testing.T) {
 			}
 			if fi, err := os.Stat(statePath); err != nil || fi.Mode().Perm() != c.stateMode {
 				t.Fatalf("state mode = %v (%v), want %v: an unchanged file must not be rewritten", fi.Mode(), err, c.stateMode)
+			}
+		})
+	}
+}
+
+func mkfifo(t *testing.T, p string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Mkfifo(p, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A state file colima would not write is left as it is: a FIFO (reading it
+// would block the start under the VM lock) or one past 64 KiB. The size still
+// goes to colima as --disk.
+func TestKeepDiskLeavesAnOddStateFileAlone(t *testing.T) {
+	big := colimaState081 + strings.Repeat("# padding past what colima writes\n", 2048)
+	for name, layout := range map[string]func(*testing.T, Config) string{
+		"a FIFO": func(t *testing.T, c Config) string {
+			p := filepath.Join(c.ColimaHome(), "_lima", "colima-agent-box", "colima.yaml")
+			mkfifo(t, p)
+			return ""
+		},
+		"over 64 KiB": func(t *testing.T, c Config) string {
+			writeState(t, c, big)
+			return big
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg := testCfg()
+			cfg.Root = shortRoot(t)
+			limaFile(t, cfg, "colima-agent-box/diffdisk", gib100, "")
+			want := layout(t, cfg)
+			args, err := cfg.keepDisk()
+			if err != nil || strings.Join(args, " ") != "--disk=100" {
+				t.Fatalf("args = %q, err = %v", args, err)
+			}
+			p := filepath.Join(cfg.limaInstanceDir(), "colima.yaml")
+			fi, err := os.Lstat(p)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if want == "" {
+				if fi.Mode()&os.ModeNamedPipe == 0 {
+					t.Fatalf("the FIFO was replaced: %v", fi.Mode())
+				}
+				return
+			}
+			if b, _ := os.ReadFile(p); string(b) != want || fi.Mode().Perm() != 0o644 {
+				t.Fatalf("an oversized state file was rewritten (mode %v)", fi.Mode())
 			}
 		})
 	}
