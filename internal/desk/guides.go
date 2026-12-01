@@ -15,6 +15,10 @@ import (
 	"strings"
 )
 
+// ErrGuides: guides/ cannot be made a real folder (or cannot be opened), so a
+// Desk spawn is refused. It is not a marker problem: Repair does not help.
+var ErrGuides = errors.New("Desk's guides folder cannot be used")
+
 // GuidesDir is the folder inside Desk that CuliBox owns and keeps current.
 const GuidesDir = "guides"
 
@@ -119,19 +123,19 @@ func sum(b []byte) string {
 	return hex.EncodeToString(s[:])
 }
 
-const aboutFormat = `# Managed by CuliBox
+const aboutRule = "CuliBox replaces this folder on every update and every Desk session; edits here are lost. Put your notes outside `guides/`."
 
-These guides are CuliBox %s%s.
+// about is ABOUT.md, one paragraph: the build as "<version> (<commit>)", or
+// "dev (<commit>)" for a dev build.
+func (g *guidesSource) about() string {
+	build := g.label()
+	if g.version != "" && g.commit != "" {
+		build += " (" + g.commit + ")"
+	}
+	return "Managed by CuliBox " + build + ". " + aboutRule + "\n"
+}
 
-CuliBox replaces this folder on every update and every Desk session; edits here are lost. Put your notes outside guides/.
-`
-
-const aboutUnavailable = `# Managed by CuliBox
-
-The user guides are not available in this build of CuliBox.
-
-CuliBox replaces this folder on every update and every Desk session; edits here are lost. Put your notes outside guides/.
-`
+const aboutUnavailable = "Managed by CuliBox. " + aboutRule + " The user guides are not available in this build of CuliBox.\n"
 
 // plan is what guides/ must hold: every file's bytes, and the entries each
 // folder may contain (files and the folders that lead to them).
@@ -150,11 +154,7 @@ func (g *guidesSource) plan() (plan, error) {
 		if err != nil {
 			return p, err
 		}
-		commit := ""
-		if g.version != "" && g.commit != "" {
-			commit = " (" + g.commit + ")"
-		}
-		p.files = append(fl, guideFile{rel: aboutName, data: []byte(fmt.Sprintf(aboutFormat, g.label(), commit))})
+		p.files = append(fl, guideFile{rel: aboutName, data: []byte(g.about())})
 		m := manifest{Version: g.label(), Commit: g.commit, Files: map[string]string{}}
 		for _, f := range p.files {
 			m.Files[f.rel] = sum(f.data)
@@ -231,7 +231,7 @@ func openGuides(dr *os.Root) (*os.Root, error) {
 // Desk spawn.
 func ensureGuidesDir(dr *os.Root, deskPath string) (*os.Root, error) {
 	fail := func(cause error) error {
-		return &deskError{kind: ErrInvalid, cause: cause,
+		return &deskError{kind: ErrGuides, cause: cause,
 			msg: fmt.Sprintf("CuliBox cannot make %s a real folder (%v), so Desk cannot start. Remove or rename %s yourself and try again.",
 				filepath.Join(deskPath, GuidesDir), cause, filepath.Join(deskPath, GuidesDir))}
 	}

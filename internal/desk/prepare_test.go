@@ -139,27 +139,49 @@ func TestMountsReadOnlyPair(t *testing.T) {
 	}
 }
 
-func TestPrepareSerializesWithCreate(t *testing.T) {
-	f := readyDesk(t)
+// One Create races several Prepares on a fresh fixture. A Prepare that wins the
+// lock first finds no Desk (ErrNotReady, nothing made); one that comes after
+// finds it complete. None may see a half-made Desk or fail otherwise.
+func TestCreateRacesPrepare(t *testing.T) {
+	f := newFixture(t, true)
+	f.d.SetGuides(guideSrc(), "v9.9.9", "abc123")
 	var wg sync.WaitGroup
 	errs := make(chan error, 8)
-	for i := 0; i < 8; i++ {
+	start := make(chan struct{})
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		<-start
+		_, err := f.d.Create("")
+		errs <- err
+	}()
+	for i := 0; i < 6; i++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
+			<-start
 			p, err := f.d.Prepare()
-			if err == nil && p.Notice != "" {
+			switch {
+			case errors.Is(err, ErrNotReady):
+				err = nil
+			case err == nil && p.Notice != "":
 				err = errors.New(p.Notice)
+			case err == nil && len(p.Mounts) != 2:
+				err = errors.New("Prepare returned no mounts")
 			}
 			errs <- err
 		}()
 	}
+	close(start)
 	wg.Wait()
 	close(errs)
 	for err := range errs {
 		if err != nil {
 			t.Fatal(err)
 		}
+	}
+	if p, err := f.d.Prepare(); err != nil || p.Notice != "" {
+		t.Fatalf("Prepare after the race = %+v, %v", p, err)
 	}
 	if got := listFiles(t, f.guides()); !sameList(got, guideSet) {
 		t.Fatalf("guides/ = %v", got)

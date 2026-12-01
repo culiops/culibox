@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -115,8 +116,9 @@ func TestResyncWritesSet(t *testing.T) {
 		}
 	}
 	about := readFile(t, filepath.Join(f.guides(), "ABOUT.md"))
-	if !strings.Contains(about, "v9.9.9") || !strings.Contains(about, "edits here are lost") {
-		t.Fatalf("ABOUT.md = %q", about)
+	wantAbout := "Managed by CuliBox v9.9.9 (abc123). CuliBox replaces this folder on every update and every Desk session; edits here are lost. Put your notes outside `guides/`.\n"
+	if about != wantAbout {
+		t.Fatalf("ABOUT.md = %q, want %q", about, wantAbout)
 	}
 	var m struct {
 		Version, Commit string
@@ -345,6 +347,9 @@ func TestResyncCannotMakeDir(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "guides") {
 		t.Fatalf("Prepare = %+v, %v; want an error naming guides", p, err)
 	}
+	if !errors.Is(err, ErrGuides) || errors.Is(err, ErrInvalid) || errors.Is(err, ErrNotReady) {
+		t.Fatalf("Prepare error %v: want ErrGuides only (Repair cannot help)", err)
+	}
 	if len(p.Mounts) != 0 {
 		t.Fatalf("mounts with a refused spawn: %v", p.Mounts)
 	}
@@ -359,10 +364,11 @@ func TestDevBuildLabel(t *testing.T) {
 	if _, err := f.d.Prepare(); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"ABOUT.md", ".culibox-guides"} {
-		if got := readFile(t, filepath.Join(f.guides(), name)); !strings.Contains(got, "dev (abc123)") {
-			t.Fatalf("%s = %q", name, got)
-		}
+	if got, want := readFile(t, filepath.Join(f.guides(), "ABOUT.md")), "Managed by CuliBox dev (abc123). CuliBox replaces this folder on every update and every Desk session; edits here are lost. Put your notes outside `guides/`.\n"; got != want {
+		t.Fatalf("ABOUT.md = %q, want %q", got, want)
+	}
+	if got := readFile(t, filepath.Join(f.guides(), ".culibox-guides")); !strings.Contains(got, "dev (abc123)") {
+		t.Fatalf(".culibox-guides = %q", got)
 	}
 	if v, ok := GuidesVersion(f.desk()); !ok || v != "dev (abc123)" {
 		t.Fatalf("GuidesVersion = %q, %v", v, ok)
@@ -381,7 +387,7 @@ func TestNoGuidesSet(t *testing.T) {
 	if got := listFiles(t, f.guides()); !sameList(got, []string{"ABOUT.md"}) {
 		t.Fatalf("guides/ = %v", got)
 	}
-	if got := readFile(t, filepath.Join(f.guides(), "ABOUT.md")); !strings.Contains(got, "not available in this build") {
+	if got := readFile(t, filepath.Join(f.guides(), "ABOUT.md")); !strings.HasPrefix(got, "Managed by CuliBox. CuliBox replaces this folder on every update and every Desk session; edits here are lost. Put your notes outside `guides/`. ") || !strings.Contains(got, "not available in this build") {
 		t.Fatalf("ABOUT.md = %q", got)
 	}
 	if len(p.Mounts) != 2 {
