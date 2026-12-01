@@ -36,6 +36,7 @@ import (
 	"github.com/culiops/culibox/internal/datacompat"
 	"github.com/culiops/culibox/internal/doctor"
 	"github.com/culiops/culibox/internal/egress"
+	"github.com/culiops/culibox/internal/health"
 	"github.com/culiops/culibox/internal/instancelock"
 	"github.com/culiops/culibox/internal/launcher"
 	"github.com/culiops/culibox/internal/linktrust"
@@ -61,6 +62,10 @@ const conversationPollEvery = 5 * time.Second
 
 // uidemoVMFolders is set only by the uidemo-tagged file; nil in every normal build.
 var uidemoVMFolders func(home string) web.VMFolders
+
+// uidemoHealth is set only by the uidemo-tagged file: it swaps the health
+// service's sources for fakes. nil in every normal build.
+var uidemoHealth func(*health.Options)
 
 // uidemoScanBases is set only by the uidemo-tagged file: the folders the "Other places" scan
 // reads instead of the usual ones. nil in every normal build.

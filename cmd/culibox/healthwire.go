@@ -36,5 +36,8 @@ func newHealthService(cfg config.Config, dataDir, home, version string, layer *b
 		o.DockerView = func(ctx context.Context) (box.DaemonView, error) { return layer.cli.DaemonView(ctx) }
 		o.VMState = vmState
 	}
+	if uidemoHealth != nil {
+		uidemoHealth(&o) // nil unless a `-tags uidemo` build asks for it
+	}
 	return health.New(o)
 }
