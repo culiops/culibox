@@ -323,3 +323,17 @@ func TestDiskNeverSamples(t *testing.T) {
 		t.Errorf("Health sampled: %d readings", n)
 	}
 }
+
+// A SessionPids that panics is a failed lookup, never "0 sessions".
+func TestHealthSessionPidsPanicIsNotZero(t *testing.T) {
+	r := newProcRig(t, func(o *Options) {
+		o.SessionPids = func() map[string]int { panic("boom") }
+	})
+	r.svc.Touch(LeaseFast)
+	r.settle()
+	c := r.svc.Health().Children
+	if c == nil || c.Unavailable != "sessions not counted" || !c.All.Partial {
+		t.Errorf("children = %+v, want sessions not counted", c)
+	}
+	waitFor(t, "the panicked call to finish", func() bool { return !r.svc.pidsBusy.Load() })
+}

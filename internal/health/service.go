@@ -240,22 +240,26 @@ func (s *Service) sessionPids() (m map[string]int, ok bool) {
 	if !s.pidsBusy.CompareAndSwap(false, true) {
 		return nil, false
 	}
-	done := make(chan map[string]int, 1)
+	type result struct {
+		m  map[string]int
+		ok bool
+	}
+	done := make(chan result, 1)
 	go func() {
 		defer s.pidsBusy.Store(false)
 		defer func() {
 			if r := recover(); r != nil {
 				log.Printf("health: session pids panicked: %v", r)
-				done <- nil
+				done <- result{} // a failed lookup, not zero sessions
 			}
 		}()
-		done <- s.o.SessionPids()
+		done <- result{s.o.SessionPids(), true}
 	}()
 	t := time.NewTimer(s.callMax)
 	defer t.Stop()
 	select {
-	case m = <-done:
-		return m, true
+	case r := <-done:
+		return r.m, r.ok
 	case <-t.C:
 		return nil, false
 	}
