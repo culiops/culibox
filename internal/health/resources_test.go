@@ -190,6 +190,9 @@ func newBoxRig(t *testing.T, live map[string]string, mod func(*Options)) *boxRig
 		if mod != nil {
 			mod(o)
 		}
+		if o.Darwin && o.VMState == nil {
+			o.VMState = func(context.Context) string { return "running" }
+		}
 	})
 	b.extra = []procinfo.Proc{
 		{PID: 900, PPID: 1, Comm: "abduco", RSS: 1 << 20, StartUnix: 1},
@@ -784,5 +787,64 @@ func TestLinuxHasNoVMDiskRow(t *testing.T) {
 		if hasRole(d, RoleVMDisk) {
 			t.Fatalf("vm-disk row on Linux: %+v", d)
 		}
+	}
+}
+
+// On macOS no docker call about a box (inspect, top) is made while the box VM
+// is not known to be running: docker on a Mac would meet a stopped VM. The
+// boxes and the boxed sessions say why, and so does an open process list.
+func TestDarwinNoDockerWhileVMNotRunning(t *testing.T) {
+	for _, tc := range []struct{ state, want string }{
+		{"stopped", "box VM stopped"},
+		{"", "box VM state unknown"},
+		{"starting", "box VM state unknown"},
+	} {
+		t.Run(tc.want+"/"+tc.state, func(t *testing.T) {
+			b := newBoxRig(t, map[string]string{"a": "ab-box-a", "h1": ""}, func(o *Options) {
+				o.Darwin = true
+				o.VMState = func(context.Context) string { return tc.state }
+			})
+			b.boxes.set("ab-box-a", cgFiles(nearCap, 6*gib, 50, 1_000_000)) // at cap: a top would be asked
+			b.watch("a")
+			b.step(5 * time.Second)
+			r := b.resources()
+			if n := len(b.docker.all()); n != 0 {
+				t.Errorf("docker called %d times with the VM %q: %v", n, tc.state, b.docker.all())
+			}
+			if len(r.Boxes) != 1 || r.Boxes[0].Unavailable != tc.want {
+				t.Errorf("boxes = %+v, want unavailable %q", r.Boxes, tc.want)
+			}
+			if s, ok := sessionByID(r, "a"); !ok || s.Unavailable != tc.want || s.RSS != nil {
+				t.Errorf("boxed session = %+v, want unavailable %q", s, tc.want)
+			}
+			if s, ok := sessionByID(r, "h1"); !ok || s.Unavailable != "" || s.RSS == nil {
+				t.Errorf("host session = %+v, want measured", s)
+			}
+			l, ok := b.procs("a")
+			if !ok || l.Unavailable != tc.want || !l.Boxed || len(l.Procs) != 0 {
+				t.Errorf("list = %+v, want unavailable %q", l, tc.want)
+			}
+			if n := len(b.docker.all()); n != 0 {
+				t.Errorf("docker called %d times after the list: %v", n, b.docker.all())
+			}
+		})
+	}
+}
+
+// The same rig with the VM running does call docker: the gate is not a
+// blanket skip.
+func TestDarwinDockerWhenVMRunning(t *testing.T) {
+	b := newBoxRig(t, map[string]string{"a": "ab-box-a"}, func(o *Options) {
+		o.Darwin = true
+		o.VMState = func(context.Context) string { return "running" }
+	})
+	b.docker.list["ab-box-a"] = "PID PPID STAT RSS ELAPSED TIME COMMAND\n7 1 S 10 01:00 00:00:00 sh\n"
+	b.watch("a")
+	b.step(5 * time.Second)
+	if n := b.docker.count(func(c []string) bool { return c[0] == "inspect" }); n == 0 {
+		t.Error("VM running: docker inspect never called")
+	}
+	if n := b.docker.count(isTop("ab-box-a", listCols)); n == 0 {
+		t.Error("VM running: docker top never called")
 	}
 }

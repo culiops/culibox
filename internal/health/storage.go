@@ -227,12 +227,18 @@ func (c *StorageCache) measureDocker(ctx context.Context) *DockerStorage {
 // context, so it runs in a goroutine and a late answer is dropped: a hanging
 // hook reads as "unknown" and cannot freeze the measurement.
 func (c *StorageCache) askVM(ctx context.Context) (running, known bool) {
+	return askVMGate(ctx, c.o.VM)
+}
+
+// askVMGate is askVM for any gate: the sampler asks it before a docker call
+// about a box.
+func askVMGate(ctx context.Context, g *VMGate) (running, known bool) {
 	ctx, cancel := context.WithTimeout(ctx, vmAskTimeout)
 	defer cancel()
 	type answer struct{ running, known bool }
 	ch := make(chan answer, 1)
 	go func() {
-		r, k := c.o.VM.Running(ctx)
+		r, k := g.Running(ctx)
 		ch <- answer{r, k}
 	}()
 	select {

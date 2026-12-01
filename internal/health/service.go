@@ -107,6 +107,9 @@ type Service struct {
 	callMax  time.Duration // bound on each outside call of a sample
 	readHost func([]procinfo.Proc, map[int]float64, *hostRaw) (Host, hostRaw)
 	watches  watchSet
+	// vmGate is the box VM's state on macOS (nil on Linux: no VM, always
+	// running): the sampler asks it before any docker call about a box.
+	vmGate *VMGate
 
 	// One flight per kind of outside call: while one is stuck, no second
 	// starts. topBusy is touched only by the sampler's goroutine.
@@ -158,6 +161,7 @@ func newService(o Options, clk Clock) *Service {
 	if o.Darwin {
 		so.DockerScope = ScopeCuliBox
 		so.VM = NewVMGate(o.VMState)
+		s.vmGate = so.VM
 	}
 	s.storage = NewStorageCache(so)
 	vmDisk := o.VMDisk

@@ -73,7 +73,12 @@ func (s *Service) sampleSessions(out *sample, prev sample, pct map[int]float64, 
 	}
 	slices.Sort(names)
 
-	s.sampleBoxes(out, prev, names)
+	// On macOS docker is the VM's: no call about a box while the VM is not
+	// known to run (it would meet a stopped VM, and a docker call must never
+	// start it). The boxes, their sessions and their lists say why.
+	vmWhy := s.vmNotRunning(len(names) > 0)
+
+	s.sampleBoxes(out, prev, names, vmWhy)
 	byName := make(map[string]Box, len(out.Boxes))
 	for _, b := range out.Boxes {
 		byName[b.Name] = b
@@ -89,7 +94,7 @@ func (s *Service) sampleSessions(out *sample, prev sample, pct map[int]float64, 
 		}
 	}
 	for id := range watched {
-		if b, live := boxOf[id]; live && boxesOK && b != "" && perBox[b] > 0 && !slices.Contains(listed, b) {
+		if b, live := boxOf[id]; vmWhy == "" && live && boxesOK && b != "" && perBox[b] > 0 && !slices.Contains(listed, b) {
 			listed = append(listed, b)
 		}
 	}
@@ -182,6 +187,8 @@ func (s *Service) listOf(id string, u SessionUsage, out *sample, prev sample, to
 	switch {
 	case u.Unavailable == unavailSessionsUncounted || u.Unavailable == unavailBoxName:
 		l = ProcList{At: at, Boxed: box != "", Procs: []ProcRow{}, Unavailable: u.Unavailable}
+	case u.Box != "" && (u.Unavailable == unavailVMStopped || u.Unavailable == unavailVMUnknown):
+		l = ProcList{At: at, Boxed: true, Shared: u.Shared, Procs: []ProcRow{}, Unavailable: u.Unavailable}
 	case u.Box != "":
 		r := tops[topKey{u.Box, true}]
 		if r.err != nil {
@@ -228,11 +235,29 @@ func cpuBasis(out *sample, box string, cores int) float64 {
 	return float64(max(cores, 1))
 }
 
+// vmNotRunning is the reason the box VM is not known to run, or "" when docker
+// may be asked: always "" on Linux (nil gate). It asks only when boxes are in
+// play (need), through the same already-cached state the storage calls use.
+func (s *Service) vmNotRunning(need bool) string {
+	if s.vmGate == nil || !need {
+		return ""
+	}
+	running, known := askVMGate(context.Background(), s.vmGate)
+	switch {
+	case running:
+		return ""
+	case known:
+		return unavailVMStopped
+	}
+	return unavailVMUnknown
+}
+
 // sampleBoxes reads the named boxes (sorted, valid box names) and, on macOS
 // with a fast lease, the box VM's own line even with no box. Docker and the
 // reader are each one bounded call. A box that could not be read says why;
-// its last good reading stays the base of the next rate.
-func (s *Service) sampleBoxes(out *sample, prev sample, names []string) {
+// its last good reading stays the base of the next rate. vmWhy is the
+// reason docker must not be asked about boxes (see vmNotRunning), "" if it may.
+func (s *Service) sampleBoxes(out *sample, prev sample, names []string, vmWhy string) {
 	at := out.At
 	out.boxPrev = map[string]boxPrev{}
 	vmLine := s.o.Darwin && s.sampler.fastLive()
@@ -247,7 +272,7 @@ func (s *Service) sampleBoxes(out *sample, prev sample, names []string) {
 	}
 	var refs []BoxRef
 	var inspectErr error
-	if len(names) > 0 {
+	if len(names) > 0 && vmWhy == "" {
 		refs, inspectErr = bounded(&s.inspectBusy, "docker inspect", s.callMax, func(ctx context.Context) ([]BoxRef, error) {
 			return inspectBoxes(ctx, s.o.Docker, names)
 		})
@@ -288,6 +313,8 @@ func (s *Service) sampleBoxes(out *sample, prev sample, names []string) {
 		ref, found := refOf[n]
 		r, has := rd.boxes[n]
 		switch {
+		case vmWhy != "":
+			b.Unavailable = vmWhy
 		case inspectErr != nil:
 			b.Unavailable = unavailInspect
 		case !found:
