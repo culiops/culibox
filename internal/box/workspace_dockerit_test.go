@@ -6,7 +6,9 @@ import (
 	"context"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -115,5 +117,38 @@ func TestDockerItGuardFlippedBeforeRunIsRefused(t *testing.T) {
 	}
 	if left := itBoxCount(t, bin); len(left) != 0 {
 		t.Fatalf("containers left after the refused spawn: %v", left)
+	}
+}
+
+// A box left idle whose workspace folder was moved aside and made again (a
+// private copy started over; Mac run 2026-11-30, UXE8): the daemon's bind mount
+// still shows the moved folder. One spawn removes that box and starts a fresh
+// one, checked in the box, that shows the new folder.
+func TestDockerItIdleBoxWhoseWorkspaceWasReplacedIsRecreated(t *testing.T) {
+	bin, image := itDocker(t)
+	t.Cleanup(func() { itRemoveBoxes(bin) })
+	ws := filepath.Join(ctxTmp(t), "copy")
+	mkdirs(t, ws)
+	m := itFlipManager(t, bin, image, t.TempDir(), false, nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	_, _, name, err := m.Wrap(ctx, ws, "it-stale-1", BoxKey{}, []string{"sleep", "1"}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.ReleaseBox(name)
+	replaceDir(t, ws)
+	if err := os.WriteFile(filepath.Join(ws, "fresh.txt"), []byte("fresh\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := m.Wrap(ctx, ws, "it-stale-2", BoxKey{}, []string{"sleep", "1"}, nil, nil); err != nil {
+		t.Fatalf("one spawn after the folder was replaced: %v", err)
+	}
+	if left := itBoxCount(t, bin); len(left) != 1 {
+		t.Fatalf("containers = %v, want the one fresh box", left)
+	}
+	out, err := exec.Command(bin, "exec", name, "cat", filepath.Join(ws, "fresh.txt")).CombinedOutput()
+	if err != nil || strings.TrimSpace(string(out)) != "fresh" {
+		t.Fatalf("the box's workspace: %q, %v; want the new folder's fresh.txt", out, err)
 	}
 }

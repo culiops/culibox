@@ -1332,7 +1332,23 @@ func (m *Manager) Wrap(ctx context.Context, cwd, sessionID string, key BoxKey, a
 	// The profile's conversations folder, from the same resolution as the name
 	// (#330). Not identity: the name above does not hash it.
 	conv := m.ConversationsKeyFor(ws.Path, key.Account, key.Profile)
-	if err := m.ensure(ctx, name, ws, extraRO, conv, keptOwner{Profile: key.Profile, Account: key.Account}, key.PartialMounts, key.Binding != "", key.Session != "", key.PreTrust, key.PreAcceptBypass, lk); err != nil {
+	ensure := func() error {
+		return m.ensure(ctx, name, ws, extraRO, conv, keptOwner{Profile: key.Profile, Account: key.Account}, key.PartialMounts, key.Binding != "", key.Session != "", key.PreTrust, key.PreAcceptBypass, lk)
+	}
+	err = ensure()
+	if stale := (staleBoxRemoved{}); errors.As(err, &stale) {
+		// An idle box an earlier spawn left did not show the checked paths and
+		// was removed before anything ran in it (refuseMountChanged): its
+		// workspace was moved aside and made again, as starting a private copy
+		// over does. One more ensure does what the next spawn would: it starts a
+		// fresh box (or finds one another spawn started meanwhile) and runs every
+		// check again, the in-box identity compare included, before it returns nil,
+		// so nothing runs in a box that does not show what was checked. Once only:
+		// whatever that ensure answers is final.
+		log.Printf("box: %s: %v; starting a fresh box", name, stale.error)
+		err = ensure()
+	}
+	if err != nil {
 		if key.Session != "" {
 			m.mu.Lock()
 			if !m.exclusive[name] { // no box of this session counted: nothing to own

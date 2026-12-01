@@ -214,8 +214,10 @@ func TestContextMountMismatchKeepsALiveBox(t *testing.T) {
 	}
 }
 
-// An idle reused box has nothing to lose: it is removed, so the next spawn
-// gets a fresh mount.
+// An idle reused box has nothing to lose: it is removed, and the same spawn
+// starts a fresh box, once. The fresh box is checked like any other: here it
+// fails too, so the spawn is refused with the fresh box's text and that box is
+// removed as well; there is no third.
 func TestContextMountMismatchRemovesAnIdleReusedBox(t *testing.T) {
 	m, f := newTestManagerWithFake(t)
 	sf := &statFake{out: "10:20"}
@@ -232,15 +234,33 @@ func TestContextMountMismatchRemovesAnIdleReusedBox(t *testing.T) {
 	if err == nil || !errors.Is(err, ErrContextMountChanged) {
 		t.Fatalf("err = %v, want the mount refusal", err)
 	}
-	if !strings.HasSuffix(err.Error(), "; the box was removed, spawn again") {
-		t.Fatalf("err = %v, want it to say the idle box was removed", err)
+	if want := "context_paths /srv/ctx0: " + changedMsg; !strings.Contains(err.Error(), want) {
+		t.Fatalf("err = %v, want the fresh box's refusal %q", err, want)
 	}
-	// A box from an earlier spawn did not change "while the box started".
-	if want := "context_paths /srv/ctx0: " + replacedMsg; !strings.Contains(err.Error(), want) {
-		t.Fatalf("err = %v, want %q", err, want)
+	if strings.Contains(err.Error(), "spawn again") {
+		t.Fatalf("err = %v: the retry was the new spawn; the refusal is final", err)
+	}
+	if f.runs() != 2 || f.stops() != 2 || sf.n() != 3 {
+		t.Fatalf("runs=%d stops=%d checks=%d, want the idle box and one fresh box, each checked and removed", f.runs(), f.stops(), sf.n())
+	}
+	for n, live := range m.active {
+		if live != 0 {
+			t.Fatalf("active[%s] = %d after a refused spawn", n, live)
+		}
+	}
+}
+
+// The retry is for a stale box only: one this spawn created and that failed its
+// check is removed and refused at once, as before (no second run).
+func TestContextMountMismatchOnACreatedBoxIsNotRetried(t *testing.T) {
+	m, f := newTestManagerWithFake(t)
+	(&statFake{out: "10:77"}).install(f)
+	_, _, _, err := m.Wrap(context.Background(), ctxTmp(t), "s1", BoxKey{Context: "c"}, []string{"claude"}, nil, ctxMounts(FileID{10, 20}))
+	if err == nil || !errors.Is(err, ErrContextMountChanged) {
+		t.Fatalf("err = %v, want the mount refusal", err)
 	}
 	if f.runs() != 1 || f.stops() != 1 {
-		t.Fatalf("runs=%d stops=%d, want the idle box removed, not recreated", f.runs(), f.stops())
+		t.Fatalf("runs=%d stops=%d, want one created box, removed", f.runs(), f.stops())
 	}
 }
 

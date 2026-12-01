@@ -3,6 +3,7 @@ package box
 import (
 	"context"
 	"errors"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
@@ -384,5 +385,65 @@ func TestVMIDsWorkspaceMismatchOnACreatedBoxDoesNotCiteTheLinuxRequirement(t *te
 	}
 	if f.runs() != 1 || f.stops() != 1 {
 		t.Fatalf("runs=%d stops=%d, want the created box removed", f.runs(), f.stops())
+	}
+}
+
+// Mac run 2026-11-30 (R2, UXE8): a private copy started over (its folder moved
+// aside, a fresh copy made at the same path) while the profile's box idled in
+// the VM. That box still showed the old folder, so the first Start was refused
+// with "spawn again". One spawn now: the stale box is removed, and a fresh one
+// gets the VM's identity of the new folder before `docker run` and is compared
+// with it in the box before the agent runs, as every created box is.
+func TestVMIDsIdleBoxWhoseWorkspaceWasReplacedIsRecreatedOnce(t *testing.T) {
+	v := &vmFake{}
+	m, f := vmManager(t, v, &statFake{})
+	dir := filepath.Join(ctxTmp(t), "copy")
+	mkdirs(t, dir)
+	name, err := wrapWith(m, dir, "s1", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.ReleaseBox(name)
+	replaceDir(t, dir)
+	v.mu.Lock()
+	v.log = nil
+	v.mu.Unlock()
+
+	if _, err := wrapWith(m, dir, "s2", nil); err != nil {
+		t.Fatalf("one spawn after the copy was started over: %v", err)
+	}
+	// The stale box: VM identity, then the in-box compare that fails. The fresh
+	// one: VM identity before it exists, docker run, the in-box compare.
+	if got := v.order(); got != "vmids,stat,vmids,run,stat" {
+		t.Fatalf("order = %q, want vmids,stat,vmids,run,stat", got)
+	}
+	if f.runs() != 2 || f.stops() != 1 {
+		t.Fatalf("runs=%d stops=%d, want the stale box removed and one fresh box", f.runs(), f.stops())
+	}
+	f.mu.Lock()
+	got, ok := f.mountIDs[name][dir]
+	f.mu.Unlock()
+	if want := *hostIDPtr(t, dir); !ok || got != want {
+		t.Fatalf("the fresh box shows %+v (recorded %v), want the new folder %+v", got, ok, want)
+	}
+}
+
+// A box that sessions still run in is never removed for a retry: the spawn is
+// refused as before, and nothing new is started.
+func TestVMIDsLiveBoxWhoseWorkspaceWasReplacedIsKeptAndRefused(t *testing.T) {
+	v := &vmFake{}
+	m, f := vmManager(t, v, &statFake{})
+	dir := filepath.Join(ctxTmp(t), "copy")
+	mkdirs(t, dir)
+	if _, err := wrapWith(m, dir, "s1", nil); err != nil {
+		t.Fatal(err)
+	}
+	replaceDir(t, dir)
+	_, err := wrapWith(m, dir, "s2", nil)
+	if !errors.Is(err, ErrWorkspaceMountChanged) || !strings.Contains(err.Error(), "still runs 1 session(s) and is kept") {
+		t.Fatalf("err = %v, want the live box kept and the spawn refused", err)
+	}
+	if f.runs() != 1 || f.stops() != 0 {
+		t.Fatalf("runs=%d stops=%d, want the live box kept and no other started", f.runs(), f.stops())
 	}
 }

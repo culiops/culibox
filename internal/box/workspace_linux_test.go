@@ -151,9 +151,11 @@ func TestWrapNeverStartsABoxOnAWorkspaceExchangedWithALink(t *testing.T) {
 	}
 }
 
-// A box left idle whose workspace folder was deleted and made again shows the
-// old, unlinked folder. It is removed, and the next spawn gets a good one.
-func TestWrapRefusesAnIdleBoxWhoseWorkspaceWasReplaced(t *testing.T) {
+// A box left idle whose workspace folder was moved aside and made again (a
+// private copy started over, Mac run 2026-11-30 UXE8) shows the old folder.
+// One spawn removes it and starts a fresh box, which is checked like any other
+// before the agent runs: the session starts on the folder that was checked.
+func TestWrapRecreatesAnIdleBoxWhoseWorkspaceWasReplaced(t *testing.T) {
 	m, f := newTestManagerWithFake(t)
 	ws := filepath.Join(ctxTmp(t), "ws")
 	mkdirs(t, ws)
@@ -163,27 +165,81 @@ func TestWrapRefusesAnIdleBoxWhoseWorkspaceWasReplaced(t *testing.T) {
 	}
 	m.ReleaseBox(name)
 	replaceDir(t, ws)
+	var mu sync.Mutex
+	checks := 0 // in-box identity checks from here on
+	f.stdoutHook = func(args []string) (string, bool, error) {
+		if len(args) > 2 && args[0] == "exec" && args[2] == "/usr/bin/stat" {
+			mu.Lock()
+			checks++
+			mu.Unlock()
+		}
+		return "", false, nil // the fake answers as the box would
+	}
+
+	if _, _, _, err = m.Wrap(context.Background(), ws, "s2", BoxKey{}, []string{"claude"}, nil, nil); err != nil {
+		t.Fatalf("one spawn after the folder was replaced: %v", err)
+	}
+	if f.runs() != 2 || f.stops() != 1 {
+		t.Fatalf("runs=%d stops=%d, want the stale box removed and one fresh box", f.runs(), f.stops())
+	}
+	f.mu.Lock()
+	got, ok := f.mountIDs[name][ws]
+	f.mu.Unlock()
+	if want := *hostIDPtr(t, ws); !ok || got != want {
+		t.Fatalf("the fresh box shows %+v (recorded %v), want the new folder %+v", got, ok, want)
+	}
+	mu.Lock()
+	n := checks
+	mu.Unlock()
+	if n != 2 {
+		t.Fatalf("in-box checks = %d, want 2: the stale box, then the fresh box", n)
+	}
+	m.mu.Lock()
+	live := m.active[name]
+	m.mu.Unlock()
+	if live != 1 {
+		t.Fatalf("active = %d, want the session counted once", live)
+	}
+}
+
+// The fresh box is checked too, and its refusal is final: one retry, never a
+// loop, and a box that is not the checked folder never runs the agent.
+func TestWrapRefusesWhenTheFreshBoxIsNotTheCheckedFolderEither(t *testing.T) {
+	m, f := newTestManagerWithFake(t)
+	ws := filepath.Join(ctxTmp(t), "ws")
+	mkdirs(t, ws)
+	_, _, name, err := m.Wrap(context.Background(), ws, "s1", BoxKey{}, []string{"claude"}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.ReleaseBox(name)
+	replaceDir(t, ws)
+	// Every box from here on shows something that is not the checked folder.
+	f.stdoutHook = func(args []string) (string, bool, error) {
+		if len(args) > 2 && args[0] == "exec" && args[2] == "/usr/bin/stat" {
+			return "1:1", true, nil
+		}
+		return "", false, nil
+	}
 
 	_, _, _, err = m.Wrap(context.Background(), ws, "s2", BoxKey{}, []string{"claude"}, nil, nil)
-	if !errors.Is(err, ErrWorkspaceMountChanged) || !strings.Contains(err.Error(), "the box was removed, spawn again") {
-		t.Fatalf("err = %v, want ErrWorkspaceMountChanged and the idle box removed", err)
+	if !errors.Is(err, ErrWorkspaceMountChanged) {
+		t.Fatalf("err = %v, want ErrWorkspaceMountChanged", err)
 	}
-	// A reused box was not created by this spawn: it was replaced since, and the
-	// folder is not the one at fault for every folder, so no requirement is cited.
-	if want := "workspace " + ws + ": the mounted folder is not the one that was checked (it was replaced since the box started); refusing"; !strings.Contains(err.Error(), want) {
+	// The refusal is the fresh box's: it changed while that box started.
+	if want := "workspace " + ws + ": the mounted folder is not the one that was checked (it changed while the box started); refusing"; !strings.Contains(err.Error(), want) {
 		t.Fatalf("err = %v, want %q", err, want)
 	}
-	if strings.Contains(err.Error(), "INSTALL.md") {
-		t.Fatalf("err = %v, a reused box's refusal must not cite the docker requirement", err)
+	if f.runs() != 2 || f.stops() != 2 {
+		t.Fatalf("runs=%d stops=%d, want the stale and the fresh box both removed, no third", f.runs(), f.stops())
 	}
-	if f.runs() != 1 || f.stops() != 1 {
-		t.Fatalf("runs=%d stops=%d, want the idle box removed, not recreated", f.runs(), f.stops())
+	if left := f.runningBoxes(); len(left) != 0 {
+		t.Fatalf("boxes left running after the refusal: %v", left)
 	}
-	if _, _, _, err = m.Wrap(context.Background(), ws, "s3", BoxKey{}, []string{"claude"}, nil, nil); err != nil {
-		t.Fatalf("the spawn after the removal: %v", err)
-	}
-	if f.runs() != 2 {
-		t.Fatalf("runs = %d, want a fresh box", f.runs())
+	for n, live := range m.active {
+		if live != 0 {
+			t.Fatalf("active[%s] = %d after a refused spawn", n, live)
+		}
 	}
 }
 
@@ -207,16 +263,5 @@ func TestWrapKeepsALiveBoxWhoseWorkspaceWasReplaced(t *testing.T) {
 	}
 	if f.runs() != 1 || f.stops() != 0 {
 		t.Fatalf("runs=%d stops=%d, want the live box kept", f.runs(), f.stops())
-	}
-}
-
-// replaceDir moves dir aside and makes a new one at its path.
-func replaceDir(t *testing.T, dir string) {
-	t.Helper()
-	if err := os.Rename(dir, dir+".old"); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Mkdir(dir, 0o755); err != nil {
-		t.Fatal(err)
 	}
 }

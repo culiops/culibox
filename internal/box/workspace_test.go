@@ -24,6 +24,18 @@ func TestWsChangedIsBothErrorsAndReadsAsFixedText(t *testing.T) {
 	}
 }
 
+// replaceDir moves dir aside and makes a new one at its path, as starting a
+// private copy over does (docs/CLONE-MODE.md "Starting a clone over").
+func replaceDir(t *testing.T, dir string) {
+	t.Helper()
+	if err := os.Rename(dir, dir+".old"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func hostIDPtr(t *testing.T, p string) *FileID {
 	t.Helper()
 	id, err := hostID(p)
