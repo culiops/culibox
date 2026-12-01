@@ -69,7 +69,7 @@ func TestStorageNeverWaits(t *testing.T) {
 func TestStorageTTL(t *testing.T) {
 	for _, tc := range []struct {
 		name         string
-		took         int64
+		took         int64 // the walk's own cost
 		noRefreshAt  time.Duration
 		refreshAfter time.Duration
 	}{
@@ -81,7 +81,7 @@ func TestStorageTTL(t *testing.T) {
 			var calls atomic.Int32
 			c := NewStorageCache(StorageOptions{Now: clk.Now, Measure: func(context.Context) Storage {
 				calls.Add(1)
-				return Storage{TookMS: tc.took}
+				return Storage{TookMS: tc.took, walkMS: tc.took}
 			}})
 			c.Get()
 			waitFor(t, "first result", func() bool { return !c.Get().Measuring })
@@ -98,6 +98,47 @@ func TestStorageTTL(t *testing.T) {
 			c.Get()
 			waitFor(t, "the refresh", func() bool { return calls.Load() == 2 })
 		})
+	}
+}
+
+// A fast walk with a slow docker: TookMS (wall time, for display) is long but
+// the TTL is 20 x the walk alone, so it stays at 60 s.
+func TestStorageTTLUsesTheWalkNotDocker(t *testing.T) {
+	clk := newLockedClock()
+	var calls atomic.Int32
+	c := NewStorageCache(StorageOptions{Now: clk.Now, Measure: func(context.Context) Storage {
+		calls.Add(1)
+		return Storage{TookMS: 20_000, walkMS: 100}
+	}})
+	c.Get()
+	waitFor(t, "first result", func() bool { return !c.Get().Measuring })
+	clk.Advance(61 * time.Second)
+	c.Get()
+	waitFor(t, "a refresh after 61 s (20 x 20 s of docker must not set the TTL)", func() bool { return calls.Load() == 2 })
+}
+
+// delayDocker answers every call correctly after a delay.
+type delayDocker struct{ delay time.Duration }
+
+func (d delayDocker) Stdout(ctx context.Context, args []string) (string, error) {
+	time.Sleep(d.delay)
+	switch args[0] {
+	case "system":
+		return dfJSON, nil
+	case "image":
+		return "abc 1GB\n", nil
+	}
+	return "1MB (virtual 1GB)\n", nil
+}
+
+func TestStorageMeasureRecordsWalkCostApartFromDocker(t *testing.T) {
+	c := NewStorageCache(StorageOptions{DataDir: t.TempDir(), Docker: delayDocker{delay: 150 * time.Millisecond}})
+	got := c.measure(context.Background())
+	if got.TookMS < 450 {
+		t.Errorf("TookMS = %d, want the wall time including docker (>= 450 ms)", got.TookMS)
+	}
+	if got.walkMS >= 100 {
+		t.Errorf("walkMS = %d ms, want the walk alone (an empty folder, well under 100 ms)", got.walkMS)
 	}
 }
 

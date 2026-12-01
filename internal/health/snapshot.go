@@ -67,6 +67,10 @@ type Storage struct {
 	Measuring  bool           `json:"measuring"`
 	Categories []Category     `json:"categories"`
 	Docker     *DockerStorage `json:"docker,omitempty"`
+
+	// walkMS is what the data-folder walk alone cost (TookMS also waits for
+	// docker). The cache TTL is 20 x this (spec 4.1). Not in the JSON.
+	walkMS int64
 }
 
 // Category is one storage bucket; Key is one of CategoryKeys.

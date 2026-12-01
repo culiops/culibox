@@ -69,8 +69,9 @@ func NewStorageCache(o StorageOptions) *StorageCache {
 }
 
 // Get returns the last result, or a Measuring one before the first. It never
-// waits: when the result is older than max(60 s, 20 x its TookMS) it starts
-// one refresh in the background (single-flight). The result is a copy.
+// waits: when the result is older than max(60 s, 20 x what its walk cost,
+// docker time excluded) it starts one refresh in the background
+// (single-flight). The result is a copy.
 func (c *StorageCache) Get() Storage {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -79,7 +80,7 @@ func (c *StorageCache) Get() Storage {
 		c.startLocked()
 		return Storage{At: now, Measuring: true, Categories: []Category{}}
 	}
-	ttl := max(storageMinTTL, time.Duration(storageTTLMult*c.last.TookMS)*time.Millisecond)
+	ttl := max(storageMinTTL, time.Duration(storageTTLMult*c.last.walkMS)*time.Millisecond)
 	if age := now.Sub(c.fetchedAt); age >= ttl {
 		c.startLocked()
 	}
@@ -176,11 +177,13 @@ func (c *StorageCache) measure(ctx context.Context) Storage {
 	if _, err := os.Lstat(resolveRoot(c.o.DataDir)); err != nil {
 		partial = true // the data folder itself could not be read: not "0 bytes"
 	}
+	walkMS := time.Since(start).Milliseconds() // the walk alone: docker runs beside it
 	wg.Wait()
 
 	return Storage{
 		At:         at,
 		TookMS:     time.Since(start).Milliseconds(),
+		walkMS:     walkMS,
 		Partial:    partial,
 		Categories: cats,
 		Docker:     ds,
