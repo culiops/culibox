@@ -121,7 +121,7 @@ func (f cgroupTree) run(t *testing.T, refs []CgroupRef) string {
 // block is what the script printed between `box <id> begin` and `box <id>
 // end`, or the one-line answer for that box.
 func block(out, id string) string {
-	if m := regexp.MustCompile(`(?m)^box ` + id + ` (gone|mismatch)$`).FindStringSubmatch(out); m != nil {
+	if m := regexp.MustCompile(`(?m)^box ` + id + ` (gone|mismatch|unreadable|nov2)$`).FindStringSubmatch(out); m != nil {
 		return m[1]
 	}
 	i := strings.Index(out, "box "+id+" begin\n")
@@ -231,5 +231,44 @@ func TestBoxCgroupsScriptReportsCgroupV1(t *testing.T) {
 	}
 	if strings.Contains(out, "\ndf ") {
 		t.Errorf("a missing docker root must print no df line:\n%s", out)
+	}
+}
+
+// A pid gone, a cgroup file that cannot be read and a file with no "0::"
+// line are three answers (C1's "box not running", "box cgroup not readable"
+// and "needs cgroup v2"), and a box file that cannot be read is absent, not
+// empty, as on Linux.
+func TestBoxCgroupsScriptTellsWhyAndSkipsUnreadableFiles(t *testing.T) {
+	skipWithoutGNU(t)
+	f := newCgroupTree(t, true)
+	gone, unreadable, nov2, box := fmt.Sprintf("%064x", 1), fmt.Sprintf("%064x", 2), fmt.Sprintf("%064x", 3), fmt.Sprintf("%064x", 4)
+	// cat and grep fail on a directory even for root, where chmod 000 would not.
+	if err := os.MkdirAll(filepath.Join(f.root, "proc", "11", "cgroup"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	f.write(t, "proc/12/cgroup", "1:name=systemd:/docker/"+nov2+"\n")
+	f.write(t, "proc/13/cgroup", "0::/docker/"+box+"\n")
+	f.cgroup(t, "docker/"+box, "5")
+	for _, n := range []string{"memory.pressure", "cpu.max"} {
+		p := filepath.Join(f.root, "cg", "docker", box, n)
+		if err := os.Remove(p); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Mkdir(p, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	out := f.run(t, []CgroupRef{{Pid: 10, ID: gone}, {Pid: 11, ID: unreadable}, {Pid: 12, ID: nov2}, {Pid: 13, ID: box}})
+	for id, want := range map[string]string{gone: "gone", unreadable: "unreadable", nov2: "nov2"} {
+		if got := block(out, id); got != want {
+			t.Errorf("box %s: want %q, got %q\n%s", id[63:], want, got, out)
+		}
+	}
+	got := block(out, box)
+	want := "file memory.current\n5\nfile memory.max\nmax\n" +
+		"file memory.events\nlow 0\nhigh 0\nmax 0\noom 0\noom_kill 0\n" +
+		"file cpu.stat\nusage_usec 10\nuser_usec 5\nsystem_usec 5\n"
+	if got != want {
+		t.Errorf("an unreadable file must be absent, not empty:\n%s\nwant\n%s", got, want)
 	}
 }

@@ -31,7 +31,8 @@ type VMScripter interface {
 // colima VM: the same reads as LinuxCgroups, inside the VM through one
 // `colima ssh` per sample, which also brings back the VM's cores, memory and
 // docker-root disk. It never starts the VM: unless Gate knows the VM runs,
-// nothing is run. MemConfigured is the VM's configured memory in bytes.
+// nothing is run (a nil Gate is "box VM state unknown"). MemConfigured is the
+// VM's configured memory in bytes.
 type VMCgroups struct {
 	Script        VMScripter
 	Gate          *VMGate
@@ -50,6 +51,11 @@ func (c VMCgroups) ReadBoxes(ctx context.Context, refs []BoxRef) (map[string]Box
 			}
 		}
 		return out, &VMRead{MemConfigured: c.MemConfigured, Unavailable: why}, nil
+	}
+	if c.Gate == nil {
+		// VMGate treats nil as Linux's "always running"; here it is a wiring
+		// slip, and an unguarded colima ssh could meet a stopped VM.
+		return all(unavailVMUnknown)
 	}
 	if running, known := c.Gate.Running(ctx); !running {
 		if known {
@@ -145,6 +151,10 @@ func parseVMScript(out string) (map[string]BoxRead, *VMRead) {
 				boxes[id] = BoxRead{Unavailable: unavailNotRunning}
 			case "mismatch":
 				boxes[id] = BoxRead{Unavailable: unavailCgroupMismatch}
+			case "unreadable":
+				boxes[id] = BoxRead{Unavailable: unavailCgroupRead}
+			case "nov2":
+				boxes[id] = BoxRead{Unavailable: unavailCgroupV1}
 			}
 			continue
 		}

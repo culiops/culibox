@@ -27,10 +27,13 @@ var cgroupContainerID = regexp.MustCompile(`^[0-9a-f]{64}$`)
 //
 // It prints, in order:
 //   - `cgroupv1` when the VM has no cgroup v2 mount;
-//   - per box: `box <id> gone` (no such pid), `box <id> mismatch` (its "0::"
-//     path is not absolute and clean, or has no segment that is exactly <id>
-//     or docker-<id>.scope), or `box <id> begin`, then `file <name>` and the
-//     file's contents for each readable one, then `box <id> end`. The files
+//   - per box: `box <id> gone` (no /proc/<pid>/cgroup), `box <id> unreadable`
+//     (it is there but cannot be read), `box <id> nov2` (it has no "0::"
+//     line), `box <id> mismatch` (the "0::" path is not absolute and clean,
+//     or has no segment that is exactly <id> or docker-<id>.scope), or
+//     `box <id> begin`, then `file <name>` and the file's contents for each
+//     file cat could read (one it cannot is absent, as on Linux), then
+//     `box <id> end`. The files
 //     are read from the container's own cgroup: the path cut right after the
 //     first such segment, never a deeper child the box's init moved into
 //     (what health.containerScope does on Linux);
@@ -43,7 +46,12 @@ K=/var/lib/docker
 if [ ! -r "$G/cgroup.controllers" ]; then echo "cgroupv1"; fi
 for w in @LIST@; do
 p=${w%%:*}; id=${w#*:}
-l=$(grep -m 1 '^0::' "$P/$p/cgroup" 2>/dev/null) || { echo "box $id gone"; continue; }
+l=$(grep -m 1 '^0::' "$P/$p/cgroup" 2>/dev/null); e=$?
+if [ "$e" -eq 1 ]; then echo "box $id nov2"; continue; fi
+if [ "$e" -ne 0 ]; then
+if [ -e "$P/$p/cgroup" ]; then echo "box $id unreadable"; else echo "box $id gone"; fi
+continue
+fi
 c=${l#0::}
 case $c in /*) ;; *) echo "box $id mismatch"; continue;; esac
 case $c/ in *//*|*/./*|*/../*) echo "box $id mismatch"; continue;; esac
@@ -56,7 +64,7 @@ done
 [ -n "$s" ] || { echo "box $id mismatch"; continue; }
 echo "box $id begin"
 for f in memory.current memory.max memory.events memory.pressure cpu.stat cpu.max; do
-if [ -r "$G$s/$f" ]; then echo "file $f"; cat "$G$s/$f" 2>/dev/null; fi
+if v=$(cat "$G$s/$f" 2>/dev/null); then echo "file $f"; printf '%s\n' "$v"; fi
 done
 echo "box $id end"
 done

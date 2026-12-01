@@ -65,6 +65,17 @@ func TestParseVMScriptGone(t *testing.T) {
 	}
 }
 
+func TestParseVMScriptWhyNoFiles(t *testing.T) {
+	idA, idB := testID('a'), testID('b')
+	boxes, _ := parseVMScript("box " + idA + " unreadable\nbox " + idB + " nov2\n" + scriptVMTail)
+	if boxes[idA].Unavailable != unavailCgroupRead {
+		t.Errorf("unreadable = %+v, want %q", boxes[idA], unavailCgroupRead)
+	}
+	if boxes[idB].Unavailable != unavailCgroupV1 {
+		t.Errorf("no 0:: line = %+v, want %q", boxes[idB], unavailCgroupV1)
+	}
+}
+
 func TestParseVMScriptCgroupV1(t *testing.T) {
 	idA, idB := testID('a'), testID('b')
 	boxes, vm := parseVMScript("cgroupv1\n" + scriptBox(idA, cappedFiles()) + "box " + idB + " mismatch\n" + scriptVMTail)
@@ -171,6 +182,20 @@ func TestVMCgroupsStoppedNeverRuns(t *testing.T) {
 				t.Errorf("vm = %+v, want %q with the configured size", vm, why)
 			}
 		})
+	}
+}
+
+// A VMCgroups wired without a gate never runs colima ssh: an unguarded call
+// could meet a stopped VM.
+func TestVMCgroupsNilGateNeverRuns(t *testing.T) {
+	sc := &fakeScripter{out: scriptVMTail}
+	refs := []BoxRef{{Name: "ab-box-a", ID: testID('a'), Pid: 10}}
+	boxes, vm, err := VMCgroups{Script: sc}.ReadBoxes(context.Background(), refs)
+	if err != nil || sc.calls != 0 {
+		t.Fatalf("err=%v calls=%d, want no call", err, sc.calls)
+	}
+	if boxes["ab-box-a"].Unavailable != unavailVMUnknown || vm == nil || vm.Unavailable != unavailVMUnknown {
+		t.Errorf("boxes=%+v vm=%+v, want %q", boxes, vm, unavailVMUnknown)
 	}
 }
 
