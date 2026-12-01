@@ -2332,11 +2332,11 @@ async function setRepliesFromMenu(id, want) {
 // replyFocused guard, the send gate and the in-flight latch, instead of two
 // near-identical copies.
 //
-// `opts.replyable()` and `opts.pending()` are read at gate time, not once at
-// build time, because the two callers know these differently: togglePeek's
+// `opts.replyable(cur)` and `opts.pending(cur)` are read at gate time, not once
+// at build time, because the two callers know these differently: togglePeek's
 // panel has a live checkbox and its own /peek fetch's `pending`; the card has
-// neither and reads `s.replyable` / `s.need === "ask"` straight off the
-// latest session record. `opts.onGate(closed)` lets a caller keep its own
+// neither and reads `cur.replyable` / `cur.need === "ask"` off `cur`, the poll's
+// live copy of the session (not the one the composer was built with). `opts.onGate(closed)` lets a caller keep its own
 // extra controls (togglePeek's quick-reply buttons) in step with the same
 // `closed` value. `opts.ariaLabel` names the field for the card, which has no
 // visible "Reply to <session>" context the way the peek panel's row does.
@@ -2387,9 +2387,9 @@ function buildReplyComposer(s, opts) {
     // outlive several polls (an opt-in, reply_ready turning true).
     const cur = lastSessions.find((x) => x.id === s.id) || s;
     const st = sendState({
-      replyable: o.replyable ? o.replyable() : cur.replyable,
+      replyable: o.replyable ? o.replyable(cur) : cur.replyable,
       activity: cur.activity,
-      pending: o.pending ? o.pending() : false,
+      pending: o.pending ? o.pending(cur) : false,
       need: cur.need,
       reply_ready: cur.reply_ready,
     });
@@ -3045,8 +3045,9 @@ function toggleWsGroup(key) {
 // carries — the ask/turn body and the SSO body build it the same way.
 function buildCardComposer(s) {
   return buildReplyComposer(s, {
-    replyable: () => s.replyable,
-    pending: () => s.need === "ask",
+    // cur is the poll's live copy (buildReplyComposer's refresh), not `s`.
+    replyable: (cur) => cur.replyable,
+    pending: (cur) => cur.need === "ask",
     ariaLabel: "Reply to " + (s.name || s.id),
     submitOnEnter: true,
     afterSend: () => {

@@ -1484,11 +1484,12 @@ function buildReplyStrip(tab) {
   strip.appendChild(enable);
 
   // knownPending tracks the most recently observed /peek "pending" flag (a
-  // tool call in flight). It starts false — the common case — and is
-  // refreshed by post() below. It only feeds the PAINTED state; post() always
-  // re-fetches /peek right before it actually sends, so a stale value here
-  // can make a control look more open than the real gate, never send while
-  // the session is genuinely closed.
+  // tool call in flight). It starts false and is refreshed by post() below.
+  // It counts only against a server that does not send reply_ready: where it
+  // does, reply_ready (the server's own verdict, pending check included, up to
+  // one 3 s poll old) decides and this flag is ignored (sheetGateInput). A
+  // control can therefore look a little more open than the real gate; the
+  // server is the final gate and re-checks every send (409 when closed).
   let knownPending = false;
 
   // paint applies sendState's verdict to every control: the real disabled
@@ -1508,7 +1509,10 @@ function buildReplyStrip(tab) {
   let sending = false;
   const paint = () => {
     const s = lastSessions.find((x) => x.id === tab.id);
-    const st = sendState(s ? { replyable: s.replyable, activity: s.activity, pending: knownPending || s.need === "ask", need: s.need, reply_ready: s.reply_ready } : null);
+    // The same gate input as the mobile reply sheet (peek.js sheetGateInput):
+    // knownPending is the /peek flag frozen at the last send, so it counts only
+    // without reply_ready, and a loaded list that lost the session closes it.
+    const st = sendState(sheetGateInput(lastSessions, { id: tab.id }, knownPending, typeof sessionsLoaded !== "undefined" && sessionsLoaded));
     // st is the GATE's verdict and is what post() checks; `closed` is what the
     // controls wear. They differ only while a send is in flight.
     const closed = !st.enabled || sending;
@@ -1544,11 +1548,13 @@ function buildReplyStrip(tab) {
     }
   };
 
-  // postOnce re-fetches /peek for the CURRENT pending flag and re-reads the
-  // CURRENT session record from lastSessions rather than trusting anything
-  // captured when the strip was built: lastSessions refreshes every 3s, and a
-  // value from build time goes stale within one poll. It does not repaint on
-  // its way out — post's finally does that once the in-flight flag is clear.
+  // postOnce re-fetches /peek for the CURRENT pending flag (it counts only on a
+  // server without reply_ready; otherwise reply_ready decides, and the server
+  // re-checks the send anyway) and re-reads the CURRENT session record from
+  // lastSessions rather than trusting anything captured when the strip was
+  // built: lastSessions refreshes every 3s, and a value from build time goes
+  // stale within one poll. It does not repaint on its way out — post's finally
+  // does that once the in-flight flag is clear.
   const postOnce = async (text) => {
     try {
       const res = await fetch("/api/sessions/" + encodeURIComponent(tab.id) + "/peek");
