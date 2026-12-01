@@ -246,6 +246,17 @@ func newBoxLayerFor(cfg config.Config, dataDir, home, goos string, runner boxvm.
 	return l, nil
 }
 
+// bootRuntimeNote is serve's log line for a boot probe that could not read
+// docker's runtimes, "" when it could. Only serve logs it: the one-shot
+// commands build a layer only to ask questions (#385).
+func (l *boxLayer) bootRuntimeNote() string {
+	err := l.boxes.BootRuntimeErr()
+	if err == nil {
+		return ""
+	}
+	return fmt.Sprintf("box: could not read docker's runtimes (%v); they are read again before the first box is created", err)
+}
+
 // setOnStop installs the hook the box manager calls after it stops a box (see
 // box.Options.OnStop). Call once at boot; nil removes it.
 func (l *boxLayer) setOnStop(f func(name, workspace string)) {

@@ -49,6 +49,21 @@ function cdSizeLine(est) {
   return "Copy " + (est.partial ? "≥" : "≈") + " " + cdFmt(total) + free;
 }
 
+// cdVMLine: the box VM's answer for the copy location (the estimate's `vm`, on a Mac only, #383) when a box could not write a
+// copy there: the folder the server named and the one step that fixes it. The save would be refused for the same reason, so the
+// dialog says it before Start, not after.
+function cdVMLine(vm) {
+  const f = String((vm && vm.folder) || "");
+  switch (vm && vm.state) {
+    case "pending":
+      return f + " was added to the box VM folders but not applied yet. Apply it in Settings › VM folders (this restarts the box VM).";
+    case "read_only":
+      return f + " is a read-only box VM folder, and a copy needs read & write. Pick a location outside it.";
+    default:
+      return f + " is not shared with the box VM, so a box can’t use a copy there. Add it read & write in Settings › VM folders and apply (this restarts the box VM).";
+  }
+}
+
 // cdChangesLine: what Start does to the profile itself, said before it is done (the save is permanent until the user edits it).
 function cdChangesLine(name, repo) {
   return "This changes the profile " + String(name || "") + ": it will work on private copies of " + String(repo || "") + " from now on.";
@@ -167,8 +182,11 @@ function copyDialogModel(refusal, estimate, profile, ctx) {
     return m;
   }
   const est = estimate || null;
+  // The box VM cannot give a box this location (a Mac only: no vm in the answer elsewhere).
+  const vmRefused = !!est && !!est.vm && est.vm.ok === false;
   if (est) {
     m.lines.push(cdSizeLine(est));
+    if (vmRefused) m.lines.push(cdVMLine(est.vm));
     if (est.enough === false) m.lines.push(CD_NO_DISK);
   } else if (c.estimateError) {
     m.lines.push(String(c.estimateError));
@@ -185,7 +203,7 @@ function copyDialogModel(refusal, estimate, profile, ctx) {
   }
   // What Start does, said before it is done: change this profile, or make a new one and leave this one alone.
   m.body = CD_BODY + (keep ? (m.newProfile !== "" ? " " + cdNewProfileLine(name, m.newProfile, r.repo) : "") : " " + cdChangesLine(name, r.repo));
-  m.canConvert = !!est && est.enough !== false && (!keep || m.newProfile !== "");
+  m.canConvert = !!est && est.enough !== false && !vmRefused && (!keep || m.newProfile !== "");
   return m;
 }
 
@@ -196,10 +214,13 @@ function cdEstimateBody(repo, dir, known) {
   return { of: repo, dir, free_only: true, git_bytes: Number(known.git_bytes) || 0, tree_bytes: Number(known.tree_bytes) || 0 };
 }
 
-// cdMergeFree: a free-space-only answer over the cached sizes: the sizes, partial and lfs are the full estimate's, the free space
-// and the verdict the new answer's.
+// cdMergeFree: a free-space-only answer over the cached sizes: the sizes, partial and lfs are the full estimate's, the free space,
+// the verdict and the box VM's answer (vm) the new answer's: all three are about the location, which may have changed.
 function cdMergeFree(known, got) {
-  return Object.assign({}, known, { free_bytes: got.free_bytes, enough: got.enough });
+  const out = Object.assign({}, known, { free_bytes: got.free_bytes, enough: got.enough });
+  delete out.vm;
+  if (got.vm) out.vm = got.vm;
+  return out;
 }
 
 // cdRefusalFromCheck: the refusal a spawn would get, built from /api/workspace/check's answer (asked with the profile's name), for the
@@ -547,7 +568,7 @@ async function copyDialogRun(refusal, o) {
 
 if (typeof module !== "undefined" && module.exports) {
   module.exports = {
-    copyDialogModel, cdEstimateBody, cdMergeFree, cdChangesLine, cdRefusalFromCheck, cdSavedDoc, cdIsInplaceHistory, cdSaveWithAck, cdSaveWithAcks, cdIsMergeHomeAck, cdMergeHomeDialog, cdSizeLine,
+    copyDialogModel, cdEstimateBody, cdMergeFree, cdVMLine, cdChangesLine, cdRefusalFromCheck, cdSavedDoc, cdIsInplaceHistory, cdSaveWithAck, cdSaveWithAcks, cdIsMergeHomeAck, cdMergeHomeDialog, cdSizeLine,
     cdKeepsProfile, cdNewProfileName, cdNewProfileDir, cdNewProfileDoc, cdNewProfileLine, cdAlreadyLine, cdAlreadyLead,
     CD_NOT_SEE, CD_LFS, CD_NO_DISK, CD_HOME, CD_HOME_UNKNOWN, CD_ACK_LABEL, CD_BODY, CD_NAME_MAX,
   };

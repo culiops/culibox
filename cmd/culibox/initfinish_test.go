@@ -395,12 +395,40 @@ type boxFake struct {
 	listed  bool // the workspace is in the saved list
 	applied bool // the VM's colima.yaml has it
 	running bool
+
+	// The folder private copies go in (#383), copyPath: copyHad = listed and
+	// applied by an earlier run; copyErr = its add fails; copyDirs counts the
+	// calls that would create it on disk.
+	copyHad                 bool
+	copyErr                 error
+	copyListed, copyApplied bool
+	copyDirs                int
 }
+
+const copyPath = "/h/box-clones"
 
 func (f *boxFake) apply(d *initDeps) {
 	f.listed = f.covered != ""
 	f.applied = f.listed && f.vmUp && !f.unapplied // a covered folder was applied by the earlier setup
 	f.running = f.vmUp && !f.stopped
+	f.copyListed = f.copyHad
+	f.copyApplied = f.copyHad && f.vmUp
+	drift := func() bool { return f.listed != f.applied || f.copyListed != f.copyApplied }
+	d.copyParent = func() (string, error) {
+		f.copyDirs++
+		return copyPath, nil
+	}
+	d.copyAdd = func(_ config.Config, _ []string, _, path string) (string, error) {
+		f.calls = append(f.calls, "copy "+path)
+		switch {
+		case f.copyErr != nil:
+			return "", f.copyErr
+		case f.copyListed:
+			return path, nil
+		}
+		f.copyListed = true
+		return "", nil
+	}
 	d.boxReady = func(config.Config, []string, string) bool { return f.ready }
 	d.vmSetUp = func(config.Config, string) bool { return f.vmUp }
 	d.boxSetup = func(_ config.Config, _ []string, w io.Writer) int {
@@ -411,15 +439,16 @@ func (f *boxFake) apply(d *initDeps) {
 		}
 		switch {
 		case !f.vmUp:
-			f.applied = f.listed // the first boot has the list as it is now
-		case f.listed != f.applied && !f.running:
+			f.applied, f.copyApplied = f.listed, f.copyListed // the first boot has the list as it is now
+		case drift() && !f.running:
 			io.WriteString(w, "refusing: the box VM reads as not running. Use -force.\n")
 			return 1
-		case f.listed != f.applied && f.boxesRunning:
+		case drift() && f.boxesRunning:
 			io.WriteString(w, "refusing: 1 box(es) running. Use -force.\n")
 			return 1
-		case f.listed != f.applied:
-			f.applied = f.listed // the drift path: a stop and start
+		case drift():
+			f.calls = append(f.calls, "setup-restart")
+			f.applied, f.copyApplied = f.listed, f.copyListed // the drift path: a stop and start
 		}
 		f.vmUp, f.running = true, true
 		return 0
@@ -451,10 +480,20 @@ func (f *boxFake) apply(d *initDeps) {
 			return 1
 		}
 		io.WriteString(w, "stop… done (3 s)\nstart… done (20 s)\n")
-		f.applied, f.running = f.listed, true // ApplyMounts starts the VM, stopped or not
+		f.applied, f.copyApplied, f.running = f.listed, f.copyListed, true // ApplyMounts starts the VM, stopped or not
 		return 0
 	}
-	d.shareState = func(config.Config, []string, string, string) (string, error) {
+	d.shareState = func(_ config.Config, _ []string, _, path string) (string, error) {
+		if path == copyPath {
+			f.calls = append(f.calls, "copy-state")
+			switch {
+			case !f.vmUp:
+				return "not_set_up", nil
+			case !f.copyApplied:
+				return "pending", nil
+			}
+			return "applied", nil
+		}
 		f.calls = append(f.calls, "state")
 		switch {
 		case f.stateErr != nil:
@@ -484,7 +523,7 @@ func calls(f *boxFake) string { return strings.Join(f.calls, ",") }
 func TestBoxStepSharesBeforeSetupAndEndsApplied(t *testing.T) {
 	f := &boxFake{}
 	ok, out := boxStep("darwin", "", f)
-	if !ok || calls(f) != "share /w/proj,setup,state" {
+	if !ok || calls(f) != "share /w/proj,copy /h/box-clones,setup,state" {
 		t.Fatalf("ok=%v calls=%v out=%s", ok, f.calls, out)
 	}
 	for _, w := range []string{"== step 1/8: box setup", "added /w/proj to the box VM's folders; box setup below starts the VM with it", "PASS image: fake", "its folder list is applied", "  done"} {
@@ -508,7 +547,7 @@ func TestBoxStepSharesBeforeSetupAndEndsApplied(t *testing.T) {
 func TestBoxStepStoppedVMAddsThenAppliesThenSetsUp(t *testing.T) {
 	f := &boxFake{vmUp: true, stopped: true}
 	ok, out := boxStep("darwin", "\n", f)
-	if !ok || calls(f) != "share /w/proj,state,apply -force,setup,state" {
+	if !ok || calls(f) != "share /w/proj,state,copy /h/box-clones,apply -force,setup,state" {
 		t.Fatalf("ok=%v calls=%v out=%s", ok, f.calls, out)
 	}
 	for _, w := range []string{"Apply it now? [Y/n]", "start… done", "its folder list is applied", "  done"} {
@@ -527,7 +566,7 @@ func TestBoxStepStoppedVMAddsThenAppliesThenSetsUp(t *testing.T) {
 func TestBoxStepStoppedVMWithListedButUnappliedFolderApplies(t *testing.T) {
 	f := &boxFake{vmUp: true, stopped: true, covered: "/w/proj", unapplied: true}
 	ok, out := boxStep("darwin", "\n", f)
-	if !ok || calls(f) != "share /w/proj,state,apply -force,setup,state" || !strings.Contains(out, "  done") || strings.Contains(out, "refusing") {
+	if !ok || calls(f) != "share /w/proj,state,copy /h/box-clones,apply -force,setup,state" || !strings.Contains(out, "  done") || strings.Contains(out, "refusing") {
 		t.Fatalf("ok=%v calls=%v out=%s", ok, f.calls, out)
 	}
 }
@@ -538,7 +577,7 @@ func TestBoxStepStoppedVMWithListedButUnappliedFolderApplies(t *testing.T) {
 func TestBoxStepStoppedVMDecliningNamesInit(t *testing.T) {
 	f := &boxFake{vmUp: true, stopped: true}
 	ok, out := boxStep("darwin", "n\n", f)
-	if ok || calls(f) != "share /w/proj,state" || !strings.Contains(out, "run culibox init again") || !strings.Contains(out, "only safe while the VM is still stopped") || strings.Contains(out, "run `culibox box share apply -force`") || strings.Contains(out, "  done") {
+	if ok || calls(f) != "share /w/proj,state,copy /h/box-clones" || !strings.Contains(out, "run culibox init again") || !strings.Contains(out, "only safe while the VM is still stopped") || strings.Contains(out, "run `culibox box share apply -force`") || strings.Contains(out, "  done") {
 		t.Fatalf("ok=%v calls=%v out=%s", ok, f.calls, out)
 	}
 }
@@ -550,7 +589,7 @@ func TestBoxStepStoppedVMDecliningNamesInit(t *testing.T) {
 func TestBoxStepVMStartedWhileAskingUsesTheGuardedApply(t *testing.T) {
 	f := &boxFake{vmUp: true, stopped: true, boxesRunning: true, startAtCheck: 2}
 	ok, out := boxStep("darwin", "\n", f)
-	if ok || calls(f) != "share /w/proj,state,apply" || !strings.Contains(out, "has started since the check") || !strings.Contains(out, "refusing:") || !strings.Contains(out, "stopped:") {
+	if ok || calls(f) != "share /w/proj,state,copy /h/box-clones,apply" || !strings.Contains(out, "has started since the check") || !strings.Contains(out, "refusing:") || !strings.Contains(out, "stopped:") {
 		t.Fatalf("ok=%v calls=%v out=%s", ok, f.calls, out)
 	}
 	if strings.Contains(out, "apply -force") && strings.Contains(strings.Join(f.calls, ","), "apply -force") {
@@ -562,7 +601,7 @@ func TestBoxStepVMStartedWhileAskingUsesTheGuardedApply(t *testing.T) {
 func TestBoxStepVMStartedWhileAskingWithoutBoxesStillApplies(t *testing.T) {
 	f := &boxFake{vmUp: true, stopped: true, startAtCheck: 2}
 	ok, out := boxStep("darwin", "\n", f)
-	if !ok || calls(f) != "share /w/proj,state,apply,setup,state" || !strings.Contains(out, "  done") {
+	if !ok || calls(f) != "share /w/proj,state,copy /h/box-clones,apply,setup,state" || !strings.Contains(out, "  done") {
 		t.Fatalf("ok=%v calls=%v out=%s", ok, f.calls, out)
 	}
 }
@@ -571,7 +610,7 @@ func TestBoxStepVMStartedWhileAskingWithoutBoxesStillApplies(t *testing.T) {
 func TestBoxStepStoppedVMWithAppliedFolderAsksNothing(t *testing.T) {
 	f := &boxFake{vmUp: true, stopped: true, covered: "/w"}
 	ok, out := boxStep("darwin", "", f)
-	if !ok || calls(f) != "share /w/proj,state,setup,state" || strings.Contains(out, "Apply it now?") || !strings.Contains(out, "  done") {
+	if !ok || calls(f) != "share /w/proj,state,setup,state,copy-state" || strings.Contains(out, "Apply it now?") || !strings.Contains(out, "  done") {
 		t.Fatalf("ok=%v calls=%v out=%s", ok, f.calls, out)
 	}
 }
@@ -592,7 +631,7 @@ func TestBoxStepSetupFailureOnAnExistingVMNamesForce(t *testing.T) {
 func TestBoxStepReadyDeclinedNewFolderOffersApply(t *testing.T) {
 	f := &boxFake{ready: true, vmUp: true}
 	ok, out := boxStep("darwin", "\n\n", f)
-	if !ok || calls(f) != "share /w/proj,state,apply,state" || !strings.Contains(out, "its folder list is applied") || !strings.Contains(out, "  done") {
+	if !ok || calls(f) != "share /w/proj,state,copy /h/box-clones,apply,state" || !strings.Contains(out, "its folder list is applied") || !strings.Contains(out, "  done") {
 		t.Fatalf("ok=%v calls=%v out=%s", ok, f.calls, out)
 	}
 }
@@ -601,7 +640,7 @@ func TestBoxStepReadyDeclinedNewFolderOffersApply(t *testing.T) {
 func TestBoxStepDecliningTheRestartStops(t *testing.T) {
 	f := &boxFake{ready: true, vmUp: true}
 	ok, out := boxStep("darwin", "\nn\n", f)
-	if ok || calls(f) != "share /w/proj,state" || !strings.Contains(out, "stopped:") || !strings.Contains(out, "culibox box share apply") || strings.Contains(out, "  done") {
+	if ok || calls(f) != "share /w/proj,state,copy /h/box-clones" || !strings.Contains(out, "stopped:") || !strings.Contains(out, "culibox box share apply") || strings.Contains(out, "  done") {
 		t.Fatalf("ok=%v calls=%v out=%s", ok, f.calls, out)
 	}
 }
@@ -624,7 +663,7 @@ func TestBoxStepRerunWithListedButPendingFolderOffersApply(t *testing.T) {
 	f.applied = false // listed, VM does not have it
 	var out bytes.Buffer
 	ok := initBoxStep(newTestUI("\n\n", &out), config.Config{}, nil, "/data", "/w/proj", d)
-	if !ok || calls(f) != "share /w/proj,state,apply,state" || !strings.Contains(out.String(), "  done") {
+	if !ok || calls(f) != "share /w/proj,state,copy /h/box-clones,apply,state" || !strings.Contains(out.String(), "  done") {
 		t.Fatalf("ok=%v calls=%v out=%s", ok, f.calls, out.String())
 	}
 }
@@ -696,7 +735,7 @@ func TestSameFolder(t *testing.T) {
 func TestBoxStepSetupWithShareAlreadyCovered(t *testing.T) {
 	f := &boxFake{covered: "/w"}
 	ok, out := boxStep("darwin", "", f)
-	if !ok || calls(f) != "share /w/proj,setup,state" || !strings.Contains(out, "the box VM sees /w/proj through /w") || strings.Contains(out, "added /w/proj") || !strings.Contains(out, "  done") {
+	if !ok || calls(f) != "share /w/proj,copy /h/box-clones,setup,state" || !strings.Contains(out, "the box VM sees /w/proj through /w") || strings.Contains(out, "added /w/proj") || !strings.Contains(out, "  done") {
 		t.Fatalf("ok=%v calls=%v out=%s", ok, f.calls, out)
 	}
 }
@@ -725,7 +764,7 @@ func TestBoxStepReadySkips(t *testing.T) {
 func TestBoxStepReadyYesRunsSetup(t *testing.T) {
 	f := &boxFake{ready: true, vmUp: true, covered: "/w/proj"}
 	ok, out := boxStep("darwin", "y\n", f)
-	if !ok || calls(f) != "setup,share /w/proj,state" || !strings.Contains(out, "  done") {
+	if !ok || calls(f) != "setup,share /w/proj,state,copy-state" || !strings.Contains(out, "  done") {
 		t.Fatalf("ok=%v calls=%v out=%s", ok, f.calls, out)
 	}
 }
@@ -736,7 +775,7 @@ func TestBoxStepSetupFails(t *testing.T) {
 	if ok || !strings.Contains(out, "stopped:") || !strings.Contains(out, "culibox box setup") {
 		t.Fatalf("ok=%v out=%s", ok, out)
 	}
-	if calls(f) != "share /w/proj,setup" {
+	if calls(f) != "share /w/proj,copy /h/box-clones,setup" {
 		t.Fatalf("the folder state is not read after a failed setup: %v", f.calls)
 	}
 }
@@ -757,6 +796,108 @@ func TestBoxStepLinuxSetupOnly(t *testing.T) {
 	ok, out := boxStep("linux", "", f)
 	if !ok || calls(f) != "setup" || !strings.Contains(out, "macOS") || !strings.Contains(out, "  done") {
 		t.Fatalf("ok=%v calls=%v out=%s", ok, f.calls, out)
+	}
+	if f.copyDirs != 0 || strings.Contains(out, "box-clones") {
+		t.Fatalf("Linux has no box VM: no copy folder is made or named (%d):\n%s", f.copyDirs, out)
+	}
+}
+
+// #383: the folder the copy dialog suggests (<home>/box-clones) goes into the
+// box VM's folders read & write in the same step as the workspace, and only
+// where the VM starts or restarts with the list anyway: no VM yet (box setup
+// boots with both), a stopped VM that lacks the workspace (the one forced apply
+// starts it with both), a running VM that lacks it (the one apply). One start
+// or restart each, never a second one.
+const copyAdded = "added /h/box-clones to the box VM's folders for private copies of git repos"
+
+func TestBoxStepCopyFolderJoinsTheWorkspaceInOneStartOrRestart(t *testing.T) {
+	for _, c := range []struct {
+		name, in, calls, line string
+		f                     *boxFake
+	}{
+		{"no VM yet: box setup boots with both", "", "share /w/proj,copy /h/box-clones,setup,state",
+			copyAdded + "; box setup below starts the VM with it", &boxFake{}},
+		{"stopped VM without the workspace: the one forced apply", "\n", "share /w/proj,state,copy /h/box-clones,apply -force,setup,state",
+			copyAdded, &boxFake{vmUp: true, stopped: true}},
+		{"running VM without the workspace: the one apply", "\n\n", "share /w/proj,state,copy /h/box-clones,apply,state",
+			copyAdded, &boxFake{ready: true, vmUp: true}},
+		{"running VM, setup again, without the workspace", "y\n\n", "setup,share /w/proj,state,copy /h/box-clones,apply,state",
+			copyAdded, &boxFake{ready: true, vmUp: true}},
+	} {
+		ok, out := boxStep("darwin", c.in, c.f)
+		if !ok || calls(c.f) != c.calls || !strings.Contains(out, c.line+"\n") || !strings.Contains(out, "  done") {
+			t.Errorf("%s: ok=%v calls=%v out=%s", c.name, ok, c.f.calls, out)
+		}
+		if !c.f.copyListed || !c.f.copyApplied || c.f.copyDirs == 0 {
+			t.Errorf("%s: the VM must end with the copy folder (listed %v applied %v, made %d)", c.name, c.f.copyListed, c.f.copyApplied, c.f.copyDirs)
+		}
+		if strings.Contains(out, "culibox box share add /h/box-clones") {
+			t.Errorf("%s: nothing is left to do by hand:\n%s", c.name, out)
+		}
+	}
+}
+
+// A re-run on a VM that already has the workspace restarts nothing for the copy
+// folder: today's step does not restart that VM, so neither does this. It
+// changes nothing either (a pending entry would make the next box setup restart
+// the VM by itself) and names the commands that add it.
+func TestBoxStepRerunWithTheWorkspaceAppliedNeverRestartsForTheCopyFolder(t *testing.T) {
+	const hint = "private copies of git repos go in /h/box-clones by default, and the box VM does not have it yet; to add it, run `culibox box share add /h/box-clones`, then `culibox box share apply` (restarts the box VM)"
+	for _, c := range []struct {
+		name, in, calls string
+		f               *boxFake
+	}{
+		{"ready, setup declined", "\n", "share /w/proj,state,copy-state", &boxFake{ready: true, vmUp: true, covered: "/w/proj"}},
+		{"ready, setup again", "y\n", "setup,share /w/proj,state,copy-state", &boxFake{ready: true, vmUp: true, covered: "/w/proj"}},
+		{"stopped, workspace applied", "", "share /w/proj,state,setup,state,copy-state", &boxFake{vmUp: true, stopped: true, covered: "/w"}},
+	} {
+		ok, out := boxStep("darwin", c.in, c.f)
+		if !ok || calls(c.f) != c.calls || !strings.Contains(out, hint+"\n") || strings.Contains(out, "Apply it now?") {
+			t.Errorf("%s: ok=%v calls=%v out=%s", c.name, ok, c.f.calls, out)
+		}
+		if c.f.copyListed {
+			t.Errorf("%s: the list must not change on a VM this step does not restart", c.name)
+		}
+	}
+	// Once the VM has it, a re-run says nothing about it.
+	f := &boxFake{ready: true, vmUp: true, covered: "/w/proj", copyHad: true}
+	ok, out := boxStep("darwin", "\n", f)
+	if !ok || calls(f) != "share /w/proj,state,copy-state" || strings.Contains(out, "box-clones") || !strings.Contains(out, "already done:") {
+		t.Fatalf("ok=%v calls=%v out=%s", ok, f.calls, out)
+	}
+}
+
+// A copy folder that cannot be added is said, with the reason, and init goes on:
+// the workspace is what boxes need, and the copy dialog names the fix.
+func TestBoxStepCopyFolderFailureIsSaidAndInitGoesOn(t *testing.T) {
+	f := &boxFake{copyErr: errors.New("~/box-clones holds ~/box-clones/orig, which the box VM may only read")}
+	ok, out := boxStep("darwin", "", f)
+	want := "/h/box-clones, where private copies of git repos go by default, was not added to the box VM's folders: ~/box-clones holds ~/box-clones/orig, which the box VM may only read"
+	if !ok || calls(f) != "share /w/proj,copy /h/box-clones,setup,state" || !strings.Contains(out, want+"\n") || !strings.Contains(out, "  done") {
+		t.Fatalf("ok=%v calls=%v out=%s", ok, f.calls, out)
+	}
+}
+
+// The real copy folder: <home>/box-clones, made 0700 when missing; one that
+// exists keeps its mode.
+func TestInitCopyParentDirMakesIt0700(t *testing.T) {
+	home := t.TempDir()
+	dir, err := initCopyParentDir(home)
+	if err != nil || dir != filepath.Join(home, "box-clones") {
+		t.Fatalf("%q %v", dir, err)
+	}
+	fi, err := os.Stat(dir)
+	if err != nil || !fi.IsDir() || fi.Mode().Perm() != 0o700 {
+		t.Fatalf("made %v %v, want a 0700 folder", fi, err)
+	}
+	if err := os.Chmod(dir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := initCopyParentDir(home); err != nil {
+		t.Fatal(err)
+	}
+	if fi, _ := os.Stat(dir); fi.Mode().Perm() != 0o750 {
+		t.Fatalf("an existing folder's mode changed to %v", fi.Mode().Perm())
 	}
 }
 

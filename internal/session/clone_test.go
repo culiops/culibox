@@ -90,9 +90,10 @@ type fakeCloneHooks struct {
 // returnCall is one ReturnWork call: what the manager passed, and what the
 // LiveSession it passed answered.
 type returnCall struct {
-	trigger string
-	clone   config.Clone
-	live    bool
+	trigger   string
+	clone     config.Clone
+	live      bool
+	overwrite []string
 }
 
 func (f *fakeCloneHooks) ReturnWork(_ context.Context, c config.Clone, o ReturnOpts) ReturnSummary {
@@ -105,7 +106,7 @@ func (f *fakeCloneHooks) ReturnWork(_ context.Context, c config.Clone, o ReturnO
 	live := o.LiveSession != nil && o.LiveSession()
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.returns = append(f.returns, returnCall{trigger: o.Trigger, clone: c, live: live})
+	f.returns = append(f.returns, returnCall{trigger: o.Trigger, clone: c, live: live, overwrite: slices.Clone(o.Overwrite)})
 	sum := f.retSum
 	sum.Trigger = o.Trigger
 	return sum

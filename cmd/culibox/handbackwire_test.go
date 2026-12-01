@@ -670,7 +670,7 @@ func TestDoReturnRecordsFlags(t *testing.T) {
 			return clone.ReturnResult{Home: []string{"box/x"}, Handback: map[string]handback.Report{"box/x": onePDF()}}
 		},
 	}
-	sum := h.doReturn(context.Background(), config.Clone{Of: "/home/u/repo", Dir: "/c/r"}, session.ReturnOnExit, clone.ReturnAuto)
+	sum := h.doReturn(context.Background(), config.Clone{Of: "/home/u/repo", Dir: "/c/r"}, session.ReturnOnExit, clone.ReturnAuto, nil)
 	if len(sum.Flagged) != 1 || sum.Flagged[0].Branch != "box/x" || sum.Flagged[0].Count != 1 {
 		t.Fatalf("summary = %+v", sum)
 	}

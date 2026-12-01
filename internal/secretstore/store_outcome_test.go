@@ -10,6 +10,23 @@ import (
 	"time"
 )
 
+// #384: a Keychain that refuses the write is a typed error, so the web UI can say "Keychain" without matching text. Init wraps it
+// (errors.Is still sees it), and its own text is the line serve.log has always carried.
+func TestInitKeychainWriteFailureIsTyped(t *testing.T) {
+	s, k, _, dir := newStore(t, false)
+	k.FailSave(ErrKeychainWrite)
+	err := s.Init(nil, "web")
+	if !errors.Is(err, ErrKeychainWrite) {
+		t.Fatalf("Init error %v does not wrap ErrKeychainWrite", err)
+	}
+	if got, want := err.Error(), "save master key: keychain write failed"; got != want {
+		t.Fatalf("log line %q, want %q", got, want)
+	}
+	if _, statErr := os.Stat(filepath.Join(dir, "store")); !os.IsNotExist(statErr) {
+		t.Fatalf("a failed Init left the store dir behind: %v", statErr)
+	}
+}
+
 func actionsOf(rec *recorder) []string {
 	var out []string
 	for _, e := range rec.events {

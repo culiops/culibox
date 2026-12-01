@@ -1190,8 +1190,11 @@ function treeFollowTarget(tab, roots) {
   // same name. Hold the current root (see the 403 note below).
   if (tab.box) return null;
   // insideAnyRoot APPROXIMATES the server's rule, textually. /api/fs/list resolves
-  // symlinks on both sides (containedUnder, fsapi.go:40-47); this cannot, so the
-  // two can disagree. It errs safe in one direction — textually-outside but
+  // the path's symlinks and compares it with the resolved roots (fsresolve.go
+  // resolve, rootOf); this cannot, so the two can disagree. A terminal's cwd also
+  // carries the server's resolved spelling (cwd_resolved, see treeCwd), so a
+  // session typed through a link (macOS /tmp) still roots at its own root. For a
+  // viewer's path it errs safe in one direction — textually-outside but
   // resolving inside just holds the root — but a depth-1 symlink in $HOME that
   // points OUT of it reads as inside here and would still earn the 403 below.
   // listWorkspaces offers such symlinks as workspaces (workspaces.go:49), so the
@@ -1221,9 +1224,11 @@ function treeFollowTarget(tab, roots) {
     // entering or leaving re-roots, while a manual pick still holds in between.
     if (tab.agentCwd && insideHome(tab.agentCwd)) return { root: tab.agentCwd, key: "sess:" + tab.id + "@" + tab.agentCwd };
     // cwd is "" until TerminalTab's fetch resolves it; rooting there would send
-    // the server a request it must reject.
-    if (!tab.cwd || !insideHome(tab.cwd)) return null;
-    return { root: tab.cwd, key: "sess:" + tab.id };
+    // the server a request it must reject. treeCwd also tries the resolved
+    // spelling the server sent with it (a folder typed through a link).
+    const root = treeCwd(tab.cwd, roots, tab.cwdResolved);
+    if (!root) return null;
+    return { root, key: "sess:" + tab.id };
   }
   if (tab.kind === "viewer") {
     // Trailing slashes, "//" and "./" cannot arrive here: ViewerTab's
@@ -1242,12 +1247,30 @@ function treeFollowTarget(tab, roots) {
   return null;
 }
 
+// treeCwd: the spelling of a session's folder to root the tree at, or "" when
+// neither spelling is inside a workspace root (or the cwd is not known yet).
+// `cwd` is the folder as typed; `resolved` is the session's cwd_resolved, the
+// same folder with its symlinks resolved by the server once at spawn (sent only
+// when the two differ). The roots are stored resolved, so a folder typed through
+// a link (macOS: /tmp/x, whose root is /private/tmp/x) matches them only in its
+// resolved spelling, which is the comparison /api/fs/list makes (fsresolve.go
+// rootOf, on resolved paths). The typed spelling is kept whenever it already
+// reads inside a root, so a home reached through a link keeps the path the page
+// has always shown.
+function treeCwd(cwd, roots, resolved) {
+  if (roots === undefined) roots = ftCurrentRoots();
+  if (!cwd || typeof cwd !== "string") return "";
+  if (insideAnyRoot(cwd, roots)) return cwd;
+  return typeof resolved === "string" && resolved[0] === "/" && insideAnyRoot(resolved, roots) ? resolved : "";
+}
+
 // rootableCwd: may the tree be rooted at this session cwd? The same verdict
 // treeFollowTarget gives a terminal tab (inside a workspace root, not empty), for callers
 // that root the tree from a session record rather than a tab: the desktop
 // drawer. A cwd that /api/fs/list would refuse must never become the root.
-function rootableCwd(cwd, roots) {
-  return treeFollowTarget({ kind: "terminal", id: "", cwd: cwd || "" }, roots) !== null;
+// `resolved`: the record's cwd_resolved (see treeCwd).
+function rootableCwd(cwd, roots, resolved) {
+  return treeCwd(cwd || "", roots, resolved) !== "";
 }
 
 // syncTreeToRoot re-roots the tree, but ONLY when the follow KEY changes — so a
@@ -1596,7 +1619,7 @@ async function initFileTree() {
 
 if (typeof module !== "undefined" && module.exports) {
   module.exports = {
-    iconFor, fileFamily, treeBranch, treeFollowTarget, ftEntriesFor, ftEntryIsDir, rootableCwd, insideAnyRoot, loadWorkspaceRoots, actionsLabel,
+    iconFor, fileFamily, treeBranch, treeFollowTarget, ftEntriesFor, ftEntryIsDir, rootableCwd, treeCwd, insideAnyRoot, loadWorkspaceRoots, actionsLabel,
     listingReadOnly, rowMenuIds, rowMenuLabel, openRowMenu, ftApplyReadOnly, ftRenderDir,
     ftKeyAction, ftMenuGroups, promptNewFile, promptMkdir, promptRename, confirmDelete,
   };

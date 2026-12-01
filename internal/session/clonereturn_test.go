@@ -2,6 +2,7 @@ package session
 
 import (
 	"errors"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -265,14 +266,17 @@ func TestBringHome(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = m.Kill(s.ID) })
 
-	if err := m.BringHome("nope"); !errors.Is(err, ErrNoSession) {
+	if err := m.BringHome("nope", nil); !errors.Is(err, ErrNoSession) {
 		t.Fatalf("unknown id: err = %v, want ErrNoSession", err)
 	}
-	if err := m.BringHome(s.ID); err != nil {
+	// The branches the user confirmed overwriting travel with the return.
+	confirmed := []string{"feat-x"}
+	if err := m.BringHome(s.ID, confirmed); err != nil {
 		t.Fatalf("BringHome = %v, want nil at once", err)
 	}
+	confirmed[0] = "changed by the caller"
 	<-hooks.retEnter
-	if err := m.BringHome(s.ID); !errors.Is(err, ErrReturning) {
+	if err := m.BringHome(s.ID, nil); !errors.Is(err, ErrReturning) {
 		t.Fatalf("second call while running: err = %v, want ErrReturning", err)
 	}
 	close(hooks.retHold)
@@ -281,13 +285,13 @@ func TestBringHome(t *testing.T) {
 		t.Fatalf("Info().Return = %+v", r)
 	}
 	calls := hooks.returnCalls()
-	if len(calls) != 1 || calls[0].trigger != ReturnNow {
-		t.Fatalf("calls = %+v, want one now call", calls)
+	if len(calls) != 1 || calls[0].trigger != ReturnNow || !slices.Equal(calls[0].overwrite, []string{"feat-x"}) {
+		t.Fatalf("calls = %+v, want one now call that overwrites [feat-x]", calls)
 	}
 	// The flag clears once the return is done.
 	deadline := time.Now().Add(2 * time.Second)
 	for {
-		err := m.BringHome(s.ID)
+		err := m.BringHome(s.ID, nil)
 		if err == nil {
 			break
 		}
@@ -307,7 +311,7 @@ func TestBringHomeNonCloneSession(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = m.Kill(s.ID) })
-	if err := m.BringHome(s.ID); !errors.Is(err, ErrNotClone) {
+	if err := m.BringHome(s.ID, nil); !errors.Is(err, ErrNotClone) {
 		t.Fatalf("err = %v, want ErrNotClone", err)
 	}
 }
@@ -322,7 +326,7 @@ func TestBringHomeAfterProfileChangeSaysUnavailable(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = m.Kill(s.ID) })
 	l.set(nil)
-	if err := m.BringHome(s.ID); err != nil {
+	if err := m.BringHome(s.ID, nil); err != nil {
 		t.Fatal(err)
 	}
 	r := waitInfoReturn(t, s)

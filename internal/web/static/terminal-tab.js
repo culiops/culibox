@@ -370,6 +370,7 @@ class TerminalTab {
     this.kind = "terminal";
     this.name = name || id;
     this.cwd = "";
+    this.cwdResolved = ""; // the cwd with its symlinks resolved (cwd_resolved), only when it differs: filetree.js treeCwd
     this.runtime = ""; // "box" | "host", from /api/sessions
     this.agentCwd = ""; // live transcript cwd (a worktree), set by setUsage
     this.closed = false;
@@ -543,6 +544,7 @@ class TerminalTab {
       if (s) this.runtime = s.runtime || "";
       if (s && s.cwd) {
         this.cwd = s.cwd;
+        this.cwdResolved = typeof s.cwd_resolved === "string" ? s.cwd_resolved : "";
         if (typeof syncFocusedTree === "function") syncFocusedTree();
         if (typeof renderSteerRail === "function") renderSteerRail();
       }

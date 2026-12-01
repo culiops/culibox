@@ -50,12 +50,27 @@ type Deps struct {
 // configNames names ConfigTexts by index in a Reason.
 var configNames = []string{"config.json", "credentials.json"}
 
+// The Until of each reason a retry alone cannot clear.
+const (
+	untilRealDir  = "serve moves only a real folder (not a link or a mount point), so it stays where it is"
+	untilSameFS   = "serve moves it only within one filesystem, so it stays where it is"
+	untilNoPath   = "serve does not move it while a config file names a path inside it (the move would break that path)"
+	untilNewFree  = "serve moves it only when that path is absent or an empty folder"
+	untilNotMount = "serve moves it only when that path is not a mount point"
+	untilJournal  = "nothing changes until that file is removed"
+)
+
 // Outcome is what Run did. Moved: the root is now the new one, moved by this
 // call (Resumed: by finishing an interrupted move). Reason says why it stayed
 // put; it is "" when moved or when there was nothing to move.
 type Outcome struct {
 	Moved, Resumed bool
 	Reason         string
+	// Until says what has to change before a later start can move the root,
+	// when the next start alone cannot (a link, a path in the way, another
+	// filesystem, a foreign journal). "" when a retry may simply succeed: a
+	// lock released, a session ended, a passing error.
+	Until string
 	// XDGRelinked is set by the caller (not by Run): the ~/.config step of this
 	// start only made a missing link beside a culibox file that was already there.
 	XDGRelinked bool
@@ -64,7 +79,8 @@ type Outcome struct {
 // Run moves legacyRoot to newRoot when every precondition of spec D2 holds,
 // or finishes an interrupted move when <newRoot>/.culibox-move exists. It
 // returns an error only for a state that must stop serve; a move that does
-// not happen is an Outcome with a Reason, and the next start tries again.
+// not happen is an Outcome with a Reason, and the next start tries again
+// (Until says what must change first when that alone cannot help).
 func Run(newRoot, legacyRoot string, d Deps) (Outcome, error) {
 	if d.Logf == nil {
 		d.Logf = func(string, ...any) {}
@@ -111,7 +127,7 @@ func move(newRoot, legacy string, d Deps) (Outcome, error) {
 	}
 	lst, err := os.Stat(legacy)
 	if err != nil || !lst.IsDir() {
-		return Outcome{Reason: "not a real directory"}, nil
+		return Outcome{Reason: "not a real directory", Until: untilRealDir}, nil
 	}
 	if lfi.Mode()&os.ModeSymlink != 0 {
 		if nst, err := os.Stat(newRoot); err == nil && os.SameFile(nst, lst) {
@@ -144,7 +160,7 @@ func move(newRoot, legacy string, d Deps) (Outcome, error) {
 			if i < len(configNames) {
 				name = configNames[i]
 			}
-			return Outcome{Reason: fmt.Sprintf("%s names a path inside %s", name, legacy)}, nil
+			return Outcome{Reason: fmt.Sprintf("%s names a path inside %s", name, legacy), Until: untilNoPath}, nil
 		}
 	}
 	// (f) darwin only: a box VM keeps absolute paths into legacy.
@@ -153,8 +169,8 @@ func move(newRoot, legacy string, d Deps) (Outcome, error) {
 	}
 	// (b) Legacy is a real directory, not a symlink or a mount point; new is
 	// absent or a real empty directory; both on one filesystem.
-	if reason := checkLayout(newRoot, legacy, lfi); reason != "" {
-		return Outcome{Reason: reason}, nil
+	if out := checkLayout(newRoot, legacy, lfi); out.Reason != "" {
+		return out, nil
 	}
 	_, nerr := os.Lstat(newRoot)
 	emptyNew := nerr == nil
@@ -185,7 +201,9 @@ func move(newRoot, legacy string, d Deps) (Outcome, error) {
 	}
 	if err := os.Rename(legacy, newRoot); err != nil {
 		if errors.Is(err, syscall.EXDEV) {
-			return abort("on another filesystem")
+			out, err := abort("on another filesystem")
+			out.Until = untilSameFS
+			return out, err
 		}
 		return abort(fmt.Sprintf("the rename failed: %v", err))
 	}
@@ -199,41 +217,47 @@ func move(newRoot, legacy string, d Deps) (Outcome, error) {
 	return Outcome{Moved: true}, nil
 }
 
-// checkLayout is precondition (b); "" when it holds.
-func checkLayout(newRoot, legacy string, lfi os.FileInfo) string {
+// checkLayout is precondition (b); the zero Outcome when it holds. A check
+// that failed with an error has no Until: the next start may get through.
+func checkLayout(newRoot, legacy string, lfi os.FileInfo) Outcome {
+	kept := func(reason, until string) Outcome { return Outcome{Reason: reason, Until: until} }
 	if lfi.Mode()&os.ModeSymlink != 0 || !lfi.IsDir() {
-		return "not a real directory"
+		return kept("not a real directory", untilRealDir)
 	}
-	if mp, err := isMountPoint(legacy); err != nil || mp {
-		return "not a real directory"
+	if mp, err := isMountPoint(legacy); err != nil {
+		return kept("not a real directory", "")
+	} else if mp {
+		return kept("not a real directory", untilRealDir)
 	}
 	nfi, err := os.Lstat(newRoot)
 	switch {
 	case errors.Is(err, os.ErrNotExist):
 	case err != nil:
-		return fmt.Sprintf("%s cannot be checked: %v", newRoot, err)
+		return kept(fmt.Sprintf("%s cannot be checked: %v", newRoot, err), "")
 	case nfi.Mode()&os.ModeSymlink != 0 || !nfi.IsDir() || os.SameFile(nfi, lfi):
-		return fmt.Sprintf("%s exists and is not an empty directory", newRoot)
+		return kept(fmt.Sprintf("%s exists and is not an empty directory", newRoot), untilNewFree)
 	default:
-		if mp, err := isMountPoint(newRoot); err != nil || mp {
-			return fmt.Sprintf("%s is a mount point", newRoot)
+		if mp, err := isMountPoint(newRoot); err != nil {
+			return kept(fmt.Sprintf("%s is a mount point", newRoot), "")
+		} else if mp {
+			return kept(fmt.Sprintf("%s is a mount point", newRoot), untilNotMount)
 		}
 		ents, err := os.ReadDir(newRoot)
 		if err != nil {
-			return fmt.Sprintf("%s cannot be read: %v", newRoot, err)
+			return kept(fmt.Sprintf("%s cannot be read: %v", newRoot, err), "")
 		}
 		if len(ents) > 0 {
-			return fmt.Sprintf("%s exists and is not an empty directory", newRoot)
+			return kept(fmt.Sprintf("%s exists and is not an empty directory", newRoot), untilNewFree)
 		}
 	}
 	same, err := sameDevice(legacy, filepath.Dir(newRoot))
 	if err != nil {
-		return fmt.Sprintf("%s cannot be checked: %v", filepath.Dir(newRoot), err)
+		return kept(fmt.Sprintf("%s cannot be checked: %v", filepath.Dir(newRoot), err), "")
 	}
 	if !same {
-		return "on another filesystem"
+		return kept("on another filesystem", untilSameFS)
 	}
-	return ""
+	return Outcome{}
 }
 
 // namesPathInside reports text holding legacy as a whole path component:
@@ -320,7 +344,7 @@ func resume(newRoot, legacyArg string, d Deps) (Outcome, error) {
 	// copy a key, for a directory serve never moved (R16). It stays for the
 	// user to check; the root in use is the new one either way.
 	if legacy != legacyArg {
-		return Outcome{Reason: fmt.Sprintf("the move journal %s names %s, not %s; check it, then remove it", journal, legacy, legacyArg)}, nil
+		return Outcome{Reason: fmt.Sprintf("the move journal %s names %s, not %s; check it, then remove it", journal, legacy, legacyArg), Until: untilJournal}, nil
 	}
 	d.Logf("data root move: finishing an interrupted move from %s to %s", legacy, newRoot)
 	keyPending := recopyKey(newRoot, hash, d)

@@ -35,7 +35,13 @@ var rootmoveXDG = rootmove.MoveXDGConfig
 // finished only when that instance's data dir is the new root (#273): only then
 // is the folder holding the journal protected from its boxes; otherwise the
 // journal could be a box's.
-func maybeMoveDataRoot(cmd, configPath string, configSet bool, envHome, home, xdg, goos string, logf func(string, ...any)) (rootmove.Outcome, error) {
+//
+// service (serve -service, started by culibox service) never starts a move
+// (#239): the unit names paths in the root it was installed for, so the old
+// root stays and the log says what moves it (keepRootForService). An
+// interrupted move is still finished: a serve run by hand already renamed the
+// root, and finishing it puts the link back at the old path the unit may name.
+func maybeMoveDataRoot(cmd, configPath string, configSet, service bool, envHome, home, xdg, goos string, logf func(string, ...any)) (rootmove.Outcome, error) {
 	if cmd != "serve" || envHome != "" {
 		return rootmove.Outcome{}, nil
 	}
@@ -47,13 +53,43 @@ func maybeMoveDataRoot(cmd, configPath string, configSet bool, envHome, home, xd
 			}
 			return runRootMove(home, xdg, goos, configPath, true, logf)
 		}
-		out := rootmove.Outcome{Reason: "serve -config is set; the move only reads the default config"}
+		out := rootmove.Outcome{Reason: "serve -config is set; the move only reads the default config",
+			Until: "serve moves it only on a start without -config"}
 		if ri, err := config.ResolveRoot(home, ""); err == nil && ri.Kind == config.RootLegacy {
-			logf("data root: kept at %s (%s); the next serve start tries again", ri.Path, out.Reason)
+			_, legacy := config.DefaultRoots(home)
+			logKeptRoot(logf, goos, ri.Path, legacy, out)
 		}
 		return out, nil
 	}
+	if newRoot, legacy := config.DefaultRoots(home); service && !rootmove.Pending(newRoot, legacy) {
+		return keepRootForService(home, xdg, goos, logf)
+	}
 	return moveDataRoot(home, xdg, goos, logf)
+}
+
+// The service's reason for keeping the old root, and what moves it. The
+// reason also reaches doctor's data dir row as "(kept in place: <reason>)".
+const (
+	serviceKeptReason = "serve runs as the service, which never moves it"
+	serviceKeptUntil  = "to move it: culibox service uninstall, run culibox serve once, stop it, then culibox service install again"
+)
+
+// keepRootForService is moveDataRoot under the service: the same ~/.config
+// step, but the old root is never moved. A root the box VM keeps still gets
+// its "for good" line (logKeptRoot): that is the clearer one, since not even a
+// serve run by hand moves it.
+func keepRootForService(home, xdg, goos string, logf func(string, ...any)) (rootmove.Outcome, error) {
+	ri, err := config.ResolveRoot(home, "")
+	if err != nil {
+		return rootmove.Outcome{}, nil
+	}
+	out := rootmove.Outcome{XDGRelinked: moveXDGConfig(config.XDGBase(home, xdg), ri.Path, logf)}
+	if ri.Kind == config.RootLegacy {
+		out.Reason, out.Until = serviceKeptReason, serviceKeptUntil
+		_, legacy := config.DefaultRoots(home)
+		logKeptRoot(logf, goos, ri.Path, legacy, out)
+	}
+	return out, nil
 }
 
 // moveDataRoot is serve's one-time data root move (spec D2): it runs in main
@@ -102,7 +138,8 @@ func runRootMove(home, xdg, goos, configPath string, configSet bool, logf func(s
 	newRoot, legacy := config.DefaultRoots(home)
 	var out rootmove.Outcome
 	if src.Root.Kind == config.RootLegacy && !src.Default && setsDataDir(src.Path) {
-		out = rootmove.Outcome{Reason: "config.json sets data_dir"}
+		out = rootmove.Outcome{Reason: "config.json sets data_dir",
+			Until: "serve does not move it while the config in use sets data_dir"}
 	} else {
 		cfgText, _ := os.ReadFile(src.Path) // "" with built-in defaults
 		credRoot := legacy
@@ -128,9 +165,32 @@ func runRootMove(home, xdg, goos, configPath string, configSet bool, logf func(s
 		}
 	}
 	if !out.Moved && out.Reason != "" {
-		logf("data root: kept at %s (%s); the next serve start tries again", src.Root.Path, out.Reason)
+		logKeptRoot(logf, goos, src.Root.Path, legacy, out)
 	}
 	return out, nil
+}
+
+// logKeptRoot says why serve left the root in place and what would let it
+// move. A Mac's box VM keeps absolute paths into its root, so that root stays
+// for good (rootmove precondition (f)) whatever else stopped the move first:
+// nothing CuliBox does removes the VM (a recreate builds it in the same
+// folder). Otherwise out.Until names what has to change first (-config, a
+// data_dir, a path inside the root, a link, a path in the way), and only a
+// reason without one (a lock released, a session ended, a passing error)
+// gets the retry promise. The VM line is only for the old root (legacy):
+// while a move is pending the logged root is the new one, and a Mac installed
+// after the rename keeps its VM there, so a foreign journal or a held lock
+// still needs the user and is named. VMKeepsRoot is false off darwin.
+func logKeptRoot(logf func(string, ...any), goos, root, legacy string, out rootmove.Outcome) {
+	if filepath.Clean(root) == filepath.Clean(legacy) && rootmove.VMKeepsRoot(goos, root) {
+		logf("data root: kept at %s for good: the box VM lives here and keeps paths into it, so serve never moves it. Nothing to do.", root)
+		return
+	}
+	next := out.Until
+	if next == "" {
+		next = "the next serve start tries again"
+	}
+	logf("data root: kept at %s (%s); %s", root, out.Reason, next)
 }
 
 // moveXDGConfig moves ~/.config/agent-box/config.json to ~/.config/culibox/

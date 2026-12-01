@@ -6,10 +6,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"log"
 	"net/http"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/culiops/culibox/internal/abduco"
@@ -45,8 +47,9 @@ type SessionService interface {
 	Answer(id, choice, askSHA256 string) error
 	Restart(id string) (session.Info, error)
 	// BringHome starts a "now" return of a clone session's work; it returns at
-	// once (see session.Manager.BringHome).
-	BringHome(id string) error
+	// once (see session.Manager.BringHome). overwrite is the branches whose
+	// box/<branch> the user confirmed overwriting.
+	BringHome(id string, overwrite []string) error
 }
 
 // API holds the HTTP handlers for sessions.
@@ -705,11 +708,18 @@ func (a *API) handleSession(w http.ResponseWriter, r *http.Request) {
 	}
 	// POST /api/sessions/{id}/bring-home — "Bring work home now": start the
 	// return and answer 202 at once; the result lands on the session's return state.
+	// The optional body {"overwrite": [branch, ...]} names the branches whose
+	// box/<branch> the user confirmed overwriting; every other branch only
+	// fast-forwards.
 	if sid, ok := strings.CutSuffix(id, "/bring-home"); ok {
 		if !checkMutationGuard(w, r) {
 			return
 		}
-		switch err := a.Sessions.BringHome(sid); {
+		overwrite, ok := bringHomeOverwrite(w, r)
+		if !ok {
+			return
+		}
+		switch err := a.Sessions.BringHome(sid, overwrite); {
 		case err == nil:
 			writeJSON(w, http.StatusAccepted, map[string]bool{"started": true})
 		case errors.Is(err, session.ErrNoSession):
@@ -767,4 +777,26 @@ func (a *API) handleSession(w http.ResponseWriter, r *http.Request) {
 	default:
 		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
 	}
+}
+
+// bringHomeOverwrite reads the optional body of POST .../bring-home: no body,
+// {} or an empty list overwrites nothing. A body of another shape, over 8 KiB,
+// or with an empty branch name is answered 400 here and reported false. The
+// names are only compared with the clone's own branch names, never run.
+func bringHomeOverwrite(w http.ResponseWriter, r *http.Request) ([]string, bool) {
+	var req struct {
+		Overwrite []string `json:"overwrite"`
+	}
+	err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8<<10)).Decode(&req)
+	if errors.Is(err, io.EOF) {
+		return nil, true
+	}
+	if err != nil || slices.Contains(req.Overwrite, "") {
+		writeErr(w, http.StatusBadRequest, "bad request")
+		return nil, false
+	}
+	if len(req.Overwrite) == 0 {
+		return nil, true
+	}
+	return req.Overwrite, true
 }

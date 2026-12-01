@@ -361,6 +361,10 @@ func (s *Server) handleStoreValue(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// keychainRefusedLine is the line for a store init the macOS Keychain refused (secretstore.ErrKeychainWrite): a serve with no GUI
+// session cannot write it, one started from the logged-in session (or the LaunchAgent) can.
+const keychainRefusedLine = "The macOS Keychain refused to save the store key, so the store was not created. A CuliBox started from Terminal on the Mac's own logged-in desktop, or by CuliBox's LaunchAgent, can write it: restart it that way and try again."
+
 // handleStoreInit is POST /api/store/init {"passphrase"?}: create the encrypted
 // store from the web. Once a store exists the launcher's SeccompGate refuses
 // every boxed spawn on a host where Docker's seccomp profile is off, so init
@@ -421,6 +425,11 @@ func (s *Server) handleStoreInit(w http.ResponseWriter, r *http.Request) {
 	case err == nil:
 	case errors.Is(err, secretstore.ErrExists):
 		writeErrCode(w, http.StatusConflict, "the store already exists", "exists")
+		return
+	case errors.Is(err, secretstore.ErrKeychainWrite):
+		// macOS only (the darwin keeper is the one that returns it). Usually a serve with no GUI session, such as one started over SSH.
+		log.Printf("store init: %v", err)
+		writeErrCode(w, http.StatusInternalServerError, keychainRefusedLine, "keychain_write")
 		return
 	default:
 		// The error text is not shown: it can name a path.

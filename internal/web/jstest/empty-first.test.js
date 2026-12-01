@@ -83,6 +83,21 @@ test("without Docker: D18 copy kept, muted reason text and the install link, sti
   assert.deepStrictEqual(opened, []);
 });
 
+// #385 (Mac run 2026-11-30): docker found, colima missing: the reason under the headline said "colima is not installed" while the
+// headline said "Needs Docker (not found)". The headline names the tool the reason names (the two sentences the server sends word
+// for word); any other reason keeps "Docker".
+test("step 2 headline names what is missing: colima when the reason says colima, else Docker", () => {
+  const head = (o) => step2(page(o).ctx.emptyFirstEl()).textContent;
+  assert.ok(head({ reason: "colima is not installed" }).includes("Needs colima (not found)."));
+  assert.ok(!head({ reason: "colima is not installed" }).includes("Needs Docker"));
+  assert.ok(head({ reason: "Docker is not installed" }).includes("Needs Docker (not found)."));
+  assert.ok(head({ reason: "run `culibox doctor` for details" }).includes("Needs Docker (not found)."));
+  assert.ok(head({ reason: "" }).includes("Needs Docker (not found)."));
+  // with a layer the reason is not read; before /api/meta answers nothing is claimed
+  assert.ok(head({ boxRuntime: "runc", reason: "colima is not installed" }).includes("Needs Docker (found)."));
+  assert.ok(head({ metaLoaded: false, reason: "colima is not installed" }).includes("Needs Docker."));
+});
+
 test("step 2 has no button in any state", () => {
   for (const o of [{ boxRuntime: "runc" }, { reason: "Docker is not installed" }, { boxRuntime: "runc", daemon: "Docker is not running" }])
     assert.strictEqual(all(step2(page(o).ctx.emptyFirstEl({ startTier: "box", token: "token" }))).filter((n) => n.tag === "button").length, 0, JSON.stringify(o));

@@ -404,6 +404,9 @@ type Manager struct {
 	rtKnown bool
 	rtProbe chan struct{}
 	rtTried time.Time
+	// bootRtErr is why New's probe could not read docker's runtimes (nil when
+	// it could). Set once in New, read-only after.
+	bootRtErr error
 
 	// opMu serializes start/stop of boxes against each other. mu guards only the
 	// maps below and is never held across a docker call.
@@ -549,10 +552,16 @@ func New(opts Options) (*Manager, error) {
 			m.runtime = runtimeSysbox
 		}
 	} else {
-		log.Printf("box: could not read docker's runtimes (%v); they are read again before the first box is created", err)
+		m.bootRtErr = err // logged by serve, not here (BootRuntimeErr)
 	}
 	return m, nil
 }
+
+// BootRuntimeErr is why New could not read docker's runtimes, nil when it
+// could. New does not log it: a one-shot command (init, box, clone) builds a
+// Manager only to ask questions, and a raw log line there is noise (#385).
+// serve, which keeps the Manager, logs it.
+func (m *Manager) BootRuntimeErr() error { return m.bootRtErr }
 
 // SetEgress configures the egress fence: for every box when EgressAll is set,
 // otherwise for bound boxes only. Call it once at boot, before Reconcile and
@@ -1323,7 +1332,23 @@ func (m *Manager) Wrap(ctx context.Context, cwd, sessionID string, key BoxKey, a
 	// The profile's conversations folder, from the same resolution as the name
 	// (#330). Not identity: the name above does not hash it.
 	conv := m.ConversationsKeyFor(ws.Path, key.Account, key.Profile)
-	if err := m.ensure(ctx, name, ws, extraRO, conv, keptOwner{Profile: key.Profile, Account: key.Account}, key.PartialMounts, key.Binding != "", key.Session != "", key.PreTrust, key.PreAcceptBypass, lk); err != nil {
+	ensure := func() error {
+		return m.ensure(ctx, name, ws, extraRO, conv, keptOwner{Profile: key.Profile, Account: key.Account}, key.PartialMounts, key.Binding != "", key.Session != "", key.PreTrust, key.PreAcceptBypass, lk)
+	}
+	err = ensure()
+	if stale := (staleBoxRemoved{}); errors.As(err, &stale) {
+		// An idle box an earlier spawn left did not show the checked paths and
+		// was removed before anything ran in it (refuseMountChanged): its
+		// workspace was moved aside and made again, as starting a private copy
+		// over does. One more ensure does what the next spawn would: it starts a
+		// fresh box (or finds one another spawn started meanwhile) and runs every
+		// check again, the in-box identity compare included, before it returns nil,
+		// so nothing runs in a box that does not show what was checked. Once only:
+		// whatever that ensure answers is final.
+		log.Printf("box: %s: %v; starting a fresh box", name, stale.error)
+		err = ensure()
+	}
+	if err != nil {
 		if key.Session != "" {
 			m.mu.Lock()
 			if !m.exclusive[name] { // no box of this session counted: nothing to own

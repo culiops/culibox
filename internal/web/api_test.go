@@ -62,6 +62,7 @@ type mockSvc struct {
 	restartInfo      session.Info
 	restartErr       error
 	bringHomeID      string
+	bringHomeOver    []string
 	bringHomeErr     error
 	boxOut           map[string]string // session id -> box output dir (boxed sessions only)
 }
@@ -216,8 +217,8 @@ func (m *mockSvc) Restart(id string) (session.Info, error) {
 	m.restartID = id
 	return m.restartInfo, m.restartErr
 }
-func (m *mockSvc) BringHome(id string) error {
-	m.bringHomeID = id
+func (m *mockSvc) BringHome(id string, overwrite []string) error {
+	m.bringHomeID, m.bringHomeOver = id, overwrite
 	return m.bringHomeErr
 }
 
@@ -1225,6 +1226,9 @@ func TestBringHomeEndpoint(t *testing.T) {
 	if rec.Code != http.StatusAccepted || svc.bringHomeID != "claude-3" || !strings.Contains(rec.Body.String(), `"started":true`) {
 		t.Fatalf("code %d id %q body %s", rec.Code, svc.bringHomeID, rec.Body)
 	}
+	if svc.bringHomeOver != nil {
+		t.Fatalf("no body: overwrite %q, want none (fast-forward only)", svc.bringHomeOver)
+	}
 	for _, c := range []struct {
 		err  error
 		code int
@@ -1251,6 +1255,40 @@ func TestBringHomeEndpoint(t *testing.T) {
 	(&API{Sessions: &mockSvc{}}).handleSession(rec, crossSiteReq("/api/sessions/claude-3/bring-home", ""))
 	if rec.Code != http.StatusForbidden {
 		t.Fatalf("cross-site: %d want 403", rec.Code)
+	}
+}
+
+// The branches the user confirmed overwriting come in the body and reach the
+// session as given; an empty list or {} overwrites nothing. A body that is not
+// that shape, or too large, starts nothing.
+func TestBringHomeEndpointOverwrite(t *testing.T) {
+	for _, c := range []struct {
+		body string
+		want []string
+	}{
+		{`{"overwrite":["feat-x","fix/y"]}`, []string{"feat-x", "fix/y"}},
+		{`{"overwrite":[]}`, nil},
+		{`{}`, nil},
+	} {
+		svc := &mockSvc{}
+		rec := httptest.NewRecorder()
+		(&API{Sessions: svc}).handleSession(rec, postReq("/api/sessions/claude-3/bring-home", c.body))
+		if rec.Code != http.StatusAccepted || svc.bringHomeID != "claude-3" || !slices.Equal(svc.bringHomeOver, c.want) {
+			t.Errorf("%s: code %d id %q overwrite %q, want 202 with %q", c.body, rec.Code, svc.bringHomeID, svc.bringHomeOver, c.want)
+		}
+	}
+	for _, body := range []string{
+		`{"overwrite":"feat-x"}`,
+		`[`,
+		`{"overwrite":["` + strings.Repeat("a", 9<<10) + `"]}`,
+		`{"overwrite":[""]}`,
+	} {
+		svc := &mockSvc{}
+		rec := httptest.NewRecorder()
+		(&API{Sessions: svc}).handleSession(rec, postReq("/api/sessions/claude-3/bring-home", body))
+		if rec.Code != http.StatusBadRequest || svc.bringHomeID != "" {
+			t.Errorf("%.40s: code %d, session asked %q; want 400 and nothing started", body, rec.Code, svc.bringHomeID)
+		}
 	}
 }
 

@@ -295,6 +295,9 @@ function notifyRowCopy(state, wantedOn, origin, permission, loopback) {
 
 // The Alerts block's words besides the four states (frame M8.1, founder-approved 2026-11-09), and its docs link.
 const NOTIFY_ALWAYS_ON = "Always on, in this tab: the title count, the amber Needs you group and the in-page chip. They can\u2019t be switched off (D10).";
+// Safari draws a page's runtime icon swap only on a reload (measured on Safari 27.2, Mac run 2026-11-30), so the amber
+// and offline icons never show there; the tab title still carries the state. Always shown, like the Firefox note.
+const NOTIFY_SAFARI = "Safari does not repaint the tab icon while a page is open, so there it stays the CuliBox logo in every state. The count in the tab title, the \u2713 for finished and the Offline prefix still show.";
 const NOTIFY_FIREFOX = "Firefox can't re-alert a notification it is replacing, so a new ask may arrive silently there.";
 const NOTIFY_PREF_ROWS = {
   block: { title: "Blocked on you", help: "Asks to run, AWS sign-in expired, store locked. Stays on screen until you dismiss it." },
@@ -495,7 +498,7 @@ function ssoDoneKeep(prevActivity, activity, exited) {
 
 if (typeof module !== "undefined" && module.exports) {
   module.exports = { needsYou, attentionClass, connSSOSources, storeLockedText, sessionDot, tabNeedWhy, ssoExpiredText, needLabel, plainSummary, cardContent, needsTransitions, NEEDS_REARM_MS,
-    notifyAvailability, notifyRowCopy, NOTIFY_PREF_ROWS, NOTIFY_ALWAYS_ON, NOTIFY_FIREFOX, REMOTE_ACCESS_DOC, REMOTE_ACCESS_PHRASE, notifyChecked, notifyWanted, setNotifyWanted, notifyPoll,
+    notifyAvailability, notifyRowCopy, NOTIFY_PREF_ROWS, NOTIFY_ALWAYS_ON, NOTIFY_SAFARI, NOTIFY_FIREFOX, REMOTE_ACCESS_DOC, REMOTE_ACCESS_PHRASE, notifyChecked, notifyWanted, setNotifyWanted, notifyPoll,
     sha256Hex, answerState, answerErrorText, staleExpanded, maskHint, ssoDoneKeep,
     ASK_RUNES_MAX, askCut, ASK_REPLIES_OFF_REASON, ASK_STRIP_REPLIES_OFF_REASON, ASK_STRIP_CUT_REPLIES_OFF_REASON, askStripReason };
 }

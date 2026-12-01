@@ -187,14 +187,16 @@ function drawerKeepsTree() {
   return drawerHasUnsaved();
 }
 
-// drawerSessionCwd: the drawer's session's workspace as far as the page knows
-// (its terminal's resolved cwd, else the session list's), "" when unknown.
-function drawerSessionCwd(sid) {
-  if (!sid) return "";
+// drawerSessionWhere: the drawer's session's workspace as far as the page knows
+// (its terminal's fetched cwd, else the session list's), {cwd: "", resolved: ""}
+// when unknown. resolved is the same record's cwd_resolved (filetree.js treeCwd),
+// "" when the folder has no link in it.
+function drawerSessionWhere(sid) {
+  if (!sid) return { cwd: "", resolved: "" };
   const t = typeof terminalTabFor === "function" ? terminalTabFor(sid) : null;
-  if (t && t.cwd) return t.cwd;
+  if (t && t.cwd) return { cwd: t.cwd, resolved: t.cwdResolved || "" };
   const s = (lastSessions || []).find((x) => x.id === sid);
-  return (s && s.cwd) || "";
+  return { cwd: (s && s.cwd) || "", resolved: (s && s.cwd_resolved) || "" };
 }
 
 // --- tabs -----------------------------------------------------------------------
@@ -949,10 +951,12 @@ function drawerPaint(fromViewer) {
   // after the drawer has opened.)
   dr.dataset.box = sess && sess.runtime === TIER_BOX ? "1" : "";
   // A workspace the fs API refuses is never a root (S1), so instead of the
-  // tree some other place would leave there, the column says so.
-  const cwd = drawerSessionCwd(drawerState.sessionId);
+  // tree some other place would leave there, the column says so. The verdict
+  // also reads the resolved spelling: a folder typed through a link (macOS /tmp)
+  // whose root was stored resolved is browsable.
+  const where = drawerSessionWhere(drawerState.sessionId);
   const blocked = drawerState.open === "files" &&
-    drawerTreeBlocked(drawerState.sessionId, cwd, typeof rootableCwd === "function" && rootableCwd(cwd));
+    drawerTreeBlocked(drawerState.sessionId, where.cwd, typeof rootableCwd === "function" && rootableCwd(where.cwd, undefined, where.resolved));
   dr.dataset.noroot = blocked ? "1" : "";
   const active = dockStateOf(drawerState.sessionId).active;
   const v = drawerState.open === "files" && dockViewersSid === drawerState.sessionId && active ? dockViewers.get(active) || null : null;

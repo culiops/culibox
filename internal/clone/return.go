@@ -57,14 +57,22 @@ fi
 type ReturnMode int
 
 const (
-	ReturnAuto   ReturnMode = iota // FastForwardOnly fetches
-	ReturnForced                   // today's forced update ("Bring work home now")
-	ReturnDry                      // auto-return off: compute what is not home, fetch nothing
+	ReturnAuto ReturnMode = iota // FastForwardOnly fetches
+	// ReturnForced is the session's "Bring work home now": FastForwardOnly
+	// fetches, except for the branches in ReturnRequest.Overwrite, whose box/<b>
+	// is overwritten even when the host moved it on. Never merged.
+	ReturnForced
+	ReturnDry // auto-return off: compute what is not home, fetch nothing
 )
 
 type ReturnRequest struct {
-	Clone                                   config.Clone
-	Mode                                    ReturnMode
+	Clone config.Clone
+	Mode  ReturnMode
+	// Overwrite names the branches (as in the clone, without "box/") whose
+	// box/<b> a ReturnForced run may overwrite: the user was shown each one and
+	// confirmed it. Every other branch only fast-forwards, so a host commit is
+	// never lost without that. Ignored in the other modes.
+	Overwrite                               []string
 	Image, Instance, TempDir, Home, DataDir string // as in FetchRequest
 	Protected                               []box.ProtectedDir
 	// MergeAudit writes the audit row MergeHome needs before it moves the host's
@@ -291,7 +299,7 @@ func returnBranches(ctx context.Context, g Git, d Docker, r ReturnRequest, prev 
 		fr, err := Fetch(ctx, g, d, FetchRequest{
 			Clone: r.Clone, Branch: b, Base: bb, Image: r.Image, Instance: r.Instance, TempDir: r.TempDir,
 			Home: r.Home, Protected: r.Protected, DataDir: r.DataDir,
-			FastForwardOnly:  r.Mode == ReturnAuto,
+			FastForwardOnly:  !(r.Mode == ReturnForced && slices.Contains(r.Overwrite, b)),
 			RefuseCheckedOut: true,
 		})
 		var refusal *Refusal

@@ -566,9 +566,11 @@ func TestDataDirRowLegacyDarwinVM(t *testing.T) {
 	if err := os.Mkdir(filepath.Join(legacy, "vm"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	const want = "kept in place: the box VM lives here; it cannot follow a move without box setup -recreate"
+	// No way out is hinted: box setup -recreate builds the VM in the same
+	// folder, so nothing CuliBox does lets this root move (#239).
+	const want = "kept in place for good: the box VM lives here and keeps paths into it"
 	r := checkDataDir(in, legacy, "darwin")
-	if !strings.Contains(r.Detail, want) || strings.Contains(r.Detail, "moves it") {
+	if !strings.Contains(r.Detail, want) || strings.Contains(r.Detail, "moves it") || strings.Contains(r.Detail, "recreate") {
 		t.Fatalf("darwin with a VM: %+v", r)
 	}
 	// Linux has no precondition (f): the same layout is simply pending.

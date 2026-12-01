@@ -336,3 +336,109 @@ func TestWriteSpawnErrNeedsCopyFlagsTheHomeRepo(t *testing.T) {
 		t.Fatalf("a symlinked home: %s", rec.Body)
 	}
 }
+
+// #383: on macOS the estimate also says whether the box VM lets a box write a
+// copy at the location in the field, judged as the profile save judges it, so
+// the dialog says it before Start. The folder named is the one the fix is about:
+// the copy's parent when nothing holds it, the listed folder when it is only
+// pending, the read-only folder that holds it.
+func TestEstimateSaysWhatTheBoxVMAllowsAtTheCopyLocation(t *testing.T) {
+	const home = "/Users/me"
+	est := func(context.Context, string, string) (clone.Estimate, error) {
+		return clone.Estimate{GitBytes: 1, TreeBytes: 2, FreeBytes: 3, Enough: true}, nil
+	}
+	rw := func(p string) box.VMShare { return box.VMShare{Path: p, Writable: true} }
+	ro := func(p string) box.VMShare { return box.VMShare{Path: p} }
+	for _, c := range []struct {
+		name, dir string
+		view      box.ShareView
+		want      *copyVM
+	}{
+		{"the default parent is not a VM folder", "/Users/me/box-clones/claude-proj",
+			box.ShareView{Applied: []box.VMShare{rw("/Users/me/proj")}, Listed: []box.VMShare{rw("/Users/me/proj")}},
+			&copyVM{State: "not_shared", Folder: "~/box-clones"}},
+		{"the default parent is shared read & write", "/Users/me/box-clones/claude-proj",
+			box.ShareView{Applied: []box.VMShare{rw("/Users/me/box-clones")}, Listed: []box.VMShare{rw("/Users/me/box-clones")}},
+			&copyVM{OK: true}},
+		{"case only differs (APFS)", "/Users/me/Box-Clones/claude-proj",
+			box.ShareView{Applied: []box.VMShare{rw("/Users/me/box-clones")}, Fold: true},
+			&copyVM{OK: true}},
+		{"listed but not applied", "/Users/me/box-clones/claude-proj",
+			box.ShareView{Listed: []box.VMShare{rw("/Users/me/box-clones")}},
+			&copyVM{State: "pending", Folder: "~/box-clones"}},
+		{"listed read-only and not applied: Settings would refuse it, so say read-only", "/Users/me/code/copies/claude-proj",
+			box.ShareView{Listed: []box.VMShare{ro("/Users/me/code")}},
+			&copyVM{State: "read_only", Folder: "~/code"}},
+		{"listed read-only and read & write, not applied: the writable one counts", "/Users/me/code/copies/claude-proj",
+			box.ShareView{Listed: []box.VMShare{ro("/Users/me/code"), rw("/Users/me/code/copies")}},
+			&copyVM{State: "pending", Folder: "~/code/copies"}},
+		{"inside a read-only folder", "/Users/me/code/copies/claude-proj",
+			box.ShareView{Applied: []box.VMShare{ro("/Users/me/code")}, Listed: []box.VMShare{ro("/Users/me/code")}},
+			&copyVM{State: "read_only", Folder: "~/code"}},
+		{"applied read-only, its listed mode switched to read & write and not applied: Apply fixes it", "/Users/me/code/copies/claude-proj",
+			box.ShareView{Applied: []box.VMShare{ro("/Users/me/code")}, Listed: []box.VMShare{rw("/Users/me/code")}},
+			&copyVM{State: "pending", Folder: "~/code"}},
+		{"applied read-only folder, a pending read & write folder inside it: Apply fixes it", "/Users/me/code/copies/claude-proj",
+			box.ShareView{Applied: []box.VMShare{ro("/Users/me/code")}, Listed: []box.VMShare{ro("/Users/me/code"), rw("/Users/me/code/copies")}},
+			&copyVM{State: "pending", Folder: "~/code/copies"}},
+		{"applied read-only inner folder, a pending read & write outer folder: Apply fixes it", "/Users/me/code/copies/claude-proj",
+			box.ShareView{Applied: []box.VMShare{ro("/Users/me/code/copies")}, Listed: []box.VMShare{ro("/Users/me/code/copies"), rw("/Users/me/code")}},
+			&copyVM{State: "pending", Folder: "~/code"}},
+		{"a location right under home names itself, never home", "/Users/me/claude-proj",
+			box.ShareView{},
+			&copyVM{State: "not_shared", Folder: "~/claude-proj"}},
+		{"outside home", "/Volumes/x/copies/claude-proj",
+			box.ShareView{},
+			&copyVM{State: "not_shared", Folder: "/Volumes/x/copies"}},
+	} {
+		view := c.view
+		view.Home = home
+		s := &Server{Home: home, CloneEstimate: est, Shares: func() (box.ShareView, error) { return view, nil }}
+		for _, body := range []string{
+			fmt.Sprintf(`{"of":"/Users/me/proj","dir":%q}`, c.dir),
+			fmt.Sprintf(`{"of":"/Users/me/proj","dir":%q,"free_only":true,"git_bytes":1,"tree_bytes":2}`, c.dir),
+		} {
+			rec := estimatePOST(s, body)
+			var b struct {
+				clone.Estimate
+				VM *copyVM `json:"vm"`
+			}
+			if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &b) != nil {
+				t.Fatalf("%s: %d %s", c.name, rec.Code, rec.Body)
+			}
+			if b.VM == nil || *b.VM != *c.want {
+				t.Errorf("%s (%s): vm = %+v, want %+v (body %s)", c.name, body, b.VM, c.want, rec.Body)
+			}
+		}
+	}
+}
+
+// Linux has no box VM (Shares nil): the answer carries no vm at all, so the
+// dialog can never show the line there. A folder list that cannot be read
+// gives no verdict either: the save says why.
+func TestEstimateHasNoVMWithoutABoxVM(t *testing.T) {
+	est := func(context.Context, string, string) (clone.Estimate, error) {
+		return clone.Estimate{Enough: true}, nil
+	}
+	for name, shares := range map[string]box.SharesFunc{
+		"no VM (Linux)":       nil,
+		"list cannot be read": func() (box.ShareView, error) { return box.ShareView{}, errors.New("colima.yaml unreadable") },
+	} {
+		s := &Server{Home: "/h", CloneEstimate: est, Shares: shares}
+		rec := estimatePOST(s, `{"of":"/h/repo","dir":"/h/box-clones/work"}`)
+		if rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), `"vm"`) {
+			t.Errorf("%s: %d %s, want 200 with no vm", name, rec.Code, rec.Body)
+		}
+	}
+}
+
+// One place decides where copies go by default: the dialog's suggestion and
+// init's VM folder (#383) are the same folder.
+func TestDefaultCopyParentIsTheSuggestionsFolder(t *testing.T) {
+	if got := DefaultCopyParent("/h"); got != filepath.FromSlash("/h/box-clones") {
+		t.Fatalf("DefaultCopyParent = %q", got)
+	}
+	if got := filepath.Dir(suggestCopyDir("/h", "work", "/h/app")); got != DefaultCopyParent("/h") {
+		t.Fatalf("the suggestion's folder %q is not DefaultCopyParent", got)
+	}
+}

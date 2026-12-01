@@ -1998,6 +1998,7 @@ const prefRows = (d) => withCls(sec(d), "notify-pref");
 const prefTitles = (d) => prefRows(d).map((r) => withCls(r, "t-md")[0].textContent);
 const prefBox = (d, name) => d.root.all((n) => n.dataset && n.dataset.pref === name)[0];
 const ALWAYS_ON = "Always on, in this tab: the title count, the amber Needs you group and the in-page chip. They can’t be switched off (D10).";
+const SAFARI_NOTE = "Safari does not repaint the tab icon while a page is open, so there it stays the CuliBox logo in every state. The count in the tab title, the \u2713 for finished and the Offline prefix still show.";
 const CHIME_T = "Chime when a session is blocked on you";
 const CHIME_H = "A short sound from this tab, also in the background, once you have clicked anywhere on the page.";
 const SENT = "Test sent. Nothing appeared? Check this browser’s notification permission in your OS settings.";
@@ -2009,7 +2010,7 @@ test("the section is its own: h2 Alerts, the always-on note directly under it, t
   const d = makeNotifyDom({ perm: "granted", wanted: true });
   d.ctx.initNotifyToggle();
   const head = kids(sec(d))[0];
-  assert.deepStrictEqual(kids(head).map((n) => [n.tag, n.textContent]), [["h2", "Alerts"], ["p", ALWAYS_ON]]);
+  assert.deepStrictEqual(kids(head).map((n) => [n.tag, n.textContent]), [["h2", "Alerts"], ["p", ALWAYS_ON], ["p", SAFARI_NOTE]]);
   assert.deepStrictEqual(classesOf(kids(head)[0]), ["section-title"]);
   assert.deepStrictEqual(classesOf(kids(sec(d))[1]), ["card", "alerts-card"]);
   assert.deepStrictEqual(rowLabels(d), ["Notifications", "Message text", "Sound"]);

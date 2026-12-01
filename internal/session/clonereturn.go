@@ -58,6 +58,10 @@ type ReturnOpts struct {
 	// Like RefreshOpts.LiveSession, the hooks call it only after taking the
 	// per-clone lock. nil means false.
 	LiveSession func() bool
+	// Overwrite is, for a ReturnNow, the branches whose box/<b> the user
+	// confirmed overwriting by name; every other branch only fast-forwards.
+	// Ignored by the other triggers.
+	Overwrite []string
 }
 
 // NotHomeBranch is one clone branch that did not come home, and why. Strings
@@ -204,12 +208,13 @@ func (m *Manager) cloneLive(dir string, except *Session) func() bool {
 // when the profile still names this session's clone, never on the strength of a
 // stale spawn-time snapshot.
 func (m *Manager) returnWork(sess *Session, trigger string) {
-	m.returnWorkTimeout(sess, trigger, cloneExitReturnTimeout)
+	m.returnWorkTimeout(sess, trigger, nil, cloneExitReturnTimeout)
 }
 
 // returnWorkTimeout is returnWork with the return's time limit chosen by the
 // caller: exit and "now" use cloneExitReturnTimeout, idle a shorter one.
-func (m *Manager) returnWorkTimeout(sess *Session, trigger string, timeout time.Duration) {
+// overwrite is ReturnOpts.Overwrite (a "now" return's confirmed branches).
+func (m *Manager) returnWorkTimeout(sess *Session, trigger string, overwrite []string, timeout time.Duration) {
 	m.mu.Lock()
 	h := m.clone
 	m.mu.Unlock()
@@ -234,7 +239,7 @@ func (m *Manager) returnWorkTimeout(sess *Session, trigger string, timeout time.
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
-	sum := h.ReturnWork(ctx, *cl, ReturnOpts{Trigger: trigger, LiveSession: m.cloneLive(cl.Dir, sess)})
+	sum := h.ReturnWork(ctx, *cl, ReturnOpts{Trigger: trigger, LiveSession: m.cloneLive(cl.Dir, sess), Overwrite: overwrite})
 	sess.setReturn(&sum)
 }
 
@@ -246,7 +251,11 @@ func (s *Session) setReturn(r *ReturnSummary) {
 
 // BringHome starts a "now" return for a clone session and returns at once; the
 // result lands on Info.Return. It works on an exited, retained session too.
-func (m *Manager) BringHome(id string) error {
+// overwrite names the branches whose box/<b> the user confirmed overwriting
+// (the menu names each one the host moved on); every other branch only
+// fast-forwards, so a box/<b> the host moved since is kept and reported not-ff.
+func (m *Manager) BringHome(id string, overwrite []string) error {
+	overwrite = slices.Clone(overwrite) // the return runs after the caller has moved on
 	m.mu.Lock()
 	s, ok := m.sessions[id]
 	h := m.clone
@@ -270,7 +279,7 @@ func (m *Manager) BringHome(id string) error {
 			s.returning = false
 			s.mu.Unlock()
 		}()
-		m.returnWork(s, ReturnNow)
+		m.returnWorkTimeout(s, ReturnNow, overwrite, cloneExitReturnTimeout)
 	}()
 	return nil
 }

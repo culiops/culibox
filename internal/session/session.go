@@ -754,12 +754,17 @@ type TokenInfo struct {
 
 // Info is a read-only snapshot for listing.
 type Info struct {
-	ID      string    `json:"id"`
-	Agent   string    `json:"agent"`
-	Cwd     string    `json:"cwd,omitempty"`
-	Created time.Time `json:"created"`
-	Exited  bool      `json:"exited"`
-	Status  string    `json:"status"`
+	ID    string `json:"id"`
+	Agent string `json:"agent"`
+	Cwd   string `json:"cwd,omitempty"`
+	// CwdResolved is Cwd with its symlinks resolved, only when that differs (macOS: a session in /tmp/x is in
+	// /private/tmp/x). Workspace roots are stored resolved, so this is the spelling the page compares with them
+	// to know the session's folder is one it may browse; Cwd stays the folder as typed. Resolved once, at spawn
+	// and at load (cwdFormsOf), never per poll. Absent without a link, so a plain session's wire shape is unchanged.
+	CwdResolved string    `json:"cwd_resolved,omitempty"`
+	Created     time.Time `json:"created"`
+	Exited      bool      `json:"exited"`
+	Status      string    `json:"status"`
 	// Activity is a UI-facing classification: working|waiting|idle|done|crashed|detached.
 	// List can RAISE this to "waiting" for a claude session the live registry
 	// says is blocked on a prompt (see needOf) — it never lowers it. That raise
@@ -1561,6 +1566,9 @@ func (s *Session) Info() Info {
 	in.ContextPaths = slices.Clone(s.ContextPaths)
 	in.CloneOf = s.CloneOf
 	in.WorkspaceRoot = s.WorkspaceRoot
+	if len(s.cwdFormsCache) > 1 { // [Cwd, resolved] when a link in it makes the two differ (cwdFormsOf)
+		in.CwdResolved = s.cwdFormsCache[1]
+	}
 	in.LockedFiles = slices.Clone(s.LockedFiles)
 	if s.AWS != nil {
 		in.AWS = &AWSInfo{Label: s.AWS.Label, AccountID: awsscope.AccountOf(s.AWS.RoleARN), RoleARN: s.AWS.RoleARN, Prod: s.AWS.Prod,
@@ -2715,7 +2723,7 @@ func (m *Manager) Spawn(spec launcher.SpawnSpec) (*Session, error) {
 	var boxName string
 	var nonce, enonce string
 	var exclusive bool
-	var cwdForms []string    // boxed only: seeds Session.cwdFormsCache
+	var cwdForms []string    // seeds Session.cwdFormsCache: a boxed session's at Wrap, every other one's before publication
 	var wsPath string        // boxed only: the workspace's real path when the box was made (Session.workspace)
 	var resumeSkipped string // boxed only: set when --resume was dropped
 	var transcriptKey string // boxed only: the conversations folder the box mounts (Session.transcriptKey)
@@ -3081,6 +3089,11 @@ func (m *Manager) Spawn(spec launcher.SpawnSpec) (*Session, error) {
 		cloneOf = cl.Of
 	}
 	wsRoot := m.workspaceRootFor(spec.Cwd, cloneOf, spec.ParentID)
+	if cwdForms == nil && spec.Cwd != "" {
+		// Outside m.mu, like wsRoot: Info's cwd_resolved reads it, so the page can match a cwd typed through a link
+		// (macOS /tmp) with the resolved workspace roots without a symlink walk per poll.
+		cwdForms = cwdFormsOf(spec.Cwd)
+	}
 	// Outside m.mu: it waits on a store lock and reads the disk, and every Get/List needs m.mu.
 	keptNew := takeKeptNews(spawnBoxes, transcriptKey)
 	m.mu.Lock()
@@ -4254,10 +4267,16 @@ func (m *Manager) reattach(id string, md sessionMeta) error {
 			}
 		}
 	}
+	// Resolved before m.mu, as at spawn: Info's cwd_resolved after a restart (cwdFormsOf: the recorded cwd is host-chosen).
+	var cwdForms []string
+	if md.Cwd != "" {
+		cwdForms = cwdFormsOf(md.Cwd)
+	}
 	m.mu.Lock()
 	sess := newSession(id, md.Agent, name, md.Cwd, created, cmd, ptmx, m.ringCap, m.backend)
 	sess.Runtime = runtime
 	sess.createdGuessed = guessed
+	sess.cwdFormsCache = cwdForms
 	sess.workspace = md.Workspace
 	if sess.workspace == "" && runtime == config.RuntimeBox && md.Box != "" {
 		// A record from before the workspace was kept: the best there is is the

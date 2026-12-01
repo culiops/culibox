@@ -236,7 +236,7 @@ func (m *Manager) newAutoReturner() *autoReturner {
 	return newAutoReturner(time.Now,
 		func(d time.Duration, f func()) stopper { return time.AfterFunc(d, f) },
 		clone.RefsFingerprint,
-		func(sess *Session) { m.returnWorkTimeout(sess, ReturnOnIdle, cloneIdleReturnTimeout) })
+		func(sess *Session) { m.returnWorkTimeout(sess, ReturnOnIdle, nil, cloneIdleReturnTimeout) })
 }
 
 // startAutoReturn watches a clone-mode box session's turns.

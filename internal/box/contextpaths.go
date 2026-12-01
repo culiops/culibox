@@ -319,12 +319,24 @@ func (m *Manager) refuseMountChanged(ctx context.Context, name string, created b
 		m.boxGone(name)
 		if !created {
 			// A reused idle box: the user did not just create it, so say it is gone.
-			cerr = fmt.Errorf("%w; the box was removed, spawn again", cerr)
+			// Nothing ran in it for this spawn, so Wrap starts a fresh one (staleBoxRemoved).
+			cerr = staleBoxRemoved{fmt.Errorf("%w; the box was removed, spawn again", cerr)}
 		}
 	}
 	m.rearmIfIdle(name)
 	return cerr
 }
+
+// staleBoxRemoved is the refusal of a box an earlier spawn left running, that no
+// session of this process used and that was removed because a mount did not
+// pass checkMountIDs: typically a workspace folder moved aside and made again
+// while the box idled (a private copy started over, docs/CLONE-MODE.md). Wrap
+// answers it with one more ensure, which runs every check again on the box it
+// then has; only a box that passes them runs the agent. Its text and every
+// errors.Is answer are the wrapped refusal's.
+type staleBoxRemoved struct{ error }
+
+func (e staleBoxRemoved) Unwrap() error { return e.error }
 
 // CheckContextPath is CheckContextPathID without the identity, for the callers
 // that only need the verdict.

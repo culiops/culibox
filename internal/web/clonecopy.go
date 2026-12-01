@@ -12,6 +12,7 @@ import (
 
 	"github.com/culiops/culibox/internal/box"
 	"github.com/culiops/culibox/internal/clone"
+	"github.com/culiops/culibox/internal/vmshares"
 )
 
 // estimateTimeout bounds one estimate: the .git walk stops at 5 s, and the HEAD
@@ -78,7 +79,7 @@ func (s *Server) handleCloneEstimate(w http.ResponseWriter, r *http.Request) {
 	}
 	switch {
 	case err == nil:
-		writeJSON(w, http.StatusOK, e)
+		writeJSON(w, http.StatusOK, estimateReply{Estimate: e, VM: copyVMAt(req.Dir, s.Home, s.Shares)})
 	case errors.Is(err, box.ErrUnboxableWorkspace):
 		writeErr(w, http.StatusBadRequest, err.Error())
 	case errors.Is(err, box.ErrBoxUnavailable):
@@ -106,6 +107,13 @@ func copyNameOK(s string) bool {
 	return true
 }
 
+// DefaultCopyParent is the folder private copies go in by default (#371):
+// <home>/box-clones. On macOS `culibox init` makes it a read & write box VM
+// folder (#383), so the copy dialog's default location works there.
+func DefaultCopyParent(home string) string {
+	return filepath.Join(home, "box-clones")
+}
+
 // suggestCopyDir is where a git repo's private copy goes by default (#371):
 // <home>/box-clones/<profile>, or <home>/box-clones/<repo's folder name> when
 // the profile name is not usable as a folder name, else "copy". The user can
@@ -118,7 +126,105 @@ func suggestCopyDir(home, profile, repo string) string {
 	case repo != "" && copyNameOK(base):
 		name = base
 	}
-	return filepath.Join(home, "box-clones", name)
+	return filepath.Join(DefaultCopyParent(home), name)
+}
+
+// estimateReply is POST /api/clone/estimate's answer: the estimate, and on
+// macOS what the box VM allows at the copy location, so the dialog can say a
+// location the save would refuse before Start, not after it (#383).
+type estimateReply struct {
+	clone.Estimate
+	VM *copyVM `json:"vm,omitempty"`
+}
+
+// copyVM is whether a box can write a private copy at a location, as far as
+// the box VM's folders go: OK, or the save's VM refusal as a State
+// ("not_shared", "pending", "read_only") and the Folder its fix is about, in
+// the page's form (~ for home). "read_only" is a read-only box VM folder that
+// holds the location, listed or applied, and no read & write folder to apply.
+type copyVM struct {
+	OK     bool   `json:"ok"`
+	State  string `json:"state,omitempty"`
+	Folder string `json:"folder,omitempty"`
+}
+
+// copyVMAt is copyVM for dir, a copy location. nil when there is nothing to
+// say: no box VM (Linux) or a folder list that cannot be read (the save then
+// says why). dir is judged as the profile save judges a copy's default_cwd
+// (UnboxableDefaultCwd and the clone share check): read & write, as given
+// and with its symlinks resolved. The folder named is the copy's parent when
+// no folder holds it (the location itself when that parent is home or the
+// root: neither can be a VM folder), the listed folder when it is only
+// pending (also when a read-only folder is applied but a listed read & write
+// one would fix it), and the read-only folder that holds it otherwise.
+func copyVMAt(dir, home string, shares box.SharesFunc) *copyVM {
+	if shares == nil {
+		return nil
+	}
+	v, err := shares()
+	if err != nil {
+		log.Printf("clone estimate: the box VM's folder list: %v", err)
+		return nil
+	}
+	show := func(p string) string {
+		if d := vmDisplay(p, v.Home); d != p {
+			return d
+		}
+		return vmDisplay(p, home)
+	}
+	// holder is the first folder of list that holds p and has the wanted mode:
+	// read-only when ro, read & write when rw, any when neither.
+	holder := func(list []box.VMShare, p string, ro, rw bool) string {
+		for _, s := range list {
+			if ro && s.Writable || rw && !s.Writable {
+				continue
+			}
+			if vmshares.Within(p, s.Path, v.Fold) {
+				return s.Path
+			}
+		}
+		return ""
+	}
+	paths := []string{dir}
+	if real, err := filepath.EvalSymlinks(dir); err == nil && real != dir {
+		paths = append(paths, real)
+	}
+	for _, p := range paths {
+		err := v.Check(p, true)
+		if err == nil {
+			continue
+		}
+		var ns *box.NotSharedError
+		if !errors.As(err, &ns) {
+			return nil
+		}
+		switch {
+		case ns.ReadOnly:
+			// A listed read & write folder that is not applied yet fixes it
+			// with Apply alone, whatever read-only folder holds p now.
+			if f := holder(v.Listed, p, false, true); f != "" {
+				return &copyVM{State: "pending", Folder: show(f)}
+			}
+			if f := holder(v.Applied, p, true, false); f != "" {
+				return &copyVM{State: "read_only", Folder: show(f)}
+			}
+		case ns.Pending:
+			// A listed folder only helps when it is read & write: the save
+			// refuses a read-only one, so applying it would not fix this.
+			if f := holder(v.Listed, p, false, true); f != "" {
+				return &copyVM{State: "pending", Folder: show(f)}
+			}
+			if f := holder(v.Listed, p, true, false); f != "" {
+				return &copyVM{State: "read_only", Folder: show(f)}
+			}
+		}
+		parent := filepath.Dir(dir)
+		if parent == string(filepath.Separator) || resolvedOrClean(parent) == resolvedOrClean(home) {
+			parent = dir
+		}
+		return &copyVM{State: "not_shared", Folder: show(parent)}
+	}
+	return &copyVM{OK: true}
 }
 
 // gitIsHome reports whether repo, a git repo root, is the user's home directory:

@@ -823,3 +823,93 @@ test("a background turn gives no notification, no title count and no chip cause"
   assert.equal(done.notes.length, 1, "the same session without background is the Done note");
   assert.equal(done.notes[0].tag, "ab:b:done");
 });
+
+// ---- close: the ask notification goes when the ask is over (#177, Mac run 2026-11-30) ----
+// notifyStep hands back `close`, the tags of the notifications whose cause has left. Only a
+// session's own blocked tag (ab:<sid>:block) is ever listed: never a finished or ended one, and
+// never the shared AWS or store ones.
+const exitedS = (id) => sess(id, { exited: true, status: "exited" });
+
+test("close: an ask that is answered (the session works again) closes that session's ask tag", () => {
+  const r = run([ask("a")], [sess("a")]);
+  assert.deepEqual(r.close, ["ab:a:block"]);
+});
+
+test("close: an ask that goes idle (waiting for a new turn) closes it", () => {
+  const r = run([ask("a")], [doneS("a")]);
+  assert.deepEqual(r.close, ["ab:a:block"]);
+});
+
+test("close: a session that ends while asking closes the ask, and the Ended note has its own tag", () => {
+  const r = run([ask("a")], [exitedS("a")]);
+  assert.deepEqual(r.close, ["ab:a:block"]);
+  assert.deepEqual(r.notes.map((n) => n.tag), ["ab:a:end"]);
+});
+
+test("close: nothing while the ask stays, and nothing on the seed poll", () => {
+  assert.deepEqual(run([ask("a")], [ask("a")]).close, []);
+  assert.deepEqual(m.notifyStep(null, [ask("a")], ctx()).close, []);
+});
+
+test("close: finished and ended notifications are never listed", () => {
+  assert.deepEqual(run([doneS("a")], [sess("a")]).close, [], "a finished one leaves its state");
+  assert.deepEqual(run([sess("a")], [exitedS("a")]).close, [], "an ended one");
+  assert.deepEqual(run([sess("a")], []).close, [], "a vanished one");
+  const three = [doneS("a"), doneS("b"), doneS("c")];
+  assert.deepEqual(run(three, [sess("a"), sess("b"), sess("c")]).close, [], "a batch");
+});
+
+test("close: only the session whose ask ended; another session's ask is untouched", () => {
+  const r = run([ask("a"), ask("b")], [sess("a"), ask("b")]);
+  assert.deepEqual(r.close, ["ab:a:block"]);
+});
+
+test("close: a session id with a colon (a nested shell) closes its own tag", () => {
+  assert.deepEqual(run([ask("sh:work-3")], [sess("sh:work-3")]).close, ["ab:sh:work-3:block"]);
+});
+
+test("close: the shared AWS sign-in and store causes are not 'ask' notifications and are not closed", () => {
+  const sso = (id) => sess(id, { activity: "waiting", need: "sso", attention: "block", aws_connections: [{ sso_expired: "prof-x" }] });
+  assert.deepEqual(run([sso("a")], [sess("a")]).close, []);
+  const store = (id) => sess(id, { activity: "waiting", need: "store_locked", attention: "block" });
+  assert.deepEqual(run([store("a")], [sess("a")]).close, []);
+});
+
+test("close: it happens with the tab focused, the class switched off and the master off", () => {
+  assert.deepEqual(run([ask("a")], [sess("a")], { focused: true }).close, ["ab:a:block"]);
+  assert.deepEqual(run([ask("a")], [sess("a")], { prefs: Object.assign({}, ON, { block: false, master: false }) }).close, ["ab:a:block"]);
+});
+
+test("close: a failed fetch closes nothing", () => {
+  const seed = m.notifyStep(null, [ask("a")], ctx());
+  assert.deepEqual(m.notifyStep(seed.next, null, ctx()).close, []);
+});
+
+test("close: a pty session's blip (ask -> idle -> ask within the re-arm window) keeps the note; a lasting end closes it once", () => {
+  const pty = (over) => sess("a", Object.assign({ activity_source: "pty" }, over));
+  const blocked = pty({ activity: "waiting", need: "ask", ask: "Bash(x)", attention: "block" });
+  let r = m.notifyStep(null, [blocked], ctx({ now: T0 }));
+  r = m.notifyStep(r.next, [pty({})], ctx({ now: T0 + 3000 }));
+  assert.deepEqual(r.close, [], "gone for one poll: might be a blip");
+  const back = m.notifyStep(r.next, [blocked], ctx({ now: T0 + 6000 }));
+  assert.deepEqual(back.close, []);
+  assert.deepEqual(back.notes, [], "a blip announces nothing");
+  // Never came back: closed once the window has run out, and only once.
+  let g = m.notifyStep(r.next, [pty({})], ctx({ now: T0 + 3000 + NEEDS_REARM_MS - 1 }));
+  assert.deepEqual(g.close, []);
+  g = m.notifyStep(g.next, [pty({})], ctx({ now: T0 + 3000 + NEEDS_REARM_MS }));
+  assert.deepEqual(g.close, ["ab:a:block"]);
+  g = m.notifyStep(g.next, [pty({})], ctx({ now: T0 + 3000 + NEEDS_REARM_MS + 3000 }));
+  assert.deepEqual(g.close, []);
+});
+
+test("close: work per poll stays proportional to the sessions (a 2000-session list steps fast)", () => {
+  const many = (n, make) => Array.from({ length: n }, (_, i) => make("s" + i));
+  const before = many(2000, ask), after = many(2000, (id) => sess(id));
+  const seed = m.notifyStep(null, before, ctx());
+  const t0 = process.hrtime.bigint();
+  const r = m.notifyStep(seed.next, after, ctx());
+  const ms = Number(process.hrtime.bigint() - t0) / 1e6;
+  assert.equal(r.close.length, 2000);
+  assert.ok(ms < 500, "took " + ms + " ms");
+});

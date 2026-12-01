@@ -80,7 +80,8 @@ func TestAGuardRefusedBoxThatStillCannotBeRemovedRefusesTheSpawn(t *testing.T) {
 
 // A box created before the workspace identity check existed (no LabelIdentity)
 // was never checked, so its guards are compared once: one whose guard changed
-// since is removed when idle, like any reused box that no longer matches.
+// since is removed when idle, like any reused box that no longer matches, and
+// the same spawn gets a fresh box whose guard is checked when it is created.
 func TestAnUncheckedOldBoxHasItsGuardsComparedOnce(t *testing.T) {
 	m, f, ws := guardFlipWorkspace(t)
 	writeFile(t, filepath.Join(ws, "CLAUDE.md"), "# rules\n")
@@ -95,12 +96,18 @@ func TestAnUncheckedOldBoxHasItsGuardsComparedOnce(t *testing.T) {
 	if err := os.Rename(tmp, filepath.Join(ws, "CLAUDE.md")); err != nil {
 		t.Fatal(err)
 	}
-	_, _, _, err = m.Wrap(context.Background(), ws, "s2", BoxKey{}, []string{"claude"}, nil, nil)
-	if !errors.Is(err, ErrWorkspaceMountChanged) || !strings.Contains(err.Error(), "replaced since the box started") {
-		t.Fatalf("err = %v, want the guard refused as replaced since the box started", err)
+	if _, _, _, err = m.Wrap(context.Background(), ws, "s2", BoxKey{}, []string{"claude"}, nil, nil); err != nil {
+		t.Fatalf("err = %v, want the old box replaced by a fresh one in the same spawn", err)
 	}
-	if f.stops() != 1 {
-		t.Fatalf("stops = %d, want the idle old box removed", f.stops())
+	if f.stops() != 1 || f.runs() != 2 {
+		t.Fatalf("stops=%d runs=%d, want the idle old box removed and one fresh box", f.stops(), f.runs())
+	}
+	guard := filepath.Join(ws, "CLAUDE.md")
+	f.mu.Lock()
+	got, ok := f.mountIDs[name][guard]
+	f.mu.Unlock()
+	if want := *hostIDPtr(t, guard); !ok || got != want {
+		t.Fatalf("the fresh box's guard shows %+v (recorded %v), want the file as it is now %+v", got, ok, want)
 	}
 }
 

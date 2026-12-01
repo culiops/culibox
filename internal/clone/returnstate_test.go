@@ -181,6 +181,7 @@ func TestForgetNotHome(t *testing.T) {
 	if err := WriteReturnState(dd, dir, in); err != nil {
 		t.Fatal(err)
 	}
+	before := time.Now()
 	if err := ForgetNotHome(dd, dir, "b"); err != nil {
 		t.Fatal(err)
 	}
@@ -191,8 +192,18 @@ func TestForgetNotHome(t *testing.T) {
 	if len(got.NotHome) != 2 || got.NotHome[0].Branch != "a" || got.NotHome[1].Branch != "c" {
 		t.Fatalf("entries %+v", got.NotHome)
 	}
-	if !got.At.Equal(at) || got.Base != in.Base || got.Error != "keep" || got.V != 1 {
-		t.Fatalf("Forget changed more than the entry: %+v", got)
+	// The time moves to now: a session's older return that still lists "b" must
+	// lose to this state, which no longer does.
+	if got.At.Before(before) || got.Base != in.Base || got.Error != "keep" || got.V != 1 {
+		t.Fatalf("Forget changed more than the entry and the time: %+v", got)
+	}
+	// A branch that is not listed changes nothing, the time included.
+	again := got.At
+	if err := ForgetNotHome(dd, dir, "zzz"); err != nil {
+		t.Fatal(err)
+	}
+	if got, _, _ := ReadReturnState(dd, dir); !got.At.Equal(again) || len(got.NotHome) != 2 {
+		t.Fatalf("an unlisted branch changed the state: %+v", got)
 	}
 	// No file for this clone: nil, and no file is made.
 	other := "/another/clone"

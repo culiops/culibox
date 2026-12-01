@@ -109,7 +109,7 @@ function page(over) {
   vm.createContext(ctx);
   new vm.Script(read("attention.js"), { filename: "attention.js" }).runInContext(ctx);
   new vm.Script(read("notifymodel.js"), { filename: "notifymodel.js" }).runInContext(ctx);
-  new vm.Script("let notifyPrev = null; const endedByMe = new Map(); const restartedByMe = new Set();\n" + lift("notifyOpen") + lift("notifyTransitions"), { filename: "app.js:notify" }).runInContext(ctx);
+  new vm.Script("let notifyPrev = null; const endedByMe = new Map(); const restartedByMe = new Set(); const notifyShown = new Map();\n" + lift("notifyOpen") + lift("notifyTransitions"), { filename: "app.js:notify" }).runInContext(ctx);
   return { ctx, made: f.made, calls, store };
 }
 const tick = (p, list) => { p.ctx.lastSessions = list; vm.runInContext("notifyTransitions()", p.ctx); };
@@ -247,4 +247,125 @@ test("app.js: a restart request that throws clears the mark; a null /api/session
   // R18: the poll counts as OK only after the Array check; a non-Array 200 is a failed poll (not signed out).
   assert.match(src, /if \(!Array\.isArray\(sessions\)\) \{ sysPollFailed\(null\); signalAttention\(\); return null; \}\n\s+sysPollOk\(\);\n\s+lastSessions = sessions;/);
   assert.doesNotMatch(src, /sessions \|\| \[\]/);
+});
+
+// ---- an ask notification is closed when the ask is over (#177, Mac run 2026-11-30) ----
+const doneS = (id) => sess(id, { activity: "waiting", need: "turn", summary: "x", attention: "done" });
+
+test("close: ask -> answered closes that session's notification", () => {
+  const p = page();
+  tick(p, [sess("a")]); tick(p, [ask("a")]);
+  assert.strictEqual(p.made.length, 1);
+  assert.strictEqual(p.made[0].closed, false);
+  tick(p, [ask("a")]);
+  assert.strictEqual(p.made[0].closed, false, "still asking: left alone");
+  tick(p, [sess("a")]);
+  assert.strictEqual(p.made[0].closed, true);
+});
+
+test("close: ask -> idle closes it, and a click-closed or dismissed one is not closed twice", () => {
+  const p = page();
+  tick(p, [sess("a")]); tick(p, [ask("a")]);
+  let closes = 0;
+  const first = p.made[0];
+  first.close = () => { closes++; first.closed = true; };
+  tick(p, [doneS("a")]);
+  assert.strictEqual(closes, 1);
+  assert.strictEqual(p.made.length, 2, "the idle turn still announces its own Done note");
+  assert.strictEqual(p.made[1].closed, false, "the Done note is never closed");
+  tick(p, [sess("a")]);
+  assert.strictEqual(closes, 1);
+
+  const q = page();
+  tick(q, [sess("a")]); tick(q, [ask("a")]);
+  q.made[0].onclose();
+  assert.doesNotThrow(() => tick(q, [sess("a")]));
+});
+
+test("close: finished and ended notifications are never closed, however the session moves on", () => {
+  const p = page();
+  tick(p, [sess("a"), sess("b")]);
+  tick(p, [doneS("a"), sess("b")]);
+  tick(p, [doneS("a"), sess("b", { exited: true, status: "exited" })]);
+  assert.deepStrictEqual(p.made.map((n) => n.options.tag), ["ab:a:done", "ab:b:end"]);
+  tick(p, [sess("a")]);
+  tick(p, []);
+  assert.deepStrictEqual(p.made.map((n) => n.options.tag), ["ab:a:done", "ab:b:end", "ab:a:end"], "a vanished one is announced as ended");
+  assert.ok(p.made.every((n) => n.closed === false));
+});
+
+test("close: another session's notification and the shared AWS one are untouched", () => {
+  const p = page();
+  tick(p, [sess("a"), sess("b"), sess("c")]);
+  tick(p, [ask("a"), ask("b"), sso("c")]);
+  assert.deepStrictEqual(p.made.map((n) => n.options.tag), ["ab:a:block", "ab:b:block", "ab:sso:prod-sso"]);
+  tick(p, [sess("a"), ask("b"), sso("c")]);
+  assert.deepStrictEqual(p.made.map((n) => n.closed), [true, false, false]);
+  tick(p, [sess("a"), sess("b"), sess("c")]);
+  assert.deepStrictEqual(p.made.map((n) => n.closed), [true, true, false], "the AWS note is not an ask note");
+});
+
+test("close: a new ask on the same tag after an old one closed is closed in its turn", () => {
+  const p = page();
+  tick(p, [sess("a")]); tick(p, [ask("a")]); tick(p, [sess("a")]);
+  tick(p, [ask("a")]);
+  assert.strictEqual(p.made.length, 2);
+  assert.strictEqual(p.made[1].closed, false);
+  tick(p, [sess("a")]);
+  assert.strictEqual(p.made[1].closed, true);
+});
+
+test("close: it works with the tab focused (the user answered in the page)", () => {
+  const p = page();
+  tick(p, [sess("a")]); tick(p, [ask("a")]);
+  p.ctx.document.hasFocus = () => true;
+  tick(p, [sess("a")]);
+  assert.strictEqual(p.made[0].closed, true);
+});
+
+test("close: no Notification at all, or a denied permission, is no error and shows nothing to close", () => {
+  const none = page({ Notification: undefined });
+  assert.doesNotThrow(() => { tick(none, [sess("a")]); tick(none, [ask("a")]); tick(none, [sess("a")]); });
+  assert.strictEqual(none.made.length, 0);
+  const denied = page();
+  denied.ctx.Notification.permission = "denied";
+  assert.doesNotThrow(() => { tick(denied, [sess("a")]); tick(denied, [ask("a")]); tick(denied, [sess("a")]); });
+  assert.strictEqual(denied.made.length, 0);
+  // Permission revoked after the note was made: closing the old object still works and is silent.
+  const p = page();
+  tick(p, [sess("a")]); tick(p, [ask("a")]);
+  p.ctx.Notification.permission = "denied";
+  tick(p, [sess("a")]);
+  assert.strictEqual(p.made[0].closed, true);
+});
+
+test("close: a notification whose close() throws does not break the poll", () => {
+  const p = page();
+  tick(p, [sess("a"), sess("b")]); tick(p, [ask("a"), ask("b")]);
+  p.made[0].close = () => { throw new Error("gone"); };
+  assert.doesNotThrow(() => tick(p, [sess("a"), sess("b")]));
+  assert.strictEqual(p.made[1].closed, true);
+});
+
+test("closeNotes and deliverNotes: only ask tags are kept or closed; a missing map or list is a no-op", () => {
+  const { N, made } = fakeNotification();
+  const shown = new Map();
+  const note = (tag) => ({ title: "t", body: "b", tag, sid: "a", options: { tag } });
+  assert.strictEqual(m.deliverNotes([note("ab:a:block"), note("ab:a:done"), note("ab:a:end"), note("ab:sso:p"), note("ab:store"), note("ab:done-batch")], N, () => {}, shown), 6);
+  assert.deepStrictEqual([...shown.keys()], ["ab:a:block"], "only the ask note is kept");
+  assert.strictEqual(m.closeNotes(shown, ["ab:a:done", "ab:a:end", "ab:sso:p", "ab:store", "ab:done-batch", "nope"]), 0);
+  assert.deepStrictEqual(made.map((o) => o.closed), [false, false, false, false, false, false]);
+  assert.strictEqual(m.closeNotes(shown, ["ab:a:block"]), 1);
+  assert.strictEqual(made[0].closed, true);
+  assert.strictEqual(shown.size, 0);
+  assert.strictEqual(m.closeNotes(null, ["ab:a:block"]), 0);
+  assert.strictEqual(m.closeNotes(shown, undefined), 0);
+  assert.strictEqual(m.deliverNotes([note("ab:a:block")], N, () => {}), 1, "the map is optional");
+});
+
+test("app.js wiring: notifyTransitions closes before it delivers and hands the map to deliverNotes", () => {
+  const fn = lift("notifyTransitions");
+  assert.match(fn, /closeNotes\(notifyShown, st\.close\)/);
+  assert.match(fn, /deliverNotes\(st\.notes, Notification, notifyOpen, notifyShown\)/);
+  assert.ok(fn.indexOf("closeNotes(") < fn.indexOf("typeof Notification"), "closing needs no permission check");
 });

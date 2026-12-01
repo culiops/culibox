@@ -10,6 +10,7 @@ const path = require("node:path");
 const vm = require("node:vm");
 const { toastFailText } = require("../static/toaststack.js");
 const nm = require("../static/notifymodel.js");
+const { notHomeNotFF, notHomeOverwriteAsk } = require("../static/workhome.js");
 const { withDeadline, actionTimeoutError, ACTION_TIMEOUT_MS, ACTION_SLOW_TIMEOUT_MS } = require("../static/deadline.js");
 
 const STATIC = path.join(__dirname, "..", "static");
@@ -149,6 +150,8 @@ function page(over) {
     closeTerminal: (id) => out.closed.push(id),
     actionFailText: (a, s) => a + " failed (" + s + ").",
     spawnRefusedUnavailable: () => false, refreshStore() {},
+    profiles: [], notHomeNotFF, notHomeOverwriteAsk,
+    askChoice: async (opts) => { out.asked = (out.asked || []).concat([opts]); return out.answer || "cancel"; },
   }, over));
   const src = [DEADLINE, fnSrc("api"), fnSrc("apiRun"), fnSrc("postSessionAction"), fnSrc("showActionTimeout"), fnSrc("actionSubject"),
     fnSrc("killSession"), fnSrc("restartSessionRun"), fnSrc("interruptSession"), fnSrc("bringHomeNow")].join("\n");
@@ -287,6 +290,47 @@ test("Interrupt and Bring work home: the same bound and the same sentence", asyn
   await b.clk.advance(ACTION_TIMEOUT_MS);
   await h;
   assert.deepStrictEqual(b.out.toasts, [["Could not bring work home from docs.", { error: true, detail: "The server did not answer within 60 s." }]]);
+});
+
+// Mac run 2026-11-30 (R2, UXB3): the menu item overwrote a box/feat-x the host had moved on, without a word. A not-ff
+// branch it knows about is now named first, and only the answer Overwrite sends it; nothing else is ever sent.
+test("Bring work home: a not-ff branch is named first; only Overwrite sends it, Keep brings the rest, Cancel sends nothing", async () => {
+  const sess = { id: "s1", agent: "p", clone_of: "/r", return: { trigger: "idle", at: "t", not_home: [{ branch: "feat-x", reason: "not-ff" }, { branch: "w", reason: "checked-out" }] } };
+  const accepted = () => {
+    const calls = [];
+    return { calls, fetch: async (url, opts) => { calls.push({ url, opts }); return { ok: true, status: 202, json: async () => ({ started: true }) }; } };
+  };
+  for (const [answer, wantBody] of [["confirm", '{"overwrite":["feat-x"]}'], ["alt", undefined]]) {
+    const f = accepted();
+    const { ctx, out } = page({ fetch: f.fetch });
+    out.answer = answer;
+    await ctx.bringHomeNow(sess);
+    assert.strictEqual(out.asked.length, 1, answer + ": asked once");
+    assert.strictEqual(out.asked[0].title, "Overwrite box/feat-x?");
+    assert.strictEqual(f.calls.length, 1, answer + ": one request");
+    assert.strictEqual(f.calls[0].url, "/api/sessions/s1/bring-home");
+    assert.strictEqual(f.calls[0].opts.method, "POST");
+    assert.strictEqual(f.calls[0].opts.body, wantBody, answer);
+    if (wantBody) assert.strictEqual(f.calls[0].opts.headers["Content-Type"], "application/json");
+    assert.deepStrictEqual(out.toasts, [["Bringing work home…", {}]]);
+  }
+  const f = accepted();
+  const c = page({ fetch: f.fetch });
+  c.out.answer = "cancel";
+  await c.ctx.bringHomeNow(sess);
+  assert.strictEqual(f.calls.length, 0, "Cancel: nothing is sent");
+  assert.deepStrictEqual(c.out.toasts, []);
+  // The profile's state knows it too (the profile page's press writes only that).
+  const p = page({ fetch: accepted().fetch, profiles: [{ name: "p", not_home: { branches: [{ branch: "fix-y", reason: "not-ff" }] } }] });
+  await p.ctx.bringHomeNow({ id: "s1", agent: "p", clone_of: "/r" });
+  assert.strictEqual(p.out.asked[0].title, "Overwrite box/fix-y?");
+  // Nothing known to be not-ff: no question, and no body (the server then only fast-forwards).
+  const n = accepted();
+  const q = page({ fetch: n.fetch });
+  await q.ctx.bringHomeNow({ id: "s1", agent: "p", clone_of: "/r", return: { trigger: "idle", at: "t", not_home: [{ branch: "w", reason: "checked-out" }] } });
+  assert.strictEqual(q.out.asked, undefined);
+  assert.strictEqual(n.calls.length, 1);
+  assert.strictEqual(n.calls[0].opts.body, undefined);
 });
 
 test("postSessionAction: a failure that is not a timeout keeps its old shape (status 0, no timeout flag)", async () => {

@@ -321,12 +321,14 @@ function drawerRootTree(sessionId, explicit) {
   // A cwd /api/fs/list refuses (outside $HOME) is never a root: the tree would
   // be replaced by one "forbidden" line, and the mobile Files screen shares it.
   // Such a session leaves the tree where it is, the same as syncFocusedTree.
+  // treeCwd: the record's cwd, or its resolved spelling when only that is a root.
+  const rec = s ? treeCwd(s.cwd, undefined, s.cwd_resolved) : "";
   if (explicit) {
-    const cwd = (live && live.root) || (s && s.cwd) || "";
+    const cwd = (live && live.root) || rec;
     if (cwd && rootableCwd(cwd)) { syncTreeToRoot(cwd).catch(() => {}); return; }
   }
   if (live) { syncTreeToRoot(live.root, live.key).catch(() => {}); return; }
-  if (s && s.cwd && rootableCwd(s.cwd)) { syncTreeToRoot(s.cwd).catch(() => {}); return; }
+  if (rec) { syncTreeToRoot(rec).catch(() => {}); return; }
   syncFocusedTree();
 }
 
@@ -412,6 +414,18 @@ function drawerLiveSids() {
 function drawerPinCheck() {
   if (!drawerState.pinned || drawerLiveSids().includes(drawerState.sessionId)) return;
   syncFocusedTree();
+}
+
+// drawerGoneCheck: the session list changed. A dock whose session the list no longer names (End session, or its kept
+// row expired) follows the focused pane's listed session, else closes, as a reload would show it; an unsaved edit holds
+// it open (drawerGoneStep, drawerfiles.js). Follow goes through syncFocusedTree for drawerPinCheck's reason. A listed
+// session, ended or not, keeps its dock, and a closed dock costs nothing per poll.
+function drawerGoneCheck() {
+  if (!drawerState.open || !drawerState.sessionId) return;
+  const term = cellTerminal(focusedCell);
+  const step = drawerGoneStep(drawerState, lastSessions, term ? term.id : null, typeof drawerHasUnsaved === "function" && drawerHasUnsaved());
+  if (step === "follow") syncFocusedTree();
+  else if (step === "close") closeDrawerFor(drawerState.sessionId);
 }
 
 // drawerFollowFocus: the dock's tree already follows the focused tab
@@ -2051,14 +2065,16 @@ async function sendAnswer(s, choice) {
   await refreshSessions();
 }
 
-// postSessionAction: POST /api/sessions/{id}/{action} with no body. Resolves to
+// postSessionAction: POST /api/sessions/{id}/{action}, with no body, or `body` as JSON
+// when one is given. Resolves to
 // the Response; never throws — a failed request resolves to {ok:false,status:0}.
 // It gives up after `ms` (deadline.js; #257): the result is then also {timedOut:true,
 // error}, which showActionTimeout words. The server still finishes what it was asked,
 // so a late success is what the next poll shows.
-async function postSessionAction(id, action, ms = ACTION_TIMEOUT_MS) {
+async function postSessionAction(id, action, ms = ACTION_TIMEOUT_MS, body) {
+  const init = body ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : { method: "POST" };
   try {
-    return await withDeadline(ms, (signal) => fetch("/api/sessions/" + encodeURIComponent(id) + "/" + action, { method: "POST", signal }));
+    return await withDeadline(ms, (signal) => fetch("/api/sessions/" + encodeURIComponent(id) + "/" + action, Object.assign({ signal }, init)));
   } catch (e) {
     const out = { ok: false, status: 0, json: async () => null };
     if (e && e.timedOut) { out.timedOut = true; out.error = e; }
@@ -2080,9 +2096,20 @@ function actionSubject(id) {
 }
 
 // bringHomeNow: "Bring work home now". The request only starts the return (202);
-// its result lands on the session's return state and noteReturns toasts it.
+// its result lands on the session's return state and noteReturns toasts it. A
+// box/<branch> the host has moved on (notHomeNotFF) is named first: Overwrite sends
+// those names, the only ones the server overwrites; Keep brings the rest home and
+// leaves them; Cancel sends nothing. A branch this does not know about stays not
+// home (the server only fast-forwards it), so it is asked about at the next press.
 async function bringHomeNow(s) {
-  const res = await postSessionAction(s.id, "bring-home");
+  const notFF = notHomeNotFF(s, profiles.find((p) => p.name === s.agent));
+  let overwrite = null;
+  if (notFF.length) {
+    const outcome = await askChoice(notHomeOverwriteAsk(notFF));
+    if (outcome === "cancel") return;
+    if (outcome === "confirm") overwrite = { overwrite: notFF };
+  }
+  const res = await postSessionAction(s.id, "bring-home", ACTION_TIMEOUT_MS, overwrite);
   if (res.timedOut) { showActionTimeout("bring work home from " + actionSubject(s.id), res); return; }
   if (!res.ok) {
     let msg = "";
@@ -4009,6 +4036,9 @@ let sessionsLoaded = false;
 const endedByMe = new Map();
 // restartedByMe: ids whose restart succeeded; their endedByMe mark ends once a poll sees them live.
 const restartedByMe = new Set();
+// notifyShown: the ask notifications this page made (tag -> Notification), so one can be closed when
+// its ask is answered or the session goes idle. Finished and ended notes are not kept here.
+const notifyShown = new Map();
 function notifyOpen(note) {
   try { window.focus(); } catch (_) {}
   if (note.sid) {
@@ -4028,9 +4058,13 @@ function notifyTransitions() {
   });
   notifyPrev = st.next;
   endedClearRestarted(endedByMe, restartedByMe, lastSessions);
+  // An ask that is over takes its notification down (Notification Centre keeps it otherwise). This
+  // needs no permission check: it only closes objects this page made. Focus and the switches do not
+  // matter here either: they decide what may be shown, not what may be removed.
+  closeNotes(notifyShown, st.close);
   if (!st.notes.length) return;
   if (typeof Notification === "undefined" || Notification.permission !== "granted") return;
-  deliverNotes(st.notes, Notification, notifyOpen);
+  deliverNotes(st.notes, Notification, notifyOpen, notifyShown);
 }
 
 // notifyPerm: what the browser says about notifications ("unsupported" when it has no Notification at all).
@@ -4171,6 +4205,7 @@ function notifyAlertsSection(row, cb, why) {
   const head = el("div", "alerts-head");
   head.appendChild(el("h2", "section-title", "Alerts"));
   head.appendChild(el("p", "notify-note t-sm muted", NOTIFY_ALWAYS_ON));
+  head.appendChild(el("p", "notify-browser t-sm muted", NOTIFY_SAFARI));
   sec.appendChild(head);
   const card = el("div", "card alerts-card");
   const rowN = el("div", "alerts-row", "", "alerts-row-n");
@@ -4366,6 +4401,8 @@ async function refreshSessionsRun() {
   if (drawerState.open) paintDrawerHead();
   // A pinned session that has ended is unpinned, and the dock and its tree follow focus again (dockFollow).
   drawerPinCheck();
+  // A dock whose session has left the list follows a listed session in focus, or closes (Mac run 2026-11-30).
+  drawerGoneCheck();
   // The focused session's account can only be known once the list is here.
   syncRateLimitsAccount();
   // A card's expanded state (and its cached full text) belongs to it needing
@@ -7203,7 +7240,7 @@ function emptyFirstEl(m) {
       step1.append(tok);
     }
   }
-  const step2 = step(2, "Put it in a box", "A container that sees only its workspace. Needs Docker" + dk.found + ".", null);
+  const step2 = step(2, "Put it in a box", "A container that sees only its workspace. Needs " + dk.tool + dk.found + ".", null);
   // Desktop only (the phone never shows this node; the guard keeps it so). Metadata has answered: the server's plain reason (a text
   // node), its next step as it comes (backticks and all) and the install link when there is one. Each only when non-empty.
   if (desktop && (dk.why || dk.next || dk.link)) {
@@ -7706,7 +7743,7 @@ function runSessionAction(action, s) {
       // The agent's live worktree when it entered one, as drawerRootTree does.
       const t = terminalTabFor(s.id);
       const live = t ? treeFollowTarget(t) : null;
-      const root = (live && live.root) || s.cwd;
+      const root = (live && live.root) || treeCwd(s.cwd, undefined, s.cwd_resolved);
       if (root && rootableCwd(root)) syncTreeToRoot(root).catch(() => {});
       setMobileScreen("files");
     },

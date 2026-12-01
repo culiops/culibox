@@ -24,6 +24,10 @@ var (
 	// passphrase-less keeper (the macOS Keychain) could not give up this
 	// store's key. It is never ErrLocked: there is no passphrase to type.
 	ErrKeeperUnavailable = errors.New("the store key could not be read from the macOS Keychain")
+	// ErrKeychainWrite is the macOS keeper's Save failing: the Keychain refused the
+	// new master key (a serve with no GUI session, a locked login keychain, a denied
+	// prompt). Only the darwin keeper returns it; callers match with errors.Is.
+	ErrKeychainWrite = errors.New("keychain write failed")
 )
 
 // UnavailableKind says which fix applies to an UnavailableError.

@@ -204,7 +204,7 @@ test("the profile row shows work that has not come home, and the menu dispatches
   const b = body(app, "renderProfileList");
   assert.ok(b.indexOf('"pnothome"') > 0);
   assert.match(body(app, "runSessionAction"), /bringhome: \(\) => bringHomeNow\(s\)/);
-  assert.match(body(app, "bringHomeNow"), /postSessionAction\(s\.id, "bring-home"\)/);
+  assert.match(body(app, "bringHomeNow"), /postSessionAction\(s\.id, "bring-home", ACTION_TIMEOUT_MS, overwrite\)/);
   const css = fs.readFileSync(path.join(STATIC, "app.css"), "utf8");
   assert.doesNotMatch(css, /\.pnothome[^{]*\{[^}]*display:\s*none/, "never hidden");
 });
