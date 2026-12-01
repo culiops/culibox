@@ -301,7 +301,7 @@ Settings › Workspace roots lists the folders the web UI's Files, git and searc
 Settings › Health (see [Features](FEATURES.md)) works the same on a Mac, with these differences.
 
 - The data folder's size includes the box VM's disk image under `vm/`. The image is a sparse file, so CuliBox counts the blocks it uses on your Mac, not the size it could grow to. That is the number `du` prints. `ls -l` prints the larger one.
-- The disk that holds the box VM's image is one of the disks checked for the low-disk banner.
+- The disk that holds the data folder, and so the box VM's image, is the one the low-disk banner watches.
 - Docker storage is read through the box VM's own socket, so the images, build cache, containers and volumes it lists are all CuliBox's. It is the same as running `docker system df` with the `--host` and `--config` that CuliBox uses. Your own Docker (Docker Desktop, another colima) is not in the numbers.
 - CuliBox never starts the VM to measure it. While the VM is stopped, the Docker part reads "unavailable: box VM stopped".
 
