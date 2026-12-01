@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -210,5 +211,64 @@ func TestBoxStepDeskAsWorkspaceIsSharedOnce(t *testing.T) {
 	ok := initBoxStep(newTestUI("", &out), config.Config{}, nil, "/data", "/h/culibox", []string{"/h/culibox"}, d)
 	if !ok || strings.Count(calls(f), "share /h/culibox") != 1 {
 		t.Fatalf("ok=%v calls=%v", ok, f.calls)
+	}
+}
+
+// The project is already in the VM and only Desk is new: the restart prompt and
+// the stop line name Desk, not the project the VM already has. The share state
+// is per folder.
+func TestBoxStepNamesOnlyDeskWhenTheProjectIsApplied(t *testing.T) {
+	for _, c := range []struct {
+		name, in string
+		ok       bool
+		want     []string
+	}{
+		{"declined", "\nn\n", false, []string{
+			"the box VM does not have /h/culibox yet; taking it needs a restart",
+			"the box VM does not have /h/culibox yet; run `culibox box share apply`, then culibox init again"}},
+		{"applied", "\n\n", true, []string{"the box VM does not have /h/culibox yet; taking it needs a restart"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := &boxFake{vmUp: true, ready: true, covered: "/w/proj"}
+			d := (&fakeInit{}).deps("darwin")
+			f.apply(&d)
+			deskApplied := false
+			d.shareState = func(_ config.Config, _ []string, _, path string) (string, error) {
+				if path == "/h/culibox" && !deskApplied {
+					return "pending", nil
+				}
+				return "applied", nil
+			}
+			apply := d.shareApply
+			d.shareApply = func(cfg config.Config, files []string, dataDir string, force bool, w io.Writer) int {
+				rc := apply(cfg, files, dataDir, force, w)
+				deskApplied = rc == 0
+				return rc
+			}
+			var out bytes.Buffer
+			ok := initBoxStep(newTestUI(c.in, &out), config.Config{}, nil, "/data", "/w/proj", []string{"/h/culibox"}, d)
+			if ok != c.ok {
+				t.Fatalf("ok=%v calls=%v out=%s", ok, f.calls, out.String())
+			}
+			for _, w := range c.want {
+				if !strings.Contains(out.String(), w) {
+					t.Errorf("output lacks %q:\n%s", w, out.String())
+				}
+			}
+			if strings.Contains(out.String(), "does not have /w/proj") {
+				t.Errorf("the project the VM already has is named as missing:\n%s", out.String())
+			}
+		})
+	}
+}
+
+func TestFolderList(t *testing.T) {
+	for _, c := range []struct {
+		in   []string
+		want string
+	}{{nil, ""}, {[]string{"a"}, "a"}, {[]string{"a", "b"}, "a and b"}, {[]string{"a", "b", "c"}, "a, b and c"}} {
+		if got := folderList(c.in); got != c.want {
+			t.Errorf("folderList(%v) = %q, want %q", c.in, got, c.want)
+		}
 	}
 }

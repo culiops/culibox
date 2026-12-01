@@ -207,8 +207,8 @@ func TestMainCallsWireDesk(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(b), "wireDesk(dk, mgr, version, commit)") {
-		t.Fatal("main.go does not call wireDesk(dk, mgr, version, commit)")
+	if !strings.Contains(string(b), "wireDesk(dk, mgr, version, buildCommit())") {
+		t.Fatal("main.go does not call wireDesk(dk, mgr, version, buildCommit())")
 	}
 }
 
