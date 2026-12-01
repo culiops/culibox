@@ -304,6 +304,11 @@ Settings › Health (see [Features](FEATURES.md)) works the same on a Mac, with 
 - The disk that holds the data folder, and so the box VM's image, is the one the low-disk banner watches.
 - Docker storage is read through the box VM's own socket, so the images, build cache, containers and volumes it lists are all CuliBox's. It is the same as running `docker system df` with the `--host` and `--config` that CuliBox uses. Your own Docker (Docker Desktop, another colima) is not in the numbers.
 - CuliBox never starts the VM to measure it. While the VM is stopped, the Docker part reads "unavailable: box VM stopped".
+- The CuliBox card reads the process table with one `/bin/ps` per sample. It asks for each process's pid, memory, CPU time and state, and the kernel's process table gives the rest. It never reads a process's arguments or environment. The server's open files are counted from `/dev/fd`. Samples are taken only while Settings › Health is open.
+- A process that `ps` reports in uninterruptible wait (state `U`) shows as "waiting (D)", the same word as on Linux. On a Mac this can happen to host processes too.
+- Memory is resident memory added up over the processes, as in Activity Monitor's Memory column, so a shared page counts once for each process. CPU is a share of the whole Mac: 100 % means every core is busy. Activity Monitor shows a percent of one core, so its CPU number can be higher.
+- The "colima" kind counts the colima, limactl and ssh processes that keep the box VM running.
+- Free space on APFS leaves out purgeable space, which macOS gives back when it needs it. CuliBox can therefore call a disk "low" earlier than Finder does.
 
 ### Every box
 
