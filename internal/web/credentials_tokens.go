@@ -363,7 +363,7 @@ func (s *Server) handleStoreValue(w http.ResponseWriter, r *http.Request) {
 
 // keychainRefusedLine is the line for a store init the macOS Keychain refused (secretstore.ErrKeychainWrite): a serve with no GUI
 // session cannot write it, one started from the logged-in session (or the LaunchAgent) can.
-const keychainRefusedLine = "The macOS Keychain refused to save the store key, so the store was not created. A CuliBox started from the logged-in Mac session (Terminal there, or the LaunchAgent) can write it: restart it that way and try again."
+const keychainRefusedLine = "The macOS Keychain refused to save the store key, so the store was not created. A CuliBox started from Terminal on the Mac's own logged-in desktop, or by its LaunchAgent, can write it: restart it that way and try again."
 
 // handleStoreInit is POST /api/store/init {"passphrase"?}: create the encrypted
 // store from the web. Once a store exists the launcher's SeccompGate refuses

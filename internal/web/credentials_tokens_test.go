@@ -715,7 +715,7 @@ func TestStoreInitKeychainRefusedSaysSo(t *testing.T) {
 	a := initStoreRoutes(t, secretstore.Status{Platform: "darwin"})
 	a.store.initErr = fmt.Errorf("save master key: %w", secretstore.ErrKeychainWrite)
 	code, m, raw := a.call("POST", "/api/store/init", ``)
-	want := "The macOS Keychain refused to save the store key, so the store was not created. A CuliBox started from the logged-in Mac session (Terminal there, or the LaunchAgent) can write it: restart it that way and try again."
+	want := "The macOS Keychain refused to save the store key, so the store was not created. A CuliBox started from Terminal on the Mac's own logged-in desktop, or by its LaunchAgent, can write it: restart it that way and try again."
 	if code != 500 || m["error"] != want || m["code"] != "keychain_write" {
 		t.Fatalf("%d %s", code, raw)
 	}
