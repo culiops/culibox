@@ -260,13 +260,14 @@ If `config.json` sets `profiles_path`, `abduco_socket_dir` or `analytics.db_path
 
 ### The steps
 
-Apply the rules above to every `culibox` command below. The shell commands are written for `sh`, `bash` and `zsh`. Paste them without adding comments: `zsh` as a Mac sets it up does not treat a trailing `#` as a comment, so a pasted note can run as part of the command. Every command that deletes or changes something names its variable as `"${R:?}"` (or `ROOT`, `XDG`), which stops that one command when the variable is unset or empty; this works in `sh`, `bash` and `zsh` (measured: in a script they stop the shell). When one fails in a pasted block, `zsh` with bracketed paste, which macOS Terminal and iTerm2 turn on by default, skips the rest of the pasted block, and `bash` skips only that line: fix the variable and paste the block again.
+Apply the rules above to every `culibox` command below. The shell commands are written for `sh`, `bash` and `zsh`. Paste them without adding comments: `zsh` as a Mac sets it up does not treat a trailing `#` as a comment, so a pasted note can run as part of the command. Every command that deletes or changes something names its variable as `"${R:?}"` (or `ROOT`, `RP`, `ROOTP`, `U`, `XDG`), which stops that one command when the variable is unset or empty; this works in `sh`, `bash` and `zsh` (measured: in a script they stop the shell). When one fails in a pasted block, `zsh` with bracketed paste, which macOS Terminal and iTerm2 turn on by default, skips the rest of the pasted block, and `bash` skips only that line: fix the variable and paste the block again.
 
 Set `R` (the data folder) and `ROOT` (the data root) once, from the rules above:
 
-- **Default instance:** first run `unset CULIBOX_HOME AGENT_BOX_HOME` in the shell you use for these steps, so that no `culibox` command acts on an instance you keep. `ROOT` is `$HOME/.local/share/culibox`; only when that folder does not exist or is an empty real folder, and `$HOME/.local/share/agent-box` is a real folder or a link to some other folder (a link to `culibox` is the one a move leaves, and does not count), use the latter. `R` is the same folder unless `config.json` sets `data_dir`, and then it is that folder. The `data dir` row of `culibox doctor` (run with the variables unset) prints `R`; with no `data_dir`, trust it over this rule if they differ. The row is missing when the config fails to load.
+- **Default instance:** first run `unset CULIBOX_HOME AGENT_BOX_HOME` in the shell you use for these steps, so that no `culibox` command acts on an instance you keep. `ROOT` is `$HOME/.local/share/agent-box` when that path exists and `$HOME/.local/share/culibox` does not exist, is an empty real folder, or is the same folder as `agent-box` under another name (for example a link to it). The one exception is the link a move leaves: when `agent-box` is a link to the real folder `culibox`, `ROOT` is `culibox`. In every other case `ROOT` is `$HOME/.local/share/culibox`. `R` is the same folder unless `config.json` sets `data_dir`, and then it is that folder. The `data dir` row of `culibox doctor` (run with the variables unset) prints `R`; with no `data_dir`, trust it over this rule if they differ. The row is missing when the config fails to load.
 - **Env root:** `ROOT` is your `CULIBOX_HOME` (or `AGENT_BOX_HOME`) folder. `R` is the same unless `config.json` sets `data_dir`. Skip the link and `~/.config` commands in step 6.
 - **`-config FILE`:** `R` is the `data_dir` in the file, and `ROOT` is the same folder (`ROOT="$R"`), because the data root is not part of this instance. Skip the link and `~/.config` commands in step 6 and delete the config file yourself.
+- **`-config FILE` with no `data_dir`:** this is not an instance of its own. Its state is in the default (or env) instance's data root, shared with that instance, so the steps below would delete that instance's data too. Remove only its service (step 3, with `-config FILE`, if the service runs it) and the file (`rm -f -- FILE`), and stop there. To delete the data as well, remove the instance whose data root it uses, by the rules above.
 
 For example, the default instance with no `data_dir`:
 
@@ -291,10 +292,15 @@ It stops the service and removes the unit (only a unit CuliBox wrote). If you st
     pgrep -u "$(id -u)" -x culibox
     pgrep -u "$(id -u)" -x abduco
 
-Both should print nothing for your instance. A `culibox` line is a CuliBox still running (check that it is not one you keep, then stop it). An `abduco` line is a session still alive (go back to step 2); another instance's sessions and another program of yours called `abduco` also show up. If the `culibox` binary is already gone, do what `uninstall` does by hand, again only for your instance's service:
+Both should print nothing for your instance. A `culibox` line is a CuliBox still running (check that it is not one you keep, then stop it). An `abduco` line is a session still alive (go back to step 2); another instance's sessions and another program of yours called `abduco` also show up. If the `culibox` binary is already gone, do what `uninstall` does by hand, again only for your instance's service. The unit file is under your systemd user manager's `XDG_CONFIG_HOME` when it has one, which can differ from your shell's, so ask systemd where it is, and check that the path printed ends in `systemd/user/culibox-serve.service`:
+
+    U="$(systemctl --user show -p FragmentPath --value culibox-serve.service)"
+    ls -l -- "${U:?}"
+
+If `U` comes out empty (systemd never loaded the unit, or your user manager cannot be reached), the file is `culibox-serve.service` in `~/.config/systemd/user/` or in `$XDG_CONFIG_HOME/systemd/user/`: set `U` to its full path. Then:
 
     systemctl --user disable --now culibox-serve.service
-    rm ~/.config/systemd/user/culibox-serve.service
+    rm -- "${U:?}"
     systemctl --user daemon-reload
 
 Lingering (`loginctl enable-linger`) is a setting you made yourself; CuliBox never turns it on. If nothing else needs lingering, turn it off with `loginctl disable-linger $USER`. CuliBox is stopped now, so this is the moment to copy what you want to keep (see above).
@@ -329,16 +335,25 @@ Remove one line at a time, naming it as `repository:tag`, and only a line whose 
 
     culibox store lock
 
-**6. Delete the data folder, the data root, the link and the config.** With no `data_dir`, `R` and `ROOT` are the same folder and the second command does nothing.
+**6. Delete the data folder, the data root, the link and the config.** `R` or `ROOT` can be a link: a legacy `~/.local/share/agent-box` that leads to another folder, or a `CULIBOX_HOME`, `AGENT_BOX_HOME` or `data_dir` that is a link. CuliBox uses such a link as spelled, and `rm -rf` on a link removes only the link, leaving the store, the account tokens, `backups/` and `audit.db` behind. So first find the real folders, in two new variables (`R` and `ROOT` stay as they are):
 
-    rm -rf -- "${R:?}"
-    rm -rf -- "${ROOT:?}"
+    RP="$(cd -P -- "${R:?}" >/dev/null && pwd -P)"
+    ROOTP="$(cd -P -- "${ROOT:?}" >/dev/null && pwd -P)"
+    printf 'R     %s\nRP    %s\nROOT  %s\nROOTP %s\n' "${R:?}" "${RP:?}" "${ROOT:?}" "${ROOTP:?}"
 
-If `rm` stops with permission errors (a box's Go module cache is read-only), run `chmod -R u+w -- "${R:?}"` (and the same for `"${ROOT:?}"`) and the `rm` again.
+`RP` and `ROOTP` are the folders the commands below delete. When `R` is a link, `RP` is the folder it leads to; otherwise it is `R` under its real name. Check that both are this instance's data, never your home folder or a folder you keep. Then delete each real folder, and after it the link, if there is one. With no `data_dir`, `R` and `ROOT` are the same folder and the last two commands do nothing:
 
-Only for the **default instance**, the link a move left and the `~/.config` config. The link goes with `rm` alone, no `-r` and no trailing slash. Use an absolute `XDG_CONFIG_HOME` as CuliBox does, and `$HOME/.config` otherwise:
+    rm -rf -- "${RP:?}"
+    [ -L "${R:?}" ] && rm -- "${R:?}"
+    rm -rf -- "${ROOTP:?}"
+    [ -L "${ROOT:?}" ] && rm -- "${ROOT:?}"
+
+If `rm` stops with permission errors (a box's Go module cache is read-only), run `chmod -R u+w -- "${RP:?}"` (and the same for `"${ROOTP:?}"`) and the `rm` again.
+
+Only for the **default instance**, the links a move or an older setup left and the `~/.config` config. A link goes with `rm` alone, no `-r` and no trailing slash. The second line removes `~/.local/share/culibox` only when it is a link that now leads nowhere (it led to the folder you just deleted); left behind, it would make `culibox init` fail. Use an absolute `XDG_CONFIG_HOME` as CuliBox does, and `$HOME/.config` otherwise:
 
     [ -L "$HOME/.local/share/agent-box" ] && rm -- "$HOME/.local/share/agent-box"
+    [ -L "$HOME/.local/share/culibox" ] && [ ! -e "$HOME/.local/share/culibox" ] && rm -- "$HOME/.local/share/culibox"
     case "$XDG_CONFIG_HOME" in /*) XDG="$XDG_CONFIG_HOME" ;; *) XDG="$HOME/.config" ;; esac
     rm -f -- "${XDG:?}/culibox/config.json" "${XDG:?}/agent-box/config.json"
     rmdir "${XDG:?}/culibox" "${XDG:?}/agent-box" 2>/dev/null
