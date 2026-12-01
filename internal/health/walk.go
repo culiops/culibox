@@ -2,6 +2,7 @@ package health
 
 import (
 	"context"
+	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -54,6 +55,9 @@ func walkTree(ctx context.Context, root string, seen map[[2]uint64]bool,
 			rel = "."
 		}
 		if werr != nil {
+			if errors.Is(werr, fs.ErrNotExist) {
+				return nil // deleted while the walk ran: gone, not unreadable
+			}
 			// A directory that could not be listed (its own size was
 			// already added when it was first visited), or an entry that
 			// could not be read.
@@ -62,6 +66,14 @@ func walkTree(ctx context.Context, root string, seen map[[2]uint64]bool,
 		}
 		fi, lerr := os.Lstat(path)
 		if lerr != nil {
+			if errors.Is(lerr, fs.ErrNotExist) {
+				// Deleted between the listing and the Lstat (the folder is
+				// live: temp files, lock files, rotated logs).
+				if d.IsDir() {
+					return fs.SkipDir
+				}
+				return nil
+			}
 			skip(rel, skipUnreadable)
 			if d.IsDir() {
 				return fs.SkipDir

@@ -372,3 +372,47 @@ func TestMeasureClonesMissingDirNotUnreadable(t *testing.T) {
 		t.Fatalf("a removed clone folder counted unreadable: %+v", c)
 	}
 }
+
+func TestWalkVanishedEntryNotUnreadable(t *testing.T) {
+	root := t.TempDir()
+	writeFile(t, filepath.Join(root, "a"), 4096)
+	writeFile(t, filepath.Join(root, "b"), 4096)
+	writeFile(t, filepath.Join(root, "c", "f"), 4096)
+	var skips []string
+	err := walkTree(context.Background(), root, map[[2]uint64]bool{},
+		func(rel string, isDir bool, blocks int64) {
+			// The root listing is already read: "b" and "c" vanish before
+			// the walk reaches them.
+			if rel == "a" {
+				os.Remove(filepath.Join(root, "b"))
+				os.RemoveAll(filepath.Join(root, "c"))
+			}
+		},
+		func(rel string, kind skipKind) { skips = append(skips, rel) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(skips) != 0 {
+		t.Fatalf("vanished entries reported as skipped: %v", skips)
+	}
+}
+
+func TestWalkDirVanishedBeforeListingNotUnreadable(t *testing.T) {
+	root := t.TempDir()
+	writeFile(t, filepath.Join(root, "d", "f"), 4096)
+	var skips []string
+	err := walkTree(context.Background(), root, map[[2]uint64]bool{},
+		func(rel string, isDir bool, blocks int64) {
+			// "d" is added, then removed before WalkDir lists it.
+			if rel == "d" {
+				os.RemoveAll(filepath.Join(root, "d"))
+			}
+		},
+		func(rel string, kind skipKind) { skips = append(skips, rel) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(skips) != 0 {
+		t.Fatalf("vanished directory reported as skipped: %v", skips)
+	}
+}
