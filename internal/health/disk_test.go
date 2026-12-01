@@ -165,9 +165,10 @@ func TestDiskCheckerVMDiskAppended(t *testing.T) {
 
 func TestBannerIgnoresStaleVM(t *testing.T) {
 	f := &fakeStat{dev: map[string]uint64{"/data": 1}}
+	clk := &fakeClock{t: time.Unix(1000, 0)}
 	vm := Disk{Roles: []string{RoleVMDisk}, TotalBytes: 60 * gib, FreeBytes: gib / 2, Level: DiskCritical}
 	vmOK := false
-	c := newTestChecker(f, &fakeClock{t: time.Unix(1000, 0)}, func(o *DiskOptions) {
+	c := newTestChecker(f, clk, func(o *DiskOptions) {
 		o.CloneDirs, o.DockerRoot = nil, nil
 		o.VMDisk = func() (Disk, bool) { return vm, vmOK }
 	})
@@ -175,9 +176,7 @@ func TestBannerIgnoresStaleVM(t *testing.T) {
 		t.Errorf("healthy data disk and stale VM: banner %+v", d)
 	}
 	vmOK = true
-	c.mu.Lock()
-	c.at = time.Time{} // force a re-check
-	c.mu.Unlock()
+	clk.t = clk.t.Add(31 * time.Second) // past the cache
 	if d, ok := c.Banner(); !ok || d.Level != DiskCritical || d.Roles[0] != RoleVMDisk {
 		t.Errorf("fresh critical VM disk: banner %+v %v", d, ok)
 	}
@@ -200,5 +199,55 @@ func TestStatDiskNearestAncestor(t *testing.T) {
 	f2, t2, d2, err := StatDisk(dir)
 	if err != nil || dev != d2 || total != t2 || total <= 0 || free < 0 || f2 < 0 {
 		t.Errorf("ancestor %d/%d dev %d vs dir %d/%d dev %d err %v", free, total, dev, f2, t2, d2, err)
+	}
+}
+
+func TestDiskCheckerZeroSizeIsUnavailable(t *testing.T) {
+	c := NewDiskChecker(DiskOptions{DataDir: "/data", Now: (&fakeClock{t: time.Unix(1000, 0)}).now,
+		Stat: func(string) (int64, int64, uint64, error) { return 0, 0, 1, nil }})
+	r := c.Check()
+	if len(r.Disks) != 1 || r.Disks[0].Level != "" || r.Disks[0].Unavailable != "could not read free space" ||
+		r.Disks[0].TotalBytes != 0 {
+		t.Errorf("zero-size row = %+v", r.Disks)
+	}
+	if d, ok := c.Banner(); ok {
+		t.Errorf("zero-size filesystem raised a banner: %+v", d)
+	}
+}
+
+func TestDiskCheckerReturnsCopies(t *testing.T) {
+	f := &fakeStat{dev: map[string]uint64{"/data": 1, "/docker": 1, "/clones": 2}}
+	c := newTestChecker(f, &fakeClock{t: time.Unix(1000, 0)}, nil)
+	r := c.Check()
+	r.Disks[0].Roles[0] = "mutated"
+	r.Disks[0].Level = "mutated"
+	r.Disks = r.Disks[:1]
+	r2 := c.Check()
+	if len(r2.Disks) != 2 || r2.Disks[0].Roles[0] != RoleData || r2.Disks[0].Level != DiskOK {
+		t.Errorf("cache mutated through Check: %+v", r2.Disks)
+	}
+	low := NewDiskChecker(DiskOptions{DataDir: "/data", Now: (&fakeClock{t: time.Unix(1000, 0)}).now,
+		Stat: func(string) (int64, int64, uint64, error) { return 8 * gib, 96 * gib, 1, nil }})
+	b, _ := low.Banner()
+	b.Roles[0] = "mutated"
+	if b2, _ := low.Banner(); b2.Roles[0] != RoleData {
+		t.Errorf("cache mutated through Banner: %+v", b2)
+	}
+}
+
+func TestBannerRanksWorstOfDataAndVM(t *testing.T) {
+	for _, c := range []struct{ data, vm, want string }{
+		{DiskLow, DiskCritical, DiskCritical},
+		{DiskCritical, DiskLow, DiskCritical},
+	} {
+		free := map[string]int64{DiskLow: 8 * gib, DiskCritical: gib / 2}[c.data]
+		vm := Disk{Roles: []string{RoleVMDisk}, TotalBytes: 96 * gib, Level: c.vm}
+		ck := NewDiskChecker(DiskOptions{DataDir: "/data", Now: (&fakeClock{t: time.Unix(1000, 0)}).now,
+			Stat:   func(string) (int64, int64, uint64, error) { return free, 96 * gib, 1, nil },
+			VMDisk: func() (Disk, bool) { return vm, true }})
+		d, ok := ck.Banner()
+		if !ok || d.Level != c.want {
+			t.Errorf("data %s + vm %s: banner %+v %v, want %s", c.data, c.vm, d, ok, c.want)
+		}
 	}
 }

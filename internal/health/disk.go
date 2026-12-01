@@ -1,6 +1,7 @@
 package health
 
 import (
+	"errors"
 	"fmt"
 	"math"
 	"os"
@@ -112,7 +113,18 @@ func NewDiskChecker(o DiskOptions) *DiskChecker {
 func (c *DiskChecker) Check() DiskReport {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.checkLocked()
+	return copyReport(c.checkLocked())
+}
+
+// copyReport deep-copies the slices so a caller cannot mutate the cache.
+func copyReport(r DiskReport) DiskReport {
+	disks := make([]Disk, len(r.Disks))
+	for i, d := range r.Disks {
+		d.Roles = append([]string{}, d.Roles...)
+		disks[i] = d
+	}
+	r.Disks = disks
+	return r
 }
 
 func (c *DiskChecker) checkLocked() DiskReport {
@@ -161,6 +173,9 @@ func (c *DiskChecker) checkLocked() DiskReport {
 		if !seen {
 			r.free, r.total, r.dev, r.err = c.o.Stat(t.path)
 			read[t.path] = r
+		}
+		if r.err == nil && r.total <= 0 {
+			r.err = errors.New("filesystem reports no size") // never Classify(0, 0)
 		}
 		if r.err != nil {
 			if _, ok := unavail[t.role]; ok {
@@ -220,6 +235,7 @@ func (c *DiskChecker) Banner() (Disk, bool) {
 			worst = d
 		}
 	}
+	worst.Roles = append([]string{}, worst.Roles...)
 	return worst, rank(worst.Level) > 0
 }
 
