@@ -100,6 +100,9 @@ func TestSnapshotStringFieldsAllowlisted(t *testing.T) {
 		"Host.Method":               "fixed enum (proc | sysctl+ps (approximate))",
 		"Host.Unavailable":          "fixed reason text",
 		"VM.Unavailable":            "fixed reason text",
+		"SessionUsage.ID":           "session id",
+		"SessionUsage.Box":          "box hash name ab-box-<hex>, validated",
+		"SessionUsage.Unavailable":  "fixed reason text",
 	}
 	banned := []string{"Path", "Dir", "File", "Args", "Cmd", "Env", "Title",
 		"Workspace", "Repo", "Profile", "Account", "Comm"}

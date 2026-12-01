@@ -46,12 +46,13 @@ func countFDs() (int, error) {
 }
 
 // serverAndChildren builds the server and children facts from one process
-// table. prevProcs/prevAt are the previous sample (nil on the first, so CPU
-// stays absent). sessions maps session id to its abduco server pid. The
+// table, indexed once (idx). pct is each process's CPU rate since the
+// previous sample (CPUPercents; nil on the first, so CPU stays absent).
+// sessions maps session id to its abduco server pid. The
 // children are the server's descendants (minus the server) joined with each
 // session's server tree, each pid once; All adds the server itself. cores is
 // the host's core count, the basis of the CPU percent.
-func serverAndChildren(procs, prevProcs []procinfo.Proc, prevAt, at time.Time, self int,
+func serverAndChildren(idx *procIndex, pct map[int]float64, at time.Time, self int,
 	sessions map[string]int, start time.Time, version string, cores int) (Server, Children) {
 	srv := Server{
 		At:         at,
@@ -67,13 +68,12 @@ func serverAndChildren(procs, prevProcs []procinfo.Proc, prevAt, at time.Time, s
 		why = append(why, "open files not counted")
 	}
 
-	own := Descendants(procs, self)
+	own := idx.descendants(self)
 	if len(own) == 0 {
 		srv.Unavailable = strings.Join(append(why, "server not in the process table"), "; ")
 		ch.Unavailable = "process table not available"
 		return srv, ch
 	}
-	pct := CPUPercents(prevProcs, procs, prevAt, at)
 	if cores < 1 {
 		cores = 1
 	}
@@ -102,7 +102,7 @@ func serverAndChildren(procs, prevProcs []procinfo.Proc, prevAt, at time.Time, s
 	}
 	add(own)
 	for _, pid := range sessions {
-		add(Descendants(procs, pid))
+		add(idx.descendants(pid))
 	}
 	ch.ByKind = countKinds(kids, runtime.GOOS)
 	ch.All = sumUsage(append([]procinfo.Proc{me}, kids...), pct, cores)

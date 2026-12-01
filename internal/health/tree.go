@@ -1,36 +1,59 @@
 package health
 
 import (
+	"slices"
 	"time"
 
 	"github.com/culiops/culibox/internal/procinfo"
 )
 
-// Descendants returns root and every process below it, root first. A root
-// that is not in procs yields nothing. Each pid appears once, so a ppid loop
-// ends.
-func Descendants(procs []procinfo.Proc, root int) []procinfo.Proc {
-	byPID := make(map[int]procinfo.Proc, len(procs))
-	kids := make(map[int][]int, len(procs))
+// procIndex is one process table indexed by pid and by parent. It is built
+// once per sample and shared by every tree walked in it (the server's and
+// each session's), so a sample costs one pass over the table, not one per
+// session.
+type procIndex struct {
+	byPID map[int]procinfo.Proc
+	kids  map[int][]int // children by parent pid, in ascending pid order
+}
+
+func newProcIndex(procs []procinfo.Proc) *procIndex {
+	x := &procIndex{byPID: make(map[int]procinfo.Proc, len(procs)), kids: make(map[int][]int, len(procs))}
 	for _, p := range procs {
-		byPID[p.PID] = p
-		kids[p.PPID] = append(kids[p.PPID], p.PID)
+		x.byPID[p.PID] = p
+		x.kids[p.PPID] = append(x.kids[p.PPID], p.PID)
 	}
-	top, ok := byPID[root]
+	for _, k := range x.kids {
+		slices.Sort(k)
+	}
+	return x
+}
+
+// descendants returns root and every process below it, root first (breadth
+// first). A root that is not in the table yields nothing. Each pid appears
+// once, so a ppid loop ends.
+func (x *procIndex) descendants(root int) []procinfo.Proc {
+	top, ok := x.byPID[root]
 	if !ok {
 		return nil
 	}
 	out := []procinfo.Proc{top}
 	seen := map[int]bool{root: true}
 	for i := 0; i < len(out); i++ {
-		for _, c := range kids[out[i].PID] {
+		for _, c := range x.kids[out[i].PID] {
 			if !seen[c] {
 				seen[c] = true
-				out = append(out, byPID[c])
+				out = append(out, x.byPID[c])
 			}
 		}
 	}
 	return out
+}
+
+// Descendants returns root and every process below it, root first. A root
+// that is not in procs yields nothing. Each pid appears once, so a ppid loop
+// ends.
+func Descendants(procs []procinfo.Proc, root int) []procinfo.Proc {
+	return newProcIndex(procs).descendants(root)
 }
 
 // Kinds a process is counted under (fixed enum; no process name leaves here).

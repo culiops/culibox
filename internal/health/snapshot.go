@@ -48,6 +48,8 @@ type Snapshot struct {
 	Boxes     []Box     `json:"boxes,omitempty"`
 	VM        *VM       `json:"vm,omitempty"`
 	Host      *Host     `json:"host,omitempty"`
+	// Sessions are the live sessions' numbers, keyed by session id.
+	Sessions []SessionUsage `json:"sessions,omitempty"`
 }
 
 // VM is the box VM's memory and docker-root disk, from inside it (macOS only).
