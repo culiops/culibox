@@ -685,6 +685,82 @@ func listHas(l []vmshares.Share, path string) bool {
 	return false
 }
 
+// #383: AddCopyParent lists the folder private copies go in read & write, once,
+// and takes in a copy listed on its own. It never takes in a read-only entry (an
+// original, a context path or a memory folder kept there): the read & write
+// share around it would let the box VM write it. Nothing is written then.
+func TestAddCopyParentListsItReadWriteButNeverWidensAReadOnlyEntry(t *testing.T) {
+	f := newSvcFixture(t)
+	f.ctl.notSetUp = true
+	parent := filepath.Join(f.home, "box-clones")
+	s := f.svc(t)
+	covered, err := s.AddCopyParent(parent)
+	if err != nil || covered != "" || !listHas(s.Listed(), parent) {
+		t.Fatalf("first add: covered=%q err=%v list=%+v", covered, err, s.Listed())
+	}
+	stamp := statShares(f.dir)
+	if covered, err = s.AddCopyParent(parent); err != nil || covered == "" || statShares(f.dir) != stamp {
+		t.Fatalf("second add must find it listed and write nothing: covered=%q err=%v", covered, err)
+	}
+
+	// A copy shared on its own (vmshares.Derive does that beside an original) is taken in.
+	g := newSvcFixture(t)
+	g.ctl.notSetUp = true
+	gp := filepath.Join(g.home, "box-clones")
+	copyDir := g.sub(t, "box-clones/work")
+	s = g.svc(t)
+	if _, _, err := s.Add(copyDir, string(vmshares.RW), false); err != nil {
+		t.Fatal(err)
+	}
+	if covered, err := s.AddCopyParent(gp); err != nil || covered != "" || len(s.Listed()) != 1 || !listHas(s.Listed(), gp) {
+		t.Fatalf("a rw copy inside: covered=%q err=%v list=%+v", covered, err, s.Listed())
+	}
+
+	// A read-only entry inside it: refused, list and file untouched.
+	h := newSvcFixture(t)
+	h.ctl.notSetUp = true
+	hp := filepath.Join(h.home, "box-clones")
+	orig := h.sub(t, "box-clones/original")
+	s = h.svc(t)
+	if _, _, err := s.Add(orig, string(vmshares.RO), false); err != nil {
+		t.Fatal(err)
+	}
+	before, stamp := s.Listed(), statShares(h.dir)
+	_, err = s.AddCopyParent(hp)
+	if err == nil || !strings.Contains(err.Error(), "~/box-clones/original") || !strings.Contains(err.Error(), "read") {
+		t.Fatalf("a read-only entry inside must refuse, naming it: %v", err)
+	}
+	if got := s.Listed(); len(got) != len(before) || got[0].Mode != vmshares.RO || statShares(h.dir) != stamp {
+		t.Fatalf("the list changed: %+v", got)
+	}
+
+	// The folder itself listed read-only (the user's choice): left as it is, said.
+	r := newSvcFixture(t)
+	r.ctl.notSetUp = true
+	rp := r.sub(t, "box-clones")
+	s = r.svc(t)
+	if _, _, err := s.Add(rp, string(vmshares.RO), false); err != nil {
+		t.Fatal(err)
+	}
+	stamp = statShares(r.dir)
+	if _, err := s.AddCopyParent(rp); err == nil || !strings.Contains(err.Error(), "read-only") || statShares(r.dir) != stamp || s.Listed()[0].Mode != vmshares.RO {
+		t.Fatalf("a read-only entry for the folder itself must stay read-only: %v %+v", err, s.Listed())
+	}
+
+	// Inside a read-only folder: vmshares.Add's own conflict, nothing written.
+	k := newSvcFixture(t)
+	k.ctl.notSetUp = true
+	outer := k.sub(t, "stuff")
+	s = k.svc(t)
+	if _, _, err := s.Add(outer, string(vmshares.RO), false); err != nil {
+		t.Fatal(err)
+	}
+	stamp = statShares(k.dir)
+	if _, err := s.AddCopyParent(filepath.Join(outer, "box-clones")); err == nil || statShares(k.dir) != stamp {
+		t.Fatalf("a read & write folder inside a read-only one must refuse: %v", err)
+	}
+}
+
 // AddWorkspace lists a workspace the first list does not hold, once; a second
 // call finds it covered and a read-only entry for it is switched, not skipped.
 func TestAddWorkspaceListsOnceAndSkipsACoveredFolder(t *testing.T) {

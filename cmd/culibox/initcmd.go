@@ -57,6 +57,12 @@ type initDeps struct {
 	doctor        func(cfg config.Config, src config.Source, cfgFiles []string, w io.Writer) (int, []doctor.Result) // the FAIL rows too, redacted as printed
 	newKeeper     func(dataDir string) secretstore.Keeper
 	stamp         func(dataDir string) error // records this build in a data root init created
+
+	// copyParent is the folder private copies go in by default (the copy
+	// dialog's <home>/box-clones), made 0700 when missing; copyAdd lists it
+	// read & write in the box VM's folders (vmShareSvc.AddCopyParent). darwin only.
+	copyParent func() (string, error)
+	copyAdd    func(cfg config.Config, cfgFiles []string, dataDir, path string) (coveredBy string, err error)
 }
 
 // realInitDeps wires init to this machine; home is the user's home, as main
@@ -107,6 +113,10 @@ func realInitDeps(home string) initDeps {
 		},
 		shareAdd: func(cfg config.Config, cfgFiles []string, dataDir, path string) (string, error) {
 			return initShareAdd(cfg, cfgFiles, dataDir, path, home, runtime.GOOS)
+		},
+		copyParent: func() (string, error) { return initCopyParentDir(home) },
+		copyAdd: func(cfg config.Config, cfgFiles []string, dataDir, path string) (string, error) {
+			return initCopyAdd(cfg, cfgFiles, dataDir, path, home, runtime.GOOS)
 		},
 		shareState: func(cfg config.Config, cfgFiles []string, dataDir, workspace string) (string, error) {
 			return initShareState(cfg, cfgFiles, dataDir, workspace, home, runtime.GOOS)

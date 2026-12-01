@@ -258,6 +258,49 @@ func (s *vmShareSvc) AddWorkspace(typed string) (string, error) {
 	return res.CoveredBy, err
 }
 
+// AddCopyParent makes sure the list gives the folder private copies are made
+// in read & write (#383), as AddWorkspace does for a workspace: it returns the
+// listed folder that already does ("" when it was added). Unlike AddWorkspace
+// it never makes a read-only entry writable, and says why instead of adding:
+// the folder itself listed read-only (the user's choice), or an entry inside it
+// listed read-only (an original, a context path or a memory folder kept
+// there), which a read & write share around it would let the box VM write (the
+// case vmshares.Derive skips for a copy kept beside its original).
+func (s *vmShareSvc) AddCopyParent(typed string) (string, error) {
+	p, err := vmshares.Expand(typed, s.env.Home)
+	if err != nil {
+		return "", err
+	}
+	want := s.key(p)
+	for _, e := range s.Listed() {
+		if e.Mode == vmshares.RW && s.key(e.Path) == want {
+			return e.Path, nil
+		}
+	}
+	covered := ""
+	err = s.write(func(list []vmshares.Share) ([]vmshares.Share, bool, error) {
+		for _, e := range list {
+			if e.Mode == vmshares.RO && s.key(e.Path) == want {
+				return nil, false, fmt.Errorf("%s is shared read-only; switch it to read & write in Settings › VM folders if copies should go there", vmshares.Display(e.Path, s.env.Home))
+			}
+		}
+		out, err := vmshares.Add(list, vmshares.Share{Path: p, Mode: vmshares.RW}, s.env)
+		if err != nil {
+			return nil, false, err
+		}
+		for _, a := range out.Absorbed {
+			for _, e := range list {
+				if e.Path == a && e.Mode == vmshares.RO {
+					return nil, false, fmt.Errorf("%s holds %s, which the box VM may only read", vmshares.Display(p, s.env.Home), vmshares.Display(a, s.env.Home))
+				}
+			}
+		}
+		covered = out.CoveredBy
+		return out.List, covered == "", nil
+	})
+	return covered, err
+}
+
 func (s *vmShareSvc) SetMode(path, mode string) (web.VMFoldersView, error) {
 	m, err := parseMode(mode)
 	if err != nil {

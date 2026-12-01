@@ -22,6 +22,7 @@ import (
 	"github.com/culiops/culibox/internal/doctor"
 	"github.com/culiops/culibox/internal/secretstore"
 	"github.com/culiops/culibox/internal/vmshares"
+	"github.com/culiops/culibox/internal/web"
 )
 
 // initConfigTarget is the file step 5 writes: -config when given, else the
@@ -261,6 +262,8 @@ func initBoxStep(u *initUI, cfg config.Config, cfgFiles []string, dataDir, works
 	fresh := darwin && runSetup && !existing
 	stoppedVM := existing && runSetup && d.vmStopped(cfg, dataDir)
 	covered, applied := "", false
+	// copied: the copy folder joined a start or restart of this step (see initCopyParent).
+	copied := false
 	readState := func() (string, bool) {
 		state, err := d.shareState(cfg, cfgFiles, dataDir, workspace)
 		if err != nil {
@@ -275,12 +278,18 @@ func initBoxStep(u *initUI, cfg config.Config, cfgFiles []string, dataDir, works
 			return false
 		}
 	}
+	if fresh {
+		initCopyParent(u, cfg, cfgFiles, dataDir, d, true)
+		copied = true
+	}
 	if stoppedVM {
 		state, ok := readState()
 		if !ok {
 			return false
 		}
 		if state != "applied" {
+			initCopyParent(u, cfg, cfgFiles, dataDir, d, false)
+			copied = true
 			if !initApplyShares(u, cfg, cfgFiles, dataDir, workspace, d, true) {
 				return false
 			}
@@ -313,6 +322,8 @@ func initBoxStep(u *initUI, cfg config.Config, cfgFiles []string, dataDir, works
 		return false
 	}
 	if state == "pending" && !fresh && !stoppedVM {
+		initCopyParent(u, cfg, cfgFiles, dataDir, d, false)
+		copied = true
 		if !initApplyShares(u, cfg, cfgFiles, dataDir, workspace, d, false) {
 			return false
 		}
@@ -324,6 +335,9 @@ func initBoxStep(u *initUI, cfg config.Config, cfgFiles []string, dataDir, works
 	if state != "applied" {
 		u.stopped(fmt.Sprintf("the box VM does not have %s yet (state: %s); run `culibox box share apply` (restarts the box VM), then culibox init again", workspace, state))
 		return false
+	}
+	if !copied {
+		initCopyParentHint(u, cfg, cfgFiles, dataDir, d)
 	}
 	if !runSetup && !applied && covered != "" {
 		u.already("the box is ready and the VM sees " + workspace)
@@ -396,6 +410,74 @@ func initVMFolder(u *initUI, cfg config.Config, cfgFiles []string, dataDir, work
 		u.say("added %s to the box VM's folders", workspace)
 	}
 	return "", true
+}
+
+// initCopyParent puts the folder private copies of git repos go in by default
+// (the copy dialog's <home>/box-clones) on the box VM's folder list read &
+// write, made 0700 when missing (#383): without it the dialog's default
+// location is refused on a Mac. initBoxStep calls it only where the VM starts
+// or restarts with the list in this step anyway (no VM yet, or the workspace's
+// own apply), so it never costs a restart of its own. beforeSetup is true when
+// box setup below boots a new VM with the list. A failure is said and init goes
+// on: the workspace is what boxes need, and the copy dialog names the fix for a
+// location the VM cannot write.
+func initCopyParent(u *initUI, cfg config.Config, cfgFiles []string, dataDir string, d initDeps, beforeSetup bool) {
+	dir, err := d.copyParent()
+	if err == nil {
+		var covered string
+		if covered, err = d.copyAdd(cfg, cfgFiles, dataDir, dir); err == nil {
+			switch {
+			case covered != "":
+			case beforeSetup:
+				u.say("added %s to the box VM's folders for private copies of git repos; box setup below starts the VM with it", dir)
+			default:
+				u.say("added %s to the box VM's folders for private copies of git repos", dir)
+			}
+			return
+		}
+	}
+	u.say("%s, where private copies of git repos go by default, was not added to the box VM's folders: %v", dir, err)
+}
+
+// initCopyParentHint is for a VM that already has the workspace, which this
+// step does not restart: the copy folder alone never restarts it, and it is
+// not listed either (a pending entry would make the next `box setup` restart
+// the VM by itself). When the VM lacks it, init names the commands that add it;
+// the folder is made (0700) so they work as given, since a VM folder must
+// exist when the VM starts.
+func initCopyParentHint(u *initUI, cfg config.Config, cfgFiles []string, dataDir string, d initDeps) {
+	dir, _ := d.copyParent()
+	if state, err := d.shareState(cfg, cfgFiles, dataDir, dir); err != nil || state == "applied" {
+		return
+	}
+	u.say("private copies of git repos go in %s by default, and the box VM does not have it yet; to add it, run `culibox box share add %s`, then `culibox box share apply` (restarts the box VM)", dir, shellQuote(dir))
+}
+
+// initCopyParentDir is <home>/box-clones (web.DefaultCopyParent), made 0700
+// when missing; an existing folder is left as it is. The path comes back with
+// an error too, for the line that names it.
+func initCopyParentDir(home string) (string, error) {
+	dir := web.DefaultCopyParent(home)
+	return dir, os.MkdirAll(dir, 0o700)
+}
+
+// initCopyAdd lists dir (the copy folder) read & write in the box VM's folder
+// list, as `box share add` does, but never by taking in a folder the list
+// shares read-only (vmShareSvc.AddCopyParent). It returns the folder that
+// already covered it ("" = added).
+func initCopyAdd(cfg config.Config, cfgFiles []string, dataDir, dir, home, goos string) (string, error) {
+	if goos != "darwin" {
+		return "", errors.New("the box VM exists only on macOS")
+	}
+	l, err := newBoxLayer(cfg, dataDir, home, goos, boxvm.ExecRunner{}, protectedDirsOf(cfg, dataDir, cfgFiles))
+	if err != nil {
+		return "", err
+	}
+	svc, err := newCLIShareSvc(context.Background(), cfg, l)
+	if err != nil {
+		return "", err
+	}
+	return svc.AddCopyParent(dir)
 }
 
 // sameFolder is true for two spellings of one folder: the same path, a case

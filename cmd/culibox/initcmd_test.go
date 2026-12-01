@@ -91,6 +91,8 @@ func (f *fakeInit) deps(goos string) initDeps {
 		boxReady:   func(config.Config, []string, string) bool { return false },
 		boxSetup:   func(config.Config, []string, io.Writer) int { return 0 },
 		shareAdd:   func(_ config.Config, _ []string, _, path string) (string, error) { return path, nil },
+		copyParent: func() (string, error) { return "/h/box-clones", nil },
+		copyAdd:    func(_ config.Config, _ []string, _, path string) (string, error) { return path, nil },
 		shareState: func(config.Config, []string, string, string) (string, error) { return "applied", nil },
 		vmStopped:  func(config.Config, string) bool { return false },
 		shareApply: func(config.Config, []string, string, bool, io.Writer) int { return 0 },

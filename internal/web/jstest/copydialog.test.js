@@ -5,7 +5,7 @@ const test = require("node:test");
 const assert = require("node:assert");
 const {
   copyDialogModel, cdEstimateBody, cdMergeFree, cdChangesLine, cdRefusalFromCheck, cdSavedDoc, cdIsInplaceHistory, cdSaveWithAck, cdSaveWithAcks, cdIsMergeHomeAck, cdMergeHomeDialog, cdSizeLine,
-  cdKeepsProfile, cdNewProfileName, cdNewProfileDir, cdNewProfileDoc, cdNewProfileLine, cdAlreadyLine, cdAlreadyLead,
+  cdVMLine, cdKeepsProfile, cdNewProfileName, cdNewProfileDir, cdNewProfileDoc, cdNewProfileLine, cdAlreadyLine, cdAlreadyLead,
   CD_NOT_SEE, CD_LFS, CD_NO_DISK, CD_HOME, CD_HOME_UNKNOWN, CD_ACK_LABEL, CD_BODY, CD_NAME_MAX,
 } = require("../static/copydialog.js");
 
@@ -554,4 +554,60 @@ test("the dialog links How containment works to CLONE-MODE.md on the desktop, an
   assert.strictEqual(bare.asks[0].opts.extra.filter((n) => n.tag === "a").length, 0, "no drawerDesktop: no link, no throw");
   bare.asks[0].resolve({ outcome: "cancel", value: "" });
   await d3;
+});
+
+// #383: on a Mac the estimate says whether the box VM lets a box write a copy at the location in the field (est.vm). A location
+// it does not is said before Start, with the one step that fixes it, and Start stays off: the save would be refused the same way.
+const VM_NOT_SHARED = "~/box-clones is not shared with the box VM, so a box can’t use a copy there. Add it read & write in Settings › VM folders and apply (this restarts the box VM).";
+
+test("the box VM line: each state's sentence names the folder and the one step; Start stays off", () => {
+  const cases = [
+    [{ ok: false, state: "not_shared", folder: "~/box-clones" }, VM_NOT_SHARED],
+    [{ ok: false, state: "pending", folder: "~/box-clones" },
+      "~/box-clones was added to the box VM folders but not applied yet. Apply it in Settings › VM folders (this restarts the box VM)."],
+    [{ ok: false, state: "read_only", folder: "~/code" },
+      "~/code is shared read-only with the box VM, and a copy needs read & write. Pick a location outside it."],
+  ];
+  for (const [vmState, line] of cases) {
+    assert.strictEqual(cdVMLine(vmState), line);
+    const m = copyDialogModel(refusal, { ...est, vm: vmState }, plain, { home });
+    assert.strictEqual(m.canConvert, false, vmState.state);
+    assert.deepStrictEqual(m.lines, ["Copy ≈ 150.0 MB · free 10.0 GB", line, CD_NOT_SEE], vmState.state);
+  }
+});
+
+test("the box VM line: a location the VM can write, and an answer with no vm (Linux, an older server), say nothing and allow Start", () => {
+  for (const e of [{ ...est, vm: { ok: true } }, est]) {
+    const m = copyDialogModel(refusal, e, plain, { home });
+    assert.strictEqual(m.canConvert, true);
+    assert.deepStrictEqual(m.lines, ["Copy ≈ 150.0 MB · free 10.0 GB", CD_NOT_SEE]);
+  }
+});
+
+test("cdMergeFree: the box VM verdict is the new answer's (an edited location), never the first location's", () => {
+  const known = { ...est, vm: { ok: false, state: "not_shared", folder: "~/box-clones" } };
+  const ok = { ...est, free_bytes: 1 * GB, vm: { ok: true } };
+  assert.deepStrictEqual(cdMergeFree(known, ok).vm, { ok: true });
+  assert.strictEqual("vm" in cdMergeFree(known, { ...est }), false, "an answer with no vm drops the old one");
+  assert.strictEqual(copyDialogModel(refusal, cdMergeFree(known, ok), plain, { home }).canConvert, true);
+});
+
+test("the dialog shows the box VM line under the size as soon as the estimate says so, with Start off; a shared location turns it on", async () => {
+  const pg = cdPage();
+  const done = pg.box.copyDialogAsk(refusal, { profile: plain, profileName: "claude", home });
+  const lines = pg.asks[0].opts.extra.find((n) => n.className === "cd-lines");
+  pg.calls[0].resolve({ ...est, vm: { ok: false, state: "not_shared", folder: "~/box-clones" } });
+  await pg.settle();
+  const texts = Array.from(lines.children).map((n) => n.textContent);
+  assert.ok(texts.includes(VM_NOT_SHARED), JSON.stringify(texts));
+  assert.strictEqual(texts.indexOf(VM_NOT_SHARED), 1, "right after the size line");
+  assert.strictEqual(pg.els["ask-ok"].disabled, true, "Start is off before any click");
+  pg.edit("/Volumes/x/copies/claude");
+  pg.fire(400);
+  pg.calls[1].resolve({ git_bytes: est.git_bytes, tree_bytes: est.tree_bytes, free_bytes: est.free_bytes, enough: true, vm: { ok: true } });
+  await pg.settle();
+  assert.ok(!Array.from(lines.children).map((n) => n.textContent).includes(VM_NOT_SHARED));
+  assert.strictEqual(pg.els["ask-ok"].disabled, false);
+  pg.asks[0].resolve({ outcome: "cancel", value: "" });
+  await done;
 });
