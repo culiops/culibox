@@ -55,7 +55,8 @@ var ErrStartFailed = errors.New("starting the box VM")
 const diskShrinkMsg = "disk shrinking is not supported"
 
 // ErrVMDiskShrink is a colima start that lima refused because it would shrink
-// the VM's disk. Every later start fails the same way, so the advice is the
+// the VM's disk. keepDisk prevents it on a VM whose disk size it can read;
+// on any other, every later start fails the same way, so the advice is the
 // recreate (#368).
 var ErrVMDiskShrink = errors.New("this colima cannot start the box VM an older colima made (it asks to shrink the VM's disk); " +
 	"run `culibox box setup -recreate -force` (the VM cannot start, so no box runs in it; this deletes the VM's images and cache, not box homes)")
@@ -353,14 +354,19 @@ func (v *VM) EnsureRunning(ctx context.Context) (started bool, err error) {
 		v.unlock()
 		return v.claimReconcile(), nil
 	}
-	v.markReconcile()
 	cfg := v.Config()
+	args, err := cfg.startArgsKeepingDisk()
+	if err != nil {
+		v.unlock()
+		return false, fmt.Errorf("%w: %w", ErrStartFailed, err)
+	}
+	v.markReconcile()
 	done := make(chan error, 1)
 	go func() {
 		defer v.unlock() // the lock lasts as long as the start, not the caller
 		sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), v.startTimeout)
 		defer cancel()
-		_, err := v.r.Run(sctx, cfg.Env(os.Environ()), cfg.ColimaBin, cfg.StartArgs()...)
+		_, err := v.r.Run(sctx, cfg.Env(os.Environ()), cfg.ColimaBin, args...)
 		done <- err
 	}()
 	select {
@@ -433,10 +439,14 @@ func (v *VM) Provision(ctx context.Context, recreate bool, w io.Writer) error {
 		return err
 	}
 	if !st.Running {
+		args, err := cfg.startArgsKeepingDisk()
+		if err != nil {
+			return fmt.Errorf("starting the box VM: %w", err)
+		}
 		fmt.Fprintln(w, "starting the box VM (first start downloads an image; a few minutes) …")
 		sctx, cancel := context.WithTimeout(ctx, 15*time.Minute)
 		defer cancel()
-		if _, err := v.r.Run(sctx, cfg.Env(os.Environ()), cfg.ColimaBin, cfg.StartArgs()...); err != nil {
+		if _, err := v.r.Run(sctx, cfg.Env(os.Environ()), cfg.ColimaBin, args...); err != nil {
 			return fmt.Errorf("starting the box VM: %w", err)
 		}
 	}

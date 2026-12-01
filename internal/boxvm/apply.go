@@ -235,10 +235,16 @@ func (v *VM) ApplyMounts(ctx context.Context, h ApplyHooks) error {
 		return err
 	}
 	h.step(StepStart, StepEvent{})
+	args, err := cfg.startArgsKeepingDisk()
+	if err != nil {
+		err = fmt.Errorf("starting the box VM: %w", err)
+		h.step(StepStart, StepEvent{Done: true, Err: err})
+		return err
+	}
 	v.markReconcile()
 	sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), v.startTimeout)
 	defer cancel()
-	_, err = v.r.Run(sctx, v.env(), cfg.ColimaBin, cfg.StartArgs()...)
+	_, err = v.r.Run(sctx, v.env(), cfg.ColimaBin, args...)
 	if err != nil {
 		if errors.Is(sctx.Err(), context.DeadlineExceeded) {
 			err = ErrStartTimeout
