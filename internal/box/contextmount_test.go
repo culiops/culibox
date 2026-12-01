@@ -306,7 +306,7 @@ func TestCheckContextPathIDOffLinux(t *testing.T) {
 // hook, points to the requirement that docker sees host files as they are.
 func TestMountChangedTextMatchesTheCase(t *testing.T) {
 	const hint = "If this repeats for every folder, CuliBox's docker does not see host files as they are " +
-		"(for example Docker Desktop for Linux or a remote docker host); see Requirements at https://github.com/culiops/culibox/blob/main/docs/INSTALL.md#requirements."
+		"(for example Docker Desktop for Linux or a remote docker host); run `culibox doctor` to check, and see Requirements at https://github.com/culiops/culibox/blob/main/docs/INSTALL.md#requirements."
 	ws := Mount{Host: "/w/p", kind: mountWorkspace}
 	guard := Mount{Host: "/w/p/CLAUDE.md", kind: mountGuard}
 	ctx := Mount{Host: "/srv/c"}
