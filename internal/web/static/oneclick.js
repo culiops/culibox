@@ -18,6 +18,29 @@ const OC_STATES = ["absent", "ours", "foreign", "invalid"];
 const ocText = (v) => (typeof v === "string" ? v.trim() : "");
 const ocGone = (name) => "One-click profile " + (ocText(name) || "(unnamed)") + " no longer exists; choose one in Settings › Profiles";
 
+// The carry note (what the last Start had that this one does not carry) does not apply to a direct spawn: it sends the profile's own
+// defaults, never a remembered wider choice, so there is nothing to carry.
+
+// ocDialogOptions: the options object the dialog holds for a profile it has just opened, without a remembered choice: each option def's
+// value (renderOptions in app.js), the older bypass bool's row left out and read as Permission mode: Bypass while no permission_mode is
+// stored (what dialogOptions() returns). bypassWarningShown, effectiveBypass and critRmView must be asked about these, not about {}.
+function ocDialogOptions(p) {
+  const key = ocDep("PERM_MODE_KEY", "./spawnform.js");
+  const bypassMode = ocDep("BYPASS_MODE", "./spawnform.js");
+  const defs = Array.isArray(p.options) ? p.options.filter((o) => o && typeof o === "object" && typeof o.key === "string") : [];
+  const legacyKey = ocText(p.legacy_bypass_key);
+  const legacyOpt = legacyKey ? defs.find((o) => o.key === legacyKey) : null;
+  const out = {};
+  for (const o of defs) {
+    if (legacyKey && o.key === legacyKey) continue;
+    if (o.key === key) {
+      const legacyStart = !!legacyOpt && legacyOpt.value === true && !o.value;
+      out[o.key] = legacyStart ? bypassMode : o.value || "";
+    } else out[o.key] = o.type === "bool" ? o.value === true : o.value == null ? "" : o.value;
+  }
+  return out;
+}
+
 // oneClickPlan: what the button does now.
 //   input.profile      the one-click profile as /api/profiles returns it (ProfileView; `desk` marks the built-in Desk), or missing
 //   input.profileName  its name, for the missing-profile sentence (falls back to input.desk.one_click_profile)
@@ -26,8 +49,8 @@ const ocGone = (name) => "One-click profile " + (ocText(name) || "(unnamed)") + 
 //   input.check        GET /api/workspace/check for the folder (the profile's default_cwd, or the Desk path)
 //   input.boxReady     the dialog's box gate is open (syncSpawnGate): a layer exists and can start now
 //   input.storeLocked  the credential store is set up and locked (spawnStoreLocked)
-//   input.isRoot       the folder is already a workspace root (Files can open it, no add_root disclosure). Absent: the check's own
-//                      `root` field ("" when the folder is not under any root).
+//   input.isRoot       false when the caller knows the folder is not a workspace root. The check's own `root` field ("" = not under
+//                      any root) decides too: either one saying "not a root" sends it to the dialog.
 // -> {action, reason?, prefill?}
 //   "spawn"   start now; prefill is the request {agent, cwd, runtime, clone: false, options: {}}
 //   "dialog"  open the New session dialog with prefill; reason says why it is not a direct start
@@ -81,11 +104,16 @@ function oneClickPlan(input) {
   if (!check) return dialog("The folder has not been checked yet.", prefill);
   if (typeof check.git_repo === "string" && check.git_repo !== "") return dialog("A git folder boxes as a private copy.", prefill);
   // The dialog's reply box starts at the profile's reply default; with replies on and a bypass, it warns.
-  if (ocDep("bypassWarningShown", "./spawnform.js")(p, {}, p.replyable === true)) return dialog("Permission checks are off for this run.", prefill);
+  const options = ocDialogOptions(p);
+  if (ocDep("bypassWarningShown", "./spawnform.js")(p, options, p.replyable === true)) return dialog("Permission checks are off for this run.", prefill);
+  // The critical-rm row of a box run: dimmed unless the run is in bypass, a plain or strong line when it is. A dimmed row is not a warning.
+  const crit = ocDep("critRmView", "./spawnform.js")({ runtime: "box", clone: false }, ocDep("effectiveBypass", "./spawnform.js")(p, options));
+  if (crit.show && !crit.disabled) return dialog("Permission checks are off for this run.", prefill);
   if (x.storeLocked === true) return dialog("The credential store is locked.", prefill);
   const line = ocDep("wsCheckLine", "./wspicker.js")(check, tier);
   if (line.kind !== "none" || line.text !== "") return dialog(line.text, prefill);
-  const isRoot = typeof x.isRoot === "boolean" ? x.isRoot : ocText(check.root) !== "";
+  // The server's "not under a root" is never overridden by the caller's flag; the flag can only narrow further.
+  const isRoot = ocText(check.root) !== "" && x.isRoot !== false;
   if (!isRoot) return dialog("Starting here adds the folder to Files.", prefill);
   if (check.vm_shared === false) return dialog("The box VM can't see this folder.", prefill);
 

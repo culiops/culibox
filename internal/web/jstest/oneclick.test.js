@@ -130,8 +130,46 @@ test("bypass warning shown: dialog", () => {
   assert.strictEqual(oneClickPlan(otherInput({ profile: byMode })).action, "dialog");
   const byLegacy = Object.assign(otherProfile(), { replyable: true, legacy_bypass_key: "dangerously_skip" });
   assert.strictEqual(oneClickPlan(otherInput({ profile: byLegacy })).action, "spawn", "no bypass in the (empty) options: no warning");
-  // The same bypass with replies off shows no warning in the dialog either.
-  assert.strictEqual(oneClickPlan(otherInput({ profile: Object.assign(otherProfile(), { replyable: false, bypass_args: true }) })).action, "spawn");
+  // With replies off the replies warning is gone, but the critical-rm row still shows (its own test below).
+  assert.strictEqual(oneClickPlan(otherInput({ profile: Object.assign(otherProfile(), { replyable: false, bypass_args: true }) })).action, "dialog");
+});
+
+test("a permission mode default of Bypass in the profile's option defs shows the dialog's warning: dialog", () => {
+  const p = Object.assign(otherProfile(), { replyable: true, options: [{ key: "permission_mode", type: "enum", value: "bypassPermissions" }] });
+  assert.strictEqual(oneClickPlan(otherInput({ profile: p })).action, "dialog");
+  const manual = Object.assign(otherProfile(), { replyable: true, options: [{ key: "permission_mode", type: "enum", value: "manual" }] });
+  assert.strictEqual(oneClickPlan(otherInput({ profile: manual })).action, "spawn");
+});
+
+test("the older bypass bool, on and with no permission_mode stored, reads as Bypass as in the dialog: dialog", () => {
+  const p = Object.assign(otherProfile(), {
+    replyable: true, legacy_bypass_key: "dangerously_skip",
+    options: [{ key: "permission_mode", type: "enum", value: "" }, { key: "dangerously_skip", type: "bool", value: true }],
+  });
+  assert.strictEqual(oneClickPlan(otherInput({ profile: p })).action, "dialog");
+  const off = Object.assign({}, p, { options: [{ key: "permission_mode", type: "enum", value: "" }, { key: "dangerously_skip", type: "bool", value: false }] });
+  assert.strictEqual(oneClickPlan(otherInput({ profile: off })).action, "spawn");
+});
+
+test("critical-rm row: a bypass run in place shows the strong warnbox, even with replies off: dialog", () => {
+  const byArgs = Object.assign(otherProfile(), { replyable: false, bypass_args: true });
+  assert.strictEqual(oneClickPlan(otherInput({ profile: byArgs })).action, "dialog");
+  const byMode = Object.assign(otherProfile(), { replyable: false, options: [{ key: "permission_mode", type: "enum", value: "bypassPermissions" }] });
+  assert.strictEqual(oneClickPlan(otherInput({ profile: byMode })).action, "dialog");
+  // Not in bypass: the row is dimmed ("Needs Permission mode: Bypass"), which is not a warning.
+  const dimmed = Object.assign(otherProfile(), { replyable: false, options: [{ key: "permission_mode", type: "enum", value: "auto" }, { key: "skip_critical_rm_prompt", type: "bool", value: false, tier: "box" }] });
+  assert.strictEqual(oneClickPlan(otherInput({ profile: dimmed })).action, "spawn");
+});
+
+test("the built-in Desk profile with its default options still spawns", () => {
+  const p = Object.assign(deskProfile(), {
+    options: [
+      { key: "model", type: "enum", value: "" }, { key: "effort", type: "enum", value: "" },
+      { key: "permission_mode", type: "enum", value: "" }, { key: "skip_critical_rm_prompt", type: "bool", value: false, tier: "box" },
+    ],
+  });
+  assert.strictEqual(oneClickPlan(deskInput({ profile: p })).action, "spawn");
+  assert.strictEqual(oneClickPlan(deskInput({ profile: Object.assign(p, { replyable: true }) })).action, "spawn");
 });
 
 test("any wsCheckLine output: dialog (a refused folder, a box refusal, a missing or non-directory path)", () => {
@@ -144,8 +182,9 @@ test("any wsCheckLine output: dialog (a refused folder, a box refusal, a missing
 
 test("folder not a root: dialog (the add_root disclosure)", () => {
   assert.strictEqual(oneClickPlan(otherInput({ isRoot: false })).action, "dialog");
-  // Without the caller's flag, the check's own `root` field says it.
+  // Without the caller's flag, the check's own `root` field says it; a caller's true never overrides it.
   assert.strictEqual(oneClickPlan(otherInput({ isRoot: undefined, check: checkOf("/home/u/notes", { root: "" }) })).action, "dialog");
+  assert.strictEqual(oneClickPlan(otherInput({ isRoot: true, check: checkOf("/home/u/notes", { root: "" }) })).action, "dialog");
   assert.strictEqual(oneClickPlan(otherInput({ isRoot: undefined })).action, "spawn");
 });
 
