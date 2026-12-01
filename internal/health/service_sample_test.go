@@ -5,6 +5,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -205,12 +206,14 @@ func TestHealthCountsSessionTrees(t *testing.T) {
 	}
 }
 
-// A SessionPids that hangs must not wedge the sampler.
+// A SessionPids that hangs must not wedge the sampler, and must not pile up
+// one stuck goroutine per sample: while a call is still stuck, no new one starts.
 func TestHealthSessionPidsBounded(t *testing.T) {
 	release := make(chan struct{})
 	defer close(release)
+	var entered atomic.Int64
 	r := newProcRig(t, func(o *Options) {
-		o.SessionPids = func() map[string]int { <-release; return nil }
+		o.SessionPids = func() map[string]int { entered.Add(1); <-release; return nil }
 	})
 	r.svc.callMax = 20 * time.Millisecond
 	r.svc.Touch(LeaseFast)
@@ -218,6 +221,82 @@ func TestHealthSessionPidsBounded(t *testing.T) {
 	snap := r.svc.Health()
 	if snap.Children == nil || snap.Children.Unavailable != "sessions not counted" || !snap.Children.All.Partial {
 		t.Errorf("children = %+v", snap.Children)
+	}
+	r.step(5 * time.Second)
+	r.step(5 * time.Second)
+	if n := r.readings(); n != 3 {
+		t.Fatalf("readings = %d, want 3 samples", n)
+	}
+	if n := entered.Load(); n != 1 {
+		t.Errorf("SessionPids entered %d times over 3 samples, want 1 (single-flight)", n)
+	}
+	if c := r.svc.Health().Children; c == nil || c.Unavailable != "sessions not counted" {
+		t.Errorf("children after a skipped call = %+v", c)
+	}
+}
+
+// Once the stuck call returns, the next sample counts sessions again.
+func TestHealthSessionPidsRecovers(t *testing.T) {
+	release := make(chan struct{})
+	var entered atomic.Int64
+	r := newProcRig(t, func(o *Options) {
+		o.SessionPids = func() map[string]int {
+			if entered.Add(1) == 1 {
+				<-release
+			}
+			return map[string]int{"s1": 900}
+		}
+	})
+	r.svc.callMax = 20 * time.Millisecond
+	r.svc.Touch(LeaseFast)
+	r.settle()
+	close(release)
+	waitFor(t, "the stuck call to return", func() bool { return !r.svc.pidsBusy.Load() })
+	r.step(5 * time.Second)
+	if c := r.svc.Health().Children; c.Unavailable != "" || c.Sessions != 1 {
+		t.Errorf("children = %+v, want sessions counted again", c)
+	}
+}
+
+// A sample from before a long pause is not shown as current, and is no CPU
+// baseline: a rate over an hour would be a lie.
+func TestHealthStaleSampleIsMeasuring(t *testing.T) {
+	r := newProcRig(t, nil)
+	r.svc.Touch(LeaseFast)
+	r.settle()
+	r.step(5 * time.Second)
+	if r.svc.Health().Server.CPUPercent == nil {
+		t.Fatal("no CPU after two samples")
+	}
+	r.clk.advance(time.Hour) // the lease lapsed long ago
+	r.settle()
+	snap := r.svc.Health()
+	if !snap.Measuring || snap.Server != nil || snap.Children != nil {
+		t.Fatalf("an hour-old sample shown as current: %+v", snap)
+	}
+	r.svc.Touch(LeaseFast)
+	r.settle()
+	snap = r.svc.Health()
+	if snap.Server == nil || snap.Server.CPUPercent != nil || snap.Server.Unavailable != "" {
+		t.Errorf("first sample after the pause = %+v, want measuring (no CPU, not unavailable)", snap.Server)
+	}
+	r.step(5 * time.Second)
+	if s := r.svc.Health().Server; s.CPUPercent == nil {
+		t.Errorf("no CPU one interval after the restart: %+v", s)
+	}
+}
+
+func TestTableNotReadKeepsEarlierReasons(t *testing.T) {
+	srv := Server{Unavailable: "open files not counted; server not in the process table"}
+	tableNotRead(&srv)
+	if srv.Unavailable != "open files not counted; process table not read" {
+		t.Errorf("Unavailable = %q", srv.Unavailable)
+	}
+	fds := 5
+	srv = Server{FDs: &fds, Unavailable: "server not in the process table"}
+	tableNotRead(&srv)
+	if srv.Unavailable != "process table not read" {
+		t.Errorf("Unavailable = %q", srv.Unavailable)
 	}
 }
 

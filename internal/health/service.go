@@ -2,9 +2,11 @@ package health
 
 import (
 	"context"
+	"log"
 	"os"
 	"path/filepath"
 	"runtime"
+	"sync/atomic"
 	"time"
 
 	"github.com/culiops/culibox/internal/box"
@@ -66,10 +68,11 @@ type Service struct {
 	now     func() time.Time
 	stat    DiskStat
 
-	sampler *Sampler[sample] // nil without Options.Procs
-	start   time.Time
-	cores   int           // the host's core count, the basis of CPU percent
-	callMax time.Duration // bound on Options.SessionPids
+	sampler  *Sampler[sample] // nil without Options.Procs
+	start    time.Time
+	cores    int           // the host's core count, the basis of CPU percent
+	callMax  time.Duration // bound on Options.SessionPids
+	pidsBusy atomic.Bool   // a SessionPids call is in flight (maybe stuck)
 }
 
 // New returns a Service. Nothing is measured until it is asked.
@@ -161,7 +164,8 @@ func (s *Service) Health() Snapshot {
 		Storage:   &st,
 	}
 	if s.sampler != nil {
-		if sm, _, ok := s.sampler.Latest(); ok {
+		// A sample older than the slow lease is from before a pause: not current.
+		if sm, at, ok := s.sampler.Latest(); ok && snap.At.Sub(at) <= slowLease {
 			snap.Server, snap.Children = sm.Server, sm.Children
 		} else {
 			snap.Measuring = true
@@ -179,16 +183,19 @@ func (s *Service) work(_ context.Context, prev sample, hasPrev bool) sample {
 	var sessions map[string]int
 	sessionsOK := true
 	if s.o.SessionPids != nil && err == nil {
-		sessions, sessionsOK = within(s.callMax, s.o.SessionPids)
+		sessions, sessionsOK = s.sessionPids()
 	}
 	var prevProcs []procinfo.Proc
 	var prevAt time.Time
-	if hasPrev {
+	// A previous sample older than one slow interval plus a margin is from
+	// before a pause: no CPU baseline (an hour-long average is not a rate).
+	if hasPrev && at.Sub(prev.At) <= slowEvery+fastFloor {
 		prevProcs, prevAt = prev.Procs, prev.At
 	}
 	srv, ch := serverAndChildren(procs, prevProcs, prevAt, at, self, sessions, s.start, s.o.Version, s.cores)
 	if err != nil {
-		srv.Unavailable, ch.Unavailable = "process table not read", "process table not read"
+		tableNotRead(&srv)
+		ch.Unavailable = "process table not read"
 		procs = nil
 	} else {
 		if !sessionsOK {
@@ -216,18 +223,41 @@ func inTable(procs []procinfo.Proc, pid int) bool {
 	return false
 }
 
-// within runs f and gives up after d (ok false). A call that never returns
-// leaks its goroutine, but the sampler goes on.
-func within[T any](d time.Duration, f func() T) (v T, ok bool) {
-	done := make(chan T, 1)
-	go func() { done <- f() }()
-	t := time.NewTimer(d)
+// tableNotRead sets the reason of a server that could not be read, keeping
+// the reason that the open files were not counted.
+func tableNotRead(srv *Server) {
+	srv.Unavailable = "process table not read"
+	if srv.FDs == nil {
+		srv.Unavailable = "open files not counted; " + srv.Unavailable
+	}
+}
+
+// sessionPids runs Options.SessionPids for at most callMax. At most one call
+// is ever in flight: while a previous one has not returned (it may be stuck on
+// a process in uninterruptible wait), no new one starts and ok is false at
+// once, so a hang costs one goroutine, not one per sample.
+func (s *Service) sessionPids() (m map[string]int, ok bool) {
+	if !s.pidsBusy.CompareAndSwap(false, true) {
+		return nil, false
+	}
+	done := make(chan map[string]int, 1)
+	go func() {
+		defer s.pidsBusy.Store(false)
+		defer func() {
+			if r := recover(); r != nil {
+				log.Printf("health: session pids panicked: %v", r)
+				done <- nil
+			}
+		}()
+		done <- s.o.SessionPids()
+	}()
+	t := time.NewTimer(s.callMax)
 	defer t.Stop()
 	select {
-	case v = <-done:
-		return v, true
+	case m = <-done:
+		return m, true
 	case <-t.C:
-		return v, false
+		return nil, false
 	}
 }
 
