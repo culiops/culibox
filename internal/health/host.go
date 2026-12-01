@@ -155,11 +155,27 @@ func parseDarwinLoadavg(b []byte) ([3]float64, error) {
 
 // cpuDelta is the host CPU percent between two Linux tick readings: nil with
 // no earlier reading, no ticks in between or counters that went down (never a
-// 0 that means "unknown"). 100 = every core busy; capped there.
+// 0 that means "unknown"). A zero prev is a failed earlier read, not a
+// reading: no since-boot average. 100 = every core busy; capped there.
 func cpuDelta(prev *hostRaw, cur hostRaw) *float64 {
-	if prev == nil || cur.total <= prev.total || cur.busy < prev.busy {
+	if prev == nil || prev.total == 0 || cur.total <= prev.total || cur.busy < prev.busy {
 		return nil
 	}
 	c := capHost(float64(cur.busy-prev.busy) / float64(cur.total-prev.total) * 100)
+	return &c
+}
+
+// sumCPU is the host CPU percent from per-process rates (macOS): their sum
+// over the cores, capped at 100. nil when there are no rates (the first
+// sample, or every pid unknown) or no cores: no figure, never a 0.
+func sumCPU(cpuPct map[int]float64, cores int) *float64 {
+	if len(cpuPct) == 0 || cores < 1 {
+		return nil
+	}
+	var sum float64
+	for _, v := range cpuPct {
+		sum += v
+	}
+	c := capHost(sum / float64(cores))
 	return &c
 }

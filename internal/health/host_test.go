@@ -125,8 +125,13 @@ func TestCPUDelta(t *testing.T) {
 	if p := cpuDelta(&hostRaw{busy: 50, total: 500}, hostRaw{busy: 10, total: 100}); p != nil {
 		t.Errorf("backwards counters gave %v", *p)
 	}
+	// A failed /proc/stat read is stored as a zero hostRaw: it is "no previous
+	// reading", never a since-boot average.
+	if p := cpuDelta(&hostRaw{}, hostRaw{busy: 500, total: 1000}); p != nil {
+		t.Errorf("zero prev gave %v, want nil", *p)
+	}
 	// busy can never exceed total, but a torn read must not give > 100.
-	if p := cpuDelta(&hostRaw{busy: 0, total: 0}, hostRaw{busy: 500, total: 100}); p == nil || *p != 100 {
+	if p := cpuDelta(&hostRaw{busy: 1, total: 1}, hostRaw{busy: 500, total: 100 + 1}); p == nil || *p != 100 {
 		t.Errorf("capped: %v", p)
 	}
 }
@@ -190,5 +195,24 @@ func TestHostJSON(t *testing.T) {
 		if !strings.Contains(string(b), want) {
 			t.Errorf("%s missing in %s", want, b)
 		}
+	}
+}
+
+func TestSumCPU(t *testing.T) {
+	if p := sumCPU(nil, 4); p != nil {
+		t.Errorf("nil map gave %v, want nil (measuring)", *p)
+	}
+	// Every pid unknown: no figure, not 0.
+	if p := sumCPU(map[int]float64{}, 4); p != nil {
+		t.Errorf("empty map gave %v, want nil", *p)
+	}
+	if p := sumCPU(map[int]float64{1: 100, 2: 60}, 4); p == nil || *p != 40 {
+		t.Errorf("got %v want 40", p)
+	}
+	if p := sumCPU(map[int]float64{1: 1e6}, 4); p == nil || *p != 100 {
+		t.Errorf("cap: %v", p)
+	}
+	if p := sumCPU(map[int]float64{1: 10}, 0); p != nil {
+		t.Errorf("no cores gave %v", *p)
 	}
 }

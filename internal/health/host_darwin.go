@@ -1,6 +1,7 @@
 package health
 
 import (
+	"os"
 	"runtime"
 	"strings"
 	"time"
@@ -14,7 +15,7 @@ import (
 // the process samples. "Available" is approximate: free + purgeable +
 // pageable-external pages (what macOS can hand back without swapping), and
 // Method says so. CPU is the sum of every sampled process's rate over the
-// cores, capped at 100 (100 = every core busy); cpuPct is nil on the first
+// cores, capped at 100 (100 = every core busy); cpuPct is nil (or empty) on the first
 // sample, so CPUPercent stays nil (measuring). prev is unused (no tick
 // counters); the returned hostRaw is zero.
 func readHost(_ []procinfo.Proc, cpuPct map[int]float64, _ *hostRaw) (Host, hostRaw) {
@@ -27,14 +28,7 @@ func readHost(_ []procinfo.Proc, cpuPct map[int]float64, _ *hostRaw) (Host, host
 		why = append(why, errMemBad.Error())
 	}
 
-	if cpuPct != nil && h.Cores > 0 {
-		var sum float64
-		for _, v := range cpuPct {
-			sum += v
-		}
-		c := capHost(sum / float64(h.Cores))
-		h.CPUPercent = &c
-	}
+	h.CPUPercent = sumCPU(cpuPct, h.Cores)
 
 	if b, err := unix.SysctlRaw("vm.loadavg"); err != nil {
 		why = append(why, errLoadBad.Error())
@@ -54,8 +48,10 @@ func darwinMem() (total, avail int64, ok bool) {
 	if err != nil || memsize == 0 || memsize > 1<<62 {
 		return 0, 0, false
 	}
-	pagesize, err := unix.SysctlUint32("hw.pagesize")
-	if err != nil || pagesize == 0 {
+	// hw.pagesize is a 64-bit sysctl on macOS (SysctlUint32 would fail); the
+	// runtime reports the VM page size: 16384 on Apple silicon, 4096 on Intel.
+	pagesize := os.Getpagesize()
+	if pagesize <= 0 {
 		return 0, 0, false
 	}
 	var pages uint64
