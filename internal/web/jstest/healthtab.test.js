@@ -49,6 +49,9 @@ function data(dockerOver) {
   return {
     snapshot: {
       schema: 1, at: ago(3),
+      server: { at: ago(3), rss: 210 * MiB, cpu_percent: 3, goroutines: 412, fds: 61, uptime_sec: 3 * 86400 + 600, version: "v0.51.2" },
+      children: { at: ago(3), by_kind: { abduco: 14, docker: 2, git: 0, other: 1 }, sessions: 14, method: "process-tree",
+        all: { rss: 4.1 * GiB, cpu_percent: 38, procs: 40 } },
       disks: [disk(["data", "docker"], 8.4 * GiB, 96 * GiB, "low"), disk(["clones"], 212 * GiB, 458 * GiB, "ok")],
       storage: {
         at: ago(40), took_ms: 2100, partial: false, measuring: false,
@@ -72,23 +75,70 @@ function data(dockerOver) {
 const cls = (root, c) => root.querySelectorAll("." + c);
 const flush = () => new Promise((r) => setImmediate(r));
 
-test("renderHealth: exactly two cards, Disks and Storage, each with its age", () => {
+test("renderHealth: three cards in order CuliBox, Disks, Storage, each with its age", () => {
   const { box, body } = page();
   box.renderHealth(body, data(), NOW);
   const cards = cls(body, "hl-card");
-  assert.strictEqual(cards.length, 2);
-  assert.deepStrictEqual(cards.map((c) => c.querySelector(".hl-title").textContent), ["Disks", "Storage"]);
-  assert.deepStrictEqual(cards.map((c) => c.querySelector(".hl-when").textContent), ["checked 12 s ago", "measured 40 s ago (took 2.1 s)"]);
+  assert.strictEqual(cards.length, 3);
+  assert.deepStrictEqual(cards.map((c) => c.querySelector(".hl-title").textContent), ["CuliBox", "Disks", "Storage"]);
+  assert.deepStrictEqual(cards.map((c) => c.querySelector(".hl-when").textContent), ["checked 3 s ago", "checked 12 s ago", "measured 40 s ago (took 2.1 s)"]);
   for (const c of cards) {
     assert.strictEqual(c.tag, "section");
     assert.strictEqual(c.getAttribute("aria-labelledby"), c.querySelector(".hl-title").getAttribute("id"));
   }
 });
 
+test("renderHealth: the CuliBox card rows, subs and note", () => {
+  const { box, body } = page();
+  box.renderHealth(body, data(), NOW);
+  const card = cls(body, "hl-card")[0];
+  const rows = cls(card, "hl-row");
+  assert.strictEqual(rows.length, 3);
+  assert.deepStrictEqual(rows.map((r) => r.querySelector(".hl-k").textContent),
+    ["CuliBox server", "CuliBox + everything it runsincludes the agents of host sessions", "Children now"]);
+  assert.strictEqual(rows[0].querySelector(".hl-v").textContent, "210 MB · 3 % CPU · 412 goroutines · 61 open files · up 3 d · v0.51.2");
+  assert.strictEqual(rows[1].querySelector(".hl-k .hl-sub").textContent, "includes the agents of host sessions");
+  assert.strictEqual(rows[1].querySelector(".hl-v .hl-sub").textContent, "Boxed sessions are counted per box, on their session.");
+  assert.strictEqual(rows[1].querySelector(".hl-v").textContent, "4.1 GB · 38 % CPU · 14 sessionsBoxed sessions are counted per box, on their session.");
+  assert.strictEqual(rows[2].querySelector(".hl-v").textContent, "abduco 14 · docker 2 · git 0 · other 1");
+  assert.match(card.querySelector(".hl-note").textContent, /^Memory is each process's resident memory, added up/);
+});
+
+test("renderHealth: the CuliBox card while measuring, and with a children failure", () => {
+  const { box, body } = page();
+  const d = data();
+  d.snapshot.measuring = true;
+  delete d.snapshot.server;
+  delete d.snapshot.children;
+  box.renderHealth(body, d, NOW);
+  let card = cls(body, "hl-card")[0];
+  assert.strictEqual(card.querySelector(".hl-when").textContent, "measuring…");
+  assert.strictEqual(cls(card, "hl-row").length, 0);
+  const e = data();
+  e.snapshot.children.unavailable = "process table not available";
+  e.snapshot.children.sessions = 0;
+  box.renderHealth(body, e, NOW);
+  card = cls(body, "hl-card")[0];
+  const rows = cls(card, "hl-row");
+  assert.strictEqual(rows[1].querySelector(".hl-v").textContent, "unavailable: process table not available");
+  assert.strictEqual(rows[2].querySelector(".hl-v").textContent, "unavailable: process table not available");
+});
+
+test("renderHealth: a server reason goes in as text, never markup", () => {
+  const { box, body } = page();
+  const d = data();
+  d.snapshot.server.rss = undefined;
+  d.snapshot.server.unavailable = "<img src=x onerror=alert(1)>";
+  box.renderHealth(body, d, NOW);
+  const row = cls(cls(body, "hl-card")[0], "hl-row")[0];
+  assert.strictEqual(row.querySelector(".hl-sub").textContent, "unavailable: <img src=x onerror=alert(1)>");
+  assert.strictEqual(body.querySelector("img"), null);
+});
+
 test("renderHealth: the Disks rows, chip, meter, same-disk sub and note", () => {
   const { box, body } = page();
   box.renderHealth(body, data(), NOW);
-  const disks = cls(body, "hl-card")[0];
+  const disks = cls(body, "hl-card")[1];
   const rows = cls(disks, "hl-row");
   assert.strictEqual(rows.length, 3);
   const [dataRow, dockerRow, clonesRow] = rows;
@@ -128,7 +178,7 @@ test("renderHealth: a critical disk wears the red chip and meter; an unavailable
     { roles: ["clones"], total_bytes: 0, free_bytes: 0, level: "", at: ago(12), unavailable: "could not read free space" },
   ];
   box.renderHealth(body, d, NOW);
-  const [crit, un] = cls(cls(body, "hl-card")[0], "hl-row");
+  const [crit, un] = cls(cls(body, "hl-card")[1], "hl-row");
   assert.strictEqual(crit.querySelector(".chip").className, "chip chip-error");
   assert.strictEqual(crit.querySelector(".chip").textContent, "critical");
   assert.strictEqual(crit.querySelector(".meter").className, "meter is-crit");
@@ -141,13 +191,13 @@ test("renderHealth: no disks yet reads measuring, not a blank", () => {
   const d = data();
   d.snapshot.disks = [];
   box.renderHealth(body, d, NOW);
-  assert.strictEqual(cls(body, "hl-card")[0].querySelector(".hl-when").textContent, "measuring…");
+  assert.strictEqual(cls(body, "hl-card")[1].querySelector(".hl-when").textContent, "measuring…");
 });
 
 test("renderHealth: the Storage cells and the note with the command in <code>", () => {
   const { box, body } = page();
   box.renderHealth(body, data(), NOW);
-  const store = cls(body, "hl-card")[1];
+  const store = cls(body, "hl-card")[2];
   const grids = cls(store, "hl-grid");
   const cellText = (g) => cls(g, "hl-cell").map((c) => c.children.map((s) => s.textContent));
   assert.deepStrictEqual(cellText(grids[0]), [
@@ -167,7 +217,7 @@ test("renderHealth: the Storage cells and the note with the command in <code>", 
 test("renderHealth: the Linux Docker block and CuliBox's part of it", () => {
   const { box, body } = page();
   box.renderHealth(body, data(), NOW);
-  const store = cls(body, "hl-card")[1];
+  const store = cls(body, "hl-card")[2];
   const subs = cls(store, "hl-subhead");
   assert.deepStrictEqual(subs.map((s) => s.textContent), ["Docker all of Docker on this machine", "CuliBox's part of it"]);
   assert.strictEqual(subs[0].querySelector(".hl-sub").textContent, "all of Docker on this machine");
@@ -183,11 +233,11 @@ test("renderHealth: the Linux Docker block and CuliBox's part of it", () => {
 test("renderHealth: Docker scope culibox has its own sub and no 'part of it'; unavailable is shown", () => {
   const { box, body } = page();
   box.renderHealth(body, data({ scope: "culibox", culibox_images: undefined, box_containers: undefined }), NOW);
-  let store = cls(body, "hl-card")[1];
+  let store = cls(body, "hl-card")[2];
   assert.deepStrictEqual(cls(store, "hl-subhead").map((s) => s.textContent), ["Docker the box VM's Docker, all of it CuliBox's"]);
   assert.strictEqual(cls(store, "hl-grid").length, 2);
   box.renderHealth(body, data({ unavailable: "box VM stopped" }), NOW);
-  store = cls(body, "hl-card")[1];
+  store = cls(body, "hl-card")[2];
   assert.deepStrictEqual(cls(store, "hl-subhead").map((s) => s.textContent), ["Docker unavailable: box VM stopped"]);
   assert.strictEqual(cls(store, "hl-grid").length, 1);
 });
@@ -197,13 +247,13 @@ test("renderHealth: storage measuring and could-not-be-measured read as given", 
   const d = data();
   d.snapshot.storage = undefined;
   box.renderHealth(body, d, NOW);
-  let store = cls(body, "hl-card")[1];
+  let store = cls(body, "hl-card")[2];
   assert.strictEqual(store.querySelector(".hl-when").textContent, "measuring…");
   assert.strictEqual(cls(store, "hl-grid").length, 0);
   assert.ok(store.querySelector(".hl-note"), "the note stays");
   d.snapshot.storage = { partial: true, categories: [] };
   box.renderHealth(body, d, NOW);
-  store = cls(body, "hl-card")[1];
+  store = cls(body, "hl-card")[2];
   assert.strictEqual(store.querySelector(".hl-when").textContent, "could not be measured");
 });
 
@@ -213,7 +263,7 @@ test("renderHealth: server text goes in as text, never markup", () => {
   d.paths.data = "<img src=x onerror=alert(1)>";
   d.snapshot.disks[1].unavailable = "<b>x</b>";
   box.renderHealth(body, d, NOW);
-  const rows = cls(cls(body, "hl-card")[0], "hl-row");
+  const rows = cls(cls(body, "hl-card")[1], "hl-row");
   assert.strictEqual(rows[0].querySelector(".hl-sub").textContent, "<img src=x onerror=alert(1)>");
   assert.strictEqual(body.querySelector("img"), null);
   assert.strictEqual(body.querySelector("b"), null);
@@ -223,7 +273,7 @@ test("settingsHeadSpec('health'): title and description, no action", () => {
   const { settingsHeadSpec } = require("../static/settingshead.js");
   assert.deepStrictEqual(settingsHeadSpec("health", {}), {
     title: "Health",
-    desc: "The disk space CuliBox's data uses and has left. Sizes refresh while this page is open.",
+    desc: "What CuliBox and its sessions use on this machine, and the disk space left for its data. Numbers refresh every 5 s while this page is open.",
   });
 });
 
@@ -234,7 +284,7 @@ test("loadHealth: fetches at once and every 5 s; healthLeave stops; a hidden tab
   assert.strictEqual(timers.size, 1);
   assert.strictEqual([...timers.values()][0].ms, 5000);
   await flush();
-  assert.strictEqual(cls(body, "hl-card").length, 2, "painted into #health .hl-body");
+  assert.strictEqual(cls(body, "hl-card").length, 3, "painted into #health .hl-body");
   tick();
   assert.strictEqual(box.fetched.length, 2);
   box.document.hidden = true;
@@ -279,7 +329,7 @@ test("loadHealth: a failed first fetch says so instead of a blank page", async (
   box.healthLeave();
   box.loadHealth();
   await flush();
-  assert.strictEqual(cls(body, "hl-card").length, 2);
+  assert.strictEqual(cls(body, "hl-card").length, 3);
 });
 
 test("wiring: the tab, its panel, the banner slot, the scripts, and the shell's load and leave hooks", () => {

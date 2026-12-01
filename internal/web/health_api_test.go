@@ -14,6 +14,7 @@ import (
 	"github.com/culiops/culibox/internal/box"
 	"github.com/culiops/culibox/internal/config"
 	"github.com/culiops/culibox/internal/health"
+	"github.com/culiops/culibox/internal/procinfo"
 )
 
 func healthServer(svc *health.Service) *Server {
@@ -230,5 +231,52 @@ func TestVMStateCachedSharesTheEndpointCache(t *testing.T) {
 	b := &API{VMState: func(context.Context) string { <-release; return "running" }}
 	if b.VMStateCached(ctx) != "" {
 		t.Error("an ended ctx must answer \"\"")
+	}
+}
+
+// healthProcRig is a health service whose process table counts its readings.
+func healthProcRig(t *testing.T) (*Server, *http.Cookie, *atomic.Int64) {
+	t.Helper()
+	var reads atomic.Int64
+	svc := health.New(health.Options{DataDir: t.TempDir(), Procs: func() ([]procinfo.Proc, error) {
+		reads.Add(1)
+		return nil, nil
+	}})
+	s := healthServer(svc)
+	return s, issueCookie(t, s), &reads
+}
+
+func TestHealthEndpointTouchesFastLease(t *testing.T) {
+	s, ck, reads := healthProcRig(t)
+	h := s.Handler()
+	for i := 0; i < 3; i++ {
+		if rec := healthGet(t, h, ck, http.MethodGet, "/api/health"); rec.Code != http.StatusOK {
+			t.Fatalf("GET /api/health = %d", rec.Code)
+		}
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for reads.Load() == 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("GET /api/health never started the sampler")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	time.Sleep(50 * time.Millisecond)
+	if n := reads.Load(); n != 1 {
+		t.Errorf("3 GETs within a second took %d samples, want 1", n)
+	}
+}
+
+func TestDiskEndpointNeverSamples(t *testing.T) {
+	s, ck, reads := healthProcRig(t)
+	h := s.Handler()
+	for i := 0; i < 10; i++ {
+		if rec := healthGet(t, h, ck, http.MethodGet, "/api/health/disk"); rec.Code != http.StatusOK {
+			t.Fatalf("GET /api/health/disk = %d", rec.Code)
+		}
+	}
+	time.Sleep(50 * time.Millisecond)
+	if n := reads.Load(); n != 0 {
+		t.Errorf("GET /api/health/disk read the process table %d times", n)
 	}
 }

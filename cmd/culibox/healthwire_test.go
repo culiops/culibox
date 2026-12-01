@@ -4,6 +4,7 @@ import (
 	"context"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/culiops/culibox/internal/config"
 	"github.com/culiops/culibox/internal/store"
@@ -20,7 +21,7 @@ func TestNewHealthServiceNoLayer(t *testing.T) {
 	}
 	pm := web.NewProfileManager(agents, nil, "", nil, st, func([]config.AgentConfig) {})
 	data := t.TempDir()
-	svc := newHealthService(config.Config{}, data, "v0", nil, pm, func(context.Context) string { return "running" })
+	svc := newHealthService(config.Config{}, data, "v0", nil, pm, func(context.Context) string { return "running" }, nil, time.Now())
 	if svc == nil {
 		t.Fatal("nil service")
 	}

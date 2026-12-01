@@ -66,7 +66,7 @@ function settingsHeadSpec(tab, info) {
     case "about":
       return { title: "About", desc: i.version || "", action: { id: "set-act-about", label: "Report a problem" } };
     case "health":
-      return { title: "Health", desc: "The disk space CuliBox's data uses and has left. Sizes refresh while this page is open." };
+      return { title: "Health", desc: "What CuliBox and its sessions use on this machine, and the disk space left for its data. Numbers refresh every 5 s while this page is open." };
     default:
       return null;
   }

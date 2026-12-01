@@ -3592,6 +3592,26 @@ func (m *Manager) LiveBoxCounts() map[string]int {
 	return out
 }
 
+// LiveSessionBoxes maps every session that has not exited to the name of the
+// box it runs in ("" for a host session), for the resource sampler. Nested
+// shells are included. Names come from the registry, so no docker call.
+func (m *Manager) LiveSessionBoxes() map[string]string {
+	m.mu.Lock()
+	ss := make([]*Session, 0, len(m.sessions))
+	for _, s := range m.sessions {
+		ss = append(ss, s)
+	}
+	m.mu.Unlock()
+	out := make(map[string]string, len(ss))
+	for _, s := range ss {
+		if s.Exited() {
+			continue
+		}
+		out[s.ID] = s.Box
+	}
+	return out
+}
+
 // releaseSessionBox releases a session's box exactly once, however the session
 // ended. Both the retention goroutine and Kill call this; a detached session is
 // only ever released by Kill, because the retention goroutine has already left.
