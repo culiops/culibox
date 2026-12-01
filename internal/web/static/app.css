@@ -1180,6 +1180,8 @@
     #bug-status a { color: var(--accent); }
     #bug-modal .btn:disabled { opacity: .5; cursor: default; }
     #about-version { margin-top: 0; font-size: 14px; overflow-wrap: anywhere; }
+    /* Settings > Health (#256): desktop.css draws it; on a phone it only must not overflow (spec: mobile is a later session). */
+    #health .hl-k, #health .hl-v { min-width: 0; overflow-wrap: anywhere; }
     #spawn-modal { width: 580px; }
     #analytics-modal { width: 960px; max-width: 96vw; }
     #an-tabs { flex-wrap: wrap; }

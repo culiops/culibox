@@ -65,6 +65,8 @@ function settingsHeadSpec(tab, info) {
       return { title: "Agent accounts", desc: i.accountsLead || "", action: { id: "set-act-accounts", label: "Add account" } };
     case "about":
       return { title: "About", desc: i.version || "", action: { id: "set-act-about", label: "Report a problem" } };
+    case "health":
+      return { title: "Health", desc: "The disk space CuliBox's data uses and has left. Sizes refresh while this page is open." };
     default:
       return null;
   }
