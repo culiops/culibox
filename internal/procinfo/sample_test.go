@@ -76,10 +76,14 @@ func TestParsePs(t *testing.T) {
 		" 4321 100000 12:34.50 U+\n" +
 		"  77   -5 0:00.00 S\n" + // malformed: negative rss
 		"  99     8 2-01:02:03 R<s\n" +
-		"  88     8 bad:time S\n"
+		"  88     8 bad:time S\n" +
+		"  55     8 0:01.00 S extra\n"
 	m, err := parsePs(out)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if _, ok := m[55]; ok {
+		t.Error("row with a 5th column must be skipped")
 	}
 	if len(m) != 3 {
 		t.Fatalf("rows = %d (%v), want 3", len(m), m)

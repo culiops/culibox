@@ -37,7 +37,7 @@ func TestSampleSelfMatchesRusage(t *testing.T) {
 		if p.PPID != os.Getppid() {
 			t.Errorf("PPID = %d, want %d", p.PPID, os.Getppid())
 		}
-		if p.StartUnix <= 0 || p.StartUnix > float64(time.Now().Unix())+2 { // btime is whole seconds {
+		if p.StartUnix <= 0 || p.StartUnix > float64(time.Now().Unix())+2 { // btime is whole seconds
 			t.Errorf("StartUnix = %v", p.StartUnix)
 		}
 		return
