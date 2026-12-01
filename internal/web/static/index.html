@@ -66,6 +66,8 @@
       </div>
       <!-- System banner (Plan 7 Task 7); the store banner (Task 9) has its own slot below it. Both empty and hidden until painted. -->
       <div id="sys-banner-slot" hidden></div>
+      <!-- Low-disk banner (#256, diskbanner.js): empty and hidden until a disk is low. -->
+      <div id="disk-banner-slot" hidden></div>
       <div id="store-banner-slot" hidden></div>
       <div id="vmapply-banner-slot" hidden></div>
       <div id="sessions-pane">
@@ -364,6 +366,7 @@
       <button type="button" class="t" data-tab="accounts" role="tab" aria-selected="false" aria-controls="accounts"><svg data-uicon="circle-user-round" width="15" height="15" aria-hidden="true"></svg>Agent accounts</button>
       <button type="button" class="t" data-tab="linktrust" role="tab" aria-selected="false" aria-controls="linktrust"><svg data-uicon="link" width="15" height="15" aria-hidden="true"></svg>Trusted hosts</button>
       <button type="button" class="t" data-tab="about" role="tab" aria-selected="false" aria-controls="about"><svg data-uicon="info" width="15" height="15" aria-hidden="true"></svg>About</button>
+      <button type="button" class="t" data-tab="health" role="tab" aria-selected="false" aria-controls="health"><svg data-uicon="activity" width="15" height="15" aria-hidden="true"></svg>Health</button>
       <button type="button" id="set-signout"><svg data-uicon="log-out" width="15" height="15" aria-hidden="true"></svg>Sign out…</button>
     </div>
 
@@ -640,6 +643,12 @@
       <p><button type="button" class="btn" id="kbd-open-about">Keyboard shortcuts</button></p>
       <p class="hint">Something not working? Build a report with your version, settings and a health check, with secrets and paths redacted. You review the text before anything leaves this page.</p>
       <p><button type="button" class="btn" id="bug-open">Report a problem</button></p>
+    </div>
+
+    <!-- Settings > Health (#256): healthtab.js fills .hl-body while the tab is shown. -->
+    <div class="dbd pad" id="health" role="tabpanel" hidden>
+      <div class="set-head"></div>
+      <div class="hl-body"></div>
     </div>
 
     <div class="dbd pad" id="creds" role="tabpanel" hidden>
@@ -1068,6 +1077,9 @@
   <script src="/copydialog.js"></script>
   <script src="/envbadge.js"></script>
   <script src="/handbackview.js"></script>
+  <script src="/healthmodel.js"></script>
+  <script src="/healthtab.js"></script>
+  <script src="/diskbanner.js"></script>
   <script src="/app.js"></script>
 </body>
 </html>

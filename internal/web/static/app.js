@@ -3997,6 +3997,8 @@ document.addEventListener("visibilitychange", () => {
   if (typeof sysBannerSync === "function") sysBannerSync();
   refreshSessions();
 });
+// The low-disk banner (#256) under the system banner: its own 60 s poll of /api/health/disk (diskbanner.js).
+if (typeof diskBannerStart === "function") diskBannerStart();
 
 // signalAttention pushes the blocked/done state to the tab title and favicon: the part of the
 // signal you see without looking at the page (titleState, notifymodel.js). Runs on every

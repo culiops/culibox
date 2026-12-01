@@ -311,6 +311,8 @@ func (s *Server) Handler() http.Handler {
 	protected.HandleFunc("/api/sessions", s.API.handleSessions)
 	protected.HandleFunc("/api/sessions/", s.API.handleSession)
 	protected.HandleFunc("/api/vm-state", s.API.handleVMState)
+	protected.HandleFunc("/api/health", s.API.handleHealth)
+	protected.HandleFunc("/api/health/disk", s.API.handleHealthDisk)
 	protected.HandleFunc("/api/box-image", s.handleBoxImage)
 	protected.HandleFunc("/api/handback", s.API.handleHandback)
 	protected.HandleFunc("/api/handback/", s.API.handleHandback)

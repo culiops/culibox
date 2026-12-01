@@ -296,6 +296,15 @@ Kept box folders (see [Features](FEATURES.md)) live under `boxstate/.kept/` and 
 
 Settings › Workspace roots lists the folders the web UI's Files, git and search can open (see [Configuration](CONFIG.md#workspace-roots)). On a Mac, `/Volumes/<disk>/proj` is a common one, and it is outside the folders the box VM shares. Git status runs in a container inside the VM, so a root the VM cannot see has no git, on the host tier too, and a box cannot start there. When you start a session in such a folder, the line under Workspace in New session says so, and so does the root's row in Settings › Workspace roots, each with a **Share this folder…** button. The button opens Settings › VM folders with the folder filled in; adding it there is your call, and it reaches the VM only when you apply (a VM restart, which ends running boxes). The folder can still become a root without being shared; only git and boxes need the share.
 
+### Health and resources
+
+Settings › Health (see [Features](FEATURES.md)) works the same on a Mac, with these differences.
+
+- The data folder's size includes the box VM's disk image under `vm/`. The image is a sparse file, so CuliBox counts the blocks it uses on your Mac, not the size it could grow to. That is the number `du` prints. `ls -l` prints the larger one.
+- The disk that holds the data folder, and so the box VM's image, is the one the low-disk banner watches.
+- Docker storage is read through the box VM's own socket, so the images, build cache, containers and volumes it lists are all CuliBox's. It is the same as running `docker system df` with the `--host` and `--config` that CuliBox uses. Your own Docker (Docker Desktop, another colima) is not in the numbers.
+- CuliBox never starts the VM to measure it. While the VM is stopped, the Docker part reads "unavailable: box VM stopped".
+
 ### Every box
 
 Every box, with or without a credential binding (AWS connections, a `github` binding or static tokens), gets a locked-down network,

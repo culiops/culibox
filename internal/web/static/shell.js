@@ -528,12 +528,15 @@ function selectSettingsTab(name) {
   if (name === "tokens" && typeof loadTokens === "function") loadTokens();
   // Leaving it takes a one-time token reveal off the page (tokens.js); coming back loads the tab afresh.
   if (name !== "tokens" && typeof tokLeave === "function") tokLeave();
+  // Health polls only while it is shown (healthtab.js).
+  if (name !== "health" && typeof healthLeave === "function") healthLeave();
   if (name === "accounts" && typeof loadAccounts === "function") loadAccounts();
   if (name === "creds" && typeof loadCredentials === "function") loadCredentials();
   if (name === "vmfolders" && typeof loadVMFolders === "function") loadVMFolders();
   if (name === "wsroots" && typeof loadWsRoots === "function") loadWsRoots();
   if (name === "linktrust" && typeof loadLinkTrust === "function") loadLinkTrust();
   if (name === "about" && typeof loadAboutInfo === "function") loadAboutInfo();
+  if (name === "health" && typeof loadHealth === "function") loadHealth();
   // The profile form's pickers list what Credentials holds now, not what it held at page load.
   if (name === "manage" && typeof refreshCredLists === "function") refreshCredLists();
   // And the profile list what the server holds now (a profile made through the
@@ -576,6 +579,8 @@ function initDialogs() {
     d.addEventListener("close", focusTerminal);
     // Settings closing is leaving the Access-tokens tab: a one-time token reveal goes with it.
     d.addEventListener("close", () => { if (d.id === "settings-modal" && typeof tokLeave === "function") tokLeave(); });
+    // And leaving Health: its poll stops.
+    d.addEventListener("close", () => { if (d.id === "settings-modal" && typeof healthLeave === "function") healthLeave(); });
     // Sheets attach a one-shot onClose callback (openSheet's opts.onClose);
     // every other dialog leaves __onClose unset, so this is a no-op for them.
     d.addEventListener("close", () => {

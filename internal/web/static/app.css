@@ -1180,6 +1180,38 @@
     #bug-status a { color: var(--accent); }
     #bug-modal .btn:disabled { opacity: .5; cursor: default; }
     #about-version { margin-top: 0; font-size: 14px; overflow-wrap: anywhere; }
+    /* Settings > Health (#256): desktop.css draws it; on a phone it only must not overflow (spec: mobile is a later session). */
+    #health .hl-k, #health .hl-v { min-width: 0; overflow-wrap: anywhere; }
+    /* The phone's minimal base (not a design: that is a later session): each label apart from its value, the meter and
+       the chip drawn, the muted parts grey, the Storage columns stacked. desktop.css owns everything above 700px. */
+    @media (max-width: 700px) {
+      #health .hl-body { display: flex; flex-direction: column; gap: 14px; }
+      #health .hl-card { border: 1px solid var(--border); background: var(--panel); }
+      #health .hl-head { display: flex; align-items: baseline; gap: 8px; padding: 8px 12px; border-bottom: 1px solid var(--border); }
+      #health .hl-title { margin: 0; font-size: 14px; font-weight: 600; }
+      #health .hl-when { margin-left: auto; font-size: 12px; color: var(--muted); text-align: right; }
+      #health .hl-row { display: flex; gap: 12px; padding: 8px 12px; border-bottom: 1px solid var(--border); }
+      #health .hl-row > .hl-k { flex: 0 1 40%; }
+      #health .hl-row > .hl-v { flex: 1 1 60%; }
+      #health .hl-sub { font-size: 12px; color: var(--muted); }
+      #health .hl-line { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+      #health .hl-v .meter { position: relative; height: 4px; margin-top: 6px; overflow: hidden; background: var(--border); }
+      #health .hl-v .meter > i { position: absolute; inset: 0 auto 0 0; background: var(--accent); }
+      #health .hl-v .meter.is-low > i { background: var(--warn-fg); }
+      #health .hl-v .meter.is-crit > i { background: var(--danger); }
+      #health .chip { display: inline-flex; align-items: center; min-height: 0; padding: 0 6px; font-size: 11px; line-height: 18px; }
+      #health .chip-needs { color: var(--warn-fg); border-color: var(--warn-fg); }
+      #health .chip-error { color: var(--danger); border-color: var(--danger); }
+      #health .hl-note { margin: 0; padding: 8px 12px; font-size: 12px; color: var(--muted); }
+      #health .hl-grid { padding: 4px 12px; }
+      #health .hl-cell { display: flex; justify-content: space-between; gap: 12px; padding: 4px 0; border-bottom: 1px solid var(--border); }
+      #health .hl-cell:last-child { border-bottom: 0; }
+      #health .hl-cell > * { min-width: 0; overflow-wrap: anywhere; }
+      #health .hl-cell > :last-child { text-align: right; }
+      #health .muted { color: var(--muted); }
+      #health .hl-subhead { padding: 10px 12px 0; border-top: 1px solid var(--border); font-weight: 600; }
+      #health .hl-subhead .hl-sub { font-weight: 400; }
+    }
     #spawn-modal { width: 580px; }
     #analytics-modal { width: 960px; max-width: 96vw; }
     #an-tabs { flex-wrap: wrap; }
