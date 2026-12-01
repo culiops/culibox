@@ -2065,14 +2065,16 @@ async function sendAnswer(s, choice) {
   await refreshSessions();
 }
 
-// postSessionAction: POST /api/sessions/{id}/{action} with no body. Resolves to
+// postSessionAction: POST /api/sessions/{id}/{action}, with no body, or `body` as JSON
+// when one is given. Resolves to
 // the Response; never throws — a failed request resolves to {ok:false,status:0}.
 // It gives up after `ms` (deadline.js; #257): the result is then also {timedOut:true,
 // error}, which showActionTimeout words. The server still finishes what it was asked,
 // so a late success is what the next poll shows.
-async function postSessionAction(id, action, ms = ACTION_TIMEOUT_MS) {
+async function postSessionAction(id, action, ms = ACTION_TIMEOUT_MS, body) {
+  const init = body ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : { method: "POST" };
   try {
-    return await withDeadline(ms, (signal) => fetch("/api/sessions/" + encodeURIComponent(id) + "/" + action, { method: "POST", signal }));
+    return await withDeadline(ms, (signal) => fetch("/api/sessions/" + encodeURIComponent(id) + "/" + action, Object.assign({ signal }, init)));
   } catch (e) {
     const out = { ok: false, status: 0, json: async () => null };
     if (e && e.timedOut) { out.timedOut = true; out.error = e; }
@@ -2094,9 +2096,20 @@ function actionSubject(id) {
 }
 
 // bringHomeNow: "Bring work home now". The request only starts the return (202);
-// its result lands on the session's return state and noteReturns toasts it.
+// its result lands on the session's return state and noteReturns toasts it. A
+// box/<branch> the host has moved on (notHomeNotFF) is named first: Overwrite sends
+// those names, the only ones the server overwrites; Keep brings the rest home and
+// leaves them; Cancel sends nothing. A branch this does not know about stays not
+// home (the server only fast-forwards it), so it is asked about at the next press.
 async function bringHomeNow(s) {
-  const res = await postSessionAction(s.id, "bring-home");
+  const notFF = notHomeNotFF(s, profiles.find((p) => p.name === s.agent));
+  let overwrite = null;
+  if (notFF.length) {
+    const outcome = await askChoice(notHomeOverwriteAsk(notFF));
+    if (outcome === "cancel") return;
+    if (outcome === "confirm") overwrite = { overwrite: notFF };
+  }
+  const res = await postSessionAction(s.id, "bring-home", ACTION_TIMEOUT_MS, overwrite);
   if (res.timedOut) { showActionTimeout("bring work home from " + actionSubject(s.id), res); return; }
   if (!res.ok) {
     let msg = "";

@@ -1042,6 +1042,23 @@ func TestReturnWorkNowTriggersPickTheirMode(t *testing.T) {
 	}
 }
 
+// The branches the user confirmed overwriting reach the clone layer with the
+// session menu's forced return, as they were given.
+func TestReturnWorkPassesTheConfirmedOverwrites(t *testing.T) {
+	f := newRefreshFake(t)
+	dir := cloneDir(t)
+	f.h.ReturnWork(context.Background(), config.Clone{Of: "/r", Dir: dir},
+		session.ReturnOpts{Trigger: session.ReturnNow, Overwrite: []string{"feat-x"}})
+	req := f.lastRet(t)
+	if req.Mode != clone.ReturnForced || !slices.Equal(req.Overwrite, []string{"feat-x"}) {
+		t.Fatalf("mode %v, overwrite %q; want forced with [feat-x]", req.Mode, req.Overwrite)
+	}
+	f.h.ReturnWork(context.Background(), config.Clone{Of: "/r", Dir: dir}, session.ReturnOpts{Trigger: session.ReturnNow})
+	if req := f.lastRet(t); len(req.Overwrite) != 0 {
+		t.Fatalf("overwrite %q with none confirmed, want none", req.Overwrite)
+	}
+}
+
 // Whatever the trigger, a box of another instance still skips the return.
 func TestReturnWorkOtherInstanceSkipsEveryTrigger(t *testing.T) {
 	for _, trig := range []string{session.ReturnOnIdle, session.ReturnOnHost} {
@@ -1962,7 +1979,7 @@ func TestCheckOfRefusesFolderBoxedInPlaceWithoutGit(t *testing.T) {
 		retRan = true
 		return clone.ReturnResult{}
 	}
-	s := h.doReturn(context.Background(), config.Clone{Of: nongit, Dir: filepath.Join(home, "copy"), Profile: "p"}, session.ReturnNow, clone.ReturnForced)
+	s := h.doReturn(context.Background(), config.Clone{Of: nongit, Dir: filepath.Join(home, "copy"), Profile: "p"}, session.ReturnNow, clone.ReturnForced, nil)
 	if retRan || !strings.Contains(s.Error, "boxed in place") {
 		t.Fatalf("doReturn ran=%v error=%q", retRan, s.Error)
 	}
@@ -2361,7 +2378,7 @@ func TestCheckOfRefusesAPartialCloneABoxMayHaveWritten(t *testing.T) {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			t.Fatal(err)
 		}
-		s := h.doReturn(ctx, config.Clone{Of: of, Dir: dir, Profile: "p"}, session.ReturnNow, clone.ReturnForced)
+		s := h.doReturn(ctx, config.Clone{Of: of, Dir: dir, Profile: "p"}, session.ReturnNow, clone.ReturnForced, nil)
 		noMarker(t)
 		if !strings.Contains(s.Error, "is a partial clone") {
 			t.Fatalf("doReturn error = %q, want the partial-clone refusal", s.Error)
@@ -2490,7 +2507,7 @@ func TestDoReturnPassesMergeAudit(t *testing.T) {
 	c := config.Clone{Of: "/home/u/repo", Dir: "/c/r", Profile: "dev"}
 
 	// No audit sink: the closure fails closed.
-	h.doReturn(context.Background(), c, session.ReturnOnIdle, clone.ReturnAuto)
+	h.doReturn(context.Background(), c, session.ReturnOnIdle, clone.ReturnAuto, nil)
 	if req.MergeAudit == nil {
 		t.Fatal("MergeAudit not set")
 	}
@@ -2500,7 +2517,7 @@ func TestDoReturnPassesMergeAudit(t *testing.T) {
 
 	var got []broker.CredEvent
 	h.audit = func(e broker.CredEvent) error { got = append(got, e); return nil }
-	h.doReturn(context.Background(), c, session.ReturnOnIdle, clone.ReturnAuto)
+	h.doReturn(context.Background(), c, session.ReturnOnIdle, clone.ReturnAuto, nil)
 	if err := req.MergeAudit("clone_merge_home", "d"); err != nil {
 		t.Fatal(err)
 	}

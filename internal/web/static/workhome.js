@@ -126,6 +126,51 @@ function notHomeBring(branches) {
   return (Array.isArray(branches) ? branches : []).some((b) => notHomeAction(b) === "bringhome");
 }
 
+// notHomeNotFF: the branches of session s's private copy whose box/<branch> the host has moved on (reason not-ff),
+// as the session's own latest return (when it ran) or the profile's last state found them: each once, sorted. The
+// session menu's "Bring work home now" names them and asks before it overwrites them. Either source may be the
+// newer one (the profile page's press writes only the profile's state), so both count; one that is stale only
+// asks a question both of whose answers are safe. The server overwrites only the names it is sent, so a branch
+// the host moved after these were read stays not home and is asked about at the next press.
+function notHomeNotFF(s, profile) {
+  if (!s || !s.clone_of) return [];
+  const lists = [];
+  if (s.return && !s.return.skipped) lists.push(s.return.not_home);
+  if (profile && profile.not_home) lists.push(profile.not_home.branches);
+  const out = new Set();
+  for (const list of lists) {
+    for (const b of Array.isArray(list) ? list : []) {
+      if (b && b.reason === "not-ff" && typeof b.branch === "string" && b.branch !== "") out.add(b.branch);
+    }
+  }
+  return Array.from(out).sort();
+}
+
+// notHomeOverwriteAsk: the askChoice options for overwriting the not-ff branches (notHomeNotFF, never empty).
+// "confirm" overwrites them, "alt" keeps them and brings the rest home, "cancel" does nothing. Branch names are
+// box-written: plain text here, which askDialog sets as text. Cancel has the focus everywhere: the host's
+// commits on an overwritten branch are then reachable only from git's reflog.
+function notHomeOverwriteAsk(branches) {
+  const names = (Array.isArray(branches) ? branches : []).map((b) => "box/" + b);
+  const list = names.length < 2 ? names.join("") : names.slice(0, -1).join(", ") + " and " + names[names.length - 1];
+  const one = names.length === 1;
+  return {
+    title: one ? "Overwrite " + names[0] + "?" : "Overwrite " + names.length + " branches?",
+    body: one
+      ? list + " on the host has commits the box's " + branches[0] + " lacks."
+      : list + " on the host have commits the box's branches lack.",
+    notes: [[one
+      ? "Overwrite puts the box's " + branches[0] + " there, and the host's commits are then only in git's reflog. " +
+        "Keep it leaves " + names[0] + " as it is and brings the other branches home."
+      : "Overwrite puts the box's branches there, and the host's commits are then only in git's reflog. " +
+        "Keep them leaves them as they are and brings the other branches home."]],
+    confirmLabel: "Overwrite",
+    altLabel: one ? "Keep it" : "Keep them",
+    danger: true,
+    focusCancel: true,
+  };
+}
+
 // notHomeFix: the action for nh's reason. Commands are backticked; -base is
 // shown only when the base is not main (an empty base means main).
 function notHomeFix(profile, base, nh, desktop) {
@@ -407,5 +452,5 @@ function returnNews(seen, cloneIds, sessions) {
 }
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { workHomeSuffix, notHomeCount, notHomeLabel, notHomeReasonText, notHomeTitle, notHomeFix, notHomeAction, notHomeCommand, notHomeBring, returnToastText, returnSig, notHomeNews, returnNews, uncommittedLabel, notHomeLine, hostReturnToast, notHomeSig, sessionNotHome, notHomePrefix, notHomeHostSigs, mergeReasonText, mergeToastPart, mergeSig, mergeLastLine, mergeHomeLine, mergeRefused, pathBreakParts, pathBreakNodes };
+  module.exports = { workHomeSuffix, notHomeCount, notHomeLabel, notHomeReasonText, notHomeTitle, notHomeFix, notHomeAction, notHomeCommand, notHomeBring, notHomeNotFF, notHomeOverwriteAsk, returnToastText, returnSig, notHomeNews, returnNews, uncommittedLabel, notHomeLine, hostReturnToast, notHomeSig, sessionNotHome, notHomePrefix, notHomeHostSigs, mergeReasonText, mergeToastPart, mergeSig, mergeLastLine, mergeHomeLine, mergeRefused, pathBreakParts, pathBreakNodes };
 }

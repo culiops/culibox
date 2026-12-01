@@ -268,12 +268,48 @@ func TestReturnForcedModeOverwritesADivergedBoxRef(t *testing.T) {
 	x := newReturnFx(t)
 	racer := strings.TrimSpace(gitIn(t, x.of, "", "commit-tree", "-m", "racer", "main^{tree}"))
 	fixtureGit(t, x.of, "update-ref", "refs/heads/box/feat", racer)
-	res := x.ret(ReturnForced)
+	req := x.retReq(ReturnForced)
+	req.Overwrite = []string{"feat"}
+	res := Return(context.Background(), x.rec, x.dock, req)
 	if want := []string{"box/feat", "box/main"}; !slices.Equal(res.Home, want) || len(res.NotHome) != 0 {
 		t.Errorf("result = %+v", res)
 	}
 	if got, _ := x.ofRev("refs/heads/box/feat"); got == racer {
 		t.Error("box/feat still the host's; the forced mode should take the clone's")
+	}
+}
+
+// The forced mode overwrites only the branches the user named: a diverged
+// box/<b> that was not named is kept and reported not-ff, as a fast-forward
+// return would, so a host commit is never lost without the user being asked.
+// Overwrite means nothing outside the forced mode.
+func TestReturnOverwritesOnlyNamedBranchesAndOnlyWhenForced(t *testing.T) {
+	for _, c := range []struct {
+		name      string
+		mode      ReturnMode
+		overwrite []string
+	}{
+		{"forced-none-named", ReturnForced, nil},
+		{"forced-another-named", ReturnForced, []string{"main", "feat-y"}},
+		{"auto-named", ReturnAuto, []string{"feat"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			x := newReturnFx(t)
+			racer := strings.TrimSpace(gitIn(t, x.of, "", "commit-tree", "-m", "racer", "main^{tree}"))
+			fixtureGit(t, x.of, "update-ref", "refs/heads/box/feat", racer)
+			req := x.retReq(c.mode)
+			req.Overwrite = c.overwrite
+			res := Return(context.Background(), x.rec, x.dock, req)
+			if want := []string{"box/main"}; !slices.Equal(res.Home, want) {
+				t.Errorf("Home = %q, want %q", res.Home, want)
+			}
+			if want := []string{"feat:not-ff"}; !slices.Equal(branchesOf(res.NotHome), want) {
+				t.Errorf("NotHome = %q, want %q", branchesOf(res.NotHome), want)
+			}
+			if got, _ := x.ofRev("refs/heads/box/feat"); got != racer {
+				t.Errorf("box/feat = %s, want the host's %s kept", got, racer)
+			}
+		})
 	}
 }
 

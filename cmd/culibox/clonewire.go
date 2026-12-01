@@ -189,7 +189,7 @@ func (h *cloneHooks) Refresh(ctx context.Context, c config.Clone, o session.Refr
 	var ret *session.ReturnSummary
 	if skip == "" && o.ReturnBudget > 0 {
 		bctx, cancel := context.WithTimeout(rctx, o.ReturnBudget)
-		sum := h.doReturn(bctx, c, session.ReturnOnSpawn, returnModeOf(c, session.ReturnOnSpawn))
+		sum := h.doReturn(bctx, c, session.ReturnOnSpawn, returnModeOf(c, session.ReturnOnSpawn), nil)
 		cancel()
 		ret = &sum
 	}
@@ -346,7 +346,8 @@ func (h *cloneHooks) copyEstimate(ctx context.Context, of, dir string) (clone.Es
 }
 
 // returnModeOf is how a trigger returns a clone's branches: "now" (the session
-// menu) forces; "now-ff" (the profile page) is an explicit press that ignores the
+// menu) forces the branches the user confirmed by name (ReturnOpts.Overwrite)
+// and fast-forwards the rest; "now-ff" (the profile page) is an explicit press that ignores the
 // profile's switch but only fast-forwards, so a diverged box/<b> is reported
 // not-ff and kept; with the switch off every other trigger (idle and host
 // included) only records what is not home; otherwise fast-forward only.
@@ -367,13 +368,14 @@ func returnModeOf(c config.Clone, trigger string) clone.ReturnMode {
 // profile's clone, a dir now in the clone-dirs record, or a record that cannot
 // be read) is refused before anything runs: a box could have planted hooks or
 // config there. A refused return runs nothing, so the state file is left as it
-// was.
-func (h *cloneHooks) doReturn(ctx context.Context, c config.Clone, trigger string, mode clone.ReturnMode) session.ReturnSummary {
+// was. overwrite is clone.ReturnRequest.Overwrite (nil outside the session
+// menu's press).
+func (h *cloneHooks) doReturn(ctx context.Context, c config.Clone, trigger string, mode clone.ReturnMode, overwrite []string) session.ReturnSummary {
 	if err := h.checkOf(c.Of); err != nil {
 		return session.ReturnSummary{Trigger: trigger, At: time.Now(), Profile: c.Profile, Error: clone.Sanitize(err.Error())}
 	}
 	s := returnSummaryOf(trigger, c.Of, h.handback, h.ret(ctx, h.env.Git, h.docker, clone.ReturnRequest{
-		Clone: c, Mode: mode, Image: h.image, Instance: h.instance,
+		Clone: c, Mode: mode, Overwrite: overwrite, Image: h.image, Instance: h.instance,
 		TempDir: filepath.Join(h.dataDir, "clone-fetch"), Home: h.env.Home, DataDir: h.dataDir, Protected: h.env.Protected,
 		MergeAudit: h.mergeAudit(c.Profile),
 	}))
@@ -455,7 +457,7 @@ func (h *cloneHooks) ReturnWork(ctx context.Context, c config.Clone, o session.R
 		sum.Skipped, sum.Error = skip, listErr
 		return sum
 	}
-	return h.doReturn(ctx, c, o.Trigger, returnModeOf(c, o.Trigger))
+	return h.doReturn(ctx, c, o.Trigger, returnModeOf(c, o.Trigger), o.Overwrite)
 }
 
 // ReturnForRepo brings home the clones whose clone_of is cwd or holds it, before
