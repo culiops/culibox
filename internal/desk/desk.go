@@ -142,10 +142,23 @@ func (d *Desk) State() State {
 
 // Inspect is State for any path: it runs the path checks, applies the
 // one-Desk rule (Invalid when Desk is Ours at another recorded path) and looks
-// at the folder, takes no lock and writes nothing. A relative or otherwise unusable
-// path is Invalid with the reason; a folder that is not Desk's is Foreign. The
-// create route uses it to refuse before it audits or touches the VM.
+// at the folder. It writes nothing in the folder, but it reads under the same
+// lock Create and Repair hold (mutex plus flock on desk.lock), so it never sees
+// a Desk half made (folder and marker written, desk.json not yet saved) and
+// calls it Foreign; a second create of the same Desk waits and then finds it
+// Ours. The lock is released before it returns. A relative or otherwise
+// unusable path is Invalid with the reason; a folder that is not Desk's is
+// Foreign. The create route uses it to refuse before it audits or touches the VM.
 func (d *Desk) Inspect(path string) State {
+	// The cheap refusal first, as in Create: a bad path never touches the lock file.
+	if _, err := check(path, d.opts.Home, d.opts.DataDir, d.opts.Protected); err != nil {
+		return State{Kind: Invalid, Path: path, Reason: err.Error()}
+	}
+	unlock, err := d.lock()
+	if err != nil {
+		return State{Kind: Invalid, Path: path, Reason: err.Error()}
+	}
+	defer unlock()
 	if _, err := d.ownedElsewhere(path); err != nil {
 		return State{Kind: Invalid, Path: path, Reason: err.Error()}
 	}
@@ -227,8 +240,8 @@ func (d *Desk) Create(path string) (State, error) {
 
 // ownedElsewhere is the one-Desk rule: when desk.json records a Desk that is
 // Ours at a path other than path, it returns that Desk's state and the refusal
-// (ErrInvalid, a full sentence); else zero and nil. Create enforces it under the
-// lock; Inspect applies it without one, so the route refuses early.
+// (ErrInvalid, a full sentence); else zero and nil. Create and Inspect both apply it under
+// the lock.
 func (d *Desk) ownedElsewhere(path string) (State, error) {
 	f, _, err := Load(d.opts.DataDir)
 	if err != nil || f.ID == "" || f.Path == "" || f.Path == path {

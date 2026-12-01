@@ -679,17 +679,36 @@ func TestInspectLooksAtAnyPathWithoutWriting(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(f.data, FileName)); !os.IsNotExist(err) {
 		t.Fatal("Inspect wrote desk.json")
 	}
-	if _, err := os.Stat(filepath.Join(f.data, lockName)); !os.IsNotExist(err) {
-		t.Fatal("Inspect took the lock file")
-	}
-	// It does not wait for a Create that holds the lock.
+	// It reads under Desk's lock, so it waits for a Create that holds it and
+	// sees the result, never a half-made Desk.
 	unlock, err := f.d.lock()
 	if err != nil {
 		t.Fatal(err)
 	}
+	got := make(chan State, 1)
+	go func() { got <- f.d.Inspect(f.desk()) }()
+	select {
+	case st := <-got:
+		t.Fatalf("Inspect did not wait for the lock: %+v", st)
+	case <-time.After(100 * time.Millisecond):
+	}
+	unlock()
+	select {
+	case st := <-got:
+		if st.Kind != Absent {
+			t.Fatalf("after the lock: %+v", st)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Inspect still waiting after the lock was released")
+	}
+	// A path that is not usable is refused before the lock is asked for.
+	unlock, err = f.d.lock()
+	if err != nil {
+		t.Fatal(err)
+	}
 	defer unlock()
-	if st := f.d.Inspect(f.desk()); st.Kind != Absent {
-		t.Fatalf("under lock: %+v", st)
+	if st := f.d.Inspect("relative/desk"); st.Kind != Invalid {
+		t.Fatalf("relative under lock: %+v", st)
 	}
 }
 
