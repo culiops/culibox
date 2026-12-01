@@ -566,7 +566,7 @@ test("the box VM line: each state's sentence names the folder and the one step; 
     [{ ok: false, state: "pending", folder: "~/box-clones" },
       "~/box-clones was added to the box VM folders but not applied yet. Apply it in Settings › VM folders (this restarts the box VM)."],
     [{ ok: false, state: "read_only", folder: "~/code" },
-      "~/code is shared read-only with the box VM, and a copy needs read & write. Pick a location outside it."],
+      "~/code is a read-only box VM folder, and a copy needs read & write. Pick a location outside it."],
   ];
   for (const [vmState, line] of cases) {
     assert.strictEqual(cdVMLine(vmState), line);

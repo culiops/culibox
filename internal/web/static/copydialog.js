@@ -58,7 +58,7 @@ function cdVMLine(vm) {
     case "pending":
       return f + " was added to the box VM folders but not applied yet. Apply it in Settings › VM folders (this restarts the box VM).";
     case "read_only":
-      return f + " is shared read-only with the box VM, and a copy needs read & write. Pick a location outside it.";
+      return f + " is a read-only box VM folder, and a copy needs read & write. Pick a location outside it.";
     default:
       return f + " is not shared with the box VM, so a box can’t use a copy there. Add it read & write in Settings › VM folders and apply (this restarts the box VM).";
   }

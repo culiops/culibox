@@ -140,7 +140,8 @@ type estimateReply struct {
 // copyVM is whether a box can write a private copy at a location, as far as
 // the box VM's folders go: OK, or the save's VM refusal as a State
 // ("not_shared", "pending", "read_only") and the Folder its fix is about, in
-// the page's form (~ for home).
+// the page's form (~ for home). "read_only" is a read-only box VM folder that
+// holds the location, listed or applied, and no read & write folder to apply.
 type copyVM struct {
 	OK     bool   `json:"ok"`
 	State  string `json:"state,omitempty"`
@@ -154,7 +155,8 @@ type copyVM struct {
 // and with its symlinks resolved. The folder named is the copy's parent when
 // no folder holds it (the location itself when that parent is home or the
 // root: neither can be a VM folder), the listed folder when it is only
-// pending, and the read-only folder that holds it.
+// pending (also when a read-only folder is applied but a listed read & write
+// one would fix it), and the read-only folder that holds it otherwise.
 func copyVMAt(dir, home string, shares box.SharesFunc) *copyVM {
 	if shares == nil {
 		return nil
@@ -198,6 +200,11 @@ func copyVMAt(dir, home string, shares box.SharesFunc) *copyVM {
 		}
 		switch {
 		case ns.ReadOnly:
+			// A listed read & write folder that is not applied yet fixes it
+			// with Apply alone, whatever read-only folder holds p now.
+			if f := holder(v.Listed, p, false, true); f != "" {
+				return &copyVM{State: "pending", Folder: show(f)}
+			}
 			if f := holder(v.Applied, p, true, false); f != "" {
 				return &copyVM{State: "read_only", Folder: show(f)}
 			}
