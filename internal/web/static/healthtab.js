@@ -1,6 +1,6 @@
 "use strict";
 
-// Settings › Health (#256, Part A): the Disks and Storage cards. What each line says is healthmodel.js's (pure);
+// Settings › Health (#256, #130): the CuliBox, Host, Disks and Storage cards. What each line says is healthmodel.js's (pure);
 // this file builds the DOM, every server string as text (createElement / textContent, never markup), and runs the
 // page's poll: GET /api/health every 5 s while the tab is shown and the browser tab is visible (each request renews
 // the server's lease, so nothing is sampled while nobody looks). shell.js calls loadHealth when the tab is shown and
@@ -56,37 +56,53 @@ function hlDiskRow(r) {
       line.appendChild(hlEl("span", HL_LEVEL_CHIP[r.level], r.level));
     }
     v.appendChild(line);
-    if (r.pct !== null) {
-      const m = hlEl("div", HL_LEVEL_METER[r.level] || "meter");
-      m.setAttribute("role", "img");
-      m.setAttribute("aria-label", r.pct + " % used");
-      const fill = hlEl("i");
-      fill.style.width = r.pct + "%";
-      m.appendChild(fill);
-      v.appendChild(m);
-    }
+    if (r.pct !== null) v.appendChild(hlMeter(HL_LEVEL_METER[r.level] || "meter", r.pct, r.pct + " % used"));
   }
   row.append(k, v);
   return row;
 }
 
-// hlRow: a label | value row. `sub` is the muted line under the label, `vsub` the one under the value.
+// hlMeter: the used meter, `pct` wide, with its label for a screen reader.
+function hlMeter(cls, pct, label) {
+  const m = hlEl("div", cls);
+  m.setAttribute("role", "img");
+  m.setAttribute("aria-label", label);
+  const fill = hlEl("i");
+  fill.style.width = pct + "%";
+  m.appendChild(fill);
+  return m;
+}
+
+// hlRow: a label | value row. `sub` is the muted line under the label, `vsub` the one under the value, `vtail` a
+// muted part on the value's own line; `pct` (when a number) draws the meter labelled `meter`.
 function hlRow(r) {
   const k = hlEl("div", "hl-k", r.k);
   if (r.sub) k.appendChild(hlEl("div", "hl-sub", r.sub));
   const v = hlEl("div", "hl-v", r.v);
+  if (r.vtail) v.appendChild(hlEl("span", "hl-sub", r.vtail));
+  if (typeof r.pct === "number") v.appendChild(hlMeter("meter", r.pct, r.meter));
   if (r.vsub) v.appendChild(hlEl("div", "hl-sub", r.vsub));
   const row = hlEl("div", "hl-row");
   row.append(k, v);
   return row;
 }
 
-// hlCuliboxCard: the CuliBox server and everything it runs (culiboxModel).
+// hlCuliboxCard: the CuliBox server and everything it runs (culiboxModel), and on macOS the box VM (vmLine).
 function hlCuliboxCard(snapshot, nowMs) {
   const m = culiboxModel(snapshot, nowMs);
   const card = hlCard("hl-t-cb", "CuliBox", m.when);
   for (const r of m.rows) card.appendChild(hlRow(r));
+  const vm = vmLine(snapshot && snapshot.vm);
+  if (vm) card.appendChild(hlRow(vm));
   if (m.rows.length) card.appendChild(hlEl("p", "hl-note", m.note));
+  return card;
+}
+
+// hlHostCard: the machine's memory, CPU and load (hostModel).
+function hlHostCard(host, nowMs) {
+  const m = hostModel(host, nowMs);
+  const card = hlCard("hl-t-host", "Host", m.when);
+  for (const r of m.rows) card.appendChild(hlRow(r));
   return card;
 }
 
@@ -158,7 +174,8 @@ function hlStorageCard(storage, nowMs) {
 function renderHealth(root, data, nowMs) {
   const snap = (data && data.snapshot) || {};
   const paths = (data && data.paths) || {};
-  root.replaceChildren(hlCuliboxCard(snap, nowMs), hlDisksCard(snap, paths, nowMs), hlStorageCard(snap.storage, nowMs));
+  root.replaceChildren(hlCuliboxCard(snap, nowMs), hlHostCard(snap.host, nowMs), hlDisksCard(snap, paths, nowMs),
+    hlStorageCard(snap.storage, nowMs));
 }
 
 function healthBody() {

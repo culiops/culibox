@@ -2946,6 +2946,8 @@ function paintCompactRow(li, sname, grow, s, conn) {
     d.onclick = () => { if (sub.view === "access" && openPaneView(s.id, "access")) return; openTerminal(s.id, s.name); };
     grow.appendChild(d);
   }
+  // Its CPU and memory, then the box's memory-cap and OOM warnings (#130, resline.js).
+  if (typeof resRowEls === "function") grow.append(...resRowEls(s));
   // Files this session handed back that are flagged for review (#346): one line under the rest, until reviewed.
   const hbl = li.classList.contains("nested") ? null : handbackLine(s);
   if (hbl) grow.appendChild(hbl);
@@ -3953,6 +3955,8 @@ function rowLocal(s) {
     elev: sessionElevated(s, Date.now()),
     // A nested shell's "shell N" depends on its siblings, not on its own record.
     shellLabel: isNestedShell(s, lastSessions) ? shellLabel(s, lastSessions) : "",
+    // The CPU and memory line and its warnings (#130): from their own 30 s poll, not the session record.
+    res: typeof resRowSig === "function" ? resRowSig(s.id) : "",
   };
 }
 
@@ -4009,6 +4013,8 @@ document.addEventListener("visibilitychange", () => {
 });
 // The low-disk banner (#256) under the system banner: its own 60 s poll of /api/health/disk (diskbanner.js).
 if (typeof diskBannerStart === "function") diskBannerStart();
+// Each session row's CPU and memory line (#130): its own 30 s poll of /api/resources (resline.js).
+if (typeof resStart === "function") resStart();
 
 // signalAttention pushes the blocked/done state to the tab title and favicon: the part of the
 // signal you see without looking at the page (titleState, notifymodel.js). Runs on every

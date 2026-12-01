@@ -103,6 +103,14 @@ func (s *Sampler[T]) Latest() (v T, at time.Time, ok bool) {
 	return s.latest, s.latestAt, s.has
 }
 
+// fastLive reports whether the fast lease is live: someone looks at the
+// Health tab or a process list.
+func (s *Sampler[T]) fastLive() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return !s.clk.Now().After(s.fastUntil)
+}
+
 func (s *Sampler[T]) running() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()

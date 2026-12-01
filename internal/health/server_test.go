@@ -25,7 +25,7 @@ func TestChildrenUnionAbducoNotDescendant(t *testing.T) {
 		{PID: 999, PPID: 1, Comm: "unrelated", RSS: 5000},
 	}
 	// 302 is named by both sessions: it must be counted once.
-	_, ch := serverAndChildren(procs, nil, time.Time{}, time.Unix(2000, 0), self,
+	_, ch := serverAndChildrenOf(procs, nil, time.Time{}, time.Unix(2000, 0), self,
 		map[string]int{"a": 200, "b": 300, "c": 302}, time.Unix(1990, 0), "v1", 4)
 	want := map[string]int{"abduco": 2, "git": 1, "other": 4}
 	if len(ch.ByKind) != len(want) {
@@ -55,7 +55,7 @@ func TestChildrenRSSUnavailableIsPartial(t *testing.T) {
 		{PID: 1, PPID: 0, Comm: "culibox", RSS: 100},
 		{PID: 2, PPID: 1, Comm: "git", RSS: -1},
 	}
-	_, ch := serverAndChildren(procs, nil, time.Time{}, time.Unix(2000, 0), 1, nil, time.Unix(1990, 0), "v", 1)
+	_, ch := serverAndChildrenOf(procs, nil, time.Time{}, time.Unix(2000, 0), 1, nil, time.Unix(1990, 0), "v", 1)
 	if ch.All.RSS != 100 || !ch.All.Partial || ch.All.Procs != 2 {
 		t.Errorf("All = %+v, want RSS 100, partial, 2 procs", ch.All)
 	}
@@ -66,7 +66,7 @@ func TestServerStats(t *testing.T) {
 	start := time.Unix(1990, 0)
 	at := time.Unix(2000, 0)
 	procs := []procinfo.Proc{{PID: self, PPID: 1, Comm: "culibox", RSS: 4096, StartUnix: 1990, CPUTime: time.Second}}
-	srv, ch := serverAndChildren(procs, nil, time.Time{}, at, self, nil, start, "v1.2", 4)
+	srv, ch := serverAndChildrenOf(procs, nil, time.Time{}, at, self, nil, start, "v1.2", 4)
 	if srv.Goroutines <= 0 || srv.FDs == nil || *srv.FDs <= 0 {
 		t.Errorf("Goroutines=%d FDs=%v, want > 0", srv.Goroutines, srv.FDs)
 	}
@@ -85,7 +85,7 @@ func TestServerStats(t *testing.T) {
 
 	// Second sample: 0.5 s of CPU over 2 s wall on 4 cores = 6.25 % of the host.
 	procs2 := []procinfo.Proc{{PID: self, PPID: 1, Comm: "culibox", RSS: 4096, StartUnix: 1990, CPUTime: 1500 * time.Millisecond}}
-	srv, _ = serverAndChildren(procs2, procs, at, at.Add(2*time.Second), self, nil, start, "v1.2", 4)
+	srv, _ = serverAndChildrenOf(procs2, procs, at, at.Add(2*time.Second), self, nil, start, "v1.2", 4)
 	if srv.CPUPercent == nil || *srv.CPUPercent < 6.24 || *srv.CPUPercent > 6.26 {
 		t.Errorf("CPUPercent = %v, want 6.25", srv.CPUPercent)
 	}
@@ -107,7 +107,7 @@ func TestServerCPUCappedAtWholeHost(t *testing.T) {
 		{PID: self, PPID: 1, Comm: "culibox", RSS: 1, StartUnix: 2001, CPUTime: 10 * time.Second},
 		{PID: 101, PPID: self, Comm: "git", RSS: 1, StartUnix: 2001, CPUTime: 10 * time.Second},
 	}
-	srv, ch := serverAndChildren(procs, prev, prevAt, at, self, nil, start, "v", 1)
+	srv, ch := serverAndChildrenOf(procs, prev, prevAt, at, self, nil, start, "v", 1)
 	if srv.CPUPercent == nil || *srv.CPUPercent != 100 {
 		t.Errorf("Server CPUPercent = %v, want 100", deref(srv.CPUPercent))
 	}
@@ -117,7 +117,7 @@ func TestServerCPUCappedAtWholeHost(t *testing.T) {
 }
 
 func TestServerNotInTableIsUnavailable(t *testing.T) {
-	srv, ch := serverAndChildren(nil, nil, time.Time{}, time.Unix(2000, 0), 100, nil, time.Unix(1990, 0), "v", 1)
+	srv, ch := serverAndChildrenOf(nil, nil, time.Time{}, time.Unix(2000, 0), 100, nil, time.Unix(1990, 0), "v", 1)
 	if srv.Unavailable == "" || ch.Unavailable == "" {
 		t.Errorf("an empty process table must say unavailable: %+v %+v", srv, ch)
 	}
@@ -132,7 +132,7 @@ func TestServerNotInTableIsUnavailable(t *testing.T) {
 
 func TestServerRSSUnavailableIsNilNotZero(t *testing.T) {
 	procs := []procinfo.Proc{{PID: 1, Comm: "culibox", RSS: -1, StartUnix: 1990, CPUTime: time.Second}}
-	srv, _ := serverAndChildren(procs, nil, time.Time{}, time.Unix(2000, 0), 1, nil, time.Unix(1990, 0), "v", 1)
+	srv, _ := serverAndChildrenOf(procs, nil, time.Time{}, time.Unix(2000, 0), 1, nil, time.Unix(1990, 0), "v", 1)
 	if srv.RSS != nil || srv.Unavailable == "" {
 		t.Errorf("RSS -1 must be nil with a reason: %+v", srv)
 	}
@@ -147,9 +147,16 @@ func TestChildrenSessionPidAlsoServerDescendantCountedOnce(t *testing.T) {
 		{PID: 2, PPID: 1, Comm: "abduco", RSS: 1},
 		{PID: 3, PPID: 2, Comm: "claude", RSS: 1},
 	}
-	_, ch := serverAndChildren(procs, nil, time.Time{}, time.Unix(2000, 0), 1,
+	_, ch := serverAndChildrenOf(procs, nil, time.Time{}, time.Unix(2000, 0), 1,
 		map[string]int{"a": 2}, time.Unix(1990, 0), "v", 1)
 	if ch.ByKind["abduco"] != 1 || ch.ByKind["other"] != 1 || ch.All.Procs != 3 {
 		t.Errorf("ByKind=%v All.Procs=%d, want each once", ch.ByKind, ch.All.Procs)
 	}
+}
+
+// serverAndChildrenOf is serverAndChildren from raw tables, as one sample
+// builds them: the index of procs and the rates since prev.
+func serverAndChildrenOf(procs, prev []procinfo.Proc, prevAt, at time.Time, self int,
+	sessions map[string]int, start time.Time, version string, cores int) (Server, Children) {
+	return serverAndChildren(newProcIndex(procs), CPUPercents(prev, procs, prevAt, at), at, self, sessions, start, version, cores)
 }

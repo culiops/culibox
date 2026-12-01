@@ -5,9 +5,12 @@ const test = require("node:test");
 const assert = require("node:assert");
 const {
   hlBytes, hlBytesDec, hlAgo, hlTook, diskRowsModel, storageModel, diskBannerModel, culiboxModel, hlUptime,
+  hostModel, vmLine, resLineModel, capLine, oomLine,
 } = require("../static/healthmodel.js");
 
 const GiB = 2 ** 30;
+const FSI = "\u2068"; // first-strong isolate: a process name is untrusted text, isolated from what is around it
+const PDI = "\u2069";
 const MiB = 2 ** 20;
 const NOW = Date.parse("2026-12-01T10:00:00Z");
 const ago = (s) => new Date(NOW - s * 1000).toISOString();
@@ -350,4 +353,290 @@ test("culiboxModel: CPU rounds to a whole percent", () => {
 
 test("culiboxModel: an empty version is left out", () => {
   assert.ok(culiboxModel(cb(srv({ version: "" }), kids()), NOW).rows[0].v.endsWith("up 3 d"));
+});
+
+// ---------------------------------------------------------------- host, VM (#130, Part C)
+
+const host = (over) => Object.assign({ at: ago(3), mem_total: 11.7 * GiB, mem_available: 1.9 * GiB, cpu_percent: 41.2,
+  load: [2.3, 1.94, 1.6], cores: 6, method: "proc" }, over);
+const row = (k, v, over) => Object.assign({ k, sub: "", v, vsub: "", vtail: "", pct: null, meter: "" }, over);
+
+test("hostModel: Memory with its meter, CPU of the cores, Load with its sub, strings verbatim", () => {
+  const m = hostModel(host(), NOW);
+  assert.strictEqual(m.when, "checked 3 s ago");
+  assert.deepStrictEqual(m.rows, [
+    row("Memory", "9.8 of 11.7 GB used", { pct: 84, meter: "84 % of memory used" }),
+    row("CPU", "41 % of 6 cores"),
+    row("Load", "2.3 · 1.9 · 1.6", { vtail: " 1, 5 and 15 min" }),
+  ]);
+});
+
+test("hostModel: used and total in different units keep both units; one core is singular", () => {
+  const m = hostModel(host({ mem_total: 2 * GiB, mem_available: 2 * GiB - 900 * MiB, cores: 1 }), NOW);
+  assert.strictEqual(m.rows[0].v, "900 MB of 2 GB used");
+  assert.strictEqual(m.rows[1].v, "41 % of 1 core");
+});
+
+test("hostModel: no core count prints the percent alone, never of 0 cores", () => {
+  assert.strictEqual(hostModel(host({ cores: 0 }), NOW).rows[1].v, "41 %");
+  assert.strictEqual(hostModel(host({ cores: undefined }), NOW).rows[1].v, "41 %");
+});
+
+test("hostModel: the macOS method marks Memory and CPU approximate", () => {
+  const m = hostModel(host({ method: "sysctl+ps (approximate)" }), NOW);
+  assert.deepStrictEqual(m.rows.map((r) => r.sub), ["approximate", "approximate", ""]);
+  assert.deepStrictEqual(hostModel(host(), NOW).rows.map((r) => r.sub), ["", "", ""]);
+});
+
+test("hostModel: absent numbers read not measured with the server's reason, never 0", () => {
+  const m = hostModel(host({ mem_total: undefined, mem_available: undefined, cpu_percent: undefined, load: undefined,
+    unavailable: "MemAvailable missing; cpu not readable; load not readable" }), NOW);
+  assert.deepStrictEqual(m.rows, [
+    row("Memory", "not measured", { vsub: "unavailable: MemAvailable missing" }),
+    row("CPU", "not measured", { vsub: "unavailable: cpu not readable" }),
+    row("Load", "not measured", { vsub: "unavailable: load not readable" }),
+  ]);
+  assert.ok(!/\b0 (%|B|GB)/.test(JSON.stringify(m.rows)));
+});
+
+test("hostModel: an absent CPU with no reason is still being measured", () => {
+  assert.strictEqual(hostModel(host({ cpu_percent: undefined }), NOW).rows[1].v, "measuring");
+  assert.strictEqual(hostModel(host({ cpu_percent: 0 }), NOW).rows[1].v, "0 % of 6 cores");
+});
+
+test("hostModel: no host yet reads measuring with no rows", () => {
+  assert.deepStrictEqual(hostModel(undefined, NOW), { when: "measuring…", rows: [] });
+});
+
+const vmRec = (over) => Object.assign({ at: ago(3), mem_configured: 8 * GiB, mem_used: 3.1 * GiB, disk_total: 60 * GiB, disk_free: 20 * GiB }, over);
+
+test("vmLine: used inside the VM against what it was given", () => {
+  assert.deepStrictEqual(vmLine(vmRec()), row("Box VM", "3.1 of 8 GB used inside (8 GB reserved, box_vm_memory_gib)"));
+});
+
+test("vmLine: unavailable and disk_unavailable are shown as text; no VM, no row", () => {
+  const u = vmLine(vmRec({ mem_used: 0, disk_total: 0, disk_free: 0, unavailable: "box VM stopped" }));
+  assert.deepStrictEqual(u, row("Box VM", "unavailable on macOS: box VM stopped"));
+  const d = vmLine(vmRec({ disk_total: 0, disk_free: 0, disk_unavailable: "box VM disk not readable" }));
+  assert.strictEqual(d.v, "3.1 of 8 GB used inside (8 GB reserved, box_vm_memory_gib)");
+  assert.strictEqual(d.vsub, "disk inside: unavailable on macOS: box VM disk not readable");
+  assert.strictEqual(vmLine(undefined), null);
+});
+
+// ---------------------------------------------------------------- session line, cap, OOM
+
+const BOX = "ab-box-0123456789ab";
+const bx = (over) => Object.assign({ name: BOX, at: ago(3), mem_bytes: 1.2 * GiB, mem_cap: 5.7 * GiB, cpu_percent: 34.4,
+  cpu_cap: 2, cpu_of: "cap", cores: 6, oom_kills: 0, oom_rose: false, at_cap: false, pressure_measured: true, measuring: false }, over);
+const su = (over) => Object.assign({ id: "sh-1", box: BOX, rss: 1.2 * GiB, cpu_percent: 34.4, shared: false }, over);
+const hostSu = (over) => Object.assign({ id: "sh-2", rss: 640 * MiB, cpu_percent: 12, procs: 6, shared: false }, over);
+const res = (sessions, boxes, top) => ({ schema: 1, at: ago(3), measuring: false, sessions, boxes: boxes || [], box_top: top || [] });
+const line = (u, r) => resLineModel(u, r || res([u], [bx()]));
+const BOX_TITLE = "The box's memory against its cap, and CPU as a share of the box's 2-CPU cap. Read from the kernel every 30 s.";
+const CLICK = " Click to show the processes.";
+
+test("resLineModel: a boxed session with both caps", () => {
+  assert.deepStrictEqual(line(su()), {
+    text: "1.2 / 5.7 GB · 34 % of 2 CPUs",
+    title: BOX_TITLE + CLICK,
+    aria: "1.2 / 5.7 GB · 34 % of 2 CPUs. Show processes",
+  });
+});
+
+test("resLineModel: a box with no memory cap, or no CPU cap", () => {
+  const noMem = line(su(), res([su()], [bx({ mem_cap: undefined })]));
+  assert.strictEqual(noMem.text, "1.2 GB · 34 % of 2 CPUs");
+  assert.strictEqual(noMem.title, "The box's memory (it has no memory cap), and CPU as a share of the box's 2-CPU cap. Read from the kernel every 30 s." + CLICK);
+  const noCPU = line(su({ cpu_percent: 16.2 }), res([su()], [bx({ cpu_cap: undefined, cpu_of: "cores" })]));
+  assert.strictEqual(noCPU.text, "1.2 / 5.7 GB · 16 % of 6 cores");
+  assert.strictEqual(noCPU.title, "The box's memory against its cap, and CPU as a share of 6 cores (the box has no CPU cap). Read from the kernel every 30 s." + CLICK);
+  assert.strictEqual(line(su(), res([su()], [bx({ cpu_cap: 1 })])).text, "1.2 / 5.7 GB · 34 % of 1 CPU");
+  assert.strictEqual(line(su(), res([su()], [bx({ cpu_cap: 1.5 })])).text, "1.2 / 5.7 GB · 34 % of 1.5 CPUs");
+});
+
+test("resLineModel: a host session", () => {
+  const u = hostSu();
+  assert.deepStrictEqual(resLineModel(u, res([u])), {
+    text: "640 MB · 12 % of host",
+    title: "Memory of this session's processes, and CPU as a share of the whole host. Read every 30 s." + CLICK,
+    aria: "640 MB · 12 % of host. Show processes",
+  });
+});
+
+test("resLineModel: an absent CPU reads CPU measuring, an absent memory memory not measured, never 0", () => {
+  assert.strictEqual(line(su({ cpu_percent: undefined }), res([su()], [bx({ cpu_percent: undefined, measuring: true })])).text,
+    "1.2 / 5.7 GB · CPU measuring");
+  const u = hostSu({ cpu_percent: undefined });
+  assert.strictEqual(resLineModel(u, res([u])).text, "640 MB · CPU measuring");
+  const v = hostSu({ rss: undefined });
+  assert.strictEqual(resLineModel(v, res([v])).text, "memory not measured · 12 % of host");
+});
+
+test("resLineModel: a partial host session is a lower bound", () => {
+  const u = hostSu({ partial: true });
+  const m = resLineModel(u, res([u]));
+  assert.strictEqual(m.text, "at least 640 MB · at least 12 % of host");
+  assert.strictEqual(m.title, "Memory of this session's processes, and CPU as a share of the whole host. Read every 30 s. Some processes could not be read, so these are at least the numbers." + CLICK);
+});
+
+test("resLineModel: unavailable reads usage unavailable, the reason in the title", () => {
+  const u = { id: "sh-1", box: BOX, shared: false, unavailable: "box numbers not read" };
+  assert.deepStrictEqual(resLineModel(u, res([u], [])), {
+    text: "usage unavailable",
+    title: "Usage unavailable: box numbers not read." + CLICK,
+    aria: "usage unavailable. Show processes",
+  });
+});
+
+test("resLineModel: an unavailable box prints none of its numbers (they serialise as 0)", () => {
+  const b = bx({ mem_bytes: 0, mem_cap: undefined, cpu_percent: undefined, unavailable: "needs cgroup v2" });
+  const m = resLineModel(su(), res([su()], [b]));
+  assert.strictEqual(m.text, "usage unavailable");
+  assert.strictEqual(m.title, "Usage unavailable: needs cgroup v2." + CLICK);
+  const gone = resLineModel(su(), res([su()], []));
+  assert.strictEqual(gone.text, "usage unavailable");
+  assert.strictEqual(gone.title, "Usage unavailable: box numbers not read." + CLICK);
+});
+
+test("resLineModel: a shared box says so in the title", () => {
+  const a = su({ shared: true }), b = su({ id: "sh-3", shared: true }), c = su({ id: "sh-4", shared: true });
+  assert.strictEqual(line(a, res([a, b], [bx()])).title, BOX_TITLE + CLICK + " Shared with 1 other session.");
+  assert.strictEqual(line(a, res([a, b, c], [bx()])).title, BOX_TITLE + CLICK + " Shared with 2 other sessions.");
+});
+
+test("resLineModel: measuring before the first sample; nothing for a session the sample does not know", () => {
+  assert.deepStrictEqual(resLineModel(undefined, { schema: 1, at: ago(0), measuring: true, sessions: [], boxes: [], box_top: [] }), {
+    text: "measuring…", title: "Measuring CPU and memory." + CLICK, aria: "measuring. Show processes",
+  });
+  assert.strictEqual(resLineModel(undefined, res([])), null);
+  assert.strictEqual(resLineModel(su(), null), null);
+});
+
+test("capLine: at cap, with and without the biggest process, and without pressure", () => {
+  const top = { box: BOX, comm: "chromium", rss: 4.5 * GiB };
+  const at = bx({ mem_bytes: 5.6 * GiB, at_cap: true });
+  assert.strictEqual(capLine(at, top), "Box at its memory cap: slowed down, not hung. Biggest: " + FSI + "chromium" + PDI + " 4.5 GB");
+  assert.strictEqual(capLine(at, undefined), "Box at its memory cap: slowed down, not hung.");
+  assert.strictEqual(capLine(bx({ at_cap: true, pressure_measured: false }), undefined),
+    "Box at its memory cap (pressure not measured): slowed down, not hung.");
+  assert.strictEqual(capLine(bx({ at_cap: true, pressure_measured: false }), top),
+    "Box at its memory cap (pressure not measured): slowed down, not hung. Biggest: " + FSI + "chromium" + PDI + " 4.5 GB");
+});
+
+test("capLine: not at cap, unavailable, or no box: no line", () => {
+  assert.strictEqual(capLine(bx(), undefined), null);
+  assert.strictEqual(capLine(bx({ at_cap: true, unavailable: "needs cgroup v2" }), undefined), null);
+  assert.strictEqual(capLine(undefined, undefined), null);
+});
+
+test("oomLine: singular, plural, new since the last sample", () => {
+  assert.deepStrictEqual(oomLine(bx({ oom_kills: 1 })), { text: "1 process in this box was killed for memory since it started", isNew: false });
+  assert.deepStrictEqual(oomLine(bx({ oom_kills: 3, oom_rose: true })), { text: "3 processes in this box were killed for memory since it started", isNew: true });
+  assert.strictEqual(oomLine(bx()), null);
+  assert.strictEqual(oomLine(bx({ oom_kills: 2, unavailable: "needs cgroup v2" })), null);
+  assert.strictEqual(oomLine(undefined), null);
+});
+
+// ---------------------------------------------------------------- process panel (#130 C7)
+
+const { procRowsModel, procPanelHeadModel } = require("../static/healthmodel.js");
+const prow = (over) => Object.assign({ pid: 4183, ppid: 4182, comm: "claude", state: "S", rss: 342 * MiB, cpu_percent: 6.2, age_sec: 3 * 3600 + 5, depth: 0 }, over);
+
+test("procRowsModel: name, pid, state word, memory, CPU and age of each row, in the server's order", () => {
+  const rows = procRowsModel({ procs: [prow(), prow({ pid: 5131, comm: "terraform", state: "R", rss: 96 * MiB, cpu_percent: 5, age_sec: 125, depth: 3 })] });
+  assert.deepStrictEqual(rows[0], { name: FSI + "claude" + PDI, tree: "", indent: 0, pid: "4183", state: "sleeping", stateTitle: "", isD: false,
+    mem: "342 MB", memTitle: "", cpu: "6 %", cpuTitle: "", age: "3 h" });
+  assert.deepStrictEqual(rows[1], { name: FSI + "terraform" + PDI, tree: "└ ", indent: 20, pid: "5131", state: "running", stateTitle: "", isD: false,
+    mem: "96 MB", memTitle: "", cpu: "5 %", cpuTitle: "", age: "2 m" });
+});
+
+test("procRowsModel: state words; D reads waiting (D) with its tooltip", () => {
+  const st = (s) => procRowsModel({ procs: [prow({ state: s })] })[0];
+  assert.strictEqual(st("R").state, "running");
+  assert.strictEqual(st("S").state, "sleeping");
+  assert.strictEqual(st("T").state, "stopped");
+  assert.strictEqual(st("Z").state, "zombie");
+  assert.strictEqual(st("I").state, "idle");
+  const d = st("D");
+  assert.strictEqual(d.state, "waiting (D)");
+  assert.strictEqual(d.stateTitle, "waiting on disk or memory");
+  assert.strictEqual(d.isD, true);
+  assert.strictEqual(st("X").state, "X", "an unknown letter is shown as it is");
+});
+
+test("procRowsModel: age in s, m, h, d", () => {
+  const age = (s) => procRowsModel({ procs: [prow({ age_sec: s })] })[0].age;
+  assert.strictEqual(age(4), "4 s");
+  assert.strictEqual(age(59), "59 s");
+  assert.strictEqual(age(150), "2 m");
+  assert.strictEqual(age(3 * 3600 + 3599), "3 h");
+  assert.strictEqual(age(2 * 86400 + 5), "2 d");
+});
+
+test("procRowsModel: tree prefix and indent from depth (a box list is flat)", () => {
+  const r = (depth) => procRowsModel({ procs: [prow({ depth })] })[0];
+  assert.deepStrictEqual([r(0).tree, r(0).indent], ["", 0]);
+  assert.deepStrictEqual([r(1).tree, r(1).indent], ["└ ", 0]);
+  assert.deepStrictEqual([r(4).tree, r(4).indent], ["└ ", 30]);
+});
+
+test("procRowsModel: memory not measured is a dash with a tooltip, never 0; CPU absent is a dash (measuring)", () => {
+  const noRSS = prow();
+  delete noRSS.rss;
+  const noCPU = prow();
+  delete noCPU.cpu_percent;
+  const [a, b] = procRowsModel({ measuring: true, procs: [noRSS, noCPU] });
+  assert.strictEqual(a.mem, "—");
+  assert.strictEqual(a.memTitle, "not measured");
+  assert.strictEqual(b.cpu, "—");
+  assert.strictEqual(b.cpuTitle, "measuring");
+  assert.strictEqual(procRowsModel({ procs: [noCPU] })[0].cpuTitle, "not measured", "outside the first list: not measured");
+  assert.strictEqual(procRowsModel({ procs: [prow({ rss: 0, cpu_percent: 0 })] })[0].mem, "0 B", "a real 0 stays 0");
+  assert.deepStrictEqual(procRowsModel(null), []);
+  assert.deepStrictEqual(procRowsModel({ procs: null }), []);
+});
+
+test("procPanelHeadModel: title by kind; sub is the count and the memory added up", () => {
+  const two = [prow({ rss: 2 * MiB }), prow({ rss: 638 * MiB })];
+  assert.deepStrictEqual(procPanelHeadModel({ procs: two }), { title: "Processes", sub: "2 · 640 MB",
+    subTitle: "2 processes, 640 MB of memory between them", msg: "" });
+  assert.strictEqual(procPanelHeadModel({ boxed: true, procs: two }).title, "Processes in this box");
+  assert.strictEqual(procPanelHeadModel({ boxed: true, shared: true, procs: two }).title, "Processes in this box · all sessions");
+  assert.strictEqual(procPanelHeadModel({ procs: [prow()] }).subTitle, "1 process, 342 MB of memory between them");
+});
+
+test("procPanelHeadModel: a truncated list says how many are not shown and that the sum is of the shown rows (F12)", () => {
+  const h = procPanelHeadModel({ boxed: true, truncated: 12, procs: [prow({ rss: 4 * GiB }), prow({ rss: 1.6 * GiB })] });
+  assert.strictEqual(h.sub, "2 · 5.6 GB shown · +12 not shown");
+  assert.strictEqual(h.subTitle, "2 processes shown, 5.6 GB of memory between them; 12 more not shown");
+});
+
+test("procPanelHeadModel: unmeasured memory makes the sum a lower bound; none measured says so", () => {
+  const noRSS = prow();
+  delete noRSS.rss;
+  assert.strictEqual(procPanelHeadModel({ procs: [prow({ rss: 2 * MiB }), noRSS] }).sub, "2 · at least 2 MB");
+  assert.strictEqual(procPanelHeadModel({ procs: [noRSS] }).sub, "1 · memory not measured");
+});
+
+test("procPanelHeadModel: measuring with no rows, unavailable and empty become a message, with no sub", () => {
+  assert.deepStrictEqual(procPanelHeadModel({ measuring: true, procs: [] }), { title: "Processes", sub: "", subTitle: "", msg: "measuring…" });
+  assert.strictEqual(procPanelHeadModel({ measuring: true, procs: [prow()] }).msg, "", "measuring with rows shows the rows");
+  assert.strictEqual(procPanelHeadModel({ boxed: true, unavailable: "box processes not read", procs: [] }).msg, "unavailable: box processes not read");
+  assert.strictEqual(procPanelHeadModel({ procs: [] }).msg, "no processes");
+  assert.strictEqual(procPanelHeadModel(null).msg, "measuring…");
+});
+
+test("process names are isolated (FSI..PDI) from the text around them: RTL override and emoji (Review Focus 1)", () => {
+  const rlo = "ab\u202Efdp.exe"; // U+202E would reorder the size text after it if it were not isolated
+  const emoji = "node \u{1F680}";
+  const top = capLine(bx({ at_cap: true }), { box: BOX, comm: rlo, rss: 4.5 * GiB });
+  assert.strictEqual(top, "Box at its memory cap: slowed down, not hung. Biggest: " + FSI + rlo + PDI + " 4.5 GB");
+  assert.ok(top.endsWith(PDI + " 4.5 GB"), "the size text sits outside the isolates");
+  assert.strictEqual(top.split(FSI).length, 2);
+  assert.strictEqual(top.split(PDI).length, 2);
+  const rows = procRowsModel({ procs: [prow({ comm: rlo }), prow({ comm: emoji })] });
+  assert.strictEqual(rows[0].name, FSI + rlo + PDI);
+  assert.strictEqual(rows[1].name, FSI + emoji + PDI);
+  assert.strictEqual(rows[0].mem, "342 MB", "the other cells are not wrapped");
+  assert.strictEqual(procRowsModel({ procs: [prow({ comm: undefined })] })[0].name, "", "no name: no empty isolate");
 });

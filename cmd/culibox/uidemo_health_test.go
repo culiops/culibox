@@ -5,12 +5,14 @@ package main
 import (
 	"bytes"
 	"log"
+	"os"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/culiops/culibox/internal/health"
+	"github.com/culiops/culibox/internal/procinfo"
 )
 
 // demoClock is a clock the test moves: the disk answer is cached for 30 s, and
@@ -125,3 +127,71 @@ func TestUIDemoHealthUnknownValueLeavesOptions(t *testing.T) {
 }
 
 const gibBytes = int64(1) << 30
+
+// atcap: the live sessions ordered by id are the boxed-at-cap one, a host one
+// and a calm boxed one, however the map is ordered; chromium is the biggest
+// process of the capped box.
+func TestUIDemoHealthAtCap(t *testing.T) {
+	t.Setenv("AB_UIDEMO_HEALTH", "atcap")
+	me := os.Getpid()
+	o := health.Options{
+		DataDir: t.TempDir(),
+		Procs: func() ([]procinfo.Proc, error) {
+			return []procinfo.Proc{{PID: me, PPID: 1, Comm: "culibox", RSS: 1 << 20}}, nil
+		},
+		SessionPids: func() map[string]int { return map[string]int{"sh-3": me, "sh-1": me, "sh-2": me} },
+	}
+	uidemoHealth(&o)
+	svc := health.New(o)
+	l, ok := svc.Procs("sh-1") // watched before the first sample: its list comes with it
+	if !ok || !l.Measuring {
+		t.Fatalf("first Procs = %+v, %v, want measuring", l, ok)
+	}
+	var r health.Resources
+	for i := 0; i < 200; i++ {
+		if r = svc.Resources(); !r.Measuring && len(r.BoxTop) > 0 {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if len(r.BoxTop) != 1 || r.BoxTop[0].Comm != "chromium" || r.BoxTop[0].Box != demoBoxCapped || r.BoxTop[0].RSS != 4500*1024*1024 {
+		t.Fatalf("BoxTop = %+v, want chromium 4.5 GB in %s", r.BoxTop, demoBoxCapped)
+	}
+	byID := map[string]health.SessionUsage{}
+	for _, s := range r.Sessions {
+		byID[s.ID] = s
+	}
+	if s := byID["sh-1"]; s.Box != demoBoxCapped || s.RSS == nil || *s.RSS != 56*gibBytes/10 {
+		t.Errorf("sh-1 = %+v, want boxed in %s at 5.6 GiB", s, demoBoxCapped)
+	}
+	if s := byID["sh-2"]; s.Box != "" || s.Unavailable != "" {
+		t.Errorf("sh-2 = %+v, want a host session", s)
+	}
+	if s := byID["sh-3"]; s.Box != demoBoxCalm || s.RSS == nil || *s.RSS != 12*gibBytes/10 {
+		t.Errorf("sh-3 = %+v, want boxed in %s at 1.2 GiB", s, demoBoxCalm)
+	}
+	for _, b := range r.Boxes {
+		if want := b.Name == demoBoxCapped; b.AtCap != want || b.Unavailable != "" {
+			t.Errorf("box %s = %+v, want at cap %v", b.Name, b, want)
+		}
+		if b.Name == demoBoxCapped && (b.PSIFullAvg60 == nil || *b.PSIFullAvg60 != 50 || b.MemCap == nil || *b.MemCap != 57*gibBytes/10) {
+			t.Errorf("capped box = %+v, want PSI 50 and a 5.7 GiB cap", b)
+		}
+	}
+	l, _ = svc.Procs("sh-1")
+	if l.Unavailable != "" || !l.Boxed || len(l.Procs) != 8 || l.Procs[0].Comm != "chromium" || l.Procs[0].State != "D" {
+		t.Errorf("sh-1 list = %+v, want the mockup's 8 box rows, chromium first, waiting (D)", l)
+	}
+}
+
+// The first live session is the lowest id, not whichever the map yields.
+func TestUIDemoSessionBoxesAreDeterministic(t *testing.T) {
+	base := func() map[string]string { return map[string]string{"c": "", "a": "", "d": "", "b": ""} }
+	f := demoSessionBoxes(base, nil)
+	for i := 0; i < 50; i++ {
+		got := f()
+		if got["a"] != demoBoxCapped || got["b"] != "" || got["c"] != demoBoxCalm || got["d"] != "" {
+			t.Fatalf("run %d: %v", i, got)
+		}
+	}
+}

@@ -18,8 +18,10 @@ import (
 // fake docker with the mockup's numbers, so the page can be checked in a
 // browser. Never part of a release build.
 //
-//	AB_UIDEMO_HEALTH = ok | low | critical
-//	(low: 8.4 GiB free of the 96 GiB data disk; critical: 0.9 GiB; ok: 30 GiB)
+//	AB_UIDEMO_HEALTH = ok | low | critical | atcap
+//	(low: 8.4 GiB free of the 96 GiB data disk; critical: 0.9 GiB; ok: 30 GiB;
+//	atcap: ok disks, and the live sessions as the mockup's boxed-at-cap,
+//	host and boxed ones, see uidemo_health_boxes.go)
 
 func init() { uidemoHealth = uidemoHealthOptions }
 
@@ -33,14 +35,14 @@ func uidemoHealthOptions(o *health.Options) {
 	switch mode {
 	case "":
 		return
-	case "ok":
+	case "ok", "atcap":
 		free = 30 * demoGiB
 	case "low":
 		free = 84 * demoGiB / 10
 	case "critical":
 		free = 9 * demoGiB / 10
 	default:
-		log.Printf("uidemo: AB_UIDEMO_HEALTH=%q is not ok, low or critical; health left as it is", mode)
+		log.Printf("uidemo: AB_UIDEMO_HEALTH=%q is not ok, low, critical or atcap; health left as it is", mode)
 		return
 	}
 	if o.DataDir == "" {
@@ -66,7 +68,14 @@ func uidemoHealthOptions(o *health.Options) {
 		return free, 96 * demoGiB, 1, nil // the data folder and docker's root share one disk
 	}
 	o.CloneDirs = func() []string { return []string{clones} }
-	o.Docker = demoDocker{root: dockerRoot}
+	dd := demoDocker{root: dockerRoot}
+	if mode == "atcap" {
+		boxes := newDemoBoxes()
+		dd.boxes = boxes
+		o.Boxes = boxes
+		o.SessionBoxes = demoSessionBoxes(o.SessionBoxes, o.SessionPids)
+	}
+	o.Docker = dd
 	o.DockerView = func(context.Context) (box.DaemonView, error) {
 		return box.DaemonView{OperatingSystem: "Ubuntu", Name: "demo", Endpoint: "unix:///var/run/docker.sock"}, nil
 	}
@@ -75,9 +84,20 @@ func uidemoHealthOptions(o *health.Options) {
 
 // demoDocker answers the fixed argv the health service sends with the numbers
 // of the mockup (docs/handover/box/256-130-mockup).
-type demoDocker struct{ root string }
+type demoDocker struct {
+	root  string
+	boxes *demoBoxes // non-nil (atcap): answers inspect and top
+}
 
 func (d demoDocker) Stdout(_ context.Context, args []string) (string, error) {
+	if d.boxes != nil && len(args) > 0 {
+		switch args[0] {
+		case "inspect":
+			return d.boxes.inspect(args)
+		case "top":
+			return d.boxes.top(args)
+		}
+	}
 	key := strings.Join(args[:min(len(args), 2)], " ")
 	switch key {
 	case "info --format":

@@ -1,0 +1,156 @@
+"use strict";
+
+// The CPU and memory line on each desktop session row (#130, Part C), with the memory-cap warning and the OOM line
+// under it. It polls GET /api/resources every 30 s while the browser tab is visible (5 s while the server is still
+// measuring), and at once when the tab comes back; each request renews the server's slow lease, so nothing is sampled
+// while nobody looks. A hidden tab and the phone (its cards draw no line) stop the poll; coming back, or the window
+// crossing into desktop width, starts it again. What each line says is healthmodel.js's (resLineModel, capLine,
+// oomLine); this file builds the elements, every server string as text.
+//
+// A row is rebuilt only when its make-up changes (resRowSig: a line or not, a cap warning or not, an OOM line or not
+// and whether it is new), never for new numbers: reconcile.js replaces a row whose signature moved, and that drops the
+// focus inside it (a focused ⋯ or line button) and any open peek. Each answer instead rewrites the numbers of the rows
+// already painted, in place (resPaintInPlace). app.js's paintCompactRow appends resRowEls(s) after the sub-line, and
+// rowLocal carries resRowSig(id).
+//
+// The line is a button: it opens and closes the session's process panel (procpanel.js), and shows it pressed while open.
+
+const RES_POLL_MS = 30000;
+const RES_MEASURING_MS = 5000;
+
+let resStarted = false;
+let resTimer = null; // the one pending poll; null while stopped (hidden tab, phone)
+let resLatest = null; // the newest GET /api/resources answer; null before the first or after a failed one
+let resSent = 0; // requests sent, numbered from 1
+let resApplied = 0; // the number of the newest request whose answer was applied
+
+// resModelFor: what the row of session `id` shows, or null for none.
+function resModelFor(id) {
+  const r = resLatest;
+  if (!r) return null;
+  const u = (r.sessions || []).find((x) => x && x.id === id);
+  const line = resLineModel(u, r);
+  if (!line) return null;
+  const box = u && u.box && !u.unavailable ? (r.boxes || []).find((b) => b && b.name === u.box) : null;
+  const top = box ? (r.box_top || []).find((t) => t && t.box === box.name) : null;
+  return { line, cap: capLine(box, top), oom: oomLine(box) };
+}
+
+// resRowSig(id): the row signature's part for this line: what the row is made of, never its numbers or the time.
+function resRowSig(id) {
+  const m = resModelFor(id);
+  return m ? JSON.stringify(["line", !!m.cap, !!m.oom, !!(m.oom && m.oom.isNew)]) : "";
+}
+
+// resLineClick: the line was pressed: the session's process panel opens, or closes when it is the one open.
+function resLineClick(id, btn) {
+  if (typeof procPanelIsOpen !== "function") return;
+  if (procPanelIsOpen(id)) procPanelClose();
+  else procPanelOpen(id, btn);
+}
+
+// resWarn: a warning under the line (`kind` "cap" or "oom"): the triangle and the text.
+function resWarn(id, kind, cls, text) {
+  const d = document.createElement("div");
+  d.className = cls;
+  d.setAttribute("role", "status");
+  d.dataset.sid = id;
+  d.dataset.res = kind;
+  const t = document.createElement("span");
+  t.textContent = text;
+  d.append(uiIcon("triangle-alert", { size: 12 }), t);
+  return d;
+}
+
+// resSetLine: the line button's numbers (the text, its tooltip and its accessible name).
+function resSetLine(b, line) {
+  const t = b.querySelector(".hl-res-t");
+  if (t && t.textContent !== line.text) t.textContent = line.text;
+  if (b.title !== line.title) b.title = line.title;
+  if (b.getAttribute("aria-label") !== line.aria) b.setAttribute("aria-label", line.aria);
+}
+
+// resRowEls(s): the line, then the cap warning and the OOM line when the box has them. None for an exited session,
+// a nested shell (it runs where its parent does, whose row shows the numbers), or a session the answer does not know.
+function resRowEls(s) {
+  if (!s || s.exited) return [];
+  if (typeof isNestedShell === "function" && isNestedShell(s, lastSessions)) return [];
+  const m = resModelFor(s.id);
+  if (!m) return [];
+  const b = document.createElement("button");
+  b.setAttribute("type", "button");
+  b.className = "hl-res";
+  b.dataset.sid = s.id;
+  b.setAttribute("aria-expanded", typeof procPanelIsOpen === "function" && procPanelIsOpen(s.id) ? "true" : "false");
+  const t = document.createElement("span");
+  t.className = "hl-res-t";
+  const tile = document.createElement("span");
+  tile.className = "hl-pchip";
+  tile.setAttribute("aria-hidden", "true");
+  tile.appendChild(uiIcon("activity", { size: 12 }));
+  b.append(t, tile);
+  resSetLine(b, m.line);
+  b.onclick = () => resLineClick(s.id, b);
+  const out = [b];
+  if (m.cap) out.push(resWarn(s.id, "cap", "hl-cap", m.cap));
+  if (m.oom) out.push(resWarn(s.id, "oom", "hl-cap hl-oom" + (m.oom.isNew ? " is-new" : ""), m.oom.text));
+  return out;
+}
+
+// resPaintInPlace: the newest numbers into the rows already painted. A part that came or went is left to the
+// list's next paint (resRowSig moved, so that row is rebuilt).
+function resPaintInPlace() {
+  const ul = document.getElementById("sessions");
+  if (!ul) return;
+  for (const b of Array.from(ul.querySelectorAll(".hl-res"))) {
+    const m = resModelFor(b.dataset.sid);
+    if (m) resSetLine(b, m.line);
+  }
+  for (const d of Array.from(ul.querySelectorAll(".hl-cap"))) {
+    const m = resModelFor(d.dataset.sid);
+    const text = !m ? null : d.dataset.res === "oom" ? (m.oom ? m.oom.text : null) : m.cap;
+    const t = d.querySelector("span");
+    if (text !== null && t && t.textContent !== text) t.textContent = text;
+  }
+}
+
+// resPoll(ms): the one pending poll is due in ms; null stops it.
+function resPoll(ms) {
+  if (resTimer !== null) clearTimeout(resTimer);
+  resTimer = ms === null ? null : setTimeout(resTick, ms);
+}
+
+function resTick() {
+  if (document.hidden || (typeof mobileActive === "function" && mobileActive(window.innerWidth))) {
+    resPoll(null); // started again by the tab coming back or the window crossing into desktop width
+    return;
+  }
+  resPoll(RES_POLL_MS);
+  const n = ++resSent;
+  api("/api/resources").then((r) => {
+    if (n < resApplied) return; // a newer answer is already shown
+    resApplied = n;
+    resLatest = r;
+    resPaintInPlace();
+    if (r && r.measuring && n === resSent) resPoll(RES_MEASURING_MS);
+  }).catch(() => {
+    if (n < resApplied) return;
+    resApplied = n;
+    resLatest = null; // no stale numbers; the system banner tells about a lost server
+  });
+}
+
+// resStart: once, from app start-up. A second call is a no-op.
+function resStart() {
+  if (resStarted) return;
+  resStarted = true;
+  resTick();
+  document.addEventListener("visibilitychange", resTick); // hidden: stops at once; visible: fetches at once
+  if (typeof mobileMediaQuery === "function" && window.matchMedia) {
+    window.matchMedia(mobileMediaQuery()).addEventListener("change", resTick);
+  }
+}
+
+if (typeof module !== "undefined" && module.exports) {
+  module.exports = { resStart, resRowSig, resRowEls };
+}

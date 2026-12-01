@@ -280,3 +280,179 @@ func TestDiskEndpointNeverSamples(t *testing.T) {
 		t.Errorf("GET /api/health/disk read the process table %d times", n)
 	}
 }
+
+func TestResourcesRoutesNeedAuth(t *testing.T) {
+	s := healthServer(health.New(health.Options{DataDir: t.TempDir()}))
+	ck := issueCookie(t, s)
+	h := s.Handler()
+	for _, p := range []string{"/api/resources", "/api/sessions/s-1/procs"} {
+		if rec := healthGet(t, h, nil, http.MethodGet, p); rec.Code != http.StatusUnauthorized {
+			t.Errorf("GET %s without cookie = %d, want 401", p, rec.Code)
+		}
+	}
+	if rec := healthGet(t, h, ck, http.MethodGet, "/api/resources"); rec.Code != http.StatusOK {
+		t.Errorf("GET /api/resources with cookie = %d (%s)", rec.Code, rec.Body)
+	}
+	for _, p := range []string{"/api/resources", "/api/sessions/s-1/procs"} {
+		for _, m := range []string{http.MethodPost, http.MethodPut, http.MethodDelete} {
+			if rec := healthGet(t, h, ck, m, p); rec.Code != http.StatusMethodNotAllowed && rec.Code != http.StatusForbidden {
+				t.Errorf("%s %s = %d, want 405 (or the CSRF guard's 403)", m, p, rec.Code)
+			}
+		}
+	}
+}
+
+func TestResourcesNilService(t *testing.T) {
+	s := healthServer(nil)
+	ck := issueCookie(t, s)
+	for _, p := range []string{"/api/resources", "/api/sessions/s-1/procs"} {
+		rec := healthGet(t, s.Handler(), ck, http.MethodGet, p)
+		if rec.Code != http.StatusNotFound || !strings.Contains(rec.Body.String(), "health not enabled") {
+			t.Errorf("GET %s = %d %q, want 404 health not enabled", p, rec.Code, rec.Body)
+		}
+	}
+}
+
+// procsRig is a health service with an empty set of live sessions and a count
+// of the process-table reads, which start only when something touches it.
+func procsRig(t *testing.T) (*Server, *http.Cookie, *atomic.Int32) {
+	t.Helper()
+	var reads atomic.Int32
+	svc := health.New(health.Options{
+		DataDir: t.TempDir(),
+		Procs: func() ([]procinfo.Proc, error) {
+			reads.Add(1)
+			return []procinfo.Proc{{PID: 1, Comm: "init"}}, nil
+		},
+		SessionPids:  func() map[string]int { return map[string]int{} },
+		SessionBoxes: func() map[string]string { return map[string]string{} },
+	})
+	s := healthServer(svc)
+	return s, issueCookie(t, s), &reads
+}
+
+func TestResourcesTouchesSlowLease(t *testing.T) {
+	s, ck, reads := procsRig(t)
+	time.Sleep(50 * time.Millisecond)
+	if n := reads.Load(); n != 0 {
+		t.Fatalf("process table read %d times before anyone asked", n)
+	}
+	rec := healthGet(t, s.Handler(), ck, http.MethodGet, "/api/resources")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("code = %d (%s)", rec.Code, rec.Body)
+	}
+	var got struct {
+		Schema    int   `json:"schema"`
+		Measuring bool  `json:"measuring"`
+		Sessions  []any `json:"sessions"`
+		Boxes     []any `json:"boxes"`
+		BoxTop    []any `json:"box_top"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Schema != health.Schema || got.Sessions == nil || got.Boxes == nil || got.BoxTop == nil {
+		t.Errorf("body = %s, want schema and three arrays (never null)", rec.Body)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for reads.Load() == 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("GET /api/resources did not start the sampler (slow lease)")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+func TestProcsUnknownSession404(t *testing.T) {
+	s, ck, _ := procsRig(t)
+	h := s.Handler()
+	// The first call may answer "measuring" (nothing sampled yet); once a
+	// sample knows the live sessions, an id that is not one is a 404.
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		rec := healthGet(t, h, ck, http.MethodGet, "/api/sessions/x/procs")
+		if rec.Code == http.StatusNotFound {
+			if !strings.Contains(rec.Body.String(), "unknown session") {
+				t.Errorf("body = %q", rec.Body)
+			}
+			return
+		}
+		if rec.Code != http.StatusOK || time.Now().After(deadline) {
+			t.Fatalf("GET procs of an unknown session = %d (%s), want 404", rec.Code, rec.Body)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// A bad id is refused before the service is asked: it must not renew a watch
+// or start the sampler.
+func TestProcsBadIDNeverTouchesService(t *testing.T) {
+	s, ck, reads := procsRig(t)
+	h := s.Handler()
+	for _, id := range []string{"..", ".", "a%2Fb", "a%20b", "x;y", strings.Repeat("a", 81), "%C3%A9", "a%00b", "%2e%2e"} {
+		rec := healthGet(t, h, ck, http.MethodGet, "/api/sessions/"+id+"/procs")
+		// "." and ".." are cleaned away by the mux (a redirect) before any handler.
+		if rec.Code != http.StatusNotFound && !(rec.Code == http.StatusTemporaryRedirect && strings.HasPrefix(id, ".")) {
+			t.Errorf("GET procs of %q = %d, want 404", id, rec.Code)
+		}
+	}
+	time.Sleep(100 * time.Millisecond)
+	if n := reads.Load(); n != 0 {
+		t.Errorf("a bad id started the sampler (%d reads)", n)
+	}
+}
+
+type hangBoxes struct{}
+
+func (hangBoxes) ReadBoxes(ctx context.Context, _ []health.BoxRef) (map[string]health.BoxRead, *health.VMRead, error) {
+	<-ctx.Done()
+	return nil, nil, ctx.Err()
+}
+
+// inspectDocker answers `docker inspect` and hangs on everything else.
+type inspectDocker struct{}
+
+func (inspectDocker) Stdout(ctx context.Context, args []string) (string, error) {
+	if args[0] == "inspect" {
+		return "/ab-box-a1 " + strings.Repeat("a", 64) + " 4000\n", nil
+	}
+	<-ctx.Done()
+	return "", ctx.Err()
+}
+
+// TestProcsNeverBlocks: the box reader and docker top hang; the answer is at
+// once, with "measuring".
+func TestProcsNeverBlocks(t *testing.T) {
+	svc := health.New(health.Options{
+		DataDir:      t.TempDir(),
+		Docker:       inspectDocker{},
+		Boxes:        hangBoxes{},
+		Procs:        func() ([]procinfo.Proc, error) { return []procinfo.Proc{{PID: 1, Comm: "init"}}, nil },
+		SessionPids:  func() map[string]int { return map[string]int{"s-1": 900} },
+		SessionBoxes: func() map[string]string { return map[string]string{"s-1": "ab-box-a1"} },
+	})
+	s := healthServer(svc)
+	ck := issueCookie(t, s)
+	h := s.Handler()
+	for i := 0; i < 3; i++ {
+		start := time.Now()
+		rec := healthGet(t, h, ck, http.MethodGet, "/api/sessions/s-1/procs")
+		if d := time.Since(start); d > 200*time.Millisecond {
+			t.Fatalf("call %d took %v, want < 200ms", i, d)
+		}
+		var got struct {
+			ID        string `json:"id"`
+			Measuring bool   `json:"measuring"`
+			Procs     []any  `json:"procs"`
+		}
+		if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &got) != nil || !got.Measuring || got.Procs == nil {
+			t.Fatalf("call %d = %d %s, want 200 measuring", i, rec.Code, rec.Body)
+		}
+		time.Sleep(30 * time.Millisecond)
+	}
+	start := time.Now()
+	healthGet(t, h, ck, http.MethodGet, "/api/resources")
+	if d := time.Since(start); d > 200*time.Millisecond {
+		t.Fatalf("GET /api/resources took %v, want < 200ms", d)
+	}
+}

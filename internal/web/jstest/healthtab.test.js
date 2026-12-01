@@ -52,6 +52,7 @@ function data(dockerOver) {
       server: { at: ago(3), rss: 210 * MiB, cpu_percent: 3, goroutines: 412, fds: 61, uptime_sec: 3 * 86400 + 600, version: "v0.51.2" },
       children: { at: ago(3), by_kind: { abduco: 14, docker: 2, git: 0, other: 1 }, sessions: 14, method: "process-tree",
         all: { rss: 4.1 * GiB, cpu_percent: 38, procs: 40 } },
+      host: { at: ago(3), mem_total: 11.7 * GiB, mem_available: 1.9 * GiB, cpu_percent: 41, load: [2.3, 1.9, 1.6], cores: 6, method: "proc" },
       disks: [disk(["data", "docker"], 8.4 * GiB, 96 * GiB, "low"), disk(["clones"], 212 * GiB, 458 * GiB, "ok")],
       storage: {
         at: ago(40), took_ms: 2100, partial: false, measuring: false,
@@ -75,13 +76,14 @@ function data(dockerOver) {
 const cls = (root, c) => root.querySelectorAll("." + c);
 const flush = () => new Promise((r) => setImmediate(r));
 
-test("renderHealth: three cards in order CuliBox, Disks, Storage, each with its age", () => {
+test("renderHealth: four cards in order CuliBox, Host, Disks, Storage, each with its age", () => {
   const { box, body } = page();
   box.renderHealth(body, data(), NOW);
   const cards = cls(body, "hl-card");
-  assert.strictEqual(cards.length, 3);
-  assert.deepStrictEqual(cards.map((c) => c.querySelector(".hl-title").textContent), ["CuliBox", "Disks", "Storage"]);
-  assert.deepStrictEqual(cards.map((c) => c.querySelector(".hl-when").textContent), ["checked 3 s ago", "checked 12 s ago", "measured 40 s ago (took 2.1 s)"]);
+  assert.strictEqual(cards.length, 4);
+  assert.deepStrictEqual(cards.map((c) => c.querySelector(".hl-title").textContent), ["CuliBox", "Host", "Disks", "Storage"]);
+  assert.deepStrictEqual(cards.map((c) => c.querySelector(".hl-when").textContent),
+    ["checked 3 s ago", "checked 3 s ago", "checked 12 s ago", "measured 40 s ago (took 2.1 s)"]);
   for (const c of cards) {
     assert.strictEqual(c.tag, "section");
     assert.strictEqual(c.getAttribute("aria-labelledby"), c.querySelector(".hl-title").getAttribute("id"));
@@ -135,10 +137,61 @@ test("renderHealth: a server reason goes in as text, never markup", () => {
   assert.strictEqual(body.querySelector("img"), null);
 });
 
+test("renderHealth: the Host card: Memory with its meter, CPU, Load with its inline sub", () => {
+  const { box, body } = page();
+  box.renderHealth(body, data(), NOW);
+  const card = cls(body, "hl-card")[1];
+  assert.strictEqual(card.querySelector(".hl-title").getAttribute("id"), "hl-t-host");
+  const rows = cls(card, "hl-row");
+  assert.deepStrictEqual(rows.map((r) => r.querySelector(".hl-k").textContent), ["Memory", "CPU", "Load"]);
+  assert.strictEqual(rows[0].querySelector(".hl-v").textContent, "9.8 of 11.7 GB used");
+  const meter = rows[0].querySelector(".meter");
+  assert.strictEqual(meter.getAttribute("role"), "img");
+  assert.strictEqual(meter.getAttribute("aria-label"), "84 % of memory used");
+  assert.strictEqual(meter.querySelector("i").style.width, "84%");
+  assert.strictEqual(rows[1].querySelector(".hl-v").textContent, "41 % of 6 cores");
+  assert.strictEqual(rows[2].querySelector(".hl-v").textContent, "2.3 · 1.9 · 1.6 1, 5 and 15 min");
+  assert.strictEqual(rows[2].querySelector(".hl-v span.hl-sub").textContent, " 1, 5 and 15 min");
+  assert.strictEqual(card.querySelector(".hl-note"), null);
+});
+
+test("renderHealth: the Host card on macOS says approximate; absent numbers say why; no host yet reads measuring", () => {
+  const { box, body } = page();
+  const d = data();
+  Object.assign(d.snapshot.host, { method: "sysctl+ps (approximate)", load: undefined, unavailable: "load not readable" });
+  box.renderHealth(body, d, NOW);
+  let rows = cls(cls(body, "hl-card")[1], "hl-row");
+  assert.strictEqual(rows[0].querySelector(".hl-k .hl-sub").textContent, "approximate");
+  assert.strictEqual(rows[1].querySelector(".hl-k .hl-sub").textContent, "approximate");
+  assert.strictEqual(rows[2].querySelector(".hl-v").textContent, "not measuredunavailable: load not readable");
+  delete d.snapshot.host;
+  box.renderHealth(body, d, NOW);
+  const card = cls(body, "hl-card")[1];
+  assert.strictEqual(card.querySelector(".hl-when").textContent, "measuring…");
+  assert.strictEqual(cls(card, "hl-row").length, 0);
+});
+
+test("renderHealth: the Box VM row in the CuliBox card only when the snapshot has a VM", () => {
+  const { box, body } = page();
+  const d = data();
+  box.renderHealth(body, d, NOW);
+  assert.strictEqual(cls(cls(body, "hl-card")[0], "hl-row").length, 3);
+  d.snapshot.vm = { at: ago(3), mem_configured: 8 * GiB, mem_used: 3.1 * GiB, disk_total: 0, disk_free: 0, disk_unavailable: "box VM disk not readable" };
+  box.renderHealth(body, d, NOW);
+  const rows = cls(cls(body, "hl-card")[0], "hl-row");
+  assert.strictEqual(rows.length, 4);
+  assert.strictEqual(rows[3].querySelector(".hl-k").textContent, "Box VM");
+  assert.strictEqual(rows[3].querySelector(".hl-v").textContent,
+    "3.1 of 8 GB used inside (8 GB reserved, box_vm_memory_gib)disk inside: unavailable on macOS: box VM disk not readable");
+  d.snapshot.vm = { at: ago(3), mem_configured: 8 * GiB, mem_used: 0, disk_total: 0, disk_free: 0, unavailable: "box VM stopped" };
+  box.renderHealth(body, d, NOW);
+  assert.strictEqual(cls(cls(body, "hl-card")[0], "hl-row")[3].querySelector(".hl-v").textContent, "unavailable on macOS: box VM stopped");
+});
+
 test("renderHealth: the Disks rows, chip, meter, same-disk sub and note", () => {
   const { box, body } = page();
   box.renderHealth(body, data(), NOW);
-  const disks = cls(body, "hl-card")[1];
+  const disks = cls(body, "hl-card")[2];
   const rows = cls(disks, "hl-row");
   assert.strictEqual(rows.length, 3);
   const [dataRow, dockerRow, clonesRow] = rows;
@@ -178,7 +231,7 @@ test("renderHealth: a critical disk wears the red chip and meter; an unavailable
     { roles: ["clones"], total_bytes: 0, free_bytes: 0, level: "", at: ago(12), unavailable: "could not read free space" },
   ];
   box.renderHealth(body, d, NOW);
-  const [crit, un] = cls(cls(body, "hl-card")[1], "hl-row");
+  const [crit, un] = cls(cls(body, "hl-card")[2], "hl-row");
   assert.strictEqual(crit.querySelector(".chip").className, "chip chip-error");
   assert.strictEqual(crit.querySelector(".chip").textContent, "critical");
   assert.strictEqual(crit.querySelector(".meter").className, "meter is-crit");
@@ -191,13 +244,13 @@ test("renderHealth: no disks yet reads measuring, not a blank", () => {
   const d = data();
   d.snapshot.disks = [];
   box.renderHealth(body, d, NOW);
-  assert.strictEqual(cls(body, "hl-card")[1].querySelector(".hl-when").textContent, "measuring…");
+  assert.strictEqual(cls(body, "hl-card")[2].querySelector(".hl-when").textContent, "measuring…");
 });
 
 test("renderHealth: the Storage cells and the note with the command in <code>", () => {
   const { box, body } = page();
   box.renderHealth(body, data(), NOW);
-  const store = cls(body, "hl-card")[2];
+  const store = cls(body, "hl-card")[3];
   const grids = cls(store, "hl-grid");
   const cellText = (g) => cls(g, "hl-cell").map((c) => c.children.map((s) => s.textContent));
   assert.deepStrictEqual(cellText(grids[0]), [
@@ -217,7 +270,7 @@ test("renderHealth: the Storage cells and the note with the command in <code>", 
 test("renderHealth: the Linux Docker block and CuliBox's part of it", () => {
   const { box, body } = page();
   box.renderHealth(body, data(), NOW);
-  const store = cls(body, "hl-card")[2];
+  const store = cls(body, "hl-card")[3];
   const subs = cls(store, "hl-subhead");
   assert.deepStrictEqual(subs.map((s) => s.textContent), ["Docker all of Docker on this machine", "CuliBox's part of it"]);
   assert.strictEqual(subs[0].querySelector(".hl-sub").textContent, "all of Docker on this machine");
@@ -233,11 +286,11 @@ test("renderHealth: the Linux Docker block and CuliBox's part of it", () => {
 test("renderHealth: Docker scope culibox has its own sub and no 'part of it'; unavailable is shown", () => {
   const { box, body } = page();
   box.renderHealth(body, data({ scope: "culibox", culibox_images: undefined, box_containers: undefined }), NOW);
-  let store = cls(body, "hl-card")[2];
+  let store = cls(body, "hl-card")[3];
   assert.deepStrictEqual(cls(store, "hl-subhead").map((s) => s.textContent), ["Docker the box VM's Docker, all of it CuliBox's"]);
   assert.strictEqual(cls(store, "hl-grid").length, 2);
   box.renderHealth(body, data({ unavailable: "box VM stopped" }), NOW);
-  store = cls(body, "hl-card")[2];
+  store = cls(body, "hl-card")[3];
   assert.deepStrictEqual(cls(store, "hl-subhead").map((s) => s.textContent), ["Docker unavailable: box VM stopped"]);
   assert.strictEqual(cls(store, "hl-grid").length, 1);
 });
@@ -247,13 +300,13 @@ test("renderHealth: storage measuring and could-not-be-measured read as given", 
   const d = data();
   d.snapshot.storage = undefined;
   box.renderHealth(body, d, NOW);
-  let store = cls(body, "hl-card")[2];
+  let store = cls(body, "hl-card")[3];
   assert.strictEqual(store.querySelector(".hl-when").textContent, "measuring…");
   assert.strictEqual(cls(store, "hl-grid").length, 0);
   assert.ok(store.querySelector(".hl-note"), "the note stays");
   d.snapshot.storage = { partial: true, categories: [] };
   box.renderHealth(body, d, NOW);
-  store = cls(body, "hl-card")[2];
+  store = cls(body, "hl-card")[3];
   assert.strictEqual(store.querySelector(".hl-when").textContent, "could not be measured");
 });
 
@@ -263,7 +316,7 @@ test("renderHealth: server text goes in as text, never markup", () => {
   d.paths.data = "<img src=x onerror=alert(1)>";
   d.snapshot.disks[1].unavailable = "<b>x</b>";
   box.renderHealth(body, d, NOW);
-  const rows = cls(cls(body, "hl-card")[1], "hl-row");
+  const rows = cls(cls(body, "hl-card")[2], "hl-row");
   assert.strictEqual(rows[0].querySelector(".hl-sub").textContent, "<img src=x onerror=alert(1)>");
   assert.strictEqual(body.querySelector("img"), null);
   assert.strictEqual(body.querySelector("b"), null);
@@ -284,7 +337,7 @@ test("loadHealth: fetches at once and every 5 s; healthLeave stops; a hidden tab
   assert.strictEqual(timers.size, 1);
   assert.strictEqual([...timers.values()][0].ms, 5000);
   await flush();
-  assert.strictEqual(cls(body, "hl-card").length, 3, "painted into #health .hl-body");
+  assert.strictEqual(cls(body, "hl-card").length, 4, "painted into #health .hl-body");
   tick();
   assert.strictEqual(box.fetched.length, 2);
   box.document.hidden = true;
@@ -329,7 +382,7 @@ test("loadHealth: a failed first fetch says so instead of a blank page", async (
   box.healthLeave();
   box.loadHealth();
   await flush();
-  assert.strictEqual(cls(body, "hl-card").length, 3);
+  assert.strictEqual(cls(body, "hl-card").length, 4);
 });
 
 test("wiring: the tab, its panel, the banner slot, the scripts, and the shell's load and leave hooks", () => {
