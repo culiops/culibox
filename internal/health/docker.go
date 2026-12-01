@@ -113,13 +113,15 @@ func MeasureDocker(ctx context.Context, d Docker, instance, scope string) *Docke
 	if scope == ScopeMachine {
 		if out, err := dockerCall(ctx, d, dockerOtherTimeout, "image", "ls",
 			"--filter", "label="+boximage.LabelHash, "--format", "{{.ID}} {{.Size}}"); err == nil {
-			n := sumImages(out)
-			ds.CuliBoxImages = &n
+			if n, ok := sumImages(out); ok {
+				ds.CuliBoxImages = &n
+			}
 		}
 		if out, err := dockerCall(ctx, d, dockerOtherTimeout, "ps", "-a", "--size",
 			"--filter", "label="+box.LabelInstance+"="+instance, "--format", "{{.Size}}"); err == nil {
-			n := sumContainerSizes(out)
-			ds.BoxContainers = &n
+			if n, ok := sumContainerSizes(out); ok {
+				ds.BoxContainers = &n
+			}
 		}
 	}
 	ds.TookMS = time.Since(start).Milliseconds()
@@ -140,12 +142,26 @@ func dockerFailReason(ctx context.Context, err error) string {
 }
 
 // parseDockerSize reads a size as docker's CLI prints it (go-units, decimal:
-// 1 kB = 1000 B, 1 GB = 1e9 B), so the numbers match `docker system df`.
+// 1 kB = 1000 B, 1 GB = 1e9 B), so the numbers match `docker system df`. The
+// number may be in exponent form ("1e+03MB").
 func parseDockerSize(s string) (int64, error) {
 	s = strings.TrimSpace(s)
 	i := 0
 	for i < len(s) && (s[i] >= '0' && s[i] <= '9' || s[i] == '.') {
 		i++
+	}
+	// go-units prints %.3g, so a size in [999.5, 1000) of a unit is "1e+03MB".
+	if i > 0 && i < len(s) && (s[i] == 'e' || s[i] == 'E') {
+		j := i + 1
+		if j < len(s) && (s[j] == '+' || s[j] == '-') {
+			j++
+		}
+		if j < len(s) && s[j] >= '0' && s[j] <= '9' {
+			for j < len(s) && s[j] >= '0' && s[j] <= '9' {
+				j++
+			}
+			i = j
+		}
 	}
 	num, unit := s[:i], strings.TrimSpace(s[i:])
 	mult := map[string]float64{
@@ -200,36 +216,49 @@ func parseSystemDF(out string) (images, containers, volumes, cache DockerUse, er
 }
 
 // sumImages totals `image ls --format "{{.ID}} {{.Size}}"`, once per image ID
-// (an image with two tags lists twice). A line that is not "<id> <size>" is
-// skipped.
-func sumImages(out string) int64 {
+// (an image with two tags lists twice). ok is false when any non-empty line is
+// not "<id> <size>": the total would be silently low, so the caller reports it
+// as unavailable instead.
+func sumImages(out string) (total int64, ok bool) {
 	seen := map[string]bool{}
-	var total int64
 	for _, line := range strings.Split(out, "\n") {
-		id, size, ok := strings.Cut(strings.TrimSpace(line), " ")
-		if !ok || id == "" || seen[id] {
+		line = strings.TrimSpace(line)
+		if line == "" {
 			continue
+		}
+		id, size, found := strings.Cut(line, " ")
+		if !found || id == "" {
+			return 0, false
 		}
 		n, err := parseDockerSize(size)
 		if err != nil {
+			return 0, false
+		}
+		if seen[id] {
 			continue
 		}
 		seen[id] = true
 		total += n
 	}
-	return total
+	return total, true
 }
 
 // sumContainerSizes totals `ps -a --size --format {{.Size}}`: each line is
 // "12.3MB (virtual 4.5GB)", of which the first number is the container's own
-// writable layer (the virtual part counts the shared image again).
-func sumContainerSizes(out string) int64 {
-	var total int64
+// writable layer (the virtual part counts the shared image again). ok is false
+// when any non-empty line does not start with a size.
+func sumContainerSizes(out string) (total int64, ok bool) {
 	for _, line := range strings.Split(out, "\n") {
-		first, _, _ := strings.Cut(strings.TrimSpace(line), " ")
-		if n, err := parseDockerSize(first); err == nil {
-			total += n
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
 		}
+		first, _, _ := strings.Cut(line, " ")
+		n, err := parseDockerSize(first)
+		if err != nil {
+			return 0, false
+		}
+		total += n
 	}
-	return total
+	return total, true
 }

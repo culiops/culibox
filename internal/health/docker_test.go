@@ -20,6 +20,11 @@ func TestParseDockerSize(t *testing.T) {
 		"21.7GB": 21_700_000_000,
 		"1.1TB":  1_100_000_000_000,
 		"3KB":    3000,
+		// go-units prints %.3g: a size in [999.5, 1000) of a unit is an exponent
+		"1e+03MB":   1_000_000_000,
+		"1e+03kB":   1_000_000,
+		"1e+03GB":   1_000_000_000_000,
+		"1.5e+03MB": 1_500_000_000,
 	}
 	for in, want := range ok {
 		got, err := parseDockerSize(in)
@@ -27,7 +32,7 @@ func TestParseDockerSize(t *testing.T) {
 			t.Errorf("parseDockerSize(%q) = %d, %v; want %d", in, got, err, want)
 		}
 	}
-	for _, in := range []string{"", "GB", "abc", "12", "1.5XB", "--1GB", "1.5.2GB"} {
+	for _, in := range []string{"", "GB", "abc", "12", "1.5XB", "--1GB", "1.5.2GB", "1e+MB", "1e+03", "e+03MB"} {
 		if _, err := parseDockerSize(in); err == nil {
 			t.Errorf("parseDockerSize(%q) = nil error, want an error", in)
 		}
@@ -74,19 +79,54 @@ func TestParseSystemDFRefusesIncomplete(t *testing.T) {
 }
 
 func TestSumImagesDedupes(t *testing.T) {
-	out := "abc123 1GB\nabc123 1GB\ndef456 500MB\n\nnot-a-line\n"
-	if got, want := sumImages(out), int64(1_500_000_000); got != want {
-		t.Errorf("sumImages = %d, want %d (a second tag of one ID counts once)", got, want)
+	out := "abc123 1GB\nabc123 1GB\ndef456 500MB\n\n"
+	if got, ok := sumImages(out); !ok || got != 1_500_000_000 {
+		t.Errorf("sumImages = %d, %v, want 1.5e9, true (a second tag of one ID counts once)", got, ok)
+	}
+	if got, ok := sumImages("abc 1e+03MB\n"); !ok || got != 1_000_000_000 {
+		t.Errorf("sumImages(exponent) = %d, %v, want 1e9, true", got, ok)
+	}
+	if got, ok := sumImages(""); !ok || got != 0 {
+		t.Errorf("sumImages(empty) = %d, %v, want 0, true (no images is a real 0)", got, ok)
+	}
+	for _, bad := range []string{"abc123 1GB\nnot-a-line\n", "abc123 1GB\ndef456 lots\n", "abc123 1GB\n 5MB\n"} {
+		if got, ok := sumImages(bad); ok {
+			t.Errorf("sumImages(%q) = %d, true; a line that does not parse must make the total unavailable", bad, got)
+		}
 	}
 }
 
 func TestSumContainerSizes(t *testing.T) {
 	out := "12.3MB (virtual 4.5GB)\n0B (virtual 4.5GB)\n1kB (virtual 1GB)\n"
-	if got, want := sumContainerSizes(out), int64(12_301_000); got != want {
-		t.Errorf("sumContainerSizes = %d, want %d (the first number of each line)", got, want)
+	if got, ok := sumContainerSizes(out); !ok || got != 12_301_000 {
+		t.Errorf("sumContainerSizes = %d, %v, want 12301000, true (the first number of each line)", got, ok)
 	}
-	if got := sumContainerSizes(""); got != 0 {
-		t.Errorf("sumContainerSizes(empty) = %d, want 0", got)
+	if got, ok := sumContainerSizes("1e+03MB (virtual 1e+03GB)\n"); !ok || got != 1_000_000_000 {
+		t.Errorf("sumContainerSizes(exponent) = %d, %v, want 1e9, true", got, ok)
+	}
+	if got, ok := sumContainerSizes(""); !ok || got != 0 {
+		t.Errorf("sumContainerSizes(empty) = %d, %v, want 0, true", got, ok)
+	}
+	if got, ok := sumContainerSizes("12.3MB (virtual 4.5GB)\nN/A\n"); ok {
+		t.Errorf("sumContainerSizes(malformed line) = %d, true; want unavailable", got)
+	}
+}
+
+func TestMeasureDockerMalformedLineIsUnavailable(t *testing.T) {
+	f := &fakeDocker{out: map[string]string{
+		"system df": dfJSON,
+		"image ls":  "abc 1GB\ndef ???\n",
+		"ps -a":     "2MB (virtual 1GB)\nbroken\n",
+	}}
+	ds := MeasureDocker(context.Background(), f, "dev", ScopeMachine)
+	if ds.CuliBoxImages != nil {
+		t.Errorf("CuliBoxImages = %d, want nil (a line did not parse: no silently low total)", *ds.CuliBoxImages)
+	}
+	if ds.BoxContainers != nil {
+		t.Errorf("BoxContainers = %d, want nil", *ds.BoxContainers)
+	}
+	if ds.Unavailable != "" || ds.Images.Bytes == 0 {
+		t.Errorf("system df part must survive: %+v", ds)
 	}
 }
 
