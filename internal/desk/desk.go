@@ -118,6 +118,19 @@ func (d *Desk) Path() string {
 	return DefaultPath(d.opts.Home, d.opts.DataDir, d.opts.DefaultInstance)
 }
 
+// Recorded says desk.json names a Desk path: Desk was made (or repaired) here at
+// some point, so its folder is Desk's even when the folder has since gone wrong.
+// A desk.json that exists but cannot be read counts as recorded (the safe side:
+// the spawn gate then reports why Desk is not ready). False before any Desk is
+// made, when a folder at the default path is the user's own.
+func (d *Desk) Recorded() bool {
+	f, exists, err := Load(d.opts.DataDir)
+	if err != nil {
+		return exists
+	}
+	return f.Path != ""
+}
+
 // State inspects Desk's path. It never writes.
 func (d *Desk) State() State {
 	d.mu.Lock()

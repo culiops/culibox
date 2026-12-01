@@ -18,13 +18,17 @@ import (
 
 // fakeDesk is a DeskPrep that records its Prepare calls.
 type fakeDesk struct {
-	path  string
-	prep  desk.Prepared
-	err   error
-	calls int
+	path     string
+	name     string // the built-in Desk profile's name
+	recorded bool   // desk.json records the path
+	prep     desk.Prepared
+	err      error
+	calls    int
 }
 
-func (f *fakeDesk) Path() string { return f.path }
+func (f *fakeDesk) Path() string        { return f.path }
+func (f *fakeDesk) ProfileName() string { return f.name }
+func (f *fakeDesk) Recorded() bool      { return f.recorded }
 func (f *fakeDesk) Prepare() (desk.Prepared, error) {
 	f.calls++
 	return f.prep, f.err
@@ -69,16 +73,18 @@ func spawnOK(t *testing.T, m *Manager, spec launcher.SpawnSpec) *Session {
 	return s
 }
 
-// A spawn whose folder is Desk's, while Desk is not Ours (here: not there), is
-// refused with desk.ErrNotReady, before the box layer is touched.
+// The Desk profile in Desk's folder, while Desk is not Ours (here: a folder that
+// CuliBox did not make), is refused with desk.ErrNotReady, before the box layer
+// is touched, and the folder is left as it was.
 func TestSpawnDeskNotReady(t *testing.T) {
 	home := realDir(t)
 	d := desk.New(desk.Options{Home: home, DataDir: filepath.Join(home, "data"), DefaultInstance: true})
+	d.SetProfileName("desk")
 	m, boxes := deskSpawnManager(t, config.RuntimeBox, d)
 	if err := os.MkdirAll(d.Path(), 0o755); err != nil { // the folder exists, but it is not CuliBox's
 		t.Fatal(err)
 	}
-	_, err := m.Spawn(launcher.SpawnSpec{Agent: "any", Cwd: d.Path()})
+	_, err := m.Spawn(launcher.SpawnSpec{Agent: "desk", Cwd: d.Path()})
 	if !errors.Is(err, desk.ErrNotReady) {
 		t.Fatalf("err = %v, want desk.ErrNotReady", err)
 	}
@@ -88,14 +94,70 @@ func TestSpawnDeskNotReady(t *testing.T) {
 	if n := len(m.List()); n != 0 {
 		t.Fatalf("%d sessions after a refused spawn", n)
 	}
+	if ents, _ := os.ReadDir(d.Path()); len(ents) != 0 {
+		t.Fatalf("a refused spawn changed the user's folder: %v", ents)
+	}
 }
 
-// A folder that is not there yet is refused the same way, and Desk is not made.
+// A user's own ~/culibox (here: a folder with a repo's files in it) stays usable:
+// before any Desk is recorded, a profile that is not the Desk profile spawns there
+// like in any folder, with no Prepare, no mounts and nothing written into it.
+func TestSpawnForeignDeskFolderOtherProfileIsOrdinary(t *testing.T) {
+	home := realDir(t)
+	d := desk.New(desk.Options{Home: home, DataDir: filepath.Join(home, "data"), DefaultInstance: true})
+	d.SetProfileName("desk")
+	m, boxes := deskSpawnManager(t, config.RuntimeBox, d)
+	if err := os.MkdirAll(d.Path(), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(d.Path(), "main.go"), []byte("package main\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	spawnOK(t, m, launcher.SpawnSpec{Agent: "work", Cwd: d.Path()})
+	if w, _, _ := boxes.counts(); w != 1 {
+		t.Fatalf("wraps = %d, want the ordinary spawn", w)
+	}
+	for _, mt := range boxes.lastRO {
+		if strings.HasPrefix(mt.Host, d.Path()) {
+			t.Fatalf("an ordinary spawn got the Desk mount %+v", mt)
+		}
+	}
+	if ents, _ := os.ReadDir(d.Path()); len(ents) != 1 {
+		t.Fatalf("the user's folder was changed: %v", ents)
+	}
+	// The Desk profile in the same folder is refused.
+	if _, err := m.Spawn(launcher.SpawnSpec{Agent: "desk", Cwd: d.Path()}); !errors.Is(err, desk.ErrNotReady) {
+		t.Fatalf("Desk profile: err = %v, want desk.ErrNotReady", err)
+	}
+}
+
+// Once desk.json records the folder it is Desk's whatever the profile: another
+// profile in a Desk that is not CuliBox's any more is refused too.
+func TestSpawnRecordedDeskFolderGatesEveryProfile(t *testing.T) {
+	home := realDir(t)
+	dp := filepath.Join(home, "culibox")
+	if err := os.Mkdir(dp, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	fd := &fakeDesk{path: dp, name: "desk", recorded: true, err: fmt.Errorf("%w: test", desk.ErrNotReady)}
+	m, boxes := deskSpawnManager(t, config.RuntimeBox, fd)
+	_, err := m.Spawn(launcher.SpawnSpec{Agent: "work", Cwd: dp})
+	if !errors.Is(err, desk.ErrNotReady) || fd.calls != 1 {
+		t.Fatalf("err = %v, Prepare calls = %d", err, fd.calls)
+	}
+	if w, _, _ := boxes.counts(); w != 0 {
+		t.Fatalf("Wrap ran for a refused spawn")
+	}
+}
+
+// A folder that is not there yet is refused the same way for the Desk profile, and
+// Desk is not made.
 func TestSpawnDeskAbsentIsNotCreated(t *testing.T) {
 	home := realDir(t)
 	d := desk.New(desk.Options{Home: home, DataDir: filepath.Join(home, "data"), DefaultInstance: true})
+	d.SetProfileName("desk")
 	m, _ := deskSpawnManager(t, config.RuntimeBox, d)
-	_, err := m.Spawn(launcher.SpawnSpec{Agent: "any", Cwd: d.Path()})
+	_, err := m.Spawn(launcher.SpawnSpec{Agent: "desk", Cwd: d.Path()})
 	if !errors.Is(err, desk.ErrNotReady) {
 		t.Fatalf("err = %v, want desk.ErrNotReady", err)
 	}
@@ -112,7 +174,7 @@ func TestSpawnDeskMountsOnlyForTheDeskFolder(t *testing.T) {
 	if err := os.Mkdir(dp, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	fd := &fakeDesk{path: dp, prep: desk.Prepared{Mounts: deskMounts(dp)}}
+	fd := &fakeDesk{path: dp, name: "desk", recorded: true, prep: desk.Prepared{Mounts: deskMounts(dp)}}
 	m, boxes := deskSpawnManager(t, config.RuntimeBox, fd)
 
 	spawnOK(t, m, launcher.SpawnSpec{Agent: "any", Cwd: dp})
@@ -146,7 +208,7 @@ func TestSpawnDeskGateIsByFolder(t *testing.T) {
 	if err := os.Mkdir(dp, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	fd := &fakeDesk{path: dp, prep: desk.Prepared{Mounts: deskMounts(dp)}}
+	fd := &fakeDesk{path: dp, name: "desk", recorded: true, prep: desk.Prepared{Mounts: deskMounts(dp)}}
 	m, boxes := deskSpawnManager(t, config.RuntimeBox, fd)
 
 	s := spawnOK(t, m, launcher.SpawnSpec{Agent: "desk", Cwd: realDir(t)})
@@ -165,6 +227,13 @@ func TestSpawnDeskGateIsByFolder(t *testing.T) {
 	if fd.calls != 1 {
 		t.Fatalf("a symlink to Desk's folder did not go through Prepare (%d calls)", fd.calls)
 	}
+	// Before any Desk is recorded another profile is not gated: it is the user's folder.
+	fd.recorded = false
+	spawnOK(t, m, launcher.SpawnSpec{Agent: "other", Cwd: dp})
+	if fd.calls != 1 {
+		t.Fatalf("an unrecorded Desk folder was prepared for another profile (%d calls)", fd.calls)
+	}
+	fd.recorded = true
 	// The folder as spelled with a trailing slash or a dot segment is the same folder.
 	spawnOK(t, m, launcher.SpawnSpec{Agent: "other", Cwd: dp + "/./"})
 	if fd.calls != 2 {
@@ -180,7 +249,7 @@ func TestSpawnDeskFolderOnHostIsGated(t *testing.T) {
 	if err := os.Mkdir(dp, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	fd := &fakeDesk{path: dp, err: fmt.Errorf("%w: test", desk.ErrNotReady)}
+	fd := &fakeDesk{path: dp, name: "desk", recorded: true, err: fmt.Errorf("%w: test", desk.ErrNotReady)}
 	m, _ := deskSpawnManager(t, config.RuntimeHost, fd)
 	_, err := m.Spawn(launcher.SpawnSpec{Agent: "any", Cwd: dp})
 	if !errors.Is(err, desk.ErrNotReady) {
@@ -196,7 +265,7 @@ func TestSpawnDeskGuidesErrorStopsTheSpawn(t *testing.T) {
 	if err := os.Mkdir(dp, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	fd := &fakeDesk{path: dp, err: fmt.Errorf("%w: test", desk.ErrGuides)}
+	fd := &fakeDesk{path: dp, name: "desk", recorded: true, err: fmt.Errorf("%w: test", desk.ErrGuides)}
 	m, boxes := deskSpawnManager(t, config.RuntimeBox, fd)
 	_, err := m.Spawn(launcher.SpawnSpec{Agent: "any", Cwd: dp})
 	if !errors.Is(err, desk.ErrGuides) {
@@ -216,7 +285,7 @@ func TestSpawnDeskNoticeReachesTheSession(t *testing.T) {
 		t.Fatal(err)
 	}
 	const note = "Guides could not be refreshed: disk full. This session sees the previous copy."
-	fd := &fakeDesk{path: dp, prep: desk.Prepared{Mounts: deskMounts(dp), Notice: note}}
+	fd := &fakeDesk{path: dp, name: "desk", recorded: true, prep: desk.Prepared{Mounts: deskMounts(dp), Notice: note}}
 	m, _ := deskSpawnManager(t, config.RuntimeBox, fd)
 	s := spawnOK(t, m, launcher.SpawnSpec{Agent: "any", Cwd: dp})
 	if got := s.Info().StartNotice; got != note {
@@ -238,7 +307,7 @@ func TestSpawnDeskProfileWithoutBoxLayerIsRefused(t *testing.T) {
 	if err := os.Mkdir(dp, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	fd := &fakeDesk{path: dp}
+	fd := &fakeDesk{path: dp, name: "desk", recorded: true}
 	l := requestingLauncher{ctlLauncher: &ctlLauncher{argv: []string{"sleep", "30"}, bin: "/usr/bin/claude"}, requested: config.RuntimeBox}
 	m := newRequestingManager(t, l)
 	m.SetDesk(fd)
@@ -332,4 +401,90 @@ func TestSpawnWithoutDeskIsUnchanged(t *testing.T) {
 	m := NewManager(l, nil, 1<<16, time.Minute)
 	m.SetBoxes(&fakeBoxes{})
 	spawnOK(t, m, launcher.SpawnSpec{Agent: "any", Cwd: t.TempDir()})
+}
+
+// A box whose in-place workspace holds Desk's folder (a Desk path the user picked
+// inside it) gets guides/ and the marker read-only too. Not when Desk is not
+// CuliBox's (nothing to protect, the spawn goes on), and a broken guides folder
+// fails the spawn.
+func TestSpawnWorkspaceHoldingDeskGetsTheMounts(t *testing.T) {
+	home := realDir(t)
+	ws := filepath.Join(home, "work")
+	dp := filepath.Join(ws, "desk")
+	if err := os.MkdirAll(dp, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	fd := &fakeDesk{path: dp, name: "desk", recorded: true, prep: desk.Prepared{Mounts: deskMounts(dp), Notice: "n"}}
+	m, boxes := deskSpawnManager(t, config.RuntimeBox, fd)
+
+	s := spawnOK(t, m, launcher.SpawnSpec{Agent: "work", Cwd: ws})
+	if fd.calls != 1 {
+		t.Fatalf("Prepare calls = %d, want 1", fd.calls)
+	}
+	for _, want := range deskMounts(dp) {
+		if !slices.Contains(boxes.lastRO, want) {
+			t.Fatalf("Wrap extraRO = %+v, want it to hold %+v", boxes.lastRO, want)
+		}
+	}
+	if s.Info().StartNotice != "n" {
+		t.Fatalf("notice = %q", s.Info().StartNotice)
+	}
+
+	// A sibling folder holds nothing of Desk's.
+	spawnOK(t, m, launcher.SpawnSpec{Agent: "work", Cwd: realDir(t)})
+	if fd.calls != 1 {
+		t.Fatalf("Prepare ran for a folder that does not hold Desk (%d)", fd.calls)
+	}
+
+	// Desk is not CuliBox's: the spawn is ordinary.
+	fd.err = fmt.Errorf("%w: test", desk.ErrNotReady)
+	spawnOK(t, m, launcher.SpawnSpec{Agent: "work", Cwd: ws})
+	for _, mt := range boxes.lastRO {
+		if strings.HasPrefix(mt.Host, dp) {
+			t.Fatalf("a Desk that is not Ours got mounts: %+v", mt)
+		}
+	}
+
+	// A guides folder that cannot be made fails the spawn.
+	fd.err = fmt.Errorf("%w: test", desk.ErrGuides)
+	if _, err := m.Spawn(launcher.SpawnSpec{Agent: "work", Cwd: ws}); !errors.Is(err, desk.ErrGuides) {
+		t.Fatalf("err = %v, want desk.ErrGuides", err)
+	}
+
+	// A Host spawn there has no box to mount into: not prepared.
+	fh := &fakeDesk{path: dp, name: "desk", recorded: true, prep: desk.Prepared{Mounts: deskMounts(dp)}}
+	mh, _ := deskSpawnManager(t, config.RuntimeHost, fh)
+	spawnOK(t, mh, launcher.SpawnSpec{Agent: "work", Cwd: ws})
+	if fh.calls != 0 {
+		t.Fatalf("a Host spawn prepared Desk (%d)", fh.calls)
+	}
+}
+
+// A clone or private-copy spawn's workspace is the copy, so a copy that holds
+// Desk's folder is not an in-place workspace: no Prepare, no mounts.
+func TestSpawnCloneHoldingDeskGetsNoMounts(t *testing.T) {
+	home := realDir(t)
+	cloneDir := filepath.Join(home, "work")
+	dp := filepath.Join(cloneDir, "desk")
+	if err := os.MkdirAll(dp, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	l, _ := testCloneLauncher(t, config.RuntimeBox)
+	l.clone.Dir = cloneDir
+	fd := &fakeDesk{path: dp, name: "desk", recorded: true, prep: desk.Prepared{Mounts: deskMounts(dp)}}
+	m, boxes := cloneManager(t, l, &fakeCloneHooks{})
+	m.SetDesk(fd)
+	s, err := m.Spawn(launcher.SpawnSpec{Agent: "clone", Runtime: config.RuntimeBox, Cwd: cloneDir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = m.Kill(s.ID) })
+	if fd.calls != 0 {
+		t.Fatalf("a clone spawn prepared Desk (%d)", fd.calls)
+	}
+	for _, mt := range boxes.lastRO {
+		if strings.HasPrefix(mt.Host, dp) {
+			t.Fatalf("a clone spawn got the Desk mount %+v", mt)
+		}
+	}
 }

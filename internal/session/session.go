@@ -2466,10 +2466,10 @@ func (m *Manager) Spawn(spec launcher.SpawnSpec) (*Session, error) {
 		spec.Cwd = absCwd
 	}
 	// Desk (#397). No workspace, of any profile or tier, may be Desk's guides
-	// folder or inside it: CuliBox replaces it on every sync. The gate below is
-	// by folder: a spawn in Desk's own folder, whatever the profile, needs Desk
-	// to be CuliBox's. Both compare the spelling Spawn resolved above and its
-	// symlink-resolved form.
+	// folder or inside it: CuliBox replaces it on every sync. Whether the spawn is
+	// in Desk's own folder, and what Desk then does, is decided below, once the
+	// tier and any clone are known. Both are decided by file identity (deskFolder),
+	// so another spelling of a folder (case on macOS, a link) is the same folder.
 	m.mu.Lock()
 	dk := m.desk
 	m.mu.Unlock()
@@ -2565,18 +2565,35 @@ func (m *Manager) Spawn(spec launcher.SpawnSpec) (*Session, error) {
 		}
 	}
 
-	// After every cheap refusal and before the box VM starts: Desk must be
-	// CuliBox's, and its guides and placeholders are brought up to date. Its
-	// mounts (guides/ and the marker, read-only) join the box's below; a Host
-	// spawn in Desk's folder is prepared too and has no mounts to take.
+	// After every cheap refusal and before the box VM starts. Desk's mounts
+	// (guides/ and the marker, read-only) join the box's below, and its guides and
+	// placeholders are brought up to date, in two cases:
+	//   - the spawn is in Desk's own folder and goes through Desk (gatesDesk: the
+	//     Desk profile, or a Desk desk.json records). Desk must be CuliBox's
+	//     (desk.ErrNotReady otherwise); a Host spawn is prepared too and has no
+	//     mounts to take. Before any Desk is recorded a folder at the default path
+	//     is the user's own, and another profile spawns there as in any folder.
+	//   - a box's in-place workspace holds Desk's folder (a user-picked Desk path
+	//     inside it): the box would show guides/ and the marker writable, so when
+	//     Desk is CuliBox's they are mounted read-only there too. A Desk that is not
+	//     CuliBox's is nothing to protect (the spawn goes on as any); a guides
+	//     folder that cannot be made fails the spawn, as in Desk's folder. Not for
+	//     a clone or private-copy spawn: its workspace is the copy.
 	var deskMounts []box.Mount
 	var startNotice string
-	if atDesk {
-		p, err := prepareDesk(dk, spec.Agent)
-		if err != nil {
-			return nil, err
+	if dk != nil {
+		gate := atDesk && gatesDesk(dk, spec.Agent)
+		holds := !gate && runtime == config.RuntimeBox && cl == nil && copyDir == "" && deskHolds(dk, spec.Cwd)
+		if gate || holds {
+			p, err := prepareDesk(dk, spec.Agent)
+			switch {
+			case err == nil:
+				deskMounts, startNotice = p.Mounts, p.Notice
+			case holds && errors.Is(err, desk.ErrNotReady):
+			default:
+				return nil, err
+			}
 		}
-		deskMounts, startNotice = p.Mounts, p.Notice
 	}
 
 	if runtime == config.RuntimeBox {

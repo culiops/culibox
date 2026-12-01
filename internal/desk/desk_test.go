@@ -637,3 +637,23 @@ func TestOpenDeskRefusesALink(t *testing.T) {
 	}
 	r.Close()
 }
+
+func TestRecorded(t *testing.T) {
+	f := newFixture(t, true)
+	if f.d.Recorded() {
+		t.Fatal("Recorded before any Desk was made")
+	}
+	f.d.SetGuides(guideSrc(), "v1", "c")
+	if st, err := f.d.Create(""); err != nil || st.Kind != Ours {
+		t.Fatalf("Create = %+v, %v", st, err)
+	}
+	if !f.d.Recorded() {
+		t.Fatal("not Recorded after Create")
+	}
+	if err := os.WriteFile(filepath.Join(f.data, FileName), []byte("{not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if !f.d.Recorded() {
+		t.Fatal("an unreadable desk.json must count as recorded")
+	}
+}

@@ -188,6 +188,11 @@ func Overlaps(a, b string) bool {
 	return overlaps(a, b, runtime.GOOS == "darwin")
 }
 
+// Within reports whether child is parent or below it, comparing whole
+// components, ignoring case when fold is set (the same comparison Overlaps and
+// the share check use; fold is true on macOS).
+func Within(child, parent string, fold bool) bool { return pathWithin(child, parent, fold) }
+
 // overlaps is Overlaps with the case folding as a parameter, so Linux tests can
 // pin the darwin behaviour. It shares pathWithin with ProtectedOverlap.
 func overlaps(a, b string, fold bool) bool {
