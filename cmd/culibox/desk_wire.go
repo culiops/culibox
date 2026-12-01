@@ -1,6 +1,9 @@
 package main
 
 import (
+	"log"
+	"path/filepath"
+
 	"github.com/culiops/culibox/internal/config"
 	"github.com/culiops/culibox/internal/desk"
 )
@@ -35,6 +38,16 @@ func deskSeed(agents []config.AgentConfig, storeNames []string, recorded string,
 		return config.AgentConfig{}, false, deskNeedsClaudeReason
 	}
 	name := desk.AssignName(taken, recorded)
+	if recorded != "" {
+		// A recorded name is kept as it is, so a config agent that has the name
+		// since is shadowed by the Desk profile. Say so once.
+		for _, a := range agents {
+			if a.Name == recorded {
+				log.Printf("desk: the config profile %q has the name Desk's profile was given earlier (desk.json profile_name); Desk's profile is shown under it and the config profile is hidden. Rename the config profile", recorded)
+				break
+			}
+		}
+	}
 	d.SetProfileName(name)
 	return desk.Profile(name, bin, d.Path()), true, ""
 }
@@ -46,4 +59,24 @@ func storeProfileNames(list []config.AgentConfig) []string {
 		names = append(names, p.Name)
 	}
 	return names
+}
+
+// bootBoxedCwds is the boxed default_cwds that boot may record as boxed
+// workspaces: cwds, except Desk's own folder unless Desk is Ours. Before that a
+// folder at the Desk path may be the user's own (Desk never adopts it), and
+// recording it here would make it a boxed workspace they never asked for; a
+// Desk spawn records its folder itself. d nil (no Desk profile) filters nothing.
+// cwds is not changed.
+func bootBoxedCwds(cwds []string, d *desk.Desk) []string {
+	if d == nil || d.State().Kind == desk.Ours {
+		return cwds
+	}
+	deskDir := filepath.Clean(d.Path())
+	out := make([]string, 0, len(cwds))
+	for _, c := range cwds {
+		if filepath.Clean(c) != deskDir {
+			out = append(out, c)
+		}
+	}
+	return out
 }

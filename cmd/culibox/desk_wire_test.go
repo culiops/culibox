@@ -1,8 +1,11 @@
 package main
 
 import (
+	"bytes"
+	"log"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/culiops/culibox/internal/config"
@@ -90,5 +93,72 @@ func TestStoreProfileNames(t *testing.T) {
 	}
 	if storeProfileNames(nil) == nil {
 		t.Fatal("nil result")
+	}
+}
+
+func TestBootBoxedCwdsLeavesDeskOutUntilItIsOurs(t *testing.T) {
+	d, home, _ := deskForTest(t)
+	deskDir := filepath.Join(home, "culibox")
+	other := filepath.Join(home, "proj")
+	cwds := []string{other, deskDir}
+
+	// A pre-existing user folder at the Desk path: Desk is not Ours, so boot
+	// does not record it as a boxed workspace.
+	if err := os.Mkdir(deskDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(deskDir, "mine.txt"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := bootBoxedCwds(cwds, d); len(got) != 1 || got[0] != other {
+		t.Fatalf("foreign folder: got %v", got)
+	}
+	// Absent too.
+	if err := os.RemoveAll(deskDir); err != nil {
+		t.Fatal(err)
+	}
+	if got := bootBoxedCwds(cwds, d); len(got) != 1 || got[0] != other {
+		t.Fatalf("absent: got %v", got)
+	}
+	// Ours: kept (a spawn would record it anyway).
+	if _, err := d.Create(""); err != nil {
+		t.Fatal(err)
+	}
+	if got := bootBoxedCwds(cwds, d); len(got) != 2 {
+		t.Fatalf("ours: got %v", got)
+	}
+	// No Desk profile this boot: nothing is filtered.
+	if got := bootBoxedCwds(cwds, nil); len(got) != 2 {
+		t.Fatalf("no desk: got %v", got)
+	}
+	// The input is not changed.
+	if len(cwds) != 2 || cwds[1] != deskDir {
+		t.Fatalf("input changed: %v", cwds)
+	}
+}
+
+func TestDeskSeedWarnsWhenARecordedNameShadowsAConfigAgent(t *testing.T) {
+	var buf bytes.Buffer
+	log.SetOutput(&buf)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	claude := config.AgentConfig{Name: "claude", Bin: "claude"}
+
+	d, _, _ := deskForTest(t)
+	p, ok, _ := deskSeed([]config.AgentConfig{claude, {Name: "desk", Bin: "bash"}}, nil, "desk", d)
+	if !ok || p.Name != "desk" {
+		t.Fatalf("resolution changed: %+v", p)
+	}
+	if n := strings.Count(buf.String(), "\n"); n != 1 || !strings.Contains(buf.String(), `"desk"`) || !strings.Contains(buf.String(), "config") {
+		t.Fatalf("want one warning naming the profile, got %q", buf.String())
+	}
+
+	// No warning for a recorded name that only a stored override has, or none at all.
+	buf.Reset()
+	d2, _, _ := deskForTest(t)
+	deskSeed([]config.AgentConfig{claude}, []string{"desk"}, "desk", d2)
+	d3, _, _ := deskForTest(t)
+	deskSeed([]config.AgentConfig{claude, {Name: "desk"}}, nil, "", d3)
+	if buf.Len() != 0 {
+		t.Fatalf("unexpected warning: %q", buf.String())
 	}
 }

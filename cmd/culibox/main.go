@@ -448,6 +448,12 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 	} else {
 		log.Printf("desk: no profile (%s)", deskReason)
 	}
+	// What boot's boxed-workspace seeding may leave out: Desk's folder while Desk
+	// is not Ours (bootBoxedCwds). nil when there is no Desk profile.
+	var deskForBoot *desk.Desk
+	if hasDesk {
+		deskForBoot = dk
+	}
 
 	// Surface each agent's effective base so the clean-by-default posture is
 	// visible at startup (an existing config's agents now default to clean).
@@ -819,7 +825,7 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 				return cli.ListBoxes(ctx, box.LabelInstance)
 			}
 		}
-		seedBoxedRegistry(boxedReg, mgr.List(), lnch.Clones(), lnch.BoxedDefaultCwds(), listBoxes)
+		seedBoxedRegistry(boxedReg, mgr.List(), lnch.Clones(), bootBoxedCwds(lnch.BoxedDefaultCwds(), deskForBoot), listBoxes)
 	}
 	// AFTER session reconcile: that pass adopts every surviving box, so what
 	// remains unclaimed here is genuinely orphaned.
@@ -877,7 +883,9 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 		pm.SetLocked(deskProfile.Name, func(p config.AgentConfig) config.AgentConfig { return desk.Lock(p, dk.Path()) })
 		pm.SetBeforeSave(deskProfile.Name, dk.RecordProfileName)
 	}
-	recordBoxedProfiles(boxedReg, lnch.Clones(), lnch.BoxedDefaultCwds())
+	// No profile may have a workspace in Desk's guides folder, which a sync replaces.
+	pm.SetGuidesDir(dk.Path)
+	recordBoxedProfiles(boxedReg, lnch.Clones(), bootBoxedCwds(lnch.BoxedDefaultCwds(), deskForBoot))
 	pm.SetCloneCheck(cloneSaveCheck(h, home, protected))
 	// A clone_of whose folder was boxed in place before the record kept a flag
 	// needs the user's ack at save (new or changed clone_of only, #371).

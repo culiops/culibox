@@ -266,6 +266,9 @@ type ProfileManager struct {
 	// run before that profile is first stored (SetBeforeSave).
 	locked     map[string]func(config.AgentConfig) config.AgentConfig
 	beforeSave map[string]func() error
+	// deskPath is the Desk folder (nil = no Desk): no profile may have its
+	// default_cwd in Desk's guides folder (checkGuidesCwd).
+	deskPath func() string
 }
 
 // ErrDeskBuiltin: the built-in Desk profile, which has no override to drop, was
@@ -301,6 +304,30 @@ func (m *ProfileManager) CheckLocked(p config.AgentConfig) error {
 		return errDeskFixed
 	}
 	return nil
+}
+
+// SetGuidesDir tells the manager where Desk is (a func, as the path can change
+// when Desk is created elsewhere), so a save whose default_cwd is Desk's guides
+// folder or inside it is refused (checkGuidesCwd). Call at boot.
+func (m *ProfileManager) SetGuidesDir(deskPath func() string) {
+	m.mu.Lock()
+	m.deskPath = deskPath
+	m.mu.Unlock()
+}
+
+// checkGuidesCwd refuses any profile, Desk's or not, whose default_cwd is
+// Desk's guides folder or inside it. CuliBox replaces that folder on every
+// guides sync and removes what the shipped set does not have, so a workspace or
+// clone made there would be deleted. This is what keeps a clone dir out of the
+// RemoveAll sites in internal/desk/guides.go (pinned in clonedir_guard_test.go).
+func (m *ProfileManager) checkGuidesCwd(p config.AgentConfig) error {
+	m.mu.Lock()
+	f := m.deskPath
+	m.mu.Unlock()
+	if f == nil || p.DefaultCwd == "" || !desk.InsideGuides(f(), p.DefaultCwd) {
+		return nil
+	}
+	return config.WithField("default_cwd", fmt.Errorf("%s is inside Desk's guides folder, which CuliBox replaces; choose another folder.", p.DefaultCwd))
 }
 
 // SetBeforeSave installs a hook that runs, under the manager's lock, before
@@ -1018,6 +1045,9 @@ func (m *ProfileManager) save(p config.AgentConfig, o SaveOpts, guard func() err
 	// First, so that a fixed field changed is reported as that, not as a
 	// follow-on error of the changed value (host tier with box_only, ...).
 	if err := m.CheckLocked(p); err != nil {
+		return "", err
+	}
+	if err := m.checkGuidesCwd(p); err != nil {
 		return "", err
 	}
 	if err := config.ValidateProfile(p, m.optDefs); err != nil {

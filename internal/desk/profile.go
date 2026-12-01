@@ -2,6 +2,7 @@ package desk
 
 import (
 	"fmt"
+	"path/filepath"
 	"reflect"
 	"slices"
 
@@ -14,7 +15,9 @@ const BaseProfileName = "desk"
 // AssignName is the built-in Desk profile's name. A recorded name (desk.json's
 // profile_name) is kept as it is; the first time, the first of desk,
 // desk-culibox, desk-culibox-2, ... that is not in taken. taken holds the names
-// of every other profile, so the user's own profile is never shadowed.
+// of every other profile, so at that first choice the user's own profile is not
+// shadowed. A recorded name is not checked again: if a config agent later gets
+// that name, the Desk profile wins (the boot code warns, see deskSeed).
 func AssignName(taken []string, recorded string) string {
 	if recorded != "" {
 		return recorded
@@ -46,9 +49,10 @@ func Profile(name, bin, path string) config.AgentConfig {
 }
 
 // LockedFields are the profile fields (by their json names) the user cannot
-// change on the Desk profile: its tier, its folder and every credential.
+// change on the Desk profile: its tier, its folder and every credential
+// (bindings, tokens and secrets).
 func LockedFields() []string {
-	return []string{"runtime", "box_only", "default_cwd", "clone_of", "aws", "aws_connections", "github", "tokens"}
+	return []string{"runtime", "box_only", "default_cwd", "clone_of", "aws", "aws_connections", "github", "tokens", "secrets"}
 }
 
 // Lock returns p with the locked fields forced to the Desk profile's values
@@ -62,6 +66,7 @@ func Lock(p config.AgentConfig, path string) config.AgentConfig {
 	p.AWSConnections = nil
 	p.GitHub = nil
 	p.Tokens = nil
+	p.Secrets = nil
 	return p
 }
 
@@ -74,7 +79,19 @@ func LockedDiffers(a, b config.AgentConfig) bool {
 	if !reflect.DeepEqual(a.AWS, b.AWS) || !reflect.DeepEqual(a.GitHub, b.GitHub) {
 		return true
 	}
-	return !slices.Equal(a.AWSConnections, b.AWSConnections) || !slices.Equal(a.Tokens, b.Tokens)
+	return !slices.Equal(a.AWSConnections, b.AWSConnections) || !slices.Equal(a.Tokens, b.Tokens) ||
+		!slices.Equal(a.Secrets, b.Secrets)
+}
+
+// InsideGuides reports whether cwd is Desk's guides folder (deskPath/guides) or
+// inside it, comparing cleaned paths. CuliBox replaces that folder on every
+// sync, so no workspace may be there. An empty deskPath or a relative cwd is
+// never inside.
+func InsideGuides(deskPath, cwd string) bool {
+	if deskPath == "" || !filepath.IsAbs(cwd) {
+		return false
+	}
+	return within(filepath.Clean(cwd), filepath.Join(filepath.Clean(deskPath), "guides"))
 }
 
 // ProfileName is the name of the Desk profile, as set by SetProfileName ("" =

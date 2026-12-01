@@ -53,6 +53,8 @@ func TestLockForcesLockedFieldsAndKeepsTheRest(t *testing.T) {
 	p.AWSConnections = []string{"prod"}
 	p.GitHub = &config.GitHubBinding{}
 	p.Tokens = []string{"t"}
+	p.Secrets = []string{"X"}
+	p.Env = map[string]string{"K": "v"}
 	p.Account = "work"
 	p.Options = map[string]any{"model": "opus"}
 	p.ContextPaths = []string{"/ctx"}
@@ -62,10 +64,10 @@ func TestLockForcesLockedFieldsAndKeepsTheRest(t *testing.T) {
 	if got.Runtime != config.RuntimeBox || !got.BoxOnly || got.DefaultCwd != "/home/u/culibox" {
 		t.Fatalf("tier/cwd not forced: %+v", got)
 	}
-	if got.CloneOf != "" || got.AWS != nil || got.GitHub != nil || got.AWSConnections != nil || got.Tokens != nil {
+	if got.CloneOf != "" || got.AWS != nil || got.GitHub != nil || got.AWSConnections != nil || got.Tokens != nil || got.Secrets != nil {
 		t.Fatalf("bindings not cleared: %+v", got)
 	}
-	if got.Account != "work" || got.Options["model"] != "opus" || !reflect.DeepEqual(got.ContextPaths, []string{"/ctx"}) ||
+	if got.Account != "work" || got.Env["K"] != "v" || got.Options["model"] != "opus" || !reflect.DeepEqual(got.ContextPaths, []string{"/ctx"}) ||
 		!reflect.DeepEqual(got.EgressAllow, []string{"example.com"}) {
 		t.Fatalf("an editable field was changed: %+v", got)
 	}
@@ -76,7 +78,7 @@ func TestLockForcesLockedFieldsAndKeepsTheRest(t *testing.T) {
 }
 
 func TestLockedFieldsAreTheSpecList(t *testing.T) {
-	want := []string{"runtime", "box_only", "default_cwd", "clone_of", "aws", "aws_connections", "github", "tokens"}
+	want := []string{"runtime", "box_only", "default_cwd", "clone_of", "aws", "aws_connections", "github", "tokens", "secrets"}
 	if !reflect.DeepEqual(LockedFields(), want) {
 		t.Fatalf("LockedFields = %v", LockedFields())
 	}
@@ -91,6 +93,7 @@ func TestLockedDiffers(t *testing.T) {
 	edited.Options = map[string]any{"model": "opus"}
 	edited.Account = "x"
 	edited.EgressOpen = true
+	edited.Env = map[string]string{"K": "v"}
 	if LockedDiffers(edited, Lock(edited, "/d")) {
 		t.Fatal("editable fields must not count")
 	}
@@ -103,6 +106,7 @@ func TestLockedDiffers(t *testing.T) {
 		"conns":    func(p *config.AgentConfig) { p.AWSConnections = []string{"a"} },
 		"github":   func(p *config.AgentConfig) { p.GitHub = &config.GitHubBinding{} },
 		"tokens":   func(p *config.AgentConfig) { p.Tokens = []string{"t"} },
+		"secrets":  func(p *config.AgentConfig) { p.Secrets = []string{"X"} },
 	} {
 		p := base
 		mut(&p)
@@ -114,6 +118,7 @@ func TestLockedDiffers(t *testing.T) {
 	p := base
 	p.Tokens = []string{}
 	p.AWSConnections = []string{}
+	p.Secrets = []string{}
 	if LockedDiffers(p, Lock(p, "/d")) {
 		t.Fatal("empty list counted as a change")
 	}
@@ -213,5 +218,35 @@ func TestRecordProfileNameRefusesADamagedFile(t *testing.T) {
 	}
 	if b, _ := os.ReadFile(p); string(b) != "{not json" {
 		t.Fatalf("file changed: %s", b)
+	}
+}
+
+func TestInsideGuides(t *testing.T) {
+	const d = "/home/u/culibox"
+	cases := []struct {
+		cwd  string
+		want bool
+	}{
+		{"/home/u/culibox/guides", true},
+		{"/home/u/culibox/guides/", true},
+		{"/home/u/culibox/guides/docs", true},
+		{"/home/u/culibox/guides/docs/images/x", true},
+		{"/home/u/culibox/./guides", true},
+		{"/home/u/culibox/notes/../guides/docs", true},
+		{"/home/u/culibox", false},
+		{"/home/u/culibox/notes", false},
+		{"/home/u/culibox/guides2", false},
+		{"/home/u/culibox-guides", false},
+		{"/home/u", false},
+		{"", false},
+		{"guides", false},
+	}
+	for _, c := range cases {
+		if got := InsideGuides(d, c.cwd); got != c.want {
+			t.Errorf("InsideGuides(%q, %q) = %v", d, c.cwd, got)
+		}
+	}
+	if InsideGuides("", "/guides") {
+		t.Error("no Desk path must mean no guides folder")
 	}
 }

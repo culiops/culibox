@@ -50,7 +50,7 @@ func TestDeskViewIsBuiltinEditableAndLocked(t *testing.T) {
 	if !v.Editable || v.Source != ProfileSourceBuiltin || !v.Desk {
 		t.Fatalf("view = editable %v source %q desk %v", v.Editable, v.Source, v.Desk)
 	}
-	want := []string{"runtime", "box_only", "default_cwd", "clone_of", "aws", "aws_connections", "github", "tokens"}
+	want := []string{"runtime", "box_only", "default_cwd", "clone_of", "aws", "aws_connections", "github", "tokens", "secrets"}
 	if !reflect.DeepEqual(v.Locked, want) {
 		t.Fatalf("locked = %v", v.Locked)
 	}
@@ -82,6 +82,7 @@ func TestDeskSaveRefusesLockedChanges(t *testing.T) {
 		"default_cwd":  func(p *config.AgentConfig) { p.DefaultCwd = "/elsewhere" },
 		"clone_of":     func(p *config.AgentConfig) { p.CloneOf = "/repo" },
 		"tokens":       func(p *config.AgentConfig) { p.Tokens = []string{"t"} },
+		"secrets":      func(p *config.AgentConfig) { p.Secrets = []string{"X"} },
 		"conns":        func(p *config.AgentConfig) { p.AWSConnections = []string{"c"} },
 	}
 	for name, mut := range cases {
@@ -134,13 +135,13 @@ func TestDeskMergedForcesLockedFieldsOfAStoredOverride(t *testing.T) {
 	// What a rolled-back binary, which treats desk as an ordinary profile, could have stored.
 	fs.m["desk"] = config.AgentConfig{
 		Name: "desk", Bin: "claude", Runtime: config.RuntimeHost, DefaultCwd: "/elsewhere",
-		AWSConnections: []string{"prod"}, Tokens: []string{"t"}, CloneOf: "/r", Account: "work",
+		AWSConnections: []string{"prod"}, Tokens: []string{"t"}, Secrets: []string{"X"}, CloneOf: "/r", Account: "work",
 		Options: map[string]any{"model": "opus"},
 	}
 	pm, applied := deskPM(t, fs, nil)
 	for _, got := range []config.AgentConfig{deskGet(t, pm, "desk"), deskApplied(t, *applied, "desk")} {
 		if got.Runtime != config.RuntimeBox || !got.BoxOnly || got.DefaultCwd != deskTestPath ||
-			got.AWSConnections != nil || got.Tokens != nil || got.CloneOf != "" {
+			got.AWSConnections != nil || got.Tokens != nil || got.Secrets != nil || got.CloneOf != "" {
 			t.Fatalf("locked fields not forced: %+v", got)
 		}
 		if got.Account != "work" || got.Options["model"] != "opus" {
@@ -266,11 +267,22 @@ func deskApplied(t *testing.T, all []config.AgentConfig, name string) config.Age
 func TestDeskAPIRefusals(t *testing.T) {
 	pm, _ := deskPM(t, newFakeStore(), nil)
 	s := &Server{Profiles: pm}
+	schema := profileSchema()
+
+	// A PUT that adds a secret is refused the same way.
+	sp := deskGet(t, pm, "desk")
+	srev := profileRev(sp)
+	sp.Secrets = []string{"X"}
+	sbody, _ := json.Marshal(profileDoc{AgentConfig: sp, Rev: &srev, Schema: &schema})
+	if rec := doJSON(t, s.handleProfile, "PUT", "/api/profiles/desk", string(sbody)); rec.Code != 400 ||
+		!strings.Contains(rec.Body.String(), "Desk's folder, tier and credentials are fixed") {
+		t.Fatalf("PUT with secrets = %d %s", rec.Code, rec.Body)
+	}
 
 	// A PUT that sets the host tier is told the fields are fixed, not that box_only
 	// and host do not mix.
 	p := deskGet(t, pm, "desk")
-	rev, schema := profileRev(p), profileSchema()
+	rev := profileRev(p)
 	p.Runtime = config.RuntimeHost
 	body, _ := json.Marshal(profileDoc{AgentConfig: p, Rev: &rev, Schema: &schema})
 	rec := doJSON(t, s.handleProfile, "PUT", "/api/profiles/desk", string(body))
@@ -283,5 +295,44 @@ func TestDeskAPIRefusals(t *testing.T) {
 	if rec.Code != 409 || !strings.Contains(rec.Body.String(), "desk_builtin") ||
 		!strings.Contains(rec.Body.String(), "Desk is built in and cannot be deleted; use Reset to drop your changes.") {
 		t.Fatalf("DELETE = %d %s", rec.Code, rec.Body)
+	}
+}
+
+func TestSaveRefusesAWorkspaceInsideDesksGuides(t *testing.T) {
+	pm, _ := deskPM(t, newFakeStore(), nil)
+	pm.SetGuidesDir(func() string { return deskTestPath })
+	refuse := func(cwd string) {
+		t.Helper()
+		err := pm.Save(config.AgentConfig{Name: "w", Bin: "claude", Runtime: config.RuntimeBox, DefaultCwd: cwd})
+		want := cwd + " is inside Desk's guides folder, which CuliBox replaces; choose another folder."
+		if err == nil || err.Error() != want {
+			t.Fatalf("Save(%q) = %v, want %q", cwd, err, want)
+		}
+		if _, ok := pm.Get("w"); ok {
+			t.Fatalf("profile with cwd %q was stored", cwd)
+		}
+	}
+	refuse(deskTestPath + "/guides")
+	refuse(deskTestPath + "/guides/docs")
+	refuse(deskTestPath + "/notes/../guides/docs")
+	// A clone profile's folder is its default_cwd too.
+	err := pm.Save(config.AgentConfig{Name: "c", Bin: "claude", Runtime: config.RuntimeBox, CloneOf: "/home/u/repo", DefaultCwd: deskTestPath + "/guides/clone"})
+	if err == nil || !strings.Contains(err.Error(), "inside Desk's guides folder") {
+		t.Fatalf("clone save = %v", err)
+	}
+	// Host tier too: the folder is replaced whatever the tier.
+	err = pm.Save(config.AgentConfig{Name: "h", Bin: "bash", Runtime: config.RuntimeHost, DefaultCwd: deskTestPath + "/guides"})
+	if err == nil || !strings.Contains(err.Error(), "inside Desk's guides folder") {
+		t.Fatalf("host save = %v", err)
+	}
+	// Neighbours are fine, and so is no Desk wired.
+	for _, ok := range []string{deskTestPath + "/guides2", deskTestPath + "/notes", "/home/u/proj"} {
+		if err := pm.Save(config.AgentConfig{Name: "ok", Bin: "bash", Runtime: config.RuntimeHost, DefaultCwd: ok}); err != nil {
+			t.Fatalf("Save(%q) = %v", ok, err)
+		}
+	}
+	bare := NewProfileManager(nil, nil, "", nil, newFakeStore(), func([]config.AgentConfig) {})
+	if err := bare.Save(config.AgentConfig{Name: "w", Bin: "bash", Runtime: config.RuntimeHost, DefaultCwd: deskTestPath + "/guides"}); err != nil {
+		t.Fatalf("no Desk wired, got %v", err)
 	}
 }
