@@ -12,13 +12,13 @@ import (
 // Server is the CuliBox server process itself.
 type Server struct {
 	At          time.Time `json:"at"`
-	RSS         int64     `json:"rss"`
+	RSS         *int64    `json:"rss,omitempty"`         // nil: not measured
 	CPUPercent  *float64  `json:"cpu_percent,omitempty"` // % of the host; absent while measuring
 	Goroutines  int       `json:"goroutines"`
-	FDs         int       `json:"fds"`
+	FDs         *int      `json:"fds,omitempty"` // nil: not measured
 	UptimeSec   int64     `json:"uptime_sec"`
 	Version     string    `json:"version"`
-	Unavailable string    `json:"unavailable,omitempty"`
+	Unavailable string    `json:"unavailable,omitempty"` // why a field above is absent
 }
 
 // Children is everything the server runs, counted from the process table:
@@ -62,7 +62,7 @@ func serverAndChildren(procs, prevProcs []procinfo.Proc, prevAt, at time.Time, s
 	ch := Children{At: at, ByKind: map[string]int{}, Sessions: len(sessions), Method: methodProcessTree}
 	var why []string
 	if n, err := countFDs(); err == nil {
-		srv.FDs = n
+		srv.FDs = &n
 	} else {
 		why = append(why, "open files not counted")
 	}
@@ -81,7 +81,8 @@ func serverAndChildren(procs, prevProcs []procinfo.Proc, prevAt, at time.Time, s
 	if me.RSS < 0 {
 		why = append(why, "memory not measured")
 	} else {
-		srv.RSS = me.RSS
+		rss := me.RSS
+		srv.RSS = &rss
 	}
 	if v, ok := pct[me.PID]; ok {
 		c := v / float64(cores)

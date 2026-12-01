@@ -59,7 +59,7 @@ func KindOf(comm string) string {
 
 // CPUPercents is each process's CPU use between two samples, in percent of
 // one core. It is nil on the first sample (prev == nil) or when no time
-// passed. A pid that is absent from the result has an unknown rate: it
+// passed. Under a second of wall time there is no rate (nil). A pid that is absent from the result has an unknown rate: it
 // pre-dates prev but is missing from it, or its counter went down. A rate is
 // never negative.
 func CPUPercents(prev, cur []procinfo.Proc, prevAt, curAt time.Time) map[int]float64 {
@@ -67,8 +67,8 @@ func CPUPercents(prev, cur []procinfo.Proc, prevAt, curAt time.Time) map[int]flo
 		return nil
 	}
 	wall := curAt.Sub(prevAt).Seconds()
-	if wall <= 0 {
-		return nil
+	if wall < 1 {
+		return nil // too short a window to divide by
 	}
 	type key struct {
 		pid   int
@@ -101,9 +101,10 @@ type Usage struct {
 	Partial    bool     `json:"partial,omitempty"`
 }
 
-// sumUsage adds up ps. A process with RSS < 0 ("not measured") is skipped in
-// the memory sum, never counted as 0; a process with no entry in pct is
-// skipped in the CPU sum; either marks the result Partial. CPU is a percent
+// sumUsage adds up ps. Memory and CPU are summed independently: a process
+// with RSS < 0 ("not measured") is skipped in the memory sum, never counted as
+// 0, but still adds its known CPU; a process with no entry in pct is skipped in
+// the CPU sum; skipping either marks the result Partial. CPU is a percent
 // of the whole host: the sum of per-core percents over cores. It is nil when
 // pct is nil (still measuring).
 func sumUsage(ps []procinfo.Proc, pct map[int]float64, cores int) Usage {
@@ -115,18 +116,17 @@ func sumUsage(ps []procinfo.Proc, pct map[int]float64, cores int) Usage {
 	for _, p := range ps {
 		if p.RSS < 0 {
 			u.Partial = true
-			continue
+		} else {
+			u.RSS += p.RSS
 		}
-		u.RSS += p.RSS
 		if pct == nil {
 			continue
 		}
-		v, ok := pct[p.PID]
-		if !ok {
+		if v, ok := pct[p.PID]; ok {
+			cpu += v
+		} else {
 			u.Partial = true
-			continue
 		}
-		cpu += v
 	}
 	if pct != nil {
 		c := cpu / float64(cores)

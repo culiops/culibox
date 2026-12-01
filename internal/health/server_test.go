@@ -67,13 +67,13 @@ func TestServerStats(t *testing.T) {
 	at := time.Unix(2000, 0)
 	procs := []procinfo.Proc{{PID: self, PPID: 1, Comm: "culibox", RSS: 4096, StartUnix: 1990, CPUTime: time.Second}}
 	srv, ch := serverAndChildren(procs, nil, time.Time{}, at, self, nil, start, "v1.2", 4)
-	if srv.Goroutines <= 0 || srv.FDs <= 0 {
-		t.Errorf("Goroutines=%d FDs=%d, want > 0", srv.Goroutines, srv.FDs)
+	if srv.Goroutines <= 0 || srv.FDs == nil || *srv.FDs <= 0 {
+		t.Errorf("Goroutines=%d FDs=%v, want > 0", srv.Goroutines, srv.FDs)
 	}
 	if srv.UptimeSec != 10 {
 		t.Errorf("UptimeSec = %d, want 10", srv.UptimeSec)
 	}
-	if srv.RSS != 4096 || srv.Version != "v1.2" || srv.Unavailable != "" {
+	if srv.RSS == nil || *srv.RSS != 4096 || srv.Version != "v1.2" || srv.Unavailable != "" {
 		t.Errorf("srv = %+v", srv)
 	}
 	if srv.CPUPercent != nil {
@@ -99,5 +99,36 @@ func TestServerNotInTableIsUnavailable(t *testing.T) {
 	srv, ch := serverAndChildren(nil, nil, time.Time{}, time.Unix(2000, 0), 100, nil, time.Unix(1990, 0), "v", 1)
 	if srv.Unavailable == "" || ch.Unavailable == "" {
 		t.Errorf("an empty process table must say unavailable: %+v %+v", srv, ch)
+	}
+	if srv.RSS != nil || srv.CPUPercent != nil {
+		t.Errorf("unmeasured RSS/CPU must be nil, not 0: %+v", srv)
+	}
+	b, _ := json.Marshal(srv)
+	if strings.Contains(string(b), `"rss"`) {
+		t.Errorf("rss must be absent when not measured: %s", b)
+	}
+}
+
+func TestServerRSSUnavailableIsNilNotZero(t *testing.T) {
+	procs := []procinfo.Proc{{PID: 1, Comm: "culibox", RSS: -1, StartUnix: 1990, CPUTime: time.Second}}
+	srv, _ := serverAndChildren(procs, nil, time.Time{}, time.Unix(2000, 0), 1, nil, time.Unix(1990, 0), "v", 1)
+	if srv.RSS != nil || srv.Unavailable == "" {
+		t.Errorf("RSS -1 must be nil with a reason: %+v", srv)
+	}
+	if srv.FDs == nil {
+		t.Error("FDs were measured and must be present")
+	}
+}
+
+func TestChildrenSessionPidAlsoServerDescendantCountedOnce(t *testing.T) {
+	procs := []procinfo.Proc{
+		{PID: 1, PPID: 0, Comm: "culibox", RSS: 1},
+		{PID: 2, PPID: 1, Comm: "abduco", RSS: 1},
+		{PID: 3, PPID: 2, Comm: "claude", RSS: 1},
+	}
+	_, ch := serverAndChildren(procs, nil, time.Time{}, time.Unix(2000, 0), 1,
+		map[string]int{"a": 2}, time.Unix(1990, 0), "v", 1)
+	if ch.ByKind["abduco"] != 1 || ch.ByKind["other"] != 1 || ch.All.Procs != 3 {
+		t.Errorf("ByKind=%v All.Procs=%d, want each once", ch.ByKind, ch.All.Procs)
 	}
 }

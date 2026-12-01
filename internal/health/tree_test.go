@@ -49,6 +49,9 @@ func TestCPUPercents(t *testing.T) {
 	if CPUPercents(prev, cur, curAt, curAt) != nil {
 		t.Error("no wall time must give a nil map")
 	}
+	if CPUPercents(prev, cur, prevAt, prevAt.Add(500*time.Millisecond)) != nil {
+		t.Error("under one second of wall time must give no rate")
+	}
 }
 
 func TestDescendantsCycleSafe(t *testing.T) {
@@ -61,6 +64,10 @@ func TestDescendantsCycleSafe(t *testing.T) {
 	}
 	if got[0].PID != 1 {
 		t.Errorf("root must come first, got %d", got[0].PID)
+	}
+	self := []procinfo.Proc{{PID: 5, PPID: 5}, {PID: 6, PPID: 5}}
+	if got := Descendants(self, 5); len(got) != 2 {
+		t.Errorf("a self-ppid root: got %d procs, want 2", len(got))
 	}
 	if n := len(Descendants(ps, 77)); n != 0 {
 		t.Errorf("a root not in the table gives nothing, got %d", n)
@@ -91,14 +98,19 @@ func TestSumUsageSkipsUnmeasured(t *testing.T) {
 	if u.Procs != 3 || !u.Partial {
 		t.Errorf("Procs=%d Partial=%v, want 3 and partial", u.Procs, u.Partial)
 	}
-	if u.CPUPercent == nil || *u.CPUPercent < 49.99 || *u.CPUPercent > 50.01 {
-		t.Errorf("CPUPercent = %v, want 50 (2 measured procs x 100 / 4 cores)", u.CPUPercent)
+	if u.CPUPercent == nil || *u.CPUPercent < 74.99 || *u.CPUPercent > 75.01 {
+		t.Errorf("CPUPercent = %v, want 75 (3 procs x 100 / 4 cores; CPU is kept when RSS is not measured)", u.CPUPercent)
 	}
 	if u := sumUsage(ps, nil, 4); u.CPUPercent != nil {
 		t.Errorf("nil pct must give nil CPU, got %v", *u.CPUPercent)
 	}
 	if u := sumUsage(ps[:1], pct, 4); u.Partial {
 		t.Error("a fully measured set is not partial")
+	}
+	// Memory and CPU are summed independently: an unmeasured RSS keeps its CPU.
+	u = sumUsage([]procinfo.Proc{{PID: 1, RSS: -1}, {PID: 3, RSS: 50}}, map[int]float64{1: 100, 3: 100}, 1)
+	if u.RSS != 50 || u.CPUPercent == nil || *u.CPUPercent != 200 || !u.Partial {
+		t.Errorf("RSS -1 must still contribute CPU: %+v", u)
 	}
 	// A proc missing from pct has unknown CPU: skipped, partial.
 	u = sumUsage([]procinfo.Proc{{PID: 1, RSS: 1}, {PID: 7, RSS: 1}}, pct, 1)
