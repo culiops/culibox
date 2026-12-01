@@ -1280,6 +1280,9 @@ func (m *Manager) Wrap(ctx context.Context, cwd, sessionID string, key BoxKey, a
 	if err := m.checkBrokerMount(name, extraRO); err != nil {
 		return nil, nil, "", err
 	}
+	if err := overlayOutsideWorkspace(ws.Path, extraRO); err != nil {
+		return nil, nil, "", err
+	}
 	var lk *lockReq // the macOS guard locks this spawn needs; nil = none
 	if key.Clone != nil {
 		if key.Clone.Hash == "" {
@@ -2827,5 +2830,35 @@ func (m *Manager) remove(ctx context.Context, name string) error {
 		m.forgetExclusiveLocked(name)
 	}
 	m.mu.Unlock()
+	return nil
+}
+
+// overlayOutsideWorkspace refuses an identity-checked extra mount (CheckID: a
+// context path, Desk's guides/ and marker) whose Host is inside the workspace by
+// identity while its Box path is not under the workspace's Box path. Such a
+// mount is meant to cover part of the workspace, but the box shows the
+// workspace at ws (its resolved spelling), so a mount at another spelling of the
+// same folder (a case variant on macOS, a bind alias) would leave that part
+// writable through the workspace mount. Other extras (config overlays into the
+// box's home) are not checked: they never cover the workspace.
+func overlayOutsideWorkspace(ws string, extraRO []Mount) error {
+	wst, err := os.Stat(ws)
+	if err != nil {
+		return nil // the workspace's own identity checks word this
+	}
+	for _, mt := range extraRO {
+		if !mt.CheckID || pathWithin(mt.Box, ws, false) {
+			continue
+		}
+		for p := filepath.Clean(mt.Host); ; p = filepath.Dir(p) {
+			if st, err := os.Stat(p); err == nil && os.SameFile(st, wst) {
+				return fmt.Errorf("%w: %s is inside the workspace %s, but the box would show it at %s, outside the workspace's own path, so it would stay writable there; not starting",
+					ErrBoxUnavailable, mt.Host, ws, mt.Box)
+			}
+			if filepath.Dir(p) == p {
+				break
+			}
+		}
+	}
 	return nil
 }

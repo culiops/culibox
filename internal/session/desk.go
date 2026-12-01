@@ -2,9 +2,7 @@ package session
 
 import (
 	"log"
-	"os"
 	"path/filepath"
-	"runtime"
 
 	"github.com/culiops/culibox/internal/box"
 	"github.com/culiops/culibox/internal/desk"
@@ -33,120 +31,17 @@ func (m *Manager) SetDesk(d DeskPrep) {
 	m.mu.Unlock()
 }
 
-// foldCase is whether paths compare ignoring case: macOS, like box.Overlaps and
-// the share check (APFS folds case by default).
-var foldCase = runtime.GOOS == "darwin"
+// foldCase is whether paths compare ignoring case (desk.FoldCase: macOS).
+var foldCase = desk.FoldCase
 
-// pathForms is p as cleaned and, when it resolves, as resolved through symlinks:
-// the spellings a folder can be reached by.
-func pathForms(p string) []string {
-	forms := []string{filepath.Clean(p)}
-	if real, err := filepath.EvalSymlinks(p); err == nil && real != forms[0] {
-		forms = append(forms, real)
-	}
-	return forms
-}
-
-// ancestors is p and each parent of it, up to the root.
-func ancestors(p string) []string {
-	var out []string
-	for p = filepath.Clean(p); ; p = filepath.Dir(p) {
-		out = append(out, p)
-		if filepath.Dir(p) == p {
-			return out
-		}
-	}
-}
-
-// statOf is the identity of what p names (symlinks followed), or nil.
-func statOf(p string) os.FileInfo {
-	fi, err := os.Stat(p)
-	if err != nil {
-		return nil
-	}
-	return fi
-}
-
-func sameWithin(a, b string, fold bool) bool {
-	return box.Within(a, b, fold) && box.Within(b, a, fold)
-}
-
-// isDeskFolder: cwd is Desk's own folder. Decided by file identity, not by
-// spelling (a case variant on macOS, a symlink, a bind alias are all the same
-// folder); the lexical comparison, case-folded when fold is set, is the answer
-// only when an identity cannot be read (a path that does not exist yet).
-func isDeskFolder(deskPath, cwd string, fold bool) bool {
-	if dst := statOf(deskPath); dst != nil {
-		if cst := statOf(cwd); cst != nil {
-			return os.SameFile(dst, cst)
-		}
-	}
-	for _, df := range pathForms(deskPath) {
-		for _, cf := range pathForms(cwd) {
-			if sameWithin(cf, df, fold) {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-// inGuidesFolder: cwd is <desk>/guides or below it. When guides is a real folder
-// the answer is by identity: cwd, or an existing ancestor of it, is that folder
-// (so a case variant, a symlink or a bind alias is caught, and so is a path
-// below it that does not exist yet). Otherwise (no guides folder to compare
-// with, or it is a link) the lexical comparison decides, case-folded when fold is
-// set; its false positive on a case-sensitive volume is the safe side, as for
-// box.Overlaps.
+// The identity checks are internal/desk's, shared with the profile save, so a
+// spawn and a save refuse the same paths. fold is a parameter so Linux tests
+// pin the darwin behaviour.
+func isDeskFolder(deskPath, cwd string, fold bool) bool { return desk.IsFolder(deskPath, cwd, fold) }
 func inGuidesFolder(deskPath, cwd string, fold bool) bool {
-	guides := filepath.Join(deskPath, "guides")
-	if gst, err := os.Lstat(guides); err == nil && gst.IsDir() {
-		for _, cf := range pathForms(cwd) {
-			for _, a := range ancestors(cf) {
-				if st := statOf(a); st != nil && os.SameFile(st, gst) {
-					return true
-				}
-			}
-		}
-		return false
-	}
-	for _, df := range pathForms(deskPath) {
-		for _, cf := range pathForms(cwd) {
-			if box.Within(cf, filepath.Join(df, "guides"), fold) {
-				return true
-			}
-		}
-	}
-	return false
+	return desk.InGuides(deskPath, cwd, fold)
 }
-
-// holdsDesk: the workspace ws is a strict ancestor of Desk's folder, so a box
-// that mounts ws writable shows Desk's guides and marker writable inside it. By
-// identity as in isDeskFolder (an ancestor of Desk's path is ws), lexical
-// (case-folded when fold is set) only when an identity cannot be read.
-func holdsDesk(deskPath, ws string, fold bool) bool {
-	if isDeskFolder(deskPath, ws, fold) {
-		return false // Desk's own folder is the gate's, not an ancestor's
-	}
-	if wst := statOf(ws); wst != nil && statOf(deskPath) != nil {
-		for _, df := range pathForms(deskPath) {
-			for _, a := range ancestors(df)[1:] {
-				if st := statOf(a); st != nil && os.SameFile(st, wst) {
-					return true
-				}
-			}
-		}
-		return false
-	}
-	for _, df := range pathForms(deskPath) {
-		for _, wf := range pathForms(ws) {
-			if box.Within(df, wf, fold) {
-				return true
-			}
-		}
-	}
-	return false
-}
+func holdsDesk(deskPath, ws string, fold bool) bool { return desk.Holds(deskPath, ws, fold) }
 
 // deskFolder classifies cwd (absolute, as Spawn resolved it) against Desk:
 // inGuides says it is Desk's guides folder or inside it (refused for every
@@ -196,4 +91,27 @@ func prepareDesk(dk DeskPrep, agent string) (desk.Prepared, error) {
 		log.Printf("spawn %s: desk: %s", agent, p.Notice)
 	}
 	return p, nil
+}
+
+// mountsInWorkspace places Desk's read-only mounts where the box shows them
+// through the workspace ws (a folder that holds Desk): the box mounts ws at its
+// resolved spelling (what box.Wrap mounts), and a mount at Desk's own spelling
+// would leave guides/ and the marker writable through ws when the two differ (a
+// case variant on macOS, a bind alias). Each Box path is ws's resolved spelling
+// joined with the mount's path below ws, found by identity (desk.RelUnder). A
+// mount that is not below ws by identity keeps its path; box.Wrap refuses an
+// identity-checked mount inside the workspace that the workspace would not cover.
+func mountsInWorkspace(ws string, mounts []box.Mount) []box.Mount {
+	real, err := filepath.EvalSymlinks(ws)
+	if err != nil {
+		return mounts
+	}
+	out := make([]box.Mount, len(mounts))
+	for i, mt := range mounts {
+		if rel, ok := desk.RelUnder(real, mt.Host); ok {
+			mt.Box = filepath.Join(real, rel)
+		}
+		out[i] = mt
+	}
+	return out
 }

@@ -3,6 +3,8 @@ package web
 import (
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -334,5 +336,33 @@ func TestSaveRefusesAWorkspaceInsideDesksGuides(t *testing.T) {
 	bare := NewProfileManager(nil, nil, "", nil, newFakeStore(), func([]config.AgentConfig) {})
 	if err := bare.Save(config.AgentConfig{Name: "w", Bin: "bash", Runtime: config.RuntimeHost, DefaultCwd: deskTestPath + "/guides"}); err != nil {
 		t.Fatalf("no Desk wired, got %v", err)
+	}
+}
+
+// The save check is by identity, as the spawn's is: a symlinked spelling of
+// Desk's guides folder (and a path below it that does not exist yet) is refused.
+func TestSaveRefusesAnotherSpellingOfDesksGuides(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	dp := filepath.Join(root, "culibox")
+	if err := os.MkdirAll(filepath.Join(dp, "guides", "docs"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(t.TempDir(), "d")
+	if err := os.Symlink(dp, alias); err != nil {
+		t.Fatal(err)
+	}
+	pm, _ := deskPM(t, newFakeStore(), nil)
+	pm.SetGuidesDir(func() string { return dp })
+	for _, cwd := range []string{filepath.Join(alias, "guides"), filepath.Join(alias, "guides", "docs", "new")} {
+		err := pm.Save(config.AgentConfig{Name: "w", Bin: "bash", Runtime: config.RuntimeHost, DefaultCwd: cwd})
+		if err == nil || !strings.Contains(err.Error(), "inside Desk's guides folder") {
+			t.Fatalf("Save(%q) = %v, want the guides refusal", cwd, err)
+		}
+	}
+	if err := pm.Save(config.AgentConfig{Name: "w", Bin: "bash", Runtime: config.RuntimeHost, DefaultCwd: alias}); err != nil {
+		t.Fatalf("Desk's own folder through the link: %v", err)
 	}
 }

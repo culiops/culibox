@@ -321,3 +321,37 @@ func TestGuidesVersionMethodFollowsThePath(t *testing.T) {
 		t.Fatalf("no Desk: %q", got)
 	}
 }
+
+// InsideGuides decides by identity when the guides folder exists (a symlinked
+// spelling, a new path below it) and, as InGuides, folds case where the OS does
+// (pinned with fold=true here so Linux checks the macOS answer).
+func TestInsideGuidesByIdentity(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	dp := filepath.Join(root, "culibox")
+	if err := os.MkdirAll(filepath.Join(dp, "guides", "docs"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(t.TempDir(), "d")
+	if err := os.Symlink(dp, alias); err != nil {
+		t.Fatal(err)
+	}
+	for _, cwd := range []string{filepath.Join(alias, "guides"), filepath.Join(alias, "guides", "docs"), filepath.Join(alias, "guides", "x", "y")} {
+		if !InsideGuides(dp, cwd) {
+			t.Errorf("InsideGuides(%q) = false through a symlink", cwd)
+		}
+	}
+	if InsideGuides(dp, alias) || InsideGuides(dp, filepath.Join(alias, "notes")) {
+		t.Error("Desk's own folder or a sibling of guides is inside guides")
+	}
+	// No guides folder yet: the lexical answer, case-folded with fold.
+	fresh := filepath.Join(root, "other")
+	if !InGuides(fresh, filepath.Join(root, "Other", "GUIDES", "docs"), true) {
+		t.Error("a case variant is not inside guides with fold")
+	}
+	if InGuides(fresh, filepath.Join(root, "Other", "GUIDES"), false) {
+		t.Error("a case variant is inside guides without fold")
+	}
+}

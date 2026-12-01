@@ -3,7 +3,6 @@ package desk
 import (
 	"errors"
 	"fmt"
-	"path/filepath"
 	"reflect"
 	"slices"
 
@@ -82,17 +81,6 @@ func LockedDiffers(a, b config.AgentConfig) bool {
 	}
 	return !slices.Equal(a.AWSConnections, b.AWSConnections) || !slices.Equal(a.Tokens, b.Tokens) ||
 		!slices.Equal(a.Secrets, b.Secrets)
-}
-
-// InsideGuides reports whether cwd is Desk's guides folder (deskPath/guides) or
-// inside it, comparing cleaned paths. CuliBox replaces that folder on every
-// sync, so no workspace may be there. An empty deskPath or a relative cwd is
-// never inside.
-func InsideGuides(deskPath, cwd string) bool {
-	if deskPath == "" || !filepath.IsAbs(cwd) {
-		return false
-	}
-	return within(filepath.Clean(cwd), filepath.Join(filepath.Clean(deskPath), "guides"))
 }
 
 // ErrGuidesWorkspace: a spawn's workspace is Desk's guides folder or inside it.

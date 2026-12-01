@@ -488,3 +488,104 @@ func TestSpawnCloneHoldingDeskGetsNoMounts(t *testing.T) {
 		}
 	}
 }
+
+// Another spelling of Desk's folder (a symlink here; a case variant on macOS, a
+// bind alias on Linux are the same case) spawns at Desk's own path: the box
+// mounts the workspace where Desk names its read-only mounts, so they cover
+// guides/ and the marker as the box shows them.
+func TestSpawnDeskByAnotherSpellingRunsAtDesksPath(t *testing.T) {
+	home := realDir(t)
+	dp := filepath.Join(home, "culibox")
+	if err := os.Mkdir(dp, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	fd := &fakeDesk{path: dp, name: "desk", recorded: true, prep: desk.Prepared{Mounts: deskMounts(dp)}}
+	m, boxes := deskSpawnManager(t, config.RuntimeBox, fd)
+	link := filepath.Join(realDir(t), "Culibox")
+	if err := os.Symlink(dp, link); err != nil {
+		t.Fatal(err)
+	}
+	s := spawnOK(t, m, launcher.SpawnSpec{Agent: "desk", Cwd: link})
+	if boxes.lastCwd != dp || s.Info().Cwd != dp {
+		t.Fatalf("Wrap cwd = %q, session cwd = %q, want Desk's path %q", boxes.lastCwd, s.Info().Cwd, dp)
+	}
+	for _, mt := range boxes.lastRO {
+		if strings.HasPrefix(mt.Host, dp) && !box.Within(mt.Box, boxes.lastCwd, false) {
+			t.Fatalf("Desk mount %+v is not under the workspace %s", mt, boxes.lastCwd)
+		}
+	}
+	for _, want := range deskMounts(dp) {
+		if !slices.Contains(boxes.lastRO, want) {
+			t.Fatalf("Wrap extraRO = %+v, want it to hold %+v", boxes.lastRO, want)
+		}
+	}
+}
+
+// A workspace that holds Desk gets Desk's mounts at the workspace's own spelling
+// (what the box mounts) joined with Desk's path below it, found by identity,
+// whichever of the two is spelled through a link.
+func TestSpawnWorkspaceHoldingDeskMountsUnderTheWorkspaceSpelling(t *testing.T) {
+	home := realDir(t)
+	ws := filepath.Join(home, "work")
+	if err := os.MkdirAll(filepath.Join(ws, "desk"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(realDir(t), "alias")
+	if err := os.Symlink(ws, alias); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct{ name, deskPath, cwd string }{
+		{"Desk spelled through a link", filepath.Join(alias, "desk"), ws},
+		{"workspace spelled through a link", filepath.Join(ws, "desk"), alias},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			fd := &fakeDesk{path: c.deskPath, name: "desk", recorded: true, prep: desk.Prepared{Mounts: deskMounts(c.deskPath)}}
+			m, boxes := deskSpawnManager(t, config.RuntimeBox, fd)
+			spawnOK(t, m, launcher.SpawnSpec{Agent: "work", Cwd: c.cwd})
+			if fd.calls != 1 {
+				t.Fatalf("Prepare calls = %d, want 1", fd.calls)
+			}
+			want := map[string]bool{filepath.Join(ws, "desk", "guides"): false, filepath.Join(ws, "desk", desk.MarkerName): false}
+			for _, mt := range boxes.lastRO {
+				if mt.ReplacedMsg != desk.ReplacedMsg {
+					continue
+				}
+				if _, ok := want[mt.Box]; !ok {
+					t.Fatalf("Desk mount %+v: Box is not under the workspace %s as the box mounts it", mt, ws)
+				}
+				want[mt.Box] = true
+			}
+			for p, seen := range want {
+				if !seen {
+					t.Fatalf("no Desk mount at %s: %+v", p, boxes.lastRO)
+				}
+			}
+		})
+	}
+}
+
+// A private copy (the shell beside a clone session) is not gated by Desk even
+// when Desk's recorded folder is the copy: its workspace is the copy, as for the
+// rule for a workspace that holds Desk.
+func TestSpawnPrivateCopyIsNotGatedByDesk(t *testing.T) {
+	repo, _ := wsRepo(t, "copy")
+	copyDir, err := filepath.EvalSymlinks(repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	l := cloneLauncher{tieredLauncher: tieredLauncher{argv: []string{"sh", "-c", "sleep 30"}, runtime: config.RuntimeBox}}
+	m, boxes := cloneManager(t, l, &fakeCloneHooks{copyDir: copyDir})
+	fd := &fakeDesk{path: copyDir, name: "desk", recorded: true, err: fmt.Errorf("%w: test", desk.ErrNotReady)}
+	m.SetDesk(fd)
+	s, err := m.Spawn(launcher.SpawnSpec{Agent: "desk", Runtime: config.RuntimeBox, Cwd: repo, ParentID: "clone-1"})
+	if err != nil {
+		t.Fatalf("a private-copy spawn was gated by Desk: %v", err)
+	}
+	t.Cleanup(func() { _ = m.Kill(s.ID) })
+	if fd.calls != 0 {
+		t.Fatalf("a private-copy spawn prepared Desk (%d)", fd.calls)
+	}
+	if boxes.lastKey.CopyDir != copyDir {
+		t.Fatalf("key = %+v, want CopyDir %s", boxes.lastKey, copyDir)
+	}
+}

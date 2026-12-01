@@ -2577,18 +2577,32 @@ func (m *Manager) Spawn(spec launcher.SpawnSpec) (*Session, error) {
 	//     inside it): the box would show guides/ and the marker writable, so when
 	//     Desk is CuliBox's they are mounted read-only there too. A Desk that is not
 	//     CuliBox's is nothing to protect (the spawn goes on as any); a guides
-	//     folder that cannot be made fails the spawn, as in Desk's folder. Not for
-	//     a clone or private-copy spawn: its workspace is the copy.
+	//     folder that cannot be made fails the spawn, as in Desk's folder.
+	// Neither is for a clone or private-copy spawn: its workspace is the copy.
+	//
+	// The mounts must land where the box shows the workspace, or guides/ and the
+	// marker stay writable through it. In Desk's folder the workspace becomes
+	// Desk's own path (the folder is the same by identity; the user's spelling may
+	// be a case variant or an alias), which is where Desk names its mounts. In a
+	// workspace that holds Desk, each mount is placed below the workspace's own
+	// spelling (mountsInWorkspace). box.Wrap refuses an identity-checked mount
+	// inside the workspace that the workspace mount would not cover.
 	var deskMounts []box.Mount
 	var startNotice string
-	if dk != nil {
+	if dk != nil && cl == nil && copyDir == "" {
 		gate := atDesk && gatesDesk(dk, spec.Agent)
-		holds := !gate && runtime == config.RuntimeBox && cl == nil && copyDir == "" && deskHolds(dk, spec.Cwd)
+		holds := !gate && runtime == config.RuntimeBox && deskHolds(dk, spec.Cwd)
 		if gate || holds {
 			p, err := prepareDesk(dk, spec.Agent)
 			switch {
 			case err == nil:
 				deskMounts, startNotice = p.Mounts, p.Notice
+				if gate {
+					spec.Cwd = dk.Path()
+					absCwd = spec.Cwd
+				} else {
+					deskMounts = mountsInWorkspace(spec.Cwd, deskMounts)
+				}
 			case holds && errors.Is(err, desk.ErrNotReady):
 			default:
 				return nil, err
