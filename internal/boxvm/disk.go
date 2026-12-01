@@ -125,9 +125,11 @@ func rawDiskSize(p string) (int64, error) {
 	return fi.Size(), nil
 }
 
-// maxStateFile is past any state file colima writes (its commented template
-// is 8472 bytes in v0.10.3, before the values it fills in).
-const maxStateFile = 64 << 10
+// maxStateFile is past any state file colima writes for this VM: its commented
+// template is 8472 bytes in v0.10.3, and the values it fills in carry CuliBox's
+// provision script with every extra CA certificate (up to 32, internal/extraca);
+// 32 RSA-4096 roots make a state file of about 80 KB, so 1 MiB leaves room.
+const maxStateFile = 1 << 20
 
 // setStateDisk sets the top-level `disk:` line of colima's state file to n.
 // The file is left as it is when it already says n, when it is missing (colima
@@ -156,7 +158,7 @@ func setStateDisk(path string, n int) error {
 		if !ok {
 			continue // indented lines belong to other keys
 		}
-		if f := strings.Fields(v); len(f) > 0 && f[0] == strconv.Itoa(n) {
+		if fields := strings.Fields(v); len(fields) > 0 && fields[0] == strconv.Itoa(n) {
 			return nil
 		}
 		lines[i] = "disk: " + strconv.Itoa(n)

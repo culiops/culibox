@@ -203,17 +203,17 @@ func mkfifo(t *testing.T, p string) {
 }
 
 // A state file colima would not write is left as it is: a FIFO (reading it
-// would block the start under the VM lock) or one past 64 KiB. The size still
+// would block the start under the VM lock) or one past 1 MiB. The size still
 // goes to colima as --disk.
 func TestKeepDiskLeavesAnOddStateFileAlone(t *testing.T) {
-	big := colimaState081 + strings.Repeat("# padding past what colima writes\n", 2048)
+	big := colimaState081 + strings.Repeat("# padding past what colima writes\n", 32768)
 	for name, layout := range map[string]func(*testing.T, Config) string{
 		"a FIFO": func(t *testing.T, c Config) string {
 			p := filepath.Join(c.ColimaHome(), "_lima", "colima-agent-box", "colima.yaml")
 			mkfifo(t, p)
 			return ""
 		},
-		"over 64 KiB": func(t *testing.T, c Config) string {
+		"over 1 MiB": func(t *testing.T, c Config) string {
 			writeState(t, c, big)
 			return big
 		},
@@ -242,6 +242,27 @@ func TestKeepDiskLeavesAnOddStateFileAlone(t *testing.T) {
 				t.Fatalf("an oversized state file was rewritten (mode %v)", fi.Mode())
 			}
 		})
+	}
+}
+
+// A state file with a large CA block in its provision script (32 RSA-4096
+// roots make about 80 KB) is still one colima writes, so its disk line is set.
+func TestKeepDiskSetsTheDiskLineOfAStateFileWithManyCAs(t *testing.T) {
+	cfg := testCfg()
+	cfg.Root = shortRoot(t)
+	limaFile(t, cfg, "colima-agent-box/diffdisk", gib100, "")
+	pem := strings.Repeat("      MIIFazCCA1OgAwIBAgIRAIIQz7DSQONZRGPgu2OCiwAwDQYJKoZIhvcNAQELBQAw\n", 1600)
+	p := writeState(t, cfg, colimaState081+"provision:\n  - mode: system\n    script: |\n"+pem)
+	args, err := cfg.keepDisk()
+	if err != nil || strings.Join(args, " ") != "--disk=100" {
+		t.Fatalf("args = %q, err = %v", args, err)
+	}
+	b, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(b) < 100<<10 || !strings.Contains(string(b), "\ndisk: 100\n") {
+		t.Fatalf("a %d-byte state file did not get disk: 100", len(b))
 	}
 }
 
