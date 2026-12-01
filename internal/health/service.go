@@ -31,7 +31,8 @@ type Options struct {
 	VMState func(context.Context) string
 	// VMDisk is the free space inside the box VM (macOS) and whether it is
 	// fresh. It must not block and must not lock: the disk checker calls it
-	// while holding its own mutex. nil = no vm-disk row.
+	// while holding its own mutex. nil = no vm-disk row, except on macOS,
+	// where the Service reads it from the sampler's latest VM.
 	VMDisk func() (Disk, bool)
 	Stat   DiskStat
 	// Now is the one time seam of the health package.
@@ -111,6 +112,11 @@ type Service struct {
 	// starts. topBusy is touched only by the sampler's goroutine.
 	pidsBusy, boxesBusy, inspectBusy, readBusy flight
 	topBusy                                    map[topKey]*flight
+
+	// vmDisk is the free space inside the box VM from the latest sample that
+	// read the VM (macOS), nil when it gave no disk numbers. It is read by the
+	// disk checker under its mutex, so it is a stored value, not a call.
+	vmDisk atomic.Pointer[Disk]
 }
 
 // New returns a Service. Nothing is measured until it is asked.
@@ -154,11 +160,15 @@ func newService(o Options, clk Clock) *Service {
 		so.VM = NewVMGate(o.VMState)
 	}
 	s.storage = NewStorageCache(so)
+	vmDisk := o.VMDisk
+	if vmDisk == nil && o.Darwin {
+		vmDisk = s.latestVMDisk
+	}
 	s.disks = NewDiskChecker(DiskOptions{
 		DataDir:    o.DataDir,
 		CloneDirs:  o.CloneDirs,
 		DockerRoot: s.storage.DockerRoot,
-		VMDisk:     o.VMDisk,
+		VMDisk:     vmDisk,
 		Stat:       o.Stat,
 		Now:        o.Now,
 	})
@@ -263,7 +273,36 @@ func (s *Service) work(_ context.Context, prev sample, hasPrev bool) sample {
 	s.sampleHost(&out, prev, procs, pct)
 	s.sampleSessions(&out, prev, pct, err == nil, sessions, sessionsOK)
 	out.idx = nil // only this sample's walks need it
+	s.noteVMDisk(out.VM)
 	return out
+}
+
+// vmDiskFresh is how old a VM disk reading may be and still make a vm-disk row.
+const vmDiskFresh = 5 * time.Minute
+
+// noteVMDisk keeps the VM's disk numbers of a sample that read the VM (macOS);
+// a sample that did not read it leaves the last one to age out.
+func (s *Service) noteVMDisk(vm *VM) {
+	if !s.o.Darwin || vm == nil {
+		return
+	}
+	if vm.Unavailable != "" || vm.DiskUnavailable != "" || vm.DiskTotal <= 0 {
+		s.vmDisk.Store(nil)
+		return
+	}
+	s.vmDisk.Store(&Disk{
+		Roles: []string{RoleVMDisk}, TotalBytes: vm.DiskTotal, FreeBytes: vm.DiskFree,
+		Level: Classify(vm.DiskFree, vm.DiskTotal), At: vm.At,
+	})
+}
+
+// latestVMDisk is Options.VMDisk on macOS: no lock, no call.
+func (s *Service) latestVMDisk() (Disk, bool) {
+	d := s.vmDisk.Load()
+	if d == nil || s.now().Sub(d.At) >= vmDiskFresh {
+		return Disk{}, false
+	}
+	return *d, true
 }
 
 // sampleHost reads the host totals. Only a good tick reading becomes the next

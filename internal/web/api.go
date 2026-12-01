@@ -416,6 +416,11 @@ func (a *API) handleSpawnShell(w http.ResponseWriter, r *http.Request, targetID 
 // handleSession serves DELETE (kill) on /api/sessions/{id}.
 func (a *API) handleSession(w http.ResponseWriter, r *http.Request) {
 	id := strings.TrimPrefix(r.URL.Path, "/api/sessions/")
+	// GET /api/sessions/{id}/procs — a session's live process list (#130).
+	if sid, ok := strings.CutSuffix(id, "/procs"); ok {
+		a.handleSessionProcs(w, r, sid)
+		return
+	}
 	// GET /api/sessions/{id}/usage — per-window context/model/effort. 204 when the
 	// session isn't claude or has no locatable transcript (a normal, quiet miss).
 	if strings.HasSuffix(id, "/usage") {

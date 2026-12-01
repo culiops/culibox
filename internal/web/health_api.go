@@ -71,6 +71,46 @@ func (a *API) handleHealth(w http.ResponseWriter, r *http.Request) {
 	}{snap, paths})
 }
 
+// handleResources serves GET /api/resources: the per-session numbers. Asking
+// for it is the slow lease (every 30 s); it never waits for a sample.
+func (a *API) handleResources(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	if a.Health == nil {
+		writeErr(w, http.StatusNotFound, "health not enabled")
+		return
+	}
+	writeJSON(w, http.StatusOK, a.Health.Resources())
+}
+
+// handleSessionProcs serves GET /api/sessions/{id}/procs: the session's live
+// process list. The id is checked against the route's own id format before the
+// service sees it (the service keeps a watch per id it is asked about), and an
+// id the service does not know is a 404. Asking renews the fast lease and the
+// session's watch; it never waits for a sample.
+func (a *API) handleSessionProcs(w http.ResponseWriter, r *http.Request, id string) {
+	if r.Method != http.MethodGet {
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	if a.Health == nil {
+		writeErr(w, http.StatusNotFound, "health not enabled")
+		return
+	}
+	if !sessionIDPathRe.MatchString(id) || id == "." || id == ".." {
+		writeErr(w, http.StatusNotFound, "unknown session")
+		return
+	}
+	l, ok := a.Health.Procs(id)
+	if !ok {
+		writeErr(w, http.StatusNotFound, "unknown session")
+		return
+	}
+	writeJSON(w, http.StatusOK, l)
+}
+
 // displayPath shows p as "~/…" when it is under home, else as it is.
 func displayPath(home, p string) string {
 	if home == "" || p == "" {

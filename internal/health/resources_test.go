@@ -720,3 +720,69 @@ func TestBoundedFreeOnReturn(t *testing.T) {
 		}
 	}
 }
+
+// On macOS the banner and the Disks card see the free space inside the box VM:
+// a vm-disk row from the sampler's latest VM, while it is under five minutes
+// old. The callback is the disk checker's, called under its mutex, so it only
+// reads a stored reading.
+func TestDarwinVMDiskRowFromSample(t *testing.T) {
+	b := newBoxRig(t, map[string]string{"h1": ""}, func(o *Options) {
+		o.Darwin = true
+		o.Stat = func(string) (int64, int64, uint64, error) { return 500 * gib, 1000 * gib, 1, nil } // the data disk is fine
+	})
+	b.boxes.vm = &VMRead{Cores: 2, MemTotal: 8 * gib, MemAvailable: 5 * gib, MemConfigured: 8 * gib, DiskTotal: 60 * gib, DiskFree: 3 * gib}
+	vmRow := func() (Disk, bool) {
+		for _, d := range b.svc.Disk().Disks {
+			if hasRole(d, RoleVMDisk) {
+				return d, true
+			}
+		}
+		return Disk{}, false
+	}
+	if _, ok := vmRow(); ok {
+		t.Fatal("vm-disk row before any sample")
+	}
+	b.fast()
+	b.step(5 * time.Second)
+	b.clk.advance(diskCacheTTL) // the disk report is cached
+	d, ok := vmRow()
+	if !ok || d.TotalBytes != 60*gib || d.FreeBytes != 3*gib || d.Level != DiskLow || d.Unavailable != "" {
+		t.Fatalf("vm-disk row = %+v, %v; want 3 of 60 GiB, low", d, ok)
+	}
+	if bd, ok := b.svc.Banner(); !ok || !hasRole(bd, RoleVMDisk) || bd.Level != DiskLow {
+		t.Errorf("Banner = %+v, %v; want the vm-disk row", bd, ok)
+	}
+	// Older than five minutes: no row, no banner from it.
+	b.clk.advance(5*time.Minute + time.Second)
+	if d, ok := vmRow(); ok {
+		t.Errorf("stale vm-disk row kept: %+v", d)
+	}
+}
+
+// A VM that did not give its disk numbers makes no vm-disk row (never a 0).
+func TestDarwinVMDiskRowNeedsNumbers(t *testing.T) {
+	b := newBoxRig(t, map[string]string{"h1": ""}, func(o *Options) { o.Darwin = true })
+	b.boxes.vm = &VMRead{Cores: 2, MemTotal: 8 * gib, MemAvailable: 5 * gib, DiskUnavailable: unavailVMDisk}
+	b.fast()
+	b.step(5 * time.Second)
+	b.clk.advance(diskCacheTTL)
+	for _, d := range b.svc.Disk().Disks {
+		if hasRole(d, RoleVMDisk) {
+			t.Fatalf("vm-disk row without numbers: %+v", d)
+		}
+	}
+}
+
+// Linux has no VM: no vm-disk row even if a reader hands back VM numbers.
+func TestLinuxHasNoVMDiskRow(t *testing.T) {
+	b := newBoxRig(t, map[string]string{"h1": ""}, nil)
+	b.boxes.vm = &VMRead{Cores: 2, MemTotal: 8 * gib, MemAvailable: 5 * gib, DiskTotal: 60 * gib, DiskFree: 3 * gib}
+	b.fast()
+	b.step(5 * time.Second)
+	b.clk.advance(diskCacheTTL)
+	for _, d := range b.svc.Disk().Disks {
+		if hasRole(d, RoleVMDisk) {
+			t.Fatalf("vm-disk row on Linux: %+v", d)
+		}
+	}
+}
