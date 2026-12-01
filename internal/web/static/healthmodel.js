@@ -8,6 +8,7 @@
 // healthtab.js and diskbanner.js.
 
 const HL_GIB = 1024 ** 3;
+const HL_MIB = 1024 ** 2;
 
 // hlFmt prints n in units of 1 GB / 1 MB / 1 KB (base = 1024 or 1000): GB with
 // one decimal under 100 and an integer from 100, a trailing ".0" dropped, MB
@@ -144,6 +145,16 @@ function hlDockerModel(d) {
   return out;
 }
 
+// hlRootUnreadable: a partial result whose sizes are all (about) zero and whose
+// `other` category counts an unreadable entry is what the server emits when the
+// data folder itself could not be read (the walk reports "." as unreadable, and
+// "." belongs to `other`). A walk that timed out has read real sizes by then.
+function hlRootUnreadable(categories) {
+  const total = categories.reduce((n, c) => n + (Number(c.bytes) || 0), 0);
+  const other = categories.find((c) => c.key === "other");
+  return total < HL_MIB && !!other && other.unreadable >= 1;
+}
+
 // storageModel: what CuliBox itself stores. A zero category is hidden unless
 // it is `other` or `clones`, or part of it could not be read or entered (that
 // zero would not be the truth). nowMs defaults to the clock.
@@ -159,6 +170,7 @@ function storageModel(storage, nowMs) {
   // partial with no sizes at all is what the server keeps after a failed or
   // panicked first measure; it is not "stopped after 30 s".
   if (s.partial && categories.length === 0) model.when = "could not be measured";
+  else if (s.partial && hlRootUnreadable(categories)) model.when = "could not read the data folder";
   else model.when = s.partial
     ? "stopped after 30 s: at least these sizes"
     : "measured " + hlAgo(s.at, now) + " (took " + hlTook(s.took_ms) + ")";

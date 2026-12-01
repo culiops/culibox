@@ -136,6 +136,19 @@ test("storageModel: partial with no sizes means the measure failed", () => {
   assert.strictEqual(storageModel({ partial: true }, NOW).when, "could not be measured");
 });
 
+test("storageModel: an unreadable data folder says so, not 'stopped after 30 s'", () => {
+  const zero = ["logs", "databases", "other"].map((k) => cat(k, 0, k === "other" ? { unreadable: 1 } : undefined));
+  zero.push(cat("clones", 0, { count: 0 }));
+  assert.strictEqual(storageModel(storage({ partial: true, categories: zero }), NOW).when, "could not read the data folder");
+  // a walk that timed out after reading real sizes keeps the 30 s wording, even with an unreadable entry
+  const some = [cat("logs", 3 * GiB), cat("other", 0, { unreadable: 1 })];
+  assert.strictEqual(storageModel(storage({ partial: true, categories: some }), NOW).when, "stopped after 30 s: at least these sizes");
+  // all zero but nothing unreadable: still the timeout wording
+  assert.strictEqual(storageModel(storage({ partial: true, categories: [cat("other", 0)] }), NOW).when, "stopped after 30 s: at least these sizes");
+  // not partial: the unreadable entry shows as a suffix, the when line is the normal one
+  assert.strictEqual(storageModel(storage({ categories: zero }), NOW).when, "measured 40 s ago (took 2.1 s)");
+});
+
 test("storageModel: partial and measuring", () => {
   assert.strictEqual(storageModel(storage({ partial: true }), NOW).when, "stopped after 30 s: at least these sizes");
   const m = storageModel({ measuring: true, categories: null }, NOW);
