@@ -50,6 +50,35 @@ func holdsString(t reflect.Type) bool {
 	return false
 }
 
+// carriesFreeText reports whether a field of type t can hold arbitrary text
+// the string allowlist cannot see: an interface (any, error), or a byte slice
+// or array (including json.RawMessage).
+func carriesFreeText(t reflect.Type) bool {
+	switch t.Kind() {
+	case reflect.Interface:
+		return true
+	case reflect.Ptr:
+		return carriesFreeText(t.Elem())
+	case reflect.Slice, reflect.Array:
+		return t.Elem().Kind() == reflect.Uint8 || carriesFreeText(t.Elem())
+	case reflect.Map:
+		return carriesFreeText(t.Key()) || carriesFreeText(t.Elem())
+	}
+	return false
+}
+
+// leafTypes unwraps pointers, slices, arrays and maps (key and element) down
+// to the types they hold.
+func leafTypes(t reflect.Type) []reflect.Type {
+	switch t.Kind() {
+	case reflect.Ptr, reflect.Slice, reflect.Array:
+		return leafTypes(t.Elem())
+	case reflect.Map:
+		return append(leafTypes(t.Key()), leafTypes(t.Elem())...)
+	}
+	return []reflect.Type{t}
+}
+
 func TestSnapshotStringFieldsAllowlisted(t *testing.T) {
 	allowed := map[string]string{
 		"Disk.Roles":                "role enum",
@@ -76,9 +105,19 @@ func TestSnapshotStringFieldsAllowlisted(t *testing.T) {
 				t.Errorf("%s holds text but is not in the allowlist; add it with a reason (no paths, names or args)", key)
 			}
 		}
-		if tag := f.Tag.Get("json"); tag == "" {
+		if carriesFreeText(f.Type) {
+			t.Errorf("%s is an interface or byte slice: it can carry free text past the allowlist", key)
+		}
+		tag := f.Tag.Get("json")
+		name := strings.Split(tag, ",")[0]
+		switch {
+		case tag == "":
 			t.Errorf("%s has no json tag; pin a snake_case name", key)
-		} else if name := strings.Split(tag, ",")[0]; name != strings.ToLower(name) || strings.ContainsAny(name, "ABCDEFGHIJKLMNOPQRSTUVWXYZ-") {
+		case name == "":
+			t.Errorf("%s json tag %q has an empty name; pin a snake_case name", key, tag)
+		case name == "-":
+			t.Errorf("%s json tag %q hides the field; a snapshot field is always pinned", key, tag)
+		case name != strings.ToLower(name) || strings.ContainsAny(name, "-"):
 			t.Errorf("%s json name %q is not snake_case", key, name)
 		}
 	})
@@ -90,12 +129,10 @@ func TestSnapshotHasNoProcessNames(t *testing.T) {
 		if forbidden[st.Name()] {
 			t.Errorf("Snapshot reaches %s", st.Name())
 		}
-		ft := f.Type
-		for ft.Kind() == reflect.Ptr || ft.Kind() == reflect.Slice || ft.Kind() == reflect.Array {
-			ft = ft.Elem()
-		}
-		if forbidden[ft.Name()] {
-			t.Errorf("Snapshot reaches %s via %s.%s", ft.Name(), st.Name(), f.Name)
+		for _, ft := range leafTypes(f.Type) {
+			if forbidden[ft.Name()] {
+				t.Errorf("Snapshot reaches %s via %s.%s", ft.Name(), st.Name(), f.Name)
+			}
 		}
 	})
 }
