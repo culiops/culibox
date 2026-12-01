@@ -25,7 +25,7 @@ var backupHolds = []string{
 	"config.json", "profiles.json", "credentials.json", "accounts.json", "tokens.json",
 	"sessions.json", "session-ids.json", "boxed-workspaces.json", "vm-shares.json",
 	"inplace-locks.json", "clone-dirs", "login.token", "cookie.secret", "broker.secret",
-	"egress.secret", "relay2.secret", "relay.secret", "last-version",
+	"egress.secret", "relay2.secret", "relay.secret", "desk.json", "last-version",
 	"store/**", "clone-bases/**", "clone-imports/**", "clone-return/**", "bin/**",
 	"accounts/*/claude/settings.json", "accounts/*/claude/.agentbox-manifest.json",
 	"accounts/*/claude/agentbox-mcp.json", "accounts/*/claude/.agentbox-statusline-delegate",

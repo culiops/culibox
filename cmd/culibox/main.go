@@ -147,8 +147,8 @@ func main() {
 		// failure to name them leaves that list without them.
 		cfgFiles, _ := config.ConfigFiles(args.ConfigPath, args.ConfigSet, home, xdg, envHome)
 		in := doctor.Input{Config: cfg, Source: src, ConfigErr: cfgErr,
-			Home: home, XDGConfig: xdg, Commit: buildCommit(), CredErrors: cred.Problems(), ConfigFiles: cfgFiles,
-			EnvNotice: envNotice, EnvErr: envErr}
+			Home: home, XDGConfig: xdg, Commit: buildCommit(), Version: version, ExplicitConfig: args.ConfigSet,
+			CredErrors: cred.Problems(), ConfigFiles: cfgFiles, EnvNotice: envNotice, EnvErr: envErr}
 		if args.Cmd == "doctor" {
 			// Only here may doctor ask the registry; the bug report and the
 			// in-app doctor read the cache alone.
@@ -185,7 +185,7 @@ func main() {
 		os.Exit(runService(args, cfg, home, envHome, realServiceDeps(home, xdg), os.Stdout))
 	}
 	if args.Cmd == "init" {
-		os.Exit(runInit(args, home, os.Stdin, term.IsTerminal(int(os.Stdin.Fd())), os.Stdout, realInitDeps(home)))
+		os.Exit(runInit(args, home, os.Stdin, term.IsTerminal(int(os.Stdin.Fd())), os.Stdout, realInitDeps(home, args.ConfigSet)))
 	}
 	if args.Cmd == "store" {
 		os.Exit(runStore(args, cfg, home, os.Stdin, term.IsTerminal(int(os.Stdin.Fd())), os.Stdout))
@@ -213,8 +213,8 @@ func main() {
 		log.Fatalf("config: %v", err)
 	}
 	serve(cfg, baseCfg, cred.File, cred.Bad, home, cfgFiles, doctor.Input{Config: cfg, Source: src,
-		Home: home, XDGConfig: xdg, Commit: buildCommit(), CredErrors: cred.Problems(), ConfigFiles: cfgFiles,
-		EnvNotice: envNotice, RootNote: rootNote, Start: facts}, ring, args.Service, args.ConfigSet)
+		Home: home, XDGConfig: xdg, Commit: buildCommit(), Version: version, ExplicitConfig: args.ConfigSet,
+		CredErrors: cred.Problems(), ConfigFiles: cfgFiles, EnvNotice: envNotice, RootNote: rootNote, Start: facts}, ring, args.Service, args.ConfigSet)
 }
 
 // boxConfigFiles: `box` uses the config files only for the macOS VM's

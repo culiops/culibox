@@ -813,9 +813,9 @@ func initBoxSetup(cfg config.Config, cfgFiles []string, home string, w io.Writer
 }
 
 // initDoctor is `culibox doctor` with the Input main builds for it.
-func initDoctor(cfg config.Config, src config.Source, cfgFiles []string, home string, w io.Writer) (int, []doctor.Result) {
+func initDoctor(cfg config.Config, src config.Source, cfgFiles []string, home string, explicitConfig bool, w io.Writer) (int, []doctor.Result) {
 	_, notice, envErr := config.HomeEnv(os.Getenv)
 	merged, cred := mergeCredentials(cfg, home)
-	return doctor.RunFailed(w, doctor.Input{Config: merged, Source: src, Home: home, XDGConfig: xdgConfigHome(), Commit: buildCommit(),
+	return doctor.RunFailed(w, doctor.Input{Config: merged, Source: src, Home: home, XDGConfig: xdgConfigHome(), Commit: buildCommit(), Version: version, ExplicitConfig: explicitConfig,
 		CredErrors: cred.Problems(), ConfigFiles: cfgFiles, EnvNotice: notice, EnvErr: envErr})
 }

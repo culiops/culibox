@@ -66,9 +66,10 @@ type initDeps struct {
 	copyAdd    func(cfg config.Config, cfgFiles []string, dataDir, path string) (coveredBy string, err error)
 }
 
-// realInitDeps wires init to this machine; home is the user's home, as main
+// realInitDeps wires init to this machine; home is the user's home and
+// explicitConfig says -config was given (it picks Desk's folder), as main
 // resolved it.
-func realInitDeps(home string) initDeps {
+func realInitDeps(home string, explicitConfig bool) initDeps {
 	return initDeps{
 		goos:     runtime.GOOS,
 		getenv:   os.Getenv,
@@ -129,7 +130,7 @@ func realInitDeps(home string) initDeps {
 			return initShareApply(cfg, cfgFiles, home, force, w)
 		},
 		doctor: func(cfg config.Config, src config.Source, cfgFiles []string, w io.Writer) (int, []doctor.Result) {
-			return initDoctor(cfg, src, cfgFiles, home, w)
+			return initDoctor(cfg, src, cfgFiles, home, explicitConfig, w)
 		},
 		newKeeper: func(dataDir string) secretstore.Keeper { return newKeeper(dataDir) },
 		stamp:     func(dir string) error { return upgradebackup.WriteStamp(dir, version, buildCommit()) },

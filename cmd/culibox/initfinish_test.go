@@ -1226,7 +1226,7 @@ func TestInitRerunConfiguredMachine(t *testing.T) {
 }
 
 func TestRealInitDepsNeverReachABoxWithoutDocker(t *testing.T) {
-	d := realInitDeps(t.TempDir())
+	d := realInitDeps(t.TempDir(), false)
 	cfg := config.Config{DockerBin: "culibox-no-such-docker", ColimaBin: "culibox-no-such-colima"}
 	if d.vmSetUp(cfg, t.TempDir()) {
 		t.Fatal("no colima: the VM is not set up")
