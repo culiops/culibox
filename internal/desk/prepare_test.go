@@ -8,6 +8,8 @@ import (
 	"sync"
 	"syscall"
 	"testing"
+
+	"github.com/culiops/culibox/internal/box"
 )
 
 func TestPlaceholders(t *testing.T) {
@@ -135,6 +137,15 @@ func TestMountsReadOnlyPair(t *testing.T) {
 			}
 			if m.ID == nil || m.ID.Ino != uint64(st.Ino) || m.ID.Dev != uint64(st.Dev) {
 				t.Fatalf("mount %d ID = %+v, want ino %d", i, m.ID, st.Ino)
+			}
+			// With its birth time (#400): a Repair's new marker can get the old
+			// one's inode number back.
+			fi, err := os.Lstat(want[i])
+			if err != nil {
+				t.Fatal(err)
+			}
+			if id, err := box.MountID(want[i], fi); err != nil || m.ID.Birth != id.Birth {
+				t.Fatalf("mount %d birth = %d, want %+v (%v)", i, m.ID.Birth, id, err)
 			}
 		} else if m.ID != nil {
 			t.Fatalf("mount %d has a host ID off Linux: %+v", i, m.ID)

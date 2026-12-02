@@ -134,7 +134,7 @@ func TestAReplacedGuardRecreatesAnIdleBox(t *testing.T) {
 		t.Fatalf("runs=%d stops=%d, want the idle box removed and a fresh one made", f.runs(), f.stops())
 	}
 	i := slices.IndexFunc(recordedIDs(t, f, name), func(b bornID) bool { return b.Box == claude })
-	if i < 0 || recordedIDs(t, f, name)[i].ID != lstatID(t, claude) {
+	if i < 0 || !recordedIDs(t, f, name)[i].ID.Same(lstatID(t, claude)) {
 		t.Fatalf("the fresh box records %+v, want %s at its identity now %+v", recordedIDs(t, f, name), claude, lstatID(t, claude))
 	}
 }
@@ -175,7 +175,7 @@ func TestAGuardEditedInPlaceKeepsTheBox(t *testing.T) {
 	}
 	before := lstatID(t, claude)
 	writeFile(t, claude, "# rules, edited in place\n")
-	if lstatID(t, claude) != before {
+	if !lstatID(t, claude).Same(before) {
 		t.Fatal("test setup: an in-place write changed the inode")
 	}
 	if _, err := boxWrap(m, ws, "s2", nil); err != nil {
@@ -306,4 +306,72 @@ func TestADuplicateFileIDsEntryIsAMismatch(t *testing.T) {
 		t.Fatalf("err = %v, want the box refused because its record names a mount twice", err)
 	}
 	wantKept(t, f, err)
+}
+
+// ext4 gives a freed inode number to the next file: after two saves by rename
+// the host path can have the very dev:ino the guard's bind was made on (measured
+// on ext4, #400), while the box, whose bind dropped at the first save, shows
+// that new file through its writable workspace. Only the birth time tells it
+// from the file the bind was made on. The fake shows the host path with the
+// recorded dev:ino and the new file's birth time; once a box is removed, a new
+// bind is made on the file as the host reads it.
+func TestAGuardWhoseInodeNumberCameBackIsToldApartByItsBirthTime(t *testing.T) {
+	for _, idle := range []bool{false, true} {
+		t.Run(map[bool]string{false: "live box kept", true: "idle box recreated"}[idle], func(t *testing.T) {
+			m, f, ws := guardFlipWorkspace(t)
+			claude := filepath.Join(ws, "CLAUDE.md")
+			writeFile(t, claude, "# rules\n")
+			name, err := boxWrap(m, ws, "s1", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			born := lstatID(t, claude)
+			if born.Birth == 0 {
+				t.Skip("this filesystem keeps no birth time")
+			}
+			replaceByRename(t, claude, "# one\n")
+			replaceByRename(t, claude, "# two\n")
+			now := lstatID(t, claude)
+			if now.Birth == born.Birth {
+				t.Fatal("test setup: two saves kept the birth time")
+			}
+			came := FileID{Dev: born.Dev, Ino: born.Ino, Birth: now.Birth}
+			if !(FileID{Dev: came.Dev, Ino: came.Ino}).Same(born) {
+				t.Fatal("test setup: dev:ino alone must match the recorded identity")
+			}
+			f.mu.Lock()
+			f.idOf = func(p string) (FileID, error) {
+				if p == claude {
+					return came, nil
+				}
+				return hostID(p)
+			}
+			f.stopHook = func(string) {
+				f.mu.Lock()
+				f.idOf = nil
+				f.mu.Unlock()
+			}
+			f.mu.Unlock()
+			if idle {
+				m.ReleaseBox(name)
+			}
+			_, err = boxWrap(m, ws, "s2", nil)
+			if idle {
+				if err != nil {
+					t.Fatalf("the spawn into the idle box: %v", err)
+				}
+				if f.runs() != 2 || f.stops() != 1 {
+					t.Fatalf("runs=%d stops=%d, want the idle box removed and a fresh one made", f.runs(), f.stops())
+				}
+				return
+			}
+			if !errors.Is(err, ErrWorkspaceMountChanged) {
+				t.Fatalf("err = %v, want ErrWorkspaceMountChanged", err)
+			}
+			if want := "guard " + claude + guardDroppedWhy; !strings.Contains(err.Error(), want) {
+				t.Fatalf("err = %v, want %q", err, want)
+			}
+			wantKept(t, f, err)
+		})
+	}
 }

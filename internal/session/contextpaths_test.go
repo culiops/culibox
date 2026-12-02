@@ -326,7 +326,7 @@ func TestSpawnContextMountsCarryCheckedIdentity(t *testing.T) {
 		t.Fatalf("Wrap extraRO = %+v, want %+v", boxes.lastRO, want)
 	}
 	for i, mt := range boxes.lastRO {
-		if mt.Host != want[i].Host || mt.Box != want[i].Box || mt.CheckID != want[i].CheckID || mt.ID == nil || *mt.ID != *want[i].ID {
+		if mt.Host != want[i].Host || mt.Box != want[i].Box || mt.CheckID != want[i].CheckID || mt.ID == nil || !mt.ID.Same(*want[i].ID) {
 			t.Fatalf("mount %d = %+v (ID %+v), want %+v (ID %+v)", i, mt, mt.ID, want[i], want[i].ID)
 		}
 	}

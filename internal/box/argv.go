@@ -95,10 +95,9 @@ func (m *Manager) runArgs(boxName, cwd string, extraRO []Mount, fenced, exclusiv
 		args = append(args, "--mount", bindMount(mt.Host, mt.Box, false))
 	}
 	// The identity each checked mount has now, which is the file its bind will
-	// hold (#400); extraRO is already after fillMountIDs.
-	if ids := encodeFileIDs(extraRO); ids != "" {
-		args = append(args, "--label", LabelFileIDs+"="+ids)
-	}
+	// hold (#400); extraRO is already after fillMountIDs. Always, "[]" with none:
+	// a box without it is an older CuliBox's.
+	args = append(args, "--label", LabelFileIDs+"="+encodeFileIDs(extraRO))
 	// No box_cpus, no flag: the box can use every core docker has.
 	if m.opts.CPUs > 0 {
 		args = append(args, "--cpus", strconv.FormatFloat(m.opts.CPUs, 'f', -1, 64))

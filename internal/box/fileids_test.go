@@ -7,7 +7,7 @@ import (
 )
 
 func TestFileIDsRoundTrip(t *testing.T) {
-	a := FileID{Dev: 2049, Ino: 131074}
+	a := FileID{Dev: 2049, Ino: 131074, Birth: 1796176689574270431} // the birth time travels too
 	b := FileID{Dev: 64769, Ino: 18446744073709551615}
 	ms := []Mount{
 		{Host: "/h/a \"q\" é\nx", Box: "/h/a \"q\" é\nx", ID: &a, CheckID: true, kind: mountGuard},
@@ -65,8 +65,10 @@ func TestFileIDsSkipTheWorkspaceAndUncheckedMounts(t *testing.T) {
 		{Host: "/unchecked", Box: "/unchecked", ID: &id},
 		{Host: "/noid", Box: "/noid", CheckID: true},
 	}
-	if s := encodeFileIDs(ms); s != "" {
-		t.Fatalf("nothing to record, got %q", s)
+	// Still a record: an empty one, so the box is not taken for an older
+	// CuliBox's (reuseRecord).
+	if s := encodeFileIDs(ms); s != "[]" {
+		t.Fatalf("nothing to record, got %q, want []", s)
 	}
 	kept := append(ms, Mount{Host: "/g", Box: "/g", ID: &id, CheckID: true, kind: mountGuard})
 	got, err := decodeFileIDs(encodeFileIDs(kept))
@@ -79,7 +81,8 @@ func TestFileIDsSkipTheWorkspaceAndUncheckedMounts(t *testing.T) {
 }
 
 func TestDecodeFileIDsRejectsGarbage(t *testing.T) {
-	for _, s := range []string{"{", `[{"b":"L3g=","h":"L3g=","i":"nope"}]`, `[{"b":"not base64!","h":"L3g=","i":"1:2"}]`} {
+	for _, s := range []string{"{", `[{"b":"L3g=","h":"L3g=","i":"nope"}]`, `[{"b":"not base64!","h":"L3g=","i":"1:2"}]`,
+		`[{"b":"L3g=","h":"L3g=","i":"1:2","t":-5}]`, `[{"b":"L3g=","h":"L3g=","i":"1:2","t":"5"}]`} {
 		if got, err := decodeFileIDs(s); err == nil {
 			t.Fatalf("%q must fail, got %+v", s, got)
 		}
@@ -103,8 +106,10 @@ func TestRunArgsCarryTheFileIDsLabel(t *testing.T) {
 		t.Fatalf("want --label %s in %v", label, with)
 	}
 
+	// With no checked mount the label is still there, empty: every box this
+	// build makes carries it, and one without it is an older CuliBox's.
 	without := m.runArgs("ab-box-x", "/w", []Mount{{Host: "/h", Box: "/b"}}, false, false, "", DefaultMemory, "", nil)
-	if strings.Contains(strings.Join(without, " "), LabelFileIDs) {
-		t.Fatalf("no checked mount, no label: %v", without)
+	if !containsPair(without, "--label", LabelFileIDs+"=[]") {
+		t.Fatalf("no checked mount, want an empty record: %v", without)
 	}
 }

@@ -1571,6 +1571,14 @@ func (m *Manager) ensure(ctx context.Context, name string, ws workspace, extraRO
 				return err
 			}
 		}
+		// A box without the record of what its checked binds hold is an older
+		// CuliBox's: recreated when idle, so it gets one.
+		if st == StateRunning {
+			if st, err = m.reuseRecord(ctx, name, labels); err != nil {
+				m.rearmIfIdle(name)
+				return err
+			}
+		}
 		// Removing the box took a docker call, and DEV and PROD share the
 		// daemon: another instance may have claimed the folder meanwhile. Check
 		// again, so the window before `docker run` is no wider than a fresh
@@ -1625,8 +1633,8 @@ func (m *Manager) ensure(ctx context.Context, name string, ws workspace, extraRO
 	// own identity would pass. The binds this spawn does not ask for (recorded)
 	// are compared too. A record that cannot be read, names a path twice or lacks
 	// a checked mount refuses the box like a mismatch: kept while it has sessions,
-	// recreated when idle. A box without the record (an older build's) keeps the
-	// rules above.
+	// recreated when idle. A box without the record is an older CuliBox's that
+	// has sessions (reuseRecord recreated it if idle): it keeps the rules above.
 	var recorded []Mount
 	if st == StateRunning && (labels.FileIDsBad || labels.FileIDs != nil) {
 		if labels.FileIDsBad || !fileIDsComplete(extraRO, labels.FileIDs, m.opts.VMIDs != nil) {
@@ -1996,6 +2004,32 @@ func (m *Manager) reuseCA(ctx context.Context, name, label string) (State, error
 	if err := m.removeIdle(ctx, name); err != nil {
 		return StateRunning, fmt.Errorf("box: removing idle %s to recreate it with the current CA set: %w", name, err)
 	}
+	return StateMissing, nil
+}
+
+// reuseRecord decides on a running box by its LabelFileIDs record (#400), which
+// every box this build creates carries. One without it was made by an older
+// CuliBox: its checked binds cannot be compared with the files they were made
+// on, so a guard whose bind the kernel dropped would pass (the box would show the
+// host's current file, which matches the host). Idle, it is removed, and this
+// spawn creates a box with the record. With sessions it is kept and reused as
+// before (its guards compared once, see skipGuard): removing it would end them,
+// and without a record a dropped guard cannot be told apart. A record that is
+// present but unreadable is ensure's to refuse, not this. Caller holds opMu.
+func (m *Manager) reuseRecord(ctx context.Context, name string, labels BoxLabels) (State, error) {
+	if labels.FileIDs != nil || labels.FileIDsBad {
+		return StateRunning, nil
+	}
+	m.mu.Lock()
+	live := m.active[name]
+	m.mu.Unlock()
+	if live > 0 {
+		return StateRunning, nil
+	}
+	if err := m.removeIdle(ctx, name); err != nil {
+		return StateRunning, fmt.Errorf("box: removing idle %s, made by an older CuliBox that kept no record of its mounts, to recreate it: %w", name, err)
+	}
+	log.Printf("box: %s was made by an older CuliBox, which kept no record of what its mounts hold; removed, so this spawn makes a new one", name)
 	return StateMissing, nil
 }
 

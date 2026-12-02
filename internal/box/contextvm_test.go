@@ -117,8 +117,8 @@ func wrapWith(m *Manager, dir, sess string, ms []Mount) (string, error) {
 }
 
 func TestVMIDsAreTakenOnceBeforeTheBoxIsCreatedAndCompared(t *testing.T) {
-	v := &vmFake{ids: []FileID{{44, 393}, {44, 394}}}
-	sf := &statFake{out: "44:393\n44:394"}
+	v := &vmFake{ids: []FileID{{Dev: 44, Ino: 393}, {Dev: 44, Ino: 394}}}
+	sf := &statFake{out: "44:393:0\n44:394:0"}
 	m, f := vmManager(t, v, sf)
 	ms := checkMounts(2)
 	dir := ctxTmp(t)
@@ -153,8 +153,8 @@ func TestVMIDsAreTakenOnceBeforeTheBoxIsCreatedAndCompared(t *testing.T) {
 // The window the check closes: the path flipped after the VM read its identity
 // and before docker mounted it, so the box shows another file.
 func TestVMIDsMismatchWithTheMountRemovesTheCreatedBox(t *testing.T) {
-	v := &vmFake{ids: []FileID{{44, 393}, {44, 394}}}
-	sf := &statFake{out: "44:393\n44:999"}
+	v := &vmFake{ids: []FileID{{Dev: 44, Ino: 393}, {Dev: 44, Ino: 394}}}
+	sf := &statFake{out: "44:393:0\n44:999:0"}
 	m, f := vmManager(t, v, sf)
 	_, err := wrapWith(m, ctxTmp(t), "s1", checkMounts(2))
 	if err == nil || !errors.Is(err, ErrContextMountChanged) || !errors.Is(err, ErrUnboxableWorkspace) {
@@ -171,11 +171,11 @@ func TestVMIDsMismatchWithTheMountRemovesTheCreatedBox(t *testing.T) {
 func TestVMIDsErrorRefusesBeforeAnyBoxIsCreated(t *testing.T) {
 	for name, v := range map[string]*vmFake{
 		"hook error":  {err: errors.New("reading file identities in the box VM: path 1: a component is a symlink")},
-		"short reply": {ids: []FileID{{44, 393}}},
-		"long reply":  {ids: []FileID{{44, 393}, {44, 394}, {44, 395}}},
+		"short reply": {ids: []FileID{{Dev: 44, Ino: 393}}},
+		"long reply":  {ids: []FileID{{Dev: 44, Ino: 393}, {Dev: 44, Ino: 394}, {Dev: 44, Ino: 395}}},
 	} {
 		t.Run(name, func(t *testing.T) {
-			sf := &statFake{out: "44:393\n44:394"}
+			sf := &statFake{out: "44:393:0\n44:394:0"}
 			m, f := vmManager(t, v, sf)
 			_, err := wrapWith(m, ctxTmp(t), "s1", checkMounts(2))
 			if err == nil || !errors.Is(err, ErrContextMountChanged) || !errors.Is(err, ErrUnboxableWorkspace) {
@@ -219,10 +219,10 @@ func TestVMIDsErrorSaysWhyAndNamesNoValue(t *testing.T) {
 
 func TestVMIDsSkipMountsThatNeedNoneOrHaveOne(t *testing.T) {
 	t.Run("only the unrecorded context mounts are asked", func(t *testing.T) {
-		v := &vmFake{ids: []FileID{{44, 394}}}
-		sf := &statFake{out: "10:20\n44:394"}
+		v := &vmFake{ids: []FileID{{Dev: 44, Ino: 394}}}
+		sf := &statFake{out: "10:20:0\n44:394:0"}
 		m, _ := vmManager(t, v, sf)
-		have := FileID{10, 20}
+		have := FileID{Dev: 10, Ino: 20}
 		ms := []Mount{
 			{Host: "/srv/ctx0", Box: "/srv/ctx0", ID: &have, CheckID: true}, // recorded: not re-read
 			{Host: "/srv/ctx1", Box: "/srv/ctx1", CheckID: true},
@@ -241,8 +241,8 @@ func TestVMIDsSkipMountsThatNeedNoneOrHaveOne(t *testing.T) {
 	})
 	t.Run("all recorded so no hook call", func(t *testing.T) {
 		v := &vmFake{}
-		m, _ := vmManager(t, v, &statFake{out: "10:20\n11:21"})
-		ms := ctxMounts(FileID{10, 20}, FileID{11, 21})
+		m, _ := vmManager(t, v, &statFake{out: "10:20:0\n11:21:0"})
+		ms := ctxMounts(FileID{Dev: 10, Ino: 20}, FileID{Dev: 11, Ino: 21})
 		for i := range ms {
 			ms[i].CheckID = true
 		}
@@ -298,8 +298,8 @@ func TestNoVMIDsHookLeavesContextMountsUnchecked(t *testing.T) {
 // A reused box is checked too: the hook runs again for the new spawn, before
 // the in-box compare, and a context dir swapped since the box started is refused.
 func TestVMIDsReusedBoxIsCheckedAgain(t *testing.T) {
-	v := &vmFake{ids: []FileID{{44, 393}}}
-	sf := &statFake{out: "44:393"}
+	v := &vmFake{ids: []FileID{{Dev: 44, Ino: 393}}}
+	sf := &statFake{out: "44:393:0"}
 	m, f := vmManager(t, v, sf)
 	dir := t.TempDir()
 	if _, err := wrapWith(m, dir, "s1", checkMounts(1)); err != nil {
@@ -308,7 +308,7 @@ func TestVMIDsReusedBoxIsCheckedAgain(t *testing.T) {
 	// The directory was replaced: the VM now reads a new inode, the running box
 	// still shows the old one.
 	v.mu.Lock()
-	v.ids, v.log = []FileID{{44, 777}}, nil
+	v.ids, v.log = []FileID{{Dev: 44, Ino: 777}}, nil
 	v.mu.Unlock()
 	_, err := wrapWith(m, dir, "s2", checkMounts(1))
 	if err == nil || !errors.Is(err, ErrContextMountChanged) {
@@ -334,8 +334,8 @@ func TestVMIDsReusedBoxIsCheckedAgain(t *testing.T) {
 // A VM identity that cannot be read on reuse refuses the spawn and leaves the
 // box alone: nothing was created, and nothing is known to be wrong with it.
 func TestVMIDsErrorOnReuseKeepsTheBox(t *testing.T) {
-	v := &vmFake{ids: []FileID{{44, 393}}}
-	sf := &statFake{out: "44:393"}
+	v := &vmFake{ids: []FileID{{Dev: 44, Ino: 393}}}
+	sf := &statFake{out: "44:393:0"}
 	m, f := vmManager(t, v, sf)
 	dir := t.TempDir()
 	name, err := wrapWith(m, dir, "s1", checkMounts(1))
@@ -368,7 +368,7 @@ func TestVMIDsWorkspaceMismatchOnACreatedBoxDoesNotCiteTheLinuxRequirement(t *te
 	m, f := vmManager(t, v, &statFake{})
 	f.stdoutHook = func(args []string) (string, bool, error) {
 		if len(args) > 2 && args[2] == "/usr/bin/stat" {
-			return "1:1\n", true, nil // not the folder the VM read
+			return "1:1:0\n", true, nil // not the folder the VM read
 		}
 		return "", false, nil
 	}
@@ -423,7 +423,7 @@ func TestVMIDsIdleBoxWhoseWorkspaceWasReplacedIsRecreatedOnce(t *testing.T) {
 	f.mu.Lock()
 	got, ok := f.mountIDs[name][dir]
 	f.mu.Unlock()
-	if want := *hostIDPtr(t, dir); !ok || got != want {
+	if want := *hostIDPtr(t, dir); !ok || !got.Same(want) {
 		t.Fatalf("the fresh box shows %+v (recorded %v), want the new folder %+v", got, ok, want)
 	}
 }

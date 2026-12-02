@@ -17,3 +17,6 @@ func leafID(string) (*FileID, error) { return nil, nil }
 func workspaceID(string) (*FileID, error) { return nil, nil }
 
 func fileInfoID(fs.FileInfo) *FileID { return nil }
+
+// MountID is Linux only too: off Linux the box VM reads the identity.
+func MountID(string, fs.FileInfo) (*FileID, error) { return nil, nil }

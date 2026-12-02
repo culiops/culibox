@@ -47,7 +47,86 @@ func ctxMountChanged(p, why string) error {
 // FileID is a file's identity on its filesystem. A bind mount shares its
 // source's, so the identity of a mount's destination inside the box says
 // whether docker mounted the path that was checked.
-type FileID struct{ Dev, Ino uint64 }
+//
+// Dev and Ino alone are not enough: ext4 gives a freed inode number to the next
+// file, so an editor that saves by rename can bring a path back to the dev:ino
+// it had two saves earlier (measured on ext4, #400). Birth, the file's birth
+// time in nanoseconds since the epoch, tells the two files apart. It is 0 when
+// unknown: the filesystem keeps none (stat prints 0), or the reading had no way
+// to get it (a FileInfo, a macOS host).
+//
+// FileID cannot be compared with == (the blank field): Same is the one rule.
+type FileID struct {
+	Dev, Ino uint64
+	Birth    int64
+	_        [0]func()
+}
+
+// Same is the one equality of identities: the same device and inode, and the
+// same birth time unless either side does not know it. Strictly stronger than
+// dev:ino, never weaker.
+func (a FileID) Same(b FileID) bool {
+	return a.Dev == b.Dev && a.Ino == b.Ino && (a.Birth == 0 || b.Birth == 0 || a.Birth == b.Birth)
+}
+
+// inBoxStatFormat is the in-box stat's format: "<dev>:<ino>:<sec>.<nsec>", the
+// birth time last. GNU stat prints 0.000000000 for a birth time it does not
+// know (coreutils 9.1 on /proc, measured), which parseIDLine reads as unknown.
+const inBoxStatFormat = "%d:%i:%.9W"
+
+// maxBirthSec is the largest birth second taken: with any nanoseconds added it
+// still fits an int64 (the year 2262).
+const maxBirthSec = (1<<63-1)/1_000_000_000 - 1
+
+// parseIDLine reads one line of the in-box stat (inBoxStatFormat). Strict:
+// "<dev>:<ino>:<sec>.<9 digits>" in decimal, or "<dev>:<ino>:0" for a birth time
+// stat does not know. Anything else is not an identity (ok false).
+func parseIDLine(s string) (id FileID, ok bool) {
+	parts := strings.Split(s, ":")
+	if len(parts) != 3 {
+		return FileID{}, false
+	}
+	dev, derr := strconv.ParseUint(parts[0], 10, 64)
+	ino, ierr := strconv.ParseUint(parts[1], 10, 64)
+	if derr != nil || ierr != nil {
+		return FileID{}, false
+	}
+	birth, ok := parseBirth(parts[2])
+	if !ok {
+		return FileID{}, false
+	}
+	return FileID{Dev: dev, Ino: ino, Birth: birth}, true
+}
+
+// parseBirth reads stat's %.9W: "<sec>.<9 digits>", or "0"; 0 is unknown.
+func parseBirth(s string) (int64, bool) {
+	if s == "0" {
+		return 0, true
+	}
+	sec, frac, ok := strings.Cut(s, ".")
+	if !ok || len(frac) != 9 || !digits(sec) || !digits(frac) {
+		return 0, false
+	}
+	n, err := strconv.ParseInt(sec, 10, 64)
+	if err != nil || n > maxBirthSec {
+		return 0, false
+	}
+	ns, _ := strconv.ParseInt(frac, 10, 64)
+	return n*1e9 + ns, true
+}
+
+// digits reports whether s is one or more ASCII digits (no sign, no space).
+func digits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
 
 // checkMountIDs compares, inside the running box name, the identity of every
 // mount in ms that carries an ID with the one recorded on the host (Linux) or
@@ -83,7 +162,7 @@ func (m *Manager) checkMountIDs(ctx context.Context, name string, ms []Mount, cr
 	// /usr/bin/stat by absolute path: a bare "stat" resolves through the box PATH,
 	// which has the agent-writable ~/go/bin ahead of /usr/bin, so the agent could
 	// plant a stat that prints whatever identity the check expects.
-	args := []string{"exec", name, "/usr/bin/stat", "-c", "%d:%i", "--"}
+	args := []string{"exec", name, "/usr/bin/stat", "-c", inBoxStatFormat, "--"}
 	for _, mt := range checked {
 		args = append(args, mt.Box)
 	}
@@ -113,27 +192,24 @@ func (m *Manager) checkMountIDs(ctx context.Context, name string, ms []Mount, cr
 		case i >= len(lines):
 			return m.mountChanged(mt, created, errors.New("it printed no identity for this path"))
 		}
-		got := strings.TrimSpace(lines[i])
-		if !isIDLine(got) {
+		got, ok := parseIDLine(strings.TrimSpace(lines[i]))
+		if !ok {
 			return m.mountChanged(mt, created, errors.New("it printed something that is not an identity"))
 		}
 		if mt.born != nil {
-			if got != idString(*mt.born) {
+			if !got.Same(*mt.born) {
 				return mountDropped(mt)
 			}
 			if mt.kind == mountGuard || mt.ID == nil {
 				continue
 			}
 		}
-		if got != idString(*mt.ID) {
+		if !got.Same(*mt.ID) {
 			return m.mountChanged(mt, created, nil)
 		}
 	}
 	return nil
 }
-
-// idString is id as the in-box stat prints it, "<dev>:<ino>".
-func idString(id FileID) string { return fmt.Sprintf("%d:%d", id.Dev, id.Ino) }
 
 // goneOnHost reports whether nothing is at host path p now.
 func goneOnHost(p string) bool {
@@ -158,21 +234,6 @@ func mountDropped(mt Mount) error {
 		return &wsMountError{msg: "guard " + mt.Host + ": " + droppedWhy + "; refusing"}
 	}
 	return ctxMountChanged(mt.Host, droppedWhy)
-}
-
-// isIDLine reports whether s has the shape of one line of the in-box stat,
-// "<dev>:<ino>" in decimal.
-func isIDLine(s string) bool {
-	dev, ino, ok := strings.Cut(s, ":")
-	if !ok {
-		return false
-	}
-	for _, n := range []string{dev, ino} {
-		if _, err := strconv.ParseUint(n, 10, 64); err != nil {
-			return false
-		}
-	}
-	return true
 }
 
 // skipGuard is true for a guard mount with no born when guards is not set, which

@@ -24,29 +24,32 @@ type bornID struct {
 type bornWire struct {
 	Box  []byte `json:"b"`
 	Host []byte `json:"h"`
-	ID   string `json:"i"`
+	ID   string `json:"i"` // "<dev>:<ino>"
+	// Birth is FileID.Birth, nanoseconds since the epoch; absent when unknown.
+	Birth int64 `json:"t,omitempty"`
 }
 
 // encodeFileIDs is the value of LabelFileIDs: a compact JSON array with one
-// entry per mount that is identity-checked and has an ID, "" when there is none.
-// The workspace is left out: its identity is checked by its own rules, and its
-// path is already the box's workspace label. Paths are base64 inside the JSON,
-// so they round-trip byte for byte and the value is one line, which inspect's
-// line-based output needs.
+// entry per mount that is identity-checked and has an ID, "[]" when there is
+// none. Every box this build creates carries it, so a box without it is an
+// older CuliBox's (see reuseRecord). The workspace is left out: its identity is
+// checked by its own rules, and its path is already the box's workspace label.
+// Paths are base64 inside the JSON, so they round-trip byte for byte and the
+// value is one line, which inspect's line-based output needs.
 func encodeFileIDs(ms []Mount) string {
-	var ws []bornWire
+	ws := []bornWire{}
 	for _, mt := range ms {
 		if !mt.CheckID || mt.ID == nil || mt.kind == mountWorkspace {
 			continue
 		}
-		ws = append(ws, bornWire{Box: []byte(mt.Box), Host: []byte(mt.Host), ID: fmt.Sprintf("%d:%d", mt.ID.Dev, mt.ID.Ino)})
-	}
-	if len(ws) == 0 {
-		return ""
+		ws = append(ws, bornWire{Box: []byte(mt.Box), Host: []byte(mt.Host),
+			ID: fmt.Sprintf("%d:%d", mt.ID.Dev, mt.ID.Ino), Birth: mt.ID.Birth})
 	}
 	b, err := json.Marshal(ws)
 	if err != nil {
-		return ""
+		// Unreachable (bytes, a string and an int always marshal). An empty
+		// record fails closed: every checked mount is then missing from it.
+		return "[]"
 	}
 	return string(b)
 }
@@ -63,10 +66,10 @@ func decodeFileIDs(s string) ([]bornID, error) {
 		dev, ino, ok := strings.Cut(w.ID, ":")
 		d, derr := strconv.ParseUint(dev, 10, 64)
 		i, ierr := strconv.ParseUint(ino, 10, 64)
-		if !ok || derr != nil || ierr != nil {
+		if !ok || derr != nil || ierr != nil || w.Birth < 0 {
 			return nil, fmt.Errorf("box: unreadable identity %q in the %s label", w.ID, LabelFileIDs)
 		}
-		out = append(out, bornID{Box: string(w.Box), Host: string(w.Host), ID: FileID{Dev: d, Ino: i}})
+		out = append(out, bornID{Box: string(w.Box), Host: string(w.Host), ID: FileID{Dev: d, Ino: i, Birth: w.Birth}})
 	}
 	return out, nil
 }

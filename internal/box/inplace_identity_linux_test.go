@@ -30,7 +30,7 @@ func TestInPlaceMountsAtRecordsEachGuardsIdentity(t *testing.T) {
 		if !mt.CheckID || mt.kind != mountGuard {
 			t.Errorf("guard %s: CheckID=%v kind=%v, want it checked as a guard", mt.Host, mt.CheckID, mt.kind)
 		}
-		if mt.ID == nil || *mt.ID != lstatID(t, mt.Host) {
+		if want := lstatID(t, mt.Host); mt.ID == nil || mt.ID.Dev != want.Dev || mt.ID.Ino != want.Ino || mt.ID.Birth != want.Birth {
 			t.Errorf("guard %s: ID = %+v, want the %+v the host has for it", mt.Host, mt.ID, lstatID(t, mt.Host))
 		}
 	}

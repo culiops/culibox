@@ -315,7 +315,7 @@ func TestStdoutIgnoresStderrOnSuccess(t *testing.T) {
 	bin, _ := fakeDockerStderr(t, map[string]string{"exec": "10:20\n11:21"},
 		map[string]string{"exec": "WARNING: the docker CLI is noisy"}, nil)
 	c := CLIClient{Bin: bin}
-	args := []string{"exec", "ab-box-x", "/usr/bin/stat", "-c", "%d:%i", "--", "/a", "/b"}
+	args := []string{"exec", "ab-box-x", "/usr/bin/stat", "-c", inBoxStatFormat, "--", "/a", "/b"}
 	out, err := c.Stdout(context.Background(), args)
 	if err != nil || out != "10:20\n11:21" {
 		t.Fatalf("Stdout = %q, %v; want the stdout alone", out, err)

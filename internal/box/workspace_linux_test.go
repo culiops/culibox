@@ -72,7 +72,7 @@ func TestWrapNeverStartsABoxOnAWorkspaceExchangedWithALink(t *testing.T) {
 	root, ws, state := flipTree(t)
 	team, swap := filepath.Join(root, "shared", "team"), filepath.Join(root, "shared", "swap")
 	realID, stateID := lstatID(t, ws), lstatID(t, state)
-	if realID == stateID {
+	if realID.Same(stateID) {
 		t.Fatal("the two folders share an identity; the test cannot tell them apart")
 	}
 	flip := func() error {
@@ -131,9 +131,9 @@ func TestWrapNeverStartsABoxOnAWorkspaceExchangedWithALink(t *testing.T) {
 		switch {
 		case !ok:
 			t.Errorf("run %d: the box %s has no mount of %s on record", i, name, ws)
-		case got == stateID:
+		case got.Same(stateID):
 			leaked++
-		case got == realID:
+		case got.Same(realID):
 			accepted++
 		default:
 			t.Errorf("run %d: the box shows %+v, which is neither folder", i, got)
@@ -185,7 +185,7 @@ func TestWrapRecreatesAnIdleBoxWhoseWorkspaceWasReplaced(t *testing.T) {
 	f.mu.Lock()
 	got, ok := f.mountIDs[name][ws]
 	f.mu.Unlock()
-	if want := *hostIDPtr(t, ws); !ok || got != want {
+	if want := *hostIDPtr(t, ws); !ok || !got.Same(want) {
 		t.Fatalf("the fresh box shows %+v (recorded %v), want the new folder %+v", got, ok, want)
 	}
 	mu.Lock()
@@ -217,7 +217,7 @@ func TestWrapRefusesWhenTheFreshBoxIsNotTheCheckedFolderEither(t *testing.T) {
 	// Every box from here on shows something that is not the checked folder.
 	f.stdoutHook = func(args []string) (string, bool, error) {
 		if len(args) > 2 && args[0] == "exec" && args[2] == "/usr/bin/stat" {
-			return "1:1", true, nil
+			return "1:1:0", true, nil
 		}
 		return "", false, nil
 	}

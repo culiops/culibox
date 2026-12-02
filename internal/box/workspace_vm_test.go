@@ -62,7 +62,7 @@ func onFirstRun(f *fakeClient, fn func()) {
 }
 
 func inBoxStatArgv(name string, paths ...string) []string {
-	return append([]string{"exec", name, "/usr/bin/stat", "-c", "%d:%i", "--"}, paths...)
+	return append([]string{"exec", name, "/usr/bin/stat", "-c", inBoxStatFormat, "--"}, paths...)
 }
 
 // The workspace is read in the VM in the one batch, before the box exists, and
@@ -136,8 +136,8 @@ func TestWorkspaceFlippedAfterTheVMReadIsRefused(t *testing.T) {
 
 // The workspace goes first, ahead of every context path, in the one VM read.
 func TestVMBatchPutsTheWorkspaceFirst(t *testing.T) {
-	v := &vmFake{ids: []FileID{{44, 393}, {44, 394}}}
-	sf := &statFake{out: "44:393\n44:394"}
+	v := &vmFake{ids: []FileID{{Dev: 44, Ino: 393}, {Dev: 44, Ino: 394}}}
+	sf := &statFake{out: "44:393:0\n44:394:0"}
 	m, f := vmManager(t, v, sf)
 	ws := ctxTmp(t)
 	name, err := wrapWith(m, ws, "s1", checkMounts(2))

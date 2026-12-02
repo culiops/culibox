@@ -531,7 +531,7 @@ func (l *boxLayer) vmIDs(ctx context.Context, paths []string) ([]box.FileID, err
 	}
 	out := make([]box.FileID, len(ids))
 	for i, id := range ids {
-		out[i] = box.FileID{Dev: id.Dev, Ino: id.Ino}
+		out[i] = box.FileID{Dev: id.Dev, Ino: id.Ino, Birth: id.Birth}
 	}
 	return out, nil
 }

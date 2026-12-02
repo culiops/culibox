@@ -410,7 +410,7 @@ func (g *guardLocks) hold(ws string, files []guardFile, box, session string) ([]
 		if err != nil {
 			return nil, lockRefusal(p, err.Error())
 		}
-		if want := hostFileID(gf.Info); want == nil || *want != id {
+		if want := hostFileID(gf.Info); want == nil || !want.Same(id) {
 			f.Close()
 			return nil, lockRefusal(p, "it changed after it was checked; spawn again")
 		}
@@ -419,7 +419,7 @@ func (g *guardLocks) hold(ws string, files []guardFile, box, session string) ([]
 		// read it unflagged and both take the flag for their own. A flock is
 		// the open file's: a hard link of a file this call already holds is
 		// not locked again (it would wait on this very call).
-		if !slices.ContainsFunc(all, func(o opened) bool { return o.id == id }) {
+		if !slices.ContainsFunc(all, func(o opened) bool { return o.id.Same(id) }) {
 			if err := flockGuarded(f); err != nil {
 				f.Close()
 				if errors.Is(err, errFlockBusy) {
