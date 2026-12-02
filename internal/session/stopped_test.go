@@ -125,8 +125,11 @@ func TestStoppedSessionIsInert(t *testing.T) {
 			t.Fatalf("%s still registered after Kill", id)
 		}
 	}
-	if _, rel, _ := boxes.counts(); rel != 0 || boxes.killCount() != 0 {
-		t.Fatalf("box layer: %d releases, %d kills, want none: a stopped session took no box", rel, boxes.killCount())
+	// Ending a stopped boxed session still reaches its box (an in-box agent may
+	// have outlived its docker exec client): one KillSession, for the boxed
+	// record only. It took no box, so nothing is released.
+	if _, rel, _ := boxes.counts(); rel != 0 || boxes.killCount() != 1 {
+		t.Fatalf("box layer: %d releases, %d kills, want 0 and 1 (KillSession for the boxed record only)", rel, boxes.killCount())
 	}
 	hooks.mu.Lock()
 	acquired, adopted, released := len(hooks.acquired), len(hooks.adopted), len(hooks.released)
@@ -268,5 +271,24 @@ func TestStoppedSessionKeepsIDOutOfNewSpawns(t *testing.T) {
 	m.mu.Unlock()
 	if id == "bash-1" {
 		t.Fatal("a stopped id was reissued")
+	}
+}
+
+// TestReconcileKeepsLinkToOrphanAdoptedParent: an alive parent with no sidecar
+// record (orphan-adopted) keeps its shell's link.
+func TestReconcileKeepsLinkToOrphanAdoptedParent(t *testing.T) {
+	fb := newFakeBackend()
+	fb.seedLive("claude-1") // no record: adopted from the id
+	fb.seedLive("bash-1")
+	path := writeSidecar(t, t.TempDir(), map[string]sessionMeta{
+		"bash-1": {Agent: "bash", Created: time.Now(), ParentID: "claude-1"},
+	})
+	m := newReconcileManager(t, fb, path)
+	if err := m.Reconcile(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = m.Kill("bash-1"); _ = m.Kill("claude-1") })
+	if got := stoppedInfo(t, m, "bash-1").ParentID; got != "claude-1" {
+		t.Fatalf("ParentID = %q, want claude-1: its parent is alive", got)
 	}
 }

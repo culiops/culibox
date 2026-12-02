@@ -1466,6 +1466,9 @@ func (s *Session) Write(p []byte) (int, error) { return s.write(p, false) }
 func (s *Session) writeAction(p []byte) (int, error) { return s.write(p, true) }
 
 func (s *Session) write(p []byte, action bool) (int, error) {
+	if s.ptmx == nil { // a restored session has no PTY: no input to note either
+		return 0, errNoPTY
+	}
 	s.mu.Lock()
 	if action {
 		s.endInputMute()
@@ -1473,9 +1476,6 @@ func (s *Session) write(p []byte, action bool) (int, error) {
 		s.noteInput(time.Now(), p)
 	}
 	s.mu.Unlock()
-	if s.ptmx == nil { // a restored session has no PTY
-		return 0, errNoPTY
-	}
 	n, err := s.ptmx.Write(p)
 	if n > 0 && bytes.IndexByte(p[:n], '\r') >= 0 {
 		s.markSubmitted()
@@ -4208,9 +4208,7 @@ func (m *Manager) Kill(id string) error {
 	// Signals do not cross `docker exec`: killing the host-side client leaves the
 	// agent running inside a box that other sessions keep alive. Reach the real
 	// process first, then tear down the host side.
-	// A restored session has no agent anywhere (not in a box, not under abduco):
-	// there is nothing to reach, and no box to name.
-	if s.Runtime == config.RuntimeBox && !s.restored() {
+	if s.Runtime == config.RuntimeBox {
 		m.mu.Lock()
 		boxes := m.boxes
 		m.mu.Unlock()
@@ -4220,9 +4218,12 @@ func (m *Manager) Kill(id string) error {
 			}
 		}
 	}
+	// A restored session takes this path too: a record comes back stopped
+	// whenever abduco has no live session (abduco killed without a reboot, an
+	// in-box process outliving its docker exec client), so an agent may still
+	// run. KillSession and abduco's Kill are safe on a gone pid or container
+	// (abduco Kill with no pidfile returns ErrNotFound and touches nothing).
 	switch {
-	case s.restored():
-		// nothing to stop: removeSession drops the record
 	case m.backend != nil:
 		_ = m.backend.Kill(id)
 	default:
@@ -4236,14 +4237,6 @@ func (m *Manager) Kill(id string) error {
 	}
 	m.removeSession(id, s)
 	return nil
-}
-
-// restored reports a session Reconcile rebuilt from a record with no agent
-// behind it (stopped or ended): no PTY, no process.
-func (s *Session) restored() bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.stopped || s.restoredEnded
 }
 
 // removeSession drops a session that is already stopped (killed, or exited and
@@ -4337,7 +4330,7 @@ func (m *Manager) Reconcile() error {
 				sc.put(id, md)
 			}
 		}
-		md = m.dropOrphanParent(sc, id, md, meta)
+		md = m.dropOrphanParent(sc, id, md, meta, aliveSet)
 		if md.WorkspaceRoot == "" {
 			// A record from before workspace_root: computed here, once per load.
 			md.WorkspaceRoot = workspaceRootOfMeta(md, meta)
@@ -4358,7 +4351,7 @@ func (m *Manager) Reconcile() error {
 		if aliveSet[id] {
 			continue
 		}
-		md = m.dropOrphanParent(sc, id, md, meta)
+		md = m.dropOrphanParent(sc, id, md, meta, aliveSet)
 		if md.WorkspaceRoot == "" {
 			md.WorkspaceRoot = workspaceRootOfMeta(md, meta)
 		}
@@ -4398,11 +4391,13 @@ func (m *Manager) Reconcile() error {
 // all, alive or dead: a stranger must never adopt the shell or end it with
 // itself. A parent that is only stopped keeps its children. The cleared link is
 // persisted.
-func (m *Manager) dropOrphanParent(sc *sidecar, id string, md sessionMeta, meta map[string]sessionMeta) sessionMeta {
+func (m *Manager) dropOrphanParent(sc *sidecar, id string, md sessionMeta, meta map[string]sessionMeta, aliveSet map[string]bool) sessionMeta {
 	if md.ParentID == "" {
 		return md
 	}
-	if _, ok := meta[md.ParentID]; ok {
+	// An alive parent with no record (orphan-adopted, put in the sidecar after
+	// meta was read) still counts.
+	if _, ok := meta[md.ParentID]; ok || aliveSet[md.ParentID] {
 		return md
 	}
 	md.ParentID = ""
