@@ -1,0 +1,84 @@
+package box
+
+import (
+	"reflect"
+	"strings"
+	"testing"
+)
+
+func TestFileIDsRoundTrip(t *testing.T) {
+	a := FileID{Dev: 2049, Ino: 131074}
+	b := FileID{Dev: 64769, Ino: 18446744073709551615}
+	ms := []Mount{
+		{Host: "/h/a \"q\" é\nx", Box: "/h/a \"q\" é\nx", ID: &a, CheckID: true, kind: mountGuard},
+		{Host: "/real/ctx", Box: "/ctx/p", ID: &b, CheckID: true},
+	}
+	s := encodeFileIDs(ms)
+	if strings.Contains(s, "\n") {
+		t.Fatalf("the label must be one line: %q", s)
+	}
+	got, err := decodeFileIDs(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []bornID{
+		{Box: ms[0].Box, Host: ms[0].Host, ID: a},
+		{Box: ms[1].Box, Host: ms[1].Host, ID: b},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %+v, want %+v", got, want)
+	}
+}
+
+func TestFileIDsSkipTheWorkspaceAndUncheckedMounts(t *testing.T) {
+	id := FileID{Dev: 1, Ino: 2}
+	ms := []Mount{
+		{Host: "/w", Box: "/w", ID: &id, CheckID: true, kind: mountWorkspace},
+		{Host: "/unchecked", Box: "/unchecked", ID: &id},
+		{Host: "/noid", Box: "/noid", CheckID: true},
+	}
+	if s := encodeFileIDs(ms); s != "" {
+		t.Fatalf("nothing to record, got %q", s)
+	}
+	kept := append(ms, Mount{Host: "/g", Box: "/g", ID: &id, CheckID: true, kind: mountGuard})
+	s := encodeFileIDs(kept)
+	for _, p := range []string{`"/w"`, "/unchecked", "/noid"} {
+		if strings.Contains(s, p) {
+			t.Fatalf("%s must not be recorded: %s", p, s)
+		}
+	}
+	if !strings.Contains(s, `"/g"`) {
+		t.Fatalf("the guard must be recorded: %s", s)
+	}
+}
+
+func TestDecodeFileIDsRejectsGarbage(t *testing.T) {
+	for _, s := range []string{"{", `[{"b":"/x","h":"/x","i":"nope"}]`} {
+		if got, err := decodeFileIDs(s); err == nil {
+			t.Fatalf("%q must fail, got %+v", s, got)
+		}
+	}
+}
+
+func TestRunArgsCarryTheFileIDsLabel(t *testing.T) {
+	m := newTestManager(t)
+	id := FileID{Dev: 7, Ino: 9}
+	guard := Mount{Host: "/w/.git/config", Box: "/w/.git/config", ID: &id, CheckID: true, kind: mountGuard}
+	label := LabelFileIDs + "=" + encodeFileIDs([]Mount{guard})
+
+	with := m.runArgs("ab-box-x", "/w", []Mount{guard}, false, false, "", DefaultMemory, "", nil)
+	found := false
+	for i, a := range with {
+		if a == "--label" && i+1 < len(with) && with[i+1] == label {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("want --label %s in %v", label, with)
+	}
+
+	without := m.runArgs("ab-box-x", "/w", []Mount{{Host: "/h", Box: "/b"}}, false, false, "", DefaultMemory, "", nil)
+	if strings.Contains(strings.Join(without, " "), LabelFileIDs) {
+		t.Fatalf("no checked mount, no label: %v", without)
+	}
+}

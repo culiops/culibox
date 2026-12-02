@@ -47,6 +47,12 @@ const (
 	// that the workspace and its guards are the folder and files that passed the
 	// checks (#108). A box without it was never checked.
 	LabelIdentity = "io.culiops.agent-box.identity"
+	// LabelFileIDs holds the identity (dev:ino) each identity-checked mount, a
+	// guard or a context path, had on the host when the box was created (#400):
+	// a bind keeps the file it was made on, so only this tells it from the file
+	// the host path shows now. The workspace is not in it. A box without it
+	// predates the record.
+	LabelFileIDs = "io.culiops.agent-box.fileids"
 	// LabelCAScratch marks the never-started container caBundle creates to read
 	// the image's trust bundle. It is deliberately not LabelInstance: claimCheck
 	// and Sweep select boxes by that key and a leftover would read as a box with
@@ -105,6 +111,10 @@ type Mount struct {
 	// same errors.Is answers). Desk's mounts set it: a Repair gives the marker a
 	// new inode, and a box that predates it must say so in Desk's words.
 	ReplacedMsg string
+	// born, when set, is the identity this mount's file had when the running box
+	// was created, read back from LabelFileIDs. ID is what the host shows now;
+	// the box's bind holds born. Never set by a caller.
+	born *FileID
 	// kind says what the mount is for, which only decides the refusal when its
 	// identity does not match (mountChanged). Unexported, so a caller outside
 	// this package cannot mark its mount as the workspace.
@@ -264,6 +274,10 @@ type BoxLabels struct {
 	// Identity is whether the box carries LabelIdentity=1: it was created by a
 	// build that checks the workspace and guard identity at start.
 	Identity bool
+	// FileIDs is the LabelFileIDs record, nil when the box has none.
+	FileIDs []bornID
+	// FileIDsBad is true when the label is present but cannot be decoded.
+	FileIDsBad bool
 }
 
 // Client is the narrow slice of the docker CLI this package needs. A fake drives

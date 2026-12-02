@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
@@ -189,17 +190,17 @@ func TestInspectMountsReadsStateLabelAndBindsFromOneCall(t *testing.T) {
 		identity           bool
 		err                bool
 	}{
-		{"running", "\n1\ntrue\nbind|/w\ntmpfs|/tmp\nbind|/home/agent\nvolume|/v\nbind|/opt/agent-bundle", "", 0,
+		{"running", "\n1\n\ntrue\nbind|/w\ntmpfs|/tmp\nbind|/home/agent\nvolume|/v\nbind|/opt/agent-bundle", "", 0,
 			StateRunning, []string{"/w", "/home/agent", "/opt/agent-bundle"}, "", true, false},
-		{"running without the identity label", "\n\ntrue\nbind|/w", "", 0, StateRunning, []string{"/w"}, "", false, false},
-		{"running with CA label", "0123456789ab\n1\ntrue\nbind|/w\nbind|/etc/ssl/certs/ca-certificates.crt", "", 0,
+		{"running without the identity label", "\n\n\ntrue\nbind|/w", "", 0, StateRunning, []string{"/w"}, "", false, false},
+		{"running with CA label", "0123456789ab\n1\n\ntrue\nbind|/w\nbind|/etc/ssl/certs/ca-certificates.crt", "", 0,
 			StateRunning, []string{"/w", "/etc/ssl/certs/ca-certificates.crt"}, "0123456789ab", true, false},
-		{"running no mounts", "\n1\ntrue", "", 0, StateRunning, nil, "", true, false},
-		{"stopped", "\n1\nfalse\nbind|/w", "", 0, StateStopped, nil, "", true, false},
+		{"running no mounts", "\n1\n\ntrue", "", 0, StateRunning, nil, "", true, false},
+		{"stopped", "\n1\n\nfalse\nbind|/w", "", 0, StateStopped, nil, "", true, false},
 		{"missing", "", "Error: No such object: ab-box-x", 1, StateMissing, nil, "", false, false},
 		{"daemon down", "", "Cannot connect to the Docker daemon", 1, StateMissing, nil, "", false, true},
-		{"warning on stderr", "\n1\ntrue\nbind|/w", "WARNING: a deprecated thing", 0, StateRunning, []string{"/w"}, "", true, false},
-		{"unexpected running line", "\n1\nbind|/w\ntrue", "", 0, StateMissing, nil, "", false, true},
+		{"warning on stderr", "\n1\n\ntrue\nbind|/w", "WARNING: a deprecated thing", 0, StateRunning, []string{"/w"}, "", true, false},
+		{"unexpected running line", "\n1\n\nbind|/w\ntrue", "", 0, StateMissing, nil, "", false, true},
 		{"label lines missing", "true\nbind|/w", "", 0, StateMissing, nil, "", false, true},
 	}
 	for _, c := range cases {
@@ -209,10 +210,45 @@ func TestInspectMountsReadsStateLabelAndBindsFromOneCall(t *testing.T) {
 			t.Fatalf("%s: got (%v, %v, %+v, %v), want (%v, %v, %q, identity=%v, err=%v)", c.name, st, mounts, labels, err, c.want, c.mounts, c.label, c.identity, c.err)
 		}
 		b, _ := os.ReadFile(log)
-		if !strings.Contains(string(b), `{{index .Config.Labels "`+extraca.Label+`"}}`) || !strings.Contains(string(b), `{{index .Config.Labels "`+LabelIdentity+`"}}`) ||
+		if !strings.Contains(string(b), `{{index .Config.Labels "`+extraca.Label+`"}}`) || !strings.Contains(string(b), `{{index .Config.Labels "`+LabelIdentity+`"}}`) || !strings.Contains(string(b), `{{index .Config.Labels "`+LabelFileIDs+`"}}`) ||
 			!strings.Contains(string(b), "{{.State.Running}}{{range .Mounts}}") {
 			t.Fatalf("%s: one inspect must ask for labels, state and mounts together: %s", c.name, b)
 		}
+	}
+}
+
+func TestInspectReadsTheFileIDsLabel(t *testing.T) {
+	ids := `[{"b":"/w/.git/config","h":"/w/.git/config","i":"2049:131074"},{"b":"/c","h":"/real/c","i":"1:2"}]`
+	bin, _ := fakeDockerStderr(t, map[string]string{"inspect": "\n1\n" + ids + "\ntrue\nbind|/w"}, nil, nil)
+	st, mounts, labels, err := CLIClient{Bin: bin}.InspectMounts(context.Background(), "ab-box-x")
+	if err != nil || st != StateRunning || strings.Join(mounts, ",") != "/w" || !labels.Identity || labels.FileIDsBad {
+		t.Fatalf("got (%v, %v, %+v, %v)", st, mounts, labels, err)
+	}
+	want := []bornID{
+		{Box: "/w/.git/config", Host: "/w/.git/config", ID: FileID{Dev: 2049, Ino: 131074}},
+		{Box: "/c", Host: "/real/c", ID: FileID{Dev: 1, Ino: 2}},
+	}
+	if !reflect.DeepEqual(labels.FileIDs, want) {
+		t.Fatalf("got %+v, want %+v", labels.FileIDs, want)
+	}
+}
+
+func TestInspectMarksAnUnreadableFileIDsLabel(t *testing.T) {
+	bin, _ := fakeDockerStderr(t, map[string]string{"inspect": "\n1\n{not json\ntrue\nbind|/w"}, nil, nil)
+	st, mounts, labels, err := CLIClient{Bin: bin}.InspectMounts(context.Background(), "ab-box-x")
+	if err != nil || st != StateRunning || strings.Join(mounts, ",") != "/w" || !labels.Identity {
+		t.Fatalf("the state must still be read: (%v, %v, %+v, %v)", st, mounts, labels, err)
+	}
+	if !labels.FileIDsBad || labels.FileIDs != nil {
+		t.Fatalf("an unreadable label must be marked bad and carry no ids: %+v", labels)
+	}
+}
+
+func TestInspectWithoutFileIDsLabel(t *testing.T) {
+	bin, _ := fakeDockerStderr(t, map[string]string{"inspect": "\n1\n\ntrue\nbind|/w"}, nil, nil)
+	_, _, labels, err := CLIClient{Bin: bin}.InspectMounts(context.Background(), "ab-box-x")
+	if err != nil || labels.FileIDs != nil || labels.FileIDsBad {
+		t.Fatalf("a box without the label has no ids and is not bad: %+v, %v", labels, err)
 	}
 }
 

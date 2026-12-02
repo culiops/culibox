@@ -125,10 +125,11 @@ func (c CLIClient) InspectMounts(ctx context.Context, name string) (State, []str
 }
 
 // inspectMountsFormat prints the CA label on the first line (blank when the box
-// has none), the identity label on the second (blank likewise), the running flag
-// on the third and one "type|destination" line per mount after it.
+// has none), the identity label on the second (blank likewise), the file
+// identities label (a one-line JSON, blank likewise) on the third, the running
+// flag on the fourth and one "type|destination" line per mount after it.
 const inspectMountsFormat = `{{index .Config.Labels "` + extraca.Label + `"}}{{"\n"}}{{index .Config.Labels "` + LabelIdentity +
-	`"}}{{"\n"}}{{.State.Running}}{{range .Mounts}}{{"\n"}}{{.Type}}|{{.Destination}}{{end}}`
+	`"}}{{"\n"}}{{index .Config.Labels "` + LabelFileIDs + `"}}{{"\n"}}{{.State.Running}}{{range .Mounts}}{{"\n"}}{{.Type}}|{{.Destination}}{{end}}`
 
 func (c CLIClient) inspect(ctx context.Context, name string, withMounts bool) (State, []string, BoxLabels, error) {
 	format := "{{.State.Running}}"
@@ -158,7 +159,14 @@ func (c CLIClient) inspect(ctx context.Context, name string, withMounts bool) (S
 	if withMounts {
 		l, rest, _ := strings.Cut(text, "\n")
 		id, rest, _ := strings.Cut(rest, "\n")
+		fids, rest, _ := strings.Cut(rest, "\n")
 		labels = BoxLabels{CA: strings.TrimSpace(l), Identity: strings.TrimSpace(id) == "1"}
+		if fids = strings.TrimSpace(fids); fids != "" {
+			var derr error
+			if labels.FileIDs, derr = decodeFileIDs(fids); derr != nil {
+				labels.FileIDs, labels.FileIDsBad = nil, true
+			}
+		}
 		text = rest
 	}
 	first, rest, _ := strings.Cut(text, "\n")

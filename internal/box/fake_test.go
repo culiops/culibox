@@ -305,7 +305,14 @@ func (f *fakeClient) InspectMounts(ctx context.Context, name string) (State, []s
 	if f.mountsErr != nil {
 		return StateMissing, nil, BoxLabels{}, f.mountsErr
 	}
-	return st, append([]string(nil), f.mounts[name]...), BoxLabels{CA: f.labels[name][extraca.Label], Identity: f.labels[name][LabelIdentity] == "1"}, nil
+	bl := BoxLabels{CA: f.labels[name][extraca.Label], Identity: f.labels[name][LabelIdentity] == "1"}
+	if v := f.labels[name][LabelFileIDs]; v != "" {
+		var derr error
+		if bl.FileIDs, derr = decodeFileIDs(v); derr != nil {
+			bl.FileIDs, bl.FileIDsBad = nil, true
+		}
+	}
+	return st, append([]string(nil), f.mounts[name]...), bl, nil
 }
 
 func (f *fakeClient) BindSource(_ context.Context, name, dst string) (string, error) {
