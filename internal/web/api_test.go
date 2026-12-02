@@ -67,6 +67,10 @@ type mockSvc struct {
 	bringHomeErr     error
 	boxOut           map[string]string // session id -> box output dir (boxed sessions only)
 	markSeenCalls    int
+	reopenN          int
+	reopenErr        error
+	reopenCalls      int
+	reopenState      session.ReopenStatus
 }
 
 func (m *mockSvc) List() []session.Info { return m.list }
@@ -220,6 +224,11 @@ func (m *mockSvc) Restart(id string) (session.Info, error) {
 	m.restartID = id
 	return m.restartInfo, m.restartErr
 }
+func (m *mockSvc) ReopenStopped() (int, error) {
+	m.reopenCalls++
+	return m.reopenN, m.reopenErr
+}
+func (m *mockSvc) ReopenState() session.ReopenStatus { return m.reopenState }
 func (m *mockSvc) BringHome(id string, overwrite []string) error {
 	m.bringHomeID, m.bringHomeOver = id, overwrite
 	return m.bringHomeErr

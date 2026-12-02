@@ -51,6 +51,10 @@ type SessionService interface {
 	Interrupt(id string) error
 	Answer(id, choice, askSHA256 string) error
 	Restart(id string) (session.Info, error)
+	// ReopenStopped queues every stopped session for a restart and returns how
+	// many; ReopenState is the progress of that run (see session.Manager).
+	ReopenStopped() (int, error)
+	ReopenState() session.ReopenStatus
 	// BringHome starts a "now" return of a clone session's work; it returns at
 	// once (see session.Manager.BringHome). overwrite is the branches whose
 	// box/<branch> the user confirmed overwriting.
@@ -431,9 +435,40 @@ func (a *API) handleSpawnShell(w http.ResponseWriter, r *http.Request, targetID 
 	writeJSON(w, http.StatusCreated, info)
 }
 
+// handleReopenStopped serves "Reopen all": POST queues every stopped session
+// (202 {"queued": n}; 409 reopen_running while a run is going; 423 store_locked)
+// and GET answers the run's progress. No audit row: Restart writes none either.
+func (a *API) handleReopenStopped(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodGet:
+		writeJSON(w, http.StatusOK, a.Sessions.ReopenState())
+	case http.MethodPost:
+		if !checkMutationGuard(w, r) {
+			return
+		}
+		n, err := a.Sessions.ReopenStopped()
+		switch {
+		case err == nil:
+			writeJSON(w, http.StatusAccepted, map[string]int{"queued": n})
+		case errors.Is(err, session.ErrReopenRunning):
+			writeErrCode(w, http.StatusConflict, err.Error(), "reopen_running")
+		default:
+			writeSpawnErr(w, "(reopen stopped)", a.Home, err)
+		}
+	default:
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+	}
+}
+
 // handleSession serves DELETE (kill) on /api/sessions/{id}.
 func (a *API) handleSession(w http.ResponseWriter, r *http.Request) {
 	id := strings.TrimPrefix(r.URL.Path, "/api/sessions/")
+	// POST|GET /api/sessions/reopen-stopped: first of all, before any id-based
+	// route. Session ids are <agent>-<n>, so none is this exact word.
+	if id == "reopen-stopped" {
+		a.handleReopenStopped(w, r)
+		return
+	}
 	// GET /api/sessions/{id}/procs — a session's live process list (#130).
 	if sid, ok := strings.CutSuffix(id, "/procs"); ok {
 		a.handleSessionProcs(w, r, sid)

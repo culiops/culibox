@@ -781,6 +781,10 @@ type Info struct {
 	// is stopped too: it comes back with the parent, so the page offers no
 	// restart of its own. Filled only in List.
 	RestartBlocked string `json:"restart_blocked,omitempty"`
+	// Reopening marks a stopped session queued by "Reopen all" that has not had
+	// its turn end yet; ReopenError is why its turn failed (the row stays stopped).
+	Reopening   bool   `json:"reopening,omitempty"`
+	ReopenError string `json:"reopen_error,omitempty"`
 	// Activity is a UI-facing classification: working|waiting|idle|done|crashed|detached.
 	// List can RAISE this to "waiting" for a claude session the live registry
 	// says is blocked on a prompt (see needOf) — it never lowers it. That raise
@@ -1148,6 +1152,10 @@ type Session struct {
 	// restarting latches the first Restart of an exited session, so a double
 	// click cannot start two replacements. Guarded by mu.
 	restarting bool
+	// reopening and reopenErr belong to "Reopen all" (reopen.go): queued and not
+	// yet done, and why the last turn failed (guarded by mu).
+	reopening bool
+	reopenErr string
 
 	// brokerBox is the box whose broker socket this session holds a reference on
 	// ("" = none: an unbound session, or a restored one whose adopt failed, which
@@ -1601,6 +1609,7 @@ func (s *Session) Info() Info {
 		t := s.stoppedAt
 		in.StoppedAt = &t
 	}
+	in.Reopening, in.ReopenError = s.reopening, s.reopenErr
 	in.Egress = EgressMode(s.EgressNonce != "", s.Bindings().Any() && !s.egressLocked().applied.Open)
 	in.EgressChange = s.egressChangeLocked()
 	in.BundleDrops = slices.Clone(s.BundleDrops)
@@ -1864,15 +1873,19 @@ type Manager struct {
 	// storeLocked reports whether the encrypted store is locked right now.
 	// Nil = no store: no session ever needs it unlocked.
 	storeLocked func() bool
-	egress      EgressHooks   // nil = egress control not running; bound profiles are refused
-	egressAll   bool          // every boxed spawn needs egress; see SetEgressAll
-	clone       CloneHooks    // nil = clone mode unavailable; clone profiles are refused
-	handback    HandbackHooks // nil = no scan of an in-place workspace at a session's exit
-	spawnAudit  SpawnAudit    // nil = a host_own_login spawn is refused (#375)
-	home        string        // daemon user's home; where a host session's ~/.claude lives
-	stateDir    string        // data dir; a boxed session's ~/.claude lives under <stateDir>/boxstate/<box>
-	costSrc     CostSource    // prices a session's conversations (analytics); nil = off, no session reports a cost
-	repliesOn   bool          // config replies_enabled kill-switch; false = no reply, answer or opt-in
+	// reopenMu guards reopen, the state of the current or last "Reopen all"
+	// run. It nests outside m.mu and is never held across a restart.
+	reopenMu   sync.Mutex
+	reopen     ReopenStatus
+	egress     EgressHooks   // nil = egress control not running; bound profiles are refused
+	egressAll  bool          // every boxed spawn needs egress; see SetEgressAll
+	clone      CloneHooks    // nil = clone mode unavailable; clone profiles are refused
+	handback   HandbackHooks // nil = no scan of an in-place workspace at a session's exit
+	spawnAudit SpawnAudit    // nil = a host_own_login spawn is refused (#375)
+	home       string        // daemon user's home; where a host session's ~/.claude lives
+	stateDir   string        // data dir; a boxed session's ~/.claude lives under <stateDir>/boxstate/<box>
+	costSrc    CostSource    // prices a session's conversations (analytics); nil = off, no session reports a cost
+	repliesOn  bool          // config replies_enabled kill-switch; false = no reply, answer or opt-in
 
 	// contextCheck is the on-disk check of one context path (existence,
 	// symlinks, sockets, protected dirs). Nil = it cannot run, so a profile

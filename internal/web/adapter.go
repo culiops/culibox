@@ -72,6 +72,10 @@ func (a ManagerService) Restart(id string) (session.Info, error) {
 	return s.Info(), nil
 }
 
+func (a ManagerService) ReopenStopped() (int, error) { return a.M.ReopenStopped() }
+
+func (a ManagerService) ReopenState() session.ReopenStatus { return a.M.ReopenState() }
+
 func (a ManagerService) BringHome(id string, overwrite []string) error {
 	return a.M.BringHome(id, overwrite)
 }
