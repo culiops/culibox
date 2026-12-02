@@ -1426,11 +1426,10 @@ func (s *Session) deliver(sub *subscription, cursor int64) {
 			return
 		}
 	}
+	s.markSeen(cursor)
 
-	sent := cursor // everything before it is in sub.out; marked seen under the next lock
 	for {
 		s.mu.Lock()
-		s.rb.markSeen(sent)
 		for cursor >= s.rb.end() && !s.pumpFinished && !sub.stopped {
 			s.cond.Wait()
 		}
@@ -1456,7 +1455,7 @@ func (s *Session) deliver(sub *subscription, cursor int64) {
 		if len(chunk) > 0 {
 			select {
 			case sub.out <- chunk:
-				sent = cursor
+				s.markSeen(cursor)
 			case <-sub.stop:
 				return
 			}
@@ -1465,6 +1464,15 @@ func (s *Session) deliver(sub *subscription, cursor int64) {
 			return
 		}
 	}
+}
+
+// markSeen records that a viewer was handed every byte before off (see deliver).
+// It is marked as soon as the bytes are handed over, so a viewer that reconnects
+// right after (a fast refresh) already finds them seen.
+func (s *Session) markSeen(off int64) {
+	s.mu.Lock()
+	s.rb.markSeen(off)
+	s.mu.Unlock()
 }
 
 // Write sends input to the PTY. An Enter anywhere in p marks the session as

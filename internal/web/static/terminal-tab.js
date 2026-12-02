@@ -753,8 +753,9 @@ class TerminalTab {
   // (Session.deliver); connect took their holds. A later frame is old output only
   // when it is a ring resync: a viewer that fell behind the ring is sent RIS
   // (ESC c) plus the whole ring. A live frame that happens to start with ESC c
-  // only costs one parse of waiting. A resync also closes a window opened before
-  // it: the old output follows.
+  // (`reset`) is taken for one too: one parse of waiting for gestures, and no
+  // answers to queries in that same frame. A resync also closes a window opened
+  // before it: the old output follows.
   holdForReplay(rp, data) {
     if (rp.ring > 0) { rp.ring--; return rp.ring === 1 ? "old" : "ring"; }
     const resync = typeof data === "string" ? data.startsWith("\x1bc") : data.length > 1 && data[0] === 0x1b && data[1] === 0x63;
