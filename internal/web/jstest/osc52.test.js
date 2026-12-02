@@ -436,10 +436,11 @@ test("a reconnect forgets a gesture made before it", () => {
 });
 
 // --- the replay after a (re)connect -------------------------------------------
-// The server answers a new socket with the session's output ring in ONE frame
-// (Session.Subscribe + deliver), then live frames, with nothing that marks where
-// the replay ends. The ring can hold an old OSC 52, so no gesture may count from
-// connect() until xterm has parsed that first frame, and a ring resync mid-stream
+// The server answers a new socket with the session's output ring as exactly two
+// frames, always sent even when empty (output a viewer was already sent, then
+// output nobody was sent yet; Session.Subscribe + deliver), then live frames.
+// The ring can hold an old OSC 52, so no gesture may count from connect() until
+// xterm has parsed both ring frames, and a ring resync mid-stream
 // (a frame that starts with RIS, ESC c) holds the same way. The rig models
 // xterm's write queue: write(data, cb) parks the frame, and the test decides
 // when "xterm" has parsed it (done), which is when its callback fires.
@@ -477,6 +478,11 @@ function replayRig() {
     click: pressRelease,
     // done: xterm finished parsing the oldest queued frame.
     done: () => { const w = queue.shift(); if (w.cb) w.cb(); },
+    // ring: the server's answer to a new socket, the ring as exactly two frames
+    // (output a viewer was already sent, then output nobody was sent yet;
+    // Session.deliver). doneRing: xterm parsed both.
+    ring: (seen, unseen = "") => { tab.ws.onmessage(frame(seen)); tab.ws.onmessage(frame(unseen)); },
+    doneRing: () => { for (let i = 0; i < 2; i++) { const w = queue.shift(); if (w.cb) w.cb(); } },
     osc: (text) => tab.onOsc52("c;" + b64(text)),
     cleanup: () => { for (const k of ["IS_MAC", "location", "WebSocket", "document", "copyText", "showToast"]) delete global[k]; },
   };
@@ -486,7 +492,7 @@ test("a click while the replay is still being parsed never lets the old OSC 52 w
   const r = replayRig();
   try {
     r.tab.connect();
-    r.tab.ws.onmessage(r.frame("\x1b[?1003h...scrolled output..."));
+    r.ring("\x1b[?1003h...scrolled output...");
     // Mid-replay the program's mouse mode is on (the replay switched it on, or
     // earlier queued output did) and the user clicks before the parse is over.
     r.tab.term.modes.mouseTrackingMode = "any";
@@ -495,14 +501,14 @@ test("a click while the replay is still being parsed never lets the old OSC 52 w
     assert.deepStrictEqual(r.log.copied, []);
     assert.strictEqual(r.tab.gestureAt, 0);
     // Replay parsed: now a click counts and the program's reply is honoured.
-    r.done();
+    r.doneRing();
     r.click();
     r.osc("fresh copy");
     assert.deepStrictEqual(r.log.copied, ["fresh copy"]);
   } finally { r.cleanup(); }
 });
 
-test("gestures are ignored from connect() until the first frame has been parsed", () => {
+test("gestures are ignored from connect() until both ring frames have been parsed", () => {
   const r = replayRig();
   try {
     r.tab.connect();
@@ -510,9 +516,12 @@ test("gestures are ignored from connect() until the first frame has been parsed"
     r.click();
     r.tab.armOsc52Key(key({ ctrlKey: true }));
     assert.strictEqual(r.tab.gestureAt, 0, "before the first frame has even arrived");
-    r.tab.ws.onmessage(r.frame("ring"));
+    r.ring("ring");
     r.click();
-    assert.strictEqual(r.tab.gestureAt, 0, "frame queued, not yet parsed");
+    assert.strictEqual(r.tab.gestureAt, 0, "frames queued, not yet parsed");
+    r.done();
+    r.click();
+    assert.strictEqual(r.tab.gestureAt, 0, "the never-seen part of the ring is still being parsed");
     r.done();
     r.click();
     assert.ok(r.tab.gestureAt > 0, "parsed");
@@ -525,7 +534,7 @@ test("a press made before a reconnect cannot arm on its release during the repla
     r.tab.term.modes.mouseTrackingMode = "any";
     r.tab.armOsc52(mouse());      // press; the release is still to come
     r.tab.connect();              // the socket dropped and came back meanwhile
-    r.tab.ws.onmessage(r.frame("ring"));
+    r.ring("ring");
     for (const [type, fn] of [...r.listeners]) if (type === "mouseup") fn();
     assert.strictEqual(r.tab.gestureAt, 0);
   } finally { r.cleanup(); }
@@ -535,11 +544,11 @@ test("Ctrl+C while the replay is being parsed does not open the window", () => {
   const r = replayRig();
   try {
     r.tab.connect();
-    r.tab.ws.onmessage(r.frame("ring"));
+    r.ring("ring");
     r.tab.term.modes.mouseTrackingMode = "any";
     r.tab.armOsc52Key(key({ ctrlKey: true }));
     assert.strictEqual(r.tab.gestureAt, 0);
-    r.done();
+    r.doneRing();
     r.tab.armOsc52Key(key({ ctrlKey: true }));
     assert.ok(r.tab.gestureAt > 0);
     r.tab.gestureAt = 0;
@@ -552,8 +561,8 @@ test("live frames after the replay do not hold gestures", () => {
   const r = replayRig();
   try {
     r.tab.connect();
-    r.tab.ws.onmessage(r.frame("ring"));
-    r.done();
+    r.ring("ring");
+    r.doneRing();
     r.tab.term.modes.mouseTrackingMode = "any";
     r.tab.ws.onmessage(r.frame("spinner tick")); // live, queued, not parsed yet
     r.click();
@@ -567,8 +576,8 @@ test("a ring resync mid-stream drops the open window and holds gestures until pa
   const r = replayRig();
   try {
     r.tab.connect();
-    r.tab.ws.onmessage(r.frame("ring"));
-    r.done();
+    r.ring("ring");
+    r.doneRing();
     r.tab.term.modes.mouseTrackingMode = "any";
     r.click();
     assert.ok(r.tab.gestureAt > 0);
@@ -588,14 +597,14 @@ test("a stale parse callback from an earlier connection does not release the new
   const r = replayRig();
   try {
     r.tab.connect();
-    r.tab.ws.onmessage(r.frame("first ring"));
+    r.ring("first ring");
     r.tab.connect();              // retry before xterm parsed it
-    r.tab.ws.onmessage(r.frame("second ring"));
+    r.ring("second ring");
     r.tab.term.modes.mouseTrackingMode = "any";
-    r.done();                     // the FIRST connection's callback
+    r.doneRing();                 // the FIRST connection's callbacks
     r.click();
     assert.strictEqual(r.tab.gestureAt, 0);
-    r.done();                     // the second one
+    r.doneRing();                 // the second one's
     r.click();
     assert.ok(r.tab.gestureAt > 0);
   } finally { r.cleanup(); }
@@ -608,10 +617,10 @@ test("a press made during the replay cannot arm on a release after it was parsed
   const r = replayRig();
   try {
     r.tab.connect();
-    r.tab.ws.onmessage(r.frame("ring"));
+    r.ring("ring");
     r.tab.term.modes.mouseTrackingMode = "any";
     r.tab.armOsc52(mouse());      // press while the replay is queued
-    r.done();                     // the replay is parsed
+    r.doneRing();                 // the replay is parsed
     for (const [type, fn] of [...r.listeners]) if (type === "mouseup") fn();
     assert.strictEqual(r.tab.gestureAt, 0);
   } finally { r.cleanup(); }
@@ -619,7 +628,7 @@ test("a press made during the replay cannot arm on a release after it was parsed
 
 // connect() replaces the socket, but the old one can still deliver a frame it
 // had already received. It is not this connection's output: it must not be
-// written, and it must not take the place of the first frame (the replay).
+// written, and it must not take the place of a ring frame (the replay).
 test("a frame from a replaced socket is not written and does not touch the new hold", () => {
   const r = replayRig();
   try {
@@ -629,11 +638,11 @@ test("a frame from a replaced socket is not written and does not touch the new h
     old.onmessage(r.frame("\x1bc" + "stale frame"));
     assert.strictEqual(r.queue.length, 0, "the stale frame was written");
     r.tab.term.modes.mouseTrackingMode = "any";
-    r.tab.ws.onmessage(r.frame("the real ring"));
-    assert.strictEqual(r.queue.length, 1);
+    r.ring("the real ring");
+    assert.strictEqual(r.queue.length, 2);
     r.click();
     assert.strictEqual(r.tab.gestureAt, 0, "the new replay is still being parsed");
-    r.done();
+    r.doneRing();
     r.click();
     assert.ok(r.tab.gestureAt > 0);
   } finally { r.cleanup(); }

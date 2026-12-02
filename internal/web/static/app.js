@@ -1539,7 +1539,7 @@ function onSnip(s) {
 // --- mobile terminal: 7-key accessory bar ----------------------------------
 // Fixed seven keys (esc tab ctrl ↑ ↓ ↵ ⋯), never reshaped between keyboard
 // states. Control keys write raw bytes via sendKey; ctrl is a latch that arms
-// the next typed char (handled in TerminalTab.onData). ⋯ reveals overflow keys.
+// the next typed char (handled in TerminalTab.onInput). ⋯ reveals overflow keys.
 const KEY_GLYPH = { esc: "esc", tab: "tab", ctrl: "ctrl", up: "↑", down: "↓", enter: "↵", more: "⋯",
                     left: "←", right: "→", pipe: "|", slash: "/", dash: "-", under: "_" };
 

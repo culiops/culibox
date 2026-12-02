@@ -22,6 +22,25 @@ function isBrokenMouseReport(data) {
   return typeof data === "string" && data.startsWith("\x1b[<") && data.includes("NaN");
 }
 
+// isTerminalReply reports whether data is xterm answering a query, not a key:
+// a cursor position (CPR, DECXCPR), device attributes (DA1/2/3), a status
+// report (DSR), a mode report (DECRPM), an OSC reply (colours) or a DCS reply
+// (DECRQSS). xterm sends each answer as one onData string, so the
+// match is anchored at both ends: a paste that merely contains one is a paste.
+// Shift+F3 with some encodings is `ESC[1;2R`, the same shape as a CPR; that
+// collision is why this is only consulted during a replay (see onInput).
+const TERMINAL_REPLY = [
+  /^\x1b\[\??\d+(;\d+)*R$/,
+  /^\x1b\[[?>=][\d;]*c$/,
+  /^\x1b\[\d+n$/,
+  /^\x1b\[\??\d+;\d+\$y$/,
+  /^\x1b\][\s\S]*(\x07|\x1b\\)$/,
+  /^\x1bP[\s\S]+\x1b\\$/,
+];
+function isTerminalReply(data) {
+  return typeof data === "string" && TERMINAL_REPLY.some((re) => re.test(data));
+}
+
 // hasSize reports whether an element has a real box to fit into. A zero-size
 // element is hidden (an inactive tab) or not yet attached to the document; fitting
 // it measures nothing and would send a bogus resize, so callers skip it.
@@ -470,27 +489,7 @@ class TerminalTab {
       this.resizeObserver = new ResizeObserver(() => this._scheduleFit());
       this.resizeObserver.observe(termEl);
     }
-    this.term.onData((d) => {
-      if (isBrokenMouseReport(d)) {
-        // Once per tab: enough to diagnose later, not enough to spam.
-        if (!this.warnedBadMouse) { this.warnedBadMouse = true; console.warn("dropped a mouse report with NaN coordinates:", JSON.stringify(d)); }
-        return;
-      }
-      // Latched ctrl (mobile key bar): the ctrl key armed the NEXT keystroke.
-      // A single typed char becomes its control byte; an unmappable one (digit,
-      // multibyte, a paste of >1 char) is sent as typed. Either way ctrl disarms
-      // and the key bar repaints. This runs only when armed, so desktop typing
-      // and normal mobile typing are on the untouched fast path below.
-      if (this.ctrlArmed) {
-        this.ctrlArmed = false;
-        if (typeof renderMobileKeybar === "function") renderMobileKeybar();
-        if (d.length === 1) {
-          const b = ctrlByte(d);
-          if (b) { if (this.ws && this.ws.readyState === WebSocket.OPEN) this.ws.send(enc.encode(b)); return; }
-        }
-      }
-      if (this.ws && this.ws.readyState === WebSocket.OPEN) this.ws.send(enc.encode(d));
-    });
+    this.term.onData((d) => this.onInput(d));
     termEl.addEventListener("mouseup", () => {
       const sel = this.term.getSelection();
       if (sel) copyText(sel, () => this.term.focus());
@@ -705,20 +704,66 @@ class TerminalTab {
   // sitting in it can never be answered by a click the user made during it.
   replaying() { return !!this.replay && this.replay.hold > 0; }
 
-  // holdForReplay says whether a frame is old output that gestures must wait
-  // for, and takes the hold when it is. The first frame already has its hold
-  // (connect took it). A later frame is old output only when it is a ring
-  // resync: a viewer that fell behind the ring is sent RIS (ESC c) plus the
-  // whole ring (Session.deliver). Any other frame is live and holds nothing. A
-  // live frame that happens to start with ESC c only costs one parse of waiting.
-  // A resync also closes a window opened before it: the old output follows.
+  // replayingOld reports whether output a viewer was already sent is still being
+  // parsed: the part of the replay whose terminal queries were answered before.
+  replayingOld() { return !!this.replay && this.replay.old > 0; }
+
+  // onInput sends what xterm produced (keys, pastes, mouse and focus reports,
+  // replies to queries) to the PTY.
+  //
+  // While output a viewer was already sent is replayed, a reply is dropped: a
+  // viewer answered its queries when they were live, often for a program that
+  // has exited since. xterm answers them all the same, and sent on, the answer
+  // reaches the shell as typed text: `2RR0;276;0c11;rgb:0d0d/0f0f/1212…2$y`, one
+  // more set on every refresh or reconnect (founder report 2026-12-02,
+  // reproduced with the vendored xterm). A query in output nobody was sent yet
+  // (a new session's startup) or in live output is a program that may be
+  // waiting now, and gets its answer. Keys are never dropped here.
+  onInput(d) {
+    if (this.replayingOld() && isTerminalReply(d)) {
+      if (!this.warnedReplayReply) { this.warnedReplayReply = true; console.warn("dropped a terminal reply to a query in the replayed output:", JSON.stringify(d)); }
+      return;
+    }
+    if (isBrokenMouseReport(d)) {
+      // Once per tab: enough to diagnose later, not enough to spam.
+      if (!this.warnedBadMouse) { this.warnedBadMouse = true; console.warn("dropped a mouse report with NaN coordinates:", JSON.stringify(d)); }
+      return;
+    }
+    // Latched ctrl (mobile key bar): the ctrl key armed the NEXT keystroke.
+    // A single typed char becomes its control byte; an unmappable one (digit,
+    // multibyte, a paste of >1 char) is sent as typed. Either way ctrl disarms
+    // and the key bar repaints. This runs only when armed, so desktop typing
+    // and normal mobile typing are on the untouched fast path below.
+    if (this.ctrlArmed) {
+      this.ctrlArmed = false;
+      if (typeof renderMobileKeybar === "function") renderMobileKeybar();
+      if (d.length === 1) {
+        const b = ctrlByte(d);
+        if (b) { if (this.ws && this.ws.readyState === WebSocket.OPEN) this.ws.send(enc.encode(b)); return; }
+      }
+    }
+    if (this.ws && this.ws.readyState === WebSocket.OPEN) this.ws.send(enc.encode(d));
+  }
+
+  // holdForReplay names what a frame is, and takes its holds: "old" (output a
+  // viewer was already sent: copy gestures and terminal replies both wait for its
+  // parse), "ring" (output nobody was sent yet: gestures wait, replies do not) or
+  // null (live: nothing waits). The server sends the ring as exactly two frames
+  // before any live output, old then never-seen, both even when empty
+  // (Session.deliver); connect took their holds. A later frame is old output only
+  // when it is a ring resync: a viewer that fell behind the ring is sent RIS
+  // (ESC c) plus the whole ring. A live frame that happens to start with ESC c
+  // (`reset`) is taken for one too: one parse of waiting for gestures, and no
+  // answers to queries in that same frame. A resync also closes a window opened
+  // before it: the old output follows.
   holdForReplay(rp, data) {
-    if (rp.first) { rp.first = false; return true; }
+    if (rp.ring > 0) { rp.ring--; return rp.ring === 1 ? "old" : "ring"; }
     const resync = typeof data === "string" ? data.startsWith("\x1bc") : data.length > 1 && data[0] === 0x1b && data[1] === 0x63;
-    if (!resync) return false;
+    if (!resync) return null;
     rp.hold++;
+    rp.old++;
     this.gestureAt = 0;
-    return true;
+    return "old";
   }
 
   // onOsc52 handles the program asking to write the clipboard (OSC 52): how
@@ -761,18 +806,19 @@ class TerminalTab {
   connect() {
     this.term.reset();
     // The server answers a new socket with its output ring, which can hold an old
-    // OSC 52 (a copy from hours ago, or one the agent planted). It arrives as ONE
-    // frame, the first on the socket when the ring is not empty (Session.Subscribe
-    // and deliver), and nothing marks where it ends, so the first frame is taken
-    // for the replay whether or not it is: gestures do not count from here until
-    // xterm has parsed it, and a gesture made before the reconnect is forgotten.
+    // OSC 52 (a copy from hours ago, or one the agent planted). It arrives as the
+    // first TWO frames on the socket, always sent even when empty (output a viewer
+    // was already sent, then output nobody was sent yet: Session.deliver), so
+    // gestures do not count from here until xterm has parsed both, and a gesture
+    // made before the reconnect is forgotten. Terminal replies wait for the first
+    // only (see holdForReplay and onInput).
     // xterm queues a frame and parses it later, so a click can land between the
     // frame arriving and its OSC 52 being parsed; that interval is what this
     // closes. The state belongs to this connection: a parse callback that
     // outlives it must not release the next one.
     this.gestureAt = 0;
     this.sentSize = null; // a new socket sends its size once: the server repaints on it
-    const rp = { hold: 1, first: true };
+    const rp = { hold: 2, old: 1, ring: 2 };
     this.replay = rp;
     this.clearRetry();
     this.signedParked = false;
@@ -793,7 +839,8 @@ class TerminalTab {
       // Like onclose: only the current socket is this tab's output.
       if (this.ws !== ws) return;
       const data = typeof ev.data === "string" ? ev.data : new Uint8Array(ev.data);
-      if (this.holdForReplay(rp, data)) this.term.write(data, () => { rp.hold--; });
+      const kind = this.holdForReplay(rp, data);
+      if (kind) this.term.write(data, () => { rp.hold--; if (kind === "old") rp.old--; });
       else this.term.write(data);
     };
     // Schedule the retry FIRST, then diagnose. The loop must never depend on a
@@ -1405,5 +1452,5 @@ function termKeyAction(e, mac, hasSelection) {
 }
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { TerminalTab, openTerminalUrl, termTheme, currentTermTheme, applyTermThemeAll, resizeToSend, makeWebglPool, webglCapFor, webglPool, loadWebgl, dropWebgl, termKeyAction, osc52Decision, osc52Gesture, osc52PressArms, osc52Lines, osc52HintText, isBrokenMouseReport, resolveTermPath, classifyTermPath, hasSize, cellHeightOf, measureCellHeight, touchScrollStep, installTouchScroll, appOwnsMouse, emitWheel, installSwipe };
+  module.exports = { TerminalTab, openTerminalUrl, termTheme, currentTermTheme, applyTermThemeAll, resizeToSend, makeWebglPool, webglCapFor, webglPool, loadWebgl, dropWebgl, termKeyAction, osc52Decision, osc52Gesture, osc52PressArms, osc52Lines, osc52HintText, isBrokenMouseReport, isTerminalReply, resolveTermPath, classifyTermPath, hasSize, cellHeightOf, measureCellHeight, touchScrollStep, installTouchScroll, appOwnsMouse, emitWheel, installSwipe };
 }
