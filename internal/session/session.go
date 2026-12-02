@@ -3889,26 +3889,16 @@ func (m *Manager) watchRetention(id string, sess *Session) {
 	}()
 }
 
-// pruneExited drops an exited session for good: its PTY (a restored one has
-// none), its registry entry, the per-session caches and hooks, its record, and
-// any lingering abduco server or socket. It is the tail of the retention wait
-// and the timer of a restored ended row.
+// pruneExited drops an exited session for good: removeSession's teardown (its
+// finalize and releases are no-ops here, the exit already ran them), then any
+// lingering abduco server or socket. Closing s.removed makes the settle timer
+// and a MarkSeen timer bail out. It is the tail of the retention wait and the
+// timer of a restored ended row.
 func (m *Manager) pruneExited(id string, s *Session) {
-	if s.ptmx != nil {
-		_ = s.ptmx.Close()
-	}
+	m.removeSession(id, s)
 	m.mu.Lock()
-	delete(m.sessions, id)
-	sc := m.sidecar
 	backend := m.backend
 	m.mu.Unlock()
-	m.peekForget(id) // the cached transcript parse dies with the session
-	m.timelineForget(id)
-	m.brokerForget(s)
-	m.egressForget(s)
-	if sc != nil {
-		sc.remove(id) // a naturally-exited session is gone for good
-	}
 	if backend != nil {
 		_ = backend.Kill(id) // idempotent: remove the pidfile + any lingering server/socket
 	}

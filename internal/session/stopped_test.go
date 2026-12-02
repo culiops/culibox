@@ -293,9 +293,9 @@ func TestReconcileKeepsLinkToOrphanAdoptedParent(t *testing.T) {
 	}
 }
 
-// restoredEndedManager is a manager (retention 50 ms) over a sidecar with one
+// restoredEndedManager is a manager (given retention) over a sidecar with one
 // record that ended long ago (ended_at set) and one that has none (stopped).
-func restoredEndedManager(t *testing.T) (*Manager, string) {
+func restoredEndedManager(t *testing.T, retention time.Duration) (*Manager, *fakeBackend, string) {
 	t.Helper()
 	dir := t.TempDir()
 	ended := time.Now().Add(-48 * time.Hour)
@@ -303,14 +303,15 @@ func restoredEndedManager(t *testing.T) (*Manager, string) {
 		"bash-1":   {Agent: "bash", Cwd: dir, Created: ended.Add(-time.Hour), EndedAt: &ended},
 		"claude-1": {Agent: "claude", Cwd: dir, Created: ended.Add(-time.Hour)},
 	})
-	m := NewManager(tieredLauncher{argv: []string{"true"}, runtime: config.RuntimeHost}, newFakeBackend(), 1<<16, 50*time.Millisecond)
+	be := newFakeBackend()
+	m := NewManager(tieredLauncher{argv: []string{"true"}, runtime: config.RuntimeHost}, be, 1<<16, retention)
 	if err := m.SetSidecarPath(path); err != nil {
 		t.Fatal(err)
 	}
 	if err := m.Reconcile(); err != nil {
 		t.Fatal(err)
 	}
-	return m, path
+	return m, be, path
 }
 
 func listedIDs(m *Manager) map[string]bool {
@@ -325,13 +326,15 @@ func listedIDs(m *Manager) map[string]bool {
 // restored at start runs from the first MarkSeen, not from Reconcile, and a
 // prune removes its record.
 func TestRestoredEndedClockStartsAtFirstView(t *testing.T) {
-	m, path := restoredEndedManager(t)
+	m, _, path := restoredEndedManager(t, 50*time.Millisecond)
 	time.Sleep(200 * time.Millisecond) // 4x the retention, nobody has looked
 	if !listedIDs(m)["bash-1"] {
 		t.Fatal("ended row pruned before any first view")
 	}
 	m.MarkSeen()
-	m.MarkSeen() // a later call arms nothing more
+	if !listedIDs(m)["bash-1"] {
+		t.Fatal("ended row pruned synchronously by MarkSeen: the retention must run first")
+	}
 	deadline := time.Now().Add(2 * time.Second)
 	for listedIDs(m)["bash-1"] && time.Now().Before(deadline) {
 		time.Sleep(10 * time.Millisecond)
@@ -342,7 +345,10 @@ func TestRestoredEndedClockStartsAtFirstView(t *testing.T) {
 	// The row leaves the registry before its record is removed: poll the file.
 	var sc *sidecar
 	for time.Now().Before(deadline) {
-		sc, _ = openSidecar(path)
+		var err error
+		if sc, err = openSidecar(path); err != nil {
+			t.Fatal(err)
+		}
 		if _, ok := sc.all()["bash-1"]; !ok {
 			break
 		}
@@ -358,28 +364,43 @@ func TestRestoredEndedClockStartsAtFirstView(t *testing.T) {
 
 // TestMarkSeenLeavesStoppedRows: a stopped row has no retention.
 func TestMarkSeenLeavesStoppedRows(t *testing.T) {
-	m, path := restoredEndedManager(t)
+	m, _, path := restoredEndedManager(t, 50*time.Millisecond)
 	m.MarkSeen()
 	time.Sleep(200 * time.Millisecond)
 	if !listedIDs(m)["claude-1"] {
 		t.Fatal("stopped row pruned after MarkSeen")
 	}
-	sc, _ := openSidecar(path)
+	sc, err := openSidecar(path)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if _, ok := sc.all()["claude-1"]; !ok {
 		t.Fatal("stopped record removed after MarkSeen")
 	}
 }
 
-// TestMarkSeenSkipsRemovedRow: a row ended by the user before the timer fires
-// is left alone (no double prune of a Kill's work).
+// TestMarkSeenSkipsRemovedRow: a row the user ends inside the retention window
+// is not pruned a second time when its timer fires. The countable effect is
+// the abduco kill: Kill makes one, a second prune would make another.
 func TestMarkSeenSkipsRemovedRow(t *testing.T) {
-	m, _ := restoredEndedManager(t)
+	m, be, _ := restoredEndedManager(t, 300*time.Millisecond)
+	m.MarkSeen() // arms the timer
 	if err := m.Kill("bash-1"); err != nil {
 		t.Fatal(err)
 	}
-	m.MarkSeen()
-	time.Sleep(150 * time.Millisecond)
+	time.Sleep(600 * time.Millisecond) // past the retention
 	if listedIDs(m)["bash-1"] {
 		t.Fatal("killed row is back")
+	}
+	be.mu.Lock()
+	n := 0
+	for _, k := range be.killed {
+		if k == "bash-1" {
+			n++
+		}
+	}
+	be.mu.Unlock()
+	if n != 1 {
+		t.Fatalf("abduco Kill ran %d times for bash-1, want 1 (the user's; the timer must see the row removed)", n)
 	}
 }
