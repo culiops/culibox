@@ -835,8 +835,12 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 	}
 	// The host-side check of guards replaced under a box with sessions (#400).
 	// Linux only: the kernel detaches the nested bind there, and only there does
-	// the host record the identity it compares (a Mac's guard locks stop the
-	// replacement). After Reconcile, so the sessions it adopted are counted.
+	// the host record the identity it compares. A Mac's guard locks cover only
+	// single files on a case-insensitive volume; a folder, or a file on a
+	// case-sensitive volume, is not locked and gets no warning while sessions
+	// run, though the next spawn into that box is refused on the identity the VM
+	// recorded. Whether the VM's read-only mount drops is not measured. After
+	// Reconcile, so the sessions it adopted are counted.
 	var stopGuardCheck func()
 	if layer != nil && layer.vm == nil && runtime.GOOS == "linux" {
 		stopGuardCheck = startGuardCheck(boxes, guardCheckEvery)

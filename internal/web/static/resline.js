@@ -11,7 +11,7 @@
 // whether it is new, and the guard warning's text), never for new numbers: reconcile.js replaces a row whose signature moved, and that drops the
 // focus inside it (a focused ⋯ or line button) and any open peek. Each answer instead rewrites the numbers of the rows
 // already painted, in place (resPaintInPlace). app.js's paintCompactRow appends resRowEls(s) after the sub-line, and
-// rowLocal carries resRowSig(id).
+// rowLocal carries resRowSig(id, s).
 //
 // The line is a button: it opens and closes the session's process panel (procpanel.js), and shows it pressed while open.
 
