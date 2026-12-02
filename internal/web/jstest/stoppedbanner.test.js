@@ -64,12 +64,13 @@ test("summary toast: N reopened, or with the failures; nothing when the run had 
 test("End all confirm: the exact copy, plural and singular; not-home lines come from the shared note", () => {
   const o = B.stoppedEndAllOpts(3, []);
   assert.strictEqual(o.title, "End 3 stopped sessions?");
-  assert.strictEqual(o.body, "End 3 stopped sessions? Their conversations stay on disk and /resume can still open them.");
+  assert.strictEqual(o.body, "Their conversations stay on disk and /resume can still open them.", "the question is in the title only");
   assert.strictEqual(o.confirmLabel, "End all");
   assert.strictEqual(o.danger, true);
   assert.deepStrictEqual(o.notes, []);
   const one = B.stoppedEndAllOpts(1, []);
-  assert.strictEqual(one.body, "End 1 stopped session? Its conversation stays on disk and /resume can still open it.");
+  assert.strictEqual(one.title, "End 1 stopped session?");
+  assert.strictEqual(one.body, "Its conversation stays on disk and /resume can still open it.");
 });
 
 test("End all confirm: a clone with work not home adds confirmKill's line, the same text", () => {
@@ -213,6 +214,30 @@ test("rows reopening: the first button reads Reopening… and both are disabled"
   assert.strictEqual(end.disabled, true);
 });
 
+test("text: End all in progress disables both buttons but the label stays Reopen all", () => {
+  const t = B.stoppedBannerText({ count: 2, reopening: false, ids: ["a", "b"] }, false, true);
+  assert.strictEqual(t.reopenDisabled, true);
+  assert.strictEqual(t.endDisabled, true);
+  assert.strictEqual(t.reopenLabel, "Reopen all");
+});
+
+test("End all in progress: the banner repaints with both buttons disabled, and arms them again at the end", async () => {
+  const { box, slot } = page();
+  let release;
+  box.askConfirm = (op) => { box.asked.push(op); return new Promise((r) => { release = r; }); };
+  box.stoppedBannerStart();
+  assert.deepStrictEqual(btns(slot).map((b) => b.disabled), [false, false]);
+  click(btns(slot)[1]);
+  await flush();
+  assert.deepStrictEqual(btns(slot).map((b) => b.disabled), [true, true], "both off while End all runs");
+  assert.strictEqual(btns(slot)[0].textContent, "Reopen all", "nothing is reopening");
+  // A click on Reopen all that still gets through (the key changed, so the DOM was repainted) is not the point:
+  // the button is disabled. Finish the run.
+  release(false);
+  await flush();
+  assert.deepStrictEqual(btns(slot).map((b) => b.disabled), [false, false], "armed again once the loop ends");
+});
+
 test("Reopen all: POST like the restart POST, then ONE 2 s poll; the summary toast when it ends", async () => {
   const { box, slot, timers, fire } = page();
   box.getReplies = [{ running: true, total: 2, reopened: 1, failed: 0 }, { running: false, total: 2, reopened: 1, failed: 1 }];
@@ -241,6 +266,17 @@ test("Reopen all: POST like the restart POST, then ONE 2 s poll; the summary toa
   assert.strictEqual(box.gets.length, 2);
   assert.strictEqual(timers.size, 0, "the run ended: the timer is cleared");
   assert.deepStrictEqual(box.toasts.map((t) => t[0]), ["1 reopened, 1 failed — see the stopped rows"]);
+});
+
+test("Reopen all: the list is refreshed right after the 202, so the rows show reopening… in a short run", async () => {
+  const { box, slot } = page();
+  box.getReplies = [{ running: true, total: 2, reopened: 0, failed: 0 }];
+  box.stoppedBannerStart();
+  const before = box.refreshes;
+  click(btns(slot)[0]);
+  await flush();
+  assert.strictEqual(box.refreshes - before, 1, "one refresh at once, before any 2 s poll");
+  assert.strictEqual(box.gets.length, 0, "and no status GET yet");
 });
 
 test("Reopen all: when the run ends clean the toast is N reopened and the button is armed again", async () => {
@@ -276,6 +312,7 @@ test("Reopen all: 409 reopen_running (another tab) is already running: poll, no 
   await flush();
   assert.strictEqual(timers.size, 1);
   assert.strictEqual(box.toasts.length, 0);
+  assert.strictEqual(box.refreshes, 1, "the running run's rows show at once");
   await fire();
   assert.deepStrictEqual(box.toasts.map((t) => [t[0], !!t[1].error]), [["2 reopened", false]]);
 });
@@ -357,7 +394,8 @@ test("End all: one confirm with the copy, then the kill action per stopped id; o
   click(btns(slot)[1]);
   await flush();
   assert.strictEqual(box.asked.length, 1);
-  assert.strictEqual(box.asked[0].body, "End 3 stopped sessions? Their conversations stay on disk and /resume can still open them.");
+  assert.strictEqual(box.asked[0].title, "End 3 stopped sessions?");
+  assert.strictEqual(box.asked[0].body, "Their conversations stay on disk and /resume can still open them.");
   assert.deepStrictEqual(box.killed, ["a", "b", "d"]);
   assert.ok(box.batches.every((b) => b.skipGone === true), "an id already gone is skipped quietly");
   assert.deepStrictEqual(box.pendingDone.msg, "Ended 3 stopped sessions");

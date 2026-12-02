@@ -34,18 +34,20 @@ function stoppedBannerModel(sessions) {
   return { count: rows.length, reopening: rows.some((s) => !!s.reopening), ids: rows.map((s) => s.id) };
 }
 
-// stoppedBannerText(model, running): the words. `running` is this page's own run (request or poll) on top of what the
-// rows say. While a run goes, Reopen all reads "Reopening…" and both buttons are disabled: ending a row a run is about
-// to reopen would race it.
-function stoppedBannerText(model, running) {
+// stoppedBannerText(model, running, ending): the words. `running` is this page's own run (request or poll) on top of
+// what the rows say; `ending` is this page's End-all loop. While a run goes, Reopen all reads "Reopening…" and both
+// buttons are disabled: ending a row a run is about to reopen would race it. While End all goes both are disabled too
+// (a reopen on rows being ended would race the kills), but the label stays "Reopen all": nothing is reopening.
+function stoppedBannerText(model, running, ending) {
   const n = model.count;
   const busy = !!(model.reopening || running);
+  const locked = busy || !!ending;
   return {
     title: n + (n === 1 ? " session" : " sessions") + " stopped while CuliBox was off",
     body: "The machine restarted or you logged out. Reopen continues each Claude conversation; other sessions start fresh in the same folder.",
     reopenLabel: busy ? "Reopening…" : "Reopen all",
-    reopenDisabled: busy,
-    endDisabled: busy,
+    reopenDisabled: locked,
+    endDisabled: locked,
   };
 }
 
@@ -87,19 +89,19 @@ function stoppedEndAllOpts(count, notHome) {
   const q = "End " + count + (one ? " stopped session?" : " stopped sessions?");
   return {
     title: q,
-    body: q + (one ? " Its conversation stays on disk and /resume can still open it." : " Their conversations stay on disk and /resume can still open them."),
+    body: one ? "Its conversation stays on disk and /resume can still open it." : "Their conversations stay on disk and /resume can still open them.",
     notes: items.map((it) => [(items.length > 1 ? it.name + ": " : "") + note(it.line)]),
     confirmLabel: "End all",
     danger: true,
   };
 }
 
-// paintStoppedBanner(slot, model, handlers, running): the banner for a model, or an empty hidden slot for null.
+// paintStoppedBanner(slot, model, handlers, running, ending): the banner for a model, or an empty hidden slot for null.
 // handlers: { onReopen, onEnd }.
-function paintStoppedBanner(slot, model, handlers, running) {
+function paintStoppedBanner(slot, model, handlers, running, ending) {
   if (!slot) return;
   if (!model) { slot.replaceChildren(); slot.hidden = true; return; }
-  const t = stoppedBannerText(model, running);
+  const t = stoppedBannerText(model, running, ending);
   const h = handlers || {};
   const root = document.createElement("div");
   root.className = "banner is-needs";
@@ -135,10 +137,10 @@ function stoppedBannerSync() {
   const slot = document.getElementById("stopped-banner-slot");
   if (!slot) return;
   const model = stoppedBannerModel(typeof lastSessions !== "undefined" ? lastSessions : null);
-  const key = model ? model.count + "|" + model.reopening + "|" + stoppedBusy : null;
+  const key = model ? model.count + "|" + model.reopening + "|" + stoppedBusy + "|" + stoppedEndBusy : null;
   if (key === stoppedKey) return;
   stoppedKey = key;
-  paintStoppedBanner(slot, model, { onReopen: stoppedReopenAll, onEnd: stoppedEndAll }, stoppedBusy);
+  paintStoppedBanner(slot, model, { onReopen: stoppedReopenAll, onEnd: stoppedEndAll }, stoppedBusy, stoppedEndBusy);
 }
 
 // stoppedBannerStart: once, from app start-up. The list poll drives it from then on.
@@ -187,6 +189,11 @@ function stoppedPollStart() {
   stoppedTimer = setTimeout(stoppedPollTick, STOPPED_POLL_MS);
 }
 
+// stoppedRowsNow: refresh the list at once; a failure is the next poll's to retry.
+async function stoppedRowsNow() {
+  try { await refreshSessions(); } catch (_) { /* the poll tries again */ }
+}
+
 // stoppedReopenAll: the Reopen all button. POST sent as the restart POST is (method only, same-origin credentials).
 // 202 {queued}: poll until the run ends (queued 0 is nothing to reopen: no poll, no toast). 409 reopen_running: a run
 // already goes (another tab): poll it, no error. 423 store_locked: the server's sentence and the Unlock banner.
@@ -206,9 +213,10 @@ async function stoppedReopenAll() {
   }
   let body = null;
   try { body = (await res.json()) || null; } catch (_) { body = null; }
-  if (res.ok && body && body.queued > 0) { stoppedPollStart(); return; }
+  // The rows say "reopening…" from the server's state; the first poll is 2 s away, so a short run would never show it.
+  if (res.ok && body && body.queued > 0) { stoppedPollStart(); await stoppedRowsNow(); return; }
   if (res.ok) { stoppedBusy = false; stoppedBannerSync(); return; }
-  if (res.status === 409 && body && body.code === "reopen_running") { stoppedPollStart(); return; }
+  if (res.status === 409 && body && body.code === "reopen_running") { stoppedPollStart(); await stoppedRowsNow(); return; }
   stoppedBusy = false;
   stoppedBannerSync();
   showToast(stoppedReopenFailText(res.status, res.status === 423 && body ? body.error || "" : ""), { error: true });
@@ -225,6 +233,7 @@ async function stoppedEndAll() {
   const model = stoppedBannerModel(lastSessions);
   if (!model) return;
   stoppedEndBusy = true;
+  stoppedBannerSync(); // both buttons off until the loop ends: a Reopen all now would race the kills
   try {
     const items = stoppedNotHomeItems(lastSessions, model.ids, sessionNotHomeLine);
     if (!(await askConfirm(stoppedEndAllOpts(model.count, items)))) return;
@@ -245,6 +254,7 @@ async function stoppedEndAll() {
     await refreshSessions();
   } finally {
     stoppedEndBusy = false;
+    stoppedBannerSync();
   }
 }
 

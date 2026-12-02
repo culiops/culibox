@@ -1279,6 +1279,11 @@ test("rowSubline: a stopped row reads stopped with the help as its hover text; a
   assert.equal(d.deskConnHelp(s), help);
   const e = { ...s, reopen_error: "folder is gone" };
   assert.equal(d.rowSubline(e).title, "Could not reopen: folder is gone");
+  // The failure is on the row itself, not hover-only; the title keeps the reason.
+  assert.equal(d.rowSubline(e).text, "stopped \u00b7 could not reopen");
+  assert.equal(d.rowSubline(e).amber, false);
+  assert.equal(d.rowSubline(s).text, "stopped");
+  assert.equal(d.rowSubline({ ...e, reopening: true }).text, "reopening\u2026");
   // Text, never markup: the string goes through untouched for textContent / title.
   assert.equal(d.deskConnHelp({ ...s, reopen_error: "<b>x</b>" }), "Could not reopen: <b>x</b>");
   assert.deepEqual(d.rowSubline({ ...s, reopening: true }), { text: "reopening…", amber: false });

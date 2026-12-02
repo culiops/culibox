@@ -264,7 +264,10 @@ function rowSubline(s, opts) {
   const conn = attn === "block" ? "" : deskDep("connStateLabel")(deskConnState(s, opts));
   if (conn) {
     const help = deskConnHelp(s, opts);
-    return help ? { text: conn, amber: false, title: help } : { text: conn, amber: false };
+    // A failed reopen shows on the row itself, not only on hover: the summary toast says "see the stopped rows".
+    // (help is only non-empty on a stopped row.)
+    const text = help && s.reopen_error ? conn + " \u00b7 could not reopen" : conn;
+    return help ? { text, amber: false, title: help } : { text, amber: false };
   }
   if (attn === "background") return { text: BACKGROUND_TURN_WORDS, amber: false };
   if (attn === "done") return { text: deskDep("plainSummary")(s.summary) || "your turn", amber: false };
