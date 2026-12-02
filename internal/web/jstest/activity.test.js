@@ -45,3 +45,8 @@ test("connStateLabel: ended and crashed are the row sub-line words the pane bars
   assert.strictEqual(connStateLabel("ended"), "ended");
   assert.strictEqual(connStateLabel("crashed"), "crashed");
 });
+
+test("connStateLabel: stopped and reopening are the row words of a session stopped by a restart", () => {
+  assert.strictEqual(connStateLabel("stopped"), "stopped");
+  assert.strictEqual(connStateLabel("reopening"), "reopening…");
+});

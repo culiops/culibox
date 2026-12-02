@@ -318,6 +318,10 @@ func egressDrainBound(goos string) time.Duration {
 // shutdownSteps are what serve undoes on a shutdown signal, as functions so the
 // signal path is testable without a daemon.
 type shutdownSteps struct {
+	// BeginShutdown tells the session manager the signal arrived, before
+	// anything else: an agent that exits from now on (a reboot kills them) must
+	// not be marked ended. Nil in tests that do not care.
+	BeginShutdown func()
 	// DrainEgress lets the boxes' open egress tunnels finish (#362): a restart
 	// otherwise cuts the API response an agent is streaming. It runs first, while
 	// everything else still works, with a context bounded by DrainBound that a
@@ -359,6 +363,9 @@ type shutdownSteps struct {
 // request is served once the console is draining.
 func awaitShutdown(stop <-chan os.Signal, s shutdownSteps, logf func(string, ...any)) {
 	sig := <-stop
+	if s.BeginShutdown != nil {
+		s.BeginShutdown()
+	}
 	if s.DrainEgress != nil {
 		bound := s.DrainBound
 		if bound <= 0 {

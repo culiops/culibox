@@ -101,6 +101,9 @@ function rowSig(s, local) {
     v.id, v.parent_id || "", l.shellLabel || "", v.name || "", v.agent || "", v.cwd || "", v.runtime || "",
     v.activity || "", v.need || "", v.ask || "", v.ask_full || "", v.summary || "",
     !!v.replyable, !!v.attached, !!v.claude, !!v.exited, !!v.background,
+    // A session stopped by a restart: the word (stopped / reopening), the hover help or the failed-reopen text, and the
+    // menu (restart_blocked drops Restart; the menu opens with the record captured at paint time).
+    !!v.stopped, !!v.reopening, v.reopen_error || "", v.restart_blocked || "",
     !!l.killing, !!l.heldHere, !!l.takenOver, typeof l.pct === "number" ? l.pct : null,
     // The kind icon (deskRowKind): null until the profile list lands, then the terminal or the Claude mark.
     l.kind ? l.kind.kind + ":" + l.kind.title : "",

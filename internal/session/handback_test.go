@@ -355,3 +355,32 @@ func TestKillAnnouncesTheExitScanBeforeRelease(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 }
+
+// TestHandbackEligibleVsRelinkRace: re-pointing a shell at a restarted parent
+// (relink) while its exit path asks handbackBegin whether to scan it. Under
+// -race an unlocked ParentID read in handbackEligible is reported here.
+func TestHandbackEligibleVsRelinkRace(t *testing.T) {
+	f := &fakeHandback{}
+	m := handbackManager(f)
+	s := &Session{ID: "bash-1", Cwd: t.TempDir(), Runtime: config.RuntimeBox, ParentID: "claude-1"}
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 500; i++ {
+			m.relink(s.ID, s, "claude-2")
+			m.relink(s.ID, s, "claude-3")
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 500; i++ {
+			m.handbackBegin(s)()
+			if handbackEligible(f, s) {
+				t.Error("a shell with a parent must never be scanned")
+				return
+			}
+		}
+	}()
+	wg.Wait()
+}

@@ -168,7 +168,7 @@ context and never edits `~/.ssh/config`.
   config.json; `culibox init` instead proposes a smaller size, half the cores
   and a quarter of the RAM, and writes it to config.json). It refuses while any box is running, even
   an idle one; `culibox box stop -force` stops the VM anyway and ends those
-  sessions. `culibox box status` shows the VM, the image and the boxes.
+  sessions. `culibox box status` shows the VM, the image and the boxes. After a Mac restart the VM is stopped and the sessions come back as stopped rows; the first boxed reopen starts the VM, so **Reopen all** takes 20–30 s longer.
 - **VM size.** An existing VM keeps the size it was created with: while
   `box_vm_cpus` and `box_vm_memory_gib` are unset, CuliBox reads them back
   from the VM and nothing reads as changed. The host-derived default (every

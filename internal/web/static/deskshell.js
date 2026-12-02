@@ -262,7 +262,13 @@ function tabSwitchFacts(t, sessions, profiles) {
 function rowSubline(s, opts) {
   const attn = deskDep("attentionClass")(s);
   const conn = attn === "block" ? "" : deskDep("connStateLabel")(deskConnState(s, opts));
-  if (conn) return { text: conn, amber: false };
+  if (conn) {
+    const help = deskConnHelp(s, opts);
+    // A failed reopen shows on the row itself, not only on hover: the summary toast says "see the stopped rows".
+    // (help is only non-empty on a stopped row.)
+    const text = help && s.reopen_error ? conn + " \u00b7 could not reopen" : conn;
+    return help ? { text, amber: false, title: help } : { text, amber: false };
+  }
   if (attn === "background") return { text: BACKGROUND_TURN_WORDS, amber: false };
   if (attn === "done") return { text: deskDep("plainSummary")(s.summary) || "your turn", amber: false };
   if (attn === "block") {
@@ -310,13 +316,29 @@ function bashCommand(ask) {
 // "taken-over" is the page's own fact (the terminal tab here is parked because
 // another tab took the session; the session record cannot say so), so the
 // caller passes it as opts.takenOver; "detached" is the record's activity.
+//
+// A session stopped while CuliBox was off (machine restart or logout) is "stopped", or "reopening" while a
+// Reopen-all run restarts it. They are checked first: a restored record has no live activity, and its "done"
+// or "detached" would otherwise decide. A restored session that ended normally is just exited: "ended".
 function deskConnState(s, opts) {
   if (opts && opts.takenOver) return "taken-over";
   if (!s) return "";
+  if (s.reopening) return "reopening";
+  if (s.stopped) return "stopped";
   if (s.activity === "detached") return "detached";
   // M8.6c: the row says what the pane bar says. "crashed" only when the server says so (host-tier exit).
   if (s.activity === "crashed") return "crashed";
   return s.exited ? "ended" : "";
+}
+
+// DESK_STOPPED_HELP: the hover help of a stopped row's word.
+const DESK_STOPPED_HELP = "Stopped while CuliBox was off (machine restart or logout). Restart continues it.";
+
+// deskConnHelp: the hover text of the row's connection word, "" when it has none. Only a stopped row has one: the
+// help, or why its last reopen failed (reopen_error is the server's sanitised text; callers set it as text).
+function deskConnHelp(s, opts) {
+  if (deskConnState(s, opts) !== "stopped") return "";
+  return s.reopen_error ? "Could not reopen: " + s.reopen_error : DESK_STOPPED_HELP;
 }
 
 // deskDot: the activity dot (class + title) on every desktop surface that draws
@@ -767,6 +789,6 @@ function paneTabsClass(defs) {
 }
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { deskContainmentChip, deskWsLabels, deskWsGroups, deskWsHeaderSig, wsCollapsedRead, wsCollapsedWrite, wsCollapsedToggle, DESK_WS_COLLAPSED_KEY, DESK_WS_COLLAPSED_CAP, deskGroups, deskOrder, jumpOrder, nextNeedsYou, deskConnState, deskDot, deskLogoState, deskLogoLabel, DESK_VIEWED_ARIA, DESK_VIEWED_TITLE, headerDot, sessionElevated, elevatedCount, costTodayRange, rowChip, deskRowKind, tabSwitchFacts, DESK_CLONE_TITLE, rowSubline, bashCommand,
+  module.exports = { deskContainmentChip, deskWsLabels, deskWsGroups, deskWsHeaderSig, wsCollapsedRead, wsCollapsedWrite, wsCollapsedToggle, DESK_WS_COLLAPSED_KEY, DESK_WS_COLLAPSED_CAP, deskGroups, deskOrder, jumpOrder, nextNeedsYou, deskConnState, deskConnHelp, DESK_STOPPED_HELP, deskDot, deskLogoState, deskLogoLabel, DESK_VIEWED_ARIA, DESK_VIEWED_TITLE, headerDot, sessionElevated, elevatedCount, costTodayRange, rowChip, deskRowKind, tabSwitchFacts, DESK_CLONE_TITLE, rowSubline, bashCommand,
     paneHeaderModel, fmtSessionCost, headerSyncKey, drawerFor, needStripModel, stripLabel, stripKey, stripHoldKey, emptyStateModel, emptyFirstStartLine, emptyFirstTokenLine, emptyFirstDocker, welcomeToken, pushRecentProfile, readRecent, writeRecent, deskStorage, bootFlags, paneTitle, paneTabs, paneFilesToggle, paneTabsClass, modelLabel, metaUnitsOff };
 }
