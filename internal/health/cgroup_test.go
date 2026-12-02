@@ -78,6 +78,19 @@ func TestParseCgroup(t *testing.T) {
 		t.Errorf("missing memory.pressure: reason %q, want %q", st.PSIUnavailable, unavailNoPSI)
 	}
 
+	// memory.stat is optional: inactive_file read when present and well formed,
+	// 0 otherwise (near then uses memory.current, as before).
+	st, why = parseCgroup(with(cappedFiles(), "memory.stat", "anon 1000\nfile 9000\ninactive_file 4096\nactive_file 10\n"))
+	if why != "" || st.InactiveFile != 4096 {
+		t.Errorf("memory.stat: inactive_file %d %q, want 4096", st.InactiveFile, why)
+	}
+	for name, v := range map[string]string{"garbage": "inactive_file lots\n", "no key": "anon 1\n", "too big": "inactive_file 9999999999999\n"} {
+		st, why = parseCgroup(with(cappedFiles(), "memory.stat", v))
+		if why != "" || st.InactiveFile != 0 {
+			t.Errorf("memory.stat %s: inactive_file %d %q, want 0 and no reason", name, st.InactiveFile, why)
+		}
+	}
+
 	st, why = parseCgroup(with(cappedFiles(), "cpu.max", "150000 100000\n"))
 	if why != "" || st.CPUCap == nil || *st.CPUCap != 1.5 {
 		t.Errorf("1.5 CPUs: %v %q", st.CPUCap, why)
@@ -138,6 +151,12 @@ func TestAtCap(t *testing.T) {
 		{"96 % and PSI 1, max unchanged", capStat(96, f64(1), 12), ptrStat(capStat(96, f64(1), 12)), false, true},
 		{"94 % and PSI 1, max rose", capStat(94, f64(1), 13), ptrStat(capStat(94, f64(1), 12)), false, true},
 		{"96 % and PSI 1, max rose, first sample", capStat(96, f64(1), 13), nil, false, true},
+		// Page cache is reclaimable: a box whose usage is mostly inactive file
+		// cache churns memory.events max while healthy, so near uses the
+		// working set (memory.current - inactive_file), as docker stats does.
+		{"99 % of it inactive cache, PSI 1, max rose", withInactive(capStat(99, f64(1), 13), 60), ptrStat(capStat(99, f64(1), 12)), false, true},
+		{"99 %, 3 % inactive cache, PSI 1, max rose", withInactive(capStat(99, f64(1), 13), 3), ptrStat(capStat(99, f64(1), 12)), true, true},
+		{"99 % of it inactive cache, PSI 50", withInactive(capStat(99, f64(50), 0), 60), nil, false, true},
 		{"no PSI, 96 %, max 12 -> 13", capStat(96, nil, 13), &prev12, true, false},
 		{"no PSI, 96 %, max unchanged", capStat(96, nil, 12), &prev12, false, false},
 		{"no PSI, 96 %, first sample", capStat(96, nil, 13), nil, false, false},
@@ -296,3 +315,9 @@ func TestBoxJSON(t *testing.T) {
 }
 
 func ptrStat(s cgroupStat) *cgroupStat { return &s }
+
+// withInactive sets inactive_file to pct % of the 5 GiB cap capStat uses.
+func withInactive(s cgroupStat, pct float64) cgroupStat {
+	s.InactiveFile = pctOf(5*gib, pct)
+	return s
+}

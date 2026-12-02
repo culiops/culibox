@@ -20,8 +20,11 @@ type cgroupStat struct {
 	MemCurrent int64
 	MemMax     *int64 // nil: memory.max is "max" (no cap)
 	EventsMax  int64  // memory.events max: times the box hit its cap
-	OOMKill    int64  // memory.events oom_kill
-	PSIFull60  *float64
+	// InactiveFile is memory.stat inactive_file: page cache the kernel frees
+	// first. 0 when memory.stat is missing or unusable.
+	InactiveFile int64
+	OOMKill      int64 // memory.events oom_kill
+	PSIFull60    *float64
 	// PSIUnavailable is why PSIFull60 is nil.
 	PSIUnavailable string
 	UsageUsec      int64    // cpu.stat usage_usec
@@ -44,7 +47,7 @@ const (
 	unavailPSINotMeasured = "pressure not measured"
 )
 
-// At-cap thresholds (spec 7.4): memory.current at least 95 % of memory.max,
+// At-cap thresholds (spec 7.4): the working set at least 95 % of memory.max,
 // and PSI full avg60 above 10 % or memory.events max rising (see atCap).
 const (
 	atCapMemShare = 0.95
@@ -80,7 +83,7 @@ type Box struct {
 	Unavailable string `json:"unavailable,omitempty"` // no numbers above
 }
 
-// parseCgroup reads the six cgroup files. memory.current, memory.max,
+// parseCgroup reads the cgroup files. memory.current, memory.max,
 // memory.events and cpu.stat are required (the first three come with the
 // memory controller together); a missing or malformed one makes the box
 // unavailable rather than a 0. A missing cpu.max means no cpu controller, so
@@ -118,6 +121,16 @@ func parseCgroup(f cgroupFiles) (cgroupStat, string) {
 		return cgroupStat{}, unavailCgroupMem
 	}
 	st.EventsMax, st.OOMKill = evMax, oom
+
+	// memory.stat is optional (the at-cap working set); a missing, malformed
+	// or impossible value leaves InactiveFile 0, so near uses memory.current.
+	if ms, present := f["memory.stat"]; present {
+		if kv, ok := parseKeyed(ms); ok {
+			if v, has := kv["inactive_file"]; has && v <= st.MemCurrent {
+				st.InactiveFile = v
+			}
+		}
+	}
 
 	cs, present := f["cpu.stat"]
 	if !present {
@@ -213,8 +226,9 @@ func parsePSIFull60(s string) (float64, bool) {
 	return 0, false
 }
 
-// atCap is the memory-cap rule of spec 7.4: memory.current at least 95 % of
-// memory.max, and either PSI full avg60 above 10 or memory.events max rose
+// atCap is the memory-cap rule of spec 7.4: the working set (memory.current
+// less inactive_file, the page cache the kernel frees first, as docker stats
+// counts it) at least 95 % of memory.max, and either PSI full avg60 above 10 or memory.events max rose
 // since prev (the previous reading of the same box; nil on the first). The
 // rise counts with PSI too: measured on Linux (2026-12-01), a box held at
 // 99.9 % of its cap kept hitting it and had processes OOM-killed while PSI
@@ -225,7 +239,7 @@ func atCap(cur cgroupStat, prev *cgroupStat) (at bool, pressureMeasured bool) {
 	if cur.MemMax == nil {
 		return false, pressureMeasured
 	}
-	near := float64(cur.MemCurrent) >= atCapMemShare*float64(*cur.MemMax)
+	near := float64(cur.MemCurrent-cur.InactiveFile) >= atCapMemShare*float64(*cur.MemMax)
 	rose := prev != nil && cur.EventsMax > prev.EventsMax
 	if pressureMeasured {
 		return near && (*cur.PSIFull60 > atCapPSIFull || rose), true
