@@ -3,6 +3,8 @@ package box
 import (
 	"encoding/json"
 	"fmt"
+	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -67,4 +69,76 @@ func decodeFileIDs(s string) ([]bornID, error) {
 		out = append(out, bornID{Box: string(w.Box), Host: string(w.Host), ID: FileID{Dev: d, Ino: i}})
 	}
 	return out, nil
+}
+
+// fileIDsComplete reports whether ids, a running box's LabelFileIDs record, can
+// be compared with the spawn's mounts ms: no in-box path is recorded twice, and
+// every mount of ms the box recorded when it was created has its entry. That is
+// each identity-checked mount but the workspace that carries an identity, which
+// with a box VM (vm) every such mount does by then (fillMountIDs). A record that
+// fails this is treated as one that cannot be read: fail closed, since a mount
+// with no entry would be compared with nothing. A mount the box does not have at
+// all never gets here: reuseMounts refuses or recreates the box first.
+func fileIDsComplete(ms []Mount, ids []bornID, vm bool) bool {
+	seen := map[string]bool{}
+	for _, b := range ids {
+		k := filepath.Clean(b.Box)
+		if seen[k] {
+			return false
+		}
+		seen[k] = true
+	}
+	for _, mt := range ms {
+		if mt.CheckID && mt.kind != mountWorkspace && (mt.ID != nil || vm) && !seen[filepath.Clean(mt.Box)] {
+			return false
+		}
+	}
+	return true
+}
+
+// withBorn returns ms with born set on each mount whose in-box path ids records:
+// the identity that mount's bind was made on, which checkMountIDs compares with
+// what the box shows. A copy: the caller's slice is never written to.
+func withBorn(ms []Mount, ids []bornID) []Mount {
+	if len(ids) == 0 {
+		return ms
+	}
+	out := slices.Clone(ms)
+	for i := range out {
+		for _, b := range ids {
+			if filepath.Clean(b.Box) == filepath.Clean(out[i].Box) {
+				id := b.ID
+				out[i].born = &id
+				break
+			}
+		}
+	}
+	return out
+}
+
+// bornOnly is one mount for each entry of ids that no mount of ms is at: a bind
+// the box was made with that this spawn does not ask for. A guard deleted on the
+// host is one (no guard is derived for a missing file), and its bind is gone
+// from the box too. Each carries only born, so checkMountIDs compares it in the
+// box with the identity it was made on and nothing else. One nested in the
+// workspace ws is named as a guard when refused.
+func bornOnly(ms []Mount, ids []bornID, ws string) []Mount {
+	var out []Mount
+	for _, b := range ids {
+		if slices.ContainsFunc(ms, func(mt Mount) bool { return filepath.Clean(mt.Box) == filepath.Clean(b.Box) }) {
+			continue
+		}
+		id := b.ID
+		kind := mountExtra
+		if nestedIn(b.Box, ws) {
+			kind = mountGuard
+		}
+		out = append(out, Mount{Host: b.Host, Box: b.Box, born: &id, kind: kind})
+	}
+	return out
+}
+
+// nestedIn reports whether p is strictly inside dir, path-wise.
+func nestedIn(p, dir string) bool {
+	return pathWithin(p, dir, false) && filepath.Clean(p) != filepath.Clean(dir)
 }

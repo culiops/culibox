@@ -110,6 +110,16 @@ func (f *fakeClient) Stdout(_ context.Context, args []string) (string, error) {
 // would: each p shows what Run mounted there (mountIDs), else the identity the
 // path has now (a box a test seeded, or one an older build made). Any failure is
 // an error, as a failing docker exec is.
+//
+// It models the kernel (#400; Linux 3.18 "vfs: Lazily remove mounts on unlinked
+// files and directories", measured on a real host): a bind whose destination is
+// strictly inside the box's workspace bind is detached once its host path is
+// replaced, renamed aside or deleted, and the box then sees the host's current
+// path through the writable workspace. So such a destination whose source no
+// longer has the identity Run recorded shows the source's identity now, and one
+// whose source is gone fails as stat does on a missing path. A file and a folder
+// behave alike. A destination outside the workspace keeps what Run recorded: its
+// mountpoint is the box's own, which the host cannot unlink.
 func (f *fakeClient) inBoxStat(args []string) (string, error) {
 	if len(args) < 7 || args[0] != "exec" || args[2] != "/usr/bin/stat" || args[3] != "-c" || args[4] != "%d:%i" || args[5] != "--" {
 		return "", errors.New("fake: unexpected in-box stat " + strings.Join(args, " "))
@@ -119,7 +129,17 @@ func (f *fakeClient) inBoxStat(args []string) (string, error) {
 	for _, p := range args[6:] {
 		f.mu.Lock()
 		id, ok := f.mountIDs[name][p]
+		src, ws := f.sources[name][p], f.labels[name][LabelWorkspace]
 		f.mu.Unlock()
+		if ok && ws != "" && strings.HasPrefix(p, strings.TrimSuffix(ws, "/")+"/") {
+			// Nested in the workspace: the bind holds only while its source is
+			// the file Run mounted.
+			cur, err := hostID(src)
+			if err != nil {
+				return "", fmt.Errorf("docker exec: exit status 1: stat: cannot statx '%s': %v", p, err)
+			}
+			id = cur
+		}
 		if !ok {
 			var err error
 			if id, err = hostID(p); err != nil {

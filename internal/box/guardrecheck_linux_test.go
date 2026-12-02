@@ -112,7 +112,8 @@ func TestAnUncheckedOldBoxHasItsGuardsComparedOnce(t *testing.T) {
 }
 
 // An old box whose guards match is reused, compared once: a later save by rename
-// does not refuse the next session (the same tolerance a new box has).
+// does not refuse the next session. An older build's box carries neither label,
+// so there is no creation record to compare the guards with (#400).
 func TestAnUncheckedOldBoxIsNotRecheckedAfterItsGuardsMatched(t *testing.T) {
 	m, f, ws := guardFlipWorkspace(t)
 	writeFile(t, filepath.Join(ws, "CLAUDE.md"), "# rules\n")
@@ -121,6 +122,7 @@ func TestAnUncheckedOldBoxIsNotRecheckedAfterItsGuardsMatched(t *testing.T) {
 		t.Fatal(err)
 	}
 	delete(f.labels[name], LabelIdentity)
+	delete(f.labels[name], LabelFileIDs)
 	if _, _, _, err := m.Wrap(context.Background(), ws, "s2", BoxKey{}, []string{"claude"}, nil, nil); err != nil {
 		t.Fatalf("an old box whose guards match: %v", err)
 	}
@@ -137,8 +139,9 @@ func TestAnUncheckedOldBoxIsNotRecheckedAfterItsGuardsMatched(t *testing.T) {
 	}
 }
 
-// A box this build created carries the label, so its guards are never compared
-// on reuse (see TestGuardsAreNotRecheckedOnReuse).
+// A box this build created carries the label, so its guards are compared on
+// reuse only with the identity it recorded when it was created (see
+// TestGuardsAreComparedWithTheirCreationIdentityOnReuse).
 func TestANewBoxCarriesTheIdentityLabel(t *testing.T) {
 	m, f, ws := guardFlipWorkspace(t)
 	_, _, name, err := m.Wrap(context.Background(), ws, "s1", BoxKey{}, []string{"claude"}, nil, nil)

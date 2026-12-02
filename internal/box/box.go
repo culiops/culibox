@@ -1615,10 +1615,26 @@ func (m *Manager) ensure(ctx context.Context, name string, ws workspace, extraRO
 		}
 	}
 	created := false
-	// A box this build checked when it started has its guards compared only then.
-	// One without the label was never checked: its guards are compared once, by
-	// this process (see skipGuard).
+	// A box this build checked when it started has its guards compared with the
+	// host only then. One without the label was never checked: its guards are
+	// compared once, by this process (see skipGuard).
 	guards := st == StateRunning && !labels.Identity && !m.isGuardsChecked(name)
+	// A reused box that recorded what its checked binds were made on
+	// (LabelFileIDs, #400) has each compared with that record in the check below:
+	// a bind the kernel dropped shows the host's current file, which the host's
+	// own identity would pass. The binds this spawn does not ask for (recorded)
+	// are compared too. A record that cannot be read, names a path twice or lacks
+	// a checked mount refuses the box like a mismatch: kept while it has sessions,
+	// recreated when idle. A box without the record (an older build's) keeps the
+	// rules above.
+	var recorded []Mount
+	if st == StateRunning && (labels.FileIDsBad || labels.FileIDs != nil) {
+		if labels.FileIDsBad || !fileIDsComplete(extraRO, labels.FileIDs, m.opts.VMIDs != nil) {
+			return m.refuseMountChanged(ctx, name, false, wsChanged(ws.Path, "its recorded identities cannot be read"))
+		}
+		extraRO = withBorn(extraRO, labels.FileIDs)
+		recorded = bornOnly(extraRO, labels.FileIDs, ws.Path)
+	}
 	if st == StateMissing {
 		// First, before anything is made for the box: which runtime it gets. A
 		// boot with Docker down left it unknown; it is read now (#334), and while
@@ -1762,7 +1778,7 @@ func (m *Manager) ensure(ctx context.Context, name string, ws workspace, extraRO
 		m.rearmIfIdle(name)
 		return err
 	}
-	if err := m.checkMountIDs(ctx, name, withWorkspace(wsm, extraRO), created, guards); err != nil {
+	if err := m.checkMountIDs(ctx, name, append(withWorkspace(wsm, extraRO), recorded...), created, guards); err != nil {
 		return m.refuseMountChanged(ctx, name, created, err)
 	}
 	if guards && !created {
