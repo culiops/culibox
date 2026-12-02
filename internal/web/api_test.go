@@ -66,9 +66,15 @@ type mockSvc struct {
 	bringHomeOver    []string
 	bringHomeErr     error
 	boxOut           map[string]string // session id -> box output dir (boxed sessions only)
+	markSeenCalls    int
+	reopenN          int
+	reopenErr        error
+	reopenCalls      int
+	reopenState      session.ReopenStatus
 }
 
 func (m *mockSvc) List() []session.Info { return m.list }
+func (m *mockSvc) MarkSeen()            { m.markSeenCalls++ }
 func (m *mockSvc) Spawn(s launcher.SpawnSpec) (session.Info, error) {
 	m.spawnedCwd = s.Cwd
 	m.spawnedOptions = s.Options
@@ -218,6 +224,11 @@ func (m *mockSvc) Restart(id string) (session.Info, error) {
 	m.restartID = id
 	return m.restartInfo, m.restartErr
 }
+func (m *mockSvc) ReopenStopped() (int, error) {
+	m.reopenCalls++
+	return m.reopenN, m.reopenErr
+}
+func (m *mockSvc) ReopenState() session.ReopenStatus { return m.reopenState }
 func (m *mockSvc) BringHome(id string, overwrite []string) error {
 	m.bringHomeID, m.bringHomeOver = id, overwrite
 	return m.bringHomeErr
@@ -1218,6 +1229,23 @@ func TestRestartEndpoint(t *testing.T) {
 	}
 }
 
+// A shell whose parent is stopped is refused with a coded 409, so the page can
+// tell it from "not exited" and point at the parent.
+func TestRestartParentStoppedIsCoded(t *testing.T) {
+	rec := httptest.NewRecorder()
+	(&API{Sessions: &mockSvc{restartErr: session.ErrParentStopped}}).handleSession(rec, postReq("/api/sessions/bash-1/restart", ""))
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("code %d want 409", rec.Code)
+	}
+	var body map[string]string
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if body["code"] != "parent_stopped" || body["error"] != session.ErrParentStopped.Error() {
+		t.Fatalf("body %v, want code parent_stopped and the refusal text", body)
+	}
+}
+
 // POST /bring-home starts a "now" return and answers 202 at once; the
 // refusals map to 404 (no session) and 409 (not a clone, or already returning).
 func TestBringHomeEndpoint(t *testing.T) {
@@ -1683,5 +1711,25 @@ func TestWriteSpawnErrDeskUsesTheErrorText(t *testing.T) {
 	}
 	if rec.Code != http.StatusConflict || got["code"] != "desk_not_ready" || got["error"] != err.Error() {
 		t.Fatalf("%d %v, want 409 desk_not_ready with %q", rec.Code, got, err)
+	}
+}
+
+// TestSessionsListMarksSeenForBrowserOnly: only a signed-in browser (cookie)
+// loading the list starts the retention clock of restored ended rows; a
+// script holding a bearer token does not.
+func TestSessionsListMarksSeenForBrowserOnly(t *testing.T) {
+	for _, c := range []struct {
+		kind credKind
+		want int
+	}{{credCookie, 1}, {credBearer, 0}, {credNone, 0}} {
+		svc := &mockSvc{list: []session.Info{{ID: "bash-1"}}}
+		a := &API{Sessions: svc}
+		r := httptest.NewRequest("GET", "/api/sessions", nil)
+		r = r.WithContext(context.WithValue(r.Context(), credKindKey, c.kind))
+		rec := httptest.NewRecorder()
+		a.handleSessions(rec, r)
+		if rec.Code != 200 || svc.markSeenCalls != c.want {
+			t.Fatalf("cred %v: code %d, MarkSeen called %d times, want %d", c.kind, rec.Code, svc.markSeenCalls, c.want)
+		}
 	}
 }

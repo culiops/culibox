@@ -574,7 +574,7 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 		log.Printf("swept %d orphaned abduco attach client(s) from a previous daemon", n)
 	}
 
-	mgr := session.NewManager(lnch, adapter, 128*1024, 5*time.Minute)
+	mgr := session.NewManager(lnch, adapter, 128*1024, 15*time.Minute)
 	mgr.SetPaths(home, dataDir)               // where transcripts live: host ~/.claude, boxed <dataDir>/boxstate/<box>
 	mgr.SetRepliesEnabled(cfg.RepliesEnabled) // before Reconcile: restore reads it
 	if err := mgr.SetSidecarPath(filepath.Join(dataDir, "sessions.json")); err != nil {
@@ -864,9 +864,10 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 		}()
 		// Reconcile covers a daemon restart only. The sweep covers what happens
 		// after it: a docker or VM restart leaves stopped boxes, and a missed
-		// release leaves a counter that keeps a box alive. Every 10 minutes is
-		// longer than the 5-minute session retention, so an exited session's
-		// late release cannot be seen twice as drift.
+		// release leaves a counter that keeps a box alive. A session's box is
+		// released when it exits (watchRetention's Done branch), not at the end
+		// of retention, and LiveBoxCounts skips exited sessions, so an exited
+		// session's release is never seen twice as drift.
 		go func() {
 			t := time.NewTicker(10 * time.Minute)
 			defer t.Stop()
@@ -1259,8 +1260,9 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 	// Release attach clients on the way out (stop is registered before
 	// Reconcile, above); the signal waits in the buffer until this runs.
 	go awaitShutdown(stop, shutdownSteps{
-		DrainEgress: drainEgress,
-		DetachAll:   mgr.DetachAll,
+		BeginShutdown: mgr.BeginShutdown,
+		DrainEgress:   drainEgress,
+		DetachAll:     mgr.DetachAll,
 		StopAnalytics: func() {
 			analyticsCancel()
 			if analyticsSvc != nil {

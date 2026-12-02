@@ -69,6 +69,8 @@
       <div id="sys-banner-slot" hidden></div>
       <!-- Low-disk banner (#256, diskbanner.js): empty and hidden until a disk is low. -->
       <div id="disk-banner-slot" hidden></div>
+      <!-- Stopped-sessions banner (reboot session restore, stoppedbanner.js): empty and hidden until a restart left sessions stopped. Desktop and phone. -->
+      <div id="stopped-banner-slot" hidden></div>
       <div id="store-banner-slot" hidden></div>
       <div id="vmapply-banner-slot" hidden></div>
       <div id="sessions-pane">
@@ -1109,6 +1111,7 @@
   <script src="/healthmodel.js"></script>
   <script src="/healthtab.js"></script>
   <script src="/diskbanner.js"></script>
+  <script src="/stoppedbanner.js"></script>
   <script src="/resline.js"></script>
   <script src="/procpanel.js"></script>
   <script src="/app.js"></script>

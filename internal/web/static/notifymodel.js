@@ -70,6 +70,9 @@ function nmSSOSources(s) {
 // causeKeys: the notification keys a session contributes, which are also the tags: ab:<sid>:block,
 // ab:sso:<source> (one per sign-in source), ab:store (one per instance), ab:<sid>:done.
 function causeKeys(s) {
+  // A session stopped while CuliBox was off is not a cause: no finished turn, no ask, no chime. Its record still
+  // says activity "done", and nothing else about it is live.
+  if (s && s.stopped) return [];
   const cls = notifyClassOf(s);
   if (cls === "done") return ["ab:" + s.id + ":done"];
   if (cls !== "block") return [];
@@ -203,7 +206,8 @@ function notifyStep(prev, sessions, ctx) {
     const e = nmIsEnded(s);
     next.live.set(s.id, { ended: e, crashed: s.activity === "crashed", name: s.name || s.id });
     const was = prev && prev.live.get(s.id);
-    if (was && !was.ended && e && !nmInSet(c.endedByMe, s.id)) ended.push({ id: s.id, name: s.name || s.id, crashed: s.activity === "crashed" });
+    // A stopped session (its agent died while CuliBox was off) is not an ending: it is waiting to be reopened.
+    if (was && !was.ended && e && !s.stopped && !nmInSet(c.endedByMe, s.id)) ended.push({ id: s.id, name: s.name || s.id, crashed: s.activity === "crashed" });
   }
   if (prev) {
     for (const [id, was] of prev.live) {
@@ -368,16 +372,19 @@ function sysBannerModel(sys, now, fmt) {
   return null;
 }
 
-// paneBarModel(kind, activity, status) -> { key, text, base, dot, countdown, buttons[] } | null: the desktop
+// paneBarModel(kind, activity, status, noRestart) -> { key, text, base, dot, countdown, buttons[] } | null: the desktop
 // pane bar (.pane-bar, M8.6/6b/6c, DD A8), pure. kind is the terminal tab's trouble: "offline", "detached",
 // "taken-over", "signedout" (the one sys.signedOut flag) or "ended". For "ended", status is the session's
-// state ("exited" = restartable, anything else = gone from the list) and activity "crashed" reads Crashed.
+// state ("exited" = restartable, anything else = gone from the list) and activity "crashed" reads Crashed;
+// noRestart (ended only) hides Restart for an exited session whose Restart the server refuses.
 // text holds "{n}" where the live seconds go when countdown is set; base is the same line without the
 // countdown (a pane with no retry armed). dot is "detached" | "crashed" | "" (a taken-over or ended pane
 // has none). Buttons carry tone "secondary" | "primary" | "ghost". Ended bars are neutral: Restart primary,
-// Close ghost, no exit code and no duration (the API has neither). A removed session gets Close alone.
+// Close ghost, no exit code and no duration (the API has neither). A removed session gets Close alone, and so
+// does an ended one whose Restart the server refuses (noRestart: a stopped shell under a stopped parent), which
+// still reads Session ended.
 // "detached" reads connStateLabel, the row sub-line's wording, so the two cannot drift.
-function paneBarModel(kind, activity, status) {
+function paneBarModel(kind, activity, status, noRestart) {
   const retry = { id: "retry", label: "Retry now", tone: "secondary" };
   switch (kind) {
     case "offline":
@@ -401,7 +408,7 @@ function paneBarModel(kind, activity, status) {
       const crashed = activity === "crashed";
       const text = crashed ? "Crashed" : "Session ended";
       return { key: crashed ? "crashed" : "ended", text, base: text, dot: crashed ? "crashed" : "", countdown: false,
-        buttons: [{ id: "restart", label: "Restart", tone: "primary" }, close] };
+        buttons: noRestart ? [close] : [{ id: "restart", label: "Restart", tone: "primary" }, close] };
     }
     default:
       return null;

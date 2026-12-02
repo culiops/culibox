@@ -53,15 +53,14 @@ func TestReconcileRestoresParentID(t *testing.T) {
 	}
 }
 
-// A parent that did not survive the restart frees its id: the counter is
-// reseeded from live ids only, so the next session of that agent may reuse it.
-// The surviving shell must not keep a link a stranger could inherit.
-func TestReconcileDropsParentIDOfDeadParent(t *testing.T) {
+// A parent with no record at all (an id nothing can resolve) must not stay as a
+// link a stranger could inherit; a parent that has a record, even a stopped one,
+// keeps its children (TestReconcileKeepsAliveChildOfStoppedParent).
+func TestReconcileDropsParentIDOfParentWithNoRecord(t *testing.T) {
 	fb := newFakeBackend()
 	fb.seedLive("bash-1")
 	path := writeSidecar(t, t.TempDir(), map[string]sessionMeta{
-		"claude-1": {Agent: "claude", Cwd: "/w", Created: time.Now().Add(-time.Minute)},
-		"bash-1":   {Agent: "bash", Cwd: "/w", Created: time.Now(), ParentID: "claude-1"},
+		"bash-1": {Agent: "bash", Cwd: "/w", Created: time.Now(), ParentID: "claude-1"},
 	})
 	m := newReconcileManager(t, fb, path)
 	if err := m.Reconcile(); err != nil {
@@ -73,26 +72,69 @@ func TestReconcileDropsParentIDOfDeadParent(t *testing.T) {
 		t.Fatal("not reattached")
 	}
 	if got := s.Info().ParentID; got != "" {
-		t.Fatalf("ParentID of a dead parent = %q, want \"\"", got)
+		t.Fatalf("ParentID of a parent with no record = %q, want \"\"", got)
 	}
 	if md := sidecarEntry(t, path, "bash-1"); md.ParentID != "" {
 		t.Fatalf("sidecar ParentID = %q, want \"\"", md.ParentID)
 	}
 }
 
+// A shell restarted by itself keeps its parent while that parent is a live
+// session, and opens unlinked once it is gone (handbackEligible skips any
+// session with a parent, so a link to a dead one would silence the exit scan).
 func TestRestartKeepsParentID(t *testing.T) {
-	l := &ctlLauncher{argv: []string{"sh", "-c", "exit 0"}, bin: "/usr/bin/bash"}
+	l := &ctlLauncher{argv: []string{"sleep", "30"}, bin: "/usr/bin/bash"}
 	m, _ := newCtlManager(t, l)
-	old := exitedSession(t, m, launcher.SpawnSpec{Agent: "bash", Cwd: t.TempDir(), ParentID: "p1"})
+	parent, err := m.Spawn(launcher.SpawnSpec{Agent: "bash", Cwd: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = m.Kill(parent.ID) })
+	l.mu.Lock()
+	l.argv = []string{"sh", "-c", "exit 0"}
+	l.mu.Unlock()
+	old := exitedSession(t, m, launcher.SpawnSpec{Agent: "bash", Cwd: t.TempDir(), ParentID: parent.ID})
 	ns, err := m.Restart(old.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = m.Kill(ns.ID) })
-	if got := l.last().ParentID; got != "p1" {
-		t.Fatalf("restart spec ParentID = %q, want p1", got)
+	if got := l.last().ParentID; got != parent.ID {
+		t.Fatalf("restart spec ParentID = %q, want %s (a live parent)", got, parent.ID)
 	}
-	if got := ns.Info().ParentID; got != "p1" {
-		t.Fatalf("restarted session ParentID = %q, want p1", got)
+	if got := ns.Info().ParentID; got != parent.ID {
+		t.Fatalf("restarted session ParentID = %q, want %s", got, parent.ID)
+	}
+}
+
+func TestRestartOfAShellWhoseParentIsGoneOpensUnlinked(t *testing.T) {
+	l := &ctlLauncher{argv: []string{"sh", "-c", "exit 0"}, bin: "/usr/bin/bash"}
+	m, _ := newCtlManager(t, l)
+	old := exitedSession(t, m, launcher.SpawnSpec{Agent: "bash", Cwd: t.TempDir(), ParentID: "p1"}) // no session p1
+	ns, err := m.Restart(old.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = m.Kill(ns.ID) })
+	if got := l.last().ParentID; got != "" {
+		t.Fatalf("restart spec ParentID = %q, want none (the parent is gone)", got)
+	}
+	if got := ns.Info().ParentID; got != "" {
+		t.Fatalf("restarted session ParentID = %q, want unlinked", got)
+	}
+}
+
+func TestRestartOfAShellWhoseParentExitedOpensUnlinked(t *testing.T) {
+	l := &ctlLauncher{argv: []string{"sh", "-c", "exit 0"}, bin: "/usr/bin/bash"}
+	m, _ := newCtlManager(t, l)
+	parent := exitedSession(t, m, launcher.SpawnSpec{Agent: "bash", Cwd: t.TempDir()})
+	old := exitedSession(t, m, launcher.SpawnSpec{Agent: "bash", Cwd: t.TempDir(), ParentID: parent.ID})
+	ns, err := m.Restart(old.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = m.Kill(ns.ID) })
+	if got := ns.Info().ParentID; got != "" {
+		t.Fatalf("restarted session ParentID = %q, want unlinked (its parent exited)", got)
 	}
 }

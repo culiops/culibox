@@ -3,7 +3,7 @@
 globalThis.repliesEnabled = true;
 const test = require("node:test");
 const assert = require("node:assert");
-const { attachedElsewhere, rowClasses, sessionMeta, menuItems, menuGroups, menuIcon, jumpTarget, canInterrupt, paletteActionItems, actionFailText, restartNotice, roleName, awsBadge, badgeParts, awsSig, awsRailRows, elevActions, awsConnRailRows, awsBadgeParts, connWindowLine, liveWindowConn, baseScope, baseReasonText, BASE_REASON, ROLE_WRITE_SUFFIX } =
+const { phoneStatusWord, attachedElsewhere, rowClasses, sessionMeta, menuItems, menuGroups, menuIcon, jumpTarget, canInterrupt, paletteActionItems, actionFailText, restartNotice, roleName, awsBadge, badgeParts, awsSig, awsRailRows, elevActions, awsConnRailRows, awsBadgeParts, connWindowLine, liveWindowConn, baseScope, baseReasonText, BASE_REASON, ROLE_WRITE_SUFFIX } =
   require("../static/sessionrow.js");
 
 const sess = (over) => Object.assign({ id: "claude-1", attached: false, exited: false }, over);
@@ -798,4 +798,28 @@ test("full access: only the server's boolean true counts; sso_direct without it 
 test("full access: awsSig changes when full_access flips", () => {
   const cs = (c) => ({ aws_connections: [{ name: "n", ...SSOA, ...c }] });
   assert.notStrictEqual(awsSig(cs({}), NOW), awsSig(cs({ full_access: true }), NOW));
+});
+
+test("menuItems: a stopped row offers Restart (as an ended row does) and End; a blocked nested shell has no Restart", () => {
+  const stopped = { claude: true, exited: true, status: "exited", stopped: true, resumable: true };
+  const items = menuItems(stopped);
+  assert.strictEqual(items.find((i) => i.id === "restart").label, "Restart (resume conversation)");
+  assert.ok(items.some((i) => i.id === "end"));
+  assert.strictEqual(menuItems({ ...stopped, resumable: false }).find((i) => i.id === "restart").label, "Restart");
+  const blocked = menuItems({ ...stopped, restart_blocked: "parent stopped" });
+  assert.ok(!blocked.some((i) => i.id === "restart"));
+  assert.ok(blocked.some((i) => i.id === "end"));
+  assert.ok(!paletteActionItems({ ...stopped, restart_blocked: "x" }).some((i) => i.id === "restart"));
+  // An empty restart_blocked is not a block.
+  assert.ok(menuItems({ ...stopped, restart_blocked: "" }).some((i) => i.id === "restart"));
+});
+
+test("phoneStatusWord: a stopped phone row says stopped, reopening while reopened, with why a reopen failed; an ended one keeps exited", () => {
+  const stopped = { exited: true, status: "exited", stopped: true, activity: "done" };
+  assert.strictEqual(phoneStatusWord(stopped, "exited"), "stopped");
+  assert.strictEqual(phoneStatusWord({ ...stopped, reopening: true }, "exited"), "reopening\u2026");
+  assert.strictEqual(phoneStatusWord({ ...stopped, reopen_error: "folder is gone" }, "exited"), "stopped \u00b7 Could not reopen: folder is gone");
+  assert.strictEqual(phoneStatusWord({ exited: true, status: "exited", activity: "done" }, "exited"), "exited");
+  assert.strictEqual(phoneStatusWord({ activity: "working" }, "working"), "working");
+  assert.strictEqual(phoneStatusWord(null, ""), "");
 });

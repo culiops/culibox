@@ -18,6 +18,8 @@ type ManagerService struct{ M *session.Manager }
 
 func (a ManagerService) List() []session.Info { return a.M.List() }
 
+func (a ManagerService) MarkSeen() { a.M.MarkSeen() }
+
 func (a ManagerService) Spawn(spec launcher.SpawnSpec) (session.Info, error) {
 	sess, err := a.M.Spawn(spec)
 	if err != nil {
@@ -69,6 +71,10 @@ func (a ManagerService) Restart(id string) (session.Info, error) {
 	}
 	return s.Info(), nil
 }
+
+func (a ManagerService) ReopenStopped() (int, error) { return a.M.ReopenStopped() }
+
+func (a ManagerService) ReopenState() session.ReopenStatus { return a.M.ReopenState() }
 
 func (a ManagerService) BringHome(id string, overwrite []string) error {
 	return a.M.BringHome(id, overwrite)

@@ -1257,3 +1257,39 @@ test("emptyFirstDocker: the server's next step and link when given, today's link
   assert.deepStrictEqual(d.emptyFirstDocker({ metaLoaded: true, boxRuntime: "runc", daemon: "" }), { tool: "Docker", found: " (found)", why: "", next: "", link: null });
   assert.deepStrictEqual(d.emptyFirstDocker({ metaLoaded: false }), { tool: "Docker", found: "", why: "", next: "", link: null });
 });
+
+// Reboot session restore: a session stopped while CuliBox was off reads "stopped" (not ended, not crashed),
+// "reopening" while a Reopen-all run restarts it. The record's activity is "done" and must not decide.
+test("deskConnState: stopped and reopening come before the exited/detached/crashed checks; ended is unchanged", () => {
+  assert.equal(d.deskConnState({ exited: true, stopped: true }), "stopped");
+  assert.equal(d.deskConnState({ exited: true, status: "exited", stopped: true, activity: "done" }), "stopped");
+  assert.equal(d.deskConnState({ exited: true, stopped: true, activity: "crashed" }), "stopped");
+  assert.equal(d.deskConnState({ exited: true, stopped: true, activity: "detached" }), "stopped");
+  assert.equal(d.deskConnState({ exited: true, stopped: true, reopening: true }), "reopening");
+  assert.equal(d.deskConnState({ exited: true }), "ended");
+  assert.equal(d.deskConnState({ exited: true, activity: "crashed" }), "crashed");
+  assert.equal(d.deskConnState({ activity: "detached" }), "detached");
+  assert.equal(d.deskConnState({ exited: true, stopped: true }, { takenOver: true }), "taken-over");
+});
+
+test("rowSubline: a stopped row reads stopped with the help as its hover text; a failed reopen shows why", () => {
+  const help = "Stopped while CuliBox was off (machine restart or logout). Restart continues it.";
+  const s = { exited: true, status: "exited", stopped: true, activity: "done" };
+  assert.deepEqual(d.rowSubline(s), { text: "stopped", amber: false, title: help });
+  assert.equal(d.deskConnHelp(s), help);
+  const e = { ...s, reopen_error: "folder is gone" };
+  assert.equal(d.rowSubline(e).title, "Could not reopen: folder is gone");
+  // The failure is on the row itself, not hover-only; the title keeps the reason.
+  assert.equal(d.rowSubline(e).text, "stopped \u00b7 could not reopen");
+  assert.equal(d.rowSubline(e).amber, false);
+  assert.equal(d.rowSubline(s).text, "stopped");
+  assert.equal(d.rowSubline({ ...e, reopening: true }).text, "reopening\u2026");
+  // Text, never markup: the string goes through untouched for textContent / title.
+  assert.equal(d.deskConnHelp({ ...s, reopen_error: "<b>x</b>" }), "Could not reopen: <b>x</b>");
+  assert.deepEqual(d.rowSubline({ ...s, reopening: true }), { text: "reopening…", amber: false });
+  // An ended row and a live row have no hover help.
+  assert.equal(d.deskConnHelp({ exited: true }), "");
+  assert.equal(d.deskConnHelp({ activity: "working" }), "");
+  assert.equal(d.deskConnHelp(null), "");
+  assert.ok(!("title" in d.rowSubline({ exited: true, activity: "done" })));
+});

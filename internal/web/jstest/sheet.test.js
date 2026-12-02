@@ -73,3 +73,13 @@ test("Bring work home now is offered only for a boxed clone session, before end"
   assert.ok(!sheetActions({ ...clone, runtime: "host" }).some((x) => x.id === "bringhome"));
   assert.ok(!sheetActions(claude).some((x) => x.id === "bringhome"));
 });
+
+test("a stopped row's sheet has Restart and End; a restart_blocked one has End only", () => {
+  const stopped = { id: "c", bin: "claude", cwd: "/home/user/x", exited: true, status: "exited", stopped: true, resumable: true };
+  const a = sheetActions(stopped);
+  assert.strictEqual(a.find((x) => x.id === "restart").label, "Restart (resume conversation)");
+  assert.ok(a.some((x) => x.id === "end"));
+  const b = sheetActions({ ...stopped, restart_blocked: "parent stopped" });
+  assert.ok(!b.some((x) => x.id === "restart"));
+  assert.ok(b.some((x) => x.id === "end"));
+});
