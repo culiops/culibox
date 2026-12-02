@@ -71,14 +71,24 @@ func TestStoppedSessionIsInert(t *testing.T) {
 			t.Fatalf("%s not restored", id)
 		}
 		// The terminal handler: Subscribe, Write, Resize, ForceRedraw.
+		// deliver always sends the ring as two replay frames, even empty
+		// (#401): a stopped session has an empty ring, so it sends only empty
+		// frames and then closes.
 		out, cancel, _ := s.Subscribe()
-		select {
-		case _, open := <-out:
-			if open {
-				t.Fatalf("%s: a stopped session sent terminal output", id)
+		deadline := time.After(2 * time.Second)
+	recv:
+		for {
+			select {
+			case b, open := <-out:
+				if !open {
+					break recv
+				}
+				if len(b) != 0 {
+					t.Fatalf("%s: a stopped session sent terminal output %q", id, b)
+				}
+			case <-deadline:
+				t.Fatalf("%s: Subscribe never closed: a viewer would hang on a stopped row", id)
 			}
-		case <-time.After(2 * time.Second):
-			t.Fatalf("%s: Subscribe never closed: a viewer would hang on a stopped row", id)
 		}
 		cancel()
 		if _, err := s.Write([]byte("x")); err == nil {
