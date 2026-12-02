@@ -38,7 +38,7 @@ function setup(over) {
 }
 function teardown() {
   for (const k of ["document", "window", "mobileActive", "paneBarModel", "sys", "sysNoteSignedOut", "closeTabEverywhere",
-    "restartSession", "setTimeout", "clearTimeout", "setInterval", "clearInterval", "probeServer", "sessionStatus", "sessionRecord"]) {
+    "restartSession", "setTimeout", "clearTimeout", "setInterval", "clearInterval", "probeServer", "sessionRecord"]) {
     if (k === "setTimeout") global.setTimeout = require("node:timers").setTimeout;
     else if (k === "clearTimeout") global.clearTimeout = require("node:timers").clearTimeout;
     else if (k === "setInterval") global.setInterval = require("node:timers").setInterval;
@@ -186,7 +186,7 @@ test("a 401 probe (E9) clears the retry, tells the page once, and shows the sign
   const { tab, calls } = setup();
   try {
     global.probeServer = async () => "unauthorized";
-    global.sessionStatus = async () => { throw new Error("must not be asked"); };
+    global.sessionRecord = async () => { throw new Error("must not be asked"); };
     tab.scheduleRetry();
     assert.ok(tab.retryTimer, "armed");
     await tab.diagnose();

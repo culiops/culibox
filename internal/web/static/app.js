@@ -105,11 +105,6 @@ async function sessionRecord(id) {
   }
 }
 
-// sessionStatus is sessionRecord's status alone.
-async function sessionStatus(id) {
-  return (await sessionRecord(id)).status;
-}
-
 // probeServer classifies why we cannot reach the socket: "ok" (server answered),
 // "unauthorized" (the login/cookie is stale: a reload is the cure), "unreachable"
 // (down, or this page's requests are wedged). A successful probe also re-mints the

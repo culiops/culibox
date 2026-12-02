@@ -372,10 +372,11 @@ function sysBannerModel(sys, now, fmt) {
   return null;
 }
 
-// paneBarModel(kind, activity, status) -> { key, text, base, dot, countdown, buttons[] } | null: the desktop
+// paneBarModel(kind, activity, status, noRestart) -> { key, text, base, dot, countdown, buttons[] } | null: the desktop
 // pane bar (.pane-bar, M8.6/6b/6c, DD A8), pure. kind is the terminal tab's trouble: "offline", "detached",
 // "taken-over", "signedout" (the one sys.signedOut flag) or "ended". For "ended", status is the session's
-// state ("exited" = restartable, anything else = gone from the list) and activity "crashed" reads Crashed.
+// state ("exited" = restartable, anything else = gone from the list) and activity "crashed" reads Crashed;
+// noRestart (ended only) hides Restart for an exited session whose Restart the server refuses.
 // text holds "{n}" where the live seconds go when countdown is set; base is the same line without the
 // countdown (a pane with no retry armed). dot is "detached" | "crashed" | "" (a taken-over or ended pane
 // has none). Buttons carry tone "secondary" | "primary" | "ghost". Ended bars are neutral: Restart primary,
