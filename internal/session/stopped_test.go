@@ -563,6 +563,9 @@ func TestRestartStoppedParentChildFailureKeepsChild(t *testing.T) {
 	if !kid.Stopped || kid.ParentID != ns.ID || kid.RestartBlocked != "" {
 		t.Fatalf("kept shell = %+v, want stopped, under %s, restartable", kid, ns.ID)
 	}
+	if kid.ReopenErr == nil {
+		t.Fatal("the shell that failed to reopen carries no error on its row")
+	}
 	sc, _ := openSidecar(path)
 	if p := sc.all()["bash-1"].ParentID; p != ns.ID {
 		t.Fatalf("sidecar ParentID of the kept shell = %q, want %s", p, ns.ID)

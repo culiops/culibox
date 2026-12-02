@@ -117,7 +117,7 @@ func TestReopenStoppedReopensAllInOrder(t *testing.T) {
 	if err != nil || n != 3 {
 		t.Fatalf("ReopenStopped = %d, %v, want 3, nil", n, err)
 	}
-	if st := waitReopenDone(t, m); st != (ReopenStatus{Running: false, Total: 3, Reopened: 3, Failed: 0}) {
+	if st := waitReopenDone(t, m); st != (ReopenStatus{Running: false, Total: 4, Reopened: 4, Failed: 0}) {
 		t.Fatalf("state = %+v", st)
 	}
 	// The first (oldest) runs alone, so it is the first Build; the shell comes
@@ -132,7 +132,7 @@ func TestReopenStoppedReopensAllInOrder(t *testing.T) {
 	live := 0
 	var firstNew string
 	for _, in := range m.List() {
-		if in.Stopped || in.Exited || in.Reopening || in.ReopenError != "" {
+		if in.Stopped || in.Exited || in.Reopening || in.ReopenErr != nil {
 			t.Errorf("%s still not reopened: %+v", in.ID, in)
 		}
 		live++
@@ -228,14 +228,14 @@ func TestReopenStoppedPartialFailure(t *testing.T) {
 	}
 	got := infoByID(m)
 	c := got["codex-1"]
-	if !c.Stopped || c.Reopening || c.ReopenError == "" {
+	if !c.Stopped || c.Reopening || c.ReopenErr == nil {
 		t.Fatalf("failed row = %+v, want stopped, not reopening, with a reopen error", c)
 	}
 	if _, ok := got["claude-1"]; ok {
 		t.Fatal("claude-1 was reopened, so its old row must be gone")
 	}
 	for id, in := range got {
-		if id != "codex-1" && (in.Stopped || in.Reopening || in.ReopenError != "") {
+		if id != "codex-1" && (in.Stopped || in.Reopening || in.ReopenErr != nil) {
 			t.Errorf("%s = %+v, want a plain live session", id, in)
 		}
 	}
@@ -246,7 +246,7 @@ func TestReopenStoppedPartialFailure(t *testing.T) {
 	}
 	waitReopenDone(t, m)
 	for id, in := range infoByID(m) {
-		if in.Stopped || in.ReopenError != "" {
+		if in.Stopped || in.ReopenErr != nil {
 			t.Errorf("after the retry %s = %+v", id, in)
 		}
 	}
@@ -279,7 +279,7 @@ func TestReopenStoppedRefusesWhileRunning(t *testing.T) {
 	if _, err := m.ReopenStopped(); err != nil {
 		t.Fatal(err)
 	}
-	if st := m.ReopenState(); !st.Running || st.Total != 3 {
+	if st := m.ReopenState(); !st.Running || st.Total != 4 {
 		t.Fatalf("state during the run = %+v", st)
 	}
 	if n, err := m.ReopenStopped(); !errors.Is(err, ErrReopenRunning) || n != 0 {
@@ -336,7 +336,94 @@ func TestReopenStoppedSkipsARowBeingRestarted(t *testing.T) {
 		t.Fatalf("state = %+v, want the skipped row out of Total", st)
 	}
 	in := infoByID(m)["claude-1"]
-	if in.Reopening || in.ReopenError != "" || !in.Stopped {
+	if in.Reopening || in.ReopenErr != nil || !in.Stopped {
 		t.Fatalf("skipped row = %+v, want stopped, no flag, no error", in)
+	}
+}
+
+// A parent reopens but its stopped shell cannot: the shell stays a stopped row
+// under the new parent with its error on the row, and the run counts it per row.
+func TestReopenStoppedCountsAShellThatFailed(t *testing.T) {
+	t1 := time.Now().Add(-2 * time.Hour)
+	l := newReopenLauncher()
+	l.failing("bash")
+	m := reopenManager(t, l, map[string]sessionMeta{
+		"claude-1": {Agent: "claude", Cwd: t.TempDir(), Created: t1},
+		"bash-1":   {Agent: "bash", Cwd: t.TempDir(), Created: t1.Add(time.Hour), ParentID: "claude-1"},
+	})
+	if n, err := m.ReopenStopped(); err != nil || n != 1 {
+		t.Fatalf("ReopenStopped = %d, %v, want 1 (the shell is not queued itself), nil", n, err)
+	}
+	if st := waitReopenDone(t, m); st != (ReopenStatus{Total: 2, Reopened: 1, Failed: 1}) {
+		t.Fatalf("state = %+v, want Total 2, Reopened 1, Failed 1", st)
+	}
+	got := infoByID(m)
+	var parent, shell Info
+	for _, in := range got {
+		if in.Agent == "claude" {
+			parent = in
+		} else {
+			shell = in
+		}
+	}
+	if parent.Stopped || parent.Exited {
+		t.Fatalf("parent = %+v, want live", parent)
+	}
+	if !shell.Stopped || shell.ReopenErr == nil || shell.ParentID != parent.ID || shell.Reopening {
+		t.Fatalf("shell = %+v, want stopped under %s with a reopen error", shell, parent.ID)
+	}
+}
+
+// A parent that fails takes its shells out of the run: they were never tried.
+func TestReopenStoppedFailedParentDropsItsShells(t *testing.T) {
+	t1 := time.Now().Add(-2 * time.Hour)
+	l := newReopenLauncher()
+	l.failing("claude")
+	m := reopenManager(t, l, map[string]sessionMeta{
+		"claude-1": {Agent: "claude", Cwd: t.TempDir(), Created: t1},
+		"bash-1":   {Agent: "bash", Cwd: t.TempDir(), Created: t1.Add(time.Hour), ParentID: "claude-1"},
+	})
+	if _, err := m.ReopenStopped(); err != nil {
+		t.Fatal(err)
+	}
+	if st := waitReopenDone(t, m); st != (ReopenStatus{Total: 1, Failed: 1}) {
+		t.Fatalf("state = %+v, want Total 1, Failed 1", st)
+	}
+	if got := infoByID(m); got["claude-1"].ReopenErr == nil || got["bash-1"].ReopenErr != nil {
+		t.Fatalf("rows = %+v, want the error on the parent only", got)
+	}
+}
+
+// Shutdown stops the run: the session already being built finishes, nothing
+// later starts, and no row is left marked as reopening.
+func TestReopenStoppedStopsAtShutdown(t *testing.T) {
+	t1 := time.Now().Add(-10 * time.Hour)
+	metas := map[string]sessionMeta{}
+	for i, id := range []string{"claude-1", "claude-2", "claude-3", "claude-4"} {
+		metas[id] = sessionMeta{Agent: "claude", Cwd: t.TempDir(), Created: t1.Add(time.Duration(i) * time.Hour)}
+	}
+	l := newReopenLauncher()
+	l.gate = make(chan struct{})
+	m := reopenManager(t, l, metas)
+	if _, err := m.ReopenStopped(); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for len(l.builds()) < 1 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	m.BeginShutdown()
+	close(l.gate)
+	st := waitReopenDone(t, m)
+	if b := l.builds(); len(b) != 1 {
+		t.Fatalf("builds = %v, want only the one already under way", b)
+	}
+	if st != (ReopenStatus{Total: 1, Reopened: 1}) {
+		t.Fatalf("state = %+v, want the unstarted three out of Total", st)
+	}
+	for id, in := range infoByID(m) {
+		if in.Reopening {
+			t.Errorf("%s still marked reopening: %+v", id, in)
+		}
 	}
 }

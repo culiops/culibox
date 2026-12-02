@@ -782,8 +782,12 @@ type Info struct {
 	// restart of its own. Filled only in List.
 	RestartBlocked string `json:"restart_blocked,omitempty"`
 	// Reopening marks a stopped session queued by "Reopen all" that has not had
-	// its turn end yet; ReopenError is why its turn failed (the row stays stopped).
+	// its turn end yet. ReopenErr is why its last reopen failed (the row stays
+	// stopped): the raw spawn error, which can name a secret or a path, so it is
+	// never encoded (json:"-"). The web layer fills ReopenError, the sentence
+	// that is safe to show, from it.
 	Reopening   bool   `json:"reopening,omitempty"`
+	ReopenErr   error  `json:"-"`
 	ReopenError string `json:"reopen_error,omitempty"`
 	// Activity is a UI-facing classification: working|waiting|idle|done|crashed|detached.
 	// List can RAISE this to "waiting" for a claude session the live registry
@@ -1153,9 +1157,9 @@ type Session struct {
 	// click cannot start two replacements. Guarded by mu.
 	restarting bool
 	// reopening and reopenErr belong to "Reopen all" (reopen.go): queued and not
-	// yet done, and why the last turn failed (guarded by mu).
+	// yet done, and why the last reopen of this row failed (guarded by mu).
 	reopening bool
-	reopenErr string
+	reopenErr error
 
 	// brokerBox is the box whose broker socket this session holds a reference on
 	// ("" = none: an unbound session, or a restored one whose adopt failed, which
@@ -1609,7 +1613,7 @@ func (s *Session) Info() Info {
 		t := s.stoppedAt
 		in.StoppedAt = &t
 	}
-	in.Reopening, in.ReopenError = s.reopening, s.reopenErr
+	in.Reopening, in.ReopenErr = s.reopening, s.reopenErr
 	in.Egress = EgressMode(s.EgressNonce != "", s.Bindings().Any() && !s.egressLocked().applied.Open)
 	in.EgressChange = s.egressChangeLocked()
 	in.BundleDrops = slices.Clone(s.BundleDrops)

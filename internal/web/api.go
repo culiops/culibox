@@ -163,84 +163,117 @@ var sha256HexRe = regexp.MustCompile(`^[0-9a-f]{64}$`)
 // wrapped in box.ErrUnboxableWorkspace, profile settings and Host bindings included.
 func writeSpawnErr(w http.ResponseWriter, agent, home string, err error) {
 	log.Printf("spawn agent=%q: %v", agent, err)
+	status, msg, code := classifySpawnErr(err)
+	switch code {
+	case "not_shared":
+		var ns *box.NotSharedError
+		errors.As(err, &ns)
+		writeJSON(w, status, map[string]any{"error": msg, "code": code,
+			"path": vmDisplay(ns.Dir, ns.Home), "pending": ns.Pending, "read_only": ns.ReadOnly, "need_write": ns.NeedWrite})
+	case "needs_copy":
+		// A git repo boxes as a private copy (#371): the page opens its conversion
+		// dialog from this.
+		var nc *box.NeedsCopyError
+		errors.As(err, &nc)
+		writeJSON(w, status, map[string]any{"error": msg, "code": code,
+			"repo": nc.Repo, "suggested": suggestCopyDir(home, agent, nc.Repo),
+			"worktree": nc.Worktree, "inside": nc.Inside, "lfs": nc.LFS, "git_home": gitIsHome(home, nc.Repo)})
+	case "":
+		writeErr(w, status, msg)
+	default:
+		writeErrCode(w, status, msg, code)
+	}
+}
+
+// withReopenText fills the row's reopen_error with the display-safe sentence for
+// the spawn error its failed reopen kept. The error itself is never encoded.
+func withReopenText(in session.Info) session.Info {
+	if in.ReopenErr != nil {
+		in.ReopenError = spawnErrText(in.ReopenErr)
+	}
+	return in
+}
+
+// spawnErrText is the display-safe sentence for a Spawn or Restart failure: the
+// message writeSpawnErr answers with, from the same mapping. A row that shows a
+// failed reopen uses it, so no class that stays in the log is ever listed.
+func spawnErrText(err error) string {
+	_, msg, _ := classifySpawnErr(err)
+	return msg
+}
+
+// classifySpawnErr is writeSpawnErr's one mapping: the HTTP status, the text
+// that is safe to show and the machine-readable code ("" for none). The order
+// of the cases matters: several sentinels wrap others.
+func classifySpawnErr(err error) (status int, msg, code string) {
 	switch {
 	case errors.Is(err, launcher.ErrStoreLocked):
-		// The fixed text only: the wrapped error names the secret, which stays in the log above.
-		writeErrCode(w, http.StatusLocked, launcher.ErrStoreLocked.Error(), "store_locked")
+		// The fixed text only: the wrapped error names the secret, which stays in the log.
+		return http.StatusLocked, launcher.ErrStoreLocked.Error(), "store_locked"
 	case errors.Is(err, launcher.ErrStoreUnavailable):
 		// 503, never 423: no unlock form for a Keychain failure. The message is the
 		// UnavailableError's own (reason + fix); the wrapped secret name stays in the log.
 		var ue *secretstore.UnavailableError
 		if errors.As(err, &ue) {
-			writeErrCode(w, http.StatusServiceUnavailable, ue.Error(), "store_unavailable")
-		} else {
-			writeErrCode(w, http.StatusServiceUnavailable, launcher.ErrStoreUnavailable.Error(), "store_unavailable")
+			return http.StatusServiceUnavailable, ue.Error(), "store_unavailable"
 		}
+		return http.StatusServiceUnavailable, launcher.ErrStoreUnavailable.Error(), "store_unavailable"
 	case errors.As(err, new(*box.NotSharedError)):
-		var ns *box.NotSharedError
-		errors.As(err, &ns)
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error(), "code": "not_shared",
-			"path": vmDisplay(ns.Dir, ns.Home), "pending": ns.Pending, "read_only": ns.ReadOnly, "need_write": ns.NeedWrite})
+		return http.StatusBadRequest, err.Error(), "not_shared"
 	case errors.As(err, new(*box.NeedsCopyError)):
-		// A git repo boxes as a private copy (#371): the page opens its conversion
-		// dialog from this. Before the generic ErrUnboxableWorkspace case.
-		var nc *box.NeedsCopyError
-		errors.As(err, &nc)
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error(), "code": "needs_copy",
-			"repo": nc.Repo, "suggested": suggestCopyDir(home, agent, nc.Repo),
-			"worktree": nc.Worktree, "inside": nc.Inside, "lfs": nc.LFS, "git_home": gitIsHome(home, nc.Repo)})
+		// Before the generic ErrUnboxableWorkspace case.
+		return http.StatusBadRequest, err.Error(), "needs_copy"
 	case errors.Is(err, desk.ErrNotReady):
 		// A spawn in Desk's folder while Desk is not CuliBox's (#397). The error's own sentence
 		// (the reason Desk is not ready) is shown; the page answers the code with its create
 		// or repair notice.
-		writeErrCode(w, http.StatusConflict, err.Error(), "desk_not_ready")
+		return http.StatusConflict, err.Error(), "desk_not_ready"
 	case errors.Is(err, desk.ErrGuides):
 		// The one failure of a ready Desk: its guides folder cannot be made a real folder.
-		writeErrCode(w, http.StatusInternalServerError, err.Error(), "desk_guides")
+		return http.StatusInternalServerError, err.Error(), "desk_guides"
 	case errors.Is(err, desk.ErrGuidesWorkspace):
 		// The workspace the caller sent is Desk's guides folder or inside it.
-		writeErrCode(w, http.StatusBadRequest, err.Error(), "desk_guides_workspace")
+		return http.StatusBadRequest, err.Error(), "desk_guides_workspace"
 	case errors.Is(err, launcher.ErrProfilesNewer):
 		// A fixed text: the wrapped error names the host path of profiles.json,
-		// which stays in the log above (as writeSaveErr does for a save).
-		writeErr(w, http.StatusBadRequest, profilesNewerSpawnMsg)
+		// which stays in the log (as writeSaveErr does for a save).
+		return http.StatusBadRequest, profilesNewerSpawnMsg, ""
 	case errors.Is(err, session.ErrSpawnAudit):
 		// Nothing was started: the audit row of a Host session on this machine's login could not be written.
-		writeErrCode(w, http.StatusServiceUnavailable, session.ErrSpawnAudit.Error(), "audit_unavailable")
+		return http.StatusServiceUnavailable, session.ErrSpawnAudit.Error(), "audit_unavailable"
 	case errors.Is(err, box.ErrVMRestarting):
-		writeErrCode(w, http.StatusServiceUnavailable, err.Error(), "vm_restarting")
+		return http.StatusServiceUnavailable, err.Error(), "vm_restarting"
 	case errors.Is(err, box.ErrBoxUnavailable):
 		// The containment refusal: its sentence names the remedy and is shown as it is. The code is what lets
 		// the New session dialog keep it on its own error line (#142); the text and the 400 are unchanged.
 		// After vm_restarting and not_shared, which wrap this error and have a code of their own.
-		writeErrCode(w, http.StatusBadRequest, err.Error(), "box_unavailable")
+		return http.StatusBadRequest, err.Error(), "box_unavailable"
 	case errors.Is(err, box.ErrUnboxableWorkspace):
 		// Covers every refusal wrapped in this sentinel: an unboxable folder, a profile setting, a Host binding
 		// or a context path. All name the user's own input, so the code lets the dialog keep them (message and 400 unchanged).
-		writeErrCode(w, http.StatusBadRequest, err.Error(), "unboxable_workspace")
+		return http.StatusBadRequest, err.Error(), "unboxable_workspace"
 	case errors.Is(err, box.ErrBoxOwned):
-		writeErrCode(w, http.StatusBadRequest, err.Error(), "box_owned")
+		return http.StatusBadRequest, err.Error(), "box_owned"
 	case errors.Is(err, box.ErrWorkspaceHeld),
 		errors.Is(err, launcher.ErrBadPrompt),
 		errors.Is(err, launcher.ErrPromptUnsupported),
 		errors.Is(err, launcher.ErrCodexAccount), errors.Is(err, account.ErrUnknown),
 		errors.Is(err, launcher.ErrSecretUnresolved),
 		errors.Is(err, launcher.ErrAccountConflict):
-		writeErr(w, http.StatusBadRequest, err.Error())
+		return http.StatusBadRequest, err.Error(), ""
 	case errors.Is(err, launcher.ErrUnknownAgent):
-		// Fixed: the wrapped error names the profile, which stays in the log above.
-		writeErr(w, http.StatusBadRequest, unknownAgentMsg)
+		// Fixed: the wrapped error names the profile, which stays in the log.
+		return http.StatusBadRequest, unknownAgentMsg, ""
 	case errors.Is(err, launcher.ErrBinNotFound):
-		// Fixed: the wrapped error names the profile and the binary, which stay in the log above.
-		writeErrCode(w, http.StatusBadRequest, launcher.ErrBinNotFound.Error(), "bin_not_found")
+		// Fixed: the wrapped error names the profile and the binary, which stay in the log.
+		return http.StatusBadRequest, launcher.ErrBinNotFound.Error(), "bin_not_found"
 	case errors.Is(err, launcher.ErrAccountNoToken):
-		writeErrCode(w, http.StatusBadRequest, launcher.ErrAccountNoToken.Error(), "account_no_token")
+		return http.StatusBadRequest, launcher.ErrAccountNoToken.Error(), "account_no_token"
 	case errors.Is(err, abduco.ErrSocketPathTooLong):
 		// Fixed: the wrapped error holds the session id and the byte counts.
-		writeErr(w, http.StatusBadRequest, abduco.ErrSocketPathTooLong.Error())
-	default:
-		writeErr(w, http.StatusBadRequest, spawnFailedMsg)
+		return http.StatusBadRequest, abduco.ErrSocketPathTooLong.Error(), ""
 	}
+	return http.StatusBadRequest, spawnFailedMsg, ""
 }
 
 // spawnFailedMsg is the generic spawn refusal: the reason is in the server log.
@@ -271,7 +304,11 @@ func (a *API) handleSessions(w http.ResponseWriter, r *http.Request) {
 		if credKindOf(r) == credCookie {
 			a.Sessions.MarkSeen()
 		}
-		writeJSON(w, http.StatusOK, a.Sessions.List())
+		list := a.Sessions.List()
+		for i := range list {
+			list[i] = withReopenText(list[i])
+		}
+		writeJSON(w, http.StatusOK, list)
 	case http.MethodPost:
 		var req struct {
 			Agent     string         `json:"agent"`
@@ -833,7 +870,7 @@ func (a *API) handleSession(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if info, ok := a.Sessions.Get(id); ok {
-			writeJSON(w, http.StatusOK, info)
+			writeJSON(w, http.StatusOK, withReopenText(info))
 		} else { // pruned between Rename and Get — renamed, but already gone
 			w.WriteHeader(http.StatusNoContent)
 		}

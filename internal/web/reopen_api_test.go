@@ -97,3 +97,55 @@ func TestReopenStoppedStatusEndpoint(t *testing.T) {
 		t.Fatalf("DELETE: code %d want 405", rec.Code)
 	}
 }
+
+// The sessions list shows a failed reopen as the display-safe sentence of
+// writeSpawnErr's own mapping; the raw error (it can name a secret or a path)
+// is never encoded.
+func TestSessionsListReopenErrorIsDisplaySafe(t *testing.T) {
+	secret := "db-password-7f3a"
+	for _, c := range []struct {
+		name string
+		err  error
+		want string
+	}{
+		{"store locked", fmt.Errorf("secret %s: %w", secret, launcher.ErrStoreLocked), launcher.ErrStoreLocked.Error()},
+		{"unknown", fmt.Errorf("open /home/u/%s: boom", secret), spawnFailedMsg},
+		{"bin", fmt.Errorf("%s: %w", secret, launcher.ErrBinNotFound), launcher.ErrBinNotFound.Error()},
+	} {
+		svc := &mockSvc{list: []session.Info{{ID: "claude-1", Stopped: true, ReopenErr: c.err}, {ID: "claude-2"}}}
+		rec := httptest.NewRecorder()
+		(&API{Sessions: svc}).handleSessions(rec, httptest.NewRequest(http.MethodGet, "/api/sessions", nil))
+		if strings.Contains(rec.Body.String(), secret) {
+			t.Errorf("%s: the list exposes the secret: %s", c.name, rec.Body)
+		}
+		var rows []map[string]any
+		if err := json.Unmarshal(rec.Body.Bytes(), &rows); err != nil {
+			t.Fatal(err)
+		}
+		if rows[0]["reopen_error"] != c.want {
+			t.Errorf("%s: reopen_error = %v, want %q", c.name, rows[0]["reopen_error"], c.want)
+		}
+		if _, ok := rows[1]["reopen_error"]; ok {
+			t.Errorf("%s: a row with no failure carries reopen_error", c.name)
+		}
+	}
+}
+
+// writeSpawnErr and the row text come from one mapping: for every error the text
+// on a row is exactly the message the HTTP answer carries.
+func TestSpawnErrTextMatchesWriteSpawnErr(t *testing.T) {
+	for _, err := range []error{
+		launcher.ErrStoreLocked, launcher.ErrUnknownAgent, launcher.ErrBinNotFound, launcher.ErrProfilesNewer,
+		launcher.ErrAccountNoToken, session.ErrSpawnAudit, fmt.Errorf("plain: %s", "x"),
+	} {
+		rec := httptest.NewRecorder()
+		writeSpawnErr(rec, "claude", "", fmt.Errorf("ctx: %w", err))
+		var body map[string]string
+		if e := json.Unmarshal(rec.Body.Bytes(), &body); e != nil {
+			t.Fatal(e)
+		}
+		if got := spawnErrText(fmt.Errorf("ctx: %w", err)); got != body["error"] {
+			t.Errorf("%v: row text %q, HTTP message %q", err, got, body["error"])
+		}
+	}
+}

@@ -5,6 +5,7 @@ import (
 	"crypto/subtle"
 	"encoding/hex"
 	"errors"
+	"log"
 	"slices"
 	"strings"
 	"time"
@@ -98,6 +99,16 @@ func (m *Manager) Restart(id string) (*Session, error) {
 // parent) and lifts the ErrParentStopped refusal, which only guards a shell
 // restarted by itself.
 func (m *Manager) restart(id, parentOverride string) (*Session, error) {
+	ns, _, err := m.restartCounted(id, parentOverride)
+	return ns, err
+}
+
+// carried counts what carryShellsTo did with the stopped shells of a restarted
+// stopped session: restarted, or failed (the shell stays a stopped row).
+type carried struct{ reopened, failed int }
+
+// restartCounted is restart, also answering for the stopped shells it brought back.
+func (m *Manager) restartCounted(id, parentOverride string) (*Session, carried, error) {
 	m.mu.Lock()
 	s := m.sessions[id]
 	var bin, acct string
@@ -109,19 +120,19 @@ func (m *Manager) restart(id, parentOverride string) (*Session, error) {
 	}
 	m.mu.Unlock()
 	if s == nil {
-		return nil, ErrNoSession
+		return nil, carried{}, ErrNoSession
 	}
 	s.mu.Lock()
 	switch {
 	case s.status != statusExited:
 		s.mu.Unlock()
-		return nil, ErrNotExited
+		return nil, carried{}, ErrNotExited
 	case blocked:
 		s.mu.Unlock()
-		return nil, ErrParentStopped
+		return nil, carried{}, ErrParentStopped
 	case s.restarting:
 		s.mu.Unlock()
-		return nil, ErrRestarting
+		return nil, carried{}, ErrRestarting
 	}
 	s.restarting = true
 	name, sid := s.name, s.claudeSessionID
@@ -179,14 +190,15 @@ func (m *Manager) restart(id, parentOverride string) (*Session, error) {
 		s.mu.Lock()
 		s.restarting = false
 		s.mu.Unlock()
-		return nil, err
+		return nil, carried{}, err
 	}
 	// The replacement is a new session that resumes the old conversation: its
 	// cost is everything the old one spent plus its own.
 	ns.inheritConversations(oldIDs, oldComplete)
 	m.persistConversations(ns, ns.ID)
+	var kids carried
 	if wasStopped {
-		m.carryShellsTo(id, ns.ID)
+		kids = m.carryShellsTo(id, ns.ID)
 	}
 	m.mu.Lock()
 	backend := m.backend
@@ -195,7 +207,7 @@ func (m *Manager) restart(id, parentOverride string) (*Session, error) {
 		_ = backend.Kill(id) // idempotent: the pidfile + socket of an agent that already exited
 	}
 	m.removeSession(id, s)
-	return ns, nil
+	return ns, kids, nil
 }
 
 // restartBlockedLocked is ErrParentStopped's text when s is a stopped shell
@@ -224,8 +236,10 @@ func (m *Manager) restartBlockedLocked(s *Session) string {
 // stays a stopped shell of newParent if that fails, so the user can retry), any
 // other is only re-pointed. Memory and sidecar both change, so a shell never
 // stays linked to an id that is about to disappear. The children are collected
-// under m.mu and acted on after it is released: restart takes it again.
-func (m *Manager) carryShellsTo(oldParent, newParent string) {
+// under m.mu and acted on after it is released: restart takes it again. A shell
+// that fails keeps its error (setReopenFailed) and is counted in the result. At
+// shutdown no shell is restarted: it is only re-pointed.
+func (m *Manager) carryShellsTo(oldParent, newParent string) (n carried) {
 	type child struct {
 		id      string
 		s       *Session
@@ -249,13 +263,32 @@ func (m *Manager) carryShellsTo(oldParent, newParent string) {
 		return strings.Compare(a.id, b.id)
 	})
 	for _, k := range kids {
-		if k.stopped {
-			if _, err := m.restart(k.id, newParent); err == nil {
+		if k.stopped && !m.shuttingDown.Load() {
+			_, err := m.restart(k.id, newParent)
+			switch {
+			case err == nil:
+				n.reopened++
 				continue
+			case errors.Is(err, ErrRestarting), errors.Is(err, ErrNoSession), errors.Is(err, ErrNotExited):
+				// Someone else is restarting it, or it is gone: not this run's failure.
+			default:
+				n.failed++
+				m.setReopenFailed(k.id, k.s, err)
 			}
 		}
 		m.relink(k.id, k.s, newParent)
 	}
+	return n
+}
+
+// setReopenFailed records on a stopped row why it could not be reopened, and logs
+// the raw error: the row keeps the error value, the web layer decides what of it
+// may be shown.
+func (m *Manager) setReopenFailed(id string, s *Session, err error) {
+	log.Printf("reopen %s: %v", id, err)
+	s.mu.Lock()
+	s.reopening, s.reopenErr = false, err
+	s.mu.Unlock()
 }
 
 // relink points a session at a new parent, in memory and in the sidecar.

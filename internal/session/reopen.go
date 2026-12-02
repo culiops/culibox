@@ -17,9 +17,11 @@ var ErrReopenRunning = errors.New("stopped sessions are already being reopened")
 // runs alone: on a Mac it is the one that starts the VM.
 const reopenParallel = 2
 
-// ReopenStatus is the state of the current or last "Reopen all" run. A session
-// that drops out of the run (the user restarted or removed its row meanwhile)
-// leaves Total, so a finished run has Total == Reopened + Failed.
+// ReopenStatus is the state of the current or last "Reopen all" run. Every row
+// counts once: a top-level session and each stopped shell that comes back with
+// it. A row that drops out of the run (the user restarted or removed it
+// meanwhile, the daemon is shutting down, or its parent failed so it was never
+// tried) leaves Total, so a finished run has Total == Reopened + Failed.
 type ReopenStatus struct {
 	Running  bool `json:"running"`
 	Total    int  `json:"total"`
@@ -57,16 +59,22 @@ func (m *Manager) ReopenStopped() (int, error) {
 	if len(items) == 0 {
 		return 0, nil
 	}
-	m.reopen = ReopenStatus{Running: true, Total: len(items)}
+	total := 0
+	for _, it := range items {
+		total += 1 + it.shells
+	}
+	m.reopen = ReopenStatus{Running: true, Total: total}
 	go m.runReopen(items)
 	return len(items), nil
 }
 
-// reopenItem is one queued stopped session.
+// reopenItem is one queued stopped session; shells is how many of its stopped
+// shells were found at queue time (they come back with it and count in Total).
 type reopenItem struct {
 	id      string
 	s       *Session
 	created time.Time
+	shells  int
 }
 
 // queueStopped marks and returns the top-level stopped sessions, oldest first.
@@ -90,9 +98,19 @@ func (m *Manager) queueStopped() []reopenItem {
 			}
 		}
 		s.mu.Lock()
-		s.reopening, s.reopenErr = true, ""
+		s.reopening, s.reopenErr = true, nil
 		s.mu.Unlock()
-		items = append(items, reopenItem{id, s, created})
+		items = append(items, reopenItem{id: id, s: s, created: created})
+	}
+	// A stopped shell of a queued item comes back with it: count it.
+	for i := range items {
+		for _, c := range m.sessions {
+			c.mu.Lock()
+			if c.ParentID == items[i].id && c.stopped {
+				items[i].shells++
+			}
+			c.mu.Unlock()
+		}
 	}
 	m.mu.Unlock()
 	slices.SortFunc(items, func(a, b reopenItem) int {
@@ -127,27 +145,44 @@ func (m *Manager) runReopen(items []reopenItem) {
 }
 
 // reopenOne restarts one queued session and records the outcome. A session
-// restarted by hand at the same moment, or already gone, drops out of Total
-// rather than count as a success or a failure.
+// restarted by hand at the same moment, already gone, or not started because
+// the daemon is shutting down, drops out of Total (with its shells) rather than
+// count as a success or a failure. The shells that come back with it are
+// counted by what carryShellsTo did; a failed session's shells were never tried
+// and drop out.
 func (m *Manager) reopenOne(it reopenItem) {
-	_, err := m.restart(it.id, "")
+	if m.shuttingDown.Load() {
+		m.reopenSkip(it)
+		return
+	}
+	_, kids, err := m.restartCounted(it.id, "")
 	if err == nil {
 		// The old row is gone; its flags went with it.
-		m.reopenCount(func(st *ReopenStatus) { st.Reopened++ })
+		m.reopenCount(func(st *ReopenStatus) {
+			st.Reopened += 1 + kids.reopened
+			st.Failed += kids.failed
+			st.Total += kids.reopened + kids.failed - it.shells
+		})
 		return
 	}
-	skipped := errors.Is(err, ErrRestarting) || errors.Is(err, ErrNoSession) || errors.Is(err, ErrNotExited)
+	if errors.Is(err, ErrRestarting) || errors.Is(err, ErrNoSession) || errors.Is(err, ErrNotExited) {
+		m.reopenSkip(it)
+		return
+	}
+	m.setReopenFailed(it.id, it.s, err)
+	m.reopenCount(func(st *ReopenStatus) {
+		st.Failed++
+		st.Total -= it.shells
+	})
+}
+
+// reopenSkip takes an item that will not be tried (or was not this run's to
+// try) out of the run: not reopening, no error, not counted.
+func (m *Manager) reopenSkip(it reopenItem) {
 	it.s.mu.Lock()
 	it.s.reopening = false
-	if !skipped {
-		it.s.reopenErr = err.Error()
-	}
 	it.s.mu.Unlock()
-	if skipped {
-		m.reopenCount(func(st *ReopenStatus) { st.Total-- })
-		return
-	}
-	m.reopenCount(func(st *ReopenStatus) { st.Failed++ })
+	m.reopenCount(func(st *ReopenStatus) { st.Total -= 1 + it.shells })
 }
 
 func (m *Manager) reopenCount(f func(*ReopenStatus)) {
