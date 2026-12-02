@@ -8566,6 +8566,9 @@ async function spawnShellRun(cell, placement, toastWait) {
 // Mobile opens it like any session (openTerminal undocks a docked one).
 // Every branch reuses an open tab: a second attach would supersede the first.
 function revealShell(id) {
+  // Once, here: "open-parent" makes two calls that each close the page, and a second ask while the first is open is
+  // refused as Keep (askDialog's busy guard), which would drop the shell step. With the page shut, they ask nothing.
+  if (closePageHolds(() => revealShell(id))) return;
   const s = lastSessions.find((x) => x.id === id);
   if (!s) return;
   const parent = s.parent_id ? lastSessions.find((p) => p.id === s.parent_id) || null : null;
