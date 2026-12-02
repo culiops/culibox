@@ -186,7 +186,7 @@ func TestServicePaths(t *testing.T) {
 }
 
 func TestServiceAnalyticsDBResolved(t *testing.T) {
-	real := t.TempDir()
+	real := resolveRoot(t.TempDir()) // macOS: /var is /private/var
 	link := filepath.Join(t.TempDir(), "link")
 	if err := os.Symlink(real, link); err != nil {
 		t.Skip(err)
