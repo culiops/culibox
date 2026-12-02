@@ -7,17 +7,18 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"testing"
 )
 
+// lstatID is p's identity, birth time included, without following a symlink
+// leaf: what Same must find in every identity the box layer reads for p.
 func lstatID(t *testing.T, p string) FileID {
 	t.Helper()
-	var st syscall.Stat_t
-	if err := syscall.Lstat(p, &st); err != nil {
+	id, err := statID(p, false)
+	if err != nil {
 		t.Fatal(err)
 	}
-	return FileID{Dev: uint64(st.Dev), Ino: uint64(st.Ino)}
+	return id
 }
 
 // The identity is the checked leaf's.
@@ -31,7 +32,7 @@ func TestCheckContextPathIDIsTheLeafs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if id == nil || *id != lstatID(t, dir) {
+	if id == nil || !id.Same(lstatID(t, dir)) {
 		t.Fatalf("id = %+v, want %+v", id, lstatID(t, dir))
 	}
 }
@@ -72,7 +73,7 @@ func TestCheckContextPathIDParentSwappedMidWalk(t *testing.T) {
 	if err != nil {
 		return // refusing is also safe
 	}
-	if id == nil || *id == target || *id != orig {
+	if id == nil || id.Same(target) || !id.Same(orig) {
 		t.Fatalf("id = %+v, want the original leaf %+v (the link target is %+v)", id, orig, target)
 	}
 }
@@ -108,7 +109,7 @@ func TestWorkspaceIDIsTheDirectorys(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if id == nil || *id != lstatID(t, dir) {
+	if id == nil || !id.Same(lstatID(t, dir)) {
 		t.Fatalf("id = %+v, want %+v", id, lstatID(t, dir))
 	}
 }
@@ -190,7 +191,7 @@ func TestWorkspaceIDParentSwappedMidWalk(t *testing.T) {
 	if err != nil {
 		return // refusing is also safe
 	}
-	if id == nil || *id == target || *id != orig {
+	if id == nil || id.Same(target) || !id.Same(orig) {
 		t.Fatalf("id = %+v, want the original directory %+v (the link target is %+v)", id, orig, target)
 	}
 }
@@ -203,7 +204,57 @@ func TestFileInfoIDIsTheLstatIdentity(t *testing.T) {
 		t.Fatal(err)
 	}
 	id := fileInfoID(fi)
-	if id == nil || *id != lstatID(t, d) {
+	if id == nil || !id.Same(lstatID(t, d)) {
 		t.Fatalf("fileInfoID = %+v, want %+v", id, lstatID(t, d))
+	}
+}
+
+// Every host reading that becomes a Mount.ID carries the birth time statx gives,
+// to the nanosecond: a context path (leafID), the workspace (workspaceID) and a
+// guard or Desk mount (MountID). Without it a recorded identity could not tell
+// a file from a later one that got its inode number (#400).
+func TestHostIdentitiesCarryTheBirthTime(t *testing.T) {
+	dir := realTemp(t)
+	file := filepath.Join(dir, "f")
+	if err := os.WriteFile(file, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	want := lstatID(t, file)
+	if want.Birth == 0 {
+		t.Skip("this filesystem keeps no birth time")
+	}
+	fi, err := os.Lstat(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mid, err := MountID(file, fi)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leaf, err := leafID(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws, err := workspaceID(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, c := range map[string]struct{ got, want FileID }{
+		"MountID": {*mid, want}, "leafID": {*leaf, want}, "workspaceID": {*ws, lstatID(t, dir)},
+	} {
+		if c.got.Dev != c.want.Dev || c.got.Ino != c.want.Ino || c.got.Birth != c.want.Birth {
+			t.Errorf("%s = %+v, want %+v", name, c.got, c.want)
+		}
+	}
+	// The Lstat the caller took and the path now name different files: refused.
+	tmp := file + ".tmp"
+	if err := os.WriteFile(tmp, []byte("y"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(tmp, file); err != nil {
+		t.Fatal(err)
+	}
+	if id, err := MountID(file, fi); err == nil {
+		t.Fatalf("MountID of a path replaced after its Lstat = %+v, want an error", id)
 	}
 }

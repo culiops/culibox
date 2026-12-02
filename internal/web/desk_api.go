@@ -277,6 +277,49 @@ func (s *Server) refuseWhileBoxesRun(w http.ResponseWriter, ctx context.Context)
 	return false
 }
 
+// deskBusyMsg is the 409 for a Repair while a boxed session runs in Desk (#400).
+const deskBusyMsg = "End the Desk sessions first: Repair replaces Desk's marker, and a running Desk box would then hold it writable."
+
+// refuseWhileDeskSessionsRun answers 409 desk_busy and returns true when a
+// live boxed session works in Desk's folder or below it, or in a folder that
+// contains Desk (that box mounts the marker read-only too, see desk.Holds).
+// Repair removes the marker and writes a new file, so the box's read-only bind
+// on the old one would detach and leave the marker writable in the box (#400).
+// Ended and host sessions hold no bind.
+func (s *Server) refuseWhileDeskSessionsRun(w http.ResponseWriter, deskPath string) bool {
+	if s.API == nil || s.API.Sessions == nil || deskPath == "" {
+		return false
+	}
+	roots := []string{filepath.Clean(deskPath)}
+	if real, err := filepath.EvalSymlinks(deskPath); err == nil && real != roots[0] {
+		roots = append(roots, real)
+	}
+	for _, in := range s.API.Sessions.List() {
+		if in.Exited || in.Runtime != "box" {
+			continue
+		}
+		for _, cwd := range []string{in.Cwd, in.CwdResolved} {
+			if cwd != "" && (underAny(roots, cwd) || desk.Holds(deskPath, cwd, desk.FoldCase)) {
+				writeErrCode(w, http.StatusConflict, deskBusyMsg, "desk_busy")
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// underAny reports whether p is one of roots or below one, by whole components.
+func underAny(roots []string, p string) bool {
+	p = filepath.Clean(p)
+	for _, r := range roots {
+		rel, err := filepath.Rel(r, p)
+		if err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			return true
+		}
+	}
+	return false
+}
+
 // homeTilde is p with home spelled ~ when it is inside home, else p as it is.
 func homeTilde(home, p string) string {
 	if home != "" && strings.HasPrefix(p, home+string(filepath.Separator)) {
@@ -296,6 +339,9 @@ func (s *Server) handleDeskRepair(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	st := s.Desk.State()
+	if s.refuseWhileDeskSessionsRun(w, st.Path) {
+		return
+	}
 	if st.Kind == desk.Invalid {
 		if err := s.deskAudit("desk.repair", st.Path, ""); err != nil {
 			log.Printf("desk: audit: %v", err)

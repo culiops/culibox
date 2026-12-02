@@ -47,6 +47,12 @@ const (
 	// that the workspace and its guards are the folder and files that passed the
 	// checks (#108). A box without it was never checked.
 	LabelIdentity = "io.culiops.agent-box.identity"
+	// LabelFileIDs holds the identity (dev:ino) each identity-checked mount, a
+	// guard or a context path, had on the host when the box was created (#400):
+	// a bind keeps the file it was made on, so only this tells it from the file
+	// the host path shows now. The workspace is not in it. A box without it
+	// predates the record.
+	LabelFileIDs = "io.culiops.agent-box.fileids"
 	// LabelCAScratch marks the never-started container caBundle creates to read
 	// the image's trust bundle. It is deliberately not LabelInstance: claimCheck
 	// and Sweep select boxes by that key and a leftover would read as a box with
@@ -105,6 +111,10 @@ type Mount struct {
 	// same errors.Is answers). Desk's mounts set it: a Repair gives the marker a
 	// new inode, and a box that predates it must say so in Desk's words.
 	ReplacedMsg string
+	// born, when set, is the identity this mount's file had when the running box
+	// was created, read back from LabelFileIDs. ID is what the host shows now;
+	// the box's bind holds born. Never set by a caller.
+	born *FileID
 	// kind says what the mount is for, which only decides the refusal when its
 	// identity does not match (mountChanged). Unexported, so a caller outside
 	// this package cannot mark its mount as the workspace.
@@ -264,6 +274,12 @@ type BoxLabels struct {
 	// Identity is whether the box carries LabelIdentity=1: it was created by a
 	// build that checks the workspace and guard identity at start.
 	Identity bool
+	// FileIDs is the LabelFileIDs record, nil when the box has none.
+	FileIDs []bornID
+	// FileIDsBad is true when the label is present but cannot be decoded.
+	FileIDsBad bool
+	// Workspace is the box's LabelWorkspace, "" when it has none.
+	Workspace string
 }
 
 // Client is the narrow slice of the docker CLI this package needs. A fake drives
@@ -441,6 +457,19 @@ type Manager struct {
 	// never checked) whose guards this process has compared once, so a later
 	// editor save does not refuse every session. Cleared by boxGone. Guarded by mu.
 	guardsChecked map[string]bool
+	// born is, per box, what each of its checked binds was made on (#400): the
+	// record CheckGuards compares with the host, only the entries nested in the
+	// box's workspace (nestedBorn). Set by ensure when a spawn
+	// creates or reuses the box (setBorn), and by CheckGuards for a box it
+	// did not see spawn (an adopted one), once; an empty record checks nothing.
+	// dropped is, per box with sessions, the host paths of the entries that no
+	// longer show that file (DroppedGuards). bornVer counts the writes that
+	// replace or clear born, so a check that read born earlier does not record a
+	// result for a box that has been remade since. All three guarded by mu,
+	// cleared by boxGone.
+	born    map[string][]bornID
+	dropped map[string][]string
+	bornVer uint64
 	// drift marks boxes whose counter disagreed with the registry at the last
 	// sweep (guarded by mu).
 	drift map[string]bool
@@ -534,6 +563,8 @@ func New(opts Options) (*Manager, error) {
 		verified:      map[string]bool{},
 		mismatched:    map[string]bool{},
 		guardsChecked: map[string]bool{},
+		born:          map[string][]bornID{},
+		dropped:       map[string][]string{},
 		drift:         map[string]bool{},
 		exclusive:     map[string]bool{},
 		owner:         map[string]string{},
@@ -1557,6 +1588,14 @@ func (m *Manager) ensure(ctx context.Context, name string, ws workspace, extraRO
 				return err
 			}
 		}
+		// A box without the record of what its checked binds hold is an older
+		// CuliBox's: recreated when idle, so it gets one.
+		if st == StateRunning {
+			if st, err = m.reuseRecord(ctx, name, labels); err != nil {
+				m.rearmIfIdle(name)
+				return err
+			}
+		}
 		// Removing the box took a docker call, and DEV and PROD share the
 		// daemon: another instance may have claimed the folder meanwhile. Check
 		// again, so the window before `docker run` is no wider than a fresh
@@ -1601,10 +1640,26 @@ func (m *Manager) ensure(ctx context.Context, name string, ws workspace, extraRO
 		}
 	}
 	created := false
-	// A box this build checked when it started has its guards compared only then.
-	// One without the label was never checked: its guards are compared once, by
-	// this process (see skipGuard).
+	// A box this build checked when it started has its guards compared with the
+	// host only then. One without the label was never checked: its guards are
+	// compared once, by this process (see skipGuard).
 	guards := st == StateRunning && !labels.Identity && !m.isGuardsChecked(name)
+	// A reused box that recorded what its checked binds were made on
+	// (LabelFileIDs, #400) has each compared with that record in the check below:
+	// a bind the kernel dropped shows the host's current file, which the host's
+	// own identity would pass. The binds this spawn does not ask for (recorded)
+	// are compared too. A record that cannot be read, names a path twice or lacks
+	// a checked mount refuses the box like a mismatch: kept while it has sessions,
+	// recreated when idle. A box without the record is an older CuliBox's that
+	// has sessions (reuseRecord recreated it if idle): it keeps the rules above.
+	var recorded []Mount
+	if st == StateRunning && (labels.FileIDsBad || labels.FileIDs != nil) {
+		if labels.FileIDsBad || !fileIDsComplete(extraRO, labels.FileIDs, m.opts.VMIDs != nil) {
+			return m.refuseMountChanged(ctx, name, false, wsChanged(ws.Path, "its recorded identities cannot be read"))
+		}
+		extraRO = withBorn(extraRO, labels.FileIDs)
+		recorded = bornOnly(extraRO, labels.FileIDs, ws.Path)
+	}
 	if st == StateMissing {
 		// First, before anything is made for the box: which runtime it gets. A
 		// boot with Docker down left it unknown; it is read now (#334), and while
@@ -1748,11 +1803,20 @@ func (m *Manager) ensure(ctx context.Context, name string, ws workspace, extraRO
 		m.rearmIfIdle(name)
 		return err
 	}
-	if err := m.checkMountIDs(ctx, name, withWorkspace(wsm, extraRO), created, guards); err != nil {
+	if err := m.checkMountIDs(ctx, name, append(withWorkspace(wsm, extraRO), recorded...), created, guards); err != nil {
 		return m.refuseMountChanged(ctx, name, created, err)
 	}
 	if guards && !created {
 		m.markGuardsChecked(name)
+	}
+	// What the box's binds were made on, for the periodic check (CheckGuards).
+	// Recorded before the session is counted, so the check never sees the box
+	// with sessions and no record. Only the mounts nested in the workspace: the
+	// others keep their bind when the host path is replaced (see nestedBorn).
+	if created {
+		m.setBorn(name, nestedBorn(bornIDs(extraRO), ws.Path))
+	} else {
+		m.setBorn(name, nestedBorn(labels.FileIDs, ws.Path))
 	}
 	// A box this spawn did not create: it may hold the locks already (another
 	// session's), or predate them, or the files may have changed since. Held
@@ -1966,6 +2030,32 @@ func (m *Manager) reuseCA(ctx context.Context, name, label string) (State, error
 	if err := m.removeIdle(ctx, name); err != nil {
 		return StateRunning, fmt.Errorf("box: removing idle %s to recreate it with the current CA set: %w", name, err)
 	}
+	return StateMissing, nil
+}
+
+// reuseRecord decides on a running box by its LabelFileIDs record (#400), which
+// every box this build creates carries. One without it was made by an older
+// CuliBox: its checked binds cannot be compared with the files they were made
+// on, so a guard whose bind the kernel dropped would pass (the box would show the
+// host's current file, which matches the host). Idle, it is removed, and this
+// spawn creates a box with the record. With sessions it is kept and reused as
+// before (its guards compared once, see skipGuard): removing it would end them,
+// and without a record a dropped guard cannot be told apart. A record that is
+// present but unreadable is ensure's to refuse, not this. Caller holds opMu.
+func (m *Manager) reuseRecord(ctx context.Context, name string, labels BoxLabels) (State, error) {
+	if labels.FileIDs != nil || labels.FileIDsBad {
+		return StateRunning, nil
+	}
+	m.mu.Lock()
+	live := m.active[name]
+	m.mu.Unlock()
+	if live > 0 {
+		return StateRunning, nil
+	}
+	if err := m.removeIdle(ctx, name); err != nil {
+		return StateRunning, fmt.Errorf("box: removing idle %s, made by an older CuliBox that kept no record of its mounts, to recreate it: %w", name, err)
+	}
+	log.Printf("box: %s was made by an older CuliBox, which kept no record of what its mounts hold; removed, so this spawn makes a new one", name)
 	return StateMissing, nil
 }
 

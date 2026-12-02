@@ -62,7 +62,7 @@ func onFirstRun(f *fakeClient, fn func()) {
 }
 
 func inBoxStatArgv(name string, paths ...string) []string {
-	return append([]string{"exec", name, "/usr/bin/stat", "-c", "%d:%i", "--"}, paths...)
+	return append([]string{"exec", name, "/usr/bin/stat", "-c", inBoxStatFormat, "--"}, paths...)
 }
 
 // The workspace is read in the VM in the one batch, before the box exists, and
@@ -136,8 +136,8 @@ func TestWorkspaceFlippedAfterTheVMReadIsRefused(t *testing.T) {
 
 // The workspace goes first, ahead of every context path, in the one VM read.
 func TestVMBatchPutsTheWorkspaceFirst(t *testing.T) {
-	v := &vmFake{ids: []FileID{{44, 393}, {44, 394}}}
-	sf := &statFake{out: "44:393\n44:394"}
+	v := &vmFake{ids: []FileID{{Dev: 44, Ino: 393}, {Dev: 44, Ino: 394}}}
+	sf := &statFake{out: "44:393:0\n44:394:0"}
 	m, f := vmManager(t, v, sf)
 	ws := ctxTmp(t)
 	name, err := wrapWith(m, ws, "s1", checkMounts(2))
@@ -183,7 +183,9 @@ func TestVMReadErrorNamesTheWorkspaceAndTheContextPaths(t *testing.T) {
 
 // With the VM hook the guards' identities are the VM's too (the host's inode is
 // not the one the box shows), read in the same batch as the workspace and only
-// when the spawn creates the box.
+// when the spawn creates the box. The box records them (LabelFileIDs), and a
+// reused box has its guards compared with that record in its one in-box stat
+// (#400), with no VM read for them.
 func TestGuardIdentitiesAreReadInTheVMOnCreationOnly(t *testing.T) {
 	v := &vmFake{}
 	sf := &statFake{}
@@ -212,7 +214,42 @@ func TestGuardIdentitiesAreReadInTheVMOnCreationOnly(t *testing.T) {
 	if want := []string{ws}; v.n() != 2 || !slices.Equal(v.calls[1], want) {
 		t.Fatalf("the reused spawn's VM read = %v, want only the workspace: %v", v.calls, want)
 	}
-	if want := inBoxStatArgv(name, ws); sf.n() != 2 || !slices.Equal(sf.calls[1], want) {
-		t.Fatalf("the reused spawn's stat = %v, want only the workspace: %v", sf.calls, want)
+	if want := inBoxStatArgv(name, ws, claude, claudeMD); sf.n() != 2 || !slices.Equal(sf.calls[1], want) {
+		t.Fatalf("the reused spawn's stat = %v, want the workspace and the guards: %v", sf.calls, want)
+	}
+}
+
+// The same creation-time compare with the VM hook (macOS): a guard the box no
+// longer shows as the file its VM identity was recorded for refuses the next
+// spawn into the live box, which is kept, and no VM read is spent on the guards.
+func TestAReplacedGuardIsComparedWithItsVMRecordOnReuse(t *testing.T) {
+	v := &vmFake{}
+	m, f := vmManager(t, v, nil)
+	m.opts.GuardInPlace = true
+	ws := ctxTmp(t)
+	claudeMD := filepath.Join(ws, "CLAUDE.md")
+	if err := os.WriteFile(claudeMD, []byte("# rules\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := wrapWith(m, ws, "s1", nil); err != nil {
+		t.Fatal(err)
+	}
+	tmp := claudeMD + ".tmp"
+	if err := os.WriteFile(tmp, []byte("# rules, edited\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(tmp, claudeMD); err != nil {
+		t.Fatal(err)
+	}
+	_, err := wrapWith(m, ws, "s2", nil)
+	want := "guard " + claudeMD + ": it was replaced on the host since the box started, so the box no longer holds it read-only; refusing"
+	if !errors.Is(err, ErrWorkspaceMountChanged) || !strings.Contains(err.Error(), want) {
+		t.Fatalf("err = %v, want %q", err, want)
+	}
+	if !strings.Contains(err.Error(), "is kept") || f.runs() != 1 || f.stops() != 0 {
+		t.Fatalf("err = %v, runs=%d stops=%d, want the live box kept", err, f.runs(), f.stops())
+	}
+	if want := []string{ws}; v.n() != 2 || !slices.Equal(v.calls[1], want) {
+		t.Fatalf("the reused spawn's VM read = %v, want only the workspace: %v", v.calls, want)
 	}
 }

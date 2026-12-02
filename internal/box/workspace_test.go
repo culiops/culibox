@@ -61,10 +61,10 @@ func TestHostWorkspaceID(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, err := hostWorkspaceID(dir)
-	if err != nil || got == nil || *got != *hostIDPtr(t, dir) {
+	if err != nil || got == nil || !got.Same(*hostIDPtr(t, dir)) {
 		t.Fatalf("hostWorkspaceID(dir) = %v, %v; want the directory's identity", got, err)
 	}
-	if *got == *hostIDPtr(t, other) {
+	if got.Same(*hostIDPtr(t, other)) {
 		t.Fatal("test setup: two directories share an identity")
 	}
 	for name, p := range map[string]string{"a leaf that is now a symlink": link, "a leaf that is gone": filepath.Join(d, "gone")} {
@@ -93,7 +93,7 @@ func TestWorkspaceAtKeepsAHostIdentityWhenThereIsNoWalkIdentity(t *testing.T) {
 	if got.ID != nil {
 		t.Fatalf("ID = %+v, want nil: the host's inode is not the box's", got.ID)
 	}
-	if got.HostID == nil || *got.HostID != *hostIDPtr(t, ws) {
+	if got.HostID == nil || !got.HostID.Same(*hostIDPtr(t, ws)) {
 		t.Fatalf("HostID = %+v, want the directory's %+v", got.HostID, hostIDPtr(t, ws))
 	}
 	if got.Path != ws || got.Given != ws {

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -78,67 +79,87 @@ func TestAGuardRefusedBoxThatStillCannotBeRemovedRefusesTheSpawn(t *testing.T) {
 	}
 }
 
-// A box created before the workspace identity check existed (no LabelIdentity)
-// was never checked, so its guards are compared once: one whose guard changed
-// since is removed when idle, like any reused box that no longer matches, and
-// the same spawn gets a fresh box whose guard is checked when it is created.
-func TestAnUncheckedOldBoxHasItsGuardsComparedOnce(t *testing.T) {
+// olden makes box name look like one an older CuliBox made: no LabelIdentity
+// (from before the workspace identity check) and no LabelFileIDs (from before
+// #400), so it holds no record of what its checked binds were made on.
+func olden(f *fakeClient, name string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	delete(f.labels[name], LabelIdentity)
+	delete(f.labels[name], LabelFileIDs)
+}
+
+// An idle box an older CuliBox made is removed on reuse and the same spawn gets
+// a fresh box, which carries the record: it is recreated once, even with nothing
+// changed, because without a record a guard whose bind dropped cannot be told
+// from one that holds (#400).
+func TestAnIdleOldBoxIsRecreatedOnceOnReuse(t *testing.T) {
 	m, f, ws := guardFlipWorkspace(t)
-	writeFile(t, filepath.Join(ws, "CLAUDE.md"), "# rules\n")
+	claude := filepath.Join(ws, "CLAUDE.md")
+	writeFile(t, claude, "# rules\n")
 	_, _, name, err := m.Wrap(context.Background(), ws, "s1", BoxKey{}, []string{"claude"}, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	m.ReleaseBox(name)
-	delete(f.labels[name], LabelIdentity) // what a box of an older build looks like
-	tmp := filepath.Join(ws, "CLAUDE.md.tmp")
-	writeFile(t, tmp, "# other\n")
-	if err := os.Rename(tmp, filepath.Join(ws, "CLAUDE.md")); err != nil {
-		t.Fatal(err)
-	}
+	olden(f, name)
 	if _, _, _, err = m.Wrap(context.Background(), ws, "s2", BoxKey{}, []string{"claude"}, nil, nil); err != nil {
 		t.Fatalf("err = %v, want the old box replaced by a fresh one in the same spawn", err)
 	}
 	if f.stops() != 1 || f.runs() != 2 {
 		t.Fatalf("stops=%d runs=%d, want the idle old box removed and one fresh box", f.stops(), f.runs())
 	}
-	guard := filepath.Join(ws, "CLAUDE.md")
-	f.mu.Lock()
-	got, ok := f.mountIDs[name][guard]
-	f.mu.Unlock()
-	if want := *hostIDPtr(t, guard); !ok || got != want {
-		t.Fatalf("the fresh box's guard shows %+v (recorded %v), want the file as it is now %+v", got, ok, want)
+	ids := recordedIDs(t, f, name)
+	if i := slices.IndexFunc(ids, func(b bornID) bool { return b.Box == claude }); i < 0 || !ids[i].ID.Same(lstatID(t, claude)) {
+		t.Fatalf("the fresh box records %+v, want %s at %+v", ids, claude, lstatID(t, claude))
+	}
+	// Once: the fresh box has the record and is reused.
+	m.ReleaseBox(name)
+	if _, _, _, err = m.Wrap(context.Background(), ws, "s3", BoxKey{}, []string{"claude"}, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if f.stops() != 1 || f.runs() != 2 {
+		t.Fatalf("stops=%d runs=%d, want the fresh box reused", f.stops(), f.runs())
 	}
 }
 
-// An old box whose guards match is reused, compared once: a later save by rename
-// does not refuse the next session (the same tolerance a new box has).
-func TestAnUncheckedOldBoxIsNotRecheckedAfterItsGuardsMatched(t *testing.T) {
+// A live box an older CuliBox made is reused as before #400: its guards are
+// compared once, with the host, and never again, so a later save by rename does
+// not refuse the next session. Without a record that is also a known limit: a
+// guard whose bind the kernel dropped reads as the host's current file and
+// passes; the box keeps it until its sessions end (docs/SECURITY.md).
+func TestALiveOldBoxIsReusedWithItsGuardsComparedOnce(t *testing.T) {
 	m, f, ws := guardFlipWorkspace(t)
-	writeFile(t, filepath.Join(ws, "CLAUDE.md"), "# rules\n")
+	sf := &statFake{}
+	sf.install(f)
+	claude := filepath.Join(ws, "CLAUDE.md")
+	writeFile(t, claude, "# rules\n")
 	_, _, name, err := m.Wrap(context.Background(), ws, "s1", BoxKey{}, []string{"claude"}, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	delete(f.labels[name], LabelIdentity)
+	olden(f, name)
 	if _, _, _, err := m.Wrap(context.Background(), ws, "s2", BoxKey{}, []string{"claude"}, nil, nil); err != nil {
-		t.Fatalf("an old box whose guards match: %v", err)
+		t.Fatalf("a live old box whose guards match: %v", err)
 	}
-	tmp := filepath.Join(ws, "CLAUDE.md.tmp")
-	writeFile(t, tmp, "# edited\n")
-	if err := os.Rename(tmp, filepath.Join(ws, "CLAUDE.md")); err != nil {
-		t.Fatal(err)
+	if got := sf.calls[1]; len(got) < 8 || !slices.Contains(got[7:], claude) {
+		t.Fatalf("the first reuse's stat = %v, want the guards compared once", got)
 	}
+	replaceByRename(t, claude, "# edited\n")
 	if _, _, _, err := m.Wrap(context.Background(), ws, "s3", BoxKey{}, []string{"claude"}, nil, nil); err != nil {
 		t.Fatalf("the third session after a save by rename: %v", err)
 	}
+	if want := inBoxStatArgv(name, ws); !slices.Equal(sf.calls[2], want) {
+		t.Fatalf("the second reuse's stat = %v, want the workspace alone: %v", sf.calls[2], want)
+	}
 	if f.runs() != 1 || f.stops() != 0 {
-		t.Fatalf("runs=%d stops=%d, want the one box reused", f.runs(), f.stops())
+		t.Fatalf("runs=%d stops=%d, want the one live box reused", f.runs(), f.stops())
 	}
 }
 
-// A box this build created carries the label, so its guards are never compared
-// on reuse (see TestGuardsAreNotRecheckedOnReuse).
+// A box this build created carries the label, so its guards are compared on
+// reuse only with the identity it recorded when it was created (see
+// TestGuardsAreComparedWithTheirCreationIdentityOnReuse).
 func TestANewBoxCarriesTheIdentityLabel(t *testing.T) {
 	m, f, ws := guardFlipWorkspace(t)
 	_, _, name, err := m.Wrap(context.Background(), ws, "s1", BoxKey{}, []string{"claude"}, nil, nil)

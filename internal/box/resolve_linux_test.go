@@ -33,10 +33,10 @@ func TestResolveWorkspaceIsTheRealDirectoryAndItsIdentity(t *testing.T) {
 	if ws.Path != want || ws.Given != link {
 		t.Fatalf("ws = %+v, want Path %q and Given %q", ws, want, link)
 	}
-	if ws.ID == nil || *ws.ID != lstatID(t, dir) {
+	if ws.ID == nil || !ws.ID.Same(lstatID(t, dir)) {
 		t.Fatalf("ws.ID = %+v, want the directory's %+v", ws.ID, lstatID(t, dir))
 	}
-	if ws.HostID == nil || *ws.HostID != *ws.ID {
+	if ws.HostID == nil || !ws.HostID.Same(*ws.ID) {
 		t.Fatalf("ws.HostID = %+v, want ID %+v: where the host records one, it is the host reading", ws.HostID, ws.ID)
 	}
 }

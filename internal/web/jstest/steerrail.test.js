@@ -4,7 +4,7 @@
 // a screen reader cannot name is not a button anyone can use.
 const test = require("node:test");
 const assert = require("node:assert");
-const { railItems, railMeta, startedText, ctxFill, ctxEmptyNote, ctxUsedText, awsStatsRows, egressRow, policyRow, dropLabel, toastDropsSuffix, dropsRow, hostOwnLoginRow, lockedRow, cloneParts, cloneLevel, cloneRow, toastCloneSuffix, kvRow } = require("../static/steerrail.js");
+const { railItems, railMeta, startedText, ctxFill, ctxEmptyNote, ctxUsedText, awsStatsRows, egressRow, policyRow, dropLabel, toastDropsSuffix, dropsRow, hostOwnLoginRow, lockedRow, guardRow, cloneParts, cloneLevel, cloneRow, toastCloneSuffix, kvRow } = require("../static/steerrail.js");
 // steerrail.js is a browser script: withCommas is usage.js's global there.
 globalThis.withCommas = require("../static/usage.js").withCommas;
 // The real tierBadge, not a hand-written stand-in: the point of the change these
@@ -591,6 +591,22 @@ test("lockedRow: null without locked files; otherwise one wrapping row naming th
   assert.strictEqual(row.wrap, true);
   assert.strictEqual(row.v, "Locked on your Mac while this session runs: .mcp.json, CLAUDE.md " +
     "(macOS cannot otherwise stop the box changing them through another letter case)");
+});
+
+test("guardRow: null without dropped guards; otherwise a wrapping warn row naming the files and the way out (#400)", () => {
+  assert.strictEqual(guardRow({}), null);
+  assert.strictEqual(guardRow({ guard_dropped: [] }), null);
+  assert.strictEqual(guardRow(null), null);
+  assert.deepEqual(guardRow({ guard_dropped: ["CLAUDE.md"] }), { k: "guard", chip: "v warn", wrap: true,
+    v: "Replaced on the host while this box runs, so no longer read-only in it: CLAUDE.md. An agent here can change it. End this box's sessions to get a fresh box." });
+  assert.strictEqual(guardRow({ guard_dropped: ["CLAUDE.md", ".mcp.json"] }).v,
+    "Replaced on the host while this box runs, so no longer read-only in it: CLAUDE.md, .mcp.json. An agent here can change them. End this box's sessions to get a fresh box.");
+});
+
+test("guardRow: the row sits in the rail's extra rows (#400)", () => {
+  const rail = require("node:fs").readFileSync(require("node:path").join(__dirname, "../static/steerrail.js"), "utf8");
+  assert.match(rail, /lockedRow\(s\), guardRow\(s\), cloneRow\(s\)\]/);
+  assert.ok(!/innerHTML/.test(rail), "the rail renders every value with textContent");
 });
 
 test("hostOwnLoginRow: host only, the kinds as text (#375)", () => {

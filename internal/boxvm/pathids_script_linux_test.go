@@ -31,7 +31,7 @@ func (localSh) Run(ctx context.Context, env []string, _ string, args ...string) 
 
 func skipWithoutGNU(t *testing.T) {
 	t.Helper()
-	for _, c := range [][]string{{"sh", "-c", "true"}, {"base64", "--version"}, {"realpath", "-e", "/"}, {"stat", "-c", "%d:%i", "/"}} {
+	for _, c := range [][]string{{"sh", "-c", "true"}, {"base64", "--version"}, {"realpath", "-e", "/"}, {"stat", "-c", "%d:%i:%.9W", "/"}} {
 		if err := exec.Command(c[0], c[1:]...).Run(); err != nil {
 			t.Skipf("needs GNU coreutils (%v): %v", c, err)
 		}
@@ -40,12 +40,22 @@ func skipWithoutGNU(t *testing.T) {
 
 func devIno(t *testing.T, p string) FileID {
 	t.Helper()
-	fi, err := os.Stat(p)
-	if err != nil {
+	return statxFileID(t, p, 0)
+}
+
+// statxFileID is p's identity with its birth time, as the script's stat prints
+// it, read here by statx(2) (flags 0 follows a symlink leaf).
+func statxFileID(t *testing.T, p string, flags int) FileID {
+	t.Helper()
+	var stx unix.Statx_t
+	if err := unix.Statx(unix.AT_FDCWD, p, flags, unix.STATX_INO|unix.STATX_BTIME, &stx); err != nil {
 		t.Fatal(err)
 	}
-	st := fi.Sys().(*syscall.Stat_t)
-	return FileID{Dev: uint64(st.Dev), Ino: uint64(st.Ino)}
+	id := FileID{Dev: unix.Mkdev(stx.Dev_major, stx.Dev_minor), Ino: stx.Ino}
+	if stx.Mask&unix.STATX_BTIME != 0 {
+		id.Birth = stx.Btime.Sec*1_000_000_000 + int64(stx.Btime.Nsec)
+	}
+	return id
 }
 
 // scriptTree is a real directory tree under a short path (a unix socket's path
@@ -252,12 +262,7 @@ func exchangeRace(t *testing.T, a, b, listed string, real, bad FileID, runs int)
 
 func lstatIno(t *testing.T, p string) FileID {
 	t.Helper()
-	fi, err := os.Lstat(p)
-	if err != nil {
-		t.Fatal(err)
-	}
-	st := fi.Sys().(*syscall.Stat_t)
-	return FileID{Dev: uint64(st.Dev), Ino: uint64(st.Ino)}
+	return statxFileID(t, p, unix.AT_SYMLINK_NOFOLLOW)
 }
 
 // The LEAF exchanged with a FIFO or a symlink while the script runs. Separate

@@ -943,6 +943,12 @@ type Info struct {
 	// where the box could otherwise change a guarded file through another
 	// letter case), as of the spawn. Absent without any.
 	LockedFiles []string `json:"locked_files,omitempty"`
+	// GuardDropped are the guarded files whose read-only bind this live boxed
+	// session's box has lost (#400): a file replaced on the host while the box
+	// runs (Linux). Each is relative to Cwd when inside it, else absolute. Set
+	// by Manager.List from the box layer; absent without any, for an exited
+	// session and for a host session.
+	GuardDropped []string `json:"guard_dropped,omitempty"`
 }
 
 // Session owns one agent child process and its PTY.
@@ -3890,6 +3896,7 @@ func (m *Manager) List() []Info {
 	}
 	quiet := map[string]ptyQuiet{} // per session, for regActivity
 	var repliesOn bool
+	boxOf := map[string]string{} // per live boxed session, for the guard check
 	out := func() []Info {
 		m.mu.Lock()
 		defer m.mu.Unlock()
@@ -3908,6 +3915,9 @@ func (m *Manager) List() []Info {
 			}
 			q, silent := s.quietActivity()
 			quiet[i.ID] = ptyQuiet{q, silent}
+			if s.Runtime == config.RuntimeBox && s.Box != "" && !i.Exited {
+				boxOf[i.ID] = s.Box
+			}
 			o = append(o, i)
 		}
 		return o
@@ -3917,7 +3927,27 @@ func (m *Manager) List() []Info {
 	// same non-reentrant mutex, so filling them inside the loop above deadlocks
 	// the daemon on the first poll.
 	var storeIsLocked *bool
+	// The box layer's DroppedGuards takes the box layer's own lock, so it is
+	// called here, after m.mu is released, and never inside the critical section.
+	var droppedIn func(string) []string
+	if len(boxOf) > 0 {
+		m.mu.Lock()
+		boxes := m.boxes
+		m.mu.Unlock()
+		if dg, ok := boxes.(interface{ DroppedGuards(box string) []string }); ok {
+			droppedIn = dg.DroppedGuards
+		}
+	}
+	droppedByBox := map[string][]string{}
 	for i := range out {
+		if b := boxOf[out[i].ID]; b != "" && droppedIn != nil {
+			paths, seen := droppedByBox[b]
+			if !seen {
+				paths = droppedIn(b)
+				droppedByBox[b] = paths
+			}
+			out[i].GuardDropped = guardDroppedFor(paths, out[i].Cwd, out[i].CwdResolved)
+		}
 		// A cost is shown only for a history known to be whole: a partial sum
 		// would understate it. A known conversation with no cost ingested yet is
 		// a real $0.00 (ingest lags the transcript), so it is present. A whole
@@ -3969,6 +3999,30 @@ func (m *Manager) List() []Info {
 		// can never accompany an "sso" or "store_locked" need.
 		out[i].Background = backgroundTurn(reg, out[i].Need)
 		out[i].Attention = attentionOf(out[i])
+	}
+	return out
+}
+
+// guardDroppedFor writes each dropped guard path relative to the first base it
+// is inside (the session's cwd, then its resolved form: the box layer reports
+// real paths), else as it is. Nil for none.
+func guardDroppedFor(paths []string, bases ...string) []string {
+	if len(paths) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(paths))
+	for _, p := range paths {
+		shown := p
+		for _, b := range bases {
+			if b == "" {
+				continue
+			}
+			if rel, err := filepath.Rel(b, p); err == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+				shown = rel
+				break
+			}
+		}
+		out = append(out, shown)
 	}
 	return out
 }

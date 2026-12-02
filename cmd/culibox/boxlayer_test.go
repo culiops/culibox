@@ -625,14 +625,15 @@ func TestDarwinLayerReadsContextIdentitiesInTheVM(t *testing.T) {
 		t.Fatalf("LockGuards = %v, want %v on this OS", o.LockGuards, box.GuardLocksSupported())
 	}
 	fc.mu.Lock()
-	fc.rules = "ctxid 44:393\nctxid 16777232:7\n"
+	fc.rules = "ctxid 44:393:1796176689.574270431\nctxid 16777232:7:0.000000000\n"
 	fc.calls = nil
 	fc.mu.Unlock()
 	ids, err := o.VMIDs(context.Background(), []string{"/Users/u/docs", "/Users/u/Tài liệu $x"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := []box.FileID{{Dev: 44, Ino: 393}, {Dev: 16777232, Ino: 7}}; !reflect.DeepEqual(ids, want) {
+	// The birth time travels from the VM's stat to the box layer (#400).
+	if want := []box.FileID{{Dev: 44, Ino: 393, Birth: 1796176689574270431}, {Dev: 16777232, Ino: 7}}; !reflect.DeepEqual(ids, want) {
 		t.Fatalf("ids = %+v, want %+v", ids, want)
 	}
 	fc.mu.Lock()
@@ -646,7 +647,7 @@ func TestDarwinLayerReadsContextIdentitiesInTheVM(t *testing.T) {
 	}
 	// A VM answer that is not one identity per path is an error, never a guess.
 	fc.mu.Lock()
-	fc.rules = "ctxid 44:393\n"
+	fc.rules = "ctxid 44:393:0\n"
 	fc.mu.Unlock()
 	if ids, err := o.VMIDs(context.Background(), []string{"/a", "/b"}); err == nil || ids != nil {
 		t.Fatalf("a short VM answer must fail closed: ids=%v err=%v", ids, err)

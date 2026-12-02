@@ -275,6 +275,17 @@ function lockedRow(s) {
     " (macOS cannot otherwise stop the box changing them through another letter case)", wrap: true };
 }
 
+// guardRow: the rail's "guard" row for a boxed session whose box lost a guarded file's read-only mount because the file was
+// replaced on the host while the box runs (Info.guard_dropped, Linux #400). A warn chip: the agent can now change the file.
+// null without any. The names are file names the server derived; they are only ever put in a string rendered with textContent.
+function guardRow(s) {
+  const files = s && s.guard_dropped;
+  if (!files || !files.length) return null;
+  return { k: "guard", v: "Replaced on the host while this box runs, so no longer read-only in it: " + files.join(", ") +
+    ". An agent here can change " + (files.length > 1 ? "them" : "it") + ". End this box's sessions to get a fresh box.",
+  wrap: true, chip: "v warn" };
+}
+
 // cloneParts: what a clone-mode session's refresh state says, as plain strings.
 // Every value in `c` is box-derived text (branch names, error text); it is
 // sanitized server-side, but this layer treats it as untrusted anyway and only
@@ -596,7 +607,7 @@ function renderSteerFacts(s) {
     : s.egress ? [egressRow(egressRailCache.get(s.id), s.egress)] : [];
   // The bundle's drops and the clone's refresh state ride after the egress row, and on a boxed session with
   // no egress row at all; railMeta skips null rows.
-  const extraRows = [...egressRows, policyRow(s), dropsRow(s), lockedRow(s), cloneRow(s)];
+  const extraRows = [...egressRows, policyRow(s), dropsRow(s), lockedRow(s), guardRow(s), cloneRow(s)];
   const meta = railMeta(s, usage, s.cwd ? shortPath(s.cwd) : "", Date.now(), badge, extraRows);
   const f = ctxFill(usage);
   const key = [s.id, meta.name, meta.activity,
@@ -1459,5 +1470,5 @@ function stRailRows(st) {
 }
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { stRowText, stRailRows, railItems, railMeta, startedText, ctxFill, ctxEmptyNote, ctxUsedText, awsStatsRows, egressRow, policyRow, dropLabel, toastDropsSuffix, dropsRow, hostDroppedRow, hostOwnLoginRow, lockedRow, cloneParts, cloneLevel, cloneRow, toastCloneSuffix, kvRow, ghRowText, ghRailRows };
+  module.exports = { stRowText, stRailRows, railItems, railMeta, startedText, ctxFill, ctxEmptyNote, ctxUsedText, awsStatsRows, egressRow, policyRow, dropLabel, toastDropsSuffix, dropsRow, hostDroppedRow, hostOwnLoginRow, lockedRow, guardRow, cloneParts, cloneLevel, cloneRow, toastCloneSuffix, kvRow, ghRowText, ghRailRows };
 }

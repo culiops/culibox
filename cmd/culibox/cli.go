@@ -334,6 +334,10 @@ type shutdownSteps struct {
 	// StopImageCheck cancels the daily box image check and waits for it. It makes
 	// network calls only, so its order among the others does not matter.
 	StopImageCheck func()
+	// StopGuardCheck cancels the periodic guard check and waits for it. It reads
+	// the host's files only, so its order among the others does not matter. Nil
+	// when it does not run (not Linux, or no containment).
+	StopGuardCheck func()
 	// StopEgress stops the egress proxy (waiting for every tunnel to be audited)
 	// and closes its audit store. Nil when egress control is not running. It runs
 	// before the broker: a tunnel in flight is not worth keeping once we drain.
@@ -382,6 +386,9 @@ func awaitShutdown(stop <-chan os.Signal, s shutdownSteps, logf func(string, ...
 	}
 	if s.StopImageCheck != nil {
 		s.StopImageCheck()
+	}
+	if s.StopGuardCheck != nil {
+		s.StopGuardCheck()
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
