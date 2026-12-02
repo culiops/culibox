@@ -124,14 +124,24 @@ function shellSpawnRoute(placement, mobile, linked = true) {
 // revealPlan: what a click on a shell's sidebar row does. "open" = the plain
 // openTerminal path (it activates a shell already open, in its dock or tab,
 // and never attaches twice); "dock" = dock it in the pane holding `parent`;
-// "open-parent" = open the parent first, then dock beside it. An ended parent
-// that is not on screen is not reopened just to hang a shell off it.
+// "open-parent" = open the parent first (or bring its tab to the front), then
+// dock beside it. An ended parent that is not on screen is not reopened just
+// to hang a shell off it.
+//
+// A dock belongs to its pane, not to the parent's tab: once another session is
+// the pane's front tab (model cell `active`), the shell would show under that
+// session. So a shell that docks, or is docked, in the pane holding its parent
+// brings the parent's tab to the front whenever it is not already there.
 function revealPlan(model, shellId, parent, mobile) {
   if (mobile || !parent) return "open";
   const at = placeShell(model, shellId, parent.id);
-  if (at.action === "activate") return "open";
-  if (at.action === "dock") return "dock";
-  return parent.exited ? "open" : "open-parent";
+  if (at.action === "own") return parent.exited ? "open" : "open-parent";
+  const c = model.cells[at.cellIndex];
+  const docks = at.action === "dock" || !!(c.dock && Array.isArray(c.dock.ids) && c.dock.ids.includes(shellId));
+  const holdsParent = (c.tabs || []).some((t) => t && t.kind !== "viewer" && t.id === parent.id);
+  const behind = !(c.active && c.active.kind !== "viewer" && c.active.id === parent.id);
+  if (docks && holdsParent && behind) return "open-parent";
+  return at.action === "activate" ? "open" : "dock";
 }
 
 if (typeof module !== "undefined" && module.exports) {
