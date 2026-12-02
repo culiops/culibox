@@ -181,25 +181,85 @@ func TestCheckGuardsReadsTheLabelOnceForABoxItDidNotCreate(t *testing.T) {
 	}
 }
 
-// A box that cannot be read (docker fails) is not retried every pass.
-func TestCheckGuardsDoesNotRetryAnUnreadableBox(t *testing.T) {
-	m, f, _, _, name := guardBox(t)
+// A box that cannot be read (docker fails) stores nothing and is asked again on
+// the next pass: when that read succeeds, its guard is flagged.
+func TestCheckGuardsRetriesAnUnreadableBox(t *testing.T) {
+	m, f, _, claude, name := guardBox(t)
 	m2, err := New(m.opts)
 	if err != nil {
 		t.Fatal(err)
 	}
 	m2.AdoptBox(name)
+	replaceByRename(t, claude, "# rules, edited\n")
 	f.mu.Lock()
 	f.mountsErr = errInspectBad
 	before := f.inspectCalls
 	f.mu.Unlock()
 	m2.CheckGuards(context.Background())
+	if got := m2.DroppedGuards(name); got != nil {
+		t.Fatalf("DroppedGuards after a failed read = %v, want none", got)
+	}
+	f.mu.Lock()
+	f.mountsErr = nil
+	f.mu.Unlock()
 	m2.CheckGuards(context.Background())
 	f.mu.Lock()
 	calls := f.inspectCalls - before
 	f.mu.Unlock()
-	if calls != 1 {
-		t.Fatalf("inspect calls over two passes = %d, want 1", calls)
+	if calls != 2 {
+		t.Fatalf("inspect calls over two passes = %d, want 2", calls)
+	}
+	if got := m2.DroppedGuards(name); !slices.Equal(got, []string{claude}) {
+		t.Fatalf("DroppedGuards after the retry = %v, want [%s]", got, claude)
+	}
+	// Read, it is not asked a third time.
+	m2.CheckGuards(context.Background())
+	f.mu.Lock()
+	calls = f.inspectCalls - before
+	f.mu.Unlock()
+	if calls != 2 {
+		t.Fatalf("inspect calls over three passes = %d, want 2", calls)
+	}
+}
+
+// A workspace the agent made unreadable does not clear a warning: the path
+// cannot be read, which is not a file that changed, so the last pass's answer
+// stands, flagged or not.
+func TestCheckGuardsKeepsTheLastAnswerForAnUnreadablePath(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("running as root: chmod 000 does not stop a statx, so no permission error can be made")
+	}
+	m, _, ws, claude, name := guardBox(t)
+	replaceByRename(t, claude, "# rules, edited\n")
+	m.CheckGuards(context.Background())
+	if got := m.DroppedGuards(name); !slices.Equal(got, []string{claude}) {
+		t.Fatalf("pass 1: DroppedGuards = %v, want [%s]", got, claude)
+	}
+	if err := os.Chmod(ws, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(ws, 0o755) })
+	m.CheckGuards(context.Background())
+	if got := m.DroppedGuards(name); !slices.Equal(got, []string{claude}) {
+		t.Fatalf("pass 2, workspace unreadable: DroppedGuards = %v, want it still [%s]", got, claude)
+	}
+}
+
+// The same for a guard that was not flagged: an unreadable workspace does not
+// raise a warning either.
+func TestCheckGuardsDoesNotFlagAnUnreadablePathThatWasNotFlagged(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("running as root: chmod 000 does not stop a statx, so no permission error can be made")
+	}
+	m, _, ws, _, name := guardBox(t)
+	m.CheckGuards(context.Background())
+	if err := os.Chmod(ws, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(ws, 0o755) })
+	m.CheckGuards(context.Background())
+	if got := m.DroppedGuards(name); got != nil {
+		t.Fatalf("DroppedGuards with an unreadable workspace = %v, want none", got)
 	}
 }
 

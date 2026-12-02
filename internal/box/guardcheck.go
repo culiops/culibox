@@ -2,6 +2,7 @@ package box
 
 import (
 	"context"
+	"log"
 	"slices"
 )
 
@@ -19,7 +20,8 @@ import (
 //
 // It makes no docker call, except one InspectMounts for a box with sessions that
 // ensure did not create or reuse in this process (one adopted after a restart),
-// to read its record; it is read once, and an unreadable box is not retried.
+// to read its record; it is read once. A failed read is logged and retried on
+// the next pass; a box the read shows has no record is not asked again.
 // Nothing is statted or called while mu is held. Boxes are not re-listed: only
 // those the manager counts sessions for are looked at, so an idle box costs
 // nothing.
@@ -27,6 +29,7 @@ func (m *Manager) CheckGuards(ctx context.Context) {
 	type job struct {
 		name string
 		ids  []bornID
+		prev []string // what the last pass flagged for this box
 	}
 	var jobs []job
 	var unread []string
@@ -38,7 +41,7 @@ func (m *Manager) CheckGuards(ctx context.Context) {
 			continue
 		}
 		if ids, ok := m.born[name]; ok {
-			jobs = append(jobs, job{name, ids})
+			jobs = append(jobs, job{name, ids, slices.Clone(m.dropped[name])})
 		} else {
 			unread = append(unread, name)
 		}
@@ -56,12 +59,15 @@ func (m *Manager) CheckGuards(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
-		// A failure or a box with no record stores an empty one: it is not asked
-		// again, and an old box (no LabelFileIDs) has nothing to compare.
-		ids := []bornID{}
-		if _, _, labels, err := m.opts.Client.InspectMounts(ctx, name); err == nil {
-			ids = nestedBorn(labels.FileIDs, labels.Workspace)
+		// A failed read is logged and not stored: the next pass asks again. A
+		// read that succeeds stores what it found, an empty record for a box with
+		// none (an old box, no LabelFileIDs), so it is not asked again.
+		_, _, labels, err := m.opts.Client.InspectMounts(ctx, name)
+		if err != nil {
+			log.Printf("box: %s: could not read its guard record, will retry: %v", name, err)
+			continue
 		}
+		ids := nestedBorn(labels.FileIDs, labels.Workspace)
 		m.mu.Lock()
 		_, has := m.born[name]
 		if !has && m.active[name] > 0 {
@@ -69,7 +75,7 @@ func (m *Manager) CheckGuards(ctx context.Context) {
 		}
 		m.mu.Unlock()
 		if !has {
-			jobs = append(jobs, job{name, ids})
+			jobs = append(jobs, job{name, ids, nil})
 		}
 	}
 
@@ -79,7 +85,11 @@ func (m *Manager) CheckGuards(ctx context.Context) {
 		}
 		var dropped []string
 		for _, b := range j.ids {
-			if hostChanged(b.Host, b.ID) {
+			changed, known := hostChanged(b.Host, b.ID)
+			// A path that cannot be read now (permission, I/O) keeps what the last
+			// pass said of it. An agent that makes the workspace unreadable must
+			// not clear a warning by it, and an unreadable path is not a change.
+			if (known && changed) || (!known && slices.Contains(j.prev, b.Host)) {
 				dropped = append(dropped, b.Host)
 			}
 		}

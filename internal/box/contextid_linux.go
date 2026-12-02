@@ -165,23 +165,28 @@ func fileInfoID(fi fs.FileInfo) *FileID {
 // box's bind was made on (#400): nothing is there, or another file is. It reads
 // the identity as MountID does at creation, a statx of p that follows no symlink
 // at the leaf, and compares with Same, never with dev:ino alone (ext4 reuses an
-// inode number, so a replaced file can bring the old one back). A path that
-// cannot be read for another reason (permission, I/O) is not reported: that is
-// not a file that changed.
-func hostChanged(p string, born FileID) bool {
+// inode number, so a replaced file can bring the old one back). known is false
+// when p cannot be read for another reason than "not found" or "not a
+// directory" (permission, I/O): that is not a file that changed, and the caller
+// keeps what it found on the pass before, so an unreadable workspace neither
+// raises nor clears a warning.
+func hostChanged(p string, born FileID) (changed, known bool) {
 	got, err := statxID(unix.AT_FDCWD, p, unix.AT_SYMLINK_NOFOLLOW)
 	switch {
 	case err == nil:
-		return !got.Same(born)
+		return !got.Same(born), true
 	case errors.Is(err, fs.ErrNotExist) || errors.Is(err, unix.ENOTDIR):
-		return true
+		return true, true
 	case errors.Is(err, unix.ENOSYS): // a kernel before statx: dev and inode only
 		fi, lerr := os.Lstat(p)
 		if lerr != nil {
-			return errors.Is(lerr, fs.ErrNotExist) || errors.Is(lerr, unix.ENOTDIR)
+			if errors.Is(lerr, fs.ErrNotExist) || errors.Is(lerr, unix.ENOTDIR) {
+				return true, true
+			}
+			return false, false
 		}
 		id := fileInfoID(fi)
-		return id != nil && !id.Same(born)
+		return id != nil && !id.Same(born), true
 	}
-	return false
+	return false, false
 }

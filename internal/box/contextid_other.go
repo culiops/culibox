@@ -23,4 +23,4 @@ func MountID(string, fs.FileInfo) (*FileID, error) { return nil, nil }
 
 // hostChanged is Linux only: off Linux the host records no identity (see
 // leafID), so there is nothing to compare and nothing is reported.
-func hostChanged(string, FileID) bool { return false }
+func hostChanged(string, FileID) (changed, known bool) { return false, true }
