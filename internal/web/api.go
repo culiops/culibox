@@ -411,10 +411,11 @@ func (a *API) handleSessions(w http.ResponseWriter, r *http.Request) {
 // handleSpawnShell serves POST /api/sessions/{id}/shell: a quick shell in the
 // parent's working directory and tier, recorded as the parent's companion. The
 // body is ignored, so cwd, tier and parent can only come from the server's own
-// session list. This is the only place a session's ParentID is set; it is
-// reachable from the signed-in browser only (never a bearer token, never an
-// agent, which has no cookie), so an agent cannot hide a session under another
-// or have one ended with a parent it chose. Nesting is one level: a shell's
+// session list. This is the only place a request names a session's parent
+// (Restart and a stopped parent's reopen take it from the server's own records);
+// it is reachable from the signed-in browser only (never a bearer token, never
+// an agent, which has no cookie), so an agent cannot hide a session under
+// another or have one ended with a parent it chose. Nesting is one level: a shell's
 // target is replaced by its own parent, but only by one created no later than
 // the shell (a newer one reused a freed id after a restart). When nothing alive
 // is left to belong to (the parent exited or is gone), the shell opens
