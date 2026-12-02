@@ -239,7 +239,7 @@ func indentLines(s, prefix string) string {
 // Either way init reads back whether the VM has the workspace and stops unless
 // it does. A box that is already ready is "already done" unless the user asks
 // for setup again.
-func initBoxStep(u *initUI, cfg config.Config, cfgFiles []string, dataDir, workspace string, d initDeps) bool {
+func initBoxStep(u *initUI, cfg config.Config, cfgFiles []string, dataDir, workspace string, extra []string, d initDeps) bool {
 	u.begin("box setup")
 	darwin := d.goos == "darwin"
 	runSetup := true
@@ -264,17 +264,36 @@ func initBoxStep(u *initUI, cfg config.Config, cfgFiles []string, dataDir, works
 	covered, applied := "", false
 	// copied: the copy folder joined a start or restart of this step (see initCopyParent).
 	copied := false
+	// missing: the folders the last readState found not applied, as the prompt
+	// and the stop lines name them (the project, Desk, or both).
+	var missing []string
 	readState := func() (string, bool) {
-		state, err := d.shareState(cfg, cfgFiles, dataDir, workspace)
-		if err != nil {
-			u.stopped(fmt.Sprintf("the box VM's folder state could not be read (%v); run `culibox box share list`, then culibox init again", err))
-			return "", false
+		// The state of the workspace and of every extra folder (Desk): the
+		// first one that is not applied, so a restart is asked for when any
+		// of them is missing from the VM.
+		state := ""
+		missing = nil
+		for _, f := range append([]string{workspace}, extra...) {
+			st, err := d.shareState(cfg, cfgFiles, dataDir, f)
+			if err != nil {
+				u.stopped(fmt.Sprintf("the box VM's folder state could not be read (%v); run `culibox box share list`, then culibox init again", err))
+				return "", false
+			}
+			if state == "" || state == "applied" {
+				state = st
+			}
+			if st != "applied" && !slices.ContainsFunc(missing, func(m string) bool { return sameFolder(m, f) }) {
+				missing = append(missing, f)
+			}
 		}
 		return state, true
 	}
 	if fresh || stoppedVM {
 		var ok bool
 		if covered, ok = initVMFolder(u, cfg, cfgFiles, dataDir, workspace, d, fresh); !ok {
+			return false
+		}
+		if !initVMExtras(u, cfg, cfgFiles, dataDir, workspace, extra, d, fresh) {
 			return false
 		}
 	}
@@ -290,7 +309,7 @@ func initBoxStep(u *initUI, cfg config.Config, cfgFiles []string, dataDir, works
 		if state != "applied" {
 			initCopyParent(u, cfg, cfgFiles, dataDir, d, false)
 			copied = true
-			if !initApplyShares(u, cfg, cfgFiles, dataDir, workspace, d, true) {
+			if !initApplyShares(u, cfg, cfgFiles, dataDir, missing, d, true) {
 				return false
 			}
 			applied = true
@@ -316,6 +335,9 @@ func initBoxStep(u *initUI, cfg config.Config, cfgFiles []string, dataDir, works
 		if covered, ok = initVMFolder(u, cfg, cfgFiles, dataDir, workspace, d, false); !ok {
 			return false
 		}
+		if !initVMExtras(u, cfg, cfgFiles, dataDir, workspace, extra, d, false) {
+			return false
+		}
 	}
 	state, ok := readState()
 	if !ok {
@@ -324,7 +346,7 @@ func initBoxStep(u *initUI, cfg config.Config, cfgFiles []string, dataDir, works
 	if state == "pending" && !fresh && !stoppedVM {
 		initCopyParent(u, cfg, cfgFiles, dataDir, d, false)
 		copied = true
-		if !initApplyShares(u, cfg, cfgFiles, dataDir, workspace, d, false) {
+		if !initApplyShares(u, cfg, cfgFiles, dataDir, missing, d, false) {
 			return false
 		}
 		applied = true
@@ -333,7 +355,7 @@ func initBoxStep(u *initUI, cfg config.Config, cfgFiles []string, dataDir, works
 		}
 	}
 	if state != "applied" {
-		u.stopped(fmt.Sprintf("the box VM does not have %s yet (state: %s); run `culibox box share apply` (restarts the box VM), then culibox init again", workspace, state))
+		u.stopped(fmt.Sprintf("the box VM does not have %s yet (state: %s); run `culibox box share apply` (restarts the box VM), then culibox init again", folderList(missing), state))
 		return false
 	}
 	if !copied {
@@ -349,22 +371,27 @@ func initBoxStep(u *initUI, cfg config.Config, cfgFiles []string, dataDir, works
 }
 
 // initApplyShares has the VM take its saved folder list, after saying so and
-// asking. force is only for a VM that is provably stopped (nothing can run in
+// asking. missing is the folders the VM does not have yet (the project, Desk,
+// or both), named in what it says. force is only for a VM that is provably stopped (nothing can run in
 // it, so nothing ends): `box share apply` then starts it with the list. It
 // reports false, with a stopped line naming a command that works from that
 // state, when the user declines or the apply fails.
-func initApplyShares(u *initUI, cfg config.Config, cfgFiles []string, dataDir, workspace string, d initDeps, force bool) bool {
+func initApplyShares(u *initUI, cfg config.Config, cfgFiles []string, dataDir string, missing []string, d initDeps, force bool) bool {
+	folders, them := folderList(missing), "it"
+	if len(missing) > 1 {
+		them = "them"
+	}
 	if force {
-		u.say("the box VM is stopped and does not have %s yet; applying the saved folder list starts it with the list", workspace)
+		u.say("the box VM is stopped and does not have %s yet; applying the saved folder list starts it with the list", folders)
 	} else {
-		u.say("the box VM does not have %s yet; taking it needs a restart of the box VM, which ends the sessions in it, and applies the whole saved folder list", workspace)
+		u.say("the box VM does not have %s yet; taking %s needs a restart of the box VM, which ends the sessions in it, and applies the whole saved folder list", folders, them)
 	}
 	if !u.ask("Apply it now?", true) {
 		if force {
 			// Not "run apply -force": by the time the user does, the VM may run boxes.
-			u.stopped(fmt.Sprintf("the box VM does not have %s yet; run culibox init again, which checks the VM first (`culibox box share apply -force` is only safe while the VM is still stopped)", workspace))
+			u.stopped(fmt.Sprintf("the box VM does not have %s yet; run culibox init again, which checks the VM first (`culibox box share apply -force` is only safe while the VM is still stopped)", folders))
 		} else {
-			u.stopped(fmt.Sprintf("the box VM does not have %s yet; run `culibox box share apply`, then culibox init again", workspace))
+			u.stopped(fmt.Sprintf("the box VM does not have %s yet; run `culibox box share apply`, then culibox init again", folders))
 		}
 		return false
 	}
@@ -384,6 +411,17 @@ func initApplyShares(u *initUI, cfg config.Config, cfgFiles []string, dataDir, w
 		return false
 	}
 	return true
+}
+
+// folderList names folders for a sentence: "a", "a and b", "a, b and c".
+func folderList(fs []string) string {
+	switch len(fs) {
+	case 0:
+		return ""
+	case 1:
+		return fs[0]
+	}
+	return strings.Join(fs[:len(fs)-1], ", ") + " and " + fs[len(fs)-1]
 }
 
 const initNoVMLine = "no VM folders to set: the box VM is macOS only; on Linux boxes run on this machine's docker and mount the workspace directly"
@@ -410,6 +448,23 @@ func initVMFolder(u *initUI, cfg config.Config, cfgFiles []string, dataDir, work
 		u.say("added %s to the box VM's folders", workspace)
 	}
 	return "", true
+}
+
+// initVMExtras adds the extra folders (Desk, on a fresh install) to the box
+// VM's folder list, in the same step and so the same apply as the workspace: no
+// restart of its own. A folder the list already covers is left alone. It stops
+// like the workspace does when one cannot be added. beforeSetup is as in
+// initVMFolder.
+func initVMExtras(u *initUI, cfg config.Config, cfgFiles []string, dataDir, workspace string, extra []string, d initDeps, beforeSetup bool) bool {
+	for _, f := range extra {
+		if sameFolder(f, workspace) {
+			continue
+		}
+		if _, ok := initVMFolder(u, cfg, cfgFiles, dataDir, f, d, beforeSetup); !ok {
+			return false
+		}
+	}
+	return true
 }
 
 // initCopyParent puts the folder private copies of git repos go in by default
@@ -781,9 +836,9 @@ func initBoxSetup(cfg config.Config, cfgFiles []string, home string, w io.Writer
 }
 
 // initDoctor is `culibox doctor` with the Input main builds for it.
-func initDoctor(cfg config.Config, src config.Source, cfgFiles []string, home string, w io.Writer) (int, []doctor.Result) {
+func initDoctor(cfg config.Config, src config.Source, cfgFiles []string, home string, explicitConfig bool, w io.Writer) (int, []doctor.Result) {
 	_, notice, envErr := config.HomeEnv(os.Getenv)
 	merged, cred := mergeCredentials(cfg, home)
-	return doctor.RunFailed(w, doctor.Input{Config: merged, Source: src, Home: home, XDGConfig: xdgConfigHome(), Commit: buildCommit(),
+	return doctor.RunFailed(w, doctor.Input{Config: merged, Source: src, Home: home, XDGConfig: xdgConfigHome(), Commit: buildCommit(), Version: version, ExplicitConfig: explicitConfig,
 		CredErrors: cred.Problems(), ConfigFiles: cfgFiles, EnvNotice: notice, EnvErr: envErr})
 }

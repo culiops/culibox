@@ -424,7 +424,7 @@ function makeDom({ page = true, version = "CuliBox v0.24.2 · commit abc1234", a
   const root = el("body");
   const dlg = root.appendChild(el("dialog", "settings-modal", page ? "as-page" : ""));
   const panels = {};
-  for (const id of ["manage", "creds", "settings", "tokens", "accounts", "about", "vmfolders", "wsroots", "linktrust"]) {
+  for (const id of ["manage", "creds", "settings", "tokens", "accounts", "about", "vmfolders", "wsroots", "linktrust", "health"]) {
     panels[id] = dlg.appendChild(el("div", id, "dbd"));
     if (id !== "manage") panels[id].appendChild(el("div", null, "set-head"));
   }
@@ -459,8 +459,9 @@ function makeDom({ page = true, version = "CuliBox v0.24.2 · commit abc1234", a
 }
 
 const HEAD_TABS = ["creds", "tokens", "settings", "accounts", "about", "vmfolders", "wsroots"];
-// Every page that has a head: the seven above (each with its one action) and Trusted hosts (#348), which has none.
-const HEAD_PAGES = [...HEAD_TABS, "linktrust"];
+// Every page that has a head: the seven above (each with its one action), and Trusted hosts (#348) and Health (#256),
+// which have none.
+const HEAD_PAGES = [...HEAD_TABS, "linktrust", "health"];
 const INFO = { version: "CuliBox v0.24.2 · commit abc1234", accountsLead: ACCOUNTS_LEAD };
 
 test("Settings -> Access names its tokens Device tokens: the old words are gone from its head, nav tab and phone footer", () => {
@@ -543,11 +544,11 @@ test("the first sentence of the accounts hint is the lead", () => {
   assert.deepStrictEqual(accountsLead(undefined), { lead: "", rest: "" });
 });
 
-test("each of the eight pages starts with one empty .set-head slot", () => {
+test("each of the nine pages starts with one empty .set-head slot", () => {
   for (const id of HEAD_PAGES) {
     const m = new RegExp('<div class="dbd pad" id="' + id + '"[^>]*>\\s*<div class="set-head"></div>').exec(HTML);
     assert.ok(m, "#" + id + " has the slot as its first child, empty (the phone's DOM carries nothing the head would draw)");
-    assert.strictEqual((HTML.match(/class="set-head"/g) || []).length, 8, "eight slots, none on Profiles");
+    assert.strictEqual((HTML.match(/class="set-head"/g) || []).length, 9, "nine slots, none on Profiles");
   }
   assert.doesNotMatch(HTML.slice(HTML.indexOf('id="manage"'), HTML.indexOf('id="pfv"')), /set-head/);
 });

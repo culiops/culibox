@@ -110,6 +110,8 @@ function rowSig(s, local) {
     l.sso || "", v.aws ? JSON.stringify(v.aws) : "",
     // Named connections: the chip (count, prod, write) and the SSO text read them.
     JSON.stringify(v.aws_connections),
+    // The CPU and memory line and its warnings (resRowSig, resline.js).
+    l.res || "",
   ]);
 }
 

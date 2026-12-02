@@ -424,3 +424,53 @@ func TestMountChangedHintIsOnlyWithoutAVMHook(t *testing.T) {
 		})
 	}
 }
+
+// A mount that carries ReplacedMsg (Desk's) says that text, and only that, when a
+// reused box shows another identity; a created box and a check that could not
+// run keep the context-path wording. The class is the context refusal either way.
+func TestMountChangedReplacedMsg(t *testing.T) {
+	const msg = "Desk was repaired or changed while its box was running; end the Desk sessions and start again."
+	mt := Mount{Host: "/d/.culibox-desk", ReplacedMsg: msg}
+	m, _ := vmManager(t, nil, nil)
+	err := m.mountChanged(mt, false, nil)
+	if err.Error() != msg {
+		t.Fatalf("reused: %q, want %q", err, msg)
+	}
+	for _, class := range []error{ErrContextMountChanged, ErrUnboxableWorkspace} {
+		if !errors.Is(err, class) {
+			t.Errorf("err is not %v", class)
+		}
+	}
+	for name, got := range map[string]error{
+		"created":     m.mountChanged(mt, true, nil),
+		"check ran":   m.mountChanged(mt, false, errors.New("exec failed")),
+		"plain mount": m.mountChanged(Mount{Host: "/d/x"}, false, nil),
+	} {
+		if !strings.HasPrefix(got.Error(), "context_paths /d/") {
+			t.Errorf("%s: %q, want the context-path wording", name, got)
+		}
+	}
+}
+
+// End to end: a running box whose Desk marker was replaced since it started is
+// refused in Desk's words (and kept, with its live session).
+func TestDeskMountReplacedWhileBoxRuns(t *testing.T) {
+	const msg = "Desk was repaired or changed while its box was running; end the Desk sessions and start again."
+	m, f := newTestManagerWithFake(t)
+	sf := &statFake{out: "10:20"}
+	sf.install(f)
+	dir := t.TempDir()
+	ms := ctxMounts(FileID{10, 20})
+	ms[0].ReplacedMsg = msg
+	if _, _, _, err := m.Wrap(context.Background(), dir, "s1", BoxKey{Context: "c"}, []string{"claude"}, nil, ms); err != nil {
+		t.Fatal(err)
+	}
+	sf.set("10:77", nil)
+	_, _, _, err := m.Wrap(context.Background(), dir, "s2", BoxKey{Context: "c"}, []string{"claude"}, nil, ms)
+	if err == nil || !errors.Is(err, ErrContextMountChanged) {
+		t.Fatalf("err = %v, want the mount refusal", err)
+	}
+	if !strings.HasPrefix(err.Error(), msg) || strings.Contains(err.Error(), "context_paths") {
+		t.Fatalf("err = %q, want Desk's text and no context-path wording", err)
+	}
+}

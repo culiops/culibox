@@ -64,9 +64,13 @@ type Server struct {
 	Shares box.SharesFunc
 	// VMFolders is the box VM's folder list service (macOS); nil = no VM.
 	VMFolders VMFolders
-	Terminal  http.Handler
-	EnvLabel  string // shown as the UI env badge; empty → no badge
-	EnvColor  string // CSS color for the env badge/strip
+	// Desk is the Desk folder (#397); nil = no /api/desk routes. DeskVM is its part
+	// of the box VM (macOS); nil elsewhere.
+	Desk     DeskService
+	DeskVM   DeskVM
+	Terminal http.Handler
+	EnvLabel string // shown as the UI env badge; empty → no badge
+	EnvColor string // CSS color for the env badge/strip
 	// RepliesEnabled mirrors config replies_enabled and is published in
 	// /api/meta so the client fails closed (reply UI off until it says true).
 	RepliesEnabled bool
@@ -311,6 +315,9 @@ func (s *Server) Handler() http.Handler {
 	protected.HandleFunc("/api/sessions", s.API.handleSessions)
 	protected.HandleFunc("/api/sessions/", s.API.handleSession)
 	protected.HandleFunc("/api/vm-state", s.API.handleVMState)
+	protected.HandleFunc("/api/health", s.API.handleHealth)
+	protected.HandleFunc("/api/health/disk", s.API.handleHealthDisk)
+	protected.HandleFunc("/api/resources", s.API.handleResources)
 	protected.HandleFunc("/api/box-image", s.handleBoxImage)
 	protected.HandleFunc("/api/handback", s.API.handleHandback)
 	protected.HandleFunc("/api/handback/", s.API.handleHandback)
@@ -332,6 +339,12 @@ func (s *Server) Handler() http.Handler {
 	if s.VMFolders != nil {
 		protected.HandleFunc("/api/vm-folders", s.handleVMFolders)
 		protected.HandleFunc("/api/vm-folders/apply", s.handleVMFoldersApply)
+	}
+	if s.Desk != nil {
+		protected.HandleFunc("/api/desk", s.handleDesk)
+		protected.HandleFunc("/api/desk/create", s.handleDeskCreate)
+		protected.HandleFunc("/api/desk/repair", s.handleDeskRepair)
+		protected.HandleFunc("/api/desk/one-click", s.handleDeskOneClick)
 	}
 	if s.Creds != nil {
 		protected.HandleFunc("/api/credentials", s.handleCredentials)
@@ -412,6 +425,14 @@ func (s *Server) Handler() http.Handler {
 		// Whether /api/bundle/imports exists on this instance, so the page does
 		// not request a route that answers 404 on every load.
 		meta["bundle_imports"] = s.Imports != nil
+		// Desk's profile and the profile its button starts, for the page's button;
+		// both "" when there is no Desk or no Desk profile.
+		meta["desk_profile"] = ""
+		meta["one_click_profile"] = ""
+		if s.Desk != nil {
+			meta["desk_profile"] = s.Desk.ProfileName()
+			meta["one_click_profile"] = s.oneClickProfile()
+		}
 		// The box VM folder list exists (macOS), and the last apply job while it
 		// runs or failed so a reload shows it; null otherwise.
 		meta["vm_folders"] = s.VMFolders != nil

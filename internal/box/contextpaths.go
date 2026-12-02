@@ -166,6 +166,9 @@ func (m *Manager) mountChanged(mt Mount, created bool, checkErr error) error {
 	default:
 		why = verdict + " (it was replaced since the box started)"
 	}
+	if mt.kind == mountExtra && mt.ReplacedMsg != "" && checkErr == nil && !created {
+		return &ctxMountError{ctxPathError{mt.ReplacedMsg}}
+	}
 	if mt.kind == mountWorkspace || mt.kind == mountGuard {
 		msg := what + " " + mt.Host + ": " + why + "; refusing"
 		if mt.kind == mountWorkspace && created && checkErr == nil && m.opts.VMIDs == nil {

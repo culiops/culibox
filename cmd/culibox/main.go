@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"runtime/debug"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -34,8 +35,10 @@ import (
 	"github.com/culiops/culibox/internal/config"
 	"github.com/culiops/culibox/internal/credfile"
 	"github.com/culiops/culibox/internal/datacompat"
+	"github.com/culiops/culibox/internal/desk"
 	"github.com/culiops/culibox/internal/doctor"
 	"github.com/culiops/culibox/internal/egress"
+	"github.com/culiops/culibox/internal/health"
 	"github.com/culiops/culibox/internal/instancelock"
 	"github.com/culiops/culibox/internal/launcher"
 	"github.com/culiops/culibox/internal/linktrust"
@@ -61,6 +64,10 @@ const conversationPollEvery = 5 * time.Second
 
 // uidemoVMFolders is set only by the uidemo-tagged file; nil in every normal build.
 var uidemoVMFolders func(home string) web.VMFolders
+
+// uidemoHealth is set only by the uidemo-tagged file: it swaps the health
+// service's sources for fakes. nil in every normal build.
+var uidemoHealth func(*health.Options)
 
 // uidemoScanBases is set only by the uidemo-tagged file: the folders the "Other places" scan
 // reads instead of the usual ones. nil in every normal build.
@@ -145,8 +152,8 @@ func main() {
 		// failure to name them leaves that list without them.
 		cfgFiles, _ := config.ConfigFiles(args.ConfigPath, args.ConfigSet, home, xdg, envHome)
 		in := doctor.Input{Config: cfg, Source: src, ConfigErr: cfgErr,
-			Home: home, XDGConfig: xdg, Commit: buildCommit(), CredErrors: cred.Problems(), ConfigFiles: cfgFiles,
-			EnvNotice: envNotice, EnvErr: envErr}
+			Home: home, XDGConfig: xdg, Commit: buildCommit(), Version: version, ExplicitConfig: args.ConfigSet,
+			CredErrors: cred.Problems(), ConfigFiles: cfgFiles, EnvNotice: envNotice, EnvErr: envErr}
 		if args.Cmd == "doctor" {
 			// Only here may doctor ask the registry; the bug report and the
 			// in-app doctor read the cache alone.
@@ -183,7 +190,7 @@ func main() {
 		os.Exit(runService(args, cfg, home, envHome, realServiceDeps(home, xdg), os.Stdout))
 	}
 	if args.Cmd == "init" {
-		os.Exit(runInit(args, home, os.Stdin, term.IsTerminal(int(os.Stdin.Fd())), os.Stdout, realInitDeps(home)))
+		os.Exit(runInit(args, home, os.Stdin, term.IsTerminal(int(os.Stdin.Fd())), os.Stdout, realInitDeps(home, args.ConfigSet)))
 	}
 	if args.Cmd == "store" {
 		os.Exit(runStore(args, cfg, home, os.Stdin, term.IsTerminal(int(os.Stdin.Fd())), os.Stdout))
@@ -211,8 +218,8 @@ func main() {
 		log.Fatalf("config: %v", err)
 	}
 	serve(cfg, baseCfg, cred.File, cred.Bad, home, cfgFiles, doctor.Input{Config: cfg, Source: src,
-		Home: home, XDGConfig: xdg, Commit: buildCommit(), CredErrors: cred.Problems(), ConfigFiles: cfgFiles,
-		EnvNotice: envNotice, RootNote: rootNote, Start: facts}, ring, args.Service)
+		Home: home, XDGConfig: xdg, Commit: buildCommit(), Version: version, ExplicitConfig: args.ConfigSet,
+		CredErrors: cred.Problems(), ConfigFiles: cfgFiles, EnvNotice: envNotice, RootNote: rootNote, Start: facts}, ring, args.Service, args.ConfigSet)
 }
 
 // boxConfigFiles: `box` uses the config files only for the macOS VM's
@@ -347,7 +354,7 @@ func buildCommit() string {
 }
 
 func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, home string, cfgFiles []string,
-	doctorIn doctor.Input, ring *logring.Ring, asService bool) {
+	doctorIn doctor.Input, ring *logring.Ring, asService, explicitConfig bool) {
 	started := time.Now()
 	// Absolute and clean: the darwin socket dir is a hash of this string, so two
 	// spellings of one dir must not yield two socket dirs.
@@ -404,12 +411,53 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 	if err != nil {
 		log.Fatalf("secrets: %v", err)
 	}
+	// Runtime profile store (config.Agents are read-only seeds; the store holds
+	// UI-created/edited profiles). The manager pushes the merged set to the launcher.
+	// Opened this early because the built-in Desk profile's name must not collide
+	// with a stored profile's.
+	profilesPath := profilesPathFor(cfg, dataDir)
+	warnLeftBehindProfiles(cfg, home, profilesPath)
+	if err := os.MkdirAll(filepath.Dir(profilesPath), 0o700); err != nil {
+		log.Fatalf("profiles dir: %v", err)
+	}
+	// A profiles.json this build cannot parse is left where it is: the store starts
+	// empty and refuses writes, never renaming the file away or saving over it.
+	st, parseErr, err := store.OpenOrReadOnly(profilesPath)
+	if err != nil {
+		log.Fatalf("profiles store: %v", err)
+	}
+	protected := protectedDirsOf(cfg, dataDir, cfgFiles)
+	// Desk: one folder object per instance. It reads and writes nothing here;
+	// the web handlers (create, repair, status) and the spawn gate use it.
+	dk := desk.New(desk.Options{Home: home, DataDir: dataDir,
+		DefaultInstance: desk.IsDefaultInstance(doctorIn.Source.Root.Kind, explicitConfig), Protected: protected})
 	// Seed a profile for the user's real $SHELL unless a configured agent already
 	// runs that binary, so a quick shell works out of the box. Virtual seed: it is
 	// recomputed every boot and never written to the profile store.
 	agents, shellProfile := config.WithDetectedShell(cfg.Agents)
 	if shellProfile == "" {
 		log.Printf("quick shell disabled: every candidate profile name is taken by another binary")
+	}
+	// The built-in Desk profile (#397): a virtual seed like the shell one, never
+	// written to config.json or desk.json. Its name is kept in memory only; the
+	// first save of its override records it (ProfileManager.SetBeforeSave).
+	recordedDesk := ""
+	if f, _, err := desk.Load(dataDir); err != nil {
+		log.Printf("desk: %v", err)
+	} else {
+		recordedDesk = f.ProfileName
+	}
+	deskProfile, hasDesk, deskReason := deskSeed(agents, storeProfileNames(st.List()), recordedDesk, dk)
+	if hasDesk {
+		agents = append(slices.Clip(agents), deskProfile)
+	} else {
+		log.Printf("desk: no profile (%s)", deskReason)
+	}
+	// What boot's boxed-workspace seeding may leave out: Desk's folder while Desk
+	// is not Ours (bootBoxedCwds). nil when there is no Desk profile.
+	var deskForBoot *desk.Desk
+	if hasDesk {
+		deskForBoot = dk
 	}
 
 	// Surface each agent's effective base so the clean-by-default posture is
@@ -533,6 +581,7 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 		log.Printf("session sidecar unreadable (%v); starting without restart-recovery metadata", err)
 	}
 	mgr.SetIDStatePath(filepath.Join(dataDir, "session-ids.json")) // ids are never reissued
+	wireDesk(dk, mgr, version, buildCommit())                      // Desk's guides and the spawn gate, before anything can spawn
 
 	// Containment layer. Installed BEFORE session reconcile so reattached boxed
 	// sessions can adopt their boxes; box reconcile runs AFTER, so the orphan
@@ -541,7 +590,6 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 	var boxNext *boxNextStep // what to do about it; nil when the layer built or nothing is wired
 	var layer *boxLayer
 	var boxes *box.Manager
-	protected := protectedDirsOf(cfg, dataDir, cfgFiles)
 	if l, err := newBoxLayer(cfg, dataDir, home, runtime.GOOS, boxvm.ExecRunner{}, protected); err != nil {
 		// Not fatal: without containment the console still runs, on the host
 		// tier, and says so rather than pretending to be contained.
@@ -783,7 +831,7 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 				return cli.ListBoxes(ctx, box.LabelInstance)
 			}
 		}
-		seedBoxedRegistry(boxedReg, mgr.List(), lnch.Clones(), lnch.BoxedDefaultCwds(), listBoxes)
+		seedBoxedRegistry(boxedReg, mgr.List(), lnch.Clones(), bootBoxedCwds(lnch.BoxedDefaultCwds(), deskForBoot), listBoxes)
 	}
 	// AFTER session reconcile: that pass adopts every surviving box, so what
 	// remains unclaimed here is genuinely orphaned.
@@ -816,19 +864,6 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 		}()
 	}
 
-	// Runtime profile store (config.Agents are read-only seeds; the store holds
-	// UI-created/edited profiles). The manager pushes the merged set to the launcher.
-	profilesPath := profilesPathFor(cfg, dataDir)
-	warnLeftBehindProfiles(cfg, home, profilesPath)
-	if err := os.MkdirAll(filepath.Dir(profilesPath), 0o700); err != nil {
-		log.Fatalf("profiles dir: %v", err)
-	}
-	// A profiles.json this build cannot parse is left where it is: the store starts
-	// empty and refuses writes, never renaming the file away or saving over it.
-	st, parseErr, err := store.OpenOrReadOnly(profilesPath)
-	if err != nil {
-		log.Fatalf("profiles store: %v", err)
-	}
 	if errors.Is(parseErr, datacompat.ErrNewer) {
 		// The message already names the file, the version and the way out.
 		log.Printf("profiles store: %v; no stored profile is loaded, profile edits are refused and no session can start until that is fixed and CuliBox restarted", parseErr)
@@ -848,7 +883,15 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 	// What CuliBox added itself is "builtin" in the profile list; config.json's own
 	// agents are "config" (#15). Derived every boot, never written to a file.
 	pm.SetBuiltin(builtinProfileNames(doctorIn.Source, cfg.Agents, agents))
-	recordBoxedProfiles(boxedReg, lnch.Clones(), lnch.BoxedDefaultCwds())
+	if hasDesk {
+		// The folder follows desk.json (Desk.Path), so a Desk made at another path
+		// is not left behind; the other fixed fields are forced the same way.
+		pm.SetLocked(deskProfile.Name, func(p config.AgentConfig) config.AgentConfig { return desk.Lock(p, dk.Path()) })
+		pm.SetBeforeSave(deskProfile.Name, dk.RecordProfileName)
+	}
+	// No profile may have a workspace in Desk's guides folder, which a sync replaces.
+	pm.SetGuidesDir(dk.Path)
+	recordBoxedProfiles(boxedReg, lnch.Clones(), bootBoxedCwds(lnch.BoxedDefaultCwds(), deskForBoot))
 	pm.SetCloneCheck(cloneSaveCheck(h, home, protected))
 	// A clone_of whose folder was boxed in place before the record kept a flag
 	// needs the user's ack at save (new or changed clone_of only, #371).
@@ -968,6 +1011,8 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 		Protected:        protected,
 		Shares:           vmShares,
 		VMFolders:        vmFolders,
+		Desk:             dk,
+		DeskVM:           newDeskVM(layer, vmFolders), // nil without a box VM (Linux)
 		Terminal:         terminal.NewAttachHandler(mgr.Get),
 		BoxRuntime:       layerRuntime(layer),
 		BoxImage:         boxImageHook(cfg, dataDir, layerImageFacts(layer)),
@@ -1041,6 +1086,8 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 	if layer != nil {
 		api.VMState = layer.vmStateAnswer
 	}
+	// The health page's service (#256); its VM question shares /api/vm-state's cache.
+	api.Health = newHealthService(cfg, dataDir, version, layer, pm, api.VMStateCached, adapter.SessionPids, mgr.LiveSessionBoxes, started)
 	// The file tree's git badges and diffs; nil without the box layer.
 	srv.Git = gitViewFor(layer, os.Getuid(), os.Getgid())
 	sweepGitLeftovers(srv.Git)

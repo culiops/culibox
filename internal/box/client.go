@@ -84,9 +84,15 @@ func (c CLIClient) RunEnv(ctx context.Context, args, env []string) (string, erro
 
 // Stdout is run with stdout alone as the answer. Stderr only enters the error:
 // a docker CLI or context warning beside a successful command must not be read
-// as part of what the command printed.
+// as part of what the command printed. WaitDelay as in Ping: a child that
+// inherited the pipe (a credential or ssh helper) cannot hold the call past ctx.
 func (c CLIClient) Stdout(ctx context.Context, args []string) (string, error) {
-	out, err := c.command(ctx, args...).Output()
+	cmd := c.command(ctx, args...)
+	cmd.WaitDelay = time.Second
+	out, err := cmd.Output()
+	if errors.Is(err, exec.ErrWaitDelay) {
+		err = nil // docker exited 0; a child kept the pipe
+	}
 	if err != nil {
 		var stderr string
 		var ee *exec.ExitError

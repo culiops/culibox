@@ -35,6 +35,7 @@ import (
 	"github.com/culiops/culibox/internal/bundle"
 	"github.com/culiops/culibox/internal/config"
 	"github.com/culiops/culibox/internal/credref"
+	"github.com/culiops/culibox/internal/desk"
 	"github.com/culiops/culibox/internal/gitrepo"
 	"github.com/culiops/culibox/internal/launcher"
 	"github.com/culiops/culibox/internal/secretstore"
@@ -857,6 +858,11 @@ type Info struct {
 	// start a fresh conversation because the old one's transcript was not in
 	// the box's home. The UI turns it into one toast.
 	ResumeSkipped string `json:"resume_skipped,omitempty"`
+	// StartNotice is a line the user should see once, when the session starts:
+	// today, Desk's "Guides could not be refreshed: ... This session sees the
+	// previous copy." Provider-neutral, set before publication, not persisted.
+	// The UI shows it as a toast.
+	StartNotice string `json:"start_notice,omitempty"`
 	// Account is the agent account the session runs under; empty for the
 	// default account, so a default session's wire shape is unchanged.
 	Account string `json:"account,omitempty"`
@@ -1116,6 +1122,8 @@ type Session struct {
 	cwdFormsCache []string
 	// resumeSkipped: see Info.ResumeSkipped. Set before publication, immutable.
 	resumeSkipped string
+	// startNotice: see Info.StartNotice. Set before publication, immutable.
+	startNotice string
 	// restarting latches the first Restart of an exited session, so a double
 	// click cannot start two replacements. Guarded by mu.
 	restarting bool
@@ -1551,7 +1559,7 @@ func (s *Session) Info() Info {
 	if s.status != statusDetached {
 		activity = activityOf(s.exited, s.exitCodeKnown, s.exitCode, s.lastActivityAt, time.Now(), idleThreshold, s.agentKind, s.submitted)
 	}
-	in := Info{ID: s.ID, Agent: s.Agent, Cwd: s.Cwd, Created: s.Created, Exited: s.exited, Status: s.status, Activity: activity, Name: s.name, Runtime: s.Runtime, ParentID: s.ParentID, Attached: s.sub != nil, Replyable: s.replyable, Options: s.options, Account: s.Account, ResumeSkipped: s.resumeSkipped}
+	in := Info{ID: s.ID, Agent: s.Agent, Cwd: s.Cwd, Created: s.Created, Exited: s.exited, Status: s.status, Activity: activity, Name: s.name, Runtime: s.Runtime, ParentID: s.ParentID, Attached: s.sub != nil, Replyable: s.replyable, Options: s.options, Account: s.Account, ResumeSkipped: s.resumeSkipped, StartNotice: s.startNotice}
 	in.Egress = EgressMode(s.EgressNonce != "", s.Bindings().Any() && !s.egressLocked().applied.Open)
 	in.EgressChange = s.egressChangeLocked()
 	in.BundleDrops = slices.Clone(s.BundleDrops)
@@ -1825,6 +1833,9 @@ type Manager struct {
 	// the one the box sees, so the box layer reads the identity inside the VM
 	// instead (box.Mount.CheckID, box.Options.VMIDs).
 	contextCheck func(path string) (*box.FileID, error)
+	// desk is the Desk folder (SetDesk): a spawn in it is prepared, and none
+	// may be in its guides folder. Nil: neither applies.
+	desk DeskPrep
 
 	// boxedRecorder persists a workspace as box-written before a boxed Wrap
 	// starts a box in it. Nil = nothing is recorded (tests, hosts without
@@ -2454,6 +2465,18 @@ func (m *Manager) Spawn(spec launcher.SpawnSpec) (*Session, error) {
 	if spec.Cwd != "" && absErr == nil {
 		spec.Cwd = absCwd
 	}
+	// Desk (#397). No workspace, of any profile or tier, may be Desk's guides
+	// folder or inside it: CuliBox replaces it on every sync. Whether the spawn is
+	// in Desk's own folder, and what Desk then does, is decided below, once the
+	// tier and any clone are known. Both are decided by file identity (deskFolder),
+	// so another spelling of a folder (case on macOS, a link) is the same folder.
+	m.mu.Lock()
+	dk := m.desk
+	m.mu.Unlock()
+	atDesk, inGuides := deskFolder(dk, spec.Cwd)
+	if inGuides {
+		return nil, desk.GuidesWorkspaceError(spec.Cwd)
+	}
 	switch {
 	case cl != nil:
 		if runtime != config.RuntimeBox {
@@ -2539,6 +2562,51 @@ func (m *Manager) Spawn(spec launcher.SpawnSpec) (*Session, error) {
 		}
 		if _, err := checkContext(); err != nil {
 			return nil, err
+		}
+	}
+
+	// After every cheap refusal and before the box VM starts. Desk's mounts
+	// (guides/ and the marker, read-only) join the box's below, and its guides and
+	// placeholders are brought up to date, in two cases:
+	//   - the spawn is in Desk's own folder and goes through Desk (gatesDesk: the
+	//     Desk profile, or a Desk desk.json records). Desk must be CuliBox's
+	//     (desk.ErrNotReady otherwise); a Host spawn is prepared too and has no
+	//     mounts to take. Before any Desk is recorded a folder at the default path
+	//     is the user's own, and another profile spawns there as in any folder.
+	//   - a box's in-place workspace holds Desk's folder (a user-picked Desk path
+	//     inside it): the box would show guides/ and the marker writable, so when
+	//     Desk is CuliBox's they are mounted read-only there too. A Desk that is not
+	//     CuliBox's is nothing to protect (the spawn goes on as any); a guides
+	//     folder that cannot be made fails the spawn, as in Desk's folder.
+	// Neither is for a clone or private-copy spawn: its workspace is the copy.
+	//
+	// The mounts must land where the box shows the workspace, or guides/ and the
+	// marker stay writable through it. In Desk's folder the workspace becomes
+	// Desk's own path (the folder is the same by identity; the user's spelling may
+	// be a case variant or an alias), which is where Desk names its mounts. In a
+	// workspace that holds Desk, each mount is placed below the workspace's own
+	// spelling (mountsInWorkspace). box.Wrap refuses an identity-checked mount
+	// inside the workspace that the workspace mount would not cover.
+	var deskMounts []box.Mount
+	var startNotice string
+	if dk != nil && cl == nil && copyDir == "" {
+		gate := atDesk && gatesDesk(dk, spec.Agent)
+		holds := !gate && runtime == config.RuntimeBox && deskHolds(dk, spec.Cwd)
+		if gate || holds {
+			p, err := prepareDesk(dk, spec.Agent)
+			switch {
+			case err == nil:
+				deskMounts, startNotice = p.Mounts, p.Notice
+				if gate {
+					spec.Cwd = dk.Path()
+					absCwd = spec.Cwd
+				} else {
+					deskMounts = mountsInWorkspace(spec.Cwd, deskMounts)
+				}
+			case holds && errors.Is(err, desk.ErrNotReady):
+			default:
+				return nil, err
+			}
 		}
 	}
 
@@ -2877,6 +2945,12 @@ func (m *Manager) Spawn(spec launcher.SpawnSpec) (*Session, error) {
 			env = append(env, config.ContextPathsEnv+"="+config.ContextPathsEnvValue(ctxPaths))
 			log.Printf("session %s (profile %s): context paths %v", id, spec.Agent, ctxPaths)
 		}
+		if len(deskMounts) > 0 {
+			// Read-only over the same path in the box, so no session in Desk's
+			// folder can edit the guides or the marker. A live box without them is
+			// refused, an idle one recreated (reuseMounts).
+			mounts = append(slices.Clip(mounts), deskMounts...)
+		}
 		if recordBoxed != nil {
 			// Last step before the box exists: from here the agent may write in
 			// the workspace, so the host must already remember that it did.
@@ -3152,6 +3226,7 @@ func (m *Manager) Spawn(spec launcher.SpawnSpec) (*Session, error) {
 	// have; its history starts empty and is complete until proven otherwise.
 	sess.costComplete = isClaudeBin(bin)
 	sess.resumeSkipped = resumeSkipped
+	sess.startNotice = startNotice
 	sess.base = maps.Clone(baseAccess) // its own: a re-probe writes into it
 	sess.sso = ssoInfo
 	sess.onSubmitted = m.submittedHook(id)
@@ -3588,6 +3663,26 @@ func (m *Manager) LiveBoxCounts() map[string]int {
 			continue
 		}
 		out[s.Box]++
+	}
+	return out
+}
+
+// LiveSessionBoxes maps every session that has not exited to the name of the
+// box it runs in ("" for a host session), for the resource sampler. Nested
+// shells are included. Names come from the registry, so no docker call.
+func (m *Manager) LiveSessionBoxes() map[string]string {
+	m.mu.Lock()
+	ss := make([]*Session, 0, len(m.sessions))
+	for _, s := range m.sessions {
+		ss = append(ss, s)
+	}
+	m.mu.Unlock()
+	out := make(map[string]string, len(ss))
+	for _, s := range ss {
+		if s.Exited() {
+			continue
+		}
+		out[s.ID] = s.Box
 	}
 	return out
 }

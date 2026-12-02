@@ -20,6 +20,7 @@ import (
 	"github.com/culiops/culibox/internal/broker"
 	"github.com/culiops/culibox/internal/config"
 	"github.com/culiops/culibox/internal/credfile"
+	"github.com/culiops/culibox/internal/desk"
 	"github.com/culiops/culibox/internal/launcher"
 	"github.com/culiops/culibox/internal/secretchain"
 	"github.com/culiops/culibox/internal/session"
@@ -59,7 +60,7 @@ const (
 // ProfileView is a profile for GET /api/profiles. Editable = came from the
 // runtime store (config seeds are read-only). Source says where the profile
 // came from; it is derived on every read and never written to a file, and
-// Editable is exactly Source == ProfileSourceRuntime. Runtime is the EFFECTIVE
+// Editable is Source == ProfileSourceRuntime, or a locked built-in (Desk). Runtime is the EFFECTIVE
 // tier the spawn form should open on — already resolved against the instance
 // default, so the client never has to re-derive containment policy.
 type ProfileView struct {
@@ -103,6 +104,12 @@ type ProfileView struct {
 	GitHubWrite bool     `json:"github_write,omitempty"`
 	GitHubPAT   bool     `json:"github_pat,omitempty"`
 	Tokens      []string `json:"tokens,omitempty"`
+	// Secrets are the names of the profile's own secrets (never a value or a
+	// source), and EgressOpen its egress_open switch: with the bindings above
+	// they say a session can reach more than its folder, which the one-click
+	// button never starts without the dialog's reach preview.
+	Secrets    []string `json:"secrets,omitempty"`
+	EgressOpen bool     `json:"egress_open,omitempty"`
 	// Network is the posture a session of this profile reports ("allowlist",
 	// "open" or "": session.EgressMode applied to the profile's bindings).
 	Network string `json:"network,omitempty"`
@@ -159,6 +166,12 @@ type ProfileView struct {
 	GitHubPermissions map[string]string    `json:"github_permissions,omitempty"`
 	EgressAllow       []string             `json:"egress_allow,omitempty"`
 	CloneShare        []string             `json:"clone_share,omitempty"`
+	// Locked names the fields (by their json names) the profile's maker fixes:
+	// the user cannot change them, and the editor shows them read-only. Desk
+	// marks the built-in Desk profile, which is Source builtin and still
+	// Editable: its other fields are saved as an override.
+	Locked []string `json:"locked,omitempty"`
+	Desk   bool     `json:"desk,omitempty"`
 }
 
 // ProfileGitHubRepos is one owner of a profile's GitHub binding and the repos it
@@ -254,6 +267,97 @@ type ProfileManager struct {
 	rec CredRecorder
 	// builtin names the seeds CuliBox added itself (see SetBuiltin); nil = none.
 	builtin map[string]bool
+	// locked maps a built-in profile name to the function that forces its locked
+	// fields (SetLocked); nil = none is locked. beforeSave maps a name to a hook
+	// run before that profile is first stored (SetBeforeSave).
+	locked     map[string]func(config.AgentConfig) config.AgentConfig
+	beforeSave map[string]func() error
+	// deskPath is the Desk folder (nil = no Desk): no profile may have its
+	// default_cwd in Desk's guides folder (checkGuidesCwd).
+	deskPath func() string
+}
+
+// ErrDeskBuiltin: the built-in Desk profile, which has no override to drop, was
+// asked to be deleted.
+var ErrDeskBuiltin = errors.New("Desk is built in and cannot be deleted; use Reset to drop your changes.")
+
+// errDeskFixed: a save of a locked profile changed a locked field.
+var errDeskFixed = errors.New("Desk's folder, tier and credentials are fixed; the other changes are kept.")
+
+// SetLocked makes name a locked built-in profile (Desk): lock forces the fixed
+// fields of whatever profile has that name, at read (merged) as well as at save,
+// so an override stored by another build cannot lift them. A save that changes
+// a fixed field is refused, and deleting the built-in itself is refused; an
+// override can be removed, which resets the profile. Call at boot.
+func (m *ProfileManager) SetLocked(name string, lock func(config.AgentConfig) config.AgentConfig) {
+	m.mu.Lock()
+	if m.locked == nil {
+		m.locked = map[string]func(config.AgentConfig) config.AgentConfig{}
+	}
+	m.locked[name] = lock
+	m.apply(m.merged())
+	m.mu.Unlock()
+}
+
+// Reapply hands the launcher the merged profiles again. A locked profile's
+// fixed fields are read from live state at that moment (Desk's folder follows
+// desk.json), so a caller that changed that state calls this afterwards. It
+// takes the manager's mutex: never call it while holding Desk's lock, whose
+// save hook takes the two in the other order.
+func (m *ProfileManager) Reapply() {
+	m.mu.Lock()
+	m.apply(m.merged())
+	m.mu.Unlock()
+}
+
+// CheckLocked is nil unless p is a locked built-in profile (Desk) that changes
+// a fixed field. The API calls it before the general validation, so the user
+// is told the field is fixed rather than an error of the value they put there.
+func (m *ProfileManager) CheckLocked(p config.AgentConfig) error {
+	m.mu.Lock()
+	lock, locked := m.locked[p.Name]
+	m.mu.Unlock()
+	if locked && desk.LockedDiffers(p, lock(p)) {
+		return errDeskFixed
+	}
+	return nil
+}
+
+// SetGuidesDir tells the manager where Desk is (a func, as the path can change
+// when Desk is created elsewhere), so a save whose default_cwd is Desk's guides
+// folder or inside it is refused (checkGuidesCwd). Call at boot.
+func (m *ProfileManager) SetGuidesDir(deskPath func() string) {
+	m.mu.Lock()
+	m.deskPath = deskPath
+	m.mu.Unlock()
+}
+
+// checkGuidesCwd refuses any profile, Desk's or not, whose default_cwd is
+// Desk's guides folder or inside it. CuliBox replaces that folder on every
+// guides sync and removes what the shipped set does not have, so a workspace or
+// clone made there would be deleted. This is what keeps a clone dir out of the
+// RemoveAll sites in internal/desk/guides.go (pinned in clonedir_guard_test.go).
+func (m *ProfileManager) checkGuidesCwd(p config.AgentConfig) error {
+	m.mu.Lock()
+	f := m.deskPath
+	m.mu.Unlock()
+	if f == nil || p.DefaultCwd == "" || !desk.InsideGuides(f(), p.DefaultCwd) {
+		return nil
+	}
+	return config.WithField("default_cwd", fmt.Errorf("%s is inside Desk's guides folder, which CuliBox replaces; choose another folder.", p.DefaultCwd))
+}
+
+// SetBeforeSave installs a hook that runs, under the manager's lock, before
+// the profile name is stored for the first time (when it has no override). An
+// error from it stops the save. Desk uses it to record its profile name before
+// an override exists. Call at boot.
+func (m *ProfileManager) SetBeforeSave(name string, f func() error) {
+	m.mu.Lock()
+	if m.beforeSave == nil {
+		m.beforeSave = map[string]func() error{}
+	}
+	m.beforeSave[name] = f
+	m.mu.Unlock()
 }
 
 // SetBuiltin names the seeds that are built in: profiles CuliBox put there
@@ -659,19 +763,28 @@ func (m *ProfileManager) merged() []config.AgentConfig {
 	for _, name := range m.seedOrder {
 		seen[name] = true
 		if p, ok := stored[name]; ok {
-			out = append(out, m.scopeOptions(p))
+			out = append(out, m.lockOf(m.scopeOptions(p)))
 		} else {
-			out = append(out, m.scopeOptions(m.seeds[name]))
+			out = append(out, m.lockOf(m.scopeOptions(m.seeds[name])))
 		}
 	}
 	var extra []config.AgentConfig
 	for name, p := range stored {
 		if !seen[name] {
-			extra = append(extra, m.scopeOptions(p))
+			extra = append(extra, m.lockOf(m.scopeOptions(p)))
 		}
 	}
 	sort.Slice(extra, func(i, j int) bool { return extra[i].Name < extra[j].Name })
 	return append(out, extra...)
+}
+
+// lockOf is p with its fixed fields forced when its name is a locked built-in
+// profile, else p.
+func (m *ProfileManager) lockOf(p config.AgentConfig) config.AgentConfig {
+	if lock, ok := m.locked[p.Name]; ok {
+		return lock(p)
+	}
+	return p
 }
 
 // Views returns the merged profiles + their options for the UI.
@@ -718,10 +831,16 @@ func (m *ProfileManager) viewsLocked() ([]ProfileView, func(config.AgentConfig) 
 		case m.builtin[a.Name]:
 			source = ProfileSourceBuiltin
 		}
+		_, isLocked := m.locked[a.Name]
+		if isLocked {
+			// A locked built-in stays builtin with an override stored, and its
+			// unfixed fields are editable.
+			source = ProfileSourceBuiltin
+		}
 		pv := ProfileView{
 			Name:            a.Name,
 			Account:         a.Account,
-			Editable:        source == ProfileSourceRuntime,
+			Editable:        source == ProfileSourceRuntime || isLocked,
 			Source:          source,
 			Runtime:         rt,
 			RuntimeAsked:    asked,
@@ -733,6 +852,8 @@ func (m *ProfileManager) viewsLocked() ([]ProfileView, func(config.AgentConfig) 
 			LegacyBypassKey: config.LegacyBypassKey(m.optDefs, a),
 			Bin:             a.Bin,
 			Tokens:          slices.Clone(a.Tokens),
+			Secrets:         slices.Clone(a.Secrets),
+			EgressOpen:      a.EgressOpen,
 			// A boxed spawn has egress when it is bound or egress is mandatory
 			// (the needEgress rule of Manager.Spawn); the host tier never has it.
 			Network:        session.EgressMode(rt == config.RuntimeBox && (bound || m.egressAll), bound && !a.EgressOpen),
@@ -747,6 +868,10 @@ func (m *ProfileManager) viewsLocked() ([]ProfileView, func(config.AgentConfig) 
 			HostKeeps:      config.HostKeeps(a),
 			EgressAllow:    slices.Clone(a.EgressAllow),
 			CloneShare:     slices.Clone(a.CloneShare),
+		}
+		if isLocked {
+			pv.Desk = true
+			pv.Locked = desk.LockedFields()
 		}
 		if pv.Claude && m.boxCred != nil {
 			pending = append(pending, pendingBoxCred{idx: len(out), cfg: a})
@@ -936,6 +1061,14 @@ func (m *ProfileManager) Save(p config.AgentConfig) error {
 // failed store write comes back as a *storeFailure. On success it returns the
 // revision of the stored profile as Get shows it.
 func (m *ProfileManager) save(p config.AgentConfig, o SaveOpts, guard func() error) (string, error) {
+	// First, so that a fixed field changed is reported as that, not as a
+	// follow-on error of the changed value (host tier with box_only, ...).
+	if err := m.CheckLocked(p); err != nil {
+		return "", err
+	}
+	if err := m.checkGuidesCwd(p); err != nil {
+		return "", err
+	}
 	if err := config.ValidateProfile(p, m.optDefs); err != nil {
 		return "", err
 	}
@@ -988,6 +1121,13 @@ func (m *ProfileManager) save(p config.AgentConfig, o SaveOpts, guard func() err
 	}
 	if err := m.checkMergeHomeAckLocked(p, cur.CloneMergeHome, cur.CloneOf, o); err != nil {
 		return "", err
+	}
+	if hook, ok := m.beforeSave[p.Name]; ok {
+		if _, stored := m.store.Get(p.Name); !stored {
+			if err := hook(); err != nil {
+				return "", err
+			}
+		}
 	}
 	if err := m.recordLocked(action, p.Name, detail); err != nil {
 		return "", err
@@ -1207,6 +1347,9 @@ func (m *ProfileManager) remove(name string, rev *string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if _, ok := m.store.Get(name); !ok {
+		if _, locked := m.locked[name]; locked {
+			return ErrDeskBuiltin
+		}
 		return store.ErrNotFound
 	}
 	if rev != nil {

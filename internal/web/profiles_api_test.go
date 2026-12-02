@@ -1358,3 +1358,24 @@ func TestProfilePutRoundTripsAddedConnection(t *testing.T) {
 		t.Fatalf("a PUT at the old rev: %d %s, want 409 profile_changed", again.Code, again.Body)
 	}
 }
+
+// The view names a profile's own secrets and its egress_open switch (names and
+// a bool, never a value), which the one-click button reads as reach beyond the
+// folder.
+func TestProfileViewNamesSecretsAndEgressOpen(t *testing.T) {
+	seeds := []config.AgentConfig{
+		{Name: "s", Bin: "claude", Runtime: config.RuntimeBox, Secrets: []string{"API_KEY"}, EgressOpen: true},
+		{Name: "plain", Bin: "claude", Runtime: config.RuntimeBox},
+	}
+	pm := NewProfileManager(seeds, nil, "", nil, newFakeStore(), func([]config.AgentConfig) {})
+	got := map[string]ProfileView{}
+	for _, v := range pm.Views() {
+		got[v.Name] = v
+	}
+	if v := got["s"]; len(v.Secrets) != 1 || v.Secrets[0] != "API_KEY" || !v.EgressOpen {
+		t.Fatalf("view = %+v", v)
+	}
+	if v := got["plain"]; len(v.Secrets) != 0 || v.EgressOpen {
+		t.Fatalf("plain view = %+v", v)
+	}
+}

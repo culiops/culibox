@@ -615,6 +615,16 @@
   /* At the 200px minimum New session has 85px for its 80px label (measured): the plus would clip the word, so the row
      (a size container, below) drops it below 190px, where only the label fits. */
   @container (max-width: 189px) { #side-new .ui-icon { display: none; } }
+  /* #397: with Desk in the row the plus goes earlier (the row is 258px at the default 290px sidebar, measured), and in a
+     narrower sidebar Desk shows its glyph alone (its title and accessible name keep the words). Below a ~235px sidebar New
+     session's word ellipsizes (it fitted down to the 200px minimum before Desk joined the row). */
+  #side-desk .ui-icon { display: none; }
+  @container (max-width: 249px) { .xnewrow:has(#side-desk:not([hidden])) #side-new .ui-icon { display: none; } }
+  @container (max-width: 225px) {
+    #side-top .xnewrow #side-desk { width: var(--h-ctl); padding: 0; justify-content: center; }
+    #side-desk .ui-icon { display: block; }
+    #side-desk .desk-lbl { display: none; }
+  }
   .pbtn {
     width: 100%; padding: 8px 12px; font: 600 var(--t-md) var(--font-ui); cursor: pointer;
     background: var(--accent); color: var(--on-fill); border: 0; border-radius: var(--r-ctl);
@@ -632,6 +642,11 @@
   /* The label is centred, so the 2px side padding only shows at the 200px sidebar, where New session gets 85px for its
      80px label (measured); the ellipsis is a guard for a wider fallback font, never a two-line button. */
   #side-top .xnewrow #side-new { flex: 1; min-width: 0; margin-right: 4px; white-space: nowrap; padding: 0 2px; overflow: hidden; text-overflow: ellipsis; }
+  /* #397: Desk shares the row with New session, a secondary at the kit's 28px. Its word never shrinks (another one-click
+     profile's name ellipsizes past 96px); New session gives way, and drops its plus at the narrow widths as before. */
+  #side-top .xnewrow #side-desk { flex: none; height: var(--h-ctl); max-width: 96px; margin-right: 4px; padding: 0 10px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #side-top .xnewrow #side-desk[hidden] { display: none; }
+  #side-top .xnewrow #side-desk.desk-gated { color: var(--muted); }
   #side-top .xlay-wrap { display: inline-flex; }
   #side-top .xlay svg { display: block; }
   #side-top .xlay-wrap > .menu.xmenu:has(> .menu-item) { position: absolute; top: calc(100% + 4px); right: 0; z-index: 50; width: max-content; min-width: min(180px, 100%); max-width: 100%; }
@@ -825,6 +840,14 @@
   #vmapply-banner-slot[hidden] { display: none; }
   #vmapply-banner-slot .vmapply-link { align-self: flex-start; padding: 0; min-height: 0; color: var(--accent); }
   #vmapply-banner-slot .vmapply-link:hover { background: transparent; text-decoration: underline; }
+  /* The low-disk banner (#256, diskbanner.js) sits under the system banner: the store's amber .banner.is-needs; critical is
+     the red tint with a red ring and title. The body is --fg (it is the warning, not a muted aside). */
+  #disk-banner-slot { flex: none; }
+  #disk-banner-slot[hidden] { display: none; }
+  #disk-banner-slot .banner-title .ui-icon { flex: none; }
+  #disk-banner-slot .banner.hl-crit { background: var(--red-tint); box-shadow: inset 0 0 0 1px rgba(240,106,106,.45); }
+  #disk-banner-slot .banner.hl-crit .banner-title { color: var(--red); }
+  #disk-banner-slot .banner p { color: var(--fg); }
   /* The store banner's one form (DD§A9 M8.7): the field, its error under it, then Unlock; stacked in the 290 px column. */
   #store-banner-slot .storeslot { display: block; }
   #store-banner-slot .storeform { flex-direction: column; align-items: stretch; gap: var(--sp-2); }
@@ -992,6 +1015,50 @@
     white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   }
   #sessions .drow .sub.amber { color: var(--amber); }
+  /* The CPU and memory line (#130, resline.js; mockup 256-130 05): the whole line is the process-list button (the 290px
+     column has no room for the numbers and a separate button), the small activity tile at its end says it can be pressed;
+     hover and the open state light it like the row's ⋯. Under it, a box at its memory cap (and a box whose processes the
+     kernel killed for memory) gets the amber warning; an OOM count that rose since the last sample is red. */
+  #sessions .drow .hl-res { display: flex; align-items: center; gap: 4px; max-width: calc(100% - 19px); box-sizing: border-box; margin: 0 0 0 15px; padding: 0 4px; border: 0; border-radius: var(--r-chip); background: transparent; font: inherit; font-size: var(--t-sm); line-height: var(--lh-sm); color: var(--muted); font-variant-numeric: tabular-nums; text-align: left; cursor: pointer; }
+  #sessions .drow .hl-res:hover, #sessions .drow .hl-res[aria-expanded="true"] { color: var(--fg); background: var(--raise); }
+  #sessions .drow .hl-res-t { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #sessions .drow .hl-pchip { flex: none; display: inline-grid; place-items: center; width: 18px; height: 16px; border-radius: var(--r-chip); background: var(--raise); color: var(--muted); }
+  #sessions .drow .hl-res:hover .hl-pchip, #sessions .drow .hl-res[aria-expanded="true"] .hl-pchip { background: var(--line); color: var(--fg); }
+  #sessions .drow .hl-cap { display: flex; gap: 6px; align-items: flex-start; margin: 4px 0 2px 19px; padding: 5px 8px; border-radius: var(--r-ctl); background: var(--amber-tint); color: var(--amber); font-size: var(--t-sm); line-height: var(--lh-sm); }
+  #sessions .drow .hl-cap .ui-icon { flex: none; margin-top: 3px; }
+  #sessions .drow .hl-cap.hl-oom.is-new { background: var(--red-tint); color: var(--red); }
+  /* The process panel (#130, procpanel.js; mockups 256-130 12 and 13): non-modal, 520px, its left edge on the sidebar's
+     right edge and its top level with the row, over the panes, on the kit's popover surface (.menu / #ft-menu: --panel,
+     a --line border, --r-card, --e-pop). One line per process: Name (with the └ tree of a host session), PID, State,
+     Mem, CPU, Age; the Name column takes what is left and ellipsizes. */
+  #hl-pop .hl-dcap { display: flex; gap: 6px; align-items: flex-start; margin: 0 10px 6px; padding: 5px 8px; border-radius: var(--r-ctl); background: var(--amber-tint); color: var(--amber); font-size: var(--t-sm); line-height: var(--lh-sm); }
+  #hl-pop .hl-dcap .ui-icon { flex: none; margin-top: 3px; }
+  #hl-pop .hl-dwrap { min-height: 0; overflow: auto; scrollbar-width: thin; padding: 0 6px 0 10px; }
+  #hl-pop table { width: 100%; border-collapse: collapse; font-size: var(--t-sm); line-height: 20px; color: var(--fg); font-variant-numeric: tabular-nums; }
+  #hl-pop th { position: sticky; top: 0; background: var(--panel); font-weight: var(--w-medium); color: var(--muted); text-align: right; padding: 0 0 0 8px; white-space: nowrap; border-bottom: 1px solid var(--line); }
+  #hl-pop td { padding: 1px 0 1px 8px; text-align: right; white-space: nowrap; vertical-align: top; }
+  #hl-pop th:first-child, #hl-pop td:first-child { text-align: left; padding-left: 0; }
+  #hl-pop td.hl-dn { font-family: var(--font-mono); max-width: 0; width: 100%; overflow: hidden; text-overflow: ellipsis; unicode-bidi: isolate; }
+  #hl-pop td.hl-dn .hl-tr { color: var(--muted); } /* the mockup's --faint is for rules, never text (desktop-type.test.js) */
+  #hl-pop td.hl-dpid, #hl-pop td.hl-dst, #hl-pop td.hl-dage { color: var(--muted); }
+  #hl-pop td.hl-dst { text-align: left; }
+  #hl-pop th.hl-dst { text-align: left; }
+  /* A fixed State column, so the columns do not shift as states change between refreshes. "waiting (D)" fits on one line. */
+  #hl-pop td.hl-dst, #hl-pop th.hl-dst { width: 104px; min-width: 104px; }
+  #hl-pop tr.is-d td.hl-dst { color: var(--amber); }
+  #hl-pop tbody tr:hover { background: var(--hover); }
+  /* "measuring…", "unavailable: <reason>" or "no processes" in place of the rows. */
+  #hl-pop td.hl-dmsg { text-align: left; padding-left: 0; color: var(--muted); white-space: normal; }
+  #hl-pop { position: fixed; z-index: 60; width: 520px; max-height: calc(100vh - 16px); box-sizing: border-box; display: flex; flex-direction: column;
+    background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-card); box-shadow: var(--e-pop); color: var(--fg); }
+  #hl-pop .hl-pop-head { flex: none; display: flex; align-items: center; gap: var(--sp-2); padding: 8px 8px 8px 14px; border-bottom: 1px solid var(--line); }
+  #hl-pop .hl-pop-ttl { flex: 1 1 auto; min-width: 0; display: flex; align-items: baseline; gap: 8px; }
+  #hl-pop .hl-pop-sess { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--t-md); line-height: var(--lh-md); font-weight: var(--w-semibold); }
+  #hl-pop .hl-pop-t { flex: none; font-size: var(--t-sm); line-height: var(--lh-sm); color: var(--muted); }
+  #hl-pop .hl-pop-sub { flex: none; font-size: var(--t-sm); line-height: var(--lh-sm); color: var(--muted); font-variant-numeric: tabular-nums; }
+  #hl-pop .hl-dcap { margin: 10px 14px 2px; }
+  #hl-pop .hl-dwrap { flex: 0 1 auto; padding: 6px 14px 0; }
+  #hl-pop .hl-pop-note { flex: none; margin: 0; padding: 8px 14px 10px; border-top: 1px solid var(--line); margin-top: 6px; font-size: var(--t-sm); line-height: var(--lh-sm); color: var(--muted); }
   /* A companion shell under its parent (v5-3): "↳ shell N" + the chip, indented,
      one line, no sub-line. The status dot is the shell's own, smaller than a
      session's so the row reads as a child. */
@@ -2264,6 +2331,9 @@
   .empst-step .empst-d { grid-column: 2; font-size: var(--t-sm); }
   .empst-row .btn, .empst-step .btn, .empst-step .pbtn { grid-row: 1 / 3; align-self: center; }
   .empst-step .btn, .empst-step .pbtn { grid-column: 3; }
+  /* #397: step 1 with Desk holds two buttons, Start at Desk over New session, one width. */
+  .empst-step .empst-btns { grid-row: 1 / 3; grid-column: 3; align-self: center; display: flex; flex-direction: column; align-items: stretch; gap: 6px; }
+  .empst-guides { margin: 6px 0 0; color: var(--muted); font-size: var(--t-sm); overflow-wrap: anywhere; }
   .empst-row .btn { grid-column: 2; }
   .empst .btn {
     padding: 4px 10px; font-family: var(--font-ui); font-size: var(--t-sm); line-height: normal;
@@ -3036,6 +3106,7 @@
   #page-host > #settings-modal.as-page > #settings-tabs .t[data-tab="settings"] { order: 10; }
   #page-host > #settings-modal.as-page > #settings-tabs .t[data-tab="linktrust"] { order: 11; }
   #page-host > #settings-modal.as-page > #settings-tabs .t[data-tab="about"] { order: 12; }
+  #page-host > #settings-modal.as-page > #settings-tabs .t[data-tab="health"] { order: 13; }
   /* A row is the kit .nav-item (§C7): 30px, 0 10px, 4px radius, 13/20, hover --hover, selected --raise at 500
      (§B1.2: no accent bar). Sign out… is a row too, neutral, last: `margin-top: auto` takes the nav's free
      height, so it rests above the 12px foot padding (the frame's spacer). */
@@ -3071,6 +3142,9 @@
      than run out of the page. */
   #page-host > #settings-modal.as-page > .dbd > .set-head,
   #page-host > #settings-modal.as-page #pfv .pfv-head { display: flex; flex-wrap: wrap; align-items: flex-start; gap: var(--sp-4); padding: var(--sp-6) 0 var(--sp-5); }
+  /* #397: "One-click starts" above the page head: one quiet line, the select at the kit's control height. */
+  #page-host > #settings-modal.as-page #pfv #pfv-oneclick { padding: var(--sp-4) 0 var(--sp-3); border-bottom: 1px solid var(--border); }
+  #page-host > #settings-modal.as-page #pfv #pfv-oneclick .desk-oneclick-sel { flex: 0 1 240px; height: var(--h-ctl); }
   #page-host > #settings-modal.as-page > .dbd > .set-head .page-head-text,
   #page-host > #settings-modal.as-page #pfv .pfv-head-main { flex: 1 1 240px; min-width: 0; }
   #page-host > #settings-modal.as-page > .dbd > .set-head .page-actions,
@@ -3548,6 +3622,37 @@
   #page-host > #settings-modal.as-page > #about > p.docs-link { margin: 0; padding: 12px 16px; border-top: 1px solid var(--line); background: var(--panel); font-size: var(--t-md); line-height: var(--lh-md); }
   #page-host > #settings-modal.as-page > #about > p:has(> #kbd-open-about) { margin: 0; padding: 12px 16px; border-top: 1px solid var(--line); background: var(--panel); }
   #page-host > #settings-modal.as-page > #about > .hint { margin: 0; padding: 12px 16px; border-top: 1px solid var(--line); border-radius: 0 0 var(--r-card) var(--r-card); background: var(--panel); }
+
+  /* Settings > Health (#256, healthtab.js; mockup 256-130 01/02): one kit card per section. The head is the kit's
+     .card-head geometry (12px 16px, a hairline under it), the title 13/20 600 and the age right-aligned and muted. Rows
+     are the .tbl cell look as a two-column grid; Storage is two columns of category | size. A low meter is amber, a
+     critical one red, as their chips. */
+  #health .hl-body { display: flex; flex-direction: column; gap: 16px; }
+  #health .hl-card { background: var(--panel); border-radius: var(--r-card); overflow: hidden; }
+  #health .hl-head { display: flex; align-items: baseline; gap: var(--sp-3); padding: var(--sp-3) var(--sp-4); border-bottom: 1px solid var(--line); }
+  #health .hl-title { margin: 0; font-size: var(--t-md); line-height: var(--lh-md); font-weight: 600; color: var(--fg); }
+  #health .hl-when { margin-left: auto; font-size: var(--t-sm); line-height: var(--lh-sm); color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+  #health .hl-row { display: grid; grid-template-columns: 220px minmax(0, 1fr); gap: var(--sp-3); padding: 9px var(--sp-4); border-bottom: 1px solid var(--line); font-size: var(--t-md); line-height: var(--lh-md); color: var(--fg); }
+  #health .hl-row:last-child { border-bottom: 0; }
+  #health .hl-k { min-width: 0; }
+  #health .hl-v { min-width: 0; font-variant-numeric: tabular-nums; }
+  #health .hl-sub { font-size: var(--t-sm); line-height: var(--lh-sm); color: var(--muted); }
+  #health .hl-sub.mono { font-family: var(--font-mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #health .hl-line { display: flex; align-items: center; gap: var(--sp-2); flex-wrap: wrap; }
+  #health .hl-v .meter { flex: none; width: 100%; max-width: 360px; margin-top: 6px; }
+  #health .hl-v .meter.is-low > i { background: var(--amber); }
+  #health .hl-v .meter.is-crit > i { background: var(--red); }
+  #health .hl-note { margin: 0; padding: 10px var(--sp-4); font-size: var(--t-sm); line-height: var(--lh-sm); color: var(--muted); }
+  #health .hl-row:has(+ .hl-note) { border-bottom: 1px solid var(--line); }
+  #health .hl-grid + .hl-note { padding-top: 4px; }
+  #health .hl-note code { font-family: var(--font-mono); color: var(--fg); }
+  #health .hl-grid { display: grid; grid-template-columns: 1fr 1fr; column-gap: 32px; padding: 6px var(--sp-4) 10px; }
+  #health .hl-cell { display: flex; justify-content: space-between; gap: var(--sp-3); padding: 5px 0; border-bottom: 1px solid var(--line); font-size: var(--t-md); line-height: var(--lh-md); }
+  #health .hl-grid > .hl-cell:nth-last-child(-n+2) { border-bottom: 0; }
+  #health .hl-cell > :last-child { font-variant-numeric: tabular-nums; white-space: nowrap; }
+  #health .hl-cell .muted { color: var(--muted); }
+  #health .hl-subhead { display: flex; align-items: baseline; gap: var(--sp-2); padding: 12px var(--sp-4) 0; border-top: 1px solid var(--line); font-size: var(--t-md); line-height: var(--lh-md); font-weight: 600; color: var(--fg); }
+  #health .hl-subhead .hl-sub { font-weight: 400; }
 
   /* Credentials as tables (S4 Task 6, pg-2; UI plan 4 Task 5, frame M2.3, digest-design §B4): the store strip, then one
      kit card per provider. Colour roles (D23): amber = needs you (a locked or unavailable store, a write probe not

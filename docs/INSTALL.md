@@ -59,7 +59,7 @@ On another machine, such as a remote server? Forward the port from your laptop w
 |---|---|---|
 | Dependencies | `abduco`, `docker` and `claude` must be on your `PATH` (and `colima` on macOS). On macOS it asks, per missing program, whether to `brew install` it (default No). On Linux it asks nothing: it prints the install commands and stops. | Boxes need Docker, and the agent is Claude Code. Do not start `culibox serve` yet after a stop here: with no config file it runs sessions on your host, not in a box. On Linux it also checks that the Docker daemon is running and that you may use it. |
 | Data root | Nothing. It creates `~/.local/share/culibox` (or `$CULIBOX_HOME`), mode 0700. | Config, the login token, the store and logs live there. |
-| Workspace folder | `Workspace folder:`. Give one project folder. If it is a git repo, boxed sessions work on a private copy: your files and checked-out branch are not touched, and the agent's work comes back as `box/<branch>` branches. Any other folder is shared read/write: the agent can change everything in it, and nothing outside it. If the folder is not a repo but holds git repos, init warns that those repos can never get a private copy once a box runs on it (see [CLONE-MODE.md](CLONE-MODE.md#a-git-repo-boxes-as-a-private-copy), "A folder boxed in place before it was a repo") and asks `Use this folder anyway? [y/N]`. Answering No asks for the folder again, so you can give one repo. | This is only the default for New session. You can pick other folders later. It cannot be your home folder or CuliBox's own folders. |
+| Workspace folder | `Workspace folder:`. Give one project folder. If it is a git repo, boxed sessions work on a private copy: your files and checked-out branch are not touched, and the agent's work comes back as `box/<branch>` branches. Any other folder is shared read/write: the agent can change everything in it, and nothing outside it. If the folder is not a repo but holds git repos, init warns that those repos can never get a private copy once a box runs on it (see [CLONE-MODE.md](CLONE-MODE.md#a-git-repo-boxes-as-a-private-copy), "A folder boxed in place before it was a repo") and asks `Use this folder anyway? [y/N]`. Answering No asks for the folder again, so you can give one repo. On a fresh install (no config file yet) there is no folder to guess, so it also says `No project yet? Press Enter to start at Desk`, with the path (`~/culibox`): an empty answer makes [Desk](FEATURES.md#run-and-steer), a folder CuliBox owns for notes and the user guides, and makes it the default folder for New session. Init makes Desk whether you give a project or not, and prints where. If that path already holds a folder CuliBox did not make, init says why, goes on without Desk and asks for a project folder as before; the Desk button then offers another folder. With a config file already there, Enter keeps its `default_cwd` and init does not make Desk: the first click on the Desk button does. | This is only the default for New session. You can pick other folders later. It cannot be your home folder or CuliBox's own folders. |
 | VM size (macOS only) | CPUs and RAM for the box VM. Enter accepts the proposal. | The box VM runs the boxes on a Mac. |
 | Config | Shows the config it will write and asks you to confirm. | `default_runtime: box` makes boxes the default. With no config file, sessions run on the uncontained host tier. The config is on disk before the token step, so stopping later keeps your workspace answer. |
 | Claude token | `Set up a Claude token for boxes now? [Y/n]`. No means no store and no account, and init goes on. Yes: on Linux, a passphrase for the encrypted store; then `claude setup-token` opens a browser to sign in, and you paste the token (input hidden). No browser, for example over SSH? Answer n there, run `claude setup-token` on a machine with a browser, and paste the token. On macOS the store's key is kept in your Keychain, so there is no passphrase. | Boxes never get your personal Claude login. They need their own token. After init, `claude` sessions on Host use this token too, not your personal login. On Linux you type the passphrase again after a reboot or after 7 days by default (`store.unlock_ttl`; use `culibox store unlock`, or Unlock in the web page); until then sessions that use the token do not start. Agents in boxes cannot read the store. If you skip, a boxed `claude` asks you to log in inside each box; add a token later with `culibox init`, or in Settings, Agent accounts, Paste a setup-token (for boxes). |
@@ -229,12 +229,12 @@ Deleting the data folder (step 6) removes, for good:
 
 - **Conversations of boxed sessions** (`boxstate/`). CuliBox never removes these by itself, and a copy elsewhere is the only copy you will have.
 - **The encrypted store**, with every token in it. CuliBox cannot print a value back, so if you want a token again, keep it somewhere else first or make a new one (`claude setup-token`). Agent accounts' Claude logins and transcripts (`accounts/`) go with it.
-- **Your setup:** `config.json`, `profiles.json`, `credentials.json` (AWS connections, GitHub Apps, static tokens), `accounts.json`, the login token and signing keys (every browser is signed out and every device token stops working), the audit log (`audit.db`), the usage numbers and the upgrade backups (`backups/`, which hold old copies of the secrets).
+- **Your setup:** `config.json`, `profiles.json`, `desk.json` (where Desk is and which profile the Desk button starts), `credentials.json` (AWS connections, GitHub Apps, static tokens), `accounts.json`, the login token and signing keys (every browser is signed out and every device token stops working), the audit log (`audit.db`), the usage numbers and the upgrade backups (`backups/`, which hold old copies of the secrets).
 - **The box images** (about 4 GB each), when you remove CuliBox. A start over keeps them.
 
 To keep something, copy it to a folder outside the data folder first, while CuliBox is stopped (step 3): `config.json`, `profiles.json`, `credentials.json` (it names your connections; keep it private), `boxstate/.conversations/`, `audit.db` (with its `-wal` and `-shm` files when they exist). A copied `config.json` can be put back after `culibox init`, but nothing promises that an older file suits a newer build.
 
-Not touched by any step below: your workspaces and repos, `~/.claude`, and every Docker object that CuliBox did not label (your own containers, images, networks and volumes).
+Not touched by any step below: your workspaces and repos, Desk (below), `~/.claude`, and every Docker object that CuliBox did not label (your own containers, images, networks and volumes).
 
 ### Where CuliBox keeps things
 
@@ -249,21 +249,25 @@ Two folders matter. The **data folder** `<R>` holds the state: `data_dir` from `
 | Egress network | `agentbox-egress-<instance>` (characters outside letters, digits, `_`, `.` and `-` in the instance become `-`), labelled `io.culiops.agent-box.instance=<instance>` | 4 |
 | Box images | `culiops/culibox` (`:base` and dated tags), the older `culiops/agent-box:base`, and the `ghcr.io` forms of both; every one carries the label `io.culiops.agent-box.dockerfile` | 4 |
 | Store key | Wrapped by your passphrase in `<R>/store/identity.age`. Only the unlocked copy lives outside: a kernel keyring entry named `agent-box:store:<hash>`, gone at a reboot or after `store.unlock_ttl` (7 days by default). | 5, 6 |
+| Desk | `~/culibox` for the default instance, `~/culibox-<8 hex characters>` for any instance started with `CULIBOX_HOME` or `-config`, or the folder `<R>/desk.json` names. It is your notes folder, not CuliBox's state: no step deletes it. Only its record, `desk.json`, is in `<R>` | none |
 | Config | `config.json` in the data root; for the default instance also `~/.config/culibox/config.json` and `~/.config/agent-box/config.json` (under an absolute `$XDG_CONFIG_HOME` when set); or the `-config` file | 6 |
 | State | In `<R>`: sessions and their records, `boxstate/`, `accounts/`, `store/`, `audit.db`, `backups/`, `service.log`, the abduco socket folder `abduco/`, the clone records, caches | 6 |
 | Binaries | `~/.local/bin/culibox`, `culibox.prev`, `abduco`, `abduco.prev` (or the `--prefix` you gave `setup.sh`) | 7 |
 
 If `config.json` sets `profiles_path`, `abduco_socket_dir` or `analytics.db_path`, those files and folders are CuliBox's too and can sit outside `<R>`; read the config before you delete it.
 
+**Desk.** Desk is the folder the Desk button starts a session in. CuliBox made it, but what is in it is your notes and what agents wrote there, so CuliBox never deletes it, and neither a start over nor a removal does. Its guides folder, `guides/`, only holds a copy of these docs. Delete the whole folder yourself when you want it gone. `desk.json` is in the data folder and goes with it in step 6. After that, CuliBox no longer knows the folder is its own. A fresh `culibox init` then finds `~/culibox` and refuses to take it over: it says so and asks for a project folder, and the Desk button offers another path. Move or delete the old Desk folder before you start over if you want a new Desk at the same path.
+
 ### The steps
 
-Apply the rules above to every `culibox` command below. The shell commands are written for `sh`, `bash` and `zsh`. Paste them without adding comments: `zsh` as a Mac sets it up does not treat a trailing `#` as a comment, so a pasted note can run as part of the command. Every command that deletes or changes something names its variable as `"${R:?}"` (or `ROOT`, `XDG`), which stops that one command when the variable is unset or empty; this works in `sh`, `bash` and `zsh` (measured: in a script they stop the shell). When one fails in a pasted block, `zsh` with bracketed paste, which macOS Terminal and iTerm2 turn on by default, skips the rest of the pasted block, and `bash` skips only that line: fix the variable and paste the block again.
+Apply the rules above to every `culibox` command below. The shell commands are written for `sh`, `bash` and `zsh`. Paste them without adding comments: `zsh` as a Mac sets it up does not treat a trailing `#` as a comment, so a pasted note can run as part of the command. Every command that deletes or changes something names its variable as `"${R:?}"` (or `ROOT`, `RP`, `ROOTP`, `U`, `XDG`), which stops that one command when the variable is unset or empty; this works in `sh`, `bash` and `zsh` (measured: in a script they stop the shell). When one fails in a pasted block, `zsh` with bracketed paste, which macOS Terminal and iTerm2 turn on by default, skips the rest of the pasted block, and `bash` skips only that line: fix the variable and paste the block again.
 
 Set `R` (the data folder) and `ROOT` (the data root) once, from the rules above:
 
-- **Default instance:** first run `unset CULIBOX_HOME AGENT_BOX_HOME` in the shell you use for these steps, so that no `culibox` command acts on an instance you keep. `ROOT` is `$HOME/.local/share/culibox`; only when that folder does not exist or is an empty real folder, and `$HOME/.local/share/agent-box` is a real folder or a link to some other folder (a link to `culibox` is the one a move leaves, and does not count), use the latter. `R` is the same folder unless `config.json` sets `data_dir`, and then it is that folder. The `data dir` row of `culibox doctor` (run with the variables unset) prints `R`; with no `data_dir`, trust it over this rule if they differ. The row is missing when the config fails to load.
+- **Default instance:** first run `unset CULIBOX_HOME AGENT_BOX_HOME` in the shell you use for these steps, so that no `culibox` command acts on an instance you keep. `ROOT` is `$HOME/.local/share/agent-box` when that path exists and `$HOME/.local/share/culibox` does not exist, is an empty real folder, or is the same folder as `agent-box` under another name (for example a link to it). The one exception is the link a move leaves: when `agent-box` is a link to the real folder `culibox`, `ROOT` is `culibox`. In every other case `ROOT` is `$HOME/.local/share/culibox`. `R` is the same folder unless `config.json` sets `data_dir`, and then it is that folder. The `data dir` row of `culibox doctor` (run with the variables unset) prints `R`; with no `data_dir`, trust it over this rule if they differ. The row is missing when the config fails to load.
 - **Env root:** `ROOT` is your `CULIBOX_HOME` (or `AGENT_BOX_HOME`) folder. `R` is the same unless `config.json` sets `data_dir`. Skip the link and `~/.config` commands in step 6.
 - **`-config FILE`:** `R` is the `data_dir` in the file, and `ROOT` is the same folder (`ROOT="$R"`), because the data root is not part of this instance. Skip the link and `~/.config` commands in step 6 and delete the config file yourself.
+- **`-config FILE` with no `data_dir`:** this is not an instance of its own. Its state is in the default (or env) instance's data root, shared with that instance, so the steps below would delete that instance's data too. Remove only its service (step 3, with `-config FILE`, if the service runs it) and the file (`rm -f -- FILE`), and stop there. To delete the data as well, remove the instance whose data root it uses, by the rules above.
 
 For example, the default instance with no `data_dir`:
 
@@ -288,10 +292,15 @@ It stops the service and removes the unit (only a unit CuliBox wrote). If you st
     pgrep -u "$(id -u)" -x culibox
     pgrep -u "$(id -u)" -x abduco
 
-Both should print nothing for your instance. A `culibox` line is a CuliBox still running (check that it is not one you keep, then stop it). An `abduco` line is a session still alive (go back to step 2); another instance's sessions and another program of yours called `abduco` also show up. If the `culibox` binary is already gone, do what `uninstall` does by hand, again only for your instance's service:
+Both should print nothing for your instance. A `culibox` line is a CuliBox still running (check that it is not one you keep, then stop it). An `abduco` line is a session still alive (go back to step 2); another instance's sessions and another program of yours called `abduco` also show up. If the `culibox` binary is already gone, do what `uninstall` does by hand, again only for your instance's service. The unit file is under your systemd user manager's `XDG_CONFIG_HOME` when it has one, which can differ from your shell's, so ask systemd where it is, and check that the path printed ends in `systemd/user/culibox-serve.service`:
+
+    U="$(systemctl --user show -p FragmentPath --value culibox-serve.service)"
+    ls -l -- "${U:?}"
+
+If `U` comes out empty (systemd never loaded the unit, or your user manager cannot be reached), the file is `culibox-serve.service` in `~/.config/systemd/user/` or in `$XDG_CONFIG_HOME/systemd/user/`: set `U` to its full path. Then:
 
     systemctl --user disable --now culibox-serve.service
-    rm ~/.config/systemd/user/culibox-serve.service
+    rm -- "${U:?}"
     systemctl --user daemon-reload
 
 Lingering (`loginctl enable-linger`) is a setting you made yourself; CuliBox never turns it on. If nothing else needs lingering, turn it off with `loginctl disable-linger $USER`. CuliBox is stopped now, so this is the moment to copy what you want to keep (see above).
@@ -326,16 +335,25 @@ Remove one line at a time, naming it as `repository:tag`, and only a line whose 
 
     culibox store lock
 
-**6. Delete the data folder, the data root, the link and the config.** With no `data_dir`, `R` and `ROOT` are the same folder and the second command does nothing.
+**6. Delete the data folder, the data root, the link and the config.** `R` or `ROOT` can be a link: a legacy `~/.local/share/agent-box` that leads to another folder, or a `CULIBOX_HOME`, `AGENT_BOX_HOME` or `data_dir` that is a link. CuliBox uses such a link as spelled, and `rm -rf` on a link removes only the link, leaving the store, the account tokens, `backups/` and `audit.db` behind. So first find the real folders, in two new variables (`R` and `ROOT` stay as they are):
 
-    rm -rf -- "${R:?}"
-    rm -rf -- "${ROOT:?}"
+    RP="$(cd -P -- "${R:?}" >/dev/null && pwd -P)"
+    ROOTP="$(cd -P -- "${ROOT:?}" >/dev/null && pwd -P)"
+    printf 'R     %s\nRP    %s\nROOT  %s\nROOTP %s\n' "${R:?}" "${RP:?}" "${ROOT:?}" "${ROOTP:?}"
 
-If `rm` stops with permission errors (a box's Go module cache is read-only), run `chmod -R u+w -- "${R:?}"` (and the same for `"${ROOT:?}"`) and the `rm` again.
+`RP` and `ROOTP` are the folders the commands below delete. When `R` is a link, `RP` is the folder it leads to; otherwise it is `R` under its real name. Check that both are this instance's data, never your home folder or a folder you keep. Then delete each real folder, and after it the link, if there is one. With no `data_dir`, `R` and `ROOT` are the same folder and the last two commands do nothing:
 
-Only for the **default instance**, the link a move left and the `~/.config` config. The link goes with `rm` alone, no `-r` and no trailing slash. Use an absolute `XDG_CONFIG_HOME` as CuliBox does, and `$HOME/.config` otherwise:
+    rm -rf -- "${RP:?}"
+    [ -L "${R:?}" ] && rm -- "${R:?}"
+    rm -rf -- "${ROOTP:?}"
+    [ -L "${ROOT:?}" ] && rm -- "${ROOT:?}"
+
+If `rm` stops with permission errors (a box's Go module cache is read-only), run `chmod -R u+w -- "${RP:?}"` (and the same for `"${ROOTP:?}"`) and the `rm` again.
+
+Only for the **default instance**, the links a move or an older setup left and the `~/.config` config. A link goes with `rm` alone, no `-r` and no trailing slash. The second line removes `~/.local/share/culibox` only when it is a link that now leads nowhere (it led to the folder you just deleted); left behind, it would make `culibox init` fail. Use an absolute `XDG_CONFIG_HOME` as CuliBox does, and `$HOME/.config` otherwise:
 
     [ -L "$HOME/.local/share/agent-box" ] && rm -- "$HOME/.local/share/agent-box"
+    [ -L "$HOME/.local/share/culibox" ] && [ ! -e "$HOME/.local/share/culibox" ] && rm -- "$HOME/.local/share/culibox"
     case "$XDG_CONFIG_HOME" in /*) XDG="$XDG_CONFIG_HOME" ;; *) XDG="$HOME/.config" ;; esac
     rm -f -- "${XDG:?}/culibox/config.json" "${XDG:?}/agent-box/config.json"
     rmdir "${XDG:?}/culibox" "${XDG:?}/agent-box" 2>/dev/null
