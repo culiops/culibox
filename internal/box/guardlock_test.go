@@ -27,14 +27,14 @@ type fakeFlags struct {
 	mu        sync.Mutex
 	sensitive bool
 	senseErr  error
-	imm       map[FileID]bool
+	imm       map[flagKey]bool
 	setErr    map[string]error // by file base name
 	sets      int
 	onSet     func() // called before each set or clear, unlocked
 }
 
 func newFakeFlags() *fakeFlags {
-	return &fakeFlags{imm: map[FileID]bool{}, setErr: map[string]error{}}
+	return &fakeFlags{imm: map[flagKey]bool{}, setErr: map[string]error{}}
 }
 
 func (f *fakeFlags) caseSensitive(string) (bool, error) {
@@ -43,12 +43,18 @@ func (f *fakeFlags) caseSensitive(string) (bool, error) {
 	return f.sensitive, f.senseErr
 }
 
-func fileIDOf(t testing.TB, fi os.FileInfo) FileID {
+// flagKey is a file identity as a map key (FileID cannot be one): a Mac flag
+// follows the file's device and inode.
+type flagKey struct{ Dev, Ino uint64 }
+
+func keyOf(id *FileID) flagKey { return flagKey{id.Dev, id.Ino} }
+
+func fileIDOf(t testing.TB, fi os.FileInfo) flagKey {
 	id := hostFileID(fi)
 	if id == nil {
 		t.Fatal("no identity")
 	}
-	return *id
+	return keyOf(id)
 }
 
 func (f *fakeFlags) immutable(file *os.File) (bool, error) {
@@ -58,7 +64,7 @@ func (f *fakeFlags) immutable(file *os.File) (bool, error) {
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return f.imm[*hostFileID(fi)], nil
+	return f.imm[keyOf(hostFileID(fi))], nil
 }
 
 func (f *fakeFlags) setImmutable(file *os.File, on bool) error {
@@ -75,7 +81,7 @@ func (f *fakeFlags) setImmutable(file *os.File, on bool) error {
 		return e
 	}
 	f.sets++
-	f.imm[*hostFileID(fi)] = on
+	f.imm[keyOf(hostFileID(fi))] = on
 	return nil
 }
 
@@ -939,7 +945,7 @@ func TestGuardLocksFailedRunUnlocks(t *testing.T) {
 // wrongStat answers the in-box identity check with one no mount has.
 func wrongStat(args []string) (string, bool, error) {
 	if len(args) > 2 && args[0] == "exec" && args[2] == "/usr/bin/stat" {
-		return strings.Repeat("1:1\n", 8), true, nil
+		return strings.Repeat("1:1:0\n", 8), true, nil
 	}
 	return "", false, nil
 }

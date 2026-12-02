@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"syscall"
 	"testing"
 	"time"
 
@@ -70,6 +69,11 @@ type fakeClient struct {
 	// that moment, so a path flipped to a link afterwards does not change it. A
 	// source that cannot be stat'ed records nothing. inBoxStat reads it.
 	mountIDs map[string]map[string]FileID
+	// idOf, when set, stands in for hostID as the fake's view of a host path's
+	// identity (what Run records and what a dropped bind shows), so a test can
+	// make a path show an inode number again with another birth time, as ext4
+	// does after two saves by rename (#400). nil: hostID.
+	idOf func(p string) (FileID, error)
 
 	// runHook answers a Run before it is recorded or counted (handled=true),
 	// so a test can serve the image/create/cp/rm calls of caBundle without
@@ -106,12 +110,22 @@ func (f *fakeClient) Stdout(_ context.Context, args []string) (string, error) {
 	return "", errors.New("fake: unexpected Stdout " + strings.Join(args, " "))
 }
 
-// inBoxStat answers `exec <name> /usr/bin/stat -c %d:%i -- p...` as the box
+// inBoxStat answers `exec <name> /usr/bin/stat -c %d:%i:%.9W -- p...` as the box
 // would: each p shows what Run mounted there (mountIDs), else the identity the
 // path has now (a box a test seeded, or one an older build made). Any failure is
 // an error, as a failing docker exec is.
+//
+// It models the kernel (#400; Linux 3.18 "vfs: Lazily remove mounts on unlinked
+// files and directories", measured on a real host): a bind whose destination is
+// strictly inside the box's workspace bind is detached once its host path is
+// replaced, renamed aside or deleted, and the box then sees the host's current
+// path through the writable workspace. So such a destination whose source no
+// longer has the identity Run recorded shows the source's identity now, and one
+// whose source is gone fails as stat does on a missing path. A file and a folder
+// behave alike. A destination outside the workspace keeps what Run recorded: its
+// mountpoint is the box's own, which the host cannot unlink.
 func (f *fakeClient) inBoxStat(args []string) (string, error) {
-	if len(args) < 7 || args[0] != "exec" || args[2] != "/usr/bin/stat" || args[3] != "-c" || args[4] != "%d:%i" || args[5] != "--" {
+	if len(args) < 7 || args[0] != "exec" || args[2] != "/usr/bin/stat" || args[3] != "-c" || args[4] != inBoxStatFormat || args[5] != "--" {
 		return "", errors.New("fake: unexpected in-box stat " + strings.Join(args, " "))
 	}
 	name := args[1]
@@ -119,16 +133,39 @@ func (f *fakeClient) inBoxStat(args []string) (string, error) {
 	for _, p := range args[6:] {
 		f.mu.Lock()
 		id, ok := f.mountIDs[name][p]
-		f.mu.Unlock()
-		if !ok {
-			var err error
-			if id, err = hostID(p); err != nil {
-				return "", fmt.Errorf("docker exec: exit status 1: stat: cannot statx '%s': %v", p, err)
-			}
+		src, ws := f.sources[name][p], f.labels[name][LabelWorkspace]
+		nested := ok && ws != "" && strings.HasPrefix(p, strings.TrimSuffix(ws, "/")+"/")
+		var err error
+		switch {
+		case nested:
+			// Nested in the workspace: the bind holds only while its source is
+			// the file Run mounted.
+			id, err = f.hostIDLocked(src)
+		case !ok:
+			id, err = f.hostIDLocked(p)
 		}
-		lines = append(lines, fmt.Sprintf("%d:%d", id.Dev, id.Ino))
+		f.mu.Unlock()
+		if err != nil {
+			return "", fmt.Errorf("docker exec: exit status 1: stat: cannot statx '%s': %v", p, err)
+		}
+		lines = append(lines, statLine(id))
 	}
 	return strings.Join(lines, "\n"), nil
+}
+
+// hostIDLocked is the fake's view of host path p: idOf when a test set one,
+// else hostID. Caller holds f.mu.
+func (f *fakeClient) hostIDLocked(p string) (FileID, error) {
+	if f.idOf != nil {
+		return f.idOf(p)
+	}
+	return hostID(p)
+}
+
+// statLine is id as GNU stat prints inBoxStatFormat: an unknown birth time
+// (Birth 0) as 0.000000000, measured with coreutils 9.1 on /proc.
+func statLine(id FileID) string {
+	return fmt.Sprintf("%d:%d:%d.%09d", id.Dev, id.Ino, id.Birth/1e9, id.Birth%1e9)
 }
 
 func (f *fakeClient) Run(_ context.Context, args []string) (string, error) {
@@ -166,7 +203,7 @@ func (f *fakeClient) Run(_ context.Context, args []string) (string, error) {
 			}
 			if dst != "" {
 				srcs[dst] = src
-				if id, err := hostID(src); err == nil {
+				if id, err := f.hostIDLocked(src); err == nil {
 					ids[dst] = id
 				}
 			}
@@ -193,6 +230,19 @@ func (f *fakeClient) Run(_ context.Context, args []string) (string, error) {
 		f.mountIDs[name] = ids
 	}
 	return "container-id", nil
+}
+
+// seedRecord gives a box a test seeded the empty LabelFileIDs record every box
+// this build makes carries, so reuse takes it for a current box: without it an
+// idle box is an older CuliBox's, which reuseRecord recreates before any other
+// reuse check runs.
+func (f *fakeClient) seedRecord(name string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.labels[name] == nil {
+		f.labels[name] = map[string]string{}
+	}
+	f.labels[name][LabelFileIDs] = "[]"
 }
 
 func (f *fakeClient) Inspect(_ context.Context, name string) (State, error) {
@@ -305,7 +355,14 @@ func (f *fakeClient) InspectMounts(ctx context.Context, name string) (State, []s
 	if f.mountsErr != nil {
 		return StateMissing, nil, BoxLabels{}, f.mountsErr
 	}
-	return st, append([]string(nil), f.mounts[name]...), BoxLabels{CA: f.labels[name][extraca.Label], Identity: f.labels[name][LabelIdentity] == "1"}, nil
+	bl := BoxLabels{CA: f.labels[name][extraca.Label], Identity: f.labels[name][LabelIdentity] == "1", Workspace: f.labels[name][LabelWorkspace]}
+	if v := f.labels[name][LabelFileIDs]; v != "" {
+		var derr error
+		if bl.FileIDs, derr = decodeFileIDs(v); derr != nil {
+			bl.FileIDs, bl.FileIDsBad = nil, true
+		}
+	}
+	return st, append([]string(nil), f.mounts[name]...), bl, nil
 }
 
 func (f *fakeClient) BindSource(_ context.Context, name, dst string) (string, error) {
@@ -490,18 +547,10 @@ func mustBoxName(t *testing.T, m *Manager, cwd string) string {
 	return n
 }
 
-// hostID is the identity os.Stat gives p: what a bind mount of p shows inside a
-// box. It follows symlinks, as docker does, and builds on darwin.
+// hostID is p's identity following symlinks, as docker does: what a bind mount
+// of p shows inside a box, birth time included on Linux (statID).
 func hostID(p string) (FileID, error) {
-	fi, err := os.Stat(p)
-	if err != nil {
-		return FileID{}, err
-	}
-	st, ok := fi.Sys().(*syscall.Stat_t)
-	if !ok {
-		return FileID{}, fmt.Errorf("no identity for %s", p)
-	}
-	return FileID{Dev: uint64(st.Dev), Ino: uint64(st.Ino)}, nil
+	return statID(p, true)
 }
 
 // What the box shows at a mount's destination is what the source resolved to
@@ -535,14 +584,14 @@ func TestFakeInBoxStatShowsWhatRunResolved(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if wantA == wantB {
+	if wantA.Same(wantB) {
 		t.Fatal("test setup: a and b share an identity")
 	}
-	out, err := f.Stdout(context.Background(), []string{"exec", "x", "/usr/bin/stat", "-c", "%d:%i", "--", "/w"})
+	out, err := f.Stdout(context.Background(), []string{"exec", "x", "/usr/bin/stat", "-c", inBoxStatFormat, "--", "/w"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := fmt.Sprintf("%d:%d", wantA.Dev, wantA.Ino); strings.TrimSpace(out) != want {
-		t.Fatalf("in-box stat of /w = %q, want %q (a, what run resolved), not b's %d:%d", out, want, wantB.Dev, wantB.Ino)
+	if want := statLine(wantA); strings.TrimSpace(out) != want {
+		t.Fatalf("in-box stat of /w = %q, want %q (a, what run resolved), not b's %s", out, want, statLine(wantB))
 	}
 }

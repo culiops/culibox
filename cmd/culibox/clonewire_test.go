@@ -440,7 +440,7 @@ func TestContextSaveCheck(t *testing.T) {
 	if err != nil {
 		t.Fatalf("a plain host directory must pass: %v", err)
 	}
-	if want, _ := box.CheckContextPathID(docs, home, nil, nil); (id == nil) != (want == nil) || (id != nil && *id != *want) {
+	if want, _ := box.CheckContextPathID(docs, home, nil, nil); (id == nil) != (want == nil) || (id != nil && !id.Same(*want)) {
 		t.Fatalf("the check returned identity %+v, want CheckContextPathID's %+v", id, want)
 	}
 	_, err = check(filepath.Join(otherClone, "sub"))

@@ -53,7 +53,7 @@ func listWords(t *testing.T, script string) []string {
 }
 
 func TestPathIDsRunsOneFixedScriptOverColimaSSH(t *testing.T) {
-	r := &sshRunner{out: strings.Repeat("ctxid 44:393\n", len(awkwardPaths))}
+	r := &sshRunner{out: strings.Repeat("ctxid 44:393:0\n", len(awkwardPaths))}
 	v := vmWith(t, r)
 	r.argv, r.envs = nil, nil
 	ids, err := v.PathIDs(context.Background(), awkwardPaths)
@@ -113,14 +113,20 @@ func TestPathIDsFailsClosed(t *testing.T) {
 	}{
 		"exec error":         {out: "path 1: a component is a symlink\n", err: errors.New("colima ssh: exit status 1: path 1: a component is a symlink")},
 		"no output":          {out: ""},
-		"too few lines":      {out: "ctxid 44:393\n"},
-		"too many lines":     {out: "ctxid 44:393\nctxid 44:394\nctxid 44:395\n"},
-		"not a number":       {out: "ctxid 44:393\nctxid 44:abc\n"},
-		"empty field":        {out: "ctxid 44:393\nctxid :5\n"},
-		"overflows uint64":   {out: "ctxid 44:393\nctxid 44:99999999999999999999\n"},
-		"no marker":          {out: "44:393\n44:394\n"},
-		"marker mid-line":    {out: "ctxid 44:393\nnoise ctxid 44:394\n"},
-		"a path in a header": {out: "ctxid 44:393 /b\nctxid 44:394\n"},
+		"too few lines":      {out: "ctxid 44:393:0\n"},
+		"too many lines":     {out: "ctxid 44:393:0\nctxid 44:394:0\nctxid 44:395:0\n"},
+		"not a number":       {out: "ctxid 44:393:0\nctxid 44:abc:0\n"},
+		"empty field":        {out: "ctxid 44:393:0\nctxid :5:0\n"},
+		"overflows uint64":   {out: "ctxid 44:393:0\nctxid 44:99999999999999999999:0\n"},
+		"no marker":          {out: "44:393:0\n44:394:0\n"},
+		"marker mid-line":    {out: "ctxid 44:393:0\nnoise ctxid 44:394:0\n"},
+		"a path in a header": {out: "ctxid 44:393:0 /b\nctxid 44:394:0\n"},
+		"no birth time":      {out: "ctxid 44:393:0\nctxid 44:394\n"},
+		"empty birth time":   {out: "ctxid 44:393:0\nctxid 44:394:\n"},
+		"birth not 9 digits": {out: "ctxid 44:393:0\nctxid 44:394:1796176689.5742\n"},
+		"birth seconds only": {out: "ctxid 44:393:0\nctxid 44:394:1796176689\n"},
+		"negative birth":     {out: "ctxid 44:393:0\nctxid 44:394:-1.000000000\n"},
+		"birth overflows":    {out: "ctxid 44:393:0\nctxid 44:394:9223372036.999999999\n"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			v := vmWith(t, &sshRunner{out: c.out, err: c.err})
@@ -156,7 +162,7 @@ func TestPathIDsErrorsCarryNoPath(t *testing.T) {
 // would read a different path than the one listed): PathIDs refuses it itself,
 // before any exec, and without naming the path.
 func TestPathIDsRefusesAPathWithANUL(t *testing.T) {
-	r := &sshRunner{out: "ctxid 1:2\nctxid 3:4\n"}
+	r := &sshRunner{out: "ctxid 1:2:0\nctxid 3:4:0\n"}
 	v := vmWith(t, r)
 	ids, err := v.PathIDs(context.Background(), []string{"/ok", "/secret-name\x00tail"})
 	if err == nil || ids != nil {
@@ -171,19 +177,19 @@ func TestPathIDsRefusesAPathWithANUL(t *testing.T) {
 }
 
 func TestPathIDsIgnoresNoiseAroundTheIdentityLines(t *testing.T) {
-	out := "WARN[0000] lima says something\nctxid 44:393\nctxid 16777232:153593034\nShared connection closed.\n"
+	out := "WARN[0000] lima says something\nctxid 44:393:1796176689.574270431\nctxid 16777232:153593034:0.000000000\nShared connection closed.\n"
 	v := vmWith(t, &sshRunner{out: out})
 	ids, err := v.PathIDs(context.Background(), []string{"/a", "/b"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := []FileID{{44, 393}, {16777232, 153593034}}; !slices.Equal(ids, want) {
+	if want := []FileID{{Dev: 44, Ino: 393, Birth: 1796176689574270431}, {Dev: 16777232, Ino: 153593034}}; !slices.Equal(ids, want) {
 		t.Fatalf("ids = %+v, want %+v", ids, want)
 	}
 }
 
 func TestPathIDsRefusesWhenTheConfigCannotRun(t *testing.T) {
-	r := &sshRunner{out: "ctxid 1:2\n"}
+	r := &sshRunner{out: "ctxid 1:2:0\n"}
 	v := NewVM(Config{}, r) // an invalid config: preflight refuses before any exec
 	if _, err := v.PathIDs(context.Background(), []string{"/a"}); err == nil {
 		t.Fatal("an unusable VM config must refuse")

@@ -47,7 +47,86 @@ func ctxMountChanged(p, why string) error {
 // FileID is a file's identity on its filesystem. A bind mount shares its
 // source's, so the identity of a mount's destination inside the box says
 // whether docker mounted the path that was checked.
-type FileID struct{ Dev, Ino uint64 }
+//
+// Dev and Ino alone are not enough: ext4 gives a freed inode number to the next
+// file, so an editor that saves by rename can bring a path back to the dev:ino
+// it had two saves earlier (measured on ext4, #400). Birth, the file's birth
+// time in nanoseconds since the epoch, tells the two files apart. It is 0 when
+// unknown: the filesystem keeps none (stat prints 0), or the reading had no way
+// to get it (a FileInfo, a macOS host).
+//
+// FileID cannot be compared with == (the blank field): Same is the one rule.
+type FileID struct {
+	Dev, Ino uint64
+	Birth    int64
+	_        [0]func()
+}
+
+// Same is the one equality of identities: the same device and inode, and the
+// same birth time unless either side does not know it. Strictly stronger than
+// dev:ino, never weaker.
+func (a FileID) Same(b FileID) bool {
+	return a.Dev == b.Dev && a.Ino == b.Ino && (a.Birth == 0 || b.Birth == 0 || a.Birth == b.Birth)
+}
+
+// inBoxStatFormat is the in-box stat's format: "<dev>:<ino>:<sec>.<nsec>", the
+// birth time last. GNU stat prints 0.000000000 for a birth time it does not
+// know (coreutils 9.1 on /proc, measured), which parseIDLine reads as unknown.
+const inBoxStatFormat = "%d:%i:%.9W"
+
+// maxBirthSec is the largest birth second taken: with any nanoseconds added it
+// still fits an int64 (the year 2262).
+const maxBirthSec = (1<<63-1)/1_000_000_000 - 1
+
+// parseIDLine reads one line of the in-box stat (inBoxStatFormat). Strict:
+// "<dev>:<ino>:<sec>.<9 digits>" in decimal, or "<dev>:<ino>:0" for a birth time
+// stat does not know. Anything else is not an identity (ok false).
+func parseIDLine(s string) (id FileID, ok bool) {
+	parts := strings.Split(s, ":")
+	if len(parts) != 3 {
+		return FileID{}, false
+	}
+	dev, derr := strconv.ParseUint(parts[0], 10, 64)
+	ino, ierr := strconv.ParseUint(parts[1], 10, 64)
+	if derr != nil || ierr != nil {
+		return FileID{}, false
+	}
+	birth, ok := parseBirth(parts[2])
+	if !ok {
+		return FileID{}, false
+	}
+	return FileID{Dev: dev, Ino: ino, Birth: birth}, true
+}
+
+// parseBirth reads stat's %.9W: "<sec>.<9 digits>", or "0"; 0 is unknown.
+func parseBirth(s string) (int64, bool) {
+	if s == "0" {
+		return 0, true
+	}
+	sec, frac, ok := strings.Cut(s, ".")
+	if !ok || len(frac) != 9 || !digits(sec) || !digits(frac) {
+		return 0, false
+	}
+	n, err := strconv.ParseInt(sec, 10, 64)
+	if err != nil || n > maxBirthSec {
+		return 0, false
+	}
+	ns, _ := strconv.ParseInt(frac, 10, 64)
+	return n*1e9 + ns, true
+}
+
+// digits reports whether s is one or more ASCII digits (no sign, no space).
+func digits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
 
 // checkMountIDs compares, inside the running box name, the identity of every
 // mount in ms that carries an ID with the one recorded on the host (Linux) or
@@ -55,76 +134,122 @@ type FileID struct{ Dev, Ino uint64 }
 // extra mounts. Docker follows symlinks in a bind source, so a path flipped to a
 // link between that read and `docker run` would mount the link's target; this
 // catches it before the agent starts. One `docker exec` for all of them, paths
-// as argv (no shell). Mounts without an ID cost nothing. The guards of the
-// workspace are compared only when guards is set (see skipGuard); created says
-// the box is this spawn's, for the refusal's wording. Caller holds opMu.
+// as argv (no shell). Mounts without an ID or born cost nothing. The guards of
+// the workspace without born are compared only when guards is set (see
+// skipGuard); created says the box is this spawn's, for the refusal's wording.
+//
+// A mount with born (a reused box's record, see withBorn) is first compared
+// with born, the file its bind was made on (#400): the kernel detaches a bind
+// nested in the workspace once its host path is replaced, moved aside or
+// deleted, and the box then shows the host's current file, writable, which
+// matches the host's ID again. Any other identity there refuses (mountDropped).
+// A guard that matches is done; any other mount is then compared with ID too, as
+// one without born is. Caller holds opMu.
 func (m *Manager) checkMountIDs(ctx context.Context, name string, ms []Mount, created, guards bool) error {
 	var checked []Mount
 	for _, mt := range ms {
-		if mt.ID != nil && !skipGuard(mt, guards) {
+		if (mt.ID != nil || mt.born != nil) && !skipGuard(mt, guards) {
 			checked = append(checked, mt)
 		}
 	}
 	if len(checked) == 0 {
 		return nil
 	}
+	ws := ""
+	if len(ms) > 0 && ms[0].kind == mountWorkspace {
+		ws = ms[0].Box
+	}
 	// /usr/bin/stat by absolute path: a bare "stat" resolves through the box PATH,
 	// which has the agent-writable ~/go/bin ahead of /usr/bin, so the agent could
 	// plant a stat that prints whatever identity the check expects.
-	args := []string{"exec", name, "/usr/bin/stat", "-c", "%d:%i", "--"}
+	args := []string{"exec", name, "/usr/bin/stat", "-c", inBoxStatFormat, "--"}
 	for _, mt := range checked {
 		args = append(args, mt.Box)
 	}
 	// Stdout only: stderr noise on a successful exec would shift the lines below.
 	out, err := m.opts.Client.Stdout(ctx, args)
+	if err != nil {
+		// stat fails on a path that is not there: a mount with born nested in the
+		// workspace whose host path is gone was deleted or moved aside, and its bind
+		// went with it. Named as such; anything else is a check that did not run.
+		for _, mt := range checked {
+			if mt.born != nil && ws != "" && nestedIn(mt.Box, ws) && goneOnHost(mt.Host) {
+				return mountDropped(mt)
+			}
+		}
+	}
 	lines := strings.Split(out, "\n")
 	for i, mt := range checked {
 		// A check that did not run (the exec failed, or its answer is missing or
-		// no identity) is not a path that changed: mountChanged says so.
+		// no identity) is not a path that changed: mountChanged says so. A mount
+		// with born that has no answer is one stat could not read: refused as
+		// dropped, like one that shows another file.
 		switch {
 		case err != nil:
 			return m.mountChanged(mt, created, err)
+		case i >= len(lines) && mt.born != nil:
+			return mountDropped(mt)
 		case i >= len(lines):
 			return m.mountChanged(mt, created, errors.New("it printed no identity for this path"))
 		}
-		got := strings.TrimSpace(lines[i])
-		if got == fmt.Sprintf("%d:%d", mt.ID.Dev, mt.ID.Ino) {
-			continue
-		}
-		if !isIDLine(got) {
+		got, ok := parseIDLine(strings.TrimSpace(lines[i]))
+		if !ok {
 			return m.mountChanged(mt, created, errors.New("it printed something that is not an identity"))
 		}
-		return m.mountChanged(mt, created, nil)
+		if mt.born != nil {
+			if !got.Same(*mt.born) {
+				return mountDropped(mt)
+			}
+			if mt.kind == mountGuard || mt.ID == nil {
+				continue
+			}
+		}
+		if !got.Same(*mt.ID) {
+			return m.mountChanged(mt, created, nil)
+		}
 	}
 	return nil
 }
 
-// isIDLine reports whether s has the shape of one line of the in-box stat,
-// "<dev>:<ino>" in decimal.
-func isIDLine(s string) bool {
-	dev, ino, ok := strings.Cut(s, ":")
-	if !ok {
-		return false
-	}
-	for _, n := range []string{dev, ino} {
-		if _, err := strconv.ParseUint(n, 10, 64); err != nil {
-			return false
-		}
-	}
-	return true
+// goneOnHost reports whether nothing is at host path p now.
+func goneOnHost(p string) bool {
+	_, err := os.Lstat(p)
+	return errors.Is(err, fs.ErrNotExist)
 }
 
-// skipGuard is true for a guard mount when guards is not set, which ensure does
-// for a box that was checked when it started: one this spawn created, and one
-// created by a build that checks (LabelIdentity) is compared only at creation. A
-// file bind mount pins the inode it was made with, and an editor that saves
-// CLAUDE.md by rename leaves the host's file with another identity while the
-// running box keeps the old one: comparing a guard on reuse would refuse the next
-// session after any such save. The workspace directory is not replaced by normal
-// work, so it is compared every time. A box never checked (an older build's, or
-// one whose refusal could not remove it) has its guards compared once.
+// droppedWhy is why a reused box is refused when a mount shows another file than
+// the one its bind was made on, or none.
+const droppedWhy = "it was replaced on the host since the box started, so the box no longer holds it read-only"
+
+// mountDropped is mountChanged for a mount of a reused box that does not show
+// the file its bind was made on (born): the bind is gone, and the box sees what
+// the host has at that path now, through the writable workspace. ReplacedMsg is
+// the whole text when set (Desk's); a guard is named as one, any other mount as
+// a context path, in mountChanged's kinds of refusal.
+func mountDropped(mt Mount) error {
+	switch {
+	case mt.ReplacedMsg != "":
+		return &ctxMountError{ctxPathError{mt.ReplacedMsg}}
+	case mt.kind == mountGuard:
+		return &wsMountError{msg: "guard " + mt.Host + ": " + droppedWhy + "; refusing"}
+	}
+	return ctxMountChanged(mt.Host, droppedWhy)
+}
+
+// skipGuard is true for a guard mount with no born when guards is not set, which
+// ensure does for a box that was checked when it started: one this spawn
+// created, and one created by a build that checks (LabelIdentity). A guard is
+// never compared with the host's identity on reuse: an editor that saves
+// CLAUDE.md by rename gives the host's file another identity, and refusing the
+// next session for that would refuse every session after any such save. A
+// reused box that recorded its guards (LabelFileIDs) has them compared with born
+// instead, which a save by rename does refuse while the box has sessions,
+// because on Linux it drops the guard's bind (#400). The workspace directory is
+// not replaced by normal work, so it is compared every time. A box never checked
+// (an older build's, or one whose refusal could not remove it) has its guards
+// compared once.
 func skipGuard(mt Mount, guards bool) bool {
-	return mt.kind == mountGuard && !guards
+	return mt.kind == mountGuard && !guards && mt.born == nil
 }
 
 // wsHostFilesHint ends the refusal of a workspace that a box created by this
@@ -229,7 +354,8 @@ func identityFailed(ms []Mount, err error) error {
 // fillVMIDs gives every CheckID mount that has no ID its identity from
 // Options.VMIDs, and returns ms with those IDs set (a copy; the caller's slice
 // is never written to). Mounts that already carry an ID, mounts that are not
-// CheckID, and the guards when guards is not set (skipGuard), are
+// CheckID, the guards when guards is not set (skipGuard), and a guard with born
+// (compared with born alone, see checkMountIDs) are
 // not asked about. It is one VMIDs call for all of them, and none when there is
 // nothing to ask or no hook (Linux records the identity on the host), so it can
 // run again for the same spawn at no cost. Fail closed: an error or a wrong
@@ -242,7 +368,7 @@ func (m *Manager) fillVMIDs(ctx context.Context, ms []Mount, guards bool) ([]Mou
 	var asked []Mount
 	var paths []string
 	for i, mt := range ms {
-		if mt.CheckID && mt.ID == nil && !skipGuard(mt, guards) {
+		if mt.CheckID && mt.ID == nil && !skipGuard(mt, guards) && !(mt.kind == mountGuard && mt.born != nil) {
 			at = append(at, i)
 			asked = append(asked, mt)
 			paths = append(paths, mt.Host)

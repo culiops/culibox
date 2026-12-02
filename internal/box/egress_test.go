@@ -13,10 +13,10 @@ import (
 
 func okVerify(context.Context, string) error { return nil }
 
-// D3 (M3c) plus M3b: an unfenced box (unbound, EgressAll off: darwin) gets no egress flags; its only change since
-// M3c is the claims label (M3b spec correction 8a), which is a label, not a
-// network, mount or env change.
-func TestUnfencedRunArgsOnlyGainTheClaimsLabel(t *testing.T) {
+// D3 (M3c) plus M3b: an unfenced box (unbound, EgressAll off: darwin) gets no egress flags; its only changes since
+// M3c are labels, the claims label (M3b spec correction 8a) and the record of its
+// checked mounts (#400), not a network, mount or env change.
+func TestUnfencedRunArgsGainOnlyLabels(t *testing.T) {
 	m := newTestManager(t)
 	m.SetEgress(Egress{Network: "agentbox-egress-TEST", Verify: okVerify, AddHosts: []string{"host.lima.internal:192.168.5.2"}})
 	got := m.runArgs("ab-box-abc", "/home/user/proj", nil, false, false, "", DefaultMemory, "", nil)
@@ -40,6 +40,7 @@ func TestUnfencedRunArgsOnlyGainTheClaimsLabel(t *testing.T) {
 		"--mount", "type=bind,src=/home/user/proj,dst=/home/user/proj",
 		"--mount", "type=bind,src=" + m.stateDir("ab-box-abc") + ",dst=" + boxHome,
 		"--mount", "type=bind,src=" + OutputDir(m.opts.StateRoot, "ab-box-abc") + ",dst=" + PlaywrightOutBox,
+		"--label", LabelFileIDs + "=[]",
 		"culiops/agent-box:base", "sleep", "infinity",
 	}
 	if !slices.Equal(got, want) {
@@ -161,6 +162,7 @@ func TestPreEgressIdleBoxIsRemovedAndRecreatedOnNetwork(t *testing.T) {
 	name, _ := m.boxName(dir, BoxKey{Binding: "abc123abc123"})
 	f.running[name] = true // left over from M3a, no live session
 	f.mounts[name] = []string{dir, boxHome, PlaywrightOutBox}
+	f.seedRecord(name)
 	if _, _, _, err := m.Wrap(context.Background(), dir, "s1", BoxKey{Binding: "abc123abc123"}, []string{"sh"}, nil, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -182,6 +184,7 @@ func TestPreEgressIdleBoxThatCannotBeRemovedIsRefused(t *testing.T) {
 	name, _ := m.boxName(dir, BoxKey{Binding: "abc123abc123"})
 	f.running[name] = true
 	f.mounts[name] = []string{dir, boxHome, PlaywrightOutBox}
+	f.seedRecord(name)
 	f.stopFails = 1
 	_, _, _, err := m.Wrap(context.Background(), dir, "s1", BoxKey{Binding: "abc123abc123"}, []string{"sh"}, nil, nil)
 	if !errors.Is(err, ErrBoxUnavailable) {
@@ -284,6 +287,7 @@ func TestPreEgressUnboundIdleBoxIsRecreatedOnNetwork(t *testing.T) {
 	name, _ := m.boxName(dir, BoxKey{})
 	f.running[name] = true // an unfenced box left by an older build, no live session
 	f.mounts[name] = []string{dir, boxHome, PlaywrightOutBox}
+	f.seedRecord(name)
 	if _, _, _, err := m.Wrap(context.Background(), dir, "s1", BoxKey{}, []string{"sh"}, nil, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -349,6 +353,7 @@ func TestDarwinUnboundOldIdleBoxRecreatedOnEgressNetwork(t *testing.T) {
 	name, _ := m.boxName(dir, BoxKey{})
 	f.running[name] = true
 	f.mounts[name] = []string{dir, boxHome, PlaywrightOutBox}
+	f.seedRecord(name)
 	if _, _, _, err := m.Wrap(context.Background(), dir, "s1", BoxKey{}, []string{"sh"}, nil, nil); err != nil {
 		t.Fatal(err)
 	}

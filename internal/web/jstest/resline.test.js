@@ -170,6 +170,39 @@ test("resRowEls: an OOM line, highlighted when it rose since the last sample", a
   assert.strictEqual(els[1].textContent, "2 processes in this box were killed for memory since it started");
 });
 
+test("resRowEls: a box that lost a guard's read-only mount adds a warning line under the line (#400)", async () => {
+  const { box, doc } = await started();
+  const one = box.resRowEls({ id: "sh-1", guard_dropped: ["CLAUDE.md"] });
+  assert.strictEqual(one.length, 2);
+  const g = one[1];
+  assert.strictEqual(g.tag, "div");
+  assert.strictEqual(g.className, "hl-cap");
+  assert.strictEqual(g.getAttribute("role"), "status");
+  assert.strictEqual(g.dataset.res, "guard");
+  assert.strictEqual(g.children[0].getAttribute("data-icon"), "triangle-alert");
+  assert.strictEqual(g.textContent, "CLAUDE.md is no longer read-only in this box");
+  assert.strictEqual(box.resRowEls({ id: "sh-1", guard_dropped: ["CLAUDE.md", ".mcp.json"] })[1].textContent,
+    "CLAUDE.md, .mcp.json are no longer read-only in this box");
+  // The warning comes from the session record: it shows for a session the poll does not know, and not for an exited one.
+  assert.strictEqual(box.resRowEls({ id: "sh-9", guard_dropped: ["CLAUDE.md"] }).map((e) => e.textContent).join("|"), "CLAUDE.md is no longer read-only in this box");
+  assert.strictEqual(box.resRowEls({ id: "sh-1", exited: true, guard_dropped: ["CLAUDE.md"] }).length, 0);
+  // File names stay text.
+  const holder = doc.createElement("div");
+  holder.append(...box.resRowEls({ id: "sh-1", guard_dropped: ["<img src=x onerror=alert(1)>"] }));
+  assert.strictEqual(holder.querySelector("img"), null);
+});
+
+test("resRowEls: the guard warning is not rewritten by a poll answer, and stays with the cap warning (#400)", async () => {
+  const p = await started(RES({ boxes: [bx({ at_cap: true })], box_top: [{ box: BOX, comm: "chromium", rss: 4.5 * GiB }] }));
+  const els = p.box.resRowEls({ id: "sh-1", guard_dropped: ["CLAUDE.md"] });
+  assert.strictEqual(els.map((e) => e.dataset.res || "line").join(","), "line,guard,cap");
+  const ul = p.doc.getElementById("sessions");
+  ul.append(...els);
+  p.box.next = RES({ boxes: [bx({ at_cap: true })], box_top: [{ box: BOX, comm: "chromium", rss: 4.6 * GiB }] });
+  await refetch(p);
+  assert.strictEqual(els[1].textContent, "CLAUDE.md is no longer read-only in this box");
+});
+
 test("resRowEls: a process name that is markup stays text (Review Focus 1)", async () => {
   const evil = "<img src=x onerror=alert(1)>";
   const { box, doc } = await started(RES({
@@ -228,6 +261,19 @@ test("resRowSig: only what the row is made of, not the numbers or the time", asy
   await refetch(p);
   assert.notStrictEqual(box.resRowSig("sh-1"), s3, "is-new going off moves it");
   assert.strictEqual(box.resRowSig("sh-9"), "");
+});
+
+test("resRowSig: moves when guard_dropped changes, and says something even for a session the poll does not know (#400)", async () => {
+  const { box } = await started();
+  const none = box.resRowSig("sh-1", { id: "sh-1" });
+  assert.strictEqual(none, box.resRowSig("sh-1"), "no session record is the same as no guard");
+  const one = box.resRowSig("sh-1", { id: "sh-1", guard_dropped: ["CLAUDE.md"] });
+  const two = box.resRowSig("sh-1", { id: "sh-1", guard_dropped: ["CLAUDE.md", ".mcp.json"] });
+  assert.notStrictEqual(one, none);
+  assert.notStrictEqual(two, one);
+  assert.notStrictEqual(box.resRowSig("sh-1", { id: "sh-1", guard_dropped: [".mcp.json"] }), one, "another file moves it");
+  assert.strictEqual(box.resRowSig("sh-9"), "");
+  assert.notStrictEqual(box.resRowSig("sh-9", { id: "sh-9", guard_dropped: ["CLAUDE.md"] }), "");
 });
 
 test("in place: a numbers-only answer rewrites the painted line, cap and OOM text without a new row", async () => {
@@ -368,7 +414,7 @@ test("wiring: script before app.js, started beside the disk banner, painted on t
   assert.ok(at("healthmodel.js") >= 0 && at("healthmodel.js") < at("resline.js") && at("resline.js") < at("app.js"));
   const app = read("app.js");
   assert.match(app, /\nif \(typeof resStart === "function"\) resStart\(\);/);
-  assert.match(app, /res: typeof resRowSig === "function" \? resRowSig\(s\.id\) : "",/);
+  assert.match(app, /res: typeof resRowSig === "function" \? resRowSig\(s\.id, s\) : "",/);
   const paint = app.slice(app.indexOf("function paintCompactRow("), app.indexOf("\nfunction renderDesktopEntry("));
   assert.match(paint, /if \(typeof resRowEls === "function"\) grow\.append\(\.\.\.resRowEls\(s\)\);/);
   assert.ok(paint.indexOf("resRowEls(s)") > paint.indexOf("grow.appendChild(d);"), "after the sub-line");

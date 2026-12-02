@@ -90,6 +90,12 @@ test("containment: network, account, runtime, started, model, effort, readable p
   assert.match(c.dropped.v, /settings/);
 });
 
+test("containment: a dropped guard (#400) comes from the same row the steer rail builds", () => {
+  const c = model({ session: sess({ guard_dropped: ["CLAUDE.md"] }), aws: null }).containment;
+  assert.match(c.guard.v, /^Replaced on the host while this box runs, so no longer read-only in it: CLAUDE\.md\. An agent here can change it\./);
+  assert.strictEqual(model({ session: sess({}), aws: null }).containment.guard, null);
+});
+
 test("containment: locked files (macOS #96) come from the same row the steer rail builds", () => {
   const c = model({ session: sess({ locked_files: ["CLAUDE.md", ".mcp.json"] }), aws: null }).containment;
   assert.match(c.locked.v, /^Locked on your Mac while this session runs: CLAUDE\.md, \.mcp\.json \(macOS cannot otherwise stop the box changing them through another letter case\)$/);

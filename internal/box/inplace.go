@@ -175,7 +175,7 @@ func inPlaceDerive(wsp workspace, files *[]guardFile) ([]Mount, error) {
 		if err != nil {
 			return nil, wsChanged(ws, fmt.Sprintf("the folder opened to derive its guards cannot be read (%v)", err))
 		}
-		if got := hostFileID(fi); got == nil || *got != *wsp.HostID {
+		if got := hostFileID(fi); got == nil || !got.Same(*wsp.HostID) {
 			return nil, wsChanged(ws, "the folder opened to derive its guards is not the one that was checked")
 		}
 	}
@@ -207,10 +207,16 @@ func inPlaceDerive(wsp workspace, files *[]guardFile) ([]Mount, error) {
 
 	var out []Mount
 	// fi is the Lstat of p taken while it was derived, so its identity is that of
-	// what was checked. Off Linux the host records none (fileInfoID): the VM
-	// reads it (see Manager.vmView).
-	guard := func(p string, fi fs.FileInfo) {
-		out = append(out, Mount{Host: p, Box: p, ID: fileInfoID(fi), CheckID: true, kind: mountGuard})
+	// what was checked, with p's birth time added (MountID: a FileInfo has none,
+	// and an inode number alone can come back after two saves, #400). Off Linux
+	// the host records none: the VM reads it (see Manager.vmView).
+	guard := func(p string, fi fs.FileInfo) error {
+		id, err := MountID(p, fi)
+		if err != nil {
+			return uncheckable(ws, filepath.Base(p), err)
+		}
+		out = append(out, Mount{Host: p, Box: p, ID: id, CheckID: true, kind: mountGuard})
+		return nil
 	}
 
 	// 3. .git: a directory, or a gitfile (worktree / separate git dir) whose
@@ -221,7 +227,9 @@ func inPlaceDerive(wsp workspace, files *[]guardFile) ([]Mount, error) {
 			return nil, refuseInPlace("%s is neither a directory nor a gitfile, so it cannot be guarded. Remove it, or %s",
 				filepath.Join(ws, ".git"), lowerFirst(inPlaceTrustedHost))
 		}
-		guard(filepath.Join(ws, ".git"), gitFi)
+		if err := guard(filepath.Join(ws, ".git"), gitFi); err != nil {
+			return nil, err
+		}
 		if gitFi.Mode().IsRegular() {
 			*files = append(*files, guardFile{".git", gitFi})
 		}
@@ -240,7 +248,9 @@ func inPlaceDerive(wsp workspace, files *[]guardFile) ([]Mount, error) {
 		return nil, refuseInPlace("%s is not a directory, so it cannot be guarded. Remove or rename it, or %s",
 			filepath.Join(ws, ".claude"), lowerFirst(inPlaceTrustedHost))
 	}
-	guard(filepath.Join(ws, ".claude"), claude)
+	if err := guard(filepath.Join(ws, ".claude"), claude); err != nil {
+		return nil, err
+	}
 
 	// 5. Instruction and MCP files, when present.
 	for _, name := range inPlaceGuardFiles {
@@ -252,7 +262,9 @@ func inPlaceDerive(wsp workspace, files *[]guardFile) ([]Mount, error) {
 			return nil, refuseInPlace("%s is not a regular file, so it cannot be guarded. Remove or rename it, or %s",
 				filepath.Join(ws, name), lowerFirst(inPlaceTrustedHost))
 		}
-		guard(filepath.Join(ws, name), fi)
+		if err := guard(filepath.Join(ws, name), fi); err != nil {
+			return nil, err
+		}
 		*files = append(*files, guardFile{name, fi})
 	}
 
@@ -267,7 +279,9 @@ func inPlaceDerive(wsp workspace, files *[]guardFile) ([]Mount, error) {
 		if err != nil {
 			return nil, uncheckable(ws, filepath.Base(hooks), err)
 		}
-		guard(hooks, fi)
+		if err := guard(hooks, fi); err != nil {
+			return nil, err
+		}
 	}
 	return out, nil
 }

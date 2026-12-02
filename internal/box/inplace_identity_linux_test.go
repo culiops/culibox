@@ -30,7 +30,7 @@ func TestInPlaceMountsAtRecordsEachGuardsIdentity(t *testing.T) {
 		if !mt.CheckID || mt.kind != mountGuard {
 			t.Errorf("guard %s: CheckID=%v kind=%v, want it checked as a guard", mt.Host, mt.CheckID, mt.kind)
 		}
-		if mt.ID == nil || *mt.ID != lstatID(t, mt.Host) {
+		if want := lstatID(t, mt.Host); mt.ID == nil || mt.ID.Dev != want.Dev || mt.ID.Ino != want.Ino || mt.ID.Birth != want.Birth {
 			t.Errorf("guard %s: ID = %+v, want the %+v the host has for it", mt.Host, mt.ID, lstatID(t, mt.Host))
 		}
 	}
@@ -80,33 +80,46 @@ func TestWrapRefusesAGuardFlippedBeforeDockerRun(t *testing.T) {
 	}
 }
 
-// Guards are compared when a box is created, not when it is reused: a file bind
-// mount pins its inode, and an editor that saves CLAUDE.md by rename leaves the
-// live box with the old one. Refusing the next session for that would refuse
-// every session after a save.
-func TestGuardsAreNotRecheckedOnReuse(t *testing.T) {
+// On reuse a guard is compared with the identity its bind was made on, which
+// the box recorded when it was created (#400), not with what the host path shows
+// now: while the bind still holds that file (nothing replaced it in the box),
+// a host path that shows another file does not refuse the session. The reused
+// spawn's one in-box stat has the guards after the workspace, as the creating
+// spawn's has.
+func TestGuardsAreComparedWithTheirCreationIdentityOnReuse(t *testing.T) {
 	m, f, ws := guardFlipWorkspace(t)
 	sf := &statFake{}
 	sf.install(f)
-	writeFile(t, filepath.Join(ws, "CLAUDE.md"), "# rules\n")
+	claude := filepath.Join(ws, "CLAUDE.md")
+	writeFile(t, claude, "# rules\n")
 	_, _, name, err := m.Wrap(context.Background(), ws, "s1", BoxKey{}, []string{"claude"}, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if first := sf.calls[0]; len(first) < 8 || first[6] != ws || !slices.Contains(first, filepath.Join(ws, "CLAUDE.md")) {
+	first := sf.calls[0]
+	if len(first) < 8 || first[6] != ws || !slices.Contains(first[7:], claude) {
 		t.Fatalf("the creating spawn's stat = %v, want the workspace first and the guards after it", first)
 	}
-	// Saved by rename, as an editor does: the live box still shows the old inode.
-	tmp := filepath.Join(ws, "CLAUDE.md.tmp")
+	// The host path now shows another file, while the box's bind still holds
+	// the one it was made on (kept reachable by a second name, which the fake's
+	// bind then reads, as a bind that was not detached would).
+	held := filepath.Join(ws, "held")
+	if err := os.Link(claude, held); err != nil {
+		t.Fatal(err)
+	}
+	f.mu.Lock()
+	f.sources[name][claude] = held
+	f.mu.Unlock()
+	tmp := claude + ".tmp"
 	writeFile(t, tmp, "# rules, edited\n")
-	if err := os.Rename(tmp, filepath.Join(ws, "CLAUDE.md")); err != nil {
+	if err := os.Rename(tmp, claude); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, _, err := m.Wrap(context.Background(), ws, "s2", BoxKey{}, []string{"claude"}, nil, nil); err != nil {
 		t.Fatalf("the second session in the live box: %v", err)
 	}
-	if want := inBoxStatArgv(name, ws); sf.n() != 2 || !slices.Equal(sf.calls[1], want) {
-		t.Fatalf("the reused spawn's stat = %v, want only the workspace: %v", sf.calls, want)
+	if want := inBoxStatArgv(name, first[6:]...); sf.n() != 2 || !slices.Equal(sf.calls[1], want) {
+		t.Fatalf("the reused spawn's stat = %v, want the workspace and then the guards: %v", sf.calls, want)
 	}
 	if f.runs() != 1 || f.stops() != 0 {
 		t.Fatalf("runs=%d stops=%d, want the live box reused", f.runs(), f.stops())

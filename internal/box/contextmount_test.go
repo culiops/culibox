@@ -52,7 +52,7 @@ func (s *statFake) reply(f *fakeClient, args []string) string {
 			scripted = scripted[1:]
 			continue
 		}
-		out, err := f.inBoxStat([]string{"exec", args[1], "/usr/bin/stat", "-c", "%d:%i", "--", p})
+		out, err := f.inBoxStat([]string{"exec", args[1], "/usr/bin/stat", "-c", inBoxStatFormat, "--", p})
 		if err != nil {
 			break
 		}
@@ -102,9 +102,9 @@ const (
 
 func TestContextMountMatchStartsTheBox(t *testing.T) {
 	m, f := newTestManagerWithFake(t)
-	sf := &statFake{out: "10:20\n11:21"}
+	sf := &statFake{out: "10:20:0\n11:21:0"}
 	sf.install(f)
-	ms := ctxMounts(FileID{10, 20}, FileID{11, 21})
+	ms := ctxMounts(FileID{Dev: 10, Ino: 20}, FileID{Dev: 11, Ino: 21})
 	dir := ctxTmp(t)
 	_, _, name, err := m.Wrap(context.Background(), dir, "s1", BoxKey{Context: "c"}, []string{"claude"}, nil, ms)
 	if err != nil {
@@ -136,13 +136,16 @@ func TestContextMountMismatchRemovesACreatedBox(t *testing.T) {
 		// named, and the workspace leads it where the host records its identity.
 		wsFirst bool
 	}{
-		{"second differs", "10:20\n11:99", nil, "/srv/ctx1", changedMsg, false},
-		{"first differs", "10:21\n11:21", nil, "/srv/ctx0", changedMsg, false},
+		{"second differs", "10:20:0\n11:99:0", nil, "/srv/ctx1", changedMsg, false},
+		{"first differs", "10:21:0\n11:21:0", nil, "/srv/ctx0", changedMsg, false},
 		// An answer that is missing or is no identity is a check that did not run,
 		// not a path that changed: the text must not claim a change.
-		{"short output", "10:20", nil, "/srv/ctx1",
+		{"short output", "10:20:0", nil, "/srv/ctx1",
 			"the in-box check could not run (it printed no identity for this path); refusing", false},
-		{"garbage output", "10:20\nnot an id", nil, "/srv/ctx1",
+		{"garbage output", "10:20:0\nnot an id", nil, "/srv/ctx1",
+			"the in-box check could not run (it printed something that is not an identity); refusing", false},
+		// The format has a birth time: a line without one is not an identity.
+		{"no birth time", "10:20\n11:21", nil, "/srv/ctx0",
 			"the in-box check could not run (it printed something that is not an identity); refusing", false},
 		{"stat failed", "", errors.New("docker exec: exit status 1: stat: cannot statx"), "/srv/ctx0",
 			"the in-box check could not run (docker exec: exit status 1: stat: cannot statx); refusing", runtime.GOOS == "linux"},
@@ -153,7 +156,7 @@ func TestContextMountMismatchRemovesACreatedBox(t *testing.T) {
 			sf.install(f)
 			dir := ctxTmp(t)
 			_, _, _, err := m.Wrap(context.Background(), dir, "s1", BoxKey{Context: "c"}, []string{"claude"}, nil,
-				ctxMounts(FileID{10, 20}, FileID{11, 21}))
+				ctxMounts(FileID{Dev: 10, Ino: 20}, FileID{Dev: 11, Ino: 21}))
 			if err == nil {
 				t.Fatal("a box whose mount is not the checked path started")
 			}
@@ -188,14 +191,14 @@ func TestContextMountMismatchRemovesACreatedBox(t *testing.T) {
 // the user to end those sessions, so the next spawn recreates the box.
 func TestContextMountMismatchKeepsALiveBox(t *testing.T) {
 	m, f := newTestManagerWithFake(t)
-	sf := &statFake{out: "10:20"}
+	sf := &statFake{out: "10:20:0"}
 	sf.install(f)
 	dir := t.TempDir()
-	ms := ctxMounts(FileID{10, 20})
+	ms := ctxMounts(FileID{Dev: 10, Ino: 20})
 	if _, _, _, err := m.Wrap(context.Background(), dir, "s1", BoxKey{Context: "c"}, []string{"claude"}, nil, ms); err != nil {
 		t.Fatal(err)
 	}
-	sf.set("10:77", nil)
+	sf.set("10:77:0", nil)
 	_, _, _, err := m.Wrap(context.Background(), dir, "s2", BoxKey{Context: "c"}, []string{"claude"}, nil, ms)
 	if err == nil || !errors.Is(err, ErrContextMountChanged) {
 		t.Fatalf("err = %v, want the mount refusal", err)
@@ -220,16 +223,16 @@ func TestContextMountMismatchKeepsALiveBox(t *testing.T) {
 // removed as well; there is no third.
 func TestContextMountMismatchRemovesAnIdleReusedBox(t *testing.T) {
 	m, f := newTestManagerWithFake(t)
-	sf := &statFake{out: "10:20"}
+	sf := &statFake{out: "10:20:0"}
 	sf.install(f)
 	dir := t.TempDir()
-	ms := ctxMounts(FileID{10, 20})
+	ms := ctxMounts(FileID{Dev: 10, Ino: 20})
 	_, _, name, err := m.Wrap(context.Background(), dir, "s1", BoxKey{Context: "c"}, []string{"claude"}, nil, ms)
 	if err != nil {
 		t.Fatal(err)
 	}
 	m.ReleaseBox(name)
-	sf.set("10:77", nil)
+	sf.set("10:77:0", nil)
 	_, _, _, err = m.Wrap(context.Background(), dir, "s2", BoxKey{Context: "c"}, []string{"claude"}, nil, ms)
 	if err == nil || !errors.Is(err, ErrContextMountChanged) {
 		t.Fatalf("err = %v, want the mount refusal", err)
@@ -254,8 +257,8 @@ func TestContextMountMismatchRemovesAnIdleReusedBox(t *testing.T) {
 // check is removed and refused at once, as before (no second run).
 func TestContextMountMismatchOnACreatedBoxIsNotRetried(t *testing.T) {
 	m, f := newTestManagerWithFake(t)
-	(&statFake{out: "10:77"}).install(f)
-	_, _, _, err := m.Wrap(context.Background(), ctxTmp(t), "s1", BoxKey{Context: "c"}, []string{"claude"}, nil, ctxMounts(FileID{10, 20}))
+	(&statFake{out: "10:77:0"}).install(f)
+	_, _, _, err := m.Wrap(context.Background(), ctxTmp(t), "s1", BoxKey{Context: "c"}, []string{"claude"}, nil, ctxMounts(FileID{Dev: 10, Ino: 20}))
 	if err == nil || !errors.Is(err, ErrContextMountChanged) {
 		t.Fatalf("err = %v, want the mount refusal", err)
 	}
@@ -457,15 +460,15 @@ func TestMountChangedReplacedMsg(t *testing.T) {
 func TestDeskMountReplacedWhileBoxRuns(t *testing.T) {
 	const msg = "Desk was repaired or changed while its box was running; end the Desk sessions and start again."
 	m, f := newTestManagerWithFake(t)
-	sf := &statFake{out: "10:20"}
+	sf := &statFake{out: "10:20:0"}
 	sf.install(f)
 	dir := t.TempDir()
-	ms := ctxMounts(FileID{10, 20})
+	ms := ctxMounts(FileID{Dev: 10, Ino: 20})
 	ms[0].ReplacedMsg = msg
 	if _, _, _, err := m.Wrap(context.Background(), dir, "s1", BoxKey{Context: "c"}, []string{"claude"}, nil, ms); err != nil {
 		t.Fatal(err)
 	}
-	sf.set("10:77", nil)
+	sf.set("10:77:0", nil)
 	_, _, _, err := m.Wrap(context.Background(), dir, "s2", BoxKey{Context: "c"}, []string{"claude"}, nil, ms)
 	if err == nil || !errors.Is(err, ErrContextMountChanged) {
 		t.Fatalf("err = %v, want the mount refusal", err)

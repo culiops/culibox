@@ -934,6 +934,7 @@ func TestRunningBoxFromBeforeARestartIsVerifiedBeforeReuse(t *testing.T) {
 	name2, _ := m.boxName(dir2, BoxKey{})
 	f.running[name2] = true
 	f.mounts[name2] = []string{dir2, boxHome, PlaywrightOutBox}
+	f.seedRecord(name2)
 	verr = fmt.Errorf("%w: reached loopback", ErrBoxUnavailable)
 	stopsBefore := f.stops()
 	if _, _, _, err := m.Wrap(context.Background(), dir2, "s-3", BoxKey{}, []string{"claude"}, nil, nil); !errors.Is(err, ErrBoxUnavailable) {

@@ -2,11 +2,14 @@ package box
 
 import (
 	"context"
+	"encoding/hex"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
+	"text/template"
 
 	"github.com/culiops/culibox/internal/extraca"
 )
@@ -176,7 +179,8 @@ func TestParseBoxListFlagsRowsItCannotSplit(t *testing.T) {
 
 // One docker call answers all three questions ensure asks of a box. The CA
 // label is the first line and the identity label the second (each empty when the
-// box has none, so a line may be blank), the running flag the third; only bind
+// box has none, so a line may be blank), then the file identities and the
+// workspace in hex, the running flag the fifth; only bind
 // mounts count; a stopped or missing box reports no mounts, and the stderr rules
 // of Inspect hold unchanged.
 func TestInspectMountsReadsStateLabelAndBindsFromOneCall(t *testing.T) {
@@ -189,17 +193,17 @@ func TestInspectMountsReadsStateLabelAndBindsFromOneCall(t *testing.T) {
 		identity           bool
 		err                bool
 	}{
-		{"running", "\n1\ntrue\nbind|/w\ntmpfs|/tmp\nbind|/home/agent\nvolume|/v\nbind|/opt/agent-bundle", "", 0,
+		{"running", "\n1\n\n\ntrue\nbind|/w\ntmpfs|/tmp\nbind|/home/agent\nvolume|/v\nbind|/opt/agent-bundle", "", 0,
 			StateRunning, []string{"/w", "/home/agent", "/opt/agent-bundle"}, "", true, false},
-		{"running without the identity label", "\n\ntrue\nbind|/w", "", 0, StateRunning, []string{"/w"}, "", false, false},
-		{"running with CA label", "0123456789ab\n1\ntrue\nbind|/w\nbind|/etc/ssl/certs/ca-certificates.crt", "", 0,
+		{"running without the identity label", "\n\n\n\ntrue\nbind|/w", "", 0, StateRunning, []string{"/w"}, "", false, false},
+		{"running with CA label", "0123456789ab\n1\n\n\ntrue\nbind|/w\nbind|/etc/ssl/certs/ca-certificates.crt", "", 0,
 			StateRunning, []string{"/w", "/etc/ssl/certs/ca-certificates.crt"}, "0123456789ab", true, false},
-		{"running no mounts", "\n1\ntrue", "", 0, StateRunning, nil, "", true, false},
-		{"stopped", "\n1\nfalse\nbind|/w", "", 0, StateStopped, nil, "", true, false},
+		{"running no mounts", "\n1\n\n\ntrue", "", 0, StateRunning, nil, "", true, false},
+		{"stopped", "\n1\n\n\nfalse\nbind|/w", "", 0, StateStopped, nil, "", true, false},
 		{"missing", "", "Error: No such object: ab-box-x", 1, StateMissing, nil, "", false, false},
 		{"daemon down", "", "Cannot connect to the Docker daemon", 1, StateMissing, nil, "", false, true},
-		{"warning on stderr", "\n1\ntrue\nbind|/w", "WARNING: a deprecated thing", 0, StateRunning, []string{"/w"}, "", true, false},
-		{"unexpected running line", "\n1\nbind|/w\ntrue", "", 0, StateMissing, nil, "", false, true},
+		{"warning on stderr", "\n1\n\n\ntrue\nbind|/w", "WARNING: a deprecated thing", 0, StateRunning, []string{"/w"}, "", true, false},
+		{"unexpected running line", "\n1\n\n\nbind|/w\ntrue", "", 0, StateMissing, nil, "", false, true},
 		{"label lines missing", "true\nbind|/w", "", 0, StateMissing, nil, "", false, true},
 	}
 	for _, c := range cases {
@@ -209,10 +213,49 @@ func TestInspectMountsReadsStateLabelAndBindsFromOneCall(t *testing.T) {
 			t.Fatalf("%s: got (%v, %v, %+v, %v), want (%v, %v, %q, identity=%v, err=%v)", c.name, st, mounts, labels, err, c.want, c.mounts, c.label, c.identity, c.err)
 		}
 		b, _ := os.ReadFile(log)
-		if !strings.Contains(string(b), `{{index .Config.Labels "`+extraca.Label+`"}}`) || !strings.Contains(string(b), `{{index .Config.Labels "`+LabelIdentity+`"}}`) ||
+		if !strings.Contains(string(b), `{{index .Config.Labels "`+extraca.Label+`"}}`) || !strings.Contains(string(b), `{{index .Config.Labels "`+LabelIdentity+`"}}`) || !strings.Contains(string(b), `{{index .Config.Labels "`+LabelFileIDs+`"}}`) || !strings.Contains(string(b), `{{printf "%x" (index .Config.Labels "`+LabelWorkspace+`")}}`) ||
 			!strings.Contains(string(b), "{{.State.Running}}{{range .Mounts}}") {
 			t.Fatalf("%s: one inspect must ask for labels, state and mounts together: %s", c.name, b)
 		}
+	}
+}
+
+func TestInspectReadsTheFileIDsLabel(t *testing.T) {
+	id1, id2 := FileID{Dev: 2049, Ino: 131074}, FileID{Dev: 1, Ino: 2}
+	ids := encodeFileIDs([]Mount{
+		{Host: "/w/.git/config", Box: "/w/.git/config", ID: &id1, CheckID: true, kind: mountGuard},
+		{Host: "/real/c", Box: "/c", ID: &id2, CheckID: true},
+	})
+	bin, _ := fakeDockerStderr(t, map[string]string{"inspect": "\n1\n" + ids + "\n\ntrue\nbind|/w"}, nil, nil)
+	st, mounts, labels, err := CLIClient{Bin: bin}.InspectMounts(context.Background(), "ab-box-x")
+	if err != nil || st != StateRunning || strings.Join(mounts, ",") != "/w" || !labels.Identity || labels.FileIDsBad {
+		t.Fatalf("got (%v, %v, %+v, %v)", st, mounts, labels, err)
+	}
+	want := []bornID{
+		{Box: "/w/.git/config", Host: "/w/.git/config", ID: FileID{Dev: 2049, Ino: 131074}},
+		{Box: "/c", Host: "/real/c", ID: FileID{Dev: 1, Ino: 2}},
+	}
+	if !reflect.DeepEqual(labels.FileIDs, want) {
+		t.Fatalf("got %+v, want %+v", labels.FileIDs, want)
+	}
+}
+
+func TestInspectMarksAnUnreadableFileIDsLabel(t *testing.T) {
+	bin, _ := fakeDockerStderr(t, map[string]string{"inspect": "\n1\n{not json\n\ntrue\nbind|/w"}, nil, nil)
+	st, mounts, labels, err := CLIClient{Bin: bin}.InspectMounts(context.Background(), "ab-box-x")
+	if err != nil || st != StateRunning || strings.Join(mounts, ",") != "/w" || !labels.Identity {
+		t.Fatalf("the state must still be read: (%v, %v, %+v, %v)", st, mounts, labels, err)
+	}
+	if !labels.FileIDsBad || labels.FileIDs != nil {
+		t.Fatalf("an unreadable label must be marked bad and carry no ids: %+v", labels)
+	}
+}
+
+func TestInspectWithoutFileIDsLabel(t *testing.T) {
+	bin, _ := fakeDockerStderr(t, map[string]string{"inspect": "\n1\n\n\ntrue\nbind|/w"}, nil, nil)
+	_, _, labels, err := CLIClient{Bin: bin}.InspectMounts(context.Background(), "ab-box-x")
+	if err != nil || labels.FileIDs != nil || labels.FileIDsBad {
+		t.Fatalf("a box without the label has no ids and is not bad: %+v, %v", labels, err)
 	}
 }
 
@@ -275,7 +318,7 @@ func TestStdoutIgnoresStderrOnSuccess(t *testing.T) {
 	bin, _ := fakeDockerStderr(t, map[string]string{"exec": "10:20\n11:21"},
 		map[string]string{"exec": "WARNING: the docker CLI is noisy"}, nil)
 	c := CLIClient{Bin: bin}
-	args := []string{"exec", "ab-box-x", "/usr/bin/stat", "-c", "%d:%i", "--", "/a", "/b"}
+	args := []string{"exec", "ab-box-x", "/usr/bin/stat", "-c", inBoxStatFormat, "--", "/a", "/b"}
 	out, err := c.Stdout(context.Background(), args)
 	if err != nil || out != "10:20\n11:21" {
 		t.Fatalf("Stdout = %q, %v; want the stdout alone", out, err)
@@ -320,6 +363,45 @@ func TestBindSourceReadsTheSourceOfTheMountAtADestination(t *testing.T) {
 		b, _ := os.ReadFile(log)
 		if !strings.Contains(string(b), "{{.Source}}") || !strings.HasSuffix(strings.TrimSpace(string(b)), "ab-box-x") {
 			t.Fatalf("%s: the inspect must ask for the sources of box ab-box-x: %s", c.name, b)
+		}
+	}
+}
+
+// The workspace label is read in hex, so a path with a newline (or a byte that is
+// not UTF-8) comes back exactly and does not shift the lines after it: the
+// running flag and the mounts are still read.
+func TestInspectReadsTheWorkspaceLabelWhateverItHolds(t *testing.T) {
+	for _, ws := range []string{"/w", "/w/new\nline", "/w/\xff\xfe", ""} {
+		out := "\n1\n\n" + hex.EncodeToString([]byte(ws)) + "\ntrue\nbind|/w\nbind|/c"
+		bin, _ := fakeDockerStderr(t, map[string]string{"inspect": out}, nil, nil)
+		st, mounts, labels, err := CLIClient{Bin: bin}.InspectMounts(context.Background(), "ab-box-x")
+		if err != nil || st != StateRunning || strings.Join(mounts, ",") != "/w,/c" || labels.Workspace != ws {
+			t.Fatalf("workspace %q: got (%v, %v, %q, %v)", ws, st, mounts, labels.Workspace, err)
+		}
+	}
+}
+
+// The template's workspace field is printf "%x" of the label: one line of hex
+// for any path, an empty line for none. Checked with text/template, the engine
+// docker's --format uses, on the field cut out of the real format.
+func TestInspectMountsFormatPrintsTheWorkspaceAsOneLine(t *testing.T) {
+	start := strings.Index(inspectMountsFormat, `{{printf "%x"`)
+	end := strings.Index(inspectMountsFormat[start:], `")}}`) + len(`")}}`)
+	if start < 0 || end < len(`")}}`) {
+		t.Fatalf("no workspace field in the format: %s", inspectMountsFormat)
+	}
+	tpl, err := template.New("ws").Parse(inspectMountsFormat[start : start+end])
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ws := range []string{"/w", "/w/new\nline", "/w/\xff", ""} {
+		var sb strings.Builder
+		data := map[string]any{"Config": map[string]any{"Labels": map[string]string{LabelWorkspace: ws}}}
+		if err := tpl.Execute(&sb, data); err != nil {
+			t.Fatal(err)
+		}
+		if sb.String() != hex.EncodeToString([]byte(ws)) {
+			t.Fatalf("workspace %q printed %q, want its hex", ws, sb.String())
 		}
 	}
 }

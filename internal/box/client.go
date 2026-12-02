@@ -2,6 +2,7 @@ package box
 
 import (
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -125,10 +126,16 @@ func (c CLIClient) InspectMounts(ctx context.Context, name string) (State, []str
 }
 
 // inspectMountsFormat prints the CA label on the first line (blank when the box
-// has none), the identity label on the second (blank likewise), the running flag
-// on the third and one "type|destination" line per mount after it.
+// has none), the identity label on the second (blank likewise), the file
+// identities label (a one-line JSON, blank likewise) on the third, the
+// workspace label in hex on the fourth (blank likewise), the running flag on the
+// fifth and one "type|destination" line per mount after it. The workspace is a
+// path, which may hold a newline that would shift the lines after it, or a byte
+// that is not UTF-8 (which a JSON string would change): hex of its bytes
+// (printf "%x") is one line and reads back exactly.
 const inspectMountsFormat = `{{index .Config.Labels "` + extraca.Label + `"}}{{"\n"}}{{index .Config.Labels "` + LabelIdentity +
-	`"}}{{"\n"}}{{.State.Running}}{{range .Mounts}}{{"\n"}}{{.Type}}|{{.Destination}}{{end}}`
+	`"}}{{"\n"}}{{index .Config.Labels "` + LabelFileIDs + `"}}{{"\n"}}{{printf "%x" (index .Config.Labels "` + LabelWorkspace +
+	`")}}{{"\n"}}{{.State.Running}}{{range .Mounts}}{{"\n"}}{{.Type}}|{{.Destination}}{{end}}`
 
 func (c CLIClient) inspect(ctx context.Context, name string, withMounts bool) (State, []string, BoxLabels, error) {
 	format := "{{.State.Running}}"
@@ -158,7 +165,21 @@ func (c CLIClient) inspect(ctx context.Context, name string, withMounts bool) (S
 	if withMounts {
 		l, rest, _ := strings.Cut(text, "\n")
 		id, rest, _ := strings.Cut(rest, "\n")
+		fids, rest, _ := strings.Cut(rest, "\n")
+		wsHex, rest, _ := strings.Cut(rest, "\n")
 		labels = BoxLabels{CA: strings.TrimSpace(l), Identity: strings.TrimSpace(id) == "1"}
+		if fids = strings.TrimSpace(fids); fids != "" {
+			var derr error
+			if labels.FileIDs, derr = decodeFileIDs(fids); derr != nil {
+				labels.FileIDs, labels.FileIDsBad = nil, true
+			}
+		}
+		// A workspace that is not valid hex reads as none: a box whose workspace is
+		// unknown has no mount recognised as nested in it (CheckGuards then says
+		// nothing of it), and nothing else uses the field.
+		if b, err := hex.DecodeString(strings.TrimSpace(wsHex)); err == nil {
+			labels.Workspace = string(b)
+		}
 		text = rest
 	}
 	first, rest, _ := strings.Cut(text, "\n")

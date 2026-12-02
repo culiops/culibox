@@ -10,8 +10,14 @@ import (
 	"strings"
 )
 
-// FileID is a file's (device, inode) as the box VM's kernel reports it.
-type FileID struct{ Dev, Ino uint64 }
+// FileID is a file's (device, inode) as the box VM's kernel reports it, with its
+// birth time in nanoseconds since the epoch (0: unknown, the filesystem keeps
+// none). An inode number can come back for another file after two saves by
+// rename (ext4, #400); the birth time tells them apart (box.FileID.Same).
+type FileID struct {
+	Dev, Ino uint64
+	Birth    int64
+}
 
 // pathIDsScript runs in the VM, under `sh -c`: Ubuntu's dash and GNU coreutils.
 // @LIST@ is the space-separated base64 of the paths, nothing else: base64's
@@ -20,7 +26,8 @@ type FileID struct{ Dev, Ino uint64 }
 // Each word is decoded by the loop below, with an "x" appended and stripped so
 // that `$(...)` cannot eat a newline the path ends in.
 //
-// Per path it prints `ctxid <dev>:<ino>` or stops with a one-line reason that
+// Per path it prints `ctxid <dev>:<ino>:<birth>` (birth as stat's %.9W, 0 or
+// 0.000000000 when unknown) or stops with a one-line reason that
 // names the position, never the path. Each path runs in its own subshell, so
 // one path's cwd never reaches the next. The path is split into its parent d
 // and its leaf l, and the script refuses unless
@@ -45,7 +52,7 @@ type FileID struct{ Dev, Ino uint64 }
 // directory and a symlink during the script could show a different directory
 // to each stat, and the script could print the symlink target's identity.
 //
-// stat -c %d:%i is what the in-box check prints (see Manager.checkMountIDs).
+// stat -c %d:%i:%.9W is what the in-box check prints (see Manager.checkMountIDs).
 // The exit status is not the only signal: PathIDs also demands one ctxid line
 // per path, so a script mangled on its way here fails closed.
 const pathIDsScript = `die() { echo "$1" >&2; exit 1; }
@@ -63,16 +70,37 @@ if [ "$d" = / ]; then w=/$l; else w=$d/$l; fi
 cd -P "$d" 2>/dev/null || die "path $i: not found or unreadable"
 c=$(pwd -P; echo x); c=${c%?x}
 [ "$c" = "$d" ] || die "path $i: a parent directory is a symlink, or the path is not clean"
-s=$(stat -c '%d:%i %f' -- "./$l" 2>/dev/null) || die "path $i: not found or unreadable"
+s=$(stat -c '%d:%i:%.9W %f' -- "./$l" 2>/dev/null) || die "path $i: not found or unreadable"
 case $((0x${s#* } & 0xF000)) in 16384|32768) ;; *) die "path $i: a symlink, or not a directory or a regular file";; esac
-t=$(stat -c '%d:%i %f' -- "./$l" 2>/dev/null) || die "path $i: not found or unreadable"
+t=$(stat -c '%d:%i:%.9W %f' -- "./$l" 2>/dev/null) || die "path $i: not found or unreadable"
 [ "$s" = "$t" ] || die "path $i: changed during the check"
 echo "ctxid ${s% *}"
 ) || exit 1
 done
 `
 
-var ctxIDLine = regexp.MustCompile(`^ctxid ([0-9]+):([0-9]+)$`)
+// ctxIDLine is one answer line. Strict: the birth time is 0 or seconds with nine
+// digits of nanoseconds, nothing else.
+var ctxIDLine = regexp.MustCompile(`^ctxid ([0-9]+):([0-9]+):(0|[0-9]+\.[0-9]{9})$`)
+
+// maxBirthSec is the largest birth second taken: with any nanoseconds added it
+// still fits an int64 (the year 2262).
+const maxBirthSec = (1<<63-1)/1_000_000_000 - 1
+
+// parseBirth reads a birth time ctxIDLine matched: "0" (unknown) or
+// "<sec>.<nsec>", as nanoseconds since the epoch.
+func parseBirth(s string) (int64, bool) {
+	if s == "0" {
+		return 0, true
+	}
+	sec, frac, _ := strings.Cut(s, ".")
+	n, err := strconv.ParseInt(sec, 10, 64)
+	ns, ferr := strconv.ParseInt(frac, 10, 64)
+	if err != nil || ferr != nil || n > maxBirthSec {
+		return 0, false
+	}
+	return n*1_000_000_000 + ns, true
+}
 
 // PathIDs returns the identity of each path as the box VM sees it, in order,
 // from ONE `colima ssh` for all of them. On macOS an inode number from the Mac
@@ -121,10 +149,11 @@ func (v *VM) PathIDs(ctx context.Context, paths []string) ([]FileID, error) {
 		}
 		dev, derr := strconv.ParseUint(m[1], 10, 64)
 		ino, ierr := strconv.ParseUint(m[2], 10, 64)
-		if derr != nil || ierr != nil {
+		birth, bok := parseBirth(m[3])
+		if derr != nil || ierr != nil || !bok {
 			return nil, fmt.Errorf("reading file identities in the box VM: unreadable identity %q", line)
 		}
-		ids = append(ids, FileID{Dev: dev, Ino: ino})
+		ids = append(ids, FileID{Dev: dev, Ino: ino, Birth: birth})
 	}
 	if len(ids) != len(paths) {
 		return nil, fmt.Errorf("reading file identities in the box VM: got %d identities for %d paths", len(ids), len(paths))

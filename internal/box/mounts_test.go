@@ -423,6 +423,7 @@ func TestBoxWithTheOutMountAndNothingExtraIsReused(t *testing.T) {
 	name := mustBoxName(t, m, dir)
 	f.running[name] = true
 	f.mounts[name] = []string{dir, boxHome, PlaywrightOutBox}
+	f.seedRecord(name) // what a fresh box carries
 	m.AdoptBox(name)
 	m.ReleaseBox(name) // idle: only an exact match is reused
 	if _, _, _, err := m.Wrap(context.Background(), dir, "bash-1", BoxKey{}, []string{"bash"}, nil, nil); err != nil {

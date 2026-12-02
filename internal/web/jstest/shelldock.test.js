@@ -91,10 +91,13 @@ test("normalizeDock cleans a stored dock and refuses garbage", () => {
     { placement: "right", ids: ["a", "b"], active: "b", ratio: 0.8 });
 });
 
+// `active` is the pane's front tab (Cell.activeTab), as revealShell passes it: here each parent is in front.
 const model = () => ({
   cells: [
-    { tabs: [{ kind: "terminal", id: "p1" }], dock: { placement: "below", ids: ["s1"], active: "s1", ratio: 0.4 } },
-    { tabs: [{ kind: "viewer", path: "/x" }, { kind: "terminal", id: "p2" }, { kind: "terminal", id: "s9" }] },
+    { tabs: [{ kind: "terminal", id: "p1" }], dock: { placement: "below", ids: ["s1"], active: "s1", ratio: 0.4 },
+      active: { kind: "terminal", id: "p1" } },
+    { tabs: [{ kind: "viewer", path: "/x" }, { kind: "terminal", id: "p2" }, { kind: "terminal", id: "s9" }],
+      active: { kind: "terminal", id: "p2" } },
   ],
 });
 
@@ -159,6 +162,34 @@ test("revealPlan: a closed shell docks into the pane holding its parent", () => 
 test("revealPlan: parent not on screen -> open the parent first, unless it has ended", () => {
   assert.strictEqual(d.revealPlan(model(), "s2", { id: "gone" }, false), "open-parent");
   assert.strictEqual(d.revealPlan(model(), "s2", { id: "gone", exited: true }, false), "open");
+});
+
+test("revealPlan: a parent behind another tab of its pane comes to the front first, docked shell or not yet docked", () => {
+  // One pane: p1 and c are tabs, c in front; s1 is docked there (the second click on s1's row, after viewing c).
+  const behind = () => ({
+    cells: [{ tabs: [{ kind: "terminal", id: "p1" }, { kind: "terminal", id: "c" }],
+      dock: { placement: "below", ids: ["s1"], active: "s1", ratio: 0.4 }, active: { kind: "terminal", id: "c" } }],
+  });
+  assert.strictEqual(d.revealPlan(behind(), "s1", { id: "p1" }, false), "open-parent", "docked: the parent comes to the front");
+  assert.strictEqual(d.revealPlan(behind(), "s2", { id: "p1" }, false), "open-parent", "not docked yet: the same");
+  assert.strictEqual(d.revealPlan(behind(), "s1", { id: "p1", exited: true }, false), "open-parent", "an ended parent on screen too");
+  // A viewer in front is not the parent either.
+  const m = behind();
+  m.cells[0].active = { kind: "viewer", id: "p1", path: "/x" };
+  assert.strictEqual(d.revealPlan(m, "s1", { id: "p1" }, false), "open-parent");
+  assert.strictEqual(d.revealPlan(behind(), "s1", { id: "p1" }, true), "open", "mobile is unchanged");
+});
+
+test("revealPlan: a shell open as a tab, or docked away from its parent's pane, is only activated where it is", () => {
+  const m = {
+    cells: [
+      { tabs: [{ kind: "terminal", id: "p1" }, { kind: "terminal", id: "s9" }, { kind: "terminal", id: "c" }], active: { kind: "terminal", id: "c" } },
+      { tabs: [{ kind: "terminal", id: "a" }], dock: { placement: "below", ids: ["s1"], active: "s1", ratio: 0.4 }, active: { kind: "terminal", id: "a" } },
+      { tabs: [{ kind: "terminal", id: "p2" }, { kind: "terminal", id: "e" }], active: { kind: "terminal", id: "e" } },
+    ],
+  };
+  assert.strictEqual(d.revealPlan(m, "s9", { id: "p1" }, false), "open", "an undocked shell tab is shown itself");
+  assert.strictEqual(d.revealPlan(m, "s1", { id: "p2" }, false), "open", "docked in a pane that does not hold its parent");
 });
 
 test("revealPlan: no parent, or mobile, opens the shell like any session", () => {

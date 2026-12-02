@@ -7,11 +7,11 @@
 // crossing into desktop width, starts it again. What each line says is healthmodel.js's (resLineModel, capLine,
 // oomLine); this file builds the elements, every server string as text.
 //
-// A row is rebuilt only when its make-up changes (resRowSig: a line or not, a cap warning or not, an OOM line or not
-// and whether it is new), never for new numbers: reconcile.js replaces a row whose signature moved, and that drops the
+// A row is rebuilt only when its make-up changes (resRowSig: a line or not, a cap warning or not, an OOM line or not,
+// whether it is new, and the guard warning's text), never for new numbers: reconcile.js replaces a row whose signature moved, and that drops the
 // focus inside it (a focused ⋯ or line button) and any open peek. Each answer instead rewrites the numbers of the rows
 // already painted, in place (resPaintInPlace). app.js's paintCompactRow appends resRowEls(s) after the sub-line, and
-// rowLocal carries resRowSig(id).
+// rowLocal carries resRowSig(id, s).
 //
 // The line is a button: it opens and closes the session's process panel (procpanel.js), and shows it pressed while open.
 
@@ -36,10 +36,21 @@ function resModelFor(id) {
   return { line, cap: capLine(box, top), oom: oomLine(box) };
 }
 
-// resRowSig(id): the row signature's part for this line: what the row is made of, never its numbers or the time.
-function resRowSig(id) {
+// guardWarnText: the line under a row whose box lost a guarded file's read-only mount (Info.guard_dropped, #400), or ""
+// for none. The names are file names the server derived; they are only ever put in a string rendered with textContent.
+function guardWarnText(files) {
+  const f = Array.isArray(files) ? files.map(String).filter(Boolean) : [];
+  if (!f.length) return "";
+  return f.join(", ") + (f.length > 1 ? " are" : " is") + " no longer read-only in this box";
+}
+
+// resRowSig(id, s): the row signature's part for this line: what the row is made of, never its numbers or the time.
+// `s` is the session record: a guard warning rides on it, not on the resources poll, so it moves the signature itself.
+function resRowSig(id, s) {
   const m = resModelFor(id);
-  return m ? JSON.stringify(["line", !!m.cap, !!m.oom, !!(m.oom && m.oom.isNew)]) : "";
+  const g = guardWarnText(s && s.guard_dropped);
+  if (!m && !g) return "";
+  return JSON.stringify(m ? ["line", !!m.cap, !!m.oom, !!(m.oom && m.oom.isNew), g] : ["guard", g]);
 }
 
 // resLineClick: the line was pressed: the session's process panel opens, or closes when it is the one open.
@@ -49,7 +60,7 @@ function resLineClick(id, btn) {
   else procPanelOpen(id, btn);
 }
 
-// resWarn: a warning under the line (`kind` "cap" or "oom"): the triangle and the text.
+// resWarn: a warning under the line (`kind` "cap", "oom" or "guard"): the triangle and the text.
 function resWarn(id, kind, cls, text) {
   const d = document.createElement("div");
   d.className = cls;
@@ -70,13 +81,15 @@ function resSetLine(b, line) {
   if (b.getAttribute("aria-label") !== line.aria) b.setAttribute("aria-label", line.aria);
 }
 
-// resRowEls(s): the line, then the cap warning and the OOM line when the box has them. None for an exited session,
-// a nested shell (it runs where its parent does, whose row shows the numbers), or a session the answer does not know.
+// resRowEls(s): the line, then the guard warning (#400), the cap warning and the OOM line when the box has them. None for
+// an exited session or a nested shell (it runs where its parent does, whose row shows the numbers). A session the answer
+// does not know has no line, but its guard warning still shows: that comes from the session record, not the poll.
 function resRowEls(s) {
   if (!s || s.exited) return [];
   if (typeof isNestedShell === "function" && isNestedShell(s, lastSessions)) return [];
+  const guard = guardWarnText(s.guard_dropped);
   const m = resModelFor(s.id);
-  if (!m) return [];
+  if (!m) return guard ? [resWarn(s.id, "guard", "hl-cap", guard)] : [];
   const b = document.createElement("button");
   b.setAttribute("type", "button");
   b.className = "hl-res";
@@ -92,6 +105,7 @@ function resRowEls(s) {
   resSetLine(b, m.line);
   b.onclick = () => resLineClick(s.id, b);
   const out = [b];
+  if (guard) out.push(resWarn(s.id, "guard", "hl-cap", guard));
   if (m.cap) out.push(resWarn(s.id, "cap", "hl-cap", m.cap));
   if (m.oom) out.push(resWarn(s.id, "oom", "hl-cap hl-oom" + (m.oom.isNew ? " is-new" : ""), m.oom.text));
   return out;
@@ -107,6 +121,7 @@ function resPaintInPlace() {
     if (m) resSetLine(b, m.line);
   }
   for (const d of Array.from(ul.querySelectorAll(".hl-cap"))) {
+    if (d.dataset.res === "guard") continue; // its text comes from the session record, and a change rebuilds the row (resRowSig)
     const m = resModelFor(d.dataset.sid);
     const text = !m ? null : d.dataset.res === "oom" ? (m.oom ? m.oom.text : null) : m.cap;
     const t = d.querySelector("span");

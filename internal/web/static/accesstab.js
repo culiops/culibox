@@ -328,6 +328,8 @@ function accContainment(c, s) {
   if (c.hostDropped) kv(c.hostDropped.k, c.hostDropped.v);
   if (c.hostOwnLogin) kv(c.hostOwnLogin.k, c.hostOwnLogin.v);
   if (c.locked) kv("Locked files", c.locked.v);
+  // #400: the box lost a guarded file's read-only mount; bold, as the egress widening below is.
+  if (c.guard) kv("Guard", c.guard.v, "w-600");
   // #95: a profile edit changed this session's egress while it runs; a widening reads bold, as a clone warning does.
   if (c.policy) kv("Egress policy", c.policy.v, c.policy.chip ? "w-600" : "");
   if (kvs.children.length) card.appendChild(kvs);

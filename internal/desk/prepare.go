@@ -6,8 +6,6 @@ import (
 	"io/fs"
 	"log"
 	"path/filepath"
-	"runtime"
-	"syscall"
 
 	"github.com/culiops/culibox/internal/box"
 )
@@ -113,7 +111,13 @@ func (d *Desk) prepareIn(in *inspection) (Prepared, error) {
 		fi   fs.FileInfo
 	}{{GuidesDir, gst}, {MarkerName, mst}} {
 		host := filepath.Join(in.rp, m.name)
-		p.Mounts = append(p.Mounts, box.Mount{Host: host, Box: host, ID: fileID(m.fi), CheckID: true, ReplacedMsg: ReplacedMsg})
+		// With its birth time: a Repair's new marker can get the old one's inode
+		// number back, and only the birth time tells them apart (#400).
+		id, err := box.MountID(host, m.fi)
+		if err != nil {
+			return Prepared{}, invalidf("CuliBox cannot confirm %s and %s in %s any more. Try again.", GuidesDir, MarkerName, in.path)
+		}
+		p.Mounts = append(p.Mounts, box.Mount{Host: host, Box: host, ID: id, CheckID: true, ReplacedMsg: ReplacedMsg})
 	}
 	return p, nil
 }
@@ -123,18 +127,4 @@ func joinNotice(a, b string) string {
 		return b
 	}
 	return a + " " + b
-}
-
-// fileID is the host identity of fi for box.Mount.ID. Off Linux it is nil: a
-// Mac inode number is not the one the box sees, so there CheckID makes the box
-// layer read the identity inside the VM (box.Options.VMIDs).
-func fileID(fi fs.FileInfo) *box.FileID {
-	if runtime.GOOS != "linux" {
-		return nil
-	}
-	st, ok := fi.Sys().(*syscall.Stat_t)
-	if !ok {
-		return nil
-	}
-	return &box.FileID{Dev: uint64(st.Dev), Ino: uint64(st.Ino)}
 }
