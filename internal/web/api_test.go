@@ -1220,6 +1220,23 @@ func TestRestartEndpoint(t *testing.T) {
 	}
 }
 
+// A shell whose parent is stopped is refused with a coded 409, so the page can
+// tell it from "not exited" and point at the parent.
+func TestRestartParentStoppedIsCoded(t *testing.T) {
+	rec := httptest.NewRecorder()
+	(&API{Sessions: &mockSvc{restartErr: session.ErrParentStopped}}).handleSession(rec, postReq("/api/sessions/bash-1/restart", ""))
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("code %d want 409", rec.Code)
+	}
+	var body map[string]string
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if body["code"] != "parent_stopped" || body["error"] != session.ErrParentStopped.Error() {
+		t.Fatalf("body %v, want code parent_stopped and the refusal text", body)
+	}
+}
+
 // POST /bring-home starts a "now" return and answers 202 at once; the
 // refusals map to 404 (no session) and 409 (not a clone, or already returning).
 func TestBringHomeEndpoint(t *testing.T) {

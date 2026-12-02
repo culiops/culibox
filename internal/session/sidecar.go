@@ -301,6 +301,20 @@ func (sc *sidecar) setStoppedAt(id string, t time.Time) {
 	_ = sc.flushLocked()
 }
 
+// setParentID records the session a companion shell now belongs to. No-op if
+// the id is absent.
+func (sc *sidecar) setParentID(id, parent string) {
+	sc.mu.Lock()
+	defer sc.mu.Unlock()
+	md, ok := sc.m[id]
+	if !ok {
+		return
+	}
+	md.ParentID = parent
+	sc.m[id] = md
+	_ = sc.flushLocked()
+}
+
 // maxConversationIDs bounds a session's conversation history so a hostile or
 // runaway /clear loop cannot grow the sidecar without limit.
 const maxConversationIDs = 256

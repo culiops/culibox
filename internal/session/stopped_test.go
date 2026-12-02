@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/culiops/culibox/internal/config"
+	"github.com/culiops/culibox/internal/launcher"
 )
 
 // attachedIDs are the ids the fake backend produced an attach PTY for.
@@ -402,5 +403,200 @@ func TestMarkSeenSkipsRemovedRow(t *testing.T) {
 	be.mu.Unlock()
 	if n != 1 {
 		t.Fatalf("abduco Kill ran %d times for bash-1, want 1 (the user's; the timer must see the row removed)", n)
+	}
+}
+
+// failShellLauncher is fakeLauncher that refuses to build the "bash" profile.
+type failShellLauncher struct{ fakeLauncher }
+
+func (failShellLauncher) Build(spec launcher.SpawnSpec) ([]string, []string, error) {
+	if spec.Agent == "bash" {
+		return nil, nil, errors.New("shell profile is gone")
+	}
+	return fakeLauncher{}.Build(spec)
+}
+
+// stoppedFamily is a manager restored from a sidecar of claude-1 (stopped) with
+// a shell bash-1; live seeds the shell as a surviving session instead of a
+// stopped one. parentLive makes the parent the surviving one instead.
+func stoppedFamily(t *testing.T, l launcher.Builder, parentLive, childLive bool) (*Manager, string) {
+	t.Helper()
+	fb := newFakeBackend()
+	if parentLive {
+		fb.seedLive("claude-1")
+	}
+	if childLive {
+		fb.seedLive("bash-1")
+	}
+	path := writeSidecar(t, t.TempDir(), map[string]sessionMeta{
+		"claude-1": {Agent: "claude", Cwd: t.TempDir(), Created: time.Now().Add(-time.Minute)},
+		"bash-1":   {Agent: "bash", Cwd: t.TempDir(), Created: time.Now(), ParentID: "claude-1"},
+	})
+	m := NewManager(l, fb, 1<<16, time.Minute)
+	if err := m.SetSidecarPath(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Reconcile(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		for _, in := range m.List() {
+			_ = m.Kill(in.ID)
+		}
+	})
+	return m, path
+}
+
+func infoByID(m *Manager) map[string]Info {
+	out := map[string]Info{}
+	for _, in := range m.List() {
+		out[in.ID] = in
+	}
+	return out
+}
+
+// childOf is the one session in the list whose ParentID is parent.
+func childOf(t *testing.T, m *Manager, parent string) Info {
+	t.Helper()
+	var found []Info
+	for _, in := range m.List() {
+		if in.ParentID == parent {
+			found = append(found, in)
+		}
+	}
+	if len(found) != 1 {
+		t.Fatalf("sessions under %s = %v, want exactly one", parent, found)
+	}
+	return found[0]
+}
+
+func TestRestartStoppedShellAloneRefused(t *testing.T) {
+	m, _ := stoppedFamily(t, fakeLauncher{}, false, false)
+	if _, err := m.Restart("bash-1"); !errors.Is(err, ErrParentStopped) {
+		t.Fatalf("Restart(stopped shell of a stopped parent) = %v, want ErrParentStopped", err)
+	}
+	got := infoByID(m)
+	if got["bash-1"].RestartBlocked != ErrParentStopped.Error() {
+		t.Fatalf("child RestartBlocked = %q", got["bash-1"].RestartBlocked)
+	}
+	if got["claude-1"].RestartBlocked != "" {
+		t.Fatalf("parent RestartBlocked = %q, want none", got["claude-1"].RestartBlocked)
+	}
+	if len(got) != 2 {
+		t.Fatalf("a refused restart changed the list: %v", got)
+	}
+}
+
+func TestRestartStoppedParentReopensShells(t *testing.T) {
+	m, path := stoppedFamily(t, fakeLauncher{}, false, false)
+	ns, err := m.Restart("claude-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := infoByID(m)
+	if _, ok := got["claude-1"]; ok {
+		t.Fatal("old parent still listed")
+	}
+	if _, ok := got["bash-1"]; ok {
+		t.Fatal("old stopped shell still listed")
+	}
+	if len(got) != 2 {
+		t.Fatalf("list = %v, want the new parent and one new shell", got)
+	}
+	kid := childOf(t, m, ns.ID)
+	if kid.Stopped || kid.Exited || kid.Agent != "bash" || kid.RestartBlocked != "" {
+		t.Fatalf("reopened shell = %+v, want a live bash under %s", kid, ns.ID)
+	}
+	sc, _ := openSidecar(path)
+	if md := sc.all()[kid.ID]; md.ParentID != ns.ID {
+		t.Fatalf("sidecar ParentID of the new shell = %q, want %s", md.ParentID, ns.ID)
+	}
+	if _, ok := sc.all()["bash-1"]; ok {
+		t.Fatal("old shell record left in the sidecar")
+	}
+}
+
+func TestRestartStoppedShellUnderLiveParent(t *testing.T) {
+	m, _ := stoppedFamily(t, fakeLauncher{}, true, false)
+	ns, err := m.Restart("bash-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := ns.Info().ParentID; got != "claude-1" {
+		t.Fatalf("restarted shell ParentID = %q, want claude-1", got)
+	}
+	if _, ok := infoByID(m)["bash-1"]; ok {
+		t.Fatal("old shell still listed")
+	}
+}
+
+func TestRestartStoppedParentRelinksLiveShell(t *testing.T) {
+	m, path := stoppedFamily(t, fakeLauncher{}, false, true)
+	ns, err := m.Restart("claude-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := infoByID(m)
+	if len(got) != 2 {
+		t.Fatalf("list = %v, want the new parent and the surviving shell", got)
+	}
+	if got["bash-1"].ParentID != ns.ID {
+		t.Fatalf("live shell ParentID = %q, want %s", got["bash-1"].ParentID, ns.ID)
+	}
+	sc, _ := openSidecar(path)
+	if p := sc.all()["bash-1"].ParentID; p != ns.ID {
+		t.Fatalf("sidecar ParentID of the live shell = %q, want %s", p, ns.ID)
+	}
+}
+
+func TestRestartStoppedParentChildFailureKeepsChild(t *testing.T) {
+	m, path := stoppedFamily(t, failShellLauncher{}, false, false)
+	ns, err := m.Restart("claude-1")
+	if err != nil {
+		t.Fatalf("the parent must reopen even when its shell cannot: %v", err)
+	}
+	got := infoByID(m)
+	kid, ok := got["bash-1"]
+	if !ok {
+		t.Fatalf("the shell that failed to reopen was dropped: %v", got)
+	}
+	if !kid.Stopped || kid.ParentID != ns.ID || kid.RestartBlocked != "" {
+		t.Fatalf("kept shell = %+v, want stopped, under %s, restartable", kid, ns.ID)
+	}
+	sc, _ := openSidecar(path)
+	if p := sc.all()["bash-1"].ParentID; p != ns.ID {
+		t.Fatalf("sidecar ParentID of the kept shell = %q, want %s", p, ns.ID)
+	}
+	// Its failure was its own: the shell is not marked as mid-restart.
+	if _, err := m.Restart("bash-1"); err == nil || errors.Is(err, ErrRestarting) || errors.Is(err, ErrParentStopped) {
+		t.Fatalf("Restart(kept shell) = %v, want the launcher's own error", err)
+	}
+}
+
+// TestRestartStoppedParentSkipsOthersShells: only the restarted parent's own
+// shells move; a stopped shell of another parent stays where it was.
+func TestRestartStoppedParentSkipsOthersShells(t *testing.T) {
+	path := writeSidecar(t, t.TempDir(), map[string]sessionMeta{
+		"claude-1": {Agent: "claude", Cwd: t.TempDir(), Created: time.Now().Add(-2 * time.Minute)},
+		"claude-2": {Agent: "claude", Cwd: t.TempDir(), Created: time.Now().Add(-time.Minute)},
+		"bash-1":   {Agent: "bash", Cwd: t.TempDir(), Created: time.Now(), ParentID: "claude-2"},
+	})
+	m := NewManager(fakeLauncher{}, newFakeBackend(), 1<<16, time.Minute)
+	if err := m.SetSidecarPath(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Reconcile(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		for _, in := range m.List() {
+			_ = m.Kill(in.ID)
+		}
+	})
+	if _, err := m.Restart("claude-1"); err != nil {
+		t.Fatal(err)
+	}
+	if got := infoByID(m)["bash-1"]; got.ParentID != "claude-2" || !got.Stopped {
+		t.Fatalf("another parent's shell = %+v, want untouched", got)
 	}
 }

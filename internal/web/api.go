@@ -720,6 +720,8 @@ func (a *API) handleSession(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusNotFound, "no such session")
 		case errors.Is(err, session.ErrNotExited), errors.Is(err, session.ErrRestarting):
 			writeErr(w, http.StatusConflict, err.Error())
+		case errors.Is(err, session.ErrParentStopped):
+			writeErrCode(w, http.StatusConflict, err.Error(), "parent_stopped")
 		default:
 			// The restarted session's profile name, so a needs_copy suggestion is
 			// <home>/box-clones/<profile>; the label is the fallback.

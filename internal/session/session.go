@@ -777,6 +777,10 @@ type Info struct {
 	// (it exited on its own) is exited but not stopped.
 	Stopped   bool       `json:"stopped,omitempty"`
 	StoppedAt *time.Time `json:"stopped_at,omitempty"`
+	// RestartBlocked is ErrParentStopped's text for a stopped shell whose parent
+	// is stopped too: it comes back with the parent, so the page offers no
+	// restart of its own. Filled only in List.
+	RestartBlocked string `json:"restart_blocked,omitempty"`
 	// Activity is a UI-facing classification: working|waiting|idle|done|crashed|detached.
 	// List can RAISE this to "waiting" for a claude session the live registry
 	// says is blocked on a prompt (see needOf) — it never lowers it. That raise
@@ -4006,6 +4010,7 @@ func (m *Manager) List() []Info {
 			// Bin is written under m.mu (ResolveBins), so this is the one place
 			// it can be read without racing.
 			i.Claude = isClaudeBin(s.Bin)
+			i.RestartBlocked = m.restartBlockedLocked(s)
 			i.AgentPrompt = launcher.AcceptsPrompt(s.Bin)
 			i.Resumable = i.Exited && resumeFor(s.Runtime, s.Bin, s.claudeSID(), s.Exclusive) != ""
 			if costSrc != nil && i.Claude {
