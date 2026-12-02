@@ -79,19 +79,62 @@ func TestReconcileDropsParentIDOfParentWithNoRecord(t *testing.T) {
 	}
 }
 
+// A shell restarted by itself keeps its parent while that parent is a live
+// session, and opens unlinked once it is gone (handbackEligible skips any
+// session with a parent, so a link to a dead one would silence the exit scan).
 func TestRestartKeepsParentID(t *testing.T) {
-	l := &ctlLauncher{argv: []string{"sh", "-c", "exit 0"}, bin: "/usr/bin/bash"}
+	l := &ctlLauncher{argv: []string{"sleep", "30"}, bin: "/usr/bin/bash"}
 	m, _ := newCtlManager(t, l)
-	old := exitedSession(t, m, launcher.SpawnSpec{Agent: "bash", Cwd: t.TempDir(), ParentID: "p1"})
+	parent, err := m.Spawn(launcher.SpawnSpec{Agent: "bash", Cwd: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = m.Kill(parent.ID) })
+	l.mu.Lock()
+	l.argv = []string{"sh", "-c", "exit 0"}
+	l.mu.Unlock()
+	old := exitedSession(t, m, launcher.SpawnSpec{Agent: "bash", Cwd: t.TempDir(), ParentID: parent.ID})
 	ns, err := m.Restart(old.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = m.Kill(ns.ID) })
-	if got := l.last().ParentID; got != "p1" {
-		t.Fatalf("restart spec ParentID = %q, want p1", got)
+	if got := l.last().ParentID; got != parent.ID {
+		t.Fatalf("restart spec ParentID = %q, want %s (a live parent)", got, parent.ID)
 	}
-	if got := ns.Info().ParentID; got != "p1" {
-		t.Fatalf("restarted session ParentID = %q, want p1", got)
+	if got := ns.Info().ParentID; got != parent.ID {
+		t.Fatalf("restarted session ParentID = %q, want %s", got, parent.ID)
+	}
+}
+
+func TestRestartOfAShellWhoseParentIsGoneOpensUnlinked(t *testing.T) {
+	l := &ctlLauncher{argv: []string{"sh", "-c", "exit 0"}, bin: "/usr/bin/bash"}
+	m, _ := newCtlManager(t, l)
+	old := exitedSession(t, m, launcher.SpawnSpec{Agent: "bash", Cwd: t.TempDir(), ParentID: "p1"}) // no session p1
+	ns, err := m.Restart(old.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = m.Kill(ns.ID) })
+	if got := l.last().ParentID; got != "" {
+		t.Fatalf("restart spec ParentID = %q, want none (the parent is gone)", got)
+	}
+	if got := ns.Info().ParentID; got != "" {
+		t.Fatalf("restarted session ParentID = %q, want unlinked", got)
+	}
+}
+
+func TestRestartOfAShellWhoseParentExitedOpensUnlinked(t *testing.T) {
+	l := &ctlLauncher{argv: []string{"sh", "-c", "exit 0"}, bin: "/usr/bin/bash"}
+	m, _ := newCtlManager(t, l)
+	parent := exitedSession(t, m, launcher.SpawnSpec{Agent: "bash", Cwd: t.TempDir()})
+	old := exitedSession(t, m, launcher.SpawnSpec{Agent: "bash", Cwd: t.TempDir(), ParentID: parent.ID})
+	ns, err := m.Restart(old.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = m.Kill(ns.ID) })
+	if got := ns.Info().ParentID; got != "" {
+		t.Fatalf("restarted session ParentID = %q, want unlinked (its parent exited)", got)
 	}
 }

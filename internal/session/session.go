@@ -1000,8 +1000,8 @@ type Session struct {
 	Runtime       string // box | host; immutable for the session's lifetime
 	Box           string // container name for a boxed session; "" on the host tier
 	Bin           string // resolved agent binary (for claude-only features like usage)
-	// ParentID is the session this is a companion shell of. Set before
-	// publication and never mutated, so read without a lock.
+	// ParentID is the session this is a companion shell of. Written before
+	// publication and by relink under s.mu; read under s.mu once published.
 	ParentID string
 	// Account is the agent account the session runs under ("" = default).
 	// ConfigDir is that account's config dir, set only for a host-tier session

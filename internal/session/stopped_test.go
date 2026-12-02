@@ -603,3 +603,112 @@ func TestRestartStoppedParentSkipsOthersShells(t *testing.T) {
 		t.Fatalf("another parent's shell = %+v, want untouched", got)
 	}
 }
+
+// A shell restarted by itself whose recorded parent is not a live session opens
+// unlinked, so its exit scan of the folder runs (handbackEligible skips any
+// session with a parent). A live parent keeps its shell; see
+// TestRestartStoppedShellUnderLiveParent.
+func TestRestartShellOfARestoredEndedParentOpensUnlinked(t *testing.T) {
+	fb := newFakeBackend()
+	ended := time.Now().Add(-30 * time.Second)
+	path := writeSidecar(t, t.TempDir(), map[string]sessionMeta{
+		"claude-1": {Agent: "claude", Cwd: t.TempDir(), Created: ended.Add(-time.Hour), EndedAt: &ended},
+		"bash-1":   {Agent: "bash", Cwd: t.TempDir(), Created: ended.Add(-time.Minute), ParentID: "claude-1"},
+	})
+	m := NewManager(fakeLauncher{}, fb, 1<<16, time.Minute)
+	if err := m.SetSidecarPath(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Reconcile(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		for _, in := range m.List() {
+			_ = m.Kill(in.ID)
+		}
+	})
+	got := infoByID(m)
+	if !got["bash-1"].Stopped || got["claude-1"].Stopped || !got["claude-1"].Exited || got["bash-1"].ParentID != "claude-1" {
+		t.Fatalf("setup: want a stopped shell under an ended parent, got %+v", got)
+	}
+	ns, err := m.Restart("bash-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := ns.Info().ParentID; got != "" {
+		t.Fatalf("restarted shell ParentID = %q, want unlinked (its parent ended)", got)
+	}
+	sc, _ := openSidecar(path)
+	if md := sc.all()[ns.ID]; md.ParentID != "" {
+		t.Fatalf("sidecar ParentID of the new shell = %q, want none", md.ParentID)
+	}
+}
+
+// killProbeBackend runs onKill at the backend Kill, which restart calls after
+// the replacement has spawned and before the old row is removed.
+type killProbeBackend struct {
+	*fakeBackend
+	onKill func(id string)
+}
+
+func (b killProbeBackend) Kill(id string) error {
+	if b.onKill != nil {
+		b.onKill(id)
+	}
+	return b.fakeBackend.Kill(id)
+}
+
+// A shutdown between Spawn and removeSession must not leave the old record
+// beside its replacement: the next start would restore it, and reopening it
+// would run a second agent on the same conversation. The backend Kill is the
+// first call after Spawn and before removeSession, so the sidecar is read there.
+func TestRestartDropsTheOldRecordRightAfterSpawn(t *testing.T) {
+	fb := newFakeBackend()
+	path := writeSidecar(t, t.TempDir(), map[string]sessionMeta{
+		"claude-1": {Agent: "claude", Cwd: t.TempDir(), Created: time.Now().Add(-time.Minute)},
+	})
+	var onDisk map[string]sessionMeta
+	var inMemory bool
+	var m *Manager
+	be := killProbeBackend{fakeBackend: fb}
+	be.onKill = func(id string) {
+		if id != "claude-1" {
+			return
+		}
+		sc, err := openSidecar(path)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		onDisk = sc.all()
+		_, inMemory = m.Get("claude-1")
+	}
+	m = NewManager(fakeLauncher{}, be, 1<<16, time.Minute)
+	if err := m.SetSidecarPath(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Reconcile(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		for _, in := range m.List() {
+			_ = m.Kill(in.ID)
+		}
+	})
+	ns, err := m.Restart("claude-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if onDisk == nil {
+		t.Fatal("the probe never ran: Kill was not reached")
+	}
+	if _, ok := onDisk["claude-1"]; ok {
+		t.Fatalf("old record still in the sidecar once the replacement spawned: %v", onDisk)
+	}
+	if _, ok := onDisk[ns.ID]; !ok {
+		t.Fatalf("the replacement has no record: %v", onDisk)
+	}
+	if !inMemory {
+		t.Fatal("the old row left memory before removeSession: its shells would unblock early")
+	}
+}

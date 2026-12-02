@@ -14,7 +14,9 @@ import (
 var ErrReopenRunning = errors.New("stopped sessions are already being reopened")
 
 // reopenParallel is how many sessions reopen at once after the first. The first
-// runs alone: on a Mac it is the one that starts the VM.
+// runs alone. A single VM start does not depend on that: the lock in
+// vm.EnsureRunning (internal/boxvm/vm.go) guarantees it, whichever boxed item
+// is reached first.
 const reopenParallel = 2
 
 // ReopenStatus is the state of the current or last "Reopen all" run. Every row

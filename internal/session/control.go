@@ -112,11 +112,12 @@ func (m *Manager) restartCounted(id, parentOverride string) (*Session, carried, 
 	m.mu.Lock()
 	s := m.sessions[id]
 	var bin, acct string
-	var blocked bool
+	var blocked, unlink bool
 	if s != nil {
 		bin = s.Bin // guarded by m.mu: ResolveBins backfills it post-reconcile
 		acct = s.Account
 		blocked = parentOverride == "" && m.restartBlockedLocked(s) != ""
+		unlink = parentOverride == "" && !blocked && m.parentNotLiveLocked(s)
 	}
 	m.mu.Unlock()
 	if s == nil {
@@ -139,6 +140,11 @@ func (m *Manager) restartCounted(id, parentOverride string) (*Session, carried, 
 	wasStopped, parent := s.stopped, s.ParentID
 	if parentOverride != "" {
 		parent = parentOverride
+	} else if unlink {
+		// Nothing alive is left to belong to: the shell opens unlinked, as
+		// handleSpawnShell does, so its exit scan of the folder still runs
+		// (handbackEligible skips any session that has a parent).
+		parent = ""
 	}
 	oldIDs, oldComplete := slices.Clone(s.claudeSessionIDs), s.costComplete
 	s.mu.Unlock()
@@ -196,6 +202,17 @@ func (m *Manager) restartCounted(id, parentOverride string) (*Session, carried, 
 	// cost is everything the old one spent plus its own.
 	ns.inheritConversations(oldIDs, oldComplete)
 	m.persistConversations(ns, ns.ID)
+	// The replacement exists: drop the old record from the sidecar now, not at
+	// removeSession. A shutdown between the two would otherwise restore the old
+	// record (stopped or ended) next to its replacement, and reopening it would
+	// run a second agent on the same conversation. The in-memory row stays until
+	// removeSession: a shell stays blocked until its parent's replacement exists.
+	m.mu.Lock()
+	sc := m.sidecar
+	m.mu.Unlock()
+	if sc != nil {
+		sc.remove(id)
+	}
 	var kids carried
 	if wasStopped {
 		kids = m.carryShellsTo(id, ns.ID)
@@ -229,6 +246,25 @@ func (m *Manager) restartBlockedLocked(s *Session) string {
 		return ErrParentStopped.Error()
 	}
 	return ""
+}
+
+// parentNotLiveLocked is true when s names a parent that is not a live session:
+// missing, exited, stopped or restored as ended. m.mu is held (s.mu and p.mu
+// nest inside it).
+func (m *Manager) parentNotLiveLocked(s *Session) bool {
+	s.mu.Lock()
+	parent := s.ParentID
+	s.mu.Unlock()
+	if parent == "" {
+		return false
+	}
+	p := m.sessions[parent]
+	if p == nil {
+		return true
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.status == statusExited || p.stopped
 }
 
 // carryShellsTo moves the companion shells of a stopped parent, which has just
