@@ -799,3 +799,17 @@ test("full access: awsSig changes when full_access flips", () => {
   const cs = (c) => ({ aws_connections: [{ name: "n", ...SSOA, ...c }] });
   assert.notStrictEqual(awsSig(cs({}), NOW), awsSig(cs({ full_access: true }), NOW));
 });
+
+test("menuItems: a stopped row offers Restart (as an ended row does) and End; a blocked nested shell has no Restart", () => {
+  const stopped = { claude: true, exited: true, status: "exited", stopped: true, resumable: true };
+  const items = menuItems(stopped);
+  assert.strictEqual(items.find((i) => i.id === "restart").label, "Restart (resume conversation)");
+  assert.ok(items.some((i) => i.id === "end"));
+  assert.strictEqual(menuItems({ ...stopped, resumable: false }).find((i) => i.id === "restart").label, "Restart");
+  const blocked = menuItems({ ...stopped, restart_blocked: "parent stopped" });
+  assert.ok(!blocked.some((i) => i.id === "restart"));
+  assert.ok(blocked.some((i) => i.id === "end"));
+  assert.ok(!paletteActionItems({ ...stopped, restart_blocked: "x" }).some((i) => i.id === "restart"));
+  // An empty restart_blocked is not a block.
+  assert.ok(menuItems({ ...stopped, restart_blocked: "" }).some((i) => i.id === "restart"));
+});

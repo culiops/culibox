@@ -37,6 +37,8 @@ function connStateLabel(state) {
     case "offline":    return "offline";
     case "ended":      return "ended";
     case "crashed":    return "crashed";
+    case "stopped":    return "stopped";
+    case "reopening":  return "reopening\u2026";
     default:           return "";
   }
 }

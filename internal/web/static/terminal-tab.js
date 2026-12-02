@@ -886,7 +886,7 @@ class TerminalTab {
     if (probe === "unreachable") { this.showTrouble("offline"); return; }
     const status = await sessionStatus(this.id);
     if (this.closed || !this.retryTimer) return;
-    if (status === null || status === "exited") { this.clearRetry(); this.markEnded(status === "exited"); return; }
+    if (status === null || status === "exited") { this.clearRetry(); this.markEnded(status === "exited" && !sessionRestartBlocked(this.id)); return; }
     if (status === "detached") { this.showTrouble("detached"); return; }
     this.showTrouble("offline"); // server is up, socket is not: keep retrying
   }

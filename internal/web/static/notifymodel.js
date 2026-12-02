@@ -70,6 +70,9 @@ function nmSSOSources(s) {
 // causeKeys: the notification keys a session contributes, which are also the tags: ab:<sid>:block,
 // ab:sso:<source> (one per sign-in source), ab:store (one per instance), ab:<sid>:done.
 function causeKeys(s) {
+  // A session stopped while CuliBox was off is not a cause: no finished turn, no ask, no chime. Its record still
+  // says activity "done", and nothing else about it is live.
+  if (s && s.stopped) return [];
   const cls = notifyClassOf(s);
   if (cls === "done") return ["ab:" + s.id + ":done"];
   if (cls !== "block") return [];
@@ -203,7 +206,8 @@ function notifyStep(prev, sessions, ctx) {
     const e = nmIsEnded(s);
     next.live.set(s.id, { ended: e, crashed: s.activity === "crashed", name: s.name || s.id });
     const was = prev && prev.live.get(s.id);
-    if (was && !was.ended && e && !nmInSet(c.endedByMe, s.id)) ended.push({ id: s.id, name: s.name || s.id, crashed: s.activity === "crashed" });
+    // A stopped session (its agent died while CuliBox was off) is not an ending: it is waiting to be reopened.
+    if (was && !was.ended && e && !s.stopped && !nmInSet(c.endedByMe, s.id)) ended.push({ id: s.id, name: s.name || s.id, crashed: s.activity === "crashed" });
   }
   if (prev) {
     for (const [id, was] of prev.live) {

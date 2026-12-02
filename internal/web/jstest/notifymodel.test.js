@@ -913,3 +913,53 @@ test("close: work per poll stays proportional to the sessions (a 2000-session li
   assert.equal(r.close.length, 2000);
   assert.ok(ms < 500, "took " + ms + " ms");
 });
+
+// Reboot session restore: a stopped row (the agent died while CuliBox was off) is not an ending and not a cause.
+// The record also carries activity "done"; even a stray attention "done" must not announce a finished turn.
+function stoppedS(id, over) {
+  return sess(id, Object.assign({ exited: true, status: "exited", stopped: true, activity: "done" }, over || {}));
+}
+
+test("stopped: a stopped row in the first list gives nothing, and stays quiet on the next poll", () => {
+  const r1 = m.notifyStep(null, [stoppedS("a")], ctx());
+  assert.deepEqual(r1.notes, []);
+  assert.deepEqual(m.notifyStep(r1.next, [stoppedS("a")], ctx()).notes, []);
+});
+
+test("stopped: a live row that turns into a stopped one announces no Ended", () => {
+  assert.deepEqual(run([sess("a", { status: "live" })], [stoppedS("a")]).notes, []);
+});
+
+test("stopped: it announces no done cause either, first poll or later, even with a stray attention done", () => {
+  const sd = () => stoppedS("a", { attention: "done", need: "turn" });
+  assert.deepEqual(m.causeKeys(sd()), []);
+  assert.deepEqual(m.notifyStep(null, [sd()], ctx()).notes, []);
+  assert.deepEqual(run([sess("a")], [sd()]).notes, []);
+  const r = run([sess("a")], [sd()]);
+  assert.equal(r.next.done.size, 0);
+  assert.equal(r.next.block.size, 0);
+  assert.deepEqual(m.blockedCauses([sd()]), []);
+});
+
+test("stopped: a stopped row that vanishes (reopened or ended) announces nothing", () => {
+  assert.deepEqual(run([stoppedS("a")], []).notes, []);
+  // reopened: the old id goes, a live row appears
+  assert.deepEqual(run([stoppedS("a")], [sess("b")]).notes, []);
+  // seen live, then stopped, then gone
+  const r1 = run([sess("a")], [stoppedS("a")]);
+  assert.deepEqual(m.notifyStep(r1.next, [], ctx()).notes, []);
+});
+
+test("stopped: a stopped row that comes back live and exits by itself still announces Ended", () => {
+  const r1 = run([stoppedS("a")], [sess("a")]);
+  assert.deepEqual(r1.notes, []);
+  const r2 = m.notifyStep(r1.next, [sess("a", { exited: true, status: "exited" })], ctx());
+  assert.equal(r2.notes.length, 1);
+  assert.equal(r2.notes[0].body, "Ended");
+});
+
+test("stopped: an ordinary live to exited transition still announces Ended", () => {
+  const { notes } = run([sess("a", { status: "live" })], [sess("a", { exited: true, status: "exited", activity: "done" })]);
+  assert.equal(notes.length, 1);
+  assert.equal(notes[0].body, "Ended");
+});

@@ -103,6 +103,15 @@ async function sessionStatus(id) {
   }
 }
 
+// sessionRestartBlocked: true when the server refuses this session's Restart because it is a stopped shell whose
+// parent is stopped too (restart_blocked): it comes back with its parent, and the ended bar must not offer Restart.
+// Reads the last polled list; false when the session is not in it, so Restart stays on offer. A plain function
+// declaration: terminal-tab.js calls it.
+function sessionRestartBlocked(id) {
+  const s = (lastSessions || []).find((x) => x && x.id === id);
+  return !!(s && s.restart_blocked);
+}
+
 // probeServer classifies why we cannot reach the socket: "ok" (server answered),
 // "unauthorized" (the login/cookie is stale: a reload is the cure), "unreachable"
 // (down, or this page's requests are wedged). A successful probe also re-mints the
@@ -2940,6 +2949,8 @@ function paintCompactRow(li, sname, grow, s, conn) {
       m.textContent = sub.mono;
       d.append(sub.lead, m);
     } else d.textContent = sub.text;
+    // A stopped row's help (or why its reopen failed) is the hover text, set as a title, never as markup.
+    if (sub.title) d.title = withNh ? d.title + "\n" + sub.title : sub.title;
     // The name button is the keyboard path; the sub-line is the same action for
     // a pointer (spec 7: it replaces the old summary-to-peek click). An SSO
     // sign-in line opens the session's Access view instead, where sign-in lives.
