@@ -884,9 +884,10 @@ class TerminalTab {
       return;
     }
     if (probe === "unreachable") { this.showTrouble("offline"); return; }
-    const status = await sessionStatus(this.id);
+    const rec = await sessionRecord(this.id);
+    const status = rec.status;
     if (this.closed || !this.retryTimer) return;
-    if (status === null || status === "exited") { this.clearRetry(); this.markEnded(status === "exited" && !sessionRestartBlocked(this.id)); return; }
+    if (status === null || status === "exited") { this.clearRetry(); this.markEnded(status === "exited", rec.restartBlocked); return; }
     if (status === "detached") { this.showTrouble("detached"); return; }
     this.showTrouble("offline"); // server is up, socket is not: keep retrying
   }
@@ -1047,7 +1048,7 @@ class TerminalTab {
   // ticks in tickTrouble). A signed-out page shows the signed-out bar whatever the tab was told.
   paintPaneBar(kind) {
     const k = kind !== "ended" && this.paneSignedOut() ? "signedout" : kind;
-    let model = paneBarModel(k, this.activity(), k === "ended" ? this.endedStatus : "");
+    let model = paneBarModel(k, this.activity(), k === "ended" ? this.endedStatus : "", k === "ended" && !!this.endedNoRestart);
     if (!model) return;
     // Not designed (no frame words): after three failed probes today's line and its Reload page stay.
     if (k === "offline" && (this.probeFails || 0) >= 3) {
@@ -1129,7 +1130,9 @@ class TerminalTab {
   // markEnded parks the pane on its "session ended" bar. restartable = the
   // session still exists as exited (a removed one has nothing to restart), so the
   // bar offers Restart too: on a phone it is the only restart within reach (#2).
-  markEnded(restartable) {
+  // restartBlocked: the session exists but its Restart is refused (a stopped shell under a stopped parent): the
+  // bar is the ended bar with Close alone, never "Removed".
+  markEnded(restartable, restartBlocked) {
     if (this.ended) return;
     this.ended = true;
     this.clearRetry();
@@ -1137,6 +1140,7 @@ class TerminalTab {
     this.setStatus("ended");
     if (this.paneBarDesk()) {
       this.endedStatus = restartable ? "exited" : null;
+      this.endedNoRestart = !!restartBlocked;
       this.paintPaneBar("ended");
       return;
     }
@@ -1148,7 +1152,7 @@ class TerminalTab {
     btn.textContent = "Close";
     btn.onclick = () => closeTabEverywhere(this);
     bar.append(msg);
-    if (restartable) {
+    if (restartable && !restartBlocked) {
       const rb = document.createElement("button");
       rb.textContent = "Restart";
       rb.className = "pane-ended-restart";

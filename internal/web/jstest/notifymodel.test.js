@@ -963,3 +963,12 @@ test("stopped: an ordinary live to exited transition still announces Ended", () 
   assert.equal(notes.length, 1);
   assert.equal(notes[0].body, "Ended");
 });
+
+test("paneBarModel: ended with noRestart is still Session ended, Close alone; removed stays Removed", () => {
+  const b = m.paneBarModel("ended", "done", "exited", true);
+  assert.equal(b.key, "ended");
+  assert.equal(b.text, "Session ended");
+  assert.deepEqual(b.buttons.map((x) => x.id), ["close"]);
+  assert.deepEqual(m.paneBarModel("ended", "done", "exited").buttons.map((x) => x.id), ["restart", "close"]);
+  assert.equal(m.paneBarModel("ended", "done", null, true).text, "Removed");
+});

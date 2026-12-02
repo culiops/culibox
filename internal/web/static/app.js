@@ -87,29 +87,27 @@ function timedFetch(path, ms) {
   return fetch(path, { signal: deadlineSignal(ms) });
 }
 
-// sessionStatus returns the server-side status of a session ("live" | "exited" |
-// "detached"), null if it is no longer listed (gone), or "unknown" when the server
-// could not be asked. "unknown" must NOT be confused with null: only a definite
-// "this session is not listed" may end a terminal.
-async function sessionStatus(id) {
+// sessionRecord asks the server once for this session's state: { status, restartBlocked }. status is "live" |
+// "exited" | "detached", null if it is no longer listed (gone), or "unknown" when the server could not be asked.
+// "unknown" must NOT be confused with null: only a definite "this session is not listed" may end a terminal.
+// restartBlocked: the server refuses this session's Restart because it is a stopped shell whose parent is stopped
+// too (restart_blocked); it comes back with its parent, so the ended bar must not offer Restart. It comes from the
+// same fresh list as the status.
+async function sessionRecord(id) {
   try {
     const res = await timedFetch("/api/sessions", PROBE_MS);
-    if (!res.ok) return "unknown";
+    if (!res.ok) return { status: "unknown", restartBlocked: false };
     const list = await res.json();
     const s = (list || []).find((x) => x.id === id);
-    return s ? s.status : null;
+    return { status: s ? s.status : null, restartBlocked: !!(s && s.restart_blocked) };
   } catch (_) {
-    return "unknown";
+    return { status: "unknown", restartBlocked: false };
   }
 }
 
-// sessionRestartBlocked: true when the server refuses this session's Restart because it is a stopped shell whose
-// parent is stopped too (restart_blocked): it comes back with its parent, and the ended bar must not offer Restart.
-// Reads the last polled list; false when the session is not in it, so Restart stays on offer. A plain function
-// declaration: terminal-tab.js calls it.
-function sessionRestartBlocked(id) {
-  const s = (lastSessions || []).find((x) => x && x.id === id);
-  return !!(s && s.restart_blocked);
+// sessionStatus is sessionRecord's status alone.
+async function sessionStatus(id) {
+  return (await sessionRecord(id)).status;
 }
 
 // probeServer classifies why we cannot reach the socket: "ok" (server answered),
@@ -2761,7 +2759,7 @@ function renderSession(s, opts) {
     const smeta = document.createElement("div");
     smeta.className = "smeta";
     smeta.textContent = notHomePrefix(s.clone_of ? sessionNotHomeLine(s) : "",
-      sessionMeta(s, s.clone_of ? wmCopyLine(s.clone_of, window.HOME_DIR) + sessionWorkHome(s) : s.cwd ? shortPath(s.cwd) : "", needLabel(s) || act.title));
+      sessionMeta(s, s.clone_of ? wmCopyLine(s.clone_of, window.HOME_DIR) + sessionWorkHome(s) : s.cwd ? shortPath(s.cwd) : "", needLabel(s) || phoneStatusWord(s, act.title)));
     grow.appendChild(smeta);
   }
   li.appendChild(grow);

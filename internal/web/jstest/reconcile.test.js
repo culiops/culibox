@@ -199,3 +199,13 @@ test("rowSig tells an ask from a finished turn from a working session", () => {
   assert.notStrictEqual(rowSig({ ...turn, ask: "" }, {}), rowSig({ ...turn, need: "ask", ask: "" }, {}));
   assert.notStrictEqual(rowSig({ ...turn, exited: true }, {}), rowSig(turn, {}), "a session that ends is repainted");
 });
+
+test("rowSig changes on stopped, reopening, reopen_error and restart_blocked, so the row repaints", () => {
+  const stopped = { id: "a", name: "a", exited: true, status: "exited", activity: "done" };
+  const s0 = rowSig({ ...stopped, stopped: true });
+  assert.notStrictEqual(rowSig(stopped), s0, "ended -> stopped");
+  assert.notStrictEqual(rowSig({ ...stopped, stopped: true, reopening: true }), s0, "stopped -> reopening");
+  assert.notStrictEqual(rowSig({ ...stopped, stopped: true, reopen_error: "folder is gone" }), s0, "reopen failed");
+  assert.notStrictEqual(rowSig({ ...stopped, stopped: true, restart_blocked: "parent stopped" }), s0, "restart blocked");
+  assert.strictEqual(rowSig({ ...stopped, stopped: true, reopen_error: "", restart_blocked: "" }), s0, "empty equals absent");
+});

@@ -379,9 +379,11 @@ function sysBannerModel(sys, now, fmt) {
 // text holds "{n}" where the live seconds go when countdown is set; base is the same line without the
 // countdown (a pane with no retry armed). dot is "detached" | "crashed" | "" (a taken-over or ended pane
 // has none). Buttons carry tone "secondary" | "primary" | "ghost". Ended bars are neutral: Restart primary,
-// Close ghost, no exit code and no duration (the API has neither). A removed session gets Close alone.
+// Close ghost, no exit code and no duration (the API has neither). A removed session gets Close alone, and so
+// does an ended one whose Restart the server refuses (noRestart: a stopped shell under a stopped parent), which
+// still reads Session ended.
 // "detached" reads connStateLabel, the row sub-line's wording, so the two cannot drift.
-function paneBarModel(kind, activity, status) {
+function paneBarModel(kind, activity, status, noRestart) {
   const retry = { id: "retry", label: "Retry now", tone: "secondary" };
   switch (kind) {
     case "offline":
@@ -405,7 +407,7 @@ function paneBarModel(kind, activity, status) {
       const crashed = activity === "crashed";
       const text = crashed ? "Crashed" : "Session ended";
       return { key: crashed ? "crashed" : "ended", text, base: text, dot: crashed ? "crashed" : "", countdown: false,
-        buttons: [{ id: "restart", label: "Restart", tone: "primary" }, close] };
+        buttons: noRestart ? [close] : [{ id: "restart", label: "Restart", tone: "primary" }, close] };
     }
     default:
       return null;

@@ -53,6 +53,18 @@ function sessionMeta(s, cwdText, statusTitle) {
   return parts.filter((p) => p !== "").join(" · ");
 }
 
+// phoneStatusWord: the status word in the phone row's meta line ("claude · <word> · ~/dir"). dotTitle is
+// the dot's own title (sessionDot), "exited" for any ended row. A session stopped while CuliBox was off reads
+// "stopped" ("reopening…" while a Reopen-all run restarts it), the desktop row's words, and a failed reopen
+// adds why. The phone has no hover, so the error rides on this line, set as text by the caller.
+function phoneStatusWord(s, dotTitle) {
+  const v = s || {};
+  if (!v.stopped) return dotTitle || "";
+  const lbl = typeof connStateLabel === "function" ? connStateLabel : require("./activity.js").connStateLabel;
+  if (v.reopening) return lbl("reopening");
+  return v.reopen_error ? lbl("stopped") + " \u00b7 Could not reopen: " + v.reopen_error : lbl("stopped");
+}
+
 // canInterrupt: when Interrupt is offered. Only a live session has anything to
 // stop. A claude also needs a turn to stop — working, or sitting on a prompt:
 // Esc on an idle claude prompt does nothing useful, and two in a row open
@@ -599,6 +611,6 @@ function elevActions(a, nowMs = Date.now()) {
 }
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { SSO_DIRECT_LABEL, AWS_FULL_ACCESS_TEXT, NEW_CRED_MIN, attachedElsewhere, rowClasses, sessionMeta, menuItems, menuGroups, menuIcon, menuPlace, MENU_GAP, ROW_MENU_GAP, jumpTarget, canInterrupt, paletteActionItems, actionFailText, restartNotice, roleName, roleText, awsBadge, badgeParts, baseScope, baseReasonText, BASE_REASON, ROLE_WRITE_SUFFIX, awsSig, awsRailRows, awsConnRailRows, awsBadgeParts, liveWindowConn, connWindowLine,
+  module.exports = { SSO_DIRECT_LABEL, AWS_FULL_ACCESS_TEXT, NEW_CRED_MIN, attachedElsewhere, rowClasses, sessionMeta, phoneStatusWord, menuItems, menuGroups, menuIcon, menuPlace, MENU_GAP, ROW_MENU_GAP, jumpTarget, canInterrupt, paletteActionItems, actionFailText, restartNotice, roleName, roleText, awsBadge, badgeParts, baseScope, baseReasonText, BASE_REASON, ROLE_WRITE_SUFFIX, awsSig, awsRailRows, awsConnRailRows, awsBadgeParts, liveWindowConn, connWindowLine,
     hhmm, minutesLeft, isElevated, elevActions };
 }

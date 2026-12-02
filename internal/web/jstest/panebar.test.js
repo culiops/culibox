@@ -38,7 +38,7 @@ function setup(over) {
 }
 function teardown() {
   for (const k of ["document", "window", "mobileActive", "paneBarModel", "sys", "sysNoteSignedOut", "closeTabEverywhere",
-    "restartSession", "setTimeout", "clearTimeout", "setInterval", "clearInterval", "probeServer", "sessionStatus"]) {
+    "restartSession", "setTimeout", "clearTimeout", "setInterval", "clearInterval", "probeServer", "sessionStatus", "sessionRecord"]) {
     if (k === "setTimeout") global.setTimeout = require("node:timers").setTimeout;
     else if (k === "clearTimeout") global.clearTimeout = require("node:timers").clearTimeout;
     else if (k === "setInterval") global.setInterval = require("node:timers").setInterval;
@@ -206,4 +206,35 @@ test("source pins: the pane bar painter reads only the model; app.js wakes parke
   assert.ok(!/["'](Lost connection|Session ended|Crashed|Restart|Close)["']/.test(painter.replace(/id === "(restart|close)"/g, "")), "no copy in the painter");
   const app = fs.readFileSync(path.join(__dirname, "../static/app.js"), "utf8");
   assert.match(app, /wasSignedOut[\s\S]{0,300}resumeAfterSignIn/);
+});
+
+// Reboot session restore: a stopped nested shell under a stopped parent has no Restart (the server refuses it). Its pane
+// is the ended bar with Close alone, not "Removed" (which is the bar of a session no longer listed).
+test("diagnose: an exited shell with restart_blocked paints Session ended with Close only; plain exited keeps Restart", async () => {
+  let s = setup();
+  try {
+    global.probeServer = async () => "ok";
+    global.sessionRecord = async () => ({ status: "exited", restartBlocked: true });
+    s.tab.scheduleRetry();
+    await s.tab.diagnose();
+    const b = bar(s.tab);
+    assert.strictEqual(find(b, "pane-bar-msg").textContent, "Session ended");
+    assert.deepStrictEqual(labels(b), ["Close"]);
+  } finally { teardown(); }
+  s = setup();
+  try {
+    global.probeServer = async () => "ok";
+    global.sessionRecord = async () => ({ status: "exited", restartBlocked: false });
+    s.tab.scheduleRetry();
+    await s.tab.diagnose();
+    assert.deepStrictEqual(labels(bar(s.tab)), ["Restart", "Close"]);
+  } finally { teardown(); }
+  s = setup();
+  try {
+    global.probeServer = async () => "ok";
+    global.sessionRecord = async () => ({ status: null, restartBlocked: false });
+    s.tab.scheduleRetry();
+    await s.tab.diagnose();
+    assert.strictEqual(find(bar(s.tab), "pane-bar-msg").textContent, "Removed");
+  } finally { teardown(); }
 });
