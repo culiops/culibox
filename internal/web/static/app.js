@@ -8561,13 +8561,16 @@ async function spawnShellRun(cell, placement, toastWait) {
 // revealShell(id) shows a companion shell from its sidebar row: activated
 // where it already is (its dock, or a tab), else docked in the pane holding
 // its parent, else the parent is opened first and the shell docked beside it.
+// A docked shell whose parent's tab is behind another in that pane brings the
+// parent's tab to the front first (revealPlan "open-parent").
 // Mobile opens it like any session (openTerminal undocks a docked one).
 // Every branch reuses an open tab: a second attach would supersede the first.
 function revealShell(id) {
   const s = lastSessions.find((x) => x.id === id);
   if (!s) return;
   const parent = s.parent_id ? lastSessions.find((p) => p.id === s.parent_id) || null : null;
-  const model = { cells: cells.map((c) => ({ tabs: c.tabs, dock: c.dock })) };
+  // `active`: revealPlan brings the parent's tab to the front when another tab is in front of it (the dock is the pane's).
+  const model = { cells: cells.map((c) => ({ tabs: c.tabs, dock: c.dock, active: c.activeTab })) };
   const plan = revealPlan(model, s.id, parent, mobileActive(window.innerWidth));
   if (plan === "open-parent") openTerminal(parent.id, parent.name);
   if (plan === "open" || !dockShellBesideParent(s)) openTerminal(s.id, s.name);
