@@ -218,7 +218,11 @@ func TestInspectMountsReadsStateLabelAndBindsFromOneCall(t *testing.T) {
 }
 
 func TestInspectReadsTheFileIDsLabel(t *testing.T) {
-	ids := `[{"b":"/w/.git/config","h":"/w/.git/config","i":"2049:131074"},{"b":"/c","h":"/real/c","i":"1:2"}]`
+	id1, id2 := FileID{Dev: 2049, Ino: 131074}, FileID{Dev: 1, Ino: 2}
+	ids := encodeFileIDs([]Mount{
+		{Host: "/w/.git/config", Box: "/w/.git/config", ID: &id1, CheckID: true, kind: mountGuard},
+		{Host: "/real/c", Box: "/c", ID: &id2, CheckID: true},
+	})
 	bin, _ := fakeDockerStderr(t, map[string]string{"inspect": "\n1\n" + ids + "\ntrue\nbind|/w"}, nil, nil)
 	st, mounts, labels, err := CLIClient{Bin: bin}.InspectMounts(context.Background(), "ab-box-x")
 	if err != nil || st != StateRunning || strings.Join(mounts, ",") != "/w" || !labels.Identity || labels.FileIDsBad {

@@ -15,25 +15,29 @@ type bornID struct {
 	ID        FileID
 }
 
-// bornWire is bornID as it is written in LabelFileIDs.
+// bornWire is bornID as it is written in LabelFileIDs. The paths are []byte, so
+// encoding/json writes them as base64: a path is bytes, not necessarily UTF-8,
+// and a string field would silently turn an invalid byte into U+FFFD, so the
+// recorded path would never equal the live one (or two paths would collapse).
 type bornWire struct {
-	Box  string `json:"b"`
-	Host string `json:"h"`
+	Box  []byte `json:"b"`
+	Host []byte `json:"h"`
 	ID   string `json:"i"`
 }
 
 // encodeFileIDs is the value of LabelFileIDs: a compact JSON array with one
 // entry per mount that is identity-checked and has an ID, "" when there is none.
 // The workspace is left out: its identity is checked by its own rules, and its
-// path is already the box's workspace label. json.Marshal escapes every control
-// character, so the value is one line, which inspect's line-based output needs.
+// path is already the box's workspace label. Paths are base64 inside the JSON,
+// so they round-trip byte for byte and the value is one line, which inspect's
+// line-based output needs.
 func encodeFileIDs(ms []Mount) string {
 	var ws []bornWire
 	for _, mt := range ms {
 		if !mt.CheckID || mt.ID == nil || mt.kind == mountWorkspace {
 			continue
 		}
-		ws = append(ws, bornWire{Box: mt.Box, Host: mt.Host, ID: fmt.Sprintf("%d:%d", mt.ID.Dev, mt.ID.Ino)})
+		ws = append(ws, bornWire{Box: []byte(mt.Box), Host: []byte(mt.Host), ID: fmt.Sprintf("%d:%d", mt.ID.Dev, mt.ID.Ino)})
 	}
 	if len(ws) == 0 {
 		return ""
@@ -60,7 +64,7 @@ func decodeFileIDs(s string) ([]bornID, error) {
 		if !ok || derr != nil || ierr != nil {
 			return nil, fmt.Errorf("box: unreadable identity %q in the %s label", w.ID, LabelFileIDs)
 		}
-		out = append(out, bornID{Box: w.Box, Host: w.Host, ID: FileID{Dev: d, Ino: i}})
+		out = append(out, bornID{Box: string(w.Box), Host: string(w.Host), ID: FileID{Dev: d, Ino: i}})
 	}
 	return out, nil
 }

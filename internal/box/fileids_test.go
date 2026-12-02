@@ -30,6 +30,34 @@ func TestFileIDsRoundTrip(t *testing.T) {
 	}
 }
 
+// A path is bytes, not text: one that is not valid UTF-8 must come back exactly,
+// or Task 2's match of a recorded Box against the live mount would miss it.
+func TestFileIDsRoundTripPathsThatAreNotUTF8(t *testing.T) {
+	a, b := FileID{Dev: 1, Ino: 2}, FileID{Dev: 3, Ino: 4}
+	ms := []Mount{
+		{Host: "/h/\xff\n1", Box: "/x/\xff\n1", ID: &a, CheckID: true, kind: mountGuard},
+		{Host: "/h/\xfe", Box: "/x/\xfe", ID: &b, CheckID: true, kind: mountGuard},
+	}
+	s := encodeFileIDs(ms)
+	if strings.Contains(s, "\n") {
+		t.Fatalf("the label must be one line: %q", s)
+	}
+	got, err := decodeFileIDs(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []bornID{
+		{Box: "/x/\xff\n1", Host: "/h/\xff\n1", ID: a},
+		{Box: "/x/\xfe", Host: "/h/\xfe", ID: b},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %#v, want %#v", got, want)
+	}
+	if got[0].Box == got[1].Box || got[0].Host == got[1].Host {
+		t.Fatalf("two different invalid paths collapsed: %#v", got)
+	}
+}
+
 func TestFileIDsSkipTheWorkspaceAndUncheckedMounts(t *testing.T) {
 	id := FileID{Dev: 1, Ino: 2}
 	ms := []Mount{
@@ -41,19 +69,17 @@ func TestFileIDsSkipTheWorkspaceAndUncheckedMounts(t *testing.T) {
 		t.Fatalf("nothing to record, got %q", s)
 	}
 	kept := append(ms, Mount{Host: "/g", Box: "/g", ID: &id, CheckID: true, kind: mountGuard})
-	s := encodeFileIDs(kept)
-	for _, p := range []string{`"/w"`, "/unchecked", "/noid"} {
-		if strings.Contains(s, p) {
-			t.Fatalf("%s must not be recorded: %s", p, s)
-		}
+	got, err := decodeFileIDs(encodeFileIDs(kept))
+	if err != nil {
+		t.Fatal(err)
 	}
-	if !strings.Contains(s, `"/g"`) {
-		t.Fatalf("the guard must be recorded: %s", s)
+	if want := []bornID{{Box: "/g", Host: "/g", ID: id}}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("only the guard is recorded: got %+v, want %+v", got, want)
 	}
 }
 
 func TestDecodeFileIDsRejectsGarbage(t *testing.T) {
-	for _, s := range []string{"{", `[{"b":"/x","h":"/x","i":"nope"}]`} {
+	for _, s := range []string{"{", `[{"b":"L3g=","h":"L3g=","i":"nope"}]`, `[{"b":"not base64!","h":"L3g=","i":"1:2"}]`} {
 		if got, err := decodeFileIDs(s); err == nil {
 			t.Fatalf("%q must fail, got %+v", s, got)
 		}
