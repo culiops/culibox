@@ -864,9 +864,10 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 		}()
 		// Reconcile covers a daemon restart only. The sweep covers what happens
 		// after it: a docker or VM restart leaves stopped boxes, and a missed
-		// release leaves a counter that keeps a box alive. Every 10 minutes is
-		// longer than the 5-minute session retention, so an exited session's
-		// late release cannot be seen twice as drift.
+		// release leaves a counter that keeps a box alive. A session's box is
+		// released when it exits (watchRetention's Done branch), not at the end
+		// of retention, and LiveBoxCounts skips exited sessions, so an exited
+		// session's release is never seen twice as drift.
 		go func() {
 			t := time.NewTicker(10 * time.Minute)
 			defer t.Stop()

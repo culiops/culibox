@@ -41,18 +41,22 @@ func TestEndedMarkerWrittenAfterSettle(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("session never finalized")
 	}
-	time.Sleep(200 * time.Millisecond)
-
-	sc, err := openSidecar(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	md, ok := sc.all()[s.ID]
-	if !ok {
-		t.Fatal("record missing")
-	}
-	if md.EndedAt == nil {
-		t.Fatal("EndedAt not written after the settle")
+	// The settle starts only after the release calls, so poll rather than sleep.
+	var md sessionMeta
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		sc, err := openSidecar(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var ok bool
+		if md, ok = sc.all()[s.ID]; ok && md.EndedAt != nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("EndedAt not written after the settle (record present: %v)", ok)
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 	s.mu.Lock()
 	exitAt := s.exitAt
