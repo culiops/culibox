@@ -35,10 +35,10 @@ type Children struct {
 
 const methodProcessTree = "process-tree"
 
-// countFDs counts this process's open descriptors, not the one that reads
-// the directory. Names only: os.ReadDir may lstat an entry whose type the
-// directory does not give, and on macOS /dev/fd lists the descriptor reading
-// it, which is closed by the time that lstat runs (CI darwin-test, 2026-12-02).
+// countFDs counts this process's open descriptors, not the ones that read
+// the directory (fdSelf). Names only: os.ReadDir may stat each entry whose
+// type the directory does not give, and one failed stat aborts the whole
+// listing; on macOS /dev/fd did (CI darwin-test, 2026-12-02).
 func countFDs() (int, error) {
 	d, err := os.Open(fdDir)
 	if err != nil {
@@ -49,7 +49,7 @@ func countFDs() (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	return len(names) - 1, nil
+	return len(names) - fdSelf, nil
 }
 
 // serverAndChildren builds the server and children facts from one process
