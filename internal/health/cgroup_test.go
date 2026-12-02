@@ -131,6 +131,13 @@ func TestAtCap(t *testing.T) {
 		{"94 % and PSI 80", capStat(94, f64(80), 0), nil, false, true},
 		{"exactly 95 % and PSI 11", capStat(95, f64(11), 0), nil, true, true},
 		{"99 % and PSI exactly 10", capStat(99, f64(10), 0), nil, false, true},
+		// Measured on Linux (host row H3, 2026-12-01): a box held at 99.9 % of
+		// its cap reclaims (memory.events max kept rising) and gets OOM kills,
+		// while PSI full avg60 stays near 1, so a rise counts with PSI too.
+		{"99.9 % and PSI 1.14, max 12 -> 13", capStat(99.9, f64(1.14), 13), ptrStat(capStat(99, f64(1), 12)), true, true},
+		{"96 % and PSI 1, max unchanged", capStat(96, f64(1), 12), ptrStat(capStat(96, f64(1), 12)), false, true},
+		{"94 % and PSI 1, max rose", capStat(94, f64(1), 13), ptrStat(capStat(94, f64(1), 12)), false, true},
+		{"96 % and PSI 1, max rose, first sample", capStat(96, f64(1), 13), nil, false, true},
 		{"no PSI, 96 %, max 12 -> 13", capStat(96, nil, 13), &prev12, true, false},
 		{"no PSI, 96 %, max unchanged", capStat(96, nil, 12), &prev12, false, false},
 		{"no PSI, 96 %, first sample", capStat(96, nil, 13), nil, false, false},
@@ -287,3 +294,5 @@ func TestBoxJSON(t *testing.T) {
 		t.Errorf("tags: %s", raw)
 	}
 }
+
+func ptrStat(s cgroupStat) *cgroupStat { return &s }

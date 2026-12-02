@@ -45,7 +45,7 @@ const (
 )
 
 // At-cap thresholds (spec 7.4): memory.current at least 95 % of memory.max,
-// and PSI full avg60 above 10 %.
+// and PSI full avg60 above 10 % or memory.events max rising (see atCap).
 const (
 	atCapMemShare = 0.95
 	atCapPSIFull  = 10.0
@@ -213,21 +213,24 @@ func parsePSIFull60(s string) (float64, bool) {
 	return 0, false
 }
 
-// atCap is the memory-cap rule of spec 7.4. With PSI: memory.current at least
-// 95 % of memory.max and PSI full avg60 above 10. Without PSI: at least 95 %
-// and memory.events max rose since prev (the previous reading of the same
-// box; nil on the first). No cap is never at cap. pressureMeasured says
-// whether PSI took part.
+// atCap is the memory-cap rule of spec 7.4: memory.current at least 95 % of
+// memory.max, and either PSI full avg60 above 10 or memory.events max rose
+// since prev (the previous reading of the same box; nil on the first). The
+// rise counts with PSI too: measured on Linux (2026-12-01), a box held at
+// 99.9 % of its cap kept hitting it and had processes OOM-killed while PSI
+// full avg60 stayed near 1, because the kernel kills rather than stalls. No
+// cap is never at cap. pressureMeasured says whether PSI was read.
 func atCap(cur cgroupStat, prev *cgroupStat) (at bool, pressureMeasured bool) {
 	pressureMeasured = cur.PSIFull60 != nil
 	if cur.MemMax == nil {
 		return false, pressureMeasured
 	}
 	near := float64(cur.MemCurrent) >= atCapMemShare*float64(*cur.MemMax)
+	rose := prev != nil && cur.EventsMax > prev.EventsMax
 	if pressureMeasured {
-		return near && *cur.PSIFull60 > atCapPSIFull, true
+		return near && (*cur.PSIFull60 > atCapPSIFull || rose), true
 	}
-	return near && prev != nil && cur.EventsMax > prev.EventsMax, false
+	return near && rose, false
 }
 
 // sameBox reports whether prev is an earlier reading of the box cur was read
