@@ -3956,7 +3956,7 @@ function rowLocal(s) {
     // A nested shell's "shell N" depends on its siblings, not on its own record.
     shellLabel: isNestedShell(s, lastSessions) ? shellLabel(s, lastSessions) : "",
     // The CPU and memory line and its warnings (#130): from their own 30 s poll, not the session record.
-    res: typeof resRowSig === "function" ? resRowSig(s.id) : "",
+    res: typeof resRowSig === "function" ? resRowSig(s.id, s) : "",
   };
 }
 

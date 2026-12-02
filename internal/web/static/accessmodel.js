@@ -270,6 +270,7 @@ function accessModel(o) {
     : { mode: "", allowed: 0, denied: 0 };
   const drops = accDep("dropsRow", "./steerrail.js")(s);
   const locked = accDep("lockedRow", "./steerrail.js")(s);
+  const guard = accDep("guardRow", "./steerrail.js")(s);
   const policy = accDep("policyRow", "./steerrail.js")(s);
   const hostDropped = accDep("hostDroppedRow", "./steerrail.js")(s);
   const hostOwnLogin = accDep("hostOwnLoginRow", "./steerrail.js")(s);
@@ -292,6 +293,7 @@ function accessModel(o) {
     hostDropped: hostDropped || null,
     hostOwnLogin: hostOwnLogin || null,
     locked: locked || null,
+    guard: guard || null,
     policy: policy || null,
   };
 
