@@ -315,6 +315,29 @@ test("the poll gives up quietly after repeated GET failures, with its timer clea
   assert.strictEqual(btns(slot)[0].disabled, false);
 });
 
+test("a status GET that never answers times out, counts as a failure, and after 5 the loop stops with the buttons armed", async () => {
+  const { box, slot, timers, fire } = page();
+  box.opts = [];
+  // Like the page's api(): with timeoutMs the request is cut after that long (here by a fake timer); without it, it hangs forever.
+  box.api = (p, o) => {
+    box.gets.push(p); box.opts.push(o);
+    return new Promise((_, rej) => { if (o && o.timeoutMs) box.setTimeout(() => rej(new Error("timed out")), o.timeoutMs); });
+  };
+  box.stoppedBannerStart();
+  click(btns(slot)[0]);
+  await flush();
+  assert.strictEqual(btns(slot)[0].disabled, true);
+  await fire(); // the poll tick: the GET starts, its deadline timer is the one pending
+  for (let i = 0; i < 12 && timers.size; i++) await fire();
+  assert.strictEqual(timers.size, 0, "the loop stopped and no timer is left");
+  assert.strictEqual(box.gets.length, 5, "five GETs, each timed out");
+  assert.ok(box.opts.every((o) => o && o.timeoutMs > 0), "every status GET carries a deadline");
+  assert.strictEqual(box.toasts.length, 0);
+  assert.strictEqual(btns(slot)[0].textContent, "Reopen all");
+  assert.strictEqual(btns(slot)[0].disabled, false);
+  assert.strictEqual(btns(slot)[1].disabled, false);
+});
+
 test("a second poll never starts while one is going", async () => {
   const { box, slot, timers } = page();
   box.postReply = { status: 409, body: { code: "reopen_running", error: "x" } };

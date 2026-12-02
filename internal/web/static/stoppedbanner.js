@@ -11,6 +11,9 @@
 
 const STOPPED_POLL_MS = 2000;
 const STOPPED_POST_MS = 30000;
+// The status GET's deadline (the sessions poll's SESSIONS_DEADLINE_MS, app.js): a request that never answers must count as a
+// failed poll, or the loop hangs with the buttons locked.
+const STOPPED_STATUS_MS = 10000;
 // Consecutive failed status polls after which the poll stops quietly: the rows keep showing the truth, the timer must end.
 const STOPPED_POLL_MAX_FAILS = 5;
 
@@ -158,7 +161,7 @@ async function stoppedPollTick() {
   stoppedTimer = null;
   let st;
   try {
-    st = await api("/api/sessions/reopen-stopped");
+    st = await api("/api/sessions/reopen-stopped", { timeoutMs: STOPPED_STATUS_MS });
   } catch (_) {
     stoppedFails++;
     if (stoppedFails >= STOPPED_POLL_MAX_FAILS) { stoppedPollStop(); return; }
