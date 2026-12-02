@@ -319,3 +319,18 @@ func TestVMOf(t *testing.T) {
 		t.Errorf("json %s carries an empty reason", b)
 	}
 }
+
+// memory.stat has a "file <bytes>" line, the same shape as the script's
+// "file <name>" marker: it stays content, since a byte count is never one of
+// cgroupFileNames, and inactive_file reaches the at-cap working set.
+func TestParseVMScriptMemoryStatFileLine(t *testing.T) {
+	id := testID('a')
+	f := with(cappedFiles(), "memory.stat", "anon 1000\nfile 536870912\ninactive_file 4096\nactive_file 10\n")
+	boxes, _ := parseVMScript(scriptBox(id, f) + scriptVMTail)
+	if !reflect.DeepEqual(boxes[id], BoxRead{Files: f}) {
+		t.Fatalf("files = %#v\nwant %#v", boxes[id].Files, f)
+	}
+	if st, why := parseCgroup(boxes[id].Files); why != "" || st.InactiveFile != 4096 {
+		t.Fatalf("parses to inactive_file %d (%q), want 4096", st.InactiveFile, why)
+	}
+}
