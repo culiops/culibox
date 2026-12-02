@@ -6,11 +6,14 @@ import (
 )
 
 // CheckGuards is one pass of the host-side check of #400: for each box that has
-// sessions, it compares every checked mount's host path with the identity the
-// box's bind was made on, and records the paths that no longer show that file
-// (DroppedGuards). On Linux the kernel detaches a read-only bind nested in the
-// workspace once its host path is replaced, moved aside or deleted, and the
-// agent then writes the host's current file through the workspace. A box is
+// sessions, it compares the host path of each checked mount nested in the box's
+// workspace with the identity the box's bind was made on, and records the paths
+// that no longer show that file (DroppedGuards). On Linux the kernel detaches a
+// read-only bind nested in the workspace once its host path is replaced, moved
+// aside or deleted, and the agent then writes the host's current file through
+// the workspace. A mount outside the workspace (a context path) is not looked
+// at: its bind keeps the old file whatever happens to the host path, so a save
+// by rename there is routine and the box is still read-only (nestedBorn). A box is
 // never stopped or changed here: it holds sessions, and ending them is not this
 // check's call. Off Linux no identity is read on the host, so nothing is flagged.
 //
@@ -56,8 +59,8 @@ func (m *Manager) CheckGuards(ctx context.Context) {
 		// A failure or a box with no record stores an empty one: it is not asked
 		// again, and an old box (no LabelFileIDs) has nothing to compare.
 		ids := []bornID{}
-		if _, _, labels, err := m.opts.Client.InspectMounts(ctx, name); err == nil && len(labels.FileIDs) > 0 {
-			ids = labels.FileIDs
+		if _, _, labels, err := m.opts.Client.InspectMounts(ctx, name); err == nil {
+			ids = nestedBorn(labels.FileIDs, labels.Workspace)
 		}
 		m.mu.Lock()
 		_, has := m.born[name]

@@ -152,6 +152,27 @@ func bornOnly(ms []Mount, ids []bornID, ws string) []Mount {
 	return out
 }
 
+// nestedBorn is the entries of ids whose in-box path is strictly inside the
+// workspace ws: the binds the kernel detaches when their host path is replaced,
+// moved aside or deleted, because their mount point is in the workspace's own
+// mount. A bind outside the workspace has its mount point in the box's own
+// filesystem, so it keeps the file it was made on whatever happens to the host
+// path (and reuse refuses a changed one by its own compare). It is what the
+// periodic check keeps (CheckGuards); the label keeps every entry. An empty ws
+// (a box whose workspace is unknown) keeps none. Never nil.
+func nestedBorn(ids []bornID, ws string) []bornID {
+	out := []bornID{}
+	if ws == "" {
+		return out
+	}
+	for _, b := range ids {
+		if nestedIn(b.Box, ws) {
+			out = append(out, b)
+		}
+	}
+	return out
+}
+
 // nestedIn reports whether p is strictly inside dir, path-wise.
 func nestedIn(p, dir string) bool {
 	return pathWithin(p, dir, false) && filepath.Clean(p) != filepath.Clean(dir)

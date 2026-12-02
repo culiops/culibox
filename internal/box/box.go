@@ -278,6 +278,8 @@ type BoxLabels struct {
 	FileIDs []bornID
 	// FileIDsBad is true when the label is present but cannot be decoded.
 	FileIDsBad bool
+	// Workspace is the box's LabelWorkspace, "" when it has none.
+	Workspace string
 }
 
 // Client is the narrow slice of the docker CLI this package needs. A fake drives
@@ -456,7 +458,8 @@ type Manager struct {
 	// editor save does not refuse every session. Cleared by boxGone. Guarded by mu.
 	guardsChecked map[string]bool
 	// born is, per box, what each of its checked binds was made on (#400): the
-	// record CheckGuards compares with the host. Set by ensure when a spawn
+	// record CheckGuards compares with the host, only the entries nested in the
+	// box's workspace (nestedBorn). Set by ensure when a spawn
 	// creates or reuses the box (setBorn), and by CheckGuards for a box it
 	// did not see spawn (an adopted one), once; an empty record checks nothing.
 	// dropped is, per box with sessions, the host paths of the entries that no
@@ -1808,11 +1811,12 @@ func (m *Manager) ensure(ctx context.Context, name string, ws workspace, extraRO
 	}
 	// What the box's binds were made on, for the periodic check (CheckGuards).
 	// Recorded before the session is counted, so the check never sees the box
-	// with sessions and no record.
+	// with sessions and no record. Only the mounts nested in the workspace: the
+	// others keep their bind when the host path is replaced (see nestedBorn).
 	if created {
-		m.setBorn(name, bornIDs(extraRO))
+		m.setBorn(name, nestedBorn(bornIDs(extraRO), ws.Path))
 	} else {
-		m.setBorn(name, labels.FileIDs)
+		m.setBorn(name, nestedBorn(labels.FileIDs, ws.Path))
 	}
 	// A box this spawn did not create: it may hold the locks already (another
 	// session's), or predate them, or the files may have changed since. Held

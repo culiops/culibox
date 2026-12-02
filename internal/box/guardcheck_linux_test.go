@@ -296,3 +296,104 @@ func TestCheckGuardsNeedsNoInspectForABoxASpawnReused(t *testing.T) {
 		t.Fatalf("DroppedGuards = %v, want [%s]", got, claude)
 	}
 }
+
+// outsideCtx is a context path outside the workspace: a file the user edits on
+// the host, bound read-only at its own path.
+func outsideCtx(t *testing.T) (host string, mount Mount) {
+	t.Helper()
+	host = filepath.Join(realTemp(t), "notes.md")
+	writeFile(t, host, "# notes\n")
+	return host, Mount{Host: host, Box: host, ID: hostIDPtr(t, host), CheckID: true}
+}
+
+// A context path outside the workspace keeps its bind when the host path is
+// replaced (its mount point is in the box's own filesystem), so a save by rename
+// there is routine and is not flagged; a guard in the workspace beside it still
+// is. The label keeps the context path: reuse compares it.
+func TestCheckGuardsIgnoresAContextPathOutsideTheWorkspace(t *testing.T) {
+	m, f, ws := guardFlipWorkspace(t)
+	claude := filepath.Join(ws, "CLAUDE.md")
+	writeFile(t, claude, "# rules\n")
+	host, mt := outsideCtx(t)
+	name, err := boxWrap(m, ws, "s1", []Mount{mt})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ids := recordedIDs(t, f, name); !slices.ContainsFunc(ids, func(b bornID) bool { return b.Host == host }) {
+		t.Fatalf("the label records %+v, want the context path %s too", ids, host)
+	}
+	replaceByRename(t, host, "# notes, edited\n")
+	m.CheckGuards(context.Background())
+	if got := m.DroppedGuards(name); got != nil {
+		t.Fatalf("DroppedGuards after a context path outside the workspace was saved = %v, want none", got)
+	}
+	replaceByRename(t, claude, "# rules, edited\n")
+	m.CheckGuards(context.Background())
+	if got := m.DroppedGuards(name); !slices.Equal(got, []string{claude}) {
+		t.Fatalf("DroppedGuards = %v, want only the guard [%s]", got, claude)
+	}
+}
+
+// The same for a box adopted after a restart: its record is read from its labels
+// and filtered by the workspace label.
+func TestCheckGuardsIgnoresAContextPathOutsideTheWorkspaceOfAnAdoptedBox(t *testing.T) {
+	m, _, ws := guardFlipWorkspace(t)
+	claude := filepath.Join(ws, "CLAUDE.md")
+	writeFile(t, claude, "# rules\n")
+	host, mt := outsideCtx(t)
+	name, err := boxWrap(m, ws, "s1", []Mount{mt})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m2, err := New(m.opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m2.AdoptBox(name)
+	replaceByRename(t, host, "# notes, edited\n")
+	m2.CheckGuards(context.Background())
+	if got := m2.DroppedGuards(name); got != nil {
+		t.Fatalf("DroppedGuards = %v, want none", got)
+	}
+	replaceByRename(t, claude, "# rules, edited\n")
+	m2.CheckGuards(context.Background())
+	if got := m2.DroppedGuards(name); !slices.Equal(got, []string{claude}) {
+		t.Fatalf("DroppedGuards = %v, want [%s]", got, claude)
+	}
+}
+
+// A context path inside the workspace is bound in the workspace's own mount, so
+// it is detached like a guard and is flagged.
+func TestCheckGuardsFlagsAContextPathInsideTheWorkspace(t *testing.T) {
+	m, _, ws := guardFlipWorkspace(t)
+	inside := filepath.Join(ws, "docs.md")
+	writeFile(t, inside, "# docs\n")
+	name, err := boxWrap(m, ws, "s1", []Mount{{Host: inside, Box: inside, ID: hostIDPtr(t, inside), CheckID: true}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	replaceByRename(t, inside, "# docs, edited\n")
+	m.CheckGuards(context.Background())
+	if got := m.DroppedGuards(name); !slices.Equal(got, []string{inside}) {
+		t.Fatalf("DroppedGuards = %v, want [%s]", got, inside)
+	}
+}
+
+// A workspace path that holds a newline is still recognised: the filter compares
+// the label's path as it is.
+func TestNestedBornKeepsOnlyWhatIsInsideTheWorkspace(t *testing.T) {
+	ws := "/w/new\nline"
+	ids := []bornID{
+		{Box: ws + "/CLAUDE.md", Host: "/h/a"},
+		{Box: ws, Host: "/h/ws"},
+		{Box: "/elsewhere/c", Host: "/h/c"},
+		{Box: ws + "x/CLAUDE.md", Host: "/h/d"},
+	}
+	got := nestedBorn(ids, ws)
+	if len(got) != 1 || got[0].Host != "/h/a" {
+		t.Fatalf("nestedBorn = %+v, want only the file inside the workspace", got)
+	}
+	if got := nestedBorn(ids, ""); got == nil || len(got) != 0 {
+		t.Fatalf("nestedBorn with no workspace = %#v, want an empty non-nil record", got)
+	}
+}

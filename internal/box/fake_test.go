@@ -355,7 +355,7 @@ func (f *fakeClient) InspectMounts(ctx context.Context, name string) (State, []s
 	if f.mountsErr != nil {
 		return StateMissing, nil, BoxLabels{}, f.mountsErr
 	}
-	bl := BoxLabels{CA: f.labels[name][extraca.Label], Identity: f.labels[name][LabelIdentity] == "1"}
+	bl := BoxLabels{CA: f.labels[name][extraca.Label], Identity: f.labels[name][LabelIdentity] == "1", Workspace: f.labels[name][LabelWorkspace]}
 	if v := f.labels[name][LabelFileIDs]; v != "" {
 		var derr error
 		if bl.FileIDs, derr = decodeFileIDs(v); derr != nil {
