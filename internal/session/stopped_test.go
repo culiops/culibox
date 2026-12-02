@@ -292,3 +292,94 @@ func TestReconcileKeepsLinkToOrphanAdoptedParent(t *testing.T) {
 		t.Fatalf("ParentID = %q, want claude-1: its parent is alive", got)
 	}
 }
+
+// restoredEndedManager is a manager (retention 50 ms) over a sidecar with one
+// record that ended long ago (ended_at set) and one that has none (stopped).
+func restoredEndedManager(t *testing.T) (*Manager, string) {
+	t.Helper()
+	dir := t.TempDir()
+	ended := time.Now().Add(-48 * time.Hour)
+	path := writeSidecar(t, t.TempDir(), map[string]sessionMeta{
+		"bash-1":   {Agent: "bash", Cwd: dir, Created: ended.Add(-time.Hour), EndedAt: &ended},
+		"claude-1": {Agent: "claude", Cwd: dir, Created: ended.Add(-time.Hour)},
+	})
+	m := NewManager(tieredLauncher{argv: []string{"true"}, runtime: config.RuntimeHost}, newFakeBackend(), 1<<16, 50*time.Millisecond)
+	if err := m.SetSidecarPath(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Reconcile(); err != nil {
+		t.Fatal(err)
+	}
+	return m, path
+}
+
+func listedIDs(m *Manager) map[string]bool {
+	out := map[string]bool{}
+	for _, in := range m.List() {
+		out[in.ID] = true
+	}
+	return out
+}
+
+// TestRestoredEndedClockStartsAtFirstView: the retention of an ended row
+// restored at start runs from the first MarkSeen, not from Reconcile, and a
+// prune removes its record.
+func TestRestoredEndedClockStartsAtFirstView(t *testing.T) {
+	m, path := restoredEndedManager(t)
+	time.Sleep(200 * time.Millisecond) // 4x the retention, nobody has looked
+	if !listedIDs(m)["bash-1"] {
+		t.Fatal("ended row pruned before any first view")
+	}
+	m.MarkSeen()
+	m.MarkSeen() // a later call arms nothing more
+	deadline := time.Now().Add(2 * time.Second)
+	for listedIDs(m)["bash-1"] && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if listedIDs(m)["bash-1"] {
+		t.Fatal("ended row still listed 2 s after the first view (retention 50 ms)")
+	}
+	// The row leaves the registry before its record is removed: poll the file.
+	var sc *sidecar
+	for time.Now().Before(deadline) {
+		sc, _ = openSidecar(path)
+		if _, ok := sc.all()["bash-1"]; !ok {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if _, ok := sc.all()["bash-1"]; ok {
+		t.Fatal("record of the pruned ended row left in the sidecar")
+	}
+	if _, ok := sc.all()["claude-1"]; !ok {
+		t.Fatal("the stopped record was removed too")
+	}
+}
+
+// TestMarkSeenLeavesStoppedRows: a stopped row has no retention.
+func TestMarkSeenLeavesStoppedRows(t *testing.T) {
+	m, path := restoredEndedManager(t)
+	m.MarkSeen()
+	time.Sleep(200 * time.Millisecond)
+	if !listedIDs(m)["claude-1"] {
+		t.Fatal("stopped row pruned after MarkSeen")
+	}
+	sc, _ := openSidecar(path)
+	if _, ok := sc.all()["claude-1"]; !ok {
+		t.Fatal("stopped record removed after MarkSeen")
+	}
+}
+
+// TestMarkSeenSkipsRemovedRow: a row ended by the user before the timer fires
+// is left alone (no double prune of a Kill's work).
+func TestMarkSeenSkipsRemovedRow(t *testing.T) {
+	m, _ := restoredEndedManager(t)
+	if err := m.Kill("bash-1"); err != nil {
+		t.Fatal(err)
+	}
+	m.MarkSeen()
+	time.Sleep(150 * time.Millisecond)
+	if listedIDs(m)["bash-1"] {
+		t.Fatal("killed row is back")
+	}
+}

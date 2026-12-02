@@ -30,6 +30,9 @@ import (
 // handlers never touch a live *Session).
 type SessionService interface {
 	List() []session.Info
+	// MarkSeen: a signed-in browser loaded the list (starts the retention clock
+	// of ended rows restored at start; see session.Manager.MarkSeen).
+	MarkSeen()
 	Spawn(launcher.SpawnSpec) (session.Info, error)
 	Kill(id string) error
 	Rename(id, name string) error
@@ -261,6 +264,9 @@ func spawnActor(r *http.Request) string {
 func (a *API) handleSessions(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
+		if credKindOf(r) == credCookie {
+			a.Sessions.MarkSeen()
+		}
 		writeJSON(w, http.StatusOK, a.Sessions.List())
 	case http.MethodPost:
 		var req struct {

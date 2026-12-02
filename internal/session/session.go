@@ -1838,10 +1838,13 @@ type Manager struct {
 	// which no exit is recorded as ended (a reboot kills the agents).
 	endedSettle  time.Duration
 	shuttingDown atomic.Bool
-	boxes        Boxes         // nil = containment unavailable; every spawn is host tier
-	noBoxNext    func() string // next step for a boxed spawn with no box layer; nil or "" = the doctor fallback
-	bundles      Bundles       // nil = boxed sessions run without user config
-	broker       BrokerHooks   // nil = credential broker not running; bound profiles are refused
+	// seenOnce arms the retention of restored ended rows at the first browser
+	// list load (MarkSeen).
+	seenOnce  sync.Once
+	boxes     Boxes         // nil = containment unavailable; every spawn is host tier
+	noBoxNext func() string // next step for a boxed spawn with no box layer; nil or "" = the doctor fallback
+	bundles   Bundles       // nil = boxed sessions run without user config
+	broker    BrokerHooks   // nil = credential broker not running; bound profiles are refused
 	// hostBudget and hostGrace override hostReturnBudget and hostReturnGrace
 	// (tests only; zero means the default).
 	hostBudget, hostGrace time.Duration
@@ -3882,23 +3885,65 @@ func (m *Manager) watchRetention(id string, sess *Session) {
 		case <-sess.removed:
 			return
 		}
-		_ = sess.ptmx.Close()
-		m.mu.Lock()
-		delete(m.sessions, id)
-		sc := m.sidecar
-		backend := m.backend
-		m.mu.Unlock()
-		m.peekForget(id) // the cached transcript parse dies with the session
-		m.timelineForget(id)
-		m.brokerForget(sess)
-		m.egressForget(sess)
-		if sc != nil {
-			sc.remove(id) // a naturally-exited session is gone for good
-		}
-		if backend != nil {
-			_ = backend.Kill(id) // idempotent: remove the pidfile + any lingering server/socket
-		}
+		m.pruneExited(id, sess)
 	}()
+}
+
+// pruneExited drops an exited session for good: its PTY (a restored one has
+// none), its registry entry, the per-session caches and hooks, its record, and
+// any lingering abduco server or socket. It is the tail of the retention wait
+// and the timer of a restored ended row.
+func (m *Manager) pruneExited(id string, s *Session) {
+	if s.ptmx != nil {
+		_ = s.ptmx.Close()
+	}
+	m.mu.Lock()
+	delete(m.sessions, id)
+	sc := m.sidecar
+	backend := m.backend
+	m.mu.Unlock()
+	m.peekForget(id) // the cached transcript parse dies with the session
+	m.timelineForget(id)
+	m.brokerForget(s)
+	m.egressForget(s)
+	if sc != nil {
+		sc.remove(id) // a naturally-exited session is gone for good
+	}
+	if backend != nil {
+		_ = backend.Kill(id) // idempotent: remove the pidfile + any lingering server/socket
+	}
+}
+
+// MarkSeen starts the retention clock of every ended row Reconcile restored.
+// The web layer calls it when a signed-in browser loads the session list: the
+// service starts at boot and the user may come back much later, so a clock
+// from the start could expire a row unseen. Only the first call does anything;
+// stopped rows have no retention. A row the user removed before its timer
+// fires is left alone.
+func (m *Manager) MarkSeen() {
+	m.seenOnce.Do(func() {
+		m.mu.Lock()
+		var rows []*Session
+		for _, s := range m.sessions {
+			s.mu.Lock()
+			ended := s.restoredEnded
+			s.mu.Unlock()
+			if ended {
+				rows = append(rows, s)
+			}
+		}
+		m.mu.Unlock()
+		for _, s := range rows {
+			time.AfterFunc(m.retention, func() {
+				select {
+				case <-s.removed:
+					return
+				default:
+				}
+				m.pruneExited(s.ID, s)
+			})
+		}
+	})
 }
 
 // BeginShutdown records that the daemon received its shutdown signal. From then

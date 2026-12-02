@@ -66,9 +66,11 @@ type mockSvc struct {
 	bringHomeOver    []string
 	bringHomeErr     error
 	boxOut           map[string]string // session id -> box output dir (boxed sessions only)
+	markSeenCalls    int
 }
 
 func (m *mockSvc) List() []session.Info { return m.list }
+func (m *mockSvc) MarkSeen()            { m.markSeenCalls++ }
 func (m *mockSvc) Spawn(s launcher.SpawnSpec) (session.Info, error) {
 	m.spawnedCwd = s.Cwd
 	m.spawnedOptions = s.Options
@@ -1683,5 +1685,25 @@ func TestWriteSpawnErrDeskUsesTheErrorText(t *testing.T) {
 	}
 	if rec.Code != http.StatusConflict || got["code"] != "desk_not_ready" || got["error"] != err.Error() {
 		t.Fatalf("%d %v, want 409 desk_not_ready with %q", rec.Code, got, err)
+	}
+}
+
+// TestSessionsListMarksSeenForBrowserOnly: only a signed-in browser (cookie)
+// loading the list starts the retention clock of restored ended rows; a
+// script holding a bearer token does not.
+func TestSessionsListMarksSeenForBrowserOnly(t *testing.T) {
+	for _, c := range []struct {
+		kind credKind
+		want int
+	}{{credCookie, 1}, {credBearer, 0}, {credNone, 0}} {
+		svc := &mockSvc{list: []session.Info{{ID: "bash-1"}}}
+		a := &API{Sessions: svc}
+		r := httptest.NewRequest("GET", "/api/sessions", nil)
+		r = r.WithContext(context.WithValue(r.Context(), credKindKey, c.kind))
+		rec := httptest.NewRecorder()
+		a.handleSessions(rec, r)
+		if rec.Code != 200 || svc.markSeenCalls != c.want {
+			t.Fatalf("cred %v: code %d, MarkSeen called %d times, want %d", c.kind, rec.Code, svc.markSeenCalls, c.want)
+		}
 	}
 }
