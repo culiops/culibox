@@ -283,7 +283,7 @@ func (d *Desk) Repair() (State, error) {
 	if _, lerr := in.root.Lstat(MarkerName); lerr == nil {
 		if err := in.root.Remove(MarkerName); err != nil {
 			return in.state(), &deskError{kind: ErrInvalid, cause: err,
-				msg: fmt.Sprintf("CuliBox cannot replace the marker in %s (%v). Remove %s yourself, then press Repair again.", path, err, MarkerName)}
+				msg: fmt.Sprintf("CuliBox cannot replace the marker in %s (%v). On a Mac, CuliBox locks it while a Desk box runs: end the Desk sessions and press Repair again. Otherwise remove %s yourself, then press Repair again.", path, err, MarkerName)}
 		}
 	}
 	id, err := d.writeMarker(in.root)

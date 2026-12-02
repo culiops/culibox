@@ -37,7 +37,7 @@ var (
 )
 
 // cgroupFileNames are the files read for a box (spec 7.1).
-var cgroupFileNames = []string{"memory.current", "memory.max", "memory.events", "memory.pressure", "cpu.stat", "cpu.max"}
+var cgroupFileNames = []string{"memory.current", "memory.max", "memory.events", "memory.pressure", "memory.stat", "cpu.stat", "cpu.max"}
 
 // BoxRef is a running box as docker sees it: its name, its full container id
 // and its init pid on the host (on macOS, in the VM). Pid 0 is a box that is

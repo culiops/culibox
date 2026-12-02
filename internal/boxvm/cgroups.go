@@ -63,7 +63,7 @@ case $r in */*) r=${r#*/};; *) r= s=;; esac
 done
 [ -n "$s" ] || { echo "box $id mismatch"; continue; }
 echo "box $id begin"
-for f in memory.current memory.max memory.events memory.pressure cpu.stat cpu.max; do
+for f in memory.current memory.max memory.events memory.pressure memory.stat cpu.stat cpu.max; do
 if v=$(cat "$G$s/$f" 2>/dev/null); then echo "file $f"; printf '%s\n' "$v"; fi
 done
 echo "box $id end"

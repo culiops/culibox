@@ -296,7 +296,7 @@ Desk (see [Features](FEATURES.md#run-and-steer)) is a folder in your home, `~/cu
 - **After an upgrade** Desk does not exist until you press the Desk button. The first click opens a notice that names the folder and says this restarts the box VM. **Create and start** makes the folder, adds it to the VM's folders read & write, applies the list (a stop and start, about 20 seconds, as in [VM folders](#vm-folders)) and starts the session when the VM is back. When a folder on the list already covers `~/culibox`, nothing is added and nothing restarts. Nothing is moved: the only things written are the new folder, `desk.json`, an entry in `workspace-roots.json` (Desk becomes a workspace root), the VM folder entry when one is needed (`vm-shares.json`) and an audit row.
 - **A restart ends the sessions in the VM, so the click is refused while any box runs** (an idle box counts: its session ends too). Nothing is made, and the notice lists the boxes to end first. If CuliBox cannot tell whether any run, because Docker does not answer or the VM does not read as running while colima does not say it is stopped, it counts that as busy, makes nothing and says to try again in a moment. Press the button again once the boxes are gone.
 - **If the restart fails,** Desk stays made, and the next click tries the share again.
-- **Guides in a box.** `guides/` and the Desk marker are mounted read-only inside the shared read-write folder, as the in-place guard's files are.
+- **Guides in a box.** `guides/` and the Desk marker are mounted read-only inside the shared read-write folder, as the in-place guard's files are. A read-only bind of a single file holds for one spelling of its name only, so on a case-insensitive volume CuliBox also sets the immutable flag on the marker while a Desk box runs, as it does on the guard's files (see [In-place guard](#in-place-guard)); a folder's bind, such as `guides/`, holds under every spelling. When Desk sits inside a project folder you box, its marker there is bound read-only but not flagged, so an agent in that box can still change it through another letter case: Desk then asks for Repair.
 
 ### Kept box folders
 
@@ -552,7 +552,7 @@ the guard covers and what it does not is in
 - So the guarded files are also **locked on the Mac while the box runs**. On a
   case-insensitive volume, before a box started in place starts, CuliBox sets
   the user-immutable flag (`chflags uchg`) on each guarded single file there
-  is: `CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md` and `.mcp.json` (never a
+  is: `CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md`, `.mcp.json` and, in Desk, the marker `.culibox-desk` (never a
   directory; a worktree's `.git` file was locked too, before a worktree stopped
   being boxed in place). Measured on a Mac (2026-11-11):
   with the flag set, nothing in the box or the VM can write, truncate, remove,
