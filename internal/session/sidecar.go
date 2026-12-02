@@ -158,6 +158,13 @@ type sessionMeta struct {
 	// ParentID is the session this one is a companion shell of; empty for a
 	// top-level session. Written once at spawn, restored by Reconcile.
 	ParentID string `json:"parent_id,omitempty"`
+	// EndedAt is when the agent exited, written once the exit has settled
+	// (Manager.endedSettle) and never after the daemon's shutdown signal: a
+	// reboot kills boxed agents while the daemon drains, and those did not end.
+	EndedAt *time.Time `json:"ended_at,omitempty"`
+	// StoppedAt is when the session was found stopped (its agent gone with the
+	// machine, not ended by the user or by itself). Set by Reconcile.
+	StoppedAt *time.Time `json:"stopped_at,omitempty"`
 }
 
 // sidecar is a tiny JSON store (id -> sessionMeta) written atomically. It carries
@@ -262,6 +269,34 @@ func (sc *sidecar) setSubmitted(id string) {
 		return
 	}
 	md.Submitted = boolPtr(true)
+	sc.m[id] = md
+	_ = sc.flushLocked()
+}
+
+// setEndedAt records when the agent exited. No-op if the id is absent, so a
+// concurrent retention-prune or Kill can never be resurrected.
+func (sc *sidecar) setEndedAt(id string, t time.Time) {
+	sc.mu.Lock()
+	defer sc.mu.Unlock()
+	md, ok := sc.m[id]
+	if !ok {
+		return
+	}
+	md.EndedAt = &t
+	sc.m[id] = md
+	_ = sc.flushLocked()
+}
+
+// setStoppedAt records when the session was found stopped. No-op if the id is
+// absent.
+func (sc *sidecar) setStoppedAt(id string, t time.Time) {
+	sc.mu.Lock()
+	defer sc.mu.Unlock()
+	md, ok := sc.m[id]
+	if !ok {
+		return
+	}
+	md.StoppedAt = &t
 	sc.m[id] = md
 	_ = sc.flushLocked()
 }

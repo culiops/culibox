@@ -22,6 +22,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -1802,10 +1803,15 @@ type Manager struct {
 	counters  map[string]int
 	ringCap   int
 	retention time.Duration
-	boxes     Boxes         // nil = containment unavailable; every spawn is host tier
-	noBoxNext func() string // next step for a boxed spawn with no box layer; nil or "" = the doctor fallback
-	bundles   Bundles       // nil = boxed sessions run without user config
-	broker    BrokerHooks   // nil = credential broker not running; bound profiles are refused
+	// endedSettle is how long an exit must stand before ended_at is written
+	// (tests set it directly); shuttingDown is set at the shutdown signal, after
+	// which no exit is recorded as ended (a reboot kills the agents).
+	endedSettle  time.Duration
+	shuttingDown atomic.Bool
+	boxes        Boxes         // nil = containment unavailable; every spawn is host tier
+	noBoxNext    func() string // next step for a boxed spawn with no box layer; nil or "" = the doctor fallback
+	bundles      Bundles       // nil = boxed sessions run without user config
+	broker       BrokerHooks   // nil = credential broker not running; bound profiles are refused
 	// hostBudget and hostGrace override hostReturnBudget and hostReturnGrace
 	// (tests only; zero means the default).
 	hostBudget, hostGrace time.Duration
@@ -2127,23 +2133,24 @@ func (m *Manager) SetSidecarPath(path string) error {
 }
 
 // NewManager builds a registry. backend may be nil (ephemeral sessions).
-// ringCap<=0 defaults 128 KiB; retention<=0 defaults 5m.
+// ringCap<=0 defaults 128 KiB; retention<=0 defaults 15m.
 func NewManager(l launcher.Builder, backend Backend, ringCap int, retention time.Duration) *Manager {
 	if ringCap <= 0 {
 		ringCap = 128 * 1024
 	}
 	if retention <= 0 {
-		retention = 5 * time.Minute
+		retention = 15 * time.Minute
 	}
 	m := &Manager{
-		sessions:  map[string]*Session{},
-		launcher:  l,
-		backend:   backend,
-		counters:  map[string]int{},
-		idMark:    map[string]int{},
-		ringCap:   ringCap,
-		retention: retention,
-		procStart: procStartOf,
+		sessions:    map[string]*Session{},
+		launcher:    l,
+		backend:     backend,
+		counters:    map[string]int{},
+		idMark:      map[string]int{},
+		ringCap:     ringCap,
+		retention:   retention,
+		endedSettle: 60 * time.Second,
+		procStart:   procStartOf,
 	}
 	m.autoRet = m.newAutoReturner()
 	return m
@@ -3814,6 +3821,28 @@ func (m *Manager) watchRetention(id string, sess *Session) {
 				defer sess.takeHandbackEnd()()
 				m.handbackWork(sess)
 			}()
+			// An exit that stands for endedSettle is recorded as the end, so a
+			// reboot can tell it from a session the machine took down. After
+			// the shutdown signal nothing is recorded: the reboot killed it.
+			sess.mu.Lock()
+			exitAt := sess.exitAt
+			sess.mu.Unlock()
+			time.AfterFunc(m.endedSettle, func() {
+				select {
+				case <-sess.removed:
+					return
+				default:
+				}
+				if m.shuttingDown.Load() {
+					return
+				}
+				m.mu.Lock()
+				sc := m.sidecar
+				m.mu.Unlock()
+				if sc != nil {
+					sc.setEndedAt(id, exitAt)
+				}
+			})
 		case <-sess.detachedCh: // agent alive, pipe lost → keep listed for restart recovery
 			sess.takeHandbackEnd()() // a Kill racing the detach may have announced a scan that will not run
 			return
@@ -3841,6 +3870,11 @@ func (m *Manager) watchRetention(id string, sess *Session) {
 		}
 	}()
 }
+
+// BeginShutdown records that the daemon received its shutdown signal. From then
+// on an agent exit is not marked ended: a reboot kills boxed agents while the
+// daemon is still draining, and those sessions are stopped, not ended.
+func (m *Manager) BeginShutdown() { m.shuttingDown.Store(true) }
 
 // BoxedCwds returns the working directory of every boxed session, retained and
 // exited ones included (the tree a box wrote stays untrusted after it exits),

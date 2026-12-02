@@ -143,6 +143,24 @@ func TestAwaitShutdown_HangupReleasesThenDrains(t *testing.T) {
 	}
 }
 
+// BeginShutdown runs first, before the egress drain: from the signal on, an
+// agent exit is the reboot's doing and must not be marked ended.
+func TestAwaitShutdown_BeginShutdownBeforeDrainEgress(t *testing.T) {
+	var steps []string
+	stop := make(chan os.Signal, 1)
+	stop <- syscall.SIGTERM
+	awaitShutdown(stop, shutdownSteps{
+		BeginShutdown: func() { steps = append(steps, "begin") },
+		DrainEgress:   func(context.Context) { steps = append(steps, "drain") },
+		DetachAll:     func() int { steps = append(steps, "detach"); return 0 },
+		StopAnalytics: func() {},
+		ShutdownHTTP:  func(context.Context) error { return nil },
+	}, func(string, ...any) {})
+	if got := strings.Join(steps, ","); got != "begin,drain,detach" {
+		t.Errorf("steps = %s, want begin,drain,detach", got)
+	}
+}
+
 func TestAwaitShutdown_StopsTheBrokerBeforeTheHTTPDrain(t *testing.T) {
 	var steps []string
 	stop := make(chan os.Signal, 1)
