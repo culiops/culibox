@@ -83,9 +83,16 @@ func (m *Manager) handbackBegin(sess *Session) func() {
 }
 
 // handbackEligible: the session ran in a box over the user's own folder (no
-// clone, not a companion shell) and there are hooks to scan with.
+// clone, not a companion shell) and there are hooks to scan with. ParentID is
+// read under sess.mu: relinking a shell to a restarted parent writes it while
+// the exit path runs. No caller holds sess.mu (they take m.mu first).
 func handbackEligible(h HandbackHooks, sess *Session) bool {
-	return h != nil && sess.Runtime == config.RuntimeBox && sess.CloneOf == "" && sess.ParentID == ""
+	if h == nil || sess.Runtime != config.RuntimeBox || sess.CloneOf != "" {
+		return false
+	}
+	sess.mu.Lock()
+	defer sess.mu.Unlock()
+	return sess.ParentID == ""
 }
 
 // copy returns an independent HandbackNote, nil for nil.
