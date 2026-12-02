@@ -729,6 +729,9 @@ func (m *Manager) boxGone(name string) {
 	m.mu.Lock()
 	delete(m.mismatched, name)
 	delete(m.guardsChecked, name)
+	delete(m.born, name)
+	delete(m.dropped, name)
+	m.bornVer++
 	delete(m.conv, name)
 	m.mu.Unlock()
 	if m.locks != nil {

@@ -38,12 +38,9 @@ type bornWire struct {
 // value is one line, which inspect's line-based output needs.
 func encodeFileIDs(ms []Mount) string {
 	ws := []bornWire{}
-	for _, mt := range ms {
-		if !mt.CheckID || mt.ID == nil || mt.kind == mountWorkspace {
-			continue
-		}
-		ws = append(ws, bornWire{Box: []byte(mt.Box), Host: []byte(mt.Host),
-			ID: fmt.Sprintf("%d:%d", mt.ID.Dev, mt.ID.Ino), Birth: mt.ID.Birth})
+	for _, b := range bornIDs(ms) {
+		ws = append(ws, bornWire{Box: []byte(b.Box), Host: []byte(b.Host),
+			ID: fmt.Sprintf("%d:%d", b.ID.Dev, b.ID.Ino), Birth: b.ID.Birth})
 	}
 	b, err := json.Marshal(ws)
 	if err != nil {
@@ -52,6 +49,20 @@ func encodeFileIDs(ms []Mount) string {
 		return "[]"
 	}
 	return string(b)
+}
+
+// bornIDs is what a box made with the mounts ms records about them: one entry
+// for each identity-checked mount that has an ID, the workspace left out (see
+// encodeFileIDs). Never nil.
+func bornIDs(ms []Mount) []bornID {
+	out := []bornID{}
+	for _, mt := range ms {
+		if !mt.CheckID || mt.ID == nil || mt.kind == mountWorkspace {
+			continue
+		}
+		out = append(out, bornID{Box: mt.Box, Host: mt.Host, ID: *mt.ID})
+	}
+	return out
 }
 
 // decodeFileIDs reads a LabelFileIDs value. Any entry it cannot read fails the

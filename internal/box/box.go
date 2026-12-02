@@ -455,6 +455,18 @@ type Manager struct {
 	// never checked) whose guards this process has compared once, so a later
 	// editor save does not refuse every session. Cleared by boxGone. Guarded by mu.
 	guardsChecked map[string]bool
+	// born is, per box, what each of its checked binds was made on (#400): the
+	// record CheckGuards compares with the host. Set by ensure when a spawn
+	// creates or reuses the box (setBorn), and by CheckGuards for a box it
+	// did not see spawn (an adopted one), once; an empty record checks nothing.
+	// dropped is, per box with sessions, the host paths of the entries that no
+	// longer show that file (DroppedGuards). bornVer counts the writes that
+	// replace or clear born, so a check that read born earlier does not record a
+	// result for a box that has been remade since. All three guarded by mu,
+	// cleared by boxGone.
+	born    map[string][]bornID
+	dropped map[string][]string
+	bornVer uint64
 	// drift marks boxes whose counter disagreed with the registry at the last
 	// sweep (guarded by mu).
 	drift map[string]bool
@@ -548,6 +560,8 @@ func New(opts Options) (*Manager, error) {
 		verified:      map[string]bool{},
 		mismatched:    map[string]bool{},
 		guardsChecked: map[string]bool{},
+		born:          map[string][]bornID{},
+		dropped:       map[string][]string{},
 		drift:         map[string]bool{},
 		exclusive:     map[string]bool{},
 		owner:         map[string]string{},
@@ -1791,6 +1805,14 @@ func (m *Manager) ensure(ctx context.Context, name string, ws workspace, extraRO
 	}
 	if guards && !created {
 		m.markGuardsChecked(name)
+	}
+	// What the box's binds were made on, for the periodic check (CheckGuards).
+	// Recorded before the session is counted, so the check never sees the box
+	// with sessions and no record.
+	if created {
+		m.setBorn(name, bornIDs(extraRO))
+	} else {
+		m.setBorn(name, labels.FileIDs)
 	}
 	// A box this spawn did not create: it may hold the locks already (another
 	// session's), or predate them, or the files may have changed since. Held

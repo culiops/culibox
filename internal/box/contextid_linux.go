@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"os"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -158,4 +159,29 @@ func fileInfoID(fi fs.FileInfo) *FileID {
 		return nil
 	}
 	return &FileID{Dev: uint64(st.Dev), Ino: uint64(st.Ino)}
+}
+
+// hostChanged reports whether the host path p no longer shows born, the file a
+// box's bind was made on (#400): nothing is there, or another file is. It reads
+// the identity as MountID does at creation, a statx of p that follows no symlink
+// at the leaf, and compares with Same, never with dev:ino alone (ext4 reuses an
+// inode number, so a replaced file can bring the old one back). A path that
+// cannot be read for another reason (permission, I/O) is not reported: that is
+// not a file that changed.
+func hostChanged(p string, born FileID) bool {
+	got, err := statxID(unix.AT_FDCWD, p, unix.AT_SYMLINK_NOFOLLOW)
+	switch {
+	case err == nil:
+		return !got.Same(born)
+	case errors.Is(err, fs.ErrNotExist) || errors.Is(err, unix.ENOTDIR):
+		return true
+	case errors.Is(err, unix.ENOSYS): // a kernel before statx: dev and inode only
+		fi, lerr := os.Lstat(p)
+		if lerr != nil {
+			return errors.Is(lerr, fs.ErrNotExist) || errors.Is(lerr, unix.ENOTDIR)
+		}
+		id := fileInfoID(fi)
+		return id != nil && !id.Same(born)
+	}
+	return false
 }
