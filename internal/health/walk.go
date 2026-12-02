@@ -171,7 +171,11 @@ func MeasureDataDir(ctx context.Context, root string, extraDB []string) (cats []
 // already in the walk.
 func addExtraDB(root string, files []string, seen map[[2]uint64]bool, c *Category) {
 	for _, f := range files {
+		// The folder resolved as root is (MeasureDataDir), so a file inside
+		// root reached through a link (macOS /var is /private/var) is seen
+		// as inside and counted once.
 		f = filepath.Clean(f)
+		f = filepath.Join(resolveRoot(filepath.Dir(f)), filepath.Base(f))
 		if inside(root, f) {
 			continue
 		}

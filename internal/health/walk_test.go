@@ -283,8 +283,14 @@ func TestMeasureAttributesBytesAndSkips(t *testing.T) {
 	if by["logs"].Bytes < 4096 || by["backups"].Bytes < 4096 {
 		t.Errorf("logs=%d backups=%d", by["logs"].Bytes, by["backups"].Bytes)
 	}
-	if by["other"].Bytes <= 0 {
-		t.Errorf("other = %d, want the root dir's own blocks", by["other"].Bytes)
+	// The root folder's own blocks land in other. APFS gives a small
+	// directory 0 blocks, so the expectation is the folder's own stat.
+	fi, err := os.Lstat(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := fi.Sys().(*syscall.Stat_t).Blocks * 512; by["other"].Bytes < want {
+		t.Errorf("other = %d, want at least the root dir's own blocks %d", by["other"].Bytes, want)
 	}
 }
 
@@ -414,5 +420,23 @@ func TestWalkDirVanishedBeforeListingNotUnreadable(t *testing.T) {
 	}
 	if len(skips) != 0 {
 		t.Fatalf("vanished directory reported as skipped: %v", skips)
+	}
+}
+
+// A data folder reached through a link (macOS /var is /private/var): an
+// extra database file named through the link but inside the folder is
+// counted once, not again as an outside file.
+func TestMeasureExtraDBInsideThroughLink(t *testing.T) {
+	real := t.TempDir()
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(real, link); err != nil {
+		t.Skip(err)
+	}
+	writeFile(t, filepath.Join(real, "analytics.db"), int(mib))
+	cats, _ := MeasureDataDir(context.Background(), link, []string{filepath.Join(link, "analytics.db")})
+	for _, c := range cats {
+		if c.Key == "databases" && (c.Bytes < mib || c.Bytes > mib+64*1024) {
+			t.Errorf("databases = %d, want about 1 MiB (counted once)", c.Bytes)
+		}
 	}
 }
