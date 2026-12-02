@@ -234,11 +234,11 @@ test)
         printf '=== RUN   TestA1\n--- PASS: TestA1 (0.00s)\nPASS\nok  \tfixture/a\t0.01s\n'
       fi
       case $STUB_GO_HANG_AMD64 in
-      panic) printf 'panic: test timed out after 10m0s\nFAIL\tfixture/c\t600.004s\n' ;;
+      panic) printf 'panic: test timed out after 30m0s\nFAIL\tfixture/c\t1800.004s\n' ;;
       many)
-        for p in c e f g h i; do printf '*** Test killed with quit: ran too long (11m0s).\nFAIL\tfixture/%s\t660.012s\n' "$p"; done
+        for p in c e f g h i; do printf '*** Test killed with quit: ran too long (31m0s).\nFAIL\tfixture/%s\t1860.012s\n' "$p"; done
         ;;
-      *) printf '*** Test killed with quit: ran too long (11m0s).\nFAIL\tfixture/c\t660.012s\n' ;;
+      *) printf '*** Test killed with quit: ran too long (31m0s).\nFAIL\tfixture/c\t1860.012s\n' ;;
       esac
       [ "$STUB_GO_HANG_AMD64" = short ] && exit 1
       [ "$STUB_GO_HANG_AMD64" = build ] && printf 'FAIL\tfixture/d [build failed]\n'
@@ -248,7 +248,7 @@ test)
     *" fixture/"?" ")
       echo "RETRY $*" >>"$STUB_OUT/retry.log"
       if [ "${STUB_GO_RETRY:-}" = fail ]; then
-        printf 'panic: test timed out after 10m0s\nFAIL\tfixture/c\t600.004s\nFAIL\n'
+        printf 'panic: test timed out after 30m0s\nFAIL\tfixture/c\t1800.004s\nFAIL\n'
         exit 1
       fi
       printf '=== RUN   TestC1\n--- PASS: TestC1 (0.00s)\nPASS\nok  \tfixture/c\t2.01s\n'
@@ -408,9 +408,9 @@ contains "$out/uploaded.json" '"id": "M1"' "(a) row M1 is recorded"
 contains "$out/uploaded.json" '"note": "said \"hi\" \\ done"' "(a) a note with a quote and a backslash is escaped"
 contains "$out/go.log" "GOENV=off GOOS=darwin GOARCH=arm64 CGO=0 GOFLAGS=-mod=readonly EFFECTIVE_GOFLAGS=-mod=readonly REQUIRE=1" "(a) the native run ignores the go env file, pins GOOS, GOARCH, CGO_ENABLED=0 (the shipped build) and GOFLAGS, and sets AGENT_BOX_REQUIRE_ABDUCO=1"
 contains "$out/go.log" "GOENV=off GOOS=darwin GOARCH=amd64 CGO=0 GOFLAGS=-mod=readonly EFFECTIVE_GOFLAGS=-mod=readonly REQUIRE=1" "(a) the Rosetta run pins GOARCH=amd64 and the rest"
-contains "$out/go.log" "ARGS=test -count=1 -v ./..." "(a) go test runs with -count=1 -v ./..."
+contains "$out/go.log" "ARGS=test -timeout 30m -count=1 -v ./..." "(a) go test runs with -timeout 30m -count=1 -v ./..."
 # Rosetta hangs test binaries launched in parallel (#313): amd64 runs one package at a time.
-if grep 'GOARCH=amd64' "$out/go.log" | grep -qF -- "ARGS=test -p 1 -count=1 -v ./..."; then pass "(a) the Rosetta run tests one package at a time (-p 1)"; else fail "(a) the Rosetta run lacks -p 1"; fi
+if grep 'GOARCH=amd64' "$out/go.log" | grep -qF -- "ARGS=test -p 1 -timeout 30m -count=1 -v ./..."; then pass "(a) the Rosetta run tests one package at a time (-p 1)"; else fail "(a) the Rosetta run lacks -p 1"; fi
 if grep 'GOARCH=arm64' "$out/go.log" | grep -qF -- "-p 1"; then fail "(a) the native run is limited to -p 1"; else pass "(a) the native run keeps go's default parallelism"; fi
 contains "$out/uploaded.json" "one package at a time under Rosetta" "(a) the amd64 summary says how its tests ran"
 contains "$out/uploaded.json" '"test_summary": "go test ./... ok: 3 test(s) passed, 1 skipped, in 2 package(s); no bundled abduco: tests ran against the pinned source build"' "(a) the summary counts tests, not packages"
@@ -756,7 +756,7 @@ new_case y1
 run_script $'M1=pass\n\n' STUB_GO_HANG_AMD64=1
 expect_rc "$rc" 0 "(y1) a timeout that passes on its retry is verified"
 expect_verdict "$out/uploaded.json" verified "(y1) the verdict is verified"
-if grep 'GOARCH=amd64' "$out/go.log" | grep -qF -- "ARGS=test -p 1 -count=1 -v fixture/c"; then pass "(y1) the timed-out package is run again alone"; else fail "(y1) no retry of fixture/c alone"; fi
+if grep 'GOARCH=amd64' "$out/go.log" | grep -qF -- "ARGS=test -p 1 -timeout 30m -count=1 -v fixture/c"; then pass "(y1) the timed-out package is run again alone"; else fail "(y1) no retry of fixture/c alone"; fi
 contains "$out/uploaded.json" "fixture/c timed out and passed when run again alone" "(y1) the record names the retried package and its result"
 if [ "$(grep -c 'ARGS=test' "$out/go.log")" -eq 3 ]; then pass "(y1) go test ran 3 times (arm64, amd64, one retry)"; else fail "(y1) go test ran $(grep -c 'ARGS=test' "$out/go.log") times, want 3"; fi
 
