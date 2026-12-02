@@ -50,6 +50,10 @@ import (
 // it to 404, incl. the TOCTOU where the retention pruner removes it mid-request).
 var ErrNotFound = errors.New("session: not found")
 
+// errNoPTY is what input to a restored (stopped or ended) session reports: it has
+// no terminal behind it.
+var errNoPTY = errors.New("session: no terminal (the session is not running)")
+
 // Session status values. A session is `live` while its agent runs and we are
 // attached; `exited` once the agent is gone; `detached` when we lost our attach
 // pipe but the agent (under abduco) is still alive — recoverable on next daemon
@@ -767,6 +771,12 @@ type Info struct {
 	Created     time.Time `json:"created"`
 	Exited      bool      `json:"exited"`
 	Status      string    `json:"status"`
+	// Stopped is true for a session whose agent died while CuliBox was down (a
+	// reboot): it comes back as an exited row with no PTY, and StoppedAt is
+	// when the daemon first found it so. An ended row restored from the record
+	// (it exited on its own) is exited but not stopped.
+	Stopped   bool       `json:"stopped,omitempty"`
+	StoppedAt *time.Time `json:"stopped_at,omitempty"`
 	// Activity is a UI-facing classification: working|waiting|idle|done|crashed|detached.
 	// List can RAISE this to "waiting" for a claude session the live registry
 	// says is blocked on a prompt (see needOf) — it never lowers it. That raise
@@ -1174,6 +1184,12 @@ type Session struct {
 	name         string // mutable display label (guarded by mu)
 	exitAt       time.Time
 	pumpFinished bool // pump drained the PTY fully (ring is complete)
+	// stopped, restoredEnded and stoppedAt mark a session Reconcile rebuilt from a
+	// record with no live agent behind it: no PTY, no process, no goroutines
+	// (guarded by mu). stopped has no ended_at (the machine took it down);
+	// restoredEnded had exited on its own. Never both.
+	stopped, restoredEnded bool
+	stoppedAt              time.Time
 
 	lastActivityAt time.Time // last non-empty PTY output (guarded by mu)
 	// activityMutedUntil: output before this instant is a control-action repaint
@@ -1457,6 +1473,9 @@ func (s *Session) write(p []byte, action bool) (int, error) {
 		s.noteInput(time.Now(), p)
 	}
 	s.mu.Unlock()
+	if s.ptmx == nil { // a restored session has no PTY
+		return 0, errNoPTY
+	}
 	n, err := s.ptmx.Write(p)
 	if n > 0 && bytes.IndexByte(p[:n], '\r') >= 0 {
 		s.markSubmitted()
@@ -1487,6 +1506,9 @@ func (s *Session) Resize(rows, cols uint16) error {
 	s.rows, s.cols = rows, cols
 	s.muteActivity(time.Now())
 	s.mu.Unlock()
+	if s.ptmx == nil {
+		return errNoPTY
+	}
 	return setPTYSize(s.ptmx, rows, cols)
 }
 
@@ -1505,6 +1527,9 @@ var redrawGap = 100 * time.Millisecond
 // redraw restores: an earlier timer must not cut a later hold short. The one
 // activity mute covers both repaints (attachRepaintGrace > redrawGap).
 func (s *Session) ForceRedraw() {
+	if s.ptmx == nil { // a restored session has no PTY to repaint
+		return
+	}
 	s.sizeMu.Lock()
 	defer s.sizeMu.Unlock()
 	s.mu.Lock()
@@ -1567,6 +1592,11 @@ func (s *Session) Info() Info {
 		activity = activityOf(s.exited, s.exitCodeKnown, s.exitCode, s.lastActivityAt, time.Now(), idleThreshold, s.agentKind, s.submitted)
 	}
 	in := Info{ID: s.ID, Agent: s.Agent, Cwd: s.Cwd, Created: s.Created, Exited: s.exited, Status: s.status, Activity: activity, Name: s.name, Runtime: s.Runtime, ParentID: s.ParentID, Attached: s.sub != nil, Replyable: s.replyable, Options: s.options, Account: s.Account, ResumeSkipped: s.resumeSkipped, StartNotice: s.startNotice}
+	if s.stopped {
+		in.Stopped = true
+		t := s.stoppedAt
+		in.StoppedAt = &t
+	}
 	in.Egress = EgressMode(s.EgressNonce != "", s.Bindings().Any() && !s.egressLocked().applied.Open)
 	in.EgressChange = s.egressChangeLocked()
 	in.BundleDrops = slices.Clone(s.BundleDrops)
@@ -1786,7 +1816,7 @@ func (m *Manager) submittedHook(id string) func() {
 // forces Setsid, so the child leads its own group — this reaches its children
 // (e.g. claude's MCP subprocesses) without ever touching the daemon.
 func (s *Session) signal(sig syscall.Signal) error {
-	if s.cmd.Process == nil {
+	if s.cmd == nil || s.cmd.Process == nil { // a restored session has no process
 		return nil
 	}
 	return syscall.Kill(-s.cmd.Process.Pid, sig)
@@ -4178,7 +4208,9 @@ func (m *Manager) Kill(id string) error {
 	// Signals do not cross `docker exec`: killing the host-side client leaves the
 	// agent running inside a box that other sessions keep alive. Reach the real
 	// process first, then tear down the host side.
-	if s.Runtime == config.RuntimeBox {
+	// A restored session has no agent anywhere (not in a box, not under abduco):
+	// there is nothing to reach, and no box to name.
+	if s.Runtime == config.RuntimeBox && !s.restored() {
 		m.mu.Lock()
 		boxes := m.boxes
 		m.mu.Unlock()
@@ -4188,9 +4220,12 @@ func (m *Manager) Kill(id string) error {
 			}
 		}
 	}
-	if m.backend != nil {
+	switch {
+	case s.restored():
+		// nothing to stop: removeSession drops the record
+	case m.backend != nil:
 		_ = m.backend.Kill(id)
-	} else {
+	default:
 		_ = s.signal(syscall.SIGTERM)
 		select {
 		case <-s.done:
@@ -4203,11 +4238,21 @@ func (m *Manager) Kill(id string) error {
 	return nil
 }
 
+// restored reports a session Reconcile rebuilt from a record with no agent
+// behind it (stopped or ended): no PTY, no process.
+func (s *Session) restored() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.stopped || s.restoredEnded
+}
+
 // removeSession drops a session that is already stopped (killed, or exited and
 // being replaced by Restart) from everything the daemon tracks. Shared so the
 // teardown list cannot drift between Kill and Restart.
 func (m *Manager) removeSession(id string, s *Session) {
-	_ = s.ptmx.Close()
+	if s.ptmx != nil { // a restored session has none
+		_ = s.ptmx.Close()
+	}
 	m.mu.Lock()
 	delete(m.sessions, id)
 	sc := m.sidecar
@@ -4231,11 +4276,13 @@ func (m *Manager) removeSession(id string, s *Session) {
 }
 
 // Reconcile rebuilds the registry from surviving abduco sessions after a daemon
-// restart: it re-attaches every live session, drops sidecar entries whose agent
-// died while the daemon was down, adopts sockets with no sidecar (agent from the
-// id), and seeds the per-agent counters so a fresh spawn cannot collide with a
-// recovered id. Last it sweeps the Host session dirs no live session owns. Without
-// a backend no session survived a restart, so that sweep is all it does.
+// restart: it re-attaches every live session, keeps each sidecar entry whose agent
+// died while the daemon was down as an exited row (stopped, or ended when the
+// record has ended_at; restoreDead), adopts sockets with no sidecar (agent from
+// the id), and seeds the per-agent counters so a fresh spawn cannot collide with
+// a recovered id (ids are never reissued: nextIDLocked, session-ids.json). Last
+// it sweeps the Host session dirs no live session owns. Without a backend no
+// session survived a restart, so that sweep is all it does.
 func (m *Manager) Reconcile() error {
 	if m.backend == nil {
 		m.sweepHostDirs(nil)
@@ -4266,13 +4313,9 @@ func (m *Manager) Reconcile() error {
 
 	var meta map[string]sessionMeta
 	if sc != nil {
+		// A record with no genuinely-alive session behind it is NOT dropped: it
+		// comes back below as a stopped or ended row (a reboot killed its agent).
 		meta = sc.all()
-		// Drop sidecar entries with no genuinely-alive session behind them.
-		for id := range meta {
-			if !aliveSet[id] {
-				sc.remove(id)
-			}
-		}
 	}
 
 	// Adopt every surviving box BEFORE attaching anything. Attaching can fail,
@@ -4294,16 +4337,7 @@ func (m *Manager) Reconcile() error {
 				sc.put(id, md)
 			}
 		}
-		if md.ParentID != "" && !aliveSet[md.ParentID] {
-			// The parent did not survive the restart, so its id is free again
-			// (counters are reseeded from live ids only) and the next session of
-			// that agent may reuse it. Drop the link before publication so a
-			// stranger can never adopt this shell or end it with itself.
-			md.ParentID = ""
-			if sc != nil {
-				sc.put(id, md)
-			}
-		}
+		md = m.dropOrphanParent(sc, id, md, meta)
 		if md.WorkspaceRoot == "" {
 			// A record from before workspace_root: computed here, once per load.
 			md.WorkspaceRoot = workspaceRootOfMeta(md, meta)
@@ -4313,6 +4347,28 @@ func (m *Manager) Reconcile() error {
 			// restart. Don't fail the whole reconcile for one bad re-attach.
 			continue
 		}
+	}
+
+	// Every record with no live agent behind it comes back as an exited row: a
+	// stopped one (no ended_at: the machine took the agent down), or an ended
+	// one (it exited on its own and was still listed). Neither holds a box, a
+	// broker socket, a Host dir or a write hold, and none is re-attached.
+	now := time.Now()
+	for id, md := range meta {
+		if aliveSet[id] {
+			continue
+		}
+		md = m.dropOrphanParent(sc, id, md, meta)
+		if md.WorkspaceRoot == "" {
+			md.WorkspaceRoot = workspaceRootOfMeta(md, meta)
+		}
+		if md.EndedAt == nil && md.StoppedAt == nil {
+			md.StoppedAt = &now
+			if sc != nil {
+				sc.setStoppedAt(id, now)
+			}
+		}
+		m.restoreDead(id, md, now)
 	}
 
 	// Seed counters from EVERY id we saw (alive or lingering) so a fresh spawn
@@ -4336,6 +4392,76 @@ func (m *Manager) Reconcile() error {
 	}
 	m.sweepHostDirs(keep)
 	return nil
+}
+
+// dropOrphanParent clears a record's ParentID when the parent has no record at
+// all, alive or dead: a stranger must never adopt the shell or end it with
+// itself. A parent that is only stopped keeps its children. The cleared link is
+// persisted.
+func (m *Manager) dropOrphanParent(sc *sidecar, id string, md sessionMeta, meta map[string]sessionMeta) sessionMeta {
+	if md.ParentID == "" {
+		return md
+	}
+	if _, ok := meta[md.ParentID]; ok {
+		return md
+	}
+	md.ParentID = ""
+	if sc != nil {
+		sc.put(id, md)
+	}
+	return md
+}
+
+// restoreDead publishes an exited Session built from a record whose agent is
+// gone: stopped (no ended_at) or restored ended. It has no PTY, no process and
+// no goroutines (no pump, reap, watchRetention or auto-return), and it holds
+// nothing: its box and Host-dir release guards are already fired, and its
+// broker socket, Host dir and nonces are empty, so removeSession releases
+// nothing it never took and no token of its minting is honoured. exitAt is the
+// recorded end, else when it was found stopped. activityOf reads it as done,
+// never crashed, because no exit code is known.
+func (m *Manager) restoreDead(id string, md sessionMeta, now time.Time) *Session {
+	created, _ := metaCreated(md)
+	var cwdForms []string
+	if md.Cwd != "" {
+		cwdForms = cwdFormsOf(md.Cwd)
+	}
+	bin := m.binForMeta(md)
+	sess := &Session{
+		ID: id, Agent: md.Agent, Cwd: md.Cwd, Created: created,
+		rb:         newRing(m.ringCap),
+		done:       make(chan struct{}),
+		removed:    make(chan struct{}),
+		detachedCh: make(chan struct{}),
+		rows:       24, cols: 80,
+		status:         statusExited,
+		exited:         true,
+		pumpFinished:   true, // nothing will ever write the ring: a viewer's stream ends at once
+		name:           metaName(md, id),
+		lastActivityAt: created,
+	}
+	sess.cond = sync.NewCond(&sess.mu)
+	switch {
+	case md.EndedAt != nil:
+		sess.exitAt, sess.restoredEnded = *md.EndedAt, true
+	case md.StoppedAt != nil:
+		sess.exitAt, sess.stopped, sess.stoppedAt = *md.StoppedAt, true, *md.StoppedAt
+	default:
+		sess.exitAt, sess.stopped, sess.stoppedAt = now, true, now
+	}
+	sess.finalize()
+	sess.releaseOnce.Do(func() {})
+	sess.hostReleaseOnce.Do(func() {})
+	m.mu.Lock()
+	m.applyMetaLocked(sess, id, md, bin, cwdForms)
+	// Nothing of a live run is held: the record keeps the binding for a later
+	// restart, which mints its own.
+	sess.HostBroker, sess.HostDir = false, ""
+	sess.BrokerNonce, sess.EgressNonce = "", ""
+	sess.egress = egressLive{}
+	m.sessions[id] = sess
+	m.mu.Unlock()
+	return sess
 }
 
 // sweepHostDirs asks the broker, when it runs, to remove every Host session dir
@@ -4378,85 +4504,52 @@ func (m *Manager) adoptSurvivingBoxes(aliveIDs []string, meta map[string]session
 	}
 }
 
-// reattach connects a fresh attach PTY to a surviving abduco session and rebuilds
-// its Session, nudging a repaint (best-effort, no cross-restart scrollback).
-func (m *Manager) reattach(id string, md sessionMeta) error {
-	cmd, ptmx, err := m.backend.Attach(id, 24, 80)
-	if err != nil {
-		return err
+// metaRuntime is a record's tier; one from before containment existed is Host.
+func metaRuntime(md sessionMeta) string {
+	if md.Runtime == "" {
+		return config.RuntimeHost
 	}
-	created, guessed := md.Created, md.createdGuessed
-	if created.IsZero() {
-		created, guessed = time.Now(), true
+	return md.Runtime
+}
+
+// metaCreated is a record's start time and whether it is a guess (a record with
+// no start time reads as now).
+func metaCreated(md sessionMeta) (time.Time, bool) {
+	if md.Created.IsZero() {
+		return time.Now(), true
 	}
-	name := md.Name
-	if name == "" { // pre-existing sidecar entries predate the Name field
-		name = deriveName("", md.Cwd, id)
+	return md.Created, md.createdGuessed
+}
+
+// metaName is a record's display label; a pre-Name record derives one.
+func metaName(md sessionMeta, id string) string {
+	if md.Name == "" {
+		return deriveName("", md.Cwd, id)
 	}
-	runtime := md.Runtime
-	if runtime == "" { // sidecar entries written before containment existed
-		runtime = config.RuntimeHost
-	}
-	// Re-resolve the agent bin from its name: the sidecar does not store it, and
-	// without this a session that survived a daemon restart would have an empty
-	// Bin — disabling claude-only features (usage) for every reconciled session,
-	// i.e. almost all of them under abduco persistence.
-	bin := ""
+	return md.Name
+}
+
+// binForMeta re-resolves a record's agent bin from its name (the sidecar does
+// not store it); "" while the profile is not registered yet, which ResolveBins
+// fills in later. Call it before m.mu is taken, as the launcher may be slow.
+func (m *Manager) binForMeta(md sessionMeta) string {
 	if br, ok := m.launcher.(BinResolver); ok {
 		if b, err := br.BinFor(launcher.SpawnSpec{Agent: md.Agent}); err == nil {
-			bin = b
+			return b
 		}
 	}
-	// A restored bound session's box gets its broker socket back, BEFORE the
-	// session is published: the socket returns in the directory the running box
-	// already mounts. The reference is held for the session's life. If the adopt
-	// fails the session holds nothing (so its end releases nothing, which would
-	// close a socket another session in the box relies on) and its credential
-	// requests are refused until it is respawned. Nothing between here and
-	// publication can fail, so a held reference always reaches a session.
-	heldBox := ""
-	if runtime == config.RuntimeBox && md.Box != "" &&
-		(config.Bindings{AWS: md.AWS, AWSConns: md.AWSConns, GitHub: md.GitHub, Tokens: md.Tokens}).Any() {
-		m.mu.Lock()
-		abrk := m.broker
-		m.mu.Unlock()
-		if abrk != nil {
-			if err := abrk.AdoptBox(md.Box); err != nil {
-				log.Printf("session %s: broker socket for box %s: %v (its credential requests are refused until it is respawned)", id, md.Box, err)
-			} else {
-				heldBox = md.Box
-			}
-		}
-	}
-	// A restored bound Host session gets its own socket back the same way, in
-	// the same dir (the dir is named for the id) and with the same files, so
-	// its running tools reach the broker again; its stored nonce keeps their
-	// token valid. HostFor, not only the socket: it records the binding on the
-	// socket, so a base-role re-probe refreshes this session's aws.json too. If
-	// it fails, the session still owns its dir (its end removes it) and its
-	// credential requests fail until it is respawned. The real gh is not looked
-	// up again: it lives only in the env the running session already has.
-	hostDir := ""
-	if md.HostBroker && runtime == config.RuntimeHost {
-		m.mu.Lock()
-		hbrk := m.broker
-		m.mu.Unlock()
-		if hbrk != nil {
-			bs := config.Bindings{AWS: md.AWS, AWSConns: md.AWSConns, GitHub: md.GitHub, Tokens: md.Tokens, PATs: md.PATs}
-			if _, dir, err := hbrk.HostFor(id, bs, md.BaseAccess, ""); err != nil {
-				log.Printf("session %s: its Host broker socket: %v (its credential requests are refused until it is respawned)", id, err)
-			} else {
-				hostDir = dir
-			}
-		}
-	}
-	// Resolved before m.mu, as at spawn: Info's cwd_resolved after a restart (cwdFormsOf: the recorded cwd is host-chosen).
-	var cwdForms []string
-	if md.Cwd != "" {
-		cwdForms = cwdFormsOf(md.Cwd)
-	}
-	m.mu.Lock()
-	sess := newSession(id, md.Agent, name, md.Cwd, created, cmd, ptmx, m.ringCap, m.backend)
+	return ""
+}
+
+// applyMetaLocked copies a sidecar record onto a Session built from it (with
+// metaCreated and metaName), for a re-attached survivor (reattach) and a
+// restored dead record (restoreDead) alike, so the two cannot drift. sess is
+// not yet published; the caller holds m.mu and sets what only a live session
+// holds (its broker box reference, its Host dir). cwdForms are the record's cwd
+// forms, resolved before the lock (cwdFormsOf).
+func (m *Manager) applyMetaLocked(sess *Session, id string, md sessionMeta, bin string, cwdForms []string) {
+	_, guessed := metaCreated(md)
+	runtime := metaRuntime(md)
 	sess.Runtime = runtime
 	sess.createdGuessed = guessed
 	sess.cwdFormsCache = cwdForms
@@ -4476,7 +4569,6 @@ func (m *Manager) reattach(id string, md sessionMeta) error {
 		// held: m.boxes is read under it, as everywhere).
 		sess.transcriptKey = derivedTranscriptKey(m.boxes, sess.workspace, md.Account, md.Agent)
 	}
-	sess.brokerBox = heldBox
 	sess.Bin = bin
 	sess.Account = md.Account
 	sess.ConfigDir = md.ConfigDir
@@ -4502,7 +4594,6 @@ func (m *Manager) reattach(id string, md sessionMeta) error {
 		sess.Login = md.Login
 	}
 	sess.HostBroker = md.HostBroker && runtime == config.RuntimeHost
-	sess.HostDir = hostDir
 	sess.Clone = md.Clone.copy()
 	sess.ContextPaths = slices.Clone(md.ContextPaths)
 	sess.CloneOf = md.CloneOf
@@ -4553,6 +4644,77 @@ func (m *Manager) reattach(id string, md sessionMeta) error {
 	sess.submitted = md.Submitted == nil || *md.Submitted
 	sess.onSubmitted = m.submittedHook(id)
 	sess.agentKind = isAgentBin(bin) // before publication: no reader can see sess yet
+}
+
+// reattach connects a fresh attach PTY to a surviving abduco session and rebuilds
+// its Session, nudging a repaint (best-effort, no cross-restart scrollback).
+func (m *Manager) reattach(id string, md sessionMeta) error {
+	cmd, ptmx, err := m.backend.Attach(id, 24, 80)
+	if err != nil {
+		return err
+	}
+	runtime := metaRuntime(md)
+	created, _ := metaCreated(md)
+	// Re-resolve the agent bin from its name: the sidecar does not store it, and
+	// without this a session that survived a daemon restart would have an empty
+	// Bin — disabling claude-only features (usage) for every reconciled session,
+	// i.e. almost all of them under abduco persistence.
+	bin := m.binForMeta(md)
+	// A restored bound session's box gets its broker socket back, BEFORE the
+	// session is published: the socket returns in the directory the running box
+	// already mounts. The reference is held for the session's life. If the adopt
+	// fails the session holds nothing (so its end releases nothing, which would
+	// close a socket another session in the box relies on) and its credential
+	// requests are refused until it is respawned. Nothing between here and
+	// publication can fail, so a held reference always reaches a session.
+	heldBox := ""
+	if runtime == config.RuntimeBox && md.Box != "" &&
+		(config.Bindings{AWS: md.AWS, AWSConns: md.AWSConns, GitHub: md.GitHub, Tokens: md.Tokens}).Any() {
+		m.mu.Lock()
+		abrk := m.broker
+		m.mu.Unlock()
+		if abrk != nil {
+			if err := abrk.AdoptBox(md.Box); err != nil {
+				log.Printf("session %s: broker socket for box %s: %v (its credential requests are refused until it is respawned)", id, md.Box, err)
+			} else {
+				heldBox = md.Box
+			}
+		}
+	}
+	// A restored bound Host session gets its own socket back the same way, in
+	// the same dir (the dir is named for the id) and with the same files, so
+	// its running tools reach the broker again; its stored nonce keeps their
+	// token valid. HostFor, not only the socket: it records the binding on the
+	// socket, so a base-role re-probe refreshes this session's aws.json too. If
+	// it fails, the session still owns its dir (its end removes it) and its
+	// credential requests fail until it is respawned. The real gh is not looked
+	// up again: it lives only in the env the running session already has.
+	hostDir := ""
+	if md.HostBroker && runtime == config.RuntimeHost {
+		m.mu.Lock()
+		hbrk := m.broker
+		m.mu.Unlock()
+		if hbrk != nil {
+			bs := config.Bindings{AWS: md.AWS, AWSConns: md.AWSConns, GitHub: md.GitHub, Tokens: md.Tokens, PATs: md.PATs}
+			if _, dir, err := hbrk.HostFor(id, bs, md.BaseAccess, ""); err != nil {
+				log.Printf("session %s: its Host broker socket: %v (its credential requests are refused until it is respawned)", id, err)
+			} else {
+				hostDir = dir
+			}
+		}
+	}
+	// Resolved before m.mu, as at spawn: Info's cwd_resolved after a restart (cwdFormsOf: the recorded cwd is host-chosen).
+	var cwdForms []string
+	if md.Cwd != "" {
+		cwdForms = cwdFormsOf(md.Cwd)
+	}
+	m.mu.Lock()
+	sess := newSession(id, md.Agent, metaName(md, id), md.Cwd, created, cmd, ptmx, m.ringCap, m.backend)
+	m.applyMetaLocked(sess, id, md, bin, cwdForms)
+	// What only a re-attached session holds: its box's broker socket reference
+	// and its own Host dir.
+	sess.brokerBox = heldBox
+	sess.HostDir = hostDir
 	m.sessions[id] = sess
 	brk := m.broker
 	m.mu.Unlock()

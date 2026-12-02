@@ -53,15 +53,14 @@ func TestReconcileRestoresParentID(t *testing.T) {
 	}
 }
 
-// A parent that did not survive the restart frees its id: the counter is
-// reseeded from live ids only, so the next session of that agent may reuse it.
-// The surviving shell must not keep a link a stranger could inherit.
-func TestReconcileDropsParentIDOfDeadParent(t *testing.T) {
+// A parent with no record at all (an id nothing can resolve) must not stay as a
+// link a stranger could inherit; a parent that has a record, even a stopped one,
+// keeps its children (TestReconcileKeepsAliveChildOfStoppedParent).
+func TestReconcileDropsParentIDOfParentWithNoRecord(t *testing.T) {
 	fb := newFakeBackend()
 	fb.seedLive("bash-1")
 	path := writeSidecar(t, t.TempDir(), map[string]sessionMeta{
-		"claude-1": {Agent: "claude", Cwd: "/w", Created: time.Now().Add(-time.Minute)},
-		"bash-1":   {Agent: "bash", Cwd: "/w", Created: time.Now(), ParentID: "claude-1"},
+		"bash-1": {Agent: "bash", Cwd: "/w", Created: time.Now(), ParentID: "claude-1"},
 	})
 	m := newReconcileManager(t, fb, path)
 	if err := m.Reconcile(); err != nil {
@@ -73,7 +72,7 @@ func TestReconcileDropsParentIDOfDeadParent(t *testing.T) {
 		t.Fatal("not reattached")
 	}
 	if got := s.Info().ParentID; got != "" {
-		t.Fatalf("ParentID of a dead parent = %q, want \"\"", got)
+		t.Fatalf("ParentID of a parent with no record = %q, want \"\"", got)
 	}
 	if md := sidecarEntry(t, path, "bash-1"); md.ParentID != "" {
 		t.Fatalf("sidecar ParentID = %q, want \"\"", md.ParentID)

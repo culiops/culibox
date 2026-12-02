@@ -1,0 +1,272 @@
+package session
+
+import (
+	"errors"
+	"testing"
+	"time"
+
+	"github.com/culiops/culibox/internal/config"
+)
+
+// attachedIDs are the ids the fake backend produced an attach PTY for.
+func (f *fakeBackend) attachedIDs() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var ids []string
+	for id := range f.attached {
+		ids = append(ids, id)
+	}
+	return ids
+}
+
+// stoppedInfo is the listed Info of id after Reconcile.
+func stoppedInfo(t *testing.T, m *Manager, id string) Info {
+	t.Helper()
+	for _, in := range m.List() {
+		if in.ID == id {
+			return in
+		}
+	}
+	t.Fatalf("%s is not listed", id)
+	return Info{}
+}
+
+// stoppedBoxedManager is a manager over a sidecar with one dead boxed record
+// carrying a binding and its nonces, plus one dead host record with a Host
+// broker dir, and the fakes that would record any release or adoption.
+func stoppedBoxedManager(t *testing.T) (*Manager, *fakeBoxes, *fakeBrokerHooks, string) {
+	t.Helper()
+	dir := t.TempDir()
+	path := writeSidecar(t, t.TempDir(), map[string]sessionMeta{
+		"claude-1": {Agent: "claude", Cwd: dir, Created: time.Now().Add(-time.Hour), Runtime: config.RuntimeBox, Box: "ab-box-stopped",
+			AWS: testBinding(), BrokerNonce: fakeNonce, EgressNonce: fakeNonce},
+		"claude-2": {Agent: "claude", Cwd: dir, Created: time.Now().Add(-time.Hour), Runtime: config.RuntimeHost,
+			AWS: testBinding(), HostBroker: true, BrokerNonce: fakeNonce, EgressNonce: fakeNonce},
+	})
+	m := NewManager(tieredLauncher{argv: []string{"true"}, runtime: config.RuntimeBox}, newFakeBackend(), 1<<16, time.Minute)
+	if err := m.SetSidecarPath(path); err != nil {
+		t.Fatal(err)
+	}
+	boxes := &fakeBoxes{}
+	hooks := &fakeBrokerHooks{}
+	m.SetBoxes(boxes)
+	m.SetBroker(hooks)
+	m.SetEgress(&fakeEgressHooks{})
+	if err := m.Reconcile(); err != nil {
+		t.Fatal(err)
+	}
+	return m, boxes, hooks, path
+}
+
+// TestStoppedSessionIsInert: every way the web layer can reach a stopped
+// session answers with the existing "exited" or empty result and does not
+// panic (it has no PTY and no process); Kill removes it and releases nothing it
+// never took.
+func TestStoppedSessionIsInert(t *testing.T) {
+	m, boxes, hooks, path := stoppedBoxedManager(t)
+	for _, id := range []string{"claude-1", "claude-2"} {
+		s, ok := m.Get(id)
+		if !ok {
+			t.Fatalf("%s not restored", id)
+		}
+		// The terminal handler: Subscribe, Write, Resize, ForceRedraw.
+		out, cancel, _ := s.Subscribe()
+		select {
+		case _, open := <-out:
+			if open {
+				t.Fatalf("%s: a stopped session sent terminal output", id)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatalf("%s: Subscribe never closed: a viewer would hang on a stopped row", id)
+		}
+		cancel()
+		if _, err := s.Write([]byte("x")); err == nil {
+			t.Fatalf("%s: Write to a stopped session succeeded", id)
+		}
+		_ = s.Resize(30, 100)
+		s.ForceRedraw()
+		if err := s.signal(15); err != nil {
+			t.Fatalf("%s: signal = %v, want nil (nothing to signal)", id, err)
+		}
+		// The Manager methods behind the REST handlers.
+		if err := m.Interrupt(id); !errors.Is(err, ErrNotLive) {
+			t.Fatalf("%s: Interrupt = %v, want ErrNotLive", id, err)
+		}
+		if err := m.Answer(id, "yes", ""); err == nil {
+			t.Fatalf("%s: Answer on a stopped session succeeded", id)
+		}
+		if err := m.SendMessage(id, "hello"); err == nil {
+			t.Fatalf("%s: SendMessage on a stopped session succeeded", id)
+		}
+		_ = m.SetReplyable(id, true)
+		if err := m.Rename(id, "renamed "+id); err != nil {
+			t.Fatalf("%s: Rename = %v", id, err)
+		}
+		if got := s.Info().Name; got != "renamed "+id {
+			t.Fatalf("%s: name = %q after Rename", id, got)
+		}
+		if p, ok := m.PeekFor(id); ok && p.Text != "" {
+			t.Fatalf("%s: peek = %+v, want none", id, p)
+		}
+		_, _ = m.TimelineFor(id, 0, 10)
+		_, _ = m.UsageFor(id)
+		_, _ = m.AttributionFor(id)
+		_, _ = m.BoxOutputDir(id)
+	}
+	if s, _ := m.Get("claude-1"); s.Info().Name != "renamed claude-1" {
+		t.Fatal("rename lost")
+	}
+
+	for _, id := range []string{"claude-1", "claude-2"} {
+		if err := m.Kill(id); err != nil {
+			t.Fatalf("Kill(%s) = %v", id, err)
+		}
+		if _, ok := m.Get(id); ok {
+			t.Fatalf("%s still registered after Kill", id)
+		}
+	}
+	if _, rel, _ := boxes.counts(); rel != 0 || boxes.killCount() != 0 {
+		t.Fatalf("box layer: %d releases, %d kills, want none: a stopped session took no box", rel, boxes.killCount())
+	}
+	hooks.mu.Lock()
+	acquired, adopted, released := len(hooks.acquired), len(hooks.adopted), len(hooks.released)
+	hooks.mu.Unlock()
+	if acquired+adopted+released != 0 {
+		t.Fatalf("box broker: acquired %d adopted %d released %d, want none", acquired, adopted, released)
+	}
+	if _, rels, _ := hooks.hostState(); len(rels) != 0 {
+		t.Fatalf("ReleaseHost called %v for a session that holds no host dir", rels)
+	}
+	sc, _ := openSidecar(path)
+	if len(sc.all()) != 0 {
+		t.Fatalf("records left after Kill: %v", sc.all())
+	}
+}
+
+// TestStoppedSessionNotAdopted: a stopped boxed record does not keep its box
+// (no AdoptBox, not in the live counts) and holds no broker socket, host dir,
+// nonce or write hold.
+func TestStoppedSessionNotAdopted(t *testing.T) {
+	m, boxes, hooks, _ := stoppedBoxedManager(t)
+	if _, _, adopts := boxes.counts(); adopts != 0 || boxes.adoptedBox("ab-box-stopped") {
+		t.Fatal("AdoptBox called for a stopped session: the reaper would keep its box")
+	}
+	if got := m.LiveBoxCounts(); len(got) != 0 {
+		t.Fatalf("LiveBoxCounts = %v, want empty", got)
+	}
+	if got := m.LiveSessionBoxes(); len(got) != 0 {
+		t.Fatalf("LiveSessionBoxes = %v, want empty", got)
+	}
+	hooks.mu.Lock()
+	adopted, calls := len(hooks.adopted), len(hooks.hostCalls)
+	hooks.mu.Unlock()
+	if adopted != 0 || calls != 0 {
+		t.Fatalf("broker: %d box adopts, %d HostFor calls, want none", adopted, calls)
+	}
+	if _, _, sweeps := hooks.hostState(); len(sweeps) != 1 || len(sweeps[0]) != 0 {
+		t.Fatalf("SweepHostDirs keep = %v, want one sweep keeping nothing (a stopped session owns no dir)", sweeps)
+	}
+	for _, id := range []string{"claude-1", "claude-2"} {
+		s, _ := m.Get(id)
+		if s.BrokerNonce != "" || s.EgressNonce != "" || s.HostBroker || s.HostDir != "" || s.brokerBox != "" {
+			t.Fatalf("%s holds live credentials state: %+v", id, s)
+		}
+	}
+	// A tree a box wrote stays untrusted even when its session is stopped.
+	if cwds := m.BoxedCwds(); len(cwds) != 1 {
+		t.Fatalf("BoxedCwds = %v, want the stopped boxed session's folder", cwds)
+	}
+	if in := stoppedInfo(t, m, "claude-1"); in.Egress != "" || in.HostBroker {
+		t.Fatalf("info = egress %q host_broker %v, want neither", in.Egress, in.HostBroker)
+	}
+}
+
+// TestReconcileKeepsParentOfStoppedChild: the parent link survives while the
+// parent has a record, alive or dead; a child whose parent has no record at all
+// becomes top-level.
+func TestReconcileKeepsParentOfStoppedChild(t *testing.T) {
+	path := writeSidecar(t, t.TempDir(), map[string]sessionMeta{
+		"claude-1": {Agent: "claude", Created: time.Now()},
+		"bash-1":   {Agent: "bash", Created: time.Now(), ParentID: "claude-1"},
+		"bash-2":   {Agent: "bash", Created: time.Now(), ParentID: "claude-9"}, // no record
+	})
+	m := newReconcileManager(t, newFakeBackend(), path)
+	if err := m.Reconcile(); err != nil {
+		t.Fatal(err)
+	}
+	if got := stoppedInfo(t, m, "bash-1").ParentID; got != "claude-1" {
+		t.Fatalf("child of a stopped parent: ParentID = %q, want claude-1", got)
+	}
+	if got := stoppedInfo(t, m, "bash-2").ParentID; got != "" {
+		t.Fatalf("child with no parent record: ParentID = %q, want cleared", got)
+	}
+	sc, _ := openSidecar(path)
+	if got := sc.all()["bash-2"].ParentID; got != "" {
+		t.Fatalf("record keeps ParentID %q: a stranger could adopt it", got)
+	}
+}
+
+// TestReconcileKeepsAliveChildOfStoppedParent: the same rule for a live shell.
+func TestReconcileKeepsAliveChildOfStoppedParent(t *testing.T) {
+	fb := newFakeBackend()
+	fb.seedLive("bash-1")
+	path := writeSidecar(t, t.TempDir(), map[string]sessionMeta{
+		"claude-1": {Agent: "claude", Created: time.Now()},
+		"bash-1":   {Agent: "bash", Created: time.Now(), ParentID: "claude-1"},
+	})
+	m := newReconcileManager(t, fb, path)
+	if err := m.Reconcile(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = m.Kill("bash-1") })
+	if got := stoppedInfo(t, m, "bash-1").ParentID; got != "claude-1" {
+		t.Fatalf("ParentID = %q, want claude-1", got)
+	}
+}
+
+// TestStoppedSessionIsResumable: resume stays decided by resumeFor, so a
+// stopped host claude with a valid conversation id is resumable once its Bin is
+// resolved (main.go runs ResolveBins after Reconcile).
+func TestStoppedSessionIsResumable(t *testing.T) {
+	path := writeSidecar(t, t.TempDir(), map[string]sessionMeta{
+		"claude-1": {Agent: "claude", Cwd: "/work/p", Created: time.Now(), ClaudeSessionID: "abcd-1234"},
+		"claude-2": {Agent: "claude", Cwd: "/work/p", Created: time.Now()}, // no conversation
+	})
+	l := &regLauncher{known: map[string]string{}}
+	m := NewManager(l, newFakeBackend(), 1<<16, time.Minute)
+	if err := m.SetSidecarPath(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Reconcile(); err != nil {
+		t.Fatal(err)
+	}
+	if stoppedInfo(t, m, "claude-1").Resumable {
+		t.Fatal("resumable before its Bin is resolved")
+	}
+	l.known["claude"] = "claude"
+	m.ResolveBins()
+	if !stoppedInfo(t, m, "claude-1").Resumable {
+		t.Fatal("a stopped claude with a conversation id must be resumable")
+	}
+	if stoppedInfo(t, m, "claude-2").Resumable {
+		t.Fatal("resumable without a conversation id")
+	}
+}
+
+// TestStoppedSessionKeepsIDOutOfNewSpawns: a stopped id is never handed to a new
+// spawn, so its record and a fresh session cannot share a key.
+func TestStoppedSessionKeepsIDOutOfNewSpawns(t *testing.T) {
+	path := writeSidecar(t, t.TempDir(), map[string]sessionMeta{
+		"bash-1": {Agent: "bash", Created: time.Now()},
+	})
+	m := newReconcileManager(t, newFakeBackend(), path)
+	if err := m.Reconcile(); err != nil {
+		t.Fatal(err)
+	}
+	m.mu.Lock()
+	id := m.nextIDLocked("bash")
+	m.mu.Unlock()
+	if id == "bash-1" {
+		t.Fatal("a stopped id was reissued")
+	}
+}

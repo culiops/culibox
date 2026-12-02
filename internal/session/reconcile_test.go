@@ -163,35 +163,112 @@ func TestReconcileRestoresReplyable(t *testing.T) {
 	}
 }
 
-// TestReconcileDropsDeadSidecarEntry: a sidecar entry with no live socket (agent
-// died during downtime) is dropped and not listed.
-func TestReconcileDropsDeadSidecarEntry(t *testing.T) {
+// TestReconcileKeepsDeadEntryAsStopped: a sidecar entry with no live socket (the
+// agent died while CuliBox was down, e.g. a reboot) comes back as a stopped,
+// exited row; its record stays, stamped with stopped_at, and it is not
+// re-attached.
+func TestReconcileKeepsDeadEntryAsStopped(t *testing.T) {
 	fb := newFakeBackend() // no live sessions
 	path := writeSidecar(t, t.TempDir(), map[string]sessionMeta{
-		"bash-1": {Agent: "bash", Created: time.Now()},
+		"claude-1": {Agent: "claude", Cwd: "/work/p", Created: time.Now().Add(-time.Hour)},
 	})
 	m := newReconcileManager(t, fb, path)
-
+	before := time.Now()
 	if err := m.Reconcile(); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := m.Get("bash-1"); ok {
-		t.Fatal("dead session should not be re-attached")
+	in := stoppedInfo(t, m, "claude-1")
+	if !in.Exited || in.Status != "exited" || !in.Stopped {
+		t.Fatalf("info = exited:%v status:%q stopped:%v, want exited/exited/stopped", in.Exited, in.Status, in.Stopped)
 	}
-	// sidecar entry pruned
+	if in.StoppedAt == nil || in.StoppedAt.Before(before.Add(-time.Second)) {
+		t.Fatalf("StoppedAt = %v, want the daemon start time", in.StoppedAt)
+	}
+	if in.Activity != "done" {
+		t.Fatalf("activity = %q, want done: a restored session never reads crashed", in.Activity)
+	}
+	if len(fb.attachedIDs()) != 0 {
+		t.Fatalf("attached %v: a dead record must not be re-attached", fb.attachedIDs())
+	}
 	sc, err := openSidecar(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := sc.all()["bash-1"]; ok {
-		t.Fatal("dead sidecar entry not pruned")
+	md, ok := sc.all()["claude-1"]
+	if !ok {
+		t.Fatal("the stopped record must stay in the sidecar")
+	}
+	if md.StoppedAt == nil || !md.StoppedAt.Equal(*in.StoppedAt) {
+		t.Fatalf("record StoppedAt = %v, want %v", md.StoppedAt, in.StoppedAt)
+	}
+}
+
+// TestReconcileRestoresEndedEntryAsEnded: a record with ended_at comes back as an
+// ended row, not a stopped one.
+func TestReconcileRestoresEndedEntryAsEnded(t *testing.T) {
+	fb := newFakeBackend()
+	ended := time.Now().Add(-2 * time.Hour).Truncate(time.Second)
+	path := writeSidecar(t, t.TempDir(), map[string]sessionMeta{
+		"bash-1": {Agent: "bash", Created: ended.Add(-time.Hour), EndedAt: &ended},
+	})
+	m := newReconcileManager(t, fb, path)
+	if err := m.Reconcile(); err != nil {
+		t.Fatal(err)
+	}
+	in := stoppedInfo(t, m, "bash-1")
+	if !in.Exited || in.Stopped || in.StoppedAt != nil {
+		t.Fatalf("info = exited:%v stopped:%v stoppedAt:%v, want an ended row", in.Exited, in.Stopped, in.StoppedAt)
+	}
+	sc, _ := openSidecar(path)
+	if md := sc.all()["bash-1"]; md.StoppedAt != nil || md.EndedAt == nil {
+		t.Fatalf("record = %+v: an ended record must not gain stopped_at", md)
+	}
+}
+
+// TestReconcileOldRecordBecomesStopped: a record written before ended_at and
+// stopped_at existed (raw JSON, neither key) is stopped.
+func TestReconcileOldRecordBecomesStopped(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "sessions.json")
+	raw := `{"claude-3":{"agent":"claude","cwd":"/work/old","created":"2026-11-01T10:00:00Z"}}`
+	if err := os.WriteFile(path, []byte(raw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m := newReconcileManager(t, newFakeBackend(), path)
+	if err := m.Reconcile(); err != nil {
+		t.Fatal(err)
+	}
+	if in := stoppedInfo(t, m, "claude-3"); !in.Stopped || in.StoppedAt == nil {
+		t.Fatalf("info = %+v, want stopped with a time", in)
+	}
+}
+
+// TestReconcileTwiceKeepsStoppedAt: stopped_at is the first time the record was
+// found stopped; a later start does not move it.
+func TestReconcileTwiceKeepsStoppedAt(t *testing.T) {
+	path := writeSidecar(t, t.TempDir(), map[string]sessionMeta{
+		"claude-1": {Agent: "claude", Created: time.Now()},
+	})
+	m1 := newReconcileManager(t, newFakeBackend(), path)
+	if err := m1.Reconcile(); err != nil {
+		t.Fatal(err)
+	}
+	first := stoppedInfo(t, m1, "claude-1").StoppedAt
+	time.Sleep(20 * time.Millisecond)
+	m2 := newReconcileManager(t, newFakeBackend(), path)
+	if err := m2.Reconcile(); err != nil {
+		t.Fatal(err)
+	}
+	second := stoppedInfo(t, m2, "claude-1").StoppedAt
+	if first == nil || second == nil || !first.Equal(*second) {
+		t.Fatalf("StoppedAt moved: %v then %v", first, second)
 	}
 }
 
 // TestReconcileCleansLingeringDead guards S1: abduco keeps a socket after the
 // agent exits, so a session that died during downtime is still listed. Reconcile
-// must NOT resurrect it — it detects the dead inner, tears the socket down, and
-// drops the sidecar entry.
+// must NOT resurrect it as live — it detects the dead inner and tears the socket
+// down; the record comes back as a stopped row, with no attach PTY.
 func TestReconcileCleansLingeringDead(t *testing.T) {
 	fb := newFakeBackend()
 	fb.seedLingering("bash-1") // listed, but InnerAlive == false
@@ -203,18 +280,21 @@ func TestReconcileCleansLingeringDead(t *testing.T) {
 	if err := m.Reconcile(); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := m.Get("bash-1"); ok {
-		t.Fatal("lingering-dead session must not be re-attached")
-	}
 	if !fb.wasKilled("bash-1") {
 		t.Fatal("lingering-dead socket not torn down (backend.Kill not called)")
+	}
+	if in := stoppedInfo(t, m, "bash-1"); !in.Exited || !in.Stopped {
+		t.Fatalf("lingering-dead session = %+v, want a stopped exited row", in)
+	}
+	if len(fb.attachedIDs()) != 0 {
+		t.Fatal("lingering-dead session must not be re-attached")
 	}
 	sc, err := openSidecar(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := sc.all()["bash-1"]; ok {
-		t.Fatal("sidecar entry for dead session not dropped")
+	if _, ok := sc.all()["bash-1"]; !ok {
+		t.Fatal("the stopped session's record was dropped")
 	}
 }
 
