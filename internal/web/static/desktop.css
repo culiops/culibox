@@ -848,6 +848,10 @@
   #disk-banner-slot .banner.hl-crit { background: var(--red-tint); box-shadow: inset 0 0 0 1px rgba(240,106,106,.45); }
   #disk-banner-slot .banner.hl-crit .banner-title { color: var(--red); }
   #disk-banner-slot .banner p { color: var(--fg); }
+  /* The stopped-sessions banner (stoppedbanner.js) sits under the disk banner: the same amber .banner.is-needs. */
+  #stopped-banner-slot { flex: none; }
+  #stopped-banner-slot[hidden] { display: none; }
+  #stopped-banner-slot .banner p { color: var(--fg); }
   /* The store banner's one form (DD§A9 M8.7): the field, its error under it, then Unlock; stacked in the 290 px column. */
   #store-banner-slot .storeslot { display: block; }
   #store-banner-slot .storeform { flex-direction: column; align-items: stretch; gap: var(--sp-2); }

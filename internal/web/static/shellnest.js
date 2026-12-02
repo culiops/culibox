@@ -108,6 +108,12 @@ function shellMidTrunc(s, max) {
 // The longest session name the alt button spells out; a longer one is middle-truncated (see killDialogDeskOpts).
 const KILL_ALT_NAME_MAX = 24;
 
+// notHomeNote: the End dialogs' last note for a clone with work not home (`line` is the not-home line, never ""). One
+// text for End session (killDialogDeskOpts) and the stopped banner's End all (stoppedbanner.js).
+function notHomeNote(line) {
+  return "Not home yet: " + line + ". It stays in the private copy until it comes home.";
+}
+
 // killDialogDeskOpts: the desktop End session dialog (frame M5.2): what ends, what
 // is left alone, and the second way out named for what it keeps. shellNames are
 // the live shells' labels ("shell 1"); cwd is the workspace as the page shows it
@@ -136,7 +142,7 @@ function killDialogDeskOpts(name, id, shellNames, cwd, more) {
     danger: true,
     cls: "end",
   };
-  const homeNote = notHome ? ["Not home yet: " + notHome + ". It stays in the private copy until it comes home."] : null;
+  const homeNote = notHome ? [notHomeNote(notHome)] : null;
   if (!(n > 0)) {
     if (homeNote) notes.push(homeNote);
     return opts;
@@ -176,5 +182,5 @@ function shellEndList(labels) {
 }
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { shellEndList, shellChildren, isNestedShell, shellLabel, liveShellsOf, killDialogOpts, killDialogDeskOpts, endNeedsAsk, killIdsFor, shellMidTrunc };
+  module.exports = { shellEndList, shellChildren, isNestedShell, shellLabel, liveShellsOf, killDialogOpts, notHomeNote, killDialogDeskOpts, endNeedsAsk, killIdsFor, shellMidTrunc };
 }

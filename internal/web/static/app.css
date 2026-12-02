@@ -2681,6 +2681,18 @@
       /* .mtr is already a flex row (primitives.css); push the reset-time to
          the row's right edge to match M1. */
       #limits-mobile .mtr .rs { margin-left: auto; }
+      /* The stopped-sessions banner (stoppedbanner.js) heads the Sessions screen: the phone has no .banner look (that is
+         desktop.css), so this is the store card's amber (--warn) with tap-sized buttons side by side. */
+      #stopped-banner-slot { flex: none; }
+      #stopped-banner-slot[hidden] { display: none; }
+      #stopped-banner-slot .banner {
+        display: flex; flex-direction: column; gap: 6px; margin: 8px; padding: 10px 12px; box-sizing: border-box;
+        border: 1px solid var(--warn); background: var(--warn-bg); min-width: 0;
+      }
+      #stopped-banner-slot .banner-title { color: var(--warn-fg); font-weight: 700; overflow-wrap: anywhere; }
+      #stopped-banner-slot .banner p { margin: 0; font-size: 12.5px; overflow-wrap: anywhere; }
+      #stopped-banner-slot .banner-acts { display: flex; flex-wrap: wrap; gap: 8px; }
+      #stopped-banner-slot .banner-acts .btn { flex: 1 1 0; min-height: var(--tap); }
       /* The heading used to be display:none here, on the grounds that the badge
          and dot carry identity. They do not carry the product NAME, so it is back
         : paid for by the palette button's shortcut label, which means nothing on

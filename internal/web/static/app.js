@@ -4017,6 +4017,8 @@ document.addEventListener("visibilitychange", () => {
 });
 // The low-disk banner (#256) under the system banner: its own 60 s poll of /api/health/disk (diskbanner.js).
 if (typeof diskBannerStart === "function") diskBannerStart();
+// The stopped-sessions banner (reboot session restore): Reopen all / End all, repainted from each sessions poll (stoppedbanner.js).
+if (typeof stoppedBannerStart === "function") stoppedBannerStart();
 // Each session row's CPU and memory line (#130): its own 30 s poll of /api/resources (resline.js).
 if (typeof resStart === "function") resStart();
 
@@ -4448,6 +4450,7 @@ async function refreshSessionsRun() {
   notifyTransitions();
   if (sessionsLoaded && Array.isArray(lastSessions)) chimeTransitions();
   attnChipSync();
+  if (typeof stoppedBannerSync === "function") stoppedBannerSync();
   // Push each session's activity onto its open terminal tab (a different axis
   // from the tab's connection status). setActivity is a no-op when unchanged, so
   // this only re-renders a bar whose dot actually moved.
@@ -8462,6 +8465,8 @@ async function killSession(id, batch) {
     failure = e;
     const f = toastFailText("end " + name, e);
     result = { msg: "End failed: " + e.message, opts: { error: true, human: f.text, detail: f.detail } };
+    // End all on the stopped banner (stoppedbanner.js) asks to skip an id that is already gone: a 404 is then done, not a failure.
+    if (batch && batch.skipGone && e && e.status === 404) { failure = null; result = { msg: "", opts: { gone: true } }; }
   } finally {
     done(result);
   }
