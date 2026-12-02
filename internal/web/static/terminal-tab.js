@@ -22,6 +22,25 @@ function isBrokenMouseReport(data) {
   return typeof data === "string" && data.startsWith("\x1b[<") && data.includes("NaN");
 }
 
+// isTerminalReply reports whether data is xterm answering a query, not a key:
+// a cursor position (CPR, DECXCPR), device attributes (DA1/2/3), a status
+// report (DSR), a mode report (DECRPM), an OSC reply (colours) or a DCS reply
+// (XTVERSION, DECRQSS). xterm sends each answer as one onData string, so the
+// match is anchored at both ends: a paste that merely contains one is a paste.
+// Shift+F3 with some encodings is `ESC[1;2R`, the same shape as a CPR; that
+// collision is why this is only consulted during a replay (see onInput).
+const TERMINAL_REPLY = [
+  /^\x1b\[\??\d+(;\d+)*R$/,
+  /^\x1b\[[?>=][\d;]*c$/,
+  /^\x1b\[\d+n$/,
+  /^\x1b\[\??\d+;\d+\$y$/,
+  /^\x1b\][\s\S]*(\x07|\x1b\\)$/,
+  /^\x1bP[\s\S]+\x1b\\$/,
+];
+function isTerminalReply(data) {
+  return typeof data === "string" && TERMINAL_REPLY.some((re) => re.test(data));
+}
+
 // hasSize reports whether an element has a real box to fit into. A zero-size
 // element is hidden (an inactive tab) or not yet attached to the document; fitting
 // it measures nothing and would send a bogus resize, so callers skip it.
@@ -470,27 +489,7 @@ class TerminalTab {
       this.resizeObserver = new ResizeObserver(() => this._scheduleFit());
       this.resizeObserver.observe(termEl);
     }
-    this.term.onData((d) => {
-      if (isBrokenMouseReport(d)) {
-        // Once per tab: enough to diagnose later, not enough to spam.
-        if (!this.warnedBadMouse) { this.warnedBadMouse = true; console.warn("dropped a mouse report with NaN coordinates:", JSON.stringify(d)); }
-        return;
-      }
-      // Latched ctrl (mobile key bar): the ctrl key armed the NEXT keystroke.
-      // A single typed char becomes its control byte; an unmappable one (digit,
-      // multibyte, a paste of >1 char) is sent as typed. Either way ctrl disarms
-      // and the key bar repaints. This runs only when armed, so desktop typing
-      // and normal mobile typing are on the untouched fast path below.
-      if (this.ctrlArmed) {
-        this.ctrlArmed = false;
-        if (typeof renderMobileKeybar === "function") renderMobileKeybar();
-        if (d.length === 1) {
-          const b = ctrlByte(d);
-          if (b) { if (this.ws && this.ws.readyState === WebSocket.OPEN) this.ws.send(enc.encode(b)); return; }
-        }
-      }
-      if (this.ws && this.ws.readyState === WebSocket.OPEN) this.ws.send(enc.encode(d));
-    });
+    this.term.onData((d) => this.onInput(d));
     termEl.addEventListener("mouseup", () => {
       const sel = this.term.getSelection();
       if (sel) copyText(sel, () => this.term.focus());
@@ -704,6 +703,42 @@ class TerminalTab {
   // been parsed yet. While it has not, no gesture counts, so an OSC 52 still
   // sitting in it can never be answered by a click the user made during it.
   replaying() { return !!this.replay && this.replay.hold > 0; }
+
+  // onInput sends what xterm produced (keys, pastes, mouse and focus reports,
+  // replies to queries) to the PTY.
+  //
+  // While the replay is parsed, a reply is dropped: the replay is old output,
+  // and any query in it was asked by a program long ago (often one that has
+  // exited). xterm answers it all the same, and sent on, the answer reaches the
+  // shell as typed text: `2RR0;276;0c11;rgb:0d0d/0f0f/1212…2$y`, one more set
+  // on every refresh or reconnect (founder report 2026-12-02, reproduced with
+  // the vendored xterm). A query that arrives live, after the replay, is a
+  // program waiting now and gets its answer. Keys are never dropped here.
+  onInput(d) {
+    if (this.replaying() && isTerminalReply(d)) {
+      if (!this.warnedReplayReply) { this.warnedReplayReply = true; console.warn("dropped a terminal reply to a query in the replayed output:", JSON.stringify(d)); }
+      return;
+    }
+    if (isBrokenMouseReport(d)) {
+      // Once per tab: enough to diagnose later, not enough to spam.
+      if (!this.warnedBadMouse) { this.warnedBadMouse = true; console.warn("dropped a mouse report with NaN coordinates:", JSON.stringify(d)); }
+      return;
+    }
+    // Latched ctrl (mobile key bar): the ctrl key armed the NEXT keystroke.
+    // A single typed char becomes its control byte; an unmappable one (digit,
+    // multibyte, a paste of >1 char) is sent as typed. Either way ctrl disarms
+    // and the key bar repaints. This runs only when armed, so desktop typing
+    // and normal mobile typing are on the untouched fast path below.
+    if (this.ctrlArmed) {
+      this.ctrlArmed = false;
+      if (typeof renderMobileKeybar === "function") renderMobileKeybar();
+      if (d.length === 1) {
+        const b = ctrlByte(d);
+        if (b) { if (this.ws && this.ws.readyState === WebSocket.OPEN) this.ws.send(enc.encode(b)); return; }
+      }
+    }
+    if (this.ws && this.ws.readyState === WebSocket.OPEN) this.ws.send(enc.encode(d));
+  }
 
   // holdForReplay says whether a frame is old output that gestures must wait
   // for, and takes the hold when it is. The first frame already has its hold
@@ -1405,5 +1440,5 @@ function termKeyAction(e, mac, hasSelection) {
 }
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { TerminalTab, openTerminalUrl, termTheme, currentTermTheme, applyTermThemeAll, resizeToSend, makeWebglPool, webglCapFor, webglPool, loadWebgl, dropWebgl, termKeyAction, osc52Decision, osc52Gesture, osc52PressArms, osc52Lines, osc52HintText, isBrokenMouseReport, resolveTermPath, classifyTermPath, hasSize, cellHeightOf, measureCellHeight, touchScrollStep, installTouchScroll, appOwnsMouse, emitWheel, installSwipe };
+  module.exports = { TerminalTab, openTerminalUrl, termTheme, currentTermTheme, applyTermThemeAll, resizeToSend, makeWebglPool, webglCapFor, webglPool, loadWebgl, dropWebgl, termKeyAction, osc52Decision, osc52Gesture, osc52PressArms, osc52Lines, osc52HintText, isBrokenMouseReport, isTerminalReply, resolveTermPath, classifyTermPath, hasSize, cellHeightOf, measureCellHeight, touchScrollStep, installTouchScroll, appOwnsMouse, emitWheel, installSwipe };
 }
