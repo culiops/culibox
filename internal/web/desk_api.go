@@ -281,10 +281,11 @@ func (s *Server) refuseWhileBoxesRun(w http.ResponseWriter, ctx context.Context)
 const deskBusyMsg = "End the Desk sessions first: Repair replaces Desk's marker, and a running Desk box would then hold it writable."
 
 // refuseWhileDeskSessionsRun answers 409 desk_busy and returns true when a
-// live boxed session works in Desk's folder or below it. Repair removes the
-// marker and writes a new file, so the box's read-only bind on the old one
-// would detach and leave the marker writable in the box (#400). Ended and host
-// sessions do not hold a bind.
+// live boxed session works in Desk's folder or below it, or in a folder that
+// contains Desk (that box mounts the marker read-only too, see desk.Holds).
+// Repair removes the marker and writes a new file, so the box's read-only bind
+// on the old one would detach and leave the marker writable in the box (#400).
+// Ended and host sessions hold no bind.
 func (s *Server) refuseWhileDeskSessionsRun(w http.ResponseWriter, deskPath string) bool {
 	if s.API == nil || s.API.Sessions == nil || deskPath == "" {
 		return false
@@ -298,7 +299,7 @@ func (s *Server) refuseWhileDeskSessionsRun(w http.ResponseWriter, deskPath stri
 			continue
 		}
 		for _, cwd := range []string{in.Cwd, in.CwdResolved} {
-			if cwd != "" && underAny(roots, cwd) {
+			if cwd != "" && (underAny(roots, cwd) || desk.Holds(deskPath, cwd, desk.FoldCase)) {
 				writeErrCode(w, http.StatusConflict, deskBusyMsg, "desk_busy")
 				return true
 			}

@@ -459,10 +459,45 @@ func TestDeskRepairRefusesWhileABoxedDeskSessionRuns(t *testing.T) {
 	}
 }
 
+func TestDeskRepairRefusesWhileABoxedSessionHoldsDesk(t *testing.T) {
+	// A boxed in-place session in a folder that contains Desk gets Desk's marker
+	// bind too: by its cwd, or by its resolved cwd alone.
+	for name, mk := range map[string]func(*deskFix) session.Info{
+		"cwd": func(f *deskFix) session.Info { return session.Info{ID: "a", Runtime: "box", Cwd: f.home} },
+		"cwd resolved": func(f *deskFix) session.Info {
+			return session.Info{ID: "a", Runtime: "box", Cwd: "/nowhere/link", CwdResolved: f.home}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := deskWithoutMarker(t, nil)
+			f.srv.API = &API{Sessions: &mockSvc{list: []session.Info{mk(f)}}}
+			w := f.post(f.srv.handleDeskRepair, "POST", "/api/desk/repair", "")
+			m := decodeMap(t, w)
+			if w.Code != 409 || m["code"] != "desk_busy" ||
+				m["error"] != "End the Desk sessions first: Repair replaces Desk's marker, and a running Desk box would then hold it writable." {
+				t.Fatalf("%d %v", w.Code, m)
+			}
+			if _, err := os.Lstat(filepath.Join(f.path(), desk.MarkerName)); err == nil {
+				t.Fatal("Repair ran: the marker was written")
+			}
+			if a := f.rec.actions(); len(a) != 0 {
+				t.Fatalf("a refused repair audited: %v", a)
+			}
+		})
+	}
+}
+
 func TestDeskRepairRunsWithOnlyEndedOrHostDeskSessions(t *testing.T) {
 	f := deskWithoutMarker(t, nil)
+	sibling := filepath.Join(f.home, "sibling")
+	if err := os.Mkdir(sibling, 0o755); err != nil {
+		t.Fatal(err)
+	}
 	f.srv.API = &API{Sessions: &mockSvc{list: []session.Info{
+		{ID: "s", Runtime: "box", Cwd: sibling, CwdResolved: sibling}, // live and boxed, but not Desk and not above it
 		{ID: "h", Runtime: "host", Cwd: f.path()},
+		{ID: "ha", Runtime: "host", Cwd: f.home},
+		{ID: "ea", Runtime: "box", Cwd: f.home, Exited: true},
 		{ID: "e", Runtime: "box", Cwd: f.path(), Exited: true},
 		{ID: "o", Runtime: "box", Cwd: filepath.Join(f.home, "culibox-other")}, // a sibling, not under Desk
 		{ID: "p", Runtime: "box", Cwd: f.path() + "x"},
