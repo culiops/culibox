@@ -8,6 +8,10 @@ type ring struct {
 	buf   []byte
 	start int64 // absolute offset of buf[0]
 	cap   int
+	// seen is the absolute offset one past the last byte handed to a viewer.
+	// Bytes before it were on someone's screen, so any terminal query in them
+	// was answered then; a replay up to it is old output (see deliver).
+	seen int64
 }
 
 func newRing(capacity int) *ring {
@@ -43,4 +47,38 @@ func (r *ring) bytesFrom(cursor int64) []byte {
 		return nil
 	}
 	return append([]byte(nil), r.buf[off:]...)
+}
+
+// seenEnd is where the old output ends: the seen mark, kept inside the window.
+func (r *ring) seenEnd() int64 {
+	if r.seen < r.start {
+		return r.start
+	}
+	if e := r.end(); r.seen > e {
+		return e
+	}
+	return r.seen
+}
+
+// markSeen records that a viewer was handed every byte before off. It never
+// moves back.
+func (r *ring) markSeen(off int64) {
+	if off > r.seen {
+		r.seen = off
+	}
+}
+
+// bytesRange returns a copy of the retained bytes in [from, to), clamped to the
+// window. It is never nil, so an empty range is still a frame to send.
+func (r *ring) bytesRange(from, to int64) []byte {
+	if from < r.start {
+		from = r.start
+	}
+	if e := r.end(); to > e {
+		to = e
+	}
+	if to <= from {
+		return []byte{}
+	}
+	return append([]byte(nil), r.buf[from-r.start:to-r.start]...)
 }

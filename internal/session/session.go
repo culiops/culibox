@@ -1393,8 +1393,44 @@ func (s *Session) deliver(sub *subscription, cursor int64) {
 		s.mu.Unlock()
 		close(sub.out)
 	}()
+
+	// The ring goes out as exactly two frames, both always sent (even empty),
+	// before any live output: the output some viewer was already sent, then the
+	// output nobody was sent yet (a new session's startup, or what arrived while
+	// nobody watched). The browser takes both as the replay (no copy gesture
+	// counts until they are parsed, #107), and drops xterm's answers to terminal
+	// queries (cursor position, device attributes, colours) in the first only: a
+	// viewer answered those when they were live, and answered again they reach
+	// the PTY as typed text, one more set per refresh (2026-12-02). A program
+	// still waiting on a query in the second gets its answer.
+	s.mu.Lock()
+	if sub.stopped {
+		s.mu.Unlock()
+		return
+	}
+	if cursor < s.rb.start {
+		cursor = s.rb.start
+	}
+	seen := s.rb.seenEnd()
+	if seen < cursor {
+		seen = cursor
+	}
+	old := s.rb.bytesRange(cursor, seen)
+	cursor = s.rb.end()
+	unseen := s.rb.bytesRange(seen, cursor)
+	s.mu.Unlock()
+	for _, frame := range [][]byte{old, unseen} {
+		select {
+		case sub.out <- frame:
+		case <-sub.stop:
+			return
+		}
+	}
+
+	sent := cursor // everything before it is in sub.out; marked seen under the next lock
 	for {
 		s.mu.Lock()
+		s.rb.markSeen(sent)
 		for cursor >= s.rb.end() && !s.pumpFinished && !sub.stopped {
 			s.cond.Wait()
 		}
@@ -1420,6 +1456,7 @@ func (s *Session) deliver(sub *subscription, cursor int64) {
 		if len(chunk) > 0 {
 			select {
 			case sub.out <- chunk:
+				sent = cursor
 			case <-sub.stop:
 				return
 			}

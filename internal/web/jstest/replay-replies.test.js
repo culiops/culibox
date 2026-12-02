@@ -24,7 +24,7 @@ const REPLIES = [
   "\x1b[0n",                           // DSR
   "\x1b[?12;5R",                       // DECXCPR
   "\x1b]11;rgb:0000/0000/0000\x07",    // OSC 11, BEL (the phone theme is black)
-  "\x1bP>|xterm.js(5.5.0)\x1b\\",      // DCS (XTVERSION)
+  "\x1bP1$r0m\x1b\\",                  // DCS (DECRQSS)
 ];
 
 // What a person types or does: keys, arrows, F1, Alt+Shift+P, focus and mouse
@@ -57,8 +57,11 @@ function inputRig(replay) {
   return { tab, sent, cleanup: () => { delete global.WebSocket; delete global.enc; delete global.ctrlByte; } };
 }
 
-test("while the replay is parsed, a reply is dropped and a key still goes through", () => {
-  const r = inputRig({ hold: 1 });
+// The server sends the ring as two frames before any live output: what a viewer
+// was already sent, then what nobody was sent yet (Session.deliver). connect()
+// holds copy gestures for both (#107) and replies for the first only.
+test("while the frame of already-seen output is parsed, a reply is dropped and a key still goes through", () => {
+  const r = inputRig({ hold: 2, old: 1, ring: 1 });
   const warn = console.warn; console.warn = () => {};
   try {
     for (const reply of REPLIES) r.tab.onInput(reply);
@@ -67,10 +70,19 @@ test("while the replay is parsed, a reply is dropped and a key still goes throug
   } finally { console.warn = warn; r.cleanup(); }
 });
 
-// A query that arrives live, after the replay, is a program waiting now: it
-// must get its answer.
+// Output nobody was sent yet: a new session's startup, or what arrived while no
+// one watched. Its program may still be waiting for the answer.
+test("while the frame of never-seen output is parsed, a reply is sent", () => {
+  const r = inputRig({ hold: 1, old: 0, ring: 0 });
+  try {
+    r.tab.onInput("\x1b[>0;276;0c");
+    assert.deepStrictEqual(r.sent, ["\x1b[>0;276;0c"]);
+  } finally { r.cleanup(); }
+});
+
+// A query that arrives live, after the replay, is a program waiting now.
 test("after the replay, a reply to a live query is sent", () => {
-  const r = inputRig({ hold: 0 });
+  const r = inputRig({ hold: 0, old: 0, ring: 0 });
   try {
     r.tab.onInput("\x1b[>0;276;0c");
     assert.deepStrictEqual(r.sent, ["\x1b[>0;276;0c"]);
@@ -85,14 +97,25 @@ test("with no replay at all, a reply is sent", () => {
   } finally { r.cleanup(); }
 });
 
-// A ring resync mid-session (ESC c + the whole ring) holds again, so its old
-// queries are not answered either.
+test("the first frame is old output, the second the never-seen ring, the rest live", () => {
+  const r = inputRig(undefined);
+  try {
+    const rp = { hold: 2, old: 1, ring: 2 };
+    assert.strictEqual(r.tab.holdForReplay(rp, "seen"), "old");
+    assert.strictEqual(r.tab.holdForReplay(rp, "unseen"), "ring");
+    assert.strictEqual(r.tab.holdForReplay(rp, "live"), null);
+    assert.deepStrictEqual(rp, { hold: 2, old: 1, ring: 0 }, "the holds were taken in connect()");
+  } finally { r.cleanup(); }
+});
+
+// A ring resync mid-session (ESC c + the whole ring) is old output again: its
+// queries were answered when they were live.
 test("a resync frame holds replies again until it is parsed", () => {
-  const r = inputRig({ hold: 0, first: false });
+  const r = inputRig({ hold: 0, old: 0, ring: 0 });
   const warn = console.warn; console.warn = () => {};
   try {
-    r.tab.term = { write() {} };
-    assert.strictEqual(r.tab.holdForReplay(r.tab.replay, "\x1bcold ring"), true);
+    assert.strictEqual(r.tab.holdForReplay(r.tab.replay, "\x1bcold ring"), "old");
+    assert.deepStrictEqual(r.tab.replay, { hold: 1, old: 1, ring: 0 });
     r.tab.onInput("\x1b]11;rgb:0d0d/0f0f/1212\x1b\\");
     assert.deepStrictEqual(r.sent, []);
   } finally { console.warn = warn; r.cleanup(); }
