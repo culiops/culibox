@@ -1477,48 +1477,6 @@
      2px high). */
   #drawer .ft-node > .ft-icon { display: flex; justify-content: center; }
   #drawer .ft-icon > .ui-icon, #drawer .ft-more > .ui-icon { display: block; }
-  /* A folder's name is the text colour, not app.css's accent, so that the tint below can mean "something changed in here". */
-  #drawer .ft-node.dir { color: var(--fg); }
-  /* T2 (P5, mockup 1): a quiet hierarchy. File names a step under the text colour, folder names bright and medium weight, icons
-     grey (not accent); a file family colours its icon only (filetree.js fileFamily sets data-fam), in hues that are never
-     amber, green or red. Every rule here comes before the git tints below and is no stronger, so a change keeps its tint. */
-  #drawer .ft-node > .ft-name { color: var(--tree-file); }
-  #drawer .ft-node.dir > .ft-name { color: var(--tree-dir); font-weight: var(--w-medium); }
-  #drawer .ft-icon { color: var(--tree-icon); }
-  #drawer .ft-node[data-fam="tf"] > .ft-icon { color: var(--fam-tf); }
-  #drawer .ft-node[data-fam="yaml"] > .ft-icon { color: var(--fam-yaml); }
-  #drawer .ft-node[data-fam="md"] > .ft-icon { color: var(--fam-md); }
-  #drawer .ft-node[data-fam="script"] > .ft-icon { color: var(--fam-script); }
-  #drawer .ft-node[data-fam="build"] > .ft-icon { color: var(--fam-build); }
-  /* A gitignored row (git status's ignored list, gitstatus.js gitIgnoreRow) is dimmed, 4.7:1 on --panel so it still reads (the
-     mockup's 45 % measured 2.9:1), and its icon loses its family colour. A selected one reads at full colour: the dim on the
-     selection tint is under 4.5:1. As strong as the rules above and after them, so it wins over them; before the tints. */
-  #drawer .ft-ign:not(.ft-sel) > .ft-name { color: var(--tree-ign); }
-  #drawer .ft-ign:not(.ft-sel) > .ft-icon { color: var(--tree-icon); }
-  /* The git letter keeps app.css's colours (M accent, A and U ok, D and C red) and takes the kit's mono step. */
-  #drawer .ft-git { min-width: 12px; padding: 0; font: var(--w-semibold) var(--t-xs)/1 var(--font-mono); }
-  /* Changed names: the colour of the letter, a half step toward the text colour (mockup B1's #a9c9ff and #8fe0b4; conflicts and
-     deletions are red, as their letters are). A folder with changes below it is accent whatever the letter under it is (it
-     comes after the file rules and is the same strength), except one whose strongest change is a conflict or a
-     deletion, which is red (its selector is stronger, so the order does not matter). */
-  #drawer .ft-node:has(> .ft-git-m) .ft-name { color: color-mix(in srgb, var(--accent) 50%, var(--fg)); }
-  #drawer .ft-node:has(> .ft-git-u, > .ft-git-a) .ft-name { color: color-mix(in srgb, var(--ok) 50%, var(--fg)); }
-  #drawer .ft-node:has(> .ft-git-c) .ft-name { color: color-mix(in srgb, var(--red) 50%, var(--fg)); }
-  #drawer .ft-node:has(> .ft-git-dot) .ft-name { color: color-mix(in srgb, var(--accent) 50%, var(--fg)); }
-  #drawer .ft-node:has(> .ft-git-dot:is(.ft-git-c, .ft-git-d)) .ft-name { color: color-mix(in srgb, var(--red) 50%, var(--fg)); }
-  /* The folder's dot and the session's span are not drawn (the tint and the bar say it), but they stay for assistive technology:
-     visually hidden, not display:none, so the role="img" and the label ("N changes inside", "Edited by this session's agent")
-     are still read. The same words are in the name's hover text (filetree.js ftNameTitle). */
-  #drawer .ft-git-dot, #drawer .ft-chg {
-    position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; border: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap;
-  }
-  /* A file (or a folder above one) this session's agent changed (Activity's files, filesdrawer.js): the session bar, the same
-     2px accent edge the Changes list wears. Git stays the primary signal, so the bar is only an edge and the name keeps the
-     git tint. filetree.js still builds the .ft-chg span (it is how it finds and repaints the mark), visually hidden above. */
-  #drawer .ft-node:has(> .ft-chg) { box-shadow: inset 2px 0 0 var(--accent); }
-  #drawer .ft-node.ft-sel:has(> .ft-chg) {
-    box-shadow: inset 2px 0 0 var(--accent), inset 0 0 0 1px color-mix(in srgb, var(--accent) 30%, var(--accent-tint));
-  }
   /* "The agent may change this file again": neutral with an accent edge, never
      amber or red (D23). Shown wherever a desktop viewer edits. */
   .edit-warn {

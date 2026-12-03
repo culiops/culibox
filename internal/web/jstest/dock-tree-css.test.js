@@ -11,7 +11,11 @@ const path = require("node:path");
 const STATIC = path.join(__dirname, "..", "static");
 const read = (f) => fs.readFileSync(path.join(STATIC, f), "utf8");
 const stripComments = (s) => s.replace(/\/\*[\s\S]*?\*\//g, "");
-const css = stripComments(read("desktop.css"));
+// The names, icons, family colours, ignored rows, git letter, change tints, hidden spans and session bar moved to kit.css (shared:
+// file tree look) as `#files-pane`, the same weight as `#drawer` (on desktop the pane sits in the dock). The row's layout stays in
+// desktop.css. `css` reads both, the kit block written back as `#drawer` so these pins keep reading the dock's selectors;
+// phone-files-css.test.js pins where each rule lives.
+const css = stripComments(read("desktop.css")) + "\n" + stripComments(read("kit.css").slice(read("kit.css").indexOf("/* === shared: file tree look"))).replace(/#files-pane /g, "#drawer ");
 const app = stripComments(read("app.css"));
 
 // rulesFor: the declaration text of every rule whose selector list holds exactly `sel`, in source order.

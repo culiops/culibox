@@ -2557,23 +2557,21 @@
          four actions — the .rootchip pill below carries the root instead. */
       html.mobile-screen-files #files-phd .cv,
       html.mobile-screen-files #files-phd .path { display: none; }
-      /* The four topbar actions (⌘ + ↻ ↑, in that M6 order) at the 44px tap
-         floor, flat like the mockup's icon buttons. #ft-palette is this
-         screen's own palette entry, revealed here only (it is display:none on
-         desktop). */
+      /* The three icon actions (⌘ + ↻) at the 44px tap floor, flat like the
+         mockup's icon buttons. #ft-palette is this screen's own palette entry,
+         revealed here only (it is display:none on desktop). #ft-upload is not
+         one of them: it is the labelled kit button, first in the bar (phone.css). */
       html.mobile-screen-files #files-phd #ft-palette { display: inline-flex; }
       html.mobile-screen-files #files-phd #ft-palette,
       html.mobile-screen-files #files-phd #ft-newdir,
-      html.mobile-screen-files #files-phd #ft-refresh,
-      html.mobile-screen-files #files-phd #ft-upload {
+      html.mobile-screen-files #files-phd #ft-refresh {
         min-width: var(--tap); min-height: var(--tap); margin: 0; padding: 0;
         display: inline-flex; align-items: center; justify-content: center;
         background: transparent; border: 0; color: var(--muted); font-size: 17px;
       }
       html.mobile-screen-files #files-phd #ft-palette:hover,
       html.mobile-screen-files #files-phd #ft-newdir:hover,
-      html.mobile-screen-files #files-phd #ft-refresh:hover,
-      html.mobile-screen-files #files-phd #ft-upload:hover {
+      html.mobile-screen-files #files-phd #ft-refresh:hover {
         border: 0; color: var(--fg);
       }
       /* The root selector reads as the mockup's "root … ▾" pill: a 44px
@@ -2587,8 +2585,7 @@
          .files-body's own 10px side padding. */
       html.mobile-screen-files .ft-row {
         display: flex; align-items: center; gap: 8px;
-        margin: 11px 3px 0; padding: 0 12px; min-height: var(--tap);
-        border: 1px solid var(--border); box-sizing: border-box;
+        margin: 11px 3px 0; padding: 0 12px;
       }
       html.mobile-screen-files .ft-row::before {
         content: "root"; flex: none; color: var(--muted); font-size: 13px;

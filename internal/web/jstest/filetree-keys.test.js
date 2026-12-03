@@ -1048,6 +1048,7 @@ test("the viewer's line menu (ftShowMenu with plain nodes) clears the kit's clas
 const stripComments = (s) => s.replace(/\/\*[\s\S]*?\*\//g, "");
 const norm = (s) => stripComments(s).replace(/\s+/g, " ");
 const desktop = norm(read("desktop.css"));
+const kit = norm(read("kit.css")); // the tree's colours moved here (shared: file tree look), as `#files-pane`
 const app = norm(read("app.css"));
 // The declarations of the rule whose selector list contains `sel`, as one string ("" if none).
 function ruleBody(css, sel) {
@@ -1295,7 +1296,7 @@ test("the tree's glyph CSS: the desktop shows the svg centred, the phone never s
   assert.ok(!/\.ft-nf/.test(app + desktop), "no .ft-nf: a row holds one glyph, not two");
   for (const sel of ["#drawer .ft-icon > .ui-icon", "#drawer .ft-more > .ui-icon"]) assert.match(ruleBody(desktop, sel), /display:\s*block/, sel);
   assert.match(ruleBody(desktop, "#drawer .ft-node > .ft-icon"), /display:\s*flex[^}]*justify-content:\s*center/, "centred in the 2ch cell");
-  assert.match(ruleBody(desktop, "#drawer .ft-icon"), /color:\s*var\(--tree-icon\)/, "the family colours set the cell's colour, the svg is currentColor");
+  assert.match(ruleBody(kit, "#files-pane .ft-icon"), /color:\s*var\(--tree-icon\)/, "the family colours set the cell's colour, the svg is currentColor");
   assert.ok(!/font-family/.test(ruleBody(desktop, "#drawer .ft-node > .ft-icon")));
 });
 

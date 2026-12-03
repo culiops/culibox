@@ -110,4 +110,36 @@
   #term-keybar .key.armed { color: var(--accent); border-color: var(--accent); background: var(--accent-tint); }
   #keybar-more { background: var(--bg); border-color: var(--line); border-radius: var(--r-ctl); }
   html.mobile-screen-terminal.mobile-file-tab #term-input { display: none; }
+
+  /* --- the Files screen (kit.css, "shared: file tree look"): its header, root field, tree rows and the stopped banner --- */
+  /* Upload is the kit's default button (kit.css `.btn`), first in the bar, with its words: it is the phone's only upload route.
+     The selector is as strong as the bar's icon-button rules in app.css and as `#files-phd.closed #ft-upload` (desktop.css and
+     app.css hide it with the collapse state the desktop recorded), so it shows however that toggle was last left. */
+  html.mobile-screen-files #files-phd #ft-upload {
+    display: inline-flex; align-items: center; justify-content: center; gap: 6px; flex: none;
+    min-height: var(--tap); margin: 0 4px 0 0; padding: 0 12px;
+    background: var(--raise); color: var(--fg); border: 1px solid transparent; border-radius: var(--r-ctl);
+    font-size: var(--t-md); font-weight: var(--w-medium); white-space: nowrap;
+  }
+  html.mobile-screen-files #files-phd #ft-upload:hover { background: var(--line); border-color: transparent; }
+  html.mobile-screen-files #files-phd #ft-upload .ui-icon { flex: none; display: block; }
+  /* The label sits on one line next to the icon (a flex item's line box would otherwise add the button's leading above it). */
+  .ft-up-lbl { line-height: 1; }
+  /* The root picker is a kit field (kit.css `.input`): a 1px --faint border on --bg, --r-ctl, accent on focus. app.css keeps its
+     layout and its "root" prefix and ▾. The input is the audited control, so it is the one that is 44px tall (the row's border
+     then makes the field 46). The kit's input focus ring (kit.css F70) would draw a second box inside the field: the row wears it. */
+  html.mobile-screen-files .ft-row {
+    min-height: var(--tap); box-sizing: border-box; border: 1px solid var(--faint); border-radius: var(--r-ctl); background: var(--bg);
+  }
+  html.mobile-screen-files .ft-row:focus-within { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+  html.mobile-screen-files #ft-root-input { align-self: stretch; min-height: var(--tap); }
+  html.mobile-screen-files #ft-root-input:focus-visible { border: 0; box-shadow: none; outline: none; }
+  /* The tree's rows (app.css: .11lh of padding, ~24px) at the tap floor. The row is positioned because kit.css hides the dot and
+     session spans visually (position: absolute): desktop.css's `#drawer .ft-node` positions them there, the phone's row does not. */
+  #files-pane .ft-node { position: relative; min-height: var(--tap); }
+  /* The row's ⋯ (app.css: 31x23, always visible on a phone) and the menu it opens (app.css `#ft-menu button`, 31px rows). */
+  #files-pane .ft-more { min-width: var(--tap); min-height: var(--tap); }
+  #ft-menu button { min-height: var(--tap); }
+  /* §6.2.4: the stopped-sessions banner is the Sessions screen's; above the tree it ate half the screen. */
+  html.mobile-screen-files #stopped-banner-slot { display: none; }
 }
