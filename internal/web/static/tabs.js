@@ -1253,7 +1253,9 @@ class Cell {
     // on the first sync after focus leaves. A new need or ask, or a change to the
     // reply gate (stripHoldKey), still replaces it at once.
     const repOn = globalThis.repliesEnabled === true;
-    const holdSig = model ? stripHoldKey(s, repOn) : "";
+    // The layout is part of the hold: a crossing of the phone edge rebuilds at once, in the new layout's flavour, even with
+    // the reply field focused (the held strip would be the other layout's build).
+    const holdSig = model ? lay + stripHoldKey(s, repOn) : "";
     const ae = document.activeElement;
     if (this._strip && model && holdSig === this._holdSig && ae && ae.matches && ae.matches(".fld") && this._strip.contains(ae)) return;
     // A send in flight keeps its strip too (F65): the Send button is saying

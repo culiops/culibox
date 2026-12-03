@@ -926,6 +926,38 @@ test("phone: a focused reply field holds a summary-only rebuild", () => {
   assert.strictEqual(p.built.length, 2, "lands once focus leaves");
 });
 
+test("a focused reply field holds only within one layout: crossing the phone edge rebuilds the strip at once, in the new flavour", () => {
+  let phone = false;
+  const p = paneSync({ mobileActive: () => phone });
+  p.box.mountNeedStrip = () => {};
+  p.box.focusedCell = p.cell;
+  p.box.lastSessions = [WAIT];
+  p.cell.syncStrip();
+  assert.strictEqual(p.built.length, 1);
+  assert.strictEqual(p.built[0].opts, undefined, "the desktop strip");
+  const fld = Object.assign(new Node("input"), { matches: (sel) => sel === ".fld" });
+  p.box.document.activeElement = fld;
+  p.built[0].contains = (n) => n === fld;
+  // same layout, summary only: still held
+  p.box.lastSessions = [{ ...WAIT, summary: "two" }];
+  p.cell.syncStrip();
+  assert.strictEqual(p.built.length, 1, "held while the field has focus");
+  // desktop -> phone with the field still focused: rebuilt now, as the phone strip
+  phone = true;
+  p.cell.syncStrip();
+  assert.strictEqual(p.built.length, 2, "the crossing is not held");
+  assert.strictEqual(p.built[1].opts.phone, true);
+  // phone strip held on its own layout, then phone -> desktop rebuilds as the desktop strip
+  p.built[1].contains = (n) => n === fld;
+  p.box.lastSessions = [{ ...WAIT, summary: "three" }];
+  p.cell.syncStrip();
+  assert.strictEqual(p.built.length, 2, "held within the phone layout");
+  phone = false;
+  p.cell.syncStrip();
+  assert.strictEqual(p.built.length, 3, "the crossing back is not held");
+  assert.strictEqual(p.built[2].opts, undefined);
+});
+
 test("phone: a half-typed reply survives a summary-only rebuild after blur; another session never inherits it; leaving waiting clears it", () => {
   const p = paneSync({ window: { innerWidth: 390 }, mobileActive: () => true });
   p.box.mountNeedStrip = () => {};
