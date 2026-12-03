@@ -352,7 +352,7 @@ test("the phone list is the desktop list: no sessionGroups, no needs-you card, t
   assert.ok(/function openReplySheet\s*\(/.test(app) && /function renderNeedsBody\s*\(/.test(app));
 });
 
-test("renderDesktopEntry passes the phone flag to the row, and a group + still names the folder's profile", () => {
+test("renderDesktopEntry passes the phone flag to the row (true on the phone, false on desktop or when omitted)", () => {
   const rows = [];
   const ctx = headerCtx({ renderSession: (s, o) => { rows.push(o); return {}; }, lastSessions: [], profiles: [] });
   ctx.renderDesktopEntry({ id: "a", s: { id: "a" } }, true);

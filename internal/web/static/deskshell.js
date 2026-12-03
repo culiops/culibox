@@ -141,8 +141,9 @@ function deskGroups(sessions, collapsed) {
 }
 
 // jumpOrder: the list Mod+1…9 and the palette's first nine index into. On
-// desktop that is the sidebar's order; mobile has no such list on screen and
-// keeps the API order. Nested shells are left out of both: the numbers (and the
+// desktop that is the sidebar's order. The phone lists the same grouped rows, but
+// Mod+1…9 stays desktop-only, so with `mobile` the order is the API's (the phone
+// has no numbered shortcut to line it up with). Nested shells are left out of both: the numbers (and the
 // rail dots) are for agents. On desktop the groups are built from the FULL list,
 // as the sidebar builds them, and the shells are dropped from the flattened
 // order afterwards: a waiting shell lifts its group on screen, so it must lift
