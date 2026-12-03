@@ -176,3 +176,16 @@ test("renderTermTopbar carries the full name in #tt-name's title (session and vi
   assert.equal((body.match(/nm\.title = nm\.textContent;/g) || []).length, 2, "both the viewer and the session branch");
   assert.ok(!/innerHTML/.test(body), "no innerHTML");
 });
+
+// V2 (verifier row 5): an expanded 3 KB ask made the phone's strip 1500px tall, the terminal 0px and the key bars and nav fell below
+// the fold. The SLOT is capped (never the command): the strip scrolls inside itself, Yes/No stay after the full command in it.
+// 40% of the height (measured at 360x740: terminal + key bars keep 268px, 36% of the screen; 45% leaves 231px, under a third).
+test("phone.css: an expanded ask scrolls inside the #term-ask slot (40% of the screen), the page never scrolls with it", () => {
+  const sel = "html.mobile-screen-terminal #term-ask";
+  assert.equal(declared(phoneCss, sel, "overflow-y"), "auto");
+  assert.equal(declared(phoneCss, sel, "overscroll-behavior"), "contain");
+  assert.match(phoneCss.replace(/\s+/g, " "), /html\.mobile-screen-terminal #term-ask \{[^}]*max-height: 40vh;[^}]*max-height: 40dvh;/, "40vh, then 40dvh where supported");
+  // the command itself is never cut or clamped: no max-height or line-clamp on the strip's own text
+  assert.equal(declared(phoneCss, "#term-ask .needstrip", "max-height"), null);
+  assert.equal(declared(phoneCss, "#term-ask .needstrip .askfull", "max-height"), null);
+});

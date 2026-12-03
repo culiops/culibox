@@ -50,6 +50,10 @@
   /* --- the Terminal screen's ask strip (kit.css, "shared: ask strip"), in #term-ask under the header --- */
   /* app.css hides #term-ask on every screen but Terminal (and index.html starts it [hidden]); a strip in it shows it. */
   html.mobile-screen-terminal #term-ask:not([hidden]) { display: block; flex: none; }
+  /* The slot is capped, the command is not: an expanded 3 KB ask (a heredoc, a long bash -c) was 1500px tall, squeezed the terminal to 0
+     and pushed the key bars and the nav under the fold. The strip scrolls inside the slot (Yes/No stay after the full command in it;
+     the page does not scroll with it). 40% of the screen: at 360x740 the terminal and the key bars keep 268px (36%); 45% left 231px. */
+  html.mobile-screen-terminal #term-ask { max-height: 40vh; max-height: 40dvh; overflow-y: auto; overscroll-behavior: contain; }
   /* The kit's strip is one row of label | ask line | actions on a 250px+ wide pane. At 360px the Yes/No/Reply… buttons
      (44px each) would leave the command no room: the label and the command share the first row, the actions take the second. */
   #term-ask .needstrip { grid-template-columns: auto minmax(0, 1fr); padding: 8px 10px; border-bottom-color: var(--border); }
