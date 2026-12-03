@@ -370,7 +370,8 @@ function gitMarkRow(row, path) {
   const have = row.querySelector(":scope > .ft-git, :scope > .ft-git-dot");
   if (!m) { if (have) { have.remove(); gitNameTitle(row); } return; }
   const dot = m.dir && !m.untracked;
-  const key = (dot ? "d" : "b") + m.code + "|" + m.title;
+  const phone = gitPhone();
+  const key = (dot ? "d" : "b") + m.code + "|" + m.title + (phone ? "|p" : ""); // the badge's words change across the phone edge
   if (have && have.dataset.gitKey === key) return;
   if (have) have.remove();
   const sfx = " ft-git-" + m.code.toLowerCase();
@@ -394,7 +395,7 @@ function gitMarkRow(row, path) {
     el.type = "button";
     el.className = "ft-git" + sfx;
     el.textContent = m.code;
-    const label = m.title + " — open changes";
+    const label = m.title + (phone ? " — open file" : " — open changes"); // the phone's viewer has no Changes to open
     el.title = label;
     el.setAttribute("aria-label", label);
     el.onclick = (e) => {
@@ -415,10 +416,15 @@ function gitNameTitle(row) {
   if (typeof ftNameTitle === "function") ftNameTitle(row);
 }
 
+// gitPhone: the phone's viewer is read-only (no Edit, no Changes: founder ruling 2026-12-03, design 6.2.5).
+function gitPhone() {
+  return typeof mobileActive === "function" && mobileActive(window.innerWidth);
+}
+
 // gitOpenChanges opens the file where a row click would, asking for its Changes
-// view (viewer-tab.js showChanges).
+// view (viewer-tab.js showChanges). On a phone there is no Changes view to enter: the badge opens the file as its name does.
 function gitOpenChanges(path) {
-  const opts = { view: "changes" };
+  const opts = gitPhone() ? {} : { view: "changes" };
   if (typeof drawerOwnsFileClicks === "function" && drawerOwnsFileClicks() && typeof drawerShowFile === "function") drawerShowFile(path, opts);
   else if (typeof openFile === "function") openFile(path, opts);
 }

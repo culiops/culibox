@@ -1,0 +1,81 @@
+"use strict";
+// On a phone the viewer is read-only (no Changes to enter, founder ruling 2026-12-03, design 6.2.5): a tree git badge opens the file
+// as its name does, and its label says so. On a desktop the badge opens the file's Changes as before.
+const test = require("node:test");
+const assert = require("node:assert");
+const fs = require("node:fs");
+const path = require("node:path");
+const vm = require("node:vm");
+
+const SRC = fs.readFileSync(path.join(__dirname, "..", "static", "gitstatus.js"), "utf8");
+function fn(name) {
+  const i = SRC.search(new RegExp("^(async )?function " + name + "\\(", "m"));
+  assert.ok(i >= 0, name + " is in gitstatus.js");
+  return SRC.slice(i, SRC.indexOf("\n}\n", i) + 2);
+}
+
+function el() {
+  const e = { attrs: {}, dataset: {}, className: "", children: [] };
+  e.setAttribute = (k, v) => { e.attrs[k] = v; };
+  e.after = () => {}; e.remove = () => {};
+  return e;
+}
+
+function harness(width, { owns = false } = {}) {
+  const calls = [];
+  const ctx = {
+    window: { innerWidth: width },
+    mobileActive: (w) => Number(w) <= 700,
+    drawerOwnsFileClicks: () => owns,
+    drawerShowFile: (p, o) => calls.push(["dock", p, o]),
+    openFile: (p, o) => calls.push(["pane", p, o]),
+    gitCurrentMarks: () => new Map([["/r/a.go", { code: "M", title: "Modified", dir: false, untracked: false }]]),
+    gitNameTitle: () => {},
+    document: { createElement: () => el() },
+  };
+  vm.createContext(ctx);
+  vm.runInContext(fn("gitPhone") + "\n" + fn("gitOpenChanges") + "\n" + fn("gitMarkRow") + "\nthis.__api = { gitOpenChanges, gitMarkRow };", ctx);
+  const row = { querySelector: () => null, append(b) { row.badge = b; } };
+  const nameEl = el(); nameEl.after = (b) => { row.badge = b; };
+  row.querySelector = (sel) => (sel === ":scope > .ft-name" ? nameEl : null);
+  return { calls, api: ctx.__api, row, ctx };
+}
+
+test("phone: a badge tap opens the file with no Changes view, in the pane viewer", () => {
+  const h = harness(390);
+  h.api.gitOpenChanges("/r/a.go");
+  assert.equal(h.calls.length, 1);
+  assert.equal(h.calls[0][0], "pane");
+  assert.equal(h.calls[0][1], "/r/a.go");
+  assert.ok(!h.calls[0][2] || h.calls[0][2].view !== "changes", "no view: changes on a phone");
+});
+
+test("desktop: a badge tap still asks for Changes (the dock when it owns the tree, else openFile)", () => {
+  const a = harness(1280);
+  a.api.gitOpenChanges("/r/a.go");
+  assert.deepEqual(a.calls, [["pane", "/r/a.go", { view: "changes" }]]);
+  const b = harness(1280, { owns: true });
+  b.api.gitOpenChanges("/r/a.go");
+  assert.deepEqual(b.calls, [["dock", "/r/a.go", { view: "changes" }]]);
+});
+
+test("the badge's label tells the truth: open file on a phone, open changes on a desktop", () => {
+  const p = harness(390);
+  p.api.gitMarkRow(p.row, "/r/a.go");
+  assert.match(p.row.badge.attrs["aria-label"], /open file$/);
+  assert.doesNotMatch(p.row.badge.title, /changes/);
+  const d = harness(1280);
+  d.api.gitMarkRow(d.row, "/r/a.go");
+  assert.match(d.row.badge.attrs["aria-label"], /open changes$/);
+});
+
+test("a badge built on one side of the phone edge is rebuilt on the other (the cache key carries the edge)", () => {
+  const h = harness(1280);
+  h.api.gitMarkRow(h.row, "/r/a.go");
+  const first = h.row.badge;
+  h.row.querySelector = (sel) => (sel === ":scope > .ft-git, :scope > .ft-git-dot" ? first : sel === ":scope > .ft-name" ? { after: (b) => { h.row.badge = b; } } : null);
+  h.ctx.window.innerWidth = 390;
+  h.api.gitMarkRow(h.row, "/r/a.go");
+  assert.notEqual(h.row.badge, first);
+  assert.match(h.row.badge.attrs["aria-label"], /open file$/);
+});
