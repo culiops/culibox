@@ -1184,7 +1184,11 @@ test("design §2 A3: a phone turn strip with replies on is the label and Reply�
   const acts = phoneRule("#term-ask .needstrip.is-turn .nacts");
   assert.match(acts, /grid-column: 2/, "in the label's row");
   assert.match(acts, /justify-content: flex-end/, "right-aligned");
-  assert.doesNotMatch(acts + phoneRule("#term-ask .needstrip.is-turn"), /min-height|height:|padding/, "no extra height");
+  // The strip is 53px: the 44px control sets the height, plus 4px above and below (the ask strip's 8px would make it 61px).
+  const turn = phoneRule("#term-ask .needstrip.is-turn");
+  assert.match(turn, /(^|[ ;])padding-block: 4px(;|$)/, "4px above and below the control");
+  assert.doesNotMatch(acts + turn, /min-height|height:/, "no height: the 44px control sets it");
+  assert.doesNotMatch((acts + turn).replace(/padding-block: 4px/, ""), /padding/, "no other padding");
 });
 
 test("design §5b: no phone strip builds the inline reply row, an ask included", () => {

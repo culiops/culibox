@@ -26,6 +26,7 @@ function paintDiskBanner(slot, model, phone) {
   if (!slot) return;
   if (!model) { diskBannerOpen = false; slot.replaceChildren(); slot.hidden = true; return; }
   const crit = model.level === "critical";
+  if (crit && phone) diskBannerOpen = false; // a full disk paints the whole banner: the low one's disclosure starts closed when it returns
   if (phone && !crit) { paintDiskBannerRow(slot, model); return; }
   const root = document.createElement("div");
   root.className = "banner is-needs" + (crit ? " hl-crit" : "");

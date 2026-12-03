@@ -62,8 +62,8 @@
   #term-ask .needstrip .peektxt { box-sizing: border-box; min-height: var(--tap); padding: 14px 0; }
   /* A turn (tabs.js buildNeedStrip .is-turn: not an ask, not a sign-in or unlock form) is one row, the label and `Reply…`
      right-aligned (screen-budget design §2 A3): the actions go back into the label's row, and the row is as tall as the
-     44px button. The last message, the quick replies and the field are in the Reply… sheet. */
-  #term-ask .needstrip.is-turn { align-items: center; }
+     44px button plus 4px above and below (53px; the ask strip's 8px padding would make it 61px and leave the terminal 63%). The last message, the quick replies and the field are in the Reply… sheet. */
+  #term-ask .needstrip.is-turn { align-items: center; padding-block: 4px; }
   #term-ask .needstrip.is-turn .nacts { grid-column: 2; justify-content: flex-end; }
 
   /* --- the Terminal screen's header, tabs and key bars (app.css draws them in the old surface-2 / sharp-corner look) --- */

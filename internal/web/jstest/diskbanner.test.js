@@ -310,3 +310,22 @@ test("a repaint with nothing changed leaves the banner node alone (a screen read
   box.diskBannerSync();
   assert.strictEqual(slot.children[0], first);
 });
+
+test("a full disk in between closes the low banner's disclosure: low (opened) -> critical -> low starts closed", async () => {
+  const { box, slot, tick } = page();
+  box.phone = true;
+  box.diskBannerStart();
+  await flush();
+  slot.querySelector(".banner-tog").click();
+  assert.ok(slot.children[0].classList.contains("open"), "opened");
+  box.next = CRIT;
+  tick();
+  await flush();
+  assert.ok(slot.querySelector(".hl-crit"), "the whole critical banner");
+  box.next = LOW;
+  tick();
+  await flush();
+  const again = slot.children[0];
+  assert.ok(!again.classList.contains("open"), "the low banner comes back closed");
+  assert.strictEqual(again.querySelector(".banner-tog").getAttribute("aria-expanded"), "false");
+});
