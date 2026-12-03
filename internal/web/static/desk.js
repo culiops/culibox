@@ -28,6 +28,8 @@ const DK_PHONE_FIELD_IDS = [
   ["aws_connections", "pf-awsc-block"], ["aws", "pf-aws-block"], ["github", "pf-gh-block"], ["tokens", "pf-st-block"],
 ];
 const DK_CREATE_TEXT = "Desk is a folder CuliBox makes for notes and its guides: {path}. CuliBox will create it and start a boxed session there with no credentials.";
+// Desk set to Host (its tier is the user's): after the create the Desk click opens New session (oneClickPlan), never a direct start.
+const DK_CREATE_TEXT_HOST = "Desk is a folder CuliBox makes for notes and its guides: {path}. CuliBox will create it, then open New session for a session on this machine, which is not contained. It has no credentials.";
 const DK_VM_RESTART = "This restarts the box VM.";
 const DK_FOREIGN_PATH_LABEL = "Choose another folder for Desk";
 
@@ -146,23 +148,25 @@ function dkNoticeModel(kind, desk, o) {
   const short = typeof x.short === "function" ? x.short : dkShortDefault;
   const d = desk || {};
   const restart = d.needs_vm_restart === true;
+  const host = x.host === true; // Desk's profile runs on the host: the notice opens New session, it starts nothing itself
   if (kind === "foreign") {
     const reason = dkText(d.reason) || "The Desk folder was not made by CuliBox.";
     const tail = x.mac === true ? " If that folder is not shared with the box VM yet, this restarts the box VM." : "";
     return {
-      title: "Desk's folder is not CuliBox's", text: reason + " CuliBox will not touch it. Choose another folder, and CuliBox will create Desk there and start a boxed session with no credentials." + tail,
-      pathField: true, pathLabel: DK_FOREIGN_PATH_LABEL, primary: "Create and start",
+      title: "Desk's folder is not CuliBox's", text: reason + " CuliBox will not touch it. Choose another folder, and CuliBox will create Desk there and " +
+        (host ? "open New session for a session on this machine, which is not contained. It has no credentials." : "start a boxed session with no credentials.") + tail,
+      pathField: true, pathLabel: DK_FOREIGN_PATH_LABEL, primary: host ? "Create and continue" : "Create and start",
     };
   }
   if (kind === "repair") {
     return {
-      title: "Repair Desk", text: (dkText(d.reason) || "Desk's ownership mark is damaged.") + " Repair writes a new ownership mark in the folder and changes nothing else, then starts the session.",
-      pathField: false, pathLabel: "", primary: "Repair and start",
+      title: "Repair Desk", text: (dkText(d.reason) || "Desk's ownership mark is damaged.") + " Repair writes a new ownership mark in the folder and changes nothing else, then " + (host ? "opens New session." : "starts the session."),
+      pathField: false, pathLabel: "", primary: host ? "Repair and continue" : "Repair and start",
     };
   }
   return {
-    title: "Create Desk", text: DK_CREATE_TEXT.replace("{path}", short(dkText(d.path))) + (restart ? " " + DK_VM_RESTART : ""),
-    pathField: false, pathLabel: "", primary: "Create and start",
+    title: "Create Desk", text: (host ? DK_CREATE_TEXT_HOST : DK_CREATE_TEXT).replace("{path}", short(dkText(d.path))) + (restart ? " " + DK_VM_RESTART : ""),
+    pathField: false, pathLabel: "", primary: host ? "Create and continue" : "Create and start",
   };
 }
 
@@ -530,7 +534,8 @@ function dkDialogRefusal(e) {
 function dkOpenNotice(kind) {
   const dlg = document.getElementById("desk-modal");
   if (!dlg) return;
-  const n = dkNoticeModel(kind, dkDesk, { mac: globalThis.vmFoldersOn === true });
+  const own = typeof profiles !== "undefined" && Array.isArray(profiles) ? profiles.find((p) => p && p.name === dkText(dkDesk && dkDesk.profile)) : null;
+  const n = dkNoticeModel(kind, dkDesk, { mac: globalThis.vmFoldersOn === true, host: !!own && own.runtime === "host" });
   dkNotice = { kind };
   document.getElementById("desk-title").textContent = n.title;
   document.getElementById("desk-text").textContent = n.text;
@@ -598,7 +603,8 @@ async function dkNoticeGo() {
     dkNotice = null;
     if (typeof loadWorkspaceRoots === "function") loadWorkspaceRoots();
     dkPaint();
-    // Desk's own profile, never the one-click one: the notice promised a boxed session at Desk with no credentials.
+    // Desk's own profile, never the one-click one: the notice promised a session at Desk with no credentials (boxed, or New
+    // session for a host run when Desk's tier is Host).
     await deskClick(dkText(dkDesk && dkDesk.profile));
   } catch (e) {
     if (live()) setDialogError("desk-modal", e.message || "Could not change Desk.");

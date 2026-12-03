@@ -172,6 +172,21 @@ test("repair notice: the reason and an explicit Repair", () => {
   assert.strictEqual(n.pathField, false);
 });
 
+test("Desk set to Host: the notices promise New session for a host run, never a boxed session", () => {
+  const c = d.dkNoticeModel("create", deskState({ state: "absent" }), { short, host: true });
+  assert.strictEqual(c.text, "Desk is a folder CuliBox makes for notes and its guides: ~/culibox. CuliBox will create it, then open New session for a session on this machine, which is not contained. It has no credentials.");
+  assert.strictEqual(c.primary, "Create and continue");
+  const f = d.dkNoticeModel("foreign", deskState({ state: "foreign", reason: "Not ours." }), { short, host: true });
+  assert.ok(!f.text.includes("boxed"), f.text);
+  assert.ok(f.text.includes("open New session for a session on this machine"), f.text);
+  assert.strictEqual(f.primary, "Create and continue");
+  const r = d.dkNoticeModel("repair", deskState({ state: "invalid", reason: "Damaged." }), { short, host: true });
+  assert.ok(r.text.endsWith("then opens New session."), r.text);
+  assert.strictEqual(r.primary, "Repair and continue");
+  // box Desk is as before
+  assert.strictEqual(d.dkNoticeModel("create", deskState({ state: "absent" }), { short, host: false }).text, CREATE);
+});
+
 test("which notice a desk_not_ready answers with", () => {
   assert.strictEqual(d.dkNoticeKind(deskState({ state: "absent" })), "create");
   assert.strictEqual(d.dkNoticeKind(deskState({ state: "foreign" })), "foreign");
