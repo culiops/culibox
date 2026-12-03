@@ -8,9 +8,9 @@ const { oneClickPlan } = require("../static/oneclick.js");
 
 const DESK = "/home/u/culibox";
 const deskProfile = () => ({
-  name: "desk", desk: true, source: "builtin", editable: true, runtime: "box", runtime_asked: "box", box_only: true,
-  host_block: "this profile is box only", default_cwd: DESK, claude: true, accepts_prompt: true, replyable: false,
-  locked: ["runtime", "box_only", "default_cwd", "clone_of"],
+  name: "desk", desk: true, source: "builtin", editable: true, runtime: "box", runtime_asked: "box",
+  default_cwd: DESK, claude: true, accepts_prompt: true, replyable: false,
+  locked: ["default_cwd", "clone_of"],
 });
 const otherProfile = () => ({ name: "notes", source: "config", runtime: "box", runtime_asked: "box", default_cwd: "/home/u/notes", claude: true, replyable: false });
 const meta = () => ({ box_runtime: "docker", box_unavailable_reason: "", box_next_step: "", box_daemon_reason: "" });
@@ -45,6 +45,19 @@ test("Desk absent: create; invalid: repair; each carries the prefill", () => {
   const i = oneClickPlan(deskInput({ desk: deskOf({ state: "invalid", reason: "marker unreadable" }) }));
   assert.strictEqual(i.action, "repair");
   assert.strictEqual(i.prefill.agent, "desk");
+});
+
+test("Desk on the host tier: its folder is made or repaired first, then the dialog confirms the host run", () => {
+  const host = Object.assign(deskProfile(), { runtime: "host", runtime_asked: "host" });
+  const a = oneClickPlan(deskInput({ profile: host, desk: deskOf({ state: "absent" }), check: null }));
+  assert.strictEqual(a.action, "create");
+  assert.strictEqual(a.prefill.runtime, "host");
+  assert.strictEqual(oneClickPlan(deskInput({ profile: host, desk: deskOf({ state: "invalid" }) })).action, "repair");
+  assert.strictEqual(oneClickPlan(deskInput({ profile: host, desk: deskOf({ state: "foreign", reason: "not ours" }) })).action, "refuse");
+  const r = oneClickPlan(deskInput({ profile: host }));
+  assert.strictEqual(r.action, "dialog");
+  assert.match(r.reason, /host/);
+  assert.deepStrictEqual(r.prefill, { agent: "desk", cwd: DESK, runtime: "host", clone: false, options: {} });
 });
 
 test("Desk foreign: refuse with the server's reason, verbatim", () => {

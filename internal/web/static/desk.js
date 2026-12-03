@@ -12,8 +12,9 @@
 // spawnSession, ...) by bare name at call time, after every script has loaded. A top-level const of another classic script is not a
 // globalThis property, so nothing here reads one through globalThis.
 
-const DK_LOCKED_NOTE = "Desk's folder, tier and credentials are fixed; the other changes are kept.";
-const DK_LOCKED_DEFAULT = ["runtime", "box_only", "default_cwd", "clone_of", "aws", "aws_connections", "github", "tokens", "secrets"];
+const DK_LOCKED_NOTE = "Desk's folder and credentials are fixed; the other changes are kept.";
+// The tier (runtime, box_only) is not here: Desk runs boxed by default and the user may run it on the host (desk.LockedFields).
+const DK_LOCKED_DEFAULT = ["default_cwd", "clone_of", "aws", "aws_connections", "github", "tokens", "secrets"];
 // The profile page's blocks that edit only locked fields (profileedit.js PFE_FIELD_BLOCK names the same fields per block). secrets
 // lives in Advanced next to editable fields: that block stays open and its "+ Add secret" is closed instead.
 const DK_BLOCK_FIELDS = {

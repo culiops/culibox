@@ -36,7 +36,9 @@ func TestProfileFields(t *testing.T) {
 	if p.Name != "desk" || p.Bin != "claude" || p.DefaultCwd != "/home/u/culibox" {
 		t.Fatalf("profile = %+v", p)
 	}
-	if p.Runtime != config.RuntimeBox || !p.BoxOnly {
+	// Boxed by default, never box-only: the user may pick Host per session or
+	// change the tier (the risk lands on their machine, so it is their call).
+	if p.Runtime != config.RuntimeBox || p.BoxOnly {
 		t.Fatalf("tier = %q box_only=%v", p.Runtime, p.BoxOnly)
 	}
 	if p.AWS != nil || p.GitHub != nil || p.AWSConnections != nil || p.Tokens != nil || p.CloneOf != "" || p.ContextPaths != nil || p.Options != nil {
@@ -62,8 +64,11 @@ func TestLockForcesLockedFieldsAndKeepsTheRest(t *testing.T) {
 	p.EgressAllow = []string{"example.com"}
 
 	got := Lock(p, "/home/u/culibox")
-	if got.Runtime != config.RuntimeBox || !got.BoxOnly || got.DefaultCwd != "/home/u/culibox" {
-		t.Fatalf("tier/cwd not forced: %+v", got)
+	if got.DefaultCwd != "/home/u/culibox" {
+		t.Fatalf("cwd not forced: %+v", got)
+	}
+	if got.Runtime != "host" || got.BoxOnly {
+		t.Fatalf("the tier is the user's, Lock must keep it: %+v", got)
 	}
 	if got.CloneOf != "" || got.AWS != nil || got.GitHub != nil || got.AWSConnections != nil || got.Tokens != nil || got.Secrets != nil {
 		t.Fatalf("bindings not cleared: %+v", got)
@@ -79,7 +84,7 @@ func TestLockForcesLockedFieldsAndKeepsTheRest(t *testing.T) {
 }
 
 func TestLockedFieldsAreTheSpecList(t *testing.T) {
-	want := []string{"runtime", "box_only", "default_cwd", "clone_of", "aws", "aws_connections", "github", "tokens", "secrets"}
+	want := []string{"default_cwd", "clone_of", "aws", "aws_connections", "github", "tokens", "secrets"}
 	if !reflect.DeepEqual(LockedFields(), want) {
 		t.Fatalf("LockedFields = %v", LockedFields())
 	}
@@ -95,12 +100,12 @@ func TestLockedDiffers(t *testing.T) {
 	edited.Account = "x"
 	edited.EgressOpen = true
 	edited.Env = map[string]string{"K": "v"}
+	edited.Runtime = "host"
+	edited.BoxOnly = false
 	if LockedDiffers(edited, Lock(edited, "/d")) {
 		t.Fatal("editable fields must not count")
 	}
 	for name, mut := range map[string]func(*config.AgentConfig){
-		"runtime":  func(p *config.AgentConfig) { p.Runtime = "host" },
-		"box_only": func(p *config.AgentConfig) { p.BoxOnly = false },
 		"cwd":      func(p *config.AgentConfig) { p.DefaultCwd = "/x" },
 		"clone_of": func(p *config.AgentConfig) { p.CloneOf = "/r" },
 		"aws":      func(p *config.AgentConfig) { p.AWS = &config.AWSBinding{} },

@@ -142,7 +142,7 @@ An upgrade adds Desk without making it. Nothing is created at the upgrade or at 
 
 Desk's `guides/` folder holds the user guides of the version that last started a session in Desk. After an upgrade it is refreshed at the first Desk session, not at the restart, and `culibox doctor` says in its `desk` row when the guides are older than the build.
 
-Rolling back with the previous binary (`culibox.prev`) leaves Desk as it is. The older build does not know Desk: it shows no button, and ignores the Desk folder and `desk.json`. `guides/` keeps the newer version until the first Desk session after you upgrade again. If you changed the Desk profile's settings, that change stays in `profiles.json`, where the older build lists it as an ordinary profile. The newer build puts Desk's fixed folder, tier and credentials back when it loads it. The supported rollback is still the backup, as above.
+Rolling back with the previous binary (`culibox.prev`) leaves Desk as it is. The older build does not know Desk: it shows no button, and ignores the Desk folder and `desk.json`. `guides/` keeps the newer version until the first Desk session after you upgrade again. If you changed the Desk profile's settings, that change stays in `profiles.json`, where the older build lists it as an ordinary profile. The newer build puts Desk's fixed folder and credentials back when it loads it. The supported rollback is still the backup, as above.
 
 ## macOS
 

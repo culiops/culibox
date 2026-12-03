@@ -386,7 +386,7 @@ function pfaEnvField(rec, host, c) {
   const view = c && c.view;
   if (view && view.desk === true && Array.isArray(view.locked) && view.locked.includes("secrets")) {
     addSecret.disabled = true;
-    addSecret.setAttribute("title", "Desk's folder, tier and credentials are fixed; the other changes are kept.");
+    addSecret.setAttribute("title", "Desk's folder and credentials are fixed; the other changes are kept.");
   }
   pfvReg(rec, "add", addSecret);
   wrap.append(addSecret);

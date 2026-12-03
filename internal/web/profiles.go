@@ -282,7 +282,7 @@ type ProfileManager struct {
 var ErrDeskBuiltin = errors.New("Desk is built in and cannot be deleted; use Reset to drop your changes.")
 
 // errDeskFixed: a save of a locked profile changed a locked field.
-var errDeskFixed = errors.New("Desk's folder, tier and credentials are fixed; the other changes are kept.")
+var errDeskFixed = errors.New("Desk's folder and credentials are fixed; the other changes are kept.")
 
 // SetLocked makes name a locked built-in profile (Desk): lock forces the fixed
 // fields of whatever profile has that name, at read (merged) as well as at save,
