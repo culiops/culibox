@@ -1126,7 +1126,9 @@ function phoneLive(over) {
   p.box.focusedCell = cell;
   // A poll: the pane syncs (syncNeeds / repaintReply), then renderMobileChips runs mobileAskSync.
   const sync = () => { cell.syncStrip(); p.box.mobileAskSync(); };
-  const setReplies = (v) => { p.box.repliesEnabled = v; globalThis.repliesEnabled = v; };
+  // /api/meta answering: the page's own switch, in the vm only. syncStrip, phoneStripWanted's input and renderNeedsBody read
+  // it there; the Node global (attention.js) keeps what page() set, so no later test sees this one's answer.
+  const setReplies = (v) => { p.box.repliesEnabled = v; };
   return { ...p, state, slot, host, bar, cell, sync, setReplies };
 }
 const texts = (n) => n.buttons().map((b) => b.textContent);

@@ -1204,7 +1204,8 @@ class Cell {
   // only), for the pane's SESSION (its terminal tab, even while a viewer tab
   // is active, so the strip stays when Files is open). It is rebuilt only when
   // its key moves, never per poll or per tab switch: an expanded strip, a
-  // half-typed reply and an SSO form all live in it.
+  // half-typed reply (the desktop composer's; the phone strip has no reply
+  // field, design §5b) and an SSO form all live in it.
   syncStrip() {
     // A phone has one answer area, the strip under the header: a cell that is not the focused one has none.
     const phone = typeof mobileActive === "function" && mobileActive(window.innerWidth);
