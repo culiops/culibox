@@ -122,6 +122,18 @@ if (typeof document !== "undefined") {
     if (e.key === "Escape" && vtOpen) { e.preventDefault(); vtOpen.close(true); }
   });
   window.addEventListener("resize", vtCloseMenus);
+  // The model reads the phone edge (Edit, Changes), so a window that crosses it repaints every toolbar: a viewer left
+  // as it was on the other side would offer Edit on a phone, or lack it back on a desktop, until the next git poll.
+  const vtIsPhone = () => typeof mobileActive === "function" && mobileActive(window.innerWidth);
+  let vtPhone = false;
+  window.addEventListener("load", () => { vtPhone = vtIsPhone(); }); // mobileshell.js loads after this file
+  window.addEventListener("resize", () => {
+    const now = vtIsPhone();
+    if (now === vtPhone) return;
+    vtPhone = now;
+    if (typeof ViewerTab === "undefined" || !ViewerTab.allViewers) return;
+    for (const v of ViewerTab.allViewers()) if (v.toolbarApi) v.toolbarApi.paint();
+  });
 }
 
 // buildViewerToolbar(viewer, host) -> {el, paint(), closeMenus()}.
