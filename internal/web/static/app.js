@@ -7629,6 +7629,7 @@ function runSessionAction(action, s) {
       const live = t ? treeFollowTarget(t) : null;
       const root = (live && live.root) || treeCwd(s.cwd, undefined, s.cwd_resolved);
       if (root && rootableCwd(root)) syncTreeToRoot(root).catch(() => {});
+      mobileFilesSet(s.id); // the dock's marks for this session, until a root is picked by hand
       setMobileScreen("files");
     },
     // Desktop: the Activity view, whose right column carries Context by tool.

@@ -93,6 +93,16 @@ function changedSet(files, root) {
   return out;
 }
 
+// dotsSessionFor: whose changed files the tree marks. The desktop dock's session while it shows Files; else, on a phone, the
+// session the Files screen was opened for (or the terminal it follows), which is null once a root is picked by hand; else
+// none. Pure: filesdrawer.js passes in what it reads.
+function dotsSessionFor(o) {
+  const { drawerOwns, drawerSid, mobile, mobileSid } = o || {};
+  if (drawerOwns) return drawerSid || null;
+  if (mobile) return mobileSid || null;
+  return null;
+}
+
 // changedSegs: the segments of an absolute path, normalized; null for anything
 // else (not a string, relative, empty) and for a path that climbs above "/".
 function changedSegs(p) {
@@ -107,5 +117,5 @@ function changedSegs(p) {
 }
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { drawerLeavesFile, drawerGoneStep, discardAsk, drawerTreeBlocked, goToFileURL, hitsUnderRoot, changedSet, changedSegs };
+  module.exports = { drawerLeavesFile, drawerGoneStep, discardAsk, drawerTreeBlocked, goToFileURL, hitsUnderRoot, changedSet, changedSegs, dotsSessionFor };
 }

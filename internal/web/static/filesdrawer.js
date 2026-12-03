@@ -657,7 +657,7 @@ function drawerFilesApply(prev, next) {
 // nothing typed is lost (beforeunload still guards it) and the next desktop Files
 // drawer for its session puts it back as it was.
 function drawerFilesDetach() {
-  drawerPaintChanged(); // the mobile tree carries no dots (drawerOwnsFileClicks is false by now)
+  drawerPaintChanged(); // the dock's dots go; the phone's are its own (mobileFilesSid, none until the Files screen names a session)
   dockParkAll(true);
 }
 
@@ -672,17 +672,40 @@ function drawerFilesDetach() {
 let drawerChangedFiles = new Map(); // session id -> [{path, add, del}]
 let drawerChangedSeq = 0;           // a reply is dropped unless it is the newest ask
 
+// mobileFilesSid: the session the phone's Files screen marks changes for (the sheet's Files action, or the terminal the tree
+// follows); null after a root is picked by hand, and on the desktop, where the dock names the session.
+let mobileFilesSid = null;
+
+// drawerDotsSid: whose changes the tree marks right now (dotsSessionFor), null for none.
+function drawerDotsSid() {
+  return dotsSessionFor({
+    drawerOwns: drawerOwnsFileClicks(),
+    drawerSid: drawerState.sessionId,
+    mobile: typeof mobileActive === "function" && mobileActive(window.innerWidth),
+    mobileSid: mobileFilesSid,
+  });
+}
+
 // drawerChangedFor: the set of tree paths to mark under `root` for the
-// drawer's session (empty when nothing is known).
+// tree's session (null when no session's marks are showing).
 function drawerChangedFor(root) {
-  return changedSet(drawerChangedFiles.get(drawerState.sessionId), root);
+  const sid = drawerDotsSid();
+  return sid ? changedSet(drawerChangedFiles.get(sid), root) : null;
 }
 
 // drawerPaintChanged brings the dots on the tree in step with what is known,
-// and takes them all off whenever the drawer is not what shows the tree.
+// and takes them all off whenever neither the dock nor a phone's session shows the tree's marks.
 function drawerPaintChanged() {
   if (typeof ftPaintChanged !== "function") return;
-  ftPaintChanged(drawerOwnsFileClicks() && typeof ftRoot === "function" ? drawerChangedFor(ftRoot()) : null);
+  ftPaintChanged(typeof ftRoot === "function" ? drawerChangedFor(ftRoot()) : null);
+}
+
+// mobileFilesSet names the session the phone's tree marks (null: none), repaints from what is known, and asks for the
+// session's list.
+function mobileFilesSet(sid) {
+  mobileFilesSid = sid || null;
+  drawerPaintChanged();
+  if (mobileFilesSid) drawerLoadChanged(mobileFilesSid);
 }
 
 // drawerSetChanged: `files` is the session's changed-file list from an Activity answer (the tree's own load above, or the dock
@@ -704,8 +727,8 @@ async function drawerLoadChanged(sid) {
     const body = await accReadReply(res);
     if (body && Array.isArray(body.files)) files = body.files;
   } catch (_) { /* offline: no dots */ }
-  // Newer ask, or the drawer moved on (another session, closed): not for now.
-  if (seq !== drawerChangedSeq || !drawerOwnsFileClicks() || drawerState.sessionId !== sid) return;
+  // Newer ask, or the tree moved on (another session, closed, a root picked by hand): not for now.
+  if (seq !== drawerChangedSeq || drawerDotsSid() !== sid) return;
   if (!files) return; // could not read it: keep what was shown
   drawerSetChanged(sid, files);
 }

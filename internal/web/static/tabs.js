@@ -1812,12 +1812,21 @@ function paintPaneViewPlaceholder(host, kind, term) {
 // the tree showing project Y while the focused pane displayed a file from X.
 function syncFocusedTree() {
   if (typeof treeFollowTarget !== "function" || typeof syncTreeToRoot !== "function") return;
-  const target = treeFollowTarget(focusedTab());
+  const tab = focusedTab();
+  const target = treeFollowTarget(tab);
   // The Files drawer holding a dirty buffer for another session (it asks, or
   // the user kept it) keeps the tree there too, so tree, header and viewer
   // name one session. A Discard runs this again, unheld.
   const held = typeof drawerKeepsTree === "function" && drawerKeepsTree();
-  if (target && !held) syncTreeToRoot(target.root, target.key);
+  if (target && !held) {
+    // On a phone the tree marks the session it follows: a terminal's own, none under a viewer's folder. syncTreeToRoot
+    // re-roots only when the key changes, so a root picked by hand (marks off) holds until another tab is focused.
+    if (typeof mobileActive === "function" && mobileActive(window.innerWidth) && typeof mobileFilesSet === "function" &&
+        typeof lastSyncedKey !== "undefined" && target.key !== lastSyncedKey) {
+      mobileFilesSet(tab && tab.kind === "terminal" ? tab.id : null);
+    }
+    syncTreeToRoot(target.root, target.key);
+  }
   // The desktop drawer describes the focused pane too, so it follows the same
   // change. It only repaints classes and text: this runs from a cell's
   // mousedown, where a rebuilt header would eat the click.

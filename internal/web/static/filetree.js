@@ -406,8 +406,7 @@ async function ftRenderDir(path, container, prefix, st) {
   if (rootCall && typeof data.path === "string") st.resolved = data.path;
   const docked = ftDocked();
   const entries = ftEntriesFor(data.entries, docked);
-  const chg = typeof drawerOwnsFileClicks === "function" && drawerOwnsFileClicks() && typeof drawerChangedFor === "function"
-    ? drawerChangedFor(ftRoot()) : null;
+  const chg = typeof drawerChangedFor === "function" ? drawerChangedFor(ftRoot()) : null;
   for (let i = 0; i < entries.length; i++) {
     const ent = entries[i];
     const isDir = ftEntryIsDir(ent, docked);
@@ -671,7 +670,7 @@ async function ftLoadRoot(opts) {
     // A status that landed while the rows were drawn off the page painted the old ones: these get its marks now.
     if (typeof gitRepaintRows === "function") gitRepaintRows();
     // A refresh asks again what the agent has changed since (Files drawer only).
-    if (typeof drawerLoadChanged === "function" && typeof drawerOwnsFileClicks === "function" && drawerOwnsFileClicks()) drawerLoadChanged(drawerState.sessionId);
+    if (typeof drawerLoadChanged === "function" && typeof drawerDotsSid === "function") drawerLoadChanged(drawerDotsSid());
     if (st.defer.length > 0) {
       await Promise.all(st.defer.map((open) => open()));
       if (gen === ftGen) {
@@ -1494,7 +1493,12 @@ async function initFileTree() {
   // that second fetch lands rendering zero rows with no retry.
   initDirPicker({
     workspaces: ws,
-    onPick: async (path) => { setFtRoot(path); await ftLoadRoot(); },
+    onPick: async (path) => {
+      // A root chosen by hand is nobody's: the phone's tree drops the session's marks (the dock's are the dock's).
+      if (typeof mobileFilesSet === "function") mobileFilesSet(null);
+      setFtRoot(path);
+      await ftLoadRoot();
+    },
     onOpenFile: (path) => openFile(path),
   });
 
