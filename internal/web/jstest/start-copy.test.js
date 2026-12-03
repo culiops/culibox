@@ -76,7 +76,7 @@ test("started toast: desktop Started, phone Spawned", () => {
 });
 
 test("#184: .toast.is-warn is neutral (no amber), .is-error stays red", () => {
-  const css = read("desktop.css").replace(/\/\*[\s\S]*?\*\//g, "");
+  const css = (read("kit.css") + "\n" + read("desktop.css")).replace(/\/\*[\s\S]*?\*\//g, "");
   const rule = /\.toast\.is-warn\s*\{([^}]*)\}/.exec(css);
   if (rule) assert.doesNotMatch(rule[1], /amber/);
   assert.doesNotMatch(css, /\.toast\.is-warn[^{]*\{[^}]*amber-tint/);

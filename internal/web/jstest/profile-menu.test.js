@@ -301,7 +301,8 @@ test("pfcPicker: the filter, the list, the group notes and 'Nothing matches.' ar
 
 // ---- the CSS ------------------------------------------------------------------------------------------------------------------
 
-const css = read("desktop.css").replace(/\/\*[\s\S]*?\*\//g, "");
+// The kit menu is kit.css's, its placement here desktop.css's: both, in link order.
+const css = (read("kit.css") + "\n" + read("desktop.css")).replace(/\/\*[\s\S]*?\*\//g, "");
 // Every `selectors { declarations }` of the sheet (the @media wrapper is walked through: only the innermost rules match).
 const RULES = [];
 for (const m of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {

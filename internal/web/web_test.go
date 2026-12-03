@@ -211,8 +211,9 @@ func TestSharedStylesheetsArePublic(t *testing.T) {
 	sentinels := map[string]string{
 		"/tokens.css":     "--bg:",
 		"/primitives.css": ":focus-visible",
+		"/kit.css":        "--font-ui:",
 	}
-	for _, p := range []string{"/tokens.css", "/primitives.css"} {
+	for _, p := range []string{"/tokens.css", "/primitives.css", "/kit.css"} {
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, httptest.NewRequest("GET", p, nil)) // no cookie
 		if rec.Code != http.StatusOK {
@@ -232,8 +233,8 @@ func TestSharedStylesheetsArePublic(t *testing.T) {
 			t.Fatalf("%s: Cache-Control=%q, want no-cache", p, cc)
 		}
 	}
-	// desktop.css is linked by login.html (desktop-only login styling), and its
-	// @font-face names the Inter file, so both must be public too.
+	// kit.css and desktop.css are linked by login.html; kit.css's
+	// @font-face names the Inter file, so the font must be public too.
 	for p, ct := range map[string]string{"/desktop.css": "text/css", "/vendor/inter/InterVariable.woff2": "font/woff2"} {
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, httptest.NewRequest("GET", p, nil))
@@ -257,7 +258,7 @@ func TestSharedStylesheetsArePublic(t *testing.T) {
 	// vendor/inter, no directory listing and no trailing-slash alias may be
 	// reachable without a cookie.
 	// The code font (P5) is not the login page's: desktop.css names it, but only the dock uses it, so it stays behind the guard.
-	for _, p := range []string{"/vendor/inter/LICENSE.txt", "/vendor/inter/", "/vendor/", "/desktop.css/", "/vendor/jetbrains-mono/jetbrains-mono-latin-wght-normal.woff2"} {
+	for _, p := range []string{"/vendor/inter/LICENSE.txt", "/vendor/inter/", "/vendor/", "/desktop.css/", "/kit.css/", "/vendor/jetbrains-mono/jetbrains-mono-latin-wght-normal.woff2"} {
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, httptest.NewRequest("GET", p, nil))
 		if rec.Code == http.StatusOK {

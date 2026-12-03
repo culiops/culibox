@@ -70,9 +70,10 @@ test("login.html links desktop.css after primitives.css (the login page gets the
   assert.ok(p >= 0, "primitives.css link present");
   assert.ok(d > p, "desktop.css must come after primitives.css so it wins the cascade");
 });
+// The tokens are the :root of kit.css (moved out of desktop.css), which the desktop and the phone both load.
 
 test("desktop :root defines the colour-role tokens", () => {
-  const css = stripComments(read("desktop.css"));
+  const css = stripComments(read("kit.css"));
   assert.match(css, /:root\s*\{[^}]*--amber:\s*#f5b94a/);
   assert.match(css, /:root\s*\{[^}]*--red:\s*#f06a6a/);
   assert.match(css, /:root\s*\{[^}]*--ok:\s*#4ccf8a/);
@@ -94,11 +95,11 @@ const hueGap = (a, b) => { const d = Math.abs(a - b) % 360; return Math.min(d, 3
 const tokenOf = (css, name) => { const m = css.match(new RegExp("--" + name + ":\\s*(#[0-9a-fA-F]{6})")); return m && m[1]; };
 
 test("desktop --an-1..7 keep 25 degrees of hue from --ok, --amber and --red (or are grey)", () => {
-  const css = stripComments(read("desktop.css"));
+  const css = stripComments(read("kit.css"));
   const status = ["ok", "amber", "red"].map((n) => { const v = tokenOf(css, n); assert.ok(v, "--" + n); return hslOf(v).h; });
   for (let i = 1; i <= 7; i++) {
     const v = tokenOf(css, "an-" + i);
-    assert.ok(v, "desktop.css defines --an-" + i);
+    assert.ok(v, "kit.css defines --an-" + i);
     const c = hslOf(v);
     if (c.s < 0.15) continue;
     for (const sh of status) assert.ok(hueGap(c.h, sh) >= 25, `--an-${i} ${v} (hue ${c.h.toFixed(0)}) is within 25 degrees of a status hue ${sh.toFixed(0)}`);
@@ -111,11 +112,11 @@ test("the hue rule rejects the mobile Catppuccin peach and rose (they sit on amb
 });
 
 test("desktop --an-up / --an-down keep 25 degrees of hue from --ok, --amber and --red (or are grey), like the series", () => {
-  const css = stripComments(read("desktop.css"));
+  const css = stripComments(read("kit.css"));
   const status = ["ok", "amber", "red"].map((n) => hslOf(tokenOf(css, n)).h);
   for (const n of ["an-up", "an-down"]) {
     const v = tokenOf(css, n);
-    assert.ok(v, "desktop.css defines --" + n);
+    assert.ok(v, "kit.css defines --" + n);
     const c = hslOf(v);
     if (c.s < 0.15) continue;
     for (const sh of status) assert.ok(hueGap(c.h, sh) >= 25, `--${n} ${v} (hue ${c.h.toFixed(0)}) is within 25 degrees of a status hue ${sh.toFixed(0)}`);
@@ -129,11 +130,11 @@ const lumOf = (hex) => {
   return 0.2126 * r + 0.7152 * g + 0.0722 * b;
 };
 const ratioOf = (a, b) => { const [hi, lo] = [lumOf(a), lumOf(b)].sort((x, y) => y - x); return (hi + 0.05) / (lo + 0.05); };
-const seriesOf = (css) => [1, 2, 3, 4, 5, 6, 7].map((i) => { const v = tokenOf(css, "an-" + i); assert.ok(v, "desktop.css defines --an-" + i); return v; });
+const seriesOf = (css) => [1, 2, 3, 4, 5, 6, 7].map((i) => { const v = tokenOf(css, "an-" + i); assert.ok(v, "kit.css defines --an-" + i); return v; });
 const isMagenta = (hex) => { const c = hslOf(hex); const deg = c.h; return c.s >= 0.15 && deg >= 290 && deg <= 345; };
 
 test("desktop --an-1..7 and --an-up / --an-down are the separating palette (call 8)", () => {
-  const css = stripComments(read("desktop.css"));
+  const css = stripComments(read("kit.css"));
   assert.deepStrictEqual(seriesOf(css), ["#6ea8fe", "#86d9e8", "#7a828e", "#5d6570", "#c391ea", "#c9ced4", "#7b853d"], "slots 1-5 are the frame's colours, 6 and 7 are the added light grey and olive");
   assert.strictEqual(tokenOf(css, "an-up"), "#6ea8fe", "a cost that rose is the salient colour");
   assert.strictEqual(tokenOf(css, "an-down"), "#7a828e");
@@ -141,7 +142,7 @@ test("desktop --an-1..7 and --an-up / --an-down are the separating palette (call
 });
 
 test("series that can touch in a stack (cyclic slot distance 1 and 2) are at least 1.5:1 apart", () => {
-  const css = stripComments(read("desktop.css"));
+  const css = stripComments(read("kit.css"));
   const P = seriesOf(css);
   // A model missing on a day puts slots two apart side by side; the wrap (the 8th model is slot 1) puts 7 and 1 side by side.
   for (let i = 0; i < 7; i++) for (const d of [1, 2]) {
@@ -155,7 +156,7 @@ test("series that can touch in a stack (cyclic slot distance 1 and 2) are at lea
 });
 
 test("every series colour is at least 3:1 on the card (--panel)", () => {
-  const css = stripComments(read("desktop.css"));
+  const css = stripComments(read("kit.css"));
   const panel = tokenOf(css, "panel");
   assert.strictEqual(panel, "#14171b");
   for (const [i, v] of [...seriesOf(css), tokenOf(css, "an-up"), tokenOf(css, "an-down")].entries()) {
@@ -164,7 +165,7 @@ test("every series colour is at least 3:1 on the card (--panel)", () => {
 });
 
 test("no series or compare colour is magenta (saturated, hue 290-345)", () => {
-  const css = stripComments(read("desktop.css"));
+  const css = stripComments(read("kit.css"));
   for (const [n, v] of [...seriesOf(css).map((v, i) => ["--an-" + (i + 1), v]), ["--an-up", tokenOf(css, "an-up")], ["--an-down", tokenOf(css, "an-down")]]) {
     assert.ok(!isMagenta(v), `${n} ${v} is magenta (hue ${hslOf(v).h.toFixed(0)}, saturation ${(hslOf(v).s * 100).toFixed(0)}%)`);
   }

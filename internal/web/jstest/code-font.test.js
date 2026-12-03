@@ -11,7 +11,8 @@ const path = require("node:path");
 const STATIC = path.join(__dirname, "..", "static");
 const read = (f) => fs.readFileSync(path.join(STATIC, f), "utf8");
 const strip = (s) => s.replace(/\/\*[\s\S]*?\*\//g, "");
-const css = strip(read("desktop.css"));
+// kit.css carries the font faces and the tokens (--font-code); desktop.css the dock rules that use them: read in link order.
+const css = strip(read("kit.css") + "\n" + read("desktop.css"));
 const app = strip(read("app.css"));
 
 function rulesFor(src, sel) {

@@ -1354,22 +1354,22 @@ test("Full history in Audit is a bare kit .link: no UA button chrome, the 2px ri
   const full = btn(host, "Full history in Audit");
   assert.ok(has(full, "link", "t-sm") && full.tag === "button" && full.type === "button");
   // The kit's .link resets the button's own chrome, and nothing the view adds puts any of it back.
-  const kit = /\.link \{([^}]*)\}/.exec(strip(read("desktop.css")));
+  const kit = /\.link \{([^}]*)\}/.exec(strip(read("kit.css")));
   assert.ok(kit, "the kit .link rule");
   for (const d of [/background:\s*none/, /border:\s*0/, /padding:\s*0/, /color:\s*var\(--accent\)/]) assert.match(kit[1], d);
-  assert.match(strip(read("desktop.css")), /:where\(\.btn, \.seg-item, \.nav-item, \.menu-item, \.link, \.input\) \{ font: inherit; \}/, "and the font is the line's, not the button default");
+  assert.match(strip(read("kit.css")), /:where\(\.btn, \.seg-item, \.nav-item, \.menu-item, \.link, \.input\) \{ font: inherit; \}/, "and the font is the line's, not the button default");
   assert.doesNotMatch(accessCss(), /\.link/, "no Access rule restyles it");
   // The ring: primitives.css gives every :focus-visible 2px at offset 2 (desktop.css sets the width and offset), and no
   // rule anywhere takes it off a .link.
   assert.match(strip(read("primitives.css")), /:focus-visible \{ outline: var\(--focus\); outline-offset: var\(--focus-off\); \}/);
-  assert.match(strip(read("desktop.css")), /--focus-w: 2px; --focus-off: 2px;/);
-  for (const f of ["primitives.css", "app.css", "desktop.css"]) {
+  assert.match(strip(read("kit.css")), /--focus-w: 2px; --focus-off: 2px;/);
+  for (const f of ["primitives.css", "app.css", "kit.css", "desktop.css"]) {
     for (const m of strip(read(f)).matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
       if (/\.link(?![\w-])/.test(m[1])) assert.doesNotMatch(m[2], /outline|box-shadow:\s*none/, f + ": " + m[1].trim() + " leaves the ring alone");
     }
   }
   // The ring sits 2px out at offset 2 (4px beyond the button); the card head's 12px / 16px padding keeps it inside the card.
-  assert.match(strip(read("desktop.css")), /\.card-head \{[^}]*padding:\s*var\(--sp-3\) var\(--sp-4\)/);
+  assert.match(strip(read("kit.css")), /\.card-head \{[^}]*padding:\s*var\(--sp-3\) var\(--sp-4\)/);
 });
 
 // Every class the view puts on screen is defined by a stylesheet (classnames.test.js cannot see a class that goes
@@ -1377,7 +1377,7 @@ test("Full history in Audit is a bare kit .link: no UA button chrome, the 2px ri
 test("every class on the drawn view is defined in a stylesheet", async () => {
   const strip = (c) => c.replace(/\/\*[\s\S]*?\*\//g, "");
   const defined = new Set();
-  for (const f of ["tokens.css", "primitives.css", "app.css", "desktop.css"]) {
+  for (const f of ["tokens.css", "primitives.css", "app.css", "kit.css", "desktop.css"]) {
     for (const m of strip(read(f)).matchAll(/\.(-?[_a-zA-Z][\w-]*)/g)) defined.add(m[1]);
   }
   const used = new Set();

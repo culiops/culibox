@@ -598,7 +598,7 @@ test("the source keeps no expand toggle, no focus-restore key and no markup pars
 test("every class on the drawn view is defined in a stylesheet", async () => {
   const strip = (c) => c.replace(/\/\*[\s\S]*?\*\//g, "");
   const defined = new Set();
-  for (const f of ["tokens.css", "primitives.css", "app.css", "desktop.css"]) {
+  for (const f of ["tokens.css", "primitives.css", "app.css", "kit.css", "desktop.css"]) {
     for (const m of strip(fs.readFileSync(path.join(STATIC, f), "utf8")).matchAll(/\.(-?[_a-zA-Z][\w-]*)/g)) defined.add(m[1]);
   }
   const used = new Set();

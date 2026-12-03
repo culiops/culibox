@@ -15,7 +15,8 @@ const STATIC = path.join(__dirname, "..", "static");
 const read = (f) => fs.readFileSync(path.join(STATIC, f), "utf8");
 const stripComments = (s) => s.replace(/\/\*[\s\S]*?\*\//g, "");
 const HTML = read("index.html");
-const DESK_CSS = stripComments(read("desktop.css"));
+// The kit rules are kit.css's and the page rules desktop.css's; the browser reads them in that order (kit-scope.test.js pins the links).
+const DESK_CSS = stripComments(read("kit.css") + "\n" + read("desktop.css"));
 const APP_CSS = stripComments(read("app.css"));
 
 // --- the CSS, as rules ----------------------------------------------------------------------------------------
@@ -716,7 +717,7 @@ test("no rule styles the old Audit page: #au-filters button.on, .au-kpi, .au-ele
 });
 
 test("the Audit rules sit after the kit fence, prefixed with the page", () => {
-  const raw = read("desktop.css");
+  const raw = read("kit.css") + "\n" + read("desktop.css");
   const open = raw.indexOf("/* === kit primitives");
   const close = raw.indexOf("/* === end kit primitives === */");
   assert.ok(open > 0 && close > open);
@@ -3063,7 +3064,7 @@ test("the kit's seg items and Esc hint sit on the 20px line", () => {
   assert.strictEqual(decls(".btn .kbd-hint").get("font-size"), "var(--t-xs)", "the hint's 11px mono is unchanged");
   assert.strictEqual(decls(":root").get("--lh-md"), "20px");
   // Both are kit rules: inside the fence, with no page prefix and no hex.
-  const raw = read("desktop.css");
+  const raw = read("kit.css");
   const fence = raw.slice(raw.indexOf("/* === kit primitives"), raw.indexOf("/* === end kit primitives === */"));
   for (const sel of [".seg > .seg-item {", ".btn .kbd-hint {"]) assert.ok(fence.includes(sel), sel + " is in the kit fence");
   const inFence = (sel) => parseRules(stripComments(fence)).find((r) => parts(r.selector).includes(sel));
@@ -3082,7 +3083,7 @@ test("only the banner, Activity and Access buttons sit on the 20px line; the kit
   for (const sel of [".btn", ".btn-sm", ".btn-lg", ".btn-icon", ".btn-primary", ".btn-ghost", ".btn-danger", ".btn-yes"]) {
     assert.strictEqual(decls(sel).get("line-height"), undefined, sel + " sets no line of its own");
   }
-  const raw = read("desktop.css");
+  const raw = read("kit.css");
   const fence = raw.slice(raw.indexOf("/* === kit primitives"), raw.indexOf("/* === end kit primitives === */"));
   const kit = parseRules(stripComments(fence)).find((r) => parts(r.selector).includes(".btn"));
   assert.ok(kit && !kit.decls.has("line-height"), "the kit .btn rule, inside the fence, has no line-height");
@@ -3500,7 +3501,7 @@ test("dead Compare, histogram and share-chart CSS is gone from both stylesheets"
   // The phone's own components are not drawn on the page, so the page has no rule for them.
   const phoneOnly = /\.an-hbar|\.an-legend|\.an-box|\.an-section|\.an-hint|\.an-grid2|\.an-badge|\.an-bar\b/;
   assert.deepStrictEqual(RULES.filter((r) => parts(r.selector).some((s) => s.startsWith(ANP) && phoneOnly.test(s))).map((r) => r.selector), []);
-  assert.ok(!/Compare block|Compare: the diverging/.test(read("desktop.css") + read("app.css") + read("analytics.js")), "no stale Compare-block comment");
+  assert.ok(!/Compare block|Compare: the diverging/.test(read("kit.css") + read("desktop.css") + read("app.css") + read("analytics.js")), "no stale Compare-block comment");
   assert.ok(!/an-psec-head/.test(read("analytics.js")), "no page head class that nothing builds");
   assert.ok(!/an-card \.card-head > h3 > \.ui-icon/.test(DESK_CSS), "the Tools glyph rule: no card passes a glyph any more");
 });

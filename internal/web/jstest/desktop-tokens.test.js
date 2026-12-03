@@ -1,5 +1,5 @@
-// The desktop design tokens (UI plan 1, #171) live in the :root of desktop.css's
-// one @media block, so mobile never sees them. The values are the design kit's
+// The desktop design tokens (UI plan 1, #171) live in the :root of kit.css (moved out of desktop.css; the phone loads
+// it too). The values are the design kit's
 // (docs/superpowers/design/2026-11-ui-audit/canvas/audit-2026-11/ui-kit.css), whose
 // header holds the measured contrast table. Read as text, like desktop-scope.test.js:
 // a token that is missing, mistyped or declared twice would otherwise only show as a
@@ -24,7 +24,7 @@ function rootDecls(css) {
   });
 }
 
-const decls = rootDecls(read("desktop.css"));
+const decls = rootDecls(read("kit.css"));
 const tok = new Map(decls);
 
 function expectTokens(expected) {

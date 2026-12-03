@@ -512,7 +512,8 @@ test("phone Settings page foot: disabled as before, no title", async () => {
 
 // --- the CSS ----------------------------------------------------------------------------------------
 
-const css = fs.readFileSync(path.join(STATIC, "desktop.css"), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+// The kit (kit.css) and the page rules (desktop.css), in link order.
+const css = (fs.readFileSync(path.join(STATIC, "kit.css"), "utf8") + "\n" + fs.readFileSync(path.join(STATIC, "desktop.css"), "utf8")).replace(/\/\*[\s\S]*?\*\//g, "");
 // Every `selector { decls }` of the file with no nested block in it (the one @media wrapper is skipped).
 const rules = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map((m) => ({ selector: m[1].trim().replace(/\s+/g, " "), body: m[2].replace(/\s+/g, " ").trim() }));
 const parts = (sel) => sel.split(",").map((s) => s.trim());

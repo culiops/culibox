@@ -100,23 +100,24 @@ test("the phone's reach box has its own rules (a card, two columns, muted keys, 
   assert.ok(!/--warn-fg/.test(phoneRule("#spawn-reach .sr-signin.tone-warn")));
 });
 
-test("no phone .sr-* rule reads a desktop-only token (it would silently drop the declaration)", () => {
-  const desk = read("desktop.css");
-  const rootAt = desk.indexOf(":root {");
-  assert.ok(rootAt > 0, "desktop.css has a :root block");
+test("every var(--x) a phone .sr-* rule reads without a fallback is declared (tokens.css, app.css's :root or kit.css's :root)", () => {
+  // The kit (kit.css) is linked at every width and carries the palette and spacing tokens, so no token is desktop-only
+  // any more: a .sr-* rule that reads a name nothing declares would silently drop the declaration.
+  const kitCss = read("kit.css");
+  const rootAt = kitCss.indexOf(":root {");
+  assert.ok(rootAt >= 0, "kit.css has a :root block");
   const declared = (css) => new Set([...css.matchAll(/(--[a-z0-9-]+)\s*:/g)].map((m) => m[1]));
-  const deskRoot = declared(braced(desk, desk.indexOf("{", rootAt)));
-  const phoneHas = new Set([...declared(read("tokens.css")), ...declared(braced(read("app.css"), read("app.css").indexOf("{", read("app.css").indexOf(":root {")))) ]);
-  const deskOnly = [...deskRoot].filter((t) => !phoneHas.has(t));
-  assert.ok(deskOnly.includes("--red") && deskOnly.includes("--sp-2"), "the computed set holds the tokens the phone lacks: " + deskOnly.slice(0, 6));
-  for (const t of ["--panel", "--border", "--fg", "--muted", "--danger", "--warn"]) assert.ok(phoneHas.has(t), t + " exists on the phone");
+  const kitRoot = declared(braced(kitCss, kitCss.indexOf("{", rootAt)));
+  const known = new Set([...declared(read("tokens.css")), ...declared(braced(read("app.css"), read("app.css").indexOf("{", read("app.css").indexOf(":root {")))), ...kitRoot]);
+  assert.ok(kitRoot.has("--red") && kitRoot.has("--sp-2"), "kit.css's :root holds the tokens the phone's rules read: " + [...kitRoot].slice(0, 6));
+  for (const t of ["--panel", "--border", "--fg", "--muted", "--danger", "--warn"]) assert.ok(known.has(t), t + " is declared");
   let checked = 0;
   for (const r of rulesOf(phoneCss())) {
     if (!r.sel.some((s) => /\.sr-|#spawn-reach/.test(s))) continue;
     checked++;
     for (const m of r.body.matchAll(/var\(\s*(--[a-z0-9-]+)\s*(,)?/g)) {
-      if (!deskOnly.includes(m[1])) continue;
-      assert.ok(m[2], r.sel.join(", ") + " reads desktop-only " + m[1] + " with no fallback");
+      if (known.has(m[1])) continue;
+      assert.ok(m[2], r.sel.join(", ") + " reads " + m[1] + ", which nothing declares, with no fallback");
     }
   }
   assert.ok(checked >= 8, "the phone .sr-* rules were found: " + checked);
