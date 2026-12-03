@@ -589,3 +589,151 @@
   .seg:has(> .seg-item)[hidden], .menu:has(> .menu-item, > .menu-row)[hidden], .field:has(> .field-label)[hidden],
   .dlg > .dlg-head[hidden], .dlg > .dlg-body[hidden], .dlg > .dlg-foot[hidden] { display: none; }
   /* === end kit primitives === */
+
+  /* === shared: session rows (desktop and phone) === */
+  /* Moved out of desktop.css verbatim (so `git diff --color-moved` is a pure move): the workspace header, the compact row and its
+     sub-lines. The phone draws the same list (renderSession compact); its differences are in phone.css. */
+  /* A workspace group header (#340 S5, the mockup's .wsh): a 28px row, the toggle button takes the room and the amber
+     pip (and the "+" of a later task) never shrink. The name is as wide as its text (the count sits right after it) and
+     ellipsizes when short of room; the dots give up their room first (flex-shrink 1000), and the toggle clips, so at the
+     sidebar's 200px minimum nothing inside it can paint over the pip or the "+". */
+  #sessions .wsh { list-style: none; display: flex; align-items: center; gap: 4px; height: 28px; padding: 0 6px 0 4px; margin-top: 8px; border-radius: var(--r-chip); }
+  #sessions .wsh:first-child { margin-top: 4px; }
+  #sessions .wsh:hover { background: var(--hover); }
+  #sessions .wsh .wtog {
+    flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; height: 100%; padding: 0; border: 0; background: transparent;
+    font: inherit; font-size: var(--t-sm); font-weight: var(--w-semibold); color: var(--fg); text-align: left; cursor: pointer;
+    overflow: hidden;
+  }
+  #sessions .wsh .wcv, #sessions .wsh .wf { flex: none; display: inline-flex; color: var(--muted); }
+  #sessions .wsh .wname { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #sessions .wsh .wcount { flex: none; color: var(--muted); font-weight: var(--w-regular); font-variant-numeric: tabular-nums; }
+  #sessions .wsh .wdots { display: inline-flex; gap: 3px; margin-left: 2px; flex: 0 1000 auto; min-width: 0; overflow: hidden; }
+  #sessions .wsh .wdot { flex: none; width: 6px; height: 6px; margin-top: 0; }
+  #sessions .wsh .wpip {
+    flex: none; display: inline-flex; align-items: center; gap: 5px; padding: 0 6px; height: 18px; border-radius: var(--r-chip);
+    color: var(--amber); background: var(--amber-tint); font-size: var(--t-xs); font-weight: var(--w-semibold);
+  }
+  #sessions .wsh .wpip .dot { margin-top: 0; }
+  /* The + (the mockup's .wplus): hidden until the header is hovered or holds focus, then 22px square. It never shrinks. */
+  #sessions .wsh .wplus {
+    flex: none; display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; padding: 0; border: 0;
+    border-radius: var(--r-chip); background: transparent; color: var(--muted); cursor: pointer; opacity: 0;
+  }
+  #sessions .wsh:hover .wplus, #sessions .wsh:focus-within .wplus { opacity: 1; }
+  #sessions .wsh .wplus:hover { background: var(--line); color: var(--fg); }
+  /* A stale list drops its amber, as the Needs you label did (above). */
+  #sessions.sess-stale .wsh .wpip { color: var(--muted); background: var(--raise); }
+  /* A row is 6px + the 20px name line + the 18px sub-line + 6px = 50px (the frame's .srow), the dot
+     10px before the name. */
+  #sessions .drow {
+    position: relative; gap: 10px; align-items: flex-start; padding: 6px 8px; margin-bottom: 1px;
+    border: 0; border-radius: var(--r-chip); background: transparent;
+  }
+  /* A row under a workspace header is indented 14px; a nested shell 32px (the mockup's by-ws rows). */
+  #sessions .drow:not(.nested) { padding-left: 14px; }
+  #sessions .drow:hover { background: var(--hover); } /* half a step: quieter than the selected row's --raise */
+  #sessions .drow.sel { background: var(--raise); }
+  /* Open in some pane (not necessarily the focused one): a 2px bar on the sidebar's own edge (the
+     row sits 8px in), 6px short of the row's top and bottom, faint (m1-1's .is-in-pane). The selected
+     row keeps the accent bar (founder C1: selected = accent bar + --raise fill). */
+  #sessions .drow.inpane::before {
+    content: ""; position: absolute; left: -8px; top: 6px; bottom: 6px; width: 2px;
+    border-radius: 1px; background: var(--faint); pointer-events: none;
+  }
+  #sessions .drow.sel.inpane::before { background: var(--accent); }
+  #sessions .drow .dot { margin-top: 6px; }
+  /* Write window open AND the session viewed elsewhere: the kit's red ring (.dot.is-elevated) and the viewer's outline
+     (primitives.css .dot.watching) both take the dot's edge, and the outline would paint over the ring. One shadow list
+     draws the red ring inside and the viewer's 2px foreground ring outside it; the outline is dropped. */
+  .dot.is-elevated.watching { outline: 0; box-shadow: 0 0 0 2px var(--panel), 0 0 0 3.5px var(--red), 0 0 0 4.5px var(--panel), 0 0 0 6.5px var(--fg); }
+  #sessions .drow .sname { gap: 6px; font-size: var(--t-md); line-height: var(--lh-md); }
+  #sessions .drow .nm { flex: 1; min-width: 0; color: var(--fg); }
+  /* The kind icon before the name (terminal or the Claude mark). The sub-line starts under the name: 13px of icon plus
+     .sname's 6px gap. */
+  #sessions .drow .sname .ak { flex: none; display: inline-flex; color: var(--muted); }
+  /* The logo carries the row's state (#377), so the sidebar row has no dot. Colour = state; idle, ended, reconnecting and unknown
+     keep the --muted above. Each rule names .sname so it out-specifies that base rule. Waiting adds a 1.5px amber ring and a
+     viewer elsewhere a 2px --fg ring: both are pseudo-elements around the logo (never an outline, which Safari 16 draws square),
+     out of flow, so no row shifts. */
+  #sessions .drow .sname .ak-working { color: var(--fg); }
+  #sessions .drow .sname .ak-claude.ak-working { color: var(--agent-brand); }
+  #sessions .drow .sname .ak-waiting { color: var(--warn-fg); position: relative; }
+  #sessions .drow .sname .ak-waiting::after {
+    content: ""; position: absolute; inset: -3px; border: 1.5px solid var(--warn-fg); border-radius: 50%; pointer-events: none;
+  }
+  #sessions .drow .sname .ak-crashed { color: var(--danger); }
+  #sessions .drow .sname .ak-watching { position: relative; }
+  #sessions .drow .sname .ak-watching::before {
+    content: ""; position: absolute; inset: -3px; border: 2px solid var(--fg); border-radius: 50%; pointer-events: none;
+  }
+  /* Both at once: the viewer ring steps out one pixel and thins to 1.5px. -5px ended 1px from the name (touching its first letter,
+     and the nested row's arrow); -4px clears it by 2px. The amber ring (-3px) paints over the viewer ring's inner 0.5px. */
+  #sessions .drow .sname .ak-waiting.ak-watching::before { inset: -4px; border: 1.5px solid var(--fg); }
+  /* Can't reach / signed out: the logo drops its state colour and the amber ring, like the stale dot (the hollow dot's red write
+     ring is not a logo concern). The viewer's ring stays, as the stale dot keeps its outline. Doubled .ak so it out-specifies
+     the highest colour rule above (.ak-claude.ak-working) whatever the order. */
+  #sessions.sess-stale .drow .sname .ak.ak { color: var(--muted); }
+  #sessions.sess-stale .drow .sname .ak.ak::after { display: none; }
+  #sessions .drow.nested .ak svg { width: 12px; height: 12px; }
+  #sessions .drow:not(.nested):has(.ak) .sub { padding-left: 19px; }
+  #sessions .drow:not(.nested) .nm { font-weight: var(--w-medium); line-height: var(--lh-md); }
+  #sessions .drow .bdg { flex: none; }
+  /* One chip. Neutral: box is a raised tile, host adds a 1px outline, and only
+     an open write window is red (D23). */
+  .dchip {
+    flex: none; padding: 0 6px; font: 500 var(--t-xs)/18px var(--font-ui); white-space: nowrap;
+    color: var(--muted); background: var(--raise); border-radius: var(--r-chip);
+  }
+  /* The tier is a machine word: the kit's .chip-box / .chip-host (mono, 400). */
+  .dchip.box, .dchip.host { font-family: var(--font-mono); font-weight: var(--w-regular); }
+  .dchip.host { box-shadow: inset 0 0 0 1px var(--faint); }
+  /* The kit's .chip-write, as the pane header's write chip. */
+  .dchip.write { color: var(--red); background: var(--red-tint); box-shadow: inset 0 0 0 1px rgba(240,106,106,.45); font-family: var(--font-mono); font-weight: var(--w-semibold); }
+  #sessions .drow:hover .dchip.box { background: var(--line); }
+  /* A tier chip is its glyph, then its word. */
+  #sessions .dchip.tchip { display: inline-flex; align-items: center; gap: 3px; }
+  #sessions .dchip .tchip-i { flex: none; }
+  #sessions .dchip.host .tchip-i { color: var(--fg); }
+  /* The ⋯ takes no room until the row is hovered or something in it is
+     focused; it stays tabbable so a keyboard user reaches it. Its look is the kit's .btn .btn-ghost
+     .btn-icon .btn-sm (24px, --t-sm: the frames' .row-menu) from paintCompactRow; what is here is the
+     reveal and the resets of app.css's id-level #sessions .kbtn (14px font, 0 4px padding). The -2px
+     margins keep the name line's 20px: a 24px button must not make the row taller on hover. */
+  #sessions .drow .kbtn {
+    flex: none; width: 0; height: var(--h-sm); margin: -2px 0; padding: 0; border: 0; overflow: hidden; opacity: 0;
+    font: var(--w-medium) var(--t-sm)/1 var(--font-ui); border-radius: var(--r-chip);
+  }
+  /* Shown on hover, on the selected row, and while its own menu is open (m5-1: the opener stays, pressed). */
+  #sessions .drow:hover .kbtn, #sessions .drow:focus-within .kbtn, #sessions .drow .kbtn:focus-visible,
+  #sessions .drow.sel .kbtn, #sessions .drow .kbtn[aria-expanded="true"] {
+    width: var(--h-sm); opacity: 1;
+  }
+  /* Touch screens wider than 700px have no hover, so the ⋯ would never show:
+     keep it visible (#12). Nested in the desktop block on purpose. */
+  @media (hover: none) {
+    #sessions .drow .kbtn { width: var(--h-sm); opacity: 1; }
+    #sessions .wsh .wplus { opacity: 1; }
+  }
+  #sessions .drow .kbtn:hover { background: var(--line); color: var(--fg); }
+  /* The kit's pressed look (.btn[aria-pressed="true"]): a menu button is expanded, not pressed, so it says so with aria-expanded. */
+  #sessions .drow .kbtn[aria-expanded="true"] { background: var(--raise); color: var(--fg); box-shadow: inset 0 0 0 1px var(--faint); }
+  #sessions .drow .nm:focus-visible { border-radius: 2px; }
+  #sessions .drow .sub {
+    font-size: var(--t-sm); line-height: var(--lh-sm); color: var(--muted); cursor: pointer;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  #sessions .drow .sub.amber { color: var(--amber); }
+  /* The CPU and memory line (#130, resline.js; mockup 256-130 05): the whole line is the process-list button (the 290px
+     column has no room for the numbers and a separate button), the small activity tile at its end says it can be pressed;
+     hover and the open state light it like the row's ⋯. Under it, a box at its memory cap (and a box whose processes the
+     kernel killed for memory) gets the amber warning; an OOM count that rose since the last sample is red. */
+  #sessions .drow .hl-res { display: flex; align-items: center; gap: 4px; max-width: calc(100% - 19px); box-sizing: border-box; margin: 0 0 0 15px; padding: 0 4px; border: 0; border-radius: var(--r-chip); background: transparent; font: inherit; font-size: var(--t-sm); line-height: var(--lh-sm); color: var(--muted); font-variant-numeric: tabular-nums; text-align: left; cursor: pointer; }
+  #sessions .drow .hl-res:hover, #sessions .drow .hl-res[aria-expanded="true"] { color: var(--fg); background: var(--raise); }
+  #sessions .drow .hl-res-t { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #sessions .drow .hl-pchip { flex: none; display: inline-grid; place-items: center; width: 18px; height: 16px; border-radius: var(--r-chip); background: var(--raise); color: var(--muted); }
+  #sessions .drow .hl-res:hover .hl-pchip, #sessions .drow .hl-res[aria-expanded="true"] .hl-pchip { background: var(--line); color: var(--fg); }
+  #sessions .drow .hl-cap { display: flex; gap: 6px; align-items: flex-start; margin: 4px 0 2px 19px; padding: 5px 8px; border-radius: var(--r-ctl); background: var(--amber-tint); color: var(--amber); font-size: var(--t-sm); line-height: var(--lh-sm); }
+  #sessions .drow .hl-cap .ui-icon { flex: none; margin-top: 3px; }
+  #sessions .drow .hl-cap.hl-oom.is-new { background: var(--red-tint); color: var(--red); }
+  /* === end shared: session rows === */

@@ -2,7 +2,7 @@
 // while waiting, a 2px foreground ring while the session is viewed elsewhere, a muted look while the list is stale.
 // Read as text, like sidebar-ws.test.js. The tests pin the CASCADE, not only the rule text: every state rule must beat
 // the base `.ak` rule (an id-level rule that would otherwise keep every logo muted), the stale rule must beat every
-// colour rule, and every rule must sit in desktop.css's single `@media (min-width: 701px)` block.
+// colour rule, and every rule must sit at the top level of kit.css (shared by desktop and phone; no width media there).
 const test = require("node:test");
 const assert = require("node:assert");
 const fs = require("node:fs");
@@ -10,8 +10,8 @@ const path = require("node:path");
 
 const STATIC = path.join(__dirname, "..", "static");
 const stripComments = (s) => s.replace(/\/\*[\s\S]*?\*\//g, "");
-const css = stripComments(fs.readFileSync(path.join(STATIC, "desktop.css"), "utf8"));
-const DESKTOP = "@media (min-width: 701px)";
+const css = stripComments(fs.readFileSync(path.join(STATIC, "kit.css"), "utf8"));
+const SHARED = ""; // no at-rule around a shared rule (kit-scope.test.js: kit.css has no width media)
 
 // parseRules: every style rule of `src` as { selector, decls: [[prop, value]], at, pos }, in file order. `at` is the chain of
 // at-rules around the rule; a ";" or a brace inside quotes or parentheses belongs to the value (as in desktop-primitives.test.js).
@@ -66,7 +66,7 @@ function parts(sel) {
 }
 
 // specificity: [ids, classes + attributes + pseudo-classes, types + pseudo-elements] of one complex selector. Enough for
-// what desktop.css's session rows use: :not()/:is()/:has() count as their argument, :where() as nothing.
+// what the shared session rows use: :not()/:is()/:has() count as their argument, :where() as nothing.
 function specificity(sel) {
   const s = [0, 0, 0];
   const add = (t) => { s[0] += t[0]; s[1] += t[1]; s[2] += t[2]; };
@@ -91,7 +91,7 @@ const entries = rules.flatMap((r) => parts(r.selector).map((sel) => ({ sel, rule
 function one(sel) {
   const hits = entries.filter((e) => e.sel === sel);
   assert.strictEqual(hits.length, 1, "exactly one rule for `" + sel + "`, found " + hits.length);
-  assert.strictEqual(hits[0].rule.at, DESKTOP, "`" + sel + "` lives in the single desktop @media block");
+  assert.strictEqual(hits[0].rule.at, SHARED, "`" + sel + "` lives at the top level of kit.css");
   return hits[0];
 }
 const decl = (e, prop) => (e.rule.decls.find(([p]) => p === prop) || [])[1];
@@ -179,8 +179,8 @@ test("the cascade: every state rule beats the base rule, the stale rules beat ev
   assert.ok(cmp(hide.spec, ring.spec) > 0 && hide.pos > ring.pos, "the stale rule hides the amber ring");
 });
 
-test("every new rule sits in the single desktop @media block, with no outline, no hex and no layout change", () => {
-  assert.strictEqual(css.split(DESKTOP).length - 1, 1, "one desktop @media block");
+test("every new rule sits at the top level of kit.css, with no outline, no hex and no layout change", () => {
+  assert.doesNotMatch(css, /@media[^{]*\b(min|max)-width/, "no width media in the shared kit");
   for (const sel of ALL) {
     const e = one(sel);
     for (const [p, v] of e.rule.decls) {

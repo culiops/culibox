@@ -194,7 +194,7 @@ test("the desktop list has one reconcile, deskListPaint, with the header signatu
 });
 
 test("header CSS: the dots give way first, nothing paints over the pip or +", () => {
-  const css = read("desktop.css").replace(/\/\*[\s\S]*?\*\//g, "");
+  const css = read("kit.css").replace(/\/\*[\s\S]*?\*\//g, "");
   const rule = (sel) => {
     const esc = sel.replace(/[.[\]#]/g, "\\$&").replace(/ /g, "\\s+");
     const m = new RegExp("(?:^|[}\\s])" + esc + "\\s*\\{([^}]*)\\}").exec(css);
@@ -392,7 +392,7 @@ test("rowLocal carries the row kind, and rowSig moves with it, so a late profile
 });
 
 test("row CSS: the sub-line starts under the name", () => {
-  const css = read("desktop.css").replace(/\/\*[\s\S]*?\*\//g, "");
+  const css = read("kit.css").replace(/\/\*[\s\S]*?\*\//g, "");
   const rule = (sel) => {
     const esc = sel.replace(/[.[\]#():]/g, "\\$&").replace(/ /g, "\\s+");
     const m = new RegExp("(?:^|[}\\s])" + esc + "\\s*\\{([^}]*)\\}").exec(css);
@@ -488,7 +488,7 @@ test("applyProfileCwd keeps a group's path over the profile's default_cwd", () =
 });
 
 test("+ CSS: hidden until hover or focus, always shown without hover", () => {
-  const css = read("desktop.css").replace(/\/\*[\s\S]*?\*\//g, "");
+  const css = read("kit.css").replace(/\/\*[\s\S]*?\*\//g, "");
   const rule = (sel) => {
     const esc = sel.replace(/[.[\]#:()]/g, "\\$&").replace(/ /g, "\\s+");
     const m = new RegExp("(?:^|[}\\s])" + esc + "\\s*\\{([^}]*)\\}").exec(css);
@@ -507,11 +507,10 @@ test("+ CSS: hidden until hover or focus, always shown without hover", () => {
   const hov = rule("#sessions .wsh .wplus:hover") || "";
   assert.match(hov, /background:\s*var\(--line\)/);
   assert.match(hov, /color:\s*var\(--fg\)/);
-  // the hover: none rule sits inside the desktop block (desktop-scope.test.js guards the block itself)
-  const desktopAt = css.indexOf("@media (min-width: 701px)");
-  const noHoverAt = css.indexOf("@media (hover: none)");
+  // The hover: none rule moved with the rows to kit.css (shared by desktop and phone; kit-scope.test.js: no width media there).
+  // The phone shows the + without any hover query (phone.css, phone-sessions-css.test.js).
   const m = /@media \(hover: none\)\s*\{([^@]*?\})\s*\}/.exec(css);
-  assert.ok(desktopAt >= 0 && noHoverAt > desktopAt, "nested after the desktop block opens");
+  assert.ok(m, "the hover: none rule is in kit.css");
   assert.match(m[1], /#sessions \.wsh \.wplus\s*\{\s*opacity:\s*1;\s*\}/);
 });
 

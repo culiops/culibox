@@ -19,4 +19,31 @@
   .btn { min-width: var(--tap); }
   /* kit.css .check is a flex row whose height is its label's: the whole row is the tap target. */
   .check { min-height: var(--tap); }
+
+  /* --- the Sessions screen: the shared session rows (kit.css, "shared: session rows") at the phone's size --- */
+  /* kit.css `#sessions .drow .kbtn` is 0 wide and invisible until the row is hovered; a phone has no hover. (Not inside a
+     (hover: none) query: Android has no hover, but Playwright's default Chromium does, and one rule serves both.) The -2px
+     margins of the kit rule stay: the row takes its height from the 44px name button below. */
+  #sessions .drow .kbtn { width: var(--tap); height: var(--tap); opacity: 1; }
+  /* kit.css `#sessions .wsh .wplus` is 22px square and invisible until the header is hovered. */
+  #sessions .wsh .wplus { width: var(--tap); height: var(--tap); opacity: 1; }
+  /* kit.css `#sessions .wsh` is a 28px row: the toggle and the + are 44px tall, so the header grows to them. */
+  #sessions .wsh { height: auto; min-height: var(--tap); }
+  #sessions .wsh .wtog { min-height: var(--tap); }
+  /* The session's name is the row's open button (a legacy class, no --h-* token): the 44px floor. */
+  #sessions .drow .nm { min-height: var(--tap); }
+  /* Mockup 01 B: the account chip is text, not a tile (kit.css `.dchip` is a raised chip with a --raise fill). */
+  #sessions .dchip.acct { border-color: transparent; color: var(--muted); }
+  /* The bottom nav's waiting pip is amber (an agent needs you); app.css draws it in --warn-fg on --bg. */
+  #mobile-nav .mn-pip { background: var(--amber); color: var(--on-fill); }
+  /* The action sheet's rows (app.css draws them 58px tall in 14px mono with a rule under each) take the kit menu item's
+     look (kit.css `.menu-item`): --tap tall, --t-md, 10px side padding, a 16px icon slot, red for End. */
+  #sheet-modal .arow {
+    gap: 10px; min-height: var(--tap); padding: 0 10px; font-size: var(--t-md); border-bottom: 0; border-radius: var(--r-chip);
+  }
+  #sheet-modal .arow:active { background: var(--raise); }
+  #sheet-modal .arow .gl { width: 16px; color: var(--muted); }
+  #sheet-modal .arow .gl svg { width: 14px; height: 14px; }
+  #sheet-modal .arow.dgr { color: var(--red); }
+  #sheet-modal .arow.dgr .gl { color: var(--red); }
 }
