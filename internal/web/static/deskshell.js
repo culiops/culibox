@@ -112,6 +112,28 @@ function deskWsGroups(sessions, collapsed) {
     (b.waiting > 0) - (a.waiting > 0) || (a.key === "") - (b.key === "") || text(a.label, b.label) || text(a.path, b.path));
 }
 
+// deskGroupProfile: the profile a workspace group's + opens New session with. The
+// profile of the newest agent session in that workspace (the folder's own last
+// used), else a profile whose folder is that workspace (default_cwd, or clone_of
+// for a private copy), else "" (the dialog then picks as it always does: the last
+// used anywhere). The quick-shell profile and a profile that no longer exists
+// never decide. root is the group's workspace_root ("" is Other, which has no +).
+function deskGroupProfile(sessions, root, profiles, shellProfile) {
+  if (typeof root !== "string" || root === "") return "";
+  const names = new Set((profiles || []).map((p) => p && p.name).filter((n) => typeof n === "string" && n !== "" && n !== shellProfile));
+  const at = (s) => { const t = Date.parse(s.created); return Number.isFinite(t) ? t : 0; };
+  let best = null;
+  for (const s of sessions || []) {
+    if (!s || s.workspace_root !== root || !names.has(s.agent)) continue;
+    if (!best || at(s) > at(best)) best = s;
+  }
+  if (best) return best.agent;
+  const trim = (v) => (typeof v === "string" ? v.replace(/\/+$/, "") : "");
+  const want = trim(root);
+  const own = (profiles || []).find((p) => p && names.has(p.name) && (trim(p.default_cwd) === want || trim(p.clone_of) === want));
+  return own ? own.name : "";
+}
+
 // deskGroups: the desktop sidebar's groups, now by workspace (deskWsGroups). The
 // name stays for its callers. The phone's list does not come through here: it
 // keeps sessionGroups and needsYou (app.js refreshSessions).
@@ -789,6 +811,6 @@ function paneTabsClass(defs) {
 }
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { deskContainmentChip, deskWsLabels, deskWsGroups, deskWsHeaderSig, wsCollapsedRead, wsCollapsedWrite, wsCollapsedToggle, DESK_WS_COLLAPSED_KEY, DESK_WS_COLLAPSED_CAP, deskGroups, deskOrder, jumpOrder, nextNeedsYou, deskConnState, deskConnHelp, DESK_STOPPED_HELP, deskDot, deskLogoState, deskLogoLabel, DESK_VIEWED_ARIA, DESK_VIEWED_TITLE, headerDot, sessionElevated, elevatedCount, costTodayRange, rowChip, deskRowKind, tabSwitchFacts, DESK_CLONE_TITLE, rowSubline, bashCommand,
+  module.exports = { deskContainmentChip, deskWsLabels, deskWsGroups, deskGroupProfile, deskWsHeaderSig, wsCollapsedRead, wsCollapsedWrite, wsCollapsedToggle, DESK_WS_COLLAPSED_KEY, DESK_WS_COLLAPSED_CAP, deskGroups, deskOrder, jumpOrder, nextNeedsYou, deskConnState, deskConnHelp, DESK_STOPPED_HELP, deskDot, deskLogoState, deskLogoLabel, DESK_VIEWED_ARIA, DESK_VIEWED_TITLE, headerDot, sessionElevated, elevatedCount, costTodayRange, rowChip, deskRowKind, tabSwitchFacts, DESK_CLONE_TITLE, rowSubline, bashCommand,
     paneHeaderModel, fmtSessionCost, headerSyncKey, drawerFor, needStripModel, stripLabel, stripKey, stripHoldKey, emptyStateModel, emptyFirstStartLine, emptyFirstTokenLine, emptyFirstDocker, welcomeToken, pushRecentProfile, readRecent, writeRecent, deskStorage, bootFlags, paneTitle, paneTabs, paneFilesToggle, paneTabsClass, modelLabel, metaUnitsOff };
 }

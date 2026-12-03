@@ -3004,14 +3004,15 @@ function renderDesktopEntry(it) {
       h.append(pip);
     }
     if (it.path !== "") {
-      // The + only opens New session with this folder in the field (the user sees it before Start); it never spawns.
+      // The + only opens New session with this folder in the field (the user sees it before Start); it never spawns. The profile is
+      // the folder's (deskGroupProfile: its newest session's, else the one whose folder it is), not the last spawn's anywhere.
       const plus = document.createElement("button");
       plus.className = "wplus";
       plus.setAttribute("type", "button");
       plus.title = "New session in " + shortPath(it.path);
       plus.setAttribute("aria-label", "New session in " + it.label);
       plus.append(uiIcon(ICON_LOCKED.new, { size: 13 }));
-      plus.onclick = () => openSpawnDialog(null, { cwd: it.path, source: "group" });
+      plus.onclick = () => openSpawnDialog(deskGroupProfile(lastSessions, it.path, profiles, window.shellProfile || "") || null, { cwd: it.path, source: "group" });
       h.append(plus);
     }
     return h;
@@ -7064,8 +7065,9 @@ async function openSpawnDialog(preselectAgent, prefill) {
   }
   spawnAcctPasteClose(); // an unsaved token never survives close and reopen: the paste form starts empty and hidden
   const last = loadLastSpawn();
-  // An explicit profile (palette, Start, Duplicate) is honoured as asked; the
-  // default pick is the last used, never the quick-shell profile.
+  // An explicit profile (palette, Start, Duplicate, a workspace group's + with the
+  // folder's profile) is honoured as asked; the default pick is the last used,
+  // never the quick-shell profile.
   const want = preselectAgent && profiles.some((p) => p.name === preselectAgent)
     ? preselectAgent
     : pickSpawnProfile(profiles, last, window.shellProfile || "", loadSpawnTried());

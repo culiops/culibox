@@ -1293,3 +1293,38 @@ test("rowSubline: a stopped row reads stopped with the help as its hover text; a
   assert.equal(d.deskConnHelp(null), "");
   assert.ok(!("title" in d.rowSubline({ exited: true, activity: "done" })));
 });
+
+// --- a workspace group's + (New session in this folder) ----------------------------------------------------------------------
+
+test("deskGroupProfile: the newest agent session in the folder decides, not the last spawn anywhere", () => {
+  const profiles = [{ name: "desk", default_cwd: "/home/u/culibox" }, { name: "culibox", clone_of: "/home/u/repo" }, { name: "claude" }, { name: "bash" }];
+  const sessions = [
+    { id: "a", agent: "claude", workspace_root: "/home/u/repo", created: "2026-12-01T09:00:00Z" },
+    { id: "b", agent: "culibox", workspace_root: "/home/u/repo", created: "2026-12-02T09:00:00Z" },
+    { id: "c", agent: "bash", workspace_root: "/home/u/repo", created: "2026-12-03T09:00:00Z" }, // a shell never decides
+    { id: "d", agent: "desk", workspace_root: "/home/u/culibox", created: "2026-12-03T10:00:00Z" },
+    { id: "e", agent: "gone", workspace_root: "/home/u/repo", created: "2026-12-03T11:00:00Z" }, // a deleted profile never decides
+  ];
+  assert.strictEqual(d.deskGroupProfile(sessions, "/home/u/repo", profiles, "bash"), "culibox");
+  assert.strictEqual(d.deskGroupProfile(sessions, "/home/u/culibox", profiles, "bash"), "desk");
+});
+
+test("deskGroupProfile: no agent session there falls back to the profile whose folder it is, else none (the dialog's own pick)", () => {
+  const profiles = [{ name: "claude" }, { name: "desk", default_cwd: "/home/u/culibox/" }, { name: "culibox", clone_of: "/home/u/repo" }, { name: "bash" }];
+  const shellsOnly = [{ id: "s", agent: "bash", workspace_root: "/home/u/culibox", created: "2026-12-03T09:00:00Z" }];
+  assert.strictEqual(d.deskGroupProfile(shellsOnly, "/home/u/culibox", profiles, "bash"), "desk");
+  assert.strictEqual(d.deskGroupProfile([], "/home/u/repo", profiles, "bash"), "culibox");
+  assert.strictEqual(d.deskGroupProfile([], "/srv/other", profiles, "bash"), "");
+  assert.strictEqual(d.deskGroupProfile(null, "/srv/other", null, ""), "");
+  // the shell profile is never the folder's profile, even when its folder matches
+  assert.strictEqual(d.deskGroupProfile([], "/srv/sh", [{ name: "bash", default_cwd: "/srv/sh" }], "bash"), "");
+  // the Other group (no folder) has no + and no profile
+  assert.strictEqual(d.deskGroupProfile([{ id: "x", agent: "claude", created: "2026-12-03T09:00:00Z" }], "", profiles, "bash"), "");
+});
+
+test("the group's + opens New session with the folder's profile and the folder, never the last spawn's profile", () => {
+  const src = require("node:fs").readFileSync(require("node:path").join(__dirname, "../static/app.js"), "utf8");
+  const m = src.match(/plus\.onclick = \(\) => ([^\n]+)/);
+  assert.ok(m, "the + handler");
+  assert.match(m[1], /openSpawnDialog\(deskGroupProfile\(lastSessions, it\.path, profiles, window\.shellProfile \|\| ""\) \|\| null, \{ cwd: it\.path, source: "group" \}\)/);
+});
