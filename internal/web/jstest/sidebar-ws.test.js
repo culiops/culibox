@@ -322,7 +322,8 @@ test("row CSS: the sub-line starts under the name", () => {
 // ---- #340 S5 (Task 5): the group's +, and its path surviving a profile switch ---------------------------------
 test("the group + opens New session on the group's path; Other has none", () => {
   const calls = [];
-  const ctx = headerCtx({ openSpawnDialog: (...a) => calls.push(a) });
+  // No session or profile of this folder: no profile is named, so the dialog picks as it always did.
+  const ctx = headerCtx({ openSpawnDialog: (...a) => calls.push(a), deskGroupProfile: desk.deskGroupProfile, lastSessions: [], profiles: [], window: {} });
   const li = ctx.renderDesktopEntry(APP);
   const plus = li.querySelector(".wplus");
   assert.ok(plus, ".wplus");
@@ -343,6 +344,21 @@ test("the group + opens New session on the group's path; Other has none", () => 
 
   const other = ctx.renderDesktopEntry({ id: "grp:", header: true, key: "", path: "", label: "Other", count: 1, waiting: 0, dots: ["dot idle"], collapsed: false });
   assert.strictEqual(other.querySelector(".wplus"), null);
+
+  // The folder's newest agent session decides the profile, not the last spawn anywhere (the quick shell never does).
+  const picked = [];
+  const ctx2 = headerCtx({
+    openSpawnDialog: (...a) => picked.push(a), deskGroupProfile: desk.deskGroupProfile, window: { shellProfile: "bash" },
+    profiles: [{ name: "alpha" }, { name: "beta" }, { name: "bash" }],
+    lastSessions: [
+      { id: "a", agent: "alpha", workspace_root: "/h/u/app", created: "2026-12-03T09:00:00Z" },
+      { id: "s", agent: "bash", workspace_root: "/h/u/app", created: "2026-12-03T09:30:00Z" },
+      { id: "b", agent: "beta", workspace_root: "/h/u/other", created: "2026-12-03T10:00:00Z" },
+    ],
+  });
+  ctx2.renderDesktopEntry(APP).querySelector(".wplus").click();
+  assert.strictEqual(picked[0][0], "alpha");
+  assert.deepStrictEqual(Object.assign({}, picked[0][1]), { cwd: "/h/u/app", source: "group" });
   assert.strictEqual(calls.length, 1, "building a header never opens the dialog");
 });
 

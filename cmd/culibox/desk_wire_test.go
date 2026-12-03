@@ -52,7 +52,7 @@ func TestDeskSeedUsesTheClaudeAgentsBinNotItsKind(t *testing.T) {
 	if !ok || reason != "" {
 		t.Fatalf("no seed: %q", reason)
 	}
-	if p.Name != "desk" || p.Bin != "/opt/bin/my-agent" || p.Runtime != config.RuntimeBox || !p.BoxOnly ||
+	if p.Name != "desk" || p.Bin != "/opt/bin/my-agent" || p.Runtime != config.RuntimeBox || p.BoxOnly ||
 		p.DefaultCwd != filepath.Join(home, "culibox") || p.Account != "" || p.Options != nil {
 		t.Fatalf("seed = %+v", p)
 	}

@@ -231,6 +231,9 @@ func classifySpawnErr(err error) (status int, msg, code string) {
 	case errors.Is(err, desk.ErrGuides):
 		// The one failure of a ready Desk: its guides folder cannot be made a real folder.
 		return http.StatusInternalServerError, err.Error(), "desk_guides"
+	case errors.Is(err, desk.ErrGitInDesk):
+		// Desk's folder holds a .git CuliBox did not make; the user removes it.
+		return http.StatusConflict, err.Error(), "desk_git"
 	case errors.Is(err, desk.ErrGuidesWorkspace):
 		// The workspace the caller sent is Desk's guides folder or inside it.
 		return http.StatusBadRequest, err.Error(), "desk_guides_workspace"

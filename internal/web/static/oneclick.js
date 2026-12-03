@@ -84,8 +84,20 @@ function oneClickPlan(input) {
   const tier = ocDep("spawnRuntimeDefault", "./tier.js")(p, meta ? meta.box_runtime || "" : "");
   const prefill = { agent: p.name, cwd, runtime: tier || ocText(p.runtime), clone: false, options: {} };
 
-  // Tier: a Host run is the dialog's to confirm (hostDropsConfirm and the Host warning), never a one-click spawn.
-  if (tier === "host") return dialog("This profile runs on the host.", prefill);
+  // Desk: its folder must be CuliBox's before anything about the folder can be asked. null when it is (or this is not Desk).
+  const deskStep = () => {
+    if (!isDesk) return null;
+    const state = desk ? desk.state : "";
+    if (state === "absent") return { action: "create", prefill };
+    if (state === "invalid") return { action: "repair", prefill };
+    if (state === "foreign") return { action: "refuse", reason: ocText(desk.reason) || "The Desk folder was not made by CuliBox." };
+    if (!OC_STATES.includes(state)) return dialog("Desk's state is not known yet.", prefill);
+    return null;
+  };
+
+  // Tier: a Host run is the dialog's to confirm (hostDropsConfirm and the Host warning), never a one-click spawn. Desk can run on
+  // the host too (its tier is the user's), and its folder is made or repaired first, or the dialog's Start would be refused.
+  if (tier === "host") return deskStep() || dialog("This profile runs on the host.", prefill);
 
   // Box gate: a profile that needs a box is refused here, with the same reason and fix the dialog shows (spec 6.5).
   const gate = ocDep("spawnBoxGate", "./spawnpreview.js")({
@@ -101,16 +113,10 @@ function oneClickPlan(input) {
     return { action: "refuse", reason: (gate.blocked && ocText(gate.text)) || fix || "Boxes are not available right now." };
   }
   // No box layer and the profile does not need one: it would run on this machine, which is the dialog's call.
-  if (tier !== "box") return dialog("There is no box layer; the session would run on this machine.", prefill);
+  if (tier !== "box") return deskStep() || dialog("There is no box layer; the session would run on this machine.", prefill);
 
-  // Desk: its folder must be CuliBox's before anything about the folder can be asked.
-  if (isDesk) {
-    const state = desk ? desk.state : "";
-    if (state === "absent") return { action: "create", prefill };
-    if (state === "invalid") return { action: "repair", prefill };
-    if (state === "foreign") return { action: "refuse", reason: ocText(desk.reason) || "The Desk folder was not made by CuliBox." };
-    if (!OC_STATES.includes(state)) return dialog("Desk's state is not known yet.", prefill);
-  }
+  const step = deskStep();
+  if (step) return step;
 
   if (ocReaches(p)) return dialog("This profile has credentials or open network; check what it can reach.", prefill);
   if (cwd === "") return dialog("This profile has no folder to start in.", prefill);

@@ -1674,6 +1674,8 @@ func TestWriteSpawnErrDesk(t *testing.T) {
 		{"guides", fmt.Errorf("spawn: %w", desk.ErrGuides), http.StatusInternalServerError, "desk_guides", "Desk's guides folder cannot be used"},
 		{"guides workspace", desk.GuidesWorkspaceError("/h/culibox/guides/docs"), http.StatusBadRequest, "desk_guides_workspace",
 			"/h/culibox/guides/docs is inside Desk's guides folder, which CuliBox replaces; choose another folder."},
+		{"git in Desk", desk.GitInDeskError("/h/culibox"), http.StatusConflict, "desk_git",
+			"/h/culibox holds a .git that CuliBox did not make. A boxed session can write one, and git on this machine would run what its config says, so CuliBox starts no session in Desk while it is there. Look at it and remove it yourself, then start again."},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			rec := httptest.NewRecorder()

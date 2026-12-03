@@ -15,7 +15,7 @@ const d = require("../static/desk.js");
 
 const DESK = "/home/u/culibox";
 const deskState = (over) => Object.assign({ path: DESK, state: "ours", reason: "", profile: "desk", one_click_profile: "desk", guides_version: "v1", needs_vm_restart: false }, over);
-const deskProfile = () => ({ name: "desk", desk: true, editable: true, source: "builtin", runtime: "box", default_cwd: DESK, locked: ["runtime", "box_only", "default_cwd", "clone_of", "aws", "aws_connections", "github", "tokens", "secrets"] });
+const deskProfile = () => ({ name: "desk", desk: true, editable: true, source: "builtin", runtime: "box", default_cwd: DESK, locked: ["default_cwd", "clone_of", "aws", "aws_connections", "github", "tokens", "secrets"] });
 const notes = () => ({ name: "notes", editable: true, source: "runtime", runtime: "box", default_cwd: "/home/u/notes" });
 const hostp = () => ({ name: "ops", editable: true, source: "runtime", runtime: "host", default_cwd: "/home/u/ops" });
 const short = (p) => (p.startsWith("/home/u/") ? "~/" + p.slice(8) : p);
@@ -76,6 +76,13 @@ test("no box layer: the title carries the box gate's reason and fix (spec 6.5)",
   assert.strictEqual(m.gated, true);
   // a Host profile is not gated by boxes
   assert.strictEqual(model({ desk: deskState({ one_click_profile: "ops" }), meta: { metaLoaded: true, boxRuntime: "" } }).gated, false);
+});
+
+test("Desk set to Host: the title says host, and no box layer does not grey it out", () => {
+  const host = Object.assign(deskProfile(), { runtime: "host" });
+  const m = model({ profiles: [host], meta: { metaLoaded: true, boxRuntime: "", boxUnavailableReason: "Docker is not installed" } });
+  assert.strictEqual(m.title, "Start a session at Desk (~/culibox, host)");
+  assert.strictEqual(m.gated, false);
 });
 
 test("palette and Welcome words follow the button", () => {
@@ -165,6 +172,21 @@ test("repair notice: the reason and an explicit Repair", () => {
   assert.strictEqual(n.pathField, false);
 });
 
+test("Desk set to Host: the notices promise New session for a host run, never a boxed session", () => {
+  const c = d.dkNoticeModel("create", deskState({ state: "absent" }), { short, host: true });
+  assert.strictEqual(c.text, "Desk is a folder CuliBox makes for notes and its guides: ~/culibox. CuliBox will create it, then open New session for a session on this machine, which is not contained. It has no credentials.");
+  assert.strictEqual(c.primary, "Create and continue");
+  const f = d.dkNoticeModel("foreign", deskState({ state: "foreign", reason: "Not ours." }), { short, host: true });
+  assert.ok(!f.text.includes("boxed"), f.text);
+  assert.ok(f.text.includes("open New session for a session on this machine"), f.text);
+  assert.strictEqual(f.primary, "Create and continue");
+  const r = d.dkNoticeModel("repair", deskState({ state: "invalid", reason: "Damaged." }), { short, host: true });
+  assert.ok(r.text.endsWith("then opens New session."), r.text);
+  assert.strictEqual(r.primary, "Repair and continue");
+  // box Desk is as before
+  assert.strictEqual(d.dkNoticeModel("create", deskState({ state: "absent" }), { short, host: false }).text, CREATE);
+});
+
 test("which notice a desk_not_ready answers with", () => {
   assert.strictEqual(d.dkNoticeKind(deskState({ state: "absent" })), "create");
   assert.strictEqual(d.dkNoticeKind(deskState({ state: "foreign" })), "foreign");
@@ -232,10 +254,12 @@ test("PUT /api/desk/one-click is how the row saves", async () => {
 
 test("lock model: Desk's locked fields and the sentence; nothing for another profile", () => {
   const m = d.dkLockModel(deskProfile());
-  assert.strictEqual(m.note, "Desk's folder, tier and credentials are fixed; the other changes are kept.");
-  for (const f of ["runtime", "box_only", "default_cwd", "clone_of", "aws", "aws_connections", "github", "tokens", "secrets"]) assert.ok(m.locked.has(f), f);
+  assert.strictEqual(m.note, "Desk's folder and credentials are fixed; the other changes are kept.");
+  for (const f of ["default_cwd", "clone_of", "aws", "aws_connections", "github", "tokens", "secrets"]) assert.ok(m.locked.has(f), f);
+  // The tier is the user's: Desk runs boxed by default and may run on the host.
+  for (const f of ["runtime", "box_only"]) assert.ok(!m.locked.has(f), f);
   assert.strictEqual(d.dkLockModel(notes()), null);
-  assert.strictEqual(d.dkBlockLocked(deskProfile(), "runs"), true);
+  assert.strictEqual(d.dkBlockLocked(deskProfile(), "runs"), false);
   assert.strictEqual(d.dkBlockLocked(deskProfile(), "workspace"), true);
   assert.strictEqual(d.dkBlockLocked(deskProfile(), "cloud"), true);
   for (const b of ["agent", "reachable", "network", "advanced"]) assert.strictEqual(d.dkBlockLocked(deskProfile(), b), false, b);
@@ -246,9 +270,9 @@ test("the profile page: Desk is editable except its locked blocks, which are rea
   const rv = pfvReadView({ view: deskProfile(), doc: { name: "desk", bin: "claude", runtime: "box", default_cwd: DESK }, boxRuntime: "runc" });
   assert.strictEqual(rv.header.readOnly, false);
   assert.strictEqual(rv.header.desk, true);
-  assert.strictEqual(rv.note, "Desk's folder, tier and credentials are fixed; the other changes are kept.");
+  assert.strictEqual(rv.note, "Desk's folder and credentials are fixed; the other changes are kept.");
   const by = Object.fromEntries(rv.blocks.map((b) => [b.id, b]));
-  assert.strictEqual(by.runs.edit, false);
+  assert.strictEqual(by.runs.edit, true, "the tier is the user's");
   assert.strictEqual(by.workspace.edit, false);
   assert.strictEqual(by.cloud.edit, false);
   assert.strictEqual(by.cloud.add, "");
@@ -288,7 +312,7 @@ test("the phone form: Desk's locked controls render disabled, the others stay li
   for (const n of all(secretRow).slice(1)) assert.strictEqual(n.disabled, true);
   for (const n of all(litRow).slice(1)) assert.strictEqual(n.disabled, false);
   assert.strictEqual(all(model)[1].disabled, false);
-  assert.ok(d.dkPhoneLockIds(deskProfile()).includes("pf-runtime-col"));
+  assert.ok(!d.dkPhoneLockIds(deskProfile()).includes("pf-runtime-col"), "the tier is the user's");
   assert.ok(d.dkPhoneLockIds(deskProfile()).includes("pf-cwd-col"));
   assert.deepStrictEqual(d.dkPhoneLockIds(notes()), []);
 });
@@ -555,7 +579,7 @@ test("in a browser-like context desk.js loads after oneclick.js and its rules ru
   assert.strictEqual(vm.runInContext("typeof require + typeof module", ctx), "undefinedundefined");
   for (const f of files.sort((a, b) => order.indexOf(a) - order.indexOf(b))) new vm.Script(read(f), { filename: f }).runInContext(ctx);
   const out = vm.runInContext("JSON.stringify([dkButtonModel(" + JSON.stringify({ desk: deskState(), profiles: [deskProfile()], meta: BOX }) + ").label, dkSpawnErrKind({status: 400, code: 'desk_guides_workspace'}), dkLockModel(" + JSON.stringify(deskProfile()) + ").note])", ctx);
-  assert.deepStrictEqual(JSON.parse(out), ["Desk", "dialog", "Desk's folder, tier and credentials are fixed; the other changes are kept."]);
+  assert.deepStrictEqual(JSON.parse(out), ["Desk", "dialog", "Desk's folder and credentials are fixed; the other changes are kept."]);
 });
 
 // --- the Desk profile's name (spec 6.1) --------------------------------------------------------------------------------------------

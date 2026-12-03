@@ -36,30 +36,30 @@ func AssignName(taken []string, recorded string) string {
 }
 
 // Profile is the built-in Desk profile: the agent bin of the configured Claude
-// entry, boxed and box-only, working in the Desk folder, with no binding of
-// any kind, no context paths and the default egress and options.
+// entry, boxed by default, working in the Desk folder, with no binding of any
+// kind, no context paths and the default egress and options. It is not
+// box-only: work on this machine (its disks, its tools) needs the host, and that
+// risk lands on the user, so New session offers Host and the profile's tier can
+// be changed, as for any profile. Box stays the default (the safest setting).
 func Profile(name, bin, path string) config.AgentConfig {
 	return config.AgentConfig{
 		Name:       name,
 		Bin:        bin,
 		Runtime:    config.RuntimeBox,
-		BoxOnly:    true,
 		DefaultCwd: path,
 	}
 }
 
 // LockedFields are the profile fields (by their json names) the user cannot
-// change on the Desk profile: its tier, its folder and every credential
-// (bindings, tokens and secrets).
+// change on the Desk profile: its folder and every credential (bindings,
+// tokens and secrets). Its tier (runtime, box_only) is the user's.
 func LockedFields() []string {
-	return []string{"runtime", "box_only", "default_cwd", "clone_of", "aws", "aws_connections", "github", "tokens", "secrets"}
+	return []string{"default_cwd", "clone_of", "aws", "aws_connections", "github", "tokens", "secrets"}
 }
 
 // Lock returns p with the locked fields forced to the Desk profile's values
-// for the folder at path. Every other field is p's own.
+// for the folder at path. Every other field, the tier included, is p's own.
 func Lock(p config.AgentConfig, path string) config.AgentConfig {
-	p.Runtime = config.RuntimeBox
-	p.BoxOnly = true
 	p.DefaultCwd = path
 	p.CloneOf = ""
 	p.AWS = nil
@@ -73,7 +73,7 @@ func Lock(p config.AgentConfig, path string) config.AgentConfig {
 // LockedDiffers reports whether a and b differ in a locked field. Only those
 // fields are compared, and an empty list is the same as none.
 func LockedDiffers(a, b config.AgentConfig) bool {
-	if a.Runtime != b.Runtime || a.BoxOnly != b.BoxOnly || a.DefaultCwd != b.DefaultCwd || a.CloneOf != b.CloneOf {
+	if a.DefaultCwd != b.DefaultCwd || a.CloneOf != b.CloneOf {
 		return true
 	}
 	if !reflect.DeepEqual(a.AWS, b.AWS) || !reflect.DeepEqual(a.GitHub, b.GitHub) {
@@ -93,6 +93,17 @@ var ErrGuidesWorkspace = errors.New("the workspace is inside Desk's guides folde
 func GuidesWorkspaceError(path string) error {
 	return &deskError{kind: ErrGuidesWorkspace,
 		msg: path + " is inside Desk's guides folder, which CuliBox replaces; choose another folder."}
+}
+
+// ErrGitInDesk: a spawn in Desk's folder while it holds a .git, which CuliBox
+// never makes (Prepared.HasGit).
+var ErrGitInDesk = errors.New("Desk's folder holds a .git that CuliBox did not make")
+
+// GitInDeskError is the refusal of a spawn in Desk's folder while it holds a
+// .git; it is ErrGitInDesk and its text is a full sentence for the user.
+func GitInDeskError(path string) error {
+	return &deskError{kind: ErrGitInDesk,
+		msg: path + " holds a .git that CuliBox did not make. A boxed session can write one, and git on this machine would run what its config says, so CuliBox starts no session in Desk while it is there. Look at it and remove it yourself, then start again."}
 }
 
 // ProfileName is the name of the Desk profile, as set by SetProfileName ("" =

@@ -677,7 +677,7 @@ This is your CuliBox Desk, a folder CuliBox made for you and your agents.
 - CuliBox never deletes this folder. Anything else in it is yours.
 `
 
-const claudeText = `This folder is CuliBox's Desk. You are running inside a CuliBox box.
+const claudeText = `This folder is CuliBox's Desk. Desk sessions run in a CuliBox box unless the user started one on the host; CuliBox tells a host session so when it starts.
 The user guides for the running CuliBox version are in guides/ (start with guides/README.md).
 Look answers about CuliBox up there before guessing.
 `

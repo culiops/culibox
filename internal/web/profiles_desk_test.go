@@ -52,11 +52,12 @@ func TestDeskViewIsBuiltinEditableAndLocked(t *testing.T) {
 	if !v.Editable || v.Source != ProfileSourceBuiltin || !v.Desk {
 		t.Fatalf("view = editable %v source %q desk %v", v.Editable, v.Source, v.Desk)
 	}
-	want := []string{"runtime", "box_only", "default_cwd", "clone_of", "aws", "aws_connections", "github", "tokens", "secrets"}
+	want := []string{"default_cwd", "clone_of", "aws", "aws_connections", "github", "tokens", "secrets"}
 	if !reflect.DeepEqual(v.Locked, want) {
 		t.Fatalf("locked = %v", v.Locked)
 	}
-	if v.Runtime != config.RuntimeBox || v.DefaultCwd != deskTestPath || !v.BoxOnly {
+	// Boxed by default, not box-only: New session offers Host for Desk too.
+	if v.Runtime != config.RuntimeBox || v.DefaultCwd != deskTestPath || v.BoxOnly {
 		t.Fatalf("view = %+v", v)
 	}
 	// Another profile is none of that.
@@ -77,15 +78,13 @@ func TestDeskViewIsBuiltinEditableAndLocked(t *testing.T) {
 }
 
 func TestDeskSaveRefusesLockedChanges(t *testing.T) {
-	const msg = "Desk's folder, tier and credentials are fixed"
+	const msg = "Desk's folder and credentials are fixed"
 	cases := map[string]func(*config.AgentConfig){
-		"runtime host": func(p *config.AgentConfig) { p.Runtime = config.RuntimeHost },
-		"box_only":     func(p *config.AgentConfig) { p.BoxOnly = false },
-		"default_cwd":  func(p *config.AgentConfig) { p.DefaultCwd = "/elsewhere" },
-		"clone_of":     func(p *config.AgentConfig) { p.CloneOf = "/repo" },
-		"tokens":       func(p *config.AgentConfig) { p.Tokens = []string{"t"} },
-		"secrets":      func(p *config.AgentConfig) { p.Secrets = []string{"X"} },
-		"conns":        func(p *config.AgentConfig) { p.AWSConnections = []string{"c"} },
+		"default_cwd": func(p *config.AgentConfig) { p.DefaultCwd = "/elsewhere" },
+		"clone_of":    func(p *config.AgentConfig) { p.CloneOf = "/repo" },
+		"tokens":      func(p *config.AgentConfig) { p.Tokens = []string{"t"} },
+		"secrets":     func(p *config.AgentConfig) { p.Secrets = []string{"X"} },
+		"conns":       func(p *config.AgentConfig) { p.AWSConnections = []string{"c"} },
 	}
 	for name, mut := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -118,7 +117,7 @@ func TestDeskSaveKeepsEditableChanges(t *testing.T) {
 	if !ok || got.Options["model"] != "opus" || len(got.EgressAllow) != 1 {
 		t.Fatalf("not kept: %+v", got)
 	}
-	if got.Runtime != config.RuntimeBox || !got.BoxOnly || got.DefaultCwd != deskTestPath {
+	if got.Runtime != config.RuntimeBox || got.BoxOnly || got.DefaultCwd != deskTestPath {
 		t.Fatalf("locked fields lost: %+v", got)
 	}
 	var pushed config.AgentConfig
@@ -132,6 +131,55 @@ func TestDeskSaveKeepsEditableChanges(t *testing.T) {
 	}
 }
 
+// The tier is the user's: a save may move Desk to Host or lock it to the box,
+// and either is stored and handed to the launcher as saved.
+func TestDeskSaveTakesTheTier(t *testing.T) {
+	for name, c := range map[string]struct {
+		rt      string
+		boxOnly bool
+	}{"host": {config.RuntimeHost, false}, "box only": {config.RuntimeBox, true}} {
+		t.Run(name, func(t *testing.T) {
+			fs := newFakeStore()
+			pm, applied := deskPM(t, fs, nil)
+			p, _ := pm.Get("desk")
+			p.Runtime, p.BoxOnly = c.rt, c.boxOnly
+			if err := pm.CheckLocked(p); err != nil {
+				t.Fatalf("CheckLocked = %v", err)
+			}
+			if err := pm.Save(p); err != nil {
+				t.Fatalf("tier change refused: %v", err)
+			}
+			for _, got := range []config.AgentConfig{deskGet(t, pm, "desk"), deskApplied(t, *applied, "desk")} {
+				if got.Runtime != c.rt || got.BoxOnly != c.boxOnly || got.DefaultCwd != deskTestPath {
+					t.Fatalf("tier not kept: %+v", got)
+				}
+			}
+		})
+	}
+}
+
+// An override an earlier build stored carries box_only (its save refused one
+// without it); it is the user's setting now and is kept, as the docs say: Box
+// only stays on until the user turns it off or resets Desk.
+func TestDeskMergedKeepsBoxOnlyOfAnOlderOverride(t *testing.T) {
+	fs := newFakeStore()
+	fs.m["desk"] = config.AgentConfig{Name: "desk", Bin: "claude", Runtime: config.RuntimeBox, BoxOnly: true, DefaultCwd: deskTestPath, Options: map[string]any{"model": "opus"}}
+	pm, applied := deskPM(t, fs, nil)
+	for _, got := range []config.AgentConfig{deskGet(t, pm, "desk"), deskApplied(t, *applied, "desk")} {
+		if !got.BoxOnly || got.Runtime != config.RuntimeBox {
+			t.Fatalf("box_only of the older override not kept: %+v", got)
+		}
+	}
+	p := deskGet(t, pm, "desk")
+	p.BoxOnly = false
+	if err := pm.Save(p); err != nil {
+		t.Fatalf("turning Box only off refused: %v", err)
+	}
+	if deskGet(t, pm, "desk").BoxOnly {
+		t.Fatal("Box only still on after the save")
+	}
+}
+
 func TestDeskMergedForcesLockedFieldsOfAStoredOverride(t *testing.T) {
 	fs := newFakeStore()
 	// What a rolled-back binary, which treats desk as an ordinary profile, could have stored.
@@ -142,11 +190,11 @@ func TestDeskMergedForcesLockedFieldsOfAStoredOverride(t *testing.T) {
 	}
 	pm, applied := deskPM(t, fs, nil)
 	for _, got := range []config.AgentConfig{deskGet(t, pm, "desk"), deskApplied(t, *applied, "desk")} {
-		if got.Runtime != config.RuntimeBox || !got.BoxOnly || got.DefaultCwd != deskTestPath ||
+		if got.DefaultCwd != deskTestPath ||
 			got.AWSConnections != nil || got.Tokens != nil || got.Secrets != nil || got.CloneOf != "" {
 			t.Fatalf("locked fields not forced: %+v", got)
 		}
-		if got.Account != "work" || got.Options["model"] != "opus" {
+		if got.Runtime != config.RuntimeHost || got.BoxOnly || got.Account != "work" || got.Options["model"] != "opus" {
 			t.Fatalf("editable fields not kept: %+v", got)
 		}
 	}
@@ -277,18 +325,17 @@ func TestDeskAPIRefusals(t *testing.T) {
 	sp.Secrets = []string{"X"}
 	sbody, _ := json.Marshal(profileDoc{AgentConfig: sp, Rev: &srev, Schema: &schema})
 	if rec := doJSON(t, s.handleProfile, "PUT", "/api/profiles/desk", string(sbody)); rec.Code != 400 ||
-		!strings.Contains(rec.Body.String(), "Desk's folder, tier and credentials are fixed") {
+		!strings.Contains(rec.Body.String(), "Desk's folder and credentials are fixed") {
 		t.Fatalf("PUT with secrets = %d %s", rec.Code, rec.Body)
 	}
 
-	// A PUT that sets the host tier is told the fields are fixed, not that box_only
-	// and host do not mix.
+	// A PUT that moves the folder is told the fields are fixed.
 	p := deskGet(t, pm, "desk")
 	rev := profileRev(p)
-	p.Runtime = config.RuntimeHost
+	p.DefaultCwd = "/elsewhere"
 	body, _ := json.Marshal(profileDoc{AgentConfig: p, Rev: &rev, Schema: &schema})
 	rec := doJSON(t, s.handleProfile, "PUT", "/api/profiles/desk", string(body))
-	if rec.Code != 400 || !strings.Contains(rec.Body.String(), "Desk's folder, tier and credentials are fixed") {
+	if rec.Code != 400 || !strings.Contains(rec.Body.String(), "Desk's folder and credentials are fixed") {
 		t.Fatalf("PUT = %d %s", rec.Code, rec.Body)
 	}
 
@@ -297,6 +344,17 @@ func TestDeskAPIRefusals(t *testing.T) {
 	if rec.Code != 409 || !strings.Contains(rec.Body.String(), "desk_builtin") ||
 		!strings.Contains(rec.Body.String(), "Desk is built in and cannot be deleted; use Reset to drop your changes.") {
 		t.Fatalf("DELETE = %d %s", rec.Code, rec.Body)
+	}
+
+	// A PUT that sets the host tier is taken: the tier is the user's.
+	hp := deskGet(t, pm, "desk")
+	hp.Runtime = config.RuntimeHost
+	hbody, _ := json.Marshal(profileDoc{AgentConfig: hp, Rev: &rev, Schema: &schema})
+	if hrec := doJSON(t, s.handleProfile, "PUT", "/api/profiles/desk", string(hbody)); hrec.Code != 200 {
+		t.Fatalf("PUT host = %d %s", hrec.Code, hrec.Body)
+	}
+	if got := deskGet(t, pm, "desk"); got.Runtime != config.RuntimeHost {
+		t.Fatalf("host not stored: %+v", got)
 	}
 }
 
