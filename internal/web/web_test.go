@@ -273,6 +273,49 @@ func TestSharedStylesheetsArePublic(t *testing.T) {
 	}
 }
 
+// TestInstallFilesArePublic: the browser fetches the manifest and its icons for the
+// install prompt, and on the login page it does so before any cookie exists, so they
+// must be reachable pre-auth (login.html's inline favicon exists for the same reason).
+// They carry no data. Exact files only: no trailing-slash alias.
+func TestInstallFilesArePublic(t *testing.T) {
+	s := &Server{AllowedHosts: []string{"example.com"}, API: &API{Sessions: &mockSvc{}}, Terminal: http.NotFoundHandler(),
+		Profiles: NewProfileManager(nil, nil, "", nil, newFakeStore(), func([]config.AgentConfig) {})}
+	h := s.Handler()
+	for p, ct := range map[string]string{
+		"/manifest.webmanifest":  "application/manifest+json",
+		"/icon-192.png":          "image/png",
+		"/icon-512.png":          "image/png",
+		"/icon-maskable-512.png": "image/png",
+	} {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest("GET", p, nil)) // no cookie
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s: got %d, want 200 pre-auth", p, rec.Code)
+		}
+		if got := rec.Header().Get("Content-Type"); got != ct {
+			t.Fatalf("%s: Content-Type=%q, want %q", p, got, ct)
+		}
+		if cc := rec.Header().Get("Cache-Control"); cc != "no-cache" {
+			t.Fatalf("%s: Cache-Control=%q, want no-cache", p, cc)
+		}
+		if rec.Body.Len() == 0 {
+			t.Fatalf("%s: empty body", p)
+		}
+		alias := httptest.NewRecorder()
+		h.ServeHTTP(alias, httptest.NewRequest("GET", p+"/", nil))
+		if alias.Code == http.StatusOK {
+			t.Fatalf("%s/ served without a cookie; only the exact file may be", p)
+		}
+	}
+	// No service worker: Chromium's install check is measured, not assumed (see the
+	// evidence file). If one is ever added it needs its own pin, not this test's silence.
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest("GET", "/sw.js", nil))
+	if rec.Code == http.StatusOK {
+		t.Fatal("/sw.js is served without a cookie")
+	}
+}
+
 // metaGet builds a Server with the given fields, issues a session cookie, and
 // returns the decoded /api/meta body.
 func metaGet(t *testing.T, s *Server) map[string]any {

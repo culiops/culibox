@@ -595,6 +595,24 @@ func (s *Server) Handler() http.Handler {
 			http.ServeFileFS(w, r, staticFS, "static/"+name)
 		})
 	}
+	// The install files are public for the same reason: the browser fetches the
+	// manifest and its icons for the install prompt, and from the login page it
+	// does so before any cookie exists. They carry a name, a colour and a logo,
+	// no data. Exact files, no-cache like kit.css; the content type is set here
+	// (http.ServeFileFS would guess it from the extension, and .webmanifest is
+	// not reliably in every platform's table).
+	for name, ctype := range map[string]string{
+		"manifest.webmanifest":  "application/manifest+json",
+		"icon-192.png":          "image/png",
+		"icon-512.png":          "image/png",
+		"icon-maskable-512.png": "image/png",
+	} {
+		root.HandleFunc("/"+name, func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", ctype)
+			w.Header().Set("Cache-Control", "no-cache")
+			http.ServeFileFS(w, r, staticFS, "static/"+name)
+		})
+	}
 	root.Handle("/ws/", s.authGuard(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		s.Terminal.ServeHTTP(w, r)
 	})))
