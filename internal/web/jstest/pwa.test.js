@@ -60,10 +60,20 @@ test("pages: both link the manifest once, and theme-color is the manifest's", ()
   const want = manifest().theme_color;
   for (const f of ["index.html", "login.html"]) {
     const html = text(f);
-    const links = html.match(/<link\s+rel="manifest"\s+href="\/manifest\.webmanifest"\s*>/g) || [];
+    // Task 1 added crossorigin="use-credentials" to both links; the count and theme-color checks stand.
+    const links = html.match(/<link\s+rel="manifest"\s+href="\/manifest\.webmanifest"(\s+crossorigin="use-credentials")?\s*>/g) || [];
     assert.strictEqual(links.length, 1, f + " links the manifest " + links.length + " times");
     const metas = html.match(/<meta\s+name="theme-color"\s+content="([^"]*)"/g) || [];
     assert.strictEqual(metas.length, 1, f);
     assert.ok(metas[0].includes('content="' + want + '"'), f + ": " + metas[0]);
+  }
+});
+
+// Task 1 (screen budget plan): Chromium sends no cookie with the manifest request unless the link says
+// crossorigin="use-credentials", so an access proxy (Cloudflare Access) in front gets no session cookie for it.
+test("both pages request the manifest with credentials (an access proxy in front needs its cookie)", () => {
+  const want = '<link rel="manifest" href="/manifest.webmanifest" crossorigin="use-credentials">';
+  for (const f of ["index.html", "login.html"]) {
+    assert.ok(text(f).includes(want), f + " does not carry: " + want);
   }
 });
