@@ -308,9 +308,9 @@ test("a row rebuilt under an open menu is built expanded (paintCompactRow reads 
   const paint = fnSrc(app, "paintCompactRow");
   assert.match(paint, /kb\.setAttribute\("aria-expanded", rowMenuOpenFor\(s\.id\) \? "true" : "false"\);/);
   assert.match(paint, /kb\.setAttribute\("aria-haspopup", "menu"\);/);
-  // The phone's row ⋯ opens the sheet and has no such state.
-  const phone = app.slice(app.indexOf('kb.className = "kbtn";'));
-  assert.ok(!/aria-expanded/.test(phone.slice(0, phone.indexOf("right.appendChild(kb)"))), "the phone row's ⋯ keeps its attributes");
+  // The phone's ⋯ (the same builder) opens the touch sheet as a dialog and has no menu state: aria-expanded sits in the
+  // desktop branch only.
+  assert.match(paint, /if \(phone\) \{[^}]*"aria-haspopup", "dialog"[^}]*openActionsSheet\(s\)[^}]*\} else \{[\s\S]*aria-expanded/);
 });
 
 // The document click that closes the row menu (app.js): a click on the glyph inside the ⋯ button lands on the <svg> (or

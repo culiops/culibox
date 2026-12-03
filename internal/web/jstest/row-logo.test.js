@@ -147,7 +147,7 @@ test("deskKindEl with a dot: classes, label and role", () => {
 test("renderSession wiring: the logo carries the state, the dot is built and appended only when there is no logo", () => {
   const rs = fnSrc(app, "renderSession");
   assert.equal(rs.split("deskKindEl(").length - 1, 1, "deskKindEl( appears once (no comment says it)");
-  assert.match(rs, /const ak = compact \? deskKindEl\(s, \{ dot: act, watching: elsewhere, viewed \}\) : null;/);
+  assert.match(rs, /const ak = deskKindEl\(s, \{ dot: act, watching: elsewhere, viewed \}\);/);
   // The dot block is behind the logo decision; a row with no logo keeps its dot, so a row never loses its state.
   assert.match(rs, /if \(!ak\) \{[\s\S]*const adot = [\s\S]*li\.appendChild\(adot\);\s*\}/);
   const at = rs.indexOf("const ak =");
@@ -155,8 +155,8 @@ test("renderSession wiring: the logo carries the state, the dot is built and app
   assert.ok(at > rs.indexOf("const act ="), "ak needs act");
   assert.ok(at < rs.indexOf("li.appendChild(adot)"), "ak is declared before the dot decision");
   assert.ok(at < rs.indexOf("sname.appendChild(ak)") && rs.split("const ak =").length === 2, "one declaration");
-  // The phone: ak is null there, so the dot is built from sessionDot and appended as before.
-  assert.match(rs, /const act = compact \? deskDot\(s, \{ takenOver \}\) : sessionDot\(s\);/);
+  // A row with no logo (and the phone's rows are the same rows) builds its dot from deskDot.
+  assert.match(rs, /const act = deskDot\(s, \{ takenOver \}\);/);
   // The nested arrow no longer depends on the dot.
   assert.match(rs, /li\.insertBefore\(arrow, li\.firstChild\)/);
   // The viewer sentences come from the shared constants, not literals.

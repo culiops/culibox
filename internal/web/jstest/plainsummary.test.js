@@ -118,9 +118,9 @@ test("palSessionSub: plain on desktop, today's raw text on mobile", () => {
   assert.strictEqual(palSessionSub({}, true), "");
 });
 
-// app.js needs a DOM, so the two call sites are pinned at the source level: the desktop
+// app.js needs a DOM, so the call site is pinned at the source level: the desktop
 // ask strip (renderNeedsBody with strip) asks for plain text and its expanded view still
-// writes the raw peek; the mobile needs-you card (renderNeedsCard) writes the raw summary.
+// writes the raw peek.
 function appFn(name) {
   const app = fs.readFileSync(path.join(__dirname, "..", "static", "app.js"), "utf8");
   const start = app.indexOf("function " + name + "(");
@@ -134,6 +134,3 @@ test("the ask strip's collapsed line is plain, its expanded view raw", () => {
   assert.match(body, /txt\.textContent = cached \? cached\.text : "Loading…";/);
 });
 
-test("the mobile needs-you card keeps the raw summary", () => {
-  assert.match(appFn("renderNeedsCard"), /msg\.textContent = s\.summary \|\| "No summary";/);
-});

@@ -155,8 +155,16 @@ test("toggleWsGroup: repaints, then focuses the new header's toggle", () => {
   assert.strictEqual(t.wrote(), 1);
 });
 
-test("toggleWsGroup: stores but does not repaint while the list is held or on the phone", () => {
-  for (const over of [{ editing: true }, { replyFocused: true }, { storeUnlockFocused: () => true }, { mobileActive: () => true }, { lastSessions: [] }]) {
+test("toggleWsGroup: on a phone it repaints and focuses the toggle like the desktop (one list)", () => {
+  const t = toggleCtx({ mobileActive: () => true, window: { innerWidth: 390 } });
+  t.ctx.toggleWsGroup("/r");
+  assert.ok(t.set().has("/r"));
+  assert.strictEqual(t.painted.n, 1);
+  assert.strictEqual(t.focus.n, 1);
+});
+
+test("toggleWsGroup: stores but does not repaint while the list is held", () => {
+  for (const over of [{ editing: true }, { replyFocused: true }, { storeUnlockFocused: () => true }, { lastSessions: [] }]) {
     const t = toggleCtx(over);
     t.ctx.toggleWsGroup("/r");
     assert.ok(t.set().has("/r"), JSON.stringify(Object.keys(over)) + ": the set changes");
@@ -249,29 +257,109 @@ test("sidebar kind and tier chip: the Claude mark and terminal at 13, the chip g
   }
 });
 
-test("the compact row puts the kind icon before the name; the phone row has none", () => {
+test("the row puts the kind icon before the name (the phone's row too: one builder)", () => {
   const src = fnSrc(read("app.js"), "renderSession");
-  const at = src.indexOf("compact ? deskKindEl(s, {");
-  assert.ok(at > 0, "deskKindEl(s, { sits behind compact ?");
+  const at = src.indexOf("deskKindEl(s, {");
+  assert.ok(at > 0, "deskKindEl(s, { is called");
   assert.ok(at < src.indexOf("sname.appendChild(nm)"), "and before the name is added");
   assert.strictEqual(src.split("deskKindEl(").length - 1, 1, "once");
 });
 
-function chipRow(chip, tier) {
+// paintRow: paintCompactRow run in vm on a fresh row; phone is the sixth argument. The page's own helpers are stubs that
+// record what they were called with.
+function paintRow(chip, tier, phone, acct) {
   const li = new Node("li", null);
   li.classList = { contains: () => false };
   const sname = new Node("div", null), grow = new Node("div", null);
   const doc = makeDoc();
+  const calls = { actions: [], menu: [], res: [], handback: 0 };
   const ctx = vm.createContext({
     document: doc, Date, boxRuntime: "", window: { HOME_DIR: "" },
-    rowChip: () => chip, acctBadge: () => null, awsBadge: () => null, tierBadge: () => tier || null,
-    rowSubline: () => ({ text: "" }), rowMenuOpenFor: () => false, openSessionMenu: () => {}, openTerminal: () => {},
-    openPaneView: () => false, wmCopyLine: () => "", sessionWorkHome: () => "", handbackLine: () => null, li, sname, grow, s: { id: "a" },
+    rowChip: () => chip, acctBadge: () => (acct === undefined ? null : acct), awsBadge: () => null, tierBadge: () => tier || null,
+    rowSubline: () => ({ text: "" }), rowMenuOpenFor: () => false, openSessionMenu: (...a) => calls.menu.push(a), openTerminal: () => {},
+    openActionsSheet: (...a) => calls.actions.push(a), resRowEls: (...a) => { calls.res.push(a); return []; },
+    openPaneView: () => false, wmCopyLine: () => "", sessionWorkHome: () => "",
+    handbackLine: () => { calls.handback++; return null; }, li, sname, grow, s: { id: "a" }, phone,
   });
-  vm.runInContext(ICON_SRC + "\n" + fnSrc(read("app.js"), "deskChipIcon") + "\n" +
-    fnSrc(read("app.js"), "paintCompactRow") + "\npaintCompactRow(li, sname, grow, s, {});", ctx);
-  return sname.children[0];
+  vm.runInContext(ICON_SRC + "\n" + fnSrc(read("app.js"), "deskChipIcon") + "\n" + fnSrc(read("app.js"), "rowChipEls") + "\n" +
+    fnSrc(read("app.js"), "paintCompactRow") + "\npaintCompactRow(li, sname, grow, s, {}, phone);", ctx);
+  return { sname, grow, calls };
 }
+function chipRow(chip, tier) { return paintRow(chip, tier).sname.children[0]; }
+
+const WORK = { text: "work", title: "Agent account: work" };
+const BOXCHIP = { text: "box", tone: "box", icon: "box", title: "T" };
+
+test("paintCompactRow (phone): the account chip after the row chip, ⋯ opens the actions sheet as a dialog", () => {
+  const { sname, calls } = paintRow(BOXCHIP, null, true, WORK);
+  assert.deepStrictEqual(sname.children.map((c) => c.className), ["dchip box tchip", "dchip acct", "kbtn btn btn-ghost btn-icon btn-sm"]);
+  const acct = sname.children[1];
+  assert.strictEqual(acct.textContent, "work");
+  assert.strictEqual(acct.title, "Agent account: work");
+  const kb = sname.children[2];
+  assert.strictEqual(kb.getAttribute("aria-haspopup"), "dialog");
+  kb.onclick();
+  assert.strictEqual(calls.actions.length, 1, "the actions sheet opened once");
+  assert.strictEqual(JSON.stringify(calls.actions[0]), '[{"id":"a"}]');
+  assert.strictEqual(calls.menu.length, 0, "the desktop menu never opened");
+});
+
+test("paintCompactRow (phone): only the guard warning under the sub-line, and no hand-back line", () => {
+  const { calls } = paintRow(BOXCHIP, null, true, WORK);
+  assert.strictEqual(calls.res.length, 1);
+  assert.strictEqual(JSON.stringify(calls.res[0][1]), '{"guardOnly":true}');
+  assert.strictEqual(calls.handback, 0, "the hand-back view is desktop only");
+});
+
+test("paintCompactRow (desktop): no account chip, a menu button, the whole CPU line and the hand-back line", () => {
+  for (const phone of [undefined, false]) {
+    const { sname, calls } = paintRow(BOXCHIP, null, phone, WORK);
+    assert.strictEqual(sname.querySelector(".acct"), null);
+    assert.strictEqual(sname.children.length, 2);
+    const kb = sname.children[1];
+    assert.strictEqual(kb.getAttribute("aria-haspopup"), "menu");
+    kb.onclick();
+    assert.strictEqual(calls.menu.length, 1);
+    assert.strictEqual(calls.actions.length, 0);
+    assert.strictEqual(calls.res.length, 1);
+    assert.strictEqual(calls.res[0].length, 1, "resRowEls(s) as before, no options");
+    assert.strictEqual(calls.handback, 1);
+  }
+  // The default account has no chip on the phone either.
+  const { sname } = paintRow(BOXCHIP, null, true, null);
+  assert.deepStrictEqual(sname.children.map((c) => c.className), ["dchip box tchip", "kbtn btn btn-ghost btn-icon btn-sm"]);
+});
+
+test("rowLocal carries phone, so crossing 700 px rebuilds every row in the other flavour", () => {
+  assert.ok(fnSrc(read("app.js"), "rowLocal").includes("phone: mobileActive("));
+  const { rowSig } = require("../static/reconcile.js");
+  const s = { id: "a", agent: "sh" };
+  assert.notStrictEqual(rowSig(s, { phone: true }), rowSig(s, { phone: false }));
+  assert.strictEqual(rowSig(s, { phone: true }), rowSig(s, { phone: true }));
+  assert.strictEqual(rowSig(s, {}), rowSig(s, { phone: false }), "a caller that sets no phone reads as the desktop's");
+  assert.notStrictEqual(rowSig({ ...s, account: "work" }, {}), rowSig(s, {}), "the phone's account chip reads the session's account");
+});
+
+test("the phone list is the desktop list: no sessionGroups, no needs-you card, the toggle repaints on a phone", () => {
+  const app = read("app.js");
+  const r = fnSrc(app, "refreshSessionsRun");
+  assert.ok(!r.includes("sessionGroups("));
+  assert.ok(!r.includes("renderNeedsCard("));
+  assert.ok(!fnSrc(app, "toggleWsGroup").includes("mobileActive("));
+  assert.ok(!/function renderNeedsCard\s*\(/.test(app), "renderNeedsCard is gone");
+  assert.match(fnSrc(app, "deskListPaint"), /renderDesktopEntry\(it, mobileActive\(window\.innerWidth\)\)/);
+  // The reply sheet and the needs body survive (the phone's reply path reuses both).
+  assert.ok(/function openReplySheet\s*\(/.test(app) && /function renderNeedsBody\s*\(/.test(app));
+});
+
+test("renderDesktopEntry passes the phone flag to the row, and a group + still names the folder's profile", () => {
+  const rows = [];
+  const ctx = headerCtx({ renderSession: (s, o) => { rows.push(o); return {}; }, lastSessions: [], profiles: [] });
+  ctx.renderDesktopEntry({ id: "a", s: { id: "a" } }, true);
+  ctx.renderDesktopEntry({ id: "a", s: { id: "a" } }, false);
+  ctx.renderDesktopEntry({ id: "a", s: { id: "a" } });
+  assert.strictEqual(JSON.stringify(rows), '[{"compact":true,"phone":true},{"compact":true,"phone":false},{"compact":true,"phone":false}]');
+});
 
 test("paintCompactRow: a tier chip is .tchip with its glyph then its word; write is plain", () => {
   const c = chipRow({ text: "clone", tone: "box", icon: "clone", title: "T" });

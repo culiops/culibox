@@ -134,9 +134,8 @@ function deskGroupProfile(sessions, root, profiles, shellProfile) {
   return own ? own.name : "";
 }
 
-// deskGroups: the desktop sidebar's groups, now by workspace (deskWsGroups). The
-// name stays for its callers. The phone's list does not come through here: it
-// keeps sessionGroups and needsYou (app.js refreshSessions).
+// deskGroups: the sidebar's groups, by workspace (deskWsGroups). The name stays for its callers. The phone's list
+// comes through here too (app.js deskListPaint); its nav pip counts needsYou, a superset of the groups' "waiting".
 function deskGroups(sessions, collapsed) {
   return deskWsGroups(sessions, collapsed);
 }

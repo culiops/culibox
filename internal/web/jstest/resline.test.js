@@ -192,6 +192,17 @@ test("resRowEls: a box that lost a guard's read-only mount adds a warning line u
   assert.strictEqual(holder.querySelector("img"), null);
 });
 
+test("resRowEls guardOnly (the phone row): only the guard warning, never the CPU and memory line, even when the poll has one", async () => {
+  const { box } = await started();
+  assert.strictEqual(box.resRowEls({ id: "sh-1" }).length >= 1, true, "the poll has a line for sh-1");
+  const els = box.resRowEls({ id: "sh-1", guard_dropped: ["a.json", "b.json"] }, { guardOnly: true });
+  assert.strictEqual(els.length, 1);
+  assert.strictEqual(els[0].dataset.res, "guard");
+  assert.strictEqual(els[0].textContent, "a.json, b.json are no longer read-only in this box");
+  assert.strictEqual(box.resRowEls({ id: "sh-1" }, { guardOnly: true }).length, 0);
+  assert.strictEqual(box.resRowEls({ id: "sh-1", exited: true, guard_dropped: ["a.json"] }, { guardOnly: true }).length, 0);
+});
+
 test("resRowEls: the guard warning is not rewritten by a poll answer, and stays with the cap warning (#400)", async () => {
   const p = await started(RES({ boxes: [bx({ at_cap: true })], box_top: [{ box: BOX, comm: "chromium", rss: 4.5 * GiB }] }));
   const els = p.box.resRowEls({ id: "sh-1", guard_dropped: ["CLAUDE.md"] });
@@ -416,7 +427,9 @@ test("wiring: script before app.js, started beside the disk banner, painted on t
   assert.match(app, /\nif \(typeof resStart === "function"\) resStart\(\);/);
   assert.match(app, /res: typeof resRowSig === "function" \? resRowSig\(s\.id, s\) : "",/);
   const paint = app.slice(app.indexOf("function paintCompactRow("), app.indexOf("\nfunction renderDesktopEntry("));
-  assert.match(paint, /if \(typeof resRowEls === "function"\) grow\.append\(\.\.\.resRowEls\(s\)\);/);
+  assert.match(paint, /if \(typeof resRowEls === "function"\) grow\.append\(\.\.\.\(phone \? resRowEls\(s, \{ guardOnly: true \}\) : resRowEls\(s\)\)\);/);
   assert.ok(paint.indexOf("resRowEls(s)") > paint.indexOf("grow.appendChild(d);"), "after the sub-line");
+  assert.match(app, /phone: mobileActive\(window\.innerWidth\),/, "rowLocal says which flavour the row is");
   assert.match(read("reconcile.js"), /l\.res \|\| ""/);
+  assert.match(read("reconcile.js"), /!!l\.phone/);
 });

@@ -8,7 +8,6 @@
 // has no jsdom); the pure decisions are in attention.test.js.
 const { test, afterEach } = require("node:test");
 const assert = require("node:assert");
-const crypto = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
@@ -17,7 +16,6 @@ const { ASK_REPLIES_OFF_REASON, ASK_STRIP_REPLIES_OFF_REASON, ASK_STRIP_CUT_REPL
 
 const STATIC = path.join(__dirname, "..", "static");
 const read = (f) => fs.readFileSync(path.join(STATIC, f), "utf8");
-const sha = (s) => crypto.createHash("sha256").update(s).digest("hex");
 
 function fnSrc(src, name) {
   const m = new RegExp("(async )?function " + name + "\\s*\\(").exec(src);
@@ -444,7 +442,6 @@ test("F65: the phone keeps its Sent toast (sendReplyFor with no options, buildRe
   const tabs = read("tabs.js");
   const strip = fnSrc(tabs, "buildReplyStrip");
   assert.match(strip, /fld\.value = "";\n\s+showToast\("Sent"\);/);
-  assert.strictEqual(sha(fnSrc(read("app.js"), "renderNeedsCard")), "9f31bf795d9a4b8487bf77bd62d967f84a12965c23e0611974dacda46e7f3853");
 });
 
 // --- F63: the sign-in line ---------------------------------------------------------------

@@ -30,16 +30,21 @@ function method(src, head) {
 }
 
 // --- F55: the row knows a terminal was taken over -----------------------------
-function rowLocalFor(tab) {
+function rowLocalFor(tab, phone) {
   const ctx = {
     terminalTabFor: () => tab, killing: new Set(), boxRuntime: "runc", globalThis: { repliesEnabled: false },
     pendingSends: new Set(), cardExpanded: new Set(), pendingAnswers: new Set(), ssoLocalSig: () => "",
     sessionElevated: () => false, isNestedShell: () => false, shellLabel: () => "", lastSessions: [], Date,
-    profiles: [], deskRowKind: () => null,
+    profiles: [], deskRowKind: () => null, mobileActive: () => !!phone, window: { innerWidth: phone ? 390 : 1280 },
   };
   vm.runInNewContext(cut(app, "function rowLocal(s)") + "\nthis.out = rowLocal({ id: 'a' });", ctx);
   return ctx.out;
 }
+
+test("rowLocal: phone follows the window width, so the rows rebuild when it crosses 700 px", () => {
+  assert.strictEqual(rowLocalFor(null, true).phone, true);
+  assert.strictEqual(rowLocalFor(null, false).phone, false);
+});
 
 test("rowLocal: a terminal parked as 'taken over' is takenOver, and not heldHere", () => {
   const l = rowLocalFor({ status: () => "taken over" });
@@ -58,14 +63,13 @@ test("rowLocal: a connected terminal is heldHere, not takenOver; no tab is neith
   }
 });
 
-test("the compact row asks for the connection words with the page's takenOver fact, the phone row does not", () => {
+test("the row asks for the connection words with the page's takenOver fact, on a phone too", () => {
   const body = cut(app, "function renderSession(");
   assert.match(body, /deskDot\(s, \{ takenOver \}\)/);
-  assert.match(body, /paintCompactRow\(li, sname, grow, s, \{ takenOver \}\)/);
+  assert.match(body, /paintCompactRow\(li, sname, grow, s, \{ takenOver \}, phone\)/);
   assert.match(cut(app, "function paintCompactRow("), /rowSubline\(s, conn\)/);
-  assert.match(body, /sessionDot\(s\)/, "the phone keeps sessionDot");
   assert.ok(body.indexOf("const takenOver") < body.indexOf("deskDot(s, { takenOver })"), "defined before its first use");
-  assert.match(body, /const takenOver = compact && /, "a phone row never reads it");
+  assert.match(body, /const takenOver = !!tab && tab\.status\(\) === "taken over";/);
   // A taken-over row's tooltip is the connection word, not the long 'someone is viewing' text.
   assert.match(body, /const viewed = elsewhere && !takenOver;/);
   assert.match(body, /adot\.title = viewed\n/);

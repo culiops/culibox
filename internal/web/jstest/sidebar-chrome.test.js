@@ -378,11 +378,10 @@ test("toggleSidebar's show path resyncs the splitter's aria-valuenow from the dr
 });
 
 // ---- #sessions .kbtn: the row's ⋯ takes the kit look (Plan 1 follow-up 1) ------------------------------
-test("the desktop row's ⋯ is a kit ghost icon button; the phone row's is not touched", () => {
+test("the row's ⋯ is a kit ghost icon button, the phone's too (one builder)", () => {
   const compact = fn(app, "paintCompactRow");
   assert.match(compact, /kb\.className = "kbtn btn btn-ghost btn-icon btn-sm"/);
-  const phone = app.slice(app.indexOf('kb.className = "kbtn";'));
-  assert.ok(phone.includes('kb.className = "kbtn";'), "the phone row keeps the bare kbtn");
+  assert.ok(!app.includes('kb.className = "kbtn";'), "no second, bare kbtn builder is left");
 });
 
 // ---- task 9b: the ask on the row reads "Asks to run" + the call in mono -------------------------------
@@ -400,7 +399,7 @@ function paintRow(s, over) {
     rowSubline: D.rowSubline, rowMenuOpenFor: () => false, openSessionMenu: () => {}, openTerminal: () => {}, openPaneView: () => false, wmCopyLine: () => "", sessionWorkHome: () => "", handbackLine: () => null,
     sessionNotHomeLine: () => "", notHomePrefix: require("../static/workhome.js").notHomePrefix,
   };
-  vm.runInNewContext(fn(app, "paintCompactRow") + "\npaintCompactRow(li, sname, grow, s, {});", Object.assign(ctx, { li, sname, grow, s }, over && over.ctx));
+  vm.runInNewContext(fn(app, "rowChipEls") + "\n" + fn(app, "paintCompactRow") + "\npaintCompactRow(li, sname, grow, s, {});", Object.assign(ctx, { li, sname, grow, s }, over && over.ctx));
   return { li, sname, grow, sub: grow.children[0] };
 }
 const ASKING = { id: "a", name: "a", activity: "waiting", need: "ask", ask: "Bash(terraform plan -out=tf.plan)" };
@@ -530,12 +529,6 @@ test("a nested row's ↳ is drawn as corner-down-right at 12 where renderSession
   assert.ok(!/u21B3|↳"/.test(branch.replace(/\/\/.*$/gm, "")), "no ↳ text left in the branch");
   assert.ok(!fn(app, "paintCompactRow").includes("nest-arrow"), "paintCompactRow no longer touches the arrow");
   assert.equal(require("../static/iconmap.js").ICON_ROW.nested, "corner-down-right");
-});
-
-test("phone row keeps its text glyph: renderSession writes ⋯ as text, the swap is paintCompactRow's alone", () => {
-  const rs = fn(app, "renderSession");
-  assert.match(rs, /kb\.textContent = "⋯"/);
-  assert.ok(!/uiIcon|ICON_/.test(rs.slice(rs.indexOf("const kb = document.createElement"))), "no icon in the phone's ⋯ path");
 });
 
 // #168 fix round 1: the footer links are one line at every sidebar width (200 to 560).

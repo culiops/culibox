@@ -996,7 +996,7 @@ test("the old Access-view banner rules are gone", () => {
 });
 
 test("the sidebar row's dot gets the kit ring, and with the 'viewed elsewhere' outline both rings show", () => {
-  assert.match(read("app.js"), /compact && sessionElevated\(s, [\w.()]+\)\) adot\.classList\.add\("is-elevated"\)/);
+  assert.match(read("app.js"), /if \(sessionElevated\(s, [\w.()]+\)\) adot\.classList\.add\("is-elevated"\)/);
   assert.strictEqual(rule(".dot.is-elevated"), "box-shadow: 0 0 0 2px var(--panel), 0 0 0 3.5px var(--red);");
   const both = rule(".dot.is-elevated.watching");
   assert.ok(both, "one combined rule");
