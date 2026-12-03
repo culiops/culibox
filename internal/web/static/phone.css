@@ -140,6 +140,8 @@
   /* The row's ⋯ (app.css: always visible on a phone) and the menu it opens (app.css `#ft-menu button`, 31px rows). */
   #files-pane .ft-more { min-width: var(--tap); min-height: var(--tap); }
   #ft-menu button { min-height: var(--tap); }
+  /* The viewer toolbar's buttons (Copy, Path, Find, Changes, Save, Cancel, ⋯) wear the tap floor: app.css makes them 32px here. */
+  .viewer-tools .vt-btn { min-height: var(--tap); min-width: var(--tap); }
   /* §6.2.4: the stopped-sessions banner is the Sessions screen's; above the tree it ate half the screen. */
   html.mobile-screen-files #stopped-banner-slot { display: none; }
 }
