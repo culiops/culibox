@@ -891,8 +891,7 @@ function renderMsgSection(s) {
   note.className = "note";
   // "Enable replies for this session first." names a fix: offer it right here.
   // Built only for a claude session — belt-and-braces alongside
-  // offerEnableReplies' own s.claude check (buildReplyStrip's early return is
-  // the same guard for the pane strip): a non-claude session's reply box can
+  // offerEnableReplies' own s.claude check: a non-claude session's reply box can
   // never be enabled on the server, so its composer gets no such button at all.
   const enable = s.claude ? buildEnableRepliesButton(s.id, () => {
     // Focus only once the re-gate (refreshSessions, run synchronously inside

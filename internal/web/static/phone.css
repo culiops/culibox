@@ -60,15 +60,11 @@
   #term-ask .needstrip .nacts { grid-area: auto; grid-column: 1 / -1; }
   /* The ask line is the strip's expand control (role=button): the 44px floor, as a padded box so the text stays where the label is. */
   #term-ask .needstrip .peektxt { box-sizing: border-box; min-height: var(--tap); padding: 14px 0; }
-  /* The reply strip (app.css `.replystrip`: amber-tinted, a top rule, its own padding) is the strip's last row here: the
-     strip already carries the tint, so the row is plain. */
-  #term-ask .needstrip .replystrip { grid-column: 1 / -1; padding: 0; background: transparent; border-top: 0; }
-  /* A shut gate hides the row (tabs.js buildReplyStrip paint): .replystrip (app.css) and .btn (kit.css) set `display`, which beats [hidden]. */
-  #term-ask .needstrip .replystrip[hidden], #term-ask .needstrip .replystrip > [hidden] { display: none; }
-  /* A sign-in or store-unlock strip (.rich, kit.css) is a flex row of label | body: the reply row would become a third column and
-     squeeze the body to a sliver (measured: one letter per line). It wraps onto its own full-width line instead. */
-  #term-ask .needstrip.rich { flex-wrap: wrap; }
-  #term-ask .needstrip.rich .replystrip { flex: 1 1 100%; margin-top: 8px; }
+  /* A turn (tabs.js buildNeedStrip .is-turn: not an ask, not a sign-in or unlock form) is one row, the label and `Reply…`
+     right-aligned (screen-budget design §2 A3): the actions go back into the label's row, and the row is as tall as the
+     44px button. The last message, the quick replies and the field are in the Reply… sheet. */
+  #term-ask .needstrip.is-turn { align-items: center; }
+  #term-ask .needstrip.is-turn .nacts { grid-column: 2; justify-content: flex-end; }
 
   /* --- the Terminal screen's header, tabs and key bars (app.css draws them in the old surface-2 / sharp-corner look) --- */
   /* The header: the page's --bg, a back arrow with no tile, the kind logo (the row's, #tt-kind), the name, the row's own chips
