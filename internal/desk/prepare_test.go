@@ -213,3 +213,33 @@ func TestPrepareChangesNothingElse(t *testing.T) {
 		t.Fatal("Prepare rewrote desk.json or the marker")
 	}
 }
+
+// Desk never makes a .git. One there (a folder or a gitdir file) was made by
+// someone else, possibly a boxed agent, and Prepare says so for the spawn to
+// refuse; it touches nothing.
+func TestPrepareReportsAGitItDidNotMake(t *testing.T) {
+	f := readyDesk(t)
+	p, err := f.d.Prepare()
+	if err != nil || p.HasGit {
+		t.Fatalf("plain Desk: HasGit=%v err=%v", p.HasGit, err)
+	}
+	g := filepath.Join(f.desk(), ".git")
+	if err := os.Mkdir(g, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if p, err = f.d.Prepare(); err != nil || !p.HasGit {
+		t.Fatalf(".git folder: HasGit=%v err=%v", p.HasGit, err)
+	}
+	if err := os.Remove(g); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(g, []byte("gitdir: /elsewhere\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if p, err = f.d.Prepare(); err != nil || !p.HasGit {
+		t.Fatalf(".git file: HasGit=%v err=%v", p.HasGit, err)
+	}
+	if b, _ := os.ReadFile(g); string(b) != "gitdir: /elsewhere\n" {
+		t.Fatal("Prepare changed the .git file")
+	}
+}

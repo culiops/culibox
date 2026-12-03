@@ -589,3 +589,79 @@ func TestSpawnPrivateCopyIsNotGatedByDesk(t *testing.T) {
 		t.Fatalf("key = %+v, want CopyDir %s", boxes.lastKey, copyDir)
 	}
 }
+
+// A .git in Desk's folder was not made by CuliBox (Desk never makes one); a
+// boxed agent could have written it, so git on the host would run its config.
+// A spawn in Desk's folder is refused on either tier, before any box or process;
+// a box whose workspace only holds Desk goes on.
+func TestSpawnDeskWithAGitIsRefused(t *testing.T) {
+	for _, tier := range []string{config.RuntimeHost, config.RuntimeBox} {
+		t.Run(tier, func(t *testing.T) {
+			home := realDir(t)
+			dp := filepath.Join(home, "culibox")
+			if err := os.Mkdir(dp, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			fd := &fakeDesk{path: dp, name: "desk", recorded: true, prep: desk.Prepared{HasGit: true}}
+			m, boxes := deskSpawnManager(t, tier, fd)
+			_, err := m.Spawn(launcher.SpawnSpec{Agent: "desk", Cwd: dp})
+			if !errors.Is(err, desk.ErrGitInDesk) || !strings.Contains(err.Error(), dp) {
+				t.Fatalf("err = %v, want desk.ErrGitInDesk naming %s", err, dp)
+			}
+			if w, _, _ := boxes.counts(); w != 0 {
+				t.Fatalf("Wrap ran %d times for a refused spawn", w)
+			}
+			if n := len(m.List()); n != 0 {
+				t.Fatalf("%d sessions after a refused spawn", n)
+			}
+		})
+	}
+}
+
+// specCapLauncher is tieredLauncher that keeps the ExtraArgs of the last Build.
+type specCapLauncher struct {
+	tieredLauncher
+	got *[]string
+}
+
+func (l specCapLauncher) Build(spec launcher.SpawnSpec) ([]string, []string, error) {
+	*l.got = slices.Clone(spec.ExtraArgs)
+	return l.tieredLauncher.Build(spec)
+}
+
+// A claude session in Desk's folder on the host is told it is not contained: an
+// older Desk's CLAUDE.md says it runs inside a box. A boxed Desk session, and a
+// host session elsewhere, get no such line.
+func TestSpawnDeskOnHostIsToldItIsNotContained(t *testing.T) {
+	home := realDir(t)
+	dp := filepath.Join(home, "culibox")
+	other := filepath.Join(home, "elsewhere")
+	for _, d := range []string{dp, other} {
+		if err := os.Mkdir(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run := func(tier, cwd string) []string {
+		t.Helper()
+		var got []string
+		l := specCapLauncher{tieredLauncher{argv: []string{"sh", "-c", "sleep 30"}, runtime: tier}, &got}
+		m := NewManager(l, nil, 1<<16, time.Minute)
+		m.SetBoxes(&fakeBoxes{})
+		m.SetDesk(&fakeDesk{path: dp, name: "desk", recorded: true})
+		spawnOK(t, m, launcher.SpawnSpec{Agent: "desk", Cwd: cwd})
+		return got
+	}
+	got := run(config.RuntimeHost, dp)
+	if i := slices.Index(got, "--append-system-prompt"); i < 0 || i+1 >= len(got) || got[i+1] != deskHostGuidance {
+		t.Fatalf("host Desk ExtraArgs = %q, want the host line", got)
+	}
+	if !strings.Contains(deskHostGuidance, "not in a CuliBox box") {
+		t.Fatalf("the line does not say so: %q", deskHostGuidance)
+	}
+	if got := run(config.RuntimeBox, dp); slices.Contains(got, "--append-system-prompt") {
+		t.Fatalf("boxed Desk ExtraArgs = %q", got)
+	}
+	if got := run(config.RuntimeHost, other); slices.Contains(got, "--append-system-prompt") {
+		t.Fatalf("host elsewhere ExtraArgs = %q", got)
+	}
+}

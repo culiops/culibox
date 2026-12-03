@@ -158,6 +158,28 @@ func TestDeskSaveTakesTheTier(t *testing.T) {
 	}
 }
 
+// An override an earlier build stored carries box_only (its save refused one
+// without it); it is the user's setting now and is kept, as the docs say: Box
+// only stays on until the user turns it off or resets Desk.
+func TestDeskMergedKeepsBoxOnlyOfAnOlderOverride(t *testing.T) {
+	fs := newFakeStore()
+	fs.m["desk"] = config.AgentConfig{Name: "desk", Bin: "claude", Runtime: config.RuntimeBox, BoxOnly: true, DefaultCwd: deskTestPath, Options: map[string]any{"model": "opus"}}
+	pm, applied := deskPM(t, fs, nil)
+	for _, got := range []config.AgentConfig{deskGet(t, pm, "desk"), deskApplied(t, *applied, "desk")} {
+		if !got.BoxOnly || got.Runtime != config.RuntimeBox {
+			t.Fatalf("box_only of the older override not kept: %+v", got)
+		}
+	}
+	p := deskGet(t, pm, "desk")
+	p.BoxOnly = false
+	if err := pm.Save(p); err != nil {
+		t.Fatalf("turning Box only off refused: %v", err)
+	}
+	if deskGet(t, pm, "desk").BoxOnly {
+		t.Fatal("Box only still on after the save")
+	}
+}
+
 func TestDeskMergedForcesLockedFieldsOfAStoredOverride(t *testing.T) {
 	fs := newFakeStore()
 	// What a rolled-back binary, which treats desk as an ordinary profile, could have stored.

@@ -9,6 +9,11 @@ import (
 	"github.com/culiops/culibox/internal/launcher"
 )
 
+// deskHostGuidance is what a claude session in Desk's folder on the host is told
+// at start: Desk's CLAUDE.md (one an earlier CuliBox wrote says "You are running
+// inside a CuliBox box") must not make it think it is contained.
+const deskHostGuidance = "This session runs on the host, not in a CuliBox box: nothing contains it, and it can change anything the user can. Ignore any note in this folder that says you run inside a box."
+
 // cloneGuidance is the one line a boxed claude in a private copy is told at
 // start (claude --append-system-prompt): where its work goes. push says the
 // binding can push to the clone's origin; autoReturn says the branches come

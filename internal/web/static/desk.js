@@ -60,8 +60,9 @@ function dkButtonModel(o) {
   let title;
   let tier = "";
   if (isDesk) {
-    title = "Start a session at Desk (" + short(dkText(desk.path)) + ")";
-    tier = "box";
+    // Desk's tier is the user's (box by default): a Desk set to Host says so, and no box layer does not grey it out.
+    tier = (p && dkText(p.runtime)) || "box";
+    title = "Start a session at Desk (" + short(dkText(desk.path)) + (tier === "host" ? ", host" : "") + ")";
   } else if (!p) {
     return { shown: true, disabled: false, label: name, title: dkGone(name), gated: false, isDesk: false, name };
   } else {
@@ -314,7 +315,7 @@ function dkResetOutcome(e) {
 function dkResetAsk(name) {
   return askConfirm({
     title: "Reset Desk",
-    body: 'Reset the profile "' + name + '" to its defaults? Your changes to it (model, effort, account, permission mode, network and readable folders) are dropped. Its folder, tier and credentials never change. Running sessions are unaffected.',
+    body: 'Reset the profile "' + name + '" to its defaults? Your changes to it (tier, model, effort, account, permission mode, network and readable folders) are dropped, so it runs in a box again. Its folder and credentials never change. Running sessions are unaffected.',
     confirmLabel: "Reset",
     danger: true,
   });

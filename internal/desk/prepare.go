@@ -20,6 +20,11 @@ var ErrNotReady = errors.New("Desk is not ready")
 type Prepared struct {
 	Mounts []box.Mount
 	Notice string
+	// HasGit: Desk's folder holds a .git (a folder, a gitdir file, anything).
+	// CuliBox never makes one, so someone else did, possibly a boxed agent, and
+	// git run there on the host would follow its config (hooks, fsmonitor). A
+	// spawn in Desk's folder refuses it (GitInDeskError); Prepare touches nothing.
+	HasGit bool
 }
 
 // ReplacedMsg is what a refused Desk mount says when its box was running while
@@ -98,6 +103,11 @@ func (d *Desk) prepareIn(in *inspection) (Prepared, error) {
 		}
 	} else if err != nil {
 		p.Notice = joinNotice(p.Notice, fmt.Sprintf("Desk could not look at .claude: %v.", err))
+	}
+	if _, err := in.root.Lstat(".git"); err == nil {
+		p.HasGit = true
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return Prepared{}, invalidf("CuliBox cannot look at .git in %s (%v). Try again.", in.path, err)
 	}
 	// The identity of the folders just verified, so the box compares what docker
 	// mounted with them (box.Mount.ID).

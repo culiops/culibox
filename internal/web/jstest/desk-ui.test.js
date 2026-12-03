@@ -78,6 +78,13 @@ test("no box layer: the title carries the box gate's reason and fix (spec 6.5)",
   assert.strictEqual(model({ desk: deskState({ one_click_profile: "ops" }), meta: { metaLoaded: true, boxRuntime: "" } }).gated, false);
 });
 
+test("Desk set to Host: the title says host, and no box layer does not grey it out", () => {
+  const host = Object.assign(deskProfile(), { runtime: "host" });
+  const m = model({ profiles: [host], meta: { metaLoaded: true, boxRuntime: "", boxUnavailableReason: "Docker is not installed" } });
+  assert.strictEqual(m.title, "Start a session at Desk (~/culibox, host)");
+  assert.strictEqual(m.gated, false);
+});
+
 test("palette and Welcome words follow the button", () => {
   assert.strictEqual(d.dkStartLabel(model()), "Start at Desk");
   assert.strictEqual(d.dkStartLabel(model({ desk: deskState({ one_click_profile: "notes" }) })), "Start notes");

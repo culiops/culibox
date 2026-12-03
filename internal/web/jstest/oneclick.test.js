@@ -60,6 +60,15 @@ test("Desk on the host tier: its folder is made or repaired first, then the dial
   assert.deepStrictEqual(r.prefill, { agent: "desk", cwd: DESK, runtime: "host", clone: false, options: {} });
 });
 
+test("Desk on the host tier with no box layer: the dialog confirms the host run, never a refusal or a direct spawn", () => {
+  const host = Object.assign(deskProfile(), { runtime: "host", runtime_asked: "host" });
+  const m = Object.assign(meta(), { box_runtime: "", box_unavailable_reason: "Docker is not installed" });
+  const r = oneClickPlan(deskInput({ profile: host, meta: m, boxReady: false }));
+  assert.strictEqual(r.action, "dialog");
+  assert.strictEqual(r.prefill.agent, "desk");
+  assert.strictEqual(oneClickPlan(deskInput({ profile: host, meta: m, boxReady: false, desk: deskOf({ state: "absent" }) })).action, "create");
+});
+
 test("Desk foreign: refuse with the server's reason, verbatim", () => {
   const reason = "/home/u/culibox already exists and was not made by CuliBox. CuliBox never takes over a folder. Move it away, or choose another folder for Desk.";
   const r = oneClickPlan(deskInput({ desk: deskOf({ state: "foreign", reason }) }));

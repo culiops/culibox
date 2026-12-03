@@ -95,6 +95,17 @@ func GuidesWorkspaceError(path string) error {
 		msg: path + " is inside Desk's guides folder, which CuliBox replaces; choose another folder."}
 }
 
+// ErrGitInDesk: a spawn in Desk's folder while it holds a .git, which CuliBox
+// never makes (Prepared.HasGit).
+var ErrGitInDesk = errors.New("Desk's folder holds a .git that CuliBox did not make")
+
+// GitInDeskError is the refusal of a spawn in Desk's folder while it holds a
+// .git; it is ErrGitInDesk and its text is a full sentence for the user.
+func GitInDeskError(path string) error {
+	return &deskError{kind: ErrGitInDesk,
+		msg: path + " holds a .git that CuliBox did not make. A boxed session can write one, and git on this machine would run what its config says, so CuliBox starts no session in Desk while it is there. Look at it and remove it yourself, then start again."}
+}
+
 // ProfileName is the name of the Desk profile, as set by SetProfileName ("" =
 // not set, as in a Desk that has no profile because Claude is not configured).
 func (d *Desk) ProfileName() string {

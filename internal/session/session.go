@@ -2701,12 +2701,19 @@ func (m *Manager) Spawn(spec launcher.SpawnSpec) (*Session, error) {
 	// inside the workspace that the workspace mount would not cover.
 	var deskMounts []box.Mount
 	var startNotice string
+	deskGate := false
 	if dk != nil && cl == nil && copyDir == "" {
 		gate := atDesk && gatesDesk(dk, spec.Agent)
+		deskGate = gate
 		holds := !gate && runtime == config.RuntimeBox && deskHolds(dk, spec.Cwd)
 		if gate || holds {
 			p, err := prepareDesk(dk, spec.Agent)
 			switch {
+			case err == nil && gate && p.HasGit:
+				// Desk never makes a .git: a boxed agent may have, and git on the
+				// host would follow its config. On either tier, as a box start
+				// is refused for a git folder anyway and points at Host.
+				return nil, desk.GitInDeskError(dk.Path())
 			case err == nil:
 				deskMounts, startNotice = p.Mounts, p.Notice
 				if gate {
@@ -2850,6 +2857,11 @@ func (m *Manager) Spawn(spec launcher.SpawnSpec) (*Session, error) {
 				spec.ExtraArgs = append(slices.Clip(spec.ExtraArgs), "--append-system-prompt", strings.Join(guide, " "))
 			}
 		}
+	}
+	// Desk can run on the host (its tier is the user's): such a session is told
+	// it is not contained, whatever Desk's own notes say.
+	if runtime == config.RuntimeHost && deskGate && appendsSystemPrompt(bin) {
+		spec.ExtraArgs = append(slices.Clip(spec.ExtraArgs), "--append-system-prompt", deskHostGuidance)
 	}
 
 	argv, env, err := m.launcher.Build(spec)
