@@ -156,4 +156,18 @@
   #disk-banner-slot .banner.hl-crit { background: var(--red-tint); box-shadow: inset 0 0 0 1px rgba(240,106,106,.45); }
   #disk-banner-slot .banner.hl-crit .banner-title { color: var(--red); }
   #disk-banner-slot .banner p { color: var(--fg); font-size: 12.5px; overflow-wrap: anywhere; }
+
+  /* --- Task 13: the remaining tap-floor offenders (the sweep of New session, Settings and the viewer menu) --- */
+  /* New session: the name and workspace fields are plain inputs (app.css gives them 32px). */
+  #sess-name, #spawn-ws-input { min-height: var(--tap); }
+  /* The pane viewer's ⋯ menu (app.css draws its items 36px tall and the A- / A+ buttons 32px by 36px). */
+  .vt-mi, .vt-size .vt-mi { min-height: var(--tap); }
+  .vt-size .vt-mi { min-width: var(--tap); }
+  /* The Files tree's git badge is a 12px mark: on a phone it is not a control (gitstatus.js builds it as a plain span, not a button), so a
+     tap on it goes to the row under it, which opens the file. Desktop keeps the button that opens Changes. */
+  #files-pane .ft-git { pointer-events: none; }
+  /* The profile editor (Settings > Profiles > a profile): the "What's the difference?" disclosure and the lone checkbox rows
+     (app.css `.pf-check` is as tall as its text, 20px). The GitHub permission rows already ask for the floor. */
+  #pf-mode-diff summary { box-sizing: border-box; min-height: var(--tap); padding: 14px 0; }
+  .pf-check { min-height: var(--tap); }
 }

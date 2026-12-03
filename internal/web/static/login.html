@@ -64,6 +64,10 @@
        is not tied to .field-error (which the phone hides). Fixed text; /login is public, so no path. */
     .hint { color: var(--muted); font-size: 12px; line-height: 1.5; margin: 8px 0 0; }
     [hidden] { display: none; }
+    /* The phone's 44px tap floor (--tap, tokens.css). This page loads neither app.css nor phone.css, so the floor lives here. */
+    @media (max-width: 700px) {
+      input[type=password], button { min-height: var(--tap); }
+    }
     @media (min-width: 701px) {
       /* Label: the kit's .field-label (12px, 500, fg). */
       label { font-size: var(--t-sm); line-height: var(--lh-sm); font-weight: var(--w-medium); color: var(--fg); }

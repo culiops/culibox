@@ -363,7 +363,9 @@ function gitIgnoreRow(row, path) {
 
 // gitMarkRow puts (or takes off) the row's badge or dot. A file's badge is a
 // button that opens its changes; a folder's dot is just a mark, and the row's own
-// click still toggles the folder. The untracked folder's U is a letter, not a dot.
+// click still toggles the folder. The untracked folder's U is a letter, not a dot. On a phone the file badge is the same
+// plain mark (no button): a 12px control cannot meet the 44px tap floor, and its tap would do what the row's does (open the file
+// in the read-only viewer), so the tap goes to the row.
 function gitMarkRow(row, path) {
   const marks = gitCurrentMarks();
   const m = marks && marks.get(path);
@@ -383,7 +385,7 @@ function gitMarkRow(row, path) {
     el.title = m.title;
     el.setAttribute("role", "img");
     el.setAttribute("aria-label", m.title);
-  } else if (m.untracked) {
+  } else if (m.untracked || phone) {
     el = document.createElement("span");
     el.className = "ft-git" + sfx;
     el.textContent = m.code;
@@ -395,7 +397,7 @@ function gitMarkRow(row, path) {
     el.type = "button";
     el.className = "ft-git" + sfx;
     el.textContent = m.code;
-    const label = m.title + (phone ? " — open file" : " — open changes"); // the phone's viewer has no Changes to open
+    const label = m.title + " — open changes";
     el.title = label;
     el.setAttribute("aria-label", label);
     el.onclick = (e) => {

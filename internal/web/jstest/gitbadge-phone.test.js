@@ -14,8 +14,8 @@ function fn(name) {
   return SRC.slice(i, SRC.indexOf("\n}\n", i) + 2);
 }
 
-function el() {
-  const e = { attrs: {}, dataset: {}, className: "", children: [] };
+function el(tag) {
+  const e = { tag, attrs: {}, dataset: {}, className: "", children: [] };
   e.setAttribute = (k, v) => { e.attrs[k] = v; };
   e.after = () => {}; e.remove = () => {};
   return e;
@@ -31,7 +31,7 @@ function harness(width, { owns = false } = {}) {
     openFile: (p, o) => calls.push(["pane", p, o]),
     gitCurrentMarks: () => new Map([["/r/a.go", { code: "M", title: "Modified", dir: false, untracked: false }]]),
     gitNameTitle: () => {},
-    document: { createElement: () => el() },
+    document: { createElement: (t) => el(t) },
   };
   vm.createContext(ctx);
   vm.runInContext(fn("gitPhone") + "\n" + fn("gitOpenChanges") + "\n" + fn("gitMarkRow") + "\nthis.__api = { gitOpenChanges, gitMarkRow };", ctx);
@@ -59,13 +59,16 @@ test("desktop: a badge tap still asks for Changes (the dock when it owns the tre
   assert.deepEqual(b.calls, [["dock", "/r/a.go", { view: "changes" }]]);
 });
 
-test("the badge's label tells the truth: open file on a phone, open changes on a desktop", () => {
+test("phone: the badge is a plain mark (a span, no button role, no click handler); desktop: a button that opens changes", () => {
   const p = harness(390);
   p.api.gitMarkRow(p.row, "/r/a.go");
-  assert.match(p.row.badge.attrs["aria-label"], /open file$/);
-  assert.doesNotMatch(p.row.badge.title, /changes/);
+  assert.equal(p.row.badge.tag, "span", "not a button: it is not focusable and not a tap target of its own");
+  assert.equal(p.row.badge.attrs.role, "img");
+  assert.equal(p.row.badge.attrs["aria-label"], "Modified");
+  assert.equal(p.row.badge.onclick, undefined, "the row's own handler takes the tap");
   const d = harness(1280);
   d.api.gitMarkRow(d.row, "/r/a.go");
+  assert.equal(d.row.badge.tag, "button");
   assert.match(d.row.badge.attrs["aria-label"], /open changes$/);
 });
 
@@ -77,5 +80,5 @@ test("a badge built on one side of the phone edge is rebuilt on the other (the c
   h.ctx.window.innerWidth = 390;
   h.api.gitMarkRow(h.row, "/r/a.go");
   assert.notEqual(h.row.badge, first);
-  assert.match(h.row.badge.attrs["aria-label"], /open file$/);
+  assert.equal(h.row.badge.tag, "span");
 });
