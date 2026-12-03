@@ -1,0 +1,22 @@
+/* phone.css: the phone's overrides of the shared kit (kit.css), and nothing else.
+   Every rule sits inside the ONE @media (max-width: 700px) block below (the edge is MOBILE_MAX_PX in
+   mobileshell.js; jstest/phone-scope.test.js pins both). Loaded after kit.css and before desktop.css, so a
+   phone rule here wins the kit's at equal specificity and never reaches the desktop. A rule that belongs to
+   the desktop only goes in desktop.css; a kit rule that must differ on the phone goes here, with a comment
+   naming the kit rule it overrides. */
+@media (max-width: 700px) {
+  /* The 44px tap floor (--tap, tokens.css). The kit sizes its controls from the --h-* tokens, so moving the
+     tokens moves .btn, .btn-sm, .btn-lg, .seg-item, .input and .menu-item together. --h-row (a table row)
+     and --h-ph are not controls and stay the kit's. */
+  :root {
+    --h-sm: var(--tap);
+    --h-ctl: var(--tap);
+    --h-lg: var(--tap);
+    --h-menu: var(--tap);
+  }
+  /* kit.css .btn-icon is a --h-ctl wide square; .btn gets the same floor in width so a short label
+     ("OK", an icon-only button) is still 44 wide. */
+  .btn { min-width: var(--tap); }
+  /* kit.css .check is a flex row whose height is its label's: the whole row is the tap target. */
+  .check { min-height: var(--tap); }
+}

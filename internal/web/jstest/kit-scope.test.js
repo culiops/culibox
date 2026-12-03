@@ -38,11 +38,11 @@ test("the kit moved out of desktop.css, it was not copied", () => {
   assert.doesNotMatch(css, /:root\s*\{/);
 });
 
-test("index.html links app.css, kit.css, desktop.css in that order", () => {
+test("index.html links app.css, kit.css, phone.css, desktop.css in that order", () => {
   const html = read("index.html");
-  const at = ["/app.css", "/kit.css", "/desktop.css"].map((h) => html.indexOf('href="' + h + '"'));
-  at.forEach((i) => assert.ok(i >= 0, "all three stylesheets are linked"));
-  assert.ok(at[0] < at[1] && at[1] < at[2], "order app, kit, desktop: " + at);
+  const at = ["/app.css", "/kit.css", "/phone.css", "/desktop.css"].map((h) => html.indexOf('href="' + h + '"'));
+  at.forEach((i) => assert.ok(i >= 0, "all four stylesheets are linked"));
+  assert.ok(at[0] < at[1] && at[1] < at[2] && at[2] < at[3], "order app, kit, phone, desktop: " + at);
 });
 
 test("login.html links kit.css after primitives.css and before desktop.css, and never app.css", () => {

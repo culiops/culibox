@@ -70,9 +70,9 @@ test("login.html links desktop.css after primitives.css (the login page gets the
   assert.ok(p >= 0, "primitives.css link present");
   assert.ok(d > p, "desktop.css must come after primitives.css so it wins the cascade");
 });
-// The tokens are the :root of kit.css (moved out of desktop.css), which the desktop and the phone both load.
 
-test("desktop :root defines the colour-role tokens", () => {
+// The tokens are the :root of kit.css (moved out of desktop.css), which the desktop and the phone both load.
+test("kit.css :root defines the colour-role tokens", () => {
   const css = stripComments(read("kit.css"));
   assert.match(css, /:root\s*\{[^}]*--amber:\s*#f5b94a/);
   assert.match(css, /:root\s*\{[^}]*--red:\s*#f06a6a/);
@@ -94,7 +94,7 @@ const hslOf = (hex) => {
 const hueGap = (a, b) => { const d = Math.abs(a - b) % 360; return Math.min(d, 360 - d); };
 const tokenOf = (css, name) => { const m = css.match(new RegExp("--" + name + ":\\s*(#[0-9a-fA-F]{6})")); return m && m[1]; };
 
-test("desktop --an-1..7 keep 25 degrees of hue from --ok, --amber and --red (or are grey)", () => {
+test("kit.css --an-1..7 keep 25 degrees of hue from --ok, --amber and --red (or are grey)", () => {
   const css = stripComments(read("kit.css"));
   const status = ["ok", "amber", "red"].map((n) => { const v = tokenOf(css, n); assert.ok(v, "--" + n); return hslOf(v).h; });
   for (let i = 1; i <= 7; i++) {
@@ -111,7 +111,7 @@ test("the hue rule rejects the mobile Catppuccin peach and rose (they sit on amb
   assert.ok(hueGap(hslOf("#f38ba8").h, hslOf("#f06a6a").h) < 25, "mobile --an-5 (rose) clashes with red");
 });
 
-test("desktop --an-up / --an-down keep 25 degrees of hue from --ok, --amber and --red (or are grey), like the series", () => {
+test("kit.css --an-up / --an-down keep 25 degrees of hue from --ok, --amber and --red (or are grey), like the series", () => {
   const css = stripComments(read("kit.css"));
   const status = ["ok", "amber", "red"].map((n) => hslOf(tokenOf(css, n)).h);
   for (const n of ["an-up", "an-down"]) {
@@ -133,7 +133,7 @@ const ratioOf = (a, b) => { const [hi, lo] = [lumOf(a), lumOf(b)].sort((x, y) =>
 const seriesOf = (css) => [1, 2, 3, 4, 5, 6, 7].map((i) => { const v = tokenOf(css, "an-" + i); assert.ok(v, "kit.css defines --an-" + i); return v; });
 const isMagenta = (hex) => { const c = hslOf(hex); const deg = c.h; return c.s >= 0.15 && deg >= 290 && deg <= 345; };
 
-test("desktop --an-1..7 and --an-up / --an-down are the separating palette (call 8)", () => {
+test("kit.css --an-1..7 and --an-up / --an-down are the separating palette (call 8)", () => {
   const css = stripComments(read("kit.css"));
   assert.deepStrictEqual(seriesOf(css), ["#6ea8fe", "#86d9e8", "#7a828e", "#5d6570", "#c391ea", "#c9ced4", "#7b853d"], "slots 1-5 are the frame's colours, 6 and 7 are the added light grey and olive");
   assert.strictEqual(tokenOf(css, "an-up"), "#6ea8fe", "a cost that rose is the salient colour");
