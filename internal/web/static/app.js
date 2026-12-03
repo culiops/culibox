@@ -1307,7 +1307,8 @@ function renderMobileChips() {
   const strip = document.getElementById("term-chips");
   if (!strip) return;
   const tabs = openMobileTabs();
-  strip.hidden = tabs.length === 0;
+  // Design §2 A1: one tab needs no switcher (the header names it) and no ×; the row shows from two tabs up.
+  strip.hidden = tabs.length < 2;
   const focused = (typeof focusedTab === "function") ? focusedTab() : null;
   const model = chipModel(
     tabs, focused,
@@ -3065,9 +3066,10 @@ function stripOpenButton(s) {
 // the open button also closes a drawer, as the pane header's Terminal tab does.
 //
 // opts.phone (with strip): the same strip under the phone's header (#term-ask). It is the phone's one answer
-// area, so what the reply strip below it already carries is not built twice: no composer, no Enable / Disallow
-// replies, no Open terminal (the phone is on the terminal). The why line is the short ASK_REPLIES_OFF_REASON,
-// not the config.json instructions a phone cannot act on. `Reply…` opens the reply sheet.
+// area and `Reply…` opens the reply sheet, which carries the composer and the per-session opt-in: no composer,
+// no Enable / Disallow replies, no Open terminal (the phone is on the terminal). The why line is the short
+// ASK_REPLIES_OFF_REASON, not the config.json instructions a phone cannot act on. A turn (not an ask) is only
+// its `Reply…` (screen-budget design §2 A3): no one-line text, the sheet shows the last message.
 function renderNeedsBody(s, opts) {
   const inStrip = !!(opts && opts.strip);
   const phone = inStrip && !!(opts && opts.phone);
@@ -3090,6 +3092,25 @@ function renderNeedsBody(s, opts) {
   }
   const body = document.createElement("div");
   body.className = "nbody";
+  const phoneReply = () => {
+    const rb = document.createElement("button");
+    rb.type = "button";
+    rb.className = "btn btn-sm";
+    rb.textContent = "Reply…";
+    rb.onclick = (e) => { e.stopPropagation(); openReplySheet(s); };
+    return rb;
+  };
+  // A turn on the phone is one row, the label and `Reply…` (design §2 A3); with no `Reply…` the phone builds no strip
+  // for it at all (tabs.js phoneStripWanted). A turn has no Yes/No and no why line.
+  if (phone && !c.ask) {
+    if (globalThis.repliesEnabled === true && s.claude) {
+      const acts = document.createElement("div");
+      acts.className = "nacts";
+      acts.appendChild(phoneReply());
+      body.appendChild(acts);
+    }
+    return body;
+  }
   // The text block doubles as the expand/collapse control — the sidebar's old
   // togglePeek "Show the full message" peek, restored here for the card. A
   // real interactive element (role+tabindex+aria-expanded), not a click
@@ -3219,14 +3240,7 @@ function renderNeedsBody(s, opts) {
     }
   }
   if (phone) {
-    if (globalThis.repliesEnabled === true && s.claude) {
-      const rb = document.createElement("button");
-      rb.type = "button";
-      rb.className = "btn btn-sm";
-      rb.textContent = "Reply…";
-      rb.onclick = (e) => { e.stopPropagation(); openReplySheet(s); };
-      acts.appendChild(rb);
-    }
+    if (globalThis.repliesEnabled === true && s.claude) acts.appendChild(phoneReply());
   } else if (inStrip) acts.appendChild(stripOpenButton(s));
   else {
     const open = document.createElement("button");

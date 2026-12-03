@@ -1204,32 +1204,28 @@ class Cell {
   // only), for the pane's SESSION (its terminal tab, even while a viewer tab
   // is active, so the strip stays when Files is open). It is rebuilt only when
   // its key moves, never per poll or per tab switch: an expanded strip, a
-  // half-typed reply and an SSO form all live in it.
+  // half-typed reply (the desktop composer's; the phone strip has no reply
+  // field, design §5b) and an SSO form all live in it.
   syncStrip() {
     // A phone has one answer area, the strip under the header: a cell that is not the focused one has none.
     const phone = typeof mobileActive === "function" && mobileActive(window.innerWidth);
     if (phone && focusedCell !== this) {
-      // Typed in this strip, for the session it shows: it comes back with that session's next strip, unless that session
-      // stops waiting meanwhile (this sync runs every poll, so the stash is kept, not rewritten, once the strip is gone).
-      this._draft = this._replyDraft() || this._draft;
       this.dropStrip();
-      if (this._draft) {
-        const t = cellTerminal(this);
-        const s = t ? (lastSessions || []).find((x) => x.id === t.id) || null : null;
-        if (!(s && needStripModel(s))) this._draft = null;
-      }
       this._needsKey = undefined;
       this._holdSig = undefined;
       return;
     }
     const term = cellTerminal(this);
     const s = term ? (lastSessions || []).find((x) => x.id === term.id) || null : null;
-    const model = s ? needStripModel(s) : null;
+    const need = s ? needStripModel(s) : null;
     // The sign-in line this tab's finished sign-in keeps (F63): under a need's
     // strip, or alone as a neutral one when nothing needs you. It frames nothing
     // (`needs` below is the need's amber frame only).
     const done = !!s && ssoDoneShown(s);
-    this.el.classList.toggle("needs", !!model);
+    this.el.classList.toggle("needs", !!need);
+    // A phone draws no strip for a turn it would give nothing to press (screen-budget design §2 A2, phoneStripWanted): the
+    // header logo's ring, the Sessions pip and the agent's own prompt still show it waits. The pane's `needs` above stays.
+    const model = phone && need && !phoneStripWanted(s, need, globalThis.repliesEnabled, done) ? null : need;
     // The page-local inputs the body reads beyond the session record (the same
     // list rowLocal feeds rowSig), so a flow moving on or the full text
     // arriving repaints it. The active tab kind is deliberately absent. The
@@ -1239,13 +1235,14 @@ class Cell {
     // drawn again when it says off.
     const local = model || done ? [cardExpanded.has(s.id), cardPeekCache.has(s.id), pendingAnswers.has(s.id),
       pendingSends.has(s.id), ssoLocalSig(s.id), done, globalThis.repliesEnabled === false].join("|") : "";
-    // The phone's strip is another build (no composer, the reply strip inside): "p" keeps a strip built before a
-    // crossing from being taken for the new layout's.
+    // The phone's strip is another build (no composer, a turn is one row): "p" keeps a strip built before a crossing
+    // from being taken for the new layout's.
     const lay = phone ? "p" : "d";
     const key = model ? lay + ":" + stripKey(s, this.activeTab && this.activeTab.kind, globalThis.repliesEnabled === true) + "|" + local
       : done ? lay + "n:" + s.id + "|" + local : "";
     if (key === this._needsKey) return;
-    // A half-typed reply outranks a repaint: while the reply FIELD has focus, a
+    // A half-typed reply outranks a repaint: while the reply FIELD has focus (the
+    // desktop composer; on a phone only the store-unlock passphrase is a field), a
     // poll that moved only something incidental (summary, AWS connections, SSO
     // state) leaves the strip alone, as the old card's holdList did. Focus on any
     // other control (the expand text, Enable replies) holds nothing: those clicks
@@ -1265,29 +1262,14 @@ class Cell {
     if (this._strip && model && holdSig === this._holdSig && pendingSends.has(s.id)) return;
     this._needsKey = key;
     this._holdSig = holdSig;
-    // A phone's reply field lives in this strip, and a poll that moved the summary or the ask rebuilds it: the text typed
-    // so far goes into the new strip when it is for the same session, and nowhere else (a send empties the field, and a
-    // session that stopped waiting has no model, so both leave nothing to carry).
-    const draft = phone && model ? (this._replyDraft() || this._draft) : null;
-    this._draft = null;
     this.dropStrip();
     if (model || done) {
-      this._strip = phone ? buildNeedStrip(s, model, () => positionDrawer(), { phone: true, tab: cellTerminal(this) })
+      this._strip = phone ? buildNeedStrip(s, model, () => positionDrawer(), { phone: true })
         : buildNeedStrip(s, model, () => positionDrawer());
-      const fld = draft && draft.sid === s.id && this._strip.querySelector ? this._strip.querySelector(".replystrip .fld") : null;
-      if (fld) fld.value = draft.text;
       mountNeedStrip(this, this._strip);
     }
     // The drawer hangs below the strip too (positionDrawer), so it moves with it.
     if (typeof positionDrawer === "function") positionDrawer();
-  }
-
-  // _replyDraft: the text in the strip's reply field and the session it was typed for, or null (no strip, no field, empty).
-  // Only the reply row's field (.replystrip .fld): a strip can also hold the store-unlock form's passphrase field
-  // (`fld storepass`), which must never be stashed or written into a reply.
-  _replyDraft() {
-    const f = this._strip && this._strip.querySelector ? this._strip.querySelector(".replystrip .fld") : null;
-    return f && f.value ? { sid: this._strip.dataset.sid, text: f.value } : null;
   }
 
   // dropStrip removes the pane's strip. A focused reply field removed from the
@@ -1301,8 +1283,8 @@ class Cell {
     this._strip = null;
   }
 
-  // repaintReply refreshes the answer strip's disabled/.off/title state in
-  // place, if this pane currently has one — otherwise a no-op. Driven once
+  // repaintReply brings the answer strip up to date with the poll (syncStrip
+  // rebuilds it when its key moved). Driven once
   // per poll from refreshSessions (app.js), because syncNeeds only rebuilds
   // on an activity transition (setActivity is a no-op when the value is
   // unchanged), so a session whose replyable flag is revoked, or that enters
@@ -1310,17 +1292,14 @@ class Cell {
   // repaint until activity next moves — the strip would keep looking
   // answerable after the real gate had already closed.
   //
-  // Never rebuilds the strip, never replaces a DOM node, never touches the
-  // field's value: it calls the strip's own paint() (see buildReplyStrip),
-  // which only sets disabled/class/title on existing elements. A caret
+  // Never rebuilds the strip unless its key moved (syncStrip), so a caret
   // mid-reply is untouched.
   repaintReply() {
     // The poll may have changed what the strip shows (the ask, the need, replies
     // on/off); syncStrip rebuilds only when its key moved.
     if (typeof mobileActive === "function" && !mobileActive(window.innerWidth)) { this.syncHeaderName(); this.syncElev(); this.syncStrip(); this.syncDockBar(); return; }
-    // A phone's strip carries the reply strip's controls: syncStrip, then the in-place paint.
+    // A phone's strip has no reply row to paint in place since screen-budget design §5b: `Reply…` opens the sheet.
     this.syncStrip();
-    this._strip?._paint?.();
   }
 
   // syncHeaderName: the desktop header paints the session's name and cost from
@@ -1432,9 +1411,10 @@ function buildSSODoneLine(s) {
 // sign-in keeps (ssoDoneShown): neutral, as a finished turn is. Otherwise the line,
 // when kept, is the strip's last row.
 // onSize runs when the strip's height changes, so the drawer under it follows.
-// opts = { phone: true, tab } builds the phone's strip (#term-ask): renderNeedsBody's phone body, then
-// buildReplyStrip(tab) (the 1/2/3 quick replies, the text field and send) as the strip's one answer row, then
-// the kept sign-in line. strip._paint repaints that reply row from the poll.
+// opts = { phone: true } builds the phone's strip (#term-ask): renderNeedsBody's phone body, then the kept
+// sign-in line. No inline reply row (screen-budget design §5b): `Reply…` opens the reply sheet, which holds the
+// last message, the 1/2/3 quick replies, the text field and Send. A turn (not an ask, not a sign-in or unlock
+// form) is `.is-turn`: one row, the label and `Reply…` (design §2 A3, phone.css).
 function buildNeedStrip(s, model, onSize, opts) {
   const phone = !!(opts && opts.phone);
   const strip = document.createElement("div");
@@ -1453,13 +1433,7 @@ function buildNeedStrip(s, model, onSize, opts) {
     label.className = "ns-label";
     label.textContent = stripLabel(model.label);
     strip.append(label, renderNeedsBody(s, phone ? { strip: true, phone: true } : { strip: true }));
-    if (phone && opts.tab) {
-      const reply = buildReplyStrip(opts.tab);
-      if (reply) {
-        strip.append(reply);
-        strip._paint = () => reply._paint?.();
-      }
-    }
+    if (phone && !rich && !c.ask) strip.classList.add("is-turn");
   } else {
     strip.classList.add("is-done");
   }
@@ -1472,6 +1446,17 @@ function buildNeedStrip(s, model, onSize, opts) {
   }
   strip._dispose = () => { if (ro) { ro.disconnect(); ro = null; } };
   return strip;
+}
+
+// phoneStripWanted: whether the phone keeps a strip for session `s` whose need model is `model` (screen-budget design §2
+// A2, §5b). False exactly for a turn (not an ask) whose strip would carry nothing to press: not a sign-in or unlock form
+// (.rich), no kept sign-in line (`ssoDone`, ssoDoneShown), and no `Reply…` (replies on, `repliesOn === true`, and a
+// claude session; replies not heard yet count as off). Pure: no DOM. A null model is not a turn: true.
+function phoneStripWanted(s, model, repliesOn, ssoDone) {
+  if (!model || !s || ssoDone) return true;
+  const c = cardContent(s);
+  if (c.ask || c.sso || c.unlock) return true;
+  return repliesOn === true && !!s.claude;
 }
 
 // mountNeedStrip puts a built strip where this layout shows it: a pane's under its header (and its write
@@ -1488,7 +1473,7 @@ function mountNeedStrip(cell, strip) {
 }
 
 // mobileAskSync keeps #term-ask in step with the focused cell on a phone: every cell syncs (only the focused
-// one keeps a strip), the focused cell's kept strip is put back when something took the slot's content away
+// one keeps a strip, and only when phoneStripWanted), the focused cell's kept strip is put back when something took the slot's content away
 // (a crossing from the desktop layout), and the slot hides when empty. On the desktop the slot is always
 // empty and hidden: the strips are in the panes. Called from renderMobileChips, which every focus change and
 // every poll reaches.
@@ -1505,187 +1490,6 @@ function mobileAskSync() {
   if (mine && mine.parentNode !== slot) mountNeedStrip(focusedCell, mine);
   else if (!mine) slot.replaceChildren();
   slot.hidden = !slot.firstChild;
-}
-
-// buildReplyStrip: the answer strip under a waiting pane. Three quick replies,
-// a field and send. It reuses the sidebar's gating functions (peek.js) rather
-// than restating them: their order mirrors the server's own guard, and a
-// second copy would drift from it. Returns null when the session behind `tab`
-// is not a claude session (no /peek, /message or /replyable for it), or is
-// not found at all, or when replies are switched off server-side.
-function buildReplyStrip(tab) {
-  // Replies off (server kill-switch, /api/meta): no strip, so no hidden field.
-  if (globalThis.repliesEnabled !== true) return null;
-  const rec = lastSessions.find((x) => x.id === tab.id);
-  if (!rec || !rec.claude) return null;
-
-  const strip = document.createElement("div");
-  strip.className = "replystrip";
-  const digitBtns = [];
-  for (const d of ["1", "2", "3"]) {
-    const b = document.createElement("button");
-    b.type = "button";
-    b.className = "btn";
-    b.textContent = d;
-    b.title = "Send " + d;
-    digitBtns.push(b);
-    strip.appendChild(b);
-  }
-  const fld = document.createElement("input");
-  fld.type = "text";
-  fld.className = "fld";
-  fld.placeholder = "Reply (one line)";
-  const send = document.createElement("button");
-  send.type = "button";
-  send.className = "btn pri";
-  send.textContent = "send";
-  strip.append(fld, send);
-  // The strip's reason lives in a title nobody reads before clicking; when it
-  // is the missing opt-in, offer the fix itself.
-  const enable = buildEnableRepliesButton(tab.id, () => {
-    // Focus only once the re-gate (refreshSessions, run synchronously inside
-    // buildEnableRepliesButton's onclick before this callback fires) has
-    // actually opened the field — a session that stopped waiting or entered a
-    // tool call in the meantime must not receive a focused-but-disabled input.
-    if (!fld.disabled) fld.focus();
-  });
-  strip.appendChild(enable);
-
-  // knownPending tracks the most recently observed /peek "pending" flag (a
-  // tool call in flight). It starts false and is refreshed by post() below.
-  // It counts only against a server that does not send reply_ready: where it
-  // does, reply_ready (the server's own verdict, pending check included, up to
-  // one 3 s poll old) decides and this flag is ignored (sheetGateInput). A
-  // control can therefore look a little more open than the real gate; the
-  // server is the final gate and re-checks every send (409 when closed).
-  let knownPending = false;
-
-  // paint applies sendState's verdict to every control: the real disabled
-  // attribute, the .off look, and the reason in the title. The pane has no
-  // room for a caption line, so the title carries the reason — a closed
-  // control with no reason anywhere is worse than a missing one.
-  //
-  // sending latches for the duration of one send, and paint folds it in. It has
-  // to go through paint rather than set send.disabled directly, because
-  // repaintReply() runs paint() from the 3s poll and paint writes the disabled
-  // flags UNCONDITIONALLY from the gate: a poll landing mid-send (activity is
-  // still "waiting", so the gate is still open) would re-enable the very
-  // controls the send had just closed. It closes every control, not only send —
-  // the three quick replies are the ones an operator taps fast, and a
-  // double-tapped "2" answers two different questions on a numbered prompt.
-  // The server does not dedupe.
-  let sending = false;
-  const paint = () => {
-    const s = lastSessions.find((x) => x.id === tab.id);
-    // The same gate input as the mobile reply sheet (peek.js sheetGateInput):
-    // knownPending is the /peek flag frozen at the last send, so it counts only
-    // without reply_ready, and a loaded list that lost the session closes it.
-    const st = sendState(sheetGateInput(lastSessions, { id: tab.id }, knownPending, typeof sessionsLoaded !== "undefined" && sessionsLoaded));
-    // st is the GATE's verdict and is what post() checks; `closed` is what the
-    // controls wear. They differ only while a send is in flight.
-    const closed = !st.enabled || sending;
-    fld.disabled = closed;
-    send.disabled = closed;
-    fld.classList.toggle("off", closed);
-    send.classList.toggle("off", closed);
-    send.title = st.reason;
-    enable.hidden = !offerEnableReplies(s);
-    for (const b of digitBtns) {
-      b.disabled = closed;
-      b.classList.toggle("off", closed);
-      b.title = st.enabled ? "Send " + b.textContent : st.reason;
-    }
-    // The row is the phone's (the only caller), and a phone has no hover for the reason in those titles: while the gate is
-    // shut the controls are not drawn at all (design 6.1.2, one answer area: Yes/No beside dead 1/2/3 are two strips with
-    // competing buttons). `hidden`, not removed: the field keeps its text for when the gate opens, and the poll's paint
-    // brings the row back without a rebuild. Only the GATE hides: a send in flight (`sending`) keeps the row up. Enable
-    // replies is the one control a shut row can still offer, and keeps the row.
-    const drawn = st.enabled || sending;
-    for (const n of [...digitBtns, fld, send]) n.hidden = !drawn;
-    strip.hidden = !drawn && enable.hidden;
-    return st;
-  };
-
-  // post is shared by the composer's Send button and the three quick replies:
-  // one send path, one error mapping, one gate — fails closed. It is the
-  // re-entrancy wrapper; postOnce below does the work.
-  const post = async (text) => {
-    // Latched FIRST, before the /peek await below: two taps a few milliseconds
-    // apart both reach this line before either has finished awaiting anything,
-    // so a flag set any later would not stop the second one.
-    if (sending) return;
-    sending = true;
-    paint();
-    try {
-      await postOnce(text);
-    } finally {
-      sending = false;
-      paint();
-    }
-  };
-
-  // postOnce re-fetches /peek for the CURRENT pending flag (it counts only on a
-  // server without reply_ready; otherwise reply_ready decides, and the server
-  // re-checks the send anyway) and re-reads the CURRENT session record from
-  // lastSessions rather than trusting anything captured when the strip was
-  // built: lastSessions refreshes every 3s, and a value from build time goes
-  // stale within one poll. It does not repaint on its way out — post's finally
-  // does that once the in-flight flag is clear.
-  const postOnce = async (text) => {
-    try {
-      const res = await fetch("/api/sessions/" + encodeURIComponent(tab.id) + "/peek");
-      knownPending = res.status === 200 && !!(await res.json()).pending;
-    } catch (_) {
-      knownPending = false;
-    }
-    const st = paint();
-    if (!st.enabled) { showToast(st.reason, { error: true }); return; }
-    const err = replyTextError(text);
-    if (err) {
-      showToast(
-        err === "empty" ? "Type something first."
-          : err === "newline" ? "One line only — newlines are not sent."
-          : "That text contains control characters and was not sent.",
-        { error: true },
-      );
-      return;
-    }
-    // No direct send.disabled here: the in-flight flag above already closed
-    // every control through paint(), and a direct set would be undone by the
-    // next poll's repaint.
-    try {
-      const res = await fetch("/api/sessions/" + encodeURIComponent(tab.id) + "/message", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ text: text }),
-      });
-      if (res.status === 204) {
-        fld.value = "";
-        showToast("Sent");
-        return;
-      }
-      // Same mapping as the sidebar composer's sendReply (app.js): distinct
-      // statuses carry distinct meanings, and two composers with two
-      // paraphrases of the same failure is exactly what this reuse avoids.
-      const msg =
-        res.status === 403 ? "Replies are not enabled for this session." :
-        res.status === 409 ? "Session is not ready for a message right now." :
-        res.status === 410 ? "That session is gone." :
-        res.status === 400 ? "That text was rejected." :
-        "Send failed (" + res.status + ").";
-      showToast(msg, { error: true });
-    } catch (_) {
-      showToast("Send failed: no connection.", { error: true });
-    }
-  };
-
-  for (const b of digitBtns) { const d = b.textContent; b.onclick = () => post(d); }
-  send.onclick = () => post(fld.value);
-  // Exposed so Cell.repaintReply() can re-run the same paint from the poll,
-  // without rebuilding this strip or reaching into its closure any other way.
-  strip._paint = paint;
-  paint();
-  return strip;
 }
 
 function setFocusedCell(cell) {

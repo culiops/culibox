@@ -174,7 +174,7 @@ test("a failed poll keeps what the banner said", async () => {
   assert.strictEqual(slot.hidden, false);
 });
 
-test("a phone draws the banner too: the same title and body, Dismiss only (no Open Health: it has no phone target)", async () => {
+test("design §2.3: a phone low-disk banner is one row: a title button (aria-expanded=false) and Dismiss; the paragraph is in .banner-more", async () => {
   const { box, slot } = page();
   box.phone = true;
   box.diskBannerStart();
@@ -183,16 +183,48 @@ test("a phone draws the banner too: the same title and body, Dismiss only (no Op
   const b = slot.children[0];
   assert.strictEqual(b.className, "banner is-needs");
   assert.strictEqual(b.getAttribute("role"), "status");
-  assert.strictEqual(b.querySelector(".banner-title").textContent, "Low disk space");
-  assert.strictEqual(b.querySelector("p").textContent,
+  const tog = b.querySelector(".banner-tog");
+  assert.strictEqual(tog.tag, "button");
+  assert.strictEqual(tog.type, "button");
+  assert.strictEqual(tog.className, "banner-title banner-tog");
+  assert.strictEqual(tog.textContent, "Low disk space");
+  assert.strictEqual(tog.children[0].getAttribute("data-icon"), "hard-drive", "the same icon");
+  assert.strictEqual(tog.getAttribute("aria-expanded"), "false");
+  const more = b.querySelector(".banner-more");
+  assert.ok(more.getAttribute("id"), "the rest has an id");
+  assert.strictEqual(tog.getAttribute("aria-controls"), more.getAttribute("id"));
+  assert.strictEqual(more.querySelector("p").textContent,
     "Disk with CuliBox's data is almost full: 8.4 GB free of 96 GB. A full disk stops the store, the audit log and running sessions.");
-  assert.deepStrictEqual(buttons(slot).map((x) => x.textContent), ["Dismiss"]);
+  const row = b.querySelector(".banner-row");
+  assert.deepStrictEqual(row.children.map((x) => x.textContent), ["Low disk space", "Dismiss"], "the row: the title and Dismiss");
+  assert.ok(!row.contains(more.querySelector("p")), "the paragraph is not in the row");
+  assert.ok(!more.querySelector("button"), "no Open Health on the phone: it has no phone target");
   assert.deepStrictEqual(box.fetched, ["/api/health/disk"], "the same one fetch as the desktop, no phone poll of its own");
-  buttons(slot)[0].click();
-  assert.strictEqual(slot.hidden, true, "Dismiss works on the phone");
 });
 
-test("a phone with a critical disk: the alert, and no button at all", async () => {
+test("a tap on the title opens and closes the rest; Dismiss still dismisses", async () => {
+  const { box, slot } = page();
+  box.phone = true;
+  box.diskBannerStart();
+  await flush();
+  const b = slot.children[0];
+  const tog = b.querySelector(".banner-tog");
+  tog.click();
+  assert.strictEqual(slot.children[0], b, "a toggle does not rebuild the banner");
+  assert.ok(b.classList.contains("open"));
+  assert.strictEqual(tog.getAttribute("aria-expanded"), "true");
+  assert.strictEqual(slot.hidden, false, "a title tap does not dismiss");
+  tog.click();
+  assert.ok(!b.classList.contains("open"));
+  assert.strictEqual(tog.getAttribute("aria-expanded"), "false");
+  const dismiss = b.querySelector(".banner-row").children[1];
+  assert.strictEqual(dismiss.textContent, "Dismiss");
+  dismiss.click();
+  assert.strictEqual(slot.hidden, true, "Dismiss works on the phone");
+  assert.strictEqual(slot.children.length, 0);
+});
+
+test("design §3.7: a phone critical banner stays whole: alert, paragraph, no button", async () => {
   const { box, slot } = page();
   box.phone = true;
   box.next = CRIT;
@@ -202,6 +234,9 @@ test("a phone with a critical disk: the alert, and no button at all", async () =
   assert.strictEqual(slot.children[0].getAttribute("role"), "alert");
   assert.strictEqual(slot.children[0].className, "banner is-needs hl-crit");
   assert.deepStrictEqual(buttons(slot).map((x) => x.textContent), []);
+  assert.strictEqual(slot.children[0].querySelector(".banner-title").tag, "div", "the title is today's div, no disclosure");
+  assert.ok(slot.children[0].querySelector("p"), "the paragraph is in the banner itself");
+  assert.strictEqual(slot.children[0].querySelector(".banner-more"), null);
 });
 
 test("crossing the phone edge repaints from the last report, with no new fetch", async () => {
@@ -209,14 +244,61 @@ test("crossing the phone edge repaints from the last report, with no new fetch",
   box.phone = true;
   box.diskBannerStart();
   await flush();
-  assert.deepStrictEqual(buttons(slot).map((x) => x.textContent), ["Dismiss"]);
+  assert.ok(slot.querySelector(".banner-tog"), "the phone's one-row build");
   box.phone = false;
   box.diskBannerSync();
   assert.deepStrictEqual(buttons(slot).map((x) => x.textContent), ["Open Health", "Dismiss"]);
   box.phone = true;
   box.diskBannerSync();
-  assert.deepStrictEqual(buttons(slot).map((x) => x.textContent), ["Dismiss"]);
+  assert.deepStrictEqual(buttons(slot).map((x) => x.textContent), ["Low disk space", "Dismiss"]);
   assert.strictEqual(box.fetched.length, 1, "a crossing repaints; it never fetches");
+});
+
+test("crossing the edge with the banner open: the desktop banner is the full one", async () => {
+  const { box, slot } = page();
+  box.phone = true;
+  box.diskBannerStart();
+  await flush();
+  slot.querySelector(".banner-tog").click();
+  box.phone = false;
+  box.diskBannerSync();
+  const b = slot.children[0];
+  assert.strictEqual(b.className, "banner is-needs", "no open class on the desktop build");
+  assert.strictEqual(b.querySelector(".banner-tog"), null);
+  assert.strictEqual(b.querySelector(".banner-more"), null);
+  assert.strictEqual(b.querySelector(".banner-title").tag, "div");
+  assert.ok(b.querySelector("p"));
+  assert.deepStrictEqual(buttons(slot).map((x) => x.textContent), ["Open Health", "Dismiss"]);
+  box.phone = true;
+  box.diskBannerSync();
+  const back = slot.children[0];
+  assert.ok(back.classList.contains("open"), "back on the phone the banner is still showing, so it is still open");
+  assert.strictEqual(back.querySelector(".banner-tog").getAttribute("aria-expanded"), "true");
+});
+
+test("open survives a repaint with a new number, and a banner that comes back starts closed", async () => {
+  const { box, slot, tick } = page();
+  box.phone = true;
+  box.diskBannerStart();
+  await flush();
+  slot.querySelector(".banner-tog").click();
+  box.next = report(disk("low", 7.9 * GiB));
+  tick();
+  await flush();
+  const b = slot.children[0];
+  assert.ok(b.querySelector("p").textContent.includes("7.9 GB"), "repainted with the new number");
+  assert.ok(b.classList.contains("open"), "still open");
+  assert.strictEqual(b.querySelector(".banner-tog").getAttribute("aria-expanded"), "true");
+  box.next = OK;
+  tick();
+  await flush();
+  assert.strictEqual(slot.hidden, true);
+  box.next = LOW;
+  tick();
+  await flush();
+  const again = slot.children[0];
+  assert.ok(!again.classList.contains("open"), "a banner that comes back starts closed");
+  assert.strictEqual(again.querySelector(".banner-tog").getAttribute("aria-expanded"), "false");
 });
 
 test("a repaint with nothing changed leaves the banner node alone (a screen reader hears it once)", async () => {
@@ -227,4 +309,23 @@ test("a repaint with nothing changed leaves the banner node alone (a screen read
   const first = slot.children[0];
   box.diskBannerSync();
   assert.strictEqual(slot.children[0], first);
+});
+
+test("a full disk in between closes the low banner's disclosure: low (opened) -> critical -> low starts closed", async () => {
+  const { box, slot, tick } = page();
+  box.phone = true;
+  box.diskBannerStart();
+  await flush();
+  slot.querySelector(".banner-tog").click();
+  assert.ok(slot.children[0].classList.contains("open"), "opened");
+  box.next = CRIT;
+  tick();
+  await flush();
+  assert.ok(slot.querySelector(".hl-crit"), "the whole critical banner");
+  box.next = LOW;
+  tick();
+  await flush();
+  const again = slot.children[0];
+  assert.ok(!again.classList.contains("open"), "the low banner comes back closed");
+  assert.strictEqual(again.querySelector(".banner-tog").getAttribute("aria-expanded"), "false");
 });

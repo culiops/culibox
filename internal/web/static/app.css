@@ -1974,14 +1974,6 @@
        leaving the ring the pane's outer edge and the amber just inside it. An
        unfocused waiting pane keeps the frame at inset: 0 above. */
     .cell.needs.focus::after { inset: 2px; }
-    /* The pane's answer strip. Amber-tinted with an amber top rule, so the
-       frame and the strip read as one signal rather than two. */
-    .replystrip {
-      flex: none; display: flex; gap: 7px; align-items: center;
-      padding: 8px 10px; background: var(--warn-tint);
-      border-top: 1px solid var(--warn-fg);
-    }
-    .replystrip .fld { flex: 1; min-width: 0; }
     /* No right padding: the sticky control cluster pins to the scrollport edge, and
        any padding there would leave a strip where scrolled tabs bleed through. The
        cluster carries that 5px itself. */
@@ -2095,10 +2087,6 @@
        box, where the pane's overflow clipped it to a stray line under the toolbar: draw
        it inside instead. */
     .viewer-content:focus-visible { outline-offset: -2px; }
-    /* On the phone the focused pane always wears the 2px pane frame (.cell.focus); a
-       second ring just inside it would read as a double border. (On the desktop the
-       frame is a 1px line, or absent with one pane, so the ring stays.) */
-    @media (max-width: 700px) { .cell.focus .viewer-content:focus-visible { outline: none; } }
     /* The read view: one .vl row per source line, a number (.vl-n) beside the code
        (.vl-c). The pre carries .hljs (the highlight theme colours by it) but not
        its background, which stays the pane's. It is as wide as its longest line
@@ -2350,7 +2338,7 @@
         background: var(--panel); border-bottom: 1px solid var(--border);
         position: relative; scrollbar-width: none;
       }
-      html.mobile-screen-terminal #term-chips[hidden] { display: none; } /* 0 open tabs (terminal or viewer) */
+      html.mobile-screen-terminal #term-chips[hidden] { display: none; } /* fewer than 2 open tabs (terminal or viewer): design §2 A1 */
       #term-chips::-webkit-scrollbar { display: none; }
       /* U1: a chip is a WRAPPER, not a button — it holds a focus button
          (.chip-main) plus, on the focused chip only, a separate close button
@@ -2736,12 +2724,12 @@
          stands.) */
       .menu .mi { min-height: var(--tap); display: flex; align-items: center; }
       /* The quick replies are the whole point of answering from a phone. */
-      #sessions .qk .btn, .replystrip .btn { min-height: var(--tap); }
-      /* All three composers' text fields. The reply field is the headline
-         control of the sidebar, of the pane strip and of the steer rail, and at
+      #sessions .qk .btn { min-height: var(--tap); }
+      /* Both composers' text fields. The reply field is the headline
+         control of the sidebar and of the steer rail, and at
          its desktop size it lands around 29px — under the floor on the one
          device where answering from a panel matters most. */
-      #sessions .rep .fld, .replystrip .fld, .rail .rep .fld { min-height: var(--tap); }
+      #sessions .rep .fld, .rail .rep .fld { min-height: var(--tap); }
       /* The tool-breakdown scan button is this rail's own trigger, sized like
          every other new rail control on a phone. */
       #steer-attr .rttl .btn { min-height: var(--tap); }

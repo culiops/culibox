@@ -60,15 +60,11 @@
   #term-ask .needstrip .nacts { grid-area: auto; grid-column: 1 / -1; }
   /* The ask line is the strip's expand control (role=button): the 44px floor, as a padded box so the text stays where the label is. */
   #term-ask .needstrip .peektxt { box-sizing: border-box; min-height: var(--tap); padding: 14px 0; }
-  /* The reply strip (app.css `.replystrip`: amber-tinted, a top rule, its own padding) is the strip's last row here: the
-     strip already carries the tint, so the row is plain. */
-  #term-ask .needstrip .replystrip { grid-column: 1 / -1; padding: 0; background: transparent; border-top: 0; }
-  /* A shut gate hides the row (tabs.js buildReplyStrip paint): .replystrip (app.css) and .btn (kit.css) set `display`, which beats [hidden]. */
-  #term-ask .needstrip .replystrip[hidden], #term-ask .needstrip .replystrip > [hidden] { display: none; }
-  /* A sign-in or store-unlock strip (.rich, kit.css) is a flex row of label | body: the reply row would become a third column and
-     squeeze the body to a sliver (measured: one letter per line). It wraps onto its own full-width line instead. */
-  #term-ask .needstrip.rich { flex-wrap: wrap; }
-  #term-ask .needstrip.rich .replystrip { flex: 1 1 100%; margin-top: 8px; }
+  /* A turn (tabs.js buildNeedStrip .is-turn: not an ask, not a sign-in or unlock form) is one row, the label and `Reply…`
+     right-aligned (screen-budget design §2 A3): the actions go back into the label's row, and the row is as tall as the
+     44px button plus 4px above and below (53px; the ask strip's 8px padding would make it 61px and leave the terminal 63%). The last message, the quick replies and the field are in the Reply… sheet. */
+  #term-ask .needstrip.is-turn { align-items: center; padding-block: 4px; }
+  #term-ask .needstrip.is-turn .nacts { grid-column: 2; justify-content: flex-end; }
 
   /* --- the Terminal screen's header, tabs and key bars (app.css draws them in the old surface-2 / sharp-corner look) --- */
   /* The header: the page's --bg, a back arrow with no tile, the kind logo (the row's, #tt-kind), the name, the row's own chips
@@ -121,6 +117,16 @@
   #keybar-more { background: var(--bg); border-color: var(--line); border-radius: var(--r-ctl); }
   html.mobile-screen-terminal.mobile-file-tab #term-input { display: none; }
 
+  /* --- the Terminal screen's one pane: no frame (screen-budget design §2 A4) --- */
+  /* The one visible pane is the whole screen. app.css `#grid { padding: 8px }` (the grid's gutter, sized for split panes) and
+     app.css `.cell.focus { outline: var(--focus) }` (the focused pane's 2px accent frame) both go; `.pane-term`'s 4px padding stays.
+     :not(.drop-hot) keeps the upload drop highlight (app.css `.cell.drop-hot`, the dashed outline), as desktop.css does. */
+  html.mobile-screen-terminal #grid { padding: 0; }
+  html.mobile-screen-terminal #grid .cell.focus:not(.drop-hot) { outline: 0; }
+  /* app.css steps a focused waiting pane's amber frame in by 2px (`.cell.needs.focus::after { inset: 2px }`) to clear the focus ring
+     that is gone now: back to the pane's edge, so the amber frame is the pane's outer edge again. */
+  html.mobile-screen-terminal #grid .cell.needs.focus::after { inset: 0; }
+
   /* --- the Files screen (kit.css, "shared: file tree look"): its header, root field, tree rows and the stopped banner --- */
   /* Upload is the kit's default button (kit.css `.btn`), first in the bar, with its words: it is the phone's only upload route.
      The selector is as strong as the bar's icon-button rules in app.css and as `#files-phd.closed #ft-upload` (desktop.css and
@@ -166,6 +172,24 @@
   #disk-banner-slot .banner.hl-crit { background: var(--red-tint); box-shadow: inset 0 0 0 1px rgba(240,106,106,.45); }
   #disk-banner-slot .banner.hl-crit .banner-title { color: var(--red); }
   #disk-banner-slot .banner p { color: var(--fg); font-size: 12.5px; overflow-wrap: anywhere; }
+  /* One row (screen-budget design §2.3): on the phone a low-disk or stopped-sessions banner is its title as a disclosure button and its
+     main button (Dismiss / Reopen all) side by side; the paragraph and the other buttons sit in .banner-more, shown while the banner
+     has .open (diskbanner.js, stoppedbanner.js toggle it). These elements exist only in the phone build, so the desktop DOM and a
+     critical disk banner (whole, no disclosure) never match. The row is the tap floor tall, so the banner's own vertical padding goes
+     (the :has rule; a browser without :has keeps the padding and still works). */
+  #disk-banner-slot .banner:has(> .banner-row), #stopped-banner-slot .banner:has(> .banner-row) { padding: 0 8px 0 12px; gap: 0; }
+  #disk-banner-slot .banner-row, #stopped-banner-slot .banner-row { display: flex; align-items: center; gap: 8px; min-height: var(--tap); }
+  /* The title is a <button> wearing .banner-title (kit.css: flex, 12/18 semibold, amber on .is-needs): strip the button's own look. */
+  #disk-banner-slot .banner-tog, #stopped-banner-slot .banner-tog {
+    flex: 1 1 auto; min-width: 0; min-height: var(--tap); margin: 0; padding: 0; border: 0; background: transparent;
+    font-family: inherit; text-align: left; cursor: pointer; -webkit-tap-highlight-color: transparent;
+  }
+  /* The disclosure mark, a pseudo-element so the words stay as they were: down when closed, up when open. */
+  #disk-banner-slot .banner-tog::after, #stopped-banner-slot .banner-tog::after { content: "▾"; content: "▾" / ""; flex: none; margin-left: 2px; }
+  #disk-banner-slot .banner-tog[aria-expanded="true"]::after, #stopped-banner-slot .banner-tog[aria-expanded="true"]::after { content: "▴"; content: "▴" / ""; }
+  #disk-banner-slot .banner-row > .btn, #stopped-banner-slot .banner-row > .btn { flex: none; }
+  #disk-banner-slot .banner-more, #stopped-banner-slot .banner-more { display: none; }
+  #disk-banner-slot .banner.open .banner-more, #stopped-banner-slot .banner.open .banner-more { display: flex; flex-direction: column; gap: 6px; padding: 0 0 10px 0; }
 
   /* --- Task 13: the remaining tap-floor offenders (the sweep of New session, Settings and the viewer menu) --- */
   /* New session: the name and workspace fields are plain inputs (app.css gives them 32px). */
