@@ -144,4 +144,16 @@
   .viewer-tools .vt-btn { min-height: var(--tap); min-width: var(--tap); }
   /* §6.2.4: the stopped-sessions banner is the Sessions screen's; above the tree it ate half the screen. */
   html.mobile-screen-files #stopped-banner-slot { display: none; }
+  /* The low-disk banner (diskbanner.js) is the same banner in the same slot on the phone: a safety warning, on the Sessions and
+     Files screens (the sidebar), not on Terminal. Mirrors desktop.css `#disk-banner-slot ...` (those rules are @media (min-width:
+     701px), so they never reach the phone) and gives the banner the spacing app.css's `#stopped-banner-slot .banner` gives the
+     stopped banner. Its Dismiss is a kit .btn-sm: the tap floor comes from the --h-sm token above. */
+  #disk-banner-slot { flex: none; }
+  #disk-banner-slot[hidden] { display: none; }
+  #disk-banner-slot .banner { margin: 8px; padding: 10px 12px; box-sizing: border-box; min-width: 0; }
+  #disk-banner-slot .banner-title { overflow-wrap: anywhere; }
+  #disk-banner-slot .banner-title .ui-icon { flex: none; }
+  #disk-banner-slot .banner.hl-crit { background: var(--red-tint); box-shadow: inset 0 0 0 1px rgba(240,106,106,.45); }
+  #disk-banner-slot .banner.hl-crit .banner-title { color: var(--red); }
+  #disk-banner-slot .banner p { color: var(--fg); font-size: 12.5px; overflow-wrap: anywhere; }
 }
