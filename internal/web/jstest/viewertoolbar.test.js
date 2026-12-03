@@ -254,3 +254,45 @@ test("Copy in Changes mode: disabled with the reason when there is no diff text"
   // The reason only applies to the diff: the file view is unaffected.
   assert.equal(viewerToolbarModel(base({ diffNoText: "x" })).copy.enabled, true);
 });
+
+test("phone: a host text file that git marks changed has no Edit and no Changes; the rest is as without phone", () => {
+  const off = viewerToolbarModel(base({ gitChanged: true }));
+  const on = viewerToolbarModel(base({ gitChanged: true, phone: true }));
+  assert.equal(off.edit.shown, true);
+  assert.equal(off.changes.shown, true);
+  assert.equal(on.edit.shown, false);
+  assert.equal(on.changes.shown, false);
+  for (const k of ["copy", "path", "find"]) assert.deepEqual(on[k], off[k], k);
+  for (const k of ["more", "reload", "download", "follow", "wrap", "gotoLine", "smaller", "bigger"]) assert.deepEqual(on[k], off[k], k);
+});
+
+test("phone: a viewer already editing (the window crossed mid-edit) keeps Save and Cancel, shows no Edit or Changes", () => {
+  const m = viewerToolbarModel(base({ gitChanged: true, phone: true, editing: true, dirty: true }));
+  assert.equal(m.save.shown, true);
+  assert.equal(m.cancel.shown, true);
+  assert.equal(m.save.enabled, true);
+  assert.equal(m.cancel.enabled, true);
+  assert.equal(m.edit.shown, false);
+  assert.equal(m.changes.shown, false);
+});
+
+test("phone: a viewer already showing Changes keeps the toggle, pressed, as the way back", () => {
+  for (const gitChanged of [true, false]) {
+    const m = viewerToolbarModel(base({ gitChanged, phone: true, changes: true }));
+    assert.equal(m.changes.shown, true);
+    assert.equal(m.changes.pressed, true);
+    assert.equal(m.changes.title, "Back to the file");
+    assert.equal(m.edit.shown, false);
+  }
+});
+
+test("phone: false (or absent) is today's model, whatever else is set", () => {
+  for (const over of [{}, { gitChanged: true }, { gitChanged: true, changes: true }, { editing: true, dirty: true }, { image: true }, { box: true }]) {
+    assert.deepEqual(viewerToolbarModel(base(Object.assign({ phone: false }, over))), viewerToolbarModel(base(over)));
+  }
+});
+
+test("phone: file operations stay in the model (Rename, Delete and New folder are not toolbar controls)", () => {
+  const m = viewerToolbarModel(base({ phone: true, gitChanged: true }));
+  assert.deepEqual(Object.keys(m), ALL);
+});

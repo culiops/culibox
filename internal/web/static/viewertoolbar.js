@@ -22,6 +22,8 @@
 //      diffNoText,       // in Changes mode: why there is no diff text to copy ("" = there is)
 //      lines,            // are there numbered lines to jump to (read view or editor)
 //      insert, reveal, rel, // {ok, title} from viewerpath.js; a boolean is accepted
+//      phone,            // the phone (mobileActive): the viewer is read-only there. Edit is never offered and Changes only as the way back
+//                        // while it is already on; Save and Cancel still follow `editing` (a window that crossed mid-edit keeps them)
 //      noInsert,         // the phone (insertOffered): Insert path at prompt is left out, not offered dead (insertDecision always refuses there)
 //      extras: [{key, label, title}],   // host buttons, between Find and ⋯
 //      keys: {find, gotoLine, save, zoomIn, zoomOut}}  // shortcutHint() strings, or absent
@@ -44,7 +46,8 @@ function viewerToolbarModel(s) {
   const changes = !!s.changes;
   const m = {};
 
-  m.edit = ent(!editing && !image && !s.box && !s.readOnly && !changes, true, "Edit", "Edit this file");
+  const phone = !!s.phone;
+  m.edit = ent(!phone && !editing && !image && !s.box && !s.readOnly && !changes, true, "Edit", "Edit this file");
   m.save = ent(editing, true, "Save", "Save" + hint("save"));
   m.cancel = ent(editing, true, "Cancel", "Discard changes and return to the read view");
   const noDiff = changes && !image ? s.diffNoText || "" : ""; // why there is no diff text to copy ("" = there is)
@@ -54,7 +57,8 @@ function viewerToolbarModel(s) {
   // Changes toggles the file and its diff vs HEAD. Offered for a git-changed file,
   // and kept while the diff is up even if the mark has gone (a revert), so the way
   // back to the file never disappears. Never over an image or the editor.
-  m.changes = ent((!!s.gitChanged || changes) && !image && !editing, true, "Changes",
+  // On a phone only the way back stays (founder: the phone viewer is read-only, no Changes to enter).
+  m.changes = ent(((!phone && !!s.gitChanged) || changes) && !image && !editing, true, "Changes",
     changes ? "Back to the file" : "Show what changed vs HEAD", changes);
   for (const x of Array.isArray(s.extras) ? s.extras : []) {
     if (!x || !x.key) continue;
@@ -320,6 +324,7 @@ function buildViewerToolbar(viewer, host) {
       lines: !!viewer.hasLines || !!(viewer.editing && viewer.cm),
       insert: insertTargetFor(viewer, viewer.insertCandidate()),
       noInsert: !insertOffered(),
+      phone: typeof mobileActive === "function" && mobileActive(window.innerWidth),
       reveal: revealable(viewer),
       rel: relativeAvail(viewer, root),
       extras: extras.map((x) => ({ key: x.key, label: x.label, title: x.title })),
