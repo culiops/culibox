@@ -1264,3 +1264,132 @@ test("#104: the card composer reads the poll's live session, not the copy it was
   c.refresh();
   assert.strictEqual(send.disabled, true, "closed on the live copy's ask");
 });
+
+// --- V3 (verifier row 4): a phone has no hover, so a reply row that is shut says nothing about why --------------------
+// design 6.1.2: one answer area on screen, never two strips with competing buttons. The phone's reply row (1 2 3, field, send)
+// is drawn only while the gate (sendState) is open; shut, it is `hidden` (the field and its text stay in the node, so a
+// draft survives the row coming back) and Yes/No are the one answer. The Enable replies button is the one control a shut
+// row can still offer: it keeps the row up.
+const ASKING = { ...READY, need: "ask", reply_ready: false };
+const rowParts = (strip) => ({
+  digits: strip.buttons().filter((b) => /^[123]$/.test(b.textContent)),
+  fld: strip.all((n) => n.tag === "input")[0],
+  send: strip.buttons().find((b) => b.textContent === "send"),
+});
+
+test("V3: a tool-call ask shuts the phone's reply row: the row and its controls are hidden, still disabled", () => {
+  const p = stripPage([ASKING]);
+  const strip = p.box.buildReplyStrip({ id: "s1" });
+  const { digits, fld, send } = rowParts(strip);
+  assert.strictEqual(strip.hidden, true, "the row is not drawn");
+  assert.strictEqual(digits.length, 3);
+  for (const n of [...digits, fld, send]) { assert.strictEqual(n.hidden, true); assert.strictEqual(n.disabled, true); }
+});
+
+test("V3: an open gate draws the row as before, and the row follows the gate from the poll without a rebuild", () => {
+  const p = stripPage([READY]);
+  const strip = p.box.buildReplyStrip({ id: "s1" });
+  const { digits, fld, send } = rowParts(strip);
+  assert.strictEqual(!!strip.hidden, false);
+  for (const n of [...digits, fld, send]) { assert.strictEqual(!!n.hidden, false); assert.strictEqual(n.disabled, false); }
+  p.box.lastSessions = [ASKING];
+  strip._paint();
+  assert.strictEqual(strip.hidden, true, "a tool call shuts it");
+  p.box.lastSessions = [READY];
+  strip._paint();
+  assert.strictEqual(!!strip.hidden, false, "the turn ended: it is back");
+  for (const n of [...digits, fld, send]) assert.strictEqual(!!n.hidden, false);
+});
+
+test("V3: the text typed in the field survives the row going away and coming back", () => {
+  const p = stripPage([READY]);
+  const strip = p.box.buildReplyStrip({ id: "s1" });
+  const { fld } = rowParts(strip);
+  fld.value = "half a reply";
+  p.box.lastSessions = [ASKING];
+  strip._paint();
+  assert.strictEqual(strip.hidden, true);
+  assert.strictEqual(fld.value, "half a reply", "the hidden field keeps its text");
+  p.box.lastSessions = [READY];
+  strip._paint();
+  assert.strictEqual(fld.value, "half a reply");
+  assert.strictEqual(!!fld.hidden, false);
+});
+
+test("V3: a session that does not take replies keeps the row for Enable replies alone (the dead controls are not drawn)", () => {
+  const p = stripPage([{ ...READY, replyable: false, reply_ready: false }]);
+  const enable = new Node("button");
+  p.box.buildEnableRepliesButton = () => enable;
+  const strip = p.box.buildReplyStrip({ id: "s1" });
+  const { digits, fld, send } = rowParts(strip);
+  assert.strictEqual(!!strip.hidden, false, "Enable replies is the one live control: the row stays");
+  assert.strictEqual(!!enable.hidden, false);
+  for (const n of [...digits, fld, send]) assert.strictEqual(n.hidden, true);
+});
+
+test("V3: a send in flight keeps the row drawn (the controls are closed by `sending`, not by the gate)", async () => {
+  const p = stripPage([READY]);
+  const strip = p.box.buildReplyStrip({ id: "s1" });
+  const { digits, fld, send } = rowParts(strip);
+  fld.value = "go";
+  let release;
+  p.box.fetch = (url) => (/\/peek$/.test(url)
+    ? new Promise((r) => { release = () => r({ status: 200, json: async () => ({ pending: false }) }); })
+    : Promise.resolve({ status: 204 }));
+  const sending = send.onclick();
+  assert.strictEqual(!!strip.hidden, false, "mid-send the row stays up");
+  for (const n of [...digits, fld, send]) { assert.strictEqual(!!n.hidden, false); assert.strictEqual(n.disabled, true); }
+  release();
+  await sending;
+});
+
+test("V3: phone.css draws a hidden reply row as nothing (.replystrip and .btn set display, which beats [hidden])", () => {
+  const css = read("phone.css").replace(/\/\*[\s\S]*?\*\//g, "");
+  const sels = [];
+  const re = /([^{}]+)\{([^{}]*)\}/g;
+  let m;
+  while ((m = re.exec(css))) if (/display\s*:\s*none/.test(m[2])) sels.push(...m[1].split(",").map((x) => x.trim()));
+  assert.ok(sels.includes("#term-ask .needstrip .replystrip[hidden]"), "the row");
+  assert.ok(sels.includes("#term-ask .needstrip .replystrip > [hidden]"), "its controls");
+});
+
+// The draft the phone carries across a rebuild, with the real reply row: typed while a turn waits, the session enters a tool
+// call (the row goes), the ask is answered and the turn is back (the row returns): the same text, for the same session only.
+test("V3: syncStrip carries the draft through a shut-row build and back, never to another session", () => {
+  const sessions = [READY];
+  const sp = stripPage(sessions);
+  const p = paneSync({ window: { innerWidth: 390 }, mobileActive: () => true });
+  p.box.mountNeedStrip = () => {};
+  p.box.focusedCell = p.cell;
+  p.box.buildNeedStrip = (s, model, onSize, opts) => {
+    const n = new Node("div"); n.model = model; n.dataset.sid = s.id; n.contains = () => false;
+    sp.box.lastSessions = p.box.lastSessions;
+    const row = sp.box.buildReplyStrip({ id: s.id });
+    n.append(row);
+    n.querySelector = (sel) => (sel === ".replystrip .fld" ? row.all((x) => x.tag === "input")[0] : null);
+    n.row = row;
+    p.built.push(n); return n;
+  };
+  p.box.lastSessions = [READY];
+  p.cell.syncStrip();
+  const first = p.cell._strip;
+  assert.strictEqual(!!first.row.hidden, false);
+  first.querySelector(".replystrip .fld").value = "half";
+  p.box.lastSessions = [{ ...READY, need: "ask", reply_ready: false, ask: "Bash(go test)", ask_full: "Bash(go test)" }];
+  p.cell.syncStrip();
+  const shut = p.cell._strip;
+  assert.notStrictEqual(shut, first, "the ask moved the key: rebuilt");
+  assert.strictEqual(shut.row.hidden, true, "no reply row while the ask closes it");
+  assert.strictEqual(shut.querySelector(".replystrip .fld").value, "half", "the draft is in the hidden field");
+  p.box.lastSessions = [{ ...READY, summary: "two" }];
+  p.cell.syncStrip();
+  const back = p.cell._strip;
+  assert.strictEqual(!!back.row.hidden, false);
+  assert.strictEqual(back.querySelector(".replystrip .fld").value, "half", "back with the row");
+  // another session never inherits it
+  p.box.cellTerminal = () => ({ id: "s2" });
+  p.box.lastSessions = [READY, { ...READY, id: "s2", name: "s2" }];
+  p.cell.syncStrip();
+  assert.strictEqual(p.cell._strip.dataset.sid, "s2");
+  assert.strictEqual(p.cell._strip.querySelector(".replystrip .fld").value, "", "a different session starts empty");
+});

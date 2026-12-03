@@ -1595,6 +1595,14 @@ function buildReplyStrip(tab) {
       b.classList.toggle("off", closed);
       b.title = st.enabled ? "Send " + b.textContent : st.reason;
     }
+    // The row is the phone's (the only caller), and a phone has no hover for the reason in those titles: while the gate is
+    // shut the controls are not drawn at all (design 6.1.2, one answer area: Yes/No beside dead 1/2/3 are two strips with
+    // competing buttons). `hidden`, not removed: the field keeps its text for when the gate opens, and the poll's paint
+    // brings the row back without a rebuild. Only the GATE hides: a send in flight (`sending`) keeps the row up. Enable
+    // replies is the one control a shut row can still offer, and keeps the row.
+    const drawn = st.enabled || sending;
+    for (const n of [...digitBtns, fld, send]) n.hidden = !drawn;
+    strip.hidden = !drawn && enable.hidden;
     return st;
   };
 
