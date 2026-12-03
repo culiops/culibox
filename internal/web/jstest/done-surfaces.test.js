@@ -119,8 +119,8 @@ test("renderSession: both rows, the desktop's and the phone's, draw deskDot (a f
   assert.ok(!src.includes("sessionDot("), "no row draws the needs-you sessionDot any more");
 });
 
-test("desktop.css: the group header's colour is the kit's, and the done strip is neutral", () => {
-  const css = read("desktop.css").replace(/\/\*[\s\S]*?\*\//g, "");
+test("desktop.css: the group header's colour is the kit's, and the done strip (kit.css, shared: ask strip) is neutral", () => {
+  const css = (read("desktop.css") + "\n" + read("kit.css")).replace(/\/\*[\s\S]*?\*\//g, "");
   const rule = (sel) => { const m = new RegExp("(?:^|[}\\s])" + sel.replace(/[.[\]]/g, "\\$&") + "\\s*\\{([^}]*)\\}").exec(css); return m ? m[1] : null; };
   assert.strictEqual(rule(".grp.hot"), null, "the bespoke amber header rule is gone");
   const grp = rule(".grp");

@@ -69,7 +69,7 @@
        and on any screen other than Terminal; the 700px block turns them on. */
     #term-chips, #term-input, #keybar-more { display: none; }
     /* Mobile terminal session topbar (M2, slice 5c) — same reasoning. */
-    #term-topbar { display: none; }
+    #term-topbar, #term-ask { display: none; }
     /* The desktop shell's sidebar top and footer, its drawer and the page host
        (desktop.css shows them above 700px): mobile never sees them. */
     #side-top, #side-foot, #drawer, #page-host { display: none; }

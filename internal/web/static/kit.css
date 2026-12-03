@@ -737,3 +737,65 @@
   #sessions .drow .hl-cap .ui-icon { flex: none; margin-top: 3px; }
   #sessions .drow .hl-cap.hl-oom.is-new { background: var(--red-tint); color: var(--red); }
   /* === end shared: session rows === */
+
+  /* === shared: ask strip (desktop and phone) === */
+  /* Moved out of desktop.css verbatim (so `git diff --color-moved` is a pure move). The phone's #term-ask holds the same strip
+     (tabs.js mountNeedStrip); its differences are in phone.css. */
+  /* Amber label, the command in mono on one line (click to expand), then the
+     actions, right-aligned. renderNeedsBody's .nbody dissolves into this grid
+     (display: contents), so Yes/No/Open terminal share the first line and the
+     composer, the full command and the notes take the rows below. The same
+     wording and gates as the old sidebar card; only the place moved. */
+  .needstrip {
+    flex: none; display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: baseline;
+    gap: 6px 10px; padding: 8px 12px; min-width: 0; font-size: var(--t-sm);
+    background: var(--amber-tint); border-bottom: 1px solid var(--line);
+  }
+  .needstrip .nbody { display: contents; }
+  .ns-label { grid-area: 1 / 1; color: var(--amber); font-weight: 600; font-size: var(--t-sm); white-space: nowrap; }
+  /* A finished turn (F21-B): the same strip, neutral. It stays because it carries
+     the reply field; amber is for an agent blocked on you. */
+  .needstrip.is-done { background: var(--panel); }
+  .needstrip.is-done .ns-label { color: var(--muted); }
+  .needstrip .peektxt {
+    grid-area: 1 / 2; min-width: 0; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    cursor: pointer; font-weight: 400; color: var(--fg);
+  }
+  .needstrip .peektxt.ask { font: var(--t-sm) var(--font-mono); }
+  .needstrip .peektxt.muted { font-style: italic; color: var(--muted); }
+  .needstrip .peektxt:focus-visible { border-radius: var(--r-chip); }
+  .needstrip.open .peektxt { overflow: visible; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .needstrip .nacts { grid-area: 1 / 3; display: flex; flex-wrap: nowrap; align-items: center; gap: 6px; margin: 0; }
+  /* A primary here (the SSO strip's Sign in) and Yes (the kit's amber .btn-yes, the one amber-filled button
+     in the product: amber = needs-you only) are kit primitives: the strip's secondary fill, border and hover
+     skip them. :where(...) leaves each rule's weight as it was. Every button of the action row (.nacts: Yes, No,
+     Open terminal, Enable / Disallow replies, Sign in / Try again, Copy host command) is .btn-sm; the padding
+     and radius override is for a .btn in it that is not. The reply composer's send and the locked-store form's
+     Unlock are .btn.pri outside .nacts and keep their own height. */
+  .needstrip .nacts .btn:where(:not(.btn-sm)) { padding: 3px 10px; border-radius: var(--r-ctl); }
+  .needstrip .nacts .btn:where(:not(.pri):not(.btn-yes)) { background: var(--raise); border: 1px solid var(--line); }
+  .needstrip .nacts .btn:where(:not(.pri):not(.btn-yes)):hover { background: var(--background3); }
+  .needstrip .nacts .btn.off:where(:not(.pri):not(.btn-yes)) { background: var(--raise); }
+  .needstrip .askfull, .needstrip .askmsg, .needstrip .rep, .needstrip .peek-why, .needstrip .maskhint { grid-column: 1 / -1; margin: 0; min-width: 0; }
+  /* An expanded ask: line 1 stays the command; what the agent said before it is the next line (F51). */
+  .needstrip .askmsg { color: var(--fg); white-space: pre-wrap; overflow-wrap: anywhere; }
+  .needstrip .askfull {
+    min-width: 0; padding: 6px 8px; font: var(--t-sm)/1.45 var(--font-mono); white-space: pre-wrap; word-break: break-all;
+    background: var(--bg); border: 1px solid var(--line); border-radius: var(--r-chip);
+  }
+  .needstrip .rep { display: flex; gap: 6px; }
+  .needstrip .rep .fld { flex: 1; min-width: 0; }
+  .needstrip .peek-why, .needstrip .maskhint { font-size: var(--t-sm); color: var(--muted); }
+  /* The sign-in line a pane keeps after this tab's sign-in (F63): muted text and the kit's ghost ✕. Alone it is
+     a .needstrip.is-done (the neutral look above); under a need it is the strip's last row. */
+  .needstrip .ssodone { grid-column: 1 / -1; display: flex; align-items: center; gap: 10px; min-width: 0; }
+  .needstrip .ssodone-txt { flex: 1; min-width: 0; font-size: var(--t-sm); color: var(--muted); overflow-wrap: anywhere; }
+  .needstrip .ssodone .btn { flex: none; }
+  /* An expired AWS sign-in or a locked store: the form is the content, so the
+     body keeps its own layout beside the label. */
+  .needstrip.rich { display: flex; align-items: flex-start; }
+  .needstrip.rich .ns-label { padding-top: 2px; }
+  .needstrip.rich .nbody { display: block; flex: 1; min-width: 0; }
+  .needstrip.rich .nacts { margin-top: 8px; flex-wrap: wrap; }
+  .needstrip.rich .ssotxt, .needstrip.rich .storetxt { margin: 0; }
+  /* === end shared: ask strip === */

@@ -46,4 +46,17 @@
   #sheet-modal .arow .gl svg { width: 14px; height: 14px; }
   #sheet-modal .arow.dgr { color: var(--red); }
   #sheet-modal .arow.dgr .gl { color: var(--red); }
+
+  /* --- the Terminal screen's ask strip (kit.css, "shared: ask strip"), in #term-ask under the header --- */
+  /* app.css hides #term-ask on every screen but Terminal (and index.html starts it [hidden]); a strip in it shows it. */
+  html.mobile-screen-terminal #term-ask:not([hidden]) { display: block; flex: none; }
+  /* The kit's strip is one row of label | ask line | actions on a 250px+ wide pane. At 360px the Yes/No/Reply… buttons
+     (44px each) would leave the command no room: the label and the command share the first row, the actions take the second. */
+  #term-ask .needstrip { grid-template-columns: auto minmax(0, 1fr); padding: 8px 10px; border-bottom-color: var(--border); }
+  #term-ask .needstrip .nacts { grid-area: auto; grid-column: 1 / -1; }
+  /* The ask line is the strip's expand control (role=button): the 44px floor, as a padded box so the text stays where the label is. */
+  #term-ask .needstrip .peektxt { box-sizing: border-box; min-height: var(--tap); padding: 14px 0; }
+  /* The reply strip (app.css `.replystrip`: amber-tinted, a top rule, its own padding) is the strip's last row here: the
+     strip already carries the tint, so the row is plain. */
+  #term-ask .needstrip .replystrip { grid-column: 1 / -1; padding: 0; background: transparent; border-top: 0; }
 }

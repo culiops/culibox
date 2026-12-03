@@ -1429,6 +1429,8 @@ function renderMobileChips() {
   // paint it right here rather than adding a second call at every one of
   // renderMobileChips' own call sites — the two can never drift apart.
   renderTermTopbar();
+  // The ask strip under that header follows the same focused tab (tabs.js), for the same reason.
+  if (typeof mobileAskSync === "function") mobileAskSync();
 }
 
 // --- mobile terminal: session topbar (M2) -----------------------------------
@@ -3041,17 +3043,23 @@ function stripOpenButton(s) {
 // buildNeedStrip). Same blocks, same gates and the same sendAnswer; only the
 // wording of two buttons differs ("Yes", not "1 Yes", and "Open terminal"), and
 // the open button also closes a drawer, as the pane header's Terminal tab does.
+//
+// opts.phone (with strip): the same strip under the phone's header (#term-ask). It is the phone's one answer
+// area, so what the reply strip below it already carries is not built twice: no composer, no Enable / Disallow
+// replies, no Open terminal (the phone is on the terminal). The why line is the short ASK_REPLIES_OFF_REASON,
+// not the config.json instructions a phone cannot act on. `Reply…` opens the reply sheet.
 function renderNeedsBody(s, opts) {
   const inStrip = !!(opts && opts.strip);
+  const phone = inStrip && !!(opts && opts.phone);
   // The strip's one line is plain text (plainSummary); the expanded view still
   // shows the raw message.
   const c = cardContent(s, { plain: inStrip });
   // An expired AWS sign-in outranks turn/ask for which card shows.
-  if (c.sso) return renderSSOBody(s, { mobile: false, strip: inStrip });
+  if (c.sso) return renderSSOBody(s, { mobile: false, strip: inStrip, phone });
   // A locked store: the card is the unlock form (store.js).
   if (c.unlock) {
     const sb = renderStoreBody(s, { mobile: false, strip: inStrip });
-    if (inStrip) {
+    if (inStrip && !phone) {
       // The store card has no Open of its own; the strip always offers one.
       const sacts = document.createElement("div");
       sacts.className = "nacts";
@@ -3120,7 +3128,7 @@ function renderNeedsBody(s, opts) {
   }
 
   let composer = null;
-  if (c.reply) {
+  if (c.reply && !phone) {
     composer = buildCardComposer(s);
     body.appendChild(composer.form);
     composer.refresh();
@@ -3131,7 +3139,7 @@ function renderNeedsBody(s, opts) {
   // The strip's action row (.nacts) is all the kit's 24px .btn-sm (Yes also the amber .btn-yes), like Open
   // terminal. The reply composer's send (buildReplyComposer) keeps its own height.
   const sm = inStrip ? " btn-sm" : "";
-  if (c.enableReplies) {
+  if (c.enableReplies && !phone) {
     const en = buildEnableRepliesButton(s.id, () => {
       // replyable is in the signature, so the card re-rendered with its reply
       // field; land the operator in it rather than on <body>.
@@ -3144,7 +3152,7 @@ function renderNeedsBody(s, opts) {
     if (inStrip) en.classList.add("btn-sm");
     acts.appendChild(en);
   }
-  if (c.reply) {
+  if (c.reply && !phone) {
     // The card's counterpart to the sidebar peek panel's "Allow replies from
     // here" checkbox — restoring the one function that checkbox served (reply
     // permission must stay revocable from the sidebar) now that the card is
@@ -3190,7 +3198,16 @@ function renderNeedsBody(s, opts) {
       acts.appendChild(b);
     }
   }
-  if (inStrip) acts.appendChild(stripOpenButton(s));
+  if (phone) {
+    if (globalThis.repliesEnabled === true && s.claude) {
+      const rb = document.createElement("button");
+      rb.type = "button";
+      rb.className = "btn btn-sm";
+      rb.textContent = "Reply…";
+      rb.onclick = (e) => { e.stopPropagation(); openReplySheet(s); };
+      acts.appendChild(rb);
+    }
+  } else if (inStrip) acts.appendChild(stripOpenButton(s));
   else {
     const open = document.createElement("button");
     open.type = "button";
@@ -3199,10 +3216,10 @@ function renderNeedsBody(s, opts) {
     open.onclick = () => openTerminal(s.id, s.name);
     acts.appendChild(open);
   }
-  body.appendChild(acts);
+  if (!phone || acts.children.length) body.appendChild(acts);
   // The one line that says why an ask has no live Yes/No (answerState): replies
   // off (F50), not expanded yet (F51), or a prompt too long to show here.
-  const askWhy = inStrip ? askStripReason(s, ans.note || ans.reason) : (ans.note || ans.reason);
+  const askWhy = inStrip && !phone ? askStripReason(s, ans.note || ans.reason) : (ans.note || ans.reason);
   if (askWhy) {
     const why = document.createElement("span");
     why.className = "peek-why";
@@ -3576,7 +3593,7 @@ function renderSSOBody(s, opts) {
   });
   acts.appendChild(copy);
 
-  if (!mobile && !bare) {
+  if (!mobile && !bare && !(opts && opts.phone)) {
     if (inStrip) acts.appendChild(stripOpenButton(s));
     else {
       const open = document.createElement("button");
@@ -3599,7 +3616,7 @@ function renderSSOBody(s, opts) {
   }
 
   // P8: an SSO card does not take the reply box away from a replyable session.
-  if (!mobile && !bare && m.reply) {
+  if (!mobile && !bare && !(opts && opts.phone) && m.reply) { // the phone's reply strip is the one composer
     const composer = buildCardComposer(s);
     body.appendChild(composer.form);
     composer.refresh();
