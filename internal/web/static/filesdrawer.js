@@ -657,7 +657,7 @@ function drawerFilesApply(prev, next) {
 // nothing typed is lost (beforeunload still guards it) and the next desktop Files
 // drawer for its session puts it back as it was.
 function drawerFilesDetach() {
-  drawerPaintChanged(); // the dock's dots go; the phone's are its own (mobileFilesSid, none until the Files screen names a session)
+  drawerPaintChanged(); // the dock's dots go; the phone's are its own (mobileFilesSid: the session the Files screen or the focused terminal names)
   dockParkAll(true);
 }
 

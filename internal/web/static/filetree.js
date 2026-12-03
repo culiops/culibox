@@ -296,8 +296,8 @@ function ftMarkRow(row, path, set) {
 // from git, the session's edit), and on the row itself the marks alone, for the parts of the row that are not the name. The
 // dock draws those marks as a tint and a bar, not as the dot the title used to hang from, so the words live here. gitstatus.js
 // calls it when it paints or clears a folder's dot. Once the tree is not the dock's (the dock closed or changed kind, or the
-// viewport crossed to the phone, which clears the marks) the notes are gone with the marks: the name is the path alone and the
-// row has no title, which is also what the phone has (its dot is drawn and carries its own title).
+// viewport crossed to the phone, whose marks are its own: mobileFilesSet) the dock's notes are gone: the name is the path alone
+// and the row has no title, and a phone mark carries its own title.
 function ftNameTitle(row) {
   const path = ftRowPaths.get(row);
   const name = row.querySelector(":scope > .ft-name");

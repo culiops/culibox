@@ -1819,11 +1819,12 @@ function syncFocusedTree() {
   // name one session. A Discard runs this again, unheld.
   const held = typeof drawerKeepsTree === "function" && drawerKeepsTree();
   if (target && !held) {
-    // On a phone the tree marks the session it follows: a terminal's own, none under a viewer's folder. syncTreeToRoot
-    // re-roots only when the key changes, so a root picked by hand (marks off) holds until another tab is focused.
+    // On a phone the tree marks the session a terminal follows to. Under a viewer's folder the marks stay as they are: the dock keeps
+    // its marks whatever the root, and the tree shows only those under the root it is at. syncTreeToRoot re-roots only when the key
+    // changes, so a root picked by hand (marks off) holds until another tab is focused.
     if (typeof mobileActive === "function" && mobileActive(window.innerWidth) && typeof mobileFilesSet === "function" &&
-        typeof lastSyncedKey !== "undefined" && target.key !== lastSyncedKey) {
-      mobileFilesSet(tab && tab.kind === "terminal" ? tab.id : null);
+        typeof lastSyncedKey !== "undefined" && target.key !== lastSyncedKey && tab && tab.kind === "terminal") {
+      mobileFilesSet(tab.id);
     }
     syncTreeToRoot(target.root, target.key);
   }

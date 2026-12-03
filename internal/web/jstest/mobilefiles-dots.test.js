@@ -103,4 +103,8 @@ test("the callers: the sheet's phone Files action, the root picker's pick, the f
   const body = tabs.slice(at, tabs.indexOf("\nfunction ", at + 1));
   assert.match(body, /mobileActive\(window\.innerWidth\)/, "phone only");
   assert.match(body, /mobileFilesSet\(/);
+  // The dock keeps its marks whatever the root; changedSet already filters them by root. A viewer tab leaves the phone's marks as they
+  // are: the only call names a terminal's session, never null.
+  assert.match(body, /tab && tab\.kind === "terminal"[^)]*\)\s*\{?\s*mobileFilesSet\(tab\.id\)/);
+  assert.doesNotMatch(body, /mobileFilesSet\([^)]*\?[^)]*null/, "a viewer's folder must not clear the marks");
 });
