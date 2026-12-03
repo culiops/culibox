@@ -117,6 +117,12 @@
   #keybar-more { background: var(--bg); border-color: var(--line); border-radius: var(--r-ctl); }
   html.mobile-screen-terminal.mobile-file-tab #term-input { display: none; }
 
+  /* --- the Terminal screen's one pane: no frame (screen-budget design §2 A4) --- */
+  /* The one visible pane is the whole screen. app.css `#grid { padding: 8px }` (the grid's gutter, sized for split panes) and
+     app.css `.cell.focus { outline: var(--focus) }` (the focused pane's 2px accent frame) both go; `.pane-term`'s 4px padding stays. */
+  html.mobile-screen-terminal #grid { padding: 0; }
+  html.mobile-screen-terminal #grid .cell.focus { outline: 0; }
+
   /* --- the Files screen (kit.css, "shared: file tree look"): its header, root field, tree rows and the stopped banner --- */
   /* Upload is the kit's default button (kit.css `.btn`), first in the bar, with its words: it is the phone's only upload route.
      The selector is as strong as the bar's icon-button rules in app.css and as `#files-phd.closed #ft-upload` (desktop.css and

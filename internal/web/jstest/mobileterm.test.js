@@ -190,6 +190,16 @@ test("phone.css: an expanded ask scrolls inside the #term-ask slot (40% of the s
   assert.equal(declared(phoneCss, "#term-ask .needstrip .askfull", "max-height"), null);
 });
 
+// design §2 A4: the Terminal screen's one pane has no frame. app.css draws #grid's 8px padding (`#grid { padding: 8px }`) and the
+// focused pane's 2px outline (`.cell.focus { outline: var(--focus) }`, --focus = 2px solid accent, tokens.css); on the phone that
+// pane is the whole screen, so both go. The pane's own 4px padding (`.pane-term`, app.css) stays.
+test("design §2 A4: phone.css drops the grid padding and the focus outline on the Terminal screen, inside the phone block", () => {
+  assert.match(phoneCss.trim(), /^@media \(max-width: 700px\) \{/, "the rules sit inside the one phone block");
+  assert.equal(declared(phoneCss, "html.mobile-screen-terminal #grid", "padding"), "0");
+  assert.equal(declared(phoneCss, "html.mobile-screen-terminal #grid .cell.focus", "outline"), "0");
+  assert.equal(declared(phoneCss, ".pane-term", "padding"), null, "the pane's own 4px padding is not overridden");
+});
+
 // --- design §2 A1 (mobile screen budget): the tab row shows only with two or more tabs ---
 // The real renderMobileChips runs in a vm against a fake DOM and stand-ins for what it calls (chipmodel.js is the real one).
 const vm = require("node:vm");
