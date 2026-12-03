@@ -6,17 +6,6 @@
 var _sr = typeof require === "function" ? require("./sessionrow.js") : window;
 var menuItems = _sr.menuItems || (typeof window !== "undefined" && window.menuItems);
 
-var SHEET_GLYPHS = {
-  "open-terminal": "▮",
-  restart: "↻",
-  files: "▢",
-  attribution: "▤",
-  rename: "✎",
-  copycwd: "⇱",
-  bringhome: "⌂",
-  end: "⏹",
-};
-
 // M5's row order (measured against the canvas) is NOT menuItems' own order —
 // the desktop menu lists rename first, the sheet leads with the two
 // "go somewhere" actions before the edit/copy ones. ORDER is the single place
@@ -34,6 +23,8 @@ var SHEET_GLYPHS = {
 // main thing to do, so it sits right under Open terminal.
 var ORDER = ["open-terminal", "restart", "files", "rename", "copycwd", "bringhome", "end"];
 
+// Each action's `icon` is an ICON_MENU kind (iconmap.js) the sheet draws with menuIconSvg (kitmenu.js): menuIcon(id) for the
+// menu's own ids, "open-terminal" for the jump the menu does not have.
 function sheetActions(s) {
   var byId = {};
   menuItems(s).forEach(function (m) { byId[m.id] = m; });
@@ -41,7 +32,7 @@ function sheetActions(s) {
   var out = [];
   for (var i = 0; i < ORDER.length; i++) {
     var m = byId[ORDER[i]];
-    if (m) out.push({ id: m.id, label: m.label, glyph: SHEET_GLYPHS[m.id] || "", danger: !!m.danger });
+    if (m) out.push({ id: m.id, label: m.label, icon: m.id === "open-terminal" ? "open-terminal" : _sr.menuIcon(m.id), danger: !!m.danger });
   }
   return out;
 }
@@ -56,5 +47,5 @@ function sheetMeta(s) {
 }
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { SHEET_GLYPHS: SHEET_GLYPHS, sheetActions: sheetActions, sheetMeta: sheetMeta };
+  module.exports = { sheetActions: sheetActions, sheetMeta: sheetMeta };
 }

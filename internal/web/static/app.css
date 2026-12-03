@@ -3093,7 +3093,7 @@
       #sheet-modal .arow { display: flex; align-items: center; gap: 13px; width: 100%;
         min-height: 58px; padding: 0 15px; font-size: 14px; text-align: left;
         background: none; border: 0; border-bottom: 1px solid rgba(69, 71, 90, .45); color: var(--fg); }
-      #sheet-modal .arow .gl { width: 20px; color: var(--muted); flex: none; text-align: center; }
+      #sheet-modal .arow .gl { width: 20px; color: var(--muted); flex: none; display: inline-flex; justify-content: center; }
       /* End session… is the only destructive row and the only red thing on the
          sheet — every other row, including its glyph, stays neutral. */
       #sheet-modal .arow.dgr { color: var(--danger); }

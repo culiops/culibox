@@ -7678,7 +7678,8 @@ function openActionsSheet(s) {
       const gl = document.createElement("span");
       gl.className = "gl";
       gl.setAttribute("aria-hidden", "true");
-      gl.textContent = a.glyph;
+      const gi = menuIconSvg(a.icon);
+      if (gi) gl.append(gi);
       const lbl = document.createElement("span");
       lbl.textContent = a.label;
       row.append(gl, lbl);
