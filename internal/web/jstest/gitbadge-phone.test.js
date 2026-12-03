@@ -82,3 +82,33 @@ test("a badge built on one side of the phone edge is rebuilt on the other (the c
   assert.notEqual(h.row.badge, first);
   assert.equal(h.row.badge.tag, "span");
 });
+
+// The cache key only helps if something repaints the rows when the window crosses the edge: status is watch-driven (no poll), so
+// without a repaint on the crossing a desktop keeps the phone's span badges (no Changes button) until the next agent edit.
+test("the 700px crossing handler repaints the tree rows (gitRepaintRows, guarded by typeof)", () => {
+  const src = fs.readFileSync(path.join(__dirname, "..", "static", "app.js"), "utf8");
+  const at = src.indexOf('window.matchMedia(mobileMediaQuery()).addEventListener("change"');
+  assert.ok(at >= 0, "the crossing handler is in app.js");
+  const end = src.indexOf("\n  });\n}", at);
+  assert.ok(end > at, "the handler's end");
+  assert.match(src.slice(at, end), /typeof gitRepaintRows === "function"\) gitRepaintRows\(\)/);
+});
+
+test("gitRepaintRows rebuilds a row's badge on the other side of the edge (button on desktop, span on a phone)", () => {
+  const h = harness(1280);
+  const row = { classList: { contains: () => false, toggle() {} } };
+  let cur = null;
+  const nameEl = el("span"); nameEl.after = (b) => { cur = b; };
+  row.querySelector = (sel) => (sel === ":scope > .ft-name" ? nameEl : cur);
+  const ctx = h.ctx;
+  ctx.ftTreeEl = { querySelectorAll: () => [row] };
+  ctx.ftRowPaths = new Map([[row, "/r/a.go"]]);
+  ctx.gitIgnoreRow = () => {}; ctx.gitPaintNote = () => {};
+  vm.runInContext(fn("gitRepaintRows") + "\nthis.__rep = gitRepaintRows;", ctx);
+  ctx.__rep();
+  assert.equal(cur.tag, "button");
+  ctx.window.innerWidth = 390; ctx.__rep();
+  assert.equal(cur.tag, "span");
+  ctx.window.innerWidth = 1280; ctx.__rep();
+  assert.equal(cur.tag, "button");
+});

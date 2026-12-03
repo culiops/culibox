@@ -8714,6 +8714,9 @@ if (typeof mobileMediaQuery === "function" && window.matchMedia) {
     // renderGrid, which may build terminals of its own: this call has dropped the cache, so they read the tokens fresh.
     if (typeof applyTermThemeAll === "function") applyTermThemeAll();
     if (typeof renderGrid === "function") renderGrid();
+    // The tree's git badges are a button on a desktop and a plain mark on a phone (gitstatus.js gitMarkRow). A status is
+    // watch-driven (no poll), so nothing else would rebuild them on the crossing.
+    if (typeof gitRepaintRows === "function") gitRepaintRows();
   });
 }
 // Account limits change slowly and the file only updates when a claude statusLine
