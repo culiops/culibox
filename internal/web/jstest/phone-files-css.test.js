@@ -72,9 +72,17 @@ test("the dock tree's look is in kit.css under #files-pane, and gone from deskto
     "#drawer .ft-ign:not(.ft-sel) > .ft-name", "#drawer .ft-node:has(> .ft-chg)", "#drawer .ft-node.dir"]) {
     assert.ok(!hasRule(desk, sel), "desktop.css no longer has " + sel);
   }
-  // The row's layout (guides, indent, chevrons, washes) is the dock's own and stays in desktop.css.
-  assert.ok(hasRule(desk, "#drawer .ft-node"), "the row layout stays");
-  assert.ok(hasRule(desk, "#drawer #filetree"), "the tree's type stays");
+  // The row's layout (guides, indent, chevrons, washes, the type) is shared too: the phone's tree draws the dock's rows.
+  for (const sel of ["#files-pane #filetree", "#files-pane .ft-node", "#files-pane .ft-branch", "#files-pane .ft-chev", "#files-pane .ft-node::before",
+    "#files-pane .ft-node > .ft-icon", "#files-pane .ft-node.ft-sel"]) {
+    assert.ok(hasRule(kit, sel), "kit.css has " + sel);
+    if (sel !== "#files-pane .ft-node") assert.ok(!hasRule(desk, sel.replace("#files-pane", "#drawer")), "desktop.css no longer has " + sel.replace("#files-pane", "#drawer"));
+  }
+  assert.match(declared(kit, "#files-pane .ft-node", "position"), /relative/, "the hidden dot spans are positioned against the row");
+  assert.match(declared(kit, "#files-pane .ft-branch", "display"), /none/, "no ├ └ on either layout");
+  // Only the off-screen row skip stays: it is held at the desktop's 22px row, the phone's rows are 44.
+  assert.match(declared(desk, "#drawer .ft-node", "content-visibility"), /auto/);
+  assert.equal(declared(kit, "#files-pane .ft-node", "content-visibility"), null);
 });
 
 test("phone.css: Upload is a kit button, first in the header", () => {
@@ -112,7 +120,6 @@ test("phone.css: the root picker is a kit field", () => {
 
 test("phone.css: tree rows and the row menu reach the 44px floor", () => {
   assert.equal(declared(phone, "#files-pane .ft-node", "min-height"), "var(--tap)");
-  assert.equal(declared(phone, "#files-pane .ft-node", "position"), "relative", "the hidden dot spans are positioned against the row");
   assert.equal(declared(phone, "#files-pane .ft-more", "min-height"), "var(--tap)");
   assert.equal(declared(phone, "#files-pane .ft-more", "min-width"), "var(--tap)");
   assert.equal(declared(phone, "#ft-menu button", "min-height"), "var(--tap)");

@@ -134,10 +134,10 @@
   html.mobile-screen-files .ft-row:focus-within { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
   html.mobile-screen-files #ft-root-input { align-self: stretch; min-height: var(--tap); }
   html.mobile-screen-files #ft-root-input:focus-visible { border: 0; box-shadow: none; outline: none; }
-  /* The tree's rows (app.css: .11lh of padding, ~24px) at the tap floor. The row is positioned because kit.css hides the dot and
-     session spans visually (position: absolute): desktop.css's `#drawer .ft-node` positions them there, the phone's row does not. */
-  #files-pane .ft-node { position: relative; min-height: var(--tap); }
-  /* The row's ⋯ (app.css: 31x23, always visible on a phone) and the menu it opens (app.css `#ft-menu button`, 31px rows). */
+  /* The tree's rows are the dock's (kit.css "shared: file tree look": Lucide icons, chevrons, 14px indent steps, no ├ └) at the
+     tap floor: the kit's row is 22px. kit.css `#files-pane .ft-node` also positions the row (the hidden dot spans hang from it). */
+  #files-pane .ft-node { min-height: var(--tap); }
+  /* The row's ⋯ (app.css: always visible on a phone) and the menu it opens (app.css `#ft-menu button`, 31px rows). */
   #files-pane .ft-more { min-width: var(--tap); min-height: var(--tap); }
   #ft-menu button { min-height: var(--tap); }
   /* §6.2.4: the stopped-sessions banner is the Sessions screen's; above the tree it ate half the screen. */

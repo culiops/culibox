@@ -1429,54 +1429,12 @@
   /* No match: app.css turns the field's border red (0,3,0), which the kit's field focus (0,3,2) would repaint accent while the
      user is still typing in it. Keep the red, with 2px of accent outside it (0,4,0 beats the kit rule). */
   .vf-bar.vf-none .vf-input:focus-visible { border-color: var(--danger); box-shadow: 0 0 0 2px var(--accent); }
-  /* --- the dock's explorer tree (spec 5.4, mockup B1) ---------------------------------------------------------------------
-     VS Code's explorer rows: Inter 13px in 22px rows, a chevron on a folder, one 1px guide per ancestor level where the phone
-     draws ├ └, the git letter at the right edge and a tinted name for what changed. Every rule hangs from #drawer, so the
-     phone's tree (app.css: mono rows, the box-drawing branch) is untouched. ftRenderDir sets --lvl, the depth, on each row
-     and on the box that holds a level (its "Loading…" line). One indent step is 14px: the chevron's width, so a guide
-     runs down the middle of its parent's chevron (8px of row padding + 14 * level + 7px), whatever the text size.
-     Settings' "File tree text size" (--fs-tree, 12 by default on desktop) stays live: the text is 13/12 of it and the row's
-     line 22/12 of it, so the default is exactly 13px text in 22px rows (the spec's look) and a larger setting makes the rows
-     grow with the text (min-height is the 22px floor for a smaller one). */
-  #drawer #filetree { font-family: var(--font-ui); font-size: calc(var(--fs-tree) * 13 / 12); line-height: calc(var(--fs-tree) * 22 / 12); }
-  /* position: relative makes the row the containing block of its visually-hidden spans (below): without it that is #drawer,
-     outside the #filetree scroller, and a span on a row past the tree's visible part widens the whole page's scroll height. */
-  #drawer .ft-node {
-    position: relative; box-sizing: border-box; min-height: 22px; gap: 4px; padding: 0 8px 0 calc(var(--lvl, 0) * 14px + 8px);
-    background-image: repeating-linear-gradient(to right, var(--line) 0 1px, transparent 1px 14px);
-    background-repeat: no-repeat; background-position: 15px 0; background-size: calc(var(--lvl, 0) * 14px) 100%;
-  }
+  /* --- the dock's explorer tree: the rows' layout, colours and marks are kit.css ("shared: file tree look"), as `#files-pane`. ---
   /* #168 perf: a row's glyph is an svg, several elements per row, so a 2000-entry folder was ~70 % slower to expand than with
      the Nerd text. A row off screen skips its style and layout (as .md-chunk does), held at a row's height: exactly max(22px,
      the line), as above, with no remembered height, so a --fs-tree change reaches the unseen rows too. Nothing in a row draws
      outside it (the ring and the washes are inset, a long name ellipsizes). */
   #drawer .ft-node { content-visibility: auto; contain-intrinsic-size: max(22px, var(--fs-tree) * 22 / 12); }
-  #drawer #filetree .pending-line { box-sizing: border-box; min-height: 22px; padding: 0 8px 0 calc(var(--lvl, 0) * 14px + 8px + 18px); line-height: inherit; }
-  /* The hover and selected washes are background-color only: app.css's `background:` shorthand on the same rows would reset
-     the image, and the guides would vanish under the pointer. Hover is the kit's, a half step under the selected row's. The
-     selected row is mockup B1's: the accent tint and a 1px ring a few steps brighter (the ring is also what stays visible when
-     the session bar sits beside it, below). */
-  #drawer .ft-node:hover { background-color: var(--hover); }
-  #drawer .ft-node.ft-sel {
-    background-color: var(--accent-tint);
-    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 30%, var(--accent-tint));
-  }
-  #drawer .ft-branch { display: none; }
-  /* A symlink's row ends its name with a muted ↗ (P4.9); a link to a folder the server serves expands like a folder. */
-  #drawer .ft-link .ft-linkmark { flex: none; color: var(--muted); font-size: var(--t-xs); line-height: 1; }
-  /* A file's chevron slot is the row's empty ::before, 14px, so every icon starts at the same column. A folder's slot is its
-     .ft-chev (filetree.js): chevron-right and chevron-down svgs, aria-expanded shows one; the ::before steps aside. */
-  #drawer .ft-node::before { content: ""; flex: none; width: 14px; text-align: center; color: var(--muted); }
-  #drawer .ft-node.dir::before { content: none; }
-  #drawer .ft-chev { flex: none; width: 14px; display: grid; place-items: center; color: var(--muted); }
-  #drawer .ft-chev > .ui-icon { display: block; }
-  #drawer .ft-chev > .ft-chev-d, #drawer .ft-node.dir[aria-expanded="true"] > .ft-chev > .ft-chev-r { display: none; }
-  #drawer .ft-node.dir[aria-expanded="true"] > .ft-chev > .ft-chev-d { display: block; }
-  /* The row's file glyph and its menu button: the Lucide svg (filetree.js draws it, not the phone's Nerd text, at this width).
-     The svg is a block centred in the 2ch cell, so it has no line box to sit high in (the Nerd font's line box put a 14px glyph
-     2px high). */
-  #drawer .ft-node > .ft-icon { display: flex; justify-content: center; }
-  #drawer .ft-icon > .ui-icon, #drawer .ft-more > .ui-icon { display: block; }
   /* "The agent may change this file again": neutral with an accent edge, never
      amber or red (D23). Shown wherever a desktop viewer edits. */
   .edit-warn {

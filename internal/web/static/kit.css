@@ -800,11 +800,53 @@
   .needstrip.rich .ssotxt, .needstrip.rich .storetxt { margin: 0; }
   /* === end shared: ask strip === */
   /* === shared: file tree look (desktop dock and phone Files screen) === */
-  /* The dock tree's names, icons, family colours, ignored rows, git letter, change tints, hidden dot spans and session bar,
-     moved out of desktop.css with `#drawer` written `#files-pane` (the same weight: on the desktop #files-pane sits in #drawer,
-     in the dock's tree and, hidden, in the sidebar). The row's layout (indent, guides, chevrons, washes, the 22px height) is the
-     dock's own and stays in desktop.css; phone.css gives the phone its own row size. The phone draws the Nerd glyph, so the
-     icon colours reach its .ft-icon text. */
+  /* The explorer tree's rows (indent, guides, chevrons, washes), names, icons, family colours, ignored rows, git letter, change
+     tints, hidden dot spans and session bar, moved out of desktop.css with `#drawer` written `#files-pane` (the same weight: on the
+     desktop #files-pane sits in #drawer, in the dock's tree and, hidden, in the sidebar). Only the off-screen row skip
+     (content-visibility, held at the desktop's 22px) stays in desktop.css; phone.css gives the phone its own row size. */
+  /* --- the explorer tree's rows (spec 5.4, mockup B1), the dock's and the phone Files screen's ---------------------------
+     VS Code's explorer rows: Inter 13px in 22px rows (the phone raises the row to its tap floor, phone.css), a chevron on a
+     folder, one 1px guide per ancestor level, the git letter at the right edge and a tinted name for what changed. The
+     box-drawing branch (├ └, app.css) is not drawn. ftRenderDir sets --lvl, the depth, on each row and on the box that holds a
+     level (its "Loading…" line). One indent step is 14px: the chevron's width, so a guide
+     runs down the middle of its parent's chevron (8px of row padding + 14 * level + 7px), whatever the text size.
+     Settings' "File tree text size" (--fs-tree, 12 by default on desktop) stays live: the text is 13/12 of it and the row's
+     line 22/12 of it, so the default is exactly 13px text in 22px rows (the spec's look) and a larger setting makes the rows
+     grow with the text (min-height is the 22px floor for a smaller one). */
+  #files-pane #filetree { font-family: var(--font-ui); font-size: calc(var(--fs-tree) * 13 / 12); line-height: calc(var(--fs-tree) * 22 / 12); }
+  /* position: relative makes the row the containing block of its visually-hidden spans (below): without it that is the dock or
+     the page, outside the #filetree scroller, and a span on a row past the tree's visible part widens the whole page's scroll height. */
+  #files-pane .ft-node {
+    position: relative; box-sizing: border-box; min-height: 22px; gap: 4px; padding: 0 8px 0 calc(var(--lvl, 0) * 14px + 8px);
+    background-image: repeating-linear-gradient(to right, var(--line) 0 1px, transparent 1px 14px);
+    background-repeat: no-repeat; background-position: 15px 0; background-size: calc(var(--lvl, 0) * 14px) 100%;
+  }
+  #files-pane #filetree .pending-line { box-sizing: border-box; min-height: 22px; padding: 0 8px 0 calc(var(--lvl, 0) * 14px + 8px + 18px); line-height: inherit; }
+  /* The hover and selected washes are background-color only: app.css's `background:` shorthand on the same rows would reset
+     the image, and the guides would vanish under the pointer. Hover is the kit's, a half step under the selected row's. The
+     selected row is mockup B1's: the accent tint and a 1px ring a few steps brighter (the ring is also what stays visible when
+     the session bar sits beside it, below). */
+  #files-pane .ft-node:hover { background-color: var(--hover); }
+  #files-pane .ft-node.ft-sel {
+    background-color: var(--accent-tint);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 30%, var(--accent-tint));
+  }
+  #files-pane .ft-branch { display: none; }
+  /* A symlink's row ends its name with a muted ↗ (P4.9); a link to a folder the server serves expands like a folder. */
+  #files-pane .ft-link .ft-linkmark { flex: none; color: var(--muted); font-size: var(--t-xs); line-height: 1; }
+  /* A file's chevron slot is the row's empty ::before, 14px, so every icon starts at the same column. A folder's slot is its
+     .ft-chev (filetree.js): chevron-right and chevron-down svgs, aria-expanded shows one; the ::before steps aside. */
+  #files-pane .ft-node::before { content: ""; flex: none; width: 14px; text-align: center; color: var(--muted); }
+  #files-pane .ft-node.dir::before { content: none; }
+  #files-pane .ft-chev { flex: none; width: 14px; display: grid; place-items: center; color: var(--muted); }
+  #files-pane .ft-chev > .ui-icon { display: block; }
+  #files-pane .ft-chev > .ft-chev-d, #files-pane .ft-node.dir[aria-expanded="true"] > .ft-chev > .ft-chev-r { display: none; }
+  #files-pane .ft-node.dir[aria-expanded="true"] > .ft-chev > .ft-chev-d { display: block; }
+  /* The row's file glyph and its menu button: the Lucide svg (filetree.js draws it).
+     The svg is a block centred in the 2ch cell, so it has no line box to sit high in (the Nerd font's line box put a 14px glyph
+     2px high). */
+  #files-pane .ft-node > .ft-icon { display: flex; justify-content: center; }
+  #files-pane .ft-icon > .ui-icon, #files-pane .ft-more > .ui-icon { display: block; }
   /* A folder's name is the text colour, not app.css's accent, so that the tint below can mean "something changed in here". */
   #files-pane .ft-node.dir { color: var(--fg); }
   /* T2 (P5, mockup 1): a quiet hierarchy. File names a step under the text colour, folder names bright and medium weight, icons
