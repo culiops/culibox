@@ -2350,7 +2350,7 @@
         background: var(--panel); border-bottom: 1px solid var(--border);
         position: relative; scrollbar-width: none;
       }
-      html.mobile-screen-terminal #term-chips[hidden] { display: none; } /* 0 open tabs (terminal or viewer) */
+      html.mobile-screen-terminal #term-chips[hidden] { display: none; } /* fewer than 2 open tabs (terminal or viewer): design §2 A1 */
       #term-chips::-webkit-scrollbar { display: none; }
       /* U1: a chip is a WRAPPER, not a button — it holds a focus button
          (.chip-main) plus, on the focused chip only, a separate close button

@@ -1307,7 +1307,8 @@ function renderMobileChips() {
   const strip = document.getElementById("term-chips");
   if (!strip) return;
   const tabs = openMobileTabs();
-  strip.hidden = tabs.length === 0;
+  // Design §2 A1: one tab needs no switcher (the header names it) and no ×; the row shows from two tabs up.
+  strip.hidden = tabs.length < 2;
   const focused = (typeof focusedTab === "function") ? focusedTab() : null;
   const model = chipModel(
     tabs, focused,

@@ -189,3 +189,87 @@ test("phone.css: an expanded ask scrolls inside the #term-ask slot (40% of the s
   assert.equal(declared(phoneCss, "#term-ask .needstrip", "max-height"), null);
   assert.equal(declared(phoneCss, "#term-ask .needstrip .askfull", "max-height"), null);
 });
+
+// --- design §2 A1 (mobile screen budget): the tab row shows only with two or more tabs ---
+// The real renderMobileChips runs in a vm against a fake DOM and stand-ins for what it calls (chipmodel.js is the real one).
+const vm = require("node:vm");
+const { EvNode } = require("./fakedom.js");
+function chipsPage(tabs) {
+  const doc = {};
+  const mk = (tag) => new EvNode(tag, doc);
+  const strip = mk("div"); strip.hidden = true;
+  doc.documentElement = mk("html");
+  doc.getElementById = (id) => (id === "term-chips" ? strip : null);
+  doc.createElement = mk;
+  const st = { tabs, focused: tabs[0] || null, asks: 0, topbar: 0 };
+  const ctx = {
+    document: doc, window: { innerWidth: 390 }, console, st,
+    openMobileTabs: () => st.tabs.slice(),
+    focusedTab: () => st.focused,
+    activityClass: () => ({ cls: "dot unknown", title: "" }),
+    renderTermTopbar: () => { st.topbar++; },
+    mobileAskSync: () => { st.asks++; },
+    mobileActive: () => true,
+    focusMobileTab: (t) => { st.focused = t; },
+    focusedTerminal: () => null,
+    requestAnimationFrame: (f) => f(),
+    // What the × does: the tab leaves the cell, focus falls back to a neighbour.
+    closeTabEverywhere: (t) => { st.tabs = st.tabs.filter((x) => x !== t); st.focused = st.tabs[0] || null; },
+  };
+  vm.createContext(ctx);
+  const chip = fs.readFileSync(path.join(STATIC, "chipmodel.js"), "utf8");
+  const run = "let _lastScrolledChip = null;\n" + fnBody(appSrc, "renderMobileChips") + "\nthis.renderMobileChips = renderMobileChips;";
+  new vm.Script(chip + "\n" + run, { filename: "renderMobileChips-harness.js" }).runInContext(ctx);
+  return { ctx, strip, st, render: () => ctx.renderMobileChips() };
+}
+const termTab = (id, name) => ({ kind: "terminal", id, name });
+const viewerTab = (p) => ({ kind: "viewer", id: "view:" + p, path: p, name: p.split("/").pop() });
+const chipsOf = (strip) => strip.children.filter((c) => c.className.split(/\s+/).includes("chip"));
+const xOf = (strip) => strip.querySelectorAll(".chip-x");
+
+test("design §2 A1: one open tab hides the tab row; two show it, each with its own chip", () => {
+  const a = termTab("s1", "alpha"), b = termTab("s2", "beta");
+  let p = chipsPage([]);
+  p.render();
+  assert.strictEqual(p.strip.hidden, true, "no tab: hidden");
+  p = chipsPage([a]);
+  p.render();
+  assert.strictEqual(p.strip.hidden, true, "one terminal tab: hidden (the header names it)");
+  p = chipsPage([viewerTab("/h/a.md")]);
+  p.render();
+  assert.strictEqual(p.strip.hidden, true, "one viewer tab: hidden");
+  p = chipsPage([a, b]);
+  p.render();
+  assert.strictEqual(p.strip.hidden, false, "two tabs: shown");
+  assert.strictEqual(chipsOf(p.strip).length, 2);
+  const x = xOf(p.strip);
+  assert.strictEqual(x.length, 1, "only the focused chip has a ×");
+  assert.ok(chipsOf(p.strip)[0].contains(x[0]) && chipsOf(p.strip)[0].className.split(/\s+/).includes("on"));
+});
+
+test("design §2 A1: closing back to one tab hides the row again, opening a second brings it and its × back", () => {
+  const a = termTab("s1", "alpha"), b = termTab("s2", "beta"), c = termTab("s3", "gamma");
+  const p = chipsPage([a, b]);
+  p.render();
+  assert.strictEqual(p.strip.hidden, false);
+  // The × handler is a listener, not onclick: dispatch the click the way the page does.
+  xOf(p.strip)[0].dispatchEvent({ type: "click" });
+  assert.strictEqual(p.st.tabs.length, 1, "the × closed the focused tab");
+  assert.strictEqual(p.strip.hidden, true, "the handler's repaint hides the row at one tab");
+  // (The lone chip and its × are still built inside the hidden row: #term-chips[hidden] is display:none, app.css.)
+  p.st.tabs.push(c);
+  p.render();
+  assert.strictEqual(p.strip.hidden, false, "a second tab brings the row back");
+  assert.strictEqual(chipsOf(p.strip).length, 2);
+  assert.strictEqual(xOf(p.strip).length, 1, "with the focused chip's ×");
+});
+
+test("design §2 A1: renderMobileChips still syncs the ask strip and the header with one tab (the row hidden)", () => {
+  const p = chipsPage([termTab("s1", "alpha")]);
+  p.render();
+  assert.strictEqual(p.strip.hidden, true);
+  assert.strictEqual(p.st.asks, 1, "mobileAskSync ran with the row hidden");
+  assert.strictEqual(p.st.topbar, 1, "the header repainted");
+  p.render();
+  assert.strictEqual(p.st.asks, 2);
+});
