@@ -2087,10 +2087,6 @@
        box, where the pane's overflow clipped it to a stray line under the toolbar: draw
        it inside instead. */
     .viewer-content:focus-visible { outline-offset: -2px; }
-    /* On the phone the focused pane always wears the 2px pane frame (.cell.focus); a
-       second ring just inside it would read as a double border. (On the desktop the
-       frame is a 1px line, or absent with one pane, so the ring stays.) */
-    @media (max-width: 700px) { .cell.focus .viewer-content:focus-visible { outline: none; } }
     /* The read view: one .vl row per source line, a number (.vl-n) beside the code
        (.vl-c). The pre carries .hljs (the highlight theme colours by it) but not
        its background, which stays the pane's. It is as wide as its longest line

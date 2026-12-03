@@ -196,7 +196,8 @@ test("phone.css: an expanded ask scrolls inside the #term-ask slot (40% of the s
 test("design §2 A4: phone.css drops the grid padding and the focus outline on the Terminal screen, inside the phone block", () => {
   assert.match(phoneCss.trim(), /^@media \(max-width: 700px\) \{/, "the rules sit inside the one phone block");
   assert.equal(declared(phoneCss, "html.mobile-screen-terminal #grid", "padding"), "0");
-  assert.equal(declared(phoneCss, "html.mobile-screen-terminal #grid .cell.focus", "outline"), "0");
+  assert.equal(declared(phoneCss, "html.mobile-screen-terminal #grid .cell.focus:not(.drop-hot)", "outline"), "0", "not the upload drop highlight");
+  assert.equal(declared(phoneCss, "html.mobile-screen-terminal #grid .cell.needs.focus::after", "inset"), "0", "the amber frame back to the pane's edge");
   assert.equal(declared(phoneCss, ".pane-term", "padding"), null, "the pane's own 4px padding is not overridden");
 });
 
