@@ -882,9 +882,8 @@
        wrapped. No max-height/overflow (final fix wave, I2): Yes/No must not
        unlock while most of a long command sits scrolled below the fold —
        expanded means fully visible. askFullMax (4 KiB) bounds how long this
-       can get. Desktop-only in practice: renderNeedsBody (the only place
-       that builds .askfull) is called by renderDesktopEntry, never by
-       mobile's renderNeedsCard. */
+       can get. Built by the desktop entry and by the phone's ask strip
+       (#term-ask). */
     #sessions .askfull {
       margin: 7px 0 0; padding: 6px 8px;
       font: 12px/1.45 ui-monospace, Menlo, monospace; white-space: pre-wrap; word-break: break-all;
