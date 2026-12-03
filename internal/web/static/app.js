@@ -1429,6 +1429,14 @@ function renderMobileChips() {
   // paint it right here rather than adding a second call at every one of
   // renderMobileChips' own call sites — the two can never drift apart.
   renderTermTopbar();
+  // The ask strip under that header follows the same focused tab (tabs.js), for the same reason.
+  if (typeof mobileAskSync === "function") mobileAskSync();
+  // Under a file tab there is no terminal for the snippet row and the key bar to send to: phone.css hides #term-input
+  // while html.mobile-file-tab is set. When they come back the terminal's pane is shorter again, so it refits.
+  const root = document.documentElement;
+  const was = root.classList.contains("mobile-file-tab");
+  const hide = root.classList.toggle("mobile-file-tab", typeof mobileActive === "function" && mobileActive(window.innerWidth) && mobileKeysHidden(focused));
+  if (was && !hide) requestAnimationFrame(() => focusedTerminal()?.fit());
 }
 
 // --- mobile terminal: session topbar (M2) -----------------------------------
@@ -1457,6 +1465,8 @@ function renderTermTopbar() {
   if (!bar) return;
   if (typeof mobileActive !== "function" || !mobileActive(window.innerWidth)) return;
   const dot = document.getElementById("tt-dot");
+  const kind = document.getElementById("tt-kind");
+  const chips = document.getElementById("tt-chips");
   const nm = document.getElementById("tt-name");
   const ctx = document.getElementById("tt-ctx");
   const more = document.getElementById("tt-more");
@@ -1468,7 +1478,11 @@ function renderTermTopbar() {
   if (isViewer) {
     dot.className = "dot unknown";
     dot.title = "";
+    dot.hidden = false;
+    if (kind) { kind.textContent = ""; kind.hidden = true; }
+    if (chips) chips.textContent = "";
     nm.textContent = t.name || "";
+    nm.title = nm.textContent;
     ctx.textContent = "";
     ctx.hidden = true;
     // m4: a viewer has no connection state of its own — same reasoning as
@@ -1481,6 +1495,14 @@ function renderTermTopbar() {
   dot.className = a.cls;
   dot.title = a.title;
   nm.textContent = t ? (t.name || t.id) : "";
+  nm.title = nm.textContent;
+  // The kit's header: the kind logo carries the state (as a session row's does), then the row's own chips (the host or
+  // box chip, the account). A session the list does not know yet, or no logo (profiles not loaded), keeps the dot.
+  const s = sessionForTab(t);
+  const ak = s ? deskKindEl(s, { dot: deskDot(s) }) : null;
+  if (kind) { kind.textContent = ""; if (ak) kind.append(ak); kind.hidden = !ak; }
+  dot.hidden = !!ak;
+  if (chips) { chips.textContent = ""; if (s) for (const c of rowChipEls(s, true)) chips.append(c); }
   const u = (t && typeof t.usage === "function") ? t.usage() : null;
   if (u && typeof u.pct === "number") {
     ctx.textContent = u.pct + "%";
@@ -2665,31 +2687,27 @@ function usageOf(tab) {
   return tab && typeof tab.usage === "function" ? tab.usage() : null;
 }
 
+// renderSession: the one session row, the desktop sidebar's compact row (dot or logo, name, one chip, ⋯, one
+// sub-line). opts.phone: the same row on a phone (paintCompactRow adds the account chip and opens the touch action
+// sheet). The needs-you card is not a row: the ask strip over the pane carries it, and the phone's reply path is the
+// reply sheet.
 function renderSession(s, opts) {
-  // card: render this waiting session as the desktop needs-you card — the same
-  // row, expanded in place with no click (renderNeedsBody). Row order is never
-  // changed for it.
-  const card = !!(opts && opts.card);
-  // compact: the desktop sidebar's row (dot, name, one chip, ⋯, one sub-line).
-  // Desktop never renders the needs-you card: the ask strip over the pane
-  // carries it.
-  const compact = !!(opts && opts.compact);
+  const phone = !!(opts && opts.phone);
   const li = document.createElement("li");
   // rowClasses decides the state; this function only paints it. Selected and
   // needs-you are separate axes and a row can carry both.
   const cls = rowClasses(s, { selectedId: selectedSessionId(), killing: killing.has(s.id) });
-  // The compact row says "needs you" with its amber sub-line, not the row tint.
-  li.className = (compact ? cls.filter((c) => c !== "needs").concat("drow") : cls).join(" ") + (card ? " dcard" : "");
+  // The row says "needs you" with its amber sub-line, not the row tint.
+  li.className = cls.filter((c) => c !== "needs").concat("drow").join(" ");
   li.dataset.sid = s.id;
   li.title = s.id; // tiebreaker when two labels match
 
-  // The desktop row's dot is deskDot (a finished turn is neutral, F21-B); the
-  // phone's rows (never compact) keep sessionDot. takenOver: another tab of this
+  // The row's dot is deskDot (a finished turn is neutral, F21-B), on a phone too. takenOver: another tab of this
   // browser took the session over, a fact only this page's terminal tab knows;
-  // the compact row's dot and sub-line say so in the shared connection words (F55).
+  // the row's dot and sub-line say so in the shared connection words (F55).
   const tab = terminalTabFor(s.id);
-  const takenOver = compact && !!tab && tab.status() === "taken over";
-  const act = compact ? deskDot(s, { takenOver }) : sessionDot(s);
+  const takenOver = !!tab && tab.status() === "taken over";
+  const act = deskDot(s, { takenOver });
   // Someone else is holding this session from another browser. It rides ON the
   // activity dot as an outline rather than as a second marker: the row has one
   // status light, and a second square beside it read as a second state.
@@ -2697,18 +2715,17 @@ function renderSession(s, opts) {
   // A taken-over row keeps the outline (another tab holds the session) but its
   // tooltip is the connection word alone: "open in another tab" already says who.
   const viewed = elsewhere && !takenOver;
-  // What runs here, as a logo before the name: desktop only, the phone row has none. On the desktop row the logo
-  // carries the state (#377).
-  const ak = compact ? deskKindEl(s, { dot: act, watching: elsewhere, viewed }) : null;
+  // What runs here, as a logo before the name. The logo carries the state (#377).
+  const ak = deskKindEl(s, { dot: act, watching: elsewhere, viewed });
   // A row with a logo has no dot; a row without one (profiles not loaded, a renamed profile) keeps its dot, so a row
-  // never loses its state. The phone's rows have no logo and keep the dot.
+  // never loses its state.
   if (!ak) {
     const adot = document.createElement("span");
     adot.className = act.cls;
     if (elsewhere) adot.classList.add("watching");
     // An open write window rings the dot in red (the kit's .dot.is-elevated, digest M6.4). Where
-    // "viewed elsewhere" also holds, desktop.css draws both rings. The phone's rows are never compact.
-    if (compact && sessionElevated(s, Date.now())) adot.classList.add("is-elevated");
+    // "viewed elsewhere" also holds, desktop.css draws both rings.
+    if (sessionElevated(s, Date.now())) adot.classList.add("is-elevated");
     const viewedAria = DESK_VIEWED_ARIA.slice(2);
     const label = viewed
       ? (act.title ? act.title + DESK_VIEWED_ARIA
@@ -2734,9 +2751,8 @@ function renderSession(s, opts) {
   const nm = document.createElement("button");
   nm.type = "button";
   nm.className = "nm";
-  // A companion shell listed under its parent (desktop sidebar only) reads
-  // "↳ shell N". Mobile never passes compact, so its rows are unchanged.
-  const nested = compact && isNestedShell(s, lastSessions);
+  // A companion shell listed under its parent reads "↳ shell N".
+  const nested = isNestedShell(s, lastSessions);
   nm.textContent = nested ? shellLabel(s, lastSessions) : (s.name || s.id);
   if (ak) sname.appendChild(ak);
   sname.appendChild(nm);
@@ -2746,17 +2762,10 @@ function renderSession(s, opts) {
     const arrow = document.createElement("span");
     arrow.className = "nest-arrow";
     arrow.setAttribute("aria-hidden", "true");
-    arrow.append(uiIcon(ICON_ROW.nested, { size: 12 })); // ↳ as the corner-down-right glyph (#168); nested is desktop-only
+    arrow.append(uiIcon(ICON_ROW.nested, { size: 12 })); // ↳ as the corner-down-right glyph (#168)
     li.insertBefore(arrow, li.firstChild);
   }
 
-  if (!compact) {
-    const smeta = document.createElement("div");
-    smeta.className = "smeta";
-    smeta.textContent = notHomePrefix(s.clone_of ? sessionNotHomeLine(s) : "",
-      sessionMeta(s, s.clone_of ? wmCopyLine(s.clone_of, window.HOME_DIR) + sessionWorkHome(s) : s.cwd ? shortPath(s.cwd) : "", needLabel(s) || phoneStatusWord(s, act.title)));
-    grow.appendChild(smeta);
-  }
   li.appendChild(grow);
 
   if (killing.has(s.id)) {
@@ -2771,92 +2780,11 @@ function renderSession(s, opts) {
   nm.onclick = () => sessionRowAction(s, nested);
   nm.ondblclick = (e) => { e.stopPropagation(); startRename(li, nm, s); };
 
-  if (compact) {
-    paintCompactRow(li, sname, grow, s, { takenOver });
-    return li;
-  }
-
-  // Containment tier. Shown for every live session, not only the risky one: a
-  // badge that appears only when something is wrong trains you to ignore its
-  // absence.
-  const tier = tierBadge(s, boxRuntime);
-  if (tier) {
-    const tb = document.createElement("span");
-    // .bdg.box (var(--ok)) / .bdg.host (var(--warn)) are primitives.css's own
-    // flat chip colours — the danger tone reads as host, matching the canvas
-    // (the uncontained tier is drawn in warn, not the --warn-fg "needs you"
-    // colour, and not --danger).
-    tb.className = "bdg tier " + (tier.tone === "danger" ? "host" : "box");
-    tb.textContent = tier.text;
-    tb.title = tier.title;
-    sname.appendChild(tb);
-  }
-  const ab = acctBadgeEl(s);
-  if (ab) sname.appendChild(ab);
-  const awsb = awsBadgeEl(s);
-  if (awsb) sname.appendChild(awsb);
-
-  const right = document.createElement("div");
-  right.className = "sright";
-  // Context percentage, when there is one to show. This reads the usage already
-  // fetched for an open terminal tab; there is deliberately no per-row request,
-  // because a fetch per session per poll is a lot of traffic for two characters.
-  // No placeholder when it is absent — a dash would read as "zero".
-  const u = usageOf(tab);
-  if (u && typeof u.pct === "number") {
-    const pct = document.createElement("span");
-    pct.className = "pct";
-    pct.textContent = u.pct + "%";
-    pct.title = usageTitle(u);
-    right.appendChild(pct);
-  }
-  const kb = document.createElement("button");
-  kb.type = "button";
-  kb.className = "kbtn";
-  // ⋯ (U+22EF), not three periods and not the ellipsis character.
-  kb.textContent = "⋯";
-  // A glyph has no accessible name from its own text, so it gets one explicitly.
-  kb.setAttribute("aria-label", "Session actions");
-  kb.setAttribute("aria-haspopup", "menu");
-  kb.title = "Session actions";
-  // No stopPropagation: the directory picker and the file tree's row menu both
-  // close on a bubble-phase document click, so stopping this one here left them
-  // open behind the menu. Letting it through is safe — openSessionMenu has
-  // already recorded this button as the menu's anchor by the time the document
-  // listener runs, and that listener ignores a click on the anchor.
-  kb.onclick = () => (mobileActive(window.innerWidth) ? openActionsSheet(s) : openSessionMenu(kb, s));
-  right.appendChild(kb);
-  li.appendChild(right);
-
-  if (s.claude && !card) {
-    // Summary line: what this agent last said. Rendered for EVERY claude
-    // session, not only ones with something to say — gating on the text made
-    // the panel's empty states and the reply opt-in unreachable in exactly the
-    // cases worth explaining. s.claude is the server's own verdict on the
-    // binary, not the profile name, because the send path is scoped that way.
-    const sum = document.createElement("span");
-    sum.className = "summary";
-    if (s.summary) { sum.textContent = s.summary; sum.title = "Show the full message"; }
-    else { sum.textContent = "No summary"; sum.classList.add("placeholder"); sum.title = "Show why there is no summary"; }
-    sum.setAttribute("role", "button");
-    sum.setAttribute("tabindex", "0");
-    // Mobile has no room to expand a row in place — the summary tap opens
-    // the M4 reply sheet instead of the inline composer. Desktop is
-    // unchanged: togglePeek still owns the sidebar's own expand/collapse.
-    const toggle = (e) => {
-      e.stopPropagation();
-      if (mobileActive(window.innerWidth)) openReplySheet(s);
-      else togglePeek(li, s);
-    };
-    sum.onclick = toggle;
-    sum.onkeydown = (e) => { if (e.key === "Enter" || e.key === " ") toggle(e); };
-    grow.appendChild(sum);
-  }
-  if (card) grow.appendChild(renderNeedsBody(s));
+  paintCompactRow(li, sname, grow, s, { takenOver }, phone);
   return li;
 }
 
-// deskKindEl: the glyph before a desktop row's name, from deskRowKind: the terminal for a plain-shell
+// deskKindEl: the glyph before a row's name, from deskRowKind: the terminal for a plain-shell
 // profile, the Claude mark for a Claude session; null when neither (profiles not loaded yet, or the profile
 // was deleted or renamed and the session is not a Claude one).
 function deskKindEl(s, opts) {
@@ -2883,14 +2811,41 @@ function deskChipIcon(name) {
   return uiIcon(ICON_LOCKED["tier-" + name], { size: 11, cls: "tchip-i" });
 }
 
-// paintCompactRow adds the rest of a desktop sidebar row: ONE chip (rowChip),
-// the ⋯ menu button and the sub-line. The chip carries the tier or the open
-// write window; the account and AWS binding are in the row's tooltip instead of
-// further chips, so a row never grows a second line of badges. conn is what only
-// the page knows about the connection ({ takenOver }), for the sub-line's words.
-function paintCompactRow(li, sname, grow, s, conn) {
+// rowChipEls: the chips on a row's name line. ONE chip (rowChip) carries the tier or the open write window; the
+// account and AWS binding are in the row's tooltip instead of further chips, so a row never grows a second line of
+// badges. On a phone (no hover for a tooltip) the account gets a chip of its own after it (none for the default
+// account). Shared by paintCompactRow and the phone's session header.
+function rowChipEls(s, phone) {
   const nowMs = Date.now();
+  const out = [];
   const chip = rowChip(s, nowMs, boxRuntime);
+  if (chip) {
+    const aws = awsBadge(s, nowMs);
+    const c = document.createElement("span");
+    c.className = "dchip " + chip.tone + (chip.icon ? " tchip" : "");
+    if (chip.icon) c.append(deskChipIcon(chip.icon), document.createTextNode(chip.text));
+    else c.textContent = chip.text;
+    const tier = tierBadge(s, boxRuntime);
+    c.title = chip.tone === "write" ? (aws ? aws.title : "AWS write window open") : chip.title || (tier ? tier.title : "");
+    out.push(c);
+  }
+  const ab = phone ? acctBadge(s) : null;
+  if (ab) {
+    const a = document.createElement("span");
+    a.className = "dchip acct";
+    a.textContent = ab.text;
+    a.title = ab.title;
+    out.push(a);
+  }
+  return out;
+}
+
+// paintCompactRow adds the rest of a sidebar row: the chips (rowChipEls), the ⋯ button and the sub-line. conn is
+// what only the page knows about the connection ({ takenOver }), for the sub-line's words. phone: the same row on a
+// phone: the account chip, ⋯ opens the touch action sheet, only the guard warning of the resource lines (no CPU and
+// memory numbers: the phone does not poll them) and no hand-back line (that view is desktop only).
+function paintCompactRow(li, sname, grow, s, conn, phone) {
+  const nowMs = Date.now();
   const facts = [s.id];
   const ab = acctBadge(s);
   if (ab) facts.push(ab.title);
@@ -2903,28 +2858,29 @@ function paintCompactRow(li, sname, grow, s, conn) {
   li.title = facts.join("\n");
   // No per-session cost on the row (the M1 frames draw none; founder 2026-11-08): the pane
   // header's meta and Analytics show it.
-  if (chip) {
-    const c = document.createElement("span");
-    c.className = "dchip " + chip.tone + (chip.icon ? " tchip" : "");
-    if (chip.icon) c.append(deskChipIcon(chip.icon), document.createTextNode(chip.text));
-    else c.textContent = chip.text;
-    const tier = tierBadge(s, boxRuntime);
-    c.title = chip.tone === "write" ? (aws ? aws.title : "AWS write window open") : chip.title || (tier ? tier.title : "");
-    sname.appendChild(c);
-  }
+  for (const c of rowChipEls(s, phone)) sname.appendChild(c);
   const kb = document.createElement("button");
   kb.type = "button";
   // The kit's ghost icon button, 24px (the frames' .row-menu); .kbtn keeps the reveal on hover.
   kb.className = "kbtn btn btn-ghost btn-icon btn-sm";
-  // The ellipsis glyph (#168); the phone row's own ⋯ in renderSession stays text (the phone UI is frozen).
+  // The ellipsis glyph (#168).
   kb.append(uiIcon(ICON_ACTION.more, { size: 14 }));
   kb.setAttribute("aria-label", "Session actions");
-  kb.setAttribute("aria-haspopup", "menu");
-  // The kit's disclosure state: expanded while this row's own menu is open (desktop.css shows it pressed).
-  kb.setAttribute("aria-expanded", rowMenuOpenFor(s.id) ? "true" : "false");
   kb.title = "Session actions";
-  // No stopPropagation: see the mobile row's note on the document-click closers.
-  kb.onclick = () => openSessionMenu(kb, s);
+  if (phone) {
+    // The phone's ⋯ opens the touch action sheet, a dialog; the row has no menu state to show.
+    kb.setAttribute("aria-haspopup", "dialog");
+    kb.onclick = () => openActionsSheet(s);
+  } else {
+    kb.setAttribute("aria-haspopup", "menu");
+    // The kit's disclosure state: expanded while this row's own menu is open (desktop.css shows it pressed).
+    kb.setAttribute("aria-expanded", rowMenuOpenFor(s.id) ? "true" : "false");
+    // No stopPropagation: the directory picker and the file tree's row menu both close on a bubble-phase document
+    // click, so stopping this one left them open behind the menu. Letting it through is safe: openSessionMenu has
+    // already recorded this button as the menu's anchor by the time the document listener runs, and that listener
+    // ignores a click on the anchor.
+    kb.onclick = () => openSessionMenu(kb, s);
+  }
   sname.appendChild(kb); // on the name line, after the chip
   // A nested shell has no sub-line: it has no summary and no ask to show.
   let sub = li.classList.contains("nested") ? { text: "" } : rowSubline(s, conn);
@@ -2950,18 +2906,20 @@ function paintCompactRow(li, sname, grow, s, conn) {
     d.onclick = () => { if (sub.view === "access" && openPaneView(s.id, "access")) return; openTerminal(s.id, s.name); };
     grow.appendChild(d);
   }
-  // Its CPU and memory, then the box's memory-cap and OOM warnings (#130, resline.js).
-  if (typeof resRowEls === "function") grow.append(...resRowEls(s));
+  // Its CPU and memory, then the box's memory-cap and OOM warnings (#130, resline.js). The phone keeps only the guard
+  // warning (#400): it comes from the session record, so it needs no poll.
+  if (typeof resRowEls === "function") grow.append(...(phone ? resRowEls(s, { guardOnly: true }) : resRowEls(s)));
   // Files this session handed back that are flagged for review (#346): one line under the rest, until reviewed.
-  const hbl = li.classList.contains("nested") ? null : handbackLine(s);
+  // Its view is desktop only (handbackview.js), so the phone row has none.
+  const hbl = phone || li.classList.contains("nested") ? null : handbackLine(s);
   if (hbl) grow.appendChild(hbl);
 }
 
 // renderDesktopEntry: what the desktop list renders for one item — a workspace
 // group header, or a compact row for a session. A header is the repo's folder
 // with a toggle (chevron, folder, name, count, and one dot per row while it is
-// collapsed) and, when a row waits on you, the amber pip. Every string is text.
-function renderDesktopEntry(it) {
+// collapsed) and, when a row waits on you, the amber pip. Every string is text. phone: the rows are the phone's.
+function renderDesktopEntry(it, phone) {
   if (it.header) {
     const h = document.createElement("li");
     h.className = "wsh";
@@ -3017,7 +2975,7 @@ function renderDesktopEntry(it) {
     }
     return h;
   }
-  return renderSession(it.s, { compact: true });
+  return renderSession(it.s, { compact: true, phone: !!phone });
 }
 
 // The collapsed workspace groups (their keys), kept in localStorage.
@@ -3036,21 +2994,21 @@ function deskEntries(sessions) {
   return out;
 }
 
-// deskListPaint: the desktop list's one reconcile; it returns the id -> row map.
+// deskListPaint: the one list's reconcile, on the desktop and on the phone; it returns the id -> row map.
 function deskListPaint() {
-  return reconcileRows($("sessions"), deskEntries(lastSessions), renderDesktopEntry,
+  return reconcileRows($("sessions"), deskEntries(lastSessions), (it) => renderDesktopEntry(it, mobileActive(window.innerWidth)),
     (it) => (it.header ? deskWsHeaderSig(it) : rowSig(it.s, rowLocal(it.s))));
 }
 
-// toggleWsGroup: flips a group and remembers it. A rename, a reply or the store's
-// unlock form holds the list, and the phone has no workspace groups: then only the
-// stored state changes and the next poll applies it. Otherwise the list repaints and
+// toggleWsGroup: flips a group and remembers it (one memory for the desktop and the phone). A rename, a reply or
+// the store's unlock form holds the list: then only the stored state changes and the next poll applies it.
+// Otherwise the list repaints and
 // focus moves to the rebuilt header's toggle (the old one is gone, and Enter or
 // Space on it would leave focus on <body>).
 function toggleWsGroup(key) {
   wsCollapsedToggle(deskWsCollapsed, key);
   wsCollapsedWrite(deskStorage(), deskWsCollapsed);
-  if (mobileActive(window.innerWidth) || editing || replyFocused || storeUnlockFocused() || !lastSessions.length) return;
+  if (editing || replyFocused || storeUnlockFocused() || !lastSessions.length) return;
   const rows = deskListPaint();
   syncSelectedRow();
   const h = rows.get("grp:" + key);
@@ -3105,17 +3063,23 @@ function stripOpenButton(s) {
 // buildNeedStrip). Same blocks, same gates and the same sendAnswer; only the
 // wording of two buttons differs ("Yes", not "1 Yes", and "Open terminal"), and
 // the open button also closes a drawer, as the pane header's Terminal tab does.
+//
+// opts.phone (with strip): the same strip under the phone's header (#term-ask). It is the phone's one answer
+// area, so what the reply strip below it already carries is not built twice: no composer, no Enable / Disallow
+// replies, no Open terminal (the phone is on the terminal). The why line is the short ASK_REPLIES_OFF_REASON,
+// not the config.json instructions a phone cannot act on. `Reply…` opens the reply sheet.
 function renderNeedsBody(s, opts) {
   const inStrip = !!(opts && opts.strip);
+  const phone = inStrip && !!(opts && opts.phone);
   // The strip's one line is plain text (plainSummary); the expanded view still
-  // shows the raw message. (The mobile needs-you card is renderNeedsCard.)
+  // shows the raw message.
   const c = cardContent(s, { plain: inStrip });
   // An expired AWS sign-in outranks turn/ask for which card shows.
-  if (c.sso) return renderSSOBody(s, { mobile: false, strip: inStrip });
+  if (c.sso) return renderSSOBody(s, { mobile: false, strip: inStrip, phone });
   // A locked store: the card is the unlock form (store.js).
   if (c.unlock) {
-    const sb = renderStoreBody(s, { mobile: false, strip: inStrip });
-    if (inStrip) {
+    const sb = renderStoreBody(s, { mobile: false, strip: inStrip, phone });
+    if (inStrip && !phone) {
       // The store card has no Open of its own; the strip always offers one.
       const sacts = document.createElement("div");
       sacts.className = "nacts";
@@ -3184,7 +3148,7 @@ function renderNeedsBody(s, opts) {
   }
 
   let composer = null;
-  if (c.reply) {
+  if (c.reply && !phone) {
     composer = buildCardComposer(s);
     body.appendChild(composer.form);
     composer.refresh();
@@ -3195,7 +3159,7 @@ function renderNeedsBody(s, opts) {
   // The strip's action row (.nacts) is all the kit's 24px .btn-sm (Yes also the amber .btn-yes), like Open
   // terminal. The reply composer's send (buildReplyComposer) keeps its own height.
   const sm = inStrip ? " btn-sm" : "";
-  if (c.enableReplies) {
+  if (c.enableReplies && !phone) {
     const en = buildEnableRepliesButton(s.id, () => {
       // replyable is in the signature, so the card re-rendered with its reply
       // field; land the operator in it rather than on <body>.
@@ -3208,7 +3172,7 @@ function renderNeedsBody(s, opts) {
     if (inStrip) en.classList.add("btn-sm");
     acts.appendChild(en);
   }
-  if (c.reply) {
+  if (c.reply && !phone) {
     // The card's counterpart to the sidebar peek panel's "Allow replies from
     // here" checkbox — restoring the one function that checkbox served (reply
     // permission must stay revocable from the sidebar) now that the card is
@@ -3254,7 +3218,16 @@ function renderNeedsBody(s, opts) {
       acts.appendChild(b);
     }
   }
-  if (inStrip) acts.appendChild(stripOpenButton(s));
+  if (phone) {
+    if (globalThis.repliesEnabled === true && s.claude) {
+      const rb = document.createElement("button");
+      rb.type = "button";
+      rb.className = "btn btn-sm";
+      rb.textContent = "Reply…";
+      rb.onclick = (e) => { e.stopPropagation(); openReplySheet(s); };
+      acts.appendChild(rb);
+    }
+  } else if (inStrip) acts.appendChild(stripOpenButton(s));
   else {
     const open = document.createElement("button");
     open.type = "button";
@@ -3263,10 +3236,10 @@ function renderNeedsBody(s, opts) {
     open.onclick = () => openTerminal(s.id, s.name);
     acts.appendChild(open);
   }
-  body.appendChild(acts);
+  if (!phone || acts.children.length) body.appendChild(acts);
   // The one line that says why an ask has no live Yes/No (answerState): replies
   // off (F50), not expanded yet (F51), or a prompt too long to show here.
-  const askWhy = inStrip ? askStripReason(s, ans.note || ans.reason) : (ans.note || ans.reason);
+  const askWhy = inStrip && !phone ? askStripReason(s, ans.note || ans.reason) : (ans.note || ans.reason);
   if (askWhy) {
     const why = document.createElement("span");
     why.className = "peek-why";
@@ -3277,146 +3250,6 @@ function renderNeedsBody(s, opts) {
   return body;
 }
 
-// renderNeedsCard builds the mobile "Needs you" card (M1) for one waiting
-// session: message up front, three quick replies, and a Reply…/Open terminal
-// pair — instead of the plain `.mrow`/renderSession row Running/Idle still use
-// on mobile. Only the needs-you group gets this treatment (refreshSessions
-// picks the builder per group below).
-//
-// The quick-reply buttons send through sendReplyFor(s, digit) — the same one
-// gated send path the sheet's doSend uses. They are gated client-side too,
-// via the SAME sendState peek.js function the reply sheet and the desktop
-// composer read (binding constraint: card quick-replies reuse sendState). A
-// card has no /peek fetch of its own, so it cannot know `pending`; we treat
-// it conservatively as false and let the server's canReply be the real gate
-// (it 409s, and sendReplyFor toasts, any send the client mis-permits) — the
-// fail-closed contract ("the transcript decides, not the dot") holds.
-function renderNeedsCard(s) {
-  const li = document.createElement("li");
-  li.className = "card";
-  li.dataset.sid = s.id;
-  li.title = s.id;
-
-  const hdr = document.createElement("div");
-  hdr.className = "hdr";
-  const act = sessionDot(s);
-  const dot = document.createElement("span");
-  dot.className = act.cls;
-  dot.setAttribute("role", "img");
-  dot.setAttribute("aria-label", act.title);
-  dot.title = act.title;
-  hdr.appendChild(dot);
-  const nm = document.createElement("span");
-  nm.className = "grow";
-  nm.textContent = s.name || s.id;
-  hdr.appendChild(nm);
-  // No duration: the session payload carries no waiting-since timestamp (only
-  // a peek fetch reports pending, and that is not fetched for a card), so
-  // "waiting Nm" would be invented. "waiting" alone stays honest — the same
-  // call Task 4's sheet header already made for the identical reason.
-  const wt = document.createElement("span");
-  wt.className = "wt";
-  wt.textContent = s.need === "sso" || s.need === "store_locked" ? needLabel(s) : "waiting";
-  hdr.appendChild(wt);
-  li.appendChild(hdr);
-
-  // An expired AWS sign-in gets its own card body. It keeps the Reply… row for a
-  // replyable session (spec 8.2), but not the 1/2/3 quick replies, which answer
-  // a prompt that is not there.
-  if (cardContent(s).sso) {
-    li.appendChild(renderSSOBody(s, { mobile: true }));
-    const swide = document.createElement("div");
-    swide.className = "wide";
-    if (globalThis.repliesEnabled === true && s.replyable) {
-      const sreply = document.createElement("button");
-      sreply.type = "button";
-      sreply.className = "btn pri";
-      sreply.textContent = "Reply…";
-      sreply.onclick = () => openReplySheet(s);
-      swide.appendChild(sreply);
-    }
-    const sterm = document.createElement("button");
-    sterm.type = "button";
-    sterm.className = "btn";
-    sterm.textContent = "Open terminal";
-    sterm.onclick = () => openTerminal(s.id, s.name);
-    swide.appendChild(sterm);
-    li.appendChild(swide);
-    return li;
-  }
-
-  // A locked store: the unlock form, then Open terminal. No reply row: nothing
-  // is being asked, and the fix is the passphrase.
-  if (cardContent(s).unlock) {
-    li.appendChild(renderStoreBody(s, { mobile: true }));
-    const uwide = document.createElement("div");
-    uwide.className = "wide";
-    const uterm = document.createElement("button");
-    uterm.type = "button";
-    uterm.className = "btn";
-    uterm.textContent = "Open terminal";
-    uterm.onclick = () => openTerminal(s.id, s.name);
-    uwide.appendChild(uterm);
-    li.appendChild(uwide);
-    return li;
-  }
-
-  const msg = document.createElement("div");
-  msg.className = "msg";
-  // Same source renderSession's summary line reads (s.summary, the server's
-  // one-line digest of the last assistant message) — never a second fetch.
-  msg.textContent = s.summary || "No summary";
-  li.appendChild(msg);
-  syncMaskHint(msg, msg.textContent);
-
-  // Replies off (server kill-switch, /api/meta): the card is the message plus
-  // Open terminal. No 1/2/3 row and no Reply… are built.
-  const repliesOn = globalThis.repliesEnabled === true;
-  const qk = document.createElement("div");
-  qk.className = "qk";
-  // Same gate as the reply sheet and the desktop composer: a digit always
-  // passes replyTextError, so sendState is the only client-side check that
-  // can close these. pending is otherwise unknowable from the session list
-  // (no /peek here) — except need === "ask", which /api/sessions carries for
-  // exactly this case (a claude session blocked on a permission prompt, which
-  // the server refuses a reply to). The server's canReply stays the
-  // authoritative gate either way.
-  const cardSt = sendState({ replyable: s.replyable, pending: s.need === "ask", activity: s.activity, need: s.need, reply_ready: s.reply_ready });
-  if (repliesOn) {
-    for (const [digit, word] of [["1", "yes"], ["2", "always"], ["3", "no"]]) {
-      const b = document.createElement("button");
-      b.type = "button";
-      b.className = "btn";
-      b.textContent = digit + " " + word;
-      b.title = "Send " + digit;
-      b.disabled = !cardSt.enabled;
-      b.onclick = () => sendReplyFor(s, digit);
-      qk.appendChild(b);
-    }
-    li.appendChild(qk);
-  }
-
-  const wide = document.createElement("div");
-  wide.className = "wide";
-  const term = document.createElement("button");
-  term.type = "button";
-  term.className = "btn";
-  term.textContent = "Open terminal";
-  term.onclick = () => openTerminal(s.id, s.name);
-  if (repliesOn) {
-    const reply = document.createElement("button");
-    reply.type = "button";
-    reply.className = "btn pri";
-    reply.textContent = "Reply…";
-    reply.onclick = () => openReplySheet(s);
-    wide.append(reply, term);
-  } else {
-    wide.append(term);
-  }
-  li.appendChild(wide);
-
-  return li;
-}
 // --- AWS sign-in expired (M3b): the SSO needs-you card ------------------------
 //
 // A boxed session whose AWS sign-in lapsed shows this card instead of the
@@ -3780,7 +3613,7 @@ function renderSSOBody(s, opts) {
   });
   acts.appendChild(copy);
 
-  if (!mobile && !bare) {
+  if (!mobile && !bare && !(opts && opts.phone)) {
     if (inStrip) acts.appendChild(stripOpenButton(s));
     else {
       const open = document.createElement("button");
@@ -3803,7 +3636,7 @@ function renderSSOBody(s, opts) {
   }
 
   // P8: an SSO card does not take the reply box away from a replyable session.
-  if (!mobile && !bare && m.reply) {
+  if (!mobile && !bare && !(opts && opts.phone) && m.reply) { // the phone's reply strip is the one composer
     const composer = buildCardComposer(s);
     body.appendChild(composer.form);
     composer.refresh();
@@ -3938,6 +3771,9 @@ function syncSelectedRow() {
 function rowLocal(s) {
   const tab = terminalTabFor(s.id);
   return {
+    // The phone's row differs from the desktop's (account chip, action sheet, guard warning only): crossing the
+    // breakpoint rebuilds every row in the other flavour.
+    phone: mobileActive(window.innerWidth),
     killing: killing.has(s.id),
     heldHere: !!tab && tab.status() === "connected",
     // Parked on "taken over": the row reads "open in another tab" (F55). Not
@@ -4514,36 +4350,10 @@ async function refreshSessionsRun() {
   // Everything above has already been pushed. Only the list rebuild waits.
   if (holdList()) return lastSessions;
   if (lastSessions.length === 0) { ul.replaceChildren(emptyLi("No sessions yet")); return lastSessions; }
-  // Desktop reconciles by key (reconcile.js) so an unchanged row keeps its node
-  // — and any focus inside it. Mobile keeps its grouped rebuild. holdList above
-  // still guards both: a focused input must not even be re-rendered.
-  let rowById;
-  if (mobileActive(window.innerWidth)) {
-    // (s) => renderSession(s), not a bare renderSession: map passes the index
-    // as a second argument, and renderSession takes options there.
-    const rows = lastSessions.map((s) => renderSession(s));
-    rowById = new Map(lastSessions.map((s, i) => [s.id, rows[i]]));
-    const nodes = [];
-    for (const g of sessionGroups(lastSessions, (s) => (needsYou(s) ? "waiting" : s.activity))) {
-      const h = document.createElement("li");
-      h.className = g.key === "needs-you" ? "mhd needs" : "mhd";
-      h.innerHTML = '<span>' + g.label + '</span><span class="count">' + g.count + '</span>';
-      nodes.push(h);
-      // needs-you (M1) gets the interactive card, built fresh from `s` — NOT
-      // the renderSession row rowById holds for every other group.
-      for (const s of g.sessions) nodes.push(g.key === "needs-you" ? renderNeedsCard(s) : rowById.get(s.id));
-    }
-    ul.replaceChildren(...nodes);
-  } else {
-    rowById = deskListPaint();
-  }
-  // The answer block is a sibling, so it can only be inserted once its row is
-  // in the document. On mobile a needs-you session's row is built but never
-  // appended (the card takes its place), so require isConnected, and clear the
-  // id instead of leaving it stuck driving a /peek fetch every poll. On
-  // desktop a waiting session is now rendered as the needs-you card, which is
-  // already expanded in place — reopening togglePeek's own answer block under
-  // it would be a second, redundant composer.
+  // The list reconciles by key (reconcile.js) so an unchanged row keeps its node, and any focus inside it. The
+  // phone paints the same list as the desktop (rows in their own flavour). holdList above guards it: a focused
+  // input must not even be re-rendered.
+  const rowById = deskListPaint();
   const reopen = lastSessions.find((s) => s.id === openPeekId);
   if (reopen) {
     const li = rowById.get(reopen.id);
@@ -7821,6 +7631,7 @@ function runSessionAction(action, s) {
       const live = t ? treeFollowTarget(t) : null;
       const root = (live && live.root) || treeCwd(s.cwd, undefined, s.cwd_resolved);
       if (root && rootableCwd(root)) syncTreeToRoot(root).catch(() => {});
+      mobileFilesSet(s.id); // the dock's marks for this session, until a root is picked by hand
       setMobileScreen("files");
     },
     // Desktop: the Activity view, whose right column carries Context by tool.
@@ -7905,7 +7716,8 @@ function openActionsSheet(s) {
       const gl = document.createElement("span");
       gl.className = "gl";
       gl.setAttribute("aria-hidden", "true");
-      gl.textContent = a.glyph;
+      const gi = menuIconSvg(a.icon);
+      if (gi) gl.append(gi);
       const lbl = document.createElement("span");
       lbl.textContent = a.label;
       row.append(gl, lbl);
@@ -8897,8 +8709,6 @@ if (typeof mobileMediaQuery === "function" && window.matchMedia) {
     applyCollapsed(bootFlags(deskStorage(), mobileActive(window.innerWidth)).ignoreCollapsed ? { sessions: false, files: false } : readCollapsed());
     if (mobileActive(window.innerWidth)) restoreDrawerNodes();
     else paintSideCost(); // the footer was skipped while narrow
-    // The Files tree draws only the glyphs its width shows (#168): the phone's Nerd text or the desktop's svgs.
-    if (typeof ftGlyphsCrossed === "function") ftGlyphsCrossed();
     paintSteerToggle(); // its meaning changed with the layout (steerRailOpen)
     refreshSessions();
     // F05: the terminals were built at the old width; a desktop's graphite and a phone's black are
@@ -8906,6 +8716,9 @@ if (typeof mobileMediaQuery === "function" && window.matchMedia) {
     // renderGrid, which may build terminals of its own: this call has dropped the cache, so they read the tokens fresh.
     if (typeof applyTermThemeAll === "function") applyTermThemeAll();
     if (typeof renderGrid === "function") renderGrid();
+    // The tree's git badges are a button on a desktop and a plain mark on a phone (gitstatus.js gitMarkRow). A status is
+    // watch-driven (no poll), so nothing else would rebuild them on the crossing.
+    if (typeof gitRepaintRows === "function") gitRepaintRows();
   });
 }
 // Account limits change slowly and the file only updates when a claude statusLine

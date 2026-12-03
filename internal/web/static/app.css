@@ -2,7 +2,7 @@
        stack, so ordinary text never reaches it and only icon codepoints do.
        The Mono variant specifically: its glyphs are single-width, and a
        proportional fallback would break xterm's character-cell measurement.
-       Symbols Nerd Font now serves only the xterm fallback (terminal-tab.js:422-427) and the frozen phone UI (the Files tree glyphs and the header settings gear). The desktop UI draws no Nerd glyph since #168. */
+       Symbols Nerd Font now serves only the xterm fallback (terminal-tab.js:422-427) and the frozen phone UI (the header settings gear); the Files tree draws svg icons (kit.css `#files-pane`). The desktop UI draws no Nerd glyph since #168. */
     @font-face {
       font-family: "Symbols Nerd Font";
       src: url("/vendor/symbols-nerd-font-subset.ttf") format("truetype");
@@ -69,7 +69,7 @@
        and on any screen other than Terminal; the 700px block turns them on. */
     #term-chips, #term-input, #keybar-more { display: none; }
     /* Mobile terminal session topbar (M2, slice 5c) — same reasoning. */
-    #term-topbar { display: none; }
+    #term-topbar, #term-ask { display: none; }
     /* The desktop shell's sidebar top and footer, its drawer and the page host
        (desktop.css shows them above 700px): mobile never sees them. */
     #side-top, #side-foot, #drawer, #page-host { display: none; }
@@ -779,12 +779,6 @@
       font-family: var(--font-family); background: none; border: none; color: inherit;
       font-size: inherit; padding: 0; text-align: left; cursor: pointer;
     }
-    #sessions .smeta {
-      font-size: 11px; color: var(--muted); margin-top: 3px;
-      white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-    }
-    #sessions .sright { display: flex; align-items: center; gap: 8px; flex: none; margin-top: 2px; }
-    #sessions .pct { font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
     /* The tier badge is a plain .bdg chip (primitives.css) — .bdg.box /
        .bdg.host already carry the right colour and border per the canvas.
        This rule only stops it wrapping. An uncontained session is a
@@ -825,25 +819,6 @@
                    text-overflow: clip; text-align: right; overflow-wrap: anywhere; line-height: 1.5; }
     #sessions .ren-input { flex: 1; min-width: 0; background: var(--bg); color: var(--fg); border: 1px solid var(--accent); padding: 3px 6px; font-family: var(--font-family); font-size: 12.5px; }
     #sessions .empty { color: var(--muted); padding: 10px; font-size: 13px; }
-    /* Session summary: the row's third line, under the name and the meta. Muted and clipped to a
-       single line — at the real 279px sidebar width a wrapping summary pushes the
-       list into a scroll on every poll. */
-    #sessions .summary {
-      display: block;
-      width: 100%;
-      font-size: 0.85em;
-      color: var(--muted);
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      cursor: pointer;
-    }
-    /* A claude session with nothing to say still carries the row (that is how
-       the empty states and the opt-in stay reachable), so the placeholder must
-       be quiet. Italic only — the same idiom .peektxt.muted already uses. No
-       opacity: --muted measures 5.65 on --panel and fading it toward the panel
-       would drop this under the 4.5 AA floor. */
-    #sessions .summary.placeholder { font-style: italic; }
     /* The answer block. A sibling of its row rather than a child, so its own
        3px border continues the row's without doubling it, and the two read as
        one column from the question down to the reply. The row's bottom rule is
@@ -907,9 +882,8 @@
        wrapped. No max-height/overflow (final fix wave, I2): Yes/No must not
        unlock while most of a long command sits scrolled below the fold —
        expanded means fully visible. askFullMax (4 KiB) bounds how long this
-       can get. Desktop-only in practice: renderNeedsBody (the only place
-       that builds .askfull) is called by renderDesktopEntry, never by
-       mobile's renderNeedsCard. */
+       can get. Built by the desktop entry and by the phone's ask strip
+       (#term-ask). */
     #sessions .askfull {
       margin: 7px 0 0; padding: 6px 8px;
       font: 12px/1.45 ui-monospace, Menlo, monospace; white-space: pre-wrap; word-break: break-all;
@@ -945,15 +919,10 @@
        plus a 3px accent bar, so the mark does not rest on the wash alone. */
     .ft-node.ft-sel { background: var(--sel); box-shadow: inset 3px 0 0 var(--accent); }
     .ft-node.ft-sel:focus { outline: none; }
-    .ft-node.dir { color: var(--accent); }
     .ft-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
     /* 2ch, not em: the tree is character-aligned, so the icon must occupy whole
        character cells or a wide glyph shifts every name in the column. */
-    .ft-icon { flex: none; width: 2ch; text-align: center; font-family: "Symbols Nerd Font"; color: var(--muted); }
-    .ft-node.dir .ft-icon { color: var(--accent); }
-    /* The tree draws the glyph its width shows (filetree.js): the phone's Nerd text, or the desktop's Lucide svgs, which only
-       desktop.css shows; the phone never shows one, even from a row drawn before a crossing redrew it. */
-    .ft-icon > .ui-icon, .ft-more > .ui-icon, .ft-chev { display: none; }
+    .ft-icon { flex: none; width: 2ch; text-align: center; font-family: "Symbols Nerd Font"; }
     /* Box-drawing, so it must sit on the character grid: no letter-spacing, no
        ellipsis, never shrink. --border would measure 1.38 here and vanish (the
        mistake the status-line separators made); full --muted at 5.65 competes
@@ -2300,39 +2269,18 @@
       #hint { display: none; }                            /* the bottom nav replaces the desktop status bar */
       #version-badge { display: none; }                   /* the env badge stays here instead (see #env-badge) */
 
-      /* Session-list group headers (M1): "Needs you" / "Running" / "Idle"
-         above their rows, uppercase and muted like other section labels.
-         "Needs you" is amber — the same --warn-fg the waiting pip/dot use —
-         because it means the same thing: an agent needs you. Only the .card
-         below (also --warn-fg, deliberately, same reason) shares that color
-         on this screen; nothing else does. */
-      .mhd { display: flex; align-items: baseline; gap: 8px; padding: 16px 13px 7px;
-             font-size: 10.5px; letter-spacing: .09em; text-transform: uppercase; color: var(--muted); }
-      .mhd .count { color: var(--muted); }
-      .mhd.needs { color: var(--warn-fg); }        /* "an agent needs you" — the one amber label */
-      .mhd.needs .count { color: var(--warn-fg); }
-      /* "Needs you" card (M1): the waiting agent as an answerable card instead
-         of a plain row. The 2px --warn-fg border is the ONE amber outline on
-         this screen — Running/Idle keep the ordinary renderSession `.srow`
-         (no border color at all), so nothing else here competes with it. */
+      /* The phone's old "Needs you" card is gone (the grouped list draws a waiting session as a row with an amber ask line).
+         This base rule still matches every other .card on the phone, so it stays: Task 6 does not move those screens.
+         Its .hdr/.msg/.qk/.wide children matched only the removed card and are deleted. */
       .card { margin: 0 13px 6px; border: 2px solid var(--warn-fg); background: var(--warn-tint);
               padding: 14px 14px 15px; }
-      .card .hdr { display: flex; align-items: center; gap: 8px; font-size: 15px; }
-      .card .hdr .grow { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-      .card .hdr .wt { color: var(--warn-fg); font-size: 11px; flex: none; }
-      .card .msg { font-size: 13px; margin-top: 11px; line-height: 1.55; white-space: pre-wrap; }
-      .card .qk { display: flex; gap: 7px; margin-top: 14px; }
-      .card .qk .btn { flex: 1; min-height: var(--tap); font-size: 12.5px; text-align: center; }
-      .card .wide { display: flex; gap: 8px; margin-top: 8px; }
-      .card .wide .btn { flex: 1; min-height: var(--tap); font-size: 13px; text-align: center; }
       /* Full-width primary spawn trigger below the list (M1), replacing the
          compact header "+ new" as the tappable action on this screen. */
-      #spawn-go-mobile { display: block; margin: 0; min-height: var(--tap);
-                         font-size: 13.5px; text-align: center; }
+      #spawn-go-mobile { display: block; margin: 0; text-align: center; }
       /* #397: "+ new session" and Desk share the row below the list, half the width each; with no Desk the
          new-session button takes the whole row as before. */
       #spawn-row-mobile { display: flex; gap: 8px; margin: 16px 13px; }
-      #spawn-row-mobile > .btn { flex: 1 1 0; min-width: 0; min-height: var(--tap); font-size: 13.5px; text-align: center;
+      #spawn-row-mobile > .btn { flex: 1 1 0; min-width: 0; text-align: center;
                                  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
       #spawn-row-mobile > .btn[hidden] { display: none; }
 
@@ -2603,23 +2551,21 @@
          four actions — the .rootchip pill below carries the root instead. */
       html.mobile-screen-files #files-phd .cv,
       html.mobile-screen-files #files-phd .path { display: none; }
-      /* The four topbar actions (⌘ + ↻ ↑, in that M6 order) at the 44px tap
-         floor, flat like the mockup's icon buttons. #ft-palette is this
-         screen's own palette entry, revealed here only (it is display:none on
-         desktop). */
+      /* The three icon actions (⌘ + ↻) at the 44px tap floor, flat like the
+         mockup's icon buttons. #ft-palette is this screen's own palette entry,
+         revealed here only (it is display:none on desktop). #ft-upload is not
+         one of them: it is the labelled kit button, first in the bar (phone.css). */
       html.mobile-screen-files #files-phd #ft-palette { display: inline-flex; }
       html.mobile-screen-files #files-phd #ft-palette,
       html.mobile-screen-files #files-phd #ft-newdir,
-      html.mobile-screen-files #files-phd #ft-refresh,
-      html.mobile-screen-files #files-phd #ft-upload {
+      html.mobile-screen-files #files-phd #ft-refresh {
         min-width: var(--tap); min-height: var(--tap); margin: 0; padding: 0;
         display: inline-flex; align-items: center; justify-content: center;
         background: transparent; border: 0; color: var(--muted); font-size: 17px;
       }
       html.mobile-screen-files #files-phd #ft-palette:hover,
       html.mobile-screen-files #files-phd #ft-newdir:hover,
-      html.mobile-screen-files #files-phd #ft-refresh:hover,
-      html.mobile-screen-files #files-phd #ft-upload:hover {
+      html.mobile-screen-files #files-phd #ft-refresh:hover {
         border: 0; color: var(--fg);
       }
       /* The root selector reads as the mockup's "root … ▾" pill: a 44px
@@ -2633,8 +2579,7 @@
          .files-body's own 10px side padding. */
       html.mobile-screen-files .ft-row {
         display: flex; align-items: center; gap: 8px;
-        margin: 11px 3px 0; padding: 0 12px; min-height: var(--tap);
-        border: 1px solid var(--border); box-sizing: border-box;
+        margin: 11px 3px 0; padding: 0 12px;
       }
       html.mobile-screen-files .ft-row::before {
         content: "root"; flex: none; color: var(--muted); font-size: 13px;
@@ -2681,18 +2626,17 @@
       /* .mtr is already a flex row (primitives.css); push the reset-time to
          the row's right edge to match M1. */
       #limits-mobile .mtr .rs { margin-left: auto; }
-      /* The stopped-sessions banner (stoppedbanner.js) heads the Sessions screen: the phone has no .banner look (that is
-         desktop.css), so this is the store card's amber (--warn) with tap-sized buttons side by side. */
+      /* The stopped-sessions banner (stoppedbanner.js) heads the Sessions screen. Its fill and border are the kit's
+         .banner.is-needs (amber tint, no ring), its buttons the kit's .btn-sm (the tap height on the phone, phone.css);
+         what is left here is the phone's layout and the wrapping of long text. */
       #stopped-banner-slot { flex: none; }
       #stopped-banner-slot[hidden] { display: none; }
       #stopped-banner-slot .banner {
-        display: flex; flex-direction: column; gap: 6px; margin: 8px; padding: 10px 12px; box-sizing: border-box;
-        border: 1px solid var(--warn); background: var(--warn-bg); min-width: 0;
+        display: flex; flex-direction: column; gap: 6px; margin: 8px; padding: 10px 12px; box-sizing: border-box; min-width: 0;
       }
       #stopped-banner-slot .banner-title { color: var(--warn-fg); font-weight: 700; overflow-wrap: anywhere; }
       #stopped-banner-slot .banner p { margin: 0; font-size: 12.5px; overflow-wrap: anywhere; }
       #stopped-banner-slot .banner-acts { display: flex; flex-wrap: wrap; gap: 8px; }
-      #stopped-banner-slot .banner-acts .btn { flex: 1 1 0; min-height: var(--tap); }
       /* The heading used to be display:none here, on the grounds that the badge
          and dot carry identity. They do not carry the product NAME, so it is back
         : paid for by the palette button's shortcut label, which means nothing on
@@ -3087,17 +3031,11 @@
         padding: 0 14px 12px; border-bottom: 1px solid var(--border); }
       #sheet-modal .sheet-meta { padding: 12px 15px; font-size: 11.5px; color: var(--muted);
         line-height: 1.65; border-bottom: 1px solid var(--border); }
-      /* Rows clear the 44px tap floor with room to spare (58px, per the M5
-         measurement) — a phone has no hover, so every row must read as
-         tappable by height alone. */
-      #sheet-modal .arow { display: flex; align-items: center; gap: 13px; width: 100%;
-        min-height: 58px; padding: 0 15px; font-size: 14px; text-align: left;
-        background: none; border: 0; border-bottom: 1px solid rgba(69, 71, 90, .45); color: var(--fg); }
-      #sheet-modal .arow .gl { width: 20px; color: var(--muted); flex: none; text-align: center; }
-      /* End session… is the only destructive row and the only red thing on the
-         sheet — every other row, including its glyph, stays neutral. */
-      #sheet-modal .arow.dgr { color: var(--danger); }
-      #sheet-modal .arow.dgr .gl { color: var(--danger); }
+      /* The sheet's rows: the layout of a row (a flex line of glyph + label, no button chrome). Their size, gap, type, glyph
+         slot and the red End row are phone.css's (the kit menu item's look). */
+      #sheet-modal .arow { display: flex; align-items: center; width: 100%; text-align: left;
+        background: none; border: 0; color: var(--fg); }
+      #sheet-modal .arow .gl { flex: none; display: inline-flex; justify-content: center; }
 
       /* --- M4: reply bottom sheet ------------------------------------------- */
       #sheet-modal .flab { padding: 14px 14px 0; font-size: 10.5px; text-transform: uppercase;

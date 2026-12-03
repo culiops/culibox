@@ -1174,34 +1174,18 @@ class Cell {
     paintDrawerTabs(this);
   }
 
-  // syncNeeds paints the pane's "this agent needs you" state: an amber frame,
-  // and an answer strip so the question can be answered without leaving the
-  // wall. Driven by the same activity push that moves the tab's dot.
+  // syncNeeds paints the pane's "this agent needs you" state: an amber frame and
+  // the ask strip, so the question can be answered without leaving the wall.
+  // Driven by the same activity push that moves the tab's dot. On a phone the
+  // strip is the same one, mounted under the header in #term-ask instead of in
+  // the pane (syncStrip, mountNeedStrip).
   //
   // The strip is rebuilt only when the state or the session changes, never on
-  // every render — it holds a text field, and rebuilding it under a typing
+  // every render: it holds a text field, and rebuilding it under a typing
   // operator drops the caret.
   syncNeeds() {
     this.syncElev(); // the write banner: made on desktop, and the one thing a crossing to a phone removes
-    // Desktop: the ask strip under the pane header (spec 5.3), on every tab.
-    if (typeof mobileActive === "function" && !mobileActive(window.innerWidth)) { this.syncStrip(); return; }
-    const t = this.activeTab;
-    // The tab's activity is fed through needsYou (app.js refreshSessions), so this
-    // frames a session with an expired AWS sign-in as well as a waiting one.
-    const needs = !!(t && t.kind === "terminal" && typeof t.activity === "function" && t.activity() === "waiting");
-    this.el.classList.toggle("needs", needs);
-    // The strip exists only while replies are on, and /api/meta answers after the
-    // first render, so the flag is part of the key; the amber frame above is not.
-    const key = needs ? String(t.id) + (globalThis.repliesEnabled === true ? ":r" : "") : "";
-    if (key === this._needsKey) return;
-    this._needsKey = key;
-    if (this._strip) { this._strip._dispose?.(); this._strip.remove(); this._strip = null; }
-    if (needs) {
-      // buildReplyStrip returns null for a non-claude session: it can still be
-      // seen to be waiting (the frame), it just cannot be answered this way.
-      const strip = buildReplyStrip(t);
-      if (strip) { this._strip = strip; this.el.appendChild(this._strip); }
-    }
+    this.syncStrip();
   }
 
   // syncElev: the write-access banner for the pane's SESSION (its terminal tab,
@@ -1215,12 +1199,29 @@ class Cell {
     paneElevSync(this, s);
   }
 
-  // syncStrip paints the desktop ask strip: `div.needstrip` directly under
-  // .cell-bar, for the pane's SESSION (its terminal tab, even while a viewer tab
+  // syncStrip paints the ask strip: `div.needstrip` directly under
+  // .cell-bar (on a phone: in #term-ask under the header, for the focused cell
+  // only), for the pane's SESSION (its terminal tab, even while a viewer tab
   // is active, so the strip stays when Files is open). It is rebuilt only when
   // its key moves, never per poll or per tab switch: an expanded strip, a
   // half-typed reply and an SSO form all live in it.
   syncStrip() {
+    // A phone has one answer area, the strip under the header: a cell that is not the focused one has none.
+    const phone = typeof mobileActive === "function" && mobileActive(window.innerWidth);
+    if (phone && focusedCell !== this) {
+      // Typed in this strip, for the session it shows: it comes back with that session's next strip, unless that session
+      // stops waiting meanwhile (this sync runs every poll, so the stash is kept, not rewritten, once the strip is gone).
+      this._draft = this._replyDraft() || this._draft;
+      this.dropStrip();
+      if (this._draft) {
+        const t = cellTerminal(this);
+        const s = t ? (lastSessions || []).find((x) => x.id === t.id) || null : null;
+        if (!(s && needStripModel(s))) this._draft = null;
+      }
+      this._needsKey = undefined;
+      this._holdSig = undefined;
+      return;
+    }
     const term = cellTerminal(this);
     const s = term ? (lastSessions || []).find((x) => x.id === term.id) || null : null;
     const model = s ? needStripModel(s) : null;
@@ -1238,8 +1239,11 @@ class Cell {
     // drawn again when it says off.
     const local = model || done ? [cardExpanded.has(s.id), cardPeekCache.has(s.id), pendingAnswers.has(s.id),
       pendingSends.has(s.id), ssoLocalSig(s.id), done, globalThis.repliesEnabled === false].join("|") : "";
-    const key = model ? "d:" + stripKey(s, this.activeTab && this.activeTab.kind, globalThis.repliesEnabled === true) + "|" + local
-      : done ? "n:" + s.id + "|" + local : "";
+    // The phone's strip is another build (no composer, the reply strip inside): "p" keeps a strip built before a
+    // crossing from being taken for the new layout's.
+    const lay = phone ? "p" : "d";
+    const key = model ? lay + ":" + stripKey(s, this.activeTab && this.activeTab.kind, globalThis.repliesEnabled === true) + "|" + local
+      : done ? lay + "n:" + s.id + "|" + local : "";
     if (key === this._needsKey) return;
     // A half-typed reply outranks a repaint: while the reply FIELD has focus, a
     // poll that moved only something incidental (summary, AWS connections, SSO
@@ -1249,7 +1253,9 @@ class Cell {
     // on the first sync after focus leaves. A new need or ask, or a change to the
     // reply gate (stripHoldKey), still replaces it at once.
     const repOn = globalThis.repliesEnabled === true;
-    const holdSig = model ? stripHoldKey(s, repOn) : "";
+    // The layout is part of the hold: a crossing of the phone edge rebuilds at once, in the new layout's flavour, even with
+    // the reply field focused (the held strip would be the other layout's build).
+    const holdSig = model ? lay + stripHoldKey(s, repOn) : "";
     const ae = document.activeElement;
     if (this._strip && model && holdSig === this._holdSig && ae && ae.matches && ae.matches(".fld") && this._strip.contains(ae)) return;
     // A send in flight keeps its strip too (F65): the Send button is saying
@@ -1259,13 +1265,29 @@ class Cell {
     if (this._strip && model && holdSig === this._holdSig && pendingSends.has(s.id)) return;
     this._needsKey = key;
     this._holdSig = holdSig;
+    // A phone's reply field lives in this strip, and a poll that moved the summary or the ask rebuilds it: the text typed
+    // so far goes into the new strip when it is for the same session, and nowhere else (a send empties the field, and a
+    // session that stopped waiting has no model, so both leave nothing to carry).
+    const draft = phone && model ? (this._replyDraft() || this._draft) : null;
+    this._draft = null;
     this.dropStrip();
     if (model || done) {
-      this._strip = buildNeedStrip(s, model, () => positionDrawer());
-      (this._elev || this.bar).after(this._strip); // under the write banner, when there is one
+      this._strip = phone ? buildNeedStrip(s, model, () => positionDrawer(), { phone: true, tab: cellTerminal(this) })
+        : buildNeedStrip(s, model, () => positionDrawer());
+      const fld = draft && draft.sid === s.id && this._strip.querySelector ? this._strip.querySelector(".replystrip .fld") : null;
+      if (fld) fld.value = draft.text;
+      mountNeedStrip(this, this._strip);
     }
     // The drawer hangs below the strip too (positionDrawer), so it moves with it.
     if (typeof positionDrawer === "function") positionDrawer();
+  }
+
+  // _replyDraft: the text in the strip's reply field and the session it was typed for, or null (no strip, no field, empty).
+  // Only the reply row's field (.replystrip .fld): a strip can also hold the store-unlock form's passphrase field
+  // (`fld storepass`), which must never be stashed or written into a reply.
+  _replyDraft() {
+    const f = this._strip && this._strip.querySelector ? this._strip.querySelector(".replystrip .fld") : null;
+    return f && f.value ? { sid: this._strip.dataset.sid, text: f.value } : null;
   }
 
   // dropStrip removes the pane's strip. A focused reply field removed from the
@@ -1293,10 +1315,12 @@ class Cell {
   // which only sets disabled/class/title on existing elements. A caret
   // mid-reply is untouched.
   repaintReply() {
-    // Desktop: the poll may have changed what the strip shows (the ask, the
-    // need, replies on/off); syncStrip rebuilds only when its key moved.
+    // The poll may have changed what the strip shows (the ask, the need, replies
+    // on/off); syncStrip rebuilds only when its key moved.
     if (typeof mobileActive === "function" && !mobileActive(window.innerWidth)) { this.syncHeaderName(); this.syncElev(); this.syncStrip(); this.syncDockBar(); return; }
-    this._strip?._paint();
+    // A phone's strip carries the reply strip's controls: syncStrip, then the in-place paint.
+    this.syncStrip();
+    this._strip?._paint?.();
   }
 
   // syncHeaderName: the desktop header paints the session's name and cost from
@@ -1408,7 +1432,11 @@ function buildSSODoneLine(s) {
 // sign-in keeps (ssoDoneShown): neutral, as a finished turn is. Otherwise the line,
 // when kept, is the strip's last row.
 // onSize runs when the strip's height changes, so the drawer under it follows.
-function buildNeedStrip(s, model, onSize) {
+// opts = { phone: true, tab } builds the phone's strip (#term-ask): renderNeedsBody's phone body, then
+// buildReplyStrip(tab) (the 1/2/3 quick replies, the text field and send) as the strip's one answer row, then
+// the kept sign-in line. strip._paint repaints that reply row from the poll.
+function buildNeedStrip(s, model, onSize, opts) {
+  const phone = !!(opts && opts.phone);
   const strip = document.createElement("div");
   strip.className = "needstrip";
   strip.dataset.sid = s.id;
@@ -1424,7 +1452,14 @@ function buildNeedStrip(s, model, onSize) {
     const label = document.createElement("span");
     label.className = "ns-label";
     label.textContent = stripLabel(model.label);
-    strip.append(label, renderNeedsBody(s, { strip: true }));
+    strip.append(label, renderNeedsBody(s, phone ? { strip: true, phone: true } : { strip: true }));
+    if (phone && opts.tab) {
+      const reply = buildReplyStrip(opts.tab);
+      if (reply) {
+        strip.append(reply);
+        strip._paint = () => reply._paint?.();
+      }
+    }
   } else {
     strip.classList.add("is-done");
   }
@@ -1437,6 +1472,39 @@ function buildNeedStrip(s, model, onSize) {
   }
   strip._dispose = () => { if (ro) { ro.disconnect(); ro = null; } };
   return strip;
+}
+
+// mountNeedStrip puts a built strip where this layout shows it: a pane's under its header (and its write
+// banner, when there is one), a phone's in #term-ask under the page header, replacing whatever it held.
+function mountNeedStrip(cell, strip) {
+  if (typeof mobileActive === "function" && mobileActive(window.innerWidth)) {
+    const slot = document.getElementById("term-ask");
+    if (!slot) return;
+    slot.replaceChildren(strip);
+    slot.hidden = false;
+    return;
+  }
+  (cell._elev || cell.bar).after(strip);
+}
+
+// mobileAskSync keeps #term-ask in step with the focused cell on a phone: every cell syncs (only the focused
+// one keeps a strip), the focused cell's kept strip is put back when something took the slot's content away
+// (a crossing from the desktop layout), and the slot hides when empty. On the desktop the slot is always
+// empty and hidden: the strips are in the panes. Called from renderMobileChips, which every focus change and
+// every poll reaches.
+function mobileAskSync() {
+  const slot = document.getElementById("term-ask");
+  if (!slot) return;
+  if (!(typeof mobileActive === "function" && mobileActive(window.innerWidth))) {
+    slot.replaceChildren();
+    slot.hidden = true;
+    return;
+  }
+  for (const c of cells) c.syncStrip();
+  const mine = focusedCell && focusedCell._strip;
+  if (mine && mine.parentNode !== slot) mountNeedStrip(focusedCell, mine);
+  else if (!mine) slot.replaceChildren();
+  slot.hidden = !slot.firstChild;
 }
 
 // buildReplyStrip: the answer strip under a waiting pane. Three quick replies,
@@ -1527,6 +1595,14 @@ function buildReplyStrip(tab) {
       b.classList.toggle("off", closed);
       b.title = st.enabled ? "Send " + b.textContent : st.reason;
     }
+    // The row is the phone's (the only caller), and a phone has no hover for the reason in those titles: while the gate is
+    // shut the controls are not drawn at all (design 6.1.2, one answer area: Yes/No beside dead 1/2/3 are two strips with
+    // competing buttons). `hidden`, not removed: the field keeps its text for when the gate opens, and the poll's paint
+    // brings the row back without a rebuild. Only the GATE hides: a send in flight (`sending`) keeps the row up. Enable
+    // replies is the one control a shut row can still offer, and keeps the row.
+    const drawn = st.enabled || sending;
+    for (const n of [...digitBtns, fld, send]) n.hidden = !drawn;
+    strip.hidden = !drawn && enable.hidden;
     return st;
   };
 
@@ -1746,12 +1822,22 @@ function paintPaneViewPlaceholder(host, kind, term) {
 // the tree showing project Y while the focused pane displayed a file from X.
 function syncFocusedTree() {
   if (typeof treeFollowTarget !== "function" || typeof syncTreeToRoot !== "function") return;
-  const target = treeFollowTarget(focusedTab());
+  const tab = focusedTab();
+  const target = treeFollowTarget(tab);
   // The Files drawer holding a dirty buffer for another session (it asks, or
   // the user kept it) keeps the tree there too, so tree, header and viewer
   // name one session. A Discard runs this again, unheld.
   const held = typeof drawerKeepsTree === "function" && drawerKeepsTree();
-  if (target && !held) syncTreeToRoot(target.root, target.key);
+  if (target && !held) {
+    // On a phone the tree marks the session a terminal follows to. Under a viewer's folder the marks stay as they are: the dock keeps
+    // its marks whatever the root, and the tree shows only those under the root it is at. syncTreeToRoot re-roots only when the key
+    // changes, so a root picked by hand (marks off) holds until another tab is focused.
+    if (typeof mobileActive === "function" && mobileActive(window.innerWidth) && typeof mobileFilesSet === "function" &&
+        typeof lastSyncedKey !== "undefined" && target.key !== lastSyncedKey && tab && tab.kind === "terminal") {
+      mobileFilesSet(tab.id);
+    }
+    syncTreeToRoot(target.root, target.key);
+  }
   // The desktop drawer describes the focused pane too, so it follows the same
   // change. It only repaints classes and text: this runs from a cell's
   // mousedown, where a rebuilt header would eat the click.

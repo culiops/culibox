@@ -910,14 +910,15 @@ test("no phone-path change: app.css names nothing of the banner, and elevbanner.
 
 // ---- the stylesheet --------------------------------------------------------------------------------
 
-const css = read("desktop.css").replace(/\/\*[\s\S]*?\*\//g, "");
+// The kit's rules are kit.css's and the page's are desktop.css's: both are read, in link order.
+const css = (read("kit.css") + "\n" + read("desktop.css")).replace(/\/\*[\s\S]*?\*\//g, "");
 const rule = (sel) => {
   const hit = css.split("}").map((r) => r.split("{")).find((p) => p.length === 2 && p[0].trim() === sel);
   return hit ? hit[1].replace(/\s+/g, " ").trim() : null;
 };
 
 test("the kit's .elev, .elev strong and .ph-spacer are in the kit fence, verbatim, and the banner narrows to one line", () => {
-  const full = read("desktop.css");
+  const full = read("kit.css");
   const a = full.indexOf("/* === kit primitives");
   const b = full.indexOf("/* === end kit primitives === */");
   const fence = full.slice(a, b).replace(/\/\*[\s\S]*?\*\//g, "");
@@ -975,13 +976,15 @@ test("in a narrow pane the banner trims its detail, then the connection name, an
   assert.strictEqual(cell._elev.children[0].title, "Write access to a-very-long-connection-name-for-a-narrow-pane");
   assert.strictEqual(cell._elev.children[1].title, cell._elev.children[1].textContent);
 
-  // Desktop only: every rule sits in desktop.css's one @media (min-width: 701px) block, and app.css has none of it.
-  const full = read("desktop.css");
-  const opener = full.indexOf("@media (min-width: 701px)");
+  // Every rule sits in kit.css's kit fence (no width media there: kit-scope.test.js), desktop.css keeps its one
+  // @media (min-width: 701px) block, and app.css has none of it.
+  const full = read("kit.css");
+  const opener = full.indexOf("/* === kit primitives");
+  const closer = full.indexOf("/* === end kit primitives === */");
   for (const r of [".elev > strong { max-width: 60%; }", ".elev > span:not(.ph-spacer) { flex: 1 1 0px; }", ".elev > .ph-spacer { flex: none; }"]) {
-    assert.ok(full.indexOf(r) > opener, r + " is inside the desktop block");
+    assert.ok(full.indexOf(r) > opener && full.indexOf(r) < closer, r + " is inside the kit fence");
   }
-  assert.strictEqual((full.match(/@media \(min-width: 701px\)/g) || []).length, 1);
+  assert.strictEqual((read("desktop.css").match(/@media \(min-width: 701px\)/g) || []).length, 1);
   assert.doesNotMatch(read("app.css"), /\.elev(?![\w-])/);
   assert.doesNotMatch(css, /\.elev[^{]*\{[^}]*flex-shrink:\s*0/, "no pin on any banner part but through flex: none");
 });
@@ -993,7 +996,7 @@ test("the old Access-view banner rules are gone", () => {
 });
 
 test("the sidebar row's dot gets the kit ring, and with the 'viewed elsewhere' outline both rings show", () => {
-  assert.match(read("app.js"), /compact && sessionElevated\(s, [\w.()]+\)\) adot\.classList\.add\("is-elevated"\)/);
+  assert.match(read("app.js"), /if \(sessionElevated\(s, [\w.()]+\)\) adot\.classList\.add\("is-elevated"\)/);
   assert.strictEqual(rule(".dot.is-elevated"), "box-shadow: 0 0 0 2px var(--panel), 0 0 0 3.5px var(--red);");
   const both = rule(".dot.is-elevated.watching");
   assert.ok(both, "one combined rule");

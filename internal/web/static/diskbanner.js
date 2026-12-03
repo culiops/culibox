@@ -5,8 +5,10 @@
 // at once when the tab comes back. What it says is diskBannerModel's (healthmodel.js); this file only paints it,
 // every string as text. A low banner can be dismissed until the page reloads; a critical one cannot.
 //
-// Desktop only, like every banner in the sidebar's slots (sysbanner.js, store.js, vmapply.js): .banner is a
-// desktop.css look, and the phone's layout is a later session's (spec §2).
+// On the phone it is the same banner in the same slot (the Sessions and Files screens show the sidebar; Terminal does
+// not), without "Open Health": Settings > Health has no phone target (phone-kit spec §6.4). A full disk already broke a
+// host, so it is a safety warning, not a desktop nicety. The disk report comes from the one poll above: the phone has no
+// poll of its own, and crossing the phone edge repaints from the last report.
 
 const DISK_BANNER_POLL_MS = 60000;
 
@@ -15,8 +17,9 @@ let diskBannerReport = null;
 let diskBannerDismissed = false;
 let diskBannerKey = null;
 
-// paintDiskBanner(slot, model): the banner for a diskBannerModel result, or an empty hidden slot for null.
-function paintDiskBanner(slot, model) {
+// paintDiskBanner(slot, model, phone): the banner for a diskBannerModel result, or an empty hidden slot for null. On the
+// phone there is no Open Health button (it has no phone target); Dismiss stays for a low banner.
+function paintDiskBanner(slot, model, phone) {
   if (!slot) return;
   if (!model) { slot.replaceChildren(); slot.hidden = true; return; }
   const crit = model.level === "critical";
@@ -31,12 +34,14 @@ function paintDiskBanner(slot, model) {
   body.textContent = model.body;
   const acts = document.createElement("div");
   acts.className = "banner-acts";
-  const open = document.createElement("button");
-  open.type = "button";
-  open.className = "btn btn-sm";
-  open.textContent = "Open Health";
-  open.onclick = () => openSettings("health");
-  acts.appendChild(open);
+  if (!phone) {
+    const open = document.createElement("button");
+    open.type = "button";
+    open.className = "btn btn-sm";
+    open.textContent = "Open Health";
+    open.onclick = () => openSettings("health");
+    acts.appendChild(open);
+  }
   if (model.dismissable) {
     const x = document.createElement("button");
     x.type = "button";
@@ -45,7 +50,8 @@ function paintDiskBanner(slot, model) {
     x.onclick = () => { diskBannerDismissed = true; diskBannerSync(); };
     acts.appendChild(x);
   }
-  root.append(title, body, acts);
+  root.append(title, body);
+  if (acts.children.length) root.appendChild(acts);
   slot.replaceChildren(root);
   slot.hidden = false;
 }
@@ -55,11 +61,12 @@ function paintDiskBanner(slot, model) {
 function diskBannerSync() {
   const slot = document.getElementById("disk-banner-slot");
   const phone = typeof mobileActive === "function" && mobileActive(window.innerWidth);
-  const model = phone ? null : diskBannerModel(diskBannerReport, diskBannerDismissed);
-  const key = model ? model.level + "|" + model.body : null;
+  const model = diskBannerModel(diskBannerReport, diskBannerDismissed);
+  // The width side is part of the key: crossing the phone edge repaints (the buttons differ).
+  const key = model ? (phone ? "p|" : "d|") + model.level + "|" + model.body : null;
   if (key === diskBannerKey) return;
   diskBannerKey = key;
-  paintDiskBanner(slot, model);
+  paintDiskBanner(slot, model, phone);
 }
 
 function diskBannerTick() {

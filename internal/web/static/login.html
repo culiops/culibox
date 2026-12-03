@@ -5,10 +5,12 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Log in · CuliBox</title>
   <meta name="robots" content="noindex, nofollow">
-  <meta name="theme-color" content="#1e1e2e">
+  <meta name="theme-color" content="#0d0f12">
+  <link rel="manifest" href="/manifest.webmanifest">
   <link rel="icon" type="image/svg+xml" href='data:image/svg+xml,%3Csvg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16"%3E%3Crect width="16" height="16" rx="3.5" fill="%231e1e2e"/%3E%3Cg transform="translate(2 2)"%3E%3Cpath d="M11 5V3a2 2 0 0 0-2-2H3a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2V7" fill="none" stroke="%2389b4fa" stroke-width="2"/%3E%3Crect x="4" y="4" width="4" height="4" rx="2" fill="%23a6e3a1"/%3E%3C/g%3E%3C/svg%3E'><!-- inline: /favicon.svg would 401 pre-auth -->
   <link rel="stylesheet" href="/tokens.css">
   <link rel="stylesheet" href="/primitives.css">
+  <link rel="stylesheet" href="/kit.css">
   <link rel="stylesheet" href="/desktop.css">
   <style>
     /* Page-specific layout only. The palette comes from tokens.css — this page
@@ -63,6 +65,10 @@
        is not tied to .field-error (which the phone hides). Fixed text; /login is public, so no path. */
     .hint { color: var(--muted); font-size: 12px; line-height: 1.5; margin: 8px 0 0; }
     [hidden] { display: none; }
+    /* The phone's 44px tap floor (--tap, tokens.css). This page loads neither app.css nor phone.css, so the floor lives here. */
+    @media (max-width: 700px) {
+      input[type=password], button { min-height: var(--tap); }
+    }
     @media (min-width: 701px) {
       /* Label: the kit's .field-label (12px, 500, fg). */
       label { font-size: var(--t-sm); line-height: var(--lh-sm); font-weight: var(--w-medium); color: var(--fg); }

@@ -9,7 +9,7 @@
 # run stops on a mismatch. It is never installed: no `npm install`, so no package script runs.
 #
 # Kept: the upright variable font (wght 100-800) in three subsets: latin, latin-ext and vietnamese (CuliBox's first
-# users write Vietnamese comments), plus LICENSE. desktop.css's @font-face rules carry the package's unicode-ranges.
+# users write Vietnamese comments), plus LICENSE. kit.css's @font-face rules carry the package's unicode-ranges.
 # MANIFEST.sha256 lists "<sha256>  <name>" for each, sorted bytewise; SOURCE.txt says where they came from.
 # jstest/jetbrains-vendor.test.js holds the tree to both.
 set -e

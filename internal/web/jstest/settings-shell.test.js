@@ -15,7 +15,8 @@ const read = (f) => fs.readFileSync(path.join(STATIC, f), "utf8");
 const stripComments = (s) => s.replace(/\/\*[\s\S]*?\*\//g, "");
 const HTML = read("index.html");
 const BASE_CSS = stripComments(read("app.css"));
-const DESK_CSS = stripComments(read("desktop.css"));
+// The kit rules are kit.css's and the page rules desktop.css's; the browser reads them in that order (kit-scope.test.js pins the links).
+const DESK_CSS = stripComments(read("kit.css") + "\n" + read("desktop.css"));
 const TOKENS = read("tokens.js");
 
 // parseRules: every style rule of `src` (comments stripped) as { selector, decls: Map }. A ";" or a brace inside

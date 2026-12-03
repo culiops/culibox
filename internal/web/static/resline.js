@@ -3,7 +3,7 @@
 // The CPU and memory line on each desktop session row (#130, Part C), with the memory-cap warning and the OOM line
 // under it. It polls GET /api/resources every 30 s while the browser tab is visible (5 s while the server is still
 // measuring), and at once when the tab comes back; each request renews the server's slow lease, so nothing is sampled
-// while nobody looks. A hidden tab and the phone (its cards draw no line) stop the poll; coming back, or the window
+// while nobody looks. A hidden tab and the phone (its rows draw no line, only the guard warning) stop the poll; coming back, or the window
 // crossing into desktop width, starts it again. What each line says is healthmodel.js's (resLineModel, capLine,
 // oomLine); this file builds the elements, every server string as text.
 //
@@ -81,13 +81,15 @@ function resSetLine(b, line) {
   if (b.getAttribute("aria-label") !== line.aria) b.setAttribute("aria-label", line.aria);
 }
 
-// resRowEls(s): the line, then the guard warning (#400), the cap warning and the OOM line when the box has them. None for
+// resRowEls(s, opts): the line, then the guard warning (#400), the cap warning and the OOM line when the box has them. None for
 // an exited session or a nested shell (it runs where its parent does, whose row shows the numbers). A session the answer
 // does not know has no line, but its guard warning still shows: that comes from the session record, not the poll.
-function resRowEls(s) {
+// opts.guardOnly (the phone row, which polls nothing): only the guard warning, or none, never the line or the box warnings.
+function resRowEls(s, opts) {
   if (!s || s.exited) return [];
   if (typeof isNestedShell === "function" && isNestedShell(s, lastSessions)) return [];
   const guard = guardWarnText(s.guard_dropped);
+  if (opts && opts.guardOnly) return guard ? [resWarn(s.id, "guard", "hl-cap", guard)] : [];
   const m = resModelFor(s.id);
   if (!m) return guard ? [resWarn(s.id, "guard", "hl-cap", guard)] : [];
   const b = document.createElement("button");

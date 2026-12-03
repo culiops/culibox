@@ -576,12 +576,14 @@ func (s *Server) Handler() http.Handler {
 	})
 	// The login page is public, so the stylesheets it links must be too, or the
 	// <link> is answered by authGuard's redirect and the page renders unstyled.
-	// Only tokens.css, primitives.css and desktop.css (plus the one Inter file
-	// desktop.css's @font-face names) are exposed: a colour palette and type,
-	// which the login page's own appearance already reveals. app.css stays
-	// protected. desktop.css carries UI selector names but no data, and the
-	// source is public.
-	for _, name := range []string{"tokens.css", "primitives.css", "desktop.css", "vendor/inter/InterVariable.woff2"} {
+	// Only tokens.css, primitives.css, kit.css and desktop.css (plus the one Inter
+	// file kit.css's @font-face names) are exposed: a colour palette and type,
+	// which the login page's own appearance already reveals. kit.css carries the
+	// palette, the type and both @font-face sets; the JetBrains Mono woff2 files
+	// it names stay behind the guard (only the dock uses them). app.css stays
+	// protected. kit.css and desktop.css carry UI selector names but no data, and
+	// the source is public.
+	for _, name := range []string{"tokens.css", "primitives.css", "kit.css", "desktop.css", "vendor/inter/InterVariable.woff2"} {
 		root.HandleFunc("/"+name, func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Cache-Control", "no-cache")
 			if strings.HasSuffix(name, ".woff2") {
@@ -590,6 +592,24 @@ func (s *Server) Handler() http.Handler {
 				w.Header().Set("Content-Type", "font/woff2")
 				w.Header().Set("Cache-Control", "public, max-age=86400")
 			}
+			http.ServeFileFS(w, r, staticFS, "static/"+name)
+		})
+	}
+	// The install files are public for the same reason: the browser fetches the
+	// manifest and its icons for the install prompt, and from the login page it
+	// does so before any cookie exists. They carry a name, a colour and a logo,
+	// no data. Exact files, no-cache like kit.css; the content type is set here
+	// (http.ServeFileFS would guess it from the extension, and .webmanifest is
+	// not reliably in every platform's table).
+	for name, ctype := range map[string]string{
+		"manifest.webmanifest":  "application/manifest+json",
+		"icon-192.png":          "image/png",
+		"icon-512.png":          "image/png",
+		"icon-maskable-512.png": "image/png",
+	} {
+		root.HandleFunc("/"+name, func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", ctype)
+			w.Header().Set("Cache-Control", "no-cache")
 			http.ServeFileFS(w, r, staticFS, "static/"+name)
 		})
 	}

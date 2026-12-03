@@ -8,7 +8,6 @@
 // has no jsdom); the pure decisions are in attention.test.js.
 const { test, afterEach } = require("node:test");
 const assert = require("node:assert");
-const crypto = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
@@ -17,7 +16,6 @@ const { ASK_REPLIES_OFF_REASON, ASK_STRIP_REPLIES_OFF_REASON, ASK_STRIP_CUT_REPL
 
 const STATIC = path.join(__dirname, "..", "static");
 const read = (f) => fs.readFileSync(path.join(STATIC, f), "utf8");
-const sha = (s) => crypto.createHash("sha256").update(s).digest("hex");
 
 function fnSrc(src, name) {
   const m = new RegExp("(async )?function " + name + "\\s*\\(").exec(src);
@@ -113,7 +111,7 @@ function page(over) {
     sendState: peek.sendState, replyTextError: peek.replyTextError,
     lastSessions: [], pendingAnswers: new Set(), cardPeekCache: new Map(), cardAskSeen: new Map(), cardExpanded: new Set(),
     refreshSessions: () => Promise.resolve(),
-    toggleCardPeek: () => {}, sendAnswer: () => {}, closeDrawerFor: () => {}, openTerminal: () => {},
+    toggleCardPeek: () => {}, sendAnswer: () => {}, closeDrawerFor: () => {}, openTerminal: () => {}, openReplySheet: () => {},
     mobileActive: () => false, sessionRowFor: () => null, buildEnableRepliesButton: () => new Node("button"),
     postReplyable: async () => true, renderSSOBody: () => new Node("div"), renderStoreBody: () => new Node("div"),
     repliesEnabled: true,
@@ -444,7 +442,6 @@ test("F65: the phone keeps its Sent toast (sendReplyFor with no options, buildRe
   const tabs = read("tabs.js");
   const strip = fnSrc(tabs, "buildReplyStrip");
   assert.match(strip, /fld\.value = "";\n\s+showToast\("Sent"\);/);
-  assert.strictEqual(sha(fnSrc(read("app.js"), "renderNeedsCard")), "9f31bf795d9a4b8487bf77bd62d967f84a12965c23e0611974dacda46e7f3853");
 });
 
 // --- F63: the sign-in line ---------------------------------------------------------------
@@ -716,14 +713,17 @@ test("F63: a line that goes away (✕, prune, a new sign-in) is announced again 
 // The method is cut out of tabs.js and run on a stand-in pane.
 function paneSync(over) {
   const tabs = read("tabs.js");
-  const at = tabs.indexOf("  syncStrip() {");
-  assert.ok(at >= 0, "syncStrip not found");
-  let depth = 0, end = -1;
-  for (let i = tabs.indexOf("{", at); i < tabs.length; i++) {
-    if (tabs[i] === "{") depth++;
-    else if (tabs[i] === "}" && --depth === 0) { end = i + 1; break; }
-  }
-  const method = tabs.slice(at, end);
+  const cut = (head) => {
+    const at = tabs.indexOf(head);
+    assert.ok(at >= 0, head + " not found");
+    let depth = 0;
+    for (let i = tabs.indexOf("{", at); i < tabs.length; i++) {
+      if (tabs[i] === "{") depth++;
+      else if (tabs[i] === "}" && --depth === 0) return tabs.slice(at, i + 1);
+    }
+    throw new Error("unbalanced braces in " + head);
+  };
+  const method = cut("  syncStrip() {") + ",\n" + cut("  _replyDraft() {");
   const built = [];
   const desk = require("../static/deskshell.js");
   const box = {
@@ -731,7 +731,22 @@ function paneSync(over) {
     lastSessions: [], cellTerminal: () => ({ id: "s1" }), needStripModel: desk.needStripModel, stripKey: desk.stripKey, stripHoldKey: desk.stripHoldKey,
     cardExpanded: new Set(), cardPeekCache: new Map(), pendingAnswers: new Set(), pendingSends: new Set(),
     ssoLocalSig: () => "", ssoDoneShown: () => false, positionDrawer: () => {}, replyFocused: false,
-    buildNeedStrip: (s, model) => { const n = new Node("div"); n.model = model; n.contains = () => false; built.push(n); return n; },
+    buildNeedStrip: (s, model, onSize, opts) => {
+      const n = new Node("div"); n.model = model; n.opts = opts; n.contains = () => false; n.dataset.sid = s.id;
+      // The phone's reply field; the store-unlock form's password field (`fld storepass`) is in the strip when a test asks for it, and an
+      // unscoped ".fld" finds it FIRST, as in the real DOM (the form sits in the body, before the reply row).
+      n.fld = new Node("input"); n.fld.className = "fld";
+      n.pw = box.withPassword ? Object.assign(new Node("input"), { className: "fld storepass", value: box.withPassword }) : null;
+      n.querySelector = (sel) => {
+        if (!(opts && opts.phone)) return null;
+        if (sel === ".replystrip .fld") return box.noReplyRow ? null : n.fld;
+        if (sel === ".fld") return n.pw || n.fld;
+        return null;
+      };
+      built.push(n); return n;
+    },
+    mountNeedStrip: (cell, strip) => { (cell._elev || cell.bar).after(strip); },
+    focusedCell: null,
     repliesEnabled: true,
   };
   Object.assign(box, over || {});
@@ -768,6 +783,317 @@ test("syncStrip: a send in flight keeps its strip, and the first sync after it s
   p.box.pendingSends.delete("s1");
   p.cell.syncStrip();
   assert.strictEqual(p.built.length, 3);
+});
+
+// --- the phone's ask strip (#term-ask, mobile-kit Task 7) ----------------------------
+test("phone, replies off: the strip says the short reason and builds no button at all", () => {
+  const b = body(page({ repliesEnabled: false }), ASK, false, { phone: true });
+  assert.strictEqual(b.byClass("peek-why")[0].textContent, ASK_REPLIES_OFF_REASON);
+  assert.strictEqual(b.byClass("peek-why").length, 1);
+  assert.strictEqual(b.buttons().length, 0, "no Open terminal, no Yes/No, no Reply…");
+  // the 80-rune cut ask of #145: still the phone's short line, not the config.json instructions
+  const s = { ...ASK, ask: "Bash(" + "x".repeat(74) + "…", ask_full: undefined };
+  const c = body(page({ repliesEnabled: false }), s, false, { phone: true });
+  assert.strictEqual(c.byClass("peek-why")[0].textContent, ASK_REPLIES_OFF_REASON);
+  assert.strictEqual(c.buttons().length, 0);
+});
+
+test("phone strip keeps F51 and the prompt-changed rule", () => {
+  const p = page();
+  const b = body(p, ASK, false, { phone: true });
+  const [yes, no] = yesNo(b);
+  assert.ok(yes.disabled && no.disabled);
+  assert.strictEqual(yes.title, "Expand to see the full command first");
+  assert.deepStrictEqual(b.byClass("nacts")[0].buttons().map((x) => x.textContent), ["Yes", "No", "Reply…"]);
+  assert.strictEqual(b.byClass("rep").length, 0, "the composer is the reply strip's, not built here");
+  assert.strictEqual(b.byClass("peek-why")[0].textContent, "Expand to see the full command first");
+  // expanded, but the prompt moved on since it was read: Yes/No disabled with the reason
+  const q = page();
+  q.box.lastSessions = [ASK];
+  q.box.cardExpanded.add("s1"); q.box.cardAskSeen.set("s1", "Bash(git push origin main --old)");
+  const e = q.box.renderNeedsBody(ASK, { strip: true, phone: true });
+  const [y2, n2] = yesNo(e);
+  assert.ok(y2.disabled && n2.disabled);
+  assert.strictEqual(e.byClass("peek-why")[0].textContent, "The prompt changed — collapse and expand to review it");
+  // expanded and read: live
+  const r = body(page(), ASK, true, { phone: true });
+  assert.ok(yesNo(r).every((x) => !x.disabled));
+  assert.deepStrictEqual(r.byClass("nacts")[0].buttons().map((x) => x.textContent), ["Yes", "No", "Reply…"]);
+});
+
+test("phone Reply… opens the reply sheet; none when the session is not claude or replies are off", () => {
+  const p = page();
+  const opened = [];
+  p.box.openReplySheet = (s) => opened.push(s);
+  const b = body(p, ASK, false, { phone: true });
+  const reply = b.byClass("nacts")[0].buttons().find((x) => x.textContent === "Reply…");
+  assert.strictEqual(reply.className, "btn btn-sm");
+  reply.onclick({ stopPropagation() {} });
+  assert.deepStrictEqual(opened, [ASK]);
+  const noClaude = body(page(), { ...ASK, claude: false }, false, { phone: true });
+  assert.ok(!noClaude.buttons().some((x) => x.textContent === "Reply…"));
+  const off = body(page({ repliesEnabled: false }), ASK, false, { phone: true });
+  assert.ok(!off.buttons().some((x) => x.textContent === "Reply…"));
+});
+
+test("phone: a turn strip has no composer, Open terminal, Enable or Disallow replies, and no ask why line", () => {
+  const turn = { id: "t", name: "t", activity: "waiting", need: "turn", claude: true, replyable: false, summary: "done" };
+  const b = body(page(), turn, false, { phone: true });
+  assert.deepStrictEqual(b.buttons().map((x) => x.textContent), ["Reply…"]);
+  const rep = body(page(), { ...turn, replyable: true }, false, { phone: true });
+  assert.deepStrictEqual(rep.buttons().map((x) => x.textContent), ["Reply…"], "no Disallow replies either");
+  assert.strictEqual(rep.byClass("rep").length, 0);
+});
+
+test("buildNeedStrip on a phone: the body is the phone body, the reply strip is the last row and paints with it", () => {
+  const tabs = read("tabs.js");
+  const mk = (reply) => {
+    const calls = [];
+    const box = {
+      document: { createElement: (t) => new Node(t) }, cardContent: () => ({}), cardExpanded: new Set(), stripLabel: (l) => l,
+      renderNeedsBody: (s, o) => { calls.push(o); return new Node("div"); }, buildReplyStrip: (t) => (reply ? reply(t) : null),
+      ResizeObserver: undefined, ssoDoneShown: () => false, ...iconStubs(() => new Node("svg")),
+    };
+    const ctx = vm.createContext(box);
+    new vm.Script(fnSrc(tabs, "buildNeedStrip") + "\nglobalThis.buildNeedStrip = buildNeedStrip;").runInContext(ctx);
+    return { build: box.buildNeedStrip, calls };
+  };
+  const model = { label: "asks", text: "t", tone: "block" };
+  let painted = 0;
+  const m = mk((t) => { const n = new Node("div"); n.className = "replystrip"; n.tab = t; n._paint = () => { painted++; }; return n; });
+  const strip = m.build({ id: "s1" }, model, null, { phone: true, tab: { id: "s1" } });
+  assert.strictEqual(JSON.stringify(m.calls), JSON.stringify([{ strip: true, phone: true }]));
+  const last = strip.children[strip.children.length - 1];
+  assert.strictEqual(last.className, "replystrip");
+  assert.strictEqual(last.tab.id, "s1");
+  strip._paint();
+  assert.strictEqual(painted, 1);
+  // no reply strip (a non-claude session, replies off): no row, and _paint is harmless
+  const n = mk(null);
+  const bare = n.build({ id: "s1" }, model, null, { phone: true, tab: { id: "s1" } });
+  assert.strictEqual(bare.byClass("replystrip").length, 0);
+  assert.ok(bare._paint === undefined || bare._paint() === undefined, "nothing to paint");
+  // the desktop call is today's strip: { strip: true }, no reply row, no _paint
+  const d = mk((t) => new Node("div"));
+  const desk = d.build({ id: "s1" }, model, null);
+  assert.strictEqual(JSON.stringify(d.calls), JSON.stringify([{ strip: true }]));
+  assert.strictEqual(desk.children.length, 2, "label + body only");
+});
+
+test("phone syncStrip: only the focused cell builds, with the reply tab, through mountNeedStrip", () => {
+  const p = paneSync({ window: { innerWidth: 390 }, mobileActive: () => true });
+  const mounts = [];
+  p.box.mountNeedStrip = (cell, strip) => mounts.push([cell, strip]);
+  p.box.lastSessions = [WAIT];
+  p.box.focusedCell = {}; // another cell
+  p.cell.syncStrip();
+  assert.strictEqual(p.built.length, 0, "an unfocused cell builds nothing on a phone");
+  assert.strictEqual(p.cell._strip, null);
+  p.box.focusedCell = p.cell;
+  p.cell.syncStrip();
+  assert.strictEqual(p.built.length, 1);
+  assert.strictEqual(JSON.stringify(p.built[0].opts), JSON.stringify({ phone: true, tab: { id: "s1" } }));
+  assert.deepStrictEqual(mounts.length, 1);
+  assert.strictEqual(mounts[0][0], p.cell);
+  assert.strictEqual(mounts[0][1], p.built[0]);
+  p.cell.syncStrip();
+  assert.strictEqual(p.built.length, 1, "stable between polls");
+  // focus moves away: the strip is dropped and the key reset, so coming back rebuilds it
+  p.box.focusedCell = {};
+  p.cell.syncStrip();
+  assert.strictEqual(p.cell._strip, null);
+  assert.strictEqual(p.cell._needsKey, undefined);
+  p.box.focusedCell = p.cell;
+  p.cell.syncStrip();
+  assert.strictEqual(p.built.length, 2);
+});
+
+test("phone: a focused reply field holds a summary-only rebuild", () => {
+  const p = paneSync({ window: { innerWidth: 390 }, mobileActive: () => true });
+  p.box.mountNeedStrip = () => {};
+  p.box.focusedCell = p.cell;
+  p.box.lastSessions = [WAIT];
+  p.cell.syncStrip();
+  assert.strictEqual(p.built.length, 1);
+  const fld = Object.assign(new Node("input"), { matches: (sel) => sel === ".fld" });
+  p.box.document.activeElement = fld;
+  p.built[0].contains = (n) => n === fld;
+  p.box.lastSessions = [{ ...WAIT, summary: "two" }];
+  p.cell.syncStrip();
+  assert.strictEqual(p.built.length, 1, "held while the reply field has focus");
+  p.box.document.activeElement = null;
+  p.cell.syncStrip();
+  assert.strictEqual(p.built.length, 2, "lands once focus leaves");
+});
+
+test("a focused reply field holds only within one layout: crossing the phone edge rebuilds the strip at once, in the new flavour", () => {
+  let phone = false;
+  const p = paneSync({ mobileActive: () => phone });
+  p.box.mountNeedStrip = () => {};
+  p.box.focusedCell = p.cell;
+  p.box.lastSessions = [WAIT];
+  p.cell.syncStrip();
+  assert.strictEqual(p.built.length, 1);
+  assert.strictEqual(p.built[0].opts, undefined, "the desktop strip");
+  const fld = Object.assign(new Node("input"), { matches: (sel) => sel === ".fld" });
+  p.box.document.activeElement = fld;
+  p.built[0].contains = (n) => n === fld;
+  // same layout, summary only: still held
+  p.box.lastSessions = [{ ...WAIT, summary: "two" }];
+  p.cell.syncStrip();
+  assert.strictEqual(p.built.length, 1, "held while the field has focus");
+  // desktop -> phone with the field still focused: rebuilt now, as the phone strip
+  phone = true;
+  p.cell.syncStrip();
+  assert.strictEqual(p.built.length, 2, "the crossing is not held");
+  assert.strictEqual(p.built[1].opts.phone, true);
+  // phone strip held on its own layout, then phone -> desktop rebuilds as the desktop strip
+  p.built[1].contains = (n) => n === fld;
+  p.box.lastSessions = [{ ...WAIT, summary: "three" }];
+  p.cell.syncStrip();
+  assert.strictEqual(p.built.length, 2, "held within the phone layout");
+  phone = false;
+  p.cell.syncStrip();
+  assert.strictEqual(p.built.length, 3, "the crossing back is not held");
+  assert.strictEqual(p.built[2].opts, undefined);
+});
+
+test("phone: a half-typed reply survives a summary-only rebuild after blur; another session never inherits it; leaving waiting clears it", () => {
+  const p = paneSync({ window: { innerWidth: 390 }, mobileActive: () => true });
+  p.box.mountNeedStrip = () => {};
+  p.box.focusedCell = p.cell;
+  p.box.lastSessions = [WAIT];
+  p.cell.syncStrip();
+  assert.strictEqual(p.built.length, 1);
+  p.built[0].fld.value = "half"; // typed, then blurred (activeElement is null): the hold does not apply
+  p.box.lastSessions = [{ ...WAIT, summary: "two" }];
+  p.cell.syncStrip();
+  assert.strictEqual(p.built.length, 2, "rebuilt");
+  assert.strictEqual(p.built[1].fld.value, "half", "the draft carries into the new strip");
+  assert.strictEqual(p.built[1].fld.focused, undefined, "nothing is focused for the operator");
+  // a send empties the field (buildReplyStrip clears it on 204): nothing to carry
+  p.built[1].fld.value = "";
+  p.box.lastSessions = [{ ...WAIT, summary: "three" }];
+  p.cell.syncStrip();
+  assert.strictEqual(p.built[2].fld.value, "");
+  // leaving waiting clears: no strip, then waiting again starts empty
+  p.built[2].fld.value = "again";
+  p.box.lastSessions = [{ ...WAIT, activity: "working", need: "" }];
+  p.cell.syncStrip();
+  assert.strictEqual(p.cell._strip, null);
+  p.box.lastSessions = [WAIT];
+  p.cell.syncStrip();
+  assert.strictEqual(p.built[3].fld.value, "", "the old draft is gone");
+  // another session's strip (the cell now shows s2) does not inherit s1's text
+  p.built[3].fld.value = "for s1";
+  p.box.cellTerminal = () => ({ id: "s2" });
+  p.box.lastSessions = [WAIT, { ...WAIT, id: "s2", name: "s2" }];
+  p.cell.syncStrip();
+  assert.strictEqual(p.built[4].dataset.sid, "s2");
+  assert.strictEqual(p.built[4].fld.value, "", "a different session starts empty");
+  // and a draft kept while another cell had focus is not handed to a different session either
+  p.built[4].fld.value = "for s2";
+  p.box.focusedCell = {};
+  p.cell.syncStrip();
+  p.box.cellTerminal = () => ({ id: "s1" });
+  p.box.focusedCell = p.cell;
+  p.cell.syncStrip();
+  assert.strictEqual(p.built[5].dataset.sid, "s1");
+  assert.strictEqual(p.built[5].fld.value, "");
+  p.box.cellTerminal = () => ({ id: "s2" });
+  p.cell.syncStrip();
+  assert.strictEqual(p.built[6].fld.value, "", "s2's draft went with the s1 build: one draft per cell, for the strip it was typed in");
+});
+
+test("phone: a draft typed in an unfocused-away cell's strip comes back when the same session is focused again", () => {
+  const p = paneSync({ window: { innerWidth: 390 }, mobileActive: () => true });
+  p.box.mountNeedStrip = () => {};
+  p.box.focusedCell = p.cell;
+  p.box.lastSessions = [WAIT];
+  p.cell.syncStrip();
+  p.built[0].fld.value = "half";
+  p.box.focusedCell = {};
+  p.cell.syncStrip();
+  p.cell.syncStrip(); // every poll syncs the unfocused cell again: the stash outlives it
+  p.cell.syncStrip();
+  assert.strictEqual(p.cell._strip, null);
+  p.box.focusedCell = p.cell;
+  p.cell.syncStrip();
+  assert.strictEqual(p.built[1].fld.value, "half");
+  // the session stopped waiting while another cell had focus: nothing comes back
+  p.built[1].fld.value = "again";
+  p.box.focusedCell = {};
+  p.cell.syncStrip();
+  p.box.lastSessions = [{ ...WAIT, activity: "working", need: "" }];
+  p.cell.syncStrip();
+  p.box.lastSessions = [WAIT];
+  p.box.focusedCell = p.cell;
+  p.cell.syncStrip();
+  assert.strictEqual(p.built[2].fld.value, "", "leaving waiting clears the draft even when it happened out of sight");
+});
+
+test("desktop: the pane strip carries no reply draft (its composer has its own)", () => {
+  const p = paneSync();
+  p.box.lastSessions = [WAIT];
+  p.cell.syncStrip();
+  p.built[0].fld.value = "x";
+  p.box.lastSessions = [{ ...WAIT, summary: "two" }];
+  p.cell.syncStrip();
+  assert.strictEqual(p.built[1].fld.value, "");
+});
+
+test("phone draft: only the reply strip's field is carried, never a store-unlock passphrase", () => {
+  const p = paneSync({ window: { innerWidth: 390 }, mobileActive: () => true, withPassword: "hunter2" });
+  p.box.mountNeedStrip = () => {};
+  p.box.focusedCell = p.cell;
+  p.box.lastSessions = [WAIT];
+  p.cell.syncStrip();
+  p.built[0].fld.value = "half";
+  p.box.lastSessions = [{ ...WAIT, summary: "two" }];
+  p.cell.syncStrip();
+  assert.strictEqual(p.built[1].fld.value, "half", "the reply field's text carries");
+  assert.strictEqual(p.built[1].pw.value, "hunter2", "the password field is left as built (the stub builds it with the value); it is not touched");
+  p.built[1].pw.value = "typed passphrase";
+  // a strip with only a password field (no reply row): no draft, nothing written anywhere
+  const q = paneSync({ window: { innerWidth: 390 }, mobileActive: () => true, withPassword: "x", noReplyRow: true });
+  q.box.mountNeedStrip = () => {};
+  q.box.focusedCell = q.cell;
+  q.box.lastSessions = [WAIT];
+  q.cell.syncStrip();
+  q.built[0].pw.value = "secret";
+  q.box.lastSessions = [{ ...WAIT, summary: "two" }];
+  q.cell.syncStrip();
+  assert.strictEqual(q.built.length, 2);
+  assert.strictEqual(q.built[1].fld.value, "", "the passphrase was not stashed into the reply field");
+  assert.strictEqual(q.built[1].pw.value, "x", "and the new password field got nothing from the old one");
+  assert.strictEqual(q.cell._draft, null);
+  // an unfocused cell does not stash it either
+  q.box.focusedCell = {};
+  q.cell.syncStrip();
+  assert.strictEqual(q.cell._draft, null);
+});
+
+test("phone SSO strip: Sign in and Copy host command, no Open terminal and no composer even for a replyable session", () => {
+  const app = read("app.js");
+  const box = {
+    document: { createElement: (t) => new Node(t), createTextNode: (t) => Object.assign(new Node("#text"), { own: t }) },
+    ensureSSOStatus: () => {}, ssoModel: () => ({ text: "AWS sign-in expired", login: null, command: "aws sso login --profile x", reply: true }),
+    ssoNote: (t) => Object.assign(new Node("p"), { own: t }), ssoStarting: new Set(), ssoSignIn: () => {}, copyText: () => {}, showToast: () => {},
+    stripOpenButton: () => { const b = new Node("button"); b.textContent = "Open terminal"; return b; },
+    openTerminal: () => {}, buildCardComposer: () => { box.composers++; return { form: new Node("form"), why: new Node("span"), refresh() {} }; },
+    composers: 0, mobileActive: () => true, window: { innerWidth: 390 }, ssoExpiryText: () => "", ssoTimeLeft: () => "", ssoCodeEl: () => new Node("div"),
+  };
+  const ctx = vm.createContext(box);
+  new vm.Script(fnSrc(app, "renderSSOBody") + "\nglobalThis.renderSSOBody = renderSSOBody;").runInContext(ctx);
+  const ph = box.renderSSOBody({ id: "s1", name: "s1" }, { strip: true, phone: true });
+  assert.deepStrictEqual(ph.byClass("nacts")[0].buttons().map((b) => b.textContent), ["Sign in", "Copy host command"]);
+  assert.strictEqual(box.composers, 0, "the reply strip is the phone's one composer");
+  assert.strictEqual(ph.className, "nbody ssocard", "keeps the strip's body layout (nbody dissolves into the strip's grid)");
+  // desktop strip: Open terminal and the composer
+  const dk = box.renderSSOBody({ id: "s1", name: "s1" }, { strip: true });
+  box.mobileActive = () => false;
+  assert.deepStrictEqual(dk.byClass("nacts")[0].buttons().map((b) => b.textContent), ["Sign in", "Copy host command", "Open terminal"]);
+  assert.strictEqual(box.composers, 1);
 });
 
 test("syncStrip: with no need, the kept sign-in line is a strip of its own and goes when the line goes (F63)", () => {
@@ -937,4 +1263,133 @@ test("#104: the card composer reads the poll's live session, not the copy it was
   p.box.lastSessions = [{ ...TURN, replyable: true, reply_ready: undefined, need: "ask" }];
   c.refresh();
   assert.strictEqual(send.disabled, true, "closed on the live copy's ask");
+});
+
+// --- V3 (verifier row 4): a phone has no hover, so a reply row that is shut says nothing about why --------------------
+// design 6.1.2: one answer area on screen, never two strips with competing buttons. The phone's reply row (1 2 3, field, send)
+// is drawn only while the gate (sendState) is open; shut, it is `hidden` (the field and its text stay in the node, so a
+// draft survives the row coming back) and Yes/No are the one answer. The Enable replies button is the one control a shut
+// row can still offer: it keeps the row up.
+const ASKING = { ...READY, need: "ask", reply_ready: false };
+const rowParts = (strip) => ({
+  digits: strip.buttons().filter((b) => /^[123]$/.test(b.textContent)),
+  fld: strip.all((n) => n.tag === "input")[0],
+  send: strip.buttons().find((b) => b.textContent === "send"),
+});
+
+test("V3: a tool-call ask shuts the phone's reply row: the row and its controls are hidden, still disabled", () => {
+  const p = stripPage([ASKING]);
+  const strip = p.box.buildReplyStrip({ id: "s1" });
+  const { digits, fld, send } = rowParts(strip);
+  assert.strictEqual(strip.hidden, true, "the row is not drawn");
+  assert.strictEqual(digits.length, 3);
+  for (const n of [...digits, fld, send]) { assert.strictEqual(n.hidden, true); assert.strictEqual(n.disabled, true); }
+});
+
+test("V3: an open gate draws the row as before, and the row follows the gate from the poll without a rebuild", () => {
+  const p = stripPage([READY]);
+  const strip = p.box.buildReplyStrip({ id: "s1" });
+  const { digits, fld, send } = rowParts(strip);
+  assert.strictEqual(!!strip.hidden, false);
+  for (const n of [...digits, fld, send]) { assert.strictEqual(!!n.hidden, false); assert.strictEqual(n.disabled, false); }
+  p.box.lastSessions = [ASKING];
+  strip._paint();
+  assert.strictEqual(strip.hidden, true, "a tool call shuts it");
+  p.box.lastSessions = [READY];
+  strip._paint();
+  assert.strictEqual(!!strip.hidden, false, "the turn ended: it is back");
+  for (const n of [...digits, fld, send]) assert.strictEqual(!!n.hidden, false);
+});
+
+test("V3: the text typed in the field survives the row going away and coming back", () => {
+  const p = stripPage([READY]);
+  const strip = p.box.buildReplyStrip({ id: "s1" });
+  const { fld } = rowParts(strip);
+  fld.value = "half a reply";
+  p.box.lastSessions = [ASKING];
+  strip._paint();
+  assert.strictEqual(strip.hidden, true);
+  assert.strictEqual(fld.value, "half a reply", "the hidden field keeps its text");
+  p.box.lastSessions = [READY];
+  strip._paint();
+  assert.strictEqual(fld.value, "half a reply");
+  assert.strictEqual(!!fld.hidden, false);
+});
+
+test("V3: a session that does not take replies keeps the row for Enable replies alone (the dead controls are not drawn)", () => {
+  const p = stripPage([{ ...READY, replyable: false, reply_ready: false }]);
+  const enable = new Node("button");
+  p.box.buildEnableRepliesButton = () => enable;
+  const strip = p.box.buildReplyStrip({ id: "s1" });
+  const { digits, fld, send } = rowParts(strip);
+  assert.strictEqual(!!strip.hidden, false, "Enable replies is the one live control: the row stays");
+  assert.strictEqual(!!enable.hidden, false);
+  for (const n of [...digits, fld, send]) assert.strictEqual(n.hidden, true);
+});
+
+test("V3: a send in flight keeps the row drawn (the controls are closed by `sending`, not by the gate)", async () => {
+  const p = stripPage([READY]);
+  const strip = p.box.buildReplyStrip({ id: "s1" });
+  const { digits, fld, send } = rowParts(strip);
+  fld.value = "go";
+  let release;
+  p.box.fetch = (url) => (/\/peek$/.test(url)
+    ? new Promise((r) => { release = () => r({ status: 200, json: async () => ({ pending: false }) }); })
+    : Promise.resolve({ status: 204 }));
+  const sending = send.onclick();
+  assert.strictEqual(!!strip.hidden, false, "mid-send the row stays up");
+  for (const n of [...digits, fld, send]) { assert.strictEqual(!!n.hidden, false); assert.strictEqual(n.disabled, true); }
+  release();
+  await sending;
+});
+
+test("V3: phone.css draws a hidden reply row as nothing (.replystrip and .btn set display, which beats [hidden])", () => {
+  const css = read("phone.css").replace(/\/\*[\s\S]*?\*\//g, "");
+  const sels = [];
+  const re = /([^{}]+)\{([^{}]*)\}/g;
+  let m;
+  while ((m = re.exec(css))) if (/display\s*:\s*none/.test(m[2])) sels.push(...m[1].split(",").map((x) => x.trim()));
+  assert.ok(sels.includes("#term-ask .needstrip .replystrip[hidden]"), "the row");
+  assert.ok(sels.includes("#term-ask .needstrip .replystrip > [hidden]"), "its controls");
+});
+
+// The draft the phone carries across a rebuild, with the real reply row: typed while a turn waits, the session enters a tool
+// call (the row goes), the ask is answered and the turn is back (the row returns): the same text, for the same session only.
+test("V3: syncStrip carries the draft through a shut-row build and back, never to another session", () => {
+  const sessions = [READY];
+  const sp = stripPage(sessions);
+  const p = paneSync({ window: { innerWidth: 390 }, mobileActive: () => true });
+  p.box.mountNeedStrip = () => {};
+  p.box.focusedCell = p.cell;
+  p.box.buildNeedStrip = (s, model, onSize, opts) => {
+    const n = new Node("div"); n.model = model; n.dataset.sid = s.id; n.contains = () => false;
+    sp.box.lastSessions = p.box.lastSessions;
+    const row = sp.box.buildReplyStrip({ id: s.id });
+    n.append(row);
+    n.querySelector = (sel) => (sel === ".replystrip .fld" ? row.all((x) => x.tag === "input")[0] : null);
+    n.row = row;
+    p.built.push(n); return n;
+  };
+  p.box.lastSessions = [READY];
+  p.cell.syncStrip();
+  const first = p.cell._strip;
+  assert.strictEqual(!!first.row.hidden, false);
+  first.querySelector(".replystrip .fld").value = "half";
+  p.box.lastSessions = [{ ...READY, need: "ask", reply_ready: false, ask: "Bash(go test)", ask_full: "Bash(go test)" }];
+  p.cell.syncStrip();
+  const shut = p.cell._strip;
+  assert.notStrictEqual(shut, first, "the ask moved the key: rebuilt");
+  assert.strictEqual(shut.row.hidden, true, "no reply row while the ask closes it");
+  assert.strictEqual(shut.querySelector(".replystrip .fld").value, "half", "the draft is in the hidden field");
+  p.box.lastSessions = [{ ...READY, summary: "two" }];
+  p.cell.syncStrip();
+  const back = p.cell._strip;
+  assert.strictEqual(!!back.row.hidden, false);
+  assert.strictEqual(back.querySelector(".replystrip .fld").value, "half", "back with the row");
+  // another session never inherits it
+  p.box.cellTerminal = () => ({ id: "s2" });
+  p.box.lastSessions = [READY, { ...READY, id: "s2", name: "s2" }];
+  p.cell.syncStrip();
+  assert.strictEqual(p.cell._strip.dataset.sid, "s2");
+  assert.strictEqual(p.cell._strip.querySelector(".replystrip .fld").value, "", "a different session starts empty");
 });

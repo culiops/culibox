@@ -1,0 +1,183 @@
+/* phone.css: the phone's overrides of the shared kit (kit.css), and nothing else.
+   Every rule sits inside the ONE @media (max-width: 700px) block below (the edge is MOBILE_MAX_PX in
+   mobileshell.js; jstest/phone-scope.test.js pins both). Loaded after kit.css and before desktop.css, so a
+   phone rule here wins the kit's at equal specificity and never reaches the desktop. A rule that belongs to
+   the desktop only goes in desktop.css; a kit rule that must differ on the phone goes here, with a comment
+   naming the kit rule it overrides. */
+@media (max-width: 700px) {
+  /* The 44px tap floor (--tap, tokens.css). The kit sizes its controls from the --h-* tokens, so moving the
+     tokens moves .btn, .btn-sm, .btn-lg, .seg-item, .input and .menu-item together. --h-row (a table row)
+     and --h-ph are not controls and stay the kit's. */
+  :root {
+    --h-sm: var(--tap);
+    --h-ctl: var(--tap);
+    --h-lg: var(--tap);
+    --h-menu: var(--tap);
+  }
+  /* kit.css .btn-icon is a --h-ctl wide square; .btn gets the same floor in width so a short label
+     ("OK", an icon-only button) is still 44 wide. */
+  .btn { min-width: var(--tap); }
+  /* kit.css .check is a flex row whose height is its label's: the whole row is the tap target. */
+  .check { min-height: var(--tap); }
+
+  /* --- the Sessions screen: the shared session rows (kit.css, "shared: session rows") at the phone's size --- */
+  /* kit.css `#sessions .drow .kbtn` is 0 wide and invisible until the row is hovered; a phone has no hover. (Not inside a
+     (hover: none) query: Android has no hover, but Playwright's default Chromium does, and one rule serves both.) The -2px
+     margins of the kit rule stay: the row takes its height from the 44px name button below. */
+  #sessions .drow .kbtn { width: var(--tap); height: var(--tap); opacity: 1; }
+  /* kit.css `#sessions .wsh .wplus` is 22px square and invisible until the header is hovered. */
+  #sessions .wsh .wplus { width: var(--tap); height: var(--tap); opacity: 1; }
+  /* kit.css `#sessions .wsh` is a 28px row: the toggle and the + are 44px tall, so the header grows to them. */
+  #sessions .wsh { height: auto; min-height: var(--tap); }
+  #sessions .wsh .wtog { min-height: var(--tap); }
+  /* The session's name is the row's open button (a legacy class, no --h-* token): the 44px floor. */
+  #sessions .drow .nm { min-height: var(--tap); }
+  /* Mockup 01 B: the account chip is text, not a tile (kit.css `.dchip` is a raised chip with a --raise fill). */
+  #sessions .dchip.acct { border-color: transparent; color: var(--muted); }
+  /* The bottom nav's waiting pip is amber (an agent needs you); app.css draws it in --warn-fg on --bg. */
+  #mobile-nav .mn-pip { background: var(--amber); color: var(--on-fill); }
+  /* The action sheet's rows (app.css draws them 58px tall in 14px mono with a rule under each) take the kit menu item's
+     look (kit.css `.menu-item`): --tap tall, --t-md, 10px side padding, a 16px icon slot, red for End. */
+  #sheet-modal .arow {
+    gap: 10px; min-height: var(--tap); padding: 0 10px; font-size: var(--t-md); border-bottom: 0; border-radius: var(--r-chip);
+  }
+  #sheet-modal .arow:active { background: var(--raise); }
+  #sheet-modal .arow .gl { width: 16px; color: var(--muted); }
+  #sheet-modal .arow .gl svg { width: 14px; height: 14px; }
+  #sheet-modal .arow.dgr { color: var(--red); }
+  #sheet-modal .arow.dgr .gl { color: var(--red); }
+
+  /* --- the Terminal screen's ask strip (kit.css, "shared: ask strip"), in #term-ask under the header --- */
+  /* app.css hides #term-ask on every screen but Terminal (and index.html starts it [hidden]); a strip in it shows it. */
+  html.mobile-screen-terminal #term-ask:not([hidden]) { display: block; flex: none; }
+  /* The slot is capped, the command is not: an expanded 3 KB ask (a heredoc, a long bash -c) was 1500px tall, squeezed the terminal to 0
+     and pushed the key bars and the nav under the fold. The strip scrolls inside the slot (Yes/No stay after the full command in it;
+     the page does not scroll with it). 40% of the screen: at 360x740 the terminal and the key bars keep 268px (36%); 45% left 231px. */
+  html.mobile-screen-terminal #term-ask { max-height: 40vh; max-height: 40dvh; overflow-y: auto; overscroll-behavior: contain; }
+  /* The kit's strip is one row of label | ask line | actions on a 250px+ wide pane. At 360px the Yes/No/Reply… buttons
+     (44px each) would leave the command no room: the label and the command share the first row, the actions take the second. */
+  #term-ask .needstrip { grid-template-columns: auto minmax(0, 1fr); padding: 8px 10px; border-bottom-color: var(--border); }
+  #term-ask .needstrip .nacts { grid-area: auto; grid-column: 1 / -1; }
+  /* The ask line is the strip's expand control (role=button): the 44px floor, as a padded box so the text stays where the label is. */
+  #term-ask .needstrip .peektxt { box-sizing: border-box; min-height: var(--tap); padding: 14px 0; }
+  /* The reply strip (app.css `.replystrip`: amber-tinted, a top rule, its own padding) is the strip's last row here: the
+     strip already carries the tint, so the row is plain. */
+  #term-ask .needstrip .replystrip { grid-column: 1 / -1; padding: 0; background: transparent; border-top: 0; }
+  /* A shut gate hides the row (tabs.js buildReplyStrip paint): .replystrip (app.css) and .btn (kit.css) set `display`, which beats [hidden]. */
+  #term-ask .needstrip .replystrip[hidden], #term-ask .needstrip .replystrip > [hidden] { display: none; }
+  /* A sign-in or store-unlock strip (.rich, kit.css) is a flex row of label | body: the reply row would become a third column and
+     squeeze the body to a sliver (measured: one letter per line). It wraps onto its own full-width line instead. */
+  #term-ask .needstrip.rich { flex-wrap: wrap; }
+  #term-ask .needstrip.rich .replystrip { flex: 1 1 100%; margin-top: 8px; }
+
+  /* --- the Terminal screen's header, tabs and key bars (app.css draws them in the old surface-2 / sharp-corner look) --- */
+  /* The header: the page's --bg, a back arrow with no tile, the kind logo (the row's, #tt-kind), the name, the row's own chips
+     (#tt-chips: host or box, then the account), and the ⋯ as the kit's raised tile. */
+  html.mobile-screen-terminal #term-topbar { gap: 8px; background: var(--bg); }
+  #term-topbar .ic { border: 0; border-radius: var(--r-ctl); }
+  #term-topbar #tt-back { background: transparent; color: var(--muted); }
+  #term-topbar #tt-more { background: var(--raise); }
+  /* app.css `#term-topbar .ic { display: flex }` and the kit's `.dot` beat the UA [hidden]: the dot hides when the logo is there. */
+  #tt-dot[hidden], #tt-kind[hidden] { display: none; }
+  #tt-kind { flex: none; display: inline-flex; color: var(--muted); }
+  #tt-kind .ak { display: inline-flex; }
+  /* The logo carries the state the dot did: the colours of kit.css `#sessions .drow .sname .ak-*` (scoped to the rows). */
+  #tt-kind .ak-working { color: var(--fg); }
+  #tt-kind .ak-claude.ak-working { color: var(--agent-brand); }
+  #tt-kind .ak-waiting { color: var(--warn-fg); position: relative; }
+  #tt-kind .ak-waiting::after { content: ""; position: absolute; inset: -3px; border: 1.5px solid var(--warn-fg); border-radius: 50%; pointer-events: none; }
+  #tt-kind .ak-crashed { color: var(--danger); }
+  #term-topbar .tt-name { flex: 0 1 auto; font-size: var(--t-md); font-weight: var(--w-semibold); }
+  /* A long name gives way, never the chips: the name is the one thing that shrinks (an ellipsis, the full name in its title),
+     the chips keep their whole width (verifier row 6: they were clipped mid-glyph). */
+  #tt-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  /* kit.css `#sessions .dchip.tchip` (the tier chip's glyph then its word) is scoped to the rows. */
+  #tt-chips { flex: none; display: flex; align-items: center; gap: 6px; }
+  #tt-chips .dchip { flex: none; white-space: nowrap; }
+  #tt-chips .dchip.tchip { display: inline-flex; align-items: center; gap: 3px; }
+  #tt-chips .dchip .tchip-i { flex: none; }
+  #tt-chips .dchip.host .tchip-i { color: var(--fg); }
+
+  /* Tabs: the kit's tab look. A tab is text on the page; the active one is a --raise tile. The close x and the tab itself
+     are 44px both ways (app.css gave them 28px and the text's height). */
+  html.mobile-screen-terminal #term-chips { gap: 4px; background: var(--bg); }
+  html.mobile-screen-terminal #term-chips::after { background: linear-gradient(90deg, transparent, var(--bg)); }
+  #term-chips .chip { min-height: var(--tap); border: 0; border-radius: var(--r-ctl); background: transparent; color: var(--muted); font-size: var(--t-md); }
+  #term-chips .chip.on { background: var(--raise); color: var(--fg); }
+  #term-chips .chip.wait { color: var(--amber); }
+  #term-chips .chip.trouble { box-shadow: inset 0 0 0 1px var(--amber); }
+  #term-chips .chip-main { min-height: var(--tap); }
+  #term-chips .chip-x { min-width: var(--tap); min-height: var(--tap); margin: 0; align-self: stretch; }
+
+  /* The snippet row and the key bar: the kit's raised key (a --raise fill, a --line border, --r-ctl), same heights (the snippet
+     --tap, the key 46px). ^C is the red outline; ctrl latched is the accent. Under a file tab neither has a terminal to send to. */
+  #term-snips { background: var(--bg); border-top-color: var(--line); }
+  #term-keybar { background: var(--bg); border-top: 0; }
+  .snip { color: var(--fg); background: var(--raise); border: 1px solid var(--line); border-radius: var(--r-ctl); }
+  .snip.gh { color: var(--muted); border-color: var(--line); }
+  .snip.dgr { color: var(--red); border-color: var(--red); }
+  #term-keybar .key, #keybar-more .key { height: 46px; background: var(--raise); border: 1px solid var(--line); border-radius: var(--r-ctl); }
+  #term-keybar .key.armed { color: var(--accent); border-color: var(--accent); background: var(--accent-tint); }
+  #keybar-more { background: var(--bg); border-color: var(--line); border-radius: var(--r-ctl); }
+  html.mobile-screen-terminal.mobile-file-tab #term-input { display: none; }
+
+  /* --- the Files screen (kit.css, "shared: file tree look"): its header, root field, tree rows and the stopped banner --- */
+  /* Upload is the kit's default button (kit.css `.btn`), first in the bar, with its words: it is the phone's only upload route.
+     The selector is as strong as the bar's icon-button rules in app.css and as `#files-phd.closed #ft-upload` (desktop.css and
+     app.css hide it with the collapse state the desktop recorded), so it shows however that toggle was last left. */
+  html.mobile-screen-files #files-phd #ft-upload {
+    display: inline-flex; align-items: center; justify-content: center; gap: 6px; flex: none;
+    min-height: var(--tap); margin: 0 4px 0 0; padding: 0 12px;
+    background: var(--raise); color: var(--fg); border: 1px solid transparent; border-radius: var(--r-ctl);
+    font-size: var(--t-md); font-weight: var(--w-medium); white-space: nowrap;
+  }
+  html.mobile-screen-files #files-phd #ft-upload:hover { background: var(--line); border-color: transparent; }
+  html.mobile-screen-files #files-phd #ft-upload .ui-icon { flex: none; display: block; }
+  /* The label sits on one line next to the icon (a flex item's line box would otherwise add the button's leading above it). */
+  .ft-up-lbl { line-height: 1; }
+  /* The root picker is a kit field (kit.css `.input`): a 1px --faint border on --bg, --r-ctl, accent on focus. app.css keeps its
+     layout and its "root" prefix and ▾. The input is the audited control, so it is the one that is 44px tall (the row's border
+     then makes the field 46). The kit's input focus ring (kit.css F70) would draw a second box inside the field: the row wears it. */
+  html.mobile-screen-files .ft-row {
+    min-height: var(--tap); box-sizing: border-box; border: 1px solid var(--faint); border-radius: var(--r-ctl); background: var(--bg);
+  }
+  html.mobile-screen-files .ft-row:focus-within { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+  html.mobile-screen-files #ft-root-input { align-self: stretch; min-height: var(--tap); }
+  html.mobile-screen-files #ft-root-input:focus-visible { border: 0; box-shadow: none; outline: none; }
+  /* The tree's rows are the dock's (kit.css "shared: file tree look": Lucide icons, chevrons, 14px indent steps, no ├ └) at the
+     tap floor: the kit's row is 22px. kit.css `#files-pane .ft-node` also positions the row (the hidden dot spans hang from it). */
+  #files-pane .ft-node { min-height: var(--tap); }
+  /* The row's ⋯ (app.css: always visible on a phone) and the menu it opens (app.css `#ft-menu button`, 31px rows). */
+  #files-pane .ft-more { min-width: var(--tap); min-height: var(--tap); }
+  #ft-menu button { min-height: var(--tap); }
+  /* The viewer toolbar's buttons (Copy, Path, Find, Changes, Save, Cancel, ⋯) wear the tap floor: app.css makes them 32px here. */
+  .viewer-tools .vt-btn { min-height: var(--tap); min-width: var(--tap); }
+  /* §6.2.4: the stopped-sessions banner is the Sessions screen's; above the tree it ate half the screen. */
+  html.mobile-screen-files #stopped-banner-slot { display: none; }
+  /* The low-disk banner (diskbanner.js) is the same banner in the same slot on the phone: a safety warning, on the Sessions and
+     Files screens (the sidebar), not on Terminal. Mirrors desktop.css `#disk-banner-slot ...` (those rules are @media (min-width:
+     701px), so they never reach the phone) and gives the banner the spacing app.css's `#stopped-banner-slot .banner` gives the
+     stopped banner. Its Dismiss is a kit .btn-sm: the tap floor comes from the --h-sm token above. */
+  #disk-banner-slot { flex: none; }
+  #disk-banner-slot[hidden] { display: none; }
+  #disk-banner-slot .banner { margin: 8px; padding: 10px 12px; box-sizing: border-box; min-width: 0; }
+  #disk-banner-slot .banner-title { overflow-wrap: anywhere; }
+  #disk-banner-slot .banner-title .ui-icon { flex: none; }
+  #disk-banner-slot .banner.hl-crit { background: var(--red-tint); box-shadow: inset 0 0 0 1px rgba(240,106,106,.45); }
+  #disk-banner-slot .banner.hl-crit .banner-title { color: var(--red); }
+  #disk-banner-slot .banner p { color: var(--fg); font-size: 12.5px; overflow-wrap: anywhere; }
+
+  /* --- Task 13: the remaining tap-floor offenders (the sweep of New session, Settings and the viewer menu) --- */
+  /* New session: the name and workspace fields are plain inputs (app.css gives them 32px). */
+  #sess-name, #spawn-ws-input { min-height: var(--tap); }
+  /* The pane viewer's ⋯ menu (app.css draws its items 36px tall and the A- / A+ buttons 32px by 36px). */
+  .vt-mi, .vt-size .vt-mi { min-height: var(--tap); }
+  .vt-size .vt-mi { min-width: var(--tap); }
+  /* The Files tree's git badge is a 12px mark: on a phone it is not a control (gitstatus.js builds it as a plain span, not a button), so a
+     tap on it goes to the row under it, which opens the file. Desktop keeps the button that opens Changes. */
+  #files-pane .ft-git { pointer-events: none; }
+  /* The profile editor (Settings > Profiles > a profile): the "What's the difference?" disclosure and the lone checkbox rows
+     (app.css `.pf-check` is as tall as its text, 20px). The GitHub permission rows already ask for the floor. */
+  #pf-mode-diff summary { box-sizing: border-box; min-height: var(--tap); padding: 14px 0; }
+  .pf-check { min-height: var(--tap); }
+}

@@ -1,7 +1,9 @@
 "use strict";
 const test = require("node:test");
 const assert = require("node:assert");
-const { sheetActions, sheetMeta, SHEET_GLYPHS } = require("../static/sheet.js");
+const sheet = require("../static/sheet.js");
+const { sheetActions, sheetMeta } = sheet;
+const { ICON_MENU, iconOf } = require("../static/iconmap.js");
 
 const claude = { id: "a", bin: "claude", cwd: "/home/user/x", model: "claude-opus-5", effort: "high", startedAt: 1 };
 const shell = { id: "b", bin: "sh" };
@@ -17,12 +19,31 @@ test("newpane is never offered on mobile", () => {
   assert.ok(!sheetActions(claude).some((x) => x.id === "newpane"));
 });
 
-test("every action carries a glyph", () => {
-  for (const x of sheetActions(claude)) assert.ok(x.glyph, "missing glyph for " + x.id);
+test("every action carries an icon kind that is an ICON_MENU glyph, and no glyph text", () => {
+  const stopped = { id: "c", bin: "claude", cwd: "/home/user/x", exited: true, status: "exited", stopped: true, resumable: true };
+  for (const s of [claude, { ...claude, claude: true }, stopped]) {
+    const acts = sheetActions(s);
+    assert.ok(acts.length > 0);
+    for (const x of acts) {
+      assert.ok(x.icon, "missing icon for " + x.id);
+      assert.ok(iconOf(ICON_MENU, x.icon), "icon " + x.icon + " of " + x.id + " is no ICON_MENU glyph");
+      assert.ok(!("glyph" in x), "no glyph key on " + x.id);
+    }
+  }
 });
 
-test("files and attribution use distinct glyphs (M5 differentiates them)", () => {
-  assert.notStrictEqual(SHEET_GLYPHS.files, SHEET_GLYPHS.attribution);
+test("End draws the power icon (not the tofu square) and Open terminal the terminal icon", () => {
+  const a = sheetActions(claude);
+  const end = a.find((x) => x.id === "end");
+  assert.strictEqual(end.icon, "end");
+  assert.strictEqual(iconOf(ICON_MENU, end.icon), "power");
+  const open = a.find((x) => x.id === "open-terminal");
+  assert.strictEqual(open.icon, "open-terminal");
+  assert.strictEqual(iconOf(ICON_MENU, open.icon), "terminal");
+});
+
+test("the module exports no SHEET_GLYPHS", () => {
+  assert.ok(!("SHEET_GLYPHS" in sheet));
 });
 
 test("row order matches the M5 canvas: terminal, files, rename, copy, end", () => {
@@ -38,7 +59,7 @@ test("an exited session offers Restart right after Open terminal (#2)", () => {
   assert.deepStrictEqual(ids, ["open-terminal", "restart", "files", "rename", "copycwd", "end"]);
   const r = sheetActions({ ...claude, exited: true, resumable: true }).find((x) => x.id === "restart");
   assert.strictEqual(r.label, "Restart (resume conversation)");
-  assert.ok(r.glyph);
+  assert.strictEqual(r.icon, "restart");
 });
 
 test("a live session never offers Restart", () => {
@@ -69,7 +90,7 @@ test("Bring work home now is offered only for a boxed clone session, before end"
   assert.deepStrictEqual(ids, ["open-terminal", "files", "rename", "copycwd", "bringhome", "end"]);
   const it = sheetActions(clone).find((x) => x.id === "bringhome");
   assert.strictEqual(it.label, "Bring work home now");
-  assert.ok(it.glyph);
+  assert.strictEqual(it.icon, "bringhome");
   assert.ok(!sheetActions({ ...clone, runtime: "host" }).some((x) => x.id === "bringhome"));
   assert.ok(!sheetActions(claude).some((x) => x.id === "bringhome"));
 });

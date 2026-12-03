@@ -581,6 +581,33 @@ test("T9 the REAL strip path (renderNeedsBody, inStrip) drops the repeated title
   assert.strictEqual(mc.querySelectorAll("input").length, 1);
 });
 
+test("phone strip, store locked: points at the phone's banner (no sidebar sentence, no dead Unlock… button, no second passphrase field)", async () => {
+  const p = await storePage({ phone: true });
+  assert.strictEqual(p.els["store-banner"].hidden, false, "the phone's banner shows the one form");
+  assert.strictEqual(p.els["store-banner"].querySelectorAll(".storepass").length, 1);
+  const body = p.box.renderNeedsBody({ id: "s1", need: "store_locked" }, { strip: true, phone: true });
+  assert.strictEqual(body.querySelectorAll("input").length, 0, "one passphrase form on the screen: the banner's");
+  assert.strictEqual(body.querySelectorAll("button").length, 0, "Unlock… would call storeFocusField, which finds nothing on a phone");
+  const txt = body.querySelector(".storetxt").textContent;
+  assert.doesNotMatch(txt, /sidebar/);
+  assert.strictEqual(txt, "Credentials from the store can\u2019t be fetched. Unlock it in the banner at the top of the page.");
+  assert.strictEqual(body.querySelector(".storetitle"), null, "the strip label already says Store locked");
+  // signed out: the banner at the top is the sign-in one
+  const so = await storePage({ phone: true, signedOut: true });
+  const sb = so.box.renderNeedsBody({ id: "s1", need: "store_locked" }, { strip: true, phone: true });
+  assert.strictEqual(sb.querySelector(".storetxt").textContent, "Credentials from the store can\u2019t be fetched. Sign in again in the banner at the top of the page.");
+  assert.strictEqual(sb.querySelectorAll("button").length, 0);
+  // darwin keeps the Keychain text, as everywhere
+  const d = await storePage({ phone: true, state: { ...base, platform: "darwin", locked: false, unavailable: { kind: "access", reason: "r", fix: "Retry." } } });
+  const ds = d.box.renderNeedsBody({ id: "s1", need: "store_locked" }, { strip: true, phone: true });
+  assert.strictEqual(ds.querySelector(".storetitle").textContent, "Keychain access failed");
+  assert.strictEqual(ds.querySelectorAll("button").length, 0);
+  // the desktop strip is unchanged: sentence + Unlock…
+  const desk = await storePage();
+  const db = desk.box.renderNeedsBody({ id: "s1", need: "store_locked" }, { strip: true });
+  assert.strictEqual(db.querySelector(".btn").textContent, "Unlock…");
+});
+
 test("T9 R23: signed out, Unlock… opens a collapsed sidebar and focuses the signed-out banner's Sign in again", async () => {
   const p = await storePage({ signedOut: true, hidden: true });
   p.box.sysBannerSync();

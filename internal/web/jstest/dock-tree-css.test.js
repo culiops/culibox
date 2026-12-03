@@ -11,7 +11,11 @@ const path = require("node:path");
 const STATIC = path.join(__dirname, "..", "static");
 const read = (f) => fs.readFileSync(path.join(STATIC, f), "utf8");
 const stripComments = (s) => s.replace(/\/\*[\s\S]*?\*\//g, "");
-const css = stripComments(read("desktop.css"));
+// The names, icons, family colours, ignored rows, git letter, change tints, hidden spans and session bar moved to kit.css (shared:
+// file tree look) as `#files-pane`, the same weight as `#drawer` (on desktop the pane sits in the dock). The row's layout stays in
+// desktop.css. `css` reads both, the kit block written back as `#drawer` so these pins keep reading the dock's selectors;
+// phone-files-css.test.js pins where each rule lives.
+const css = stripComments(read("desktop.css")) + "\n" + stripComments(read("kit.css").slice(read("kit.css").indexOf("/* === shared: file tree look"))).replace(/#files-pane /g, "#drawer ");
 const app = stripComments(read("app.css"));
 
 // rulesFor: the declaration text of every rule whose selector list holds exactly `sel`, in source order.
@@ -25,11 +29,12 @@ function rulesFor(src, sel) {
   return out.join(" ");
 }
 
-test("the tree restyle is the dock's: nothing in app.css reads --lvl, and the phone keeps its box-drawing branch and mono rows", () => {
+test("app.css keeps the base tree (mono rows, the box-drawing branch) and does not read --lvl: the #files-pane rules in kit.css restyle it for the dock and the phone alike", () => {
   assert.ok(!/--lvl/.test(app), "app.css (the phone's tree) does not know the depth property");
   assert.match(rulesFor(app, "#filetree"), /font-family:\s*ui-monospace/);
   assert.match(rulesFor(app, ".ft-branch"), /white-space:\s*pre/);
-  assert.strictEqual(rulesFor(app, ".ft-branch").includes("display"), false);
+  assert.strictEqual(rulesFor(app, ".ft-branch").includes("display"), false, "hiding it is the kit's rule");
+  assert.match(rulesFor(css, "#drawer .ft-branch"), /display:\s*none/);
 });
 
 test("Inter rows, 22px tall at the default text size, the indent from --lvl", () => {
@@ -87,7 +92,7 @@ test("the box-drawing branch is hidden, and a folder gets a chevron that turns w
   assert.match(rulesFor(css, '#drawer .ft-node.dir[aria-expanded="true"] > .ft-chev > .ft-chev-r'), /display:\s*none/);
   assert.match(rulesFor(css, "#drawer .ft-chev > .ft-chev-d"), /display:\s*none/);
   assert.match(rulesFor(css, '#drawer .ft-node.dir[aria-expanded="true"] > .ft-chev > .ft-chev-d'), /display:\s*block/);
-  assert.match(rulesFor(app, ".ft-chev"), /display:\s*none/, "the phone's row has no chevron");
+  assert.strictEqual(rulesFor(app, ".ft-chev"), "", "app.css no longer hides the chevron: the phone's folder rows have one too");
 });
 
 test("changed names are tinted (M accent, U and A ok, conflicts red, a folder with changes below accent or red) and the folder dot is not drawn", () => {
@@ -225,13 +230,13 @@ test("every name the dock draws from the workspace or git is isolated for bidire
   assert.doesNotMatch(app, /unicode-bidi/, "the phone's tree (app.css) is left as it was: the rule is the desktop block's");
 });
 
-// #168 G5: the desktop draws no Nerd glyph. The font and its @font-face stay for xterm's fallback and the frozen phone.
+// #168 G5: the tree draws no Nerd glyph (the phone took the dock's icons in mobile-kit Task 9). The font and its @font-face stay for xterm's fallback.
 test("no desktop Nerd font: desktop.css names it nowhere, app.css keeps its @font-face and the phone's rules, and the file is shipped", () => {
   assert.ok(!/Symbols Nerd Font/.test(read("desktop.css")), "not even in a comment");
   assert.ok(!/menu-ficon/.test(read("desktop.css")) && !/menu-ficon/.test(read("app.js")), "the switcher's Nerd span is gone");
   assert.ok(!/font-family/.test(rulesFor(css, ".dk-ic")), ".dk-ic draws an svg: it has no font");
   assert.match(read("app.css"), /@font-face\s*\{\s*font-family:\s*"Symbols Nerd Font"/);
-  assert.match(rulesFor(app, ".ft-icon"), /font-family:\s*"Symbols Nerd Font"/, "the phone's tree glyphs");
+  assert.match(rulesFor(app, ".ft-icon"), /font-family:\s*"Symbols Nerd Font"/, "the cell's font, which its 2ch is measured in");
   assert.ok(fs.existsSync(path.join(STATIC, "vendor", "symbols-nerd-font-subset.ttf")));
   assert.match(read("app.css"), /The desktop UI draws no Nerd glyph since #168\./);
 });
@@ -242,11 +247,10 @@ test("the fallback card's badge is the bare 32px glyph: no tile, no padding, no 
   assert.ok(!/background|padding|border-radius|font:/.test(badge), badge);
 });
 
-test("iconFor survives only where the phone's tree needs it: filetree.js is its one caller", () => {
-  const hits = [];
+test("iconFor and its Nerd tables are gone: the tree draws fileIcon (filekinds.js) at every width", () => {
   for (const f of fs.readdirSync(STATIC).filter((n) => n.endsWith(".js"))) {
-    read(f).split("\n").forEach((l, i) => { if (/\biconFor\(/.test(l)) hits.push(f + ":" + (i + 1)); });
+    assert.ok(!/\biconFor\(/.test(read(f)), f + " calls iconFor");
   }
-  assert.deepStrictEqual(hits.filter((h) => !h.startsWith("filetree.js:")), []);
-  assert.ok(hits.some((h) => h.startsWith("filetree.js:")), "the phone tree's Nerd text still comes from it");
+  assert.ok(!/ICON_EXACT|ICON_EXT\b|ICON_DIR/.test(read("filetree.js")));
+  assert.match(read("filetree.js"), /fileIcon\(name, isDir, open, 14\)/);
 });

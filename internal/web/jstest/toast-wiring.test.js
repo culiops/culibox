@@ -707,8 +707,8 @@ test("desktop.css shows #toasts top right inside the desktop block; only the toa
   assert.match(css, /#toasts > \.toast\s*\{[^}]*pointer-events:\s*auto/);
 });
 
-test("desktop.css: .toast-paused and .toast-act live in the kit section; the pending spinner pulses", () => {
-  const raw = read("desktop.css");
+test("kit.css: .toast-paused and .toast-act live in the kit section; the pending spinner pulses", () => {
+  const raw = read("kit.css");
   const kit = stripComments(raw.slice(raw.indexOf("/* === kit primitives (2026-11, #171) === */"), raw.indexOf("/* === end kit primitives === */")));
   assert.match(kit, /\.toast-paused\s*[{,]/);
   assert.match(kit, /\.toast-act[\s{,[]/);

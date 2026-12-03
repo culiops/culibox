@@ -8,70 +8,21 @@
 // the file a viewer is showing (see treeFollowTarget / syncTreeToRoot) — while a
 // manual pick from the dropdown survives until a *different* tab is focused.
 
-// Nerd Font glyphs for the tree. Every codepoint here was rendered and looked at
-// before being added; an absent codepoint subsets to nothing and ships a tofu
-// box that no test can see. Adding one means re-running the probe in
-// scripts/build-font-subset.sh's header, then regenerating the subset.
-//
-// EXACT wins over EXT because ".gitignore" has no extension in the ordinary
-// sense — splitting on the last dot would call it "gitignore".
-// Object.create(null): a plain {} inherits from Object.prototype, so a file or
-// directory literally named "constructor" or "toString" would look up a real
-// method instead of undefined, and iconFor would hand the DOM a function or an
-// object to stringify into the icon column. Do not "simplify" this back to {}.
-const ICON_EXACT = Object.assign(Object.create(null), {
-  ".gitignore": "", ".gitattributes": "", ".gitmodules": "",
-});
-const ICON_EXT = Object.assign(Object.create(null), {
-  go: "",
-  js: "", mjs: "", cjs: "",
-  md: "",
-  json: "",
-  html: "", htm: "",
-  css: "",
-  png: "", jpg: "", jpeg: "", gif: "", webp: "", svg: "",
-  sh: "", bash: "", zsh: "",
-  yml: "", yaml: "", toml: "", ini: "", conf: "",
-  lock: "", sum: "",
-});
-const ICON_DIR = "", ICON_DIR_OPEN = "", ICON_FILE = "";
-
-// iconFor picks one glyph for a tree row. Directories report their open state so
-// the icon agrees with the ▸/▾ next to it.
-function iconFor(name, isDir, open) {
-  if (isDir) return open ? ICON_DIR_OPEN : ICON_DIR;
-  const lower = String(name || "").toLowerCase();
-  if (ICON_EXACT[lower]) return ICON_EXACT[lower];
-  const cut = lower.lastIndexOf(".");
-  // cut <= 0 covers both "Makefile" (no dot) and ".env" (leading dot only).
-  if (cut <= 0) return ICON_FILE;
-  return ICON_EXT[lower.slice(cut + 1)] || ICON_FILE;
+// The tree draws the dock's glyphs at every width (#168 gave them to the desktop, mobile-kit Task 9 to the phone, as the design's
+// mockup 02 has them): fileIcon's Lucide svg (filekinds.js), the ellipsis on the ⋯, and a folder's chevrons. A row draws exactly one
+// set: drawing both the svgs and a text fallback and hiding one in CSS made a 2000-entry folder about 75 % slower to expand.
+// ftSetFileGlyph (re)fills a row's .ft-icon for the file or folder state: the first draw and each toggle.
+function ftSetFileGlyph(icon, name, isDir, open) {
+  icon.replaceChildren(fileIcon(name, isDir, open, 14));
 }
 
-// The tree's glyphs follow the width (#168): the phone (frozen) draws today's Nerd Font text, the desktop draws Lucide svgs
-// (fileIcon in filekinds.js, the ellipsis, the folder chevrons). A row draws only the glyph its width shows: drawing both and
-// hiding one in CSS made a 2000-entry folder about 75 % slower to expand, phone included. A crossing of the breakpoint redraws
-// them (ftGlyphsCrossed, from app.js's breakpoint listener).
-// ftWideGlyphs: the desktop's glyphs. Read once per listing, not per row: window.innerWidth can force a layout.
-function ftWideGlyphs() {
-  return !(typeof mobileActive === "function" && mobileActive(window.innerWidth));
+// ftSetMoreGlyph: the row's ⋯ button.
+function ftSetMoreGlyph(more) {
+  more.replaceChildren(uiIcon("ellipsis", { size: 14 }));
 }
 
-// ftSetFileGlyph (re)fills a row's .ft-icon for the file or folder state at the width `wide` says: the first draw, each
-// toggle and a crossing.
-function ftSetFileGlyph(icon, name, isDir, open, wide) {
-  if (wide) icon.replaceChildren(fileIcon(name, isDir, open, 14));
-  else icon.textContent = iconFor(name, isDir, open);
-}
-
-// ftSetMoreGlyph: the row's ⋯ button, the desktop's ellipsis or the phone's Nerd F141.
-function ftSetMoreGlyph(more, wide) {
-  if (wide) more.replaceChildren(uiIcon("ellipsis", { size: 14 }));
-  else more.textContent = "\uf141";
-}
-
-// ftChevrons: a desktop folder row's chevron, both directions, 14px. desktop.css shows chevron-down while the row is
-// aria-expanded and chevron-right otherwise; the phone's row has no chevron.
+// ftChevrons: a folder row's chevron, both directions, 14px. kit.css shows chevron-down while the row is aria-expanded and
+// chevron-right otherwise.
 function ftChevrons() {
   const c = document.createElement("span");
   c.className = "ft-chev";
@@ -80,36 +31,10 @@ function ftChevrons() {
   return c;
 }
 
-// ftGlyphEpoch counts the breakpoint crossings: a listing the width crossed while it was drawn (ftRenderDir awaits its remembered
-// subfolders between rows, and draws off the page for ftLoadRoot) redraws its rows when it ends.
-let ftGlyphEpoch = 0;
-
-// ftGlyphsCrossed: the viewport crossed the phone breakpoint (app.js). Every row on the tree gets the new width's glyphs.
-function ftGlyphsCrossed() {
-  ftGlyphEpoch++;
-  ftRepaintGlyphs(ftTreeEl);
-}
-
-// ftRepaintGlyphs redraws the glyphs of every row under `root` for the width now, from what the row says it is (its entry's
-// name in data-name, never its label; .dir; aria-expanded): the icon, the ⋯, and a folder's chevrons (desktop only, first).
-function ftRepaintGlyphs(root) {
-  if (!root) return;
-  const wide = ftWideGlyphs();
-  for (const row of root.querySelectorAll(".ft-node")) {
-    const isDir = row.classList.contains("dir");
-    const icon = row.querySelector(":scope > .ft-icon");
-    if (icon) ftSetFileGlyph(icon, row.getAttribute("data-name"), isDir, row.getAttribute("aria-expanded") === "true", wide);
-    const more = row.querySelector(":scope > .ft-more");
-    if (more) ftSetMoreGlyph(more, wide);
-    const chev = row.querySelector(":scope > .ft-chev");
-    if (chev && !wide) chev.remove();
-    else if (!chev && wide && isDir) row.prepend(ftChevrons());
-  }
-}
-
-// File families for the dock tree's icon colours (P5, mockup 1 T2): desktop.css colours a file row's icon by its
-// data-fam. Ops families only, and never amber, green or red (those mean needs-you, status, write). Object.create(null)
-// for the reason given above ICON_EXACT.
+// File families for the tree's icon colours (P5, mockup 1 T2): kit.css colours a file row's icon by its data-fam. Ops families
+// only, and never amber, green or red (those mean needs-you, status, write). Object.create(null): a plain {} inherits from
+// Object.prototype, so a file literally named "constructor" or "toString" would look up a real method instead of undefined.
+// Do not "simplify" this back to {}.
 const FAMILY_EXACT = Object.assign(Object.create(null), {
   dockerfile: "build", containerfile: "build", makefile: "build",
 });
@@ -371,8 +296,8 @@ function ftMarkRow(row, path, set) {
 // from git, the session's edit), and on the row itself the marks alone, for the parts of the row that are not the name. The
 // dock draws those marks as a tint and a bar, not as the dot the title used to hang from, so the words live here. gitstatus.js
 // calls it when it paints or clears a folder's dot. Once the tree is not the dock's (the dock closed or changed kind, or the
-// viewport crossed to the phone, which clears the marks) the notes are gone with the marks: the name is the path alone and the
-// row has no title, which is also what the phone has (its dot is drawn and carries its own title).
+// viewport crossed to the phone, whose marks are its own: mobileFilesSet) the dock's notes are gone: the name is the path alone
+// and the row has no title, and a phone mark carries its own title.
 function ftNameTitle(row) {
   const path = ftRowPaths.get(row);
   const name = row.querySelector(":scope > .ft-name");
@@ -481,10 +406,7 @@ async function ftRenderDir(path, container, prefix, st) {
   if (rootCall && typeof data.path === "string") st.resolved = data.path;
   const docked = ftDocked();
   const entries = ftEntriesFor(data.entries, docked);
-  const chg = typeof drawerOwnsFileClicks === "function" && drawerOwnsFileClicks() && typeof drawerChangedFor === "function"
-    ? drawerChangedFor(ftRoot()) : null;
-  const wide = ftWideGlyphs(); // the whole listing draws one width's glyphs (#168)
-  const epoch = ftGlyphEpoch; // a crossing during the listing's awaits is repainted after the loop
+  const chg = typeof drawerChangedFor === "function" ? drawerChangedFor(ftRoot()) : null;
   for (let i = 0; i < entries.length; i++) {
     const ent = entries[i];
     const isDir = ftEntryIsDir(ent, docked);
@@ -509,11 +431,10 @@ async function ftRenderDir(path, container, prefix, st) {
     // that string would have to be re-derived there too.
     const icon = document.createElement("span");
     icon.className = "ft-icon";
-    // The glyph its width shows (#168): the phone's Nerd text (iconFor) or the desktop's Lucide svg (fileIcon).
-    ftSetFileGlyph(icon, ent.name, isDir, false, wide);
+    ftSetFileGlyph(icon, ent.name, isDir, false);
     icon.setAttribute("aria-hidden", "true"); // decorative: the name is the label
     // The file's family, for the dock's icon colours. Every tree gets it, whether or not the dock is open now: a tree drawn before
-    // the dock opens (the root, a restored folder) is the one the dock then shows. Only desktop.css's #drawer rules draw it.
+    // the dock opens (the root, a restored folder) is the one the dock then shows. Only kit.css's `#files-pane` rules draw it (the dock and the phone's Files screen).
     if (!isDir) {
       const fam = fileFamily(ent.name);
       if (fam) row.dataset.fam = fam;
@@ -525,9 +446,9 @@ async function ftRenderDir(path, container, prefix, st) {
     // title and must keep it. The full path rather than the bare name, because
     // it also answers "which of the three index.html files is this one".
     label.title = shortPath(full);
-    // A folder's chevron, desktop only (the phone's row has none): both glyphs are built once, the CSS shows the one that
-    // aria-expanded says, so the expand toggle changes no DOM here.
-    if (isDir && wide) row.append(ftChevrons());
+    // A folder's chevron: both glyphs are built once, the CSS shows the one that aria-expanded says, so the expand toggle
+    // changes no DOM here.
+    if (isDir) row.append(ftChevrons());
     row.append(branch, icon, label);
     // A symlink says so in the dock (a folder one expands when its target is a folder the server serves, ftEntryIsDir).
     if (docked && ent.link) {
@@ -545,7 +466,7 @@ async function ftRenderDir(path, container, prefix, st) {
     row.setAttribute("role", "treeitem");
     row.setAttribute("aria-level", String(prefix.length / 2 + 1));
     row.setAttribute("aria-label", ent.name);
-    row.setAttribute("data-name", ent.name); // what ftRepaintGlyphs draws the glyph from: an icon never comes from a label
+    row.setAttribute("data-name", ent.name); // the entry's own name, whatever the label says (a row is found by it)
     row.setAttribute("tabindex", "-1");
     // One affordance per row. Download used to sit here as a bare ⤓ and Rename /
     // Delete behind the menu; two controls squeezed the name column (badly at
@@ -555,8 +476,7 @@ async function ftRenderDir(path, container, prefix, st) {
     // touch device can reach.
     const more = document.createElement("button");
     more.className = "ft-more nf";
-    // As the row's icon: the phone's Nerd F141 or the desktop's Lucide ellipsis.
-    ftSetMoreGlyph(more, wide);
+    ftSetMoreGlyph(more);
     // Folder vs File so a screen reader announces which kind of row this menu
     // acts on, matching the session row's kebab (app.js sets both aria-label
     // and title to the same string).
@@ -616,7 +536,7 @@ async function ftRenderDir(path, container, prefix, st) {
           return;
         }
         open = want;
-        ftSetFileGlyph(icon, ent.name, true, open, ftWideGlyphs());
+        ftSetFileGlyph(icon, ent.name, true, open);
         row.setAttribute("aria-expanded", open ? "true" : "false");
         if (open) {
           // Persist BEFORE the await: a second click that closes the row toggles
@@ -665,7 +585,7 @@ async function ftRenderDir(path, container, prefix, st) {
       // handful of folders is imperceptible on a local server.
       if (shouldAutoOpen(ftExpanded, full)) {
         open = true;
-        ftSetFileGlyph(icon, ent.name, true, true, wide);
+        ftSetFileGlyph(icon, ent.name, true, true);
         row.setAttribute("aria-expanded", "true");
         if (rootCall && st.defer) {
           // Drawn off the page and put under its row whole (drawing a big folder into the live tree row by row costs
@@ -692,8 +612,6 @@ async function ftRenderDir(path, container, prefix, st) {
       row.ondblclick = () => { if (ftDocked()) drawerShowFile(full, { preview: false }); };
     }
   }
-  // The width crossed while this listing awaited (a remembered subfolder listing): the rows drawn after that used the old width.
-  if (epoch !== ftGlyphEpoch) ftRepaintGlyphs(container);
   if (rootCall) {
     // The whole tree is drawn (a restored subtree included): the Tab stop is the row the user last had
     // focus on if it is still here, else the first row. Folders opened later never take it (st.rows is gone).
@@ -752,7 +670,7 @@ async function ftLoadRoot(opts) {
     // A status that landed while the rows were drawn off the page painted the old ones: these get its marks now.
     if (typeof gitRepaintRows === "function") gitRepaintRows();
     // A refresh asks again what the agent has changed since (Files drawer only).
-    if (typeof drawerLoadChanged === "function" && typeof drawerOwnsFileClicks === "function" && drawerOwnsFileClicks()) drawerLoadChanged(drawerState.sessionId);
+    if (typeof drawerLoadChanged === "function" && typeof drawerDotsSid === "function") drawerLoadChanged(drawerDotsSid());
     if (st.defer.length > 0) {
       await Promise.all(st.defer.map((open) => open()));
       if (gen === ftGen) {
@@ -1575,7 +1493,12 @@ async function initFileTree() {
   // that second fetch lands rendering zero rows with no retry.
   initDirPicker({
     workspaces: ws,
-    onPick: async (path) => { setFtRoot(path); await ftLoadRoot(); },
+    onPick: async (path) => {
+      // A root chosen by hand is nobody's: the phone's tree drops the session's marks (the dock's are the dock's).
+      if (typeof mobileFilesSet === "function") mobileFilesSet(null);
+      setFtRoot(path);
+      await ftLoadRoot();
+    },
     onOpenFile: (path) => openFile(path),
   });
 
@@ -1625,7 +1548,7 @@ async function initFileTree() {
 
 if (typeof module !== "undefined" && module.exports) {
   module.exports = {
-    iconFor, fileFamily, treeBranch, treeFollowTarget, ftEntriesFor, ftEntryIsDir, rootableCwd, treeCwd, insideAnyRoot, loadWorkspaceRoots, actionsLabel,
+    fileFamily, treeBranch, treeFollowTarget, ftEntriesFor, ftEntryIsDir, rootableCwd, treeCwd, insideAnyRoot, loadWorkspaceRoots, actionsLabel,
     listingReadOnly, rowMenuIds, rowMenuLabel, openRowMenu, ftApplyReadOnly, ftRenderDir,
     ftKeyAction, ftMenuGroups, promptNewFile, promptMkdir, promptRename, confirmDelete,
   };

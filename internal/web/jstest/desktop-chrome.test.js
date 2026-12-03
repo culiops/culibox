@@ -7,9 +7,13 @@ const assert = require("node:assert");
 const fs = require("node:fs");
 const path = require("node:path");
 
-const css = fs.readFileSync(path.join(__dirname, "..", "static", "desktop.css"), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
-const open = css.indexOf("@media (min-width: 701px) {");
-const block = css.slice(open); // the file is one block (desktop-scope.test.js)
+const strip = (s) => s.replace(/\/\*[\s\S]*?\*\//g, "");
+const desk = strip(fs.readFileSync(path.join(__dirname, "..", "static", "desktop.css"), "utf8"));
+const kitCss = strip(fs.readFileSync(path.join(__dirname, "..", "static", "kit.css"), "utf8"));
+// The rules read here: the kit's (kit.css, no width media) and the page's (the one desktop block of desktop.css), in link order.
+const css = kitCss + "\n" + desk;
+const open = desk.indexOf("@media (min-width: 701px) {");
+const block = kitCss + "\n" + desk.slice(open);
 
 // splitTop: a selector list's selectors. Only a comma outside parentheses and brackets
 // separates two, so ":is(#creds, #cred-drawer) .x" is one selector.

@@ -585,6 +585,23 @@ test("attentionClass: the shared fixture has rows to check", () => {
   assert.ok(attentionCases.length >= 10);
 });
 
+// The phone has no status groups: a waiting session sits in its workspace group, and the nav pip (waitingCount ->
+// needsYou) is the signal that something waits. The group's "N waiting" chip counts attentionClass "block", so the pip
+// must count at least every one of those: a session the chip counts that the pip does not is a waiting session the
+// phone user cannot see.
+test("every session a group's waiting chip counts (attentionClass block) is counted by the nav pip (needsYou)", () => {
+  let blocks = 0;
+  for (const c of attentionCases) {
+    const info = { ...c.info };
+    if (attentionClass(info) !== "block") continue;
+    blocks++;
+    assert.strictEqual(needsYou(info), true, c.name);
+    const withField = { ...c.info, attention: "block" };
+    assert.strictEqual(needsYou(withField), true, c.name + " (server field sent)");
+  }
+  assert.ok(blocks >= 4, "the fixture has block rows to check");
+});
+
 for (const c of attentionCases) {
   test("attentionClass derives '" + c.want + "' without the server field: " + c.name, () => {
     const info = { ...c.info };

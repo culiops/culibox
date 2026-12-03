@@ -5,7 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>CuliBox</title>
   <meta name="robots" content="noindex, nofollow">
-  <meta name="theme-color" content="#1e1e2e">
+  <meta name="theme-color" content="#0d0f12">
+  <link rel="manifest" href="/manifest.webmanifest">
   <!-- The server fills content with /v/<build id>, the versioned base of /vendor and /xterm (web.go); monacoload.js reads it. -->
   <meta name="culibox-asset-base" content="">
   <link rel="icon" id="favicon" type="image/svg+xml" href="/favicon.svg">
@@ -17,6 +18,8 @@
   <link rel="stylesheet" href="/tokens.css">
   <link rel="stylesheet" href="/primitives.css">
   <link rel="stylesheet" href="/app.css">
+  <link rel="stylesheet" href="/kit.css">
+  <link rel="stylesheet" href="/phone.css">
   <link rel="stylesheet" href="/desktop.css">
   <script>/* apply persisted sidebar state before first paint (no flash) */try{if(localStorage.getItem('sidebarHidden')==='1')document.documentElement.classList.add('sidebar-hidden');}catch(e){}</script>
   <script>/* apply persisted font sizes before first paint (no flash) */try{var _fp=JSON.parse(localStorage.getItem('agent-box:fontPrefs')||'{}');var _mob=window.innerWidth<=700;var _d=_mob?{code:['--fs-code',13],markdown:['--fs-md',15],filetree:['--fs-tree',14]}:{code:['--fs-code',12.5],markdown:['--fs-md',14],filetree:['--fs-tree',12]};for(var _k in _d){var _v=Number(_fp[_k]);if(!isFinite(_v))_v=_d[_k][1];_v=Math.min(32,Math.max(8,_v));document.documentElement.style.setProperty(_d[_k][0],_v+'px');}}catch(e){}</script>
@@ -84,7 +87,7 @@
         <div id="limits-mobile" hidden></div>
         <ul id="sessions"><li class="empty">Loading…</li></ul>
         <div id="spawn-row-mobile">
-          <button id="spawn-go-mobile" type="button" class="btn pri">+ new session</button>
+          <button id="spawn-go-mobile" type="button" class="btn pri">+ New session</button>
           <button id="desk-go-mobile" type="button" class="btn" hidden>Desk</button>
         </div>
       </div>
@@ -95,10 +98,10 @@
           <span>Files</span>
           <span class="grow"></span>
           <span class="path" id="files-path" hidden></span>
+          <button id="ft-upload" type="button" title="Upload files into the current folder" aria-label="Upload files"><svg data-uicon="upload" width="14" height="14" aria-hidden="true"></svg><span class="ft-up-lbl">Upload</span></button>
           <button id="ft-palette" type="button" title="Command palette" aria-label="Open command palette">&#8984;</button>
           <button id="ft-newdir" type="button" title="New folder in this folder" aria-label="New folder">+</button>
           <button id="ft-refresh" type="button" title="Re-read this folder (open folders collapse)" aria-label="Refresh file tree">↻</button>
-          <button id="ft-upload" type="button" title="Upload files into the current folder" aria-label="Upload files">↑</button>
           <input id="ft-upload-input" type="file" multiple hidden>
         </div>
         <div class="files-body">
@@ -131,13 +134,16 @@
     <div id="split-v" role="separator" aria-orientation="vertical" aria-label="Resize sidebar" aria-valuemin="200" aria-valuemax="560" aria-valuenow="290" tabindex="0" title="Drag or use the arrow keys to resize the sidebar, double-click to reset"></div>
     <div id="term-topbar">
       <button id="tt-back" class="ic" aria-label="Back to sessions">&#8249;</button>
+      <span id="tt-kind" hidden></span>
       <span id="tt-dot" class="dot"></span>
       <span id="tt-name" class="tt-name"></span>
+      <span id="tt-chips"></span>
       <span id="tt-st" class="tt-st" hidden></span>
       <span class="grow"></span>
       <span id="tt-ctx" class="bdg"></span>
       <button id="tt-more" class="ic" aria-label="Session actions">&#8943;</button>
     </div>
+    <div id="term-ask" hidden></div>
     <div id="term-chips" aria-label="Open sessions" hidden></div>
     <main id="grid" class="empty">
       <div class="placeholder">Spawn or open a session. Panes appear here.</div>

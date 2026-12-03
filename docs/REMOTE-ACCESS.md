@@ -34,6 +34,28 @@ CuliBox does not change how it is served for this. It has no built-in TLS, and y
 
 3. Open `https://<machine>.<tailnet>.ts.net` and allow notifications when the browser asks.
 
+### Installing on a phone, and one app per origin
+
+On an Android phone, Chrome's menu offers Install app (or Add to Home screen) for CuliBox when it is opened over HTTPS or from `localhost`, so the `https://<machine>.<tailnet>.ts.net` address above qualifies. Over plain `http` to an IP address, Chrome adds only a shortcut that opens a browser tab. CuliBox ships a web app manifest and icons and has no service worker, so nothing is cached on the phone and the installed app needs the same connection as the browser. The install itself has been checked against Chromium's installability rules, not on a real phone yet.
+
+A browser keeps cookies, storage and script access per origin, and an origin is scheme + host + port. Two web apps on one origin share all of it, and only one installed app per origin is clean. So give CuliBox its own origin: its own HTTPS port or its own name on the tailnet. Never serve it under a path of an origin that another web app uses.
+
+To give it its own HTTPS port, pick a port that Tailscale Serve allows for HTTPS and that nothing else on the machine uses, set `PORT` to it in your shell, and run:
+
+```sh
+tailscale serve --bg --https=${PORT:?} http://127.0.0.1:8899
+```
+
+The address is then `https://<machine>.<tailnet>.ts.net:<port>`. Because the port is not 443, the browser sends it in the `Host` header and CuliBox compares the whole value, so the entry in `allowed_hosts` must carry it:
+
+```json
+{
+  "allowed_hosts": ["<machine>.<tailnet>.ts.net:<port>"]
+}
+```
+
+Restart CuliBox. The name alone, without the port, would be refused with "host not allowed". With the default port 443 the browser leaves the port out, and the name alone is the right entry.
+
 Before you enable it: per Tailscale's HTTPS docs, every certificate is recorded in public Certificate Transparency logs, including the full name of each machine that gets one. Do not use this if the machine name is sensitive.
 
 Any reverse proxy you run yourself that serves HTTPS to the loopback port works the same way: add its public name to `allowed_hosts`.

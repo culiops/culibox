@@ -1048,6 +1048,7 @@ test("the viewer's line menu (ftShowMenu with plain nodes) clears the kit's clas
 const stripComments = (s) => s.replace(/\/\*[\s\S]*?\*\//g, "");
 const norm = (s) => stripComments(s).replace(/\s+/g, " ");
 const desktop = norm(read("desktop.css"));
+const kit = norm(read("kit.css")); // the tree's colours moved here (shared: file tree look), as `#files-pane`
 const app = norm(read("app.css"));
 // The declarations of the rule whose selector list contains `sel`, as one string ("" if none).
 function ruleBody(css, sel) {
@@ -1094,9 +1095,10 @@ test("the legacy #ft-menu look stays in app.css for the phone", () => {
   assert.match(ruleBody(app, "#ft-menu .ft-menu-path"), /word-break:\s*break-all/);
 });
 
-// ---- the tree's glyphs (#168 G5 1, 3): the phone's Nerd text, the desktop's Lucide svg, one per row ---------------------------
-// A row draws only the glyph its width shows (drawing both and hiding one in CSS made a 2000-entry folder ~75 % slower to
-// expand, phone included): the phone row is exactly today's (Nerd text, no svg, no chevron), the desktop row the svgs.
+// ---- the tree's glyphs (#168 G5 1, 3; mobile-kit Task 9): the dock's Lucide svgs at every width, one set per row -------------
+// The design (§6.2.3, mockup 02) gives the phone's Files tree the dock's icons and chevrons, so a row no longer depends on the
+// width: fileIcon's svg, the ellipsis, a chevron on a folder. A row still draws only one glyph set (drawing both and hiding one in
+// CSS made a 2000-entry folder ~75 % slower to expand).
 const GLYPH_LISTING = {
   "/h/w": { entries: [{ name: "src", is_dir: true }, { name: "main.go", is_dir: false }, { name: "notes.bin", is_dir: false }] },
   "/h/w/src": { entries: [{ name: "x.md", is_dir: false }, { name: "sub", is_dir: true }] },
@@ -1105,198 +1107,100 @@ const GLYPH_LISTING = {
 const kids = (n) => n.children.filter((c) => c instanceof Node);
 const svgOf = (icon) => kids(icon).find((c) => hasCls("ui-icon")(c));
 const iconOfRow = (c, name) => byCls(rowNamed(c, name), "ft-icon")[0];
-// What the phone row's cells hold: the text alone, no element.
-const phoneCell = (cell) => ({ text: cell.textContent, kids: kids(cell).length });
-const nerd = (w, name, isDir, open) => w.run("iconFor(" + JSON.stringify(name) + ", " + isDir + ", " + open + ")");
 
-test("a phone row draws today's Nerd glyphs only: the icon and the ⋯ are text, no svg, no chevron", async () => {
+test("a phone row draws the dock's glyphs: the Lucide icon, the ellipsis and a folder's chevrons, with no Nerd text", async () => {
   const w = world(390, GLYPH_LISTING);
-  const c = await w.render();
-  assert.deepStrictEqual(phoneCell(iconOfRow(c, "main.go")), { text: nerd(w, "main.go", false, false), kids: 0 }, "today's Go Nerd glyph");
-  assert.deepStrictEqual(phoneCell(iconOfRow(c, "src")), { text: nerd(w, "src", true, false), kids: 0 });
-  for (const r of rowsOf(c)) {
-    assert.deepStrictEqual(phoneCell(byCls(r, "ft-more")[0]), { text: "\uf141", kids: 0 }, nameOf(r) + ": F141, as before #168");
-    assert.strictEqual(byCls(r, "ft-chev").length, 0, nameOf(r) + ": the phone row has no chevron");
-    assert.strictEqual(r.all((n) => n.tag === "svg").length, 0, nameOf(r) + ": no svg at all");
-  }
-});
-
-test("a desktop row draws the Lucide glyph only: the svg is the cell's one child and adds no text", async () => {
-  const w = world(1280, GLYPH_LISTING);
   const c = await w.render();
   const go = iconOfRow(c, "main.go");
   assert.strictEqual(kids(go).length, 1);
   assert.strictEqual(svgOf(go).attrs["data-icon"], "file-code");
   assert.strictEqual(svgOf(go).attrs.width, "14");
-  assert.strictEqual(go.textContent, "", "no Nerd text on the desktop");
-  assert.strictEqual(svgOf(iconOfRow(c, "notes.bin")).attrs["data-icon"], "file", "an unknown extension is the plain file");
-  const dir = iconOfRow(c, "src");
-  assert.strictEqual(svgOf(dir).attrs["data-icon"], "folder");
-  assert.strictEqual(kids(dir).length, 1, "exactly one glyph");
-});
-
-test("row icon: opening and closing a folder updates the glyph its width shows", async () => {
-  const w = world(1280, GLYPH_LISTING);
-  const c = await w.render();
-  const row = rowNamed(c, "src");
-  const icon = byCls(row, "ft-icon")[0];
-  await w.run("ftRowOpeners").get(row).setOpen(true);
-  assert.strictEqual(svgOf(icon).attrs["data-icon"], "folder-open");
-  assert.strictEqual(kids(icon).length, 1, "replaced, not added to");
-  await w.run("ftRowOpeners").get(row).setOpen(false);
-  assert.strictEqual(svgOf(icon).attrs["data-icon"], "folder");
-  assert.strictEqual(kids(icon).length, 1);
-  const p = world(390, GLYPH_LISTING);
-  const pc = await p.render();
-  const prow = rowNamed(pc, "src");
-  const picon = byCls(prow, "ft-icon")[0];
-  await p.run("ftRowOpeners").get(prow).setOpen(true);
-  assert.deepStrictEqual(phoneCell(picon), { text: nerd(p, "src", true, true), kids: 0 });
-  await p.run("ftRowOpeners").get(prow).setOpen(false);
-  assert.deepStrictEqual(phoneCell(picon), { text: nerd(p, "src", true, false), kids: 0 });
-});
-
-test("a remembered-open folder is drawn open on the first render, at either width", async () => {
-  const w = world(1280, GLYPH_LISTING);
-  w.run("addExpanded(ftExpanded, '/h/w/src');");
-  assert.strictEqual(svgOf(iconOfRow(await w.render(), "src")).attrs["data-icon"], "folder-open");
-  const p = world(390, GLYPH_LISTING);
-  p.run("addExpanded(ftExpanded, '/h/w/src');");
-  assert.deepStrictEqual(phoneCell(iconOfRow(await p.render(), "src")), { text: nerd(p, "src", true, true), kids: 0 });
-});
-
-test("a desktop row's menu button is the ellipsis glyph alone, and keeps its name", async () => {
-  const c = await world(1280, GLYPH_LISTING).render();
+  assert.strictEqual(go.textContent, "", "no Nerd text on the phone either");
+  assert.strictEqual(svgOf(iconOfRow(c, "src")).attrs["data-icon"], "folder");
   for (const r of rowsOf(c)) {
     const more = byCls(r, "ft-more")[0];
-    assert.strictEqual(kids(more).length, 1, nameOf(r));
     assert.strictEqual(svgOf(more).attrs["data-icon"], "ellipsis", nameOf(r));
-    assert.strictEqual(more.textContent, "", nameOf(r));
+    assert.strictEqual(more.textContent, "", nameOf(r) + ": not F141");
     assert.ok(more.attrs["aria-label"], "an icon-only control keeps its accessible name");
+    assert.strictEqual(byCls(r, "ft-chev").length, hasCls("dir")(r) ? 1 : 0, nameOf(r) + ": a folder has its chevrons, a file none");
   }
 });
 
-test("chevrons follow aria-expanded: a desktop folder row carries both, a file row none, and a toggle redraws neither", async () => {
-  const w = world(1280, GLYPH_LISTING);
-  const c = await w.render();
-  const row = rowNamed(c, "src");
-  const chev = byCls(row, "ft-chev")[0];
-  assert.deepStrictEqual(kids(chev).map((s) => s.attrs["data-icon"]), ["chevron-right", "chevron-down"]);
-  assert.deepStrictEqual(kids(chev).map((s) => s.className), ["ui-icon ft-chev-r", "ui-icon ft-chev-d"]);
-  assert.strictEqual(chev.attrs["aria-hidden"], "true");
-  assert.strictEqual(kids(chev)[0].attrs.width, "14");
-  assert.strictEqual(row.children.indexOf(chev), 0, "the first child, where the ::before slot was");
-  assert.strictEqual(byCls(rowNamed(c, "main.go"), "ft-chev").length, 0);
-  const before = kids(chev);
-  await w.run("ftRowOpeners").get(row).setOpen(true);
-  assert.strictEqual(row.attrs["aria-expanded"], "true", "the attribute the stylesheet reads");
-  assert.deepStrictEqual(kids(chev), before, "the same two svgs: CSS picks the one to show");
-});
-
-// The shape every row has at a width, read back from the tree: what a crossing must leave behind.
+// The shape every row has, read back from the tree.
 const glyphShape = (c) => rowsOf(c).map((r) => {
   const icon = byCls(r, "ft-icon")[0], more = byCls(r, "ft-more")[0], chev = byCls(r, "ft-chev");
-  return [nameOf(r), svgOf(icon) ? svgOf(icon).attrs["data-icon"] : "nf:" + icon.textContent, kids(icon).length,
-    svgOf(more) ? svgOf(more).attrs["data-icon"] : "nf:" + more.textContent, chev.length ? r.children.indexOf(chev[0]) : -1];
+  return [nameOf(r), svgOf(icon) ? svgOf(icon).attrs["data-icon"] : "text:" + icon.textContent, kids(icon).length,
+    svgOf(more) ? svgOf(more).attrs["data-icon"] : "text:" + more.textContent, chev.length ? r.children.indexOf(chev[0]) : -1];
 });
 
-test("crossing the breakpoint redraws every row's glyphs for the new width, open folders included", async () => {
-  const w = world(1280, GLYPH_LISTING);
-  w.run("addExpanded(ftExpanded, '/h/w/src');");
-  const c = await w.render();
-  const wide = glyphShape(c);
-  const p = world(390, GLYPH_LISTING);
-  p.run("addExpanded(ftExpanded, '/h/w/src');");
-  const narrow = glyphShape(await p.render());
-  assert.notDeepStrictEqual(wide, narrow);
-  w.ctx.window.innerWidth = 390;
-  w.ctx.ftGlyphsCrossed();
-  assert.deepStrictEqual(glyphShape(c), narrow, "the phone's rows, exactly as a phone render draws them");
-  assert.strictEqual(c.all((n) => n.tag === "svg").length, 0);
-  w.ctx.window.innerWidth = 1280;
-  w.ctx.ftGlyphsCrossed();
-  assert.deepStrictEqual(glyphShape(c), wide, "and back: the desktop's rows, chevrons first");
-});
-
-test("a root load that the width crosses while it lists draws its whole subtree for the new width", async () => {
-  const w = world(1280, GLYPH_LISTING);
-  w.run("ftRootSel = document.createElement('input'); addExpanded(ftExpanded, '/h/w/src'); addExpanded(ftExpanded, '/h/w/src/sub');");
-  const list = w.ctx.api;
-  // The crossing lands while the deepest remembered folder lists: src's rows are drawn (off the page) for the desktop by then.
-  w.ctx.api = async (u) => {
-    if (u.includes(encodeURIComponent("/h/w/src/sub"))) { w.ctx.window.innerWidth = 390; w.ctx.ftGlyphsCrossed(); }
-    return list(u);
+test("the glyphs do not depend on the width: a phone and a desktop tree draw the same rows", async () => {
+  const mk = async (width) => {
+    const w = world(width, GLYPH_LISTING);
+    w.run("addExpanded(ftExpanded, '/h/w/src');");
+    return glyphShape(await w.render());
   };
-  await w.ctx.ftLoadRoot();
-  assert.ok(rowNamed(w.tree, "y.tf"), "the remembered subtree is drawn");
-  assert.strictEqual(w.tree.all((n) => n.tag === "svg").length, 0, "no desktop glyph is left on the phone");
-  assert.deepStrictEqual(phoneCell(iconOfRow(w.tree, "x.md")), { text: nerd(w, "x.md", false, false), kids: 0 });
+  const phone = await mk(390), desk = await mk(1280);
+  assert.deepStrictEqual(phone, desk);
+  assert.ok(phone.some((r) => r[1] === "folder-open"), "a remembered-open folder is drawn open on the first render");
+  assert.ok(phone.every((r) => r[1].indexOf("text:") !== 0 && r[3] === "ellipsis"));
 });
 
-// A folder opened by hand whose remembered-open subfolder lists while the width crosses: the rows drawn after that await
-// (z.go, after b) were drawn with the width the listing started at.
-const SPAN_LISTING = {
-  "/h/w": { entries: [{ name: "a", is_dir: true }, { name: "top.go", is_dir: false }] },
-  "/h/w/a": { entries: [{ name: "b", is_dir: true }, { name: "z.go", is_dir: false }] },
-  "/h/w/a/b": { entries: [{ name: "y.md", is_dir: false }] },
-};
-async function spanCross(from, to) {
-  const w = world(from, SPAN_LISTING);
-  w.run("addExpanded(ftExpanded, '/h/w/a/b');");
-  const c = await w.render();
-  const list = w.ctx.api;
-  w.ctx.api = async (u) => {
-    if (u.includes(encodeURIComponent("/h/w/a/b"))) { w.ctx.window.innerWidth = to; w.ctx.ftGlyphsCrossed(); }
-    return list(u);
-  };
-  await w.run("ftRowOpeners").get(rowNamed(c, "a")).setOpen(true);
-  return { w, c };
-}
-
-test("a listing that a crossing to the phone interrupts (a remembered subfolder listing) repaints the rows drawn after it", async () => {
-  const { w, c } = await spanCross(1280, 390);
-  assert.ok(rowNamed(c, "y.md") && rowNamed(c, "z.go"), "the whole subtree is drawn");
-  assert.strictEqual(c.all((n) => n.tag === "svg").length, 0, "no desktop glyph is left on the phone");
-  assert.strictEqual(byCls(c, "ft-chev").length, 0);
-  assert.deepStrictEqual(phoneCell(iconOfRow(c, "z.go")), { text: nerd(w, "z.go", false, false), kids: 0 });
-  assert.deepStrictEqual(phoneCell(byCls(rowNamed(c, "z.go"), "ft-more")[0]), { text: "\uf141", kids: 0 });
-});
-
-test("and a crossing to the desktop gives every row of that listing its svg, folders their chevrons", async () => {
-  const { c } = await spanCross(390, 1280);
-  for (const r of rowsOf(c)) {
-    const icon = byCls(r, "ft-icon")[0];
-    assert.ok(svgOf(icon), nameOf(r) + " draws the svg");
-    assert.strictEqual(icon.textContent, "", nameOf(r) + " has no Nerd text");
-    assert.strictEqual(svgOf(byCls(r, "ft-more")[0]).attrs["data-icon"], "ellipsis", nameOf(r));
-    assert.strictEqual(byCls(r, "ft-chev").length, hasCls("dir")(r) ? 1 : 0, nameOf(r));
+test("row icon: opening and closing a folder updates the glyph, at either width", async () => {
+  for (const width of [1280, 390]) {
+    const w = world(width, GLYPH_LISTING);
+    const c = await w.render();
+    const row = rowNamed(c, "src");
+    const icon = byCls(row, "ft-icon")[0];
+    await w.run("ftRowOpeners").get(row).setOpen(true);
+    assert.strictEqual(svgOf(icon).attrs["data-icon"], "folder-open", width);
+    assert.strictEqual(kids(icon).length, 1, "replaced, not added to");
+    await w.run("ftRowOpeners").get(row).setOpen(false);
+    assert.strictEqual(svgOf(icon).attrs["data-icon"], "folder", width);
+    assert.strictEqual(kids(icon).length, 1);
   }
 });
 
-test("a row carries its entry's name in data-name, and a repaint takes the glyph from it, never from the label", async () => {
-  const w = world(1280, GLYPH_LISTING);
-  const c = await w.render();
+test("chevrons follow aria-expanded: a folder row carries both, a file row none, and a toggle redraws neither", async () => {
+  for (const width of [1280, 390]) {
+    const w = world(width, GLYPH_LISTING);
+    const c = await w.render();
+    const row = rowNamed(c, "src");
+    const chev = byCls(row, "ft-chev")[0];
+    assert.deepStrictEqual(kids(chev).map((s) => s.attrs["data-icon"]), ["chevron-right", "chevron-down"]);
+    assert.deepStrictEqual(kids(chev).map((s) => s.className), ["ui-icon ft-chev-r", "ui-icon ft-chev-d"]);
+    assert.strictEqual(chev.attrs["aria-hidden"], "true");
+    assert.strictEqual(kids(chev)[0].attrs.width, "14");
+    assert.strictEqual(row.children.indexOf(chev), 0, "the first child, where the ::before slot was");
+    assert.strictEqual(byCls(rowNamed(c, "main.go"), "ft-chev").length, 0);
+    const before = kids(chev);
+    await w.run("ftRowOpeners").get(row).setOpen(true);
+    assert.strictEqual(row.attrs["aria-expanded"], "true", "the attribute the stylesheet reads");
+    assert.deepStrictEqual(kids(chev), before, "the same two svgs: CSS picks the one to show");
+  }
+});
+
+test("a row carries its entry's name in data-name", async () => {
+  const c = await world(390, GLYPH_LISTING).render();
   for (const r of rowsOf(c)) assert.strictEqual(r.attrs["data-name"], nameOf(r));
-  rowNamed(c, "main.go").setAttribute("aria-label", "label.md");
-  w.ctx.window.innerWidth = 390;
-  w.ctx.ftGlyphsCrossed();
-  assert.deepStrictEqual(phoneCell(byCls(c.all((n) => n.attrs["data-name"] === "main.go")[0], "ft-icon")[0]), { text: nerd(w, "main.go", false, false), kids: 0 });
 });
 
-test("app.js's breakpoint listener redraws the tree's glyphs", () => {
+test("nothing in the tree reads the width for its glyphs: no breakpoint repaint is left", () => {
+  const ft = fs.readFileSync(path.join(__dirname, "..", "static", "filetree.js"), "utf8");
   const app = fs.readFileSync(path.join(__dirname, "..", "static", "app.js"), "utf8");
-  const at = app.indexOf("window.matchMedia(mobileMediaQuery()).addEventListener(\"change\"");
-  assert.ok(at > 0);
-  assert.match(app.slice(at, app.indexOf("\n  });", at)), /ftGlyphsCrossed\(\)/);
+  for (const dead of ["ftWideGlyphs", "ftGlyphsCrossed", "ftRepaintGlyphs", "ftGlyphEpoch", "iconFor", "ICON_EXACT"]) {
+    assert.ok(!ft.includes(dead), "filetree.js has no " + dead);
+    assert.ok(!app.includes(dead), "app.js has no " + dead);
+  }
 });
 
-test("the tree's glyph CSS: the desktop shows the svg centred, the phone never shows one, the family colour keeps reaching it", () => {
-  for (const sel of [".ft-icon > .ui-icon", ".ft-more > .ui-icon", ".ft-chev"]) assert.match(ruleBody(app, sel), /display:\s*none/, "app.css hides " + sel);
+test("the tree's glyph CSS: kit.css shows the svg centred and the chevron, app.css no longer hides them, the family colour reaches the cell", () => {
+  for (const sel of [".ft-icon > .ui-icon", ".ft-more > .ui-icon", ".ft-chev"]) assert.ok(!/display:\s*none/.test(ruleBody(app, sel)), "app.css does not hide " + sel);
   assert.ok(!/\.ft-nf/.test(app + desktop), "no .ft-nf: a row holds one glyph, not two");
-  for (const sel of ["#drawer .ft-icon > .ui-icon", "#drawer .ft-more > .ui-icon"]) assert.match(ruleBody(desktop, sel), /display:\s*block/, sel);
-  assert.match(ruleBody(desktop, "#drawer .ft-node > .ft-icon"), /display:\s*flex[^}]*justify-content:\s*center/, "centred in the 2ch cell");
-  assert.match(ruleBody(desktop, "#drawer .ft-icon"), /color:\s*var\(--tree-icon\)/, "the family colours set the cell's colour, the svg is currentColor");
-  assert.ok(!/font-family/.test(ruleBody(desktop, "#drawer .ft-node > .ft-icon")));
+  for (const sel of ["#files-pane .ft-icon > .ui-icon", "#files-pane .ft-more > .ui-icon"]) assert.match(ruleBody(kit, sel), /display:\s*block/, sel);
+  assert.match(ruleBody(kit, "#files-pane .ft-node > .ft-icon"), /display:\s*flex[^}]*justify-content:\s*center/, "centred in the 2ch cell");
+  assert.match(ruleBody(kit, "#files-pane .ft-icon"), /color:\s*var\(--tree-icon\)/, "the family colours set the cell's colour, the svg is currentColor");
+  assert.ok(!/font-family/.test(ruleBody(kit, "#files-pane .ft-node > .ft-icon")));
+  assert.match(ruleBody(kit, "#files-pane .ft-branch"), /display:\s*none/, "the ├ └ prefix is not drawn on the phone either");
 });
 
 test("the dock's tree rows off screen skip their style and layout (content-visibility), held at a row's height; the phone's rows do not", () => {

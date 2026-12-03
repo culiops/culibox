@@ -67,6 +67,8 @@ const ICON_MENU = iconMapOf({
   bringhome: "arrow-down-to-line", check: "check", download: "download", upload: "upload", refresh: "refresh-cw",
   collapse: "chevrons-down-up", insert: "arrow-right-to-line", "folder-plus": "folder-plus",
   restart: "rotate-cw", "replies-on": "message-square-reply", "replies-off": "message-square-off",
+  // The phone sheet's jump to the terminal: the shell's glyph.
+  "open-terminal": ICON_LOCKED.shell,
   // The Credentials page's Add credential menu (G1 18-20), by the row's declared kind (credAddItems): one concept, one glyph.
   aws: ICON_RESOURCE.aws, github: ICON_RESOURCE.github, token: ICON_RESOURCE.token,
 });

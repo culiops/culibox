@@ -22,6 +22,8 @@
 //      diffNoText,       // in Changes mode: why there is no diff text to copy ("" = there is)
 //      lines,            // are there numbered lines to jump to (read view or editor)
 //      insert, reveal, rel, // {ok, title} from viewerpath.js; a boolean is accepted
+//      phone,            // the phone (mobileActive): the viewer is read-only there. Edit is never offered and Changes only as the way back
+//                        // while it is already on; Save and Cancel still follow `editing` (a window that crossed mid-edit keeps them)
 //      noInsert,         // the phone (insertOffered): Insert path at prompt is left out, not offered dead (insertDecision always refuses there)
 //      extras: [{key, label, title}],   // host buttons, between Find and ⋯
 //      keys: {find, gotoLine, save, zoomIn, zoomOut}}  // shortcutHint() strings, or absent
@@ -44,7 +46,8 @@ function viewerToolbarModel(s) {
   const changes = !!s.changes;
   const m = {};
 
-  m.edit = ent(!editing && !image && !s.box && !s.readOnly && !changes, true, "Edit", "Edit this file");
+  const phone = !!s.phone;
+  m.edit = ent(!phone && !editing && !image && !s.box && !s.readOnly && !changes, true, "Edit", "Edit this file");
   m.save = ent(editing, true, "Save", "Save" + hint("save"));
   m.cancel = ent(editing, true, "Cancel", "Discard changes and return to the read view");
   const noDiff = changes && !image ? s.diffNoText || "" : ""; // why there is no diff text to copy ("" = there is)
@@ -54,7 +57,8 @@ function viewerToolbarModel(s) {
   // Changes toggles the file and its diff vs HEAD. Offered for a git-changed file,
   // and kept while the diff is up even if the mark has gone (a revert), so the way
   // back to the file never disappears. Never over an image or the editor.
-  m.changes = ent((!!s.gitChanged || changes) && !image && !editing, true, "Changes",
+  // On a phone only the way back stays (founder: the phone viewer is read-only, no Changes to enter).
+  m.changes = ent(((!phone && !!s.gitChanged) || changes) && !image && !editing, true, "Changes",
     changes ? "Back to the file" : "Show what changed vs HEAD", changes);
   for (const x of Array.isArray(s.extras) ? s.extras : []) {
     if (!x || !x.key) continue;
@@ -118,6 +122,18 @@ if (typeof document !== "undefined") {
     if (e.key === "Escape" && vtOpen) { e.preventDefault(); vtOpen.close(true); }
   });
   window.addEventListener("resize", vtCloseMenus);
+  // The model reads the phone edge (Edit, Changes), so a window that crosses it repaints every toolbar: a viewer left
+  // as it was on the other side would offer Edit on a phone, or lack it back on a desktop, until the next git poll.
+  const vtIsPhone = () => typeof mobileActive === "function" && mobileActive(window.innerWidth);
+  let vtPhone = false;
+  window.addEventListener("load", () => { vtPhone = vtIsPhone(); }); // mobileshell.js loads after this file
+  window.addEventListener("resize", () => {
+    const now = vtIsPhone();
+    if (now === vtPhone) return;
+    vtPhone = now;
+    if (typeof ViewerTab === "undefined" || !ViewerTab.allViewers) return;
+    for (const v of ViewerTab.allViewers()) if (v.toolbarApi) v.toolbarApi.paint();
+  });
 }
 
 // buildViewerToolbar(viewer, host) -> {el, paint(), closeMenus()}.
@@ -320,6 +336,7 @@ function buildViewerToolbar(viewer, host) {
       lines: !!viewer.hasLines || !!(viewer.editing && viewer.cm),
       insert: insertTargetFor(viewer, viewer.insertCandidate()),
       noInsert: !insertOffered(),
+      phone: typeof mobileActive === "function" && mobileActive(window.innerWidth),
       reveal: revealable(viewer),
       rel: relativeAvail(viewer, root),
       extras: extras.map((x) => ({ key: x.key, label: x.label, title: x.title })),

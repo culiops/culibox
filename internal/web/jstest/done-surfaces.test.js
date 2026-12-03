@@ -112,14 +112,15 @@ test("renderRail48: a finished turn's dot is neutral and its hover says your tur
   assert.strictEqual(by.work.dot.className, "dot working");
 });
 
-test("renderSession: the desktop (compact) row draws deskDot, the phone's row keeps sessionDot", () => {
+test("renderSession: both rows, the desktop's and the phone's, draw deskDot (a finished turn is neutral)", () => {
   const src = fnSrc(read("app.js"), "renderSession");
-  // The page's takenOver fact rides along (F55); the phone row never reads it.
-  assert.match(src, /const act = compact \? deskDot\(s, \{ takenOver \}\) : sessionDot\(s\);/);
+  // The page's takenOver fact rides along (F55).
+  assert.match(src, /const act = deskDot\(s, \{ takenOver \}\);/);
+  assert.ok(!src.includes("sessionDot("), "no row draws the needs-you sessionDot any more");
 });
 
-test("desktop.css: the group header's colour is the kit's, and the done strip is neutral", () => {
-  const css = read("desktop.css").replace(/\/\*[\s\S]*?\*\//g, "");
+test("desktop.css: the group header's colour is the kit's, and the done strip (kit.css, shared: ask strip) is neutral", () => {
+  const css = (read("desktop.css") + "\n" + read("kit.css")).replace(/\/\*[\s\S]*?\*\//g, "");
   const rule = (sel) => { const m = new RegExp("(?:^|[}\\s])" + sel.replace(/[.[\]]/g, "\\$&") + "\\s*\\{([^}]*)\\}").exec(css); return m ? m[1] : null; };
   assert.strictEqual(rule(".grp.hot"), null, "the bespoke amber header rule is gone");
   const grp = rule(".grp");

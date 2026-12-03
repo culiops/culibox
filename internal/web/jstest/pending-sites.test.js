@@ -121,7 +121,6 @@ test("buildReplyComposer: the Send button wears Sending… while the POST runs; 
   assert.match(finallyBlock(b, start), /pendingSends\.delete\(s\.id\)/);
   // The phone's senders keep the toast: only the composer opts out.
   assert.match(body(src, "sendReplyFor"), /if \(!\(opts && opts\.quiet\)\) showToast\("Sent"\)/);
-  assert.match(src, /sendReplyFor\(s, digit\)/, "the phone card's quick replies call it with no options");
   assert.match(src, /sendReplyFor\(s, text\)\.then/, "the phone's reply sheet too");
 });
 

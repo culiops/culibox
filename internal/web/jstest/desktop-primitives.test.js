@@ -12,7 +12,9 @@ const path = require("node:path");
 
 const STATIC = path.join(__dirname, "..", "static");
 const stripComments = (s) => s.replace(/\/\*[\s\S]*?\*\//g, "");
-const raw = fs.readFileSync(path.join(STATIC, "desktop.css"), "utf8");
+// The kit lives in kit.css and the page rules in desktop.css; the browser sees them in that order (kit-scope.test.js
+// pins the links), so the text read here is the two joined in that order: the same text as before the kit moved out.
+const raw = fs.readFileSync(path.join(STATIC, "kit.css"), "utf8") + "\n" + fs.readFileSync(path.join(STATIC, "desktop.css"), "utf8");
 
 const OPEN = "/* === kit primitives (2026-11, #171) === */";
 const CLOSE = "/* === end kit primitives === */";
@@ -26,7 +28,7 @@ function fence(src) {
 }
 const sections = () => {
   const f = fence(raw);
-  assert.ok(f, "desktop.css has the fenced kit section");
+  assert.ok(f, "kit.css has the fenced kit section");
   return f;
 };
 

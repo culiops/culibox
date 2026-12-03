@@ -88,7 +88,7 @@ function reconcileRows(ul, sessions, render, sigOf) {
 // context %, the tier label, a reply in flight, a terminal parked because
 // another tab took the session (the row then reads "open in another tab"), and
 // a nested shell's "shell N" label (which moves when a sibling appears or goes), and
-// the row's kind icon (which appears when the profile list lands).
+// the row's kind icon (which appears when the profile list lands), and whether it is the phone's row.
 // A field the row does not render must NOT be here, or the row re-renders (and
 // drops focus) for nothing.
 // The row's attention (blocked / finished turn / finished turn with a background
@@ -115,6 +115,9 @@ function rowSig(s, local) {
     JSON.stringify(v.aws_connections),
     // The CPU and memory line and its warnings (resRowSig, resline.js).
     l.res || "",
+    // The phone's row (the account chip, the action sheet, the guard warning alone) is not the desktop's: crossing the
+    // breakpoint rebuilds every row. The account chip reads the session's account.
+    !!l.phone, v.account || "",
   ]);
 }
 

@@ -174,11 +174,57 @@ test("a failed poll keeps what the banner said", async () => {
   assert.strictEqual(slot.hidden, false);
 });
 
-test("a phone draws no banner (the sidebar banners are desktop only)", async () => {
+test("a phone draws the banner too: the same title and body, Dismiss only (no Open Health: it has no phone target)", async () => {
   const { box, slot } = page();
   box.phone = true;
   box.diskBannerStart();
   await flush();
-  assert.strictEqual(slot.hidden, true);
-  assert.strictEqual(slot.children.length, 0);
+  assert.strictEqual(slot.hidden, false);
+  const b = slot.children[0];
+  assert.strictEqual(b.className, "banner is-needs");
+  assert.strictEqual(b.getAttribute("role"), "status");
+  assert.strictEqual(b.querySelector(".banner-title").textContent, "Low disk space");
+  assert.strictEqual(b.querySelector("p").textContent,
+    "Disk with CuliBox's data is almost full: 8.4 GB free of 96 GB. A full disk stops the store, the audit log and running sessions.");
+  assert.deepStrictEqual(buttons(slot).map((x) => x.textContent), ["Dismiss"]);
+  assert.deepStrictEqual(box.fetched, ["/api/health/disk"], "the same one fetch as the desktop, no phone poll of its own");
+  buttons(slot)[0].click();
+  assert.strictEqual(slot.hidden, true, "Dismiss works on the phone");
+});
+
+test("a phone with a critical disk: the alert, and no button at all", async () => {
+  const { box, slot } = page();
+  box.phone = true;
+  box.next = CRIT;
+  box.diskBannerStart();
+  await flush();
+  assert.strictEqual(slot.hidden, false);
+  assert.strictEqual(slot.children[0].getAttribute("role"), "alert");
+  assert.strictEqual(slot.children[0].className, "banner is-needs hl-crit");
+  assert.deepStrictEqual(buttons(slot).map((x) => x.textContent), []);
+});
+
+test("crossing the phone edge repaints from the last report, with no new fetch", async () => {
+  const { box, slot } = page();
+  box.phone = true;
+  box.diskBannerStart();
+  await flush();
+  assert.deepStrictEqual(buttons(slot).map((x) => x.textContent), ["Dismiss"]);
+  box.phone = false;
+  box.diskBannerSync();
+  assert.deepStrictEqual(buttons(slot).map((x) => x.textContent), ["Open Health", "Dismiss"]);
+  box.phone = true;
+  box.diskBannerSync();
+  assert.deepStrictEqual(buttons(slot).map((x) => x.textContent), ["Dismiss"]);
+  assert.strictEqual(box.fetched.length, 1, "a crossing repaints; it never fetches");
+});
+
+test("a repaint with nothing changed leaves the banner node alone (a screen reader hears it once)", async () => {
+  const { box, slot } = page();
+  box.phone = true;
+  box.diskBannerStart();
+  await flush();
+  const first = slot.children[0];
+  box.diskBannerSync();
+  assert.strictEqual(slot.children[0], first);
 });

@@ -2521,7 +2521,7 @@ test("Missing is a neutral chip and Ready is green text, in the tables and in Le
 
 // The stylesheet half: read off desktop.css like settings-shell.test.js does (a browser draws it, a test cannot).
 const stripCss = (s) => s.replace(/\/\*[\s\S]*?\*\//g, "");
-const DESK = stripCss(fs.readFileSync(path.join(STATIC, "desktop.css"), "utf8"));
+const DESK = stripCss(fs.readFileSync(path.join(STATIC, "kit.css"), "utf8") + "\n" + fs.readFileSync(path.join(STATIC, "desktop.css"), "utf8"));
 function parseCss(src) {
   const rules = [];
   const stack = [];

@@ -335,6 +335,13 @@ function renderStoreBody(s, opts) {
     if (m.text) body.appendChild(storeEl("div", "storetxt", m.text));
     return body;
   }
+  if (m.kind === "pointer" && inStrip && opts.phone) {
+    // The phone has no sidebar to point at, and its one passphrase form is the full-width banner at the top of the page
+    // (paintStoreBanner), so the strip says where it is: no second form, and no Unlock… (storeFocusField finds nothing here).
+    body.appendChild(storeEl("div", "storetxt", "Credentials from the store can\u2019t be fetched. " +
+      (storeLiveSignedOut() ? "Sign in again" : "Unlock it") + " in the banner at the top of the page."));
+    return body;
+  }
   if (m.kind === "pointer") {
     if (!inStrip) body.appendChild(storeEl("div", "storetitle", m.title));
     body.appendChild(storeEl("div", "storetxt", m.text));

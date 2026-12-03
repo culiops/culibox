@@ -11,7 +11,8 @@ const path = require("node:path");
 
 const STATIC = path.join(__dirname, "..", "static");
 const stripComments = (s) => s.replace(/\/\*[\s\S]*?\*\//g, "");
-const rawDesktop = fs.readFileSync(path.join(STATIC, "desktop.css"), "utf8");
+// The kit is kit.css's and the page rules desktop.css's; the browser reads them in that order (kit-scope.test.js pins the links).
+const rawDesktop = fs.readFileSync(path.join(STATIC, "kit.css"), "utf8") + "\n" + fs.readFileSync(path.join(STATIC, "desktop.css"), "utf8");
 const desktop = stripComments(rawDesktop);
 const app = stripComments(fs.readFileSync(path.join(STATIC, "app.css"), "utf8"));
 
