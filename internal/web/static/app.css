@@ -2,7 +2,7 @@
        stack, so ordinary text never reaches it and only icon codepoints do.
        The Mono variant specifically: its glyphs are single-width, and a
        proportional fallback would break xterm's character-cell measurement.
-       Symbols Nerd Font now serves only the xterm fallback (terminal-tab.js:422-427) and the frozen phone UI (the Files tree glyphs and the header settings gear). The desktop UI draws no Nerd glyph since #168. */
+       Symbols Nerd Font now serves only the xterm fallback (terminal-tab.js:422-427) and the frozen phone UI (the header settings gear); the Files tree draws svg icons (kit.css `#files-pane`). The desktop UI draws no Nerd glyph since #168. */
     @font-face {
       font-family: "Symbols Nerd Font";
       src: url("/vendor/symbols-nerd-font-subset.ttf") format("truetype");
@@ -920,12 +920,10 @@
        plus a 3px accent bar, so the mark does not rest on the wash alone. */
     .ft-node.ft-sel { background: var(--sel); box-shadow: inset 3px 0 0 var(--accent); }
     .ft-node.ft-sel:focus { outline: none; }
-    .ft-node.dir { color: var(--accent); }
     .ft-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
     /* 2ch, not em: the tree is character-aligned, so the icon must occupy whole
        character cells or a wide glyph shifts every name in the column. */
-    .ft-icon { flex: none; width: 2ch; text-align: center; font-family: "Symbols Nerd Font"; color: var(--muted); }
-    .ft-node.dir .ft-icon { color: var(--accent); }
+    .ft-icon { flex: none; width: 2ch; text-align: center; font-family: "Symbols Nerd Font"; }
     /* Box-drawing, so it must sit on the character grid: no letter-spacing, no
        ellipsis, never shrink. --border would measure 1.38 here and vanish (the
        mistake the status-line separators made); full --muted at 5.65 competes

@@ -434,7 +434,7 @@ async function ftRenderDir(path, container, prefix, st) {
     ftSetFileGlyph(icon, ent.name, isDir, false);
     icon.setAttribute("aria-hidden", "true"); // decorative: the name is the label
     // The file's family, for the dock's icon colours. Every tree gets it, whether or not the dock is open now: a tree drawn before
-    // the dock opens (the root, a restored folder) is the one the dock then shows. Only desktop.css's #drawer rules draw it.
+    // the dock opens (the root, a restored folder) is the one the dock then shows. Only kit.css's `#files-pane` rules draw it (the dock and the phone's Files screen).
     if (!isDir) {
       const fam = fileFamily(ent.name);
       if (fam) row.dataset.fam = fam;

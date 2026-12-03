@@ -1429,7 +1429,7 @@
   /* No match: app.css turns the field's border red (0,3,0), which the kit's field focus (0,3,2) would repaint accent while the
      user is still typing in it. Keep the red, with 2px of accent outside it (0,4,0 beats the kit rule). */
   .vf-bar.vf-none .vf-input:focus-visible { border-color: var(--danger); box-shadow: 0 0 0 2px var(--accent); }
-  /* --- the dock's explorer tree: the rows' layout, colours and marks are kit.css ("shared: file tree look"), as `#files-pane`. ---
+  /* --- the dock's explorer tree: the rows' layout, colours and marks are kit.css ("shared: file tree look"), as `#files-pane`. --- */
   /* #168 perf: a row's glyph is an svg, several elements per row, so a 2000-entry folder was ~70 % slower to expand than with
      the Nerd text. A row off screen skips its style and layout (as .md-chunk does), held at a row's height: exactly max(22px,
      the line), as above, with no remembered height, so a --fs-tree change reaches the unseen rows too. Nothing in a row draws
