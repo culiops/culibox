@@ -1272,7 +1272,7 @@ class Cell {
     if (model || done) {
       this._strip = phone ? buildNeedStrip(s, model, () => positionDrawer(), { phone: true, tab: cellTerminal(this) })
         : buildNeedStrip(s, model, () => positionDrawer());
-      const fld = draft && draft.sid === s.id && this._strip.querySelector ? this._strip.querySelector(".fld") : null;
+      const fld = draft && draft.sid === s.id && this._strip.querySelector ? this._strip.querySelector(".replystrip .fld") : null;
       if (fld) fld.value = draft.text;
       mountNeedStrip(this, this._strip);
     }
@@ -1281,8 +1281,10 @@ class Cell {
   }
 
   // _replyDraft: the text in the strip's reply field and the session it was typed for, or null (no strip, no field, empty).
+  // Only the reply row's field (.replystrip .fld): a strip can also hold the store-unlock form's passphrase field
+  // (`fld storepass`), which must never be stashed or written into a reply.
   _replyDraft() {
-    const f = this._strip && this._strip.querySelector ? this._strip.querySelector(".fld") : null;
+    const f = this._strip && this._strip.querySelector ? this._strip.querySelector(".replystrip .fld") : null;
     return f && f.value ? { sid: this._strip.dataset.sid, text: f.value } : null;
   }
 

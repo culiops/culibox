@@ -59,4 +59,8 @@
   /* The reply strip (app.css `.replystrip`: amber-tinted, a top rule, its own padding) is the strip's last row here: the
      strip already carries the tint, so the row is plain. */
   #term-ask .needstrip .replystrip { grid-column: 1 / -1; padding: 0; background: transparent; border-top: 0; }
+  /* A sign-in or store-unlock strip (.rich, kit.css) is a flex row of label | body: the reply row would become a third column and
+     squeeze the body to a sliver (measured: one letter per line). It wraps onto its own full-width line instead. */
+  #term-ask .needstrip.rich { flex-wrap: wrap; }
+  #term-ask .needstrip.rich .replystrip { flex: 1 1 100%; margin-top: 8px; }
 }

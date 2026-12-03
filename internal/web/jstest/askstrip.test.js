@@ -733,7 +733,16 @@ function paneSync(over) {
     ssoLocalSig: () => "", ssoDoneShown: () => false, positionDrawer: () => {}, replyFocused: false,
     buildNeedStrip: (s, model, onSize, opts) => {
       const n = new Node("div"); n.model = model; n.opts = opts; n.contains = () => false; n.dataset.sid = s.id;
-      n.fld = new Node("input"); n.querySelector = (sel) => (sel === ".fld" && opts && opts.phone ? n.fld : null); // the phone's reply field
+      // The phone's reply field; the store-unlock form's password field (`fld storepass`) is in the strip when a test asks for it, and an
+      // unscoped ".fld" finds it FIRST, as in the real DOM (the form sits in the body, before the reply row).
+      n.fld = new Node("input"); n.fld.className = "fld";
+      n.pw = box.withPassword ? Object.assign(new Node("input"), { className: "fld storepass", value: box.withPassword }) : null;
+      n.querySelector = (sel) => {
+        if (!(opts && opts.phone)) return null;
+        if (sel === ".replystrip .fld") return box.noReplyRow ? null : n.fld;
+        if (sel === ".fld") return n.pw || n.fld;
+        return null;
+      };
       built.push(n); return n;
     },
     mountNeedStrip: (cell, strip) => { (cell._elev || cell.bar).after(strip); },
@@ -999,6 +1008,60 @@ test("desktop: the pane strip carries no reply draft (its composer has its own)"
   p.box.lastSessions = [{ ...WAIT, summary: "two" }];
   p.cell.syncStrip();
   assert.strictEqual(p.built[1].fld.value, "");
+});
+
+test("phone draft: only the reply strip's field is carried, never a store-unlock passphrase", () => {
+  const p = paneSync({ window: { innerWidth: 390 }, mobileActive: () => true, withPassword: "hunter2" });
+  p.box.mountNeedStrip = () => {};
+  p.box.focusedCell = p.cell;
+  p.box.lastSessions = [WAIT];
+  p.cell.syncStrip();
+  p.built[0].fld.value = "half";
+  p.box.lastSessions = [{ ...WAIT, summary: "two" }];
+  p.cell.syncStrip();
+  assert.strictEqual(p.built[1].fld.value, "half", "the reply field's text carries");
+  assert.strictEqual(p.built[1].pw.value, "hunter2", "the password field is left as built (the stub builds it with the value); it is not touched");
+  p.built[1].pw.value = "typed passphrase";
+  // a strip with only a password field (no reply row): no draft, nothing written anywhere
+  const q = paneSync({ window: { innerWidth: 390 }, mobileActive: () => true, withPassword: "x", noReplyRow: true });
+  q.box.mountNeedStrip = () => {};
+  q.box.focusedCell = q.cell;
+  q.box.lastSessions = [WAIT];
+  q.cell.syncStrip();
+  q.built[0].pw.value = "secret";
+  q.box.lastSessions = [{ ...WAIT, summary: "two" }];
+  q.cell.syncStrip();
+  assert.strictEqual(q.built.length, 2);
+  assert.strictEqual(q.built[1].fld.value, "", "the passphrase was not stashed into the reply field");
+  assert.strictEqual(q.built[1].pw.value, "x", "and the new password field got nothing from the old one");
+  assert.strictEqual(q.cell._draft, null);
+  // an unfocused cell does not stash it either
+  q.box.focusedCell = {};
+  q.cell.syncStrip();
+  assert.strictEqual(q.cell._draft, null);
+});
+
+test("phone SSO strip: Sign in and Copy host command, no Open terminal and no composer even for a replyable session", () => {
+  const app = read("app.js");
+  const box = {
+    document: { createElement: (t) => new Node(t), createTextNode: (t) => Object.assign(new Node("#text"), { own: t }) },
+    ensureSSOStatus: () => {}, ssoModel: () => ({ text: "AWS sign-in expired", login: null, command: "aws sso login --profile x", reply: true }),
+    ssoNote: (t) => Object.assign(new Node("p"), { own: t }), ssoStarting: new Set(), ssoSignIn: () => {}, copyText: () => {}, showToast: () => {},
+    stripOpenButton: () => { const b = new Node("button"); b.textContent = "Open terminal"; return b; },
+    openTerminal: () => {}, buildCardComposer: () => { box.composers++; return { form: new Node("form"), why: new Node("span"), refresh() {} }; },
+    composers: 0, mobileActive: () => true, window: { innerWidth: 390 }, ssoExpiryText: () => "", ssoTimeLeft: () => "", ssoCodeEl: () => new Node("div"),
+  };
+  const ctx = vm.createContext(box);
+  new vm.Script(fnSrc(app, "renderSSOBody") + "\nglobalThis.renderSSOBody = renderSSOBody;").runInContext(ctx);
+  const ph = box.renderSSOBody({ id: "s1", name: "s1" }, { strip: true, phone: true });
+  assert.deepStrictEqual(ph.byClass("nacts")[0].buttons().map((b) => b.textContent), ["Sign in", "Copy host command"]);
+  assert.strictEqual(box.composers, 0, "the reply strip is the phone's one composer");
+  assert.strictEqual(ph.className, "nbody ssocard", "keeps the strip's body layout (nbody dissolves into the strip's grid)");
+  // desktop strip: Open terminal and the composer
+  const dk = box.renderSSOBody({ id: "s1", name: "s1" }, { strip: true });
+  box.mobileActive = () => false;
+  assert.deepStrictEqual(dk.byClass("nacts")[0].buttons().map((b) => b.textContent), ["Sign in", "Copy host command", "Open terminal"]);
+  assert.strictEqual(box.composers, 1);
 });
 
 test("syncStrip: with no need, the kept sign-in line is a strip of its own and goes when the line goes (F63)", () => {
