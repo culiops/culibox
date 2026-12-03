@@ -158,3 +158,21 @@ test("phone.css: the tab chips reach the tap floor both ways", () => {
   assert.equal(declared(phoneCss, "#term-chips .chip-x", "min-width"), "var(--tap)");
   assert.equal(declared(phoneCss, "#term-chips .chip-x", "min-height"), "var(--tap)");
 });
+
+// V1 (verifier row 6): a long session name used to squeeze #tt-chips (overflow hidden, shrinkable) and clip a chip mid-glyph.
+// The name gives way, never the chips; the full name stays reachable through a title.
+test("phone.css: a long name ellipsizes and the header chips never shrink", () => {
+  assert.equal(declared(phoneCss, "#tt-name", "min-width"), "0");
+  assert.equal(declared(phoneCss, "#tt-name", "overflow"), "hidden");
+  assert.equal(declared(phoneCss, "#tt-name", "text-overflow"), "ellipsis");
+  assert.equal(declared(phoneCss, "#tt-name", "white-space"), "nowrap");
+  assert.equal(declared(phoneCss, "#tt-chips", "flex"), "none");
+  assert.equal(declared(phoneCss, "#tt-chips .dchip", "flex"), "none");
+  assert.equal(declared(phoneCss, "#tt-chips .dchip", "white-space"), "nowrap");
+});
+
+test("renderTermTopbar carries the full name in #tt-name's title (session and viewer), by property only", () => {
+  const body = fnBody(appSrc, "renderTermTopbar");
+  assert.equal((body.match(/nm\.title = nm\.textContent;/g) || []).length, 2, "both the viewer and the session branch");
+  assert.ok(!/innerHTML/.test(body), "no innerHTML");
+});

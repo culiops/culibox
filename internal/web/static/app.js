@@ -1482,6 +1482,7 @@ function renderTermTopbar() {
     if (kind) { kind.textContent = ""; kind.hidden = true; }
     if (chips) chips.textContent = "";
     nm.textContent = t.name || "";
+    nm.title = nm.textContent;
     ctx.textContent = "";
     ctx.hidden = true;
     // m4: a viewer has no connection state of its own — same reasoning as
@@ -1494,6 +1495,7 @@ function renderTermTopbar() {
   dot.className = a.cls;
   dot.title = a.title;
   nm.textContent = t ? (t.name || t.id) : "";
+  nm.title = nm.textContent;
   // The kit's header: the kind logo carries the state (as a session row's does), then the row's own chips (the host or
   // box chip, the account). A session the list does not know yet, or no logo (profiles not loaded), keeps the dot.
   const s = sessionForTab(t);

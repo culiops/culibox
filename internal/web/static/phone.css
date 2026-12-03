@@ -82,8 +82,12 @@
   #tt-kind .ak-waiting::after { content: ""; position: absolute; inset: -3px; border: 1.5px solid var(--warn-fg); border-radius: 50%; pointer-events: none; }
   #tt-kind .ak-crashed { color: var(--danger); }
   #term-topbar .tt-name { flex: 0 1 auto; font-size: var(--t-md); font-weight: var(--w-semibold); }
+  /* A long name gives way, never the chips: the name is the one thing that shrinks (an ellipsis, the full name in its title),
+     the chips keep their whole width (verifier row 6: they were clipped mid-glyph). */
+  #tt-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   /* kit.css `#sessions .dchip.tchip` (the tier chip's glyph then its word) is scoped to the rows. */
-  #tt-chips { flex: 0 1 auto; min-width: 0; display: flex; align-items: center; gap: 6px; overflow: hidden; }
+  #tt-chips { flex: none; display: flex; align-items: center; gap: 6px; }
+  #tt-chips .dchip { flex: none; white-space: nowrap; }
   #tt-chips .dchip.tchip { display: inline-flex; align-items: center; gap: 3px; }
   #tt-chips .dchip .tchip-i { flex: none; }
   #tt-chips .dchip.host .tchip-i { color: var(--fg); }
