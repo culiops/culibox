@@ -1431,6 +1431,12 @@ function renderMobileChips() {
   renderTermTopbar();
   // The ask strip under that header follows the same focused tab (tabs.js), for the same reason.
   if (typeof mobileAskSync === "function") mobileAskSync();
+  // Under a file tab there is no terminal for the snippet row and the key bar to send to: phone.css hides #term-input
+  // while html.mobile-file-tab is set. When they come back the terminal's pane is shorter again, so it refits.
+  const root = document.documentElement;
+  const was = root.classList.contains("mobile-file-tab");
+  const hide = root.classList.toggle("mobile-file-tab", typeof mobileActive === "function" && mobileActive(window.innerWidth) && mobileKeysHidden(focused));
+  if (was && !hide) requestAnimationFrame(() => focusedTerminal()?.fit());
 }
 
 // --- mobile terminal: session topbar (M2) -----------------------------------
@@ -1459,6 +1465,8 @@ function renderTermTopbar() {
   if (!bar) return;
   if (typeof mobileActive !== "function" || !mobileActive(window.innerWidth)) return;
   const dot = document.getElementById("tt-dot");
+  const kind = document.getElementById("tt-kind");
+  const chips = document.getElementById("tt-chips");
   const nm = document.getElementById("tt-name");
   const ctx = document.getElementById("tt-ctx");
   const more = document.getElementById("tt-more");
@@ -1470,6 +1478,9 @@ function renderTermTopbar() {
   if (isViewer) {
     dot.className = "dot unknown";
     dot.title = "";
+    dot.hidden = false;
+    if (kind) { kind.textContent = ""; kind.hidden = true; }
+    if (chips) chips.textContent = "";
     nm.textContent = t.name || "";
     ctx.textContent = "";
     ctx.hidden = true;
@@ -1483,6 +1494,13 @@ function renderTermTopbar() {
   dot.className = a.cls;
   dot.title = a.title;
   nm.textContent = t ? (t.name || t.id) : "";
+  // The kit's header: the kind logo carries the state (as a session row's does), then the row's own chips (the host or
+  // box chip, the account). A session the list does not know yet, or no logo (profiles not loaded), keeps the dot.
+  const s = sessionForTab(t);
+  const ak = s ? deskKindEl(s, { dot: deskDot(s) }) : null;
+  if (kind) { kind.textContent = ""; if (ak) kind.append(ak); kind.hidden = !ak; }
+  dot.hidden = !!ak;
+  if (chips) { chips.textContent = ""; if (s) for (const c of rowChipEls(s, true)) chips.append(c); }
   const u = (t && typeof t.usage === "function") ? t.usage() : null;
   if (u && typeof u.pct === "number") {
     ctx.textContent = u.pct + "%";

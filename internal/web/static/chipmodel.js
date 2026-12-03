@@ -57,6 +57,13 @@ function shouldScrollToFocused(focused, lastScrolled) {
   return !!focused && focused !== lastScrolled;
 }
 
+// mobileKeysHidden: the phone's snippet row and key bar send keys to a terminal, so they hide while a file tab is the
+// active tab (a viewer has no terminal to send to). A terminal tab, or no tab at all, keeps them. A function
+// declaration (not a const) so the classic-script page sees it as a global.
+function mobileKeysHidden(tab) {
+  return !!tab && tab.kind === "viewer";
+}
+
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { chipModel, shouldScrollToFocused };
+  module.exports = { chipModel, shouldScrollToFocused, mobileKeysHidden };
 }

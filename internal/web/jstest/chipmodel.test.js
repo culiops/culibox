@@ -2,6 +2,9 @@
 "use strict";
 const test = require("node:test");
 const assert = require("node:assert");
+const fs = require("node:fs");
+const path = require("node:path");
+const vm = require("node:vm");
 const m = require("../static/chipmodel.js");
 
 function term(id, name) { return { kind: "terminal", id, name }; }
@@ -116,4 +119,25 @@ test("shouldScrollToFocused: false when nothing is focused, regardless of lastSc
   const t = term("s1", "a");
   assert.equal(m.shouldScrollToFocused(null, null), false);
   assert.equal(m.shouldScrollToFocused(null, t), false);
+});
+
+// mobileKeysHidden: the phone's snippet row and key bar are for a terminal; under a file tab they send keys to nothing.
+test("mobileKeysHidden: true only for a viewer tab", () => {
+  assert.equal(m.mobileKeysHidden(null), false);
+  assert.equal(m.mobileKeysHidden(undefined), false);
+  assert.equal(m.mobileKeysHidden({ kind: "terminal" }), false);
+  assert.equal(m.mobileKeysHidden(term("s1", "a")), false);
+  assert.equal(m.mobileKeysHidden({ kind: "viewer" }), true);
+  assert.equal(m.mobileKeysHidden(viewer("/h/a.md")), true);
+});
+
+// The page loads chipmodel.js as a classic script: a top-level function is on the global object, a const is not, and
+// require() above would mask a name that was declared the wrong way. Run it with no module.exports.
+test("chipmodel.js as a classic script: mobileKeysHidden is a global function", () => {
+  const ctx = {};
+  vm.createContext(ctx);
+  new vm.Script(fs.readFileSync(path.join(__dirname, "..", "static", "chipmodel.js"), "utf8"), { filename: "chipmodel.js" }).runInContext(ctx);
+  assert.equal(typeof ctx.mobileKeysHidden, "function");
+  assert.equal(ctx.mobileKeysHidden({ kind: "viewer" }), true);
+  assert.equal(ctx.mobileKeysHidden({ kind: "terminal" }), false);
 });
