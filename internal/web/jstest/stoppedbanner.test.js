@@ -176,12 +176,141 @@ test("start paints the banner from the list: amber status block, title, body, tw
   assert.deepStrictEqual(btns(slot).map((x) => x.textContent), ["Reopen all", "End all"]);
 });
 
-test("the banner shows on the phone too: no mobileActive gate", () => {
+test("design §2.3: the banner shows on the phone too, no mobileActive gate on whether it shows", () => {
   const { box, slot } = page({ width: 390 });
   box.mobileActive = () => true;
   box.stoppedBannerStart();
   assert.strictEqual(slot.hidden, false);
-  assert.strictEqual(btns(slot).length, 2);
+  assert.strictEqual(btns(slot).length, 3, "the title button, Reopen all, End all");
+});
+
+// The phone's one-row build (design §2.3): the page's mobileActive decides, as diskbanner.js does.
+function phonePage(opts) {
+  const p = page(Object.assign({ width: 390 }, opts));
+  p.box.phone = true;
+  p.box.mobileActive = () => p.box.phone;
+  return p;
+}
+
+test("design §2.3: a phone stopped banner is one row: a title button (aria-expanded=false) and Reopen all; the paragraph and End all are in .banner-more", () => {
+  const { box, slot } = phonePage();
+  box.stoppedBannerStart();
+  const b = slot.children[0];
+  assert.strictEqual(b.className, "banner is-needs");
+  assert.strictEqual(b.getAttribute("role"), "status");
+  const tog = b.querySelector(".banner-tog");
+  assert.strictEqual(tog.tag, "button");
+  assert.strictEqual(tog.type, "button");
+  assert.strictEqual(tog.className, "banner-title banner-tog");
+  assert.strictEqual(tog.textContent, "2 sessions stopped while CuliBox was off");
+  assert.strictEqual(tog.getAttribute("aria-expanded"), "false");
+  const more = b.querySelector(".banner-more");
+  assert.ok(more.getAttribute("id"));
+  assert.strictEqual(tog.getAttribute("aria-controls"), more.getAttribute("id"));
+  assert.strictEqual(more.querySelector("p").textContent, "The machine restarted or you logged out. Reopen continues each Claude conversation; other sessions start fresh in the same folder.");
+  assert.deepStrictEqual(Array.from(more.querySelectorAll("button")).map((x) => x.textContent), ["End all"]);
+  const row = b.querySelector(".banner-row");
+  assert.deepStrictEqual(row.children.map((x) => x.textContent), ["2 sessions stopped while CuliBox was off", "Reopen all"]);
+});
+
+test("a tap on the title opens and closes the rest and does not press Reopen all; Reopen all and End all still work", async () => {
+  const { box, slot } = phonePage();
+  box.stoppedBannerStart();
+  const b = slot.children[0];
+  const tog = b.querySelector(".banner-tog");
+  click(tog);
+  assert.strictEqual(slot.children[0], b, "a toggle does not rebuild the banner");
+  assert.ok(b.classList.contains("open"));
+  assert.strictEqual(tog.getAttribute("aria-expanded"), "true");
+  assert.strictEqual(box.posts.length, 0, "the title is not the main button");
+  click(tog);
+  assert.ok(!b.classList.contains("open"));
+  assert.strictEqual(tog.getAttribute("aria-expanded"), "false");
+  const [, reopen] = b.querySelector(".banner-row").children;
+  click(reopen);
+  await flush();
+  assert.strictEqual(box.posts.length, 1, "Reopen all posts");
+  click(b.querySelector(".banner-more").querySelector("button"));
+  await flush();
+  assert.strictEqual(box.asked.length, 1, "End all asks");
+});
+
+test("a phone banner keeps the busy labels and disabled state of stoppedBannerText", () => {
+  const { box, slot } = phonePage({ sessions: [stopped("a", { reopening: true }), stopped("b")] });
+  box.stoppedBannerStart();
+  const reopen = slot.querySelector(".banner-row").children[1];
+  const end = slot.querySelector(".banner-more").querySelector("button");
+  assert.strictEqual(reopen.textContent, "Reopening…");
+  assert.strictEqual(reopen.disabled, true);
+  assert.strictEqual(end.disabled, true);
+  assert.strictEqual(slot.querySelector(".banner-tog").disabled, false, "the title stays tappable while a run goes");
+});
+
+test("crossing the edge with the banner open: the desktop banner is the full one", () => {
+  const { box, slot } = phonePage();
+  box.stoppedBannerStart();
+  click(slot.querySelector(".banner-tog"));
+  box.phone = false;
+  box.stoppedBannerSync();
+  const b = slot.children[0];
+  assert.strictEqual(b.className, "banner is-needs", "no open class on the desktop build");
+  assert.strictEqual(b.querySelector(".banner-tog"), null);
+  assert.strictEqual(b.querySelector(".banner-more"), null);
+  assert.strictEqual(b.querySelector(".banner-title").tag, "div");
+  assert.ok(b.querySelector("p"));
+  assert.deepStrictEqual(btns(slot).map((x) => x.textContent), ["Reopen all", "End all"]);
+  box.phone = true;
+  box.stoppedBannerSync();
+  assert.ok(slot.children[0].classList.contains("open"), "back on the phone it is still open");
+});
+
+test("open survives a repaint with a new count, and a banner that comes back starts closed", () => {
+  const { box, slot } = phonePage();
+  box.stoppedBannerStart();
+  click(slot.querySelector(".banner-tog"));
+  box.lastSessions = [stopped("a"), stopped("b"), stopped("c")];
+  box.stoppedBannerSync();
+  const b = slot.children[0];
+  assert.strictEqual(b.querySelector(".banner-tog").textContent, "3 sessions stopped while CuliBox was off");
+  assert.ok(b.classList.contains("open"), "still open");
+  assert.strictEqual(b.querySelector(".banner-tog").getAttribute("aria-expanded"), "true");
+  box.lastSessions = [];
+  box.stoppedBannerSync();
+  assert.strictEqual(slot.hidden, true);
+  box.lastSessions = [stopped("a")];
+  box.stoppedBannerSync();
+  const again = slot.children[0];
+  assert.ok(!again.classList.contains("open"), "a banner that comes back starts closed");
+  assert.strictEqual(again.querySelector(".banner-tog").getAttribute("aria-expanded"), "false");
+});
+
+test("crossing the phone breakpoint repaints at once, from the last list (a matchMedia listener from start)", () => {
+  const { box, slot } = phonePage();
+  let listener = null;
+  box.mobileMediaQuery = () => "(max-width: 700px)";
+  box.window.matchMedia = (q) => ({ q, addEventListener: (t, fn) => { assert.strictEqual(t, "change"); listener = fn; } });
+  box.stoppedBannerStart();
+  assert.ok(listener, "start registers the listener");
+  box.phone = false;
+  listener();
+  assert.strictEqual(slot.children[0].querySelector(".banner-tog"), null);
+});
+
+test("stoppedBannerSync repaints when the layout crosses the edge", () => {
+  const { box, slot } = phonePage();
+  box.stoppedBannerStart();
+  const first = slot.children[0];
+  assert.ok(first.querySelector(".banner-tog"));
+  box.phone = false;
+  box.stoppedBannerSync();
+  assert.notStrictEqual(slot.children[0], first);
+  assert.strictEqual(slot.children[0].querySelector(".banner-tog"), null);
+  const desk = slot.children[0];
+  box.stoppedBannerSync();
+  assert.strictEqual(slot.children[0], desk, "an unchanged layout is not repainted");
+  box.phone = true;
+  box.stoppedBannerSync();
+  assert.ok(slot.children[0].querySelector(".banner-tog"));
 });
 
 test("no stopped row: the slot is empty and hidden; sync follows the list", () => {

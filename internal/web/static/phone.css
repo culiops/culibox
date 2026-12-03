@@ -172,6 +172,24 @@
   #disk-banner-slot .banner.hl-crit { background: var(--red-tint); box-shadow: inset 0 0 0 1px rgba(240,106,106,.45); }
   #disk-banner-slot .banner.hl-crit .banner-title { color: var(--red); }
   #disk-banner-slot .banner p { color: var(--fg); font-size: 12.5px; overflow-wrap: anywhere; }
+  /* One row (screen-budget design §2.3): on the phone a low-disk or stopped-sessions banner is its title as a disclosure button and its
+     main button (Dismiss / Reopen all) side by side; the paragraph and the other buttons sit in .banner-more, shown while the banner
+     has .open (diskbanner.js, stoppedbanner.js toggle it). These elements exist only in the phone build, so the desktop DOM and a
+     critical disk banner (whole, no disclosure) never match. The row is the tap floor tall, so the banner's own vertical padding goes
+     (the :has rule; a browser without :has keeps the padding and still works). */
+  #disk-banner-slot .banner:has(> .banner-row), #stopped-banner-slot .banner:has(> .banner-row) { padding: 0 8px 0 12px; gap: 0; }
+  #disk-banner-slot .banner-row, #stopped-banner-slot .banner-row { display: flex; align-items: center; gap: 8px; min-height: var(--tap); }
+  /* The title is a <button> wearing .banner-title (kit.css: flex, 12/18 semibold, amber on .is-needs): strip the button's own look. */
+  #disk-banner-slot .banner-tog, #stopped-banner-slot .banner-tog {
+    flex: 1 1 auto; min-width: 0; min-height: var(--tap); margin: 0; padding: 0; border: 0; background: transparent;
+    font-family: inherit; text-align: left; cursor: pointer; -webkit-tap-highlight-color: transparent;
+  }
+  /* The disclosure mark, a pseudo-element so the words stay as they were: down when closed, up when open. */
+  #disk-banner-slot .banner-tog::after, #stopped-banner-slot .banner-tog::after { content: "▾"; content: "▾" / ""; flex: none; margin-left: 2px; }
+  #disk-banner-slot .banner-tog[aria-expanded="true"]::after, #stopped-banner-slot .banner-tog[aria-expanded="true"]::after { content: "▴"; content: "▴" / ""; }
+  #disk-banner-slot .banner-row > .btn, #stopped-banner-slot .banner-row > .btn { flex: none; }
+  #disk-banner-slot .banner-more, #stopped-banner-slot .banner-more { display: none; }
+  #disk-banner-slot .banner.open .banner-more, #stopped-banner-slot .banner.open .banner-more { display: flex; flex-direction: column; gap: 6px; padding: 0 0 10px 0; }
 
   /* --- Task 13: the remaining tap-floor offenders (the sweep of New session, Settings and the viewer menu) --- */
   /* New session: the name and workspace fields are plain inputs (app.css gives them 32px). */

@@ -16,13 +16,17 @@ let diskBannerTimer = null;
 let diskBannerReport = null;
 let diskBannerDismissed = false;
 let diskBannerKey = null;
+// The phone's one-row build is open (its paragraph shown): kept across repaints while the banner shows, closed again when it goes away.
+let diskBannerOpen = false;
 
 // paintDiskBanner(slot, model, phone): the banner for a diskBannerModel result, or an empty hidden slot for null. On the
-// phone there is no Open Health button (it has no phone target); Dismiss stays for a low banner.
+// phone there is no Open Health button (it has no phone target); Dismiss stays for a low banner. A low banner on the phone is
+// one row (paintDiskBannerRow below); a critical one stays whole (design §3.7).
 function paintDiskBanner(slot, model, phone) {
   if (!slot) return;
-  if (!model) { slot.replaceChildren(); slot.hidden = true; return; }
+  if (!model) { diskBannerOpen = false; slot.replaceChildren(); slot.hidden = true; return; }
   const crit = model.level === "critical";
+  if (phone && !crit) { paintDiskBannerRow(slot, model); return; }
   const root = document.createElement("div");
   root.className = "banner is-needs" + (crit ? " hl-crit" : "");
   root.setAttribute("role", crit ? "alert" : "status");
@@ -52,6 +56,47 @@ function paintDiskBanner(slot, model, phone) {
   }
   root.append(title, body);
   if (acts.children.length) root.appendChild(acts);
+  slot.replaceChildren(root);
+  slot.hidden = false;
+}
+
+// paintDiskBannerRow(slot, model): the phone's low-disk banner (screen-budget design §2.3): one row, the title as a disclosure
+// button and Dismiss; the paragraph is in .banner-more, shown while the banner has .open. A tap on the title toggles .open and
+// aria-expanded in place (no rebuild); the open state outlives a repaint (diskBannerOpen).
+function paintDiskBannerRow(slot, model) {
+  const root = document.createElement("div");
+  root.className = "banner is-needs";
+  root.setAttribute("role", "status");
+  const row = document.createElement("div");
+  row.className = "banner-row";
+  const tog = document.createElement("button");
+  tog.type = "button";
+  tog.className = "banner-title banner-tog";
+  tog.setAttribute("aria-controls", "disk-banner-more");
+  tog.append(uiIcon("hard-drive", { size: 14 }), document.createTextNode(model.title));
+  const sync = () => {
+    root.classList.toggle("open", diskBannerOpen);
+    tog.setAttribute("aria-expanded", diskBannerOpen ? "true" : "false");
+  };
+  tog.onclick = () => { diskBannerOpen = !diskBannerOpen; sync(); };
+  sync();
+  row.appendChild(tog);
+  if (model.dismissable) {
+    const x = document.createElement("button");
+    x.type = "button";
+    x.className = "btn btn-ghost btn-sm";
+    x.textContent = "Dismiss";
+    x.onclick = () => { diskBannerDismissed = true; diskBannerSync(); };
+    row.appendChild(x);
+  }
+  const more = document.createElement("div");
+  more.className = "banner-more";
+  more.setAttribute("id", "disk-banner-more");
+  const body = document.createElement("p");
+  body.className = "t-sm";
+  body.textContent = model.body;
+  more.appendChild(body);
+  root.append(row, more);
   slot.replaceChildren(root);
   slot.hidden = false;
 }

@@ -115,3 +115,18 @@ test("the spawn row's buttons take the kit's button size, not an app.css font an
   assert.equal(declared(app, "#spawn-row-mobile > .btn", "font-size"), null);
   assert.equal(declared(app, "#spawn-go-mobile", "font-size"), null);
 });
+
+test("phone.css: the banner row and its title button reach the tap floor; .banner-more hides unless .open (design §2.3)", () => {
+  for (const slot of ["#disk-banner-slot", "#stopped-banner-slot"]) {
+    assert.equal(declared(phone, slot + " .banner-row", "display"), "flex", slot + " row is a flex row");
+    assert.equal(declared(phone, slot + " .banner-row", "min-height"), "var(--tap)", slot + " row");
+    assert.equal(declared(phone, slot + " .banner-row", "align-items"), "center", slot + " row");
+    assert.equal(declared(phone, slot + " .banner-tog", "min-height"), "var(--tap)", slot + " title button");
+    assert.equal(declared(phone, slot + " .banner-tog", "flex"), "1 1 auto", slot + " the title takes the row's room");
+    assert.equal(declared(phone, slot + " .banner-tog", "min-width"), "0", slot + " the title can shrink and wrap");
+    assert.equal(declared(phone, slot + " .banner-more", "display"), "none", slot + " the rest is hidden");
+    assert.equal(declared(phone, slot + " .banner.open .banner-more", "display"), "flex", slot + " the rest shows when open");
+  }
+  // Nothing that hides the rest may live outside the phone block: the desktop build has no .banner-more at all.
+  assert.ok(!/\.banner-(more|row|tog)/.test(stripComments(read("desktop.css")) + stripComments(read("kit.css")) + app), "no desktop-side banner-more rules");
+});

@@ -24,6 +24,9 @@ let stoppedTimer = null;
 let stoppedFails = 0;
 let stoppedEndBusy = false;
 let stoppedKey = null;
+// The phone's one-row build is open (its paragraph and End all shown): kept across repaints while the banner shows, closed again
+// when it goes away.
+let stoppedBannerOpen = false;
 
 // stoppedBannerModel(sessions): null with no stopped row, else { count, reopening, ids }. Only rows the server marked
 // `stopped` count (nested shells included, as the server counts them): an ended row that merely came back from disk is
@@ -96,24 +99,20 @@ function stoppedEndAllOpts(count, notHome) {
   };
 }
 
-// paintStoppedBanner(slot, model, handlers, running, ending): the banner for a model, or an empty hidden slot for null.
-// handlers: { onReopen, onEnd }.
-function paintStoppedBanner(slot, model, handlers, running, ending) {
+// paintStoppedBanner(slot, model, handlers, running, ending, phone): the banner for a model, or an empty hidden slot for null.
+// handlers: { onReopen, onEnd }. On the phone (screen-budget design §2.3) it is one row, the title as a disclosure button and
+// Reopen all; the paragraph and End all sit in .banner-more, shown while the banner has .open. The desktop DOM is unchanged.
+function paintStoppedBanner(slot, model, handlers, running, ending, phone) {
   if (!slot) return;
-  if (!model) { slot.replaceChildren(); slot.hidden = true; return; }
+  if (!model) { stoppedBannerOpen = false; slot.replaceChildren(); slot.hidden = true; return; }
   const t = stoppedBannerText(model, running, ending);
   const h = handlers || {};
   const root = document.createElement("div");
   root.className = "banner is-needs";
   root.setAttribute("role", "status");
-  const title = document.createElement("div");
-  title.className = "banner-title";
-  title.textContent = t.title;
   const body = document.createElement("p");
   body.className = "t-sm";
   body.textContent = t.body;
-  const acts = document.createElement("div");
-  acts.className = "banner-acts";
   const reopen = document.createElement("button");
   reopen.type = "button";
   reopen.className = "btn btn-sm pri";
@@ -126,8 +125,39 @@ function paintStoppedBanner(slot, model, handlers, running, ending) {
   end.textContent = "End all";
   end.disabled = t.endDisabled;
   end.addEventListener("click", () => { if (h.onEnd) h.onEnd(); });
-  acts.append(reopen, end);
-  root.append(title, body, acts);
+  if (phone) {
+    const row = document.createElement("div");
+    row.className = "banner-row";
+    const tog = document.createElement("button");
+    tog.type = "button";
+    tog.className = "banner-title banner-tog";
+    tog.setAttribute("aria-controls", "stopped-banner-more");
+    tog.textContent = t.title;
+    const sync = () => {
+      root.classList.toggle("open", stoppedBannerOpen);
+      tog.setAttribute("aria-expanded", stoppedBannerOpen ? "true" : "false");
+    };
+    // A toggle flips the open state in place: no rebuild, so the banner is not announced again.
+    tog.addEventListener("click", () => { stoppedBannerOpen = !stoppedBannerOpen; sync(); });
+    sync();
+    row.append(tog, reopen);
+    const more = document.createElement("div");
+    more.className = "banner-more";
+    more.setAttribute("id", "stopped-banner-more");
+    const acts = document.createElement("div");
+    acts.className = "banner-acts";
+    acts.appendChild(end);
+    more.append(body, acts);
+    root.append(row, more);
+  } else {
+    const title = document.createElement("div");
+    title.className = "banner-title";
+    title.textContent = t.title;
+    const acts = document.createElement("div");
+    acts.className = "banner-acts";
+    acts.append(reopen, end);
+    root.append(title, body, acts);
+  }
   slot.replaceChildren(root);
   slot.hidden = false;
 }
@@ -137,10 +167,12 @@ function stoppedBannerSync() {
   const slot = document.getElementById("stopped-banner-slot");
   if (!slot) return;
   const model = stoppedBannerModel(typeof lastSessions !== "undefined" ? lastSessions : null);
-  const key = model ? model.count + "|" + model.reopening + "|" + stoppedBusy + "|" + stoppedEndBusy : null;
+  const phone = typeof mobileActive === "function" && mobileActive(window.innerWidth);
+  // The layout is part of the key: crossing the phone edge repaints (the one-row build differs from the desktop's).
+  const key = model ? (phone ? "p|" : "d|") + model.count + "|" + model.reopening + "|" + stoppedBusy + "|" + stoppedEndBusy : null;
   if (key === stoppedKey) return;
   stoppedKey = key;
-  paintStoppedBanner(slot, model, { onReopen: stoppedReopenAll, onEnd: stoppedEndAll }, stoppedBusy, stoppedEndBusy);
+  paintStoppedBanner(slot, model, { onReopen: stoppedReopenAll, onEnd: stoppedEndAll }, stoppedBusy, stoppedEndBusy, phone);
 }
 
 // stoppedBannerStart: once, from app start-up. The list poll drives it from then on.
@@ -148,6 +180,10 @@ function stoppedBannerStart() {
   if (stoppedStarted) return;
   stoppedStarted = true;
   stoppedBannerSync();
+  // Crossing the phone breakpoint repaints at once, from the last list (the list poll may be seconds away).
+  if (typeof mobileMediaQuery === "function" && window.matchMedia) {
+    window.matchMedia(mobileMediaQuery()).addEventListener("change", stoppedBannerSync);
+  }
 }
 
 function stoppedPollStop() {
