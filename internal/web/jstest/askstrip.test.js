@@ -713,14 +713,17 @@ test("F63: a line that goes away (✕, prune, a new sign-in) is announced again 
 // The method is cut out of tabs.js and run on a stand-in pane.
 function paneSync(over) {
   const tabs = read("tabs.js");
-  const at = tabs.indexOf("  syncStrip() {");
-  assert.ok(at >= 0, "syncStrip not found");
-  let depth = 0, end = -1;
-  for (let i = tabs.indexOf("{", at); i < tabs.length; i++) {
-    if (tabs[i] === "{") depth++;
-    else if (tabs[i] === "}" && --depth === 0) { end = i + 1; break; }
-  }
-  const method = tabs.slice(at, end);
+  const cut = (head) => {
+    const at = tabs.indexOf(head);
+    assert.ok(at >= 0, head + " not found");
+    let depth = 0;
+    for (let i = tabs.indexOf("{", at); i < tabs.length; i++) {
+      if (tabs[i] === "{") depth++;
+      else if (tabs[i] === "}" && --depth === 0) return tabs.slice(at, i + 1);
+    }
+    throw new Error("unbalanced braces in " + head);
+  };
+  const method = cut("  syncStrip() {") + ",\n" + cut("  _replyDraft() {");
   const built = [];
   const desk = require("../static/deskshell.js");
   const box = {
@@ -728,7 +731,11 @@ function paneSync(over) {
     lastSessions: [], cellTerminal: () => ({ id: "s1" }), needStripModel: desk.needStripModel, stripKey: desk.stripKey, stripHoldKey: desk.stripHoldKey,
     cardExpanded: new Set(), cardPeekCache: new Map(), pendingAnswers: new Set(), pendingSends: new Set(),
     ssoLocalSig: () => "", ssoDoneShown: () => false, positionDrawer: () => {}, replyFocused: false,
-    buildNeedStrip: (s, model, onSize, opts) => { const n = new Node("div"); n.model = model; n.opts = opts; n.contains = () => false; built.push(n); return n; },
+    buildNeedStrip: (s, model, onSize, opts) => {
+      const n = new Node("div"); n.model = model; n.opts = opts; n.contains = () => false; n.dataset.sid = s.id;
+      n.fld = new Node("input"); n.querySelector = (sel) => (sel === ".fld" && opts && opts.phone ? n.fld : null); // the phone's reply field
+      built.push(n); return n;
+    },
     mountNeedStrip: (cell, strip) => { (cell._elev || cell.bar).after(strip); },
     focusedCell: null,
     repliesEnabled: true,
@@ -908,6 +915,90 @@ test("phone: a focused reply field holds a summary-only rebuild", () => {
   p.box.document.activeElement = null;
   p.cell.syncStrip();
   assert.strictEqual(p.built.length, 2, "lands once focus leaves");
+});
+
+test("phone: a half-typed reply survives a summary-only rebuild after blur; another session never inherits it; leaving waiting clears it", () => {
+  const p = paneSync({ window: { innerWidth: 390 }, mobileActive: () => true });
+  p.box.mountNeedStrip = () => {};
+  p.box.focusedCell = p.cell;
+  p.box.lastSessions = [WAIT];
+  p.cell.syncStrip();
+  assert.strictEqual(p.built.length, 1);
+  p.built[0].fld.value = "half"; // typed, then blurred (activeElement is null): the hold does not apply
+  p.box.lastSessions = [{ ...WAIT, summary: "two" }];
+  p.cell.syncStrip();
+  assert.strictEqual(p.built.length, 2, "rebuilt");
+  assert.strictEqual(p.built[1].fld.value, "half", "the draft carries into the new strip");
+  assert.strictEqual(p.built[1].fld.focused, undefined, "nothing is focused for the operator");
+  // a send empties the field (buildReplyStrip clears it on 204): nothing to carry
+  p.built[1].fld.value = "";
+  p.box.lastSessions = [{ ...WAIT, summary: "three" }];
+  p.cell.syncStrip();
+  assert.strictEqual(p.built[2].fld.value, "");
+  // leaving waiting clears: no strip, then waiting again starts empty
+  p.built[2].fld.value = "again";
+  p.box.lastSessions = [{ ...WAIT, activity: "working", need: "" }];
+  p.cell.syncStrip();
+  assert.strictEqual(p.cell._strip, null);
+  p.box.lastSessions = [WAIT];
+  p.cell.syncStrip();
+  assert.strictEqual(p.built[3].fld.value, "", "the old draft is gone");
+  // another session's strip (the cell now shows s2) does not inherit s1's text
+  p.built[3].fld.value = "for s1";
+  p.box.cellTerminal = () => ({ id: "s2" });
+  p.box.lastSessions = [WAIT, { ...WAIT, id: "s2", name: "s2" }];
+  p.cell.syncStrip();
+  assert.strictEqual(p.built[4].dataset.sid, "s2");
+  assert.strictEqual(p.built[4].fld.value, "", "a different session starts empty");
+  // and a draft kept while another cell had focus is not handed to a different session either
+  p.built[4].fld.value = "for s2";
+  p.box.focusedCell = {};
+  p.cell.syncStrip();
+  p.box.cellTerminal = () => ({ id: "s1" });
+  p.box.focusedCell = p.cell;
+  p.cell.syncStrip();
+  assert.strictEqual(p.built[5].dataset.sid, "s1");
+  assert.strictEqual(p.built[5].fld.value, "");
+  p.box.cellTerminal = () => ({ id: "s2" });
+  p.cell.syncStrip();
+  assert.strictEqual(p.built[6].fld.value, "", "s2's draft went with the s1 build: one draft per cell, for the strip it was typed in");
+});
+
+test("phone: a draft typed in an unfocused-away cell's strip comes back when the same session is focused again", () => {
+  const p = paneSync({ window: { innerWidth: 390 }, mobileActive: () => true });
+  p.box.mountNeedStrip = () => {};
+  p.box.focusedCell = p.cell;
+  p.box.lastSessions = [WAIT];
+  p.cell.syncStrip();
+  p.built[0].fld.value = "half";
+  p.box.focusedCell = {};
+  p.cell.syncStrip();
+  p.cell.syncStrip(); // every poll syncs the unfocused cell again: the stash outlives it
+  p.cell.syncStrip();
+  assert.strictEqual(p.cell._strip, null);
+  p.box.focusedCell = p.cell;
+  p.cell.syncStrip();
+  assert.strictEqual(p.built[1].fld.value, "half");
+  // the session stopped waiting while another cell had focus: nothing comes back
+  p.built[1].fld.value = "again";
+  p.box.focusedCell = {};
+  p.cell.syncStrip();
+  p.box.lastSessions = [{ ...WAIT, activity: "working", need: "" }];
+  p.cell.syncStrip();
+  p.box.lastSessions = [WAIT];
+  p.box.focusedCell = p.cell;
+  p.cell.syncStrip();
+  assert.strictEqual(p.built[2].fld.value, "", "leaving waiting clears the draft even when it happened out of sight");
+});
+
+test("desktop: the pane strip carries no reply draft (its composer has its own)", () => {
+  const p = paneSync();
+  p.box.lastSessions = [WAIT];
+  p.cell.syncStrip();
+  p.built[0].fld.value = "x";
+  p.box.lastSessions = [{ ...WAIT, summary: "two" }];
+  p.cell.syncStrip();
+  assert.strictEqual(p.built[1].fld.value, "");
 });
 
 test("syncStrip: with no need, the kept sign-in line is a strip of its own and goes when the line goes (F63)", () => {

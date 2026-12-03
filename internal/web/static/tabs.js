@@ -1209,7 +1209,15 @@ class Cell {
     // A phone has one answer area, the strip under the header: a cell that is not the focused one has none.
     const phone = typeof mobileActive === "function" && mobileActive(window.innerWidth);
     if (phone && focusedCell !== this) {
+      // Typed in this strip, for the session it shows: it comes back with that session's next strip, unless that session
+      // stops waiting meanwhile (this sync runs every poll, so the stash is kept, not rewritten, once the strip is gone).
+      this._draft = this._replyDraft() || this._draft;
       this.dropStrip();
+      if (this._draft) {
+        const t = cellTerminal(this);
+        const s = t ? (lastSessions || []).find((x) => x.id === t.id) || null : null;
+        if (!(s && needStripModel(s))) this._draft = null;
+      }
       this._needsKey = undefined;
       this._holdSig = undefined;
       return;
@@ -1255,14 +1263,27 @@ class Cell {
     if (this._strip && model && holdSig === this._holdSig && pendingSends.has(s.id)) return;
     this._needsKey = key;
     this._holdSig = holdSig;
+    // A phone's reply field lives in this strip, and a poll that moved the summary or the ask rebuilds it: the text typed
+    // so far goes into the new strip when it is for the same session, and nowhere else (a send empties the field, and a
+    // session that stopped waiting has no model, so both leave nothing to carry).
+    const draft = phone && model ? (this._replyDraft() || this._draft) : null;
+    this._draft = null;
     this.dropStrip();
     if (model || done) {
       this._strip = phone ? buildNeedStrip(s, model, () => positionDrawer(), { phone: true, tab: cellTerminal(this) })
         : buildNeedStrip(s, model, () => positionDrawer());
+      const fld = draft && draft.sid === s.id && this._strip.querySelector ? this._strip.querySelector(".fld") : null;
+      if (fld) fld.value = draft.text;
       mountNeedStrip(this, this._strip);
     }
     // The drawer hangs below the strip too (positionDrawer), so it moves with it.
     if (typeof positionDrawer === "function") positionDrawer();
+  }
+
+  // _replyDraft: the text in the strip's reply field and the session it was typed for, or null (no strip, no field, empty).
+  _replyDraft() {
+    const f = this._strip && this._strip.querySelector ? this._strip.querySelector(".fld") : null;
+    return f && f.value ? { sid: this._strip.dataset.sid, text: f.value } : null;
   }
 
   // dropStrip removes the pane's strip. A focused reply field removed from the
