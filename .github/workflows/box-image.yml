@@ -18,12 +18,21 @@
 #   - every action is pinned by full commit SHA, the release in a comment
 #   - no pull-request trigger of any kind: merges here are local, and a fork
 #     must never be able to run a job that can push
-#   - GITHUB_TOKEN is read-only except in the two jobs that push
+#   - GITHUB_TOKEN is read-only except in the two jobs that push; the merge job
+#     also holds the two scopes the provenance attestation needs (see below), and
+#     no other job does
 #   - the token goes to docker/login-action only: never a build-arg or a
 #     secret mount, so nothing secret can reach a layer or the cache
-#   - provenance and SBOM attestations are off: the index then holds exactly the
-#     two arch manifests, which is what the merge job counts and the job summary
-#     reports
+#   - BuildKit's own provenance and SBOM attestations are off: the index then holds
+#     exactly the two arch manifests, which is what the merge job counts and the
+#     job summary reports
+#   - build provenance is attested by actions/attest-build-provenance on the INDEX
+#     digest, in the merge job. It goes to GitHub's attestation store, not the
+#     registry (push-to-registry: false), so the index keeps its two manifests.
+#     Check one by hand:
+#       gh attestation verify oci://ghcr.io/culiops/culibox@sha256:<digest> --repo culiops/culibox
+#     An SBOM per digest and the check of this attestation in `box setup` are not
+#     built yet: they wait on the choice of tool (#356).
 #   - both jobs run on main only (job-level `if`), so a workflow_dispatch from
 #     another branch can never move the `base` tag or the dated tag
 #   - the scan job runs third-party code (Grype, pinned by sha256) with a read-only
@@ -219,9 +228,13 @@ jobs:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    # id-token and attestations: only for the provenance attestation of the index
+    # digest (the last step); no other job holds them.
     permissions:
       contents: read
       packages: write
+      id-token: write
+      attestations: write
     steps:
       # Only for the Dockerfile hash of the dockerfile-<hash> tag.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -268,11 +281,16 @@ jobs:
             -t "${IMAGE}:dockerfile-${DOCKERFILE}" \
             "${refs[@]}"
 
+      # The digest is checked, then handed on as a step output: the attestation
+      # below takes it from there, never from a tag.
       - name: Print the index digest in the job summary
+        id: index
         run: |
           set -euo pipefail
           meta="$(docker buildx imagetools inspect "${IMAGE}:base" --format '{{json .Manifest}}')"
           digest="$(jq -r '.digest' <<<"${meta}")"
+          [[ "${digest}" =~ ^sha256:[0-9a-f]{64}$ ]]
+          echo "digest=${digest}" >> "$GITHUB_OUTPUT"
           platforms="$(jq -r '.manifests[] | "- " + .platform.os + "/" + .platform.architecture' <<<"${meta}")"
           test "$(grep -c '^- linux/' <<<"${platforms}")" -eq 2
           {
@@ -287,3 +305,13 @@ jobs:
             echo "Platforms:"
             echo "${platforms}"
           } >> "$GITHUB_STEP_SUMMARY"
+
+      # Build provenance for the index digest, signed with the job's OIDC token and
+      # stored in GitHub's attestation store. Not pushed to the registry: that would
+      # add a referrer manifest to the index.
+      - name: Attest build provenance of the index
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.index.outputs.digest }}
+          push-to-registry: false

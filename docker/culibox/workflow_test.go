@@ -66,7 +66,9 @@ func TestWorkflowSupplyChain(t *testing.T) {
 	if !regexp.MustCompile(`(?m)^    branches: \[main\]$`).MatchString(wf) {
 		t.Error("the push trigger must be limited to `branches: [main]`")
 	}
-	for _, banned := range []string{"write-all", "id-token: write", "contents: write"} {
+	// id-token and attestations are held by the merge job alone (#356): the
+	// attestation step is there, and TestBoxImageProvenance pins where.
+	for _, banned := range []string{"write-all", "contents: write"} {
 		if strings.Contains(wf, banned) {
 			t.Errorf("workflow must not contain %q", banned)
 		}
@@ -1033,6 +1035,12 @@ func otherWorkflowScopeViolations(name, content string) []string {
 	var bad []string
 	for _, l := range parseWorkflow(content) {
 		if m := wfWriteScope.FindStringSubmatch(l.text); m != nil && (m[1] == "contents" || m[1] == "id-token" || m[1] == "attestations") {
+			// #356: box-image.yml's merge job attests the published index, so it
+			// holds these two scopes (never contents: write). TestBoxImageProvenance
+			// holds them to that one job.
+			if name == "box-image.yml" && l.job == "merge" && l.inPerms && (m[1] == "id-token" || m[1] == "attestations") {
+				continue
+			}
 			bad = append(bad, fmt.Sprintf("%s:%d: `%s: write` is only for release.yml's release job", name, l.n, m[1]))
 		}
 	}
@@ -1140,6 +1148,153 @@ func TestOtherWorkflowsHoldNoReleaseScopes(t *testing.T) {
 			t.Errorf("%s reported: %v", scope, bad)
 		}
 	}
+	// #356: the one exception is box-image.yml's merge job, for the two attestation
+	// scopes only.
+	jobIn := func(name, scope string) string {
+		return "jobs:\n  " + name + ":\n    permissions:\n      " + scope + "\n"
+	}
+	for _, scope := range []string{"id-token: write", "attestations: write"} {
+		if bad := otherWorkflowScopeViolations("box-image.yml", jobIn("merge", scope)); len(bad) != 0 {
+			t.Errorf("%s in box-image.yml's merge job reported: %v", scope, bad)
+		}
+		if bad := otherWorkflowScopeViolations("box-image.yml", jobIn("build", scope)); len(bad) != 1 {
+			t.Errorf("%s in box-image.yml's build job must be reported once, got %v", scope, bad)
+		}
+		if bad := otherWorkflowScopeViolations("x.yml", jobIn("merge", scope)); len(bad) != 1 {
+			t.Errorf("%s in another workflow's merge job must be reported once, got %v", scope, bad)
+		}
+	}
+	if bad := otherWorkflowScopeViolations("box-image.yml", jobIn("merge", "contents: write")); len(bad) != 1 {
+		t.Errorf("contents: write in box-image.yml's merge job must be reported once, got %v", bad)
+	}
+}
+
+// #356: the published index digest gets a build-provenance attestation, made by
+// the merge job and stored in GitHub's attestation store (push-to-registry off, so
+// the registry index keeps exactly its two arch manifests). The two write scopes
+// it needs belong to that one job.
+func TestBoxImageProvenance(t *testing.T) {
+	b, err := os.ReadFile(workflowPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wf := string(b)
+	const attestUse = "uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2"
+
+	// The step is in merge and in no other job; the action appears once.
+	merge := jobBlock(t, wf, "merge")
+	for _, name := range []string{"build", "scan"} {
+		if strings.Contains(jobBlock(t, wf, name), "attest") {
+			t.Errorf("job %s must not attest: only the merge job holds the attestation scopes", name)
+		}
+	}
+	code := workflowCode(wf)
+	if n := strings.Count(code, "attest-build-provenance@"); n != 1 {
+		t.Fatalf("attest-build-provenance appears %d times, want 1 (in merge)", n)
+	}
+	step := stepBlock(t, merge, "attest-build-provenance@")
+	if !regexp.MustCompile(`(?m)^        ` + regexp.QuoteMeta(attestUse) + `$`).MatchString(step) {
+		t.Errorf("the attest step must use exactly %q, got:\n%s", attestUse, step)
+	}
+	// Its inputs, line for line: the image without a tag, the index digest from a
+	// step output (never a tag or a literal), and no push to the registry.
+	withLines := map[string]string{}
+	for _, l := range strings.Split(step, "\n") {
+		if m := regexp.MustCompile(`^          ([\w-]+): (.*)$`).FindStringSubmatch(l); m != nil {
+			withLines[m[1]] = m[2]
+		}
+	}
+	if withLines["subject-name"] != "${{ env.IMAGE }}" {
+		t.Errorf("subject-name = %q, want ${{ env.IMAGE }} (the image repository, no tag)", withLines["subject-name"])
+	}
+	idRef := regexp.MustCompile(`^\$\{\{ steps\.([\w-]+)\.outputs\.digest \}\}$`).FindStringSubmatch(withLines["subject-digest"])
+	if idRef == nil {
+		t.Fatalf("subject-digest = %q, want ${{ steps.<id>.outputs.digest }} (a step output, never a tag)", withLines["subject-digest"])
+	}
+	if withLines["push-to-registry"] != "false" {
+		t.Errorf("push-to-registry = %q, want false (the registry index keeps its two manifests)", withLines["push-to-registry"])
+	}
+	if len(withLines) != 3 {
+		t.Errorf("the attest step takes %v, want exactly subject-name, subject-digest and push-to-registry", withLines)
+	}
+
+	// The step that sets that output: before the attest step, validates the digest
+	// as sha256:<64 hex> and writes it to GITHUB_OUTPUT.
+	src := stepBlock(t, merge, "id: "+idRef[1])
+	if strings.Index(merge, src) > strings.Index(merge, step) {
+		t.Error("the digest step must come before the attest step")
+	}
+	for _, want := range []string{`^sha256:[0-9a-f]{64}$`, `>> "$GITHUB_OUTPUT"`, "digest=", "-eq 2"} {
+		if !strings.Contains(src, want) {
+			t.Errorf("the step that sets the digest output lacks %q", want)
+		}
+	}
+	// The two-manifest rule stays: the index is built from exactly two digests and
+	// the platform count is still checked.
+	for _, want := range []string{`test "${#files[@]}" -eq 2`, `test "$(grep -c '^- linux/' <<<"${platforms}")" -eq 2`} {
+		if !strings.Contains(merge, want) {
+			t.Errorf("the merge job lost its two-manifest check %q", want)
+		}
+	}
+	// The builds keep BuildKit attestations off.
+	for _, want := range []string{"provenance: false", "sbom: false"} {
+		if n := strings.Count(jobBlock(t, wf, "build"), want); n != 1 {
+			t.Errorf("job build has %q %d times, want 1", want, n)
+		}
+	}
+	// A step output or any other expression never sits inside a run script.
+	for _, l := range inlineExpr(wf) {
+		t.Errorf("a ${{ }} expression is interpolated inside a run script (use env:): %q", l)
+	}
+
+	// Permissions: id-token and attestations are written by merge alone, once each;
+	// the workflow level and the other jobs are unchanged.
+	if !wfTopPerms.MatchString(wf) {
+		t.Error("top level must keep `permissions:` with `contents: read`")
+	}
+	if regexp.MustCompile(`(?m)^permissions:\n(?:  .*\n)+`).FindString(wf) != "permissions:\n  contents: read\n" {
+		t.Error("the workflow-level permissions block must be exactly `contents: read`")
+	}
+	for _, scope := range []string{"id-token", "attestations"} {
+		var hits []wfLine
+		for _, l := range parseWorkflow(wf) {
+			if m := wfWriteScope.FindStringSubmatch(l.text); m != nil && m[1] == scope {
+				hits = append(hits, l)
+			}
+		}
+		if len(hits) != 1 || hits[0].job != "merge" || !hits[0].inPerms {
+			t.Errorf("`%s: write` must appear once, in job merge's permissions block: %v", scope, hits)
+		}
+	}
+	const mergePerms = "\n    permissions:\n      contents: read\n      packages: write\n      id-token: write\n      attestations: write\n"
+	if !strings.Contains(merge, mergePerms) {
+		t.Errorf("merge permissions must be exactly contents: read, packages: write, id-token: write, attestations: write")
+	}
+	if !strings.Contains(jobBlock(t, wf, "build"), "\n    permissions:\n      contents: read\n      packages: write\n    strategy:") {
+		t.Error("the build job's permissions must stay contents: read, packages: write")
+	}
+	if !strings.Contains(jobBlock(t, wf, "scan"), "\n    permissions:\n      contents: read\n    strategy:") {
+		t.Error("the scan job's permissions must stay contents: read")
+	}
+
+	// The header says what is attested and what is not (yet).
+	header, _, _ := strings.Cut(wf, "\nname: box-image\n")
+	for _, want := range []string{"actions/attest-build-provenance", "gh attestation verify oci://", "--repo culiops/culibox", "#356", "two"} {
+		if !strings.Contains(header, want) {
+			t.Errorf("the workflow header lacks %q", want)
+		}
+	}
+}
+
+// workflowCode is the workflow without its full-line comments.
+func workflowCode(wf string) string {
+	var keep []string
+	for _, l := range strings.Split(wf, "\n") {
+		if !wfFullComment.MatchString(l) {
+			keep = append(keep, l)
+		}
+	}
+	return strings.Join(keep, "\n")
 }
 
 func TestReleaseGuardCatchesQuotedAndMisplacedWrites(t *testing.T) {

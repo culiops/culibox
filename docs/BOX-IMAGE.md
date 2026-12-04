@@ -87,3 +87,15 @@ CGO_ENABLED=1 go test -race ./...
 
 Fail policy: report only for now. Once a first baseline has been reviewed, an image build will fail on a
 CRITICAL finding that has a fix and is not accepted, and publishing will wait for the scan.
+
+## Build provenance
+
+Each published index digest has a build-provenance attestation, made by the box-image workflow and stored in
+GitHub's attestation store (the registry index still holds only the two architecture manifests). Check one
+by hand with the GitHub CLI:
+
+```
+gh attestation verify oci://ghcr.io/culiops/culibox@sha256:<digest> --repo culiops/culibox
+```
+
+`box setup` does not check it yet, and there is no SBOM yet (#356).
