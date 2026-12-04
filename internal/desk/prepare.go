@@ -173,8 +173,19 @@ func HasGit(path string) (bool, error) {
 // Git walks the physical folders (it starts from getcwd), so cwd as resolved is
 // walked first and names the folder git would use; the spelling is walked too.
 // None is reported only once every form that reaches Desk has been checked: a
-// symlink inside Desk must not hide the folder whose .git git finds (#404).
+// symlink inside Desk must not hide the folder whose .git git finds (#404). A
+// folder that exists but cannot be resolved (a real path too long, a link loop)
+// is refused: only its spelling could be walked, not the folders git walks.
 func GitFolder(deskPath, cwd string, fold bool) (string, error) {
+	if _, err := filepath.EvalSymlinks(cwd); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		// The cause only: the path in the error is the resolved one, which can
+		// be thousands of bytes long.
+		var pe *fs.PathError
+		if errors.As(err, &pe) {
+			err = pe.Err
+		}
+		return cwd, invalidf("CuliBox cannot resolve %s (%v), so it cannot tell which .git git would use there. Start the session in another folder.", cwd, err)
+	}
 	dst := statOf(deskPath)
 	forms := pathForms(cwd)
 	slices.Reverse(forms)

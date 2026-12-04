@@ -1,8 +1,10 @@
 package desk
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -155,5 +157,69 @@ func TestGitFolderWalksTheResolvedFolder(t *testing.T) {
 	}
 	if p, err := GitFolder(dp, link, false); err != nil || p != link {
 		t.Fatalf("link to a repo outside Desk: %q, %v; want %s", p, err, link)
+	}
+}
+
+// A folder whose real path is too long to resolve, reached through short links
+// inside Desk (notes -> l1/l2), cannot be walked as git walks it: that is a
+// refusal, never "no .git" from the spelling alone.
+func TestGitFolderRefusesAFolderItCannotResolve(t *testing.T) {
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	dp := filepath.Join(home, "culibox")
+	if err := os.MkdirAll(filepath.Join(dp, "x"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// 18 levels of 240-byte names below x: the real path passes 4096 bytes, so
+	// it is built relative to each level (os.Root), as a box could.
+	var names []string
+	r, err := os.OpenRoot(filepath.Join(dp, "x"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	roots := []*os.Root{r}
+	defer func() {
+		for _, r := range roots {
+			r.Close()
+		}
+	}()
+	for i := 0; i < 18; i++ {
+		n := strings.Repeat(string(rune('a'+i)), 240)
+		names = append(names, n)
+		if err := r.Mkdir(n, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if r, err = r.OpenRoot(n); err != nil {
+			t.Fatal(err)
+		}
+		roots = append(roots, r)
+	}
+	// roots[9] is x/a…/…/i…: l1 reaches it, l2 inside it reaches the bottom.
+	if err := os.Symlink(filepath.Join(append([]string{"x"}, names[:9]...)...), filepath.Join(dp, "l1")); err != nil {
+		t.Fatal(err)
+	}
+	if err := roots[9].Symlink(filepath.Join(names[9:]...), "l2"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join("l1", "l2"), filepath.Join(dp, "notes")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(dp, "x", ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := filepath.EvalSymlinks(filepath.Join(dp, "notes")); err == nil {
+		t.Skip("this filesystem resolves the long path; nothing to test")
+	}
+	p, err := GitFolder(dp, filepath.Join(dp, "notes"), false)
+	if err == nil {
+		t.Fatalf("GitFolder = %q, nil; want a refusal for a folder it cannot resolve", p)
+	}
+	if !errors.Is(err, ErrInvalid) {
+		t.Fatalf("err = %v, want ErrInvalid", err)
+	}
+	if p != filepath.Join(dp, "notes") || len(err.Error()) > 600 {
+		t.Fatalf("refusal names %q in %d bytes; want the folder as given, a short sentence", p, len(err.Error()))
 	}
 }
