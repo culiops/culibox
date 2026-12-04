@@ -39,8 +39,10 @@ locals {
   # the aws_iam_policy resources: the guardrail names the boundary and itself,
   # so reading them back would be a dependency cycle. A policy's ARN is fixed by
   # its name (default path "/").
-  guardrail_arn = "arn:${local.partition}:iam::${local.account}:policy/agentbox-write-guardrail"
-  boundary_arn  = "arn:${local.partition}:iam::${local.account}:policy/agentbox-workload-boundary"
+  guardrail_name = "agentbox-write-guardrail"
+  boundary_name  = "agentbox-workload-boundary"
+  guardrail_arn  = "arn:${local.partition}:iam::${local.account}:policy/${local.guardrail_name}"
+  boundary_arn   = "arn:${local.partition}:iam::${local.account}:policy/${local.boundary_name}"
   # One trust policy for both roles: only the named SSO permission sets, and only
   # with SourceIdentity = agentbox-<session>.
   agent_trust = jsonencode({
@@ -101,7 +103,7 @@ output "write_role_arn" {
 # allow_iam cannot remove them (CuliBoxPoliciesKept, CuliBoxGuardrailAttached,
 # and the session policy's iam:* deny on agentbox-* roles).
 resource "aws_iam_policy" "write_guardrail" {
-  name        = "agentbox-write-guardrail"
+  name        = local.guardrail_name
   description = "CuliBox write window: credential, audit, billing, account and data-sharing denies the session policy has no room for."
   policy = templatefile("${path.module}/guardrail.json.tftpl", {
     guardrail_arn = local.guardrail_arn
@@ -118,7 +120,7 @@ resource "aws_iam_role_policy_attachment" "write_guardrail" {
 # is on (the guardrail refuses a create without it): Allow everything, minus the
 # account-integrity denies and the boundary's own protection.
 resource "aws_iam_policy" "workload_boundary" {
-  name        = "agentbox-workload-boundary"
+  name        = local.boundary_name
   description = "CuliBox permissions boundary for roles and users an agent creates: no credential minting, no audit, billing or account changes, no unbounded roles."
   policy = templatefile("${path.module}/boundary.json.tftpl", {
     guardrail_arn = local.guardrail_arn

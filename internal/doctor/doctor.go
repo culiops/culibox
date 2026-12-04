@@ -326,8 +326,9 @@ func Checks(in Input) []Result {
 		stored = st.List()
 	}
 	out = append(out, checkProfilesFormat(storeErr)...)
-	out = append(out, checkAWSConnsGate(context.Background(), c, stored, storeErr, boxvm.ExecRunner{},
-		newAWSProber(broker.STSMinter{}, awsprobe.IAMSimulator{}), newSSOGate(broker.STSMinter{}))...)
+	out = append(out, checkAWSConnsGuard(context.Background(), c, stored, storeErr, boxvm.ExecRunner{},
+		newAWSProber(broker.STSMinter{}, awsprobe.IAMSimulator{}), newSSOGate(broker.STSMinter{}),
+		newGuardChecker(broker.STSMinter{}, broker.IAMPolicyReader))...)
 	bt := gatherBoxTier(in, dataDir, vst, true)
 	out = append(out, bt.Rows...)
 	out = append(out, guardLockRows(runtime.GOOS, bt.facts)...)

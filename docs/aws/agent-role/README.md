@@ -371,7 +371,8 @@ a boxed session works as while a human has granted it write access.
 
 - **Permissions:** the managed policies in `write_policy_arns`, by default `PowerUserAccess`
   and `IAMFullAccess`. That is the ceiling; the elevated session policy (below) narrows it on
-  every mint.
+  every mint. The module also attaches the `agentbox-write-guardrail` managed policy (see
+  "The write guardrail and the workload boundary" below).
 - **Trust:** identical to the read role (one shared definition): only the named SSO
   permission sets, only with `SourceIdentity = agentbox-*`.
 - **Who mints it:** only a human grant in the CuliBox steer rail. Each credential lasts
@@ -421,9 +422,83 @@ roles), and the CloudTrail changes that would blind the trail (`StopLogging`, `D
 `allow_iam`; with them denied, the credential calls above that `iam:Create*` and `iam:Update*`
 already cover are not written twice, to keep the policy under STS's 2,048 characters.
 
+**The write guardrail and the workload boundary.** The session policy has to fit STS's 2,048
+characters, and it is full, so some classes could not be denied in it. The module therefore also
+creates two customer-managed policies, which are not bound by that limit (6,144 characters each):
+
+- `agentbox-write-guardrail`, attached to the write role. It denies, with no condition, on every
+  resource: the data reads the session policy also denies (Secrets Manager values, DynamoDB items,
+  `s3:GetDataAccess`); the managed copies of that data listed below; the S3, DynamoDB, SSM and
+  Secrets Manager exposure calls listed in this section; and the classes the window used to leave
+  open: STS token calls (`sts:Get*Token`, together with `sts:AssumeRo*`); IAM calls that mint or
+  reset long-lived credentials for a user (access keys, login profiles, service-specific
+  credentials, `iam:Upload*`, MFA devices) and, with them, the account's password policy and
+  alias; CloudTrail changes (trails and event data stores); budget and cost-anomaly changes and
+  billing preferences; account settings (contact details, closing the account, regions,
+  leaving the organization, the account's public access block, EBS default encryption,
+  snapshot and image block public access, serial console access, instance metadata defaults);
+  DynamoDB Kinesis streaming destinations; and S3 access point policy deletes and access point
+  public access blocks. It also denies creating a role or a user, or setting a permissions
+  boundary, unless the boundary below is named; removing a boundary; changing or deleting the
+  two policies; and detaching the guardrail from a role.
+- `agentbox-workload-boundary`, a permissions boundary: `Allow` everything, minus the
+  credential, audit, billing and account-setting classes above and the same protection of the
+  two policies. A role or user the agent creates with `allow_iam` on must carry it, so that role
+  cannot mint credentials, tamper with CloudTrail, budgets or account settings, create a role
+  without the boundary, or remove the guardrail. In Terraform the agent sets
+  `permissions_boundary = "arn:aws:iam::123456789012:policy/agentbox-workload-boundary"` on every role and user it
+  creates; AccessDenied on a create names the guardrail when it is missing. **The boundary does
+  not deny data reads**: a lab's Lambda function reading its own DynamoDB table must keep
+  working, so with `allow_iam` on the data-read blocks stay advisory, as stated above.
+
+`terraform apply` of this module creates and attaches both. To do it by hand, create the two
+policies with exactly those names from `guardrail.json.tftpl` and `boundary.json.tftpl` (plain
+JSON; replace `${guardrail_arn}` and `${boundary_arn}` with
+`arn:aws:iam::123456789012:policy/agentbox-write-guardrail` and
+`arn:aws:iam::123456789012:policy/agentbox-workload-boundary` for your account and partition), and attach the
+guardrail to the write role. A guardrail kept in an inline policy or under another name also
+counts, as long as the check below finds the same denies.
+
+**Two window modes.** CuliBox checks, at every grant and extend, whether the write role carries
+the guardrail. It mints the read role (the same way the base-role check does), reads the write
+role's policy documents with it, and looks for an unconditional `Resource: "*"` Deny covering
+each action the guardrail denies. The check never refuses a grant: it only picks the session
+policy of the window.
+
+- **Guardrail attached and `allow_iam` off: the slim session policy.** The session policy drops
+  the denies the guardrail carries and keeps only what depends on the connection (`s3_read`, the
+  prefixes, the IAM write denies, replication and S3 exposure calls, the `agentbox-*` role
+  deny). The guardrail applies on top of it in every credential, so the window denies the same or
+  more than before.
+- **Anything else: the full session policy**, byte for byte what earlier versions issued. That
+  is the guardrail missing or the check unable to answer (SSO expired, the read role cannot read
+  IAM, a timeout), and every window with `allow_iam` on. With `allow_iam` on the role-attached
+  guardrail still applies, so the open classes are closed and the boundary is enforced; only the
+  session policy stays full. Why: with `allow_iam` off the session policy refuses every IAM
+  change, so the agent cannot remove the guardrail or edit the write role. With it on, a write
+  role that has another name, or keeps its denies in an inline policy, could be edited during
+  the window, so CuliBox does not rely on the guardrail to stand in for the session policy.
+
+The check proves the guardrail's unconditional denies (the first group above). It does not
+verify the boundary statements (the creation, boundary, policy and detach protections). A
+human who detaches the guardrail while a window is open does not change that window's mode: it
+keeps the mode it was granted with until it ends (60 minutes at most), and the next grant or extend
+checks again.
+
+Where the result shows: the grant panel (Access tab and the steer rail) warns when the check
+found the guardrail missing, the approval row in the audit log records `guardrail` as
+`attached`, `missing` or `unverified`, and `culibox doctor` prints one line per connection with
+`elevate`: `aws-connection <name> write guardrail`. It is a PASS when attached and a WARN when
+the guardrail is missing (with the fix: run `terraform apply` where you applied this module) or
+could not be checked (with the reason). Doctor never fails on it.
+
+What the guardrail costs a lab: an apply in a window cannot touch these classes (budgets, account
+settings, Kinesis destinations of a DynamoDB table, credential minting for users, CloudTrail),
+and with `allow_iam` on every role and user it creates needs the boundary.
+
 **Policy size.** STS takes at most 2,048 characters of session policy. CuliBox's own denies use
-about 1,500 of them; every `s3_read` entry, `box_bucket_prefix` and `pass_role_prefix` add the
-rest. A connection over the limit is refused when the config loads or the connection is saved,
+about 1,500 of them (the full policy); every `s3_read` entry, `box_bucket_prefix` and
+`pass_role_prefix` add the rest. A connection over the limit is refused when the config loads or the connection is saved,
 and the message gives the policy's size, the limit and how much of it is CuliBox's own. A newer
 CuliBox can deny more in the window, so a connection close to the limit may be refused after an
 upgrade: shorten or drop `s3_read` entries, or shorten the prefixes. Three long `s3_read` entries
@@ -433,6 +508,13 @@ denied actions as one pattern (`ssm:GetParameter*` for the four parameter reads,
 the actions it replaces in AWS's action list as of the snapshot the read-only gate embeds, and
 an action AWS adds later under a pattern is denied too: a pattern never denies less than the
 names it replaces.
+
+With the guardrail attached and `allow_iam` off, the slim session policy leaves that room:
+about 800 characters of CuliBox's own and under 1,400 for the largest connection (three long
+`s3_read` entries, both prefixes at 40 characters), measured. The slim policy is never longer than the full one for
+the same connection, so the limit above is checked against the full policy only: a connection
+that loads fits in both modes. The guardrail and boundary are separate policies with their own
+6,144-character limit, and the template test pins both under it.
 
 **`iam:PassRole` is denied unless you name a prefix.** A service that runs as a passed role
 (Lambda, ECS, Glue, CodeBuild, Step Functions) reads whatever that role can read, and the session

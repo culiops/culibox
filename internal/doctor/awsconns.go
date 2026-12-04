@@ -38,6 +38,21 @@ func newAWSProber(m broker.Minter, sim awsprobe.Simulator) awsProber {
 	}
 }
 
+// guardChecker checks one write role for the agent-role guardrail; the result
+// is never an error (a check that cannot establish the answer is unverified).
+type guardChecker func(ctx context.Context, t broker.GuardrailTarget) awsprobe.GuardrailResult
+
+// newGuardChecker is the real checker: it mints the read role as the session
+// name agentbox-doctor and calls broker.CheckGuardrail directly, so doctor
+// writes no audit row and keeps no cache, like the base-role prober.
+func newGuardChecker(m broker.Minter, read broker.PolicyReader) guardChecker {
+	return func(ctx context.Context, t broker.GuardrailTarget) awsprobe.GuardrailResult {
+		ctx, cancel := context.WithTimeout(ctx, awsProbeTimeout)
+		defer cancel()
+		return broker.CheckGuardrail(ctx, m, read, t, awsscope.SessionName("doctor"), time.Now)
+	}
+}
+
 // awsGateTimeout bounds one sso_direct read-only check in doctor: the mint
 // (20 s) and the gate (15 s) of the broker, with a margin.
 const awsGateTimeout = 40 * time.Second
@@ -96,6 +111,15 @@ func checkAWSConns(ctx context.Context, c config.Config, stored []config.AgentCo
 // refused). A nil gate leaves such a binding unchecked (WARN).
 func checkAWSConnsGate(ctx context.Context, c config.Config, stored []config.AgentConfig, storeErr error,
 	r boxvm.Runner, probe awsProber, gate ssoGate) []Result {
+	return checkAWSConnsGuard(ctx, c, stored, storeErr, r, probe, gate, nil)
+}
+
+// checkAWSConnsGuard is checkAWSConnsGate plus, for every connection with an
+// elevate role (never an sso_direct one), a write guardrail line after its base
+// role line. A nil guard leaves those lines out. The line is advice: it is a
+// PASS or a WARN, never a FAIL.
+func checkAWSConnsGuard(ctx context.Context, c config.Config, stored []config.AgentConfig, storeErr error,
+	r boxvm.Runner, probe awsProber, gate ssoGate, guard guardChecker) []Result {
 	legacy := legacyBindings(c, stored, storeErr)
 	var storeLine *Result
 	if storeErr != nil {
@@ -161,6 +185,26 @@ func checkAWSConnsGate(ctx context.Context, c config.Config, stored []config.Age
 		}
 		return ssoGateResult(check, gate(ctx, b, connName), ack, connName != "")
 	}
+	// guardLines is the write guardrail line of a connection with an elevate
+	// role, none otherwise; one check per (source_profile, read role, write role).
+	checked := map[[3]string]awsprobe.GuardrailResult{}
+	guardLines := func(conn config.AWSConnection, skip string) []Result {
+		t, ok := broker.GuardrailTargetOf(conn.AWSBinding)
+		if !ok || guard == nil {
+			return nil
+		}
+		check := "aws-connection " + conn.Name + " write guardrail"
+		if skip != "" {
+			return []Result{{Warn, check, "write guardrail not checked: " + skip}}
+		}
+		k := [3]string{t.SourceProfile, t.ReadRoleARN, t.WriteRoleARN}
+		res, seen := checked[k]
+		if !seen {
+			res = guard(ctx, t)
+			checked[k] = res
+		}
+		return []Result{guardrailResult(check, t.WriteRoleARN, res)}
+	}
 	var out []Result
 	for _, conn := range c.AWSConnections {
 		src := conn.SourceProfile
@@ -175,6 +219,7 @@ func checkAWSConnsGate(ctx context.Context, c config.Config, stored []config.Age
 			} else {
 				out = append(out, baseLine("aws-connection "+conn.Name+" base role", conn.AWSBinding, ""))
 			}
+			out = append(out, guardLines(conn, "aws CLI did not run")...)
 			continue
 		case !have[src]:
 			status, srcState, skip = Fail, "missing", "source_profile "+src+" missing"
@@ -197,6 +242,7 @@ func checkAWSConnsGate(ctx context.Context, c config.Config, stored []config.Age
 			continue
 		}
 		out = append(out, baseLine("aws-connection "+conn.Name+" base role", conn.AWSBinding, skip))
+		out = append(out, guardLines(conn, skip)...)
 	}
 	for _, p := range legacy {
 		skip := ""
@@ -284,6 +330,30 @@ func baseRoleResult(check, roleARN string, res awsprobe.Result) Result {
 		d += " (grant the role iam:SimulatePrincipalPolicy on itself)"
 	}
 	return Result{Warn, check, d}
+}
+
+// guardrailResult renders a guardrail check as a doctor line. Never a FAIL:
+// without the guardrail a write window still works, on the older session
+// policy. Only the write role's name, the policy name, the count, the first
+// missing action (from awsscope's own list) and a reason enum's text are printed.
+func guardrailResult(check, writeRoleARN string, res awsprobe.GuardrailResult) Result {
+	role := broker.RoleNameOfARN(writeRoleARN)
+	switch res.State {
+	case awsprobe.GuardrailAttached:
+		return Result{Pass, check, "attached to " + role}
+	case awsprobe.GuardrailMissing:
+		n := len(res.Missing)
+		d := role + " lacks agentbox-write-guardrail (" + strconv.Itoa(n) + " denies not found"
+		if n == 1 {
+			d = role + " lacks agentbox-write-guardrail (1 deny not found"
+		}
+		if n > 0 {
+			d += ", e.g. " + res.Missing[0]
+		}
+		return Result{Warn, check, d + "); write windows use the older session policy. " +
+			"Fix: run terraform apply where you applied docs/aws/agent-role"}
+	}
+	return Result{Warn, check, "could not check " + role + ": " + gateReasonText(res.Reason)}
 }
 
 // maxGateItems is how many refused items a doctor line names.

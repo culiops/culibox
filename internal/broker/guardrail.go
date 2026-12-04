@@ -31,6 +31,17 @@ type PolicyDocsAPI = interface {
 // clients use). The daemon installs awsprobe.NewIAMGate behind it.
 type PolicyReader func(ctx context.Context, creds aws.Credentials, region, sourceProfile string) (PolicyDocsAPI, error)
 
+// IAMPolicyReader is the real PolicyReader: awsprobe.NewIAMGate behind the
+// PolicyDocsAPI interface. The daemon installs it with SetPolicyReader and
+// doctor passes it to CheckGuardrail.
+func IAMPolicyReader(ctx context.Context, creds aws.Credentials, region, sourceProfile string) (PolicyDocsAPI, error) {
+	api, err := awsprobe.NewIAMGate(ctx, creds, region, sourceProfile)
+	if err != nil {
+		return nil, err
+	}
+	return api, nil
+}
+
 // GuardrailTarget is what the guardrail check needs from a binding: the read
 // role it mints and the write role whose policies it reads.
 type GuardrailTarget struct {

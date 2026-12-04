@@ -542,8 +542,10 @@ func elevatedStatements(partition string, s3Read []string, el Elevation, guarded
 
 // marshalElevated renders an elevated policy's statements and, over STS's
 // limit, turns the error into the one the config load shows. The base it
-// reports is always the full mode's (ElevatedPolicy): that is the policy a
-// config is validated against.
+// reports is the full mode's (ElevatedPolicy with no s3_read and no prefixes),
+// the policy a config is validated against, whenever the config has s3_read or
+// a prefix; for a config with neither, it is the size of the policy being
+// rendered, which in the guarded mode is the guarded one.
 func marshalElevated(st []statement, partition string, s3Read []string, el Elevation) (string, error) {
 	p, err := marshalPolicy(st, "elevated session policy")
 	var se *sizeError
