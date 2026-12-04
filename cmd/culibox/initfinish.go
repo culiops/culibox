@@ -631,6 +631,10 @@ func initServiceOffer(u *initUI, cfg config.Config, src config.Source, dataDir s
 		out = serviceInstalledNow
 	}
 	if user, on, known := d.linger(); known && !on {
+		if out == serviceWasInstalled {
+			// No install ran just now to explain it, so the question needs its why.
+			writeLingerState(u.out, on, known, user)
+		}
 		if u.ask(fmt.Sprintf("Turn on linger for %s now (runs loginctl enable-linger %s; it may ask for your password)?", user, user), false) {
 			if err := d.enableLinger(user, u.out); err != nil {
 				u.say("could not turn on linger (%v); run it yourself: loginctl enable-linger %s", err, user)
@@ -659,12 +663,19 @@ func initServiceInstall(cfg config.Config, src config.Source, dataDir string, ex
 	if cfg.DataDir == "" {
 		cfg.DataDir = dataDir
 	}
+	a := serviceInstallArgs(src, explicitConfig)
+	envHome, _, _ := config.HomeEnv(os.Getenv) // init resolved it already
+	return runService(a, cfg, home, envHome, realServiceDeps(home, xdg), w)
+}
+
+// serviceInstallArgs is the `service install` command line for init's config:
+// -config only when init was given one, so a unit never pins the default file.
+func serviceInstallArgs(src config.Source, explicitConfig bool) cliArgs {
 	a := cliArgs{Cmd: "service", Sub: "install"}
 	if explicitConfig && src.Path != "" {
 		a.ConfigPath, a.ConfigSet = src.Path, true
 	}
-	envHome, _, _ := config.HomeEnv(os.Getenv) // init resolved it already
-	return runService(a, cfg, home, envHome, realServiceDeps(home, xdg), w)
+	return a
 }
 
 // initLinger is the user and their linger state; known is false off Linux.

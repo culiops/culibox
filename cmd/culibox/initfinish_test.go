@@ -1546,3 +1546,74 @@ func TestWorkspaceShareState(t *testing.T) {
 		}
 	}
 }
+
+// An explicit -config given to culibox init is the config the installed unit
+// runs: init hands its path to the service-install seam (the real one puts it in
+// the unit's -config argument), and the default file's path is never added.
+func TestInitExplicitConfigReachesServiceInstall(t *testing.T) {
+	home := initHome(t)
+	cfgPath := filepath.Join(home, "elsewhere", "my.json")
+	if err := os.MkdirAll(filepath.Dir(cfgPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cfgPath, []byte(`{"bind_addr":"127.0.0.1:8899"}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f := &fakeInit{have: allHave("abduco", "docker", "claude")}
+	var out bytes.Buffer
+	a := cliArgs{Cmd: "init", ConfigPath: cfgPath, ConfigSet: true}
+	if code := runInit(a, home, strings.NewReader(wsAnswer+"y\nn\ny\n"), true, &out, f.deps("linux")); code != 0 {
+		t.Fatalf("exit %d: %s", code, out.String())
+	}
+	if len(f.installs) != 1 || f.installs[0].src.Path != cfgPath {
+		t.Fatalf("installs = %+v, want one call whose src.Path is %q:\n%s", f.installs, cfgPath, out.String())
+	}
+	// The real seam turns that into the unit's -config argument.
+	if got := serviceInstallArgs(f.installs[0].src, true); !got.ConfigSet || got.ConfigPath != cfgPath || got.Cmd != "service" || got.Sub != "install" {
+		t.Fatalf("explicit: %+v", got)
+	}
+	// Without -config the unit reads the default files, so no -config argument.
+	if got := serviceInstallArgs(config.Source{Path: "/h/.config/culibox/config.json"}, false); got.ConfigSet || got.ConfigPath != "" {
+		t.Fatalf("default config: %+v, want no -config", got)
+	}
+	// And that run of init puts none in the seam's source either.
+	home = initHome(t)
+	f = &fakeInit{have: allHave("abduco", "docker", "claude")}
+	out.Reset()
+	if code := runInit(cliArgs{Cmd: "init"}, home, strings.NewReader(wsAnswer+initRest+"y\n"), true, &out, f.deps("linux")); code != 0 {
+		t.Fatalf("exit %d: %s", code, out.String())
+	}
+	if len(f.installs) != 1 {
+		t.Fatalf("installs = %+v:\n%s", f.installs, out.String())
+	}
+}
+
+// M2: the unit was installed before, so no install just explained linger: the
+// question comes with the same explanation (the one writeLinger prints), once.
+func TestInitLingerExplainedWhenAlreadyInstalled(t *testing.T) {
+	var want strings.Builder
+	writeLingerState(&want, false, true, "alex")
+	f := &fakeInit{svcInstalled: true, lingerKnown: true}
+	code, out := finishStepWith(t, f, "linux", "n\n", "", svcCfg, 0)
+	if code != 0 {
+		t.Fatalf("exit %d: %s", code, out)
+	}
+	if want.Len() == 0 || !strings.Contains(out, want.String()) {
+		t.Fatalf("output lacks the linger explanation %q:\n%s", want.String(), out)
+	}
+	if strings.Index(out, want.String()) > strings.Index(out, lingerQuestion("alex")) {
+		t.Errorf("the explanation comes after the question:\n%s", out)
+	}
+	// A fresh install prints its own (service install's), so init adds none.
+	f = &fakeInit{lingerKnown: true}
+	_, out = finishStepWith(t, f, "linux", "y\nn\n", "", svcCfg, 0)
+	if strings.Contains(out, "linger: off") {
+		t.Errorf("a fresh install, whose output is the install's, got an explanation from init:\n%s", out)
+	}
+	// Linger already on: no explanation, no question.
+	f = &fakeInit{svcInstalled: true, lingerKnown: true, lingerOn: true}
+	_, out = finishStepWith(t, f, "linux", "n\n", "", svcCfg, 0)
+	if strings.Contains(out, "linger: off") || strings.Contains(out, "Turn on linger") {
+		t.Errorf("linger on yet:\n%s", out)
+	}
+}

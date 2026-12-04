@@ -250,13 +250,20 @@ const lingerOnLine = "linger: on (the service keeps running after you log out an
 
 func writeLinger(w io.Writer, p service.Platform) {
 	on, ok := p.Linger()
+	writeLingerState(w, on, ok, p.User)
+}
+
+// writeLingerState says what linger means for user: nothing when it is unknown
+// (not Linux), the on line, or what off costs and how to turn it on. Init reuses
+// it where it asks about linger without having just installed the unit.
+func writeLingerState(w io.Writer, on, ok bool, user string) {
 	switch {
 	case !ok:
 	case on:
 		fmt.Fprintf(w, "%s\n", lingerOnLine)
 	default:
 		fmt.Fprintf(w, "linger: off, so when you log out the service stops AND its running agent sessions are killed; it starts again at your next login.\n")
-		fmt.Fprintf(w, "  To keep it and its sessions running after logout, and start it at boot: loginctl enable-linger %s (it may ask for an admin password)\n", p.User)
+		fmt.Fprintf(w, "  To keep it and its sessions running after logout, and start it at boot: loginctl enable-linger %s (it may ask for an admin password)\n", user)
 	}
 }
 
