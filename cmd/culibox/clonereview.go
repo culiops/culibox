@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -11,6 +12,7 @@ import (
 	"github.com/culiops/culibox/internal/clone"
 	"github.com/culiops/culibox/internal/config"
 	"github.com/culiops/culibox/internal/handback"
+	"github.com/culiops/culibox/internal/session"
 	"github.com/culiops/culibox/internal/web"
 )
 
@@ -317,6 +319,70 @@ func (c *cloneReview) forBranches(ctx context.Context, g clone.Git, of string, n
 			rows = []clone.HostFile{}
 		}
 		out[n] = &web.CameHomeHostFiles{Rows: rows, Count: len(hf.Rows) + hf.More}
+	}
+	return out
+}
+
+// hostRunBudget bounds the host-run listings of one return; once spent every
+// branch not yet listed is Failed.
+const hostRunBudget = 5 * time.Second
+
+// hostRunNotes is, for the branches of home ("box/<b>" refs) that have no
+// flagged note, the host-run files they change (#405): one note per branch with
+// a count above zero or whose list could not be made (Failed, never a silent
+// empty), sorted by branch. A branch with a flagged note is left out: its
+// flagged line already opens a panel that lists them. Same counting as
+// forBranches (rows plus More), same cache.
+func (c *cloneReview) hostRunNotes(ctx context.Context, g clone.Git, of string, home []string, flagged []session.HandbackNote) []session.HostRunNote {
+	skip := make(map[string]bool, len(flagged))
+	for _, n := range flagged {
+		skip[strings.TrimPrefix(n.Branch, "box/")] = true
+	}
+	var names []string
+	for _, h := range home {
+		if n := strings.TrimPrefix(h, "box/"); !skip[n] {
+			names = append(names, n)
+		}
+	}
+	if len(names) == 0 {
+		return nil
+	}
+	slices.Sort(names)
+	names = slices.Compact(names)
+	ctx, cancel := context.WithTimeout(ctx, hostRunBudget)
+	defer cancel()
+	out := make([]session.HostRunNote, 0, len(names))
+	failAll := func() []session.HostRunNote {
+		out = out[:0]
+		for _, n := range names {
+			out = append(out, session.HostRunNote{Branch: n, Failed: true})
+		}
+		return out
+	}
+	_, baseSha, err := clone.BaseBranch(ctx, g, of)
+	if err != nil || baseSha == "" {
+		return failAll()
+	}
+	for _, n := range names {
+		if ctx.Err() != nil {
+			out = append(out, session.HostRunNote{Branch: n, Failed: true})
+			continue
+		}
+		tip, err := clone.BoxBranchTip(ctx, g, of, n)
+		if err != nil || tip == "" {
+			out = append(out, session.HostRunNote{Branch: n, Failed: true})
+			continue
+		}
+		hf := c.hostFiles(ctx, g, of, baseSha, tip)
+		switch cnt := len(hf.Rows) + hf.More; {
+		case hf.Error != "":
+			out = append(out, session.HostRunNote{Branch: n, Failed: true})
+		case cnt > 0:
+			out = append(out, session.HostRunNote{Branch: n, Count: cnt})
+		}
+	}
+	if len(out) == 0 {
+		return nil
 	}
 	return out
 }

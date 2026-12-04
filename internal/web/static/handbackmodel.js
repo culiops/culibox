@@ -300,6 +300,41 @@ function handbackNews(seen, sessions) {
   return { toasts, seen: now };
 }
 
+// handbackHostRunModel: the phone's session-row line for a branch that came home with files host tools run by
+// themselves and no flagged note (#405). null, or {text, sel}: text uses the words What came home uses ("Runs on the
+// host by itself: N"), with "not checked" / ", not all checked" where a list could not be made; sel is what
+// openHandback takes: {profile, branch, of} for one branch, {profile, branches, of} for several. A branch whose
+// flagged note exists is left to the flagged line, which opens a panel that lists those files too. Branch names come
+// from a box: they only ever travel as data in sel; the text holds fixed words and a number.
+function handbackHostRunModel(s) {
+  const r = s && typeof s === "object" && s.return && typeof s.return === "object" ? s.return : null;
+  if (!r || !Array.isArray(r.host_run)) return null;
+  const bare = (b) => String(b).replace(/^box\//, "");
+  const flagged = new Set((Array.isArray(r.flagged) ? r.flagged : [])
+    .filter((n) => n && typeof n === "object" && typeof n.branch === "string").map((n) => bare(n.branch)));
+  const branches = [];
+  let total = 0;
+  let failed = false;
+  for (const n of r.host_run) {
+    if (!n || typeof n !== "object" || typeof n.branch !== "string") continue;
+    const b = bare(n.branch);
+    const count = typeof n.count === "number" && n.count > 0 ? Math.floor(n.count) : 0;
+    const fail = n.failed === true;
+    if (b === "" || flagged.has(b) || (count === 0 && !fail) || branches.includes(b)) continue;
+    branches.push(b);
+    total += count;
+    if (fail) failed = true;
+  }
+  const profile = (typeof r.profile === "string" && r.profile) || (typeof s.agent === "string" ? s.agent : "");
+  if (!branches.length || profile === "") return null;
+  const of = typeof s.clone_of === "string" ? s.clone_of : "";
+  let text = HOSTFILE_TITLE + ": ";
+  if (!failed) text += total;
+  else text += total > 0 ? total + ", not all checked" : "not checked";
+  const sel = branches.length === 1 ? { profile, branch: branches[0], of } : { profile, branches, of };
+  return { text, sel };
+}
+
 // handbackDue: whether the pending list is due a refresh: never fetched, or the
 // last fetch is older than minMs. Keeps the sidebar entry on the sessions poll's
 // beat without a request every three seconds.
@@ -308,5 +343,5 @@ function handbackDue(lastAt, now, minMs) {
 }
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { HOSTFILE_TITLE, HOSTFILE_SUBLINE, HOSTFILE_EMPTY, HOSTFILE_KIND_TEXT, hostFileKindText, hostFileRows, HANDBACK_TITLE, HANDBACK_GROUP_OVER, handbackClassText, handbackCountText, handbackEmptyText, handbackAlreadyText, handbackChangedText, handbackWindowText, handbackFooter, handbackRows, handbackNoteIds, handbackNoteText, handbackPending, handbackSidebarText, handbackSelect, handbackProfileSel, handbackSessionNotes, handbackSessionText, handbackNews, handbackDue };
+  module.exports = { HOSTFILE_TITLE, HOSTFILE_SUBLINE, HOSTFILE_EMPTY, HOSTFILE_KIND_TEXT, hostFileKindText, hostFileRows, HANDBACK_TITLE, HANDBACK_GROUP_OVER, handbackClassText, handbackCountText, handbackEmptyText, handbackAlreadyText, handbackChangedText, handbackWindowText, handbackFooter, handbackRows, handbackNoteIds, handbackNoteText, handbackPending, handbackSidebarText, handbackSelect, handbackProfileSel, handbackSessionNotes, handbackSessionText, handbackNews, handbackDue, handbackHostRunModel };
 }

@@ -2914,6 +2914,10 @@ function paintCompactRow(li, sname, grow, s, conn, phone) {
   // The phone's row has it too: one tap opens the same panel (handbackview.js; phone.css sizes it).
   const hbl = li.classList.contains("nested") ? null : handbackLine(s);
   if (hbl) grow.appendChild(hbl);
+  // A phone only: a branch this session brought home with files host tools run by themselves and no flagged note (#405).
+  // The desktop reaches that list from What came home; the line is a second row's worth of text only where there is no such page.
+  const hrl = phone && !li.classList.contains("nested") ? handbackHostRunLine(s) : null;
+  if (hrl) grow.appendChild(hrl);
 }
 
 // renderDesktopEntry: what the desktop list renders for one item — a workspace

@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -15,6 +16,7 @@ import (
 	"github.com/culiops/culibox/internal/clone"
 	"github.com/culiops/culibox/internal/config"
 	"github.com/culiops/culibox/internal/handback"
+	"github.com/culiops/culibox/internal/session"
 	"github.com/culiops/culibox/internal/web"
 )
 
@@ -481,5 +483,75 @@ func TestCloneReviewAnswersCarryRepoAndTip(t *testing.T) {
 	bf, err = f.c.File(ctx, sel, "CLAUDE.md")
 	if err != nil || bf.Tip != tip2[:8] || bf.Tip == tip1[:8] || !strings.Contains(bf.Diff, "+two") {
 		t.Fatalf("after the branch moved: %+v %v", bf, err)
+	}
+}
+
+// #405: the host-run notes of a return: one per branch that came home without a
+// flagged note, with files the host runs by itself, sorted by branch.
+func TestCloneReviewHostRunNotes(t *testing.T) {
+	r := newReviewRepo(t)
+	r.boxBranch("zeta", map[string]string{".claude/settings.json": "{}"})
+	r.boxBranch("many", map[string]string{".mcp.json": "{}", ".envrc": "x", "CLAUDE.md": "x"})
+	r.boxBranch("none", map[string]string{"src/x.go": "package x\n"})
+	r.boxBranch("flag", map[string]string{".mcp.json": "{}"})
+	f := newReviewFix(t, r)
+	ctx := context.Background()
+	home := []string{"box/zeta", "box/none", "box/flag", "box/many"}
+	got := f.c.hostRunNotes(ctx, f.git, r.of, home, []session.HandbackNote{{ID: "r", Count: 1, Branch: "box/flag"}})
+	want := []session.HostRunNote{{Branch: "many", Count: 3}, {Branch: "zeta", Count: 1}}
+	if !slices.Equal(got, want) {
+		t.Fatalf("notes = %+v, want %+v (flag has a note, none has no host-run file)", got, want)
+	}
+	// A flagged note whose Branch has no "box/" prefix still excludes it.
+	got = f.c.hostRunNotes(ctx, f.git, r.of, []string{"box/flag"}, []session.HandbackNote{{ID: "r", Branch: "flag"}})
+	if len(got) != 0 {
+		t.Fatalf("a flagged branch (bare name) was listed: %+v", got)
+	}
+	if got := f.c.hostRunNotes(ctx, f.git, r.of, nil, nil); len(got) != 0 {
+		t.Fatalf("no home branches gave %+v", got)
+	}
+}
+
+func TestCloneReviewHostRunNotesFailures(t *testing.T) {
+	r := newReviewRepo(t)
+	r.boxBranch("a", map[string]string{".mcp.json": "{}"})
+	r.boxBranch("b", map[string]string{".mcp.json": "{\"b\":1}"}) // other content: a different commit id, so another cache key
+	f := newReviewFix(t, r)
+
+	// A branch whose tip cannot be read is Failed, never dropped.
+	got := f.c.hostRunNotes(context.Background(), f.git, r.of, []string{"box/a", "box/ghost"}, nil)
+	want := []session.HostRunNote{{Branch: "a", Count: 1}, {Branch: "ghost", Failed: true}}
+	if !slices.Equal(got, want) {
+		t.Fatalf("unreadable tip: %+v, want %+v", got, want)
+	}
+
+	// A list that fails is Failed.
+	f.c.list = func(_ context.Context, _ clone.Git, _, _, base, ref string, _ clone.HostFileLimits) clone.HostFiles {
+		return clone.HostFiles{Rows: []clone.HostFile{}, Error: "cannot list: timed out"}
+	}
+	got = f.c.hostRunNotes(context.Background(), f.git, r.of, []string{"box/b"}, nil) // b is not cached yet
+	if want := []session.HostRunNote{{Branch: "b", Failed: true}}; !slices.Equal(got, want) {
+		t.Fatalf("failed list: %+v, want %+v", got, want)
+	}
+
+	// Once the budget is spent every remaining branch is Failed.
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	f.c.list = func(_ context.Context, _ clone.Git, _, _, base, ref string, _ clone.HostFileLimits) clone.HostFiles {
+		cancel()
+		return clone.HostFiles{Rows: []clone.HostFile{{Path: ".mcp.json"}}}
+	}
+	f.c.cache = newHostFilesCache(hostFilesCacheMax, hostFilesCacheTTL)
+	got = f.c.hostRunNotes(ctx, f.git, r.of, []string{"box/b", "box/a"}, nil)
+	want = []session.HostRunNote{{Branch: "a", Count: 1}, {Branch: "b", Failed: true}}
+	if !slices.Equal(got, want) {
+		t.Fatalf("spent budget: %+v, want %+v", got, want)
+	}
+
+	// An unreadable base fails every branch.
+	got = f.c.hostRunNotes(context.Background(), f.git, filepath.Join(t.TempDir(), "nope"), []string{"box/a", "box/b"}, nil)
+	want = []session.HostRunNote{{Branch: "a", Failed: true}, {Branch: "b", Failed: true}}
+	if !slices.Equal(got, want) {
+		t.Fatalf("unreadable base: %+v, want %+v", got, want)
 	}
 }

@@ -65,6 +65,11 @@ type cloneHooks struct {
 	refresh                  func(context.Context, clone.Git, clone.Docker, clone.RefreshRequest) clone.RefreshResult
 	ret                      func(context.Context, clone.Git, clone.Docker, clone.ReturnRequest) clone.ReturnResult // clone.Return, swappable for tests
 
+	// hostRun lists the host-run files of the branches a return brought home
+	// that have no flagged note (#405); nil lists nothing (tests, a review that
+	// is not wired). main sets it from the came-home review.
+	hostRun func(ctx context.Context, g clone.Git, of string, home []string, flagged []session.HandbackNote) []session.HostRunNote
+
 	// audit records an automatic merge into the host's checked-out branch (#370)
 	// before it happens. nil refuses every merge (fail closed); main sets it to
 	// the store audit.
@@ -380,6 +385,9 @@ func (h *cloneHooks) doReturn(ctx context.Context, c config.Clone, trigger strin
 		MergeAudit: h.mergeAudit(c.Profile),
 	}))
 	s.Profile = c.Profile
+	if h.hostRun != nil && s.Error == "" && s.Skipped == "" && len(s.Home) > 0 {
+		s.HostRun = h.hostRun(ctx, h.env.Git, c.Of, s.Home, s.Flagged)
+	}
 	return s
 }
 

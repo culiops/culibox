@@ -249,3 +249,66 @@ test("no host-file text calls a branch safe or clean", () => {
   const out = [hb.HOSTFILE_TITLE, hb.HOSTFILE_SUBLINE, hb.HOSTFILE_EMPTY, hb.hostFileKindText("x"), ...KINDS.map(hb.hostFileKindText)];
   for (const s of out) assert.doesNotMatch(s, /\b(clean|safe|no threats|nothing found)\b/i, s);
 });
+
+// --- the phone's host-run line (#405) -------------------------------------------------------------
+
+const hrSess = (ret, more) => Object.assign({ id: "s", agent: "dev", clone_of: "/h/r", return: Object.assign({ profile: "p1" }, ret) }, more);
+
+test("handbackHostRunModel: nothing to say is null", () => {
+  for (const s of [undefined, null, {}, { return: {} }, hrSess({ host_run: [] }), hrSess({ host_run: "x" }), hrSess({ host_run: [{ branch: "a", count: 0 }] })]) {
+    assert.strictEqual(hb.handbackHostRunModel(s), null, JSON.stringify(s));
+  }
+});
+
+test("handbackHostRunModel: one branch is the words What came home uses, with the branch to open", () => {
+  const m = hb.handbackHostRunModel(hrSess({ host_run: [{ branch: "feat", count: 2 }] }));
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(m)), { text: "Runs on the host by itself: 2", sel: { profile: "p1", branch: "feat", of: "/h/r" } });
+});
+
+test("handbackHostRunModel: several branches add up, and the selection lists them in the server's order", () => {
+  const m = hb.handbackHostRunModel(hrSess({ host_run: [{ branch: "a", count: 1 }, { branch: "b", count: 3 }] }));
+  assert.strictEqual(m.text, "Runs on the host by itself: 4");
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(m.sel)), { profile: "p1", branches: ["a", "b"], of: "/h/r" });
+});
+
+test("handbackHostRunModel: a list that could not be made is said, never an empty or a zero", () => {
+  const only = hb.handbackHostRunModel(hrSess({ host_run: [{ branch: "a", count: 0, failed: true }] }));
+  assert.strictEqual(only.text, "Runs on the host by itself: not checked");
+  const some = hb.handbackHostRunModel(hrSess({ host_run: [{ branch: "a", count: 2 }, { branch: "b", failed: true }] }));
+  assert.strictEqual(some.text, "Runs on the host by itself: 2, not all checked");
+  assert.deepStrictEqual(some.sel.branches, ["a", "b"], "the failed branch is opened too: its panel says why");
+});
+
+test("handbackHostRunModel: a branch with a flagged note is left to the flagged line (with or without box/)", () => {
+  const host = [{ branch: "a", count: 1 }, { branch: "b", count: 2 }, { branch: "c", failed: true }];
+  for (const flagged of [[{ id: "i", count: 1, branch: "box/a" }], [{ id: "i", count: 1, branch: "a" }]]) {
+    const m = hb.handbackHostRunModel(hrSess({ host_run: host, flagged }));
+    assert.strictEqual(m.text, "Runs on the host by itself: 2, not all checked");
+    assert.deepStrictEqual(m.sel.branches, ["b", "c"]);
+  }
+  // A host_run note that itself says "box/a" matches a flagged "a".
+  assert.strictEqual(hb.handbackHostRunModel(hrSess({ host_run: [{ branch: "box/a", count: 1 }], flagged: [{ id: "i", branch: "a" }] })), null);
+  // Every branch flagged: nothing left to show.
+  assert.strictEqual(hb.handbackHostRunModel(hrSess({ host_run: [{ branch: "a", count: 1 }], flagged: [{ id: "i", branch: "box/a" }] })), null);
+});
+
+test("handbackHostRunModel: malformed entries and non-positive counts are ignored", () => {
+  const m = hb.handbackHostRunModel(hrSess({ host_run: [null, 7, "x", {}, { branch: "", count: 3 }, { branch: 5, count: 3 }, { branch: "z", count: -1 }, { branch: "y", count: "2" }, { branch: "ok", count: 2 }] }));
+  assert.strictEqual(m.text, "Runs on the host by itself: 2");
+  assert.deepStrictEqual(m.sel, { profile: "p1", branch: "ok", of: "/h/r" });
+});
+
+test("handbackHostRunModel: the profile falls back to the session's agent, the repo to empty; no profile at all is null", () => {
+  const host = [{ branch: "a", count: 1 }];
+  const m = hb.handbackHostRunModel({ id: "s", agent: "dev", return: { host_run: host } });
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(m.sel)), { profile: "dev", branch: "a", of: "" });
+  assert.strictEqual(hb.handbackHostRunModel({ id: "s", return: { host_run: host } }), null);
+});
+
+test("handbackHostRunModel: a hostile branch name is data in the selection; the text holds only fixed words and a number", () => {
+  const evil = "x<img src=x onerror=alert(1)>";
+  const m = hb.handbackHostRunModel(hrSess({ host_run: [{ branch: evil, count: 1 }] }));
+  assert.strictEqual(m.sel.branch, evil);
+  assert.strictEqual(m.text, "Runs on the host by itself: 1");
+  assert.doesNotMatch(m.text, /\b(clean|safe|no threats)\b/i);
+});

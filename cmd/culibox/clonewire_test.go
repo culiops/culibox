@@ -2581,3 +2581,53 @@ func TestNotHomeShowsMerge(t *testing.T) {
 		t.Fatalf("NotHome shares memory: %+v", again.Merge)
 	}
 }
+
+// #405: a return lists the host-run files of the branches that came home
+// without a flagged note, through hostRun; nil lists nothing, and a return that
+// failed or skipped asks nothing.
+func TestDoReturnFillsHostRun(t *testing.T) {
+	var res clone.ReturnResult
+	h := &cloneHooks{
+		clones: func() []config.Clone { return nil },
+		file:   filepath.Join(t.TempDir(), cloneDirsFile),
+		ret: func(context.Context, clone.Git, clone.Docker, clone.ReturnRequest) clone.ReturnResult {
+			return res
+		},
+	}
+	c := config.Clone{Of: "/home/u/repo", Dir: "/c/r", Profile: "dev"}
+	run := func() session.ReturnSummary {
+		return h.doReturn(context.Background(), c, session.ReturnOnIdle, clone.ReturnAuto, nil)
+	}
+	res = clone.ReturnResult{Home: []string{"box/a", "box/b"}}
+
+	if s := run(); s.HostRun != nil {
+		t.Fatalf("nil hostRun gave %+v", s.HostRun)
+	}
+
+	calls := 0
+	var gotOf string
+	var gotHome []string
+	h.hostRun = func(_ context.Context, _ clone.Git, of string, home []string, flagged []session.HandbackNote) []session.HostRunNote {
+		calls++
+		gotOf, gotHome = of, home
+		return []session.HostRunNote{{Branch: "a", Count: 2}}
+	}
+	s := run()
+	if calls != 1 || gotOf != c.Of || !slices.Equal(gotHome, res.Home) {
+		t.Fatalf("hostRun calls=%d of=%q home=%v", calls, gotOf, gotHome)
+	}
+	if !slices.Equal(s.HostRun, []session.HostRunNote{{Branch: "a", Count: 2}}) {
+		t.Fatalf("HostRun = %+v", s.HostRun)
+	}
+
+	// A return with an error (or nothing home) asks nothing.
+	calls = 0
+	res = clone.ReturnResult{Home: []string{"box/a"}, Error: "listing failed"}
+	if s := run(); calls != 0 || s.HostRun != nil {
+		t.Fatalf("a failed return listed host-run files: calls=%d %+v", calls, s.HostRun)
+	}
+	res = clone.ReturnResult{}
+	if s := run(); calls != 0 || s.HostRun != nil {
+		t.Fatalf("an empty return listed host-run files: calls=%d %+v", calls, s.HostRun)
+	}
+}

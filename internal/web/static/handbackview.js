@@ -93,6 +93,19 @@ function handbackLine(s) {
   return b;
 }
 
+// handbackHostRunLine: the phone's session-row line for a branch that came home with files host tools run by themselves and
+// no flagged note (#405), or null. A button: it opens the panel for those branches. Text is the model's (fixed words and a number);
+// the branch names it opens travel as data in the selection and reach the page only through textContent and encodeURIComponent.
+function handbackHostRunLine(s) {
+  const m = handbackHostRunModel(s);
+  if (!m) return null;
+  const b = hbEl("button", "sub hb-line hb-host", m.text);
+  b.type = "button";
+  b.title = "Open the files that run on the host by themselves";
+  b.onclick = (e) => { e.stopPropagation(); openHandback(m.sel); };
+  return b;
+}
+
 // hbOpenBtn: a path as a button. The path is the button's text and its accessible name: no box string goes into an
 // attribute. `run` opens the file in the read-only viewer (#405).
 function hbOpenBtn(path, run) {
@@ -240,12 +253,20 @@ function hbIsBranchSel(sel) {
   return !!sel && typeof sel === "object" && !Array.isArray(sel) && typeof sel.profile === "string" && typeof sel.branch === "string" && sel.profile !== "" && sel.branch !== "";
 }
 
+// hbIsBranchesSel: a {profile, branches: [...]} selection: several branches of one profile (the phone row's line when more than
+// one branch came home with host-run files and no flag).
+function hbIsBranchesSel(sel) {
+  return !!sel && typeof sel === "object" && !Array.isArray(sel) && typeof sel.profile === "string" && sel.profile !== "" &&
+    Array.isArray(sel.branches) && sel.branches.length > 0 && sel.branches.every((b) => typeof b === "string" && b !== "");
+}
+
 // hbBranchSection: the panel's body for a branch that has no record: its host-run files only (there is
-// no #346 list to show and nothing to mark reviewed).
-function hbBranchSection(sel) {
+// no #346 list to show and nothing to mark reviewed). back: what "Back to review" reopens from one of its files
+// (this branch alone unless the panel lists several).
+function hbBranchSection(sel, back) {
   const sec = hbEl("section", "hb-rec hb-branch");
   sec.appendChild(hbEl("h3", "hb-head", "box/" + sel.branch));
-  const nav = { q: { profile: sel.profile, of: typeof sel.of === "string" ? sel.of : "", branch: sel.branch, base: "" }, back: { profile: sel.profile, branch: sel.branch } };
+  const nav = { q: { profile: sel.profile, of: typeof sel.of === "string" ? sel.of : "", branch: sel.branch, base: "" }, back: back || { profile: sel.profile, branch: sel.branch } };
   sec.appendChild(hbHostSection("/api/clone-review?profile=" + encodeURIComponent(sel.profile) + "&branch=" + encodeURIComponent(sel.branch), nav));
   sec.appendChild(hbEl("p", "hint hb-foot", HANDBACK_NOT_A_SCAN));
   return sec;
@@ -344,7 +365,7 @@ async function handbackReload(btn) {
 }
 
 // openHandback(sel): the review panel. sel is a record id, an array of ids, a profile's {cloneOf} or
-// {workspace}, a branch's {profile, branch} (its host-run files, no record needed), or nothing for every
+// {workspace}, a branch's {profile, branch} (its host-run files, no record needed), {profile, branches} (the same for several), or nothing for every
 // pending record (handbackSelect).
 async function openHandback(sel) {
   const body = document.getElementById("hb-body");
@@ -355,6 +376,14 @@ async function openHandback(sel) {
     // A branch with no record: its files that run on the host by themselves, read for that branch.
     handbackShownIds = [];
     body.replaceChildren(hbBranchSection(sel));
+    openDialog("handback-modal");
+    return;
+  }
+  if (hbIsBranchesSel(sel)) {
+    // Several branches, none with a record (the phone row's host-run line): one section each, in this one panel.
+    handbackShownIds = [];
+    const back = { profile: sel.profile, branches: sel.branches.slice(), of: typeof sel.of === "string" ? sel.of : "" };
+    body.replaceChildren(...sel.branches.map((b) => hbBranchSection({ profile: sel.profile, branch: b, of: back.of }, back)));
     openDialog("handback-modal");
     return;
   }

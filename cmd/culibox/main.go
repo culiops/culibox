@@ -1094,6 +1094,7 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 		ch := newCameHome(h, flagged)
 		srv.CameHome = ch
 		srv.CloneReview = ch.review // the review of a branch's host-run files (#405)
+		h.hostRun = ch.review.hostRunNotes
 	}
 	// A companion shell runs the verified quick-shell profile, read when used.
 	api.QuickShell = srv.QuickShell

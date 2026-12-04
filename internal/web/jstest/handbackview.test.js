@@ -687,3 +687,74 @@ test("a path with invisible or direction-changing characters is shown with marke
   await pg2.ctx.openHandback();
   assert.strictEqual(pg2.byId["hb-body"].querySelector(".hb-path").textContent, shown);
 });
+
+// --- the phone's host-run line and the multi-branch panel (#405) -----------------------------------
+
+const hrRow = (host_run, more) => Object.assign({ id: "s", agent: "dev", clone_of: "/h/r", return: { profile: "p1", host_run } }, more);
+
+test("handbackHostRunLine: null when nothing came home with host-run files", () => {
+  const pg = page();
+  assert.strictEqual(pg.ctx.handbackHostRunLine({ id: "s", agent: "dev" }), null);
+  assert.strictEqual(pg.ctx.handbackHostRunLine(hrRow([])), null);
+  assert.strictEqual(pg.ctx.handbackHostRunLine(hrRow([{ branch: "a", count: 1 }], { return: { profile: "p1", host_run: [{ branch: "a", count: 1 }], flagged: [{ id: "i", branch: "box/a", count: 1 }] } })), null, "a flagged branch is the flagged line's");
+});
+
+test("handbackHostRunLine: a button whose text is set with textContent, even for a hostile branch name; the tap opens the branch and stops the row's own click", async () => {
+  const pg = page();
+  pg.state.width = 390;
+  const evil = "x<img src=x onerror=alert(1)>";
+  pg.state.review = HF([hfr("CLAUDE.md")], { branch: evil });
+  const line = pg.ctx.handbackHostRunLine(hrRow([{ branch: evil, count: 1 }]));
+  assert.ok(line);
+  assert.strictEqual(line.tag, "button");
+  assert.strictEqual(line.type, "button");
+  assert.strictEqual(line.className, "sub hb-line hb-host");
+  assert.strictEqual(line.textContent, "Runs on the host by itself: 1");
+  assert.strictEqual(line.children.length, 0, "text, not markup");
+  assert.strictEqual(line.title, "Open the files that run on the host by themselves");
+  let stopped = false;
+  line.onclick({ stopPropagation() { stopped = true; } });
+  await tick();
+  assert.strictEqual(stopped, true, "the tap does not also open the session");
+  assert.deepStrictEqual(pg.log.dialogs, ["handback-modal"]);
+  const body = pg.byId["hb-body"];
+  assert.strictEqual(body.querySelector(".hb-head").textContent, "box/" + evil, "the branch name is text in the heading");
+  assert.strictEqual(body.querySelector(".hb-head").children.length, 0);
+  assert.deepStrictEqual(pg.log.api.filter((a) => a[0].startsWith("/api/clone-review")), [["/api/clone-review?profile=p1&branch=" + encodeURIComponent(evil), "GET"]]);
+  assert.strictEqual(pg.log.api.filter((a) => a[0] === "/api/handback").length, 0, "no record is needed");
+  // Its rows open the viewer for that branch, and the repo the row knew is passed on.
+  openBtn(body.querySelector(".hb-hf")).click();
+  assert.strictEqual(pg.log.opened[0].of, "/h/r");
+});
+
+test("a {profile, branches} selection renders one section per branch in the same panel, each read by its own request", async () => {
+  const pg = page();
+  pg.state.review = (p) => HF([hfr(p.includes("branch=b2") ? "two.json" : "one.json")], { branch: p.includes("branch=b2") ? "b2" : "b1" });
+  await pg.ctx.openHandback({ profile: "p q", branches: ["b1", "b2"], of: "/h/r" });
+  await tick();
+  assert.deepStrictEqual(pg.log.dialogs, ["handback-modal"]);
+  assert.deepStrictEqual(pg.log.api.filter((a) => a[0].startsWith("/api/clone-review")),
+    [["/api/clone-review?profile=p%20q&branch=b1", "GET"], ["/api/clone-review?profile=p%20q&branch=b2", "GET"]]);
+  const body = pg.byId["hb-body"];
+  assert.deepStrictEqual(body.querySelectorAll(".hb-head").map((h) => h.textContent), ["box/b1", "box/b2"]);
+  assert.deepStrictEqual(body.querySelectorAll(".hb-hf").map((r) => r.getAttribute("data-hf-path")), ["one.json", "two.json"]);
+  assert.strictEqual(body.querySelectorAll(".hb-reviewed").length, 0);
+  assert.doesNotMatch(body.textContent, FORBIDDEN);
+  // Back to review from a file reopens this same list of branches.
+  openBtn(body.querySelectorAll(".hb-hf")[1]).click();
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(pg.log.opened[0].back)), { profile: "p q", branches: ["b1", "b2"], of: "/h/r" });
+  assert.strictEqual(pg.log.opened[0].branch, "b2");
+});
+
+test("a branches selection with an empty or non-string entry is not a branch selection; the single form still works", async () => {
+  const pg = page();
+  pg.state.review = HF([hfr("CLAUDE.md")]);
+  await pg.ctx.openHandback({ profile: "p", branches: [] });
+  await pg.ctx.openHandback({ profile: "p", branches: ["a", ""] });
+  await pg.ctx.openHandback({ profile: "p", branches: ["a", 3] });
+  assert.strictEqual(pg.log.api.filter((a) => a[0].startsWith("/api/clone-review")).length, 0, "none of those reads a review");
+  await pg.ctx.openHandback({ profile: "p", branch: "feat" });
+  await tick();
+  assert.strictEqual(pg.byId["hb-body"].querySelectorAll(".hb-hf").length, 1);
+  assert.deepStrictEqual(pg.log.api.filter((a) => a[0].startsWith("/api/clone-review")), [["/api/clone-review?profile=p&branch=feat", "GET"]]);
+});

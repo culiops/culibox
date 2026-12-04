@@ -102,6 +102,15 @@ func (m *MergeNote) copy() *MergeNote {
 	return &out
 }
 
+// HostRunNote is one branch that came home with files host tools run by
+// themselves (#405) and no flagged note: how many, or that the list could not
+// be made (Failed, never a silent empty). Branch is the bare name, no "box/".
+type HostRunNote struct {
+	Branch string `json:"branch"`
+	Count  int    `json:"count"`
+	Failed bool   `json:"failed,omitempty"`
+}
+
 // ReturnSummary is the outcome of one return. Skipped is why nothing was
 // attempted ("in-use", "other-instance", "unavailable"). Immutable once stored
 // on a session; Info hands out copies.
@@ -118,6 +127,10 @@ type ReturnSummary struct {
 	// (#346): one note per branch, with the count and the record to read them
 	// from. Absent when nothing was flagged.
 	Flagged []HandbackNote `json:"flagged,omitempty"`
+	// HostRun lists, for the branches that came home WITHOUT a Flagged note, how
+	// many files host tools run by themselves they change (#405), so the phone
+	// can show one line to the list. Sorted by branch; absent when none.
+	HostRun []HostRunNote `json:"host_run,omitempty"`
 	// Uncommitted is how many files the clone's work tree holds that no commit
 	// has: nil means unknown (never zero), UncommittedCut that the count is a
 	// floor. Profile names the profile the clone belongs to.
@@ -139,6 +152,7 @@ func (r *ReturnSummary) copy() *ReturnSummary {
 	out.NotHome = slices.Clone(r.NotHome)
 	out.Warnings = slices.Clone(r.Warnings)
 	out.Flagged = slices.Clone(r.Flagged)
+	out.HostRun = slices.Clone(r.HostRun)
 	if r.Uncommitted != nil {
 		n := *r.Uncommitted
 		out.Uncommitted = &n
