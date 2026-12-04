@@ -106,6 +106,29 @@ func GitInDeskError(path string) error {
 		msg: path + " holds a .git that CuliBox did not make. A boxed session can write one, and git on this machine would run what its config says, so CuliBox starts no session in Desk while it is there. Look at it and remove it yourself, then start again."}
 }
 
+// ErrDeskBusy: a spawn that would put a boxed and a Host session in Desk at the
+// same time (#404). The box can leave a .git in Desk's folder, which git run by
+// the Host session would follow.
+var ErrDeskBusy = errors.New("a boxed and a Host session cannot use Desk's folder at the same time")
+
+// DeskBusyError is the refusal of a spawn while sessions of the other tier use
+// Desk's folder; it is ErrDeskBusy and its text is a full sentence for the user.
+// hostSpawn: the refused spawn is the Host one (the live ones are boxed). who
+// names the live sessions (at most three, then "and N more"); many says there is
+// more than one.
+func DeskBusyError(hostSpawn bool, who string, many bool) error {
+	verb, they := "runs", "it"
+	if many {
+		verb, they = "run", "they"
+	}
+	if hostSpawn {
+		return &deskError{kind: ErrDeskBusy,
+			msg: who + " " + verb + " boxed with write access to Desk's folder. A box can leave a .git there that git on this machine would follow, so CuliBox does not start a host session in Desk while " + they + " " + verb + ". Stop it first, or start this session in a box."}
+	}
+	return &deskError{kind: ErrDeskBusy,
+		msg: who + " " + verb + " in Desk on the host. A box that can write Desk's folder could leave a .git there that it would follow, so CuliBox does not start one while " + they + " " + verb + ". Stop it first."}
+}
+
 // ProfileName is the name of the Desk profile, as set by SetProfileName ("" =
 // not set, as in a Desk that has no profile because Claude is not configured).
 func (d *Desk) ProfileName() string {

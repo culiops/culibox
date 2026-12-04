@@ -1,10 +1,14 @@
 package session
 
 import (
+	"fmt"
 	"log"
 	"path/filepath"
+	"strings"
+	"sync"
 
 	"github.com/culiops/culibox/internal/box"
+	"github.com/culiops/culibox/internal/config"
 	"github.com/culiops/culibox/internal/desk"
 )
 
@@ -114,4 +118,106 @@ func mountsInWorkspace(ws string, mounts []box.Mount) []box.Mount {
 		out[i] = mt
 	}
 	return out
+}
+
+// deskRole is how a session uses Desk's folder (#404). A box that can write it
+// can leave a .git there that git run by a Host session in it would follow, so
+// the two roles never run at once.
+type deskRole int
+
+const (
+	deskRoleNone deskRole = iota
+	deskRoleHost          // a Host session in Desk's own folder
+	deskRoleBox           // a boxed session in Desk's folder, or in a workspace that holds it
+)
+
+func (r deskRole) opposite() deskRole {
+	switch r {
+	case deskRoleHost:
+		return deskRoleBox
+	case deskRoleBox:
+		return deskRoleHost
+	}
+	return deskRoleNone
+}
+
+// deskRoleOf is the role of a session of this tier, profile and workspace, from
+// the same checks the spawn gate uses (a clone or private-copy spawn has none
+// and is not asked). It stats the disk: never under m.mu.
+func deskRoleOf(dk DeskPrep, runtime, agent, cwd string) deskRole {
+	if dk == nil {
+		return deskRoleNone
+	}
+	atDesk, _ := deskFolder(dk, cwd)
+	gate := atDesk && gatesDesk(dk, agent)
+	switch {
+	case runtime == config.RuntimeBox && (gate || deskHolds(dk, cwd)):
+		return deskRoleBox
+	case runtime != config.RuntimeBox && gate:
+		return deskRoleHost
+	}
+	return deskRoleNone
+}
+
+// deskLiveSession is what holdDesk reads of a live session under the locks.
+type deskLiveSession struct {
+	name, runtime, agent, cwd string
+}
+
+// holdDesk takes a spawn's Desk reservation of role and refuses it when a live
+// session, or a spawn still in flight, has the opposite role. The reservation is
+// counted under m.mu before anyone looks, so two opposite spawns together can
+// both refuse but never both pass. The returned release drops it exactly once:
+// the spawn defers it and calls it right after the session is published, so the
+// published session is visible before the reservation goes. On a refusal the
+// reservation is already released and the error is desk.ErrDeskBusy.
+//
+// The live sessions' roles come from their runtime, agent and cwd, so sessions
+// adopted after a restart count and nothing is persisted. They are computed
+// after m.mu is released: they stat the disk.
+func (m *Manager) holdDesk(dk DeskPrep, role deskRole) (func(), error) {
+	opp := role.opposite()
+	m.mu.Lock()
+	m.deskPending[role]++
+	pending := m.deskPending[opp]
+	var snap []deskLiveSession
+	for _, o := range m.sessions {
+		o.mu.Lock()
+		if o.status != statusExited && o.CloneOf == "" {
+			snap = append(snap, deskLiveSession{o.name, o.Runtime, o.Agent, o.Cwd})
+		}
+		o.mu.Unlock()
+	}
+	m.mu.Unlock()
+	release := sync.OnceFunc(func() {
+		m.mu.Lock()
+		m.deskPending[role]--
+		m.mu.Unlock()
+	})
+	var names []string
+	for _, o := range snap {
+		if deskRoleOf(dk, o.runtime, o.agent, o.cwd) == opp {
+			names = append(names, o.name)
+		}
+	}
+	if len(names) == 0 && pending == 0 {
+		return release, nil
+	}
+	release()
+	return func() {}, desk.DeskBusyError(role == deskRoleHost, deskNames(names), len(names) > 1)
+}
+
+// deskNames lists at most three session names, then "and N more". No live
+// session (only a spawn in flight) is "A session that is starting".
+func deskNames(names []string) string {
+	switch n := len(names); {
+	case n == 0:
+		return "A session that is starting"
+	case n == 1:
+		return names[0]
+	case n <= 3:
+		return strings.Join(names[:n-1], ", ") + " and " + names[n-1]
+	default:
+		return fmt.Sprintf("%s and %d more", strings.Join(names[:3], ", "), n-3)
+	}
 }
