@@ -134,9 +134,12 @@ test("desk_guides_workspace is a refusal the New session dialog keeps on its lin
   assert.strictEqual(sf.spawnRefusedNamesInput(400, "desk_guides_workspace"), true);
 });
 
-test("restart: desk_not_ready and desk_guides are said with the server's message", () => {
+test("restart: desk_not_ready, desk_guides, desk_busy and desk_git are said with the server's message", () => {
   assert.strictEqual(d.dkRestartNamed(409, "desk_not_ready"), true);
   assert.strictEqual(d.dkRestartNamed(500, "desk_guides"), true);
+  assert.strictEqual(d.dkRestartNamed(409, "desk_busy"), true);
+  assert.strictEqual(d.dkRestartNamed(409, "desk_git"), true);
+  assert.strictEqual(d.dkRestartNamed(500, "desk_busy"), false);
   assert.strictEqual(d.dkRestartNamed(409, ""), false);
 });
 

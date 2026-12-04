@@ -36,6 +36,8 @@ const accDrafts = new Map(); // sid -> the open grant panel's draft {conn, minut
 const accErrs = new Map();   // sid -> the panel's inline error text
 const accBusy = new Set();   // sids with a grant or drop in flight
 const accReturning = new Set(); // sids with a "Bring work home now" in flight: a second press starts no second return
+const accDenyAsk = new Map(); // sid -> the refused host whose Allow… confirm is open (#388)
+const accDenyFocus = new Map(); // sid -> the control the next repaint gives the keyboard to {conn, act}
 const accViews = new Map();  // sid -> repaint(force) of the view mounted for it
 const accSignIns = new Map(); // sid -> the Sign in pressed in an SSO cell: {conn, starting, command, login, doneAt}
 const accSignInTimers = new Map(); // sid -> the interval that re-reads the status while that sign-in waits
@@ -130,7 +132,7 @@ function accLoad(sid, force) {
 function accPrune() {
   if (!lastSessions.length) return;
   const live = new Set(lastSessions.map((s) => s.id));
-  for (const m of [accData, accDrafts, accErrs, accSignIns]) for (const id of [...m.keys()]) if (!live.has(id)) m.delete(id);
+  for (const m of [accData, accDrafts, accErrs, accSignIns, accDenyAsk, accDenyFocus]) for (const id of [...m.keys()]) if (!live.has(id)) m.delete(id);
   for (const id of [...accSignInTimers.keys()]) if (!live.has(id)) accSignInStop(id);
 }
 
@@ -299,6 +301,7 @@ function accContainment(c, s) {
   cells.appendChild(accCell("Network", net, n.mode ? "Counted since the daemon started." : ""));
   cells.appendChild(accCell("Agent account", c.account));
   card.appendChild(cells);
+  if (c.refused) card.appendChild(accRefusedBlock(c.refused, s));
 
   // Label / value pairs under the cells (§A3: Started, Model). The product adds a row only when the session has
   // something to say: effort without a model, the readable host paths, a clone's source and its warnings, what the
@@ -334,6 +337,86 @@ function accContainment(c, s) {
   if (c.policy) kv("Egress policy", c.policy.v, c.policy.chip ? "w-600" : "");
   if (kvs.children.length) card.appendChild(kvs);
   return card;
+}
+
+// accRefusedBlock: "Recently refused:" and the hosts the proxy named (#388), each with Allow… where the model offers it. The
+// confirm is inline, under its host: decision time, focus on Cancel, Esc cancels. Allowing itself is the profile page's:
+// the second button opens it with the host in a new unsaved row; this view saves nothing. Hosts and the profile name go in
+// as text only.
+function accRefusedBlock(r, s) {
+  const sid = s.id;
+  const block = accEl("div", "ac-refused");
+  block.appendChild(accEl("span", "t-sm muted", "Recently refused:"));
+  const asked = accDenyAsk.get(sid);
+  const done = (focus) => {
+    accDenyAsk.delete(sid);
+    if (focus) accDenyFocus.set(sid, focus);
+    const v = accViews.get(sid);
+    if (v) v(true);
+  };
+  for (const it of r.items) {
+    const row = accEl("div", "ac-ref-row");
+    row.appendChild(accEl("span", "mono t-sm", it.host));
+    if (it.count > 1) row.appendChild(accEl("span", "t-sm muted", "\u00d7" + it.count));
+    if (it.listed) row.appendChild(accEl("span", "t-sm muted", "allowed now"));
+    if (it.allow) {
+      const b = accKey(accEl("button", "btn btn-sm", "Allow…"), it.host, "deny-allow");
+      b.type = "button";
+      b.onclick = () => {
+        accDenyAsk.set(sid, it.host);
+        accDenyFocus.set(sid, { conn: it.host, act: "deny-cancel" });
+        const v = accViews.get(sid);
+        if (v) v(true);
+      };
+      row.appendChild(b);
+    }
+    block.appendChild(row);
+    if (it.allow && asked === it.host) block.appendChild(accDenyConfirm(it.host, r.profile, done));
+  }
+  if (r.noAllowNote) block.appendChild(accEl("div", "t-sm muted ac-ref-note", r.noAllowNote));
+  return block;
+}
+
+// accDenyConfirm: the question for allowing `host` in `profile`. Cancel is the one the keyboard starts on.
+function accDenyConfirm(host, profile, done) {
+  const t = accAllowText(host, profile);
+  const ask = accEl("div", "ac-deny-ask");
+  ask.setAttribute("role", "group");
+  ask.setAttribute("aria-label", "Allow " + host + "?");
+  const q = accEl("p", "t-sm");
+  q.appendChild(document.createTextNode("Allow "));
+  q.appendChild(accEl("span", "mono", host));
+  q.appendChild(document.createTextNode(" for every session of "));
+  q.appendChild(accEl("span", "w-600", profile));
+  q.appendChild(document.createTextNode("? From its next connection the agent can send and receive anything there. CuliBox does not see what it sends."));
+  ask.appendChild(q);
+  if (t.shared) ask.appendChild(accEl("p", "t-sm w-600", t.shared));
+  const acts = accEl("div", "ac-deny-acts");
+  const cancel = accKey(accEl("button", "btn btn-sm", "Cancel"), host, "deny-cancel");
+  cancel.type = "button";
+  cancel.onclick = () => done({ conn: host, act: "deny-allow" });
+  const open = accKey(accEl("button", "btn btn-sm ac-deny-open", t.open), host, "deny-open");
+  open.type = "button";
+  open.onclick = async () => {
+    done(null);
+    if (typeof pfvAllowHost !== "function") { showToast("The profile page is not available here.", { error: true }); return; }
+    try {
+      // "added" needs no word: the new row is on screen. The others would otherwise be silent.
+      const said = await pfvAllowHost(profile, host);
+      if (said === "present") showToast(host + " is already in " + profile + "'s allowed hosts. Save it there if it is not saved yet.");
+      else if (said === "refused") showToast("Settings holds unsaved changes. Save or discard them, then open it again.");
+      else if (said === "unavailable") showToast("Could not open the " + profile + " profile here.");
+    } catch (e) { showToast(e && e.message ? e.message : "Could not open the profile.", { error: true }); }
+  };
+  acts.append(cancel, open);
+  ask.appendChild(acts);
+  ask.onkeydown = (ev) => {
+    if (ev.key !== "Escape") return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    cancel.onclick();
+  };
+  return ask;
 }
 
 // accBringHomeRequest: start the return for the session's profile (one clone per profile) on the fast-forward-only
@@ -798,13 +881,23 @@ function mountAccess(host, sid0) {
     const usage = tab && typeof tab.usage === "function" ? tab.usage() : null;
     const now = Date.now();
     model = accessModel({ session: s, aws: d && d.aws, egress: d && d.egress,
-      meta: { box_runtime: typeof boxRuntime === "string" ? boxRuntime : "" }, usage, nowMs: now, desktop: true, // pane views are desktop-only
+      meta: { box_runtime: typeof boxRuntime === "string" ? boxRuntime : "", profile: typeof profiles !== "undefined" && Array.isArray(profiles) ? profiles.find((p) => p.name === s.agent) || null : null }, usage, nowMs: now, desktop: true, // pane views are desktop-only
       notHome: s.clone_of && typeof sessionNotHomeLine === "function" ? sessionNotHomeLine(s) : "" });
     ctx.sid = sid;
     ctx.repaint = paint;
 
-    const k1 = JSON.stringify([model.containment, s.exited ? 1 : 0, s.runtime]);
-    if (force || k1 !== keys.cont) { keys.cont = k1; fill(slots.cont, accContainment(model.containment, s)); }
+    // A confirm for a host that is no longer on the list, or no longer offered, has nothing to ask about.
+    const ask = accDenyAsk.get(sid);
+    if (ask && !(model.containment.refused && model.containment.refused.items.some((i) => i.host === ask && i.allow))) accDenyAsk.delete(sid);
+    const k1 = JSON.stringify([model.containment, s.exited ? 1 : 0, s.runtime, accDenyAsk.get(sid) || ""]);
+    if (force || k1 !== keys.cont) {
+      keys.cont = k1;
+      fill(slots.cont, accContainment(model.containment, s));
+      const want = accDenyFocus.get(sid);
+      accDenyFocus.delete(sid);
+      const b = want && [...slots.cont.querySelectorAll("button")].find((x) => x.dataset.acAct === want.act && (x.dataset.acConn || "") === want.conn);
+      if (b) b.focus({ preventScroll: true });
+    }
 
     // A draft whose connection can no longer be elevated is dropped.
     const dr = accDrafts.get(sid);

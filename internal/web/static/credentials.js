@@ -2948,6 +2948,13 @@ function ssoFlowNodes(sso, profile, onRetry) {
   } else if (st.uri) {
     nodes.push(awsEl("code", "cmd", st.uri));
     nodes.push(awsEl("p", "hint", "That address is not on AWS's usual sign-in domains. Check it before you sign in."));
+    // Never a link, but one click copies the long address.
+    const uri = st.uri;
+    const cp = awsBtn("Copy address", "btn-sm", () => copyText(uri, (ok) => {
+      cp.textContent = ok ? "Copied" : "Could not copy";
+      setTimeout(() => { cp.textContent = "Copy address"; }, 1500);
+    }));
+    nodes.push(cp);
   }
   if (st.code) nodes.push(awsEl("div", "ssocode", st.code));
   nodes.push(awsEl("p", "hint", "Waiting for you to finish…"));

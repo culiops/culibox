@@ -115,6 +115,7 @@ function vmApplyCurrent() { return vmaJob; }
 function vmaChanged(prev) {
   if (typeof sysBannerSync === "function") sysBannerSync();
   if (typeof vmfApplyChanged === "function") vmfApplyChanged(prev, vmaJob);
+  if (typeof spawnShareApplyDone === "function") spawnShareApplyDone(prev, vmaJob); // New session comes back with the draft (#387)
 }
 
 // vmaSeen(job): take a job from any source. A repaint only when something the screen shows moved.

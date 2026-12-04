@@ -263,6 +263,23 @@
   #disk-banner-slot .banner-title .ui-icon { flex: none; }
   #disk-banner-slot .banner.hl-crit { background: var(--red-tint); box-shadow: inset 0 0 0 1px rgba(240,106,106,.45); }
   #disk-banner-slot .banner.hl-crit .banner-title { color: var(--red); }
+  /* The config banner (#389, configbanner.js) sits under the disk banner: the same amber .banner.is-needs; a config.json error is the
+     red tint. The restart line is the command in the mono face next to a Copy button. */
+  #config-banner-slot { flex: none; }
+  #config-banner-slot[hidden] { display: none; }
+  #config-banner-slot .banner-title .ui-icon { flex: none; }
+  #config-banner-slot .banner.hl-crit { background: var(--red-tint); box-shadow: inset 0 0 0 1px rgba(240,106,106,.45); }
+  #config-banner-slot .banner.hl-crit .banner-title { color: var(--red); }
+  #config-banner-slot .banner p { color: var(--fg); }
+  /* The box-image banner (#389, imagebanner.js) sits under the config banner: the same amber .banner.is-needs; a failed setup is the
+     red tint. The running line (the last output line) is muted; the failure's error line is the warning, so --fg. */
+  #image-banner-slot { flex: none; }
+  #image-banner-slot[hidden] { display: none; }
+  #image-banner-slot .banner-title .ui-icon { flex: none; }
+  #image-banner-slot .banner.hl-crit { background: var(--red-tint); box-shadow: inset 0 0 0 1px rgba(240,106,106,.45); }
+  #image-banner-slot .banner.hl-crit .banner-title { color: var(--red); }
+  #image-banner-slot .banner p { color: var(--fg); }
+  #image-banner-slot .banner p.muted { color: var(--muted); }
   #disk-banner-slot .banner p { color: var(--fg); }
   /* The stopped-sessions banner (stoppedbanner.js) sits under the disk banner: the same amber .banner.is-needs. */
   #stopped-banner-slot { flex: none; }
@@ -1637,6 +1654,17 @@
   .ac-cell { display: flex; flex-direction: column; gap: 2px; padding: var(--sp-3) var(--sp-4); min-width: 0; overflow-wrap: anywhere; }
   .ac-cell + .ac-cell { border-left: 1px solid var(--line); }
   .ac-home { margin-top: var(--sp-2); }
+  /* #388: the hosts the proxy refused, under the four cells. A row is the host, its count and Allow…; the confirm hangs under its
+     row inline (no modal), the keyboard starts on Cancel. */
+  .ac-refused { display: flex; flex-direction: column; gap: var(--sp-1); padding: var(--sp-3) var(--sp-4); border-top: 1px solid var(--line); min-width: 0; }
+  .ac-ref-row { display: flex; align-items: center; flex-wrap: wrap; gap: var(--sp-2); min-width: 0; }
+  .ac-ref-row > .mono { min-width: 0; overflow-wrap: anywhere; }
+  .ac-deny-ask { display: flex; flex-direction: column; gap: var(--sp-2); padding: var(--sp-3); margin: var(--sp-1) 0 var(--sp-2); background: var(--bg); border: 1px solid var(--line); border-radius: var(--r-ctl); }
+  .ac-deny-ask > p { margin: 0; overflow-wrap: anywhere; }
+  .ac-deny-acts { display: flex; flex-wrap: wrap; gap: var(--sp-2); }
+  /* A long host makes the label long: it wraps inside the card (the kit's .btn is nowrap and would run past it). */
+  .ac-deny-open { white-space: normal; overflow-wrap: anywhere; max-width: 100%; min-width: 0; text-align: left; }
+  .ac-ref-note { margin-top: var(--sp-1); overflow-wrap: anywhere; }
   .ac-kvs { display: grid; grid-template-columns: 140px minmax(0, 1fr); row-gap: var(--sp-1); padding: var(--sp-3) var(--sp-4); border-top: 1px solid var(--line); overflow-wrap: anywhere; }
 
   /* Cloud credentials (§B6): one grid per connection, 2fr then three 1fr and a 160px cell the buttons sit at the right of. Its
@@ -2035,6 +2063,8 @@
   #spawn > #spawn-adv { order: 9; }
   /* What the last start had that this one does not carry (applySpawnCarry): under the options, above the reach box. */
   #spawn > #spawn-carry-note { order: 9; }
+  /* The line after a share's Apply (#387): first in the form, so it is seen without scrolling. */
+  #spawn > #spawn-carry-note.is-share { order: -1; }
   #spawn > #spawn-ownlogin { order: 10; }
   #spawn > #spawn-reach { order: 10; }
   #spawn > #spawn-unlock { order: 11; }

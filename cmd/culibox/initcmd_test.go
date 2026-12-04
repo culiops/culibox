@@ -38,6 +38,25 @@ type fakeInit struct {
 	noColimaVer bool
 	upgradeTo   string
 	verAsked    int
+
+	// Step 8's service offer (#389): whether the unit file is already ours, what
+	// install prints and answers, the linger state, and what was asked of them.
+	svcInstalled bool
+	installOut   string
+	installRC    int
+	installs     []fakeInstall
+	lingerUser   string // "" = "alex"
+	lingerOn     bool
+	lingerKnown  bool
+	enableErr    error
+	enabled      []string // users linger was turned on for
+}
+
+// fakeInstall is one call of the service-install seam.
+type fakeInstall struct {
+	cfg     config.Config
+	src     config.Source
+	dataDir string
 }
 
 func (f *fakeInit) deps(goos string) initDeps {
@@ -100,6 +119,24 @@ func (f *fakeInit) deps(goos string) initDeps {
 		stamp: func(dir string) error {
 			f.stamped = append(f.stamped, dir)
 			return f.stampErr
+		},
+		// Step 8's service offer: not installed, install succeeds, linger unknown.
+		serviceInstalled: func() bool { return f.svcInstalled },
+		serviceInstall: func(cfg config.Config, src config.Source, dataDir string, w io.Writer) int {
+			f.installs = append(f.installs, fakeInstall{cfg, src, dataDir})
+			io.WriteString(w, f.installOut)
+			return f.installRC
+		},
+		linger: func() (string, bool, bool) {
+			user := f.lingerUser
+			if user == "" {
+				user = "alex"
+			}
+			return user, f.lingerOn, f.lingerKnown
+		},
+		enableLinger: func(user string, _ io.Writer) error {
+			f.enabled = append(f.enabled, user)
+			return f.enableErr
 		},
 	}
 }
@@ -714,7 +751,7 @@ func TestInitStopsAtDepsWithExit1(t *testing.T) {
 }
 
 func TestRealInitDepsAreWired(t *testing.T) {
-	d := realInitDeps(t.TempDir(), false)
+	d := realInitDeps(t.TempDir(), "", false)
 	if d.vmSetUp == nil || d.boxReady == nil || d.boxSetup == nil || d.shareAdd == nil || d.shareState == nil || d.shareApply == nil || d.vmStopped == nil || d.doctor == nil || d.newKeeper == nil || d.stamp == nil || d.self == nil || d.dockerPing == nil {
 		t.Fatal("every seam must be wired")
 	}

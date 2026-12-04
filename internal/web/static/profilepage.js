@@ -1215,6 +1215,34 @@ async function pfvSwitch(name) {
   return true;
 }
 
+// pfvAllowHost: the Access tab's "Open <profile> with <host> filled in" (#388): Settings on the profile's Also reachable, with a
+// new, unsaved Domain row holding `host`. Nothing is saved: the user reads the row and presses Save, and the editor's own checks
+// run then. Answers "added", "present" (the profile already lists the host: the block is open, no second row), "refused" (the
+// profile cannot be edited, or an open block holds changes: the page's own refusal shows and nothing is replaced) or
+// "unavailable" (not the desktop page, or the profile did not load).
+async function pfvAllowHost(name, host) {
+  host = typeof host === "string" ? host.trim() : "";
+  if (!name || host === "") return "refused";
+  if (typeof openSettings === "function") openSettings("manage");
+  if (!pfvOnPage()) return "unavailable";
+  if (name !== pfvState.name) {
+    const go = pfvLeaving();
+    if (go !== true && !(await go)) return "refused";
+  }
+  await pfvShow(name);
+  if (pfvState.name !== name || !pfvState.doc) return "unavailable";
+  // A block that holds changes is not added to: the same refusal as an Edit on another block.
+  const open = pfvState.edits.reachable;
+  if (open && pfvEditDirty(open)) {
+    pfvNudge();
+    return "refused";
+  }
+  if (!pfvOpenBlock("reachable")) return "refused";
+  const rec = pfvState.edits.reachable;
+  if (rec && rec.values && pfcLive(rec.values.domains).some((e) => e.host.trim() === host)) return "present";
+  return pfvAddRow("reachable", { kind: "domain", host }) ? "added" : "refused";
+}
+
 // pfvTabLeave: another Settings tab (shell.js settingsLeave). Profiles itself is not leaving.
 function pfvTabLeave(tab) {
   return tab === "manage" ? true : pfvLeaving();

@@ -10,7 +10,7 @@
 
 const VMF_HELPER = "Changes take effect when the box VM restarts. A folder that does not exist yet can be listed; boxes see it once you create it.";
 const VMF_HELP_DEFAULT = "A folder on this Mac. Not your whole home, and not a folder that holds keys, like `~/.ssh`, `~/.aws` or `~/Library`.";
-const VMF_HELP_SPAWN = "From New session: a box couldn’t use this folder because the box VM can’t see it. After you add it, Apply restarts the VM; then start the session again.";
+const VMF_HELP_SPAWN = "From New session: a box couldn’t use this folder because the box VM can’t see it. After you add it, Apply restarts the VM; New session then opens again with what you typed.";
 const VMF_DEBOUNCE_MS = 250;
 
 // vmfNames: "a", "a and b", "a, b and c".

@@ -2,7 +2,7 @@
 // accessmodel.js: the Access view's pure model (spec 5.7) and the grant form's gate.
 const test = require("node:test");
 const assert = require("node:assert");
-const { accessModel, grantFormState, accTone, accEventTime, elevBanner, ACCESS_EVENTS } = require("../static/accessmodel.js");
+const { accessModel, grantFormState, accTone, accEventTime, elevBanner, ACCESS_EVENTS, accAllowText, accSharedHost } = require("../static/accessmodel.js");
 const { hhmm } = require("../static/sessionrow.js");
 
 const NOW = Date.parse("2026-10-27T15:19:00Z");
@@ -846,4 +846,108 @@ test("containment.hostOwnLogin: the row for a Host session on this machine's log
   assert.strictEqual(c.k + ": " + c.v, "Uses this machine's login: GitHub, AWS");
   assert.strictEqual(row(sess({ runtime: "host" })), null);
   assert.strictEqual(row(sess({ runtime: "box", host_own_login: ["github"] })), null);
+});
+
+// --- #388: the recently refused hosts under the Network cell ---------------------------------------------------------
+
+const refusedOf = (denied_hosts, over) => model(Object.assign({
+  session: sess({ agent: "aws-ops", egress: "allowlist" }),
+  aws: status({ egress: { mode: "allowlist", allowed: 4, denied: 9, denied_hosts } }),
+  meta: { box_runtime: "sysbox-runc", profile: { name: "aws-ops", editable: true, runtime: "box", aws_connections: ["prod-read"] } },
+}, over)).containment.refused;
+const dh = (host, count, allowable) => ({ host, count, last: 1700000000, allowable });
+
+test("refused hosts: none on the wire, none in the model; the network object itself is unchanged", () => {
+  assert.strictEqual(refusedOf(undefined), null);
+  assert.strictEqual(refusedOf([]), null);
+  assert.strictEqual(refusedOf("example.org"), null, "an odd shape is no list");
+  const m = model({ session: sess({ egress: "allowlist" }), aws: status({ egress: { mode: "allowlist", allowed: 1, denied: 2, denied_hosts: [dh("a.example.org", 2, true)] } }) });
+  assert.deepStrictEqual(m.containment.network, { mode: "allowlist", allowed: 1, denied: 2 });
+});
+
+test("refused hosts: at most five, in the order sent, host text and count; Allow only for an allowable host of a box profile with a binding", () => {
+  const r = refusedOf([dh("a.example.org", 2, true), dh("93.184.216.34", 1, false), dh("c.example.org", 1, true), dh("d.example.org", 1, true),
+    dh("e.example.org", 1, true), dh("f.example.org", 1, true)]);
+  assert.deepStrictEqual(r.items.map((i) => [i.host, i.count, i.allow]), [
+    ["a.example.org", 2, true], ["93.184.216.34", 1, false], ["c.example.org", 1, true], ["d.example.org", 1, true], ["e.example.org", 1, true],
+  ]);
+  assert.strictEqual(r.profile, "aws-ops");
+  assert.strictEqual(r.canAllow, true);
+  assert.strictEqual(r.noAllowNote, "");
+});
+
+test("refused hosts: the profile's tier and binding decide Allow; without one the hosts show and one muted line says why", () => {
+  const NOTE = "Allowing a host needs a box profile with a credential binding.";
+  const hosts = [dh("a.example.org", 1, true)];
+  for (const profile of [
+    null, undefined,
+    { name: "aws-ops", runtime: "host", aws_connections: ["prod-read"] },
+    { name: "aws-ops", runtime: "box" },
+    { name: "aws-ops", runtime: "box", aws_connections: [] , tokens: [] },
+  ]) {
+    const r = refusedOf(hosts, { meta: { profile } });
+    assert.strictEqual(r.canAllow, false, JSON.stringify(profile));
+    assert.deepStrictEqual(r.items.map((i) => [i.host, i.allow]), [["a.example.org", false]]);
+    assert.strictEqual(r.noAllowNote, NOTE);
+  }
+  for (const profile of [
+    { name: "aws-ops", runtime: "box", tokens: ["t"] },
+    { name: "aws-ops", runtime: "box", github_owners: ["culiops"] },
+    { name: "aws-ops", aws_inline: { label: "x" } },
+    { name: "aws-ops", runtime: "box", editable: true, aws_connections: ["c"] },
+  ]) assert.strictEqual(refusedOf(hosts, { meta: { profile } }).canAllow, true, JSON.stringify(profile));
+  // No allowable host: nothing to allow, so no line either.
+  assert.strictEqual(refusedOf([dh("93.184.216.34", 1, false)], { meta: { profile: null } }).noAllowNote, "");
+});
+
+test("refused hosts: shared file hosts are marked; the others are not", () => {
+  const r = refusedOf([dh("acct.blob.core.windows.net", 1, true), dh("storage.googleapis.com", 1, true), dh("b.storage.googleapis.com", 1, true),
+    dh("api.example.org", 1, true), dh("blob.core.windows.net", 1, true)]);
+  assert.deepStrictEqual(r.items.map((i) => i.shared), [true, true, true, false, false]);
+  assert.strictEqual(accSharedHost("a.b.blob.core.windows.net"), true);
+  assert.strictEqual(accSharedHost("storage.googleapis.com"), true);
+  assert.strictEqual(accSharedHost("blob.core.windows.net"), false, "*. needs a label in front");
+  assert.strictEqual(accSharedHost("evilstorage.googleapis.com"), false);
+  assert.strictEqual(accSharedHost("STORAGE.googleapis.com"), false, "the proxy sends lower case");
+});
+
+test("refused hosts: the confirm sentence is exact, the shared-host line only for a shared file host", () => {
+  assert.deepStrictEqual(accAllowText("example.org", "aws-ops"), {
+    question: "Allow example.org for every session of aws-ops? From its next connection the agent can send and receive anything there. CuliBox does not see what it sends.",
+    shared: "",
+    open: "Open aws-ops with example.org filled in",
+  });
+  assert.strictEqual(accAllowText("storage.googleapis.com", "p").shared, "This host stores files for anyone: allowing it lets the agent upload data there.");
+});
+
+test("refused hosts: hostile text stays text, and a session with no egress reply has none", () => {
+  const r = refusedOf([dh("<img src=x onerror=alert(1)>", 1, false), { host: 7 }, null, { host: "", count: 1 }]);
+  assert.deepStrictEqual(r.items.map((i) => i.host), ["<img src=x onerror=alert(1)>"]);
+  assert.strictEqual(model({ session: sess(), aws: null }).containment.refused, null);
+});
+
+test("refused hosts: a profile from config.json that does qualify is not told it lacks a binding; it is told where to add the host", () => {
+  const hosts = [dh("a.example.org", 1, true)];
+  const r = refusedOf(hosts, { meta: { profile: { name: "aws-ops", editable: false, source: "config", runtime: "box", tokens: ["t"] } } });
+  assert.strictEqual(r.canAllow, false);
+  assert.deepStrictEqual(r.items.map((i) => i.allow), [false]);
+  assert.strictEqual(r.noAllowNote, "aws-ops is set in config.json: add the host to its egress_allow there.");
+  // One that does not qualify keeps the general line, whoever defines it.
+  const bare = refusedOf(hosts, { meta: { profile: { name: "aws-ops", editable: false, runtime: "box" } } });
+  assert.strictEqual(bare.noAllowNote, "Allowing a host needs a box profile with a credential binding.");
+  // The Desk built-in is editable: it gets Allow like any other.
+  assert.strictEqual(refusedOf(hosts, { meta: { profile: { name: "aws-ops", editable: true, source: "builtin", runtime: "box", tokens: ["t"] } } }).canAllow, true);
+});
+
+test("refused hosts: a host the profile's egress_allow already covers is marked listed and gets no Allow", () => {
+  const prof = { name: "aws-ops", editable: true, runtime: "box", tokens: ["t"], egress_allow: ["a.example.org", "*.cdn.example.net"] };
+  const r = refusedOf([dh("a.example.org", 1, true), dh("img.cdn.example.net", 1, true), dh("x.y.cdn.example.net", 1, true), dh("cdn.example.net", 1, true), dh("b.example.org", 1, true)],
+    { meta: { profile: prof } });
+  assert.deepStrictEqual(r.items.map((i) => [i.host, i.listed, i.allow]), [
+    ["a.example.org", true, false], ["img.cdn.example.net", true, false], ["x.y.cdn.example.net", true, false], ["cdn.example.net", false, true], ["b.example.org", false, true],
+  ]);
+  assert.strictEqual(r.noAllowNote, "");
+  // Listed hosts do not earn the "needs a binding" line either.
+  const none = refusedOf([dh("a.example.org", 1, true)], { meta: { profile: { name: "p", runtime: "host", egress_allow: ["a.example.org"] } } });
+  assert.strictEqual(none.noAllowNote, "");
 });

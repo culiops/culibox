@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io/fs"
 	"log"
+	"os"
 	"path/filepath"
 
 	"github.com/culiops/culibox/internal/box"
@@ -137,4 +138,101 @@ func joinNotice(a, b string) string {
 		return b
 	}
 	return a + " " + b
+}
+
+// HasGit reports whether Desk's folder at path holds a .git (a folder, a gitdir
+// file, anything), read through os.Root as Prepare reads it, with nothing
+// touched. A folder that is not there holds none. It is the cheap check for a
+// spawn that does not go through Prepare (a Host session in a folder inside
+// Desk): git run there walks up to Desk's .git.
+func HasGit(path string) (bool, error) {
+	root, err := os.OpenRoot(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, invalidf("CuliBox cannot look at .git in %s (%v). Try again.", path, err)
+	}
+	defer root.Close()
+	if _, err := root.Lstat(".git"); err == nil {
+		return true, nil
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return false, invalidf("CuliBox cannot look at .git in %s (%v). Try again.", path, err)
+	}
+	return false, nil
+}
+
+// GitFolder is the folder that holds the .git git would find from cwd inside
+// Desk: the first one from cwd up to and including Desk's folder (git walks up
+// and stops at the first), "" when there is none. A .git below cwd is not seen,
+// and one above Desk is not Desk's to refuse. cwd is Desk's folder or inside it;
+// anything else is read as Desk's folder. By identity as in Below, lexical only
+// when Desk's identity cannot be read. Each folder is read with HasGit.
+//
+// Git walks the physical folders (it starts from getcwd), so cwd as resolved is
+// walked first and names the folder git would use; the spelling is walked too
+// (#404). A folder of Desk whose real path is outside Desk is refused: git there
+// walks folders a box may have chosen, which are not Desk's to check. A folder
+// that exists but cannot be resolved (a real path too long, a link loop) is
+// refused too: only its spelling could be walked, not the folders git walks. A
+// folder that does not exist yet is walked as spelled.
+func GitFolder(deskPath, cwd string, fold bool) (string, error) {
+	real, err := filepath.EvalSymlinks(cwd)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		// The cause only: the path in the error is the resolved one, which can
+		// be thousands of bytes long.
+		var pe *fs.PathError
+		if errors.As(err, &pe) {
+			err = pe.Err
+		}
+		return cwd, GitUnresolvedError(cwd, err)
+	}
+	dst := statOf(deskPath)
+	// toDesk is p and each parent of it up to Desk's folder, nil when they
+	// never reach it.
+	toDesk := func(p string) []string {
+		var chain []string
+		for _, a := range ancestors(p) {
+			chain = append(chain, a)
+			if dst != nil {
+				if st := statOf(a); st != nil && os.SameFile(st, dst) {
+					return chain
+				}
+			} else if sameWithin(a, filepath.Clean(deskPath), fold) {
+				return chain
+			}
+		}
+		return nil
+	}
+	spelled := toDesk(cwd)
+	var chains [][]string
+	switch {
+	case real == "":
+		chains = [][]string{spelled}
+	case toDesk(real) == nil && spelled != nil:
+		return cwd, GitOutsideDeskError(cwd)
+	case real == filepath.Clean(cwd):
+		chains = [][]string{spelled}
+	default:
+		chains = [][]string{toDesk(real), spelled}
+	}
+	reached := false
+	for _, chain := range chains {
+		if chain == nil {
+			continue
+		}
+		reached = true
+		for _, d := range chain {
+			if git, err := HasGit(d); err != nil || git {
+				return d, err
+			}
+		}
+	}
+	if reached {
+		return "", nil
+	}
+	if git, err := HasGit(deskPath); err != nil || git {
+		return deskPath, err
+	}
+	return "", nil
 }
