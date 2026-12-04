@@ -51,14 +51,24 @@ function grantPanel(aws, st, conns, pick, nowMs = Date.now()) {
 // other value, an absent map or an absent key is no warning; it never changes
 // whether Grant is offered. guardrailAttached is the same lookup for exactly
 // "attached": it only adds a sentence to the allow_iam line (the boundary).
+// guardrailUnverified is the same lookup for exactly "unverified" (the check
+// could not answer, so the window keeps the full policy): a warning too, with
+// guardrailReason, the check's enum reason (st.elevate.guardrail_reason[name]),
+// or "" when the server sent none.
 function grantFields(e, prod, label, st, name) {
   const max = Number(e.max_minutes) || 60;
   const se = (st && st.elevate) || {};
+  const key = name || "";
   const gr = se.guardrail && typeof se.guardrail === "object" ? se.guardrail : {};
-  const own = Object.prototype.hasOwnProperty.call(gr, name || "");
+  const own = Object.prototype.hasOwnProperty.call(gr, key);
+  const unverified = own && gr[key] === "unverified";
+  const rs = se.guardrail_reason && typeof se.guardrail_reason === "object" ? se.guardrail_reason : {};
+  const reason = unverified && Object.prototype.hasOwnProperty.call(rs, key) && typeof rs[key] === "string" ? rs[key] : "";
   return {
-    guardrailMissing: own && gr[name || ""] === "missing",
-    guardrailAttached: own && gr[name || ""] === "attached",
+    guardrailMissing: own && gr[key] === "missing",
+    guardrailAttached: own && gr[key] === "attached",
+    guardrailUnverified: unverified,
+    guardrailReason: reason,
     role: elevRoleName(e.role_arn),
     windows: ELEV_WINDOWS.filter((w) => w <= max),
     needLabel: !!prod,
@@ -77,9 +87,27 @@ function grantFields(e, prod, label, st, name) {
 // script's top-level const is not on globalThis, and the panels call this by name.
 function guardrailWarning() {
   return {
-    text: "The write role has no CuliBox guardrail, so this window keeps the older limits and some credential, audit and data-sharing calls stay open. Re-apply docs/aws/agent-role to add it:",
+    text: "The write role lacks agentbox-write-guardrail, so this window keeps the older limits and some credential, audit and data-sharing calls stay open. To add it, run this where you applied docs/aws/agent-role:",
     command: "terraform apply",
   };
+}
+
+// guardrailUnverifiedWarning: the line a grant panel shows when the last check
+// could not answer (#331 host review): the window keeps the full policy, so it
+// must not look safer than a "missing" one. One step per reason the check gives
+// (awsprobe's enum); any other reason points at culibox doctor, which names it.
+// The reason only picks a fixed sentence: nothing from the server is shown.
+function guardrailUnverifiedWarning(reason) {
+  const lead = "CuliBox could not check the write role for agentbox-write-guardrail, so this window keeps the older limits; if the guardrail is missing, some credential, audit and data-sharing calls stay open.";
+  const steps = {
+    missing_permissions: "The read role cannot read the write role's IAM policies: give it IAM read access (AWS ReadOnlyAccess has it).",
+    sso_expired: "Your AWS sign-in had expired: sign in again, and the next grant checks again.",
+    timeout: "The check timed out: the next grant checks again.",
+  };
+  if (typeof reason === "string" && Object.prototype.hasOwnProperty.call(steps, reason)) {
+    return { text: lead + " " + steps[reason], command: "" };
+  }
+  return { text: lead + " To see why, run:", command: "culibox doctor" };
 }
 
 // guardrailCopy: copy the fix command and say whether it worked, with the words
@@ -337,5 +365,5 @@ function dropToast(view) {
 }
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { guardrailWarning, guardrailCopy, connPickerKind, grantPanel, grantBody, grantErrorText, dropErrorText, elevGrant, elevDrop, trustedSSOURL, ssoCard, dropToast, ssoLoginOf, ssoCommandOf, ssoSignInName, ssoSignInWhen, SSO_RETRY_TEXT, ssoRetryOffer };
+  module.exports = { guardrailWarning, guardrailUnverifiedWarning, guardrailCopy, connPickerKind, grantPanel, grantBody, grantErrorText, dropErrorText, elevGrant, elevDrop, trustedSSOURL, ssoCard, dropToast, ssoLoginOf, ssoCommandOf, ssoSignInName, ssoSignInWhen, SSO_RETRY_TEXT, ssoRetryOffer };
 }

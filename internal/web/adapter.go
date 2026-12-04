@@ -232,6 +232,9 @@ func (a AWSStatusAdapter) AWSStatusFor(id string, cookie bool) (any, bool) {
 		if len(gc.Guardrail) > 0 {
 			el["guardrail"] = gc.Guardrail
 		}
+		if len(gc.GuardrailReason) > 0 {
+			el["guardrail_reason"] = gc.GuardrailReason
+		}
 		out["elevate"] = el
 	}
 	if a.Elevation != nil && (info.AWS != nil || hasConns) {

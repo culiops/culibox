@@ -2,6 +2,7 @@ package web
 
 import (
 	"encoding/json"
+	"maps"
 	"sort"
 	"strings"
 	"testing"
@@ -352,6 +353,8 @@ func TestAWSStatusElevateGuardrail(t *testing.T) {
 		{"none", GrantContext{}, []string{"host_sessions"}},
 		{"empty map", GrantContext{Guardrail: map[string]string{}}, []string{"host_sessions"}},
 		{"states", GrantContext{Guardrail: map[string]string{"sbx-a": "missing", "sbx-b": "attached"}}, []string{"guardrail", "host_sessions"}},
+		{"reasons", GrantContext{Guardrail: map[string]string{"sbx-a": "missing", "sbx-b": "attached", "sbx-c": "unverified"},
+			GuardrailReason: map[string]string{"sbx-c": "missing_permissions"}}, []string{"guardrail", "guardrail_reason", "host_sessions"}},
 	} {
 		ad := connAdapter(connSessionInfo())
 		ad.Grant = func(string) GrantContext { return tc.gc }
@@ -368,7 +371,8 @@ func TestAWSStatusElevateGuardrail(t *testing.T) {
 		raw, _ := json.Marshal(st)
 		var got struct {
 			Elevate struct {
-				Guardrail map[string]string `json:"guardrail"`
+				Guardrail       map[string]string `json:"guardrail"`
+				GuardrailReason map[string]string `json:"guardrail_reason"`
 			} `json:"elevate"`
 		}
 		if err := json.Unmarshal(raw, &got); err != nil {
@@ -376,6 +380,9 @@ func TestAWSStatusElevateGuardrail(t *testing.T) {
 		}
 		if got.Elevate.Guardrail["sbx-a"] != "missing" || got.Elevate.Guardrail["sbx-b"] != "attached" {
 			t.Fatalf("%s: %+v", tc.name, got.Elevate)
+		}
+		if !maps.Equal(got.Elevate.GuardrailReason, tc.gc.GuardrailReason) {
+			t.Fatalf("%s: reasons %v, want %v", tc.name, got.Elevate.GuardrailReason, tc.gc.GuardrailReason)
 		}
 	}
 }

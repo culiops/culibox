@@ -636,11 +636,15 @@ func TestGrantContextCarriesTheGuardrailStatePerConnection(t *testing.T) {
 	brk.ProbeBase("c-1", "aws", config.Bindings{AWSConns: c.AWSConns})
 	if gc := e.grantContext("c-1"); !maps.Equal(gc.Guardrail, map[string]string{"a": "unverified"}) {
 		t.Fatalf("connection a only (b has no elevate role): %v", gc.Guardrail)
+	} else if !maps.Equal(gc.GuardrailReason, map[string]string{"a": "probe_disabled"}) {
+		t.Fatalf("an unverified state carries its reason: %v", gc.GuardrailReason)
 	}
 	l := boundSess("aws-1")
 	brk.ProbeBase("aws-1", "aws", config.Bindings{AWS: l.AWS})
 	if gc := e.grantContext("aws-1"); !maps.Equal(gc.Guardrail, map[string]string{"": "unverified"}) {
 		t.Fatalf("legacy binding is key \"\": %v", gc.Guardrail)
+	} else if !maps.Equal(gc.GuardrailReason, map[string]string{"": "probe_disabled"}) {
+		t.Fatalf("legacy reason: %v", gc.GuardrailReason)
 	}
 	// No broker (a test wiring): no panic, no state.
 	if gc := (elevationService{get: get}).grantContext("aws-1"); gc.Guardrail != nil {

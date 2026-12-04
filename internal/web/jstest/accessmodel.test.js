@@ -229,6 +229,21 @@ test("a connection's grant carries guardrailMissing for that connection only", (
   assert.strictEqual(by("b").grant.guardrailMissing, false);
   assert.strictEqual(by("a").grant.guardrailAttached, false);
   assert.strictEqual(by("b").grant.guardrailAttached, true);
+  assert.strictEqual(by("a").grant.guardrailUnverified, false);
+  assert.strictEqual(by("a").grant.guardrailReason, "");
+});
+
+// #331 host review: "unverified" reaches the grant with its reason, for that connection only.
+test("a connection's grant carries guardrailUnverified and its reason", () => {
+  const cs = [conn({ name: "a" }), conn({ name: "b", prod: false })];
+  const st = status({ elevate: { host_sessions: [], guardrail: { a: "unverified", b: "attached" }, guardrail_reason: { a: "missing_permissions", b: "timeout" } } });
+  const rows = model({ session: sess({ aws_connections: cs }), aws: st }).creds.rows;
+  const by = (n) => rows.find((r) => r.name === n);
+  assert.strictEqual(by("a").grant.guardrailUnverified, true);
+  assert.strictEqual(by("a").grant.guardrailReason, "missing_permissions");
+  assert.strictEqual(by("a").grant.guardrailMissing, false);
+  assert.strictEqual(by("b").grant.guardrailUnverified, false);
+  assert.strictEqual(by("b").grant.guardrailReason, "", "a reason without an unverified state is dropped");
 });
 
 test("rows: prod first, then by name", () => {

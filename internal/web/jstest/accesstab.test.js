@@ -1268,12 +1268,13 @@ test("the grant panel says what the window can read and pass, and warns when IAM
   assert.ok(t.includes("With IAM changes allowed, the agent can create and use its own roles, so data-read blocks are advisory in this window."), t.join("|"));
 });
 
-// #331: one line, only for a definite "missing", never in the way of Grant.
-const GUARDRAIL_LINE = "The write role has no CuliBox guardrail, so this window keeps the older limits and some credential, audit and data-sharing calls stay open. Re-apply docs/aws/agent-role to add it:";
+// #331: one line for a definite "missing", never in the way of Grant.
+const GUARDRAIL_LINE = "The write role lacks agentbox-write-guardrail, so this window keeps the older limits and some credential, audit and data-sharing calls stay open. To add it, run this where you applied docs/aws/agent-role:";
+const UNVERIFIED_LEAD = "CuliBox could not check the write role for agentbox-write-guardrail, so this window keeps the older limits; if the guardrail is missing, some credential, audit and data-sharing calls stay open.";
 
 test("the Access grant panel warns when the write role has no guardrail, with the command and a copy button (#331)", async () => {
   const withG = (g) => status({ elevate: { host_sessions: [], guardrail: g } });
-  const warns = (m) => m.host.querySelectorAll(".ac-panel .ac-warn").filter((w) => w.textContent.startsWith("The write role has no"));
+  const warns = (m) => m.host.querySelectorAll(".ac-panel .ac-warn").filter((w) => w.textContent.startsWith("The write role lacks"));
   for (const g of [{ "culipulse-prod": "attached" }, { "culipulse-prod": "unverified" }, { other: "missing" }, {}, undefined]) {
     const m = await mount(claudeBox(), withG(g));
     btn(m.host, "Elevate…").click();
@@ -1304,6 +1305,64 @@ test("the Access grant panel warns when the write role has no guardrail, with th
   copy.onclick();
   assert.deepStrictEqual(copied, ["terraform apply", "terraform apply"]);
   assert.deepStrictEqual(m.box.toasts.slice(-2), [["Command copied", false], ["Could not copy. Select the command and copy it.", true]]);
+});
+
+// #331 host review: "unverified" shows its own line, so the panel never looks safer than a "missing" one.
+test("the Access grant panel says when the guardrail could not be checked, with one step per reason (#331)", async () => {
+  const withG = (g, r) => status({ elevate: { host_sessions: [], guardrail: g, guardrail_reason: r } });
+  const warns = (m) => m.host.querySelectorAll(".ac-panel .ac-warn").filter((w) => w.textContent.startsWith("CuliBox could not check"));
+  for (const g of [{ "culipulse-prod": "attached" }, { "culipulse-prod": "missing" }, { other: "unverified" }, {}, undefined]) {
+    const m = await mount(claudeBox(), withG(g, { "culipulse-prod": "timeout", other: "timeout" }));
+    btn(m.host, "Elevate…").click();
+    assert.strictEqual(warns(m).length, 0, "no unverified line for " + JSON.stringify(g));
+  }
+  // A reason with its own step: text only, no command.
+  const m = await mount(claudeBox(), withG({ "culipulse-prod": "unverified" }, { "culipulse-prod": "missing_permissions" }));
+  btn(m.host, "Elevate…").click();
+  assert.strictEqual(warns(m).length, 1);
+  const [w] = warns(m);
+  assert.strictEqual(w.textContent, UNVERIFIED_LEAD + " The read role cannot read the write role's IAM policies: give it IAM read access (AWS ReadOnlyAccess has it).");
+  assert.strictEqual(w.querySelector("code"), null);
+  assert.strictEqual(buttons(w).length, 0);
+  assert.ok(!/lacks agentbox-write-guardrail/.test(m.host.querySelector(".ac-panel").textContent), "not the missing line");
+  const grant = buttons(m.host.querySelector(".ac-panel")).find((b) => /^Grant write/.test(b.textContent));
+  assert.ok(grant && grant.disabled !== true, "Grant is not disabled by the warning");
+  // Any other reason (or none from an older server): culibox doctor, copyable.
+  for (const r of [{ "culipulse-prod": "error" }, undefined]) {
+    const d = await mount(claudeBox(), withG({ "culipulse-prod": "unverified" }, r));
+    btn(d.host, "Elevate…").click();
+    const [x] = warns(d);
+    assert.strictEqual(x.textContent, UNVERIFIED_LEAD + " To see why, run: culibox doctor Copy");
+    assert.strictEqual(x.querySelector("code").textContent, "culibox doctor");
+    const copied = [];
+    d.box.copyText = (t, done) => { copied.push(t); done(true); };
+    btn(x, "Copy").onclick();
+    assert.deepStrictEqual(copied, ["culibox doctor"]);
+  }
+});
+
+test("the steer rail grant panel shows the unverified line too, and Grant stays live (#331)", () => {
+  const p = page();
+  const build = p.lex("buildElevPanel");
+  const gp = (over) => Object.assign({ role: "agent-ops-write", windows: [30, 60], needLabel: false, label: "", hostSessions: [], blocked: "", blockedText: "", guardrailMissing: false }, over);
+  const s = { id: "s1" };
+  const lines = (box) => box.querySelectorAll(".warnbox").filter((w) => w.textContent.startsWith("CuliBox could not check"));
+  assert.strictEqual(lines(build(s, gp({ guardrailReason: "timeout" }), false)).length, 0, "no line unless unverified");
+  const box = build(s, gp({ guardrailUnverified: true, guardrailReason: "timeout" }), false);
+  assert.strictEqual(lines(box).length, 1);
+  assert.strictEqual(lines(box)[0].children[0].textContent, UNVERIFIED_LEAD + " The check timed out: the next grant checks again.");
+  assert.strictEqual(lines(box)[0].querySelector("code"), null);
+  assert.strictEqual(buttons(box).find((b) => b.textContent === "Grant write").disabled, false);
+  const doc = build(s, gp({ guardrailUnverified: true, guardrailReason: "" }), false);
+  const line = lines(doc)[0].children[0];
+  assert.strictEqual(line.textContent, UNVERIFIED_LEAD + " To see why, run: culibox doctor Copy");
+  const copied = [];
+  p.box.copyText = (t, done) => { copied.push(t); done(true); };
+  btn(line, "Copy").onclick();
+  assert.deepStrictEqual(copied, ["culibox doctor"]);
+  // "missing" wins: one line, the missing one.
+  const both = build(s, gp({ guardrailMissing: true, guardrailUnverified: true }), false);
+  assert.strictEqual(lines(both).length, 0);
 });
 
 // #331 (spec 8): the allow_iam line also names the boundary, only when the guardrail is attached.
@@ -1339,7 +1398,7 @@ test("the Access grant panel warns for the picked connection only (#331)", async
   const m = await mount(two, st);
   const els = buttons(m.host).filter((b) => b.textContent === "Elevate…");
   els[0].click();
-  assert.ok(!/no CuliBox guardrail/.test(m.host.querySelector(".ac-panel").textContent), "a is attached");
+  assert.ok(!/lacks agentbox-write-guardrail/.test(m.host.querySelector(".ac-panel").textContent), "a is attached");
   btn(m.host.querySelector(".ac-panel"), "Cancel").click();
   buttons(m.host).filter((b) => b.textContent === "Elevate…")[1].click();
   assert.ok(m.host.querySelector(".ac-panel").textContent.includes(GUARDRAIL_LINE), "b is missing");
@@ -1351,7 +1410,7 @@ test("the steer rail grant panel renders the same warning in a warnbox, and Gran
   const build = lex("buildElevPanel");
   const gp = (over) => Object.assign({ role: "agent-ops-write", windows: [30, 60], needLabel: false, label: "", hostSessions: [], blocked: "", blockedText: "", guardrailMissing: false }, over);
   const s = { id: "s1" };
-  const lines = (box) => box.querySelectorAll(".warnbox").filter((w) => w.textContent.includes("no CuliBox guardrail"));
+  const lines = (box) => box.querySelectorAll(".warnbox").filter((w) => w.textContent.includes("lacks agentbox-write-guardrail"));
   assert.strictEqual(lines(build(s, gp(), false)).length, 0, "no warning unless missing");
   const box = build(s, gp({ guardrailMissing: true }), false);
   const [w] = lines(box);

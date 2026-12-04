@@ -416,7 +416,7 @@ func (e elevationService) grantContext(id string) web.GrantContext {
 		// run on every poll of GET .../aws.
 		return gc
 	}
-	gc.Guardrail = e.guardrailStates(s)
+	gc.Guardrail, gc.GuardrailReason = e.guardrailStates(s)
 	for _, c := range s.AWSConns {
 		if c.Elevate == nil {
 			continue
@@ -448,12 +448,12 @@ func (e elevationService) grantContext(id string) web.GrantContext {
 // guardrailStates is the last guardrail check of each write role the session
 // can be granted: the connection's name as key, "" for the legacy binding. A
 // binding that was never checked (or cannot be) is left out, so the panel only
-// ever sees a state the broker really holds.
-func (e elevationService) guardrailStates(s *session.Session) map[string]string {
+// ever sees a state the broker really holds. reasons holds, for an unverified
+// state only, the enum reason the check gave.
+func (e elevationService) guardrailStates(s *session.Session) (out, reasons map[string]string) {
 	if e.brk == nil {
-		return nil
+		return nil, nil
 	}
-	var out map[string]string
 	add := func(key string, b config.AWSBinding) {
 		if b.Elevate == nil {
 			return
@@ -466,6 +466,12 @@ func (e elevationService) guardrailStates(s *session.Session) map[string]string 
 			out = map[string]string{}
 		}
 		out[key] = string(r.State)
+		if r.State == awsprobe.GuardrailUnverified && r.Reason != "" {
+			if reasons == nil {
+				reasons = map[string]string{}
+			}
+			reasons[key] = string(r.Reason)
+		}
 	}
 	if s.AWS != nil {
 		add("", *s.AWS)
@@ -473,7 +479,7 @@ func (e elevationService) guardrailStates(s *session.Session) map[string]string 
 	for _, c := range s.AWSConns {
 		add(c.Name, c.AWSBinding)
 	}
-	return out
+	return out, reasons
 }
 
 // elevatable: the session's inline binding, or at least one of its

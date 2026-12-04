@@ -302,7 +302,8 @@ function accRow(c, o) {
     grant: gp ? {
       windows: gp.windows, needLabel: gp.needLabel, label: gp.label, role: gp.role, allowIAM: gp.allowIAM,
       boxPrefix: gp.boxPrefix, passRolePrefix: gp.passRolePrefix,
-      blocked: gp.blocked, blockedText: gp.blockedText || "", guardrailMissing: gp.guardrailMissing === true, guardrailAttached: gp.guardrailAttached === true, extend: !!acts.extend && !acts.elevate,
+      blocked: gp.blocked, blockedText: gp.blockedText || "", guardrailMissing: gp.guardrailMissing === true, guardrailAttached: gp.guardrailAttached === true,
+      guardrailUnverified: gp.guardrailUnverified === true, guardrailReason: typeof gp.guardrailReason === "string" ? gp.guardrailReason : "", extend: !!acts.extend && !acts.elevate,
     } : null,
     hostWarning: gp ? hostWarning : [],
     base: b ? (b.full ? b.lead + " \u00b7 " + accFullText() : b.text) : "", baseWarn: !!b && b.state === "writes", baseTitle: b ? b.title : "",
