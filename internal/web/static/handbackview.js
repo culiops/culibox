@@ -96,7 +96,7 @@ function handbackLine(s) {
 // hbOpenBtn: a path as a button. The path is the button's text and its accessible name: no box string goes into an
 // attribute. `run` opens the file in the read-only viewer (#405).
 function hbOpenBtn(path, run) {
-  const b = hbEl("button", "hb-open", path);
+  const b = icSet(hbEl("button", "hb-open"), path);
   b.type = "button";
   b.onclick = run;
   return b;
@@ -106,7 +106,7 @@ function hbOpenBtn(path, run) {
 function hbPathCell(path, nav) {
   const d = hbEl("div", "hb-path");
   if (nav) d.appendChild(hbOpenBtn(path, () => hbOpenFile(nav, path)));
-  else d.textContent = path;
+  else icSet(d, path);
   return d;
 }
 
@@ -120,7 +120,7 @@ function hbOpenFile(nav, path) {
 
 // hbNavRecord: the way into the viewer for a clone record. The record names its branch as box/<name> or <name>.
 function hbNavRecord(r) {
-  return { q: { record: r.id, profile: "", branch: String(r.branch || "").replace(/^box\//, ""), base: "" }, back: r.id };
+  return { q: { record: r.id, profile: "", of: typeof r.clone_of === "string" ? r.clone_of : "", branch: String(r.branch || "").replace(/^box\//, ""), base: "" }, back: r.id };
 }
 
 function hbFileRow(f, nav) {
@@ -155,7 +155,7 @@ function hbGroupRow(g, nav) {
   const d = hbEl("details", "hb-gd");
   const parts = [];
   for (const c of ["executable", "exec-script", "archive"]) if (g.counts[c] > 0) parts.push(g.counts[c] + " " + handbackClassText(c).toLowerCase());
-  d.appendChild(hbEl("summary", "hb-gsum", g.dir + " — " + g.files.length + " files (" + parts.join(", ") + ")"));
+  d.appendChild(icSet(hbEl("summary", "hb-gsum"), g.dir + " — " + g.files.length + " files (" + parts.join(", ") + ")"));
   const ul = hbEl("ul", "hb-list");
   for (const f of g.files) ul.appendChild(hbFileRow(f, nav));
   d.appendChild(ul);
@@ -206,7 +206,7 @@ const HB_REVIEW_MS = 25000;
 
 // hbHostLoad: fetch one review (GET /api/clone-review?...) and paint it into box. A request that fails is
 // a sentence naming the failure. A section that left the page meanwhile is painted into the void. The answer's
-// profile, branch and base are kept in nav, for the rows (and the #346 flag rows) that open a file.
+// profile, branch, repo and base are kept in nav, for the rows (and the #346 flag rows) that open a file.
 async function hbHostLoad(url, box, nav) {
   let hf;
   try {
@@ -216,6 +216,7 @@ async function hbHostLoad(url, box, nav) {
   }
   if (!hf || typeof hf !== "object") hf = { error: "Could not check the files that run on the host by themselves: no answer." };
   if (nav && hf.base) nav.q.base = String(hf.base);
+  if (nav && typeof hf.repo === "string" && hf.repo) nav.q.of = hf.repo;
   if (nav && typeof hf.profile === "string" && hf.profile) nav.q.profile = hf.profile;
   if (nav && typeof hf.branch === "string" && hf.branch) nav.q.branch = hf.branch;
   hbHostPaint(box, hf, nav);
@@ -244,7 +245,7 @@ function hbIsBranchSel(sel) {
 function hbBranchSection(sel) {
   const sec = hbEl("section", "hb-rec hb-branch");
   sec.appendChild(hbEl("h3", "hb-head", "box/" + sel.branch));
-  const nav = { q: { profile: sel.profile, branch: sel.branch, base: "" }, back: { profile: sel.profile, branch: sel.branch } };
+  const nav = { q: { profile: sel.profile, of: typeof sel.of === "string" ? sel.of : "", branch: sel.branch, base: "" }, back: { profile: sel.profile, branch: sel.branch } };
   sec.appendChild(hbHostSection("/api/clone-review?profile=" + encodeURIComponent(sel.profile) + "&branch=" + encodeURIComponent(sel.branch), nav));
   sec.appendChild(hbEl("p", "hint hb-foot", HANDBACK_NOT_A_SCAN));
   return sec;

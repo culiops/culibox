@@ -33,7 +33,9 @@ class ViewerTab {
     this.path = path;
     // The prefix is the operator's cue that this is not a host file (the tree and
     // Edit behave differently, and the path means nothing on the host).
-    this.name = (this.review ? "review · " : this.box ? "box · " : "") + (path.split("/").pop() || path);
+    // A review tab's file name is the box's: its invisible characters are shown as markers (invisiblechars.js).
+    const base = path.split("/").pop() || path;
+    this.name = (this.review ? "review · " : this.box ? "box · " : "") + (this.review ? icText(base) : base);
     this.statusText = "";
     this.onUpdate = null;
     this.auto = false;      // auto-reload poll on/off (per viewer, opt-in)
@@ -142,6 +144,8 @@ class ViewerTab {
     this.dirtyTimer = null;
     this.dirtyShown = false;
     this.reviewSeq = 0;     // a newer review read overtakes an older one
+    this.reviewAt = null;   // where the last answer said the file was read (repo, profile, base, tip): the header names it
+    this.reviewInvisible = 0; // invisible or direction-changing characters in the diff on show
     this.toolbarApi = this.review ? buildReviewToolbar(this) : buildViewerToolbar(this, this.host);
     this.toolbar = this.toolbarApi.el;
     // The one-line note over a file opened from another checkout (altOpened). Like
@@ -474,13 +478,21 @@ class ViewerTab {
     bar.className = "vd-bar";
     const h = document.createElement("span");
     h.className = "vd-title";
-    h.textContent = this.review ? rvHeaderText(this.review) : "Changes vs HEAD";
+    if (this.review) icSet(h, rvHeaderText(this.review, this.reviewAt));
+    else h.textContent = "Changes vs HEAD";
     bar.append(h);
     if (truncated) {
       const t = document.createElement("span");
       t.className = "vd-trunc";
       t.textContent = "Diff cut at 2 MiB: only the start is shown";
       bar.append(t);
+    }
+    // The file holds characters a reviewer cannot see (and an agent reads): one line says so, and the lines show them as markers.
+    if (this.review && this.reviewInvisible > 0) {
+      const w = document.createElement("span");
+      w.className = "vd-warn";
+      w.textContent = icWarning(this.reviewInvisible);
+      bar.append(w);
     }
     return bar;
   }
@@ -501,6 +513,9 @@ class ViewerTab {
     const res = await fsRead(undefined, rvUrl(this.review));
     if (seq !== this.reviewSeq || this.disposed) return;
     const o = rvOutcome(res);
+    // What this answer says it read, and what it holds that cannot be seen: both are in the header it paints.
+    this.reviewAt = o.at || null;
+    this.reviewInvisible = o.invisible || 0;
     if (o.view === "rows") this.renderDiff(o.rows, o.diff, o.truncated);
     else this.renderReviewNote(o);
     this.applyScroll();
@@ -567,7 +582,10 @@ class ViewerTab {
       sign.textContent = diffSign(r.t);
       const code = document.createElement("span");
       code.className = "vl-c";
-      code.innerHTML = html[i];
+      // A review line (the box's text) with an invisible or direction-changing character is drawn plain, each such character as a
+      // marker: markup from the highlighter cannot carry them. Every other line keeps its highlighting.
+      if (this.review && icCount(r.text) > 0) icSet(code, r.text);
+      else code.innerHTML = html[i];
       row.append(num, sign, code);
       return row;
     });

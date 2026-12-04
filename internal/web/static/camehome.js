@@ -143,10 +143,10 @@ function cameHomeHostLine(r, h) {
   }
   line.append(cameHomeMk("span", "pfv-came-host-t", r.host.text));
   for (const p of r.host.paths) {
-    const b = cameHomeMk("button", "pfv-came-hf", p);
+    const b = icSet(cameHomeMk("button", "pfv-came-hf"), p);
     b.type = "button";
     b.dataset.hfPath = p;
-    b.title = p;
+    b.title = icText(p);
     b.onclick = () => h.onOpenFile && h.onOpenFile(r, p);
     line.append(b);
   }
@@ -232,11 +232,18 @@ function cameHomePaint(host) {
     onReview: (record) => openHandback(record),
     // A branch with a hand-back record opens that record (its panel reads the files by record); one without
     // opens the panel at the profile and branch.
-    onReviewBranch: (r) => openHandback(r.record ? r.record : { profile: name, branch: r.branch }),
+    onReviewBranch: (r) => openHandback(r.record ? r.record : { profile: name, branch: r.branch, of: cameHomeRepo() }),
     // A path opens in the read-only viewer, asked for by profile and branch (it needs no record). "Back to review"
     // returns to the record's panel when the branch has one, else to the branch's.
-    onOpenFile: (r, path) => openReviewFile({ profile: name, branch: r.branch, base: r.base, path, back: r.record ? r.record : { profile: name, branch: r.branch } }),
+    // `of` is the repo the branch is in: two copies of different repos both have box/main, and the viewer tab is keyed by repo too.
+    onOpenFile: (r, path) => openReviewFile({ profile: name, of: cameHomeRepo(), branch: r.branch, base: r.base, path, back: r.record ? r.record : { profile: name, branch: r.branch, of: cameHomeRepo() } }),
   }));
+}
+
+// cameHomeRepo: the repo the shown profile's list was read from ("" before it has been).
+function cameHomeRepo() {
+  const d = cameHomeState.data;
+  return d && typeof d.repo === "string" ? d.repo : "";
 }
 
 function cameHomeRepaint() {

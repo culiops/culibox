@@ -18,6 +18,7 @@ function page(over) {
   byId["side-flagged"].hidden = true;
   doc.getElementById = (id) => byId[id] || null;
   doc.createElement = (t) => new Node(t, doc);
+  doc.createTextNode = (t) => { const n = new Node("#text", doc); n.own = String(t); return n; };
   const log = { api: [], bodies: [], dialogs: [], errors: [], toasts: [], copies: [], opened: [], deadlines: [], refreshed: 0, profiles: 0 };
   const state = { records: [], width: 1280, fail: null, review: null };
   const ctx = vm.createContext({
@@ -40,7 +41,7 @@ function page(over) {
     refreshProfilesQuiet: () => { log.profiles++; },
   });
   Object.assign(ctx, over || {});
-  for (const f of ["handbackmodel.js", "handbackview.js"]) new vm.Script(fs.readFileSync(path.join(STATIC, f), "utf8"), { filename: f }).runInContext(ctx);
+  for (const f of ["invisiblechars.js", "handbackmodel.js", "handbackview.js"]) new vm.Script(fs.readFileSync(path.join(STATIC, f), "utf8"), { filename: f }).runInContext(ctx);
   return { ctx, doc, byId, log, state };
 }
 const tick = () => new Promise((r) => setImmediate(r));
@@ -541,7 +542,7 @@ test("a guard row is a button that opens that file by record, with the base and 
   assert.deepStrictEqual(rows.map((r) => r.querySelector(".hb-path").textContent), [".mcp.json", "CLAUDE.md"]);
   assert.strictEqual(openBtn(rows[0]).type, "button");
   openBtn(rows[1]).click();
-  assert.deepStrictEqual(JSON.parse(JSON.stringify(pg.log.opened)), [{ record: id, profile: "p", branch: "feat", base: "main", path: "CLAUDE.md", back: id }]);
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(pg.log.opened)), [{ record: id, profile: "p", of: "/r", branch: "feat", base: "main", path: "CLAUDE.md", back: id }]);
 });
 
 test("rows folded under 'and N more' open the viewer too", async () => {
@@ -569,7 +570,7 @@ test("a #346 flag row of a clone record is a button too, with no data-hf-path (t
   assert.strictEqual(pg.byId["hb-body"].querySelectorAll(".hb-file[data-hf-path]").length, 0);
   assert.strictEqual(pg.byId["hb-body"].querySelectorAll("[data-hf-path]").length, 1, "only the one guard row");
   openBtn(rows[1]).click();
-  assert.deepStrictEqual(JSON.parse(JSON.stringify(pg.log.opened[0])), { record: id, profile: "p", branch: "feat", base: "main", path: "<b>x.sh", back: id });
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(pg.log.opened[0])), { record: id, profile: "p", of: "/r", branch: "feat", base: "main", path: "<b>x.sh", back: id });
 });
 
 test("a flag row clicked before the host-run list has loaded still opens: the record's branch, the base said as unknown", async () => {
@@ -621,7 +622,22 @@ test("a branch selection's rows open by profile and branch, going back to that s
   await pg.ctx.openHandback({ profile: "p", branch: "feat" });
   await tick();
   openBtn(pg.byId["hb-body"].querySelector(".hb-hf")).click();
-  assert.deepStrictEqual(JSON.parse(JSON.stringify(pg.log.opened)), [{ profile: "p", branch: "feat", base: "main", path: "CLAUDE.md", back: { profile: "p", branch: "feat" } }]);
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(pg.log.opened)), [{ profile: "p", of: "", branch: "feat", base: "main", path: "CLAUDE.md", back: { profile: "p", branch: "feat" } }]);
+});
+
+test("a branch selection that knows its repo opens by it, and the list's own answer fills it in when it did not", async () => {
+  const pg = page();
+  pg.state.review = HF([hfr("CLAUDE.md")]);
+  await pg.ctx.openHandback({ profile: "p", branch: "feat", of: "/known" });
+  await tick();
+  openBtn(pg.byId["hb-body"].querySelector(".hb-hf")).click();
+  assert.strictEqual(pg.log.opened[0].of, "/known", "the came-home list's repo");
+  const pg2 = page();
+  pg2.state.review = HF([hfr("CLAUDE.md")], { repo: "/from-answer", tip: "0123abcd" });
+  await pg2.ctx.openHandback({ profile: "p", branch: "feat" });
+  await tick();
+  openBtn(pg2.byId["hb-body"].querySelector(".hb-hf")).click();
+  assert.strictEqual(pg2.log.opened[0].of, "/from-answer", "the answer names the repo it read");
 });
 
 test("a hostile path stays text in the button and goes to the viewer as data", async () => {
@@ -649,4 +665,25 @@ test("the review request waits longer than the server's 20 s", async () => {
   await tick();
   const waits = pg.log.deadlines.filter((ms) => ms > 8000);
   assert.deepStrictEqual(waits, [25000, 25000]);
+});
+
+test("a path with invisible or direction-changing characters is shown with markers in every row that lists it", async () => {
+  const pg = page();
+  const evil = "docs/CLAUDE\u202E.md\u{E0041}";
+  const shown = "docs/CLAUDE<U+202E>.md<U+E0041>";
+  pg.state.records = [CLONE({ flags: [flag(evil, ["executable"])] })];
+  pg.state.review = HF([hfr(evil)]);
+  await pg.ctx.openHandback();
+  await tick();
+  const btns = pg.byId["hb-body"].querySelectorAll("button.hb-open");
+  assert.deepStrictEqual(btns.map((b) => b.textContent), [shown, shown], "the guard row and the #346 row");
+  assert.deepStrictEqual(btns.map((b) => b.querySelectorAll(".inv-mark").map((m) => m.textContent)), [["<U+202E>", "<U+E0041>"], ["<U+202E>", "<U+E0041>"]]);
+  assert.strictEqual(pg.byId["hb-body"].querySelector(".hb-hf").dataset.hfPath, evil, "the row's data and the click keep the real path");
+  btns[0].click();
+  assert.strictEqual(pg.log.opened[0].path, evil);
+  // A row with no way to open it (an in-place record) is plain text with the same markers.
+  const pg2 = page();
+  pg2.state.records = [REC({ flags: [flag(evil, ["extension-mismatch"])] })];
+  await pg2.ctx.openHandback();
+  assert.strictEqual(pg2.byId["hb-body"].querySelector(".hb-path").textContent, shown);
 });

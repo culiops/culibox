@@ -17,20 +17,29 @@ const Q = { profile: "work", branch: "feat-x", base: "main", path: "src/a.go", b
 
 // --- the words and the rule ----------------------------------------------------------------------------------------
 
-test("the header says exactly what the pane shows: Changes on box/<branch> vs <base>", () => {
+test("the header says exactly what the pane shows: Changes on box/<branch> (<short sha>) vs <base> · <repo>", () => {
   assert.strictEqual(rv.rvHeaderText({ branch: "feat-x", base: "main" }), "Changes on box/feat-x vs main");
   assert.strictEqual(rv.rvHeaderText({ branch: "feat-x", base: "" }), "Changes on box/feat-x vs its base branch", "an unknown base is said, not guessed");
+  const at = { tip: "0123abcd", base: "main", profile: "work", repo: "/h/u/proj" };
+  assert.strictEqual(rv.rvHeaderText({ branch: "feat-x", base: "" }, at), "Changes on box/feat-x (0123abcd) vs main \u00b7 work", "the answer's base, tip and profile");
+  assert.strictEqual(rv.rvHeaderText({ branch: "b", base: "main" }, { tip: "0123abcd", repo: "/h/u/proj/" }), "Changes on box/b (0123abcd) vs main \u00b7 proj", "no profile: the repo folder's base name");
+  assert.strictEqual(rv.rvHeaderText({ branch: "b", base: "main", of: "/x/y" }), "Changes on box/b vs main \u00b7 y", "before the answer: what the click knew");
+  assert.strictEqual(rv.rvHeaderText({ branch: "b", base: "main" }, { tip: "not hex <b>" }), "Changes on box/b vs main", "a tip that is not a commit id is not shown");
 });
 
-test("one tab per (branch, path): the profile and the record are not identity, so a click before the list loaded reuses the tab", () => {
+test("one tab per (repo, branch, path): two repos with the same branch and path are two tabs", () => {
   const k = (q) => rv.rvKey(q);
-  assert.strictEqual(k(Q), k({ ...Q, base: "other", back: 1 }), "base and back are not identity");
-  assert.strictEqual(k(Q), k({ ...Q, profile: "" }), "a flag row clicked before the answer has no profile yet");
-  assert.strictEqual(k(Q), k({ ...Q, profile: "home" }), "profile is not identity");
-  assert.strictEqual(k({ branch: "b", path: "p", record: "r1" }), k({ branch: "b", path: "p", profile: "x" }), "record is not identity");
-  assert.notStrictEqual(k(Q), k({ ...Q, path: "src/b.go" }));
-  assert.notStrictEqual(k(Q), k({ ...Q, branch: "feat-y" }));
-  assert.notStrictEqual(k({ branch: "b:c", path: "d" }), k({ branch: "b", path: "c:d" }), "no path can fake another key");
+  const R = { ...Q, of: "/h/a" };
+  assert.strictEqual(k(R), k({ ...R, base: "other", back: 1 }), "base and back are not identity");
+  assert.strictEqual(k(R), k({ ...R, profile: "" }), "a flag row clicked before the answer has no profile yet");
+  assert.strictEqual(k(R), k({ ...R, profile: "home", record: "r1" }), "the profile and the record are not identity once the repo is known");
+  assert.notStrictEqual(k(R), k({ ...R, of: "/h/b" }), "another repo with the same branch and path is another tab");
+  assert.notStrictEqual(k(R), k({ ...R, path: "src/b.go" }));
+  assert.notStrictEqual(k(R), k({ ...R, branch: "feat-y" }));
+  assert.notStrictEqual(k({ branch: "b:c", path: "d", of: "/a" }), k({ branch: "b", path: "c:d", of: "/a" }), "no path can fake another key");
+  assert.notStrictEqual(k({ branch: "b", path: "p", of: "/a" }), k({ branch: "b", path: "p", of: "/a" + "\u0000" }), "JSON keeps the parts apart");
+  assert.notStrictEqual(k({ branch: "b", path: "p", profile: "x" }), k({ branch: "b", path: "p", profile: "y" }), "no repo known: by profile");
+  assert.notStrictEqual(k({ branch: "b", path: "p", record: "r1" }), k({ branch: "b", path: "p", record: "r2" }), "no repo, no profile: by record");
 });
 
 test("the file request is by profile and branch, or by record, with the path encoded", () => {
@@ -102,8 +111,10 @@ test("a failed request is a sentence naming it, never the server's text, never b
 function nodes() {
   const doc = { activeElement: null };
   doc.createElement = (t) => new Node(t, doc);
+  doc.createTextNode = (t) => { const n = new Node("#text", doc); n.own = String(t); return n; };
   return { doc, make: (src) => {
     const ctx = vm.createContext({ document: doc, JSON, humanBytes: undefined });
+    new vm.Script(read("invisiblechars.js"), { filename: "invisiblechars.js" }).runInContext(ctx);
     new vm.Script(src || read("reviewviewer.js"), { filename: "reviewviewer.js" }).runInContext(ctx);
     return ctx;
   } };
@@ -128,6 +139,28 @@ test("the header node: the title, and the cut-short note only when the diff was 
   assert.strictEqual(bar.querySelector(".vd-trunc"), null);
   assert.strictEqual(ctx.rvHeaderNode({ branch: "b", base: "main" }, true).querySelector(".vd-trunc").textContent, "Diff cut at 2 MiB: only the start is shown");
   assert.strictEqual(ctx.rvHeaderNode({ branch: HOSTILE, base: HOSTILE }, false).querySelector(".vd-title").textContent, "Changes on box/" + HOSTILE + " vs " + HOSTILE);
+});
+
+test("the header node names the tip and the repo, and warns once when the diff holds invisible characters", () => {
+  const ctx = nodes().make();
+  const at = { tip: "0123abcd", base: "main", profile: "", repo: "/h/proj" };
+  const bar = ctx.rvHeaderNode({ branch: "b", base: "" }, false, at, 0);
+  assert.strictEqual(bar.querySelector(".vd-title").textContent, "Changes on box/b (0123abcd) vs main \u00b7 proj");
+  assert.strictEqual(bar.querySelector(".vd-warn"), null, "no warning for a clean diff");
+  const w = ctx.rvHeaderNode({ branch: "b", base: "" }, false, at, 3).querySelectorAll(".vd-warn");
+  assert.strictEqual(w.length, 1, "one line");
+  assert.strictEqual(w[0].textContent, "This file has 3 invisible or direction-changing characters, shown as <U+\u2026>. Agents still read them.");
+  const bad = ctx.rvHeaderNode({ branch: "b\u202Ec", base: "main" }, false, { repo: "/h/p\u200Bq" }, 0);
+  assert.strictEqual(bad.querySelector(".vd-title").textContent, "Changes on box/b<U+202E>c vs main \u00b7 p<U+200B>q", "the names in the header are marked too");
+});
+
+test("rvOutcome carries where the answer was read and how many invisible characters the diff holds", () => {
+  const d = { kind: "text", diff: "@@ -1,1 +1,2 @@\n a\n+b\u202Ec\u{E0041}\n", truncated: false, repo: "/h/r", profile: "p", base: "main", tip: "0123abcd" };
+  const o = rv.rvOutcome(ok(d));
+  assert.deepStrictEqual(o.at, { repo: "/h/r", profile: "p", base: "main", tip: "0123abcd" });
+  assert.strictEqual(o.invisible, 2);
+  assert.deepStrictEqual(rv.rvOutcome(ok({ kind: "deleted" })).at, { repo: "", profile: "", base: "", tip: "" }, "what it did not say is empty");
+  assert.strictEqual(rv.rvOutcome(ok({ kind: "text", diff: "@@ -1,1 +1,1 @@\n a\n", truncated: false })).invisible, 0);
 });
 
 test("the review toolbar is a Back to review button and the path, and no edit, copy, download or follow control", () => {
@@ -155,6 +188,7 @@ function tabPage() {
   const doc = { activeElement: null };
   doc.createElement = (t) => { const n = new EvNode(t, doc); n.style.setProperty = (k, v) => { n.style[k] = v; }; return n; };
   doc.createDocumentFragment = () => new Node("frag", doc);
+  doc.createTextNode = (t) => { const n = new Node("#text", doc); n.own = String(t); return n; };
   const log = { reads: [], backs: [], toasts: [], builtToolbar: 0 };
   const state = { res: ok({ kind: "text", diff: "@@ -1,1 +1,2 @@\n a\n+b\n", truncated: false }), gate: null };
   const ctx = vm.createContext({
@@ -173,7 +207,7 @@ function tabPage() {
     boxFileURL: () => { throw new Error("a review reads no box file"); },
     viewerPrefs: { getWrap: () => false },
   });
-  for (const f of ["viewerlines.js", "viewerdiff.js", "reviewviewer.js", "viewer-tab.js"]) new vm.Script(read(f), { filename: f }).runInContext(ctx);
+  for (const f of ["viewerlines.js", "viewerdiff.js", "invisiblechars.js", "reviewviewer.js", "viewer-tab.js"]) new vm.Script(read(f), { filename: f }).runInContext(ctx);
   vm.runInContext("this.ViewerTab = ViewerTab;", ctx);
   return { ctx, doc, log, state };
 }
@@ -197,7 +231,7 @@ test("a text answer paints the header and the diff rows through the viewer's own
   const p = tabPage();
   const t = new p.ctx.ViewerTab("src/a.go", { review: Q });
   await tick();
-  assert.strictEqual(t.content.querySelector(".vd-title").textContent, "Changes on box/feat-x vs main");
+  assert.strictEqual(t.content.querySelector(".vd-title").textContent, "Changes on box/feat-x vs main \u00b7 work");
   assert.strictEqual(t.content.querySelectorAll(".vl").length, 3, "hunk, context, added");
   assert.strictEqual(t.content.querySelectorAll(".vd-add").length, 1);
   assert.strictEqual(t.statusText, "");
@@ -217,7 +251,7 @@ test("binary, symlink, gitlink and deleted answers paint the card under the head
   p.state.res = ok({ kind: "binary", size: 10, sha256: "ab", exec: false });
   const t = new p.ctx.ViewerTab("bin/x", { review: Q });
   await tick();
-  assert.strictEqual(t.content.querySelector(".vd-title").textContent, "Changes on box/feat-x vs main");
+  assert.strictEqual(t.content.querySelector(".vd-title").textContent, "Changes on box/feat-x vs main \u00b7 work");
   assert.strictEqual(t.content.querySelector(".rv-card-title").textContent, "Binary file, no text diff to show");
   assert.deepStrictEqual(t.content.querySelectorAll(".rv-fact-k").map((n) => n.textContent), ["Type", "Size", "SHA-256", "Exec bit"]);
   assert.strictEqual(t.copyRefusal, "binary");
@@ -283,7 +317,7 @@ test("a hostile path and branch reach the pane as text only", async () => {
   const q = { profile: "work", branch: HOSTILE, base: HOSTILE, path: HOSTILE + ".go" };
   const t = new p.ctx.ViewerTab(q.path, { review: q });
   await tick();
-  assert.strictEqual(t.content.querySelector(".vd-title").textContent, "Changes on box/" + HOSTILE + " vs " + HOSTILE);
+  assert.strictEqual(t.content.querySelector(".vd-title").textContent, "Changes on box/" + HOSTILE + " vs " + HOSTILE + " \u00b7 work");
   assert.ok(!/innerHTML/.test(read("reviewviewer.js").replace(/\/\/.*$/gm, "")), "reviewviewer.js never uses innerHTML");
   assert.strictEqual(t.name.includes("<"), true, "the tab name is a string given to textContent by the strip");
 });
@@ -316,14 +350,16 @@ test("a layout snapshot never stores a review tab (it would come back as a host 
 // --- openReviewFile -----------------------------------------------------------------------------------------------
 
 function openerPage(over) {
-  const log = { built: [], screens: [], dialogs: [], activated: [], focused: [], chips: 0, grids: 0, held: 0, readers: 0 };
+  const log = { built: [], screens: [], dialogs: [], activated: [], focused: [], chips: 0, grids: 0, held: 0, readers: 0, loads: 0 };
   const cells = [];
   const mk = () => ({ tabs: [], addTab(t) { this.tabs.push(t); }, activate(t) { log.activated.push(t); } });
   const cell = mk();
   cells.push(cell);
+  const ctxKey = (q) => (over && over.rvKey ? over.rvKey(q) : "view:review:" + q.path);
   class ViewerTab {
-    constructor(path, opts) { this.kind = "viewer"; this.path = path; this.review = opts.review; this.id = "view:review:" + path; log.built.push([path, opts]); }
+    constructor(path, opts) { this.kind = "viewer"; this.path = path; this.review = opts.review; this.id = ctxKey(opts.review); log.built.push([path, opts]); }
     focusReader() { log.readers++; }
+    load() { log.loads++; }
   }
   const ctx = vm.createContext(Object.assign({
     cells, ViewerTab, rvKey: (q) => "view:review:" + q.path, rvHeaderText: () => "",
@@ -372,6 +408,35 @@ test("a second click on the same branch and path focuses the open tab and keeps 
   assert.strictEqual(p.log.built.length, 2, "another path is another tab");
 });
 
+test("a second click reads the file again: a branch that moved shows its new diff, not the one the tab holds", () => {
+  const p = openerPage();
+  p.ctx.openReviewFile(Q);
+  assert.strictEqual(p.log.loads, 0, "a new tab loads itself");
+  const again = { ...Q, base: "main2" };
+  p.ctx.openReviewFile(again);
+  assert.strictEqual(p.log.loads, 1, "a reused tab is told to read again");
+  assert.strictEqual(p.cell.tabs[0].review, again, "and it holds the new click's selection");
+  p.ctx.openReviewFile(again);
+  assert.strictEqual(p.log.loads, 2, "every open, not only the first reuse");
+  assert.strictEqual(p.log.built.length, 1);
+});
+
+test("two repos with the same branch and the same path open two tabs, each read again on its next open", () => {
+  const realKey = (q) => rv.rvKey(q);
+  const p = openerPage({ rvKey: realKey });
+  const A = { ...Q, profile: "a", of: "/h/a" };
+  const B = { ...Q, profile: "b", of: "/h/b" };
+  p.ctx.openReviewFile(A);
+  p.ctx.openReviewFile(B);
+  assert.strictEqual(p.log.built.length, 2, "repo B's CLAUDE.md is not repo A's tab");
+  assert.strictEqual(p.log.loads, 0);
+  p.ctx.openReviewFile(B);
+  assert.strictEqual(p.log.built.length, 2);
+  assert.strictEqual(p.log.loads, 1);
+  assert.strictEqual(p.cell.tabs[0].review.of, "/h/a", "tab A still holds repo A");
+  assert.strictEqual(p.cell.tabs[1].review.of, "/h/b");
+});
+
 test("openReviewFile with a full-page screen open waits for it to close, and does nothing without a branch and path", () => {
   const held = [];
   const p = openerPage({ closePageHolds: (again) => { held.push(again); return held.length === 1; } });
@@ -391,4 +456,67 @@ test("the script is loaded after viewerdiff.js and before viewer-tab.js uses it"
   const at = (f) => html.indexOf('<script src="/' + f + '"></script>');
   assert.ok(at("reviewviewer.js") > at("viewerdiff.js"), "after viewerdiff.js, whose parseUnifiedDiff it uses");
   assert.strictEqual(html.split('src="/reviewviewer.js"').length, 2, "once");
+});
+
+// --- the viewer tab: where it was read, a re-read, invisible characters -----------------------------------------------------
+
+test("the tab's header names the tip and the repo the answer said it read; a re-open reads again and renames it", async () => {
+  const p = tabPage();
+  p.state.res = ok({ kind: "text", diff: "@@ -1,1 +1,2 @@\n a\n+b\n", truncated: false, repo: "/h/a", profile: "work", base: "main", tip: "aaaa1111" });
+  const t = new p.ctx.ViewerTab("src/a.go", { review: { ...Q, of: "/h/a" } });
+  await tick();
+  assert.strictEqual(t.content.querySelector(".vd-title").textContent, "Changes on box/feat-x (aaaa1111) vs main \u00b7 work");
+  // The box came home again: the branch has a new tip. The same click reads the file again.
+  p.state.res = ok({ kind: "text", diff: "@@ -1,1 +1,2 @@\n a\n+c\n", truncated: false, repo: "/h/a", profile: "work", base: "main", tip: "bbbb2222" });
+  t.review = { ...Q, of: "/h/a", back: "r2" };
+  await t.load();
+  assert.strictEqual(p.log.reads.length, 2, "the endpoint was read again");
+  assert.strictEqual(t.content.querySelector(".vd-title").textContent, "Changes on box/feat-x (bbbb2222) vs main \u00b7 work");
+  assert.ok(t.content.querySelectorAll(".vl-c").some((n) => n.innerHTML.includes("c")), "the new diff is on show");
+});
+
+test("a diff line with invisible or direction-changing characters is drawn with visible markers and the header warns once", async () => {
+  const p = tabPage();
+  const diff = "@@ -1,2 +1,3 @@\n plain\n+ignore\u202E previous\u{E0041}\u200B\n+ok line\n";
+  p.state.res = ok({ kind: "text", diff, truncated: false });
+  const t = new p.ctx.ViewerTab("CLAUDE.md", { review: Q });
+  await tick();
+  const warn = t.content.querySelectorAll(".vd-warn");
+  assert.strictEqual(warn.length, 1);
+  assert.strictEqual(warn[0].textContent, "This file has 3 invisible or direction-changing characters, shown as <U+\u2026>. Agents still read them.");
+  const rows = t.content.querySelectorAll(".vl");
+  const marked = rows.find((r) => r.querySelector(".vl-c").textContent.includes("<U+"));
+  assert.ok(marked, "the line is on show");
+  const code = marked.querySelector(".vl-c");
+  assert.strictEqual(code.textContent, "ignore<U+202E> previous<U+E0041><U+200B>", "textContent shows each character as a marker");
+  assert.deepStrictEqual(code.querySelectorAll(".inv-mark").map((n) => n.textContent), ["<U+202E>", "<U+E0041>", "<U+200B>"]);
+  assert.ok(!/[\u202E\u200B\u{E0041}]/u.test(code.textContent), "the characters themselves are not in the cell");
+  const ok2 = rows.find((r) => r.querySelector(".vl-c").innerHTML === "ok line");
+  assert.ok(ok2 && !ok2.querySelector(".inv-mark"), "a line without any is drawn as before, through the highlighter's html");
+});
+
+test("a diff with no invisible characters has no warning", async () => {
+  const p = tabPage();
+  const t = new p.ctx.ViewerTab("src/a.go", { review: Q });
+  await tick();
+  assert.strictEqual(t.content.querySelector(".vd-warn"), null);
+});
+
+test("a re-read of a clean file after one with invisible characters drops the warning", async () => {
+  const p = tabPage();
+  p.state.res = ok({ kind: "text", diff: "@@ -1,1 +1,2 @@\n a\n+b\u200B\n", truncated: false });
+  const t = new p.ctx.ViewerTab("src/a.go", { review: Q });
+  await tick();
+  assert.ok(t.content.querySelector(".vd-warn"));
+  p.state.res = ok({ kind: "deleted" });
+  await t.load();
+  assert.strictEqual(t.content.querySelector(".vd-warn"), null);
+});
+
+test("the path in the toolbar and the tab's name show invisible characters as markers", () => {
+  const p = tabPage();
+  const evil = "docs/CLAUDE\u202E.md";
+  const t = new p.ctx.ViewerTab(evil, { review: { ...Q, path: evil } });
+  assert.strictEqual(t.name, "review \u00b7 CLAUDE<U+202E>.md");
+  assert.strictEqual(t.toolbar.querySelector(".viewer-path").textContent, "docs/CLAUDE<U+202E>.md");
 });
