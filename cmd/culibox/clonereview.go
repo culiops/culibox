@@ -183,7 +183,7 @@ func (c *cloneReview) Review(ctx context.Context, sel web.CloneReviewSel) (web.C
 	if err != nil {
 		return web.CloneReviewView{}, err
 	}
-	v := web.CloneReviewView{Profile: t.profile, Branch: t.name, Rows: []clone.HostFile{}}
+	v := web.CloneReviewView{Profile: t.profile, Branch: t.name, Repo: t.of, Rows: []clone.HostFile{}}
 	g, err := c.git(t.of)
 	if err != nil {
 		var unavailable *web.CameHomeUnavailable
@@ -211,6 +211,7 @@ func (c *cloneReview) Review(ctx context.Context, sel web.CloneReviewSel) (web.C
 	if tip == "" {
 		return web.CloneReviewView{}, web.ErrCloneReviewNotFound
 	}
+	v.Tip = web.ShortCommit(tip)
 	hf := c.hostFiles(ctx, g, t.of, baseSha, tip)
 	if hf.Rows != nil {
 		v.Rows = hf.Rows
@@ -222,38 +223,38 @@ func (c *cloneReview) Review(ctx context.Context, sel web.CloneReviewSel) (web.C
 // File opens one path of the branch's change; a path the branch does not change
 // is not found. base and tip are resolved here, once, so the file is read at
 // the same commits a list would be cached for.
-func (c *cloneReview) File(ctx context.Context, sel web.CloneReviewSel, path string) (clone.BranchFile, error) {
+func (c *cloneReview) File(ctx context.Context, sel web.CloneReviewSel, path string) (web.CloneReviewFile, error) {
 	t, err := c.resolve(sel)
 	if err != nil {
-		return clone.BranchFile{}, err
+		return web.CloneReviewFile{}, err
 	}
 	g, err := c.git(t.of)
 	if err != nil {
 		var unavailable *web.CameHomeUnavailable
 		if errors.As(err, &unavailable) {
-			return clone.BranchFile{}, err
+			return web.CloneReviewFile{}, err
 		}
-		return clone.BranchFile{}, &web.CameHomeUnavailable{Reason: clone.Sanitize(err.Error())}
+		return web.CloneReviewFile{}, &web.CameHomeUnavailable{Reason: clone.Sanitize(err.Error())}
 	}
 	base, baseSha, err := clone.BaseBranch(ctx, g, t.of)
 	if err != nil {
-		return clone.BranchFile{}, err
+		return web.CloneReviewFile{}, err
 	}
 	if base == "" {
-		return clone.BranchFile{}, &web.CameHomeUnavailable{Reason: errNoBase(t.of)}
+		return web.CloneReviewFile{}, &web.CameHomeUnavailable{Reason: errNoBase(t.of)}
 	}
 	tip, err := clone.BoxBranchTip(ctx, g, t.of, t.name)
 	if err != nil {
-		return clone.BranchFile{}, err
+		return web.CloneReviewFile{}, err
 	}
 	if tip == "" {
-		return clone.BranchFile{}, web.ErrCloneReviewNotFound
+		return web.CloneReviewFile{}, web.ErrCloneReviewNotFound
 	}
 	bf, err := clone.ReadBranchFile(ctx, g, t.of, baseSha, tip, path)
 	if errors.Is(err, clone.ErrNotChanged) {
-		return clone.BranchFile{}, web.ErrCloneReviewNotFound
+		return web.CloneReviewFile{}, web.ErrCloneReviewNotFound
 	}
-	return bf, err
+	return web.CloneReviewFile{BranchFile: bf, Repo: t.of, Profile: t.profile, Base: base, Tip: web.ShortCommit(tip)}, err
 }
 
 // hostFiles is the list for commits base..tip of the repo, from the cache while

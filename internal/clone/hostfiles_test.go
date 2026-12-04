@@ -311,13 +311,32 @@ func TestListHostFilesErrorIsNotEmpty(t *testing.T) {
 		if hf.Error == "" || len(hf.Rows) != 0 {
 			t.Fatalf("got %+v, want an error and no rows", hf)
 		}
+		if want := "cannot list the files host tools run: " + errScanCap.Error(); hf.Error != want {
+			t.Fatalf("Error = %q, want %q (one prefix, not two)", hf.Error, want)
+		}
 	})
 	t.Run("a timeout", func(t *testing.T) {
 		x := newMergeFx(t, "main")
 		x.box("main", map[string]string{".envrc": "x"})
 		hf := ListHostFiles(context.Background(), hostExec(t), x.of, "", "refs/heads/main", "refs/heads/box/main", HostFileLimits{Timeout: time.Nanosecond})
-		if hf.Error == "" {
-			t.Fatalf("got %+v, want an error", hf)
+		if hf.Error == "" || len(hf.Rows) != 0 {
+			t.Fatalf("got %+v, want an error and no rows", hf)
+		}
+		if !strings.Contains(hf.Error, "took longer than 1ns") || strings.Contains(hf.Error, "cancelled") {
+			t.Fatalf("Error = %q, want the deadline wording", hf.Error)
+		}
+	})
+	t.Run("a cancelled request", func(t *testing.T) {
+		x := newMergeFx(t, "main")
+		x.box("main", map[string]string{".envrc": "x"})
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		hf := ListHostFiles(ctx, hostExec(t), x.of, "", "refs/heads/main", "refs/heads/box/main", HostFileLimits{})
+		if hf.Error == "" || len(hf.Rows) != 0 {
+			t.Fatalf("got %+v, want an error and no rows", hf)
+		}
+		if !strings.Contains(hf.Error, "request was cancelled") || strings.Contains(hf.Error, "took longer") {
+			t.Fatalf("Error = %q, want the cancelled wording and no 'took longer'", hf.Error)
 		}
 	})
 	t.Run("a missing branch", func(t *testing.T) {

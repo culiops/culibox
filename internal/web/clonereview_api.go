@@ -25,12 +25,16 @@ type CloneReviewSel struct {
 // or run by themselves (#405). Rows is [] on the wire, never null; Error is a
 // sentence saying the list could not be made (Rows then means nothing).
 type CloneReviewView struct {
-	Profile string           `json:"profile"`
-	Branch  string           `json:"branch"` // after "box/"
-	Base    string           `json:"base"`
-	Rows    []clone.HostFile `json:"rows"`
-	More    int              `json:"more"`
-	Error   string           `json:"error,omitempty"`
+	Profile string `json:"profile"`
+	Branch  string `json:"branch"` // after "box/"
+	Base    string `json:"base"`
+	// Repo is the repo the branch is in (the profile's clone_of) and Tip the
+	// branch tip's short commit id: the page keys and names a file's tab by them.
+	Repo  string           `json:"repo,omitempty"`
+	Tip   string           `json:"tip,omitempty"`
+	Rows  []clone.HostFile `json:"rows"`
+	More  int              `json:"more"`
+	Error string           `json:"error,omitempty"`
 }
 
 // CloneReviewService is the read-only review of a box branch (cmd/culibox
@@ -40,7 +44,27 @@ type CloneReviewService interface {
 	Review(ctx context.Context, sel CloneReviewSel) (CloneReviewView, error)
 	// File opens one changed path of the branch; ErrCloneReviewNotFound when the
 	// branch does not change it.
-	File(ctx context.Context, sel CloneReviewSel, path string) (clone.BranchFile, error)
+	File(ctx context.Context, sel CloneReviewSel, path string) (CloneReviewFile, error)
+}
+
+// CloneReviewFile is one file's change plus where it was read: the repo (clone_of),
+// the profile that owns it ("" when a record's profile is gone), the base branch
+// and the branch tip's short commit id at the moment of the read. The page names
+// the diff by them, so a tab never claims a repo or a commit it was not read from.
+type CloneReviewFile struct {
+	clone.BranchFile
+	Repo    string
+	Profile string
+	Base    string
+	Tip     string
+}
+
+// ShortCommit is the short commit id the review pages show: 8 hex digits.
+func ShortCommit(id string) string {
+	if len(id) > 8 {
+		return id[:8]
+	}
+	return id
 }
 
 var (
@@ -130,12 +154,13 @@ func (s *Server) handleCloneReview(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, "could not read the file")
 		return
 	}
+	at := cloneFileAt{Repo: bf.Repo, Profile: bf.Profile, Base: bf.Base, Tip: bf.Tip}
 	if bf.Kind == clone.FileText {
-		writeJSON(w, http.StatusOK, cloneFileText{Kind: bf.Kind, Diff: bf.Diff, Truncated: bf.Truncated})
+		writeJSON(w, http.StatusOK, cloneFileText{Kind: bf.Kind, Diff: bf.Diff, Truncated: bf.Truncated, cloneFileAt: at})
 		return
 	}
 	writeJSON(w, http.StatusOK, cloneFileMeta{Kind: bf.Kind, Size: bf.Size, SHA256: bf.SHA256, Mode: bf.Mode,
-		Exec: bf.Exec, Target: bf.Target, Note: bf.Note})
+		Exec: bf.Exec, Target: bf.Target, Note: bf.Note, cloneFileAt: at})
 }
 
 // cloneFileText and cloneFileMeta are the two answer shapes of the file route:
@@ -144,6 +169,15 @@ type cloneFileText struct {
 	Kind      string `json:"kind"`
 	Diff      string `json:"diff"`
 	Truncated bool   `json:"truncated"`
+	cloneFileAt
+}
+
+// cloneFileAt is where the file was read (CloneReviewFile), on every answer.
+type cloneFileAt struct {
+	Repo    string `json:"repo,omitempty"`
+	Profile string `json:"profile,omitempty"`
+	Base    string `json:"base,omitempty"`
+	Tip     string `json:"tip,omitempty"`
 }
 
 type cloneFileMeta struct {
@@ -154,6 +188,7 @@ type cloneFileMeta struct {
 	Exec   *bool  `json:"exec,omitempty"`
 	Target string `json:"target,omitempty"`
 	Note   string `json:"note,omitempty"`
+	cloneFileAt
 }
 
 // cloneReviewQuery reads the selection (and for the file route the path) from

@@ -103,14 +103,21 @@ func ListHostFiles(ctx context.Context, g Git, of, home, base, ref string, lim H
 	if base == "" || ref == "" || strings.HasPrefix(base, "-") || strings.HasPrefix(ref, "-") {
 		return fail("cannot list the files: the branch name is not usable")
 	}
-	ctx, cancel := context.WithTimeout(ctx, lim.Timeout)
+	parent := ctx
+	ctx, cancel := context.WithTimeout(parent, lim.Timeout)
 	defer cancel()
 	m := &merger{ctx: ctx, g: g, of: of}
 	failRes := func(res *MergeResult) HostFiles {
 		if ctx.Err() != nil {
-			return fail(fmt.Sprintf("cannot list the files host tools run: the check took longer than %s", lim.Timeout))
+			// "took longer" only when our own deadline ran out; a caller that went away is not a slow check.
+			if parent.Err() == nil {
+				return fail(fmt.Sprintf("cannot list the files host tools run: the check took longer than %s", lim.Timeout))
+			}
+			return fail("cannot list the files host tools run: the request was cancelled before the check finished")
 		}
-		msg := res.Detail
+		// The guard's own words for a scan it could not finish already say what they are about
+		// ("cannot check what host tools run: ..."): keep the reason, not a second prefix.
+		msg := strings.TrimPrefix(res.Detail, "cannot check what host tools run: ")
 		if len(res.Paths) > 0 {
 			msg += ": " + res.Paths[0]
 		}

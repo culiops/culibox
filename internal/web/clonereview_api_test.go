@@ -15,7 +15,7 @@ import (
 type fakeCloneReview struct {
 	mu      sync.Mutex
 	view    CloneReviewView
-	file    clone.BranchFile
+	file    CloneReviewFile
 	err     error
 	reviews []CloneReviewSel
 	files   []CloneReviewSel
@@ -29,7 +29,7 @@ func (f *fakeCloneReview) Review(_ context.Context, sel CloneReviewSel) (CloneRe
 	return f.view, f.err
 }
 
-func (f *fakeCloneReview) File(_ context.Context, sel CloneReviewSel, path string) (clone.BranchFile, error) {
+func (f *fakeCloneReview) File(_ context.Context, sel CloneReviewSel, path string) (CloneReviewFile, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.files = append(f.files, sel)
@@ -177,7 +177,7 @@ func TestCloneReviewFileShapes(t *testing.T) {
 		{clone.BranchFile{Kind: clone.FileGitlink, Mode: "160000", Target: "abc"}, `{"kind":"gitlink","mode":"160000","target":"abc"}`},
 		{clone.BranchFile{Kind: clone.FileDeleted}, `{"kind":"deleted"}`},
 	} {
-		f.file = c.file
+		f.file = CloneReviewFile{BranchFile: c.file}
 		code, body := crGet(s, "/api/clone-review/file", q("profile", "cl", "branch", "b", "path", "p/q"))
 		if code != 200 || strings.TrimSpace(body) != c.want {
 			t.Errorf("%s: %d %s, want %s", c.file.Kind, code, body, c.want)
@@ -188,7 +188,7 @@ func TestCloneReviewFileShapes(t *testing.T) {
 // The path goes to the service whole and untouched (it is a query value, not a
 // route), and a path the service does not know is a 404 with no detail.
 func TestCloneReviewFilePathHandling(t *testing.T) {
-	f := &fakeCloneReview{file: clone.BranchFile{Kind: clone.FileDeleted}}
+	f := &fakeCloneReview{file: CloneReviewFile{BranchFile: clone.BranchFile{Kind: clone.FileDeleted}}}
 	s := cloneReviewSrv(f)
 	for _, p := range []string{"--output=x", ":(glob)*", "../x", "a b/c\td", "dir/файл.txt", "x\ny"} {
 		if code, body := crGet(s, "/api/clone-review/file", q("record", "r", "path", p)); code != 200 {
@@ -213,5 +213,33 @@ func TestCloneReviewFilePathHandling(t *testing.T) {
 	f.err = ErrCloneReviewNotFound
 	if code, body := crGet(s, "/api/clone-review/file", q("record", "r", "path", "zzz")); code != 404 || strings.Contains(body, "zzz") {
 		t.Errorf("not in the change: %d %s", code, body)
+	}
+}
+
+// Every file answer says where it was read (repo, profile, base, tip), so the page can name the diff it shows (#405).
+func TestCloneReviewFileSaysWhereItWasRead(t *testing.T) {
+	size := int64(3)
+	at := CloneReviewFile{Repo: "/h/repo", Profile: "cl", Base: "main", Tip: "0123abcd"}
+	f := &fakeCloneReview{}
+	s := cloneReviewSrv(f)
+	for _, c := range []struct {
+		bf   clone.BranchFile
+		want string
+	}{
+		{clone.BranchFile{Kind: clone.FileText, Diff: "+a\n"}, `{"kind":"text","diff":"+a\n","truncated":false,"repo":"/h/repo","profile":"cl","base":"main","tip":"0123abcd"}`},
+		{clone.BranchFile{Kind: clone.FileBinary, Size: &size}, `{"kind":"binary","size":3,"repo":"/h/repo","profile":"cl","base":"main","tip":"0123abcd"}`},
+	} {
+		f.file = at
+		f.file.BranchFile = c.bf
+		code, body := crGet(s, "/api/clone-review/file", q("record", "r", "path", "p"))
+		if code != 200 || strings.TrimSpace(body) != c.want {
+			t.Errorf("%s: %d %s, want %s", c.bf.Kind, code, body, c.want)
+		}
+	}
+	if got := ShortCommit("0123456789abcdef"); got != "01234567" {
+		t.Errorf("ShortCommit = %q", got)
+	}
+	if got := ShortCommit("abc"); got != "abc" {
+		t.Errorf("ShortCommit short = %q", got)
 	}
 }

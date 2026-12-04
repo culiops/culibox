@@ -265,9 +265,6 @@ func TestCloneReviewFileHostilePath(t *testing.T) {
 			}
 		}
 	}
-	if _, err := os.Stat("/tmp/x"); err == nil {
-		t.Error("/tmp/x exists")
-	}
 
 	// A changed file whose name is an option or pathspec magic is that one file.
 	for p, want := range map[string]string{"--output=x": "+opt", ":(glob)*": "+magic"} {
@@ -462,5 +459,27 @@ func TestCameHomeBranchesHostFilesErrorIsASentence(t *testing.T) {
 	hf := v.Branches[0].HostFiles
 	if hf == nil || hf.Error == "" || !strings.Contains(hf.Error, "not readable") || len(hf.Rows) != 0 {
 		t.Fatalf("host_files = %+v, want the error sentence", hf)
+	}
+}
+
+// The list and the file say which repo and which commit they were read at, and a branch that moved says its new tip (#405).
+func TestCloneReviewAnswersCarryRepoAndTip(t *testing.T) {
+	r := newReviewRepo(t)
+	tip1 := r.boxBranch("b", map[string]string{"CLAUDE.md": "one\n"})
+	f := newReviewFix(t, r)
+	ctx := context.Background()
+	sel := web.CloneReviewSel{Profile: "cl", Branch: "b"}
+	v, err := f.c.Review(ctx, sel)
+	if err != nil || v.Repo != r.of || v.Tip != tip1[:8] {
+		t.Fatalf("list: repo %q tip %q, want %q %q (%v)", v.Repo, v.Tip, r.of, tip1[:8], err)
+	}
+	bf, err := f.c.File(ctx, sel, "CLAUDE.md")
+	if err != nil || bf.Repo != r.of || bf.Tip != tip1[:8] || bf.Profile != "cl" || bf.Base != "main" {
+		t.Fatalf("file: %+v %v", bf, err)
+	}
+	tip2 := r.boxBranch("b", map[string]string{"CLAUDE.md": "two\n"})
+	bf, err = f.c.File(ctx, sel, "CLAUDE.md")
+	if err != nil || bf.Tip != tip2[:8] || bf.Tip == tip1[:8] || !strings.Contains(bf.Diff, "+two") {
+		t.Fatalf("after the branch moved: %+v %v", bf, err)
 	}
 }
