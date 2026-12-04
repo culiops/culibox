@@ -183,7 +183,7 @@ func TestRecordApprovalReturnsTheWriteError(t *testing.T) {
 // Prove: an approval row holds identifiers and the human's reason, never a
 // credential, token or nonce (Entry is a connection name). Pinned on the type, so a new field is a decision.
 func TestApprovalRowCarriesNoSecrets(t *testing.T) {
-	want := []string{"Time", "SessionID", "Profile", "AccountID", "RoleARN", "Action", "Until", "Minutes", "Reason", "Cred", "Error", "Entry"}
+	want := []string{"Time", "SessionID", "Profile", "AccountID", "RoleARN", "Action", "Until", "Minutes", "Reason", "Cred", "Error", "Entry", "Guardrail"}
 	ty := reflect.TypeOf(ApprovalRow{})
 	var got []string
 	for i := 0; i < ty.NumField(); i++ {

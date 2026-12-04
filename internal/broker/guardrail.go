@@ -1,0 +1,253 @@
+package broker
+
+import (
+	"context"
+	"errors"
+	"log"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/smithy-go"
+
+	"github.com/culiops/culibox/internal/awsprobe"
+	"github.com/culiops/culibox/internal/awsscope"
+	"github.com/culiops/culibox/internal/config"
+)
+
+// guardrailGrantTimeout bounds the check a grant or extend runs (spec §5): the
+// mint of the read role plus the IAM reads. A grant is never refused for it.
+const guardrailGrantTimeout = 5 * time.Second
+
+// PolicyDocsAPI is what the check needs from IAM: every policy document of a
+// role (awsprobe.GateAPI has it).
+type PolicyDocsAPI = interface {
+	PolicyDocs(ctx context.Context, roleName string) ([]string, error)
+}
+
+// PolicyReader builds an IAM reader from the read role's credentials, the
+// binding's region and its source profile (the SDK config the broker's own
+// clients use). The daemon installs awsprobe.NewIAMGate behind it.
+type PolicyReader func(ctx context.Context, creds aws.Credentials, region, sourceProfile string) (PolicyDocsAPI, error)
+
+// GuardrailTarget is what the guardrail check needs from a binding: the read
+// role it mints and the write role whose policies it reads.
+type GuardrailTarget struct {
+	SourceProfile, Region, ReadRoleARN, WriteRoleARN string
+	S3Read                                           []string
+}
+
+// GuardrailTargetOf is the check target of a binding. It is false for a
+// binding with no elevate role and for sso_direct (which never elevates).
+func GuardrailTargetOf(b config.AWSBinding) (GuardrailTarget, bool) {
+	if b.Elevate == nil || b.SSODirect() {
+		return GuardrailTarget{}, false
+	}
+	return GuardrailTarget{SourceProfile: b.SourceProfile, Region: b.Region, ReadRoleARN: b.RoleARN,
+		WriteRoleARN: b.Elevate.RoleARN, S3Read: slices.Clone(b.S3Read)}, true
+}
+
+// RoleNameOfARN is the IAM role name of a role ARN: the last segment after
+// "role/", so an IAM path ("role/team/name") is dropped. "" for anything that
+// is not a role ARN.
+func RoleNameOfARN(arn string) string {
+	_, rest, ok := strings.Cut(arn, ":role/")
+	if !ok {
+		return ""
+	}
+	if i := strings.LastIndex(rest, "/"); i >= 0 {
+		rest = rest[i+1:]
+	}
+	return rest
+}
+
+// CheckGuardrail mints the read role the way ProbeRole does (same session
+// policy, the given session name), reads the write role's policy documents
+// with that credential and reports whether the agent-role guardrail is
+// attached. The credential never leaves this function. Every failure is an
+// unverified result with an enum reason, never AWS error text.
+func CheckGuardrail(ctx context.Context, m Minter, read PolicyReader, t GuardrailTarget, sessionName string, now func() time.Time) awsprobe.GuardrailResult {
+	fail := func(r awsprobe.Reason) awsprobe.GuardrailResult {
+		return awsprobe.GuardrailResult{State: awsprobe.GuardrailUnverified, Reason: r, CheckedAt: now()}
+	}
+	if read == nil {
+		return fail(awsprobe.ReasonProbeDisabled)
+	}
+	roleName := RoleNameOfARN(t.WriteRoleARN)
+	if roleName == "" {
+		return fail(awsprobe.ReasonError)
+	}
+	policy, err := awsscope.SessionPolicy(awsscope.PartitionOf(t.ReadRoleARN), t.S3Read)
+	if err != nil {
+		return fail(awsprobe.ReasonError)
+	}
+	c, err := m.Mint(ctx, MintInput{SourceProfile: t.SourceProfile, Region: t.Region, RoleARN: t.ReadRoleARN,
+		SessionName: sessionName, Policy: policy, Duration: credTTL})
+	if err != nil {
+		return fail(mintReason(ctx, err))
+	}
+	creds := aws.Credentials{AccessKeyID: c.AccessKeyID, SecretAccessKey: c.SecretAccessKey,
+		SessionToken: c.SessionToken, Source: "agentbox-guardrail"}
+	api, err := read(ctx, creds, t.Region, t.SourceProfile)
+	if err != nil || api == nil {
+		return fail(guardrailReadReason(ctx, err))
+	}
+	docs, err := api.PolicyDocs(ctx, roleName)
+	if err != nil {
+		return fail(guardrailReadReason(ctx, err))
+	}
+	res := awsprobe.CheckGuardrailDocs(docs, awsscope.GuardrailDenies())
+	res.CheckedAt = now()
+	return res
+}
+
+// guardrailReadReason maps an IAM read failure to a Reason.
+func guardrailReadReason(ctx context.Context, err error) awsprobe.Reason {
+	if ctx.Err() != nil || errors.Is(err, context.DeadlineExceeded) {
+		return awsprobe.ReasonTimeout
+	}
+	var ae smithy.APIError
+	if errors.As(err, &ae) {
+		switch ae.ErrorCode() {
+		case "AccessDenied", "AccessDeniedException":
+			return awsprobe.ReasonMissingPerms
+		}
+	}
+	return awsprobe.ReasonError
+}
+
+// guardKey is what a check measures: the write role as read through the read
+// role from a source profile.
+type guardKey struct{ src, readRole, writeRole string }
+
+func guardKeyOf(t GuardrailTarget) guardKey {
+	return guardKey{t.SourceProfile, t.ReadRoleARN, t.WriteRoleARN}
+}
+
+func cloneGuardrail(r awsprobe.GuardrailResult) awsprobe.GuardrailResult {
+	r.Missing = slices.Clone(r.Missing)
+	return r
+}
+
+// SetPolicyReader installs the IAM reader the guardrail check uses. Call it
+// before the broker serves. nil switches the check off: every check is
+// unverified with probe_disabled, and no window uses the slim policy.
+func (b *Broker) SetPolicyReader(r PolicyReader) {
+	b.mu.Lock()
+	b.polRead = r
+	b.mu.Unlock()
+}
+
+// GuardrailOf is the last guardrail check result for a binding's write role,
+// from the cache a grant, an extend and the spawn kick fill. GuardrailNotChecked
+// when none has run (or the binding has no elevate role).
+func (b *Broker) GuardrailOf(bnd config.AWSBinding) awsprobe.GuardrailResult {
+	t, ok := GuardrailTargetOf(bnd)
+	if !ok {
+		return awsprobe.GuardrailNotChecked()
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if r, ok := b.guard[guardKeyOf(t)]; ok {
+		return cloneGuardrail(r)
+	}
+	return awsprobe.GuardrailNotChecked()
+}
+
+// storeGuardrailLocked caches r for k; the last result wins, no TTL.
+func (b *Broker) storeGuardrailLocked(k guardKey, r awsprobe.GuardrailResult) {
+	b.guard[k] = cloneGuardrail(r)
+}
+
+// checkGuardrail runs the check for one binding under ctx and caches the
+// result. It takes b.mu itself and may block until ctx ends: never call it
+// with b.mu held. The mint is audited like a probe mint. It never fails the
+// caller: a binding it cannot check is unverified.
+func (b *Broker) checkGuardrail(ctx context.Context, sid, agent, entry string, bnd config.AWSBinding) awsprobe.GuardrailResult {
+	t, ok := GuardrailTargetOf(bnd)
+	if !ok {
+		return awsprobe.GuardrailResult{State: awsprobe.GuardrailUnverified, Reason: awsprobe.ReasonError, CheckedAt: b.now()}
+	}
+	b.mu.Lock()
+	read := b.polRead
+	b.mu.Unlock()
+	m := probeAuditMinter{b: b, inner: b.minter, row: Row{SessionID: sid, Profile: agent,
+		AccountID: awsscope.AccountOf(t.ReadRoleARN), RoleARN: t.ReadRoleARN, SourceIdentity: awsscope.SessionName(sid), Entry: entry}}
+	res := CheckGuardrail(ctx, m, read, t, awsscope.SessionName(sid), b.now)
+	b.mu.Lock()
+	b.storeGuardrailLocked(guardKeyOf(t), res)
+	b.mu.Unlock()
+	logGuardrail(t.WriteRoleARN, res)
+	return res
+}
+
+func logGuardrail(role string, r awsprobe.GuardrailResult) {
+	if r.Reason == awsprobe.ReasonProbeDisabled {
+		return // no reader installed: nothing was tried
+	}
+	s := "broker: aws write guardrail " + role + " → " + string(r.State)
+	if r.State == awsprobe.GuardrailUnverified {
+		s += " (" + string(r.Reason) + ")"
+	}
+	log.Print(s)
+}
+
+// kickGuardrail checks, in the background, every elevate-capable connection of
+// a session being spawned, so the grant panel can warn before the click. One
+// goroutine per distinct (source profile, read role, write role), and at most
+// one in flight per key. Each runs under probeTimeout, derived from the
+// broker's own context (cancelled by StopProbes), and is counted in probeWG,
+// which StopProbes waits on; none starts once StopProbes ran. It never blocks
+// the caller. With no reader installed it records probe_disabled at once.
+func (b *Broker) kickGuardrail(sid, agent string, bs config.Bindings) {
+	type job struct {
+		entry string
+		bnd   config.AWSBinding
+	}
+	jobs := map[guardKey]job{}
+	add := func(entry string, bnd config.AWSBinding) {
+		t, ok := GuardrailTargetOf(bnd)
+		if !ok {
+			return
+		}
+		k := guardKeyOf(t)
+		if j, dup := jobs[k]; !dup || entry < j.entry { // the first name in sort order labels the audit row
+			jobs[k] = job{entry, bnd}
+		}
+	}
+	if bs.AWS != nil {
+		add("", *bs.AWS)
+	}
+	for _, c := range bs.AWSConns {
+		add(c.Name, c.AWSBinding)
+	}
+	for k, j := range jobs {
+		b.mu.Lock()
+		if b.polRead == nil {
+			b.storeGuardrailLocked(k, awsprobe.GuardrailResult{State: awsprobe.GuardrailUnverified,
+				Reason: awsprobe.ReasonProbeDisabled, CheckedAt: b.now()})
+			b.mu.Unlock()
+			continue
+		}
+		if _, busy := b.guardFlight[k]; busy || b.probeClosing {
+			b.mu.Unlock()
+			continue
+		}
+		b.guardFlight[k] = struct{}{}
+		b.probeWG.Add(1) // under mu while !probeClosing: StopProbes' Wait sees it
+		parent, timeout := b.baseCtx, b.probeTimeout
+		b.mu.Unlock()
+		go func() {
+			defer b.probeWG.Done()
+			defer func() {
+				b.mu.Lock()
+				delete(b.guardFlight, k)
+				b.mu.Unlock()
+			}()
+			ctx, cancel := context.WithTimeout(parent, timeout)
+			defer cancel()
+			b.checkGuardrail(ctx, sid, agent, j.entry, j.bnd)
+		}()
+	}
+}

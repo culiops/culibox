@@ -13,6 +13,8 @@ import (
 	"slices"
 	"time"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
+
 	"github.com/culiops/culibox/internal/auth"
 	"github.com/culiops/culibox/internal/awsprobe"
 	"github.com/culiops/culibox/internal/boxaddr"
@@ -197,6 +199,16 @@ func startBrokerWithStore(dataDir, stateRoot, goos string, port int, get func(id
 	}, stsMinter, audit)
 	brk.SetSimulator(simulator)
 	brk.SetGate(broker.IAMGate)
+	// The write-role guardrail check reads the write role's policies through
+	// the read role's credential (#331); a window uses the slim session policy
+	// only when it finds the guardrail attached.
+	brk.SetPolicyReader(func(ctx context.Context, creds aws.Credentials, region, sourceProfile string) (broker.PolicyDocsAPI, error) {
+		api, err := awsprobe.NewIAMGate(ctx, creds, region, sourceProfile)
+		if err != nil {
+			return nil, err
+		}
+		return api, nil
+	})
 	// The minter always exists, so an App defined from the web after boot works
 	// at once (credLive.Apply -> SetApps); with no App defined every check and
 	// mint fails as an unknown App.

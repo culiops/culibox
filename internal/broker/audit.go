@@ -141,6 +141,10 @@ type ApprovalRow struct {
 	// Entry names the AWS connection a grant was for; empty for a session with
 	// the inline binding, and for every row written before connections existed.
 	Entry string `json:"entry,omitempty"`
+	// Guardrail is the write-role guardrail check result a grant or extend
+	// acted on ("attached", "missing" or "unverified"); empty on every other
+	// row, and on rows written before the check existed.
+	Guardrail string `json:"guardrail,omitempty"`
 }
 
 // ApprovalRecorder is what the elevation code writes approvals through. The
@@ -234,9 +238,14 @@ func OpenAudit(path string) (*Audit, error) {
 			return nil, fmt.Errorf("audit migrate: %w", err)
 		}
 	}
-	if err := addColumnIfMissing(db, "approval_audit", "entry", "TEXT NOT NULL DEFAULT ''"); err != nil {
-		db.Close()
-		return nil, fmt.Errorf("audit migrate: %w", err)
+	for _, c := range [][2]string{
+		{"entry", "TEXT NOT NULL DEFAULT ''"},
+		{"guardrail", "TEXT NOT NULL DEFAULT ''"},
+	} {
+		if err := addColumnIfMissing(db, "approval_audit", c[0], c[1]); err != nil {
+			db.Close()
+			return nil, fmt.Errorf("audit migrate: %w", err)
+		}
 	}
 	// SQLite creates the file 0644; it records who was granted write access and
 	// why, so only the owner may read it. The -wal/-shm siblings exist while the
@@ -296,10 +305,10 @@ func (a *Audit) RecordApproval(r ApprovalRow) error {
 		until = r.Until.Unix()
 	}
 	_, err := a.db.Exec(`INSERT INTO approval_audit
-		(ts, session_id, profile, account_id, role_arn, action, until, minutes, reason, cred, error, entry)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
+		(ts, session_id, profile, account_id, role_arn, action, until, minutes, reason, cred, error, entry, guardrail)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		r.Time.Unix(), r.SessionID, r.Profile, r.AccountID, r.RoleARN, string(r.Action), until, r.Minutes,
-		sanitizeN(r.Reason, maxReasonBytes), r.Cred, sanitize(r.Error), r.Entry)
+		sanitizeN(r.Reason, maxReasonBytes), r.Cred, sanitize(r.Error), r.Entry, sanitize(r.Guardrail))
 	return err
 }
 
@@ -359,7 +368,7 @@ func (a *Audit) RecordCred(e CredEvent) error {
 // ApprovalsForSession returns up to limit approval rows for a session, newest
 // first.
 func (a *Audit) ApprovalsForSession(sessionID string, limit int) ([]ApprovalRow, error) {
-	rows, err := a.db.Query(`SELECT ts, session_id, profile, account_id, role_arn, action, until, minutes, reason, cred, error, entry
+	rows, err := a.db.Query(`SELECT ts, session_id, profile, account_id, role_arn, action, until, minutes, reason, cred, error, entry, guardrail
 		FROM approval_audit WHERE session_id = ? ORDER BY ts DESC, id DESC LIMIT ?`, sessionID, limit)
 	if err != nil {
 		return nil, err
@@ -371,7 +380,7 @@ func (a *Audit) ApprovalsForSession(sessionID string, limit int) ([]ApprovalRow,
 		var ts, until int64
 		var action string
 		if err := rows.Scan(&ts, &r.SessionID, &r.Profile, &r.AccountID, &r.RoleARN, &action, &until, &r.Minutes,
-			&r.Reason, &r.Cred, &r.Error, &r.Entry); err != nil {
+			&r.Reason, &r.Cred, &r.Error, &r.Entry, &r.Guardrail); err != nil {
 			return nil, err
 		}
 		r.Time, r.Action = time.Unix(ts, 0), Action(action)
@@ -388,7 +397,7 @@ func (a *Audit) ApprovalsForSession(sessionID string, limit int) ([]ApprovalRow,
 // beforeTS > 0 (unix seconds), only the actions that are part of a write
 // window's life (sign-in rows are left out).
 func (a *Audit) ActivityApprovals(sessionID string, sinceTS, beforeTS int64, limit int) ([]ApprovalRow, error) {
-	rows, err := a.db.Query(`SELECT ts, session_id, profile, account_id, role_arn, action, until, minutes, reason, cred, error, entry
+	rows, err := a.db.Query(`SELECT ts, session_id, profile, account_id, role_arn, action, until, minutes, reason, cred, error, entry, guardrail
 		FROM approval_audit WHERE session_id = ? AND ts >= ? AND (? = 0 OR ts < ?)
 		AND action IN ('granted','extended','dropped','expired','ended','refused')
 		ORDER BY ts DESC, id DESC LIMIT ?`, sessionID, sinceTS, beforeTS, beforeTS, limit)
@@ -402,7 +411,7 @@ func (a *Audit) ActivityApprovals(sessionID string, sinceTS, beforeTS int64, lim
 		var ts, until int64
 		var action string
 		if err := rows.Scan(&ts, &r.SessionID, &r.Profile, &r.AccountID, &r.RoleARN, &action, &until, &r.Minutes,
-			&r.Reason, &r.Cred, &r.Error, &r.Entry); err != nil {
+			&r.Reason, &r.Cred, &r.Error, &r.Entry, &r.Guardrail); err != nil {
 			return nil, err
 		}
 		r.Time, r.Action = time.Unix(ts, 0), Action(action)

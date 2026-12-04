@@ -198,7 +198,17 @@ type Broker struct {
 	reprobing    map[connKey]uint64 // key -> the watch generation its in-flight re-probe runs for
 	onBase       func(sid, key string, r awsprobe.Result)
 	probeClosing bool           // StopProbes ran: no re-probe starts
-	probeWG      sync.WaitGroup // every re-probe goroutine; StopProbes and tests Wait on it
+	probeWG      sync.WaitGroup // every re-probe and guardrail-check goroutine; StopProbes and tests Wait on it
+
+	// Write-role guardrail check (guardrail.go). polRead is set before the
+	// broker serves (SetPolicyReader); guard and guardFlight are guarded by mu.
+	// baseCtx is cancelled by StopProbes, so a background check never outlives
+	// the broker.
+	polRead     PolicyReader
+	guard       map[guardKey]awsprobe.GuardrailResult // last result per write role; no TTL
+	guardFlight map[guardKey]struct{}                 // keys with a spawn-time check in flight
+	baseCtx     context.Context
+	baseCancel  context.CancelFunc
 }
 
 // deniedKey scopes the audit throttle: sid is the MAC-verified session id, or
@@ -233,7 +243,9 @@ func New(secret []byte, lookup Lookup, m Minter, rec Recorder) *Broker {
 		ghRevokeTimeout: ghRevokeTimeout, ghTokenTimeout: ghTokenTimeout,
 		probeTimeout: probeTimeout, probeCache: map[probeKey]probeCached{}, ssoFlights: map[ssoFlightKey]*ssoFlight{},
 		baseWatch: map[connKey]uint64{}, reprobing: map[connKey]uint64{},
+		guard: map[guardKey]awsprobe.GuardrailResult{}, guardFlight: map[guardKey]struct{}{},
 		after: func(d time.Duration, f func()) stopper { return time.AfterFunc(d, f) }}
+	b.baseCtx, b.baseCancel = context.WithCancel(context.Background())
 	b.appr, _ = rec.(ApprovalRecorder)
 	b.rec = tierRecorder{Recorder: rec, lookup: lookup} // after appr: the approval recorder is the caller's own
 	return b
@@ -437,7 +449,9 @@ func (b *Broker) serveCredentials(w http.ResponseWriter, r *http.Request) {
 		partition := awsscope.PartitionOf(bnd.RoleARN)
 		var policy string
 		var err error
-		if p.elevated {
+		if p.elevated && p.guarded { // the window's check found the guardrail on the write role (#331)
+			policy, err = awsscope.ElevatedPolicyGuarded(partition, bnd.S3Read, bnd.Elevate.Scope())
+		} else if p.elevated {
 			policy, err = awsscope.ElevatedPolicy(partition, bnd.S3Read, bnd.Elevate.Scope())
 		} else {
 			policy, err = awsscope.SessionPolicy(partition, bnd.S3Read)
@@ -576,6 +590,7 @@ func (b *Broker) discardReasonLocked(sid string, p mintPlan, c Creds, now time.T
 // credential minted under another window.
 type mintPlan struct {
 	elevated  bool
+	guarded   bool // the window's session policy is the slim, guardrail-assuming one
 	until     time.Time
 	gen       uint64
 	key, role string
@@ -594,7 +609,7 @@ func (b *Broker) planLocked(sid, conn string, bnd config.AWSBinding, key string,
 		return p
 	}
 	if e, ok := b.elevatedLocked(sid, now); ok && e.conn == conn {
-		p.elevated, p.until, p.gen = true, e.until, e.gen
+		p.elevated, p.guarded, p.until, p.gen = true, e.guarded, e.until, e.gen
 		// gen too: Drop leaves the cache alone, so a later window ending in the
 		// same second must not hit the dropped window's credential.
 		p.key += "/e" + strconv.FormatInt(e.until.Unix(), 10) + "." + strconv.FormatUint(e.gen, 10)
