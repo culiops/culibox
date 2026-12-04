@@ -716,11 +716,12 @@ func TestDoctorGuardrailLines(t *testing.T) {
 		roleARN("w-b"): {State: awsprobe.GuardrailMissing, Missing: []string{"sts:AssumeRo*", "iam:CreateAccessKey"}},
 		roleARN("w-c"): {State: awsprobe.GuardrailUnverified, Reason: awsprobe.ReasonTimeout},
 		roleARN("w-d"): {State: awsprobe.GuardrailMissing, Missing: []string{"sts:AssumeRo*"}},
+		roleARN("w-e"): {State: awsprobe.GuardrailUnverified, Reason: awsprobe.ReasonMissingPerms},
 	}}
 	sd := ssoDirectConn("direct", "p")
 	sd.Elevate = &config.AWSElevate{RoleARN: roleARN("w-sso")}
 	c := config.Config{AWSConnections: []config.AWSConnection{
-		elevConn("a", "w-a"), elevConn("b", "w-b"), elevConn("c", "w-c"), elevConn("d", "w-d"),
+		elevConn("a", "w-a"), elevConn("b", "w-b"), elevConn("c", "w-c"), elevConn("d", "w-d"), elevConn("e", "w-e"),
 		conn("plain", "p", false), sd,
 	}}
 	fp := &fakeProbe{}
@@ -730,6 +731,7 @@ func TestDoctorGuardrailLines(t *testing.T) {
 		"aws-connection b write guardrail": {Warn, "", "w-b lacks agentbox-write-guardrail (2 denies not found, e.g. sts:AssumeRo*); " +
 			"write windows use the older session policy. Fix: run terraform apply where you applied docs/aws/agent-role"},
 		"aws-connection c write guardrail": {Warn, "", "could not check w-c: timed out"},
+		"aws-connection e write guardrail": {Warn, "", "could not check w-e: the read role cannot read the write role's IAM policies"},
 		"aws-connection d write guardrail": {Warn, "", "w-d lacks agentbox-write-guardrail (1 deny not found, e.g. sts:AssumeRo*); " +
 			"write windows use the older session policy. Fix: run terraform apply where you applied docs/aws/agent-role"},
 	}
@@ -744,7 +746,7 @@ func TestDoctorGuardrailLines(t *testing.T) {
 			t.Errorf("connection %s must get no guardrail line", name)
 		}
 	}
-	if len(fg.calls) != 4 {
+	if len(fg.calls) != 5 {
 		t.Errorf("guard calls = %v, want one per elevate connection", fg.calls)
 	}
 }

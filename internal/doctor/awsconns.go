@@ -353,7 +353,12 @@ func guardrailResult(check, writeRoleARN string, res awsprobe.GuardrailResult) R
 		return Result{Warn, check, d + "); write windows use the older session policy. " +
 			"Fix: run terraform apply where you applied docs/aws/agent-role"}
 	}
-	return Result{Warn, check, "could not check " + role + ": " + gateReasonText(res.Reason)}
+	why := gateReasonText(res.Reason)
+	if res.Reason == awsprobe.ReasonMissingPerms {
+		// The gate's text blames a permission set; here the read role reads the write role's policies.
+		why = "the read role cannot read the write role's IAM policies"
+	}
+	return Result{Warn, check, "could not check " + role + ": " + why}
 }
 
 // maxGateItems is how many refused items a doctor line names.
