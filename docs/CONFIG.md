@@ -56,6 +56,8 @@ Everything CuliBox writes lives in one data root: `$CULIBOX_HOME` (an absolute p
 
 `box_pids_limit`, `box_tmp_size`, `box_memory` and `box_cpus` apply to boxes created after a restart; a running box keeps its limits until it is recreated.
 
+CuliBox reads `config.json` once, when it starts. When the file changes afterwards, the UI shows a banner that names the changed keys and the restart command (`culibox service restart` for a service; a hand-run `culibox serve` is stopped and started again). A file that no longer loads shows an error banner instead. Agent sessions keep running across a restart.
+
 To see a box at its memory cap: the session's line in the sidebar shows the box's memory against the cap, and a warning appears when it keeps hitting the cap or the kernel reports memory pressure (see [Features](FEATURES.md)). The cap shown is what the kernel enforces, so a box started before a change keeps its old cap.
 
 Make and edit profiles in the UI (Settings › Profiles); `agents` in `config.json` is the file form, and both work. Profiles made or edited in the UI are saved to `profiles.json` in the data root (or at the path set by `profiles_path`) and override a profile of the same name from `agents`. CuliBox reads that file when it starts. You can edit it by hand while CuliBox runs, but the next save or delete of a profile from the UI is then refused until you restart CuliBox, which loads your edit. A save from an editor that was opened before another change to the same profile is refused too: reload the profile and save again. After an update, a page that was open before it must be reloaded before it can save a profile.

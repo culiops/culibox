@@ -506,7 +506,7 @@ func folderRows(f boxFacts) []Result {
 		}
 	case f.MountsRan && f.MountsErr != nil:
 		// Every boxed spawn is refused until this is fixed: it outranks the rest.
-		out = append(out, Result{Fail, ck, "the box VM's folders do not match its folder list (" + f.MountsErr.Error() + "); run `culibox box share apply`"})
+		out = append(out, Result{Fail, ck, "the box VM's folders do not match its folder list (" + f.MountsErr.Error() + "); apply it in Settings › VM folders (or run `culibox box share apply`)"})
 	case f.WholeHome && f.SharesErr != nil:
 		// Applying would drop the user's folders, so no apply advice.
 		out = append(out, Result{Warn, ck, "the box VM shares your whole home folder; fix vm-shares.json before applying a folder list"})
