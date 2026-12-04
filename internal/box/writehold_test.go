@@ -983,15 +983,15 @@ func TestClaimForDeskFolderRemovesAnIdleBoxThatHoldsIt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if gb, err := m.ClaimForGrant(context.Background(), desk, ""); err != nil || gb.Box != live || gb.Why == "" {
+	if gb, err := m.ClaimForGrant(context.Background(), desk, ""); err != nil || gb.Box != live || gb.Why == "" || gb.Stopping {
 		t.Fatalf("a live box over a workspace that holds the folder blocks: %+v %v", gb, err)
 	}
 	m.ReleaseBox(live) // its last session ended: the box idles for the TTL
 	f.mu.Lock()
 	f.stopFails = 1
 	f.mu.Unlock()
-	if gb, err := m.ClaimForGrant(context.Background(), desk, ""); err != nil || gb.Why == "" {
-		t.Fatalf("an idle box that cannot be removed blocks: %+v %v", gb, err)
+	if gb, err := m.ClaimForGrant(context.Background(), desk, ""); err != nil || gb.Why == "" || !gb.Stopping || gb.Box != "" {
+		t.Fatalf("an idle box that cannot be removed blocks, marked Stopping: %+v %v", gb, err)
 	}
 	if gb, err := m.ClaimForGrant(context.Background(), desk, ""); err != nil || gb.Why != "" {
 		t.Fatalf("an idle box is removed and does not block: %+v %v", gb, err)

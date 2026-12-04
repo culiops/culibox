@@ -2393,6 +2393,9 @@ func (m *Manager) idleTTL(name string) time.Duration {
 // in it; Why is the box layer's own sentence. The zero value = nothing blocks.
 type GrantBlock struct {
 	Box, Why string
+	// Stopping: the blocker is an idle box of this instance that could not be
+	// removed (its sessions have ended; trying again may work). Box is empty then.
+	Stopping bool
 }
 
 // GrantBlocker is what the grant panel shows (M3b §7.3): any other running box,
@@ -2458,8 +2461,14 @@ func (m *Manager) grantBlock(ctx context.Context, cwd, self string, remove bool)
 		// Ping's is): nothing answering at the daemon's endpoint is marked
 		// ErrDockerNotRunning, text unchanged, so a Host session's grant can
 		// tell "no box can be running" from any other failure (#360).
-		if ctx.Err() == nil && errors.Is(classifyDaemonErr(err), ErrDockerNotRunning) {
-			err = daemonDownErr{err}
+		if ctx.Err() == nil {
+			switch c := classifyDaemonErr(err); {
+			case errors.Is(c, ErrDockerNotRunning):
+				err = daemonDownErr{err}
+			case errors.Is(c, ErrDockerDenied):
+				// A user Docker does not let in cannot have started a box (#404).
+				err = daemonDeniedErr{err}
+			}
 		}
 		return GrantBlock{}, fmt.Errorf("box: listing boxes: %w", err)
 	}
@@ -2488,7 +2497,7 @@ func (m *Manager) grantBlock(ctx context.Context, cwd, self string, remove bool)
 			if m.removeIdle(ctx, b.Name) == nil {
 				continue
 			}
-			return GrantBlock{Why: fmt.Sprintf("box %s uses %s; its sessions have ended but it could not be removed, try again", b.Name, b.Workspace)}, nil
+			return GrantBlock{Why: fmt.Sprintf("box %s uses %s; its sessions have ended but it could not be removed, try again", b.Name, b.Workspace), Stopping: true}, nil
 		}
 		return GrantBlock{Box: b.Name, Why: why}, nil
 	}

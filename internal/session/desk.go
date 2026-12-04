@@ -235,7 +235,8 @@ type DeskClaimer interface {
 // deskClaimTimeout bounds the stop of idle boxes over Desk before a Host spawn.
 const deskClaimTimeout = 30 * time.Second
 
-// takeDeskHold is holdDesk plus, for a Host spawn, the box layer's boxes. A box
+// takeDeskHold is holdDesk plus, for a Host spawn, the box layer's boxes (cwd is
+// the Host session's folder: Desk or inside it). A box
 // outlives its last session by the idle TTL, and a process the agent left in it
 // keeps write access to Desk's folder, so a Host spawn also has CuliBox stop the
 // idle boxes over Desk (invisible: no session uses them). A box with a live
@@ -244,31 +245,45 @@ const deskClaimTimeout = 30 * time.Second
 // spawn. Docker not answering runs no box, so it goes on. The reservation is
 // held throughout, so no boxed Desk spawn can join the idle box meanwhile, and
 // m.mu is never held across the stop. On an error the reservation is released.
-func (m *Manager) takeDeskHold(dk DeskPrep, role deskRole) (func(), error) {
+func (m *Manager) takeDeskHold(dk DeskPrep, role deskRole, cwd string) (func(), error) {
 	rel, err := m.holdDesk(dk, role)
 	if err != nil || role != deskRoleHost {
 		return rel, err
 	}
+	fail := func(err error) (func(), error) {
+		rel()
+		return func() {}, err
+	}
 	m.mu.Lock()
 	boxes := m.boxes
 	m.mu.Unlock()
-	c, ok := boxes.(DeskClaimer)
-	if !ok {
-		return rel, nil
+	if c, ok := boxes.(DeskClaimer); ok {
+		ctx, cancel := context.WithTimeout(context.Background(), deskClaimTimeout)
+		gb, err := c.ClaimForGrant(ctx, dk.Path(), "")
+		cancel()
+		switch {
+		case err != nil && (errors.Is(err, box.ErrDockerNotRunning) || errors.Is(err, box.ErrDockerDenied)):
+			// Docker is not running, or does not let this user in: no box can be
+			// running (one started under another permission is a known limit).
+			log.Printf("desk: no box can be running (%v), so none uses Desk's folder", err)
+		case err != nil:
+			log.Printf("desk: checking the boxes over Desk's folder: %v", err)
+			return fail(desk.BoxCheckFailedError())
+		case gb.Stopping:
+			return fail(desk.BoxOverDeskError())
+		case gb.Why != "":
+			return fail(desk.BoxRunningOverDeskError())
+		}
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), deskClaimTimeout)
-	defer cancel()
-	gb, err := c.ClaimForGrant(ctx, dk.Path(), "")
+	// The look at .git before the claim is stale: a process left in the box may
+	// have planted one while it was stopped. After this nothing runs over Desk,
+	// and the reservation holds off a boxed spawn until the session is published.
+	gf, gerr := desk.GitFolder(dk.Path(), cwd, foldCase)
 	switch {
-	case err != nil && errors.Is(err, box.ErrDockerNotRunning):
-		log.Printf("desk: no box can be running (%v), so none uses Desk's folder", err)
-	case err != nil:
-		rel()
-		log.Printf("desk: checking the boxes over Desk's folder: %v", err)
-		return func() {}, desk.BoxOverDeskError(err.Error())
-	case gb.Why != "":
-		rel()
-		return func() {}, desk.BoxOverDeskError(gb.Why)
+	case gerr != nil:
+		return fail(gerr)
+	case gf != "":
+		return fail(desk.GitInDeskError(gf))
 	}
 	return rel, nil
 }

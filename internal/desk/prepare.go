@@ -161,3 +161,38 @@ func HasGit(path string) (bool, error) {
 	}
 	return false, nil
 }
+
+// GitFolder is the folder that holds the .git git would find from cwd inside
+// Desk: the first one from cwd up to and including Desk's folder (git walks up
+// and stops at the first), "" when there is none. A .git below cwd is not seen,
+// and one above Desk is not Desk's to refuse. cwd is Desk's folder or inside it;
+// anything else is read as Desk's folder. By identity as in Below, lexical only
+// when Desk's identity cannot be read. Each folder is read with HasGit.
+func GitFolder(deskPath, cwd string, fold bool) (string, error) {
+	dst := statOf(deskPath)
+	for _, cf := range pathForms(cwd) {
+		var chain []string
+		for _, a := range ancestors(cf) {
+			chain = append(chain, a)
+			var isDesk bool
+			if dst != nil {
+				st := statOf(a)
+				isDesk = st != nil && os.SameFile(st, dst)
+			} else {
+				isDesk = sameWithin(a, filepath.Clean(deskPath), fold)
+			}
+			if isDesk {
+				for _, d := range chain {
+					if git, err := HasGit(d); err != nil || git {
+						return d, err
+					}
+				}
+				return "", nil
+			}
+		}
+	}
+	if git, err := HasGit(deskPath); err != nil || git {
+		return deskPath, err
+	}
+	return "", nil
+}

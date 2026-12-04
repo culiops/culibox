@@ -140,13 +140,30 @@ func stopObj(many bool) string {
 	return "it"
 }
 
-// BoxOverDeskError is the refusal of a Host spawn in Desk while a box that can
-// write Desk's folder is still running or stopping (#404): an idle box is
-// stopped by CuliBox first, and when that fails or cannot be checked the spawn
-// waits. why is the box layer's own words (what is running, or what failed).
-func BoxOverDeskError(why string) error {
+// The three refusals of a Host spawn in Desk because of a box over Desk's folder
+// (#404). Each is ErrDeskBusy and a full sentence; none shows docker's own text,
+// a box name, an instance or a path. A box can leave a .git in Desk that git on
+// this machine would follow, so a Host session waits until the box is gone.
+
+// BoxOverDeskError: an idle box over Desk (no session uses it) could not be
+// stopped yet.
+func BoxOverDeskError() error {
 	return &deskError{kind: ErrDeskBusy,
-		msg: "A box over Desk's folder is still stopping, or CuliBox could not check it (" + why + "). A box can leave a .git there that git on this machine would follow, so CuliBox does not start a host session in Desk until it is gone. Try again in a moment."}
+		msg: "A box over Desk is still stopping and CuliBox could not remove it yet, so it does not start a host session in Desk. Try again in a moment, or start this session in a box."}
+}
+
+// BoxRunningOverDeskError: a box over Desk that CuliBox may not stop is running
+// (a live session uses it, or it is another instance's).
+func BoxRunningOverDeskError() error {
+	return &deskError{kind: ErrDeskBusy,
+		msg: "A box over Desk is still running, so CuliBox does not start a host session in Desk. Stop the sessions that use it first, or start this session in a box."}
+}
+
+// BoxCheckFailedError: the check for a box over Desk did not finish (Docker did
+// not answer, or the listing failed otherwise).
+func BoxCheckFailedError() error {
+	return &deskError{kind: ErrDeskBusy,
+		msg: "CuliBox could not check whether a box over Desk is still running (Docker did not answer). Try again, or start this session in a box."}
 }
 
 // ProfileName is the name of the Desk profile, as set by SetProfileName ("" =

@@ -60,3 +60,51 @@ func TestHasGit(t *testing.T) {
 		t.Fatalf("gitdir file: %v, %v", ok, err)
 	}
 }
+
+// GitFolder is the first folder from cwd up to and including Desk's folder that
+// holds a .git (git walks up and stops there); a .git below cwd is not seen.
+func TestGitFolder(t *testing.T) {
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	dp := filepath.Join(home, "culibox")
+	notes := filepath.Join(dp, "notes")
+	deep := filepath.Join(notes, "a", "b")
+	if err := os.MkdirAll(deep, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// A .git above Desk is not Desk's to refuse.
+	if err := os.Mkdir(filepath.Join(home, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	got := func(cwd string) string {
+		t.Helper()
+		p, err := GitFolder(dp, cwd, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	if p := got(deep); p != "" {
+		t.Fatalf("no .git up to Desk: %q", p)
+	}
+	if err := os.Mkdir(filepath.Join(notes, "a", ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if p := got(notes); p != "" {
+		t.Fatalf("a .git below cwd: %q", p)
+	}
+	if p := got(deep); p != filepath.Join(notes, "a") {
+		t.Fatalf("nearest .git = %q, want %s", p, filepath.Join(notes, "a"))
+	}
+	if err := os.WriteFile(filepath.Join(dp, ".git"), []byte("gitdir: x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if p := got(notes); p != dp {
+		t.Fatalf("Desk's own .git = %q, want %s", p, dp)
+	}
+	if p := got(dp); p != dp {
+		t.Fatalf("at Desk = %q, want %s", p, dp)
+	}
+}
