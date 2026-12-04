@@ -3595,6 +3595,19 @@ function renderSSOBody(s, opts) {
       if (t) note.appendChild(document.createTextNode((note.childNodes.length ? " · " : "") + "expires " + t));
     }
     if (note.childNodes.length) body.appendChild(note);
+    if (!l.link && l.plain) {
+      // Off AWS's sign-in hosts: never a link, but one click copies the long address (credentials.js ssoFlowNodes says the same).
+      const warn = ssoNote("That address is not on AWS's usual sign-in domains. Check it before you sign in. ");
+      const cp = document.createElement("button");
+      cp.type = "button";
+      cp.className = "btn btn-sm";
+      cp.textContent = "Copy address";
+      cp.onclick = () => copyText(l.plain, (ok) => {
+        showToast(ok ? "Address copied" : "Could not copy. Select the address and copy it.", { error: !ok });
+      });
+      warn.appendChild(cp);
+      body.appendChild(warn);
+    }
   } else if (l && l.state === "failed") {
     body.appendChild(ssoNote("Sign-in did not finish. Try again, or run the host command."));
   } else if (m.fallback) {
