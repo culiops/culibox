@@ -1091,7 +1091,9 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 	// The profile page's Came home list and Bring work home now. Listing needs
 	// no box layer, so this sits outside the boxes branch.
 	if h != nil {
-		srv.CameHome = newCameHome(h, flagged)
+		ch := newCameHome(h, flagged)
+		srv.CameHome = ch
+		srv.CloneReview = ch.review // the review of a branch's host-run files (#405)
 	}
 	// A companion shell runs the verified quick-shell profile, read when used.
 	api.QuickShell = srv.QuickShell
