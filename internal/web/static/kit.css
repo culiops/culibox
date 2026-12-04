@@ -541,6 +541,12 @@
   }
   .banner.is-needs .banner-title { color: var(--amber); }
   .banner-acts { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); }
+  /* The config banner's restart line (configbanner.js): "Restart: <command>", the command in the mono face. */
+  .cfg-restart { color: var(--fg); overflow-wrap: anywhere; }
+  /* The box-image banner (imagebanner.js): the last output line while setup runs, a failure's error line and its terminal hint. */
+  .img-last, .img-err, .img-hint { overflow-wrap: anywhere; }
+  .img-err { color: var(--fg); }
+  .cfg-cmd { font-family: var(--font-mono); font-size: var(--t-xs); color: var(--fg); overflow-wrap: anywhere; }
   /* Pane bar (M8.6/6b/6c, DD§B2): the strip under a pane header that names a lost connection, a sign-out, a detach, a
      takeover or an ended session. Neutral: the --panel fill and a --line rule, 12/18 --fg text, btn-sm buttons; it is the ask
      strip's geometry (41 tall, a bar with no button too) on the panel instead of the amber tint. A leading .dot is the only

@@ -88,6 +88,13 @@ type Server struct {
 	// for this version. It reads docker (5 s at most) and the check's cache file,
 	// never the network. nil → the route answers 404.
 	BoxImage func(ctx context.Context) boximagecheck.Report
+	// ConfigState answers GET /api/config-state: the config.json keys changed
+	// since serve started (they wait for a restart) or the file's error. It
+	// stats the file and re-reads it only when it changed. nil → 404.
+	ConfigState func() ConfigState
+	// BoxSetup runs `culibox box setup` for POST /api/box-image/setup and
+	// reports the job on GET. nil (no box layer) → the route does not exist.
+	BoxSetup BoxSetupJobs
 	// BoxUnavailableReason is a plain sentence for why BoxRuntime is empty
 	// because the containment layer failed to build ("Docker is not installed");
 	// empty when it did build. Published in /api/meta as
@@ -322,6 +329,10 @@ func (s *Server) Handler() http.Handler {
 	protected.HandleFunc("/api/health/disk", s.API.handleHealthDisk)
 	protected.HandleFunc("/api/resources", s.API.handleResources)
 	protected.HandleFunc("/api/box-image", s.handleBoxImage)
+	protected.HandleFunc("/api/config-state", s.handleConfigState)
+	if s.BoxSetup != nil {
+		protected.HandleFunc("/api/box-image/setup", s.handleBoxSetup)
+	}
 	protected.HandleFunc("/api/handback", s.API.handleHandback)
 	protected.HandleFunc("/api/handback/", s.API.handleHandback)
 	protected.HandleFunc("/api/profiles", s.handleProfiles)

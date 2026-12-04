@@ -608,7 +608,7 @@ func TestBoxTierFolderMismatchFails(t *testing.T) {
 	f := ok()
 	f.MountsRan, f.MountsErr = true, errors.New("missing /x")
 	d := detail(boxTierResults("darwin", f, tokenOK))
-	want := "FAIL box VM folders: the box VM's folders do not match its folder list (missing /x); run `culibox box share apply`"
+	want := "FAIL box VM folders: the box VM's folders do not match its folder list (missing /x); apply it in Settings › VM folders (or run `culibox box share apply`)"
 	if !strings.Contains(d, want) || strings.Contains(d, "PASS box VM folders") {
 		t.Fatalf("got:\n%s", d)
 	}
