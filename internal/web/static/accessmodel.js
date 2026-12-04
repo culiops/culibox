@@ -13,7 +13,8 @@
 //   aws      GET .../aws (null on 204: no binding), with `approvals` for a
 //            browser session; ABSENT approvals mean unavailable, not none
 //   egress   GET .../egress (an unbound box); the /aws reply carries its own
-//   meta     /api/meta (box_runtime)
+//   meta     /api/meta (box_runtime); meta.profile is the session's profile as the profile list has it (or null), which
+//            decides whether a refused host can be offered for allowing (#388)
 //   usage    the tab's usage (model, effort)
 //
 // Classic script: the helpers it leans on are browser globals from the files
@@ -21,6 +22,49 @@
 
 // ACCESS_EVENTS: how many credential events the card shows.
 const ACCESS_EVENTS = 20;
+
+// ACC_REFUSED: how many recently refused hosts the Network cell lists.
+const ACC_REFUSED = 5;
+const ACC_NO_ALLOW = "Allowing a host needs a box profile with a credential binding.";
+// Hosts that store files for anyone: allowing one lets the agent upload data to a place any account can read (#388).
+const ACC_SHARED_HOSTS = ["*.blob.core.windows.net", "storage.googleapis.com", "*.storage.googleapis.com"];
+
+// accSharedHost: host (as the proxy stores it, lower case) is one of ACC_SHARED_HOSTS.
+function accSharedHost(host) {
+  return ACC_SHARED_HOSTS.some((p) => (p.startsWith("*.") ? host.length > p.length - 1 && host.endsWith(p.slice(1)) : host === p));
+}
+
+// accAllowText: the words of the inline confirm for allowing `host` in `profile`. shared: the extra line for a shared file host.
+function accAllowText(host, profile) {
+  return {
+    question: "Allow " + host + " for every session of " + profile + "? From its next connection the agent can send and receive anything there. CuliBox does not see what it sends.",
+    shared: accSharedHost(host) ? "This host stores files for anyone: allowing it lets the agent upload data there." : "",
+    open: "Open " + profile + " with " + host + " filled in",
+  };
+}
+
+// accCanAllow: the profile (the list's entry for the session's agent) is one the Network block of the profile editor can
+// take a domain for: editable, in the box tier and holding a credential binding (the editor marks the block "off" otherwise).
+function accCanAllow(p) {
+  if (!p || typeof p !== "object" || p.editable === false || p.runtime === "host") return false;
+  const n = (v) => Array.isArray(v) && v.length > 0;
+  return n(p.aws_connections) || !!p.aws_inline || n(p.github_owners) || n(p.tokens);
+}
+
+// accRefused: the hosts the proxy refused as not allowlisted, newest first, as the Network cell lists them: host text, how
+// many times, whether Allow is offered. null when there are none.
+function accRefused(eg, s, profile) {
+  const raw = eg && Array.isArray(eg.denied_hosts) ? eg.denied_hosts : [];
+  const can = s.runtime === "box" && accCanAllow(profile);
+  const items = raw.filter((d) => d && typeof d.host === "string" && d.host !== "").slice(0, ACC_REFUSED).map((d) => ({
+    host: d.host, count: Number(d.count) || 1, allowable: d.allowable === true, allow: can && d.allowable === true, shared: accSharedHost(d.host),
+  }));
+  if (!items.length) return null;
+  return {
+    items, profile: String(s.agent || ""), canAllow: can,
+    noAllowNote: !can && items.some((i) => i.allowable) ? ACC_NO_ALLOW : "",
+  };
+}
 
 // accDep: a function defined by another page script (a global in the browser),
 // or its export when run under node.
@@ -280,6 +324,7 @@ function accessModel(o) {
     tier,
     workspace: s.cwd || "",
     network,
+    refused: accRefused(eg, s, meta.profile),
     account: s.account || "default",
     runtime: tier === "box" && meta.box_runtime !== undefined ? accDep("tierRuntimeLabel", "./tier.js")(meta.box_runtime) : "",
     started: accDep("startedText", "./steerrail.js")(s.created, now),
@@ -415,5 +460,5 @@ function grantFormState(f) {
 }
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { accessModel, elevBanner, grantFormState, accEventTime, accReadReply, accLoadDone, accTone, ACCESS_EVENTS };
+  module.exports = { accessModel, accAllowText, accSharedHost, elevBanner, grantFormState, accEventTime, accReadReply, accLoadDone, accTone, ACCESS_EVENTS };
 }

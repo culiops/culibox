@@ -1637,6 +1637,15 @@
   .ac-cell { display: flex; flex-direction: column; gap: 2px; padding: var(--sp-3) var(--sp-4); min-width: 0; overflow-wrap: anywhere; }
   .ac-cell + .ac-cell { border-left: 1px solid var(--line); }
   .ac-home { margin-top: var(--sp-2); }
+  /* #388: the hosts the proxy refused, under the four cells. A row is the host, its count and Allow…; the confirm hangs under its
+     row inline (no modal), the keyboard starts on Cancel. */
+  .ac-refused { display: flex; flex-direction: column; gap: var(--sp-1); padding: var(--sp-3) var(--sp-4); border-top: 1px solid var(--line); min-width: 0; }
+  .ac-ref-row { display: flex; align-items: center; flex-wrap: wrap; gap: var(--sp-2); min-width: 0; }
+  .ac-ref-row > .mono { min-width: 0; overflow-wrap: anywhere; }
+  .ac-deny-ask { display: flex; flex-direction: column; gap: var(--sp-2); padding: var(--sp-3); margin: var(--sp-1) 0 var(--sp-2); background: var(--raise); border: 1px solid var(--line); border-radius: var(--r-ctl); }
+  .ac-deny-ask > p { margin: 0; overflow-wrap: anywhere; }
+  .ac-deny-acts { display: flex; flex-wrap: wrap; gap: var(--sp-2); }
+  .ac-ref-note { margin-top: var(--sp-1); overflow-wrap: anywhere; }
   .ac-kvs { display: grid; grid-template-columns: 140px minmax(0, 1fr); row-gap: var(--sp-1); padding: var(--sp-3) var(--sp-4); border-top: 1px solid var(--line); overflow-wrap: anywhere; }
 
   /* Cloud credentials (§B6): one grid per connection, 2fr then three 1fr and a 160px cell the buttons sit at the right of. Its
