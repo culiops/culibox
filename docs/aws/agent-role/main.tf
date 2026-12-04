@@ -16,6 +16,8 @@ variable "role_name" {
 
 data "aws_caller_identity" "this" {}
 
+data "aws_partition" "this" {}
+
 variable "write_role_name" {
   type    = string
   default = "agentbox-agent-write"
@@ -23,7 +25,7 @@ variable "write_role_name" {
 
 variable "write_policy_arns" {
   type        = list(string)
-  description = "Managed policies on the write role. The elevated session policy (M3b) trims IAM writes unless allow_iam, and always denies credential minting, edits to agentbox-* roles, CloudTrail changes and iam:PassRole (except on roles named elevate.pass_role_prefix*)."
+  description = "Managed policies on the write role, besides the agentbox-write-guardrail policy this template creates and attaches. The elevated session policy (M3b) trims IAM writes unless allow_iam, and always denies credential minting, edits to agentbox-* roles, CloudTrail changes and iam:PassRole (except on roles named elevate.pass_role_prefix*); the guardrail denies the same classes without the session policy's 2,048-character limit."
   default = [
     "arn:aws:iam::aws:policy/PowerUserAccess",
     "arn:aws:iam::aws:policy/IAMFullAccess",
@@ -31,7 +33,14 @@ variable "write_policy_arns" {
 }
 
 locals {
-  account = data.aws_caller_identity.this.account_id
+  account   = data.aws_caller_identity.this.account_id
+  partition = data.aws_partition.this.partition
+  # The two policy ARNs are built from the account and partition, not read from
+  # the aws_iam_policy resources: the guardrail names the boundary and itself,
+  # so reading them back would be a dependency cycle. A policy's ARN is fixed by
+  # its name (default path "/").
+  guardrail_arn = "arn:${local.partition}:iam::${local.account}:policy/agentbox-write-guardrail"
+  boundary_arn  = "arn:${local.partition}:iam::${local.account}:policy/agentbox-workload-boundary"
   # One trust policy for both roles: only the named SSO permission sets, and only
   # with SourceIdentity = agentbox-<session>.
   agent_trust = jsonencode({
@@ -83,4 +92,44 @@ resource "aws_iam_role_policy_attachment" "write" {
 
 output "write_role_arn" {
   value = aws_iam_role.agent_write.arn
+}
+
+# The write-window guardrail (#331). The elevated session policy is at STS's
+# 2,048-character limit, so the denies that do not depend on a connection's
+# config live here, in a managed policy attached to the write role (6,144
+# characters). The session policy cannot take them away, and an agent with
+# allow_iam cannot remove them (CuliBoxPoliciesKept, CuliBoxGuardrailAttached,
+# and the session policy's iam:* deny on agentbox-* roles).
+resource "aws_iam_policy" "write_guardrail" {
+  name        = "agentbox-write-guardrail"
+  description = "CuliBox write window: credential, audit, billing, account and data-sharing denies the session policy has no room for."
+  policy = templatefile("${path.module}/guardrail.json.tftpl", {
+    guardrail_arn = local.guardrail_arn
+    boundary_arn  = local.boundary_arn
+  })
+}
+
+resource "aws_iam_role_policy_attachment" "write_guardrail" {
+  role       = aws_iam_role.agent_write.name
+  policy_arn = aws_iam_policy.write_guardrail.arn
+}
+
+# The permissions boundary for roles and users the agent creates when allow_iam
+# is on (the guardrail refuses a create without it): Allow everything, minus the
+# account-integrity denies and the boundary's own protection.
+resource "aws_iam_policy" "workload_boundary" {
+  name        = "agentbox-workload-boundary"
+  description = "CuliBox permissions boundary for roles and users an agent creates: no credential minting, no audit, billing or account changes, no unbounded roles."
+  policy = templatefile("${path.module}/boundary.json.tftpl", {
+    guardrail_arn = local.guardrail_arn
+    boundary_arn  = local.boundary_arn
+  })
+}
+
+output "write_guardrail_arn" {
+  value = aws_iam_policy.write_guardrail.arn
+}
+
+output "workload_boundary_arn" {
+  value = aws_iam_policy.workload_boundary.arn
 }
