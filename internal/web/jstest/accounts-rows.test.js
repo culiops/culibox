@@ -157,3 +157,12 @@ test("desktop page: the token line sits 8px above the actions line it precedes, 
   assert.match(m[1], /margin-top:\s*8px/);
   assert.ok(desk.indexOf(m[0]) > desk.indexOf("@media (min-width: 701px)"), "desktop only: the phone keeps its order (actions, then the token line)");
 });
+
+test("#388: a saved token's row reads 'Token saved YYYY-MM-DD' on the desktop page; no date, no change", () => {
+  const box = page({ asPage: true, store: { initialized: true } });
+  const state = (a) => box.acctRow(a, null, 0).children[2].querySelector(".acct-token-state").textContent;
+  assert.equal(state({ ...WORK, login_state: "token", token_secret: "ACCT_WORK_TOKEN", token_saved_at: "2026-12-03T09:30:00+07:00" }), "Token saved 2026-12-03");
+  assert.equal(state({ ...WORK, login_state: "token", token_secret: "WORK_TOK" }), "Token saved", "a token from secret_sources has no date");
+  assert.equal(state({ ...WORK, login_state: "token_locked", token_secret: "ACCT_WORK_TOKEN", token_saved_at: "2026-12-03T09:30:00Z" }),
+    "Token saved 2026-12-03 · unlock the store to start sessions");
+});

@@ -6,8 +6,10 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/culiops/culibox/internal/account"
 	"github.com/culiops/culibox/internal/config"
@@ -222,5 +224,46 @@ func TestAccountsRoutesAreGuardedAndMetaSeesNewAccount(t *testing.T) {
 	}
 	if r := get("/api/accounts"); r.Code != 200 {
 		t.Fatalf("authed list = %d", r.Code)
+	}
+}
+
+// token_saved_at is the time the saved token was stored, from the wired lookup; it is left out
+// when there is none (no token, a token from a source that is not the store, nothing wired).
+func TestAccountsTokenSavedAt(t *testing.T) {
+	s, _, _ := acctServer(t)
+	saved := time.Date(2026, 12, 3, 9, 30, 0, 0, time.UTC)
+	s.AccountTokenPresence = func(account.Account) (secretchain.Presence, error) { return secretchain.Present, nil }
+	var asked []string
+	s.AccountTokenSaved = func(a account.Account) (time.Time, bool) {
+		asked = append(asked, a.Name)
+		return saved, a.Name == "work"
+	}
+	doJSON(t, s.handleAccounts, "POST", "/api/accounts", `{"name":"work","provider":"claude","token_secret":"ACCT_WORK_TOKEN"}`)
+	doJSON(t, s.handleAccounts, "POST", "/api/accounts", `{"name":"env","provider":"claude","token_secret":"FROM_ENV"}`)
+	doJSON(t, s.handleAccounts, "POST", "/api/accounts", `{"name":"plain","provider":"claude"}`)
+	rec := doJSON(t, s.handleAccounts, "GET", "/api/accounts", "")
+	var list []map[string]any
+	json.Unmarshal(rec.Body.Bytes(), &list)
+	by := map[string]map[string]any{}
+	for _, v := range list {
+		by[v["name"].(string)] = v
+	}
+	if got := by["work"]["token_saved_at"]; got != "2026-12-03T09:30:00Z" {
+		t.Errorf("work token_saved_at = %v", got)
+	}
+	if _, has := by["env"]["token_saved_at"]; has {
+		t.Error("a token from another source carries a saved time")
+	}
+	if _, has := by["plain"]["token_saved_at"]; has {
+		t.Error("an account with no token carries a saved time")
+	}
+	if slices.Contains(asked, "plain") || slices.Contains(asked, "default") {
+		t.Errorf("asked for an account with no token: %v", asked)
+	}
+	// Nothing wired (a daemon without the lookup): no key, no panic.
+	s.AccountTokenSaved = nil
+	rec = doJSON(t, s.handleAccounts, "GET", "/api/accounts", "")
+	if strings.Contains(rec.Body.String(), "token_saved_at") {
+		t.Errorf("unwired lookup: %s", rec.Body)
 	}
 }

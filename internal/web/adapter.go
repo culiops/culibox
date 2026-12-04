@@ -209,7 +209,7 @@ func (a AWSStatusAdapter) AWSStatusFor(id string, cookie bool) (any, bool) {
 	}
 	if a.Egress != nil && info.Egress != "" {
 		es, _ := a.Egress(id)
-		out["egress"] = map[string]any{"mode": info.Egress, "allowed": es.Allowed, "denied": es.Denied}
+		out["egress"] = egressWire(info.Egress, es)
 	}
 	if (info.AWS != nil && info.AWS.Elevate != nil) || connsCanElevate(info.AWSConnections) {
 		gc := GrantContext{}
@@ -371,7 +371,22 @@ func (a EgressStatusAdapter) EgressStatus(id string) (any, bool) {
 		return nil, false
 	}
 	es, _ := a.Stats(id)
-	return map[string]any{"egress": map[string]any{"mode": info.Egress, "allowed": es.Allowed, "denied": es.Denied}}, true
+	return map[string]any{"egress": egressWire(info.Egress, es)}, true
+}
+
+// egressWire is the egress object of /aws and /egress. denied_hosts names the
+// hosts most recently refused as not allowlisted (host only; last is unix
+// seconds) and is left out when there are none.
+func egressWire(mode string, es egress.Stats) map[string]any {
+	out := map[string]any{"mode": mode, "allowed": es.Allowed, "denied": es.Denied}
+	if len(es.DeniedHosts) > 0 {
+		hs := make([]map[string]any, 0, len(es.DeniedHosts))
+		for _, d := range es.DeniedHosts {
+			hs = append(hs, map[string]any{"host": d.Host, "count": d.Count, "last": d.Last.Unix(), "allowable": d.Allowable})
+		}
+		out["denied_hosts"] = hs
+	}
+	return out
 }
 
 // ActivityAuditAdapter serves a session's credential and approval audit rows to

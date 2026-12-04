@@ -1404,6 +1404,12 @@ test("every class on the drawn view is defined in a stylesheet", async () => {
   gone.box.lastSessions = [];
   gone.handle.update();
   views.push(gone);
+  // #388: the refused hosts, a shared file host's confirm open, and the line for a profile that cannot take a domain.
+  const c = await mount(claudeBox(), status({ egress: { mode: "allowlist", allowed: 1, denied: 2, denied_hosts: [{ host: "storage.googleapis.com", count: 2, allowable: true }] } }),
+    { profiles: [{ name: "claude", runtime: "box", editable: true, tokens: ["t"] }], pfvAllowHost: async () => "added" });
+  btn(c.host, "Allow…").click();
+  views.push(c);
+  views.push(await mount(claudeBox(), status({ egress: { mode: "allowlist", allowed: 1, denied: 2, denied_hosts: [{ host: "a.example.org", count: 1, allowable: true }] } }), { profiles: [] }));
   for (const v of views) walk(v.host);
   // Hooks: found again by the tests and the gates, never styled (their look is the kit's .card). classnames.test.js's HOOKS
   // lists them too.
@@ -1525,4 +1531,194 @@ test("a host session on this machine's login shows 'Uses this machine's login' a
   assert.strictEqual(kvs.children[at - 1].textContent, "AWS binding", "right after the Dropped on Host value");
   const none = await mount(claudeBox({ runtime: "host" }), status());
   assert.ok(!none.host.querySelector(".ac-kvs").children.some((c) => c.textContent === "Uses this machine's login"));
+});
+
+// ---- #388: the recently refused hosts under the Network cell ------------------------------------------------------
+
+const DEN = (host, count, allowable) => ({ host, count, last: 1700000000, allowable });
+const BOUND_PROFILE = { name: "claude", editable: true, runtime: "box", aws_connections: ["culipulse-prod"] };
+const refusedStatus = (hosts) => status({ egress: { mode: "allowlist", allowed: 214, denied: 9, denied_hosts: hosts } });
+const askOf = (host) => host.querySelector(".ac-deny-ask");
+const allowBtn = (host, h) => buttons(host).find((b) => b.textContent === "Allow…" && b.dataset.acConn === h);
+async function mountRefused(hosts, over, s) {
+  const calls = [];
+  const p = await mount(s || claudeBox(), refusedStatus(hosts), Object.assign({
+    profiles: [BOUND_PROFILE], pfvAllowHost: async (profile, h) => { calls.push([profile, h]); return "added"; },
+  }, over));
+  p.calls = calls;
+  return p;
+}
+
+test("refused hosts: the Network cell is followed by 'Recently refused:' and at most five hosts as text, newest first", async () => {
+  const hosts = [DEN("a.example.org", 3, true), DEN("<b>b.example.org</b>", 1, false), DEN("c.example.org", 1, true), DEN("d.example.org", 1, true),
+    DEN("e.example.org", 1, true), DEN("f.example.org", 1, true)];
+  const { host } = await mountRefused(hosts);
+  const card = host.querySelector("section.ac-cont.card");
+  const [, cells, block] = card.children;
+  assert.strictEqual(cells.className, "ac-cells");
+  assert.strictEqual(cells.children[2].children[1].textContent, "allowlist · 214 allowed · 9 denied", "the Network cell is unchanged");
+  assert.strictEqual(block.className, "ac-refused");
+  assert.strictEqual(block.children[0].textContent, "Recently refused:");
+  const rows = block.querySelectorAll(".ac-ref-row");
+  assert.deepStrictEqual(rows.map((r) => r.children[0].textContent), ["a.example.org", "<b>b.example.org</b>", "c.example.org", "d.example.org", "e.example.org"]);
+  assert.ok(rows.every((r) => has(r.children[0], "mono", "t-sm") && r.children[0].children.length === 0), "a host is text in a mono span, never markup");
+  assert.strictEqual(rows[0].children[1].textContent, "×3", "a repeat count is shown");
+  assert.deepStrictEqual(rows.map((r) => r.querySelectorAll("button").map((b) => b.textContent)), [["Allow…"], [], ["Allow…"], ["Allow…"], ["Allow…"]],
+    "Allow… only where the proxy says the host can be allowed");
+  assert.strictEqual(askOf(host), null, "nothing is asked until Allow… is pressed");
+});
+
+test("refused hosts: no list at all when the proxy named none", async () => {
+  for (const hosts of [undefined, []]) {
+    const { host } = await mountRefused(hosts);
+    assert.strictEqual(host.querySelector(".ac-refused"), null);
+  }
+});
+
+test("refused hosts: Allow… opens an inline confirm with the exact sentence, focus on Cancel; nothing is saved or opened yet", async () => {
+  const p = await mountRefused([DEN("api.example.org", 1, true)]);
+  allowBtn(p.host, "api.example.org").click();
+  const ask = askOf(p.host);
+  assert.ok(ask, "the confirm is drawn in the Access tab, under its host, not as a modal");
+  assert.strictEqual(ask.getAttribute("role"), "group");
+  const q = ask.querySelector("p");
+  assert.strictEqual(q.textContent, "Allow api.example.org for every session of claude? From its next connection the agent can send and receive anything there. CuliBox does not see what it sends.");
+  assert.deepStrictEqual(ask.querySelectorAll("p").length, 1, "no shared-host line for an ordinary host");
+  assert.deepStrictEqual(buttons(ask).map((b) => b.textContent), ["Cancel", "Open claude with api.example.org filled in"]);
+  assert.strictEqual(p.doc.activeElement, btn(ask, "Cancel"), "Cancel has the keyboard");
+  assert.deepStrictEqual(p.calls, []);
+  assert.strictEqual(p.box.toasts.length, 0);
+});
+
+test("refused hosts: a shared file host gets the upload line under the sentence", async () => {
+  for (const h of ["acct.blob.core.windows.net", "storage.googleapis.com", "b.storage.googleapis.com"]) {
+    const p = await mountRefused([DEN(h, 1, true)]);
+    allowBtn(p.host, h).click();
+    const ps = askOf(p.host).querySelectorAll("p");
+    assert.strictEqual(ps.length, 2, h);
+    assert.ok(ps[0].textContent.startsWith("Allow " + h + " for every session of claude?"));
+    assert.strictEqual(ps[1].textContent, "This host stores files for anyone: allowing it lets the agent upload data there.");
+  }
+});
+
+test("refused hosts: Cancel and Escape close the confirm and give the keyboard back to that host's Allow…", async () => {
+  const p = await mountRefused([DEN("a.example.org", 1, true), DEN("b.example.org", 1, true)]);
+  allowBtn(p.host, "b.example.org").click();
+  btn(askOf(p.host), "Cancel").click();
+  assert.strictEqual(askOf(p.host), null);
+  assert.strictEqual(p.doc.activeElement, allowBtn(p.host, "b.example.org"));
+  allowBtn(p.host, "a.example.org").click();
+  let stopped = false;
+  askOf(p.host).onkeydown({ key: "Escape", preventDefault() {}, stopPropagation() { stopped = true; } });
+  assert.strictEqual(askOf(p.host), null);
+  assert.ok(stopped, "Escape is the confirm's own: it does not close the pane or the dialog behind it");
+  assert.strictEqual(p.doc.activeElement, allowBtn(p.host, "a.example.org"));
+  assert.deepStrictEqual(p.calls, []);
+  askOf(p.host) || allowBtn(p.host, "a.example.org").click();
+  askOf(p.host).onkeydown({ key: "Enter", preventDefault() {}, stopPropagation() {} });
+  assert.ok(askOf(p.host), "another key leaves it open");
+});
+
+test("refused hosts: only one confirm is open; asking about another host moves it", async () => {
+  const p = await mountRefused([DEN("a.example.org", 1, true), DEN("b.example.org", 1, true)]);
+  allowBtn(p.host, "a.example.org").click();
+  allowBtn(p.host, "b.example.org").click();
+  assert.strictEqual(p.host.querySelectorAll(".ac-deny-ask").length, 1);
+  assert.match(askOf(p.host).querySelector("p").textContent, /^Allow b\.example\.org /);
+});
+
+test("refused hosts: 'Open … filled in' hands the profile and the host to the profile page and closes the confirm; the Access tab saves nothing", async () => {
+  const puts = [];
+  const p = await mountRefused([DEN("api.example.org", 1, true)], { fetch: async (url, o) => { if (o && o.method) puts.push([o.method, url]); return { status: 204 }; } });
+  allowBtn(p.host, "api.example.org").click();
+  btn(askOf(p.host), "Open claude with api.example.org filled in").click();
+  await tick();
+  assert.deepStrictEqual(p.calls, [["claude", "api.example.org"]]);
+  assert.strictEqual(askOf(p.host), null);
+  assert.deepStrictEqual(puts, [], "no write request from the Access tab");
+});
+
+test("refused hosts: without a box profile that has a binding the hosts show, with one muted line and no Allow…", async () => {
+  for (const profiles of [[], [{ name: "claude", editable: true, runtime: "box" }], [{ name: "claude", runtime: "host", tokens: ["t"] }]]) {
+    const { host } = await mountRefused([DEN("a.example.org", 1, true)], { profiles });
+    assert.strictEqual(host.querySelectorAll(".ac-ref-row").length, 1);
+    assert.strictEqual(allowBtn(host, "a.example.org"), undefined);
+    const note = host.querySelector(".ac-refused .ac-ref-note");
+    assert.strictEqual(note.textContent, "Allowing a host needs a box profile with a credential binding.");
+    assert.ok(has(note, "t-sm", "muted"));
+  }
+  const ok = await mountRefused([DEN("a.example.org", 1, true)]);
+  assert.strictEqual(ok.host.querySelector(".ac-ref-note"), null);
+});
+
+test("refused hosts: a poll that repaints keeps the confirm open and the keyboard on its button", async () => {
+  const p = await mountRefused([DEN("a.example.org", 1, true)]);
+  allowBtn(p.host, "a.example.org").click();
+  btn(askOf(p.host), "Open claude with a.example.org filled in").focus();
+  p.handle.update(); // same model: no repaint
+  assert.strictEqual(p.doc.activeElement, btn(askOf(p.host), "Open claude with a.example.org filled in"));
+  // A newer reply names one more refusal of the host: the card is rebuilt, the confirm stays, the keyboard is where it was.
+  const d = p.lex("accData").get("s1");
+  d.aws = refusedStatus([DEN("a.example.org", 2, true)]);
+  p.handle.update();
+  assert.ok(askOf(p.host), "still asking");
+  assert.strictEqual(p.doc.activeElement, btn(askOf(p.host), "Open claude with a.example.org filled in"));
+  // The host drops off the list: there is nothing left to ask about.
+  d.aws = refusedStatus([DEN("z.example.org", 1, true)]);
+  p.handle.update();
+  assert.strictEqual(askOf(p.host), null);
+});
+
+test("refused hosts: a host the profile already lists reads 'allowed now' (muted) and has no Allow…", async () => {
+  const profiles = [Object.assign({}, BOUND_PROFILE, { egress_allow: ["a.example.org"] })];
+  const { host } = await mountRefused([DEN("a.example.org", 1, true), DEN("b.example.org", 1, true)], { profiles });
+  const rows = host.querySelectorAll(".ac-ref-row");
+  assert.strictEqual(allowBtn(host, "a.example.org"), undefined);
+  const now = rows[0].children.find((c) => c.textContent === "allowed now");
+  assert.ok(now && has(now, "t-sm", "muted"));
+  assert.ok(allowBtn(host, "b.example.org"));
+});
+
+test("refused hosts: a profile from config.json that qualifies is told where to add the host", async () => {
+  const profiles = [{ name: "claude", editable: false, source: "config", runtime: "box", tokens: ["t"] }];
+  const { host } = await mountRefused([DEN("a.example.org", 1, true)], { profiles });
+  assert.strictEqual(host.querySelector(".ac-ref-note").textContent, "claude is set in config.json: add the host to its egress_allow there.");
+  assert.strictEqual(allowBtn(host, "a.example.org"), undefined);
+});
+
+test("refused hosts: what the profile page answers shows as one short line, 'added' none", async () => {
+  const say = async (answer) => {
+    const p = await mountRefused([DEN("api.example.org", 1, true)], { pfvAllowHost: async () => answer });
+    allowBtn(p.host, "api.example.org").click();
+    btn(askOf(p.host), "Open claude with api.example.org filled in").click();
+    await tick();
+    return p.box.toasts;
+  };
+  assert.deepStrictEqual(await say("added"), []);
+  assert.deepStrictEqual(await say("present"), [["api.example.org is already in claude's allowed hosts. Save it there if it is not saved yet.", false]]);
+  assert.deepStrictEqual(await say("refused"), [["Settings holds unsaved changes. Save or discard them, then open it again.", false]]);
+  assert.deepStrictEqual(await say("unavailable"), [["Could not open the claude profile here.", false]]);
+});
+
+test("refused hosts: a long host wraps inside the confirm instead of widening its button past the card (#388)", async () => {
+  const long = "a".repeat(60) + "." + "b".repeat(60) + "." + "c".repeat(15) + ".example.org";
+  const p = await mountRefused([DEN(long, 1, true)]);
+  allowBtn(p.host, long).click();
+  const open = btn(askOf(p.host), "Open claude with " + long + " filled in");
+  assert.ok(has(open, "btn", "btn-sm", "ac-deny-open"), "the open button carries the class the wrapping rule is on");
+  const css = read("desktop.css").replace(/\/\*[\s\S]*?\*\//g, "");
+  const rule = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].find((m) => /\.ac-deny-open\b/.test(m[1]));
+  assert.ok(rule, ".ac-deny-open has a rule");
+  assert.match(rule[2], /white-space:\s*normal/);
+  assert.match(rule[2], /overflow-wrap:\s*anywhere/);
+  assert.match(rule[2], /max-width:\s*100%/);
+  assert.match(rule[2], /min-width:\s*0/);
+});
+
+test("refused hosts: the confirm panel is drawn on --bg like the grant panel, so its buttons (--raise) show at rest", () => {
+  const css = read("desktop.css").replace(/\/\*[\s\S]*?\*\//g, "");
+  const rule = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].find((m) => m[1].trim() === ".ac-deny-ask");
+  assert.ok(rule);
+  assert.match(rule[2], /background:\s*var\(--bg\)/);
+  assert.doesNotMatch(rule[2], /background:\s*var\(--raise\)/);
 });

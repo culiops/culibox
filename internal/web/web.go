@@ -195,6 +195,9 @@ type Server struct {
 	// decrypting it (secretchain.AccountTokenPresence); it only feeds an
 	// account's login_state.
 	AccountTokenPresence func(a account.Account) (secretchain.Presence, error)
+	// AccountTokenSaved is when an account's token was stored, by the same lookup
+	// (secretchain.AccountTokenSaved); nil → no time is shown.
+	AccountTokenSaved func(a account.Account) (time.Time, bool)
 
 	// Store is the encrypted store behind /api/store. Nil → the routes are not
 	// registered. Never a typed nil: the daemon leaves it unset without a store.

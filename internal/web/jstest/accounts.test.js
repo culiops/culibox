@@ -165,6 +165,15 @@ test("acctTokenStateText never repeats the word token and names the fix", () => 
   assert.match(acctTokenStateText("token_locked"), /unlock the store/);
   assert.match(acctTokenStateText("token_unavailable"), /Keychain/);
   assert.equal(acctTokenStateText("token_missing", "WORK_TOK"), "Token not found (WORK_TOK)");
+  // #388: the day the token was saved, as the server stamped it, follows "Token saved"; none when the server sent none.
+  assert.equal(acctTokenStateText("token", "ACCT_W_TOKEN", "2026-12-03T09:30:00Z"), "Token saved 2026-12-03");
+  assert.equal(acctTokenStateText("token", "ACCT_W_TOKEN", "2026-12-03T09:30:00+07:00"), "Token saved 2026-12-03", "the server's own date, not the browser's zone");
+  assert.equal(acctTokenStateText("token_locked", "X", "2026-12-03T09:30:00Z"), "Token saved 2026-12-03 · unlock the store to start sessions");
+  assert.equal(acctTokenStateText("token_unavailable", "X", "2026-12-03T09:30:00Z"), "Token saved 2026-12-03 · the macOS Keychain did not give the store key");
+  for (const odd of [undefined, null, "", "yesterday", 5, "0001-01-01T00:00:00Z"]) {
+    assert.equal(acctTokenStateText("token", "X", odd), "Token saved", String(odd));
+  }
+  assert.equal(acctTokenStateText("token_missing", "WORK_TOK", "2026-12-03T09:30:00Z"), "Token not found (WORK_TOK)", "a missing token has no date");
   assert.equal(acctLoginText("token_unavailable"), "token (Keychain unavailable)");
 });
 

@@ -104,6 +104,9 @@ type Options struct {
 type Stats struct {
 	Allowed int `json:"allowed"`
 	Denied  int `json:"denied"` // denied + private_addr for this session since the daemon started
+	// DeniedHosts names the hosts most recently refused as not allowlisted,
+	// newest first, at most 10; cleared when the session is forgotten.
+	DeniedHosts []DeniedHost `json:"denied_hosts,omitempty"`
 }
 
 // ProbeResult is what a probe principal actually did at the proxy: tunnels it
@@ -350,7 +353,9 @@ func (p *Proxy) Stats(id string) (Stats, bool) {
 	if !ok {
 		return Stats{}, false
 	}
-	return *s, true
+	out := *s
+	out.DeniedHosts = slices.Clone(s.DeniedHosts)
+	return out, true
 }
 
 // Forget drops a gone session's counters and closes any tunnel it still holds.
@@ -662,7 +667,7 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			p.refuse(w, http.StatusProxyAuthRequired, row, OutcomeBadAuth, pr.key)
 			return
 		}
-		p.countDenied(pr)
+		p.countDeniedHost(pr, deniedName(host, name, ok))
 		p.refuse(w, http.StatusForbidden, row, OutcomeDenied, pr.key)
 		return
 	}
@@ -934,6 +939,19 @@ func (p *Proxy) countDenied(pr principal) {
 	p.mu.Lock()
 	if p.currentLocked(pr) {
 		p.statsLocked(pr.sid).Denied++
+	}
+	p.mu.Unlock()
+}
+
+// countDeniedHost is countDenied for a refusal as not allowlisted: it also
+// names the host in the session's recent set, under the same lock.
+func (p *Proxy) countDeniedHost(pr principal, host string) {
+	now := p.o.Now()
+	p.mu.Lock()
+	if p.currentLocked(pr) {
+		s := p.statsLocked(pr.sid)
+		s.Denied++
+		s.noteDeniedLocked(host, now)
 	}
 	p.mu.Unlock()
 }
