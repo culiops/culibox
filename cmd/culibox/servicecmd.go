@@ -244,12 +244,16 @@ func pathUnder(p, dir string) bool {
 	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
+// lingerOnLine is what install, and init after it turns linger on, say when
+// linger is on.
+const lingerOnLine = "linger: on (the service keeps running after you log out and starts at boot)"
+
 func writeLinger(w io.Writer, p service.Platform) {
 	on, ok := p.Linger()
 	switch {
 	case !ok:
 	case on:
-		fmt.Fprintf(w, "linger: on (the service keeps running after you log out and starts at boot)\n")
+		fmt.Fprintf(w, "%s\n", lingerOnLine)
 	default:
 		fmt.Fprintf(w, "linger: off, so when you log out the service stops AND its running agent sessions are killed; it starts again at your next login.\n")
 		fmt.Fprintf(w, "  To keep it and its sessions running after logout, and start it at boot: loginctl enable-linger %s (it may ask for an admin password)\n", p.User)

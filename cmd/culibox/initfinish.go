@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -21,6 +22,7 @@ import (
 	"github.com/culiops/culibox/internal/config"
 	"github.com/culiops/culibox/internal/doctor"
 	"github.com/culiops/culibox/internal/secretstore"
+	"github.com/culiops/culibox/internal/service"
 	"github.com/culiops/culibox/internal/vmshares"
 	"github.com/culiops/culibox/internal/web"
 )
@@ -542,22 +544,37 @@ func sameFolder(a, b string) bool {
 		strings.EqualFold(vmshares.Resolve(a), vmshares.Resolve(b))
 }
 
-// initFinishStep is step 8: doctor, then how to start CuliBox and the URL to
-// open (creating login.token when absent, as serve would). It exits 0 when no
+// initFinishStep is step 8: doctor, then (when init will exit 0) the offer to
+// run CuliBox as a service, then how to start CuliBox and the URL to open
+// (creating login.token when absent, as serve would). It exits 0 when no
 // doctor row failed, and also when every failed row is an AWS connection or
 // binding row and the login was prepared: those are listed under "needs
 // attention" with their fix, since CuliBox itself is ready (#366). Any other
-// FAIL, or a login that cannot be prepared, stops with exit 1.
+// FAIL, or a login that cannot be prepared, stops with exit 1 and offers
+// nothing.
 func initFinishStep(u *initUI, cfg config.Config, src config.Source, cfgFiles []string, dataDir string, d initDeps) int {
 	u.begin("doctor and login URL")
 	rc, failed := d.doctor(cfg, src, cfgFiles, u.out)
 	login, err := auth.ResolveLogin(cfg, dataDir)
 	loginReady := err == nil
+	exitsZero := loginReady && (rc == 0 || onlyCredentialRows(failed))
 	if err != nil {
 		u.say("the login cannot be prepared: %v", err)
 		rc = 1
 	} else {
-		u.say("Start CuliBox: %s serve", u.cmdName())
+		switch {
+		case !exitsZero:
+			u.say("Start CuliBox: %s serve", u.cmdName())
+		default:
+			switch initServiceOffer(u, cfg, src, dataDir, d) {
+			case serviceInstalledNow:
+				u.say("CuliBox runs as a service now (%s service status shows it).", u.cmdName())
+			case serviceWasInstalled:
+				u.say("CuliBox is set up as a service (%s service status shows whether it is running).", u.cmdName())
+			default:
+				u.say("Start CuliBox: %s serve", u.cmdName())
+			}
+		}
 		if login.Mode == auth.ModePassword {
 			// The token-mode URL without a token is the login page itself.
 			url, hint := loginURLFor(cfg, "")
@@ -584,6 +601,85 @@ func initFinishStep(u *initUI, cfg config.Config, src config.Source, cfgFiles []
 	}
 	u.done()
 	return 0
+}
+
+// serviceOutcome is how step 8's service offer ended.
+type serviceOutcome int
+
+const (
+	serviceNotRunning   serviceOutcome = iota // declined or refused: start CuliBox by hand
+	serviceInstalledNow                       // this run installed it
+	serviceWasInstalled                       // the unit was already ours; nothing here says it runs
+)
+
+// initServiceOffer asks whether to run CuliBox as a service (unless the unit
+// file is already ours), installs it on a yes, then, on Linux while linger is
+// off, asks whether to turn it on: without linger, logging out kills the
+// service and every agent session in it. A declined or refused install (its
+// own output says why) is serviceNotRunning, and init goes on with the
+// hand-run instructions: the offer never changes init's exit code. End of
+// input answers no to every question.
+func initServiceOffer(u *initUI, cfg config.Config, src config.Source, dataDir string, d initDeps) serviceOutcome {
+	out := serviceWasInstalled
+	if !d.serviceInstalled() {
+		if !u.ask("Run CuliBox as a service, so it starts when you log in and keeps running?", false) {
+			return serviceNotRunning
+		}
+		if d.serviceInstall(cfg, src, dataDir, u.out) != 0 {
+			return serviceNotRunning
+		}
+		out = serviceInstalledNow
+	}
+	if user, on, known := d.linger(); known && !on {
+		if u.ask(fmt.Sprintf("Turn on linger for %s now (runs loginctl enable-linger %s; it may ask for your password)?", user, user), false) {
+			if err := d.enableLinger(user, u.out); err != nil {
+				u.say("could not turn on linger (%v); run it yourself: loginctl enable-linger %s", err, user)
+			} else {
+				u.say("%s", lingerOnLine)
+			}
+		}
+	}
+	return out
+}
+
+// The real seams behind initDeps' service fields. They only read the unit
+// file and linger state; the one thing that changes the machine is a yes.
+
+// initServiceInstalled is true when the unit file is ours (service.Inspect is
+// the file test service.Platform.Status makes, without asking the supervisor).
+func initServiceInstalled(home, xdg string) bool {
+	st, err := service.Inspect(service.Real(home, xdg).UnitPath())
+	return err == nil && st == service.Ours
+}
+
+// initServiceInstall is `culibox service install` for init's config: the data
+// dir init resolved, and the config path when -config was given (so the unit
+// reads the file init wrote).
+func initServiceInstall(cfg config.Config, src config.Source, dataDir string, explicitConfig bool, home, xdg string, w io.Writer) int {
+	if cfg.DataDir == "" {
+		cfg.DataDir = dataDir
+	}
+	a := cliArgs{Cmd: "service", Sub: "install"}
+	if explicitConfig && src.Path != "" {
+		a.ConfigPath, a.ConfigSet = src.Path, true
+	}
+	envHome, _, _ := config.HomeEnv(os.Getenv) // init resolved it already
+	return runService(a, cfg, home, envHome, realServiceDeps(home, xdg), w)
+}
+
+// initLinger is the user and their linger state; known is false off Linux.
+func initLinger(home, xdg string) (user string, on, known bool) {
+	p := service.Real(home, xdg)
+	on, known = p.Linger()
+	return p.User, on, known
+}
+
+// initEnableLinger runs loginctl with the terminal attached, so polkit can ask
+// for a password.
+func initEnableLinger(user string, w io.Writer) error {
+	c := exec.Command("loginctl", "enable-linger", user)
+	c.Stdin, c.Stdout, c.Stderr = os.Stdin, w, w
+	return c.Run()
 }
 
 // initForwardLine tells how to reach a loopback-only CuliBox from another
