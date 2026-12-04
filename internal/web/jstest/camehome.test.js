@@ -80,7 +80,9 @@ test("cameHomeModel: a merged list with no prune command offers none; an unusabl
 // --- the drawing --------------------------------------------------------------------------------
 
 class El {
-  constructor(tag) { this.tag = tag; this.children = []; this.className = ""; this.attrs = {}; this.dataset = {}; this._text = ""; this.disabled = false; }
+  constructor(tag) { this.tag = tag; this.children = []; this.className = ""; this.attrs = {}; this._text = "";
+    // dataset.hfPath = "v" is the attribute data-hf-path, as in a browser.
+    this.dataset = new Proxy({}, { set: (t, k, v) => { t[k] = String(v); this.attrs["data-" + String(k).replace(/[A-Z]/g, (m) => "-" + m.toLowerCase())] = String(v); return true; } }); this.disabled = false; }
   set textContent(v) { this.children = []; this._text = String(v); }
   get textContent() { return this._text + this.children.map((c) => c.textContent).join(""); }
   set innerHTML(v) { throw new Error("innerHTML must not be used: " + v); }
@@ -98,10 +100,11 @@ function load(over) {
   const g = Object.assign({
     document: { createElement: (t) => new El(t), getElementById: (id) => root.all((n) => n.id === id)[0] || null },
     profiles: [{ name: "p", clone_of: "/r" }, { name: "q" }],
-    Date, Promise, setTimeout, clearTimeout, toasts: [], copied: [], calls: [], opened: [], quiet: 0,
+    Date, Promise, setTimeout, clearTimeout, toasts: [], copied: [], calls: [], opened: [], files: [], quiet: 0,
     showToast(m, o) { g.toasts.push([m, o && o.error ? "error" : ""]); },
     copyText(t, done) { g.copied.push(t); done(true); },
     openHandback(r) { g.opened.push(r); },
+    openReviewFile(q) { g.files.push(q); },
     refreshProfilesQuiet() { g.quiet++; },
     withPending: (el, label, fn) => fn(),
   }, over);
@@ -213,10 +216,33 @@ test("the row draws 'Runs on the host by itself: N', the path buttons carrying d
   assert.strictEqual(cls(lines[1], "pfv-came-host-err")[0].textContent, "could not list: git failed");
   assert.strictEqual(cls(lines[1], "pfv-came-hf").length, 0);
   assert.ok(!/Runs on the host by itself: 0/.test(host.textContent));
-  // a branch that has a hand-back record opens that record
-  const rev3 = buttons(lines[2]).filter((b) => b.textContent === "Review")[0];
-  rev3.onclick();
+  // a branch that has a hand-back record shows ONE Review, the row's own, which opens that record (its panel has the section)
+  assert.strictEqual(buttons(lines[2]).filter((b) => b.textContent === "Review").length, 0, "no second Review on the host-files line");
+  const rows = cls(host, "pfv-came-row");
+  const mainReview = buttons(rows[3]).filter((b) => b.textContent === "Review");
+  assert.strictEqual(mainReview.length, 1, "one Review in the whole row");
+  mainReview[0].onclick();
   assert.deepStrictEqual(c.g.opened[1], "rec9");
+});
+
+test("a path button opens that file in the viewer by profile and branch, with the base and the way back", async () => {
+  const evil = "--output=x\n<img src=x onerror=alert(1)>";
+  const d = dHF([
+    HFB({ rows: [{ path: evil, kind: "agent" }, { path: "CLAUDE.md", kind: "agent" }], count: 2 }),
+    HFB({ rows: [{ path: "x", kind: "env" }], count: 1 }, { branch: "flagged", flagged: 1, record: "rec9" }),
+  ]);
+  const c = load({ api: async () => d });
+  const host = mount(c, "p");
+  await c.cameHomeReload("p");
+  const [a, b] = cls(host, "pfv-came-hf");
+  a.onclick();
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(c.g.files)), [{ profile: "p", branch: "feat", base: "main", path: evil, back: { profile: "p", branch: "feat" } }], "the path goes as it is, as data");
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(c.g.opened)), [], "the panel is not opened by a path click");
+  b.onclick();
+  assert.strictEqual(c.g.files[1].path, "CLAUDE.md");
+  const last = cls(host, "pfv-came-hf")[2];
+  last.onclick();
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(c.g.files[2])), { profile: "p", branch: "flagged", base: "main", path: "x", back: "rec9" }, "a branch with a record goes back to that record");
 });
 
 test("a row with host files keeps its other buttons; the text never says safe or clean", async () => {

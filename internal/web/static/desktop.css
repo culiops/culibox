@@ -3367,6 +3367,9 @@
   #handback-modal .hb-file { padding: 6px 10px; border-left: 2px solid var(--warn); background: var(--warn-bg); overflow-wrap: anywhere; }
   #handback-modal .hb-path { font: var(--t-sm)/1.4 var(--font-mono); color: var(--fg); }
   #handback-modal .hb-why { font-size: var(--t-sm); color: var(--warn-fg); }
+  #handback-modal .hb-open { padding: 0; border: 0; background: transparent; font: inherit; color: inherit; cursor: pointer; text-align: left; max-width: 100%; overflow-wrap: anywhere; text-decoration: underline; text-decoration-color: var(--faint); }
+  #handback-modal .hb-open:hover { text-decoration-color: currentColor; }
+  #handback-modal .hb-open:focus-visible { outline: var(--focus); outline-offset: var(--focus-off); }
   #handback-modal .hb-detail { font-size: var(--t-sm); color: var(--muted); }
   #handback-modal .hb-sha { display: flex; align-items: center; gap: 8px; font-size: var(--t-sm); color: var(--muted); }
   #handback-modal .hb-shav { font: var(--t-xs)/1.4 var(--font-mono); color: var(--fg); overflow-wrap: anywhere; user-select: all; }

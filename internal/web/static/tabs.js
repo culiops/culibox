@@ -1977,6 +1977,33 @@ function openFile(path, opts) {
   nt.focusReader();
 }
 
+// openReviewFile opens one file of a box/<branch> in the read-only viewer, in review mode (#405): the changes the branch made to it, or a
+// card for a file with no text diff. q = {record?, profile?, branch, base, path, back?}: where the file is, what it is measured against
+// and the selection "Back to review" reopens. It is a pane tab on desktop and on the phone (the Files dock shows host files, which a box
+// branch's file is not), so it takes the path openFile's phone branch takes. The review panel closes. One tab per (profile, branch,
+// path): a second click focuses it and keeps its way back current.
+function openReviewFile(q) {
+  if (!q || typeof q.path !== "string" || q.path === "" || typeof q.branch !== "string" || q.branch === "") return;
+  // A full-page screen (Settings: the profile page lists what came home) hides the panes; it goes first.
+  if (typeof closePageHolds === "function" && closePageHolds(() => openReviewFile(q))) return;
+  if (typeof closeDialogFromUI === "function") closeDialogFromUI("handback-modal");
+  const id = rvKey(q);
+  let tab = null;
+  for (const c of cells) {
+    const t = c.tabs.find((x) => x.kind === "viewer" && x.id === id);
+    if (t) { setFocusedCell(c); c.activate(t); t.review.back = q.back; tab = t; break; }
+  }
+  if (!tab) {
+    const cell = focusedCellOrCreate();
+    tab = new ViewerTab(q.path, { review: q });
+    cell.addTab(tab);
+    renderGrid();
+  }
+  if (typeof mobileActive === "function" && typeof setMobileScreen === "function" && mobileActive(window.innerWidth)) setMobileScreen("terminal");
+  if (typeof renderMobileChips === "function") renderMobileChips();
+  tab.focusReader();
+}
+
 // repointViewer moves a viewer tab to another file (#53: a terminal link that
 // was not found here but exists in another checkout). The tab's name, key and
 // path change in place, so its position, focus and the line the link asked for

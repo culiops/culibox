@@ -62,7 +62,7 @@ function cameHomeHostModel(hf) {
 
 // cameHomeModel: what the section shows, from GET /api/profiles/{name}/branches, or null when there is
 // no section (not loaded, or not a private copy).
-// rows: one per box/* branch {branch, ahead, review, flagged, record, name, aheadText, flaggedText, host}
+// rows: one per box/* branch {branch, base, ahead, review, flagged, record, name, aheadText, flaggedText, host}
 // (host: the files host tools run by themselves, {text, paths, error}, or null).
 // merged: {text, prune} for the branches already on the base, or null. empty: the line for a repo with
 // nothing waiting. error: a state the server named (no base, git failed). cut: the list stopped at its
@@ -79,7 +79,7 @@ function cameHomeModel(d) {
     const ahead = typeof b.ahead === "number" && b.ahead > 0 ? b.ahead : 0;
     const flagged = typeof b.flagged === "number" && b.flagged > 0 ? b.flagged : 0;
     rows.push({
-      branch: b.branch, ahead, flagged,
+      branch: b.branch, base, ahead, flagged,
       review: typeof b.review === "string" ? b.review : "",
       record: typeof b.record === "string" ? b.record : "",
       name: "box/" + b.branch,
@@ -132,7 +132,9 @@ function cameHomeCopy(text) {
 }
 
 // cameHomeHostLine: "Runs on the host by itself: N", up to 3 path buttons (data-hf-path; the path is the
-// button's plain text) and Review, which opens the panel at this branch, or the server's error sentence.
+// button's plain text; one click opens it in the viewer) and Review, which opens the panel at this branch, or the
+// server's error sentence. A branch with a hand-back record has no Review here: the row's own Review opens that record,
+// whose panel has this list too.
 function cameHomeHostLine(r, h) {
   const line = cameHomeMk("div", "pfv-came-host");
   if (r.host.error) {
@@ -143,16 +145,18 @@ function cameHomeHostLine(r, h) {
   for (const p of r.host.paths) {
     const b = cameHomeMk("button", "pfv-came-hf", p);
     b.type = "button";
-    b.setAttribute("data-hf-path", p);
+    b.dataset.hfPath = p;
     b.title = p;
+    b.onclick = () => h.onOpenFile && h.onOpenFile(r, p);
     line.append(b);
   }
-  line.append(cameHomeBtn("Review", "pfv-link", "Review the files of " + r.name + " that run on the host by themselves", () => h.onReviewBranch && h.onReviewBranch(r)));
+  if (!r.record) line.append(cameHomeBtn("Review", "pfv-link", "Review the files of " + r.name + " that run on the host by themselves", () => h.onReviewBranch && h.onReviewBranch(r)));
   return line;
 }
 
 // cameHomeDraw: the section for a model. hooks: onCopy(text) for the copy buttons, onReview(record)
-// for a row's Review link and onReviewBranch(row) for the host-files line's Review. Pure drawing: no fetch here.
+// for a row's Review link, onReviewBranch(row) for the host-files line's Review and onOpenFile(row, path) for a path
+// button. Pure drawing: no fetch here.
 function cameHomeDraw(model, hooks) {
   const h = hooks || {};
   const sec = cameHomeMk("div", "pfv-came-sec");
@@ -229,6 +233,9 @@ function cameHomePaint(host) {
     // A branch with a hand-back record opens that record (its panel reads the files by record); one without
     // opens the panel at the profile and branch.
     onReviewBranch: (r) => openHandback(r.record ? r.record : { profile: name, branch: r.branch }),
+    // A path opens in the read-only viewer, asked for by profile and branch (it needs no record). "Back to review"
+    // returns to the record's panel when the branch has one, else to the branch's.
+    onOpenFile: (r, path) => openReviewFile({ profile: name, branch: r.branch, base: r.base, path, back: r.record ? r.record : { profile: name, branch: r.branch } }),
   }));
 }
 

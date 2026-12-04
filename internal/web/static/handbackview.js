@@ -94,9 +94,39 @@ function handbackLine(s) {
   return b;
 }
 
-function hbFileRow(f) {
+// hbOpenBtn: a path as a button. The path is the button's text and its accessible name: no box string goes into an
+// attribute. `run` opens the file in the read-only viewer (#405).
+function hbOpenBtn(path, run) {
+  const b = hbEl("button", "hb-open", path);
+  b.type = "button";
+  b.onclick = run;
+  return b;
+}
+
+// hbPathCell: the path line of a row: plain text, or the button that opens the file when the row has a way to.
+function hbPathCell(path, nav) {
+  const d = hbEl("div", "hb-path");
+  if (nav) d.appendChild(hbOpenBtn(path, () => hbOpenFile(nav, path)));
+  else d.textContent = path;
+  return d;
+}
+
+// hbOpenFile: open one file of this panel's branch in the viewer. nav = {q: {record?, profile, branch, base}, back}: what the panel
+// knows about its branch (the host-run answer fills profile and base in once it has loaded) and the selection "Back to review"
+// reopens. A click before the answer has arrived still opens: the base is then said to be unknown.
+function hbOpenFile(nav, path) {
+  if (typeof openReviewFile !== "function") return;
+  openReviewFile(Object.assign({}, nav.q, { path, back: nav.back }));
+}
+
+// hbNavRecord: the way into the viewer for a clone record. The record names its branch as box/<name> or <name>.
+function hbNavRecord(r) {
+  return { q: { record: r.id, profile: "", branch: String(r.branch || "").replace(/^box\//, ""), base: "" }, back: r.id };
+}
+
+function hbFileRow(f, nav) {
   const li = hbEl("li", "hb-file");
-  li.appendChild(hbEl("div", "hb-path", f.path));
+  li.appendChild(hbPathCell(f.path, nav));
   const why = f.classes.map(handbackClassText).join(" · ");
   if (why) li.appendChild(hbEl("div", "hb-why", why));
   if (f.detail) li.appendChild(hbEl("div", "hb-detail", f.detail));
@@ -121,25 +151,25 @@ function hbFileRow(f) {
   return li;
 }
 
-function hbGroupRow(g) {
+function hbGroupRow(g, nav) {
   const li = hbEl("li", "hb-group");
   const d = hbEl("details", "hb-gd");
   const parts = [];
   for (const c of ["executable", "exec-script", "archive"]) if (g.counts[c] > 0) parts.push(g.counts[c] + " " + handbackClassText(c).toLowerCase());
   d.appendChild(hbEl("summary", "hb-gsum", g.dir + " — " + g.files.length + " files (" + parts.join(", ") + ")"));
   const ul = hbEl("ul", "hb-list");
-  for (const f of g.files) ul.appendChild(hbFileRow(f));
+  for (const f of g.files) ul.appendChild(hbFileRow(f, nav));
   d.appendChild(ul);
   li.appendChild(d);
   return li;
 }
 
-// hbHostRow: one file the merge guard says host tools run by themselves. data-hf-path carries the path
-// for the one-click open (#405 Task 4); the path and the reason are text.
-function hbHostRow(r) {
+// hbHostRow: one file the merge guard says host tools run by themselves. data-hf-path marks the row; the path
+// is a button that opens the file in the viewer (#405); the path and the reason are text.
+function hbHostRow(r, nav) {
   const li = hbEl("li", "hb-hf");
-  li.setAttribute("data-hf-path", r.path);
-  li.appendChild(hbEl("div", "hb-path", r.path));
+  li.dataset.hfPath = r.path;
+  li.appendChild(hbPathCell(r.path, nav));
   li.appendChild(hbEl("div", "hb-why", r.reason));
   return li;
 }
@@ -147,20 +177,20 @@ function hbHostRow(r) {
 // hbHostPaint: the section's body for what the server answered (or for a failed request): the first 20
 // rows, the rest behind a <details>, or the empty sentence, or the error sentence. An error is never
 // painted as an empty list.
-function hbHostPaint(box, hf) {
+function hbHostPaint(box, hf, nav) {
   const m = hostFileRows(hf);
   if (m.error) { box.replaceChildren(hbEl("p", "hb-host-err", m.error)); return; }
   if (m.empty) { box.replaceChildren(hbEl("p", "hb-host-empty", m.empty)); return; }
   const kids = [];
   const ul = hbEl("ul", "hb-list");
-  for (const r of m.shown) ul.appendChild(hbHostRow(r));
+  for (const r of m.shown) ul.appendChild(hbHostRow(r, nav));
   if (m.shown.length) kids.push(ul);
   if (m.moreText) {
     if (m.rest.length) {
       const d = hbEl("details", "hb-host-more");
       d.appendChild(hbEl("summary", "hb-gsum", m.moreText));
       const more = hbEl("ul", "hb-list");
-      for (const r of m.rest) more.appendChild(hbHostRow(r));
+      for (const r of m.rest) more.appendChild(hbHostRow(r, nav));
       d.appendChild(more);
       if (m.unlisted) d.appendChild(hbEl("p", "hb-host-cut", m.unlisted));
       kids.push(d);
@@ -171,29 +201,37 @@ function hbHostPaint(box, hf) {
   box.replaceChildren(...kids);
 }
 
+// HB_REVIEW_MS: how long the panel waits for one review. The server gives up after 20 s and says why in a sentence; waiting
+// longer than that shows its sentence instead of a timeout of our own.
+const HB_REVIEW_MS = 25000;
+
 // hbHostLoad: fetch one review (GET /api/clone-review?...) and paint it into box. A request that fails is
-// a sentence naming the failure. A section that left the page meanwhile is painted into the void.
-async function hbHostLoad(url, box) {
+// a sentence naming the failure. A section that left the page meanwhile is painted into the void. The answer's
+// profile, branch and base are kept in nav, for the rows (and the #346 flag rows) that open a file.
+async function hbHostLoad(url, box, nav) {
   let hf;
   try {
-    hf = await api(url, { signal: typeof deadlineSignal === "function" ? deadlineSignal(15000) : undefined });
+    hf = await api(url, { signal: typeof deadlineSignal === "function" ? deadlineSignal(HB_REVIEW_MS) : undefined });
   } catch (e) {
     hf = { error: "Could not check the files that run on the host by themselves: " + ((e && e.message) || "unknown error") };
   }
   if (!hf || typeof hf !== "object") hf = { error: "Could not check the files that run on the host by themselves: no answer." };
-  hbHostPaint(box, hf);
+  if (nav && hf.base) nav.q.base = String(hf.base);
+  if (nav && typeof hf.profile === "string" && hf.profile) nav.q.profile = hf.profile;
+  if (nav && typeof hf.branch === "string" && hf.branch) nav.q.branch = hf.branch;
+  hbHostPaint(box, hf, nav);
 }
 
 // hbHostSection: "Runs on the host by itself" for one branch, read from url. Shows "Checking…" until the
 // list arrives.
-function hbHostSection(url) {
+function hbHostSection(url, nav) {
   const sec = hbEl("section", "hb-host");
   sec.appendChild(hbEl("h4", "hb-host-h", HOSTFILE_TITLE));
   sec.appendChild(hbEl("p", "hb-host-sub", HOSTFILE_SUBLINE));
   const box = hbEl("div", "hb-host-body");
   box.appendChild(hbEl("p", "hb-host-wait", "Checking…"));
   sec.appendChild(box);
-  hbHostLoad(url, box);
+  hbHostLoad(url, box, nav);
   return sec;
 }
 
@@ -207,7 +245,8 @@ function hbIsBranchSel(sel) {
 function hbBranchSection(sel) {
   const sec = hbEl("section", "hb-rec hb-branch");
   sec.appendChild(hbEl("h3", "hb-head", "box/" + sel.branch));
-  sec.appendChild(hbHostSection("/api/clone-review?profile=" + encodeURIComponent(sel.profile) + "&branch=" + encodeURIComponent(sel.branch)));
+  const nav = { q: { profile: sel.profile, branch: sel.branch, base: "" }, back: { profile: sel.profile, branch: sel.branch } };
+  sec.appendChild(hbHostSection("/api/clone-review?profile=" + encodeURIComponent(sel.profile) + "&branch=" + encodeURIComponent(sel.branch), nav));
   sec.appendChild(hbEl("p", "hint hb-foot", HANDBACK_NOT_A_SCAN));
   return sec;
 }
@@ -220,11 +259,13 @@ function hbRecord(r, onReviewed) {
   sec.appendChild(hbEl("h3", "hb-head", inPlace ? (r.workspace || "A folder") : (r.branch || "A branch") + (r.clone_of ? " · copy of " + r.clone_of : "")));
   sec.appendChild(hbEl("p", "hb-window", handbackWindowText(r)));
   // A private copy's record also gets the guard's list, above the flags; a folder has no branch to ask about.
-  if (!inPlace) sec.appendChild(hbHostSection("/api/clone-review?record=" + encodeURIComponent(r.id)));
+  // Its rows, and its #346 flag rows, open the file in the viewer; a folder's flags have no branch to diff.
+  const nav = inPlace ? null : hbNavRecord(r);
+  if (nav) sec.appendChild(hbHostSection("/api/clone-review?record=" + encodeURIComponent(r.id), nav));
   const rows = handbackRows(r);
   if (rows.length) {
     const ul = hbEl("ul", "hb-list");
-    for (const row of rows) ul.appendChild(row.kind === "group" ? hbGroupRow(row) : hbFileRow(row));
+    for (const row of rows) ul.appendChild(row.kind === "group" ? hbGroupRow(row, nav) : hbFileRow(row, nav));
     sec.appendChild(ul);
   } else if (r.truncated) {
     // Nothing was listed, but the scan did not finish: that is not "nothing flagged".

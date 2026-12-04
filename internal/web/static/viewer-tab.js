@@ -14,23 +14,26 @@ const VD_HL_MAX = 400000;
 // or image (<img>). It is a Cell tab (body-only); the Cell owns the tab bar.
 class ViewerTab {
   constructor(path, opts) {
+    // Review mode (#405): one file of a box/<branch> as the branch changed it, read through /api/clone-review/file, never from
+    // disk. `path` is a path inside the branch's repo, not a host path, so it is neither normalised nor ever stored in the layout.
+    this.review = (opts && opts.review && typeof opts.review === "object") ? opts.review : null;
     // Normalise once, here: tabs are keyed and matched by this string, and the
     // paste-path box hands over whatever was typed. "/home/u/./a.txt" would
     // otherwise open a second tab for a file already open, and survive that
     // file's deletion still rendering content that no longer exists.
-    if (typeof normalizePath === "function") path = normalizePath(path);
+    if (typeof normalizePath === "function" && !this.review) path = normalizePath(path);
     // A box viewer shows a file that exists only inside one session's box (the
     // Playwright output dir). It reads through boxFileURL, is read-only, and its
     // identity carries the session: two boxes' identically-named screenshots, and
     // a host file at the same path, are different tabs. Same shape as layout.js's
     // `b:` tab key — keep them in step.
     this.box = (opts && typeof opts.box === "string" && opts.box) || "";
-    this.id = this.box ? "view:box:" + this.box + ":" + path : "view:" + path;
+    this.id = this.review ? rvKey(this.review) : this.box ? "view:box:" + this.box + ":" + path : "view:" + path;
     this.kind = "viewer";
     this.path = path;
     // The prefix is the operator's cue that this is not a host file (the tree and
     // Edit behave differently, and the path means nothing on the host).
-    this.name = (this.box ? "box · " : "") + (path.split("/").pop() || path);
+    this.name = (this.review ? "review · " : this.box ? "box · " : "") + (path.split("/").pop() || path);
     this.statusText = "";
     this.onUpdate = null;
     this.auto = false;      // auto-reload poll on/off (per viewer, opt-in)
@@ -81,7 +84,8 @@ class ViewerTab {
     this.fontPx = null;     // transient live-zoom size (null = follow the global default)
     const ext0 = extOf(path);
     // which CSS var this viewer's text reads (null for images → zoom is a no-op)
-    this.zoomVar = IMAGE_EXTS.has(ext0) ? null : (MD_EXTS.has(ext0) ? "--fs-md" : "--fs-code");
+    // A review tab always shows diff text or a card, whatever the file's name says.
+    this.zoomVar = this.review ? "--fs-code" : IMAGE_EXTS.has(ext0) ? null : (MD_EXTS.has(ext0) ? "--fs-md" : "--fs-code");
 
     this.el = document.createElement("div");
     this.el.className = "tab-body viewer-body";
@@ -119,11 +123,11 @@ class ViewerTab {
     this.content.addEventListener("scroll", () => {
       if (this.lineMenuOpen) { this.lineMenuOpen = false; closeRowMenu(); } // fixed-position: it would leave its number behind
     }, { passive: true });
-    this.isImage = IMAGE_EXTS.has(ext0);
+    this.isImage = !this.review && IMAGE_EXTS.has(ext0);
     // Changes mode: the pane shows this file's diff vs HEAD instead of the file
     // (spec 5.2). Only a host text file has one. opts.view === "changes" opens
     // straight into it (a tree badge's click, openFile / drawerShowFile).
-    this.changes = !!(opts && opts.view === "changes") && !this.isImage && !this.box;
+    this.changes = !!(opts && opts.view === "changes") && !this.isImage && !this.box && !this.review;
     if (this.changes) this.pendingLine = null; // a diff has no line to reveal
     this.diffSeq = 0;       // a newer diff read overtakes an older one
     this.viewSeq = 0;       // bumped on every switch between the file and its diff (viewReplyPaints)
@@ -137,7 +141,8 @@ class ViewerTab {
     this.host = (opts && opts.host) || null;
     this.dirtyTimer = null;
     this.dirtyShown = false;
-    this.toolbarApi = buildViewerToolbar(this, this.host);
+    this.reviewSeq = 0;     // a newer review read overtakes an older one
+    this.toolbarApi = this.review ? buildReviewToolbar(this) : buildViewerToolbar(this, this.host);
     this.toolbar = this.toolbarApi.el;
     // The one-line note over a file opened from another checkout (altOpened). Like
     // the find bar it sits outside the scroller, so no render ever removes it.
@@ -279,6 +284,7 @@ class ViewerTab {
 
   // onLineNumClick opens the path:line menu for the number that was clicked.
   onLineNumClick(e) {
+    if (this.review) return; // the line menu copies and inserts host paths; this path is one inside a branch
     const num = e.target.closest && e.target.closest(".vl-n");
     if (!num || !this.content.contains(num)) return;
     const line = Number(num.parentElement.dataset.n);
@@ -347,12 +353,13 @@ class ViewerTab {
   // The toolbar's actions as methods (viewertoolbar.js calls these).
   reload() { return this.load(); }
   download() {
+    if (this.review) return; // no box bytes leave through the review viewer
     downloadPath(this.path, false, this.box ? boxFileURL(this.box, this.path, true) : undefined);
   }
   copy(btn) { this.copyContents(btn || null); }
   fontStep(d) { this.zoom(d * fontPrefs.STEP); }
   toggleAuto() {
-    if (this.changes) return; // the diff is not re-read on a timer: each read starts a container
+    if (this.changes || this.review) return; // the diff is not re-read on a timer: each read starts a container
     this.auto = !this.auto;
     if (this.auto) this.timer = setInterval(() => this.load(true), 2000);
     else { clearInterval(this.timer); this.timer = null; }
@@ -398,7 +405,7 @@ class ViewerTab {
   // showChanges puts the diff on screen (or re-reads it when it already is: a
   // badge click after the file changed again). Says whether it could.
   showChanges() {
-    if (this.isImage || this.box) return false;
+    if (this.isImage || this.box || this.review) return false; // a review tab IS a diff already
     if (this.editing) { showToast("Save or cancel your edit first"); return false; }
     if (!this.changes) {
       this.changes = true;
@@ -467,7 +474,7 @@ class ViewerTab {
     bar.className = "vd-bar";
     const h = document.createElement("span");
     h.className = "vd-title";
-    h.textContent = "Changes vs HEAD";
+    h.textContent = this.review ? rvHeaderText(this.review) : "Changes vs HEAD";
     bar.append(h);
     if (truncated) {
       const t = document.createElement("span");
@@ -476,6 +483,38 @@ class ViewerTab {
       bar.append(t);
     }
     return bar;
+  }
+
+  // backToReview reopens the review panel at the selection this file was opened from (the record, or the profile and branch).
+  backToReview() {
+    const back = this.review && this.review.back;
+    if (back === undefined || back === null) return;
+    openHandback(back);
+  }
+
+  // loadReview reads this file's change in the box branch (GET /api/clone-review/file) and paints it: the diff through the same
+  // rendering as Changes vs HEAD, or a card for what has no text diff. A failed read is a sentence under the header. A newer
+  // read (Reload) overtakes an older one.
+  async loadReview() {
+    const seq = ++this.reviewSeq;
+    this.setStatus("loading…");
+    const res = await fsRead(undefined, rvUrl(this.review));
+    if (seq !== this.reviewSeq || this.disposed) return;
+    const o = rvOutcome(res);
+    if (o.view === "rows") this.renderDiff(o.rows, o.diff, o.truncated);
+    else this.renderReviewNote(o);
+    this.applyScroll();
+    this.setStatus("");
+  }
+
+  // renderReviewNote puts a card or a sentence under the header: the states of a review file that have no rows.
+  renderReviewNote(o) {
+    this.content.replaceChildren(this.diffHeader(false), o.view === "card" ? rvCardNode(o.card) : rvMsgNode(o.text, o.cls));
+    this.showingMsg = true;
+    this.hasLines = false;
+    this.lastContent = null;
+    this.copyRefusal = o.view === "card" ? (o.card.kind === "deleted" ? "empty" : "binary") : "unreadable";
+    this.findRefresh();
   }
 
   // diffMessage shows a state with no rows under the header. `refusal` is the
@@ -574,6 +613,7 @@ class ViewerTab {
   // churn and skips the re-render when the content is unchanged. Scroll is no
   // longer its business: every render path ends in applyScroll().
   async load(poll) {
+    if (this.review) return this.loadReview();
     // A poll tick or the manual ⟳ must never silently replace a live edit: the
     // success path below ends in renderCode()/renderMarkdown(), both of which
     // call content.replaceChildren(...) and would tear the CodeMirror editor +
@@ -856,7 +896,8 @@ class ViewerTab {
   // those non-editable; "empty" is the one refusal reason that is still editable,
   // since Step 1 above seeds an empty buffer with a real version).
   enterEdit() {
-    if (this.editing || this.box || this.readOnly) return; // a box file is read-only (no button either; this guards a stray caller)
+    if (this.editing || this.box || this.readOnly) return;
+    if (this.review) return; // a box branch's file is read-only: there is nothing on the host to edit // a box file is read-only (no button either; this guards a stray caller)
     if (this.changes) return; // a diff is read-only too
     if (this.copyRefusal && this.copyRefusal !== "empty") return; // image/binary/loading/error stay non-editable
     // The vendor bundle can fail to reach the browser (blocked, offline, a

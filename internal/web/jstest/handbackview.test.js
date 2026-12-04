@@ -18,12 +18,13 @@ function page(over) {
   byId["side-flagged"].hidden = true;
   doc.getElementById = (id) => byId[id] || null;
   doc.createElement = (t) => new Node(t, doc);
-  const log = { api: [], bodies: [], dialogs: [], errors: [], toasts: [], copies: [], refreshed: 0, profiles: 0 };
+  const log = { api: [], bodies: [], dialogs: [], errors: [], toasts: [], copies: [], opened: [], deadlines: [], refreshed: 0, profiles: 0 };
   const state = { records: [], width: 1280, fail: null, review: null };
   const ctx = vm.createContext({
     document: doc, window: { get innerWidth() { return state.width; } }, Date, Set, Promise, setTimeout, clearTimeout, encodeURIComponent,
     mobileActive: (w) => w <= 700,
-    deadlineSignal: () => undefined,
+    deadlineSignal: (ms) => { log.deadlines.push(ms); return undefined; },
+    openReviewFile: (q) => log.opened.push(q),
     api: async (p, o) => {
       log.api.push([p, o && o.method || "GET"]);
       log.bodies.push(o && o.body);
@@ -438,7 +439,8 @@ test("a hostile path is text; the section never says safe or clean", async () =>
   const row = sec.querySelectorAll(".hb-hf")[0];
   assert.strictEqual(row.getAttribute("data-hf-path"), evil);
   assert.strictEqual(row.querySelector(".hb-path").textContent, evil);
-  assert.strictEqual(row.querySelector(".hb-path").children.length, 0);
+  assert.deepStrictEqual(row.querySelector(".hb-path").children.map((c) => c.tag), ["button"], "the path cell holds the button and nothing else");
+  assert.strictEqual(row.querySelector(".hb-path").children[0].children.length, 0, "the path is the button's text, not markup");
   let tags = [];
   const walk = (n) => { tags.push(n.tag); (n.children || []).forEach(walk); };
   walk(sec);
@@ -485,4 +487,131 @@ test("no innerHTML in handbackview.js or handbackmodel.js", () => {
     const src = fs.readFileSync(path.join(STATIC, f), "utf8").replace(/\/\/.*$/gm, "");
     assert.ok(!/innerHTML|insertAdjacentHTML|outerHTML/.test(src), f);
   }
+});
+
+// --- one click to the viewer (#405 Task 4) ------------------------------------------------------
+
+const openBtn = (row) => row.querySelector("button");
+
+test("a guard row is a button that opens that file by record, with the base and the way back", async () => {
+  const pg = page();
+  const id = "a".repeat(32);
+  pg.state.records = [CLONE()];
+  pg.state.review = HF([hfr(".mcp.json", "mcp"), hfr("CLAUDE.md", "agent")]);
+  await pg.ctx.openHandback();
+  await tick();
+  const rows = pg.byId["hb-body"].querySelectorAll(".hb-hf");
+  assert.deepStrictEqual(rows.map((r) => openBtn(r).tag), ["button", "button"]);
+  assert.deepStrictEqual(rows.map((r) => openBtn(r).textContent), [".mcp.json", "CLAUDE.md"], "the path is the button's text");
+  assert.deepStrictEqual(rows.map((r) => r.querySelector(".hb-path").textContent), [".mcp.json", "CLAUDE.md"]);
+  assert.strictEqual(openBtn(rows[0]).type, "button");
+  openBtn(rows[1]).click();
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(pg.log.opened)), [{ record: id, profile: "p", branch: "feat", base: "main", path: "CLAUDE.md", back: id }]);
+});
+
+test("rows folded under 'and N more' open the viewer too", async () => {
+  const pg = page();
+  pg.state.records = [CLONE()];
+  pg.state.review = HF(Array.from({ length: 22 }, (_, i) => hfr("f" + i)));
+  await pg.ctx.openHandback();
+  await tick();
+  const folded = pg.byId["hb-body"].querySelector(".hb-host-more").querySelectorAll(".hb-hf");
+  assert.strictEqual(folded.length, 2);
+  openBtn(folded[1]).click();
+  assert.strictEqual(pg.log.opened[0].path, "f21");
+});
+
+test("a #346 flag row of a clone record is a button too, with no data-hf-path (that marks guard rows only)", async () => {
+  const pg = page();
+  const id = "a".repeat(32);
+  pg.state.records = [CLONE({ branch: "box/feat", flags: [flag("bin/tool", ["executable"]), flag("<b>x.sh", ["exec-script"])] })];
+  pg.state.review = HF([hfr("CLAUDE.md")]);
+  await pg.ctx.openHandback();
+  await tick();
+  const rows = pg.byId["hb-body"].querySelectorAll(".hb-file");
+  assert.strictEqual(rows.length, 2);
+  assert.deepStrictEqual(rows.map((r) => openBtn(r).textContent), ["bin/tool", "<b>x.sh"]);
+  assert.strictEqual(pg.byId["hb-body"].querySelectorAll(".hb-file[data-hf-path]").length, 0);
+  assert.strictEqual(pg.byId["hb-body"].querySelectorAll("[data-hf-path]").length, 1, "only the one guard row");
+  openBtn(rows[1]).click();
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(pg.log.opened[0])), { record: id, profile: "p", branch: "feat", base: "main", path: "<b>x.sh", back: id });
+});
+
+test("a flag row clicked before the host-run list has loaded still opens: the record's branch, the base said as unknown", async () => {
+  const pg = page();
+  pg.state.review = () => new Promise(() => {});
+  pg.state.records = [CLONE({ branch: "box/feat", flags: [flag("bin/tool", ["executable"])] })];
+  await pg.ctx.openHandback();
+  await tick();
+  openBtn(pg.byId["hb-body"].querySelector(".hb-file")).click();
+  const q = JSON.parse(JSON.stringify(pg.log.opened[0]));
+  assert.deepStrictEqual([q.record, q.branch, q.base, q.path], ["a".repeat(32), "feat", "", "bin/tool"]);
+});
+
+test("a flag row after a failed host-run list opens with the record's branch and no base", async () => {
+  const pg = page();
+  pg.state.review = { error: "git failed" };
+  pg.state.records = [CLONE({ branch: "feat", flags: [flag("bin/tool", ["executable"])] })];
+  await pg.ctx.openHandback();
+  await tick();
+  openBtn(pg.byId["hb-body"].querySelector(".hb-file")).click();
+  const q = pg.log.opened[0];
+  assert.deepStrictEqual([q.branch, q.base], ["feat", ""]);
+});
+
+test("flag rows inside a folder group open the viewer", async () => {
+  const pg = page();
+  pg.state.review = HF([]);
+  const many = Array.from({ length: 22 }, (_, i) => flag("dist/f" + i + ".bin", ["archive"]));
+  pg.state.records = [CLONE({ flags: many })];
+  await pg.ctx.openHandback();
+  await tick();
+  const grouped = pg.byId["hb-body"].querySelectorAll(".hb-gd .hb-file");
+  assert.ok(grouped.length > 0, "the 22 files fold into a folder group");
+  openBtn(grouped[0]).click();
+  assert.match(pg.log.opened[0].path, /^dist\/f\d+\.bin$/);
+});
+
+test("an in-place record's flag rows are not buttons (out of scope: there is no branch to diff)", async () => {
+  const pg = page();
+  pg.state.records = [REC({ flags: [flag("a.pdf", ["extension-mismatch"])] })];
+  await pg.ctx.openHandback();
+  assert.strictEqual(pg.byId["hb-body"].querySelectorAll("button.hb-open").length, 0);
+  assert.strictEqual(pg.byId["hb-body"].querySelector(".hb-path").textContent, "a.pdf");
+});
+
+test("a branch selection's rows open by profile and branch, going back to that selection", async () => {
+  const pg = page();
+  pg.state.review = HF([hfr("CLAUDE.md")]);
+  await pg.ctx.openHandback({ profile: "p", branch: "feat" });
+  await tick();
+  openBtn(pg.byId["hb-body"].querySelector(".hb-hf")).click();
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(pg.log.opened)), [{ profile: "p", branch: "feat", base: "main", path: "CLAUDE.md", back: { profile: "p", branch: "feat" } }]);
+});
+
+test("a hostile path stays text in the button and goes to the viewer as data", async () => {
+  const pg = page();
+  const evil = "--output=x\n<img src=x onerror=alert(1)>";
+  pg.state.records = [CLONE({ flags: [flag(evil, ["executable"])] })];
+  pg.state.review = HF([hfr(evil)]);
+  await pg.ctx.openHandback();
+  await tick();
+  const body = pg.byId["hb-body"];
+  const btns = body.querySelectorAll("button.hb-open");
+  assert.deepStrictEqual(btns.map((b) => b.textContent), [evil, evil]);
+  assert.ok(btns.every((b) => b.children.length === 0));
+  assert.deepStrictEqual(btns.map((b) => Object.keys(b.attrs)), [[], []], "no box string in a button's attributes");
+  btns[0].click();
+  assert.strictEqual(pg.log.opened[0].path, evil);
+});
+
+test("the review request waits longer than the server's 20 s", async () => {
+  const pg = page();
+  pg.state.records = [CLONE()];
+  pg.state.review = HF([]);
+  await pg.ctx.openHandback();
+  await pg.ctx.openHandback({ profile: "p", branch: "feat" });
+  await tick();
+  const waits = pg.log.deadlines.filter((ms) => ms > 8000);
+  assert.deepStrictEqual(waits, [25000, 25000]);
 });
