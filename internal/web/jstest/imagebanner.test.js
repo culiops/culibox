@@ -63,7 +63,7 @@ function page() {
   new vm.Script(read("imagebanner.js"), { filename: "imagebanner.js" }).runInContext(ctx);
   const tickAll = () => { for (const t of [...timers.values()]) t.fn(); };
   const tickMs = (ms) => { for (const t of [...timers.values()]) if (t.ms === ms) t.fn(); };
-  return { box, doc, slot, timers, store, tickAll, tickMs };
+  return { box, doc, slot, timers, store, tickAll, tickMs, run: (code) => vm.runInContext(code, ctx) };
 }
 const flush = async () => { for (let i = 0; i < 6; i++) await new Promise((r) => setImmediate(r)); };
 const buttons = (n) => n.querySelectorAll("button");
@@ -540,4 +540,201 @@ test("the module loads in a plain vm context with no require and no module", () 
   for (const f of ["imageBannerModel", "imageBannerStart", "imageBannerSync", "imageBannerConfirm"]) {
     assert.strictEqual(typeof box[f], "function", f);
   }
+});
+
+// ---- final review of #389: poll guards, Close, lost contact, binary_replaced, M4 ----
+
+const LOST = "Lost contact with CuliBox; reload the page to see the setup's progress.";
+const jobReqs = (box) => box.fetched.filter((p) => p === "/api/box-image/setup").length;
+
+test("job poll: no new request while one is pending, and one again after it answers", async () => {
+  const { box, tickMs } = page();
+  box.job = { ...RUNNING };
+  box.imageBannerStart();
+  await flush();
+  let resolve;
+  box.job = new Promise((r) => { resolve = r; });
+  const before = jobReqs(box);
+  tickMs(JOBMS); tickMs(JOBMS); tickMs(JOBMS);
+  assert.strictEqual(jobReqs(box), before + 1, "three ticks while one request is pending ask once");
+  resolve({ ...RUNNING, elapsed_ms: 7000 });
+  await flush();
+  box.job = { ...RUNNING, elapsed_ms: 8000 };
+  tickMs(JOBMS);
+  await flush();
+  assert.strictEqual(jobReqs(box), before + 2);
+});
+
+test("job poll: a pending request that fails frees the guard", async () => {
+  const { box, tickMs } = page();
+  box.job = { ...RUNNING };
+  box.imageBannerStart();
+  await flush();
+  let reject;
+  box.job = new Promise((_, r) => { reject = r; });
+  const before = jobReqs(box);
+  tickMs(JOBMS);
+  reject(err(500, "", "boom"));
+  await flush();
+  box.job = { ...RUNNING };
+  tickMs(JOBMS);
+  assert.strictEqual(jobReqs(box), before + 2);
+});
+
+test("job poll: a late running reply after the job was seen done does not bring the banner back to running", async () => {
+  const { box, slot, timers, tickMs, run } = page();
+  box.job = { ...RUNNING };
+  box.imageBannerStart();
+  await flush();
+  let resolve;
+  box.job = new Promise((r) => { resolve = r; });
+  tickMs(JOBMS); // a request for job 3 is out
+  run("imageBannerJob = " + JSON.stringify(DONE) + "; imageBannerJobStop(); imageBannerSync();"); // the job was seen done meanwhile
+  assert.strictEqual(slot.children[0].querySelector(".banner-title").textContent, "The box image is set up.");
+  resolve({ ...RUNNING, elapsed_ms: 9000 }); // ...and the late answer says running
+  await flush();
+  assert.strictEqual(slot.children[0].querySelector(".banner-title").textContent, "The box image is set up.", "stays done");
+  assert.strictEqual(Array.from(timers.values()).filter((t) => t.ms === JOBMS).length, 0, "no poll restarted");
+});
+
+test("job poll: a reply for an older job id is ignored; a newer job's is taken", async () => {
+  const { box, slot, tickMs } = page();
+  box.job = { ...RUNNING, id: 5 };
+  box.imageBannerStart();
+  await flush();
+  box.job = { ...RUNNING, id: 4, elapsed_ms: 99000, lines: ["from the old job"] };
+  tickMs(JOBMS);
+  await flush();
+  assert.strictEqual(slot.children[0].querySelector(".banner-title").textContent, "Setting up the box image… 5 s");
+  assert.strictEqual(slot.children[0].querySelector(".img-last").textContent, "pulling layer 2/9");
+  box.job = { ...RUNNING, id: 6, elapsed_ms: 2000, lines: ["new job"] };
+  tickMs(JOBMS);
+  await flush();
+  assert.strictEqual(slot.children[0].querySelector(".banner-title").textContent, "Setting up the box image… 2 s");
+});
+
+test("Close on done clears the cached report first: no update banner before the refetch answers", async () => {
+  const { box, slot, tickMs } = page();
+  box.job = { ...RUNNING, id: 3 };
+  box.imageBannerStart();
+  await flush();
+  box.job = DONE;
+  tickMs(JOBMS);
+  await flush();
+  let resolve;
+  box.image = new Promise((r) => { resolve = r; }); // the refetch, still pending
+  btn(slot, "Close").click();
+  await flush();
+  assert.strictEqual(slot.hidden, true, "the stale \"newer image\" is not repainted while the report is fetched");
+  assert.strictEqual(slot.children.length, 0);
+  resolve(UPDATE); // a really newer image: it shows from the fresh answer
+  await flush();
+  assert.strictEqual(slot.children[0].querySelector(".banner-title").textContent, T_UPDATE);
+});
+
+test("Close on failed also clears the cached report before refetching", async () => {
+  const { box, slot, tickMs } = page();
+  box.job = { ...RUNNING, id: 3 };
+  box.imageBannerStart();
+  await flush();
+  box.job = FAILED;
+  tickMs(JOBMS);
+  await flush();
+  box.image = new Promise(() => {});
+  btn(slot, "Close").click();
+  await flush();
+  assert.strictEqual(slot.hidden, true);
+});
+
+test("job poll: three failures in a row stop the poll and say contact was lost; a success in between resets the count", async () => {
+  const { box, slot, timers, tickMs } = page();
+  box.job = { ...RUNNING };
+  box.imageBannerStart();
+  await flush();
+  const base = jobReqs(box);
+  box.job = err(401, "", "sign in again");
+  tickMs(JOBMS); await flush();
+  tickMs(JOBMS); await flush();
+  box.job = { ...RUNNING, elapsed_ms: 8000 };
+  tickMs(JOBMS); await flush(); // a success: the count starts over
+  box.job = err(401, "", "sign in again");
+  tickMs(JOBMS); await flush();
+  tickMs(JOBMS); await flush();
+  assert.strictEqual(Array.from(timers.values()).filter((t) => t.ms === JOBMS).length, 1, "two failures after a success: still polling");
+  assert.strictEqual(slot.querySelector(".img-last").textContent, "pulling layer 2/9");
+  tickMs(JOBMS); await flush(); // the third in a row
+  assert.strictEqual(jobReqs(box), base + 6);
+  assert.strictEqual(Array.from(timers.values()).filter((t) => t.ms === JOBMS).length, 0, "the poll stopped");
+  const b = slot.children[0];
+  assert.strictEqual(b.querySelector(".banner-title").textContent, "Setting up the box image… 8 s", "the running state's text stays");
+  const line = b.querySelector(".img-last");
+  assert.strictEqual(line.textContent, LOST);
+  assert.ok(line.className.includes("muted"), "a muted line");
+  assert.deepStrictEqual(labels(slot), [], "still no button");
+  tickMs(JOBMS); await flush();
+  assert.strictEqual(jobReqs(box), base + 6, "no fourth request");
+});
+
+test("job poll: lost contact on the phone keeps the row and puts the line in .banner-more", async () => {
+  const { box, slot, tickMs } = page();
+  box.phone = true;
+  box.job = { ...RUNNING };
+  box.imageBannerStart();
+  await flush();
+  box.job = err(401, "", "x");
+  for (let i = 0; i < 3; i++) { tickMs(JOBMS); await flush(); }
+  assert.strictEqual(slot.querySelector(".banner-tog").textContent, "Setting up the box image… 5 s");
+  assert.strictEqual(slot.querySelector(".banner-more .img-last").textContent, LOST);
+});
+
+test("409 binary_replaced: the message is a toast, no job is followed and no poll starts", async () => {
+  const { box, slot, timers } = page();
+  const msg = "CuliBox was replaced on disk since it started. Restart it first, then set up the box.";
+  box.postResult = err(409, "binary_replaced", msg);
+  box.imageBannerStart();
+  await flush();
+  const base = jobReqs(box);
+  btn(slot, "Set up box…").click();
+  await flush();
+  assert.deepStrictEqual(box.toasts, [[msg, true]]);
+  assert.strictEqual(Array.from(timers.values()).filter((t) => t.ms === JOBMS).length, 0, "no job poll");
+  assert.strictEqual(jobReqs(box), base, "no job fetch");
+  assert.strictEqual(slot.children[0].querySelector(".banner-title").textContent, T_UPDATE, "the update banner stays");
+});
+
+test("M4: a pinned box_image with stale-unknown shows no banner; a pinned update still shows the line", async () => {
+  const { box, slot } = page();
+  const pinned = { verdict: "stale-unknown", explicit: true, want: "", configured: "ghcr.io/x/y:dated", info: { id: "sha256:" + "a".repeat(64) } };
+  assert.strictEqual(box.imageBannerModel(pinned, null, null, null), null);
+  assert.ok(box.imageBannerModel({ ...pinned, explicit: false }, null, null, null), "unpinned stale-unknown still shows");
+  assert.ok(box.imageBannerModel({ ...UPDATE, explicit: true, config_line: "L" }, null, null, null), "pinned update still shows");
+  box.image = pinned;
+  box.imageBannerStart();
+  await flush();
+  assert.strictEqual(slot.hidden, true);
+  assert.strictEqual(slot.children.length, 0);
+});
+
+test("M4: the dismiss key is want, else info.id, else configured; an empty want no longer hides every stale-unknown", async () => {
+  const idA = "sha256:" + "a".repeat(64);
+  const idB = "sha256:" + "b".repeat(64);
+  const stale = (over) => ({ verdict: "stale-unknown", explicit: false, want: "", configured: "culibox-box:1", info: { id: idA }, ...over });
+  const { box, slot, store, tickMs } = page();
+  assert.strictEqual(box.imageBannerModel(stale(), null, idA, null), null, "dismissed by info.id");
+  assert.ok(box.imageBannerModel(stale({ info: { id: idB } }), null, idA, null), "another image id comes back");
+  assert.ok(box.imageBannerModel(stale(), null, "", null), "the old empty-want key hides nothing now");
+  assert.strictEqual(box.imageBannerModel(stale({ info: undefined }), null, "culibox-box:1", null), null, "falls back to configured");
+  assert.ok(box.imageBannerModel(stale({ info: undefined, configured: "culibox-box:2" }), null, "culibox-box:1", null));
+  assert.strictEqual(box.imageBannerModel({ ...UPDATE }, null, "sha256:aaa", null), null, "want still wins when present");
+  // End to end: Dismiss stores the info.id and a different image shows again.
+  box.image = stale();
+  box.imageBannerStart();
+  await flush();
+  btn(slot, "Dismiss").click();
+  assert.strictEqual(store.get(KEY), idA);
+  assert.strictEqual(slot.hidden, true);
+  box.image = stale({ info: { id: idB } });
+  tickMs(IMGMS);
+  await flush();
+  assert.strictEqual(slot.hidden, false, "a different stale image shows the banner again");
 });

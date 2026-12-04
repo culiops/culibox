@@ -7,8 +7,9 @@
 // localStorage: a newer image brings the banner back). With a pinned box_image in the config the page cannot change the pin: it
 // shows the line to set, with Copy. While setup runs the banner shows the elapsed time and the last output line (GET
 // /api/box-image/setup every second, only while a job runs); it ends in "set up" or "failed", each with Close. Founder rule: the
-// only action is Set up box…; no restart, kill, force or recreate button. Every string from the server reaches the page as
-// text. A fetch that never succeeded (404 with no box layer) shows no banner; one that fails after a banner was shown keeps it.
+// only action is Set up box…; no restart, kill, force or recreate button. A pinned box_image that is merely old (stale-unknown)
+// shows nothing. After three failed polls in a row (not a 404) the poll stops and the banner says contact was lost. A refused
+// start (409 binary_replaced, 403) is a toast with the server's words. Every string from the server reaches the page as text. A fetch that never succeeded (404 with no box layer) shows no banner; one that fails after a banner was shown keeps it.
 //
 // On the phone it is the same banner in the same slot as one row (the title a disclosure button, Dismiss or Close beside it);
 // the rest sits in .banner-more. No poll of its own: crossing the phone edge repaints from the last answer.
@@ -18,6 +19,8 @@ const IMAGE_BANNER_JOB_MS = 1000;
 const IMAGE_BANNER_DISMISS_KEY = "agent-box:imageBannerDismissed";
 const IMAGE_BANNER_MAC_NOTE = "On this Mac, a changed VM folder list is applied too (a VM restart); setup refuses while any box runs.";
 const IMAGE_BANNER_PIN = "Your config pins box_image. To use the new one, set:";
+const IMAGE_BANNER_LOST = "Lost contact with CuliBox; reload the page to see the setup's progress.";
+const IMAGE_BANNER_LOST_AFTER = 3; // failed job polls in a row before the poll stops
 const IMAGE_BANNER_HINT = "Run it in a terminal to see every step: ";
 const IMAGE_BANNER_CMD = "culibox box setup";
 
@@ -25,6 +28,9 @@ let imageBannerTimer = null;
 let imageBannerJobTimer = null;
 let imageBannerReport = null;
 let imageBannerJob = null;
+let imageBannerJobBusy = false; // a job poll request is pending
+let imageBannerJobFails = 0; // job polls that failed in a row (not 404)
+let imageBannerLost = false; // the poll gave up after those failures
 let imageBannerDismissed = null; // the want the user dismissed, or null
 let imageBannerClosed = null; // the id of the done or failed job whose Close was pressed
 let imageBannerKey = null;
@@ -39,13 +45,25 @@ function imageBannerElapsed(ms) {
   return n < 60000 ? Math.floor(n / 1000) + " s" : Math.floor(n / 60000) + " min";
 }
 
-// imageBannerModel(report, job, dismissedWant, closedJobId): null (nothing to say) or {kind: "update" | "running" | "done" |
-// "failed", title, ...}. A job wins over the report: running always, done and failed until their Close.
-function imageBannerModel(report, job, dismissedWant, closedJobId) {
+// imageBannerDismissKey(report): what Dismiss remembers: the wanted image, else the id of the image that is there, else the
+// configured name. A stale-unknown report has no want, so an empty key would hide every future one.
+function imageBannerDismissKey(report) {
+  if (!report || typeof report !== "object") return "";
+  if (typeof report.want === "string" && report.want) return report.want;
+  const id = report.info && typeof report.info === "object" ? report.info.id : "";
+  if (typeof id === "string" && id) return id;
+  return typeof report.configured === "string" ? report.configured : "";
+}
+
+// imageBannerModel(report, job, dismissedKey, closedJobId, lost): null (nothing to say) or {kind: "update" | "running" | "done" |
+// "failed", title, ...}. A job wins over the report: running always, done and failed until their Close. lost: the job poll gave
+// up, so a running banner says so where the last output line would be.
+function imageBannerModel(report, job, dismissedWant, closedJobId, lost) {
   if (job && typeof job === "object") {
     if (job.state === "running") {
       const lines = Array.isArray(job.lines) ? job.lines : [];
-      return { kind: "running", title: "Setting up the box image… " + imageBannerElapsed(job.elapsed_ms), last: lines.length ? String(lines[lines.length - 1]) : "", jobId: job.id };
+      const last = lost ? IMAGE_BANNER_LOST : lines.length ? String(lines[lines.length - 1]) : "";
+      return { kind: "running", title: "Setting up the box image… " + imageBannerElapsed(job.elapsed_ms), last, lost: lost === true, jobId: job.id };
     }
     if (job.id !== closedJobId && job.state === "done") {
       return { kind: "done", title: "The box image is set up.", jobId: job.id };
@@ -59,7 +77,9 @@ function imageBannerModel(report, job, dismissedWant, closedJobId) {
   }
   if (!report || typeof report !== "object") return null;
   if (report.verdict !== "update" && report.verdict !== "stale-unknown") return null;
-  const want = typeof report.want === "string" ? report.want : "";
+  // A pinned box_image that is merely old: the page has nothing to offer for a deliberate pin.
+  if (report.verdict === "stale-unknown" && report.explicit === true) return null;
+  const want = imageBannerDismissKey(report);
   if (dismissedWant !== null && dismissedWant !== undefined && dismissedWant === want) return null;
   const mb = Number(report.download_mb);
   const title = report.verdict === "update"
@@ -124,7 +144,7 @@ function imageBannerParts(model) {
     imageBannerLive = { title: null, last: null };
     if (model.last) {
       const p = document.createElement("p");
-      p.className = "img-last t-sm muted";
+      p.className = "img-last t-sm muted"; // the last output line, or the lost-contact line
       p.textContent = model.last;
       imageBannerLive.last = p;
       body.push(p);
@@ -226,11 +246,11 @@ function paintImageBanner(slot, model, phone) {
 function imageBannerSync() {
   const slot = document.getElementById("image-banner-slot");
   const phone = typeof mobileActive === "function" && mobileActive(window.innerWidth);
-  const model = imageBannerModel(imageBannerReport, imageBannerJob, imageBannerDismissed, imageBannerClosed);
+  const model = imageBannerModel(imageBannerReport, imageBannerJob, imageBannerDismissed, imageBannerClosed, imageBannerLost);
   const side = phone ? "p|" : "d|";
   let key = null;
   if (model) {
-    if (model.kind === "running") key = side + "running|" + (model.last ? "1" : "0");
+    if (model.kind === "running") key = side + "running|" + (model.lost ? "lost" : model.last ? "1" : "0");
     else key = side + [model.kind, model.title, model.explicit ? "e" : "", model.line || "", model.error || "", model.command || "", model.jobId].join("|");
   }
   if (key === imageBannerKey) {
@@ -247,15 +267,16 @@ function imageBannerSync() {
 function imageBannerDismiss() {
   const r = imageBannerReport;
   if (!r) return;
-  imageBannerDismissed = typeof r.want === "string" ? r.want : "";
+  imageBannerDismissed = imageBannerDismissKey(r);
   try { localStorage.setItem(IMAGE_BANNER_DISMISS_KEY, imageBannerDismissed); } catch (_) { /* dismissed for this page load */ }
   imageBannerSync();
 }
 
 function imageBannerClose() {
   if (imageBannerJob) imageBannerClosed = imageBannerJob.id;
+  imageBannerReport = null; // the cached report predates the setup: never repaint "a newer image" from it
   imageBannerSync();
-  imageBannerFetch(); // the image may be current now (or still not): the report decides what comes next
+  imageBannerFetch(); // the image may be current now (or still not): the fresh report decides what comes next
 }
 
 function imageBannerFetch() {
@@ -274,18 +295,42 @@ function imageBannerJobStop() {
   if (imageBannerJobTimer !== null) { clearInterval(imageBannerJobTimer); imageBannerJobTimer = null; }
 }
 
+// imageBannerJobStale(j): a reply that must not change the banner: one for an older job than the one shown, or one that
+// still says "running" about a job already seen finished (a late answer after the end).
+function imageBannerJobStale(j) {
+  const cur = imageBannerJob;
+  if (!cur || !j || typeof j !== "object") return false;
+  if (typeof cur.id === "number" && typeof j.id === "number" && j.id < cur.id) return true;
+  return cur.state !== "running" && j.id === cur.id && j.state === "running";
+}
+
+// One request at a time. A 404 means the job is gone; three other failures in a row stop the poll (an expired session would
+// otherwise send one request a second for as long as the tab lives) and the banner says contact was lost.
 function imageBannerJobTick() {
+  if (imageBannerJobBusy) return Promise.resolve();
+  imageBannerJobBusy = true;
   return api("/api/box-image/setup").then((j) => {
+    imageBannerJobBusy = false;
+    imageBannerJobFails = 0;
+    if (imageBannerJobStale(j)) return;
     imageBannerJob = j;
     if (!j || j.state !== "running") imageBannerJobStop();
     imageBannerSync();
   }, (e) => {
+    imageBannerJobBusy = false;
     if (e && e.status === 404) { // the job is gone (the server restarted): back to what the report says
+      imageBannerJobFails = 0;
       imageBannerJob = null;
       imageBannerJobStop();
       imageBannerSync();
       imageBannerFetch();
-    } // any other error: the next second asks again, the banner keeps its last words
+      return;
+    }
+    if (++imageBannerJobFails >= IMAGE_BANNER_LOST_AFTER) { // otherwise the next second asks again, the banner keeps its last words
+      imageBannerJobStop();
+      imageBannerLost = true;
+      imageBannerSync();
+    }
   });
 }
 
@@ -297,6 +342,8 @@ function imageBannerJobStart() {
 // imageBannerFollow(job): show a running job and poll it until it ends.
 function imageBannerFollow(job) {
   imageBannerJob = job;
+  imageBannerJobFails = 0;
+  imageBannerLost = false;
   if (job && job.state === "running") imageBannerJobStart();
   imageBannerSync();
 }
@@ -312,7 +359,7 @@ async function imageBannerSetup() {
     try {
       imageBannerFollow(await api("/api/box-image/setup", { method: "POST" }));
     } catch (e) {
-      if (e && e.code === "setup_running") { imageBannerJobStart(); imageBannerJobTick(); return; }
+      if (e && e.code === "setup_running") { imageBannerJobFails = 0; imageBannerLost = false; imageBannerJobStart(); imageBannerJobTick(); return; }
       showToast(e && e.message ? e.message : "Could not start the box setup.", { error: true });
     }
   } finally { imageBannerAsking = false; }
