@@ -822,8 +822,10 @@ func TestAllWorkflowsSupplyChain(t *testing.T) {
 
 const releaseWorkflowPath = "../../.github/workflows/release.yml"
 
-// release.yml is the only workflow that publishes and attests: its three write
-// scopes must each be granted once, to the release job and nowhere else.
+// release.yml publishes releases and attests the tarballs: its three write
+// scopes must each be granted once, to the release job and nowhere else (box-image.yml's
+// merge job holds id-token and attestations too, for the image; see
+// otherWorkflowScopeViolations).
 func TestReleaseWorkflowWriteScopes(t *testing.T) {
 	b, err := os.ReadFile(releaseWorkflowPath)
 	if err != nil {
@@ -1028,9 +1030,10 @@ func workflowNameViolations(names []string) []string {
 }
 
 // otherWorkflowScopeViolations: the release scopes (contents, id-token,
-// attestations) belong to release.yml's release job alone. In any other workflow
-// they are a violation whatever the job, so a new file cannot take over the
-// release's power. (releaseWriteViolations holds release.yml itself to one grant.)
+// attestations) belong to release.yml's release job alone, bar box-image.yml's merge
+// job, which holds id-token and attestations (not contents) for the image's
+// provenance. In any other workflow they are a violation whatever the job, so a
+// new file cannot take over the release's power. (releaseWriteViolations holds release.yml itself to one grant.)
 func otherWorkflowScopeViolations(name, content string) []string {
 	var bad []string
 	for _, l := range parseWorkflow(content) {
@@ -1214,6 +1217,14 @@ func TestBoxImageProvenance(t *testing.T) {
 	if withLines["push-to-registry"] != "false" {
 		t.Errorf("push-to-registry = %q, want false (the registry index keeps its two manifests)", withLines["push-to-registry"])
 	}
+	// Only name, uses and with: no continue-on-error, no `if:` (a visibility guard
+	// would turn lost provenance into a silent skip, against the fail-closed
+	// direction of #356).
+	for _, l := range strings.Split(step, "\n") {
+		if m := regexp.MustCompile(`^(?:      - |        )([\w-]+):`).FindStringSubmatch(l); m != nil && m[1] != "name" && m[1] != "uses" && m[1] != "with" {
+			t.Errorf("the attest step has a key %q: it takes name, uses and with only", m[1])
+		}
+	}
 	if len(withLines) != 3 {
 		t.Errorf("the attest step takes %v, want exactly subject-name, subject-digest and push-to-registry", withLines)
 	}
@@ -1228,6 +1239,22 @@ func TestBoxImageProvenance(t *testing.T) {
 		if !strings.Contains(src, want) {
 			t.Errorf("the step that sets the digest output lacks %q", want)
 		}
+	}
+	// The index read back through the mutable :base tag must be the one THIS run
+	// built: its child manifests are exactly the two arch digests in the digests
+	// directory, checked before the digest is handed on. Otherwise someone who can
+	// push the package could move :base in the window and get their index attested.
+	for _, want := range []string{
+		`want="$(cd "${RUNNER_TEMP}/digests" && printf 'sha256:%s\n' * | sort)"`,
+		`got="$(jq -r '.manifests[].digest' <<<"${meta}" | sort)"`,
+		`[[ "${got}" == "${want}" ]]`,
+	} {
+		if !strings.Contains(src, want) {
+			t.Errorf("the step that sets the digest output lacks the this-run check %q", want)
+		}
+	}
+	if i, o := strings.Index(src, `[[ "${got}" == "${want}" ]]`), strings.Index(src, `>> "$GITHUB_OUTPUT"`); i < 0 || o < 0 || i > o {
+		t.Error("the children check must come before the digest is written to GITHUB_OUTPUT")
 	}
 	// The two-manifest rule stays: the index is built from exactly two digests and
 	// the platform count is still checked.
@@ -1266,7 +1293,7 @@ func TestBoxImageProvenance(t *testing.T) {
 			t.Errorf("`%s: write` must appear once, in job merge's permissions block: %v", scope, hits)
 		}
 	}
-	const mergePerms = "\n    permissions:\n      contents: read\n      packages: write\n      id-token: write\n      attestations: write\n"
+	const mergePerms = "\n    permissions:\n      contents: read\n      packages: write\n      id-token: write\n      attestations: write\n    steps:\n"
 	if !strings.Contains(merge, mergePerms) {
 		t.Errorf("merge permissions must be exactly contents: read, packages: write, id-token: write, attestations: write")
 	}
@@ -1279,7 +1306,9 @@ func TestBoxImageProvenance(t *testing.T) {
 
 	// The header says what is attested and what is not (yet).
 	header, _, _ := strings.Cut(wf, "\nname: box-image\n")
-	for _, want := range []string{"actions/attest-build-provenance", "gh attestation verify oci://", "--repo culiops/culibox", "#356", "two"} {
+	for _, want := range []string{"actions/attest-build-provenance", "gh attestation verify oci://", "--repo culiops/culibox",
+		"--cert-identity https://github.com/culiops/culibox/.github/workflows/box-image.yml@refs/heads/main",
+		"--deny-self-hosted-runners", "re-run the merge job", "#356", "two"} {
 		if !strings.Contains(header, want) {
 			t.Errorf("the workflow header lacks %q", want)
 		}

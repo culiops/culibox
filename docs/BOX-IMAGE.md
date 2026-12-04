@@ -90,12 +90,14 @@ CRITICAL finding that has a fix and is not accepted, and publishing will wait fo
 
 ## Build provenance
 
-Each published index digest has a build-provenance attestation, made by the box-image workflow and stored in
-GitHub's attestation store (the registry index still holds only the two architecture manifests). Check one
-by hand with the GitHub CLI:
+Each index published from #356 (December 2026) on has a build-provenance attestation, made by the box-image
+workflow and stored in GitHub's attestation store (the registry index still holds only the two architecture
+manifests); earlier ones have none. Check one by hand with the GitHub CLI, pinning the signer:
 
 ```
-gh attestation verify oci://ghcr.io/culiops/culibox@sha256:<digest> --repo culiops/culibox
+gh attestation verify oci://ghcr.io/culiops/culibox@sha256:<digest> --repo culiops/culibox \
+  --cert-identity https://github.com/culiops/culibox/.github/workflows/box-image.yml@refs/heads/main \
+  --deny-self-hosted-runners
 ```
 
 `box setup` does not check it yet, and there is no SBOM yet (#356).

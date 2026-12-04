@@ -29,8 +29,14 @@
 #   - build provenance is attested by actions/attest-build-provenance on the INDEX
 #     digest, in the merge job. It goes to GitHub's attestation store, not the
 #     registry (push-to-registry: false), so the index keeps its two manifests.
-#     Check one by hand:
-#       gh attestation verify oci://ghcr.io/culiops/culibox@sha256:<digest> --repo culiops/culibox
+#     Only indexes published from #356 on carry one. Check one by hand, pinning
+#     the signer (a bare --repo accepts a workflow of any branch):
+#       gh attestation verify oci://ghcr.io/culiops/culibox@sha256:<digest> --repo culiops/culibox \
+#         --cert-identity https://github.com/culiops/culibox/.github/workflows/box-image.yml@refs/heads/main \
+#         --deny-self-hosted-runners
+#     The attested digest is checked to be the index THIS run built (its children
+#     are exactly this run's two arch digests). If the attest step fails,
+#     re-run the merge job: the tags have already moved by then.
 #     An SBOM per digest and the check of this attestation in `box setup` are not
 #     built yet: they wait on the choice of tool (#356).
 #   - both jobs run on main only (job-level `if`), so a workflow_dispatch from
@@ -290,6 +296,11 @@ jobs:
           meta="$(docker buildx imagetools inspect "${IMAGE}:base" --format '{{json .Manifest}}')"
           digest="$(jq -r '.digest' <<<"${meta}")"
           [[ "${digest}" =~ ^sha256:[0-9a-f]{64}$ ]]
+          # The index must be the one this run built: :base is mutable, and whoever can
+          # push the package could move it between the create step and this read.
+          want="$(cd "${RUNNER_TEMP}/digests" && printf 'sha256:%s\n' * | sort)"
+          got="$(jq -r '.manifests[].digest' <<<"${meta}" | sort)"
+          [[ "${got}" == "${want}" ]]
           echo "digest=${digest}" >> "$GITHUB_OUTPUT"
           platforms="$(jq -r '.manifests[] | "- " + .platform.os + "/" + .platform.architecture' <<<"${meta}")"
           test "$(grep -c '^- linux/' <<<"${platforms}")" -eq 2
