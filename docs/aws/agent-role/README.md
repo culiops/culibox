@@ -495,7 +495,7 @@ found the guardrail missing (with `terraform apply` to copy), and also when it c
 since that window keeps the full policy too: it says why in one step (the read role cannot read
 IAM, an expired sign-in, a timeout) or offers `culibox doctor` to copy. The approval row in the
 audit log records `guardrail` as `attached`, `missing` or `unverified`, and `culibox doctor` prints one line per connection with
-`elevate`: `aws-connection <name> write guardrail`. It is a PASS when attached and a WARN when
+`elevate`: `aws-connection <name> write guardrail` (`aws-binding <name> write guardrail` for a profile's own binding). It is a PASS when attached and a WARN when
 the guardrail is missing (with the fix: run `terraform apply` where you applied this module) or
 could not be checked (with the reason). Doctor never fails on it.
 

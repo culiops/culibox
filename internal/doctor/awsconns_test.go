@@ -786,3 +786,34 @@ func TestGuardCheckerMintsAsDoctorWithDeadline(t *testing.T) {
 		t.Errorf("result = %+v, want unverified sso_expired", res)
 	}
 }
+
+// A legacy inline binding with an elevate role gets the same write guardrail
+// line as a connection (the grant panel's "run culibox doctor" must lead
+// somewhere for it too; #331 rework review F2). One without elevate gets none.
+func TestDoctorGuardrailLineForLegacyBinding(t *testing.T) {
+	f := &fakeAWS{profiles: []string{"p"}}
+	fg := &fakeGuard{by: map[string]awsprobe.GuardrailResult{
+		roleARN("w-l"): {State: awsprobe.GuardrailUnverified, Reason: awsprobe.ReasonMissingPerms},
+	}}
+	el := awsAgent("lab", "p", "r")
+	el.AWS.Elevate = &config.AWSElevate{RoleARN: roleARN("w-l")}
+	c := config.Config{Agents: []config.AgentConfig{el, awsAgent("plain", "p", "r2")}}
+	got := byCheck(checkAWSConnsGuard(context.Background(), c, nil, nil, f, (&fakeProbe{}).probe, nil, fg.check))
+	g, ok := got["aws-binding lab write guardrail"]
+	if !ok || g.Status != Warn || g.Detail != "could not check w-l: the read role cannot read the write role's IAM policies" {
+		t.Errorf("legacy guardrail line = %+v (present %v)", g, ok)
+	}
+	if _, ok := got["aws-binding plain write guardrail"]; ok {
+		t.Error("a binding without an elevate role gets no guardrail line")
+	}
+	// An expired sign-in skips the check, as for a connection.
+	f = &fakeAWS{profiles: []string{"p"}, sso: map[string]string{"p": "corp"}, expired: map[string]bool{"p": true}}
+	fg = &fakeGuard{}
+	got = byCheck(checkAWSConnsGuard(context.Background(), c, nil, nil, f, (&fakeProbe{}).probe, nil, fg.check))
+	if g := got["aws-binding lab write guardrail"]; g.Status != Warn || g.Detail != "write guardrail not checked: sso expired" {
+		t.Errorf("expired = %+v", g)
+	}
+	if len(fg.calls) != 0 {
+		t.Errorf("calls %v", fg.calls)
+	}
+}

@@ -185,15 +185,16 @@ func checkAWSConnsGuard(ctx context.Context, c config.Config, stored []config.Ag
 		}
 		return ssoGateResult(check, gate(ctx, b, connName), ack, connName != "")
 	}
-	// guardLines is the write guardrail line of a connection with an elevate
-	// role, none otherwise; one check per (source_profile, read role, write role).
+	// guardLines is the write guardrail line of a connection or a legacy binding
+	// (label names it) with an elevate role, none otherwise; one check per
+	// (source_profile, read role, write role).
 	checked := map[[3]string]awsprobe.GuardrailResult{}
-	guardLines := func(conn config.AWSConnection, skip string) []Result {
-		t, ok := broker.GuardrailTargetOf(conn.AWSBinding)
+	guardLines := func(label string, b config.AWSBinding, skip string) []Result {
+		t, ok := broker.GuardrailTargetOf(b)
 		if !ok || guard == nil {
 			return nil
 		}
-		check := "aws-connection " + conn.Name + " write guardrail"
+		check := label + " write guardrail"
 		if skip != "" {
 			return []Result{{Warn, check, "write guardrail not checked: " + skip}}
 		}
@@ -219,7 +220,7 @@ func checkAWSConnsGuard(ctx context.Context, c config.Config, stored []config.Ag
 			} else {
 				out = append(out, baseLine("aws-connection "+conn.Name+" base role", conn.AWSBinding, ""))
 			}
-			out = append(out, guardLines(conn, "aws CLI did not run")...)
+			out = append(out, guardLines("aws-connection "+conn.Name, conn.AWSBinding, "aws CLI did not run")...)
 			continue
 		case !have[src]:
 			status, srcState, skip = Fail, "missing", "source_profile "+src+" missing"
@@ -242,7 +243,7 @@ func checkAWSConnsGuard(ctx context.Context, c config.Config, stored []config.Ag
 			continue
 		}
 		out = append(out, baseLine("aws-connection "+conn.Name+" base role", conn.AWSBinding, skip))
-		out = append(out, guardLines(conn, skip)...)
+		out = append(out, guardLines("aws-connection "+conn.Name, conn.AWSBinding, skip)...)
 	}
 	for _, p := range legacy {
 		skip := ""
@@ -259,6 +260,11 @@ func checkAWSConnsGuard(ctx context.Context, c config.Config, stored []config.Ag
 			continue
 		}
 		out = append(out, baseLine("aws-binding "+p.Name, *p.AWS, skip))
+		guardSkip := skip
+		if !cliOK {
+			guardSkip = "aws CLI did not run"
+		}
+		out = append(out, guardLines("aws-binding "+p.Name, *p.AWS, guardSkip)...)
 	}
 	if storeLine != nil {
 		out = append(out, *storeLine)

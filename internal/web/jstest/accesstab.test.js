@@ -1265,7 +1265,7 @@ test("the grant panel says what the window can read and pass, and warns when IAM
   assert.strictEqual(t.filter((x) => x === RP).length, 1, "no option changes the resource-policy line (#324)");
   const span = [...m.host.querySelectorAll(".ac-panel p")].find((p) => p.textContent === BPBox).querySelector(".mono");
   assert.strictEqual(span && span.textContent, "culibox-*", "the prefix is shown as code");
-  assert.ok(t.includes("With IAM changes allowed, the agent can create and use its own roles, so data-read blocks are advisory in this window."), t.join("|"));
+  assert.ok(t.includes("With IAM changes allowed, the agent can create and use its own roles and change existing ones, so this window's blocks are advisory."), t.join("|"));
 });
 
 // #331: one line for a definite "missing", never in the way of Grant.
@@ -1367,8 +1367,8 @@ test("the steer rail grant panel shows the unverified line too, and Grant stays 
 
 // #331 (spec 8): the allow_iam line also names the boundary, only when the guardrail is attached.
 test("the allow_iam line names the permissions boundary only when the guardrail is attached (#331)", async () => {
-  const BOUNDARY = " Roles and users it creates must carry the permissions boundary agentbox-workload-boundary.";
-  const BASE = "With IAM changes allowed, the agent can create and use its own roles, so data-read blocks are advisory in this window.";
+  const BOUNDARY = " Roles and users it creates must carry the permissions boundary agentbox-workload-boundary; existing ones are not bound by it.";
+  const BASE = "With IAM changes allowed, the agent can create and use its own roles and change existing ones, so this window's blocks are advisory.";
   const line = async (allowIAM, g) => {
     const el = { role_arn: WRITE, max_minutes: 60, allow_iam: allowIAM };
     const m = await mount(claudeBox({ aws_connections: [conn({ elevate: el })] }), status({ elevate: { host_sessions: [], guardrail: g } }));

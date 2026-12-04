@@ -672,8 +672,8 @@ function accPanel(r, d, ctx) {
   box.appendChild(accEl("p", "t-sm muted", "Cannot change the resource policies of DynamoDB tables, SSM parameters or secrets. KMS key policies and grants can still change"));
   // #331: with the guardrail attached, a role or user the agent creates must carry the workload boundary.
   if (g.allowIAM) {
-    box.appendChild(accEl("div", "ac-warn", "With IAM changes allowed, the agent can create and use its own roles, so data-read blocks are advisory in this window." +
-      (g.guardrailAttached ? " Roles and users it creates must carry the permissions boundary agentbox-workload-boundary." : "")));
+    box.appendChild(accEl("div", "ac-warn", "With IAM changes allowed, the agent can create and use its own roles and change existing ones, so this window's blocks are advisory." +
+      (g.guardrailAttached ? " Roles and users it creates must carry the permissions boundary agentbox-workload-boundary; existing ones are not bound by it." : "")));
   }
 
   const hint = accEl("p", "ac-hint t-sm muted");
