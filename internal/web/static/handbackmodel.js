@@ -155,7 +155,7 @@ const HOSTFILE_KIND_TEXT = {
   "git": "Git attributes, ignore rules or config",
   "import": "A file CLAUDE.md imports",
   "named": "A file a host tool's settings name",
-  "link": "A link a protected file points through",
+  "link": "A file a protected name links to: host tools load it through the link",
   "ignored": "Matches your ignore rules (folders host tools load from)",
 };
 
