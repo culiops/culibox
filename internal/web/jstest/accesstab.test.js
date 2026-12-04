@@ -1306,6 +1306,30 @@ test("the Access grant panel warns when the write role has no guardrail, with th
   assert.deepStrictEqual(m.box.toasts.slice(-2), [["Command copied", false], ["Could not copy. Select the command and copy it.", true]]);
 });
 
+// #331 (spec 8): the allow_iam line also names the boundary, only when the guardrail is attached.
+test("the allow_iam line names the permissions boundary only when the guardrail is attached (#331)", async () => {
+  const BOUNDARY = " Roles and users it creates must carry the permissions boundary agentbox-workload-boundary.";
+  const BASE = "With IAM changes allowed, the agent can create and use its own roles, so data-read blocks are advisory in this window.";
+  const line = async (allowIAM, g) => {
+    const el = { role_arn: WRITE, max_minutes: 60, allow_iam: allowIAM };
+    const m = await mount(claudeBox({ aws_connections: [conn({ elevate: el })] }), status({ elevate: { host_sessions: [], guardrail: g } }));
+    btn(m.host, "Elevate…").click();
+    return m.host.querySelectorAll(".ac-panel .ac-warn").map((w) => w.textContent).filter((x) => x.startsWith("With IAM changes allowed"));
+  };
+  assert.deepStrictEqual(await line(true, { "culipulse-prod": "attached" }), [BASE + BOUNDARY]);
+  for (const g of [{ "culipulse-prod": "missing" }, { "culipulse-prod": "unverified" }, { other: "attached" }, {}, undefined]) {
+    assert.deepStrictEqual(await line(true, g), [BASE], "no boundary sentence for " + JSON.stringify(g));
+  }
+  assert.deepStrictEqual(await line(false, { "culipulse-prod": "attached" }), [], "allow_iam off: no line at all");
+});
+
+test("the steer rail grant panel has no allow_iam line, attached or not (#331)", () => {
+  const p = page();
+  const build = p.lex("buildElevPanel");
+  const gp = { role: "agent-ops-write", windows: [30, 60], needLabel: false, label: "", hostSessions: [], blocked: "", blockedText: "", guardrailMissing: false, guardrailAttached: true, allowIAM: true };
+  assert.ok(!/permissions boundary/.test(build({ id: "s1" }, gp, false).textContent));
+});
+
 test("the Access grant panel warns for the picked connection only (#331)", async () => {
   const two = claudeBox({ aws_connections: [conn({ name: "a" }), conn({ name: "b", prod: false })] });
   const st = status({

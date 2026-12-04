@@ -215,6 +215,7 @@ test("the legacy inline binding is one row; its grant carries no connection name
   assert.deepStrictEqual(r.actions, ["elevate"]);
   assert.deepStrictEqual(r.grant.windows, [30]);
   assert.strictEqual(r.grant.guardrailMissing, false);
+  assert.strictEqual(r.grant.guardrailAttached, false);
   const miss = model({ session: s, aws: { stats: { mints: 1, last_mint: iso(-5) }, recent: [], elevate: { host_sessions: [], guardrail: { "": "missing" } } } }).creds.rows[0];
   assert.strictEqual(miss.grant.guardrailMissing, true, "the legacy binding reads key \"\"");
 });
@@ -226,6 +227,8 @@ test("a connection's grant carries guardrailMissing for that connection only", (
   const by = (n) => rows.find((r) => r.name === n);
   assert.strictEqual(by("a").grant.guardrailMissing, true);
   assert.strictEqual(by("b").grant.guardrailMissing, false);
+  assert.strictEqual(by("a").grant.guardrailAttached, false);
+  assert.strictEqual(by("b").grant.guardrailAttached, true);
 });
 
 test("rows: prod first, then by name", () => {

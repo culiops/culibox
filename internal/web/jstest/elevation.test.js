@@ -14,6 +14,7 @@ test("grantPanel: windows up to the binding's max, role, host-tier warning, prod
     role: "agentbox-agent-write", windows: [30, 60], needLabel: false, label: "sandbox",
     hostSessions: [{ id: "zsh-1", name: "zsh" }], blocked: "", allowIAM: false, boxPrefix: "", passRolePrefix: "",
     guardrailMissing: false,
+    guardrailAttached: false,
   });
   assert.deepStrictEqual(grantPanel({ ...aws, elevate: { ...aws.elevate, max_minutes: 30 } }, st).windows, [30]);
   assert.strictEqual(grantPanel({ ...aws, prod: true }, st).needLabel, true);
@@ -147,9 +148,9 @@ test("grantPanel carries the two opt-in prefixes, empty when unset", () => {
 
 test("grantPanel: the legacy shape is untouched by the connection arguments", () => {
   assert.deepStrictEqual(Object.keys(grantPanel(aws, null)).sort(),
-    ["allowIAM", "blocked", "boxPrefix", "guardrailMissing", "hostSessions", "label", "needLabel", "passRolePrefix", "role", "windows"]);
+    ["allowIAM", "blocked", "boxPrefix", "guardrailAttached", "guardrailMissing", "hostSessions", "label", "needLabel", "passRolePrefix", "role", "windows"]);
   assert.deepStrictEqual(Object.keys(grantPanel(aws, null, [], "")).sort(),
-    ["allowIAM", "blocked", "boxPrefix", "guardrailMissing", "hostSessions", "label", "needLabel", "passRolePrefix", "role", "windows"]);
+    ["allowIAM", "blocked", "boxPrefix", "guardrailAttached", "guardrailMissing", "hostSessions", "label", "needLabel", "passRolePrefix", "role", "windows"]);
 });
 
 test("grantBody: name only when the session has connections", () => {
@@ -351,6 +352,25 @@ test("ssoRetryOffer: only a live session that already takes replies, with replie
 
 test("SSO_RETRY_TEXT is the fixed sentence", () => {
   assert.strictEqual(e.SSO_RETRY_TEXT, "The AWS sign-in is renewed. Retry the step that failed.");
+});
+
+// #331: guardrailAttached is true only for exactly "attached" on the picked binding.
+test("grantPanel: guardrailAttached is true only when the last check of the picked binding says attached", () => {
+  const st = (g) => ({ elevate: { host_sessions: [], guardrail: g } });
+  assert.strictEqual(grantPanel(aws, st({ "": "attached" })).guardrailAttached, true);
+  for (const v of ["missing", "unverified", "", "Attached", "attached ", null, true, 1, {}, ["attached"]]) {
+    assert.strictEqual(grantPanel(aws, st({ "": v })).guardrailAttached, false, "state " + JSON.stringify(v));
+  }
+  assert.strictEqual(grantPanel(aws, st({ a: "attached" })).guardrailAttached, false);
+  assert.strictEqual(grantPanel(aws, st({})).guardrailAttached, false);
+  assert.strictEqual(grantPanel(aws, { elevate: { host_sessions: [] } }).guardrailAttached, false);
+  assert.strictEqual(grantPanel(aws, null).guardrailAttached, false);
+  assert.strictEqual(grantPanel(aws, st(JSON.parse('{"__proto__": {"": "attached"}}'))).guardrailAttached, false);
+  const conns = [wc("a"), wc("b")];
+  const gs = st({ a: "attached", b: "missing" });
+  assert.strictEqual(grantPanel(null, gs, conns, "a", NOW).guardrailAttached, true);
+  assert.strictEqual(grantPanel(null, gs, conns, "b", NOW).guardrailAttached, false);
+  assert.strictEqual(grantPanel(null, st({ "": "attached" }), conns, "a", NOW).guardrailAttached, false);
 });
 
 // #331: the warning is about THE picked connection's write role, and only a definite "missing" shows it.

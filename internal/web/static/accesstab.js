@@ -584,7 +584,11 @@ function accPanel(r, d, ctx) {
   else box.appendChild(accEl("p", "t-sm muted", "Cannot change bucket policies, ACLs or public access blocks"));
   // #324: the other denied data's resource policies are denied in every window, with no exception; KMS is not.
   box.appendChild(accEl("p", "t-sm muted", "Cannot change the resource policies of DynamoDB tables, SSM parameters or secrets. KMS key policies and grants can still change"));
-  if (g.allowIAM) box.appendChild(accEl("div", "ac-warn", "With IAM changes allowed, the agent can create and use its own roles, so data-read blocks are advisory in this window."));
+  // #331: with the guardrail attached, a role or user the agent creates must carry the workload boundary.
+  if (g.allowIAM) {
+    box.appendChild(accEl("div", "ac-warn", "With IAM changes allowed, the agent can create and use its own roles, so data-read blocks are advisory in this window." +
+      (g.guardrailAttached ? " Roles and users it creates must carry the permissions boundary agentbox-workload-boundary." : "")));
+  }
 
   const hint = accEl("p", "ac-hint t-sm muted");
   box.appendChild(hint);

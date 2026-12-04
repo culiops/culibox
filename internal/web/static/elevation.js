@@ -49,13 +49,16 @@ function grantPanel(aws, st, conns, pick, nowMs = Date.now()) {
 // guardrailMissing (#331): the last guardrail check of THIS binding's write role
 // said "missing" (st.elevate.guardrail[name], key "" for a legacy binding). Any
 // other value, an absent map or an absent key is no warning; it never changes
-// whether Grant is offered.
+// whether Grant is offered. guardrailAttached is the same lookup for exactly
+// "attached": it only adds a sentence to the allow_iam line (the boundary).
 function grantFields(e, prod, label, st, name) {
   const max = Number(e.max_minutes) || 60;
   const se = (st && st.elevate) || {};
   const gr = se.guardrail && typeof se.guardrail === "object" ? se.guardrail : {};
+  const own = Object.prototype.hasOwnProperty.call(gr, name || "");
   return {
-    guardrailMissing: Object.prototype.hasOwnProperty.call(gr, name || "") && gr[name || ""] === "missing",
+    guardrailMissing: own && gr[name || ""] === "missing",
+    guardrailAttached: own && gr[name || ""] === "attached",
     role: elevRoleName(e.role_arn),
     windows: ELEV_WINDOWS.filter((w) => w <= max),
     needLabel: !!prod,
