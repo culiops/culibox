@@ -1382,10 +1382,11 @@ test("credUseLine: what a profile's new sessions can reach, in the order account
 test("the allow_iam hint in the connection editor matches the grant panel's line", () => {
   const fs = require("node:fs");
   const path = require("node:path");
-  const LINE = "With IAM changes allowed, the agent can create and use its own roles and change existing ones, so this window's blocks are advisory.";
-  for (const f of ["credentials.js", "accesstab.js"]) {
+  const LEAD = "With IAM changes allowed, the agent can create and use its own roles and change existing ones, so ";
+  // The editor speaks of any window (none is open there); the grant panel of this one.
+  for (const [f, tail] of [["credentials.js", "a window's blocks are advisory."], ["accesstab.js", "this window's blocks are advisory."]]) {
     const src = fs.readFileSync(path.join(__dirname, "..", "static", f), "utf8");
-    assert.ok(src.includes(JSON.stringify(LINE)), f + " carries the allow_iam line");
+    assert.ok(src.includes(JSON.stringify(LEAD + tail)), f + " carries the allow_iam line");
     assert.ok(!src.includes("data-read blocks are advisory"), f + " has no older, narrower wording");
   }
 });
