@@ -475,8 +475,11 @@ policy of the window.
 - **Anything else: the full session policy**, byte for byte what earlier versions issued. That
   is the guardrail missing or the check unable to answer (SSO expired, the read role cannot read
   IAM, a timeout), and every window with `allow_iam` on. With `allow_iam` on the role-attached
-  guardrail still applies, so the open classes are closed and the boundary is enforced; only the
-  session policy stays full. Why: with `allow_iam` off the session policy refuses every IAM
+  guardrail still applies to the window's own calls, and a role or user the agent creates must
+  carry the boundary; only the session policy stays full. The boundary binds only what the agent
+  creates: an existing role or user without it can still have its trust policy or its policies
+  changed in the window, and what then runs as that role is held by neither the guardrail nor the
+  boundary, so it can reach the credential, audit, billing and account-setting classes. Why: with `allow_iam` off the session policy refuses every IAM
   change, so the agent cannot remove the guardrail or edit the write role. With it on, a write
   role that has another name, or keeps its denies in an inline policy, could be edited during
   the window, so CuliBox does not rely on the guardrail to stand in for the session policy.
@@ -488,8 +491,10 @@ keeps the mode it was granted with until it ends (60 minutes at most), and the n
 checks again.
 
 Where the result shows: the grant panel (Access tab and the steer rail) warns when the check
-found the guardrail missing, the approval row in the audit log records `guardrail` as
-`attached`, `missing` or `unverified`, and `culibox doctor` prints one line per connection with
+found the guardrail missing (with `terraform apply` to copy), and also when it could not answer,
+since that window keeps the full policy too: it says why in one step (the read role cannot read
+IAM, an expired sign-in, a timeout) or offers `culibox doctor` to copy. The approval row in the
+audit log records `guardrail` as `attached`, `missing` or `unverified`, and `culibox doctor` prints one line per connection with
 `elevate`: `aws-connection <name> write guardrail`. It is a PASS when attached and a WARN when
 the guardrail is missing (with the fix: run `terraform apply` where you applied this module) or
 could not be checked (with the reason). Doctor never fails on it.
