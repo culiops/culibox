@@ -327,6 +327,19 @@ func (c *cloneReview) forBranches(ctx context.Context, g clone.Git, of string, n
 // branch not yet listed is Failed.
 const hostRunBudget = 5 * time.Second
 
+// hostRunBudgetOf is the time the host-run listings of one return may take:
+// hostRunBudget, and never more than a quarter of what is left of ctx. The
+// return before a Host spawn shares one budget across clones, and a clone it
+// does not reach is deferred, so a phone line must not cost a clone its turn.
+func hostRunBudgetOf(ctx context.Context) time.Duration {
+	if dl, ok := ctx.Deadline(); ok {
+		if q := time.Until(dl) / 4; q < hostRunBudget {
+			return q
+		}
+	}
+	return hostRunBudget
+}
+
 // hostRunNotes is, for the branches of home ("box/<b>" refs) that have no
 // flagged note, the host-run files they change (#405): one note per branch with
 // a count above zero or whose list could not be made (Failed, never a silent
@@ -349,7 +362,7 @@ func (c *cloneReview) hostRunNotes(ctx context.Context, g clone.Git, of string, 
 	}
 	slices.Sort(names)
 	names = slices.Compact(names)
-	ctx, cancel := context.WithTimeout(ctx, hostRunBudget)
+	ctx, cancel := context.WithTimeout(ctx, hostRunBudgetOf(ctx))
 	defer cancel()
 	out := make([]session.HostRunNote, 0, len(names))
 	failAll := func() []session.HostRunNote {

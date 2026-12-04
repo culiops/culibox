@@ -555,3 +555,27 @@ func TestCloneReviewHostRunNotesFailures(t *testing.T) {
 		t.Fatalf("unreadable base: %+v, want %+v", got, want)
 	}
 }
+
+// The host-run listings of a return never take more than a quarter of what is
+// left of the return's own budget: the return before a Host spawn shares one
+// budget across clones, and a clone it does not reach is deferred (#405).
+func TestHostRunBudgetLeavesTheReturnItsTime(t *testing.T) {
+	if got := hostRunBudgetOf(context.Background()); got != hostRunBudget {
+		t.Fatalf("no deadline: %v, want %v", got, hostRunBudget)
+	}
+	long, cancel := context.WithTimeout(context.Background(), 10*hostRunBudget)
+	defer cancel()
+	if got := hostRunBudgetOf(long); got != hostRunBudget {
+		t.Fatalf("plenty left: %v, want %v", got, hostRunBudget)
+	}
+	short, cancel2 := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel2()
+	if got := hostRunBudgetOf(short); got > 2*time.Second || got < time.Second {
+		t.Fatalf("8 s left: %v, want about 2 s (a quarter)", got)
+	}
+	spent, cancel3 := context.WithTimeout(context.Background(), -time.Second)
+	defer cancel3()
+	if got := hostRunBudgetOf(spent); got > 0 {
+		t.Fatalf("spent: %v, want <= 0", got)
+	}
+}
