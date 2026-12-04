@@ -5,7 +5,8 @@
 // disk with what the running serve loaded and answers {changed: [names], error?, restart?}: a key that changed waits for a
 // restart, an unreadable or invalid file is an error (CuliBox would not start with it). This file names the settings and
 // shows the command to restart; it never restarts anything (founder rule: no restart button). Every string from the server
-// reaches the page as text. A failed fetch (404 when the server has no hook, or a lost connection) is "no banner".
+// reaches the page as text. A fetch that never succeeded (404 when the server has no hook) shows no banner; one that fails after a banner was shown keeps
+// that banner, as the low-disk banner keeps its last report.
 //
 // On the phone it is the same banner in the same slot as one row (the title as a disclosure button); the body and the restart
 // line sit in .banner-more. No poll of its own: crossing the phone edge repaints from the last answer.
@@ -169,11 +170,7 @@ function configBannerTick() {
   api("/api/config-state").then((r) => {
     configBannerState = r;
     configBannerSync();
-  }).catch(() => {
-    // 404 (no hook) or a lost server: no banner. The system banner tells about a lost server.
-    configBannerState = null;
-    configBannerSync();
-  });
+  }).catch(() => { /* keep what the banner said; never loaded (404 with no hook) stays no banner; the system banner tells about a lost server */ });
 }
 
 // configBannerStart: once, from app start-up. A second call is a no-op.

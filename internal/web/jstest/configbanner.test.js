@@ -166,7 +166,7 @@ test("a key or error that looks like markup reaches the page as text", async () 
   assert.strictEqual(slot.querySelector("img"), null);
 });
 
-test("nothing to say, or a failed fetch (404 when the server has no hook): the slot is hidden and empty", async () => {
+test("nothing to say: the slot is hidden and empty, and a banner goes away when the file changes back", async () => {
   const { box, slot, tick } = page();
   box.next = { changed: [] };
   box.configBannerStart();
@@ -177,11 +177,6 @@ test("nothing to say, or a failed fetch (404 when the server has no hook): the s
   tick();
   await flush();
   assert.strictEqual(slot.hidden, false);
-  box.next = new Error("404");
-  tick();
-  await flush();
-  assert.strictEqual(slot.hidden, true, "a fetch error means no banner");
-  assert.strictEqual(slot.children.length, 0);
   box.next = CH3;
   tick();
   await flush();
@@ -189,6 +184,32 @@ test("nothing to say, or a failed fetch (404 when the server has no hook): the s
   tick();
   await flush();
   assert.strictEqual(slot.hidden, true, "the file changed back: the banner goes away");
+});
+
+test("a shown banner survives a later fetch error; a never-loaded state with an error stays hidden", async () => {
+  const { box, slot, tick } = page();
+  box.next = new Error("404");
+  box.configBannerStart();
+  await flush();
+  assert.strictEqual(slot.hidden, true, "never loaded + error: no banner");
+  assert.strictEqual(slot.children.length, 0);
+  box.next = CH3;
+  tick();
+  await flush();
+  assert.strictEqual(slot.hidden, false);
+  const shown = slot.children[0];
+  box.next = new Error("offline");
+  tick();
+  await flush();
+  assert.strictEqual(slot.hidden, false, "one failed poll keeps the banner");
+  assert.strictEqual(slot.children[0], shown, "and does not rebuild it");
+  box.phone = true;
+  box.configBannerSync();
+  assert.ok(slot.querySelector(".banner-tog"), "the kept state still repaints on a width change");
+  box.next = { changed: [] };
+  tick();
+  await flush();
+  assert.strictEqual(slot.hidden, true, "a good answer of nothing changed still clears it");
 });
 
 test("an unchanged banner is not rebuilt (a screen reader hears it once); a new name list is", async () => {
