@@ -70,9 +70,11 @@ test("index.html: the only user-visible Spawn wording is the phone's two pinned 
   assert.deepStrictEqual(seen.sort(), ["Spawn ⏎", "Spawn or open a session. Panes appear here."].sort());
 });
 
-test("started toast: desktop Started, phone Spawned", () => {
+test("started toast: Started on both layouts (#387); the phone button stays Spawn", () => {
   const app = read("app.js");
-  assert.match(app, /mobileActive\(window\.innerWidth\) \? "Spawned" : "Started"/);
+  assert.match(app, /showToast\('Started "' \+ \(s\.name/);
+  assert.doesNotMatch(app, /"Spawned"/);
+  assert.doesNotMatch(app, /Spawn failed/);
 });
 
 test("#184: .toast.is-warn is neutral (no amber), .is-error stays red", () => {

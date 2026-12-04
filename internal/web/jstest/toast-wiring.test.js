@@ -304,18 +304,18 @@ test("Copy details copies the raw text and says Copied for 1.5 s; an error with 
   assert.strictEqual(btn.textContent, "Copy details");
   assert.strictEqual(pg.entries().length, 1, "copying does not dismiss the error");
 
-  pg.shell.showToast("Spawn failed: boom", { error: true });
+  pg.shell.showToast("Could not start the session: boom", { error: true });
   assert.strictEqual(pg.entries()[0].act, null);
 });
 
 test("Undo runs the callback and removes its entry; an Undo is pushed down, never replaced", (t) => {
   const pg = page(t);
   let undone = 0;
-  pg.shell.showToast("Spawned docs", { undo: () => { undone++; } });
+  pg.shell.showToast("Started docs", { undo: () => { undone++; } });
   pg.shell.showToast("a");
   pg.shell.showToast("b");
   pg.shell.showToast("c");
-  assert.deepStrictEqual(texts(pg), ["c", "b", "Spawned docs"], "the plain ones went first");
+  assert.deepStrictEqual(texts(pg), ["c", "b", "Started docs"], "the plain ones went first");
   const undo = pg.node(2).find("toast-act");
   assert.strictEqual(undo.textContent, "Undo");
   assert.strictEqual(undo.dataset.act, "undo");
@@ -335,7 +335,7 @@ test("a link toast shows its own label, runs the callback and removes its entry;
   assert.strictEqual(opened, 1);
   assert.deepStrictEqual(texts(pg), []);
   let undone = 0;
-  pg.shell.showToast("Spawned", { undo: () => { undone++; }, link: { label: "Review", run: () => { opened++; } } });
+  pg.shell.showToast("Started", { undo: () => { undone++; }, link: { label: "Review", run: () => { opened++; } } });
   assert.strictEqual(pg.node(0).find("toast-act").dataset.act, "undo");
   pg.shell.showToast("plain");
   assert.strictEqual(pg.entries()[0].act, null, "a toast without a link has no button");
@@ -354,7 +354,7 @@ test("Undo and × on the focused toast: the blur fired by its removal does not b
   const pg = page(t);
   let undone = 0;
   pg.shell.showToast("Saved");
-  pg.shell.showToast("Spawned docs", { undo: () => { undone++; } });
+  pg.shell.showToast("Started docs", { undo: () => { undone++; } });
   const undo = pg.node(0).find("toast-act");
   undo.focusVisible = true;
   pg.doc.activeElement = undo;
@@ -381,7 +381,7 @@ test("no blur on removal (Firefox, Safari): a keyboard Undo leaves the remaining
   const pg = page(t, { blur: false });
   let undone = 0;
   pg.shell.showToast("Saved");
-  pg.shell.showToast("Spawned docs", { undo: () => { undone++; } });
+  pg.shell.showToast("Started docs", { undo: () => { undone++; } });
   keyFocus(pg, pg.node(0).find("toast-act"));
   assert.strictEqual(pg.entries()[1].paused, "paused", "keyboard focus inside pauses");
   pg.node(0).find("toast-act").onclick();
@@ -831,7 +831,7 @@ test("rename, spawn and + Shell keep msg for the phone and add the human sentenc
   assert.match(app, /const kept = draft\.trim\(\) \? " — your first message is kept" : "";/);
   // The spawn sentence, run as written: the closing period gives way to the note only when there
   // is a note; without one the sentence keeps its full stop like every other (review M1).
-  const m = /showToast\("Spawn failed: " \+ e\.message \+ kept, \{ error: true, human: ([^\n]*?), detail: f\.detail \}\);/.exec(app);
+  const m = /showToast\("Could not start the session: " \+ e\.message \+ kept, \{ error: true, human: ([^\n]*?), detail: f\.detail \}\);/.exec(app);
   assert.ok(m, "the spawn failure toast");
   const human = new Function("f", "kept", "return " + m[1] + ";");
   const failed = toastFailText("start the session", { message: "boom", status: 500 });

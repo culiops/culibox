@@ -304,7 +304,7 @@ test("submit: a blocked Spawn never posts and says why; the containment refusal 
   assert.ok(gate > 0 && gate < busy, "the gate is read before anything is sent");
   assert.match(submit.slice(gate, busy), /if \(gate\.blocked\)[\s\S]*setDialogError\("spawn-modal", gate\.text\)[\s\S]*return;/);
   const branch = submit.indexOf("spawnRefusedBoxUnavailable(e.status, e.code)");
-  const toast = submit.indexOf('showToast("Spawn failed: "');
+  const toast = submit.indexOf('showToast("Could not start the session: "');
   assert.ok(branch > 0 && branch < toast, "the dialog branch comes before the toast fallback");
   const arm = submit.slice(branch, submit.indexOf("} else {", branch));
   assert.match(arm, /spawnUnavailMsg = spawnBoxRefusalLine\(/);
@@ -338,7 +338,7 @@ test("submit: a refusal that names your input stays in the dialog on the desktop
   assert.match(arm, /setDialogError\("spawn-modal", spawnUnavailMsg\)/);
   assert.match(arm, /spawnInputRefusalLine\(e\.code, e\.message\)/);
   assert.ok(!arm.includes("closeSpawn()") && !arm.includes("showToast"));
-  assert.ok(submit.indexOf("spawnRefusedNamesInput(") < submit.indexOf('showToast("Spawn failed: "'), "before the toast fallback");
+  assert.ok(submit.indexOf("spawnRefusedNamesInput(") < submit.indexOf('showToast("Could not start the session: "'), "before the toast fallback");
 });
 
 test("restart: a box_unavailable refusal is said in the page's plain words", () => {

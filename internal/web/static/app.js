@@ -6371,7 +6371,7 @@ function updateTierExplain() {
   const word = document.createElement("b");
   word.textContent = "box";
   if (repo) {
-    line.replaceChildren(word, document.createTextNode(": works on a private copy of " + shortPath(repo) + "."));
+    line.replaceChildren(word, document.createTextNode(": works on a private copy of " + shortPath(repo) + "." + TP_PHONE_NOT_IN_COPY));
     return;
   }
   const cwd = getCwd();
@@ -6559,7 +6559,7 @@ async function spawnSession(req, opts) {
   if (opts.toast !== false) {
     // Report the directory the SERVER chose, not the one requested.
     const where = s.cwd || req.cwd;
-    showToast((mobileActive(window.innerWidth) ? "Spawned" : "Started") + ' "' + (s.name || s.id) + '" in ' + (where ? shortPath(where) : "the default dir") + toastDropsSuffix(s.bundle_drops) + toastCloneSuffix(s) + toastReturnSuffix(s) + toastHostReturnSuffix(s) + toastKeptSuffix(s),
+    showToast('Started "' + (s.name || s.id) + '" in ' + (where ? shortPath(where) : "the default dir") + toastDropsSuffix(s.bundle_drops) + toastCloneSuffix(s) + toastReturnSuffix(s) + toastHostReturnSuffix(s) + toastKeptSuffix(s),
       { undo: () => killSession(s.id), warn: cloneLevel(s.clone) === "warn" });
     markHostNotHomeSeen(s.host_return);
   }
@@ -6655,10 +6655,11 @@ function spawnAcctPasteClose() {
 }
 
 // paintSpawnAcctHint: the hint under the account row (spawnAcctHint decides it): the store is locked, or the account a box would use
-// has no Claude token. Desktop only, and drawn from what the dialog shows now: the account the select holds (else the profile's own)
+// has no Claude token. Drawn from what the dialog shows now: the account the select holds (else the profile's own)
 // and the card picked. It does nothing for the account it is about once `Use: <name>` switches it. The no-token line can open the
 // token paste in #spawn-acct-paste; that form is left alone by a repaint that still draws the line (the accounts fetch landing, Use
-// pressed for no change) and goes with the line when it goes.
+// pressed for no change) and goes with the line when it goes. The phone (#387) gets the no-token sentence as plain text: no Use, no
+// Paste (the token paste is a desktop form), and nothing for a locked store (its only answer is the Unlock control).
 function paintSpawnAcctHint() {
   const el = $("spawn-acct-hint");
   if (!el) return;
@@ -6666,10 +6667,12 @@ function paintSpawnAcctHint() {
   const closePaste = spawnAcctPasteClose;
   const prof = currentProfile() || {};
   const chosen = $("spawn-account-row").hidden ? (prof.account || "default") : ($("spawn-account").value || "default");
-  const h = drawerDesktop() ? spawnAcctHint({ profile: prof, chosen, accounts: accountsCache, where: spawnWhere() }) : null;
+  const desk = drawerDesktop();
+  let h = spawnAcctHint({ profile: prof, chosen, accounts: accountsCache, where: spawnWhere() });
+  if (!desk && h !== null && h.kind !== "nologin") h = null;
   el.replaceChildren();
   el.hidden = h === null;
-  if (h === null || h.kind !== "nologin") closePaste();
+  if (h === null || h.kind !== "nologin" || !desk) closePaste();
   if (h === null) return;
   const link = (text, fn) => {
     const b = document.createElement("button");
@@ -6691,6 +6694,7 @@ function paintSpawnAcctHint() {
   const said = document.createElement("span");
   said.append(code, document.createTextNode(" has no Claude token for boxes. A box will ask you to log in, and that login stays only in that box."));
   el.append(said);
+  if (!desk) return;
   const btn = (text, fn) => {
     const b = document.createElement("button");
     b.type = "button";
@@ -7558,7 +7562,7 @@ $("spawn").addEventListener("submit", async (ev) => {
       // only when there is a note.
       const kept = draft.trim() ? " — your first message is kept" : "";
       const f = toastFailText("start the session", e);
-      showToast("Spawn failed: " + e.message + kept, { error: true, human: kept ? f.text.replace(/\.$/, "") + kept : f.text, detail: f.detail });
+      showToast("Could not start the session: " + e.message + kept, { error: true, human: kept ? f.text.replace(/\.$/, "") + kept : f.text, detail: f.detail });
     }
   } finally {
     clearInterval(progTimer);
