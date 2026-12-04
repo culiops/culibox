@@ -37,13 +37,14 @@ function page() {
     els: { "image-banner-slot": slot },
     phone: false,
     mobileActive: () => box.phone,
-    fetched: [], posts: [], copied: [], toasts: [], confirms: [],
+    apiOpts: [], fetched: [], posts: [], copied: [], toasts: [], confirms: [],
     image: UPDATE,            // /api/box-image answer (an Error rejects)
     job: err(404, "", "no setup has run"), // GET /api/box-image/setup answer
     postResult: RUNNING,      // POST answer (an Error rejects)
     answer: true,             // askConfirm's answer
     api: (p, o) => {
       box.fetched.push(p + (o && o.method ? " " + o.method : ""));
+      box.apiOpts.push([p, o]);
       let r;
       if (p === "/api/box-image") r = box.image;
       else if (o && o.method === "POST") { box.posts.push(p); r = box.postResult; }
@@ -737,4 +738,38 @@ test("M4: the dismiss key is want, else info.id, else configured; an empty want 
   tickMs(IMGMS);
   await flush();
   assert.strictEqual(slot.hidden, false, "a different stale image shows the banner again");
+});
+
+test("job poll: asks with a 10 s deadline; a timeout frees the guard and counts as one of the three failures", async () => {
+  const { box, slot, timers, tickMs } = page();
+  box.job = { ...RUNNING };
+  box.imageBannerStart();
+  await flush();
+  const setupGets = () => box.apiOpts.filter(([p, o]) => p === "/api/box-image/setup" && !(o && o.method));
+  tickMs(JOBMS);
+  await flush();
+  const polled = setupGets().slice(-1)[0];
+  assert.ok(polled && polled[1] && polled[1].timeoutMs === 10000, "the poll passes timeoutMs: 10000");
+  // The real api() aborts at the deadline and rejects with a timedOut error (no status); a fetch that never answers does that.
+  const timedOut = () => Object.assign(new Error("timed out"), { timedOut: true });
+  let reject;
+  box.job = new Promise((_, r) => { reject = r; });
+  const before = jobReqs(box);
+  tickMs(JOBMS);
+  tickMs(JOBMS);
+  assert.strictEqual(jobReqs(box), before + 1, "guarded while the hung request is pending");
+  reject(timedOut());
+  await flush();
+  box.job = { ...RUNNING };
+  tickMs(JOBMS);
+  await flush();
+  assert.strictEqual(jobReqs(box), before + 2, "the guard was released by the timeout");
+  // Three timeouts in a row stop the poll with the lost-contact line.
+  for (let i = 0; i < 3; i++) {
+    box.job = Promise.reject(timedOut());
+    tickMs(JOBMS);
+    await flush();
+  }
+  assert.strictEqual(Array.from(timers.values()).filter((t) => t.ms === JOBMS).length, 0, "the poll stopped");
+  assert.strictEqual(slot.querySelector(".img-last").textContent, LOST);
 });

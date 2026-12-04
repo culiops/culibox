@@ -271,13 +271,14 @@ func cleanLine(s string) string {
 // that is missing or unreadable gives an empty tail.
 func readLogTail(path string) *lineTail {
 	t := newLineTail()
-	f, err := os.Open(path)
+	// Like the writer: no symlink, no blocking on a FIFO, nothing but a regular file.
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return t
 	}
 	defer f.Close()
 	fi, err := f.Stat()
-	if err != nil {
+	if err != nil || !fi.Mode().IsRegular() {
 		return t
 	}
 	off := int64(0)
@@ -332,6 +333,35 @@ func exeUnchanged(path string) func() bool {
 	}
 }
 
+// errLogNotRegular: something other than a regular file is at the log path.
+var errLogNotRegular = errors.New("not a regular file")
+
+// openSetupLog creates or truncates the log, 0600, as privateLog opens service.log:
+// never through a symlink (O_NOFOLLOW), and only a regular file. O_NONBLOCK makes a
+// FIFO there fail with ENXIO instead of blocking Start, which holds the job lock; it
+// does nothing to a regular file, which is all the child gets.
+func openSetupLog(path string) (*os.File, error) {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0o600)
+	if err != nil {
+		if errors.Is(err, syscall.ELOOP) || errors.Is(err, syscall.ENXIO) { // a symlink; a FIFO nobody reads
+			return nil, errLogNotRegular
+		}
+		return nil, err
+	}
+	fi, err := f.Stat()
+	if err == nil && !fi.Mode().IsRegular() {
+		err = errLogNotRegular
+	}
+	if err == nil {
+		err = f.Chmod(0o600) // an older, wider file
+	}
+	if err != nil {
+		f.Close()
+		return nil, err
+	}
+	return f, nil
+}
+
 // Start begins a job; web.ErrSetupRunning while one runs, web.ErrBinaryReplaced
 // (nothing started) when the executable changed on disk. It creates the log file
 // (0600, truncated); the child is launched in the job's own goroutine, which ends
@@ -348,21 +378,20 @@ func (j *boxSetupJobs) Start() (web.BoxSetupJob, error) {
 	j.last++
 	id := j.last
 	j.final = nil
-	f, err := os.OpenFile(j.logPath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
-	if err == nil {
-		err = f.Chmod(0o600) // an older, wider file
-		if err != nil {
-			f.Close()
-		}
-	}
+	f, err := openSetupLog(j.logPath)
 	if err != nil {
-		var pe *os.PathError
-		if errors.As(err, &pe) {
-			err = pe.Err
+		reason := cleanLine(err.Error())
+		if errors.Is(err, errLogNotRegular) {
+			reason = boxSetupLogName + " is not a regular file; remove it and try again"
+		} else {
+			var pe *os.PathError
+			if errors.As(err, &pe) {
+				reason = "cannot write " + boxSetupLogName + ": " + cleanLine(pe.Err.Error())
+			}
 		}
-		log.Printf("box setup from the page (job %d) could not start: cannot write %s: %v", id, j.logPath, err)
+		log.Printf("box setup from the page (job %d) could not start: %s: %v", id, j.logPath, err)
 		j.job = &web.BoxSetupJob{ID: id, State: "failed", StartedMs: j.now().UnixMilli(), Command: boxSetupCommand,
-			Error: "box setup stopped (cannot write " + boxSetupLogName + ": " + cleanLine(err.Error()) + ")"}
+			Error: "box setup stopped (" + reason + ")"}
 		return j.copyLocked(), nil
 	}
 	log.Printf("box setup started from the page (job %d)", id)

@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 	"unicode"
@@ -516,6 +517,62 @@ func TestBoxSetupLogFile(t *testing.T) {
 	}
 	if again, ok := j.Status(); !ok || again.State != "failed" {
 		t.Fatalf("Status = %+v, %v", again, ok)
+	}
+}
+
+// N1: the log is opened like the service log: never through a symlink, only a
+// regular file. A symlink must not be truncated, chmodded or written through; a
+// FIFO must not block Start (which holds the job lock); a device is refused; the
+// tail read gives no lines for any of them. Each refusal starts nothing.
+func TestBoxSetupLogOnlyOpensAsARegularFile(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "precious")
+	if err := os.WriteFile(target, []byte("keep me\nsecret line\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "link.log")
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	fifo := filepath.Join(dir, "fifo.log")
+	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for name, path := range map[string]string{"symlink": link, "fifo": fifo, "device": os.DevNull} {
+		started := false
+		j := newBoxSetupJobs(func(*os.File) (func() error, error) { started = true; return func() error { return nil }, nil }, path, time.Now)
+		done := make(chan web.BoxSetupJob, 1)
+		go func() { st, _ := j.Start(); done <- st }()
+		var st web.BoxSetupJob
+		select {
+		case st = <-done:
+		case <-time.After(5 * time.Second):
+			t.Fatalf("%s: Start blocked", name)
+		}
+		if st.State != "failed" || started || !strings.Contains(st.Error, "box-setup.log is not a regular file") || len(st.Lines) != 0 {
+			t.Errorf("%s: %+v started=%v, want a refusal that names the problem and starts nothing", name, st, started)
+		}
+		if got, ok := j.Status(); !ok || got.State != "failed" || len(got.Lines) != 0 {
+			t.Errorf("%s: Status = %+v, %v", name, got, ok)
+		}
+		if tl := readLogTail(path); len(tl.Lines()) != 0 {
+			t.Errorf("%s: the tail read returned %q", name, tl.Lines())
+		}
+	}
+	b, err := os.ReadFile(target)
+	if err != nil || string(b) != "keep me\nsecret line\n" {
+		t.Fatalf("the symlink target was written: %q, %v", b, err)
+	}
+	if fi, _ := os.Stat(target); fi.Mode().Perm() != 0o644 {
+		t.Fatalf("the symlink target was chmodded to %v", fi.Mode().Perm())
+	}
+	// A regular file there still works.
+	j := newBoxSetupJobs(fakeStart("ok\n", nil, nil), filepath.Join(dir, "regular.log"), time.Now)
+	if _, err := j.Start(); err != nil {
+		t.Fatal(err)
+	}
+	if got := settle(t, j); got.State != "done" || fmt.Sprint(got.Lines) != "[ok]" {
+		t.Fatalf("regular file: %+v", got)
 	}
 }
 

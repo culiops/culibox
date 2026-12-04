@@ -20,6 +20,7 @@ const IMAGE_BANNER_DISMISS_KEY = "agent-box:imageBannerDismissed";
 const IMAGE_BANNER_MAC_NOTE = "On this Mac, a changed VM folder list is applied too (a VM restart); setup refuses while any box runs.";
 const IMAGE_BANNER_PIN = "Your config pins box_image. To use the new one, set:";
 const IMAGE_BANNER_LOST = "Lost contact with CuliBox; reload the page to see the setup's progress.";
+const IMAGE_BANNER_JOB_DEADLINE_MS = 10000; // one job poll that has not answered by then is aborted and counts as a failure
 const IMAGE_BANNER_LOST_AFTER = 3; // failed job polls in a row before the poll stops
 const IMAGE_BANNER_HINT = "Run it in a terminal to see every step: ";
 const IMAGE_BANNER_CMD = "culibox box setup";
@@ -304,12 +305,13 @@ function imageBannerJobStale(j) {
   return cur.state !== "running" && j.id === cur.id && j.state === "running";
 }
 
-// One request at a time. A 404 means the job is gone; three other failures in a row stop the poll (an expired session would
+// One request at a time, each with a deadline (a half-open connection must not hold the guard for minutes). A 404 means the job
+// is gone; three other failures in a row (a timeout is one) stop the poll (an expired session would
 // otherwise send one request a second for as long as the tab lives) and the banner says contact was lost.
 function imageBannerJobTick() {
   if (imageBannerJobBusy) return Promise.resolve();
   imageBannerJobBusy = true;
-  return api("/api/box-image/setup").then((j) => {
+  return api("/api/box-image/setup", { timeoutMs: IMAGE_BANNER_JOB_DEADLINE_MS }).then((j) => {
     imageBannerJobBusy = false;
     imageBannerJobFails = 0;
     if (imageBannerJobStale(j)) return;
