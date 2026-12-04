@@ -3868,6 +3868,8 @@ document.addEventListener("visibilitychange", () => {
 });
 // The low-disk banner (#256) under the system banner: its own 60 s poll of /api/health/disk (diskbanner.js).
 if (typeof diskBannerStart === "function") diskBannerStart();
+// The config banner (#389): config.json edited since this serve started, so a restart applies it (configbanner.js, 60 s poll of /api/config-state).
+if (typeof configBannerStart === "function") configBannerStart();
 // The stopped-sessions banner (reboot session restore): Reopen all / End all, repainted from each sessions poll (stoppedbanner.js).
 if (typeof stoppedBannerStart === "function") stoppedBannerStart();
 // Each session row's CPU and memory line (#130): its own 30 s poll of /api/resources (resline.js).
