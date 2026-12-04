@@ -134,6 +134,84 @@ function hbGroupRow(g) {
   return li;
 }
 
+// hbHostRow: one file the merge guard says host tools run by themselves. data-hf-path carries the path
+// for the one-click open (#405 Task 4); the path and the reason are text.
+function hbHostRow(r) {
+  const li = hbEl("li", "hb-hf");
+  li.setAttribute("data-hf-path", r.path);
+  li.appendChild(hbEl("div", "hb-path", r.path));
+  li.appendChild(hbEl("div", "hb-why", r.reason));
+  return li;
+}
+
+// hbHostPaint: the section's body for what the server answered (or for a failed request): the first 20
+// rows, the rest behind a <details>, or the empty sentence, or the error sentence. An error is never
+// painted as an empty list.
+function hbHostPaint(box, hf) {
+  const m = hostFileRows(hf);
+  if (m.error) { box.replaceChildren(hbEl("p", "hb-host-err", m.error)); return; }
+  if (m.empty) { box.replaceChildren(hbEl("p", "hb-host-empty", m.empty)); return; }
+  const kids = [];
+  const ul = hbEl("ul", "hb-list");
+  for (const r of m.shown) ul.appendChild(hbHostRow(r));
+  if (m.shown.length) kids.push(ul);
+  if (m.moreText) {
+    if (m.rest.length) {
+      const d = hbEl("details", "hb-host-more");
+      d.appendChild(hbEl("summary", "hb-gsum", m.moreText));
+      const more = hbEl("ul", "hb-list");
+      for (const r of m.rest) more.appendChild(hbHostRow(r));
+      d.appendChild(more);
+      if (m.unlisted) d.appendChild(hbEl("p", "hb-host-cut", m.unlisted));
+      kids.push(d);
+    } else {
+      kids.push(hbEl("p", "hb-host-cut", m.moreText + ". " + m.unlisted));
+    }
+  }
+  box.replaceChildren(...kids);
+}
+
+// hbHostLoad: fetch one review (GET /api/clone-review?...) and paint it into box. A request that fails is
+// a sentence naming the failure. A section that left the page meanwhile is painted into the void.
+async function hbHostLoad(url, box) {
+  let hf;
+  try {
+    hf = await api(url, { signal: typeof deadlineSignal === "function" ? deadlineSignal(15000) : undefined });
+  } catch (e) {
+    hf = { error: "Could not check the files that run on the host by themselves: " + ((e && e.message) || "unknown error") };
+  }
+  if (!hf || typeof hf !== "object") hf = { error: "Could not check the files that run on the host by themselves: no answer." };
+  hbHostPaint(box, hf);
+}
+
+// hbHostSection: "Runs on the host by itself" for one branch, read from url. Shows "Checking…" until the
+// list arrives.
+function hbHostSection(url) {
+  const sec = hbEl("section", "hb-host");
+  sec.appendChild(hbEl("h4", "hb-host-h", HOSTFILE_TITLE));
+  sec.appendChild(hbEl("p", "hb-host-sub", HOSTFILE_SUBLINE));
+  const box = hbEl("div", "hb-host-body");
+  box.appendChild(hbEl("p", "hb-host-wait", "Checking…"));
+  sec.appendChild(box);
+  hbHostLoad(url, box);
+  return sec;
+}
+
+// hbIsBranchSel: a {profile, branch} selection (a came-home row with no hand-back record).
+function hbIsBranchSel(sel) {
+  return !!sel && typeof sel === "object" && !Array.isArray(sel) && typeof sel.profile === "string" && typeof sel.branch === "string" && sel.profile !== "" && sel.branch !== "";
+}
+
+// hbBranchSection: the panel's body for a branch that has no record: its host-run files only (there is
+// no #346 list to show and nothing to mark reviewed).
+function hbBranchSection(sel) {
+  const sec = hbEl("section", "hb-rec hb-branch");
+  sec.appendChild(hbEl("h3", "hb-head", "box/" + sel.branch));
+  sec.appendChild(hbHostSection("/api/clone-review?profile=" + encodeURIComponent(sel.profile) + "&branch=" + encodeURIComponent(sel.branch)));
+  sec.appendChild(hbEl("p", "hint hb-foot", HANDBACK_NOT_A_SCAN));
+  return sec;
+}
+
 // hbRecord: one record as a section: what it is, its files, the footer, and Mark reviewed.
 function hbRecord(r, onReviewed) {
   const sec = hbEl("section", "hb-rec");
@@ -141,6 +219,8 @@ function hbRecord(r, onReviewed) {
   const inPlace = r.kind === "in-place";
   sec.appendChild(hbEl("h3", "hb-head", inPlace ? (r.workspace || "A folder") : (r.branch || "A branch") + (r.clone_of ? " · copy of " + r.clone_of : "")));
   sec.appendChild(hbEl("p", "hb-window", handbackWindowText(r)));
+  // A private copy's record also gets the guard's list, above the flags; a folder has no branch to ask about.
+  if (!inPlace) sec.appendChild(hbHostSection("/api/clone-review?record=" + encodeURIComponent(r.id)));
   const rows = handbackRows(r);
   if (rows.length) {
     const ul = hbEl("ul", "hb-list");
@@ -223,12 +303,20 @@ async function handbackReload(btn) {
 }
 
 // openHandback(sel): the review panel. sel is a record id, an array of ids, a profile's {cloneOf} or
-// {workspace}, or nothing for every pending record (handbackSelect).
+// {workspace}, a branch's {profile, branch} (its host-run files, no record needed), or nothing for every
+// pending record (handbackSelect).
 async function openHandback(sel) {
   const body = document.getElementById("hb-body");
   if (!body) return;
   const seq = ++handbackPanelSeq;
   setDialogError("handback-modal", "");
+  if (hbIsBranchSel(sel)) {
+    // A branch with no record: its files that run on the host by themselves, read for that branch.
+    handbackShownIds = [];
+    body.replaceChildren(hbBranchSection(sel));
+    openDialog("handback-modal");
+    return;
+  }
   body.replaceChildren(hbEl("p", "hb-empty", "Loading…"));
   openDialog("handback-modal");
   let records;

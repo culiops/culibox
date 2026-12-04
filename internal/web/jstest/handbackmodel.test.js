@@ -163,3 +163,89 @@ test("no wording from the model says clean, safe or no threats", () => {
   for (const s of out) assert.doesNotMatch(s, /\b(clean|safe|no threats)\b/i, s);
   assert.strictEqual(hb.HANDBACK_TITLE, "Flagged for your review");
 });
+
+// --- the guard's list: "Runs on the host by itself" (#405) ---------------------------------------
+
+const KINDS = ["submodule", "agent", "mcp", "env", "mise", "hooks", "package", "editor", "git", "import", "named", "link", "ignored"];
+const hfRow = (i, kind) => ({ path: "p/" + i, kind: kind || "agent" });
+
+test("the section's words are exact", () => {
+  assert.strictEqual(hb.HOSTFILE_TITLE, "Runs on the host by itself");
+  assert.strictEqual(hb.HOSTFILE_SUBLINE, "Host tools load or run these without asking. Open each and check it.");
+  assert.strictEqual(hb.HOSTFILE_EMPTY, "None found in this branch's changes.");
+});
+
+test("hostFileKindText: the exact reason for each of the 13 kinds, and the fallback for anything else", () => {
+  const want = {
+    submodule: "Submodule pointer: git can fetch other code",
+    agent: "Agent instructions or settings (Claude Code and others)",
+    mcp: "MCP server config: starts programs",
+    env: "Environment file a shell tool loads in this folder",
+    mise: "mise config: can run tasks and hooks",
+    hooks: "Git hook manager config or hook",
+    package: "Package manager config: runs what it names",
+    editor: "Editor or dev container config: can run tasks",
+    git: "Git attributes, ignore rules or config",
+    import: "A file CLAUDE.md imports",
+    named: "A file a host tool's settings name",
+    link: "A link a protected file points through",
+    ignored: "Matches your ignore rules (folders host tools load from)",
+  };
+  assert.deepStrictEqual(Object.keys(want).sort(), KINDS.slice().sort());
+  for (const k of KINDS) assert.strictEqual(hb.hostFileKindText(k), want[k], k);
+  const fallback = "Host tools load or run it by themselves";
+  for (const k of ["", "future-kind", undefined, null, 7, "toString", "__proto__", "constructor"]) assert.strictEqual(hb.hostFileKindText(k), fallback, String(k));
+  assert.deepStrictEqual(Object.keys(hb.HOSTFILE_KIND_TEXT).sort(), KINDS.slice().sort());
+});
+
+test("hostFileRows: rows carry path, kind and reason; up to 20 are shown, the rest folded", () => {
+  const few = hb.hostFileRows({ rows: [hfRow(1, "mcp"), hfRow(2, "nope")], more: 0 });
+  assert.deepStrictEqual(few.shown, [
+    { path: "p/1", kind: "mcp", reason: "MCP server config: starts programs" },
+    { path: "p/2", kind: "nope", reason: "Host tools load or run it by themselves" },
+  ]);
+  assert.deepStrictEqual([few.rest, few.moreText, few.error, few.empty], [[], "", "", ""]);
+  const many = hb.hostFileRows({ rows: Array.from({ length: 25 }, (_, i) => hfRow(i)), more: 0 });
+  assert.strictEqual(many.shown.length, 20);
+  assert.strictEqual(many.rest.length, 5);
+  assert.strictEqual(many.moreText, "and 5 more");
+  assert.strictEqual(many.rest[0].path, "p/20");
+  const exact = hb.hostFileRows({ rows: Array.from({ length: 20 }, (_, i) => hfRow(i)) });
+  assert.deepStrictEqual([exact.shown.length, exact.rest.length, exact.moreText], [20, 0, ""]);
+});
+
+test("hostFileRows: the server's own 'more' (past its cap) is counted and said, never dropped", () => {
+  const m = hb.hostFileRows({ rows: Array.from({ length: 25 }, (_, i) => hfRow(i)), more: 7 });
+  assert.strictEqual(m.moreText, "and 12 more");
+  assert.strictEqual(m.rest.length, 5);
+  assert.strictEqual(m.unlisted, "7 more are not listed here.");
+  const only = hb.hostFileRows({ rows: [hfRow(1)], more: 1 });
+  assert.deepStrictEqual([only.shown.length, only.rest.length, only.moreText, only.unlisted], [1, 0, "and 1 more", "1 more is not listed here."]);
+});
+
+test("hostFileRows: no rows is the exact empty sentence; an error is its sentence, never the empty one", () => {
+  for (const hf of [{ rows: [], more: 0 }, { rows: null }, {}, null, undefined]) {
+    const r = hb.hostFileRows(hf);
+    assert.strictEqual(r.empty, "None found in this branch's changes.");
+    assert.strictEqual(r.error, "");
+    assert.deepStrictEqual([r.shown, r.rest], [[], []]);
+  }
+  const e = hb.hostFileRows({ rows: [], more: 0, error: "could not read .mcp.json" });
+  assert.strictEqual(e.error, "could not read .mcp.json");
+  assert.strictEqual(e.empty, "", "an unreadable list is not 'None found'");
+  assert.deepStrictEqual(e.shown, []);
+  const both = hb.hostFileRows({ rows: [hfRow(1)], error: "cut" });
+  assert.strictEqual(both.error, "cut");
+  assert.deepStrictEqual(both.shown, [], "rows beside an error are meaningless");
+});
+
+test("hostFileRows: a hostile path stays a plain string; a row without a path is left out", () => {
+  const evil = "--output=/tmp/x\n<img src=x onerror=alert(1)>";
+  const r = hb.hostFileRows({ rows: [{ path: evil, kind: "agent" }, { kind: "agent" }, null, { path: "", kind: "env" }] });
+  assert.deepStrictEqual(r.shown.map((x) => x.path), [evil]);
+});
+
+test("no host-file text calls a branch safe or clean", () => {
+  const out = [hb.HOSTFILE_TITLE, hb.HOSTFILE_SUBLINE, hb.HOSTFILE_EMPTY, hb.hostFileKindText("x"), ...KINDS.map(hb.hostFileKindText)];
+  for (const s of out) assert.doesNotMatch(s, /\b(clean|safe|no threats|nothing found)\b/i, s);
+});

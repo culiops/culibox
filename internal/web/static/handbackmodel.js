@@ -130,6 +130,63 @@ function handbackRows(record) {
   return rows;
 }
 
+// --- the guard's list: files host tools run by themselves (#405) ---------------------------------
+// The server (GET /api/clone-review) lists the files of a box branch that the merge guard treats as
+// "host tools load or run these by themselves". Like everything here it is a pointer to files worth a
+// look, not a verdict: an empty list says what was found, and an error is a sentence, never an empty list.
+
+const HOSTFILE_TITLE = "Runs on the host by itself";
+const HOSTFILE_SUBLINE = "Host tools load or run these without asking. Open each and check it.";
+const HOSTFILE_EMPTY = "None found in this branch's changes.";
+const HOSTFILE_FALLBACK = "Host tools load or run it by themselves";
+// The panel shows this many rows, then the rest behind a <details>.
+const HOSTFILE_SHOW = 20;
+
+// The kind enum of internal/clone (Go) as the reason a row gives.
+const HOSTFILE_KIND_TEXT = {
+  "submodule": "Submodule pointer: git can fetch other code",
+  "agent": "Agent instructions or settings (Claude Code and others)",
+  "mcp": "MCP server config: starts programs",
+  "env": "Environment file a shell tool loads in this folder",
+  "mise": "mise config: can run tasks and hooks",
+  "hooks": "Git hook manager config or hook",
+  "package": "Package manager config: runs what it names",
+  "editor": "Editor or dev container config: can run tasks",
+  "git": "Git attributes, ignore rules or config",
+  "import": "A file CLAUDE.md imports",
+  "named": "A file a host tool's settings name",
+  "link": "A link a protected file points through",
+  "ignored": "Matches your ignore rules (folders host tools load from)",
+};
+
+// hostFileKindText: what one kind means, in words. A kind this script does not know (a newer daemon) gets the fallback.
+function hostFileKindText(k) {
+  return typeof k === "string" && Object.prototype.hasOwnProperty.call(HOSTFILE_KIND_TEXT, k) ? HOSTFILE_KIND_TEXT[k] : HOSTFILE_FALLBACK;
+}
+
+// hostFileRows: the section's body from {rows:[{path,kind}], more, error?}.
+// shown: the first 20 rows as {path, kind, reason}; rest: the others (folded behind "and N more");
+// moreText: that fold's summary ("" when there is none), counting the rows the server cut at its own cap;
+// unlisted: the sentence for those cut rows, which cannot be opened here ("" when none);
+// error: the server's sentence, in which case no row is shown (an unreadable list is not an empty one);
+// empty: the exact "none found" sentence when the list is empty and no error was named.
+function hostFileRows(hf) {
+  const v = hf && typeof hf === "object" ? hf : {};
+  const error = typeof v.error === "string" ? v.error : "";
+  const out = { shown: [], rest: [], moreText: "", unlisted: "", error, empty: "" };
+  if (error) return out;
+  const all = (Array.isArray(v.rows) ? v.rows : [])
+    .filter((r) => r && typeof r === "object" && typeof r.path === "string" && r.path !== "")
+    .map((r) => ({ path: r.path, kind: typeof r.kind === "string" ? r.kind : "", reason: hostFileKindText(r.kind) }));
+  const cut = typeof v.more === "number" && v.more > 0 ? Math.floor(v.more) : 0;
+  out.shown = all.slice(0, HOSTFILE_SHOW);
+  out.rest = all.slice(HOSTFILE_SHOW);
+  if (out.rest.length + cut > 0) out.moreText = "and " + (out.rest.length + cut) + " more";
+  if (cut > 0) out.unlisted = cut + (cut === 1 ? " more is" : " more are") + " not listed here.";
+  if (!all.length && !cut) out.empty = HOSTFILE_EMPTY;
+  return out;
+}
+
 // A note is the small summary a session or a return carries: {id, count,
 // truncated?}. It matters when it flagged something or when its scan was cut
 // short (a count of 0 then is not "nothing flagged").
@@ -251,5 +308,5 @@ function handbackDue(lastAt, now, minMs) {
 }
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { HANDBACK_TITLE, HANDBACK_GROUP_OVER, handbackClassText, handbackCountText, handbackEmptyText, handbackAlreadyText, handbackChangedText, handbackWindowText, handbackFooter, handbackRows, handbackNoteIds, handbackNoteText, handbackPending, handbackSidebarText, handbackSelect, handbackProfileSel, handbackSessionNotes, handbackSessionText, handbackNews, handbackDue };
+  module.exports = { HOSTFILE_TITLE, HOSTFILE_SUBLINE, HOSTFILE_EMPTY, HOSTFILE_KIND_TEXT, hostFileKindText, hostFileRows, HANDBACK_TITLE, HANDBACK_GROUP_OVER, handbackClassText, handbackCountText, handbackEmptyText, handbackAlreadyText, handbackChangedText, handbackWindowText, handbackFooter, handbackRows, handbackNoteIds, handbackNoteText, handbackPending, handbackSidebarText, handbackSelect, handbackProfileSel, handbackSessionNotes, handbackSessionText, handbackNews, handbackDue };
 }

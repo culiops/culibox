@@ -19,7 +19,7 @@ function page(over) {
   doc.getElementById = (id) => byId[id] || null;
   doc.createElement = (t) => new Node(t, doc);
   const log = { api: [], bodies: [], dialogs: [], errors: [], toasts: [], copies: [], refreshed: 0, profiles: 0 };
-  const state = { records: [], width: 1280, fail: null };
+  const state = { records: [], width: 1280, fail: null, review: null };
   const ctx = vm.createContext({
     document: doc, window: { get innerWidth() { return state.width; } }, Date, Set, Promise, setTimeout, clearTimeout, encodeURIComponent,
     mobileActive: (w) => w <= 700,
@@ -28,6 +28,7 @@ function page(over) {
       log.api.push([p, o && o.method || "GET"]);
       log.bodies.push(o && o.body);
       if (state.fail && state.fail.when(p, o)) throw typeof state.fail.err === "function" ? state.fail.err(p, o) : state.fail.err;
+      if (p.startsWith("/api/clone-review")) return typeof state.review === "function" ? state.review(p) : state.review;
       return p === "/api/handback" ? { records: state.records } : null;
     },
     openDialog: (id) => log.dialogs.push(id),
@@ -318,5 +319,170 @@ test("noteReturns refreshes the profiles quietly when handbackOnSessions reports
     new vm.Script(m[0] + "\nglobalThis.noteReturns = noteReturns;").runInContext(ctx);
     ctx.noteReturns([{ id: "s1", agent: "p", handback: { id: "h1", count: 1, in_place: true } }]);
     assert.strictEqual(profiles, want, "fresh=" + fresh);
+  }
+});
+
+// --- "Runs on the host by itself" (#405) ---------------------------------------------------------
+
+const CLONE = (more) => REC(Object.assign({ kind: "clone", workspace: "", clone_of: "/r", branch: "feat", flags: [flag("x", ["archive"])] }, more));
+const HF = (rows, more) => Object.assign({ profile: "p", branch: "feat", base: "main", rows, more: 0 }, more);
+const hfr = (path, kind) => ({ path, kind: kind || "agent" });
+const FORBIDDEN = /\b(clean|safe|no threats)\b/i;
+
+test("a clone record gets the section above its flags, fetched by record id, with the exact title and subline", async () => {
+  const pg = page();
+  pg.state.records = [CLONE({ flags: [flag("bin/tool", ["executable"])] })];
+  pg.state.review = HF([hfr(".mcp.json", "mcp"), hfr("CLAUDE.md", "agent")]);
+  await pg.ctx.openHandback();
+  await tick();
+  assert.deepStrictEqual(pg.log.api.filter((a) => a[0].startsWith("/api/clone-review")), [["/api/clone-review?record=" + "a".repeat(32), "GET"]]);
+  const sec = pg.byId["hb-body"].querySelector(".hb-host");
+  assert.ok(sec);
+  assert.strictEqual(sec.querySelector(".hb-host-h").textContent, "Runs on the host by itself");
+  assert.strictEqual(sec.querySelector(".hb-host-sub").textContent, "Host tools load or run these without asking. Open each and check it.");
+  const rows = sec.querySelectorAll(".hb-hf");
+  assert.deepStrictEqual(rows.map((r) => r.getAttribute("data-hf-path")), [".mcp.json", "CLAUDE.md"]);
+  assert.deepStrictEqual(rows.map((r) => r.querySelector(".hb-path").textContent), [".mcp.json", "CLAUDE.md"]);
+  assert.deepStrictEqual(rows.map((r) => r.querySelector(".hb-why").textContent), ["MCP server config: starts programs", "Agent instructions or settings (Claude Code and others)"]);
+  // Above the #346 flags: the section comes before the flag list in the record.
+  const rec = pg.byId["hb-body"].querySelector(".hb-rec");
+  const kids = rec.children.map((c) => c.className.split(" ")[0]);
+  assert.ok(kids.indexOf("hb-host") >= 0 && kids.indexOf("hb-host") < kids.indexOf("hb-list"), kids.join());
+  assert.strictEqual(rec.querySelectorAll(".hb-file").length, 1, "the flag row is still there, and is not a guard row");
+  assert.strictEqual(rec.querySelectorAll(".hb-hf").length, 2);
+});
+
+test("while the list loads the section says Checking…; an in-place record has no section and asks for nothing", async () => {
+  const pg = page();
+  let release;
+  pg.state.review = () => new Promise((r) => { release = r; });
+  pg.state.records = [CLONE({ id: "c".repeat(32), flags: [flag("x", ["archive"])] }), REC({ id: "d".repeat(32), flags: [flag("y", ["archive"])] })];
+  await pg.ctx.openHandback();
+  await tick();
+  const secs = pg.byId["hb-body"].querySelectorAll(".hb-host");
+  assert.strictEqual(secs.length, 1, "only the clone record");
+  assert.match(secs[0].textContent, /Checking…/);
+  assert.strictEqual(secs[0].querySelectorAll(".hb-hf").length, 0);
+  assert.deepStrictEqual(pg.log.api.filter((a) => a[0].startsWith("/api/clone-review")).length, 1);
+  release(HF([hfr("a")]));
+  await tick();
+  assert.doesNotMatch(secs[0].textContent, /Checking…/);
+  assert.strictEqual(secs[0].querySelectorAll(".hb-hf").length, 1);
+});
+
+test("20 rows are shown, the rest sit behind a <details> 'and N more'", async () => {
+  const pg = page();
+  pg.state.records = [CLONE()];
+  pg.state.review = HF(Array.from({ length: 27 }, (_, i) => hfr("f/" + i, "env")));
+  await pg.ctx.openHandback();
+  await tick();
+  const sec = pg.byId["hb-body"].querySelector(".hb-host");
+  const det = sec.querySelector("details");
+  assert.ok(det);
+  assert.strictEqual(det.querySelector("summary").textContent, "and 7 more");
+  assert.strictEqual(sec.querySelectorAll(".hb-hf").length, 27);
+  assert.strictEqual(det.querySelectorAll(".hb-hf").length, 7);
+  assert.deepStrictEqual(det.querySelectorAll(".hb-hf").map((r) => r.getAttribute("data-hf-path"))[0], "f/20");
+});
+
+test("exactly 20 rows have no fold; rows the server cut say so", async () => {
+  const pg = page();
+  pg.state.records = [CLONE()];
+  pg.state.review = HF(Array.from({ length: 20 }, (_, i) => hfr("f/" + i)));
+  await pg.ctx.openHandback();
+  await tick();
+  assert.strictEqual(pg.byId["hb-body"].querySelectorAll(".hb-host details").length, 0);
+  pg.state.review = HF([hfr("only")], { more: 3 });
+  await pg.ctx.openHandback();
+  await tick();
+  const sec = pg.byId["hb-body"].querySelector(".hb-host");
+  assert.match(sec.textContent, /and 3 more/);
+  assert.match(sec.textContent, /3 more are not listed here\./);
+});
+
+test("an empty list says the exact sentence; an error says its sentence and never 'None found'", async () => {
+  const pg = page();
+  pg.state.records = [CLONE()];
+  pg.state.review = HF([]);
+  await pg.ctx.openHandback();
+  await tick();
+  assert.strictEqual(pg.byId["hb-body"].querySelector(".hb-host .hb-host-empty").textContent, "None found in this branch's changes.");
+  pg.state.review = HF([], { error: "could not read .mcp.json: too large" });
+  await pg.ctx.openHandback();
+  await tick();
+  const sec = pg.byId["hb-body"].querySelector(".hb-host");
+  assert.strictEqual(sec.querySelector(".hb-host-err").textContent, "could not read .mcp.json: too large");
+  assert.doesNotMatch(sec.textContent, /None found/);
+  assert.strictEqual(sec.querySelectorAll(".hb-hf").length, 0);
+});
+
+test("a request that fails is a sentence, not an empty list", async () => {
+  const pg = page();
+  pg.state.records = [CLONE()];
+  pg.state.review = () => { throw Object.assign(new Error("server said no"), { status: 500 }); };
+  await pg.ctx.openHandback();
+  await tick();
+  const sec = pg.byId["hb-body"].querySelector(".hb-host");
+  assert.match(sec.querySelector(".hb-host-err").textContent, /Could not check the files that run on the host by themselves: server said no/);
+  assert.doesNotMatch(sec.textContent, /None found/);
+});
+
+test("a hostile path is text; the section never says safe or clean", async () => {
+  const evil = "--output=/tmp/x\n<img src=x onerror=alert(1)>/<b>";
+  const pg = page();
+  pg.state.records = [CLONE()];
+  pg.state.review = HF([hfr(evil, "agent"), hfr("../x", "weird-kind")]);
+  await pg.ctx.openHandback();
+  await tick();
+  const sec = pg.byId["hb-body"].querySelector(".hb-host");
+  const row = sec.querySelectorAll(".hb-hf")[0];
+  assert.strictEqual(row.getAttribute("data-hf-path"), evil);
+  assert.strictEqual(row.querySelector(".hb-path").textContent, evil);
+  assert.strictEqual(row.querySelector(".hb-path").children.length, 0);
+  let tags = [];
+  const walk = (n) => { tags.push(n.tag); (n.children || []).forEach(walk); };
+  walk(sec);
+  assert.ok(!tags.includes("img") && !tags.includes("b"), tags.join());
+  assert.strictEqual(sec.querySelectorAll(".hb-hf")[1].querySelector(".hb-why").textContent, "Host tools load or run it by themselves");
+  assert.doesNotMatch(sec.textContent.replace(evil, ""), FORBIDDEN);
+});
+
+test("a {profile, branch} selection opens the panel with the section for that branch and no record", async () => {
+  const pg = page();
+  pg.state.records = [CLONE({ id: "e".repeat(32) })];
+  pg.state.review = HF([hfr("CLAUDE.md", "agent")], { branch: "feat/x y" });
+  await pg.ctx.openHandback({ profile: "p q", branch: "feat/x y" });
+  await tick();
+  assert.deepStrictEqual(pg.log.dialogs, ["handback-modal"]);
+  assert.deepStrictEqual(pg.log.api.filter((a) => a[0].startsWith("/api/clone-review")), [["/api/clone-review?profile=p%20q&branch=feat%2Fx%20y", "GET"]]);
+  const body = pg.byId["hb-body"];
+  assert.strictEqual(body.querySelectorAll(".hb-rec").length, 1);
+  assert.strictEqual(body.querySelector(".hb-head").textContent, "box/feat/x y");
+  assert.strictEqual(body.querySelectorAll(".hb-host .hb-hf").length, 1);
+  assert.strictEqual(body.querySelectorAll(".hb-reviewed").length, 0, "nothing to mark reviewed");
+  assert.strictEqual(body.querySelectorAll(".hb-file").length, 0);
+  assert.doesNotMatch(body.textContent, FORBIDDEN);
+});
+
+test("a branch selection reads the review without the pending list, and a newer open wins over a slow one", async () => {
+  const pg = page();
+  const waits = [];
+  pg.state.review = (p) => new Promise((r) => waits.push([p, r]));
+  const first = pg.ctx.openHandback({ profile: "p", branch: "one" });
+  await tick();
+  const second = pg.ctx.openHandback({ profile: "p", branch: "two" });
+  await tick();
+  waits[1][1](HF([hfr("two-file")]));
+  waits[0][1](HF([hfr("one-file")]));
+  await Promise.all([first, second]);
+  await tick();
+  assert.deepStrictEqual(pg.byId["hb-body"].querySelectorAll(".hb-hf").map((r) => r.getAttribute("data-hf-path")), ["two-file"]);
+  assert.strictEqual(pg.log.api.filter((a) => a[0] === "/api/handback").length, 0);
+});
+
+test("no innerHTML in handbackview.js or handbackmodel.js", () => {
+  for (const f of ["handbackview.js", "handbackmodel.js"]) {
+    const src = fs.readFileSync(path.join(STATIC, f), "utf8").replace(/\/\/.*$/gm, "");
+    assert.ok(!/innerHTML|insertAdjacentHTML|outerHTML/.test(src), f);
   }
 });

@@ -42,9 +42,28 @@ function cameHomeLastText(last) {
 
 const cameHomePlural = (n, one, many) => n + (n === 1 ? one : many);
 
+// A row names this many of the files host tools run by themselves; "Review" opens the rest (#405).
+const CAME_HOME_HOST_PATHS = 3;
+
+// cameHomeHostModel: a branch's host_files ({rows, count, error?}) as the row's second line, or null when
+// there is nothing to say (no files and no error). An error is the server's sentence: a list that could not
+// be made is not an empty list. The paths are plain strings.
+function cameHomeHostModel(hf) {
+  if (!hf || typeof hf !== "object") return null;
+  const error = typeof hf.error === "string" ? hf.error : "";
+  if (error) return { text: "", paths: [], error };
+  const paths = (Array.isArray(hf.rows) ? hf.rows : [])
+    .filter((r) => r && typeof r === "object" && typeof r.path === "string" && r.path !== "")
+    .map((r) => r.path);
+  const count = Math.max(typeof hf.count === "number" && hf.count > 0 ? Math.floor(hf.count) : 0, paths.length);
+  if (count === 0) return null;
+  return { text: "Runs on the host by itself: " + count, paths: paths.slice(0, CAME_HOME_HOST_PATHS), error: "" };
+}
+
 // cameHomeModel: what the section shows, from GET /api/profiles/{name}/branches, or null when there is
 // no section (not loaded, or not a private copy).
-// rows: one per box/* branch {branch, ahead, review, flagged, record, name, aheadText, flaggedText}.
+// rows: one per box/* branch {branch, ahead, review, flagged, record, name, aheadText, flaggedText, host}
+// (host: the files host tools run by themselves, {text, paths, error}, or null).
 // merged: {text, prune} for the branches already on the base, or null. empty: the line for a repo with
 // nothing waiting. error: a state the server named (no base, git failed). cut: the list stopped at its
 // bound, so the count is not complete. skipped: branches left out for a name CuliBox does not use, so the
@@ -66,6 +85,7 @@ function cameHomeModel(d) {
       name: "box/" + b.branch,
       aheadText: cameHomePlural(ahead, " commit", " commits") + " not on " + base,
       flaggedText: flagged > 0 ? cameHomePlural(flagged, " file", " files") + " flagged" : "",
+      host: cameHomeHostModel(b.host_files),
     });
   }
   const merged = Array.isArray(d.merged) ? d.merged.filter((m) => typeof m === "string" && m !== "") : [];
@@ -111,8 +131,28 @@ function cameHomeCopy(text) {
   copyText(text, (ok) => showToast(ok ? "Command copied" : "Could not copy. Select the command and copy it.", { error: !ok }));
 }
 
-// cameHomeDraw: the section for a model. hooks: onCopy(text) for the copy buttons and onReview(record)
-// for a row's Review link. Pure drawing: no fetch here.
+// cameHomeHostLine: "Runs on the host by itself: N", up to 3 path buttons (data-hf-path; the path is the
+// button's plain text) and Review, which opens the panel at this branch, or the server's error sentence.
+function cameHomeHostLine(r, h) {
+  const line = cameHomeMk("div", "pfv-came-host");
+  if (r.host.error) {
+    line.append(cameHomeMk("span", "pfv-came-host-err", r.host.error));
+    return line;
+  }
+  line.append(cameHomeMk("span", "pfv-came-host-t", r.host.text));
+  for (const p of r.host.paths) {
+    const b = cameHomeMk("button", "pfv-came-hf", p);
+    b.type = "button";
+    b.setAttribute("data-hf-path", p);
+    b.title = p;
+    line.append(b);
+  }
+  line.append(cameHomeBtn("Review", "pfv-link", "Review the files of " + r.name + " that run on the host by themselves", () => h.onReviewBranch && h.onReviewBranch(r)));
+  return line;
+}
+
+// cameHomeDraw: the section for a model. hooks: onCopy(text) for the copy buttons, onReview(record)
+// for a row's Review link and onReviewBranch(row) for the host-files line's Review. Pure drawing: no fetch here.
 function cameHomeDraw(model, hooks) {
   const h = hooks || {};
   const sec = cameHomeMk("div", "pfv-came-sec");
@@ -130,6 +170,7 @@ function cameHomeDraw(model, hooks) {
     if (r.review) acts.append(cameHomeBtn("Copy review command", "btn btn-ghost btn-sm", "Copy the review command for " + r.name, () => h.onCopy && h.onCopy(r.review)));
     line.append(text, acts);
     row.append(line);
+    if (r.host) row.append(cameHomeHostLine(r, h));
     card.append(row);
   }
   if (model.empty) card.append(cameHomeMk("p", "pfv-came-msg", model.empty));
@@ -185,6 +226,9 @@ function cameHomePaint(host) {
   host.append(cameHomeDraw(model, {
     onCopy: cameHomeCopy,
     onReview: (record) => openHandback(record),
+    // A branch with a hand-back record opens that record (its panel reads the files by record); one without
+    // opens the panel at the profile and branch.
+    onReviewBranch: (r) => openHandback(r.record ? r.record : { profile: name, branch: r.branch }),
   }));
 }
 

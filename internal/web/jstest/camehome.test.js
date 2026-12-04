@@ -166,6 +166,67 @@ test("a repo with nothing waiting says so, and an error is shown as the server w
   assert.ok(!eh.all((n) => n.tag === "b").length);
 });
 
+// --- the guard's list on a row (#405) ------------------------------------------------------------
+
+const HFB = (host_files, more) => Object.assign({ branch: "feat", ahead: 2, review: "git -C /r log -p main..box/feat", flagged: 0, record: "", host_files }, more);
+const dHF = (b) => ({ repo: "/r", base: "main", branches: Array.isArray(b) ? b : [b], merged: [] });
+
+test("cameHomeModel: host files become a line with the count and at most 3 paths; none and no error is no line", () => {
+  const rows = (b) => C.cameHomeModel(dHF(b)).rows[0];
+  const some = rows(HFB({ rows: [{ path: "CLAUDE.md", kind: "agent" }, { path: ".mcp.json", kind: "mcp" }, { path: ".envrc", kind: "env" }], count: 5 }));
+  assert.deepStrictEqual(some.host, { text: "Runs on the host by itself: 5", paths: ["CLAUDE.md", ".mcp.json", ".envrc"], error: "" });
+  const four = rows(HFB({ rows: [1, 2, 3, 4].map((i) => ({ path: "p" + i, kind: "agent" })), count: 4 }));
+  assert.deepStrictEqual(four.host.paths, ["p1", "p2", "p3"], "never more than 3 buttons");
+  assert.strictEqual(rows(HFB({ rows: [{ path: "a", kind: "agent" }], count: 1 })).host.text, "Runs on the host by itself: 1");
+  for (const hf of [{ rows: [], count: 0 }, undefined, null, "x", {}]) assert.strictEqual(rows(HFB(hf)).host, null, JSON.stringify(hf));
+  const err = rows(HFB({ rows: [], count: 0, error: "did not finish in time; open the page again" }));
+  assert.deepStrictEqual(err.host, { text: "", paths: [], error: "did not finish in time; open the page again" });
+  const bad = rows(HFB({ rows: [{ path: "" }, null, { kind: "x" }, { path: "ok", kind: "x" }], count: 1 }));
+  assert.deepStrictEqual(bad.host.paths, ["ok"]);
+});
+
+test("the row draws 'Runs on the host by itself: N', the path buttons carrying data-hf-path, and Review for that branch", async () => {
+  const evil = "--output=x\n<img src=x onerror=alert(1)>";
+  const d = dHF([
+    HFB({ rows: [{ path: evil, kind: "agent" }, { path: "CLAUDE.md", kind: "agent" }], count: 2 }),
+    HFB({ rows: [], count: 0 }, { branch: "quiet" }),
+    HFB({ rows: [], count: 0, error: "could not list: git failed" }, { branch: "broken" }),
+    HFB({ rows: [{ path: "x", kind: "env" }], count: 1 }, { branch: "flagged", flagged: 1, record: "rec9" }),
+  ]);
+  const c = load({ api: async () => d });
+  const host = mount(c, "p");
+  await c.cameHomeReload("p");
+  const lines = cls(host, "pfv-came-host");
+  assert.strictEqual(lines.length, 3, "none for the branch with nothing and no error");
+  const first = lines[0];
+  assert.strictEqual(cls(first, "pfv-came-host-t")[0].textContent, "Runs on the host by itself: 2");
+  const paths = cls(first, "pfv-came-hf");
+  assert.deepStrictEqual(paths.map((b) => b.tag), ["button", "button"]);
+  assert.deepStrictEqual(paths.map((b) => b.attrs["data-hf-path"]), [evil, "CLAUDE.md"]);
+  assert.deepStrictEqual(paths.map((b) => b.textContent), [evil, "CLAUDE.md"], "the path is the plain text of the button");
+  assert.ok(first.all((n) => n.tag === "img").length === 0);
+  const review = buttons(first).filter((b) => b.textContent === "Review");
+  assert.strictEqual(review.length, 1);
+  assert.strictEqual(review[0].attrs["aria-label"], "Review the files of box/feat that run on the host by themselves");
+  review[0].onclick();
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(c.g.opened)), [{ profile: "p", branch: "feat" }], "no record needed: a profile and branch selection");
+  assert.strictEqual(cls(lines[1], "pfv-came-host-err")[0].textContent, "could not list: git failed");
+  assert.strictEqual(cls(lines[1], "pfv-came-hf").length, 0);
+  assert.ok(!/Runs on the host by itself: 0/.test(host.textContent));
+  // a branch that has a hand-back record opens that record
+  const rev3 = buttons(lines[2]).filter((b) => b.textContent === "Review")[0];
+  rev3.onclick();
+  assert.deepStrictEqual(c.g.opened[1], "rec9");
+});
+
+test("a row with host files keeps its other buttons; the text never says safe or clean", async () => {
+  const c = load({ api: async () => dHF(HFB({ rows: [{ path: "a", kind: "agent" }], count: 1 })) });
+  const host = mount(c, "p");
+  await c.cameHomeReload("p");
+  assert.deepStrictEqual(buttons(host).map((b) => b.textContent), ["Copy review command", "a", "Review"]);
+  assert.doesNotMatch(host.textContent, /\b(clean|safe|no threats)\b/i);
+});
+
 // --- reload, poll, bring home -------------------------------------------------------------------
 
 test("a profile that is not a private copy makes no request and draws nothing", async () => {
