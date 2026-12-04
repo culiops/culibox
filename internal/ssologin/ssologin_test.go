@@ -157,6 +157,9 @@ func TestTrustedURI(t *testing.T) {
 		"https://device.sso.ap-southeast-1.amazonaws.com/",
 		"https://device.sso.us-east-1.amazonaws.com/?user_code=ABCD-EFGH",
 		"https://d-0000000000.awsapps.com/start/#/device?user_code=ABCD-EFGH",
+		// AWS's sign-in platform (measured 2026-12-04: aws sso login printed this host).
+		"https://us-east-1.signin.aws/platform/authorize?request_uri=urn%3Aietf%3Aparams%3Aoauth%3Arequest_uri%3AAAAA&identitystore_id=d-0000000000",
+		"https://ap-southeast-1.signin.aws/platform/authorize",
 	}
 	bad := []string{
 		"http://device.sso.ap-southeast-1.amazonaws.com/",
@@ -166,6 +169,10 @@ func TestTrustedURI(t *testing.T) {
 		"https://user@d-0000000000.awsapps.com/", "https://device.sso.AP-1.amazonaws.com/",
 		"javascript:alert(1)", "https://device.sso.ap-southeast-1.amazonaws.com\\@evil.example/",
 		"https://a.b.awsapps.com/", "https://evil.example/.awsapps.com",
+		"https://signin.aws/", "https://evil.signin.aws/", "https://a.us-east-1.signin.aws/",
+		"https://us-east-1.signin.aws.evil.example/", "https://us-east-1.signin.aws:444/",
+		"https://user@us-east-1.signin.aws/", "http://us-east-1.signin.aws/", "https://evil.example/?h=us-east-1.signin.aws",
+		"https://us-east-1.signin.aws\\@evil.example/",
 	}
 	for _, u := range good {
 		if !TrustedURI(u) {

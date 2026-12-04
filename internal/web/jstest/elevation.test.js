@@ -1,6 +1,8 @@
 "use strict";
 const test = require("node:test");
 const assert = require("node:assert");
+const fs = require("node:fs");
+const path = require("node:path");
 const e = require("../static/elevation.js");
 const { hhmm } = require("../static/sessionrow.js");
 const { connPickerKind, grantPanel, grantBody, grantErrorText, trustedSSOURL, ssoCard, dropToast, ssoLoginOf, ssoCommandOf, ssoSignInName } = require("../static/elevation.js");
@@ -40,11 +42,28 @@ test("grantErrorText", () => {
 
 test("trustedSSOURL mirrors the server's allowlist", () => {
   for (const u of ["https://device.sso.ap-southeast-1.amazonaws.com/", "https://device.sso.us-east-1.amazonaws.com/?user_code=ABCD-EFGH",
-    "https://d-0000000000.awsapps.com/start/#/device"]) assert.ok(trustedSSOURL(u), u);
+    "https://d-0000000000.awsapps.com/start/#/device",
+    "https://us-east-1.signin.aws/platform/authorize?request_uri=urn%3Aietf%3Aparams%3Aoauth%3Arequest_uri%3AAAAA&identitystore_id=d-0000000000",
+    "https://ap-southeast-1.signin.aws/platform/authorize"]) assert.ok(trustedSSOURL(u), u);
   for (const u of ["http://device.sso.ap-southeast-1.amazonaws.com/", "https://device.sso.ap-southeast-1.amazonaws.com.evil.example/",
     "https://awsapps.com/", "https://user@d-0.awsapps.com/", "https://x.awsapps.com:444/", "javascript:alert(1)", "",
-    null, undefined, "https://a.b.awsapps.com/", "https://evil.example/?h=x.awsapps.com"]) {
+    null, undefined, "https://a.b.awsapps.com/", "https://evil.example/?h=x.awsapps.com",
+    "https://signin.aws/", "https://evil.signin.aws/", "https://a.us-east-1.signin.aws/", "https://us-east-1.signin.aws.evil.example/",
+    "https://us-east-1.signin.aws:444/", "https://user@us-east-1.signin.aws/", "http://us-east-1.signin.aws/",
+    "https://evil.example/?h=us-east-1.signin.aws"]) {
     assert.ok(!trustedSSOURL(u), String(u));
+  }
+});
+
+test("trustedSSOURL's host patterns are the server's, character for character", () => {
+  const goSrc = fs.readFileSync(path.join(__dirname, "../../ssologin/ssologin.go"), "utf8");
+  const jsSrc = fs.readFileSync(path.join(__dirname, "../static/elevation.js"), "utf8");
+  const pairs = [["regionRe", "SSO_REGION_RE"], ["portalRe", "SSO_PORTAL_RE"], ["signinRe", "SSO_SIGNIN_RE"]];
+  for (const [goName, jsName] of pairs) {
+    const g = goSrc.match(new RegExp("\\b" + goName + "\\s*=\\s*regexp\\.MustCompile\\(`([^`]+)`\\)"));
+    const j = jsSrc.match(new RegExp("const " + jsName + " = /(.+)/;"));
+    assert.ok(g && j, goName + " / " + jsName + " found");
+    assert.strictEqual(j[1], g[1], jsName + " differs from the server's " + goName);
   }
 });
 
