@@ -437,9 +437,34 @@ const s3AccountExposureDeny = "s3:PutAccountPublicAccessBlock"
 // an object ACL there. equiv_test.go checks every decision against the policies
 // main rendered before.
 func ElevatedPolicy(partition string, s3Read []string, el Elevation) (string, error) {
-	st, err := investigateStatements(partition, s3Read)
+	st, err := elevatedStatements(partition, s3Read, el, false)
 	if err != nil {
 		return "", err
+	}
+	return marshalElevated(st, partition, s3Read, el)
+}
+
+// ElevatedPolicyGuarded is the write-role session policy for a role that has
+// the agentbox-write-guardrail managed policy attached (#331): ElevatedPolicy
+// minus the entries in guardedMoved, which the guardrail denies in every
+// window. Everything that depends on the connection's config stays, so it is
+// never longer than ElevatedPolicy for the same config, and a config that loads
+// in the full mode loads here too. A policy the broker cannot prove the role
+// carries must use ElevatedPolicy.
+func ElevatedPolicyGuarded(partition string, s3Read []string, el Elevation) (string, error) {
+	st, err := elevatedStatements(partition, s3Read, el, true)
+	if err != nil {
+		return "", err
+	}
+	return marshalElevated(st, partition, s3Read, el)
+}
+
+// elevatedStatements builds ElevatedPolicy's statements; guarded leaves out
+// the guardedMoved entries of the Resource "*" Deny.
+func elevatedStatements(partition string, s3Read []string, el Elevation, guarded bool) ([]statement, error) {
+	st, err := investigateStatements(partition, s3Read)
+	if err != nil {
+		return nil, err
 	}
 	// st[1], the read deny: the S3 object reads outside s3_read (and the box
 	// buckets), the SSM parameter reads outside AWS's public parameters (#211),
@@ -450,14 +475,14 @@ func ElevatedPolicy(partition string, s3Read []string, el Elevation) (string, er
 	read.NotResource = slices.Clone(read.NotResource)
 	if el.BoxBucketPrefix != "" {
 		if err := ValidBoxBucketPrefix(el.BoxBucketPrefix); err != nil {
-			return "", err
+			return nil, err
 		}
 		read.NotResource = append(read.NotResource, "arn:"+partition+":s3:::"+el.BoxBucketPrefix+"*/*")
 	}
 	read.NotResource = append(read.NotResource, "arn:"+partition+":ssm:*::parameter/aws/service/*")
 	if el.PassRolePrefix != "" {
 		if err := ValidPassRolePrefix(el.PassRolePrefix); err != nil {
-			return "", err
+			return nil, err
 		}
 		read.Action = append(read.Action.([]string), "iam:PassRole")
 		read.NotResource = append(read.NotResource, "arn:"+partition+":iam::*:role/"+el.PassRolePrefix+"*")
@@ -496,12 +521,30 @@ func ElevatedPolicy(partition string, s3Read []string, el Elevation) (string, er
 	if el.BoxBucketPrefix == "" {
 		always = append(always, bucketDenies...)
 	}
-	st[2].Action = packActions(always)
+	if guarded {
+		// The guardrail denies these in every window (#331).
+		always = slices.DeleteFunc(always, func(a string) bool { return slices.Contains(guardedMoved, a) })
+	}
+	if len(always) == 0 {
+		// Only the slim mode gets here (allow_iam on, a pass_role_prefix and a
+		// box_bucket_prefix set): IAM refuses a statement with no actions.
+		st = slices.Delete(st, 2, 3)
+	} else {
+		st[2].Action = packActions(always)
+	}
 	st = append(st, statement{Effect: "Deny", Action: "iam:*", Resource: "arn:" + partition + ":iam::*:role/agentbox-*"})
 	if el.BoxBucketPrefix != "" {
 		st = append(st, statement{Effect: "Deny", Action: packActions(bucketDenies),
 			NotResource: []string{"arn:" + partition + ":s3:::" + el.BoxBucketPrefix + "*"}})
 	}
+	return st, nil
+}
+
+// marshalElevated renders an elevated policy's statements and, over STS's
+// limit, turns the error into the one the config load shows. The base it
+// reports is always the full mode's (ElevatedPolicy): that is the policy a
+// config is validated against.
+func marshalElevated(st []statement, partition string, s3Read []string, el Elevation) (string, error) {
 	p, err := marshalPolicy(st, "elevated session policy")
 	var se *sizeError
 	if errors.As(err, &se) {
