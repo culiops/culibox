@@ -132,6 +132,7 @@ test("awsSignInNode: a trusted https AWS address is a link; any other is shown a
   assert.strictEqual(links[0].rel, "noopener noreferrer");
   assert.strictEqual(links[0].textContent, URI_OK);
   assert.strictEqual(all(good, "div.ssocode")[0].textContent, "ABCD-EFGH");
+  assert.ok(!btn(good, "Copy address"), "a trusted address is the link, no Copy");
 
   for (const [uri, trusted] of [["https://evil.example/x", true], [URI_OK, false]]) {
     SO(p, { st: waiting(uri, { uri_trusted: trusted }) });
@@ -139,6 +140,15 @@ test("awsSignInNode: a trusted https AWS address is a link; any other is shown a
     assert.strictEqual(all(bad, "a").length, 0, "no link for " + uri + " trusted=" + trusted);
     assert.strictEqual(all(bad, "code.cmd")[0].textContent, uri);
     assert.ok(all(bad, "p.hint").some((h) => h.textContent === WARN));
+    // The address is long: one click copies it (it never becomes a link).
+    const copied = [];
+    p.box.copyText = (t, done) => { copied.push(t); done(true); };
+    p.box.setTimeout = () => 0;
+    const cp = btn(bad, "Copy address");
+    assert.ok(cp, "Copy address for " + uri);
+    cp.onclick();
+    assert.deepStrictEqual(copied, [uri]);
+    assert.strictEqual(cp.textContent, "Copied");
   }
 });
 

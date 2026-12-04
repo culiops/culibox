@@ -53,6 +53,10 @@ var (
 	urlRe     = regexp.MustCompile(`https://[^\s]+`)
 	regionRe  = regexp.MustCompile(`^device\.sso\.[a-z]{2}(-[a-z]+)+-\d{1,2}\.amazonaws\.com$`)
 	portalRe  = regexp.MustCompile(`^[a-z0-9-]+\.awsapps\.com$`)
+	// AWS's sign-in platform, one host per region: aws sso login prints it for
+	// some Identity Center instances (measured 2026-12-04). .aws is AWS's own
+	// top-level domain; botocore's signin endpoint rules use *.signin.aws.
+	signinRe = regexp.MustCompile(`^[a-z]{2}(-[a-z]+)+-\d{1,2}\.signin\.aws$`)
 )
 
 var envKeep = map[string]bool{
@@ -120,14 +124,15 @@ func Parse(out string) (uri, code string, ok bool) {
 }
 
 // TrustedURI reports whether raw is an https URL on AWS's device-authorization
-// host or an Identity Center portal, with no userinfo and no port.
+// host, an Identity Center portal or AWS's regional sign-in host, with no
+// userinfo and no port.
 func TrustedURI(raw string) bool {
 	u, err := url.Parse(raw)
 	if err != nil || u.Scheme != "https" || u.User != nil || u.Opaque != "" || u.Port() != "" {
 		return false
 	}
 	host := strings.ToLower(u.Hostname())
-	return regionRe.MatchString(host) || portalRe.MatchString(host)
+	return regionRe.MatchString(host) || portalRe.MatchString(host) || signinRe.MatchString(host)
 }
 
 type flow struct {
