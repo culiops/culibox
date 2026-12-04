@@ -1159,6 +1159,28 @@ func TestDeskGitThroughSymlinkedFolderIsRefused(t *testing.T) {
 	h.noPending(t)
 }
 
+// A folder of Desk that is a link out of Desk is refused for a Host session:
+// git there walks folders outside Desk (a box's own home, say), which CuliBox
+// does not check. Here sub -> elsewhere/a/b with elsewhere/a/.git.
+func TestDeskHostThroughLinkOutOfDeskIsRefused(t *testing.T) {
+	h := newHoldSetup(t)
+	if err := os.MkdirAll(filepath.Join(h.other, "a", "b"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(h.other, "a", ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sub := filepath.Join(h.dp, "sub")
+	if err := os.Symlink(filepath.Join(h.other, "a", "b"), sub); err != nil {
+		t.Fatal(err)
+	}
+	_, err := h.host(t, sub)
+	if !errors.Is(err, desk.ErrGitInDesk) || !strings.Contains(err.Error(), sub+" leads to a folder outside Desk") {
+		t.Fatalf("Host in %s: err = %v, want desk.ErrGitInDesk naming %s", sub, err, sub)
+	}
+	h.noPending(t)
+}
+
 // A Host session in a folder inside Desk has the Host role: git there walks up
 // to Desk's .git. It is refused while a box can write Desk, refuses a boxed
 // spawn in Desk, and is refused for a .git in Desk like a spawn in Desk itself.

@@ -106,6 +106,22 @@ func GitInDeskError(path string) error {
 		msg: path + " holds a .git that CuliBox did not make. A boxed session can write one, and git on this machine would run what its config says, so CuliBox starts no session in Desk while it is there. Look at it and remove it yourself, then start again."}
 }
 
+// GitUnresolvedError: a Host start in a folder of Desk that exists but cannot be
+// resolved (a real path too long, a link loop), so the folders git would walk
+// cannot be checked (#404). cause is the reason only, never the resolved path.
+func GitUnresolvedError(path string, cause error) error {
+	return &deskError{kind: ErrGitInDesk,
+		msg: "CuliBox cannot resolve " + path + " (" + cause.Error() + "), so it cannot tell which .git git would use there. Start the session in another folder."}
+}
+
+// GitOutsideDeskError: a Host start in a folder of Desk that leads to a folder
+// outside it. Git there walks folders a box may have chosen (its own home, say),
+// which CuliBox does not check (#404).
+func GitOutsideDeskError(path string) error {
+	return &deskError{kind: ErrGitInDesk,
+		msg: path + " leads to a folder outside Desk, where a boxed session may have left a .git that git on this machine would follow, so CuliBox does not start a host session through it. Start the session in a folder of Desk that is not a link."}
+}
+
 // ErrDeskBusy: a spawn that would put a boxed and a Host session in Desk at the
 // same time (#404). The box can leave a .git in Desk's folder, which git run by
 // the Host session would follow.

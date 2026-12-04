@@ -113,8 +113,9 @@ func TestGitFolder(t *testing.T) {
 
 // Git finds its .git from the physical folder (getcwd), so a folder reached
 // through a symlink inside Desk is walked as resolved: notes -> x/y with x/.git
-// is x's .git, though the spelled chain (notes, Desk) holds none. The spelled
-// chain is still walked: a .git it reaches through a link stays refused.
+// is x's .git, though the spelled chain (notes, Desk) holds none. A folder of
+// Desk that leads outside Desk is refused whatever is there: git walks folders
+// a box may have chosen, which CuliBox does not check.
 func TestGitFolderWalksTheResolvedFolder(t *testing.T) {
 	home, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
@@ -146,17 +147,23 @@ func TestGitFolderWalksTheResolvedFolder(t *testing.T) {
 	if p, err := GitFolder(alias, filepath.Join(alias, "notes"), false); err != nil || p != x {
 		t.Fatalf("through Desk's alias: %q, %v; want %s", p, err, x)
 	}
-	// A link inside Desk to a repo outside it: the spelled chain still sees it.
-	out := filepath.Join(home, "repo")
-	if err := os.MkdirAll(filepath.Join(out, ".git"), 0o755); err != nil {
-		t.Fatal(err)
+	// Links inside Desk that lead outside it: to a repo, below a folder whose
+	// .git git would find, or to a plain folder.
+	out := filepath.Join(home, "out")
+	for _, d := range []string{filepath.Join(out, "repo", ".git"), filepath.Join(out, "a", "b"), filepath.Join(out, "a", ".git"), filepath.Join(out, "plain")} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
 	}
-	link := filepath.Join(dp, "link")
-	if err := os.Symlink(out, link); err != nil {
-		t.Fatal(err)
-	}
-	if p, err := GitFolder(dp, link, false); err != nil || p != link {
-		t.Fatalf("link to a repo outside Desk: %q, %v; want %s", p, err, link)
+	for _, target := range []string{filepath.Join(out, "repo"), filepath.Join(out, "a", "b"), filepath.Join(out, "plain")} {
+		link := filepath.Join(dp, "link-"+filepath.Base(target))
+		if err := os.Symlink(target, link); err != nil {
+			t.Fatal(err)
+		}
+		p, err := GitFolder(dp, link, false)
+		if !errors.Is(err, ErrGitInDesk) || p != link || !strings.Contains(err.Error(), link+" leads to a folder outside Desk") {
+			t.Fatalf("link to %s: %q, %v; want ErrGitInDesk naming %s", target, p, err, link)
+		}
 	}
 }
 
@@ -173,8 +180,9 @@ func TestGitFolderRefusesAFolderItCannotResolve(t *testing.T) {
 		t.Fatal(err)
 	}
 	// 18 levels of 240-byte names below x: the real path passes 4096 bytes, so
-	// it is built relative to each level (os.Root), as a box could.
-	var names []string
+	// it is built relative to each level (os.Root), as a box could. Every third
+	// level holds a link to the next three (a target under 1000 bytes, as macOS
+	// caps one at 1024), and notes is l/l/l/l/l/l.
 	r, err := os.OpenRoot(filepath.Join(dp, "x"))
 	if err != nil {
 		t.Fatal(err)
@@ -185,6 +193,7 @@ func TestGitFolderRefusesAFolderItCannotResolve(t *testing.T) {
 			r.Close()
 		}
 	}()
+	var names []string
 	for i := 0; i < 18; i++ {
 		n := strings.Repeat(string(rune('a'+i)), 240)
 		names = append(names, n)
@@ -196,14 +205,15 @@ func TestGitFolderRefusesAFolderItCannotResolve(t *testing.T) {
 		}
 		roots = append(roots, r)
 	}
-	// roots[9] is x/a…/…/i…: l1 reaches it, l2 inside it reaches the bottom.
-	if err := os.Symlink(filepath.Join(append([]string{"x"}, names[:9]...)...), filepath.Join(dp, "l1")); err != nil {
+	if err := os.Symlink(filepath.Join("x", names[0], names[1], names[2]), filepath.Join(dp, "l")); err != nil {
 		t.Fatal(err)
 	}
-	if err := roots[9].Symlink(filepath.Join(names[9:]...), "l2"); err != nil {
-		t.Fatal(err)
+	for i := 3; i < 18; i += 3 {
+		if err := roots[i].Symlink(filepath.Join(names[i], names[i+1], names[i+2]), "l"); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if err := os.Symlink(filepath.Join("l1", "l2"), filepath.Join(dp, "notes")); err != nil {
+	if err := os.Symlink(filepath.Join("l", "l", "l", "l", "l", "l"), filepath.Join(dp, "notes")); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Mkdir(filepath.Join(dp, "x", ".git"), 0o755); err != nil {
@@ -216,8 +226,8 @@ func TestGitFolderRefusesAFolderItCannotResolve(t *testing.T) {
 	if err == nil {
 		t.Fatalf("GitFolder = %q, nil; want a refusal for a folder it cannot resolve", p)
 	}
-	if !errors.Is(err, ErrInvalid) {
-		t.Fatalf("err = %v, want ErrInvalid", err)
+	if !errors.Is(err, ErrGitInDesk) {
+		t.Fatalf("err = %v, want ErrGitInDesk", err)
 	}
 	if p != filepath.Join(dp, "notes") || len(err.Error()) > 600 {
 		t.Fatalf("refusal names %q in %d bytes; want the folder as given, a short sentence", p, len(err.Error()))
