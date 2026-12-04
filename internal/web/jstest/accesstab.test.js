@@ -1268,6 +1268,89 @@ test("the grant panel says what the window can read and pass, and warns when IAM
   assert.ok(t.includes("With IAM changes allowed, the agent can create and use its own roles, so data-read blocks are advisory in this window."), t.join("|"));
 });
 
+// #331: one line, only for a definite "missing", never in the way of Grant.
+const GUARDRAIL_LINE = "The write role has no CuliBox guardrail, so this window keeps the older limits and some credential, audit and data-sharing calls stay open. Re-apply docs/aws/agent-role to add it:";
+
+test("the Access grant panel warns when the write role has no guardrail, with the command and a copy button (#331)", async () => {
+  const withG = (g) => status({ elevate: { host_sessions: [], guardrail: g } });
+  const warns = (m) => m.host.querySelectorAll(".ac-panel .ac-warn").filter((w) => w.textContent.startsWith("The write role has no"));
+  for (const g of [{ "culipulse-prod": "attached" }, { "culipulse-prod": "unverified" }, { other: "missing" }, {}, undefined]) {
+    const m = await mount(claudeBox(), withG(g));
+    btn(m.host, "Elevate…").click();
+    assert.strictEqual(warns(m).length, 0, "no line for " + JSON.stringify(g));
+  }
+  const m = await mount(claudeBox(), withG({ "culipulse-prod": "missing" }));
+  btn(m.host, "Elevate…").click();
+  const [w] = warns(m);
+  assert.strictEqual(warns(m).length, 1);
+  assert.ok(has(w, "ac-warn"));
+  const code = w.querySelector("code");
+  assert.strictEqual(code.textContent, "terraform apply");
+  assert.strictEqual(w.textContent, GUARDRAIL_LINE + " terraform apply Copy");
+  // Grant is untouched by the warning.
+  const panel = m.host.querySelector(".ac-panel");
+  const grant = buttons(panel).find((b) => /^Grant write/.test(b.textContent));
+  assert.ok(grant && grant.disabled !== true, "Grant is not disabled by the warning");
+  const plain = await mount(claudeBox(), withG({}));
+  btn(plain.host, "Elevate…").click();
+  const gp = buttons(plain.host.querySelector(".ac-panel")).find((b) => /^Grant write/.test(b.textContent));
+  assert.strictEqual(gp.getAttribute("aria-disabled"), grant.getAttribute("aria-disabled"), "the same Grant state with and without the warning");
+  // Copy: the command goes through copyText, and the toast says whether it worked.
+  const copy = btn(w, "Copy");
+  assert.strictEqual(copy.type, "button");
+  const copied = [];
+  m.box.copyText = (t, done) => { copied.push(t); done(copied.length === 1); };
+  copy.onclick();
+  copy.onclick();
+  assert.deepStrictEqual(copied, ["terraform apply", "terraform apply"]);
+  assert.deepStrictEqual(m.box.toasts.slice(-2), [["Command copied", false], ["Could not copy. Select the command and copy it.", true]]);
+});
+
+test("the Access grant panel warns for the picked connection only (#331)", async () => {
+  const two = claudeBox({ aws_connections: [conn({ name: "a" }), conn({ name: "b", prod: false })] });
+  const st = status({
+    connections: [{ name: "a", stats: { mints: 0 } }, { name: "b", stats: { mints: 0 } }],
+    elevate: { host_sessions: [], guardrail: { a: "attached", b: "missing" } },
+  });
+  const m = await mount(two, st);
+  const els = buttons(m.host).filter((b) => b.textContent === "Elevate…");
+  els[0].click();
+  assert.ok(!/no CuliBox guardrail/.test(m.host.querySelector(".ac-panel").textContent), "a is attached");
+  btn(m.host.querySelector(".ac-panel"), "Cancel").click();
+  buttons(m.host).filter((b) => b.textContent === "Elevate…")[1].click();
+  assert.ok(m.host.querySelector(".ac-panel").textContent.includes(GUARDRAIL_LINE), "b is missing");
+});
+
+test("the steer rail grant panel renders the same warning in a warnbox, and Grant stays live (#331)", () => {
+  const p = page();
+  const { doc, lex } = p;
+  const build = lex("buildElevPanel");
+  const gp = (over) => Object.assign({ role: "agent-ops-write", windows: [30, 60], needLabel: false, label: "", hostSessions: [], blocked: "", blockedText: "", guardrailMissing: false }, over);
+  const s = { id: "s1" };
+  const lines = (box) => box.querySelectorAll(".warnbox").filter((w) => w.textContent.includes("no CuliBox guardrail"));
+  assert.strictEqual(lines(build(s, gp(), false)).length, 0, "no warning unless missing");
+  const box = build(s, gp({ guardrailMissing: true }), false);
+  const [w] = lines(box);
+  assert.strictEqual(lines(box).length, 1);
+  assert.strictEqual(w.children.length, 1);
+  const line = w.children[0];
+  assert.strictEqual(line.tag, "p");
+  assert.strictEqual(line.textContent, GUARDRAIL_LINE + " terraform apply Copy");
+  assert.strictEqual(line.querySelector("code").textContent, "terraform apply");
+  const copy = btn(line, "Copy");
+  const copied = [];
+  p.box.copyText = (t, done) => { copied.push(t); done(true); };
+  copy.onclick();
+  assert.deepStrictEqual(copied, ["terraform apply"]);
+  assert.deepStrictEqual(p.box.toasts.slice(-1), [["Command copied", false]]);
+  const grant = buttons(box).find((b) => b.textContent === "Grant write");
+  assert.strictEqual(grant.disabled, false, "the warning does not disable Grant");
+  // A blocker still closes Grant, as before; the warning adds nothing to that.
+  const blocked = build(s, gp({ guardrailMissing: true, blocked: "another box uses /w" }), false);
+  assert.strictEqual(buttons(blocked).find((b) => b.textContent === "Grant write").disabled, true);
+  void doc;
+});
+
 test("a grant in flight greys Grant and Cancel without disabling them, and the keyboard stays on the field it was in", async () => {
   const { doc, host, box, handle, lex } = await mount(claudeBox(), status());
   btn(host, "Elevate…").click();

@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/culiops/culibox/internal/awsprobe"
 	"github.com/culiops/culibox/internal/box"
 	"github.com/culiops/culibox/internal/broker"
 	"github.com/culiops/culibox/internal/config"
@@ -415,6 +416,7 @@ func (e elevationService) grantContext(id string) web.GrantContext {
 		// run on every poll of GET .../aws.
 		return gc
 	}
+	gc.Guardrail = e.guardrailStates(s)
 	for _, c := range s.AWSConns {
 		if c.Elevate == nil {
 			continue
@@ -441,6 +443,37 @@ func (e elevationService) grantContext(id string) web.GrantContext {
 	}
 	gc.Blocked = msg
 	return gc
+}
+
+// guardrailStates is the last guardrail check of each write role the session
+// can be granted: the connection's name as key, "" for the legacy binding. A
+// binding that was never checked (or cannot be) is left out, so the panel only
+// ever sees a state the broker really holds.
+func (e elevationService) guardrailStates(s *session.Session) map[string]string {
+	if e.brk == nil {
+		return nil
+	}
+	var out map[string]string
+	add := func(key string, b config.AWSBinding) {
+		if b.Elevate == nil {
+			return
+		}
+		r := e.brk.GuardrailOf(b)
+		if r.State == "" || r.Reason == awsprobe.ReasonNotChecked {
+			return
+		}
+		if out == nil {
+			out = map[string]string{}
+		}
+		out[key] = string(r.State)
+	}
+	if s.AWS != nil {
+		add("", *s.AWS)
+	}
+	for _, c := range s.AWSConns {
+		add(c.Name, c.AWSBinding)
+	}
+	return out
 }
 
 // elevatable: the session's inline binding, or at least one of its

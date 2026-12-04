@@ -1296,6 +1296,26 @@ function buildElevPanel(s, gp, extend) {
     box.appendChild(warn);
   }
 
+  // #331: the write role has no guardrail. A warning only: sync() below ignores it.
+  if (gp.guardrailMissing === true) {
+    const gw = (typeof guardrailWarning === "function" ? guardrailWarning : require("./elevation.js").guardrailWarning)();
+    const warn = document.createElement("div");
+    warn.className = "warnbox";
+    const line = document.createElement("p");
+    line.textContent = gw.text + " ";
+    const code = document.createElement("code");
+    code.textContent = gw.command;
+    const copy = document.createElement("button");
+    copy.type = "button";
+    copy.className = "btn";
+    copy.textContent = "Copy";
+    copy.setAttribute("aria-label", "Copy " + gw.command);
+    copy.onclick = () => (typeof guardrailCopy === "function" ? guardrailCopy : require("./elevation.js").guardrailCopy)(gw.command);
+    line.append(code, document.createTextNode(" "), copy);
+    warn.appendChild(line);
+    box.appendChild(warn);
+  }
+
   const err = document.createElement("p");
   err.className = "tiny elev-err";
   err.setAttribute("role", "alert");

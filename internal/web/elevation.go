@@ -90,6 +90,11 @@ type GrantContext struct {
 	// write-capable connection would be refused now because of another
 	// connection's window or leftover write credentials; absent when none is.
 	ConnBlocked map[string]string `json:"conn_blocked,omitempty"`
+	// Guardrail is, per write-capable connection (key "" for the session's
+	// single legacy binding), the last check of its write role's CuliBox
+	// guardrail: "attached", "missing" or "unverified" (#331). Absent when no
+	// check has run; the panel warns on "missing" only.
+	Guardrail map[string]string `json:"guardrail,omitempty"`
 }
 
 var sessionIDPathRe = regexp.MustCompile(`^[A-Za-z0-9._-]{1,80}$`)

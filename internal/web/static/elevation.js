@@ -41,14 +41,21 @@ function elevSSOText(s) {
 function grantPanel(aws, st, conns, pick, nowMs = Date.now()) {
   if (Array.isArray(conns) && conns.length) return connGrantPanel(conns, st, pick, nowMs);
   if (!aws || !aws.elevate) return null;
-  return grantFields(aws.elevate, aws.prod, aws.label, st);
+  return grantFields(aws.elevate, aws.prod, aws.label, st, "");
 }
 
 // grantFields: the panel fields common to both shapes, from one elevate block.
-function grantFields(e, prod, label, st) {
+//
+// guardrailMissing (#331): the last guardrail check of THIS binding's write role
+// said "missing" (st.elevate.guardrail[name], key "" for a legacy binding). Any
+// other value, an absent map or an absent key is no warning; it never changes
+// whether Grant is offered.
+function grantFields(e, prod, label, st, name) {
   const max = Number(e.max_minutes) || 60;
   const se = (st && st.elevate) || {};
+  const gr = se.guardrail && typeof se.guardrail === "object" ? se.guardrail : {};
   return {
+    guardrailMissing: Object.prototype.hasOwnProperty.call(gr, name || "") && gr[name || ""] === "missing",
     role: elevRoleName(e.role_arn),
     windows: ELEV_WINDOWS.filter((w) => w <= max),
     needLabel: !!prod,
@@ -59,6 +66,26 @@ function grantFields(e, prod, label, st) {
     boxPrefix: e.box_bucket_prefix || "",
     passRolePrefix: e.pass_role_prefix || "",
   };
+}
+
+// guardrailWarning: the one line a grant panel shows when the write role has no
+// CuliBox guardrail (spec 331 section 7), and the command that fixes it. Fixed
+// text; nothing from the server goes into it. A function, not a const: a classic
+// script's top-level const is not on globalThis, and the panels call this by name.
+function guardrailWarning() {
+  return {
+    text: "The write role has no CuliBox guardrail, so this window keeps the older limits and some credential, audit and data-sharing calls stay open. Re-apply docs/aws/agent-role to add it:",
+    command: "terraform apply",
+  };
+}
+
+// guardrailCopy: copy the fix command and say whether it worked, with the words
+// of every other command copy (app.js). Quiet when app.js is not loaded.
+function guardrailCopy(command) {
+  if (typeof copyText !== "function") return;
+  copyText(command, (ok) => {
+    if (typeof showToast === "function") showToast(ok ? "Command copied" : "Could not copy. Select the command and copy it.", { error: !ok });
+  });
 }
 
 // connPickerKind: how Write access offers the connections. One is shown as its
@@ -80,7 +107,7 @@ function connGrantPanel(conns, st, pick, nowMs) {
   else if (!elevatedConn && typeof (se.conn_blocked || {})[sel.name] === "string" && leftoverLive(st, sel.name, nowMs)) {
     blockedText = se.conn_blocked[sel.name];
   }
-  return Object.assign(grantFields(sel.elevate, sel.prod, sel.label, st), {
+  return Object.assign(grantFields(sel.elevate, sel.prod, sel.label, st, sel.name), {
     conns: writable.map((c) => ({ name: c.name, label: c.label || "", prod: !!c.prod, role: elevRoleName(c.elevate.role_arn) })),
     selector: writable.length > 1,
     picker: connPickerKind(writable.length),
@@ -306,5 +333,5 @@ function dropToast(view) {
 }
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { connPickerKind, grantPanel, grantBody, grantErrorText, dropErrorText, elevGrant, elevDrop, trustedSSOURL, ssoCard, dropToast, ssoLoginOf, ssoCommandOf, ssoSignInName, ssoSignInWhen, SSO_RETRY_TEXT, ssoRetryOffer };
+  module.exports = { guardrailWarning, guardrailCopy, connPickerKind, grantPanel, grantBody, grantErrorText, dropErrorText, elevGrant, elevDrop, trustedSSOURL, ssoCard, dropToast, ssoLoginOf, ssoCommandOf, ssoSignInName, ssoSignInWhen, SSO_RETRY_TEXT, ssoRetryOffer };
 }

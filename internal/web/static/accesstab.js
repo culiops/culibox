@@ -555,6 +555,18 @@ function accPanel(r, d, ctx) {
   }
   for (const why of [g.blocked, g.blockedText]) if (why) box.appendChild(accEl("div", "ac-warn", why));
   if (!g.windows.length) box.appendChild(accEl("div", "ac-warn", "This binding allows no window of 30 minutes or more."));
+  // #331: the write role has no guardrail. A warning only: Grant stays as it was.
+  if (g.guardrailMissing) {
+    const gw = accDep("guardrailWarning", "./elevation.js")();
+    const warn = accEl("div", "ac-warn", gw.text + " ");
+    warn.appendChild(accEl("code", "mono", gw.command));
+    const copy = accEl("button", "btn btn-sm btn-ghost", "Copy");
+    copy.type = "button";
+    copy.setAttribute("aria-label", "Copy " + gw.command);
+    copy.onclick = () => accDep("guardrailCopy", "./elevation.js")(gw.command);
+    warn.append(document.createTextNode(" "), copy);
+    box.appendChild(warn);
+  }
   box.appendChild(accEl("p", "t-sm muted", "Role: " + g.role));
   // What this window can reach beyond the base role: the user must see the opt-ins and the PassRole limit.
   const reach = (lead, name, tail) => {

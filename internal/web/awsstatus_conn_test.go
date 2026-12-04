@@ -339,3 +339,43 @@ func TestAWSStatusConnectionSignInForTheBrowserOnly(t *testing.T) {
 		t.Fatalf("no until: %s", got)
 	}
 }
+
+// #331: elevate.guardrail is on the wire only when the grant context has a
+// state, keyed by connection ("" for a legacy binding), and the state strings
+// pass through as they are.
+func TestAWSStatusElevateGuardrail(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		gc   GrantContext
+		want []string
+	}{
+		{"none", GrantContext{}, []string{"host_sessions"}},
+		{"empty map", GrantContext{Guardrail: map[string]string{}}, []string{"host_sessions"}},
+		{"states", GrantContext{Guardrail: map[string]string{"sbx-a": "missing", "sbx-b": "attached"}}, []string{"guardrail", "host_sessions"}},
+	} {
+		ad := connAdapter(connSessionInfo())
+		ad.Grant = func(string) GrantContext { return tc.gc }
+		st, ok := ad.AWSStatus("claude-5")
+		if !ok {
+			t.Fatalf("%s: no status", tc.name)
+		}
+		if got := statusKeys(t, st, "elevate")["elevate"]; !equalStrings(got, tc.want) {
+			t.Fatalf("%s: elevate keys %v, want %v", tc.name, got, tc.want)
+		}
+		if len(tc.gc.Guardrail) == 0 {
+			continue
+		}
+		raw, _ := json.Marshal(st)
+		var got struct {
+			Elevate struct {
+				Guardrail map[string]string `json:"guardrail"`
+			} `json:"elevate"`
+		}
+		if err := json.Unmarshal(raw, &got); err != nil {
+			t.Fatal(err)
+		}
+		if got.Elevate.Guardrail["sbx-a"] != "missing" || got.Elevate.Guardrail["sbx-b"] != "attached" {
+			t.Fatalf("%s: %+v", tc.name, got.Elevate)
+		}
+	}
+}

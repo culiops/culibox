@@ -13,6 +13,7 @@ test("grantPanel: windows up to the binding's max, role, host-tier warning, prod
   assert.deepStrictEqual(grantPanel(aws, st), {
     role: "agentbox-agent-write", windows: [30, 60], needLabel: false, label: "sandbox",
     hostSessions: [{ id: "zsh-1", name: "zsh" }], blocked: "", allowIAM: false, boxPrefix: "", passRolePrefix: "",
+    guardrailMissing: false,
   });
   assert.deepStrictEqual(grantPanel({ ...aws, elevate: { ...aws.elevate, max_minutes: 30 } }, st).windows, [30]);
   assert.strictEqual(grantPanel({ ...aws, prod: true }, st).needLabel, true);
@@ -146,9 +147,9 @@ test("grantPanel carries the two opt-in prefixes, empty when unset", () => {
 
 test("grantPanel: the legacy shape is untouched by the connection arguments", () => {
   assert.deepStrictEqual(Object.keys(grantPanel(aws, null)).sort(),
-    ["allowIAM", "blocked", "boxPrefix", "hostSessions", "label", "needLabel", "passRolePrefix", "role", "windows"]);
+    ["allowIAM", "blocked", "boxPrefix", "guardrailMissing", "hostSessions", "label", "needLabel", "passRolePrefix", "role", "windows"]);
   assert.deepStrictEqual(Object.keys(grantPanel(aws, null, [], "")).sort(),
-    ["allowIAM", "blocked", "boxPrefix", "hostSessions", "label", "needLabel", "passRolePrefix", "role", "windows"]);
+    ["allowIAM", "blocked", "boxPrefix", "guardrailMissing", "hostSessions", "label", "needLabel", "passRolePrefix", "role", "windows"]);
 });
 
 test("grantBody: name only when the session has connections", () => {
@@ -350,4 +351,49 @@ test("ssoRetryOffer: only a live session that already takes replies, with replie
 
 test("SSO_RETRY_TEXT is the fixed sentence", () => {
   assert.strictEqual(e.SSO_RETRY_TEXT, "The AWS sign-in is renewed. Retry the step that failed.");
+});
+
+// #331: the warning is about THE picked connection's write role, and only a definite "missing" shows it.
+test("grantPanel: guardrailMissing is true only when the last check of the picked binding says missing", () => {
+  const st = (g) => ({ elevate: { host_sessions: [], guardrail: g } });
+  // legacy binding: key ""
+  assert.strictEqual(grantPanel(aws, st({ "": "missing" })).guardrailMissing, true);
+  for (const v of ["attached", "unverified", "", "Missing", "missing ", null, true, 1, {}, ["missing"]]) {
+    assert.strictEqual(grantPanel(aws, st({ "": v })).guardrailMissing, false, "state " + JSON.stringify(v));
+  }
+  assert.strictEqual(grantPanel(aws, st({ a: "missing" })).guardrailMissing, false, "a connection's state is not the legacy binding's");
+  assert.strictEqual(grantPanel(aws, st({})).guardrailMissing, false);
+  assert.strictEqual(grantPanel(aws, { elevate: { host_sessions: [] } }).guardrailMissing, false, "an older server sends no map");
+  assert.strictEqual(grantPanel(aws, null).guardrailMissing, false, "status not loaded");
+  for (const g of ["missing", ["missing"], 7, null]) assert.strictEqual(grantPanel(aws, st(g)).guardrailMissing, false, "map " + JSON.stringify(g));
+  // inherited keys never count
+  assert.strictEqual(grantPanel(aws, st(JSON.parse('{"__proto__": {"": "missing"}}'))).guardrailMissing, false);
+
+  // connections: per picked connection
+  const conns = [wc("a"), wc("b"), ro("c")];
+  const gs = st({ a: "missing", b: "attached", c: "missing" });
+  assert.strictEqual(grantPanel(null, gs, conns, "a", NOW).guardrailMissing, true);
+  assert.strictEqual(grantPanel(null, gs, conns, "b", NOW).guardrailMissing, false);
+  assert.strictEqual(grantPanel(null, st({ b: "unverified" }), conns, "a", NOW).guardrailMissing, false, "absent for the picked one");
+  assert.strictEqual(grantPanel(null, st({ "": "missing" }), conns, "a", NOW).guardrailMissing, false, "the legacy key is not a connection's");
+});
+
+test("the warning line is fixed text plus the command; copying needs app.js and stays quiet without it", () => {
+  const w = e.guardrailWarning();
+  assert.strictEqual(w.text, "The write role has no CuliBox guardrail, so this window keeps the older limits and some credential, audit and data-sharing calls stay open. Re-apply docs/aws/agent-role to add it:");
+  assert.strictEqual(w.command, "terraform apply");
+  e.guardrailCopy(w.command); // no copyText / showToast here: no throw
+  const keep = [globalThis.copyText, globalThis.showToast];
+  const seen = [];
+  globalThis.copyText = (t, done) => { seen.push(t); done(seen.length === 1); };
+  globalThis.showToast = (m, o) => seen.push([m, !!(o && o.error)]);
+  try {
+    e.guardrailCopy("terraform apply");
+    e.guardrailCopy("terraform apply");
+  } finally {
+    [globalThis.copyText, globalThis.showToast] = keep;
+    if (keep[0] === undefined) delete globalThis.copyText;
+    if (keep[1] === undefined) delete globalThis.showToast;
+  }
+  assert.deepStrictEqual(seen, ["terraform apply", ["Command copied", false], "terraform apply", ["Could not copy. Select the command and copy it.", true]]);
 });

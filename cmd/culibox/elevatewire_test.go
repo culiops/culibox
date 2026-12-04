@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -609,6 +610,41 @@ func TestConnectionBoundSessionElevatesPerConnection(t *testing.T) {
 	}
 	if _, err := e.Drop("c-1", broker.CredCookie); err != nil {
 		t.Errorf("Drop: %v", err)
+	}
+}
+
+// The grant panel carries the last guardrail check of each write role, keyed by
+// connection name ("" for a legacy binding). A role never checked, and a
+// connection without an elevate role, have no key.
+func TestGrantContextCarriesTheGuardrailStatePerConnection(t *testing.T) {
+	brk := testBroker(t) // no policy reader: a check records "unverified"
+	get := func(id string) (*session.Session, bool) {
+		if id == "c-1" {
+			return connSess("c-1"), true
+		}
+		return boundSess(id), true
+	}
+	e := elevationService{brk: brk, get: get,
+		blocker: func(context.Context, string, string) (box.GrantBlock, error) { return box.GrantBlock{}, nil }}
+	if gc := e.grantContext("c-1"); gc.Guardrail != nil {
+		t.Fatalf("nothing checked yet: %v", gc.Guardrail)
+	}
+	if gc := e.grantContext("aws-1"); gc.Guardrail != nil {
+		t.Fatalf("legacy, nothing checked yet: %v", gc.Guardrail)
+	}
+	c := connSess("c-1")
+	brk.ProbeBase("c-1", "aws", config.Bindings{AWSConns: c.AWSConns})
+	if gc := e.grantContext("c-1"); !maps.Equal(gc.Guardrail, map[string]string{"a": "unverified"}) {
+		t.Fatalf("connection a only (b has no elevate role): %v", gc.Guardrail)
+	}
+	l := boundSess("aws-1")
+	brk.ProbeBase("aws-1", "aws", config.Bindings{AWS: l.AWS})
+	if gc := e.grantContext("aws-1"); !maps.Equal(gc.Guardrail, map[string]string{"": "unverified"}) {
+		t.Fatalf("legacy binding is key \"\": %v", gc.Guardrail)
+	}
+	// No broker (a test wiring): no panic, no state.
+	if gc := (elevationService{get: get}).grantContext("aws-1"); gc.Guardrail != nil {
+		t.Fatalf("%v", gc.Guardrail)
 	}
 }
 
