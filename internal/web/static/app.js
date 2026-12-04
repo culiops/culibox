@@ -6269,6 +6269,7 @@ function paintSpawnWsCheck() {
     btn.className = "btn btn-sm";
     btn.textContent = "Share this folder…";
     btn.onclick = () => {
+      spawnShareDraftSave(); // the form comes back when the Apply that follows is done (#387)
       closeDialog("spawn-modal");
       openSettings("vmfolders");
       openVMFoldersAdd(share, "rw", "spawn");
@@ -6281,8 +6282,9 @@ function paintSpawnWsCheck() {
 }
 
 // The M9.9 refusal under the Workspace field: the line, and a "Share this folder…" button that closes the dialog and opens
-// Settings > VM folders with the add card prefilled (M9.9b). Editing the field clears it.
-function showSpawnNotShared(body, closeSpawn) {
+// Settings > VM folders with the add card prefilled (M9.9b). Editing the field clears it. The button keeps the form: it saves the
+// share draft (spawnShareDraftSave) and closes only the dialog.
+function showSpawnNotShared(body) {
   const box = $("spawn-notshared"), input = $("spawn-ws-input");
   if (!box) return;
   const b = body || {};
@@ -6301,7 +6303,9 @@ function showSpawnNotShared(body, closeSpawn) {
   btn.className = "btn btn-sm";
   btn.textContent = "Share this folder…";
   btn.onclick = () => {
-    closeSpawn();
+    // Only the dialog closes: the submit's own close clears the name and the first message, which is what the draft is for (#387).
+    spawnShareDraftSave();
+    closeDialog("spawn-modal");
     openSettings("vmfolders");
     openVMFoldersAdd(b.path || "", spawnShareMode(b), "spawn");
   };
@@ -6739,9 +6743,15 @@ function syncSpawnExtras(resetReplies) {
 }
 
 // applySpawnPrefill fills the dialog from a session (Duplicate): cwd, tier and
-// this run's option values, over the profile defaults openSpawnDialog set.
+// this run's option values, over the profile defaults openSpawnDialog set. Or from the share draft (pf.draft).
 function applySpawnPrefill(pf) {
   if (pf.cwd) setSpawnCwd(pf.cwd);
+  // A share draft (#387) is the user's own form back: the name and first message too, which a Duplicate never carries. Values only.
+  if (pf.draft === true) {
+    $("sess-name").value = pf.name || "";
+    $("spawn-prompt").value = pf.prompt || "";
+    if (pf.shared === true) spawnCarryNoteSet(spawnShareNote($("spawn-carry-note").textContent));
+  }
   const seg = $("runtime-seg");
   if (pf.runtime && boxRuntime && seg) {
     setSegValue(seg, pf.runtime);
@@ -6796,6 +6806,37 @@ function applySpawnCarry() {
 // spawnPromptDraft keeps a first message whose spawn failed, so reopening the
 // dialog does not make the operator retype it.
 let spawnPromptDraft = "";
+
+// The share draft (#387): "Share this folder…" (the refusal's button and the line under the Workspace field's) saves the form
+// here, because the detour through Settings > VM folders and the Apply's restart takes minutes. The pure half is spawnform.js's
+// (spawnShareDraftBuild / Parse / Prefill); this half reads the form and sessionStorage, and storage can be off (then nothing is
+// kept and the dialog opens as it always did).
+function spawnShareDraftSave() {
+  try {
+    const d = spawnShareDraftBuild({ agent: $("agent").value, cwd: getCwd(), name: $("sess-name").value, prompt: $("spawn-prompt").value, tier: tierPicked }, Date.now());
+    sessionStorage.setItem(SPAWN_SHARE_DRAFT_KEY, JSON.stringify(d));
+  } catch (_) { /* storage off or full: no draft */ }
+}
+
+// spawnShareDraftTake: the fresh draft, or null. It is removed as it is read (a stale one too), so one draft opens the dialog once.
+function spawnShareDraftTake() {
+  let raw = null;
+  try {
+    raw = sessionStorage.getItem(SPAWN_SHARE_DRAFT_KEY);
+    if (raw !== null) sessionStorage.removeItem(SPAWN_SHARE_DRAFT_KEY);
+  } catch (_) { return null; }
+  return raw === null ? null : spawnShareDraftParse(raw, Date.now());
+}
+
+// spawnShareApplyDone: the VM folder Apply moved from running to done (vmapply.js, vmaChanged). With a fresh draft, New session
+// opens filled in, nothing submitted: openSpawnDialog fills the dialog in place when it is already open. A failed Apply keeps the
+// draft (the next successful Apply, or the next plain New session, restores it). An open already in flight leaves it where it is.
+function spawnShareApplyDone(prev, job) {
+  if (!prev || prev.state !== "running" || !job || job.state !== "done" || spawnOpening) return;
+  const d = spawnShareDraftTake();
+  if (!d) return;
+  openSpawnDialog(d.agent, spawnShareDraftPrefill(d, true, tierWhere(d.tier)));
+}
 
 // updateSpawnBoxOwned: under the Workspace field, before submit, when a host-tier session is pointed at a box's
 // private copy (a folder a clone-mode profile's box writes in): the server refuses it (box.ErrBoxOwned) and that
@@ -6892,6 +6933,16 @@ async function openSpawnDialog(preselectAgent, prefill) {
     spawnOpening = false;
   }
   spawnAcctPasteClose(); // an unsaved token never survives close and reopen: the paste form starts empty and hidden
+  spawnCarryNoteSet(""); // the phone never writes it otherwise: a note from the last open must not stay
+  // A plain New session open (no profile asked for, nothing to duplicate) takes the draft a share left behind and not yet restored
+  // (an Apply that failed or did not finish): the same restore as after Apply, without its "Folder shared" line (#387).
+  if (!preselectAgent && !prefill) {
+    const draft = spawnShareDraftTake();
+    if (draft) {
+      preselectAgent = draft.agent;
+      prefill = spawnShareDraftPrefill(draft, false, tierWhere(draft.tier));
+    }
+  }
   const last = loadLastSpawn();
   // An explicit profile (palette, Start, Duplicate, a workspace group's + with the
   // folder's profile) is honoured as asked; the default pick is the last used,
@@ -6901,7 +6952,8 @@ async function openSpawnDialog(preselectAgent, prefill) {
     : pickSpawnProfile(profiles, last, window.shellProfile || "", loadSpawnTried());
   // A Duplicate's own values win where its prefill applies (same profile); everywhere else the profile's last model, effort and
   // account are put back over the profile's defaults.
-  const prefillApplies = !!(prefill && prefill.agent && want === prefill.agent);
+  // A share draft is not a Duplicate: the remembered model, effort and account still apply under it.
+  const prefillApplies = !!(prefill && prefill.agent && want === prefill.agent && prefill.draft !== true);
   let carried;
   if (want) {
     $("agent").value = want;
@@ -7532,7 +7584,7 @@ $("spawn").addEventListener("submit", async (ev) => {
     } else if (spawnRefusedLocked(e.status, e.code)) {
       showSpawnUnlock(e.message); // dialog and form values stay as they were
     } else if (spawnRefusedNotShared(e.status, e.code)) {
-      showSpawnNotShared(e.body || { error: e.message }, closeSpawn); // dialog and form values stay as they were
+      showSpawnNotShared(e.body || { error: e.message }); // dialog and form values stay as they were
     } else if (spawnRefusedRestarting(e.status, e.code)) {
       // The VM is restarting: the sentence says so; follow the apply so the sidebar banner appears.
       setDialogError("spawn-modal", e.message);

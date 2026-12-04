@@ -341,6 +341,23 @@ test("submit: a refusal that names your input stays in the dialog on the desktop
   assert.ok(submit.indexOf("spawnRefusedNamesInput(") < submit.indexOf('showToast("Could not start the session: "'), "before the toast fallback");
 });
 
+test("submit: the not_shared refusal keeps the form for the share button; only the share button stops clearing it (#387)", () => {
+  const at = submit.indexOf("spawnRefusedNotShared(e.status, e.code)");
+  assert.ok(at > 0, "the not_shared arm exists");
+  const arm = submit.slice(at, submit.indexOf("} else if", at + 10));
+  assert.match(arm, /showSpawnNotShared\(e\.body \|\| \{ error: e\.message \}\);/, "no closeSpawn handed to the share button");
+  assert.ok(!arm.includes("closeSpawn") && !arm.includes("showToast"), "the dialog and form values stay as they were");
+  const fn = fnSource(APP, "showSpawnNotShared");
+  assert.match(fn, /function showSpawnNotShared\(body\) \{/);
+  const click = fn.slice(fn.indexOf("btn.onclick"));
+  assert.ok(click.indexOf("spawnShareDraftSave()") > 0 && click.indexOf("spawnShareDraftSave()") < click.indexOf('closeDialog("spawn-modal")'), "the draft is saved, then only the dialog closes");
+  assert.ok(!click.includes("closeSpawn"), "the name and first message are not cleared");
+  // The other refusals that close the dialog keep today's behaviour: the generic failure and the Desk notice still clear it (and keep the prompt in spawnPromptDraft).
+  const generic = submit.slice(submit.indexOf("closeSpawn();\n      spawnPromptDraft = draft; // reopening New session restores it"));
+  assert.match(generic.slice(0, 120), /^closeSpawn\(\);/);
+  assert.match(submit, /const closeSpawn = \(\) => \{\n\s+closeDialog\("spawn-modal"\);\n\s+\$\("sess-name"\)\.value = "";\n\s+\$\("spawn-prompt"\)\.value = "";/);
+});
+
 test("restart: a box_unavailable refusal is said in the page's plain words", () => {
   const fn = APP.slice(APP.indexOf("async function restartSessionRun"), APP.indexOf("restartedByMe.add(s.id)"));
   assert.match(fn, /spawnRefusedBoxUnavailable\(res\.status, code\)[\s\S]*spawnBoxRefusalLine\(\{ message: msg,/);

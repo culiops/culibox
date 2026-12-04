@@ -139,7 +139,7 @@ test("vmfAddState: already covered is a muted note, not an error, and disables A
 
 test("the help line: the default, and M9.9b for an add that comes from a refused New session", () => {
   assert.strictEqual(vmfAddHelp(""), "A folder on this Mac. Not your whole home, and not a folder that holds keys, like `~/.ssh`, `~/.aws` or `~/Library`.");
-  assert.strictEqual(vmfAddHelp("spawn"), "From New session: a box couldn’t use this folder because the box VM can’t see it. After you add it, Apply restarts the VM; then start the session again.");
+  assert.strictEqual(vmfAddHelp("spawn"), "From New session: a box couldn’t use this folder because the box VM can’t see it. After you add it, Apply restarts the VM; New session then opens again with what you typed.");
 });
 
 test("vmfolders.js: no native dialogs, no innerHTML (a path is user input), and it is a classic script with a module guard", () => {
