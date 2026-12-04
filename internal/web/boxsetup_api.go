@@ -15,8 +15,9 @@ type BoxSetupJob struct {
 	StartedMs int64    `json:"started_ms"`
 	ElapsedMs int64    `json:"elapsed_ms"` // server's now - started while running, then frozen
 	Lines     []string `json:"lines"`
-	// Error is the failure line (the last output line starting FAIL, else
-	// "box setup stopped (<err>)"). Only on a failed job.
+	// Error is the failure line (the last output line starting FAIL or
+	// "refusing: ", else the last output line, else "box setup stopped (<err>)").
+	// Only on a failed job.
 	Error string `json:"error,omitempty"`
 	// Command is what to run in a terminal to see every step. Only on a failed job.
 	Command string `json:"command,omitempty"`
@@ -24,7 +25,8 @@ type BoxSetupJob struct {
 
 // BoxSetupJobs runs `culibox box setup`, one job at a time.
 type BoxSetupJobs interface {
-	// Start begins a job and returns it (running); ErrSetupRunning while one runs.
+	// Start begins a job and returns it (running); ErrSetupRunning while one
+	// runs, ErrBinaryReplaced when the executable changed on disk since serve began.
 	Start() (BoxSetupJob, error)
 	// Status is the last job, if any.
 	Status() (BoxSetupJob, bool)
@@ -32,6 +34,10 @@ type BoxSetupJobs interface {
 
 // ErrSetupRunning: a box setup job is already running.
 var ErrSetupRunning = errors.New("the box image is already being set up")
+
+// ErrBinaryReplaced: the culibox file on disk is no longer the one serving, so a
+// setup run from it would be a different version's. Nothing was started.
+var ErrBinaryReplaced = errors.New("CuliBox was replaced on disk since it started. Restart it first, then set up the box.")
 
 // boxSetupBrowserOnly: starting a process is a change only this page's own
 // signed-in browser session may make, never a bearer token.
@@ -61,6 +67,10 @@ func (s *Server) handleBoxSetup(w http.ResponseWriter, r *http.Request) {
 		job, err := s.BoxSetup.Start()
 		if errors.Is(err, ErrSetupRunning) {
 			writeErrCode(w, http.StatusConflict, err.Error(), "setup_running")
+			return
+		}
+		if errors.Is(err, ErrBinaryReplaced) {
+			writeErrCode(w, http.StatusConflict, err.Error(), "binary_replaced")
 			return
 		}
 		if err != nil {

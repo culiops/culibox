@@ -152,3 +152,19 @@ func TestBoxSetupRoutes(t *testing.T) {
 		}
 	}
 }
+
+type replacedBoxSetup struct{ fakeBoxSetup }
+
+func (r *replacedBoxSetup) Start() (BoxSetupJob, error) { return BoxSetupJob{}, ErrBinaryReplaced }
+
+// A replaced binary is a 409 binary_replaced with the fixed message, and no job.
+func TestBoxSetupAPIBinaryReplaced(t *testing.T) {
+	f := &replacedBoxSetup{}
+	s := &Server{BoxSetup: f}
+	w := do(s.handleBoxSetup, storeReq("POST", "/api/box-image/setup", "", "http://"+host, credCookie))
+	var e map[string]string
+	if w.Code != 409 || json.Unmarshal(w.Body.Bytes(), &e) != nil || e["code"] != "binary_replaced" ||
+		e["error"] != "CuliBox was replaced on disk since it started. Restart it first, then set up the box." {
+		t.Fatalf("POST: %d %s", w.Code, w.Body)
+	}
+}

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -16,10 +17,10 @@ import (
 )
 
 // fakeStart is a start whose child ends when release is closed, with exit
-// error err, after writing out to the job's writer.
-func fakeStart(out string, release chan struct{}, err error) func(io.Writer) (func() error, error) {
-	return func(w io.Writer) (func() error, error) {
-		_, _ = io.WriteString(w, out)
+// error err, after writing out to the log file the job gave it.
+func fakeStart(out string, release chan struct{}, err error) func(*os.File) (func() error, error) {
+	return func(f *os.File) (func() error, error) {
+		_, _ = io.WriteString(f, out)
 		return func() error {
 			if release != nil {
 				<-release
@@ -27,6 +28,12 @@ func fakeStart(out string, release chan struct{}, err error) func(io.Writer) (fu
 			return err
 		}, nil
 	}
+}
+
+// newJobs is newBoxSetupJobs with a log file in a fresh temp dir.
+func newJobs(t *testing.T, start func(*os.File) (func() error, error), now func() time.Time) *boxSetupJobs {
+	t.Helper()
+	return newBoxSetupJobs(start, filepath.Join(t.TempDir(), "box-setup.log"), now)
 }
 
 // settle waits until the job is no longer running.
@@ -45,7 +52,7 @@ func settle(t *testing.T, j *boxSetupJobs) web.BoxSetupJob {
 
 func TestBoxSetupJobsOneAtATime(t *testing.T) {
 	release := make(chan struct{})
-	j := newBoxSetupJobs(fakeStart("", release, nil), time.Now)
+	j := newJobs(t, fakeStart("", release, nil), time.Now)
 	first, err := j.Start()
 	if err != nil || first.State != "running" || first.ID != 1 {
 		t.Fatalf("first = %+v, %v", first, err)
@@ -67,7 +74,7 @@ func TestBoxSetupConcurrentStartsRunOne(t *testing.T) {
 	release := make(chan struct{})
 	var mu sync.Mutex
 	starts := 0
-	j := newBoxSetupJobs(func(w io.Writer) (func() error, error) {
+	j := newJobs(t, func(*os.File) (func() error, error) {
 		mu.Lock()
 		starts++
 		mu.Unlock()
@@ -101,7 +108,7 @@ func TestBoxSetupConcurrentStartsRunOne(t *testing.T) {
 }
 
 func TestBoxSetupJobDone(t *testing.T) {
-	j := newBoxSetupJobs(fakeStart("PASS image: x is current\nPASS vm: ok\n", nil, nil), time.Now)
+	j := newJobs(t, fakeStart("PASS image: x is current\nPASS vm: ok\n", nil, nil), time.Now)
 	if _, err := j.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -116,7 +123,7 @@ func TestBoxSetupJobDone(t *testing.T) {
 
 func TestBoxSetupJobFailed(t *testing.T) {
 	out := "PASS vm: ok\nFAIL image: pull failed\nWARN disk: low\n"
-	j := newBoxSetupJobs(fakeStart(out, nil, errors.New("exit status 1")), time.Now)
+	j := newJobs(t, fakeStart(out, nil, errors.New("exit status 1")), time.Now)
 	if _, err := j.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -124,14 +131,85 @@ func TestBoxSetupJobFailed(t *testing.T) {
 	if got.State != "failed" || got.Error != "FAIL image: pull failed" || got.Command != "culibox box setup" {
 		t.Fatalf("failed job = %+v", got)
 	}
-	// No FAIL line: the exit error is the message.
-	j = newBoxSetupJobs(fakeStart("PASS vm: ok\n", nil, errors.New("exit status 3")), time.Now)
+	// No FAIL line: the last output line is the message.
+	j = newJobs(t, fakeStart("PASS vm: ok\nsomething broke\n\n", nil, errors.New("exit status 3")), time.Now)
+	if _, err := j.Start(); err != nil {
+		t.Fatal(err)
+	}
+	got = settle(t, j)
+	if got.State != "failed" || got.Error != "something broke" || got.Command != "culibox box setup" {
+		t.Fatalf("failed job with only ordinary lines = %+v", got)
+	}
+	// No output at all: the exit error is the message.
+	j = newJobs(t, fakeStart("", nil, errors.New("exit status 3")), time.Now)
 	if _, err := j.Start(); err != nil {
 		t.Fatal(err)
 	}
 	got = settle(t, j)
 	if got.State != "failed" || got.Error != "box setup stopped (exit status 3)" || got.Command != "culibox box setup" {
-		t.Fatalf("failed job without a FAIL line = %+v", got)
+		t.Fatalf("failed job without output = %+v", got)
+	}
+}
+
+// The macOS refusals (boxcmd_vm.go noLiveBoxes, boxcmd_share.go) end with no FAIL
+// line: the refusal is the job's Error, without the sentence that names -force,
+// and the page's lines never carry a force flag. The log file keeps the CLI's words.
+func TestBoxSetupRefusalIsTheErrorWithoutForce(t *testing.T) {
+	cases := []struct{ out, want string }{
+		{"running: dev /work/app\nrefusing: 1 box(es) running (idle boxes count; their sessions would end). Use -force.\n",
+			"refusing: 1 box(es) running (idle boxes count; their sessions would end)."},
+		{"refusing: the box VM reads as not running, so running boxes cannot be ruled out. Use -force.\n",
+			"refusing: the box VM reads as not running, so running boxes cannot be ruled out."},
+		{"PASS image: ok\nrefusing: x is busy. Use -recreate -force. Then retry.\n", "refusing: x is busy. Then retry."},
+		{"FAIL vm: boom\nrefusing: later\n", "refusing: later"},
+		{"refusing: first\nFAIL vm: last\nWARN after\n", "FAIL vm: last"},
+	}
+	for _, c := range cases {
+		j := newJobs(t, fakeStart(c.out, nil, errors.New("exit status 1")), time.Now)
+		if _, err := j.Start(); err != nil {
+			t.Fatal(err)
+		}
+		got := settle(t, j)
+		if got.State != "failed" || got.Error != c.want {
+			t.Errorf("out %q: error = %q, want %q", c.out, got.Error, c.want)
+		}
+		for _, l := range append(got.Lines, got.Error) {
+			if strings.Contains(l, "-force") || strings.Contains(l, "-recreate") {
+				t.Errorf("out %q: the page got a force flag: %q", c.out, l)
+			}
+		}
+	}
+	// The log file keeps the exact words.
+	out := "refusing: 1 box(es) running (idle boxes count; their sessions would end). Use -force.\n"
+	j := newJobs(t, fakeStart(out, nil, errors.New("exit status 1")), time.Now)
+	_, _ = j.Start()
+	settle(t, j)
+	if b, err := os.ReadFile(j.logPath); err != nil || string(b) != out {
+		t.Fatalf("log file = %q, %v", b, err)
+	}
+}
+
+// A lone 0x9b is the 8-bit CSI: it and its parameters go, as ESC [ and its
+// parameters do; a letter whose UTF-8 form ends in 0x9b (ě = C4 9B) stays.
+func TestBoxSetupTailEightBitCSI(t *testing.T) {
+	cases := map[string]string{
+		"a\x9b31mb":        "ab",
+		"a\xc2\x9b31;1mb":  "ab",
+		"a\x9b2Kb":         "ab",
+		"černě\n":          "černě",
+		"x\x9b31":          "x",
+		"\x9b0m\x9b1mdone": "done",
+	}
+	for in, want := range cases {
+		for cut := 0; cut <= len(in); cut++ {
+			tl := newLineTail()
+			_, _ = tl.Write([]byte(in[:cut]))
+			_, _ = tl.Write([]byte(in[cut:]))
+			tl.Flush()
+			if got := tl.Lines(); len(got) != 1 || got[0] != want {
+				t.Fatalf("%q cut at %d: %q, want [%s]", in, cut, got, want)
+			}
+		}
 	}
 }
 
@@ -141,7 +219,7 @@ func TestBoxSetupFailLineSurvivesTheTailCut(t *testing.T) {
 	for i := 0; i < 100; i++ {
 		fmt.Fprintf(&b, "PASS step %d\n", i)
 	}
-	j := newBoxSetupJobs(fakeStart(b.String(), nil, errors.New("exit status 1")), time.Now)
+	j := newJobs(t, fakeStart(b.String(), nil, errors.New("exit status 1")), time.Now)
 	if _, err := j.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -151,7 +229,7 @@ func TestBoxSetupFailLineSurvivesTheTailCut(t *testing.T) {
 }
 
 func TestBoxSetupStartError(t *testing.T) {
-	j := newBoxSetupJobs(func(io.Writer) (func() error, error) {
+	j := newJobs(t, func(*os.File) (func() error, error) {
 		return nil, errors.New("fork/exec /nope: no such file or directory")
 	}, time.Now)
 	if _, err := j.Start(); err != nil {
@@ -172,7 +250,7 @@ func TestBoxSetupElapsed(t *testing.T) {
 	clock := func() time.Time { mu.Lock(); defer mu.Unlock(); return now }
 	advance := func(d time.Duration) { mu.Lock(); now = now.Add(d); mu.Unlock() }
 	release := make(chan struct{})
-	j := newBoxSetupJobs(fakeStart("", release, nil), clock)
+	j := newJobs(t, fakeStart("", release, nil), clock)
 	first, _ := j.Start()
 	if first.StartedMs != 1_000_000 {
 		t.Fatalf("started_ms = %d", first.StartedMs)
@@ -191,14 +269,14 @@ func TestBoxSetupElapsed(t *testing.T) {
 }
 
 func TestBoxSetupStatusBeforeAnyJob(t *testing.T) {
-	j := newBoxSetupJobs(fakeStart("", nil, nil), time.Now)
+	j := newJobs(t, fakeStart("", nil, nil), time.Now)
 	if _, ok := j.Status(); ok {
 		t.Fatal("Status before any job must report none")
 	}
 }
 
 func TestBoxSetupTailBounds(t *testing.T) {
-	long := strings.Repeat("é", 10_000) // 10 kB+ line
+	long := strings.Repeat("é", 5_000) // a 10 kB line, over the 4 KiB line cap, under the 16 KiB read
 	var b strings.Builder
 	b.WriteString("\x1b[31mred\x1b[0m text\n")          // colour
 	b.WriteString("pull 10%\rpull 50%\rpull 100%\n")    // \r progress
@@ -208,7 +286,7 @@ func TestBoxSetupTailBounds(t *testing.T) {
 	b.WriteString("<img src=x onerror=alert(1)>\n")     // markup is kept as text
 	b.WriteString(long + "\n")
 	b.WriteString("crlf line\r\n\r\n")
-	j := newBoxSetupJobs(fakeStart(b.String(), nil, nil), time.Now)
+	j := newJobs(t, fakeStart(b.String(), nil, nil), time.Now)
 	if _, err := j.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -232,7 +310,7 @@ func TestBoxSetupTailKeepsLast40(t *testing.T) {
 	for i := 0; i < 500; i++ {
 		fmt.Fprintf(&b, "line %d\n", i)
 	}
-	j := newBoxSetupJobs(fakeStart(b.String(), nil, nil), time.Now)
+	j := newJobs(t, fakeStart(b.String(), nil, nil), time.Now)
 	if _, err := j.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -299,38 +377,236 @@ func TestBoxSetupCommandArgs(t *testing.T) {
 
 // The real start, aimed at a stub script standing in for the binary (never
 // culibox box setup): the argv is the one setupCommand builds, stdout and stderr
-// reach the tail, stdin is empty, the exit status is the job's, and a missing
-// binary fails at start.
+// reach the log file in order, stdin is empty, the exit status is the job's, and
+// a missing binary fails at start. The stub writes its last line after a pause,
+// when serve's copy of the descriptor is long closed: the child owns the file.
 func TestBoxSetupExecStart(t *testing.T) {
 	dir := t.TempDir()
 	stub := filepath.Join(dir, "culibox")
-	script := "#!/bin/sh\necho \"args: $*\"\necho oops >&2\ncat\nexit 3\n"
+	script := "#!/bin/sh\necho \"args: $*\"\necho oops >&2\ncat\nsleep 0.2\necho late\nexit 3\n"
 	if err := os.WriteFile(stub, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	j := newBoxSetupJobs(execSetupStart(stub, "/abs/c.json"), time.Now)
+	j := newJobs(t, execSetupStart(stub, "/abs/c.json"), time.Now)
 	if _, err := j.Start(); err != nil {
 		t.Fatal(err)
 	}
 	got := settle(t, j)
-	if got.State != "failed" || got.Error != "box setup stopped (exit status 3)" {
+	if got.State != "failed" || got.Error != "late" {
 		t.Fatalf("job = %+v", got)
 	}
-	if fmt.Sprint(got.Lines) != "[args: box setup -config /abs/c.json oops]" && fmt.Sprint(got.Lines) != "[oops args: box setup -config /abs/c.json]" {
+	if fmt.Sprint(got.Lines) != "[args: box setup -config /abs/c.json oops late]" {
 		t.Fatalf("lines = %q", got.Lines)
 	}
-	if _, err := execSetupStart(filepath.Join(dir, "missing"), "")(io.Discard); err == nil {
+	f, err := os.CreateTemp(dir, "log")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if _, err := execSetupStart(filepath.Join(dir, "missing"), "")(f); err == nil {
 		t.Fatal("a missing binary must fail to start")
 	}
-	j = newBoxSetupJobs(execSetupStart(filepath.Join(dir, "missing"), ""), time.Now)
+	j = newJobs(t, execSetupStart(filepath.Join(dir, "missing"), ""), time.Now)
 	_, _ = j.Start()
 	if got := settle(t, j); got.State != "failed" || !strings.HasPrefix(got.Error, "box setup stopped (") {
 		t.Fatalf("missing binary job = %+v", got)
 	}
 }
 
+// What keeps a page-started setup alive when serve stops: its own process group
+// (a Ctrl-C or a group signal aimed at serve misses it) and a file for stdout and
+// stderr (no pipe to break, so no SIGPIPE or EPIPE when serve exits).
+func TestBoxSetupChildSurvivesServeExit(t *testing.T) {
+	f, err := os.CreateTemp(t.TempDir(), "log")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	cmd := execSetupCmd("/opt/culibox/culibox", "/abs/c.json", f)
+	if cmd.SysProcAttr == nil || !cmd.SysProcAttr.Setpgid {
+		t.Fatalf("SysProcAttr = %+v, want Setpgid", cmd.SysProcAttr)
+	}
+	out, ok1 := cmd.Stdout.(*os.File)
+	errf, ok2 := cmd.Stderr.(*os.File)
+	if !ok1 || !ok2 || out != f || errf != f {
+		t.Fatalf("Stdout %T and Stderr %T must both be the log *os.File itself, not a pipe", cmd.Stdout, cmd.Stderr)
+	}
+	if cmd.Stdin != nil {
+		t.Fatalf("Stdin = %v, want nil (/dev/null)", cmd.Stdin)
+	}
+	if fmt.Sprint(cmd.Args) != "[/opt/culibox/culibox box setup -config /abs/c.json]" {
+		t.Fatalf("args = %q", cmd.Args)
+	}
+}
+
+// The log file: created 0600 at Start (a wider old file is narrowed), truncated
+// for each job, holding the child's exact output; the page reads at most the last
+// 16 KiB of it, and a file that is gone costs the lines, never the job.
+func TestBoxSetupLogFile(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "box-setup.log")
+	if err := os.WriteFile(path, []byte("old job\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	release := make(chan struct{})
+	j := newBoxSetupJobs(fakeStart("new job\n", release, nil), path, time.Now)
+	first, err := j.Start()
+	if err != nil || len(first.Lines) != 0 {
+		t.Fatalf("Start = %+v, %v: the old file's lines must not show", first, err)
+	}
+	fi, err := os.Stat(path)
+	if err != nil || fi.Mode().Perm() != 0o600 {
+		t.Fatalf("log file = %v, %v, want mode 0600", fi, err)
+	}
+	var running web.BoxSetupJob
+	for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(time.Millisecond) {
+		if running, _ = j.Status(); len(running.Lines) > 0 {
+			break
+		}
+	}
+	if running.State != "running" || fmt.Sprint(running.Lines) != "[new job]" {
+		t.Fatalf("running job = %+v, want the file's lines", running)
+	}
+	close(release)
+	if got := settle(t, j); fmt.Sprint(got.Lines) != "[new job]" {
+		t.Fatalf("done lines = %q", got.Lines)
+	}
+	if b, _ := os.ReadFile(path); string(b) != "new job\n" {
+		t.Fatalf("log = %q, want only this job's output", b)
+	}
+
+	// A big log: the page sees the last lines only, from a whole line.
+	var b strings.Builder
+	for i := 0; i < 5000; i++ {
+		fmt.Fprintf(&b, "line %d\n", i)
+	}
+	j = newBoxSetupJobs(fakeStart(b.String(), nil, nil), path, time.Now)
+	_, _ = j.Start()
+	got := settle(t, j).Lines
+	if len(got) != 40 || got[39] != "line 4999" || got[0] != "line 4960" {
+		t.Fatalf("big log: %d lines, first %q last %q", len(got), got[0], got[len(got)-1])
+	}
+	if fi, _ := os.Stat(path); fi.Size() <= logTailBytes {
+		t.Fatalf("test log is only %d bytes, it must exceed the %d-byte read", fi.Size(), logTailBytes)
+	}
+	// The cut can fall inside a line: that partial first line is never shown.
+	j = newBoxSetupJobs(fakeStart(strings.Repeat("x", logTailBytes+100)+"\nreal line\n", nil, nil), path, time.Now)
+	_, _ = j.Start()
+	if got := settle(t, j).Lines; fmt.Sprint(got) != "[real line]" {
+		t.Fatalf("lines = %q", got)
+	}
+
+	// The file vanishes under a running job: no lines, and the job still ends done.
+	j = newBoxSetupJobs(func(f *os.File) (func() error, error) {
+		_, _ = io.WriteString(f, "gone soon\n")
+		return func() error { return os.Remove(path) }, nil
+	}, path, time.Now)
+	_, _ = j.Start()
+	if got := settle(t, j); got.State != "done" || len(got.Lines) != 0 || got.Lines == nil {
+		t.Fatalf("file gone: %+v, want done with empty lines", got)
+	}
+
+	// The log cannot be created: the job fails at once, nothing starts.
+	started := false
+	j = newBoxSetupJobs(func(*os.File) (func() error, error) { started = true; return func() error { return nil }, nil },
+		filepath.Join(dir, "no-such-dir", "box-setup.log"), time.Now)
+	st, err := j.Start()
+	if err != nil || st.State != "failed" || started || !strings.HasPrefix(st.Error, "box setup stopped (cannot write box-setup.log") {
+		t.Fatalf("no log file: %+v, %v, started=%v", st, err, started)
+	}
+	if again, ok := j.Status(); !ok || again.State != "failed" {
+		t.Fatalf("Status = %+v, %v", again, ok)
+	}
+}
+
+// One line in service.log when a page-started setup begins and one when it ends.
+func TestBoxSetupIsLogged(t *testing.T) {
+	var mu sync.Mutex
+	var buf strings.Builder
+	log.SetOutput(writerFunc(func(p []byte) (int, error) { mu.Lock(); defer mu.Unlock(); return buf.Write(p) }))
+	defer log.SetOutput(os.Stderr)
+	logged := func() string { mu.Lock(); defer mu.Unlock(); return buf.String() }
+
+	release := make(chan struct{})
+	j := newJobs(t, fakeStart("FAIL image: boom\n", release, errors.New("exit status 1")), time.Now)
+	_, _ = j.Start()
+	if got := logged(); strings.Count(got, "box setup started from the page (job 1)") != 1 {
+		t.Fatalf("log after Start = %q", got)
+	}
+	close(release)
+	settle(t, j)
+	got := logged()
+	if strings.Count(got, "\n") != 2 || !strings.Contains(got, "box setup from the page ended (job 1): failed after ") || !strings.Contains(got, "FAIL image: boom") {
+		t.Fatalf("log after the end = %q, want a start line and an end line with state, elapsed and error", got)
+	}
+	j = newJobs(t, fakeStart("", nil, nil), time.Now)
+	_, _ = j.Start()
+	settle(t, j)
+	if got := logged(); !strings.Contains(got, "box setup from the page ended (job 1): done after ") {
+		t.Fatalf("log = %q", got)
+	}
+}
+
+type writerFunc func([]byte) (int, error)
+
+func (f writerFunc) Write(p []byte) (int, error) { return f(p) }
+
+// M1: a setup run from a replaced binary would be another version's. Start refuses
+// when the executable is no longer the file serve started from (an mv upgrade makes
+// a new inode), starts nothing, and a running job still reads as running.
+func TestBoxSetupRefusesAReplacedBinary(t *testing.T) {
+	dir := t.TempDir()
+	exe := filepath.Join(dir, "culibox")
+	if err := os.WriteFile(exe, []byte("v1"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	same := exeUnchanged(exe)
+	if !same() {
+		t.Fatal("an untouched binary reads as replaced")
+	}
+	starts := 0
+	j := newJobs(t, func(*os.File) (func() error, error) { starts++; return func() error { return nil }, nil }, time.Now)
+	j.exeSame = same
+	if _, err := j.Start(); err != nil {
+		t.Fatalf("Start with the same binary: %v", err)
+	}
+	settle(t, j)
+
+	// Replaced by rename: a new file at the path.
+	next := filepath.Join(dir, "culibox.new")
+	if err := os.WriteFile(next, []byte("v2"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(next, exe); err != nil {
+		t.Fatal(err)
+	}
+	if same() {
+		t.Fatal("a binary replaced by rename reads as unchanged")
+	}
+	if _, err := j.Start(); !errors.Is(err, web.ErrBinaryReplaced) {
+		t.Fatalf("Start after replace: %v, want ErrBinaryReplaced", err)
+	}
+	if starts != 1 {
+		t.Fatalf("starts = %d, a refused Start must not launch anything", starts)
+	}
+	if got, _ := j.Status(); got.ID != 1 || got.State != "done" {
+		t.Fatalf("the refusal replaced the last job: %+v", got)
+	}
+
+	// Gone from disk: refused too. A missing file is not "same".
+	if err := os.Remove(exe); err != nil {
+		t.Fatal(err)
+	}
+	if same() {
+		t.Fatal("a missing binary reads as unchanged")
+	}
+	if _, err := j.Start(); !errors.Is(err, web.ErrBinaryReplaced) {
+		t.Fatalf("Start with the file gone: %v", err)
+	}
+}
+
 func TestBoxSetupHookNeedsTheBoxLayer(t *testing.T) {
-	if got := boxSetupHook(nil, ""); got != nil {
+	if got := boxSetupHook(nil, "", ""); got != nil {
 		t.Fatalf("no layer: got %v, want nil so the route does not exist", got)
 	}
 	if explicitConfigPath("/x/c.json", false) != "" || explicitConfigPath("/x/c.json", true) != "/x/c.json" {
