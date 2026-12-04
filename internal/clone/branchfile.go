@@ -273,9 +273,22 @@ func (m *merger) fileDiff(from, to, path string) (string, bool, error) {
 	}
 	b := c.buf.Bytes()
 	if c.hit {
-		for len(b) > 0 && !utf8.Valid(b) { // an incomplete character at the cut
-			b = b[:len(b)-1]
-		}
+		b = trimPartialRune(b)
 	}
 	return string(b), c.hit, nil
+}
+
+// trimPartialRune drops a character cut in half at the end of b (the same
+// helper as gitview's). It looks at the last bytes only, so an invalid byte
+// anywhere else in a capped diff costs nothing and does not move the cut.
+func trimPartialRune(b []byte) []byte {
+	for i := 1; i < utf8.UTFMax && i <= len(b); i++ {
+		if utf8.RuneStart(b[len(b)-i]) {
+			if !utf8.FullRune(b[len(b)-i:]) {
+				return b[:len(b)-i]
+			}
+			return b
+		}
+	}
+	return b
 }

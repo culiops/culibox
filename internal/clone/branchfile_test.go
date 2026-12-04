@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 // argRecGit records the arguments of every git call (Run and Stream) and passes
@@ -219,6 +220,46 @@ func TestReadBranchFileDiffCapped(t *testing.T) {
 	}
 	if bf.Kind != FileText || !bf.Truncated || len(bf.Diff) > MaxFileDiffBytes || len(bf.Diff) < MaxFileDiffBytes-4 {
 		t.Fatalf("kind %q truncated %v len %d", bf.Kind, bf.Truncated, len(bf.Diff))
+	}
+}
+
+// An invalid byte early in a diff over the cap must not drag the cut back to
+// it: only an incomplete character at the very end is dropped (#405 rework).
+func TestReadBranchFileDiffCappedInvalidByte(t *testing.T) {
+	line := "0123456789abcdef\n"
+	big := strings.Repeat(line, 60000) + "\xff\n" + strings.Repeat(line, 140000) // the 0xff sits near 1 MB
+	f := newFileFx(t, nil, func(x *mergeFx) { x.commit("box", map[string]string{"big.txt": big}) })
+	bf, err := f.read(t, "big.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bf.Kind != FileText || !bf.Truncated || len(bf.Diff) > MaxFileDiffBytes || len(bf.Diff) < MaxFileDiffBytes-utf8.UTFMax {
+		t.Fatalf("kind %q truncated %v len %d, want text cut within %d bytes of %d", bf.Kind, bf.Truncated, len(bf.Diff), utf8.UTFMax, MaxFileDiffBytes)
+	}
+	if !strings.Contains(bf.Diff, "+\xff\n") {
+		t.Fatal("the invalid byte's line is missing from the diff")
+	}
+}
+
+func TestTrimPartialRune(t *testing.T) {
+	euro := "\u20ac"      // 3 bytes: e2 82 ac
+	emoji := "\U0001F600" // 4 bytes
+	for _, c := range []struct{ in, want string }{
+		{"", ""},
+		{"abc", "abc"},
+		{"ab" + euro, "ab" + euro},
+		{"ab" + euro[:1], "ab"},
+		{"ab" + euro[:2], "ab"},
+		{"ab" + emoji[:3], "ab"},
+		{"ab" + emoji, "ab" + emoji},
+		{"ab\xff", "ab\xff"},                       // invalid, not a cut character: kept
+		{"\xffab" + euro[:2], "\xffab"},            // an earlier invalid byte is not looked at
+		{"a\x80\x80\x80\x80", "a\x80\x80\x80\x80"}, // no character start in reach: kept, bounded
+		{euro[1:], euro[1:]},
+	} {
+		if got := string(trimPartialRune([]byte(c.in))); got != c.want {
+			t.Errorf("trimPartialRune(%q) = %q, want %q", c.in, got, c.want)
+		}
 	}
 }
 
