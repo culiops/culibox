@@ -2844,7 +2844,7 @@ function rowChipEls(s, phone) {
 // paintCompactRow adds the rest of a sidebar row: the chips (rowChipEls), the ⋯ button and the sub-line. conn is
 // what only the page knows about the connection ({ takenOver }), for the sub-line's words. phone: the same row on a
 // phone: the account chip, ⋯ opens the touch action sheet, only the guard warning of the resource lines (no CPU and
-// memory numbers: the phone does not poll them) and no hand-back line (that view is desktop only).
+// memory numbers: the phone does not poll them). The hand-back line is on both: it opens the same review panel (#405).
 function paintCompactRow(li, sname, grow, s, conn, phone) {
   const nowMs = Date.now();
   const facts = [s.id];
@@ -2911,8 +2911,8 @@ function paintCompactRow(li, sname, grow, s, conn, phone) {
   // warning (#400): it comes from the session record, so it needs no poll.
   if (typeof resRowEls === "function") grow.append(...(phone ? resRowEls(s, { guardOnly: true }) : resRowEls(s)));
   // Files this session handed back that are flagged for review (#346): one line under the rest, until reviewed.
-  // Its view is desktop only (handbackview.js), so the phone row has none.
-  const hbl = phone || li.classList.contains("nested") ? null : handbackLine(s);
+  // The phone's row has it too: one tap opens the same panel (handbackview.js; phone.css sizes it).
+  const hbl = li.classList.contains("nested") ? null : handbackLine(s);
   if (hbl) grow.appendChild(hbl);
 }
 

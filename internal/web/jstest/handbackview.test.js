@@ -216,13 +216,48 @@ test("the sidebar entry shows only while something is pending, in the model's wo
   assert.strictEqual(pg.byId["side-flagged"].hidden, true);
 });
 
-test("the phone asks for nothing and never shows the entry", async () => {
+test("the phone reads the pending list like the desktop, and still never shows the sidebar entry (it has no sidebar)", async () => {
   const pg = page();
   pg.state.width = 390;
   pg.state.records = [REC({ flags: [flag("x", ["archive"])] })];
   await pg.ctx.handbackRefresh();
-  assert.deepStrictEqual(pg.log.api, []);
+  assert.deepStrictEqual(pg.log.api, [["/api/handback", "GET"]]);
   assert.strictEqual(pg.byId["side-flagged"].hidden, true);
+  assert.deepStrictEqual([...vm.runInContext("handbackPendingIds", pg.ctx)], ["a".repeat(32)], "the row line can tell a reviewed note from a pending one");
+});
+
+test("the phone's sessions poll reads the list on the same cadence as the desktop: once, then once per interval", async () => {
+  const pg = page();
+  pg.state.width = 390;
+  pg.ctx.handbackOnSessions([{ id: "s1", agent: "p" }]);
+  await tick();
+  assert.strictEqual(pg.log.api.length, 1, "the first poll reads the list");
+  pg.ctx.handbackOnSessions([{ id: "s1", agent: "p" }]);
+  await tick();
+  assert.strictEqual(pg.log.api.length, 1, "no read per poll");
+});
+
+test("on a phone the row's flagged line is there and one tap opens the panel for that session's records", async () => {
+  const pg = page();
+  pg.state.width = 390;
+  pg.state.records = [REC({ id: "9".repeat(32), kind: "clone", clone_of: "/h/r", branch: "box/feat", flags: [flag("x", ["archive"])] })];
+  await pg.ctx.handbackRefresh();
+  const line = pg.ctx.handbackLine({ id: "s", agent: "p", handback: { id: "9".repeat(32), count: 1 } });
+  assert.ok(line, "the line exists at 390 px");
+  assert.strictEqual(line.tag, "button");
+  assert.match(line.textContent, /flagged for your review/);
+  let stopped = false;
+  line.onclick({ stopPropagation() { stopped = true; } });
+  await tick();
+  assert.strictEqual(stopped, true, "the tap does not also open the session");
+  assert.deepStrictEqual(pg.log.dialogs, ["handback-modal"]);
+  assert.deepStrictEqual(pg.byId["hb-body"].querySelectorAll(".hb-rec").map((n) => n.dataset.id), ["9".repeat(32)]);
+});
+
+test("handbackview.js no longer says the view is desktop only or frozen", () => {
+  const src = fs.readFileSync(path.join(STATIC, "handbackview.js"), "utf8");
+  assert.doesNotMatch(src, /frozen|#340|Desktop only/i);
+  assert.doesNotMatch(src, /if \(!hbDesktop\(\)\) return;/, "handbackRefresh has no phone early return");
 });
 
 test("the sessions poll: an in-place note toasts once with a Review link; the list is read once per interval, not per poll", async () => {

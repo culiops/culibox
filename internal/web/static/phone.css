@@ -191,6 +191,51 @@
   #disk-banner-slot .banner-more, #stopped-banner-slot .banner-more { display: none; }
   #disk-banner-slot .banner.open .banner-more, #stopped-banner-slot .banner.open .banner-more { display: flex; flex-direction: column; gap: 6px; padding: 0 0 10px 0; }
 
+  /* --- the review panel ("Flagged for your review", handbackview.js) and the session row's flagged line (#405) --- */
+  /* desktop.css draws the panel (760px sheet, 60vh body) and is not loaded on a phone; these are the phone's own: a full-width sheet
+     at the foot of the screen, the body scrolling inside it (app.css `.dbd.pad` scrolls; a flex column gives it the room), nothing
+     wider than 390px: every path, reason and sentence wraps anywhere, and a flex child may shrink below its content. */
+  #handback-modal { box-sizing: border-box; width: 100%; max-width: 100%; max-height: 92vh; max-height: 92dvh; margin: auto 0 0; border-width: 1px 0 0; }
+  #handback-modal[open] { display: flex; flex-direction: column; }
+  #handback-modal .dbd.pad { padding: 14px 12px; overflow-x: hidden; }
+  #handback-modal .hb-rec { min-width: 0; padding: 0 0 14px; margin: 0 0 14px; border-bottom: 1px solid var(--line); }
+  #handback-modal .hb-rec:last-child { margin-bottom: 0; border-bottom: 0; }
+  #handback-modal .hb-head { margin: 0 0 4px; font-size: var(--t-md); font-weight: 600; overflow-wrap: anywhere; }
+  #handback-modal .hb-window, #handback-modal .hb-host-sub { margin: 0 0 10px; font-size: var(--t-sm); color: var(--muted); }
+  #handback-modal .hb-list { min-width: 0; list-style: none; margin: 0 0 10px; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+  /* A listed file: the warning tint and bar (a guard row and a #346 flag row alike), the path then the reason under it. */
+  #handback-modal .hb-file, #handback-modal .hb-hf { min-width: 0; padding: 2px 10px 6px; border-left: 2px solid var(--warn); background: var(--warn-bg); overflow-wrap: anywhere; }
+  #handback-modal .hb-path { font: var(--t-sm)/1.4 var(--font-mono); color: var(--fg); }
+  #handback-modal .hb-why { font-size: var(--t-sm); color: var(--warn-fg); overflow-wrap: anywhere; }
+  #handback-modal .hb-detail { font-size: var(--t-sm); color: var(--muted); overflow-wrap: anywhere; }
+  /* The path is the button that opens the file's diff: the whole line is the tap target, at least the 44px floor tall. */
+  #handback-modal .hb-open {
+    display: block; box-sizing: border-box; width: 100%; min-height: var(--tap); padding: 10px 0; border: 0; background: transparent;
+    font: inherit; color: inherit; text-align: left; overflow-wrap: anywhere; text-decoration: underline; text-decoration-color: var(--faint); cursor: pointer;
+  }
+  #handback-modal .hb-sha { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; font-size: var(--t-sm); color: var(--muted); }
+  #handback-modal .hb-shav { font: var(--t-xs)/1.4 var(--font-mono); color: var(--fg); overflow-wrap: anywhere; user-select: all; }
+  #handback-modal .hb-copy { flex: none; min-height: var(--tap); }
+  #handback-modal .hb-group { min-width: 0; padding: 0 10px 6px; border-left: 2px solid var(--faint); background: var(--bg); }
+  #handback-modal .hb-gsum { box-sizing: border-box; min-height: var(--tap); padding: 12px 0; cursor: pointer; font-size: var(--t-sm); overflow-wrap: anywhere; }
+  #handback-modal .hb-group .hb-list, #handback-modal .hb-host-more .hb-list { margin: 0 0 8px; }
+  #handback-modal .hb-empty { margin: 0 0 10px; color: var(--muted); }
+  #handback-modal .hb-foot { margin: 0 0 4px; font-size: var(--t-sm); color: var(--muted); overflow-wrap: anywhere; }
+  #handback-modal .hb-act { display: flex; margin-top: 8px; }
+  #handback-modal .hb-reviewed { flex: 1 1 auto; min-height: var(--tap); }
+  /* "Runs on the host by itself" (#405): its title, the count line, the "and N more" fold and the sentences that stand in for rows. */
+  #handback-modal .hb-host { margin: 0 0 12px; }
+  #handback-modal .hb-host-h { margin: 0 0 2px; font-size: var(--t-md); font-weight: 600; }
+  #handback-modal .hb-host-more { margin: 0 0 10px; }
+  #handback-modal .hb-host-wait, #handback-modal .hb-host-empty, #handback-modal .hb-host-cut { margin: 0 0 10px; font-size: var(--t-sm); color: var(--muted); }
+  #handback-modal .hb-host-err { margin: 0 0 10px; font-size: var(--t-sm); color: var(--red); overflow-wrap: anywhere; }
+  /* The session row's flagged line (a button that reads as a sub-line, in the warning tone; desktop.css draws it for the desktop). The
+     kit's `#sessions .drow .sub` keeps one line with an ellipsis; this one wraps, so its whole text can be read, and is the 44px floor tall. */
+  #sessions .drow .sub.hb-line {
+    display: flex; align-items: center; box-sizing: border-box; width: 100%; min-height: var(--tap); padding: 0; border: 0; background: transparent;
+    text-align: left; font-family: inherit; color: var(--warn-fg); white-space: normal; overflow-wrap: anywhere;
+  }
+
   /* --- Task 13: the remaining tap-floor offenders (the sweep of New session, Settings and the viewer menu) --- */
   /* New session: the name and workspace fields are plain inputs (app.css gives them 32px). */
   #sess-name, #spawn-ws-input { min-height: var(--tap); }

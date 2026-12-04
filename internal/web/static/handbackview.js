@@ -1,7 +1,7 @@
 // The "Flagged for your review" panel, the sidebar entry and the pending list behind them (#346).
 // handbackmodel.js owns the words and the grouping; this file only fetches and paints. Everything a box
 // wrote (paths, symlink targets, details, branch names, the cut-short sentence) goes in through
-// textContent. Desktop only: the phone UI is frozen (#340), so nothing here runs a request on a phone.
+// textContent. The phone uses the same panel and the same row line (#405); only the sidebar entry is the desktop's.
 
 // How often the sidebar entry may ask the server: at most once per this many ms, on the sessions poll's
 // beat (refreshSessionsRun calls handbackOnSessions), plus once per event that can change it.
@@ -56,7 +56,6 @@ function handbackSetPending(records) {
 
 // handbackRefresh: reads the pending list and paints what depends on it. A failed read keeps what was shown.
 async function handbackRefresh() {
-  if (!hbDesktop()) return;
   const seq = ++handbackListSeq;
   handbackFetchedAt = Date.now();
   let records;

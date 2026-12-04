@@ -304,11 +304,11 @@ test("paintCompactRow (phone): the account chip after the row chip, ⋯ opens th
   assert.strictEqual(calls.menu.length, 0, "the desktop menu never opened");
 });
 
-test("paintCompactRow (phone): only the guard warning under the sub-line, and no hand-back line", () => {
+test("paintCompactRow (phone): only the guard warning under the sub-line, and the hand-back line (#405)", () => {
   const { calls } = paintRow(BOXCHIP, null, true, WORK);
   assert.strictEqual(calls.res.length, 1);
   assert.strictEqual(JSON.stringify(calls.res[0][1]), '{"guardOnly":true}');
-  assert.strictEqual(calls.handback, 0, "the hand-back view is desktop only");
+  assert.strictEqual(calls.handback, 1, "the flagged line opens the same review panel on a phone");
 });
 
 test("paintCompactRow (desktop): no account chip, a menu button, the whole CPU line and the hand-back line", () => {

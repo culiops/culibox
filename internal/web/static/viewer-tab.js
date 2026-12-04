@@ -896,8 +896,8 @@ class ViewerTab {
   // those non-editable; "empty" is the one refusal reason that is still editable,
   // since Step 1 above seeds an empty buffer with a real version).
   enterEdit() {
-    if (this.editing || this.box || this.readOnly) return;
-    if (this.review) return; // a box branch's file is read-only: there is nothing on the host to edit // a box file is read-only (no button either; this guards a stray caller)
+    if (this.editing || this.box || this.readOnly) return; // a box file is read-only (no button either; this guards a stray caller)
+    if (this.review) return; // a box branch's file is read-only: there is nothing on the host to edit
     if (this.changes) return; // a diff is read-only too
     if (this.copyRefusal && this.copyRefusal !== "empty") return; // image/binary/loading/error stay non-editable
     // The vendor bundle can fail to reach the browser (blocked, offline, a

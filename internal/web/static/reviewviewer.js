@@ -16,10 +16,11 @@ function rvHeaderText(q) {
   return "Changes on box/" + q.branch + " vs " + (q.base ? q.base : "its base branch");
 }
 
-// rvKey: the tab's identity: one tab per (profile, branch, path). A record whose profile is gone is told apart by its id.
-// JSON, so no choice of path can make two different files share a key.
+// rvKey: the tab's identity: one tab per (branch, path). The profile and the record are not part of it: a flag row clicked before
+// the host-run list had loaded has no profile yet, and the same file opened later must reuse that tab. JSON, so no choice of path
+// can make two different files share a key.
 function rvKey(q) {
-  return "view:review:" + JSON.stringify([q.profile ? q.profile : "record:" + (q.record || ""), q.branch, q.path]);
+  return "view:review:" + JSON.stringify([q.branch, q.path]);
 }
 
 // rvUrl: the read-only endpoint for this file (Task 2): by record, or by profile and branch.

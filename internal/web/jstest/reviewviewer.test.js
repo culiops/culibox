@@ -22,14 +22,15 @@ test("the header says exactly what the pane shows: Changes on box/<branch> vs <b
   assert.strictEqual(rv.rvHeaderText({ branch: "feat-x", base: "" }), "Changes on box/feat-x vs its base branch", "an unknown base is said, not guessed");
 });
 
-test("one tab per (profile, branch, path); a record whose profile is gone is told apart by its id", () => {
+test("one tab per (branch, path): the profile and the record are not identity, so a click before the list loaded reuses the tab", () => {
   const k = (q) => rv.rvKey(q);
   assert.strictEqual(k(Q), k({ ...Q, base: "other", back: 1 }), "base and back are not identity");
+  assert.strictEqual(k(Q), k({ ...Q, profile: "" }), "a flag row clicked before the answer has no profile yet");
+  assert.strictEqual(k(Q), k({ ...Q, profile: "home" }), "profile is not identity");
+  assert.strictEqual(k({ branch: "b", path: "p", record: "r1" }), k({ branch: "b", path: "p", profile: "x" }), "record is not identity");
   assert.notStrictEqual(k(Q), k({ ...Q, path: "src/b.go" }));
   assert.notStrictEqual(k(Q), k({ ...Q, branch: "feat-y" }));
-  assert.notStrictEqual(k(Q), k({ ...Q, profile: "home" }));
-  assert.notStrictEqual(k({ branch: "b", path: "p", record: "r1" }), k({ branch: "b", path: "p", record: "r2" }));
-  assert.notStrictEqual(k({ profile: "a", branch: "b:c", path: "d" }), k({ profile: "a", branch: "b", path: "c:d" }), "no path can fake another key");
+  assert.notStrictEqual(k({ branch: "b:c", path: "d" }), k({ branch: "b", path: "c:d" }), "no path can fake another key");
 });
 
 test("the file request is by profile and branch, or by record, with the path encoded", () => {
@@ -285,6 +286,21 @@ test("a hostile path and branch reach the pane as text only", async () => {
   assert.strictEqual(t.content.querySelector(".vd-title").textContent, "Changes on box/" + HOSTILE + " vs " + HOSTILE);
   assert.ok(!/innerHTML/.test(read("reviewviewer.js").replace(/\/\/.*$/gm, "")), "reviewviewer.js never uses innerHTML");
   assert.strictEqual(t.name.includes("<"), true, "the tab name is a string given to textContent by the strip");
+});
+
+test("hostile text inside a diff body is rendered as text: every code cell holds it escaped, no tag survives", async () => {
+  const p = tabPage();
+  const diff = "diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1,2 +1,2 @@ " + HOSTILE + "\n " + HOSTILE + "\n-" + HOSTILE + "\n+<script>alert(1)</script>\n";
+  p.state.res = ok({ kind: "text", diff, truncated: false });
+  const t = new p.ctx.ViewerTab("src/a.go", { review: Q });
+  await tick();
+  const cells = t.content.querySelectorAll(".vl-c").map((n) => n.innerHTML);
+  assert.ok(cells.length >= 3, "the hostile rows were drawn");
+  for (const h of cells) assert.ok(!/<(img|script)/i.test(h), "no tag in a code cell: " + h);
+  assert.ok(cells.some((h) => h.includes("&lt;img src=x onerror=&quot;alert(1)&quot;&gt;") || h.includes("&lt;img src=x onerror=\"alert(1)\"&gt;")), "the markup is shown as its own characters");
+  assert.ok(cells.some((h) => h.includes("&lt;script&gt;alert(1)&lt;/script&gt;")));
+  for (const tag of ["img", "script"]) assert.strictEqual(t.content.querySelectorAll(tag).length, 0, "no <" + tag + "> element");
+  assert.strictEqual(t.content.querySelectorAll(".vd-title")[0].textContent.includes("<"), false);
 });
 
 test("a layout snapshot never stores a review tab (it would come back as a host file at that path)", () => {

@@ -1980,7 +1980,7 @@ function openFile(path, opts) {
 // openReviewFile opens one file of a box/<branch> in the read-only viewer, in review mode (#405): the changes the branch made to it, or a
 // card for a file with no text diff. q = {record?, profile?, branch, base, path, back?}: where the file is, what it is measured against
 // and the selection "Back to review" reopens. It is a pane tab on desktop and on the phone (the Files dock shows host files, which a box
-// branch's file is not), so it takes the path openFile's phone branch takes. The review panel closes. One tab per (profile, branch,
+// branch's file is not), so it takes the path openFile's phone branch takes. The review panel closes. One tab per (branch,
 // path): a second click focuses it and keeps its way back current.
 function openReviewFile(q) {
   if (!q || typeof q.path !== "string" || q.path === "" || typeof q.branch !== "string" || q.branch === "") return;
