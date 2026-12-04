@@ -108,3 +108,52 @@ func TestGitFolder(t *testing.T) {
 		t.Fatalf("at Desk = %q, want %s", p, dp)
 	}
 }
+
+// Git finds its .git from the physical folder (getcwd), so a folder reached
+// through a symlink inside Desk is walked as resolved: notes -> x/y with x/.git
+// is x's .git, though the spelled chain (notes, Desk) holds none. The spelled
+// chain is still walked: a .git it reaches through a link stays refused.
+func TestGitFolderWalksTheResolvedFolder(t *testing.T) {
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	dp := filepath.Join(home, "culibox")
+	x := filepath.Join(dp, "x")
+	if err := os.MkdirAll(filepath.Join(x, "y"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	notes := filepath.Join(dp, "notes")
+	if err := os.Symlink(filepath.Join("x", "y"), notes); err != nil {
+		t.Fatal(err)
+	}
+	if p, err := GitFolder(dp, notes, false); err != nil || p != "" {
+		t.Fatalf("no .git anywhere: %q, %v", p, err)
+	}
+	if err := os.Mkdir(filepath.Join(x, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if p, err := GitFolder(dp, notes, false); err != nil || p != x {
+		t.Fatalf("notes -> x/y with x/.git: %q, %v; want %s", p, err, x)
+	}
+	// Desk reached through a symlinked spelling of Desk itself.
+	alias := filepath.Join(home, "alias")
+	if err := os.Symlink(dp, alias); err != nil {
+		t.Fatal(err)
+	}
+	if p, err := GitFolder(alias, filepath.Join(alias, "notes"), false); err != nil || p != x {
+		t.Fatalf("through Desk's alias: %q, %v; want %s", p, err, x)
+	}
+	// A link inside Desk to a repo outside it: the spelled chain still sees it.
+	out := filepath.Join(home, "repo")
+	if err := os.MkdirAll(filepath.Join(out, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dp, "link")
+	if err := os.Symlink(out, link); err != nil {
+		t.Fatal(err)
+	}
+	if p, err := GitFolder(dp, link, false); err != nil || p != link {
+		t.Fatalf("link to a repo outside Desk: %q, %v; want %s", p, err, link)
+	}
+}

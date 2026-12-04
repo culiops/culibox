@@ -127,7 +127,7 @@ func DeskBusyError(hostSpawn bool, who string, many bool) error {
 	}
 	if hostSpawn {
 		return &deskError{kind: ErrDeskBusy,
-			msg: subject + " " + verb + " boxed with write access to Desk's folder, and a box can leave a .git there that git on this machine would follow, so CuliBox does not start a host session in Desk while " + they + " " + verb + ". Stop " + they[:0] + stopObj(many) + " first, or start this session in a box."}
+			msg: subject + " " + verb + " boxed with write access to Desk's folder, and a box can leave a .git there that git on this machine would follow, so CuliBox does not start a host session in Desk while " + they + " " + verb + ". Stop " + stopObj(many) + " first, or start this session in a box."}
 	}
 	return &deskError{kind: ErrDeskBusy,
 		msg: subject + " " + verb + " in Desk on the host, and a box that can write Desk's folder could leave a .git there that it would follow, so CuliBox does not start one while " + they + " " + verb + ". Stop " + stopObj(many) + " first."}

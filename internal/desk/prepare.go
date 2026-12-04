@@ -7,6 +7,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
 
 	"github.com/culiops/culibox/internal/box"
 )
@@ -168,9 +169,17 @@ func HasGit(path string) (bool, error) {
 // and one above Desk is not Desk's to refuse. cwd is Desk's folder or inside it;
 // anything else is read as Desk's folder. By identity as in Below, lexical only
 // when Desk's identity cannot be read. Each folder is read with HasGit.
+//
+// Git walks the physical folders (it starts from getcwd), so cwd as resolved is
+// walked first and names the folder git would use; the spelling is walked too.
+// None is reported only once every form that reaches Desk has been checked: a
+// symlink inside Desk must not hide the folder whose .git git finds (#404).
 func GitFolder(deskPath, cwd string, fold bool) (string, error) {
 	dst := statOf(deskPath)
-	for _, cf := range pathForms(cwd) {
+	forms := pathForms(cwd)
+	slices.Reverse(forms)
+	reached := false
+	for _, cf := range forms {
 		var chain []string
 		for _, a := range ancestors(cf) {
 			chain = append(chain, a)
@@ -181,15 +190,20 @@ func GitFolder(deskPath, cwd string, fold bool) (string, error) {
 			} else {
 				isDesk = sameWithin(a, filepath.Clean(deskPath), fold)
 			}
-			if isDesk {
-				for _, d := range chain {
-					if git, err := HasGit(d); err != nil || git {
-						return d, err
-					}
-				}
-				return "", nil
+			if !isDesk {
+				continue
 			}
+			reached = true
+			for _, d := range chain {
+				if git, err := HasGit(d); err != nil || git {
+					return d, err
+				}
+			}
+			break
 		}
+	}
+	if reached {
+		return "", nil
 	}
 	if git, err := HasGit(deskPath); err != nil || git {
 		return deskPath, err

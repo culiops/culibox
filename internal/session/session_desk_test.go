@@ -1137,6 +1137,28 @@ func TestDeskGitFoldersUpToDeskAreChecked(t *testing.T) {
 	h.live(t, hs, err)
 }
 
+// A folder inside Desk reached through a symlink is checked as git walks it:
+// notes -> x/y with x/.git is refused and names x, the folder git would use.
+func TestDeskGitThroughSymlinkedFolderIsRefused(t *testing.T) {
+	h := newHoldSetup(t)
+	x := filepath.Join(h.dp, "x")
+	if err := os.MkdirAll(filepath.Join(x, "y"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	notes := filepath.Join(h.dp, "notes")
+	if err := os.Symlink(filepath.Join("x", "y"), notes); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(x, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_, err := h.host(t, notes)
+	if !errors.Is(err, desk.ErrGitInDesk) || !strings.Contains(err.Error(), x+" holds a .git") {
+		t.Fatalf("Host in %s: err = %v, want desk.ErrGitInDesk naming %s", notes, err, x)
+	}
+	h.noPending(t)
+}
+
 // A Host session in a folder inside Desk has the Host role: git there walks up
 // to Desk's .git. It is refused while a box can write Desk, refuses a boxed
 // spawn in Desk, and is refused for a .git in Desk like a spawn in Desk itself.
