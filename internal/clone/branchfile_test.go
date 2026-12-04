@@ -250,7 +250,11 @@ func TestTrimPartialRune(t *testing.T) {
 		{"ab" + euro, "ab" + euro},
 		{"ab" + euro[:1], "ab"},
 		{"ab" + euro[:2], "ab"},
+		{"ab" + emoji[:1], "ab"},
+		{"ab" + emoji[:2], "ab"},
 		{"ab" + emoji[:3], "ab"},
+		{"ab\xc3", "ab"},     // a 2-byte character cut after its lead byte
+		{"ab\xc0", "ab\xc0"}, // an invalid lead byte, not a cut character: kept
 		{"ab" + emoji, "ab" + emoji},
 		{"ab\xff", "ab\xff"},                       // invalid, not a cut character: kept
 		{"\xffab" + euro[:2], "\xffab"},            // an earlier invalid byte is not looked at
