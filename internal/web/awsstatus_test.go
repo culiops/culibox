@@ -289,6 +289,48 @@ func TestAWSStatusEgressModeFromInfo(t *testing.T) {
 	}
 }
 
+// denied_hosts rides in the egress object of both routes: host, count, last
+// (unix seconds), allowable; the key is left out when the list is empty.
+func TestEgressDeniedHostsOnTheWire(t *testing.T) {
+	when := time.Unix(1_700_000_123, 0)
+	stats := egress.Stats{Allowed: 1, Denied: 3, DeniedHosts: []egress.DeniedHost{
+		{Host: "example.org", Count: 2, Last: when, Allowable: true},
+		{Host: "93.184.216.34", Count: 1, Last: when.Add(-time.Minute)},
+	}}
+	const want = `"denied_hosts":[{"allowable":true,"count":2,"host":"example.org","last":1700000123},` +
+		`{"allowable":false,"count":1,"host":"93.184.216.34","last":1700000063}]`
+	info := map[string]session.Info{"claude-3": {ID: "claude-3", Egress: "allowlist", AWS: &session.AWSInfo{Label: "x"}}}
+	ad := awsAdapter(info, nil, nil, nil)
+	ad.Egress = func(id string) (egress.Stats, bool) { return stats, true }
+	st, _ := ad.AWSStatus("claude-3")
+	raw, _ := json.Marshal(st)
+	if !strings.Contains(string(raw), want) {
+		t.Errorf("/aws egress = %s", raw)
+	}
+	es := EgressStatusAdapter{
+		Get:   func(id string) (session.Info, bool) { i, ok := info[id]; return i, ok },
+		Stats: func(string) (egress.Stats, bool) { return stats, true },
+	}
+	body, _ := es.EgressStatus("claude-3")
+	raw, _ = json.Marshal(body)
+	if !strings.Contains(string(raw), want) {
+		t.Errorf("/egress = %s", raw)
+	}
+	// Empty: no key, on both.
+	ad.Egress = func(id string) (egress.Stats, bool) { return egress.Stats{Denied: 1}, true }
+	st, _ = ad.AWSStatus("claude-3")
+	raw, _ = json.Marshal(st)
+	if strings.Contains(string(raw), "denied_hosts") {
+		t.Errorf("empty list on /aws: %s", raw)
+	}
+	es.Stats = func(string) (egress.Stats, bool) { return egress.Stats{Denied: 1}, true }
+	body, _ = es.EgressStatus("claude-3")
+	raw, _ = json.Marshal(body)
+	if strings.Contains(string(raw), "denied_hosts") {
+		t.Errorf("empty list on /egress: %s", raw)
+	}
+}
+
 func TestEgressStatusRoute(t *testing.T) {
 	info := map[string]session.Info{
 		"box-1":  {ID: "box-1", Egress: "open"},

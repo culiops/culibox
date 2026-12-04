@@ -402,7 +402,7 @@ func TestMissingAuthRecordsNoRow(t *testing.T) {
 	if r := h.onlyRow(t); r.Outcome != OutcomeBadAuth || r.Suppressed != 0 {
 		t.Fatalf("row = %+v", r)
 	}
-	if st, _ := h.p.Stats("s1"); st != (Stats{}) {
+	if st, _ := h.p.Stats("s1"); !reflect.DeepEqual(st, Stats{}) {
 		t.Fatalf("stats = %+v", st)
 	}
 }
@@ -1075,7 +1075,7 @@ func TestStatsAndForget(t *testing.T) {
 	// The allowed count lands just after the 200 is written (see Probe).
 	waitFor(t, "the allowed count", func() bool { st, _ := h.p.Stats("s1"); return st.Allowed == 1 })
 	st, ok := h.p.Stats("s1")
-	if !ok || st != (Stats{Allowed: 1, Denied: 2}) {
+	if !ok || st.Allowed != 1 || st.Denied != 2 {
 		t.Fatalf("stats = %+v, %v", st, ok)
 	}
 	h.p.Forget("s1")
@@ -1207,7 +1207,7 @@ func TestForgetThenRespawnCountsAgain(t *testing.T) {
 	c.Close()
 	// The allowed count lands just after the 200 is written (see Probe).
 	waitFor(t, "the respawn's allowed count", func() bool { st, _ := h.p.Stats("s1"); return st.Allowed == 1 })
-	if st, ok := h.p.Stats("s1"); !ok || st != (Stats{Allowed: 1}) {
+	if st, ok := h.p.Stats("s1"); !ok || !reflect.DeepEqual(st, Stats{Allowed: 1}) {
 		t.Fatalf("stats = %+v, %v", st, ok)
 	}
 }
