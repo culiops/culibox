@@ -50,7 +50,7 @@ test("trustedSSOURL mirrors the server's allowlist", () => {
     null, undefined, "https://a.b.awsapps.com/", "https://evil.example/?h=x.awsapps.com",
     "https://signin.aws/", "https://evil.signin.aws/", "https://a.us-east-1.signin.aws/", "https://us-east-1.signin.aws.evil.example/",
     "https://us-east-1.signin.aws:444/", "https://user@us-east-1.signin.aws/", "http://us-east-1.signin.aws/",
-    "https://evil.example/?h=us-east-1.signin.aws"]) {
+    "https://evil.example/?h=us-east-1.signin.aws", "https://us-east-1.signin.aws./", "https://evil.example\\@us-east-1.signin.aws/"]) {
     assert.ok(!trustedSSOURL(u), String(u));
   }
 });

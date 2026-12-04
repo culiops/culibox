@@ -172,7 +172,8 @@ func TestTrustedURI(t *testing.T) {
 		"https://signin.aws/", "https://evil.signin.aws/", "https://a.us-east-1.signin.aws/",
 		"https://us-east-1.signin.aws.evil.example/", "https://us-east-1.signin.aws:444/",
 		"https://user@us-east-1.signin.aws/", "http://us-east-1.signin.aws/", "https://evil.example/?h=us-east-1.signin.aws",
-		"https://us-east-1.signin.aws\\@evil.example/",
+		"https://us-east-1.signin.aws\\@evil.example/", "https://us-east-1.signin.aws./",
+		"https://us%2Deast-1.signin.aws/", "https://evil.example\\@us-east-1.signin.aws/",
 	}
 	for _, u := range good {
 		if !TrustedURI(u) {

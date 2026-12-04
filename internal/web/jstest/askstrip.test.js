@@ -990,6 +990,7 @@ test("SSO card: an address off AWS's sign-in hosts is text with a warning and a 
   assert.ok(body.textContent.includes(BAD), "the address is shown");
   const warn = body.all((n) => n.tag === "p" && n.textContent.startsWith(WARN));
   assert.strictEqual(warn.length, 1, "one warning line");
+  assert.ok(warn[0].cls.has("ssowarn"), "the line wraps its button under the text on a phone");
   const cp = warn[0].buttons();
   assert.deepStrictEqual(cp.map((b) => [b.textContent, b.className, b.type]), [["Copy address", "btn btn-sm", "button"]]);
   cp[0].onclick();

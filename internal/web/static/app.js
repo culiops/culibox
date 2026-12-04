@@ -3597,7 +3597,12 @@ function renderSSOBody(s, opts) {
     if (note.childNodes.length) body.appendChild(note);
     if (!l.link && l.plain) {
       // Off AWS's sign-in hosts: never a link, but one click copies the long address (credentials.js ssoFlowNodes says the same).
-      const warn = ssoNote("That address is not on AWS's usual sign-in domains. Check it before you sign in. ");
+      // .ssowarn wraps: beside the text on a desktop, under it on a phone (where the button is 44 px tall).
+      const warn = ssoNote("");
+      warn.classList.add("ssowarn");
+      const wt = document.createElement("span");
+      wt.textContent = "That address is not on AWS's usual sign-in domains. Check it before you sign in.";
+      warn.appendChild(wt);
       const cp = document.createElement("button");
       cp.type = "button";
       cp.className = "btn btn-sm";
