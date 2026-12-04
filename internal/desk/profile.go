@@ -119,7 +119,7 @@ func GitUnresolvedError(path string, cause error) error {
 // which CuliBox does not check (#404).
 func GitOutsideDeskError(path string) error {
 	return &deskError{kind: ErrGitInDesk,
-		msg: path + " leads to a folder outside Desk, where a boxed session may have left a .git that git on this machine would follow, so CuliBox does not start a host session through it. Start the session in a folder of Desk that is not a link."}
+		msg: path + " leads to a folder outside Desk, where a boxed session may have left a .git that git on this machine would follow, so CuliBox does not start a host session through it. Start the session in a folder of Desk that is not reached through a link."}
 }
 
 // ErrDeskBusy: a spawn that would put a boxed and a Host session in Desk at the
