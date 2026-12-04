@@ -433,13 +433,14 @@ creates two customer-managed policies, which are not bound by that limit (6,144 
   open: STS token calls (`sts:Get*Token`, together with `sts:AssumeRo*`); IAM calls that mint or
   reset long-lived credentials for a user (access keys, login profiles, service-specific
   credentials, `iam:Upload*`, MFA devices) and, with them, the account's password policy and
-  alias; CloudTrail changes (trails and event data stores); budget and cost-anomaly changes and
-  billing preferences; account settings (contact details, closing the account, regions,
+  alias; IAM temporary-delegation calls (accepting a request, sending its token); CloudTrail
+  changes (trails and event data stores); budget and cost-anomaly changes and billing
+  preferences; account settings (contact details, closing the account, regions,
   leaving the organization, the account's public access block, EBS default encryption,
   snapshot and image block public access, serial console access, instance metadata defaults);
-  DynamoDB Kinesis streaming destinations; and S3 access point policy deletes and access point
-  public access blocks. It also denies creating a role or a user, or setting a permissions
-  boundary, unless the boundary below is named; removing a boundary; changing or deleting the
+  DynamoDB Kinesis streaming destinations; and S3 access point policy deletes (directory bucket
+  access points included) and access point public access blocks. It also denies creating a role
+  or a user, or setting a permissions boundary, unless the boundary below is named; removing a boundary; changing or deleting the
   two policies; and detaching the guardrail from a role.
 - `agentbox-workload-boundary`, a permissions boundary: `Allow` everything, minus the
   credential, audit, billing and account-setting classes above and the same protection of the
@@ -447,7 +448,8 @@ creates two customer-managed policies, which are not bound by that limit (6,144 
   cannot mint credentials, tamper with CloudTrail, budgets or account settings, create a role
   without the boundary, or remove the guardrail. In Terraform the agent sets
   `permissions_boundary = "arn:aws:iam::123456789012:policy/agentbox-workload-boundary"` on every role and user it
-  creates; AccessDenied on a create names the guardrail when it is missing. **The boundary does
+  creates; a create without it gets an AccessDenied from the guardrail's explicit deny (confirm
+  the exact message on a real account). **The boundary does
   not deny data reads**: a lab's Lambda function reading its own DynamoDB table must keep
   working, so with `allow_iam` on the data-read blocks stay advisory, as stated above.
 

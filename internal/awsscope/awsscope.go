@@ -636,15 +636,15 @@ func matchesAny(patterns []string, action string) bool {
 // (docs/aws/agent-role/guardrail.json.tftpl). Template order.
 var guardrailDenies = []string{
 	// CuliBoxWindowDenies
-	"secretsmanager:GetSecretValue", "dynamodb:GetItem", "dynamodb:BatchGetItem", "dynamodb:Query", "dynamodb:Scan",
+	"secretsmanager:GetSecretValue", "dynamodb:*GetItem", "dynamodb:Query", "dynamodb:Scan",
 	"dynamodb:PartiQLSelect", "dynamodb:GetRecords", "s3:GetDataAccess",
-	"dynamodb:ExportTableToPointInTime", "rds:StartExportTask", "s3:CreateJob", "datasync:StartTaskExecution",
+	"dynamodb:Export*", "rds:StartExportTask", "s3:CreateJob", "datasync:StartTaskExecution",
 	"backup:StartRestoreJob",
 	"s3:*eAccessGrant*", "s3express:Put*Policy", "s3express:DeleteBucketPolicy",
 	"dynamodb:PutResourcePolicy", "dynamodb:DeleteResourcePolicy", "ssm:*ResourcePolicy",
 	"secretsmanager:PutResourcePolicy", "secretsmanager:DeleteResourcePolicy",
 	"dynamodb:EnableKinesisStreamingDestination", "dynamodb:UpdateKinesisStreamingDestination",
-	"s3:DeleteAccessPointPolicy*", "s3:PutAccessPointPublicAccessBlock",
+	"s3:DeleteAccessPointPolicy*", "s3express:DeleteAccessPointPolicy", "s3:PutAccessPointPublicAccessBlock",
 	// CuliBoxAccountIntegrity
 	"sts:AssumeRo*", "sts:Get*Token",
 	"iam:CreateAccessKey", "iam:UpdateAccessKey", "iam:CreateLoginProfile", "iam:UpdateLoginProfile",
@@ -663,7 +663,8 @@ var guardrailDenies = []string{
 	"account:PutAccountName", "account:EnableRegion", "account:DisableRegion", "organizations:LeaveOrganization",
 	"iam:UpdateAccountPasswordPolicy", "iam:DeleteAccountPasswordPolicy", "iam:SetSecurityTokenServicePreferences",
 	"iam:EnableOutboundWebIdentityFederation", "iam:*OrganizationsRoot*", "iam:CreateAccountAlias",
-	"iam:DeleteAccountAlias", "s3:PutAccountPublicAccessBlock",
+	"iam:DeleteAccountAlias", "iam:AcceptDelegationRequest", "iam:AssociateDelegationRequest",
+	"iam:SendDelegationToken", "s3:PutAccountPublicAccessBlock",
 	"ec2:DisableEbsEncryptionByDefault", "ec2:ModifyEbsDefaultKmsKeyId", "ec2:ResetEbsDefaultKmsKeyId",
 	"ec2:DisableSnapshotBlockPublicAccess", "ec2:DisableImageBlockPublicAccess", "ec2:EnableSerialConsoleAccess",
 	"ec2:ModifyInstanceMetadataDefaults",

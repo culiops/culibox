@@ -119,6 +119,10 @@ var guardrailAdds = func() map[string]string {
 		"dynamodb:enablekinesisstreamingdestination", "dynamodb:updatekinesisstreamingdestination")
 	add("open class (Known limits): an access point policy can be the deny that keeps an outside account out",
 		"s3:deleteaccesspointpolicy", "s3:deleteaccesspointpolicyforobjectlambda")
+	add("open class (Known limits): a directory-bucket access point policy can be the deny that keeps an outside account out",
+		"s3express:deleteaccesspointpolicy")
+	add("IAM temporary delegation: accepting a request and sending its token hands an outside provider temporary credentials",
+		"iam:acceptdelegationrequest", "iam:associatedelegationrequest", "iam:senddelegationtoken")
 	add("open class (Known limits): public access block of an access point",
 		"s3:putaccesspointpublicaccessblock")
 	add("new STS token calls: sts:Get*Token",

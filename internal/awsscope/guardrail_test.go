@@ -197,7 +197,16 @@ func TestGuardrailCoversEveryMovedDeny(t *testing.T) {
 	if len(guardedMoved) == 0 {
 		t.Fatal("guardedMoved is empty")
 	}
-	for _, m := range guardedMoved {
+	// The literals, and the packed forms ElevatedPolicy actually writes
+	// (dynamodb:*GetItem, dynamodb:Export*): an action AWS adds later under a
+	// pack pattern is denied in a full window, so the guardrail must hold the
+	// pattern too, not only the names it covers today.
+	moved := slices.Concat(guardedMoved, packActions(guardedMoved))
+	var packed int
+	for _, m := range moved {
+		if strings.Contains(m, "*") {
+			packed++
+		}
 		ok := false
 		for _, p := range GuardrailDenies() {
 			if !strings.Contains(p, "?") && glob(p, m, true) {
@@ -208,6 +217,9 @@ func TestGuardrailCoversEveryMovedDeny(t *testing.T) {
 		if !ok {
 			t.Errorf("moved entry %q is not matched by any GuardrailDenies entry", m)
 		}
+	}
+	if packed == 0 {
+		t.Error("no packed moved entry was checked")
 	}
 }
 
@@ -222,8 +234,10 @@ func TestGuardrailEvaluatorDeniesEachClass(t *testing.T) {
 		"iam:UploadSigningCertificate", "iam:ResetServiceSpecificCredential", "iam:EnableMFADevice",
 		"cloudtrail:StopLogging", "cloudtrail:DeleteEventDataStore", "budgets:ModifyBudget",
 		"budgets:ExecuteBudgetAction", "account:CloseAccount", "organizations:LeaveOrganization",
-		"ec2:DisableEbsEncryptionByDefault"}
+		"ec2:DisableEbsEncryptionByDefault", "iam:AcceptDelegationRequest", "iam:AssociateDelegationRequest",
+		"iam:SendDelegationToken"}
 	windowOnly := []string{"dynamodb:EnableKinesisStreamingDestination", "s3:DeleteAccessPointPolicy",
+		"s3express:DeleteAccessPointPolicy", "dynamodb:GetItem", "dynamodb:BatchGetItem", "dynamodb:ExportTableToPointInTime",
 		"s3:PutAccessPointPublicAccessBlock", "secretsmanager:GetSecretValue", "dynamodb:PutResourcePolicy"}
 	boundaryCases := []struct {
 		r    evalReq
