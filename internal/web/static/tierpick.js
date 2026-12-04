@@ -16,6 +16,20 @@ const TP_CONVERT_LINE = "Makes a private copy of this repo first.";
 // No card can start a git folder here (#371 C1): Host is never chosen for the user, so Start waits with this reason.
 const TP_NO_CARD = "A git repo boxes as a private copy, which is not available here";
 
+// What a private copy leaves out (#387): one source for every place that says it (the Box · clone card, the phone's copy line, and
+// copydialog.js's CD_NOT_SEE). The parts are here and the sentences are made from them, so the wording cannot drift.
+const TP_LEAVES = ["uncommitted", "untracked", "gitignored"];
+// tierLeaves: "uncommitted, untracked or gitignored files" (conj "or") / "Uncommitted, untracked and gitignored files" (conj "and", cap).
+function tierLeaves(conj, cap) {
+  const s = TP_LEAVES.slice(0, -1).join(", ") + " " + conj + " " + TP_LEAVES[TP_LEAVES.length - 1] + " files";
+  return cap ? s.charAt(0).toUpperCase() + s.slice(1) : s;
+}
+// The card's row and the phone's sentence.
+const TP_NOT_IN_COPY = tierLeaves("and", true) + ".";
+// The profile editor's own label for clone_share (pfv-workspace.js), not the config key: the web UI never shows the key.
+const TP_NOT_IN_COPY_HOW = " Share files read-only under the profile's \"Files to share from your repo\".";
+const TP_PHONE_NOT_IN_COPY = " " + tierLeaves("and", true) + " are not in it.";
+
 // tierWhere: a card's request fields. Box · clone sends the same runtime as Box · in place; `clone` is what differs.
 function tierWhere(key) {
   if (key === "box") return { runtime: "box", clone: false };
@@ -209,6 +223,7 @@ function tierModel(o) {
       : mergeHome
         ? { k: "Its work", v: [{ t: "comes home after each agent turn as " }, { code: "box/<branch>" }, { t: " branches in your repo. Then your checked-out branch is fast-forwarded to its box/<branch> when that is possible (no diverged commits, no uncommitted changes to tracked files). Otherwise the box/<branch> branch stays for you to review." }] }
         : { k: "Its work", v: [{ t: "comes home after each agent turn as " }, { code: "box/<branch>" }, { t: " branches in your repo, for you to review and merge." }] },
+    { k: "Not in the copy", v: [{ t: TP_NOT_IN_COPY + TP_NOT_IN_COPY_HOW }] },
     rest,
   ];
   const rows = {
@@ -549,7 +564,7 @@ function spawnCwdFor(w) {
 
 if (typeof module !== "undefined" && module.exports) {
   module.exports = {
-    TP_KEYS, TP_NO_CARD, tierConvert, tierGitRepo, tierWhere, tierSamePath, tierWhy, tierHostState, tierCloneState, tierPreselect, tierModel, tierVmFetch,
+    TP_KEYS, TP_NO_CARD, TP_NOT_IN_COPY, TP_NOT_IN_COPY_HOW, TP_PHONE_NOT_IN_COPY, tierLeaves, tierConvert, tierGitRepo, tierWhere, tierSamePath, tierWhy, tierHostState, tierCloneState, tierPreselect, tierModel, tierVmFetch,
     tierHostDrops, tierDropsLine, tierHostKeeps, tierHostGuardrail, tierGuardrailLine, tierHostFullAccess, tierOwnLoginGuard,
   };
 }

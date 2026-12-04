@@ -296,6 +296,59 @@ function spawnPrefill(s) {
   return { agent: v.agent || "", cwd: v.cwd || "", runtime: v.runtime || "", account: v.account || "", clone: !!v.clone_of, options: Object.assign({}, v.options || {}) };
 }
 
+// The share draft (#387). On a Mac a start in a folder the box VM does not share offers "Share this folder…"; the form is saved
+// here when that button is pressed and comes back when the VM Apply the user started is done. sessionStorage (this tab, this
+// session), at most two hours old, one draft: reading it takes it, so it reopens the dialog at most once. Every field is a string
+// and is only ever written back as an input's value, never as markup.
+const SPAWN_SHARE_DRAFT_KEY = "culibox.spawnShareDraft";
+const SPAWN_SHARE_DRAFT_TTL_MS = 2 * 60 * 60 * 1000;
+// Not "Folder shared": the Apply may have carried another change, or the add card may have been cancelled; the list is not read here.
+const SPAWN_SHARE_DONE_NOTE = "VM folders applied. Check and start the session.";
+const SPAWN_SHARE_TIERS = ["box", "clone", "host"];
+
+// spawnShareDraftBuild(f, nowMs): the stored record from what the form holds ({agent, cwd, name, prompt, tier}); tier is the card
+// the user picked ("" when none, or anything that is not a card).
+function spawnShareDraftBuild(f, nowMs) {
+  const v = f || {};
+  const str = (x) => (typeof x === "string" ? x : "");
+  return {
+    v: 1, at: Number(nowMs) || 0, agent: str(v.agent), cwd: str(v.cwd), name: str(v.name), prompt: str(v.prompt),
+    tier: SPAWN_SHARE_TIERS.includes(v.tier) ? v.tier : "",
+  };
+}
+
+// spawnShareDraftParse(raw, nowMs): the draft the stored text holds, or null: not JSON, another version, a field of the wrong type,
+// older than two hours (or stamped more than a minute ahead of this clock).
+function spawnShareDraftParse(raw, nowMs) {
+  let d = null;
+  try { d = JSON.parse(String(raw)); } catch (_) { return null; }
+  if (!d || typeof d !== "object" || Array.isArray(d) || d.v !== 1) return null;
+  for (const k of ["agent", "cwd", "name", "prompt", "tier"]) if (typeof d[k] !== "string") return null;
+  if (typeof d.at !== "number" || !Number.isFinite(d.at)) return null;
+  const age = Number(nowMs) - d.at;
+  if (!(age <= SPAWN_SHARE_DRAFT_TTL_MS) || age < -60000) return null;
+  if (d.tier !== "" && !SPAWN_SHARE_TIERS.includes(d.tier)) return null;
+  return { v: 1, at: d.at, agent: d.agent, cwd: d.cwd, name: d.name, prompt: d.prompt, tier: d.tier };
+}
+
+// spawnShareDraftPrefill(d, shared, where): what openSpawnDialog's prefill path takes for a draft. `where` is the draft's card as a
+// request ({runtime, clone}, tierWhere's answer; {} for none). It is not spawnPrefill: that one never copies a name or a first
+// message (Duplicate), this one is the user's own form back. `shared`: the dialog says the folder was shared (after Apply).
+function spawnShareDraftPrefill(d, shared, where) {
+  const w = where || {};
+  return {
+    agent: d.agent, cwd: d.cwd, runtime: w.runtime || "", clone: typeof w.clone === "boolean" ? w.clone : undefined, account: "", options: {},
+    draft: true, shared: shared === true, name: d.name, prompt: d.prompt,
+  };
+}
+
+// spawnShareNote(existing): the one line a dialog restored after Apply says, in front of the note it already shows (what the last
+// start carried over), so neither is lost.
+function spawnShareNote(existing) {
+  const e = String(existing == null ? "" : existing);
+  return e === "" ? SPAWN_SHARE_DONE_NOTE : SPAWN_SHARE_DONE_NOTE + " " + e;
+}
+
 // isSubmitHotkey: spawn.submit in the shortcut registry (Ctrl+Enter, ⌘+Enter on
 // mac) in any field of the spawn form spawns; plain Enter stays a newline.
 // AltGr and an IME committing a candidate are excluded by the registry match.
@@ -456,6 +509,7 @@ if (typeof module !== "undefined" && module.exports) {
     spawnRefusedLocked, spawnRefusedUnavailable, spawnRefusedBoxUnavailable, spawnRefusedNamesInput, spawnInputRefusalLine, SPAWN_KEPT_CODES, SPAWN_BOX_OWNED_LINE, spawnRefusedNotShared, spawnRefusedNeedsCopy, spawnRefusedRestarting, spawnNotSharedLine, vmShareFilter, spawnShareMode, spawnVMFilterFor, spawnLatest,
     SPAWN_NOT_SHARED_TAIL, SPAWN_VM_SEES_HELP, BYPASS_OPTION_KEY, isClaudeBinName, promptFieldVisible, repliesFieldVisible, bypassWarningShown,
     runtimeSegChoices, spawnPayload, spawnPrefill, isSubmitHotkey, spawnProgressText, spawnSubmitLabel, spawnFootHint,
+    SPAWN_SHARE_DRAFT_KEY, SPAWN_SHARE_DRAFT_TTL_MS, SPAWN_SHARE_DONE_NOTE, spawnShareDraftBuild, spawnShareDraftParse, spawnShareDraftPrefill, spawnShareNote,
     PLIST_SEARCH_MIN, profileMatches,
     PERM_MODE_KEY, BYPASS_MODE, CRIT_RM_KEY, PERM_MODE_LABELS, PERM_MODE_LINES, CRIT_RM_COPY, permModeLabel, permModeLine, enumOwnsLegacyBypass, isLegacyBypassDef, legacyBypassKeyFromDefs, legacyKeysOwnedByEnum, optionDefApplies, effectiveMode, effectiveBypass, critRmView,
     SPAWN_CHOICES_KEY, SPAWN_CHOICES_MAX, SPAWN_CARRY_KEYS, PERM_MODE_RANK, spawnChoicesRead, spawnChoicesRecord, permModeWidens, acctBringsPersonal, spawnCarryPlan, spawnCarryNote,

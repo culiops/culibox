@@ -3,7 +3,7 @@ const test = require("node:test");
 const { ICON_SRC } = require("./iconpage.js");
 const assert = require("node:assert");
 const {
-  TP_KEYS, tierWhere, tierSamePath, tierWhy, tierHostState, tierCloneState, tierPreselect, tierModel,
+  TP_KEYS, TP_NOT_IN_COPY, TP_NOT_IN_COPY_HOW, TP_PHONE_NOT_IN_COPY, tierLeaves, tierWhere, tierSamePath, tierWhy, tierHostState, tierCloneState, tierPreselect, tierModel,
   tierHostDrops, tierDropsLine, tierHostKeeps, tierHostGuardrail, tierGuardrailLine, tierHostFullAccess, tierOwnLoginGuard,
 } = require("../static/tierpick.js");
 
@@ -245,10 +245,11 @@ test("tierModel card text is the issue's wording", () => {
   assert.strictEqual(flat(rowOf(box, "Your folder")), "edited live. Each change lands in ~/repo as the agent makes it, uncommitted work included.");
   assert.strictEqual(flat(rowOf(box, "Rest of machine")), "hidden");
 
-  assert.deepStrictEqual(cl.rows.map((r) => r.k), ["Your folder", "Its work", "Rest of machine"]);
+  assert.deepStrictEqual(cl.rows.map((r) => r.k), ["Your folder", "Its work", "Not in the copy", "Rest of machine"]);
   assert.strictEqual(flat(rowOf(cl, "Your folder")), "files and checked-out branch not touched. The agent works on its own copy of the repo.");
   assert.strictEqual(flat(rowOf(cl, "Its work")), "comes home after each agent turn as box/<branch> branches in your repo, for you to review and merge.");
   assert.strictEqual(rowOf(cl, "Its work").v.find((s) => s.code).code, "box/<branch>");
+  assert.strictEqual(flat(rowOf(cl, "Not in the copy")), "Uncommitted, untracked and gitignored files. Share files read-only under the profile's \"Files to share from your repo\".");
   assert.strictEqual(flat(rowOf(cl, "Rest of machine")), "hidden");
 
   assert.deepStrictEqual(host.rows.map((r) => r.k), ["Your folder", "Rest of machine"]);
@@ -400,10 +401,11 @@ test("renderTierPick draws the card text: title, default tag, rows with b and co
   }
   const ks = (c) => c.querySelectorAll(".tp-k").map((n) => n.textContent);
   const vs = (c) => c.querySelectorAll(".tp-v").map((n) => n.textContent);
-  assert.deepStrictEqual(ks(cl), ["Your folder", "Its work", "Rest of machine"]);
+  assert.deepStrictEqual(ks(cl), ["Your folder", "Its work", "Not in the copy", "Rest of machine"]);
   assert.deepStrictEqual(vs(cl), [
     "files and checked-out branch not touched. The agent works on its own copy of the repo.",
     "comes home after each agent turn as box/<branch> branches in your repo, for you to review and merge.",
+    "Uncommitted, untracked and gitignored files. Share files read-only under the profile's \"Files to share from your repo\".",
     "hidden",
   ]);
   assert.strictEqual(cl.querySelector(".tp-v b").textContent, "files and checked-out branch not touched.");
@@ -425,7 +427,7 @@ test("renderTierPick: a stopped VM adds the VM line on the two Box cards, and a 
   assert.strictEqual(vms.length, 2);
   assert.strictEqual(vms[0].textContent, "Box VM is stopped; starting it takes about a minute.");
   pg.run("renderTierPick()");
-  assert.strictEqual(pg.pick.querySelectorAll(".tp-k").length, 7, "2 + 3 + 2 rows");
+  assert.strictEqual(pg.pick.querySelectorAll(".tp-k").length, 8, "2 + 4 + 2 rows");
   assert.strictEqual(pg.pick.querySelectorAll("button.tp").length, 3);
 });
 
@@ -1558,4 +1560,16 @@ test("renderTierPick: How containment works is a link in its own element after t
   const bare = tpPage();
   bare.ctx.$ = (id) => (id === "tierpick" ? bare.pick : null);
   assert.doesNotThrow(() => bare.run("renderTierPick()"), "a page without #tierpick-doc still renders");
+});
+
+test("the clone card's Not in the copy row and the conversion dialog's line come from one list (#387)", () => {
+  const { CD_NOT_SEE } = require("../static/copydialog.js");
+  assert.strictEqual(tierLeaves("or"), "uncommitted, untracked or gitignored files");
+  assert.strictEqual(CD_NOT_SEE, "The box will not see uncommitted, untracked or gitignored files.");
+  assert.strictEqual(TP_NOT_IN_COPY, "Uncommitted, untracked and gitignored files.");
+  assert.strictEqual(TP_PHONE_NOT_IN_COPY, " Uncommitted, untracked and gitignored files are not in it.");
+  const cl = tierModel({ profile: { name: "claude" }, cwd: "/home/u/repo", home, picked: "", short }).cards[1];
+  assert.strictEqual(flat(rowOf(cl, "Not in the copy")), TP_NOT_IN_COPY + TP_NOT_IN_COPY_HOW);
+  assert.ok(!tierModel({ profile: { name: "claude" }, cwd: "/home/u/repo", home, picked: "", short }).cards[0].rows.some((r) => r.k === "Not in the copy"), "in place edits live: no copy, no row");
+  assert.ok(!tierModel({ profile: hostp, cwd: "/home/u/x", home, picked: "", short }).cards[2].rows.some((r) => r.k === "Not in the copy"));
 });

@@ -2046,6 +2046,8 @@
   #spawn > #spawn-adv { order: 9; }
   /* What the last start had that this one does not carry (applySpawnCarry): under the options, above the reach box. */
   #spawn > #spawn-carry-note { order: 9; }
+  /* The line after a share's Apply (#387): first in the form, so it is seen without scrolling. */
+  #spawn > #spawn-carry-note.is-share { order: -1; }
   #spawn > #spawn-ownlogin { order: 10; }
   #spawn > #spawn-reach { order: 10; }
   #spawn > #spawn-unlock { order: 11; }

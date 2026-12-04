@@ -1337,6 +1337,8 @@
        warning, and the Advanced group), then the footer. Rows pair up
        left-to-right in DOM order — see .span2 below for the full-row items. */
     #spawn { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 16px; }
+    /* The line after a share's Apply (#387): first in the form on the phone too. */
+    #spawn > #spawn-carry-note.is-share { order: -1; }
     #spawn label { font-size: 11px; text-transform: uppercase; letter-spacing: .5px; color: var(--muted); }
     /* Every other row's label stacks above its control because the control
        is width:100% (a <select> or <input>) and simply doesn't fit beside it.

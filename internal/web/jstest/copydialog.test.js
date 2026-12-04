@@ -394,6 +394,7 @@ function cdPage(over) {
   Object.assign(box, over || {});
   const ctx = vm.createContext(box);
   vm.runInContext(fs.readFileSync(path.join(STATIC, "docslinks.js"), "utf8"), ctx);
+  vm.runInContext(fs.readFileSync(path.join(STATIC, "tierpick.js"), "utf8"), ctx); // loads before copydialog.js: tierLeaves (#387)
   vm.runInContext(fs.readFileSync(path.join(STATIC, "copydialog.js"), "utf8"), ctx);
   // fire: the pending, uncleared timers of `ms` (the 400 ms edit debounce), as if that time had passed.
   const fire = (ms) => timers.filter((t) => !t.cleared && t.ms === ms).forEach((t) => { t.cleared = true; t.fn(); });

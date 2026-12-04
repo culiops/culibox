@@ -54,6 +54,7 @@ function page({ desktop = true, check = null, cwd = "", profile = { name: "claud
     $: (id) => find(line, id),
   });
   vm.runInContext(fnSource(read("spawnpanel.js"), "spawnCurrentTier"), ctx);
+  Object.assign(ctx, require("../static/tierpick.js")); // the sentence the copy line gains (#387)
   Object.assign(ctx, require("../static/copydialog.js")); // the dialog's own verdict on a folder it cannot copy
   vm.runInContext(["spawnCopyPossible", "spawnPhoneGitRepo", "updateTierExplain"].map((n) => fnSource(APP, n)).join("\n"), ctx);
   return { ctx, line, el: (id) => (id === "tier-explain-box" ? line : find(line, id)) };
@@ -62,7 +63,7 @@ function page({ desktop = true, check = null, cwd = "", profile = { name: "claud
 test("phone, a git folder: the box line says it works on a private copy of the repo", () => {
   const p = page({ desktop: false, check: { git_repo: "/home/u/work/repo", git_home: false }, cwd: "/home/u/work/repo", profile: { name: "claude" }, seg: "box" });
   p.ctx.updateTierExplain();
-  assert.strictEqual(p.el("tier-explain-box").textContent, "box: works on a private copy of ~/work/repo.");
+  assert.strictEqual(p.el("tier-explain-box").textContent, "box: works on a private copy of ~/work/repo. Uncommitted, untracked and gitignored files are not in it.");
   assert.strictEqual(p.line.children[0].tag, "b", "box stays the bold word");
   assert.strictEqual(p.line.children[0].textContent, "box");
 });
@@ -109,7 +110,7 @@ test("desktop never reads the answer for the line: today's line, whatever the ch
 test("the line goes back to today's words, with its folder span, when the repo goes away; the folder follows a later change", () => {
   const p = page({ desktop: false, check: { git_repo: "/home/u/r", git_home: false }, cwd: "/home/u/r", seg: "box" });
   p.ctx.updateTierExplain();
-  assert.strictEqual(p.line.textContent, "box: works on a private copy of ~/r.");
+  assert.strictEqual(p.line.textContent, "box: works on a private copy of ~/r. Uncommitted, untracked and gitignored files are not in it.");
   p.ctx.spawnWsCheck = null;
   p.ctx.updateTierExplain();
   assert.strictEqual(p.line.textContent, "box — the agent sees only ~/r.");
@@ -128,7 +129,7 @@ test("updateTierExplain never writes innerHTML: the repo path reaches the line a
   assert.ok(!/innerHTML/.test(src.replace(/\/\/.*$/gm, "")));
   const p = page({ desktop: false, check: { git_repo: "/home/u/<img src=x>", git_home: false }, cwd: "/home/u/x", seg: "box" });
   p.ctx.updateTierExplain();
-  assert.strictEqual(p.line.textContent, "box: works on a private copy of ~/<img src=x>.");
+  assert.strictEqual(p.line.textContent, "box: works on a private copy of ~/<img src=x>. Uncommitted, untracked and gitignored files are not in it.");
   assert.strictEqual(p.line.children.every((c) => c.tag === "b" || c instanceof Text), true);
 });
 

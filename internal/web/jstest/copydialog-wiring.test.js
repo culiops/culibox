@@ -23,6 +23,7 @@ function world(over) {
   }, over);
   box.globalThis = box;
   const ctx = vm.createContext(box);
+  new vm.Script(read("tierpick.js"), { filename: "tierpick.js" }).runInContext(ctx); // loads before copydialog.js: tierLeaves (#387)
   new vm.Script(read("copydialog.js"), { filename: "copydialog.js" }).runInContext(ctx);
   return { box, ctx, calls, run: (code) => new vm.Script(code).runInContext(ctx) };
 }

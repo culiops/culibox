@@ -132,6 +132,7 @@ function lineWorld(state) {
     spawnWhere: () => ({ runtime: "box", clone: false }),
     spawnCurrentTier: () => "box",
     syncSpawnGate: () => calls.push("gate"),
+    spawnShareDraftSave: () => calls.push("draft"), // the form is kept before the dialog closes (#387)
     closeDialog: (id) => calls.push(["close", id]),
     openSettings: (p) => calls.push(["settings", p]),
     openVMFoldersAdd: (...a) => calls.push(["add", ...a]),
@@ -177,7 +178,7 @@ test("an unshared folder on the box tier: the line warns, Start is blocked, and 
   assert.ok(btn && btn.textContent === "Share this folder…");
   t.calls.length = 0;
   btn.onclick();
-  assert.deepStrictEqual(t.calls, [["close", "spawn-modal"], ["settings", "vmfolders"], ["add", "/srv/x", "rw", "spawn"]]);
+  assert.deepStrictEqual(t.calls, ["draft", ["close", "spawn-modal"], ["settings", "vmfolders"], ["add", "/srv/x", "rw", "spawn"]]);
   // Switching to host: the same answer no longer blocks, and the line stays informative.
   const host = lineWorld({ spawnCurrentTier: () => "host", spawnWhere: () => ({ runtime: "host", clone: false }) });
   host.box.setSpawnWsCheck(unseen);
