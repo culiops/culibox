@@ -206,6 +206,7 @@ type Broker struct {
 	// the broker.
 	polRead      PolicyReader
 	guard        map[guardKey]awsprobe.GuardrailResult // last result per write role; no TTL
+	guardStart   map[guardKey]time.Time                // when the cached result's check started
 	guardFlight  map[guardKey]struct{}                 // keys with a spawn-time check in flight
 	baseCtx      context.Context
 	baseCancel   context.CancelFunc
@@ -244,7 +245,7 @@ func New(secret []byte, lookup Lookup, m Minter, rec Recorder) *Broker {
 		ghRevokeTimeout: ghRevokeTimeout, ghTokenTimeout: ghTokenTimeout,
 		probeTimeout: probeTimeout, probeCache: map[probeKey]probeCached{}, ssoFlights: map[ssoFlightKey]*ssoFlight{},
 		baseWatch: map[connKey]uint64{}, reprobing: map[connKey]uint64{},
-		guardTimeout: guardrailGrantTimeout, guard: map[guardKey]awsprobe.GuardrailResult{}, guardFlight: map[guardKey]struct{}{},
+		guardTimeout: guardrailGrantTimeout, guard: map[guardKey]awsprobe.GuardrailResult{}, guardStart: map[guardKey]time.Time{}, guardFlight: map[guardKey]struct{}{},
 		after: func(d time.Duration, f func()) stopper { return time.AfterFunc(d, f) }}
 	b.baseCtx, b.baseCancel = context.WithCancel(context.Background())
 	b.appr, _ = rec.(ApprovalRecorder)

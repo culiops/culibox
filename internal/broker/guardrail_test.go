@@ -751,3 +751,25 @@ func TestElevateGuardrailTimeoutStillGrants(t *testing.T) {
 		t.Fatal("a timed-out check must mint the full policy")
 	}
 }
+
+// A check that started before the cached one (a slow spawn-time check that
+// ends after a grant's) does not replace the newer result (host review minor).
+func TestGuardrailCacheKeepsTheLaterStartedCheck(t *testing.T) {
+	b, _, _, _ := setup(t, map[string]SessionView{"aws-1": liveElev()})
+	tg, _ := GuardrailTargetOf(*elevBnd())
+	k := guardKeyOf(tg)
+	t0 := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
+	b.mu.Lock()
+	b.storeGuardrailLocked(k, awsprobe.GuardrailResult{State: awsprobe.GuardrailAttached}, t0.Add(time.Second))
+	b.storeGuardrailLocked(k, awsprobe.GuardrailResult{State: awsprobe.GuardrailUnverified, Reason: awsprobe.ReasonTimeout}, t0)
+	b.mu.Unlock()
+	if got := b.GuardrailOf(*elevBnd()); got.State != awsprobe.GuardrailAttached {
+		t.Fatalf("an older-started check replaced the newer result: %+v", got)
+	}
+	b.mu.Lock()
+	b.storeGuardrailLocked(k, awsprobe.GuardrailResult{State: awsprobe.GuardrailMissing}, t0.Add(time.Second))
+	b.mu.Unlock()
+	if got := b.GuardrailOf(*elevBnd()); got.State != awsprobe.GuardrailMissing {
+		t.Fatalf("a check started at the same time must replace it (last wins): %+v", got)
+	}
+}

@@ -166,9 +166,16 @@ func (b *Broker) GuardrailOf(bnd config.AWSBinding) awsprobe.GuardrailResult {
 	return awsprobe.GuardrailNotChecked()
 }
 
-// storeGuardrailLocked caches r for k; the last result wins, no TTL.
-func (b *Broker) storeGuardrailLocked(k guardKey, r awsprobe.GuardrailResult) {
+// storeGuardrailLocked caches r for k, the result of a check that started at
+// started; no TTL. A result whose check started before the cached one's is
+// dropped, so a slow spawn-time check cannot replace a newer grant's answer
+// (display only: a grant decides its window from its own check).
+func (b *Broker) storeGuardrailLocked(k guardKey, r awsprobe.GuardrailResult, started time.Time) {
+	if prev, ok := b.guardStart[k]; ok && started.Before(prev) {
+		return
+	}
 	b.guard[k] = cloneGuardrail(r)
+	b.guardStart[k] = started
 }
 
 // checkGuardrail runs the check for one binding under ctx and caches the
@@ -183,11 +190,12 @@ func (b *Broker) checkGuardrail(ctx context.Context, sid, agent, entry string, b
 	b.mu.Lock()
 	read := b.polRead
 	b.mu.Unlock()
+	started := b.now()
 	m := probeAuditMinter{b: b, inner: b.minter, row: Row{SessionID: sid, Profile: agent,
 		AccountID: awsscope.AccountOf(t.ReadRoleARN), RoleARN: t.ReadRoleARN, SourceIdentity: awsscope.SessionName(sid), Entry: entry}}
 	res := CheckGuardrail(ctx, m, read, t, awsscope.SessionName(sid), b.now)
 	b.mu.Lock()
-	b.storeGuardrailLocked(guardKeyOf(t), res)
+	b.storeGuardrailLocked(guardKeyOf(t), res, started)
 	b.mu.Unlock()
 	logGuardrail(t.WriteRoleARN, res)
 	return res
@@ -236,8 +244,9 @@ func (b *Broker) kickGuardrail(sid, agent string, bs config.Bindings) {
 	for k, j := range jobs {
 		b.mu.Lock()
 		if b.polRead == nil {
+			now := b.now()
 			b.storeGuardrailLocked(k, awsprobe.GuardrailResult{State: awsprobe.GuardrailUnverified,
-				Reason: awsprobe.ReasonProbeDisabled, CheckedAt: b.now()})
+				Reason: awsprobe.ReasonProbeDisabled, CheckedAt: now}, now)
 			b.mu.Unlock()
 			continue
 		}
