@@ -135,3 +135,11 @@ type daemonDownErr struct{ err error }
 func (e daemonDownErr) Error() string { return e.err.Error() }
 
 func (e daemonDownErr) Unwrap() []error { return []error{ErrDockerNotRunning, e.err} }
+
+// daemonDeniedErr is a docker error classifyDaemonErr reads as ErrDockerDenied,
+// with its own text unchanged, like daemonDownErr.
+type daemonDeniedErr struct{ err error }
+
+func (e daemonDeniedErr) Error() string { return e.err.Error() }
+
+func (e daemonDeniedErr) Unwrap() []error { return []error{ErrDockerDenied, e.err} }

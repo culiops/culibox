@@ -967,3 +967,36 @@ func TestHostHoldClosesTheFolderToBoxes(t *testing.T) {
 		t.Fatalf("after the hold: %v", err)
 	}
 }
+
+// A Host session in Desk (#404) asks ClaimForGrant for Desk's folder with no
+// box of its own: an idle box whose workspace holds that folder is removed
+// first, one with a live session blocks and is named, and one that cannot be
+// removed blocks.
+func TestClaimForDeskFolderRemovesAnIdleBoxThatHoldsIt(t *testing.T) {
+	m, f := boundMgr(t)
+	ws := t.TempDir()
+	desk := filepath.Join(ws, "culibox")
+	if err := os.Mkdir(desk, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	live, _, err := wrapPlain(m, ws, "sh-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gb, err := m.ClaimForGrant(context.Background(), desk, ""); err != nil || gb.Box != live || gb.Why == "" || gb.Stopping {
+		t.Fatalf("a live box over a workspace that holds the folder blocks: %+v %v", gb, err)
+	}
+	m.ReleaseBox(live) // its last session ended: the box idles for the TTL
+	f.mu.Lock()
+	f.stopFails = 1
+	f.mu.Unlock()
+	if gb, err := m.ClaimForGrant(context.Background(), desk, ""); err != nil || gb.Why == "" || !gb.Stopping || gb.Box != "" {
+		t.Fatalf("an idle box that cannot be removed blocks, marked Stopping: %+v %v", gb, err)
+	}
+	if gb, err := m.ClaimForGrant(context.Background(), desk, ""); err != nil || gb.Why != "" {
+		t.Fatalf("an idle box is removed and does not block: %+v %v", gb, err)
+	}
+	if !f.wasStopped(live) {
+		t.Fatal("the idle box over the folder was not removed")
+	}
+}
