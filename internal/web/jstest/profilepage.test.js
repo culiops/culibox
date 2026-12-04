@@ -207,7 +207,7 @@ function page(over) {
   }, over);
   box.globalThis = box;
   const ctx = vm.createContext(box);
-  for (const f of ["icons.js", "iconmap.js", "svgicon.js", "kitmenu.js", "fsops.js", "handbackmodel.js", "workhome.js", "workmode.js", "sessionrow.js", "spawnpreview.js", "spawnform.js", "boxlogin.js", "profileform.js", "copydialog.js", "importsmodel.js", "envrows.js", "profileview.js", "profileedit.js", "settingshead.js"]) {
+  for (const f of ["icons.js", "iconmap.js", "svgicon.js", "kitmenu.js", "fsops.js", "handbackmodel.js", "workhome.js", "workmode.js", "sessionrow.js", "spawnpreview.js", "spawnform.js", "boxlogin.js", "profileform.js", "tierpick.js", "copydialog.js", "importsmodel.js", "envrows.js", "profileview.js", "profileedit.js", "settingshead.js"]) {
     new vm.Script(fs.readFileSync(path.join(STATIC, f), "utf8"), { filename: f }).runInContext(ctx);
   }
   for (const fn of ["buildSeg", "optApplies"]) new vm.Script(appFn(fn), { filename: "app.js:" + fn }).runInContext(ctx);
@@ -3053,6 +3053,74 @@ test("Also reachable's picker is the same popover with its two kinds, no filter 
   assert.strictEqual(unsavedNote(t).hidden, false, "typing in it is");
   clickBtn(blockOf(t, "cloud"), "+ Add access");
   assert.strictEqual(t.box.puts.length, 0);
+});
+
+// --- #388: pfvAllowHost, the Access tab's "Open <profile> with <host> filled in" ----------------------------------------------
+
+test("pfvAllowHost opens Settings on the profile's Also reachable with the host in a new unsaved row; nothing is saved until Save", async () => {
+  const t = cloudPage();
+  assert.strictEqual(await t.box.pfvAllowHost("aws-ops", "new.example.com"), "added");
+  assert.deepStrictEqual(t.calls.filter((c) => c.startsWith("openSettings")), ["openSettings:manage"]);
+  assert.strictEqual(t.run("pfvState").name, "aws-ops");
+  assert.strictEqual(t.run("pfvState").openBlock, "reachable");
+  const domains = rowsOf(t, "reachable").filter((r) => ["Domain"].includes(texts(r, "pfv-k")[0]));
+  assert.strictEqual(domains.length, 3, "the two it has and the new one");
+  const at = field(t, "domain:2");
+  assert.strictEqual(at.value, "new.example.com");
+  assert.strictEqual(Node.focused, at, "the new row has the keyboard");
+  assert.strictEqual(unsavedNote(t).hidden, false, "a filled row is a pending change");
+  assert.strictEqual(t.box.puts.length, 0, "nothing is saved by opening it");
+  assert.strictEqual(await saveBlock(t, "reachable"), true);
+  assert.deepStrictEqual(t.box.puts[0].egress_allow, ["api.example.com", "*.example.org", "new.example.com"]);
+});
+
+test("pfvAllowHost from another profile shows the asked one first", async () => {
+  const t = cloudPage();
+  await t.box.pfvShow("infra-terraform");
+  assert.strictEqual(await t.box.pfvAllowHost("aws-ops", "new.example.com"), "added");
+  assert.strictEqual(t.run("pfvState").name, "aws-ops");
+  assert.strictEqual(field(t, "domain:2").value, "new.example.com");
+});
+
+test("pfvAllowHost is refused, and nothing is overwritten, while a block holds unsaved changes", async () => {
+  const t = cloudPage();
+  await t.box.pfvShow("aws-ops");
+  clickBtn(blockOf(t, "cloud"), "Edit");
+  byText(rowFor(t, "cloud", "AWS", "staging-read"), "button", "Remove")[0].click();
+  assert.strictEqual(await t.box.pfvAllowHost("aws-ops", "new.example.com"), "refused");
+  assert.deepStrictEqual(Object.keys(t.run("pfvState").edits), ["cloud"], "the other block was not replaced");
+  assert.ok(rowFor(t, "cloud", "AWS", "staging-read").className.includes("pfv-removed"), "the pending removal is still there");
+  assert.strictEqual(t.run("pfvState").edits.cloud.nudge, true, "the page's own refusal shows");
+  // The Also reachable block itself, opened and changed: the same.
+  const u = cloudPage();
+  await u.box.pfvShow("aws-ops");
+  clickBtn(blockOf(u, "reachable"), "+ Add folder or domain");
+  optBtn(u, "reachable", "Domain").click();
+  field(u, "domain:2").value = "typed.example.com"; field(u, "domain:2").oninput();
+  assert.strictEqual(await u.box.pfvAllowHost("aws-ops", "new.example.com"), "refused");
+  assert.strictEqual(field(u, "domain:2").value, "typed.example.com");
+  assert.strictEqual(field(u, "domain:3"), undefined, "no row added");
+  assert.strictEqual(u.box.puts.length, 0);
+});
+
+test("pfvAllowHost: a host the profile already holds adds no second row; a profile that cannot be edited is refused", async () => {
+  const t = cloudPage();
+  assert.strictEqual(await t.box.pfvAllowHost("aws-ops", "api.example.com"), "present");
+  assert.strictEqual(t.run("pfvState").openBlock, "reachable");
+  assert.strictEqual(field(t, "domain:2"), undefined);
+  assert.strictEqual(unsavedNote(t).hidden, true);
+  const r = cloudPage();
+  assert.strictEqual(await r.box.pfvAllowHost("claude", "new.example.com"), "refused", "the built-in profile is read-only");
+  assert.strictEqual(r.box.puts.length, 0);
+  assert.strictEqual(await r.box.pfvAllowHost("", "x.example.com"), "refused");
+  assert.strictEqual(await r.box.pfvAllowHost("aws-ops", ""), "refused");
+});
+
+test("pfvAllowHost: the host is a value of the input, never markup", async () => {
+  const t = cloudPage();
+  await t.box.pfvAllowHost("aws-ops", "<img src=x onerror=alert(1)>.example.com");
+  assert.strictEqual(field(t, "domain:2").value, "<img src=x onerror=alert(1)>.example.com");
+  assert.strictEqual(t.els["pfv-in"].all((n) => n.tag === "img").length, 0);
 });
 
 test("the picker stays inside the page column: it hangs on its link's wrapper at no more than the width the form has", () => {

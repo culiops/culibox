@@ -190,7 +190,7 @@ func main() {
 		os.Exit(runService(args, cfg, home, envHome, realServiceDeps(home, xdg), os.Stdout))
 	}
 	if args.Cmd == "init" {
-		os.Exit(runInit(args, home, os.Stdin, term.IsTerminal(int(os.Stdin.Fd())), os.Stdout, realInitDeps(home, args.ConfigSet)))
+		os.Exit(runInit(args, home, os.Stdin, term.IsTerminal(int(os.Stdin.Fd())), os.Stdout, realInitDeps(home, xdg, args.ConfigSet)))
 	}
 	if args.Cmd == "store" {
 		os.Exit(runStore(args, cfg, home, os.Stdin, term.IsTerminal(int(os.Stdin.Fd())), os.Stdout))
@@ -1035,6 +1035,8 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 		Terminal:         terminal.NewAttachHandler(mgr.Get),
 		BoxRuntime:       layerRuntime(layer),
 		BoxImage:         boxImageHook(cfg, dataDir, layerImageFacts(layer)),
+		ConfigState:      newConfigWatch(watchedConfigPath(doctorIn.Source), asService).State,
+		BoxSetup:         boxSetupHook(layer, dataDir, explicitConfigPath(doctorIn.Source.Path, explicitConfig)),
 		CloneUnavailable: cloneUnavailableReason(h),
 		CloneEstimate:    cloneEstimateFunc(h),
 		BoxTrees:         boxTreesFunc(fsDenied, boxedReg, mgr.BoxedCwds, lnch.Clones),
@@ -1057,6 +1059,9 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 		Accounts: accts,
 		AccountTokenPresence: func(a account.Account) (secretchain.Presence, error) {
 			return secretchain.AccountTokenPresence(resolver, acctTokenStore, a)
+		},
+		AccountTokenSaved: func(a account.Account) (time.Time, bool) {
+			return secretchain.AccountTokenSaved(resolver, acctTokenStore, a)
 		},
 		// The credentials screen's legacy-secret status: presence only, no value.
 		SecretCheck:         resolver.Check,

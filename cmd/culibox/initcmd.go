@@ -64,12 +64,25 @@ type initDeps struct {
 	// read & write in the box VM's folders (vmShareSvc.AddCopyParent). darwin only.
 	copyParent func() (string, error)
 	copyAdd    func(cfg config.Config, cfgFiles []string, dataDir, path string) (coveredBy string, err error)
+
+	// Step 8's offer to run CuliBox as a service (#389). serviceInstalled is
+	// true when the unit file is ours; serviceInstall is `culibox service
+	// install` for this config (src.Path rides along when -config was given),
+	// printing its own refusals to w, exit code as the command's; linger is the
+	// user and whether systemd keeps their manager running with no login
+	// (known=false off Linux); enableLinger runs `loginctl enable-linger user`
+	// with the terminal attached, so polkit can ask for a password.
+	serviceInstalled func() bool
+	serviceInstall   func(cfg config.Config, src config.Source, dataDir string, w io.Writer) int
+	linger           func() (user string, on, known bool)
+	enableLinger     func(user string, w io.Writer) error
 }
 
-// realInitDeps wires init to this machine; home is the user's home and
+// realInitDeps wires init to this machine; home is the user's home, xdg
+// main's XDG_CONFIG_HOME (the service unit's place), and
 // explicitConfig says -config was given (it picks Desk's folder), as main
 // resolved it.
-func realInitDeps(home string, explicitConfig bool) initDeps {
+func realInitDeps(home, xdg string, explicitConfig bool) initDeps {
 	return initDeps{
 		goos:     runtime.GOOS,
 		getenv:   os.Getenv,
@@ -132,8 +145,14 @@ func realInitDeps(home string, explicitConfig bool) initDeps {
 		doctor: func(cfg config.Config, src config.Source, cfgFiles []string, w io.Writer) (int, []doctor.Result) {
 			return initDoctor(cfg, src, cfgFiles, home, explicitConfig, w)
 		},
-		newKeeper: func(dataDir string) secretstore.Keeper { return newKeeper(dataDir) },
-		stamp:     func(dir string) error { return upgradebackup.WriteStamp(dir, version, buildCommit()) },
+		newKeeper:        func(dataDir string) secretstore.Keeper { return newKeeper(dataDir) },
+		stamp:            func(dir string) error { return upgradebackup.WriteStamp(dir, version, buildCommit()) },
+		serviceInstalled: func() bool { return initServiceInstalled(home, xdg) },
+		serviceInstall: func(cfg config.Config, src config.Source, dataDir string, w io.Writer) int {
+			return initServiceInstall(cfg, src, dataDir, explicitConfig, home, xdg, w)
+		},
+		linger:       func() (string, bool, bool) { return initLinger(home, xdg) },
+		enableLinger: initEnableLinger,
 	}
 }
 

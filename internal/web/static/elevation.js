@@ -175,19 +175,20 @@ async function elevDrop(sid) {
 }
 
 // Textually identical to the server's allowlist in internal/ssologin/ssologin.go
-// (regionRe, portalRe). Change them together.
+// (regionRe, portalRe, signinRe). Change them together.
 const SSO_REGION_RE = /^device\.sso\.[a-z]{2}(-[a-z]+)+-\d{1,2}\.amazonaws\.com$/;
 const SSO_PORTAL_RE = /^[a-z0-9-]+\.awsapps\.com$/;
+const SSO_SIGNIN_RE = /^[a-z]{2}(-[a-z]+)+-\d{1,2}\.signin\.aws$/;
 
 // trustedSSOURL: may this device-sign-in URL be rendered as a link? https, no
-// userinfo, no port, and one of the two AWS hosts. Anything else is shown as
+// userinfo, no port, and one of the three AWS hosts. Anything else is shown as
 // plain text, never as an anchor.
 function trustedSSOURL(uri) {
   if (typeof uri !== "string" || !uri) return false;
   let u;
   try { u = new URL(uri); } catch (_) { return false; }
   if (u.protocol !== "https:" || u.username || u.password || u.port) return false;
-  return SSO_REGION_RE.test(u.hostname) || SSO_PORTAL_RE.test(u.hostname);
+  return SSO_REGION_RE.test(u.hostname) || SSO_PORTAL_RE.test(u.hostname) || SSO_SIGNIN_RE.test(u.hostname);
 }
 
 // ssoLoginOf: the sign-in flow to show. The legacy status carries one at the top

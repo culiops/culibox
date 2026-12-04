@@ -172,24 +172,46 @@
   #disk-banner-slot .banner.hl-crit { background: var(--red-tint); box-shadow: inset 0 0 0 1px rgba(240,106,106,.45); }
   #disk-banner-slot .banner.hl-crit .banner-title { color: var(--red); }
   #disk-banner-slot .banner p { color: var(--fg); font-size: 12.5px; overflow-wrap: anywhere; }
+  /* The config banner (configbanner.js, #389) is the same banner in its own slot under the disk one: the same spacing, and the same
+     one-row build below (its slot is in each of those selector lists). An error is the red tint, as a critical disk banner. */
+  #config-banner-slot { flex: none; }
+  #config-banner-slot[hidden] { display: none; }
+  #config-banner-slot .banner { margin: 8px; padding: 10px 12px; box-sizing: border-box; min-width: 0; }
+  #config-banner-slot .banner-title { overflow-wrap: anywhere; }
+  #config-banner-slot .banner-title .ui-icon { flex: none; }
+  #config-banner-slot .banner.hl-crit { background: var(--red-tint); box-shadow: inset 0 0 0 1px rgba(240,106,106,.45); }
+  #config-banner-slot .banner.hl-crit .banner-title { color: var(--red); }
+  #config-banner-slot .banner p { color: var(--fg); font-size: 12.5px; overflow-wrap: anywhere; }
+  #config-banner-slot .cfg-restart { overflow-wrap: anywhere; }
+  /* The box-image banner (imagebanner.js, #389): the same banner again, in its own slot under the config one. */
+  #image-banner-slot { flex: none; }
+  #image-banner-slot[hidden] { display: none; }
+  #image-banner-slot .banner { margin: 8px; padding: 10px 12px; box-sizing: border-box; min-width: 0; }
+  #image-banner-slot .banner-title { overflow-wrap: anywhere; }
+  #image-banner-slot .banner-title .ui-icon { flex: none; }
+  #image-banner-slot .banner.hl-crit { background: var(--red-tint); box-shadow: inset 0 0 0 1px rgba(240,106,106,.45); }
+  #image-banner-slot .banner.hl-crit .banner-title { color: var(--red); }
+  #image-banner-slot .banner p { color: var(--fg); font-size: 12.5px; overflow-wrap: anywhere; }
+  #image-banner-slot .banner p.muted { color: var(--muted); }
+  #image-banner-slot .banner-acts .btn, #image-banner-slot .banner-row > .btn { min-height: var(--tap); }
   /* One row (screen-budget design §2.3): on the phone a low-disk or stopped-sessions banner is its title as a disclosure button and its
      main button (Dismiss / Reopen all) side by side; the paragraph and the other buttons sit in .banner-more, shown while the banner
      has .open (diskbanner.js, stoppedbanner.js toggle it). These elements exist only in the phone build, so the desktop DOM and a
      critical disk banner (whole, no disclosure) never match. The row is the tap floor tall, so the banner's own vertical padding goes
      (the :has rule; a browser without :has keeps the padding and still works). */
-  #disk-banner-slot .banner:has(> .banner-row), #stopped-banner-slot .banner:has(> .banner-row) { padding: 0 8px 0 12px; gap: 0; }
-  #disk-banner-slot .banner-row, #stopped-banner-slot .banner-row { display: flex; align-items: center; gap: 8px; min-height: var(--tap); }
+  #disk-banner-slot .banner:has(> .banner-row), #config-banner-slot .banner:has(> .banner-row), #image-banner-slot .banner:has(> .banner-row), #stopped-banner-slot .banner:has(> .banner-row) { padding: 0 8px 0 12px; gap: 0; }
+  #disk-banner-slot .banner-row, #config-banner-slot .banner-row, #image-banner-slot .banner-row, #stopped-banner-slot .banner-row { display: flex; align-items: center; gap: 8px; min-height: var(--tap); }
   /* The title is a <button> wearing .banner-title (kit.css: flex, 12/18 semibold, amber on .is-needs): strip the button's own look. */
-  #disk-banner-slot .banner-tog, #stopped-banner-slot .banner-tog {
+  #disk-banner-slot .banner-tog, #config-banner-slot .banner-tog, #image-banner-slot .banner-tog, #stopped-banner-slot .banner-tog {
     flex: 1 1 auto; min-width: 0; min-height: var(--tap); margin: 0; padding: 0; border: 0; background: transparent;
     font-family: inherit; text-align: left; cursor: pointer; -webkit-tap-highlight-color: transparent;
   }
   /* The disclosure mark, a pseudo-element so the words stay as they were: down when closed, up when open. */
-  #disk-banner-slot .banner-tog::after, #stopped-banner-slot .banner-tog::after { content: "▾"; content: "▾" / ""; flex: none; margin-left: 2px; }
-  #disk-banner-slot .banner-tog[aria-expanded="true"]::after, #stopped-banner-slot .banner-tog[aria-expanded="true"]::after { content: "▴"; content: "▴" / ""; }
-  #disk-banner-slot .banner-row > .btn, #stopped-banner-slot .banner-row > .btn { flex: none; }
-  #disk-banner-slot .banner-more, #stopped-banner-slot .banner-more { display: none; }
-  #disk-banner-slot .banner.open .banner-more, #stopped-banner-slot .banner.open .banner-more { display: flex; flex-direction: column; gap: 6px; padding: 0 0 10px 0; }
+  #disk-banner-slot .banner-tog::after, #config-banner-slot .banner-tog::after, #image-banner-slot .banner-tog::after, #stopped-banner-slot .banner-tog::after { content: "▾"; content: "▾" / ""; flex: none; margin-left: 2px; }
+  #disk-banner-slot .banner-tog[aria-expanded="true"]::after, #config-banner-slot .banner-tog[aria-expanded="true"]::after, #image-banner-slot .banner-tog[aria-expanded="true"]::after, #stopped-banner-slot .banner-tog[aria-expanded="true"]::after { content: "▴"; content: "▴" / ""; }
+  #disk-banner-slot .banner-row > .btn, #config-banner-slot .banner-row > .btn, #image-banner-slot .banner-row > .btn, #stopped-banner-slot .banner-row > .btn { flex: none; }
+  #disk-banner-slot .banner-more, #config-banner-slot .banner-more, #image-banner-slot .banner-more, #stopped-banner-slot .banner-more { display: none; }
+  #disk-banner-slot .banner.open .banner-more, #config-banner-slot .banner.open .banner-more, #image-banner-slot .banner.open .banner-more, #stopped-banner-slot .banner.open .banner-more { display: flex; flex-direction: column; gap: 6px; padding: 0 0 10px 0; }
 
   /* --- the review panel ("Flagged for your review", handbackview.js) and the session row's flagged line (#405) --- */
   /* desktop.css draws the panel (760px sheet, 60vh body) and is not loaded on a phone; these are the phone's own: a full-width sheet

@@ -1,10 +1,17 @@
 package session
 
 import (
+	"context"
+	"errors"
+	"fmt"
 	"log"
 	"path/filepath"
+	"strings"
+	"sync"
+	"time"
 
 	"github.com/culiops/culibox/internal/box"
+	"github.com/culiops/culibox/internal/config"
 	"github.com/culiops/culibox/internal/desk"
 )
 
@@ -114,4 +121,188 @@ func mountsInWorkspace(ws string, mounts []box.Mount) []box.Mount {
 		out[i] = mt
 	}
 	return out
+}
+
+// deskRole is how a session uses Desk's folder (#404). A box that can write it
+// can leave a .git there that git run by a Host session in it would follow, so
+// the two roles never run at once.
+type deskRole int
+
+const (
+	deskRoleNone deskRole = iota
+	deskRoleHost          // a Host session in Desk's own folder
+	deskRoleBox           // a boxed session in Desk's folder, or in a workspace that holds it
+)
+
+func (r deskRole) opposite() deskRole {
+	switch r {
+	case deskRoleHost:
+		return deskRoleBox
+	case deskRoleBox:
+		return deskRoleHost
+	}
+	return deskRoleNone
+}
+
+// deskInside: cwd is a folder strictly inside Desk's folder and Desk is recorded
+// (CuliBox's own). Git run there walks up to Desk's .git, so a Host session
+// there is held like one in Desk. A Desk that is not recorded is a folder at the
+// default path that may be the user's own: nothing is held for it.
+func deskInside(dk DeskPrep, cwd string) bool {
+	if dk == nil || cwd == "" || !filepath.IsAbs(cwd) || dk.Path() == "" || !dk.Recorded() {
+		return false
+	}
+	return desk.Below(dk.Path(), cwd, foldCase)
+}
+
+// deskRoleOf is the role of a session of this tier, profile and workspace, from
+// the same checks the spawn gate uses (a clone or private-copy spawn has none
+// and is not asked). A Host session is in Desk's own folder or inside it; a
+// boxed one is in Desk's folder or in a workspace that holds it (a box inside
+// Desk cannot reach Desk's own folder). It stats the disk: never under m.mu.
+func deskRoleOf(dk DeskPrep, runtime, agent, cwd string) deskRole {
+	if dk == nil {
+		return deskRoleNone
+	}
+	gate := cwd != "" && filepath.IsAbs(cwd) && dk.Path() != "" &&
+		isDeskFolder(dk.Path(), cwd, foldCase) && gatesDesk(dk, agent)
+	switch {
+	case runtime == config.RuntimeBox && (gate || deskHolds(dk, cwd)):
+		return deskRoleBox
+	case runtime != config.RuntimeBox && (gate || deskInside(dk, cwd)):
+		return deskRoleHost
+	}
+	return deskRoleNone
+}
+
+// deskLiveSession is what holdDesk reads of a live session under the locks.
+type deskLiveSession struct {
+	name, runtime, agent, cwd string
+}
+
+// holdDesk takes a spawn's Desk reservation of role and refuses it when a live
+// session, or a spawn still in flight, has the opposite role. The reservation is
+// counted under m.mu before anyone looks, so two opposite spawns together can
+// both refuse but never both pass. The returned release drops it exactly once:
+// the spawn defers it and calls it right after the session is published, so the
+// published session is visible before the reservation goes. On a refusal the
+// reservation is already released and the error is desk.ErrDeskBusy.
+//
+// The live sessions' roles come from their runtime, agent and cwd, so sessions
+// adopted after a restart count and nothing is persisted. They are computed
+// after m.mu is released: they stat the disk.
+func (m *Manager) holdDesk(dk DeskPrep, role deskRole) (func(), error) {
+	opp := role.opposite()
+	m.mu.Lock()
+	m.deskPending[role]++
+	pending := m.deskPending[opp]
+	var snap []deskLiveSession
+	for _, o := range m.sessions {
+		o.mu.Lock()
+		if o.status != statusExited && o.CloneOf == "" {
+			snap = append(snap, deskLiveSession{o.name, o.Runtime, o.Agent, o.Cwd})
+		}
+		o.mu.Unlock()
+	}
+	m.mu.Unlock()
+	release := sync.OnceFunc(func() {
+		m.mu.Lock()
+		m.deskPending[role]--
+		m.mu.Unlock()
+	})
+	var names []string
+	for _, o := range snap {
+		if deskRoleOf(dk, o.runtime, o.agent, o.cwd) == opp {
+			names = append(names, o.name)
+		}
+	}
+	if len(names) == 0 && pending == 0 {
+		return release, nil
+	}
+	release()
+	return func() {}, desk.DeskBusyError(role == deskRoleHost, deskNames(names), len(names) > 1)
+}
+
+// DeskClaimer is what a Host spawn in Desk asks of the box layer: stop the idle
+// boxes over Desk's folder and report any box that cannot be stopped, a live
+// one or another instance's. *box.Manager.ClaimForGrant is the one
+// implementation (the write-window grant's own check). Optional, like the other
+// extensions of Boxes: without it no box layer runs a box.
+type DeskClaimer interface {
+	ClaimForGrant(ctx context.Context, cwd, self string) (box.GrantBlock, error)
+}
+
+// deskClaimTimeout bounds the stop of idle boxes over Desk before a Host spawn.
+const deskClaimTimeout = 30 * time.Second
+
+// takeDeskHold is holdDesk plus, for a Host spawn, the box layer's boxes (cwd is
+// the Host session's folder: Desk or inside it). A box
+// outlives its last session by the idle TTL, and a process the agent left in it
+// keeps write access to Desk's folder, so a Host spawn also has CuliBox stop the
+// idle boxes over Desk (invisible: no session uses them). A box with a live
+// session is refused through that session by holdDesk already; a box that
+// cannot be stopped, a check that fails, or another instance's box refuses the
+// spawn. Docker not answering runs no box, so it goes on. The reservation is
+// held throughout, so no boxed Desk spawn can join the idle box meanwhile, and
+// m.mu is never held across the stop. On an error the reservation is released.
+func (m *Manager) takeDeskHold(dk DeskPrep, role deskRole, cwd string) (func(), error) {
+	rel, err := m.holdDesk(dk, role)
+	if err != nil || role != deskRoleHost {
+		return rel, err
+	}
+	fail := func(err error) (func(), error) {
+		rel()
+		return func() {}, err
+	}
+	m.mu.Lock()
+	boxes := m.boxes
+	m.mu.Unlock()
+	if c, ok := boxes.(DeskClaimer); ok {
+		ctx, cancel := context.WithTimeout(context.Background(), deskClaimTimeout)
+		gb, err := c.ClaimForGrant(ctx, dk.Path(), "")
+		cancel()
+		switch {
+		case err != nil && (errors.Is(err, box.ErrDockerNotRunning) || errors.Is(err, box.ErrDockerDenied)):
+			// Docker is not running, or does not let this user in: no box can be
+			// running (one started under another permission is a known limit).
+			log.Printf("desk: no box can be running (%v), so none uses Desk's folder", err)
+		case err != nil:
+			log.Printf("desk: checking the boxes over Desk's folder: %v", err)
+			return fail(desk.BoxCheckFailedError())
+		case gb.Stopping:
+			return fail(desk.BoxOverDeskError())
+		case gb.Why != "":
+			return fail(desk.BoxRunningOverDeskError())
+		}
+	}
+	// The look at .git before the claim is stale: a process left in the box may
+	// have planted one while it was stopped. After this nothing runs over Desk,
+	// and the reservation holds off a boxed spawn until the session is published.
+	gf, gerr := desk.GitFolder(dk.Path(), cwd, foldCase)
+	switch {
+	case gerr != nil:
+		return fail(gerr)
+	case gf != "":
+		return fail(desk.GitInDeskError(gf))
+	}
+	return rel, nil
+}
+
+// deskNames lists at most three session names in quotes, then "and N more". ""
+// when there is none (only a spawn in flight conflicts).
+func deskNames(names []string) string {
+	q := make([]string, len(names))
+	for i, n := range names {
+		q[i] = `"` + n + `"`
+	}
+	switch n := len(q); {
+	case n == 0:
+		return ""
+	case n == 1:
+		return q[0]
+	case n <= 3:
+		return strings.Join(q[:n-1], ", ") + " and " + q[n-1]
+	default:
+		return fmt.Sprintf("%s and %d more", strings.Join(q[:3], ", "), n-3)
+	}
 }

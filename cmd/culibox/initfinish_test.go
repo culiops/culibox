@@ -909,7 +909,14 @@ func finishStep(t *testing.T, cfg config.Config, rc int, failed ...doctor.Result
 // fake, which is "culibox"); u.cmd is set as runInit sets it.
 func finishStepSelf(t *testing.T, self string, cfg config.Config, rc int, failed ...doctor.Result) (int, string) {
 	t.Helper()
-	d := (&fakeInit{}).deps("linux")
+	return finishStepWith(t, &fakeInit{}, "linux", "", self, cfg, rc, failed...)
+}
+
+// finishStepWith runs step 8 on f's fake machine with in typed at the
+// questions; self is as in finishStepSelf.
+func finishStepWith(t *testing.T, f *fakeInit, goos, in, self string, cfg config.Config, rc int, failed ...doctor.Result) (int, string) {
+	t.Helper()
+	d := f.deps(goos)
 	if self != "" {
 		d.self = func() string { return self }
 	}
@@ -918,10 +925,188 @@ func finishStepSelf(t *testing.T, self string, cfg config.Config, rc int, failed
 		return rc, failed
 	}
 	var out bytes.Buffer
-	u := newTestUI("", &out)
+	u := newTestUI(in, &out)
 	u.cmd = initCmdName(d)
 	code := initFinishStep(u, cfg, config.Source{}, nil, t.TempDir(), d)
 	return code, out.String()
+}
+
+const (
+	svcQuestion    = "Run CuliBox as a service, so it starts when you log in and keeps running? [y/N]"
+	svcInstalledLn = "CuliBox runs as a service now (culibox service status shows it)."
+)
+
+func lingerQuestion(user string) string {
+	return "Turn on linger for " + user + " now (runs loginctl enable-linger " + user + "; it may ask for your password)? [y/N]"
+}
+
+var svcCfg = config.Config{BindAddr: "127.0.0.1:8899"}
+
+func TestInitServiceOfferDeclined(t *testing.T) {
+	f := &fakeInit{}
+	code, out := finishStepWith(t, f, "linux", "n\n", "", svcCfg, 0)
+	if code != 0 || len(f.installs) != 0 {
+		t.Fatalf("exit %d, installs %d: %s", code, len(f.installs), out)
+	}
+	for _, w := range []string{svcQuestion, "Start CuliBox: culibox serve", "Then open: http://127.0.0.1:8899/login#token="} {
+		if !strings.Contains(out, w) {
+			t.Errorf("output lacks %q:\n%s", w, out)
+		}
+	}
+	if strings.Contains(out, svcInstalledLn) {
+		t.Errorf("declined, yet it says the service runs:\n%s", out)
+	}
+	if strings.Index(out, svcQuestion) > strings.Index(out, "Start CuliBox:") {
+		t.Errorf("the question comes before the Start line:\n%s", out)
+	}
+}
+
+func TestInitServiceOfferEOF(t *testing.T) {
+	f := &fakeInit{}
+	code, out := finishStepWith(t, f, "linux", "", "", svcCfg, 0)
+	if code != 0 || len(f.installs) != 0 || len(f.enabled) != 0 {
+		t.Fatalf("exit %d, installs %d: %s", code, len(f.installs), out)
+	}
+	if !strings.Contains(out, svcQuestion) || !strings.Contains(out, "Start CuliBox: culibox serve") {
+		t.Errorf("end of input is not \"declined\":\n%s", out)
+	}
+}
+
+func TestInitServiceInstalled(t *testing.T) {
+	f := &fakeInit{installOut: "installed /u/culibox.service and started it\n"}
+	code, out := finishStepWith(t, f, "linux", "y\n", "", svcCfg, 0)
+	if code != 0 || len(f.installs) != 1 {
+		t.Fatalf("exit %d, installs %d: %s", code, len(f.installs), out)
+	}
+	if got := f.installs[0].cfg.BindAddr; got != "127.0.0.1:8899" {
+		t.Errorf("install got another cfg: %+v", f.installs[0].cfg)
+	}
+	if f.installs[0].dataDir == "" {
+		t.Errorf("install was not told init's data dir")
+	}
+	for _, w := range []string{svcQuestion, "installed /u/culibox.service and started it", svcInstalledLn, "Then open: http://127.0.0.1:8899/login#token="} {
+		if !strings.Contains(out, w) {
+			t.Errorf("output lacks %q:\n%s", w, out)
+		}
+	}
+	if strings.Contains(out, "Start CuliBox:") {
+		t.Errorf("the service runs, yet it says to start CuliBox:\n%s", out)
+	}
+}
+
+func TestInitLingerOffered(t *testing.T) {
+	for _, tc := range []struct {
+		in   string
+		want int
+	}{{"y\ny\n", 1}, {"y\nn\n", 0}} {
+		f := &fakeInit{lingerKnown: true, lingerUser: "sam"}
+		code, out := finishStepWith(t, f, "linux", tc.in, "", svcCfg, 0)
+		if code != 0 || len(f.enabled) != tc.want {
+			t.Fatalf("%q: exit %d, enableLinger calls %v: %s", tc.in, code, f.enabled, out)
+		}
+		if tc.want == 1 && f.enabled[0] != "sam" {
+			t.Errorf("linger turned on for %q", f.enabled[0])
+		}
+		const on = "linger: on (the service keeps running after you log out and starts at boot)"
+		if got := strings.Contains(out, on); got != (tc.want == 1) {
+			t.Errorf("%q: linger-on line printed = %v:\n%s", tc.in, got, out)
+		}
+		if !strings.Contains(out, lingerQuestion("sam")) || !strings.Contains(out, svcInstalledLn) {
+			t.Errorf("%q: output lacks the linger question or the service line:\n%s", tc.in, out)
+		}
+		if strings.Index(out, svcQuestion) > strings.Index(out, lingerQuestion("sam")) {
+			t.Errorf("the linger question comes first:\n%s", out)
+		}
+	}
+}
+
+func TestInitLingerFails(t *testing.T) {
+	f := &fakeInit{lingerKnown: true, lingerUser: "sam", enableErr: errors.New("exit status 1")}
+	code, out := finishStepWith(t, f, "linux", "y\ny\n", "", svcCfg, 0)
+	if code != 0 {
+		t.Fatalf("exit %d: %s", code, out)
+	}
+	if want := "could not turn on linger (exit status 1); run it yourself: loginctl enable-linger sam"; !strings.Contains(out, want) {
+		t.Errorf("output lacks %q:\n%s", want, out)
+	}
+	if strings.Contains(out, "linger: on") {
+		t.Errorf("a failed linger says it is on:\n%s", out)
+	}
+}
+
+func TestInitLingerNotAskedWhenUnknownOrOn(t *testing.T) {
+	// macOS: linger is not a thing there (known=false).
+	f := &fakeInit{}
+	code, out := finishStepWith(t, f, "darwin", "y\n", "", svcCfg, 0)
+	if code != 0 || len(f.installs) != 1 || strings.Contains(out, "linger") {
+		t.Errorf("unknown linger: exit %d, installs %d:\n%s", code, len(f.installs), out)
+	}
+	// Already on: nothing to turn on.
+	f = &fakeInit{lingerKnown: true, lingerOn: true}
+	code, out = finishStepWith(t, f, "linux", "y\n", "", svcCfg, 0)
+	if code != 0 || len(f.installs) != 1 || strings.Contains(out, "Turn on linger") || len(f.enabled) != 0 {
+		t.Errorf("linger on: exit %d, installs %d:\n%s", code, len(f.installs), out)
+	}
+}
+
+// Review focus 5: init over ssh on macOS, or beside a hand-run serve.
+func TestInitServiceInstallRefusedFallsBack(t *testing.T) {
+	f := &fakeInit{installRC: 1, installOut: "culibox service install: a CuliBox is already serving /d; stop it\n", lingerKnown: true}
+	code, out := finishStepWith(t, f, "linux", "y\n", "", svcCfg, 0)
+	if code != 0 || len(f.installs) != 1 {
+		t.Fatalf("exit %d, installs %d: %s", code, len(f.installs), out)
+	}
+	for _, w := range []string{"a CuliBox is already serving /d; stop it", "Start CuliBox: culibox serve", "Then open: http://127.0.0.1:8899/login#token="} {
+		if !strings.Contains(out, w) {
+			t.Errorf("output lacks %q:\n%s", w, out)
+		}
+	}
+	if strings.Contains(out, svcInstalledLn) || strings.Contains(out, "Turn on linger") || len(f.enabled) != 0 {
+		t.Errorf("a refused install is not a service:\n%s", out)
+	}
+}
+
+func TestInitServiceAlreadyInstalled(t *testing.T) {
+	f := &fakeInit{svcInstalled: true, lingerKnown: true}
+	code, out := finishStepWith(t, f, "linux", "y\n", "", svcCfg, 0)
+	if code != 0 || len(f.installs) != 0 || strings.Contains(out, svcQuestion) {
+		t.Fatalf("exit %d, installs %d:\n%s", code, len(f.installs), out)
+	}
+	if len(f.enabled) != 1 || !strings.Contains(out, lingerQuestion("alex")) {
+		t.Errorf("linger is still offered when off:\n%s", out)
+	}
+	const want = "CuliBox is set up as a service (culibox service status shows whether it is running)."
+	if strings.Contains(out, "Start CuliBox:") || strings.Contains(out, svcInstalledLn) || !strings.Contains(out, want) {
+		t.Errorf("an installed service says %q, not \"runs now\" or the Start line:\n%s", want, out)
+	}
+}
+
+func TestInitServiceNotOfferedOnFail(t *testing.T) {
+	f := &fakeInit{lingerKnown: true}
+	code, out := finishStepWith(t, f, "linux", "y\ny\n", "", svcCfg, 1,
+		doctor.Result{Status: doctor.Fail, Check: "box image", Detail: "missing"})
+	if code != 1 || !strings.Contains(out, "stopped:") {
+		t.Fatalf("exit %d: %s", code, out)
+	}
+	if strings.Contains(out, svcQuestion) || strings.Contains(out, "linger") || len(f.installs) != 0 || len(f.enabled) != 0 {
+		t.Errorf("a failing init offered the service:\n%s", out)
+	}
+	// A login that cannot be prepared stops too.
+	t.Setenv("CB_INIT_TEST_NOPW", "")
+	f = &fakeInit{}
+	code, out = finishStepWith(t, f, "linux", "y\n", "", config.Config{BindAddr: "127.0.0.1:8899", PasswordEnv: "CB_INIT_TEST_NOPW"}, 0)
+	if code != 1 || strings.Contains(out, svcQuestion) || len(f.installs) != 0 {
+		t.Errorf("exit %d, no login, yet:\n%s", code, out)
+	}
+}
+
+func TestInitServiceOfferedWithCredentialRowsOnly(t *testing.T) {
+	f := &fakeInit{}
+	code, out := finishStepWith(t, f, "linux", "y\n", "", svcCfg, 1,
+		doctor.Result{Status: doctor.Fail, Check: "aws-connection gone", Detail: "x"})
+	if code != 0 || len(f.installs) != 1 || !strings.Contains(out, "needs attention") {
+		t.Errorf("exit %d, installs %d:\n%s", code, len(f.installs), out)
+	}
 }
 
 func TestInitForwardLine(t *testing.T) {
@@ -1226,7 +1411,7 @@ func TestInitRerunConfiguredMachine(t *testing.T) {
 }
 
 func TestRealInitDepsNeverReachABoxWithoutDocker(t *testing.T) {
-	d := realInitDeps(t.TempDir(), false)
+	d := realInitDeps(t.TempDir(), "", false)
 	cfg := config.Config{DockerBin: "culibox-no-such-docker", ColimaBin: "culibox-no-such-colima"}
 	if d.vmSetUp(cfg, t.TempDir()) {
 		t.Fatal("no colima: the VM is not set up")
@@ -1359,5 +1544,76 @@ func TestWorkspaceShareState(t *testing.T) {
 		if got := workspaceShareState(c.setUp, c.ws, c.applied, true); got != c.want {
 			t.Errorf("%s: %s, want %s", c.name, got, c.want)
 		}
+	}
+}
+
+// An explicit -config given to culibox init is the config the installed unit
+// runs: init hands its path to the service-install seam (the real one puts it in
+// the unit's -config argument), and the default file's path is never added.
+func TestInitExplicitConfigReachesServiceInstall(t *testing.T) {
+	home := initHome(t)
+	cfgPath := filepath.Join(home, "elsewhere", "my.json")
+	if err := os.MkdirAll(filepath.Dir(cfgPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cfgPath, []byte(`{"bind_addr":"127.0.0.1:8899"}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f := &fakeInit{have: allHave("abduco", "docker", "claude")}
+	var out bytes.Buffer
+	a := cliArgs{Cmd: "init", ConfigPath: cfgPath, ConfigSet: true}
+	if code := runInit(a, home, strings.NewReader(wsAnswer+"y\nn\ny\n"), true, &out, f.deps("linux")); code != 0 {
+		t.Fatalf("exit %d: %s", code, out.String())
+	}
+	if len(f.installs) != 1 || f.installs[0].src.Path != cfgPath {
+		t.Fatalf("installs = %+v, want one call whose src.Path is %q:\n%s", f.installs, cfgPath, out.String())
+	}
+	// The real seam turns that into the unit's -config argument.
+	if got := serviceInstallArgs(f.installs[0].src, true); !got.ConfigSet || got.ConfigPath != cfgPath || got.Cmd != "service" || got.Sub != "install" {
+		t.Fatalf("explicit: %+v", got)
+	}
+	// Without -config the unit reads the default files, so no -config argument.
+	if got := serviceInstallArgs(config.Source{Path: "/h/.config/culibox/config.json"}, false); got.ConfigSet || got.ConfigPath != "" {
+		t.Fatalf("default config: %+v, want no -config", got)
+	}
+	// And that run of init puts none in the seam's source either.
+	home = initHome(t)
+	f = &fakeInit{have: allHave("abduco", "docker", "claude")}
+	out.Reset()
+	if code := runInit(cliArgs{Cmd: "init"}, home, strings.NewReader(wsAnswer+initRest+"y\n"), true, &out, f.deps("linux")); code != 0 {
+		t.Fatalf("exit %d: %s", code, out.String())
+	}
+	if len(f.installs) != 1 {
+		t.Fatalf("installs = %+v:\n%s", f.installs, out.String())
+	}
+}
+
+// M2: the unit was installed before, so no install just explained linger: the
+// question comes with the same explanation (the one writeLinger prints), once.
+func TestInitLingerExplainedWhenAlreadyInstalled(t *testing.T) {
+	var want strings.Builder
+	writeLingerState(&want, false, true, "alex")
+	f := &fakeInit{svcInstalled: true, lingerKnown: true}
+	code, out := finishStepWith(t, f, "linux", "n\n", "", svcCfg, 0)
+	if code != 0 {
+		t.Fatalf("exit %d: %s", code, out)
+	}
+	if want.Len() == 0 || !strings.Contains(out, want.String()) {
+		t.Fatalf("output lacks the linger explanation %q:\n%s", want.String(), out)
+	}
+	if strings.Index(out, want.String()) > strings.Index(out, lingerQuestion("alex")) {
+		t.Errorf("the explanation comes after the question:\n%s", out)
+	}
+	// A fresh install prints its own (service install's), so init adds none.
+	f = &fakeInit{lingerKnown: true}
+	_, out = finishStepWith(t, f, "linux", "y\nn\n", "", svcCfg, 0)
+	if strings.Contains(out, "linger: off") {
+		t.Errorf("a fresh install, whose output is the install's, got an explanation from init:\n%s", out)
+	}
+	// Linger already on: no explanation, no question.
+	f = &fakeInit{svcInstalled: true, lingerKnown: true, lingerOn: true}
+	_, out = finishStepWith(t, f, "linux", "n\n", "", svcCfg, 0)
+	if strings.Contains(out, "linger: off") || strings.Contains(out, "Turn on linger") {
+		t.Errorf("linger on yet:\n%s", out)
 	}
 }

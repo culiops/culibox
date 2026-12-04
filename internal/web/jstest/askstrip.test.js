@@ -965,6 +965,47 @@ test("design §5b: the phone strip has no reply field, so syncStrip carries no d
   assert.ok(!Object.keys(q.cell).some((k) => /draft/i.test(k)), "nothing stashed on the cell");
 });
 
+test("SSO card: an address off AWS's sign-in hosts is text with a warning and a Copy address button; a trusted one is the link", () => {
+  const app = read("app.js");
+  const WARN = "That address is not on AWS's usual sign-in domains. Check it before you sign in.";
+  const BAD = "https://sso.example.test/authorize?request_uri=urn%3Aietf%3Aparams%3Aoauth%3Arequest_uri%3AAAAA";
+  class SNode extends Node { get childNodes() { return this.children; } }
+  const card = (login) => {
+    const box = {
+      document: { createElement: (t) => new SNode(t), createTextNode: (t) => Object.assign(new SNode("#text"), { own: t }) },
+      ensureSSOStatus: () => {}, ssoModel: () => ({ text: "AWS sign-in expired", login, command: "aws sso login --profile x" }),
+      ssoNote: (t) => { const p = new SNode("p"); p.className = "ssonote"; p.own = t; return p; },
+      ssoStarting: new Set(), ssoSignIn: () => {}, copied: [], toasts: [],
+      copyText: (t, done) => { box.copied.push(t); done(true); }, showToast: (m, o) => { box.toasts.push([m, !!(o && o.error)]); },
+      stripOpenButton: () => { const b = new SNode("button"); b.textContent = "Open terminal"; return b; },
+      openTerminal: () => {}, buildCardComposer: () => ({ form: new SNode("form"), why: new SNode("span"), refresh() {} }),
+      mobileActive: () => false, window: { innerWidth: 1440 }, hhmm: () => "",
+    };
+    const ctx = vm.createContext(box);
+    new vm.Script(fnSrc(app, "renderSSOBody") + "\nglobalThis.renderSSOBody = renderSSOBody;").runInContext(ctx);
+    return { box, body: box.renderSSOBody({ id: "s1", name: "s1" }, { strip: true }) };
+  };
+  const { box, body } = card({ state: "waiting", code: "ABCD-EFGH", link: "", plain: BAD, expires: "" });
+  assert.ok(body.all((n) => n.tag === "a").length === 0, "never a link");
+  assert.ok(body.textContent.includes(BAD), "the address is shown");
+  const warn = body.all((n) => n.tag === "p" && n.textContent.startsWith(WARN));
+  assert.strictEqual(warn.length, 1, "one warning line");
+  assert.ok(warn[0].cls.has("ssowarn"), "the line wraps its button under the text on a phone");
+  const cp = warn[0].buttons();
+  assert.deepStrictEqual(cp.map((b) => [b.textContent, b.className, b.type]), [["Copy address", "btn btn-sm", "button"]]);
+  cp[0].onclick();
+  assert.deepStrictEqual(box.copied, [BAD]);
+  assert.deepStrictEqual(box.toasts, [["Address copied", false]]);
+  assert.deepStrictEqual(body.byClass("nacts")[0].buttons().map((b) => b.textContent), ["Waiting for sign-in…", "Copy host command", "Open terminal"],
+    "the action row is unchanged");
+
+  const ok = card({ state: "waiting", code: "ABCD-EFGH", link: "https://us-east-1.signin.aws/platform/authorize", plain: "", expires: "" }).body;
+  const a = ok.all((n) => n.tag === "a");
+  assert.deepStrictEqual(a.map((x) => x.textContent), ["Open sign-in page"]);
+  assert.ok(!ok.textContent.includes(WARN), "no warning for a trusted host");
+  assert.ok(!ok.buttons().some((b) => b.textContent === "Copy address"), "the link is the one click");
+});
+
 test("phone SSO strip: Sign in and Copy host command, no Open terminal and no composer even for a replyable session", () => {
   const app = read("app.js");
   const box = {

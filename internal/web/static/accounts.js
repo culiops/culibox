@@ -209,11 +209,20 @@ function acctTokenOwned(a) {
   return !!(a && a.name && a.token_secret && a.token_secret === acctTokenId(a.name));
 }
 
-// acctTokenStateText: the token line's sentence for a linked token.
-function acctTokenStateText(state, id) {
-  if (state === "token") return "Token saved";
-  if (state === "token_locked") return "Token saved · unlock the store to start sessions";
-  if (state === "token_unavailable") return "Token saved · the macOS Keychain did not give the store key";
+// acctSavedDay: the day the token was saved (YYYY-MM-DD), as the server stamped it ("" for none or the zero time).
+function acctSavedDay(iso) {
+  const m = /^(\d{4}-\d{2}-\d{2})/.exec(typeof iso === "string" ? iso : "");
+  return m && m[1] !== "0001-01-01" ? m[1] : "";
+}
+
+// acctTokenStateText: the token line's sentence for a linked token. savedAt: the account's token_saved_at, when the server
+// has one (a token from a secret_sources env or file source has none).
+function acctTokenStateText(state, id, savedAt) {
+  const day = acctSavedDay(savedAt);
+  const saved = "Token saved" + (day ? " " + day : "");
+  if (state === "token") return saved;
+  if (state === "token_locked") return saved + " · unlock the store to start sessions";
+  if (state === "token_unavailable") return saved + " · the macOS Keychain did not give the store key";
   return "Token not found" + (id ? " (" + id + ")" : "");
 }
 
@@ -443,7 +452,7 @@ function acctDeskTokenFill(a, slot) {
   if (acctTokenMode(a, null) === "set") {
     const t = document.createElement("span");
     t.className = "acct-token-state";
-    t.textContent = acctTokenStateText(a.login_state, a.token_secret);
+    t.textContent = acctTokenStateText(a.login_state, a.token_secret, a.token_saved_at);
     slot.append(t, acctBtn("Replace token", "btn", open), acctBtn("Remove token", "btn dgr", () => acctTokenRemove(a)));
     return;
   }
@@ -502,7 +511,7 @@ function acctTokenBox(a, editing) {
   if (mode === "set") {
     const t = document.createElement("span");
     t.className = "acct-token-state";
-    t.textContent = acctTokenStateText(a.login_state, a.token_secret);
+    t.textContent = acctTokenStateText(a.login_state, a.token_secret, a.token_saved_at);
     box.append(t,
       acctBtn("Replace token", "btn", () => box.replaceWith(acctTokenBox(a, true))),
       acctBtn("Remove token", "btn dgr", () => acctTokenRemove(a)));

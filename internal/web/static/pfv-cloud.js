@@ -893,7 +893,7 @@ function pfcReachAdd(rec, what) {
     return "folder:" + (v.folders.length - 1);
   }
   if (what.kind === "domain") {
-    v.domains.push({ host: "", fresh: true });
+    v.domains.push({ host: typeof what.host === "string" ? what.host : "", fresh: true }); // what.host: the Access tab's refused host (#388)
     return "domain:" + (v.domains.length - 1);
   }
   return "";

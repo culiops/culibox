@@ -9,7 +9,8 @@
 //
 // Loaded as a classic script, so top-level names are shared globals: they are cd-/copyDialog-prefixed on purpose.
 
-const CD_NOT_SEE = "The box will not see uncommitted, untracked or gitignored files.";
+// The list of what a copy leaves out comes from tierpick.js (loaded before this file; one source, #387).
+const CD_NOT_SEE = "The box will not see " + (typeof tierLeaves === "function" ? tierLeaves : require("./tierpick.js").tierLeaves)("or") + ".";
 const CD_LFS = "Git LFS files arrive as pointer files.";
 const CD_NO_DISK = "Not enough free disk";
 const CD_HOME = "This folder is inside the git repo at your home directory. Pick Host, or move the folder out of that repo.";

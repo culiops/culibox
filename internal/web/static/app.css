@@ -267,6 +267,7 @@
       color: var(--fg); overflow-wrap: anywhere;
     }
     .ssocard .ssonote { margin: 6px 0 0; font-size: 0.8em; color: var(--muted); overflow-wrap: anywhere; }
+    .ssocard .ssowarn { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
     .ssocard .ssocmd {
       margin: 7px 0 0; padding: 6px 8px; font: 12px/1.45 ui-monospace, Menlo, monospace;
       white-space: pre-wrap; word-break: break-all; background: var(--surface-2);
@@ -1337,6 +1338,8 @@
        warning, and the Advanced group), then the footer. Rows pair up
        left-to-right in DOM order — see .span2 below for the full-row items. */
     #spawn { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 16px; }
+    /* The line after a share's Apply (#387): first in the form on the phone too. */
+    #spawn > #spawn-carry-note.is-share { order: -1; }
     #spawn label { font-size: 11px; text-transform: uppercase; letter-spacing: .5px; color: var(--muted); }
     /* Every other row's label stacks above its control because the control
        is width:100% (a <select> or <input>) and simply doesn't fit beside it.

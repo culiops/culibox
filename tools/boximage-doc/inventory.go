@@ -241,5 +241,14 @@ func Render(dockerfile []byte) (string, error) {
 	w("  stop counting as accepted 180 days after that date.\n\n")
 	w("Fail policy: report only for now. Once a first baseline has been reviewed, an image build will fail on a\n")
 	w("CRITICAL finding that has a fix and is not accepted, and publishing will wait for the scan.\n")
+
+	w("\n## Build provenance\n\n")
+	w("Each index published from #356 (December 2026) on has a build-provenance attestation, made by the box-image\n")
+	w("workflow and stored in GitHub's attestation store (the registry index still holds only the two architecture\n")
+	w("manifests); earlier ones have none. Check one by hand with the GitHub CLI, pinning the signer:\n\n")
+	w("```\ngh attestation verify oci://ghcr.io/culiops/culibox@sha256:<digest> --repo culiops/culibox \\\n")
+	w("  --cert-identity https://github.com/culiops/culibox/.github/workflows/box-image.yml@refs/heads/main \\\n")
+	w("  --deny-self-hosted-runners\n```\n\n")
+	w("`box setup` does not check it yet, and there is no SBOM yet (#356).\n")
 	return b.String(), nil
 }

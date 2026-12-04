@@ -72,6 +72,10 @@
       <div id="sys-banner-slot" hidden></div>
       <!-- Low-disk banner (#256, diskbanner.js): empty and hidden until a disk is low. -->
       <div id="disk-banner-slot" hidden></div>
+      <!-- Config banner (#389, configbanner.js): empty and hidden until config.json on disk differs from what the running serve loaded. -->
+      <div id="config-banner-slot" hidden></div>
+      <!-- Box-image banner (#389, imagebanner.js): empty and hidden until a newer box image exists; runs Set up box and shows its progress. -->
+      <div id="image-banner-slot" hidden></div>
       <!-- Stopped-sessions banner (reboot session restore, stoppedbanner.js): empty and hidden until a restart left sessions stopped. Desktop and phone. -->
       <div id="stopped-banner-slot" hidden></div>
       <div id="store-banner-slot" hidden></div>
@@ -343,7 +347,7 @@
           <span class="spawn-adv-label">Advanced</span>
           <div id="options"></div>
         </div>
-        <div class="span2 form-hint" id="spawn-carry-note" role="status" hidden></div>
+        <div class="span2 form-hint" id="spawn-carry-note" tabindex="-1" role="status" hidden></div>
         <div class="span2" id="spawn-ownlogin" role="group" aria-label="Credentials on Host" hidden></div>
         <div class="span2" id="spawn-reach" role="group" aria-label="This agent will be able to"></div>
         <div class="span2 spawn-unlock" id="spawn-unlock" role="region" aria-label="Unlock the secret store" hidden></div>
@@ -1119,6 +1123,8 @@
   <script src="/healthmodel.js"></script>
   <script src="/healthtab.js"></script>
   <script src="/diskbanner.js"></script>
+  <script src="/configbanner.js"></script>
+  <script src="/imagebanner.js"></script>
   <script src="/stoppedbanner.js"></script>
   <script src="/resline.js"></script>
   <script src="/procpanel.js"></script>

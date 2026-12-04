@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/culiops/culibox/internal/account"
 	"github.com/culiops/culibox/internal/secretchain"
@@ -21,7 +22,10 @@ type accountView struct {
 	// token | token_locked | token_unavailable | token_missing | logged_in | unknown. A set token wins
 	// over a login: the launcher injects it, and Claude Code prefers it.
 	LoginState string `json:"login_state"`
-	ConfigDir  string `json:"config_dir"` // ~-relative for display
+	// TokenSavedAt is when the saved token was stored (the store entry's time); left out when the token comes from a
+	// secret_sources env or file source, or the account has none (#388).
+	TokenSavedAt *time.Time `json:"token_saved_at,omitempty"`
+	ConfigDir    string     `json:"config_dir"` // ~-relative for display
 }
 
 func (s *Server) accountView(r account.Resolved) accountView {
@@ -30,6 +34,11 @@ func (s *Server) accountView(r account.Resolved) accountView {
 	switch tok := s.tokenState(r.Account); {
 	case tok != "":
 		v.LoginState = tok
+		if s.AccountTokenSaved != nil {
+			if at, ok := s.AccountTokenSaved(r.Account); ok {
+				v.TokenSavedAt = &at
+			}
+		}
 	case fileExistsWeb(filepath.Join(r.ConfigDir, ".credentials.json")):
 		v.LoginState = "logged_in"
 	}

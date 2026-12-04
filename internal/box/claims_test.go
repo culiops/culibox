@@ -451,6 +451,16 @@ func TestGrantCheckMarksAConfirmedDaemonDown(t *testing.T) {
 			}
 		}
 	}
+	// Permission denied is marked ErrDockerDenied (a Host session in Desk goes on: no box can be
+	// started without that permission), never ErrDockerNotRunning, text unchanged (#404).
+	const denied = "docker ps: exit status 1: permission denied while trying to connect to the Docker daemon socket at unix:///var/run/docker.sock"
+	for name, check := range checks {
+		f.listErr = errors.New(denied)
+		_, err := check(context.Background(), dir)
+		if !errors.Is(err, ErrDockerDenied) || errors.Is(err, ErrDockerNotRunning) || err.Error() != "box: listing boxes: "+denied {
+			t.Fatalf("%s, permission denied: %v", name, err)
+		}
+	}
 	// A context that already ended: "down" would be a guess.
 	f.listErr = errors.New(down)
 	ctx, cancel := context.WithCancel(context.Background())
