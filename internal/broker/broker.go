@@ -204,11 +204,12 @@ type Broker struct {
 	// broker serves (SetPolicyReader); guard and guardFlight are guarded by mu.
 	// baseCtx is cancelled by StopProbes, so a background check never outlives
 	// the broker.
-	polRead     PolicyReader
-	guard       map[guardKey]awsprobe.GuardrailResult // last result per write role; no TTL
-	guardFlight map[guardKey]struct{}                 // keys with a spawn-time check in flight
-	baseCtx     context.Context
-	baseCancel  context.CancelFunc
+	polRead      PolicyReader
+	guard        map[guardKey]awsprobe.GuardrailResult // last result per write role; no TTL
+	guardFlight  map[guardKey]struct{}                 // keys with a spawn-time check in flight
+	baseCtx      context.Context
+	baseCancel   context.CancelFunc
+	guardTimeout time.Duration // bound of the grant/extend check; New sets guardrailGrantTimeout, tests shrink it
 }
 
 // deniedKey scopes the audit throttle: sid is the MAC-verified session id, or
@@ -243,7 +244,7 @@ func New(secret []byte, lookup Lookup, m Minter, rec Recorder) *Broker {
 		ghRevokeTimeout: ghRevokeTimeout, ghTokenTimeout: ghTokenTimeout,
 		probeTimeout: probeTimeout, probeCache: map[probeKey]probeCached{}, ssoFlights: map[ssoFlightKey]*ssoFlight{},
 		baseWatch: map[connKey]uint64{}, reprobing: map[connKey]uint64{},
-		guard: map[guardKey]awsprobe.GuardrailResult{}, guardFlight: map[guardKey]struct{}{},
+		guardTimeout: guardrailGrantTimeout, guard: map[guardKey]awsprobe.GuardrailResult{}, guardFlight: map[guardKey]struct{}{},
 		after: func(d time.Duration, f func()) stopper { return time.AfterFunc(d, f) }}
 	b.baseCtx, b.baseCancel = context.WithCancel(context.Background())
 	b.appr, _ = rec.(ApprovalRecorder)

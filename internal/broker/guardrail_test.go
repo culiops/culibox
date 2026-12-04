@@ -667,3 +667,87 @@ func TestApprovalRowGuardrailColumn(t *testing.T) {
 		}
 	}
 }
+
+// With allow_iam on the agent could remove a deny held in an inline or custom
+// policy, so the window mints the full policy even though the guardrail is
+// attached; the row still records the check's state.
+func TestElevateGuardrailAttachedAllowIAMMintsFull(t *testing.T) {
+	sv := liveElev()
+	sv.AWS = elevBnd()
+	sv.AWS.Elevate.AllowIAM = true
+	b, fm, rec, _ := setup(t, map[string]SessionView{"aws-1": sv})
+	withTimers(b)
+	b.SetPolicyReader((&fakeReader{docs: []string{powerUserDoc, guardrailDoc(t)}}).reader())
+	if _, err := b.Elevate("aws-1", cookie(60)); err != nil {
+		t.Fatal(err)
+	}
+	if r := lastApproval(rec); r.Action != ActionGranted || r.Guardrail != "attached" {
+		t.Fatalf("row %+v", r)
+	}
+	if got := b.GuardrailOf(*sv.AWS); got.State != awsprobe.GuardrailAttached {
+		t.Fatalf("cache %+v", got)
+	}
+	mintOnce(t, b)
+	el := sv.AWS.Elevate.Scope()
+	full, err := awsscope.ElevatedPolicy("aws", sv.AWS.S3Read, el)
+	if err != nil {
+		t.Fatal(err)
+	}
+	slim, err := awsscope.ElevatedPolicyGuarded("aws", sv.AWS.S3Read, el)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if full == slim {
+		t.Fatal("the slim and the full policy are the same: the test cannot tell them apart")
+	}
+	if got := writeMint(t, fm).Policy; got != full {
+		t.Fatalf("allow_iam on must mint the full policy, got:\n%s", got)
+	}
+}
+
+func TestSlimWindowRule(t *testing.T) {
+	att := awsprobe.GuardrailResult{State: awsprobe.GuardrailAttached}
+	for name, c := range map[string]struct {
+		res  awsprobe.GuardrailResult
+		el   *config.AWSElevate
+		want bool
+	}{
+		"attached, allow_iam off": {att, &config.AWSElevate{}, true},
+		"attached, allow_iam on":  {att, &config.AWSElevate{AllowIAM: true}, false},
+		"attached, no elevate":    {att, nil, false},
+		"missing":                 {awsprobe.GuardrailResult{State: awsprobe.GuardrailMissing}, &config.AWSElevate{}, false},
+		"unverified":              {awsprobe.GuardrailNotChecked(), &config.AWSElevate{}, false},
+	} {
+		if got := slimWindow(c.res, c.el); got != c.want {
+			t.Errorf("%s: %v, want %v", name, got, c.want)
+		}
+	}
+}
+
+// A check that cannot finish within the grant-time bound does not hold the
+// grant: it succeeds, the row says unverified and the window mints the full policy.
+func TestElevateGuardrailTimeoutStillGrants(t *testing.T) {
+	b, fm, rec, _ := setup(t, map[string]SessionView{"aws-1": liveElev()})
+	withTimers(b)
+	b.guardTimeout = 50 * time.Millisecond
+	fr := &fakeReader{docs: []string{guardrailDoc(t)}, block: make(chan struct{})} // never released: only ctx ends it
+	b.SetPolicyReader(fr.reader())
+	start := time.Now()
+	if _, err := b.Elevate("aws-1", cookie(60)); err != nil {
+		t.Fatalf("a timed-out check must not refuse the grant: %v", err)
+	}
+	if d := time.Since(start); d > 4*time.Second {
+		t.Fatalf("the grant waited %v", d)
+	}
+	if r := lastApproval(rec); r.Action != ActionGranted || r.Guardrail != "unverified" {
+		t.Fatalf("row %+v", r)
+	}
+	if got := b.GuardrailOf(*elevBnd()); got.State != awsprobe.GuardrailUnverified || got.Reason != awsprobe.ReasonTimeout {
+		t.Fatalf("cache %+v", got)
+	}
+	mintOnce(t, b)
+	full, _ := policies(t)
+	if got := writeMint(t, fm).Policy; got != full {
+		t.Fatal("a timed-out check must mint the full policy")
+	}
+}

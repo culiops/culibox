@@ -188,6 +188,23 @@ func validReason(s string) bool {
 	return true
 }
 
+// slimWindow reports whether a window mints the slim session policy
+// (ElevatedPolicyGuarded): only when the check found the guardrail attached AND
+// the connection's allow_iam is off. The slim policy relies on the role's
+// guardrail denies staying in place for the whole window. The check counts
+// unconditional denies from any of the role's policies, but the guardrail's own
+// self-protection covers only the template's policy ARNs and the session policy's
+// iam:* deny only roles named agentbox-*; so with allow_iam on, an agent could
+// delete or rewrite a deny in an inline or custom policy (iam:DeleteRolePolicy,
+// iam:CreatePolicyVersion) and keep the slim policy to the window's end. With
+// allow_iam off the session policy denies every IAM write, so nothing can be
+// removed. Any other case mints the full ElevatedPolicy; the role-attached
+// guardrail still applies on top of it. The approval row records the check's
+// state either way: the mode is a separate fact.
+func slimWindow(res awsprobe.GuardrailResult, el *config.AWSElevate) bool {
+	return res.State == awsprobe.GuardrailAttached && el != nil && !el.AllowIAM
+}
+
 // Elevate grants (or extends) a write window for a session, or refuses with an
 // error wrapping ErrElevateRefused. Every refusal and every grant is audited; a
 // grant whose row cannot be written does not stand.
@@ -263,10 +280,10 @@ func (b *Broker) Elevate(sid string, req ElevateRequest) (ElevationView, error) 
 	// reads the write role's policies through the read role. Outside b.mu, with
 	// the write hold still up; it never refuses the grant, and any result but
 	// attached means today's full policy.
-	gctx, gcancel := context.WithTimeout(context.Background(), guardrailGrantTimeout)
+	gctx, gcancel := context.WithTimeout(context.Background(), b.guardTimeout)
 	gres := b.checkGuardrail(gctx, sid, sv.Agent, conn, *bnd)
 	gcancel()
-	guarded := gres.State == awsprobe.GuardrailAttached
+	guarded := slimWindow(gres, bnd.Elevate)
 
 	// The claim and guardrail checks can take a while: the window is measured from here.
 	now = b.now()

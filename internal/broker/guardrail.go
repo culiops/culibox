@@ -18,7 +18,7 @@ import (
 
 // guardrailGrantTimeout bounds the check a grant or extend runs (spec §5): the
 // mint of the read role plus the IAM reads. A grant is never refused for it.
-const guardrailGrantTimeout = 5 * time.Second
+const guardrailGrantTimeout = 5 * time.Second // New's default for Broker.guardTimeout
 
 // PolicyDocsAPI is what the check needs from IAM: every policy document of a
 // role (awsprobe.GateAPI has it).

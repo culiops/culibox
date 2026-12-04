@@ -279,7 +279,8 @@ func (b *Broker) SetBaseNotify(f func(sid, key string, r awsprobe.Result)) {
 // StopProbes stops starting re-probes, sso_direct flights and guardrail checks
 // and waits, at most d, for the ones in flight to finish (each is bounded by
 // probeTimeout), so their audit rows are written before the audit store closes;
-// then it cancels the broker's context, which ends any check still running.
+// then it cancels the broker's context, which ends any check still running, and
+// waits up to a second more for those to return.
 // For daemon shutdown.
 //
 // Ordering (as revokeAsync): probeWG.Add runs under b.mu and only while
@@ -298,6 +299,10 @@ func (b *Broker) StopProbes(d time.Duration) {
 	case <-t.C:
 	}
 	b.baseCancel() // a guardrail check that outlived d ends now; none starts after probeClosing
+	select {       // and is given a moment to write its audit row and return
+	case <-idle:
+	case <-time.After(time.Second):
+	}
 }
 
 // startReprobeLocked decides, under b.mu and in the critical section that
