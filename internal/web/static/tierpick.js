@@ -24,9 +24,10 @@ function tierLeaves(conj, cap) {
   const s = TP_LEAVES.slice(0, -1).join(", ") + " " + conj + " " + TP_LEAVES[TP_LEAVES.length - 1] + " files";
   return cap ? s.charAt(0).toUpperCase() + s.slice(1) : s;
 }
-// The card's row and the phone's sentence. clone_share is the profile field that shares files into the copy read-only.
+// The card's row and the phone's sentence.
 const TP_NOT_IN_COPY = tierLeaves("and", true) + ".";
-const TP_NOT_IN_COPY_HOW = " Share files read-only with the profile's clone_share.";
+// The profile editor's own label for clone_share (pfv-workspace.js), not the config key: the web UI never shows the key.
+const TP_NOT_IN_COPY_HOW = " Share files read-only under the profile's \"Files to share from your repo\".";
 const TP_PHONE_NOT_IN_COPY = " " + tierLeaves("and", true) + " are not in it.";
 
 // tierWhere: a card's request fields. Box · clone sends the same runtime as Box · in place; `clone` is what differs.

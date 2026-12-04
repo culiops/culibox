@@ -59,10 +59,10 @@ test("spawnShareDraftPrefill: the user's own form back (name and first message t
 });
 
 test("spawnShareNote: one line, kept in front of the carry note", () => {
-  assert.strictEqual(F.SPAWN_SHARE_DONE_NOTE, "Folder shared. Check and start the session.");
-  assert.strictEqual(F.spawnShareNote(""), "Folder shared. Check and start the session.");
-  assert.strictEqual(F.spawnShareNote(null), "Folder shared. Check and start the session.");
-  assert.strictEqual(F.spawnShareNote("Not carried over: Bypass."), "Folder shared. Check and start the session. Not carried over: Bypass.");
+  assert.strictEqual(F.SPAWN_SHARE_DONE_NOTE, "VM folders applied. Check and start the session.");
+  assert.strictEqual(F.spawnShareNote(""), "VM folders applied. Check and start the session.");
+  assert.strictEqual(F.spawnShareNote(null), "VM folders applied. Check and start the session.");
+  assert.strictEqual(F.spawnShareNote("Not carried over: Bypass."), "VM folders applied. Check and start the session. Not carried over: Bypass.");
 });
 
 // A page with the form's fields, a fake sessionStorage and the spies the draft functions call.
@@ -83,6 +83,7 @@ function page(over = {}) {
     tierPicked: "clone",
     tierWhere,
     spawnOpening: false,
+    spawnBusy: false,
     sessionStorage: {
       getItem: (k) => (Object.prototype.hasOwnProperty.call(store, k) ? store[k] : null),
       setItem: (k, v) => { store[k] = String(v); },
@@ -157,12 +158,14 @@ test("Apply done does nothing without a fresh draft, on a failed Apply, or for a
   assert.strictEqual(p.calls.length, 1);
 });
 
-test("Apply done while an open is already in flight leaves the draft for the next open", () => {
-  const p = page({ spawnOpening: true });
-  p.ctx.spawnShareDraftSave();
-  p.ctx.spawnShareApplyDone({ state: "running" }, { state: "done" });
-  assert.deepStrictEqual(p.calls, []);
-  assert.ok(p.store[KEY]);
+test("Apply done while an open or a start is in flight leaves the draft for the next open", () => {
+  for (const over of [{ spawnOpening: true }, { spawnBusy: true }]) {
+    const p = page(over);
+    p.ctx.spawnShareDraftSave();
+    p.ctx.spawnShareApplyDone({ state: "running" }, { state: "done" });
+    assert.deepStrictEqual(p.calls, [], JSON.stringify(over));
+    assert.ok(p.store[KEY], "kept: a start in flight would clear the form, and the draft with it");
+  }
 });
 
 test("applySpawnPrefill: a draft puts back the name and first message as values; a Duplicate prefill still does not", () => {
@@ -176,11 +179,15 @@ test("applySpawnPrefill: a draft puts back the name and first message as values;
   assert.strictEqual(p.els["spawn-prompt"].value, xss + "\nline two");
   assert.strictEqual(p.els["sess-name"].children.length, 0, "a value, never markup");
   assert.deepStrictEqual(p.calls.filter((c) => c[0] === "cwd" || c[0] === "tier"), [["cwd", form.cwd], ["tier", "box", true]]);
-  assert.strictEqual(p.els["spawn-carry-note"].hidden, true, "restored by a plain open: no Folder shared line");
+  assert.strictEqual(p.els["spawn-carry-note"].hidden, true, "restored by a plain open: no applied line");
+  assert.ok(!p.els["spawn-carry-note"].classList.contains("is-share"));
   // after Apply: the line
   p.ctx.applySpawnPrefill(F.spawnShareDraftPrefill(F.spawnShareDraftBuild(form, NOW), true, tierWhere("")));
-  assert.strictEqual(p.els["spawn-carry-note"].textContent, "Folder shared. Check and start the session.");
+  assert.strictEqual(p.els["spawn-carry-note"].textContent, "VM folders applied. Check and start the session.");
   assert.strictEqual(p.els["spawn-carry-note"].hidden, false);
+  assert.ok(p.els["spawn-carry-note"].classList.contains("is-share"), "drawn at the top of the form");
+  p.ctx.spawnCarryNoteSet("");
+  assert.ok(!p.els["spawn-carry-note"].classList.contains("is-share"), "the next note or a hide puts it back");
   // Duplicate
   p.els["sess-name"].value = "mine";
   p.els["spawn-prompt"].value = "mine too";
@@ -193,7 +200,7 @@ test("applySpawnPrefill: the share line goes in front of a carry note already on
   const p = page();
   p.els["spawn-carry-note"].textContent = "Not carried over: Bypass.";
   p.ctx.applySpawnPrefill(F.spawnShareDraftPrefill(F.spawnShareDraftBuild(form, NOW), true, tierWhere("box")));
-  assert.strictEqual(p.els["spawn-carry-note"].textContent, "Folder shared. Check and start the session. Not carried over: Bypass.");
+  assert.strictEqual(p.els["spawn-carry-note"].textContent, "VM folders applied. Check and start the session. Not carried over: Bypass.");
 });
 
 test("the wiring: both share buttons save, a plain open takes the draft, Apply done calls the hook, the hint says so", () => {
@@ -206,6 +213,13 @@ test("the wiring: both share buttons save, a plain open takes the draft, Apply d
   assert.ok(open.indexOf("spawnShareDraftTake()") < open.indexOf("pickSpawnProfile("), "before the profile is chosen");
   assert.match(read("vmapply.js"), /if \(typeof spawnShareApplyDone === "function"\) spawnShareApplyDone\(prev, vmaJob\);/);
   assert.strictEqual(F.spawnShareDraftPrefill.length, 3);
+  // The reopen after Apply puts the focus on the note (tabindex -1), never on a field that submits on Enter.
+  assert.match(open, /if \(prefill && prefill\.shared === true\) \$\("spawn-carry-note"\)\.focus\(\);\s*else \$\("sess-name"\)\.focus\(\);/);
+  assert.match(read("index.html"), /<div class="span2 form-hint" id="spawn-carry-note" tabindex="-1" role="status" hidden><\/div>/);
+  assert.match(read("desktop.css"), /#spawn > #spawn-carry-note\.is-share \{ order: -1; \}/, "top of the form on the desktop");
+  assert.match(read("app.css"), /#spawn > #spawn-carry-note\.is-share \{ order: -1; \}/, "and on the phone (a grid)");
+  assert.match(appFn("applySpawnPrefill"), /spawnCarryNoteSet\(spawnShareNote\(\$\("spawn-carry-note"\)\.textContent\), true\)/);
+  assert.match(appFn("spawnShareApplyDone"), /spawnOpening \|\| spawnBusy/);
   const html = read("index.html");
   assert.ok(html.indexOf('<script src="/spawnform.js">') < html.indexOf('<script src="/app.js">'), "the pure half loads first");
   assert.match(read("vmfolders.js"), /After you add it, Apply restarts the VM; New session then opens again with what you typed\./);

@@ -302,7 +302,8 @@ function spawnPrefill(s) {
 // and is only ever written back as an input's value, never as markup.
 const SPAWN_SHARE_DRAFT_KEY = "culibox.spawnShareDraft";
 const SPAWN_SHARE_DRAFT_TTL_MS = 2 * 60 * 60 * 1000;
-const SPAWN_SHARE_DONE_NOTE = "Folder shared. Check and start the session.";
+// Not "Folder shared": the Apply may have carried another change, or the add card may have been cancelled; the list is not read here.
+const SPAWN_SHARE_DONE_NOTE = "VM folders applied. Check and start the session.";
 const SPAWN_SHARE_TIERS = ["box", "clone", "host"];
 
 // spawnShareDraftBuild(f, nowMs): the stored record from what the form holds ({agent, cwd, name, prompt, tier}); tier is the card

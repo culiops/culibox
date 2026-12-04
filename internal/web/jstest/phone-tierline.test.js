@@ -138,8 +138,7 @@ test("the phone check feeds only the tier line and the reach box (R2)", () => {
   assert.ok(/checkOn: \(\) => true/.test(APP_), "the picker asks on the phone too");
   assert.match(fnSource(APP_, "spawnWsCheckOn"), /drawerDesktop\(\)/, "the ws-check line and its Start block stay desktop-only");
   assert.match(fnSource(APP_, "spawnAddsRoot"), /drawerDesktop\(\)/, "no add_root from the phone");
-  assert.match(fnSource(APP_, "paintSpawnAcctHint"), /spawnAcctHint\(/, "the phone reads the account hint too (#387): its no-token line is text only");
-  assert.match(fnSource(APP_, "paintSpawnAcctHint"), /if \(!desk\) return;/, "and draws no Use or Paste control");
+  assert.match(fnSource(APP_, "paintSpawnAcctHint"), /drawerDesktop\(\) \? spawnAcctHint\(/, "the account hint stays desktop-only");
   assert.match(fnSource(read("tierpick.js"), "renderTierPick"), /git: drawerDesktop\(\) \? tierGitNow\(\) : null/, "cards never see git on the phone");
   assert.match(fnSource(read("tierpick.js"), "tierConvertNow"), /drawerDesktop\(\)/, "no copy dialog before the POST on the phone");
   // setSpawnWsCheck: the check answer reaches the cards, the hint, the line, the reach box and the gate, each of which keeps its own desktop gate.

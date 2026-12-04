@@ -6563,7 +6563,7 @@ async function spawnSession(req, opts) {
   if (opts.toast !== false) {
     // Report the directory the SERVER chose, not the one requested.
     const where = s.cwd || req.cwd;
-    showToast('Started "' + (s.name || s.id) + '" in ' + (where ? shortPath(where) : "the default dir") + toastDropsSuffix(s.bundle_drops) + toastCloneSuffix(s) + toastReturnSuffix(s) + toastHostReturnSuffix(s) + toastKeptSuffix(s),
+    showToast((mobileActive(window.innerWidth) ? "Spawned" : "Started") + ' "' + (s.name || s.id) + '" in ' + (where ? shortPath(where) : "the default dir") + toastDropsSuffix(s.bundle_drops) + toastCloneSuffix(s) + toastReturnSuffix(s) + toastHostReturnSuffix(s) + toastKeptSuffix(s),
       { undo: () => killSession(s.id), warn: cloneLevel(s.clone) === "warn" });
     markHostNotHomeSeen(s.host_return);
   }
@@ -6659,11 +6659,10 @@ function spawnAcctPasteClose() {
 }
 
 // paintSpawnAcctHint: the hint under the account row (spawnAcctHint decides it): the store is locked, or the account a box would use
-// has no Claude token. Drawn from what the dialog shows now: the account the select holds (else the profile's own)
+// has no Claude token. Desktop only, and drawn from what the dialog shows now: the account the select holds (else the profile's own)
 // and the card picked. It does nothing for the account it is about once `Use: <name>` switches it. The no-token line can open the
 // token paste in #spawn-acct-paste; that form is left alone by a repaint that still draws the line (the accounts fetch landing, Use
-// pressed for no change) and goes with the line when it goes. The phone (#387) gets the no-token sentence as plain text: no Use, no
-// Paste (the token paste is a desktop form), and nothing for a locked store (its only answer is the Unlock control).
+// pressed for no change) and goes with the line when it goes.
 function paintSpawnAcctHint() {
   const el = $("spawn-acct-hint");
   if (!el) return;
@@ -6671,12 +6670,10 @@ function paintSpawnAcctHint() {
   const closePaste = spawnAcctPasteClose;
   const prof = currentProfile() || {};
   const chosen = $("spawn-account-row").hidden ? (prof.account || "default") : ($("spawn-account").value || "default");
-  const desk = drawerDesktop();
-  let h = spawnAcctHint({ profile: prof, chosen, accounts: accountsCache, where: spawnWhere() });
-  if (!desk && h !== null && h.kind !== "nologin") h = null;
+  const h = drawerDesktop() ? spawnAcctHint({ profile: prof, chosen, accounts: accountsCache, where: spawnWhere() }) : null;
   el.replaceChildren();
   el.hidden = h === null;
-  if (h === null || h.kind !== "nologin" || !desk) closePaste();
+  if (h === null || h.kind !== "nologin") closePaste();
   if (h === null) return;
   const link = (text, fn) => {
     const b = document.createElement("button");
@@ -6698,7 +6695,6 @@ function paintSpawnAcctHint() {
   const said = document.createElement("span");
   said.append(code, document.createTextNode(" has no Claude token for boxes. A box will ask you to log in, and that login stays only in that box."));
   el.append(said);
-  if (!desk) return;
   const btn = (text, fn) => {
     const b = document.createElement("button");
     b.type = "button";
@@ -6750,7 +6746,7 @@ function applySpawnPrefill(pf) {
   if (pf.draft === true) {
     $("sess-name").value = pf.name || "";
     $("spawn-prompt").value = pf.prompt || "";
-    if (pf.shared === true) spawnCarryNoteSet(spawnShareNote($("spawn-carry-note").textContent));
+    if (pf.shared === true) spawnCarryNoteSet(spawnShareNote($("spawn-carry-note").textContent), true);
   }
   const seg = $("runtime-seg");
   if (pf.runtime && boxRuntime && seg) {
@@ -6770,9 +6766,11 @@ function applySpawnPrefill(pf) {
 }
 
 // spawnCarryNoteSet writes the line under the form about what the last start had that this one does not carry; "" hides it.
-function spawnCarryNoteSet(text) {
+// `top` (the line after a share's Apply, #387) draws it first in the form, where it is seen without scrolling.
+function spawnCarryNoteSet(text, top) {
   const el = $("spawn-carry-note");
   if (!el) return;
+  el.classList.toggle("is-share", top === true);
   el.textContent = text;
   el.hidden = text === "";
 }
@@ -6830,9 +6828,10 @@ function spawnShareDraftTake() {
 
 // spawnShareApplyDone: the VM folder Apply moved from running to done (vmapply.js, vmaChanged). With a fresh draft, New session
 // opens filled in, nothing submitted: openSpawnDialog fills the dialog in place when it is already open. A failed Apply keeps the
-// draft (the next successful Apply, or the next plain New session, restores it). An open already in flight leaves it where it is.
+// draft (the next successful Apply, or the next plain New session, restores it). An open or a start already in flight leaves it where it is:
+// a start's success would clear the form, and the draft with it.
 function spawnShareApplyDone(prev, job) {
-  if (!prev || prev.state !== "running" || !job || job.state !== "done" || spawnOpening) return;
+  if (!prev || prev.state !== "running" || !job || job.state !== "done" || spawnOpening || spawnBusy) return;
   const d = spawnShareDraftTake();
   if (!d) return;
   openSpawnDialog(d.agent, spawnShareDraftPrefill(d, true, tierWhere(d.tier)));
@@ -7002,7 +7001,9 @@ async function openSpawnDialog(preselectAgent, prefill) {
   openDialog("spawn-modal");
   setDialogError("spawn-modal", fresh ? "" : "Could not refresh profiles — showing the settings loaded earlier. Reopen to retry.");
   syncSpawnGate(); // the line was just reset: the phone's no-box reason goes back on it
-  $("sess-name").focus();
+  // The reopen after Apply comes unasked, maybe while the user types elsewhere: focus the note, never a field a stray Enter submits.
+  if (prefill && prefill.shared === true) $("spawn-carry-note").focus();
+  else $("sess-name").focus();
   spawnGateReveal(); // after the focus above, which may scroll the form back to its top
 }
 
@@ -7614,7 +7615,7 @@ $("spawn").addEventListener("submit", async (ev) => {
       // only when there is a note.
       const kept = draft.trim() ? " — your first message is kept" : "";
       const f = toastFailText("start the session", e);
-      showToast("Could not start the session: " + e.message + kept, { error: true, human: kept ? f.text.replace(/\.$/, "") + kept : f.text, detail: f.detail });
+      showToast("Spawn failed: " + e.message + kept, { error: true, human: kept ? f.text.replace(/\.$/, "") + kept : f.text, detail: f.detail });
     }
   } finally {
     clearInterval(progTimer);

@@ -249,7 +249,7 @@ test("tierModel card text is the issue's wording", () => {
   assert.strictEqual(flat(rowOf(cl, "Your folder")), "files and checked-out branch not touched. The agent works on its own copy of the repo.");
   assert.strictEqual(flat(rowOf(cl, "Its work")), "comes home after each agent turn as box/<branch> branches in your repo, for you to review and merge.");
   assert.strictEqual(rowOf(cl, "Its work").v.find((s) => s.code).code, "box/<branch>");
-  assert.strictEqual(flat(rowOf(cl, "Not in the copy")), "Uncommitted, untracked and gitignored files. Share files read-only with the profile's clone_share.");
+  assert.strictEqual(flat(rowOf(cl, "Not in the copy")), "Uncommitted, untracked and gitignored files. Share files read-only under the profile's \"Files to share from your repo\".");
   assert.strictEqual(flat(rowOf(cl, "Rest of machine")), "hidden");
 
   assert.deepStrictEqual(host.rows.map((r) => r.k), ["Your folder", "Rest of machine"]);
@@ -405,7 +405,7 @@ test("renderTierPick draws the card text: title, default tag, rows with b and co
   assert.deepStrictEqual(vs(cl), [
     "files and checked-out branch not touched. The agent works on its own copy of the repo.",
     "comes home after each agent turn as box/<branch> branches in your repo, for you to review and merge.",
-    "Uncommitted, untracked and gitignored files. Share files read-only with the profile's clone_share.",
+    "Uncommitted, untracked and gitignored files. Share files read-only under the profile's \"Files to share from your repo\".",
     "hidden",
   ]);
   assert.strictEqual(cl.querySelector(".tp-v b").textContent, "files and checked-out branch not touched.");
@@ -857,24 +857,6 @@ test("paintSpawnAcctHint draws Use buttons that switch the account", () => {
   assert.strictEqual(pg.hint.hidden, true, "claude-box is not the profile's own account: nothing to warn about");
 });
 
-test("paintSpawnAcctHint on the phone: the no-token line is plain text, no Use or Paste control, the locked hint stays off (#387)", () => {
-  const pg = acctPage({ drawerDesktop: () => false });
-  pg.run("paintSpawnAcctHint()");
-  assert.strictEqual(pg.hint.hidden, false);
-  assert.strictEqual(pg.hint.textContent, "default has no Claude token for boxes. A box will ask you to log in, and that login stays only in that box.");
-  assert.strictEqual(pg.hint.querySelectorAll("button").length, 0, "no control on the phone");
-  assert.strictEqual(pg.paste.hidden, true);
-  // a locked store needs an Unlock control: the phone draws nothing for it (today's behaviour)
-  const locked = acctPage({ drawerDesktop: () => false, accountsCache: [{ name: "default", default: true, login_state: "token_locked" }] });
-  locked.run("paintSpawnAcctHint()");
-  assert.strictEqual(locked.hint.hidden, true);
-  assert.strictEqual(locked.hint.children.length, 0);
-  // host tier: nothing to say
-  const host = acctPage({ drawerDesktop: () => false, spawnWhere: () => ({ runtime: "host", clone: false }) });
-  host.run("paintSpawnAcctHint()");
-  assert.strictEqual(host.hint.hidden, true);
-});
-
 test("paintSpawnAcctHint: the line for any chosen account names it; Paste a setup-token opens the component in place", async () => {
   const pg = acctPage({ accountsCache: [{ name: "default", default: true }] });
   pg.row.hidden = true; // one account: the select is not offered, the chosen account is the profile's own
@@ -1027,7 +1009,7 @@ test("no static script says \"no login inside a box\" (design criterion 4: box_c
   }
 });
 
-test("paintSpawnAcctHint: the locked store says so, with Unlock; nothing on Host, a non-claude profile, or a named account on default", () => {
+test("paintSpawnAcctHint: the locked store says so, with Unlock; nothing on Host, a non-claude profile, a named account on default, or the phone", () => {
   let pg = acctPage({ profile: { name: "claude", box_claude_credential: "locked" } });
   pg.run("paintSpawnAcctHint()");
   assert.strictEqual(pg.hint.hidden, false);
@@ -1052,9 +1034,9 @@ test("paintSpawnAcctHint: the locked store says so, with Unlock; nothing on Host
   pg.sel.value = "default";
   pg.run("paintSpawnAcctHint()");
   assert.strictEqual(pg.hint.hidden, true, "a named-account profile switched to default, with a secret: cannot tell, no guess");
-  pg = acctPage({ desktop: false, profile: { name: "claude", box_claude_credential: "locked" } });
+  pg = acctPage({ desktop: false });
   pg.run("paintSpawnAcctHint()");
-  assert.strictEqual(pg.hint.hidden, true, "the phone: a locked store has only an Unlock control, so no line (#387)");
+  assert.strictEqual(pg.hint.hidden, true, "the phone");
   assert.strictEqual(pg.hint.children.length, 0);
 });
 

@@ -1337,6 +1337,8 @@
        warning, and the Advanced group), then the footer. Rows pair up
        left-to-right in DOM order — see .span2 below for the full-row items. */
     #spawn { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 16px; }
+    /* The line after a share's Apply (#387): first in the form on the phone too. */
+    #spawn > #spawn-carry-note.is-share { order: -1; }
     #spawn label { font-size: 11px; text-transform: uppercase; letter-spacing: .5px; color: var(--muted); }
     /* Every other row's label stacks above its control because the control
        is width:100% (a <select> or <input>) and simply doesn't fit beside it.
@@ -2934,9 +2936,6 @@
       #settings-modal:not(.as-page) #vmfolders .vmf-asktitle { display: block; }
       #settings-modal:not(.as-page) #vmfolders .vmf-fieldbox > .dlg-err { color: var(--danger); }
       #spawn input.is-invalid { border-color: var(--danger); }
-      /* The account hint's no-token line (#387): text only on the phone (the Use and Paste controls are desktop's); the base rule above hides it. */
-      #spawn-acct-hint:not([hidden]) { display: block; font-size: 12px; color: var(--muted); }
-      #spawn-acct-hint code { font-family: var(--font-mono, monospace); font-size: 11px; }
       /* The reach box ("This agent will be able to", #143): what reachRows says, as a card like the sheet's other blocks. The same
          .sr-* classes as desktop.css's reach box, which has its own rules (desktop.css's .sr-* rules); keep the two in step. Only
          tokens the phone has (the desktop-only --red, --sp-*, --t-* do not exist here and would silently drop the declaration),
