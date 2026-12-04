@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/culiops/culibox/internal/account"
 	"github.com/culiops/culibox/internal/config"
@@ -185,6 +186,50 @@ func (c *Chain) StoredOutsideSources(name string) bool {
 		return false
 	}
 	return slices.ContainsFunc(ents, func(e secretstore.Entry) bool { return e.ID == name })
+}
+
+// saved is Check's twin for "when": found says a source has name (Check's walk and its order); at is the store entry's
+// modification time when that source is the store, else zero (an env or file source has no saved time). It asks the store
+// by id only and never decrypts. A locked store still lists, so its time is known; a store that cannot list gives none.
+func (c *Chain) saved(name string) (found bool, at time.Time) {
+	if c == nil {
+		return false, time.Time{}
+	}
+	for _, s := range c.steps {
+		if s.res != nil {
+			if _, ok, err := s.res.Resolve(name); err != nil {
+				return false, time.Time{}
+			} else if ok {
+				return true, time.Time{}
+			}
+			continue
+		}
+		if !secretstore.ValidID(name) || c.probe == nil {
+			continue
+		}
+		ents, err := c.probe.List()
+		if err != nil {
+			continue
+		}
+		if i := slices.IndexFunc(ents, func(e secretstore.Entry) bool { return e.ID == name }); i >= 0 {
+			return true, ents[i].Updated
+		}
+	}
+	return false, time.Time{}
+}
+
+// AccountTokenSaved is when an agent account's token was saved: the store entry's time, by the same lookup order as
+// AccountTokenPresence (the secret_sources chain first, then, for the account's own pasted token, the store-only chain).
+// ok is false when the token comes from a source that is not the store, is not there, or has no time. Nothing is decrypted.
+func AccountTokenSaved(chain, store *Chain, a account.Account) (time.Time, bool) {
+	if a.TokenSecret == "" {
+		return time.Time{}, false
+	}
+	found, at := chain.saved(a.TokenSecret)
+	if !found && store != nil && a.OwnsStoreToken() {
+		_, at = store.saved(a.TokenSecret)
+	}
+	return at, !at.IsZero()
 }
 
 // AccountTokenPresence is Check for an agent account's token: the

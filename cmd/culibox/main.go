@@ -1052,6 +1052,9 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 		AccountTokenPresence: func(a account.Account) (secretchain.Presence, error) {
 			return secretchain.AccountTokenPresence(resolver, acctTokenStore, a)
 		},
+		AccountTokenSaved: func(a account.Account) (time.Time, bool) {
+			return secretchain.AccountTokenSaved(resolver, acctTokenStore, a)
+		},
 		// The credentials screen's legacy-secret status: presence only, no value.
 		SecretCheck:         resolver.Check,
 		SecretStoredOutside: resolver.StoredOutsideSources,
