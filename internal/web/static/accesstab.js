@@ -358,6 +358,7 @@ function accRefusedBlock(r, s) {
     const row = accEl("div", "ac-ref-row");
     row.appendChild(accEl("span", "mono t-sm", it.host));
     if (it.count > 1) row.appendChild(accEl("span", "t-sm muted", "\u00d7" + it.count));
+    if (it.listed) row.appendChild(accEl("span", "t-sm muted", "allowed now"));
     if (it.allow) {
       const b = accKey(accEl("button", "btn btn-sm", "Allow…"), it.host, "deny-allow");
       b.type = "button";
@@ -394,12 +395,18 @@ function accDenyConfirm(host, profile, done) {
   const cancel = accKey(accEl("button", "btn btn-sm", "Cancel"), host, "deny-cancel");
   cancel.type = "button";
   cancel.onclick = () => done({ conn: host, act: "deny-allow" });
-  const open = accKey(accEl("button", "btn btn-sm", t.open), host, "deny-open");
+  const open = accKey(accEl("button", "btn btn-sm ac-deny-open", t.open), host, "deny-open");
   open.type = "button";
   open.onclick = async () => {
     done(null);
     if (typeof pfvAllowHost !== "function") { showToast("The profile page is not available here.", { error: true }); return; }
-    try { await pfvAllowHost(profile, host); } catch (e) { showToast(e && e.message ? e.message : "Could not open the profile.", { error: true }); }
+    try {
+      // "added" needs no word: the new row is on screen. The others would otherwise be silent.
+      const said = await pfvAllowHost(profile, host);
+      if (said === "present") showToast(host + " is already in " + profile + "'s allowed hosts. Save it there if it is not saved yet.");
+      else if (said === "refused") showToast("Settings holds unsaved changes. Save or discard them, then open it again.");
+      else if (said === "unavailable") showToast("Could not open the " + profile + " profile here.");
+    } catch (e) { showToast(e && e.message ? e.message : "Could not open the profile.", { error: true }); }
   };
   acts.append(cancel, open);
   ask.appendChild(acts);

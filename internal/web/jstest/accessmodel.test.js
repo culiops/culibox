@@ -869,7 +869,6 @@ test("refused hosts: the profile's tier and binding decide Allow; without one th
     { name: "aws-ops", runtime: "host", aws_connections: ["prod-read"] },
     { name: "aws-ops", runtime: "box" },
     { name: "aws-ops", runtime: "box", aws_connections: [] , tokens: [] },
-    { name: "aws-ops", runtime: "box", editable: false, tokens: ["t"] },
   ]) {
     const r = refusedOf(hosts, { meta: { profile } });
     assert.strictEqual(r.canAllow, false, JSON.stringify(profile));
@@ -910,4 +909,30 @@ test("refused hosts: hostile text stays text, and a session with no egress reply
   const r = refusedOf([dh("<img src=x onerror=alert(1)>", 1, false), { host: 7 }, null, { host: "", count: 1 }]);
   assert.deepStrictEqual(r.items.map((i) => i.host), ["<img src=x onerror=alert(1)>"]);
   assert.strictEqual(model({ session: sess(), aws: null }).containment.refused, null);
+});
+
+test("refused hosts: a profile from config.json that does qualify is not told it lacks a binding; it is told where to add the host", () => {
+  const hosts = [dh("a.example.org", 1, true)];
+  const r = refusedOf(hosts, { meta: { profile: { name: "aws-ops", editable: false, source: "config", runtime: "box", tokens: ["t"] } } });
+  assert.strictEqual(r.canAllow, false);
+  assert.deepStrictEqual(r.items.map((i) => i.allow), [false]);
+  assert.strictEqual(r.noAllowNote, "aws-ops is set in config.json: add the host to its egress_allow there.");
+  // One that does not qualify keeps the general line, whoever defines it.
+  const bare = refusedOf(hosts, { meta: { profile: { name: "aws-ops", editable: false, runtime: "box" } } });
+  assert.strictEqual(bare.noAllowNote, "Allowing a host needs a box profile with a credential binding.");
+  // The Desk built-in is editable: it gets Allow like any other.
+  assert.strictEqual(refusedOf(hosts, { meta: { profile: { name: "aws-ops", editable: true, source: "builtin", runtime: "box", tokens: ["t"] } } }).canAllow, true);
+});
+
+test("refused hosts: a host the profile's egress_allow already covers is marked listed and gets no Allow", () => {
+  const prof = { name: "aws-ops", editable: true, runtime: "box", tokens: ["t"], egress_allow: ["a.example.org", "*.cdn.example.net"] };
+  const r = refusedOf([dh("a.example.org", 1, true), dh("img.cdn.example.net", 1, true), dh("x.y.cdn.example.net", 1, true), dh("cdn.example.net", 1, true), dh("b.example.org", 1, true)],
+    { meta: { profile: prof } });
+  assert.deepStrictEqual(r.items.map((i) => [i.host, i.listed, i.allow]), [
+    ["a.example.org", true, false], ["img.cdn.example.net", true, false], ["x.y.cdn.example.net", true, false], ["cdn.example.net", false, true], ["b.example.org", false, true],
+  ]);
+  assert.strictEqual(r.noAllowNote, "");
+  // Listed hosts do not earn the "needs a binding" line either.
+  const none = refusedOf([dh("a.example.org", 1, true)], { meta: { profile: { name: "p", runtime: "host", egress_allow: ["a.example.org"] } } });
+  assert.strictEqual(none.noAllowNote, "");
 });

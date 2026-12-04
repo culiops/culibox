@@ -43,27 +43,43 @@ function accAllowText(host, profile) {
   };
 }
 
-// accCanAllow: the profile (the list's entry for the session's agent) is one the Network block of the profile editor can
-// take a domain for: editable, in the box tier and holding a credential binding (the editor marks the block "off" otherwise).
-function accCanAllow(p) {
-  if (!p || typeof p !== "object" || p.editable === false || p.runtime === "host") return false;
+// accQualifies: the profile (the list's entry for the session's agent) is one a domain can reach a session through: not Host
+// and holding a credential binding (the editor marks the block "off" otherwise).
+function accQualifies(p) {
+  if (!p || typeof p !== "object" || p.runtime === "host") return false;
   const n = (v) => Array.isArray(v) && v.length > 0;
   return n(p.aws_connections) || !!p.aws_inline || n(p.github_owners) || n(p.tokens);
 }
 
+// accListed: host is already covered by the profile's own egress_allow (Match's rule: an exact host, or *.suffix with a label
+// in front). The list is history: a host allowed and saved since keeps showing until the session ends.
+function accListed(p, host) {
+  const list = p && Array.isArray(p.egress_allow) ? p.egress_allow : [];
+  return list.some((e) => typeof e === "string" && (e.startsWith("*.") ? host.length > e.length - 1 && host.endsWith(e.slice(1)) : e === host));
+}
+
 // accRefused: the hosts the proxy refused as not allowlisted, newest first, as the Network cell lists them: host text, how
-// many times, whether Allow is offered. null when there are none.
+// many times, whether Allow is offered (the profile is one the editor can take a domain for, and it does not list the host
+// already). A profile that qualifies but is set in config.json (read-only) gets a note saying where to add the host. null
+// when there are no hosts.
 function accRefused(eg, s, profile) {
   const raw = eg && Array.isArray(eg.denied_hosts) ? eg.denied_hosts : [];
-  const can = s.runtime === "box" && accCanAllow(profile);
-  const items = raw.filter((d) => d && typeof d.host === "string" && d.host !== "").slice(0, ACC_REFUSED).map((d) => ({
-    host: d.host, count: Number(d.count) || 1, allowable: d.allowable === true, allow: can && d.allowable === true, shared: accSharedHost(d.host),
-  }));
+  const qualifies = s.runtime === "box" && accQualifies(profile);
+  const can = qualifies && profile.editable !== false;
+  const items = raw.filter((d) => d && typeof d.host === "string" && d.host !== "").slice(0, ACC_REFUSED).map((d) => {
+    const listed = accListed(profile, d.host);
+    return {
+      host: d.host, count: Number(d.count) || 1, allowable: d.allowable === true, listed,
+      allow: can && !listed && d.allowable === true, shared: accSharedHost(d.host),
+    };
+  });
   if (!items.length) return null;
-  return {
-    items, profile: String(s.agent || ""), canAllow: can,
-    noAllowNote: !can && items.some((i) => i.allowable) ? ACC_NO_ALLOW : "",
-  };
+  const name = String(s.agent || "");
+  let note = "";
+  if (!can && items.some((i) => i.allowable && !i.listed)) {
+    note = qualifies ? name + " is set in config.json: add the host to its egress_allow there." : ACC_NO_ALLOW;
+  }
+  return { items, profile: name, canAllow: can, noAllowNote: note };
 }
 
 // accDep: a function defined by another page script (a global in the browser),
