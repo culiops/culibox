@@ -2728,7 +2728,7 @@ func (m *Manager) Spawn(spec launcher.SpawnSpec) (*Session, error) {
 				if runtime != config.RuntimeBox {
 					role = deskRoleHost
 				}
-				rel, herr := m.holdDesk(dk, role)
+				rel, herr := m.takeDeskHold(dk, role)
 				if herr != nil {
 					return nil, herr
 				}
@@ -2741,9 +2741,30 @@ func (m *Manager) Spawn(spec launcher.SpawnSpec) (*Session, error) {
 					deskMounts = mountsInWorkspace(spec.Cwd, deskMounts)
 				}
 			case holds && errors.Is(err, desk.ErrNotReady):
+				// Desk is not CuliBox's (nothing to mount), but the box still can
+				// write the folder a Host Desk session may be using.
+				rel, herr := m.takeDeskHold(dk, deskRoleBox)
+				if herr != nil {
+					return nil, herr
+				}
+				releaseDesk = rel
 			default:
 				return nil, err
 			}
+		} else if runtime != config.RuntimeBox && deskInside(dk, spec.Cwd) {
+			// A Host session in a folder inside Desk: git there walks up to Desk's
+			// .git, so the same refusal and hold as in Desk itself. Desk is not
+			// prepared (the folder is not Desk's, and its mounts are the box's).
+			if git, gerr := desk.HasGit(dk.Path()); gerr != nil {
+				return nil, gerr
+			} else if git {
+				return nil, desk.GitInDeskError(dk.Path())
+			}
+			rel, herr := m.takeDeskHold(dk, deskRoleHost)
+			if herr != nil {
+				return nil, herr
+			}
+			releaseDesk = rel
 		}
 	}
 

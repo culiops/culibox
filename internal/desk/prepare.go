@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io/fs"
 	"log"
+	"os"
 	"path/filepath"
 
 	"github.com/culiops/culibox/internal/box"
@@ -137,4 +138,26 @@ func joinNotice(a, b string) string {
 		return b
 	}
 	return a + " " + b
+}
+
+// HasGit reports whether Desk's folder at path holds a .git (a folder, a gitdir
+// file, anything), read through os.Root as Prepare reads it, with nothing
+// touched. A folder that is not there holds none. It is the cheap check for a
+// spawn that does not go through Prepare (a Host session in a folder inside
+// Desk): git run there walks up to Desk's .git.
+func HasGit(path string) (bool, error) {
+	root, err := os.OpenRoot(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, invalidf("CuliBox cannot look at .git in %s (%v). Try again.", path, err)
+	}
+	defer root.Close()
+	if _, err := root.Lstat(".git"); err == nil {
+		return true, nil
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return false, invalidf("CuliBox cannot look at .git in %s (%v). Try again.", path, err)
+	}
+	return false, nil
 }

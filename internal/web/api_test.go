@@ -1676,10 +1676,14 @@ func TestWriteSpawnErrDesk(t *testing.T) {
 			"/h/culibox/guides/docs is inside Desk's guides folder, which CuliBox replaces; choose another folder."},
 		{"git in Desk", desk.GitInDeskError("/h/culibox"), http.StatusConflict, "desk_git",
 			"/h/culibox holds a .git that CuliBox did not make. A boxed session can write one, and git on this machine would run what its config says, so CuliBox starts no session in Desk while it is there. Look at it and remove it yourself, then start again."},
-		{"busy, host spawn", desk.DeskBusyError(true, "Desk 1", false), http.StatusConflict, "desk_busy",
-			"Desk 1 runs boxed with write access to Desk's folder."},
-		{"busy, box spawn", desk.DeskBusyError(false, "Desk 1 and Desk 2", true), http.StatusConflict, "desk_busy",
-			"Desk 1 and Desk 2 run in Desk on the host."},
+		{"busy, host spawn", desk.DeskBusyError(true, `"Desk 1"`, false), http.StatusConflict, "desk_busy",
+			`The session "Desk 1" runs boxed with write access to Desk's folder`},
+		{"busy, box spawn", desk.DeskBusyError(false, `"Desk 1" and "Desk 2"`, true), http.StatusConflict, "desk_busy",
+			`The sessions "Desk 1" and "Desk 2" run in Desk on the host`},
+		{"busy, a box over Desk", desk.BoxOverDeskError("box ab-x could not be removed"), http.StatusConflict, "desk_busy",
+			"A box over Desk's folder is still stopping"},
+		{"busy, a spawn in flight", desk.DeskBusyError(true, "", false), http.StatusConflict, "desk_busy",
+			"Another session is starting in Desk"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			rec := httptest.NewRecorder()

@@ -1,11 +1,14 @@
 package session
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"log"
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/culiops/culibox/internal/box"
 	"github.com/culiops/culibox/internal/config"
@@ -141,19 +144,32 @@ func (r deskRole) opposite() deskRole {
 	return deskRoleNone
 }
 
+// deskInside: cwd is a folder strictly inside Desk's folder and Desk is recorded
+// (CuliBox's own). Git run there walks up to Desk's .git, so a Host session
+// there is held like one in Desk. A Desk that is not recorded is a folder at the
+// default path that may be the user's own: nothing is held for it.
+func deskInside(dk DeskPrep, cwd string) bool {
+	if dk == nil || cwd == "" || !filepath.IsAbs(cwd) || dk.Path() == "" || !dk.Recorded() {
+		return false
+	}
+	return desk.Below(dk.Path(), cwd, foldCase)
+}
+
 // deskRoleOf is the role of a session of this tier, profile and workspace, from
 // the same checks the spawn gate uses (a clone or private-copy spawn has none
-// and is not asked). It stats the disk: never under m.mu.
+// and is not asked). A Host session is in Desk's own folder or inside it; a
+// boxed one is in Desk's folder or in a workspace that holds it (a box inside
+// Desk cannot reach Desk's own folder). It stats the disk: never under m.mu.
 func deskRoleOf(dk DeskPrep, runtime, agent, cwd string) deskRole {
 	if dk == nil {
 		return deskRoleNone
 	}
-	atDesk, _ := deskFolder(dk, cwd)
-	gate := atDesk && gatesDesk(dk, agent)
+	gate := cwd != "" && filepath.IsAbs(cwd) && dk.Path() != "" &&
+		isDeskFolder(dk.Path(), cwd, foldCase) && gatesDesk(dk, agent)
 	switch {
 	case runtime == config.RuntimeBox && (gate || deskHolds(dk, cwd)):
 		return deskRoleBox
-	case runtime != config.RuntimeBox && gate:
+	case runtime != config.RuntimeBox && (gate || deskInside(dk, cwd)):
 		return deskRoleHost
 	}
 	return deskRoleNone
@@ -207,17 +223,71 @@ func (m *Manager) holdDesk(dk DeskPrep, role deskRole) (func(), error) {
 	return func() {}, desk.DeskBusyError(role == deskRoleHost, deskNames(names), len(names) > 1)
 }
 
-// deskNames lists at most three session names, then "and N more". No live
-// session (only a spawn in flight) is "A session that is starting".
+// DeskClaimer is what a Host spawn in Desk asks of the box layer: stop the idle
+// boxes over Desk's folder and report any box that cannot be stopped, a live
+// one or another instance's. *box.Manager.ClaimForGrant is the one
+// implementation (the write-window grant's own check). Optional, like the other
+// extensions of Boxes: without it no box layer runs a box.
+type DeskClaimer interface {
+	ClaimForGrant(ctx context.Context, cwd, self string) (box.GrantBlock, error)
+}
+
+// deskClaimTimeout bounds the stop of idle boxes over Desk before a Host spawn.
+const deskClaimTimeout = 30 * time.Second
+
+// takeDeskHold is holdDesk plus, for a Host spawn, the box layer's boxes. A box
+// outlives its last session by the idle TTL, and a process the agent left in it
+// keeps write access to Desk's folder, so a Host spawn also has CuliBox stop the
+// idle boxes over Desk (invisible: no session uses them). A box with a live
+// session is refused through that session by holdDesk already; a box that
+// cannot be stopped, a check that fails, or another instance's box refuses the
+// spawn. Docker not answering runs no box, so it goes on. The reservation is
+// held throughout, so no boxed Desk spawn can join the idle box meanwhile, and
+// m.mu is never held across the stop. On an error the reservation is released.
+func (m *Manager) takeDeskHold(dk DeskPrep, role deskRole) (func(), error) {
+	rel, err := m.holdDesk(dk, role)
+	if err != nil || role != deskRoleHost {
+		return rel, err
+	}
+	m.mu.Lock()
+	boxes := m.boxes
+	m.mu.Unlock()
+	c, ok := boxes.(DeskClaimer)
+	if !ok {
+		return rel, nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), deskClaimTimeout)
+	defer cancel()
+	gb, err := c.ClaimForGrant(ctx, dk.Path(), "")
+	switch {
+	case err != nil && errors.Is(err, box.ErrDockerNotRunning):
+		log.Printf("desk: no box can be running (%v), so none uses Desk's folder", err)
+	case err != nil:
+		rel()
+		log.Printf("desk: checking the boxes over Desk's folder: %v", err)
+		return func() {}, desk.BoxOverDeskError(err.Error())
+	case gb.Why != "":
+		rel()
+		return func() {}, desk.BoxOverDeskError(gb.Why)
+	}
+	return rel, nil
+}
+
+// deskNames lists at most three session names in quotes, then "and N more". ""
+// when there is none (only a spawn in flight conflicts).
 func deskNames(names []string) string {
-	switch n := len(names); {
+	q := make([]string, len(names))
+	for i, n := range names {
+		q[i] = `"` + n + `"`
+	}
+	switch n := len(q); {
 	case n == 0:
-		return "A session that is starting"
+		return ""
 	case n == 1:
-		return names[0]
+		return q[0]
 	case n <= 3:
-		return strings.Join(names[:n-1], ", ") + " and " + names[n-1]
+		return strings.Join(q[:n-1], ", ") + " and " + q[n-1]
 	default:
-		return fmt.Sprintf("%s and %d more", strings.Join(names[:3], ", "), n-3)
+		return fmt.Sprintf("%s and %d more", strings.Join(q[:3], ", "), n-3)
 	}
 }

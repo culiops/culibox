@@ -129,6 +129,34 @@ func Holds(deskPath, ws string, fold bool) bool {
 	return false
 }
 
+// Below: cwd is strictly inside Desk's folder (a folder below deskPath, not
+// deskPath itself). By identity as in Holds (a strict ancestor of cwd is Desk's
+// folder), lexical (case-folded when fold is set) only when Desk's identity
+// cannot be read. Git run in such a folder walks up to Desk's own .git.
+func Below(deskPath, cwd string, fold bool) bool {
+	if IsFolder(deskPath, cwd, fold) {
+		return false
+	}
+	if dst := statOf(deskPath); dst != nil {
+		for _, cf := range pathForms(cwd) {
+			for _, a := range ancestors(cf)[1:] {
+				if st := statOf(a); st != nil && os.SameFile(st, dst) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	for _, df := range pathForms(deskPath) {
+		for _, cf := range pathForms(cwd) {
+			if box.Within(cf, df, fold) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // RelUnder is p's path below the folder ws, by identity: the rel for which
 // ws/rel is p, found as the ancestor of p (as spelled, then as resolved) that is
 // ws. False when no ancestor of p is ws, or either cannot be read.
