@@ -753,6 +753,15 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 	if layer != nil {
 		layer.setOnStop(hb.OnStop)
 	}
+	// The hand-back store the hooks write, as the profile rows' flag count and the /api/handback endpoints read it (#346), and
+	// the came-home review (#405). Built here, before Reconcile: that reattaches sessions and arms their exit returns, which list
+	// the host-run files through h.hostRun, so it must be set by then.
+	flagged := newFlaggedView(hb.store)
+	var ch *cameHome
+	if h != nil {
+		ch = newCameHome(h, flagged)
+		h.hostRun = ch.review.hostRunNotes
+	}
 
 	// Credential broker (M3a): it starts only with a box layer, so on an
 	// instance without one a bound profile is refused on either tier, Host
@@ -915,9 +924,6 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 	if h != nil {
 		pm.SetNotHome(h.NotHome)
 	}
-	// The hand-back store the hooks write, as the profile rows' flag count and
-	// the /api/handback endpoints read it (#346).
-	flagged := newFlaggedView(hb.store)
 	pm.SetFlagged(flagged.Count)
 	// As mgr.SetEgressAll above: the profile list previews each box's network.
 	pm.SetEgressAll(layer != nil)
@@ -1090,11 +1096,9 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 	}
 	// The profile page's Came home list and Bring work home now. Listing needs
 	// no box layer, so this sits outside the boxes branch.
-	if h != nil {
-		ch := newCameHome(h, flagged)
+	if ch != nil {
 		srv.CameHome = ch
 		srv.CloneReview = ch.review // the review of a branch's host-run files (#405)
-		h.hostRun = ch.review.hostRunNotes
 	}
 	// A companion shell runs the verified quick-shell profile, read when used.
 	api.QuickShell = srv.QuickShell

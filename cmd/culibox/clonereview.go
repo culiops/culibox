@@ -340,20 +340,30 @@ func hostRunBudgetOf(ctx context.Context) time.Duration {
 	return hostRunBudget
 }
 
-// hostRunNotes is, for the branches of home ("box/<b>" refs) that have no
-// flagged note, the host-run files they change (#405): one note per branch with
-// a count above zero or whose list could not be made (Failed, never a silent
-// empty), sorted by branch. A branch with a flagged note is left out: its
-// flagged line already opens a panel that lists them. Same counting as
-// forBranches (rows plus More), same cache.
-func (c *cloneReview) hostRunNotes(ctx context.Context, g clone.Git, of string, home []string, flagged []session.HandbackNote) []session.HostRunNote {
+// hostRunNotes is, for the branches of home ("box/<b>" refs) and the ones the
+// session's last return carried (prev, bare names) that have no flagged note,
+// the host-run files they change (#405): one note per branch with a count above
+// zero or whose list could not be made (Failed, never a silent empty), sorted
+// by branch. A branch with a flagged note is left out: its flagged line already
+// opens a panel that lists them. A carried branch (in prev, not in home) is
+// dropped when it has no host-run file now (merged on the host: an empty range)
+// or its box/<b> is gone; one whose list fails stays, as Failed. Same counting
+// as forBranches (rows plus More), same cache.
+func (c *cloneReview) hostRunNotes(ctx context.Context, g clone.Git, of string, home, prev []string, flagged []session.HandbackNote) []session.HostRunNote {
 	skip := make(map[string]bool, len(flagged))
 	for _, n := range flagged {
 		skip[strings.TrimPrefix(n.Branch, "box/")] = true
 	}
+	came := map[string]bool{}
 	var names []string
 	for _, h := range home {
 		if n := strings.TrimPrefix(h, "box/"); !skip[n] {
+			names = append(names, n)
+			came[n] = true
+		}
+	}
+	for _, p := range prev {
+		if n := strings.TrimPrefix(p, "box/"); !skip[n] {
 			names = append(names, n)
 		}
 	}
@@ -382,6 +392,9 @@ func (c *cloneReview) hostRunNotes(ctx context.Context, g clone.Git, of string, 
 			continue
 		}
 		tip, err := clone.BoxBranchTip(ctx, g, of, n)
+		if err == nil && tip == "" && !came[n] {
+			continue // a carried branch that was deleted or pruned
+		}
 		if err != nil || tip == "" {
 			out = append(out, session.HostRunNote{Branch: n, Failed: true})
 			continue

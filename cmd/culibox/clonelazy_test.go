@@ -253,7 +253,7 @@ func TestDoReturnRefusesALazySourceOnAnOldGit(t *testing.T) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	s := h.doReturn(context.Background(), config.Clone{Of: of, Dir: dir, Profile: "p"}, "now", clone.ReturnForced, nil)
+	s := h.doReturn(context.Background(), config.Clone{Of: of, Dir: dir, Profile: "p"}, "now", clone.ReturnForced, nil, nil)
 	if ran || !strings.Contains(s.Error, "too old") {
 		t.Fatalf("return ran=%v error=%q; want refused before it runs", ran, s.Error)
 	}

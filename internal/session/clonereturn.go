@@ -62,6 +62,11 @@ type ReturnOpts struct {
 	// confirmed overwriting by name; every other branch only fast-forwards.
 	// Ignored by the other triggers.
 	Overwrite []string
+	// HostRunPrev is the bare names of the branches the session's last return
+	// listed host-run files for (ReturnSummary.HostRun), so this return lists
+	// them again even when it brings nothing home: the phone's line stays while
+	// the branch waits unmerged (#405). Empty when there is none.
+	HostRunPrev []string
 }
 
 // NotHomeBranch is one clone branch that did not come home, and why. Strings
@@ -247,14 +252,33 @@ func (m *Manager) returnWorkTimeout(sess *Session, trigger string, overwrite []s
 		log.Printf("session %s: no return, profile %q no longer names this session's clone", sess.ID, sess.Agent)
 		if trigger == ReturnNow {
 			// The user asked: say why nothing happened rather than do nothing.
-			sess.setReturn(&ReturnSummary{Trigger: trigger, At: time.Now(), Skipped: "unavailable"})
+			sess.setReturn(&ReturnSummary{Trigger: trigger, At: time.Now(), Skipped: "unavailable", HostRun: sess.hostRunNow()})
 		}
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
-	sum := h.ReturnWork(ctx, *cl, ReturnOpts{Trigger: trigger, LiveSession: m.cloneLive(cl.Dir, sess), Overwrite: overwrite})
+	prev := sess.hostRunNow()
+	var prevNames []string
+	for _, n := range prev {
+		prevNames = append(prevNames, n.Branch)
+	}
+	sum := h.ReturnWork(ctx, *cl, ReturnOpts{Trigger: trigger, LiveSession: m.cloneLive(cl.Dir, sess), Overwrite: overwrite, HostRunPrev: prevNames})
+	if sum.Skipped != "" || sum.Error != "" {
+		// A return that did not run (or could not read the repo) says nothing about the branches it did not look at.
+		sum.HostRun = prev
+	}
 	sess.setReturn(&sum)
+}
+
+// hostRunNow is an independent copy of the host-run notes of the session's last return, nil when it has none.
+func (s *Session) hostRunNow() []HostRunNote {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.ret == nil {
+		return nil
+	}
+	return slices.Clone(s.ret.HostRun)
 }
 
 func (s *Session) setReturn(r *ReturnSummary) {

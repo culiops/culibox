@@ -237,10 +237,13 @@ async function hbHostLoad(url, box, nav) {
 
 // hbHostSection: "Runs on the host by itself" for one branch, read from url. Shows "Checking…" until the
 // list arrives.
-function hbHostSection(url, nav) {
+function hbHostSection(url, nav, shared) {
   const sec = hbEl("section", "hb-host");
-  sec.appendChild(hbEl("h4", "hb-host-h", HOSTFILE_TITLE));
-  sec.appendChild(hbEl("p", "hb-host-sub", HOSTFILE_SUBLINE));
+  // shared: the panel lists several branches and says the title and subline once for all of them.
+  if (!shared) {
+    sec.appendChild(hbEl("h4", "hb-host-h", HOSTFILE_TITLE));
+    sec.appendChild(hbEl("p", "hb-host-sub", HOSTFILE_SUBLINE));
+  }
   const box = hbEl("div", "hb-host-body");
   box.appendChild(hbEl("p", "hb-host-wait", "Checking…"));
   sec.appendChild(box);
@@ -262,13 +265,14 @@ function hbIsBranchesSel(sel) {
 
 // hbBranchSection: the panel's body for a branch that has no record: its host-run files only (there is
 // no #346 list to show and nothing to mark reviewed). back: what "Back to review" reopens from one of its files
-// (this branch alone unless the panel lists several).
-function hbBranchSection(sel, back) {
+// (this branch alone unless the panel lists several). shared: the panel lists several branches and says the title, the
+// subline and the footer once, so this section leaves them out.
+function hbBranchSection(sel, back, shared) {
   const sec = hbEl("section", "hb-rec hb-branch");
   sec.appendChild(hbEl("h3", "hb-head", "box/" + sel.branch));
   const nav = { q: { profile: sel.profile, of: typeof sel.of === "string" ? sel.of : "", branch: sel.branch, base: "" }, back: back || { profile: sel.profile, branch: sel.branch } };
-  sec.appendChild(hbHostSection("/api/clone-review?profile=" + encodeURIComponent(sel.profile) + "&branch=" + encodeURIComponent(sel.branch), nav));
-  sec.appendChild(hbEl("p", "hint hb-foot", HANDBACK_NOT_A_SCAN));
+  sec.appendChild(hbHostSection("/api/clone-review?profile=" + encodeURIComponent(sel.profile) + "&branch=" + encodeURIComponent(sel.branch), nav, shared));
+  if (!shared) sec.appendChild(hbEl("p", "hint hb-foot", HANDBACK_NOT_A_SCAN));
   return sec;
 }
 
@@ -383,7 +387,11 @@ async function openHandback(sel) {
     // Several branches, none with a record (the phone row's host-run line): one section each, in this one panel.
     handbackShownIds = [];
     const back = { profile: sel.profile, branches: sel.branches.slice(), of: typeof sel.of === "string" ? sel.of : "" };
-    body.replaceChildren(...sel.branches.map((b) => hbBranchSection({ profile: sel.profile, branch: b, of: back.of }, back)));
+    const head = hbEl("section", "hb-host-intro");
+    head.appendChild(hbEl("h4", "hb-host-h", HOSTFILE_TITLE));
+    head.appendChild(hbEl("p", "hb-host-sub", HOSTFILE_SUBLINE));
+    body.replaceChildren(head, ...sel.branches.map((b) => hbBranchSection({ profile: sel.profile, branch: b, of: back.of }, back, true)),
+      hbEl("p", "hint hb-foot", HANDBACK_NOT_A_SCAN));
     openDialog("handback-modal");
     return;
   }

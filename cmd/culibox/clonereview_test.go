@@ -497,17 +497,17 @@ func TestCloneReviewHostRunNotes(t *testing.T) {
 	f := newReviewFix(t, r)
 	ctx := context.Background()
 	home := []string{"box/zeta", "box/none", "box/flag", "box/many"}
-	got := f.c.hostRunNotes(ctx, f.git, r.of, home, []session.HandbackNote{{ID: "r", Count: 1, Branch: "box/flag"}})
+	got := f.c.hostRunNotes(ctx, f.git, r.of, home, nil, []session.HandbackNote{{ID: "r", Count: 1, Branch: "box/flag"}})
 	want := []session.HostRunNote{{Branch: "many", Count: 3}, {Branch: "zeta", Count: 1}}
 	if !slices.Equal(got, want) {
 		t.Fatalf("notes = %+v, want %+v (flag has a note, none has no host-run file)", got, want)
 	}
 	// A flagged note whose Branch has no "box/" prefix still excludes it.
-	got = f.c.hostRunNotes(ctx, f.git, r.of, []string{"box/flag"}, []session.HandbackNote{{ID: "r", Branch: "flag"}})
+	got = f.c.hostRunNotes(ctx, f.git, r.of, []string{"box/flag"}, nil, []session.HandbackNote{{ID: "r", Branch: "flag"}})
 	if len(got) != 0 {
 		t.Fatalf("a flagged branch (bare name) was listed: %+v", got)
 	}
-	if got := f.c.hostRunNotes(ctx, f.git, r.of, nil, nil); len(got) != 0 {
+	if got := f.c.hostRunNotes(ctx, f.git, r.of, nil, nil, nil); len(got) != 0 {
 		t.Fatalf("no home branches gave %+v", got)
 	}
 }
@@ -519,7 +519,7 @@ func TestCloneReviewHostRunNotesFailures(t *testing.T) {
 	f := newReviewFix(t, r)
 
 	// A branch whose tip cannot be read is Failed, never dropped.
-	got := f.c.hostRunNotes(context.Background(), f.git, r.of, []string{"box/a", "box/ghost"}, nil)
+	got := f.c.hostRunNotes(context.Background(), f.git, r.of, []string{"box/a", "box/ghost"}, nil, nil)
 	want := []session.HostRunNote{{Branch: "a", Count: 1}, {Branch: "ghost", Failed: true}}
 	if !slices.Equal(got, want) {
 		t.Fatalf("unreadable tip: %+v, want %+v", got, want)
@@ -529,7 +529,7 @@ func TestCloneReviewHostRunNotesFailures(t *testing.T) {
 	f.c.list = func(_ context.Context, _ clone.Git, _, _, base, ref string, _ clone.HostFileLimits) clone.HostFiles {
 		return clone.HostFiles{Rows: []clone.HostFile{}, Error: "cannot list: timed out"}
 	}
-	got = f.c.hostRunNotes(context.Background(), f.git, r.of, []string{"box/b"}, nil) // b is not cached yet
+	got = f.c.hostRunNotes(context.Background(), f.git, r.of, []string{"box/b"}, nil, nil) // b is not cached yet
 	if want := []session.HostRunNote{{Branch: "b", Failed: true}}; !slices.Equal(got, want) {
 		t.Fatalf("failed list: %+v, want %+v", got, want)
 	}
@@ -542,14 +542,14 @@ func TestCloneReviewHostRunNotesFailures(t *testing.T) {
 		return clone.HostFiles{Rows: []clone.HostFile{{Path: ".mcp.json"}}}
 	}
 	f.c.cache = newHostFilesCache(hostFilesCacheMax, hostFilesCacheTTL)
-	got = f.c.hostRunNotes(ctx, f.git, r.of, []string{"box/b", "box/a"}, nil)
+	got = f.c.hostRunNotes(ctx, f.git, r.of, []string{"box/b", "box/a"}, nil, nil)
 	want = []session.HostRunNote{{Branch: "a", Count: 1}, {Branch: "b", Failed: true}}
 	if !slices.Equal(got, want) {
 		t.Fatalf("spent budget: %+v, want %+v", got, want)
 	}
 
 	// An unreadable base fails every branch.
-	got = f.c.hostRunNotes(context.Background(), f.git, filepath.Join(t.TempDir(), "nope"), []string{"box/a", "box/b"}, nil)
+	got = f.c.hostRunNotes(context.Background(), f.git, filepath.Join(t.TempDir(), "nope"), []string{"box/a", "box/b"}, nil, nil)
 	want = []session.HostRunNote{{Branch: "a", Failed: true}, {Branch: "b", Failed: true}}
 	if !slices.Equal(got, want) {
 		t.Fatalf("unreadable base: %+v, want %+v", got, want)
@@ -577,5 +577,73 @@ func TestHostRunBudgetLeavesTheReturnItsTime(t *testing.T) {
 	defer cancel3()
 	if got := hostRunBudgetOf(spent); got > 0 {
 		t.Fatalf("spent: %v, want <= 0", got)
+	}
+}
+
+// #405: a branch that has host-run files and is still not merged keeps its note at the next returns, though nothing
+// came home this time (prev = the notes of the session's last return). It leaves when merged, deleted or flagged.
+func TestCloneReviewHostRunNotesCarried(t *testing.T) {
+	r := newReviewRepo(t)
+	r.boxBranch("a", map[string]string{".mcp.json": "{}"})
+	r.boxBranch("b", map[string]string{".envrc": "x", ".mcp.json": "{\"b\":1}"})
+	r.boxBranch("c", map[string]string{"src/x.go": "package x\n"})
+	f := newReviewFix(t, r)
+	ctx := context.Background()
+
+	// Nothing came home: both carried branches keep their notes, sorted; one with no host-run file is not invented.
+	got := f.c.hostRunNotes(ctx, f.git, r.of, nil, []string{"b", "a", "c"}, nil)
+	if want := []session.HostRunNote{{Branch: "a", Count: 1}, {Branch: "b", Count: 2}}; !slices.Equal(got, want) {
+		t.Fatalf("carried: %+v, want %+v", got, want)
+	}
+	// Home and carried together: deduplicated and sorted.
+	got = f.c.hostRunNotes(ctx, f.git, r.of, []string{"box/b", "box/a"}, []string{"a", "b"}, nil)
+	if want := []session.HostRunNote{{Branch: "a", Count: 1}, {Branch: "b", Count: 2}}; !slices.Equal(got, want) {
+		t.Fatalf("home and carried: %+v, want %+v", got, want)
+	}
+	// A carried branch that has a flagged note now (it came home again with a flag) is left to the flagged line.
+	got = f.c.hostRunNotes(ctx, f.git, r.of, []string{"box/a"}, []string{"a", "b"}, []session.HandbackNote{{ID: "i", Count: 1, Branch: "box/a"}})
+	if want := []session.HostRunNote{{Branch: "b", Count: 2}}; !slices.Equal(got, want) {
+		t.Fatalf("flagged: %+v, want %+v", got, want)
+	}
+	// Merged on the host: the range is empty, so the carried branch drops.
+	r.git("merge", "-q", "--no-ff", "-m", "merge a", "box/a")
+	got = f.c.hostRunNotes(ctx, f.git, r.of, nil, []string{"a", "b"}, nil)
+	if want := []session.HostRunNote{{Branch: "b", Count: 2}}; !slices.Equal(got, want) {
+		t.Fatalf("merged: %+v, want %+v", got, want)
+	}
+	// Deleted or pruned: its tip is gone, so it drops. (A branch that came home this time and is gone stays Failed.)
+	r.git("branch", "-D", "box/b")
+	got = f.c.hostRunNotes(ctx, f.git, r.of, nil, []string{"a", "b"}, nil)
+	if len(got) != 0 {
+		t.Fatalf("deleted: %+v, want none", got)
+	}
+	got = f.c.hostRunNotes(ctx, f.git, r.of, []string{"box/b"}, nil, nil)
+	if want := []session.HostRunNote{{Branch: "b", Failed: true}}; !slices.Equal(got, want) {
+		t.Fatalf("a home branch that is gone: %+v, want %+v", got, want)
+	}
+}
+
+func TestCloneReviewHostRunNotesCarriedFailuresStayVisible(t *testing.T) {
+	r := newReviewRepo(t)
+	r.boxBranch("a", map[string]string{".mcp.json": "{}"})
+	f := newReviewFix(t, r)
+	f.c.list = func(_ context.Context, _ clone.Git, _, _, base, ref string, _ clone.HostFileLimits) clone.HostFiles {
+		return clone.HostFiles{Rows: []clone.HostFile{}, Error: "cannot list: timed out"}
+	}
+	got := f.c.hostRunNotes(context.Background(), f.git, r.of, nil, []string{"a"}, nil)
+	if want := []session.HostRunNote{{Branch: "a", Failed: true}}; !slices.Equal(got, want) {
+		t.Fatalf("a carried branch whose list fails: %+v, want %+v", got, want)
+	}
+	// A spent budget: the carried branch is Failed, not silently dropped.
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	got = f.c.hostRunNotes(ctx, f.git, r.of, nil, []string{"a"}, nil)
+	if want := []session.HostRunNote{{Branch: "a", Failed: true}}; !slices.Equal(got, want) {
+		t.Fatalf("a carried branch with no budget: %+v, want %+v", got, want)
+	}
+	// An unreadable base fails it too.
+	got = f.c.hostRunNotes(context.Background(), f.git, filepath.Join(t.TempDir(), "nope"), nil, []string{"a"}, nil)
+	if want := []session.HostRunNote{{Branch: "a", Failed: true}}; !slices.Equal(got, want) {
+		t.Fatalf("a carried branch, base unreadable: %+v, want %+v", got, want)
 	}
 }

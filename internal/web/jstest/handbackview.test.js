@@ -485,6 +485,17 @@ test("a hostile path is text; the section never says safe or clean", async () =>
   assert.doesNotMatch(sec.textContent.replace(evil, ""), FORBIDDEN);
 });
 
+test("a single {profile, branch} selection still says its title, subline and footer in its own section", async () => {
+  const pg = page();
+  pg.state.review = HF([hfr("CLAUDE.md")]);
+  await pg.ctx.openHandback({ profile: "p", branch: "feat" });
+  await tick();
+  const body = pg.byId["hb-body"];
+  assert.strictEqual(body.querySelectorAll(".hb-host-h").length, 1);
+  assert.strictEqual(body.querySelectorAll(".hb-host-sub").length, 1);
+  assert.strictEqual(body.querySelectorAll(".hb-foot").length, 1);
+});
+
 test("a {profile, branch} selection opens the panel with the section for that branch and no record", async () => {
   const pg = page();
   pg.state.records = [CLONE({ id: "e".repeat(32) })];
@@ -737,6 +748,11 @@ test("a {profile, branches} selection renders one section per branch in the same
     [["/api/clone-review?profile=p%20q&branch=b1", "GET"], ["/api/clone-review?profile=p%20q&branch=b2", "GET"]]);
   const body = pg.byId["hb-body"];
   assert.deepStrictEqual(body.querySelectorAll(".hb-head").map((h) => h.textContent), ["box/b1", "box/b2"]);
+  // The fixed sentences are said once for the whole panel, not once per branch.
+  assert.deepStrictEqual(body.querySelectorAll(".hb-host-h").map((h) => h.textContent), ["Runs on the host by itself"]);
+  assert.deepStrictEqual(body.querySelectorAll(".hb-host-sub").map((h) => h.textContent), ["Host tools load or run these without asking. Open each and check it."]);
+  assert.deepStrictEqual(body.querySelectorAll(".hb-foot").map((h) => h.textContent), ["This is not a malware scan."]);
+  assert.strictEqual(body.querySelectorAll(".hb-host-body").length, 2, "each branch keeps its own rows");
   assert.deepStrictEqual(body.querySelectorAll(".hb-hf").map((r) => r.getAttribute("data-hf-path")), ["one.json", "two.json"]);
   assert.strictEqual(body.querySelectorAll(".hb-reviewed").length, 0);
   assert.doesNotMatch(body.textContent, FORBIDDEN);
