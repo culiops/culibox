@@ -40,6 +40,9 @@ test("grantErrorText", () => {
   assert.match(grantErrorText(500, ""), /\(500\)/);
 });
 
+// Same hosts as the server. The page is looser on two spellings the server cannot parse, `us%2Deast-1.signin.aws` and
+// `https://us-east-1.signin.aws\@evil.example/`: the browser reads both as the real AWS host, and a link needs the server's
+// uri_trusted as well, so neither is pinned here.
 test("trustedSSOURL mirrors the server's allowlist", () => {
   for (const u of ["https://device.sso.ap-southeast-1.amazonaws.com/", "https://device.sso.us-east-1.amazonaws.com/?user_code=ABCD-EFGH",
     "https://d-0000000000.awsapps.com/start/#/device",
