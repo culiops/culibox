@@ -523,16 +523,61 @@ function ownLoginChoices(profile) {
   return out;
 }
 
-function reachRows(o) {
-  let x = o || {};
-  // clone: false is a session in the workspace itself (Box · in place): read the profile as if it had no copy, so there is
-  // no Original row and the original's shared files are not read. undefined is the profile deciding, as on the phone.
+// reachInput: reachModel's input with the profile read for this session: clone: false is a session in the workspace itself (Box ·
+// in place), so the profile is read as if it had no copy: no Original row and the original's shared files are not read.
+// undefined is the profile deciding, as on the phone. Shared by reachRows and reachSummary, so the two never disagree.
+function reachInput(o) {
+  const x = o || {};
   if (x.clone === false && x.profile && (x.profile.clone_of || x.profile.clone_share)) {
     const bare = Object.assign({}, x.profile);
     delete bare.clone_of;
     delete bare.clone_share;
-    x = Object.assign({}, x, { profile: bare });
+    return Object.assign({}, x, { profile: bare });
   }
+  return x;
+}
+
+// The box's heading (spec §7): closed to one line, "What it gets: ...", by default.
+const REACH_TITLE = "What it gets";
+
+// reachSummary: the one line the box shows while closed, as parts (spec §7): the AWS connections (a full-access one in the danger
+// tone, "AWS prod-admin (full access)"), GitHub, each token, "N folders it can read", and the websites it can reach. The caller
+// draws the title before and the chevron after. o is reachModel's input, plus ownLogin as reachRows reads it: on Host, a kind
+// on this machine's login says "your login" and AWS then lists no connection (R4). Websites: "not contained" on Host, "any
+// public website" for an open box, else "built-in list" plus the project's own domains and its tokens' hosts as "+ N"; a profile
+// that says nothing about its network adds no websites part.
+// -> [{t, tone?: "danger"}]
+function reachSummary(o) {
+  const x = reachInput(o);
+  const m = reachModel(x);
+  const own = x.tier === "host" && Array.isArray(x.ownLogin) ? x.ownLogin : [];
+  const out = [];
+  const aws = m.cloud.filter((i) => i.kind === "AWS" || i.kind === "Old-style AWS");
+  if (aws.length && own.includes("aws")) out.push({ t: "AWS your login" });
+  else for (const it of aws) out.push(it.facts.fullAccess ? { t: "AWS " + it.name + " (full access)", tone: "danger" } : { t: "AWS " + it.name });
+  const gh = m.cloud.filter((i) => i.kind === "GitHub");
+  if (gh.length) out.push({ t: own.includes("github") ? "GitHub your login" : "GitHub " + gh.map((i) => i.name).join(", ") });
+  for (const it of m.cloud.filter((i) => i.kind === "Token")) out.push({ t: "token " + it.name });
+  const folders = m.reachable.filter((i) => i.kind === "Folder" || i.original === true).length;
+  if (folders) out.push({ t: folders + (folders === 1 ? " folder" : " folders") + " it can read" });
+  if (x.tier === "host") {
+    out.push({ t: "websites: not contained" });
+  } else if (m.network && m.network.open) {
+    out.push({ t: "websites: any public website" });
+  } else if (m.network) {
+    const hosts = new Set(m.reachable.filter((i) => i.kind === "Domain").map((i) => i.name));
+    const tokens = x.meta && Array.isArray(x.meta.static_tokens) ? x.meta.static_tokens : [];
+    for (const it of m.cloud.filter((i) => i.kind === "Token")) {
+      const t = tokens.find((e) => e && e.name === it.name);
+      for (const h of spawnTokenHosts(t && t.hosts)) hosts.add(h);
+    }
+    out.push({ t: "websites: built-in list" + (hosts.size ? " + " + hosts.size : "") });
+  }
+  return out;
+}
+
+function reachRows(o) {
+  const x = reachInput(o);
   const m = reachModel(x);
   const shortOf = spawnDep("shortPath", "./fsops.js");
   const files = { k: "Files", id: "files", v: m.files };
@@ -726,7 +771,7 @@ function pickSpawnCwd(o) {
 // spawnWsNoteFor: the help line under the Workspace field while it still holds what the dialog opened on (frames
 // M4.1 and M4.2): "Last used · 48 project roots · type to filter · ↵ to pick", "From the profile · type to
 // filter · ↵ to pick" (no count: the profile named the folder, the roots are not what is being offered),
-// "Default workspace · type to filter · ↵ to pick" (source "config": the configured default workspace, no count
+// "Default folder · type to filter · ↵ to pick" (source "config": the configured default folder, no count
 // either), and the plain caption for a default. "group" (a group header's +) names the folder's last segment: the field shows the full path.
 function spawnWsNoteFor(source, count, cwd) {
   const idle = spawnDep("spawnWsIdleNote", "./dirpicker.js");
@@ -736,7 +781,7 @@ function spawnWsNoteFor(source, count, cwd) {
   }
   if (source === "last") return "Last used · " + idle(count);
   if (source === "profile") return "From the profile · type to filter · \u21b5 to pick";
-  if (source === "config") return "Default workspace · type to filter · ↵ to pick";
+  if (source === "config") return "Default folder · type to filter · ↵ to pick";
   return idle(count);
 }
 
@@ -797,5 +842,5 @@ function spawnNamePlaceholder(cwd) {
 }
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { OWN_LOGIN_BINDING, OWN_LOGIN_MACHINE, OWN_LOGIN_VALUE, ownLoginNoPush, ownLoginChoices, spawnIsShellProfile, profileTouchLine, profileKind, PF_PROJECTS, PF_TEMPLATES, pfSamePath, pfFolder, pfKind, pfGroups, reachRows, reachSignIn, reachModel, pickSpawnProfile, pickSpawnCwd, spawnCwdChoice, spawnCwdReselect, spawnGroupHolds, spawnBoxOwnedHit, spawnBoxOwnedLine, spawnWsNoteFor, spawnAcctHint, spawnNamePlaceholder, spawnHotkeyAction, spawnStoreLocked, spawnTierOf, ghReachValue, spawnNeedsBox, spawnBoxGate, spawnPhoneGate, spawnReachNeedsBox, spawnBoxRefusalLine };
+  module.exports = { OWN_LOGIN_BINDING, OWN_LOGIN_MACHINE, OWN_LOGIN_VALUE, ownLoginNoPush, ownLoginChoices, spawnIsShellProfile, profileTouchLine, profileKind, PF_PROJECTS, PF_TEMPLATES, pfSamePath, pfFolder, pfKind, pfGroups, REACH_TITLE, reachSummary, reachRows, reachSignIn, reachModel, pickSpawnProfile, pickSpawnCwd, spawnCwdChoice, spawnCwdReselect, spawnGroupHolds, spawnBoxOwnedHit, spawnBoxOwnedLine, spawnWsNoteFor, spawnAcctHint, spawnNamePlaceholder, spawnHotkeyAction, spawnStoreLocked, spawnTierOf, ghReachValue, spawnNeedsBox, spawnBoxGate, spawnPhoneGate, spawnReachNeedsBox, spawnBoxRefusalLine };
 }

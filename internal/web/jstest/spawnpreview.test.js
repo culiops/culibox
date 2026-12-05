@@ -3,7 +3,7 @@
 const test = require("node:test");
 const assert = require("node:assert");
 const { reachSignIn } = require("../static/spawnpreview.js");
-const { profileTouchLine, profileKind, reachRows, reachModel, pickSpawnProfile, pickSpawnCwd, spawnCwdChoice, spawnCwdReselect, spawnGroupHolds, spawnBoxOwnedHit, spawnBoxOwnedLine, spawnWsNoteFor, spawnAcctHint, spawnNamePlaceholder, spawnHotkeyAction, ghReachValue } = require("../static/spawnpreview.js");
+const { profileTouchLine, profileKind, reachRows, reachSummary, REACH_TITLE, reachModel, pickSpawnProfile, pickSpawnCwd, spawnCwdChoice, spawnCwdReselect, spawnGroupHolds, spawnBoxOwnedHit, spawnBoxOwnedLine, spawnWsNoteFor, spawnAcctHint, spawnNamePlaceholder, spawnHotkeyAction, ghReachValue } = require("../static/spawnpreview.js");
 const { AWS_FULL_ACCESS_TEXT } = require("../static/sessionrow.js");
 const { spawnWsIdleNote } = require("../static/dirpicker.js");
 
@@ -1077,11 +1077,11 @@ function captionPage(over) {
   return { ctx, picker, state: () => Array.from(vm.runInContext("[spawnWsSource, spawnWsPrefill]", ctx)) };
 }
 
-test("a profile switch: the config's folder is re-chosen while untouched, and a folder the user typed stops claiming 'Default workspace'", () => {
+test("a profile switch: the config's folder is re-chosen while untouched, and a folder the user typed stops claiming 'Default folder'", () => {
   const pg = captionPage({ configCwd: "/home/u/work" });
   pg.ctx.profile = { name: "bash" };
   pg.ctx.setSpawnCwd("/home/u/work", "config");
-  assert.strictEqual(pg.ctx.spawnWsCaption(3), "Default workspace · type to filter · ↵ to pick");
+  assert.strictEqual(pg.ctx.spawnWsCaption(3), "Default folder · type to filter · ↵ to pick");
   pg.ctx.applyProfileCwd(); // untouched: chosen again, still the config's folder
   assert.deepStrictEqual(pg.state(), ["config", "/home/u/work"]);
   pg.picker.v = "/home/u/mine"; // the user's own folder
@@ -1677,7 +1677,7 @@ test("spawnCwdChoice: the config's default_cwd comes after the profile's own and
 });
 
 test("spawnWsNoteFor: a folder from the config says it is the default workspace", () => {
-  assert.strictEqual(spawnWsNoteFor("config", 3, "/home/u/work"), "Default workspace · type to filter · ↵ to pick");
+  assert.strictEqual(spawnWsNoteFor("config", 3, "/home/u/work"), "Default folder · type to filter · ↵ to pick");
 });
 
 test("spawnCwdReselect: a config prefill is the dialog's, so a profile switch chooses again", () => {
@@ -1738,4 +1738,58 @@ test("pickSpawnProfile: a profile the copy dialog made for a start that failed i
   assert.strictEqual(pickSpawnProfile(list, { agent: "claude" }, "zsh", "zsh"), "claude", "never the shell");
   assert.strictEqual(pickSpawnProfile(list, { agent: "claude" }, "zsh"), "claude", "no record: unchanged");
   assert.strictEqual(pickSpawnProfile(list, null, "zsh", "claude-repo"), "claude-repo", "with no last spawn too (a first start)");
+});
+
+// ---- reachSummary: the one line the "What it gets" box shows closed (spec §7) -----------------------------------------------
+
+// The summary as the user reads it: the title, the parts joined with " · ", and the closed chevron.
+const sumText = (parts) => REACH_TITLE + ": " + parts.map((p) => p.t).join(" · ") + " ▸";
+const WORK = { name: "work", runtime: "box", network: "allowlist", aws_connections: ["staging-read"], tokens: ["grafana-prod"],
+  context_paths: ["/home/u/docs"], egress_allow: ["a.example.com", "b.example.com"] };
+const WORK_META = { aws_connections: [{ name: "staging-read" }, { name: "prod-admin", full_access: true }], static_tokens: [{ name: "grafana-prod" }] };
+const WORK_BOX = { profile: WORK, tier: "box", meta: WORK_META, cwd: "~/work", cwdFull: "/home/u/work" };
+const WORK_HOST = { ...WORK_BOX, tier: "host" };
+const NO_CREDS_BOX = { profile: { name: "c", runtime: "box", network: "open" }, tier: "box", meta: WORK_META };
+const OPEN_BOX = { profile: { name: "o", runtime: "box", network: "open", aws_connections: ["staging-read"] }, tier: "box", meta: WORK_META };
+const FULL = { profile: { name: "f", runtime: "box", network: "allowlist", aws_connections: ["prod-admin"] }, tier: "box", meta: WORK_META };
+
+test("REACH_TITLE is What it gets", () => {
+  assert.strictEqual(REACH_TITLE, "What it gets");
+});
+
+test("reachSummary: one line, full access in danger, websites built-in list + N", () => {
+  assert.strictEqual(sumText(reachSummary(WORK_BOX)), "What it gets: AWS staging-read · token grafana-prod · 1 folder it can read · websites: built-in list + 2 ▸");
+  assert.strictEqual(reachSummary(NO_CREDS_BOX).find((p) => /^websites/.test(p.t)).t, "websites: any public website");
+  assert.strictEqual(reachSummary(OPEN_BOX).find((p) => /^websites/.test(p.t)).t, "websites: any public website");
+  assert.strictEqual(reachSummary(WORK_HOST).find((p) => /^websites/.test(p.t)).t, "websites: not contained");
+  assert.strictEqual(reachSummary(FULL).find((p) => p.tone === "danger").t, "AWS prod-admin (full access)");
+  assert.deepStrictEqual(reachSummary(WORK_BOX).filter((p) => p.tone), [], "no full access, no danger part");
+});
+
+test("reachSummary: folders count, GitHub, websites with no extra domains, nothing to say", () => {
+  const prof = (over) => ({ ...WORK_BOX, profile: { ...WORK, ...over } });
+  const texts = (o) => reachSummary(o).map((p) => p.t);
+  assert.ok(texts(prof({ context_paths: ["/a", "/b", "/c"] })).includes("3 folders it can read"));
+  assert.ok(!texts(prof({ context_paths: [] })).some((t) => /folder/.test(t)));
+  assert.strictEqual(texts(prof({ egress_allow: [] })).pop(), "websites: built-in list");
+  assert.ok(texts(prof({ github_owners: ["acme", "culiops"] })).includes("GitHub acme, culiops"));
+  // a token's own hosts are on the allowlist too: they count once with the project's domains
+  const withHosts = { ...WORK_BOX, meta: { ...WORK_META, static_tokens: [{ name: "grafana-prod", hosts: [{ host: "g.example.com" }, { host: "a.example.com" }] }] } };
+  assert.strictEqual(texts(withHosts).pop(), "websites: built-in list + 3");
+  // no network posture on the profile, nothing bound: no websites part and no parts at all
+  assert.deepStrictEqual(reachSummary({ profile: { name: "bare" }, tier: "box", meta: WORK_META }), []);
+  assert.deepStrictEqual(reachSummary(undefined), []);
+});
+
+test("reachSummary on Host: AWS on this machine's login is one 'AWS your login' and no connection is listed (R4)", () => {
+  const own = (kinds) => reachSummary({ ...WORK_HOST, profile: { ...WORK, github_owners: ["acme"] }, ownLogin: kinds }).map((p) => p.t);
+  assert.deepStrictEqual(own(["aws"]), ["AWS your login", "GitHub acme", "token grafana-prod", "websites: not contained"]);
+  assert.deepStrictEqual(own(["github", "aws"]), ["AWS your login", "GitHub your login", "token grafana-prod", "websites: not contained"]);
+  assert.deepStrictEqual(own([]), ["AWS staging-read", "GitHub acme", "token grafana-prod", "websites: not contained"]);
+  // on Box the choice is not a thing: ownLogin is ignored
+  assert.ok(reachSummary({ ...WORK_BOX, ownLogin: ["aws"] }).some((p) => p.t === "AWS staging-read"));
+  // a private copy read as in place has no original's shared files to count
+  const cl = { ...WORK_BOX, profile: { ...WORK, clone_of: "/home/u/repo", clone_share: ["README.md"], context_paths: [] } };
+  assert.ok(reachSummary(cl).some((p) => p.t === "1 folder it can read"), "the original's shared files are read-only reach");
+  assert.ok(!reachSummary({ ...cl, clone: false }).some((p) => /folder/.test(p.t)), "clone: false drops them, as reachRows does");
 });

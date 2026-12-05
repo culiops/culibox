@@ -6398,34 +6398,32 @@ function setSpawnWsNote(text) {
   const el = $("spawn-ws-note");
   if (el) el.textContent = text || "";
 }
-// updateTierExplain names the ACTUAL working dir in the box/host copy line
-// (D5: "box — the agent sees only ~/culishop."), not a generic placeholder.
-// Called everywhere the cwd can change: typing an absolute path, a pick, a
-// resolve, a profile's default_cwd landing (applyProfileCwd), and a tier
-// switch (both via onSpawnCwdChanged/updateRuntimeWarning).
+// updateTierExplain: the phone's lines under the Containment seg (spec §12): the picked card's one line, and on Host the credentials
+// line, Uses and Left out. They are the desktop cards' own (tierModel and tierPhoneLines), so the two cannot drift. A git folder
+// the phone's workspace check found shows the copy card's line, since Start makes a private copy of it (spawnPhoneGitRepo); a
+// profile that already holds a copy shows it too. One div of text per line, never innerHTML. Called everywhere the cwd or the tier
+// can change (a pick, a resolve, applyProfileCwd, a tier switch via onSpawnCwdChanged/updateRuntimeWarning). No box layer or no
+// profile: nothing to say.
 function updateTierExplain() {
-  const line = $("tier-explain-box");
-  if (!line) return;
+  const box = $("tier-explain");
+  if (!box) return;
+  const p = currentProfile();
+  if (!boxRuntime || !p) {
+    box.replaceChildren();
+    return;
+  }
   const repo = spawnPhoneGitRepo();
-  const cwdEl = $("tier-explain-cwd");
-  if (!repo && cwdEl) {
-    const cwd = getCwd();
-    cwdEl.textContent = cwd ? shortPath(cwd) : "the working dir";
-    return;
-  }
-  // The line is rebuilt as nodes and text, never innerHTML: the phone's git folder says the copy, and going back to today's
-  // words needs the cwd span again.
-  const word = document.createElement("b");
-  word.textContent = "box";
-  if (repo) {
-    line.replaceChildren(word, document.createTextNode(": works on a private copy of " + shortPath(repo) + "." + TP_PHONE_NOT_IN_COPY));
-    return;
-  }
-  const cwd = getCwd();
-  const span = document.createElement("span");
-  span.id = "tier-explain-cwd";
-  span.textContent = cwd ? shortPath(cwd) : "the working dir";
-  line.replaceChildren(word, document.createTextNode(" — the agent sees only "), span, document.createTextNode("."));
+  const m = tierModel({
+    profile: p, cwd: getCwd(), home: window.HOME_DIR || "", short: shortPath,
+    picked: spawnCurrentTier() === "host" ? "host" : (p.clone_of ? "clone" : "box"),
+    git: repo ? { repo } : null,
+    ownLogin: spawnOwnLoginPicked(), conns: awscEntries,
+  });
+  box.replaceChildren(...tierPhoneLines(m).map((text) => {
+    const line = document.createElement("div");
+    line.textContent = text;
+    return line;
+  }));
 }
 // spawnPhoneGitRepo: the repo the workspace check found for the folder in the field, "" when the phone has nothing to say about
 // a copy. Phone only (R2): the desktop reads the check through the cards and the copy dialog. "" too when the profile already
@@ -6892,17 +6890,11 @@ function updateSpawnBoxOwned() {
   el.hidden = !hit;
 }
 
-// updateRuntimeWarning covers two DIFFERENT reasons #runtime-warn can be
-// showing, and they are mutually exclusive:
-//   host  — the generic "runs on your host" notice. Unrelated to which
-//           directory is picked, since host is uncontained regardless.
-//   box   — the picked workspace itself cannot be the box's one writable
-//           mount (home, an ancestor of home, or "/"). The old <select>
-//           simply disabled these entries so this state was unreachable; the
-//           free-text field can no longer prevent typing/picking one, so this
-//           is the reactive replacement — named after the fact, not blocked.
-// Either way this is advisory only: the actual gate is the server's own
-// refusal (box.ErrUnboxableWorkspace, surfaced by handleSessions in api.go),
+// updateRuntimeWarning: #runtime-warn says one thing now, and only on the box tier: the picked workspace itself cannot be the
+// box's one writable mount (home, an ancestor of home, or "/"). The old <select> simply disabled these entries so this state was
+// unreachable; the free-text field can no longer prevent typing/picking one, so this is the reactive replacement, named after the
+// fact, not blocked. Host has no sentence here any more: the Host card and the phone's lines say what Host is (spec §7, §12).
+// Advisory only: the actual gate is the server's own refusal (box.ErrUnboxableWorkspace, surfaced by handleSessions in api.go),
 // which still runs regardless of what this function decides to show.
 function updateRuntimeWarning() {
   syncSpawnPreview(); // tier or workspace changed: the desktop reach box follows
@@ -6919,8 +6911,7 @@ function updateRuntimeWarning() {
     return;
   }
   if (spawnWhere().runtime === "host") {
-    warn.hidden = false;
-    warn.textContent = "Runs on your host with your user's full access: files, keys, network.";
+    warn.hidden = true;
     return;
   }
   const cwd = getCwd();

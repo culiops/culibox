@@ -13,7 +13,7 @@ class Node extends FakeNode {
   append(...cs) { super.append(...cs.map((c) => (typeof c === "string" ? new Text(c) : c))); }
 }
 const { copyDialogModel, cdRefusalFromCheck } = require("../static/copydialog.js");
-const { reachRows, spawnBoxGate, spawnReachNeedsBox, spawnStoreLocked } = require("../static/spawnpreview.js");
+const { reachRows, reachSummary, REACH_TITLE, spawnBoxGate, spawnReachNeedsBox, spawnStoreLocked } = require("../static/spawnpreview.js");
 
 const STATIC = path.join(__dirname, "..", "static");
 const read = (f) => fs.readFileSync(path.join(STATIC, f), "utf8");
@@ -134,13 +134,14 @@ const awsProfile = { name: "aws-ops", runtime: "box", runtime_asked: "box", bin:
 const awscEntries = [{ name: "staging", prod: true, write_capable: true }];
 
 function page(over) {
+  const summaries = [];
   const reach = new Node("div");
   const acctRow = new Node("div"); acctRow.hidden = true;
   const calls = [];
   const ctx = vm.createContext(Object.assign({
     console, Object, Array, String,
     window: { innerWidth: 390 },
-    document: { createElement: (t) => new Node(t) },
+    document: { createElement: (t) => new Node(t), createTextNode: (t) => new Text(t) },
     mobileActive: (w) => Number(w) <= 700,
     $: (id) => (id === "spawn-reach" ? reach : id === "spawn-account-row" ? acctRow : null),
     profile: awsProfile, metaLoaded: true, boxRuntime: "runc", boxUnavailableReason: "", boxDaemonReason: "",
@@ -154,14 +155,17 @@ function page(over) {
     spawnPhoneGitRepo: () => "",
     spawnWsCheck: null, copyDialogModel, cdRefusalFromCheck, // spawnCopyPossible below is app.js's own, over the dialog's own verdict
     iconOf: () => "", ICON_REACH: {}, uiIcon: () => new Node("svg"),
-    spawnBoxGate, spawnReachNeedsBox,
+    spawnBoxGate, spawnReachNeedsBox, REACH_TITLE,
+    reachSummary: (o) => { summaries.push(o); return reachSummary(o); },
     reachRows: (o) => { calls.push(o); return reachRows(o); },
   }, over));
   vm.runInContext(["spawnPanelEl", "renderSpawnReach", "paintReachRows"].map((n) => fnSrc("spawnpanel.js", n)).join("\n") + "\n" + fnSrc("app.js", "spawnCopyPossible"), ctx);
-  return { ctx, reach, calls };
+  return { ctx, reach, calls, summaries };
 }
-// What the box drew: the title, and one [key, value text] per row.
-const drawn = (box) => box.children.map((c) => (c.className === "sr-grid" ? c.children.map((r) => [r.children[0].textContent, r.children[1].textContent]) : c.textContent));
+// What the box drew: the summary line (or the title of a box with no summary), then one [key, value text] per row, whether the rows
+// are in the grid itself or inside the summary's body.
+const gridRows = (g) => g.children.map((r) => [r.children[0].textContent, r.children[1].textContent]);
+const drawn = (box) => box.children.map((c) => (c.className === "sr-grid" ? gridRows(c) : c.className === "reach-body" ? gridRows(c.children[0]) : c.textContent));
 
 test("renderSpawnReach on the phone asks reachRows for the phone's words and paints the same rows as the desktop", () => {
   const locked = { store: { initialized: true, locked: true, platform: "linux" }, aws: [] };
@@ -183,9 +187,57 @@ test("renderSpawnReach on the phone asks reachRows for the phone's words and pai
   assert.ok(/before starting$/.test(store(rows(desk))[1]));
   const strip = (r) => r.map((x) => (x[0] === "Store" ? [x[0], x[1].replace(/spawn$|starting$/, "")] : x));
   assert.deepStrictEqual(strip(rows(phone)), strip(rows(desk)), "the phone differs from the desktop only in the Store verb");
-  assert.strictEqual(drawn(phone.reach)[0], "This agent will be able to");
+  assert.strictEqual(drawn(phone.reach)[0], "What it gets: AWS staging · GitHub culiops ▸");
   // The prod connection keeps its PROD tag, which the phone's CSS draws in --danger.
   assert.ok(phone.reach.querySelector(".sr-prod"));
+});
+
+test("renderSpawnReach draws one .reach-sum button, closed by default; a click shows today's rows (spec §7)", () => {
+  const p = page({});
+  p.ctx.renderSpawnReach();
+  const sums = p.reach.querySelectorAll(".reach-sum");
+  assert.strictEqual(sums.length, 1);
+  const b = sums[0];
+  assert.strictEqual(b.tag, "button");
+  assert.strictEqual(b.attrs.type, "button");
+  assert.strictEqual(b.attrs["aria-expanded"], "false");
+  assert.strictEqual(b.textContent, "What it gets: AWS staging · GitHub culiops ▸");
+  const body = p.reach.querySelector(".reach-body");
+  assert.strictEqual(body.hidden, true, "the rows are hidden");
+  assert.ok(body.querySelector(".sr-grid"), "but they are there, today's rows");
+  assert.strictEqual(p.reach.querySelectorAll(".sr-title").length, 0, "no second heading over the summary");
+  b.click();
+  assert.strictEqual(b.attrs["aria-expanded"], "true");
+  assert.strictEqual(body.hidden, false);
+  assert.strictEqual(b.textContent, "What it gets: AWS staging · GitHub culiops ▾");
+  assert.ok(!/This agent will be able to/.test(p.reach.textContent), "the old heading is gone");
+  b.click();
+  assert.strictEqual(b.attrs["aria-expanded"], "false");
+  assert.strictEqual(body.hidden, true);
+});
+
+test("the box stays open across a redraw once opened, and a full-access connection is a danger span in the summary", () => {
+  const p = page({ awscEntries: [{ name: "staging", full_access: true }] });
+  p.ctx.renderSpawnReach();
+  p.reach.querySelector(".reach-sum").click();
+  p.ctx.renderSpawnReach(); // any form change redraws the box
+  assert.strictEqual(p.reach.querySelector(".reach-sum").attrs["aria-expanded"], "true", "the user's open stands while the dialog is open");
+  assert.strictEqual(p.reach.querySelector(".reach-body").hidden, false);
+  const danger = p.reach.querySelector(".reach-sum").querySelectorAll(".tone-danger");
+  assert.deepStrictEqual(danger.map((n) => n.textContent), ["AWS staging (full access)"]);
+  p.reach.dataset.open = ""; // the dialog opening again resets it
+  p.ctx.renderSpawnReach();
+  assert.strictEqual(p.reach.querySelector(".reach-sum").attrs["aria-expanded"], "false");
+});
+
+test("renderSpawnReach hands the summary the same input as the rows (tier, own login, clone)", () => {
+  const p = page({ spawnOwnLoginPicked: () => ["aws"], spawnCurrentTier: () => "host", spawnWhere: () => ({ runtime: "host", clone: false }) });
+  p.ctx.renderSpawnReach();
+  assert.strictEqual(p.summaries.length, 1);
+  assert.strictEqual(p.summaries[0].tier, "host");
+  assert.deepStrictEqual(p.summaries[0].ownLogin, ["aws"]);
+  assert.strictEqual(p.summaries[0].clone, false);
+  assert.strictEqual(p.reach.querySelector(".reach-sum").textContent, "What it gets: AWS your login · GitHub culiops · websites: not contained ▸");
 });
 
 test("renderSpawnReach on the phone, a git folder (spawnPhoneGitRepo): the rows start with the private copy, the original and the work home (R2)", () => {
@@ -242,7 +294,9 @@ test("renderSpawnReach with a box-less machine paints the needs-a-box rows alone
   assert.doesNotThrow(() => p.ctx.renderSpawnReach());
   assert.strictEqual(p.calls.length, 0, "reachRows would describe the host");
   const want = spawnReachNeedsBox("Docker is not installed").map((r) => [r.k, r.v]);
-  assert.deepStrictEqual(drawn(p.reach), ["This agent will be able to", want]);
+  assert.deepStrictEqual(drawn(p.reach), ["What it gets", want]);
+  assert.strictEqual(p.reach.children[0].className, "sr-title", "a title and rows, no summary button: the reason is shown, not hidden behind a click");
+  assert.strictEqual(p.reach.querySelectorAll(".reach-sum").length, 0);
   assert.ok(p.reach.querySelector(".tone-warn"));
 });
 
@@ -252,7 +306,7 @@ test("renderSpawnReach with the store locked and no creds answer yet does not th
     p.ctx.spawnCreds = creds;
     assert.doesNotThrow(() => p.ctx.renderSpawnReach(), JSON.stringify(creds));
     const d = drawn(p.reach);
-    assert.strictEqual(d[0], "This agent will be able to");
+    assert.strictEqual(d[0], "What it gets: AWS staging · GitHub culiops ▸");
     assert.ok(d[1].length >= 1, "never a title over an empty grid");
   }
 });
@@ -356,4 +410,16 @@ test("setSpawnWsCheck repaints the reach box from the check answer (C-L4), throu
   const check = { git_repo: "/home/u/work/repo" };
   ctx.setSpawnWsCheck(check);
   assert.deepStrictEqual(seen, [check], "the reach box repaints once, after the check is stored");
+});
+
+test("the reach summary is a button styled on the phone and the desktop; the danger tone and the open body have rules", () => {
+  const sum = phoneRule("#spawn-reach .reach-sum");
+  assert.match(sum, /color:\s*var\(--fg\)/);
+  assert.match(sum, /text-align:\s*left/);
+  assert.match(phoneRule(".tone-danger"), /color:\s*var\(--danger\)/);
+  const desk = rulesOf(read("desktop.css")).filter((r) => r.sel.includes("#spawn-reach .reach-sum")).map((r) => r.body).join(" ");
+  assert.match(desk, /text-align:\s*left/);
+  assert.match(desk, /cursor:\s*pointer/);
+  assert.match(rulesOf(read("desktop.css")).filter((r) => r.sel.includes("#spawn .tone-danger")).map((r) => r.body).join(" "), /color:\s*var\(--red\)/);
+  assert.match(read("index.html"), /id="spawn-reach" role="group" aria-label="What it gets"/);
 });

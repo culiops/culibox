@@ -12,23 +12,20 @@ const TP_NO_CLONE = "This profile has no clone setup (Settings ⚙ › profile �
 const TP_VM_LINE = "Box VM is stopped; starting it takes about a minute.";
 // A git repo boxes only as a private copy (#371): the in-place card says so, and the clone card makes the copy first.
 const TP_GIT_COPY = "A git repo boxes as a private copy";
-const TP_CONVERT_LINE = "Makes a private copy of this repo first.";
 // No card can start a git folder here (#371 C1): Host is never chosen for the user, so Start waits with this reason.
 const TP_NO_CARD = "A git repo boxes as a private copy, which is not available here";
 
-// What a private copy leaves out (#387): one source for every place that says it (the Box · clone card, the phone's copy line, and
-// copydialog.js's CD_NOT_SEE). The parts are here and the sentences are made from them, so the wording cannot drift.
+// What a private copy leaves out (#387): the one list copydialog.js's CD_NOT_SEE is made from, so the wording cannot drift.
 const TP_LEAVES = ["uncommitted", "untracked", "gitignored"];
-// tierLeaves: "uncommitted, untracked or gitignored files" (conj "or") / "Uncommitted, untracked and gitignored files" (conj "and", cap).
-function tierLeaves(conj, cap) {
-  const s = TP_LEAVES.slice(0, -1).join(", ") + " " + conj + " " + TP_LEAVES[TP_LEAVES.length - 1] + " files";
-  return cap ? s.charAt(0).toUpperCase() + s.slice(1) : s;
+// tierLeaves: "uncommitted, untracked or gitignored files" (conj "or").
+function tierLeaves(conj) {
+  return TP_LEAVES.slice(0, -1).join(", ") + " " + conj + " " + TP_LEAVES[TP_LEAVES.length - 1] + " files";
 }
-// The card's row and the phone's sentence.
-const TP_NOT_IN_COPY = tierLeaves("and", true) + ".";
-// The profile editor's own label for clone_share (pfv-workspace.js), not the config key: the web UI never shows the key.
-const TP_NOT_IN_COPY_HOW = " Share files read-only under the profile's \"Files to share from your repo\".";
-const TP_PHONE_NOT_IN_COPY = " " + tierLeaves("and", true) + " are not in it.";
+// What each card says, one line each (spec §7). The copy card's line is built in tierModel: its branch name is machine text.
+const TP_LINE_BOX = "Edits your folder live; the rest of the machine is hidden.";
+const TP_LINE_HOST = "Edits your folder live, as you, with your whole account.";
+// The first line inside the Host card once it is picked (#360: the credentials are a default, not a limit).
+const TP_HOST_CRED = "Credentials are the default, not a limit; your shell's rc files can override them.";
 
 // tierWhere: a card's request fields. Box · clone sends the same runtime as Box · in place; `clone` is what differs.
 function tierWhere(key) {
@@ -128,6 +125,65 @@ function tierDropsLine(drops, keeps) {
   return "Not on Host: " + tierJoin(drops) + "." + kept;
 }
 
+// tierLeftOutLine: the Host card's line about what a Host run leaves out ("" when nothing is).
+function tierLeftOutLine(drops) {
+  if (!Array.isArray(drops) || !drops.length) return "";
+  return "Left out on Host: " + tierJoin(drops) + ".";
+}
+
+// tierUsesParts: what a Host run of the project uses, as parts for the Host card's "Uses:" line (spec §7): each AWS connection
+// (a full-access one in the danger tone), the old-style inline AWS binding, GitHub, each token, then what Host still passes from the
+// project's own secrets and env (ProfileView.host_keeps, "GH_TOKEN secret" -> "secret GH_TOKEN"). A kind on this machine's login
+// (o.own: "aws", "github") reads "your login"; AWS on it lists no connection or binding, because the server drops the project's
+// AWS entries for that start (R4). o.conns is /api/meta's aws_connections, which marks full_access.
+// -> [{t, tone?: "danger"}]
+function tierUsesParts(profile, o) {
+  const p = profile || {};
+  const own = o && Array.isArray(o.own) ? o.own : [];
+  const names = (l) => (Array.isArray(l) ? l.filter((x) => typeof x === "string" && x !== "") : []);
+  const out = [];
+  if (own.includes("aws")) {
+    out.push({ t: "AWS your login" });
+  } else {
+    const full = tierHostFullAccess(p, o && o.conns);
+    for (const n of names(p.aws_connections)) out.push(full.includes(n) ? { t: "AWS " + n + " (full access)", tone: "danger" } : { t: "AWS " + n });
+    if (p.aws_inline) out.push({ t: "AWS binding" });
+  }
+  if (own.includes("github")) out.push({ t: "GitHub your login" });
+  else if (names(p.github_owners).length) out.push({ t: "GitHub the project's binding" });
+  for (const n of names(p.tokens)) out.push({ t: "token " + n });
+  for (const k of tierHostKeeps(p)) {
+    const m = /^(.+) (secret|env)$/.exec(k);
+    out.push({ t: m ? m[2] + " " + m[1] : k });
+  }
+  return out;
+}
+
+// tierUsesText: the Uses line as text ("" when there is nothing to use).
+function tierUsesText(parts) {
+  return Array.isArray(parts) && parts.length ? "Uses: " + parts.map((x) => x.t).join(" · ") : "";
+}
+
+// tierLineText: a card line (segs of {t}, {code} or {b}) as the text the user reads.
+function tierLineText(line) {
+  return line.map((s) => (s.t !== undefined ? s.t : s.b !== undefined ? s.b : s.code)).join("");
+}
+
+// tierPhoneLines: the phone's lines under its seg: the picked card's line and, on Host, the credentials line, Uses (no Change: the
+// phone takes the server default) and Left out (spec §12). -> string[] ([] with no card picked).
+function tierPhoneLines(model) {
+  const c = model && Array.isArray(model.cards) ? model.cards.find((x) => x.on) : null;
+  if (!c) return [];
+  const out = [tierLineText(c.line)];
+  if (c.key === "host" && model.host) {
+    out.push(model.host.cred);
+    const uses = tierUsesText(model.host.uses);
+    if (uses) out.push(uses);
+    if (model.host.leftOut) out.push(model.host.leftOut);
+  }
+  return out;
+}
+
 // tierHostState: Host is off when the server says the profile may not run there (ProfileView.host_block). host_drops does not
 // turn it off: Host runs with the box settings dropped and the bindings as its default credentials (host_guardrail), after a confirm.
 function tierHostState(profile) {
@@ -191,7 +247,10 @@ function tierConvert(o) {
   return o.pick === "clone" && tierCloneState({ profile: o.profile, cwd: o.cwd, home: o.home, git: o.git }).convert === true;
 }
 
-// tierModel: everything the cards need. o = {profile, cwd, home, picked, cloneUnavailable, vmStopped, short, git}.
+// tierModel: everything the cards need. o = {profile, cwd, home, picked, cloneUnavailable, vmStopped, short, git, ownLogin, conns}.
+// ownLogin: the kinds on this machine's login for this start; conns: /api/meta's aws_connections. Both only shape the Host lines.
+// Returns {pick, dflt, cards, none, host}: each card is {key, title, line, dflt, on, disabled, why, convert, vm} and `host` is
+// {cred, uses, leftOut}, the lines drawn inside the Host card while it is picked.
 // `picked` is the user's own choice ("" when they have not made one); it stands unless its card is now disabled.
 // `git` is the workspace check's answer for the folder ({repo, worktree, inside}), null for a folder that is not git: Box · in place
 // is then off, and the pick falls to the clone card (which converts). Never to Host: Host is preselected only for a profile saved
@@ -215,71 +274,32 @@ function tierModel(o) {
     none = TP_NO_CARD + why + "." + (host.ok ? " Pick Host to run it outside a box." : "");
   }
 
-  // <ws>: the folder an in-place spawn edits. On a profile's clone dir that is the repo it was cloned from, because picking
-  // in place moves the workspace there.
-  const cwd = String(o.cwd == null ? "" : o.cwd);
-  let ws = "the workspace";
-  if (p.clone_of && tierSamePath(cwd, p.default_cwd, o.home)) ws = short(p.clone_of);
-  else if (cwd !== "") ws = short(cwd);
-
-  const rest = { k: "Rest of machine", v: [{ t: "hidden" }] };
-  // The clone rows. The server omits auto_return when it is false. A profile with no copy yet gets the conversion, which drops
-  // clone_no_auto_return, so its new copy brings work home after each turn: the default sentence holds for it.
-  // merge_home (#370): MergeHome runs only after an automatic return (clone/return.go, ReturnAuto), never after the forced
-  // "Bring work home now", and only fast-forwards the checked-out branch to its box/<branch> (clean tracked files, nothing guarded).
-  const autoOff = !!p.clone_of && p.auto_return !== true;
-  const mergeHome = p.merge_home === true && !autoOff;
-  const cloneRows = [
-    mergeHome
-      ? { k: "Your folder", v: [{ b: "not touched while the agent works." }, { t: " The agent works on its own copy of the repo." }] }
-      : { k: "Your folder", v: [{ b: "files and checked-out branch not touched." }, { t: " The agent works on its own copy of the repo." }] },
-    autoOff
-      ? { k: "Its work", v: [{ t: "comes home when you press Bring work home now." }] }
-      : mergeHome
-        ? { k: "Its work", v: [{ t: "comes home after each agent turn as " }, { code: "box/<branch>" }, { t: " branches in your repo. Then your checked-out branch is fast-forwarded to its box/<branch> when that is possible (no diverged commits, no uncommitted changes to tracked files). Otherwise the box/<branch> branch stays for you to review." }] }
-        : { k: "Its work", v: [{ t: "comes home after each agent turn as " }, { code: "box/<branch>" }, { t: " branches in your repo, for you to review and merge." }] },
-    { k: "Not in the copy", v: [{ t: TP_NOT_IN_COPY + TP_NOT_IN_COPY_HOW }] },
-    rest,
-  ];
-  const rows = {
-    box: [
-      { k: "Your folder", v: [{ b: "edited live." }, { t: " Each change lands in " + ws + " as the agent makes it, uncommitted work included." }] },
-      rest,
-    ],
-    clone: cloneRows,
-    host: [
-      { k: "Your folder", v: [{ b: "edited live." }] },
-      { k: "Rest of machine", v: [{ b: "your whole account:" }, { t: " every file, key and network this machine has." }] },
-    ],
+  // One line per card (spec §7). A card that is off says why instead, as a sentence.
+  const lines = {
+    box: [{ t: TP_LINE_BOX }],
+    clone: [{ t: "Works on its own copy; your folder is not touched. Work comes home as " }, { code: "box/<branch>" }, { t: "." }],
+    host: [{ t: TP_LINE_HOST }],
   };
-  const allGuard = tierHostGuardrail(p);
-  const guard = tierOwnLoginGuard(allGuard, o.ownLogin);
-  if (guard.length) {
-    const g = tierGuardrailParts(guard);
-    rows.host.push({ k: "On Host", v: [{ b: g.subject }, { t: g.rest }] });
-  }
-  const ownText = Array.isArray(o.ownLogin) ? tierOwnDep("text")(o.ownLogin) : "";
-  if (ownText) rows.host.push({ k: tierOwnDep("row"), v: [{ b: ownText }] });
-  const drops = tierHostDrops(p);
-  if (drops.length) rows.host.push({ k: "Not on Host", v: [{ b: tierJoin(drops) + "." }] });
-  if (allGuard.length || drops.length) {
-    const keeps = tierHostKeeps(p);
-    if (keeps.length) rows.host.push({ k: "Still on Host", v: [{ b: tierJoin(keeps) + "." }] });
-  }
   const titles = { box: "Box · in place", clone: "Box · clone", host: "Host · not contained" };
 
   const cards = TP_KEYS.map((key) => ({
     key,
     title: titles[key],
+    line: state[key].ok ? lines[key] : [{ t: tierWhy(state[key].why) }],
     dflt: key === dflt,
     on: key === pick,
     disabled: !state[key].ok,
     why: state[key].why,
     convert: key === "clone" && state.clone.convert === true,
-    rows: rows[key],
     vm: o.vmStopped && key !== "host" ? TP_VM_LINE : "",
   }));
-  return { pick, dflt, cards, none };
+  // The lines inside the Host card once it is picked: the credentials line always, Uses and Left out when there is something to say.
+  const hostLines = {
+    cred: TP_HOST_CRED,
+    uses: tierUsesParts(p, { own: o.ownLogin, conns: o.conns }),
+    leftOut: tierLeftOutLine(tierHostDrops(p)),
+  };
+  return { pick, dflt, cards, none, host: hostLines };
 }
 
 // --- the DOM part -------------------------------------------------------------------------------------------------
@@ -315,9 +335,36 @@ function tierConvertNow() {
     tierConvert({ profile: currentProfile(), cwd: getCwd(), home: window.HOME_DIR || "", git: tierGitNow(), pick: el.dataset.value });
 }
 
-// tierCard: one button for one model card. It reads the card and never changes it (the box and clone cards share a row object).
-function tierCard(c) {
-  // tp-host is the one card with a class of its own: the host warning keys on it (desktop.css). Box and clone need none.
+// tierSegs: a line's segs as nodes into `into`: {b} bold, {code} machine text, {t} text.
+function tierSegs(into, segs) {
+  for (const s of segs) {
+    if (s.b !== undefined) into.append(tierEl("b", "", s.b));
+    else if (s.code !== undefined) into.append(tierEl("code", "", s.code));
+    else into.append(document.createTextNode(s.t));
+  }
+}
+
+// tierHostLines: the lines inside the Host card while it is picked (tierModel's `host`): the credentials line, then "Uses: ..." with
+// a full-access connection in the danger tone, then what Host leaves out. Each is one .tp-host-l; text goes in through nodes only.
+function tierHostLines(h) {
+  const out = [tierEl("span", "tp-host-l", h.cred)];
+  if (h.uses.length) {
+    const l = tierEl("span", "tp-host-l");
+    l.append(document.createTextNode("Uses: "));
+    h.uses.forEach((part, i) => {
+      if (i > 0) l.append(document.createTextNode(" · "));
+      l.append(part.tone ? tierEl("span", "tone-" + part.tone, part.t) : document.createTextNode(part.t));
+    });
+    out.push(l);
+  }
+  if (h.leftOut) out.push(tierEl("span", "tp-host-l", h.leftOut));
+  return out;
+}
+
+// tierCard: one button for one model card: the title and its one line, and on the picked Host card the Host lines (`host` is the
+// model's). It reads the card and never changes it.
+function tierCard(c, host) {
+  // tp-host is the one card with a class of its own: its pick keys on it (desktop.css). Box and clone need none.
   const b = tierEl("button", "tp" + (c.key === "host" ? " tp-host" : "") + (c.on ? " on" : "") + (c.disabled ? " dis" : ""));
   b.type = "button";
   b.setAttribute("type", "button");
@@ -331,24 +378,11 @@ function tierCard(c) {
   const ic = tierEl("span", "tp-i");
   ic.append(uiIcon(ICON_LOCKED["tier-" + c.key], { size: 14 }));
   const name = tierEl("span", "tp-n", c.title);
-  if (c.dflt) name.append(tierEl("span", "tp-dflt", "profile default"));
-  const rows = tierEl("span", "tp-d");
-  for (const r of c.rows) {
-    const v = tierEl("span", "tp-v");
-    for (const s of r.v) {
-      if (s.b !== undefined) v.append(tierEl("b", "", s.b));
-      else if (s.code !== undefined) v.append(tierEl("code", "", s.code));
-      else v.append(document.createTextNode(s.t));
-    }
-    rows.append(tierEl("span", "tp-k", r.k), v);
-  }
-  b.append(tierEl("span", "tp-rb"), ic, name, rows);
-  if (c.disabled && c.why) {
-    const why = tierEl("div", "tp-why");
-    why.append(uiIcon(ICON_STATUS.locked, { size: 12 }), tierEl("span", "", c.why));
-    b.append(why);
-  }
-  if (c.convert) b.append(tierEl("div", "tp-vm", TP_CONVERT_LINE));
+  if (c.dflt) name.append(tierEl("span", "tp-dflt", "default"));
+  const line = tierEl("span", "tp-l");
+  tierSegs(line, c.line);
+  b.append(tierEl("span", "tp-rb"), ic, name, line);
+  if (c.key === "host" && c.on && !c.disabled && host) b.append(...tierHostLines(host));
   if (c.vm) b.append(tierEl("div", "tp-vm", c.vm));
   return b;
 }
@@ -380,8 +414,9 @@ function renderTierPick() {
     profile: currentProfile(), cwd: getCwd(), home: window.HOME_DIR || "", picked: tierPicked,
     cloneUnavailable, vmStopped: tierVmStopped, short: shortPath, git: drawerDesktop() ? tierGitNow() : null,
     ownLogin: spawnOwnLoginPicked(), // #375: the kinds on this machine's login (only ever non-empty on the desktop Host card)
+    conns: typeof awscEntries !== "undefined" ? awscEntries : [], // /api/meta aws_connections: marks the full-access ones
   });
-  el.replaceChildren(...m.cards.map(tierCard));
+  el.replaceChildren(...m.cards.map((c) => tierCard(c, m.host)));
   el.dataset.value = m.pick;
   tierNone = m.none;
   // The seg is the phone's control and spawnWhere reads it there, so on the desktop it follows the cards: a window narrowed below
@@ -579,7 +614,8 @@ function spawnCwdFor(w) {
 
 if (typeof module !== "undefined" && module.exports) {
   module.exports = {
-    TP_KEYS, TP_NO_CARD, TP_NOT_IN_COPY, TP_NOT_IN_COPY_HOW, TP_PHONE_NOT_IN_COPY, tierLeaves, tierConvert, tierGitRepo, tierWhere, tierSamePath, tierWhy, tierHostState, tierCloneState, tierPreselect, tierOpensOn, tierOpensOnText, tierModel, tierVmFetch,
+    TP_KEYS, TP_NO_CARD, tierLeaves, tierConvert, tierGitRepo, tierWhere, tierSamePath, tierWhy, tierHostState, tierCloneState, tierPreselect, tierOpensOn, tierOpensOnText, tierModel, tierVmFetch,
     tierHostDrops, tierDropsLine, tierHostKeeps, tierHostGuardrail, tierGuardrailLine, tierHostFullAccess, tierOwnLoginGuard,
+    tierUsesParts, tierUsesText, tierLeftOutLine, tierPhoneLines,
   };
 }

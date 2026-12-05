@@ -1,5 +1,5 @@
 "use strict";
-// Batch C, Task 6 (ruling C-R2): the phone runs the same read-only /api/workspace/check, so its box line (#tier-explain-box)
+// Batch C, Task 6 (ruling C-R2): the phone runs the same read-only /api/workspace/check, so its box line (#tier-explain)
 // and its reach box can say "private copy" for a git folder. Nothing else on the phone may read the answer: the ws-check line,
 // the Start block, the tier cards, the copy dialog before the POST and add_root stay desktop-only (#340 freeze). The functions
 // are cut out of app.js and spawnpanel.js and run over the fake DOM, as empty-first.test.js does.
@@ -28,109 +28,153 @@ function fnSource(src, name) {
 
 const find = (n, id) => (n.id === id ? n : (n.children || []).reduce((hit, c) => hit || find(c, id), null));
 
-// The box line as index.html draws it: <b>box</b> — the agent sees only <span id="tier-explain-cwd"></span>.
-function boxLine(document) {
-  const line = new Node("div", document);
-  line.id = "tier-explain-box";
-  const b = new Node("b", document);
-  b.textContent = "box";
-  const span = new Node("span", document);
-  span.id = "tier-explain-cwd";
-  line.append(b, new Text(" — the agent sees only "), span, new Text("."));
-  return line;
-}
+const CLONE_LINE = "Works on its own copy; your folder is not touched. Work comes home as box/<branch>.";
+const BOX_LINE = "Edits your folder live; the rest of the machine is hidden.";
+const HOST_LINE = "Edits your folder live, as you, with your whole account.";
+const CRED_LINE = "Credentials are the default, not a limit; your shell's rc files can override them.";
 
-function page({ desktop = true, check = null, cwd = "", profile = { name: "claude" }, seg = "", boxRuntime = "runc" } = {}) {
+function page({ desktop = true, check = null, cwd = "", profile = { name: "claude" }, seg = "", boxRuntime = "runc", ownLogin = [], conns = [] } = {}) {
   const document = { createElement: (t) => new Node(t, document), createTextNode: (t) => new Text(t) };
-  const line = boxLine(document);
+  const box = new Node("div", document); // #tier-explain as index.html draws it: an empty box the lines go into
+  box.id = "tier-explain";
+  const warn = new Node("div", document);
+  warn.id = "runtime-warn";
+  warn.hidden = true;
   const ctx = vm.createContext({
-    document, console, boxRuntime,
+    document, console, boxRuntime, metaLoaded: true,
+    window: { HOME_DIR: "/home/u" },
     drawerDesktop: () => desktop,
     spawnWsCheck: check,
     getCwd: () => cwd,
     shortPath: (p) => p.replace("/home/u", "~"),
     currentProfile: () => profile,
     spawnWhere: () => (seg ? { runtime: seg } : {}),
-    $: (id) => find(line, id),
+    spawnOwnLoginPicked: () => ownLogin,
+    awscEntries: conns,
+    $: (id) => (id === "tier-explain" ? box : id === "runtime-warn" ? warn : null),
   });
   vm.runInContext(fnSource(read("spawnpanel.js"), "spawnCurrentTier"), ctx);
-  Object.assign(ctx, require("../static/tierpick.js")); // the sentence the copy line gains (#387)
+  Object.assign(ctx, require("../static/tierpick.js")); // tierModel and tierPhoneLines: the lines are the cards' own
   Object.assign(ctx, require("../static/copydialog.js")); // the dialog's own verdict on a folder it cannot copy
   vm.runInContext(["spawnCopyPossible", "spawnPhoneGitRepo", "updateTierExplain"].map((n) => fnSource(APP, n)).join("\n"), ctx);
-  return { ctx, line, el: (id) => (id === "tier-explain-box" ? line : find(line, id)) };
+  return { ctx, box, warn, lines: () => box.children.map((c) => c.textContent) };
 }
 
-test("phone, a git folder: the box line says it works on a private copy of the repo", () => {
+test("phone, Box with a git folder: the one line is the clone card's line", () => {
   const p = page({ desktop: false, check: { git_repo: "/home/u/work/repo", git_home: false }, cwd: "/home/u/work/repo", profile: { name: "claude" }, seg: "box" });
   p.ctx.updateTierExplain();
-  assert.strictEqual(p.el("tier-explain-box").textContent, "box: works on a private copy of ~/work/repo. Uncommitted, untracked and gitignored files are not in it.");
-  assert.strictEqual(p.line.children[0].tag, "b", "box stays the bold word");
-  assert.strictEqual(p.line.children[0].textContent, "box");
+  assert.deepStrictEqual(p.lines(), [CLONE_LINE]);
+  assert.ok(!/Uncommitted|private copy of/.test(p.box.textContent), "the old copy sentence is gone");
 });
 
-test("phone, a git folder with the seg empty and a box layer: still the box tier, so the same words", () => {
-  const p = page({ desktop: false, check: { git_repo: "/home/u/r", git_home: false }, cwd: "/home/u/r/sub", seg: "" });
-  assert.strictEqual(p.ctx.spawnPhoneGitRepo(), "/home/u/r");
-});
-
-test("phone, not a git folder (or no answer yet), or a profile that already holds a copy: the line is today's", () => {
-  for (const o of [{ check: null }, { check: { git_repo: "" } }, { check: { git_repo: "/home/u/r", git_home: false }, profile: { name: "c", clone_of: "/home/u/r" } }]) {
+test("phone, Box, not a git folder (or no answer yet): the in place card's line", () => {
+  for (const o of [{ check: null }, { check: { git_repo: "" } }, { check: { git_repo: "/home/u/r", git_worktree: true, git_home: false } }]) {
     const p = page({ desktop: false, cwd: "/home/u/w", profile: { name: "claude" }, seg: "box", ...o });
     p.ctx.updateTierExplain();
-    assert.strictEqual(p.el("tier-explain-box").textContent, "box — the agent sees only ~/w.");
+    assert.deepStrictEqual(p.lines(), [BOX_LINE], JSON.stringify(o));
   }
 });
 
-test("phone, a linked worktree or a repo at the home folder (or no git_home verdict): no copy is promised, today's line", () => {
-  for (const check of [{ git_repo: "/home/u/r", git_worktree: true, git_home: false }, { git_repo: "/home/u/r", git_home: true }, { git_repo: "/home/u/r", git_worktree: true, git_home: true }, { git_repo: "/home/u/r" }]) {
-    const p = page({ desktop: false, check, cwd: "/home/u/r", seg: "box" });
-    assert.strictEqual(p.ctx.spawnPhoneGitRepo(), "", JSON.stringify(check));
-    p.ctx.updateTierExplain();
-    assert.strictEqual(p.el("tier-explain-box").textContent, "box — the agent sees only ~/r.", JSON.stringify(check));
-  }
-  assert.strictEqual(page({ desktop: false, check: { git_repo: "/home/u/r", git_worktree: false, git_home: false }, seg: "box" }).ctx.spawnPhoneGitRepo(), "/home/u/r");
-});
-
-test("phone on the host tier, or with no box layer: no repo, today's line", () => {
-  for (const o of [{ seg: "host" }, { boxRuntime: "", seg: "" }]) {
-    const p = page({ desktop: false, check: { git_repo: "/home/u/r", git_home: false }, cwd: "/home/u/r", ...o });
-    assert.strictEqual(p.ctx.spawnPhoneGitRepo(), "", JSON.stringify(o));
-    p.ctx.updateTierExplain();
-    assert.strictEqual(p.el("tier-explain-box").textContent, "box — the agent sees only ~/r.");
-  }
-});
-
-test("desktop never reads the answer for the line: today's line, whatever the check says", () => {
-  const p = page({ desktop: true, check: { git_repo: "/home/u/r", git_home: false }, cwd: "/home/u/r", seg: "box" });
+test("phone, a profile that already holds a copy: the clone card's line, whatever the check says", () => {
+  const p = page({ desktop: false, check: { git_repo: "/home/u/r", git_home: false }, cwd: "/home/u/r", profile: { name: "c", clone_of: "/home/u/r", default_cwd: "/home/u/clones/r" }, seg: "box" });
   assert.strictEqual(p.ctx.spawnPhoneGitRepo(), "");
   p.ctx.updateTierExplain();
-  assert.strictEqual(p.el("tier-explain-box").textContent, "box — the agent sees only ~/r.");
+  assert.deepStrictEqual(p.lines(), [CLONE_LINE]);
 });
 
-test("the line goes back to today's words, with its folder span, when the repo goes away; the folder follows a later change", () => {
+test("phone on Host: the card line, the credentials line, Uses (no Change) and Left out", () => {
+  const profile = { name: "work", runtime: "box", aws_connections: ["staging-read"], github_owners: ["acme"], tokens: ["grafana-prod"], host_drops: ["1 extra folder"] };
+  const p = page({ desktop: false, cwd: "/home/u/work", profile, seg: "host" });
+  p.ctx.updateTierExplain();
+  assert.deepStrictEqual(p.lines(), [
+    HOST_LINE,
+    CRED_LINE,
+    "Uses: AWS staging-read · GitHub the project's binding · token grafana-prod",
+    "Left out on Host: 1 extra folder.",
+  ]);
+  assert.strictEqual(p.lines().length, 4);
+  assert.ok(!/Change/.test(p.box.textContent), "no Change on the phone: the server default applies");
+  // a profile with nothing bound: no Uses line, and nothing left out
+  const bare = page({ desktop: false, cwd: "/home/u/w", profile: { name: "sh", runtime: "host" }, seg: "host" });
+  bare.ctx.updateTierExplain();
+  assert.deepStrictEqual(bare.lines(), [HOST_LINE, CRED_LINE]);
+});
+
+test("phone on Host: a full-access connection is named in the Uses line", () => {
+  const p = page({ desktop: false, cwd: "/home/u/w", profile: { name: "w", aws_connections: ["prod-admin"] }, seg: "host", conns: [{ name: "prod-admin", full_access: true }] });
+  p.ctx.updateTierExplain();
+  assert.ok(p.lines().includes("Uses: AWS prod-admin (full access)"), JSON.stringify(p.lines()));
+});
+
+test("phone with no box layer, or no profile: the explain box is empty", () => {
+  const p = page({ desktop: false, cwd: "/home/u/r", boxRuntime: "", seg: "" });
+  p.ctx.updateTierExplain();
+  assert.deepStrictEqual(p.lines(), [], "no box layer: every session is host and the row is hidden");
+  const none = page({ desktop: false, profile: null, seg: "box" });
+  assert.doesNotThrow(() => none.ctx.updateTierExplain());
+  assert.deepStrictEqual(none.lines(), []);
+});
+
+test("a redraw replaces the lines instead of adding to them", () => {
   const p = page({ desktop: false, check: { git_repo: "/home/u/r", git_home: false }, cwd: "/home/u/r", seg: "box" });
   p.ctx.updateTierExplain();
-  assert.strictEqual(p.line.textContent, "box: works on a private copy of ~/r. Uncommitted, untracked and gitignored files are not in it.");
+  p.ctx.updateTierExplain();
+  assert.deepStrictEqual(p.lines(), [CLONE_LINE]);
   p.ctx.spawnWsCheck = null;
   p.ctx.updateTierExplain();
-  assert.strictEqual(p.line.textContent, "box — the agent sees only ~/r.");
-  assert.ok(find(p.line, "tier-explain-cwd"), "the folder span is back");
-  assert.strictEqual(p.line.children[0].tag, "b");
-  p.ctx.getCwd = () => "/home/u/other";
-  p.ctx.updateTierExplain();
-  assert.strictEqual(p.line.textContent, "box — the agent sees only ~/other.");
-  p.ctx.getCwd = () => "";
-  p.ctx.updateTierExplain();
-  assert.strictEqual(p.line.textContent, "box — the agent sees only the working dir.");
+  assert.deepStrictEqual(p.lines(), [BOX_LINE]);
 });
 
-test("updateTierExplain never writes innerHTML: the repo path reaches the line as text", () => {
+test("updateTierExplain never writes innerHTML: the lines reach the box as text", () => {
   const src = fnSource(APP, "updateTierExplain");
   assert.ok(!/innerHTML/.test(src.replace(/\/\/.*$/gm, "")));
-  const p = page({ desktop: false, check: { git_repo: "/home/u/<img src=x>", git_home: false }, cwd: "/home/u/x", seg: "box" });
+  const p = page({ desktop: false, cwd: "/home/u/x", profile: { name: "<img src=x>", github_owners: ["<b>acme</b>"] }, seg: "host" });
   p.ctx.updateTierExplain();
-  assert.strictEqual(p.line.textContent, "box: works on a private copy of ~/<img src=x>. Uncommitted, untracked and gitignored files are not in it.");
-  assert.strictEqual(p.line.children.every((c) => c.tag === "b" || c instanceof Text), true);
+  assert.ok(p.lines().includes("Uses: GitHub the project's binding"));
+  assert.strictEqual(p.box.children.every((c) => c.tag === "div" && c.children.length === 0), true, "each line is one div holding one text");
+});
+
+// ---- #runtime-warn: the Host sentence is gone; the unboxable-folder line stays ----------------------------------------------
+
+function warnPage({ seg = "box", cwd = "/home/u/w", boxable = true } = {}) {
+  const document = { createElement: (t) => new Node(t, document), createTextNode: (t) => new Text(t) };
+  const warn = new Node("div", document);
+  warn.id = "runtime-warn";
+  warn.hidden = false;
+  const segEl = new Node("div", document);
+  const ctx = vm.createContext({
+    document, console, boxRuntime: "runc", metaLoaded: true, workspacesCache: [], drawerDesktop: () => true,
+    syncSpawnPreview() {}, updateTierExplain() {}, syncSpawnVMFilter() {}, updateSpawnBoxOwned() {}, paintSpawnWsCheck() {},
+    window: { HOME_DIR: "/home/u" }, shortPath: (p) => p.replace("/home/u", "~"), getCwd: () => cwd,
+    spawnWhere: () => ({ runtime: seg }),
+    unboxableCwdReason: () => (boxable ? null : "it is your home folder"),
+    $: (id) => (id === "runtime-warn" ? warn : id === "runtime-seg" ? segEl : null),
+  });
+  vm.runInContext(fnSource(APP, "updateRuntimeWarning"), ctx);
+  return { ctx, warn };
+}
+
+test("#runtime-warn never says 'Runs on your host': on Host it is hidden", () => {
+  const p = warnPage({ seg: "host" });
+  p.warn.textContent = "stale";
+  p.ctx.updateRuntimeWarning();
+  assert.strictEqual(p.warn.hidden, true);
+  assert.ok(!/Runs on your host/.test(p.warn.textContent));
+  const hostBad = warnPage({ seg: "host", boxable: false });
+  hostBad.ctx.updateRuntimeWarning();
+  assert.strictEqual(hostBad.warn.hidden, true, "a folder that cannot be boxed says nothing on Host");
+  assert.ok(!/Runs on your host/.test(fnSource(APP, "updateRuntimeWarning")));
+  assert.ok(!/Runs on your host/.test(read("index.html").match(/<div class="warnbox" id="runtime-warn"[^>]*>[\s\S]*?<\/div>/)[0]));
+});
+
+test("#runtime-warn keeps the unboxable-folder line on Box", () => {
+  const p = warnPage({ seg: "box", boxable: false });
+  p.ctx.updateRuntimeWarning();
+  assert.strictEqual(p.warn.hidden, false);
+  assert.strictEqual(p.warn.textContent, "\u26a0 ~/w cannot be boxed \u2014 it is your home folder. Pick a project root, or choose host deliberately.");
+  const ok = warnPage({ seg: "box", boxable: true });
+  ok.ctx.updateRuntimeWarning();
+  assert.strictEqual(ok.warn.hidden, true);
 });
 
 test("the phone check feeds only the tier line and the reach box (R2)", () => {

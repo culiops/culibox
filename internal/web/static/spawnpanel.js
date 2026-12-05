@@ -354,11 +354,14 @@ function renderSpawnOwnLogin() {
   }
 }
 
-// renderSpawnReach paints the "This agent will be able to" box for what the form
+// renderSpawnReach paints the "What it gets" box for what the form
 // holds right now: the picked profile, the account and tier on screen, the
 // workspace typed. The instance's connections and tokens come from /api/meta
 // (awscEntries, stEntries); the elevate window and the store state from
 // /api/credentials; the imports row from /api/meta's bundle_imports.
+// It is closed to one summary line (reachSummary) and a click opens the rows (spec §7). Open stays while the dialog is open: the
+// box's data-open remembers it across redraws, and opening the dialog clears it. The needs-a-box box is the exception: it is
+// the reason Start waits, so it is shown whole under its title.
 function renderSpawnReach() {
   const box = $("spawn-reach");
   if (!box) return;
@@ -368,7 +371,7 @@ function renderSpawnReach() {
   // for a session that will not start there (#142).
   const gate = spawnBoxGate(spawnGateInput());
   if (gate.noLayer && gate.blocked) {
-    paintReachRows(box, spawnReachNeedsBox(boxUnavailableReason), { title: "This agent will be able to" });
+    paintReachRows(box, spawnReachNeedsBox(boxUnavailableReason), { title: REACH_TITLE });
     return;
   }
   const acct = !$("spawn-account-row").hidden ? $("spawn-account").value : "";
@@ -380,7 +383,7 @@ function renderSpawnReach() {
   // The phone has no cards: for a git folder its Start is refused and the private-copy dialog makes the copy (app.js spawnNeedsCopy),
   // so its rows are the same copy rows.
   const phoneRepo = spawnPhoneGitRepo();
-  const rows = reachRows({
+  const input = {
     profile: p,
     chosen: acct, // the account on screen names the row; the profile keeps its own pin for what the login rule can know (#384)
     accounts: accountsCache,
@@ -394,11 +397,15 @@ function renderSpawnReach() {
     ownLogin: spawnOwnLoginPicked(),
     bundleImports,
     desktop: !mobileActive(window.innerWidth), // "starting" on the desktop, the phone's "spawn" otherwise
+  };
+  paintReachRows(box, reachRows(input), {
+    summary: { parts: reachSummary(input), open: box.dataset.open === "1", onToggle: (on) => { box.dataset.open = on ? "1" : ""; } },
   });
-  paintReachRows(box, rows, { title: "This agent will be able to" });
 }
 
-// paintReachRows draws reachRows' rows into `box`, replacing what it held: the title, then one label/value grid
+// paintReachRows draws reachRows' rows into `box`, replacing what it held: the title (opts.title), or the summary button and a
+// body holding the rows (opts.summary = {parts, open, onToggle}: reachSummary's parts; a click shows or hides the body in place and
+// tells onToggle, so a focused button is not replaced), then one label/value grid
 // (frame M4.1) with a row per key. A value's tooltip is its full text (`full` when the row abbreviates a path);
 // a path inside it is its own mono span; an AWS row on a prod connection carries the red PROD tag after its name,
 // and its `danger` part (the full-access label) is a red span.
@@ -474,8 +481,35 @@ function paintReachRows(box, rows, opts) {
       grid.append(signInFlow(p));
     }
   }
-  kids.push(grid);
-  box.replaceChildren(...kids);
+  if (!o.summary) {
+    kids.push(grid);
+    box.replaceChildren(...kids);
+    return;
+  }
+  // Closed by default: the summary line is a button that shows the rows. A danger part (full access) is a span in the danger tone.
+  const sum = o.summary;
+  const body = spawnPanelEl("div", "reach-body");
+  body.hidden = sum.open !== true;
+  body.append(grid);
+  const btn = spawnPanelEl("button", "reach-sum");
+  btn.type = "button";
+  btn.setAttribute("type", "button");
+  const chev = spawnPanelEl("span", "reach-chev", sum.open === true ? " \u25be" : " \u25b8");
+  const head = [spawnPanelEl("span", "reach-t", REACH_TITLE + (sum.parts.length ? ": " : ""))];
+  sum.parts.forEach((part, i) => {
+    if (i > 0) head.push(document.createTextNode(" \u00b7 "));
+    head.push(part.tone ? spawnPanelEl("span", "tone-" + part.tone, part.t) : document.createTextNode(part.t));
+  });
+  btn.append(...head, chev);
+  btn.setAttribute("aria-expanded", sum.open === true ? "true" : "false");
+  btn.onclick = () => {
+    const on = btn.getAttribute("aria-expanded") !== "true";
+    btn.setAttribute("aria-expanded", on ? "true" : "false");
+    body.hidden = !on;
+    chev.textContent = on ? " \u25be" : " \u25b8";
+    if (typeof sum.onToggle === "function") sum.onToggle(on);
+  };
+  box.replaceChildren(btn, body);
 }
 
 // syncSpawnPreview: everything the dialog derives from the form. Called
@@ -582,6 +616,8 @@ async function spawnSignIn(profile) {
 // and repaint. A failed or stale read leaves the box as it was: never throws.
 function spawnPanelOpen() {
   spawnSSOReset();
+  const reach = $("spawn-reach");
+  if (reach) reach.dataset.open = ""; // "What it gets" starts closed on every open
   syncSpawnPreview();
   spawnCredsRefetch(); // the phone's reach box has a Store row too
   if (!spawnPanelOn()) return;

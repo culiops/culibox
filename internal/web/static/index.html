@@ -298,7 +298,7 @@
         </div>
         <div class="span2" id="spawn-nobox" role="status" hidden></div>
         <div class="span2" id="spawn-ws-row">
-          <label for="spawn-ws-input">Workspace</label>
+          <label for="spawn-ws-input">Folder</label>
           <input id="spawn-ws-input" type="text" role="combobox" autocomplete="off"
                  spellcheck="false" aria-expanded="false" aria-controls="spawn-ws-list"
                  aria-autocomplete="list" placeholder="~/project">
@@ -332,12 +332,9 @@
         </div>
         <div class="span2" id="spawn-acct-hint" role="status" hidden></div>
         <div class="span2" id="spawn-acct-paste" hidden></div>
-        <div class="span2 form-hint" id="tier-explain" style="display:none">
-          <div id="tier-explain-box"><b>box</b> — the agent sees only <span id="tier-explain-cwd"></span>.</div>
-          <div><b class="dgr">host</b> — the agent has your whole account.</div>
-        </div>
+        <div class="span2 form-hint" id="tier-explain" style="display:none"></div>
         <div class="span2" id="spawn-warn-row">
-          <div class="warnbox" id="runtime-warn" hidden>Runs on your host with your user's full access: files, keys, network.</div>
+          <div class="warnbox" id="runtime-warn" hidden></div>
         </div>
         <div class="span2" id="spawn-replies-row" hidden>
           <label class="spawn-check"><input id="spawn-replyable" type="checkbox"> Allow replies from the sidebar</label>
@@ -349,7 +346,7 @@
         </div>
         <div class="span2 form-hint" id="spawn-carry-note" tabindex="-1" role="status" hidden></div>
         <div class="span2" id="spawn-ownlogin" role="group" aria-label="Credentials on Host" hidden></div>
-        <div class="span2" id="spawn-reach" role="group" aria-label="This agent will be able to"></div>
+        <div class="span2" id="spawn-reach" role="group" aria-label="What it gets"></div>
         <div class="span2 spawn-unlock" id="spawn-unlock" role="region" aria-label="Unlock the secret store" hidden></div>
         <div class="dlg-err span2" id="spawn-err" role="alert"></div>
         <div class="spawn-actions span2">

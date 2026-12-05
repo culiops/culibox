@@ -14,8 +14,8 @@ const STATIC = path.join(__dirname, "..", "static");
 
 // script -> { name: typeof it must have }
 const NEW_GLOBALS = {
-  "spawnpreview.js": { pfKind: "function", pfFolder: "function", pfGroups: "function", pfSamePath: "function", PF_PROJECTS: "string", PF_TEMPLATES: "string" },
-  "tierpick.js": { tierOpensOn: "function", tierOpensOnText: "function" },
+  "spawnpreview.js": { pfKind: "function", pfFolder: "function", pfGroups: "function", pfSamePath: "function", PF_PROJECTS: "string", PF_TEMPLATES: "string", reachSummary: "function", REACH_TITLE: "string" },
+  "tierpick.js": { tierOpensOn: "function", tierOpensOnText: "function", tierUsesParts: "function", tierUsesText: "function", tierLeftOutLine: "function", tierPhoneLines: "function" },
 };
 
 for (const [file, names] of Object.entries(NEW_GLOBALS)) {
@@ -46,4 +46,17 @@ test("spawnRuntimeDefault and tierOpensOn work as page globals once tier.js and 
   assert.strictEqual(vm.runInContext("spawnRuntimeDefault({ runtime: 'host', host_guardrail: ['AWS binding'] }, 'runc')", ctx), "box");
   assert.strictEqual(vm.runInContext("tierOpensOn({ profile: { name: 'p' }, cwd: '/h/x', home: '/h', git: { repo: '/h/x' } })", ctx), "clone");
   assert.strictEqual(vm.runInContext("tierOpensOnText('clone')", ctx), "Box · clone (automatic)");
+});
+
+// Task 3: the Host lines and the reach summary, called bare. tier.js is loaded because tierLeftOutLine joins with tierJoinWords;
+// spawnpreview.js reads sessionrow.js's AWS_FULL_ACCESS_TEXT only for the rows, never for the summary.
+test("the Host lines and reachSummary work as page globals (vm, no require)", () => {
+  const ctx = vm.createContext({});
+  for (const f of ["tier.js", "tierpick.js", "spawnpreview.js"]) new vm.Script(fs.readFileSync(path.join(STATIC, f), "utf8"), { filename: f }).runInContext(ctx);
+  assert.strictEqual(vm.runInContext("typeof module + typeof require", ctx), "undefinedundefined");
+  assert.strictEqual(vm.runInContext("tierUsesText(tierUsesParts({ aws_connections: ['a'], tokens: ['t'] }, { own: [], conns: [] }))", ctx), "Uses: AWS a · token t");
+  assert.strictEqual(vm.runInContext("tierLeftOutLine(['context paths', 'a setting'])", ctx), "Left out on Host: context paths and a setting.");
+  assert.strictEqual(vm.runInContext("tierPhoneLines(tierModel({ profile: { name: 'p' }, cwd: '/h/x', home: '/h', picked: 'host' })).length", ctx), 2);
+  assert.strictEqual(vm.runInContext("reachSummary({ profile: { aws_connections: ['a'], network: 'open' }, tier: 'box', meta: { aws_connections: [{ name: 'a' }] } }).map((p) => p.t).join('|')", ctx),
+    "AWS a|websites: any public website");
 });
