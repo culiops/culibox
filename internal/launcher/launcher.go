@@ -785,6 +785,25 @@ func (l *AgentLauncher) TokensFor(agent string) (tokens, pats []config.StaticTok
 	return tokens, pats, nil
 }
 
+// SpawnEnvFor names what a spawn of the profile gets from its own `env` and
+// `secrets` (the spawn_env audit row, #414 D6): the env keys sorted, the secret
+// names in profile order. Names only, never a value. Both are nil for a profile
+// with none (or an unknown profile).
+func (l *AgentLauncher) SpawnEnvFor(agent string) (env, secrets []string) {
+	cfg, ok := l.agent(agent)
+	if !ok {
+		return nil, nil
+	}
+	for k := range cfg.Env {
+		env = append(env, k)
+	}
+	slices.Sort(env)
+	if len(cfg.Secrets) > 0 {
+		secrets = slices.Clone(cfg.Secrets)
+	}
+	return env, secrets
+}
+
 // CloneFor returns a copy of the profile's clone spec, or nil, nil for a profile
 // without clone_of (or an unknown one). A stored clone that no longer validates
 // is an error, never a partial spec: the spawn is refused rather than run

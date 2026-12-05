@@ -245,6 +245,10 @@ func classifySpawnErr(err error) (status int, msg, code string) {
 		// A fixed text: the wrapped error names the host path of profiles.json,
 		// which stays in the log (as writeSaveErr does for a save).
 		return http.StatusBadRequest, profilesNewerSpawnMsg, ""
+	case errors.Is(err, session.ErrSpawnEnvAudit):
+		// Nothing was started: the spawn_env row of a start that passes a secret could not be written (#414 D6).
+		// Before ErrSpawnAudit, which it wraps: its own words, the same status and code.
+		return http.StatusServiceUnavailable, session.ErrSpawnEnvAudit.Error(), "audit_unavailable"
 	case errors.Is(err, session.ErrSpawnAudit):
 		// Nothing was started: the audit row of a Host session on this machine's login could not be written.
 		return http.StatusServiceUnavailable, session.ErrSpawnAudit.Error(), "audit_unavailable"

@@ -3,7 +3,10 @@ package session
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
+	"log"
 	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -12,16 +15,22 @@ import (
 	"testing"
 	"time"
 
+	"github.com/culiops/culibox/internal/account"
 	"github.com/culiops/culibox/internal/box"
 	"github.com/culiops/culibox/internal/config"
 	"github.com/culiops/culibox/internal/launcher"
 )
 
-// fakeSpawnAudit records what the Manager asks it to audit.
+// fakeSpawnAudit records what the Manager asks it to audit. err fails the
+// host_own_login rows, envErr the spawn_env rows; onEnv runs at each
+// spawn_env write (outside the lock), before the row is kept.
 type fakeSpawnAudit struct {
-	mu   sync.Mutex
-	recs []HostOwnLoginRecord
-	err  error
+	mu      sync.Mutex
+	recs    []HostOwnLoginRecord
+	err     error
+	envRecs []SpawnEnvRecord
+	envErr  error
+	onEnv   func(SpawnEnvRecord)
 }
 
 func (f *fakeSpawnAudit) RecordHostOwnLogin(r HostOwnLoginRecord) error {
@@ -34,10 +43,32 @@ func (f *fakeSpawnAudit) RecordHostOwnLogin(r HostOwnLoginRecord) error {
 	return nil
 }
 
+func (f *fakeSpawnAudit) RecordSpawnEnv(r SpawnEnvRecord) error {
+	f.mu.Lock()
+	hook := f.onEnv
+	f.mu.Unlock()
+	if hook != nil {
+		hook(r)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.envErr != nil {
+		return f.envErr
+	}
+	f.envRecs = append(f.envRecs, r)
+	return nil
+}
+
 func (f *fakeSpawnAudit) records() []HostOwnLoginRecord {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return slices.Clone(f.recs)
+}
+
+func (f *fakeSpawnAudit) envRecords() []SpawnEnvRecord {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.envRecs)
 }
 
 // ownLoginAudits is the fake audit ownLoginHarness installed, by manager.
@@ -870,5 +901,247 @@ func TestDefaultOwnLogin(t *testing.T) {
 		if got := defaultOwnLogin(c.bound, c.machine); !slices.Equal(got, c.want) {
 			t.Errorf("defaultOwnLogin(%q, %q) = %q, want %q", c.bound, c.machine, got, c.want)
 		}
+	}
+}
+
+// D6 (#414): every start that passes the profile's env, its secrets or an
+// account token writes one spawn_env row, names only, on both tiers.
+
+// envLauncher is an unbound profile that names its own env and secrets the
+// way the real launcher does (SpawnEnvFor: env keys sorted, secrets in profile
+// order) and runs under acct. Its Build env carries the values, so a test can
+// tell that none of them reach the audit record.
+type envLauncher struct {
+	tieredLauncher
+	env, secrets []string
+	acct         account.Resolved
+}
+
+func (l envLauncher) SpawnEnvFor(string) ([]string, []string) {
+	return slices.Clone(l.env), slices.Clone(l.secrets)
+}
+
+func (l envLauncher) AccountFor(launcher.SpawnSpec) (account.Resolved, error) { return l.acct, nil }
+
+func (l envLauncher) Build(spec launcher.SpawnSpec) ([]string, []string, error) {
+	argv, env, err := l.tieredLauncher.Build(spec)
+	return argv, append(slices.Clone(env), "B=1", "A=2", "C=sv-c", "D=sv-d"), err
+}
+
+var _ SpawnEnvResolver = envLauncher{}
+var _ SpawnEnvResolver = (*launcher.AgentLauncher)(nil)
+
+// tokenAccount is a named account whose token reaches the session.
+func tokenAccount() account.Resolved {
+	return account.Resolved{
+		Account:   account.Account{Name: "work", Provider: account.ProviderClaude, TokenSecret: "WORK_TOKEN"},
+		ConfigDir: "/d/work/claude",
+	}
+}
+
+type spawnEnvHarness struct {
+	m     *Manager
+	audit *fakeSpawnAudit
+	fb    *fakeBackend
+	boxes *fakeBoxes
+}
+
+// newSpawnEnvHarness runs l on a fake backend (so the test sees when the
+// process is created) and a fake box layer, with a fake spawn audit; noAudit
+// leaves the auditor unset.
+func newSpawnEnvHarness(t *testing.T, l envLauncher, noAudit bool) *spawnEnvHarness {
+	t.Helper()
+	h := &spawnEnvHarness{audit: &fakeSpawnAudit{}, fb: newFakeBackend(), boxes: &fakeBoxes{}}
+	h.m = NewManager(l, h.fb, 1<<16, time.Minute)
+	if err := h.m.SetSidecarPath(filepath.Join(t.TempDir(), "sessions.json")); err != nil {
+		t.Fatal(err)
+	}
+	h.m.SetBoxes(h.boxes)
+	if !noAudit {
+		h.m.SetSpawnAudit(h.audit)
+	}
+	return h
+}
+
+func (h *spawnEnvHarness) created() int {
+	h.fb.mu.Lock()
+	defer h.fb.mu.Unlock()
+	return len(h.fb.created)
+}
+
+var sleepArgv = []string{"sh", "-c", "sleep 30"}
+
+// lockedBuf is a log sink safe for the goroutines that may log meanwhile.
+type lockedBuf struct {
+	mu sync.Mutex
+	b  strings.Builder
+}
+
+func (w *lockedBuf) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.b.Write(p)
+}
+
+func (w *lockedBuf) String() string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.b.String()
+}
+
+func captureLog(t *testing.T) *lockedBuf {
+	t.Helper()
+	w := &lockedBuf{}
+	prev, flags := log.Writer(), log.Flags()
+	log.SetOutput(w)
+	t.Cleanup(func() { log.SetOutput(prev); log.SetFlags(flags) })
+	return w
+}
+
+func TestSpawnEnvRowBothTiers(t *testing.T) {
+	for _, tier := range []string{config.RuntimeBox, config.RuntimeHost} {
+		l := envLauncher{tieredLauncher: tieredLauncher{argv: sleepArgv, runtime: tier},
+			env: []string{"A", "B"}, secrets: []string{"C", "D"}, acct: tokenAccount()}
+		h := newSpawnEnvHarness(t, l, false)
+		createdAtRow := -1
+		h.audit.onEnv = func(SpawnEnvRecord) { createdAtRow = h.created() }
+		s, err := h.m.Spawn(launcher.SpawnSpec{Agent: "p", Cwd: t.TempDir(), Actor: "bearer"})
+		if err != nil {
+			t.Fatalf("%s: %v", tier, err)
+		}
+		t.Cleanup(func() { _ = h.m.Kill(s.ID) })
+		want := SpawnEnvRecord{SessionID: s.ID, Profile: "p", Tier: tier, Actor: "bearer",
+			Env: []string{"A", "B"}, Secrets: []string{"C", "D"}, AccountToken: true}
+		recs := h.audit.envRecords()
+		if len(recs) != 1 || !reflect.DeepEqual(recs[0], want) {
+			t.Fatalf("%s: spawn_env rows = %+v, want [%+v]", tier, recs, want)
+		}
+		if createdAtRow != 0 || h.created() != 1 {
+			t.Fatalf("%s: processes created when the row was written = %d (after: %d), want 0 then 1", tier, createdAtRow, h.created())
+		}
+		if b, _ := json.Marshal(recs[0]); strings.Contains(string(b), "=") || strings.Contains(string(b), "sv-") {
+			t.Fatalf("%s: the record carries a value: %s", tier, b)
+		}
+		if rows := h.audit.records(); len(rows) != 0 {
+			t.Fatalf("%s: host_own_login rows = %+v, want none", tier, rows)
+		}
+	}
+}
+
+// The actor of a start that names none is "web", as on the host_own_login row.
+func TestSpawnEnvRowWebActor(t *testing.T) {
+	l := envLauncher{tieredLauncher: tieredLauncher{argv: sleepArgv, runtime: config.RuntimeHost}, env: []string{"A"}}
+	h := newSpawnEnvHarness(t, l, false)
+	s, err := h.m.Spawn(launcher.SpawnSpec{Agent: "p", Cwd: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = h.m.Kill(s.ID) })
+	want := SpawnEnvRecord{SessionID: s.ID, Profile: "p", Tier: config.RuntimeHost, Actor: "web", Env: []string{"A"}}
+	if recs := h.audit.envRecords(); len(recs) != 1 || !reflect.DeepEqual(recs[0], want) {
+		t.Fatalf("spawn_env rows = %+v, want [%+v]", recs, want)
+	}
+}
+
+func TestSpawnEnvAuditFailureRefusesWithSecret(t *testing.T) {
+	cases := map[string]envLauncher{
+		"a secret":         {env: []string{"A"}, secrets: []string{"C"}, acct: account.DefaultResolved("")},
+		"an account token": {acct: tokenAccount()},
+	}
+	for name, l := range cases {
+		for _, tier := range []string{config.RuntimeBox, config.RuntimeHost} {
+			for _, noAudit := range []bool{false, true} {
+				what := fmt.Sprintf("%s on %s (no auditor: %v)", name, tier, noAudit)
+				l.tieredLauncher = tieredLauncher{argv: sleepArgv, runtime: tier}
+				h := newSpawnEnvHarness(t, l, noAudit)
+				h.audit.envErr = errors.New("disk full")
+				logs := captureLog(t)
+				s, err := h.m.Spawn(launcher.SpawnSpec{Agent: "p", Cwd: t.TempDir()})
+				if s != nil {
+					t.Cleanup(func() { _ = h.m.Kill(s.ID) })
+				}
+				if !errors.Is(err, ErrSpawnAudit) {
+					t.Fatalf("%s: err = %v, want one that wraps ErrSpawnAudit", what, err)
+				}
+				// Its own words: not the Host own-login text (R5).
+				if err.Error() != ErrSpawnEnvAudit.Error() || err.Error() == ErrSpawnAudit.Error() {
+					t.Fatalf("%s: err = %q, want %q", what, err, ErrSpawnEnvAudit)
+				}
+				if n := len(h.m.List()); n != 0 || h.created() != 0 {
+					t.Fatalf("%s: %d sessions, %d processes after a refused spawn", what, n, h.created())
+				}
+				wantBoxes := 0
+				if tier == config.RuntimeBox {
+					wantBoxes = 1 // the row comes after Wrap: the box is given back
+				}
+				if wraps, releases, _ := h.boxes.counts(); wraps != wantBoxes || releases != wantBoxes {
+					t.Fatalf("%s: %d boxes wrapped, %d released, want %d each", what, wraps, releases, wantBoxes)
+				}
+				if !strings.Contains(logs.String(), "spawn_env audit") {
+					t.Fatalf("%s: log = %q, want the failure logged", what, logs.String())
+				}
+			}
+		}
+	}
+}
+
+func TestSpawnEnvAuditFailureLogsWithEnvOnly(t *testing.T) {
+	for _, tier := range []string{config.RuntimeBox, config.RuntimeHost} {
+		for _, noAudit := range []bool{false, true} {
+			what := fmt.Sprintf("%s (no auditor: %v)", tier, noAudit)
+			l := envLauncher{tieredLauncher: tieredLauncher{argv: sleepArgv, runtime: tier},
+				env: []string{"A", "B"}, acct: account.DefaultResolved("")}
+			h := newSpawnEnvHarness(t, l, noAudit)
+			h.audit.envErr = errors.New("disk full")
+			logs := captureLog(t)
+			s, err := h.m.Spawn(launcher.SpawnSpec{Agent: "p", Cwd: t.TempDir()})
+			if err != nil {
+				t.Fatalf("%s: a start with env names only was refused: %v", what, err)
+			}
+			t.Cleanup(func() { _ = h.m.Kill(s.ID) })
+			if h.created() != 1 {
+				t.Fatalf("%s: %d processes, want 1", what, h.created())
+			}
+			got := logs.String()
+			if !strings.Contains(got, "session "+s.ID+": spawn_env audit") {
+				t.Fatalf("%s: log = %q, want the failed row logged for %s", what, got, s.ID)
+			}
+			if strings.Contains(got, "sv-") || strings.Contains(got, "A=2") || strings.Contains(got, "B=1") {
+				t.Fatalf("%s: a value reached the log: %q", what, got)
+			}
+		}
+	}
+}
+
+func TestNoSpawnEnvRowWithoutEnv(t *testing.T) {
+	noToken := tokenAccount()
+	noToken.TokenSecret = ""
+	for name, acct := range map[string]account.Resolved{"default account": account.DefaultResolved(""), "account without a token": noToken} {
+		for _, tier := range []string{config.RuntimeBox, config.RuntimeHost} {
+			l := envLauncher{tieredLauncher: tieredLauncher{argv: sleepArgv, runtime: tier}, acct: acct}
+			h := newSpawnEnvHarness(t, l, false)
+			s, err := h.m.Spawn(launcher.SpawnSpec{Agent: "p", Cwd: t.TempDir()})
+			if err != nil {
+				t.Fatalf("%s on %s: %v", name, tier, err)
+			}
+			t.Cleanup(func() { _ = h.m.Kill(s.ID) })
+			if recs := h.audit.envRecords(); len(recs) != 0 {
+				t.Fatalf("%s on %s: spawn_env rows = %+v, want none", name, tier, recs)
+			}
+		}
+	}
+	// The default account's token secret never reaches the session (Build
+	// skips it), so it writes no row either.
+	def := account.DefaultResolved("")
+	def.TokenSecret = "WORK_TOKEN"
+	l := envLauncher{tieredLauncher: tieredLauncher{argv: sleepArgv, runtime: config.RuntimeHost}, acct: def}
+	h := newSpawnEnvHarness(t, l, false)
+	s, err := h.m.Spawn(launcher.SpawnSpec{Agent: "p", Cwd: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = h.m.Kill(s.ID) })
+	if recs := h.audit.envRecords(); len(recs) != 0 {
+		t.Fatalf("default account: spawn_env rows = %+v, want none", recs)
 	}
 }

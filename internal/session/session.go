@@ -305,6 +305,15 @@ type TokenResolver interface {
 	TokensFor(agent string) (tokens, pats []config.StaticToken, err error)
 }
 
+// SpawnEnvResolver is implemented by launchers that can name what a spawn of a
+// profile gets from its own env and secrets: the env keys sorted, the secret
+// names in profile order. Names only, never a value: they go into the
+// spawn_env audit row (#414 D6). Optional, like TokenResolver: without it that
+// row names no env or secret.
+type SpawnEnvResolver interface {
+	SpawnEnvFor(agent string) (env, secrets []string)
+}
+
 // EgressResolver is implemented by launchers that know a profile's network
 // policy: extra allowlist hosts and the open flag. Optional, like AWSResolver:
 // without it a session has no policy. It matters only to a bound session.
@@ -3368,6 +3377,27 @@ func (m *Manager) Spawn(spec launcher.SpawnSpec) (*Session, error) {
 		// The row is written before the process starts, and a failed write
 		// refuses the spawn: the deferred cleanup releases the Host socket.
 		if err := m.auditHostOwnLogin(HostOwnLoginRecord{SessionID: id, Profile: spec.Agent, Cwd: spec.Cwd, Actor: ownActor, Kinds: slices.Clone(own)}); err != nil {
+			return nil, err
+		}
+	}
+	// D6 (#414): on both tiers, a start that passes the profile's env or
+	// secrets, or an account token (the launcher injects it under the same
+	// condition), writes one spawn_env row of names before the process starts.
+	// With a secret or the token a failed write refuses the spawn: the box goes
+	// back here, the deferred cleanup releases the Host socket.
+	var envNames, secretNames []string
+	if r, ok := m.launcher.(SpawnEnvResolver); ok {
+		envNames, secretNames = r.SpawnEnvFor(spec.Agent)
+	}
+	acctToken := acct.TokenSecret != "" && !acct.IsDefault
+	if len(envNames) > 0 || len(secretNames) > 0 || acctToken {
+		tier := config.RuntimeHost
+		if runtime == config.RuntimeBox {
+			tier = config.RuntimeBox
+		}
+		if err := m.auditSpawnEnv(SpawnEnvRecord{SessionID: id, Profile: spec.Agent, Tier: tier, Actor: ownActor,
+			Env: envNames, Secrets: secretNames, AccountToken: acctToken}); err != nil {
+			m.releaseBoxNamed(boxName)
 			return nil, err
 		}
 	}

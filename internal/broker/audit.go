@@ -345,6 +345,10 @@ const (
 	// CredHostOwnLogin records a Host session started on this machine's own
 	// GitHub and/or AWS login instead of the credential binding (#375).
 	CredHostOwnLogin = "host_own_login"
+	// CredSpawnEnv records the names a session started with from its profile's
+	// env and secrets, and whether it got an account token (#414 D6), on Box
+	// and on Host. Names only, never a value.
+	CredSpawnEnv = "spawn_env"
 )
 
 // maxCredDetail bounds a credential event's detail in bytes.

@@ -189,6 +189,11 @@ func settingsParts(r rawRow) []Part {
 	if r.b == sessionKind && r.a == hostOwnLoginAction {
 		return hostOwnLoginParts(r)
 	}
+	if r.b == sessionKind && r.a == spawnEnvAction {
+		if p := spawnEnvParts(r.e); p != nil {
+			return p
+		}
+	}
 	kind, action := words(r.b), words(r.a)
 	if r.c == "" {
 		return compact(txt(joinNonEmpty(kind, action)))
@@ -207,11 +212,103 @@ func settingsParts(r rawRow) []Part {
 }
 
 // sessionKind and hostOwnLoginAction are the cred_audit kind and action of a
-// Host session started on this machine's own login (web/broker.CredHostOwnLogin).
+// Host session started on this machine's own login (web/broker.CredHostOwnLogin);
+// spawnEnvAction is the env and secret names a session started with
+// (broker.CredSpawnEnv, #414 D6).
 const (
 	sessionKind        = "session"
 	hostOwnLoginAction = "host_own_login"
+	spawnEnvAction     = "spawn_env"
 )
+
+// spawnEnvParts: "Session <id> got env A, B and secrets C, D (Host)", with
+// "the account token" as the last item when it was passed. The detail is
+// "tier=<box|host> session=<id> env=A,B secrets=C,D account_token=<yes|no>"
+// (cmd/culibox spawnEnvDetail); a cut list keeps its "+N more". nil when the
+// detail is not in that shape, so the caller falls back to the plain line.
+func spawnEnvParts(detail string) []Part {
+	rest, ok := strings.CutPrefix(detail, "tier=")
+	if !ok {
+		return nil
+	}
+	tier, rest, ok1 := strings.Cut(rest, " session=")
+	id, rest, ok2 := strings.Cut(rest, " env=")
+	env, rest, ok3 := strings.Cut(rest, " secrets=")
+	secrets, token, ok4 := strings.Cut(rest, " account_token=")
+	if !ok1 || !ok2 || !ok3 || !ok4 || id == "" {
+		return nil
+	}
+	var groups [][]Part
+	if g := spawnEnvGroup("env ", env); g != nil {
+		groups = append(groups, g)
+	}
+	if g := spawnEnvGroup("secrets ", secrets); g != nil {
+		groups = append(groups, g)
+	}
+	if token == "yes" {
+		groups = append(groups, []Part{txt("the account token")})
+	}
+	if len(groups) == 0 {
+		return nil
+	}
+	p := []Part{txt("Session "), ident(id), txt(" got ")}
+	for i, g := range groups {
+		switch {
+		case i == 0:
+		case i == len(groups)-1:
+			p = append(p, txt(" and "))
+		default:
+			p = append(p, txt(", "))
+		}
+		p = append(p, g...)
+	}
+	switch tier {
+	case "box":
+		tier = "Box"
+	case "host":
+		tier = "Host"
+	}
+	if tier != "" {
+		p = append(p, txt(" ("+tier+")"))
+	}
+	return mergeText(p)
+}
+
+// spawnEnvGroup is "<label>A, B, +3 more" for a comma list of names, each name
+// an identifier and "+N more" plain; nil for an empty list.
+func spawnEnvGroup(label, list string) []Part {
+	var p []Part
+	for _, n := range strings.Split(list, ",") {
+		if n = strings.TrimSpace(n); n == "" {
+			continue
+		}
+		if len(p) == 0 {
+			p = append(p, txt(label))
+		} else {
+			p = append(p, txt(", "))
+		}
+		if strings.HasPrefix(n, "+") && strings.HasSuffix(n, " more") {
+			p = append(p, txt(n))
+		} else {
+			p = append(p, ident(n))
+		}
+	}
+	return p
+}
+
+// mergeText joins neighbouring plain parts, so the parts stay few and What
+// reads the same.
+func mergeText(parts []Part) []Part {
+	var out []Part
+	for _, p := range parts {
+		if n := len(out); n > 0 && !p.ID && !out[n-1].ID {
+			out[n-1].Text += p.Text
+			continue
+		}
+		out = append(out, p)
+	}
+	return out
+}
 
 // hostOwnLoginParts: "Host session of <name> uses this machine's login for
 // GitHub, AWS". The detail is "<kinds> · <session id> · <cwd>"; only the kinds

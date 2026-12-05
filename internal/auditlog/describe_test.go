@@ -538,3 +538,52 @@ func TestDescribeHostOwnLogin(t *testing.T) {
 		}
 	}
 }
+
+func TestDescribeSpawnEnv(t *testing.T) {
+	s := newSeeder(t)
+	rows := []struct{ actor, detail string }{
+		{"web", "tier=host session=work-3 env=A,B secrets=C,D account_token=no"},
+		{"bearer", "tier=box session=work-3 env=A secrets= account_token=yes"},
+		{"web", "tier=box session=w-1 env=VAR_NAME_1,VAR_NAME_2,+38 more secrets= account_token=no"},
+		{"web", "tier=host session=w-2 env= secrets=C,+4 more account_token=yes"},
+		{"web", "tier=box session=w-3 env= secrets= account_token=yes"},
+	}
+	for i, r := range rows {
+		if _, err := s.raw.Exec(`INSERT INTO cred_audit (ts, action, kind, name, actor, detail) VALUES (?, 'spawn_env', 'session', 'work', ?, ?)`,
+			1_800_000_001+i, r.actor, r.detail); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p, err := s.open().Query(Query{From: 1_800_000_000, To: 1_800_000_010, Limit: 10})
+	if err != nil || len(p.Events) != len(rows) {
+		t.Fatalf("%+v %v", p, err)
+	}
+	// Newest first.
+	want := []struct{ what, actor string }{
+		{"Session w-3 got the account token (Box)", "you"},
+		{"Session w-2 got secrets C, +4 more and the account token (Host)", "you"},
+		{"Session w-1 got env VAR_NAME_1, VAR_NAME_2, +38 more (Box)", "you"},
+		{"Session work-3 got env A and the account token (Box)", "API token"},
+		{"Session work-3 got env A, B and secrets C, D (Host)", "you"},
+	}
+	for i, w := range want {
+		e := p.Events[i]
+		if e.What != w.what || e.Actor != w.actor || e.Kind != KindSettings {
+			t.Errorf("event %d = %q by %q kind %q, want %q by %q kind %q", i, e.What, e.Actor, e.Kind, w.what, w.actor, KindSettings)
+		}
+		if e.Parts == nil || e.Parts[1].Text == "" || !e.Parts[1].ID {
+			t.Errorf("event %d: parts %+v, want the session id as an identifier", i, e.Parts)
+		}
+	}
+	// All three at once.
+	ev := describe(rawRow{src: srcCred, a: "spawn_env", b: "session", c: "work", d: "web",
+		e: "tier=host session=work-4 env=A secrets=C account_token=yes"})
+	if want := "Session work-4 got env A, secrets C and the account token (Host)"; ev.What != want {
+		t.Errorf("What = %q, want %q", ev.What, want)
+	}
+	// A detail it cannot read falls back to the plain settings line.
+	ev = describe(rawRow{src: srcCred, a: "spawn_env", b: "session", c: "work", d: "web", e: "garbled"})
+	if want := "session work spawn env"; ev.What != want {
+		t.Errorf("unreadable detail: What = %q, want %q", ev.What, want)
+	}
+}

@@ -958,3 +958,32 @@ func TestNormalizeHostOwnLogin(t *testing.T) {
 		}
 	}
 }
+
+// SpawnEnvFor names what a spawn gets from the profile's own env and secrets
+// (the spawn_env audit row, #414 D6): the env keys sorted, the secret names in
+// profile order, never a value.
+func TestSpawnEnvForNamesOnly(t *testing.T) {
+	l := New([]config.AgentConfig{
+		{Name: "p", Bin: "/bin/cat", Base: "clean", Env: map[string]string{"B": "1", "A": "2"}, Secrets: []string{"D", "C"}},
+		{Name: "bare", Bin: "/bin/cat", Base: "clean"},
+	}, fakeResolver{vals: map[string]string{"C": "sv-c", "D": "sv-d"}}, nil)
+	env, secrets := l.SpawnEnvFor("p")
+	if !slices.Equal(env, []string{"A", "B"}) || !slices.Equal(secrets, []string{"D", "C"}) {
+		t.Fatalf("SpawnEnvFor = %q, %q, want [A B] and [D C]", env, secrets)
+	}
+	for _, n := range slices.Concat(env, secrets) {
+		if strings.ContainsAny(n, "=") || n == "1" || n == "2" || strings.HasPrefix(n, "sv-") {
+			t.Fatalf("a value in %q", slices.Concat(env, secrets))
+		}
+	}
+	// The caller's slices are its own: changing them never reaches the profile.
+	secrets[0] = "X"
+	if _, again := l.SpawnEnvFor("p"); again[0] != "D" {
+		t.Fatalf("the profile's secrets changed through the returned slice: %q", again)
+	}
+	for _, name := range []string{"bare", "unknown"} {
+		if env, secrets := l.SpawnEnvFor(name); len(env) != 0 || len(secrets) != 0 {
+			t.Fatalf("%s: SpawnEnvFor = %q, %q, want none", name, env, secrets)
+		}
+	}
+}

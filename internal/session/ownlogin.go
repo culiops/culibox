@@ -108,18 +108,50 @@ type HostOwnLoginRecord struct {
 	Kinds                          []string
 }
 
-// SpawnAudit writes the audit row of a host_own_login spawn. It is called
-// before the process starts; an error refuses the spawn.
+// SpawnEnvRecord is what a spawn that passes its profile's env or secrets, or
+// an account token, asks to have audited (#414 D6): the names, never a value.
+// Tier is "box" or "host"; Env is sorted, Secrets in profile order.
+type SpawnEnvRecord struct {
+	SessionID, Profile, Tier, Actor string
+	Env, Secrets                    []string
+	AccountToken                    bool
+}
+
+// SpawnAudit writes the audit rows of a spawn: host_own_login and spawn_env.
+// Both are called before the process starts; an error refuses the spawn, except
+// a spawn_env row of env names only (auditSpawnEnv).
 type SpawnAudit interface {
 	RecordHostOwnLogin(HostOwnLoginRecord) error
+	RecordSpawnEnv(SpawnEnvRecord) error
 }
 
 // ErrSpawnAudit refuses a Host spawn that uses this machine's login when its
 // audit row cannot be written (or no auditor is wired): nothing is started.
 var ErrSpawnAudit = errors.New("CuliBox could not audit this Host session's use of this machine's login, so it was not started; retry shortly")
 
-// SetSpawnAudit installs the auditor of host_own_login spawns. Without one a
-// spawn that needs it is refused (fail closed).
+// ErrSpawnEnvAudit refuses a spawn, on either tier, that passes a secret or an
+// account token when its spawn_env row cannot be written (or no auditor is
+// wired): nothing is started. It wraps ErrSpawnAudit, so the API answers it the
+// same way, but it has words of its own: the Host own-login text would be wrong
+// for a Box start.
+var ErrSpawnEnvAudit error = &spawnAuditError{
+	msg:  "CuliBox could not audit which secrets this session gets, so it was not started; retry shortly",
+	base: ErrSpawnAudit,
+}
+
+// spawnAuditError is an audit refusal with its own text that still matches
+// errors.Is(err, base).
+type spawnAuditError struct {
+	msg  string
+	base error
+}
+
+func (e *spawnAuditError) Error() string { return e.msg }
+func (e *spawnAuditError) Unwrap() error { return e.base }
+
+// SetSpawnAudit installs the auditor of host_own_login and spawn_env rows.
+// Without one a spawn that needs a row is refused (fail closed); one with env
+// names only goes on (auditSpawnEnv).
 func (m *Manager) SetSpawnAudit(a SpawnAudit) {
 	m.mu.Lock()
 	m.spawnAudit = a
@@ -138,6 +170,30 @@ func (m *Manager) auditHostOwnLogin(r HostOwnLoginRecord) error {
 		log.Printf("session %s: host_own_login audit: %v", r.SessionID, err)
 		return ErrSpawnAudit
 	}
+	return nil
+}
+
+// auditSpawnEnv writes the spawn_env row (#414 D6). A spawn that passes a
+// secret (a store value or the account token) is refused with ErrSpawnEnvAudit
+// when the row cannot be written: no row, no start. With env names only the
+// failure is logged and the start goes on: that row holds no secret, and
+// refusing every start on an audit hiccup would cost more than it protects.
+func (m *Manager) auditSpawnEnv(r SpawnEnvRecord) error {
+	m.mu.Lock()
+	a := m.spawnAudit
+	m.mu.Unlock()
+	err := errors.New("no auditor is set")
+	if a != nil {
+		err = a.RecordSpawnEnv(r)
+	}
+	if err == nil {
+		return nil
+	}
+	if len(r.Secrets) > 0 || r.AccountToken {
+		log.Printf("session %s: spawn_env audit: %v; not starting it", r.SessionID, err)
+		return ErrSpawnEnvAudit
+	}
+	log.Printf("session %s: spawn_env audit: %v; starting it anyway (env names only)", r.SessionID, err)
 	return nil
 }
 

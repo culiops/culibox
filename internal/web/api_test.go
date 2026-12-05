@@ -1799,3 +1799,20 @@ func TestSessionsListMarksSeenForBrowserOnly(t *testing.T) {
 		}
 	}
 }
+
+// A start refused because its spawn_env row could not be written says so in
+// its own words, not the Host own-login text, with the same status and code.
+func TestWriteSpawnErrSpawnEnvAuditIs503(t *testing.T) {
+	rec := httptest.NewRecorder()
+	writeSpawnErr(rec, "p", "", fmt.Errorf("x: %w", session.ErrSpawnEnvAudit))
+	var body map[string]string
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if rec.Code != http.StatusServiceUnavailable || body["code"] != "audit_unavailable" || body["error"] != session.ErrSpawnEnvAudit.Error() {
+		t.Fatalf("got %d %v", rec.Code, body)
+	}
+	if body["error"] == session.ErrSpawnAudit.Error() {
+		t.Fatalf("the spawn_env refusal shows the Host own-login text: %q", body["error"])
+	}
+}
