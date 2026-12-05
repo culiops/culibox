@@ -46,10 +46,11 @@ const maxGuidanceNames = 8
 // a value, an account, a role, a label or a description (free text must not
 // become a system instruction). The set is the one at spawn (a token entry
 // deleted on the host later is refused by the broker, not added back); live
-// state (sign-in, base role, elevation) stays in agentbox-env --list and the
-// broker's errors. It does not claim the env holds no keys: legacy secrets are
-// still plain env. A PAT owner never gets the App permissions: CuliBox does
-// not narrow a personal access token. "" when nothing is bound.
+// state (the write window) is in agentbox-env --list; the base-role check
+// there is from session start; sign-in problems show in the broker's errors.
+// It does not claim the env holds no keys: legacy secrets are still plain env.
+// A PAT owner never gets the App permissions: CuliBox does not narrow a
+// personal access token. "" when nothing is bound.
 func credGuidance(bs config.Bindings) string {
 	if !bs.Any() {
 		return ""
@@ -105,7 +106,7 @@ func credGuidance(bs config.Bindings) string {
 		s := "Run agentbox-env --list for the details"
 		switch {
 		case len(bs.AWSConns) > 0:
-			s += ", including live AWS sign-in state"
+			s += ", including the live write window of each AWS connection"
 		case bs.AWS != nil: // exclusive with AWSConns; it has no aws.json
 			s += "; profile agentbox is not in it"
 		}

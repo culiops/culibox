@@ -3,6 +3,7 @@ package broker
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -35,6 +36,18 @@ type fakeTokenBroker struct {
 	stopped     chan struct{}
 	statics     []string // names asked for, in order
 	staticAuths []string
+	// /v1/aws/window: window is the raw reply body, windowStatus the HTTP status
+	// (0 = 200), windowHang never answers (until the test ends). All guarded by
+	// windowMu.
+	windowMu     sync.Mutex
+	window       string
+	windowStatus int
+	windowHang   bool
+	// cut makes /v1/aws/window and /v1/static/token send 200 headers and half a
+	// body, then close the connection.
+	cut         bool
+	windowAuths []string
+	windowCalls int
 }
 
 type staticReply struct {
@@ -90,6 +103,13 @@ func newFakeTokenBroker(t *testing.T) *fakeTokenBroker {
 		rep, ok := f.static[body["name"]]
 		hang := f.hang
 		f.staticMu.Unlock()
+		f.windowMu.Lock()
+		cut := f.cut
+		f.windowMu.Unlock()
+		if cut {
+			cutReply(w)
+			return
+		}
 		if hang {
 			select {
 			case <-f.stopped:
@@ -104,11 +124,49 @@ func newFakeTokenBroker(t *testing.T) *fakeTokenBroker {
 		}
 		_ = json.NewEncoder(w).Encode(rep)
 	})
+	mux.HandleFunc("/v1/aws/window", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.ReadAll(r.Body)
+		f.windowMu.Lock()
+		f.windowCalls++
+		f.windowAuths = append(f.windowAuths, r.Header.Get("Authorization"))
+		body, status, hang, cut := f.window, f.windowStatus, f.windowHang, f.cut
+		f.windowMu.Unlock()
+		if cut {
+			cutReply(w)
+			return
+		}
+		if r.Method != http.MethodPost || r.Header.Get("Content-Type") != "application/json" {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		if hang {
+			select {
+			case <-f.stopped:
+			case <-r.Context().Done():
+			}
+			return
+		}
+		if status != 0 {
+			w.WriteHeader(status)
+		}
+		_, _ = w.Write([]byte(body))
+	})
 	srv := &http.Server{Handler: mux}
 	go srv.Serve(l)
 	t.Cleanup(func() { srv.Shutdown(context.Background()) })
 	t.Cleanup(func() { close(f.stopped) }) // runs before Shutdown, so a hung request cannot stall it
 	return f
+}
+
+// cutReply answers 200 with a Content-Length it never meets, sends part of the
+// body and closes the connection.
+func cutReply(w http.ResponseWriter) {
+	conn, _, err := w.(http.Hijacker).Hijack()
+	if err != nil {
+		return
+	}
+	_, _ = conn.Write([]byte("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 500\r\n\r\n{\"now\":\"2026-12-"))
+	conn.Close()
 }
 
 func (f *fakeTokenBroker) calls() []map[string]string {
@@ -934,12 +992,14 @@ func TestEnvListAWSSection(t *testing.T) {
 		"acme-prod-read [Acme prod] [prod] [write-capable] [role can write]\n" +
 		"  account 111111111111 · role agent-read · region eu-west-1\n" +
 		"  base role allows: s3:PutObject, iam:CreateUser\n" +
+		"  write window: unknown (could not reach the CuliBox broker: AGENTBOX_BROKER or AGENTBOX_BROKER_TOKEN is unset)\n" +
 		"  Prod, read only\n" +
 		"  use: aws --profile acme-prod-read …   terraform: provider \"aws\" { profile = \"acme-prod-read\" }\n" +
 		"\n" +
 		"acme-stg-read\n" +
 		"  account 222222222222 · role agent-read · region eu-west-1\n" +
 		"  base role: no broad writes found (scoped grants not detected)\n" +
+		"  write window: none (no write window can be granted on this connection)\n" +
 		"  use: aws --profile acme-stg-read …   terraform: provider \"aws\" { profile = \"acme-stg-read\" }\n" +
 		"\n"
 	if !strings.HasPrefix(out, want) {
@@ -1082,6 +1142,7 @@ func TestEnvListSSODirectConnection(t *testing.T) {
 		"ro\n" +
 		"  account 333333333333 · SSO role directly · region eu-west-1\n" +
 		"  read-only: the permission set passed CuliBox's read-only check when this session started\n" +
+		"  write window: none (no write window can be granted on this connection)\n" +
 		"  use: aws --profile ro …   terraform: provider \"aws\" { profile = \"ro\" }\n"
 	if !strings.HasPrefix(out, want) {
 		t.Fatalf("listing:\n%s\nwant prefix:\n%s", out, want)
@@ -1259,5 +1320,418 @@ func TestAgentboxEnvFetchOverHostSocket(t *testing.T) {
 		"AGENTBOX_BROKER=unix://" + dir2 + "/s", "AGENTBOX_DIR=" + dir2}
 	if err := cmd.Run(); err == nil {
 		t.Fatal("h1's token was honoured on h2's socket")
+	}
+}
+
+// --- #407: agentbox-env --list shows each AWS connection's live write window ---
+
+// windowAWSRows is an aws.json with two write-capable connections (p, q) and a
+// read-only one (r).
+const windowAWSRows = `[
+{"name":"p","account_id":"1","role_arn":"arn:aws:iam::1:role/agent-read","region":"x","write_capable":true,"base_access":"none_found"},
+{"name":"q","account_id":"2","role_arn":"arn:aws:iam::2:role/agent-read","region":"x","write_capable":true,"base_access":"none_found"},
+{"name":"r","account_id":"3","role_arn":"arn:aws:iam::3:role/agent-read","region":"x","base_access":"none_found"}]`
+
+// listWindow runs `agentbox-env --list` over rows. f nil = no broker env.
+func listWindow(t *testing.T, f *fakeTokenBroker, rows string, env ...string) (out, stderr string, code int) {
+	t.Helper()
+	dir := awsListDir(t, false)
+	aws := filepath.Join(t.TempDir(), "aws.json")
+	if err := os.WriteFile(aws, []byte(rows), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	env = append([]string{"AGENTBOX_ENV_AWS_FILE=" + aws}, env...)
+	if f != nil {
+		env = append(brokerEnv(f), env...)
+	}
+	return runNode(t, "", "", []string{filepath.Join(dir, "agentbox-env.js"), "--list"}, env...)
+}
+
+// windowBlock returns the connection's block (header line to the line before the blank one).
+func windowBlock(t *testing.T, out, name string) []string {
+	t.Helper()
+	for _, b := range strings.Split(out, "\n\n") {
+		b = strings.TrimPrefix(b, "AWS connections\n")
+		if strings.HasPrefix(b, name+" ") || strings.HasPrefix(b, name+"\n") {
+			return strings.Split(b, "\n")
+		}
+	}
+	t.Fatalf("no block for %s in:\n%s", name, out)
+	return nil
+}
+
+// windowLineOf returns the connection's `write window:` line, failing when it is not exactly one,
+// and checks it sits after the base-role line and before the description / use line.
+func windowLineOf(t *testing.T, out, name string) string {
+	t.Helper()
+	blk := windowBlock(t, out, name)
+	idx := -1
+	for i, l := range blk {
+		if strings.HasPrefix(l, "  write window:") {
+			if idx >= 0 {
+				t.Fatalf("%s: two window lines:\n%s", name, out)
+			}
+			idx = i
+		}
+	}
+	if idx < 0 {
+		t.Fatalf("%s: no window line:\n%s", name, out)
+	}
+	if !strings.HasPrefix(blk[idx+1], "  use: aws --profile") || !strings.HasPrefix(blk[idx-1], "  base role") && !strings.HasPrefix(blk[idx-1], "  read-only") && !strings.HasPrefix(blk[idx-1], "  base role allows") {
+		t.Fatalf("%s: window line misplaced:\n%s", name, strings.Join(blk, "\n"))
+	}
+	return blk[idx]
+}
+
+func TestEnvListWindowOpenMintPhase(t *testing.T) {
+	f := newFakeTokenBroker(t)
+	f.window = `{"now":"2026-12-04T14:44:00Z","connections":[
+	 {"name":"p","window":"open","role":"agent-write","until":"2026-12-04T15:42:00Z","write_mints_until":"2026-12-04T15:26:00Z"},
+	 {"name":"q","window":"none"},{"name":"r","window":"none"}]}`
+	out, stderr, code := listWindow(t, f, windowAWSRows)
+	if code != 0 || stderr != "" {
+		t.Fatalf("code=%d stderr=%q", code, stderr)
+	}
+	want := "  write window: open until 15:42 UTC (58 min left); new credentials use the write role agent-write until 15:26 UTC, then the base role"
+	if got := windowLineOf(t, out, "p"); got != want {
+		t.Errorf("p: %q", got)
+	}
+	if h := windowBlock(t, out, "p")[0]; !strings.HasSuffix(h, " [write window open]") {
+		t.Errorf("p header: %q", h)
+	}
+	if got := windowLineOf(t, out, "q"); got != "  write window: none" {
+		t.Errorf("q: %q", got)
+	}
+	if h := windowBlock(t, out, "q")[0]; strings.Contains(h, "write window") {
+		t.Errorf("q header: %q", h)
+	}
+	if got := windowLineOf(t, out, "r"); got != "  write window: none (no write window can be granted on this connection)" {
+		t.Errorf("r: %q", got)
+	}
+	if f.windowCalls != 1 || len(f.windowAuths) != 1 || f.windowAuths[0] != "Bearer sess-tok" {
+		t.Errorf("calls=%d auths=%q", f.windowCalls, f.windowAuths)
+	}
+}
+
+func TestEnvListWindowTailBoundary(t *testing.T) {
+	row := `{"name":"p","window":"open","role":"agent-write","until":"2026-12-04T15:42:00Z","write_mints_until":"2026-12-04T15:26:00Z"%s}`
+	for _, tc := range []struct{ name, now, extra, want string }{
+		{"at the mint boundary", "2026-12-04T15:26:00Z", "",
+			"  write window: open until 15:42 UTC (16 min left); new credentials use the write role agent-write until 15:26 UTC, then the base role"},
+		{"one second after", "2026-12-04T15:26:01Z", "",
+			"  write window: open until 15:42 UTC (16 min left); new credentials use the base role"},
+		{"with issued credentials", "2026-12-04T15:26:01Z", `,"write_valid_until":"2026-12-04T15:41:00Z"`,
+			"  write window: open until 15:42 UTC (16 min left); new credentials use the base role; write credentials already issued (role agent-write) stay valid until 15:41 UTC"},
+	} {
+		f := newFakeTokenBroker(t)
+		f.window = `{"now":"` + tc.now + `","connections":[` + fmt.Sprintf(row, tc.extra) + `,{"name":"q","window":"none"},{"name":"r","window":"none"}]}`
+		out, _, code := listWindow(t, f, windowAWSRows)
+		if code != 0 {
+			t.Fatalf("%s: code=%d", tc.name, code)
+		}
+		if got := windowLineOf(t, out, "p"); got != tc.want {
+			t.Errorf("%s:\n got %q\nwant %q", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestEnvListWindowDropped(t *testing.T) {
+	f := newFakeTokenBroker(t)
+	f.window = `{"now":"2026-12-04T14:44:00Z","connections":[
+	 {"name":"p","window":"none","role":"agent-write","write_valid_until":"2026-12-04T14:56:00Z"},
+	 {"name":"q","window":"none"},{"name":"r","window":"none"}]}`
+	out, _, _ := listWindow(t, f, windowAWSRows)
+	want := "  write window: none; write credentials already issued (role agent-write) stay valid until 14:56 UTC (12 min left)"
+	if got := windowLineOf(t, out, "p"); got != want {
+		t.Errorf("p: %q", got)
+	}
+	if strings.Contains(windowBlock(t, out, "p")[0], "write window open") {
+		t.Errorf("a dropped window is tagged open")
+	}
+}
+
+// Times print rounded UP to the next minute, so an end never reads earlier than
+// it is; a clock time that is exactly on the minute is unchanged.
+func TestEnvListWindowTimesRoundUp(t *testing.T) {
+	for _, tc := range []struct{ valid, want string }{
+		{"2026-12-04T14:56:00Z", "14:56"},
+		{"2026-12-04T14:56:01Z", "14:57"},
+		{"2026-12-04T14:56:00.001Z", "14:57"},
+		{"2026-12-04T14:56:59.999999999Z", "14:57"},
+		{"2026-12-04T14:59:30Z", "15:00"},
+	} {
+		f := newFakeTokenBroker(t)
+		f.window = `{"now":"2026-12-04T14:44:00Z","connections":[
+	 {"name":"p","window":"none","role":"agent-write","write_valid_until":"` + tc.valid + `"},
+	 {"name":"q","window":"none"},{"name":"r","window":"none"}]}`
+		out, _, _ := listWindow(t, f, windowAWSRows)
+		if got, want := windowLineOf(t, out, "p"), "stay valid until "+tc.want+" UTC"; !strings.Contains(got, want) {
+			t.Errorf("%s: %q lacks %q", tc.valid, got, want)
+		}
+	}
+	// Every printed time rounds up: until, write_mints_until, restarted_at and
+	// restart_hold_until too.
+	f := newFakeTokenBroker(t)
+	f.window = `{"now":"2026-12-04T14:44:00Z","connections":[
+	 {"name":"p","window":"open","role":"agent-write","until":"2026-12-04T15:42:10Z","write_mints_until":"2026-12-04T15:26:10Z"},
+	 {"name":"q","window":"none"},{"name":"r","window":"none"}]}`
+	out, _, _ := listWindow(t, f, windowAWSRows)
+	if got, want := windowLineOf(t, out, "p"), "  write window: open until 15:43 UTC (59 min left); new credentials use the write role agent-write until 15:27 UTC, then the base role"; got != want {
+		t.Errorf("open:\n got %q\nwant %q", got, want)
+	}
+	f = newFakeTokenBroker(t)
+	f.window = `{"now":"2026-12-04T14:44:00Z","restarted_at":"2026-12-04T14:40:20Z","restart_hold_until":"2026-12-04T14:56:20Z","connections":[
+	 {"name":"p","window":"none"},{"name":"q","window":"none"},{"name":"r","window":"none"}]}`
+	out, _, _ = listWindow(t, f, windowAWSRows)
+	if got, want := windowLineOf(t, out, "p"), "  write window: none; CuliBox restarted at 14:41 UTC, so write credentials this session was given before then may stay valid until 14:57 UTC at the latest"; got != want {
+		t.Errorf("restart:\n got %q\nwant %q", got, want)
+	}
+}
+
+// A host suspend can leave a window in force past its wall-clock end: the line
+// then says 0 min left, never a negative number.
+func TestEnvListWindowMinLeftNeverNegative(t *testing.T) {
+	f := newFakeTokenBroker(t)
+	f.window = `{"now":"2026-12-04T16:02:00Z","connections":[
+	 {"name":"p","window":"open","role":"agent-write","until":"2026-12-04T15:42:00Z","write_mints_until":"2026-12-04T15:26:00Z"},
+	 {"name":"q","window":"none"},{"name":"r","window":"none"}]}`
+	out, _, _ := listWindow(t, f, windowAWSRows)
+	want := "  write window: open until 15:42 UTC (0 min left); new credentials use the base role"
+	if got := windowLineOf(t, out, "p"); got != want {
+		t.Errorf("got %q\nwant %q", got, want)
+	}
+}
+
+func TestEnvListWindowRestart(t *testing.T) {
+	const restart = "  write window: none; CuliBox restarted at 14:40 UTC, so write credentials this session was given before then may stay valid until 14:56 UTC at the latest"
+	reply := func(now string) string {
+		return `{"now":"` + now + `","restarted_at":"2026-12-04T14:40:00Z","restart_hold_until":"2026-12-04T14:56:00Z","connections":[
+	 {"name":"p","window":"none"},{"name":"q","window":"none"},{"name":"r","window":"none"}]}`
+	}
+	f := newFakeTokenBroker(t)
+	f.window = reply("2026-12-04T14:44:00Z")
+	out, _, _ := listWindow(t, f, windowAWSRows)
+	for _, n := range []string{"p", "q"} {
+		if got := windowLineOf(t, out, n); got != restart {
+			t.Errorf("%s: %q", n, got)
+		}
+	}
+	if got := windowLineOf(t, out, "r"); got != "  write window: none (no write window can be granted on this connection)" {
+		t.Errorf("r: %q", got)
+	}
+	// At and after the hold the note is gone.
+	for _, now := range []string{"2026-12-04T14:56:00Z", "2026-12-04T15:10:00Z"} {
+		f2 := newFakeTokenBroker(t)
+		f2.window = reply(now)
+		out, _, _ = listWindow(t, f2, windowAWSRows)
+		if got := windowLineOf(t, out, "p"); got != "  write window: none" {
+			t.Errorf("now %s: %q", now, got)
+		}
+	}
+	// A row with leftover credentials says that, not the restart note; only one of the two
+	// top-level fields is no restart note.
+	f3 := newFakeTokenBroker(t)
+	f3.window = `{"now":"2026-12-04T14:44:00Z","restarted_at":"2026-12-04T14:40:00Z","restart_hold_until":"2026-12-04T14:56:00Z","connections":[
+	 {"name":"p","window":"none","role":"agent-write","write_valid_until":"2026-12-04T14:50:00Z"},{"name":"q","window":"none"},{"name":"r","window":"none"}]}`
+	out, _, _ = listWindow(t, f3, windowAWSRows)
+	if got := windowLineOf(t, out, "p"); strings.Contains(got, "restarted") {
+		t.Errorf("leftover row has the restart note: %q", got)
+	}
+	f4 := newFakeTokenBroker(t)
+	f4.window = `{"now":"2026-12-04T14:44:00Z","restarted_at":"2026-12-04T14:40:00Z","connections":[
+	 {"name":"p","window":"none"},{"name":"q","window":"none"},{"name":"r","window":"none"}]}`
+	out, _, _ = listWindow(t, f4, windowAWSRows)
+	if got := windowLineOf(t, out, "p"); got != "  write window: none" {
+		t.Errorf("half a restart pair: %q", got)
+	}
+}
+
+func TestEnvListWindowUsesReplyClock(t *testing.T) {
+	f := newFakeTokenBroker(t)
+	f.window = `{"now":"2031-03-04T14:44:00Z","connections":[
+	 {"name":"p","window":"open","role":"agent-write","until":"2031-03-04T15:42:00Z","write_mints_until":"2031-03-04T15:26:00Z"},
+	 {"name":"q","window":"none"},{"name":"r","window":"none"}]}`
+	out, _, _ := listWindow(t, f, windowAWSRows)
+	want := "  write window: open until 15:42 UTC (58 min left); new credentials use the write role agent-write until 15:26 UTC, then the base role"
+	if got := windowLineOf(t, out, "p"); got != want {
+		t.Errorf("p: %q", got)
+	}
+}
+
+func TestEnvListWindowHungBroker(t *testing.T) {
+	f := newFakeTokenBroker(t)
+	f.windowHang = true
+	start := time.Now()
+	out, stderr, code := listWindow(t, f, windowAWSRows, "AGENTBOX_ENV_TIMEOUT_MS=300")
+	if code != 0 || stderr != "" {
+		t.Fatalf("code=%d stderr=%q", code, stderr)
+	}
+	if d := time.Since(start); d > 5*time.Second {
+		t.Errorf("took %s", d)
+	}
+	want := "  write window: unknown (could not reach the CuliBox broker: timed out after 0.3s)"
+	for _, n := range []string{"p", "q"} {
+		if got := windowLineOf(t, out, n); got != want {
+			t.Errorf("%s: %q", n, got)
+		}
+	}
+	if got := windowLineOf(t, out, "r"); got != "  write window: none (no write window can be granted on this connection)" {
+		t.Errorf("r: %q", got)
+	}
+	if !strings.Contains(out, "use: aws --profile r") {
+		t.Errorf("sections missing:\n%s", out)
+	}
+}
+
+func TestEnvListWindowUnreachableAndErrors(t *testing.T) {
+	unknown := func(why string) string { return "  write window: unknown (" + why + ")" }
+	// No broker env.
+	out, stderr, code := listWindow(t, nil, windowAWSRows)
+	if code != 0 || stderr != "" {
+		t.Fatalf("no env: code=%d stderr=%q", code, stderr)
+	}
+	want := unknown("could not reach the CuliBox broker: AGENTBOX_BROKER or AGENTBOX_BROKER_TOKEN is unset")
+	for _, n := range []string{"p", "q"} {
+		if got := windowLineOf(t, out, n); got != want {
+			t.Errorf("no env %s: %q", n, got)
+		}
+	}
+	// A broker address that is not a socket or http URL, and one nothing listens on.
+	for _, ep := range []string{"ftp://x", "unix:///nonexistent-abx/b.sock"} {
+		out, _, code = listWindow(t, nil, windowAWSRows, "AGENTBOX_BROKER="+ep, "AGENTBOX_BROKER_TOKEN=t")
+		got := windowLineOf(t, out, "p")
+		if code != 0 || !strings.HasPrefix(got, "  write window: unknown (could not reach the CuliBox broker: ") {
+			t.Errorf("%s: code=%d %q", ep, code, got)
+		}
+	}
+	for name, tc := range map[string]struct {
+		status int
+		body   string
+		why    string
+	}{
+		"http 403":       {403, `{"error":"x\u001b[31m"}`, "x[31m"},
+		"http 403 plain": {403, `nope`, "broker returned HTTP 403"},
+		"http 500 empty": {500, `{"error":""}`, "broker returned HTTP 500"},
+		"garbage":        {200, `<html>`, "broker reply had no window state"},
+		"no connections": {200, `{"now":"2026-12-04T14:44:00Z"}`, "broker reply had no window state"},
+		"no now":         {200, `{"connections":[]}`, "broker reply had no window state"},
+		"bad now":        {200, `{"now":"yesterday","connections":[]}`, "broker reply had no window state"},
+		"now not string": {200, `{"now":5,"connections":[]}`, "broker reply had no window state"},
+		"empty rows":     {200, `{"now":"2026-12-04T14:44:00Z","connections":[]}`, "broker reply had no window state"},
+	} {
+		f := newFakeTokenBroker(t)
+		f.window, f.windowStatus = tc.body, tc.status
+		out, stderr, code := listWindow(t, f, windowAWSRows)
+		if code != 0 || stderr != "" {
+			t.Errorf("%s: code=%d stderr=%q", name, code, stderr)
+		}
+		if got := windowLineOf(t, out, "p"); got != unknown(tc.why) {
+			t.Errorf("%s: %q", name, got)
+		}
+		if strings.Contains(out, "write window: none\n") {
+			t.Errorf("%s: a failed request printed none:\n%s", name, out)
+		}
+	}
+}
+
+func TestEnvListWindowBadRows(t *testing.T) {
+	const bad = "  write window: unknown (broker reply had no window state)"
+	const pOK, qOK = `{"name":"p","window":"none"}`, `{"name":"q","window":"none"}`
+	for name, tc := range map[string]struct {
+		rows       string
+		badP, badQ bool
+	}{
+		"unknown window value": {`{"name":"p","window":"half-open"},` + qOK, true, false},
+		"missing p row":        {qOK, true, false},
+		"missing q row":        {pOK, false, true},
+		"bad until":            {`{"name":"p","window":"open","role":"agent-write","until":"soon","write_mints_until":"2026-12-04T15:26:00Z"},` + qOK, true, false},
+		"open without until":   {`{"name":"p","window":"open","role":"agent-write","write_mints_until":"2026-12-04T15:26:00Z"},` + qOK, true, false},
+		"bad valid until":      {pOK + `,{"name":"q","window":"none","role":"agent-write","write_valid_until":"x"}`, false, true},
+	} {
+		f := newFakeTokenBroker(t)
+		f.window = `{"now":"2026-12-04T14:44:00Z","connections":[` + tc.rows + `]}`
+		out, _, code := listWindow(t, f, windowAWSRows)
+		if code != 0 {
+			t.Errorf("%s: code=%d", name, code)
+		}
+		for n, wantBad := range map[string]bool{"p": tc.badP, "q": tc.badQ} {
+			got := windowLineOf(t, out, n)
+			if wantBad && got != bad {
+				t.Errorf("%s: %s: %q", name, n, got)
+			}
+			if !wantBad && got != "  write window: none" {
+				t.Errorf("%s: %s: %q", name, n, got)
+			}
+			if strings.Contains(windowBlock(t, out, n)[0], "write window open") {
+				t.Errorf("%s: %s tagged open", name, n)
+			}
+		}
+	}
+}
+
+func TestEnvListWindowNoRequestWithoutWriteRole(t *testing.T) {
+	f := newFakeTokenBroker(t)
+	f.window = `{"now":"2026-12-04T14:44:00Z","connections":[]}`
+	rows := `[{"name":"r","account_id":"3","role_arn":"arn:aws:iam::3:role/agent-read","region":"x","base_access":"none_found"}]`
+	out, stderr, code := listWindow(t, f, rows)
+	if code != 0 || stderr != "" {
+		t.Fatalf("code=%d stderr=%q", code, stderr)
+	}
+	if f.windowCalls != 0 {
+		t.Errorf("windowCalls = %d", f.windowCalls)
+	}
+	if got := windowLineOf(t, out, "r"); got != "  write window: none (no write window can be granted on this connection)" {
+		t.Errorf("r: %q", got)
+	}
+}
+
+func TestEnvListWindowRoleCleaned(t *testing.T) {
+	f := newFakeTokenBroker(t)
+	long := strings.Repeat("a", 300)
+	f.window = `{"now":"2026-12-04T14:44:00Z","connections":[
+	 {"name":"p","window":"open","role":"agent\u0007write` + long + `","until":"2026-12-04T15:42:00Z","write_mints_until":"2026-12-04T15:26:00Z"},
+	 {"name":"q","window":"none","role":"x\u001by","write_valid_until":"2026-12-04T14:56:00Z"},{"name":"r","window":"none"}]}`
+	out, _, _ := listWindow(t, f, windowAWSRows)
+	if strings.ContainsAny(out, "\x07\x1b") {
+		t.Errorf("control characters in the listing: %q", out)
+	}
+	role := ("agentwrite" + long)[:200]
+	want := "  write window: open until 15:42 UTC (58 min left); new credentials use the write role " + role + " until 15:26 UTC, then the base role"
+	if got := windowLineOf(t, out, "p"); got != want {
+		t.Errorf("p: %q", got)
+	}
+	if got := windowLineOf(t, out, "q"); !strings.Contains(got, "(role xy)") {
+		t.Errorf("q: %q", got)
+	}
+}
+
+// A reply cut after the headers must not leave --list silent: every section is
+// printed, the write-capable rows say unknown, and the exit is 0.
+func TestEnvListWindowReplyCutMidBody(t *testing.T) {
+	f := newFakeTokenBroker(t)
+	f.cut = true
+	out, stderr, code := listWindow(t, f, windowAWSRows, "AGENTBOX_ENV_TIMEOUT_MS=5000")
+	if code != 0 || stderr != "" {
+		t.Fatalf("code=%d stderr=%q out=%q", code, stderr, out)
+	}
+	for _, n := range []string{"p", "q"} {
+		got := windowLineOf(t, out, n)
+		if !strings.HasPrefix(got, "  write window: unknown (could not reach the CuliBox broker: ") || !strings.HasSuffix(got, ")") {
+			t.Errorf("%s: %q", n, got)
+		}
+	}
+	if got := windowLineOf(t, out, "r"); got != "  write window: none (no write window can be granted on this connection)" {
+		t.Errorf("r: %q", got)
+	}
+}
+
+// The same cut on a token fetch fails with a message and a non-zero exit.
+func TestAgentboxEnvTokenReplyCutMidBody(t *testing.T) {
+	f := newFakeTokenBroker(t)
+	f.cut = true
+	js := filepath.Join(envScriptDir(t), "agentbox-env.js")
+	out, stderr, code := runNode(t, "", "", []string{js, "T", "--", "true"}, append(brokerEnv(f), "AGENTBOX_ENV_TIMEOUT_MS=5000")...)
+	if code == 0 || out != "" || !strings.HasPrefix(stderr, "agentbox-env: T: CuliBox broker unreachable (") {
+		t.Fatalf("code=%d out=%q stderr=%q", code, out, stderr)
 	}
 }

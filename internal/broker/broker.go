@@ -59,6 +59,10 @@ type SessionView struct {
 	// are the entries its GitHub owners use as a personal access token.
 	Tokens []config.StaticToken
 	PATs   []config.StaticToken
+	// Started is when the session was spawned (from its record after a CuliBox
+	// restart); zero when that is a guess. /v1/aws/window uses it to tell a
+	// session that may predate the broker's own start.
+	Started time.Time
 }
 
 // Lookup resolves a session id; ok is false for an unknown session.
@@ -137,6 +141,8 @@ type Broker struct {
 	// (macOS: the relay's PROXY source); set before the broker serves
 	// (SetBoxSource). nil refuses every such request.
 	boxSrc BoxSource
+
+	started time.Time // when New ran (window.go: the restart hold)
 
 	mu        sync.Mutex
 	cache     map[connKey]cached
@@ -234,6 +240,7 @@ func New(secret []byte, lookup Lookup, m Minter, rec Recorder) *Broker {
 		probeTimeout: probeTimeout, probeCache: map[probeKey]probeCached{}, ssoFlights: map[ssoFlightKey]*ssoFlight{},
 		baseWatch: map[connKey]uint64{}, reprobing: map[connKey]uint64{},
 		after: func(d time.Duration, f func()) stopper { return time.AfterFunc(d, f) }}
+	b.started = b.now()
 	b.appr, _ = rec.(ApprovalRecorder)
 	b.rec = tierRecorder{Recorder: rec, lookup: lookup} // after appr: the approval recorder is the caller's own
 	return b
@@ -330,6 +337,7 @@ func (b *Broker) Handler() http.Handler {
 	mux.HandleFunc("/v1/credentials", b.serveCredentials)
 	mux.HandleFunc("/v1/github/token", b.serveGitHubToken)
 	mux.HandleFunc("/v1/static/token", b.serveStaticToken)
+	mux.HandleFunc("/v1/aws/window", b.serveAWSWindow)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Everything on the shared socket (boxes from before the per-box
 		// sockets) is refused with a respawn message, whatever the path.

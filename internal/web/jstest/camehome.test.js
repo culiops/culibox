@@ -80,7 +80,9 @@ test("cameHomeModel: a merged list with no prune command offers none; an unusabl
 // --- the drawing --------------------------------------------------------------------------------
 
 class El {
-  constructor(tag) { this.tag = tag; this.children = []; this.className = ""; this.attrs = {}; this.dataset = {}; this._text = ""; this.disabled = false; }
+  constructor(tag) { this.tag = tag; this.children = []; this.className = ""; this.attrs = {}; this._text = "";
+    // dataset.hfPath = "v" is the attribute data-hf-path, as in a browser.
+    this.dataset = new Proxy({}, { set: (t, k, v) => { t[k] = String(v); this.attrs["data-" + String(k).replace(/[A-Z]/g, (m) => "-" + m.toLowerCase())] = String(v); return true; } }); this.disabled = false; }
   set textContent(v) { this.children = []; this._text = String(v); }
   get textContent() { return this._text + this.children.map((c) => c.textContent).join(""); }
   set innerHTML(v) { throw new Error("innerHTML must not be used: " + v); }
@@ -96,18 +98,19 @@ const buttons = (root) => root.all((n) => n.tag === "button");
 function load(over) {
   const root = new El("div");
   const g = Object.assign({
-    document: { createElement: (t) => new El(t), getElementById: (id) => root.all((n) => n.id === id)[0] || null },
+    document: { createElement: (t) => new El(t), createTextNode: (t) => { const e = new El("#text"); e.textContent = t; return e; }, getElementById: (id) => root.all((n) => n.id === id)[0] || null },
     profiles: [{ name: "p", clone_of: "/r" }, { name: "q" }],
-    Date, Promise, setTimeout, clearTimeout, toasts: [], copied: [], calls: [], opened: [], quiet: 0,
+    Date, Promise, setTimeout, clearTimeout, toasts: [], copied: [], calls: [], opened: [], files: [], quiet: 0,
     showToast(m, o) { g.toasts.push([m, o && o.error ? "error" : ""]); },
     copyText(t, done) { g.copied.push(t); done(true); },
     openHandback(r) { g.opened.push(r); },
+    openReviewFile(q) { g.files.push(q); },
     refreshProfilesQuiet() { g.quiet++; },
     withPending: (el, label, fn) => fn(),
   }, over);
   g.window = g;
   const ctx = vm.createContext(g);
-  vm.runInContext(SRC + "\n;this.__c = { cameHomeHost, cameHomeReload, cameHomeBringHome, cameHomeState, cameHomeDraw, cameHomeModel };", ctx);
+  vm.runInContext(fs.readFileSync(path.join(STATIC, "invisiblechars.js"), "utf8") + "\n" + SRC + "\n;this.__c = { cameHomeHost, cameHomeReload, cameHomeBringHome, cameHomeState, cameHomeDraw, cameHomeModel };", ctx);
   return Object.assign(ctx.__c, { g, root });
 }
 const tick = () => new Promise((r) => setImmediate(r));
@@ -164,6 +167,90 @@ test("a repo with nothing waiting says so, and an error is shown as the server w
   await e.cameHomeReload("p");
   assert.deepStrictEqual(cls(eh, "pfv-came-err").map((n) => n.textContent), ["<b>no base</b>"]);
   assert.ok(!eh.all((n) => n.tag === "b").length);
+});
+
+// --- the guard's list on a row (#405) ------------------------------------------------------------
+
+const HFB = (host_files, more) => Object.assign({ branch: "feat", ahead: 2, review: "git -C /r log -p main..box/feat", flagged: 0, record: "", host_files }, more);
+const dHF = (b) => ({ repo: "/r", base: "main", branches: Array.isArray(b) ? b : [b], merged: [] });
+
+test("cameHomeModel: host files become a line with the count and at most 3 paths; none and no error is no line", () => {
+  const rows = (b) => C.cameHomeModel(dHF(b)).rows[0];
+  const some = rows(HFB({ rows: [{ path: "CLAUDE.md", kind: "agent" }, { path: ".mcp.json", kind: "mcp" }, { path: ".envrc", kind: "env" }], count: 5 }));
+  assert.deepStrictEqual(some.host, { text: "Runs on the host by itself: 5", paths: ["CLAUDE.md", ".mcp.json", ".envrc"], error: "" });
+  const four = rows(HFB({ rows: [1, 2, 3, 4].map((i) => ({ path: "p" + i, kind: "agent" })), count: 4 }));
+  assert.deepStrictEqual(four.host.paths, ["p1", "p2", "p3"], "never more than 3 buttons");
+  assert.strictEqual(rows(HFB({ rows: [{ path: "a", kind: "agent" }], count: 1 })).host.text, "Runs on the host by itself: 1");
+  for (const hf of [{ rows: [], count: 0 }, undefined, null, "x", {}]) assert.strictEqual(rows(HFB(hf)).host, null, JSON.stringify(hf));
+  const err = rows(HFB({ rows: [], count: 0, error: "did not finish in time; open the page again" }));
+  assert.deepStrictEqual(err.host, { text: "", paths: [], error: "did not finish in time; open the page again" });
+  const bad = rows(HFB({ rows: [{ path: "" }, null, { kind: "x" }, { path: "ok", kind: "x" }], count: 1 }));
+  assert.deepStrictEqual(bad.host.paths, ["ok"]);
+});
+
+test("the row draws 'Runs on the host by itself: N', the path buttons carrying data-hf-path, and Review for that branch", async () => {
+  const evil = "--output=x\n<img src=x onerror=alert(1)>";
+  const d = dHF([
+    HFB({ rows: [{ path: evil, kind: "agent" }, { path: "CLAUDE.md", kind: "agent" }], count: 2 }),
+    HFB({ rows: [], count: 0 }, { branch: "quiet" }),
+    HFB({ rows: [], count: 0, error: "could not list: git failed" }, { branch: "broken" }),
+    HFB({ rows: [{ path: "x", kind: "env" }], count: 1 }, { branch: "flagged", flagged: 1, record: "rec9" }),
+  ]);
+  const c = load({ api: async () => d });
+  const host = mount(c, "p");
+  await c.cameHomeReload("p");
+  const lines = cls(host, "pfv-came-host");
+  assert.strictEqual(lines.length, 3, "none for the branch with nothing and no error");
+  const first = lines[0];
+  assert.strictEqual(cls(first, "pfv-came-host-t")[0].textContent, "Runs on the host by itself: 2");
+  const paths = cls(first, "pfv-came-hf");
+  assert.deepStrictEqual(paths.map((b) => b.tag), ["button", "button"]);
+  assert.deepStrictEqual(paths.map((b) => b.attrs["data-hf-path"]), [evil, "CLAUDE.md"]);
+  assert.deepStrictEqual(paths.map((b) => b.textContent), [evil, "CLAUDE.md"], "the path is the plain text of the button");
+  assert.ok(first.all((n) => n.tag === "img").length === 0);
+  const review = buttons(first).filter((b) => b.textContent === "Review");
+  assert.strictEqual(review.length, 1);
+  assert.strictEqual(review[0].attrs["aria-label"], "Review the files of box/feat that run on the host by themselves");
+  review[0].onclick();
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(c.g.opened)), [{ profile: "p", branch: "feat", of: "/r" }], "no record needed: a profile and branch selection");
+  assert.strictEqual(cls(lines[1], "pfv-came-host-err")[0].textContent, "could not list: git failed");
+  assert.strictEqual(cls(lines[1], "pfv-came-hf").length, 0);
+  assert.ok(!/Runs on the host by itself: 0/.test(host.textContent));
+  // a branch that has a hand-back record shows ONE Review, the row's own, which opens that record (its panel has the section)
+  assert.strictEqual(buttons(lines[2]).filter((b) => b.textContent === "Review").length, 0, "no second Review on the host-files line");
+  const rows = cls(host, "pfv-came-row");
+  const mainReview = buttons(rows[3]).filter((b) => b.textContent === "Review");
+  assert.strictEqual(mainReview.length, 1, "one Review in the whole row");
+  mainReview[0].onclick();
+  assert.deepStrictEqual(c.g.opened[1], "rec9");
+});
+
+test("a path button opens that file in the viewer by profile and branch, with the base and the way back", async () => {
+  const evil = "--output=x\n<img src=x onerror=alert(1)>";
+  const d = dHF([
+    HFB({ rows: [{ path: evil, kind: "agent" }, { path: "CLAUDE.md", kind: "agent" }], count: 2 }),
+    HFB({ rows: [{ path: "x", kind: "env" }], count: 1 }, { branch: "flagged", flagged: 1, record: "rec9" }),
+  ]);
+  const c = load({ api: async () => d });
+  const host = mount(c, "p");
+  await c.cameHomeReload("p");
+  const [a, b] = cls(host, "pfv-came-hf");
+  a.onclick();
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(c.g.files)), [{ profile: "p", of: "/r", branch: "feat", base: "main", path: evil, back: { profile: "p", branch: "feat", of: "/r" } }], "the path goes as it is, as data");
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(c.g.opened)), [], "the panel is not opened by a path click");
+  b.onclick();
+  assert.strictEqual(c.g.files[1].path, "CLAUDE.md");
+  const last = cls(host, "pfv-came-hf")[2];
+  last.onclick();
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(c.g.files[2])), { profile: "p", of: "/r", branch: "flagged", base: "main", path: "x", back: "rec9" }, "a branch with a record goes back to that record");
+});
+
+test("a row with host files keeps its other buttons; the text never says safe or clean", async () => {
+  const c = load({ api: async () => dHF(HFB({ rows: [{ path: "a", kind: "agent" }], count: 1 })) });
+  const host = mount(c, "p");
+  await c.cameHomeReload("p");
+  assert.deepStrictEqual(buttons(host).map((b) => b.textContent), ["Copy review command", "a", "Review"]);
+  assert.doesNotMatch(host.textContent, /\b(clean|safe|no threats)\b/i);
 });
 
 // --- reload, poll, bring home -------------------------------------------------------------------
@@ -277,4 +364,19 @@ test("camehome.js has no innerHTML and index.html loads it before keptview.js an
   const at = (f) => html.indexOf('<script src="/' + f + '"></script>');
   assert.ok(at("camehome.js") > 0);
   assert.ok(at("camehome.js") < at("keptview.js") && at("camehome.js") < at("profilepage.js"));
+});
+
+test("a path with an invisible or direction-changing character is shown with its marker, and opens as the real path", async () => {
+  const evil = "docs/CLAUDE\u202E.md\u{E0041}";
+  const d = dHF([HFB({ rows: [{ path: evil, kind: "agent" }], count: 1 })]);
+  const c = load({ api: async () => d });
+  const host = mount(c, "p");
+  await c.cameHomeReload("p");
+  const [b] = cls(host, "pfv-came-hf");
+  assert.strictEqual(b.textContent, "docs/CLAUDE<U+202E>.md<U+E0041>", "text, with each character a visible marker");
+  assert.strictEqual(b.attrs["data-hf-path"], evil, "the data attribute and the click carry the real path");
+  assert.strictEqual(b.title, "docs/CLAUDE<U+202E>.md<U+E0041>");
+  b.onclick();
+  assert.strictEqual(c.g.files[0].path, evil);
+  assert.ok(b.all((n) => n.tag === "span").every((n) => n.className === "inv-mark"));
 });

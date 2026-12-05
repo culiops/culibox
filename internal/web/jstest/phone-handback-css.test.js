@@ -1,0 +1,82 @@
+"use strict";
+// The review panel ("Flagged for your review", #handback-modal) and the session row's flagged line on a phone (#405): the
+// rules are in phone.css (inside its one block, so the desktop is untouched), the controls wear the 44 px tap floor, long
+// paths wrap and the sheet fits 390 px with no sideways scroll. Pure CSS text checks; the look itself is checked on screen.
+const test = require("node:test");
+const assert = require("node:assert");
+const fs = require("node:fs");
+const path = require("node:path");
+
+const STATIC = path.join(__dirname, "..", "static");
+const read = (f) => fs.readFileSync(path.join(STATIC, f), "utf8");
+const stripComments = (s) => s.replace(/\/\*[\s\S]*?\*\//g, "");
+const phone = stripComments(read("phone.css"));
+const desk = stripComments(read("desktop.css"));
+
+function ruleBodies(css, sel) {
+  const out = [];
+  const re = /([^{}]+)\{([^{}]*)\}/g;
+  let m;
+  while ((m = re.exec(css))) {
+    if (m[1].split(",").map((x) => x.trim().replace(/^@media[^{]*$/, "")).includes(sel)) out.push(m[2]);
+  }
+  return out;
+}
+function declared(css, sel, prop) {
+  let v = null;
+  for (const b of ruleBodies(css, sel)) {
+    const m = new RegExp("(?:^|[;\\s])" + prop + "\\s*:\\s*([^;]+)").exec(b);
+    if (m) v = m[1].trim();
+  }
+  return v;
+}
+
+test("phone.css styles the panel's sheet: full width, capped height, flex column, a body that never scrolls sideways", () => {
+  assert.ok(ruleBodies(phone, "#handback-modal").length > 0, "a #handback-modal rule");
+  assert.strictEqual(declared(phone, "#handback-modal", "width"), "100%");
+  assert.strictEqual(declared(phone, "#handback-modal", "max-width"), "100%");
+  assert.match(declared(phone, "#handback-modal", "max-height"), /dvh|vh/);
+  assert.strictEqual(declared(phone, "#handback-modal[open]", "display"), "flex");
+  assert.strictEqual(declared(phone, "#handback-modal .dbd.pad", "overflow-x"), "hidden");
+  assert.strictEqual(declared(phone, "#handback-modal .dbd.pad", "padding"), "14px 12px");
+});
+
+test("phone.css wraps every long string the panel shows: paths, reasons, details, the SHA, the sentences", () => {
+  for (const sel of ["#handback-modal .hb-file", "#handback-modal .hb-hf", "#handback-modal .hb-open", "#handback-modal .hb-head", "#handback-modal .hb-host-err", "#handback-modal .hb-shav", "#handback-modal .hb-gsum", "#handback-modal .hb-detail", "#handback-modal .hb-why"]) {
+    assert.strictEqual(declared(phone, sel, "overflow-wrap"), "anywhere", sel);
+  }
+  for (const sel of ["#handback-modal .hb-rec", "#handback-modal .hb-list", "#handback-modal .hb-file", "#handback-modal .hb-hf"]) {
+    assert.strictEqual(declared(phone, sel, "min-width"), "0", sel + " may shrink below its content");
+  }
+});
+
+test("phone.css gives the panel's row buttons, summaries and copy buttons the 44 px tap floor", () => {
+  for (const sel of ["#handback-modal .hb-open", "#handback-modal .hb-gsum", "#handback-modal .hb-copy", "#handback-modal .hb-reviewed", "#sessions .drow .sub.hb-line"]) {
+    assert.strictEqual(declared(phone, sel, "min-height"), "var(--tap)", sel);
+  }
+  assert.strictEqual(declared(phone, "#handback-modal .hb-open", "width"), "100%", "the whole row line is the tap target");
+});
+
+test("phone.css makes the session row's flagged line a warning-tone sub-line button, as the desktop does", () => {
+  const sel = "#sessions .drow .sub.hb-line";
+  assert.strictEqual(declared(phone, sel, "color"), "var(--warn-fg)");
+  assert.strictEqual(declared(phone, sel, "text-align"), "left");
+  assert.strictEqual(declared(phone, sel, "background"), "transparent");
+  assert.strictEqual(declared(phone, sel, "border"), "0");
+});
+
+test("the panel's phone rules sit inside phone.css's one block, and the desktop panel keeps its own sheet width and body height", () => {
+  // phone.css is one @media (max-width: 700px) block (phone-scope.test.js); the panel's rules are inside it.
+  assert.ok(phone.trim().startsWith("@media (max-width: 700px) {"));
+  assert.ok(phone.indexOf("#handback-modal") > phone.indexOf("@media"), "after the block opens");
+  assert.ok(phone.lastIndexOf("#handback-modal") < phone.lastIndexOf("}"), "before it closes");
+  // The desktop keeps its own look: 760px sheet and a 60vh body.
+  assert.strictEqual(declared(desk, "#handback-modal", "width"), "760px");
+  assert.strictEqual(declared(desk, "#handback-modal #hb-body", "max-height"), "60vh");
+});
+
+test("nothing in phone.css hides the panel or its line", () => {
+  for (const sel of ["#handback-modal", "#sessions .drow .sub.hb-line", "#handback-modal .hb-host"]) {
+    assert.notStrictEqual(declared(phone, sel, "display"), "none", sel);
+  }
+});

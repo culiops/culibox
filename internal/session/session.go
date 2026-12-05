@@ -1248,6 +1248,18 @@ type Session struct {
 	lastEscAt time.Time // guarded by escMu; zero = no Esc sent yet
 }
 
+// KnownStart is when the session started, or the zero time when that is not
+// known: a session whose start is a guess (createdGuessed) reports none rather
+// than the time it was adopted. Read-only after publication (createdGuessed
+// and Created are set before the session is published and never mutated), so
+// it takes no lock.
+func (s *Session) KnownStart() time.Time {
+	if s.createdGuessed {
+		return time.Time{}
+	}
+	return s.Created
+}
+
 type subscription struct {
 	out      chan []byte
 	stop     chan struct{}
