@@ -62,6 +62,11 @@ type ReturnOpts struct {
 	// confirmed overwriting by name; every other branch only fast-forwards.
 	// Ignored by the other triggers.
 	Overwrite []string
+	// HostRunPrev is the bare names of the branches the session's last return
+	// listed host-run files for (ReturnSummary.HostRun), so this return lists
+	// them again even when it brings nothing home: the phone's line stays while
+	// the branch waits unmerged (#405). Empty when there is none.
+	HostRunPrev []string
 }
 
 // NotHomeBranch is one clone branch that did not come home, and why. Strings
@@ -102,6 +107,15 @@ func (m *MergeNote) copy() *MergeNote {
 	return &out
 }
 
+// HostRunNote is one branch that came home with files host tools run by
+// themselves (#405) and no flagged note: how many, or that the list could not
+// be made (Failed, never a silent empty). Branch is the bare name, no "box/".
+type HostRunNote struct {
+	Branch string `json:"branch"`
+	Count  int    `json:"count"`
+	Failed bool   `json:"failed,omitempty"`
+}
+
 // ReturnSummary is the outcome of one return. Skipped is why nothing was
 // attempted ("in-use", "other-instance", "unavailable"). Immutable once stored
 // on a session; Info hands out copies.
@@ -118,6 +132,10 @@ type ReturnSummary struct {
 	// (#346): one note per branch, with the count and the record to read them
 	// from. Absent when nothing was flagged.
 	Flagged []HandbackNote `json:"flagged,omitempty"`
+	// HostRun lists, for the branches that came home WITHOUT a Flagged note, how
+	// many files host tools run by themselves they change (#405), so the phone
+	// can show one line to the list. Sorted by branch; absent when none.
+	HostRun []HostRunNote `json:"host_run,omitempty"`
 	// Uncommitted is how many files the clone's work tree holds that no commit
 	// has: nil means unknown (never zero), UncommittedCut that the count is a
 	// floor. Profile names the profile the clone belongs to.
@@ -139,6 +157,7 @@ func (r *ReturnSummary) copy() *ReturnSummary {
 	out.NotHome = slices.Clone(r.NotHome)
 	out.Warnings = slices.Clone(r.Warnings)
 	out.Flagged = slices.Clone(r.Flagged)
+	out.HostRun = slices.Clone(r.HostRun)
 	if r.Uncommitted != nil {
 		n := *r.Uncommitted
 		out.Uncommitted = &n
@@ -233,14 +252,33 @@ func (m *Manager) returnWorkTimeout(sess *Session, trigger string, overwrite []s
 		log.Printf("session %s: no return, profile %q no longer names this session's clone", sess.ID, sess.Agent)
 		if trigger == ReturnNow {
 			// The user asked: say why nothing happened rather than do nothing.
-			sess.setReturn(&ReturnSummary{Trigger: trigger, At: time.Now(), Skipped: "unavailable"})
+			sess.setReturn(&ReturnSummary{Trigger: trigger, At: time.Now(), Skipped: "unavailable", HostRun: sess.hostRunNow()})
 		}
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
-	sum := h.ReturnWork(ctx, *cl, ReturnOpts{Trigger: trigger, LiveSession: m.cloneLive(cl.Dir, sess), Overwrite: overwrite})
+	prev := sess.hostRunNow()
+	var prevNames []string
+	for _, n := range prev {
+		prevNames = append(prevNames, n.Branch)
+	}
+	sum := h.ReturnWork(ctx, *cl, ReturnOpts{Trigger: trigger, LiveSession: m.cloneLive(cl.Dir, sess), Overwrite: overwrite, HostRunPrev: prevNames})
+	if sum.Skipped != "" || sum.Error != "" {
+		// A return that did not run (or could not read the repo) says nothing about the branches it did not look at.
+		sum.HostRun = prev
+	}
 	sess.setReturn(&sum)
+}
+
+// hostRunNow is an independent copy of the host-run notes of the session's last return, nil when it has none.
+func (s *Session) hostRunNow() []HostRunNote {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.ret == nil {
+		return nil
+	}
+	return slices.Clone(s.ret.HostRun)
 }
 
 func (s *Session) setReturn(r *ReturnSummary) {

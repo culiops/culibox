@@ -91,7 +91,8 @@ func definedTokens(ts *tokenSet) func([]config.StaticToken) []config.StaticToken
 // delivered (HostBroker); it never has a box and is never exclusive.
 func brokerSessionView(s *session.Session, defined func([]config.StaticToken) []config.StaticToken) broker.SessionView {
 	return broker.SessionView{Agent: s.Agent, Nonce: s.BrokerNonce, Boxed: s.Runtime == config.RuntimeBox, Host: s.HostBroker, Box: s.Box, GitHub: s.GitHub,
-		Live: !s.Exited(), AWS: s.AWS, AWSConns: s.AWSConns, Exclusive: s.Exclusive, Tokens: defined(s.Tokens), PATs: defined(s.PATs)}
+		Live: !s.Exited(), AWS: s.AWS, AWSConns: s.AWSConns, Exclusive: s.Exclusive, Tokens: defined(s.Tokens), PATs: defined(s.PATs),
+		Started: s.KnownStart()}
 }
 
 // How long the broker keeps a connection that is not in the middle of a

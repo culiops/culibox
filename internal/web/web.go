@@ -154,6 +154,11 @@ type Server struct {
 	// 404. Never a typed nil.
 	CameHome CameHomeService
 
+	// CloneReview lists the files of a box branch that host tools run by
+	// themselves and opens each one's diff, behind /api/clone-review and
+	// /api/clone-review/file (#405). Nil → both answer 404. Never a typed nil.
+	CloneReview CloneReviewService
+
 	// BoxTrees reports, per fs request, the host trees a box can write: denied
 	// ones are refused, contained ones (boxed workspaces) are served only through
 	// os.Root so a box-planted symlink cannot reach host files. Nil → no boxed
@@ -335,6 +340,8 @@ func (s *Server) Handler() http.Handler {
 	}
 	protected.HandleFunc("/api/handback", s.API.handleHandback)
 	protected.HandleFunc("/api/handback/", s.API.handleHandback)
+	protected.HandleFunc("/api/clone-review", s.handleCloneReview)
+	protected.HandleFunc("/api/clone-review/", s.handleCloneReview)
 	protected.HandleFunc("/api/profiles", s.handleProfiles)
 	protected.HandleFunc("/api/profiles/", s.handleProfile)
 	if s.CloneEstimate != nil {

@@ -1983,7 +1983,7 @@ func TestCheckOfRefusesFolderBoxedInPlaceWithoutGit(t *testing.T) {
 		retRan = true
 		return clone.ReturnResult{}
 	}
-	s := h.doReturn(context.Background(), config.Clone{Of: nongit, Dir: filepath.Join(home, "copy"), Profile: "p"}, session.ReturnNow, clone.ReturnForced, nil)
+	s := h.doReturn(context.Background(), config.Clone{Of: nongit, Dir: filepath.Join(home, "copy"), Profile: "p"}, session.ReturnNow, clone.ReturnForced, nil, nil)
 	if retRan || !strings.Contains(s.Error, "boxed in place") {
 		t.Fatalf("doReturn ran=%v error=%q", retRan, s.Error)
 	}
@@ -2382,7 +2382,7 @@ func TestCheckOfRefusesAPartialCloneABoxMayHaveWritten(t *testing.T) {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			t.Fatal(err)
 		}
-		s := h.doReturn(ctx, config.Clone{Of: of, Dir: dir, Profile: "p"}, session.ReturnNow, clone.ReturnForced, nil)
+		s := h.doReturn(ctx, config.Clone{Of: of, Dir: dir, Profile: "p"}, session.ReturnNow, clone.ReturnForced, nil, nil)
 		noMarker(t)
 		if !strings.Contains(s.Error, "is a partial clone") {
 			t.Fatalf("doReturn error = %q, want the partial-clone refusal", s.Error)
@@ -2511,7 +2511,7 @@ func TestDoReturnPassesMergeAudit(t *testing.T) {
 	c := config.Clone{Of: "/home/u/repo", Dir: "/c/r", Profile: "dev"}
 
 	// No audit sink: the closure fails closed.
-	h.doReturn(context.Background(), c, session.ReturnOnIdle, clone.ReturnAuto, nil)
+	h.doReturn(context.Background(), c, session.ReturnOnIdle, clone.ReturnAuto, nil, nil)
 	if req.MergeAudit == nil {
 		t.Fatal("MergeAudit not set")
 	}
@@ -2521,7 +2521,7 @@ func TestDoReturnPassesMergeAudit(t *testing.T) {
 
 	var got []broker.CredEvent
 	h.audit = func(e broker.CredEvent) error { got = append(got, e); return nil }
-	h.doReturn(context.Background(), c, session.ReturnOnIdle, clone.ReturnAuto, nil)
+	h.doReturn(context.Background(), c, session.ReturnOnIdle, clone.ReturnAuto, nil, nil)
 	if err := req.MergeAudit("clone_merge_home", "d"); err != nil {
 		t.Fatal(err)
 	}
@@ -2579,5 +2579,98 @@ func TestNotHomeShowsMerge(t *testing.T) {
 	st.Merge.Paths = append(st.Merge.Paths, "p")
 	if again := h.NotHome(c); again.Merge.Branch != "main" || len(again.Merge.Paths) != 0 {
 		t.Fatalf("NotHome shares memory: %+v", again.Merge)
+	}
+}
+
+// #405: a return lists the host-run files of the branches that came home
+// without a flagged note, through hostRun; nil lists nothing, and a return that
+// failed or skipped asks nothing.
+func TestDoReturnFillsHostRun(t *testing.T) {
+	var res clone.ReturnResult
+	h := &cloneHooks{
+		clones: func() []config.Clone { return nil },
+		file:   filepath.Join(t.TempDir(), cloneDirsFile),
+		ret: func(context.Context, clone.Git, clone.Docker, clone.ReturnRequest) clone.ReturnResult {
+			return res
+		},
+	}
+	c := config.Clone{Of: "/home/u/repo", Dir: "/c/r", Profile: "dev"}
+	var prev []string
+	run := func(trigger string) session.ReturnSummary {
+		return h.doReturn(context.Background(), c, trigger, clone.ReturnAuto, nil, prev)
+	}
+	res = clone.ReturnResult{Home: []string{"box/a", "box/b"}}
+
+	if s := run(session.ReturnOnIdle); s.HostRun != nil {
+		t.Fatalf("nil hostRun gave %+v", s.HostRun)
+	}
+
+	calls := 0
+	var gotOf string
+	var gotHome, gotPrev []string
+	h.hostRun = func(_ context.Context, _ clone.Git, of string, home, prevNames []string, flagged []session.HandbackNote) []session.HostRunNote {
+		calls++
+		gotOf, gotHome, gotPrev = of, home, prevNames
+		return []session.HostRunNote{{Branch: "a", Count: 2}}
+	}
+	s := run(session.ReturnOnIdle)
+	if calls != 1 || gotOf != c.Of || !slices.Equal(gotHome, res.Home) || len(gotPrev) != 0 {
+		t.Fatalf("hostRun calls=%d of=%q home=%v prev=%v", calls, gotOf, gotHome, gotPrev)
+	}
+	if !slices.Equal(s.HostRun, []session.HostRunNote{{Branch: "a", Count: 2}}) {
+		t.Fatalf("HostRun = %+v", s.HostRun)
+	}
+
+	// The listing is for the triggers whose summary lands on the session's own row: exit, idle and now. The spawn-time and
+	// Host-spawn returns put theirs where nothing reads host_run, and the user waits on both.
+	for _, trig := range []string{session.ReturnOnExit, session.ReturnOnIdle, session.ReturnNow, session.ReturnNowFastForward} {
+		calls = 0
+		if s := run(trig); calls != 1 || s.HostRun == nil {
+			t.Errorf("trigger %q: calls=%d HostRun=%+v, want a listing", trig, calls, s.HostRun)
+		}
+	}
+	for _, trig := range []string{session.ReturnOnSpawn, session.ReturnOnHost} {
+		calls = 0
+		if s := run(trig); calls != 0 || s.HostRun != nil {
+			t.Errorf("trigger %q listed host-run files: calls=%d HostRun=%+v", trig, calls, s.HostRun)
+		}
+	}
+
+	// A return that brought nothing home still lists the branches the session carries.
+	res = clone.ReturnResult{}
+	if s := run(session.ReturnOnIdle); calls != 0 || s.HostRun != nil {
+		t.Fatalf("an empty return with nothing carried listed: calls=%d %+v", calls, s.HostRun)
+	}
+	prev = []string{"a", "b"}
+	if s := run(session.ReturnOnExit); calls != 1 || !slices.Equal(gotPrev, prev) || len(gotHome) != 0 || s.HostRun == nil {
+		t.Fatalf("carried branches: calls=%d prev=%v home=%v %+v", calls, gotPrev, gotHome, s.HostRun)
+	}
+
+	// A return with an error asks nothing.
+	calls = 0
+	res = clone.ReturnResult{Home: []string{"box/a"}, Error: "listing failed"}
+	if s := run(session.ReturnOnIdle); calls != 0 || s.HostRun != nil {
+		t.Fatalf("a failed return listed host-run files: calls=%d %+v", calls, s.HostRun)
+	}
+}
+
+// #405: main wires hostRun before the sessions are reattached. Reconcile arms the exit returns of retained sessions, which read
+// h.hostRun from another goroutine, so a later write is a data race; and without the line the feature is silently off.
+func TestMainWiresHostRunBeforeReconcile(t *testing.T) {
+	b, err := os.ReadFile("main.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := string(b)
+	set := strings.Index(src, "h.hostRun = ")
+	rec := strings.Index(src, "mgr.Reconcile()")
+	if set < 0 {
+		t.Fatal("main.go never sets h.hostRun: the phone's host-run line is off")
+	}
+	if rec < 0 || set > rec {
+		t.Fatalf("h.hostRun is set at byte %d, after mgr.Reconcile() at %d", set, rec)
+	}
+	if strings.Count(src, "h.hostRun = ") != 1 {
+		t.Fatal("h.hostRun is set more than once")
 	}
 }

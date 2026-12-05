@@ -18,16 +18,19 @@ function page(over) {
   byId["side-flagged"].hidden = true;
   doc.getElementById = (id) => byId[id] || null;
   doc.createElement = (t) => new Node(t, doc);
-  const log = { api: [], bodies: [], dialogs: [], errors: [], toasts: [], copies: [], refreshed: 0, profiles: 0 };
-  const state = { records: [], width: 1280, fail: null };
+  doc.createTextNode = (t) => { const n = new Node("#text", doc); n.own = String(t); return n; };
+  const log = { api: [], bodies: [], dialogs: [], errors: [], toasts: [], copies: [], opened: [], deadlines: [], refreshed: 0, profiles: 0 };
+  const state = { records: [], width: 1280, fail: null, review: null };
   const ctx = vm.createContext({
     document: doc, window: { get innerWidth() { return state.width; } }, Date, Set, Promise, setTimeout, clearTimeout, encodeURIComponent,
     mobileActive: (w) => w <= 700,
-    deadlineSignal: () => undefined,
+    deadlineSignal: (ms) => { log.deadlines.push(ms); return undefined; },
+    openReviewFile: (q) => log.opened.push(q),
     api: async (p, o) => {
       log.api.push([p, o && o.method || "GET"]);
       log.bodies.push(o && o.body);
       if (state.fail && state.fail.when(p, o)) throw typeof state.fail.err === "function" ? state.fail.err(p, o) : state.fail.err;
+      if (p.startsWith("/api/clone-review")) return typeof state.review === "function" ? state.review(p) : state.review;
       return p === "/api/handback" ? { records: state.records } : null;
     },
     openDialog: (id) => log.dialogs.push(id),
@@ -38,7 +41,7 @@ function page(over) {
     refreshProfilesQuiet: () => { log.profiles++; },
   });
   Object.assign(ctx, over || {});
-  for (const f of ["handbackmodel.js", "handbackview.js"]) new vm.Script(fs.readFileSync(path.join(STATIC, f), "utf8"), { filename: f }).runInContext(ctx);
+  for (const f of ["invisiblechars.js", "handbackmodel.js", "handbackview.js"]) new vm.Script(fs.readFileSync(path.join(STATIC, f), "utf8"), { filename: f }).runInContext(ctx);
   return { ctx, doc, byId, log, state };
 }
 const tick = () => new Promise((r) => setImmediate(r));
@@ -214,13 +217,48 @@ test("the sidebar entry shows only while something is pending, in the model's wo
   assert.strictEqual(pg.byId["side-flagged"].hidden, true);
 });
 
-test("the phone asks for nothing and never shows the entry", async () => {
+test("the phone reads the pending list like the desktop, and still never shows the sidebar entry (it has no sidebar)", async () => {
   const pg = page();
   pg.state.width = 390;
   pg.state.records = [REC({ flags: [flag("x", ["archive"])] })];
   await pg.ctx.handbackRefresh();
-  assert.deepStrictEqual(pg.log.api, []);
+  assert.deepStrictEqual(pg.log.api, [["/api/handback", "GET"]]);
   assert.strictEqual(pg.byId["side-flagged"].hidden, true);
+  assert.deepStrictEqual([...vm.runInContext("handbackPendingIds", pg.ctx)], ["a".repeat(32)], "the row line can tell a reviewed note from a pending one");
+});
+
+test("the phone's sessions poll reads the list on the same cadence as the desktop: once, then once per interval", async () => {
+  const pg = page();
+  pg.state.width = 390;
+  pg.ctx.handbackOnSessions([{ id: "s1", agent: "p" }]);
+  await tick();
+  assert.strictEqual(pg.log.api.length, 1, "the first poll reads the list");
+  pg.ctx.handbackOnSessions([{ id: "s1", agent: "p" }]);
+  await tick();
+  assert.strictEqual(pg.log.api.length, 1, "no read per poll");
+});
+
+test("on a phone the row's flagged line is there and one tap opens the panel for that session's records", async () => {
+  const pg = page();
+  pg.state.width = 390;
+  pg.state.records = [REC({ id: "9".repeat(32), kind: "clone", clone_of: "/h/r", branch: "box/feat", flags: [flag("x", ["archive"])] })];
+  await pg.ctx.handbackRefresh();
+  const line = pg.ctx.handbackLine({ id: "s", agent: "p", handback: { id: "9".repeat(32), count: 1 } });
+  assert.ok(line, "the line exists at 390 px");
+  assert.strictEqual(line.tag, "button");
+  assert.match(line.textContent, /flagged for your review/);
+  let stopped = false;
+  line.onclick({ stopPropagation() { stopped = true; } });
+  await tick();
+  assert.strictEqual(stopped, true, "the tap does not also open the session");
+  assert.deepStrictEqual(pg.log.dialogs, ["handback-modal"]);
+  assert.deepStrictEqual(pg.byId["hb-body"].querySelectorAll(".hb-rec").map((n) => n.dataset.id), ["9".repeat(32)]);
+});
+
+test("handbackview.js no longer says the view is desktop only or frozen", () => {
+  const src = fs.readFileSync(path.join(STATIC, "handbackview.js"), "utf8");
+  assert.doesNotMatch(src, /frozen|#340|Desktop only/i);
+  assert.doesNotMatch(src, /if \(!hbDesktop\(\)\) return;/, "handbackRefresh has no phone early return");
 });
 
 test("the sessions poll: an in-place note toasts once with a Review link; the list is read once per interval, not per poll", async () => {
@@ -319,4 +357,420 @@ test("noteReturns refreshes the profiles quietly when handbackOnSessions reports
     ctx.noteReturns([{ id: "s1", agent: "p", handback: { id: "h1", count: 1, in_place: true } }]);
     assert.strictEqual(profiles, want, "fresh=" + fresh);
   }
+});
+
+// --- "Runs on the host by itself" (#405) ---------------------------------------------------------
+
+const CLONE = (more) => REC(Object.assign({ kind: "clone", workspace: "", clone_of: "/r", branch: "feat", flags: [flag("x", ["archive"])] }, more));
+const HF = (rows, more) => Object.assign({ profile: "p", branch: "feat", base: "main", rows, more: 0 }, more);
+const hfr = (path, kind) => ({ path, kind: kind || "agent" });
+const FORBIDDEN = /\b(clean|safe|no threats)\b/i;
+
+test("a clone record gets the section above its flags, fetched by record id, with the exact title and subline", async () => {
+  const pg = page();
+  pg.state.records = [CLONE({ flags: [flag("bin/tool", ["executable"])] })];
+  pg.state.review = HF([hfr(".mcp.json", "mcp"), hfr("CLAUDE.md", "agent")]);
+  await pg.ctx.openHandback();
+  await tick();
+  assert.deepStrictEqual(pg.log.api.filter((a) => a[0].startsWith("/api/clone-review")), [["/api/clone-review?record=" + "a".repeat(32), "GET"]]);
+  const sec = pg.byId["hb-body"].querySelector(".hb-host");
+  assert.ok(sec);
+  assert.strictEqual(sec.querySelector(".hb-host-h").textContent, "Runs on the host by itself");
+  assert.strictEqual(sec.querySelector(".hb-host-sub").textContent, "Host tools load or run these without asking. Open each and check it.");
+  const rows = sec.querySelectorAll(".hb-hf");
+  assert.deepStrictEqual(rows.map((r) => r.getAttribute("data-hf-path")), [".mcp.json", "CLAUDE.md"]);
+  assert.deepStrictEqual(rows.map((r) => r.querySelector(".hb-path").textContent), [".mcp.json", "CLAUDE.md"]);
+  assert.deepStrictEqual(rows.map((r) => r.querySelector(".hb-why").textContent), ["MCP server config: starts programs", "Agent instructions or settings (Claude Code and others)"]);
+  // Above the #346 flags: the section comes before the flag list in the record.
+  const rec = pg.byId["hb-body"].querySelector(".hb-rec");
+  const kids = rec.children.map((c) => c.className.split(" ")[0]);
+  assert.ok(kids.indexOf("hb-host") >= 0 && kids.indexOf("hb-host") < kids.indexOf("hb-list"), kids.join());
+  assert.strictEqual(rec.querySelectorAll(".hb-file").length, 1, "the flag row is still there, and is not a guard row");
+  assert.strictEqual(rec.querySelectorAll(".hb-hf").length, 2);
+});
+
+test("while the list loads the section says Checking…; an in-place record has no section and asks for nothing", async () => {
+  const pg = page();
+  let release;
+  pg.state.review = () => new Promise((r) => { release = r; });
+  pg.state.records = [CLONE({ id: "c".repeat(32), flags: [flag("x", ["archive"])] }), REC({ id: "d".repeat(32), flags: [flag("y", ["archive"])] })];
+  await pg.ctx.openHandback();
+  await tick();
+  const secs = pg.byId["hb-body"].querySelectorAll(".hb-host");
+  assert.strictEqual(secs.length, 1, "only the clone record");
+  assert.match(secs[0].textContent, /Checking…/);
+  assert.strictEqual(secs[0].querySelectorAll(".hb-hf").length, 0);
+  assert.deepStrictEqual(pg.log.api.filter((a) => a[0].startsWith("/api/clone-review")).length, 1);
+  release(HF([hfr("a")]));
+  await tick();
+  assert.doesNotMatch(secs[0].textContent, /Checking…/);
+  assert.strictEqual(secs[0].querySelectorAll(".hb-hf").length, 1);
+});
+
+test("20 rows are shown, the rest sit behind a <details> 'and N more'", async () => {
+  const pg = page();
+  pg.state.records = [CLONE()];
+  pg.state.review = HF(Array.from({ length: 27 }, (_, i) => hfr("f/" + i, "env")));
+  await pg.ctx.openHandback();
+  await tick();
+  const sec = pg.byId["hb-body"].querySelector(".hb-host");
+  const det = sec.querySelector("details");
+  assert.ok(det);
+  assert.strictEqual(det.querySelector("summary").textContent, "and 7 more");
+  assert.strictEqual(sec.querySelectorAll(".hb-hf").length, 27);
+  assert.strictEqual(det.querySelectorAll(".hb-hf").length, 7);
+  assert.deepStrictEqual(det.querySelectorAll(".hb-hf").map((r) => r.getAttribute("data-hf-path"))[0], "f/20");
+});
+
+test("exactly 20 rows have no fold; rows the server cut say so", async () => {
+  const pg = page();
+  pg.state.records = [CLONE()];
+  pg.state.review = HF(Array.from({ length: 20 }, (_, i) => hfr("f/" + i)));
+  await pg.ctx.openHandback();
+  await tick();
+  assert.strictEqual(pg.byId["hb-body"].querySelectorAll(".hb-host details").length, 0);
+  pg.state.review = HF([hfr("only")], { more: 3 });
+  await pg.ctx.openHandback();
+  await tick();
+  const sec = pg.byId["hb-body"].querySelector(".hb-host");
+  assert.match(sec.textContent, /and 3 more/);
+  assert.match(sec.textContent, /3 more are not listed here\./);
+});
+
+test("an empty list says the exact sentence; an error says its sentence and never 'None found'", async () => {
+  const pg = page();
+  pg.state.records = [CLONE()];
+  pg.state.review = HF([]);
+  await pg.ctx.openHandback();
+  await tick();
+  assert.strictEqual(pg.byId["hb-body"].querySelector(".hb-host .hb-host-empty").textContent, "None found in this branch's changes.");
+  pg.state.review = HF([], { error: "could not read .mcp.json: too large" });
+  await pg.ctx.openHandback();
+  await tick();
+  const sec = pg.byId["hb-body"].querySelector(".hb-host");
+  assert.strictEqual(sec.querySelector(".hb-host-err").textContent, "could not read .mcp.json: too large");
+  assert.doesNotMatch(sec.textContent, /None found/);
+  assert.strictEqual(sec.querySelectorAll(".hb-hf").length, 0);
+});
+
+test("a request that fails is a sentence, not an empty list", async () => {
+  const pg = page();
+  pg.state.records = [CLONE()];
+  pg.state.review = () => { throw Object.assign(new Error("server said no"), { status: 500 }); };
+  await pg.ctx.openHandback();
+  await tick();
+  const sec = pg.byId["hb-body"].querySelector(".hb-host");
+  assert.match(sec.querySelector(".hb-host-err").textContent, /Could not check the files that run on the host by themselves: server said no/);
+  assert.doesNotMatch(sec.textContent, /None found/);
+});
+
+test("a hostile path is text; the section never says safe or clean", async () => {
+  const evil = "--output=/tmp/x\n<img src=x onerror=alert(1)>/<b>";
+  const pg = page();
+  pg.state.records = [CLONE()];
+  pg.state.review = HF([hfr(evil, "agent"), hfr("../x", "weird-kind")]);
+  await pg.ctx.openHandback();
+  await tick();
+  const sec = pg.byId["hb-body"].querySelector(".hb-host");
+  const row = sec.querySelectorAll(".hb-hf")[0];
+  assert.strictEqual(row.getAttribute("data-hf-path"), evil);
+  assert.strictEqual(row.querySelector(".hb-path").textContent, evil);
+  assert.deepStrictEqual(row.querySelector(".hb-path").children.map((c) => c.tag), ["button"], "the path cell holds the button and nothing else");
+  assert.strictEqual(row.querySelector(".hb-path").children[0].children.length, 0, "the path is the button's text, not markup");
+  let tags = [];
+  const walk = (n) => { tags.push(n.tag); (n.children || []).forEach(walk); };
+  walk(sec);
+  assert.ok(!tags.includes("img") && !tags.includes("b"), tags.join());
+  assert.strictEqual(sec.querySelectorAll(".hb-hf")[1].querySelector(".hb-why").textContent, "Host tools load or run it by themselves");
+  assert.doesNotMatch(sec.textContent.replace(evil, ""), FORBIDDEN);
+});
+
+test("a single {profile, branch} selection still says its title, subline and footer in its own section", async () => {
+  const pg = page();
+  pg.state.review = HF([hfr("CLAUDE.md")]);
+  await pg.ctx.openHandback({ profile: "p", branch: "feat" });
+  await tick();
+  const body = pg.byId["hb-body"];
+  assert.strictEqual(body.querySelectorAll(".hb-host-h").length, 1);
+  assert.strictEqual(body.querySelectorAll(".hb-host-sub").length, 1);
+  assert.strictEqual(body.querySelectorAll(".hb-foot").length, 1);
+});
+
+test("a {profile, branch} selection opens the panel with the section for that branch and no record", async () => {
+  const pg = page();
+  pg.state.records = [CLONE({ id: "e".repeat(32) })];
+  pg.state.review = HF([hfr("CLAUDE.md", "agent")], { branch: "feat/x y" });
+  await pg.ctx.openHandback({ profile: "p q", branch: "feat/x y" });
+  await tick();
+  assert.deepStrictEqual(pg.log.dialogs, ["handback-modal"]);
+  assert.deepStrictEqual(pg.log.api.filter((a) => a[0].startsWith("/api/clone-review")), [["/api/clone-review?profile=p%20q&branch=feat%2Fx%20y", "GET"]]);
+  const body = pg.byId["hb-body"];
+  assert.strictEqual(body.querySelectorAll(".hb-rec").length, 1);
+  assert.strictEqual(body.querySelector(".hb-head").textContent, "box/feat/x y");
+  assert.strictEqual(body.querySelectorAll(".hb-host .hb-hf").length, 1);
+  assert.strictEqual(body.querySelectorAll(".hb-reviewed").length, 0, "nothing to mark reviewed");
+  assert.strictEqual(body.querySelectorAll(".hb-file").length, 0);
+  assert.doesNotMatch(body.textContent, FORBIDDEN);
+});
+
+test("a branch selection reads the review without the pending list, and a newer open wins over a slow one", async () => {
+  const pg = page();
+  const waits = [];
+  pg.state.review = (p) => new Promise((r) => waits.push([p, r]));
+  const first = pg.ctx.openHandback({ profile: "p", branch: "one" });
+  await tick();
+  const second = pg.ctx.openHandback({ profile: "p", branch: "two" });
+  await tick();
+  waits[1][1](HF([hfr("two-file")]));
+  waits[0][1](HF([hfr("one-file")]));
+  await Promise.all([first, second]);
+  await tick();
+  assert.deepStrictEqual(pg.byId["hb-body"].querySelectorAll(".hb-hf").map((r) => r.getAttribute("data-hf-path")), ["two-file"]);
+  assert.strictEqual(pg.log.api.filter((a) => a[0] === "/api/handback").length, 0);
+});
+
+test("no innerHTML in handbackview.js or handbackmodel.js", () => {
+  for (const f of ["handbackview.js", "handbackmodel.js"]) {
+    const src = fs.readFileSync(path.join(STATIC, f), "utf8").replace(/\/\/.*$/gm, "");
+    assert.ok(!/innerHTML|insertAdjacentHTML|outerHTML/.test(src), f);
+  }
+});
+
+// --- one click to the viewer (#405 Task 4) ------------------------------------------------------
+
+const openBtn = (row) => row.querySelector("button");
+
+test("a guard row is a button that opens that file by record, with the base and the way back", async () => {
+  const pg = page();
+  const id = "a".repeat(32);
+  pg.state.records = [CLONE()];
+  pg.state.review = HF([hfr(".mcp.json", "mcp"), hfr("CLAUDE.md", "agent")]);
+  await pg.ctx.openHandback();
+  await tick();
+  const rows = pg.byId["hb-body"].querySelectorAll(".hb-hf");
+  assert.deepStrictEqual(rows.map((r) => openBtn(r).tag), ["button", "button"]);
+  assert.deepStrictEqual(rows.map((r) => openBtn(r).textContent), [".mcp.json", "CLAUDE.md"], "the path is the button's text");
+  assert.deepStrictEqual(rows.map((r) => r.querySelector(".hb-path").textContent), [".mcp.json", "CLAUDE.md"]);
+  assert.strictEqual(openBtn(rows[0]).type, "button");
+  openBtn(rows[1]).click();
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(pg.log.opened)), [{ record: id, profile: "p", of: "/r", branch: "feat", base: "main", path: "CLAUDE.md", back: id }]);
+});
+
+test("rows folded under 'and N more' open the viewer too", async () => {
+  const pg = page();
+  pg.state.records = [CLONE()];
+  pg.state.review = HF(Array.from({ length: 22 }, (_, i) => hfr("f" + i)));
+  await pg.ctx.openHandback();
+  await tick();
+  const folded = pg.byId["hb-body"].querySelector(".hb-host-more").querySelectorAll(".hb-hf");
+  assert.strictEqual(folded.length, 2);
+  openBtn(folded[1]).click();
+  assert.strictEqual(pg.log.opened[0].path, "f21");
+});
+
+test("a #346 flag row of a clone record is a button too, with no data-hf-path (that marks guard rows only)", async () => {
+  const pg = page();
+  const id = "a".repeat(32);
+  pg.state.records = [CLONE({ branch: "box/feat", flags: [flag("bin/tool", ["executable"]), flag("<b>x.sh", ["exec-script"])] })];
+  pg.state.review = HF([hfr("CLAUDE.md")]);
+  await pg.ctx.openHandback();
+  await tick();
+  const rows = pg.byId["hb-body"].querySelectorAll(".hb-file");
+  assert.strictEqual(rows.length, 2);
+  assert.deepStrictEqual(rows.map((r) => openBtn(r).textContent), ["bin/tool", "<b>x.sh"]);
+  assert.strictEqual(pg.byId["hb-body"].querySelectorAll(".hb-file[data-hf-path]").length, 0);
+  assert.strictEqual(pg.byId["hb-body"].querySelectorAll("[data-hf-path]").length, 1, "only the one guard row");
+  openBtn(rows[1]).click();
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(pg.log.opened[0])), { record: id, profile: "p", of: "/r", branch: "feat", base: "main", path: "<b>x.sh", back: id });
+});
+
+test("a flag row clicked before the host-run list has loaded still opens: the record's branch, the base said as unknown", async () => {
+  const pg = page();
+  pg.state.review = () => new Promise(() => {});
+  pg.state.records = [CLONE({ branch: "box/feat", flags: [flag("bin/tool", ["executable"])] })];
+  await pg.ctx.openHandback();
+  await tick();
+  openBtn(pg.byId["hb-body"].querySelector(".hb-file")).click();
+  const q = JSON.parse(JSON.stringify(pg.log.opened[0]));
+  assert.deepStrictEqual([q.record, q.branch, q.base, q.path], ["a".repeat(32), "feat", "", "bin/tool"]);
+});
+
+test("a flag row after a failed host-run list opens with the record's branch and no base", async () => {
+  const pg = page();
+  pg.state.review = { error: "git failed" };
+  pg.state.records = [CLONE({ branch: "feat", flags: [flag("bin/tool", ["executable"])] })];
+  await pg.ctx.openHandback();
+  await tick();
+  openBtn(pg.byId["hb-body"].querySelector(".hb-file")).click();
+  const q = pg.log.opened[0];
+  assert.deepStrictEqual([q.branch, q.base], ["feat", ""]);
+});
+
+test("flag rows inside a folder group open the viewer", async () => {
+  const pg = page();
+  pg.state.review = HF([]);
+  const many = Array.from({ length: 22 }, (_, i) => flag("dist/f" + i + ".bin", ["archive"]));
+  pg.state.records = [CLONE({ flags: many })];
+  await pg.ctx.openHandback();
+  await tick();
+  const grouped = pg.byId["hb-body"].querySelectorAll(".hb-gd .hb-file");
+  assert.ok(grouped.length > 0, "the 22 files fold into a folder group");
+  openBtn(grouped[0]).click();
+  assert.match(pg.log.opened[0].path, /^dist\/f\d+\.bin$/);
+});
+
+test("an in-place record's flag rows are not buttons (out of scope: there is no branch to diff)", async () => {
+  const pg = page();
+  pg.state.records = [REC({ flags: [flag("a.pdf", ["extension-mismatch"])] })];
+  await pg.ctx.openHandback();
+  assert.strictEqual(pg.byId["hb-body"].querySelectorAll("button.hb-open").length, 0);
+  assert.strictEqual(pg.byId["hb-body"].querySelector(".hb-path").textContent, "a.pdf");
+});
+
+test("a branch selection's rows open by profile and branch, going back to that selection", async () => {
+  const pg = page();
+  pg.state.review = HF([hfr("CLAUDE.md")]);
+  await pg.ctx.openHandback({ profile: "p", branch: "feat" });
+  await tick();
+  openBtn(pg.byId["hb-body"].querySelector(".hb-hf")).click();
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(pg.log.opened)), [{ profile: "p", of: "", branch: "feat", base: "main", path: "CLAUDE.md", back: { profile: "p", branch: "feat" } }]);
+});
+
+test("a branch selection that knows its repo opens by it, and the list's own answer fills it in when it did not", async () => {
+  const pg = page();
+  pg.state.review = HF([hfr("CLAUDE.md")]);
+  await pg.ctx.openHandback({ profile: "p", branch: "feat", of: "/known" });
+  await tick();
+  openBtn(pg.byId["hb-body"].querySelector(".hb-hf")).click();
+  assert.strictEqual(pg.log.opened[0].of, "/known", "the came-home list's repo");
+  const pg2 = page();
+  pg2.state.review = HF([hfr("CLAUDE.md")], { repo: "/from-answer", tip: "0123abcd" });
+  await pg2.ctx.openHandback({ profile: "p", branch: "feat" });
+  await tick();
+  openBtn(pg2.byId["hb-body"].querySelector(".hb-hf")).click();
+  assert.strictEqual(pg2.log.opened[0].of, "/from-answer", "the answer names the repo it read");
+});
+
+test("a hostile path stays text in the button and goes to the viewer as data", async () => {
+  const pg = page();
+  const evil = "--output=x\n<img src=x onerror=alert(1)>";
+  pg.state.records = [CLONE({ flags: [flag(evil, ["executable"])] })];
+  pg.state.review = HF([hfr(evil)]);
+  await pg.ctx.openHandback();
+  await tick();
+  const body = pg.byId["hb-body"];
+  const btns = body.querySelectorAll("button.hb-open");
+  assert.deepStrictEqual(btns.map((b) => b.textContent), [evil, evil]);
+  assert.ok(btns.every((b) => b.children.length === 0));
+  assert.deepStrictEqual(btns.map((b) => Object.keys(b.attrs)), [[], []], "no box string in a button's attributes");
+  btns[0].click();
+  assert.strictEqual(pg.log.opened[0].path, evil);
+});
+
+test("the review request waits longer than the server's 20 s", async () => {
+  const pg = page();
+  pg.state.records = [CLONE()];
+  pg.state.review = HF([]);
+  await pg.ctx.openHandback();
+  await pg.ctx.openHandback({ profile: "p", branch: "feat" });
+  await tick();
+  const waits = pg.log.deadlines.filter((ms) => ms > 8000);
+  assert.deepStrictEqual(waits, [25000, 25000]);
+});
+
+test("a path with invisible or direction-changing characters is shown with markers in every row that lists it", async () => {
+  const pg = page();
+  const evil = "docs/CLAUDE\u202E.md\u{E0041}";
+  const shown = "docs/CLAUDE<U+202E>.md<U+E0041>";
+  pg.state.records = [CLONE({ flags: [flag(evil, ["executable"])] })];
+  pg.state.review = HF([hfr(evil)]);
+  await pg.ctx.openHandback();
+  await tick();
+  const btns = pg.byId["hb-body"].querySelectorAll("button.hb-open");
+  assert.deepStrictEqual(btns.map((b) => b.textContent), [shown, shown], "the guard row and the #346 row");
+  assert.deepStrictEqual(btns.map((b) => b.querySelectorAll(".inv-mark").map((m) => m.textContent)), [["<U+202E>", "<U+E0041>"], ["<U+202E>", "<U+E0041>"]]);
+  assert.strictEqual(pg.byId["hb-body"].querySelector(".hb-hf").dataset.hfPath, evil, "the row's data and the click keep the real path");
+  btns[0].click();
+  assert.strictEqual(pg.log.opened[0].path, evil);
+  // A row with no way to open it (an in-place record) is plain text with the same markers.
+  const pg2 = page();
+  pg2.state.records = [REC({ flags: [flag(evil, ["extension-mismatch"])] })];
+  await pg2.ctx.openHandback();
+  assert.strictEqual(pg2.byId["hb-body"].querySelector(".hb-path").textContent, shown);
+});
+
+// --- the phone's host-run line and the multi-branch panel (#405) -----------------------------------
+
+const hrRow = (host_run, more) => Object.assign({ id: "s", agent: "dev", clone_of: "/h/r", return: { profile: "p1", host_run } }, more);
+
+test("handbackHostRunLine: null when nothing came home with host-run files", () => {
+  const pg = page();
+  assert.strictEqual(pg.ctx.handbackHostRunLine({ id: "s", agent: "dev" }), null);
+  assert.strictEqual(pg.ctx.handbackHostRunLine(hrRow([])), null);
+  assert.strictEqual(pg.ctx.handbackHostRunLine(hrRow([{ branch: "a", count: 1 }], { return: { profile: "p1", host_run: [{ branch: "a", count: 1 }], flagged: [{ id: "i", branch: "box/a", count: 1 }] } })), null, "a flagged branch is the flagged line's");
+});
+
+test("handbackHostRunLine: a button whose text is set with textContent, even for a hostile branch name; the tap opens the branch and stops the row's own click", async () => {
+  const pg = page();
+  pg.state.width = 390;
+  const evil = "x<img src=x onerror=alert(1)>";
+  pg.state.review = HF([hfr("CLAUDE.md")], { branch: evil });
+  const line = pg.ctx.handbackHostRunLine(hrRow([{ branch: evil, count: 1 }]));
+  assert.ok(line);
+  assert.strictEqual(line.tag, "button");
+  assert.strictEqual(line.type, "button");
+  assert.strictEqual(line.className, "sub hb-line hb-host");
+  assert.strictEqual(line.textContent, "Runs on the host by itself: 1");
+  assert.strictEqual(line.children.length, 0, "text, not markup");
+  assert.strictEqual(line.title, "Open the files that run on the host by themselves");
+  let stopped = false;
+  line.onclick({ stopPropagation() { stopped = true; } });
+  await tick();
+  assert.strictEqual(stopped, true, "the tap does not also open the session");
+  assert.deepStrictEqual(pg.log.dialogs, ["handback-modal"]);
+  const body = pg.byId["hb-body"];
+  assert.strictEqual(body.querySelector(".hb-head").textContent, "box/" + evil, "the branch name is text in the heading");
+  assert.strictEqual(body.querySelector(".hb-head").children.length, 0);
+  assert.deepStrictEqual(pg.log.api.filter((a) => a[0].startsWith("/api/clone-review")), [["/api/clone-review?profile=p1&branch=" + encodeURIComponent(evil), "GET"]]);
+  assert.strictEqual(pg.log.api.filter((a) => a[0] === "/api/handback").length, 0, "no record is needed");
+  // Its rows open the viewer for that branch, and the repo the row knew is passed on.
+  openBtn(body.querySelector(".hb-hf")).click();
+  assert.strictEqual(pg.log.opened[0].of, "/h/r");
+});
+
+test("a {profile, branches} selection renders one section per branch in the same panel, each read by its own request", async () => {
+  const pg = page();
+  pg.state.review = (p) => HF([hfr(p.includes("branch=b2") ? "two.json" : "one.json")], { branch: p.includes("branch=b2") ? "b2" : "b1" });
+  await pg.ctx.openHandback({ profile: "p q", branches: ["b1", "b2"], of: "/h/r" });
+  await tick();
+  assert.deepStrictEqual(pg.log.dialogs, ["handback-modal"]);
+  assert.deepStrictEqual(pg.log.api.filter((a) => a[0].startsWith("/api/clone-review")),
+    [["/api/clone-review?profile=p%20q&branch=b1", "GET"], ["/api/clone-review?profile=p%20q&branch=b2", "GET"]]);
+  const body = pg.byId["hb-body"];
+  assert.deepStrictEqual(body.querySelectorAll(".hb-head").map((h) => h.textContent), ["box/b1", "box/b2"]);
+  // The fixed sentences are said once for the whole panel, not once per branch.
+  assert.deepStrictEqual(body.querySelectorAll(".hb-host-h").map((h) => h.textContent), ["Runs on the host by itself"]);
+  assert.deepStrictEqual(body.querySelectorAll(".hb-host-sub").map((h) => h.textContent), ["Host tools load or run these without asking. Open each and check it."]);
+  assert.deepStrictEqual(body.querySelectorAll(".hb-foot").map((h) => h.textContent), ["This is not a malware scan."]);
+  assert.strictEqual(body.querySelectorAll(".hb-host-body").length, 2, "each branch keeps its own rows");
+  assert.deepStrictEqual(body.querySelectorAll(".hb-hf").map((r) => r.getAttribute("data-hf-path")), ["one.json", "two.json"]);
+  assert.strictEqual(body.querySelectorAll(".hb-reviewed").length, 0);
+  assert.doesNotMatch(body.textContent, FORBIDDEN);
+  // Back to review from a file reopens this same list of branches.
+  openBtn(body.querySelectorAll(".hb-hf")[1]).click();
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(pg.log.opened[0].back)), { profile: "p q", branches: ["b1", "b2"], of: "/h/r" });
+  assert.strictEqual(pg.log.opened[0].branch, "b2");
+});
+
+test("a branches selection with an empty or non-string entry is not a branch selection; the single form still works", async () => {
+  const pg = page();
+  pg.state.review = HF([hfr("CLAUDE.md")]);
+  await pg.ctx.openHandback({ profile: "p", branches: [] });
+  await pg.ctx.openHandback({ profile: "p", branches: ["a", ""] });
+  await pg.ctx.openHandback({ profile: "p", branches: ["a", 3] });
+  assert.strictEqual(pg.log.api.filter((a) => a[0].startsWith("/api/clone-review")).length, 0, "none of those reads a review");
+  await pg.ctx.openHandback({ profile: "p", branch: "feat" });
+  await tick();
+  assert.strictEqual(pg.byId["hb-body"].querySelectorAll(".hb-hf").length, 1);
+  assert.deepStrictEqual(pg.log.api.filter((a) => a[0].startsWith("/api/clone-review")), [["/api/clone-review?profile=p&branch=feat", "GET"]]);
 });

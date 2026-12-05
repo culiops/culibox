@@ -130,6 +130,63 @@ function handbackRows(record) {
   return rows;
 }
 
+// --- the guard's list: files host tools run by themselves (#405) ---------------------------------
+// The server (GET /api/clone-review) lists the files of a box branch that the merge guard treats as
+// "host tools load or run these by themselves". Like everything here it is a pointer to files worth a
+// look, not a verdict: an empty list says what was found, and an error is a sentence, never an empty list.
+
+const HOSTFILE_TITLE = "Runs on the host by itself";
+const HOSTFILE_SUBLINE = "Host tools load or run these without asking. Open each and check it.";
+const HOSTFILE_EMPTY = "None found in this branch's changes.";
+const HOSTFILE_FALLBACK = "Host tools load or run it by themselves";
+// The panel shows this many rows, then the rest behind a <details>.
+const HOSTFILE_SHOW = 20;
+
+// The kind enum of internal/clone (Go) as the reason a row gives.
+const HOSTFILE_KIND_TEXT = {
+  "submodule": "Submodule pointer: git can fetch other code",
+  "agent": "Agent instructions or settings (Claude Code and others)",
+  "mcp": "MCP server config: starts programs",
+  "env": "Environment file a shell tool loads in this folder",
+  "mise": "mise config: can run tasks and hooks",
+  "hooks": "Git hook manager config or hook",
+  "package": "Package manager config: runs what it names",
+  "editor": "Editor or dev container config: can run tasks",
+  "git": "Git attributes, ignore rules or config",
+  "import": "A file CLAUDE.md imports",
+  "named": "A file a host tool's settings name",
+  "link": "A file a protected name links to: host tools load it through the link",
+  "ignored": "Matches your ignore rules (folders host tools load from)",
+};
+
+// hostFileKindText: what one kind means, in words. A kind this script does not know (a newer daemon) gets the fallback.
+function hostFileKindText(k) {
+  return typeof k === "string" && Object.prototype.hasOwnProperty.call(HOSTFILE_KIND_TEXT, k) ? HOSTFILE_KIND_TEXT[k] : HOSTFILE_FALLBACK;
+}
+
+// hostFileRows: the section's body from {rows:[{path,kind}], more, error?}.
+// shown: the first 20 rows as {path, kind, reason}; rest: the others (folded behind "and N more");
+// moreText: that fold's summary ("" when there is none), counting the rows the server cut at its own cap;
+// unlisted: the sentence for those cut rows, which cannot be opened here ("" when none);
+// error: the server's sentence, in which case no row is shown (an unreadable list is not an empty one);
+// empty: the exact "none found" sentence when the list is empty and no error was named.
+function hostFileRows(hf) {
+  const v = hf && typeof hf === "object" ? hf : {};
+  const error = typeof v.error === "string" ? v.error : "";
+  const out = { shown: [], rest: [], moreText: "", unlisted: "", error, empty: "" };
+  if (error) return out;
+  const all = (Array.isArray(v.rows) ? v.rows : [])
+    .filter((r) => r && typeof r === "object" && typeof r.path === "string" && r.path !== "")
+    .map((r) => ({ path: r.path, kind: typeof r.kind === "string" ? r.kind : "", reason: hostFileKindText(r.kind) }));
+  const cut = typeof v.more === "number" && v.more > 0 ? Math.floor(v.more) : 0;
+  out.shown = all.slice(0, HOSTFILE_SHOW);
+  out.rest = all.slice(HOSTFILE_SHOW);
+  if (out.rest.length + cut > 0) out.moreText = "and " + (out.rest.length + cut) + " more";
+  if (cut > 0) out.unlisted = cut + (cut === 1 ? " more is" : " more are") + " not listed here.";
+  if (!all.length && !cut) out.empty = HOSTFILE_EMPTY;
+  return out;
+}
+
 // A note is the small summary a session or a return carries: {id, count,
 // truncated?}. It matters when it flagged something or when its scan was cut
 // short (a count of 0 then is not "nothing flagged").
@@ -243,6 +300,41 @@ function handbackNews(seen, sessions) {
   return { toasts, seen: now };
 }
 
+// handbackHostRunModel: the phone's session-row line for a branch that came home with files host tools run by
+// themselves and no flagged note (#405). null, or {text, sel}: text uses the words What came home uses ("Runs on the
+// host by itself: N"), with "not checked" / ", not all checked" where a list could not be made; sel is what
+// openHandback takes: {profile, branch, of} for one branch, {profile, branches, of} for several. A branch whose
+// flagged note exists is left to the flagged line, which opens a panel that lists those files too. Branch names come
+// from a box: they only ever travel as data in sel; the text holds fixed words and a number.
+function handbackHostRunModel(s) {
+  const r = s && typeof s === "object" && s.return && typeof s.return === "object" ? s.return : null;
+  if (!r || !Array.isArray(r.host_run)) return null;
+  const bare = (b) => String(b).replace(/^box\//, "");
+  const flagged = new Set((Array.isArray(r.flagged) ? r.flagged : [])
+    .filter((n) => n && typeof n === "object" && typeof n.branch === "string").map((n) => bare(n.branch)));
+  const branches = [];
+  let total = 0;
+  let failed = false;
+  for (const n of r.host_run) {
+    if (!n || typeof n !== "object" || typeof n.branch !== "string") continue;
+    const b = bare(n.branch);
+    const count = typeof n.count === "number" && n.count > 0 ? Math.floor(n.count) : 0;
+    const fail = n.failed === true;
+    if (b === "" || flagged.has(b) || (count === 0 && !fail) || branches.includes(b)) continue;
+    branches.push(b);
+    total += count;
+    if (fail) failed = true;
+  }
+  const profile = (typeof r.profile === "string" && r.profile) || (typeof s.agent === "string" ? s.agent : "");
+  if (!branches.length || profile === "") return null;
+  const of = typeof s.clone_of === "string" ? s.clone_of : "";
+  let text = HOSTFILE_TITLE + ": ";
+  if (!failed) text += total;
+  else text += total > 0 ? total + ", not all checked" : "not checked";
+  const sel = branches.length === 1 ? { profile, branch: branches[0], of } : { profile, branches, of };
+  return { text, sel };
+}
+
 // handbackDue: whether the pending list is due a refresh: never fetched, or the
 // last fetch is older than minMs. Keeps the sidebar entry on the sessions poll's
 // beat without a request every three seconds.
@@ -251,5 +343,5 @@ function handbackDue(lastAt, now, minMs) {
 }
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { HANDBACK_TITLE, HANDBACK_GROUP_OVER, handbackClassText, handbackCountText, handbackEmptyText, handbackAlreadyText, handbackChangedText, handbackWindowText, handbackFooter, handbackRows, handbackNoteIds, handbackNoteText, handbackPending, handbackSidebarText, handbackSelect, handbackProfileSel, handbackSessionNotes, handbackSessionText, handbackNews, handbackDue };
+  module.exports = { HOSTFILE_TITLE, HOSTFILE_SUBLINE, HOSTFILE_EMPTY, HOSTFILE_KIND_TEXT, hostFileKindText, hostFileRows, HANDBACK_TITLE, HANDBACK_GROUP_OVER, handbackClassText, handbackCountText, handbackEmptyText, handbackAlreadyText, handbackChangedText, handbackWindowText, handbackFooter, handbackRows, handbackNoteIds, handbackNoteText, handbackPending, handbackSidebarText, handbackSelect, handbackProfileSel, handbackSessionNotes, handbackSessionText, handbackNews, handbackDue, handbackHostRunModel };
 }

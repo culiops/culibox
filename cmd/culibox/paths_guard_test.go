@@ -70,10 +70,11 @@ var pathEscapes = map[string]int{
 	// ~/.config/git/config) for core.hooksPath, includes and programs, so a file
 	// or hooks dir inside the repo is denied (a read, never a write; #370). The
 	// .config in merge.go is a deny-list name: a box commit under the repo's own
-	// top-level .config/ is not merged.
+	// top-level .config/ is not merged. The second is the same name's kind in the
+	// host-file list (#405, hostfiles kind table), also a name and no path.
 	"internal/clone/merge_gitconfig.go env XDG_CONFIG_HOME": 1,
 	"internal/clone/merge_gitconfig.go literal .config":     1,
-	"internal/clone/merge.go literal .config":               1,
+	"internal/clone/merge.go literal .config":               2,
 	// The CLI doctor's GIT_NO_LAZY_FETCH probe (#372): a throwaway scratch repo
 	// in a new temp dir, removed when the probe returns; like doctor's own
 	// roundtrip probe, it must not create the data root.
