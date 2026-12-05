@@ -139,7 +139,7 @@ var ErrDeskBusy = errors.New("a boxed and a Host session cannot use the same Des
 func DeskBusyError(hostSpawn bool, who string, many bool) error {
 	if who == "" {
 		return &deskError{kind: ErrDeskBusy,
-			msg: "Another session is starting in this folder right now, and CuliBox does not run a boxed and a Host session there at the same time. Once it has started, stop it, then start this session again."}
+			msg: "Another session is starting in this folder or one that overlaps it right now, and CuliBox does not run a boxed and a Host session on such folders at the same time. Once it has started, stop it, then start this session again."}
 	}
 	subject, verb, they := "The session "+who, "runs", "it"
 	if many {
@@ -185,7 +185,7 @@ func BoxRunningOverDeskError() error {
 // container whose labels cannot be read). The step is to stop or remove that box.
 func BoxNotOursOverDeskError() error {
 	return &deskError{kind: ErrDeskBusy,
-		msg: "A box over this folder is running and no session of this CuliBox uses it, so CuliBox does not start a host session here. Stop or remove that box, then start again."}
+		msg: "A box that may use this folder is running and no session of this CuliBox uses it, so CuliBox does not start a host session here. Stop or remove that box (the CuliBox log names it), then start again."}
 }
 
 // BoxCheckFailedError: the check for a box over the folder did not finish (Docker

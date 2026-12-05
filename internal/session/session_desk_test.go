@@ -1049,7 +1049,7 @@ func TestDeskHoldRefusesHostWhileABoxOverDeskStaysUp(t *testing.T) {
 	// No session of this CuliBox behind it (another instance's box, an unreadable
 	// row, a box with no workspace label, an older CuliBox's box): the step is to
 	// stop or remove that box, and the sentence names no box, instance or path.
-	const foreign = "A box over this folder is running and no session of this CuliBox uses it, so CuliBox does not start a host session here. Stop or remove that box, then start again."
+	const foreign = "A box that may use this folder is running and no session of this CuliBox uses it, so CuliBox does not start a host session here. Stop or remove that box (the CuliBox log names it), then start again."
 	claim(box.GrantBlock{Why: "another box (instance 9f3a1c) uses /h/culibox; stop the session in it first"}, nil)
 	refused(foreign, "9f3a1c", "still stopping", "/h/culibox", "Stop the sessions that use it")
 	claim(box.GrantBlock{Why: `container "ab-odd" carries CuliBox labels that cannot be read, so it may use /h/culibox; remove it first`}, nil)
@@ -1240,7 +1240,7 @@ func TestDeskHoldCoversHostInsideDesk(t *testing.T) {
 
 // A boxed session inside Desk is not a boxed session in Desk: a Host spawn in
 // Desk is not refused for it (git in Desk does not walk into its folder).
-func TestDeskHoldBoxInsideDeskHasNoRole(t *testing.T) {
+func TestDeskHoldBoxInsideDeskDoesNotBlockHostInDesk(t *testing.T) {
 	h := newHoldSetup(t)
 	sub := filepath.Join(h.dp, "notes")
 	if err := os.Mkdir(sub, 0o755); err != nil {
@@ -1610,6 +1610,50 @@ func TestDeskHoldCloneInsideDesk(t *testing.T) {
 			t.Fatalf("%d reservations left after the clone session was published", left)
 		}
 	})
+	t.Run("Host in Desk first, then a clone whose folder holds Desk", func(t *testing.T) {
+		home := realDir(t)
+		work := filepath.Join(home, "work")
+		dp := filepath.Join(work, "desk")
+		if err := os.MkdirAll(dp, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		l, _ := testCloneLauncher(t, config.RuntimeBox)
+		l.clone.Dir = work
+		fd := &fakeDesk{path: dp, name: "desk", recorded: true, prep: desk.Prepared{Mounts: deskMounts(dp)}}
+		m, _ := cloneManager(t, l, &fakeCloneHooks{})
+		m.SetDesk(fd)
+		hs, err := m.Spawn(launcher.SpawnSpec{Agent: "desk", Runtime: config.RuntimeHost, Cwd: dp})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = m.Kill(hs.ID) })
+		_, err = m.Spawn(launcher.SpawnSpec{Agent: "clone", Runtime: config.RuntimeBox, Cwd: work})
+		wantBusy(t, err, hs.Info().Name)
+		if fd.calls != 1 {
+			t.Fatalf("Desk prepared %d times: a clone spawn must not prepare it", fd.calls)
+		}
+	})
+	t.Run("Host in Desk first, then a private copy whose folder holds Desk", func(t *testing.T) {
+		home := realDir(t)
+		work := filepath.Join(home, "work")
+		dp := filepath.Join(work, "desk")
+		if err := os.MkdirAll(filepath.Join(work, ".git"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(dp, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		l := cloneLauncher{tieredLauncher: tieredLauncher{argv: []string{"sh", "-c", "sleep 30"}, runtime: config.RuntimeBox}}
+		m, _ := cloneManager(t, l, &fakeCloneHooks{copyDir: work})
+		m.SetDesk(&fakeDesk{path: dp, name: "desk", recorded: true, prep: desk.Prepared{Mounts: deskMounts(dp)}})
+		hs, err := m.Spawn(launcher.SpawnSpec{Agent: "desk", Runtime: config.RuntimeHost, Cwd: dp})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = m.Kill(hs.ID) })
+		_, err = m.Spawn(launcher.SpawnSpec{Agent: "other", Runtime: config.RuntimeBox, Cwd: work, ParentID: "clone-1"})
+		wantBusy(t, err, hs.Info().Name)
+	})
 	t.Run("a private copy inside Desk", func(t *testing.T) {
 		home := realDir(t)
 		dp := filepath.Join(home, "desk")
@@ -1696,7 +1740,7 @@ func TestDeskHoldPendingOnlyWording(t *testing.T) {
 	h := newHoldSetup(t)
 	defer h.pend(deskUse{role: deskRoleBox, whole: true, path: h.dp})()
 	_, err := h.host(t, h.dp)
-	wantBusy(t, err, "Another session is starting in this folder",
+	wantBusy(t, err, "Another session is starting in this folder or one that overlaps it",
 		"Once it has started, stop it, then start this session again.")
 	if strings.Contains(err.Error(), "Try again once") {
 		t.Fatalf("waiting does not clear it, the started session refuses the retry: %q", err)

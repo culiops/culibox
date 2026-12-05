@@ -299,8 +299,8 @@ func (m *Manager) takeDeskHold(dk DeskPrep, use deskUse) (func(), error) {
 		// spelling that reaches Desk or a folder of it through a link or an alias
 		// is the same folder by identity, but the claim compares paths.
 		claim := use.path
-		if rel, ok := desk.RelUnder(dk.Path(), use.path); ok {
-			claim = filepath.Join(dk.Path(), rel)
+		if sub, ok := desk.RelUnder(dk.Path(), use.path); ok {
+			claim = filepath.Join(dk.Path(), sub)
 		}
 		gb, err := c.ClaimCovering(ctx, claim, "")
 		cancel()
