@@ -1803,3 +1803,50 @@ func TestDeskHoldHostThroughALinkInTheBoxFolder(t *testing.T) {
 		}
 	}
 }
+
+// The Host spawn's claim walks the spelling the session starts at as well as
+// Desk's own (#404): a link on the way that sits in a box's folder is a name that
+// box can change, though Desk's spelling of the folder does not pass it. The box
+// layer walks each (box.ClaimCovering); here, that the session's spelling reaches
+// it whenever it is not Desk's.
+func TestDeskHoldClaimsThroughTheSessionsSpelling(t *testing.T) {
+	h := newHoldSetup(t)
+	sub, _, other := deskTree(t, h)
+	out := realDir(t)
+	toSub := filepath.Join(out, "s")
+	if err := os.Symlink(sub, toSub); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(other, filepath.Join(sub, "link")); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		cwd, claim string
+		also       []string
+	}{
+		{filepath.Join(toSub, "link"), other, []string{filepath.Join(toSub, "link")}},
+		{filepath.Join(sub, "link"), filepath.Join(sub, "link"), nil},
+	} {
+		h.boxes.mu.Lock()
+		h.boxes.claims, h.boxes.claimAlso = nil, nil
+		h.boxes.mu.Unlock()
+		hs, err := h.host(t, c.cwd)
+		h.live(t, hs, err)
+		h.boxes.mu.Lock()
+		claims, also := slices.Clone(h.boxes.claims), slices.Clone(h.boxes.claimAlso)
+		h.boxes.mu.Unlock()
+		if len(claims) != 1 || claims[0] != c.claim || !slices.Equal(also[0], c.also) {
+			t.Fatalf("Host in %s: claims = %q also %q, want %q also %q", c.cwd, claims, also, c.claim, c.also)
+		}
+		// The spelling the claim gets passes Desk/sub, the box folder that holds the link.
+		spelled := append([]string{claims[0]}, also[0]...)
+		w, err := box.WalkPath(spelled[len(spelled)-1])
+		if err != nil || !slices.Contains(w.Looked, sub) {
+			t.Fatalf("the walk of %q does not look in %s: %+v %v", spelled[len(spelled)-1], sub, w, err)
+		}
+		if err := h.m.Kill(hs.ID); err != nil {
+			t.Fatal(err)
+		}
+		waitStatus(t, hs, statusExited, 5*time.Second)
+	}
+}

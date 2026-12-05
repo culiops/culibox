@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -1136,6 +1137,82 @@ func TestClaimCoveringFolderNotMadeYet(t *testing.T) {
 	gb, err := m.ClaimCovering(context.Background(), filepath.Join(sub, "new", "x"), "")
 	if err != nil || gb.Box != live {
 		t.Fatalf("a folder not made yet: %+v %v", gb, err)
+	}
+}
+
+// The host's case (#404): a box over Desk/sub can swap any name in Desk/sub, so a
+// Host start through a link there is exposed to it although the link leads to
+// Desk/other. ClaimCovering judges the folder by the walk that resolves it
+// (WalkPath): an idle box over a folder the walk looks a name up in is stopped,
+// a live one refuses. That covers the link spelled in the path and a chain whose
+// middle link sits in Desk/sub, which neither spelling shows. A link elsewhere to
+// the same folder, Desk itself and Desk/other leave the box alone.
+func TestClaimCoveringThroughALinkInABoxFolder(t *testing.T) {
+	dp, sub, other := linkWalkTree(t)
+	symlink(t, other, filepath.Join(sub, "link"))                // Desk/sub/link -> Desk/other
+	symlink(t, filepath.Join(sub, "y2"), filepath.Join(dp, "x")) // Desk/x -> Desk/sub/y2
+	symlink(t, other, filepath.Join(sub, "y2"))                  //   -> Desk/other
+	symlink(t, other, filepath.Join(dp, "plain"))                // Desk/plain -> Desk/other
+	for _, c := range []struct {
+		name    string
+		cwd     string
+		also    []string
+		stopped bool
+	}{
+		{"a link in the box folder", filepath.Join(sub, "link"), nil, true},
+		{"a chain through a link in the box folder", filepath.Join(dp, "x"), nil, true},
+		{"another spelling through a link in the box folder", other, []string{filepath.Join(sub, "link")}, true},
+		{"a link outside the box folder", filepath.Join(dp, "plain"), nil, false},
+		{"where the link leads", other, nil, false},
+		{"Desk itself", dp, nil, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			m, f := boundMgr(t)
+			name, _, err := wrapPlain(m, sub, "sh-sub")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if c.stopped {
+				// Live: it refuses, and is named.
+				if gb, err := m.ClaimCovering(context.Background(), c.cwd, "", c.also...); err != nil || gb.Box != name || gb.Why == "" {
+					t.Fatalf("a live box over Desk/sub does not refuse: %+v %v", gb, err)
+				}
+			}
+			m.ReleaseBox(name) // idle for the TTL
+			gb, err := m.ClaimCovering(context.Background(), c.cwd, "", c.also...)
+			if err != nil || gb.Why != "" || gb.Box != "" {
+				t.Fatalf("an idle box that can be removed blocks: %+v %v", gb, err)
+			}
+			if got := f.wasStopped(name); got != c.stopped {
+				t.Fatalf("idle box over Desk/sub stopped = %v, want %v", got, c.stopped)
+			}
+		})
+	}
+}
+
+// A walk that cannot finish (a link loop) is an error, never "nothing in the way":
+// where the Host session would start cannot be told.
+func TestClaimCoveringFailsClosedOnALinkLoop(t *testing.T) {
+	m, f := boundMgr(t)
+	dp, sub, _ := linkWalkTree(t)
+	symlink(t, filepath.Join(dp, "b"), filepath.Join(dp, "a"))
+	symlink(t, filepath.Join(dp, "a"), filepath.Join(dp, "b"))
+	name, _, err := wrapPlain(m, sub, "sh-sub")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.ReleaseBox(name)
+	for _, c := range []struct{ cwd, also string }{{filepath.Join(dp, "a"), ""}, {dp, filepath.Join(dp, "a", "x")}} {
+		var also []string
+		if c.also != "" {
+			also = []string{c.also}
+		}
+		if _, err := m.ClaimCovering(context.Background(), c.cwd, "", also...); !errors.Is(err, syscall.ELOOP) {
+			t.Fatalf("ClaimCovering(%q, also %q) err = %v, want ELOOP", c.cwd, c.also, err)
+		}
+	}
+	if f.wasStopped(name) {
+		t.Fatal("a box was stopped on a walk that did not finish")
 	}
 }
 

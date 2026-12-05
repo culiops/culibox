@@ -258,13 +258,14 @@ func (m *Manager) holdDesk(dk DeskPrep, use deskUse) (func(), error) {
 }
 
 // DeskClaimer is what a Host spawn in Desk asks of the box layer: stop the idle
-// boxes that can write the Host session's folder (its workspace is that folder or
-// a parent of it) and report any box that cannot be stopped, a live one or
-// another instance's. *box.Manager.ClaimCovering is the one implementation.
-// Optional, like the other extensions of Boxes: without it no box layer runs a
-// box.
+// boxes that can write the Host session's folder or change a name the walk to it
+// reads (the box's workspace is, or holds, that folder or a folder the walk of
+// cwd, or of a spelling in also, looks a name up in) and report any box that
+// cannot be stopped, a live one or another instance's.
+// *box.Manager.ClaimCovering is the one implementation. Optional, like the other
+// extensions of Boxes: without it no box layer runs a box.
 type DeskClaimer interface {
-	ClaimCovering(ctx context.Context, cwd, self string) (box.GrantBlock, error)
+	ClaimCovering(ctx context.Context, cwd, self string, also ...string) (box.GrantBlock, error)
 }
 
 // deskClaimTimeout bounds the stop of idle boxes over a Host folder before a Host
@@ -295,14 +296,22 @@ func (m *Manager) takeDeskHold(dk DeskPrep, use deskUse) (func(), error) {
 	m.mu.Unlock()
 	if c, ok := boxes.(DeskClaimer); ok {
 		ctx, cancel := context.WithTimeout(context.Background(), deskClaimTimeout)
-		// Claimed on Desk's own spelling, the one box labels are written in: a
-		// spelling that reaches Desk or a folder of it through a link or an alias
-		// is the same folder by identity, but the claim compares paths.
+		// Claimed on Desk's own spelling and on the one the session starts at.
+		// Box labels are paths with symlinks resolved, so Desk's spelling finds a
+		// box started through Desk's path when the Host folder is reached through
+		// another (a bind alias is the same folder by identity, but the claim
+		// compares paths). The session's own spelling is walked too: a link on it
+		// that sits in a box's folder (outside Desk's path, say) is a name that
+		// box can change.
 		claim := use.path
 		if sub, ok := desk.RelUnder(dk.Path(), use.path); ok {
 			claim = filepath.Join(dk.Path(), sub)
 		}
-		gb, err := c.ClaimCovering(ctx, claim, "")
+		var also []string
+		if claim != use.path {
+			also = []string{use.path}
+		}
+		gb, err := c.ClaimCovering(ctx, claim, "", also...)
 		cancel()
 		switch {
 		case err != nil && (errors.Is(err, box.ErrDockerNotRunning) || errors.Is(err, box.ErrDockerDenied)):

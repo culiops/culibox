@@ -56,9 +56,10 @@ type fakeBoxes struct {
 
 	wrapErr error // returned by Wrap when set
 	// claimFn, when set, is ClaimCovering's answer (a Host Desk spawn asks it, #404); nil = nothing blocks.
-	// claims records the folders asked about.
-	claimFn func(cwd, self string) (box.GrantBlock, error)
-	claims  []string
+	// claims records the folders asked about, claimAlso the other spellings of each.
+	claimFn   func(cwd, self string) (box.GrantBlock, error)
+	claims    []string
+	claimAlso [][]string
 	// name is BoxName's answer and, unless wrapName is set, Wrap's ("" is
 	// "ab-box-test"); wrapName makes Wrap report another box than BoxName named.
 	name       string
@@ -205,9 +206,10 @@ func (f *fakeBoxes) KillSession(_ context.Context, _, _ string) error {
 
 func (f *fakeBoxes) Runtime() string { return "runc" }
 
-func (f *fakeBoxes) ClaimCovering(_ context.Context, cwd, self string) (box.GrantBlock, error) {
+func (f *fakeBoxes) ClaimCovering(_ context.Context, cwd, self string, also ...string) (box.GrantBlock, error) {
 	f.mu.Lock()
 	f.claims = append(f.claims, cwd)
+	f.claimAlso = append(f.claimAlso, also)
 	fn := f.claimFn
 	f.mu.Unlock()
 	if fn == nil {
