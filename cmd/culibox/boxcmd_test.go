@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -887,6 +888,8 @@ func TestBoxSetupAndPrunePassesTheSwitch(t *testing.T) {
 
 	d, log = setupDocker(t, nil, map[string]string{publishedRef: current()})
 	var gotDir string
+	oldProv := imageProvenance
+	t.Cleanup(func() { imageProvenance = oldProv })
 	imageProvenance = func(_ context.Context, ref, dataDir string) error {
 		gotDir = dataDir
 		return provErr(boxattest.WrongSigner)
@@ -902,25 +905,98 @@ func TestBoxSetupAndPrunePassesTheSwitch(t *testing.T) {
 }
 
 func TestVerifyBeforePinDetailLineIsBounded(t *testing.T) {
-	long := &boxattest.Error{Kind: boxattest.Invalid, Err: errors.New(strings.Repeat("é", 1000))}
-	stubProvenance(t, long)
-	var w bytes.Buffer
-	if verifyBeforePin(context.Background(), publishedRef, true, imageTrust{}, &w) {
-		t.Fatal("a failed check passed")
-	}
-	lines := strings.Split(strings.TrimRight(w.String(), "\n"), "\n")
-	if len(lines) != 2 || !strings.HasPrefix(lines[0], "image provenance: ") || !strings.HasPrefix(lines[1], "FAIL image: ") {
-		t.Fatalf("lines: %q", lines)
-	}
-	for _, l := range lines {
-		if n := len([]rune(l)); n > boxSetupLineRunes {
-			t.Fatalf("%d runes: %q", n, l)
+	// A plain error, not a boxattest one, so nothing upstream has capped it. The
+	// "é" case is longer than the line; the quote case is short but %q doubles each
+	// character (200 quotes become 400 runes of escapes).
+	for name, cause := range map[string]string{
+		"long":    strings.Repeat("é", 1000),
+		"escaped": strings.Repeat(`"`, 200),
+	} {
+		stubProvenance(t, errors.New(cause))
+		var w bytes.Buffer
+		if verifyBeforePin(context.Background(), publishedRef, true, imageTrust{}, &w) {
+			t.Fatalf("%s: a failed check passed", name)
+		}
+		lines := strings.Split(strings.TrimRight(w.String(), "\n"), "\n")
+		if len(lines) != 2 || !strings.HasPrefix(lines[0], "image provenance: ") || !strings.HasPrefix(lines[1], "FAIL image: ") {
+			t.Fatalf("%s: lines: %q", name, lines)
+		}
+		if n := len([]rune(lines[0])); n != boxSetupLineRunes {
+			t.Fatalf("%s: the detail line is %d runes, want exactly %d (cut)", name, n, boxSetupLineRunes)
+		}
+		if n := len([]rune(lines[1])); n > boxSetupLineRunes {
+			t.Fatalf("%s: the FAIL line is %d runes", name, n)
+		}
+		if strings.Contains(lines[1], "é") || strings.Contains(lines[1], `\"`) {
+			t.Fatalf("%s: the FAIL line carries the cause: %q", name, lines[1])
 		}
 	}
-	if strings.Contains(lines[1], "é") {
-		t.Fatalf("the FAIL line carries the cause: %q", lines[1])
+	// A boxattest error is bounded by its own package: it is printed whole, without a cut.
+	stubProvenance(t, provErr(boxattest.WrongSigner))
+	var w bytes.Buffer
+	verifyBeforePin(context.Background(), publishedRef, true, imageTrust{}, &w)
+	if first, _, _ := strings.Cut(w.String(), "\n"); !strings.HasSuffix(first, `the check said no"`) {
+		t.Fatalf("a short detail line was cut: %q", first)
 	}
 }
+
+// The offline override: the published image is already in the store and
+// -allow-unverified-image is given. The name is given back with a WARN, with no
+// pull, no check and no build.
+func TestSetupPublishedPresentAllowUnverifiedTagsOffline(t *testing.T) {
+	d, log := setupDocker(t, map[string]string{publishedRef: current()})
+	refs := stubProvenance(t, provErr(boxattest.Unreachable))
+	rc, got, out := setupDefaultTrust(t, d, false, imageTrust{allowUnverified: true})
+	if rc != 0 || len(*refs) != 0 {
+		t.Fatalf("rc %d, stub called with %v: %s", rc, *refs, out)
+	}
+	if want := "WARN image: -allow-unverified-image: using " + publishedRef + " without checking its build provenance"; !strings.Contains(out, want) {
+		t.Fatalf("output missing %q:\n%s", want, out)
+	}
+	l := argvLog(t, log)
+	if len(pullLines(l)) != 0 || len(buildLines(l)) != 0 || len(tagLines(l)) != 1 || tagLines(l)[0] != "tag "+publishedRef+" "+config.DefaultBoxImage {
+		t.Fatalf("argv:\n%s", l)
+	}
+	if len(got) != 2 {
+		t.Fatalf("refs %v", got)
+	}
+}
+
+// The check runs under a two-minute deadline derived from the caller's context. The
+// verifier is the real boxattest.New one, with only its HTTP transport replaced (in
+// the test) by one that records the request context's deadline and fails: no
+// network.
+func TestRealImageProvenanceDeadlineIsTwoMinutes(t *testing.T) {
+	old := newVerifier
+	t.Cleanup(func() { newVerifier = old })
+	var deadline time.Time
+	var hasDeadline bool
+	newVerifier = func(dir string, timeout time.Duration) (*boxattest.Verifier, error) {
+		v, err := boxattest.New(dir, timeout)
+		if err != nil {
+			return nil, err
+		}
+		v.Client = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			deadline, hasDeadline = r.Context().Deadline()
+			return nil, errors.New("no network in tests")
+		})}
+		return v, nil
+	}
+	before := time.Now()
+	if err := realImageProvenance(context.Background(), publishedRef, ""); err == nil {
+		t.Fatal("a check with no answer passed")
+	}
+	if !hasDeadline {
+		t.Fatal("the check ran without a deadline")
+	}
+	if d := deadline.Sub(before); d < 2*time.Minute-5*time.Second || d > 2*time.Minute+5*time.Second {
+		t.Fatalf("deadline is %v from the call, want about 2m", d)
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 // The real check: a failed New is a failed check, and it is built with the data
 // root's sigstore-tuf cache (none without a data root) and a 30 s client timeout.
