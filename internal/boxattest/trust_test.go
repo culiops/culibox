@@ -2,11 +2,13 @@ package boxattest
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -45,6 +47,7 @@ func TestTUFTrustTimesOut(t *testing.T) {
 		select {
 		case <-release:
 		case <-r.Context().Done():
+		case <-time.After(10 * time.Second): // a fetch that dropped our client fails here, in seconds
 		}
 	}))
 	// Cleanups run last in, first out: the handler is released before the server closes.
@@ -62,6 +65,108 @@ func TestTUFTrustTimesOut(t *testing.T) {
 	e := kindOf(t, err)
 	if e.Kind != Unreachable || e.Host != strings.TrimPrefix(srv.URL, "http://") {
 		t.Fatalf("got kind %q host %q (%v), want %q", e.Kind, e.Host, err, Unreachable)
+	}
+}
+
+// blockingMirror is a server whose handler holds every request until the test ends.
+func blockingMirror(t *testing.T) *httptest.Server {
+	t.Helper()
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		case <-time.After(10 * time.Second):
+		}
+	}))
+	t.Cleanup(srv.Close)
+	t.Cleanup(func() { close(release) })
+	return srv
+}
+
+func TestTUFTrustContext(t *testing.T) {
+	t.Run("cancelled before", func(t *testing.T) {
+		srv := blockingMirror(t)
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		start := time.Now()
+		_, err := tufTrust{client: &http.Client{Timeout: 30 * time.Second}, mirror: srv.URL}.TrustedMaterial(ctx)
+		if took := time.Since(start); took > time.Second {
+			t.Fatalf("took %v, want at once", took)
+		}
+		e := kindOf(t, err)
+		if e.Kind != Unexpected || !strings.Contains(err.Error(), "the check was cancelled") {
+			t.Fatalf("got %q (%v), want Unexpected, cancelled", e.Kind, err)
+		}
+	})
+	t.Run("cancelled during", func(t *testing.T) {
+		srv := blockingMirror(t)
+		ctx, cancel := context.WithCancel(context.Background())
+		time.AfterFunc(200*time.Millisecond, cancel)
+		start := time.Now()
+		_, err := tufTrust{client: &http.Client{Timeout: 30 * time.Second}, mirror: srv.URL}.TrustedMaterial(ctx)
+		if took := time.Since(start); took > time.Second {
+			t.Fatalf("took %v, want about 200ms", took)
+		}
+		e := kindOf(t, err)
+		if e.Kind != Unexpected || !strings.Contains(err.Error(), "the check was cancelled") {
+			t.Fatalf("got %q (%v), want Unexpected, cancelled", e.Kind, err)
+		}
+	})
+	t.Run("deadline during", func(t *testing.T) {
+		srv := blockingMirror(t)
+		ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+		defer cancel()
+		start := time.Now()
+		_, err := tufTrust{client: &http.Client{Timeout: 30 * time.Second}, mirror: srv.URL}.TrustedMaterial(ctx)
+		took := time.Since(start)
+		t.Logf("ctx 200ms, client 30s: returned after %v", took)
+		if took > time.Second {
+			t.Fatalf("took %v, want under 1s although the client timeout is 30s", took)
+		}
+		e := kindOf(t, err)
+		if e.Kind != Unreachable || e.Host != strings.TrimPrefix(srv.URL, "http://") {
+			t.Fatalf("got kind %q host %q (%v), want %q", e.Kind, e.Host, err, Unreachable)
+		}
+	})
+}
+
+// recordingTransport records the requests it gets and fails each one.
+type recordingTransport struct {
+	mu   sync.Mutex
+	reqs []*http.Request
+}
+
+func (r *recordingTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.reqs = append(r.reqs, req)
+	return nil, errors.New("recording transport: no network")
+}
+
+// The TUF fetch goes through the client it is given, with our user agent and no
+// credential.
+func TestTUFTrustUsesOurClient(t *testing.T) {
+	t.Setenv("GH_TOKEN", "x")
+	t.Setenv("GITHUB_TOKEN", "x")
+	rt := &recordingTransport{}
+	tr := tufTrust{client: &http.Client{Transport: rt, Timeout: 5 * time.Second}, mirror: "https://mirror.invalid"}
+	_, err := tr.TrustedMaterial(context.Background())
+	if e := kindOf(t, err); e.Kind != Unreachable || e.Host != "mirror.invalid" {
+		t.Fatalf("got kind %q host %q (%v), want %q host mirror.invalid", e.Kind, e.Host, err, Unreachable)
+	}
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	if len(rt.reqs) == 0 {
+		t.Fatal("the fetch did not use the client it was given")
+	}
+	for _, req := range rt.reqs {
+		if got := req.Header.Get("User-Agent"); got != "culibox-image-verify" {
+			t.Errorf("User-Agent = %q, want culibox-image-verify", got)
+		}
+		if _, ok := req.Header["Authorization"]; ok {
+			t.Errorf("request to %s carries an Authorization header", req.URL)
+		}
 	}
 }
 
