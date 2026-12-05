@@ -58,6 +58,11 @@ import (
 // leave every session unbound in production.
 var _ session.PidResolver = (*abduco.Adapter)(nil)
 
+// A Host spawn in Desk asks the box layer to stop the idle boxes that can write its
+// folder through a type assertion on the manager's Boxes. Assert it at compile
+// time: a drifted signature would silently skip the claim (#404).
+var _ session.DeskClaimer = (*box.Manager)(nil)
+
 // conversationPollEvery is how often live claude sessions are checked for a
 // new conversation (/clear), so history stays whole with no browser open.
 const conversationPollEvery = 5 * time.Second

@@ -6,9 +6,9 @@ import (
 	"testing"
 )
 
-// Covers: p is ws or below it, by identity. A link to ws, a `..`, a trailing
+// Contains: p is ws or below it, by identity. A link to ws, a `..`, a trailing
 // slash and a link into a folder below ws are all spellings of the same place.
-func TestCovers(t *testing.T) {
+func TestContains(t *testing.T) {
 	home, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -49,12 +49,12 @@ func TestCovers(t *testing.T) {
 			{"another folder", outside, false},
 			{"a name that only starts like ws", ws + "-2", false},
 		} {
-			if got := Covers(ws, c.p, fold); got != c.want {
-				t.Errorf("fold=%v %s: Covers(%q, %q) = %v, want %v", fold, c.name, ws, c.p, got, c.want)
+			if got := Contains(ws, c.p, fold); got != c.want {
+				t.Errorf("fold=%v %s: Contains(%q, %q) = %v, want %v", fold, c.name, ws, c.p, got, c.want)
 			}
 		}
 		// A link to ws as the workspace: its target is the workspace.
-		if !Covers(linkToWs, deeper, fold) {
+		if !Contains(linkToWs, deeper, fold) {
 			t.Errorf("fold=%v: a link as the workspace does not cover a folder below its target", fold)
 		}
 	}
@@ -62,7 +62,7 @@ func TestCovers(t *testing.T) {
 
 // When ws cannot be read the comparison is lexical, case-folded only when fold is
 // set (macOS). When it can be read, identity decides whatever the spelling says.
-func TestCoversFoldFallback(t *testing.T) {
+func TestContainsFoldFallback(t *testing.T) {
 	root, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -81,15 +81,15 @@ func TestCoversFoldFallback(t *testing.T) {
 		{filepath.Join(root, "culibox"), true, false},
 		{ws + "-2", true, false},
 	} {
-		if got := Covers(ws, c.p, c.fold); got != c.want {
-			t.Errorf("Covers(%q, %q, fold=%v) = %v, want %v", ws, c.p, c.fold, got, c.want)
+		if got := Contains(ws, c.p, c.fold); got != c.want {
+			t.Errorf("Contains(%q, %q, fold=%v) = %v, want %v", ws, c.p, c.fold, got, c.want)
 		}
 	}
 }
 
 // Two folders whose names differ only by case are two folders when both exist,
 // even with fold set (a case-sensitive volume).
-func TestCoversIdentityBeatsFold(t *testing.T) {
+func TestContainsIdentityBeatsFold(t *testing.T) {
 	root, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -103,7 +103,7 @@ func TestCoversIdentityBeatsFold(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(root, "SUB")); err == nil {
 		t.Skip("case-insensitive filesystem: the two names are one folder")
 	}
-	if Covers(a, b, true) {
+	if Contains(a, b, true) {
 		t.Error("a different folder whose name differs by case is covered (fold=true)")
 	}
 }

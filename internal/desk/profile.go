@@ -160,7 +160,7 @@ func stopObj(many bool) string {
 	return "it"
 }
 
-// The three refusals of a Host spawn in Desk, or in a folder inside it, because
+// The refusals of a Host spawn in Desk, or in a folder inside it, because
 // of a box that can write the folder (#404). Each is ErrDeskBusy and a full
 // sentence ending in the one step that clears it; none shows docker's own text, a
 // box name, an instance or a path. A box can leave a .git that git on this
@@ -178,6 +178,14 @@ func BoxOverDeskError() error {
 func BoxRunningOverDeskError() error {
 	return &deskError{kind: ErrDeskBusy,
 		msg: "A box over this folder is still running, so CuliBox does not start a host session here. Stop the sessions that use it first."}
+}
+
+// BoxNotOursOverDeskError: a box over the folder that CuliBox may not stop and
+// that no session of this CuliBox uses (another instance's, an older CuliBox's, a
+// container whose labels cannot be read). The step is to stop or remove that box.
+func BoxNotOursOverDeskError() error {
+	return &deskError{kind: ErrDeskBusy,
+		msg: "A box over this folder is running and it is not one of this CuliBox's sessions, so CuliBox does not start a host session here. Stop or remove that box, then start again."}
 }
 
 // BoxCheckFailedError: the check for a box over the folder did not finish (Docker

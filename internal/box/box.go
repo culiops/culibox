@@ -2457,22 +2457,6 @@ type claimMatch struct {
 // like Overlaps).
 func workspaceCovers(ws, folder string, fold bool) bool { return pathWithin(folder, ws, fold) }
 
-// existingPrefix is p with symlinks resolved as far as p exists: its nearest
-// parent that resolves, resolved, with the missing tail appended as spelled. p
-// itself when nothing of it resolves.
-func existingPrefix(p string) string {
-	p = filepath.Clean(p)
-	tail := ""
-	for q := p; ; q = filepath.Dir(q) {
-		if real, err := filepath.EvalSymlinks(q); err == nil {
-			return filepath.Join(real, tail)
-		} else if !errors.Is(err, fs.ErrNotExist) || filepath.Dir(q) == q {
-			return p
-		}
-		tail = filepath.Join(filepath.Base(q), tail)
-	}
-}
-
 // lockOp takes opMu, or returns ctx's error if ctx ends first. An abandoned
 // wait still takes the lock when it frees up, and gives it straight back.
 func (m *Manager) lockOp(ctx context.Context) error {
@@ -2501,7 +2485,7 @@ func (m *Manager) lockOp(ctx context.Context) error {
 func (m *Manager) grantBlock(ctx context.Context, cwd, self string, remove bool, match claimMatch) (GrantBlock, error) {
 	real, err := filepath.EvalSymlinks(cwd)
 	if err != nil && match.loose && errors.Is(err, fs.ErrNotExist) {
-		real, err = existingPrefix(cwd), nil
+		real, err = resolveExisting(cwd), nil
 	}
 	if err != nil {
 		return GrantBlock{}, fmt.Errorf("box: resolving workspace %q: %w", cwd, err)

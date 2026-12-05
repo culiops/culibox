@@ -2729,7 +2729,7 @@ func (m *Manager) Spawn(spec launcher.SpawnSpec) (*Session, error) {
 				if runtime != config.RuntimeBox {
 					role = deskRoleHost
 				}
-				rel, herr := m.takeDeskHold(dk, deskUse{role: role, whole: true, path: spec.Cwd})
+				rel, herr := m.takeDeskHold(dk, deskUse{role: role, whole: role == deskRoleBox, path: spec.Cwd})
 				if herr != nil {
 					return nil, herr
 				}
@@ -2778,6 +2778,17 @@ func (m *Manager) Spawn(spec launcher.SpawnSpec) (*Session, error) {
 			}
 			releaseDesk = rel
 		}
+	} else if dk != nil && runtime == config.RuntimeBox && deskInside(dk, spec.Cwd) {
+		// A clone or private-copy session: the folder its box mounts writable is
+		// spec.Cwd (a clone's is its clone directory). Inside a recorded Desk it is
+		// a use of that folder like an in-place box's, so a Host session in that
+		// folder or below it and this box never run at once. Nothing is prepared:
+		// the copy is not Desk, and guides/ is refused above.
+		rel, herr := m.takeDeskHold(dk, deskUse{role: deskRoleBox, path: spec.Cwd})
+		if herr != nil {
+			return nil, herr
+		}
+		releaseDesk = rel
 	}
 
 	if runtime == config.RuntimeBox {

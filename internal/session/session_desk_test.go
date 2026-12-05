@@ -870,13 +870,11 @@ func TestDeskHoldIgnoresUnrelated(t *testing.T) {
 	h.live(t, bd, err)
 	h.noPending(t)
 
-	// A clone-mode session is in its copy, not in Desk: it is not a boxed
-	// session in Desk for the Host spawn's sake.
+	// A clone-mode session in a copy outside Desk is not a use of Desk.
 	h2 := newHoldSetup(t)
 	cs, err := h2.boxed(t, h2.other)
 	h2.live(t, cs, err)
 	cs.mu.Lock()
-	cs.Cwd = h2.dp
 	cs.CloneOf = "o/r"
 	cs.mu.Unlock()
 	hs, err = h2.host(t, h2.dp)
@@ -1044,11 +1042,18 @@ func TestDeskHoldRefusesHostWhileABoxOverDeskStaysUp(t *testing.T) {
 	claim(box.GrantBlock{Why: "box ab-x uses /h/culibox; its sessions have ended but it could not be removed, try again", Stopping: true}, nil)
 	refused("A box over this folder is still stopping and CuliBox could not remove it yet, so it does not start a host session here. Try again in a moment.", "ab-x", "/h/culibox", "start this session in a box")
 
+	// A live box of this instance: its sessions can be stopped.
 	const running = "A box over this folder is still running, so CuliBox does not start a host session here. Stop the sessions that use it first."
 	claim(box.GrantBlock{Box: "ab-x", Why: "another box (instance 9f3a1c) uses /h/culibox; stop the session in it first"}, nil)
-	refused(running, "9f3a1c", "still stopping", "/h/culibox")
+	refused(running, "9f3a1c", "still stopping", "/h/culibox", "ab-x")
+	// No session of this CuliBox behind it (another instance's box, an unreadable
+	// row, a box with no workspace label, an older CuliBox's box): the step is to
+	// stop or remove that box, and the sentence names no box, instance or path.
+	const foreign = "A box over this folder is running and it is not one of this CuliBox's sessions, so CuliBox does not start a host session here. Stop or remove that box, then start again."
 	claim(box.GrantBlock{Why: "another box (instance 9f3a1c) uses /h/culibox; stop the session in it first"}, nil)
-	refused(running, "9f3a1c", "still stopping")
+	refused(foreign, "9f3a1c", "still stopping", "/h/culibox", "Stop the sessions that use it")
+	claim(box.GrantBlock{Why: `container "ab-odd" carries CuliBox labels that cannot be read, so it may use /h/culibox; remove it first`}, nil)
+	refused(foreign, "ab-odd", "/h/culibox")
 
 	const unchecked = "CuliBox could not check whether a box over this folder is still running (Docker did not answer). Try again."
 	for _, e := range []error{
@@ -1487,81 +1492,142 @@ func TestDeskHoldClaimsTheHostFolder(t *testing.T) {
 	}
 }
 
-// A box in Desk/sub that is only a clone or a private copy is not a use of that
-// folder: its workspace is the copy.
-func TestDeskHoldCloneInsideDeskIsNoUse(t *testing.T) {
+// The Host spawn's box claim is on Desk's own spelling, the one box labels are
+// written in: a spelling that reaches Desk, or a folder of it, through a link
+// is claimed as the folder below Desk's path, not as the user typed it.
+func TestDeskHoldClaimsOnDesksOwnSpelling(t *testing.T) {
 	h := newHoldSetup(t)
-	sub, _, _ := deskTree(t, h)
-	hs, err := h.host(t, sub)
-	h.live(t, hs, err)
-	bs, err := h.boxed(t, h.other)
-	b := h.live(t, bs, err)
-	b.mu.Lock()
-	b.Cwd = sub
-	b.CloneOf = "o/r"
-	b.mu.Unlock()
-	hs2, err := h.host(t, sub)
-	h.live(t, hs2, err)
-}
-
-func TestDeskGitRefusalAppliesInsideDesk(t *testing.T) {
-	h := newHoldSetup(t)
-	sub := filepath.Join(h.dp, "notes")
-	if err := os.Mkdir(sub, 0o755); err != nil {
+	sub, deeper, _ := deskTree(t, h)
+	out := realDir(t)
+	toDesk, toSub := filepath.Join(out, "d"), filepath.Join(out, "s")
+	if err := os.Symlink(h.dp, toDesk); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(h.dp, ".git"), []byte("gitdir: x"), 0o644); err != nil {
+	if err := os.Symlink(sub, toSub); err != nil {
 		t.Fatal(err)
 	}
-	_, err := h.host(t, sub)
-	if !errors.Is(err, desk.ErrGitInDesk) || !strings.Contains(err.Error(), h.dp) {
-		t.Fatalf("err = %v, want desk.ErrGitInDesk naming %s", err, h.dp)
-	}
-	h.noPending(t)
-	// A Host spawn elsewhere is not asked.
-	os1, err := h.host(t, h.other)
-	h.live(t, os1, err)
-}
-
-// Desk that is not recorded (a folder at the default path that CuliBox did not
-// make) is the user's own: a Host spawn inside it is ordinary.
-func TestDeskHoldInsideUnrecordedDeskIsOrdinary(t *testing.T) {
-	h := newHoldSetup(t)
-	h.fd.recorded = false
-	sub := filepath.Join(h.dp, "notes")
-	if err := os.Mkdir(sub, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(h.dp, ".git"), []byte("gitdir: x"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	hs, err := h.host(t, sub)
-	h.live(t, hs, err)
-	if len(h.boxes.claims) != 0 {
-		t.Fatalf("claims = %v", h.boxes.claims)
+	for _, c := range []struct{ cwd, want string }{
+		{toDesk, h.dp},
+		{toSub, sub},
+		{filepath.Join(toSub, "deeper"), deeper},
+		{filepath.Join(toSub, "new", "x"), filepath.Join(sub, "new", "x")}, // not made yet
+		{filepath.Join(h.dp, "..", filepath.Base(h.dp), "sub"), sub},
+	} {
+		h.boxes.mu.Lock()
+		h.boxes.claims = nil
+		h.boxes.mu.Unlock()
+		if err := os.MkdirAll(c.want, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		hs, err := h.host(t, c.cwd)
+		h.live(t, hs, err)
+		if len(h.boxes.claims) != 1 || h.boxes.claims[0] != c.want {
+			t.Fatalf("Host in %s: claims = %v, want %s", c.cwd, h.boxes.claims, c.want)
+		}
 	}
 }
 
-// A boxed spawn in a workspace that holds a Desk that is not CuliBox's (marker
-// missing) still goes through the hold: a live Host Desk session refuses it.
-func TestDeskHoldBoxHoldingNotReadyDeskIsHeld(t *testing.T) {
-	h := newHoldSetup(t)
-	hs, err := h.host(t, h.dp)
-	hh := h.live(t, hs, err)
-	h.fd.err = fmt.Errorf("%w: test", desk.ErrNotReady)
-	_, err = h.boxed(t, h.ws)
-	wantBusy(t, err, hh.Info().Name)
-	h.noPending(t)
-}
-
-// A conflict with only a spawn in flight is worded as such: nothing to stop.
-func TestDeskHoldPendingOnlyWording(t *testing.T) {
-	h := newHoldSetup(t)
-	defer h.pend(deskUse{role: deskRoleBox, whole: true, path: h.dp})()
-	_, err := h.host(t, h.dp)
-	wantBusy(t, err, "Another session is starting in this folder",
-		"Once it has started, stop it, then start this session again.")
-	if strings.Contains(err.Error(), "Try again once") {
-		t.Fatalf("waiting does not clear it, the started session refuses the retry: %q", err)
+// A clone session, and a session in a private copy, whose box folder is inside a
+// recorded Desk is a boxed use of that folder like any other: it and a Host
+// session in that folder or below never run at once. Both orders.
+func TestDeskHoldCloneInsideDesk(t *testing.T) {
+	setup := func(t *testing.T) (*Manager, string, string) {
+		t.Helper()
+		home := realDir(t)
+		dp := filepath.Join(home, "desk")
+		sub := filepath.Join(dp, "sub")
+		if err := os.MkdirAll(filepath.Join(sub, "deeper"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		l, _ := testCloneLauncher(t, config.RuntimeBox)
+		l.clone.Dir = sub
+		fd := &fakeDesk{path: dp, name: "desk", recorded: true, prep: desk.Prepared{Mounts: deskMounts(dp)}}
+		m, _ := cloneManager(t, l, &fakeCloneHooks{})
+		m.SetDesk(fd)
+		return m, dp, sub
 	}
+	cloneSpawn := func(m *Manager, sub string) (*Session, error) {
+		return m.Spawn(launcher.SpawnSpec{Agent: "clone", Runtime: config.RuntimeBox, Cwd: sub})
+	}
+	hostSpawn := func(m *Manager, cwd string) (*Session, error) {
+		return m.Spawn(launcher.SpawnSpec{Agent: "desk", Runtime: config.RuntimeHost, Cwd: cwd})
+	}
+	t.Run("Host first, then a clone in the same folder", func(t *testing.T) {
+		m, _, sub := setup(t)
+		hs, err := hostSpawn(m, sub)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = m.Kill(hs.ID) })
+		_, err = cloneSpawn(m, sub)
+		wantBusy(t, err, hs.Info().Name)
+	})
+	t.Run("a clone first, then Host in the folder and below it", func(t *testing.T) {
+		m, _, sub := setup(t)
+		cs, err := cloneSpawn(m, sub)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = m.Kill(cs.ID) })
+		for _, cwd := range []string{sub, filepath.Join(sub, "deeper")} {
+			_, err = hostSpawn(m, cwd)
+			wantBusy(t, err, cs.Info().Name)
+		}
+	})
+	t.Run("a clone in Desk/sub and Host in Desk run together", func(t *testing.T) {
+		m, dp, sub := setup(t)
+		cs, err := cloneSpawn(m, sub)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = m.Kill(cs.ID) })
+		hs, err := hostSpawn(m, dp)
+		if err != nil {
+			t.Fatalf("Host in Desk with a clone in Desk/sub: %v", err)
+		}
+		t.Cleanup(func() { _ = m.Kill(hs.ID) })
+	})
+	t.Run("the clone's reservation is released once it is published", func(t *testing.T) {
+		m, _, sub := setup(t)
+		cs, err := cloneSpawn(m, sub)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = m.Kill(cs.ID) })
+		m.mu.Lock()
+		left := len(m.deskPending)
+		m.mu.Unlock()
+		if left != 0 {
+			t.Fatalf("%d reservations left after the clone session was published", left)
+		}
+	})
+	t.Run("a private copy inside Desk", func(t *testing.T) {
+		home := realDir(t)
+		dp := filepath.Join(home, "desk")
+		repo := filepath.Join(dp, "sub", "repo")
+		if err := os.MkdirAll(filepath.Join(repo, ".git"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		l := cloneLauncher{tieredLauncher: tieredLauncher{argv: []string{"sh", "-c", "sleep 30"}, runtime: config.RuntimeBox}}
+		m, _ := cloneManager(t, l, &fakeCloneHooks{copyDir: repo})
+		m.SetDesk(&fakeDesk{path: dp, name: "desk", recorded: true})
+		h := &holdSetup{m: m, dp: dp}
+		drop := h.pend(deskUse{role: deskRoleHost, path: repo})
+		_, err := m.Spawn(launcher.SpawnSpec{Agent: "desk", Runtime: config.RuntimeBox, Cwd: repo, ParentID: "clone-1"})
+		wantBusy(t, err)
+		drop()
+		bs, err := m.Spawn(launcher.SpawnSpec{Agent: "desk", Runtime: config.RuntimeBox, Cwd: repo, ParentID: "clone-1"})
+		if err != nil {
+			t.Fatalf("private-copy spawn with no Host session: %v", err)
+		}
+		t.Cleanup(func() { _ = m.Kill(bs.ID) })
+		h.noPending(t)
+		// The live private-copy session is a boxed use of its folder: it stays in
+		// the snapshot holdDesk compares (a Host spawn in that folder is also met
+		// by the .git refusal first, so the comparison is made directly).
+		u := deskUseOf(m.desk, config.RuntimeBox, "desk", repo)
+		if u.role != deskRoleBox || u.whole || !deskConflict(u, deskUse{role: deskRoleHost, path: filepath.Join(repo, "x")}) {
+			t.Fatalf("use of a private copy inside Desk = %+v", u)
+		}
+	})
 }

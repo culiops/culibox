@@ -136,7 +136,7 @@ func TestIdentityDecidesWhenFoldersExist(t *testing.T) {
 	}
 }
 
-// Covers decides the Host/box overlap of a box inside Desk: lexical (folded on
+// Contains decides the Host/box overlap of a box inside Desk: lexical (folded on
 // macOS) only when the box's folder cannot be read.
 func TestDeskConflictFoldFallback(t *testing.T) {
 	root := realDir(t)

@@ -135,16 +135,6 @@ const (
 	deskRoleBox           // a boxed session in Desk's folder, in a workspace that holds it, or inside Desk
 )
 
-func (r deskRole) opposite() deskRole {
-	switch r {
-	case deskRoleHost:
-		return deskRoleBox
-	case deskRoleBox:
-		return deskRoleHost
-	}
-	return deskRoleNone
-}
-
 // deskInside: cwd is a folder strictly inside Desk's folder and Desk is recorded
 // (CuliBox's own). Git run there walks up to Desk's .git, so a Host session
 // there is held like one in Desk. A Desk that is not recorded is a folder at the
@@ -182,7 +172,7 @@ func deskConflictFold(a, b deskUse, fold bool) bool {
 	if a.role == deskRoleHost {
 		boxUse, hostUse = b, a
 	}
-	return boxUse.whole || desk.Covers(boxUse.path, hostUse.path, fold)
+	return boxUse.whole || desk.Contains(boxUse.path, hostUse.path, fold)
 }
 
 // deskUseOf is the use a session of this tier, profile and workspace makes of
@@ -222,8 +212,10 @@ type deskLiveSession struct {
 // released and the error is desk.ErrDeskBusy.
 //
 // The live sessions' uses come from their runtime, agent and cwd, so sessions
-// adopted after a restart count and nothing is persisted. Every comparison is
-// made after m.mu is released: it stats the disk.
+// adopted after a restart count and nothing is persisted. A clone or private-copy
+// session counts too: its box folder is where it writes, and one inside Desk is a
+// use of that folder. Every comparison is made after m.mu is released: it stats
+// the disk.
 func (m *Manager) holdDesk(dk DeskPrep, use deskUse) (func(), error) {
 	hostSpawn := use.role == deskRoleHost
 	e := &use
@@ -236,7 +228,7 @@ func (m *Manager) holdDesk(dk DeskPrep, use deskUse) (func(), error) {
 	var snap []deskLiveSession
 	for _, o := range m.sessions {
 		o.mu.Lock()
-		if o.status != statusExited && o.CloneOf == "" {
+		if o.status != statusExited {
 			snap = append(snap, deskLiveSession{o.name, o.Runtime, o.Agent, o.Cwd})
 		}
 		o.mu.Unlock()
@@ -249,6 +241,9 @@ func (m *Manager) holdDesk(dk DeskPrep, use deskUse) (func(), error) {
 	})
 	var names []string
 	for _, o := range snap {
+		if (o.runtime == config.RuntimeBox) == (use.role == deskRoleBox) {
+			continue // the same tier never conflicts: skip its stats
+		}
 		if deskConflict(use, deskUseOf(dk, o.runtime, o.agent, o.cwd)) {
 			names = append(names, o.name)
 		}
@@ -299,7 +294,14 @@ func (m *Manager) takeDeskHold(dk DeskPrep, use deskUse) (func(), error) {
 	m.mu.Unlock()
 	if c, ok := boxes.(DeskClaimer); ok {
 		ctx, cancel := context.WithTimeout(context.Background(), deskClaimTimeout)
-		gb, err := c.ClaimCovering(ctx, use.path, "")
+		// Claimed on Desk's own spelling, the one box labels are written in: a
+		// spelling that reaches Desk or a folder of it through a link or an alias
+		// is the same folder by identity, but the claim compares paths.
+		claim := use.path
+		if rel, ok := desk.RelUnder(dk.Path(), use.path); ok {
+			claim = filepath.Join(dk.Path(), rel)
+		}
+		gb, err := c.ClaimCovering(ctx, claim, "")
 		cancel()
 		switch {
 		case err != nil && (errors.Is(err, box.ErrDockerNotRunning) || errors.Is(err, box.ErrDockerDenied)):
@@ -311,8 +313,13 @@ func (m *Manager) takeDeskHold(dk DeskPrep, use deskUse) (func(), error) {
 			return fail(desk.BoxCheckFailedError())
 		case gb.Stopping:
 			return fail(desk.BoxOverDeskError())
-		case gb.Why != "":
+		case gb.Box != "":
 			return fail(desk.BoxRunningOverDeskError())
+		case gb.Why != "":
+			// No session of this CuliBox behind it (another instance's box, an
+			// unreadable or unlabelled row, an older CuliBox's box): nothing here
+			// to stop.
+			return fail(desk.BoxNotOursOverDeskError())
 		}
 	}
 	// The look at .git before the claim is stale: a process left in the box may
