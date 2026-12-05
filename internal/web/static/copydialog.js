@@ -168,8 +168,9 @@ function cdTilde(p, home) {
 //   dialog   the rest of cdKeepsProfile's cases (built in, config.json, the + Shell profile, a copy of another repo, a folder elsewhere):
 //            the dialog makes `name` with this project's settings, credentials included, after one explicit confirm;
 //   ""       no git folder (the card is the caller's: it asks only for the clone card).
-// A project "for this repo" has it as its clone_of or its default_cwd. R3: a Template (pfKind, an empty default_cwd included) is never
-// converted in place. "Host stays one click away" is said only while Host is (no host_block): nothing false on either tier (spec 3).
+// A project "for this repo" has it as its clone_of or its default_cwd, and is a Project (pfKind): a Template is never the repo's
+// project, so it is never used or converted for it (R3; a Template on ~ when the repo is the home folder). R3 also: the Template a
+// Start begins on (pfKind, an empty default_cwd included) is never converted in place. "Host stays one click away" is said only while Host is (no host_block): nothing false on either tier (spec 3).
 // o = {profile, profileName, kind, refusal, list, home, shellProfile}; kind is pfKind's when absent.
 // -> {mode, name, dir, line, segs, already}.
 function cdStartPlan(o) {
@@ -179,13 +180,14 @@ function cdStartPlan(o) {
   const p = o.profile || {};
   const home = o.home || "";
   const name = o.profileName || p.name || "";
-  const kind = o.kind || (typeof pfKind === "function" ? pfKind : require("./spawnpreview.js").pfKind)(p, home);
+  const kindOf = typeof pfKind === "function" ? pfKind : require("./spawnpreview.js").pfKind;
+  const kind = o.kind || kindOf(p, home);
   const list = (Array.isArray(o.list) ? o.list : []).filter((x) => x && typeof x.name === "string");
   const same = (a, b) => { const x = cdNorm(a, home); return x !== "" && x === cdNorm(b, home); };
   const dirsBut = (except) => list.filter((x) => x.name !== except).map((x) => cdNorm(x.default_cwd, home)).filter((x) => x !== "");
   const keeps = (x) => cdKeepsProfile(r, x, { home, profileName: x.name, shellProfile: o.shellProfile || "" });
   // The other projects for this repo that a Start can use: one with its copy, or one Start can convert (its folder is the repo).
-  const usable = list.filter((x) => x.name !== name && (same(x.clone_of, r.repo) || (same(x.default_cwd, r.repo) && !keeps(x))));
+  const usable = list.filter((x) => x.name !== name && kindOf(x, home) !== "template" && (same(x.clone_of, r.repo) || (same(x.default_cwd, r.repo) && !keeps(x))));
   const say = (mode, who, dir, segs) => Object.assign(out, { mode, name: who, dir, segs, line: segs.map((x) => (x.b !== undefined ? x.b : x.t)).join("") });
   const convert = (x) => {
     const dir = cdNewProfileDir(r.suggested, x.name, dirsBut(x.name));
@@ -214,6 +216,14 @@ function cdStartPlan(o) {
     return convert(Object.assign({}, p, { name }));
   }
   return Object.assign(out, { mode: "dialog", name: fresh, dir: freshDir });
+}
+
+// cdQuietStart: R26. Start makes, uses or converts the project with no copy dialog only when the line under the cards said so before
+// Start: `shown` is the start line on screen (tierStartLineShown; "" when none, as on the phone until it draws one), and it must be this
+// plan's line, made at submit from the live list. A stale line (the list changed since it was painted) or none asks, and the dialog
+// says the change in project words. choose and dialog always ask.
+function cdQuietStart(plan, shown) {
+  return !!plan && (plan.mode === "make" || plan.mode === "use" || plan.mode === "convert") && plan.line !== "" && typeof shown === "string" && shown === plan.line;
 }
 
 // cdNeedsDialog: one of the copy dialog's checks needs the user, so a Start that makes or converts the project asks first (#414 spec 7):
@@ -653,15 +663,16 @@ async function copyDialogAsk(refusal, o) {
 // created at, for cdRollback); {host: true} when the user chose Host; {use: name} when they pressed Use <name> in the dialog (o.useOk;
 // nothing is saved); null when they backed out. A save that fails comes back into the dialog with the server's words (a name taken
 // meanwhile asks again with the next free one), and the repo is not measured again (o.sizes).
-// o.quiet (New session's Start): make, use and convert go with no dialog once the copy is measured and none of the dialog's checks needs
-// the user (cdNeedsDialog); choose and dialog always ask; after one quiet try, every later turn asks. Without it (Restart) every plan
-// asks, and use reads as choose.
-// o = {profileName, profile, home, hostOk, useOk, quiet}; o.profile is the ProfileView (editable, source, runtime, default_cwd).
+// o.shown (New session's Start): the start line on screen. When it is this plan's line (cdQuietStart, R26), make, use and convert go
+// with no dialog once the copy is measured and none of the dialog's checks needs the user (cdNeedsDialog); after one quiet try, every
+// later turn asks. Otherwise (no line, as on the phone; a stale line; Restart, which sends none) every plan asks, and use reads as
+// choose.
+// o = {profileName, profile, home, hostOk, useOk, shown}; o.profile is the ProfileView (editable, source, runtime, default_cwd).
 async function copyDialogRun(refusal, o) {
   let ackAsked = false;
   let note = "";
   let dir = "";
-  let quiet = o.quiet === true;
+  let mayQuiet = true;
   const sizes = new Map();
   for (;;) {
     // Read each turn: a name taken meanwhile is in the refreshed list, and the plan follows it.
@@ -669,6 +680,7 @@ async function copyDialogRun(refusal, o) {
     const shellProfile = typeof window !== "undefined" && window && typeof window.shellProfile === "string" ? window.shellProfile : "";
     const conns = typeof awscEntries !== "undefined" && Array.isArray(awscEntries) ? awscEntries : [];
     const plan = cdStartPlan({ profile: o.profile, profileName: o.profileName, refusal, list, home: o.home, shellProfile });
+    const quiet = mayQuiet && cdQuietStart(plan, o.shown);
     if (quiet && plan.mode === "use") return { dir: plan.dir, profile: plan.name };
     const convert = plan.mode === "convert";
     // The project a conversion changes: the one in the form, or (a Template's one project for this repo) that project.
@@ -678,14 +690,14 @@ async function copyDialogRun(refusal, o) {
     const newName = convert ? "" : pfNewName(refusal.repo, list.map((x) => x.name));
     const newDir = convert ? "" : cdNewProfileDir(refusal.suggested, newName, list.map((x) => cdNorm(x.default_cwd, o.home)).filter((x) => x !== ""));
     let r = null;
-    if (quiet && (plan.mode === "make" || convert)) {
-      quiet = false; // one quiet try: a check that needs the user, or a save that fails, asks
+    if (quiet) {
+      mayQuiet = false; // one quiet try: a check that needs the user, or a save that fails, asks
       const at = dir || plan.dir;
       const est = refusal.worktree === true || refusal.git_home !== false ? null : await cdMeasure(refusal.repo, at, sizes);
       if (!cdNeedsDialog(refusal, est)) r = { outcome: "confirm", dir: at, ack: false };
     }
     if (!r) {
-      quiet = false; // a Start the user was asked about never goes on without asking again
+      mayQuiet = false; // a Start the user was asked about never goes on without asking again
       r = await copyDialogAsk(refusal, {
         profile: targetProfile, profileName: target, home: o.home, hostOk: o.hostOk, useOk: o.useOk === true, dir: dir || (convert ? plan.dir : ""), ackAsked, note, sizes,
         newName, newDir, repoProfiles: convert ? [] : plan.already, mode: convert ? "convert" : "make", conns,
@@ -725,7 +737,7 @@ if (typeof module !== "undefined" && module.exports) {
   module.exports = {
     copyDialogModel, cdEstimateBody, cdMergeFree, cdVMLine, cdChangesLine, cdRefusalFromCheck, cdSavedDoc, cdIsInplaceHistory, cdSaveWithAck, cdSaveWithAcks, cdIsMergeHomeAck, cdMergeHomeDialog, cdSizeLine,
     cdKeepsProfile, pfNewName, cdNewProfileDir, cdNewProfileDoc, cdNewProfileLine, cdAlreadyLine, cdAlreadyLead,
-    cdStartPlan, cdNeedsDialog, cdRollbackOK, cdRollback, cdTilde, cdMeasure,
+    cdStartPlan, cdNeedsDialog, cdRollbackOK, cdRollback, cdTilde, cdMeasure, cdQuietStart,
     CD_NOT_SEE, CD_LFS, CD_NO_DISK, CD_HOME, CD_HOME_UNKNOWN, CD_ACK_LABEL, CD_BODY, CD_NAME_MAX,
   };
 }

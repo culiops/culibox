@@ -364,6 +364,10 @@ test("the CLONE-MODE doc says Start makes a project named after the repo folder 
   assert.match(doc, /The copy dialog opens only when one of its checks needs you: not enough free disk, a copy location the box VM does not share \(macOS\), a folder inside the git repo at your home directory, a linked worktree, or/);
   assert.match(doc, /a project started on a folder that is not its own/);
   assert.match(doc, /the project that Start made is deleted again/);
+  // R26, R27 (fix round 1): the dialog when no line said it, the phone's dialog, and the reach of another project.
+  assert.match(doc, /no line was shown, or the project list changed since it was drawn/);
+  assert.match(doc, /On the phone, which shows no line under its cards yet, the copy dialog then opens/);
+  assert.match(doc, /"What it gets" shows that project's credentials/);
   assert.doesNotMatch(doc, /named `<profile>-<repo folder>`|It names the profile it changes|Use a separate profile|"Not in the copy" line/);
 });
 
@@ -393,7 +397,7 @@ test("Use <profile> leaves the form as picking that profile would, and the works
       renderProfileSeg() {}, renderSpawnPlist() {}, renderTierPick() {}, onSpawnCwdChanged() {}, syncSpawnPreview() { form.preview++; },
       currentProfile: () => profs[sel.value], tierHostState: () => ({ ok: true }), drawerDesktop: () => true,
       tierSamePath: (a, b) => a === b, getCwd: () => form.cwd, setSpawnCwd: (p) => { form.cwd = p; },
-      copyDialogRun: async () => answer,
+      copyDialogRun: async () => answer, tierStartLineShown: () => "",
     };
     const ctx = vm.createContext(box);
     new vm.Script(read("spawnpreview.js")).runInContext(ctx);
@@ -416,7 +420,7 @@ test("Use <profile> leaves the form as picking that profile would, and the works
 
 test("spawnNeedsCopy asks for Use buttons on the desktop only and adopts the profile without starting; Restart asks for none", () => {
   const app = read("app.js");
-  assert.match(fnSource(app, "spawnNeedsCopy"), /hostOk: tierHostState\(prof\)\.ok, useOk: drawerDesktop\(\), quiet: true/);
+  assert.match(fnSource(app, "spawnNeedsCopy"), /hostOk: tierHostState\(prof\)\.ok, useOk: drawerDesktop\(\), shown: tierStartLineShown\(\)/);
   assert.match(fnSource(app, "spawnNeedsCopy"), /if \(r\.use\) \{\s*(?:\/\/[^\n]*\s*)*spawnAdoptProfile\(r\.use, true\);/);
   assert.doesNotMatch(fnSource(app, "restartNeedsCopy"), /useOk/);
 });
@@ -442,7 +446,13 @@ function quietWorld(o) {
   t.asks = [];
   t.box.record = (a) => { t.asks.push(a); return o.answer ? o.answer(a) : { outcome: "cancel", dir: "", ack: false }; };
   t.run("copyDialogAsk = async (r, a) => record(a);");
-  t.go = (refusal, opts) => t.run("copyDialogRun(" + JSON.stringify(refusal) + ", " + JSON.stringify(Object.assign({ home: "/home/u", hostOk: true, quiet: true }, opts)) + ")");
+  // R26: the submit tells copyDialogRun the start line on screen (o.shown). By default the line this plan paints, as the desktop
+  // shows it before Start; a test passes shown: "" for no line (the phone, Restart) or another text for a stale line.
+  t.go = (refusal, opts) => {
+    const o = Object.assign({ home: "/home/u", hostOk: true }, opts);
+    if (!("shown" in o)) o.shown = t.run("cdStartPlan(" + JSON.stringify({ refusal, list: t.box.profiles, profile: o.profile, profileName: o.profileName, home: o.home }) + ").line");
+    return t.run("copyDialogRun(" + JSON.stringify(refusal) + ", " + JSON.stringify(o) + ")");
+  };
   return t;
 }
 const plain = (x) => JSON.parse(JSON.stringify(x)); // a vm's objects have their own prototypes
@@ -550,12 +560,96 @@ test("copyDialogRun quiet: another failed save asks (one quiet try), with the pr
 test("copyDialogRun R3: an editable Template with no folder makes a new project even in a dialog run (Restart); it is never PUT", async () => {
   const mine = { name: "mine", editable: true, source: "runtime" };
   const t = quietWorld({ profiles: [mine], answer: (x) => ({ outcome: "confirm", dir: x.newDir, ack: false }) });
-  const r = await t.go({ ...qRefusal, suggested: "/home/u/box-clones/mine" }, { profileName: "mine", profile: mine, quiet: false });
-  assert.strictEqual(t.asks.length, 1, "no quiet: the dialog");
+  const r = await t.go({ ...qRefusal, suggested: "/home/u/box-clones/mine" }, { profileName: "mine", profile: mine, shown: "" });
+  assert.strictEqual(t.asks.length, 1, "no line on screen: the dialog");
   assert.strictEqual(t.asks[0].mode, "make");
   assert.strictEqual(r.profile, "newproj1");
   assert.ok(!t.calls.some((c) => c[1] === "PUT"));
   assert.ok(t.calls.some((c) => c[1] === "POST" && c[0] === "/api/profiles"));
+});
+
+// --- R26 (fix round 1): quiet only when the line for the same plan was on screen ---------------------------------------------------
+test("R26: with no start line on screen (the phone, Restart) Start opens the dialog for make, use and convert, and saves nothing first", async () => {
+  const assets = { name: "culilab-assets", editable: true, clone_of: "/home/u/code/culilab-assets", default_cwd: "/home/u/box-clones/culilab-assets" };
+  const ops = { name: "claude-ops", runtime: "host", editable: true, default_cwd: "/home/u/code/ops" };
+  const cases = [
+    ["make", qRefusal, { profileName: "claude", profile: TPL }],
+    ["use", { ...qRefusal, repo: "/home/u/code/culilab-assets" }, { profileName: "claude", profile: TPL }],
+    ["convert", { ...qRefusal, repo: "/home/u/code/ops", suggested: "/home/u/box-clones/claude-ops" }, { profileName: "claude-ops", profile: ops }],
+  ];
+  for (const [mode, ref, opts] of cases) {
+    const t = quietWorld({ profiles: [TPL, assets, ops] });
+    const planned = t.run("cdStartPlan(" + JSON.stringify({ refusal: ref, list: [TPL, assets, ops], profile: opts.profile, profileName: opts.profileName, home: "/home/u" }) + ")");
+    assert.strictEqual(planned.mode, mode);
+    const r = await t.go(ref, Object.assign({ shown: "" }, opts));
+    assert.strictEqual(r, null, mode + ": backed out of the dialog");
+    assert.strictEqual(t.asks.length, 1, mode + ": the dialog states the change before anything is saved");
+    assert.ok(!t.calls.some((c) => Array.isArray(c) && (c[1] === "PUT" || (c[1] === "POST" && c[0] === "/api/profiles"))), mode + ": nothing saved");
+    // In project words: a conversion says it changes the project; any other plan names the new project it makes.
+    assert.strictEqual(t.asks[0].mode, mode === "convert" ? "convert" : "make");
+    if (mode === "use") assert.deepStrictEqual(Array.from(t.asks[0].repoProfiles), ["culilab-assets"], "the project for this repo is named");
+  }
+});
+
+test("R26: a stale line (painted: makes culilab-assets; the plan now: uses it) opens the dialog instead of a quiet use", async () => {
+  const assets = { name: "culilab-assets", editable: true, clone_of: "/home/u/code/culilab-assets", default_cwd: "/home/u/box-clones/culilab-assets" };
+  const ref = { ...qRefusal, repo: "/home/u/code/culilab-assets" };
+  const t = quietWorld({ profiles: [TPL, assets] });
+  const painted = "Starting makes the project culilab-assets: a git repo runs in a box as a private copy (kept in ~/box-clones/culilab-assets).";
+  const r = await t.go(ref, { profileName: "claude", profile: TPL, shown: painted, useOk: true });
+  assert.strictEqual(r, null);
+  assert.strictEqual(t.asks.length, 1, "the list changed since the line was drawn: Start asks");
+  assert.deepStrictEqual(Array.from(t.asks[0].repoProfiles), ["culilab-assets"]);
+  // The same Start with the use line on screen goes quietly.
+  const u = quietWorld({ profiles: [TPL, assets] });
+  const q = await u.go(ref, { profileName: "claude", profile: TPL });
+  assert.deepStrictEqual(plain(q), { dir: "/home/u/box-clones/culilab-assets", profile: "culilab-assets" });
+  assert.strictEqual(u.asks.length, 0);
+});
+
+// spawnNeedsCopy is the submit's one way into copyDialogRun (the card path and the needs_copy retry): it hands over the start line on
+// screen (tierStartLineShown), so the rule holds on every path. Run with the real copyDialogRun and tierpick.js over a fake page.
+function needsCopyPage(o) {
+  const assets = { name: "culilab-assets", editable: true, clone_of: "/home/u/code/culilab-assets", default_cwd: "/home/u/box-clones/culilab-assets" };
+  const t = quietWorld({ profiles: [TPL, assets] });
+  const { Node: FNode, Text: FText } = require("./fakedom.js");
+  const doc = { createElement: (tag) => new FNode(tag, doc), createTextNode: (x) => new FText(x) };
+  const line = new FNode("div", doc);
+  line.hidden = o.lineText === undefined;
+  if (o.lineText !== undefined) line.append(new FText(o.lineText));
+  if (o.lfs) line.append(Object.assign(new FNode("div", doc), { own: "Git LFS files arrive as pointer files." }));
+  const adopted = [];
+  Object.assign(t.box, {
+    document: doc, window: { HOME_DIR: "/home/u", shellProfile: "" },
+    $: (id) => (id === "agent" ? { value: "claude" } : id === "tp-start-line" ? line : null),
+    currentProfile: () => TPL, drawerDesktop: () => o.desktop !== false, getCwd: () => o.repo || qRefusal.repo,
+    spawnAdoptProfile: (n) => adopted.push(n), setSpawnCwd() {}, onSpawnCwdChanged() {}, syncSpawnPreview() {}, tierPick() {}, setSegValue() {}, tierSegChanged() {},
+  });
+  t.run(fnSource(read("app.js"), "spawnNeedsCopy"));
+  return { t, adopted, go: (ref) => t.run("spawnNeedsCopy(" + JSON.stringify(ref) + ")") };
+}
+
+test("spawnNeedsCopy runs quiet only when the start line on screen is the plan's line (R26): the phone and a stale line ask", async () => {
+  const makeLine = "Starting makes the project newproj1: a git repo runs in a box as a private copy (kept in ~/box-clones/newproj1).";
+  // The phone: no line under its seg (Task 14 draws one), so the make is asked.
+  const phone = needsCopyPage({ desktop: false });
+  assert.strictEqual(await phone.go(qRefusal), null);
+  assert.strictEqual(phone.t.asks.length, 1, "the phone shows the dialog");
+  // The desktop with the make line on screen (an LFS line under it is no part of the comparison): quiet, made.
+  const desk = needsCopyPage({ lineText: makeLine, lfs: true });
+  const made = await desk.go(qRefusal);
+  assert.strictEqual(desk.t.asks.length, 0, "the line said it: no dialog");
+  assert.deepStrictEqual([made.profile, made.created], ["newproj1", true]);
+  assert.deepStrictEqual(desk.adopted, ["newproj1"]);
+  // A stale line: it says makes, the plan is now use: the dialog.
+  const stale = needsCopyPage({ lineText: "Starting makes the project culilab-assets: a git repo runs in a box as a private copy (kept in ~/box-clones/culilab-assets).", repo: "/home/u/code/culilab-assets" });
+  assert.strictEqual(await stale.go({ ...qRefusal, repo: "/home/u/code/culilab-assets" }), null);
+  assert.strictEqual(stale.t.asks.length, 1);
+  // A hidden line counts as none, whatever it still holds.
+  const hidden = needsCopyPage({ lineText: makeLine });
+  hidden.t.box.$("tp-start-line").hidden = true;
+  await hidden.go(qRefusal);
+  assert.strictEqual(hidden.t.asks.length, 1);
 });
 
 test("cdRollback: DELETE /api/profiles/<name>?rev=<rev>, encoded; a failure is swallowed and answers false", async () => {

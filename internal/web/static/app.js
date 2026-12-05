@@ -7456,14 +7456,16 @@ async function spawnCopyRefusal() {
 }
 
 // spawnNeedsCopy: a git folder reached Start (the cards knew, or the server refused with needs_copy, #371): Start makes, uses or converts
-// the project (copyDialogRun's quiet run, #414 spec 7), with the private-copy dialog only when a check needs the user. Resolves
+// the project (#414 spec 7), with no private-copy dialog only when the line under the cards said so before Start (R26: the line on
+// screen is the plan's, tierStartLineShown; the phone draws none yet, so it asks) and no check needs the user. The submit's one way in,
+// for the card path and the needs_copy retry alike. Resolves
 // copyDialogRun's answer ({dir}, {dir, profile} or {dir, profile, rev, created}: the folder the session starts in, and the project
 // when it is not the one in the form), or null (the user backed out, or chose Host: the card then shows Host and Start is theirs to
 // press). The workspace becomes the repo, which is what a copy setup of the project is for.
 async function spawnNeedsCopy(refusal) {
   const prof = currentProfile();
   const home = window.HOME_DIR || "";
-  const r = await copyDialogRun(refusal, { profileName: $("agent").value, profile: prof, home, hostOk: tierHostState(prof).ok, useOk: drawerDesktop(), quiet: true });
+  const r = await copyDialogRun(refusal, { profileName: $("agent").value, profile: prof, home, hostOk: tierHostState(prof).ok, useOk: drawerDesktop(), shown: tierStartLineShown() });
   if (!r) return null;
   if (r.use) {
     // A copy that already exists: the dialog only picks it, the way the user's own pick in the form would (the change event). The

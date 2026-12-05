@@ -6,7 +6,7 @@ const assert = require("node:assert");
 const {
   copyDialogModel, cdEstimateBody, cdMergeFree, cdChangesLine, cdRefusalFromCheck, cdSavedDoc, cdIsInplaceHistory, cdSaveWithAck, cdSaveWithAcks, cdIsMergeHomeAck, cdMergeHomeDialog, cdSizeLine,
   cdVMLine, cdKeepsProfile, pfNewName, cdNewProfileDir, cdNewProfileDoc, cdNewProfileLine, cdAlreadyLine, cdAlreadyLead,
-  cdStartPlan, cdNeedsDialog, cdRollbackOK, cdTilde,
+  cdStartPlan, cdNeedsDialog, cdRollbackOK, cdTilde, cdQuietStart,
   CD_NOT_SEE, CD_LFS, CD_NO_DISK, CD_HOME, CD_HOME_UNKNOWN, CD_ACK_LABEL, CD_BODY, CD_NAME_MAX,
 } = require("../static/copydialog.js");
 
@@ -473,6 +473,52 @@ test("copyDialogModel takes the plan's mode (R3): a Template makes a new project
   const conv = copyDialogModel(refusal, est, OPS, { home, profileName: "claude-ops", newName: "x", mode: "convert" });
   assert.strictEqual(conv.newProfile, "");
   assert.strictEqual(conv.body, CD_BODY + " " + cdChangesLine("claude-ops", "/home/u/repo"));
+});
+
+// Fix round 1 (I1b): a Template is never the repo's project, so a repo at the home folder never converts or uses a Template on ~ (R3).
+test("cdStartPlan never takes a Template as the repo's project (R3): a repo at the home folder with Templates on ~", () => {
+  const codex = { name: "codex", editable: true, default_cwd: "~" };
+  const homeTpl = { name: "mine", editable: true, default_cwd: "/home/u/" };
+  const atHome = { ...startOf("/home/u"), git_home: true };
+  const p = cdStartPlan({ profile: CLAUDE, profileName: "claude", refusal: atHome, list: [CLAUDE, codex, homeTpl], home });
+  assert.strictEqual(p.mode, "make", JSON.stringify(p));
+  assert.ok(!["codex", "mine"].includes(p.name), p.name);
+  assert.deepStrictEqual(p.already, []);
+  // Several Templates on ~: still no chooser offering them.
+  const two = cdStartPlan({ profile: CLAUDE, profileName: "claude", refusal: atHome, list: [CLAUDE, codex, homeTpl, { ...codex, name: "codex2" }], home });
+  assert.deepStrictEqual([two.mode, two.already], ["make", []]);
+  // A Template never becomes the used project either, even with a clone_of-less folder equal to the repo (Desk).
+  const desk = { name: "desk", desk: true, editable: true, default_cwd: "/home/u/desk" };
+  assert.strictEqual(cdStartPlan({ profile: CLAUDE, profileName: "claude", refusal: startOf("/home/u/desk"), list: [CLAUDE, desk], home }).mode, "make");
+});
+
+// Fix round 1 (I1a, R26): no copy can be made of a linked worktree or a repo at home (the dialog offers Host only), so New session paints
+// no line for them (tierpick.test.js), and with no line on screen Start is never quiet.
+test("cdStartPlan on a linked worktree or a repo at home: the dialog is Host only, and with no line on screen Start never goes quiet", () => {
+  for (const r of [{ ...startOf("/home/u/code/wt"), worktree: true }, { ...startOf("/home/u/code/x"), git_home: true }, { ...startOf("/home/u/code/x"), git_home: undefined }, { ...startOf("/home/u"), git_home: true }]) {
+    const p = cdStartPlan({ profile: CLAUDE, profileName: "claude", refusal: r, list: LIST, home });
+    assert.strictEqual(copyDialogModel(r, null, null, null).hostOnly, true, JSON.stringify(r));
+    assert.strictEqual(cdQuietStart(p, ""), false, JSON.stringify(r));
+  }
+});
+
+// R26: Start goes on with no dialog only when the line for the same plan was on screen.
+test("cdQuietStart (R26): quiet only for make, use or convert whose line is the one on screen", () => {
+  const make = cdStartPlan({ profile: CLAUDE, profileName: "claude", refusal: startOf("/home/u/code/newproj1"), list: LIST, home });
+  const use = cdStartPlan(USE_ONE);
+  const conv = cdStartPlan({ profile: OPS, profileName: "claude-ops", refusal: startOf("/home/u/code/ops", "/home/u/box-clones/claude-ops"), list: LIST, home });
+  for (const p of [make, use, conv]) {
+    assert.strictEqual(cdQuietStart(p, p.line), true, p.mode);
+    assert.strictEqual(cdQuietStart(p, ""), false, p.mode + ": no line on screen (the phone)");
+    assert.strictEqual(cdQuietStart(p, undefined), false, p.mode + ": a caller that says nothing (Restart)");
+  }
+  assert.strictEqual(cdQuietStart(use, make.line), false, "a stale line: painted makes, the plan now uses");
+  assert.strictEqual(cdQuietStart(make, make.line + " "), false, "the exact text");
+  const choose = cdStartPlan(USE_TWO);
+  assert.strictEqual(cdQuietStart(choose, choose.line), false, "choose always asks");
+  const kept = cdStartPlan({ profile: WORK, profileName: "work", kind: "project", refusal: REF_OTHER, list: LIST, home });
+  assert.strictEqual(cdQuietStart(kept, ""), false, "dialog always asks");
+  assert.strictEqual(cdQuietStart(null, ""), false);
 });
 
 test("cdNeedsDialog: disk, VM share, home repo, worktree; LFS is a line, not a dialog", () => {

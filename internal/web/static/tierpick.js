@@ -302,10 +302,12 @@ function tierConvertNow() {
 
 // tierStartPlan: what Start does with the project for the git folder of the live dialog (copydialog.js cdStartPlan, #414 spec 7), from
 // the workspace check's answer and the profile list; null when Start needs no plan (not the clone card, no git folder, a project that
-// already has its copy, the phone, no box layer). copydialog.js loads after this file: its names are read when this runs.
+// already has its copy, the phone, no box layer) and when no copy can be made at all (a linked worktree, a folder in the repo at home:
+// app.js's spawnCopyPossible, the rule the reach box keeps too), so nothing promises one. copydialog.js and app.js load after this
+// file: their names are read when this runs.
 function tierStartPlan() {
   const check = typeof spawnWsCheck !== "undefined" ? spawnWsCheck : null;
-  if (!check || !tierConvertNow()) return null;
+  if (!check || !tierConvertNow() || !spawnCopyPossible()) return null;
   const refusal = cdRefusalFromCheck(check);
   if (!refusal) return null;
   const prof = currentProfile() || {};
@@ -317,7 +319,8 @@ function tierStartPlan() {
 
 // tierStartLine: the muted line under the cards (#tp-start-line, mock-D1) that says before Start what Start does with the project: makes
 // it, uses it or converts it, the name in bold; then "Git LFS files arrive as pointer files." when the repo uses LFS. Hidden and empty
-// when Start makes and changes no project, and for choose and dialog, whose dialog says it.
+// when Start makes and changes no project, and for choose and dialog, whose dialog says it. "What it gets" is drawn again with it, so
+// the two always describe the same plan (R27: the project Start runs).
 function tierStartLine() {
   const el = $("tp-start-line");
   if (!el) return;
@@ -325,11 +328,34 @@ function tierStartLine() {
   el.replaceChildren();
   if (!plan || plan.line === "") {
     el.hidden = true;
-    return;
+  } else {
+    tierSegs(el, plan.segs);
+    if (plan.lfs) el.append(tierEl("div", "", CD_LFS));
+    el.hidden = false;
   }
-  tierSegs(el, plan.segs);
-  if (plan.lfs) el.append(tierEl("div", "", CD_LFS));
-  el.hidden = false;
+  if (typeof renderSpawnReach === "function") renderSpawnReach();
+}
+
+// tierStartLineShown: the start line on screen as the user reads it, without the LFS line under it; "" while it is hidden (the phone,
+// another card, no plan). R26: Start is quiet only when this is the line of the plan it runs (copydialog.js cdQuietStart).
+function tierStartLineShown() {
+  const el = $("tp-start-line");
+  if (!el || el.hidden) return "";
+  const text = String(el.textContent || "");
+  const lfs = el.querySelector("div");
+  return lfs ? text.slice(0, text.length - String(lfs.textContent || "").length) : text;
+}
+
+// tierPlannedProfile: the project Start runs when it is not the one in the form (R27): the plan uses another project, or converts a
+// Template's one project for this repo. -> {profile, used} (used: its copy exists) or null. "What it gets" shows that project's
+// credentials before Start; the form keeps the Template, and its options are sent as they are.
+function tierPlannedProfile() {
+  const plan = tierStartPlan();
+  const cur = currentProfile() || {};
+  if (!plan || (plan.mode !== "use" && plan.mode !== "convert") || plan.name === cur.name) return null;
+  const list = typeof profiles !== "undefined" && Array.isArray(profiles) ? profiles : [];
+  const p = list.find((x) => x.name === plan.name);
+  return p ? { profile: p, used: plan.mode === "use" } : null;
 }
 
 // tierSegs: a line's segs as nodes into `into`: {b} bold, {code} machine text, {t} text.
@@ -671,6 +697,6 @@ if (typeof module !== "undefined" && module.exports) {
   module.exports = {
     TP_KEYS, TP_NO_CARD, tierLeaves, tierConvert, tierGitRepo, tierWhere, tierSamePath, tierWhy, tierHostState, tierCloneState, tierPreselect, tierOpensOn, tierOpensOnText, tierModel, tierVmFetch,
     tierHostDrops, tierHostKeeps, tierHostGuardrail, tierHostFullAccess,
-    tierUsesParts, tierUsesText, tierLeftOutLine, tierPhoneLines, TP_CHANGE, tierStartPlan, tierStartLine,
+    tierUsesParts, tierUsesText, tierLeftOutLine, tierPhoneLines, TP_CHANGE, tierStartPlan, tierStartLine, tierStartLineShown, tierPlannedProfile,
   };
 }

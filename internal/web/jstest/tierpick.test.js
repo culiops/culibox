@@ -324,13 +324,56 @@ function tpPage(over) {
 // tpStartPage: tpPage with what the line under the cards reads (#414 spec 7, Task 13): #tp-start-line, the profile list, and the
 // scripts the page loads around tierpick.js (spawnpreview.js's pfKind, copydialog.js's cdStartPlan), bare as the page calls them.
 function tpStartPage(over) {
-  const pg = tpPage(Object.assign({ profiles: [] }, over));
+  const pg = tpPage(Object.assign({ profiles: [], reaches: 0 }, over));
   const line = pg.doc.createElement("div");
   line.hidden = true;
   const base = pg.ctx.$;
   pg.ctx.$ = (id) => (id === "tp-start-line" ? line : base(id));
   for (const f of ["spawnpreview.js", "copydialog.js"]) vm.runInContext(readStatic(f), pg.ctx);
+  // app.js's own rule for whether a copy can be promised at all (a worktree or a repo at home cannot), over the dialog's verdict.
+  vm.runInContext(appFnSrc("spawnCopyPossible"), pg.ctx);
+  if (!over || !over.renderSpawnReach) pg.ctx.renderSpawnReach = () => { pg.ctx.reaches++; };
   return Object.assign(pg, { line });
+}
+
+// staticFnSrc: one top-level function of a static script, cut by name (a script whose page wiring cannot run here).
+function staticFnSrc(file, name) {
+  const src = readStatic(file);
+  const m = new RegExp("function " + name + "\\s*\\(").exec(src);
+  assert.ok(m, name + " not found in " + file);
+  const open = src.indexOf("{", src.indexOf(")", m.index));
+  let depth = 0;
+  for (let i = open; i < src.length; i++) {
+    if (src[i] === "{") depth++;
+    else if (src[i] === "}" && --depth === 0) return src.slice(m.index, i + 1);
+  }
+  throw new Error("unbalanced braces in " + name);
+}
+
+// tpReachPage: tpStartPage with the real "What it gets" box (spawnpanel.js renderSpawnReach and paintReachRows over spawnpreview.js's
+// reachRows and reachSummary), so a test reads what the box says next to the line.
+// A node whose append takes strings, as the DOM's does (paintReachRows appends text parts).
+class StrNode extends Node {
+  append(...cs) { super.append(...cs.map((c) => (typeof c === "string" ? new Text(c) : c))); }
+}
+function tpReachPage(over) {
+  const reach = new StrNode("div");
+  const acctRow = new Node("div");
+  acctRow.hidden = true;
+  const pg = tpStartPage(Object.assign({
+    renderSpawnReach: true, // replaced below by the real one
+    metaLoaded: true, boxUnavailableReason: "", boxDaemonReason: "", boxNextStep: "", boxInstallUrl: "",
+    accountsCache: [], awscEntries: [], stEntries: [], spawnCreds: null, bundleImports: [],
+    mobileActive: (w) => Number(w) <= 700, spawnPhoneGitRepo: () => "",
+  }, over));
+  pg.ctx.window.innerWidth = 1280;
+  pg.doc.createElement = (t) => new StrNode(t, pg.doc);
+  // The reach's lazy page deps (spawnDep: workhome.js, sessionrow.js, profileview.js ...) come from the static files by name.
+  pg.ctx.require = (f) => require(path.join(STATIC, f));
+  const base = pg.ctx.$;
+  pg.ctx.$ = (id) => (id === "spawn-reach" ? reach : id === "spawn-account-row" ? acctRow : base(id));
+  vm.runInContext(["spawnPanelEl", "spawnCurrentTier", "spawnGateInput", "renderSpawnReach", "paintReachRows"].map((n) => staticFnSrc("spawnpanel.js", n)).join("\n"), pg.ctx);
+  return Object.assign(pg, { reach });
 }
 
 // The cards are div[role=radio] (R17: Change and its radios must not sit inside a button), the radiogroup's only children.
@@ -1592,6 +1635,12 @@ test("no start line when Start makes, uses and changes no project: a project wit
     { profile: TPL13, cwd: "/home/u/notes", spawnWsCheck: { git_repo: "" } },
     { profile: TPL13, cwd: "/home/u/code/newproj1", spawnWsCheck: check13("/home/u/code/newproj1"), desktop: false },
     { profile: TPL13, cwd: "/home/u/code/newproj1", spawnWsCheck: check13("/home/u/code/newproj1"), boxRuntime: "" },
+    // Fix round 1 (I1): no copy can be made, so no line may promise one (spawnCopyPossible): a linked worktree, a folder in the repo
+    // at home (and a check with no home verdict), and the home repo itself, where a Template on ~ must not become the plan either.
+    { profile: TPL13, cwd: "/home/u/code/wt", spawnWsCheck: check13("/home/u/code/wt", { git_worktree: true }) },
+    { profile: TPL13, cwd: "/home/u/proj", spawnWsCheck: check13("/home/u", { git_inside: true, git_home: true }) },
+    { profile: TPL13, cwd: "/home/u/code/x", spawnWsCheck: check13("/home/u/code/x", { git_home: undefined }) },
+    { profile: TPL13, cwd: "/home/u", spawnWsCheck: check13("/home/u", { git_home: true }), profiles: [TPL13, { name: "codex", editable: true, default_cwd: "~" }] },
   ];
   for (const c of cases) {
     const pg = tpStartPage(Object.assign({ profiles: [TPL13, ASSETS13] }, c));
@@ -1613,4 +1662,52 @@ test("tierPick on the clone card does not start anything when Start needs no dia
     assert.strictEqual(submitted, 0, profile.name + " on " + repo);
     assert.strictEqual(pg.line.hidden, false);
   }
+});
+
+// --- fix round 1: the line on screen (R26) and the reach of the project Start runs (R27) ------------------------------------------
+test("tierStartLineShown: the start line on screen without its LFS line, and nothing while it is hidden (the phone)", () => {
+  const pg = tpStartPage({ profile: TPL13, cwd: "/home/u/code/newproj1", profiles: [TPL13], spawnWsCheck: check13("/home/u/code/newproj1", { git_lfs: true }) });
+  pg.run("renderTierPick()");
+  assert.strictEqual(pg.run("tierStartLineShown()"), "Starting makes the project newproj1: a git repo runs in a box as a private copy (kept in ~/box-clones/newproj1).");
+  pg.run('tierPick("host")');
+  assert.strictEqual(pg.run("tierStartLineShown()"), "");
+  const phone = tpStartPage({ profile: TPL13, cwd: "/home/u/code/newproj1", profiles: [TPL13], spawnWsCheck: check13("/home/u/code/newproj1"), desktop: false });
+  phone.run("renderTierPick()");
+  assert.strictEqual(phone.run("tierStartLineShown()"), "");
+});
+
+test("R27: Start uses another project: What it gets shows that project's credentials, a full-access AWS connection in the danger tone", () => {
+  const assets = { ...ASSETS13, aws_connections: ["prod-admin"] };
+  const pg = tpReachPage({
+    profile: TPL13, cwd: "/home/u/code/culilab-assets", profiles: [TPL13, assets], spawnWsCheck: check13("/home/u/code/culilab-assets"),
+    awscEntries: [{ name: "prod-admin", full_access: true }],
+  });
+  pg.run("renderTierPick()"); // the line is painted, and the reach with it: no separate call
+  assert.strictEqual(pg.line.textContent, "Starting uses the project culilab-assets (its private copy).");
+  const danger = pg.reach.querySelectorAll(".tone-danger");
+  assert.ok(danger.length > 0 && danger[0].textContent.startsWith("AWS prod-admin (full access)"), pg.reach.textContent);
+  assert.match(pg.reach.textContent, /prod-admin/);
+  // The Template stays the one in the form.
+  assert.strictEqual(pg.run("currentProfile().name"), "claude");
+  // The copy exists: no "made when you start" row for it.
+  assert.doesNotMatch(pg.reach.textContent, /made when you start/);
+});
+
+test("R27: a Template's one project converted by Start shows that project's credentials; a make shows the Template's (a Duplicate of it)", () => {
+  const ops = { ...OPS13, aws_connections: ["ops-read"] };
+  const tpl = { ...TPL13, tokens: ["tpl-token"] };
+  const conv = tpReachPage({ profile: tpl, cwd: "/home/u/code/ops", profiles: [tpl, ops], spawnWsCheck: check13("/home/u/code/ops"), awscEntries: [{ name: "ops-read" }] });
+  conv.run("renderTierPick()");
+  assert.match(conv.line.textContent, /^Starting on Box makes claude-ops open on Box/);
+  assert.match(conv.reach.textContent, /ops-read/);
+  assert.doesNotMatch(conv.reach.textContent, /tpl-token/);
+  assert.match(conv.reach.textContent, /made when you start/, "its copy is made at Start");
+  const make = tpReachPage({ profile: tpl, cwd: "/home/u/code/newproj1", profiles: [tpl, ops], spawnWsCheck: check13("/home/u/code/newproj1"), awscEntries: [{ name: "ops-read" }] });
+  make.run("renderTierPick()");
+  assert.match(make.line.textContent, /^Starting makes the project newproj1/);
+  assert.match(make.reach.textContent, /tpl-token/);
+  assert.doesNotMatch(make.reach.textContent, /ops-read/);
+  // Host picked: no plan, the Template's own reach again.
+  conv.run('tierPick("host")');
+  assert.doesNotMatch(conv.reach.textContent, /ops-read/);
 });

@@ -988,7 +988,8 @@ test("the reach box is painted on the phone too (#143); the profile list stays d
   const at = sync.indexOf("function syncSpawnPreview");
   const fn = sync.slice(at, sync.indexOf("\n}\n", at));
   assert.ok(fn.indexOf("renderSpawnReach()") < fn.indexOf("if (!spawnPanelOn())"), "renderSpawnReach is before the desktop gate");
-  assert.match(sync.slice(sync.indexOf("function renderSpawnReach"), sync.indexOf("function paintReachRows")), /cwdFull:\s*spawnCwdFor\(w\)/);
+  // The folder in full: the form's (spawnCwdFor), or the copy of the project Start uses (R27, tierpick.test.js runs it).
+  assert.match(sync.slice(sync.indexOf("function renderSpawnReach"), sync.indexOf("function paintReachRows")), /const cwd = [^;\n]*spawnCwdFor\(w\);[\s\S]*cwdFull:\s*cwd,/);
 });
 
 test("desktop.css: the Workspace list is a kit menu under the field, capped at 8 rows (frame M4.3)", () => {

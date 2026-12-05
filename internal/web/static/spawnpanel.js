@@ -372,8 +372,8 @@ function spawnOwnLoginView() {
 function renderSpawnReach() {
   const box = $("spawn-reach");
   if (!box) return;
-  const p = currentProfile();
-  if (!p) { box.replaceChildren(); return; }
+  const cur = currentProfile();
+  if (!cur) { box.replaceChildren(); return; }
   // A profile that needs a box when there is none: the host rows below would say "your whole user account" and "not contained"
   // for a session that will not start there (#142).
   const gate = spawnBoxGate(spawnGateInput());
@@ -383,10 +383,16 @@ function renderSpawnReach() {
   }
   const acct = !$("spawn-account-row").hidden ? $("spawn-account").value : "";
   const w = spawnWhere(); // clone is the card's: false drops the copy's rows, true adds Work home, absent (the phone) is the profile's
+  const convertNow = w.clone === true && tierConvertNow();
+  // R27: Start runs another project than the one in the form (it uses that project's copy, or converts a Template's one project for
+  // this repo): its credentials are what the session gets, so the box shows them, a full-access connection in the danger tone.
+  const planned = convertNow ? tierPlannedProfile() : null;
+  const p = planned ? planned.profile : cur;
   // The private copy Start will make of the repo the check found: only on the desktop, with Box · clone picked and a profile
   // whose copy is not of this repo. The path is the repo top, not a folder inside it. Never for a linked worktree or a repo at the
-  // home folder: no copy is made of those (spawnCopyPossible), so no row promises one.
-  const copyOf = w.clone === true && tierConvertNow() && spawnCopyPossible() ? shortPath(tierGitRepo(tierGitNow())) : "";
+  // home folder: no copy is made of those (spawnCopyPossible), so no row promises one. A used project's copy exists: its own rows.
+  const copyOf = convertNow && !(planned && planned.used) && spawnCopyPossible() ? shortPath(tierGitRepo(tierGitNow())) : "";
+  const cwd = planned && planned.used && p.default_cwd ? p.default_cwd : spawnCwdFor(w); // a used project starts in its copy
   // The phone has no cards: for a git folder its Start is refused and the private-copy dialog makes the copy (app.js spawnNeedsCopy),
   // so its rows are the same copy rows.
   const phoneRepo = spawnPhoneGitRepo();
@@ -397,8 +403,8 @@ function renderSpawnReach() {
     tier: spawnCurrentTier(),
     clone: phoneRepo ? true : w.clone,
     copyOf: phoneRepo ? shortPath(phoneRepo) : copyOf,
-    cwd: shortPath(spawnCwdFor(w)),
-    cwdFull: spawnCwdFor(w),
+    cwd: shortPath(cwd),
+    cwdFull: cwd,
     meta: { aws_connections: awscEntries, static_tokens: stEntries },
     creds: spawnCreds,
     ownLogin: spawnOwnLoginPicked(),

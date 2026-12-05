@@ -411,7 +411,7 @@ test("renderSpawnReach on Box · clone with a git repo checked and no copy yet p
     const p = page({
       spawnWhere: () => ({ runtime: "box", clone: true }),
       spawnWsCheck: check,
-      tierGitNow: () => ({ repo: "/home/u/work/repo" }), tierGitRepo, tierConvertNow: () => convert,
+      tierGitNow: () => ({ repo: "/home/u/work/repo" }), tierGitRepo, tierConvertNow: () => convert, tierPlannedProfile: () => null,
     });
     p.ctx.renderSpawnReach();
     return p;

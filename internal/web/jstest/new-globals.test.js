@@ -18,7 +18,9 @@ const NEW_GLOBALS = {
     ownLoginDefault: "function", reachNeedsYou: "function", OWN_LOGIN_YOURS: "string", OWN_LOGIN_PROJECT: "string", OWN_LOGIN_NO_PUSH: "string", OWN_LOGIN_ONCE: "string" },
   "tierpick.js": { tierOpensOn: "function", tierOpensOnText: "function", tierUsesParts: "function", tierUsesText: "function", tierLeftOutLine: "function", tierPhoneLines: "function", TP_CHANGE: "string",
     // Task 13: renderTierPick paints the start line; tierPick reads the plan before it asks the dialog.
-    tierStartPlan: "function", tierStartLine: "function" },
+    tierStartPlan: "function", tierStartLine: "function",
+    // Task 13 fix round 1: app.js's spawnNeedsCopy reads the line on screen (R26); spawnpanel.js's reach reads the planned project (R27).
+    tierStartLineShown: "function", tierPlannedProfile: "function" },
   // Task 6: app.js's submit calls spawnOwnLoginToSend; tierpick.js draws Change from spawnOwnLoginView and opens it with spawnOwnLoginToggle.
   "spawnpanel.js": { spawnOwnLoginToSend: "function", spawnOwnLoginView: "function", spawnOwnLoginToggle: "function" },
   // Task 9: profilepage.js, credentials.js and the phone editor call these bare; keephosts.js reads accessmodel.js's accSharedHost at run time.
@@ -161,10 +163,11 @@ test("copydialog.js defines the Start plan and the rollback as page globals, and
   const ctx = vm.createContext({});
   for (const f of ["upload.js", "spawnpreview.js", "tierpick.js", "copydialog.js"]) new vm.Script(fs.readFileSync(path.join(STATIC, f), "utf8"), { filename: f }).runInContext(ctx);
   assert.strictEqual(vm.runInContext("typeof module + typeof require", ctx), "undefinedundefined", "the context has no module system");
-  for (const name of ["cdStartPlan", "cdNeedsDialog", "cdRollback", "cdRollbackOK", "cdTilde", "cdMeasure"]) assert.strictEqual(vm.runInContext("typeof " + name, ctx), "function", name);
+  for (const name of ["cdStartPlan", "cdNeedsDialog", "cdRollback", "cdRollbackOK", "cdTilde", "cdMeasure", "cdQuietStart"]) assert.strictEqual(vm.runInContext("typeof " + name, ctx), "function", name);
   assert.strictEqual(vm.runInContext("cdStartPlan({ profile: { name: 'claude' }, profileName: 'claude', refusal: { repo: '/h/code/p1', suggested: '/h/box-clones/claude' }, list: [], home: '/h' }).line", ctx),
     "Starting makes the project p1: a git repo runs in a box as a private copy (kept in ~/box-clones/p1).");
   assert.strictEqual(vm.runInContext("cdNeedsDialog({ git_home: false }, { enough: true })", ctx), false);
+  assert.strictEqual(vm.runInContext("(function () { const p = cdStartPlan({ profile: { name: 'c' }, refusal: { repo: '/h/x', suggested: '/h/box-clones/c' }, list: [], home: '/h' }); return cdQuietStart(p, p.line) && !cdQuietStart(p, ''); })()", ctx), true);
   assert.strictEqual(vm.runInContext("cdRollbackOK({ status: 400, body: { error: 'x' } })", ctx), true);
   assert.match(vm.runInContext("copyDialogModel({ repo: '/h/r', git_home: false }, { enough: true }, { name: 'w', default_cwd: '/h/w', tokens: ['t'] }, { home: '/h', newName: 'r', conns: [] }).body", ctx),
     /This makes a new project, r, with the settings of w, including its credentials \(token t\)/);
