@@ -6006,6 +6006,7 @@ const openName = (t) => nameLink(t).click();
 // The api calls a Create made before it sent the project: what it read first.
 const beforePost = (t) => t.calls.slice(0, Math.max(0, t.calls.indexOf("POST /api/profiles"))).filter((c) => c.startsWith("GET"));
 // New project, as a user does it: a folder, then Create.
+const pressEnter = (n) => n.onkeydown({ key: "Enter", preventDefault() {} });
 const createNew = async (t, folder) => { pickFolder(t, folder); await btn(t, "Create").click(); };
 
 test("New project asks for one folder: Name: <slug> as a link under it, Create and Cancel, and nothing about Host or Box", async () => {
@@ -6075,7 +6076,7 @@ test("the name follows the folder until the user edits it: slugged, cut to 24, -
   assert.strictEqual(nameLink(t).textContent, "culilab-assets");
 });
 
-test("clicking the name opens a text field with it; once edited the name stays when the folder changes; Enter and leaving the field close it", async () => {
+test("clicking the name opens a text field with it; once edited the name stays when the folder changes; Enter closes it", async () => {
   const t = await newPage();
   pickFolder(t);
   openName(t);
@@ -6095,15 +6096,50 @@ test("clicking the name opens a text field with it; once edited the name stays w
   // Clearing the field goes back to the folder's name.
   openName(t);
   typeName(t, "   ");
-  field(t, "name").onchange();
+  pressEnter(field(t, "name"));
   assert.strictEqual(nameLink(t).textContent, "other");
   pickFolder(t, "/home/you/code/third");
   assert.strictEqual(nameLink(t).textContent, "third", "and it follows the folder again");
-  // A change event (leaving the field) closes it on what was typed.
   openName(t);
-  typeName(t, "kept");
-  field(t, "name").onchange();
-  assert.strictEqual(nameLink(t).textContent, "kept");
+  typeName(t, "  kept ");
+  pressEnter(field(t, "name"));
+  assert.strictEqual(nameLink(t).textContent, "kept", "trimmed");
+});
+
+// Measured in a browser (task 12 fix round 1): the field is three rows and the link one line, so a repaint at the blur that a mousedown on Create
+// causes moves the card's foot up ~50px before mouseup, and the click misses the button: no project. So leaving the field changes nothing on the
+// page, and Create reads the open field's value.
+test("leaving the name field (blur, change) does not close it or move the foot; one click on Create makes the project with the typed name", async () => {
+  const t = await newPage();
+  pickFolder(t);
+  openName(t);
+  const input = field(t, "name");
+  typeName(t, "assets-fix");
+  const root = rootOf(t);
+  const box = input.parent.parent; // the field box's holder: the node the page repaints
+  const before = { kids: box.children.slice(), foot: byCls(root, "pfv-newfoot")[0], create: btn(t, "Create"), nodes: root.all(() => true).length };
+  // What a browser does when the mousedown on Create takes focus away: blur, then change. Whatever the page listens with runs.
+  for (const ev of ["blur", "focusout", "change"]) for (const f of input.handlers[ev] || []) f({ target: input });
+  if (typeof input.onchange === "function") input.onchange({ target: input });
+  if (typeof input.onblur === "function") input.onblur({ target: input });
+  assert.strictEqual(field(t, "name"), input, "the same open field");
+  assert.strictEqual(nameLink(t), undefined, "not collapsed to the one-line link");
+  assert.deepStrictEqual(box.children, before.kids, "nothing under the folder was redrawn");
+  assert.strictEqual(byCls(root, "pfv-newfoot")[0], before.foot);
+  assert.strictEqual(btn(t, "Create"), before.create, "the button the mousedown landed on is the one the mouseup lands on");
+  assert.strictEqual(root.all(() => true).length, before.nodes, "the page has the same number of nodes");
+  await btn(t, "Create").click();
+  assert.deepStrictEqual(t.box.posts.map((p) => p.name), ["assets-fix"], "the open field's value is the name, in one click");
+  assert.strictEqual(t.run("pfvState").name, "assets-fix");
+  // An open field left blank is the folder's name at Create.
+  const u = await newPage();
+  pickFolder(u);
+  openName(u);
+  typeName(u, "");
+  for (const f of (field(u, "name").handlers.change || [])) f({});
+  if (typeof field(u, "name").onchange === "function") field(u, "name").onchange();
+  await btn(u, "Create").click();
+  assert.deepStrictEqual(u.box.posts.map((p) => p.name), ["culilab-assets"]);
 });
 
 test("pfNewSource: claude when it is a Template, else the first agent Template", () => {

@@ -212,9 +212,11 @@ function pfnPaintName(rec) {
   box.replaceChildren(row);
 }
 
-// pfnNameEditor: the name as a text field (the same field box as every refusal draws under). Typing makes the name the user's; leaving
-// the field or Enter closes it again (Enter does not create: the next thing to do is the folder or Create, not a surprise). An emptied
-// field goes back to the folder's name.
+// pfnNameEditor: the name as a text field (the same field box as every refusal draws under). Typing makes the name the user's; Enter
+// closes it again (Enter does not create: the next thing to do is the folder or Create, not a surprise). Leaving the field does NOT
+// close it: the field is three rows and the link one line, so the card's foot would move up at the mousedown that blurs the field and
+// the click on Create would miss its button (measured in a browser). Create reads the open field's value (v.name, set on every
+// input). An emptied field goes back to the folder's name, on Enter or at Create.
 function pfnNameEditor(rec) {
   const v = rec.values;
   const input = pfvMk("input", "pfv-ctl");
@@ -227,17 +229,17 @@ function pfnNameEditor(rec) {
   pfvReg(rec, "name", input);
   const box = pfvFieldBox(rec, "name", "Name", input, [PFN_NAME_HINT]);
   input.oninput = () => { v.name = input.value; v.nameSet = true; box.clear(); pfvPaint(); };
-  input.onchange = () => pfnCloseName(rec, false);
   input.onkeydown = (ev) => {
     if (ev.key !== "Enter") return;
     ev.preventDefault();
-    pfnCloseName(rec, true);
+    pfnCloseName(rec);
   };
   return box;
 }
 
-// pfnCloseName: the name field goes back to the link, with what was typed (trimmed), or the folder's name when nothing is left of it.
-function pfnCloseName(rec, refocus) {
+// pfnCloseName: Enter in the name field: it goes back to the link, with what was typed (trimmed), or the folder's name when nothing is
+// left of it. Focus moves to the link.
+function pfnCloseName(rec) {
   const v = rec.values;
   if (pfvState.edits.draft !== rec || !rec.ui.nameOpen) return;
   if (pfnNameIsTyped(v)) v.name = v.name.trim();
@@ -246,7 +248,7 @@ function pfnCloseName(rec, refocus) {
   rec.ui.nameOpen = false;
   pfnPaintName(rec);
   pfvPaint();
-  if (refocus && rec.ui.nameLink) rec.ui.nameLink.focus();
+  if (rec.ui.nameLink) rec.ui.nameLink.focus();
 }
 
 // pfnHasBack: Cancel has somewhere to go: the profile this was started from, or any profile at all.
