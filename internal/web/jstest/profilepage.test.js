@@ -1890,8 +1890,10 @@ test("Host with Never run on Host on is refused before the PUT, and the server's
   assert.strictEqual(await clickBtn(blockOf(t, "folder"), "Save as host…"), false);
   assert.strictEqual(t.box.puts.length, 0);
   assert.strictEqual(t.box.asked.length, 0, "no host-switch confirm was opened");
-  const PFV_BOX_ONLY_HOST = t.run("PFV_BOX_ONLY_HOST");
+  // R10: the control is "Never run on Host", so the words name it (and where it is), not the old "Box only".
+  const PFV_BOX_ONLY_HOST = "Never run on Host is on, so this project cannot run on Host. Turn it off under More settings first.";
   assert.deepStrictEqual(texts(blockOf(t, "folder"), "pfv-top-err"), [PFV_BOX_ONLY_HOST]);
+  assert.strictEqual(t.run("PFV_BOX_ONLY_HOST"), PFV_BOX_ONLY_HOST);
   assert.strictEqual(t.run("PFE_BOX_ONLY_HOST"), PFV_BOX_ONLY_HOST, "profileedit.js repeats the sentence for the server's refusal");
   // The server's refusal names box_only: More settings opens with the words under the checkbox.
   const s = page();
@@ -1903,6 +1905,7 @@ test("Host with Never run on Host on is refused before the PUT, and the server's
   const more = blockOf(s, "more");
   assert.ok(more.className.includes("pfv-editing"));
   assert.strictEqual(field(s, "box_only").getAttribute("aria-invalid"), "true");
+  assert.deepStrictEqual(texts(more, "pfv-ferr"), [PFV_BOX_ONLY_HOST], "under the checkbox it names");
   assert.deepStrictEqual(texts(blockOf(s, "folder"), "pfv-top-err"), ["Not saved: a setting in More settings needs a fix first. Show"]);
 });
 
@@ -8036,11 +8039,53 @@ test("merge switch: an unchecked box is no change; a stored switch is kept when 
   const body = t.box.puts[0];
   assert.strictEqual(body.clone_of, "/home/you/work/other");
   assert.strictEqual(body.clone_merge_home, true, "kept");
-  assert.strictEqual("ack_merge_home" in body, false, "no ack from the form: the server asks, and cdSendProfile shows the warning");
+  assert.strictEqual("ack_merge_home" in body, false, "no ack from the form: the server asks for it (400 merge_home_ack, routed to More settings: the next test)");
 });
 
 // --- #370 fix round 1: the ack names the repo the dialog showed ---------------------------------------------
 
+// The server's refusal when a save changes clone_of while the switch is on (profilerev.go writeSaveErr).
+const mergeAck400 = (repo) => apiErr(400, { error: 'profile "gitops-clone": clone_merge_home lets this profile\'s box change the branch you have checked out in ' + repo + " on this machine (only by fast-forward, never over uncommitted work). Save again and confirm to turn it on", code: "merge_home_ack", field: "clone_merge_home" });
+
+test("merge switch: after the server asks for the ack (the Folder block changed the repo), the dialog names the repo the save sends, and the save carries its ack", async () => {
+  const t = clonePage();
+  t.box.docs["gitops-clone"] = Object.assign({}, CLONE_DOC, { clone_no_auto_return: undefined, clone_merge_home: true });
+  await t.box.pfvShow("gitops-clone");
+  edit(t, "folder");
+  lastPicker(t).pick("/home/you/work/other");
+  t.box.putFail = mergeAck400("/home/you/work/other");
+  await clickBtn(blockOf(t, "folder"), "Save");
+  assert.ok(field(t, "merge-home"), "the refusal opens More settings on its switch");
+  assert.strictEqual(texts(blockOf(t, "more"), "pfv-ferr").length, 1, "with the server's words under it");
+  t.box.putFail = null;
+  mergeAsk(t, true);
+  await tickAsync(t, "merge-home", false);
+  await tickAsync(t, "merge-home", true);
+  assert.deepStrictEqual(t.box.mergeAsked, ["/home/you/work/other"], "the Folder block's pending repo, not the stored /home/you/work/k8s-gitops");
+  assert.strictEqual(await clickBtn(blockOf(t, "more"), "Save"), true);
+  const body = t.box.puts[t.box.puts.length - 1];
+  assert.deepStrictEqual([body.clone_of, body.clone_merge_home, body.ack_merge_home], ["/home/you/work/other", true, true]);
+});
+
+test("merge switch: an ack given for the stored repo is not sent when the Folder block changes the repo in the same save", async () => {
+  const t = clonePage();
+  t.box.docs["gitops-clone"] = Object.assign({}, CLONE_DOC, { clone_no_auto_return: undefined });
+  await openCopy(t, "gitops-clone");
+  mergeAsk(t, true);
+  await tickAsync(t, "merge-home", true);
+  assert.deepStrictEqual(t.box.mergeAsked, ["/home/you/work/k8s-gitops"]);
+  // Two blocks are open at once only through a repair: the save is refused about the folder, which opens the Folder block.
+  t.box.putFail = apiErr(400, { error: 'profile "gitops-clone": clone_of is wrong', field: "clone_of" });
+  await clickBtn(blockOf(t, "more"), "Save");
+  assert.ok(blockOf(t, "folder") && field(t, "folder"), "the Folder block is open as a repair");
+  t.box.putFail = null;
+  lastPicker(t).pick("/home/you/work/other");
+  assert.strictEqual(await clickBtn(blockOf(t, "folder"), "Save"), true);
+  assert.strictEqual(t.box.puts.length, 2);
+  const body = t.box.puts[1];
+  assert.deepStrictEqual([body.clone_of, body.clone_merge_home], ["/home/you/work/other", true], "one save carries both blocks");
+  assert.strictEqual("ack_merge_home" in body, false, "the dialog named /home/you/work/k8s-gitops, not /home/you/work/other");
+});
 
 test("merge switch: a round trip through Work in this folder keeps the ack for the same folder", async () => {
   const t = page();

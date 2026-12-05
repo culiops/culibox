@@ -312,6 +312,16 @@ test("mergeBlock folder: a plain project's folder is default_cwd, a private copy
   assert.strictEqual(pfvMergeBlock(awsOps, "folder", { folder: "/x" }).runtime, awsOps.runtime, "no tier named: the stored one stays");
 });
 
+test("mergeBlock folder after more: a folder that changes clone_of drops the ack More wrote for the old repo (#370)", () => {
+  const copy = { name: "c", runtime: "box", clone_of: "/home/you/work/a", default_cwd: "/home/you/box-clones/a" };
+  const acked = pfvMergeBlock(copy, "more", { workspace: { mode: "copy", folder: "/home/you/work/a", copyDir: "/home/you/box-clones/a", autoReturn: true, mergeHome: true, mergeAck: true } });
+  assert.deepStrictEqual([acked.clone_of, acked.clone_merge_home, acked.ack_merge_home], ["/home/you/work/a", true, true]);
+  const moved = pfvMergeBlock(acked, "folder", { folder: "/home/you/work/b", tier: "box", boxAvailable: true });
+  assert.deepStrictEqual([moved.clone_of, moved.clone_merge_home, "ack_merge_home" in moved], ["/home/you/work/b", true, false], "the dialog named a, not b");
+  assert.strictEqual(pfvMergeBlock(acked, "folder", { folder: " /home/you/work/a ", tier: "box", boxAvailable: true }).ack_merge_home, true, "the same repo keeps it");
+  assert.strictEqual(pfvMergeBlock(acked, "folder", { folder: "", tier: "box" }).ack_merge_home, true, "an empty folder changes nothing");
+});
+
 test("mergeBlock access: the cloud, reachable and network parts, each its own section's merge", () => {
   const out = pfvMergeBlock(legacy, "access", {
     cloud: { aws_connections: ["b", "a"], tokens: ["t"], github: null, aws: null },
@@ -432,7 +442,7 @@ test("a Box only lock is something the host switch removes", () => {
 
 test("a server refusal of box_only with host is worded as the page's own sentence", () => {
   const sentence = 'box_only cannot be combined with runtime "host"; remove one';
-  const want = "Box only is on, so this profile cannot be saved as host. Turn Box only off first.";
+  const want = "Never run on Host is on, so this project cannot run on Host. Turn it off under More settings first.";
   assert.deepStrictEqual(pfvSaveError(400, { error: sentence, field: "box_only" }), { kind: "field", block: "more", field: "box_only", text: want });
   assert.strictEqual(pfvSaveError(400, { error: 'profile "p": ' + sentence, field: "box_only" }).text, want);
   // The same field with some other sentence keeps the server's own.

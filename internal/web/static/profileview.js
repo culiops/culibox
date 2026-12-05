@@ -66,22 +66,6 @@ function pfvOptions(view, doc) {
   return out;
 }
 
-// pfvOpensOnText: the words after "New session opens on: " in the Runs block's last line: where New session opens for this project, by the one preselect rule (tierOpensOn).
-// The folder check that tells a git folder is not run on this page yet, so git is null: a plain project reads "in place".
-function pfvOpensOnText(view, doc, tier) {
-  const p = {
-    runtime: tier,
-    clone_of: pfvText(pfvField(view, doc, "clone_of")),
-    default_cwd: pfvText(pfvField(view, doc, "default_cwd")),
-    host_drops: view.host_drops,
-    host_guardrail: view.host_guardrail,
-    host_block: view.host_block,
-  };
-  const home = (typeof window !== "undefined" && window.HOME_DIR) || "";
-  const key = pfvDep("tierOpensOn", "./tierpick.js")({ profile: p, cwd: p.default_cwd, home, git: null });
-  return pfvDep("tierOpensOnText", "./tierpick.js")(key);
-}
-
 // pfvAdvancedItems: what the Advanced settings hold that is not at their default,
 // one row per setting. The starting environment counts on any tier (a box does not use it; the value is kept for when the
 // project runs on Host). Environment variables are listed by name, never by value. tier is accepted for the callers that pass

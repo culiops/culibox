@@ -110,3 +110,17 @@ test("pfvWebsitesLine, pfvLoginLine and pfvMoreSummary work as page globals (vm,
   assert.strictEqual(vm.runInContext("pfvLoginLine({ box_claude_credential: 'no' }, null)", ctx), "default · your login on Host; a box has no login · Paste a token");
   assert.strictEqual(vm.runInContext("pfvMoreSummary({ claude: true }, {})", ctx), "Model, effort, permissions · CLAUDE.md imports · environment and args · Never run on Host");
 });
+
+// A name declared twice in one classic script: the later declaration silently wins (on the page and under require), so an edit
+// to the first copy changes nothing. Neither lint.sh's no-undef bundle check nor the globals above catch it (#414 task 11 review).
+test("no static script declares a top-level function or variable twice", () => {
+  const dup = [];
+  for (const f of fs.readdirSync(STATIC).filter((n) => n.endsWith(".js"))) {
+    const seen = new Map();
+    for (const m of fs.readFileSync(path.join(STATIC, f), "utf8").matchAll(/^(?:async\s+)?(?:function\*?|const|let|var|class)\s+([A-Za-z_$][\w$]*)/gm)) {
+      seen.set(m[1], (seen.get(m[1]) || 0) + 1);
+    }
+    for (const [name, n] of seen) if (n > 1) dup.push(f + ": " + name + " ×" + n);
+  }
+  assert.deepStrictEqual(dup, []);
+});

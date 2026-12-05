@@ -128,7 +128,7 @@ const PFE_NEEDS_BOX = /\b(?:requires?|needs?) runtime[:\s]+"?box\b|\bruns only i
 // The lock beside runtime host (config.go: `box_only cannot be combined with runtime "host"; remove one`). The page's own
 // sentence for it is profilepage.js's PFV_BOX_ONLY_HOST; profileedit.js loads first and the node tests load it alone, so the
 // words are repeated here (profilepage.test.js pins them equal).
-const PFE_BOX_ONLY_HOST = "Box only is on, so this profile cannot be saved as host. Turn Box only off first.";
+const PFE_BOX_ONLY_HOST = "Never run on Host is on, so this project cannot run on Host. Turn it off under More settings first.";
 const PFE_BOX_ONLY_REFUSAL = /\bcannot be combined with runtime\b/;
 // The `profile "<name>": ` some wrappers put in front (the name is %q-quoted, so a quote in it is escaped).
 const PFE_PROFILE_PREFIX = /^profile "(?:[^"\\]|\\.)*": /;
@@ -261,7 +261,11 @@ const PFE_MERGE = {
     if (pfeHas(v, "folder")) {
       const f = pfeTrim(v.folder);
       if (typeof out.clone_of === "string" && out.clone_of !== "") {
-        if (f) out.clone_of = f;
+        // An ack (#370) is for the repo its dialog named: one More settings wrote for the folder this changes is not this one's.
+        if (f && f !== out.clone_of) {
+          out.clone_of = f;
+          delete out.ack_merge_home;
+        }
       } else pfeSet(out, "default_cwd", f);
     }
     if (pfeHas(v, "tier")) PFE_MERGE.runs(out, { tier: v.tier, boxAvailable: v.boxAvailable }, doc);

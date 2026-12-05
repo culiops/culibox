@@ -2108,7 +2108,7 @@ const pfvWithValue = (choices, value) => (value !== "" && !choices.includes(valu
 
 // Said when Host is picked on a project locked to the box. The server refuses the same save (S1); this is asked first, so no
 // host-switch question opens for a save that cannot go.
-const PFV_BOX_ONLY_HOST = "Box only is on, so this profile cannot be saved as host. Turn Box only off first.";
+const PFV_BOX_ONLY_HOST = "Never run on Host is on, so this project cannot run on Host. Turn it off under More settings first.";
 
 // Choosing host on a profile that is not host: Save is the way into it, and it asks (pfvConfirmHost).
 const pfvToHostPending = (rec, c) => rec.values.tier === "host" && c.tier !== "host";

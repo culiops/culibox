@@ -49,12 +49,23 @@ function pfwValues(c) {
   };
 }
 
-// pfwMergeValues: the workspace values a save is built from: mergeAck is true only when the switch is on and the dialog the user
-// confirmed named the folder being saved (the folder is shared between the two ways of working, so it can change after the ack).
+// pfwFolderNow: the folder a save sends: the open Folder block's pending folder, else the one this block was opened with (r: More
+// settings' values), read the way pfaBin reads More's pending command. The Folder block edits the folder and goes into the same
+// save (merged last), so the merge dialog names this one and the ack is checked against it (#370: the ack names the repo the
+// dialog showed).
+function pfwFolderNow(r) {
+  const fb = typeof pfvState !== "undefined" ? pfvState.edits.folder : null;
+  const pending = fb && fb.values && typeof fb.values.folder === "string" ? fb.values.folder.trim() : "";
+  return pending !== "" ? pending : String(r.folder || "");
+}
+
+// pfwMergeValues: the workspace values a save is built from, with the folder the save sends (pfwFolderNow): mergeAck is true only
+// when the switch is on and the dialog the user confirmed named that folder (the Folder block can change it after the ack).
 function pfwMergeValues(rec) {
   const r = rec.values;
-  const v = { mode: r.mode, folder: r.folder, copyDir: r.copyDir, shareText: r.shareText, autoReturn: r.autoReturn, mergeHome: r.mergeHome };
-  v.mergeAck = wmMergeAcked(r.mergeHome, r.mergeAckRepo, r.folder);
+  const folder = pfwFolderNow(r);
+  const v = { mode: r.mode, folder, copyDir: r.copyDir, shareText: r.shareText, autoReturn: r.autoReturn, mergeHome: r.mergeHome };
+  v.mergeAck = wmMergeAcked(r.mergeHome, r.mergeAckRepo, folder);
   return v;
 }
 
@@ -288,8 +299,9 @@ function pfwCopyFieldNodes(rec, storedCopy) {
   mcb.onchange = async () => {
     if (mcb.checked) {
       // Not on until the warning is confirmed: the dialog is modal, and the form stays as it was while it is open. It names the
-      // repo, so with no folder there is nothing to ask about: the box stays off (the folder field says what is missing).
-      const got = await wmMergeTurnOn(v.folder, cdAskMergeHome);
+      // repo the save sends (pfwFolderNow), so with no folder there is nothing to ask about: the box stays off (the folder field
+      // says what is missing).
+      const got = await wmMergeTurnOn(pfwFolderNow(v), cdAskMergeHome);
       v.mergeHome = got.mergeHome;
       v.mergeAckRepo = got.ackRepo;
       mcb.checked = got.mergeHome;
