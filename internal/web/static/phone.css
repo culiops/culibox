@@ -19,6 +19,9 @@
   .btn { min-width: var(--tap); }
   /* kit.css .check is a flex row whose height is its label's: the whole row is the tap target. */
   .check { min-height: var(--tap); }
+  /* The D9 question (keephosts.js, kit.css .keep-panel): the two buttons stack, each the full width of the panel, so "Save with N
+     websites" is the first thing under the risk line and "Save without them" a tap below it (mock-P2b-d9). */
+  .keep-btns .btn { flex: 1 0 100%; }
 
   /* --- the Sessions screen: the shared session rows (kit.css, "shared: session rows") at the phone's size --- */
   /* kit.css `#sessions .drow .kbtn` is 0 wide and invisible until the row is hovered; a phone has no hover. (Not inside a

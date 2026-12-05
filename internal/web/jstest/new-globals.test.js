@@ -19,6 +19,9 @@ const NEW_GLOBALS = {
   "tierpick.js": { tierOpensOn: "function", tierOpensOnText: "function", tierUsesParts: "function", tierUsesText: "function", tierLeftOutLine: "function", tierPhoneLines: "function", TP_CHANGE: "string" },
   // Task 6: app.js's submit calls spawnOwnLoginToSend; tierpick.js draws Change from spawnOwnLoginView and opens it with spawnOwnLoginToggle.
   "spawnpanel.js": { spawnOwnLoginToSend: "function", spawnOwnLoginView: "function", spawnOwnLoginToggle: "function" },
+  // Task 9: profilepage.js, credentials.js and the phone editor call these bare; keephosts.js reads accessmodel.js's accSharedHost at run time.
+  "keephosts.js": { pfBound: "function", keepTrigger: "function", keepFetch: "function", keepModel: "function", keepTicked: "function", keepMerge: "function", keepSaveLabel: "function", keepPanel: "function",
+    KEEP_TITLE: "string", KEEP_BODY: "string", KEEP_RISK: "string", KEEP_NONE: "string", KEEP_WITHOUT: "string" },
 };
 
 for (const [file, names] of Object.entries(NEW_GLOBALS)) {

@@ -359,11 +359,11 @@ function credMissingProfileNode(e) {
   return t ? credEl("p", "hint", t) : null;
 }
 
-const CRED_USE_LABEL = "Use in profile\u2026";
+const CRED_USE_LABEL = "Use in project\u2026";
 // The most connections one profile may bind (internal/config/awsconn.go maxBoundAWSConnections).
 const CRED_MAX_BOUND_CONNS = 16;
 
-// credUseChoices: every profile as {name, ok, why}, by name, for the "Use in profile…" picker. A profile that cannot take the
+// credUseChoices: every profile as {name, ok, why}, by name, for the "Use in project…" picker. A profile that cannot take the
 // connection is listed with the first reason it cannot (it is not hidden: "where is my profile?" has an answer). `profiles` is
 // GET /api/profiles; `source` is config | builtin | runtime, `runtime` the tier it runs on.
 function credUseChoices(profiles, entry) {
@@ -425,7 +425,7 @@ function credTableRow(key, e) {
     // A connection that is not signed in has its own Sign in button in this cell, so the "Edit, then Check" hint and the host
     // command are not repeated under it (the phone card still shows them: it draws credSignIn's sub).
     if (credAWSActions(e).signin) { st.sub = ""; st.action = { id: "signin", label: "Sign in" }; }
-    // "Use in profile…" sits in the cell it acts on (the profiles that use this connection), so the actions column stays Edit / Delete.
+    // "Use in project…" sits in the cell it acts on (the projects that use this connection), so the actions column stays Edit / Delete.
     const usedAws = credAWSActions(e).use ? Object.assign({}, used, { action: { id: "use", label: CRED_USE_LABEL } }) : used;
     // A missing profile has its own Change profile button in the same cell (a web connection; a config.json one has the line only).
     if (credAWSActions(e).fixprofile) st.action = { id: "fixprofile", label: "Change profile" };
@@ -1296,7 +1296,7 @@ function credAWSCard(e) {
       body.push(v);
     }
   }
-  // "Use in profile…" is the desktop page's (a narrow page draws cards); the phone's card is as it was.
+  // "Use in project…" is the desktop page's (a narrow page draws cards); the phone's card is as it was.
   const fix = credMissingProfileNode(e);
   if (fix) body.push(fix);
   if (credPageMode() && credAWSActions(e).fixprofile) {
@@ -3522,7 +3522,7 @@ async function credRowSignIn(profile) {
   credRowSSOPaint(profile, true);
 }
 
-// --- "Use in profile…" on an AWS connection (desktop page only) ------------------------------------------------------
+// --- "Use in project…" on an AWS connection (desktop page only) ------------------------------------------------------
 //
 // One panel at a time, under the connection's row (or in its card on a narrow page). It names what the profile's sessions
 // will be able to reach before anything is saved, then adds the connection to the profile through the profile's own PUT (the
@@ -3532,7 +3532,7 @@ async function credRowSignIn(profile) {
 // too, so the one reload after a save and a width repaint keep it. Opening adds the holder to the row's extra row, closing
 // takes it (and the extra row, once empty) away.
 
-let credUse = null; // {conn, profiles (null until read), pick, busy, msg, done, focusPending}
+let credUse = null; // {conn, profiles (null until read), pick, busy, msg, done, focusPending, keep (the D9 question for the pick, see credUseKeepStart)}
 let credUseDrawn = false;
 let credUseWired = false;
 
@@ -3584,7 +3584,7 @@ function credUseHost(btn) {
   return credEntryHost(btn);
 }
 
-// credUseOpen: the row's "Use in profile…". Draws the panel at once and reads the profiles; the list fills it in place.
+// credUseOpen: the row's "Use in project…". Draws the panel at once and reads the profiles; the list fills it in place.
 function credUseOpen(entry, tb, btn) {
   if (!credPageMode() || !credAWSActions(entry).use) return;
   const had = credUse && credUse.conn === entry.name;
@@ -3594,7 +3594,7 @@ function credUseOpen(entry, tb, btn) {
     if (el) el.focus();
     return;
   }
-  const st = { conn: entry.name, profiles: null, pick: "", busy: false, msg: "", done: false, focusPending: false };
+  const st = { conn: entry.name, profiles: null, pick: "", busy: false, msg: "", done: false, focusPending: false, keep: null };
   credUse = st;
   if (!credUseWired) {
     credUseWired = true;
@@ -3632,10 +3632,47 @@ function credUseClose() {
   if (back) back.focus();
 }
 
+// credUseKeepBound: the project's list row already holds a credential (accQualifies' fields), so adding one is no first binding.
+function credUseKeepBound(p) {
+  const n = (v) => Array.isArray(v) && v.length > 0;
+  return !!p && (n(p.aws_connections) || !!p.aws_inline || n(p.github_owners) || n(p.tokens));
+}
+
+// credUseKeepStart: the pick was made. When the project holds no credential yet, read it and ask which websites its box reached
+// (keephosts.js): adding the connection would cut its network to the built-in list. st.keep is the question's state (loading,
+// ready, failed, skip); a pick of a project that is bound already, or an egress_open one, has none. A failed ask never blocks
+// the add. Draws the panel in place when the answer is in.
+function credUseKeepStart(st) {
+  st.keep = null;
+  const name = st.pick;
+  const row = (st.profiles || []).find((p) => p.name === name);
+  if (!name || !row || credUseKeepBound(row)) return;
+  const k = { project: name, state: "loading", model: null, ticked: null };
+  st.keep = k;
+  (async () => {
+    try {
+      const doc = await api("/api/profiles/" + encodeURIComponent(name));
+      const body = credBindBody(doc, st.conn);
+      if (!body || !keepTrigger(doc, body)) { k.state = "skip"; return; }
+      delete body.rev;
+      delete body.schema;
+      const model = keepModel(await keepFetch(name, body));
+      k.model = model;
+      k.ticked = keepTicked(model);
+      k.state = model.state === "skip" ? "skip" : "ready";
+    } catch (e) {
+      k.state = "failed";
+    }
+  })().then(() => { if (credUse === st && st.keep === k) credUsePaint(); });
+}
+
 // credUseAdd: read the profile as it is now, add the connection, save with its revision. Nothing is written when the profile
-// moved since it was read (409 profile_changed, which the save itself decides) or holds the old inline AWS setting.
-async function credUseAdd(st) {
+// moved since it was read (409 profile_changed, which the save itself decides) or holds the old inline AWS setting. hosts: the
+// websites the D9 panel's "Save with N websites" ticked, merged into egress_allow in this same PUT (none for the plain Add).
+async function credUseAdd(st, hosts) {
   if (credUse !== st || st.busy || st.done || !st.pick) return;
+  // A question that is on screen is answered by its own buttons: the plain Add does not save past it.
+  if (hosts === undefined && st.keep && st.keep.state === "ready" && st.keep.model.state === "list") return;
   const profile = st.pick;
   st.busy = true;
   st.msg = "";
@@ -3644,7 +3681,8 @@ async function credUseAdd(st) {
   let saved = false;
   try {
     const doc = await api(path);
-    const body = credBindBody(doc, st.conn);
+    let body = credBindBody(doc, st.conn);
+    if (body && Array.isArray(hosts) && hosts.length) body = keepMerge(body, hosts);
     if (!body) {
       st.msg = profile + " has an old-style AWS setting; move it to a connection first.";
     } else if ((doc.aws_connections || []).includes(st.conn)) {
@@ -3676,7 +3714,7 @@ function credUseHolder(entry) {
   const box = credEl("div", "cred-use");
   box.dataset.useConn = entry.name;
   box.setAttribute("role", "group");
-  box.setAttribute("aria-label", "Use " + entry.name + " in a profile");
+  box.setAttribute("aria-label", "Use " + entry.name + " in a project");
   return box;
 }
 
@@ -3693,7 +3731,7 @@ function credUsePanel(entry) {
 
 // credUseNodes: what the panel holds for the state it is in.
 function credUseNodes(entry, st) {
-  const out = [credEl("p", "cred-use-t", "Use " + entry.name + " in a profile")];
+  const out = [credEl("p", "cred-use-t", "Use " + entry.name + " in a project")];
   const cancel = credEl("button", "btn", st.done ? "Close" : "Cancel");
   cancel.type = "button";
   cancel.disabled = st.busy;
@@ -3716,7 +3754,7 @@ function credUseNodes(entry, st) {
   }
   const choices = credUseChoices(st.profiles, entry);
   if (!choices.some((c) => c.ok)) out.push(credEl("p", "hint", "No editable Box profile yet. Create one in Settings \u203a Profiles."));
-  const lab = credEl("label", "flab", "Profile");
+  const lab = credEl("label", "flab", "Project");
   lab.htmlFor = "cred-use-pick";
   const sel = document.createElement("select");
   sel.id = "cred-use-pick";
@@ -3724,7 +3762,7 @@ function credUseNodes(entry, st) {
   sel.disabled = st.busy || !choices.length;
   const none = document.createElement("option");
   none.value = "";
-  none.textContent = "Choose a profile\u2026";
+  none.textContent = "Choose a project\u2026";
   sel.appendChild(none);
   for (const c of choices) {
     const o = document.createElement("option");
@@ -3735,19 +3773,39 @@ function credUseNodes(entry, st) {
   }
   sel.value = st.pick;
   const line = credEl("p", "cred-use-line");
-  const add = credEl("button", "btn pri", "Add to profile");
+  const add = credEl("button", "btn pri", "Add to project");
   add.type = "button";
   // The line says what the choice gives, and the button waits for a choice: nothing is picked for the user.
   const sync = () => {
     line.textContent = st.pick ? credUseLine(entry, st.pick) : "";
     line.hidden = !st.pick;
-    add.disabled = !st.pick || st.busy;
+    // The D9 answer is out: the add waits for it (it is bounded), so a first credential is never added unasked.
+    add.disabled = !st.pick || st.busy || !!(st.keep && st.keep.state === "loading");
   };
-  sel.onchange = () => { st.pick = sel.value; st.msg = ""; msg.hidden = true; msg.textContent = ""; sync(); };
+  sel.onchange = () => {
+    st.pick = sel.value; st.msg = ""; msg.hidden = true; msg.textContent = "";
+    // A project with no credential yet gets the question (the panel is drawn in place once the answer is in); the question of the
+    // pick before it, if there was one, goes either way.
+    const had = !!st.keep;
+    credUseKeepStart(st);
+    if (had || st.keep) credUsePaint(); else sync();
+  };
   add.onclick = () => credUseAdd(st);
   sync();
-  btns.append(add, cancel);
-  out.push(lab, sel, line, credEl("p", "hint", "Running sessions keep what they have."), msg, btns);
+  const k = st.pick ? st.keep : null;
+  const ask = k && k.state === "ready" ? k.model : null;
+  const extra = [];
+  if (k && k.state === "failed") extra.push(credEl("p", "keep-note", KEEP_FAILED));
+  if (ask) {
+    const panel = keepPanel(ask, { onSave: (h) => credUseAdd(st, h), onWithout: () => credUseAdd(st, []) }, k.ticked);
+    // The panel's own buttons are the add while they are on screen; they wait while it is saving.
+    for (const b of panel.querySelectorAll("button")) b.disabled = st.busy;
+    extra.push(panel);
+  }
+  // "list": the panel's buttons replace Add to project; "none" (no box history) draws its line and Add stays.
+  if (!(ask && ask.state === "list")) btns.append(add);
+  btns.append(cancel);
+  out.push(lab, sel, line, ...extra, credEl("p", "hint", "Running sessions keep what they have."), msg, btns);
   return out;
 }
 

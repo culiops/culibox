@@ -1529,6 +1529,8 @@ function pfvDrawEditBlock(b, rec, known) {
   const body = pfvMk("div", "pfv-body pfv-edit-body" + (adv ? " pfv-adv-body" : ""));
   const top = pfvMk("div", "pfv-top");
   const form = pfvMk("div", "pfv-form" + (PFV_EDITORS[b.id] && PFV_EDITORS[b.id].fields ? " pfv-fields" : ""));
+  // The D9 question (keephosts.js) sits under the form, in the form's column; empty unless the edit is a project's first credential.
+  const keep = pfvMk("div", "pfv-keep");
   const foot = pfvMk("div", "pfv-foot");
   const status = pfvMk("div", "pfv-status");
   status.setAttribute("role", "status");
@@ -1537,12 +1539,12 @@ function pfvDrawEditBlock(b, rec, known) {
   const discard = pfvKitBtn("Cancel", "", () => pfvCloseBlock(true, b.id));
   const save = pfvKitBtn("Save", "btn-primary", () => pfvSaveBlock(b.id));
   foot.append(status, discard, save);
-  body.append(top, form);
+  body.append(top, form, keep);
   const label = adv ? pfvDrawAdvLabel(b) : pfvDrawLabel(b);
   sec.append(label, body, foot);
   rec.block = b;
   rec.known = known;
-  rec.nodes = { sec, top, form, status, discard, save };
+  rec.nodes = { sec, top, form, keep, status, discard, save };
   rec.sigs = {};
   pfvFillForm(rec);
   pfvPaintEdit(rec);
@@ -1613,14 +1615,83 @@ function pfvPaintEdit(rec) {
   pfvSetKids(rec, "top", pfvTopKids(rec));
   pfvSetKids(rec, "status", pfvStatusKids(rec, dirty, c));
   n.discard.textContent = dirty ? "Discard" : "Cancel";
-  n.save.hidden = !!(ed && ed.hideSave && ed.hideSave(rec, c));
+  const keepAsk = pfvKeepPaint(rec, c);
+  // The question's two buttons are the Save then (a first credential that cuts the network); a failed or empty one leaves Save alone.
+  n.save.hidden = !!(ed && ed.hideSave && ed.hideSave(rec, c)) || keepAsk === "list";
   // Not while a save is running: withPending owns the label then.
   if (n.save.getAttribute("aria-busy") !== "true") {
+    // Save waits for the answer of keep-hosts (it is bounded, keepFetch), so a first credential is never saved unasked.
+    n.save.disabled = keepAsk === "loading";
     const label = (ed && ed.saveLabel && ed.saveLabel(rec, c)) || "Save";
     n.save.textContent = label;
     // "Save as host…" is still the one primary of the view (the one button that saves), drawn red on clear: a way into losing the container.
     n.save.classList.toggle("pfv-btn-host", label !== "Save");
   }
+}
+
+// --- editing: the first credential keeps the websites (D9, keephosts.js) --------------------------------------------------
+
+// pfvKeepBlock: the block whose edit can add the first binding: today's Cloud and tokens (Task 11's Access block takes the id).
+const pfvKeepBlock = (id) => id === "cloud" || id === "access";
+
+// pfvDraftDoc: the profile as a save of the blocks in `ids` would write it, before the tier question and the confirm: the loaded
+// profile with each block's values merged in (Runs in last, as the save does).
+function pfvDraftDoc(ids, c) {
+  let doc = pfvState.doc;
+  let tierMerged = false;
+  const order = ids.filter((i) => i !== "runs").concat(ids.filter((i) => i === "runs"));
+  for (const i of order) {
+    const r = pfvState.edits[i];
+    if (r.values) {
+      doc = pfvMergeBlock(doc, i, PFV_EDITORS[i].merge ? PFV_EDITORS[i].merge(r, c) : r.values);
+      if (i === "runs") tierMerged = true;
+    }
+  }
+  return { doc, tierMerged };
+}
+
+// pfvKeepSync: the keep-hosts state of block `rec` when its draft takes the project from no binding to one (keepTrigger), else null.
+// The first time it does, the ask goes out, once per edit session: the answer is reused until the block closes, and removing the
+// binding and adding it again does not ask again. A failed ask is a state, not an error: the save is never held for it.
+function pfvKeepSync(rec, c) {
+  if (!pfvKeepBlock(rec.id) || !rec.values || !pfvState.doc) return null;
+  const ids = Object.keys(pfvState.edits).filter((i) => i === rec.id || pfvEditDirty(pfvState.edits[i]));
+  let draft;
+  try { draft = pfvDraftDoc(ids, c).doc; } catch (e) { return null; }
+  if (!keepTrigger(c.doc, draft)) return null;
+  if (rec.keepHosts) return rec.keepHosts;
+  const k = { state: "loading", model: null, ticked: null };
+  rec.keepHosts = k;
+  const name = pfvState.name;
+  const body = Object.assign({}, draft);
+  delete body.rev;
+  delete body.schema;
+  keepFetch(name, body).then((reply) => {
+    k.model = keepModel(reply);
+    k.ticked = keepTicked(k.model);
+    k.state = "ready";
+  }, () => { k.state = "failed"; }).then(() => {
+    // The block closed, or the page moved on, while it was out: nothing here to draw.
+    if (pfvState.name === name && pfvState.edits[rec.id] === rec && rec.nodes) pfvPaint();
+  });
+  return k;
+}
+
+// pfvKeepPaint: draw the question (or the muted line for a failed ask) into the block's keep slot. Answers what the footer does:
+// "list" the panel replaces Save, "loading" Save waits, anything else leaves Save alone.
+function pfvKeepPaint(rec, c) {
+  const n = rec.nodes;
+  const k = pfvKeepSync(rec, c);
+  const shown = k && k.state === "ready" && k.model.state !== "skip";
+  const sig = !k ? "" : shown ? "ready:" + k.model.state + ":" + k.model.rows.map((r) => r.host).join(",") : k.state;
+  if (n.keep && rec.sigs.keep !== sig) {
+    rec.sigs.keep = sig;
+    const kids = [];
+    if (k && k.state === "failed") kids.push(pfvMk("p", "keep-note", KEEP_FAILED));
+    else if (shown) kids.push(keepPanel(k.model, { onSave: (hosts) => pfvSaveBlock(rec.id, { keep: hosts }), onWithout: () => pfvSaveBlock(rec.id, { keep: [] }) }, k.ticked));
+    n.keep.replaceChildren(...kids);
+  }
+  return shown ? k.model.state : k ? k.state : "";
 }
 
 function pfvSetKids(rec, part, kids) {
@@ -2345,13 +2416,27 @@ function pfvWarnLines(saved) {
 // profile, spec 5.6), as one PUT carrying the revision and schema the page loaded. Then show
 // what the server holds now (a new revision), refetch the list, and return to the read view.
 // A refusal stays on the blocks, with everything typed. Resolves true when it was saved.
-async function pfvSaveBlock(id) {
+async function pfvSaveBlock(id, opts) {
   const rec = pfvState.edits[id];
   if (!rec || pfvState.saving || !pfvState.doc) return false;
   const name = pfvState.name;
   const c = pfvEditCtx();
   const ids = Object.keys(pfvState.edits).filter((i) => i === id || pfvEditDirty(pfvState.edits[i]));
   for (const r of Object.values(pfvState.edits)) { r.ferrs = []; r.top = null; r.nudge = false; r.sent = ids.includes(r.id); }
+  // The D9 panel's buttons (keep: the hosts it ticked, [] for none) are its answer. Any other Save that would take the project's
+  // first credential along with it asks it first: a binding saved unasked cuts the network without the question.
+  const keepHosts = opts && Array.isArray(opts.keep) ? opts.keep : null;
+  if (!keepHosts) {
+    const asked = ids.map((i) => pfvState.edits[i]).find((r) => {
+      const k = pfvKeepSync(r, c);
+      return k && k.state === "ready" && k.model.state === "list";
+    });
+    if (asked) {
+      rec.top = { kind: "error", text: 'Not saved: answer "' + KEEP_TITLE + '" in ' + (asked.block ? asked.block.label : asked.id) + " first." };
+      pfvPaint();
+      return false;
+    }
+  }
   for (const i of ids) {
     const r = pfvState.edits[i];
     const bad = pfvPreCheck(r, c);
@@ -2363,22 +2448,17 @@ async function pfvSaveBlock(id) {
       return false;
     }
   }
-  let doc = pfvState.doc;
-  let tierMerged = false;
   // Runs in goes last: with no box layer the tier it writes depends on what the saved profile holds (runtimeToSend), and every
   // other block's merge decides that. The blocks are listed in the order they were opened, which can put Runs in first.
-  const order = ids.filter((i) => i !== "runs").concat(ids.filter((i) => i === "runs"));
-  for (const i of order) {
-    const r = pfvState.edits[i];
-    if (r.values) {
-      doc = pfvMergeBlock(doc, i, PFV_EDITORS[i].merge ? PFV_EDITORS[i].merge(r, c) : r.values);
-      if (i === "runs") tierMerged = true;
-    }
-  }
+  const drafted = pfvDraftDoc(ids, c);
+  let doc = drafted.doc;
+  const tierMerged = drafted.tierMerged;
   // Whichever block it is, a save writes the tier the page shows (spec 9 rule 1): a profile that stores no runtime reads as the
   // instance's default, and the server wants an explicit box for credentials and egress. The tier did not change,
   // so there is nothing to confirm. With no box layer runtimeToSend keeps a blank unless the profile holds something that needs a box.
   if (!tierMerged) doc = pfvMergeBlock(doc, "runs", { tier: c.tier, boxAvailable: c.boxAvailable });
+  // The websites the user chose to keep (the D9 panel's "Save with N websites"): added to egress_allow in this same PUT.
+  if (keepHosts && keepHosts.length) doc = keepMerge(doc, keepHosts);
   // A box profile becoming host: say what that costs and what it removes, then save it without. Cancel saves nothing and
   // leaves the form as it is.
   if (ids.includes("runs") && pfvToHostPending(pfvState.edits.runs, c)) {

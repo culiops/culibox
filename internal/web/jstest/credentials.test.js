@@ -1295,7 +1295,7 @@ test("rowSaveState: a stale acknowledgement stops orig.full_access counting unti
   assert.deepStrictEqual(rowSaveState({ mode: "sso_direct", gate: g, orig, ackStale: true, fullAck: true }), { canSave: true, needsAck: false });
 });
 
-// --- "Use in profile…": which profiles may take a connection, the body that adds it, the line that names the access ---
+// --- "Use in project…": which profiles may take a connection, the body that adds it, the line that names the access ---
 
 test("credAWSActions: use is offered for an ok AWS entry, config.json ones included, and for nothing else", () => {
   assert.strictEqual(credAWSActions({ kind: "aws", status: "ok", source: "web" }).use, true);

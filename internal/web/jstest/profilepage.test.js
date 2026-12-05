@@ -144,7 +144,7 @@ function page(over) {
     profiles: PROFILES.slice(), profilesLoaded: true, selectedProfile: "", metaLoaded: true,
     boxRuntime: "runc", boxUnavailableReason: "", bundleImports: true, optionDefs: OPTION_DEFS,
     accountsCache: [{ name: "work" }], acctChoices: ACCT.acctChoices, ACCT_DEFAULT: ACCT.ACCT_DEFAULT,
-    withPending: PENDING.withPending, branchGets: [], branches: { repo: "/r", base: "main", branches: [], merged: [] }, toasts: [], copied: [], pfSchema: SCHEMA(), docs: {}, puts: [], posts: [], asked: [], revN: 1,
+    withPending: PENDING.withPending, branchGets: [], branches: { repo: "/r", base: "main", branches: [], merged: [] }, toasts: [], copied: [], pfSchema: SCHEMA(), docs: {}, puts: [], posts: [], asked: [], revN: 1, keepPosts: [], keepReply: { hosts: [], history: true, truncated: false },
     awscEntries: [{ name: "prod-read", prod: true, write_capable: true, account_id: "222222222222", region: "eu-west-1" }, { name: "staging-read", account_id: "111111111111", region: "eu-west-1" }],
     stEntries: [{ name: "grafana-prod", prod: true, env: ["GRAFANA_SERVICE_ACCOUNT_TOKEN"], hosts: [{ host: "grafana.acme.example.com", port: 443 }] }],
     pfCredsView: { store: { initialized: true, locked: false }, aws: [] },
@@ -159,6 +159,12 @@ function page(over) {
       if (method === "GET" && /^\/api\/profiles\/[^/]+\/kept$/.test(p)) return { stores: [] };
       // What came home from a private copy (camehome.js): the test's own answer, and not a call these tests count.
       if (method === "GET" && /^\/api\/profiles\/[^/]+\/branches$/.test(p)) { box.branchGets.push(p); if (box.branchesFail) throw box.branchesFail; return box.branches; }
+      // What the project's box reached (keephosts.js): the test's own answer (none to keep by default), and not a call these tests count.
+      if (method === "POST" && /^\/api\/profiles\/[^/]+\/keep-hosts$/.test(p)) {
+        box.keepPosts.push({ path: p, body: JSON.parse(opt.body) });
+        if (box.keepFail) throw box.keepFail;
+        return box.keepReply;
+      }
       calls.push(method + " " + p);
       if (box.apiFail) throw box.apiFail;
       const m = /^\/api\/profiles\/([^/]+)$/.exec(p);
@@ -211,7 +217,7 @@ function page(over) {
     new vm.Script(fs.readFileSync(path.join(STATIC, f), "utf8"), { filename: f }).runInContext(ctx);
   }
   for (const fn of ["buildSeg", "optApplies"]) new vm.Script(appFn(fn), { filename: "app.js:" + fn }).runInContext(ctx);
-  for (const f of ["invisiblechars.js", "camehome.js", "keptview.js", "profilepage.js", "pfv-workspace.js", "pfv-cloud.js", "pfv-advanced.js", "pfv-new.js"]) new vm.Script(fs.readFileSync(path.join(STATIC, f), "utf8"), { filename: f }).runInContext(ctx);
+  for (const f of ["accessmodel.js", "keephosts.js", "invisiblechars.js", "camehome.js", "keptview.js", "profilepage.js", "pfv-workspace.js", "pfv-cloud.js", "pfv-advanced.js", "pfv-new.js"]) new vm.Script(fs.readFileSync(path.join(STATIC, f), "utf8"), { filename: f }).runInContext(ctx);
   return { box, els, calls, doc, run: (code) => new vm.Script(code).runInContext(ctx) };
 }
 
@@ -8161,4 +8167,204 @@ test("a Host profile's page is unchanged: Can reach in the sheet, no Host sectio
   const root = t.els["pfv-in"];
   assert.ok(byCls(root, "pfv-sheet").some((s) => s.textContent.includes("Everything you can")));
   assert.ok(!root.all((n) => n.tag === "details" && hasCls("pfv-hostalt")(n)).length);
+});
+
+// --- #414 D9: the first credential asks which recent websites to keep (keephosts.js) --------------------------------------------
+
+const KEEP_REPLY = { hosts: [{ host: "pypi.org", count: 520, last: "2026-12-04T10:00:00Z" }, { host: "files.pythonhosted.org", count: 311, last: "2026-12-04T10:00:00Z" }], history: true, truncated: false };
+const KEEP_NO_HISTORY = { hosts: [], history: false, truncated: false };
+const settleN = async (n) => { for (let i = 0; i < (n || 6); i++) await settle(); };
+// infra-terraform binds nothing: adding its first connection is the edit that cuts the network.
+async function keepFirst(over, doc) {
+  const t = pickPage(Object.assign({ keepReply: KEEP_REPLY }, over));
+  if (doc) t.box.docs["infra-terraform"] = Object.assign({}, DOCS["infra-terraform"], doc);
+  await t.box.pfvShow("infra-terraform");
+  clickBtn(blockOf(t, "cloud"), "+ Add access");
+  optBtn(t, "cloud", "sandbox").click();
+  await settleN();
+  return t;
+}
+const keepPanelOf = (t) => byCls(blockOf(t, "cloud"), "keep-panel")[0];
+const cloudBtns = (t) => byCls(blockOf(t, "cloud"), "btn").filter((b) => !b.hidden).map((b) => b.textContent);
+const keepClick = async (t, label) => { byText(blockOf(t, "cloud"), "button", label)[0].click(); await settleN(); };
+
+test("D9 desktop: the first AWS connection asks the keep-hosts route once, with the draft, and the panel replaces the block's Save", async () => {
+  const t = await keepFirst();
+  assert.strictEqual(t.box.keepPosts.length, 1);
+  assert.strictEqual(t.box.keepPosts[0].path, "/api/profiles/infra-terraform/keep-hosts");
+  assert.deepStrictEqual(t.box.keepPosts[0].body.aws_connections, ["sandbox"]);
+  const panel = keepPanelOf(t);
+  assert.ok(panel, "the panel is drawn");
+  assert.strictEqual(panel.parent.className, "pfv-keep", "in the block's keep slot, under the rows");
+  assert.ok(hasCls("pfv-edit-body")(panel.parent.parent) && panel.parent.parent.parent === blockOf(t, "cloud"), "inside the open block's body");
+  assert.deepStrictEqual(texts(panel, "keep-host"), ["pypi.org", "files.pythonhosted.org"]);
+  assert.deepStrictEqual(texts(panel, "keep-count"), ["520", "311"]);
+  assert.deepStrictEqual(cloudBtns(t).filter((b) => /^Save/.test(b)), ["Save with 2 websites", "Save without them"], "the block's own Save is gone");
+  assert.strictEqual(t.box.puts.length, 0, "nothing saved yet");
+});
+
+test("D9 desktop: 'Save with 2 websites' is one PUT carrying both hosts in egress_allow", async () => {
+  const t = await keepFirst();
+  await keepClick(t, "Save with 2 websites");
+  assert.strictEqual(t.box.puts.length, 1);
+  assert.deepStrictEqual(t.box.puts[0].aws_connections, ["sandbox"]);
+  assert.deepStrictEqual(t.box.puts[0].egress_allow, ["pypi.org", "files.pythonhosted.org"]);
+  assert.strictEqual(t.box.puts[0].egress_open, undefined);
+  assert.strictEqual(t.box.keepPosts.length, 1, "no second ask");
+  assert.strictEqual(keepPanelOf(t), undefined, "the block closed after the save");
+});
+
+test("D9 desktop: unticking one host sends only the ticked one; unticking all is 'without' and sends no egress_allow", async () => {
+  const t = await keepFirst();
+  const boxes = () => byCls(keepPanelOf(t), "check-box");
+  boxes()[1].checked = false; boxes()[1].onchange();
+  assert.deepStrictEqual(cloudBtns(t).filter((b) => /^Save/.test(b)), ["Save with 1 website", "Save without them"]);
+  boxes()[0].checked = false; boxes()[0].onchange();
+  assert.deepStrictEqual(cloudBtns(t).filter((b) => /^Save/.test(b)), ["Save without them"]);
+  boxes()[0].checked = true; boxes()[0].onchange();
+  await keepClick(t, "Save with 1 website");
+  assert.deepStrictEqual(t.box.puts[0].egress_allow, ["pypi.org"]);
+});
+
+test("D9 desktop: 'Save without them' saves the binding with no new website", async () => {
+  const t = await keepFirst();
+  await keepClick(t, "Save without them");
+  assert.strictEqual(t.box.puts.length, 1);
+  assert.deepStrictEqual(t.box.puts[0].aws_connections, ["sandbox"]);
+  assert.strictEqual(t.box.puts[0].egress_allow, undefined);
+});
+
+test("D9 desktop: the merge adds to what the project already lists, once each", async () => {
+  const t = await keepFirst({}, { egress_allow: ["pypi.org", "api.example.com"] });
+  await keepClick(t, "Save with 2 websites");
+  assert.deepStrictEqual(t.box.puts[0].egress_allow, ["pypi.org", "api.example.com", "files.pythonhosted.org"]);
+});
+
+test("D9 desktop: a shared file host starts unticked and carries its line", async () => {
+  const reply = { hosts: [{ host: "pypi.org", count: 5 }, { host: "storage.googleapis.com", count: 3 }], history: true };
+  const t = await keepFirst({ keepReply: reply });
+  const rows = byCls(keepPanelOf(t), "keep-row");
+  assert.deepStrictEqual(rows.map((r) => byCls(r, "check-box")[0].checked), [true, false]);
+  assert.deepStrictEqual(texts(keepPanelOf(t), "keep-shared"), ["This host stores files for anyone: allowing it lets the agent upload data there."]);
+  await keepClick(t, "Save with 1 website");
+  assert.deepStrictEqual(t.box.puts[0].egress_allow, ["pypi.org"]);
+});
+
+test("D9 desktop: removing the binding again hides the panel and brings the block's Save back; adding it again asks nothing new", async () => {
+  const t = await keepFirst();
+  byText(rowFor(t, "cloud", "AWS", "sandbox"), "button", "Remove")[0].click();
+  await settleN();
+  assert.strictEqual(keepPanelOf(t), undefined);
+  assert.ok(cloudBtns(t).includes("Save"));
+  assert.ok(!cloudBtns(t).some((b) => /Save with/.test(b)));
+  clickBtn(blockOf(t, "cloud"), "+ Add access");
+  optBtn(t, "cloud", "sandbox").click();
+  await settleN();
+  assert.ok(keepPanelOf(t), "the panel is back");
+  assert.strictEqual(t.box.keepPosts.length, 1, "the answer of the first ask is reused until the block closes");
+});
+
+test("D9 desktop: an edit that adds no binding, or one that only adds to a bound project, never asks", async () => {
+  const t = pickPage({ keepReply: KEEP_REPLY });
+  await t.box.pfvShow("aws-ops");
+  clickBtn(blockOf(t, "cloud"), "+ Add access");
+  optBtn(t, "cloud", "sandbox").click();
+  await settleN();
+  assert.strictEqual(t.box.keepPosts.length, 0, "aws-ops already holds credentials");
+  assert.strictEqual(keepPanelOf(t), undefined);
+  const u = pickPage({ keepReply: KEEP_REPLY });
+  await u.box.pfvShow("infra-terraform");
+  clickBtn(blockOf(u, "reachable"), "Edit");
+  await settleN();
+  assert.strictEqual(u.box.keepPosts.length, 0, "editing the websites binds nothing");
+});
+
+test("D9 desktop: an egress_open project never sees the panel (its network is not cut) and saves normally", async () => {
+  const t = await keepFirst({}, { egress_open: true });
+  assert.strictEqual(t.box.keepPosts.length, 0, "not even asked");
+  assert.strictEqual(keepPanelOf(t), undefined);
+  assert.ok(cloudBtns(t).includes("Save"));
+  await keepClick(t, "Save");
+  assert.strictEqual(t.box.puts.length, 1);
+  assert.strictEqual(t.box.puts[0].egress_allow, undefined);
+});
+
+test("D9 desktop: no box history says so in the panel and the block's own Save stays", async () => {
+  const t = await keepFirst({ keepReply: KEEP_NO_HISTORY });
+  const panel = keepPanelOf(t);
+  assert.ok(panel);
+  assert.strictEqual(texts(panel, "keep-body")[0], "This project has not run in a box yet, so there is nothing to keep. A website its box is refused later shows on the session's Access tab with Allow.");
+  assert.strictEqual(byCls(panel, "btn").length, 0);
+  assert.ok(cloudBtns(t).includes("Save"));
+  await keepClick(t, "Save");
+  assert.strictEqual(t.box.puts.length, 1);
+  assert.strictEqual(t.box.puts[0].egress_allow, undefined);
+});
+
+test("D9 desktop: history but nothing to keep draws no panel", async () => {
+  const t = await keepFirst({ keepReply: { hosts: [], history: true, truncated: false } });
+  assert.strictEqual(keepPanelOf(t), undefined);
+  assert.ok(cloudBtns(t).includes("Save"));
+  assert.strictEqual(texts(blockOf(t, "cloud"), "keep-note").length, 0, "and no failure line either");
+});
+
+test("D9 desktop: a failed keep-hosts call never blocks the save: no panel, the normal Save, one muted line", async () => {
+  const t = await keepFirst({ keepFail: apiErr(500, { error: "could not read the egress audit" }) });
+  assert.strictEqual(keepPanelOf(t), undefined);
+  assert.deepStrictEqual(texts(blockOf(t, "cloud"), "keep-note"), ["Could not check which websites this project's box reached, so this saves without keeping any."]);
+  assert.ok(cloudBtns(t).includes("Save"));
+  await keepClick(t, "Save");
+  assert.strictEqual(t.box.puts.length, 1);
+  assert.deepStrictEqual(t.box.puts[0].aws_connections, ["sandbox"]);
+  assert.strictEqual(t.box.puts[0].egress_allow, undefined);
+  assert.strictEqual(t.box.keepPosts.length, 1);
+});
+
+test("D9 desktop: an answer that is not a keep-hosts reply counts as a failure", async () => {
+  const t = await keepFirst({ keepReply: null });
+  assert.strictEqual(keepPanelOf(t), undefined);
+  assert.ok(cloudBtns(t).includes("Save"));
+  assert.strictEqual(texts(blockOf(t, "cloud"), "keep-note").length, 1);
+});
+
+test("D9 desktop: while the answer is out Save is off; a late answer for a block that closed is dropped", async () => {
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  const t = pickPage({ keepReply: KEEP_REPLY });
+  const real = t.box.api;
+  t.box.api = async (p, o) => { if (o && o.method === "POST" && /keep-hosts$/.test(p)) await gate; return real(p, o); };
+  await t.box.pfvShow("infra-terraform");
+  clickBtn(blockOf(t, "cloud"), "+ Add access");
+  optBtn(t, "cloud", "sandbox").click();
+  await settleN(2);
+  const save = byText(blockOf(t, "cloud"), "button", "Save")[0];
+  assert.strictEqual(save.disabled, true, "Save waits for the answer");
+  clickBtn(blockOf(t, "cloud"), "Discard");
+  await settleN(2);
+  release();
+  await settleN();
+  assert.strictEqual(keepPanelOf(t), undefined, "the block closed: a late answer draws nothing");
+  assert.strictEqual(t.box.puts.length, 0);
+});
+
+test("D9 desktop: another block's Save does not save an unanswered question's binding", async () => {
+  const t = await keepFirst();
+  // A refused save opens the block it names beside the open one (a repair block): both footers save the same merged profile.
+  t.box.pfvOpenRepair("runs");
+  t.box.pfvRender();
+  assert.deepStrictEqual(Object.keys(t.run("pfvState").edits), ["cloud", "runs"]);
+  await saveBlock(t, "runs");
+  await settleN();
+  assert.strictEqual(t.box.puts.length, 0, "nothing is written");
+  assert.ok(texts(blockOf(t, "runs"), "pfv-top-err")[0].includes('"Keep these websites reachable?" in Cloud and tokens first'), "it says where to answer");
+  assert.ok(keepPanelOf(t), "the question is still there");
+});
+
+test("D9 desktop: the Access save goes through pfvSaveBlock with the hosts and nothing else changes in the body", async () => {
+  const t = await keepFirst();
+  await keepClick(t, "Save with 2 websites");
+  const body = t.box.puts[0];
+  assert.strictEqual(body.name, "infra-terraform");
+  assert.strictEqual(body.rev, "r2", "the revision the page loaded");
+  assert.ok(body.schema, "and its schema");
 });

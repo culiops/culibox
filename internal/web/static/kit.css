@@ -381,6 +381,22 @@
     content: ""; position: absolute; left: 4px; top: 1px; width: 4px; height: 8px;
     border: solid var(--on-fill); border-width: 0 2px 2px 0; transform: rotate(45deg);
   }
+  /* The D9 question (keephosts.js): which websites a project's box reached to keep when its first credential cuts the network. One
+     panel for the project page (desktop.css seats it under the form) and the phone editor (phone.css stacks its buttons). Built from the
+     kit's .check, .check-box and .btn; a host is text in the mono face, its count muted on the right. */
+  .keep-panel { display: grid; gap: var(--sp-3); min-width: 0; padding: var(--sp-4); background: var(--bg); border: 1px solid var(--line); border-radius: var(--r-card); }
+  .keep-panel > * { margin: 0; }
+  .keep-title { font-size: var(--t-md); line-height: var(--lh-md); font-weight: var(--w-semibold); color: var(--fg); }
+  .keep-body, .keep-risk { font-size: var(--t-md); line-height: var(--lh-md); color: var(--fg); }
+  .keep-more, .keep-note { font-size: var(--t-sm); line-height: var(--lh-sm); color: var(--muted); }
+  .keep-rows { display: grid; gap: var(--sp-2); }
+  .keep-row { align-items: center; cursor: pointer; }
+  .keep-row .check-box { margin: 0; }
+  .keep-text { display: grid; flex: 1 1 auto; min-width: 0; gap: 2px; }
+  .keep-host { font-family: var(--font-mono); font-size: var(--t-sm); line-height: var(--lh-sm); color: var(--fg); overflow-wrap: anywhere; }
+  .keep-shared { font-size: var(--t-sm); line-height: var(--lh-sm); color: var(--muted); }
+  .keep-count { flex: none; font-family: var(--font-mono); font-size: var(--t-sm); color: var(--muted); font-variant-numeric: tabular-nums; }
+  .keep-btns { display: flex; flex-wrap: wrap; gap: var(--sp-2); }
 
   /* --- page header, section title, page nav --------------------------------- */
   .page-head { display: flex; align-items: flex-start; gap: var(--sp-4); padding: var(--sp-6) var(--sp-8) var(--sp-5); }
@@ -591,7 +607,7 @@
      hidden attribute is toggled (the footer and form buttons) would show. .dot is left out: the
      legacy dot was already inline-block. */
   :is(.btn, .chip, .kbd, .check, .page-head, .page-head-text, .page-actions, .nav-item, .card-head, .kpi-row, .kpi,
-    .menu-item, .menu-icon, .tip, .dlg, .toast, .toolbar, .empty-state, .fold, .opt-card-title, .spin, .elev, .attn-chip, .banner, .banner-title, .banner-acts, .pane-bar)[hidden],
+    .menu-item, .menu-icon, .tip, .dlg, .toast, .toolbar, .empty-state, .fold, .opt-card-title, .spin, .elev, .attn-chip, .banner, .banner-title, .banner-acts, .pane-bar, .keep-panel, .keep-rows, .keep-text, .keep-btns)[hidden],
   .seg:has(> .seg-item)[hidden], .menu:has(> .menu-item, > .menu-row)[hidden], .field:has(> .field-label)[hidden],
   .dlg > .dlg-head[hidden], .dlg > .dlg-body[hidden], .dlg > .dlg-foot[hidden] { display: none; }
   /* === end kit primitives === */

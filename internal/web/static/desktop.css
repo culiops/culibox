@@ -3008,7 +3008,7 @@
   /* The actions cell (§B4 `td.num > .m2-acts`): right-aligned, 5px above and below, the buttons 4px apart. */
   #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) .ctab .ctab-act { width: 1%; padding-top: 5px; padding-bottom: 5px; text-align: right; white-space: nowrap; }
   #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) .ctab .ent-act { justify-content: flex-end; gap: 4px; }
-  /* "Use in profile…" (credentials.js credUsePanel): the button under the Used by text, and the panel under the row (or in the card). */
+  /* "Use in project…" (credentials.js credUsePanel): the button under the Used by text, and the panel under the row (or in the card). */
   #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) .c-act { margin-top: 4px; }
   #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) .cred-use { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; border: 1px solid var(--accent); background: var(--sel-soft); border-radius: var(--r-ctl); padding: 12px 14px; font-size: var(--t-sm); line-height: var(--lh-sm); }
   #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) .cred-use p { margin: 0; overflow-wrap: anywhere; }
@@ -4063,6 +4063,11 @@
   #page-host > #settings-modal.as-page #pfv .pfv-st-invalid { color: var(--red); }
   #page-host > #settings-modal.as-page #pfv .pfv-st-nudge { color: var(--fg); }
   #page-host > #settings-modal.as-page #pfv .pfv-fnote { font-size: var(--t-sm); color: var(--muted); }
+  /* The D9 question (keephosts.js, kit.css .keep-panel) sits under the form in its column, 560px at most like the form; its slot is nothing
+     while there is no question. The failed-ask line is the same slot's muted line. */
+  #page-host > #settings-modal.as-page #pfv .pfv-keep { min-width: 0; max-width: 560px; }
+  #page-host > #settings-modal.as-page #pfv .pfv-keep:empty { display: none; }
+  #page-host > #settings-modal.as-page #pfv .pfv-keep:not(:empty) { margin-top: 16px; }
   /* "Save as host…": a way into losing the container, so red text on a clear button, never a red fill (the mockup's). It is the same Save (.btn
      .btn-primary): this rule outranks the kit's fill, weight and hover, weighs 500 like a secondary, and rings the button's own 1px border (the
      kit's .btn-danger way) where the old page button, which had no border, drew an inset shadow. */
