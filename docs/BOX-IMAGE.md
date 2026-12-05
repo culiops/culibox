@@ -104,10 +104,15 @@ gh attestation verify oci://ghcr.io/culiops/culibox@sha256:<digest> --repo culio
 
 ## SBOM
 
-Each architecture image published from #356 (December 2026) on has an SBOM: one SPDX 2.3 JSON document per
-architecture image, not one for the index. The pinned Syft makes it, the box-image workflow attests it, and it
-is stored in GitHub's attestation store. The SBOM job runs after publishing, so a Syft outage never delays an
-image, and a very new image can be without one for a while. Earlier images have none.
+Each architecture image published from #356 (December 2026) on normally has an SBOM: one SPDX 2.3 JSON
+document per architecture image, not one for the index. The pinned Syft makes it, the box-image workflow
+attests it, and it is stored in GitHub's attestation store. Earlier images have none.
+
+An SBOM is not guaranteed. The `sbom` job needs only the build, so it runs alongside the job that publishes the
+index, and the job that attests the SBOM runs after publishing. Publishing waits for neither. If Syft fails, an
+architecture's SBOM is missing, or an SBOM is over 16 MB, the image stays published without one, and nothing
+retries it: a re-run is manual. So a failed check of the SBOM of a recent digest means "not attested", not
+necessarily tampering.
 
 List the architecture digests of an index with Docker:
 

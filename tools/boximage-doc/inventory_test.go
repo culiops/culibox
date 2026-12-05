@@ -113,6 +113,19 @@ func TestRenderSaysHowToVerify(t *testing.T) {
 			t.Errorf("rendered doc lacks %q", want)
 		}
 	}
+	for _, want := range []string{
+		"normally has an SBOM",
+		"An SBOM is not guaranteed.",
+		"the image stays published without one",
+		"\"not attested\", not\nnecessarily tampering",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("rendered doc lacks %q", want)
+		}
+	}
+	if strings.Contains(got, "on has an SBOM") || strings.Contains(got, "without one for a while") {
+		t.Error("rendered doc overstates the SBOM guarantee")
+	}
 	if strings.Contains(got, "there is no SBOM yet") {
 		t.Error("rendered doc still says there is no SBOM yet")
 	}
