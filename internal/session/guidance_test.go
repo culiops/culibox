@@ -54,7 +54,7 @@ func TestCloneGuidanceCommitLine(t *testing.T) {
 
 func TestCredGuidance(t *testing.T) {
 	const head = "CuliBox credentials for this session, as set up when it started (every use goes through CuliBox's credential broker: never ask the user to paste a key, and if one you need is missing, tell the user to bind it in CuliBox):"
-	const list = " Run agentbox-env --list for the details, including live AWS sign-in state."
+	const list = " Run agentbox-env --list for the details, including the live write window of each AWS connection."
 	const tail = " If a credential error says a human must sign in, stop and tell the user."
 	conn := func(name string, prod bool) config.AWSConnection {
 		return config.AWSConnection{Name: name, Description: "desc of " + name, AWSBinding: config.AWSBinding{
@@ -110,7 +110,7 @@ func TestCredGuidance(t *testing.T) {
 			}
 		}
 		if !strings.Contains(got, " Run agentbox-env --list for the details.") {
-			t.Fatalf("a GitHub binding has a --list (no AWS sign-in state to show): %q", got)
+			t.Fatalf("a GitHub binding has a --list (no AWS write window to show): %q", got)
 		}
 	})
 	t.Run("a PAT-only owner is never called read only", func(t *testing.T) {
