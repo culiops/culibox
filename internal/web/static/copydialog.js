@@ -65,15 +65,16 @@ function cdVMLine(vm) {
   }
 }
 
-// cdChangesLine: what Start does to the profile itself, said before it is done (the save is permanent until the user edits it).
+// cdChangesLine: what Start does to the project itself, said before it is done (the save is permanent until the user edits it).
 function cdChangesLine(name, repo) {
-  return "This changes the profile " + String(name || "") + ": it will work on private copies of " + String(repo || "") + " from now on.";
+  return "This changes the project " + String(name || "") + ": it will work on private copies of " + String(repo || "") + " from now on.";
 }
 
 // cdKeepsProfile: true when converting this profile in place would change something the source profile must keep, so the dialog
 // makes a new profile instead and leaves the source as it is: a built-in or config-file profile (it cannot be edited), the one
-// + Shell starts (every later shell would open in the copy), a Host profile (the save would switch it to Box), one that copies
-// another repo (the save would replace that), one whose folder is elsewhere (the save would replace it).
+// + Shell starts (every later shell would open in the copy), one that copies another repo (the save would replace that), one whose
+// folder is elsewhere (the save would replace it). A Host project on this repo is converted in place (#414 spec 7: it opens on Box
+// from now on, and Host stays one click away). A Template is never converted (R3): cdStartPlan decides that before this is asked.
 // ctx = {home, profileName, shellProfile}.
 function cdKeepsProfile(refusal, profile, ctx) {
   const r = refusal || {};
@@ -82,14 +83,16 @@ function cdKeepsProfile(refusal, profile, ctx) {
   const name = c.profileName || p.name || "";
   if (p.editable === false) return true;
   if (c.shellProfile && name === c.shellProfile) return true;
-  if (p.runtime === "host") return true;
   if (typeof p.clone_of === "string" && p.clone_of.trim() !== "" && cdNorm(p.clone_of, c.home) !== cdNorm(r.repo, c.home)) return true;
   return typeof p.default_cwd === "string" && p.default_cwd.trim() !== "" && !cdUnder(p.default_cwd, r.repo, c.home);
 }
 
-// cdNewProfileLine: what Start does when it makes a new profile: said before it is done, with the source named as unchanged.
-function cdNewProfileLine(source, name, repo) {
-  return "This makes a new profile, " + String(name || "") + ", with the settings of " + String(source || "") + ", that works on private copies of " +
+// cdNewProfileLine: what Start does when it makes a new project: said before it is done, with the credentials it copies named (creds,
+// tierUsesParts' words; the clause is left out when there are none) and the source named as unchanged.
+function cdNewProfileLine(source, name, repo, creds) {
+  const list = Array.isArray(creds) ? creds.filter((x) => typeof x === "string" && x !== "") : [];
+  return "This makes a new project, " + String(name || "") + ", with the settings of " + String(source || "") +
+    (list.length ? ", including its credentials (" + list.join(", ") + ")" : "") + ", that works on private copies of " +
     String(repo || "") + ". " + String(source || "") + " is not changed.";
 }
 
@@ -146,14 +149,102 @@ function cdNewProfileDoc(src, name, repo, dir, ack) {
   return out;
 }
 
+// cdTilde: a folder as the page shows it: under the home folder it starts with "~". Anything else, or no home, as it is.
+function cdTilde(p, home) {
+  const s = String(p == null ? "" : p);
+  const h = String(home || "").replace(/\/+$/, "");
+  if (h === "" || (s !== h && !s.startsWith(h + "/"))) return s;
+  return "~" + s.slice(h.length);
+}
+
+// cdStartPlan: what Start does with a git folder on the Box · clone card (#414 spec 7), said under the cards before Start (`line`, and
+// `segs` with the project's name in bold, mock-D1) and done by copyDialogRun:
+//   make     a Template, and no project for this repo: a new project named after the repo folder (pfNewName), its copy in `dir`;
+//   use      a Template, and one project that has a private copy of this repo: the session starts in that copy (`dir`);
+//   choose   a Template, and several projects for this repo: the dialog's Use buttons (`already`); its Start makes `name`;
+//   convert  an editable project (a Host one included) whose folder is this repo: changed in place to a private copy in `dir`. Also
+//            a Template's one project for this repo when it has no copy yet (its default_cwd is the repo): `name` is that project,
+//            used as a Template start would, after its copy is set up (a clone start without one is refused, session.go);
+//   dialog   the rest of cdKeepsProfile's cases (built in, config.json, the + Shell profile, a copy of another repo, a folder elsewhere):
+//            the dialog makes `name` with this project's settings, credentials included, after one explicit confirm;
+//   ""       no git folder (the card is the caller's: it asks only for the clone card).
+// A project "for this repo" has it as its clone_of or its default_cwd. R3: a Template (pfKind, an empty default_cwd included) is never
+// converted in place. "Host stays one click away" is said only while Host is (no host_block): nothing false on either tier (spec 3).
+// o = {profile, profileName, kind, refusal, list, home, shellProfile}; kind is pfKind's when absent.
+// -> {mode, name, dir, line, segs, already}.
+function cdStartPlan(o) {
+  const out = { mode: "", name: "", dir: "", line: "", segs: [], already: [] };
+  const r = (o && o.refusal) || {};
+  if (typeof r.repo !== "string" || r.repo === "") return out;
+  const p = o.profile || {};
+  const home = o.home || "";
+  const name = o.profileName || p.name || "";
+  const kind = o.kind || (typeof pfKind === "function" ? pfKind : require("./spawnpreview.js").pfKind)(p, home);
+  const list = (Array.isArray(o.list) ? o.list : []).filter((x) => x && typeof x.name === "string");
+  const same = (a, b) => { const x = cdNorm(a, home); return x !== "" && x === cdNorm(b, home); };
+  const dirsBut = (except) => list.filter((x) => x.name !== except).map((x) => cdNorm(x.default_cwd, home)).filter((x) => x !== "");
+  const keeps = (x) => cdKeepsProfile(r, x, { home, profileName: x.name, shellProfile: o.shellProfile || "" });
+  // The other projects for this repo that a Start can use: one with its copy, or one Start can convert (its folder is the repo).
+  const usable = list.filter((x) => x.name !== name && (same(x.clone_of, r.repo) || (same(x.default_cwd, r.repo) && !keeps(x))));
+  const say = (mode, who, dir, segs) => Object.assign(out, { mode, name: who, dir, segs, line: segs.map((x) => (x.b !== undefined ? x.b : x.t)).join("") });
+  const convert = (x) => {
+    const dir = cdNewProfileDir(r.suggested, x.name, dirsBut(x.name));
+    const host = typeof x.host_block === "string" && x.host_block !== "" ? "" : " Host stays one click away.";
+    return say("convert", x.name, dir, [{ t: "Starting on Box makes " }, { b: x.name }, { t: " open on Box from now on (private copy kept in " + cdTilde(dir, home) + ")." + host }]);
+  };
+  const fresh = pfNewName(r.repo, list.map((x) => x.name));
+  const freshDir = cdNewProfileDir(r.suggested, fresh, dirsBut(""));
+  out.already = usable.map((x) => x.name);
+  if (kind === "template") {
+    if (usable.length === 1 && same(usable[0].clone_of, r.repo)) {
+      const x = usable[0];
+      return say("use", x.name, String(x.default_cwd || ""), [{ t: "Starting uses the project " }, { b: x.name }, { t: " (its private copy)." }]);
+    }
+    if (usable.length === 1) {
+      out.already = [];
+      return convert(usable[0]);
+    }
+    if (usable.length > 1) return Object.assign(out, { mode: "choose", name: fresh, dir: freshDir });
+    // No folder to keep the copy in (no suggestion from the server): the dialog asks for the location.
+    if (freshDir === "") return Object.assign(out, { mode: "dialog", name: fresh });
+    return say("make", fresh, freshDir, [{ t: "Starting makes the project " }, { b: fresh }, { t: ": a git repo runs in a box as a private copy (kept in " + cdTilde(freshDir, home) + ")." }]);
+  }
+  if (!keeps(Object.assign({}, p, { name }))) {
+    out.already = [];
+    return convert(Object.assign({}, p, { name }));
+  }
+  return Object.assign(out, { mode: "dialog", name: fresh, dir: freshDir });
+}
+
+// cdNeedsDialog: one of the copy dialog's checks needs the user, so a Start that makes or converts the project asks first (#414 spec 7):
+// a linked worktree or a folder inside the repo at home (or no home verdict: an older server), no estimate (refused, timed out), not
+// enough free disk, or a copy location the box VM does not share (macOS, #383). LFS is a line under the cards, not a question.
+function cdNeedsDialog(refusal, estimate) {
+  const r = refusal || {};
+  if (r.worktree === true || r.git_home !== false) return true;
+  if (!estimate) return true;
+  if (estimate.enough === false) return true;
+  return !!estimate.vm && estimate.vm.ok === false;
+}
+
+// cdRollbackOK: a failed start may delete the project that Start made only when CuliBox itself refused it, with its JSON reason ({error}):
+// nothing started. A failure with no such answer (the network dropped, a deadline, an abort, a proxy's page, a 502 that is not JSON) may
+// have started the session, and deleting its project under it would break Restart (Review Focus 2).
+function cdRollbackOK(err) {
+  if (!err || err.name === "AbortError" || err.timedOut === true) return false;
+  return typeof err.status === "number" && err.status >= 400 && !!err.body && typeof err.body === "object" && typeof err.body.error === "string";
+}
+
 // copyDialogModel: what the conversion dialog shows and whether Start may go on.
 //   refusal  the needs_copy body ({error, repo, suggested, worktree, inside, lfs}) or cdRefusalFromCheck's likeness
 //   estimate POST /api/clone/estimate's answer, null while it is out or when it was refused (ctx.estimateError says why)
 //   profile  the profile that would be converted (a ProfileView)
-//   ctx      {home, ackAsked, estimateError, profileName, shellProfile, newName, repoProfiles}; home only expands a ~ in the
-//            profile's own folder; profileName is the profile the save changes (the profile's own name when absent); shellProfile
+//   ctx      {home, ackAsked, estimateError, profileName, shellProfile, newName, repoProfiles, mode, conns}; home only expands a ~ in
+//            the profile's own folder; profileName is the profile the save changes (the profile's own name when absent); shellProfile
 //            is the one + Shell starts (window.shellProfile), which is never changed; newName is the name of the new profile made
-//            when this one must stay as it is (cdKeepsProfile), repoProfiles the profiles that already copy this repo
+//            when this one must stay as it is, repoProfiles the profiles that already copy this repo; mode is cdStartPlan's ("convert"
+//            changes the profile, any other mode makes newName; cdKeepsProfile decides when it is absent); conns is /api/meta's
+//            aws_connections, for the credentials the new project's line names
 // The refusal's git_home is the SERVER's verdict that the repo is the home directory (resolved paths): the page never compares
 // paths for it, and a refusal without the flag (an older server) is not converted.
 // -> {repo, suggested, body, lines, canConvert, needsAck, worktreeOnly, hostOnly, loading, newProfile, already}. `already` is
@@ -198,14 +289,17 @@ function copyDialogModel(refusal, estimate, profile, ctx) {
   }
   m.lines.push(CD_NOT_SEE);
   if (r.lfs || (est && est.lfs)) m.lines.push(CD_LFS);
-  const keep = cdKeepsProfile(r, p, c);
+  const keep = c.mode ? c.mode !== "convert" : cdKeepsProfile(r, p, c);
   m.newProfile = keep ? String(c.newName || "") : "";
   if (keep && Array.isArray(c.repoProfiles) && c.repoProfiles.length > 0) {
     m.already = c.repoProfiles.slice();
     m.lines.push(cdAlreadyLine(c.repoProfiles));
   }
-  // What Start does, said before it is done: change this profile, or make a new one and leave this one alone.
-  m.body = CD_BODY + (keep ? (m.newProfile !== "" ? " " + cdNewProfileLine(name, m.newProfile, r.repo) : "") : " " + cdChangesLine(name, r.repo));
+  // What Start does, said before it is done: change this project, or make a new one (naming the credentials it copies) and leave this
+  // one alone. The credentials are the Host card's Uses words for the source, read on no machine login (tierpick.js, loaded first).
+  const uses = typeof tierUsesParts === "function" ? tierUsesParts : require("./tierpick.js").tierUsesParts;
+  const creds = keep && m.newProfile !== "" ? uses(p, { own: [], conns: c.conns }).map((x) => x.t) : [];
+  m.body = CD_BODY + (keep ? (m.newProfile !== "" ? " " + cdNewProfileLine(name, m.newProfile, r.repo, creds) : "") : " " + cdChangesLine(name, r.repo));
   m.canConvert = !!est && est.enough !== false && !vmRefused && (!keep || m.newProfile !== "");
   return m;
 }
@@ -227,14 +321,14 @@ function cdMergeFree(known, got) {
 }
 
 // cdRefusalFromCheck: the refusal a spawn would get, built from /api/workspace/check's answer (asked with the profile's name), for the
-// New session card path (nothing was refused yet). The suggested folder and the home verdict are the server's. null for a folder
-// that is not git.
+// New session card path (nothing was refused yet). The suggested folder, the home verdict and LFS (the line under the cards) are the
+// server's. null for a folder that is not git.
 function cdRefusalFromCheck(check) {
   if (!check || typeof check.git_repo !== "string" || check.git_repo === "") return null;
   return {
     error: "", code: "needs_copy", repo: check.git_repo,
     suggested: typeof check.suggested === "string" ? check.suggested : "",
-    worktree: check.git_worktree === true, inside: check.git_inside === true, lfs: false,
+    worktree: check.git_worktree === true, inside: check.git_inside === true, lfs: check.git_lfs === true,
     git_home: typeof check.git_home === "boolean" ? check.git_home : undefined,
   };
 }
@@ -363,25 +457,59 @@ function cdSendProfile(path, method, body) {
   }, { inplace: cdAskAck, merge: () => cdAskMergeHome(body && body.clone_of) });
 }
 
-// cdConvertProfile: make the profile a private copy: read it, set clone_of and default_cwd, save it. cdSaveWithAck's `send`.
+// cdConvertProfile: make the project a private copy in place: read it, set clone_of, default_cwd and runtime "box" (a Host project then
+// opens on Box from now on, and a copy is refused on an explicit Host runtime), save it. cdSaveWithAck's `send`.
 async function cdConvertProfile(name, repo, dir, ack) {
   const path = "/api/profiles/" + encodeURIComponent(name);
   const doc = await api(path);
-  const body = withSchema(withRev(cdSavedDoc(doc, repo, dir, ack), doc), pfSchema.get());
+  const body = withSchema(withRev(Object.assign(cdSavedDoc(doc, repo, dir, ack), { runtime: "box" }), doc), pfSchema.get());
   return api(path, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
 }
 
 // cdCreateProfile: make a NEW profile that is a private copy of `repo`, from the settings of `source`: read the source, POST the copy
-// (the create path pfv-new.js takes: the page's schema, no rev). The source is never written.
+// (the create path pfv-new.js takes: the page's schema, no rev). The source is never written. -> {name, rev}: the rev it was created at,
+// which a rollback deletes it with (cdRollback).
 async function cdCreateProfile(source, name, repo, dir, ack) {
   const doc = await api("/api/profiles/" + encodeURIComponent(source));
   const body = withSchema(cdNewProfileDoc(doc, name, repo, dir, ack), pfSchema.get());
-  return api("/api/profiles", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  const got = await api("/api/profiles", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  return { name, rev: got && typeof got.rev === "string" ? got.rev : "" };
+}
+
+// cdRollback: delete the project a Start made, when its start was refused (cdRollbackOK): DELETE with the rev it was created at, so a
+// project edited since (another tab) is not deleted. Only the project goes: a private copy the start already wrote stays on disk, as
+// Delete leaves one, and the next Start gets the same name and reuses it. Errors are swallowed. -> true when it was deleted.
+async function cdRollback(made) {
+  if (!made || typeof made.name !== "string" || made.name === "" || typeof made.rev !== "string" || made.rev === "") return false;
+  try {
+    await api("/api/profiles/" + encodeURIComponent(made.name) + "?rev=" + encodeURIComponent(made.rev), { method: "DELETE" });
+    return true;
+  } catch (_) {
+    return false;
+  }
 }
 
 // CD_ESTIMATE_TIMEOUT_MS: how long one estimate may take before the dialog says so (the server stops the walk at 5 s and the listing
 // of a very large repo gets the rest of its 30 s; a location edit asks only for the free space).
 const CD_ESTIMATE_TIMEOUT_MS = 15000;
+
+// cdMeasure: the copy's estimate for `dir`, once, before a quiet Start (copyDialogRun's o.quiet) decides whether the dialog is needed.
+// The answer is kept in `sizes` (the dialog then asks only for the free space). null when it failed or took too long: the dialog says why.
+async function cdMeasure(repo, dir, sizes) {
+  const ac = new AbortController();
+  const deadline = setTimeout(() => ac.abort(), CD_ESTIMATE_TIMEOUT_MS);
+  try {
+    const got = await api("/api/clone/estimate", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(cdEstimateBody(repo, dir, null)), signal: ac.signal,
+    });
+    if (got && sizes instanceof Map) sizes.set(repo, got);
+    return got || null;
+  } catch (_) {
+    return null;
+  } finally {
+    clearTimeout(deadline);
+  }
+}
 
 // copyDialogAsk: the conversion dialog once. o = {profile, profileName, home, dir, ackAsked, note, hostOk, sizes}. Resolves
 // {outcome: "confirm"|"host"|"cancel"|"use", dir, ack}. "host" only for a folder nothing here can convert, when Host is on offer.
@@ -399,7 +527,7 @@ async function copyDialogAsk(refusal, o) {
   const sizes = o.sizes instanceof Map ? o.sizes : new Map();
   const shellProfile = typeof window !== "undefined" && window && typeof window.shellProfile === "string" ? window.shellProfile : "";
   const ctx = { home: o.home || "", ackAsked: !!o.ackAsked, estimateError: "", profileName: o.profileName || "", shellProfile,
-    newName: o.newName || "", repoProfiles: Array.isArray(o.repoProfiles) ? o.repoProfiles : [] };
+    newName: o.newName || "", repoProfiles: Array.isArray(o.repoProfiles) ? o.repoProfiles : [], mode: o.mode || "", conns: o.conns };
   let est = null;
   const first = copyDialogModel(refusal, null, profile, ctx);
   const nodes = [];
@@ -517,43 +645,67 @@ async function copyDialogAsk(refusal, o) {
   return { outcome: "confirm", dir: String(r.value || "").trim(), ack: !!(ack && ack.input.checked) };
 }
 
-// copyDialogRun: the whole conversion. Asks, then makes the profile a private copy (ack_inplace_history when the server asked about
-// the .git and the user ticked the box) or, for a profile that must stay as it is (cdKeepsProfile), makes a NEW profile that is one
-// and leaves this one unchanged. Says what happened: {dir} when the profile now holds the copy, {dir, profile} when a new profile
-// does, {host: true} when the user chose Host, {use: name} when they pressed Use <name> for a copy that already exists (o.useOk; nothing
-// is saved), null when they backed out. A save that fails comes back into the dialog with the
-// server's words (a name taken meanwhile asks again with the next free one), and the repo is not measured again (o.sizes).
-// o = {profileName, profile, home, hostOk, useOk}; o.profile is the ProfileView (editable, source, runtime, default_cwd).
+// copyDialogRun: what Start does with the project for a git folder (cdStartPlan, #414 spec 7), then the dialog when it must ask. It makes
+// the project a private copy in place (convert: ack_inplace_history when the server asked about the .git and the user ticked the box),
+// or makes a NEW project that is one and leaves the source unchanged (make, choose, dialog), or picks a project that already has its
+// copy (use). Says what happened: {dir} when the project in the form now holds the copy; {dir, profile} when another project does (a
+// used one, or a Template's one project converted); {dir, profile, rev, created: true} when this Start made it (rev: the one it was
+// created at, for cdRollback); {host: true} when the user chose Host; {use: name} when they pressed Use <name> in the dialog (o.useOk;
+// nothing is saved); null when they backed out. A save that fails comes back into the dialog with the server's words (a name taken
+// meanwhile asks again with the next free one), and the repo is not measured again (o.sizes).
+// o.quiet (New session's Start): make, use and convert go with no dialog once the copy is measured and none of the dialog's checks needs
+// the user (cdNeedsDialog); choose and dialog always ask; after one quiet try, every later turn asks. Without it (Restart) every plan
+// asks, and use reads as choose.
+// o = {profileName, profile, home, hostOk, useOk, quiet}; o.profile is the ProfileView (editable, source, runtime, default_cwd).
 async function copyDialogRun(refusal, o) {
   let ackAsked = false;
   let note = "";
   let dir = "";
+  let quiet = o.quiet === true;
   const sizes = new Map();
   for (;;) {
-    // Read each turn: a name taken meanwhile is in the refreshed list.
+    // Read each turn: a name taken meanwhile is in the refreshed list, and the plan follows it.
     const list = typeof profiles !== "undefined" && Array.isArray(profiles) ? profiles : [];
     const shellProfile = typeof window !== "undefined" && window && typeof window.shellProfile === "string" ? window.shellProfile : "";
-    const keep = cdKeepsProfile(refusal, o.profile, { home: o.home, profileName: o.profileName, shellProfile });
-    let newName = "";
-    let newDir = "";
-    let repoProfiles = [];
-    if (keep) {
-      newName = pfNewName(refusal.repo, list.map((x) => x.name));
-      newDir = cdNewProfileDir(refusal.suggested, newName, list.map((x) => cdNorm(x.default_cwd, o.home)).filter((x) => x !== ""));
-      repoProfiles = list.filter((x) => typeof x.clone_of === "string" && cdNorm(x.clone_of, o.home) === cdNorm(refusal.repo, o.home)).map((x) => x.name);
+    const conns = typeof awscEntries !== "undefined" && Array.isArray(awscEntries) ? awscEntries : [];
+    const plan = cdStartPlan({ profile: o.profile, profileName: o.profileName, refusal, list, home: o.home, shellProfile });
+    if (quiet && plan.mode === "use") return { dir: plan.dir, profile: plan.name };
+    const convert = plan.mode === "convert";
+    // The project a conversion changes: the one in the form, or (a Template's one project for this repo) that project.
+    const target = convert ? plan.name : o.profileName;
+    const targetProfile = convert && plan.name !== o.profileName ? list.find((x) => x.name === plan.name) || { name: plan.name } : o.profile;
+    // The new project a make, choose or dialog Start makes: the folder's name and copy location, whatever the plan's mode.
+    const newName = convert ? "" : pfNewName(refusal.repo, list.map((x) => x.name));
+    const newDir = convert ? "" : cdNewProfileDir(refusal.suggested, newName, list.map((x) => cdNorm(x.default_cwd, o.home)).filter((x) => x !== ""));
+    let r = null;
+    if (quiet && (plan.mode === "make" || convert)) {
+      quiet = false; // one quiet try: a check that needs the user, or a save that fails, asks
+      const at = dir || plan.dir;
+      const est = refusal.worktree === true || refusal.git_home !== false ? null : await cdMeasure(refusal.repo, at, sizes);
+      if (!cdNeedsDialog(refusal, est)) r = { outcome: "confirm", dir: at, ack: false };
     }
-    const r = await copyDialogAsk(refusal, { profile: o.profile, profileName: o.profileName, home: o.home, hostOk: o.hostOk, useOk: o.useOk === true, dir, ackAsked, note, sizes, newName, newDir, repoProfiles });
+    if (!r) {
+      quiet = false; // a Start the user was asked about never goes on without asking again
+      r = await copyDialogAsk(refusal, {
+        profile: targetProfile, profileName: target, home: o.home, hostOk: o.hostOk, useOk: o.useOk === true, dir: dir || (convert ? plan.dir : ""), ackAsked, note, sizes,
+        newName, newDir, repoProfiles: convert ? [] : plan.already, mode: convert ? "convert" : "make", conns,
+      });
+    }
     if (r.outcome === "host") return { host: true };
     if (r.outcome === "use" && typeof r.profile === "string" && r.profile !== "") return { use: r.profile };
     if (r.outcome !== "confirm") return null;
     dir = r.dir;
     try {
-      if (keep) await cdCreateProfile(o.profileName, newName, refusal.repo, dir, r.ack);
-      else await cdConvertProfile(o.profileName, refusal.repo, dir, r.ack);
+      if (convert) {
+        await cdConvertProfile(target, refusal.repo, dir, r.ack);
+        if (typeof refreshProfilesQuiet === "function") await refreshProfilesQuiet();
+        return target === o.profileName ? { dir } : { dir, profile: target };
+      }
+      const made = await cdCreateProfile(o.profileName, newName, refusal.repo, dir, r.ack);
       if (typeof refreshProfilesQuiet === "function") await refreshProfilesQuiet();
-      return keep ? { dir, profile: newName } : { dir };
+      return { dir, profile: newName, rev: made.rev, created: true };
     } catch (e) {
-      if (keep && e && e.status === 409 && (e.code === "profile_exists" || (e.body && e.body.code === "profile_exists"))) {
+      if (!convert && e && e.status === 409 && (e.code === "profile_exists" || (e.body && e.body.code === "profile_exists"))) {
         // Taken meanwhile (another tab, a session): the list was behind. The next turn offers the next free name; the folder the dialog
         // offered goes with the old name, one the user typed stays.
         if (typeof refreshProfilesQuiet === "function") await refreshProfilesQuiet();
@@ -563,7 +715,7 @@ async function copyDialogRun(refusal, o) {
         ackAsked = true;
         note = e.message;
       } else {
-        note = (keep ? "Could not make the new profile: " : "Could not make this profile a private copy: ") + (e && e.message ? e.message : "no answer");
+        note = (convert ? "Could not make this project a private copy: " : "Could not make the new project: ") + (e && e.message ? e.message : "no answer");
       }
     }
   }
@@ -573,6 +725,7 @@ if (typeof module !== "undefined" && module.exports) {
   module.exports = {
     copyDialogModel, cdEstimateBody, cdMergeFree, cdVMLine, cdChangesLine, cdRefusalFromCheck, cdSavedDoc, cdIsInplaceHistory, cdSaveWithAck, cdSaveWithAcks, cdIsMergeHomeAck, cdMergeHomeDialog, cdSizeLine,
     cdKeepsProfile, pfNewName, cdNewProfileDir, cdNewProfileDoc, cdNewProfileLine, cdAlreadyLine, cdAlreadyLead,
+    cdStartPlan, cdNeedsDialog, cdRollbackOK, cdRollback, cdTilde, cdMeasure,
     CD_NOT_SEE, CD_LFS, CD_NO_DISK, CD_HOME, CD_HOME_UNKNOWN, CD_ACK_LABEL, CD_BODY, CD_NAME_MAX,
   };
 }

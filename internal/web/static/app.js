@@ -7455,13 +7455,15 @@ async function spawnCopyRefusal() {
   return null;
 }
 
-// spawnNeedsCopy: a git folder reached Start (the cards knew, or the server refused with needs_copy, #371): the private-copy dialog.
-// Resolves {dir}, the folder the profile now holds its copy in, or null (the user backed out, or chose Host: the card then shows
-// Host and Start is theirs to press). The workspace becomes the repo, which is what a copy setup of this profile is for.
+// spawnNeedsCopy: a git folder reached Start (the cards knew, or the server refused with needs_copy, #371): Start makes, uses or converts
+// the project (copyDialogRun's quiet run, #414 spec 7), with the private-copy dialog only when a check needs the user. Resolves
+// copyDialogRun's answer ({dir}, {dir, profile} or {dir, profile, rev, created}: the folder the session starts in, and the project
+// when it is not the one in the form), or null (the user backed out, or chose Host: the card then shows Host and Start is theirs to
+// press). The workspace becomes the repo, which is what a copy setup of the project is for.
 async function spawnNeedsCopy(refusal) {
   const prof = currentProfile();
   const home = window.HOME_DIR || "";
-  const r = await copyDialogRun(refusal, { profileName: $("agent").value, profile: prof, home, hostOk: tierHostState(prof).ok, useOk: drawerDesktop() });
+  const r = await copyDialogRun(refusal, { profileName: $("agent").value, profile: prof, home, hostOk: tierHostState(prof).ok, useOk: drawerDesktop(), quiet: true });
   if (!r) return null;
   if (r.use) {
     // A copy that already exists: the dialog only picks it, the way the user's own pick in the form would (the change event). The
@@ -7486,6 +7488,25 @@ async function spawnNeedsCopy(refusal) {
   }
   if (r.profile) spawnAdoptProfile(r.profile);
   return r;
+}
+
+// spawnUndoMade: CuliBox refused the start of a project this Start made, so the project is deleted again (cdRollback, with the rev it was
+// made at) and the form goes back to the profile and the folder the Start began on (from = {agent, cwd}), without the deleted project's
+// option. The folder matters: picking the made project moved it to that project's copy, and a retry from there would start the
+// profile in place in the copy. A retry gets the same plan, the same name and the copy already on disk. True when it was deleted;
+// false leaves everything as it was (the project is still there).
+async function spawnUndoMade(made, from) {
+  if (!(await cdRollback(made))) return false;
+  profiles = profiles.filter((p) => p.name !== made.name);
+  const sel = $("agent");
+  for (const o of Array.from(sel.options)) if (o.value === made.name) o.remove();
+  spawnAdoptProfile(from.agent);
+  if (from.cwd && !tierSamePath(getCwd(), from.cwd, window.HOME_DIR || "")) {
+    setSpawnCwd(from.cwd, "");
+    onSpawnCwdChanged();
+  }
+  refreshProfilesQuiet(); // the list catches up with the server; the line above already dropped the project
+  return true;
 }
 
 $("spawn").addEventListener("submit", async (ev) => {
@@ -7519,16 +7540,26 @@ $("spawn").addEventListener("submit", async (ev) => {
   const w = spawnWhere();
   const hostDrops = w.runtime === "host" ? tierHostDrops(currentProfile()) : [];
   const hostGuardrail = w.runtime === "host" ? tierHostGuardrail(currentProfile()) : [];
-  // A git folder on the clone card of a profile with no copy yet: the private-copy dialog first (it makes the profile's copy), then the
-  // session starts in it. Before the busy state: backing out leaves the dialog as it was.
+  // A git folder on the clone card of a profile with no copy yet: Start makes, uses or converts the project first (cdStartPlan; the copy
+  // dialog only when one of its checks needs the user), then the session starts in its copy. Held busy meanwhile, but outside the
+  // "Starting…" state: a second Start while the copy is measured and the project saved must not make a second project, and backing
+  // out of the dialog leaves the form as it was.
+  const from = { agent: $("agent").value, cwd: getCwd() }; // where this Start began: the form goes back there when a project it made is deleted
   let copied = null;
-  let madeProfile = ""; // a profile the copy dialog made for this try: a failure remembers it (SPAWN_TRIED_KEY)
+  let made = null; // the project this Start made, name and rev: deleted again when CuliBox refuses the start (spawnUndoMade)
   if (tierConvertNow()) {
-    const refusal = await spawnCopyRefusal();
-    if (!refusal) return;
-    copied = await spawnNeedsCopy(refusal);
-    if (!copied) return;
-    if (copied.profile) madeProfile = copied.profile;
+    spawnBusy = true;
+    try {
+      const refusal = await spawnCopyRefusal();
+      if (refusal) copied = await spawnNeedsCopy(refusal);
+    } finally {
+      spawnBusy = false;
+    }
+    if (!copied) {
+      syncSpawnGate(); // the button is live again: a blocked profile reads blocked
+      return;
+    }
+    if (copied.created) made = { name: copied.profile, rev: copied.rev };
   }
   spawnBusy = true;
   const goBtn = $("spawn").querySelector('button[type="submit"]');
@@ -7558,6 +7589,9 @@ $("spawn").addEventListener("submit", async (ev) => {
     $("sess-name").value = "";
     $("spawn-prompt").value = "";
   };
+  // The POST made the session: whatever fails after it, its project stays (Restart needs it).
+  let started = false;
+  const spawnStarted = (s) => { started = true; closeSpawn(s); };
   hideSpawnUnlock();
   hideSpawnNotShared();
   // A Keychain refusal left on the line by the previous try is stale now; any
@@ -7592,23 +7626,28 @@ $("spawn").addEventListener("submit", async (ev) => {
     for (let again = true, asked = false; again;) {
       again = false;
       try {
-        await spawnSession(toSend, { onCreated: closeSpawn, remember: true });
+        await spawnSession(toSend, { onCreated: spawnStarted, remember: true });
       } catch (e) {
         if (asked || !spawnRefusedNeedsCopy(e.status, e.code) || !e.body || !e.body.repo) throw e;
         asked = true;
         spawnIdle();
-        const made = await spawnNeedsCopy(e.body);
-        if (!made) break;
-        if (made.profile) madeProfile = made.profile;
+        spawnBusy = true; // as on the card path: no second Start while the copy is measured and the project saved
+        const got = await spawnNeedsCopy(e.body);
+        if (!got) break;
+        if (got.created) made = { name: got.profile, rev: got.rev };
         spawnBusyAgain();
-        toSend = Object.assign({}, req, { runtime: "box", clone: true, cwd: made.dir }, made.profile ? { agent: made.profile } : {});
+        toSend = Object.assign({}, req, { runtime: "box", clone: true, cwd: got.dir }, got.profile ? { agent: got.profile } : {});
         again = true;
       }
     }
   } catch (e) {
-    // The start failed after the copy dialog made a profile: remember it so New session opens on it next time (every branch below).
-    // Not the last spawn: nothing started, so Welcome stays. Its own try: a full storage must not cost the error handling.
-    if (madeProfile && drawerDesktop()) try { localStorage.setItem(SPAWN_TRIED_KEY, JSON.stringify({ agent: madeProfile })); } catch (_) {}
+    // Before every branch below. CuliBox refused the start with its JSON reason, so nothing started: a project this Start made is deleted
+    // again and the form goes back to the profile it began on (spawnUndoMade). A project that existed before (used or converted) is
+    // never deleted. Any other failure (the network, a deadline, a proxy's page) may have started the session: its project stays, since
+    // Restart needs it, and is remembered so New session opens on it next time (desktop, F4). Not the last spawn: Welcome stays. Its
+    // own try: a full storage must not cost the error handling.
+    const undone = !!made && !started && cdRollbackOK(e) && (await spawnUndoMade(made, from));
+    if (made && !undone && drawerDesktop()) try { localStorage.setItem(SPAWN_TRIED_KEY, JSON.stringify({ agent: made.name })); } catch (_) {}
     if (dkSpawnErrKind(e) === "notice") {
       // Desk is not CuliBox's yet (#397): its create, not-ours or repair notice, never a start in a folder it has not made.
       closeSpawn();

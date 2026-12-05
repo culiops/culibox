@@ -1999,6 +1999,9 @@
   #spawn #runtime-row .tp-lbl { display: inline; }
   #spawn > #runtime-row { grid-column: 1 / -1; }
   #spawn #runtime-row > .tierpick { display: flex; flex-direction: column; gap: 6px; }
+  /* What Start does with the project (#414 spec 7, mock-D1): a muted line under the cards, the project's name in bold, then the LFS line. */
+  #spawn #runtime-row > .tp-start-line { overflow-wrap: anywhere; }
+  #spawn #runtime-row > .tp-start-line b { font-weight: var(--w-semibold); color: var(--fg); }
   /* "How containment works": the link after the cards, in its own element (never inside the radiogroup). Empty it takes no room. */
   #spawn #runtime-row > .tierpick-doc:not(:empty) { margin-top: 6px; font-size: var(--t-sm); }
   #spawn .tierpick .tp { display: grid; grid-template-columns: 18px 16px minmax(0, 1fr); column-gap: 8px; align-items: start; padding: 9px 12px;
@@ -2089,7 +2092,8 @@
   #spawn > #spawn-carry-note.is-share { order: -1; }
   #spawn > #spawn-reach { order: 10; }
   #spawn > #spawn-unlock { order: 11; }
-  #spawn > #spawn-err { order: 12; }
+  /* A failed start's error line at the top of the form (#414 spec 7), first in the markup for the phone's one column too. */
+  #spawn > #spawn-err { order: -1; }
   #spawn > .spawn-actions { order: 13; }
   /* Advanced (frame .m4-adv): ONE row, the group label then the option, no rule above it. app.css's .spawn-adv (a
      border-top and 10px of padding) and .spawn-adv-label (400, .5px tracking, 8px under it) are the phone's too, so

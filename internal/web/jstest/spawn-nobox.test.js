@@ -491,7 +491,8 @@ test("a failed start after the copy dialog made a profile remembers it apart fro
   const at = h.indexOf("if (spawnRefusedLocked(e.status");
   const submitCatch = h.slice(h.lastIndexOf("} catch (e) {", at), h.indexOf("} finally {", at));
   assert.match(submitCatch, /localStorage\.setItem\(SPAWN_TRIED_KEY/);
-  assert.match(submitCatch, /if \(madeProfile && drawerDesktop\(\)\) try \{ localStorage\.setItem\(SPAWN_TRIED_KEY/, "M-2: written on the desktop only (F4)");
+  // Task 13: a project the start's refusal deleted again (cdRollback) is not remembered; copydialog-wiring.test.js runs the submit.
+  assert.match(submitCatch, /if \(made && !undone && drawerDesktop\(\)\) try \{ localStorage\.setItem\(SPAWN_TRIED_KEY, JSON\.stringify\(\{ agent: made\.name \}\)\)/, "M-2: written on the desktop only (F4)");
   assert.ok(!/LAST_SPAWN_KEY|RECENT_WS_KEY|loadLastSpawn/.test(submitCatch), "never the last-spawn record or a recent: Welcome must stay");
   assert.ok(submitCatch.indexOf("SPAWN_TRIED_KEY") < submitCatch.indexOf("if (spawnRefusedLocked"), "written before any branch, so every branch keeps it");
   // C-L7: only a successful start clears it: inside the record branch, so a host login (record:false) never does.

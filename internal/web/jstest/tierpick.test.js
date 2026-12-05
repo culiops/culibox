@@ -321,6 +321,18 @@ function tpPage(over) {
   return { ctx, doc, pick, pdoc, hostEl, seg, ws, calls, run };
 }
 
+// tpStartPage: tpPage with what the line under the cards reads (#414 spec 7, Task 13): #tp-start-line, the profile list, and the
+// scripts the page loads around tierpick.js (spawnpreview.js's pfKind, copydialog.js's cdStartPlan), bare as the page calls them.
+function tpStartPage(over) {
+  const pg = tpPage(Object.assign({ profiles: [] }, over));
+  const line = pg.doc.createElement("div");
+  line.hidden = true;
+  const base = pg.ctx.$;
+  pg.ctx.$ = (id) => (id === "tp-start-line" ? line : base(id));
+  for (const f of ["spawnpreview.js", "copydialog.js"]) vm.runInContext(readStatic(f), pg.ctx);
+  return Object.assign(pg, { line });
+}
+
 // The cards are div[role=radio] (R17: Change and its radios must not sit inside a button), the radiogroup's only children.
 const cardsOf = (pg) => pg.pick.querySelectorAll("div.tp");
 const hasClass = (n, c) => n.className.split(/\s+/).includes(c);
@@ -1370,9 +1382,9 @@ test("renderTierPick: a git folder with no card to pick presses none, and tierBl
 test("tierPick on the clone card of a git folder whose profile copies another repo opens the conversion (Start)", () => {
   let submitted = 0;
   const form = { requestSubmit: () => { submitted++; } };
-  const pg = tpPage({
-    profile: clone, cwd: "/home/u/other",
-    spawnWsCheck: { git_repo: "/home/u/other", git_worktree: false, git_inside: false },
+  const pg = tpStartPage({
+    profile: clone, cwd: "/home/u/other", profiles: [clone],
+    spawnWsCheck: { git_repo: "/home/u/other", git_worktree: false, git_inside: false, git_home: false, suggested: "/home/u/box-clones/agent-box" },
   });
   const base = pg.ctx.$;
   pg.ctx.$ = (id) => (id === "spawn" ? form : base(id));
@@ -1532,4 +1544,73 @@ test("tierPhoneLines: the picked card's line; on Host also the credentials line,
   const bare = tierPhoneLines(tierModel({ profile: hostp, cwd: "/home/u/x", home, short, picked: "host" }));
   assert.strictEqual(bare.length, 2, "no bindings and nothing left out: the card line and the credentials line");
   assert.deepStrictEqual(tierPhoneLines({ cards: [], pick: "" }), [], "no card picked: no line");
+});
+
+// --- the line under the cards: what Start does with the project (#414 spec 7, mock-D1, Task 13) ------------------------------------
+const TPL13 = { name: "claude", source: "builtin", editable: false };
+const OPS13 = { name: "claude-ops", runtime: "host", editable: true, default_cwd: "/home/u/code/ops" };
+const ASSETS13 = { name: "culilab-assets", editable: true, clone_of: "/home/u/code/culilab-assets", default_cwd: "/home/u/box-clones/culilab-assets" };
+const check13 = (repo, extra) => Object.assign({ git_repo: repo, git_worktree: false, git_inside: false, git_home: false, suggested: "/home/u/box-clones/claude" }, extra || {});
+
+test("renderTierPick paints the start line under the cards: a Template on a new git repo makes the project (mock-D1)", () => {
+  const pg = tpStartPage({ profile: TPL13, cwd: "/home/u/code/newproj1", profiles: [TPL13, OPS13, ASSETS13], spawnWsCheck: check13("/home/u/code/newproj1") });
+  pg.run("renderTierPick()");
+  assert.strictEqual(pg.pick.dataset.value, "clone");
+  assert.strictEqual(pg.line.hidden, false);
+  assert.strictEqual(pg.line.textContent, "Starting makes the project newproj1: a git repo runs in a box as a private copy (kept in ~/box-clones/newproj1).");
+  assert.strictEqual(pg.line.querySelector("b").textContent, "newproj1", "the name in bold, as drawn");
+  assert.strictEqual(pg.line.querySelectorAll("div").length, 0, "no LFS line for a repo without LFS");
+});
+
+test("the start line says use for a Template's one project, and convert for a legacy Host project once Box · clone is picked", () => {
+  const use = tpStartPage({ profile: TPL13, cwd: "/home/u/code/culilab-assets", profiles: [TPL13, ASSETS13], spawnWsCheck: check13("/home/u/code/culilab-assets") });
+  use.run("renderTierPick()");
+  assert.strictEqual(use.line.textContent, "Starting uses the project culilab-assets (its private copy).");
+  const ops = tpStartPage({ profile: OPS13, cwd: "/home/u/code/ops", profiles: [TPL13, OPS13], spawnWsCheck: check13("/home/u/code/ops", { suggested: "/home/u/box-clones/claude-ops" }) });
+  ops.run("renderTierPick()");
+  assert.strictEqual(ops.pick.dataset.value, "host", "a plain Host project opens on Host");
+  assert.strictEqual(ops.line.hidden, true, "Host: Start changes nothing about the project");
+  ops.run('tierPick("clone")');
+  assert.strictEqual(ops.line.hidden, false);
+  assert.strictEqual(ops.line.textContent, "Starting on Box makes claude-ops open on Box from now on (private copy kept in ~/box-clones/claude-ops). Host stays one click away.");
+  ops.run('tierPick("host")');
+  assert.strictEqual(ops.line.hidden, true);
+});
+
+test("the start line carries the Git LFS line when the check says lfs", () => {
+  const pg = tpStartPage({ profile: TPL13, cwd: "/home/u/code/newproj1", profiles: [TPL13], spawnWsCheck: check13("/home/u/code/newproj1", { git_lfs: true }) });
+  pg.run("renderTierPick()");
+  const lfs = pg.line.querySelectorAll("div");
+  assert.strictEqual(lfs.length, 1);
+  assert.strictEqual(lfs[0].textContent, "Git LFS files arrive as pointer files.");
+});
+
+test("no start line when Start makes, uses and changes no project: a project with its copy, a dialog case, a non-git folder, the phone, no box layer", () => {
+  const cases = [
+    { profile: ASSETS13, cwd: "/home/u/box-clones/culilab-assets", spawnWsCheck: check13("/home/u/code/culilab-assets") },
+    { profile: { name: "work", editable: true, default_cwd: "/home/u/code/work" }, cwd: "/home/u/code/other", spawnWsCheck: check13("/home/u/code/other") },
+    { profile: TPL13, cwd: "/home/u/notes", spawnWsCheck: { git_repo: "" } },
+    { profile: TPL13, cwd: "/home/u/code/newproj1", spawnWsCheck: check13("/home/u/code/newproj1"), desktop: false },
+    { profile: TPL13, cwd: "/home/u/code/newproj1", spawnWsCheck: check13("/home/u/code/newproj1"), boxRuntime: "" },
+  ];
+  for (const c of cases) {
+    const pg = tpStartPage(Object.assign({ profiles: [TPL13, ASSETS13] }, c));
+    pg.line.hidden = false;
+    pg.line.textContent = "stale";
+    pg.run("renderTierPick()");
+    assert.strictEqual(pg.line.hidden, true, JSON.stringify(c));
+    assert.strictEqual(pg.line.textContent, "", "nothing of an earlier draw stays");
+  }
+});
+
+test("tierPick on the clone card does not start anything when Start needs no dialog (make, use, convert): the line says what Start will do", () => {
+  for (const [profile, repo] of [[TPL13, "/home/u/code/newproj1"], [TPL13, "/home/u/code/culilab-assets"], [OPS13, "/home/u/code/ops"]]) {
+    let submitted = 0;
+    const pg = tpStartPage({ profile, cwd: repo, profiles: [TPL13, OPS13, ASSETS13], spawnWsCheck: check13(repo) });
+    const base = pg.ctx.$;
+    pg.ctx.$ = (id) => (id === "spawn" ? { requestSubmit: () => { submitted++; } } : base(id));
+    pg.run('tierPick("host"); tierPick("clone")');
+    assert.strictEqual(submitted, 0, profile.name + " on " + repo);
+    assert.strictEqual(pg.line.hidden, false);
+  }
 });

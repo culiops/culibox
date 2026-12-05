@@ -300,6 +300,38 @@ function tierConvertNow() {
     tierConvert({ profile: currentProfile(), cwd: getCwd(), home: window.HOME_DIR || "", git: tierGitNow(), pick: el.dataset.value });
 }
 
+// tierStartPlan: what Start does with the project for the git folder of the live dialog (copydialog.js cdStartPlan, #414 spec 7), from
+// the workspace check's answer and the profile list; null when Start needs no plan (not the clone card, no git folder, a project that
+// already has its copy, the phone, no box layer). copydialog.js loads after this file: its names are read when this runs.
+function tierStartPlan() {
+  const check = typeof spawnWsCheck !== "undefined" ? spawnWsCheck : null;
+  if (!check || !tierConvertNow()) return null;
+  const refusal = cdRefusalFromCheck(check);
+  if (!refusal) return null;
+  const prof = currentProfile() || {};
+  const list = typeof profiles !== "undefined" && Array.isArray(profiles) ? profiles : [];
+  const shellProfile = typeof window.shellProfile === "string" ? window.shellProfile : "";
+  const plan = cdStartPlan({ profile: prof, profileName: prof.name || "", refusal, list, home: window.HOME_DIR || "", shellProfile });
+  return Object.assign(plan, { lfs: refusal.lfs === true });
+}
+
+// tierStartLine: the muted line under the cards (#tp-start-line, mock-D1) that says before Start what Start does with the project: makes
+// it, uses it or converts it, the name in bold; then "Git LFS files arrive as pointer files." when the repo uses LFS. Hidden and empty
+// when Start makes and changes no project, and for choose and dialog, whose dialog says it.
+function tierStartLine() {
+  const el = $("tp-start-line");
+  if (!el) return;
+  const plan = tierStartPlan();
+  el.replaceChildren();
+  if (!plan || plan.line === "") {
+    el.hidden = true;
+    return;
+  }
+  tierSegs(el, plan.segs);
+  if (plan.lfs) el.append(tierEl("div", "", CD_LFS));
+  el.hidden = false;
+}
+
 // tierSegs: a line's segs as nodes into `into`: {b} bold, {code} machine text, {t} text.
 function tierSegs(into, segs) {
   for (const s of segs) {
@@ -447,6 +479,7 @@ function renderTierPick() {
     tierHostBlock(null);
     el.dataset.value = "";
     tierNone = "";
+    tierStartLine(); // no box: nothing is made
     syncCritRmRow(); // no box: the box-only rows are hidden
     return;
   }
@@ -467,6 +500,7 @@ function renderTierPick() {
   el.dataset.value = m.pick;
   tierNone = m.none;
   tierRefocus(focus);
+  tierStartLine(); // what Start does with the project, under the cards (#414 spec 7)
   // The seg is the phone's control and spawnWhere reads it there, so on the desktop it follows the cards: a window narrowed below
   // the breakpoint with the dialog open then submits what the cards showed (a host profile Host is blocked for shows Box, not the
   // seg's own default). The phone never has its seg touched from here.
@@ -576,8 +610,11 @@ function tierPick(key) {
   syncSpawnCopyLine();
   syncSpawnPreview();
   paintSpawnAcctHint();
-  // The clone card of a git folder: its Start is the conversion dialog, so a click on the card asks it now (Cancel changes nothing).
-  if (convert) $("spawn").requestSubmit();
+  // The clone card of a git folder whose Start is a dialog anyway (choose among the projects for this repo, or a new project from this
+  // one's settings): a click on the card asks it now (Cancel changes nothing). Make, use and convert are said by the line under the
+  // cards and done by Start, never by a click on a card (#414 spec 7).
+  const plan = convert ? tierStartPlan() : null;
+  if (plan && (plan.mode === "dialog" || plan.mode === "choose")) $("spawn").requestSubmit();
 }
 
 // tierSegChanged: the phone's seg changed. Host is host; Box keeps a clone card.
@@ -634,6 +671,6 @@ if (typeof module !== "undefined" && module.exports) {
   module.exports = {
     TP_KEYS, TP_NO_CARD, tierLeaves, tierConvert, tierGitRepo, tierWhere, tierSamePath, tierWhy, tierHostState, tierCloneState, tierPreselect, tierOpensOn, tierOpensOnText, tierModel, tierVmFetch,
     tierHostDrops, tierHostKeeps, tierHostGuardrail, tierHostFullAccess,
-    tierUsesParts, tierUsesText, tierLeftOutLine, tierPhoneLines, TP_CHANGE,
+    tierUsesParts, tierUsesText, tierLeftOutLine, tierPhoneLines, TP_CHANGE, tierStartPlan, tierStartLine,
   };
 }

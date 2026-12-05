@@ -96,7 +96,7 @@ function syncSpawnGate() {
 }
 
 // spawnGateReveal: the phone's gated Spawn is disabled and takes no press, so the reason is shown when the gate engages: the
-// error line (the dialog's last element, under the fixed Spawn footer) is scrolled into view, clear of the footer (app.css
+// error line (the form's first element since #414, above the fields) is scrolled into view, clear of the footer (app.css
 // scroll-margin-bottom). Only our own gate text, never another note there; no scroll when it is already on screen.
 function spawnGateReveal() {
   if (spawnPanelOn() || !spawnGateErr) return;

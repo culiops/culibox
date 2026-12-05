@@ -191,7 +191,8 @@ test("spawnSession on the phone records nothing, even for the dialog", async () 
 });
 
 test("the wiring in app.js: the submit asks to remember, and both entry points carry before the account is painted", () => {
-  assert.match(APP, /spawnSession\(toSend, \{ onCreated: closeSpawn, remember: true \}\)/);
+  assert.match(APP, /spawnSession\(toSend, \{ onCreated: spawnStarted, remember: true \}\)/);
+  assert.match(APP, /const spawnStarted = \(s\) => \{ started = true; closeSpawn\(s\); \};/, "the dialog still closes the moment the session exists");
   assert.match(APP, /\$\("agent"\)\.addEventListener\("change", \(\) => \{\n {2}renderOptions\(\);\n {2}const carried = applySpawnCarry\(\);\n {2}syncRuntimeField\(\);\n {2}syncSpawnAccount\(carried\);/);
   assert.match(APP, /if \(!prefillApplies\) carried = applySpawnCarry\(\);/);
   assert.match(APP, /syncSpawnAccount\(prefillApplies \? prefill\.account : carried\);/);
