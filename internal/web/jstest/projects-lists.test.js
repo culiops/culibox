@@ -169,6 +169,24 @@ test("a filter with no match shows Nothing matches; a group with no row left los
   assert.strictEqual(host.querySelectorAll("button.sp-item:not([hidden])").length, 9);
 });
 
+test("search finds a project by its folder, and a private-copy project by its clone_of repo", () => {
+  const list = SIX_AND_THREE.concat([proj("claude-repo", { clone_of: HOME + "/work/culiops-repo", default_cwd: HOME + "/box-clones/claude-repo" })]);
+  const pg = page(list);
+  pg.ctx.renderSpawnPlist();
+  const host = pg.els["spawn-plist"];
+  const input = host.querySelector("#sp-search");
+  const shown = (q) => { input.value = q; pg.ctx.spawnPlistFilter(); return host.querySelectorAll("button.sp-item:not([hidden])").map((r) => r.dataset.name); };
+  // (a) a segment of the folder line, which is in no name and in no touch line
+  assert.deepStrictEqual(shown("code/work"), ["work"]);
+  assert.deepStrictEqual(shown("~/code"), ["alpha", "beta", "delta", "gamma", "work", "zeta"]);
+  // (b) the private copy's source: its folder line is clone_of, so its repo name finds it (the copy dir, box-clones, is not shown)
+  assert.deepStrictEqual(shown("culiops-repo"), ["claude-repo"]);
+  assert.deepStrictEqual(shown("box-clones"), [], "only what the row shows is searched");
+  // a template has no folder line and still matches by name
+  assert.deepStrictEqual(shown("mine"), ["mine"]);
+  assert.strictEqual(host.find("sp-empty").length, 0);
+});
+
 test("an empty group has no heading", () => {
   const onlyTemplates = page([{ name: "claude", source: "config" }, tmpl("mine")]);
   onlyTemplates.ctx.renderSpawnPlist();

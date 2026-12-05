@@ -140,8 +140,9 @@ function spawnPlistFilter() {
   let shown = 0;
   const perGroup = {};
   for (const b of box.querySelectorAll("button.sp-item")) {
-    const touch = b.querySelector(".sp-touch");
-    const ok = profileMatches(b.dataset.name, touch ? touch.textContent : "", q);
+    // The search reads the touch line and, for a Project, its folder line (a private copy's source used to be in the touch line).
+    const touch = b.querySelector(".sp-touch"), folder = b.querySelector(".sp-folder");
+    const ok = profileMatches(b.dataset.name, (folder ? folder.textContent + " " : "") + (touch ? touch.textContent : ""), q);
     b.hidden = !ok;
     if (ok) { shown++; perGroup[b.dataset.group] = true; }
   }
