@@ -417,3 +417,61 @@ func TestWindowMacOSSourceCheck(t *testing.T) {
 		t.Fatalf("source asks %+v", calls)
 	}
 }
+
+// The box script tests for a key, not a zero time: an absent value must be
+// absent from the JSON, not "0001-01-01T00:00:00Z".
+func TestWindowAbsentKeysAreAbsent(t *testing.T) {
+	b, _, _ := windowSetup(t, map[string]SessionView{"c-1": elevConns()})
+	if _, err := b.Elevate("c-1", connReq("a", 60)); err != nil { // open, no write credential issued yet
+		t.Fatal(err)
+	}
+	w := windowCall(b, tokA("c-1"), nil)
+	decodeWindow(t, w)
+	var m map[string]any
+	if err := json.Unmarshal(w.Body.Bytes(), &m); err != nil {
+		t.Fatal(err)
+	}
+	for _, k := range []string{"restarted_at", "restart_hold_until"} {
+		if _, has := m[k]; has {
+			t.Fatalf("no restart hold, yet top-level %q is present: %s", k, w.Body)
+		}
+	}
+	if _, has := m["now"]; !has {
+		t.Fatalf("now is missing: %s", w.Body)
+	}
+	rows := map[string]map[string]any{}
+	for _, r := range m["connections"].([]any) {
+		row := r.(map[string]any)
+		rows[row["name"].(string)] = row
+	}
+	absent := func(row map[string]any, keys ...string) {
+		t.Helper()
+		for _, k := range keys {
+			if v, has := row[k]; has {
+				t.Fatalf("row %v: key %q present (%v), want absent: %s", row["name"], k, v, w.Body)
+			}
+		}
+	}
+	absent(rows["b"], "role", "until", "write_mints_until", "write_valid_until")
+	if rows["b"]["window"] != "none" {
+		t.Fatalf("row b %v", rows["b"])
+	}
+	absent(rows["a"], "write_valid_until")
+	for _, k := range []string{"role", "until", "write_mints_until"} {
+		if _, has := rows["a"][k]; !has || rows["a"]["window"] != "open" {
+			t.Fatalf("open row a lacks %q: %v", k, rows["a"])
+		}
+	}
+
+	// After the window ends with nothing issued, row a goes back to bare.
+	if _, ok := b.Drop("c-1", CredCookie); !ok {
+		t.Fatal("no window to drop")
+	}
+	w = windowCall(b, tokA("c-1"), nil)
+	if err := json.Unmarshal(w.Body.Bytes(), &m); err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range m["connections"].([]any) {
+		absent(r.(map[string]any), "role", "until", "write_mints_until", "write_valid_until")
+	}
+}
