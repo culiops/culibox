@@ -336,8 +336,10 @@ func (a *API) handleSessions(w http.ResponseWriter, r *http.Request) {
 			// HostOwnLogin: kinds ("github", "aws") a host run takes from this
 			// machine's own login instead of the binding (#375). Shape is checked
 			// here; whether the profile binds the kind, and the Box tier ignoring
-			// it, are the session layer's.
-			HostOwnLogin []string `json:"host_own_login"`
+			// it, are the session layer's. A pointer, because absent (or null)
+			// and [] differ (D8, #414): absent lets the session layer pick the
+			// default for a Host run; a list, [] included, is used as given.
+			HostOwnLogin *[]string `json:"host_own_login"`
 		}
 		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&req); err != nil || req.Agent == "" {
 			writeErr(w, http.StatusBadRequest, "agent required")
@@ -357,7 +359,11 @@ func (a *API) handleSessions(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusBadRequest, "a clone runs only in a box")
 			return
 		}
-		own, err := launcher.NormalizeHostOwnLogin(req.HostOwnLogin)
+		var ownIn []string
+		if req.HostOwnLogin != nil {
+			ownIn = *req.HostOwnLogin
+		}
+		own, err := launcher.NormalizeHostOwnLogin(ownIn)
 		if err != nil {
 			writeErr(w, http.StatusBadRequest, err.Error())
 			return
@@ -389,7 +395,7 @@ func (a *API) handleSessions(w http.ResponseWriter, r *http.Request) {
 		spec := launcher.SpawnSpec{
 			Agent: req.Agent, Name: req.Name, Cwd: cwd, Options: req.Options, Runtime: req.Runtime,
 			Prompt: req.Prompt, Replyable: req.Replyable, Account: req.Account, Login: req.Login, Clone: req.Clone,
-			HostDropsAck: req.HostDropsAck, HostOwnLogin: own, Actor: spawnActor(r),
+			HostDropsAck: req.HostDropsAck, HostOwnLogin: own, HostOwnLoginDefault: req.HostOwnLogin == nil, Actor: spawnActor(r),
 		}
 		info, err := a.Sessions.Spawn(spec)
 		if err != nil {

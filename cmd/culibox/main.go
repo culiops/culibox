@@ -754,6 +754,12 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 	})
 	mgr.SetHandback(hb)
 	mgr.SetSpawnAudit(spawnAudit{rec: storeAudit})
+	// The kinds this machine has its own login for, read from the daemon user's
+	// own files (presence only), cached 60 s. One cache serves the Host start's
+	// default (D8, #414) and /api/meta, so both see the same answer.
+	loginProbe := hostlogin.Probe{Getenv: os.Getenv, Home: home, Open: func(p string) (io.ReadCloser, error) { return os.Open(p) }, AWSProfiles: awshost.HostProfiles}
+	ownLogins := hostlogin.NewCache(60*time.Second, time.Now, loginProbe.Kinds)
+	mgr.SetOwnLogins(ownLogins.Kinds)
 	if h != nil {
 		h.handback = hb
 	}
@@ -1141,10 +1147,8 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 	mgr.SetStoreLocked(func() bool { return vstore.Status().Locked })
 	configureServer(srv, cfg)
 
-	// The kinds this machine has its own login for, read from the daemon user's
-	// own files (presence only), cached 60 s for /api/meta.
-	loginProbe := hostlogin.Probe{Getenv: os.Getenv, Home: home, Open: func(p string) (io.ReadCloser, error) { return os.Open(p) }, AWSProfiles: awshost.HostProfiles}
-	srv.OwnLogins = hostlogin.NewCache(60*time.Second, time.Now, loginProbe.Kinds).Kinds
+	// The same own-login cache the Host start's default reads (SetOwnLogins).
+	srv.OwnLogins = ownLogins.Kinds
 
 	// Audit page: a read-only view of audit.db, opened after the broker and
 	// egress audits so their schemas exist. Not fatal: without it the routes are

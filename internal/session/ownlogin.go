@@ -67,6 +67,39 @@ func (m *Manager) ownLoginStillBound(agent string, kinds []string) []string {
 	return out
 }
 
+// defaultOwnLogin is the host_own_login a Host start that sent none gets (D8,
+// #414): GitHub when the profile binds it (bound, boundOwnLoginKinds) and this
+// machine has its own GitHub login (machine), else none. AWS is never chosen
+// for the user (founder decision D8): it stays on the binding unless the start
+// names it.
+func defaultOwnLogin(bound, machine []string) []string {
+	if slices.Contains(bound, launcher.OwnLoginGitHub) && slices.Contains(machine, launcher.OwnLoginGitHub) {
+		return []string{launcher.OwnLoginGitHub}
+	}
+	return nil
+}
+
+// SetOwnLogins installs the source of the kinds this machine has its own login
+// for (hostlogin.Cache.Kinds). It is called outside the Manager's lock. Without
+// one a Host start that sent no host_own_login defaults to none.
+func (m *Manager) SetOwnLogins(f func() []string) {
+	m.mu.Lock()
+	m.machineLogins = f
+	m.mu.Unlock()
+}
+
+// ownLogins is the kinds this machine has its own login for; nil when no
+// source is set.
+func (m *Manager) ownLogins() []string {
+	m.mu.Lock()
+	f := m.machineLogins
+	m.mu.Unlock()
+	if f == nil {
+		return nil
+	}
+	return f()
+}
+
 // HostOwnLoginRecord is what a Host spawn that takes GitHub and/or AWS from
 // this machine's own login asks to have audited: who, for which profile, in
 // which directory, which kinds. Kinds are the effective ones.

@@ -1052,9 +1052,12 @@ type Session struct {
 	HostDropped []string
 	// HostOwnLogin is Info.HostOwnLogin; hostOwnActor is who asked for it (the
 	// spawn's Actor, "web" when empty), so a Restart audits the same actor.
-	// Both immutable after publication; neither is on the wire but the first.
-	HostOwnLogin []string
-	hostOwnActor string
+	// hostOwnDefaulted: HostOwnLogin is the server default of a start that sent
+	// no host_own_login (D8, #414). All immutable after publication; none is on
+	// the wire but the first.
+	HostOwnLogin     []string
+	hostOwnActor     string
+	hostOwnDefaulted bool
 	// Login marks a session that exists only to sign an account in (#384). It
 	// runs in the account's own login folder, and a Restart or a reattach keeps
 	// it a login session. Immutable after publication.
@@ -1948,6 +1951,11 @@ type Manager struct {
 	costSrc    CostSource    // prices a session's conversations (analytics); nil = off, no session reports a cost
 	repliesOn  bool          // config replies_enabled kill-switch; false = no reply, answer or opt-in
 
+	// machineLogins lists the kinds this machine has its own login for (D8,
+	// #414), for the default of a Host start that sent no host_own_login. Nil =
+	// none, so nothing is ever defaulted.
+	machineLogins func() []string
+
 	// contextCheck is the on-disk check of one context path (existence,
 	// symlinks, sockets, protected dirs). Nil = it cannot run, so a profile
 	// with context_paths is refused rather than mounted unchecked.
@@ -2456,6 +2464,15 @@ func (m *Manager) Spawn(spec launcher.SpawnSpec) (*Session, error) {
 	}
 	if runtime == config.RuntimeBox {
 		own = nil
+	}
+	// D8 (#414): a Host start that sent no host_own_login gets GitHub from this
+	// machine's login when the profile binds GitHub and the machine has one. A
+	// defaulted kind is a bound one, so the check below never refuses it, and
+	// it is audited (fail-closed) like a picked one.
+	defaulted := false
+	if spec.HostOwnLoginDefault && runtime != config.RuntimeBox && len(own) == 0 {
+		own = defaultOwnLogin(boundOwnLoginKinds(binding, awsConns, ghBinding, pats), m.ownLogins())
+		defaulted = len(own) > 0
 	}
 	ownActor := spec.Actor
 	if ownActor == "" {
@@ -3443,6 +3460,7 @@ func (m *Manager) Spawn(spec launcher.SpawnSpec) (*Session, error) {
 	if len(own) > 0 {
 		sess.hostOwnActor = ownActor
 	}
+	sess.hostOwnDefaulted = defaulted
 	sess.Login = spec.Login && !acct.IsDefault && runtime != config.RuntimeBox
 	sess.HostBroker, sess.HostDir = heldHost, hostDir // published: the session now owns the Host socket and dir
 	sess.BrokerNonce = nonce
@@ -3485,7 +3503,7 @@ func (m *Manager) Spawn(spec launcher.SpawnSpec) (*Session, error) {
 	if sc != nil {
 		sc.put(id, sessionMeta{Agent: spec.Agent, Name: name, Cwd: spec.Cwd, Workspace: wsPath, TranscriptKey: transcriptKey, Created: created, Runtime: runtime, Box: boxName,
 			Replyable: replyable, Submitted: boolPtr(submitted), Options: opts,
-			Account: acctName, ConfigDir: cfgDir, AWS: binding, AWSConns: awsConns, GitHub: ghBinding, Tokens: tokens, PATs: pats, EgressAllow: egressAllow, EgressOpen: egressOpen, EgressLive: liveMeta, BrokerNonce: nonce, EgressNonce: enonce, BundleDrops: bundleDrops, HostDropped: slices.Clone(hostDropped), HostOwnLogin: slices.Clone(own), HostOwnActor: sess.hostOwnActor, Login: sess.Login, HostBroker: heldHost, Clone: cloneInfo.copy(), Exclusive: exclusive,
+			Account: acctName, ConfigDir: cfgDir, AWS: binding, AWSConns: awsConns, GitHub: ghBinding, Tokens: tokens, PATs: pats, EgressAllow: egressAllow, EgressOpen: egressOpen, EgressLive: liveMeta, BrokerNonce: nonce, EgressNonce: enonce, BundleDrops: bundleDrops, HostDropped: slices.Clone(hostDropped), HostOwnLogin: slices.Clone(own), HostOwnActor: sess.hostOwnActor, HostOwnLoginDefaulted: sess.hostOwnDefaulted, Login: sess.Login, HostBroker: heldHost, Clone: cloneInfo.copy(), Exclusive: exclusive,
 			ContextPaths: slices.Clone(ctxPaths), CloneOf: sess.CloneOf, WorkspaceRoot: wsRoot, LockedFiles: slices.Clone(lockedFiles),
 			BaseAccess: maps.Clone(baseAccess), SSODirect: maps.Clone(ssoInfo), ParentID: spec.ParentID, CostComplete: sess.costComplete})
 	}
@@ -4813,6 +4831,7 @@ func (m *Manager) applyMetaLocked(sess *Session, id string, md sessionMeta, bin 
 	if runtime == config.RuntimeHost {
 		sess.HostOwnLogin = slices.Clone(md.HostOwnLogin)
 		sess.hostOwnActor = md.HostOwnActor
+		sess.hostOwnDefaulted = md.HostOwnLoginDefaulted && len(md.HostOwnLogin) > 0
 		sess.Login = md.Login
 	}
 	sess.HostBroker = md.HostBroker && runtime == config.RuntimeHost

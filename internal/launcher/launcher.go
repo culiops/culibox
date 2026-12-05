@@ -72,6 +72,14 @@ type SpawnSpec struct {
 	// Normalized by NormalizeHostOwnLogin. Applied by the session layer's Spawn
 	// (ignored for a box run); Build never reads it.
 	HostOwnLogin []string
+	// HostOwnLoginDefault: the caller sent no host_own_login (absent or null),
+	// so the session layer picks for a Host run (D8, #414): GitHub from this
+	// machine's own login when the profile binds GitHub and the machine has a
+	// GitHub login; AWS never. HostOwnLogin is then empty. False means
+	// HostOwnLogin is the caller's choice as given, an empty list included
+	// (every binding). A Restart sends false with the recorded list, so it never
+	// flips a choice. Ignored for a box run; Build never reads it.
+	HostOwnLoginDefault bool
 	// Actor is who asked for the spawn, as the audit names it ("web" for the
 	// signed-in browser, "bearer" for a token). "" means "web". Set by the web
 	// layer; the session layer's audit reads it; Build never reads it.

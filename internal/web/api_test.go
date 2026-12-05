@@ -1608,6 +1608,56 @@ func TestAPI_HostOwnLoginPassedThrough(t *testing.T) {
 	}
 }
 
+// D8 (#414): a body without host_own_login asks the session layer for the
+// server default; the list stays empty, so the default is the session layer's.
+func TestAPI_HostOwnLoginAbsentAsksForTheDefault(t *testing.T) {
+	m := &mockSvc{}
+	a := &API{Sessions: m}
+	rec := httptest.NewRecorder()
+	a.handleSessions(rec, postReq("/api/sessions", `{"agent":"p","runtime":"host","host_drops_bindings":true}`))
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("code %d want 201: %s", rec.Code, rec.Body)
+	}
+	if !m.spawnedSpec.HostOwnLoginDefault || m.spawnedSpec.HostOwnLogin != nil {
+		t.Fatalf("HostOwnLoginDefault = %v, HostOwnLogin = %#v, want true and nil", m.spawnedSpec.HostOwnLoginDefault, m.spawnedSpec.HostOwnLogin)
+	}
+}
+
+// D8 (#414): a present list, [] included, is the caller's choice: [] means
+// every binding, and must never read as "pick for me".
+func TestAPI_HostOwnLoginEmptyListIsExplicit(t *testing.T) {
+	for body, want := range map[string][]string{
+		`{"agent":"p","runtime":"host","host_drops_bindings":true,"host_own_login":[]}`:         nil,
+		`{"agent":"p","runtime":"host","host_drops_bindings":true,"host_own_login":["github"]}`: {"github"},
+		`{"agent":"p","runtime":"host","host_drops_bindings":true,"host_own_login":["aws"]}`:    {"aws"},
+	} {
+		m := &mockSvc{}
+		a := &API{Sessions: m}
+		rec := httptest.NewRecorder()
+		a.handleSessions(rec, postReq("/api/sessions", body))
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("%s: code %d want 201: %s", body, rec.Code, rec.Body)
+		}
+		if m.spawnedSpec.HostOwnLoginDefault || !slices.Equal(m.spawnedSpec.HostOwnLogin, want) {
+			t.Fatalf("%s: HostOwnLoginDefault = %v, HostOwnLogin = %#v, want false and %v", body, m.spawnedSpec.HostOwnLoginDefault, m.spawnedSpec.HostOwnLogin, want)
+		}
+	}
+}
+
+// D8 (#414): JSON null is no list at all, so it reads as absent.
+func TestAPI_HostOwnLoginNullIsAbsent(t *testing.T) {
+	m := &mockSvc{}
+	a := &API{Sessions: m}
+	rec := httptest.NewRecorder()
+	a.handleSessions(rec, postReq("/api/sessions", `{"agent":"p","runtime":"host","host_drops_bindings":true,"host_own_login":null}`))
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("code %d want 201: %s", rec.Code, rec.Body)
+	}
+	if !m.spawnedSpec.HostOwnLoginDefault || m.spawnedSpec.HostOwnLogin != nil {
+		t.Fatalf("HostOwnLoginDefault = %v, HostOwnLogin = %#v, want true and nil", m.spawnedSpec.HostOwnLoginDefault, m.spawnedSpec.HostOwnLogin)
+	}
+}
+
 func TestAPI_HostOwnLoginUnknownKindIs400(t *testing.T) {
 	m := &mockSvc{}
 	a := &API{Sessions: m}
