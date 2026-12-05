@@ -1353,7 +1353,7 @@ func TestBoxImageSBOMJob(t *testing.T) {
 		"spdx-json@2.3=",
 		"name: sbom-${{ matrix.arch }}",
 	} {
-		if !strings.Contains(sbom, want) {
+		if !strings.Contains(workflowCode(sbom), want) {
 			t.Errorf("the sbom job lacks %q", want)
 		}
 	}
