@@ -27,6 +27,7 @@ const cameHomeMax = 50
 type cameHome struct {
 	hooks   *cloneHooks
 	flagged *flaggedView
+	review  *cloneReview                                                                  // the host-run files of each branch (#405)
 	list    func(context.Context, clone.Git, string, int) (clone.BoxBranchList, error)    // clone.ListBoxBranches
 	ret     func(context.Context, config.Clone, session.ReturnOpts) session.ReturnSummary // hooks.ReturnWork
 
@@ -36,7 +37,7 @@ type cameHome struct {
 }
 
 func newCameHome(h *cloneHooks, f *flaggedView) *cameHome {
-	return &cameHome{
+	c := &cameHome{
 		hooks:   h,
 		flagged: f,
 		list: func(ctx context.Context, g clone.Git, of string, max int) (clone.BoxBranchList, error) {
@@ -46,6 +47,8 @@ func newCameHome(h *cloneHooks, f *flaggedView) *cameHome {
 		returning: map[string]bool{},
 		last:      map[string]*web.CameHomeLast{},
 	}
+	c.review = newCloneReview(h, f, c.cloneOf)
+	return c
 }
 
 // cloneOf is the clone of the profile; ErrCameHomeNotClone when it has none.
@@ -107,11 +110,17 @@ func (c *cameHome) Branches(ctx context.Context, profile string) (web.CameHomeVi
 			}
 		}
 	}
+	names := make([]string, len(res.Ahead))
+	for i, b := range res.Ahead {
+		names[i] = b.Name
+	}
+	hostFiles := c.review.forBranches(ctx, g, cl.Of, names)
 	for _, b := range res.Ahead {
 		row := web.CameHomeBranch{
-			Branch: b.Name,
-			Ahead:  b.Ahead,
-			Review: "git -C " + of + " log -p " + shellQuote(res.Base+"..box/"+b.Name),
+			HostFiles: hostFiles[b.Name],
+			Branch:    b.Name,
+			Ahead:     b.Ahead,
+			Review:    "git -C " + of + " log -p " + shellQuote(res.Base+"..box/"+b.Name),
 		}
 		if r, ok := flags["box/"+b.Name]; ok {
 			row.Flagged, row.Record = len(r.Flags), r.ID

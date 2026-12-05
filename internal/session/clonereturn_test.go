@@ -372,3 +372,117 @@ func TestReturnSummaryCopyMerge(t *testing.T) {
 		t.Fatal("copy invented a Merge")
 	}
 }
+
+// bringHomeAndWait runs one "now" return and waits until the session's summary is the one with this At.
+func bringHomeAndWait(t *testing.T, m *Manager, s *Session, at time.Time) *ReturnSummary {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		err := m.BringHome(s.ID, nil)
+		if err == nil {
+			break
+		}
+		if !errors.Is(err, ErrReturning) || time.Now().After(deadline) {
+			t.Fatal(err)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	for {
+		if r := s.Info().Return; r != nil && r.At.Equal(at) {
+			return r
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("Info().Return never got At %v: %+v", at, s.Info().Return)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// #405: the phone's host-run line stays while the branch waits unmerged. The session hands its current notes to the next
+// return (HostRunPrev, bare names), and a return that did not run (skipped, errored) keeps them.
+func TestReturnCarriesHostRunNotes(t *testing.T) {
+	l, dir := newSwapLauncher(t, nil)
+	hooks := &fakeCloneHooks{}
+	m, _ := swapManager(t, l, hooks)
+	s, err := m.Spawn(launcher.SpawnSpec{Agent: "clone", Cwd: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = m.Kill(s.ID) })
+	t0 := time.Date(2026, 12, 4, 10, 0, 0, 0, time.UTC)
+	at := func(n int) time.Time { return t0.Add(time.Duration(n) * time.Minute) }
+	notes := []HostRunNote{{Branch: "a", Count: 2}, {Branch: "b", Failed: true}}
+
+	hooks.retSum = ReturnSummary{At: at(1), Home: []string{"box/a"}, HostRun: notes}
+	bringHomeAndWait(t, m, s, at(1))
+
+	// A return that brings nothing home is told the notes, and what it answers replaces them.
+	hooks.retSum = ReturnSummary{At: at(2), HostRun: []HostRunNote{{Branch: "a", Count: 2}}}
+	r := bringHomeAndWait(t, m, s, at(2))
+	calls := hooks.returnCalls()
+	if len(calls[0].hostRunPrev) != 0 {
+		t.Fatalf("the first return was told %v, want nothing", calls[0].hostRunPrev)
+	}
+	if !slices.Equal(calls[1].hostRunPrev, []string{"a", "b"}) {
+		t.Fatalf("the second return was told %v, want [a b]", calls[1].hostRunPrev)
+	}
+	if !slices.Equal(r.HostRun, []HostRunNote{{Branch: "a", Count: 2}}) {
+		t.Fatalf("HostRun = %+v, want what the return answered", r.HostRun)
+	}
+
+	// A skipped return keeps the notes the session had.
+	hooks.retSum = ReturnSummary{At: at(3), Skipped: "in-use"}
+	r = bringHomeAndWait(t, m, s, at(3))
+	if r.Skipped != "in-use" || !slices.Equal(r.HostRun, []HostRunNote{{Branch: "a", Count: 2}}) {
+		t.Fatalf("after a skipped return: %+v, want the previous HostRun kept", r)
+	}
+	// So does one that ended in an error.
+	hooks.retSum = ReturnSummary{At: at(4), Error: "listing failed"}
+	r = bringHomeAndWait(t, m, s, at(4))
+	if r.Error == "" || !slices.Equal(r.HostRun, []HostRunNote{{Branch: "a", Count: 2}}) {
+		t.Fatalf("after an errored return: %+v, want the previous HostRun kept", r)
+	}
+	// The kept slice is the session's own copy, not shared with the summary it came from.
+	r.HostRun[0].Count = 99
+	if got := s.Info().Return.HostRun[0].Count; got != 2 {
+		t.Fatalf("Info() hands out a shared HostRun (count %d)", got)
+	}
+	// A return that ran and found nothing drops them.
+	hooks.retSum = ReturnSummary{At: at(5)}
+	r = bringHomeAndWait(t, m, s, at(5))
+	if len(r.HostRun) != 0 {
+		t.Fatalf("a return that found none left HostRun = %+v", r.HostRun)
+	}
+}
+
+// A "now" return that cannot run because the profile no longer names the clone keeps the notes too.
+func TestUnavailableReturnKeepsHostRunNotes(t *testing.T) {
+	l, dir := newSwapLauncher(t, nil)
+	hooks := &fakeCloneHooks{}
+	m, _ := swapManager(t, l, hooks)
+	s, err := m.Spawn(launcher.SpawnSpec{Agent: "clone", Cwd: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = m.Kill(s.ID) })
+	t0 := time.Date(2026, 12, 4, 10, 0, 0, 0, time.UTC)
+	hooks.retSum = ReturnSummary{At: t0, Home: []string{"box/a"}, HostRun: []HostRunNote{{Branch: "a", Count: 1}}}
+	bringHomeAndWait(t, m, s, t0)
+	l.set(nil)
+	if err := m.BringHome(s.ID, nil); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if r := s.Info().Return; r != nil && r.Skipped == "unavailable" {
+			if !slices.Equal(r.HostRun, []HostRunNote{{Branch: "a", Count: 1}}) {
+				t.Fatalf("unavailable summary HostRun = %+v, want the previous notes", r.HostRun)
+			}
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("no unavailable summary")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}

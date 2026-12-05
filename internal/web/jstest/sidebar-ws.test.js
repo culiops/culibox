@@ -267,19 +267,21 @@ test("the row puts the kind icon before the name (the phone's row too: one build
 
 // paintRow: paintCompactRow run in vm on a fresh row; phone is the sixth argument. The page's own helpers are stubs that
 // record what they were called with.
-function paintRow(chip, tier, phone, acct) {
+function paintRow(chip, tier, phone, acct, extra) {
   const li = new Node("li", null);
-  li.classList = { contains: () => false };
+  li.classList = { contains: (c) => !!(extra && extra.nested && c === "nested") };
   const sname = new Node("div", null), grow = new Node("div", null);
   const doc = makeDoc();
-  const calls = { actions: [], menu: [], res: [], handback: 0 };
+  const calls = { actions: [], menu: [], res: [], handback: 0, hostRun: 0 };
   const ctx = vm.createContext({
     document: doc, Date, boxRuntime: "", window: { HOME_DIR: "" },
     rowChip: () => chip, acctBadge: () => (acct === undefined ? null : acct), awsBadge: () => null, tierBadge: () => tier || null,
     rowSubline: () => ({ text: "" }), rowMenuOpenFor: () => false, openSessionMenu: (...a) => calls.menu.push(a), openTerminal: () => {},
     openActionsSheet: (...a) => calls.actions.push(a), resRowEls: (...a) => { calls.res.push(a); return []; },
     openPaneView: () => false, wmCopyLine: () => "", sessionWorkHome: () => "",
-    handbackLine: () => { calls.handback++; return null; }, li, sname, grow, s: { id: "a" }, phone,
+    handbackLine: () => { calls.handback++; return extra && extra.flagLine ? extra.flagLine() : null; },
+    handbackHostRunLine: (s) => { calls.hostRun++; calls.hostRunArg = s; return extra && extra.hostLine ? extra.hostLine() : null; },
+    li, sname, grow, s: { id: "a" }, phone,
   });
   vm.runInContext(ICON_SRC + "\n" + fnSrc(read("app.js"), "deskChipIcon") + "\n" + fnSrc(read("app.js"), "rowChipEls") + "\n" +
     fnSrc(read("app.js"), "paintCompactRow") + "\npaintCompactRow(li, sname, grow, s, {}, phone);", ctx);
@@ -304,11 +306,48 @@ test("paintCompactRow (phone): the account chip after the row chip, ⋯ opens th
   assert.strictEqual(calls.menu.length, 0, "the desktop menu never opened");
 });
 
-test("paintCompactRow (phone): only the guard warning under the sub-line, and no hand-back line", () => {
+test("paintCompactRow (phone): only the guard warning under the sub-line, and the hand-back line (#405)", () => {
   const { calls } = paintRow(BOXCHIP, null, true, WORK);
   assert.strictEqual(calls.res.length, 1);
   assert.strictEqual(JSON.stringify(calls.res[0][1]), '{"guardOnly":true}');
-  assert.strictEqual(calls.handback, 0, "the hand-back view is desktop only");
+  assert.strictEqual(calls.handback, 1, "the flagged line opens the same review panel on a phone");
+});
+
+// #405: the phone's host-run line, for a branch that came home with host-run files and no flagged note.
+test("paintCompactRow (phone): the host-run line comes after the flagged line, in the same cell, one row", () => {
+  const flag = new Node("button", null), host = new Node("button", null);
+  flag.className = "sub hb-line";
+  host.className = "sub hb-line hb-host";
+  const { grow, calls } = paintRow(BOXCHIP, null, true, WORK, { flagLine: () => flag, hostLine: () => host });
+  assert.strictEqual(calls.hostRun, 1);
+  assert.strictEqual(JSON.stringify(calls.hostRunArg), '{"id":"a"}', "asked about this session");
+  assert.deepStrictEqual(grow.children.map((c) => c.className), ["sub hb-line", "sub hb-line hb-host"]);
+  const alone = paintRow(BOXCHIP, null, true, WORK, { hostLine: () => host });
+  assert.deepStrictEqual(alone.grow.children.map((c) => c.className), ["sub hb-line hb-host"]);
+  const none = paintRow(BOXCHIP, null, true, WORK);
+  assert.strictEqual(none.grow.children.length, 0, "a null line adds nothing");
+});
+
+test("paintCompactRow (desktop): the host-run line is never asked for, so the desktop row is unchanged", () => {
+  for (const phone of [undefined, false]) {
+    const host = new Node("button", null);
+    const { grow, calls } = paintRow(BOXCHIP, null, phone, WORK, { hostLine: () => host });
+    assert.strictEqual(calls.hostRun, 0);
+    assert.strictEqual(grow.children.length, 0);
+  }
+});
+
+test("paintCompactRow (nested shell on a phone): neither hand-back line", () => {
+  const host = new Node("button", null);
+  const { grow, calls } = paintRow(BOXCHIP, null, true, WORK, { nested: true, hostLine: () => host });
+  assert.strictEqual(calls.hostRun, 0);
+  assert.strictEqual(grow.children.length, 0);
+});
+
+test("paintCompactRow: the host-run line is added after the flagged line, on a phone only", () => {
+  const src = fnSrc(read("app.js"), "paintCompactRow");
+  assert.match(src, /const hrl = phone && !li\.classList\.contains\("nested"\) \? handbackHostRunLine\(s\) : null;\n  if \(hrl\) grow\.appendChild\(hrl\);\n\}/);
+  assert.ok(src.indexOf("handbackLine(s)") < src.indexOf("handbackHostRunLine(s)"), "after the flagged line");
 });
 
 test("paintCompactRow (desktop): no account chip, a menu button, the whole CPU line and the hand-back line", () => {

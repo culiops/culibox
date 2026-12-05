@@ -1,0 +1,416 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"log"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/culiops/culibox/internal/clone"
+	"github.com/culiops/culibox/internal/config"
+	"github.com/culiops/culibox/internal/handback"
+	"github.com/culiops/culibox/internal/session"
+	"github.com/culiops/culibox/internal/web"
+)
+
+const (
+	hostFilesCacheMax = 200
+	hostFilesCacheTTL = 5 * time.Minute
+	// cameHomeHostRows is how many host-run paths a came-home row carries; the
+	// rest are in the review panel.
+	cameHomeHostRows = 3
+)
+
+// hostFilesKey is what a cached list was made from. A commit id changes when
+// the branch gets a commit or is force-updated, and the base's when the host
+// moves it, so an old list is never served for a new tip.
+type hostFilesKey struct{ of, base, tip string }
+
+type hostFilesEntry struct {
+	at time.Time
+	hf clone.HostFiles
+}
+
+// hostFilesCache holds at most max lists for ttl, evicting the oldest first.
+type hostFilesCache struct {
+	max int
+	ttl time.Duration
+	now func() time.Time
+
+	mu    sync.Mutex
+	m     map[hostFilesKey]hostFilesEntry
+	order []hostFilesKey // oldest first
+}
+
+func newHostFilesCache(max int, ttl time.Duration) *hostFilesCache {
+	return &hostFilesCache{max: max, ttl: ttl, now: time.Now, m: map[hostFilesKey]hostFilesEntry{}}
+}
+
+func (c *hostFilesCache) get(k hostFilesKey) (clone.HostFiles, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	e, ok := c.m[k]
+	if !ok || c.now().Sub(e.at) >= c.ttl {
+		return clone.HostFiles{}, false
+	}
+	return e.hf, true
+}
+
+func (c *hostFilesCache) put(k hostFilesKey, hf clone.HostFiles) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if _, ok := c.m[k]; ok {
+		c.drop(k)
+	}
+	// Room first: the expired go, then the oldest.
+	now := c.now()
+	for len(c.order) > 0 && (len(c.order) >= c.max || now.Sub(c.m[c.order[0]].at) >= c.ttl) {
+		c.drop(c.order[0])
+	}
+	c.m[k] = hostFilesEntry{at: now, hf: hf}
+	c.order = append(c.order, k)
+}
+
+func (c *hostFilesCache) drop(k hostFilesKey) {
+	delete(c.m, k)
+	for i, o := range c.order {
+		if o == k {
+			c.order = append(c.order[:i], c.order[i+1:]...)
+			break
+		}
+	}
+}
+
+func (c *hostFilesCache) len() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return len(c.m)
+}
+
+// cloneReview is the read-only review of a box branch of a private copy's repo
+// (#405): the files of its change host tools run by themselves, and each
+// changed file's diff or metadata. It runs only host git, hardened, in clone_of
+// after the guard every other host git there passes (checkOf); it writes
+// nothing and merges nothing.
+type cloneReview struct {
+	hooks   *cloneHooks
+	flagged *flaggedView
+	cloneOf func(profile string) (config.Clone, error)
+	list    func(ctx context.Context, g clone.Git, of, home, base, ref string, lim clone.HostFileLimits) clone.HostFiles // clone.ListHostFiles
+	cache   *hostFilesCache
+}
+
+func newCloneReview(h *cloneHooks, f *flaggedView, cloneOf func(string) (config.Clone, error)) *cloneReview {
+	return &cloneReview{hooks: h, flagged: f, cloneOf: cloneOf, list: clone.ListHostFiles,
+		cache: newHostFilesCache(hostFilesCacheMax, hostFilesCacheTTL)}
+}
+
+// reviewTarget is a resolved selection: the repo and the branch's name after "box/".
+type reviewTarget struct {
+	profile string // "" for a record whose profile is gone
+	of      string
+	name    string
+}
+
+// resolve turns a profile and branch, or a hand-back record id, into the repo
+// and branch. The branch name is checked by ValidBranch (the rule the came-home
+// list applies) before anything is asked of git; a record is only ever a clone
+// record of the store, so an in-place record or an unknown id is not found.
+func (c *cloneReview) resolve(sel web.CloneReviewSel) (reviewTarget, error) {
+	if sel.Record != "" {
+		if c.flagged == nil {
+			return reviewTarget{}, web.ErrCloneReviewNotFound
+		}
+		recs, err := c.flagged.Pending()
+		if err != nil {
+			log.Printf("clone review: some hand-back records could not be read: %v", err)
+		}
+		for _, r := range recs {
+			if r.ID != sel.Record || r.Kind != handback.KindClone {
+				continue
+			}
+			name, ok := strings.CutPrefix(r.Branch, "box/")
+			if !ok || clone.ValidBranch(name) != nil || r.CloneOf == "" {
+				return reviewTarget{}, web.ErrCloneReviewNotFound
+			}
+			t := reviewTarget{of: r.CloneOf, name: name}
+			if c.hooks.clones != nil {
+				for _, cl := range c.hooks.clones() {
+					if cl.Of == r.CloneOf {
+						t.profile = cl.Profile
+						break
+					}
+				}
+			}
+			return t, nil
+		}
+		return reviewTarget{}, web.ErrCloneReviewNotFound
+	}
+	cl, err := c.cloneOf(sel.Profile)
+	if err != nil {
+		return reviewTarget{}, err
+	}
+	if err := clone.ValidBranch(sel.Branch); err != nil {
+		return reviewTarget{}, web.ErrCloneReviewBadInput
+	}
+	return reviewTarget{profile: sel.Profile, of: cl.Of, name: sel.Branch}, nil
+}
+
+// git is the host git runner, after the box-owned guard on the repo.
+func (c *cloneReview) git(of string) (clone.Git, error) {
+	if err := c.hooks.checkOf(of); err != nil {
+		return nil, err
+	}
+	if g := c.hooks.env.Git; g != nil {
+		return g, nil
+	}
+	eg, err := clone.NewExecGit()
+	if err != nil {
+		return nil, &web.CameHomeUnavailable{Reason: err.Error()}
+	}
+	return eg, nil
+}
+
+// errNoBase says the repo has neither main nor master.
+func errNoBase(of string) string { return "no main or master branch in " + of }
+
+// Review lists the host-run files of the branch. A state the user can read
+// (a box-owned repo, no base branch, a list that could not be made) is the
+// view's Error, with the rows empty; an unknown branch is not found.
+func (c *cloneReview) Review(ctx context.Context, sel web.CloneReviewSel) (web.CloneReviewView, error) {
+	t, err := c.resolve(sel)
+	if err != nil {
+		return web.CloneReviewView{}, err
+	}
+	v := web.CloneReviewView{Profile: t.profile, Branch: t.name, Repo: t.of, Rows: []clone.HostFile{}}
+	g, err := c.git(t.of)
+	if err != nil {
+		var unavailable *web.CameHomeUnavailable
+		if errors.As(err, &unavailable) {
+			return web.CloneReviewView{}, err
+		}
+		v.Error = clone.Sanitize(err.Error())
+		return v, nil
+	}
+	base, baseSha, err := clone.BaseBranch(ctx, g, t.of)
+	if err != nil {
+		v.Error = "could not read the base branch: " + clone.Sanitize(err.Error())
+		return v, nil
+	}
+	if base == "" {
+		v.Error = errNoBase(t.of)
+		return v, nil
+	}
+	v.Base = base
+	tip, err := clone.BoxBranchTip(ctx, g, t.of, t.name)
+	if err != nil {
+		v.Error = "could not read the branch: " + clone.Sanitize(err.Error())
+		return v, nil
+	}
+	if tip == "" {
+		return web.CloneReviewView{}, web.ErrCloneReviewNotFound
+	}
+	v.Tip = web.ShortCommit(tip)
+	hf := c.hostFiles(ctx, g, t.of, baseSha, tip)
+	if hf.Rows != nil {
+		v.Rows = hf.Rows
+	}
+	v.More, v.Error = hf.More, clone.Sanitize(hf.Error)
+	return v, nil
+}
+
+// File opens one path of the branch's change; a path the branch does not change
+// is not found. base and tip are resolved here, once, so the file is read at
+// the same commits a list would be cached for.
+func (c *cloneReview) File(ctx context.Context, sel web.CloneReviewSel, path string) (web.CloneReviewFile, error) {
+	t, err := c.resolve(sel)
+	if err != nil {
+		return web.CloneReviewFile{}, err
+	}
+	g, err := c.git(t.of)
+	if err != nil {
+		var unavailable *web.CameHomeUnavailable
+		if errors.As(err, &unavailable) {
+			return web.CloneReviewFile{}, err
+		}
+		return web.CloneReviewFile{}, &web.CameHomeUnavailable{Reason: clone.Sanitize(err.Error())}
+	}
+	base, baseSha, err := clone.BaseBranch(ctx, g, t.of)
+	if err != nil {
+		return web.CloneReviewFile{}, err
+	}
+	if base == "" {
+		return web.CloneReviewFile{}, &web.CameHomeUnavailable{Reason: errNoBase(t.of)}
+	}
+	tip, err := clone.BoxBranchTip(ctx, g, t.of, t.name)
+	if err != nil {
+		return web.CloneReviewFile{}, err
+	}
+	if tip == "" {
+		return web.CloneReviewFile{}, web.ErrCloneReviewNotFound
+	}
+	bf, err := clone.ReadBranchFile(ctx, g, t.of, baseSha, tip, path)
+	if errors.Is(err, clone.ErrNotChanged) {
+		return web.CloneReviewFile{}, web.ErrCloneReviewNotFound
+	}
+	return web.CloneReviewFile{BranchFile: bf, Repo: t.of, Profile: t.profile, Base: base, Tip: web.ShortCommit(tip)}, err
+}
+
+// hostFiles is the list for commits base..tip of the repo, from the cache while
+// it is fresh and keyed by both commit ids. The list is made from the commit
+// ids, not the ref names, so a branch that moves while it runs cannot put new
+// rows under an old key. A list that failed is never cached: the next look asks
+// again.
+func (c *cloneReview) hostFiles(ctx context.Context, g clone.Git, of, baseSha, tip string) clone.HostFiles {
+	k := hostFilesKey{of, baseSha, tip}
+	if hf, ok := c.cache.get(k); ok {
+		return hf
+	}
+	hf := c.list(ctx, g, of, c.hooks.env.Home, baseSha, tip, clone.HostFileLimits{})
+	if hf.Error == "" {
+		c.cache.put(k, hf)
+	}
+	return hf
+}
+
+// forBranches is the came-home rows' host_files for the named branches of the
+// repo: the first cameHomeHostRows paths and the count. A branch whose list
+// could not be made carries the sentence, never an empty list; once ctx is
+// spent the remaining branches say so.
+func (c *cloneReview) forBranches(ctx context.Context, g clone.Git, of string, names []string) map[string]*web.CameHomeHostFiles {
+	out := make(map[string]*web.CameHomeHostFiles, len(names))
+	failAll := func(msg string) map[string]*web.CameHomeHostFiles {
+		for _, n := range names {
+			out[n] = &web.CameHomeHostFiles{Rows: []clone.HostFile{}, Error: msg}
+		}
+		return out
+	}
+	if len(names) == 0 {
+		return out
+	}
+	_, baseSha, err := clone.BaseBranch(ctx, g, of)
+	if err != nil || baseSha == "" {
+		return failAll("could not read the base branch to list the files host tools run")
+	}
+	for _, n := range names {
+		fail := func(msg string) { out[n] = &web.CameHomeHostFiles{Rows: []clone.HostFile{}, Error: msg} }
+		if ctx.Err() != nil {
+			fail("the check did not finish in time; open the page again to continue")
+			continue
+		}
+		tip, err := clone.BoxBranchTip(ctx, g, of, n)
+		if err != nil || tip == "" {
+			fail("could not read the branch to list the files host tools run")
+			continue
+		}
+		hf := c.hostFiles(ctx, g, of, baseSha, tip)
+		if hf.Error != "" {
+			fail(clone.Sanitize(hf.Error))
+			continue
+		}
+		rows := hf.Rows
+		if len(rows) > cameHomeHostRows {
+			rows = rows[:cameHomeHostRows]
+		}
+		if rows == nil {
+			rows = []clone.HostFile{}
+		}
+		out[n] = &web.CameHomeHostFiles{Rows: rows, Count: len(hf.Rows) + hf.More}
+	}
+	return out
+}
+
+// hostRunBudget bounds the host-run listings of one return; once spent every
+// branch not yet listed is Failed.
+const hostRunBudget = 5 * time.Second
+
+// hostRunBudgetOf is the time the host-run listings of one return may take:
+// hostRunBudget, and never more than a quarter of what is left of ctx. The
+// return before a Host spawn shares one budget across clones, and a clone it
+// does not reach is deferred, so a phone line must not cost a clone its turn.
+func hostRunBudgetOf(ctx context.Context) time.Duration {
+	if dl, ok := ctx.Deadline(); ok {
+		if q := time.Until(dl) / 4; q < hostRunBudget {
+			return q
+		}
+	}
+	return hostRunBudget
+}
+
+// hostRunNotes is, for the branches of home ("box/<b>" refs) and the ones the
+// session's last return carried (prev, bare names) that have no flagged note,
+// the host-run files they change (#405): one note per branch with a count above
+// zero or whose list could not be made (Failed, never a silent empty), sorted
+// by branch. A branch with a flagged note is left out: its flagged line already
+// opens a panel that lists them. A carried branch (in prev, not in home) is
+// dropped when it has no host-run file now (merged on the host: an empty range)
+// or its box/<b> is gone; one whose list fails stays, as Failed. Same counting
+// as forBranches (rows plus More), same cache.
+func (c *cloneReview) hostRunNotes(ctx context.Context, g clone.Git, of string, home, prev []string, flagged []session.HandbackNote) []session.HostRunNote {
+	skip := make(map[string]bool, len(flagged))
+	for _, n := range flagged {
+		skip[strings.TrimPrefix(n.Branch, "box/")] = true
+	}
+	came := map[string]bool{}
+	var names []string
+	for _, h := range home {
+		if n := strings.TrimPrefix(h, "box/"); !skip[n] {
+			names = append(names, n)
+			came[n] = true
+		}
+	}
+	for _, p := range prev {
+		if n := strings.TrimPrefix(p, "box/"); !skip[n] {
+			names = append(names, n)
+		}
+	}
+	if len(names) == 0 {
+		return nil
+	}
+	slices.Sort(names)
+	names = slices.Compact(names)
+	ctx, cancel := context.WithTimeout(ctx, hostRunBudgetOf(ctx))
+	defer cancel()
+	out := make([]session.HostRunNote, 0, len(names))
+	failAll := func() []session.HostRunNote {
+		out = out[:0]
+		for _, n := range names {
+			out = append(out, session.HostRunNote{Branch: n, Failed: true})
+		}
+		return out
+	}
+	_, baseSha, err := clone.BaseBranch(ctx, g, of)
+	if err != nil || baseSha == "" {
+		return failAll()
+	}
+	for _, n := range names {
+		if ctx.Err() != nil {
+			out = append(out, session.HostRunNote{Branch: n, Failed: true})
+			continue
+		}
+		tip, err := clone.BoxBranchTip(ctx, g, of, n)
+		if err == nil && tip == "" && !came[n] {
+			continue // a carried branch that was deleted or pruned
+		}
+		if err != nil || tip == "" {
+			out = append(out, session.HostRunNote{Branch: n, Failed: true})
+			continue
+		}
+		hf := c.hostFiles(ctx, g, of, baseSha, tip)
+		switch cnt := len(hf.Rows) + hf.More; {
+		case hf.Error != "":
+			out = append(out, session.HostRunNote{Branch: n, Failed: true})
+		case cnt > 0:
+			out = append(out, session.HostRunNote{Branch: n, Count: cnt})
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+var _ web.CloneReviewService = (*cloneReview)(nil)

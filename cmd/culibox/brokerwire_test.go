@@ -558,6 +558,16 @@ func TestBrokerSessionViewCarriesBox(t *testing.T) {
 	}
 }
 
+// #407: the broker is told the session's known start, so /v1/aws/window can
+// tell a session that may predate its own start.
+func TestBrokerSessionViewCarriesStart(t *testing.T) {
+	s := boundSess("aws-1")
+	s.Created = time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
+	if v := brokerSessionView(s, definedTokens(nil)); !v.Started.Equal(s.KnownStart()) || v.Started.IsZero() {
+		t.Fatalf("view.Started = %v, want the session's known start %v", v.Started, s.KnownStart())
+	}
+}
+
 // #360: a Host session whose bindings were delivered is a Host view (its token
 // is honoured on its own host socket only); one that dropped them is not.
 func TestBrokerSessionViewCarriesHost(t *testing.T) {

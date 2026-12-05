@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/culiops/culibox/internal/clone"
 )
 
 // CameHomeService is the profile page's "Came home" list of a private copy's
@@ -58,6 +60,19 @@ type CameHomeBranch struct {
 	Review  string `json:"review"`
 	Flagged int    `json:"flagged,omitempty"`
 	Record  string `json:"record,omitempty"` // pending hand-back record id, for Review
+	// HostFiles is what the branch's change holds that host tools run by
+	// themselves (#405); absent when the service could not be asked at all.
+	HostFiles *CameHomeHostFiles `json:"host_files,omitempty"`
+}
+
+// CameHomeHostFiles is a came-home row's short list of the files a branch
+// changes that host tools load or run by themselves: the first few paths and
+// the full count. Error is a sentence saying the list could not be made (Rows
+// is then empty and means nothing, never "none found").
+type CameHomeHostFiles struct {
+	Rows  []clone.HostFile `json:"rows"` // [] on the wire, never null
+	Count int              `json:"count"`
+	Error string           `json:"error,omitempty"`
 }
 
 var (

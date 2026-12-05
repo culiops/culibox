@@ -66,8 +66,8 @@ func (b *Broker) SetBoxSource(s BoxSource) { b.boxSrc = s }
 // (live, boxed or Host, bound, this spawn's nonce) first, then who presented
 // it. "" means serve. sid is the token's MAC-verified session id. The session
 // reasons come first so a stale token from another box is still a
-// denied_session "nonce mismatch". The three handlers and the GitHub post-mint
-// re-check all call it, so they cannot diverge.
+// denied_session "nonce mismatch". The three credential handlers, the window
+// route (/v1/aws/window) and the GitHub post-mint re-check all call it, so they cannot diverge.
 func (b *Broker) refusal(r *http.Request, sid string, sv SessionView, found bool, nonce string, k bindingKind) (Outcome, string) {
 	if why := refusalReason(sv, found, nonce, k); why != "" {
 		return OutcomeDeniedSession, why
