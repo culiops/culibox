@@ -143,7 +143,9 @@ the release job after the reset time the log gives.
 
 Each architecture image published from #356 (December 2026) on normally has an SBOM: one SPDX 2.3 JSON
 document per architecture image, not one for the index. The pinned Syft makes it, the box-image workflow
-attests it, and it is stored in GitHub's attestation store. Earlier images have none.
+attests it, and it is stored in GitHub's attestation store. Earlier images have none. It lists the packages,
+each with its version, its package URL where Syft finds one, and the files it was found in, but not every file a
+package installs: that list made the SBOM larger than the 16 MB an attestation can carry.
 
 An SBOM is not guaranteed. The `sbom` job needs only the build, so it runs alongside the job that publishes the
 index, and the job that attests the SBOM runs after publishing. Publishing waits for neither. If Syft fails, an
