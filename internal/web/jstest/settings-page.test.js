@@ -144,9 +144,9 @@ test("the meta reads set bundleImports and boxUnavailableReason beside boxRuntim
 // The profile overview (Task 5): the read view replaces the form and the profile
 // list on the desktop page, so its two nodes sit where the page needs them, and
 // the base sheet hides them for a phone (the modal keeps today's form).
-test("#pf-navlist follows the Profiles tab", () => {
+test("#pf-navlist follows the Projects tab", () => {
   const tabs = /<div class="tabs" id="settings-tabs"[\s\S]*?<button type="button" class="t" data-tab="creds"/.exec(HTML)[0];
-  assert.match(tabs, /data-tab="manage"[^>]*>(?:<svg[^>]*><\/svg>)?Profiles<\/button>\s*<div id="pf-navlist"[^>]*><\/div>\s*<button type="button" class="t" data-tab="creds"/);
+  assert.match(tabs, /data-tab="manage"[^>]*>(?:<svg[^>]*><\/svg>)?Projects<\/button>\s*<div id="pf-navlist" role="group" aria-label="Projects and templates"><\/div>\s*<button type="button" class="t" data-tab="creds"/);
 });
 
 test("#pfv is inside #manage", () => {

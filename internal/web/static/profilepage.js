@@ -162,8 +162,9 @@ function pfvOnPage() {
 
 // --- the nav list -------------------------------------------------------------
 
-// pfvRenderNav: the profiles nested under Profiles in the Settings nav: name, a lock
-// for one you cannot edit, `box only` when it is locked to Box (box_only), then "+ New profile". The list is
+// pfvRenderNav: the projects and templates nested under Projects in the Settings nav. The Projects come first (name, a lock
+// for one you cannot edit, `box only` when it is locked to Box (box_only)), then "+ New project", then a "Templates" heading and
+// the templates, drawn the same way (pfGroups). The list is
 // rebuilt only when what it shows changed (every loadProfiles hands back new objects);
 // otherwise only the current row's aria-current moves, so a refetch or a click never
 // replaces the button that has focus.
@@ -171,11 +172,12 @@ function pfvRenderNav() {
   const nav = document.getElementById("pf-navlist");
   if (!nav || !pfvOnPage()) return; // a phone's modal keeps its own list
   const list = typeof profiles === "object" && Array.isArray(profiles) ? profiles : [];
-  const key = JSON.stringify(list.map((p) => [p.name, !!p.host_block, !p.editable]));
+  const groups = pfGroups(list, window.HOME_DIR || "");
+  const key = JSON.stringify([groups.projects, groups.templates].map((g) => g.map((p) => [p.name, !!p.host_block, !p.editable])));
   if (key !== pfvNavKey || nav.children.length === 0) {
     const at = document.activeElement;
     const had = at && nav.contains(at) ? at.dataset.pfvName : undefined; // a profile's name, "" for the add row
-    const kids = list.map((p) => {
+    const row = (p) => {
       const b = pfvMk("button", "pfv-ni");
       b.type = "button";
       b.dataset.pfvName = p.name;
@@ -189,12 +191,14 @@ function pfvRenderNav() {
       if (p.host_block) b.append(pfvMk("span", "pfv-ni-boxonly", "box only"));
       b.onclick = () => pfvSwitch(p.name);
       return b;
-    });
-    const add = pfvMk("button", "pfv-ni pfv-ni-add", "+ New profile");
+    };
+    const add = pfvMk("button", "pfv-ni pfv-ni-add", "+ New project");
     add.type = "button";
     add.dataset.pfvName = "";
     add.onclick = () => pfvNew();
-    nav.replaceChildren(...kids, add);
+    const kids = [...groups.projects.map(row), add];
+    if (groups.templates.length) kids.push(pfvMk("div", "pfv-nh", PF_TEMPLATES), ...groups.templates.map(row));
+    nav.replaceChildren(...kids);
     pfvNavKey = key;
     if (had !== undefined) {
       const again = Array.from(nav.children).find((b) => b.dataset.pfvName === had);
@@ -202,7 +206,8 @@ function pfvRenderNav() {
     }
   }
   for (const b of Array.from(nav.children)) {
-    // The New profile page (and a copy's, which is one) is "+ New profile"; no profile is current while it is on screen.
+    if (b.dataset.pfvName === undefined) continue; // the Templates heading
+    // The New project page (and a copy's, which is one) is "+ New project"; no profile is current while it is on screen.
     const on = b.dataset.pfvName === "" ? pfvState.page !== "" : b.dataset.pfvName === pfvState.name;
     if (on) b.setAttribute("aria-current", "true");
     else b.removeAttribute("aria-current");

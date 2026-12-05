@@ -128,8 +128,9 @@ function spawnPlistMove(btn, dir) {
 
 // spawnPlistFilter hides the rows the search box does not match (the hidden
 // attribute, never removal: spawnPlistSelect still finds the selected row, which
-// keeps its .sel while filtered out) and shows the muted no-match line. No box
-// (fewer than PLIST_SEARCH_MIN profiles) means an empty query: every row shows.
+// keeps its .sel while filtered out), hides a group heading with no row left under it,
+// and shows the muted no-match line. No box (fewer than PLIST_SEARCH_MIN rows) means an
+// empty query: every row shows.
 function spawnPlistFilter() {
   const host = $("spawn-plist");
   const box = host && host.querySelector("#sp-rows");
@@ -137,15 +138,17 @@ function spawnPlistFilter() {
   const input = host.querySelector("#sp-search");
   const q = input ? input.value : "";
   let shown = 0;
+  const perGroup = {};
   for (const b of box.querySelectorAll("button.sp-item")) {
     const touch = b.querySelector(".sp-touch");
     const ok = profileMatches(b.dataset.name, touch ? touch.textContent : "", q);
     b.hidden = !ok;
-    if (ok) shown++;
+    if (ok) { shown++; perGroup[b.dataset.group] = true; }
   }
+  for (const h of box.querySelectorAll(".sp-grp")) h.hidden = !perGroup[h.dataset.group];
   const old = box.querySelector(".sp-empty");
   if (old) old.remove();
-  if (shown === 0 && q.trim() !== "") box.append(spawnPanelEl("div", "sp-empty", 'No profile matches "' + q.trim() + '"'));
+  if (shown === 0 && q.trim() !== "") box.append(spawnPanelEl("div", "sp-empty", 'Nothing matches "' + q.trim() + '"'));
 }
 
 // spawnPlistResetSearch: a fresh open starts unfiltered.
@@ -192,10 +195,10 @@ function spawnPlistSearchInput() {
   const input = spawnPanelEl("input");
   input.id = "sp-search";
   input.type = "text";
-  input.placeholder = "Filter profiles";
+  input.placeholder = "Search";
   input.autocomplete = "off";
   input.spellcheck = false;
-  input.setAttribute("aria-label", "Filter profiles");
+  input.setAttribute("aria-label", "Search projects and templates");
   input.setAttribute("aria-controls", "sp-rows");
   input.addEventListener("input", spawnPlistFilter);
   input.addEventListener("keydown", spawnPlistSearchKey);
@@ -203,21 +206,24 @@ function spawnPlistSearchInput() {
 }
 
 // renderSpawnPlist rebuilds the list from profiles[]. Cheap (a handful of rows);
-// called when profiles load and when the dialog opens. Layout: heading, the search
-// box (only from PLIST_SEARCH_MIN rows up), then #sp-rows. Once the box exists a
-// re-render replaces only the rows, so the box keeps its node, value and focus,
-// and the current filter is applied to the new rows.
+// called when profiles load and when the dialog opens. Layout: the search box (only
+// from PLIST_SEARCH_MIN rows up), then #sp-rows: a "Projects" heading and its rows,
+// a "Templates" heading and its rows (pfGroups; an empty group has no heading). Once
+// the box exists a re-render replaces only the rows, so the box keeps its node, value
+// and focus, and the current filter is applied to the new rows.
 function renderSpawnPlist() {
   const host = $("spawn-plist");
   if (!host || !spawnPanelOn()) return;
   const cur = $("agent").value;
-  const rows = profiles.map((p) => {
+  const groups = pfGroups(profiles, window.HOME_DIR || "");
+  const row = (p, group) => {
     const b = spawnPanelEl("button", "sp-item");
     b.type = "button";
     b.dataset.name = p.name;
+    b.dataset.group = group;
     b.setAttribute("aria-pressed", p.name === cur ? "true" : "false");
     if (p.name === cur) b.classList.add("sel");
-    const touch = spawnPanelEl("span", "sp-touch", profileTouchLine(p, metaLoaded ? boxRuntime : undefined));
+    const touch = spawnPanelEl("span", "sp-touch", profileTouchLine(p, metaLoaded ? boxRuntime : undefined, { noCopy: group === "projects" }));
     const nhLabel = notHomeLine(p.not_home);
     if (nhLabel) {
       const nh = spawnPanelEl("span", "sp-nothome", nhLabel);
@@ -232,24 +238,38 @@ function renderSpawnPlist() {
     else if (kind === "claude") nm.append(uiIcon(ICON_LOCKED["agent-claude"], { size: 12 }));
     nm.append(p.name);
     nm.title = p.name;
-    b.append(nm, touch);
+    b.append(nm);
+    // A Project's folder is its second line (its private copy's source when it has one, which is why its touch line leaves the copy out).
+    if (group === "projects") {
+      const fo = spawnPanelEl("span", "sp-folder", shortPath(pfFolder(p)));
+      fo.title = pfFolder(p);
+      b.append(fo);
+    }
+    b.append(touch);
     b.onclick = () => spawnPlistPick(p.name);
     b.onkeydown = (e) => {
       if (e.key === "ArrowDown") { e.preventDefault(); spawnPlistMove(b, 1); }
       else if (e.key === "ArrowUp") { e.preventDefault(); spawnPlistMove(b, -1); }
     };
     return b;
-  });
-  const wantSearch = rows.length >= PLIST_SEARCH_MIN;
+  };
+  const kids = [];
+  let count = 0;
+  for (const [group, label, list] of [["projects", PF_PROJECTS, groups.projects], ["templates", PF_TEMPLATES, groups.templates]]) {
+    if (!list.length) continue;
+    const h = spawnPanelEl("div", "sp-grp", label);
+    h.dataset.group = group;
+    kids.push(h, ...list.map((p) => row(p, group)));
+    count += list.length;
+  }
+  const wantSearch = count >= PLIST_SEARCH_MIN;
   let box = host.querySelector("#sp-rows");
   if (!box || wantSearch !== !!host.querySelector("#sp-search")) {
     box = spawnPanelEl("div");
     box.id = "sp-rows";
-    const kids = [spawnPanelEl("div", "sp-head", "Profile")];
-    if (wantSearch) kids.push(spawnPlistSearchInput());
-    host.replaceChildren(...kids, box);
+    host.replaceChildren(...(wantSearch ? [spawnPlistSearchInput()] : []), box);
   }
-  box.replaceChildren(...rows);
+  box.replaceChildren(...kids);
   spawnPlistFilter();
 }
 

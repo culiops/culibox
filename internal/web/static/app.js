@@ -4430,10 +4430,17 @@ async function loadProfiles(retry = true) {
     // replaceChildren resets a <select> to its first option, so a refetch while
     // the user has a profile picked would silently switch it.
     const prev = $("agent").value;
-    $("agent").replaceChildren(...profiles.map((p) => {
-      const o = document.createElement("option");
-      o.value = p.name; o.textContent = p.name;
-      return o;
+    // The select keeps the two groups the New session list draws (the phone's Start from): options inside <optgroup>s.
+    const groups = pfGroups(profiles, window.HOME_DIR || "");
+    $("agent").replaceChildren(...[[PF_PROJECTS, groups.projects], [PF_TEMPLATES, groups.templates]].filter(([, list]) => list.length).map(([label, list]) => {
+      const og = document.createElement("optgroup");
+      og.label = label;
+      og.append(...list.map((p) => {
+        const o = document.createElement("option");
+        o.value = p.name; o.textContent = p.name;
+        return o;
+      }));
+      return og;
     }));
     if (profiles.some((p) => p.name === prev)) $("agent").value = prev;
     renderProfileSeg();
@@ -4463,7 +4470,17 @@ function spawnAdoptProfile(name, pick) {
   if (!Array.from(sel.options).some((o) => o.value === name)) {
     const o = document.createElement("option");
     o.value = name; o.textContent = name;
-    sel.append(o);
+    // Into the group pfKind puts it in (a profile the copy dialog made has a folder: a Project), never beside the optgroups.
+    const prof = profiles.find((p) => p.name === name);
+    const label = prof && pfKind(prof, window.HOME_DIR || "") === "template" ? PF_TEMPLATES : PF_PROJECTS;
+    let og = Array.from(sel.querySelectorAll("optgroup")).find((g) => g.label === label);
+    if (!og) {
+      og = document.createElement("optgroup");
+      og.label = label;
+      if (label === PF_PROJECTS) sel.prepend(og);
+      else sel.append(og);
+    }
+    og.append(o);
   }
   sel.value = name;
   renderProfileSeg();

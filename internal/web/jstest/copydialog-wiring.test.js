@@ -315,19 +315,28 @@ function fnSource(src, name) {
 }
 
 test("spawnAdoptProfile adds the new profile's option once, selects it, and fires no change event (the dialog's option picks stay)", () => {
-  const sel = { options: [{ value: "claude" }], value: "claude", events: [], append(o) { this.options.push(o); }, dispatchEvent(e) { this.events.push(e); } };
+  // No optgroup yet (querySelectorAll finds none): the adopt makes the group itself; projects-lists.test.js runs the real groups.
+  const og = { label: "", options: [], append(o) { this.options.push(o); } };
+  const sel = {
+    get options() { return [{ value: "claude" }].concat(og.options); }, value: "claude", events: [], groups: [],
+    querySelectorAll: () => [], prepend(g) { this.groups.push(g); }, append(g) { this.groups.push(g); }, dispatchEvent(e) { this.events.push(e); },
+  };
   const stubs = { seg: 0, plist: 0, tier: 0 };
   const box = {
+    profiles: [{ name: "claude-repo", clone_of: "/home/u/repo", default_cwd: "/home/u/box-clones/claude-repo" }], window: { HOME_DIR: "/home/u" },
     $: (id) => (id === "agent" ? sel : null),
-    document: { createElement: () => ({ value: "", textContent: "" }) },
+    document: { createElement: (t) => (t === "optgroup" ? og : { value: "", textContent: "" }) },
     renderProfileSeg: () => { stubs.seg++; },
     renderSpawnPlist: () => { stubs.plist++; },
     renderTierPick: () => { stubs.tier++; },
   };
   const ctx = vm.createContext(box);
+  new vm.Script(read("spawnpreview.js")).runInContext(ctx);
   vm.runInContext(fnSource(read("app.js"), "spawnAdoptProfile") + "\nspawnAdoptProfile('claude-repo'); spawnAdoptProfile('claude-repo');", ctx);
   assert.deepStrictEqual(sel.options.map((x) => x.value), ["claude", "claude-repo"], "one option for the new profile, however often it is adopted");
   assert.strictEqual(sel.options[1].textContent, "claude-repo");
+  assert.strictEqual(og.label, "Projects", "a profile with a folder joins the Projects group");
+  assert.deepStrictEqual(sel.groups, [og], "the group is made once");
   assert.strictEqual(sel.value, "claude-repo");
   assert.strictEqual(sel.events.length, 0, "no change event: renderOptions would reset the dialog's option picks");
   assert.deepStrictEqual([stubs.seg, stubs.plist, stubs.tier], [2, 2, 2]);
@@ -361,7 +370,7 @@ test("Use <profile> leaves the form as picking that profile would, and the works
   };
   async function run(answer, startCwd) {
     const form = { cwd: startCwd, options: ["claude-opts"], account: "a-claude", tier: "box", preview: 0 };
-    const sel = { value: "claude", options: [{ value: "claude" }], append(o) { this.options.push(o); }, dispatchEvent(e) { this.events = (this.events || 0) + 1; if (e.type === "change") change(); } };
+    const sel = { value: "claude", options: [{ value: "claude" }], querySelectorAll: () => [], prepend(g) { this.options.push(...g.options); }, append(g) { this.options.push(...g.options); }, dispatchEvent(e) { this.events = (this.events || 0) + 1; if (e.type === "change") change(); } };
     const change = () => {
       const p = profs[sel.value];
       form.options = p.options; form.account = p.account; form.tier = p.runtime;
@@ -370,14 +379,15 @@ test("Use <profile> leaves the form as picking that profile would, and the works
     };
     const box = {
       $: (id) => (id === "agent" ? sel : null), Event: function (type) { this.type = type; },
-      document: { createElement: () => ({ value: "", textContent: "" }) },
-      window: { HOME_DIR: "/home/u" },
+      document: { createElement: (t) => (t === "optgroup" ? { label: "", options: [], append(o) { this.options.push(o); } } : { value: "", textContent: "" }) },
+      window: { HOME_DIR: "/home/u" }, profiles: Object.values(profs),
       renderProfileSeg() {}, renderSpawnPlist() {}, renderTierPick() {}, onSpawnCwdChanged() {}, syncSpawnPreview() { form.preview++; },
       currentProfile: () => profs[sel.value], tierHostState: () => ({ ok: true }), drawerDesktop: () => true,
       tierSamePath: (a, b) => a === b, getCwd: () => form.cwd, setSpawnCwd: (p) => { form.cwd = p; },
       copyDialogRun: async () => answer,
     };
     const ctx = vm.createContext(box);
+    new vm.Script(read("spawnpreview.js")).runInContext(ctx);
     vm.runInContext(["spawnAdoptProfile", "spawnNeedsCopy"].map((n) => fnSource(app, n)).join("\n"), ctx);
     const got = await vm.runInContext("spawnNeedsCopy(" + JSON.stringify({ repo }) + ")", ctx);
     return { form, sel, got };

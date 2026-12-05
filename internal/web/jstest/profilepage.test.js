@@ -218,23 +218,33 @@ function page(over) {
 const LOCK = "this profile is set to box only";
 const lockedInfra = () => PROFILES.map((p) => (p.name === "infra-terraform" ? Object.assign({}, p, { box_only: true, host_block: LOCK }) : p));
 
-test("pfvRenderNav lists every profile with a read-only marker for config.json and box only where the lock is set", () => {
+test("pfvRenderNav draws the projects, + New project, a Templates heading, then the templates; the read-only marker and box only stay on their rows", () => {
   const t = page({ profiles: lockedInfra() });
   t.box.pfvRenderNav();
   const items = byCls(t.els["pf-navlist"], "pfv-ni").filter((n) => !hasCls("pfv-ni-add")(n));
-  assert.deepStrictEqual(items.map((n) => byCls(n, "pfv-ni-name")[0].textContent), ["claude", "aws-ops", "infra-terraform", "runbook-host"]);
+  assert.deepStrictEqual(items.map((n) => byCls(n, "pfv-ni-name")[0].textContent), ["aws-ops", "runbook-host", "claude", "infra-terraform"]);
   // aws-ops holds an AWS binding and a token but no lock: Host is the user's choice, so no chip. Only the lock draws one.
-  assert.deepStrictEqual(items.map((n) => texts(n, "pfv-ni-boxonly")), [[], [], ["box only"], []]);
+  assert.deepStrictEqual(items.map((n) => texts(n, "pfv-ni-boxonly")), [[], [], [], ["box only"]]);
   assert.strictEqual(byCls(t.els["pf-navlist"], "pfv-ni-tier").length, 0, "the tier chip is gone");
   // The marker: a lock glyph plus words for a screen reader, only on the config.json profile.
-  assert.deepStrictEqual(items.map((n) => byCls(n, "pfv-lock").length), [1, 0, 0, 0]);
-  assert.deepStrictEqual(items.map((n) => texts(n, "pfv-sr")), [["read-only, "], [], [], []]);
-  assert.strictEqual(items[0].getAttribute("title"), "Defined in config.json (read-only)");
-  // "+ New profile" closes the list, and is not a profile.
+  assert.deepStrictEqual(items.map((n) => byCls(n, "pfv-lock").length), [0, 0, 1, 0]);
+  assert.deepStrictEqual(items.map((n) => texts(n, "pfv-sr")), [[], [], ["read-only, "], []]);
+  assert.strictEqual(items[2].getAttribute("title"), "Defined in config.json (read-only)");
+  // "+ New project" closes the Projects and is not a profile; the Templates heading follows it, then the templates.
   const add = byCls(t.els["pf-navlist"], "pfv-ni-add");
   assert.strictEqual(add.length, 1);
-  assert.strictEqual(add[0].textContent, "+ New profile");
-  assert.strictEqual(t.els["pf-navlist"].children[t.els["pf-navlist"].children.length - 1], add[0]);
+  assert.strictEqual(add[0].textContent, "+ New project");
+  const order = t.els["pf-navlist"].children.map((c) => (c === add[0] ? "+ New project" : hasCls("pfv-nh")(c) ? "# " + c.textContent : c.dataset.pfvName));
+  assert.deepStrictEqual(order, ["aws-ops", "runbook-host", "+ New project", "# Templates", "claude", "infra-terraform"]);
+});
+
+test("pfvRenderNav draws no Templates heading when there is no template, and the add row alone when there is no profile", () => {
+  const onlyProjects = page({ profiles: PROFILES.filter((p) => p.name === "aws-ops") });
+  onlyProjects.box.pfvRenderNav();
+  assert.deepStrictEqual(onlyProjects.els["pf-navlist"].children.map((c) => c.textContent), ["aws-ops", "+ New project"]);
+  const none = page({ profiles: [] });
+  none.box.pfvRenderNav();
+  assert.deepStrictEqual(none.els["pf-navlist"].children.map((c) => c.textContent), ["+ New project"]);
 });
 
 // The M2 nav row: the name, then the lock, then `box only` when the server says Host is blocked for the profile. No tier chip:
@@ -244,11 +254,11 @@ test("a nav row is name, lock, then box only when the lock is set", () => {
   t.box.pfvRenderNav();
   const items = byCls(t.els["pf-navlist"], "pfv-ni").filter((n) => !hasCls("pfv-ni-add")(n));
   const order = (n) => n.children.filter((c) => c instanceof Node).map((c) => (c.tag === "svg" ? c.className.split(/\s+/).pop() + "(svg)" : c.className.split(/\s+/)[0]));
-  assert.deepStrictEqual(order(items[0]), ["pfv-ni-name", "pfv-lock(svg)", "pfv-sr"], "claude: read-only");
-  assert.deepStrictEqual(order(items[1]), ["pfv-ni-name"], "aws-ops: bound but not locked");
-  assert.deepStrictEqual(order(items[2]), ["pfv-ni-name", "pfv-ni-boxonly"], "infra-terraform: locked");
-  assert.deepStrictEqual(order(items[3]), ["pfv-ni-name"], "runbook-host: a host profile with no block");
-  assert.strictEqual(byCls(items[2], "pfv-ni-boxonly")[0].children.length, 0, "nothing but the words inside a chip");
+  assert.deepStrictEqual(order(items[2]), ["pfv-ni-name", "pfv-lock(svg)", "pfv-sr"], "claude: read-only");
+  assert.deepStrictEqual(order(items[0]), ["pfv-ni-name"], "aws-ops: bound but not locked");
+  assert.deepStrictEqual(order(items[3]), ["pfv-ni-name", "pfv-ni-boxonly"], "infra-terraform: locked");
+  assert.deepStrictEqual(order(items[1]), ["pfv-ni-name"], "runbook-host: a host profile with no block");
+  assert.strictEqual(byCls(items[3], "pfv-ni-boxonly")[0].children.length, 0, "nothing but the words inside a chip");
   assert.strictEqual(byCls(t.els["pf-navlist"], "pfv-ni-host").length, 0);
 });
 
@@ -256,13 +266,15 @@ test("a nav row is name, lock, then box only when the lock is set", () => {
 test("the nav rebuilds when host_block changes, not when only runtime does", () => {
   const t = page();
   t.box.pfvRenderNav();
-  const kept = t.els["pf-navlist"].children[2];
+  const at = (t.els["pf-navlist"].children.findIndex((c) => c.dataset.pfvName === "infra-terraform"));
+  assert.ok(at > 0);
+  const kept = t.els["pf-navlist"].children[at];
   t.box.profiles = t.box.profiles.map((p) => (p.name === "infra-terraform" ? Object.assign({}, p, { runtime: "host" }) : p));
   t.box.pfvRenderNav();
-  assert.strictEqual(t.els["pf-navlist"].children[2], kept, "only runtime changed: the same node");
+  assert.strictEqual(t.els["pf-navlist"].children[at], kept, "only runtime changed: the same node");
   t.box.profiles = t.box.profiles.map((p) => (p.name === "infra-terraform" ? Object.assign({}, p, { host_block: "this profile is set to box only" }) : p));
   t.box.pfvRenderNav();
-  const now = t.els["pf-navlist"].children[2];
+  const now = t.els["pf-navlist"].children[at];
   assert.notStrictEqual(now, kept, "host_block changed: a new node");
   assert.deepStrictEqual(texts(now, "pfv-ni-boxonly"), ["box only"]);
 });
@@ -301,7 +313,7 @@ test("pfvRenderNav marks the shown profile", async () => {
 test("a nav item shows its profile", async () => {
   const t = page();
   t.box.pfvRenderNav();
-  byCls(t.els["pf-navlist"], "pfv-ni")[3].click();
+  byCls(t.els["pf-navlist"], "pfv-ni").find((n) => n.dataset.pfvName === "runbook-host").click();
   await new Promise((r) => setTimeout(r, 0));
   assert.strictEqual(t.run("pfvState").name, "runbook-host");
   assert.deepStrictEqual(titles(t.els["pfv-in"]), ["runbook-host"]);
@@ -1140,13 +1152,13 @@ test("when the list itself changes the nav is rebuilt and the focused row keeps 
   const t = page();
   await t.box.pfvShow("aws-ops");
   const old = t.els["pf-navlist"].children.slice();
-  old[3].focus(); // gitops... the fourth row
-  const name = byCls(old[3], "pfv-ni-name")[0].textContent;
+  old[1].focus(); // runbook-host, the second Project
+  const name = byCls(old[1], "pfv-ni-name")[0].textContent;
   t.box.profiles = PROFILES.concat([view("zzz-new")]);
   t.box.pfvRenderNav();
   const now = t.els["pf-navlist"].children;
   assert.strictEqual(now.length, old.length + 1);
-  assert.notStrictEqual(now[3], old[3]);
+  assert.notStrictEqual(now[1], old[1]);
   assert.ok(t.els["pf-navlist"].contains(Node.focused), "focus is on a button that is still in the nav, not on the one that was replaced");
   assert.strictEqual(byCls(Node.focused, "pfv-ni-name")[0].textContent, name);
 });
@@ -1155,11 +1167,11 @@ test("clicking a nav row keeps its button and moves aria-current", async () => {
   const t = page();
   await t.box.pfvShow("aws-ops");
   const items = t.els["pf-navlist"].children.slice();
-  items[3].focus();
-  await items[3].click();
+  items[1].focus(); // runbook-host
+  await items[1].click();
   await new Promise((r) => setTimeout(r, 0));
   assert.ok(t.els["pf-navlist"].children.every((c, i) => c === items[i]), "no rebuild");
-  assert.strictEqual(Node.focused, items[3]);
+  assert.strictEqual(Node.focused, items[1]);
   assert.deepStrictEqual(t.els["pf-navlist"].children.filter((n) => n.getAttribute("aria-current") === "true").map((n) => byCls(n, "pfv-ni-name")[0].textContent), ["runbook-host"]);
 });
 
@@ -6002,14 +6014,14 @@ test("New profile asks for three things and the page says nothing else", async (
   assert.deepStrictEqual(classesOf(btn(t, "Create profile")), ["btn", "btn-primary"], "the kit's primary");
   assert.deepStrictEqual(classesOf(btn(t, "Cancel")), ["btn"], "Cancel is a secondary: never ghost, never primary");
   assert.deepStrictEqual(texts(root, "pfv-newafter"), ["It starts as Claude Code with its default model. You can change that, and add cloud access, on the next page."]);
-  // The nav: "+ New profile" is the current row, no profile is.
+  // The nav: "+ New project" is the current row, no profile is.
   const nav = t.els["pf-navlist"].children;
-  assert.deepStrictEqual(nav.filter((n) => n.getAttribute("aria-current") === "true").map((n) => n.textContent), ["+ New profile"]);
+  assert.deepStrictEqual(nav.filter((n) => n.getAttribute("aria-current") === "true").map((n) => n.textContent), ["+ New project"]);
   assert.strictEqual(Node.focused, field(t, "name"), "focus starts in Name");
   assert.strictEqual(byCls(root, "pfv-block").length, 0, "no read view");
 });
 
-test("New profile: the nav's + New profile opens it, and again changes nothing", async () => {
+test("New profile: the nav's + New project opens it, and again changes nothing", async () => {
   const t = page();
   await t.box.pfvShow("aws-ops");
   await navAdd(t).click();
@@ -6251,7 +6263,7 @@ test("leaving a New profile page that has something typed asks first; an untouch
   const t = await newPage({ confirmAnswer: false });
   const before = field(t, "name");
   typeName(t, "half");
-  byCls(t.els["pf-navlist"], "pfv-ni")[2].click();
+  nav(t, "infra-terraform").click();
   await settle();
   assert.ok(t.calls.includes("confirm:Discard unsaved changes?:danger"));
   assert.ok(!/""/.test(t.box.asked[0].body), "the question does not name a profile that has no name: " + t.box.asked[0].body);
@@ -6259,14 +6271,14 @@ test("leaving a New profile page that has something typed asks first; an untouch
   assert.strictEqual(field(t, "name"), before, "Keep editing leaves the page as it was");
   assert.strictEqual(t.run("pfvState").pending, true);
   t.box.confirmAnswer = true;
-  byCls(t.els["pf-navlist"], "pfv-ni")[2].click();
+  nav(t, "infra-terraform").click();
   await settle();
   assert.strictEqual(t.run("pfvState").page, "");
   assert.strictEqual(t.run("pfvState").name, "infra-terraform");
   assert.strictEqual(t.box.pickers[0].destroyed, true, "the folder picker goes with the page");
   // Nothing typed: no question.
   const u = await newPage();
-  byCls(u.els["pf-navlist"], "pfv-ni")[2].click();
+  nav(u, "infra-terraform").click();
   await settle();
   assert.deepStrictEqual(u.calls.filter((c) => c.startsWith("confirm")), []);
   assert.strictEqual(u.run("pfvState").name, "infra-terraform");
@@ -6361,8 +6373,8 @@ test("Duplicate opens the New profile page filled in, with what the copy will al
   assert.strictEqual(byText(root, "button", "Create profile").length, 0);
   assert.deepStrictEqual(texts(root, "pfv-dup-note"), ["Nothing is saved until you click Create copy."]);
   assert.deepStrictEqual(t.calls.filter((c) => /^(POST|PUT)/.test(c)), []);
-  // aws-ops is no longer the current nav row: "+ New profile" is.
-  assert.deepStrictEqual(t.els["pf-navlist"].children.filter((n) => n.getAttribute("aria-current") === "true").map((n) => n.textContent), ["+ New profile"]);
+  // aws-ops is no longer the current nav row: "+ New project" is.
+  assert.deepStrictEqual(t.els["pf-navlist"].children.filter((n) => n.getAttribute("aria-current") === "true").map((n) => n.textContent), ["+ New project"]);
 });
 
 test("Create copy writes every binding under the typed name and the copy's overview lists the same rows", async () => {
@@ -6642,7 +6654,7 @@ test("no Docker: a copy of a box profile keeps Box selectable with the reason un
   assert.strictEqual(field(h, "tier-box").disabled, true);
 });
 
-test("after Duplicate -> + New profile, Cancel goes back to the profile the copy was made from", async () => {
+test("after Duplicate -> + New project, Cancel goes back to the profile the copy was made from", async () => {
   const t = page();
   await t.box.pfvShow("infra-terraform");
   await dupFromMenu(t);

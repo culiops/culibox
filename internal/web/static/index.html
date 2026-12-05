@@ -283,13 +283,13 @@
       <span class="spawn-title">New session</span>
     </div>
     <div class="dlg-body">
-      <div id="spawn-plist" role="group" aria-label="Profile"></div>
+      <div id="spawn-plist" role="group" aria-label="Projects and templates"></div>
       <form id="spawn">
         <div id="spawn-agent-row">
-          <label for="agent">Profile</label>
-          <div class="seg" id="agent-seg" data-value="" role="group" aria-label="Profile" hidden></div>
+          <label for="agent">Start from</label>
+          <div class="seg" id="agent-seg" data-value="" role="group" aria-label="Start from" hidden></div>
           <select id="agent"></select>
-          <div class="form-hint">Defaults come from the profile (Settings ⚙). Anything
+          <div class="form-hint">Defaults come from the project (Settings ⚙). Anything
             you change here applies to this run only.</div>
         </div>
         <div id="spawn-name-row">
@@ -372,8 +372,8 @@
       <span class="pg-group" role="presentation">Agents</span>
       <span class="pg-group" role="presentation">Access</span>
       <span class="pg-group" role="presentation">App</span>
-      <button type="button" class="t on" data-tab="manage" role="tab" aria-selected="true" aria-controls="manage"><svg data-uicon="id-card" width="15" height="15" aria-hidden="true"></svg>Profiles</button>
-      <div id="pf-navlist" role="group" aria-label="Profiles"></div>
+      <button type="button" class="t on" data-tab="manage" role="tab" aria-selected="true" aria-controls="manage"><svg data-uicon="id-card" width="15" height="15" aria-hidden="true"></svg>Projects</button>
+      <div id="pf-navlist" role="group" aria-label="Projects and templates"></div>
       <button type="button" class="t" data-tab="creds" role="tab" aria-selected="false" aria-controls="creds"><svg data-uicon="key-round" width="15" height="15" aria-hidden="true"></svg>Credentials</button>
       <button type="button" class="t" data-tab="vmfolders" role="tab" aria-selected="false" aria-controls="vmfolders" hidden><svg data-uicon="hard-drive" width="15" height="15" aria-hidden="true"></svg>VM folders</button>
       <button type="button" class="t" data-tab="wsroots" role="tab" aria-selected="false" aria-controls="wsroots"><svg data-uicon="folders" width="15" height="15" aria-hidden="true"></svg>Workspace roots</button>

@@ -61,6 +61,21 @@ test("loadProfiles reports success/failure and keeps the picked profile", () => 
   assert.match(text, /profiles\.some\(\(p\) => p\.name === prev\)/);
 });
 
+test("loadProfiles fills #agent with a Projects and a Templates optgroup from pfGroups (behaviour: projects-lists.test.js)", () => {
+  const { text } = body("loadProfiles");
+  assert.match(text, /pfGroups\(profiles,/);
+  assert.match(text, /createElement\("optgroup"\)/);
+  assert.match(text, /PF_PROJECTS/);
+  assert.match(text, /PF_TEMPLATES/);
+  assert.match(body("spawnAdoptProfile").text, /pfKind\(prof,/);
+});
+
+test("the spawn dialog's select is labelled Start from, the phone's hint says project", () => {
+  assert.match(HTML, /<label for="agent">Start from<\/label>/);
+  assert.match(HTML, /id="agent-seg" data-value="" role="group" aria-label="Start from"/);
+  assert.match(HTML, /Defaults come from the project \(Settings ⚙\)\. Anything\s+you change here applies to this run only\./);
+});
+
 test("saveProfile surfaces a failed profile reload", () => {
   const { text } = body("saveProfile");
   assert.match(text, /if \(!\(await loadProfiles\(false\)\)\) throw new Error\(/);

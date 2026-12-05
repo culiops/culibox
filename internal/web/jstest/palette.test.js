@@ -212,7 +212,7 @@ test("palettePageCommands: desktop lists Audit, Analytics and the six Settings s
   const cmds = palettePageCommands(true, { analytics: true, audit: true }, h);
   assert.deepEqual(cmds.map((c) => c.label), [
     "Audit", "Analytics",
-    "Settings · Profiles", "Settings · Agent accounts", "Settings · Credentials",
+    "Settings · Projects", "Settings · Agent accounts", "Settings · Credentials",
     "Settings · Device tokens", "Settings · Appearance", "Settings · About",
   ]);
   for (const c of cmds) assert.ok(c.kind === "settings" || c.kind === "view", c.label + " kind " + c.kind);
@@ -241,7 +241,7 @@ test("palettePageCommands: mobile keeps exactly today's two Settings entries", (
   const ran = [];
   const cmds = palettePageCommands(false, { analytics: true, audit: true }, { settings: (t) => ran.push(t) });
   assert.deepEqual(cmds.map((c) => [c.kind, c.label, c.hint]), [
-    ["settings", "Settings · Profiles", ""],
+    ["settings", "Settings · Projects", ""],
     ["settings", "Settings · Font sizes", ""],
   ]);
   cmds.forEach((c) => c.run());

@@ -197,7 +197,7 @@ test("a profile row: 30px, gap 6, name grows, a muted lock, a box only chip that
   assert.strictEqual(decls(P + " #pf-navlist .pfv-lock").get("color"), "var(--muted)", "§B1.2: the lock is muted");
 });
 
-test('"+ New profile" is the kit .link-add: accent, 12/18, padding 6px 10px, no fill on hover', () => {
+test('"+ New project" is the kit .link-add: accent, 12/18, padding 6px 10px, no fill on hover', () => {
   const add = decls(NI + "-add");
   assert.strictEqual(add.get("color"), "var(--accent)");
   assert.strictEqual(add.get("font-size"), "var(--t-sm)");

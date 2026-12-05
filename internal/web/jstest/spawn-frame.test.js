@@ -200,7 +200,7 @@ test("profile rows are the kit's two lines: name --t-md 500, sub --t-sm muted; s
   assert.match(sel, /background:\s*var\(--raise\)/);
   assert.match(sel, /border-left-color:\s*var\(--accent\)/);
   assert.match(rule(".sp-item:hover"), /background:\s*var\(--hover\)/, "hover is quieter than selected");
-  const head = rule(".sp-head");
+  const head = rule(".sp-grp");
   assert.match(head, /padding:\s*var\(--sp-1\) var\(--sp-2\) 6px/);
   assert.match(head, /font-weight:\s*var\(--w-semibold\)/);
 });

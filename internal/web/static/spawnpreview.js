@@ -51,9 +51,10 @@ function spawnTierOf(profile, boxRuntime) {
 // "private copy of ~/culiops-agent-box"), the way every other path on the page is: shortPath (fsops.js) reads the page's
 // HOME_DIR and leaves a path outside home whole.
 // Its callers are the New session list and the empty state, both desktop-only.
+// opts.noCopy drops the "private copy of …" part: a Project's row already shows that folder as its own line (pfFolder).
 // boxRuntime is passed only once /api/meta has answered (`metaLoaded ? boxRuntime : undefined`): its "" before that reads as
 // "no box layer" and would call every box profile "needs a box · unavailable"; undefined falls back to the profile's own runtime.
-function profileTouchLine(p, boxRuntime) {
+function profileTouchLine(p, boxRuntime, opts) {
   const prof = p || {};
   // No box layer and the profile needs one (it asks for box, or holds a private copy or a readable folder): it will not run
   // on this machine, so it must not read like a host profile (#142).
@@ -63,7 +64,7 @@ function profileTouchLine(p, boxRuntime) {
   if (aws.length) parts.push("aws " + aws.join(", "));
   if (gh.length) parts.push("gh " + gh.join(", "));
   if (tok.length) parts.push("tok " + tok.join(", "));
-  if (prof.clone_of) parts.push("private copy of " + spawnDep("shortPath", "./fsops.js")(prof.clone_of));
+  if (prof.clone_of && !(opts && opts.noCopy)) parts.push("private copy of " + spawnDep("shortPath", "./fsops.js")(prof.clone_of));
   // The server says Host is refused for this profile (S1 host_block): the row says so in two words; the sentence is the dialog's.
   if (typeof prof.host_block === "string" && prof.host_block !== "") parts.push("box only");
   return parts.join(" · ");
@@ -74,6 +75,65 @@ function profileTouchLine(p, boxRuntime) {
 function profileKind(p) {
   if (spawnIsShellProfile(p)) return "shell";
   return spawnDep("claudeKindOf", "./claudemark.js")(p) ? "claude" : "";
+}
+
+// The two groups the New session list, the phone's Start from select and the Settings nav draw (#414).
+const PF_PROJECTS = "Projects";
+const PF_TEMPLATES = "Templates";
+
+// pfSamePath: two paths name the same folder: a leading ~ is expanded, a trailing slash ignored, an empty side never matches.
+// The same rule as tierpick.js tierSamePath/tierNormPath, copied under its own name because that script loads after this one and
+// a bare `require` of this file (the jstest) has no tierpick.js; projects.test.js checks the two agree.
+function pfSamePath(a, b, home) {
+  const norm = (v) => {
+    let s = String(v == null ? "" : v).trim();
+    if (s === "") return "";
+    if (home && (s === "~" || s.startsWith("~/"))) s = String(home) + s.slice(1);
+    s = s.replace(/\/+$/, "");
+    return s === "" ? "/" : s;
+  };
+  const x = norm(a), y = norm(b);
+  return x !== "" && y !== "" && x === y;
+}
+
+// pfFolder: the folder a Project is about: its private copy's source (clone_of), else its default_cwd; "" for none.
+function pfFolder(profile) {
+  const p = profile || {};
+  return p.clone_of || p.default_cwd || "";
+}
+
+// pfKind: "project" or "template", derived from the folder, never stored (spec 6). A Template has no folder of its own: no
+// clone_of, and a default_cwd that is empty or the home folder itself. Desk is always a Template. A config.json agent follows the
+// same rule: with a folder it is a Project (read-only, with its lock).
+function pfKind(profile, home) {
+  const p = profile || {};
+  if (p.desk === true) return "template";
+  if (typeof p.clone_of === "string" && p.clone_of !== "") return "project";
+  const cwd = typeof p.default_cwd === "string" ? p.default_cwd.trim() : "";
+  if (cwd === "" || cwd.replace(/\/+$/, "") === "~" || pfSamePath(cwd, home, home)) return "template";
+  return "project";
+}
+
+// pfTemplateRank: the order of the Templates group: config.json agents (API order), then the built-ins (the detected shell),
+// then Desk, then the user's own templates (A-Z).
+function pfTemplateRank(p) {
+  if (p.desk === true) return 2;
+  if (p.source === "config") return 0;
+  if (p.source === "builtin") return 1;
+  return 3;
+}
+
+// pfGroups: the profiles as {projects, templates}. Projects A-Z. Templates by pfTemplateRank; the first three ranks keep the
+// order the API gave (Array.sort is stable), the user's templates sort by name.
+function pfGroups(profiles, home) {
+  const list = Array.isArray(profiles) ? profiles : [];
+  const byName = (a, b) => String(a.name).localeCompare(String(b.name));
+  const projects = list.filter((p) => pfKind(p, home) === "project").sort(byName);
+  const templates = list.filter((p) => pfKind(p, home) === "template").sort((a, b) => {
+    const ra = pfTemplateRank(a), rb = pfTemplateRank(b);
+    return ra !== rb ? ra - rb : ra === 3 ? byName(a, b) : 0;
+  });
+  return { projects, templates };
 }
 
 // spawnNeedsBox: a session of this profile is refused without a box layer: the one rule of the profile page's Runs in block
@@ -737,5 +797,5 @@ function spawnNamePlaceholder(cwd) {
 }
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { OWN_LOGIN_BINDING, OWN_LOGIN_MACHINE, OWN_LOGIN_VALUE, ownLoginNoPush, ownLoginChoices, spawnIsShellProfile, profileTouchLine, profileKind, reachRows, reachSignIn, reachModel, pickSpawnProfile, pickSpawnCwd, spawnCwdChoice, spawnCwdReselect, spawnGroupHolds, spawnBoxOwnedHit, spawnBoxOwnedLine, spawnWsNoteFor, spawnAcctHint, spawnNamePlaceholder, spawnHotkeyAction, spawnStoreLocked, spawnTierOf, ghReachValue, spawnNeedsBox, spawnBoxGate, spawnPhoneGate, spawnReachNeedsBox, spawnBoxRefusalLine };
+  module.exports = { OWN_LOGIN_BINDING, OWN_LOGIN_MACHINE, OWN_LOGIN_VALUE, ownLoginNoPush, ownLoginChoices, spawnIsShellProfile, profileTouchLine, profileKind, PF_PROJECTS, PF_TEMPLATES, pfSamePath, pfFolder, pfKind, pfGroups, reachRows, reachSignIn, reachModel, pickSpawnProfile, pickSpawnCwd, spawnCwdChoice, spawnCwdReselect, spawnGroupHolds, spawnBoxOwnedHit, spawnBoxOwnedLine, spawnWsNoteFor, spawnAcctHint, spawnNamePlaceholder, spawnHotkeyAction, spawnStoreLocked, spawnTierOf, ghReachValue, spawnNeedsBox, spawnBoxGate, spawnPhoneGate, spawnReachNeedsBox, spawnBoxRefusalLine };
 }

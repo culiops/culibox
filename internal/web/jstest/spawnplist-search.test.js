@@ -37,7 +37,9 @@ test("renderSpawnPlist keeps the search input: full build only without it, else 
 
 test("the search input is built outside the rows, with the placeholder", () => {
   const b = body(panel, "spawnPlistSearchInput");
-  assert.match(b, /Filter profiles/);
+  assert.match(b, /placeholder = "Search"/);
+  assert.match(b, /setAttribute\("aria-label", "Search projects and templates"\)/);
+  assert.doesNotMatch(b, /Filter profiles/);
   assert.match(b, /sp-search/);
   assert.match(b, /spawnPlistSearchKey/);
 });
@@ -84,7 +86,20 @@ test("the filter hides with the hidden attribute (never removes rows) and names 
   assert.match(b, /profileMatches\(/);
   assert.match(b, /\.hidden\s*=/);
   assert.match(b, /sp-empty/);
-  assert.match(b, /No profile matches "/);
+  assert.match(b, /Nothing matches "/);
+  assert.doesNotMatch(b, /No profile matches/);
+});
+
+test("the list has no Profile heading: the groups are Projects and Templates headings, drawn from pfGroups", () => {
+  const b = body(panel, "renderSpawnPlist");
+  assert.doesNotMatch(b, /sp-head/);
+  assert.doesNotMatch(b, /"Profile"/);
+  assert.match(b, /pfGroups\(profiles/);
+  assert.match(b, /PF_PROJECTS/);
+  assert.match(b, /PF_TEMPLATES/);
+  assert.match(b, /"sp-grp"/);
+  const html = read("index.html");
+  assert.match(html, /<div id="spawn-plist" role="group" aria-label="Projects and templates"><\/div>/);
 });
 
 test("the query resets on every open, before the list is built", () => {
