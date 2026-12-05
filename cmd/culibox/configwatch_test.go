@@ -580,7 +580,7 @@ func TestConfigWatchHidesLongUndefinedReferences(t *testing.T) {
 				`config: agent "a": github.owners[0].app %s is not defined in github_apps`},
 			{"mcp extra", agent(`"tokens":["svc"]`) + `,"static_tokens":[{"name":"svc","value":{"type":"store","id":"v1"},"env":["SVC_TOKEN"],` +
 				hosts + `,"mcp":{"server":"s","command":"c","extra":["` + v + `"]}}]`,
-				`config: static_tokens["svc"].mcp.extra: %s is not a defined entry`},
+				`config: static_tokens["svc"].mcp.extra[0] %s is not a defined entry`},
 		}
 	}
 	n := 0

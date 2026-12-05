@@ -188,7 +188,8 @@ func (c *configWatch) evaluate(cur cfgStamp) web.ConfigState {
 			return st
 		}
 		// What serve's start does with the file (see startChecker); parse only
-		// when no check was set. Its message names fields, never values.
+		// when no check was set. Its message names fields and quotes values;
+		// scrubMessage hides the quoted ones before the banner shows it.
 		check := c.check
 		if check == nil {
 			check = func(p string) error { _, err := config.Load(p); return err }
@@ -398,7 +399,7 @@ var looseNameShape = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9 ._-]{0,63}$`)
 
 // entryNames is every entry name in cfg (the merged config, so credentials.json
 // entries count too): the definitions first, then the references that are
-// defined or look like a name a person typed.
+// defined or are short enough to be a name a person typed (refShownBelow).
 func entryNames(cfg config.Config) map[string]bool {
 	names := map[string]bool{}
 	loose := func(s string) {

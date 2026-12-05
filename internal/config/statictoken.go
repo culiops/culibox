@@ -329,9 +329,9 @@ func ValidateStaticTokens(entries []StaticToken) error {
 		if e.MCP == nil {
 			continue
 		}
-		for _, x := range e.MCP.Extra {
+		for i, x := range e.MCP.Extra {
 			if !names[x] {
-				return fmt.Errorf("static_tokens[%q].mcp.extra: %q is not a defined entry", e.Name, x)
+				return fmt.Errorf("static_tokens[%q].mcp.extra[%d] %q is not a defined entry", e.Name, i, x)
 			}
 			other, _ := TokenByName(entries, x)
 			mine := e.Names()
