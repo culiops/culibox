@@ -2450,8 +2450,9 @@ func (m *Manager) ClaimForGrant(ctx context.Context, cwd, self string) (GrantBlo
 // another instance's box, an unreadable or unlabelled row blocks) with that
 // match. A box whose workspace covers none of those folders (one below cwd's
 // folder, say) is left alone: git run in cwd never walks into it. A folder that
-// does not exist yet is judged through its nearest parent that does. A walk that cannot finish (a link loop, a name that cannot be read) is
-// an error: where the Host session would start cannot be told.
+// does not exist yet is judged through its nearest parent that does. A walk
+// that cannot finish (a link loop, a name that cannot be read) is an error:
+// where the Host session would start cannot be told.
 func (m *Manager) ClaimCovering(ctx context.Context, cwd, self string, also ...string) (GrantBlock, error) {
 	if err := m.lockOp(ctx); err != nil {
 		return GrantBlock{}, fmt.Errorf("box: waiting for a box operation to finish: %w", err)

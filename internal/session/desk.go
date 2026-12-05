@@ -303,8 +303,10 @@ const deskClaimTimeout = 30 * time.Second
 // to the folder, so a Host spawn also has CuliBox stop the idle boxes that can
 // write its folder or change where its path leads (invisible: no session uses
 // them). A box with a live session is refused through that session by holdDesk
-// already; a box that cannot be stopped, a check that fails, or another
-// instance's box refuses the spawn. Docker not running means no box runs, so it
+// already, except a live box outside Desk whose folder holds a link on the path
+// (it has no Desk role) and a live box whose session has no known workspace: the
+// claim refuses those. A box that cannot be stopped, a check that fails, or
+// another instance's box refuses the spawn. Docker not running means no box runs, so it
 // goes on. The reservation is held throughout, so no boxed Desk spawn can join
 // the idle box meanwhile, and m.mu is never held across the stop. On an error
 // the reservation is released.
@@ -346,6 +348,12 @@ func (m *Manager) takeDeskHold(dk DeskPrep, use deskUse) (func(), error) {
 			log.Printf("desk: no box can be running (%v), so none uses the folder", err)
 		case err != nil:
 			log.Printf("desk: checking the boxes over the folder: %v", err)
+			// A walk that failed inside the claim (a link on the path became a loop
+			// since the first look) is no Docker failure: the folder's own read says
+			// which, with its own step.
+			if _, gerr := desk.GitFolder(dk.Path(), use.path, foldCase); gerr != nil {
+				return fail(gerr)
+			}
 			return fail(desk.BoxCheckFailedError())
 		case gb.Stopping:
 			return fail(desk.BoxOverDeskError())

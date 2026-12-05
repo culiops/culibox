@@ -147,10 +147,10 @@ func DeskBusyError(hostSpawn bool, who string, many bool) error {
 	}
 	if hostSpawn {
 		return &deskError{kind: ErrDeskBusy,
-			msg: subject + " " + verb + " boxed with write access to this folder, and a box can leave a .git there that git on this machine would follow, so CuliBox does not start a host session here while " + they + " " + verb + ". Stop " + stopObj(many) + " first."}
+			msg: subject + " " + verb + " boxed with write access to this folder or to a link in its path, and a box can leave a .git there, or point that link at one, that git on this machine would follow, so CuliBox does not start a host session here while " + they + " " + verb + ". Stop " + stopObj(many) + " first."}
 	}
 	return &deskError{kind: ErrDeskBusy,
-		msg: subject + " " + verb + " on the host in this folder or inside it, and a box that can write this folder could leave a .git there that the host session would follow, so CuliBox does not start one while " + they + " " + verb + ". Stop " + stopObj(many) + " first."}
+		msg: subject + " " + verb + " on the host in this folder, inside it, or through a link in it, and a box that can write this folder could leave a .git there, or point that link at one, that the host session would follow, so CuliBox does not start one while " + they + " " + verb + ". Stop " + stopObj(many) + " first."}
 }
 
 func stopObj(many bool) string {
@@ -170,14 +170,14 @@ func stopObj(many bool) string {
 // stopped yet.
 func BoxOverDeskError() error {
 	return &deskError{kind: ErrDeskBusy,
-		msg: "A box over this folder is still stopping and CuliBox could not remove it yet, so it does not start a host session here. Try again in a moment."}
+		msg: "A box over this folder or over a link in its path is still stopping and CuliBox could not remove it yet, so it does not start a host session here. Try again in a moment."}
 }
 
 // BoxRunningOverDeskError: a box over the folder that CuliBox may not stop is
 // running (a live session uses it, or it is another instance's).
 func BoxRunningOverDeskError() error {
 	return &deskError{kind: ErrDeskBusy,
-		msg: "A box over this folder is still running, so CuliBox does not start a host session here. Stop the sessions that use it first."}
+		msg: "A box over this folder or over a link in its path is still running, so CuliBox does not start a host session here. Stop the sessions that use it first."}
 }
 
 // BoxNotOursOverDeskError: a box over the folder that CuliBox may not stop and
@@ -185,7 +185,7 @@ func BoxRunningOverDeskError() error {
 // container whose labels cannot be read). The step is to stop or remove that box.
 func BoxNotOursOverDeskError() error {
 	return &deskError{kind: ErrDeskBusy,
-		msg: "A box that may use this folder is running and no session of this CuliBox uses it, so CuliBox does not start a host session here. Stop or remove that box (the CuliBox log says which), then start again."}
+		msg: "A box that may use this folder or a link in its path is running and no session of this CuliBox uses it, so CuliBox does not start a host session here. Stop or remove that box (the CuliBox log says which), then start again."}
 }
 
 // BoxCheckFailedError: the check for a box over the folder did not finish (Docker

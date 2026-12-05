@@ -47,8 +47,9 @@ func (w Walk) Forms() []string {
 // ends the walk (see Walk.Folder), as does a name that is not a folder with more
 // names after it. More than maxLinkHops links (a loop) is an error wrapping
 // syscall.ELOOP, and a name that cannot be read (EACCES, a name too long) is
-// that error: callers fail closed on both. For a path that exists, Folder is
-// what filepath.EvalSymlinks answers, which Wrap resolves a workspace with.
+// that error: callers fail closed on both. For a cleaned path that exists,
+// Folder is what filepath.EvalSymlinks answers, which Wrap resolves a workspace
+// with.
 func WalkPath(p string) (Walk, error) {
 	abs, err := filepath.Abs(p)
 	if err != nil {

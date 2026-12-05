@@ -767,7 +767,7 @@ func TestDeskHoldRefusesHostWhileBoxInDesk(t *testing.T) {
 	bs, err := h.boxed(t, h.dp)
 	b := h.live(t, bs, err)
 	_, err = h.host(t, h.dp)
-	wantBusy(t, err, b.Info().Name, "runs boxed with write access to this folder", "does not start a host session here while it runs. Stop it first.")
+	wantBusy(t, err, b.Info().Name, "runs boxed with write access to this folder or to a link in its path", "does not start a host session here while it runs. Stop it first.")
 	if strings.Contains(err.Error(), "or start this session in a box") {
 		t.Fatalf("a box is refused here too, it does not clear it: %q", err)
 	}
@@ -796,7 +796,7 @@ func TestDeskHoldRefusesBoxWhileHostInDesk(t *testing.T) {
 	hh := h.live(t, hs, err)
 	for _, cwd := range []string{h.dp, h.ws} {
 		_, err = h.boxed(t, cwd)
-		wantBusy(t, err, hh.Info().Name, "runs on the host in this folder or inside it", "does not start one while it runs. Stop it first.")
+		wantBusy(t, err, hh.Info().Name, "runs on the host in this folder, inside it, or through a link in it", "does not start one while it runs. Stop it first.")
 	}
 	if n := len(h.m.List()); n != 1 {
 		t.Fatalf("%d sessions after refused spawns, want 1", n)
@@ -1040,16 +1040,16 @@ func TestDeskHoldRefusesHostWhileABoxOverDeskStaysUp(t *testing.T) {
 	}
 
 	claim(box.GrantBlock{Why: "box ab-x uses /h/culibox; its sessions have ended but it could not be removed, try again", Stopping: true}, nil)
-	refused("A box over this folder is still stopping and CuliBox could not remove it yet, so it does not start a host session here. Try again in a moment.", "ab-x", "/h/culibox", "start this session in a box")
+	refused("A box over this folder or over a link in its path is still stopping and CuliBox could not remove it yet, so it does not start a host session here. Try again in a moment.", "ab-x", "/h/culibox", "start this session in a box")
 
 	// A live box of this instance: its sessions can be stopped.
-	const running = "A box over this folder is still running, so CuliBox does not start a host session here. Stop the sessions that use it first."
+	const running = "A box over this folder or over a link in its path is still running, so CuliBox does not start a host session here. Stop the sessions that use it first."
 	claim(box.GrantBlock{Box: "ab-x", Why: "another box (instance 9f3a1c) uses /h/culibox; stop the session in it first"}, nil)
 	refused(running, "9f3a1c", "still stopping", "/h/culibox", "ab-x")
 	// No session of this CuliBox behind it (another instance's box, an unreadable
 	// row, a box with no workspace label, an older CuliBox's box): the step is to
 	// stop or remove that box, and the sentence names no box, instance or path.
-	const foreign = "A box that may use this folder is running and no session of this CuliBox uses it, so CuliBox does not start a host session here. Stop or remove that box (the CuliBox log says which), then start again."
+	const foreign = "A box that may use this folder or a link in its path is running and no session of this CuliBox uses it, so CuliBox does not start a host session here. Stop or remove that box (the CuliBox log says which), then start again."
 	claim(box.GrantBlock{Why: "another box (instance 9f3a1c) uses /h/culibox; stop the session in it first"}, nil)
 	refused(foreign, "9f3a1c", "still stopping", "/h/culibox", "Stop the sessions that use it")
 	claim(box.GrantBlock{Why: `container "ab-odd" carries CuliBox labels that cannot be read, so it may use /h/culibox; remove it first`}, nil)
@@ -1076,6 +1076,32 @@ func TestDeskHoldRefusesHostWhileABoxOverDeskStaysUp(t *testing.T) {
 		hs, err := h.host(t, h.dp)
 		h.live(t, hs, err)
 		h.noPending(t)
+	}
+}
+
+// A claim that fails for a reason that is not Docker's, because a link on the
+// Host folder became a loop after the spawn's first look, says the folder cannot
+// be resolved (with its step), not "Docker did not answer"; the reservation is
+// released. The claimer makes the loop itself, so there is no race.
+func TestDeskClaimErrorOnAFolderThatDoesNotResolveSaysSo(t *testing.T) {
+	h := newHoldSetup(t)
+	loop := filepath.Join(h.dp, "loop")
+	h.boxes.claimFn = func(string, string) (box.GrantBlock, error) {
+		if err := os.Symlink(loop, loop); err != nil {
+			t.Fatal(err)
+		}
+		return box.GrantBlock{}, errors.New("box: walking the folder: too many links")
+	}
+	_, err := h.host(t, loop)
+	if !errors.Is(err, desk.ErrGitInDesk) || errors.Is(err, desk.ErrDeskBusy) ||
+		!strings.Contains(err.Error(), "cannot resolve "+loop) ||
+		!strings.Contains(err.Error(), "Start the session in another folder.") ||
+		strings.Contains(err.Error(), "Docker") {
+		t.Fatalf("err = %q, want the unresolved-folder refusal for %s", err, loop)
+	}
+	h.noPending(t)
+	if n := len(h.m.List()); n != 0 {
+		t.Fatalf("%d sessions after the refused spawn", n)
 	}
 }
 
