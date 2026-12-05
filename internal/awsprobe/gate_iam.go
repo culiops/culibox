@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
@@ -91,31 +92,109 @@ func (g iamGate) RoleARN(ctx context.Context, roleName string) (string, error) {
 	return aws.ToString(out.Role.Arn), nil
 }
 
+// policyDocsParallel bounds the IAM reads PolicyDocs has in flight at once.
+// IAM has one region, so each read is a round trip there: about 285 ms from
+// Singapore (measured 2026-12-05). Read one after another, a role with six
+// managed policies took about 4 s, which with the sign-in passed the guardrail
+// check's deadline every time (#331). Eight together stays well below IAM's
+// request rate for one caller.
+const policyDocsParallel = 8
+
 // PolicyDocs returns every inline policy and the default version of every
 // attached managed policy, reading every page. Any failure fails the whole
-// call: a dropped Allow document would make the gate laxer.
+// call: a dropped Allow document would make the gate laxer. The two lists are
+// read together, then the documents, at most policyDocsParallel at once; the
+// result keeps the order inline documents first, each list in its own order.
 func (g iamGate) PolicyDocs(ctx context.Context, roleName string) ([]string, error) {
-	var docs []string
-	inline := iam.NewListRolePoliciesPaginator(g.iam, &iam.ListRolePoliciesInput{RoleName: aws.String(roleName)})
-	for inline.HasMorePages() {
-		page, err := inline.NextPage(ctx)
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	var (
+		mu    sync.Mutex
+		first error
+	)
+	fail := func(err error) {
+		mu.Lock()
+		if first == nil {
+			first = err
+			cancel() // the other reads stop: their errors are not the cause
+		}
+		mu.Unlock()
+	}
+	var names, arns []string
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		var err error
+		if names, err = g.inlineNames(ctx, roleName); err != nil {
+			fail(err)
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		var err error
+		if arns, err = g.attachedARNs(ctx, roleName); err != nil {
+			fail(err)
+		}
+	}()
+	wg.Wait()
+	if first != nil {
+		return nil, first
+	}
+	docs := make([]string, len(names)+len(arns))
+	sem := make(chan struct{}, policyDocsParallel)
+	read := func(i int, f func() (string, error)) {
+		defer wg.Done()
+		select {
+		case sem <- struct{}{}:
+		case <-ctx.Done():
+			fail(ctx.Err())
+			return
+		}
+		defer func() { <-sem }()
+		d, err := f()
+		if err != nil {
+			fail(err)
+			return
+		}
+		docs[i] = d
+	}
+	for i, name := range names {
+		wg.Add(1)
+		go read(i, func() (string, error) { return g.inlineDoc(ctx, roleName, name) })
+	}
+	for i, arn := range arns {
+		wg.Add(1)
+		go read(len(names)+i, func() (string, error) { return g.managedDoc(ctx, arn) })
+	}
+	wg.Wait()
+	if first != nil {
+		return nil, first
+	}
+	return docs, nil
+}
+
+// inlineNames lists the role's inline policy names, every page.
+func (g iamGate) inlineNames(ctx context.Context, roleName string) ([]string, error) {
+	var names []string
+	p := iam.NewListRolePoliciesPaginator(g.iam, &iam.ListRolePoliciesInput{RoleName: aws.String(roleName)})
+	for p.HasMorePages() {
+		page, err := p.NextPage(ctx)
 		if err != nil {
 			return nil, fmt.Errorf("iam:ListRolePolicies: %w", err)
 		}
-		for _, name := range page.PolicyNames {
-			out, err := g.iam.GetRolePolicy(ctx, &iam.GetRolePolicyInput{RoleName: aws.String(roleName), PolicyName: aws.String(name)})
-			if err != nil {
-				return nil, fmt.Errorf("iam:GetRolePolicy %s: %w", name, err)
-			}
-			if aws.ToString(out.PolicyDocument) == "" {
-				return nil, fmt.Errorf("iam:GetRolePolicy %s: empty document", name)
-			}
-			docs = append(docs, aws.ToString(out.PolicyDocument))
-		}
+		names = append(names, page.PolicyNames...)
 	}
-	attached := iam.NewListAttachedRolePoliciesPaginator(g.iam, &iam.ListAttachedRolePoliciesInput{RoleName: aws.String(roleName)})
-	for attached.HasMorePages() {
-		page, err := attached.NextPage(ctx)
+	return names, nil
+}
+
+// attachedARNs lists the ARNs of the role's attached managed policies, every
+// page.
+func (g iamGate) attachedARNs(ctx context.Context, roleName string) ([]string, error) {
+	var arns []string
+	p := iam.NewListAttachedRolePoliciesPaginator(g.iam, &iam.ListAttachedRolePoliciesInput{RoleName: aws.String(roleName)})
+	for p.HasMorePages() {
+		page, err := p.NextPage(ctx)
 		if err != nil {
 			return nil, fmt.Errorf("iam:ListAttachedRolePolicies: %w", err)
 		}
@@ -124,24 +203,41 @@ func (g iamGate) PolicyDocs(ctx context.Context, roleName string) ([]string, err
 			if arn == "" {
 				return nil, errors.New("iam:ListAttachedRolePolicies: attached policy without an ARN")
 			}
-			pol, err := g.iam.GetPolicy(ctx, &iam.GetPolicyInput{PolicyArn: aws.String(arn)})
-			if err != nil {
-				return nil, fmt.Errorf("iam:GetPolicy %s: %w", arn, err)
-			}
-			if pol.Policy == nil || aws.ToString(pol.Policy.DefaultVersionId) == "" {
-				return nil, fmt.Errorf("iam:GetPolicy %s: no default version", arn)
-			}
-			ver, err := g.iam.GetPolicyVersion(ctx, &iam.GetPolicyVersionInput{PolicyArn: aws.String(arn), VersionId: pol.Policy.DefaultVersionId})
-			if err != nil {
-				return nil, fmt.Errorf("iam:GetPolicyVersion %s: %w", arn, err)
-			}
-			if ver.PolicyVersion == nil || aws.ToString(ver.PolicyVersion.Document) == "" {
-				return nil, fmt.Errorf("iam:GetPolicyVersion %s: empty document", arn)
-			}
-			docs = append(docs, aws.ToString(ver.PolicyVersion.Document))
+			arns = append(arns, arn)
 		}
 	}
-	return docs, nil
+	return arns, nil
+}
+
+// inlineDoc is one inline policy's document.
+func (g iamGate) inlineDoc(ctx context.Context, roleName, name string) (string, error) {
+	out, err := g.iam.GetRolePolicy(ctx, &iam.GetRolePolicyInput{RoleName: aws.String(roleName), PolicyName: aws.String(name)})
+	if err != nil {
+		return "", fmt.Errorf("iam:GetRolePolicy %s: %w", name, err)
+	}
+	if aws.ToString(out.PolicyDocument) == "" {
+		return "", fmt.Errorf("iam:GetRolePolicy %s: empty document", name)
+	}
+	return aws.ToString(out.PolicyDocument), nil
+}
+
+// managedDoc is the default version's document of one managed policy.
+func (g iamGate) managedDoc(ctx context.Context, arn string) (string, error) {
+	pol, err := g.iam.GetPolicy(ctx, &iam.GetPolicyInput{PolicyArn: aws.String(arn)})
+	if err != nil {
+		return "", fmt.Errorf("iam:GetPolicy %s: %w", arn, err)
+	}
+	if pol.Policy == nil || aws.ToString(pol.Policy.DefaultVersionId) == "" {
+		return "", fmt.Errorf("iam:GetPolicy %s: no default version", arn)
+	}
+	ver, err := g.iam.GetPolicyVersion(ctx, &iam.GetPolicyVersionInput{PolicyArn: aws.String(arn), VersionId: pol.Policy.DefaultVersionId})
+	if err != nil {
+		return "", fmt.Errorf("iam:GetPolicyVersion %s: %w", arn, err)
+	}
+	if ver.PolicyVersion == nil || aws.ToString(ver.PolicyVersion.Document) == "" {
+		return "", fmt.Errorf("iam:GetPolicyVersion %s: empty document", arn)
+	}
+	return aws.ToString(ver.PolicyVersion.Document), nil
 }
 
 // Simulate runs SimulatePrincipalPolicy on roleARN in batches of
