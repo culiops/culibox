@@ -1044,7 +1044,7 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 		Terminal:         terminal.NewAttachHandler(mgr.Get),
 		BoxRuntime:       layerRuntime(layer),
 		BoxImage:         boxImageHook(cfg, dataDir, layerImageFacts(layer)),
-		ConfigState:      newConfigWatch(watchedConfigPath(doctorIn.Source), asService).State,
+		ConfigState:      newStartConfigWatch(doctorIn.Source, explicitConfig, home, dataDir, asService).State,
 		BoxSetup:         boxSetupHook(layer, dataDir, explicitConfigPath(doctorIn.Source.Path, explicitConfig)),
 		CloneUnavailable: cloneUnavailableReason(h),
 		CloneEstimate:    cloneEstimateFunc(h),
