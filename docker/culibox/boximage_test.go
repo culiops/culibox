@@ -2215,3 +2215,31 @@ func TestImageInfoJSONNames(t *testing.T) {
 		t.Errorf("a zero Created must be omitted: %s", b)
 	}
 }
+
+func TestPublishedDigest(t *testing.T) {
+	hex64 := strings.Repeat("a", 64)
+	exact := PublishedRepo + "@sha256:" + hex64
+	for _, in := range []string{exact, PublishedRepo + ":2026-12-01-abc1234@sha256:" + hex64} {
+		got, ok := PublishedDigest(in)
+		if !ok || got != exact {
+			t.Errorf("PublishedDigest(%q) = %q, %v; want %q, true", in, got, ok, exact)
+		}
+	}
+	for _, in := range []string{
+		"",
+		PublishedRepo + ":base",
+		"ghcr.io/culiops/agent-box@sha256:" + hex64,
+		"ghcr.io/culiops/culibox-cache@sha256:" + hex64,
+		"ghcr.io/culiops/culibox/x@sha256:" + hex64,
+		PublishedRepo + "@sha256:" + hex64[:63],
+		PublishedRepo + "@sha256:" + strings.Repeat("A", 64),
+		PublishedRepo + "@sha256:" + hex64 + "a",
+		PublishedRepo + ":@sha256:" + hex64,
+		PublishedRepo + ":a b@sha256:" + hex64,
+		PublishedRepo + "@sha256:" + hex64 + "\n",
+	} {
+		if got, ok := PublishedDigest(in); ok || got != "" {
+			t.Errorf("PublishedDigest(%q) = %q, %v; want \"\", false", in, got, ok)
+		}
+	}
+}
