@@ -773,3 +773,30 @@ func TestGuardrailCacheKeepsTheLaterStartedCheck(t *testing.T) {
 		t.Fatalf("a check started at the same time must replace it (last wins): %+v", got)
 	}
 }
+
+// KickGuardrail is the check the daemon runs at boot for a session that
+// survived a restart: it fills GuardrailOf, in the background, once.
+func TestKickGuardrailChecksASurvivingSessionsBindings(t *testing.T) {
+	b, fm, _, _ := setup(t, nil)
+	b.SetPolicyReader((&fakeReader{docs: []string{powerUserDoc, guardrailDoc(t)}}).reader())
+	if got := b.GuardrailOf(*elevBnd()); got.Reason != awsprobe.ReasonNotChecked {
+		t.Fatalf("a fresh broker has nothing cached: %+v", got)
+	}
+	b.KickGuardrail("aws-1", "aws", elevBindings())
+	b.probeWG.Wait()
+	if got := b.GuardrailOf(*elevBnd()); got.State != awsprobe.GuardrailAttached {
+		t.Fatalf("after the kick: %+v", got)
+	}
+	if fm.callCount() != 1 {
+		t.Fatalf("mints %d", fm.callCount())
+	}
+	// After StopProbes no check starts.
+	b2, fm2, _, _ := setup(t, nil)
+	b2.SetPolicyReader((&fakeReader{docs: []string{guardrailDoc(t)}}).reader())
+	b2.StopProbes(time.Second)
+	b2.KickGuardrail("aws-1", "aws", elevBindings())
+	b2.probeWG.Wait()
+	if fm2.callCount() != 0 {
+		t.Fatalf("a check started after StopProbes: %d mints", fm2.callCount())
+	}
+}

@@ -468,6 +468,21 @@ test("grantPanel: guardrailUnverified and guardrailReason come from the picked b
   assert.strictEqual(grantPanel(null, st({ "": "unverified" }), conns, "a", NOW).guardrailUnverified, false, "the legacy key is not a connection's");
 });
 
+// #331: a role never checked since CuliBox started (a restart empties the cache) is not "could not check".
+test("guardrailUnverifiedWarning: not_checked has its own sentence and one command", () => {
+  const NOT_CHECKED = { text: "CuliBox has not checked the write role for agentbox-write-guardrail since it started. If the guardrail is missing, this window keeps the older limits and some credential, audit and data-sharing calls stay open. To check it now, run:", command: "culibox doctor" };
+  assert.deepStrictEqual(e.guardrailUnverifiedWarning("not_checked"), NOT_CHECKED);
+  assert.ok(!/could not check/.test(NOT_CHECKED.text));
+  // grantFields: unverified + not_checked reaches the panel for the legacy key "" and a named connection.
+  const st = { elevate: { guardrail: { "": "unverified", a: "unverified" }, guardrail_reason: { "": "not_checked", a: "not_checked" } } };
+  const legacy = grantPanel({ elevate: { role_arn: "arn:aws:iam::1:role/w" } }, st);
+  assert.strictEqual(legacy.guardrailUnverified, true);
+  assert.strictEqual(legacy.guardrailReason, "not_checked");
+  const named = grantPanel(null, st, [{ name: "a", write_capable: true, elevate: { role_arn: "arn:aws:iam::1:role/w" } }], "a");
+  assert.strictEqual(named.guardrailUnverified, true);
+  assert.strictEqual(named.guardrailReason, "not_checked");
+});
+
 test("guardrailUnverifiedWarning: names the policy, says the window keeps the older limits, and gives one step per reason", () => {
   const LEAD = "CuliBox could not check the write role for agentbox-write-guardrail, so this window keeps the older limits; if the guardrail is missing, some credential, audit and data-sharing calls stay open.";
   assert.deepStrictEqual(e.guardrailUnverifiedWarning("missing_permissions"),

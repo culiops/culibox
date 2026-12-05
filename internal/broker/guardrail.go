@@ -212,6 +212,13 @@ func logGuardrail(role string, r awsprobe.GuardrailResult) {
 	log.Print(s)
 }
 
+// KickGuardrail is kickGuardrail for a session that already runs: the daemon
+// calls it at boot for each surviving elevatable session, because the guardrail
+// cache is in memory and the spawn's own kick ran before the restart (#331).
+func (b *Broker) KickGuardrail(sid, agent string, bs config.Bindings) {
+	b.kickGuardrail(sid, agent, bs)
+}
+
 // kickGuardrail checks, in the background, every elevate-capable connection of
 // a session being spawned, so the grant panel can warn before the click. One
 // goroutine per distinct (source profile, read role, write role), and at most

@@ -96,8 +96,13 @@ function guardrailWarning() {
 // could not answer (#331 host review): the window keeps the full policy, so it
 // must not look safer than a "missing" one. One step per reason the check gives
 // (awsprobe's enum); any other reason points at culibox doctor, which names it.
-// The reason only picks a fixed sentence: nothing from the server is shown.
+// not_checked (no check has run since CuliBox started) has its own sentence: it
+// must not say "could not check". The reason only picks a fixed sentence:
+// nothing from the server is shown.
 function guardrailUnverifiedWarning(reason) {
+  if (reason === "not_checked") {
+    return { text: "CuliBox has not checked the write role for agentbox-write-guardrail since it started. If the guardrail is missing, this window keeps the older limits and some credential, audit and data-sharing calls stay open. To check it now, run:", command: "culibox doctor" };
+  }
   const lead = "CuliBox could not check the write role for agentbox-write-guardrail, so this window keeps the older limits; if the guardrail is missing, some credential, audit and data-sharing calls stay open.";
   const steps = {
     missing_permissions: "The read role cannot read the write role's IAM policies: give it IAM read access (AWS ReadOnlyAccess has it).",

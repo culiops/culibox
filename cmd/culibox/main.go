@@ -984,6 +984,9 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 			// #360: a broker-served Host session's window closes its folder
 			// too. Host sessions reattached at boot are held as adopted boxes.
 			es.seedHostFolders(time.Now())
+			// #331: the guardrail cache is in memory; check the surviving
+			// sessions' write roles in the background so the panel is not blank.
+			es.seedGuardrails()
 			boxes.SetHostHolds(es.hostHolds)
 			api.Elevation = es
 			status.Elevation = brokerSvc.Hooks.B.Elevation

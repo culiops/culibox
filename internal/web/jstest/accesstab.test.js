@@ -1365,6 +1365,30 @@ test("the steer rail grant panel shows the unverified line too, and Grant stays 
   assert.strictEqual(lines(both).length, 0);
 });
 
+// #331: after a restart the broker holds no check result. The wire says unverified / not_checked (never an absent key),
+// and every panel shows the "has not checked" line with the one command, so it never looks like "attached".
+test("a role never checked since CuliBox started shows the not-checked line in the Access panel and the steer rail (#331)", async () => {
+  const NOT_CHECKED = "CuliBox has not checked the write role for agentbox-write-guardrail since it started. If the guardrail is missing, this window keeps the older limits and some credential, audit and data-sharing calls stay open. To check it now, run: culibox doctor Copy";
+  const m = await mount(claudeBox(), status({ elevate: { host_sessions: [], guardrail: { "culipulse-prod": "unverified" }, guardrail_reason: { "culipulse-prod": "not_checked" } } }));
+  btn(m.host, "Elevate…").click();
+  const warns = m.host.querySelectorAll(".ac-panel .ac-warn").filter((w) => w.textContent.startsWith("CuliBox has not checked"));
+  assert.strictEqual(warns.length, 1);
+  assert.strictEqual(warns[0].textContent, NOT_CHECKED);
+  assert.strictEqual(warns[0].querySelector("code").textContent, "culibox doctor");
+  assert.ok(!/could not check/.test(m.host.querySelector(".ac-panel").textContent));
+  const grant = buttons(m.host.querySelector(".ac-panel")).find((b) => /^Grant write/.test(b.textContent));
+  assert.ok(grant && grant.disabled !== true, "Grant is not disabled by the warning");
+  // The steer rail reads the same fields (the legacy key "" is covered in elevation.test.js).
+  const p = page();
+  const build = p.lex("buildElevPanel");
+  const gp = { role: "agent-ops-write", windows: [30, 60], needLabel: false, label: "", hostSessions: [], blocked: "", blockedText: "", guardrailMissing: false, guardrailUnverified: true, guardrailReason: "not_checked" };
+  const box = build({ id: "s1" }, gp, false);
+  const lines = box.querySelectorAll(".warnbox").filter((w) => w.textContent.startsWith("CuliBox has not checked"));
+  assert.strictEqual(lines.length, 1);
+  assert.strictEqual(lines[0].children[0].textContent, NOT_CHECKED);
+  assert.strictEqual(lines[0].querySelector("code").textContent, "culibox doctor");
+});
+
 // #331 (spec 8): the allow_iam line also names the boundary, only when the guardrail is attached.
 test("the allow_iam line names the permissions boundary only when the guardrail is attached (#331)", async () => {
   const BOUNDARY = " Roles and users it creates must carry the permissions boundary agentbox-workload-boundary; existing ones are not bound by it.";
