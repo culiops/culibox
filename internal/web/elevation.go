@@ -90,6 +90,18 @@ type GrantContext struct {
 	// write-capable connection would be refused now because of another
 	// connection's window or leftover write credentials; absent when none is.
 	ConnBlocked map[string]string `json:"conn_blocked,omitempty"`
+	// Guardrail is, per write-capable connection (key "" for the session's
+	// single legacy binding), the last check of its write role's CuliBox
+	// guardrail: "attached", "missing" or "unverified" (#331). A role never checked
+	// since CuliBox started is "unverified" with reason "not_checked", never
+	// absent; absent only when the session has no write-capable connection.
+	// The panel warns on "missing" and on "unverified".
+	Guardrail map[string]string `json:"guardrail,omitempty"`
+	// GuardrailReason is, for each key of Guardrail whose state is
+	// "unverified", why the check could not answer: an awsprobe.Reason enum
+	// (missing_permissions, sso_expired, timeout, not_checked, ...), never AWS error
+	// text.
+	GuardrailReason map[string]string `json:"guardrail_reason,omitempty"`
 }
 
 var sessionIDPathRe = regexp.MustCompile(`^[A-Za-z0-9._-]{1,80}$`)

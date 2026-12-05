@@ -1376,3 +1376,17 @@ test("credUseLine: what a profile's new sessions can reach, in the order account
     "Sessions of p1 started from now on can use sandbox (account 123456789012, SSO role directly) \u00b7 write windows on request (agentbox-agent-write) \u00b7 full access \u00b7 PROD");
   assert.strictEqual(credUseLine({ ...e, prod: false, mode: "sso_direct", role_arn: "", full_access: false }, "p1").includes("full access"), false);
 });
+
+// #331 rework review F1: the hint shown when allow_iam is turned on says what the grant panel says, so the place where
+// the choice is made does not read safer than the window (an existing role can be changed too).
+test("the allow_iam hint in the connection editor matches the grant panel's line", () => {
+  const fs = require("node:fs");
+  const path = require("node:path");
+  const LEAD = "With IAM changes allowed, the agent can create and use its own roles and change existing ones, so ";
+  // The editor speaks of any window (none is open there); the grant panel of this one.
+  for (const [f, tail] of [["credentials.js", "a window's blocks are advisory."], ["accesstab.js", "this window's blocks are advisory."]]) {
+    const src = fs.readFileSync(path.join(__dirname, "..", "static", f), "utf8");
+    assert.ok(src.includes(JSON.stringify(LEAD + tail)), f + " carries the allow_iam line");
+    assert.ok(!src.includes("data-read blocks are advisory"), f + " has no older, narrower wording");
+  }
+});

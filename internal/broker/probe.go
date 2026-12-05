@@ -101,6 +101,7 @@ func (b *Broker) SetSimulator(s awsprobe.Simulator) { b.sim = s }
 // Stats or the SSO state: its only side effects are an audit row per fresh
 // mint, a log line and the definite-result cache. It never fails the caller.
 func (b *Broker) ProbeBase(sid, agent string, bs config.Bindings) map[string]awsprobe.Result {
+	b.kickGuardrail(sid, agent, bs) // background; never delays the spawn (#331)
 	// An sso_direct binding has no agent role to assume or simulate: its
 	// read-only proof is the gate the spawn runs (CheckSSODirect), so it is
 	// left out here and has no key in the result.
@@ -275,9 +276,12 @@ func (b *Broker) SetBaseNotify(f func(sid, key string, r awsprobe.Result)) {
 	b.mu.Unlock()
 }
 
-// StopProbes stops starting re-probes and sso_direct flights and waits, at
-// most d, for the ones in flight to finish (each is bounded by probeTimeout), so their audit rows are
-// written before the audit store closes. For daemon shutdown.
+// StopProbes stops starting re-probes, sso_direct flights and guardrail checks
+// and waits, at most d, for the ones in flight to finish (each is bounded by
+// probeTimeout), so their audit rows are written before the audit store closes;
+// then it cancels the broker's context, which ends any check still running, and
+// waits up to a second more for those to return.
+// For daemon shutdown.
 //
 // Ordering (as revokeAsync): probeWG.Add runs under b.mu and only while
 // probeClosing is false, and probeClosing is set under b.mu before the Wait,
@@ -293,6 +297,11 @@ func (b *Broker) StopProbes(d time.Duration) {
 	select {
 	case <-idle:
 	case <-t.C:
+	}
+	b.baseCancel() // a guardrail check that outlived d ends now; none starts after probeClosing
+	select {       // and is given a moment to write its audit row and return
+	case <-idle:
+	case <-time.After(time.Second):
 	}
 }
 

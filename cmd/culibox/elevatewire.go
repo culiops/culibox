@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/culiops/culibox/internal/awsprobe"
 	"github.com/culiops/culibox/internal/box"
 	"github.com/culiops/culibox/internal/broker"
 	"github.com/culiops/culibox/internal/config"
@@ -415,6 +416,7 @@ func (e elevationService) grantContext(id string) web.GrantContext {
 		// run on every poll of GET .../aws.
 		return gc
 	}
+	gc.Guardrail, gc.GuardrailReason = e.guardrailStates(s)
 	for _, c := range s.AWSConns {
 		if c.Elevate == nil {
 			continue
@@ -441,6 +443,49 @@ func (e elevationService) grantContext(id string) web.GrantContext {
 	}
 	gc.Blocked = msg
 	return gc
+}
+
+// guardrailStates is the last guardrail check of each write role the session
+// can be granted: the connection's name as key, "" for the legacy binding. A
+// binding the broker holds no result for (the cache is in memory, so every
+// restart empties it until the boot check or a grant fills it) reads unverified
+// with reason not_checked, never as a missing key: the panel must not look
+// safer than the policy a window will apply. A binding that cannot be granted
+// at all (no elevate role, sso_direct) is left out. reasons holds, for an
+// unverified state only, the enum reason the check gave.
+func (e elevationService) guardrailStates(s *session.Session) (out, reasons map[string]string) {
+	if e.brk == nil {
+		return nil, nil
+	}
+	add := func(key string, b config.AWSBinding) {
+		if b.Elevate == nil {
+			return
+		}
+		if _, ok := broker.GuardrailTargetOf(b); !ok {
+			return // it cannot be granted, so no panel line
+		}
+		r := e.brk.GuardrailOf(b)
+		if r.State == "" || r.Reason == awsprobe.ReasonNotChecked { // fail closed
+			r = awsprobe.GuardrailResult{State: awsprobe.GuardrailUnverified, Reason: awsprobe.ReasonNotChecked}
+		}
+		if out == nil {
+			out = map[string]string{}
+		}
+		out[key] = string(r.State)
+		if r.State == awsprobe.GuardrailUnverified && r.Reason != "" {
+			if reasons == nil {
+				reasons = map[string]string{}
+			}
+			reasons[key] = string(r.Reason)
+		}
+	}
+	if s.AWS != nil {
+		add("", *s.AWS)
+	}
+	for _, c := range s.AWSConns {
+		add(c.Name, c.AWSBinding)
+	}
+	return out, reasons
 }
 
 // elevatable: the session's inline binding, or at least one of its
@@ -525,6 +570,24 @@ func (e elevationService) seedHostFolders(now time.Time) {
 		if s, ok := e.get(in.ID); ok && s != nil && hostTier(s) && elevatable(s) && !e.isExited(s) {
 			e.hosts.add(in.ID, s.Cwd, now)
 		}
+	}
+}
+
+// seedGuardrails starts, at boot, the background guardrail check of every live
+// broker-served session that can be elevated, boxed or Host: the broker's
+// cache is in memory, so without it the grant panel of a session that survived
+// the restart shows "not checked" until a grant or a new spawn fills it. The
+// check is the spawn's own (same dedupe, same broker context, never blocks).
+func (e elevationService) seedGuardrails() {
+	if e.brk == nil || e.list == nil {
+		return
+	}
+	for _, in := range e.list() {
+		s, ok := e.boundOrExited(in.ID)
+		if !ok || !elevatable(s) || e.isExited(s) {
+			continue
+		}
+		e.brk.KickGuardrail(in.ID, s.Agent, config.Bindings{AWS: s.AWS, AWSConns: s.AWSConns})
 	}
 }
 

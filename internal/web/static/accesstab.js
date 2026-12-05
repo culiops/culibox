@@ -638,6 +638,21 @@ function accPanel(r, d, ctx) {
   }
   for (const why of [g.blocked, g.blockedText]) if (why) box.appendChild(accEl("div", "ac-warn", why));
   if (!g.windows.length) box.appendChild(accEl("div", "ac-warn", "This binding allows no window of 30 minutes or more."));
+  // #331: the write role has no guardrail, or the check could not answer. A warning only: Grant stays as it was.
+  const gw = g.guardrailMissing ? accDep("guardrailWarning", "./elevation.js")()
+    : g.guardrailUnverified ? accDep("guardrailUnverifiedWarning", "./elevation.js")(g.guardrailReason) : null;
+  if (gw) {
+    const warn = accEl("div", "ac-warn", gw.text + (gw.command ? " " : ""));
+    if (gw.command) {
+      warn.appendChild(accEl("code", "mono", gw.command));
+      const copy = accEl("button", "btn btn-sm btn-ghost", "Copy");
+      copy.type = "button";
+      copy.setAttribute("aria-label", "Copy " + gw.command);
+      copy.onclick = () => accDep("guardrailCopy", "./elevation.js")(gw.command);
+      warn.append(document.createTextNode(" "), copy);
+    }
+    box.appendChild(warn);
+  }
   box.appendChild(accEl("p", "t-sm muted", "Role: " + g.role));
   // What this window can reach beyond the base role: the user must see the opt-ins and the PassRole limit.
   const reach = (lead, name, tail) => {
@@ -655,7 +670,11 @@ function accPanel(r, d, ctx) {
   else box.appendChild(accEl("p", "t-sm muted", "Cannot change bucket policies, ACLs or public access blocks"));
   // #324: the other denied data's resource policies are denied in every window, with no exception; KMS is not.
   box.appendChild(accEl("p", "t-sm muted", "Cannot change the resource policies of DynamoDB tables, SSM parameters or secrets. KMS key policies and grants can still change"));
-  if (g.allowIAM) box.appendChild(accEl("div", "ac-warn", "With IAM changes allowed, the agent can create and use its own roles, so data-read blocks are advisory in this window."));
+  // #331: with the guardrail attached, a role or user the agent creates must carry the workload boundary.
+  if (g.allowIAM) {
+    box.appendChild(accEl("div", "ac-warn", "With IAM changes allowed, the agent can create and use its own roles and change existing ones, so this window's blocks are advisory." +
+      (g.guardrailAttached ? " Roles and users it creates must carry the permissions boundary agentbox-workload-boundary; existing ones are not bound by it." : "")));
+  }
 
   const hint = accEl("p", "ac-hint t-sm muted");
   box.appendChild(hint);

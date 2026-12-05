@@ -1,0 +1,802 @@
+package broker
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/smithy-go"
+
+	"github.com/culiops/culibox/internal/awsprobe"
+	"github.com/culiops/culibox/internal/awsscope"
+	"github.com/culiops/culibox/internal/config"
+)
+
+// guardrailDoc is a policy document that denies every guardrail entry; powerUserDoc
+// is the shape of PowerUserAccess (a NotAction Allow the check must ignore).
+func guardrailDoc(t *testing.T, drop ...string) string {
+	t.Helper()
+	var acts []string
+	for _, a := range awsscope.GuardrailDenies() {
+		skip := false
+		for _, d := range drop {
+			skip = skip || a == d
+		}
+		if !skip {
+			acts = append(acts, a)
+		}
+	}
+	b, err := json.Marshal(map[string]any{"Version": "2012-10-17", "Statement": []any{
+		map[string]any{"Effect": "Deny", "Action": acts, "Resource": "*"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+const powerUserDoc = `{"Version":"2012-10-17","Statement":[{"Effect":"Allow","NotAction":["iam:*","organizations:*"],"Resource":"*"}]}`
+
+// fakeReader is a goroutine-safe PolicyReader. docs/buildErr/docsErr are
+// swappable between calls; block, when set, holds PolicyDocs until it is closed
+// or ctx ends.
+type fakeReader struct {
+	mu       sync.Mutex
+	docs     []string
+	buildErr error
+	docsErr  error
+	block    chan struct{}
+	built    []aws.Credentials
+	names    []string
+	regions  []string
+	profiles []string
+}
+
+func (f *fakeReader) set(docs []string, docsErr error) {
+	f.mu.Lock()
+	f.docs, f.docsErr = docs, docsErr
+	f.mu.Unlock()
+}
+
+func (f *fakeReader) reader() PolicyReader {
+	return func(ctx context.Context, creds aws.Credentials, region, sourceProfile string) (PolicyDocsAPI, error) {
+		f.mu.Lock()
+		f.built = append(f.built, creds)
+		f.regions = append(f.regions, region)
+		f.profiles = append(f.profiles, sourceProfile)
+		err := f.buildErr
+		f.mu.Unlock()
+		if err != nil {
+			return nil, err
+		}
+		return f, nil
+	}
+}
+
+func (f *fakeReader) PolicyDocs(ctx context.Context, roleName string) ([]string, error) {
+	f.mu.Lock()
+	f.names = append(f.names, roleName)
+	docs, err, block := f.docs, f.docsErr, f.block
+	f.mu.Unlock()
+	if block != nil {
+		select {
+		case <-block:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	return docs, err
+}
+
+func (f *fakeReader) builds() int { f.mu.Lock(); defer f.mu.Unlock(); return len(f.built) }
+
+func guardTarget() GuardrailTarget {
+	return GuardrailTarget{SourceProfile: "sandbox", Region: "ap-southeast-1",
+		ReadRoleARN: "arn:aws:iam::123456789012:role/agentbox-agent", WriteRoleARN: writeRole, S3Read: []string{"logs-bucket/app/"}}
+}
+
+func TestRoleNameOfARN(t *testing.T) {
+	for in, want := range map[string]string{
+		writeRole: "agentbox-agent-write",
+		"arn:aws:iam::123456789012:role/team/agentbox-agent-write":  "agentbox-agent-write",
+		"arn:aws:iam::123456789012:role/a/b/c/agentbox-agent-write": "agentbox-agent-write",
+		"arn:aws-cn:iam::123456789012:role/p/agentbox-agent-write":  "agentbox-agent-write",
+		"arn:aws:iam::123456789012:user/bob":                        "",
+		"":                                                          "",
+	} {
+		if got := RoleNameOfARN(in); got != want {
+			t.Errorf("RoleNameOfARN(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestGuardrailTargetOf(t *testing.T) {
+	if _, ok := GuardrailTargetOf(*binding()); ok {
+		t.Fatal("no elevate: want no target")
+	}
+	d := *elevBnd()
+	d.Mode = config.AWSModeSSODirect
+	if _, ok := GuardrailTargetOf(d); ok {
+		t.Fatal("sso_direct: want no target")
+	}
+	tg, ok := GuardrailTargetOf(*elevBnd())
+	if !ok || tg.ReadRoleARN != elevBnd().RoleARN || tg.WriteRoleARN != writeRole || tg.SourceProfile != "sandbox-admin" {
+		t.Fatalf("target %+v ok=%v", tg, ok)
+	}
+}
+
+func TestCheckGuardrailAttached(t *testing.T) {
+	now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
+	fm := &fakeMinter{now: func() time.Time { return now }}
+	fr := &fakeReader{docs: []string{powerUserDoc, guardrailDoc(t)}}
+	tg := guardTarget()
+	res := CheckGuardrail(context.Background(), fm, fr.reader(), tg, "agentbox-s-1", func() time.Time { return now })
+	if res.State != awsprobe.GuardrailAttached || !res.CheckedAt.Equal(now) {
+		t.Fatalf("res = %+v", res)
+	}
+	if len(fm.calls) != 1 {
+		t.Fatalf("mints: %+v", fm.calls)
+	}
+	pol, err := awsscope.SessionPolicy("aws", tg.S3Read)
+	if err != nil {
+		t.Fatal(err)
+	}
+	in := fm.calls[0]
+	if in.RoleARN != tg.ReadRoleARN || in.Policy != pol || in.SessionName != "agentbox-s-1" ||
+		in.SourceProfile != "sandbox" || in.Region != "ap-southeast-1" || in.Duration != credTTL {
+		t.Fatalf("mint input %+v", in)
+	}
+	if len(fr.names) != 1 || fr.names[0] != "agentbox-agent-write" || fr.regions[0] != "ap-southeast-1" || fr.profiles[0] != "sandbox" {
+		t.Fatalf("reader saw names=%v regions=%v profiles=%v", fr.names, fr.regions, fr.profiles)
+	}
+	if c := fr.built[0]; c.AccessKeyID != "ASIAFAKE" || c.Source != "agentbox-guardrail" {
+		t.Fatalf("credential handed to the reader: %+v", c)
+	}
+}
+
+func TestCheckGuardrailMissingKeepsTheEntries(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	fm := &fakeMinter{now: func() time.Time { return now }}
+	drop := awsscope.GuardrailDenies()[0]
+	fr := &fakeReader{docs: []string{powerUserDoc, guardrailDoc(t, drop)}}
+	res := CheckGuardrail(context.Background(), fm, fr.reader(), guardTarget(), "n", func() time.Time { return now })
+	if res.State != awsprobe.GuardrailMissing || len(res.Missing) != 1 || res.Missing[0] != drop {
+		t.Fatalf("res = %+v", res)
+	}
+}
+
+func TestCheckGuardrailMintFailures(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	for name, c := range map[string]struct {
+		err  error
+		want awsprobe.Reason
+	}{
+		"sso expired":   {ErrSSOExpired, awsprobe.ReasonSSOExpired},
+		"access denied": {&MintError{Code: "AccessDenied", Detail: "arn:aws:iam::1:role/x"}, awsprobe.ReasonAssumeDenied},
+		"timeout":       {&MintError{Code: "Timeout"}, awsprobe.ReasonTimeout},
+		"other":         {errors.New("boom 123456789012"), awsprobe.ReasonError},
+	} {
+		fm := &fakeMinter{now: func() time.Time { return now }, err: c.err}
+		fr := &fakeReader{docs: []string{guardrailDoc(t)}}
+		res := CheckGuardrail(context.Background(), fm, fr.reader(), guardTarget(), "n", func() time.Time { return now })
+		if res.State != awsprobe.GuardrailUnverified || res.Reason != c.want || !res.CheckedAt.Equal(now) {
+			t.Errorf("%s: %+v", name, res)
+		}
+		if fr.builds() != 0 {
+			t.Errorf("%s: the reader ran after a failed mint", name)
+		}
+	}
+	// A context that ended is a timeout whatever the minter said.
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	fm := &fakeMinter{now: func() time.Time { return now }, err: errors.New("x")}
+	if res := CheckGuardrail(ctx, fm, (&fakeReader{}).reader(), guardTarget(), "n", func() time.Time { return now }); res.Reason != awsprobe.ReasonTimeout {
+		t.Fatalf("ended ctx: %+v", res)
+	}
+}
+
+func TestCheckGuardrailReadFailures(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	denied := &smithy.GenericAPIError{Code: "AccessDenied", Message: "arn:aws:iam::123456789012:role/x is not authorized"}
+	deniedExc := &smithy.GenericAPIError{Code: "AccessDeniedException"}
+	for name, c := range map[string]struct {
+		build, docs error
+		want        awsprobe.Reason
+	}{
+		"docs denied":       {nil, denied, awsprobe.ReasonMissingPerms},
+		"docs denied (exc)": {nil, deniedExc, awsprobe.ReasonMissingPerms},
+		"wrapped denied":    {nil, errors.Join(errors.New("iam:ListRolePolicies"), denied), awsprobe.ReasonMissingPerms},
+		"build denied":      {denied, nil, awsprobe.ReasonMissingPerms},
+		"deadline":          {nil, context.DeadlineExceeded, awsprobe.ReasonTimeout},
+		"throttle":          {nil, &smithy.GenericAPIError{Code: "Throttling"}, awsprobe.ReasonError},
+		"plain":             {nil, errors.New("connection reset"), awsprobe.ReasonError},
+		"config":            {errors.New("load AWS config"), nil, awsprobe.ReasonError},
+	} {
+		fm := &fakeMinter{now: func() time.Time { return now }}
+		fr := &fakeReader{buildErr: c.build, docsErr: c.docs}
+		res := CheckGuardrail(context.Background(), fm, fr.reader(), guardTarget(), "n", func() time.Time { return now })
+		if res.State != awsprobe.GuardrailUnverified || res.Reason != c.want {
+			t.Errorf("%s: %+v", name, res)
+		}
+	}
+}
+
+func TestCheckGuardrailNoReaderOrBadRoleMintsNothing(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	fm := &fakeMinter{now: func() time.Time { return now }}
+	res := CheckGuardrail(context.Background(), fm, nil, guardTarget(), "n", func() time.Time { return now })
+	if res.State != awsprobe.GuardrailUnverified || res.Reason != awsprobe.ReasonProbeDisabled {
+		t.Fatalf("nil reader: %+v", res)
+	}
+	bad := guardTarget()
+	bad.WriteRoleARN = "arn:aws:iam::123456789012:user/bob"
+	res = CheckGuardrail(context.Background(), fm, (&fakeReader{}).reader(), bad, "n", func() time.Time { return now })
+	if res.State != awsprobe.GuardrailUnverified || res.Reason != awsprobe.ReasonError {
+		t.Fatalf("bad role: %+v", res)
+	}
+	if fm.callCount() != 0 {
+		t.Fatalf("minted %d times", fm.callCount())
+	}
+}
+
+// writeMint is the elevated mint's input among a fake minter's calls (the
+// check's own mint is of the read role).
+func writeMint(t *testing.T, fm *fakeMinter) MintInput {
+	t.Helper()
+	fm.mu.Lock()
+	defer fm.mu.Unlock()
+	var got []MintInput
+	for _, c := range fm.calls {
+		if c.RoleARN == writeRole {
+			got = append(got, c)
+		}
+	}
+	if len(got) == 0 {
+		t.Fatalf("no write-role mint among %d calls", len(fm.calls))
+	}
+	return got[len(got)-1]
+}
+
+func policies(t *testing.T) (full, slim string) {
+	t.Helper()
+	bnd := elevBnd()
+	var err error
+	if full, err = awsscope.ElevatedPolicy("aws", bnd.S3Read, bnd.Elevate.Scope()); err != nil {
+		t.Fatal(err)
+	}
+	if slim, err = awsscope.ElevatedPolicyGuarded("aws", bnd.S3Read, bnd.Elevate.Scope()); err != nil {
+		t.Fatal(err)
+	}
+	if full == slim {
+		t.Fatal("the slim and the full policy are the same: the test cannot tell them apart")
+	}
+	return full, slim
+}
+
+func lastApproval(rec *memRec) ApprovalRow { return rec.appr[len(rec.appr)-1] }
+
+func TestElevateGuardrailAttachedMintsSlim(t *testing.T) {
+	b, fm, rec, _ := setup(t, map[string]SessionView{"aws-1": liveElev()})
+	withTimers(b)
+	fr := &fakeReader{docs: []string{powerUserDoc, guardrailDoc(t)}}
+	b.SetPolicyReader(fr.reader())
+	if _, err := b.Elevate("aws-1", cookie(60)); err != nil {
+		t.Fatal(err)
+	}
+	if r := lastApproval(rec); r.Action != ActionGranted || r.Guardrail != "attached" {
+		t.Fatalf("row %+v", r)
+	}
+	if got := b.GuardrailOf(*elevBnd()); got.State != awsprobe.GuardrailAttached {
+		t.Fatalf("cache %+v", got)
+	}
+	// The check's own mint is the read role under the base session policy, and
+	// it is audited like a probe mint.
+	chk := fm.calls[0]
+	base, _ := awsscope.SessionPolicy("aws", elevBnd().S3Read)
+	if chk.RoleARN != elevBnd().RoleARN || chk.Policy != base || chk.SessionName != "agentbox-aws-1" {
+		t.Fatalf("check mint %+v", chk)
+	}
+	found := false
+	for _, r := range rec.snapshot() {
+		if r.Outcome == OutcomeProbeMinted && r.RoleARN == elevBnd().RoleARN && r.SessionID == "aws-1" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("no probe_minted row for the check's mint: %+v", rec.snapshot())
+	}
+	mintOnce(t, b)
+	_, slim := policies(t)
+	if got := writeMint(t, fm).Policy; got != slim {
+		t.Fatalf("the window did not mint the slim policy:\n%s", got)
+	}
+}
+
+func TestElevateGuardrailMissingMintsFull(t *testing.T) {
+	b, fm, rec, _ := setup(t, map[string]SessionView{"aws-1": liveElev()})
+	withTimers(b)
+	fr := &fakeReader{docs: []string{powerUserDoc, guardrailDoc(t, awsscope.GuardrailDenies()[0])}}
+	b.SetPolicyReader(fr.reader())
+	if _, err := b.Elevate("aws-1", cookie(60)); err != nil {
+		t.Fatalf("a missing guardrail must not refuse the grant: %v", err)
+	}
+	if r := lastApproval(rec); r.Action != ActionGranted || r.Guardrail != "missing" {
+		t.Fatalf("row %+v", r)
+	}
+	mintOnce(t, b)
+	full, _ := policies(t)
+	if got := writeMint(t, fm).Policy; got != full {
+		t.Fatalf("a missing guardrail must mint the full policy:\n%s", got)
+	}
+}
+
+func TestElevateGuardrailUnverifiedUsesFullPolicy(t *testing.T) {
+	denied := &smithy.GenericAPIError{Code: "AccessDenied"}
+	for name, setReader := range map[string]func(*Broker){
+		"nil reader":  func(b *Broker) {},
+		"read error":  func(b *Broker) { b.SetPolicyReader((&fakeReader{docsErr: errors.New("boom")}).reader()) },
+		"read denied": func(b *Broker) { b.SetPolicyReader((&fakeReader{docsErr: denied}).reader()) },
+		"build error": func(b *Broker) { b.SetPolicyReader((&fakeReader{buildErr: errors.New("cfg")}).reader()) },
+	} {
+		b, fm, rec, _ := setup(t, map[string]SessionView{"aws-1": liveElev()})
+		withTimers(b)
+		setReader(b)
+		if _, err := b.Elevate("aws-1", cookie(60)); err != nil {
+			t.Fatalf("%s: an unverified guardrail must not refuse the grant: %v", name, err)
+		}
+		if r := lastApproval(rec); r.Action != ActionGranted || r.Guardrail != "unverified" {
+			t.Fatalf("%s: row %+v", name, r)
+		}
+		mintOnce(t, b)
+		full, _ := policies(t)
+		if got := writeMint(t, fm).Policy; got != full {
+			t.Fatalf("%s: want the full policy", name)
+		}
+	}
+}
+
+// With no reader installed the grant mints nothing for the check.
+func TestElevateWithoutReaderMakesNoCheckMint(t *testing.T) {
+	b, fm, rec, _ := setup(t, map[string]SessionView{"aws-1": liveElev()})
+	withTimers(b)
+	if _, err := b.Elevate("aws-1", cookie(60)); err != nil {
+		t.Fatal(err)
+	}
+	if fm.callCount() != 0 {
+		t.Fatalf("minted %d times for a grant", fm.callCount())
+	}
+	if got := b.GuardrailOf(*elevBnd()); got.State != awsprobe.GuardrailUnverified || got.Reason != awsprobe.ReasonProbeDisabled {
+		t.Fatalf("cache %+v", got)
+	}
+	if r := lastApproval(rec); r.Guardrail != "unverified" {
+		t.Fatalf("row %+v", r)
+	}
+}
+
+// Only grant and extend rows carry the state.
+func TestOnlyGrantAndExtendRowsCarryTheGuardrail(t *testing.T) {
+	b, _, rec, now := setup(t, map[string]SessionView{"aws-1": liveElev()})
+	ts := withTimers(b)
+	b.SetPolicyReader((&fakeReader{docs: []string{guardrailDoc(t)}}).reader())
+	b.Elevate("aws-1", cookie(30))
+	*now = now.Add(time.Minute)
+	b.Elevate("aws-1", cookie(60))
+	b.Drop("aws-1", CredCookie)
+	b.Elevate("aws-1", cookie(30))
+	(*ts)[len(*ts)-1].f() // the window expires
+	b.RefuseElevation("aws-1", CredBearer, "bad origin")
+	var seen []Action
+	for _, r := range rec.appr {
+		seen = append(seen, r.Action)
+		want := ""
+		if r.Action == ActionGranted || r.Action == ActionExtended {
+			want = "attached"
+		}
+		if r.Guardrail != want {
+			t.Errorf("%s row has guardrail %q, want %q", r.Action, r.Guardrail, want)
+		}
+	}
+	if len(seen) < 6 {
+		t.Fatalf("actions %v", seen)
+	}
+}
+
+func TestExtendRechecksGuardrail(t *testing.T) {
+	b, fm, rec, now := setup(t, map[string]SessionView{"aws-1": liveElev()})
+	withTimers(b)
+	fr := &fakeReader{docs: []string{powerUserDoc, guardrailDoc(t)}}
+	b.SetPolicyReader(fr.reader())
+	if _, err := b.Elevate("aws-1", cookie(60)); err != nil {
+		t.Fatal(err)
+	}
+	mintOnce(t, b)
+	full, slim := policies(t)
+	if got := writeMint(t, fm).Policy; got != slim {
+		t.Fatal("the first window should be slim")
+	}
+	keyOf := func() string {
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		return b.planLocked("aws-1", "", *elevBnd(), "k", b.now(), false).key
+	}
+	k1 := keyOf()
+
+	// The role loses the guardrail; the window already open keeps its mode, the
+	// extend re-checks.
+	fr.set([]string{powerUserDoc}, nil)
+	*now = now.Add(5 * time.Minute)
+	if _, err := b.Elevate("aws-1", cookie(60)); err != nil {
+		t.Fatalf("extend: %v", err)
+	}
+	if r := lastApproval(rec); r.Action != ActionExtended || r.Guardrail != "missing" {
+		t.Fatalf("extend row %+v", r)
+	}
+	if k2 := keyOf(); k2 == k1 {
+		t.Fatalf("the cache key did not change on extend: %s", k1)
+	}
+	*now = now.Add(time.Second) // past the mint rate window is not needed; a new key misses the cache
+	mintOnce(t, b)
+	if got := writeMint(t, fm).Policy; got != full {
+		t.Fatalf("an extend over a role without the guardrail must mint the full policy")
+	}
+
+	// And back: attached again on the next extend.
+	fr.set([]string{powerUserDoc, guardrailDoc(t)}, nil)
+	if _, err := b.Elevate("aws-1", cookie(30)); err != nil {
+		t.Fatal(err)
+	}
+	mintOnce(t, b)
+	if got := writeMint(t, fm).Policy; got != slim {
+		t.Fatal("an extend over a role with the guardrail should mint the slim policy")
+	}
+}
+
+// A grant refused before the check (here: not a cookie) runs no check.
+func TestRefusedGrantRunsNoGuardrailCheck(t *testing.T) {
+	b, fm, _, _ := setup(t, map[string]SessionView{"aws-1": liveElev()})
+	withTimers(b)
+	fr := &fakeReader{docs: []string{guardrailDoc(t)}}
+	b.SetPolicyReader(fr.reader())
+	b.Elevate("aws-1", ElevateRequest{Minutes: 60, Cred: CredBearer})
+	b.Elevate("aws-1", cookie(45))
+	if fm.callCount() != 0 || fr.builds() != 0 {
+		t.Fatalf("a refused grant ran the check: %d mints, %d reads", fm.callCount(), fr.builds())
+	}
+}
+
+func elevBindings(names ...string) config.Bindings {
+	if len(names) == 0 {
+		return config.Bindings{AWS: elevBnd()}
+	}
+	var bs config.Bindings
+	for _, n := range names {
+		bs.AWSConns = append(bs.AWSConns, config.AWSConnection{Name: n, AWSBinding: *elevBnd()})
+	}
+	return bs
+}
+
+func TestProbeBaseKicksGuardrailCheck(t *testing.T) {
+	b, fm, rec, _ := setup(t, nil)
+	fr := &fakeReader{docs: []string{powerUserDoc, guardrailDoc(t)}, block: make(chan struct{})}
+	b.SetPolicyReader(fr.reader())
+
+	done := make(chan struct{})
+	go func() { b.ProbeBase("aws-1", "aws", elevBindings()); close(done) }()
+	select {
+	case <-done: // returns while the check is still blocked on the reader
+	case <-time.After(5 * time.Second):
+		t.Fatal("ProbeBase waited for the guardrail check")
+	}
+	if got := b.GuardrailOf(*elevBnd()); got.Reason != awsprobe.ReasonNotChecked {
+		t.Fatalf("before the check ends: %+v", got)
+	}
+	close(fr.block)
+	b.probeWG.Wait()
+	if got := b.GuardrailOf(*elevBnd()); got.State != awsprobe.GuardrailAttached {
+		t.Fatalf("after the check: %+v", got)
+	}
+	// The mint is audited like a probe mint.
+	if fm.callCount() != 1 {
+		t.Fatalf("mints %d", fm.callCount())
+	}
+	rows := rec.snapshot()
+	if len(rows) != 1 || rows[0].Outcome != OutcomeProbeMinted || rows[0].SessionID != "aws-1" || rows[0].RoleARN != elevBnd().RoleARN {
+		t.Fatalf("rows %+v", rows)
+	}
+}
+
+func TestProbeBaseKickChecksOnlyElevateConnections(t *testing.T) {
+	b, fm, _, _ := setup(t, nil)
+	fr := &fakeReader{docs: []string{guardrailDoc(t)}}
+	b.SetPolicyReader(fr.reader())
+	direct := *elevBnd()
+	direct.Mode = config.AWSModeSSODirect
+	bs := config.Bindings{AWSConns: []config.AWSConnection{
+		{Name: "plain", AWSBinding: *binding()},
+		{Name: "direct", AWSBinding: direct},
+	}}
+	b.ProbeBase("aws-1", "aws", bs)
+	b.ProbeBase("aws-2", "aws", config.Bindings{AWS: binding()})
+	b.probeWG.Wait()
+	if fm.callCount() != 0 || fr.builds() != 0 {
+		t.Fatalf("a connection without elevate (or sso_direct) was checked: %d mints", fm.callCount())
+	}
+	if got := b.GuardrailOf(*elevBnd()); got.Reason != awsprobe.ReasonNotChecked {
+		t.Fatalf("cache %+v", got)
+	}
+}
+
+// Connections that share a (profile, read role, write role) are checked once,
+// and a second spawn while the check is in flight starts no second one.
+func TestProbeBaseKickDedupes(t *testing.T) {
+	b, fm, _, _ := setup(t, nil)
+	fr := &fakeReader{docs: []string{guardrailDoc(t)}, block: make(chan struct{})}
+	b.SetPolicyReader(fr.reader())
+	b.ProbeBase("aws-1", "aws", elevBindings("a", "b", "c"))
+	b.ProbeBase("aws-2", "aws", elevBindings("a"))
+	close(fr.block)
+	b.probeWG.Wait()
+	if fm.callCount() != 1 || fr.builds() != 1 {
+		t.Fatalf("%d mints, %d reads; want one check", fm.callCount(), fr.builds())
+	}
+	// Once it ended the next spawn checks again.
+	b.ProbeBase("aws-3", "aws", elevBindings("a"))
+	b.probeWG.Wait()
+	if fr.builds() != 2 {
+		t.Fatalf("%d reads after the next spawn", fr.builds())
+	}
+}
+
+func TestProbeBaseKickWithoutReaderRecordsProbeDisabled(t *testing.T) {
+	b, fm, _, _ := setup(t, nil)
+	b.ProbeBase("aws-1", "aws", elevBindings())
+	b.probeWG.Wait()
+	if fm.callCount() != 0 {
+		t.Fatalf("minted %d times with no reader", fm.callCount())
+	}
+	if got := b.GuardrailOf(*elevBnd()); got.State != awsprobe.GuardrailUnverified || got.Reason != awsprobe.ReasonProbeDisabled {
+		t.Fatalf("cache %+v", got)
+	}
+}
+
+// StopProbes ends a check still blocked on IAM and no check starts after it.
+func TestStopProbesEndsGuardrailChecks(t *testing.T) {
+	b, fm, _, _ := setup(t, nil)
+	b.probeTimeout = time.Minute // only the broker's own context can end it
+	fr := &fakeReader{docs: []string{guardrailDoc(t)}, block: make(chan struct{})}
+	b.SetPolicyReader(fr.reader())
+	b.ProbeBase("aws-1", "aws", elevBindings())
+	for i := 0; i < 500 && fr.builds() == 0; i++ {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if fr.builds() == 0 {
+		t.Fatal("the check never reached the reader")
+	}
+	start := time.Now()
+	b.StopProbes(50 * time.Millisecond)
+	waited := make(chan struct{})
+	go func() { b.probeWG.Wait(); close(waited) }()
+	select {
+	case <-waited:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the check goroutine outlived StopProbes")
+	}
+	if time.Since(start) > 4*time.Second {
+		t.Fatal("StopProbes did not return promptly")
+	}
+	if got := b.GuardrailOf(*elevBnd()); got.State != awsprobe.GuardrailUnverified || got.Reason != awsprobe.ReasonTimeout {
+		t.Fatalf("cache after a cancelled check: %+v", got)
+	}
+	n := fm.callCount()
+	b.ProbeBase("aws-2", "aws", elevBindings())
+	b.probeWG.Wait()
+	if fm.callCount() != n {
+		t.Fatal("a check started after StopProbes")
+	}
+}
+
+func TestGuardrailCheckErrorsNeverReachTheReasons(t *testing.T) {
+	b, _, rec, _ := setup(t, map[string]SessionView{"aws-1": liveElev()})
+	withTimers(b)
+	b.SetPolicyReader((&fakeReader{docsErr: errors.New("secret arn:aws:iam::123456789012:role/x AKIA123")}).reader())
+	b.Elevate("aws-1", cookie(30))
+	got := b.GuardrailOf(*elevBnd())
+	s, _ := json.Marshal(got)
+	if strings.Contains(string(s), "123456789012") || strings.Contains(string(s), "AKIA") || got.Reason != awsprobe.ReasonError {
+		t.Fatalf("result %s", s)
+	}
+	if r := lastApproval(rec); strings.Contains(r.Error+r.Guardrail, "AKIA") {
+		t.Fatalf("row %+v", r)
+	}
+}
+
+// An old store gains the column on open, an old row reads back empty and the
+// value round-trips.
+func TestApprovalRowGuardrailColumn(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "audit.db")
+	raw, err := sql.Open("sqlite", "file:"+path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, stmt := range []string{
+		approvalSchemaBeforeEntry,
+		`INSERT INTO approval_audit (ts, session_id, action, minutes, reason, cred) VALUES (1, 'old', 'granted', 30, 'old grant', 'cookie')`,
+	} {
+		if _, err := raw.Exec(stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	raw.Close()
+	var a *Audit
+	for i := 0; i < 2; i++ { // idempotent
+		if a != nil {
+			a.Close()
+		}
+		if a, err = OpenAudit(path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	defer a.Close()
+	var n int
+	if err := a.db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('approval_audit') WHERE name = 'guardrail'`).Scan(&n); err != nil || n != 1 {
+		t.Fatalf("guardrail column: n=%d err=%v", n, err)
+	}
+	t0 := time.Unix(1_800_000_000, 0)
+	for _, g := range []string{"attached", "missing", "unverified", ""} {
+		if err := a.RecordApproval(ApprovalRow{Time: t0, SessionID: "new-" + g, Action: ActionGranted, Minutes: 30, Cred: "cookie", Guardrail: g}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if rows, err := a.ApprovalsForSession("old", 10); err != nil || len(rows) != 1 || rows[0].Guardrail != "" || rows[0].Reason != "old grant" {
+		t.Fatalf("old row: %+v %v", rows, err)
+	}
+	for _, g := range []string{"attached", "missing", "unverified", ""} {
+		rows, err := a.ApprovalsForSession("new-"+g, 10)
+		if err != nil || len(rows) != 1 || rows[0].Guardrail != g {
+			t.Fatalf("%q: %+v %v", g, rows, err)
+		}
+		act, err := a.ActivityApprovals("new-"+g, 0, 0, 10)
+		if err != nil || len(act) != 1 || act[0].Guardrail != g {
+			t.Fatalf("activity %q: %+v %v", g, act, err)
+		}
+	}
+}
+
+// With allow_iam on the agent could remove a deny held in an inline or custom
+// policy, so the window mints the full policy even though the guardrail is
+// attached; the row still records the check's state.
+func TestElevateGuardrailAttachedAllowIAMMintsFull(t *testing.T) {
+	sv := liveElev()
+	sv.AWS = elevBnd()
+	sv.AWS.Elevate.AllowIAM = true
+	b, fm, rec, _ := setup(t, map[string]SessionView{"aws-1": sv})
+	withTimers(b)
+	b.SetPolicyReader((&fakeReader{docs: []string{powerUserDoc, guardrailDoc(t)}}).reader())
+	if _, err := b.Elevate("aws-1", cookie(60)); err != nil {
+		t.Fatal(err)
+	}
+	if r := lastApproval(rec); r.Action != ActionGranted || r.Guardrail != "attached" {
+		t.Fatalf("row %+v", r)
+	}
+	if got := b.GuardrailOf(*sv.AWS); got.State != awsprobe.GuardrailAttached {
+		t.Fatalf("cache %+v", got)
+	}
+	mintOnce(t, b)
+	el := sv.AWS.Elevate.Scope()
+	full, err := awsscope.ElevatedPolicy("aws", sv.AWS.S3Read, el)
+	if err != nil {
+		t.Fatal(err)
+	}
+	slim, err := awsscope.ElevatedPolicyGuarded("aws", sv.AWS.S3Read, el)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if full == slim {
+		t.Fatal("the slim and the full policy are the same: the test cannot tell them apart")
+	}
+	if got := writeMint(t, fm).Policy; got != full {
+		t.Fatalf("allow_iam on must mint the full policy, got:\n%s", got)
+	}
+}
+
+func TestSlimWindowRule(t *testing.T) {
+	att := awsprobe.GuardrailResult{State: awsprobe.GuardrailAttached}
+	for name, c := range map[string]struct {
+		res  awsprobe.GuardrailResult
+		el   *config.AWSElevate
+		want bool
+	}{
+		"attached, allow_iam off": {att, &config.AWSElevate{}, true},
+		"attached, allow_iam on":  {att, &config.AWSElevate{AllowIAM: true}, false},
+		"attached, no elevate":    {att, nil, false},
+		"missing":                 {awsprobe.GuardrailResult{State: awsprobe.GuardrailMissing}, &config.AWSElevate{}, false},
+		"unverified":              {awsprobe.GuardrailNotChecked(), &config.AWSElevate{}, false},
+	} {
+		if got := slimWindow(c.res, c.el); got != c.want {
+			t.Errorf("%s: %v, want %v", name, got, c.want)
+		}
+	}
+}
+
+// A check that cannot finish within the grant-time bound does not hold the
+// grant: it succeeds, the row says unverified and the window mints the full policy.
+func TestElevateGuardrailTimeoutStillGrants(t *testing.T) {
+	b, fm, rec, _ := setup(t, map[string]SessionView{"aws-1": liveElev()})
+	withTimers(b)
+	b.guardTimeout = 50 * time.Millisecond
+	fr := &fakeReader{docs: []string{guardrailDoc(t)}, block: make(chan struct{})} // never released: only ctx ends it
+	b.SetPolicyReader(fr.reader())
+	start := time.Now()
+	if _, err := b.Elevate("aws-1", cookie(60)); err != nil {
+		t.Fatalf("a timed-out check must not refuse the grant: %v", err)
+	}
+	if d := time.Since(start); d > 4*time.Second {
+		t.Fatalf("the grant waited %v", d)
+	}
+	if r := lastApproval(rec); r.Action != ActionGranted || r.Guardrail != "unverified" {
+		t.Fatalf("row %+v", r)
+	}
+	if got := b.GuardrailOf(*elevBnd()); got.State != awsprobe.GuardrailUnverified || got.Reason != awsprobe.ReasonTimeout {
+		t.Fatalf("cache %+v", got)
+	}
+	mintOnce(t, b)
+	full, _ := policies(t)
+	if got := writeMint(t, fm).Policy; got != full {
+		t.Fatal("a timed-out check must mint the full policy")
+	}
+}
+
+// A check that started before the cached one (a slow spawn-time check that
+// ends after a grant's) does not replace the newer result (host review minor).
+func TestGuardrailCacheKeepsTheLaterStartedCheck(t *testing.T) {
+	b, _, _, _ := setup(t, map[string]SessionView{"aws-1": liveElev()})
+	tg, _ := GuardrailTargetOf(*elevBnd())
+	k := guardKeyOf(tg)
+	t0 := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
+	b.mu.Lock()
+	b.storeGuardrailLocked(k, awsprobe.GuardrailResult{State: awsprobe.GuardrailAttached}, t0.Add(time.Second))
+	b.storeGuardrailLocked(k, awsprobe.GuardrailResult{State: awsprobe.GuardrailUnverified, Reason: awsprobe.ReasonTimeout}, t0)
+	b.mu.Unlock()
+	if got := b.GuardrailOf(*elevBnd()); got.State != awsprobe.GuardrailAttached {
+		t.Fatalf("an older-started check replaced the newer result: %+v", got)
+	}
+	b.mu.Lock()
+	b.storeGuardrailLocked(k, awsprobe.GuardrailResult{State: awsprobe.GuardrailMissing}, t0.Add(time.Second))
+	b.mu.Unlock()
+	if got := b.GuardrailOf(*elevBnd()); got.State != awsprobe.GuardrailMissing {
+		t.Fatalf("a check started at the same time must replace it (last wins): %+v", got)
+	}
+}
+
+// KickGuardrail is the check the daemon runs at boot for a session that
+// survived a restart: it fills GuardrailOf, in the background, once.
+func TestKickGuardrailChecksASurvivingSessionsBindings(t *testing.T) {
+	b, fm, _, _ := setup(t, nil)
+	b.SetPolicyReader((&fakeReader{docs: []string{powerUserDoc, guardrailDoc(t)}}).reader())
+	if got := b.GuardrailOf(*elevBnd()); got.Reason != awsprobe.ReasonNotChecked {
+		t.Fatalf("a fresh broker has nothing cached: %+v", got)
+	}
+	b.KickGuardrail("aws-1", "aws", elevBindings())
+	b.probeWG.Wait()
+	if got := b.GuardrailOf(*elevBnd()); got.State != awsprobe.GuardrailAttached {
+		t.Fatalf("after the kick: %+v", got)
+	}
+	if fm.callCount() != 1 {
+		t.Fatalf("mints %d", fm.callCount())
+	}
+	// After StopProbes no check starts.
+	b2, fm2, _, _ := setup(t, nil)
+	b2.SetPolicyReader((&fakeReader{docs: []string{guardrailDoc(t)}}).reader())
+	b2.StopProbes(time.Second)
+	b2.KickGuardrail("aws-1", "aws", elevBindings())
+	b2.probeWG.Wait()
+	if fm2.callCount() != 0 {
+		t.Fatalf("a check started after StopProbes: %d mints", fm2.callCount())
+	}
+}

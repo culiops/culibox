@@ -437,9 +437,34 @@ const s3AccountExposureDeny = "s3:PutAccountPublicAccessBlock"
 // an object ACL there. equiv_test.go checks every decision against the policies
 // main rendered before.
 func ElevatedPolicy(partition string, s3Read []string, el Elevation) (string, error) {
-	st, err := investigateStatements(partition, s3Read)
+	st, err := elevatedStatements(partition, s3Read, el, false)
 	if err != nil {
 		return "", err
+	}
+	return marshalElevated(st, partition, s3Read, el)
+}
+
+// ElevatedPolicyGuarded is the write-role session policy for a role that has
+// the agentbox-write-guardrail managed policy attached (#331): ElevatedPolicy
+// minus the entries in guardedMoved, which the guardrail denies in every
+// window. Everything that depends on the connection's config stays, so it is
+// never longer than ElevatedPolicy for the same config, and a config that loads
+// in the full mode loads here too. A policy the broker cannot prove the role
+// carries must use ElevatedPolicy.
+func ElevatedPolicyGuarded(partition string, s3Read []string, el Elevation) (string, error) {
+	st, err := elevatedStatements(partition, s3Read, el, true)
+	if err != nil {
+		return "", err
+	}
+	return marshalElevated(st, partition, s3Read, el)
+}
+
+// elevatedStatements builds ElevatedPolicy's statements; guarded leaves out
+// the guardedMoved entries of the Resource "*" Deny.
+func elevatedStatements(partition string, s3Read []string, el Elevation, guarded bool) ([]statement, error) {
+	st, err := investigateStatements(partition, s3Read)
+	if err != nil {
+		return nil, err
 	}
 	// st[1], the read deny: the S3 object reads outside s3_read (and the box
 	// buckets), the SSM parameter reads outside AWS's public parameters (#211),
@@ -450,14 +475,14 @@ func ElevatedPolicy(partition string, s3Read []string, el Elevation) (string, er
 	read.NotResource = slices.Clone(read.NotResource)
 	if el.BoxBucketPrefix != "" {
 		if err := ValidBoxBucketPrefix(el.BoxBucketPrefix); err != nil {
-			return "", err
+			return nil, err
 		}
 		read.NotResource = append(read.NotResource, "arn:"+partition+":s3:::"+el.BoxBucketPrefix+"*/*")
 	}
 	read.NotResource = append(read.NotResource, "arn:"+partition+":ssm:*::parameter/aws/service/*")
 	if el.PassRolePrefix != "" {
 		if err := ValidPassRolePrefix(el.PassRolePrefix); err != nil {
-			return "", err
+			return nil, err
 		}
 		read.Action = append(read.Action.([]string), "iam:PassRole")
 		read.NotResource = append(read.NotResource, "arn:"+partition+":iam::*:role/"+el.PassRolePrefix+"*")
@@ -496,12 +521,32 @@ func ElevatedPolicy(partition string, s3Read []string, el Elevation) (string, er
 	if el.BoxBucketPrefix == "" {
 		always = append(always, bucketDenies...)
 	}
-	st[2].Action = packActions(always)
+	if guarded {
+		// The guardrail denies these in every window (#331).
+		always = slices.DeleteFunc(always, func(a string) bool { return slices.Contains(guardedMoved, a) })
+	}
+	if len(always) == 0 {
+		// Only the slim mode gets here (allow_iam on, a pass_role_prefix and a
+		// box_bucket_prefix set): IAM refuses a statement with no actions.
+		st = slices.Delete(st, 2, 3)
+	} else {
+		st[2].Action = packActions(always)
+	}
 	st = append(st, statement{Effect: "Deny", Action: "iam:*", Resource: "arn:" + partition + ":iam::*:role/agentbox-*"})
 	if el.BoxBucketPrefix != "" {
 		st = append(st, statement{Effect: "Deny", Action: packActions(bucketDenies),
 			NotResource: []string{"arn:" + partition + ":s3:::" + el.BoxBucketPrefix + "*"}})
 	}
+	return st, nil
+}
+
+// marshalElevated renders an elevated policy's statements and, over STS's
+// limit, turns the error into the one the config load shows. The base it
+// reports is the full mode's (ElevatedPolicy with no s3_read and no prefixes),
+// the policy a config is validated against, whenever the config has s3_read or
+// a prefix; for a config with neither, it is the size of the policy being
+// rendered, which in the guarded mode is the guarded one.
+func marshalElevated(st []statement, partition string, s3Read []string, el Elevation) (string, error) {
 	p, err := marshalPolicy(st, "elevated session policy")
 	var se *sizeError
 	if errors.As(err, &se) {
@@ -585,3 +630,67 @@ func matchesAny(patterns []string, action string) bool {
 	}
 	return false
 }
+
+// guardrailDenies is the unconditional Deny list of the agentbox-write-guardrail
+// managed policy: its CuliBoxWindowDenies statement, then CuliBoxAccountIntegrity
+// (docs/aws/agent-role/guardrail.json.tftpl). Template order.
+var guardrailDenies = []string{
+	// CuliBoxWindowDenies
+	"secretsmanager:GetSecretValue", "dynamodb:*GetItem", "dynamodb:Query", "dynamodb:Scan",
+	"dynamodb:PartiQLSelect", "dynamodb:GetRecords", "s3:GetDataAccess",
+	"dynamodb:Export*", "rds:StartExportTask", "s3:CreateJob", "datasync:StartTaskExecution",
+	"backup:StartRestoreJob",
+	"s3:*eAccessGrant*", "s3express:Put*Policy", "s3express:DeleteBucketPolicy",
+	"dynamodb:PutResourcePolicy", "dynamodb:DeleteResourcePolicy", "ssm:*ResourcePolicy",
+	"secretsmanager:PutResourcePolicy", "secretsmanager:DeleteResourcePolicy",
+	"dynamodb:EnableKinesisStreamingDestination", "dynamodb:UpdateKinesisStreamingDestination",
+	"s3:DeleteAccessPointPolicy*", "s3express:DeleteAccessPointPolicy", "s3:PutAccessPointPublicAccessBlock",
+	// CuliBoxAccountIntegrity
+	"sts:AssumeRo*", "sts:Get*Token",
+	"iam:CreateAccessKey", "iam:UpdateAccessKey", "iam:CreateLoginProfile", "iam:UpdateLoginProfile",
+	"iam:CreateServiceSpecificCredential", "iam:ResetServiceSpecificCredential", "iam:UpdateServiceSpecificCredential",
+	"iam:Upload*", "iam:UpdateSSHPublicKey", "iam:UpdateSigningCertificate",
+	"iam:CreateVirtualMFADevice", "iam:EnableMFADevice", "iam:ResyncMFADevice", "iam:DeactivateMFADevice",
+	"iam:DeleteVirtualMFADevice",
+	"cloudtrail:StopLogging", "cloudtrail:DeleteTrail", "cloudtrail:UpdateTrail", "cloudtrail:PutEventSelectors",
+	"cloudtrail:DeleteEventDataStore", "cloudtrail:UpdateEventDataStore", "cloudtrail:StopEventDataStoreIngestion",
+	"budgets:ModifyBudget", "budgets:CreateBudgetAction", "budgets:UpdateBudgetAction", "budgets:DeleteBudgetAction",
+	"budgets:ExecuteBudgetAction", "ce:UpdateAnomalyMonitor", "ce:DeleteAnomalyMonitor",
+	"ce:UpdateAnomalySubscription", "ce:DeleteAnomalySubscription", "billing:UpdateBillingPreferences",
+	"aws-portal:Modify*",
+	"account:CloseAccount", "account:PutAlternateContact", "account:DeleteAlternateContact",
+	"account:PutContactInformation", "account:StartPrimaryEmailUpdate", "account:AcceptPrimaryEmailUpdate",
+	"account:PutAccountName", "account:EnableRegion", "account:DisableRegion", "organizations:LeaveOrganization",
+	"iam:UpdateAccountPasswordPolicy", "iam:DeleteAccountPasswordPolicy", "iam:SetSecurityTokenServicePreferences",
+	"iam:EnableOutboundWebIdentityFederation", "iam:*OrganizationsRoot*", "iam:CreateAccountAlias",
+	"iam:DeleteAccountAlias", "iam:AcceptDelegationRequest", "iam:AssociateDelegationRequest",
+	"iam:SendDelegationToken", "s3:PutAccountPublicAccessBlock",
+	"ec2:DisableEbsEncryptionByDefault", "ec2:ModifyEbsDefaultKmsKeyId", "ec2:ResetEbsDefaultKmsKeyId",
+	"ec2:DisableSnapshotBlockPublicAccess", "ec2:DisableImageBlockPublicAccess", "ec2:EnableSerialConsoleAccess",
+	"ec2:ModifyInstanceMetadataDefaults",
+}
+
+// GuardrailDenies returns the unconditional Deny actions of the
+// agentbox-write-guardrail managed policy (#331): the union of its
+// CuliBoxWindowDenies and CuliBoxAccountIntegrity statements, in template
+// order. docs/aws/agent-role/guardrail.json.tftpl is the policy itself;
+// TestGuardrailDeniesMatchTemplate pins this list equal to it. A role with the
+// guardrail attached denies all of these in every window, so the slim session
+// policy (ElevatedPolicyGuarded) leaves out the entries it replaces.
+func GuardrailDenies() []string { return slices.Clone(guardrailDenies) }
+
+// guardedMoved are the entries ElevatedPolicy writes into its Resource "*" Deny
+// that ElevatedPolicyGuarded leaves out because the guardrail denies them (spec
+// §3 "Moved"), spelled as ElevatedPolicy writes them before packActions. Each
+// is config-independent and unconditional. TestGuardrailCoversEveryMovedDeny
+// pins that GuardrailDenies covers every one.
+var guardedMoved = slices.Concat(
+	// dataReadDenies without the SSM parameter reads, which stay (AWS's public
+	// parameters are an exception there).
+	slices.DeleteFunc(slices.Clone(dataReadDenies), func(a string) bool { return slices.Contains(ssmParamReads, a) }),
+	elevatedGuardDenies,
+	boxBucketCopyDenies,
+	[]string{s3AccountExposureDeny, s3AccessGrantsWrites},
+	s3ExpressExposureDenies,
+	dataResourcePolicyDenies,
+)

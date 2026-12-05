@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -596,6 +597,65 @@ type fakeGateIAM struct {
 	nAttached   int
 	simCalls    []*iam.SimulatePrincipalPolicyInput
 	roleName    string
+	meet        *docMeet // when set, document reads wait for each other
+	fill        *docMeet // when set, reads wait until this many are in flight (or give up)
+	readMu      sync.Mutex
+	reading     int // document reads in flight
+	peak        int // the most in flight at once
+}
+
+// docMeet holds the first want document reads until all of them are in flight
+// at once, so a PolicyDocs that reads one document at a time fails: its first
+// read gives up after a while.
+type docMeet struct {
+	mu   sync.Mutex
+	n    int
+	want int
+	all  chan struct{}
+}
+
+func newDocMeet(want int) *docMeet { return &docMeet{want: want, all: make(chan struct{})} }
+
+func (m *docMeet) wait() error {
+	m.mu.Lock()
+	m.n++
+	if m.n == m.want {
+		close(m.all)
+	}
+	m.mu.Unlock()
+	select {
+	case <-m.all:
+		return nil
+	case <-time.After(3 * time.Second):
+		return errors.New("the document reads were made one at a time")
+	}
+}
+
+// docRead counts a document read in flight and, with meet set, waits for the
+// others.
+func (f *fakeGateIAM) docRead() (func(), error) {
+	f.readMu.Lock()
+	f.reading++
+	f.peak = max(f.peak, f.reading)
+	f.readMu.Unlock()
+	done := func() {
+		f.readMu.Lock()
+		f.reading--
+		f.readMu.Unlock()
+	}
+	if f.meet != nil {
+		if err := f.meet.wait(); err != nil {
+			done()
+			return func() {}, err
+		}
+	}
+	if f.fill != nil {
+		_ = f.fill.wait() // a reader that never fills the bound still finishes
+		// Stay in flight a moment: a reader with no bound starts the rest of its
+		// reads meanwhile, and the peak shows it. A bounded one cannot.
+		time.Sleep(20 * time.Millisecond)
+	}
+	return done, nil
 }
 
 func (f *fakeGateIAM) fail(m string) error {
@@ -644,6 +704,11 @@ func (f *fakeGateIAM) GetRolePolicy(_ context.Context, in *iam.GetRolePolicyInpu
 	if err := f.fail("GetRolePolicy"); err != nil {
 		return nil, err
 	}
+	done, err := f.docRead()
+	if err != nil {
+		return nil, err
+	}
+	defer done()
 	return &iam.GetRolePolicyOutput{PolicyDocument: aws.String(f.inlineDocs[aws.ToString(in.PolicyName)])}, nil
 }
 
@@ -651,6 +716,11 @@ func (f *fakeGateIAM) GetPolicy(_ context.Context, in *iam.GetPolicyInput, _ ...
 	if err := f.fail("GetPolicy"); err != nil {
 		return nil, err
 	}
+	done, err := f.docRead()
+	if err != nil {
+		return nil, err
+	}
+	defer done()
 	v, ok := f.versions[aws.ToString(in.PolicyArn)]
 	if !ok {
 		return &iam.GetPolicyOutput{Policy: &iamtypes.Policy{}}, nil
@@ -662,6 +732,11 @@ func (f *fakeGateIAM) GetPolicyVersion(_ context.Context, in *iam.GetPolicyVersi
 	if err := f.fail("GetPolicyVersion"); err != nil {
 		return nil, err
 	}
+	done, err := f.docRead()
+	if err != nil {
+		return nil, err
+	}
+	defer done()
 	d := f.versionDocs[aws.ToString(in.PolicyArn)+"@"+aws.ToString(in.VersionId)]
 	return &iam.GetPolicyVersionOutput{PolicyVersion: &iamtypes.PolicyVersion{Document: aws.String(d)}}, nil
 }
@@ -719,6 +794,53 @@ func TestIAMGatePolicyDocsAllPages(t *testing.T) {
 	res, err := Residual(docs)
 	if err != nil || !slices.Contains(res, "sqs:Receive*") || !slices.Contains(res, "ec2:DescribeInstances") {
 		t.Fatalf("residual %d, err %v", len(res), err)
+	}
+}
+
+// The documents are read together, not one after another (#331): each IAM call
+// is a round trip to IAM's one region, and a write role with six managed
+// policies took about 4 s read one at a time from Singapore (measured
+// 2026-12-05), which with the sign-in passed the check's deadline every time.
+// The four first reads (two inline documents, two GetPolicy) must all be in
+// flight at once. Order and content are kept.
+func TestIAMGatePolicyDocsReadsTheDocumentsTogether(t *testing.T) {
+	f := newFakeGateIAM(t)
+	f.meet = newDocMeet(4)
+	docs, err := iamGate{iam: f}.PolicyDocs(context.Background(), gateRole)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{f.inlineDocs["AwsSSOInlinePolicy"], f.inlineDocs["second"],
+		f.versionDocs[polRO+"@v190"], f.versionDocs[polView+"@v47"]}
+	if !slices.Equal(docs, want) {
+		t.Fatalf("docs out of order or changed: got %d docs", len(docs))
+	}
+}
+
+// Exactly policyDocsParallel reads are in flight at once, however many policies
+// the role has: each read waits until that many are in flight, so a reader with
+// no bound puts them all in flight (peak above the bound) and one that reads
+// fewer at once never reaches it.
+func TestIAMGatePolicyDocsBoundsItsReads(t *testing.T) {
+	f := newFakeGateIAM(t)
+	f.fill = newDocMeet(policyDocsParallel)
+	var aps []iamtypes.AttachedPolicy
+	for i := range 3 * policyDocsParallel {
+		arn := fmt.Sprintf("arn:aws:iam::aws:policy/P%02d", i)
+		aps = append(aps, iamtypes.AttachedPolicy{PolicyArn: aws.String(arn)})
+		f.versions[arn] = "v1"
+		f.versionDocs[arn+"@v1"] = `{"Statement":[]}`
+	}
+	f.attached = []*iam.ListAttachedRolePoliciesOutput{{AttachedPolicies: aps}}
+	docs, err := iamGate{iam: f}.PolicyDocs(context.Background(), gateRole)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(docs) != 2+3*policyDocsParallel {
+		t.Fatalf("docs %d", len(docs))
+	}
+	if f.peak != policyDocsParallel {
+		t.Fatalf("%d reads in flight at once, want the bound, %d", f.peak, policyDocsParallel)
 	}
 }
 

@@ -1,6 +1,7 @@
 package broker
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log"
@@ -9,6 +10,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/culiops/culibox/internal/awsprobe"
 	"github.com/culiops/culibox/internal/awsscope"
 	"github.com/culiops/culibox/internal/config"
 )
@@ -72,6 +74,7 @@ type elevation struct {
 	reason           string
 	conn             string // the AWS connection the window is for; "" = the legacy binding
 	gen              uint64 // bumped on every grant/extend; a stale timer or mint compares it
+	guarded          bool   // the write role carried the guardrail when this window was granted or extended: its mints use the slim session policy (#331)
 	pending          bool   // granted but its approval row is not written yet: grants nothing, reported as no window
 	timer            stopper
 	row              ApprovalRow // identifiers of the grant, for the rows written later (no Time/Action)
@@ -185,6 +188,23 @@ func validReason(s string) bool {
 	return true
 }
 
+// slimWindow reports whether a window mints the slim session policy
+// (ElevatedPolicyGuarded): only when the check found the guardrail attached AND
+// the connection's allow_iam is off. The slim policy relies on the role's
+// guardrail denies staying in place for the whole window. The check counts
+// unconditional denies from any of the role's policies, but the guardrail's own
+// self-protection covers only the template's policy ARNs and the session policy's
+// iam:* deny only roles named agentbox-*; so with allow_iam on, an agent could
+// delete or rewrite a deny in an inline or custom policy (iam:DeleteRolePolicy,
+// iam:CreatePolicyVersion) and keep the slim policy to the window's end. With
+// allow_iam off the session policy denies every IAM write, so nothing can be
+// removed. Any other case mints the full ElevatedPolicy; the role-attached
+// guardrail still applies on top of it. The approval row records the check's
+// state either way: the mode is a separate fact.
+func slimWindow(res awsprobe.GuardrailResult, el *config.AWSElevate) bool {
+	return res.State == awsprobe.GuardrailAttached && el != nil && !el.AllowIAM
+}
+
 // Elevate grants (or extends) a write window for a session, or refuses with an
 // error wrapping ErrElevateRefused. Every refusal and every grant is audited; a
 // grant whose row cannot be written does not stand.
@@ -256,7 +276,16 @@ func (b *Broker) Elevate(sid string, req ElevateRequest) (ElevationView, error) 
 		}
 	}
 
-	// The claim check can take a while: the window is measured from here.
+	// Which session policy this window mints with (#331): the guardrail check
+	// reads the write role's policies through the read role. Outside b.mu, with
+	// the write hold still up; it never refuses the grant, and any result but
+	// attached means today's full policy.
+	gctx, gcancel := context.WithTimeout(context.Background(), b.guardTimeout)
+	gres := b.checkGuardrail(gctx, sid, sv.Agent, conn, *bnd)
+	gcancel()
+	guarded := slimWindow(gres, bnd.Elevate)
+
+	// The claim and guardrail checks can take a while: the window is measured from here.
 	now = b.now()
 	row.Time = now
 	row.Reason = normalizeReason(req.Reason) // what is stored is what is shown
@@ -280,7 +309,7 @@ func (b *Broker) Elevate(sid string, req ElevateRequest) (ElevationView, error) 
 		// and unchanged, until its own row is written.
 		b.gen++
 		gen = b.gen
-		e := &elevation{until: until, grantedAt: now, reason: row.Reason, conn: conn, row: row, gen: gen, pending: true}
+		e := &elevation{until: until, grantedAt: now, reason: row.Reason, conn: conn, row: row, gen: gen, pending: true, guarded: guarded}
 		e.timer = b.after(until.Sub(now), func() { b.expire(sid, gen) })
 		b.elev[sid] = e
 		// A drop's leftover is cleared only when it is this connection's or its
@@ -299,7 +328,7 @@ func (b *Broker) Elevate(sid string, req ElevateRequest) (ElevationView, error) 
 	}
 	b.mu.Unlock()
 
-	row.Action, row.Until = action, until
+	row.Action, row.Until, row.Guardrail = action, until, string(gres.State)
 	if err := b.appr.RecordApproval(row); err != nil {
 		b.mu.Lock()
 		if cur := b.elev[sid]; cur != nil && cur.gen == gen { // fail closed, extend included
@@ -324,7 +353,9 @@ func (b *Broker) Elevate(sid string, req ElevateRequest) (ElevationView, error) 
 	cur.timer.Stop() // the extend takes effect now: new until, new gen, new timer
 	b.gen++
 	ng := b.gen
-	ne := &elevation{until: until, grantedAt: cur.grantedAt, lastExp: cur.lastExp, reason: row.Reason, conn: cur.conn, row: row, gen: ng}
+	nrow := row
+	nrow.Guardrail = "" // later rows of the window (drop, expiry) carry none
+	ne := &elevation{until: until, grantedAt: cur.grantedAt, lastExp: cur.lastExp, reason: row.Reason, conn: cur.conn, row: nrow, gen: ng, guarded: guarded}
 	ne.timer = b.after(until.Sub(b.now()), func() { b.expire(sid, ng) }) // the write took time: measure what is left now
 	b.elev[sid] = ne
 	return viewOf(ne), nil

@@ -688,3 +688,132 @@ func TestDoctorSSODirectWordingByState(t *testing.T) {
 		}
 	}
 }
+
+// fakeGuard answers by write role ARN and counts calls.
+type fakeGuard struct {
+	mu    sync.Mutex
+	by    map[string]awsprobe.GuardrailResult
+	calls []string
+}
+
+func (f *fakeGuard) check(_ context.Context, t broker.GuardrailTarget) awsprobe.GuardrailResult {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls = append(f.calls, t.WriteRoleARN)
+	return f.by[t.WriteRoleARN]
+}
+
+func elevConn(name, write string) config.AWSConnection {
+	c := conn(name, "p", true)
+	c.Elevate.RoleARN = roleARN(write)
+	return c
+}
+
+func TestDoctorGuardrailLines(t *testing.T) {
+	f := &fakeAWS{profiles: []string{"p"}, sso: map[string]string{"p": "corp"}}
+	fg := &fakeGuard{by: map[string]awsprobe.GuardrailResult{
+		roleARN("w-a"): {State: awsprobe.GuardrailAttached},
+		roleARN("w-b"): {State: awsprobe.GuardrailMissing, Missing: []string{"sts:AssumeRo*", "iam:CreateAccessKey"}},
+		roleARN("w-c"): {State: awsprobe.GuardrailUnverified, Reason: awsprobe.ReasonTimeout},
+		roleARN("w-d"): {State: awsprobe.GuardrailMissing, Missing: []string{"sts:AssumeRo*"}},
+		roleARN("w-e"): {State: awsprobe.GuardrailUnverified, Reason: awsprobe.ReasonMissingPerms},
+	}}
+	sd := ssoDirectConn("direct", "p")
+	sd.Elevate = &config.AWSElevate{RoleARN: roleARN("w-sso")}
+	c := config.Config{AWSConnections: []config.AWSConnection{
+		elevConn("a", "w-a"), elevConn("b", "w-b"), elevConn("c", "w-c"), elevConn("d", "w-d"), elevConn("e", "w-e"),
+		conn("plain", "p", false), sd,
+	}}
+	fp := &fakeProbe{}
+	got := byCheck(checkAWSConnsGuard(context.Background(), c, nil, nil, f, fp.probe, (&fakeGate{}).gate, fg.check))
+	want := map[string]Result{
+		"aws-connection a write guardrail": {Pass, "", "attached to w-a"},
+		"aws-connection b write guardrail": {Warn, "", "w-b lacks agentbox-write-guardrail (2 denies not found, e.g. sts:AssumeRo*); " +
+			"write windows use the older session policy. Fix: run terraform apply where you applied docs/aws/agent-role"},
+		"aws-connection c write guardrail": {Warn, "", "could not check w-c: timed out"},
+		"aws-connection e write guardrail": {Warn, "", "could not check w-e: the read role cannot read the write role's IAM policies"},
+		"aws-connection d write guardrail": {Warn, "", "w-d lacks agentbox-write-guardrail (1 deny not found, e.g. sts:AssumeRo*); " +
+			"write windows use the older session policy. Fix: run terraform apply where you applied docs/aws/agent-role"},
+	}
+	for check, w := range want {
+		g, ok := got[check]
+		if !ok || g.Status != w.Status || g.Detail != w.Detail {
+			t.Errorf("%s = %+v, want %s %q", check, g, w.Status, w.Detail)
+		}
+	}
+	for _, name := range []string{"plain", "direct"} {
+		if _, ok := got["aws-connection "+name+" write guardrail"]; ok {
+			t.Errorf("connection %s must get no guardrail line", name)
+		}
+	}
+	if len(fg.calls) != 5 {
+		t.Errorf("guard calls = %v, want one per elevate connection", fg.calls)
+	}
+}
+
+func TestDoctorGuardrailSkippedAndShared(t *testing.T) {
+	f := &fakeAWS{profiles: []string{"p"}, sso: map[string]string{"p": "corp"}, expired: map[string]bool{"p": true}}
+	fg := &fakeGuard{}
+	c := config.Config{AWSConnections: []config.AWSConnection{elevConn("a", "w")}}
+	got := byCheck(checkAWSConnsGuard(context.Background(), c, nil, nil, f, (&fakeProbe{}).probe, nil, fg.check))
+	if g := got["aws-connection a write guardrail"]; g.Status != Warn || g.Detail != "write guardrail not checked: sso expired" {
+		t.Errorf("expired sso line = %+v", g)
+	}
+	if len(fg.calls) != 0 {
+		t.Errorf("an expired sign-in must not run the check, got %v", fg.calls)
+	}
+	// Two connections on one (source, read role, write role) cost one check.
+	f = &fakeAWS{profiles: []string{"p"}, sso: map[string]string{"p": "corp"}}
+	c = config.Config{AWSConnections: []config.AWSConnection{elevConn("a", "w"), elevConn("b", "w")}}
+	fg = &fakeGuard{by: map[string]awsprobe.GuardrailResult{roleARN("w"): {State: awsprobe.GuardrailAttached}}}
+	checkAWSConnsGuard(context.Background(), c, nil, nil, f, (&fakeProbe{}).probe, nil, fg.check)
+	if len(fg.calls) != 1 {
+		t.Errorf("guard calls = %v, want 1", fg.calls)
+	}
+}
+
+func TestGuardCheckerMintsAsDoctorWithDeadline(t *testing.T) {
+	m := &recMinter{err: broker.ErrSSOExpired}
+	res := newGuardChecker(m, broker.IAMPolicyReader)(context.Background(), broker.GuardrailTarget{
+		SourceProfile: "p", Region: "ap-southeast-1", ReadRoleARN: roleARN("r"), WriteRoleARN: roleARN("w")})
+	if m.in.SessionName != "agentbox-doctor" {
+		t.Errorf("session name = %q, want agentbox-doctor", m.in.SessionName)
+	}
+	if !m.dl {
+		t.Errorf("the mint ctx must carry the %v timeout", awsProbeTimeout)
+	}
+	if res.State != awsprobe.GuardrailUnverified || res.Reason != awsprobe.ReasonSSOExpired {
+		t.Errorf("result = %+v, want unverified sso_expired", res)
+	}
+}
+
+// A legacy inline binding with an elevate role gets the same write guardrail
+// line as a connection (the grant panel's "run culibox doctor" must lead
+// somewhere for it too; #331 rework review F2). One without elevate gets none.
+func TestDoctorGuardrailLineForLegacyBinding(t *testing.T) {
+	f := &fakeAWS{profiles: []string{"p"}}
+	fg := &fakeGuard{by: map[string]awsprobe.GuardrailResult{
+		roleARN("w-l"): {State: awsprobe.GuardrailUnverified, Reason: awsprobe.ReasonMissingPerms},
+	}}
+	el := awsAgent("lab", "p", "r")
+	el.AWS.Elevate = &config.AWSElevate{RoleARN: roleARN("w-l")}
+	c := config.Config{Agents: []config.AgentConfig{el, awsAgent("plain", "p", "r2")}}
+	got := byCheck(checkAWSConnsGuard(context.Background(), c, nil, nil, f, (&fakeProbe{}).probe, nil, fg.check))
+	g, ok := got["aws-binding lab write guardrail"]
+	if !ok || g.Status != Warn || g.Detail != "could not check w-l: the read role cannot read the write role's IAM policies" {
+		t.Errorf("legacy guardrail line = %+v (present %v)", g, ok)
+	}
+	if _, ok := got["aws-binding plain write guardrail"]; ok {
+		t.Error("a binding without an elevate role gets no guardrail line")
+	}
+	// An expired sign-in skips the check, as for a connection.
+	f = &fakeAWS{profiles: []string{"p"}, sso: map[string]string{"p": "corp"}, expired: map[string]bool{"p": true}}
+	fg = &fakeGuard{}
+	got = byCheck(checkAWSConnsGuard(context.Background(), c, nil, nil, f, (&fakeProbe{}).probe, nil, fg.check))
+	if g := got["aws-binding lab write guardrail"]; g.Status != Warn || g.Detail != "write guardrail not checked: sso expired" {
+		t.Errorf("expired = %+v", g)
+	}
+	if len(fg.calls) != 0 {
+		t.Errorf("calls %v", fg.calls)
+	}
+}

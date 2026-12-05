@@ -2591,7 +2591,7 @@ function awsBuildRow(row) {
   icb.checked = row.elevIAM;
   ilab.append(icb, document.createTextNode(" Elevate may change IAM"));
   icol.appendChild(ilab);
-  const iwarn = awsEl("p", "hint", "With IAM changes allowed, the agent can create and use its own roles, so data-read blocks are advisory in this window.");
+  const iwarn = awsEl("p", "hint", "With IAM changes allowed, the agent can create and use its own roles and change existing ones, so a window's blocks are advisory.");
   iwarn.hidden = !row.elevIAM;
   icb.onchange = () => { row.elevIAM = icb.checked; iwarn.hidden = !icb.checked; };
   icol.appendChild(iwarn);

@@ -10,19 +10,21 @@ import (
 )
 
 // MatchAction reports whether the IAM action pattern (with * and ? globs)
-// matches action. Matching ignores case, as IAM does for action names.
+// matches action. Matching ignores case, as IAM does for action names. A "*"
+// in the pattern is always a glob, even when action itself holds a "*" (the
+// guardrail check matches one pattern against another's text).
 func MatchAction(pattern, action string) bool {
 	p, a := []rune(strings.ToLower(pattern)), []rune(strings.ToLower(action))
 	pi, ai := 0, 0
 	star, mark := -1, 0
 	for ai < len(a) {
 		switch {
-		case pi < len(p) && (p[pi] == '?' || p[pi] == a[ai]):
-			pi++
-			ai++
 		case pi < len(p) && p[pi] == '*':
 			star, mark = pi, ai
 			pi++
+		case pi < len(p) && (p[pi] == '?' || p[pi] == a[ai]):
+			pi++
+			ai++
 		case star >= 0:
 			pi = star + 1
 			mark++
@@ -196,7 +198,7 @@ var (
 // verbs are kept: later gate steps expand them. An Allow with NotAction, an
 // Allow without Action, or an unparseable document is an error.
 func Residual(docs []string) ([]string, error) {
-	allows, ds, err := analyse(docs)
+	allows, ds, err := analyse(docs, true)
 	if err != nil {
 		return nil, err
 	}
@@ -226,8 +228,44 @@ type DenySet struct {
 // UnconditionalDenies collects the DenySet of the policy documents. It fails
 // on the same documents Residual does.
 func UnconditionalDenies(docs []string) (DenySet, error) {
-	_, ds, err := analyse(docs)
+	_, ds, err := analyse(docs, true)
 	return ds, err
+}
+
+// DenyStatements collects the DenySet of the policy documents without the
+// read-only gate's Allow checks: every Allow is ignored, whatever its shape
+// (PowerUserAccess allows NotAction). An unparseable document, a statement
+// without a string Effect or with an Effect other than Allow and Deny, or one
+// with both Action and NotAction, is still an error.
+func DenyStatements(docs []string) (DenySet, error) {
+	_, ds, err := analyse(docs, false)
+	return ds, err
+}
+
+// Covers reports whether the set provably denies every action the entry can
+// match. A literal entry is covered when Denies holds. An entry with a
+// wildcard is covered only by an Action pattern without "?" that matches the
+// entry's own text (a "*" in the pattern then absorbs the entry's wildcard,
+// and no literal character of the pattern can equal it), or by a non-empty
+// NotAction list that exempts nothing in the entry's service. When unsure it
+// is not covered.
+func (d DenySet) Covers(entry string) bool {
+	if !strings.ContainsAny(entry, "*?") {
+		return d.Denies(entry)
+	}
+	for _, ds := range d.actions {
+		for _, p := range ds {
+			if !strings.Contains(p, "?") && MatchAction(p, entry) {
+				return true
+			}
+		}
+	}
+	for _, ex := range d.exempts {
+		if len(ex) > 0 && notActionCovers(ex, entry) {
+			return true
+		}
+	}
+	return false
 }
 
 // Denies reports whether a statement in the set denies the concrete action:
@@ -250,8 +288,9 @@ func (d DenySet) Denies(action string) bool {
 }
 
 // analyse parses every document once and returns the Allow action patterns
-// and the unconditional Denies.
-func analyse(docs []string) (allows []string, ds DenySet, err error) {
+// and the unconditional Denies. With strictAllow false, Allow statements are
+// skipped unchecked and allows is nil.
+func analyse(docs []string, strictAllow bool) (allows []string, ds DenySet, err error) {
 	for i, d := range docs {
 		stmts, err := parseDoc(d)
 		if err != nil {
@@ -260,6 +299,9 @@ func analyse(docs []string) (allows []string, ds DenySet, err error) {
 		for _, s := range stmts {
 			switch {
 			case strings.EqualFold(s.effect, "Allow"):
+				if !strictAllow {
+					continue
+				}
 				if s.hasNotAction {
 					return nil, DenySet{}, fmt.Errorf("document %d: %w", i+1, errAllowNotAction)
 				}

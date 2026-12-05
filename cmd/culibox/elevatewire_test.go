@@ -2,8 +2,10 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -11,6 +13,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
+
+	"github.com/culiops/culibox/internal/awsprobe"
+	"github.com/culiops/culibox/internal/awsscope"
 	"github.com/culiops/culibox/internal/box"
 	"github.com/culiops/culibox/internal/broker"
 	"github.com/culiops/culibox/internal/config"
@@ -612,6 +618,49 @@ func TestConnectionBoundSessionElevatesPerConnection(t *testing.T) {
 	}
 }
 
+// The grant panel carries the last guardrail check of each write role, keyed by
+// connection name ("" for a legacy binding). A role never checked reads
+// unverified / not_checked (a restart empties the broker's cache, and the panel
+// must not then look like "attached"); a connection without an elevate role has
+// no key.
+func TestGrantContextCarriesTheGuardrailStatePerConnection(t *testing.T) {
+	brk := testBroker(t) // no policy reader: a check records "unverified"
+	get := func(id string) (*session.Session, bool) {
+		if id == "c-1" {
+			return connSess("c-1"), true
+		}
+		return boundSess(id), true
+	}
+	e := elevationService{brk: brk, get: get,
+		blocker: func(context.Context, string, string) (box.GrantBlock, error) { return box.GrantBlock{}, nil }}
+	if gc := e.grantContext("c-1"); !maps.Equal(gc.Guardrail, map[string]string{"a": "unverified"}) ||
+		!maps.Equal(gc.GuardrailReason, map[string]string{"a": "not_checked"}) {
+		t.Fatalf("nothing checked yet reads not checked (b has no elevate role): %v %v", gc.Guardrail, gc.GuardrailReason)
+	}
+	if gc := e.grantContext("aws-1"); !maps.Equal(gc.Guardrail, map[string]string{"": "unverified"}) ||
+		!maps.Equal(gc.GuardrailReason, map[string]string{"": "not_checked"}) {
+		t.Fatalf("legacy, nothing checked yet reads not checked: %v %v", gc.Guardrail, gc.GuardrailReason)
+	}
+	c := connSess("c-1")
+	brk.ProbeBase("c-1", "aws", config.Bindings{AWSConns: c.AWSConns})
+	if gc := e.grantContext("c-1"); !maps.Equal(gc.Guardrail, map[string]string{"a": "unverified"}) {
+		t.Fatalf("connection a only (b has no elevate role): %v", gc.Guardrail)
+	} else if !maps.Equal(gc.GuardrailReason, map[string]string{"a": "probe_disabled"}) {
+		t.Fatalf("an unverified state carries its reason: %v", gc.GuardrailReason)
+	}
+	l := boundSess("aws-1")
+	brk.ProbeBase("aws-1", "aws", config.Bindings{AWS: l.AWS})
+	if gc := e.grantContext("aws-1"); !maps.Equal(gc.Guardrail, map[string]string{"": "unverified"}) {
+		t.Fatalf("legacy binding is key \"\": %v", gc.Guardrail)
+	} else if !maps.Equal(gc.GuardrailReason, map[string]string{"": "probe_disabled"}) {
+		t.Fatalf("legacy reason: %v", gc.GuardrailReason)
+	}
+	// No broker (a test wiring): no panic, no state.
+	if gc := (elevationService{get: get}).grantContext("aws-1"); gc.Guardrail != nil {
+		t.Fatalf("%v", gc.Guardrail)
+	}
+}
+
 func TestSignInByConnReadsTheRecordedProfiles(t *testing.T) {
 	var asked []string
 	s := boundSess("aws-1")
@@ -668,4 +717,141 @@ func TestSignInByConnIsNilForExitedOrLegacySessions(t *testing.T) {
 	if got := e.signInByConn("aws-1"); len(got) != 1 || got["a"].State != broker.SignInExpired {
 		t.Fatalf("live named session: %v", got)
 	}
+}
+
+// guardMinter hands out fake credentials for the guardrail check's read-role
+// mint and counts them (no AWS, no network).
+type guardMinter struct {
+	mu    sync.Mutex
+	roles []string
+}
+
+func (m *guardMinter) Mint(_ context.Context, in broker.MintInput) (broker.Creds, error) {
+	m.mu.Lock()
+	m.roles = append(m.roles, in.RoleARN)
+	m.mu.Unlock()
+	return broker.Creds{AccessKeyID: "ASIAFAKE", SecretAccessKey: "s", SessionToken: "t", Expiration: time.Now().Add(time.Hour)}, nil
+}
+
+type guardDocs []string
+
+func (d guardDocs) PolicyDocs(context.Context, string) ([]string, error) { return d, nil }
+
+// guardBroker is a broker whose guardrail check reads docs from a fake IAM:
+// the full deny set for attached, minus one entry for missing.
+func guardBroker(t *testing.T, missing bool) (*broker.Broker, *guardMinter) {
+	t.Helper()
+	audit, err := broker.OpenAudit(filepath.Join(t.TempDir(), "audit.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = audit.Close() })
+	denies := awsscope.GuardrailDenies()
+	if missing {
+		denies = denies[1:]
+	}
+	doc, err := json.Marshal(map[string]any{"Version": "2012-10-17", "Statement": []any{
+		map[string]any{"Effect": "Deny", "Action": denies, "Resource": "*"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := &guardMinter{}
+	b := broker.New([]byte(strings.Repeat("s", 32)),
+		func(string) (broker.SessionView, bool) { return broker.SessionView{}, false }, m, audit)
+	b.SetPolicyReader(func(context.Context, aws.Credentials, string, string) (broker.PolicyDocsAPI, error) {
+		return guardDocs{string(doc)}, nil
+	})
+	return b, m
+}
+
+// A restart empties the broker's in-memory guardrail cache. A session that
+// survived it must not read as "attached" (or as nothing): every write-capable
+// binding with no cached result reads unverified / not_checked, the legacy
+// binding and a named connection alike; a cached result still reads as itself;
+// a binding that cannot be granted (sso_direct) stays out.
+func TestGuardrailStatesAfterARestartReadNotCheckedNeverAttached(t *testing.T) {
+	get := func(id string) (*session.Session, bool) {
+		if id == "c-1" {
+			return connSess("c-1"), true
+		}
+		return boundSess(id), true
+	}
+	block := func(context.Context, string, string) (box.GrantBlock, error) { return box.GrantBlock{}, nil }
+	for _, missing := range []bool{false, true} {
+		brk, _ := guardBroker(t, missing) // fresh = just restarted: nothing cached
+		e := elevationService{brk: brk, get: get, blocker: block}
+		gc := e.grantContext("aws-1")
+		if gc.Guardrail[""] != "unverified" || gc.GuardrailReason[""] != "not_checked" {
+			t.Fatalf("missing=%v restarted, legacy: %v %v", missing, gc.Guardrail, gc.GuardrailReason)
+		}
+		gc = e.grantContext("c-1")
+		if gc.Guardrail["a"] != "unverified" || gc.GuardrailReason["a"] != "not_checked" {
+			t.Fatalf("missing=%v restarted, connection: %v %v", missing, gc.Guardrail, gc.GuardrailReason)
+		}
+		if _, ok := gc.Guardrail["b"]; ok {
+			t.Fatalf("b has no elevate role: %v", gc.Guardrail)
+		}
+		// A cached result reads as itself, with no reason unless unverified.
+		l := boundSess("aws-1")
+		brk.KickGuardrail("aws-1", "aws", config.Bindings{AWS: l.AWS})
+		brk.StopProbes(5 * time.Second)
+		want := "attached"
+		if missing {
+			want = "missing"
+		}
+		gc = e.grantContext("aws-1")
+		if gc.Guardrail[""] != want || len(gc.GuardrailReason) != 0 {
+			t.Fatalf("missing=%v after the check: %v %v, want %s", missing, gc.Guardrail, gc.GuardrailReason, want)
+		}
+	}
+	// sso_direct cannot be granted: no panel line, as before.
+	s := boundSess("d-1")
+	s.AWS.Mode = config.AWSModeSSODirect
+	e := elevationService{brk: testBroker(t), get: func(string) (*session.Session, bool) { return s, true }, blocker: block}
+	if gc := e.grantContext("d-1"); len(gc.Guardrail) != 0 {
+		t.Fatalf("sso_direct: %v", gc.Guardrail)
+	}
+}
+
+// seedGuardrails checks, at boot, every live elevatable broker-served session
+// (boxed and Host), and no other: not an exited one, not one without an elevate
+// role, not a Host session the broker does not serve.
+func TestSeedGuardrailsChecksOnlyLiveElevatableSessions(t *testing.T) {
+	brk, m := guardBroker(t, false)
+	mk := func(id string) *session.Session {
+		s := boundSess(id)
+		s.AWS.RoleARN = "arn:aws:iam::123456789012:role/agentbox-" + id
+		s.AWS.Elevate = &config.AWSElevate{RoleARN: "arn:aws:iam::123456789012:role/agentbox-" + id + "-write"}
+		return s
+	}
+	sessions := map[string]*session.Session{
+		"boxed": mk("boxed"), "hosted": mk("hosted"), "gone": mk("gone"), "plain": mk("plain"), "unserved": mk("unserved"),
+	}
+	sessions["hosted"].Runtime, sessions["hosted"].Box, sessions["hosted"].HostBroker = config.RuntimeHost, "", true
+	sessions["unserved"].Runtime, sessions["unserved"].Box = config.RuntimeHost, ""
+	sessions["plain"].AWS.Elevate = nil
+	var infos []session.Info
+	for id := range sessions {
+		infos = append(infos, session.Info{ID: id})
+	}
+	e := elevationService{brk: brk, list: func() []session.Info { return infos },
+		get:    func(id string) (*session.Session, bool) { s, ok := sessions[id]; return s, ok },
+		exited: func(s *session.Session) bool { return s == sessions["gone"] }}
+	e.seedGuardrails()
+	brk.StopProbes(5 * time.Second) // waits for the background checks
+	for id, want := range map[string]bool{"boxed": true, "hosted": true, "gone": false, "plain": false, "unserved": false} {
+		got := brk.GuardrailOf(*sessions[id].AWS)
+		if checked := got.Reason != awsprobe.ReasonNotChecked; checked != want {
+			t.Errorf("%s: checked=%v want %v (%+v)", id, checked, want, got)
+		}
+		if want && got.State != awsprobe.GuardrailAttached {
+			t.Errorf("%s: %+v", id, got)
+		}
+	}
+	if len(m.roles) != 2 {
+		t.Errorf("mints %v, want one read-role mint per checked session", m.roles)
+	}
+	// Nil wiring never panics.
+	(elevationService{}).seedGuardrails()
+	(elevationService{brk: brk}).seedGuardrails()
 }

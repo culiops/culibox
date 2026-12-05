@@ -198,6 +198,10 @@ func startBrokerWithStore(dataDir, stateRoot, goos string, port int, get func(id
 	}, stsMinter, audit)
 	brk.SetSimulator(simulator)
 	brk.SetGate(broker.IAMGate)
+	// The write-role guardrail check reads the write role's policies through
+	// the read role's credential (#331); a window uses the slim session policy
+	// only when it finds the guardrail attached.
+	brk.SetPolicyReader(broker.IAMPolicyReader)
 	// The minter always exists, so an App defined from the web after boot works
 	// at once (credLive.Apply -> SetApps); with no App defined every check and
 	// mint fails as an unknown App.
