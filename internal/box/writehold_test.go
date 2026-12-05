@@ -1153,6 +1153,8 @@ func TestClaimCoveringThroughALinkInABoxFolder(t *testing.T) {
 	symlink(t, filepath.Join(sub, "y2"), filepath.Join(dp, "x")) // Desk/x -> Desk/sub/y2
 	symlink(t, other, filepath.Join(sub, "y2"))                  //   -> Desk/other
 	symlink(t, other, filepath.Join(dp, "plain"))                // Desk/plain -> Desk/other
+	deskLink := filepath.Join(filepath.Dir(dp), "desklink")      // Desk's own path through a link
+	symlink(t, dp, deskLink)
 	for _, c := range []struct {
 		name    string
 		cwd     string
@@ -1162,6 +1164,8 @@ func TestClaimCoveringThroughALinkInABoxFolder(t *testing.T) {
 		{"a link in the box folder", filepath.Join(sub, "link"), nil, true},
 		{"a chain through a link in the box folder", filepath.Join(dp, "x"), nil, true},
 		{"another spelling through a link in the box folder", other, []string{filepath.Join(sub, "link")}, true},
+		{"a folder not made yet through the chain", filepath.Join(dp, "x", "new"), nil, true},
+		{"Desk's own path through a link", filepath.Join(deskLink, "sub", "link"), nil, true},
 		{"a link outside the box folder", filepath.Join(dp, "plain"), nil, false},
 		{"where the link leads", other, nil, false},
 		{"Desk itself", dp, nil, false},

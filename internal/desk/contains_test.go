@@ -131,6 +131,8 @@ func TestContainsThroughLinks(t *testing.T) {
 			{"spelled through a link in ws", sub, filepath.Join(sub, "link"), true},
 			{"a chain through a link in ws", sub, filepath.Join(dp, "x"), true},
 			{"a target down into ws and back out", sub, filepath.Join(dp, "dotdot"), true},
+			{"not made yet below a link in ws", sub, filepath.Join(sub, "link", "new"), true},
+			{"not made yet through a chain", sub, filepath.Join(dp, "x", "new"), true},
 			{"a link loop", sub, filepath.Join(dp, "loop1"), true},
 			{"below a link loop", other, filepath.Join(dp, "loop1", "x"), true},
 			{"a link outside ws to beside it", sub, filepath.Join(dp, "plain"), false},
