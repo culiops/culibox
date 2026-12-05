@@ -1850,3 +1850,72 @@ func TestDeskHoldClaimsThroughTheSessionsSpelling(t *testing.T) {
 		waitStatus(t, hs, statusExited, 5*time.Second)
 	}
 }
+
+// A boxed spawn is judged on the folder its box mounts (#404): the spelling is
+// resolved once, the hold judges that folder, and Wrap is told it
+// (BoxKey.Resolved, which box.Wrap refuses to differ from its own resolution).
+// The session's cwd stays as typed. A live boxed session is judged on its box's
+// folder too (its workspace), not on where its cwd leads now: after the link is
+// re-pointed, a Host start in the mounted folder is refused and one where the
+// link now leads is not. A gated Desk spawn tells Wrap Desk's own folder.
+func TestDeskHoldBoxedSpawnJudgesTheFolderItsBoxMounts(t *testing.T) {
+	h := newHoldSetup(t)
+	sub, _, other := deskTree(t, h)
+	link := filepath.Join(realDir(t), "l")
+	if err := os.Symlink(sub, link); err != nil {
+		t.Fatal(err)
+	}
+	var held []deskUse
+	h.boxes.mu.Lock()
+	h.boxes.onWrap = func() {
+		h.m.mu.Lock()
+		defer h.m.mu.Unlock()
+		held = nil
+		for _, p := range h.m.deskPending {
+			held = append(held, *p)
+		}
+	}
+	h.boxes.mu.Unlock()
+	bs, err := h.boxed(t, link)
+	b := h.live(t, bs, err)
+	h.boxes.mu.Lock()
+	key, cwd := h.boxes.lastKey, h.boxes.lastCwd
+	h.boxes.mu.Unlock()
+	if len(held) != 1 || held[0].role != deskRoleBox || held[0].path != sub {
+		t.Fatalf("the hold during Wrap = %+v, want one box use of %s", held, sub)
+	}
+	if key.Resolved != sub || cwd != link || b.Info().Cwd != link {
+		t.Fatalf("Wrap got cwd %q Resolved %q, session cwd %q; want %q, %q, %q", cwd, key.Resolved, b.Info().Cwd, link, sub, link)
+	}
+
+	if err := os.Remove(link); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(other, link); err != nil {
+		t.Fatal(err)
+	}
+	_, err = h.host(t, sub)
+	wantBusy(t, err, b.Info().Name)
+	hs, err := h.host(t, other)
+	h.live(t, hs, err)
+	h.noPending(t)
+
+	// Desk's own folder through a link: Wrap is told Desk's folder, where the
+	// spawn now runs.
+	toDesk := filepath.Join(realDir(t), "d")
+	if err := os.Symlink(h.dp, toDesk); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.m.Kill(hs.ID); err != nil {
+		t.Fatal(err)
+	}
+	waitStatus(t, hs, statusExited, 5*time.Second)
+	gs, err := h.boxed(t, toDesk)
+	h.live(t, gs, err)
+	h.boxes.mu.Lock()
+	key, cwd = h.boxes.lastKey, h.boxes.lastCwd
+	h.boxes.mu.Unlock()
+	if key.Resolved != h.dp || cwd != h.dp {
+		t.Fatalf("gated Desk spawn: Wrap got cwd %q Resolved %q, want %q for both", cwd, key.Resolved, h.dp)
+	}
+}

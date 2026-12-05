@@ -848,6 +848,13 @@ type BoxKey struct {
 	// Every guard is derived as for any in-place workspace. Set by the session
 	// layer from the clone hooks' positive match. Not identity: nameFor ignores it.
 	CopyDir string
+	// Resolved is the workspace as the caller resolved it to judge the spawn
+	// (the session layer's Desk hold, #404); "" = none. Not identity: nameFor
+	// ignores it. When set, Wrap refuses, before anything is created, unless its
+	// own resolution of the workspace is exactly this path: a link on the path
+	// changed in between must not have the box mount a folder the caller did not
+	// judge.
+	Resolved string
 	// Context is config.ContextHash of the profile's context_paths ("" = none).
 	// It is part of the identity for the same reason Clone's hash is: reuseMounts
 	// compares in-box destinations only, so a changed list must not land in a box
@@ -1288,6 +1295,10 @@ func (m *Manager) Wrap(ctx context.Context, cwd, sessionID string, key BoxKey, a
 			return nil, nil, "", refuseUnboxable(cwd, reason, serr)
 		}
 		return nil, nil, "", err
+	}
+	if key.Resolved != "" && real != key.Resolved {
+		return nil, nil, "", fmt.Errorf("%w: %s leads to %s, not to %s where the spawn was checked: the folder changed since the spawn was checked. "+
+			"Start the session again", ErrUnboxableWorkspace, cwd, real, key.Resolved)
 	}
 	ws, err := workspaceAt(cwd, real, workspaceID)
 	if err != nil {

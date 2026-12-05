@@ -55,6 +55,8 @@ type fakeBoxes struct {
 	onRelease func()
 
 	wrapErr error // returned by Wrap when set
+	// onWrap, when set, runs at the start of each Wrap (outside the lock).
+	onWrap func()
 	// claimFn, when set, is ClaimCovering's answer (a Host Desk spawn asks it, #404); nil = nothing blocks.
 	// claims records the folders asked about, claimAlso the other spellings of each.
 	claimFn   func(cwd, self string) (box.GrantBlock, error)
@@ -151,6 +153,12 @@ func (f *fakeBoxes) BoxName(_ string, key box.BoxKey) (string, error) {
 }
 
 func (f *fakeBoxes) Wrap(_ context.Context, cwd string, _ string, key box.BoxKey, argv, env []string, extraRO []box.Mount) ([]string, []string, string, error) {
+	f.mu.Lock()
+	fn := f.onWrap
+	f.mu.Unlock()
+	if fn != nil {
+		fn()
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.wraps++

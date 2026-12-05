@@ -124,6 +124,22 @@ func mountsInWorkspace(ws string, mounts []box.Mount) []box.Mount {
 	return out
 }
 
+// boxMountOf is the folder box.Wrap mounts for a boxed spawn in cwd (#404): cwd
+// resolved as Wrap resolves it (filepath.EvalSymlinks); while part of it does not
+// exist yet, its nearest existing folder resolved with the rest joined on
+// (box.WalkPath), which is what Wrap resolves it to once it is made with no link
+// in it; cwd cleaned when neither can be read (a link loop), which Wrap then
+// matches only if it resolves to exactly that.
+func boxMountOf(cwd string) string {
+	if real, err := filepath.EvalSymlinks(cwd); err == nil {
+		return real
+	}
+	if w, err := box.WalkPath(cwd); err == nil {
+		return w.Folder
+	}
+	return filepath.Clean(cwd)
+}
+
 // deskRole is how a session uses Desk (#404). A box that can write a folder can
 // leave a .git there that git run by a Host session in it, or below it, would
 // follow, so the two roles never run at once on such a pair (see deskUse).
@@ -212,11 +228,12 @@ type deskLiveSession struct {
 // visible before the reservation goes. On a refusal the reservation is already
 // released and the error is desk.ErrDeskBusy.
 //
-// The live sessions' uses come from their runtime, agent and cwd, so sessions
-// adopted after a restart count and nothing is persisted. A clone or private-copy
-// session counts too: its box folder is where it writes, and one inside Desk is a
-// use of that folder. Every comparison is made after m.mu is released: it stats
-// the disk.
+// The live sessions' uses come from their runtime, agent and cwd (for a boxed
+// session, the folder its box mounts, its workspace, when that is known), so
+// sessions adopted after a restart count and nothing new is persisted. A clone
+// or private-copy session counts too: its box folder is where it writes, and
+// one inside Desk is a use of that folder. Every comparison is made after m.mu
+// is released: it stats the disk.
 func (m *Manager) holdDesk(dk DeskPrep, use deskUse) (func(), error) {
 	hostSpawn := use.role == deskRoleHost
 	e := &use
@@ -230,7 +247,13 @@ func (m *Manager) holdDesk(dk DeskPrep, use deskUse) (func(), error) {
 	for _, o := range m.sessions {
 		o.mu.Lock()
 		if o.status != statusExited {
-			snap = append(snap, deskLiveSession{o.name, o.Runtime, o.Agent, o.Cwd})
+			cwd := o.Cwd
+			if o.Runtime == config.RuntimeBox && o.workspace != "" {
+				// The folder its box mounts, fixed when the box was made, not
+				// where Cwd leads now: a link on it may have changed since.
+				cwd = o.workspace
+			}
+			snap = append(snap, deskLiveSession{o.name, o.Runtime, o.Agent, cwd})
 		}
 		o.mu.Unlock()
 	}
