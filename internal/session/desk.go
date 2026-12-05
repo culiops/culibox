@@ -302,12 +302,12 @@ const deskClaimTimeout = 30 * time.Second
 // session by the idle TTL, and a process the agent left in it keeps write access
 // to the folder, so a Host spawn also has CuliBox stop the idle boxes that can
 // write its folder or change where its path leads (invisible: no session uses
-// them). A box with a live session
-// is refused through that session by holdDesk already; a box that cannot be
-// stopped, a check that fails, or another instance's box refuses the spawn.
-// Docker not running means no box runs, so it goes on. The reservation is held
-// throughout, so no boxed Desk spawn can join the idle box meanwhile, and m.mu is
-// never held across the stop. On an error the reservation is released.
+// them). A box with a live session is refused through that session by holdDesk
+// already; a box that cannot be stopped, a check that fails, or another
+// instance's box refuses the spawn. Docker not running means no box runs, so it
+// goes on. The reservation is held throughout, so no boxed Desk spawn can join
+// the idle box meanwhile, and m.mu is never held across the stop. On an error
+// the reservation is released.
 func (m *Manager) takeDeskHold(dk DeskPrep, use deskUse) (func(), error) {
 	rel, err := m.holdDesk(dk, use)
 	if err != nil || use.role != deskRoleHost {

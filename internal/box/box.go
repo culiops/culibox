@@ -2442,15 +2442,15 @@ func (m *Manager) ClaimForGrant(ctx context.Context, cwd, self string) (GrantBlo
 // its workspace is, or holds, the folder cwd leads to or any folder the walk
 // that resolves cwd looks a name up in (WalkPath): a link in cwd's spelling that
 // sits in the box's folder, or one a chain of links passes through there. also
-// are other spellings of the same folder (the Host spawn adds the one under
-// Desk's own path, which box labels are more likely written in), each judged by
-// its own walk. Box labels are compared as spelled (symlinks resolved, as Wrap
-// writes them), ignoring case on macOS. It is ClaimForGrant (under opMu; an idle
-// box of this instance in the way is removed; a live box, another instance's
-// box, an unreadable or unlabelled row blocks) with that match. A box below
-// every one of those folders is left alone: git run in cwd never walks into it.
-// A folder that does not exist yet is judged through its nearest parent that
-// does. A walk that cannot finish (a link loop, a name that cannot be read) is
+// are other spellings of the same folder, each judged by its own walk (the Host
+// spawn passes the folder under Desk's own path as cwd, and the spelling the
+// session starts at in also). Box labels are compared as spelled (symlinks
+// resolved, as Wrap writes them), ignoring case on macOS. It is ClaimForGrant
+// (under opMu; an idle box of this instance in the way is removed; a live box,
+// another instance's box, an unreadable or unlabelled row blocks) with that
+// match. A box whose workspace covers none of those folders (one below cwd's
+// folder, say) is left alone: git run in cwd never walks into it. A folder that
+// does not exist yet is judged through its nearest parent that does. A walk that cannot finish (a link loop, a name that cannot be read) is
 // an error: where the Host session would start cannot be told.
 func (m *Manager) ClaimCovering(ctx context.Context, cwd, self string, also ...string) (GrantBlock, error) {
 	if err := m.lockOp(ctx); err != nil {
