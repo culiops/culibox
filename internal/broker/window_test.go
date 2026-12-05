@@ -150,6 +150,53 @@ func TestWindowPendingIsNone(t *testing.T) {
 	}
 }
 
+// A re-grant of the same connection after a drop is pending while its row is
+// written, and Elevate has already moved the drop leftover onto it. The row
+// must still say that write credentials already issued stay valid.
+func TestWindowPendingRegrantKeepsLeftover(t *testing.T) {
+	b, rec, now := blockedBroker(t)
+	b.lookup = withTestBox(func(string) (SessionView, bool) { return elevConns(), true })
+	b.started = now.Add(-24 * time.Hour)
+	first := make(chan error, 1)
+	go func() { _, err := b.Elevate("c-1", connReq("a", 60)); first <- err }()
+	<-rec.entered
+	close(rec.release)
+	if err := <-first; err != nil {
+		t.Fatal(err)
+	}
+	valid := now.Add(10 * time.Minute)
+	setExp(b, "c-1", valid)
+	if _, ok := b.Drop("c-1", CredCookie); !ok {
+		t.Fatal("no window to drop")
+	}
+	rec.release = make(chan struct{})
+	second := make(chan error, 1)
+	go func() { _, err := b.Elevate("c-1", connReq("a", 60)); second <- err }()
+	<-rec.entered
+	b.mu.Lock()
+	pending := b.elev["c-1"] != nil && b.elev["c-1"].pending
+	_, hasDrop := b.dropped["c-1"]
+	b.mu.Unlock()
+	if !pending || hasDrop {
+		t.Fatalf("pending=%v hasDrop=%v; want the leftover moved onto a pending window", pending, hasDrop)
+	}
+	r := b.windowState("c-1", elevConns())
+	close(rec.release)
+	if err := <-second; err != nil {
+		t.Fatal(err)
+	}
+	a := rowOf(t, r, "a")
+	if a.Window != "none" || a.Role != "agentbox-a-write" || !a.WriteValidUntil.Equal(valid) || !a.Until.IsZero() || !a.WriteMintsUntil.IsZero() {
+		t.Fatalf("pending re-grant row a %+v; want none, the write role and write_valid_until %v", a, valid)
+	}
+	if bRow := rowOf(t, r, "b"); bRow.Window != "none" || !bRow.WriteValidUntil.IsZero() {
+		t.Fatalf("row b %+v", bRow)
+	}
+	if a := rowOf(t, b.windowState("c-1", elevConns()), "a"); a.Window != "open" || !a.WriteValidUntil.Equal(valid) {
+		t.Fatalf("after the row is written: %+v", a)
+	}
+}
+
 func TestWindowDroppedLeftover(t *testing.T) {
 	b, _, now := windowSetup(t, map[string]SessionView{"c-1": elevConns()})
 	if _, err := b.Elevate("c-1", connReq("a", 60)); err != nil {

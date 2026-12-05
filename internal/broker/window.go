@@ -48,10 +48,15 @@ func (b *Broker) windowState(sid string, sv SessionView) windowReply {
 	d, hasDrop := b.dropped[sid]
 	for _, c := range sv.AWSConns {
 		row := windowRow{Name: c.Name, Window: "none"}
-		if e != nil && !e.pending && e.conn == c.Name {
-			row.Window = "open"
-			row.Until = e.until.UTC()
-			row.WriteMintsUntil = e.until.Add(-minElevatedRemaining).UTC()
+		if e != nil && e.conn == c.Name {
+			// A pending window grants nothing yet, so its row stays "none". Its
+			// lastExp is then only a drop leftover Elevate moved onto it: those
+			// write credentials are still valid and the row must say so.
+			if !e.pending {
+				row.Window = "open"
+				row.Until = e.until.UTC()
+				row.WriteMintsUntil = e.until.Add(-minElevatedRemaining).UTC()
+			}
 			if e.lastExp.After(now) {
 				row.WriteValidUntil = e.lastExp.UTC()
 			}

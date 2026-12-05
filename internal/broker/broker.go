@@ -59,9 +59,9 @@ type SessionView struct {
 	// are the entries its GitHub owners use as a personal access token.
 	Tokens []config.StaticToken
 	PATs   []config.StaticToken
-	// Started is when the session's box was started or adopted; zero when not
-	// known. /v1/aws/window uses it to tell a session that may predate the
-	// broker's own start.
+	// Started is when the session was spawned (from its record after a CuliBox
+	// restart); zero when that is a guess. /v1/aws/window uses it to tell a
+	// session that may predate the broker's own start.
 	Started time.Time
 }
 
