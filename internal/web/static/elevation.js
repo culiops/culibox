@@ -52,7 +52,8 @@ function grantPanel(aws, st, conns, pick, nowMs = Date.now()) {
 // whether Grant is offered. guardrailAttached is the same lookup for exactly
 // "attached": it only adds a sentence to the allow_iam line (the boundary).
 // guardrailUnverified is the same lookup for exactly "unverified" (the check
-// could not answer, so the window keeps the full policy): a warning too, with
+// could not answer, so the window keeps the full policy, or has not run since
+// CuliBox started: reason "not_checked"): a warning too, with
 // guardrailReason, the check's enum reason (st.elevate.guardrail_reason[name]),
 // or "" when the server sent none.
 function grantFields(e, prod, label, st, name) {

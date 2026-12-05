@@ -493,7 +493,10 @@ checks again.
 Where the result shows: the grant panel (Access tab and the steer rail) warns when the check
 found the guardrail missing (with `terraform apply` to copy), and also when it could not answer,
 since that window keeps the full policy too: it says why in one step (the read role cannot read
-IAM, an expired sign-in, a timeout) or offers `culibox doctor` to copy. The approval row in the
+IAM, an expired sign-in, a timeout) or offers `culibox doctor` to copy. Right after CuliBox starts,
+until its own check of the running sessions lands (a few seconds), it says the role has not been
+checked yet and offers `culibox doctor`, which prints the result in the terminal; the panel updates
+by itself once CuliBox's check is done. The approval row in the
 audit log records `guardrail` as `attached`, `missing` or `unverified`, and `culibox doctor` prints one line per connection with
 `elevate`: `aws-connection <name> write guardrail` (`aws-binding <name> write guardrail` for a profile's own binding). It is a PASS when attached and a WARN when
 the guardrail is missing (with the fix: run `terraform apply` where you applied this module) or

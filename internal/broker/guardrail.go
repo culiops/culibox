@@ -151,8 +151,9 @@ func (b *Broker) SetPolicyReader(r PolicyReader) {
 }
 
 // GuardrailOf is the last guardrail check result for a binding's write role,
-// from the cache a grant, an extend and the spawn kick fill. GuardrailNotChecked
-// when none has run (or the binding has no elevate role).
+// from the cache a grant, an extend, the spawn kick and the boot check
+// (KickGuardrail) fill. GuardrailNotChecked when none has run (or the binding
+// has no elevate role).
 func (b *Broker) GuardrailOf(bnd config.AWSBinding) awsprobe.GuardrailResult {
 	t, ok := GuardrailTargetOf(bnd)
 	if !ok {
@@ -220,7 +221,8 @@ func (b *Broker) KickGuardrail(sid, agent string, bs config.Bindings) {
 }
 
 // kickGuardrail checks, in the background, every elevate-capable connection of
-// a session being spawned, so the grant panel can warn before the click. One
+// a session being spawned, or of one that survived a restart (KickGuardrail at
+// boot), so the grant panel can warn before the click. One
 // goroutine per distinct (source profile, read role, write role), and at most
 // one in flight per key. Each runs under probeTimeout, derived from the
 // broker's own context (cancelled by StopProbes), and is counted in probeWG,
