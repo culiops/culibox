@@ -106,7 +106,7 @@ func adoptDefaultImage(ctx context.Context, d boximage.Docker, cfg config.Config
 // build also gets a dated tag. A dated box_image is pinned: it is never built,
 // rebuilt or moved, and -rebuild on it builds a new dated tag instead.
 func boxSetupImage(ctx context.Context, d boximage.Docker, image string, rebuild bool, now time.Time, goos string, w io.Writer) int {
-	rc, _ := boxSetupImageRefs(ctx, d, image, "", rebuild, now, goos, w)
+	rc, _ := boxSetupImageRefs(ctx, d, image, "", rebuild, imageTrust{}, now, goos, w)
 	return rc
 }
 
@@ -135,7 +135,7 @@ func pullFrom(cfgBoxImage, image, published string, rebuild bool) string {
 // that is missing, stale or of another arch is pulled from it and named image; a
 // pull that fails or brings an unusable image falls back to the build, and says
 // why.
-func boxSetupImageRefs(ctx context.Context, d boximage.Docker, image, from string, rebuild bool, now time.Time, goos string, w io.Writer) (int, []string) {
+func boxSetupImageRefs(ctx context.Context, d boximage.Docker, image, from string, rebuild bool, trust imageTrust, now time.Time, goos string, w io.Writer) (int, []string) {
 	arch, err := d.ServerArch(ctx)
 	if err != nil {
 		fmt.Fprintf(w, "FAIL image: %s\n", boximage.WithTail(err))
@@ -147,7 +147,7 @@ func boxSetupImageRefs(ctx context.Context, d boximage.Docker, image, from strin
 		return 1, nil
 	}
 	if boximage.IsRemote(image) {
-		rc := boxSetupRemote(ctx, d, image, arch, st, rebuild, goos, w)
+		rc := boxSetupRemote(ctx, d, image, arch, st, rebuild, goos, trust, w)
 		return rc, refsIf(rc, image)
 	}
 	pinned := boximage.IsDated(image)
@@ -167,7 +167,7 @@ func boxSetupImageRefs(ctx context.Context, d boximage.Docker, image, from strin
 		return 1, nil
 	}
 	if from != "" && !rebuild && !pinned {
-		if done, rc := setupPublished(ctx, d, image, from, arch, goos, w); done {
+		if done, rc := setupPublished(ctx, d, image, from, arch, goos, trust, w); done {
 			return rc, refsIf(rc, image, from)
 		}
 	}
@@ -214,17 +214,25 @@ func refsIf(rc int, images ...string) []string {
 // binary cannot run (another arch, another Dockerfile): the reason is printed and
 // the caller builds instead. A failed tag is done with rc 1: the daemon refused a
 // metadata change, and a build would end in the same tag.
-func setupPublished(ctx context.Context, d boximage.Docker, image, from, arch, goos string, w io.Writer) (done bool, rc int) {
+func setupPublished(ctx context.Context, d boximage.Docker, image, from, arch, goos string, trust imageTrust, w io.Writer) (done bool, rc int) {
 	fallback := func(reason string) (bool, int) {
 		fmt.Fprintf(w, "WARN image: could not use the published image %s: %s; building it here instead (this takes several minutes)\n", from, reason)
 		return false, 0
 	}
-	// Already in the store and usable (the default name was removed, or another
-	// instance pulled it): only the name is missing, so no pull, also offline.
 	st, err := d.Inspect(ctx, from)
 	if err != nil {
 		return fallback(err.Error())
 	}
+	// Whatever is in the store under this ref (present or not) was not checked by
+	// this run: its build provenance is verified before the pull and before the
+	// name is given. A failed check is final (done, rc 1): it never falls back to a
+	// build, and never tags an image already here. So "no pull, also offline" holds
+	// only with -allow-unverified-image; the check needs the network.
+	if !verifyBeforePin(ctx, from, true, trust, w) {
+		return true, 1
+	}
+	// Already in the store and usable (the default name was removed, or another
+	// instance pulled it): only the name is missing, so no pull.
 	pulled := false
 	if !st.Present || st.Arch != arch || st.Hash != boximage.Hash() {
 		pulled = true
@@ -262,7 +270,7 @@ func setupPublished(ctx context.Context, d boximage.Docker, image, from, arch, g
 // boxSetupRemote makes a digest or registry box_image present: it pulls a
 // missing one for the daemon's architecture and never builds it. An image that
 // is already there is only checked, never re-pulled.
-func boxSetupRemote(ctx context.Context, d boximage.Docker, image, arch string, st boximage.ImageState, rebuild bool, goos string, w io.Writer) int {
+func boxSetupRemote(ctx context.Context, d boximage.Docker, image, arch string, st boximage.ImageState, rebuild bool, goos string, trust imageTrust, w io.Writer) int {
 	if !strings.Contains(image, "@sha256:") {
 		// A registry tag can be moved by whoever pushes it; only a digest pins.
 		fmt.Fprintf(w, "WARN image: %s is a mutable tag; pin box_image by digest (ghcr.io/culiops/culibox@sha256:…)\n", image)
@@ -284,6 +292,12 @@ func boxSetupRemote(ctx context.Context, d boximage.Docker, image, arch string, 
 		// Present but unusable (wrong arch): pulling the same ref again would
 		// not change it. Say why, so the digest gets fixed.
 		fmt.Fprintf(w, "FAIL image: %s\n", msg)
+		return 1
+	}
+	// An explicit box_image that names the published repository by digest is checked
+	// before it is pulled; any other registry ref (another repository, a bare tag)
+	// is not (scope B of #356).
+	if ref, ok := boximage.PublishedDigest(image); ok && !verifyBeforePin(ctx, ref, false, trust, w) {
 		return 1
 	}
 	fmt.Fprintf(w, "pulling %s for linux/%s ...\n", image, arch)

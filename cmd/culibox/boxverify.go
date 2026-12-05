@@ -1,8 +1,11 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"io"
+	"path/filepath"
 	"regexp"
 	"time"
 
@@ -124,4 +127,77 @@ func currentPublished(published, dataDir string) string {
 		return ""
 	}
 	return c.Registry.Ref
+}
+
+// imageTrust is what the provenance check needs besides the ref: the one switch that
+// skips it (-allow-unverified-image, never a config key), the data root that holds
+// the Sigstore trust cache, and the ref to suggest when a pinned one fails (see
+// currentPublished). The zero value checks, with no cache and no suggestion.
+type imageTrust struct {
+	allowUnverified bool
+	dataDir         string
+	current         string
+}
+
+const (
+	// provenanceClientTimeout bounds each request the verifier makes (GitHub, TUF).
+	provenanceClientTimeout = 30 * time.Second
+	// provenanceTimeout bounds the whole check.
+	provenanceTimeout = 2 * time.Minute
+)
+
+// newVerifier is boxattest.New; a variable so a test can make it fail.
+var newVerifier = boxattest.New
+
+// realImageProvenance checks ref's build provenance with boxattest.New's verifier:
+// its client, API and trust root are never replaced. The Sigstore trust root is
+// cached in <dataDir>/sigstore-tuf (no cache without a data root). A verifier that
+// cannot be built is a failed check, reported like any other.
+func realImageProvenance(ctx context.Context, ref, dataDir string) error {
+	cacheDir := ""
+	if dataDir != "" {
+		cacheDir = filepath.Join(dataDir, "sigstore-tuf")
+	}
+	v, err := newVerifier(cacheDir, provenanceClientTimeout)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(ctx, provenanceTimeout)
+	defer cancel()
+	return v.Verify(ctx, ref)
+}
+
+// imageProvenance is the check verifyBeforePin runs: nil only when ref is published
+// build provenance of this repository's box-image workflow. A variable so tests
+// never reach the network (main_test.go replaces it).
+var imageProvenance = realImageProvenance
+
+// verifyBeforePin is the gate every path that would pin a published digest passes:
+// it returns true when the image may be pulled or tagged, and false after printing
+// why not. ref is the published digest (PublishedRepo@sha256:<hex>); baked says it
+// is the one built into the binary, not a box_image the config chose.
+//
+// -allow-unverified-image skips the check, loudly. Any other outcome but a pass,
+// whatever the cause, is false: the caller neither pulls nor tags nor builds.
+//
+// What the failure line may carry: the error's own bounded text (boxattest.Error's
+// Error(), never its cause) through %q on a line of its own, cut to
+// boxSetupLineRunes; then the FAIL line, which names the step and not the cause.
+func verifyBeforePin(ctx context.Context, ref string, baked bool, t imageTrust, w io.Writer) bool {
+	if t.allowUnverified {
+		fmt.Fprintf(w, "WARN image: -allow-unverified-image: using %s without checking its build provenance\n", ref)
+		return true
+	}
+	err := imageProvenance(ctx, ref, t.dataDir)
+	if err == nil {
+		fmt.Fprintf(w, "PASS image: %s has build provenance from culiops/culibox's box-image workflow on main\n", ref)
+		return true
+	}
+	detail := fmt.Sprintf("image provenance: %q", err.Error())
+	if r := []rune(detail); len(r) > boxSetupLineRunes {
+		detail = string(r[:boxSetupLineRunes])
+	}
+	fmt.Fprintln(w, detail)
+	fmt.Fprintln(w, failLine(err, baked, ref, t.current, time.Now()))
+	return false
 }

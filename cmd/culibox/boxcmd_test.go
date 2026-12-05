@@ -3,7 +3,9 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,6 +13,7 @@ import (
 	"time"
 
 	boximage "github.com/culiops/culibox/docker/culibox"
+	"github.com/culiops/culibox/internal/boxattest"
 	"github.com/culiops/culibox/internal/config"
 )
 
@@ -468,8 +471,13 @@ func TestPullFromOnlyForTheUnsetDefault(t *testing.T) {
 // published ref as its source.
 func setupDefault(t *testing.T, d boximage.Docker, rebuild bool) (int, []string, string) {
 	t.Helper()
+	return setupDefaultTrust(t, d, rebuild, imageTrust{})
+}
+
+func setupDefaultTrust(t *testing.T, d boximage.Docker, rebuild bool, trust imageTrust) (int, []string, string) {
+	t.Helper()
 	var w bytes.Buffer
-	rc, refs := boxSetupImageRefs(context.Background(), d, config.DefaultBoxImage, pullFrom("", config.DefaultBoxImage, publishedRef, rebuild), rebuild, setupNow, "linux", &w)
+	rc, refs := boxSetupImageRefs(context.Background(), d, config.DefaultBoxImage, pullFrom("", config.DefaultBoxImage, publishedRef, rebuild), rebuild, trust, setupNow, "linux", &w)
 	return rc, refs, w.String()
 }
 
@@ -640,6 +648,320 @@ func TestBoxSetupAndPruneDefaultUsesPublished(t *testing.T) {
 		}
 		if c.pulls == 0 && len(buildLines(argvLog(t, log))) != 1 {
 			t.Errorf("box_image %q: want a build:\n%s", c.cfgImage, argvLog(t, log))
+		}
+	}
+}
+
+// --- image provenance before pinning (#356 B6) ---
+
+func provErr(k boxattest.Kind) error {
+	e := &boxattest.Error{Kind: k, Err: errors.New("the check said no")}
+	if k == boxattest.Unreachable {
+		e.Host = "api.github.com"
+	}
+	return e
+}
+
+func noPullTagBuild(t *testing.T, log string) {
+	t.Helper()
+	l := argvLog(t, log)
+	if n := len(pullLines(l)) + len(tagLines(l)) + len(buildLines(l)); n != 0 {
+		t.Fatalf("a failed or skipped check still reached docker:\n%s", l)
+	}
+}
+
+func TestSetupPublishedVerifiesBeforePull(t *testing.T) {
+	d, log := setupDocker(t, nil, map[string]string{publishedRef: current()})
+	old := imageProvenance
+	t.Cleanup(func() { imageProvenance = old })
+	var calls []string
+	pullsAtCall := -1
+	imageProvenance = func(_ context.Context, ref, _ string) error {
+		calls = append(calls, ref)
+		pullsAtCall = len(pullLines(argvLog(t, log)))
+		return nil
+	}
+	rc, _, out := setupDefault(t, d, false)
+	if rc != 0 {
+		t.Fatalf("rc %d: %s", rc, out)
+	}
+	if len(calls) != 1 || calls[0] != publishedRef || pullsAtCall != 0 {
+		t.Fatalf("calls %v, pulls before the call %d", calls, pullsAtCall)
+	}
+	if len(pullLines(argvLog(t, log))) != 1 {
+		t.Fatalf("argv:\n%s", argvLog(t, log))
+	}
+	want := "PASS image: " + publishedRef + " has build provenance from culiops/culibox's box-image workflow on main"
+	if !strings.Contains(out, want) {
+		t.Fatalf("output missing %q:\n%s", want, out)
+	}
+}
+
+func TestSetupPublishedUnverifiedNeverPullsOrBuilds(t *testing.T) {
+	for _, k := range []boxattest.Kind{boxattest.WrongSigner, boxattest.Invalid, boxattest.NoAttestation, boxattest.Unreachable, boxattest.RateLimited, boxattest.Unexpected} {
+		d, log := setupDocker(t, nil, map[string]string{publishedRef: current()})
+		stubProvenance(t, provErr(k))
+		rc, refs, out := setupDefault(t, d, false)
+		if rc != 1 || refs != nil {
+			t.Fatalf("%v: rc %d refs %v: %s", k, rc, refs, out)
+		}
+		noPullTagBuild(t, log)
+		if !strings.Contains(out, "image provenance: ") || !strings.Contains(out, "FAIL image: ") {
+			t.Fatalf("%v: output: %s", k, out)
+		}
+	}
+	d, log := setupDocker(t, nil, map[string]string{publishedRef: current()})
+	stubProvenance(t, provErr(boxattest.WrongSigner))
+	_, _, out := setupDefault(t, d, false)
+	noPullTagBuild(t, log)
+	if !strings.Contains(out, "image provenance: ") || !strings.Contains(out, "FAIL image: the published image's build provenance is not from") {
+		t.Fatalf("output: %s", out)
+	}
+	if strings.Contains(out, "building it here instead") || strings.Contains(out, "PASS image") {
+		t.Fatalf("output carries a pass or a fallback: %s", out)
+	}
+}
+
+// A plain error (not a boxattest one) is still a failed check.
+func TestSetupPublishedUnknownErrorFailsClosed(t *testing.T) {
+	d, log := setupDocker(t, nil, map[string]string{publishedRef: current()})
+	stubProvenance(t, errors.New("boom\x1b[31m"))
+	rc, _, out := setupDefault(t, d, false)
+	if rc != 1 {
+		t.Fatalf("rc %d: %s", rc, out)
+	}
+	noPullTagBuild(t, log)
+	if strings.Contains(out, "\x1b") || !strings.Contains(out, "FAIL image: could not check") {
+		t.Fatalf("output: %q", out)
+	}
+}
+
+func TestSetupPublishedPresentUnverifiedFailsClosed(t *testing.T) {
+	d, log := setupDocker(t, map[string]string{publishedRef: current()})
+	stubProvenance(t, provErr(boxattest.Unreachable))
+	rc, refs, out := setupDefault(t, d, false)
+	if rc != 1 || refs != nil {
+		t.Fatalf("rc %d refs %v: %s", rc, refs, out)
+	}
+	noPullTagBuild(t, log)
+	if !strings.Contains(out, "-allow-unverified-image") {
+		t.Fatalf("output: %s", out)
+	}
+}
+
+func TestSetupPublishedAllowUnverifiedSkips(t *testing.T) {
+	d, log := setupDocker(t, nil, map[string]string{publishedRef: current()})
+	refs := stubProvenance(t, provErr(boxattest.WrongSigner))
+	rc, _, out := setupDefaultTrust(t, d, false, imageTrust{allowUnverified: true})
+	if rc != 0 || len(*refs) != 0 {
+		t.Fatalf("rc %d, stub called with %v: %s", rc, *refs, out)
+	}
+	if want := "WARN image: -allow-unverified-image: using " + publishedRef + " without checking its build provenance"; !strings.Contains(out, want) {
+		t.Fatalf("output missing %q:\n%s", want, out)
+	}
+	if len(pullLines(argvLog(t, log))) != 1 || len(tagLines(argvLog(t, log))) != 1 {
+		t.Fatalf("argv:\n%s", argvLog(t, log))
+	}
+}
+
+func TestSetupDefaultCurrentNeverVerifies(t *testing.T) {
+	d, log := setupDocker(t, map[string]string{config.DefaultBoxImage: current()}, map[string]string{publishedRef: current()})
+	refs := stubProvenance(t, provErr(boxattest.WrongSigner))
+	rc, _, out := setupDefault(t, d, false)
+	if rc != 0 || len(*refs) != 0 {
+		t.Fatalf("rc %d, stub called with %v: %s", rc, *refs, out)
+	}
+	noPullTagBuild(t, log)
+}
+
+func TestBoxSetupRemotePublishedPinVerifiesBeforePull(t *testing.T) {
+	d, log := setupDocker(t, nil, map[string]string{publishedRef: current()})
+	old := imageProvenance
+	t.Cleanup(func() { imageProvenance = old })
+	var calls []string
+	pullsAtCall := -1
+	imageProvenance = func(_ context.Context, ref, _ string) error {
+		calls = append(calls, ref)
+		pullsAtCall = len(pullLines(argvLog(t, log)))
+		return nil
+	}
+	var w bytes.Buffer
+	rc, refs := boxSetupImageRefs(context.Background(), d, publishedRef, "", false, imageTrust{}, setupNow, "linux", &w)
+	if rc != 0 || len(refs) != 1 {
+		t.Fatalf("rc %d: %s", rc, w.String())
+	}
+	if len(calls) != 1 || calls[0] != publishedRef || pullsAtCall != 0 || len(pullLines(argvLog(t, log))) != 1 {
+		t.Fatalf("calls %v, pulls before the call %d, argv:\n%s", calls, pullsAtCall, argvLog(t, log))
+	}
+	if !strings.Contains(w.String(), "PASS image: "+publishedRef+" has build provenance") {
+		t.Fatalf("output: %s", w.String())
+	}
+
+	// A refused check: no pull, and the line names the current ref.
+	other := boximage.PublishedRepo + "@sha256:" + strings.Repeat("b", 64)
+	d, log = setupDocker(t, nil, map[string]string{publishedRef: current()})
+	stubProvenance(t, provErr(boxattest.NoAttestation))
+	w.Reset()
+	rc, refs = boxSetupImageRefs(context.Background(), d, publishedRef, "", false, imageTrust{current: other}, setupNow, "linux", &w)
+	if rc != 1 || refs != nil {
+		t.Fatalf("rc %d refs %v: %s", rc, refs, w.String())
+	}
+	noPullTagBuild(t, log)
+	if want := `set "box_image": "` + other + `"`; !strings.Contains(w.String(), want) {
+		t.Fatalf("output missing %q:\n%s", want, w.String())
+	}
+}
+
+func TestBoxSetupRemotePublishedPinPresentNotVerified(t *testing.T) {
+	d, log := setupDocker(t, map[string]string{publishedRef: current()})
+	refs := stubProvenance(t, provErr(boxattest.WrongSigner))
+	var w bytes.Buffer
+	if rc, _ := boxSetupImageRefs(context.Background(), d, publishedRef, "", false, imageTrust{}, setupNow, "linux", &w); rc != 0 {
+		t.Fatalf("rc %d: %s", rc, w.String())
+	}
+	if len(*refs) != 0 {
+		t.Fatalf("stub called with %v", *refs)
+	}
+	noPullTagBuild(t, log)
+}
+
+func TestBoxSetupRemoteOtherRepoNotVerified(t *testing.T) {
+	for _, ref := range []string{remoteRef, "ghcr.io/culiops/culibox:base"} {
+		d, _ := setupDocker(t, nil, map[string]string{ref: current()})
+		refs := stubProvenance(t, provErr(boxattest.WrongSigner))
+		var w bytes.Buffer
+		if rc := boxSetupImage(context.Background(), d, ref, false, setupNow, "linux", &w); rc != 0 {
+			t.Fatalf("%s: rc %d: %s", ref, rc, w.String())
+		}
+		if len(*refs) != 0 {
+			t.Fatalf("%s: stub called with %v", ref, *refs)
+		}
+	}
+}
+
+func TestBoxSetupRemoteTagAndDigestVerifiesDigest(t *testing.T) {
+	cases := map[string]string{
+		"ghcr.io/culiops/culibox:2026-12-01-abc1234@sha256:" + strings.Repeat("a", 64): publishedRef,
+		"GHCR.IO/culiops/culibox@sha256:" + strings.Repeat("a", 64):                    publishedRef,
+	}
+	for image, want := range cases {
+		d, log := setupDocker(t, nil, map[string]string{image: current()})
+		refs := stubProvenance(t, provErr(boxattest.WrongSigner))
+		var w bytes.Buffer
+		rc, _ := boxSetupImageRefs(context.Background(), d, image, "", false, imageTrust{}, setupNow, "linux", &w)
+		if rc != 1 || len(*refs) != 1 || (*refs)[0] != want {
+			t.Fatalf("%s: rc %d, stub refs %v (want %s): %s", image, rc, *refs, want, w.String())
+		}
+		noPullTagBuild(t, log)
+	}
+}
+
+func TestBoxSetupRemoteAllowUnverifiedPulls(t *testing.T) {
+	d, log := setupDocker(t, nil, map[string]string{publishedRef: current()})
+	refs := stubProvenance(t, provErr(boxattest.WrongSigner))
+	var w bytes.Buffer
+	rc, _ := boxSetupImageRefs(context.Background(), d, publishedRef, "", false, imageTrust{allowUnverified: true}, setupNow, "linux", &w)
+	if rc != 0 || len(*refs) != 0 || len(pullLines(argvLog(t, log))) != 1 {
+		t.Fatalf("rc %d, stub %v, argv:\n%s\n%s", rc, *refs, argvLog(t, log), w.String())
+	}
+	if !strings.Contains(w.String(), "WARN image: -allow-unverified-image: using "+publishedRef+" without checking") {
+		t.Fatalf("output: %s", w.String())
+	}
+}
+
+func TestBoxSetupAndPrunePassesTheSwitch(t *testing.T) {
+	old := publishedBoxImage
+	t.Cleanup(func() { publishedBoxImage = old })
+	publishedBoxImage = func() string { return publishedRef }
+
+	d, log := setupDocker(t, nil, map[string]string{publishedRef: current()})
+	refs := stubProvenance(t, provErr(boxattest.WrongSigner))
+	var w bytes.Buffer
+	src := pinSource{dataDir: t.TempDir()}
+	if rc := boxSetupAndPrune(context.Background(), d, config.DefaultBoxImage, cliArgs{AllowUnverifiedImage: true, NoPrune: true}, src, setupNow, "linux", &w); rc != 0 {
+		t.Fatalf("rc %d: %s", rc, w.String())
+	}
+	if len(*refs) != 0 || len(pullLines(argvLog(t, log))) != 1 {
+		t.Fatalf("flag set: stub called with %v, argv:\n%s", *refs, argvLog(t, log))
+	}
+
+	d, log = setupDocker(t, nil, map[string]string{publishedRef: current()})
+	var gotDir string
+	imageProvenance = func(_ context.Context, ref, dataDir string) error {
+		gotDir = dataDir
+		return provErr(boxattest.WrongSigner)
+	}
+	w.Reset()
+	if rc := boxSetupAndPrune(context.Background(), d, config.DefaultBoxImage, cliArgs{NoPrune: true}, src, setupNow, "linux", &w); rc != 1 {
+		t.Fatalf("rc %d: %s", rc, w.String())
+	}
+	if gotDir != src.dataDir {
+		t.Fatalf("dataDir %q, want %q", gotDir, src.dataDir)
+	}
+	noPullTagBuild(t, log)
+}
+
+func TestVerifyBeforePinDetailLineIsBounded(t *testing.T) {
+	long := &boxattest.Error{Kind: boxattest.Invalid, Err: errors.New(strings.Repeat("é", 1000))}
+	stubProvenance(t, long)
+	var w bytes.Buffer
+	if verifyBeforePin(context.Background(), publishedRef, true, imageTrust{}, &w) {
+		t.Fatal("a failed check passed")
+	}
+	lines := strings.Split(strings.TrimRight(w.String(), "\n"), "\n")
+	if len(lines) != 2 || !strings.HasPrefix(lines[0], "image provenance: ") || !strings.HasPrefix(lines[1], "FAIL image: ") {
+		t.Fatalf("lines: %q", lines)
+	}
+	for _, l := range lines {
+		if n := len([]rune(l)); n > boxSetupLineRunes {
+			t.Fatalf("%d runes: %q", n, l)
+		}
+	}
+	if strings.Contains(lines[1], "é") {
+		t.Fatalf("the FAIL line carries the cause: %q", lines[1])
+	}
+}
+
+// The real check: a failed New is a failed check, and it is built with the data
+// root's sigstore-tuf cache (none without a data root) and a 30 s client timeout.
+func TestRealImageProvenanceNewFailureFailsClosed(t *testing.T) {
+	old := newVerifier
+	t.Cleanup(func() { newVerifier = old })
+	var dirs []string
+	var timeouts []time.Duration
+	sentinel := errors.New("no verifier")
+	newVerifier = func(dir string, timeout time.Duration) (*boxattest.Verifier, error) {
+		dirs = append(dirs, dir)
+		timeouts = append(timeouts, timeout)
+		return nil, sentinel
+	}
+	data := t.TempDir()
+	for _, dd := range []string{data, ""} {
+		if err := realImageProvenance(context.Background(), publishedRef, dd); !errors.Is(err, sentinel) {
+			t.Fatalf("dataDir %q: err %v", dd, err)
+		}
+	}
+	if dirs[0] != filepath.Join(data, "sigstore-tuf") || dirs[1] != "" || timeouts[0] != 30*time.Second || timeouts[1] != 30*time.Second {
+		t.Fatalf("dirs %q timeouts %v", dirs, timeouts)
+	}
+}
+
+// init's box step reaches runBox with -allow-unverified-image exactly when init was
+// given it.
+func TestInitBoxSetupForwardsAllowUnverified(t *testing.T) {
+	old := boxRunner
+	t.Cleanup(func() { boxRunner = old })
+	for _, allow := range []bool{true, false} {
+		var got []cliArgs
+		boxRunner = func(a cliArgs, _ config.Config, _ string, _ []string, _ io.Writer) int {
+			got = append(got, a)
+			return 0
+		}
+		if rc := realInitDeps(t.TempDir(), "", false, allow).boxSetup(config.Config{}, nil, io.Discard); rc != 0 {
+			t.Fatalf("rc %d", rc)
+		}
+		if len(got) != 1 || got[0].AllowUnverifiedImage != allow || got[0].Cmd != "box" || got[0].Sub != "setup" {
+			t.Fatalf("allow=%v: runBox got %+v", allow, got)
 		}
 	}
 }

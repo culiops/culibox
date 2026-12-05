@@ -941,11 +941,15 @@ func initBoxSetupArgs(allowUnverified bool) cliArgs {
 	return cliArgs{Cmd: "box", Sub: "setup", AllowUnverifiedImage: allowUnverified}
 }
 
+// boxRunner is runBox for init's box step; a variable so a test can see the
+// cliArgs init hands it.
+var boxRunner = runBox
+
 // initBoxSetup is `culibox box setup`, in-process, with the config main would
 // give it (web-defined credentials merged in).
 func initBoxSetup(cfg config.Config, cfgFiles []string, home string, allowUnverified bool, w io.Writer) int {
 	merged, _ := mergeCredentials(cfg, home)
-	return runBox(initBoxSetupArgs(allowUnverified), merged, home, cfgFiles, w)
+	return boxRunner(initBoxSetupArgs(allowUnverified), merged, home, cfgFiles, w)
 }
 
 // initDoctor is `culibox doctor` with the Input main builds for it.

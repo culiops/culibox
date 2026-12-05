@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"testing"
@@ -14,5 +15,22 @@ func TestMain(m *testing.M) {
 	if real, err := filepath.EvalSymlinks(os.TempDir()); err == nil && real != os.TempDir() {
 		os.Setenv("TMPDIR", real)
 	}
+	// No test reaches Sigstore or api.github.com (#356): the provenance check is a
+	// stub that passes. A test that cares replaces it with stubProvenance.
+	imageProvenance = func(context.Context, string, string) error { return nil }
 	os.Exit(m.Run())
+}
+
+// stubProvenance makes the provenance check return err and record every ref it was
+// asked about; the pointer reads the refs. The previous stub comes back on cleanup.
+func stubProvenance(t *testing.T, err error) *[]string {
+	t.Helper()
+	old := imageProvenance
+	t.Cleanup(func() { imageProvenance = old })
+	refs := new([]string)
+	imageProvenance = func(_ context.Context, ref, _ string) error {
+		*refs = append(*refs, ref)
+		return err
+	}
+	return refs
 }
