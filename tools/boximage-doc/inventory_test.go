@@ -94,3 +94,26 @@ func TestRenderFailsOnUnreadableAptInstall(t *testing.T) {
 		t.Fatalf("err = %v, want one about --no-install-recommends", err)
 	}
 }
+
+// The doc tells a reader how to check the provenance and the SBOM by hand, and
+// says what box setup does not do yet.
+func TestRenderSaysHowToVerify(t *testing.T) {
+	got, err := Render(readFile(t, dockerfilePath))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"## SBOM",
+		"--predicate-type https://spdx.dev/Document/v2.3",
+		"docker buildx imagetools inspect ghcr.io/culiops/culibox@sha256:<index digest>",
+		"gh attestation verify oci://ghcr.io/culiops/culibox@sha256:<digest> --repo culiops/culibox",
+		"`box setup` does not check it yet",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("rendered doc lacks %q", want)
+		}
+	}
+	if strings.Contains(got, "there is no SBOM yet") {
+		t.Error("rendered doc still says there is no SBOM yet")
+	}
+}

@@ -249,6 +249,21 @@ func Render(dockerfile []byte) (string, error) {
 	w("```\ngh attestation verify oci://ghcr.io/culiops/culibox@sha256:<digest> --repo culiops/culibox \\\n")
 	w("  --cert-identity https://github.com/culiops/culibox/.github/workflows/box-image.yml@refs/heads/main \\\n")
 	w("  --deny-self-hosted-runners\n```\n\n")
-	w("`box setup` does not check it yet, and there is no SBOM yet (#356).\n")
+	w("`box setup` does not check it yet.\n")
+
+	w("\n## SBOM\n\n")
+	w("Each architecture image published from #356 (December 2026) on has an SBOM: one SPDX 2.3 JSON document per\n")
+	w("architecture image, not one for the index. The pinned Syft makes it, the box-image workflow attests it, and it\n")
+	w("is stored in GitHub's attestation store. The SBOM job runs after publishing, so a Syft outage never delays an\n")
+	w("image, and a very new image can be without one for a while. Earlier images have none.\n\n")
+	w("List the architecture digests of an index with Docker:\n\n")
+	w("```\ndocker buildx imagetools inspect ghcr.io/culiops/culibox@sha256:<index digest>\n```\n\n")
+	w("The output lists one manifest per architecture, each with its own digest. Check the SBOM of one, pinning the signer:\n\n")
+	w("```\ngh attestation verify oci://ghcr.io/culiops/culibox@sha256:<digest> --repo culiops/culibox \\\n")
+	w("  --predicate-type https://spdx.dev/Document/v2.3 \\\n")
+	w("  --cert-identity https://github.com/culiops/culibox/.github/workflows/box-image.yml@refs/heads/main \\\n")
+	w("  --deny-self-hosted-runners\n```\n\n")
+	w("Add `--format json` to print the SBOM itself: it is the `predicate` of the attested statement.\n\n")
+	w("The attestation shows which workflow published the SBOM. It does not show that the SBOM is complete.\n")
 	return b.String(), nil
 }
