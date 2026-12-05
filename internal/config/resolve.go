@@ -211,10 +211,20 @@ func Resolve(explicit string, set bool, home, xdg, envHome string) (Config, Sour
 	}
 	c, src, err := load(explicit, set, ri.Path, home, xdg, envHome != "")
 	src.Root = ri
-	if err == nil && c.DataDir == "" {
-		c.DataDir = ri.Path
+	if err == nil {
+		c = c.WithDataDirDefault(ri.Path)
 	}
 	return c, src, err
+}
+
+// WithDataDirDefault is c with data_dir set to the data root when the file left
+// it out. Resolve applies it to what it loads; the config banner applies it to
+// a file it checks, so both see the same data dir.
+func (c Config) WithDataDirDefault(root string) Config {
+	if c.DataDir == "" {
+		c.DataDir = root
+	}
+	return c
 }
 
 func load(explicit string, set bool, root, home, xdg string, relocated bool) (Config, Source, error) {

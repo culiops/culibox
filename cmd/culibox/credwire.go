@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"log"
+	"slices"
 	"strings"
 
 	"github.com/culiops/culibox/internal/config"
@@ -52,16 +53,33 @@ func (s credState) Problems() []string {
 // still uses a value. A bad file or a bad entry is logged and skipped; it never
 // stops the process.
 func mergeCredentials(cfg config.Config, home string) (config.Config, credState) {
+	return mergeCredentialsTo(cfg, home, log.Printf)
+}
+
+// mergeCredentialsTo is mergeCredentials with the log lines sent to logf. A nil
+// logf is a quiet merge for the config banner, which checks the file on every
+// change and must not repeat boot's lines each time.
+func mergeCredentialsTo(cfg config.Config, home string, logf func(format string, args ...any)) (config.Config, credState) {
+	if logf == nil {
+		logf = func(string, ...any) {}
+		// credfile.Merge logs a seed's full_access_ack before it strips it.
+		// Strip it here, on a copy, so the merge has nothing to log; the merged
+		// result is the same.
+		cfg.AWSConnections = slices.Clone(cfg.AWSConnections)
+		for i := range cfg.AWSConnections {
+			cfg.AWSConnections[i].FullAccessAck = nil
+		}
+	}
 	f, bad, err := credfile.Load(cfg.ResolvedDataDir(home))
 	if err != nil {
-		log.Printf("credentials: %v", err)
+		logf("credentials: %v", err)
 	}
 	if cerr := f.CanSave(); cerr != nil {
-		log.Printf("credentials: %v; the Credentials screen will not save until the file is fixed and CuliBox restarted; %s", cerr, datacompat.Hint)
+		logf("credentials: %v; the Credentials screen will not save until the file is fixed and CuliBox restarted; %s", cerr, datacompat.Hint)
 	}
 	merged, src, errs := credfile.Merge(cfg, f)
 	for _, e := range errs {
-		log.Printf("credentials: skipped %s %q: %s", e.Kind, e.Name, e.Err)
+		logf("credentials: skipped %s %q: %s", e.Kind, e.Name, e.Err)
 	}
 	return merged, credState{Src: src, Errs: errs, Bad: bad, LoadErr: err, File: f}
 }
