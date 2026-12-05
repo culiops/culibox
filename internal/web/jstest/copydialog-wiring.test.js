@@ -166,31 +166,31 @@ test("the one warning dialog is built once: both forms' checkbox (through wmMerg
 });
 
 test("copyDialogRun: a config profile gets a new profile: the source is read, the copy is POSTed, the source is never PUT", async () => {
-  const t = world({ profiles: [{ name: "claude", source: "config", editable: false }, { name: "x", default_cwd: "/home/u/box-clones/claude-repo" }] });
+  const t = world({ profiles: [{ name: "claude", source: "config", editable: false }, { name: "x", default_cwd: "/home/u/box-clones/repo" }] });
   const asked = [];
   t.box.record = (a) => { asked.push(a); return { outcome: "confirm", dir: a.newDir, ack: false }; };
   t.run("copyDialogAsk = async (r, a) => record(a);");
   const cfg = { profileName: "claude", profile: { name: "claude", editable: false, source: "config" }, home: "/home/u", hostOk: true };
   const r = await t.run("copyDialogRun(" + JSON.stringify(refusal) + ", " + JSON.stringify(cfg) + ")");
-  assert.strictEqual(asked[0].newName, "claude-repo");
-  assert.strictEqual(asked[0].newDir, "/home/u/box-clones/claude-repo-2", "x already holds that folder");
-  assert.strictEqual(JSON.stringify(r), JSON.stringify({ dir: "/home/u/box-clones/claude-repo-2", profile: "claude-repo" }));
+  assert.strictEqual(asked[0].newName, "repo");
+  assert.strictEqual(asked[0].newDir, "/home/u/box-clones/repo-2", "x already holds that folder");
+  assert.strictEqual(JSON.stringify(r), JSON.stringify({ dir: "/home/u/box-clones/repo-2", profile: "repo" }));
   assert.strictEqual(t.calls[0][0], "/api/profiles/claude", "the source is read first");
   const post = t.calls.find((c) => c[1] === "POST");
   assert.strictEqual(post[0], "/api/profiles");
   assert.deepStrictEqual([post[2].name, post[2].runtime, post[2].clone_of, post[2].default_cwd, post[2].schema, "rev" in post[2]],
-    ["claude-repo", "box", "/home/u/repo", "/home/u/box-clones/claude-repo-2", "s1", false]);
+    ["repo", "box", "/home/u/repo", "/home/u/box-clones/repo-2", "s1", false]);
   assert.ok(!t.calls.some((c) => c[1] === "PUT"), "the source is never written");
   assert.strictEqual(t.calls[t.calls.length - 1], "refresh");
 });
 
 test("copyDialogRun: another profile's ~ folder equal to the default copy folder moves the offer to -2", async () => {
-  const t = world({ profiles: [{ name: "claude", source: "config", editable: false }, { name: "x", default_cwd: "~/box-clones/claude-repo" }] });
+  const t = world({ profiles: [{ name: "claude", source: "config", editable: false }, { name: "x", default_cwd: "~/box-clones/repo" }] });
   const asked = [];
   t.box.record = (a) => { asked.push(a); return { outcome: "cancel", dir: "", ack: false }; };
   t.run("copyDialogAsk = async (r, a) => record(a);");
   await t.run("copyDialogRun(" + JSON.stringify(refusal) + ", " + JSON.stringify({ profileName: "claude", profile: { name: "claude", editable: false, source: "config" }, home: "/home/u" }) + ")");
-  assert.strictEqual(asked[0].newDir, "/home/u/box-clones/claude-repo-2");
+  assert.strictEqual(asked[0].newDir, "/home/u/box-clones/repo-2");
 });
 
 test("copyDialogRun: the dialog is told which profiles already copy this repo, and a plain profile is still converted in place", async () => {
@@ -217,17 +217,17 @@ test("copyDialogRun: a name taken meanwhile (409 profile_exists) refreshes the l
     if (op && op.method === "POST") { if (++posts === 1) throw Object.assign(new Error("a profile with this name already exists; nothing was saved"), { status: 409, code: "profile_exists" }); return { name: JSON.parse(op.body).name }; }
     return { name: "claude", bin: "claude", rev: "r1", schema: "s1" };
   };
-  t.box.refreshProfilesQuiet = async () => { t.box.profiles = [{ name: "claude", source: "config", editable: false }, { name: "claude-repo" }]; };
+  t.box.refreshProfilesQuiet = async () => { t.box.profiles = [{ name: "claude", source: "config", editable: false }, { name: "repo" }]; };
   const asked = [];
   t.box.record = (a) => { asked.push(a); return { outcome: "confirm", dir: a.newDir, ack: false }; };
   t.run("copyDialogAsk = async (r, a) => record(a);");
   const r = await t.run("copyDialogRun(" + JSON.stringify(refusal) + ", " + JSON.stringify({ profileName: "claude", profile: { name: "claude", editable: false, source: "config" }, home: "/home/u" }) + ")");
-  assert.deepStrictEqual(asked.map((a) => a.newName), ["claude-repo", "claude-repo-2"]);
+  assert.deepStrictEqual(asked.map((a) => a.newName), ["repo", "repo-2"]);
   assert.match(asked[1].note, /already exists/);
-  assert.strictEqual(asked[1].newDir, "/home/u/box-clones/claude-repo-2");
+  assert.strictEqual(asked[1].newDir, "/home/u/box-clones/repo-2");
   assert.strictEqual(asked[1].dir, "", "the folder the dialog offered is not kept: the next one offers the new name's");
-  assert.strictEqual(r.profile, "claude-repo-2");
-  assert.strictEqual(r.dir, "/home/u/box-clones/claude-repo-2");
+  assert.strictEqual(r.profile, "repo-2");
+  assert.strictEqual(r.dir, "/home/u/box-clones/repo-2");
 });
 
 test("copyDialogRun: a name taken meanwhile keeps the folder the user typed", async () => {
@@ -269,8 +269,8 @@ test("copyDialogRun: inplace_history on the create reopens the dialog with the b
   assert.strictEqual(asks[1].dir, "/c/d", "the location the user typed stays");
   assert.strictEqual(posts[0].ack_inplace_history, undefined);
   assert.strictEqual(posts[1].ack_inplace_history, true);
-  assert.strictEqual(posts[1].name, "claude-repo");
-  assert.strictEqual(r.profile, "claude-repo");
+  assert.strictEqual(posts[1].name, "repo");
+  assert.strictEqual(r.profile, "repo");
   assert.strictEqual(r.dir, "/c/d");
 });
 

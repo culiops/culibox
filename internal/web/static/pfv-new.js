@@ -1,39 +1,43 @@
-"use strict";
-
-// The New profile page and Duplicate (spec 5.2, 5.8), and the "Profile created" next steps. Both pages ask for the same
-// three things, in the same card: Name ("You can't rename a profile later."), Where it runs (Box, recommended, with
-// "Docker found" or the reason it is off; On this machine) and Workspace (the shared folder picker, wspicker.js).
-// Duplicate fills them from the profile it copies and lists, under the card, everything else the copy will get, in the
-// words of the read view (profileedit.js pfvCopyList of profileview.js's pfvDetailView: one builder, so the list cannot
-// drift from the page it leads to). Nothing is written until Create: then the profile is POSTed (profileedit.js
-// pfvNewDoc / pfvDuplicateDoc build it), a host profile is asked about first (the C3 question, spec 5.8), and the page
-// lands on the new profile's read view with its next steps.
+// The New project page and Duplicate (spec 5.2, 5.8, #414 spec 8), and the "Profile created" next steps.
+//
+// New project (page "new", mock-D8) asks for one thing, the Folder (the shared folder picker, wspicker.js), and names the project
+// after it: "Name: <slug>" under the field, the folder's base name slugged by copydialog.js pfNewName, the link opening a text field.
+// The name follows the folder until the user edits it. Create makes a Duplicate of the `claude` Template (pfNewSource: the config
+// agent named claude, else the first agent Template) with default_cwd = the folder and runtime "box" (pfnNewDoc), and the page
+// opens. Nothing here asks where it runs: a project says that on its own page.
+//
+// Duplicate (page "dup") asks for the same three things as before, in the same card: Name ("You can't rename a profile later."),
+// Where it runs (Box, recommended, with "Docker found" or the reason it is off; On this machine) and Workspace. It fills them from
+// the profile it copies and lists, under the card, everything else the copy will get, in the words of the read view
+// (profileedit.js pfvCopyList of profileview.js's pfvDetailView: one builder, so the list cannot drift from the page it leads
+// to). Nothing is written until Create: then the profile is POSTed (profileedit.js pfvDuplicateDoc builds a copy), a host profile
+// is asked about first (the C3 question, spec 5.8), and the page lands on the new profile's read view with its next steps.
 //
 // The page is one record in pfvState.edits, under the id "draft", registered through the editor seam
-// (pfvRegisterEditor): rec.values = {name, tier, folder, dflt} is what the three controls hold, so the page's own
-// dirty test (pfvEditDirty), its leave question (pfvLeaveGuard, for every way out: another profile, a Settings tab, Esc,
-// the close buttons, New profile and Duplicate), the release of the folder picker (pfvDropEdits) and the Esc layering
-// (pfvEscTarget reads rec.ui.folderPicker) all work for it as they do for a block. pfvState.page says which page it is
-// ("new" or "dup"; "" is a profile), pfvState.src what a copy is made from, pfvState.back where Cancel goes and
+// (pfvRegisterEditor): rec.values = {name, nameSet, tier, folder, dflt} is what the controls hold (nameSet: the name is the user's,
+// not the folder's), so the page's own dirty test (pfvEditDirty), its leave question (pfvLeaveGuard, for every way out: another
+// profile, a Settings tab, Esc, the close buttons, New project and Duplicate), the release of the folder picker (pfvDropEdits)
+// and the Esc layering (pfvEscTarget reads rec.ui.folderPicker) all work for it as they do for a block. pfvState.page says which
+// page it is ("new" or "dup"; "" is a profile), pfvState.src what a copy is made from, pfvState.back where Cancel goes and
 // pfvState.created the profile whose next steps the overview shows. This file only draws; the profile's words are
 // profileview.js's and what is written is profileedit.js's.
 //
-// Every top-level name here starts with pfn/PFN_, except the three seams the page calls (pfvNew, pfvDuplicate,
-// pfvNextSteps; the page scripts share one scope). Classic script: profilepage.js's helpers (pfvMk, pfvReg,
-// pfvFieldBox, pfvCard, ...), profileedit.js, profileform.js (saveTarget, withSchema), the factory createWsPicker and the
-// globals of app.js (api, askConfirm, profiles, loadProfiles, pfSchema) are read at call time.
+// Every top-level name here starts with pfn/PFN_, except the seams the page calls (pfvNew, pfvDuplicate, pfvNextSteps) and
+// pfNewSource, which New session calls too (the page scripts share one scope). Classic script: profilepage.js's helpers (pfvMk,
+// pfvReg, pfvFieldBox, pfvCard, ...), profileedit.js, profileform.js (saveTarget, withSchema), copydialog.js (pfNewName,
+// cdSendProfile), spawnpreview.js (pfGroups), the factory createWsPicker and the globals of app.js (api, askConfirm, profiles,
+// loadProfiles, pfSchema) are read at call time.
 
 const PFN_NAME_HINT = "You can't rename a profile later.";
 const PFN_NO_NAME = "Give the profile a name.";
-const PFN_HOST_HOLDS = "On this machine a profile cannot hold AWS, GitHub or tokens.";
+const PFN_NO_FOLDER = "Pick the folder this project works in.";
 const PFN_COPY_NEEDS_BOX = "A private copy needs a box.";
 const PFN_FOLDER_HINT = "The folder it works in. In a box, the only place it can write.";
 const PFN_FOLDER_PLACEHOLDER = "~/work/payments-api";
-const PFN_NEW_SUB = "Three choices to start. Everything else is added on the profile's page.";
-const PFN_NEW_AFTER = "It starts as Claude Code with its default model. You can change that, and add cloud access, on the next page.";
 const PFN_DUP_NOTE = "Nothing is saved until you click Create copy.";
 
 const pfnHome = () => (typeof window !== "undefined" && window.HOME_DIR) || "";
+const pfnNames = () => (typeof profiles !== "undefined" && Array.isArray(profiles) ? profiles : []).map((p) => p.name);
 const pfnTaken = () => (typeof profiles !== "undefined" && Array.isArray(profiles) ? profiles : []).map((p) => p.default_cwd).filter(Boolean);
 const pfnIsCopy = (doc) => !!doc && typeof doc.clone_of === "string" && doc.clone_of !== "";
 // The profile field the Workspace control is: the folder to copy for a private copy, else the folder it works in.
@@ -41,26 +45,35 @@ const pfnFolderKey = (copy) => (copy ? "clone_of" : "default_cwd");
 
 // --- the record ----------------------------------------------------------------------------------------------------
 
-// pfnValues: what the three controls start with. New: no name, Box when there are boxes (host when there are not: the
-// founder's rule, so the only usable choice is lit), no folder. Duplicate: no name (names cannot change later, so the user
-// picks it), the source's tier and folder; a private copy's folder is the folder it copies, and it runs in a box.
-// dflt is the tier the page offers on its own, so a pick that is the same as it is no change.
+// pfnValues: what the controls start with. New project: no folder, no name (it comes from the folder until the user types one:
+// nameSet), and always box: the page never asks about it. Duplicate: no name (names cannot change later, so the user picks it),
+// the source's tier and folder; a private copy's folder is the folder it copies, and it runs in a box. dflt is the tier the page
+// offers on its own, so a pick that is the same as it is no change.
 function pfnValues(c) {
   const src = pfvState.page === "dup" ? pfvState.src : null;
-  if (!src) {
-    const tier = c.boxAvailable ? "box" : "host";
-    return { name: "", tier, folder: "", dflt: tier };
-  }
+  if (!src) return { name: "", nameSet: false, tier: "box", folder: "", dflt: "box" };
   const d = src.doc;
   const copy = pfnIsCopy(d);
   const tier = !copy && pfvTierOf(src.view, d) === "host" ? "host" : "box";
   const folder = copy ? d.clone_of : typeof d.default_cwd === "string" ? d.default_cwd : "";
-  return { name: "", tier, folder, dflt: tier };
+  return { name: "", nameSet: true, tier, folder, dflt: tier };
 }
 
-// pfnSettled: the values as they count when a change is looked for: the tier only when it is not the page's own.
+// pfnNameIsTyped: the name is the user's own: typed, and not blank. Every Duplicate name is (nameSet is true there).
+const pfnNameIsTyped = (v) => v.nameSet === true && v.name.trim() !== "";
+
+// pfnSettled: the values as they count when a change is looked for: the tier only when it is not the page's own, and the name of a
+// New project only when the user typed it (the one worked out from the folder is the folder's change).
 function pfnSettled(v) {
-  return { name: v.name, tier: v.tier === v.dflt ? "" : v.tier, folder: v.folder };
+  return { name: pfnNameIsTyped(v) ? v.name : "", tier: v.tier === v.dflt ? "" : v.tier, folder: v.folder };
+}
+
+// pfnAutoName: a New project's name from its folder and the names taken now, unless the user typed one. "" while there is no folder.
+function pfnAutoName(rec) {
+  const v = rec.values;
+  if (pfnNameIsTyped(v)) return;
+  v.nameSet = false;
+  v.name = v.folder === "" ? "" : pfNewName(v.folder, pfnNames());
 }
 
 // pfnKey: what the page's draw depends on that is not in the record: whether there are boxes and why not, and for a copy
@@ -70,17 +83,13 @@ function pfnKey(c) {
   return JSON.stringify([c.boxAvailable, c.reason, inp.meta, pfvCredsKey(inp.creds), inp.bundleImports]);
 }
 
-// pfnRefresh: /api/meta or /api/credentials answered (pfvMetaChanged). A New profile page that has not been given a tier
-// follows whether there are boxes; every page draws its list again from the new lists. What was typed stays.
+// pfnRefresh: /api/meta or /api/credentials answered (pfvMetaChanged). A copy draws its list again from the new lists, what was
+// typed staying. New project asks nothing that depends on them, so it is left as it is (a redraw would release the folder picker
+// under the user's hands).
 function pfnRefresh(rec, c) {
+  if (pfvState.page === "new") return;
   const key = pfnKey(c);
   if (key === rec.ui.key) return;
-  if (pfvState.page === "new") {
-    const want = c.boxAvailable ? "box" : "host";
-    const v = rec.values;
-    if (v.tier === v.dflt) v.tier = want;
-    v.dflt = want;
-  }
   pfnRedraw(rec);
 }
 
@@ -129,7 +138,7 @@ function pfnNameField(rec, src) {
 // pfnTierField: where it runs, the two cards of the Runs in block (pfvTierCards). With no box layer the Box card is off and says why
 // (the reason is /api/meta's, in the read view's words), as it is for a profile that starts as host. A copy of a box profile
 // keeps its Box: the card stays selectable, with that line under it as the read view shows it for a box profile. A private copy
-// has no host card, and its absence is said in a sentence.
+// has no host card, and its absence is said in a sentence. (Duplicate's only: New project does not ask.)
 function pfnTierField(rec, c, copy) {
   const v = rec.values;
   const cards = pfvTierCards(rec, c, {
@@ -139,7 +148,6 @@ function pfnTierField(rec, c, copy) {
   const fs = pfvMk("fieldset", "pfv-field pfv-choice");
   fs.append(pfvMk("legend", "pfv-flabel", "Where it runs"), ...cards);
   if (copy) fs.append(pfvMk("p", "pfv-hint", PFN_COPY_NEEDS_BOX));
-  else if (v.tier === "host") fs.append(pfvMk("p", "pfv-hint", PFN_HOST_HOLDS));
   return fs;
 }
 
@@ -154,10 +162,91 @@ function pfnFolderHint(src, copy) {
 // is the control's own: clone_of for a private copy, whose Workspace is the folder it copies.
 function pfnFolderField(rec, src, copy) {
   const v = rec.values;
+  const isNew = pfvState.page === "new";
   return pfwFolderBox(rec, {
-    errKey: pfnFolderKey(copy), label: "Workspace", hint: [pfnFolderHint(src, copy)], placeholder: PFN_FOLDER_PLACEHOLDER,
-    onPick: (path) => { v.folder = path; rec.ui.typed = undefined; rec.ui.clearFolder(); pfvPaint(); },
+    errKey: pfnFolderKey(copy), label: isNew ? "Folder" : "Workspace", hint: isNew ? [] : [pfnFolderHint(src, copy)], placeholder: PFN_FOLDER_PLACEHOLDER,
+    onPick: (path) => {
+      v.folder = path;
+      if (isNew) {
+        pfnAutoName(rec);
+        pfnPaintName(rec);
+      }
+      rec.ui.typed = undefined;
+      rec.ui.clearFolder();
+      pfvPaint();
+    },
   });
+}
+
+// --- New project's name ----------------------------------------------------------------------------------------------
+
+// pfnPaintName: the node under the Folder field (rec.ui.nameBox): nothing while there is no folder, then "Name: <slug>" with the name
+// a link, or, once the link was clicked (or a refusal is about the name), the text field. Drawn in place: the folder picker is not
+// touched by a pick or an edit of the name.
+function pfnPaintName(rec) {
+  const box = rec.ui.nameBox;
+  if (!box) return;
+  const v = rec.values;
+  if (rec.ui.nameInput) rec.invalid = rec.invalid.filter((el) => el !== rec.ui.nameInput);
+  delete rec.fields.name;
+  rec.ui.nameInput = null;
+  rec.ui.nameLink = null;
+  if (rec.ui.nameOpen) {
+    box.replaceChildren(pfnNameEditor(rec));
+    return;
+  }
+  if (v.folder === "") {
+    box.replaceChildren();
+    return;
+  }
+  const row = pfvMk("p", "pfv-hint pfn-name", "Name: ");
+  const link = pfvMk("button", "pfv-link", v.name);
+  link.type = "button";
+  link.onclick = () => {
+    rec.ui.nameOpen = true;
+    pfnPaintName(rec);
+    if (rec.ui.nameInput) rec.ui.nameInput.focus();
+  };
+  row.append(link);
+  rec.ui.nameLink = link;
+  box.replaceChildren(row);
+}
+
+// pfnNameEditor: the name as a text field (the same field box as every refusal draws under). Typing makes the name the user's; leaving
+// the field or Enter closes it again (Enter does not create: the next thing to do is the folder or Create, not a surprise). An emptied
+// field goes back to the folder's name.
+function pfnNameEditor(rec) {
+  const v = rec.values;
+  const input = pfvMk("input", "pfv-ctl");
+  input.type = "text";
+  input.id = "pfv-f" + ++pfvUid;
+  input.value = v.name;
+  input.setAttribute("autocomplete", "off");
+  input.setAttribute("spellcheck", "false");
+  rec.ui.nameInput = input;
+  pfvReg(rec, "name", input);
+  const box = pfvFieldBox(rec, "name", "Name", input, [PFN_NAME_HINT]);
+  input.oninput = () => { v.name = input.value; v.nameSet = true; box.clear(); pfvPaint(); };
+  input.onchange = () => pfnCloseName(rec, false);
+  input.onkeydown = (ev) => {
+    if (ev.key !== "Enter") return;
+    ev.preventDefault();
+    pfnCloseName(rec, true);
+  };
+  return box;
+}
+
+// pfnCloseName: the name field goes back to the link, with what was typed (trimmed), or the folder's name when nothing is left of it.
+function pfnCloseName(rec, refocus) {
+  const v = rec.values;
+  if (pfvState.edits.draft !== rec || !rec.ui.nameOpen) return;
+  if (pfnNameIsTyped(v)) v.name = v.name.trim();
+  else pfnAutoName(rec);
+  rec.ferrs = rec.ferrs.filter((e) => !pfvFieldIs(e.field, "name"));
+  rec.ui.nameOpen = false;
+  pfnPaintName(rec);
+  pfvPaint();
+  if (refocus && rec.ui.nameLink) rec.ui.nameLink.focus();
 }
 
 // pfnHasBack: Cancel has somewhere to go: the profile this was started from, or any profile at all.
@@ -234,11 +323,13 @@ function pfnDraw(rec, c) {
   // The kit's page head, as every other head draws it (the profile page's own, settingshead.js): h1.page-title over p.page-desc.
   const main = pfvMk("div", "page-head-text pfv-head-main");
   const title = pfvMk("div", "pfv-title");
-  const headline = dup ? "Copy of " + src.name : "New profile";
+  const headline = dup ? "Copy of " + src.name : "New project";
   const h1 = pfvMk("h1", "page-title", headline);
   h1.setAttribute("title", headline); // ellipsizes in a narrow window: the whole of it is one hover away
   title.append(h1);
-  main.append(title, pfvMk("p", "page-desc", dup ? "A new profile with the same settings as " + src.name + ". Give it a name and check the rest." : PFN_NEW_SUB));
+  main.append(title);
+  // New project is one field and says nothing under its title (mock-D8); a copy says what it is.
+  if (dup) main.append(pfvMk("p", "page-desc", "A new profile with the same settings as " + src.name + ". Give it a name and check the rest."));
   // The head ends as every Settings head does, Esc ✕ (the page has no other way to close, and the first-run New profile page is the only page
   // there is); it has no action of its own (Create is in the card's foot), so there is no divider before it.
   const acts = pfvMk("div", "page-actions");
@@ -248,9 +339,19 @@ function pfnDraw(rec, c) {
 
   const card = pfvMk("div", "pfv-newcard");
   const fields = pfvMk("div", "pfv-fields");
-  fields.append(pfnNameField(rec, src), pfnTierField(rec, c, copy), pfnFolderField(rec, src, copy));
+  if (dup) fields.append(pfnNameField(rec, src), pfnTierField(rec, c, copy), pfnFolderField(rec, src, copy));
+  else {
+    // The folder first (it is registered first, so it is the page's first control: Folder has focus on opening, with its list closed), then
+    // the name it gives the project.
+    fields.append(pfnFolderField(rec, src, copy));
+    const ui = rec.ui;
+    rec.first = { focus() { ui.quiet = true; try { ui.folderInput.focus(); } finally { ui.quiet = false; } } };
+    ui.nameBox = pfvMk("div", "pfn-namebox");
+    fields.append(ui.nameBox);
+    pfnPaintName(rec);
+  }
   card.append(fields);
-  const create = pfvKitBtn(dup ? "Create copy" : "Create profile", "btn-primary", () => pfnCreate(rec));
+  const create = pfvKitBtn(dup ? "Create copy" : "Create", "btn-primary", () => pfnCreate(rec));
   rec.ui.createBtn = create;
   const foot = pfvMk("div", "pfv-newfoot" + (dup ? " pfv-dupfoot" : ""));
   foot.append(create);
@@ -258,7 +359,7 @@ function pfnDraw(rec, c) {
 
   if (!dup) {
     card.append(foot);
-    kids.push(card, pfvMk("p", "pfv-newafter", PFN_NEW_AFTER));
+    kids.push(card);
     return kids;
   }
   kids.push(card, pfvMk("h3", "pfv-sheet-h pfv-dup-h", "This copy will also get"));
@@ -276,21 +377,31 @@ function pfnDraw(rec, c) {
 
 // pfnCheck: what the client refuses before anything is sent: {field, text} or null. A name that is empty or taken (the
 // list on screen may be behind: the server says the same, below), a Workspace that is half typed (the picker's value is the
-// folder, not what a search left in the field), a private copy with no folder to copy.
+// folder, not what a search left in the field), a private copy with no folder to copy, a New project with no folder (the Folder is
+// what makes it a project). New project asks about the folder first: its name comes from it.
 function pfnCheck(rec, name, copy) {
   const v = rec.values;
-  if (name === "") return { field: "name", text: PFN_NO_NAME };
-  const taken = saveTarget("", name, (typeof profiles !== "undefined" && Array.isArray(profiles) ? profiles : []).map((p) => p.name));
-  if (taken.error) return { field: "name", text: taken.error };
   const field = pfnFolderKey(copy);
   const ui = rec.ui;
-  if (ui.folderInput && ui.folderInput.value.trim() !== v.folder) {
-    ui.typed = ui.folderInput.value;
-    return { field, text: PFE_RELATIVE_PATH };
+  const isNew = pfvState.page === "new";
+  const folder = () => {
+    if (ui.folderInput && ui.folderInput.value.trim() !== v.folder) {
+      ui.typed = ui.folderInput.value;
+      return { field, text: PFE_RELATIVE_PATH };
+    }
+    // A private copy needs the folder it copies (today's sentence); a project needs its folder.
+    if (copy && v.folder.trim() === "") return { field, text: wmFormError("copy", { folder: "", copyDir: "" }) };
+    if (isNew && v.folder.trim() === "") return { field, text: PFN_NO_FOLDER };
+    return null;
+  };
+  if (isNew) {
+    const bad = folder();
+    if (bad) return bad;
   }
-  // A private copy needs the folder it copies (today's sentence); a profile may have no folder at all.
-  if (copy && v.folder.trim() === "") return { field, text: wmFormError("copy", { folder: "", copyDir: "" }) };
-  return null;
+  if (name === "") return { field: "name", text: PFN_NO_NAME };
+  const taken = saveTarget("", name, pfnNames());
+  if (taken.error) return { field: "name", text: taken.error };
+  return isNew ? null : folder();
 }
 
 // pfnRefuse: show a refusal on the page, with everything typed kept. One about Name or about the Workspace control (its own key: the
@@ -301,6 +412,8 @@ function pfnRefuse(rec, bad, copy) {
   const mine = pfvFieldIs(bad.field, "name") || pfvFieldIs(bad.field, pfnFolderKey(copy));
   rec.ferrs = mine ? [bad] : [];
   pfvState.errors = mine ? [] : [bad.text];
+  // New project's name is a link until it is clicked: a refusal about it shows it as the field it is said under.
+  if (mine && pfvState.page === "new" && pfvFieldIs(bad.field, "name")) rec.ui.nameOpen = true;
   pfnRedraw(rec);
   if (mine) {
     pfvFocusInvalid(rec);
@@ -310,13 +423,59 @@ function pfnRefuse(rec, bad, copy) {
   if (at && typeof at.scrollIntoView === "function") at.scrollIntoView({ block: "nearest" });
 }
 
-// pfnCreate: Create profile / Create copy. Resolves true when the profile was written.
+// pfNewSource: the Template New project copies: the one named claude when it is a Template, else the first agent Template in the
+// order the Templates group shows (config.json agents, the built-ins, Desk, then the user's A-Z). null when there is none (a first run
+// with no profile at all). `profiles` is the list rows, home the home folder (pfKind's).
+function pfNewSource(list, home) {
+  const templates = pfGroups(list, home).templates;
+  const named = templates.find((p) => p.name === "claude");
+  const agent = named || templates.find((p) => p.claude === true);
+  return agent ? agent.name : null;
+}
+
+// pfnNewDoc: the profile New project creates from the Template's stored profile: a Duplicate of it under `name` (no revision, no schema),
+// working in `folder`, always on a box. The Template is not changed.
+function pfnNewDoc(srcDoc, name, folder) {
+  const where = String(folder == null ? "" : folder).trim();
+  const out = pfvDuplicateDoc(srcDoc, name, { tier: "box", folder: where, home: pfnHome(), taken: [], boxAvailable: true });
+  out.default_cwd = where;
+  out.runtime = "box";
+  return out;
+}
+
+// pfnProjectDoc: the profile Create sends for a New project: pfnNewDoc of the Template pfNewSource names (read now, so what the page
+// sends is what the Template holds now), else, with no Template to copy, a blank Claude Code profile on the inherited environment.
+async function pfnProjectDoc(rec, name) {
+  const v = rec.values;
+  const from = pfNewSource(typeof profiles !== "undefined" && Array.isArray(profiles) ? profiles : [], pfnHome());
+  if (from === null) {
+    const blank = pfvNewDoc({ name, tier: "box", cwd: v.folder, boxAvailable: true });
+    blank.runtime = "box";
+    return blank;
+  }
+  return pfnNewDoc(await api("/api/profiles/" + encodeURIComponent(from)), name, v.folder);
+}
+
+// pfnCreate: Create / Create copy. Resolves true when the profile was written. One at a time: a second click while one is on its
+// way does nothing.
 async function pfnCreate(rec) {
   if (pfvState.edits.draft !== rec || rec.ui.creating) return false;
+  rec.ui.creating = true;
+  try {
+    return await pfnCreateRun(rec);
+  } finally {
+    rec.ui.creating = false;
+  }
+}
+
+async function pfnCreateRun(rec) {
   const c = pfvEditCtx();
   const v = rec.values;
+  const isNew = pfvState.page === "new";
   const src = pfvState.page === "dup" ? pfvState.src : null;
   const copy = !!src && pfnIsCopy(src.doc);
+  // The list on screen may be behind what the name was worked out from: work it out again from the list as it is now.
+  if (isNew) pfnAutoName(rec);
   const name = v.name.trim();
   pfvState.errors = [];
   const bad = pfnCheck(rec, name, copy);
@@ -325,18 +484,27 @@ async function pfnCreate(rec) {
     return false;
   }
   rec.ferrs = [];
-  let doc = src
-    ? pfvDuplicateDoc(src.doc, name, { tier: v.tier, folder: v.folder, home: pfnHome(), taken: pfnTaken(), boxAvailable: c.boxAvailable })
-    : pfvNewDoc({ name, tier: v.tier, cwd: v.folder, boxAvailable: c.boxAvailable });
-  // A host profile gives up the container: say so, and say what a copy drops. Cancel writes nothing and leaves the page as it is.
-  if (v.tier === "host") {
+  let doc;
+  if (isNew) {
+    try {
+      doc = await pfnProjectDoc(rec, name);
+    } catch (e) {
+      if (pfvState.edits.draft !== rec) return false;
+      pfnRefuse(rec, { field: "", text: "Load failed: " + (e && e.message ? e.message : "no answer") }, copy);
+      return false;
+    }
+    if (pfvState.edits.draft !== rec) return false; // the page moved on while the Template was read
+  } else {
+    doc = pfvDuplicateDoc(src.doc, name, { tier: v.tier, folder: v.folder, home: pfnHome(), taken: pfnTaken(), boxAvailable: c.boxAvailable });
+  }
+  // A host copy gives up the container: say so, and say what it drops. Cancel writes nothing and leaves the page as it is.
+  if (!isNew && v.tier === "host") {
     if (!(await pfvConfirmHost(doc))) return false;
     if (pfvState.edits.draft !== rec) return false; // the page moved on while it was asked
     doc = pfvToHost(doc);
   }
   const body = withSchema(doc, pfSchema.get());
   const post = () => cdSendProfile("/api/profiles", "POST", body);
-  rec.ui.creating = true;
   let created;
   try {
     created = rec.ui.createBtn ? await withPending(rec.ui.createBtn, "Creating…", post) : await post();
@@ -346,14 +514,15 @@ async function pfnCreate(rec) {
     if (taken) await loadProfiles(false);
     if (pfvState.edits.draft !== rec) return false;
     if (taken) {
+      // A name worked out from the folder is offered again as the next free one (the refusal says which was taken); one the user
+      // typed stays as it is.
+      if (isNew) pfnAutoName(rec);
       pfnRefuse(rec, { field: "name", text: saveTarget("", name, [name]).error }, copy);
       return false;
     }
     const r = pfvSaveError(e && typeof e.status === "number" ? e.status : 0, e && e.body && typeof e.body === "object" ? e.body : null);
     pfnRefuse(rec, { field: r.kind === "field" ? r.field : "", text: r.text }, copy);
     return false;
-  } finally {
-    rec.ui.creating = false;
   }
   await loadProfiles(false);
   if (pfvState.edits.draft !== rec) return true; // the user moved on: nothing here to draw

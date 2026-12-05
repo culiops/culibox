@@ -108,10 +108,12 @@ function cdSlug(s) {
   return String(s == null ? "" : s).replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^[.-]+/, "").replace(/[-.]+$/, "");
 }
 
-// cdNewProfileName: "<source>-<repo folder>", at most CD_NAME_MAX bytes, "-2", "-3", ... until it is not in `taken`.
-function cdNewProfileName(source, repo, taken) {
-  const last = String(repo || "").split("/").filter((x) => x !== "").pop();
-  const base = ((cdSlug(source) || "profile") + "-" + (cdSlug(last) || "copy")).slice(0, CD_NAME_MAX).replace(/[-.]+$/, "");
+// pfNewName: the name a new project gets from its folder (#414 spec 6): the folder's base name, slugged (cdSlug), "project" when
+// nothing of it is left, cut to CD_NAME_MAX bytes without ending on "-" or ".", then "-2", "-3", ... until it is not in `taken`
+// (the cut is made again for a suffix, so the whole name stays within CD_NAME_MAX). Existing names never change.
+function pfNewName(folder, taken) {
+  const last = String(folder || "").split("/").filter((x) => x !== "").pop();
+  const base = (cdSlug(last) || "project").slice(0, CD_NAME_MAX).replace(/[-.]+$/, "");
   const used = new Set(taken || []);
   if (!used.has(base)) return base;
   for (let n = 2; ; n++) {
@@ -536,7 +538,7 @@ async function copyDialogRun(refusal, o) {
     let newDir = "";
     let repoProfiles = [];
     if (keep) {
-      newName = cdNewProfileName(o.profileName, refusal.repo, list.map((x) => x.name));
+      newName = pfNewName(refusal.repo, list.map((x) => x.name));
       newDir = cdNewProfileDir(refusal.suggested, newName, list.map((x) => cdNorm(x.default_cwd, o.home)).filter((x) => x !== ""));
       repoProfiles = list.filter((x) => typeof x.clone_of === "string" && cdNorm(x.clone_of, o.home) === cdNorm(refusal.repo, o.home)).map((x) => x.name);
     }
@@ -570,7 +572,7 @@ async function copyDialogRun(refusal, o) {
 if (typeof module !== "undefined" && module.exports) {
   module.exports = {
     copyDialogModel, cdEstimateBody, cdMergeFree, cdVMLine, cdChangesLine, cdRefusalFromCheck, cdSavedDoc, cdIsInplaceHistory, cdSaveWithAck, cdSaveWithAcks, cdIsMergeHomeAck, cdMergeHomeDialog, cdSizeLine,
-    cdKeepsProfile, cdNewProfileName, cdNewProfileDir, cdNewProfileDoc, cdNewProfileLine, cdAlreadyLine, cdAlreadyLead,
+    cdKeepsProfile, pfNewName, cdNewProfileDir, cdNewProfileDoc, cdNewProfileLine, cdAlreadyLine, cdAlreadyLead,
     CD_NOT_SEE, CD_LFS, CD_NO_DISK, CD_HOME, CD_HOME_UNKNOWN, CD_ACK_LABEL, CD_BODY, CD_NAME_MAX,
   };
 }

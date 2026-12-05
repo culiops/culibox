@@ -124,3 +124,30 @@ test("no static script declares a top-level function or variable twice", () => {
   }
   assert.deepStrictEqual(dup, []);
 });
+
+// Task 12: pfv-new.js registers its editor with profilepage.js's seam as it loads, so the two load together (the order index.html has);
+// New session (Task 13) calls pfNewSource and pfnNewDoc bare.
+test("pfv-new.js defines pfNewSource and pfnNewDoc as page globals, and they work called bare (vm, no require)", () => {
+  const ctx = vm.createContext({});
+  for (const f of ["spawnpreview.js", "profileform.js", "workmode.js", "profileedit.js", "profilepage.js", "pfv-new.js", "tierpick.js", "copydialog.js"]) {
+    new vm.Script(fs.readFileSync(path.join(STATIC, f), "utf8"), { filename: f }).runInContext(ctx);
+  }
+  assert.strictEqual(vm.runInContext("typeof module + typeof require", ctx), "undefinedundefined", "the context has no module system");
+  for (const name of ["pfNewSource", "pfnNewDoc", "pfNewName"]) assert.strictEqual(vm.runInContext("typeof " + name, ctx), "function", name);
+  assert.strictEqual(vm.runInContext("pfNewSource([{ name: 'claude', claude: true }, { name: 'w', default_cwd: '/h/w', claude: true }], '/h')", ctx), "claude");
+  assert.strictEqual(vm.runInContext("pfNewSource([{ name: 'w', default_cwd: '/h/w', claude: true }], '/h')", ctx), null);
+  assert.strictEqual(vm.runInContext("pfNewName('/h/claude/', ['claude'])", ctx), "claude-2");
+  assert.deepStrictEqual(JSON.parse(vm.runInContext("JSON.stringify(pfnNewDoc({ name: 'claude', bin: 'claude', runtime: 'host', rev: 'r' }, 'p', '/h/p'))", ctx)),
+    { bin: "claude", runtime: "box", name: "p", default_cwd: "/h/p" });
+});
+
+// Task 12: pfNewName is New project's and (Task 13) New session's name rule; it reads cdSlug and CD_NAME_MAX of its own file. copydialog.js
+// reads tierpick.js's tierLeaves as it loads (index.html loads tierpick.js first).
+test("copydialog.js defines pfNewName as a page global, and it works called bare (vm, no require)", () => {
+  const ctx = vm.createContext({});
+  for (const f of ["tierpick.js", "copydialog.js"]) new vm.Script(fs.readFileSync(path.join(STATIC, f), "utf8"), { filename: f }).runInContext(ctx);
+  assert.strictEqual(vm.runInContext("typeof module + typeof require", ctx), "undefinedundefined", "the context has no module system");
+  assert.strictEqual(vm.runInContext("typeof pfNewName", ctx), "function");
+  assert.strictEqual(vm.runInContext("pfNewName('/home/u/My Repo.git', ['My-Repo.git'])", ctx), "My-Repo.git-2");
+  assert.strictEqual(vm.runInContext("typeof cdNewProfileName", ctx), "undefined", "the old rule is gone");
+});

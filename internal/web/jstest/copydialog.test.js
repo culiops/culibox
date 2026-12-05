@@ -5,7 +5,7 @@ const test = require("node:test");
 const assert = require("node:assert");
 const {
   copyDialogModel, cdEstimateBody, cdMergeFree, cdChangesLine, cdRefusalFromCheck, cdSavedDoc, cdIsInplaceHistory, cdSaveWithAck, cdSaveWithAcks, cdIsMergeHomeAck, cdMergeHomeDialog, cdSizeLine,
-  cdVMLine, cdKeepsProfile, cdNewProfileName, cdNewProfileDir, cdNewProfileDoc, cdNewProfileLine, cdAlreadyLine, cdAlreadyLead,
+  cdVMLine, cdKeepsProfile, pfNewName, cdNewProfileDir, cdNewProfileDoc, cdNewProfileLine, cdAlreadyLine, cdAlreadyLead,
   CD_NOT_SEE, CD_LFS, CD_NO_DISK, CD_HOME, CD_HOME_UNKNOWN, CD_ACK_LABEL, CD_BODY, CD_NAME_MAX,
 } = require("../static/copydialog.js");
 
@@ -158,24 +158,30 @@ test("copyDialogModel: the names already copying this repo are data (for Use but
   assert.strictEqual(cdAlreadyLead, "Already working on private copies of this repo:");
 });
 
-test("cdNewProfileName: <source>-<repo folder>, a clean copy-folder name, at most 24 bytes, unique", () => {
+test("pfNewName: base name slugged, cut to 24, -2 while taken (Review Focus 5)", () => {
   assert.strictEqual(CD_NAME_MAX, 24);
-  const cases = [
-    ["claude", "/home/u/payments-api", [], "claude-payments-api"],
-    ["claude", "/home/u/payments-api", ["claude-payments-api"], "claude-payments-api-2"],
-    ["claude", "/home/u/payments-api", ["claude-payments-api", "claude-payments-api-2"], "claude-payments-api-3"],
-    ["claude", "/home/u/My Repo!", [], "claude-My-Repo"],
-    ["claude", "/home/u/.dotfiles", [], "claude-dotfiles"],
-    ["claude copy", "/w/x", [], "claude-copy-x"],
-    ["claude", "/w/日本", [], "claude-copy"],
-    ["日本", "/w/x", [], "profile-x"],
-    ["claude", "/w/an-extremely-long-repository-name", [], "claude-an-extremely-long"],
-    ["claude", "/w/an-extremely-long-repository-name", ["claude-an-extremely-long"], "claude-an-extremely-lo-2"],
-  ];
-  for (const [src, repo, taken, want] of cases) {
-    const got = cdNewProfileName(src, repo, taken);
-    assert.strictEqual(got, want, src + " " + repo);
-    assert.match(got, /^[A-Za-z0-9_][A-Za-z0-9._-]{0,23}$/);
+  assert.strictEqual(pfNewName("/home/u/code/culilab-assets", []), "culilab-assets");
+  assert.strictEqual(pfNewName("/home/u/claude/", ["claude"]), "claude-2", "a trailing slash is no part; a Template's name is taken");
+  assert.strictEqual(pfNewName("/home/u/a", ["a", "a-2"]), "a-3");
+  assert.strictEqual(pfNewName("/home/u/日本", []), "project", "nothing of the name is left");
+  assert.strictEqual(pfNewName("/home/u/日本", ["project"]), "project-2");
+  assert.strictEqual(pfNewName("", []), "project");
+  assert.strictEqual(pfNewName("/", []), "project");
+  assert.strictEqual(pfNewName(undefined, ["project"]), "project-2");
+  assert.strictEqual(pfNewName("/home/u/My Repo.git", []), "My-Repo.git");
+  assert.strictEqual(pfNewName("/home/u/.dotfiles", []), "dotfiles", "a name may not start with a dot");
+  assert.strictEqual(pfNewName("/home/u/a b c", ["a-b-c"]), "a-b-c-2");
+  const cut = pfNewName("/home/u/" + "x".repeat(23) + "-y", []);
+  assert.strictEqual(cut, "x".repeat(23), "the cut at 24 would end on '-': that goes too");
+  assert.strictEqual(pfNewName("/home/u/" + "x".repeat(23) + ".y", []), "x".repeat(23), "and a '.'");
+  const long = "z".repeat(30);
+  assert.strictEqual(pfNewName("/home/u/" + long, []), "z".repeat(24));
+  assert.strictEqual(pfNewName("/home/u/" + long, ["z".repeat(24)]), "z".repeat(22) + "-2", "the suffix fits inside the 24");
+  assert.strictEqual(pfNewName("/home/u/" + long, ["z".repeat(24), "z".repeat(22) + "-2"]), "z".repeat(22) + "-3");
+  assert.strictEqual(pfNewName("/w/an-extremely-long-repository-name", []), "an-extremely-long-reposi");
+  // Every answer is a name the server takes: it starts alphanumeric and holds at most 24 of [A-Za-z0-9._-].
+  for (const f of ["/h/payments-api", "/h/My Repo!", "/h/_x", "/h/" + "a-".repeat(20), "/h/日本", "/h/a.b.c.d.e.f.g.h.i.j.k.l.m.n"]) {
+    for (const taken of [[], [pfNewName(f, [])]]) assert.match(pfNewName(f, taken), /^[A-Za-z0-9_][A-Za-z0-9._-]{0,22}[A-Za-z0-9_]$|^[A-Za-z0-9_]$/, f);
   }
 });
 

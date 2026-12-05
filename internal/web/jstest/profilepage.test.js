@@ -587,7 +587,7 @@ test("the profile page's H1s carry their full text as a title: a long name ellip
   const [h1] = byCls(headOf(t.els["pfv-in"]), "page-title");
   assert.strictEqual(h1.getAttribute("title"), "aws-ops", "the overview's head: the profile's name, whole");
   const n = await newPage();
-  assert.strictEqual(byCls(rootOf(n), "page-title")[0].getAttribute("title"), "New profile", "New profile");
+  assert.strictEqual(byCls(rootOf(n), "page-title")[0].getAttribute("title"), "New project", "New project");
   const d = page();
   await d.box.pfvShow("aws-ops");
   await dupFromMenu(d);
@@ -1070,8 +1070,8 @@ test("a failed list reload cannot bring the deleted profile back, even when it w
   await lone.box.pfvShow("aws-ops");
   await lone.box.pfvDelete();
   assert.strictEqual(lone.run("pfvState").name, "");
-  // Nothing left to show: the New profile page (R19), not a blank pane and not the profile that was deleted.
-  assert.deepStrictEqual(titles(lone.els["pfv-in"]), ["New profile"]);
+  // Nothing left to show: the New project page (R19), not a blank pane and not the profile that was deleted.
+  assert.deepStrictEqual(titles(lone.els["pfv-in"]), ["New project"]);
   assert.ok(!lone.calls.some((c) => c === "GET /api/profiles/aws-ops" && lone.calls.indexOf(c) !== lone.calls.lastIndexOf(c)), "never fetched again");
 
   const many = page();
@@ -5482,7 +5482,7 @@ test("what is restored is a copy: the dropped form's own objects cannot change i
 
 test("the New profile page is not kept by a forced close: its record is the page", async () => {
   const t = await newPage();
-  typeName(t, "scratch");
+  pickFolder(t, "/home/you/code/scratch");
   assert.strictEqual(t.run("pfvState").page, "new");
   t.box.pageLeaveHook("force");
   assert.strictEqual(t.run("pfvKept"), null);
@@ -5951,7 +5951,7 @@ test("the New profile and Duplicate heads have no action, so they end with Esc �
   assert.strictEqual(esc.getAttribute("aria-label"), "Close (Esc)");
   esc.click();
   assert.deepStrictEqual(closes(n), ["close:settings-modal"]);
-  assert.strictEqual(byCls(rootOf(n), "btn-primary").length, 1, "Create profile is still the one primary");
+  assert.strictEqual(byCls(rootOf(n), "btn-primary").length, 1, "Create is still the one primary");
   // The first-run page (no profile at all) is the New profile page too.
   const lone = page({ profiles: [] });
   await lone.box.pfvShow();
@@ -5986,7 +5986,7 @@ test("New profile's and Duplicate's head is the kit page head, as every other he
     };
   };
   const t = await newPage();
-  assert.deepStrictEqual(kinds(rootOf(t)), { heads: ["h1.page-title"], desc: ["p"], main: ["page-head-text", "pfv-head-main"], own: [] }, "New profile");
+  assert.deepStrictEqual(kinds(rootOf(t)), { heads: ["h1.page-title"], desc: [], main: ["page-head-text", "pfv-head-main"], own: [] }, "New project: a title alone, as the mockup draws it");
   const d = page();
   await d.box.pfvShow("aws-ops");
   await dupFromMenu(d);
@@ -5998,259 +5998,340 @@ test("New profile's and Duplicate's head is the kit page head, as every other he
   }
 });
 
-test("New profile asks for three things and the page says nothing else", async () => {
+const FOLDER = "/home/you/code/culilab-assets";
+const pickFolder = (t, p) => lastPicker(t).pick(p || FOLDER);
+const nameRow = (t) => byCls(rootOf(t), "pfn-name")[0];
+const nameLink = (t) => { const r = nameRow(t); return r ? byCls(r, "pfv-link")[0] : undefined; };
+const openName = (t) => nameLink(t).click();
+// The api calls a Create made before it sent the project: what it read first.
+const beforePost = (t) => t.calls.slice(0, Math.max(0, t.calls.indexOf("POST /api/profiles"))).filter((c) => c.startsWith("GET"));
+// New project, as a user does it: a folder, then Create.
+const createNew = async (t, folder) => { pickFolder(t, folder); await btn(t, "Create").click(); };
+
+test("New project asks for one folder: Name: <slug> as a link under it, Create and Cancel, and nothing about Host or Box", async () => {
   const t = await newPage();
   const root = rootOf(t);
   assert.strictEqual(t.run("pfvState").page, "new");
   assert.strictEqual(t.run("pfvState").name, "", "no profile is on screen");
-  assert.deepStrictEqual(titles(root), ["New profile"]);
-  assert.deepStrictEqual(subs(root), ["Three choices to start. Everything else is added on the profile's page."]);
-  assert.deepStrictEqual(texts(root, "pfv-flabel"), ["Name", "Where it runs", "Workspace"]);
-  assert.strictEqual(field(t, "name").getAttribute("placeholder"), "e.g. payments-readonly");
-  assert.strictEqual(field(t, "name").value, "");
-  assert.deepStrictEqual(texts(root, "pfv-hint"), ["You can't rename a profile later.", "The folder it works in. In a box, the only place it can write."]);
-  // Box is lit and recommended, with the Docker line; On this machine is the other choice.
-  assert.strictEqual(field(t, "tier-box").checked, true);
-  assert.strictEqual(field(t, "tier-host").checked, false);
-  assert.deepStrictEqual(texts(root, "pfv-chip-word"), ["Recommended"]);
-  assert.deepStrictEqual(texts(root, "pfv-card-t"), ["In a boxRecommended", "On this machine"]);
-  assert.deepStrictEqual(texts(root, "pfv-card-d"), ["A container. It writes only to its workspace, and CuliBox scopes AWS, GitHub and tokens.", "Docker found", "Runs as you, with your files, your network and your credentials."]);
+  assert.deepStrictEqual(titles(root), ["New project"]);
+  assert.strictEqual(byCls(root, "page-title")[0].getAttribute("title"), "New project");
+  assert.deepStrictEqual(subs(root), [], "no page description: the page is one field");
+  assert.deepStrictEqual(texts(root, "pfv-flabel"), ["Folder"]);
   assert.strictEqual(field(t, "folder").getAttribute("placeholder"), "~/work/payments-api");
-  assert.deepStrictEqual(classesOf(btn(t, "Create profile")), ["btn", "btn-primary"], "the kit's primary");
+  assert.strictEqual(root.all((n) => n.tag === "input").length, 1, "the folder is the only field until the name is opened");
+  assert.strictEqual(nameRow(t), undefined, "no folder yet: no name to show");
+  pickFolder(t);
+  assert.strictEqual(nameRow(t).own, "Name: ");
+  assert.strictEqual(nameLink(t).textContent, "culilab-assets");
+  assert.strictEqual(nameRow(t).textContent, "Name: culilab-assets");
+  assert.strictEqual(nameLink(t).tag, "button", "a control: it can be reached by Tab");
+  assert.strictEqual(root.all((n) => n.tag === "input").length, 1, "the name is text with a link until it is clicked");
+  // The page says nothing of where it runs: no tier cards, no sentence, no word for it.
+  const said = root.textContent;
+  assert.doesNotMatch(said, /Host|Box|box|container|Where it runs|On this machine|Docker|profile/);
+  assert.strictEqual(field(t, "tier-box"), undefined);
+  assert.strictEqual(field(t, "tier-host"), undefined);
+  assert.strictEqual(byCls(root, "pfv-card").length + byCls(root, "opt-card").length, 0);
+  assert.strictEqual(byCls(root, "pfv-newafter").length, 0, "the 'starts as Claude Code' line is gone");
+  // Create and Cancel, in the card's foot; Create is the one primary.
+  const foot = byCls(root, "pfv-newfoot")[0];
+  assert.deepStrictEqual(foot.children.filter((c) => c instanceof Node).map((c) => c.textContent), ["Create", "Cancel"]);
+  assert.deepStrictEqual(classesOf(btn(t, "Create")), ["btn", "btn-primary"], "the kit's primary");
   assert.deepStrictEqual(classesOf(btn(t, "Cancel")), ["btn"], "Cancel is a secondary: never ghost, never primary");
-  assert.deepStrictEqual(texts(root, "pfv-newafter"), ["It starts as Claude Code with its default model. You can change that, and add cloud access, on the next page."]);
+  assert.strictEqual(byCls(root, "btn-primary").length, 1);
   // The nav: "+ New project" is the current row, no profile is.
   const nav = t.els["pf-navlist"].children;
   assert.deepStrictEqual(nav.filter((n) => n.getAttribute("aria-current") === "true").map((n) => n.textContent), ["+ New project"]);
-  assert.strictEqual(Node.focused, field(t, "name"), "focus starts in Name");
   assert.strictEqual(byCls(root, "pfv-block").length, 0, "no read view");
 });
 
-test("New profile: the nav's + New project opens it, and again changes nothing", async () => {
-  const t = page();
-  await t.box.pfvShow("aws-ops");
-  await navAdd(t).click();
-  assert.strictEqual(t.run("pfvState").page, "new");
-  typeName(t, "half");
-  const before = field(t, "name");
-  await navAdd(t).click();
-  assert.strictEqual(field(t, "name"), before, "the same page, not drawn again");
-  assert.strictEqual(before.value, "half");
-  assert.deepStrictEqual(t.calls.filter((c) => c.startsWith("confirm")), []);
-});
-
-test("New profile on a machine with no Docker preselects On this machine and says why Box is off", async () => {
-  const t = await newPage(NO_DOCKER);
-  const root = rootOf(t);
-  assert.strictEqual(field(t, "tier-host").checked, true);
-  assert.strictEqual(field(t, "tier-box").checked, false);
-  assert.strictEqual(field(t, "tier-box").disabled, true);
-  assert.ok(texts(root, "pfv-card-d").includes("Boxes are unavailable on this machine: Docker is not installed."));
-  assert.ok(!texts(root, "pfv-card-d").includes("Docker found"));
-  assert.ok(texts(root, "pfv-hint").includes("On this machine a profile cannot hold AWS, GitHub or tokens."), "host is chosen: what it cannot hold");
-  // Only the usable choice can be picked: nothing about Box is a button.
-  assert.strictEqual(byText(root, "button", "In a box").length, 0);
-});
-
-test("choosing On this machine says what it cannot hold, choosing Box takes the sentence away", async () => {
+test("New project: focus starts in Folder without opening its list", async () => {
   const t = await newPage();
-  const HOLD = "On this machine a profile cannot hold AWS, GitHub or tokens.";
-  assert.ok(!texts(rootOf(t), "pfv-hint").includes(HOLD));
-  pickTier(t, "host");
-  assert.ok(texts(rootOf(t), "pfv-hint").includes(HOLD));
-  assert.strictEqual(field(t, "tier-host").checked, true);
-  pickTier(t, "box");
-  assert.ok(!texts(rootOf(t), "pfv-hint").includes(HOLD));
+  assert.strictEqual(Node.focused, field(t, "folder"));
+  assert.strictEqual(lastPicker(t).opened, 0, "the dropdown is for the user to ask for");
 });
 
-test("the box availability arriving after the page opened re-reads it, unless the user already chose", async () => {
-  const t = page({ metaLoaded: false });
-  await t.box.pfvShow("aws-ops");
-  await t.box.pfvNew();
-  assert.strictEqual(field(t, "tier-box").checked, true, "until /api/meta answers, boxes are assumed");
-  Object.assign(t.box, { metaLoaded: true }, NO_DOCKER);
-  t.box.pfvMetaChanged();
-  assert.strictEqual(field(t, "tier-host").checked, true);
-  assert.strictEqual(field(t, "tier-box").disabled, true);
-  // A choice the user made stays.
-  const u = page({ metaLoaded: false });
+test("the name follows the folder until the user edits it: slugged, cut to 24, -2 while taken, and a Template's name counts as taken", async () => {
+  const t = await newPage();
+  pickFolder(t, "/home/you/code/culilab-assets");
+  assert.strictEqual(nameLink(t).textContent, "culilab-assets");
+  pickFolder(t, "/home/you/work/My Repo.git");
+  assert.strictEqual(nameLink(t).textContent, "My-Repo.git", "the link follows the folder");
+  pickFolder(t, "/home/you/claude");
+  assert.strictEqual(nameLink(t).textContent, "claude-2", "claude is a Template's name");
+  pickFolder(t, "/home/you/work/payments-api");
+  assert.strictEqual(nameLink(t).textContent, "payments-api");
+  pickFolder(t, "/home/you/日本");
+  assert.strictEqual(nameLink(t).textContent, "project");
+  pickFolder(t, "/home/you/" + "q".repeat(30));
+  assert.strictEqual(nameLink(t).textContent, "q".repeat(24));
+  // Aws-ops exists: a folder with its name gets the next free one.
+  pickFolder(t, "/home/you/aws-ops");
+  assert.strictEqual(nameLink(t).textContent, "aws-ops-2");
+  // Emptying the folder takes the name away; a folder brings it back.
+  lastPicker(t).type("");
+  assert.strictEqual(nameRow(t), undefined);
+  pickFolder(t, "/home/you/code/culilab-assets");
+  assert.strictEqual(nameLink(t).textContent, "culilab-assets");
+});
+
+test("clicking the name opens a text field with it; once edited the name stays when the folder changes; Enter and leaving the field close it", async () => {
+  const t = await newPage();
+  pickFolder(t);
+  openName(t);
+  const input = field(t, "name");
+  assert.strictEqual(input.value, "culilab-assets");
+  assert.strictEqual(Node.focused, input, "the field has focus");
+  assert.strictEqual(nameLink(t), undefined, "the link is the field now");
+  typeName(t, "assets-box");
+  let prevented = false;
+  input.onkeydown({ key: "Enter", preventDefault() { prevented = true; } });
+  assert.strictEqual(prevented, true);
+  assert.deepStrictEqual(t.box.posts, [], "Enter closes the field: it does not create");
+  assert.strictEqual(field(t, "name"), undefined);
+  assert.strictEqual(nameLink(t).textContent, "assets-box");
+  pickFolder(t, "/home/you/code/other");
+  assert.strictEqual(nameLink(t).textContent, "assets-box", "what the user typed is theirs");
+  // Clearing the field goes back to the folder's name.
+  openName(t);
+  typeName(t, "   ");
+  field(t, "name").onchange();
+  assert.strictEqual(nameLink(t).textContent, "other");
+  pickFolder(t, "/home/you/code/third");
+  assert.strictEqual(nameLink(t).textContent, "third", "and it follows the folder again");
+  // A change event (leaving the field) closes it on what was typed.
+  openName(t);
+  typeName(t, "kept");
+  field(t, "name").onchange();
+  assert.strictEqual(nameLink(t).textContent, "kept");
+});
+
+test("pfNewSource: claude when it is a Template, else the first agent Template", () => {
+  const t = page();
+  const home = "/home/you";
+  const src = (list) => t.box.pfNewSource(list, home);
+  assert.strictEqual(src(PROFILES), "claude", "the config agent named claude");
+  const tpl = (name, over) => view(name, Object.assign({ default_cwd: "" }, over));
+  assert.strictEqual(src([tpl("mine", { source: "runtime" }), tpl("claude")]), "claude", "claude wins whatever the order");
+  assert.strictEqual(src([tpl("claude", { default_cwd: home })]), "claude", "a folder of $HOME is no folder of its own");
+  // claude holds a folder: it is a Project, so the first agent Template is the source, in the Templates' order (config first, then the user's A-Z).
+  const projectClaude = view("claude", { default_cwd: "/home/you/work/x" });
+  assert.strictEqual(src([projectClaude, tpl("zed"), tpl("alpha")]), "alpha");
+  assert.strictEqual(src([projectClaude, tpl("zed"), tpl("cfg", { source: "config", editable: false })]), "cfg", "a config.json agent comes first");
+  assert.strictEqual(src([projectClaude, view("sh", { claude: false, source: "builtin", default_cwd: "" }), tpl("zed")]), "zed", "a shell is not an agent");
+  // Desk is a Template but not a Claude agent; a profile with a folder is no Template.
+  assert.strictEqual(src([view("desk", { desk: true, claude: false }), view("w", { default_cwd: "/home/you/w" })]), null);
+  assert.strictEqual(src([]), null);
+  assert.strictEqual(src(undefined), null);
+  assert.strictEqual(src([view("sh", { claude: false, source: "builtin", default_cwd: "" })]), null, "no agent Template at all");
+});
+
+test("pfnNewDoc: a Duplicate of the Template with default_cwd = the folder and runtime box; the Template is untouched", () => {
+  const t = page();
+  const src = { name: "claude", bin: "claude", base: "inherit", runtime: "host", account: "work", options: { model: "claude-opus-5-5" }, default_cwd: "/home/you", rev: "r9", schema: "old", aws_connections: ["prod-read"] };
+  const copy = JSON.stringify(src);
+  const doc = t.box.pfnNewDoc(src, "culilab-assets", "/home/you/code/culilab-assets");
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(doc)), { name: "culilab-assets", bin: "claude", base: "inherit", runtime: "box", account: "work", options: { model: "claude-opus-5-5" },
+    default_cwd: "/home/you/code/culilab-assets", aws_connections: ["prod-read"] });
+  assert.strictEqual(JSON.stringify(src), copy, "the source doc is not mutated");
+  assert.ok(!("rev" in doc) && !("schema" in doc));
+  assert.strictEqual(t.box.pfnNewDoc({ name: "c", bin: "claude" }, "n", "/home/you/f").runtime, "box", "a Template with no runtime of its own still gets box");
+  assert.strictEqual(t.box.pfnNewDoc({ name: "c", bin: "claude", runtime: "box" }, "n", " /home/you/f ").default_cwd, "/home/you/f");
+});
+
+test("Create POSTs a Duplicate of the claude template with default_cwd and runtime box, then opens the page", async () => {
+  const t = await newPage();
+  const CLAUDE_DOC = { name: "claude", bin: "claude", runtime: "host", account: "work", options: { model: "claude-opus-5-5" }, rev: "r9" };
+  t.box.docs.claude = CLAUDE_DOC;
+  pickFolder(t);
+  t.calls.length = 0;
+  await btn(t, "Create").click();
+  assert.deepStrictEqual(beforePost(t), ["GET /api/profiles/claude"], "the Template is read, then the project is made");
+  assert.deepStrictEqual(t.box.posts, [{ name: "culilab-assets", bin: "claude", runtime: "box", account: "work", options: { model: "claude-opus-5-5" }, default_cwd: FOLDER, schema: "sch-1" }]);
+  assert.strictEqual(t.box.posts[0].bin, CLAUDE_DOC.bin);
+  assert.ok(!("rev" in t.box.posts[0]), "no revision: it is a new profile");
+  assert.deepStrictEqual(t.calls.filter((c) => c.startsWith("confirm")), [], "nothing about Host to confirm");
+  const st = t.run("pfvState");
+  assert.strictEqual(st.page, "");
+  assert.strictEqual(st.name, "culilab-assets");
+  assert.deepStrictEqual(titles(rootOf(t)), ["culilab-assets"]);
+  assert.deepStrictEqual(texts(rootOf(t), "pfv-folder"), ["~/code/culilab-assets"]);
+  assert.ok(byCls(t.els["pf-navlist"], "pfv-ni-name").map((n) => n.textContent).includes("culilab-assets"));
+  assert.strictEqual(t.box.pickers[0].destroyed, true, "the folder picker of the page is gone");
+  assert.strictEqual(t.run("pfvState").pending, false);
+});
+
+test("Create sends the name the user typed, and the first Template when there is no claude", async () => {
+  const t = await newPage();
+  pickFolder(t);
+  openName(t);
+  typeName(t, "  assets-box ");
+  await btn(t, "Create").click();
+  assert.strictEqual(t.box.posts[0].name, "assets-box");
+  // No Template called claude: the first agent Template is copied.
+  const agent = view("agent-x", { default_cwd: "", options: undefined });
+  const u = page({ profiles: [agent, PROFILES[1]] });
+  u.box.docs["agent-x"] = { name: "agent-x", bin: "claude", runtime: "box", options: { effort: "low" }, rev: "r4" };
   await u.box.pfvShow("aws-ops");
   await u.box.pfvNew();
-  pickTier(u, "box");
-  Object.assign(u.box, { metaLoaded: true }, { boxRuntime: "runc" });
-  u.box.pfvMetaChanged();
-  assert.strictEqual(field(u, "tier-box").checked, true);
+  pickFolder(u);
+  u.calls.length = 0;
+  await btn(u, "Create").click();
+  assert.ok(u.calls.includes("GET /api/profiles/agent-x"));
+  assert.deepStrictEqual(u.box.posts, [{ name: "culilab-assets", bin: "claude", runtime: "box", options: { effort: "low" }, default_cwd: FOLDER, schema: "sch-1" }]);
 });
 
-test("an empty name is refused under Name, and typing takes the refusal away", async () => {
+test("with no Template to copy, Create makes a blank Claude Code project on box with the folder", async () => {
+  const t = page({ profiles: [] });
+  await t.box.pfvShow();
+  assert.strictEqual(t.run("pfvState").page, "new");
+  assert.strictEqual(t.box.pfNewSource([], "/home/you"), null);
+  pickFolder(t);
+  t.calls.length = 0;
+  await btn(t, "Create").click();
+  assert.deepStrictEqual(beforePost(t), [], "nothing to read");
+  assert.deepStrictEqual(t.box.posts, [{ name: "culilab-assets", bin: "claude", base: "inherit", runtime: "box", default_cwd: FOLDER, schema: "sch-1" }]);
+});
+
+test("a Template that cannot be read leaves the page as it was and says so at the top", async () => {
   const t = await newPage();
-  await btn(t, "Create profile").click();
-  assert.deepStrictEqual(nameErr(t), ["Give the profile a name."]);
-  assert.strictEqual(field(t, "name").getAttribute("aria-invalid"), "true");
+  t.box.getFail = apiErr(500, { error: "boom" });
+  pickFolder(t);
+  await btn(t, "Create").click();
+  assert.deepStrictEqual(t.box.posts, []);
+  assert.deepStrictEqual(texts(rootOf(t), "pfv-err"), ["Load failed: boom"]);
+  assert.strictEqual(t.run("pfvState").page, "new");
+  assert.strictEqual(nameLink(t).textContent, "culilab-assets", "what was chosen stays");
+  t.box.getFail = null;
+  await btn(t, "Create").click();
+  assert.strictEqual(t.box.posts.length, 1, "and Create works again");
+  assert.deepStrictEqual(texts(rootOf(t), "pfv-err"), []);
+});
+
+test("Create twice in a row sends one", async () => {
+  const t = await newPage();
+  pickFolder(t);
+  const a = btn(t, "Create").click();
+  const b = btn(t, "Create").click();
+  await Promise.all([a, b]);
+  assert.strictEqual(t.box.posts.length, 1);
+});
+
+test("a name taken meanwhile (409 profile_exists): the list is read again and the next free name is offered, under Name with the reason", async () => {
+  const t = await newPage();
+  pickFolder(t);
+  t.box.postFail = apiErr(409, { error: "a profile with this name already exists; nothing was saved", code: "profile_exists" });
+  const real = t.box.loadProfiles;
+  // Another tab made culilab-assets meanwhile: the refetched list has it.
+  t.box.loadProfiles = async (q) => { t.box.profiles = t.box.profiles.concat([view("culilab-assets", { default_cwd: "/home/you/else" })]); return real(q); };
+  await btn(t, "Create").click();
+  assert.strictEqual(t.box.posts.length, 1);
+  assert.strictEqual(t.run("pfvState").page, "new", "still on the page");
+  assert.strictEqual(field(t, "name").value, "culilab-assets-2", "the next free name is in the open name field");
+  assert.deepStrictEqual(nameErr(t), ['A profile named "culilab-assets" already exists. Pick another name.']);
   assert.strictEqual(Node.focused, field(t, "name"));
-  assert.deepStrictEqual(POSTS(t), []);
-  typeName(t, "x");
-  assert.deepStrictEqual(nameErr(t), []);
-  assert.strictEqual(field(t, "name").getAttribute("aria-invalid"), null);
+  assert.strictEqual(field(t, "folder").value, FOLDER, "the folder stays");
+  t.box.postFail = null;
+  await btn(t, "Create").click();
+  assert.strictEqual(t.box.posts.length, 2);
+  assert.strictEqual(t.box.posts[1].name, "culilab-assets-2");
+  assert.strictEqual(t.run("pfvState").name, "culilab-assets-2", "and the page opens");
+  // A name the user typed is not replaced: it is refused under Name and stays.
+  const u = await newPage();
+  pickFolder(u);
+  openName(u);
+  typeName(u, "fresh");
+  u.box.postFail = apiErr(409, { error: "a profile with this name already exists; nothing was saved", code: "profile_exists" });
+  u.calls.length = 0;
+  await btn(u, "Create").click();
+  assert.deepStrictEqual(nameErr(u), ['A profile named "fresh" already exists. Pick another name.']);
+  assert.strictEqual(field(u, "name").value, "fresh");
+  assert.ok(u.calls.includes("loadProfiles"));
 });
 
-test("create with a taken name shows the refusal under Name", async () => {
+test("Create with no folder is refused under Folder before anything is sent, and picking one takes the refusal away", async () => {
   const t = await newPage();
+  t.calls.length = 0;
+  await btn(t, "Create").click();
+  assert.deepStrictEqual(wsErr(t), ["Pick the folder this project works in."]);
+  assert.deepStrictEqual(POSTS(t), []);
+  assert.deepStrictEqual(t.calls.filter((c) => c.startsWith("GET")), [], "the Template is not even read");
+  assert.strictEqual(field(t, "folder").getAttribute("aria-invalid"), "true");
+  assert.strictEqual(Node.focused, field(t, "folder"));
+  pickFolder(t);
+  assert.deepStrictEqual(wsErr(t).filter((x) => x !== ""), [], "(the emptied line is hidden)");
+  assert.strictEqual(field(t, "folder").getAttribute("aria-invalid"), null);
+  await btn(t, "Create").click();
+  assert.strictEqual(t.box.posts.length, 1);
+});
+
+test("a half-typed folder is not a folder: Create refuses it under Folder", async () => {
+  const t = await newPage();
+  lastPicker(t).type("proj");
+  await btn(t, "Create").click();
+  assert.deepStrictEqual(wsErr(t), ["Use a full path that starts with /"]);
+  assert.deepStrictEqual(POSTS(t), []);
+  assert.strictEqual(field(t, "folder").value, "proj", "what was typed stays");
+  lastPicker(t).type("/home/you/proj");
+  assert.strictEqual(nameLink(t).textContent, "proj", "a path typed in full names the project too");
+  await btn(t, "Create").click();
+  assert.strictEqual(t.box.posts.length, 1);
+});
+
+test("an empty name field falls back to the folder's name instead of refusing", async () => {
+  const t = await newPage();
+  pickFolder(t);
+  openName(t);
+  typeName(t, "");
+  await btn(t, "Create").click();
+  assert.strictEqual(t.box.posts[0].name, "culilab-assets");
+});
+
+test("the name is worked out again at Create, from the list as it is then", async () => {
+  const t = await newPage();
+  pickFolder(t);
+  t.box.profiles = t.box.profiles.concat([view("culilab-assets", { default_cwd: "/home/you/else" })]);
+  await btn(t, "Create").click();
+  assert.strictEqual(t.box.posts[0].name, "culilab-assets-2");
+});
+
+test("a typed name that is taken is refused under Name, with the field open", async () => {
+  const t = await newPage();
+  pickFolder(t);
+  openName(t);
   typeName(t, "aws-ops");
-  await btn(t, "Create profile").click();
+  await btn(t, "Create").click();
   assert.deepStrictEqual(POSTS(t), [], "refused before anything is sent");
   assert.deepStrictEqual(nameErr(t), ['A profile named "aws-ops" already exists. Pick another name.']);
   assert.deepStrictEqual(texts(rootOf(t), "pfv-err"), [], "under the field, not at the top of the page");
   assert.strictEqual(Node.focused, field(t, "name"));
-  // The server's own refusal, for a list that was behind: the same words, the list refetched.
-  const s = await newPage();
-  s.box.postFail = apiErr(409, { error: "a profile with this name already exists; nothing was saved", code: "profile_exists" });
-  typeName(s, "fresh");
-  s.calls.length = 0;
-  await btn(s, "Create profile").click();
-  assert.deepStrictEqual(nameErr(s), ['A profile named "fresh" already exists. Pick another name.']);
-  assert.ok(s.calls.includes("loadProfiles"));
-  assert.strictEqual(field(s, "name").value, "fresh", "what was typed stays");
-  assert.deepStrictEqual(texts(rootOf(s), "pfv-err"), []);
-});
-
-test("Create sends the three inputs through POST and lands on the new profile's overview with its next steps", async () => {
-  const t = await newPage();
-  typeName(t, "  payments-readonly ");
-  lastPicker(t).pick("/home/you/work/payments-api");
-  await btn(t, "Create profile").click();
-  assert.deepStrictEqual(t.box.posts, [{ name: "payments-readonly", bin: "claude", base: "inherit", runtime: "box", default_cwd: "/home/you/work/payments-api", schema: "sch-1" }]);
-  const st = t.run("pfvState");
-  assert.strictEqual(st.page, "");
-  assert.strictEqual(st.name, "payments-readonly");
-  const root = rootOf(t);
-  assert.deepStrictEqual(titles(root), ["payments-readonly"]);
-  assert.deepStrictEqual(texts(root, "chip"), [], "no chip");
-  assert.deepStrictEqual(texts(root, "pfv-folder"), ["~/work/payments-api"]);
-  // The created state: the read view with what to do next.
-  assert.deepStrictEqual(texts(root, "pfv-next-p"), ["Profile created. It can start sessions now."]);
-  assert.deepStrictEqual(texts(root, "pfv-next-h"), ["Next, if this agent needs them"]);
-  assert.deepStrictEqual(texts(root, "pfv-next-t"), ["Add cloud access", "Pick a model", "Add a folder it can read"]);
-  assert.deepStrictEqual(texts(root, "pfv-next-d"), ["AWS, GitHub or a token", "Claude Code's default until you do", "Read only, outside the workspace"]);
-  assert.deepStrictEqual(labelNames(root), ["Folder", "Access", "Claude login", "More settings"]);
-  // It is in the nav, and the picker of the New page is gone.
-  assert.ok(byCls(t.els["pf-navlist"], "pfv-ni-name").map((n) => n.textContent).includes("payments-readonly"));
-  assert.strictEqual(t.box.pickers[0].destroyed, true);
-  assert.strictEqual(t.run("pfvState").pending, false);
-});
-
-test("the next steps open what they say: cloud access with the choice open, the agent, a folder", async () => {
-  const t = await newPage();
-  typeName(t, "p1");
-  await btn(t, "Create profile").click();
-  nextBtn(t, "Add cloud access").click();
-  assert.strictEqual(t.run("pfvState").openBlock, "access");
-  assert.strictEqual(t.run("pfvState").picker, "access");
-  assert.strictEqual(byCls(rootOf(t), "pfv-next").length, 1, "the steps stay while the user works through them");
-  clickBtn(blockOf(t, "access"), "Cancel");
-  nextBtn(t, "Pick a model").click();
-  assert.strictEqual(t.run("pfvState").openBlock, "more");
-  clickBtn(blockOf(t, "more"), "Cancel");
-  nextBtn(t, "Add a folder it can read").click();
-  assert.strictEqual(t.run("pfvState").openBlock, "access");
-  assert.strictEqual(t.run("pfvState").picker, "access");
-});
-
-test("the next steps go with the first save and with the profile", async () => {
-  const t = await newPage();
-  typeName(t, "p1");
-  await btn(t, "Create profile").click();
-  nextBtn(t, "Pick a model").click();
-  t.box.OPTION_DEFS = OPTION_DEFS;
-  pickModel(t, "claude-sonnet-5");
-  await clickBtn(blockOf(t, "more"), "Save");
-  assert.strictEqual(byCls(rootOf(t), "pfv-next").length, 0, "a saved change ends the first-steps list");
+  assert.strictEqual(field(t, "name").getAttribute("aria-invalid"), "true");
+  typeName(t, "aws-ops-x");
+  assert.deepStrictEqual(nameErr(t), [], "typing takes the refusal away");
+  // The name is refused while its link is closed too: the field opens to show it.
   const u = await newPage();
-  typeName(u, "p2");
-  await btn(u, "Create profile").click();
-  assert.strictEqual(byCls(rootOf(u), "pfv-next").length, 1);
-  await u.box.pfvShow("aws-ops");
-  await u.box.pfvShow("p2");
-  assert.strictEqual(byCls(rootOf(u), "pfv-next").length, 0, "leaving the profile ends it");
+  pickFolder(u);
+  u.box.postFail = apiErr(400, { error: "profile requires a name and bin", field: "name" });
+  await btn(u, "Create").click();
+  assert.deepStrictEqual(nameErr(u), ["profile requires a name and bin"]);
 });
 
-test("Create as host asks the C3 question first, and Cancel writes nothing", async () => {
-  const t = await newPage({ confirmAnswer: false });
-  typeName(t, "ops-box");
-  pickTier(t, "host");
-  await btn(t, "Create profile").click();
-  assert.ok(t.calls.includes("confirm:Save as host:danger"));
-  assert.strictEqual(t.box.asked[0].confirmLabel, "Save as host");
-  assert.match(t.box.asked[0].body, /^Sessions from "ops-box" will run with no container/);
-  assert.strictEqual(t.box.asked[0].focusCancel, true, "Enter is not the way into containment loss");
-  assert.deepStrictEqual(POSTS(t), []);
-  assert.strictEqual(t.run("pfvState").page, "new", "still on the page, with what was typed");
-  assert.strictEqual(field(t, "name").value, "ops-box");
-  assert.strictEqual(field(t, "tier-host").checked, true);
-  t.box.confirmAnswer = true;
-  await btn(t, "Create profile").click();
-  assert.strictEqual(t.box.posts.length, 1);
-  assert.strictEqual(t.box.posts[0].runtime, "host");
-  // A host profile has no cloud to add: only the model is a next step.
-  assert.deepStrictEqual(texts(rootOf(t), "pfv-next-t"), ["Pick a model"]);
-  // A box profile asks nothing.
-  const b = await newPage();
-  typeName(b, "boxy");
-  await btn(b, "Create profile").click();
-  assert.deepStrictEqual(b.calls.filter((c) => c.startsWith("confirm")), []);
-});
-
-test("a host profile on a machine with no Docker is created as host, after the question", async () => {
-  const t = await newPage(NO_DOCKER);
-  typeName(t, "local");
-  await btn(t, "Create profile").click();
-  assert.ok(t.calls.includes("confirm:Save as host:danger"), "preselected is not confirmed: the question is the gate (spec 5.8)");
-  assert.strictEqual(t.box.posts[0].runtime, "host");
-});
-
-test("Enter in Name creates", async () => {
+test("a refusal that is not about the name is said at the top, or under Folder, and keeps what was chosen", async () => {
   const t = await newPage();
-  typeName(t, "enter-me");
-  let prevented = false;
-  await field(t, "name").onkeydown({ key: "Enter", preventDefault() { prevented = true; } });
-  assert.strictEqual(prevented, true);
-  assert.strictEqual(t.box.posts.length, 1);
-});
-
-test("a half-typed workspace is not a folder: Create refuses it under Workspace", async () => {
-  const t = await newPage();
-  typeName(t, "x1");
-  lastPicker(t).type("proj");
-  await btn(t, "Create profile").click();
-  assert.deepStrictEqual(wsErr(t), ["Use a full path that starts with /"]);
-  assert.deepStrictEqual(POSTS(t), []);
-  lastPicker(t).type("");
-  await btn(t, "Create profile").click();
-  assert.strictEqual(t.box.posts.length, 1, "no folder is allowed: the New session dialog asks for one");
-  assert.ok(!("default_cwd" in t.box.posts[0]));
-});
-
-test("a refusal that is not about the name is said at the top and keeps what was typed", async () => {
-  const t = await newPage();
-  typeName(t, "needs-cloud");
-  lastPicker(t).pick("/home/you/work/x");
-  t.box.postFail = apiErr(400, { error: 'profile "needs-cloud": default_cwd must be an absolute path', field: "default_cwd" });
-  await btn(t, "Create profile").click();
-  assert.deepStrictEqual(wsErr(t), ["Use a full path that starts with /"], "a field of the form lands under it");
+  pickFolder(t, "/home/you/work/x");
+  t.box.postFail = apiErr(400, { error: 'profile "x": default_cwd must be an absolute path', field: "default_cwd" });
+  await btn(t, "Create").click();
+  assert.deepStrictEqual(wsErr(t), ["Use a full path that starts with /"], "the folder is the project's default_cwd: it lands under Folder");
   t.box.postFail = apiErr(400, { error: "something the page has no field for" });
-  await btn(t, "Create profile").click();
+  await btn(t, "Create").click();
   assert.deepStrictEqual(texts(rootOf(t), "pfv-err"), ["something the page has no field for"]);
-  assert.strictEqual(field(t, "name").value, "needs-cloud");
+  assert.strictEqual(nameLink(t).textContent, "x");
   assert.strictEqual(t.run("pfvState").page, "new");
-  // A name the server refuses lands under Name.
-  t.box.postFail = apiErr(400, { error: "profile requires a name and bin", field: "name" });
-  await btn(t, "Create profile").click();
-  assert.deepStrictEqual(nameErr(t), ["profile requires a name and bin"]);
 });
 
-test("Cancel on New profile goes back to the profile it came from", async () => {
+test("Cancel on New project goes back to the profile it came from", async () => {
   const t = await newPage();
-  typeName(t, "typed-and-dropped");
+  pickFolder(t);
   await btn(t, "Cancel").click();
   assert.deepStrictEqual(t.calls.filter((c) => c.startsWith("confirm")), [], "Cancel is the user's own answer");
   assert.strictEqual(t.run("pfvState").page, "");
@@ -6261,19 +6342,46 @@ test("Cancel on New profile goes back to the profile it came from", async () => 
   const e = page({ profiles: [] });
   await e.box.pfvNew();
   assert.strictEqual(byText(rootOf(e), "button", "Cancel").length, 0);
-  assert.strictEqual(byText(rootOf(e), "button", "Create profile").length, 1);
+  assert.strictEqual(byText(rootOf(e), "button", "Create").length, 1);
 });
 
-test("leaving a New profile page that has something typed asks first; an untouched one just goes", async () => {
+test("New project: the nav's + New project opens it, and again changes nothing", async () => {
+  const t = page();
+  await t.box.pfvShow("aws-ops");
+  await navAdd(t).click();
+  assert.strictEqual(t.run("pfvState").page, "new");
+  pickFolder(t);
+  const before = field(t, "folder");
+  await navAdd(t).click();
+  assert.strictEqual(field(t, "folder"), before, "the same page, not drawn again");
+  assert.strictEqual(nameLink(t).textContent, "culilab-assets");
+  assert.deepStrictEqual(t.calls.filter((c) => c.startsWith("confirm")), []);
+});
+
+test("the box availability arriving after the page opened does not draw it again", async () => {
+  const t = page({ metaLoaded: false });
+  await t.box.pfvShow("aws-ops");
+  await t.box.pfvNew();
+  pickFolder(t);
+  const before = field(t, "folder");
+  Object.assign(t.box, { metaLoaded: true }, NO_DOCKER);
+  t.box.pfvMetaChanged();
+  assert.strictEqual(field(t, "folder"), before, "the page never asks about boxes, so it has nothing to redraw");
+  assert.strictEqual(t.box.pickers.length, 1);
+  assert.strictEqual(nameLink(t).textContent, "culilab-assets");
+  await btn(t, "Create").click();
+  assert.strictEqual(t.box.posts[0].runtime, "box", "box with or without Docker: the project page says what a box needs");
+});
+
+test("leaving a New project page that has a folder chosen asks first; an untouched one just goes", async () => {
   const t = await newPage({ confirmAnswer: false });
-  const before = field(t, "name");
-  typeName(t, "half");
+  pickFolder(t);
   nav(t, "infra-terraform").click();
   await settle();
   assert.ok(t.calls.includes("confirm:Discard unsaved changes?:danger"));
   assert.ok(!/""/.test(t.box.asked[0].body), "the question does not name a profile that has no name: " + t.box.asked[0].body);
   assert.strictEqual(t.run("pfvState").page, "new");
-  assert.strictEqual(field(t, "name"), before, "Keep editing leaves the page as it was");
+  assert.strictEqual(nameLink(t).textContent, "culilab-assets", "Keep editing leaves the page as it was");
   assert.strictEqual(t.run("pfvState").pending, true);
   t.box.confirmAnswer = true;
   nav(t, "infra-terraform").click();
@@ -6281,7 +6389,7 @@ test("leaving a New profile page that has something typed asks first; an untouch
   assert.strictEqual(t.run("pfvState").page, "");
   assert.strictEqual(t.run("pfvState").name, "infra-terraform");
   assert.strictEqual(t.box.pickers[0].destroyed, true, "the folder picker goes with the page");
-  // Nothing typed: no question.
+  // Nothing chosen: no question. The name the page worked out is not a change of the user's.
   const u = await newPage();
   nav(u, "infra-terraform").click();
   await settle();
@@ -6289,9 +6397,23 @@ test("leaving a New profile page that has something typed asks first; an untouch
   assert.strictEqual(u.run("pfvState").name, "infra-terraform");
 });
 
-test("closing the page and Esc go through the same question as any way out of a New profile page", async () => {
+test("a typed name is a change the page asks about; the one it worked out is not", async () => {
   const t = await newPage({ confirmAnswer: false });
-  typeName(t, "half");
+  pickFolder(t);
+  lastPicker(t).type("");
+  assert.strictEqual(nameRow(t), undefined);
+  assert.strictEqual(t.run("pfvEditDirty(pfvState.edits.draft)"), false, "a folder picked and emptied again is no change");
+  pickFolder(t);
+  assert.strictEqual(t.run("pfvEditDirty(pfvState.edits.draft)"), true);
+  openName(t);
+  typeName(t, "mine");
+  lastPicker(t).type("");
+  assert.strictEqual(t.run("pfvEditDirty(pfvState.edits.draft)"), true, "the name is the user's own");
+});
+
+test("closing the page and Esc go through the same question as any way out of a New project page", async () => {
+  const t = await newPage({ confirmAnswer: false });
+  pickFolder(t);
   const go = t.box.pfvPageLeave("esc");
   assert.ok(go && typeof go.then === "function", "a question, not an answer");
   assert.strictEqual(await go, false);
@@ -6310,10 +6432,10 @@ test("Esc closes an open folder dropdown before it leaves the page", async () =>
   assert.strictEqual(t.box.pfvPageLeave("esc"), false, "the dropdown took the Esc");
   assert.strictEqual(picker.isOpen(), false);
   assert.strictEqual(t.box.pfvEscTarget(), "page");
-  assert.strictEqual(t.box.pfvPageLeave("esc"), true, "nothing typed: the next Esc leaves");
+  assert.strictEqual(t.box.pfvPageLeave("esc"), true, "nothing chosen: the next Esc leaves");
 });
 
-test("the New profile page waits for nothing on a phone's modal", async () => {
+test("the New project page waits for nothing on a phone's modal", async () => {
   const t = page();
   t.els["settings-modal"].classList.remove("as-page");
   assert.strictEqual(await t.box.pfvNew(), false);
@@ -6322,24 +6444,56 @@ test("the New profile page waits for nothing on a phone's modal", async () => {
   assert.deepStrictEqual(t.calls, []);
 });
 
-test("deleting the last profile in the list leaves the New profile page, not a blank pane", async () => {
+test("deleting the last profile in the list leaves the page on New project, not a blank pane", async () => {
   const t = page({ profiles: [view("solo", { runtime: "host" })] });
   t.box.docs.solo = { name: "solo", bin: "claude", runtime: "host", rev: "r1" };
   await t.box.pfvShow("solo");
   t.box.gone = "solo";
   await t.box.pfvDelete();
   assert.strictEqual(t.run("pfvState").page, "new");
-  assert.deepStrictEqual(titles(rootOf(t)), ["New profile"]);
+  assert.deepStrictEqual(titles(rootOf(t)), ["New project"]);
   assert.strictEqual(byText(rootOf(t), "button", "Cancel").length, 0, "nothing to go back to");
 });
 
-test("a New profile that came up while an older pfvShow was still loading is not replaced by it", async () => {
+test("a New project page that came up while an older pfvShow was still loading is not replaced by it", async () => {
   const t = page({ profilesLoaded: false });
   const first = t.box.pfvShow();
   await t.box.pfvNew();
   await first;
   assert.strictEqual(t.run("pfvState").page, "new", "the older show gave way");
-  assert.deepStrictEqual(titles(rootOf(t)), ["New profile"]);
+  assert.deepStrictEqual(titles(rootOf(t)), ["New project"]);
+});
+
+test("the next steps open what they say: cloud access with the choice open, the agent, a folder", async () => {
+  const t = await newPage();
+  await createNew(t);
+  nextBtn(t, "Add cloud access").click();
+  assert.strictEqual(t.run("pfvState").openBlock, "access");
+  assert.strictEqual(t.run("pfvState").picker, "access");
+  assert.strictEqual(byCls(rootOf(t), "pfv-next").length, 1, "the steps stay while the user works through them");
+  clickBtn(blockOf(t, "access"), "Cancel");
+  nextBtn(t, "Pick a model").click();
+  assert.strictEqual(t.run("pfvState").openBlock, "more");
+  clickBtn(blockOf(t, "more"), "Cancel");
+  nextBtn(t, "Add a folder it can read").click();
+  assert.strictEqual(t.run("pfvState").openBlock, "access");
+  assert.strictEqual(t.run("pfvState").picker, "access");
+});
+
+test("the next steps go with the first save and with the profile", async () => {
+  const t = await newPage();
+  await createNew(t);
+  nextBtn(t, "Pick a model").click();
+  t.box.OPTION_DEFS = OPTION_DEFS;
+  pickModel(t, "claude-sonnet-5");
+  await clickBtn(blockOf(t, "more"), "Save");
+  assert.strictEqual(byCls(rootOf(t), "pfv-next").length, 0, "a saved change ends the first-steps list");
+  const u = await newPage();
+  await createNew(u, "/home/you/code/p2");
+  assert.strictEqual(byCls(rootOf(u), "pfv-next").length, 1);
+  await u.box.pfvShow("aws-ops");
+  await u.box.pfvShow("p2");
+  assert.strictEqual(byCls(rootOf(u), "pfv-next").length, 0, "leaving the profile ends it");
 });
 
 // --- Duplicate -----------------------------------------------------------------------------------------------------------------
@@ -6421,7 +6575,7 @@ test("a copy that runs on this machine lists what a host profile gets, and the q
   await dupFromMenu(t);
   pickTier(t, "host");
   assert.deepStrictEqual(texts(rootOf(t), "pfv-label"), ["Agent", "Advanced"], "the list is what the copy will have");
-  assert.ok(texts(rootOf(t), "pfv-hint").includes("On this machine a profile cannot hold AWS, GitHub or tokens."));
+  assert.ok(!texts(rootOf(t), "pfv-hint").some((h) => /cannot hold/.test(h)), "Host may hold credentials: the page does not say it cannot");
   typeName(t, "aws-host");
   await btn(t, "Create copy").click();
   const ask = t.box.asked[0];
@@ -6506,11 +6660,34 @@ test("a copy made while the profile page holds a New profile page starts from th
   assert.strictEqual(t.run("pfvState").page, "dup");
 });
 
+test("a copy keeps its Where it runs cards, and choosing On this machine no longer says it cannot hold AWS, GitHub or tokens (Host may hold them)", async () => {
+  const t = page();
+  await t.box.pfvShow("aws-ops");
+  await dupFromMenu(t);
+  assert.strictEqual(field(t, "tier-box").checked, true);
+  pickTier(t, "host");
+  assert.strictEqual(field(t, "tier-host").checked, true);
+  assert.doesNotMatch(rootOf(t).textContent, /cannot hold/);
+  pickTier(t, "box");
+  assert.strictEqual(field(t, "tier-box").checked, true);
+  const src = fs.readFileSync(path.join(STATIC, "pfv-new.js"), "utf8");
+  for (const gone of ["PFN_HOST_HOLDS", "PFN_NEW_SUB", "PFN_NEW_AFTER", "cannot hold"]) assert.ok(!src.includes(gone), gone + " is gone from pfv-new.js");
+});
+
+test("New project never sends a tier the user did not choose: runtime box, with Docker or without", async () => {
+  for (const over of [{}, NO_DOCKER]) {
+    const t = await newPage(over);
+    await createNew(t);
+    assert.strictEqual(t.box.posts[0].runtime, "box");
+    assert.deepStrictEqual(t.calls.filter((c) => c.startsWith("confirm")), []);
+  }
+});
+
 test("every top-level name in pfv-new.js is pfn/PFN_ prefixed or a seam, and unique across the page scripts", () => {
   const names = (src) => new Set([...src.matchAll(/^(?:async\s+)?(?:function\s+|const\s+|let\s+|var\s+)([A-Za-z_$][\w$]*)/gm)].map((m) => m[1]));
   const mine = names(fs.readFileSync(path.join(STATIC, "pfv-new.js"), "utf8"));
   assert.ok(mine.size > 10);
-  const seams = new Set(["pfvNew", "pfvDuplicate", "pfvNextSteps"]);
+  const seams = new Set(["pfvNew", "pfvDuplicate", "pfvNextSteps", "pfNewSource"]);
   assert.ok([...mine].every((n) => /^(pfn|PFN_)/.test(n) || seams.has(n)), "every name is pfn/PFN_ prefixed or a seam: " + [...mine].join(", "));
   for (const n of seams) assert.ok(mine.has(n), n + " is declared here");
   const clashes = [];
@@ -6547,7 +6724,7 @@ test("app.js gives the old New profile button the page's own New profile page on
 
 // Every refusal Create can get lands where the user can see it: under the control it names, else at the top of the page.
 test("every refusal of Create or Create copy is visible: under its field, else at the top", async () => {
-  const draw = (t) => ({ top: texts(rootOf(t), "pfv-err"), name: nameErr(t), ws: field(t, "folder") ? wsErr(t) : [] });
+  const draw = (t) => ({ top: texts(rootOf(t), "pfv-err"), name: field(t, "name") ? nameErr(t) : [], ws: field(t, "folder") ? wsErr(t) : [] });
   const cases = [
     // [how the server answers, where it must land, the words]
     [apiErr(400, { error: 'profile "x": default_cwd must be an absolute path', field: "default_cwd" }), "ws", "Use a full path that starts with /"],
@@ -6559,14 +6736,15 @@ test("every refusal of Create or Create copy is visible: under its field, else a
   ];
   for (const [fail, where, words] of cases) {
     const t = await newPage();
-    typeName(t, "refused");
+    pickFolder(t, "/home/you/code/refused");
     t.box.postFail = fail;
-    await btn(t, "Create profile").click();
+    await btn(t, "Create").click();
     const at = draw(t);
     const seen = where === "top" ? at.top : where === "name" ? at.name : at.ws;
     assert.deepStrictEqual(seen, [words], words);
-    assert.strictEqual(t.run("pfvState").page, "new", "the page and what was typed stay");
-    assert.strictEqual(field(t, "name").value, "refused");
+    assert.strictEqual(t.run("pfvState").page, "new", "the page and what was chosen stay");
+    assert.strictEqual(field(t, "folder").value, "/home/you/code/refused");
+    assert.strictEqual(field(t, "name") ? field(t, "name").value : nameLink(t).textContent, "refused");
   }
 });
 
@@ -6615,12 +6793,12 @@ test("opening the page with no profile to show is the New profile page, not a bl
   const t = page({ profiles: [] });
   await t.box.pfvShow();
   assert.strictEqual(t.run("pfvState").page, "new");
-  assert.deepStrictEqual(titles(rootOf(t)), ["New profile"]);
+  assert.deepStrictEqual(titles(rootOf(t)), ["New project"]);
   assert.strictEqual(byText(rootOf(t), "button", "Cancel").length, 0, "nothing to go back to");
-  // The Profiles tab selected again leaves it as it is.
-  typeName(t, "half");
+  // The Projects tab selected again leaves it as it is.
+  pickFolder(t, "/home/you/code/half");
   await t.box.pfvShow();
-  assert.strictEqual(field(t, "name").value, "half");
+  assert.strictEqual(nameLink(t).textContent, "half");
   // Not while a profile can be shown.
   const u = page();
   await u.box.pfvShow();
@@ -7374,12 +7552,13 @@ test("a hint in the New profile's 'Where it runs' fieldset is a direct child of 
   assert.deepStrictEqual(cells(fs).map((c) => [isCard(c), c.tag, classesOf(c)[0]]), [[true, "label", "opt-card"], [false, "p", "pfv-hint"]], "one card, then the hint, as direct children");
   assert.strictEqual(cells(fs)[1].textContent, "A private copy needs a box.");
   assert.strictEqual(cells(fs)[1].parent, fs, "a direct child: `.pfv-choice > :not(.pfv-card)` matches it");
-  // New profile with host chosen: the two cards, then the "host holds" sentence.
-  const n = await newPage();
+  // Duplicate of a box profile with host chosen: the two cards and nothing else (the "host cannot hold" sentence was false once Host may hold credentials).
+  const n = page();
+  await n.box.pfvShow("aws-ops");
+  await dupFromMenu(n);
   pickTier(n, "host");
   const nfs = fieldsetOf(n);
-  assert.deepStrictEqual(cells(nfs).map((c) => [isCard(c), c.tag]), [[true, "label"], [true, "label"], [false, "p"]]);
-  assert.strictEqual(cells(nfs)[2].textContent, "On this machine a profile cannot hold AWS, GitHub or tokens.");
+  assert.deepStrictEqual(cells(nfs).map((c) => [isCard(c), c.tag]), [[true, "label"], [true, "label"]]);
   // Every fieldset the page draws as a choice holds only cards, hints and (not a grid item) its legend: nothing else can need the row.
   for (const root of [rootOf(t), rootOf(n)]) for (const c of byCls(root, "pfv-choice")) {
     assert.deepStrictEqual(c.children.filter((x) => x instanceof Node && !isCard(x) && x.tag !== "legend").map((x) => classesOf(x)[0]), c.children.filter((x) => x instanceof Node && classesOf(x)[0] === "pfv-hint").map(() => "pfv-hint"));

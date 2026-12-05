@@ -4107,6 +4107,11 @@
      two tier cards and the hints of an open block (the .pfv-field, .pfv-choice, .pfv-card rules above); only its frame and footer are its own. */
   #page-host > #settings-modal.as-page #pfv .pfv-newcard { max-width: 488px; padding: 22px 24px; background: var(--panel); border-radius: var(--r-card); }
   #page-host > #settings-modal.as-page #pfv .pfv-newfoot { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 24px; }
+  /* New project (mock-D8): "Name: <slug>" sits under the Folder field as part of it, not a field of its own (the card's 16px gap is taken back);
+     the link is the line's own size, not the 500 13px of a block's links. Nothing there until there is a folder: no empty grid row. */
+  #page-host > #settings-modal.as-page #pfv .pfn-namebox:empty { display: none; }
+  #page-host > #settings-modal.as-page #pfv .pfn-name { margin: -10px 0 0; }
+  #page-host > #settings-modal.as-page #pfv .pfn-name .pfv-link { padding: 0; font: 400 var(--t-sm)/var(--lh-sm) var(--font-ui); }
   #page-host > #settings-modal.as-page #pfv .pfv-dupfoot { align-items: center; margin-top: 20px; }
   #page-host > #settings-modal.as-page #pfv .pfv-newafter { max-width: 488px; margin-top: 14px; font-size: var(--t-sm); color: var(--muted); }
   #page-host > #settings-modal.as-page #pfv .pfv-dup-h { margin-top: 30px; }
