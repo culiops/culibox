@@ -4,8 +4,11 @@ import "net/http"
 
 // ConfigState is what GET /api/config-state answers: which top-level keys of
 // config.json differ from what this serve started with (they apply after a
-// restart), or why the file cannot be used. It carries key names and the
-// parser's error text, never a config value.
+// restart), or why the file cannot be used. It carries key names and the start
+// check's error text with the quoted values hidden, except entry names, short
+// undefined references and the validator's fixed words. Values a message writes
+// without quotes still show; scrubMessage (cmd/culibox/configwatch.go) lists
+// them.
 type ConfigState struct {
 	// Changed is the sorted key names added, removed or edited since start; at
 	// most 50. Empty (never null) when nothing waits for a restart.

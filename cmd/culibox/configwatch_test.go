@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"io"
 	"log"
 	"os"
@@ -517,8 +518,9 @@ func TestConfigWatchRemovedFile(t *testing.T) {
 	}
 }
 
-// A reference that nothing defines and that looks like a key (hex digits and
-// hyphens, 16 or more) is hidden; a name a person typed still shows.
+// A reference that nothing defines and that is hex-shaped (16 or more) is
+// hidden; a short name a person typed still shows. The general rule, for any
+// letters, is TestConfigWatchHidesLongUndefinedReferences.
 func TestConfigWatchHidesKeyShapedReferences(t *testing.T) {
 	const hex40 = "0123456789abcdef0123456789abcdef01234567"
 	const uuid = "3f1c2a9e-8b7d-4c6e-9a2f-1b2c3d4e5f60"
@@ -527,7 +529,7 @@ func TestConfigWatchHidesKeyShapedReferences(t *testing.T) {
 		{"uuid in aws_connections", `"aws_connections":["` + uuid + `"]`, `config: agent "a": aws_connections[0] "…" is not defined in aws_connections`},
 		{"hex in github owner token", `"github":{"owners":[{"owner":"o","token":"` + hex40 + `","repos":["r"]}]}`, `config: agent "a": github.owners[0].token "…" is not defined in static_tokens`},
 		{"short name", `"tokens":["svc"]`, `config: agent "a": tokens[0] "svc" is not defined in static_tokens`},
-		{"long name with letters", `"tokens":["grafana-production-readonly"]`, `config: agent "a": tokens[0] "grafana-production-readonly" is not defined in static_tokens`},
+		{"long name with letters is hidden", `"tokens":["grafana-production-readonly"]`, `config: agent "a": tokens[0] "…" is not defined in static_tokens`},
 	}
 	for i, tc := range cases {
 		root := t.TempDir()
@@ -545,6 +547,95 @@ func TestConfigWatchHidesKeyShapedReferences(t *testing.T) {
 		Agents:       []config.AgentConfig{{Name: "a", Tokens: []string{hex40}}},
 	}); !strings.Contains(got, hex40) {
 		t.Errorf("a defined key-shaped name was hidden: %q", got)
+	}
+}
+
+// An undefined reference is quoted only when it is short (below refShownBelow
+// runes): a longer one may be a pasted key, whatever its letters (#389). The
+// hidden message still names the profile, the field and the index.
+func TestConfigWatchHidesLongUndefinedReferences(t *testing.T) {
+	// None of these is hex-only, so the old hex-and-hyphen rule showed them.
+	secrets := []string{
+		"deadbeefdeadbeefdeadbeef-prod",
+		"key-live-4f9a2c1b7e3d",
+		"correct-horse-battery-staple",
+		"grafana-production-readonly",
+	}
+	hosts := `"egress":[{"host":"api.example.com"}]`
+	agent := func(fields string) string {
+		return `"agents":[{"name":"a","bin":"claude","runtime":"box",` + fields + `}]`
+	}
+	type site struct {
+		name, body, want string // want has %s where the reference is quoted
+	}
+	sites := func(v string) []site {
+		return []site{
+			{"tokens", agent(`"tokens":["` + v + `"]`),
+				`config: agent "a": tokens[0] %s is not defined in static_tokens`},
+			{"aws_connections", agent(`"aws_connections":["` + v + `"]`),
+				`config: agent "a": aws_connections[0] %s is not defined in aws_connections`},
+			{"github owner token", agent(`"github":{"owners":[{"owner":"o","token":"` + v + `","repos":["r"]}]}`),
+				`config: agent "a": github.owners[0].token %s is not defined in static_tokens`},
+			{"github owner app", agent(`"github":{"owners":[{"owner":"o","app":"` + v + `","repos":["r"]}]}`),
+				`config: agent "a": github.owners[0].app %s is not defined in github_apps`},
+			{"mcp extra", agent(`"tokens":["svc"]`) + `,"static_tokens":[{"name":"svc","value":{"type":"store","id":"v1"},"env":["SVC_TOKEN"],` +
+				hosts + `,"mcp":{"server":"s","command":"c","extra":["` + v + `"]}}]`,
+				`config: static_tokens["svc"].mcp.extra: %s is not a defined entry`},
+		}
+	}
+	n := 0
+	run := func(name, body string) string {
+		root := t.TempDir()
+		p := filepath.Join(root, "config.json")
+		writeCfg(t, p, validCfg, 0)
+		w := startWatch(t, p, root)
+		n++
+		writeCfg(t, p, `{"bind_addr":"127.0.0.1:8899",`+body+`}`, 1+n)
+		st := w.State()
+		if st.Error == "" {
+			t.Fatalf("%s: no error, the case does not fail validation", name)
+		}
+		return st.Error
+	}
+	for _, v := range secrets {
+		if len(v) < refShownBelow {
+			t.Fatalf("test value %q is shorter than refShownBelow", v)
+		}
+		for _, s := range sites(v) {
+			got := run(s.name+" "+v, s.body)
+			if strings.Contains(got, v) {
+				t.Errorf("%s: the banner shows %q: %q", s.name, v, got)
+			}
+			if want := fmt.Sprintf(s.want, `"…"`); got != want {
+				t.Errorf("%s %s:\n got  %q\n want %q", s.name, v, got, want)
+			}
+		}
+	}
+	// A short typo is the thing the user needs to see.
+	for _, s := range sites("gh-tokn") {
+		if got, want := run(s.name, s.body), fmt.Sprintf(s.want, `"gh-tokn"`); got != want {
+			t.Errorf("short typo, %s:\n got  %q\n want %q", s.name, got, want)
+		}
+	}
+	// The boundary: 15 characters show, 16 hide.
+	const fifteen, sixteen = "abcdefghijklmno", "abcdefghijklmnop"
+	if len(fifteen) != refShownBelow-1 || len(sixteen) != refShownBelow {
+		t.Fatalf("boundary values are %d and %d long", len(fifteen), len(sixteen))
+	}
+	tokens := func(v string) string { return agent(`"tokens":["` + v + `"]`) }
+	if got, want := run("15", tokens(fifteen)), `config: agent "a": tokens[0] "`+fifteen+`" is not defined in static_tokens`; got != want {
+		t.Errorf("15 characters:\n got  %q\n want %q", got, want)
+	}
+	if got, want := run("16", tokens(sixteen)), `config: agent "a": tokens[0] "…" is not defined in static_tokens`; got != want {
+		t.Errorf("16 characters:\n got  %q\n want %q", got, want)
+	}
+	// A defined entry keeps its name however long it is.
+	const long = "grafana-production-readonly-token"
+	if got := scrubMessage(`tokens[0] "`+long+`" is`, config.Config{
+		StaticTokens: []config.StaticToken{{Name: long}},
+		Agents:       []config.AgentConfig{{Name: "a", Tokens: []string{long}}},
+	}); !strings.Contains(got, long) {
+		t.Errorf("a defined long name was hidden: %q", got)
 	}
 }
 

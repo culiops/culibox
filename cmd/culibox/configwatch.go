@@ -326,7 +326,8 @@ var quotedString = regexp.MustCompile(`"(?:[^"\\]|\\.)*"`)
 // offending value (a runtime, a bind address, a token command with a secret in
 // it); the banner shows the field but not the quoted text typed into it. This
 // is default-deny: a quoted string is hidden unless it is known to be fixed
-// vocabulary or the name of an entry. Values a message writes without quotes
+// vocabulary, the name of an entry, or a reference to an entry that is shorter
+// than refShownBelow (see entryNames). Values a message writes without quotes
 // are not touched, and some still show: numbers, the paths of extra_ca_certs
 // files, a bind_addr that does not parse (the net error repeats it), option
 // choices and a cidr's masked form. None of those fields holds a secret.
@@ -377,23 +378,14 @@ func validatorVocabulary() []string {
 	)
 }
 
-// A reference that no entry defines and that is at least keyLikeMin characters
-// of hex digits and hyphens is hidden: a 40-hex token or a UUID pasted into a
-// reference field has the entry-name shape, a typed name such as svc does not
-// look like one.
-const keyLikeMin = 16
-
-func keyLike(s string) bool {
-	if len(s) < keyLikeMin {
-		return false
-	}
-	for _, r := range s {
-		if (r < '0' || r > '9') && (r < 'a' || r > 'f') && r != '-' {
-			return false
-		}
-	}
-	return true
-}
+// A reference that no entry defines is quoted only when it is shorter than
+// refShownBelow characters; a longer one is hidden, whatever its letters. A
+// long undefined reference may be a pasted key (a token, a passphrase, a
+// "key-live-..." string all pass the entry-name shape), and no pattern tells
+// them from a long typed name; a short one is most likely a typo the user needs
+// to see in order to fix it. The banner still names the profile, the field and
+// the index.
+const refShownBelow = 16
 
 // Entry names: a string counts as one only at a position that names an entry
 // (a definition, or a profile's reference to one), never inside env or another
@@ -435,10 +427,10 @@ func entryNames(cfg config.Config) map[string]bool {
 		loose(a.Name)
 	}
 	// A reference is shown when it is a defined name, or has the strict shape
-	// and does not look like a key.
+	// and is shorter than refShownBelow.
 	defined := maps.Clone(names)
 	ref := func(s string) {
-		if config.ValidTokenName(s) && (defined[s] || !keyLike(s)) {
+		if config.ValidTokenName(s) && (defined[s] || len(s) < refShownBelow) {
 			names[s] = true
 		}
 	}
