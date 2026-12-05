@@ -105,6 +105,33 @@ func TestWalkPathFolderIsEvalSymlinks(t *testing.T) {
 	}
 }
 
+// The temp root as the OS spells it, not resolved first: on a Mac it sits under
+// /var, a link to /private/var, so the walk takes a system link on its way, as a
+// Desk under such a path would.
+func TestWalkPathFolderIsEvalSymlinksFromTheUnresolvedTempRoot(t *testing.T) {
+	root := t.TempDir()
+	d := filepath.Join(root, "a", "b")
+	if err := os.MkdirAll(d, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{root, d} {
+		want, err := filepath.EvalSymlinks(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		w, err := WalkPath(p)
+		if err != nil {
+			t.Fatalf("%s: %v", p, err)
+		}
+		if w.Folder != want {
+			t.Errorf("WalkPath(%q).Folder = %q, EvalSymlinks = %q", p, w.Folder, want)
+		}
+		if !slices.Contains(w.Looked, filepath.Dir(want)) {
+			t.Errorf("WalkPath(%q).Looked = %q, want it to hold %s", p, w.Looked, filepath.Dir(want))
+		}
+	}
+}
+
 // A missing name ends the walk at the nearest folder that exists, resolved, with
 // the rest joined on: a folder not made yet, a dangling link, a name below a
 // file. The folders looked in up to there are kept.
