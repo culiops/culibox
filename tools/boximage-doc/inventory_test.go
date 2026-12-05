@@ -95,8 +95,9 @@ func TestRenderFailsOnUnreadableAptInstall(t *testing.T) {
 	}
 }
 
-// The doc tells a reader how to check the provenance and the SBOM by hand, and
-// says what box setup does not do yet.
+// The doc tells a reader how to check the provenance and the SBOM by hand, says
+// what box setup checks (the provenance, not the SBOM), what that check needs, and
+// the one override.
 func TestRenderSaysHowToVerify(t *testing.T) {
 	got, err := Render(readFile(t, dockerfilePath))
 	if err != nil {
@@ -107,7 +108,12 @@ func TestRenderSaysHowToVerify(t *testing.T) {
 		"--predicate-type https://spdx.dev/Document/v2.3",
 		"docker buildx imagetools inspect ghcr.io/culiops/culibox@sha256:<index digest>",
 		"gh attestation verify oci://ghcr.io/culiops/culibox@sha256:<digest> --repo culiops/culibox",
-		"`box setup` does not check it yet",
+		"`box setup` checks it",
+		"-allow-unverified-image",
+		"api.github.com",
+		"tuf-repo-cdn.sigstore.dev",
+		"checks the build provenance, not the SBOM",
+		"is not checked again",
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("rendered doc lacks %q", want)
@@ -125,6 +131,15 @@ func TestRenderSaysHowToVerify(t *testing.T) {
 	}
 	if strings.Contains(got, "on has an SBOM") || strings.Contains(got, "without one for a while") {
 		t.Error("rendered doc overstates the SBOM guarantee")
+	}
+	if strings.Contains(got, "does not check it yet") {
+		t.Error("rendered doc still says box setup does not check the provenance")
+	}
+	if strings.Contains(got, "kept a day") || strings.Contains(got, "for a day") {
+		t.Error("rendered doc promises a day of offline use: the TUF mirror is contacted on every check")
+	}
+	if strings.Contains(got, "prints the SBOM itself") {
+		t.Error("rendered doc says --format json prints the SBOM itself: it is the predicate inside each result")
 	}
 	if strings.Contains(got, "there is no SBOM yet") {
 		t.Error("rendered doc still says there is no SBOM yet")

@@ -45,8 +45,12 @@
 #     content. push-to-registry is false there too, so the index keeps its two
 #     manifests. Report first: merge does not wait for the SBOM, so a Syft outage
 #     never delays publishing. actions/attest takes an SBOM of at most 16 MB; the
-#     attest job fails above that size rather than skip the attestation. The check
-#     of these attestations in `box setup` is not built yet (#356).
+#     attest job fails above that size rather than skip the attestation. `box setup`
+#     does not check the SBOM attestations (#356).
+#   - `box setup` and `init` check the build-provenance attestation before they pin
+#     the published image (internal/boxattest): the signer is this workflow at
+#     refs/heads/main, and a failed check fails closed (no local-build fallback). So
+#     a change to this file on main decides what a passing attestation looks like.
 #   - both jobs run on main only (job-level `if`), so a workflow_dispatch from
 #     another branch can never move the `base` tag or the dated tag
 #   - the scan job runs third-party code (Grype, pinned by sha256) with a read-only

@@ -2,7 +2,12 @@
 // box-image workflow on main, using the build provenance GitHub stores for its
 // digest. A failed check is an *Error, and the caller refuses the image.
 //
-// It verifies with github.com/sigstore/sigstore-go v1.3.0 (Apache-2.0).
+// It verifies with github.com/sigstore/sigstore-go v1.3.0 (Apache-2.0). Dependency
+// record: sigstore-go v1.3.0 (Apache-2.0) adds 67 modules to the culibox binary (51
+// Apache-2.0, 8 MIT, 8 BSD, 0 copyleft); +24.3 MB (46,844,668 to 71,127,274 bytes,
+// go build -trimpath, go1.26.11 linux/amd64, measured at 3e129d48 and at the commit
+// that added this line; the second figure includes this package's own code). The
+// repo ships no third-party NOTICE files today.
 package boxattest
 
 import (

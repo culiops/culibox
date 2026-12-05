@@ -100,7 +100,43 @@ gh attestation verify oci://ghcr.io/culiops/culibox@sha256:<digest> --repo culio
   --deny-self-hosted-runners
 ```
 
-`box setup` does not check it yet.
+`box setup` checks it, and `culibox init` runs `box setup`. It checks the image it would pin: the digest built
+into the binary, and an explicit `box_image` of the form `ghcr.io/culiops/culibox@sha256:<digest>` that it has to
+pull. The check passes when GitHub's attestation store holds, for that index digest, build provenance that
+verifies against Sigstore's public-good trust root and was signed by the box-image workflow on `main` of
+`culiops/culibox`, run on a GitHub-hosted runner. One passing attestation is enough. A failed check fails
+`box setup`: it never falls back to a local build, and it never tags or pulls the image. The `FAIL image:` line
+names the one step to take.
+
+Every check needs the network, because it asks two hosts:
+
+- `api.github.com`, anonymously (no token), for the attestations of the digest. GitHub allows 60 anonymous
+  requests an hour per address; a check that hits the limit says about how long to wait, when GitHub reports it.
+- `tuf-repo-cdn.sigstore.dev`, for Sigstore's trust metadata. The metadata is cached in `sigstore-tuf/` in the data
+  directory, which saves some of the downloads. In this release the check still contacts the mirror every time, so
+  there is no offline check.
+
+What `box setup` does not check:
+
+- An image that is already present and usable is not checked again. That covers the default name
+  (`culiops/culibox:base`) when it is current, an explicit `box_image` that is already here, an image set up by a
+  CuliBox from before #356, and an image pinned once with `-allow-unverified-image`.
+- An explicit `box_image` that is a tag, or names another repository, is not checked. Only a digest of
+  `ghcr.io/culiops/culibox` is.
+- The SBOM. `box setup` checks the build provenance, not the SBOM.
+
+An image published before #356 has no attestation. An explicit `box_image` pinned to one fails when it has to be
+pulled again, and the line says which `box_image` to set instead when it knows a current published image.
+
+To go ahead without the check for one run, add the flag `-allow-unverified-image` to `culibox box setup` or
+`culibox init`. It is never saved in the config. It prints a `WARN image:` line that says the image is used
+without checking its build provenance. For the default image, `box setup` still prints its `pin this instance`
+line after an override run. An image pinned this way stays unchecked until it is pulled again without the
+flag.
+
+A tag release makes the same check on the image its binaries carry and fails if it does not pass. That check is
+anonymous too. GitHub-hosted runners share addresses, so the 60-an-hour limit can be used up by other jobs: re-run
+the release job after the reset time the log gives.
 
 ## SBOM
 
@@ -129,6 +165,9 @@ gh attestation verify oci://ghcr.io/culiops/culibox@sha256:<digest> --repo culio
   --deny-self-hosted-runners
 ```
 
-Add `--format json` to print the SBOM itself: it is the `predicate` of the attested statement.
+Add `--format json` to print the verification results. Each one holds the attested statement, and the SBOM is
+that statement's `predicate`.
+
+`box setup` checks the build provenance, not the SBOM: a missing or unverifiable SBOM never stops it.
 
 The attestation shows which workflow published the SBOM. It does not show that the SBOM is complete.

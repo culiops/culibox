@@ -1306,8 +1306,14 @@ func TestBoxImageProvenance(t *testing.T) {
 		t.Error("the scan job's permissions must stay contents: read")
 	}
 
-	// The header says what is attested and what is not (yet).
+	// The header says what is attested, and that box setup and init check it.
 	header, _, _ := strings.Cut(wf, "\nname: box-image\n")
+	if !strings.Contains(header, "internal/boxattest") {
+		t.Error("the workflow header must say that box setup and init check this attestation (internal/boxattest)")
+	}
+	if strings.Contains(header, "not built yet") {
+		t.Error("the workflow header still says a check is not built yet")
+	}
 	for _, want := range []string{"actions/attest-build-provenance", "gh attestation verify oci://", "--repo culiops/culibox",
 		"--cert-identity https://github.com/culiops/culibox/.github/workflows/box-image.yml@refs/heads/main",
 		"--deny-self-hosted-runners", "re-run the merge job", "#356", "two",
