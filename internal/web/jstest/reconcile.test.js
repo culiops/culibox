@@ -150,6 +150,17 @@ test("rowSig changes on every field a row or card renders, and only those", () =
   assert.strictEqual(rowSig(Object.assign({}, base, { created: "later" }), local), s0, "unrendered field");
 });
 
+// #405: the phone row's host-run line (and the flagged line beside it) read the last return, which no other field of the
+// row says: a return that brought home a branch must repaint the row, or the line stays unseen until something else moves.
+test("rowSig moves with the session's last return, and not with a return that did not change", () => {
+  const base = { id: "a", name: "n", agent: "claude", cwd: "/x", runtime: "box", activity: "idle" };
+  const r1 = Object.assign({}, base, { return: { at: "2026-12-04T10:00:00Z", host_run: [{ branch: "a", count: 1 }] } });
+  const r2 = Object.assign({}, base, { return: { at: "2026-12-04T10:05:00Z", host_run: [{ branch: "a", count: 1 }] } });
+  assert.notStrictEqual(rowSig(r1, {}), rowSig(base, {}), "a first return");
+  assert.notStrictEqual(rowSig(r2, {}), rowSig(r1, {}), "a later return");
+  assert.strictEqual(rowSig(Object.assign({}, r1), {}), rowSig(r1, {}));
+});
+
 test("rowSig ignores cost_usd: the row no longer shows a cost (the pane header does)", () => {
   const base = { id: "a", name: "n", activity: "working" };
   const s0 = rowSig(base, {});

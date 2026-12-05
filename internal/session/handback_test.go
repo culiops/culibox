@@ -2,9 +2,11 @@ package session
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -270,6 +272,27 @@ func TestReturnSummaryCopiesFlagged(t *testing.T) {
 	c.Flagged[0].Count = 9
 	if r.Flagged[0].Count != 2 {
 		t.Fatal("copy shares Flagged with the original")
+	}
+}
+
+// #405: the host-run line's data is copied with the summary and carries the JSON name host_run.
+func TestReturnSummaryCopiesHostRun(t *testing.T) {
+	r := &ReturnSummary{HostRun: []HostRunNote{{Branch: "x", Count: 2}, {Branch: "y", Failed: true}}}
+	c := r.copy()
+	c.HostRun[0].Count = 9
+	if r.HostRun[0].Count != 2 {
+		t.Fatal("copy shares HostRun with the original")
+	}
+	b, err := json.Marshal(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := `"host_run":[{"branch":"x","count":2},{"branch":"y","count":0,"failed":true}]`; !strings.Contains(string(b), want) {
+		t.Fatalf("json = %s, want it to contain %s", b, want)
+	}
+	b, _ = json.Marshal(&ReturnSummary{})
+	if strings.Contains(string(b), "host_run") {
+		t.Fatalf("an empty summary carries host_run: %s", b)
 	}
 }
 
