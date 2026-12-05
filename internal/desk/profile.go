@@ -185,7 +185,7 @@ func BoxRunningOverDeskError() error {
 // container whose labels cannot be read). The step is to stop or remove that box.
 func BoxNotOursOverDeskError() error {
 	return &deskError{kind: ErrDeskBusy,
-		msg: "A box that may use this folder is running and no session of this CuliBox uses it, so CuliBox does not start a host session here. Stop or remove that box (the CuliBox log names it), then start again."}
+		msg: "A box that may use this folder is running and no session of this CuliBox uses it, so CuliBox does not start a host session here. Stop or remove that box (the CuliBox log says which), then start again."}
 }
 
 // BoxCheckFailedError: the check for a box over the folder did not finish (Docker

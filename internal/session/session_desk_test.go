@@ -1049,7 +1049,7 @@ func TestDeskHoldRefusesHostWhileABoxOverDeskStaysUp(t *testing.T) {
 	// No session of this CuliBox behind it (another instance's box, an unreadable
 	// row, a box with no workspace label, an older CuliBox's box): the step is to
 	// stop or remove that box, and the sentence names no box, instance or path.
-	const foreign = "A box that may use this folder is running and no session of this CuliBox uses it, so CuliBox does not start a host session here. Stop or remove that box (the CuliBox log names it), then start again."
+	const foreign = "A box that may use this folder is running and no session of this CuliBox uses it, so CuliBox does not start a host session here. Stop or remove that box (the CuliBox log says which), then start again."
 	claim(box.GrantBlock{Why: "another box (instance 9f3a1c) uses /h/culibox; stop the session in it first"}, nil)
 	refused(foreign, "9f3a1c", "still stopping", "/h/culibox", "Stop the sessions that use it")
 	claim(box.GrantBlock{Why: `container "ab-odd" carries CuliBox labels that cannot be read, so it may use /h/culibox; remove it first`}, nil)
