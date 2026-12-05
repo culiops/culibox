@@ -157,16 +157,32 @@ func Below(deskPath, cwd string, fold bool) bool {
 	return false
 }
 
-// Contains: p is the folder ws or a folder below it (#404). A box whose workspace
-// is ws can write p, so git run by a Host session in p and a box in ws conflict.
-// By identity as in Below (p as spelled and as resolved, or an ancestor of either,
-// is ws, which is read with symlinks followed), lexical (case-folded when fold is
-// set) only when ws's identity cannot be read. A p that does not exist yet is
-// decided by its nearest folder that does.
+// Contains: a box whose workspace is ws can change what git run by a Host
+// session in p reads (#404). A box can change any name in a folder it can
+// write, so that is: p leads to ws or a folder below it, or the walk that
+// resolves p (box.WalkPath) looks a name up in ws or a folder below it, where
+// the box can swap that name for a link and send p elsewhere (a link in p's
+// spelling, or one a chain of links passes through, that sits in ws). By
+// identity: ws, read with symlinks followed, is p as spelled, where the walk
+// ends, a folder it looked in, or a parent of one of them; lexical
+// (case-folded when fold is set) only when ws's identity cannot be read. A p
+// that does not exist yet is decided by its nearest folder that does and its
+// spelling. A walk that cannot finish (a link loop, a name that cannot be
+// read) is covered: where p leads cannot be told.
 func Contains(ws, p string, fold bool) bool {
+	w, err := box.WalkPath(p)
+	if err != nil {
+		return true
+	}
+	forms := append([]string{filepath.Clean(p)}, w.Forms()...)
 	if wst := statOf(ws); wst != nil {
-		for _, pf := range pathForms(p) {
-			for _, a := range ancestors(pf) {
+		seen := map[string]bool{}
+		for _, f := range forms {
+			for _, a := range ancestors(f) {
+				if seen[a] {
+					continue
+				}
+				seen[a] = true
 				if st := statOf(a); st != nil && os.SameFile(st, wst) {
 					return true
 				}
@@ -175,8 +191,8 @@ func Contains(ws, p string, fold bool) bool {
 		return false
 	}
 	for _, wf := range pathForms(ws) {
-		for _, pf := range pathForms(p) {
-			if box.Within(pf, wf, fold) {
+		for _, f := range forms {
+			if box.Within(f, wf, fold) {
 				return true
 			}
 		}

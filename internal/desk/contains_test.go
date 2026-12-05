@@ -107,3 +107,67 @@ func TestContainsIdentityBeatsFold(t *testing.T) {
 		t.Error("a different folder whose name differs by case is covered (fold=true)")
 	}
 }
+
+// Contains covers every way a box over ws can redirect p (#404): p spelled
+// through a link that sits in ws (it can swap the link), a chain of links that
+// passes through one in ws though neither p nor where it ends is in ws, a
+// relative target that goes down into ws and back out with `..`. A walk that
+// cannot finish (a loop) is covered: where p leads cannot be told. A box beside
+// or below where p leads, with no link of the walk in it, is not.
+func TestContainsThroughLinks(t *testing.T) {
+	dp, sub, other := walkTree(t)
+	symlink(t, other, filepath.Join(sub, "link"))                      // Desk/sub/link -> Desk/other
+	symlink(t, filepath.Join(sub, "y2"), filepath.Join(dp, "x"))       // Desk/x -> Desk/sub/y2
+	symlink(t, other, filepath.Join(sub, "y2"))                        // Desk/sub/y2 -> Desk/other
+	symlink(t, "sub/deep/../../other", filepath.Join(dp, "dotdot"))    // Desk/dotdot -> Desk/other, through sub/deep
+	symlink(t, filepath.Join(dp, "loop2"), filepath.Join(dp, "loop1")) // a loop
+	symlink(t, filepath.Join(dp, "loop1"), filepath.Join(dp, "loop2")) //
+	symlink(t, other, filepath.Join(dp, "plain"))                      // Desk/plain -> Desk/other, nothing in sub
+	for _, fold := range []bool{false, true} {
+		for _, c := range []struct {
+			name, ws, p string
+			want        bool
+		}{
+			{"spelled through a link in ws", sub, filepath.Join(sub, "link"), true},
+			{"a chain through a link in ws", sub, filepath.Join(dp, "x"), true},
+			{"a target down into ws and back out", sub, filepath.Join(dp, "dotdot"), true},
+			{"a link loop", sub, filepath.Join(dp, "loop1"), true},
+			{"below a link loop", other, filepath.Join(dp, "loop1", "x"), true},
+			{"a link outside ws to beside it", sub, filepath.Join(dp, "plain"), false},
+			{"beside ws", sub, other, false},
+			{"Desk above ws", sub, dp, false},
+			{"ws below where p leads", filepath.Join(sub, "deep"), sub, false},
+			{"ws is where the chain ends", other, filepath.Join(dp, "x"), true},
+		} {
+			if got := Contains(c.ws, c.p, fold); got != c.want {
+				t.Errorf("fold=%v %s: Contains(%q, %q) = %v, want %v", fold, c.name, c.ws, c.p, got, c.want)
+			}
+		}
+	}
+}
+
+// walkTree is a Desk-like folder with sub/y, sub/deep and other in it, under a
+// resolved temp root.
+func walkTree(t *testing.T) (dp, sub, other string) {
+	t.Helper()
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	dp = filepath.Join(root, "desk")
+	sub = filepath.Join(dp, "sub")
+	other = filepath.Join(dp, "other")
+	for _, d := range []string{filepath.Join(sub, "y"), filepath.Join(sub, "deep"), other} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return dp, sub, other
+}
+
+func symlink(t *testing.T, target, at string) {
+	t.Helper()
+	if err := os.Symlink(target, at); err != nil {
+		t.Fatal(err)
+	}
+}

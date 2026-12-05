@@ -1746,3 +1746,60 @@ func TestDeskHoldPendingOnlyWording(t *testing.T) {
 		t.Fatalf("waiting does not clear it, the started session refuses the retry: %q", err)
 	}
 }
+
+// A box over Desk/sub can swap any name in it, so a Host session whose folder is
+// reached through a link that sits in Desk/sub can be sent elsewhere by it, even
+// when the folder itself is not in Desk/sub (#404): the link spelled in the path
+// (Desk/sub/link -> Desk/other), and a chain whose middle link sits there
+// (Desk/x -> Desk/sub/y -> Desk/other), which neither spelling shows. Both
+// orders. A link outside Desk/sub to the same folder is not held.
+func TestDeskHoldHostThroughALinkInTheBoxFolder(t *testing.T) {
+	for _, c := range []struct {
+		name    string
+		host    func(sub, other, dp string) string
+		refused bool
+	}{
+		{"a link in the box folder", func(sub, other, dp string) string { return filepath.Join(sub, "link") }, true},
+		{"a chain through a link in the box folder", func(sub, other, dp string) string { return filepath.Join(dp, "x") }, true},
+		{"a link outside the box folder", func(sub, other, dp string) string { return filepath.Join(dp, "plain") }, false},
+	} {
+		for _, hostFirst := range []bool{false, true} {
+			name := c.name + " box first"
+			if hostFirst {
+				name = c.name + " Host first"
+			}
+			t.Run(name, func(t *testing.T) {
+				h := newHoldSetup(t)
+				sub, _, other := deskTree(t, h)
+				for _, l := range [][2]string{
+					{other, filepath.Join(sub, "link")},
+					{filepath.Join(sub, "y"), filepath.Join(h.dp, "x")},
+					{other, filepath.Join(sub, "y")},
+					{other, filepath.Join(h.dp, "plain")},
+				} {
+					if err := os.Symlink(l[0], l[1]); err != nil {
+						t.Fatal(err)
+					}
+				}
+				hostCwd := c.host(sub, other, h.dp)
+				var first, second *Session
+				var err error
+				if hostFirst {
+					first, err = h.host(t, hostCwd)
+					h.live(t, first, err)
+					second, err = h.boxed(t, sub)
+				} else {
+					first, err = h.boxed(t, sub)
+					h.live(t, first, err)
+					second, err = h.host(t, hostCwd)
+				}
+				if c.refused {
+					wantBusy(t, err, first.Info().Name)
+				} else {
+					h.live(t, second, err)
+				}
+				h.noPending(t)
+			})
+		}
+	}
+}
