@@ -122,14 +122,36 @@ func TestFetchClassifiesStatus(t *testing.T) {
 	})
 }
 
+// bodyOfSize is a valid attestations answer, with one inline bundle, of exactly n
+// bytes: without the cap it would yield that bundle.
+func bodyOfSize(n int) string {
+	const head, tail = `{"attestations":[{"bundle":{"p":"`, `"}}]}`
+	return head + strings.Repeat("a", n-len(head)-len(tail)) + tail
+}
+
 func TestFetchCapsBody(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Write([]byte(strings.Repeat(" ", 4<<20+1)))
-	}))
-	defer srv.Close()
-	_, err := fetchBundles(context.Background(), srv.Client(), srv.URL, testDigest)
-	if e := kindOf(t, err); e.Kind != Unexpected {
-		t.Fatalf("kind = %q (%v)", e.Kind, err)
+	serve := func(body string) *httptest.Server {
+		return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Write([]byte(body))
+		}))
+	}
+
+	over := serve(bodyOfSize(4<<20 + 1))
+	defer over.Close()
+	_, err := fetchBundles(context.Background(), over.Client(), over.URL, testDigest)
+	e := kindOf(t, err)
+	if e.Kind != Unexpected || !strings.Contains(err.Error(), "too large") {
+		t.Fatalf("over the cap: %v, want unexpected: ... too large", err)
+	}
+
+	exact := serve(bodyOfSize(4 << 20))
+	defer exact.Close()
+	got, err := fetchBundles(context.Background(), exact.Client(), exact.URL, testDigest)
+	if err != nil {
+		t.Fatalf("exactly at the cap: %v", err)
+	}
+	if len(got) != 1 {
+		t.Fatalf("exactly at the cap: got %d bundles, want 1", len(got))
 	}
 }
 
