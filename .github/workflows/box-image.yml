@@ -18,9 +18,9 @@
 #   - every action is pinned by full commit SHA, the release in a comment
 #   - no pull-request trigger of any kind: merges here are local, and a fork
 #     must never be able to run a job that can push
-#   - GITHUB_TOKEN is read-only except in the two jobs that push; the merge job
-#     also holds the two scopes the provenance attestation needs (see below), and
-#     no other job does
+#   - GITHUB_TOKEN is read-only except in the two jobs that push; the two scopes
+#     the attestations need (id-token and attestations) are held by the merge job
+#     and the attest-sbom job (see below), and no other job holds them
 #   - the token goes to docker/login-action only: never a build-arg or a
 #     secret mount, so nothing secret can reach a layer or the cache
 #   - BuildKit's own provenance and SBOM attestations are off: the index then holds
@@ -37,8 +37,16 @@
 #     The attested digest is checked to be the index THIS run built (its children
 #     are exactly this run's two arch digests). If the attest step fails,
 #     re-run the merge job: the tags have already moved by then.
-#     An SBOM per digest and the check of this attestation in `box setup` are not
-#     built yet: they wait on the choice of tool (#356).
+#   - an SBOM per published digest (one per arch), made by Syft (Grype's vendor,
+#     pinned by sha256 in scripts/ci/install-syft.sh) in a read-only job that logs
+#     in nowhere, as SPDX JSON. It is attested by actions/attest in a job that runs
+#     only first-party actions (no checkout, no downloaded tool), so the token that
+#     signs as box-image.yml@main never sits next to code that parses image
+#     content. push-to-registry is false there too, so the index keeps its two
+#     manifests. Report first: merge does not wait for the SBOM, so a Syft outage
+#     never delays publishing. actions/attest takes an SBOM of at most 16 MB; the
+#     attest job fails above that size rather than skip the attestation. The check
+#     of these attestations in `box setup` is not built yet (#356).
 #   - both jobs run on main only (job-level `if`), so a workflow_dispatch from
 #     another branch can never move the `base` tag or the dated tag
 #   - the scan job runs third-party code (Grype, pinned by sha256) with a read-only
@@ -325,4 +333,114 @@ jobs:
         with:
           subject-name: ${{ env.IMAGE }}
           subject-digest: ${{ steps.index.outputs.digest }}
+          push-to-registry: false
+
+  # An SPDX SBOM for each pushed digest (#356), made by the pinned Syft
+  # (scripts/ci/install-syft.sh, a sha256-checked download, no Action). Syft is
+  # third-party code and reads image content, so this job holds a read-only token
+  # and logs in nowhere: the package is public. Signing is another job, which runs
+  # none of this code.
+  sbom:
+    name: sbom ${{ matrix.arch }}
+    needs: build
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [amd64, arm64]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: digest-${{ matrix.arch }}
+          path: ${{ runner.temp }}/digests
+
+      - name: Install the pinned Syft
+        run: scripts/ci/install-syft.sh "$RUNNER_TEMP/syft"
+
+      # The digest is the artifact's file name: checked, then used through env only.
+      - name: Write the SBOM of the pushed digest
+        env:
+          ARCH: ${{ matrix.arch }}
+          SYFT_CHECK_FOR_APP_UPDATE: "false"
+        run: |
+          set -euo pipefail
+          files=("$RUNNER_TEMP"/digests/*)
+          test "${#files[@]}" -eq 1
+          DIGEST="$(basename "${files[0]}")"
+          [[ "$DIGEST" =~ ^[0-9a-f]{64}$ ]]
+          mkdir -p "$RUNNER_TEMP/sbom"
+          "$RUNNER_TEMP/syft/bin/syft" scan "registry:${IMAGE}@sha256:${DIGEST}" --platform "linux/${ARCH}" \
+            -o "spdx-json=$RUNNER_TEMP/sbom/sbom.spdx.json"
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: sbom-${{ matrix.arch }}
+          path: ${{ runner.temp }}/sbom/sbom.spdx.json
+          if-no-files-found: error
+          retention-days: 30
+
+  attest-sbom:
+    # Signs each SBOM. This job holds the two signing scopes, so it runs first-party
+    # actions and inline shell only: no checkout, no downloaded tool. The SBOM and the
+    # digest come from the artifacts of the jobs before it. The SBOM goes to GitHub's
+    # attestation store, not the registry (push-to-registry: false), so the index
+    # keeps its two manifests. It runs after merge: the image is already published.
+    name: attest sbom ${{ matrix.arch }}
+    needs: [merge, sbom]
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [amd64, arm64]
+    steps:
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: digest-${{ matrix.arch }}
+          path: ${{ runner.temp }}/digests
+
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: sbom-${{ matrix.arch }}
+          path: ${{ runner.temp }}/sbom
+
+      # The digest is the artifact's file name: checked, then handed on as a step
+      # output. actions/attest takes an SBOM of at most 16 MB: above that the job
+      # fails, it never skips the attestation.
+      - name: Check the digest and the SBOM
+        id: subject
+        run: |
+          set -euo pipefail
+          files=("$RUNNER_TEMP"/digests/*)
+          test "${#files[@]}" -eq 1
+          DIGEST="$(basename "${files[0]}")"
+          [[ "$DIGEST" =~ ^[0-9a-f]{64}$ ]]
+          sbom="$RUNNER_TEMP/sbom/sbom.spdx.json"
+          test -s "$sbom"
+          size="$(stat -c %s "$sbom")"
+          if [ "$size" -gt 16000000 ]; then
+            echo "::error::the SBOM is ${size} bytes; actions/attest takes at most 16 MB"
+            exit 1
+          fi
+          echo "digest=sha256:${DIGEST}" >> "$GITHUB_OUTPUT"
+
+      - name: Attest the SBOM of the arch digest
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.subject.outputs.digest }}
+          sbom-path: ${{ runner.temp }}/sbom/sbom.spdx.json
           push-to-registry: false
