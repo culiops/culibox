@@ -2429,7 +2429,8 @@ async function pfvSaveBlock(id, opts) {
   if (!keepHosts) {
     const asked = ids.map((i) => pfvState.edits[i]).find((r) => {
       const k = pfvKeepSync(r, c);
-      return k && k.state === "ready" && k.model.state === "list";
+      // Loading counts as unanswered: the ask is bounded (8 s), and a failed or timed-out one lets the save through again.
+      return k && (k.state === "loading" || (k.state === "ready" && k.model.state === "list"));
     });
     if (asked) {
       rec.top = { kind: "error", text: 'Not saved: answer "' + KEEP_TITLE + '" in ' + (asked.block ? asked.block.label : asked.id) + " first." };

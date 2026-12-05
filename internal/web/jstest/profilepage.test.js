@@ -3524,6 +3524,7 @@ test("with no box layer, adding a token to a runtime-less profile that held noth
   await t.box.pfvShow("infra-terraform");
   clickBtn(blockOf(t, "cloud"), "Edit");
   assert.strictEqual(t.box.pfvAddRow("cloud", { kind: "token", name: "grafana-prod" }), true);
+  await settle(); // the keep-hosts question (nothing to keep here) answers before a user could press Save
   await saveBlock(t, "cloud");
   assert.deepStrictEqual(t.box.puts[0].tokens, ["grafana-prod"]);
   assert.strictEqual(t.box.puts[0].runtime, "box");
@@ -3541,6 +3542,7 @@ test("Runs in opened before Cloud, or after it, still sees the token Cloud adds 
     t.box.pfvRender();
     assert.deepStrictEqual(Object.keys(t.run("pfvState").edits), order);
     assert.strictEqual(t.box.pfvAddRow("cloud", { kind: "token", name: "grafana-prod" }), true);
+    await settle(); // the keep-hosts question answers (nothing to keep) before Save is pressed
     await saveBlock(t, "runs");
     const what = "opened " + order.join(" then ");
     assert.strictEqual(t.box.puts.length, 1, what);
@@ -8367,4 +8369,62 @@ test("D9 desktop: the Access save goes through pfvSaveBlock with the hosts and n
   assert.strictEqual(body.name, "infra-terraform");
   assert.strictEqual(body.rev, "r2", "the revision the page loaded");
   assert.ok(body.schema, "and its schema");
+});
+
+// Fix round 1: the question is out (network-bound, up to 8 s): no block saves the first credential past it.
+async function keepLoading(over) {
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  const t = pickPage(Object.assign({ keepReply: KEEP_REPLY }, over));
+  const real = t.box.api;
+  t.box.api = async (p, o) => { if (o && o.method === "POST" && /keep-hosts$/.test(p)) await gate; return real(p, o); };
+  await t.box.pfvShow("infra-terraform");
+  clickBtn(blockOf(t, "cloud"), "+ Add access");
+  optBtn(t, "cloud", "sandbox").click();
+  await settleN(2);
+  return { t, release };
+}
+
+test("D9 desktop: while the question is loading, another open block's Save sends no PUT; the answer then decides", async () => {
+  const { t, release } = await keepLoading();
+  t.box.pfvOpenRepair("runs");
+  t.box.pfvRender();
+  assert.deepStrictEqual(Object.keys(t.run("pfvState").edits), ["cloud", "runs"]);
+  await saveBlock(t, "runs");
+  await settleN(2);
+  assert.strictEqual(t.box.puts.length, 0, "the binding is not carried through unasked");
+  assert.ok(texts(blockOf(t, "runs"), "pfv-top-err")[0].includes('"Keep these websites reachable?" in Cloud and tokens first'));
+  release();
+  await settleN();
+  assert.ok(keepPanelOf(t), "the question arrives");
+  await saveBlock(t, "runs");
+  await settleN(2);
+  assert.strictEqual(t.box.puts.length, 0, "and still holds once it is a list");
+  await keepClick(t, "Save without them");
+  assert.strictEqual(t.box.puts.length, 1);
+  assert.deepStrictEqual(t.box.puts[0].aws_connections, ["sandbox"]);
+});
+
+test("D9 desktop: the block's own Save is refused while loading too", async () => {
+  const { t } = await keepLoading();
+  await saveBlock(t, "cloud");
+  await settleN(2);
+  assert.strictEqual(t.box.puts.length, 0);
+});
+
+test("D9 desktop: a keep-hosts call that fails lets another block save again", async () => {
+  const { t, release } = await keepLoading({ keepFail: apiErr(500, { error: "down" }) });
+  t.box.pfvOpenRepair("runs");
+  t.box.pfvRender();
+  await saveBlock(t, "runs");
+  await settleN(2);
+  assert.strictEqual(t.box.puts.length, 0, "refused while it is out");
+  release();
+  await settleN();
+  assert.strictEqual(keepPanelOf(t), undefined);
+  await saveBlock(t, "runs");
+  await settleN();
+  assert.strictEqual(t.box.puts.length, 1, "failed: the normal save");
+  assert.deepStrictEqual(t.box.puts[0].aws_connections, ["sandbox"]);
+  assert.strictEqual(t.box.puts[0].egress_allow, undefined);
 });
