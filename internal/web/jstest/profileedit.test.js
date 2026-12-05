@@ -11,7 +11,7 @@ const {
   pfvMergeBlock, pfvBlockForField, pfvGuard, pfvHostRemovals, pfvToHost, pfvHostRefusal,
   pfvGhPreset, pfvGhPresetLevels, pfvGithubError, pfvSaveError, pfvNewDoc, pfvDuplicateDoc, pfvCopyList,
 } = require("../static/profileedit.js");
-const { pfvAdvancedCount, pfvReadView } = require("../static/profileview.js");
+const { pfvAdvancedCount, pfvDetailView } = require("../static/profileview.js");
 const { ghPermLevels, ghBindingFromForm, ghFormError, GH_PERMS, GH_DEFAULT_PERMS, GH_WRITABLE } = require("../static/profileform.js");
 
 const clone = (x) => JSON.parse(JSON.stringify(x));
@@ -121,7 +121,7 @@ test("runs writes box_only only when it is named", () => {
   assert.strictEqual("box_only" in pfvMergeBlock(locked, "runs", { tier: "box", boxAvailable: true, boxOnly: false }), false, "off removes the key");
   assert.strictEqual(pfvMergeBlock(locked, "runs", { tier: "box", boxAvailable: true }).box_only, true, "a save that does not name it keeps it as stored");
   assert.strictEqual("box_only" in pfvMergeBlock(awsOps, "runs", { tier: "box", boxAvailable: true }), false);
-  assert.strictEqual(pfvBlockForField("box_only"), "runs");
+  assert.strictEqual(pfvBlockForField("box_only"), "more", "Never run on Host is More settings'");
 });
 
 test("mergeBlock runs sends the tier explicitly, and stays blank only with no box layer and no stored tier", () => {
@@ -247,40 +247,36 @@ test("mergeBlock refuses a block it does not know instead of saving nothing", ()
 
 // --- pfvBlockForField --------------------------------------------------------------
 
-test("blockForField maps aws_connections[1] to cloud", () => {
-  assert.strictEqual(pfvBlockForField("aws_connections[1]"), "cloud");
-  assert.strictEqual(pfvBlockForField("aws_connections"), "cloud");
+test("blockForField maps aws_connections[1] to the Access block", () => {
+  assert.strictEqual(pfvBlockForField("aws_connections[1]"), "access");
+  assert.strictEqual(pfvBlockForField("aws_connections"), "access");
 });
 
-test("blockForField maps context_paths[0] to reachable and clone_share[2] to workspace", () => {
-  assert.strictEqual(pfvBlockForField("context_paths[0]"), "reachable");
-  assert.strictEqual(pfvBlockForField("clone_share[2]"), "workspace");
+test("blockForField maps context_paths[0] to Access and clone_share[2] to More settings (the copy knobs moved there)", () => {
+  assert.strictEqual(pfvBlockForField("context_paths[0]"), "access");
+  assert.strictEqual(pfvBlockForField("clone_share[2]"), "more");
 });
 
 // Every path the server emits (Task 1), and the block that owns it.
 test("blockForField maps every path the server emits to its block", () => {
+  // The project page's four blocks (#414 spec §8). A private copy's default_cwd is its copy location (More settings): the page moves
+  // that one by the profile it holds (profilepage.js pfvShowError); the field alone says Folder.
   const rows = {
-    runtime: "runs",
-    default_cwd: "workspace", clone_of: "workspace", clone_share: "workspace", "clone_share[0]": "workspace", clone_no_auto_return: "workspace", clone_merge_home: "workspace",
-    bin: "agent", account: "agent",
-    aws: "cloud", aws_connections: "cloud", "aws_connections[3]": "cloud", github: "cloud", "github.owners": "cloud",
-    "github.owners[0].owner": "cloud", "github.owners[0].app": "cloud", "github.owners[1].token": "cloud", "github.owners[0].repos": "cloud",
-    "github.permissions": "cloud", "github.egress_allow": "cloud", tokens: "cloud", "tokens[0]": "cloud",
-    "context_paths[1]": "reachable", egress_allow: "reachable", "egress_allow[2]": "reachable",
-    egress_open: "network",
-    env: "advanced", "secrets[1]": "advanced", base: "advanced", args: "advanced", replyable: "advanced", imports_off: "advanced",
+    runtime: "folder", default_cwd: "folder", clone_of: "folder",
+    clone_share: "more", "clone_share[0]": "more", clone_no_auto_return: "more", clone_merge_home: "more", box_only: "more",
+    bin: "more", account: "login",
+    aws: "access", aws_connections: "access", "aws_connections[3]": "access", github: "access", "github.owners": "access",
+    "github.owners[0].owner": "access", "github.owners[0].app": "access", "github.owners[1].token": "access", "github.owners[0].repos": "access",
+    "github.permissions": "access", "github.egress_allow": "access", tokens: "access", "tokens[0]": "access",
+    "context_paths[1]": "access", egress_allow: "access", "egress_allow[2]": "access", egress_open: "access",
+    env: "more", "secrets[1]": "more", base: "more", args: "more", replyable: "more", imports_off: "more",
     name: "",
   };
   for (const [field, block] of Object.entries(rows)) assert.strictEqual(pfvBlockForField(field), block, field);
 });
 
-test("blockForField sends options.<key> to the agent for model and effort, otherwise to advanced", () => {
-  assert.strictEqual(pfvBlockForField("options.model"), "agent");
-  assert.strictEqual(pfvBlockForField("options.effort"), "agent");
-  assert.strictEqual(pfvBlockForField("options.effortLevel"), "agent");
-  assert.strictEqual(pfvBlockForField("options.bypass"), "advanced");
-  assert.strictEqual(pfvBlockForField("options.foo"), "advanced");
-  assert.strictEqual(pfvBlockForField("options.permission-mode"), "advanced");
+test("blockForField sends every options.<key> to More settings: model and effort are its Agent part, the rest its Advanced part", () => {
+  for (const k of ["model", "effort", "effortLevel", "bypass", "foo", "permission-mode"]) assert.strictEqual(pfvBlockForField("options." + k), "more", k);
   assert.strictEqual(pfvBlockForField("options"), "", "no key, no owner");
 });
 
@@ -288,13 +284,64 @@ test("blockForField says nothing for a path it does not know", () => {
   for (const f of ["", "box.image", "constructor", "__proto__", "toString", "[0]", ".model", null, undefined, 7]) assert.strictEqual(pfvBlockForField(f), "", String(f));
 });
 
-// The Agent block's options and the read view's Advanced count are one list: an
-// option the Agent block owns must not be counted as an Advanced setting.
+// The Agent part's options and the read view's Advanced count are one list: an
+// option the Agent part owns must not be counted as an Advanced setting.
 test("the agent's option keys are the ones the read view leaves out of Advanced", () => {
+  const agentKeys = ["model", "effort", "effortLevel", "permission_mode", "skip_critical_rm_prompt"];
   for (const key of ["model", "effort", "effortLevel", "bypass", "foo"]) {
     const countedAsAdvanced = pfvAdvancedCount({ name: "p", bin: "claude", options: { [key]: "x" } }, "box") === 1;
-    assert.strictEqual(pfvBlockForField("options." + key) === "advanced", countedAsAdvanced, key);
+    assert.strictEqual(!agentKeys.includes(key), countedAsAdvanced, key);
   }
+});
+
+// --- the project page's four blocks (#414 spec §8): each merge is its sections' -----------------------------------------------
+
+test("mergeBlock folder: a plain project's folder is default_cwd, a private copy's is clone_of; the tier is written as the runs merge writes it", () => {
+  const plain = pfvMergeBlock(awsOps, "folder", { folder: " /home/you/work/billing ", tier: "box", boxAvailable: true });
+  assert.strictEqual(plain.default_cwd, "/home/you/work/billing");
+  assert.strictEqual(plain.runtime, "box");
+  assert.ok(!("clone_of" in plain));
+  const copy = { name: "c", runtime: "box", clone_of: "/home/you/work/r", default_cwd: "/home/you/box-clones/r", clone_share: ["CLAUDE.md"], clone_merge_home: true };
+  const moved = pfvMergeBlock(copy, "folder", { folder: "/home/you/work/r2", tier: "box", boxAvailable: true });
+  assert.strictEqual(moved.clone_of, "/home/you/work/r2");
+  assert.strictEqual(moved.default_cwd, "/home/you/box-clones/r", "the copy's own folder is not this block's");
+  assert.deepStrictEqual([moved.clone_share, moved.clone_merge_home, "ack_merge_home" in moved], [["CLAUDE.md"], true, false], "nor are its knobs");
+  assert.strictEqual(pfvMergeBlock(copy, "folder", { folder: "", tier: "box" }).clone_of, "/home/you/work/r", "an empty folder never drops a copy (the editor refuses it first)");
+  assert.strictEqual(pfvMergeBlock(awsOps, "folder", { folder: "", tier: "box" }).default_cwd, undefined, "a plain project's empty folder is no folder");
+  assert.strictEqual(pfvMergeBlock(awsOps, "folder", { tier: "host" }).runtime, "host");
+  assert.strictEqual(pfvMergeBlock(awsOps, "folder", { folder: "/x" }).runtime, awsOps.runtime, "no tier named: the stored one stays");
+});
+
+test("mergeBlock access: the cloud, reachable and network parts, each its own section's merge", () => {
+  const out = pfvMergeBlock(legacy, "access", {
+    cloud: { aws_connections: ["b", "a"], tokens: ["t"], github: null, aws: null },
+    reachable: { context_paths: [" /srv/a "], egress_allow: ["x.example.com, y.example.com"] },
+    network: { egress_open: true },
+  });
+  assert.deepStrictEqual([out.aws_connections, out.tokens, out.context_paths, out.egress_allow, out.egress_open], [["a", "b"], ["t"], ["/srv/a"], ["x.example.com", "y.example.com"], true]);
+  assert.ok(!("github" in out) && !("aws" in out), "taken away");
+  assert.deepStrictEqual([out.replyable, out.options, out.bin], [legacy.replyable, legacy.options, legacy.bin], "keys no part owns stay");
+  const cloudOnly = pfvMergeBlock(legacy, "access", { reachable: { context_paths: [], egress_allow: [] }, network: { egress_open: false } });
+  assert.deepStrictEqual(cloudOnly.aws, legacy.aws, "a part that is not given is not written (Desk's cloud part)");
+  assert.ok(!("egress_open" in cloudOnly));
+});
+
+test("mergeBlock login writes the account alone; more writes the Agent part without the account, the copy knobs, Advanced and Never run on Host", () => {
+  const login = pfvMergeBlock(awsOps, "login", { account: "work", bin: "bash", options: { model: "x" } });
+  assert.strictEqual(login.account, "work");
+  assert.deepStrictEqual([login.bin, login.options], [awsOps.bin, awsOps.options], "only the account is the block's");
+  assert.ok(!("account" in pfvMergeBlock(Object.assign({}, awsOps, { account: "work" }), "login", { account: "default" })), "default is stored as none");
+  const pinned = Object.assign({}, awsOps, { account: "work" });
+  const more = pfvMergeBlock(pinned, "more", {
+    agent: { bin: "claude", account: "", options: { model: "claude-sonnet-5" } },
+    workspace: { mode: "folder", folder: "/home/you/work/payments-api" },
+    advanced: { args: ["--x"], envRows: [], options: {} },
+    boxOnly: true,
+  });
+  assert.strictEqual(more.account, "work", "More settings never touches the login");
+  assert.deepStrictEqual([more.options.model, more.args, more.box_only, more.default_cwd], ["claude-sonnet-5", ["--x"], true, "/home/you/work/payments-api"]);
+  assert.ok(!("box_only" in pfvMergeBlock(Object.assign({}, awsOps, { box_only: true }), "more", { boxOnly: false })), "cleared: the key goes");
+  assert.strictEqual(pfvMergeBlock(Object.assign({}, awsOps, { box_only: true }), "more", {}).box_only, true, "not named: kept");
 });
 
 // --- pfvGuard ----------------------------------------------------------------------
@@ -386,14 +433,14 @@ test("a Box only lock is something the host switch removes", () => {
 test("a server refusal of box_only with host is worded as the page's own sentence", () => {
   const sentence = 'box_only cannot be combined with runtime "host"; remove one';
   const want = "Box only is on, so this profile cannot be saved as host. Turn Box only off first.";
-  assert.deepStrictEqual(pfvSaveError(400, { error: sentence, field: "box_only" }), { kind: "field", block: "runs", field: "box_only", text: want });
+  assert.deepStrictEqual(pfvSaveError(400, { error: sentence, field: "box_only" }), { kind: "field", block: "more", field: "box_only", text: want });
   assert.strictEqual(pfvSaveError(400, { error: 'profile "p": ' + sentence, field: "box_only" }).text, want);
   // The same field with some other sentence keeps the server's own.
   assert.strictEqual(pfvSaveError(400, { error: "box_only must be a boolean", field: "box_only" }).text, "box_only must be a boolean");
 });
 
 test("host refusal for a private copy", () => {
-  const msg = "A private copy needs a box. Set Workspace to 'Work in this folder' first.";
+  const msg = "A private copy needs a box. In More settings, choose 'Work in this folder' first.";
   assert.strictEqual(pfvHostRefusal({ name: "p", clone_of: "/src/repo", default_cwd: "/home/you/box-clones/repo" }), msg);
   assert.strictEqual(pfvHostRefusal({ name: "p", default_cwd: "/home/you/work" }), "");
   assert.strictEqual(pfvHostRefusal({ name: "p", clone_of: "" }), "");
@@ -466,11 +513,11 @@ test("save error 409 profile_changed with gone is its own kind, not stale", () =
 
 test("save error 400 with field maps to its block", () => {
   const body = { error: "context_paths /home/you/old-docs: does not exist", field: "context_paths[1]" };
-  assert.deepStrictEqual(pfvSaveError(400, body), { kind: "field", block: "reachable", field: "context_paths[1]", text: "This folder no longer exists. Remove it or pick another." });
-  assert.strictEqual(pfvSaveError(400, { error: "x", field: "aws_connections[0]" }).block, "cloud");
-  assert.strictEqual(pfvSaveError(400, { error: "x", field: "options.model" }).block, "agent");
-  assert.strictEqual(pfvSaveError(400, { error: "x", field: "options.foo" }).block, "advanced");
-  assert.strictEqual(pfvSaveError(400, { error: "x", field: "clone_of" }).block, "workspace");
+  assert.deepStrictEqual(pfvSaveError(400, body), { kind: "field", block: "access", field: "context_paths[1]", text: "This folder no longer exists. Remove it or pick another." });
+  assert.strictEqual(pfvSaveError(400, { error: "x", field: "aws_connections[0]" }).block, "access");
+  assert.strictEqual(pfvSaveError(400, { error: "x", field: "options.model" }).block, "more");
+  assert.strictEqual(pfvSaveError(400, { error: "x", field: "options.foo" }).block, "more");
+  assert.strictEqual(pfvSaveError(400, { error: "x", field: "clone_of" }).block, "folder");
   // A field no block owns is still a field refusal, with no block to open.
   assert.deepStrictEqual(pfvSaveError(400, { error: "name is invalid", field: "name" }), { kind: "field", block: "", field: "name", text: "name is invalid" });
 });
@@ -621,7 +668,7 @@ test("save error words a box-only setting refused on host with the read view's n
   for (const r of refusals.needsBox) {
     const text = textOf(r);
     assert.ok(kinds.includes(r.kind), r.kind + " is a read-view word for what the host switch removes");
-    assert.strictEqual(text, r.kind + " needs New session to open on Box. Set Folder to Box, or remove it.", r.error);
+    assert.strictEqual(text, r.kind + " needs New session to open on Box. Set New session opens on to Box, or remove it.", r.error);
   }
   // A private copy has its own approved sentence.
   for (const r of refusals.privateCopyOnHost) assert.strictEqual(textOf(r), pfvHostRefusal({ clone_of: "/x" }), r.error);
@@ -762,7 +809,7 @@ const copyIn = (view, doc) => ({ view, doc, meta: copyMeta, creds: copyCreds, bo
 const aws = { name: "aws-ops", bin: "claude", runtime: "box", options: { model: "claude-opus-5-5", effort: "high" }, aws_connections: ["prod-read", "staging-read"], tokens: ["grafana-prod", "sentry-staging"], context_paths: ["/home/you/other-repo/docs"], egress_allow: ["api.example.com", "*.example.org"] };
 
 test("copy list names every binding in read-view words", () => {
-  const model = pfvReadView(copyIn(copyView, aws));
+  const model = pfvDetailView(copyIn(copyView, aws));
   const list = pfvCopyList(model);
   assert.deepStrictEqual(list.map((i) => i.label), ["Cloud and tokens", "Also reachable", "Agent", "Network", "Advanced"], "the mockup's order, without Runs in and Workspace (the three inputs)");
   const block = (id) => model.blocks.find((b) => b.id === id);
@@ -780,7 +827,7 @@ test("copy list names every binding in read-view words", () => {
   // Advanced is a count: "None set", or how many and what.
   assert.deepStrictEqual(item("advanced").lines, ["None set"]);
   assert.deepStrictEqual(item("advanced").rows, []);
-  const busy = pfvCopyList(pfvReadView(copyIn(copyView, Object.assign({}, aws, { args: ["--verbose"], env: { LOG: "1" }, replyable: true }))));
+  const busy = pfvCopyList(pfvDetailView(copyIn(copyView, Object.assign({}, aws, { args: ["--verbose"], env: { LOG: "1" }, replyable: true }))));
   const adv = busy.find((i) => i.id === "advanced");
   assert.deepStrictEqual(adv.lines, ["3 set"]);
   assert.deepStrictEqual(adv.rows.map((r) => r.kind), ["Arguments", "Environment", "Replies"]);
@@ -789,11 +836,11 @@ test("copy list names every binding in read-view words", () => {
 test("copy list leaves out a block that has nothing to copy, and a host copy gets only its agent and Advanced", () => {
   const bareIn = copyIn({ name: "x", editable: true, source: "runtime", runtime: "box", bin: "claude", claude: true }, { name: "x", bin: "claude", runtime: "box" });
   // With bundling on, the CLAUDE.md imports are a row of Also reachable (the read view's, so the copy lists it too).
-  assert.deepStrictEqual(pfvCopyList(pfvReadView(bareIn)).map((i) => i.id), ["reachable", "agent", "network", "advanced"]);
-  const bare = pfvCopyList(pfvReadView(Object.assign(bareIn, { bundleImports: false })));
+  assert.deepStrictEqual(pfvCopyList(pfvDetailView(bareIn)).map((i) => i.id), ["reachable", "agent", "network", "advanced"]);
+  const bare = pfvCopyList(pfvDetailView(Object.assign(bareIn, { bundleImports: false })));
   assert.deepStrictEqual(bare.map((i) => i.id), ["agent", "network", "advanced"]);
   // The tier it will have, not the source's: a host copy cannot hold the cloud blocks.
-  const host = pfvCopyList(pfvReadView(copyIn(Object.assign({}, copyView, { runtime: "host" }), Object.assign({}, aws, { runtime: "host" }))));
+  const host = pfvCopyList(pfvDetailView(copyIn(Object.assign({}, copyView, { runtime: "host" }), Object.assign({}, aws, { runtime: "host" }))));
   assert.deepStrictEqual(host.map((i) => i.id), ["agent", "advanced"]);
   assert.deepStrictEqual(pfvCopyList(null), []);
 });
@@ -854,9 +901,9 @@ test("mergeBlock workspace: an ack left from an earlier save is not carried into
 test("save error github_not_installed names the owner and carries the install link only when it has the right shape", () => {
   const body = { error: "x", code: "github_not_installed", field: "github.owners[1].owner", owner: "acme", install_url: "https://github.com/apps/cb/installations/new" };
   const text = "The GitHub App is not installed on acme; install it, then save again.";
-  assert.deepStrictEqual(pfvSaveError(400, body), { kind: "field", block: "cloud", field: "github.owners[1].owner", text, href: "https://github.com/apps/cb/installations/new" });
+  assert.deepStrictEqual(pfvSaveError(400, body), { kind: "field", block: "access", field: "github.owners[1].owner", text, href: "https://github.com/apps/cb/installations/new" });
   for (const url of ["javascript:x", "https://github.com.evil/apps/cb/installations/new", undefined]) {
-    assert.deepStrictEqual(pfvSaveError(400, Object.assign({}, body, { install_url: url })), { kind: "field", block: "cloud", field: "github.owners[1].owner", text, href: "" });
+    assert.deepStrictEqual(pfvSaveError(400, Object.assign({}, body, { install_url: url })), { kind: "field", block: "access", field: "github.owners[1].owner", text, href: "" });
   }
   // Other field refusals carry no href.
   assert.ok(!("href" in pfvSaveError(400, { error: "x", field: "aws_connections[0]" })));

@@ -24,6 +24,10 @@ const NEW_GLOBALS = {
     KEEP_TITLE: "string", KEEP_BODY: "string", KEEP_RISK: "string", KEEP_NONE: "string", KEEP_WITHOUT: "string" },
   // Task 10: profilepage.js and credentials.js call these bare; pfMovedLine and pfHostLockLine read tier.js's tierJoinWords at run time.
   "profileform.js": { pfBoxReasons: "function", pfAutoBox: "function", pfMovedLine: "function", pfHostLock: "function", pfHostLockLine: "function" },
+  // Task 11: profilepage.js, pfv-cloud.js and pfv-new.js call these bare; camehome.js's count is the project page's Came home tab's.
+  "profileview.js": { pfvReadView: "function", pfvDetailView: "function", pfvWebsitesLine: "function", pfvLoginLine: "function", pfvLoginParts: "function", pfvMoreSummary: "function" },
+  "camehome.js": { cameHomeCount: "function" },
+  "profilepage.js": { pfvFolderCheck: "function", pfvSetTab: "function", pfvCameTabPaint: "function" },
 };
 
 for (const [file, names] of Object.entries(NEW_GLOBALS)) {
@@ -95,4 +99,14 @@ test("pfMovedLine and pfHostLockLine work as page globals once tier.js and profi
   assert.strictEqual(vm.runInContext("pfHostLockLine(['credentials', 'websites'])", ctx), "Box, because this project has credentials and websites. Host is one click away in New session.");
   assert.strictEqual(vm.runInContext("pfAutoBox({ runtime: 'host', tokens: ['t'] }).doc.runtime", ctx), "box");
   assert.strictEqual(vm.runInContext("pfHostLock({ host_guardrail: ['AWS binding'] }).join()", ctx), "credentials");
+});
+
+// Task 11: the read view's new words, called bare as the page calls them (tierpick.js's tierOpensOn is read at run time).
+test("pfvWebsitesLine, pfvLoginLine and pfvMoreSummary work as page globals (vm, no require)", () => {
+  const ctx = vm.createContext({});
+  for (const f of ["tierpick.js", "profileview.js"]) new vm.Script(fs.readFileSync(path.join(STATIC, f), "utf8"), { filename: f }).runInContext(ctx);
+  assert.strictEqual(vm.runInContext("typeof module + typeof require", ctx), "undefinedundefined");
+  assert.strictEqual(vm.runInContext("pfvWebsitesLine({ tokens: ['t'], egress_allow: ['a.io'] })", ctx), "the built-in list + 1 more: a.io");
+  assert.strictEqual(vm.runInContext("pfvLoginLine({ box_claude_credential: 'no' }, null)", ctx), "default · your login on Host; a box has no login · Paste a token");
+  assert.strictEqual(vm.runInContext("pfvMoreSummary({ claude: true }, {})", ctx), "Model, effort, permissions · CLAUDE.md imports · environment and args · Never run on Host");
 });

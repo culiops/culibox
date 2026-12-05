@@ -270,18 +270,24 @@ test("lock model: Desk's locked fields and the sentence; nothing for another pro
 
 test("the profile page: Desk is editable except its locked blocks, which are read-only with the sentence", () => {
   const { pfvReadView } = require("../static/profileview.js");
-  const rv = pfvReadView({ view: deskProfile(), doc: { name: "desk", bin: "claude", runtime: "box", default_cwd: DESK }, boxRuntime: "runc" });
+  const rv = pfvReadView({ view: Object.assign(deskProfile(), { claude: true }), doc: { name: "desk", bin: "claude", runtime: "box", default_cwd: DESK }, boxRuntime: "runc" });
   assert.strictEqual(rv.header.readOnly, false);
   assert.strictEqual(rv.header.desk, true);
   assert.strictEqual(rv.note, "Desk's folder and credentials are fixed; the other changes are kept.");
+  // The project page's four blocks (#414 spec §8) each hold something Desk lets the user change: the tier (Folder; its folder field is
+  // read-only), folders and websites (Access; its cloud part is not drawn), the login, More settings.
   const by = Object.fromEntries(rv.blocks.map((b) => [b.id, b]));
-  assert.strictEqual(by.runs.edit, true, "the tier is the user's");
-  assert.strictEqual(by.workspace.edit, false);
-  assert.strictEqual(by.cloud.edit, false);
-  assert.strictEqual(by.cloud.add, "");
-  assert.strictEqual(by.agent.edit, true);
-  assert.strictEqual(by.reachable.edit, true);
-  assert.strictEqual(by.advanced.edit, true);
+  assert.deepStrictEqual(rv.blocks.map((b) => [b.id, b.edit]), [["folder", true], ["access", true], ["login", true], ["more", true]]);
+  assert.strictEqual(by.access.add, "+ Add access", "folders and websites stay the user's to add");
+  // The sections the fixed fields are in are read-only, as they were.
+  const { pfvDetailView } = require("../static/profileview.js");
+  const parts = Object.fromEntries(pfvDetailView({ view: deskProfile(), doc: { name: "desk", bin: "claude", runtime: "box", default_cwd: DESK }, boxRuntime: "runc" }).blocks.map((b) => [b.id, b]));
+  assert.strictEqual(parts.workspace.edit, false);
+  assert.strictEqual(parts.cloud.edit, false);
+  assert.strictEqual(parts.cloud.add, "");
+  assert.strictEqual(parts.agent.edit, true);
+  assert.strictEqual(parts.reachable.edit, true);
+  assert.strictEqual(parts.advanced.edit, true);
   // a built-in that is not Desk (the quick shell) stays read-only
   const sh = pfvReadView({ view: { name: "bash", editable: false, source: "builtin", runtime: "box" }, doc: { name: "bash", bin: "/bin/bash" }, boxRuntime: "runc" });
   assert.strictEqual(sh.header.readOnly, true);

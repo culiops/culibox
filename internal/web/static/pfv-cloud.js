@@ -1,19 +1,21 @@
 "use strict";
 
-// The Cloud and tokens and Also reachable editors (spec 5.3, 5.5, 5.6). Each grant is a row with Remove at its
-// right: the removal is pending until Save (the row stays, struck through, with Undo, so a mistake is one click). A
-// folder, a domain or a GitHub owner that is being added is an input row. What a save writes is profileedit.js's
-// (pfvMergeBlock "cloud" and "reachable"); this file draws the rows from the same read model the read view uses
-// (profileview.js, so no wording of a row is invented here), keeps what the user has typed and says what the client
-// refuses before the PUT. Both editors register with profilepage.js (pfvRegisterEditor), so it loads after it.
+// The project page's Access editor (#414 spec §8): today's Cloud and tokens, Also reachable and Network editors in one block (spec
+// 5.3, 5.5, 5.6). Each grant is a row with Remove at its right: the removal is pending until Save (the row stays, struck through,
+// with Undo, so a mistake is one click). A folder, a domain or a GitHub owner that is being added is an input row. What a save
+// writes is profileedit.js's (pfvMergeBlock "access", of its cloud, reachable and network parts); this file draws the rows from the
+// same sections the read view is made of (profileview.js pfvDetailView, so no wording of a row is invented here), keeps what the
+// user has typed and says what the client refuses before the PUT. The editor registers with profilepage.js (pfvRegisterEditor), so
+// it loads after it.
 //
-// Values (rec.values), per block:
-//   cloud      { aws: [{name}], tokens: [{name}], gh: [{was, owner, pick, repos}], perms: levels, legacy: {} | null }
-//              A row that is pending removal has removed: true; one that was only just added has fresh: true (its
-//              Remove deletes it, there is nothing to undo). gh.pick is "app:<name>" or "token:<entry>"; perms are
-//              ghPermLevels' (off / read / write per permission); legacy is the old-style AWS setting, taken away
-//              or converted, never edited.
-//   reachable  { folders: [{path}], domains: [{host}] }, the same removed / fresh flags
+// Values (rec.values), one flat record of the three parts:
+//   cloud part      aws: [{name}], tokens: [{name}], gh: [{was, owner, pick, repos}], perms: levels, legacy: {} | null
+//                   A row that is pending removal has removed: true; one that was only just added has fresh: true (its
+//                   Remove deletes it, there is nothing to undo). gh.pick is "app:<name>" or "token:<entry>"; perms are
+//                   ghPermLevels' (off / read / write per permission); legacy is the old-style AWS setting, taken away
+//                   or converted, never edited.
+//   reachable part  folders: [{path}], domains: [{host}], the same removed / fresh flags
+//   network part    egress_open: bool
 //
 // The seams (spec 5.7): pfvOpenPicker(blockId) opens the "+ Add" picker of an open block and pfvClosePicker(blockId?) closes
 // it, giving focus back to the link; pfvAddRow(blockId, what) puts a pending row in, what being {kind: "folder" | "domain" |
@@ -35,6 +37,8 @@ const PFC_DOMAIN_FORM = "HTTPS only. IP addresses are not accepted.";
 const PFC_DOMAIN_HINT = PFC_DOMAIN_FORM + " It adds this host to the box's allowed hosts; \"Allow all internet hosts\" in Network opens every public host instead.";
 const PFC_DOMAIN_NO_EFFECT = PFV_DOMAIN_NO_EFFECT;
 const PFC_DOMAIN_NEEDS_BOX = PFV_DOMAIN_NEEDS_BOX;
+// The Access block in edit with no grant at all (draft, #414).
+const PFC_ACCESS_EMPTY = "Nothing yet. It cannot use AWS, GitHub or any token, or read other folders.";
 const PFC_DOMAIN_PICK = "A hostname or *.example.com, over HTTPS";
 // The patterns are box/contextpaths.go SecretFilePatterns (the ones the server warns on), the common ones in short form.
 const PFC_FOLDER_PICK = "Read only, at the same path inside the box. Never list a folder holding secrets: files named like .env*, *.pem, *.key, id_*, credentials*, *.tfstate, *.tfvars, kubeconfig and similar.";
@@ -55,11 +59,11 @@ function pfcRowOf(rows, kind, name) {
   return rows.find((r) => r.kind === kind && r.name === name) || { kind, name, sub: "", scope: "", tag: "", missing: false };
 }
 
-// pfcRows: the rows of block `id` as the read view draws them, over the profile as the form holds it now: `over` names
+// pfcRows: the rows of section `id` ("cloud", "reachable") as the read view words them, over the profile as the form holds it now: `over` names
 // what the form has in place of the stored lists (a row that is pending removal is still listed); `logins` the login each
 // stored GitHub owner is signed in with in the form, so a row stops saying its App is gone once it is pointed at one that is not.
 function pfcRows(id, over, logins) {
-  const rv = pfvReadView(Object.assign({}, pfvInputs(), { view: Object.assign({}, pfvState.view, over) }, logins ? { githubLogins: logins } : {}));
+  const rv = pfvDetailView(Object.assign({}, pfvInputs(), { view: Object.assign({}, pfvState.view, over) }, logins ? { githubLogins: logins } : {}));
   const b = rv.blocks.find((x) => x.id === id);
   return b ? b.rows : [];
 }
@@ -339,11 +343,10 @@ function pfvAddRow(blockId, what) {
 }
 
 // pfcFoot: what ends the form of a block of rows: the empty line and the "+ Add" link, which carries the picker while it is asked
-// for. pick() is the picker's spec, asked for only while it is open.
-function pfcFoot(rec, list, pick) {
+// for. pick() is the picker's spec, asked for only while it is open. empty: the sentence of a list with no row.
+function pfcFoot(rec, list, pick, empty) {
   const out = [list];
-  // The empty block in edit keeps its one sentence (no frame draws it): the read model's value and helper, as the words they were.
-  if (list.children.length === 0) out.push(pfvMk("p", "pfv-empty", rec.block.lines.filter((l) => l !== "").join(". ")));
+  if (list.children.length === 0) out.push(pfvMk("p", "pfv-empty", empty));
   const wrap = pfvMk("div", "pfv-addwrap");
   const add = pfvDrawLink(rec.block.add || "+ Add", "pfv-add");
   add.setAttribute("aria-expanded", rec.ui.picker === true ? "true" : "false");
@@ -665,12 +668,12 @@ function pfcGithubRow(rec, c, rows, i, live, permsAt) {
   return row;
 }
 
-function pfcCloudDraw(rec, c) {
+// pfcCloudRows: the cloud part's rows (AWS, the old-style setting, GitHub owners, tokens) into `list`.
+function pfcCloudRows(rec, c, list) {
   const v = rec.values;
   const logins = {};
   for (const g of v.gh) if (g.was !== "" && g.pick !== "") logins[g.was] = g.pick;
   const rows = pfcRows("cloud", { aws_connections: v.aws.map((e) => e.name), tokens: v.tokens.map((e) => e.name) }, logins);
-  const list = pfvMk("div", "pfv-rows");
   // A named row: the server names it by its place in the list the failing save carried (pfcCounted): sorted when this block
   // sent it, as stored when another block's save did.
   const named = (kind, key, field, arr, built) => {
@@ -698,10 +701,6 @@ function pfcCloudDraw(rec, c) {
   v.gh.forEach((g, i) => { if (g.removed !== true && g.pick.startsWith("app:")) permsAt = i; });
   v.gh.forEach((g, i) => list.append(pfcGithubRow(rec, c, rows, i, live, permsAt)));
   named("Token", "token", "tokens", v.tokens, stTokensToSend(pfcLive(v.tokens).map((e) => e.name)) || []);
-  const out = pfcFoot(rec, list, () => pfcCloudPick(rec));
-  // The note comes once, after the rows, while any token is still bound.
-  if (pfcLive(v.tokens).length) out.splice(1, 0, pfvMk("p", "pfv-tnote", SPAWN_TOKEN_NOTE));
-  return out;
 }
 
 // pfcAwsSub: the line under a connection in the picker: where it is, then what it can do.
@@ -711,7 +710,7 @@ function pfcAwsSub(c) {
   return place ? place + ". " + words : words;
 }
 
-// pfcCloudPick: what the Cloud and tokens picker offers, in the instance's own order: what the profile holds is drawn as Added
+// pfcCloudPick: what the "+ Add access" picker offers for the cloud part, in the instance's own order: what the profile holds is drawn as Added
 // (one that is only pending removal is not held: picking it takes the removal back), and what cannot be added now is said in one
 // line instead. The last item of a group makes the thing that is missing.
 function pfcCloudPick(rec) {
@@ -745,6 +744,9 @@ function pfcCloudPick(rec) {
   tok.items.push({ title: "New service token…", sub: "Kept in the encrypted credential store", create: "token" });
   return { label: "Add cloud access or a token", filter: "Filter connections and tokens", groups: [aws, gh, tok] };
 }
+
+// pfcCloudLocked: Desk (#397) fixes its credentials: its Access block keeps folders and websites, and draws no cloud part.
+const pfcCloudLocked = (c) => !!c && !!c.view && c.view.desk === true && typeof dkBlockLocked === "function" && dkBlockLocked(c.view, "cloud");
 
 // pfcCloudAdd: pfvAddRow's hook. A name the instance defines goes in as a row (a removed one comes back); a GitHub owner
 // goes in as an input row signing in with the login it is given ("app:<name>" or "token:<name>", as pfcLogins lists them: the
@@ -808,24 +810,31 @@ function pfcReachCheck(rec) {
 }
 
 // pfcBound: the profile holds a credential binding, by the server's rule (config.go AgentConfig.EgressWarning: AWS, AWSConnections,
-// GitHub, Tokens), over the saved profile; cloudRec, the open Cloud block's record, puts its draft in place of the fields it
+// GitHub, Tokens), over the saved profile; cloudRec, the open Access block's record, puts its draft in place of the fields it
 // writes (a row pending removal no longer counts, a row just added does).
 function pfcBound(doc, cloudRec) {
   const d = doc && typeof doc === "object" ? doc : {};
-  const draft = cloudRec && cloudRec.id === "cloud" && cloudRec.values ? pfcCloudMerge(cloudRec) : null;
+  const draft = cloudRec && cloudRec.id === "access" && cloudRec.values ? pfcCloudMerge(cloudRec) : null;
   const src = draft ? Object.assign({}, d, draft) : d;
   // pfcCloudMerge says aws: null for a legacy setting that is taken away, and leaves the key out otherwise.
   return !!src.aws || pfcNames(src.aws_connections).length > 0 || !!src.github || pfcNames(src.tokens).length > 0;
 }
 
-function pfcReachDraw(rec, c) {
+// pfcDomainState: how a domain reads in the open block. off: the draft holds no credential binding, so a domain does nothing yet (a
+// box with none already reaches any public host: PFV_DOMAIN_NO_EFFECT). needsBox: the project is not saved as Box, so saving a domain
+// also makes New session open on Box (pfAutoBox, #414 D2: the save is not refused any more): PFV_DOMAIN_NEEDS_BOX says so.
+function pfcDomainState(rec, c) {
+  const off = !pfcBound(c.doc, rec);
+  return { off, needsBox: !off && c.tier !== "box" };
+}
+
+// pfcReachRows: the reachable part's rows (folders, then domains, then the ones being added) into `list`. What a private copy
+// shares and the CLAUDE.md imports are More settings' (they were Files rows of Also reachable).
+function pfcReachRows(rec, c, list) {
   const v = rec.values;
-  // Not in the Box tier: the save refuses a domain (PFV_DOMAIN_NEEDS_BOX), whatever the profile holds; that is the stronger line.
-  const needsBox = c.tier !== "box";
-  const off = needsBox || !pfcBound(c.doc, pfvState.edits.cloud);
+  const { off, needsBox } = pfcDomainState(rec, c);
   const stored = (l) => l.filter((e) => e.fresh !== true);
   const rows = pfcRows("reachable", { context_paths: stored(v.folders).map((e) => e.path), egress_allow: stored(v.domains).map((e) => e.host) });
-  const list = pfvMk("div", "pfv-rows");
   // The place the server counts an entry at (pfcCounted): in what this block's merge builds (blanks dropped, domains split and
   // deduped) when it sent the save, else in the stored list.
   const sentFolder = pfcFolderSent(v);
@@ -841,12 +850,6 @@ function pfcReachDraw(rec, c) {
       err: gone || folderAt(e) < 0 ? "" : pfvFerr(rec, "context_paths[" + folderAt(e) + "]"),
     }));
   });
-  // What the original shares and the CLAUDE.md imports are set elsewhere: the row says where.
-  for (const r of rows.filter((x) => x.kind === "Files")) {
-    const row = pfvDrawRow(r, rec.known, "", { edit: true, block: rec.id });
-    row.append(pfvMk("span", "pfv-inote", r.original === true ? "Set in Workspace" : "Set in Advanced"));
-    list.append(row);
-  }
   v.domains.forEach((e, i) => {
     if (e.fresh === true) return;
     const gone = e.removed === true;
@@ -868,23 +871,80 @@ function pfcReachDraw(rec, c) {
     list.append(pfcInputRow(rec, {
       kind: "Domain", label: "Domain the agent can reach", entry: e, prop: "host", key: "domain:" + i, rmKey: "rm:domain:" + i,
       errKey: domainAt(e) >= 0 ? "egress_allow[" + domainAt(e) + "]" : "", placeholder: "api.example.com or *.example.com",
-      hint: needsBox ? PFC_DOMAIN_NEEDS_BOX + " " + PFC_DOMAIN_FORM : off ? PFC_DOMAIN_NO_EFFECT + " " + PFC_DOMAIN_FORM : PFC_DOMAIN_HINT, off,
+      hint: off ? PFC_DOMAIN_NO_EFFECT + " " + PFC_DOMAIN_FORM : needsBox ? PFC_DOMAIN_NEEDS_BOX + " " + PFC_DOMAIN_FORM : PFC_DOMAIN_HINT, off,
       toggle: () => pfcToggle(rec, v.domains, e),
     }));
   });
-  return pfcFoot(rec, list, () => pfcReachPick(off, needsBox));
 }
 
-// pfcReachPick: the Also reachable picker: the two kinds, each an input row (no drawer, nothing to filter).
-// off: no credential binding, so a domain has no effect (pfcBound), and the item says so before it is picked. needsBox: the profile
-// is not in the Box tier, so a domain is refused at save, and the item says that instead.
+// pfcReachPick: the folder and website kinds of the "+ Add access" picker, each an input row (no drawer).
+// off: no credential binding, so a domain has no effect (pfcBound), and the item says so before it is picked. needsBox: the project
+// is not saved as Box, so saving a domain also makes New session open on Box, and the item says that instead.
 const pfcReachPick = (off, needsBox) => ({
-  label: "Add a folder or a domain", filter: "",
-  groups: [{ title: "", note: "", items: [
+  title: "Folders and websites", note: "", items: [
     { title: "Folder it can read", kind: "folder", sub: PFC_FOLDER_PICK, add: { kind: "folder" } },
-    { title: "Domain it can reach", kind: "domain", sub: needsBox ? PFC_DOMAIN_PICK + ". It needs the Box tier: set Runs in to Box, or the save is refused." : off ? PFC_DOMAIN_PICK + ". It has no effect until the profile holds cloud access or a token." : PFC_DOMAIN_PICK, add: { kind: "domain" } },
-  ] }],
+    { title: "Domain it can reach", kind: "domain", sub: off ? PFC_DOMAIN_PICK + ". It has no effect until the profile holds cloud access or a token." : needsBox ? PFC_DOMAIN_PICK + ". " + PFC_DOMAIN_NEEDS_BOX : PFC_DOMAIN_PICK, add: { kind: "domain" } },
+  ],
 });
+
+// pfcAccessPick: what "+ Add access" offers: the cloud part's groups (none on Desk), then folders and websites.
+function pfcAccessPick(rec, c) {
+  const { off, needsBox } = pfcDomainState(rec, c);
+  const reach = pfcReachPick(off, needsBox);
+  if (pfcCloudLocked(c)) return { label: "Add access", filter: "", groups: [reach] };
+  const cloud = pfcCloudPick(rec);
+  return { label: "Add access", filter: "Filter access", groups: cloud.groups.concat([reach]) };
+}
+
+// pfcAccessDraw: the Access block in edit: every grant as a row (cloud, then folders and domains, then what is being added), the
+// token note, the Network switch, then "+ Add access" with its picker.
+function pfcAccessDraw(rec, c) {
+  const v = rec.values;
+  const list = pfvMk("div", "pfv-rows");
+  if (!pfcCloudLocked(c)) pfcCloudRows(rec, c, list);
+  pfcReachRows(rec, c, list);
+  const out = pfcFoot(rec, list, () => pfcAccessPick(rec, c), PFC_ACCESS_EMPTY);
+  const extra = [];
+  // The note comes once, after the rows, while any token is still bound.
+  if (pfcLive(v.tokens).length) extra.push(pfvMk("p", "pfv-tnote", SPAWN_TOKEN_NOTE));
+  extra.push(...pfvNetworkForm(rec));
+  out.splice(out.length - 1, 0, ...extra);
+  return out;
+}
+
+// pfcAccessAdd: pfvAddRow's hook: a folder or a domain is the reachable part's, anything else the cloud part's.
+function pfcAccessAdd(rec, what) {
+  if (what.kind === "folder" || what.kind === "domain") return pfcReachAdd(rec, what);
+  return pfcCloudLocked(pfvEditCtx()) ? "" : pfcCloudAdd(rec, what);
+}
+
+// pfcAccessValues: the three parts' values, as stored.
+function pfcAccessValues(c) {
+  return Object.assign({}, pfcCloudValues(c), pfcReachValues(c), pfvNetworkValues(c));
+}
+
+// pfcAccessNote: the footer's box line, by the part that changed. Every part belongs to a box; domains and the Network switch reach
+// running sessions too (#95), folders and credentials only the next one.
+function pfcAccessNote(rec, c) {
+  if (c.tier !== "box") return "";
+  const v = pfcAccessSettled(rec.values);
+  const was = pfcAccessSettled(pfcAccessValues(c));
+  const differs = (keys) => keys.some((k) => pfvStable(v[k]) !== pfvStable(was[k]));
+  const next = differs(["aws", "tokens", "gh", "perms", "legacy", "folders"]);
+  const live = differs(["domains", "egress_open"]);
+  if (next && live) return PFV_NEW_BOX_LIVE_DOMAINS;
+  if (live) return PFV_NEW_BOX_LIVE_NET;
+  return true;
+}
+
+// pfcAccessSettled: a row added and still blank is no change.
+function pfcAccessSettled(v) {
+  return Object.assign({}, v, {
+    gh: v.gh.filter((g) => !pfcBlankNew(g, "owner", "repos")),
+    folders: v.folders.filter((e) => !pfcBlankNew(e, "path")),
+    domains: v.domains.filter((e) => !pfcBlankNew(e, "host")),
+  });
+}
 
 function pfcReachAdd(rec, what) {
   const v = rec.values;
@@ -976,18 +1036,14 @@ async function pfcAfterConvert(name, line) {
 // are the entry's fields that must all be empty.
 const pfcBlankNew = (e, ...props) => e.fresh === true && props.every((p) => String(e[p] || "").trim() === "");
 
-pfvRegisterEditor("cloud", {
-  values: pfcCloudValues, draw: pfcCloudDraw, merge: pfcCloudMerge, check: pfcCloudCheck, add: pfcCloudAdd, remove: pfcCloudRemove,
+pfvRegisterEditor("access", {
+  values: pfcAccessValues, draw: pfcAccessDraw,
+  // Desk's cloud part is not this save's to write (it is fixed, and drawn as nothing).
+  merge: (rec, c) => Object.assign(pfcCloudLocked(c) ? {} : { cloud: pfcCloudMerge(rec) }, { reachable: pfcReachMerge(rec), network: { egress_open: rec.values.egress_open === true } }),
+  check: (rec) => pfcCloudCheck(rec) || pfcReachCheck(rec),
+  add: pfcAccessAdd, remove: pfcCloudRemove,
   // The permission rows folded open stay open when a forced close keeps the edit (see PFV_EDITORS); the open "+ Add" choice does not.
   keep: ["customise"],
-  settled: (v) => Object.assign({}, v, { gh: v.gh.filter((g) => !pfcBlankNew(g, "owner", "repos")) }),
-  // Only a box has this block, so a save always gives the next session a new box.
-  note: (rec, c) => c.tier === "box",
-});
-
-pfvRegisterEditor("reachable", {
-  values: pfcReachValues, draw: pfcReachDraw, merge: pfcReachMerge, check: pfcReachCheck, add: pfcReachAdd,
-  settled: (v) => ({ folders: v.folders.filter((e) => !pfcBlankNew(e, "path")), domains: v.domains.filter((e) => !pfcBlankNew(e, "host")) }),
-  // Domains (egress_allow) reach running sessions too (#95); folders only the next one.
-  note: (rec, c) => (c.tier === "box" ? PFV_NEW_BOX_LIVE_DOMAINS : ""),
+  settled: pfcAccessSettled,
+  note: pfcAccessNote,
 });

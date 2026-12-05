@@ -29,15 +29,13 @@ const PFV_MISSING = "Not found in Credentials";
 // Kept in step with profileedit.js PFE_AGENT_OPTIONS (the keys the Agent block's form owns); a test pins that they agree.
 const PFV_AGENT_OPTIONS = ["model", "effort", "effortLevel", "permission_mode", "skip_critical_rm_prompt"];
 const PFV_HOST_SCOPE = "Read and write, like anything else you own";
-// The title of the page section that holds Can reach on a box profile (hostAlt): what Host would reach instead of the box.
-const PFV_HOST_ALT_TITLE = "If you start it on Host instead";
 
 const pfvText = (v) => (typeof v === "string" ? v.trim() : "");
 const pfvList = (v) => (Array.isArray(v) ? v.filter((x) => typeof x === "string" && x !== "") : []);
 const pfvBinName = (p) => String(p || "").split("/").filter(Boolean).pop() || "";
 // An option counts as set when a bool is on or an enum has a value.
 const pfvSet = (v) => v === true || (typeof v === "string" && v.trim() !== "");
-const pfvRow = (kind, name, over) => Object.assign({ kind, name, sub: "", scope: "", tag: "", missing: false, applies: "" }, over);
+const pfvRow = (kind, name, over) => Object.assign({ kind, name, sub: "", scope: "", tag: "", missing: false }, over);
 
 // pfvTierOf: the tier the profile runs under, as the page shows it and as every save writes it. The stored
 // profile's own runtime when it names "box" or "host" (the document the PUT is checked against by revision);
@@ -45,7 +43,7 @@ const pfvRow = (kind, name, over) => Object.assign({ kind, name, sub: "", scope:
 // box). The list row can be stale (a failed list refetch after a save, a refetch that lands before the profile
 // does), and a stale row must neither misdraw the page nor change where the profile runs on a save with no host
 // confirm. Not the effective tier: without a box layer a boxed profile is still a boxed profile, it just cannot
-// start (that is what the Runs in block says).
+// start (that is what the Folder block says).
 function pfvTierOf(view, doc) {
   const v = view && typeof view === "object" ? view : {};
   const d = doc && typeof doc === "object" ? doc : {};
@@ -84,16 +82,15 @@ function pfvOpensOnText(view, doc, tier) {
   return pfvDep("tierOpensOnText", "./tierpick.js")(key);
 }
 
-// pfvAdvancedItems: what the Advanced block holds that is not at its default,
-// one row per setting. The starting environment counts on any tier, tagged as
-// applying to Host (a box does not use it; the value is kept for when the profile
-// runs there), and the CLAUDE.md imports row is tagged Box. Environment variables
-// are listed by name, never by value. tier is accepted for the callers that pass it and gates nothing.
+// pfvAdvancedItems: what the Advanced settings hold that is not at their default,
+// one row per setting. The starting environment counts on any tier (a box does not use it; the value is kept for when the
+// project runs on Host). Environment variables are listed by name, never by value. tier is accepted for the callers that pass
+// it and gates nothing.
 function pfvAdvancedItems(doc, tier, defs, bin) {
   const d = doc && typeof doc === "object" ? doc : {};
   const rows = [];
   if (typeof d.base === "string" && d.base !== "" && d.base !== "inherit") {
-    rows.push(pfvRow("Starting environment", d.base, { applies: "host", scope: d.base === "clean" ? "No secrets" : d.base === "login" ? "Source profile" : "" }));
+    rows.push(pfvRow("Starting environment", d.base, { scope: d.base === "clean" ? "No secrets" : d.base === "login" ? "Source profile" : "" }));
   }
   const args = pfvList(d.args);
   if (args.length) rows.push(pfvRow("Arguments", args.join(" ")));
@@ -102,7 +99,7 @@ function pfvAdvancedItems(doc, tier, defs, bin) {
   const secrets = pfvList(d.secrets);
   if (secrets.length) rows.push(pfvRow("Secrets", secrets.join(", ")));
   if (d.replyable === true) rows.push(pfvRow("Replies", "Allow replies by default"));
-  if (d.imports_off === true) rows.push(pfvRow("Files", "CLAUDE.md imports", { applies: "box", scope: "Not given to the box" }));
+  if (d.imports_off === true) rows.push(pfvRow("Files", "CLAUDE.md imports", { scope: "Not given to the box" }));
   const opts = d.options && typeof d.options === "object" && !Array.isArray(d.options) ? d.options : {};
   // The older bypass bool is the Permission mode control's now (Agent block), whatever it holds.
   const owned = pfvPerm().legacyKeysOwnedByEnum(defs, typeof bin === "string" ? bin : pfvText(d.bin));
@@ -202,21 +199,6 @@ function pfvAgentParts(view, doc) {
   return { claude, bin, model: pfvText(o.model), effort: pfvText(o.effort) || pfvText(o.effortLevel) };
 }
 
-// pfvAgentLine: "Claude Code · <model> · <effort> effort", only the parts that
-// are set, "agent's default model" when a Claude Code profile sets none. Another
-// binary is named by its binary.
-function pfvAgentLine(a) {
-  const parts = [a.claude ? "Claude Code" : a.bin || "agent"];
-  if (a.model) parts.push(a.model);
-  else if (a.claude) parts.push("agent's default model");
-  if (a.effort) parts.push(a.effort + " effort");
-  return parts.join(" · ");
-}
-
-// pfvAgentModeRows: what the Agent block's read view says about Permission mode and the critical-rm option, from the profile's own
-// options (the form's rules, spawnform.js): the mode in force (permission_mode, else Bypass from an older bypass bool that is on,
-// with its "(older form)" line), and the critical-rm option when it is on, tagged Applies to Box. An unset mode says nothing,
-// like an unset effort. Only for a command the daemon's Permission mode def applies to.
 function pfvAgentModeRows(view, doc, defs, bin) {
   const sf = pfvPerm();
   const list = Array.isArray(defs) ? defs : [];
@@ -241,7 +223,7 @@ function pfvAgentModeRows(view, doc, defs, bin) {
     }
   }
   const crit = has(sf.CRIT_RM_KEY);
-  if (crit && o[sf.CRIT_RM_KEY] === true) rows.push(pfvRow("Option", crit.label || sf.CRIT_RM_KEY, { applies: "box" }));
+  if (crit && o[sf.CRIT_RM_KEY] === true) rows.push(pfvRow("Option", crit.label || sf.CRIT_RM_KEY));
   return rows;
 }
 
@@ -278,10 +260,10 @@ function pfvAgentLogin(acct, host, accounts, boxLogin) {
 function pfvAgentBlock(view, doc, a, edit, defs, host, accounts, boxLogin) {
   const withParts = [a.model || (a.claude ? "its default model" : ""), a.effort ? a.effort + " effort" : ""].filter(Boolean);
   const main = (a.claude ? "Claude Code" : a.bin || "agent") + (withParts.length ? " with " + withParts.join(", ") : "");
-  if (!a.claude) return { id: "agent", label: "Agent", applies: "", lines: [main], rows: [], edit, add: "", count: 0, note: "" };
+  if (!a.claude) return { id: "agent", label: "Agent", lines: [main], rows: [], edit, add: "", count: 0, note: "" };
   const login = pfvAgentLogin(pfvText(pfvField(view, doc, "account")), host, accounts, boxLogin);
   const rows = pfvAgentModeRows(view, doc, defs, pfvText(pfvField(view, doc, "bin")) || a.bin);
-  const b = { id: "agent", label: "Agent", applies: "", lines: [main, login.line], rows, edit, add: "", count: rows.length, note: "" };
+  const b = { id: "agent", label: "Agent", lines: [main, login.line], rows, edit, add: "", count: rows.length, note: "" };
   if (login.tokenAction) b.tokenAction = true;
   return b;
 }
@@ -345,115 +327,194 @@ function pfvWorkspaceBlock(view, doc, host, edit) {
   const flagged = view.flagged > 0
     ? { text: pfvDep("handbackCountText", "./handbackmodel.js")(view.flagged), sel: pfvDep("handbackProfileSel", "./handbackmodel.js")(view) }
     : null;
-  return { id: "workspace", label: "Workspace", applies: "", lines: [], rows, edit, add: "", count: rows.length, note: "", notHome, flagged };
+  return { id: "workspace", label: "Workspace", lines: [], rows, edit, add: "", count: rows.length, note: "", notHome, flagged };
 }
 
-// refused: a session of this profile is refused without a box layer (see pfvUnavailable).
-// daemon: /api/meta's box_daemon_reason (#154), why a box layer that exists cannot be used right now
-// ("Docker is not running"); "" when it can, and never given while there is no layer.
-// preselect: the words of the last line, "New session opens on: ..." (pfvOpensOnText). It follows every other line, so toneAt stays put.
-// next: /api/meta's box_next_step: the third line of a box profile that is refused (no layer, or a daemon down for one of the two
-// named reasons), in place of "can't start until ..."; "" or absent keeps today's words. A host profile's quiet line never takes it.
-function pfvRunsBlock(host, copy, unavailable, reason, edit, refused, daemon, preselect, next) {
-  const b = { id: "runs", label: "Runs in", applies: "", lines: [], rows: [], edit, add: "", count: 0, note: "" };
+// pfvBoxStatus: what the Folder block says about boxes on this machine, after "New session opens on". host: the project is saved as
+// Host (its sessions do not need a box, so the reason is said quietly). unavailable: there is no box layer (reason: /api/meta's
+// box_unavailable_reason). refused: a session of this project is refused without a box layer (pfvRefusedWithoutBox). daemon:
+// /api/meta's box_daemon_reason (#154), why a box layer that exists cannot be used right now ("" when it can, never given while there
+// is no layer). next: /api/meta's box_next_step, the line a refused box project says in place of "can't start until ...".
+// -> {lines, error}: error says the first line is the red one.
+function pfvBoxStatus(host, unavailable, reason, refused, daemon, next) {
   const u = pfvUnavailable(reason, refused, next);
   const dline = daemon ? "Boxes can't start right now: " + daemon + "." : "";
-  if (daemon && host) {
-    // Quiet, like the no-layer reason below: this profile does not need a box.
-    b.lines.push("On this machine: runs as you, with your files, your network and your credentials", dline);
-  } else if (daemon) {
-    // The two named reasons refuse every session of a box profile (the layer's Prepare). Any other
-    // (the doctor pointer) is not refused there: the spawn's own docker calls may still work.
+  // Quiet, like the no-layer reason below: this project does not need a box.
+  if (daemon && host) return { lines: [dline], error: false };
+  if (daemon) {
+    // The two named reasons refuse every session of a box project (the layer's Prepare). Any other (the doctor pointer) is not
+    // refused there: the spawn's own docker calls may still work.
     const refusing = pfvDaemonRefuses(daemon);
     const step = refusing ? pfvText(next) : "";
-    b.lines.push("In a box", dline, refusing ? step || "Sessions with this profile can't start until that is fixed." : "Sessions with this profile may fail to start.");
-    b.tone = "error";
-    b.toneAt = 1;
-  } else if (host) {
-    // The spec's sentence, verbatim, on one line (spec 5.4). The muted line under it
-    // carries only the boxes-unavailable reason when there is one, quietly: not an
-    // error, this profile does not need a box.
-    b.lines.push("On this machine: runs as you, with your files, your network and your credentials", unavailable ? u.line : "");
-  } else if (unavailable) {
-    b.lines.push("In a box", u.line, u.consequence);
-    b.tone = "error";
-    b.toneAt = 1;
-  } else {
-    b.lines.push("In a box", "A container on this machine. It can write only to its " + (copy ? "private copy" : "workspace") + " and reach only what this page lists.");
+    return { lines: [dline, refusing ? step || "Sessions with this profile can't start until that is fixed." : "Sessions with this profile may fail to start."], error: true };
   }
-  b.lines.push("New session opens on: " + preselect);
-  return b;
+  if (host) return { lines: unavailable ? [u.line] : [], error: false };
+  if (unavailable) return { lines: [u.line, u.consequence], error: true };
+  return { lines: [], error: false };
 }
 
-// pfvReadView: the whole read view of one profile.
-//   o.view                 the profile's ProfileView (GET /api/profiles)
-//   o.doc                  the stored profile (GET /api/profiles/{name})
-//   o.meta, o.creds        /api/meta and /api/credentials (reachModel's inputs; meta's
-//                          github_apps and static_tokens say whether a GitHub owner's login still exists)
-//   o.githubLogins         optional: {owner: "app:<name>" | "token:<name>"} in place of the stored
-//                          profile's (an open editor says which login the form holds now)
-//   o.boxRuntime           /api/meta box_runtime: "" means no box layer; anything
-//                          else, or not loaded yet, means boxes can run
-//   o.boxUnavailableReason /api/meta box_unavailable_reason, a clause
-//   o.boxDaemonReason      /api/meta box_daemon_reason, a clause: the layer exists but its
-//                          docker daemon cannot be used right now (#154); "" or absent when it can
-//   o.boxNextStep          /api/meta box_next_step: the server's sentence for what to do about boxes now; absent or ""
-//                          keeps today's words (Runs in's third line of a refused box profile)
-//   o.bundleImports        /api/meta bundle_imports
-//   o.defs                 GET /api/options, to name an Advanced option
-// Returns {header, note, blocks}:
-//   header  {name, tier: "box"|"host", agentLine, readOnly, source}, plus desk: true for the built-in Desk (editable but for its locked blocks)
-//   note    the quiet line of a profile defined in config.json, else ""
-//   blocks  [{id, label, applies, lines, rows, edit, add, count, note}], every profile, in this order:
-//     runs, workspace, agent, cloud, reachable, network, canreach, advanced
-//     (the tier is not a fixed property of a profile: the page shows every section)
-//     canreach also carries hostAlt: true on a box profile, whose page draws it under a closed "If you start it
-//     on Host instead" and not in the sheet; false on a Host profile (the block order and ids do not change)
-//   applies "box" on cloud, reachable and network (what a Box session gets), "host" on canreach
-//           (what a Host session gets), "" on the others. A row carries it too: "host" on Advanced's
-//           Starting environment, "box" on its CLAUDE.md imports, "" otherwise.
-//   lines   the statements, the first is the headline, the rest are muted; an
-//           empty string is a line not drawn (host Runs in has a second, "" unless
-//           boxes are unavailable). In a block with tone "error", the line at
-//           toneAt is the red one. Runs in's last line is always "New session opens on: ...".
-//   rows    {kind, kindId, name, sub, scope, tag, missing} (reachModel's Item) plus, only
-//           where it applies, fix (a Not home row), action (Old-style AWS),
-//           original (a file shared from a private copy's original: a Files row
-//           that is not the CLAUDE.md imports one) or danger (the part of scope
-//           drawn red: a full-access connection's label, from the server's
-//           full_access only).
-//           A row with missing:true carries scope "Not found in Credentials",
-//           which the page draws red.
-//   edit    the block has an Edit link; add is "" or the "+ Add ..." link text.
-//   Workspace also carries notHome {label, title} (the chip) or null, and flagged {text, sel} (the hand-back link) or null; Advanced
-//   {count, open, status}; Can reach {switchToBox} (true on an editable host profile with a box layer).
-// A read-only profile (config.json or built in) has edit false and no add action
-// anywhere. Never an ARN, a token value or a reference: only names.
-function pfvReadView(o) {
+// pfvOpensOnText: the words after "New session opens on: " in the Folder block: where New session opens for this project, by the one
+// preselect rule (tierOpensOn). git: the folder check's answer for the project's folder ({repo, worktree, inside}, pfvFolderCheck on
+// the page), null while there is none or for a folder that is not git. cloneUnavailable: /api/meta's reason private copies are off
+// ("" when they work), which tierOpensOn weighs as the cards do.
+function pfvOpensOnText(view, doc, tier, git, cloneUnavailable) {
+  const p = {
+    runtime: tier,
+    clone_of: pfvText(pfvField(view, doc, "clone_of")),
+    default_cwd: pfvText(pfvField(view, doc, "default_cwd")),
+    host_drops: view.host_drops,
+    host_guardrail: view.host_guardrail,
+    host_block: view.host_block,
+  };
+  const home = (typeof window !== "undefined" && window.HOME_DIR) || "";
+  const key = pfvDep("tierOpensOn", "./tierpick.js")({ profile: p, cwd: p.clone_of || p.default_cwd, home, git: git || null, cloneUnavailable: pfvText(cloneUnavailable) });
+  return pfvDep("tierOpensOnText", "./tierpick.js")(key);
+}
+
+// pfvWebsitesLine: the Access block's Websites row (spec §8), over a ProfileView (or the stored profile): what a box of the project
+// reaches. With no credentials the box reaches any public website; once it holds them, the built-in list plus the project's own
+// websites; egress_open lifts the list.
+function pfvWebsitesLine(view) {
+  const v = view && typeof view === "object" ? view : {};
+  const bound = pfvBound(v) || (v.aws !== null && typeof v.aws === "object") || (v.github !== null && typeof v.github === "object");
+  if (!bound) return "Any public website (a list starts once it holds credentials)";
+  // egress_open on the stored profile; network "open" on a bound list row is the same posture, as the server reports it.
+  if (v.egress_open === true || v.network === "open") return "any public website";
+  const more = pfvList(v.egress_allow);
+  return "the built-in list" + (more.length ? " + " + more.length + " more: " + more.join(", ") : "");
+}
+
+// pfvLoginParts: the Claude login block's one line (spec §8: one line for both tiers) and whether it offers the token paste (#384).
+// acct is the account New session signs this project in with: its entry in GET /api/accounts ({name, login_state}), or null for
+// the default login (~/.claude on Host). A box never reads ~/.claude: the default login says what a box gets from the project's own
+// secrets (box_claude_credential), and offers the paste when that is nothing.
+function pfvLoginParts(view, acct) {
+  const v = view && typeof view === "object" ? view : {};
+  if (acct && typeof acct.name === "string" && acct.name !== "" && acct.name !== "default") {
+    const n = acct.name;
+    const st = acct.login_state;
+    if (st === "token" || st === "token_unavailable") return { text: n + " (token) · works on Host and in a box", paste: false };
+    if (st === "token_locked") return { text: n + " (token, store locked) · works on Host and in a box once the store is unlocked", paste: false };
+    if (st === "token_missing") return { text: n + " (token not found) · a box has no login", paste: false };
+    if (st === "logged_in") return { text: n + " · its login on Host; a box has no login", paste: false };
+    // Not read yet (the account list has not answered): the bare name, claiming nothing.
+    if (st === undefined) return { text: n, paste: false };
+    return { text: n + " (no login yet)", paste: false };
+  }
+  const cred = v.box_claude_credential;
+  if (cred === "yes") return { text: "default · your login on Host; a box uses the token from this project's secrets", paste: false };
+  if (cred === "locked") return { text: "default · your login on Host; a box uses its token once the store is unlocked", paste: false };
+  if (cred === "no") return { text: "default · your login on Host; a box has no login", paste: true };
+  return { text: "default · your login on Host", paste: false };
+}
+
+// pfvLoginLine: the line as text, the paste link's words included.
+function pfvLoginLine(view, acct) {
+  const p = pfvLoginParts(view, acct);
+  return p.text + (p.paste ? " · Paste a token" : "");
+}
+
+// pfvMoreSummary: the one muted line of the closed More settings block (spec §8): what is inside, in the order the open block lists it.
+// o.replies: the instance offers sidebar replies for this project's command (repliesEnabled and a claude command).
+function pfvMoreSummary(view, o) {
+  const v = view && typeof view === "object" ? view : {};
+  const parts = [v.claude === true ? "Model, effort, permissions" : "Command"];
+  if (pfvText(v.clone_of) !== "") parts.push("copy location", "shared files, bring work home");
+  parts.push("CLAUDE.md imports", "environment and args", "Never run on Host");
+  if (o && o.replies === true) parts.push("replies");
+  return parts.join(" · ");
+}
+
+// The Advanced rows the More block lists under "Environment and args".
+const PFV_ENV_KINDS = ["Starting environment", "Arguments", "Environment", "Secrets"];
+
+// pfvMoreRows: what the open More settings block lists (mock-D5): one row per setting, its value in words. a: pfvAgentParts.
+function pfvMoreRows(view, doc, a, x) {
+  const short = pfvDep("shortPath", "./fsops.js");
+  const rows = [];
+  if (a.claude) {
+    rows.push(pfvRow("Model", a.model || "agent's default"));
+    rows.push(pfvRow("Effort", a.effort || "agent's default"));
+    const mode = pfvAgentModeRows(view, doc, x.defs, pfvText(pfvField(view, doc, "bin")) || a.bin);
+    const m = mode.find((r) => r.kind === "Mode");
+    rows.push(pfvRow("Permissions", m ? m.name : "default", { sub: m ? m.sub : "" }));
+    for (const r of mode) if (r.kind === "Option") rows.push(pfvRow(r.name, "on"));
+  } else {
+    rows.push(pfvRow("Command", pfvText(pfvField(view, doc, "bin")) || a.bin || "agent"));
+  }
+  const cloneOf = pfvText(pfvField(view, doc, "clone_of"));
+  if (cloneOf) {
+    const cwd = pfvText(pfvField(view, doc, "default_cwd"));
+    rows.push(cwd ? pfvRow("Copy location", short(cwd), { scope: "read and write", mono: true, copyDir: cwd }) : pfvRow("Copy location", "made on the first session"));
+    const share = pfvList(pfvField(view, doc, "clone_share"));
+    rows.push(share.length ? pfvRow("Shared files", share.join(", "), { scope: "read only", mono: true }) : pfvRow("Shared files", "none"));
+    const merge = doc.clone_merge_home === true;
+    const auto = doc.clone_no_auto_return !== true;
+    rows.push(pfvRow("Bring work home", auto
+      ? "automatically, as box/<branch> branches in your repo" + (merge ? ", merged into the branch you have checked out" : "")
+      : "when you bring it home (automatic return is off)"));
+  }
+  if (doc.imports_off === true) rows.push(pfvRow("CLAUDE.md imports", "not given to the box"));
+  else if (x.bundleImports === true) rows.push(pfvRow("CLAUDE.md imports", "read-only copies"));
+  const adv = pfvAdvancedItems(doc, "", x.defs, pfvText(pfvField(view, doc, "bin")) || a.bin);
+  const env = adv.filter((r) => PFV_ENV_KINDS.includes(r.kind));
+  if (env.length) rows.push(...env);
+  else rows.push(pfvRow("Environment and args", "none set"));
+  // The options of Advanced (the rest of its rows but replies and the imports, which have their own rows here).
+  for (const r of adv) if (!PFV_ENV_KINDS.includes(r.kind) && r.kind !== "Replies" && r.kind !== "Files") rows.push(r);
+  rows.push(pfvRow("Never run on Host", doc.box_only === true ? "on" : "off"));
+  if (x.replies === true || doc.replyable === true) rows.push(pfvRow("Replies", doc.replyable === true ? "on" : "off"));
+  return rows;
+}
+
+// pfvAccessRows: the Access block's rows (spec §8), one per kind that has something: Cloud, GitHub, Tokens, Websites (always), Folders
+// it can read. Each kind but Websites lists its grants as items {text, tag, scope, missing, danger, action, src}: src is the reachModel
+// row the item is drawn from (what the read view's Remove opens the block with), scope its words with a small first letter.
+function pfvAccessRows(view, cloud, reachable) {
+  const short = pfvDep("shortPath", "./fsops.js");
+  const low = (t) => (typeof t === "string" && t !== "" ? t.charAt(0).toLowerCase() + t.slice(1) : "");
+  const item = (r, text) => {
+    const it = { text, tag: r.tag || "", scope: r.missing ? "" : low(r.scope), missing: r.missing === true, src: r };
+    if (typeof r.danger === "string" && r.danger !== "") it.danger = String(r.scope).startsWith(r.danger) ? low(r.danger) : r.danger;
+    if (r.action) it.action = r.action;
+    return it;
+  };
+  const rows = [];
+  const of = (kinds) => cloud.filter((r) => kinds.includes(r.kind));
+  const aws = of(["AWS", "Old-style AWS"]).map((r) => item(r, r.kind === "AWS" ? "AWS " + r.name : "Old-style AWS setting" + (r.name ? " (" + r.name + ")" : "")));
+  if (aws.length) rows.push({ kind: "Cloud", items: aws });
+  const gh = of(["GitHub"]).map((r) => item(r, r.name + (r.sub ? " (" + String(r.sub).replace(/^repo /, "") + ")" : "")));
+  if (gh.length) rows.push({ kind: "GitHub", items: gh });
+  const tok = of(["Token"]).map((r) => item(r, r.name));
+  if (tok.length) rows.push({ kind: "Tokens", items: tok });
+  rows.push({ kind: "Websites", items: [], line: pfvWebsitesLine(view) });
+  const folders = reachable.filter((r) => r.kind === "Folder").map((r) => item(r, short(r.name)));
+  if (folders.length) rows.push({ kind: "Folders it can read", items: folders });
+  return rows;
+}
+
+// pfvDetailView: what a profile holds, section by section, in the words of today's editors (the rows of reachModel, the agent line,
+// the network sentence): workspace, agent, cloud, reachable, network, advanced. The page's four blocks are made from it (pfvReadView),
+// the block editors draw their rows from it (pfv-cloud.js), and a copy lists it (profileedit.js pfvCopyList). o: pfvReadView's.
+// -> {header: {name, tier, readOnly, source}, blocks}.
+function pfvDetailView(o) {
   const x = o || {};
   const view = x.view && typeof x.view === "object" ? x.view : {};
   const doc = x.doc && typeof x.doc === "object" ? x.doc : {};
-  // Desk (#397) is a built-in you can edit, apart from the fields it fixes: those blocks are read-only and the note says why.
   const desk = view.desk === true && view.editable !== false;
   const readOnly = view.editable === false || view.source === "config" || (view.source === "builtin" && !desk);
   const edit = !readOnly;
   const fixed = (id) => desk && pfvDep("dkBlockLocked", "./desk.js")(view, id);
   const tier = pfvTierOf(view, doc);
   const host = tier === "host";
-  const unavailable = typeof x.boxRuntime === "string" && x.boxRuntime === "";
-  const copy = !host && pfvText(pfvField(view, doc, "clone_of")) !== "";
   const a = pfvAgentParts(view, doc);
-  // Whether a session of this profile is refused without a box layer (pfvRefusedWithoutBox has the rule).
-  const refused = pfvRefusedWithoutBox(view, doc, copy);
 
   const blocks = [
-    pfvRunsBlock(host, copy, unavailable, x.boxUnavailableReason, edit && !fixed("runs"), refused, unavailable ? "" : pfvText(x.boxDaemonReason), pfvOpensOnText(view, doc, tier), pfvText(x.boxNextStep)),
     pfvWorkspaceBlock(view, doc, host, edit && !fixed("workspace")),
     pfvAgentBlock(view, doc, a, edit, x.defs, host, x.accounts, x.boxLogin),
   ];
 
-  // Cloud, Also reachable and Network describe what a Box session of this profile gets, whatever tier it is stored with;
-  // Can reach says what a Host session gets. Each is tagged with the tier it applies to.
+  // Cloud, Also reachable and Network describe what a Box session of this profile gets, whatever tier it is stored with.
   const short = pfvDep("shortPath", "./fsops.js");
   const profile = Object.assign({}, view, { network: pfvPosture(view, doc, "box") });
   const m = pfvDep("reachModel", "./spawnpreview.js")({
@@ -466,51 +527,130 @@ function pfvReadView(o) {
     if (typeof it.danger === "string" && it.danger !== "") r.danger = it.danger;
     if (r.missing) r.scope = PFV_MISSING;
     if (it.kind === "Old-style AWS" && edit && !fixed("cloud")) r.action = "Move to a saved connection";
-    if (it.kind === "Domain" && pfvTierOf(view, doc) !== "box") { r.off = true; r.needsBox = true; }
-    else if (it.kind === "Domain" && !pfvBound(view)) r.off = true;
+    if (it.kind === "Domain" && !pfvBound(view)) r.off = true;
     return r;
   };
   const cloud = m.cloud.map(item), reachable = m.reachable.map(item);
   const cloudEdit = edit && !fixed("cloud");
   blocks.push({
-    id: "cloud", label: "Cloud and tokens", applies: "box", edit: cloudEdit, add: cloudEdit ? "+ Add access" : "", rows: cloud, count: cloud.length, note: m.tokenNote,
+    id: "cloud", label: "Cloud and tokens", edit: cloudEdit, add: cloudEdit ? "+ Add access" : "", rows: cloud, count: cloud.length, note: m.tokenNote,
     // The value, then its helper line (frame M2.1): the page draws them as a value and a muted line, the block in edit as one sentence.
     lines: cloud.length ? [] : ["Nothing yet", "It cannot use AWS, GitHub or any token."],
   });
   blocks.push({
-    id: "reachable", label: "Also reachable", applies: "box", edit, add: edit ? "+ Add folder or domain" : "", rows: reachable, count: reachable.length, note: "",
+    id: "reachable", label: "Also reachable", edit, add: edit ? "+ Add folder or domain" : "", rows: reachable, count: reachable.length, note: "",
     lines: reachable.length ? [] : ["Nothing yet", "It cannot read other folders or reach other domains."],
   });
-  blocks.push({ id: "network", label: "Network", applies: "box", edit, add: "", rows: [], count: 0, note: "", lines: m.network ? [m.network.line, m.network.sub] : [] });
-  blocks.push({
-    id: "canreach", label: "Can reach", applies: "host", edit: false, add: "", rows: [], count: 0, note: "",
-    lines: [
-      "Everything you can",
-      "Your whole home, your SSH keys, the Docker socket and any website.",
-      "Scoped AWS, GitHub, tokens and network limits need a box; CuliBox cannot scope them on this machine.",
-    ],
-    // Offered on a host profile only, and only when it can be used: with no box layer the reason is already in Runs in.
-    switchToBox: edit && !unavailable && host,
-    // A box profile's page draws this block outside the sheet, in a closed "If you start it on Host instead" section (DC22), not as
-    // a thing this agent will be able to do. A Host profile keeps it in the sheet.
-    hostAlt: tier === "box",
-  });
+  blocks.push({ id: "network", label: "Network", edit, add: "", rows: [], count: 0, note: "", lines: m.network ? [m.network.line, m.network.sub] : [] });
 
   const adv = pfvAdvancedItems(doc, tier, x.defs, pfvText(pfvField(view, doc, "bin")) || a.bin);
   const sentence = "Starting environment, arguments, environment variables, sidebar replies and CLAUDE.md imports.";
   blocks.push({
-    id: "advanced", label: "Advanced", applies: "", edit, add: "", rows: adv, count: adv.length, note: "",
+    id: "advanced", label: "Advanced", edit, add: "", rows: adv, count: adv.length, note: "",
     lines: [adv.length ? sentence : sentence + " All at their defaults."],
-    open: adv.length > 0, status: adv.length ? adv.length + " set" : "none set",
+    status: adv.length ? adv.length + " set" : "none set",
   });
+  return { header: { name: view.name || doc.name || "", tier, readOnly, source: view.source || "" }, blocks };
+}
+
+// pfvReadView: the project page (spec §8), as data.
+//   o.view                 the profile's ProfileView (GET /api/profiles)
+//   o.doc                  the stored profile (GET /api/profiles/{name})
+//   o.meta, o.creds        /api/meta and /api/credentials (reachModel's inputs; meta's
+//                          github_apps and static_tokens say whether a GitHub owner's login still exists)
+//   o.githubLogins         optional: {owner: "app:<name>" | "token:<name>"} in place of the stored
+//                          profile's (an open editor says which login the form holds now)
+//   o.boxRuntime           /api/meta box_runtime: "" means no box layer; anything
+//                          else, or not loaded yet, means boxes can run
+//   o.boxUnavailableReason /api/meta box_unavailable_reason, a clause
+//   o.boxDaemonReason      /api/meta box_daemon_reason, a clause: the layer exists but its
+//                          docker daemon cannot be used right now (#154); "" or absent when it can
+//   o.boxNextStep          /api/meta box_next_step: the server's sentence for what to do about boxes now; absent or ""
+//                          keeps today's words (the third line of a refused box project)
+//   o.bundleImports        /api/meta bundle_imports
+//   o.defs                 GET /api/options, to name an option
+//   o.accounts, o.boxLogin GET /api/accounts and boxlogin.js' boxLoginNow for the project (the account New session signs it in with)
+//   o.git                  the folder check's answer for the project's folder ({repo, worktree, inside}), null for none (yet)
+//   o.cloneUnavailable     /api/meta's reason private copies are off, "" when they work
+//   o.replies              the instance offers sidebar replies to this project's command
+// Returns {header, note, came, blocks}:
+//   header  {name, folder, tier, readOnly, source}, plus desk: true for the built-in Desk. folder is the project's folder as the page
+//           shows it ("" for a template); tier the stored tier every save writes (pfvTierOf), never drawn as a chip.
+//   note    the quiet line of a profile defined in config.json (or Desk's), else ""
+//   came    the project has a private copy: the page has a Came home tab
+//   blocks  [folder, access, login, more], every profile, each {id, label, lines, rows, edit, add, count, note}:
+//     folder  lines: "<folder> · git repo", "New session opens on: …", then what boxes on this machine allow (tone "error", toneAt:
+//             the red line); rows: the Not home and Merge rows of a private copy, notHome {label, title, name, bring} or null,
+//             flagged {text, sel} or null
+//     access  rows: [{kind, items, line}] (pfvAccessRows); cloud and reach: the rows of today's Cloud and tokens and Also
+//             reachable (reachModel's), which the editor draws
+//     login   lines: [the one line]; tokenAction: the line ends with the token paste
+//     more    lines: [the summary]; rows: what it holds, for when it is shown
+// A read-only profile (config.json or built in) has edit false and no add action anywhere. Never an ARN, a token value or a
+// reference: only names.
+function pfvReadView(o) {
+  const x = o || {};
+  const view = x.view && typeof x.view === "object" ? x.view : {};
+  const doc = x.doc && typeof x.doc === "object" ? x.doc : {};
+  // Desk (#397) is a built-in you can edit, apart from the fields it fixes: those parts are read-only and the note says why.
+  const desk = view.desk === true && view.editable !== false;
+  const readOnly = view.editable === false || view.source === "config" || (view.source === "builtin" && !desk);
+  const edit = !readOnly;
+  const tier = pfvTierOf(view, doc);
+  const host = tier === "host";
+  const unavailable = typeof x.boxRuntime === "string" && x.boxRuntime === "";
+  const cloneOf = pfvText(pfvField(view, doc, "clone_of"));
+  const copy = !host && cloneOf !== "";
+  const a = pfvAgentParts(view, doc);
+  const short = pfvDep("shortPath", "./fsops.js");
+  const detail = pfvDetailView(x);
+  const part = (id) => detail.blocks.find((b) => b.id === id);
+
+  const folder = cloneOf || pfvText(pfvField(view, doc, "default_cwd"));
+  const git = x.git && typeof x.git === "object" && pfvText(x.git.repo) !== "" ? x.git : null;
+  const status = pfvBoxStatus(host, unavailable, x.boxUnavailableReason, pfvRefusedWithoutBox(view, doc, copy), unavailable ? "" : pfvText(x.boxDaemonReason), pfvText(x.boxNextStep));
+  const ws = part("workspace");
+  const folderBlock = {
+    id: "folder", label: "Folder", edit, add: "", note: "",
+    lines: [folder ? short(folder) + (git ? " · git repo" : "") : "No folder: picked in New session", "New session opens on: " + pfvOpensOnText(view, doc, tier, git, x.cloneUnavailable)].concat(status.lines),
+    // A private copy's branches that did not come home and the merge switch's last result stay where the folder is.
+    rows: ws.rows.filter((r) => r.kind === "Not home" || r.kind === "Merge"), notHome: ws.notHome, flagged: ws.flagged,
+  };
+  folderBlock.count = folderBlock.rows.length;
+  if (status.error) { folderBlock.tone = "error"; folderBlock.toneAt = 2; }
+
+  const cloud = part("cloud"), reach = part("reachable");
+  const rows = pfvAccessRows(view, cloud.rows, reach.rows);
+  const access = { id: "access", label: "Access", edit, add: edit ? "+ Add access" : "", lines: [], rows, count: rows.length, note: "", cloud: cloud.rows, reach: reach.rows };
+
+  // The account New session signs the project in with: its pin, else the one it would carry from the last start (boxLogin).
+  const accounts = Array.isArray(x.accounts) ? x.accounts : [];
+  const pin = pfvText(pfvField(view, doc, "account"));
+  const bl = x.boxLogin && typeof x.boxLogin === "object" ? x.boxLogin : {};
+  const name = pin && pin !== "default" ? pin : pfvText(bl.account);
+  const acct = name && name !== "default" ? accounts.find((e) => !!e && e.name === name) || { name } : null;
+  const lp = pfvLoginParts(view, acct);
+  const login = a.claude
+    ? { id: "login", label: "Claude login", edit, add: "", lines: [lp.text], rows: [], count: 0, note: "", tokenAction: lp.paste && edit }
+    : { id: "login", label: "Claude login", edit: false, add: "", lines: ["Not used: " + (a.bin || "this agent") + " does not sign in to Claude"], rows: [], count: 0, note: "" };
+
+  const moreRows = pfvMoreRows(view, doc, a, x);
+  const more = {
+    id: "more", label: "More settings", edit, add: "", rows: moreRows, count: moreRows.length, note: "",
+    lines: [pfvMoreSummary(Object.assign({}, view, { claude: a.claude, clone_of: cloneOf }), { replies: x.replies === true })],
+  };
 
   return {
-    header: { name: view.name || doc.name || "", tier, agentLine: pfvAgentLine(a), readOnly, source: view.source || "", ...(desk ? { desk: true } : {}) },
+    header: { name: view.name || doc.name || "", folder: folder ? short(folder) : "", tier, readOnly, source: view.source || "", ...(desk ? { desk: true } : {}) },
     note: readOnly ? PFV_CONFIG_NOTE : desk ? pfvDep("dkLockModel", "./desk.js")(view).note : "",
-    blocks,
+    came: cloneOf !== "",
+    blocks: [folderBlock, access, login, more],
   };
 }
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { PFV_HOST_ALT_TITLE, pfvReadView, pfvAdvancedCount, pfvAdvancedItems, pfvUnavailable, pfvRefusedWithoutBox, pfvDaemonRefuses };
+  module.exports = {
+    pfvReadView, pfvDetailView, pfvWebsitesLine, pfvLoginLine, pfvLoginParts, pfvMoreSummary, pfvAdvancedCount, pfvAdvancedItems, pfvUnavailable,
+    pfvRefusedWithoutBox, pfvDaemonRefuses,
+  };
 }

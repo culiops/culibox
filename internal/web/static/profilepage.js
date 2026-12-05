@@ -1,16 +1,16 @@
 "use strict";
 
-// The profile overview page (spec 5.1-5.4): Settings > Profiles on the desktop
-// page is the read view of one profile, "This agent will be able to", with the
-// profiles listed nested under Profiles in the Settings nav. profileview.js
-// decides what the page says (pfvReadView); this file only draws it, so it has no
-// wording of its own beyond the page's controls. Every string drawn is server or
-// operator text and goes in through textContent only.
+// The project page (#414 spec §8; spec 5.1-5.4 before it): Settings > Projects on the desktop page is one project: its header (the
+// name, the folder under it, Start session and ⋯), the Settings tab with four blocks (Folder, Access, Claude login, More settings)
+// and, for a project with a private copy, a Came home tab (camehome.js and keptview.js, unchanged). The projects and templates are
+// listed under Projects in the Settings nav. profileview.js decides what the page says (pfvReadView); this file only draws it, so it
+// has no wording of its own beyond the page's controls. Every string drawn is server or operator text and goes in through
+// textContent only.
 //
 // Desktop only: the old form (.plist, .ped, #foot-manage) is hidden by desktop.css
 // on the page and stays for the phone's modal. Edit opens one block as a small form
-// (Runs in, Agent and Network here, Workspace in pfv-workspace.js, Cloud and tokens and
-// Also reachable in pfv-cloud.js, Advanced in pfv-advanced.js). "+ New profile" and Duplicate open the New
+// (Claude login here, Folder in pfv-workspace.js, Access in pfv-cloud.js, More settings in pfv-advanced.js, which draws the Agent
+// part from this file and the private-copy part from pfv-workspace.js). "+ New project" and Duplicate open the New
 // profile page of pfv-new.js, which replaces the profile on screen (pfvState.page). profileedit.js
 // decides what a save writes and what a refusal means; this file draws the forms, keeps
 // what the user has typed and runs the save. A block editor in a file of its own registers
@@ -33,9 +33,11 @@
 // page: "new" or "dup" while the New profile page is on screen instead of a profile (pfv-new.js; then there is no name, doc
 // or view, and the page is the record edits.draft); src what a copy is made from, back the profile Cancel returns to,
 // created the profile whose "Profile created" line the overview shows (createdBy "new": with its next steps, "dup": the line only).
+// tab: the project's tab on screen, "settings" or "came" (Came home, only a project with a private copy has it). moreOpen: More
+// settings is shown (its rows), not closed to its one line. Both go back to their start when another project is shown.
 const pfvState = {
   name: "", doc: null, view: null, openBlock: "", pending: false, errors: [], edits: {}, saved: [], warnings: [], saving: false, drawer: false,
-  page: "", src: null, back: "", created: "", createdBy: "",
+  page: "", src: null, back: "", created: "", createdBy: "", tab: "settings", moreOpen: false,
   get picker() {
     return Object.keys(this.edits).find((i) => this.edits[i].ui && this.edits[i].ui.picker === true) || "";
   },
@@ -56,16 +58,13 @@ let pfvNavKey = "";
 // The open header menu: {wrap, btn, pop}, or null.
 let pfvMenu = null;
 // The nodes the last draw made that later code reaches for: the header's "Unsaved
-// changes" note, each block's Edit button (to give focus back) and the "Saved" notes.
-let pfvRefs = { unsaved: null, edit: {}, saved: [] };
+// changes" note, each block's Edit button (to give focus back), the "Saved" notes and More settings' Show / Hide.
+let pfvRefs = { unsaved: null, edit: {}, saved: [], more: null };
 // The timer that takes "Saved" away.
 let pfvSavedTimer = null;
 const PFV_SAVED_MS = 2000;
 
-const PFV_EDIT_LABEL = {
-  runs: "Edit where it runs", workspace: "Edit workspace", agent: "Edit agent", cloud: "Edit cloud and tokens",
-  reachable: "Edit also reachable", network: "Edit network", advanced: "Edit advanced settings",
-};
+const PFV_EDIT_LABEL = { folder: "Edit folder", access: "Edit access", login: "Edit Claude login", more: "Edit more settings" };
 // The Advanced rows whose value is machine text (the rest are words).
 const PFV_MONO_KINDS = ["Arguments", "Environment", "Secrets", "Starting environment"];
 // Machine text inside a sentence: a path, a hostname, an account id, a region, an
@@ -150,7 +149,57 @@ function pfvInputs() {
     defs: typeof optionDefs !== "undefined" ? optionDefs : [],
     accounts: typeof accountsCache !== "undefined" && Array.isArray(accountsCache) ? accountsCache : [],
     boxLogin: typeof boxLoginNow === "function" && pfvState.view ? boxLoginNow(pfvState.view) : null,
+    // What the folder check said about the project's folder (pfvFolderCheck), and whether private copies work here: New session's
+    // card for it is "Box · clone" only on a git folder and only where copies work.
+    git: pfvGitNow(),
+    cloneUnavailable: typeof cloneUnavailable === "string" ? cloneUnavailable : "",
+    replies: globalThis.repliesEnabled === true && !!pfvState.view && pfvState.view.claude === true,
   };
+}
+
+// --- the folder check -----------------------------------------------------------------------------------------------
+
+// pfvFolderChecks: GET /api/workspace/check answers for this page load, per project and folder: {state: "loading" | "done", check}.
+const pfvFolderChecks = new Map();
+const pfvFolderKey = (name, folder) => name + "\n" + folder;
+
+// pfvFolderCheck: the workspace check of a project's folder (asked with the project's name, as New session asks it), once per
+// project and folder: the answer, or null when it failed. It is what tells the page a folder is a git repo ("<folder> · git repo",
+// and New session's Box · clone). A redraw follows the first answer, if that project is still on screen.
+function pfvFolderCheck(name, folder) {
+  const f = typeof folder === "string" ? folder.trim() : "";
+  if (!name || !f || typeof api !== "function") return Promise.resolve(null);
+  const key = pfvFolderKey(name, f);
+  const have = pfvFolderChecks.get(key);
+  if (have) return have.promise;
+  const ent = { state: "loading", check: null, promise: null };
+  ent.promise = Promise.resolve()
+    .then(() => api("/api/workspace/check?path=" + encodeURIComponent(f) + "&profile=" + encodeURIComponent(name)))
+    .then((chk) => (chk && typeof chk === "object" ? chk : null), () => null)
+    .then((chk) => {
+      ent.check = chk;
+      ent.state = "done";
+      if (pfvState.name === name) pfvRefresh();
+      return chk;
+    });
+  pfvFolderChecks.set(key, ent);
+  return ent.promise;
+}
+
+// pfvFolderOf: the project's folder as the page shows it: a private copy's is the folder it copies (pfFolder's rule).
+function pfvFolderOf() {
+  const d = pfvState.doc || {};
+  const v = pfvState.view || {};
+  const pick = (k) => (typeof d[k] === "string" && d[k] !== "" ? d[k] : typeof v[k] === "string" ? v[k] : "");
+  return pick("clone_of") || pick("default_cwd");
+}
+
+// pfvGitNow: the git facts of the shown project's folder from its check ({repo, worktree, inside}, tierpick.js's shape), null while
+// the answer is out or for a folder that is not git.
+function pfvGitNow() {
+  const ent = pfvState.name ? pfvFolderChecks.get(pfvFolderKey(pfvState.name, pfvFolderOf().trim())) : null;
+  const c = ent && ent.state === "done" ? ent.check : null;
+  return c && typeof c.git_repo === "string" && c.git_repo !== "" ? { repo: c.git_repo, worktree: c.git_worktree === true, inside: c.git_inside === true } : null;
 }
 
 // pfvOnPage: the desktop Settings page is showing (a phone, or a modal opened
@@ -304,10 +353,11 @@ function pfvHeadTail(hasAction) {
   return [sep, ...esc];
 }
 
-// pfvDrawHeader: the page head (frame M2.1, design digest §B1.4), the kit's page head the other five Settings pages draw
-// (settingshead.js): the name with its containment chip over the agent line (the model in mono), then Start session, the ⋯ menu
-// (or Duplicate… for a profile defined in config.json), a divider and Esc ✕. The look is desktop.css's, under #pfv.
-function pfvDrawHeader(rv, known) {
+// pfvDrawHeader: the page head (spec §8, mock-D4; frame M2.1, design digest §B1.4), the kit's page head the other five Settings pages
+// draw (settingshead.js): the name with the folder on the line under it (machine text; none for a template), then Start session, the ⋯
+// menu (or Duplicate… for a profile defined in config.json), a divider and Esc ✕. No box/host chip (#340: a project runs on both
+// tiers). The look is desktop.css's, under #pfv.
+function pfvDrawHeader(rv) {
   const h = rv.header;
   const head = pfvMk("div", "pfv-head");
   const left = pfvMk("div", "page-head-text pfv-head-main");
@@ -315,10 +365,9 @@ function pfvDrawHeader(rv, known) {
   const h1 = pfvMk("h1", "page-title", h.name);
   // A long name ellipsizes in a narrow window (desktop.css): the whole of it is one hover away.
   h1.setAttribute("title", h.name);
-  title.append(h1, pfvMk("span", "chip " + (h.tier === "host" ? "chip-host" : "chip-box"), h.tier));
-  const sub = pfvMk("p", "page-desc");
-  sub.append(...pfvMonoNodes(h.agentLine, known, "mono t-sm"));
-  left.append(title, sub);
+  title.append(h1);
+  left.append(title);
+  if (h.folder) left.append(pfvMk("p", "pfv-folder", h.folder));
   const acts = pfvMk("div", "page-actions");
   // Shown while any open block differs from what is stored; "Show" takes you to it.
   const unsaved = pfvMk("span", "pfv-unsaved");
@@ -380,16 +429,18 @@ function pfvDrawScope(r, known, o) {
 // A domain row on a profile with no credential binding: the box already reaches any public host, so it does nothing (the same rule
 // as the server's save warning, config.go AgentConfig.EgressWarning).
 const PFV_DOMAIN_NO_EFFECT = "This has no effect until the profile holds cloud access or a token: without one the box already reaches any public host.";
-// A domain on a profile that does not run in a box: the server refuses egress_allow unless runtime is "box", set explicitly
-// (config/github.go validateEgressPolicy; an empty runtime is the instance default, which may be host), so this is the line, not the one above.
-const PFV_DOMAIN_NEEDS_BOX = "A domain needs the Box tier: set Runs in to Box, or the save is refused.";
+// A domain on a project that is not saved as Box: the server takes egress_allow only with runtime "box", set explicitly
+// (config/github.go validateEgressPolicy), so the save sends Box with it (profileform.js pfAutoBox, #414 D2) and the line says so
+// beforehand. Draft (#414, R21): the old line said the save is refused, which is no longer true.
+const PFV_DOMAIN_NEEDS_BOX = "A website works in a box: saving it makes New session open on Box.";
 
 // err: a refusal that names this row (a folder that is gone, say), drawn under it in words. o: pfvDrawScope's.
 function pfvDrawRow(r, known, err, o) {
   // r.off: the row has no effect as things stand (a domain on a profile with no credential binding): dimmed, with its reason under
   // the name, and still a normal row. o.off overrides it (the editor reads the draft, not the saved profile). needsBox (on the row or
-// in o): the profile is not in the Box tier, so the domain is refused and the reason is that.
+  // in o): the project is not saved as Box, so saving the domain also makes New session open on Box, and the line says that.
   const off = o && typeof o.off === "boolean" ? o.off : r.off === true;
+  const needsBox = (o && o.needsBox === true) || r.needsBox === true;
   const row = pfvMk("div", off ? "pfv-row pfv-off" : "pfv-row");
   // The old-style AWS setting is an AWS row named for what it is (the kind column is 72px, 52px in a narrow container: "Old-style AWS" would wrap
   // in three lines); the binding's own label is its sub-line.
@@ -411,7 +462,6 @@ function pfvDrawRow(r, known, err, o) {
   else if (r.original === true || PFV_MONO_KINDS.includes(r.kind)) nm.append(pfvMk("span", "pfv-mono", r.name));
   else nm.append(...pfvMonoNodes(r.name, known));
   if (r.tag) nm.append(pfvMk("span", "pfv-tag", r.tag));
-  if (r.applies) nm.append(pfvAppliesTag(r.applies));
   id.append(nm);
   const sub = old ? r.name : r.sub;
   if (sub) {
@@ -421,7 +471,7 @@ function pfvDrawRow(r, known, err, o) {
     s.append(...(r.soft === true ? pathBreakNodes(sub, document) : pfvMonoNodes(sub, known)));
     id.append(s);
   }
-  if (off && r.kind === "Domain") id.append(pfvMk("p", "pfv-hint", (o && o.needsBox === true) || r.needsBox === true ? PFV_DOMAIN_NEEDS_BOX : PFV_DOMAIN_NO_EFFECT));
+  if (r.kind === "Domain" && (off || needsBox)) id.append(pfvMk("p", "pfv-hint", off ? PFV_DOMAIN_NO_EFFECT : PFV_DOMAIN_NEEDS_BOX));
   if (err) {
     const words = pfvMk("p", "pfv-ferr", err);
     if (o && typeof o.bad === "function") o.bad(words);
@@ -432,7 +482,7 @@ function pfvDrawRow(r, known, err, o) {
 }
 
 // pfvDrawBranches: the branches that did not come home, today's chip and per-branch
-// rows (amber, as the old list and form paint them) inside the Workspace block.
+// rows (amber, as the old list and form paint them) inside the Folder block.
 function pfvDrawBranches(notHome, rows) {
   const row = pfvMk("div", "pfv-row");
   row.append(pfvMk("span", "pfv-k", "Branches"));
@@ -507,28 +557,127 @@ function pfvDrawBody(b, known, rec) {
     add.onclick = () => pfvOpenAdd(b.id);
     body.append(add);
   }
-  // The Agent block with no Claude token for a box: paste one here. The slot holds boxlogin.js' form; the profile is not written
-  // (the paste stores a token and remembers the account for this profile's next New session only).
+  // The Claude login line of a project whose box has no login: the paste, in place (#384), at the end of the line. The slot holds
+  // boxlogin.js' form; the project is not written (the paste stores a token and remembers the account for its next New session only).
   if (b.tokenAction) {
-    const link = pfvDrawLink("Paste a setup-token", "pfv-token");
+    const line = Array.from(body.children).find((n) => hasPfvCls(n, "pfv-main"));
+    const link = pfvDrawLink("Paste a token", "pfv-token");
     const slot = pfvMk("div", "pfv-token-slot");
     link.onclick = () => boxLoginMount(slot, { rememberFor: pfvState.name, onSaved: () => pfvRender(), onCancel: () => slot.replaceChildren() });
-    body.append(link, slot);
-  }
-  // Offered by the read model only where it can be used.
-  if (b.switchToBox) {
-    const act = pfvMk("div", "pfv-stmt-act");
-    act.append(pfvKitBtn("Switch to box", "", pfvSwitchToBox));
-    body.append(act);
+    if (line) line.append(" · ", link);
+    else body.append(link);
+    body.append(slot);
   }
   return body;
 }
 
+// hasPfvCls: the node wears class `cls` (a node of this page: its className is the one source).
+const hasPfvCls = (n, cls) => !!n && typeof n.className === "string" && n.className.split(/\s+/).includes(cls);
+
+// pfvDrawAccess: the Access block's body (spec §8, mock-D4): a row per kind (Cloud, GitHub, Tokens, Websites, Folders it can read),
+// each grant one line: its name, its tag, then what it can do, or "Not found in Credentials" in red with Remove (the server refuses
+// every save until it goes), and the old-style AWS setting's "Move to a saved connection". Then "+ Add access".
+function pfvDrawAccess(b, known) {
+  const body = pfvMk("div", "pfv-body");
+  const rows = pfvMk("div", "pfv-arows");
+  for (const r of b.rows) {
+    const row = pfvMk("div", "pfv-arow");
+    row.append(pfvMk("span", "pfv-ak", r.kind));
+    const vals = pfvMk("div", "pfv-av");
+    if (typeof r.line === "string") {
+      const p = pfvMk("p", "pfv-aval");
+      p.append(...pfvMonoNodes(r.line, known));
+      vals.append(p);
+    }
+    for (const it of r.items) {
+      const p = pfvMk("p", "pfv-aval");
+      p.append(...pfvMonoNodes(it.text, known));
+      if (it.tag) p.append(" ", pfvMk("span", "pfv-tag", it.tag));
+      if (it.missing) {
+        p.append(" · ", pfvMk("span", "pfv-miss", PFV_MISSING));
+        if (b.edit) {
+          const rm = pfvDrawLink("Remove", "pfv-rm");
+          rm.setAttribute("aria-label", "Remove " + it.src.kind + " " + it.src.name);
+          rm.onclick = () => pfvOpenRemove(b.id, it.src);
+          p.append(" · ", rm);
+        }
+      } else if (it.scope) {
+        p.append(" · ");
+        const cut = it.danger ? it.scope.indexOf(it.danger) : -1;
+        if (cut >= 0) p.append(...pfvMonoNodes(it.scope.slice(0, cut), known), pfvMk("span", "c-red", it.danger), ...pfvMonoNodes(it.scope.slice(cut + it.danger.length), known));
+        else p.append(...pfvMonoNodes(it.scope, known));
+      }
+      if (it.action) {
+        const act = pfvDrawLink(it.action, "pfv-act-link");
+        act.onclick = () => pfvConvertAws();
+        p.append(" ", act);
+      }
+      vals.append(p);
+    }
+    row.append(vals);
+    rows.append(row);
+  }
+  body.append(rows);
+  if (b.add) {
+    const add = pfvDrawLink(b.add, "pfv-add");
+    add.onclick = () => pfvOpenAdd(b.id);
+    body.append(add);
+  }
+  return body;
+}
+
+// pfvDrawMore: More settings (spec §8, mock-D4/D5): closed, the one muted line of what is inside; shown, what each setting is (a row
+// per setting). Show and Hide are in the action column (pfvDrawAct); Edit only while it is shown.
+function pfvDrawMore(b, known) {
+  const body = pfvMk("div", "pfv-body");
+  body.id = "pfvmore-body";
+  if (!pfvState.moreOpen) {
+    body.append(pfvMk("p", "pfv-more-sum", b.lines[0] || ""));
+    return body;
+  }
+  const dl = pfvMk("dl", "pfv-arows");
+  for (const r of b.rows) {
+    const dd = pfvMk("dd", "pfv-aval");
+    if (r.mono === true || PFV_MONO_KINDS.includes(r.kind)) dd.append(pfvMk("span", "pfv-mono", r.name));
+    else dd.append(...pfvMonoNodes(r.name, known));
+    if (r.scope) dd.append(" · " + r.scope);
+    if (r.sub) dd.append(pfvMk("span", "pfv-asub", r.sub));
+    // The box VM cannot give a box this copy location (#383, a Mac only).
+    if (r.kind === "Copy location") {
+      const vm = pfwVMLine(pfwCopyVM(pfvState.doc && pfvState.doc.clone_of, r.copyDir, pfvRefreshMore));
+      if (vm) dd.append(pfvMk("span", "pfv-asub pfv-red", vm));
+    }
+    const row = pfvMk("div", "pfv-arow");
+    row.append(pfvMk("dt", "pfv-ak", r.kind), dd);
+    dl.append(row);
+  }
+  body.append(dl);
+  return body;
+}
+
+// pfvRefreshMore: the box VM's answer for the shown copy location landed: draw it when it has something to say, unless a block is
+// open. The redraw keeps focus on Show / Hide when it was there (the answer lands right after Show was pressed).
+function pfvRefreshMore(vm) {
+  if (!pfvState.moreOpen || pfvState.openBlock || !pfvState.doc || pfwVMLine(vm) === "") return;
+  const back = !!pfvRefs.more && document.activeElement === pfvRefs.more;
+  pfvRender();
+  if (back && pfvRefs.more && typeof pfvRefs.more.focus === "function") pfvRefs.more.focus();
+}
+
+// pfvToggleMore: Show / Hide of More settings. Focus stays on the button (it is drawn again with the block).
+function pfvToggleMore() {
+  pfvState.moreOpen = !pfvState.moreOpen;
+  pfvRender();
+  const btn = pfvRefs.more;
+  if (btn && typeof btn.focus === "function") btn.focus();
+}
+
 // pfvDrawAct: the Edit button, and the "Saved" note for a moment after a save. Only the blocks
-// that have an editor open; the others are drawn but inert until their task.
+// that have an editor open; the others are drawn but inert until their task. More settings has Show (closed) or Edit and Hide.
 function pfvDrawAct(b) {
   const act = pfvMk("div", "pfv-act");
-  if (b.edit) {
+  const more = b.id === "more";
+  if (b.edit && (!more || pfvState.moreOpen)) {
     // The kit's small ghost button (§B2 `.m2-edit`), in the block's third column: beside the value, not a link at the far edge.
     const link = pfvMk("button", "btn btn-ghost btn-sm", "Edit");
     link.type = "button";
@@ -536,6 +685,16 @@ function pfvDrawAct(b) {
     if (PFV_EDITORS[b.id]) link.onclick = () => pfvOpenBlock(b.id);
     pfvRefs.edit[b.id] = link;
     act.append(link);
+  }
+  if (more) {
+    const t = pfvMk("button", "btn btn-ghost btn-sm pfv-more-btn", pfvState.moreOpen ? "Hide" : "Show");
+    t.type = "button";
+    t.setAttribute("aria-expanded", pfvState.moreOpen ? "true" : "false");
+    t.setAttribute("aria-controls", "pfvmore-body");
+    t.setAttribute("aria-label", (pfvState.moreOpen ? "Hide" : "Show") + " more settings");
+    t.onclick = pfvToggleMore;
+    pfvRefs.more = t;
+    act.append(t);
   }
   if (pfvState.saved.includes(b.id)) {
     const note = pfvMk("span", "pfv-saved");
@@ -547,58 +706,18 @@ function pfvDrawAct(b) {
   return act;
 }
 
-// pfvDrawAdvLabel: Advanced's label, in the read view and while it is edited: the name, and under it how many are set ("none set",
-// "2 set": §A2, under the label and not after it on its line). The same h3 as every block's label: Advanced is a normal block (frame M2.1:
-// no chevron, no collapse), so there is no toggle in it.
-function pfvDrawAdvLabel(b) {
-  const label = pfvMk("h3", "pfv-label", b.label);
-  label.append(pfvMk("span", "pfv-advst", b.status));
-  return label;
-}
-
-// pfvDrawAdvanced: the last block of the card. With something set its value is the list of what is; with nothing set it is the helper
-// (b.lines[0]: "Starting environment, arguments, environment variables, sidebar replies and CLAUDE.md imports. All at their defaults."). Edit is in column 3.
-function pfvDrawAdvanced(b, known) {
-  const sec = pfvMk("section", "pfv-block");
-  sec.dataset.block = b.id;
-  const body = pfvMk("div", "pfv-body pfv-adv-body");
-  if (b.count > 0) {
-    const dl = pfvMk("dl", "pfv-dl");
-    for (const r of b.rows) {
-      const dd = pfvMk("dd");
-      if (PFV_MONO_KINDS.includes(r.kind)) dd.append(pfvMk("span", "pfv-mono", r.name));
-      else dd.append(...pfvMonoNodes(r.name, known));
-      if (r.scope) dd.append(" ", pfvMk("span", "pfv-muted", r.scope));
-      if (r.applies) dd.append(" ", pfvAppliesTag(r.applies));
-      dl.append(pfvMk("dt", "", r.kind), dd);
-    }
-    body.append(dl);
-  } else {
-    body.append(pfvMk("p", "pfv-adv-sum", b.lines[0] || ""));
-  }
-  sec.append(pfvDrawAdvLabel(b), body, pfvDrawAct(b));
-  return sec;
-}
-
-// pfvAppliesTag: the neutral tag that says which tier a block, row or Advanced entry applies to ("Applies to Box" / "Applies to Host").
-function pfvAppliesTag(applies) {
-  return pfvMk("span", "pfv-applies", "Applies to " + (applies === "host" ? "Host" : "Box"));
-}
-
-// pfvDrawLabel: a block's h3 label, with its Applies to tag after the name when it has one.
+// pfvDrawLabel: a block's h3 label.
 function pfvDrawLabel(b) {
-  const h = pfvMk("h3", "pfv-label", b.label);
-  if (b.applies) h.append(" ", pfvAppliesTag(b.applies));
-  return h;
+  return pfvMk("h3", "pfv-label", b.label);
 }
 
 function pfvDrawBlock(b, known) {
   const rec = pfvState.edits[b.id];
   if (rec) return pfvDrawEditBlock(b, rec, known);
-  if (b.id === "advanced") return pfvDrawAdvanced(b, known);
   const sec = pfvMk("section", "pfv-block");
   sec.dataset.block = b.id;
-  sec.append(pfvDrawLabel(b), pfvDrawBody(b, known), pfvDrawAct(b));
+  const body = b.id === "access" ? pfvDrawAccess(b, known) : b.id === "more" ? pfvDrawMore(b, known) : pfvDrawBody(b, known);
+  sec.append(pfvDrawLabel(b), body, pfvDrawAct(b));
   return sec;
 }
 
@@ -619,7 +738,7 @@ function pfvRender() {
   // The New profile page (pfv-new.js) is drawn from its record, not from a profile.
   const draft = pfvState.page ? pfvState.edits.draft : null;
   if (draft && PFV_EDITORS.draft) {
-    pfvRefs = { unsaved: null, edit: {}, saved: [] };
+    pfvRefs = { unsaved: null, edit: {}, saved: [], more: null };
     root.replaceChildren(...PFV_EDITORS.draft.draw(draft, pfvEditCtx()));
     pfvDrawn = "";
     return;
@@ -630,36 +749,104 @@ function pfvRender() {
     return;
   }
   const rv = pfvReadView(pfvInputs());
-  pfvRefs = { unsaved: null, edit: {}, saved: [] };
+  pfvRefs = { unsaved: null, edit: {}, saved: [], more: null };
   const o = pfvState.doc.options && typeof pfvState.doc.options === "object" ? pfvState.doc.options : {};
   const known = typeof o.model === "string" && o.model !== "" ? [o.model] : [];
-  const heading = pfvMk("h2", "pfv-sheet-h", "This agent will be able to");
-  // "One-click starts" (#397, desk.js): the setting of the Desk button, at the top of Settings › Profiles whichever profile is shown.
+  // A project without a private copy has no Came home tab, so it is never on it.
+  if (!rv.came) pfvState.tab = "settings";
+  // "One-click starts" (#397, desk.js): the setting of the Desk button, at the top of Settings › Projects whichever project is shown.
   const kids = [...(typeof dkOneClickSlot === "function" ? [dkOneClickSlot()] : []), ...pfvDrawErrors(), pfvDrawHeader(rv, known)];
   if (rv.note) kids.push(pfvDrawNote(rv.note));
-  for (const w of pfvState.warnings) kids.push(pfvMk("p", "pfv-warn", w));
-  // Right after Create: what the new profile may need next (pfv-new.js).
-  if (pfvState.created !== "" && pfvState.created === pfvState.name) kids.push(pfvNextSteps(rv));
-  kids.push(heading, ...pfvDrawSheets(rv, known));
-  // A box profile's Can reach is what Host would reach, not what this agent will be able to do: its own section, closed (DC22).
-  // The summary is the native control. It sits outside the sheets, so a block in edit never splits around it.
-  for (const b of rv.blocks) if (b.hostAlt) kids.push(pfvDrawHostAlt(b));
-  // What boxes keep for this profile (keptview.js): drawn from what was last fetched, refreshed by pfvShow.
-  // Before it, what came home from a private copy (camehome.js): empty for a profile that is not one.
-  kids.push(cameHomeHost(pfvState.name), keptHost(pfvState.name));
+  const tabs = pfvDrawTabs(rv);
+  if (tabs) kids.push(tabs);
+  const panel = pfvMk("div", "pfv-tabpanel");
+  panel.id = "pfv-tabpanel";
+  if (tabs) {
+    panel.setAttribute("role", "tabpanel");
+    panel.setAttribute("aria-labelledby", "pfvtab-" + pfvState.tab);
+  }
+  if (pfvState.tab === "came") {
+    // Came home (spec §8, mock-D9): today's two panels, unchanged. What came home from the private copy (camehome.js), then what boxes
+    // keep for the project (keptview.js), both drawn from what was last fetched and refreshed by pfvShow.
+    panel.append(cameHomeHost(pfvState.name), keptHost(pfvState.name));
+  } else {
+    for (const w of pfvState.warnings) panel.append(pfvMk("p", "pfv-warn", w));
+    // Right after Create: what the new profile may need next (pfv-new.js).
+    if (pfvState.created !== "" && pfvState.created === pfvState.name) panel.append(pfvNextSteps(rv));
+    panel.append(...pfvDrawSheets(rv, known));
+    // A project with no private copy has no Came home tab: what boxes keep for it (keptview.js) stays under its settings.
+    if (!rv.came) panel.append(keptHost(pfvState.name));
+  }
+  kids.push(panel);
   root.replaceChildren(...kids);
   pfvMenu = null;
   pfvDrawn = pfvKey();
+  // Whether the folder is a git repo (the Folder block's "· git repo" and New session's card): asked once per project and folder.
+  pfvFolderCheck(pfvState.name, pfvFolderOf());
 }
 
-// pfvDrawHostAlt: the block a box profile's page shows as the Host alternative, in a native <details> closed by default.
-function pfvDrawHostAlt(b) {
-  const d = pfvMk("details", "pfv-hostalt");
-  d.append(pfvMk("summary", "", PFV_HOST_ALT_TITLE), pfvDrawBlock(b, []));
-  return d;
+// pfvCameLabel: the second tab's words: "Came home (N)" once the branches have been read, N the box/* branches waiting (camehome.js).
+function pfvCameLabel(name) {
+  const n = typeof cameHomeCount === "function" ? cameHomeCount(name) : null;
+  return "Came home" + (typeof n === "number" ? " (" + n + ")" : "");
 }
 
-// pfvDrawSheets: the blocks as cards. One card holds them all (frame M2.1: Advanced is its last block); a block in edit is the card of its
+// pfvCameTabPaint: the branches were read again (camehome.js): the tab says the new count, in place.
+function pfvCameTabPaint() {
+  const b = document.getElementById("pfvtab-came");
+  if (b && pfvState.name) b.textContent = pfvCameLabel(pfvState.name);
+}
+
+// pfvDrawTabs: Settings · Came home (N) (spec §8), only for a project with a private copy: a kit-less tab strip (spec §19), two
+// buttons in a tablist. The lit one is the one Tab reaches (aria-selected, tabindex 0); the arrow keys, Home and End move between them
+// and show the one they land on.
+function pfvDrawTabs(rv) {
+  if (!rv.came) return null;
+  const bar = pfvMk("div", "pfv-tabs");
+  bar.setAttribute("role", "tablist");
+  bar.setAttribute("aria-label", rv.header.name);
+  const ids = ["settings", "came"];
+  const tabs = ids.map((id) => {
+    const on = pfvState.tab === id;
+    const b = pfvMk("button", "pfv-tab" + (on ? " on" : ""), id === "came" ? pfvCameLabel(pfvState.name) : "Settings");
+    b.type = "button";
+    b.id = "pfvtab-" + id;
+    b.setAttribute("role", "tab");
+    b.setAttribute("aria-selected", on ? "true" : "false");
+    b.setAttribute("aria-controls", "pfv-tabpanel");
+    b.setAttribute("tabindex", on ? "0" : "-1");
+    b.onclick = () => pfvSetTab(id);
+    return b;
+  });
+  bar.addEventListener("keydown", (ev) => {
+    const at = ids.indexOf(pfvState.tab);
+    const to = ev.key === "ArrowRight" ? (at + 1) % ids.length : ev.key === "ArrowLeft" ? (at + ids.length - 1) % ids.length : ev.key === "Home" ? 0 : ev.key === "End" ? ids.length - 1 : -1;
+    if (to < 0) return;
+    ev.preventDefault();
+    pfvSetTab(ids[to]);
+  });
+  bar.append(...tabs);
+  return bar;
+}
+
+// pfvSetTab: show the Settings or the Came home tab. Refused in place while a block holds changes (as an Edit elsewhere is): they are
+// not dropped by a tab. A block open with no change closes. Focus goes to the tab that is shown.
+function pfvSetTab(id) {
+  if (id !== "settings" && id !== "came") return false;
+  if (id === pfvState.tab) return true;
+  if (pfvAnyDirty()) {
+    pfvNudge();
+    return false;
+  }
+  pfvDropEdits();
+  pfvState.tab = id;
+  pfvRender();
+  const b = document.getElementById("pfvtab-" + id);
+  if (b && typeof b.focus === "function") b.focus();
+  return true;
+}
+
+// pfvDrawSheets: the blocks as cards. One card holds them all (frame M2.1); a block in edit is the card of its
 // own (frame M2.2, §B3: "the editing block as its own card"), with the blocks before it in one card and the blocks after it in another,
 // so the card holds the form and its foot and nothing else. Two blocks open at once (a refusal opens a second form) are two cards.
 function pfvDrawSheets(rv, known) {
@@ -667,7 +854,6 @@ function pfvDrawSheets(rv, known) {
   let card = null;
   let cardOpen = false;
   for (const b of rv.blocks) {
-    if (b.hostAlt) continue; // drawn by pfvDrawHostAlt, under the sheets
     const open = !!pfvState.edits[b.id];
     if (card === null || open || cardOpen) {
       card = pfvMk("div", "pfv-sheet");
@@ -746,6 +932,8 @@ async function pfvShow(name) {
     pfvDropEdits();
     pfvState.errors = [];
     pfvState.warnings = [];
+    pfvState.tab = "settings";
+    pfvState.moreOpen = false;
     pfvClearSaved();
     // Leaving the New profile page, and the first steps of a profile that is not the one on screen.
     pfvState.page = "";
@@ -868,15 +1056,11 @@ async function pfvReset() {
 // but its Edit link does nothing; one that a refused save opens
 // is drawn read-only with the refusal under the row it names, so the user can see what is wrong.
 const PFV_EDITORS = {
-  runs: { values: pfvRunsValues, draw: pfvRunsForm, merge: pfvRunsMerge, note: pfvRunsNote, hideSave: pfvRunsHideSave, saveLabel: pfvRunsSaveLabel },
-  // The command typed under "Other command..." waits behind the select when another command is picked, for the way back.
-  agent: { values: pfvAgentValues, draw: pfvAgentForm, merge: pfvAgentMerge, fields: true, keep: ["binOther", "otherText"] },
-  network: { values: pfvNetworkValues, draw: pfvNetworkForm, note: pfvNetworkNote },
+  login: { values: pfvLoginValues, draw: pfvLoginForm, merge: (rec) => ({ account: rec.values.account }), fields: true },
 };
 
-// pfvRegisterEditor: the seam for an editor that lives in its own script (pfv-workspace.js, and the
-// Cloud and tokens, Also reachable and Advanced scripts after it). It runs while the page loads, before
-// the first draw, which is when the Edit links are wired.
+// pfvRegisterEditor: the seam for an editor that lives in its own script (pfv-workspace.js's Folder, pfv-cloud.js's Access and
+// pfv-advanced.js's More settings). It runs while the page loads, before the first draw, which is when the Edit links are wired.
 function pfvRegisterEditor(id, spec) {
   if (PFV_EDITORS[id]) throw new Error("profile block editor registered twice: " + id);
   PFV_EDITORS[id] = spec;
@@ -1220,7 +1404,7 @@ async function pfvSwitch(name) {
   return true;
 }
 
-// pfvAllowHost: the Access tab's "Open <profile> with <host> filled in" (#388): Settings on the profile's Also reachable, with a
+// pfvAllowHost: the Access tab's "Open <profile> with <host> filled in" (#388): Settings on the project's Access block, with a
 // new, unsaved Domain row holding `host`. Nothing is saved: the user reads the row and presses Save, and the editor's own checks
 // run then. Answers "added", "present" (the profile already lists the host: the block is open, no second row), "refused" (the
 // profile cannot be edited, or an open block holds changes: the page's own refusal shows and nothing is replaced) or
@@ -1237,15 +1421,17 @@ async function pfvAllowHost(name, host) {
   await pfvShow(name);
   if (pfvState.name !== name || !pfvState.doc) return "unavailable";
   // A block that holds changes is not added to: the same refusal as an Edit on another block.
-  const open = pfvState.edits.reachable;
+  const open = pfvState.edits.access;
   if (open && pfvEditDirty(open)) {
     pfvNudge();
     return "refused";
   }
-  if (!pfvOpenBlock("reachable")) return "refused";
-  const rec = pfvState.edits.reachable;
+  // The Settings tab is where the block is.
+  if (pfvState.tab !== "settings" && !pfvSetTab("settings")) return "refused";
+  if (!pfvOpenBlock("access")) return "refused";
+  const rec = pfvState.edits.access;
   if (rec && rec.values && pfcLive(rec.values.domains).some((e) => e.host.trim() === host)) return "present";
-  return pfvAddRow("reachable", { kind: "domain", host }) ? "added" : "refused";
+  return pfvAddRow("access", { kind: "domain", host }) ? "added" : "refused";
 }
 
 // pfvTabLeave: another Settings tab (shell.js settingsLeave). Profiles itself is not leaving.
@@ -1522,11 +1708,9 @@ function pfvPageLeave(why) {
 // Cancel and Save, is the last row of it, across the card's full width (the section's grid is the label's and the form's; pfvRender
 // puts the section in a card of its own).
 function pfvDrawEditBlock(b, rec, known) {
-  // Advanced keeps its label while it is edited (the name and what is set under it, as in the read view).
-  const adv = b.id === "advanced";
   const sec = pfvMk("section", "pfv-block pfv-editing");
   sec.dataset.block = b.id;
-  const body = pfvMk("div", "pfv-body pfv-edit-body" + (adv ? " pfv-adv-body" : ""));
+  const body = pfvMk("div", "pfv-body pfv-edit-body");
   const top = pfvMk("div", "pfv-top");
   const form = pfvMk("div", "pfv-form" + (PFV_EDITORS[b.id] && PFV_EDITORS[b.id].fields ? " pfv-fields" : ""));
   // The D9 question (keephosts.js) sits under the form, in the form's column; empty unless the edit is a project's first credential.
@@ -1540,8 +1724,7 @@ function pfvDrawEditBlock(b, rec, known) {
   const save = pfvKitBtn("Save", "btn-primary", () => pfvSaveBlock(b.id));
   foot.append(status, discard, save);
   body.append(top, form, keep);
-  const label = adv ? pfvDrawAdvLabel(b) : pfvDrawLabel(b);
-  sec.append(label, body, foot);
+  sec.append(pfvDrawLabel(b), body, foot);
   rec.block = b;
   rec.known = known;
   rec.nodes = { sec, top, form, keep, status, discard, save };
@@ -1601,7 +1784,7 @@ function pfvBoxNote(rec, c) {
     return typeof n === "string" ? n : n ? PFV_NEW_BOX : "";
   }
   // A block that is only showing a refusal: its bindings and paths belong to a box.
-  return c.tier === "box" && (rec.id === "cloud" || rec.id === "reachable") ? PFV_NEW_BOX : "";
+  return c.tier === "box" && rec.id === "access" ? PFV_NEW_BOX : "";
 }
 
 function pfvPaintEdit(rec) {
@@ -1631,20 +1814,20 @@ function pfvPaintEdit(rec) {
 
 // --- editing: the first credential keeps the websites (D9, keephosts.js) --------------------------------------------------
 
-// pfvKeepBlock: the block whose edit can add the first binding: today's Cloud and tokens (Task 11's Access block takes the id).
-const pfvKeepBlock = (id) => id === "cloud" || id === "access";
+// pfvKeepBlock: the block whose edit can add the first binding: the Access block.
+const pfvKeepBlock = (id) => id === "access";
 
 // pfvDraftDoc: the profile as a save of the blocks in `ids` would write it, before the tier question and the confirm: the loaded
-// profile with each block's values merged in (Runs in last, as the save does).
+// profile with each block's values merged in (Folder last, as the save does: the tier it writes depends on what the rest holds).
 function pfvDraftDoc(ids, c) {
   let doc = pfvState.doc;
   let tierMerged = false;
-  const order = ids.filter((i) => i !== "runs").concat(ids.filter((i) => i === "runs"));
+  const order = ids.filter((i) => i !== "folder").concat(ids.filter((i) => i === "folder"));
   for (const i of order) {
     const r = pfvState.edits[i];
     if (r.values) {
       doc = pfvMergeBlock(doc, i, PFV_EDITORS[i].merge ? PFV_EDITORS[i].merge(r, c) : r.values);
-      if (i === "runs") tierMerged = true;
+      if (i === "folder") tierMerged = true;
     }
   }
   return { doc, tierMerged };
@@ -1921,70 +2104,14 @@ function pfvSegCtl(rec, key, choices, value, onPick, labelOf) {
 // so a save can never quietly drop it.
 const pfvWithValue = (choices, value) => (value !== "" && !choices.includes(value) ? choices.concat([value]) : choices);
 
-// --- Runs in -----------------------------------------------------------------------------------------
+// --- Folder: New session opens on (pfv-workspace.js draws it) ---------------------------------------------------------------------
 
-function pfvRunsValues(c) {
-  return { tier: c.tier, boxOnly: c.doc.box_only === true };
-}
-
-function pfvRunsMerge(rec, c) {
-  return { tier: rec.values.tier, boxAvailable: c.boxAvailable, boxOnly: rec.values.boxOnly };
-}
-
-// Said when Host is picked on a profile locked to the box. The server refuses the same save (S1); this is asked first, so no
+// Said when Host is picked on a project locked to the box. The server refuses the same save (S1); this is asked first, so no
 // host-switch question opens for a save that cannot go.
 const PFV_BOX_ONLY_HOST = "Box only is on, so this profile cannot be saved as host. Turn Box only off first.";
 
-// The consequence line is for a box that stays a box; choosing host asks the host question instead.
-function pfvRunsNote(rec, c) {
-  return c.tier === "box" && rec.values.tier === "box";
-}
-
-// A private copy runs only in a box, and the switch never guesses which folder an uncontained agent writes to.
-function pfvRunsHideSave(rec, c) {
-  return rec.values.tier === "host" && pfvHostRefusal(c.doc) !== "";
-}
-
 // Choosing host on a profile that is not host: Save is the way into it, and it asks (pfvConfirmHost).
 const pfvToHostPending = (rec, c) => rec.values.tier === "host" && c.tier !== "host";
-function pfvRunsSaveLabel(rec, c) {
-  return pfvToHostPending(rec, c) ? "Save as host…" : "";
-}
-
-// pfvRemovalCount: one kind of what host removes, as the Runs in consequence line counts it: "2 AWS connections".
-const PFV_REMOVAL_COUNT = new Map([
-  ["AWS connections", ["AWS connection", "AWS connections"]], ["Tokens", ["token", "tokens"]],
-  ["Folders it can read", ["folder it can read", "folders it can read"]], ["Websites", ["website", "websites"]],
-]);
-function pfvRemovalCount(r) {
-  const n = r.names.length;
-  // The open-internet switch is listed under Websites with no names (profileedit.js pfvHostRemovals).
-  if (r.kind === "Websites" && n === 0) return "open access to websites";
-  const word = PFV_REMOVAL_COUNT.get(r.kind);
-  if (word) return n + " " + word[n === 1 ? 0 : 1];
-  if (r.kind === "Old-style AWS") return "the old-style AWS setting";
-  return r.kind;
-}
-
-// The consequence under the cards (the mockup's when-host and when-box lines).
-const PFV_HOST_RISK = "its sessions run with your whole home, your SSH keys and the Docker socket";
-function pfvHostConsequence(doc) {
-  // The lock is in pfvHostRemovals for the confirms, but this line sits beside the Box only checkbox, whose pre-check refuses a
-  // ticked lock and whose untick leaves nothing to list: it never names it.
-  const rm = pfvHostRemovals(doc).filter((r) => r.kind !== "Never run on Host");
-  const name = typeof doc.name === "string" && doc.name !== "" ? doc.name : pfvState.name;
-  if (rm.length === 0) return "Its sessions run with your whole home, your SSH keys and the Docker socket.";
-  return "A host profile cannot hold box-only access. Saving removes " + pfvJoin(rm.map(pfvRemovalCount)) + " from " + name + ", and " + PFV_HOST_RISK + ".";
-}
-function pfvBoxConsequence(doc) {
-  const p = pfvMk("p", "pfv-consq");
-  const cwd = typeof doc.default_cwd === "string" && doc.default_cwd !== "" ? doc.default_cwd : "";
-  p.append("In a box, sessions can write only to ");
-  if (cwd) p.append(pfvMk("span", "pfv-mono", shortPath(cwd)));
-  else p.append("their workspace");
-  p.append(". After saving you can add cloud access, GitHub, tokens, folders and domains here.");
-  return p;
-}
 
 // --- the host confirm ---
 
@@ -2033,31 +2160,6 @@ async function pfvConfirmHost(doc) {
   }));
 }
 
-// pfvOpenWorkspace: the link under the private-copy refusal. The host choice cannot be saved, so it goes (the
-// Runs in block closes with its change) and Workspace opens, where the user picks the folder explicitly.
-// Another block's changes are not this link's to drop: they refuse the open, in place, as an Edit would.
-function pfvOpenWorkspace() {
-  if (Object.values(pfvState.edits).some((r) => r.id !== "runs" && pfvEditDirty(r))) {
-    pfvNudge();
-    return false;
-  }
-  pfvCloseBlock(true, "runs");
-  return pfvOpenBlock("workspace");
-}
-
-// pfvSwitchToBox: the host read view's "Switch to box": Runs in opens with Box chosen. Nothing is restored and
-// nothing is saved until Save; refused in place while another block holds changes, as an Edit would be.
-function pfvSwitchToBox() {
-  if (!pfvOpenBlock("runs")) return false;
-  const rec = pfvState.edits.runs;
-  if (!rec || !rec.values) return false;
-  rec.values.tier = "box";
-  pfvChanged(rec, "runtime");
-  const r = rec.fields["tier-box"];
-  if (r && !r.disabled && typeof r.focus === "function") r.focus();
-  return true;
-}
-
 function pfvCard(rec, key, o) {
   // The kit's option card (§D `.m2-opt`, desktop.css `.opt-card`): the chosen one is-on, filled --raise; .pfv-card lays the radio and the words out.
   const lab = pfvMk("label", "opt-card pfv-card" + (o.checked ? " is-on" : "") + (o.disabled ? " pfv-off" : ""));
@@ -2074,8 +2176,11 @@ function pfvCard(rec, key, o) {
   return lab;
 }
 
+// What Host is, in one line: the Host card's here, and the Folder block's under its Host choice (pfv-workspace.js).
+const PFV_HOST_LINE = "Runs as you, with your files, your network and your credentials.";
+
 // pfvTierCards: the two cards of "Where it runs", the one place their words are: In a box (Recommended, with "Docker found" or why
-// there are no boxes) and On this machine. Runs in (above) and the New profile and Duplicate page (pfv-new.js) draw them. o:
+// there are no boxes) and On this machine. The New profile and Duplicate page (pfv-new.js) draws them. o:
 // {tier, pick(tier), group, host, boxOff}: the lit tier, what choosing a card does, the radio group (a name apart from other
 // forms'), false for no host card, and whether the Box card is off (default: when there are no boxes). The cards are registered
 // on rec as tier-box and tier-host.
@@ -2090,51 +2195,10 @@ function pfvTierCards(rec, c, o) {
   if (o.host !== false) {
     cards.push(pfvCard(rec, "tier-host", {
       group: o.group, checked: o.tier === "host", disabled: false, title: "On this machine", chip: "", pick: () => o.pick("host"),
-      lines: [pfvMk("span", "pfv-card-d", "Runs as you, with your files, your network and your credentials.")],
+      lines: [pfvMk("span", "pfv-card-d", PFV_HOST_LINE)],
     }));
   }
   return cards;
-}
-
-function pfvRunsForm(rec, c) {
-  const v = rec.values;
-  const cards = pfvTierCards(rec, c, { tier: v.tier, pick: (tier) => {
-    v.tier = tier;
-    // The tier is what the Box only refusal was about (Host picked while it is on), so picking again retires it too.
-    rec.ferrs = rec.ferrs.filter((e) => !pfvFieldIs(e.field, "box_only"));
-    pfvChanged(rec, "runtime");
-  } });
-  // The control to focus on open: the one that is lit and can be used.
-  rec.first = [rec.fields["tier-box"], rec.fields["tier-host"]].find((r) => r.checked && !r.disabled) || rec.fields["tier-host"];
-  const fs = pfvMk("fieldset", "pfv-field pfv-choice");
-  fs.append(pfvMk("legend", "pfv-flabel", "Where it runs"), ...cards);
-  const out = [fs];
-  const err = pfvFerr(rec, "runtime");
-  if (err) {
-    const words = pfvMk("p", "pfv-ferr", err);
-    pfvBad(rec, rec.first, words);
-    out.push(words);
-  }
-  const refusal = v.tier === "host" ? pfvHostRefusal(c.doc) : "";
-  // A box profile choosing host: what that costs. A private copy gets the refusal below instead.
-  if (pfvToHostPending(rec, c) && !refusal) out.push(pfvMk("p", "pfv-consq", pfvHostConsequence(c.doc)));
-  // A host profile choosing box: where it will write, and that the cloud blocks come back empty.
-  if (v.tier === "box" && c.tier === "host") out.push(pfvBoxConsequence(c.doc));
-  if (refusal) {
-    const p = pfvMk("p", "pfv-refuse");
-    p.setAttribute("role", "alert");
-    const link = pfvDrawLink("Open Workspace", "");
-    link.onclick = pfvOpenWorkspace;
-    p.append(refusal, " ", link);
-    out.push(p);
-  }
-  // host_block is now only the box_only lock, so the checkbox is the stored lock and nothing else: a binding or context paths do
-  // not tick it (a Host run of the profile is the user's choice: bindings are its default credentials, context paths are dropped; see
-  // pfvHostConsequence for saving it as host). Once Host is picked a ticked lock is refused by
-  // the pre-check, and an unticked one saves as host.
-  out.push(pfaCheckbox(rec, "box_only", "Box only: never offer Host for this profile", "", v.boxOnly,
-    (on) => { v.boxOnly = on; pfvChanged(rec, "box_only"); }, null));
-  return out;
 }
 
 // --- Agent -------------------------------------------------------------------------------------------------
@@ -2164,13 +2228,13 @@ function pfvLegacyKey(c) {
 }
 
 // pfvUnownedBypassDef: the older bypass bool the enum does not own (so Advanced draws it) that reads true now, from its pending
-// Advanced edit, else the stored value; null when none does. A mode that is set supersedes it, as on the server.
+// edit in More settings, else the stored value; null when none does. A mode that is set supersedes it, as on the server.
 function pfvUnownedBypassDef(c, options) {
   if (options[PERM_MODE_KEY]) return null;
   const bin = pfaBin(c);
   const owned = legacyKeysOwnedByEnum(c.defs, bin);
-  const adv = pfvState.edits.advanced;
-  const pending = adv && adv.values && adv.values.options ? adv.values.options : {};
+  const more = pfvState.edits.more;
+  const pending = more && more.values && more.values.advOptions ? more.values.advOptions : {};
   const stored = pfvStoredOptions(c.doc);
   return c.defs.find((d) => d && d.type === "bool" && d.flag === LEGACY_BYPASS_FLAG && !owned.includes(d.key) && optApplies(d, bin)
     && (Object.prototype.hasOwnProperty.call(pending, d.key) ? pending[d.key] === true : stored[d.key] === true)) || null;
@@ -2288,32 +2352,26 @@ function pfvPermModeField(rec, c, d) {
   return pfvFieldBox(rec, key, d.label || d.key, pfvSegCtl(rec, key, choices, st.mode, pick, permModeLabel), hint, "fieldset");
 }
 
-// pfvAgentBoolRows: a bool the Agent block owns, as a checkbox with its Applies to tag, then what it means. The only one today is
-// the box-only critical-rm option: dimmed unless the run is in Bypass; once on offer, both lines show, the clone's plain one and
-// the in-place warning, because the tier is picked at New session.
+// pfvAgentBoolRows: a bool the Agent part owns, as a checkbox, then what it means. The only one today is the box-only critical-rm
+// option: dimmed unless the run is in Bypass; once on offer, both lines show, the clone's plain one and the in-place warning, because
+// the tier is picked at New session.
 function pfvAgentBoolRows(rec, c, d) {
   const v = rec.values;
   const key = "options." + d.key;
   const st = pfvPermState(rec, c);
   const on = st.bypass && v.options[d.key] === true;
-  const box = pfaCheckbox(rec, key, d.label || d.key, CRIT_RM_COPY.detail, on, (now) => { v.options[d.key] = now; pfvChanged(rec, key); }, pfvAppliesTag("box"), !st.bypass);
+  const box = pfaCheckbox(rec, key, d.label || d.key, CRIT_RM_COPY.detail, on, (now) => { v.options[d.key] = now; pfvChanged(rec, key); }, !st.bypass);
   if (!st.bypass) return [box, pfvMk("p", "pfv-consq", CRIT_RM_COPY.needsBypass)];
   return [box, pfvMk("p", "pfv-consq", CRIT_RM_COPY.clone), pfvMk("div", "warnbox", CRIT_RM_COPY.inPlace)];
 }
 
+// pfvAgentForm: the Agent part of More settings: the command, then the options the daemon defines for it (model, effort, Permission
+// mode, the critical-rm option). The Claude login is its own block's (pfvLoginForm).
 function pfvAgentForm(rec, c) {
   const v = rec.values;
   const ui = rec.ui;
   if (ui.binOther === undefined) ui.binOther = !PFV_BINS.some(([b]) => b === v.bin);
   if (ui.otherText === undefined) ui.otherText = ui.binOther ? v.bin : "";
-  if (!ui.fetched && typeof fetchAccounts === "function") {
-    // The saved logins may not have been fetched yet: draw from the cache now, and again if they land different.
-    ui.fetched = true;
-    const had = pfvAccountChoices(v.account).map((x) => x.value).join("\n");
-    Promise.resolve(fetchAccounts()).then(() => {
-      if (pfvState.edits[rec.id] === rec && pfvAccountChoices(rec.values.account).map((x) => x.value).join("\n") !== had) pfvRedrawForm(rec);
-    }, () => {});
-  }
   const out = [];
   const choices = PFV_BINS.map(([value, label]) => ({ value, label })).concat([{ value: PFV_OTHER, label: "Other command…" }]);
   const sel = pfvSelect(rec, "bin", choices, ui.binOther ? PFV_OTHER : v.bin, false, (val) => {
@@ -2342,14 +2400,33 @@ function pfvAgentForm(rec, c) {
       out.push(pfvFieldBox(rec, key, d.label || d.key, pfvSegCtl(rec, key, choiceList, v.options[d.key] || "", pickOpt), hint, "fieldset"));
     }
   }
-  if (claude) {
-    const acct = pfvSelect(rec, "account", pfvAccountChoices(v.account), v.account, false, (val) => { v.account = val; pfvChanged(rec, "account"); });
-    const manage = pfvDrawLink("Manage", "pfv-manage");
-    // Leaving for the accounts page asks first when something here has changed.
-    manage.onclick = async () => { if (await pfvLeaveGuard("leave")) openSettings("accounts"); };
-    out.push(pfvFieldBox(rec, "account", "Claude login", acct, pfvNoLoginHint(c, v.account).concat(["Add more logins in Agent accounts. ", manage])));
-  }
   return out;
+}
+
+// --- Claude login ---------------------------------------------------------------------------------------------------------
+
+function pfvLoginValues(c) {
+  return { account: typeof c.doc.account === "string" ? c.doc.account : "" };
+}
+
+// pfvLoginForm: the Claude login block in edit: the account select (spec §8: "Edit = account select"), with the #340 line when the
+// account has no token for a box, and the way to Agent accounts.
+function pfvLoginForm(rec, c) {
+  const v = rec.values;
+  const ui = rec.ui;
+  if (!ui.fetched && typeof fetchAccounts === "function") {
+    // The saved logins may not have been fetched yet: draw from the cache now, and again if they land different.
+    ui.fetched = true;
+    const had = pfvAccountChoices(v.account).map((x) => x.value).join("\n");
+    Promise.resolve(fetchAccounts()).then(() => {
+      if (pfvState.edits[rec.id] === rec && pfvAccountChoices(rec.values.account).map((x) => x.value).join("\n") !== had) pfvRedrawForm(rec);
+    }, () => {});
+  }
+  const acct = pfvSelect(rec, "account", pfvAccountChoices(v.account), v.account, false, (val) => { v.account = val; pfvChanged(rec, "account"); });
+  const manage = pfvDrawLink("Manage", "pfv-manage");
+  // Leaving for the accounts page asks first when something here has changed.
+  manage.onclick = async () => { if (await pfvLeaveGuard("leave")) openSettings("accounts"); };
+  return [pfvFieldBox(rec, "account", "Claude login", acct, pfvNoLoginHint(c, v.account).concat(["Add more logins in Agent accounts. ", manage]))];
 }
 
 // --- Network ----------------------------------------------------------------------------------------------------
@@ -2358,11 +2435,7 @@ function pfvNetworkValues(c) {
   return { egress_open: c.doc.egress_open === true };
 }
 
-// Only a box has a Network block, so a save here always gives the next session a new box; running ones follow it (#95).
-function pfvNetworkNote(rec, c) {
-  return c.tier === "box" ? PFV_NEW_BOX_LIVE_NET : "";
-}
-
+// pfvNetworkForm: the Network switch of the Access block (pfv-cloud.js draws it under the rows).
 function pfvNetworkForm(rec) {
   const v = rec.values;
   const lab = pfvMk("label", "pfv-check");
@@ -2391,17 +2464,16 @@ function pfvNetworkForm(rec) {
 function pfvPreCheck(rec, c) {
   const v = rec.values;
   if (!v) return null;
-  if (rec.id === "agent" && typeof v.bin === "string" && v.bin.trim() === "") return { field: "bin", text: PFV_NO_COMMAND };
-  if (rec.id === "runs" && v.tier === "host" && v.boxOnly) return { field: "box_only", text: PFV_BOX_ONLY_HOST };
-  if (rec.id === "runs" && v.tier === "host" && pfvHostRefusal(c.doc)) return { field: "runtime", text: pfvHostRefusal(c.doc) };
+  if (rec.id === "more" && typeof v.bin === "string" && v.bin.trim() === "") return { field: "bin", text: PFV_NO_COMMAND };
   const ed = PFV_EDITORS[rec.id];
   const own = ed && ed.check ? ed.check(rec, c) : null;
   if (own) return own;
   // The permission set is checked here, on what the merge is given, not repaired in it: "none ticked" must not become
-  // the six read defaults.
+  // the six read defaults. The Access block gives it in its cloud part.
   const sent = ed && ed.merge ? ed.merge(rec, c) : v;
-  if (sent && sent.github) {
-    const text = pfvGithubError(sent.github);
+  const github = sent && (sent.github || (sent.cloud && sent.cloud.github));
+  if (github) {
+    const text = pfvGithubError(github);
     if (text) return { field: "github.permissions", text };
   }
   return null;
@@ -2451,8 +2523,8 @@ async function pfvSaveBlock(id, opts) {
       return false;
     }
   }
-  // Runs in goes last: with no box layer the tier it writes depends on what the saved profile holds (runtimeToSend), and every
-  // other block's merge decides that. The blocks are listed in the order they were opened, which can put Runs in first.
+  // Folder goes last: with no box layer the tier it writes depends on what the saved profile holds (runtimeToSend), and every
+  // other block's merge decides that. The blocks are listed in the order they were opened, which can put Folder first.
   const drafted = pfvDraftDoc(ids, c);
   let doc = drafted.doc;
   const tierMerged = drafted.tierMerged;
@@ -2466,7 +2538,7 @@ async function pfvSaveBlock(id, opts) {
   if (keepHosts && keepHosts.length) doc = keepMerge(doc, keepHosts);
   // A box profile becoming host: say what that costs and what it removes, then save it without. Cancel saves nothing and
   // leaves the form as it is.
-  if (ids.includes("runs") && pfvToHostPending(pfvState.edits.runs, c)) {
+  if (ids.includes("folder") && pfvToHostPending(pfvState.edits.folder, c)) {
     if (!(await pfvConfirmHost(doc))) return false;
     if (pfvState.name !== name) return false; // the page moved on while it was asked
     doc = pfvToHost(doc);
@@ -2539,6 +2611,8 @@ async function pfvSaveBlock(id, opts) {
 function pfvShowError(err, fromId) {
   const status = err && typeof err.status === "number" ? err.status : 0;
   const r = pfvSaveError(status, err && err.body && typeof err.body === "object" ? err.body : null);
+  // A private copy's own folder is its copy location, which More settings edits (the Folder block holds the folder it copies).
+  if (r.kind === "field" && r.block === "folder" && /^default_cwd\b/.test(r.field) && pfvState.doc && wmModeOf(pfvState.doc) === "copy") r.block = "more";
   const from = pfvState.edits[fromId] || pfvState.edits[pfvState.openBlock];
   if (!from) {
     pfvState.errors = [r.text];

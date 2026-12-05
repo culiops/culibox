@@ -110,7 +110,7 @@ function load(over) {
   }, over);
   g.window = g;
   const ctx = vm.createContext(g);
-  vm.runInContext(fs.readFileSync(path.join(STATIC, "invisiblechars.js"), "utf8") + "\n" + SRC + "\n;this.__c = { cameHomeHost, cameHomeReload, cameHomeBringHome, cameHomeState, cameHomeDraw, cameHomeModel };", ctx);
+  vm.runInContext(fs.readFileSync(path.join(STATIC, "invisiblechars.js"), "utf8") + "\n" + SRC + "\n;this.__c = { cameHomeHost, cameHomeReload, cameHomeBringHome, cameHomeState, cameHomeDraw, cameHomeModel, cameHomeCount };", ctx);
   return Object.assign(ctx.__c, { g, root });
 }
 const tick = () => new Promise((r) => setImmediate(r));
@@ -379,4 +379,30 @@ test("a path with an invisible or direction-changing character is shown with its
   b.onclick();
   assert.strictEqual(c.g.files[0].path, evil);
   assert.ok(b.all((n) => n.tag === "span").every((n) => n.className === "inv-mark"));
+});
+
+// #414 spec §8: the project page's "Came home (N)" tab counts the box/* branches of the last read of that project.
+test("cameHomeCount: the branches of the last read of that project; null before it, for another project, or after a refused read", async () => {
+  const c = load({ api: async () => D() });
+  assert.strictEqual(c.cameHomeCount("p"), null, "nothing read yet");
+  await c.cameHomeReload("p");
+  assert.strictEqual(c.cameHomeCount("p"), D().branches.length);
+  assert.strictEqual(c.cameHomeCount("q"), null, "another project's");
+  assert.strictEqual(c.cameHomeCount(""), null);
+  const empty = load({ api: async () => Object.assign(D(), { branches: [] }) });
+  await empty.cameHomeReload("p");
+  assert.strictEqual(empty.cameHomeCount("p"), 0, "nothing waiting is a count");
+  const refused = load({ api: async () => { throw Object.assign(new Error("not a copy"), { status: 409 }); } });
+  await refused.cameHomeReload("p");
+  assert.strictEqual(refused.cameHomeCount("p"), null);
+});
+
+test("cameHomeReload tells the project page's tab to repaint its count, when the page has one", async () => {
+  let painted = 0;
+  const c = load({ api: async () => D(), pfvCameTabPaint: () => { painted++; } });
+  mount(c, "p");
+  await c.cameHomeReload("p");
+  assert.ok(painted >= 1);
+  const bare = load({ api: async () => D() });
+  await assert.doesNotReject(bare.cameHomeReload("p"), "no page tab: nothing to tell");
 });

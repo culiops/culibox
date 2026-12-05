@@ -188,16 +188,22 @@ function tierPreselect(o) {
 
 // tierOpensOn: the card New session opens on with no pick yet (what tierModel's pick is then): the preselect, but Host only while Host is
 // on, and in place becomes the private copy on a git folder (in place is off there, so the copy card, which converts, is the fallback).
-// o = {profile, cwd, home, git}. Returns "clone", "box" or "host".
+// With private copies off on this instance (cloneUnavailable, tierCloneState's) the copy card is off as well: then in place is the
+// fallback without git, and on a git folder no card is ("": Start waits, tierModel's `none`). Never Host as a fallback (#371 C1).
+// o = {profile, cwd, home, git, cloneUnavailable}. Returns "clone", "box", "host" or "".
 function tierOpensOn(o) {
   const p = o.profile || {};
   const pre = tierPreselect({ profile: p, cwd: o.cwd, home: o.home });
-  if (pre === "host" && !tierHostState(p).ok) return tierGitRepo(o.git) ? "clone" : "box";
-  return pre === "box" && tierGitRepo(o.git) ? "clone" : pre;
+  let key = pre;
+  if (pre === "host" && !tierHostState(p).ok) key = tierGitRepo(o.git) ? "clone" : "box";
+  else if (pre === "box" && tierGitRepo(o.git)) key = "clone";
+  if (key === "clone" && o.cloneUnavailable) return tierGitRepo(o.git) ? "" : "box";
+  return key;
 }
 
-// tierOpensOnText: the Runs block's last line: where New session opens, for a card key from tierOpensOn.
+// tierOpensOnText: the words after "New session opens on: " on the project page, for a card key from tierOpensOn ("" for none).
 function tierOpensOnText(key) {
+  if (key === "") return "no card (" + TP_NO_CARD.charAt(0).toLowerCase() + TP_NO_CARD.slice(1) + ")";
   return key === "clone" ? "Box · clone (automatic)" : key === "host" ? "Host" : "Box · in place (automatic)";
 }
 

@@ -1135,10 +1135,8 @@ test("a block is the frame's row: label 132px, the value, then Edit; 24px betwee
   const l = bdecls(PV + " .pfv-label");
   assert.deepStrictEqual([l.get("font-size"), l.get("font-weight"), l.get("line-height")], ["var(--t-md)", "600", "20px"]);
   assert.deepStrictEqual([l.get("display"), l.get("flex-direction"), l.get("gap")], ["flex", "column", "2px"]);
-  // The Applies to tag in that column is a chip at the start of it, not a bar the width of the column.
-  const at = bdecls(PV + " .pfv-label > .pfv-applies");
-  assert.deepStrictEqual([at.get("align-self"), at.get("margin-left")], ["flex-start", "0"]);
-  assert.strictEqual(bdecls(PV + " .pfv-applies").get("color"), "var(--muted)");
+  // No Applies to tag in that column any more (#414 spec §8): its rules went with it.
+  assert.ok(!/pfv-applies/.test(DESK_CSS));
   // The value is --fg 500 and the helper --muted at --t-sm (§B2: no third text tier), with no measure of its own: it wraps with the column.
   const main = bdecls(PV + " .pfv-main");
   assert.strictEqual(main.get("font-weight"), "500");
@@ -1179,10 +1177,10 @@ test("a grant row is the frame's .m2-rows grid: 72px (room for a 14px kind glyph
   assert.strictEqual(row.get("grid-template-columns"), "72px minmax(0, 1fr) 196px", "three tracks: an empty fourth one would still cost a 16px gap in every read row");
   assert.strictEqual(row.get("column-gap"), "16px");
   assert.strictEqual(row.get("align-items"), "start");
-  // Remove / Undo and the "Set in ..." note of a row in edit take a trailing auto track of their own (column 4, the implicit one), as they did.
-  for (const sel of [PV + " .pfv-row > .pfv-rmbtn", PV + " .pfv-row > .pfv-inote"]) {
-    assert.deepStrictEqual([bdecls(sel).get("grid-column"), bdecls(sel).get("grid-row")], ["4", "1"], sel);
-  }
+  // Remove / Undo of a row in edit takes a trailing auto track of its own (column 4, the implicit one), as it did.
+  const rm = bdecls(PV + " .pfv-row > .pfv-rmbtn");
+  assert.deepStrictEqual([rm.get("grid-column"), rm.get("grid-row")], ["4", "1"]);
+  assert.ok(!/pfv-inote/.test(DESK_CSS), "the Set in ... note of the Files rows went with them (they are More settings' now)");
   // The narrow steps still put them in column 3 (863) or under the content (440): they come after the base and are not touched.
   const steps = parseRules(DESK_CSS).filter((r) => r.selector.startsWith(PV + " .pfv-row"));
   assert.ok(steps.some((r) => r.decls.get("grid-template-columns") === "72px minmax(0, 1fr) auto"), "863px: 72px, content, auto");
@@ -1254,13 +1252,13 @@ test("the native checkboxes of the page are the kit's .check-box look: 14px, --b
   for (const f of ["pfv-workspace.js", "pfv-advanced.js", "pfv-cloud.js"]) assert.match(read(f), /cb\.type = "checkbox"|type = "checkbox"/, f + " keeps a native checkbox");
 });
 
-test("Advanced is a normal block: its count under the label (12/18 --muted 400), no fold, no chevron, no .fold of the page's", () => {
-  const n = bdecls(PV + " .pfv-advst");
-  assert.deepStrictEqual([n.get("font-size"), n.get("line-height"), n.get("font-weight"), n.get("color")], ["var(--t-sm)", "var(--lh-sm)", "400", "var(--muted)"]);
-  assert.strictEqual(bdecls(PV + " .pfv-adv-sum").get("font-size"), "var(--t-sm)", "the helper line, as every block's");
+test("More settings is a normal block closed to one muted line (12/18 --muted), no fold, no chevron, no .fold of the page's", () => {
+  const n = bdecls(PV + " .pfv-more-sum");
+  assert.deepStrictEqual([n.get("font-size"), n.get("line-height"), n.get("color")], ["var(--t-sm)", "var(--lh-sm)", "var(--muted)"]);
+  assert.ok(!/pfv-advst|pfv-adv-sum/.test(DESK_CSS), "the Advanced count and helper went with the Advanced block");
   // §B2: "Disclosure chevron / expander: none on this page". Nothing of the old fold is left in the page's rules, base or narrow step.
   const all = DESK_CSS.slice(DESK_CSS.indexOf(PV + " .pfv-in"));
-  assert.doesNotMatch(all, /\.pfv-fold|\.pfv-chev|\.pfv-open|\.pfv-adv-label/, "no fold, chevron, open state or Advanced-only label rule");
+  assert.doesNotMatch(all, /\.pfv-fold(?![\w-])|\.pfv-chev|\.pfv-open|\.pfv-adv-label/, "no fold, chevron, open state or Advanced-only label rule (.pfv-folder is the head's folder line)");
   // The kit's .fold stays in the kit (Credentials' "Stored values" row will use it); the profile page does not.
   assert.strictEqual(bdecls(".fold").get("gap"), "var(--sp-2)");
   assert.doesNotMatch(all, /\.fold\b/);

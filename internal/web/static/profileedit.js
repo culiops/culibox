@@ -42,7 +42,7 @@
 //                replies and imports keep the stored value while the row is not usable
 //
 // runtime belongs to runs alone, but the page (pfvSaveBlock) also merges runs, with the tier it
-// shows, into every save that does not carry the Runs in block: the server wants an explicit box
+// shows, into every save that does not carry the Folder block (its tier): the server wants an explicit box
 // for credentials, egress and readable folders, and a profile with no runtime reads as the
 // instance default (spec 9 rule 1).
 //
@@ -72,15 +72,16 @@ const PFE_WORKSPACE_KEYS = ["default_cwd", "clone_of", "clone_share", "clone_no_
 const PFE_BOX_ONLY = ["aws_connections", "aws", "github", "tokens", "context_paths", "egress_allow", "egress_open"];
 
 // The first key of each path the server's save refusals name (config.FieldError),
-// and the block that edits it. `options.<key>` and `name` are handled apart.
+// and the block of the project page that edits it (spec §8: Folder, Access, Claude login, More settings). `options.<key>` and
+// `name` are handled apart. A private copy's own folder (default_cwd) is its copy location, which More settings edits: the page
+// sends that refusal there (profilepage.js pfvShowError).
 const PFE_FIELD_BLOCK = new Map([
-  ["runtime", "runs"], ["box_only", "runs"],
-  ["default_cwd", "workspace"], ["clone_of", "workspace"], ["clone_share", "workspace"], ["clone_no_auto_return", "workspace"], ["clone_merge_home", "workspace"],
-  ["bin", "agent"], ["account", "agent"],
-  ["aws", "cloud"], ["aws_connections", "cloud"], ["github", "cloud"], ["tokens", "cloud"],
-  ["context_paths", "reachable"], ["egress_allow", "reachable"],
-  ["egress_open", "network"],
-  ["base", "advanced"], ["args", "advanced"], ["env", "advanced"], ["secrets", "advanced"], ["replyable", "advanced"], ["imports_off", "advanced"],
+  ["runtime", "folder"], ["default_cwd", "folder"], ["clone_of", "folder"],
+  ["aws", "access"], ["aws_connections", "access"], ["github", "access"], ["tokens", "access"],
+  ["context_paths", "access"], ["egress_allow", "access"], ["egress_open", "access"],
+  ["account", "login"],
+  ["box_only", "more"], ["bin", "more"], ["clone_share", "more"], ["clone_no_auto_return", "more"], ["clone_merge_home", "more"],
+  ["base", "more"], ["args", "more"], ["env", "more"], ["secrets", "more"], ["replyable", "more"], ["imports_off", "more"],
 ]);
 
 // What the host switch and its refusal call each box-only setting: the read view's
@@ -94,7 +95,8 @@ const PFE_HOST_KIND = new Map([
 const PFE_STALE_TEXT = "This profile changed elsewhere";
 const PFE_GONE_TEXT = "This profile was deleted elsewhere";
 const PFE_SAVE_FAILED = "Could not save this profile.";
-const PFE_HOST_REFUSAL = "A private copy needs a box. Set Workspace to 'Work in this folder' first.";
+// Draft (#414): the way out of a private copy is More settings' "How it works on the folder" now (it was the Workspace block).
+const PFE_HOST_REFUSAL = "A private copy needs a box. In More settings, choose 'Work in this folder' first.";
 // ghFormError's sentence for a binding with no permission ticked (profileform.js; a test pins them equal).
 const PFE_NO_PERMISSION = "GitHub: tick at least one permission, or the agent gets none.";
 
@@ -252,6 +254,44 @@ const PFE_MERGE = {
     if (pfeHas(v, "egress_open")) pfeSet(out, "egress_open", v.egress_open === true);
   },
 
+  // The project page's four blocks (spec §8) are made of the sections above.
+  // folder: the project's folder (a private copy's is the folder it copies, clone_of; any other's is default_cwd) and the tier New
+  // session opens on (the runs merge, so it goes after every other block's: pfvDraftDoc). v: {folder, tier, boxAvailable}.
+  folder(out, v, doc) {
+    if (pfeHas(v, "folder")) {
+      const f = pfeTrim(v.folder);
+      if (typeof out.clone_of === "string" && out.clone_of !== "") {
+        if (f) out.clone_of = f;
+      } else pfeSet(out, "default_cwd", f);
+    }
+    if (pfeHas(v, "tier")) PFE_MERGE.runs(out, { tier: v.tier, boxAvailable: v.boxAvailable }, doc);
+  },
+
+  // access: Cloud and tokens, Also reachable and Network in one. v: {cloud, reachable, network}, each that section's values.
+  access(out, v, doc) {
+    if (v.cloud && typeof v.cloud === "object") PFE_MERGE.cloud(out, v.cloud, doc);
+    if (v.reachable && typeof v.reachable === "object") PFE_MERGE.reachable(out, v.reachable, doc);
+    if (v.network && typeof v.network === "object") PFE_MERGE.network(out, v.network, doc);
+  },
+
+  // login: the Claude login (the agent merge's account; nothing else of the agent is the block's).
+  login(out, v, doc) {
+    if (pfeHas(v, "account")) PFE_MERGE.agent(out, { account: v.account }, doc);
+  },
+
+  // more: the Agent without its login, a private copy's knobs (workspace), Advanced and Never run on Host.
+  // v: {agent, workspace, advanced, boxOnly}, each that section's values (agent's with no account).
+  more(out, v, doc) {
+    if (v.agent && typeof v.agent === "object") {
+      const agent = Object.assign({}, v.agent);
+      delete agent.account;
+      PFE_MERGE.agent(out, agent, doc);
+    }
+    if (v.workspace && typeof v.workspace === "object") PFE_MERGE.workspace(out, v.workspace, doc);
+    if (v.advanced && typeof v.advanced === "object") PFE_MERGE.advanced(out, v.advanced, doc);
+    if (pfeHas(v, "boxOnly")) pfeSet(out, "box_only", v.boxOnly === true);
+  },
+
   advanced(out, v, doc) {
     if (pfeHas(v, "base")) pfeSet(out, "base", pfeTrim(v.base));
     if (pfeHas(v, "args")) pfeSet(out, "args", pfeLines(v.args));
@@ -290,15 +330,12 @@ function pfvMergeBlock(doc, blockId, values) {
 // `options.<key>` goes to the Agent block for model and effort and to Advanced for
 // every other option. "" for a path no block owns (the name, a key the server
 // invented later): the caller shows that error at the top of the open block.
+// Every option is More settings' (model, effort and the permission mode are its Agent part, the rest its Advanced part).
 function pfvBlockForField(path) {
   if (typeof path !== "string") return "";
   const head = /^[^.[\]]+/.exec(path);
   if (!head) return "";
-  if (head[0] === "options") {
-    const key = /^options\.([^.[\]]+)/.exec(path);
-    if (!key) return "";
-    return PFE_AGENT_OPTIONS.includes(key[1]) ? "agent" : "advanced";
-  }
+  if (head[0] === "options") return /^options\.([^.[\]]+)/.test(path) ? "more" : "";
   return PFE_FIELD_BLOCK.get(head[0]) || "";
 }
 
@@ -404,21 +441,22 @@ function pfvDuplicateDoc(src, name, o) {
   return out;
 }
 
-// What a copy lists, in the read view's order (the mockup's dup state): Runs in and Workspace are the page's own inputs.
+// What a copy lists, in the sections' order (the mockup's dup state): where it runs and the folder are the page's own inputs.
 const PFE_COPY_BLOCKS = ["cloud", "reachable", "agent", "network", "advanced"];
+// The sections that describe what a box gets: a copy that runs on this machine gets none of them.
+const PFE_BOX_BLOCKS = ["cloud", "reachable", "network"];
 
-// pfvCopyList: the "This copy will also get" list from the read model (pfvReadView) of the profile as it will be created:
+// pfvCopyList: the "This copy will also get" list from the sections (profileview.js pfvDetailView) of the profile as it will be created:
 // one item {id, label, lines, rows, note, count} per block that has something to say, in the read view's own words
 // (the rows of reachModel, the agent line, the network sentence). A cloud or folder block with no row is left out: nothing
 // is copied. Advanced is a count ("None set", "3 set") with its rows when there are any. A host copy lists its agent and
-// Advanced only: the read model now draws the box blocks (Applies to Box) on every profile, and a copy that runs on this
-// machine gets none of them.
+// Advanced only: the sections describe the box ones on every profile, and a copy that runs on this machine gets none of them.
 function pfvCopyList(model) {
   const blocks = model && Array.isArray(model.blocks) ? model.blocks : [];
   const out = [];
   for (const id of PFE_COPY_BLOCKS) {
     const b = blocks.find((x) => x && x.id === id);
-    if (!b || (b.applies === "box" && model.header && model.header.tier === "host")) continue;
+    if (!b || (PFE_BOX_BLOCKS.includes(id) && model.header && model.header.tier === "host")) continue;
     const lines = Array.isArray(b.lines) ? b.lines.filter((l) => l !== "") : [];
     const rows = Array.isArray(b.rows) ? b.rows : [];
     if ((id === "cloud" || id === "reachable") && rows.length === 0) continue;
@@ -494,7 +532,7 @@ function pfeFieldText(field, sentence) {
     if (head === "clone_of") return PFE_HOST_REFUSAL;
     const kind = PFE_HOST_KIND.get(head);
     // A fallback only: the editor sends runtime: box with the item (pfAutoBox), so this is what a race with another tab leaves.
-    if (kind) return kind + " needs New session to open on Box. Set Folder to Box, or remove it.";
+    if (kind) return kind + " needs New session to open on Box. Set New session opens on to Box, or remove it.";
   }
   return sentence;
 }

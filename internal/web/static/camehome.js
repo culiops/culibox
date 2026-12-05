@@ -249,6 +249,16 @@ function cameHomeRepo() {
 function cameHomeRepaint() {
   const host = document.getElementById("pfv-came");
   if (host) cameHomePaint(host);
+  // The project page's "Came home (N)" tab counts what was just read (profilepage.js).
+  if (typeof pfvCameTabPaint === "function") pfvCameTabPaint();
+}
+
+// cameHomeCount: how many box/* branches the last read of `name` listed, for the project page's "Came home (N)" tab; null when
+// nothing has been read for that project (not yet, not a private copy, or the read was refused).
+function cameHomeCount(name) {
+  if (!name || cameHomeState.name !== name || !cameHomeState.data) return null;
+  const model = cameHomeModel(cameHomeState.data);
+  return model ? model.rows.length : null;
 }
 
 // cameHomeReload: fetch the profile's branches and redraw the section. A 409 (not a private copy, or
@@ -315,5 +325,5 @@ function cameHomeBringHome(name, btn) {
 }
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { cameHomeModel, cameHomeDraw };
+  module.exports = { cameHomeModel, cameHomeDraw, cameHomeCount, cameHomeState };
 }

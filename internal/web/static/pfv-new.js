@@ -4,7 +4,7 @@
 // three things, in the same card: Name ("You can't rename a profile later."), Where it runs (Box, recommended, with
 // "Docker found" or the reason it is off; On this machine) and Workspace (the shared folder picker, wspicker.js).
 // Duplicate fills them from the profile it copies and lists, under the card, everything else the copy will get, in the
-// words of the read view (profileedit.js pfvCopyList of profileview.js's pfvReadView: one builder, so the list cannot
+// words of the read view (profileedit.js pfvCopyList of profileview.js's pfvDetailView: one builder, so the list cannot
 // drift from the page it leads to). Nothing is written until Create: then the profile is POSTed (profileedit.js
 // pfvNewDoc / pfvDuplicateDoc build it), a host profile is asked about first (the C3 question, spec 5.8), and the page
 // lands on the new profile's read view with its next steps.
@@ -181,7 +181,7 @@ function pfnCopyItems(rec, c) {
   if (tier === "host") doc = pfvToHost(doc);
   // The copy is a profile you own, whatever the source was (config.json's included).
   const view = Object.assign({}, src.view, { name: "", runtime: tier, editable: true, source: "runtime" });
-  return { items: pfvCopyList(pfvReadView(Object.assign({}, pfvInputs(), { view, doc }))), doc };
+  return { items: pfvCopyList(pfvDetailView(Object.assign({}, pfvInputs(), { view, doc }))), doc };
 }
 
 // pfnItemBlock: one block of the list: its label and what the copy gets, drawn as the read view draws it, without the
@@ -454,9 +454,9 @@ function pfvNextSteps(rv) {
     b.onclick = go;
     list.append(b);
   };
-  if (!host) step("Add cloud access", "AWS, GitHub or a token", () => pfvOpenAdd("cloud"));
-  step("Pick a model", "Claude Code's default until you do", () => pfvOpenBlock("agent"));
-  if (!host) step("Add a folder it can read", "Read only, outside the workspace", () => pfvOpenAdd("reachable"));
+  if (!host) step("Add cloud access", "AWS, GitHub or a token", () => pfvOpenAdd("access"));
+  step("Pick a model", "Claude Code's default until you do", () => pfvOpenBlock("more"));
+  if (!host) step("Add a folder it can read", "Read only, outside the workspace", () => pfvOpenAdd("access"));
   wrap.append(list);
   return wrap;
 }

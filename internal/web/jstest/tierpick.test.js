@@ -1494,6 +1494,22 @@ test("the cards, the page, the phone seg and one-click agree on every fixture", 
   }
 });
 
+// Task 2 review carry (#414 Task 11): the project page passes the folder check's git answer, so tierOpensOn weighs cloneUnavailable
+// exactly as tierModel does: the copy card off means in place without git, and no card at all on a git folder (never Host).
+test("tierOpensOn honours cloneUnavailable as tierModel's pick does, on every fixture", () => {
+  for (const f of OPENS_ON) {
+    for (const git of [f.git, GIT, null]) {
+      const pick = tierModel({ profile: f.p, cwd: f.cwd, home, git, short, cloneUnavailable: "clone mode is off" }).pick;
+      assert.strictEqual(tierOpensOn({ profile: f.p, cwd: f.cwd, home, git, cloneUnavailable: "clone mode is off" }), pick, f.n + (git ? " (git)" : ""));
+    }
+  }
+  assert.strictEqual(tierOpensOn({ profile: plain, cwd: "/home/u/x", home, git: GIT, cloneUnavailable: "off" }), "");
+  assert.strictEqual(tierOpensOn({ profile: plain, cwd: "/home/u/x", home, cloneUnavailable: "off" }), "box");
+  assert.strictEqual(tierOpensOn({ profile: clone, cwd: "/home/u/clones/repo", home, cloneUnavailable: "off" }), "box", "a clone at its dir, copies off: in place");
+  assert.strictEqual(tierOpensOn({ profile: hostp, cwd: "/home/u/x", home, git: GIT, cloneUnavailable: "off" }), "host", "Host stays Host");
+  assert.strictEqual(tierOpensOnText(""), "no card (a git repo boxes as a private copy, which is not available here)");
+});
+
 test("tierOpensOn: no git folder means Box in place; a git folder a box is not offered on means the copy", () => {
   assert.strictEqual(tierOpensOn({ profile: plain, cwd: "/home/u/x", home }), "box");
   assert.strictEqual(tierOpensOn({ profile: plain, cwd: "/home/u/x", home, git: GIT }), "clone");

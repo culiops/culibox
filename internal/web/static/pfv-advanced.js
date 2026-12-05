@@ -1,20 +1,24 @@
 "use strict";
 
-// The Advanced block's editor (spec 5.3, 5.5): the environment the agent starts with (on this machine only),
-// the options that are not model or effort, extra command-line arguments, the environment variables and secrets,
-// whether prompts can be answered from the sidebar and whether the CLAUDE.md imports go to the box. What a save
-// writes is profileedit.js's (pfvMergeBlock "advanced"); this file draws the form, keeps what the user has typed
-// and says what the client refuses before the PUT (a variable row that is not valid). It registers itself with
-// profilepage.js (pfvRegisterEditor), so it loads after it.
+// The project page's More settings editor (#414 spec §8): today's editors in one block, under their own names. The Agent part without
+// its Claude login (profilepage.js pfvAgentForm: command, model, effort, permissions), the private-copy part (pfv-workspace.js
+// pfwCopyDraw: how it works on the folder, where the copy is kept, shared files, bring work home and merge), the Advanced part
+// (this file, spec 5.3, 5.5: the environment the agent starts with (on this machine only), the options that are not model or effort,
+// extra command-line arguments, the environment variables and secrets, whether prompts can be answered from the sidebar and whether
+// the CLAUDE.md imports go to the box) and "Never run on Host" (box_only). What a save writes is profileedit.js's (pfvMergeBlock
+// "more", of its agent, workspace and advanced parts); this file draws the form, keeps what the user has typed and says what the
+// client refuses before the PUT (a variable row that is not valid). It registers itself with profilepage.js (pfvRegisterEditor), so
+// it loads after it, and after pfv-workspace.js.
 //
 // A control the user cannot use is not drawn, and the value behind it is kept: the starting environment on a
-// box profile (said in one sentence), replies when the command is not claude or the instance has them off, the
+// box project (said in one sentence), replies when the command is not claude or the instance has them off, the
 // imports when the profile has no box, bundling is off or the account does not use the personal config. Whether a
 // row is usable is decided when it is drawn and again when the values are merged, never stored in the values, so
 // a /api/meta answer that lands while the form is open cannot make it look changed.
 //
-// Values (rec.values): { base, argsText, envRows: [row], options: { <key>: value }, repliesChecked, importsChecked }.
-// options holds the options this block draws (those that apply to the command), a bool as true/false. A row is
+// Values of the Advanced part (rec.values, one flat record with the Agent part's {bin, options} and the private-copy part's):
+// { base, argsText, envRows: [row], advOptions: { <key>: value }, repliesChecked, importsChecked }.
+// advOptions holds the options this part draws (those that apply to the command), a bool as true/false. A row is
 // envrows.js's {key, value, kind: "literal" | "secret"} plus two marks of this form: removed (an existing row
 // whose removal is pending until Save; Undo takes it back) and fresh (added in this edit, so Remove deletes it
 // outright). Only the rows that are not removed are checked (rowError) and sent (rowsToConfig).
@@ -32,8 +36,7 @@ const PFA_BASES = [
 // What each starting environment does, from the launcher (baseEnv, curatedBase, argv): every base leaves out the Claude session markers,
 // CuliBox's own AB_* variables and its login password's variable (a non-default account also drops every account.IsAuthEnv name,
 // launcher.go Build: Anthropic credentials, Bedrock keys, provider switches, base URLs), and clean and login pass on only the names below (TERM is
-// defaulted by the launcher, not copied). A box always starts clean, which the "Applies to Host" chip says. A base not listed here
-// (kept as stored) has no line.
+// defaulted by the launcher, not copied). A box always starts clean. A base not listed here (kept as stored) has no line.
 const PFA_BASE_LINES = {
   inherit: "Everything in the CuliBox service's environment, keys it holds included, except CuliBox's own variables and Claude's session markers.",
   clean: "From the CuliBox service it passes on only PATH, HOME, USER, LOGNAME, SHELL, LANG and LC_*. Any other variable has to be added here.",
@@ -51,9 +54,10 @@ const PFA_ENV_HINT = "Variables are saved as plain text in the profile. Put a to
 const PFA_ENV_NONE_BOX = "None. The agent gets the box's minimal environment.";
 const PFA_ENV_NONE_HOST = "None added on top of the starting environment.";
 const PFA_SECRET_NO_SOURCE = "No secret source is configured, so a session with this profile will refuse to start. Use a service token instead.";
-// On a profile that does not run in a box a token binding is refused (config/statictoken.go validateTokens: runtime must be "box",
-// set explicitly), so the pointer to a service token says what it needs. c.tier is the tier a save writes (profilepage.js).
-const PFA_SECRET_NO_SOURCE_NOT_BOX = "No secret source is configured, so a session with this profile will refuse to start. A service token needs the Box tier: set Runs in to Box to use one.";
+// On a profile that does not run in a box a token binding needs runtime "box" (config/statictoken.go validateTokens), which the save of
+// one sends along (profileform.js pfAutoBox, #414 D2), so the pointer to a service token says what it means. c.tier is the tier a save
+// writes (profilepage.js). Draft (#414): "set Runs in to Box" named a control that is gone.
+const PFA_SECRET_NO_SOURCE_NOT_BOX = "No secret source is configured, so a session with this profile will refuse to start. A service token needs the Box tier: adding one makes New session open on Box.";
 const PFA_SECRET_PICK_LABEL = "Add a secret";
 const PFA_PICK_CLAUDE = "Pick the account this profile signs in with.";
 const PFA_PICK_TOKEN = "An API key or token for a service. It only reaches that service's hosts.";
@@ -91,12 +95,12 @@ const pfaLines = (text) => String(text || "").split("\n").map((s) => s.trim()).f
 // pfaLive: the variable rows that count: not pending removal.
 const pfaLive = (rows) => rows.filter((r) => r.removed !== true);
 
-// pfaBin: the command the profile will have once what is open is saved: the Agent block's pending command when that
-// block is open (a refused save can open Advanced beside it), else the stored one. What Advanced draws and offers
-// follows it, so an option the new command does not take is not offered (the Agent save drops the stored one).
+// pfaBin: the command the profile will have once what is open is saved: More settings' pending command when that block is
+// open, else the stored one. What Advanced draws and offers follows it, so an option the new command does not take is not offered
+// (the Agent part's save drops the stored one).
 function pfaBin(c) {
-  const agent = typeof pfvState !== "undefined" ? pfvState.edits.agent : null;
-  const pending = agent && agent.values && typeof agent.values.bin === "string" ? agent.values.bin.trim() : "";
+  const more = typeof pfvState !== "undefined" ? pfvState.edits.more : null;
+  const pending = more && more.values && typeof more.values.bin === "string" ? more.values.bin.trim() : "";
   return pending !== "" ? pending : typeof c.doc.bin === "string" ? c.doc.bin : "";
 }
 
@@ -112,13 +116,13 @@ function pfaDefs(c) {
 function pfaValues(c) {
   const d = c.doc;
   const stored = pfvStoredOptions(d);
-  const options = {};
-  for (const def of pfaDefs(c)) options[def.key] = def.type === "bool" ? stored[def.key] === true : typeof stored[def.key] === "string" ? stored[def.key] : "";
+  const advOptions = {};
+  for (const def of pfaDefs(c)) advOptions[def.key] = def.type === "bool" ? stored[def.key] === true : typeof stored[def.key] === "string" ? stored[def.key] : "";
   return {
     base: typeof d.base === "string" && d.base !== "" ? d.base : "inherit",
     argsText: (Array.isArray(d.args) ? d.args.filter((x) => typeof x === "string") : []).join("\n"),
     envRows: envRows(d),
-    options,
+    advOptions,
     repliesChecked: d.replyable === true,
     importsChecked: d.imports_off !== true,
   };
@@ -148,7 +152,7 @@ function pfaMerge(rec, c) {
   const stored = pfvStoredOptions(c.doc);
   const options = {};
   for (const def of pfaDefs(c)) {
-    const val = v.options[def.key];
+    const val = v.advOptions[def.key];
     // An option the form was opened without (the Agent block's command changed after) is not this save's to write.
     if (val === undefined) continue;
     if (def.type === "bool") options[def.key] = val === true ? true : stored[def.key] === undefined ? "" : false;
@@ -185,9 +189,9 @@ function pfaArea(rec, key, value, onInput) {
   return pfvReg(rec, key, a);
 }
 
-// pfaCheckbox: a switch with its words, and under them what a refusal of its field says. tag: an Applies to chip after the
-// label. disabled: the switch cannot be used (it stays drawn, dimmed as .pfv-off, with detail saying why).
-function pfaCheckbox(rec, key, label, detail, checked, onChange, tag, disabled) {
+// pfaCheckbox: a switch with its words, and under them what a refusal of its field says. disabled: the switch cannot be used (it
+// stays drawn, dimmed as .pfv-off, with detail saying why).
+function pfaCheckbox(rec, key, label, detail, checked, onChange, disabled) {
   const lab = pfvMk("label", disabled ? "pfv-check pfv-off" : "pfv-check");
   const cb = pfvMk("input");
   cb.type = "checkbox";
@@ -197,7 +201,6 @@ function pfaCheckbox(rec, key, label, detail, checked, onChange, tag, disabled) 
   pfvReg(rec, key, cb);
   const t = pfvMk("span", "pfv-check-t", label);
   if (detail) t.append(pfvMk("span", "pfv-check-d", detail));
-  if (tag) t.append(" ", tag);
   lab.append(cb, t);
   const err = pfvFerr(rec, key);
   if (!err) return lab;
@@ -214,10 +217,10 @@ function pfaOptionField(rec, def) {
   const v = rec.values;
   const key = "options." + def.key;
   const label = def.label || def.key;
-  if (def.type === "bool") return pfaCheckbox(rec, key, label, "", v.options[def.key] === true, (on) => { v.options[def.key] = on; pfvChanged(rec, key); });
-  const now = typeof v.options[def.key] === "string" ? v.options[def.key] : "";
+  if (def.type === "bool") return pfaCheckbox(rec, key, label, "", v.advOptions[def.key] === true, (on) => { v.advOptions[def.key] = on; pfvChanged(rec, key); });
+  const now = typeof v.advOptions[def.key] === "string" ? v.advOptions[def.key] : "";
   const choices = pfvWithValue(Array.isArray(def.choices) ? def.choices : [], now);
-  const pick = (val) => { v.options[def.key] = val; pfvChanged(rec, key); };
+  const pick = (val) => { v.advOptions[def.key] = val; pfvChanged(rec, key); };
   if (choices.length > 0 && choices.length <= 4) return pfvFieldBox(rec, key, label, pfvSegCtl(rec, key, choices, now, pick), [], "fieldset");
   const none = { value: "", label: "(not set)" };
   return pfvFieldBox(rec, key, label, pfvSelect(rec, key, [none].concat(choices.map((x) => ({ value: x, label: x }))), now, false, pick), []);
@@ -266,8 +269,8 @@ function pfaEnvRow(row, onInput, toggle, hint) {
 }
 
 // pfaSecretPick: the "+ Add secret" menu, in the picker's spec ({label, filter, groups}). Three ways to give the agent a secret, each
-// present when it can work: Claude login (the command is claude: the Agent block's account select), A service token (always: the
-// Cloud and tokens block) and By name (older form), only once /api/meta has said a secret source is configured, because a name
+// present when it can work: Claude login (the command is claude: the Claude login block's account select), A service token (always:
+// the Access block) and By name (older form), only once /api/meta has said a secret source is configured, because a name
 // nothing resolves makes the session refuse to start. The two that leave the block go through pfvOpenBlock, which refuses (and
 // nudges) while this block holds changes: the menu never discards or saves them, and a refusal leaves the block as it was.
 function pfaSecretPick(rec, c) {
@@ -277,8 +280,8 @@ function pfaSecretPick(rec, c) {
     items.push({
       key: "claude", title: "Claude login", sub: PFA_PICK_CLAUDE,
       act: () => {
-        if (!pfvOpenBlock("agent")) { back(); return; }
-        const account = pfvState.edits.agent.fields.account;
+        if (!pfvOpenBlock("login")) { back(); return; }
+        const account = pfvState.edits.login.fields.account;
         if (account && typeof account.focus === "function") account.focus();
       },
     });
@@ -287,9 +290,9 @@ function pfaSecretPick(rec, c) {
     key: "token", title: "A service token", sub: c.tier === "box" ? PFA_PICK_TOKEN : PFA_PICK_TOKEN_NOT_BOX,
     act: () => {
       const tokens = typeof stEntries !== "undefined" && Array.isArray(stEntries) ? stEntries : [];
-      // With none defined there is nothing to choose from: straight to the drawer that makes one (Cloud and tokens takes it from there).
-      const ok = tokens.length === 0 ? pfvOpenBlock("cloud") && pfvOpenDrawer("token", "cloud") : pfvOpenAdd("cloud");
-      if (!ok && pfvState.edits.advanced === rec) back();
+      // With none defined there is nothing to choose from: straight to the drawer that makes one (the Access block takes it from there).
+      const ok = tokens.length === 0 ? pfvOpenBlock("access") && pfvOpenDrawer("token", "access") : pfvOpenAdd("access");
+      if (!ok && pfvState.edits.more === rec) back();
     },
   });
   const sources = pfaSources();
@@ -409,9 +412,7 @@ function pfaDraw(rec, c) {
   const known = PFA_BASES.map((b) => b.value);
   const choices = typeof stored === "string" && stored !== "" && !known.includes(stored) ? PFA_BASES.concat([{ value: stored, label: stored }]) : PFA_BASES;
   const sel = pfvSelect(rec, "base", choices, v.base, false, (val) => { v.base = val; pfvChanged(rec, "base"); });
-  const baseBox = pfvFieldBox(rec, "base", "Environment it starts with", sel, pfaBaseLine(v.base, pfaBin(c)));
-  baseBox.children[0].append(" ", pfvAppliesTag("host"));
-  out.push(baseBox);
+  out.push(pfvFieldBox(rec, "base", "Environment it starts with", sel, pfaBaseLine(v.base, pfaBin(c))));
   for (const def of pfaDefs(c)) out.push(pfaOptionField(rec, def));
   const args = pfaArea(rec, "args", v.argsText, (text) => { v.argsText = text; argsBox.clear(); pfvPaint(); });
   const argsBox = pfvFieldBox(rec, "args", "Extra command-line arguments", args, [PFA_ARGS_HINT]);
@@ -422,7 +423,7 @@ function pfaDraw(rec, c) {
   const imports = pfaImportsRow(c, v.importsChecked);
   if (imports.text) out.push(pfvMk("p", "pfv-hint", imports.text));
   else if (!imports.hidden) {
-    out.push(pfaCheckbox(rec, "imports_off", "Include files my CLAUDE.md pulls in with @", "Read-only copies in the box.", v.importsChecked, (on) => { v.importsChecked = on; pfvChanged(rec, "imports_off"); }, pfvAppliesTag("box")));
+    out.push(pfaCheckbox(rec, "imports_off", "Include files my CLAUDE.md pulls in with @", "Read-only copies in the box.", v.importsChecked, (on) => { v.importsChecked = on; pfvChanged(rec, "imports_off"); }));
   }
   return out;
 }
@@ -430,7 +431,57 @@ function pfaDraw(rec, c) {
 // A row that was added and is still blank is no change: nothing is saved for it.
 const pfaBlankNew = (r) => r.fresh === true && r.key.trim() === "" && r.value.trim() === "";
 
-pfvRegisterEditor("advanced", {
-  values: pfaValues, draw: pfaDraw, merge: pfaMerge, check: pfaCheck, fields: true,
+// --- More settings: the block -----------------------------------------------------------------------------------------------
+
+// The box_only switch's words (spec §6: "Never run on Host" for Box only; the line under it is a draft, #414).
+const PFA_NEVER_HOST = "Never run on Host";
+const PFA_NEVER_HOST_D = "New session offers only Box for this project.";
+
+// pfaMoreValues: the four parts' values, as stored, in one flat record (their keys do not meet: the Agent part's options are
+// `options`, the Advanced part's `advOptions`). The Claude login is its own block's.
+function pfaMoreValues(c) {
+  const agent = pfvAgentValues(c);
+  delete agent.account;
+  return Object.assign({}, agent, pfwValues(c), pfaValues(c), { boxOnly: c.doc.box_only === true });
+}
+
+// pfaCopyLocked: Desk fixes its folder, so More settings has no private-copy part for it and writes none.
+const pfaCopyLocked = (c) => typeof dkBlockLocked === "function" && !!c.view && dkBlockLocked(c.view, "workspace");
+
+// pfaMoreMerge: what pfvMergeBlock "more" is given: each part's own values.
+function pfaMoreMerge(rec, c) {
+  const out = { agent: pfvAgentMerge(rec, c), advanced: pfaMerge(rec, c), boxOnly: rec.values.boxOnly === true };
+  if (!pfaCopyLocked(c)) out.workspace = pfwMergeValues(rec);
+  return out;
+}
+
+// pfaSection: one part of the block, under its name ([] for a part with nothing to draw).
+function pfaSection(title, kids) {
+  if (!kids.length) return [];
+  const sec = pfvMk("div", "pfv-msec");
+  if (title) sec.append(pfvMk("h4", "pfv-msec-h", title));
+  sec.append(...kids);
+  return [sec];
+}
+
+// pfaMoreDraw: the parts in order (the first control drawn is where focus goes when the block opens).
+function pfaMoreDraw(rec, c) {
+  const v = rec.values;
+  const out = pfaSection("Agent", pfvAgentForm(rec, c));
+  out.push(...pfaSection("Private copy", pfaCopyLocked(c) ? [] : pfwCopyDraw(rec, c)));
+  out.push(...pfaSection("Advanced", pfaDraw(rec, c)));
+  out.push(...pfaSection("", [pfaCheckbox(rec, "box_only", PFA_NEVER_HOST, PFA_NEVER_HOST_D, v.boxOnly, (on) => { v.boxOnly = on; pfvChanged(rec, "box_only"); })]));
+  return out;
+}
+
+pfvRegisterEditor("more", {
+  values: pfaMoreValues, draw: pfaMoreDraw, merge: pfaMoreMerge, fields: true,
+  check: (rec, c) => (pfaCopyLocked(c) ? null : pfwCopyCheck(rec)) || pfaCheck(rec),
   settled: (v) => Object.assign({}, v, { envRows: v.envRows.filter((r) => !pfaBlankNew(r)) }),
+  // The next session of a private copy is built from a new box.
+  note: (rec, c) => c.tier === "box" && rec.values.mode === "copy",
+  // What a forced close keeps with the edit (see PFV_EDITORS): the command typed under "Other command..." (it waits behind the select
+  // when another command is picked), and the copy fields stashed and as opened, and the copy folder that follows the folder while it
+  // is still the suggestion.
+  keep: ["binOther", "otherText", "copyInit", "copyStash", "autoDir"],
 });

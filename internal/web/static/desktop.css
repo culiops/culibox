@@ -3730,11 +3730,11 @@
   #page-host > #settings-modal.as-page .pfv-lock { flex: none; }
   #page-host > #settings-modal.as-page #pf-navlist .pfv-lock { color: var(--muted); }
 
-  /* The head (§B1.4): the name and its containment chip (the kit's .chip .chip-box, §C5) over the agent line (13/20 --muted, the model in mono
-     12/18), then Start session, the ⋯ or Duplicate…, a divider and Esc ✕. Its box, columns, title, description, actions and divider are the
-     shared head rules (the .set-head ones, above); only the title row is the profile page's. New profile and Duplicate (pfv-new.js) draw the
-     same element (the kit's h1.page-title and p.page-desc, 18/24 and 13/20, as every head) with the title and the line alone, then Esc ✕ with no divider. */
-  /* The title row (§B1.4 `.m2-titlerow`): the name, then the chip, 8px apart. */
+  /* The head (§B1.4, #414 spec §8): the name over the project's folder (.pfv-folder below; no box/host chip, #340), then Start session, the ⋯ or
+     Duplicate…, a divider and Esc ✕. Its box, columns, title, description, actions and divider are the shared head rules (the .set-head ones,
+     above); only the title row is the project page's. New profile and Duplicate (pfv-new.js) draw the same element (the kit's h1.page-title
+     and p.page-desc, 18/24 and 13/20, as every head) with the title and the line alone, then Esc ✕ with no divider. */
+  /* The title row (§B1.4 `.m2-titlerow`): the name. */
   #page-host > #settings-modal.as-page #pfv .pfv-title { display: flex; align-items: center; gap: 8px; }
   #page-host > #settings-modal.as-page #pfv .pfv-dots { display: block; flex: none; }
   #page-host > #settings-modal.as-page #pfv .pfv-more { position: relative; }
@@ -3757,12 +3757,37 @@
   #page-host > #settings-modal.as-page #pfv .pfv-sheet-h { margin-bottom: 10px; font-size: var(--t-lg); line-height: var(--lh-lg); font-weight: 600; }
   #page-host > #settings-modal.as-page #pfv .pfv-sheet { background: var(--panel); border-radius: var(--r-card); }
   #page-host > #settings-modal.as-page #pfv .pfv-sheet + .pfv-sheet { margin-top: 12px; }
-  /* What Host would reach instead, on a box profile (profilepage.js pfvDrawHostAlt): a card of its own under the sheets, closed until the native
-     summary is opened. The block inside is the sheet's own block, so it takes the sheet's three columns. */
-  #page-host > #settings-modal.as-page #pfv .pfv-hostalt { margin-top: 12px; background: var(--panel); border-radius: var(--r-card); }
-  #page-host > #settings-modal.as-page #pfv .pfv-hostalt > summary { padding: 14px 20px; font-size: var(--t-md); font-weight: 500; color: var(--muted); cursor: pointer; border-radius: var(--r-card); }
-  #page-host > #settings-modal.as-page #pfv .pfv-hostalt > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-  #page-host > #settings-modal.as-page #pfv .pfv-hostalt[open] > summary { border-bottom: 1px solid var(--line); border-radius: var(--r-card) var(--r-card) 0 0; }
+  /* The project's folder under its name (spec §8, mock-D4): machine text, 12/18 mono, muted, cut short on one line like the name. */
+  #page-host > #settings-modal.as-page #pfv .pfv-folder { margin-top: 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 400 var(--t-sm)/var(--lh-sm) var(--font-mono); color: var(--muted); }
+  /* Settings · Came home (N) (spec §8, §19: no kit tab, mock-D4/D9): a row of text tabs on a 1px rule, the lit one in --fg with a 2px accent
+     underline sitting on the rule. 18px under it before the sheet. */
+  #page-host > #settings-modal.as-page #pfv .pfv-tabs { display: flex; gap: 22px; margin-bottom: 18px; border-bottom: 1px solid var(--line); }
+  #page-host > #settings-modal.as-page #pfv .pfv-tab { position: relative; margin-bottom: -1px; padding: 0 0 10px; border: 0; border-bottom: 2px solid transparent; background: none; color: var(--muted); font: 500 var(--t-md)/20px var(--font-ui); cursor: pointer; }
+  #page-host > #settings-modal.as-page #pfv .pfv-tab:hover { color: var(--fg); }
+  #page-host > #settings-modal.as-page #pfv .pfv-tab.on { color: var(--fg); border-bottom-color: var(--accent); }
+  #page-host > #settings-modal.as-page #pfv .pfv-tab:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: var(--r-chip); }
+  #page-host > #settings-modal.as-page #pfv .pfv-tabpanel { min-width: 0; }
+  /* The Came home tab's panels: the first sits right under the tabs. */
+  #page-host > #settings-modal.as-page #pfv .pfv-tabpanel > .pfv-came > .pfv-came-sec:first-child { margin-top: 0; }
+  /* The Access rows and the shown More settings (mock-D4, D5): one line per grant or setting, a 136px kind column ("Folders it can read" on one
+     line), the value beside it, 10px between rows; a long value wraps under itself. */
+  #page-host > #settings-modal.as-page #pfv .pfv-arows { display: grid; gap: 10px; }
+  #page-host > #settings-modal.as-page #pfv .pfv-arow { display: grid; grid-template-columns: 136px minmax(0, 1fr); column-gap: 16px; align-items: start; }
+  #page-host > #settings-modal.as-page #pfv .pfv-ak { font-size: var(--t-sm); line-height: 20px; color: var(--muted); }
+  #page-host > #settings-modal.as-page #pfv .pfv-av { display: grid; gap: 2px; min-width: 0; }
+  #page-host > #settings-modal.as-page #pfv .pfv-aval { font-weight: 500; line-height: 20px; overflow-wrap: anywhere; }
+  #page-host > #settings-modal.as-page #pfv .pfv-aval .pfv-tag { margin-left: 2px; vertical-align: 1px; }
+  #page-host > #settings-modal.as-page #pfv .pfv-asub { display: block; font-size: var(--t-sm); font-weight: 400; color: var(--muted); }
+  /* More settings closed: the one muted line of what is inside (mock-D4). */
+  #page-host > #settings-modal.as-page #pfv .pfv-more-sum { font-size: var(--t-sm); line-height: var(--lh-sm); color: var(--muted); }
+  #page-host > #settings-modal.as-page #pfv .pfv-act > .pfv-more-btn { margin-top: -2px; }
+  /* More settings in edit: its parts (Agent, Private copy, Advanced, Never run on Host), each under a small heading, 24px apart. */
+  #page-host > #settings-modal.as-page #pfv .pfv-msec { display: grid; gap: var(--sp-4); }
+  #page-host > #settings-modal.as-page #pfv .pfv-msec + .pfv-msec { margin-top: 8px; padding-top: 16px; border-top: 1px solid var(--line); }
+  #page-host > #settings-modal.as-page #pfv .pfv-msec-h { font-size: var(--t-sm); line-height: var(--lh-sm); font-weight: 600; color: var(--muted); }
+  /* The box VM cannot give a box the copy location (#383): the line under the field. */
+  #page-host > #settings-modal.as-page #pfv .pfv-vmline { margin-top: 4px; font-size: var(--t-sm); line-height: var(--lh-sm); color: var(--red); }
+  #page-host > #settings-modal.as-page #pfv .pfv-vmline[hidden] { display: none; }
 
   /* Kept from boxes (keptview.js): what boxed agents wrote outside the repo, one row per folder under the sheet. Box-chosen names, so
      long ones wrap anywhere instead of widening the page. */
@@ -3822,7 +3847,6 @@
   #page-host > #settings-modal.as-page #pfv .pfv-red { color: var(--red); }
   #page-host > #settings-modal.as-page #pfv .pfv-red + .pfv-sub { margin-top: 2px; }
   #page-host > #settings-modal.as-page #pfv .pfv-empty { line-height: 20px; color: var(--muted); }
-  #page-host > #settings-modal.as-page #pfv .pfv-stmt-act { margin-top: 12px; }
 
   /* A grant is a row: kind, name (and its tag), scope in words (§B2 `.m2-rows`: a 72px kind column (52px in a narrow container), the value, a 196px status column, 16px between columns and
      10px between rows). Three tracks only: an empty fourth one would still cost a 16px gap in every read row. Remove / Undo and the "Set in ..."
@@ -3831,7 +3855,7 @@
      line around the mono part stays 20px). */
   #page-host > #settings-modal.as-page #pfv .pfv-rows { display: grid; gap: 10px; }
   #page-host > #settings-modal.as-page #pfv .pfv-row { display: grid; grid-template-columns: 72px minmax(0, 1fr) 196px; column-gap: 16px; align-items: start; }
-  #page-host > #settings-modal.as-page #pfv .pfv-row > .pfv-rmbtn, #page-host > #settings-modal.as-page #pfv .pfv-row > .pfv-inote { grid-column: 4; grid-row: 1; }
+  #page-host > #settings-modal.as-page #pfv .pfv-row > .pfv-rmbtn { grid-column: 4; grid-row: 1; }
   #page-host > #settings-modal.as-page #pfv .pfv-k { font-size: var(--t-sm); line-height: var(--lh-sm); color: var(--muted); }
   /* The kind column is 72px: a 14px glyph, 6px, and the longest word (Domain, GitHub). A kind word with no glyph is indented the glyph's 20px, so every
      word in the card starts on one line (#168 G1). The glyph is drawn only from a row's declared kindId. */
@@ -3845,9 +3869,6 @@
   #page-host > #settings-modal.as-page #pfv .pfv-mono { font-family: var(--font-mono); font-size: var(--t-sm); }
   #page-host > #settings-modal.as-page #pfv .pfv-nm .pfv-mono { line-height: var(--lh-sm); }
   #page-host > #settings-modal.as-page #pfv .pfv-tag { display: inline-flex; align-items: center; height: 17px; padding: 0 5px; border-radius: var(--r-chip); box-shadow: inset 0 0 0 1px rgba(240, 106, 106, .55); color: var(--red); font-size: var(--t-xs); font-weight: 600; letter-spacing: .02em; }
-  #page-host > #settings-modal.as-page #pfv .pfv-applies { display: inline-flex; align-items: center; height: 17px; padding: 0 5px; margin-left: 6px; border-radius: var(--r-chip); box-shadow: inset 0 0 0 1px var(--line); color: var(--muted); font-size: var(--t-xs); font-weight: 400; letter-spacing: .02em; }
-  /* In a block label (a flex column) the tag would stretch to the 132px column: keep it a chip at the start, flush with the name. */
-  #page-host > #settings-modal.as-page #pfv .pfv-label > .pfv-applies { align-self: flex-start; margin-left: 0; }
   #page-host > #settings-modal.as-page #pfv .pfv-miss { color: var(--red); }
   #page-host > #settings-modal.as-page #pfv .pfv-tnote { margin-top: 12px; font-size: var(--t-sm); color: var(--muted); }
   /* + Add access / + Add folder or domain is the kit's .link-add.t-sm (§C2): 400 12/18, no padding, no radius (the .pfv-link look above is the
@@ -3857,6 +3878,8 @@
   /* Paste a setup-token (the Agent block with no Claude token for a box): the same link as + Add, and the slot the paste form opens in. */
   #page-host > #settings-modal.as-page #pfv .pfv-token { display: block; width: fit-content; margin-top: 10px; padding: 0; border-radius: 0; font: 400 var(--t-sm)/var(--lh-sm) var(--font-ui); }
   #page-host > #settings-modal.as-page #pfv .pfv-token-slot { margin-top: 8px; max-width: 460px; }
+  /* In the Claude login line (spec §8: "… a box has no login · Paste a token"): the link is the line's last words, not a line of its own. */
+  #page-host > #settings-modal.as-page #pfv .pfv-main > .pfv-token { display: inline; margin-top: 0; font: inherit; }
   #page-host > #settings-modal.as-page #pfv .pfv-token-slot:empty { display: none; }
 
   /* Branches that did not come home: today's amber chip and rows (the old list and form). */
@@ -3873,9 +3896,7 @@
 
   /* Advanced (§B2): a normal block, the seventh of the card, with no collapse. Its label carries the count under the name (§A2 `.m2-advst`: 12/18,
      --muted, 400, in the label's column); with nothing set the helper is its value, with something set the list of what is. */
-  #page-host > #settings-modal.as-page #pfv .pfv-advst { font-size: var(--t-sm); line-height: var(--lh-sm); font-weight: 400; color: var(--muted); }
   #page-host > #settings-modal.as-page #pfv .pfv-muted { color: var(--muted); font-weight: 400; }
-  #page-host > #settings-modal.as-page #pfv .pfv-adv-sum { font-size: var(--t-sm); color: var(--muted); }
   #page-host > #settings-modal.as-page #pfv .pfv-dl { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); gap: 8px 16px; font-size: var(--t-md); }
   #page-host > #settings-modal.as-page #pfv .pfv-dl dt { color: var(--muted); }
   #page-host > #settings-modal.as-page #pfv .pfv-dl dd .pfv-muted { margin-left: 8px; }
@@ -3990,7 +4011,6 @@
   #page-host > #settings-modal.as-page #pfv .pfv-removed .pfv-act-link { display: none; }
   #page-host > #settings-modal.as-page #pfv .pfv-removed .pfv-tag { color: var(--muted); box-shadow: inset 0 0 0 1px var(--line); }
   #page-host > #settings-modal.as-page #pfv .pfv-removed .c-red { color: var(--muted); }
-  #page-host > #settings-modal.as-page #pfv .pfv-inote { font-size: var(--t-sm); line-height: 20px; color: var(--muted); }
   #page-host > #settings-modal.as-page #pfv .pfv-row > .pfv-field, #page-host > #settings-modal.as-page #pfv .pfv-row > .pfv-rowfields { grid-column: 2 / 4; }
   #page-host > #settings-modal.as-page #pfv .pfv-rowedit { grid-column: 2 / -1; margin-top: 12px; padding: 14px 0 4px; border-top: 1px solid var(--line); }
   #page-host > #settings-modal.as-page #pfv .pfv-perms { display: grid; justify-items: start; }
@@ -4107,7 +4127,7 @@
   @container (max-width: 863px) {
     #page-host > #settings-modal.as-page #pfv .pfv-row { grid-template-columns: 72px minmax(0, 1fr) auto; }
     #page-host > #settings-modal.as-page #pfv .pfv-row > .pfv-scope { grid-column: 2; margin-top: 2px; }
-    #page-host > #settings-modal.as-page #pfv .pfv-row > .pfv-rmbtn, #page-host > #settings-modal.as-page #pfv .pfv-row > .pfv-inote { grid-column: 3; grid-row: 1; }
+    #page-host > #settings-modal.as-page #pfv .pfv-row > .pfv-rmbtn { grid-column: 3; grid-row: 1; }
     #page-host > #settings-modal.as-page #pfv .pfv-row > .pfv-field, #page-host > #settings-modal.as-page #pfv .pfv-row > .pfv-rowfields, #page-host > #settings-modal.as-page #pfv .pfv-row > .pfv-kv { grid-column: 2; }
   }
 
@@ -4124,7 +4144,7 @@
     #page-host > #settings-modal.as-page #pfv .pfv-block { grid-template-columns: minmax(0, 1fr) auto; row-gap: 8px; }
     #page-host > #settings-modal.as-page #pfv .pfv-label { grid-column: 1; grid-row: 1; }
     #page-host > #settings-modal.as-page #pfv .pfv-act { grid-column: 2; grid-row: 1; flex-direction: row; align-items: center; gap: 8px; }
-    #page-host > #settings-modal.as-page #pfv .pfv-body, #page-host > #settings-modal.as-page #pfv .pfv-adv-body { grid-column: 1 / -1; grid-row: 2; }
+    #page-host > #settings-modal.as-page #pfv .pfv-body { grid-column: 1 / -1; grid-row: 2; }
     /* A block in edit: the foot follows the form straight (the form's own 18px is the space; the grid's 8px row gap is not added to it). */
     #page-host > #settings-modal.as-page #pfv .pfv-editing > .pfv-foot { margin-top: -8px; }
     /* A row's track may be narrower than its longest word, and a path or an id breaks anywhere rather than run out of the page. */
@@ -4139,8 +4159,7 @@
     #page-host > #settings-modal.as-page #pfv .pfv-k .ui-icon { display: none; }
     #page-host > #settings-modal.as-page #pfv .pfv-k:not(.has-ic) { padding-left: 0; }
     #page-host > #settings-modal.as-page #pfv .pfv-row > .pfv-rmbtn { grid-column: 2; grid-row: auto; justify-self: end; }
-    #page-host > #settings-modal.as-page #pfv .pfv-row > .pfv-inote { grid-column: 2; grid-row: auto; }
-    #page-host > #settings-modal.as-page #pfv .pfv-kv, #page-host > #settings-modal.as-page #pfv .pfv-dl { grid-template-columns: minmax(0, 1fr); }
+    #page-host > #settings-modal.as-page #pfv .pfv-kv, #page-host > #settings-modal.as-page #pfv .pfv-dl, #page-host > #settings-modal.as-page #pfv .pfv-arow { grid-template-columns: minmax(0, 1fr); }
     #page-host > #settings-modal.as-page #pfv .pfv-choice { grid-template-columns: minmax(0, 1fr); }
     #page-host > #settings-modal.as-page #pfv .pfv-foot { flex-wrap: wrap; }
     #page-host > #settings-modal.as-page #pfv .pfv-status { flex: 1 0 100%; }

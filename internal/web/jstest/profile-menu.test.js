@@ -420,13 +420,14 @@ test("pfcCloudPick: with the old-style AWS setting held the AWS group still decl
   assert.strictEqual(spec.groups[0].kind, "aws");
 });
 
-test("the Also reachable picker: its two items declare kind folder and domain and draw folder and globe; the headed pickers' items draw none", () => {
+test("the Folders and websites group of + Add access: its two items declare kind folder and domain and draw folder and globe; its heading draws none", () => {
   const { ctx } = world();
-  const spec = vm.runInContext("pfcReachPick", ctx)(false, false); // a const: not a property of the context
-  assert.deepStrictEqual(Array.from(spec.groups[0].items, (i) => i.kind), ["folder", "domain"]);
-  const w = picker(spec);
+  const grp = vm.runInContext("pfcReachPick", ctx)(false, false); // a const: not a property of the context
+  assert.deepStrictEqual(Array.from(grp.items, (i) => i.kind), ["folder", "domain"]);
+  assert.strictEqual(grp.title, "Folders and websites");
+  const w = picker({ label: "Add access", filter: "", groups: [grp] });
   assert.deepStrictEqual(w.opts.map((o) => o.all((n) => n.tag === "svg").map((s) => [s.getAttribute("data-icon"), s.getAttribute("width")])), [[["folder", "14"]], [["globe", "14"]]]);
-  assert.strictEqual(byCls(w.pop, "grp-label").length, 0, "no heading, so no heading glyph");
+  assert.deepStrictEqual(byCls(w.pop, "grp-label").map((h) => [h.textContent, h.all((n) => n.tag === "svg").length]), [["Folders and websites", 0]], "a heading with no kind of its own draws no glyph");
   assert.deepStrictEqual(w.opts.map((o) => byCls(o, "pfv-opt-t")[0].textContent), ["Folder it can read", "Domain it can reach"]);
 });
 
