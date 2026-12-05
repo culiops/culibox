@@ -45,20 +45,22 @@ function tierBadge(session, boxRuntime) {
   };
 }
 
-// spawnRuntimeDefault decides which tier the New-session form (and the phone's seg, and one-click) opens on. It is tierPreselect, the one
-// preselect rule (#414), so the cards, the project page, the seg and one-click never disagree: Host only for a profile saved as Host
+// spawnRuntimeDefault decides which tier the New-session form (and the phone's seg, and one-click) opens on. It is the one
+// preselect rule (#414: tierPreselect, via tierOpensOn), so the cards, the project page, the seg and one-click never disagree: Host only for a profile saved as Host
 // that has no drops, no guardrail and no clone setup for this folder; anything else is "box" (a clone session is a box session, the seg
 // has no clone). Same fail-loud posture as the badge: anything unrecognised resolves to box, never host. Empty when there is no box layer,
 // so the hidden row sends no tier at all and the server keeps resolving it.
 //
 // cwd is the folder the form names (the profile's own default_cwd when none is given); home expands a leading ~ in either path.
-// tierPreselect lives in tierpick.js, which loads after this file (index.html), so it is read when this runs, not at load.
+// tierOpensOn lives in tierpick.js, which loads after this file (index.html), so it is read when this runs, not at load.
 function spawnRuntimeDefault(profile, boxRuntime, cwd, home) {
   if (!boxRuntime) return "";
-  const preselect = typeof tierPreselect === "function" ? tierPreselect : require("./tierpick.js").tierPreselect;
+  const opensOn = typeof tierOpensOn === "function" ? tierOpensOn : require("./tierpick.js").tierOpensOn;
   const p = profile || {};
   const at = cwd === undefined || cwd === null || cwd === "" ? p.default_cwd : cwd;
-  return preselect({ profile: p, cwd: at, home }) === TIER_HOST ? TIER_HOST : TIER_BOX;
+  // tierOpensOn (no git answer here) is tierPreselect with Host off when the server blocks it (host_block, e.g. a box_only profile
+  // whose effective runtime is the instance's host default): the same answer the cards give.
+  return opensOn({ profile: p, cwd: at, home, git: null }) === TIER_HOST ? TIER_HOST : TIER_BOX;
 }
 
 // tierJoinWords: prose join like config.JoinKinds in Go: "a", "a and b", "a, b and c".

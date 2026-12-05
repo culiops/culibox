@@ -1598,7 +1598,7 @@ const OPENS_ON = [
   { n: "clone at its repo", p: clone, cwd: "~/repo", git: GIT, want: "clone" },
   { n: "legacy host on a git folder", p: { name: "h", runtime: "host" }, cwd: "/home/u/r", git: GIT, want: "host" },
   { n: "plain on a git folder", p: { name: "p" }, cwd: "/home/u/r", git: GIT, want: "clone" },
-  { n: "host blocked", p: { name: "b", runtime: "host", host_block: "it has credential bindings" }, cwd: "/home/u/x", git: null, want: "box" },
+  { n: "host blocked", p: { name: "b", box_only: true, runtime: "host", host_block: "it has credential bindings" }, cwd: "/home/u/x", git: null, want: "box" },
 ];
 
 test("the cards, the page, the phone seg and one-click agree on every fixture", () => {
@@ -1606,8 +1606,6 @@ test("the cards, the page, the phone seg and one-click agree on every fixture", 
     const card = tierModel({ profile: f.p, cwd: f.cwd, home, git: f.git, short }).pick;
     assert.strictEqual(card, f.want, f.n + ": the cards");
     assert.strictEqual(tierOpensOn({ profile: f.p, cwd: f.cwd, home, git: f.git }), card, f.n + ": the page");
-    // The phone seg and one-click have no git answer and no Host refusal: they agree on every fixture the cards decide alone.
-    if (f.p.host_block) continue;
     assert.strictEqual(spawnRuntimeDefault(f.p, "runc", f.cwd, home), tierWhere(card).runtime, f.n + ": the phone seg");
     const plan = oneClickPlan({ profile: { ...f.p, default_cwd: f.cwd, source: "config" }, meta: { box_runtime: "runc" }, home, check: null, boxReady: true });
     assert.strictEqual(plan.prefill.runtime, tierWhere(card).runtime, f.n + ": one-click");
