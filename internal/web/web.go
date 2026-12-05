@@ -270,6 +270,12 @@ type Server struct {
 	Audit              AuditReader
 	AuditRetentionDays int
 
+	// KeepHosts reads the websites a project's box sessions reached (the egress
+	// audit), for POST /api/profiles/{name}/keep-hosts. Nil (no egress layer) →
+	// that route answers an empty reply. The retention cap on its window is
+	// AuditRetentionDays above.
+	KeepHosts KeepHostsSource
+
 	// OwnLogins lists the credential kinds this machine already has its own
 	// login for ("github", "aws"), for /api/meta's own_logins. Nil means none.
 	OwnLogins func() []string

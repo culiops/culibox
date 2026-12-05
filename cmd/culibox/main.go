@@ -1150,6 +1150,12 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 	// The same own-login cache the Host start's default reads (SetOwnLogins).
 	srv.OwnLogins = ownLogins.Kinds
 
+	// The Keep these websites reachable panel reads the egress audit. Never a
+	// typed nil: a nil *egress.Audit in the interface would pass the nil check.
+	if egressSvc != nil && egressSvc.Audit != nil {
+		srv.KeepHosts = egressSvc.Audit
+	}
+
 	// Audit page: a read-only view of audit.db, opened after the broker and
 	// egress audits so their schemas exist. Not fatal: without it the routes are
 	// not registered and /api/meta says audit=false.

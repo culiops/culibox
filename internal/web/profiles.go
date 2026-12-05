@@ -505,6 +505,41 @@ func (m *ProfileManager) AWSConnectionMetaList() []AWSConnectionMeta {
 	return out
 }
 
+// DraftBindings is the credential bindings a draft profile would give a box, as
+// the egress proxy reads them: the inline AWS and GitHub bindings, the named AWS
+// connections and token entries (and the GitHub owners' PATs) as the instance
+// defines them, and the draft's egress_allow and egress_open. A name no entry
+// defines is skipped, so a draft that is not savable yet still answers. It reads
+// the draft and the instance's entries only and writes nothing.
+func (m *ProfileManager) DraftBindings(p config.AgentConfig) config.Bindings {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	bs := config.Bindings{AWS: p.AWS, GitHub: p.GitHub, EgressAllow: p.EgressAllow, EgressOpen: p.EgressOpen}
+	for _, n := range p.AWSConnections {
+		if c, ok := config.AWSConnByName(m.awsConns, n); ok {
+			bs.AWSConns = append(bs.AWSConns, c)
+		}
+	}
+	for _, n := range p.Tokens {
+		if e, ok := config.TokenByName(m.tokens, n); ok {
+			bs.Tokens = append(bs.Tokens, e)
+		}
+	}
+	if p.GitHub != nil {
+		seen := map[string]bool{}
+		for _, o := range p.GitHub.Owners {
+			if o.Token == "" || seen[o.Token] {
+				continue
+			}
+			seen[o.Token] = true
+			if e, ok := config.TokenByName(m.tokens, o.Token); ok {
+				bs.PATs = append(bs.PATs, e)
+			}
+		}
+	}
+	return bs
+}
+
 // SetAccounts installs the account resolver used by Save. Call at boot.
 func (m *ProfileManager) SetAccounts(r launcher.AccountResolver) {
 	m.mu.Lock()
