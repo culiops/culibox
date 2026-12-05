@@ -127,6 +127,10 @@ var (
 // "read" at most, except the ones GitHubWritablePermissions lists.
 var githubPermissionKeys = []string{"actions", "checks", "contents", "pull_requests", "issues", "metadata", "statuses"}
 
+// GitHubPermissionKeys is the list above, for callers that must tell a fixed
+// permission word from text someone typed (the config banner's message scrub).
+func GitHubPermissionKeys() []string { return slices.Clone(githubPermissionKeys) }
+
 // githubWritableKeys are the only permissions that may be "write": what an
 // agent needs to push a branch and open a PR or issue. Everything else stays
 // read, so a leaked token can never touch workflows, checks or settings.

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/culiops/culibox/internal/config"
+	"github.com/culiops/culibox/internal/credfile"
 	"github.com/culiops/culibox/internal/web"
 )
 
@@ -43,9 +44,15 @@ type configWatch struct {
 	restart string
 
 	readFile func(string) ([]byte, error) // test seam
-	// check is what serve's start does to the config file (startCheck); nil
-	// checks that the file parses and nothing more.
+	// check is what serve's start does to the config file (startChecker.Check);
+	// nil checks that the file parses and nothing more.
 	check func(path string) error
+	// credPath is the credentials.json the last check read (nil: none is
+	// watched). The verdict depends on it, so its stat is part of the stamp.
+	credPath func() string
+	// explicit: the file came from -config, so removing it is a failed
+	// restart, not a fall back to another file.
+	explicit bool
 
 	mu     sync.Mutex
 	base   map[string]string // key -> compacted value at start
@@ -60,6 +67,31 @@ type cfgStamp struct {
 	size   int64
 	mode   fs.FileMode // a chmod moves neither mtime nor size, and the start checks it
 	err    string      // a stat failure other than "not found"
+	// cred is the credentials.json the check read; the zero value when none is watched.
+	cred credStamp
+}
+
+// credStamp is what a stat says about credentials.json.
+type credStamp struct {
+	exists bool
+	mtime  time.Time
+	size   int64
+	err    string
+}
+
+func statCred(path string) credStamp {
+	if path == "" {
+		return credStamp{}
+	}
+	fi, err := os.Stat(path)
+	switch {
+	case err == nil:
+		return credStamp{exists: true, mtime: fi.ModTime(), size: fi.Size()}
+	case errors.Is(err, fs.ErrNotExist):
+		return credStamp{}
+	default:
+		return credStamp{err: err.Error()}
+	}
 }
 
 func statCfg(path string) cfgStamp {
@@ -96,12 +128,20 @@ func newConfigWatch(path string, asService bool) *configWatch {
 }
 
 // newStartConfigWatch is the watch serve runs: newConfigWatch for the file serve
-// read, checked the way serve's start checks it (startCheck). src is the
-// Source Resolve returned, explicit whether -config was given.
-func newStartConfigWatch(src config.Source, explicit bool, home string, asService bool) *configWatch {
+// read, checked the way serve's start checks it (startChecker). src is the
+// Source Resolve returned, explicit whether -config was given, dataDir the data
+// dir serve started with (where credentials.json was read).
+func newStartConfigWatch(src config.Source, explicit bool, home, dataDir string, asService bool) *configWatch {
 	c := newConfigWatch(watchedConfigPath(src), asService)
-	c.check = startCheck(explicit, src.Root.Path, home)
+	c.useStartChecker(newStartChecker(explicit, src.Root.Path, home, dataDir))
 	return c
+}
+
+// useStartChecker makes the watch check the file as serve's start does, and
+// watch the credentials.json that check reads.
+func (c *configWatch) useStartChecker(sc *startChecker) {
+	c.check, c.credPath, c.explicit = sc.Check, sc.CredPath, sc.explicit
+	c.seen.cred = statCred(sc.CredPath())
 }
 
 // State is the answer for GET /api/config-state.
@@ -109,11 +149,22 @@ func (c *configWatch) State() web.ConfigState {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	cur := statCfg(c.path)
+	var credBefore string
+	if c.credPath != nil {
+		credBefore = c.credPath()
+		cur.cred = statCred(credBefore)
+	}
 	if cur == c.seen {
 		return c.cached
 	}
-	c.seen = cur
 	c.cached = c.evaluate(cur)
+	// A data_dir change moves the credentials.json the check reads.
+	if c.credPath != nil {
+		if now := c.credPath(); now != credBefore {
+			cur.cred = statCred(now)
+		}
+	}
+	c.seen = cur
 	return c.cached
 }
 
@@ -125,6 +176,13 @@ func (c *configWatch) evaluate(cur cfgStamp) web.ConfigState {
 		return st
 	}
 	now := map[string]string{}
+	if !cur.exists && c.explicit && c.check != nil {
+		// A restart stops on a missing -config file.
+		if err := c.check(c.path); err != nil {
+			st.Error = capError(err.Error())
+			return st
+		}
+	}
 	if cur.exists {
 		b, err := c.readFile(c.path)
 		if err != nil {
@@ -199,116 +257,185 @@ func capError(msg string) string {
 	return msg
 }
 
-// startCheck is the check serve's start applies to the config file, as one
-// function the config banner calls on every change: the ownership check
-// Resolve makes of a file it finds itself (not of an explicit -config), Load,
-// the data dir default Resolve gives a file without data_dir, credentials.json
-// merged without boot's log lines, then the validation boot runs
+// startChecker is the check serve's start applies to the config file, as one
+// object the config banner calls on every change: the ownership check Resolve
+// makes of a file it finds itself (not of an explicit -config), Load, the data
+// dir default Resolve gives a file without data_dir, credentials.json merged
+// without boot's log lines, then the validation boot runs
 // (credState.validateBoot: a reference to a web entry skipped at load is a
 // warning at boot, so it is no error here). root is the data root serve
-// resolved, home the user's home. A failure's text has any value from the
-// files taken out (scrubValues).
+// resolved, home the user's home. A failure's text is scrubbed (scrubMessage).
 //
 // It is not the whole of the start: Resolve's check of the data root
 // directory and the checks serve makes after validation (the port, the
 // folders, the box layer) are not repeated here.
-func startCheck(explicit bool, root, home string) func(string) error {
-	return func(path string) error {
-		cfg, err := checkStartFile(path, explicit, root, home)
-		if err != nil {
-			return errors.New(scrubValues(err.Error(), valueLeaves(path, cfg)))
-		}
-		return nil
-	}
+type startChecker struct {
+	explicit   bool
+	root, home string
+	// credPath is the credentials.json the last check read; the watch stats it.
+	credPath string
 }
 
-// checkStartFile is startCheck without the scrub; cfg is the merged config
-// when the file got that far.
-func checkStartFile(path string, explicit bool, root, home string) (config.Config, error) {
+// newStartChecker: dataDir is the data dir serve started with, the first
+// credentials.json the watch looks at before any check ran.
+func newStartChecker(explicit bool, root, home, dataDir string) *startChecker {
+	return &startChecker{explicit: explicit, root: root, home: home, credPath: credfile.Path(dataDir)}
+}
+
+// CredPath is the credentials.json the last check read.
+func (s *startChecker) CredPath() string { return s.credPath }
+
+// Check is nil when serve's start would accept the file.
+func (s *startChecker) Check(path string) error {
+	cfg, dataDir, err := checkStartFile(path, s.explicit, s.root, s.home)
+	if dataDir != "" {
+		s.credPath = credfile.Path(dataDir)
+	}
+	if err != nil {
+		return errors.New(scrubMessage(err.Error(), cfg))
+	}
+	return nil
+}
+
+// checkStartFile is Check without the scrub. cfg is the merged config, and
+// dataDir where credentials.json was read, once the file got that far.
+func checkStartFile(path string, explicit bool, root, home string) (cfg config.Config, dataDir string, err error) {
 	if !explicit {
 		fi, err := os.Stat(path)
 		if err != nil {
-			return config.Config{}, err
+			return config.Config{}, "", err
 		}
 		if err := config.CheckOwned(path, fi); err != nil {
-			return config.Config{}, err
+			return config.Config{}, "", err
 		}
 	}
-	cfg, err := config.Load(path)
+	cfg, err = config.Load(path)
 	if err != nil {
-		return config.Config{}, err
+		return config.Config{}, "", err
 	}
 	cfg = cfg.WithDataDirDefault(root)
 	merged, cred := mergeCredentialsTo(cfg, home, nil)
 	_, err = cred.validateBoot(merged)
-	return merged, err
+	return merged, merged.ResolvedDataDir(home), err
 }
 
-// quotedString is a Go-quoted string inside a message (%q).
+// quotedString is a Go-quoted string inside a message (%q, or a word the
+// validator wrote in quotes).
 var quotedString = regexp.MustCompile(`"(?:[^"\\]|\\.)*"`)
 
-// scrubValues replaces each quoted string in msg that is a value from the
-// config files with "…". Validation messages name the field and quote the
+// scrubMessage is msg with every quoted string replaced by "…", except the
+// strings shownStrings lists. Validation messages name the field and quote the
 // offending value (a runtime, a bind address, a token command with a secret in
-// it); the banner shows the field but not what was typed into it. Names that
-// identify an entry (an agent's or a token's name, an option's key) stay, so
-// the message still says which one. leaves is valueLeaves' answer.
-func scrubValues(msg string, leaves map[string]bool) string {
+// it); the banner shows the field but never what was typed into it. This is
+// default-deny: a quoted string is hidden unless it is known to be fixed
+// vocabulary or the name of an entry.
+func scrubMessage(msg string, cfg config.Config) string {
+	show := shownStrings(cfg)
 	return quotedString.ReplaceAllStringFunc(msg, func(q string) string {
-		s, err := strconv.Unquote(q)
-		if err != nil || leaves[s] {
-			return `"…"`
+		if s, err := strconv.Unquote(q); err == nil && show[s] {
+			return q
 		}
-		return q
+		return `"…"`
 	})
 }
 
-// nameKeys are the keys whose strings identify an entry (or name one, in a
-// profile's binding lists) rather than hold a setting, so a message may say them.
-var nameKeys = map[string]bool{
-	"name": true, "key": true, "tokens": true, "aws_connections": true, "token": true, "extra": true,
+// shownStrings are the quoted strings a banner message may keep: the
+// validator's fixed vocabulary, and the entry names in cfg.
+func shownStrings(cfg config.Config) map[string]bool {
+	show := map[string]bool{}
+	for _, w := range validatorVocabulary() {
+		show[w] = true
+	}
+	for n := range entryNames(cfg) {
+		show[n] = true
+	}
+	return show
 }
 
-// valueLeaves is every string a config file holds as a value, from the file as
-// written and from the merged config (which adds credentials.json), except the
-// ones under nameKeys. A value that is also an entry's name is kept visible.
-func valueLeaves(path string, merged config.Config) map[string]bool {
-	vals, names := map[string]bool{}, map[string]bool{}
-	var walk func(key string, v any)
-	walk = func(key string, v any) {
-		switch x := v.(type) {
-		case string:
-			switch {
-			case x == "":
-			case nameKeys[key]:
-				names[x] = true
-			default:
-				vals[x] = true
-			}
-		case []any:
-			for _, e := range x {
-				walk(key, e)
-			}
-		case map[string]any:
-			for k, e := range x {
-				walk(k, e)
+// validatorVocabulary is the one list of words the validators write in quotes
+// themselves: enum values and reference types, from the config package's
+// constants where there are any, then the few that are only literals in
+// messages (listed in the last group). None is a secret.
+func validatorVocabulary() []string {
+	words := []string{
+		config.RuntimeBox, config.RuntimeHost,
+		config.BaseClean, config.BaseLogin, config.BaseInherit,
+		config.OptBool, config.OptEnum,
+		config.AWSModeSSODirect,
+		config.RefAWS, config.RefGitHubApp, config.RefToken,
+	}
+	words = append(words, config.GitHubPermissionKeys()...)
+	words = append(words, config.GitHubWritablePermissions()...)
+	for _, v := range config.DefaultGitHubPermissions() {
+		words = append(words, v)
+	}
+	return append(words,
+		"read", "write", // permission levels (the constants are inline in github.go)
+		"file", "env", "store", // KeyRef types (inline in github.go and keyref.go)
+		"", "168h", "..", ".", ":", ":rw", "tier", // fixed text and examples inside messages
+	)
+}
+
+// Entry names: a string counts as one only at a position that names an entry
+// (a definition, or a profile's reference to one), never inside env or another
+// free-form map, and only when it has the shape an entry name has. The
+// reference fields take the strict static-token shape (config.ValidTokenName),
+// which a pasted token (capitals, underscores) fails. Agent, GitHub App and
+// option names have no stricter validator rule than non-empty, so they take
+// the loose shape below.
+var looseNameShape = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9 ._-]{0,63}$`)
+
+// entryNames is every entry name in cfg (the merged config, so credentials.json
+// entries count too).
+func entryNames(cfg config.Config) map[string]bool {
+	names := map[string]bool{}
+	loose := func(s string) {
+		if looseNameShape.MatchString(s) {
+			names[s] = true
+		}
+	}
+	strict := func(s string) {
+		if config.ValidTokenName(s) {
+			names[s] = true
+		}
+	}
+	apps := map[string]bool{}
+	for _, a := range cfg.GitHubApps {
+		loose(a.Name)
+		apps[a.Name] = looseNameShape.MatchString(a.Name)
+	}
+	for _, o := range cfg.Options {
+		loose(o.Key)
+	}
+	for _, t := range cfg.StaticTokens {
+		strict(t.Name)
+		if t.MCP != nil {
+			for _, x := range t.MCP.Extra {
+				strict(x)
 			}
 		}
 	}
-	if b, err := os.ReadFile(path); err == nil {
-		var raw any
-		if json.Unmarshal(b, &raw) == nil {
-			walk("", raw)
+	for _, c := range cfg.AWSConnections {
+		strict(c.Name)
+	}
+	for _, a := range cfg.Agents {
+		loose(a.Name)
+		for _, x := range a.Tokens {
+			strict(x)
+		}
+		for _, x := range a.AWSConnections {
+			strict(x)
+		}
+		if a.GitHub != nil {
+			for _, o := range a.GitHub.Owners {
+				strict(o.Token)
+				if apps[o.App] { // a defined App keeps its name, whatever its case
+					names[o.App] = true
+				} else {
+					strict(o.App)
+				}
+			}
 		}
 	}
-	if b, err := json.Marshal(merged); err == nil {
-		var raw any
-		if json.Unmarshal(b, &raw) == nil {
-			walk("", raw)
-		}
-	}
-	for n := range names {
-		delete(vals, n)
-	}
-	return vals
+	return names
 }

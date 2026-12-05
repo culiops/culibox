@@ -156,7 +156,7 @@ const validCfg = `{"bind_addr":"127.0.0.1:8899","agents":[{"name":"a","bin":"cla
 func startWatch(t *testing.T, p, root string) *configWatch {
 	t.Helper()
 	w := newConfigWatch(p, false)
-	w.check = startCheck(false, root, t.TempDir())
+	w.useStartChecker(newStartChecker(false, root, t.TempDir(), root))
 	return w
 }
 
@@ -257,7 +257,7 @@ func TestConfigWatchRefusesWritableByOthers(t *testing.T) {
 	writeCfg(t, p, validCfg, 0)
 	w := startWatch(t, p, root)
 	explicit := newConfigWatch(p, false)
-	explicit.check = startCheck(true, root, t.TempDir())
+	explicit.useStartChecker(newStartChecker(true, root, t.TempDir(), root))
 
 	if err := os.Chmod(p, 0o666); err != nil {
 		t.Fatal(err)
@@ -309,6 +309,11 @@ func TestConfigWatchErrorNeverEchoesAValue(t *testing.T) {
 		{"github key path", agent + `,"github_apps":[{"name":"gh","client_id":"Iv1","private_key":{"type":"file","path":"` + lit + `"}}]`, "path"},
 		{"github key type", agent + `,"github_apps":[{"name":"gh","client_id":"Iv1","private_key":{"type":"` + lit + `"}}]`, "type"},
 		{"egress_allow", `"agents":[{"name":"a","bin":"claude","runtime":"box","egress_allow":["` + lit + `/x"]}]`, "egress_allow"},
+		{"github owner token", `"agents":[{"name":"a","bin":"claude","runtime":"box","github":{"owners":[{"owner":"o","token":"ghp_` + lit + `abcDEF","repos":["r"]}]}}]`, "token"},
+		{"profile tokens list", `"agents":[{"name":"a","bin":"claude","runtime":"box","tokens":["ghp_` + lit + `abcDEF"]}]`, "tokens"},
+		{"github owner app", `"agents":[{"name":"a","bin":"claude","runtime":"box","github":{"owners":[{"owner":"o","app":"ghp_` + lit + `abcDEF","repos":["r"]}]}}]`, "app"},
+		{"aws_connections list", `"agents":[{"name":"a","bin":"claude","runtime":"box","aws_connections":["ghp_` + lit + `abcDEF"]}]`, "aws_connections"},
+		{"env key named token", `"default_runtime":"` + lit + `x","agents":[{"name":"a","bin":"claude","env":{"token":"` + lit + `x"}}]`, "default_runtime"},
 		{"unmarshal type", `"allow_public":"` + lit + `",` + agent, "allow_public"},
 	}
 	for i, tc := range cases {
@@ -346,28 +351,159 @@ func TestConfigWatchCheckMatchesStart(t *testing.T) {
 		"port clash": `{"bind_addr":"127.0.0.1:8899","broker_port":9000,"egress_port":9000,"agents":[{"name":"a","bin":"claude"}]}`,
 		"parse":      `{"bind_addr":`,
 	}
-	for name, body := range files {
-		root := t.TempDir()
-		home := t.TempDir()
-		p := filepath.Join(root, "config.json")
-		writeCfg(t, p, body, 0)
+	// "mode666" is a file others can write: refused when serve found it,
+	// accepted as an explicit -config.
+	files["mode666"] = validCfg
+	for _, explicit := range []bool{true, false} {
+		for name, body := range files {
+			root := t.TempDir()
+			home := t.TempDir()
+			p := filepath.Join(root, "config.json")
+			writeCfg(t, p, body, 0)
+			if name == "mode666" {
+				if err := os.Chmod(p, 0o666); err != nil {
+					t.Fatal(err)
+				}
+			}
 
-		var want error
-		cfg, _, err := config.Resolve(p, true, home, "", root)
-		if err == nil {
-			merged, cred := mergeCredentials(cfg, home)
-			_, err = cred.validateBoot(merged)
+			// explicit: -config p. Otherwise serve finds <root>/config.json
+			// (the root is CULIBOX_HOME).
+			arg := ""
+			if explicit {
+				arg = p
+			}
+			cfg, _, err := config.Resolve(arg, explicit, home, "", root)
+			if err == nil {
+				merged, cred := mergeCredentials(cfg, home)
+				_, err = cred.validateBoot(merged)
+			}
+			want := err
+			got := newStartChecker(explicit, root, home, root).Check(p)
+			if (want == nil) != (got == nil) {
+				t.Errorf("%s (explicit=%v): start says %v, the watch says %v", name, explicit, want, got)
+				continue
+			}
+			// The watch takes the quoted values out of the text; the rest is the same.
+			blank := func(e error) string { return quotedString.ReplaceAllString(e.Error(), `"…"`) }
+			if want != nil && blank(got) != blank(want) {
+				t.Errorf("%s (explicit=%v): start says %q, the watch says %q", name, explicit, want, got)
+			}
 		}
-		want = err
-		got := startCheck(true, root, home)(p)
-		if (want == nil) != (got == nil) {
-			t.Errorf("%s: start says %v, the watch says %v", name, want, got)
-			continue
+	}
+}
+
+// The exact text of a scrubbed message: values hidden, the field, the fixed
+// vocabulary and the entry names kept.
+func TestConfigWatchScrubbedMessages(t *testing.T) {
+	cases := []struct{ name, body, want string }{
+		{"runtime",
+			`"default_runtime":"bogus","agents":[{"name":"a","bin":"claude"}]`,
+			`config: invalid default_runtime "…" (want box|host)`},
+		{"box_only on host keeps the vocabulary",
+			`"agents":[{"name":"a","bin":"claude","box_only":true,"runtime":"host"}]`,
+			`config: agent "a": box_only cannot be combined with runtime "host"; remove one`},
+		{"undefined token keeps its name",
+			`"agents":[{"name":"a","bin":"claude","runtime":"box","tokens":["svc"]}]`,
+			`config: agent "a": tokens[0] "svc" is not defined in static_tokens`},
+		{"undefined App keeps its name",
+			`"agents":[{"name":"a","bin":"claude","runtime":"box","github":{"owners":[{"owner":"o","app":"my-app","repos":["r"]}]}}]`,
+			`config: agent "a": github.owners[0].app "my-app" is not defined in github_apps`},
+		{"bind",
+			`"agents":[{"name":"a","bin":"claude"}],"bind_addr":"0.0.0.0:8899"`,
+			`config: bind_addr "…" binds all interfaces; set allow_public to override`},
+	}
+	for i, tc := range cases {
+		root := t.TempDir()
+		p := filepath.Join(root, "config.json")
+		writeCfg(t, p, validCfg, 0)
+		w := startWatch(t, p, root)
+		body := `{"bind_addr":"127.0.0.1:8899",` + tc.body + `}`
+		if strings.Contains(tc.body, `"bind_addr"`) {
+			body = `{` + tc.body + `}`
 		}
-		// The watch takes the quoted values out of the text; the rest is the same.
-		blank := func(e error) string { return quotedString.ReplaceAllString(e.Error(), `"…"`) }
-		if want != nil && blank(got) != blank(want) {
-			t.Errorf("%s: start says %q, the watch says %q", name, want, got)
+		writeCfg(t, p, body, 2+i)
+		if st := w.State(); st.Error != tc.want {
+			t.Errorf("%s:\n got  %q\n want %q", tc.name, st.Error, tc.want)
+		}
+	}
+}
+
+// The verdict depends on credentials.json too: an entry added or removed there
+// alone (the Credentials screen) flips the banner without a config.json edit.
+func TestConfigWatchNoticesCredentialsFile(t *testing.T) {
+	root := t.TempDir()
+	p := filepath.Join(root, "config.json")
+	writeCfg(t, p, validCfg, 0)
+	w := startWatch(t, p, root)
+	// A binding to an entry that does not exist yet: the restart would fail.
+	writeCfg(t, p, `{"bind_addr":"127.0.0.1:8899","agents":[{"name":"a","bin":"claude","runtime":"box","tokens":["svc"]}]}`, 2)
+	if st := w.State(); st.Error == "" {
+		t.Fatalf("undefined entry: %+v", st)
+	}
+	// The user creates it on the Credentials screen: config.json is untouched.
+	entry := credfile.File{StaticTokens: []config.StaticToken{{
+		Name:   "svc",
+		Value:  config.KeyRef{Type: "store", ID: "v1"},
+		Env:    []string{"SVC_TOKEN"},
+		Egress: []config.TokenEgress{{Host: "api.example.com"}},
+	}}}
+	if err := credfile.Save(root, entry); err != nil {
+		t.Fatal(err)
+	}
+	if st := w.State(); st.Error != "" || !reflect.DeepEqual(st.Changed, []string{"agents"}) {
+		t.Fatalf("entry created: %+v, want no error and agents changed", st)
+	}
+	// And deletes it again: the restart would fail again.
+	if err := os.Remove(credfile.Path(root)); err != nil {
+		t.Fatal(err)
+	}
+	if st := w.State(); st.Error == "" {
+		t.Fatalf("entry removed: %+v, want the error back", st)
+	}
+}
+
+// A data_dir change in config.json moves the credentials.json that counts.
+func TestConfigWatchFollowsDataDir(t *testing.T) {
+	root, other := t.TempDir(), t.TempDir()
+	p := filepath.Join(root, "config.json")
+	writeCfg(t, p, validCfg, 0)
+	w := startWatch(t, p, root)
+	body := `{"bind_addr":"127.0.0.1:8899","data_dir":"` + other + `","agents":[{"name":"a","bin":"claude","runtime":"box","tokens":["svc"]}]}`
+	writeCfg(t, p, body, 2)
+	if st := w.State(); st.Error == "" {
+		t.Fatalf("undefined entry: %+v", st)
+	}
+	if err := credfile.Save(other, credfile.File{StaticTokens: []config.StaticToken{{
+		Name:   "svc",
+		Value:  config.KeyRef{Type: "store", ID: "v1"},
+		Env:    []string{"SVC_TOKEN"},
+		Egress: []config.TokenEgress{{Host: "api.example.com"}},
+	}}}); err != nil {
+		t.Fatal(err)
+	}
+	if st := w.State(); st.Error != "" {
+		t.Fatalf("entry in the new data dir: %+v", st)
+	}
+}
+
+// A removed explicit -config file fails a restart, so the banner says so; a
+// found candidate that is removed falls back at the next start (no error).
+func TestConfigWatchRemovedFile(t *testing.T) {
+	for _, explicit := range []bool{true, false} {
+		root := t.TempDir()
+		p := filepath.Join(root, "config.json")
+		writeCfg(t, p, validCfg, 0)
+		w := newConfigWatch(p, false)
+		w.useStartChecker(newStartChecker(explicit, root, t.TempDir(), root))
+		if err := os.Remove(p); err != nil {
+			t.Fatal(err)
+		}
+		st := w.State()
+		if explicit && (st.Error == "" || len(st.Changed) != 0) {
+			t.Errorf("explicit, removed: %+v, want an error", st)
+		}
+		if !explicit && (st.Error != "" || len(st.Changed) == 0) {
+			t.Errorf("found candidate, removed: %+v, want changed keys and no error", st)
 		}
 	}
 }
