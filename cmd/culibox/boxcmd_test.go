@@ -1041,3 +1041,38 @@ func TestInitBoxSetupForwardsAllowUnverified(t *testing.T) {
 		}
 	}
 }
+
+// The pin line after an -allow-unverified-image run says the ref was not checked;
+// a checked run keeps the line as it was.
+func TestSetupPublishedPinLineCarriesTheOverrideReminder(t *testing.T) {
+	pin := `pin this instance: set "box_image": "` + publishedRef + `" in its config`
+	for _, tc := range []struct {
+		name  string
+		trust imageTrust
+		want  string
+	}{
+		{"override on", imageTrust{allowUnverified: true}, pin + " (not checked)"},
+		{"override off", imageTrust{}, pin},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d, _ := setupDocker(t, nil, map[string]string{publishedRef: current()})
+			stubProvenance(t, nil)
+			rc, _, out := setupDefaultTrust(t, d, false, tc.trust)
+			if rc != 0 {
+				t.Fatalf("rc %d: %s", rc, out)
+			}
+			var line string
+			for _, l := range strings.Split(out, "\n") {
+				if strings.HasPrefix(l, "pin this instance:") {
+					line = l
+				}
+			}
+			if line != tc.want {
+				t.Fatalf("pin line = %q, want %q", line, tc.want)
+			}
+			if n := len([]rune(line)); n > boxSetupLineRunes {
+				t.Fatalf("pin line is %d runes", n)
+			}
+		})
+	}
+}

@@ -263,7 +263,12 @@ func setupPublished(ctx context.Context, d boximage.Docker, image, from, arch, g
 		return true, 1
 	}
 	fmt.Fprintf(w, "PASS image: %s now points at %s\n", image, from)
-	fmt.Fprintf(w, "pin this instance: set \"box_image\": \"%s\" in its config\n", from)
+	note := ""
+	if trust.allowUnverified {
+		// The override was used for this ref: the pin line must not read as a checked one.
+		note = " (not checked)"
+	}
+	fmt.Fprintf(w, "pin this instance: set \"box_image\": \"%s\" in its config%s\n", from, note)
 	return true, 0
 }
 

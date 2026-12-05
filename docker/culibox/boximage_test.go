@@ -2225,6 +2225,8 @@ func TestPublishedDigest(t *testing.T) {
 		"GHCR.IO/culiops/culibox@sha256:" + hex64,
 		"ghcr.io:443/culiops/culibox@sha256:" + hex64,
 		"GHCR.io:443/culiops/culibox:base@sha256:" + hex64,
+		"ghcr.io:0443/culiops/culibox@sha256:" + hex64,
+		"ghcr.io:00443/culiops/culibox@sha256:" + hex64,
 	} {
 		got, ok := PublishedDigest(in)
 		if !ok || got != exact {
@@ -2235,6 +2237,7 @@ func TestPublishedDigest(t *testing.T) {
 		"",
 		PublishedRepo + ":base",
 		"ghcr.io:5000/culiops/culibox@sha256:" + hex64,
+		"ghcr.io:4430/culiops/culibox@sha256:" + hex64,
 		"ghcr.io:/culiops/culibox@sha256:" + hex64,
 		"ghcr.io/CULIOPS/culibox@sha256:" + hex64,
 		"ghcr.io/culiops/Culibox@sha256:" + hex64,

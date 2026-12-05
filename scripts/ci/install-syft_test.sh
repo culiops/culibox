@@ -3,7 +3,7 @@
 # before anything downloaded is unpacked or run. A stub curl
 # (INSTALL_SYFT_CURL) serves a fixture tarball whose sum is not the pinned one,
 # and a stub uname (INSTALL_SYFT_UNAME) plays other platforms. The real install,
-# with the pinned download, runs in box-image.yml and box-image-scan.yml.
+# with the pinned download, runs in box-image.yml only.
 set -eu
 
 here=$(cd "$(dirname "$0")" && pwd)

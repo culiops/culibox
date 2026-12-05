@@ -37,6 +37,14 @@ const (
 	OIDCIssuer = "https://token.actions.githubusercontent.com"
 	// SourceRepo is the repository the run built (extension 1.3.6.1.4.1.57264.1.12).
 	SourceRepo = "https://github.com/culiops/culibox"
+	// SourceRepoID is culiops/culibox's numeric repository ID (extension
+	// 1.3.6.1.4.1.57264.1.15), so a repository that later takes the name does not
+	// pass. Measured 2026-12-05: `gh api repos/culiops/culibox` gives id 1422895906;
+	// the real release.yml certificate in testdata carries the same value.
+	SourceRepoID = "1422895906"
+	// SourceOwnerID is the culiops owner's numeric ID (extension 1.3.6.1.4.1.57264.1.17),
+	// from the same call (owner.id 122222195) and the same certificate.
+	SourceOwnerID = "122222195"
 	// RunnerHosted is the runner environment (extension 1.3.6.1.4.1.57264.1.11) of a
 	// runner GitHub hosts.
 	RunnerHosted = "github-hosted"
@@ -67,8 +75,9 @@ type Verifier struct {
 }
 
 // BoxImageIdentity is the signer a box image's provenance must come from: SAN
-// SignerWorkflow and issuer OIDCIssuer, both exact, with the extensions SourceRepo
-// and RunnerHosted.
+// SignerWorkflow and issuer OIDCIssuer, both exact, with the extensions SourceRepo,
+// SourceRepoID, SourceOwnerID and RunnerHosted. sigstore-go's CompareExtensions
+// compares every field set here against the certificate's, so a missing one fails.
 func BoxImageIdentity() (verify.CertificateIdentity, error) {
 	san, err := verify.NewSANMatcher(SignerWorkflow, "")
 	if err != nil {
@@ -81,6 +90,9 @@ func BoxImageIdentity() (verify.CertificateIdentity, error) {
 	return verify.NewCertificateIdentity(san, issuer, certificate.Extensions{
 		SourceRepositoryURI: SourceRepo,
 		RunnerEnvironment:   RunnerHosted,
+
+		SourceRepositoryIdentifier:      SourceRepoID,
+		SourceRepositoryOwnerIdentifier: SourceOwnerID,
 	})
 }
 

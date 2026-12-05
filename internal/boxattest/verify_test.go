@@ -63,6 +63,9 @@ func TestBoxImageIdentity(t *testing.T) {
 				Issuer:              OIDCIssuer,
 				SourceRepositoryURI: SourceRepo,
 				RunnerEnvironment:   "github-hosted",
+
+				SourceRepositoryIdentifier:      SourceRepoID,
+				SourceRepositoryOwnerIdentifier: SourceOwnerID,
 			},
 		}
 	}
@@ -85,6 +88,10 @@ func TestBoxImageIdentity(t *testing.T) {
 		{"self-hosted runner", func(s *certificate.Summary) { s.Extensions.RunnerEnvironment = "self-hosted" }},
 		{"no runner environment", func(s *certificate.Summary) { s.Extensions.RunnerEnvironment = "" }},
 		{"other source repository", func(s *certificate.Summary) { s.Extensions.SourceRepositoryURI = "https://github.com/evil/culibox" }},
+		{"other repository id", func(s *certificate.Summary) { s.Extensions.SourceRepositoryIdentifier = "1422895907" }},
+		{"no repository id", func(s *certificate.Summary) { s.Extensions.SourceRepositoryIdentifier = "" }},
+		{"other owner id", func(s *certificate.Summary) { s.Extensions.SourceRepositoryOwnerIdentifier = "122222196" }},
+		{"no owner id", func(s *certificate.Summary) { s.Extensions.SourceRepositoryOwnerIdentifier = "" }},
 	}
 	for _, c := range bad {
 		s := good()

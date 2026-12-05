@@ -66,8 +66,9 @@ func TestWorkflowSupplyChain(t *testing.T) {
 	if !regexp.MustCompile(`(?m)^    branches: \[main\]$`).MatchString(wf) {
 		t.Error("the push trigger must be limited to `branches: [main]`")
 	}
-	// id-token and attestations are held by the merge job alone (#356): the
-	// attestation step is there, and TestBoxImageProvenance pins where.
+	// id-token and attestations are held by the merge job and the attest-sbom job
+	// alone (#356): the attestation steps are there, and TestBoxImageProvenance and
+	// TestBoxImageSBOMJob pin where.
 	for _, banned := range []string{"write-all", "contents: write"} {
 		if strings.Contains(wf, banned) {
 			t.Errorf("workflow must not contain %q", banned)
@@ -1186,7 +1187,7 @@ func TestOtherWorkflowsHoldNoReleaseScopes(t *testing.T) {
 // #356: the published index digest gets a build-provenance attestation, made by
 // the merge job and stored in GitHub's attestation store (push-to-registry off, so
 // the registry index keeps exactly its two arch manifests). The two write scopes
-// it needs belong to that one job.
+// it needs belong to that job and to the attest-sbom job, which attests the SBOMs.
 func TestBoxImageProvenance(t *testing.T) {
 	b, err := os.ReadFile(workflowPath)
 	if err != nil {
@@ -1285,8 +1286,9 @@ func TestBoxImageProvenance(t *testing.T) {
 		t.Errorf("a ${{ }} expression is interpolated inside a run script (use env:): %q", l)
 	}
 
-	// Permissions: id-token and attestations are written by merge alone, once each;
-	// the workflow level and the other jobs are unchanged.
+	// Permissions: id-token and attestations are written once each by merge and
+	// once each by attest-sbom (TestBoxImageSBOMJob); the workflow level and the
+	// other jobs are unchanged.
 	if !wfTopPerms.MatchString(wf) {
 		t.Error("top level must keep `permissions:` with `contents: read`")
 	}
@@ -1344,7 +1346,7 @@ func TestBoxImageSBOMJob(t *testing.T) {
 		`"registry:${IMAGE}@sha256:${DIGEST}"`,
 		`--platform "linux/${ARCH}"`,
 		`^[0-9a-f]{64}$`,
-		"spdx-json=",
+		"spdx-json@2.3=",
 		"name: sbom-${{ matrix.arch }}",
 	} {
 		if !strings.Contains(sbom, want) {

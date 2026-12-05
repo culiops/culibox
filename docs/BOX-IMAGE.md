@@ -104,7 +104,8 @@ gh attestation verify oci://ghcr.io/culiops/culibox@sha256:<digest> --repo culio
 into the binary, and an explicit `box_image` of the form `ghcr.io/culiops/culibox@sha256:<digest>` that it has to
 pull. The check passes when GitHub's attestation store holds, for that index digest, build provenance that
 verifies against Sigstore's public-good trust root and was signed by the box-image workflow on `main` of
-`culiops/culibox`, run on a GitHub-hosted runner. One passing attestation is enough. A failed check fails
+`culiops/culibox` (the policy pins the repository's and its owner's numeric IDs as well as the name), run on a
+GitHub-hosted runner. One passing attestation is enough. A failed check fails
 `box setup`: it never falls back to a local build, and it never tags or pulls the image. The `FAIL image:` line
 names the step to take.
 
@@ -131,7 +132,7 @@ pulled again, and the line says which `box_image` to set instead when it knows a
 To go ahead without the check for one run, add the flag `-allow-unverified-image` to `culibox box setup` or
 `culibox init`. It is never saved in the config. It prints a `WARN image:` line that says the image is used
 without checking its build provenance. For the default image, `box setup` still prints its `pin this instance`
-line after an override run. An image pinned this way stays unchecked until it is pulled again without the
+line after an override run, with "(not checked)" at its end. An image pinned this way stays unchecked until it is pulled again without the
 flag.
 
 A tag release makes the same check on the image its binaries carry and fails if it does not pass. That check is

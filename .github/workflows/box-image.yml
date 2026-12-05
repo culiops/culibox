@@ -18,9 +18,10 @@
 #   - every action is pinned by full commit SHA, the release in a comment
 #   - no pull-request trigger of any kind: merges here are local, and a fork
 #     must never be able to run a job that can push
-#   - GITHUB_TOKEN is read-only except in the two jobs that push; the two scopes
-#     the attestations need (id-token and attestations) are held by the merge job
-#     and the attest-sbom job (see below), and no other job holds them
+#   - GITHUB_TOKEN is read-only except in the two jobs that push (build, merge)
+#     and a third exception, attest-sbom, which pushes nothing; the two scopes the
+#     attestations need (id-token and attestations) are held by the merge job and
+#     the attest-sbom job (see below), and no other job holds them
 #   - the token goes to docker/login-action only: never a build-arg or a
 #     secret mount, so nothing secret can reach a layer or the cache
 #   - BuildKit's own provenance and SBOM attestations are off: the index then holds
@@ -51,7 +52,7 @@
 #     the published image (internal/boxattest): the signer is this workflow at
 #     refs/heads/main, and a failed check fails closed (no local-build fallback). So
 #     a change to this file on main decides what a passing attestation looks like.
-#   - both jobs run on main only (job-level `if`), so a workflow_dispatch from
+#   - all five jobs run on main only (job-level `if`), so a workflow_dispatch from
 #     another branch can never move the `base` tag or the dated tag
 #   - the scan job runs third-party code (Grype, pinned by sha256) with a read-only
 #     token and no registry login, and never blocks publishing (report first)
@@ -382,7 +383,7 @@ jobs:
           [[ "$DIGEST" =~ ^[0-9a-f]{64}$ ]]
           mkdir -p "$RUNNER_TEMP/sbom"
           "$RUNNER_TEMP/syft/bin/syft" scan "registry:${IMAGE}@sha256:${DIGEST}" --platform "linux/${ARCH}" \
-            -o "spdx-json=$RUNNER_TEMP/sbom/sbom.spdx.json"
+            -o "spdx-json@2.3=$RUNNER_TEMP/sbom/sbom.spdx.json"
 
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
