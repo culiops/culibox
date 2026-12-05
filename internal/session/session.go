@@ -1947,9 +1947,9 @@ type Manager struct {
 	// desk is the Desk folder (SetDesk): a spawn in it is prepared, and none
 	// may be in its guides folder. Nil: neither applies.
 	desk DeskPrep
-	// deskPending counts, per deskRole, the spawns that hold a Desk reservation
-	// and are not yet published (holdDesk). Guarded by mu.
-	deskPending [3]int
+	// deskPending is the uses of the spawns that hold a Desk reservation and are
+	// not yet published (holdDesk). Guarded by mu; each entry is dropped once.
+	deskPending []*deskUse
 
 	// boxedRecorder persists a workspace as box-written before a boxed Wrap
 	// starts a box in it. Nil = nothing is recorded (tests, hosts without
@@ -2706,7 +2706,8 @@ func (m *Manager) Spawn(spec launcher.SpawnSpec) (*Session, error) {
 	var startNotice string
 	deskGate := false
 	// The Desk reservation (#404), held until the new session is published or the
-	// spawn fails, so a spawn of the other tier started meanwhile refuses.
+	// spawn fails, so a spawn of the other tier on an overlapping folder started
+	// meanwhile refuses.
 	releaseDesk := func() {}
 	defer func() { releaseDesk() }()
 	if dk != nil && cl == nil && copyDir == "" {
@@ -2728,7 +2729,7 @@ func (m *Manager) Spawn(spec launcher.SpawnSpec) (*Session, error) {
 				if runtime != config.RuntimeBox {
 					role = deskRoleHost
 				}
-				rel, herr := m.takeDeskHold(dk, role, spec.Cwd)
+				rel, herr := m.takeDeskHold(dk, deskUse{role: role, whole: true, path: spec.Cwd})
 				if herr != nil {
 					return nil, herr
 				}
@@ -2743,7 +2744,7 @@ func (m *Manager) Spawn(spec launcher.SpawnSpec) (*Session, error) {
 			case holds && errors.Is(err, desk.ErrNotReady):
 				// Desk is not CuliBox's (nothing to mount), but the box still can
 				// write the folder a Host Desk session may be using.
-				rel, herr := m.takeDeskHold(dk, deskRoleBox, spec.Cwd)
+				rel, herr := m.takeDeskHold(dk, deskUse{role: deskRoleBox, whole: true, path: spec.Cwd})
 				if herr != nil {
 					return nil, herr
 				}
@@ -2760,7 +2761,18 @@ func (m *Manager) Spawn(spec launcher.SpawnSpec) (*Session, error) {
 			} else if gf != "" {
 				return nil, desk.GitInDeskError(gf)
 			}
-			rel, herr := m.takeDeskHold(dk, deskRoleHost, spec.Cwd)
+			rel, herr := m.takeDeskHold(dk, deskUse{role: deskRoleHost, path: spec.Cwd})
+			if herr != nil {
+				return nil, herr
+			}
+			releaseDesk = rel
+		} else if runtime == config.RuntimeBox && deskInside(dk, spec.Cwd) {
+			// A boxed session in a folder inside Desk can write what git run by a
+			// Host session in that folder, or below it, walks up through. Desk is
+			// not prepared and no mount is taken (the folder cannot reach guides/ or
+			// the marker; guides/ itself is refused above): only the hold, against
+			// the Host sessions that folder covers.
+			rel, herr := m.takeDeskHold(dk, deskUse{role: deskRoleBox, path: spec.Cwd})
 			if herr != nil {
 				return nil, herr
 			}

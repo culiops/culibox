@@ -55,7 +55,7 @@ type fakeBoxes struct {
 	onRelease func()
 
 	wrapErr error // returned by Wrap when set
-	// claimFn, when set, is ClaimForGrant's answer (a Host Desk spawn asks it, #404); nil = nothing blocks.
+	// claimFn, when set, is ClaimCovering's answer (a Host Desk spawn asks it, #404); nil = nothing blocks.
 	// claims records the folders asked about.
 	claimFn func(cwd, self string) (box.GrantBlock, error)
 	claims  []string
@@ -205,7 +205,7 @@ func (f *fakeBoxes) KillSession(_ context.Context, _, _ string) error {
 
 func (f *fakeBoxes) Runtime() string { return "runc" }
 
-func (f *fakeBoxes) ClaimForGrant(_ context.Context, cwd, self string) (box.GrantBlock, error) {
+func (f *fakeBoxes) ClaimCovering(_ context.Context, cwd, self string) (box.GrantBlock, error) {
 	f.mu.Lock()
 	f.claims = append(f.claims, cwd)
 	fn := f.claimFn

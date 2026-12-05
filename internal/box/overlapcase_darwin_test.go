@@ -47,3 +47,15 @@ func TestClaimsCaseInsensitiveVolume(t *testing.T) {
 		t.Errorf("OtherInstanceHolds passed %q while another instance holds %q", lower, upper)
 	}
 }
+
+// TestClaimCoveringCaseInsensitiveVolume: a box over a folder as one spelling is
+// found by a Host session's claim for the other spelling, and one below it is not.
+func TestClaimCoveringCaseInsensitiveVolume(t *testing.T) {
+	upper, lower := caseTwins(t)
+	if !workspaceCovers(upper, filepath.Join(lower, "sub"), true) {
+		t.Errorf("a box over %q does not cover %q", upper, filepath.Join(lower, "sub"))
+	}
+	if workspaceCovers(filepath.Join(upper, "sub"), lower, true) {
+		t.Errorf("a box below %q covers it", lower)
+	}
+}

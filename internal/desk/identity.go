@@ -157,6 +157,33 @@ func Below(deskPath, cwd string, fold bool) bool {
 	return false
 }
 
+// Covers: p is the folder ws or a folder below it (#404). A box whose workspace
+// is ws can write p, so git run by a Host session in p and a box in ws conflict.
+// By identity as in Below (p as spelled and as resolved, or an ancestor of either,
+// is ws, which is read with symlinks followed), lexical (case-folded when fold is
+// set) only when ws's identity cannot be read. A p that does not exist yet is
+// decided by its nearest folder that does.
+func Covers(ws, p string, fold bool) bool {
+	if wst := statOf(ws); wst != nil {
+		for _, pf := range pathForms(p) {
+			for _, a := range ancestors(pf) {
+				if st := statOf(a); st != nil && os.SameFile(st, wst) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	for _, wf := range pathForms(ws) {
+		for _, pf := range pathForms(p) {
+			if box.Within(pf, wf, fold) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // RelUnder is p's path below the folder ws, by identity: the rel for which
 // ws/rel is p, found as the ancestor of p (as spelled, then as resolved) that is
 // ws. False when no ancestor of p is ws, or either cannot be read.

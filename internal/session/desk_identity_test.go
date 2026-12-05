@@ -135,3 +135,21 @@ func TestIdentityDecidesWhenFoldersExist(t *testing.T) {
 		t.Error("Desk holds itself")
 	}
 }
+
+// Covers decides the Host/box overlap of a box inside Desk: lexical (folded on
+// macOS) only when the box's folder cannot be read.
+func TestDeskConflictFoldFallback(t *testing.T) {
+	root := realDir(t)
+	dp := filepath.Join(root, "culibox")
+	boxSub := deskUse{role: deskRoleBox, path: filepath.Join(dp, "Sub")}
+	hostSub := deskUse{role: deskRoleHost, path: filepath.Join(dp, "sub", "deeper")}
+	if deskConflictFold(boxSub, hostSub, false) {
+		t.Error("a case variant conflicts with fold=false")
+	}
+	if !deskConflictFold(boxSub, hostSub, true) {
+		t.Error("a case variant does not conflict with fold=true")
+	}
+	if !deskConflictFold(hostSub, boxSub, true) {
+		t.Error("the conflict is not symmetric in its arguments")
+	}
+}

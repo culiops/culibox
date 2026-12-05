@@ -122,20 +122,24 @@ func GitOutsideDeskError(path string) error {
 		msg: path + " leads to a folder outside Desk, where a boxed session may have left a .git that git on this machine would follow, so CuliBox does not start a host session through it. Start the session in a folder of Desk that is not reached through a link."}
 }
 
-// ErrDeskBusy: a spawn that would put a boxed and a Host session in Desk at the
-// same time (#404). The box can leave a .git in Desk's folder, which git run by
-// the Host session would follow.
-var ErrDeskBusy = errors.New("a boxed and a Host session cannot use Desk's folder at the same time")
+// ErrDeskBusy: a spawn that would put a boxed and a Host session where the box
+// can write what git run by the Host session reads (#404): Desk's folder, a folder
+// inside it, or a folder that holds it. The box can leave a .git there that git
+// on this machine would follow.
+var ErrDeskBusy = errors.New("a boxed and a Host session cannot use the same Desk folder at the same time")
 
 // DeskBusyError is the refusal of a spawn while sessions of the other tier use
-// Desk's folder; it is ErrDeskBusy and its text is a full sentence for the user.
-// hostSpawn: the refused spawn is the Host one (the live ones are boxed). who
-// lists the live sessions, already quoted (at most three, then "and N more");
-// many says there is more than one. "" means only a spawn in flight conflicts.
+// the folder; it is ErrDeskBusy and its text is a full sentence for the user,
+// ending in the one step that clears it. hostSpawn: the refused spawn is the Host
+// one (the live ones are boxed). who lists the live sessions, already quoted (at
+// most three, then "and N more"); many says there is more than one. "" means
+// only a spawn in flight conflicts: waiting does not clear that, because the
+// session that started would refuse this one in turn, so the step is to stop it
+// once it has started.
 func DeskBusyError(hostSpawn bool, who string, many bool) error {
 	if who == "" {
 		return &deskError{kind: ErrDeskBusy,
-			msg: "Another session is starting in Desk right now, and CuliBox does not run a boxed and a Host session in Desk at the same time. Try again once it has started."}
+			msg: "Another session is starting in this folder right now, and CuliBox does not run a boxed and a Host session there at the same time. Once it has started, stop it, then start this session again."}
 	}
 	subject, verb, they := "The session "+who, "runs", "it"
 	if many {
@@ -143,10 +147,10 @@ func DeskBusyError(hostSpawn bool, who string, many bool) error {
 	}
 	if hostSpawn {
 		return &deskError{kind: ErrDeskBusy,
-			msg: subject + " " + verb + " boxed with write access to Desk's folder, and a box can leave a .git there that git on this machine would follow, so CuliBox does not start a host session in Desk while " + they + " " + verb + ". Stop " + stopObj(many) + " first, or start this session in a box."}
+			msg: subject + " " + verb + " boxed with write access to this folder, and a box can leave a .git there that git on this machine would follow, so CuliBox does not start a host session here while " + they + " " + verb + ". Stop " + stopObj(many) + " first."}
 	}
 	return &deskError{kind: ErrDeskBusy,
-		msg: subject + " " + verb + " in Desk on the host, and a box that can write Desk's folder could leave a .git there that it would follow, so CuliBox does not start one while " + they + " " + verb + ". Stop " + stopObj(many) + " first."}
+		msg: subject + " " + verb + " on the host in this folder or inside it, and a box that can write this folder could leave a .git there that the host session would follow, so CuliBox does not start one while " + they + " " + verb + ". Stop " + stopObj(many) + " first."}
 }
 
 func stopObj(many bool) string {
@@ -156,30 +160,31 @@ func stopObj(many bool) string {
 	return "it"
 }
 
-// The three refusals of a Host spawn in Desk because of a box over Desk's folder
-// (#404). Each is ErrDeskBusy and a full sentence; none shows docker's own text,
-// a box name, an instance or a path. A box can leave a .git in Desk that git on
-// this machine would follow, so a Host session waits until the box is gone.
+// The three refusals of a Host spawn in Desk, or in a folder inside it, because
+// of a box that can write the folder (#404). Each is ErrDeskBusy and a full
+// sentence ending in the one step that clears it; none shows docker's own text, a
+// box name, an instance or a path. A box can leave a .git that git on this
+// machine would follow, so a Host session waits until the box is gone.
 
-// BoxOverDeskError: an idle box over Desk (no session uses it) could not be
+// BoxOverDeskError: an idle box over the folder (no session uses it) could not be
 // stopped yet.
 func BoxOverDeskError() error {
 	return &deskError{kind: ErrDeskBusy,
-		msg: "A box over Desk is still stopping and CuliBox could not remove it yet, so it does not start a host session in Desk. Try again in a moment, or start this session in a box."}
+		msg: "A box over this folder is still stopping and CuliBox could not remove it yet, so it does not start a host session here. Try again in a moment."}
 }
 
-// BoxRunningOverDeskError: a box over Desk that CuliBox may not stop is running
-// (a live session uses it, or it is another instance's).
+// BoxRunningOverDeskError: a box over the folder that CuliBox may not stop is
+// running (a live session uses it, or it is another instance's).
 func BoxRunningOverDeskError() error {
 	return &deskError{kind: ErrDeskBusy,
-		msg: "A box over Desk is still running, so CuliBox does not start a host session in Desk. Stop the sessions that use it first, or start this session in a box."}
+		msg: "A box over this folder is still running, so CuliBox does not start a host session here. Stop the sessions that use it first."}
 }
 
-// BoxCheckFailedError: the check for a box over Desk did not finish (Docker did
-// not answer, or the listing failed otherwise).
+// BoxCheckFailedError: the check for a box over the folder did not finish (Docker
+// did not answer, or the listing failed otherwise).
 func BoxCheckFailedError() error {
 	return &deskError{kind: ErrDeskBusy,
-		msg: "CuliBox could not check whether a box over Desk is still running (Docker did not answer). Try again, or start this session in a box."}
+		msg: "CuliBox could not check whether a box over this folder is still running (Docker did not answer). Try again."}
 }
 
 // ProfileName is the name of the Desk profile, as set by SetProfileName ("" =
