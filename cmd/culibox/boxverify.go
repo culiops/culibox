@@ -66,20 +66,36 @@ func failLine(err error, baked bool, pin, current string, now time.Time) string 
 	case boxattest.RateLimited:
 		what := "GitHub's API limit for this address is used up"
 		if !e.Reset.IsZero() {
-			n := int64((e.Reset.Sub(now) + time.Minute - 1) / time.Minute)
-			if n < 1 {
-				n = 1
+			// A wait of more than a day is not a count worth printing (and a far-future
+			// Reset saturates Sub): the line then names no time.
+			if d := e.Reset.Sub(now); d <= maxResetWait {
+				n := int64(1)
+				if d > 0 {
+					n = int64(d / time.Minute)
+					if d%time.Minute != 0 {
+						n++
+					}
+				}
+				unit := "minutes"
+				if n == 1 {
+					unit = "minute"
+				}
+				what += fmt.Sprintf(" for about %d more %s", n, unit)
 			}
-			what += fmt.Sprintf(" for about %d more minutes", n)
 		}
 		return prefix + checkFail + what + "; " + retry
 	}
 	return prefix + checkFail + "unexpected answer from GitHub or Sigstore; " + retry
 }
 
-// hostShape is what a host:port the check dialled may look like to be printed. The
-// name comes from a failed dial, so a string the network may have chosen: anything
-// else, or a longer one, reads as "the server" rather than reaching the line.
+// maxResetWait is the longest rate-limit wait that is printed as a count of minutes.
+const maxResetWait = 24 * time.Hour
+
+// hostShape is what a host:port may look like to be printed. Host is the host of the
+// configured API or TUF mirror URL (api.go, trust.go), not a string the network
+// chose; production values are api.github.com and tuf-repo-cdn.sigstore.dev. The
+// pattern is a bound on the line's length, and "the server" is only for an odd
+// configured host (an IPv6 literal, an underscore).
 var hostShape = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9.-]{0,62}(:[0-9]{1,5})?$`)
 
 func hostName(host string) string {

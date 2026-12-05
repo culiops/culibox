@@ -2219,7 +2219,13 @@ func TestImageInfoJSONNames(t *testing.T) {
 func TestPublishedDigest(t *testing.T) {
 	hex64 := strings.Repeat("a", 64)
 	exact := PublishedRepo + "@sha256:" + hex64
-	for _, in := range []string{exact, PublishedRepo + ":2026-12-01-abc1234@sha256:" + hex64} {
+	for _, in := range []string{
+		exact,
+		PublishedRepo + ":2026-12-01-abc1234@sha256:" + hex64,
+		"GHCR.IO/culiops/culibox@sha256:" + hex64,
+		"ghcr.io:443/culiops/culibox@sha256:" + hex64,
+		"GHCR.io:443/culiops/culibox:base@sha256:" + hex64,
+	} {
 		got, ok := PublishedDigest(in)
 		if !ok || got != exact {
 			t.Errorf("PublishedDigest(%q) = %q, %v; want %q, true", in, got, ok, exact)
@@ -2228,6 +2234,10 @@ func TestPublishedDigest(t *testing.T) {
 	for _, in := range []string{
 		"",
 		PublishedRepo + ":base",
+		"ghcr.io:5000/culiops/culibox@sha256:" + hex64,
+		"ghcr.io:/culiops/culibox@sha256:" + hex64,
+		"ghcr.io/CULIOPS/culibox@sha256:" + hex64,
+		"ghcr.io/culiops/Culibox@sha256:" + hex64,
 		"ghcr.io/culiops/agent-box@sha256:" + hex64,
 		"ghcr.io/culiops/culibox-cache@sha256:" + hex64,
 		"ghcr.io/culiops/culibox/x@sha256:" + hex64,

@@ -34,7 +34,7 @@ func TestFailLineSteps(t *testing.T) {
 		err   error
 		baked bool
 		cur   string
-		want  []string // every one is a substring
+		want  []string // every one is a substring; the last one is the step and ends the line
 		not   []string
 	}
 	subj := func(baked bool) string {
@@ -96,6 +96,16 @@ func TestFailLineSteps(t *testing.T) {
 					t.Errorf("%q does not contain %q", got, w)
 				}
 			}
+			if step := r.want[len(r.want)-1]; !strings.HasSuffix(got, step) {
+				t.Errorf("%q does not end with the step %q", got, step)
+			}
+			if r.baked {
+				for _, n := range []string{stepAllow, stepRemove} {
+					if strings.Contains(got, n) {
+						t.Errorf("baked line %q contains %q", got, n)
+					}
+				}
+			}
 			for _, n := range r.not {
 				if strings.Contains(got, n) {
 					t.Errorf("%q contains %q", got, n)
@@ -113,15 +123,36 @@ func TestFailLineRoundsTheResetUpAndNeverBelowOne(t *testing.T) {
 		reset time.Duration
 		want  string
 	}{
-		{time.Minute, "for about 1 more minutes"},
-		{time.Second, "for about 1 more minutes"},
-		{-time.Hour, "for about 1 more minutes"},
-		{61 * time.Second, "for about 2 more minutes"},
-		{59 * time.Minute, "for about 59 more minutes"},
+		{time.Minute, "for about 1 more minute; "},
+		{time.Second, "for about 1 more minute; "},
+		{-time.Hour, "for about 1 more minute; "},
+		{61 * time.Second, "for about 2 more minutes; "},
+		{59 * time.Minute, "for about 59 more minutes; "},
+		{24 * time.Hour, "for about 1440 more minutes; "},
 	} {
 		line := failLine(&boxattest.Error{Kind: boxattest.RateLimited, Reset: verifyNow.Add(c.reset)}, true, verifyRef("a"), "", verifyNow)
 		if !strings.Contains(line, c.want) {
 			t.Errorf("reset %v: %q lacks %q", c.reset, line, c.want)
+		}
+	}
+}
+
+// A wait of more than a day, or a Reset so far away that Sub saturates, is printed
+// without a count: it must never read shorter than it is.
+func TestFailLineLongResetNamesNoTime(t *testing.T) {
+	for name, reset := range map[string]time.Time{
+		"now+25h":  verifyNow.Add(25 * time.Hour),
+		"year9e18": time.Unix(9e18, 0),
+	} {
+		for _, baked := range []bool{true, false} {
+			line := failLine(&boxattest.Error{Kind: boxattest.RateLimited, Reset: reset}, baked, verifyRef("a"), verifyRef("b"), verifyNow)
+			want := "FAIL image: could not check the image's build provenance: GitHub's API limit for this address is used up; " + stepRetryLater
+			if line != want {
+				t.Errorf("%s: %q, want %q", name, line, want)
+			}
+			if n := utf8.RuneCountInString(line); n > boxSetupLineRunes {
+				t.Errorf("%s: %d runes", name, n)
+			}
 		}
 	}
 }
