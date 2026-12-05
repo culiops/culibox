@@ -64,6 +64,44 @@ func TestParseArgsInit(t *testing.T) {
 	}
 }
 
+func TestParseArgsAllowUnverifiedImage(t *testing.T) {
+	for _, c := range []struct {
+		argv []string
+		want cliArgs
+	}{
+		{[]string{"box", "setup", "-allow-unverified-image"}, cliArgs{Cmd: "box", Sub: "setup", AllowUnverifiedImage: true}},
+		{[]string{"init", "-allow-unverified-image"}, cliArgs{Cmd: "init", AllowUnverifiedImage: true}},
+		{[]string{"box", "setup"}, cliArgs{Cmd: "box", Sub: "setup"}},
+	} {
+		got, err := parseArgs(c.argv)
+		if err != nil || got != c.want {
+			t.Errorf("parseArgs(%q) = %+v,%v want %+v", c.argv, got, err, c.want)
+		}
+	}
+	const want = "-allow-unverified-image only applies to box setup and init"
+	for _, bad := range [][]string{
+		{"box", "status", "-allow-unverified-image"},
+		{"doctor", "-allow-unverified-image"},
+		{"serve", "-allow-unverified-image"},
+	} {
+		_, err := parseArgs(bad)
+		if err == nil || err.Error() != want {
+			t.Errorf("parseArgs(%q) error = %v, want %q", bad, err, want)
+		}
+	}
+}
+
+func TestUsageListsAllowUnverifiedImage(t *testing.T) {
+	for _, line := range []string{
+		"culibox init [-check] [-allow-unverified-image] [-config <path>]",
+		"[-no-prune|-prune-local] [-allow-unverified-image]",
+	} {
+		if !strings.Contains(usage, line) {
+			t.Errorf("usage does not contain %q", line)
+		}
+	}
+}
+
 func TestVersionLine(t *testing.T) {
 	oldVersion, oldCommit := version, commit
 	t.Cleanup(func() { version, commit = oldVersion, oldCommit })

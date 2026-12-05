@@ -751,7 +751,7 @@ func TestInitStopsAtDepsWithExit1(t *testing.T) {
 }
 
 func TestRealInitDepsAreWired(t *testing.T) {
-	d := realInitDeps(t.TempDir(), "", false)
+	d := realInitDeps(t.TempDir(), "", false, false)
 	if d.vmSetUp == nil || d.boxReady == nil || d.boxSetup == nil || d.shareAdd == nil || d.shareState == nil || d.shareApply == nil || d.vmStopped == nil || d.doctor == nil || d.newKeeper == nil || d.stamp == nil || d.self == nil || d.dockerPing == nil {
 		t.Fatal("every seam must be wired")
 	}

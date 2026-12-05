@@ -935,11 +935,17 @@ func initShareApply(cfg config.Config, cfgFiles []string, home string, force boo
 	return runBox(cliArgs{Cmd: "box", Sub: "share", ShareAction: "apply", Force: force}, merged, home, cfgFiles, w)
 }
 
+// initBoxSetupArgs is the `box setup` command line for init's box step:
+// -allow-unverified-image only when this init run was given it.
+func initBoxSetupArgs(allowUnverified bool) cliArgs {
+	return cliArgs{Cmd: "box", Sub: "setup", AllowUnverifiedImage: allowUnverified}
+}
+
 // initBoxSetup is `culibox box setup`, in-process, with the config main would
 // give it (web-defined credentials merged in).
-func initBoxSetup(cfg config.Config, cfgFiles []string, home string, w io.Writer) int {
+func initBoxSetup(cfg config.Config, cfgFiles []string, home string, allowUnverified bool, w io.Writer) int {
 	merged, _ := mergeCredentials(cfg, home)
-	return runBox(cliArgs{Cmd: "box", Sub: "setup"}, merged, home, cfgFiles, w)
+	return runBox(initBoxSetupArgs(allowUnverified), merged, home, cfgFiles, w)
 }
 
 // initDoctor is `culibox doctor` with the Input main builds for it.

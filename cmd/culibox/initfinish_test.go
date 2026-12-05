@@ -1411,7 +1411,7 @@ func TestInitRerunConfiguredMachine(t *testing.T) {
 }
 
 func TestRealInitDepsNeverReachABoxWithoutDocker(t *testing.T) {
-	d := realInitDeps(t.TempDir(), "", false)
+	d := realInitDeps(t.TempDir(), "", false, false)
 	cfg := config.Config{DockerBin: "culibox-no-such-docker", ColimaBin: "culibox-no-such-colima"}
 	if d.vmSetUp(cfg, t.TempDir()) {
 		t.Fatal("no colima: the VM is not set up")
@@ -1615,5 +1615,14 @@ func TestInitLingerExplainedWhenAlreadyInstalled(t *testing.T) {
 	_, out = finishStepWith(t, f, "linux", "n\n", "", svcCfg, 0)
 	if strings.Contains(out, "linger: off") || strings.Contains(out, "Turn on linger") {
 		t.Errorf("linger on yet:\n%s", out)
+	}
+}
+
+func TestInitBoxSetupArgs(t *testing.T) {
+	if got, want := initBoxSetupArgs(true), (cliArgs{Cmd: "box", Sub: "setup", AllowUnverifiedImage: true}); got != want {
+		t.Errorf("initBoxSetupArgs(true) = %+v, want %+v", got, want)
+	}
+	if got, want := initBoxSetupArgs(false), (cliArgs{Cmd: "box", Sub: "setup"}); got != want {
+		t.Errorf("initBoxSetupArgs(false) = %+v, want %+v", got, want)
 	}
 }
