@@ -1565,6 +1565,63 @@ func TestDeskHoldClaimsOnDesksOwnSpelling(t *testing.T) {
 // A clone session, and a session in a private copy, whose box folder is inside a
 // recorded Desk is a boxed use of that folder like any other: it and a Host
 // session in that folder or below never run at once. Both orders.
+// A clone whose box folder is outside Desk is held like a boxed session there
+// (#404): a live Host Desk session at Desk/a -> out/l -> Desk/other refuses a
+// clone over out, and a clone off that walk starts.
+func TestDeskHoldCloneOutsideDeskOnAHostSessionsWalk(t *testing.T) {
+	for _, c := range []struct {
+		name    string
+		onWalk  bool
+		refused bool
+	}{
+		{"a clone over the link's folder", true, true},
+		{"a clone off the walk", false, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			home := realDir(t)
+			dp := filepath.Join(home, "desk")
+			inner := filepath.Join(dp, "other")
+			out := filepath.Join(home, "out")
+			off := filepath.Join(home, "off")
+			for _, d := range []string{inner, out, off} {
+				if err := os.MkdirAll(d, 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.Symlink(inner, filepath.Join(out, "l")); err != nil {
+				t.Fatal(err)
+			}
+			a := filepath.Join(dp, "a")
+			if err := os.Symlink(filepath.Join(out, "l"), a); err != nil {
+				t.Fatal(err)
+			}
+			dir := off
+			if c.onWalk {
+				dir = out
+			}
+			l, _ := testCloneLauncher(t, config.RuntimeBox)
+			l.clone.Dir = dir
+			fd := &fakeDesk{path: dp, name: "desk", recorded: true, prep: desk.Prepared{Mounts: deskMounts(dp)}}
+			m, _ := cloneManager(t, l, &fakeCloneHooks{})
+			m.SetDesk(fd)
+			hs, err := m.Spawn(launcher.SpawnSpec{Agent: "desk", Runtime: config.RuntimeHost, Cwd: a})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = m.Kill(hs.ID) })
+			cs, err := m.Spawn(launcher.SpawnSpec{Agent: "clone", Runtime: config.RuntimeBox, Cwd: dir})
+			if c.refused {
+				wantBusy(t, err, hs.Info().Name)
+				return
+			}
+			if err != nil {
+				t.Fatalf("a clone off the Host session's walk: %v", err)
+			}
+			t.Cleanup(func() { _ = m.Kill(cs.ID) })
+		})
+	}
+}
+
 func TestDeskHoldCloneInsideDesk(t *testing.T) {
 	setup := func(t *testing.T) (*Manager, string, string) {
 		t.Helper()

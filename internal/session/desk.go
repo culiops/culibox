@@ -148,7 +148,7 @@ type deskRole int
 const (
 	deskRoleNone deskRole = iota
 	deskRoleHost          // a Host session in Desk's own folder, or inside it
-	deskRoleBox           // a boxed session in Desk's folder, in a workspace that holds it, or inside Desk
+	deskRoleBox           // a boxed session in Desk's folder, in a workspace that holds it, or inside Desk; at spawn, also one outside Desk
 )
 
 // deskInside: cwd is a folder strictly inside Desk's folder and Desk is recorded
@@ -168,7 +168,10 @@ func deskInside(dk DeskPrep, cwd string) bool {
 // folder it runs in. A box strictly inside Desk is not whole: it conflicts only
 // with a Host session whose folder is the box's folder or inside it, because git
 // there walks up, never down, or whose path is resolved through the box's folder,
-// where the box can swap a name for a link (desk.Contains).
+// where the box can swap a name for a link (desk.Contains). A boxed spawn outside
+// Desk takes a box use that is not whole either, so a Host Desk session whose path
+// is resolved through its folder refuses it; deskUseOf gives a live session
+// there no role, as the Host side's claim covers a box that runs first.
 type deskUse struct {
 	role  deskRole
 	whole bool
