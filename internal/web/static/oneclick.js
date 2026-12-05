@@ -61,6 +61,7 @@ function ocDialogOptions(p) {
 //   input.desk         GET /api/desk: {path, state: absent|ours|foreign|invalid, reason, ...}
 //   input.meta         GET /api/meta: box_runtime, box_unavailable_reason, box_next_step, box_daemon_reason
 //   input.check        GET /api/workspace/check for the folder (the profile's default_cwd, or the Desk path)
+//   input.home         the user's home folder, to expand a leading ~ in the profile's folders (optional)
 //   input.boxReady     the dialog's box gate is open (syncSpawnGate): a layer exists and can start now
 //   input.storeLocked  the credential store is set up and locked (spawnStoreLocked)
 //   input.isRoot       false when the caller knows the folder is not a workspace root. The check's own `root` field ("" = not under
@@ -81,7 +82,7 @@ function oneClickPlan(input) {
 
   const isDesk = p.desk === true;
   const cwd = isDesk && desk ? ocText(desk.path) : ocText(p.default_cwd);
-  const tier = ocDep("spawnRuntimeDefault", "./tier.js")(p, meta ? meta.box_runtime || "" : "");
+  const tier = ocDep("spawnRuntimeDefault", "./tier.js")(p, meta ? meta.box_runtime || "" : "", cwd, ocText(x.home));
   const prefill = { agent: p.name, cwd, runtime: tier || ocText(p.runtime), clone: false, options: {} };
 
   // Desk: its folder must be CuliBox's before anything about the folder can be asked. null when it is (or this is not Desk).

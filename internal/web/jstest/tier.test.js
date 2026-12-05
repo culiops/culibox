@@ -13,6 +13,19 @@ test("the form opens on the tier the selected profile declares", () => {
   assert.equal(spawnRuntimeDefault({ runtime: "box" }, "runc"), "box");
 });
 
+test("spawnRuntimeDefault is tierPreselect: host only for a saved Host with no drops, guardrail or clone", () => {
+  assert.strictEqual(spawnRuntimeDefault({ runtime: "host" }, "runc"), "host");
+  assert.strictEqual(spawnRuntimeDefault({ runtime: "host", host_guardrail: ["AWS binding"] }, "runc"), "box");
+  assert.strictEqual(spawnRuntimeDefault({ runtime: "host", host_drops: ["context paths"] }, "runc"), "box");
+  assert.strictEqual(spawnRuntimeDefault({ runtime: "host", clone_of: "/home/u/r", default_cwd: "/home/u/c" }, "runc", "/home/u/c", "/home/u"), "box");
+  // cwd defaults to the profile's own folder, and ~ expands against home
+  assert.strictEqual(spawnRuntimeDefault({ runtime: "host", clone_of: "/home/u/r", default_cwd: "/home/u/c" }, "runc"), "box");
+  assert.strictEqual(spawnRuntimeDefault({ runtime: "host", clone_of: "/home/u/r", default_cwd: "~/c" }, "runc", undefined, "/home/u"), "box");
+  // a clone profile opened on a folder that is not its clone is not a clone session: Host stays Host
+  assert.strictEqual(spawnRuntimeDefault({ runtime: "host", clone_of: "/home/u/r", default_cwd: "/home/u/c" }, "runc", "/home/u/else", "/home/u"), "host");
+  assert.strictEqual(spawnRuntimeDefault({ runtime: "host" }, ""), "");
+});
+
 // Same fail-loud posture as the badge: anything unrecognised resolves to the
 // contained tier, never to host.
 test("an unknown or missing profile tier falls back to box", () => {

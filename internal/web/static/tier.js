@@ -45,24 +45,20 @@ function tierBadge(session, boxRuntime) {
   };
 }
 
-// spawnRuntimeDefault decides which tier the New-session form opens on: the one
-// the selected profile actually runs under, as resolved by the server (its own
-// setting, else the instance default). The form used to open on "box"
-// unconditionally and always send it, which overrode the profile's declared tier
-// on every spawn — the profile could never win.
+// spawnRuntimeDefault decides which tier the New-session form (and the phone's seg, and one-click) opens on. It is tierPreselect, the one
+// preselect rule (#414), so the cards, the project page, the seg and one-click never disagree: Host only for a profile saved as Host
+// that has no drops, no guardrail and no clone setup for this folder; anything else is "box" (a clone session is a box session, the seg
+// has no clone). Same fail-loud posture as the badge: anything unrecognised resolves to box, never host. Empty when there is no box layer,
+// so the hidden row sends no tier at all and the server keeps resolving it.
 //
-// Same fail-loud posture as the badge: anything unrecognised resolves to box,
-// never host. Empty when there is no box layer, so the hidden row sends no tier
-// at all and the server keeps resolving it.
-//
-// A host profile whose Host run would drop box settings (host_drops, #359) or keep bindings (host_guardrail, #360) opens on box:
-// Host is one click away, never the default.
-function spawnRuntimeDefault(profile, boxRuntime) {
+// cwd is the folder the form names (the profile's own default_cwd when none is given); home expands a leading ~ in either path.
+// tierPreselect lives in tierpick.js, which loads after this file (index.html), so it is read when this runs, not at load.
+function spawnRuntimeDefault(profile, boxRuntime, cwd, home) {
   if (!boxRuntime) return "";
-  if (profile && ((Array.isArray(profile.host_drops) && profile.host_drops.length) ||
-    (Array.isArray(profile.host_guardrail) && profile.host_guardrail.length))) return TIER_BOX;
-  const rt = profile && profile.runtime;
-  return rt === TIER_HOST || rt === TIER_BOX ? rt : TIER_BOX;
+  const preselect = typeof tierPreselect === "function" ? tierPreselect : require("./tierpick.js").tierPreselect;
+  const p = profile || {};
+  const at = cwd === undefined || cwd === null || cwd === "" ? p.default_cwd : cwd;
+  return preselect({ profile: p, cwd: at, home }) === TIER_HOST ? TIER_HOST : TIER_BOX;
 }
 
 // tierJoinWords: prose join like config.JoinKinds in Go: "a", "a and b", "a, b and c".

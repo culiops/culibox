@@ -68,9 +68,20 @@ function pfvOptions(view, doc) {
   return out;
 }
 
-// pfvPreselectWord: what New session pre-selects for a profile of this tier: Host, or a box in place or on a private copy.
-function pfvPreselectWord(tier, copy) {
-  return tier === "host" ? "Host" : copy ? "Box · clone" : "Box · in place";
+// pfvOpensOnText: the words after "New session opens on: " in the Runs block's last line: where New session opens for this project, by the one preselect rule (tierOpensOn).
+// The folder check that tells a git folder is not run on this page yet, so git is null: a plain project reads "in place".
+function pfvOpensOnText(view, doc, tier) {
+  const p = {
+    runtime: tier,
+    clone_of: pfvText(pfvField(view, doc, "clone_of")),
+    default_cwd: pfvText(pfvField(view, doc, "default_cwd")),
+    host_drops: view.host_drops,
+    host_guardrail: view.host_guardrail,
+    host_block: view.host_block,
+  };
+  const home = (typeof window !== "undefined" && window.HOME_DIR) || "";
+  const key = pfvDep("tierOpensOn", "./tierpick.js")({ profile: p, cwd: p.default_cwd, home, git: null });
+  return pfvDep("tierOpensOnText", "./tierpick.js")(key);
 }
 
 // pfvAdvancedItems: what the Advanced block holds that is not at its default,
@@ -340,7 +351,7 @@ function pfvWorkspaceBlock(view, doc, host, edit) {
 // refused: a session of this profile is refused without a box layer (see pfvUnavailable).
 // daemon: /api/meta's box_daemon_reason (#154), why a box layer that exists cannot be used right now
 // ("Docker is not running"); "" when it can, and never given while there is no layer.
-// preselect: the last line, what New session pre-selects (pfvPreselectWord). It follows every other line, so toneAt stays put.
+// preselect: the words of the last line, "New session opens on: ..." (pfvOpensOnText). It follows every other line, so toneAt stays put.
 // next: /api/meta's box_next_step: the third line of a box profile that is refused (no layer, or a daemon down for one of the two
 // named reasons), in place of "can't start until ..."; "" or absent keeps today's words. A host profile's quiet line never takes it.
 function pfvRunsBlock(host, copy, unavailable, reason, edit, refused, daemon, preselect, next) {
@@ -370,7 +381,7 @@ function pfvRunsBlock(host, copy, unavailable, reason, edit, refused, daemon, pr
   } else {
     b.lines.push("In a box", "A container on this machine. It can write only to its " + (copy ? "private copy" : "workspace") + " and reach only what this page lists.");
   }
-  b.lines.push("New session pre-selects: " + preselect);
+  b.lines.push("New session opens on: " + preselect);
   return b;
 }
 
@@ -404,7 +415,7 @@ function pfvRunsBlock(host, copy, unavailable, reason, edit, refused, daemon, pr
 //   lines   the statements, the first is the headline, the rest are muted; an
 //           empty string is a line not drawn (host Runs in has a second, "" unless
 //           boxes are unavailable). In a block with tone "error", the line at
-//           toneAt is the red one. Runs in's last line is always "New session pre-selects: ...".
+//           toneAt is the red one. Runs in's last line is always "New session opens on: ...".
 //   rows    {kind, kindId, name, sub, scope, tag, missing} (reachModel's Item) plus, only
 //           where it applies, fix (a Not home row), action (Old-style AWS),
 //           original (a file shared from a private copy's original: a Files row
@@ -436,7 +447,7 @@ function pfvReadView(o) {
   const refused = pfvRefusedWithoutBox(view, doc, copy);
 
   const blocks = [
-    pfvRunsBlock(host, copy, unavailable, x.boxUnavailableReason, edit && !fixed("runs"), refused, unavailable ? "" : pfvText(x.boxDaemonReason), pfvPreselectWord(tier, copy), pfvText(x.boxNextStep)),
+    pfvRunsBlock(host, copy, unavailable, x.boxUnavailableReason, edit && !fixed("runs"), refused, unavailable ? "" : pfvText(x.boxDaemonReason), pfvOpensOnText(view, doc, tier), pfvText(x.boxNextStep)),
     pfvWorkspaceBlock(view, doc, host, edit && !fixed("workspace")),
     pfvAgentBlock(view, doc, a, edit, x.defs, host, x.accounts, x.boxLogin),
   ];
@@ -501,5 +512,5 @@ function pfvReadView(o) {
 }
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { PFV_HOST_ALT_TITLE, pfvReadView, pfvAdvancedCount, pfvAdvancedItems, pfvPreselectWord, pfvUnavailable, pfvRefusedWithoutBox, pfvDaemonRefuses };
+  module.exports = { PFV_HOST_ALT_TITLE, pfvReadView, pfvAdvancedCount, pfvAdvancedItems, pfvUnavailable, pfvRefusedWithoutBox, pfvDaemonRefuses };
 }

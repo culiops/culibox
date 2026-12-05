@@ -6,7 +6,7 @@ const test = require("node:test");
 const assert = require("node:assert");
 const fs = require("node:fs");
 const path = require("node:path");
-const { PFV_HOST_ALT_TITLE, pfvReadView, pfvAdvancedCount, pfvAdvancedItems, pfvPreselectWord, pfvUnavailable } = require("../static/profileview.js");
+const { PFV_HOST_ALT_TITLE, pfvReadView, pfvAdvancedCount, pfvAdvancedItems, pfvUnavailable } = require("../static/profileview.js");
 const { reachModel } = require("../static/spawnpreview.js");
 const { notHomeReasonText, notHomeFix, notHomeLabel, notHomeTitle } = require("../static/workhome.js");
 
@@ -62,7 +62,7 @@ test("aws-ops read view has the eight blocks in order", () => {
   assert.strictEqual(v.note, "");
   assert.ok(v.blocks.every((b) => b.edit === (b.id !== "canreach")), "every block of an editable profile has Edit but Can reach, whose action is Switch to box");
 
-  assert.deepStrictEqual(byId(v, "runs").lines, ["In a box", "A container on this machine. It can write only to its workspace and reach only what this page lists.", "New session pre-selects: Box · in place"]);
+  assert.deepStrictEqual(byId(v, "runs").lines, ["In a box", "A container on this machine. It can write only to its workspace and reach only what this page lists.", "New session opens on: Box · in place (automatic)"]);
   assert.ok(!byId(v, "runs").tone);
 
   const ws = byId(v, "workspace");
@@ -124,7 +124,7 @@ test("runbook-host read view has every block, Can reach last before Advanced", (
   assert.strictEqual(v.header.tier, "host");
   assert.strictEqual(v.header.agentLine, "Claude Code · agent's default model");
   // The spec's sentence verbatim, on one line; the muted line is empty when boxes are available.
-  assert.deepStrictEqual(byId(v, "runs").lines, ["On this machine: runs as you, with your files, your network and your credentials", "", "New session pre-selects: Host"]);
+  assert.deepStrictEqual(byId(v, "runs").lines, ["On this machine: runs as you, with your files, your network and your credentials", "", "New session opens on: Host"]);
   assert.ok(!byId(v, "runs").tone);
   assert.deepStrictEqual(byId(v, "workspace").rows.map((r) => [r.kind, r.name, r.sub, r.scope]), [
     ["Folder", "/home/you/runbooks", "Sessions start here", "Read and write, like anything else you own"],
@@ -180,7 +180,7 @@ test("boxes unavailable on a box profile is an error line with the reason", () =
     "In a box",
     "Boxes are unavailable on this machine: Docker is not installed.",
     "Sessions with this profile can't start until Docker is installed.",
-    "New session pre-selects: Box · in place",
+    "New session opens on: Box · in place (automatic)",
   ]);
   assert.strictEqual(runs.tone, "error");
   assert.strictEqual(runs.toneAt, 1, "only the sentence that names the problem is red");
@@ -220,7 +220,7 @@ test("boxes unavailable on a profile that names no tier says its sessions start 
     "In a box",
     "Boxes are unavailable on this machine: Docker is not installed.",
     "Until it is, sessions start on this machine, uncontained.",
-    "New session pre-selects: Box · in place",
+    "New session opens on: Box · in place (automatic)",
   ]);
   assert.strictEqual(docker.tone, "error");
   assert.strictEqual(docker.toneAt, 1, "the red line is still the one that names the problem");
@@ -309,7 +309,7 @@ test("boxes unavailable on a host profile is not an error", () => {
   assert.deepStrictEqual(runs.lines, [
     "On this machine: runs as you, with your files, your network and your credentials",
     "Boxes are unavailable on this machine: Docker is not installed.",
-    "New session pre-selects: Host",
+    "New session opens on: Host",
   ]);
   assert.ok(!runs.tone && runs.toneAt === undefined, "muted, never red");
   // Switch to box would be a control the user cannot use: hidden, and the Runs in block says why.
@@ -327,7 +327,7 @@ test("a box layer whose daemon cannot be used says why, on a box profile and qui
     "In a box",
     "Boxes can't start right now: Docker is not running.",
     "Sessions with this profile can't start until that is fixed.",
-    "New session pre-selects: Box · in place",
+    "New session opens on: Box · in place (automatic)",
   ]);
   assert.strictEqual(box.tone, "error");
   assert.strictEqual(box.toneAt, 1);
@@ -335,7 +335,7 @@ test("a box layer whose daemon cannot be used says why, on a box profile and qui
   assert.deepStrictEqual(host.lines, [
     "On this machine: runs as you, with your files, your network and your credentials",
     "Boxes can't start right now: Docker is not running.",
-    "New session pre-selects: Host",
+    "New session opens on: Host",
   ]);
   assert.ok(!host.tone, "a host profile does not need a box: muted, never red");
   // An unclassified failure is not refused at spawn (only the two named ones are): the consequence is softer.
@@ -344,7 +344,7 @@ test("a box layer whose daemon cannot be used says why, on a box profile and qui
     "In a box",
     "Boxes can't start right now: run `culibox doctor` for details.",
     "Sessions with this profile may fail to start.",
-    "New session pre-selects: Box · in place",
+    "New session opens on: Box · in place (automatic)",
   ]);
   const denied = byId(pfvReadView(awsIn({ boxRuntime: "runc", boxDaemonReason: "no permission to use Docker" })), "runs");
   assert.strictEqual(denied.lines[2], "Sessions with this profile can't start until that is fixed.");
@@ -626,22 +626,19 @@ test("every block carries the tier it applies to", () => {
   }
 });
 
-test("Runs in ends with what New session pre-selects", () => {
+test("Runs in ends with what New session opens on", () => {
   const last = (v) => { const l = byId(v, "runs").lines; return l[l.length - 1]; };
-  assert.strictEqual(last(pfvReadView(awsIn())), "New session pre-selects: Box · in place");
-  assert.strictEqual(last(pfvReadView(awsIn({ view: { ...awsOpsView, clone_of: "/home/you/work/payments-api" } }))), "New session pre-selects: Box · clone");
-  assert.strictEqual(last(pfvReadView(awsIn({ doc: { ...awsOpsDoc, clone_of: "/home/you/work/payments-api" } }))), "New session pre-selects: Box · clone");
-  assert.strictEqual(last(pfvReadView(hostIn())), "New session pre-selects: Host");
+  assert.strictEqual(last(pfvReadView(awsIn())), "New session opens on: Box · in place (automatic)");
+  assert.strictEqual(last(pfvReadView(awsIn({ view: { ...awsOpsView, clone_of: "/home/you/work/payments-api" } }))), "New session opens on: Box · clone (automatic)");
+  assert.strictEqual(last(pfvReadView(awsIn({ doc: { ...awsOpsDoc, clone_of: "/home/you/work/payments-api" } }))), "New session opens on: Box · clone (automatic)");
+  assert.strictEqual(last(pfvReadView(hostIn())), "New session opens on: Host");
   const daemon = byId(pfvReadView(awsIn({ boxDaemonReason: "Docker is not running" })), "runs");
   assert.strictEqual(daemon.tone, "error");
   assert.strictEqual(daemon.toneAt, 1);
-  assert.strictEqual(daemon.lines[daemon.lines.length - 1], "New session pre-selects: Box · in place");
+  assert.strictEqual(daemon.lines[daemon.lines.length - 1], "New session opens on: Box · in place (automatic)");
   const gone = byId(pfvReadView(awsIn({ boxRuntime: "", boxUnavailableReason: "Docker is not installed" })), "runs");
   assert.strictEqual(gone.toneAt, 1);
-  assert.strictEqual(gone.lines[gone.lines.length - 1], "New session pre-selects: Box · in place");
-  assert.strictEqual(pfvPreselectWord("host", true), "Host");
-  assert.strictEqual(pfvPreselectWord("box", true), "Box · clone");
-  assert.strictEqual(pfvPreselectWord("box", false), "Box · in place");
+  assert.strictEqual(gone.lines[gone.lines.length - 1], "New session opens on: Box · in place (automatic)");
 });
 
 test("a host profile's Cloud, Also reachable and Network read as a box would", () => {

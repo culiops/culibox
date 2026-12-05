@@ -874,9 +874,9 @@ test("boxes unavailable on a box profile: the reason line is red, the consequenc
   assert.deepStrictEqual(texts(runs, "pfv-main"), ["In a box"]);
   assert.deepStrictEqual(texts(runs, "pfv-red"), ["Boxes are unavailable on this machine: Docker is not installed."]);
   const sub = byCls(runs, "pfv-sub");
-  assert.strictEqual(sub.length, 3, "the reason, the consequence, and what New session pre-selects");
+  assert.strictEqual(sub.length, 3, "the reason, the consequence, and where New session opens");
   assert.ok(!sub[1].className.includes("pfv-red"));
-  assert.strictEqual(sub[2].textContent, "New session pre-selects: Box · in place");
+  assert.strictEqual(sub[2].textContent, "New session opens on: Box · in place (automatic)");
   assert.strictEqual(sub[1].textContent, "Sessions with this profile can't start until Docker is installed.");
 });
 
@@ -888,9 +888,9 @@ test("boxes unavailable on a profile that names no tier: it says its sessions st
   assert.deepStrictEqual(texts(runs, "pfv-main"), ["In a box"]);
   assert.deepStrictEqual(texts(runs, "pfv-red"), ["Boxes are unavailable on this machine: Docker is not installed."]);
   const sub = byCls(runs, "pfv-sub");
-  assert.strictEqual(sub.length, 3, "the reason, the consequence, and what New session pre-selects");
+  assert.strictEqual(sub.length, 3, "the reason, the consequence, and where New session opens");
   assert.ok(!sub[1].className.includes("pfv-red"));
-  assert.strictEqual(sub[2].textContent, "New session pre-selects: Box · in place");
+  assert.strictEqual(sub[2].textContent, "New session opens on: Box · in place (automatic)");
   assert.strictEqual(sub[1].textContent, "Until it is, sessions start on this machine, uncontained.");
 });
 

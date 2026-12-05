@@ -3,9 +3,12 @@ const test = require("node:test");
 const { ICON_SRC } = require("./iconpage.js");
 const assert = require("node:assert");
 const {
-  TP_KEYS, TP_NOT_IN_COPY, TP_NOT_IN_COPY_HOW, TP_PHONE_NOT_IN_COPY, tierLeaves, tierWhere, tierSamePath, tierWhy, tierHostState, tierCloneState, tierPreselect, tierModel,
+  TP_KEYS, TP_NOT_IN_COPY, TP_NOT_IN_COPY_HOW, TP_PHONE_NOT_IN_COPY, tierLeaves, tierWhere, tierSamePath, tierWhy, tierHostState, tierCloneState, tierPreselect, tierOpensOn, tierOpensOnText, tierModel,
   tierHostDrops, tierDropsLine, tierHostKeeps, tierHostGuardrail, tierGuardrailLine, tierHostFullAccess, tierOwnLoginGuard,
 } = require("../static/tierpick.js");
+
+const { spawnRuntimeDefault } = require("../static/tier.js");
+const { oneClickPlan } = require("../static/oneclick.js");
 
 const home = "/home/u";
 const short = (p) => p.replace("/home/u", "~");
@@ -598,7 +601,8 @@ test("a profile change forgets the pick", () => {
   const ctx = vm.createContext({
     boxRuntime: "runc",
     $: (id) => ({ style: {}, id }),
-    currentProfile: () => ({}), spawnRuntimeDefault: () => "box", runtimeSegChoices: () => [],
+    window: { HOME_DIR: "/home/u" }, getCwd: () => "/home/u/x",
+    currentProfile: () => ({}), spawnRuntimeDefault: (...a) => { ctx.defaultArgs = a; return "box"; }, runtimeSegChoices: () => [],
     buildSeg: (el, ch, v, cb) => { order.push("buildSeg"); ctx.cb = cb; },
     tierSegChanged: function tierSegChanged() {}, tierReset: () => order.push("tierReset"), spawnOwnLoginReset: () => order.push("spawnOwnLoginReset"),
     renderTierPick: () => order.push("renderTierPick"), updateRuntimeWarning: () => order.push("updateRuntimeWarning"),
@@ -607,6 +611,8 @@ test("a profile change forgets the pick", () => {
   vm.runInContext("syncRuntimeField()", ctx);
   assert.deepStrictEqual(order, ["buildSeg", "tierReset", "spawnOwnLoginReset", "renderTierPick", "updateRuntimeWarning"]);
   assert.strictEqual(ctx.cb, ctx.tierSegChanged);
+  // the seg opens on the rule's answer for the form's folder, with the home that expands ~
+  assert.deepStrictEqual(ctx.defaultArgs, [{}, "runc", "/home/u/x", "/home/u"]);
 });
 
 test("applySpawnPrefill chooses the duplicate's card right after the seg, and nothing after it resets the card", () => {
@@ -1572,4 +1578,45 @@ test("the clone card's Not in the copy row and the conversion dialog's line come
   assert.strictEqual(flat(rowOf(cl, "Not in the copy")), TP_NOT_IN_COPY + TP_NOT_IN_COPY_HOW);
   assert.ok(!tierModel({ profile: { name: "claude" }, cwd: "/home/u/repo", home, picked: "", short }).cards[0].rows.some((r) => r.k === "Not in the copy"), "in place edits live: no copy, no row");
   assert.ok(!tierModel({ profile: hostp, cwd: "/home/u/x", home, picked: "", short }).cards[2].rows.some((r) => r.k === "Not in the copy"));
+});
+
+test("tierOpensOnText", () => {
+  assert.strictEqual(tierOpensOnText("clone"), "Box · clone (automatic)");
+  assert.strictEqual(tierOpensOnText("box"), "Box · in place (automatic)");
+  assert.strictEqual(tierOpensOnText("host"), "Host");
+});
+
+// The fixtures of the one preselect rule (#414): plain, a saved Host, one that drops, one with a guardrail, a clone at its dir,
+// a legacy Host profile on a git folder, a Host profile Host refuses, and a plain profile on a git folder.
+const GIT = { repo: "/home/u/r", worktree: false, inside: false };
+const OPENS_ON = [
+  { n: "plain", p: { name: "p" }, cwd: "/home/u/x", git: null, want: "box" },
+  { n: "host", p: { name: "h", runtime: "host" }, cwd: "/home/u/x", git: null, want: "host" },
+  { n: "dropper", p: dropper, cwd: "/home/u/x", git: null, want: "box" },
+  { n: "guarded", p: guarded, cwd: "/home/u/x", git: null, want: "box" },
+  { n: "clone at its dir", p: clone, cwd: "/home/u/clones/repo", git: null, want: "clone" },
+  { n: "clone at its repo", p: clone, cwd: "~/repo", git: GIT, want: "clone" },
+  { n: "legacy host on a git folder", p: { name: "h", runtime: "host" }, cwd: "/home/u/r", git: GIT, want: "host" },
+  { n: "plain on a git folder", p: { name: "p" }, cwd: "/home/u/r", git: GIT, want: "clone" },
+  { n: "host blocked", p: { name: "b", runtime: "host", host_block: "it has credential bindings" }, cwd: "/home/u/x", git: null, want: "box" },
+];
+
+test("the cards, the page, the phone seg and one-click agree on every fixture", () => {
+  for (const f of OPENS_ON) {
+    const card = tierModel({ profile: f.p, cwd: f.cwd, home, git: f.git, short }).pick;
+    assert.strictEqual(card, f.want, f.n + ": the cards");
+    assert.strictEqual(tierOpensOn({ profile: f.p, cwd: f.cwd, home, git: f.git }), card, f.n + ": the page");
+    // The phone seg and one-click have no git answer and no Host refusal: they agree on every fixture the cards decide alone.
+    if (f.p.host_block) continue;
+    assert.strictEqual(spawnRuntimeDefault(f.p, "runc", f.cwd, home), tierWhere(card).runtime, f.n + ": the phone seg");
+    const plan = oneClickPlan({ profile: { ...f.p, default_cwd: f.cwd, source: "config" }, meta: { box_runtime: "runc" }, home, check: null, boxReady: true });
+    assert.strictEqual(plan.prefill.runtime, tierWhere(card).runtime, f.n + ": one-click");
+  }
+});
+
+test("tierOpensOn: no git folder means Box in place; a git folder a box is not offered on means the copy", () => {
+  assert.strictEqual(tierOpensOn({ profile: plain, cwd: "/home/u/x", home }), "box");
+  assert.strictEqual(tierOpensOn({ profile: plain, cwd: "/home/u/x", home, git: GIT }), "clone");
+  assert.strictEqual(tierOpensOn({ profile: hostp, cwd: "/home/u/x", home, git: GIT }), "host");
+  assert.strictEqual(tierOpensOn({ profile: {}, cwd: "", home }), "box");
 });

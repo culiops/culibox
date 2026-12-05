@@ -6634,7 +6634,7 @@ function syncRuntimeField() {
   // above), so it is hidden together with the row that offers the choice.
   const explain = $("tier-explain");
   if (explain) explain.style.display = shown;
-  const value = spawnRuntimeDefault(currentProfile(), boxRuntime);
+  const value = spawnRuntimeDefault(currentProfile(), boxRuntime, getCwd(), window.HOME_DIR || "");
   buildSeg(seg, runtimeSegChoices(), value, tierSegChanged);
   tierReset(); // a profile change forgets the card the user picked
   spawnOwnLoginReset(); // and which kinds were put on this machine's login (#375)

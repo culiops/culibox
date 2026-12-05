@@ -170,6 +170,21 @@ function tierPreselect(o) {
   return "box";
 }
 
+// tierOpensOn: the card New session opens on with no pick yet (what tierModel's pick is then): the preselect, but Host only while Host is
+// on, and in place becomes the private copy on a git folder (in place is off there, so the copy card, which converts, is the fallback).
+// o = {profile, cwd, home, git}. Returns "clone", "box" or "host".
+function tierOpensOn(o) {
+  const p = o.profile || {};
+  const pre = tierPreselect({ profile: p, cwd: o.cwd, home: o.home });
+  if (pre === "host" && !tierHostState(p).ok) return tierGitRepo(o.git) ? "clone" : "box";
+  return pre === "box" && tierGitRepo(o.git) ? "clone" : pre;
+}
+
+// tierOpensOnText: the Runs block's last line: where New session opens, for a card key from tierOpensOn.
+function tierOpensOnText(key) {
+  return key === "clone" ? "Box · clone (automatic)" : key === "host" ? "Host" : "Box · in place (automatic)";
+}
+
 // tierConvert: Start would send a clone from a profile whose copy is not of this folder's repo (none yet, or another repo's), so the
 // private-copy dialog comes first. o = {profile, cwd, home, git, pick}.
 function tierConvert(o) {
@@ -564,7 +579,7 @@ function spawnCwdFor(w) {
 
 if (typeof module !== "undefined" && module.exports) {
   module.exports = {
-    TP_KEYS, TP_NO_CARD, TP_NOT_IN_COPY, TP_NOT_IN_COPY_HOW, TP_PHONE_NOT_IN_COPY, tierLeaves, tierConvert, tierGitRepo, tierWhere, tierSamePath, tierWhy, tierHostState, tierCloneState, tierPreselect, tierModel, tierVmFetch,
+    TP_KEYS, TP_NO_CARD, TP_NOT_IN_COPY, TP_NOT_IN_COPY_HOW, TP_PHONE_NOT_IN_COPY, tierLeaves, tierConvert, tierGitRepo, tierWhere, tierSamePath, tierWhy, tierHostState, tierCloneState, tierPreselect, tierOpensOn, tierOpensOnText, tierModel, tierVmFetch,
     tierHostDrops, tierDropsLine, tierHostKeeps, tierHostGuardrail, tierGuardrailLine, tierHostFullAccess, tierOwnLoginGuard,
   };
 }

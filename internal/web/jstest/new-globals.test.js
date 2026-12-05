@@ -15,6 +15,7 @@ const STATIC = path.join(__dirname, "..", "static");
 // script -> { name: typeof it must have }
 const NEW_GLOBALS = {
   "spawnpreview.js": { pfKind: "function", pfFolder: "function", pfGroups: "function", pfSamePath: "function", PF_PROJECTS: "string", PF_TEMPLATES: "string" },
+  "tierpick.js": { tierOpensOn: "function", tierOpensOnText: "function" },
 };
 
 for (const [file, names] of Object.entries(NEW_GLOBALS)) {
@@ -23,9 +24,26 @@ for (const [file, names] of Object.entries(NEW_GLOBALS)) {
     new vm.Script(fs.readFileSync(path.join(STATIC, file), "utf8"), { filename: file }).runInContext(ctx);
     assert.strictEqual(vm.runInContext("typeof module + typeof require", ctx), "undefinedundefined", "the context has no module system");
     for (const [name, type] of Object.entries(names)) assert.strictEqual(vm.runInContext("typeof " + name, ctx), type, name);
-    assert.strictEqual(vm.runInContext("PF_PROJECTS + '/' + PF_TEMPLATES", ctx), "Projects/Templates");
-    // And they work called bare, as the page calls them.
-    assert.strictEqual(vm.runInContext("pfKind({ default_cwd: '/h/x' }, '/h')", ctx), "project");
-    assert.strictEqual(vm.runInContext("pfGroups([{ name: 'a' }], '/h').templates.length", ctx), 1);
   });
 }
+
+// And they work called bare, as the page calls them.
+test("spawnpreview.js globals work called bare (vm, no require)", () => {
+  const ctx = vm.createContext({});
+  new vm.Script(fs.readFileSync(path.join(STATIC, "spawnpreview.js"), "utf8"), { filename: "spawnpreview.js" }).runInContext(ctx);
+  assert.strictEqual(vm.runInContext("PF_PROJECTS + '/' + PF_TEMPLATES", ctx), "Projects/Templates");
+  assert.strictEqual(vm.runInContext("pfKind({ default_cwd: '/h/x' }, '/h')", ctx), "project");
+  assert.strictEqual(vm.runInContext("pfGroups([{ name: 'a' }], '/h').templates.length", ctx), 1);
+});
+
+// tier.js loads before tierpick.js (index.html :983, :1117), so spawnRuntimeDefault reads tierPreselect from the page scope when it
+// runs, not at load: with both scripts in a context that has no require it must still answer.
+test("spawnRuntimeDefault and tierOpensOn work as page globals once tier.js and tierpick.js are loaded (vm, no require)", () => {
+  const ctx = vm.createContext({});
+  for (const f of ["tier.js", "tierpick.js"]) new vm.Script(fs.readFileSync(path.join(STATIC, f), "utf8"), { filename: f }).runInContext(ctx);
+  assert.strictEqual(vm.runInContext("typeof module + typeof require", ctx), "undefinedundefined");
+  assert.strictEqual(vm.runInContext("spawnRuntimeDefault({ runtime: 'host' }, 'runc')", ctx), "host");
+  assert.strictEqual(vm.runInContext("spawnRuntimeDefault({ runtime: 'host', host_guardrail: ['AWS binding'] }, 'runc')", ctx), "box");
+  assert.strictEqual(vm.runInContext("tierOpensOn({ profile: { name: 'p' }, cwd: '/h/x', home: '/h', git: { repo: '/h/x' } })", ctx), "clone");
+  assert.strictEqual(vm.runInContext("tierOpensOnText('clone')", ctx), "Box · clone (automatic)");
+});

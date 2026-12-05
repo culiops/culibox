@@ -287,6 +287,9 @@ test("in a browser-like context (no require, no module) oneClickPlan runs the wh
   const files = ["tier.js", "spawnform.js", "profileview.js", "spawnpreview.js", "wspicker.js", "oneclick.js"];
   for (const f of files) assert.ok(at(f) >= 0, f + " is in index.html");
   for (const f of files.slice(0, -1)) assert.ok(at(f) < at("oneclick.js"), f + " loads before oneclick.js");
+  // tierpick.js loads after tier.js (spawnRuntimeDefault reads tierPreselect when it runs), so it is in the page by any click.
+  files.push("tierpick.js");
+  assert.ok(at("tierpick.js") > at("tier.js"), "tierpick.js loads after tier.js");
   const ctx = vm.createContext({ repliesEnabled: true });
   assert.strictEqual(vm.runInContext("typeof require + typeof module", ctx), "undefinedundefined");
   for (const f of files.sort((a, b) => at(a) - at(b))) new vm.Script(fs.readFileSync(path.join(STATIC, f), "utf8"), { filename: f }).runInContext(ctx);
