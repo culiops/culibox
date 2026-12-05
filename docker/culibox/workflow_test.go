@@ -68,7 +68,7 @@ func TestWorkflowSupplyChain(t *testing.T) {
 	}
 	// id-token and attestations are held by the merge job and the attest-sbom job
 	// alone (#356): the attestation steps are there, and TestBoxImageProvenance and
-	// TestBoxImageSBOMJob pin where.
+	// TestBoxImageAttestSBOMJob pin where.
 	for _, banned := range []string{"write-all", "contents: write"} {
 		if strings.Contains(wf, banned) {
 			t.Errorf("workflow must not contain %q", banned)
@@ -1287,7 +1287,7 @@ func TestBoxImageProvenance(t *testing.T) {
 	}
 
 	// Permissions: id-token and attestations are written once each by merge and
-	// once each by attest-sbom (TestBoxImageSBOMJob); the workflow level and the
+	// once each by attest-sbom (TestBoxImageAttestSBOMJob); the workflow level and the
 	// other jobs are unchanged.
 	if !wfTopPerms.MatchString(wf) {
 		t.Error("top level must keep `permissions:` with `contents: read`")
