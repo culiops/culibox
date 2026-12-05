@@ -598,6 +598,7 @@ type fakeGateIAM struct {
 	simCalls    []*iam.SimulatePrincipalPolicyInput
 	roleName    string
 	meet        *docMeet // when set, document reads wait for each other
+	fill        *docMeet // when set, reads wait until this many are in flight (or give up)
 	readMu      sync.Mutex
 	reading     int // document reads in flight
 	peak        int // the most in flight at once
@@ -647,6 +648,12 @@ func (f *fakeGateIAM) docRead() (func(), error) {
 			done()
 			return func() {}, err
 		}
+	}
+	if f.fill != nil {
+		_ = f.fill.wait() // a reader that never fills the bound still finishes
+		// Stay in flight a moment: a reader with no bound starts the rest of its
+		// reads meanwhile, and the peak shows it. A bounded one cannot.
+		time.Sleep(20 * time.Millisecond)
 	}
 	return done, nil
 }
@@ -810,10 +817,13 @@ func TestIAMGatePolicyDocsReadsTheDocumentsTogether(t *testing.T) {
 	}
 }
 
-// No more than policyDocsParallel reads are in flight at once, however many
-// policies the role has.
+// Exactly policyDocsParallel reads are in flight at once, however many policies
+// the role has: each read waits until that many are in flight, so a reader with
+// no bound puts them all in flight (peak above the bound) and one that reads
+// fewer at once never reaches it.
 func TestIAMGatePolicyDocsBoundsItsReads(t *testing.T) {
 	f := newFakeGateIAM(t)
+	f.fill = newDocMeet(policyDocsParallel)
 	var aps []iamtypes.AttachedPolicy
 	for i := range 3 * policyDocsParallel {
 		arn := fmt.Sprintf("arn:aws:iam::aws:policy/P%02d", i)
@@ -829,8 +839,8 @@ func TestIAMGatePolicyDocsBoundsItsReads(t *testing.T) {
 	if len(docs) != 2+3*policyDocsParallel {
 		t.Fatalf("docs %d", len(docs))
 	}
-	if f.peak > policyDocsParallel {
-		t.Fatalf("%d reads in flight at once, the bound is %d", f.peak, policyDocsParallel)
+	if f.peak != policyDocsParallel {
+		t.Fatalf("%d reads in flight at once, want the bound, %d", f.peak, policyDocsParallel)
 	}
 }
 

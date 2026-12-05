@@ -96,8 +96,9 @@ func (g iamGate) RoleARN(ctx context.Context, roleName string) (string, error) {
 // IAM has one region, so each read is a round trip there: about 285 ms from
 // Singapore (measured 2026-12-05). Read one after another, a role with six
 // managed policies took about 4 s, which with the sign-in passed the guardrail
-// check's deadline every time (#331). Eight together stays well below IAM's
-// request rate for one caller.
+// check's deadline every time (#331). If IAM throttles, the SDK retries within
+// the deadline and otherwise the call fails: the check then reads unverified and
+// a grant mints the full policy.
 const policyDocsParallel = 8
 
 // PolicyDocs returns every inline policy and the default version of every
