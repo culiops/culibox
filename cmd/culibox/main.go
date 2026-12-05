@@ -28,6 +28,7 @@ import (
 	"github.com/culiops/culibox/internal/analytics"
 	"github.com/culiops/culibox/internal/auditlog"
 	"github.com/culiops/culibox/internal/auth"
+	"github.com/culiops/culibox/internal/awshost"
 	"github.com/culiops/culibox/internal/box"
 	"github.com/culiops/culibox/internal/boxedws"
 	"github.com/culiops/culibox/internal/boxvm"
@@ -39,6 +40,7 @@ import (
 	"github.com/culiops/culibox/internal/doctor"
 	"github.com/culiops/culibox/internal/egress"
 	"github.com/culiops/culibox/internal/health"
+	"github.com/culiops/culibox/internal/hostlogin"
 	"github.com/culiops/culibox/internal/instancelock"
 	"github.com/culiops/culibox/internal/launcher"
 	"github.com/culiops/culibox/internal/linktrust"
@@ -1138,6 +1140,11 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 	})
 	mgr.SetStoreLocked(func() bool { return vstore.Status().Locked })
 	configureServer(srv, cfg)
+
+	// The kinds this machine has its own login for, read from the daemon user's
+	// own files (presence only), cached 60 s for /api/meta.
+	loginProbe := hostlogin.Probe{Getenv: os.Getenv, Home: home, Open: func(p string) (io.ReadCloser, error) { return os.Open(p) }, AWSProfiles: awshost.HostProfiles}
+	srv.OwnLogins = hostlogin.NewCache(60*time.Second, time.Now, loginProbe.Kinds).Kinds
 
 	// Audit page: a read-only view of audit.db, opened after the broker and
 	// egress audits so their schemas exist. Not fatal: without it the routes are

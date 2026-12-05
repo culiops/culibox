@@ -354,6 +354,24 @@ func TestHandleMeta(t *testing.T) {
 	}
 }
 
+// "own_logins" is always a JSON array: the kinds the machine has its own login
+// for, [] (not null) when the hook is unset or finds none.
+func TestHandleMetaOwnLogins(t *testing.T) {
+	got := metaGet(t, &Server{AllowedHosts: []string{"example.com"}, OwnLogins: func() []string { return []string{"github"} }})
+	if v, ok := got["own_logins"].([]any); !ok || len(v) != 1 || v[0] != "github" {
+		t.Errorf("own_logins = %#v, want [github]", got["own_logins"])
+	}
+	for name, s := range map[string]*Server{
+		"nil func":  {AllowedHosts: []string{"example.com"}},
+		"nil slice": {AllowedHosts: []string{"example.com"}, OwnLogins: func() []string { return nil }},
+	} {
+		got := metaGet(t, s)
+		if v, ok := got["own_logins"].([]any); !ok || len(v) != 0 {
+			t.Errorf("%s: own_logins = %#v, want []", name, got["own_logins"])
+		}
+	}
+}
+
 // "replies" is always present and fails closed: false unless the Server was
 // wired with the config kill-switch on.
 func TestHandleMetaReplies(t *testing.T) {

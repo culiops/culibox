@@ -51,6 +51,10 @@ var pathEscapes = map[string]int{
 	"internal/bundle/bundle.go os.UserHomeDir": 4,
 	// ~/.config/gh in the import deny list (a deny, never a read or a write).
 	"internal/bundle/bundle.go literal .config": 1,
+	// The own-login detector reads the daemon user's gh hosts.yml (~/.config/gh unless
+	// GH_CONFIG_DIR or XDG_CONFIG_HOME say otherwise) for a `user:` line, presence only
+	// (a read of another program's file, never a write; #414).
+	"internal/hostlogin/detect.go literal .config": 1,
 	// Lists the profiles of the host's ~/.aws/config for the credentials screen (a read of
 	// the user's own AWS config, never a write; AWS_CONFIG_FILE wins when set).
 	"internal/awshost/profiles.go os.UserHomeDir": 1,
