@@ -43,8 +43,11 @@ type fakeTokenBroker struct {
 	window       string
 	windowStatus int
 	windowHang   bool
-	windowAuths  []string
-	windowCalls  int
+	// cut makes /v1/aws/window and /v1/static/token send 200 headers and half a
+	// body, then close the connection.
+	cut         bool
+	windowAuths []string
+	windowCalls int
 }
 
 type staticReply struct {
@@ -100,6 +103,13 @@ func newFakeTokenBroker(t *testing.T) *fakeTokenBroker {
 		rep, ok := f.static[body["name"]]
 		hang := f.hang
 		f.staticMu.Unlock()
+		f.windowMu.Lock()
+		cut := f.cut
+		f.windowMu.Unlock()
+		if cut {
+			cutReply(w)
+			return
+		}
 		if hang {
 			select {
 			case <-f.stopped:
@@ -119,8 +129,12 @@ func newFakeTokenBroker(t *testing.T) *fakeTokenBroker {
 		f.windowMu.Lock()
 		f.windowCalls++
 		f.windowAuths = append(f.windowAuths, r.Header.Get("Authorization"))
-		body, status, hang := f.window, f.windowStatus, f.windowHang
+		body, status, hang, cut := f.window, f.windowStatus, f.windowHang, f.cut
 		f.windowMu.Unlock()
+		if cut {
+			cutReply(w)
+			return
+		}
 		if r.Method != http.MethodPost || r.Header.Get("Content-Type") != "application/json" {
 			w.WriteHeader(http.StatusBadRequest)
 			return
@@ -142,6 +156,17 @@ func newFakeTokenBroker(t *testing.T) *fakeTokenBroker {
 	t.Cleanup(func() { srv.Shutdown(context.Background()) })
 	t.Cleanup(func() { close(f.stopped) }) // runs before Shutdown, so a hung request cannot stall it
 	return f
+}
+
+// cutReply answers 200 with a Content-Length it never meets, sends part of the
+// body and closes the connection.
+func cutReply(w http.ResponseWriter) {
+	conn, _, err := w.(http.Hijacker).Hijack()
+	if err != nil {
+		return
+	}
+	_, _ = conn.Write([]byte("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 500\r\n\r\n{\"now\":\"2026-12-"))
+	conn.Close()
 }
 
 func (f *fakeTokenBroker) calls() []map[string]string {
@@ -1625,5 +1650,36 @@ func TestEnvListWindowRoleCleaned(t *testing.T) {
 	}
 	if got := windowLineOf(t, out, "q"); !strings.Contains(got, "(role xy)") {
 		t.Errorf("q: %q", got)
+	}
+}
+
+// A reply cut after the headers must not leave --list silent: every section is
+// printed, the write-capable rows say unknown, and the exit is 0.
+func TestEnvListWindowReplyCutMidBody(t *testing.T) {
+	f := newFakeTokenBroker(t)
+	f.cut = true
+	out, stderr, code := listWindow(t, f, windowAWSRows, "AGENTBOX_ENV_TIMEOUT_MS=5000")
+	if code != 0 || stderr != "" {
+		t.Fatalf("code=%d stderr=%q out=%q", code, stderr, out)
+	}
+	for _, n := range []string{"p", "q"} {
+		got := windowLineOf(t, out, n)
+		if !strings.HasPrefix(got, "  write window: unknown (could not reach the CuliBox broker: ") || !strings.HasSuffix(got, ")") {
+			t.Errorf("%s: %q", n, got)
+		}
+	}
+	if got := windowLineOf(t, out, "r"); got != "  write window: none (this connection has no write role)" {
+		t.Errorf("r: %q", got)
+	}
+}
+
+// The same cut on a token fetch fails with a message and a non-zero exit.
+func TestAgentboxEnvTokenReplyCutMidBody(t *testing.T) {
+	f := newFakeTokenBroker(t)
+	f.cut = true
+	js := filepath.Join(envScriptDir(t), "agentbox-env.js")
+	out, stderr, code := runNode(t, "", "", []string{js, "T", "--", "true"}, append(brokerEnv(f), "AGENTBOX_ENV_TIMEOUT_MS=5000")...)
+	if code == 0 || out != "" || !strings.HasPrefix(stderr, "agentbox-env: T: CuliBox broker unreachable (") {
+		t.Fatalf("code=%d out=%q stderr=%q", code, out, stderr)
 	}
 }

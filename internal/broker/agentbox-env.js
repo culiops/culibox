@@ -48,7 +48,8 @@ function usage() {
 }
 
 // brokerPost sends one POST to the broker (unix socket or http://host:port, with
-// the session's bearer) and calls cb once: cb(err) on a bad address, a transport
+// the session's bearer) and calls cb exactly once (end, error, a connection cut
+// mid-reply, timeout, oversize): cb(err) on a bad address, a transport
 // error, a timeout or a reply over 64 KiB (err.kind is 'config', 'large' or 'net';
 // err.message is the text to show), else cb(null, status, text).
 function brokerPost(path, body, timeout, cb) {
@@ -76,9 +77,15 @@ function brokerPost(path, body, timeout, cb) {
       if (out.length > 65536) { fail2('large', 'broker reply too large'); req.destroy(); }
     });
     res.on('end', () => finish(null, res.statusCode, out));
+    // A connection that closes after the headers but before the body ends fires
+    // neither 'end' nor 'error' on its own.
+    res.on('error', (e) => fail2('net', e.message));
+    res.on('close', () => { if (!res.complete) fail2('net', 'connection closed before the reply was complete'); });
   });
   req.on('timeout', () => req.destroy(new Error('timed out after ' + timeout / 1000 + 's')));
   req.on('error', (e) => fail2('net', e.message));
+  // Last resort: whatever closed the request, the callback has fired by now.
+  req.on('close', () => fail2('net', 'connection closed without a reply'));
   req.end(body);
 }
 
