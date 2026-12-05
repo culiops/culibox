@@ -81,8 +81,9 @@ type initDeps struct {
 // realInitDeps wires init to this machine; home is the user's home, xdg
 // main's XDG_CONFIG_HOME (the service unit's place), and
 // explicitConfig says -config was given (it picks Desk's folder), as main
-// resolved it.
-func realInitDeps(home, xdg string, explicitConfig bool) initDeps {
+// resolved it. allowUnverified is -allow-unverified-image: init's box step
+// passes it on to box setup.
+func realInitDeps(home, xdg string, explicitConfig, allowUnverified bool) initDeps {
 	return initDeps{
 		goos:     runtime.GOOS,
 		getenv:   os.Getenv,
@@ -124,7 +125,7 @@ func realInitDeps(home, xdg string, explicitConfig bool) initDeps {
 			return initBoxReady(cfg, cfgFiles, dataDir, home, runtime.GOOS)
 		},
 		boxSetup: func(cfg config.Config, cfgFiles []string, w io.Writer) int {
-			return initBoxSetup(cfg, cfgFiles, home, w)
+			return initBoxSetup(cfg, cfgFiles, home, allowUnverified, w)
 		},
 		shareAdd: func(cfg config.Config, cfgFiles []string, dataDir, path string) (string, error) {
 			return initShareAdd(cfg, cfgFiles, dataDir, path, home, runtime.GOOS)

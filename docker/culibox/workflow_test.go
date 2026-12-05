@@ -66,8 +66,9 @@ func TestWorkflowSupplyChain(t *testing.T) {
 	if !regexp.MustCompile(`(?m)^    branches: \[main\]$`).MatchString(wf) {
 		t.Error("the push trigger must be limited to `branches: [main]`")
 	}
-	// id-token and attestations are held by the merge job alone (#356): the
-	// attestation step is there, and TestBoxImageProvenance pins where.
+	// id-token and attestations are held by the merge job and the attest-sbom job
+	// alone (#356): the attestation steps are there, and TestBoxImageProvenance and
+	// TestBoxImageAttestSBOMJob pin where.
 	for _, banned := range []string{"write-all", "contents: write"} {
 		if strings.Contains(wf, banned) {
 			t.Errorf("workflow must not contain %q", banned)
@@ -1031,17 +1032,18 @@ func workflowNameViolations(names []string) []string {
 
 // otherWorkflowScopeViolations: the release scopes (contents, id-token,
 // attestations) belong to release.yml's release job alone, bar box-image.yml's merge
-// job, which holds id-token and attestations (not contents) for the image's
-// provenance. In any other workflow they are a violation whatever the job, so a
+// and attest-sbom jobs, which hold id-token and attestations (not contents) for
+// the image's provenance and SBOM attestations. In any other workflow they are a violation whatever the job, so a
 // new file cannot take over the release's power. (releaseWriteViolations holds release.yml itself to one grant.)
 func otherWorkflowScopeViolations(name, content string) []string {
 	var bad []string
 	for _, l := range parseWorkflow(content) {
 		if m := wfWriteScope.FindStringSubmatch(l.text); m != nil && (m[1] == "contents" || m[1] == "id-token" || m[1] == "attestations") {
-			// #356: box-image.yml's merge job attests the published index, so it
-			// holds these two scopes (never contents: write). TestBoxImageProvenance
-			// holds them to that one job.
-			if name == "box-image.yml" && l.job == "merge" && l.inPerms && (m[1] == "id-token" || m[1] == "attestations") {
+			// #356: box-image.yml's merge job attests the published index and its
+			// attest-sbom job attests the SBOMs, so those two jobs hold these two
+			// scopes (never contents: write). TestBoxImageSigningJobsRunNoThirdPartyCode
+			// holds them to those jobs.
+			if name == "box-image.yml" && (l.job == "merge" || l.job == "attest-sbom") && l.inPerms && (m[1] == "id-token" || m[1] == "attestations") {
 				continue
 			}
 			bad = append(bad, fmt.Sprintf("%s:%d: `%s: write` is only for release.yml's release job", name, l.n, m[1]))
@@ -1151,8 +1153,8 @@ func TestOtherWorkflowsHoldNoReleaseScopes(t *testing.T) {
 			t.Errorf("%s reported: %v", scope, bad)
 		}
 	}
-	// #356: the one exception is box-image.yml's merge job, for the two attestation
-	// scopes only.
+	// #356: the exceptions are box-image.yml's merge and attest-sbom jobs, for the
+	// two attestation scopes only.
 	jobIn := func(name, scope string) string {
 		return "jobs:\n  " + name + ":\n    permissions:\n      " + scope + "\n"
 	}
@@ -1160,22 +1162,32 @@ func TestOtherWorkflowsHoldNoReleaseScopes(t *testing.T) {
 		if bad := otherWorkflowScopeViolations("box-image.yml", jobIn("merge", scope)); len(bad) != 0 {
 			t.Errorf("%s in box-image.yml's merge job reported: %v", scope, bad)
 		}
-		if bad := otherWorkflowScopeViolations("box-image.yml", jobIn("build", scope)); len(bad) != 1 {
-			t.Errorf("%s in box-image.yml's build job must be reported once, got %v", scope, bad)
+		if bad := otherWorkflowScopeViolations("box-image.yml", jobIn("attest-sbom", scope)); len(bad) != 0 {
+			t.Errorf("%s in box-image.yml's attest-sbom job reported: %v", scope, bad)
+		}
+		for _, other := range []string{"build", "sbom", "scan"} {
+			if bad := otherWorkflowScopeViolations("box-image.yml", jobIn(other, scope)); len(bad) != 1 {
+				t.Errorf("%s in box-image.yml's %s job must be reported once, got %v", scope, other, bad)
+			}
+		}
+		if bad := otherWorkflowScopeViolations("x.yml", jobIn("attest-sbom", scope)); len(bad) != 1 {
+			t.Errorf("%s in another workflow's attest-sbom job must be reported once, got %v", scope, bad)
 		}
 		if bad := otherWorkflowScopeViolations("x.yml", jobIn("merge", scope)); len(bad) != 1 {
 			t.Errorf("%s in another workflow's merge job must be reported once, got %v", scope, bad)
 		}
 	}
-	if bad := otherWorkflowScopeViolations("box-image.yml", jobIn("merge", "contents: write")); len(bad) != 1 {
-		t.Errorf("contents: write in box-image.yml's merge job must be reported once, got %v", bad)
+	for _, name := range []string{"merge", "attest-sbom"} {
+		if bad := otherWorkflowScopeViolations("box-image.yml", jobIn(name, "contents: write")); len(bad) != 1 {
+			t.Errorf("contents: write in box-image.yml's %s job must be reported once, got %v", name, bad)
+		}
 	}
 }
 
 // #356: the published index digest gets a build-provenance attestation, made by
 // the merge job and stored in GitHub's attestation store (push-to-registry off, so
 // the registry index keeps exactly its two arch manifests). The two write scopes
-// it needs belong to that one job.
+// it needs belong to that job and to the attest-sbom job, which attests the SBOMs.
 func TestBoxImageProvenance(t *testing.T) {
 	b, err := os.ReadFile(workflowPath)
 	if err != nil {
@@ -1186,9 +1198,9 @@ func TestBoxImageProvenance(t *testing.T) {
 
 	// The step is in merge and in no other job; the action appears once.
 	merge := jobBlock(t, wf, "merge")
-	for _, name := range []string{"build", "scan"} {
+	for _, name := range []string{"build", "scan", "sbom"} {
 		if strings.Contains(jobBlock(t, wf, name), "attest") {
-			t.Errorf("job %s must not attest: only the merge job holds the attestation scopes", name)
+			t.Errorf("job %s must not attest: only the merge and attest-sbom jobs hold the attestation scopes", name)
 		}
 	}
 	code := workflowCode(wf)
@@ -1274,25 +1286,17 @@ func TestBoxImageProvenance(t *testing.T) {
 		t.Errorf("a ${{ }} expression is interpolated inside a run script (use env:): %q", l)
 	}
 
-	// Permissions: id-token and attestations are written by merge alone, once each;
-	// the workflow level and the other jobs are unchanged.
+	// Permissions: id-token and attestations are written once each by merge and
+	// once each by attest-sbom (TestBoxImageAttestSBOMJob); the workflow level and the
+	// other jobs are unchanged.
 	if !wfTopPerms.MatchString(wf) {
 		t.Error("top level must keep `permissions:` with `contents: read`")
 	}
 	if regexp.MustCompile(`(?m)^permissions:\n(?:  .*\n)+`).FindString(wf) != "permissions:\n  contents: read\n" {
 		t.Error("the workflow-level permissions block must be exactly `contents: read`")
 	}
-	for _, scope := range []string{"id-token", "attestations"} {
-		var hits []wfLine
-		for _, l := range parseWorkflow(wf) {
-			if m := wfWriteScope.FindStringSubmatch(l.text); m != nil && m[1] == scope {
-				hits = append(hits, l)
-			}
-		}
-		if len(hits) != 1 || hits[0].job != "merge" || !hits[0].inPerms {
-			t.Errorf("`%s: write` must appear once, in job merge's permissions block: %v", scope, hits)
-		}
-	}
+	// id-token and attestations: write are held by merge and attest-sbom alone;
+	// TestBoxImageSigningJobsRunNoThirdPartyCode pins where, and what runs there.
 	const mergePerms = "\n    permissions:\n      contents: read\n      packages: write\n      id-token: write\n      attestations: write\n    steps:\n"
 	if !strings.Contains(merge, mergePerms) {
 		t.Errorf("merge permissions must be exactly contents: read, packages: write, id-token: write, attestations: write")
@@ -1304,14 +1308,189 @@ func TestBoxImageProvenance(t *testing.T) {
 		t.Error("the scan job's permissions must stay contents: read")
 	}
 
-	// The header says what is attested and what is not (yet).
+	// The header says what is attested, and that box setup and init check it.
 	header, _, _ := strings.Cut(wf, "\nname: box-image\n")
+	if !strings.Contains(header, "internal/boxattest") {
+		t.Error("the workflow header must say that box setup and init check this attestation (internal/boxattest)")
+	}
+	if strings.Contains(header, "not built yet") {
+		t.Error("the workflow header still says a check is not built yet")
+	}
 	for _, want := range []string{"actions/attest-build-provenance", "gh attestation verify oci://", "--repo culiops/culibox",
 		"--cert-identity https://github.com/culiops/culibox/.github/workflows/box-image.yml@refs/heads/main",
-		"--deny-self-hosted-runners", "re-run the merge job", "#356", "two"} {
+		"--deny-self-hosted-runners", "re-run the merge job", "#356", "two",
+		"scripts/ci/install-syft.sh", "SPDX", "attested by actions/attest", "16 MB"} {
 		if !strings.Contains(header, want) {
 			t.Errorf("the workflow header lacks %q", want)
 		}
+	}
+}
+
+// #356: an SPDX SBOM per published digest. Syft is third-party code, so its job
+// holds a read-only token, logs in nowhere and has no signing scope. The SBOM is
+// attested in a different job (TestBoxImageAttestSBOMJob). Like the scan, it never
+// delays publishing: merge does not wait for it.
+func TestBoxImageSBOMJob(t *testing.T) {
+	b, err := os.ReadFile(workflowPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sbom := jobBlock(t, string(b), "sbom")
+	for _, want := range []string{
+		"\n    needs: build\n",
+		"\n    if: github.ref == 'refs/heads/main'\n",
+		"\n    permissions:\n      contents: read\n    strategy:",
+		"persist-credentials: false",
+		"scripts/ci/install-syft.sh",
+		`SYFT_CHECK_FOR_APP_UPDATE: "false"`,
+		`"registry:${IMAGE}@sha256:${DIGEST}"`,
+		`--platform "linux/${ARCH}"`,
+		`^[0-9a-f]{64}$`,
+		"spdx-json@2.3=",
+		"name: sbom-${{ matrix.arch }}",
+	} {
+		if !strings.Contains(sbom, want) {
+			t.Errorf("the sbom job lacks %q", want)
+		}
+	}
+	for _, banned := range []string{"packages: write", "id-token", "attestations", "docker/login-action", "secrets.", "attest"} {
+		if strings.Contains(sbom, banned) {
+			t.Errorf("the sbom job must not contain %q", banned)
+		}
+	}
+}
+
+// sbomAttestUse is the one action that signs an SBOM (founder decision F1,
+// 2026-12-05: actions/attest takes sbom-path itself; actions/attest-sbom is a
+// deprecated wrapper of it). Tag v4.2.2, commit read with the API on 2026-12-05.
+const sbomAttestUse = "uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2"
+
+// #356: the attest-sbom job holds the two signing scopes and runs first-party
+// actions only (no checkout, no repository code, no downloaded tool), so the token
+// that signs as box-image.yml@main never sits next to code that parses image
+// content. The SBOM it signs arrives as an artifact and is size-checked first.
+func TestBoxImageAttestSBOMJob(t *testing.T) {
+	b, err := os.ReadFile(workflowPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	job := jobBlock(t, string(b), "attest-sbom")
+	for _, want := range []string{
+		"\n    needs: [merge, sbom]\n",
+		"\n    if: github.ref == 'refs/heads/main'\n",
+		"\n    permissions:\n      contents: read\n      id-token: write\n      attestations: write\n    strategy:",
+		"name: digest-${{ matrix.arch }}",
+		"name: sbom-${{ matrix.arch }}",
+	} {
+		if !strings.Contains(job, want) {
+			t.Errorf("the attest-sbom job lacks %q", want)
+		}
+	}
+	code := workflowCode(job)
+	for _, l := range strings.Split(code, "\n") {
+		if m := regexp.MustCompile(`\buses:`).FindString(l); m != "" && !strings.HasPrefix(strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(l), "- ")), "uses: actions/") {
+			t.Errorf("the attest-sbom job runs a non-first-party action: %q", strings.TrimSpace(l))
+		}
+	}
+	if strings.Contains(code, "actions/checkout") {
+		t.Error("the attest-sbom job must not check the repository out: no repository code runs next to the signing token")
+	}
+
+	step := stepBlock(t, job, "uses: actions/attest@")
+	if !regexp.MustCompile(`(?m)^        ` + regexp.QuoteMeta(sbomAttestUse) + `$`).MatchString(step) {
+		t.Errorf("the attest step must use exactly %q, got:\n%s", sbomAttestUse, step)
+	}
+	if n := strings.Count(code, "actions/attest@"); n != 1 {
+		t.Errorf("actions/attest appears %d times in the attest-sbom job, want 1", n)
+	}
+	withLines := map[string]string{}
+	for _, l := range strings.Split(step, "\n") {
+		if m := regexp.MustCompile(`^          ([\w-]+): (.*)$`).FindStringSubmatch(l); m != nil {
+			withLines[m[1]] = m[2]
+		}
+		if m := regexp.MustCompile(`^(?:      - |        )([\w-]+):`).FindStringSubmatch(l); m != nil && m[1] != "name" && m[1] != "uses" && m[1] != "with" {
+			t.Errorf("the attest step has a key %q: it takes name, uses and with only", m[1])
+		}
+	}
+	if withLines["subject-name"] != "${{ env.IMAGE }}" {
+		t.Errorf("subject-name = %q, want ${{ env.IMAGE }}", withLines["subject-name"])
+	}
+	idRef := regexp.MustCompile(`^\$\{\{ steps\.([\w-]+)\.outputs\.digest \}\}$`).FindStringSubmatch(withLines["subject-digest"])
+	if idRef == nil {
+		t.Fatalf("subject-digest = %q, want ${{ steps.<id>.outputs.digest }}", withLines["subject-digest"])
+	}
+	if withLines["sbom-path"] != "${{ runner.temp }}/sbom/sbom.spdx.json" {
+		t.Errorf("sbom-path = %q, want ${{ runner.temp }}/sbom/sbom.spdx.json", withLines["sbom-path"])
+	}
+	if withLines["push-to-registry"] != "false" {
+		t.Errorf("push-to-registry = %q, want false (the index keeps its two manifests)", withLines["push-to-registry"])
+	}
+	if len(withLines) != 4 {
+		t.Errorf("the attest step takes %v, want exactly subject-name, subject-digest, sbom-path and push-to-registry", withLines)
+	}
+
+	src := stepBlock(t, job, "id: "+idRef[1])
+	if strings.Index(job, src) > strings.Index(job, step) {
+		t.Error("the step that sets the digest output must come before the attest step")
+	}
+	for _, want := range []string{`^[0-9a-f]{64}$`, "16000000", "::error::", `>> "$GITHUB_OUTPUT"`,
+		`test "${#files[@]}" -eq 1`, "test -s", "stat -c %s", "digest=sha256:",
+		"::error::the SBOM is ", " bytes; actions/attest takes at most 16 MB"} {
+		if !strings.Contains(src, want) {
+			t.Errorf("the step that sets the digest output lacks %q", want)
+		}
+	}
+}
+
+// #356: id-token: write and attestations: write sign as box-image.yml@main, so
+// each belongs to two jobs only: merge (the index) and attest-sbom (the SBOMs).
+// Those jobs run first-party actions and inline shell, never a downloaded tool or
+// a repository script: nothing that parses image content sits next to the token.
+func TestBoxImageSigningJobsRunNoThirdPartyCode(t *testing.T) {
+	b, err := os.ReadFile(workflowPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wf := string(b)
+	for _, scope := range []string{"id-token", "attestations"} {
+		var hits []string
+		for _, l := range parseWorkflow(wf) {
+			if m := wfWriteScope.FindStringSubmatch(l.text); m != nil && m[1] == scope {
+				if !l.inPerms {
+					t.Errorf("`%s: write` outside a permissions block: line %d", scope, l.n)
+				}
+				hits = append(hits, l.job)
+			}
+		}
+		if len(hits) != 2 || hits[0] != "merge" || hits[1] != "attest-sbom" {
+			t.Errorf("`%s: write` appears in jobs %v, want [merge attest-sbom]", scope, hits)
+		}
+	}
+	for _, name := range []string{"merge", "attest-sbom"} {
+		code := workflowCode(jobBlock(t, wf, name))
+		for _, banned := range []string{"curl ", "wget ", "release download", "install-", "scripts/", "go run", "go install", "npm ", "pip "} {
+			if strings.Contains(code, banned) {
+				t.Errorf("job %s holds a signing scope and must not contain %q", name, banned)
+			}
+		}
+	}
+	const login = "uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0"
+	others := 0
+	for _, l := range strings.Split(workflowCode(jobBlock(t, wf, "merge")), "\n") {
+		if !strings.Contains(l, "uses:") {
+			continue
+		}
+		u := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(l), "- "))
+		switch {
+		case strings.HasPrefix(u, "uses: actions/"):
+		case u == login:
+			others++
+		default:
+			t.Errorf("merge runs %q: only actions/* and the pinned docker/login-action", u)
+		}
+	}
+	if others != 1 {
+		t.Errorf("merge has %d docker/login-action steps, want exactly 1", others)
 	}
 }
 
@@ -1429,6 +1608,7 @@ func TestCIWorkflow(t *testing.T) {
 		"scripts/ci/secret-scan.sh",
 		"bash scripts/ci/secret-scan_test.sh",
 		"sh scripts/ci/install-grype_test.sh",
+		"sh scripts/ci/install-syft_test.sh",
 		"sh scripts/ci/image-scan-report_test.sh",
 		// The custom private-identifier rules are tested with the pinned scanner, and
 		// the run fails (not skips) when the scanner is missing.
@@ -1774,6 +1954,36 @@ func TestReleaseWorkflow(t *testing.T) {
 		if !strings.Contains(res, want) {
 			t.Errorf("the box image lookup step lacks %q", want)
 		}
+	}
+	// #356: the same step also verifies the digest's build provenance, so a
+	// release never bakes an image every user's box setup would refuse. Each
+	// failure message says so, and GH_TOKEN stays off the step (anonymous check,
+	// the step runs repo code).
+	for _, prefix := range []string{"::error::", "::warning::"} {
+		found := false
+		for _, line := range strings.Split(res, "\n") {
+			if strings.Contains(line, prefix) && strings.Contains(line, "build provenance") {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("the box image lookup step has no %s line that says build provenance", prefix)
+		}
+	}
+	summaryOK := false
+	for _, line := range strings.Split(res, "\n") {
+		if strings.Contains(line, "GITHUB_STEP_SUMMARY") && strings.Contains(line, "build provenance") {
+			summaryOK = true
+		}
+	}
+	if !summaryOK {
+		t.Error("the dry-run summary line must say build provenance")
+	}
+	if strings.Contains(res, "GH_TOKEN") {
+		t.Error("the box image lookup step must not hold GH_TOKEN: the provenance check is anonymous and the step runs repo code")
+	}
+	if hdr, _, ok := strings.Cut(string(b), "\nname: release"); !ok || !strings.Contains(hdr, "#356") {
+		t.Error("the release.yml header must mention #356 (boximage-ref also verifies the build provenance)")
 	}
 	if strings.Contains(res, "continue-on-error") {
 		t.Error("the box image lookup must decide itself when a failure is fatal, not continue-on-error")

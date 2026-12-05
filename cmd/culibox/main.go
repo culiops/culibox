@@ -195,7 +195,7 @@ func main() {
 		os.Exit(runService(args, cfg, home, envHome, realServiceDeps(home, xdg), os.Stdout))
 	}
 	if args.Cmd == "init" {
-		os.Exit(runInit(args, home, os.Stdin, term.IsTerminal(int(os.Stdin.Fd())), os.Stdout, realInitDeps(home, xdg, args.ConfigSet)))
+		os.Exit(runInit(args, home, os.Stdin, term.IsTerminal(int(os.Stdin.Fd())), os.Stdout, realInitDeps(home, xdg, args.ConfigSet, args.AllowUnverifiedImage)))
 	}
 	if args.Cmd == "store" {
 		os.Exit(runStore(args, cfg, home, os.Stdin, term.IsTerminal(int(os.Stdin.Fd())), os.Stdout))

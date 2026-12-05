@@ -37,8 +37,8 @@ const usage = `usage:
   culibox [serve] [-config <path>]                     run the web control-plane
   culibox doctor  [-config <path>]                     check this machine; prints no secrets
   culibox bug-report [-config <path>]                  redacted diagnostic bundle to paste into a bug report (macOS: | pbcopy)
-  culibox init [-check] [-config <path>]               guided first-time setup: dependencies, folders, VM size, Claude token, box, doctor (needs a terminal); -check only says whether a config file exists (exit 0 yes, 3 no)
-  culibox box setup [-rebuild] [-recreate] [-force] [-no-prune|-prune-local]   build or pull the box image, then remove the image it replaced and old box images a registry can supply again; -no-prune keeps all (macOS: also the box VM)
+  culibox init [-check] [-allow-unverified-image] [-config <path>]   guided first-time setup: dependencies, folders, VM size, Claude token, box, doctor (needs a terminal); -check only says whether a config file exists (exit 0 yes, 3 no)
+  culibox box setup [-rebuild] [-recreate] [-force] [-no-prune|-prune-local] [-allow-unverified-image]   build or pull the box image, then remove the image it replaced and old box images a registry can supply again; -no-prune keeps all (macOS: also the box VM)
   culibox box status                                   list boxes (macOS: and the box VM)
   culibox box stop [-force]                            macOS: stop the box VM
   culibox box share list|add <dir> [-ro]|rm <dir>|apply [-force]   macOS: the folders the box VM shares (apply restarts the VM)
@@ -74,6 +74,11 @@ type cliArgs struct {
 	Base        string // clone fetch: the branch in clone_of the range starts after (default main)
 
 	AllowOldHistory bool // clone fetch: let a known stale or unverified history through, loudly
+
+	// AllowUnverifiedImage (box setup, init): use the published box image
+	// without checking its build provenance. A per-run switch: never a config
+	// key, and the web page's box setup child never gets it.
+	AllowUnverifiedImage bool
 
 	// Service: serve was started by `culibox service` (the unit passes
 	// -service): it refuses a non-loopback bind and password mode at every start.
@@ -175,6 +180,7 @@ func parseArgs(argv []string) (cliArgs, error) {
 	asService := fs.Bool("service", false, "serve: started by culibox service; refuse a non-loopback bind_addr and password_env")
 	check := fs.Bool("check", false, "init: say whether a config file exists (exit 0 yes, 3 no) and do nothing else")
 	allowOld := fs.Bool("allow-old-history", false, "clone fetch: fetch a branch whose history CuliBox cannot verify, or that carries history host main rewrote away (printed as a warning)")
+	allowUnverified := fs.Bool("allow-unverified-image", false, "box setup, init: use the published box image without checking its build provenance, and say so (never saved in the config)")
 	if err := fs.Parse(argv); err != nil {
 		return cliArgs{}, err
 	}
@@ -239,6 +245,9 @@ func parseArgs(argv []string) (cliArgs, error) {
 	if *allowOld && cmd != "clone" {
 		return cliArgs{}, errors.New("-allow-old-history only applies to clone fetch")
 	}
+	if *allowUnverified && !(cmd == "init" || (cmd == "box" && sub == "setup")) {
+		return cliArgs{}, errors.New("-allow-unverified-image only applies to box setup and init")
+	}
 	if cmd == "clone" {
 		if baseSet && *base == "" {
 			return cliArgs{}, errors.New("-base needs a branch name")
@@ -249,7 +258,7 @@ func parseArgs(argv []string) (cliArgs, error) {
 	}
 	return cliArgs{Cmd: cmd, Sub: sub, ConfigPath: *path, ConfigSet: set,
 		Rebuild: *rebuild, Recreate: *recreate, NoPrune: *noPrune, PruneLocal: *pruneLocal, Force: *force,
-		Profile: profile, Branch: branch, Base: *base, ID: id, AllowOldHistory: *allowOld,
+		Profile: profile, Branch: branch, Base: *base, ID: id, AllowOldHistory: *allowOld, AllowUnverifiedImage: *allowUnverified,
 		ReadOnly: *ro, ShareAction: shareAction, SharePath: sharePath, Service: *asService, Check: *check}, nil
 }
 

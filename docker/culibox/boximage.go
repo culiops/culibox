@@ -70,6 +70,27 @@ func ValidPublished(ref string) bool {
 	return publishedRef.MatchString(ref)
 }
 
+// publishedDigest matches a ref that names the published repository by digest, with
+// an optional :tag before the @ (which Docker ignores when a digest is given). The
+// registry domain is case-insensitive and :443 is the same server (so is :0443: Go
+// parses the port as a number and the reference grammar allows any digits), so docker
+// pulls GHCR.IO/..., ghcr.io:443/... and ghcr.io:0443/... from ghcr.io; the repository
+// path and the hex stay strictly lowercase. Any other port is another registry
+// endpoint and does not match.
+var publishedDigest = regexp.MustCompile(`^(?i:ghcr\.io)(?::0*443)?/culiops/culibox(?::[A-Za-z0-9_][A-Za-z0-9_.-]{0,127})?@sha256:([0-9a-f]{64})$`)
+
+// PublishedDigest is image as PublishedRepo@sha256:<hex> when image names the
+// published repository by digest (an optional :tag before the @ is dropped), and
+// ("", false) for any other ref. It decides which explicit refs get their build
+// provenance checked.
+func PublishedDigest(image string) (string, bool) {
+	m := publishedDigest.FindStringSubmatch(image)
+	if m == nil {
+		return "", false
+	}
+	return PublishedRepo + "@sha256:" + m[1], true
+}
+
 // Published is the ref `box setup` pulls for the default image, or "" when this
 // binary carries none (a source build) or a malformed one, which never reaches
 // docker.
