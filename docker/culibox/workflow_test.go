@@ -1343,6 +1343,10 @@ func TestBoxImageSBOMJob(t *testing.T) {
 		"persist-credentials: false",
 		"scripts/ci/install-syft.sh",
 		`SYFT_CHECK_FOR_APP_UPDATE: "false"`,
+		// Without it the SBOM lists every file each package owns: 17.6 MB on the
+		// first publish (2026-12-05), over actions/attest's 16 MB, so no SBOM
+		// was attested. Off, the same 1894 packages come to 5.7 MB.
+		`SYFT_RELATIONSHIPS_PACKAGE_FILE_OWNERSHIP: "false"`,
 		`"registry:${IMAGE}@sha256:${DIGEST}"`,
 		`--platform "linux/${ARCH}"`,
 		`^[0-9a-f]{64}$`,

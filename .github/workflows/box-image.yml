@@ -371,10 +371,14 @@ jobs:
         run: scripts/ci/install-syft.sh "$RUNNER_TEMP/syft"
 
       # The digest is the artifact's file name: checked, then used through env only.
+      # Package-to-file ownership is off: with it the SBOM lists every file each
+      # package owns, 17.6 MB on the first publish (2026-12-05), over the 16 MB
+      # the signing job accepts. Off, the same packages and purls come to 5.7 MB.
       - name: Write the SBOM of the pushed digest
         env:
           ARCH: ${{ matrix.arch }}
           SYFT_CHECK_FOR_APP_UPDATE: "false"
+          SYFT_RELATIONSHIPS_PACKAGE_FILE_OWNERSHIP: "false"
         run: |
           set -euo pipefail
           files=("$RUNNER_TEMP"/digests/*)
