@@ -359,6 +359,15 @@ func TestConfigWatchCheckMatchesStart(t *testing.T) {
 		for name, body := range files {
 			root := t.TempDir()
 			home := t.TempDir()
+			// t.TempDir makes its folders 0777 less the umask: under umask 002 the
+			// start refuses a data root others can write before it reads the file,
+			// a check about the folder, not the config, that the watch leaves to
+			// the start. Private folders, as a data root is.
+			for _, d := range []string{root, home} {
+				if err := os.Chmod(d, 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
 			p := filepath.Join(root, "config.json")
 			writeCfg(t, p, body, 0)
 			if name == "mode666" {
