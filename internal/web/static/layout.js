@@ -87,6 +87,9 @@ function storedDock(dock, hasTerminal, taken) {
 // storedTab → the entry written for a live tab, or null if it cannot be restored.
 function storedTab(t) {
   if (!t) return null;
+  // A review tab (#405) shows a file of a box branch: its path means nothing on the host, so it would come back as the host
+  // file at that path. It is not restored.
+  if (t.review) return null;
   if (t.kind === "viewer" && t.path) {
     // `box` only when set: a host viewer's stored shape is unchanged, so old
     // snapshots and new ones stay interchangeable.

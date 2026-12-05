@@ -111,6 +111,42 @@ var MergeDenyTop = []string{".husky", ".githooks", ".vscode", ".devcontainer", "
 // they run on the user's next push.
 var MergeDenyTopPaths = []string{".github/copilot-instructions.md", ".github/instructions", ".github/prompts"}
 
+// The kind of every entry of the tables above (#405): what a row of the host-file
+// list says the file is. A new table entry needs one here (TestHostRulesKindTable
+// fails without it). mergeDeniedKind reads them in mergeDenied's order, so a path
+// that matches several rules takes the first one's kind.
+var mergeNameKinds = map[string]Kind{
+	"CLAUDE.md": KindAgent, "CLAUDE.local.md": KindAgent, "AGENTS.md": KindAgent, ".mcp.json": KindMCP, // box.InPlaceGuardFiles
+	".envrc": KindEnv, ".gitattributes": KindGit, ".gitmodules": KindSubmodule,
+	"mise.toml": KindMise, ".mise.toml": KindMise, "mise.local.toml": KindMise, ".mise.local.toml": KindMise,
+	".pre-commit-config.yaml": KindHooks, ".pre-commit-hooks.yaml": KindHooks, ".overcommit.yml": KindHooks,
+	"lefthook.yml": KindHooks, "lefthook.yaml": KindHooks, ".lefthook.yml": KindHooks, ".lefthook.yaml": KindHooks,
+	"lefthook-local.yml": KindHooks, "lefthook-local.yaml": KindHooks, ".lefthook-local.yml": KindHooks, ".lefthook-local.yaml": KindHooks,
+	".env": KindEnv, "flake.nix": KindEnv, "flake.lock": KindEnv, "shell.nix": KindEnv, "default.nix": KindEnv,
+	"devenv.nix": KindEnv, "devenv.yaml": KindEnv, "devenv.lock": KindEnv, "devbox.json": KindEnv,
+	".npmrc": KindPackage, ".yarnrc.yml": KindPackage, ".yarnrc": KindPackage, "bunfig.toml": KindPackage,
+	".gitignore":          KindGit,
+	"pnpm-workspace.yaml": KindPackage, "pnpm-workspace.yml": KindPackage, ".pnpmfile.cjs": KindPackage, ".pnpmfile.mjs": KindPackage,
+}
+
+var mergePatternKinds = map[string]Kind{
+	".env.*": KindEnv, ".envrc*": KindEnv, "mise.*.toml": KindMise, ".mise.*.toml": KindMise,
+	"*.code-workspace": KindEditor, ".aider*": KindAgent,
+}
+
+var mergeDirKinds = map[string]Kind{".claude": KindAgent, ".cargo": KindPackage}
+
+var mergeTopKinds = map[string]Kind{
+	".husky": KindHooks, ".githooks": KindHooks,
+	".vscode": KindEditor, ".devcontainer": KindEditor, ".idea": KindEditor, ".zed": KindEditor,
+	".mise": KindMise, "mise": KindMise, ".config": KindMise,
+	".cursor": KindAgent, ".gemini": KindAgent, ".codex": KindAgent, ".windsurf": KindAgent, ".continue": KindAgent,
+}
+
+var mergeTopPathKinds = map[string]Kind{
+	".github/copilot-instructions.md": KindAgent, ".github/instructions": KindAgent, ".github/prompts": KindAgent,
+}
+
 const (
 	mergeRetryAfter = 30 * time.Minute
 	mergeTimeout    = 60 * time.Second
@@ -369,55 +405,18 @@ func (m *merger) check(r MergeRequest, now func() time.Time) *MergeResult {
 	}
 
 	// 4a. Every path and mode of every commit in the range.
-	out, err := m.run(m.env(), "log", "--root", "--no-show-signature", "--no-ext-diff", "--no-textconv",
-		"--format=%H", "--raw", "-r", "-z", "--no-renames", "--no-abbrev", "--diff-merges=first-parent",
-		m.from+".."+m.to, "--")
-	if err != nil {
-		return m.failed("cannot list the commits", err)
-	}
-	n, entries, err := parseMergeLog(out)
-	if err != nil {
-		return m.failed("cannot read the commit list", err)
-	}
-	m.commits = n
-	// The first-parent log misses what a box merge commit takes from a parent
-	// other than its first: with an older host commit as first parent and From
-	// as second, the merge restores that commit's version of a file and the log
-	// lists none of it. The From..To tree diff is what the checkout writes, so
-	// its entries join the log's (which still show an add-then-delete).
-	out, err = m.run(m.env(), "diff-tree", "-r", "-z", "--raw", "--no-renames", "--no-abbrev",
-		"--no-ext-diff", "--no-textconv", m.from, m.to, "--")
-	if err != nil {
-		return m.failed("cannot diff the range", err)
-	}
-	tree, err := parseDiffTree(out)
-	if err != nil {
-		return m.failed("cannot read the range's diff", err)
-	}
-	entries = append(entries, tree...)
-	var paths []string // distinct, first seen first
-	seen := map[string]bool{}
-	for _, e := range entries {
-		if !seen[e.path] {
-			seen[e.path] = true
-			paths = append(paths, e.path)
-		}
+	entries, paths, res := m.rangeEntries(m.from, m.from, m.to, false)
+	if res != nil {
+		return res
 	}
 	m.files = len(paths)
-	gc, err := m.gitConfig(r.Home)
-	if err != nil {
-		return m.scanFailed("cannot read git config", err)
-	}
-	agentDenied, importPaths, err := m.agentImportDenies(r.Home)
-	if err != nil {
-		return m.scanFailed("cannot list the CLAUDE.md files", err)
-	}
-	rd, err := m.configRefDenies(r.Home, gc.hooks)
-	if err != nil {
-		return m.scanFailed("cannot read the Claude Code config", err)
+	rules, res := m.hostRules(r.Home)
+	if res != nil {
+		return res
 	}
 	denied := denyFirst(entries, maxMergePaths, func(e mergeEntry) bool {
-		return e.gitlink || mergeDenied(e.path, gc.hooks) || importDenied(e.path, gc.denied) || agentDenied(e.path) || rd.denied(e.path) || gc.plain.denied(e.path)
+		_, ok := rules.stageOne(e.path, e.gitlink)
+		return ok
 	})
 	if len(denied) > 0 {
 		return m.result(MergeGuarded, "the commits touch files host tools load or run by themselves "+
@@ -427,11 +426,10 @@ func (m *merger) check(r MergeRequest, now func() time.Time) *MergeResult {
 	// 4a'. The files those names really lead to: a protected name that is a
 	// symbolic link in the host's work tree sends its tools to another file.
 	// Only when nothing above refused, so a refused merge costs no more.
-	links, lres := m.linkDenies(gc.hooks, gc.denied, importPaths, rd.paths, rd.quiet)
-	if lres != nil {
+	if lres := m.buildLinks(rules); lres != nil {
 		return lres
 	}
-	denied = denyFirst(entries, maxMergePaths, func(e mergeEntry) bool { return links.denied(e.path) })
+	denied = denyFirst(entries, maxMergePaths, func(e mergeEntry) bool { return rules.links.denied(e.path) })
 	if len(denied) > 0 {
 		return m.result(MergeGuarded, "the commits touch a file a protected name links to "+
 			"(agent, direnv and mise settings and the files they name, hooks, git config)", denied)
@@ -441,7 +439,7 @@ func (m *merger) check(r MergeRequest, now func() time.Time) *MergeResult {
 	// info/exclude, the user's global ignores): host tools load from such
 	// folders (a .venv's .pth files, node_modules) and git status hides a change
 	// there. One check-ignore call over every path, tracked ones too.
-	hits, err := m.ignored(paths, gc, r.Home)
+	hits, err := m.ignored(paths, rules.gc, r.Home)
 	if err != nil {
 		return m.failed("cannot check ignore rules", err)
 	}
@@ -512,9 +510,149 @@ func (m *merger) check(r MergeRequest, now func() time.Time) *MergeResult {
 		res.Attempted = true
 		return res
 	}
-	res := m.result("", "", nil)
+	res = m.result("", "", nil)
 	res.Merged = true
 	return res
+}
+
+// rangeEntries lists every path and mode of the commits in logFrom..to (the
+// first-parent log) and of the tree diff treeFrom..to, which joins them: the
+// first-parent log misses what a box merge commit takes from a parent other
+// than its first: with an older host commit as first parent and From as
+// second, the merge restores that commit's version of a file and the log lists
+// none of it. The tree diff is what a checkout writes, so its entries join the
+// log's (which still show an add-then-delete). It sets m.commits. paths are the
+// distinct paths, first seen first. emptyOK reads a log with no commit as no
+// entries; otherwise it is an error (the guard's range always has commits). A
+// non-nil result is the failure.
+func (m *merger) rangeEntries(logFrom, treeFrom, to string, emptyOK bool) ([]mergeEntry, []string, *MergeResult) {
+	out, err := m.run(m.env(), "log", "--root", "--no-show-signature", "--no-ext-diff", "--no-textconv",
+		"--format=%H", "--raw", "-r", "-z", "--no-renames", "--no-abbrev", "--diff-merges=first-parent",
+		logFrom+".."+to, "--")
+	if err != nil {
+		return nil, nil, m.failed("cannot list the commits", err)
+	}
+	var entries []mergeEntry
+	if len(out) > 0 || !emptyOK {
+		var n int
+		n, entries, err = parseMergeLog(out)
+		if err != nil {
+			return nil, nil, m.failed("cannot read the commit list", err)
+		}
+		m.commits = n
+	}
+	out, err = m.run(m.env(), "diff-tree", "-r", "-z", "--raw", "--no-renames", "--no-abbrev",
+		"--no-ext-diff", "--no-textconv", treeFrom, to, "--")
+	if err != nil {
+		return nil, nil, m.failed("cannot diff the range", err)
+	}
+	tree, err := parseDiffTree(out)
+	if err != nil {
+		return nil, nil, m.failed("cannot read the range's diff", err)
+	}
+	entries = append(entries, tree...)
+	var paths []string // distinct, first seen first
+	seen := map[string]bool{}
+	for _, e := range entries {
+		if !seen[e.path] {
+			seen[e.path] = true
+			paths = append(paths, e.path)
+		}
+	}
+	return entries, paths, nil
+}
+
+// hostRules is what the guard knows about the host: the git config the user's
+// git reads, the files CLAUDE.md imports, the files the agent configs name, and
+// (after buildLinks and setIgnored) the links protected names lead through and
+// the paths the ignore rules match. It is built once per repo and says, for a
+// path of a range, why host tools would load or run it (kind). check refuses on
+// it; ListHostFiles (#405) lists by it.
+type hostRules struct {
+	gc          *gitConfigScan
+	agentDenied func(p string) bool
+	importPaths []string
+	rd          *refDenies
+	links       *linkDenies     // nil until buildLinks
+	ignore      map[string]bool // nil until setIgnored: the paths the ignore rules match
+}
+
+// hostRules reads the host's git config, CLAUDE.md imports and agent configs
+// (home as in MergeRequest.Home), no git call over the range. A non-nil result
+// is the failure, worded as the guard words it.
+func (m *merger) hostRules(home string) (*hostRules, *MergeResult) {
+	gc, err := m.gitConfig(home)
+	if err != nil {
+		return nil, m.scanFailed("cannot read git config", err)
+	}
+	agentDenied, importPaths, err := m.agentImportDenies(home)
+	if err != nil {
+		return nil, m.scanFailed("cannot list the CLAUDE.md files", err)
+	}
+	rd, err := m.configRefDenies(home, gc.hooks)
+	if err != nil {
+		return nil, m.scanFailed("cannot read the Claude Code config", err)
+	}
+	return &hostRules{gc: gc, agentDenied: agentDenied, importPaths: importPaths, rd: rd}, nil
+}
+
+// buildLinks reads what the protected names really lead to (linkDenies). A
+// non-nil result is the refusal or failure.
+func (m *merger) buildLinks(r *hostRules) *MergeResult {
+	links, res := m.linkDenies(r.gc.hooks, r.gc.denied, r.importPaths, r.rd.paths, r.rd.quiet)
+	if res != nil {
+		return res
+	}
+	r.links = links
+	return nil
+}
+
+// stageOne is the guard's first test of one entry of a range, and the kind of
+// the first rule that matched, in the order the guard asks: a gitlink, the
+// MergeDeny tables and the hooks dirs, a git config file, a CLAUDE.md import,
+// a file an agent config names, a plain word of a git program value.
+func (r *hostRules) stageOne(p string, gitlink bool) (Kind, bool) {
+	if gitlink {
+		return KindSubmodule, true
+	}
+	if k, ok := mergeDeniedKind(p, r.gc.hooks); ok {
+		return k, true
+	}
+	switch {
+	case importDenied(p, r.gc.denied):
+		return KindGit, true
+	case r.agentDenied(p):
+		return KindImport, true
+	case r.rd.denied(p):
+		return KindNamed, true
+	case r.gc.plain.denied(p):
+		return KindGit, true
+	}
+	return "", false
+}
+
+// setIgnored records the paths the ignore rules match (m.ignored's answer).
+func (r *hostRules) setIgnored(paths []string) {
+	r.ignore = make(map[string]bool, len(paths))
+	for _, p := range paths {
+		r.ignore[p] = true
+	}
+}
+
+// kind is the kind of a path of a range (gitlink: either side of the change is
+// a submodule), the first of stageOne, a file a protected name links to (after
+// buildLinks), a path the ignore rules match (after setIgnored).
+func (r *hostRules) kind(p string, gitlink bool) (Kind, bool) {
+	if k, ok := r.stageOne(p, gitlink); ok {
+		return k, true
+	}
+	if r.links != nil && r.links.denied(p) {
+		return KindLink, true
+	}
+	if r.ignore[p] {
+		return KindIgnored, true
+	}
+	return "", false
 }
 
 // clean returns nil when no tracked file has staged or unstaged changes, the
@@ -632,50 +770,57 @@ func denyFirst(entries []mergeEntry, max int, deny func(mergeEntry) bool) []stri
 // component: on a case-insensitive file system (macOS) .Claude/ is .claude/,
 // and folding only adds refusals elsewhere.
 func mergeDenied(p string, hookDirs []string) bool {
+	_, ok := mergeDeniedKind(p, hookDirs)
+	return ok
+}
+
+// mergeDeniedKind is mergeDenied with the kind of the first rule that matched,
+// read in this order: dirs, names, patterns, top paths, top dirs, hooks dirs.
+func mergeDeniedKind(p string, hookDirs []string) (Kind, bool) {
 	comps := strings.Split(p, "/")
 	for _, c := range comps {
 		for _, d := range MergeDenyDirs {
 			if strings.EqualFold(c, d) {
-				return true
+				return mergeDirKinds[d], true
 			}
 		}
 	}
 	base := comps[len(comps)-1]
 	for _, n := range MergeDenyNames {
 		if strings.EqualFold(base, n) {
-			return true
+			return mergeNameKinds[n], true
 		}
 	}
 	fb := foldKey(base)
 	for _, pat := range MergeDenyPatterns {
 		if ok, _ := path.Match(foldKey(pat), fb); ok {
-			return true
+			return mergePatternKinds[pat], true
 		}
 	}
 	for _, tp := range MergeDenyTopPaths {
 		if foldPrefix(strings.Split(tp, "/"), comps) {
-			return true
+			return mergeTopPathKinds[tp], true
 		}
 	}
 	for _, d := range MergeDenyTop {
 		if strings.EqualFold(comps[0], d) {
-			return true
+			return mergeTopKinds[d], true
 		}
 	}
 	for _, hooks := range hookDirs {
 		if hooks == "." {
-			return true
+			return KindHooks, true
 		}
 		// At, under, or above it: a symlink at a parent (tools -> evil)
 		// re-points the hooks dir tools/hk at evil/hk.
 		if hooks != "" {
 			hc := strings.Split(hooks, "/")
 			if foldPrefix(hc, comps) || foldPrefix(comps, hc) {
-				return true
+				return KindHooks, true
 			}
 		}
 	}
-	return false
+	return "", false
 }
 
 // foldKey maps every letter of s to the smallest member of its case-folding

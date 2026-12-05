@@ -1,0 +1,649 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/culiops/culibox/internal/clone"
+	"github.com/culiops/culibox/internal/config"
+	"github.com/culiops/culibox/internal/handback"
+	"github.com/culiops/culibox/internal/session"
+	"github.com/culiops/culibox/internal/web"
+)
+
+// reviewRepo is a real host repo: main with a.txt, and a box/b branch that
+// changes the files given. git runs setup commands; run() is the repo's tip.
+type reviewRepo struct {
+	t    *testing.T
+	bin  string
+	of   string
+	home string
+}
+
+func (r *reviewRepo) git(args ...string) string {
+	r.t.Helper()
+	cmd := exec.Command(r.bin, append([]string{"-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"}, args...)...)
+	cmd.Dir = r.of
+	cmd.Env = []string{"HOME=" + r.t.TempDir(), "PATH=" + os.Getenv("PATH"), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_SYSTEM=/dev/null"}
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		r.t.Fatalf("git %v: %v\n%s", args, err, out)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+func (r *reviewRepo) write(rel, content string) {
+	r.t.Helper()
+	p := filepath.Join(r.of, filepath.FromSlash(rel))
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		r.t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+		r.t.Fatal(err)
+	}
+	r.git("add", "-f", "--", rel)
+}
+
+// boxBranch commits files on box/<name> (made from main's tip, or from the
+// branch's own tip when it exists) and returns to main.
+func (r *reviewRepo) boxBranch(name string, files map[string]string) string {
+	r.t.Helper()
+	if r.git("branch", "--list", "box/"+name) != "" {
+		r.git("checkout", "-q", "box/"+name)
+	} else {
+		r.git("checkout", "-q", "-b", "box/"+name, "main")
+	}
+	for rel, c := range files {
+		r.write(rel, c)
+	}
+	r.git("commit", "-q", "-m", "box")
+	tip := r.git("rev-parse", "HEAD")
+	r.git("checkout", "-q", "main")
+	return tip
+}
+
+func newReviewRepo(t *testing.T) *reviewRepo {
+	t.Helper()
+	bin, err := exec.LookPath("git")
+	if err != nil {
+		t.Skip("no git")
+	}
+	r := &reviewRepo{t: t, bin: bin, of: filepath.Join(t.TempDir(), "repo"), home: t.TempDir()}
+	if err := os.MkdirAll(r.of, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	r.git("init", "-q", "-b", "main")
+	r.write("a.txt", "a\n")
+	r.git("commit", "-q", "-m", "base")
+	return r
+}
+
+// argLog is a StreamGit over the real git that remembers every argument list.
+type argLog struct {
+	clone.ExecGit
+	mu    sync.Mutex
+	calls [][]string
+}
+
+func (a *argLog) note(args []string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.calls = append(a.calls, append([]string{}, args...))
+}
+
+func (a *argLog) Run(ctx context.Context, dir string, env []string, args ...string) ([]byte, error) {
+	a.note(args)
+	return a.ExecGit.Run(ctx, dir, env, args...)
+}
+
+func (a *argLog) Stream(ctx context.Context, dir string, env []string, stdin io.Reader, stdout io.Writer, args ...string) error {
+	a.note(args)
+	return a.ExecGit.Stream(ctx, dir, env, stdin, stdout, args...)
+}
+
+// reviewFix is a cloneReview of profile "cl" over repo, with a hand-back store.
+type reviewFix struct {
+	c     *cloneReview
+	r     *reviewRepo
+	store handback.Store
+	git   *argLog
+	lists int
+}
+
+func newReviewFix(t *testing.T, r *reviewRepo) *reviewFix {
+	t.Helper()
+	cl := config.Clone{Of: r.of, Dir: t.TempDir(), Profile: "cl"}
+	h := testHooks(t, func() []config.Clone { return []config.Clone{cl} })
+	h.env.Home = r.home
+	f := &reviewFix{r: r, git: &argLog{ExecGit: clone.ExecGit{Bin: r.bin}},
+		store: handback.Store{Dir: filepath.Join(t.TempDir(), "handback")}}
+	h.env.Git = f.git
+	ch := newCameHome(h, newFlaggedView(f.store))
+	f.c = ch.review
+	return f
+}
+
+func (f *reviewFix) countLists() {
+	inner := f.c.list
+	f.c.list = func(ctx context.Context, g clone.Git, of, home, base, ref string, lim clone.HostFileLimits) clone.HostFiles {
+		f.lists++
+		return inner(ctx, g, of, home, base, ref, lim)
+	}
+}
+
+func rowPaths(rows []clone.HostFile) []string {
+	var out []string
+	for _, r := range rows {
+		out = append(out, r.Path)
+	}
+	return out
+}
+
+func TestCloneReviewListsHostFilesOfARealBranch(t *testing.T) {
+	r := newReviewRepo(t)
+	r.boxBranch("b", map[string]string{".mcp.json": "{}", "src/x.go": "package x\n"})
+	f := newReviewFix(t, r)
+	v, err := f.c.Review(context.Background(), web.CloneReviewSel{Profile: "cl", Branch: "b"})
+	if err != nil || v.Error != "" {
+		t.Fatalf("%v %q", err, v.Error)
+	}
+	if v.Profile != "cl" || v.Branch != "b" || v.Base != "main" {
+		t.Errorf("view %+v", v)
+	}
+	got := rowPaths(v.Rows)
+	if len(got) != 1 || got[0] != ".mcp.json" || v.Rows[0].Kind != clone.KindMCP {
+		t.Errorf("rows = %v, want just .mcp.json (mcp); src/x.go does not run by itself", v.Rows)
+	}
+}
+
+func TestCloneReviewRecordResolvesToCloneOfAndBranch(t *testing.T) {
+	r := newReviewRepo(t)
+	r.boxBranch("b", map[string]string{".mcp.json": "{}"})
+	f := newReviewFix(t, r)
+	at := time.Unix(100, 0).UTC()
+	rep := handback.Report{Flags: []handback.Flag{{Path: ".mcp.json"}}}
+	rec, err := f.store.Merge(handback.CloneKey(r.of, "b"),
+		handback.Record{Kind: handback.KindClone, CloneOf: r.of, Branch: "box/b"}, at, rep)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inplace, err := f.store.Merge(handback.InPlaceKey(r.of), handback.Record{Kind: handback.KindInPlace, Workspace: r.of}, at, rep)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A record whose branch the store holds in a form no git call may be given.
+	bad, err := f.store.Merge(handback.CloneKey(r.of, "x"),
+		handback.Record{Kind: handback.KindClone, CloneOf: r.of, Branch: "box/--output=x"}, at, rep)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v, err := f.c.Review(context.Background(), web.CloneReviewSel{Record: rec.ID})
+	if err != nil || v.Error != "" || v.Profile != "cl" || v.Branch != "b" || len(v.Rows) != 1 {
+		t.Fatalf("record: %+v %v", v, err)
+	}
+	bf, err := f.c.File(context.Background(), web.CloneReviewSel{Record: rec.ID}, ".mcp.json")
+	if err != nil || bf.Kind != clone.FileText || !strings.Contains(bf.Diff, "+{}") {
+		t.Fatalf("file via record: %+v %v", bf, err)
+	}
+	for _, id := range []string{"nope", inplace.ID, bad.ID, "", "../x"} {
+		sel := web.CloneReviewSel{Record: id}
+		if id == "" {
+			sel = web.CloneReviewSel{}
+		}
+		if _, err := f.c.Review(context.Background(), sel); err == nil {
+			t.Errorf("record %q: no error", id)
+		} else if id != "" && !errors.Is(err, web.ErrCloneReviewNotFound) {
+			t.Errorf("record %q: %v, want not found", id, err)
+		}
+	}
+	// Review, File, and nothing else: no ref moved, no file written.
+	for _, c := range f.git.calls {
+		for _, a := range c {
+			if a == "update-ref" || a == "checkout" || a == "merge" || a == "fetch" || a == "branch" {
+				t.Errorf("a writing git command ran: %v", c)
+			}
+		}
+	}
+}
+
+func TestCloneReviewUnknownAndInvalidSelections(t *testing.T) {
+	r := newReviewRepo(t)
+	r.boxBranch("b", map[string]string{".mcp.json": "{}"})
+	f := newReviewFix(t, r)
+	ctx := context.Background()
+	if _, err := f.c.Review(ctx, web.CloneReviewSel{Profile: "cl", Branch: "missing"}); !errors.Is(err, web.ErrCloneReviewNotFound) {
+		t.Errorf("unknown branch: %v, want not found", err)
+	}
+	if _, err := f.c.File(ctx, web.CloneReviewSel{Profile: "cl", Branch: "missing"}, "a.txt"); !errors.Is(err, web.ErrCloneReviewNotFound) {
+		t.Errorf("unknown branch file: %v, want not found", err)
+	}
+	if _, err := f.c.Review(ctx, web.CloneReviewSel{Profile: "other", Branch: "b"}); !errors.Is(err, web.ErrCameHomeNotClone) {
+		t.Errorf("not a clone profile: %v, want ErrCameHomeNotClone", err)
+	}
+	f.git.calls = nil
+	for _, b := range []string{"--output=x", "../x", "a b", "-x", "b:c", "refs/../x", strings.Repeat("a", 300), "x\n"} {
+		if _, err := f.c.Review(ctx, web.CloneReviewSel{Profile: "cl", Branch: b}); !errors.Is(err, web.ErrCloneReviewBadInput) {
+			t.Errorf("branch %q: %v, want bad input", b, err)
+		}
+		if _, err := f.c.File(ctx, web.CloneReviewSel{Profile: "cl", Branch: b}, "a.txt"); !errors.Is(err, web.ErrCloneReviewBadInput) {
+			t.Errorf("branch %q file: %v, want bad input", b, err)
+		}
+	}
+	if len(f.git.calls) != 0 {
+		t.Errorf("an invalid branch name reached git: %v", f.git.calls)
+	}
+}
+
+func TestCloneReviewFileHostilePath(t *testing.T) {
+	r := newReviewRepo(t)
+	r.boxBranch("b", map[string]string{"--output=x": "opt\n", ":(glob)*": "magic\n", "other": "o\n"})
+	f := newReviewFix(t, r)
+	ctx := context.Background()
+	sel := web.CloneReviewSel{Profile: "cl", Branch: "b"}
+
+	hostile := []string{"--output=/tmp/x", "--output=x ", ":(glob)o*", ":(glob)**", "*", "../x", "../../etc/passwd", "a.txt", "ot", "other/",
+		"x\ny", "", ".git/config", "/etc/passwd", ":(top)other", "other\x00--output=x"}
+	f.git.calls = nil
+	for _, p := range hostile {
+		if _, err := f.c.File(ctx, sel, p); !errors.Is(err, web.ErrCloneReviewNotFound) {
+			t.Errorf("path %q: %v, want not found", p, err)
+		}
+	}
+	for _, c := range f.git.calls {
+		for _, a := range c {
+			for _, p := range hostile {
+				if p != "" && (a == p || a == ":(literal)"+p) {
+					t.Errorf("path %q reached git in %v", p, c)
+				}
+			}
+		}
+	}
+
+	// A changed file whose name is an option or pathspec magic is that one file.
+	for p, want := range map[string]string{"--output=x": "+opt", ":(glob)*": "+magic"} {
+		bf, err := f.c.File(ctx, sel, p)
+		if err != nil || bf.Kind != clone.FileText || !strings.Contains(bf.Diff, want) || strings.Contains(bf.Diff, "+o\n") {
+			t.Errorf("%q: %+v %v", p, bf, err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(r.of, "x")); err == nil {
+		t.Error("--output=x wrote a file")
+	}
+	for _, c := range f.git.calls {
+		for i, a := range c {
+			if (strings.HasPrefix(a, "--output") || a == ":(glob)*") || (a == ":(literal)--output=x" && c[i-1] != "--") {
+				t.Errorf("a path reached git as an option or magic: %v", c)
+			}
+		}
+	}
+}
+
+func TestCloneReviewFileOfAnyChangedPath(t *testing.T) {
+	r := newReviewRepo(t)
+	r.boxBranch("b", map[string]string{"src/x.go": "package x\n", "bin/t": "MZ\x00\x01"})
+	f := newReviewFix(t, r)
+	ctx := context.Background()
+	sel := web.CloneReviewSel{Profile: "cl", Branch: "b"}
+	bf, err := f.c.File(ctx, sel, "src/x.go")
+	if err != nil || bf.Kind != clone.FileText || !strings.Contains(bf.Diff, "+package x") {
+		t.Fatalf("a #346-style flag row that is not a guard row: %+v %v", bf, err)
+	}
+	bf, err = f.c.File(ctx, sel, "bin/t")
+	if err != nil || bf.Kind != clone.FileBinary || len(bf.SHA256) != 64 {
+		t.Fatalf("binary: %+v %v", bf, err)
+	}
+	if _, err := f.c.File(ctx, sel, "a.txt"); !errors.Is(err, web.ErrCloneReviewNotFound) {
+		t.Errorf("a file the branch does not change: %v", err)
+	}
+}
+
+func TestCloneReviewCacheKeyedByTips(t *testing.T) {
+	r := newReviewRepo(t)
+	r.boxBranch("b", map[string]string{".mcp.json": "{}"})
+	f := newReviewFix(t, r)
+	f.countLists()
+	ctx := context.Background()
+	sel := web.CloneReviewSel{Profile: "cl", Branch: "b"}
+	review := func() web.CloneReviewView {
+		t.Helper()
+		v, err := f.c.Review(ctx, sel)
+		if err != nil || v.Error != "" {
+			t.Fatalf("%v %q", err, v.Error)
+		}
+		return v
+	}
+	review()
+	review()
+	if f.lists != 1 {
+		t.Fatalf("two looks at one tip ran the list %d times, want 1", f.lists)
+	}
+	// A new commit on the branch: recomputed, and the new file is there.
+	r.boxBranch("b", map[string]string{".envrc": "use flake"})
+	v := review()
+	if f.lists != 2 {
+		t.Fatalf("a new branch tip ran the list %d times, want 2", f.lists)
+	}
+	if got := rowPaths(v.Rows); len(got) != 2 {
+		t.Errorf("rows after the new commit = %v, want .mcp.json and .envrc", got)
+	}
+	// The host moves the base: recomputed.
+	r.write("host.txt", "h\n")
+	r.git("commit", "-q", "-m", "host")
+	review()
+	if f.lists != 3 {
+		t.Fatalf("a new base tip ran the list %d times, want 3", f.lists)
+	}
+	// A force-updated branch (a different commit, even with the same files).
+	r.git("checkout", "-q", "-B", "box/b", "main")
+	r.write(".mcp.json", "{}")
+	r.git("commit", "-q", "-m", "again")
+	r.git("checkout", "-q", "main")
+	review()
+	if f.lists != 4 {
+		t.Fatalf("a force-updated branch ran the list %d times, want 4", f.lists)
+	}
+	review()
+	if f.lists != 4 {
+		t.Fatalf("a repeat after that ran the list again (%d)", f.lists)
+	}
+}
+
+func TestCloneReviewFailedListIsNotCached(t *testing.T) {
+	r := newReviewRepo(t)
+	r.boxBranch("b", map[string]string{".mcp.json": "{}"})
+	f := newReviewFix(t, r)
+	calls := 0
+	f.c.list = func(_ context.Context, _ clone.Git, _, _, base, ref string, _ clone.HostFileLimits) clone.HostFiles {
+		calls++
+		if calls == 1 {
+			return clone.HostFiles{Base: base, Branch: ref, Rows: []clone.HostFile{}, Error: "cannot list the files host tools run: timed out"}
+		}
+		return clone.HostFiles{Base: base, Branch: ref, Rows: []clone.HostFile{{Path: ".mcp.json", Kind: clone.KindMCP}}}
+	}
+	sel := web.CloneReviewSel{Profile: "cl", Branch: "b"}
+	v, err := f.c.Review(context.Background(), sel)
+	if err != nil || v.Error == "" || len(v.Rows) != 0 || v.Rows == nil {
+		t.Fatalf("first: %+v %v", v, err)
+	}
+	v, err = f.c.Review(context.Background(), sel)
+	if err != nil || v.Error != "" || len(v.Rows) != 1 || calls != 2 {
+		t.Fatalf("second: %+v %v calls %d", v, err, calls)
+	}
+}
+
+func TestHostFilesCacheBoundsAndExpiry(t *testing.T) {
+	now := time.Unix(1000, 0)
+	c := newHostFilesCache(200, 5*time.Minute)
+	c.now = func() time.Time { return now }
+	key := func(i int) hostFilesKey {
+		return hostFilesKey{"of", "base", string(rune('a'+i%26)) + strings.Repeat("x", i)}
+	}
+	for i := 0; i < 250; i++ {
+		c.put(key(i), clone.HostFiles{More: i})
+		now = now.Add(time.Millisecond)
+	}
+	if c.len() != 200 {
+		t.Fatalf("len = %d, want 200", c.len())
+	}
+	if _, ok := c.get(key(49)); ok {
+		t.Error("an entry past the bound (the oldest) is still cached")
+	}
+	if hf, ok := c.get(key(50)); !ok || hf.More != 50 {
+		t.Errorf("the oldest kept entry is gone: %+v %v", hf, ok)
+	}
+	if hf, ok := c.get(key(249)); !ok || hf.More != 249 {
+		t.Errorf("the newest entry is gone: %+v %v", hf, ok)
+	}
+	// Five minutes, then asked again.
+	now = now.Add(5*time.Minute - 400*time.Millisecond)
+	if _, ok := c.get(key(249)); !ok {
+		t.Error("an entry under 5 minutes old is gone")
+	}
+	now = now.Add(time.Second)
+	if _, ok := c.get(key(249)); ok {
+		t.Error("an entry past 5 minutes is served")
+	}
+	// Putting the same key again replaces it without growing the cache.
+	n := c.len()
+	c.put(key(249), clone.HostFiles{More: 1})
+	if hf, ok := c.get(key(249)); !ok || hf.More != 1 || c.len() > n {
+		t.Errorf("replace: %+v %v len %d (was %d)", hf, ok, c.len(), n)
+	}
+}
+
+func TestCameHomeBranchesCarryHostFiles(t *testing.T) {
+	r := newReviewRepo(t)
+	r.boxBranch("many", map[string]string{".mcp.json": "{}", ".envrc": "x", ".claude/settings.json": "{}", "CLAUDE.md": "x", ".npmrc": "x"})
+	r.boxBranch("none", map[string]string{"src/x.go": "package x\n"})
+	f := newReviewFix(t, r)
+	h := f.c.hooks
+	ch := newCameHome(h, newFlaggedView(f.store))
+	v, err := ch.Branches(context.Background(), "cl")
+	if err != nil || v.Error != "" {
+		t.Fatalf("%v %q", err, v.Error)
+	}
+	by := map[string]web.CameHomeBranch{}
+	for _, b := range v.Branches {
+		by[b.Branch] = b
+	}
+	many := by["many"].HostFiles
+	if many == nil || many.Error != "" || many.Count != 5 || len(many.Rows) != 3 {
+		t.Fatalf("many: %+v, want count 5 and the first 3 rows", many)
+	}
+	none := by["none"].HostFiles
+	if none == nil || none.Error != "" || none.Count != 0 || none.Rows == nil || len(none.Rows) != 0 {
+		t.Fatalf("none: %+v, want an empty list and no error", none)
+	}
+}
+
+func TestCameHomeBranchesHostFilesErrorIsASentence(t *testing.T) {
+	r := newReviewRepo(t)
+	r.boxBranch("b", map[string]string{".mcp.json": "{}"})
+	f := newReviewFix(t, r)
+	f.c.list = func(_ context.Context, _ clone.Git, _, _, base, ref string, _ clone.HostFileLimits) clone.HostFiles {
+		return clone.HostFiles{Rows: []clone.HostFile{}, Error: "cannot list the files host tools run: .mcp.json is not readable"}
+	}
+	ch := newCameHome(f.c.hooks, newFlaggedView(f.store))
+	ch.review = f.c
+	v, err := ch.Branches(context.Background(), "cl")
+	if err != nil || len(v.Branches) != 1 {
+		t.Fatalf("%v %+v", err, v)
+	}
+	hf := v.Branches[0].HostFiles
+	if hf == nil || hf.Error == "" || !strings.Contains(hf.Error, "not readable") || len(hf.Rows) != 0 {
+		t.Fatalf("host_files = %+v, want the error sentence", hf)
+	}
+}
+
+// The list and the file say which repo and which commit they were read at, and a branch that moved says its new tip (#405).
+func TestCloneReviewAnswersCarryRepoAndTip(t *testing.T) {
+	r := newReviewRepo(t)
+	tip1 := r.boxBranch("b", map[string]string{"CLAUDE.md": "one\n"})
+	f := newReviewFix(t, r)
+	ctx := context.Background()
+	sel := web.CloneReviewSel{Profile: "cl", Branch: "b"}
+	v, err := f.c.Review(ctx, sel)
+	if err != nil || v.Repo != r.of || v.Tip != tip1[:8] {
+		t.Fatalf("list: repo %q tip %q, want %q %q (%v)", v.Repo, v.Tip, r.of, tip1[:8], err)
+	}
+	bf, err := f.c.File(ctx, sel, "CLAUDE.md")
+	if err != nil || bf.Repo != r.of || bf.Tip != tip1[:8] || bf.Profile != "cl" || bf.Base != "main" {
+		t.Fatalf("file: %+v %v", bf, err)
+	}
+	tip2 := r.boxBranch("b", map[string]string{"CLAUDE.md": "two\n"})
+	bf, err = f.c.File(ctx, sel, "CLAUDE.md")
+	if err != nil || bf.Tip != tip2[:8] || bf.Tip == tip1[:8] || !strings.Contains(bf.Diff, "+two") {
+		t.Fatalf("after the branch moved: %+v %v", bf, err)
+	}
+}
+
+// #405: the host-run notes of a return: one per branch that came home without a
+// flagged note, with files the host runs by itself, sorted by branch.
+func TestCloneReviewHostRunNotes(t *testing.T) {
+	r := newReviewRepo(t)
+	r.boxBranch("zeta", map[string]string{".claude/settings.json": "{}"})
+	r.boxBranch("many", map[string]string{".mcp.json": "{}", ".envrc": "x", "CLAUDE.md": "x"})
+	r.boxBranch("none", map[string]string{"src/x.go": "package x\n"})
+	r.boxBranch("flag", map[string]string{".mcp.json": "{}"})
+	f := newReviewFix(t, r)
+	ctx := context.Background()
+	home := []string{"box/zeta", "box/none", "box/flag", "box/many"}
+	got := f.c.hostRunNotes(ctx, f.git, r.of, home, nil, []session.HandbackNote{{ID: "r", Count: 1, Branch: "box/flag"}})
+	want := []session.HostRunNote{{Branch: "many", Count: 3}, {Branch: "zeta", Count: 1}}
+	if !slices.Equal(got, want) {
+		t.Fatalf("notes = %+v, want %+v (flag has a note, none has no host-run file)", got, want)
+	}
+	// A flagged note whose Branch has no "box/" prefix still excludes it.
+	got = f.c.hostRunNotes(ctx, f.git, r.of, []string{"box/flag"}, nil, []session.HandbackNote{{ID: "r", Branch: "flag"}})
+	if len(got) != 0 {
+		t.Fatalf("a flagged branch (bare name) was listed: %+v", got)
+	}
+	if got := f.c.hostRunNotes(ctx, f.git, r.of, nil, nil, nil); len(got) != 0 {
+		t.Fatalf("no home branches gave %+v", got)
+	}
+}
+
+func TestCloneReviewHostRunNotesFailures(t *testing.T) {
+	r := newReviewRepo(t)
+	r.boxBranch("a", map[string]string{".mcp.json": "{}"})
+	r.boxBranch("b", map[string]string{".mcp.json": "{\"b\":1}"}) // other content: a different commit id, so another cache key
+	f := newReviewFix(t, r)
+
+	// A branch whose tip cannot be read is Failed, never dropped.
+	got := f.c.hostRunNotes(context.Background(), f.git, r.of, []string{"box/a", "box/ghost"}, nil, nil)
+	want := []session.HostRunNote{{Branch: "a", Count: 1}, {Branch: "ghost", Failed: true}}
+	if !slices.Equal(got, want) {
+		t.Fatalf("unreadable tip: %+v, want %+v", got, want)
+	}
+
+	// A list that fails is Failed.
+	f.c.list = func(_ context.Context, _ clone.Git, _, _, base, ref string, _ clone.HostFileLimits) clone.HostFiles {
+		return clone.HostFiles{Rows: []clone.HostFile{}, Error: "cannot list: timed out"}
+	}
+	got = f.c.hostRunNotes(context.Background(), f.git, r.of, []string{"box/b"}, nil, nil) // b is not cached yet
+	if want := []session.HostRunNote{{Branch: "b", Failed: true}}; !slices.Equal(got, want) {
+		t.Fatalf("failed list: %+v, want %+v", got, want)
+	}
+
+	// Once the budget is spent every remaining branch is Failed.
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	f.c.list = func(_ context.Context, _ clone.Git, _, _, base, ref string, _ clone.HostFileLimits) clone.HostFiles {
+		cancel()
+		return clone.HostFiles{Rows: []clone.HostFile{{Path: ".mcp.json"}}}
+	}
+	f.c.cache = newHostFilesCache(hostFilesCacheMax, hostFilesCacheTTL)
+	got = f.c.hostRunNotes(ctx, f.git, r.of, []string{"box/b", "box/a"}, nil, nil)
+	want = []session.HostRunNote{{Branch: "a", Count: 1}, {Branch: "b", Failed: true}}
+	if !slices.Equal(got, want) {
+		t.Fatalf("spent budget: %+v, want %+v", got, want)
+	}
+
+	// An unreadable base fails every branch.
+	got = f.c.hostRunNotes(context.Background(), f.git, filepath.Join(t.TempDir(), "nope"), []string{"box/a", "box/b"}, nil, nil)
+	want = []session.HostRunNote{{Branch: "a", Failed: true}, {Branch: "b", Failed: true}}
+	if !slices.Equal(got, want) {
+		t.Fatalf("unreadable base: %+v, want %+v", got, want)
+	}
+}
+
+// The host-run listings of a return never take more than a quarter of what is
+// left of the return's own budget: the return before a Host spawn shares one
+// budget across clones, and a clone it does not reach is deferred (#405).
+func TestHostRunBudgetLeavesTheReturnItsTime(t *testing.T) {
+	if got := hostRunBudgetOf(context.Background()); got != hostRunBudget {
+		t.Fatalf("no deadline: %v, want %v", got, hostRunBudget)
+	}
+	long, cancel := context.WithTimeout(context.Background(), 10*hostRunBudget)
+	defer cancel()
+	if got := hostRunBudgetOf(long); got != hostRunBudget {
+		t.Fatalf("plenty left: %v, want %v", got, hostRunBudget)
+	}
+	short, cancel2 := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel2()
+	if got := hostRunBudgetOf(short); got > 2*time.Second || got < time.Second {
+		t.Fatalf("8 s left: %v, want about 2 s (a quarter)", got)
+	}
+	spent, cancel3 := context.WithTimeout(context.Background(), -time.Second)
+	defer cancel3()
+	if got := hostRunBudgetOf(spent); got > 0 {
+		t.Fatalf("spent: %v, want <= 0", got)
+	}
+}
+
+// #405: a branch that has host-run files and is still not merged keeps its note at the next returns, though nothing
+// came home this time (prev = the notes of the session's last return). It leaves when merged, deleted or flagged.
+func TestCloneReviewHostRunNotesCarried(t *testing.T) {
+	r := newReviewRepo(t)
+	r.boxBranch("a", map[string]string{".mcp.json": "{}"})
+	r.boxBranch("b", map[string]string{".envrc": "x", ".mcp.json": "{\"b\":1}"})
+	r.boxBranch("c", map[string]string{"src/x.go": "package x\n"})
+	f := newReviewFix(t, r)
+	ctx := context.Background()
+
+	// Nothing came home: both carried branches keep their notes, sorted; one with no host-run file is not invented.
+	got := f.c.hostRunNotes(ctx, f.git, r.of, nil, []string{"b", "a", "c"}, nil)
+	if want := []session.HostRunNote{{Branch: "a", Count: 1}, {Branch: "b", Count: 2}}; !slices.Equal(got, want) {
+		t.Fatalf("carried: %+v, want %+v", got, want)
+	}
+	// Home and carried together: deduplicated and sorted.
+	got = f.c.hostRunNotes(ctx, f.git, r.of, []string{"box/b", "box/a"}, []string{"a", "b"}, nil)
+	if want := []session.HostRunNote{{Branch: "a", Count: 1}, {Branch: "b", Count: 2}}; !slices.Equal(got, want) {
+		t.Fatalf("home and carried: %+v, want %+v", got, want)
+	}
+	// A carried branch that has a flagged note now (it came home again with a flag) is left to the flagged line.
+	got = f.c.hostRunNotes(ctx, f.git, r.of, []string{"box/a"}, []string{"a", "b"}, []session.HandbackNote{{ID: "i", Count: 1, Branch: "box/a"}})
+	if want := []session.HostRunNote{{Branch: "b", Count: 2}}; !slices.Equal(got, want) {
+		t.Fatalf("flagged: %+v, want %+v", got, want)
+	}
+	// Merged on the host: the range is empty, so the carried branch drops.
+	r.git("merge", "-q", "--no-ff", "-m", "merge a", "box/a")
+	got = f.c.hostRunNotes(ctx, f.git, r.of, nil, []string{"a", "b"}, nil)
+	if want := []session.HostRunNote{{Branch: "b", Count: 2}}; !slices.Equal(got, want) {
+		t.Fatalf("merged: %+v, want %+v", got, want)
+	}
+	// Deleted or pruned: its tip is gone, so it drops. (A branch that came home this time and is gone stays Failed.)
+	r.git("branch", "-D", "box/b")
+	got = f.c.hostRunNotes(ctx, f.git, r.of, nil, []string{"a", "b"}, nil)
+	if len(got) != 0 {
+		t.Fatalf("deleted: %+v, want none", got)
+	}
+	got = f.c.hostRunNotes(ctx, f.git, r.of, []string{"box/b"}, nil, nil)
+	if want := []session.HostRunNote{{Branch: "b", Failed: true}}; !slices.Equal(got, want) {
+		t.Fatalf("a home branch that is gone: %+v, want %+v", got, want)
+	}
+}
+
+func TestCloneReviewHostRunNotesCarriedFailuresStayVisible(t *testing.T) {
+	r := newReviewRepo(t)
+	r.boxBranch("a", map[string]string{".mcp.json": "{}"})
+	f := newReviewFix(t, r)
+	f.c.list = func(_ context.Context, _ clone.Git, _, _, base, ref string, _ clone.HostFileLimits) clone.HostFiles {
+		return clone.HostFiles{Rows: []clone.HostFile{}, Error: "cannot list: timed out"}
+	}
+	got := f.c.hostRunNotes(context.Background(), f.git, r.of, nil, []string{"a"}, nil)
+	if want := []session.HostRunNote{{Branch: "a", Failed: true}}; !slices.Equal(got, want) {
+		t.Fatalf("a carried branch whose list fails: %+v, want %+v", got, want)
+	}
+	// A spent budget: the carried branch is Failed, not silently dropped.
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	got = f.c.hostRunNotes(ctx, f.git, r.of, nil, []string{"a"}, nil)
+	if want := []session.HostRunNote{{Branch: "a", Failed: true}}; !slices.Equal(got, want) {
+		t.Fatalf("a carried branch with no budget: %+v, want %+v", got, want)
+	}
+	// An unreadable base fails it too.
+	got = f.c.hostRunNotes(context.Background(), f.git, filepath.Join(t.TempDir(), "nope"), nil, []string{"a"}, nil)
+	if want := []session.HostRunNote{{Branch: "a", Failed: true}}; !slices.Equal(got, want) {
+		t.Fatalf("a carried branch, base unreadable: %+v, want %+v", got, want)
+	}
+}

@@ -3397,6 +3397,9 @@
   #handback-modal .hb-file { padding: 6px 10px; border-left: 2px solid var(--warn); background: var(--warn-bg); overflow-wrap: anywhere; }
   #handback-modal .hb-path { font: var(--t-sm)/1.4 var(--font-mono); color: var(--fg); }
   #handback-modal .hb-why { font-size: var(--t-sm); color: var(--warn-fg); }
+  #handback-modal .hb-open { padding: 0; border: 0; background: transparent; font: inherit; color: inherit; cursor: pointer; text-align: left; max-width: 100%; overflow-wrap: anywhere; text-decoration: underline; text-decoration-color: var(--faint); }
+  #handback-modal .hb-open:hover { text-decoration-color: currentColor; }
+  #handback-modal .hb-open:focus-visible { outline: var(--focus); outline-offset: var(--focus-off); }
   #handback-modal .hb-detail { font-size: var(--t-sm); color: var(--muted); }
   #handback-modal .hb-sha { display: flex; align-items: center; gap: 8px; font-size: var(--t-sm); color: var(--muted); }
   #handback-modal .hb-shav { font: var(--t-xs)/1.4 var(--font-mono); color: var(--fg); overflow-wrap: anywhere; user-select: all; }
@@ -3407,6 +3410,15 @@
   #handback-modal .hb-empty { margin: 0 0 10px; color: var(--muted); }
   #handback-modal .hb-foot { margin: 0 0 4px; font-size: var(--t-sm); color: var(--muted); overflow-wrap: anywhere; }
   #handback-modal .hb-act { display: flex; justify-content: flex-end; margin-top: 8px; }
+  /* Runs on the host by itself (#405): the guard's list, above the flags. Same warning tone, no "all good" colour. */
+  #handback-modal .hb-host { margin: 0 0 12px; }
+  #handback-modal .hb-host-h { margin: 0 0 2px; font-size: var(--t-md); font-weight: 600; }
+  #handback-modal .hb-host-sub { margin: 0 0 8px; font-size: var(--t-sm); color: var(--muted); }
+  #handback-modal .hb-hf { padding: 6px 10px; border-left: 2px solid var(--warn); background: var(--warn-bg); overflow-wrap: anywhere; }
+  #handback-modal .hb-host-more { margin: 0 0 10px; }
+  #handback-modal .hb-host-more .hb-list { margin: 8px 0 0; }
+  #handback-modal .hb-host-wait, #handback-modal .hb-host-empty, #handback-modal .hb-host-cut { margin: 0 0 10px; font-size: var(--t-sm); color: var(--muted); }
+  #handback-modal .hb-host-err { margin: 0 0 10px; font-size: var(--t-sm); color: var(--red); overflow-wrap: anywhere; }
   /* The session row's line: a button that reads as a sub-line, in the warning tone. */
   #sessions .drow .sub.hb-line {
     display: block; width: 100%; padding: 0; border: 0; background: transparent; text-align: left; font-family: inherit;
@@ -3757,6 +3769,10 @@
   #page-host > #settings-modal.as-page #pfv .pfv-came-msg { padding: 12px 20px; font-size: var(--t-md); }
   #page-host > #settings-modal.as-page #pfv .pfv-came-msg + .pfv-came-merged { border-top: 1px solid var(--line); }
   #page-host > #settings-modal.as-page #pfv .pfv-came-err { color: var(--red); }
+  #page-host > #settings-modal.as-page #pfv .pfv-came-host { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; margin-top: 6px; font-size: var(--t-sm); }
+  #page-host > #settings-modal.as-page #pfv .pfv-came-host-t { color: var(--warn-fg); }
+  #page-host > #settings-modal.as-page #pfv .pfv-came-host-err { color: var(--red); overflow-wrap: anywhere; }
+  #page-host > #settings-modal.as-page #pfv .pfv-came-hf { padding: 0; border: 0; background: transparent; font: var(--t-sm)/1.4 var(--font-mono); color: var(--fg); cursor: pointer; text-align: left; max-width: 100%; overflow-wrap: anywhere; text-decoration: underline; text-decoration-color: var(--faint); }
   #page-host > #settings-modal.as-page #pfv .pfv-came-hint { margin: 4px 0 0; font-size: var(--t-sm); color: var(--muted); }
   #page-host > #settings-modal.as-page #pfv .pfv-came-status { margin: 8px 0 0; font-size: var(--t-sm); color: var(--muted); }
   #page-host > #settings-modal.as-page #pfv .pfv-block { display: grid; grid-template-columns: 132px minmax(0, 1fr) auto; column-gap: 24px; align-items: start; position: relative; padding: 14px 16px 14px 20px; }

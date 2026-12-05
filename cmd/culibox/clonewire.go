@@ -65,6 +65,13 @@ type cloneHooks struct {
 	refresh                  func(context.Context, clone.Git, clone.Docker, clone.RefreshRequest) clone.RefreshResult
 	ret                      func(context.Context, clone.Git, clone.Docker, clone.ReturnRequest) clone.ReturnResult // clone.Return, swappable for tests
 
+	// hostRun lists the host-run files of the branches a return brought home
+	// and of those the session's last return carried (prev), minus the ones
+	// with a flagged note (#405); nil lists nothing (tests, a review that is
+	// not wired). main sets it from the came-home review, before the sessions
+	// are reattached: an exit return can run as soon as they are.
+	hostRun func(ctx context.Context, g clone.Git, of string, home, prev []string, flagged []session.HandbackNote) []session.HostRunNote
+
 	// audit records an automatic merge into the host's checked-out branch (#370)
 	// before it happens. nil refuses every merge (fail closed); main sets it to
 	// the store audit.
@@ -189,7 +196,7 @@ func (h *cloneHooks) Refresh(ctx context.Context, c config.Clone, o session.Refr
 	var ret *session.ReturnSummary
 	if skip == "" && o.ReturnBudget > 0 {
 		bctx, cancel := context.WithTimeout(rctx, o.ReturnBudget)
-		sum := h.doReturn(bctx, c, session.ReturnOnSpawn, returnModeOf(c, session.ReturnOnSpawn), nil)
+		sum := h.doReturn(bctx, c, session.ReturnOnSpawn, returnModeOf(c, session.ReturnOnSpawn), nil, nil)
 		cancel()
 		ret = &sum
 	}
@@ -369,8 +376,9 @@ func returnModeOf(c config.Clone, trigger string) clone.ReturnMode {
 // be read) is refused before anything runs: a box could have planted hooks or
 // config there. A refused return runs nothing, so the state file is left as it
 // was. overwrite is clone.ReturnRequest.Overwrite (nil outside the session
-// menu's press).
-func (h *cloneHooks) doReturn(ctx context.Context, c config.Clone, trigger string, mode clone.ReturnMode, overwrite []string) session.ReturnSummary {
+// menu's press). hostRunPrev is the bare names of the branches the session's
+// last return listed host-run files for (session.ReturnOpts.HostRunPrev).
+func (h *cloneHooks) doReturn(ctx context.Context, c config.Clone, trigger string, mode clone.ReturnMode, overwrite, hostRunPrev []string) session.ReturnSummary {
 	if err := h.checkOf(c.Of); err != nil {
 		return session.ReturnSummary{Trigger: trigger, At: time.Now(), Profile: c.Profile, Error: clone.Sanitize(err.Error())}
 	}
@@ -380,6 +388,12 @@ func (h *cloneHooks) doReturn(ctx context.Context, c config.Clone, trigger strin
 		MergeAudit: h.mergeAudit(c.Profile),
 	}))
 	s.Profile = c.Profile
+	// The phone's host-run line (#405) is read from the session's own return (exit, idle, now). The spawn-time and Host-spawn
+	// returns put their summaries where nothing reads host_run, and the user waits on both: they list nothing.
+	if h.hostRun != nil && s.Error == "" && s.Skipped == "" && trigger != session.ReturnOnSpawn && trigger != session.ReturnOnHost &&
+		(len(s.Home) > 0 || len(hostRunPrev) > 0) {
+		s.HostRun = h.hostRun(ctx, h.env.Git, c.Of, s.Home, hostRunPrev, s.Flagged)
+	}
 	return s
 }
 
@@ -457,7 +471,7 @@ func (h *cloneHooks) ReturnWork(ctx context.Context, c config.Clone, o session.R
 		sum.Skipped, sum.Error = skip, listErr
 		return sum
 	}
-	return h.doReturn(ctx, c, o.Trigger, returnModeOf(c, o.Trigger), o.Overwrite)
+	return h.doReturn(ctx, c, o.Trigger, returnModeOf(c, o.Trigger), o.Overwrite, o.HostRunPrev)
 }
 
 // ReturnForRepo brings home the clones whose clone_of is cwd or holds it, before
