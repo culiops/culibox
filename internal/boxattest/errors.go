@@ -1,11 +1,18 @@
-// Package boxattest checks that a published box image was built by the culibox
-// release workflow, using the build provenance GitHub stores for its digest.
 package boxattest
 
 import (
 	"fmt"
+	"strconv"
+	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 )
+
+// maxErrRunes bounds the cause part of (*Error).Error(). A cause may quote text the
+// network chose (a certificate's SAN, a sigstore-go error that echoes one), and
+// every line `box setup` prints is at most 240 runes.
+const maxErrRunes = 200
 
 // Kind is the class of a failed check. The CLI turns a Kind into one FAIL line, so
 // the values are fixed vocabulary and never carry text from the network.
@@ -35,7 +42,8 @@ type Error struct {
 }
 
 // Error is "<kind>: <detail>". A string the network supplied (a host, a status text)
-// is printed with %q: the line may reach a CI log that reads "::" commands.
+// is printed with %q: the line may reach a CI log that reads "::" commands. The
+// cause goes through boundText, whatever the kind.
 func (e *Error) Error() string {
 	switch {
 	case e.Kind == Unreachable && e.Host != "":
@@ -50,9 +58,30 @@ func (e *Error) Error() string {
 	case e.Kind == NoAttestation && e.Err == nil:
 		return fmt.Sprintf("%s: GitHub holds no attestation for this digest", e.Kind)
 	case e.Err != nil:
-		return fmt.Sprintf("%s: %s", e.Kind, e.Err)
+		return fmt.Sprintf("%s: %s", e.Kind, boundText(e.Err.Error()))
 	}
 	return string(e.Kind)
+}
+
+// boundText is s with every non-printing rune escaped (a newline, an ANSI escape, a
+// bidi override), cut to maxErrRunes runes, the last one "…" when it is cut. This
+// package builds causes from fixed text and %q, which this leaves as they are; it is
+// the one place that still holds when a cause is not built that way.
+func boundText(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		if unicode.IsPrint(r) {
+			b.WriteRune(r)
+			continue
+		}
+		q := strconv.QuoteRuneToASCII(r)
+		b.WriteString(q[1 : len(q)-1])
+	}
+	s = b.String()
+	if utf8.RuneCountInString(s) <= maxErrRunes {
+		return s
+	}
+	return string([]rune(s)[:maxErrRunes-1]) + "…"
 }
 
 // Unwrap returns the cause.
