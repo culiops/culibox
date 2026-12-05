@@ -1947,6 +1947,36 @@ func TestReleaseWorkflow(t *testing.T) {
 			t.Errorf("the box image lookup step lacks %q", want)
 		}
 	}
+	// #356: the same step also verifies the digest's build provenance, so a
+	// release never bakes an image every user's box setup would refuse. Each
+	// failure message says so, and GH_TOKEN stays off the step (anonymous check,
+	// the step runs repo code).
+	for _, prefix := range []string{"::error::", "::warning::"} {
+		found := false
+		for _, line := range strings.Split(res, "\n") {
+			if strings.Contains(line, prefix) && strings.Contains(line, "build provenance") {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("the box image lookup step has no %s line that says build provenance", prefix)
+		}
+	}
+	summaryOK := false
+	for _, line := range strings.Split(res, "\n") {
+		if strings.Contains(line, "GITHUB_STEP_SUMMARY") && strings.Contains(line, "build provenance") {
+			summaryOK = true
+		}
+	}
+	if !summaryOK {
+		t.Error("the dry-run summary line must say build provenance")
+	}
+	if strings.Contains(res, "GH_TOKEN") {
+		t.Error("the box image lookup step must not hold GH_TOKEN: the provenance check is anonymous and the step runs repo code")
+	}
+	if hdr, _, ok := strings.Cut(string(b), "\nname: release"); !ok || !strings.Contains(hdr, "#356") {
+		t.Error("the release.yml header must mention #356 (boximage-ref also verifies the build provenance)")
+	}
 	if strings.Contains(res, "continue-on-error") {
 		t.Error("the box image lookup must decide itself when a failure is fatal, not continue-on-error")
 	}
