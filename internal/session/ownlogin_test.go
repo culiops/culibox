@@ -482,7 +482,7 @@ func TestHostOwnLoginGuidanceInTheSpawnFlags(t *testing.T) {
 	h := newHostFlagHarness(t, true, nil)
 	h.m.SetSpawnAudit(&fakeSpawnAudit{})
 	_, args := spawnHostFlagsSpec(t, h, ownSpec(t, launcher.OwnLoginAWS))
-	if got := argAfter(args, "--append-system-prompt"); !strings.Contains(got, "for AWS the user chose this machine's own login") {
+	if got := argAfter(args, "--append-system-prompt"); !strings.Contains(got, "for AWS, use this machine's own login") {
 		t.Fatalf("note = %q", got)
 	}
 }

@@ -227,10 +227,10 @@ func TestHostNoteOnlyWhenCredsReady(t *testing.T) {
 func TestHostNoteNamesMachineLoginKinds(t *testing.T) {
 	bs := config.Bindings{AWS: testBinding()}
 	base := credGuidance(bs) + " " + hostCredLine
-	if got, want := hostCredGuidance(bs, []string{"github"}), base+" Exception to that, for this session only: for GitHub the user chose this machine's own login, so use it."; got != want {
+	if got, want := hostCredGuidance(bs, []string{"github"}), base+" Exception to that, for this session only: for GitHub, use this machine's own login."; got != want {
 		t.Fatalf("github:\n got %q\nwant %q", got, want)
 	}
-	if got := hostCredGuidance(bs, []string{"github", "aws"}); !strings.HasSuffix(got, " Exception to that, for this session only: for GitHub and AWS the user chose this machine's own login, so use it.") {
+	if got := hostCredGuidance(bs, []string{"github", "aws"}); !strings.HasSuffix(got, " Exception to that, for this session only: for GitHub and AWS, use this machine's own login.") {
 		t.Fatalf("both: %q", got)
 	}
 	if got := hostCredGuidance(bs, nil); got != base {
@@ -267,6 +267,23 @@ func TestHostNoPushLineNamesTheRealContentsValue(t *testing.T) {
 	}
 	if got := hostNoPushLine(""); !strings.Contains(got, "(contents: none)") {
 		t.Fatalf("unset: %q", got)
+	}
+}
+
+// #414: the way to a push names the controls New session has now: Change on the Host card, then "your login" (R14). The note is
+// neutral about who chose the machine login: CuliBox defaults GitHub to it when this machine has one (D8, R20).
+func TestHostNoteNamesTheControlsThatExist(t *testing.T) {
+	got := hostNoPushLine("read")
+	for _, want := range []string{"the Host card", "Change", "\"your login\" for GitHub"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("push line %q does not name %q", got, want)
+		}
+	}
+	note := hostCredGuidance(config.Bindings{AWS: testBinding()}, []string{"github"})
+	for _, gone := range []string{"Use this machine's login", "the user chose"} {
+		if strings.Contains(got, gone) || strings.Contains(note, gone) {
+			t.Fatalf("stale %q in %q / %q", gone, got, note)
+		}
 	}
 }
 

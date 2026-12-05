@@ -13,7 +13,7 @@ class Node extends FakeNode {
   append(...cs) { super.append(...cs.map((c) => (typeof c === "string" ? new Text(c) : c))); }
 }
 const { copyDialogModel, cdRefusalFromCheck } = require("../static/copydialog.js");
-const { reachRows, reachSummary, REACH_TITLE, spawnBoxGate, spawnReachNeedsBox, spawnStoreLocked } = require("../static/spawnpreview.js");
+const { reachRows, reachSummary, reachNeedsYou, REACH_TITLE, spawnBoxGate, spawnReachNeedsBox, spawnStoreLocked } = require("../static/spawnpreview.js");
 
 const STATIC = path.join(__dirname, "..", "static");
 const read = (f) => fs.readFileSync(path.join(STATIC, f), "utf8");
@@ -49,7 +49,7 @@ const phoneRule = (sel) => rulesOf(phoneCss()).filter((r) => r.sel.includes(sel)
 
 test("app.css no longer hides #spawn-reach on the phone", () => {
   const css = read("app.css");
-  assert.match(css, /#spawn-plist, #spawn-ownlogin, #spawn-foot-hint, \.spawn-lbl-model \{ display: none; \}/);
+  assert.match(css, /#spawn-plist, #spawn-foot-hint, \.spawn-lbl-model \{ display: none; \}/);
   for (const r of rulesOf(css)) {
     if (!/display:\s*none/.test(r.body)) continue;
     for (const s of r.sel) {
@@ -59,12 +59,12 @@ test("app.css no longer hides #spawn-reach on the phone", () => {
   }
 });
 
-test("syncSpawnPreview paints the reach box before the desktop gate, and the profile list and own-login stay behind it", () => {
+test("syncSpawnPreview paints the reach box before the desktop gate, and the profile list stays behind it", () => {
   const fn = fnSrc("spawnpanel.js", "syncSpawnPreview");
   const gate = fn.indexOf("if (!spawnPanelOn())");
   assert.ok(gate > 0);
   assert.ok(fn.indexOf("renderSpawnReach()") > 0 && fn.indexOf("renderSpawnReach()") < gate, "renderSpawnReach runs on the phone too");
-  assert.ok(fn.indexOf("renderSpawnOwnLogin()") > gate, "own-login is desktop-only");
+  assert.ok(!/renderSpawnOwnLogin/.test(read("spawnpanel.js")), "the own-login block is gone: Change is on the Host card (#414)");
   assert.ok(fn.indexOf("spawnPlistSelect()") > gate, "the profile list is desktop-only");
 });
 
@@ -155,7 +155,7 @@ function page(over) {
     spawnPhoneGitRepo: () => "",
     spawnWsCheck: null, copyDialogModel, cdRefusalFromCheck, // spawnCopyPossible below is app.js's own, over the dialog's own verdict
     iconOf: () => "", ICON_REACH: {}, uiIcon: () => new Node("svg"),
-    spawnBoxGate, spawnReachNeedsBox, REACH_TITLE,
+    spawnBoxGate, spawnReachNeedsBox, REACH_TITLE, reachNeedsYou,
     reachSummary: (o) => { summaries.push(o); return reachSummary(o); },
     reachRows: (o) => { calls.push(o); return reachRows(o); },
   }, over));
@@ -187,7 +187,8 @@ test("renderSpawnReach on the phone asks reachRows for the phone's words and pai
   assert.ok(/before starting$/.test(store(rows(desk))[1]));
   const strip = (r) => r.map((x) => (x[0] === "Store" ? [x[0], x[1].replace(/spawn$|starting$/, "")] : x));
   assert.deepStrictEqual(strip(rows(phone)), strip(rows(desk)), "the phone differs from the desktop only in the Store verb");
-  assert.strictEqual(drawn(phone.reach)[0], "What it gets: AWS staging · GitHub culiops ▸");
+  // The locked store needs the user (R16): the summary says so and the box opens by default.
+  assert.strictEqual(drawn(phone.reach)[0], "What it gets: AWS staging · GitHub culiops · credential store locked ▾");
   // The prod connection keeps its PROD tag, which the phone's CSS draws in --danger.
   assert.ok(phone.reach.querySelector(".sr-prod"));
 });
@@ -228,6 +229,42 @@ test("the box stays open across a redraw once opened, and a full-access connecti
   p.reach.dataset.open = ""; // the dialog opening again resets it
   p.ctx.renderSpawnReach();
   assert.strictEqual(p.reach.querySelector(".reach-sum").attrs["aria-expanded"], "false");
+});
+
+// R16: a closed box must not hide a row that needs the user. It opens by default and the summary carries the amber part; the user
+// can still close it, and that close stands across redraws until the dialog opens again.
+test("a row that needs you opens the box by default and the summary says it in amber; the user's close stands (R16)", () => {
+  const expired = { store: { initialized: true, locked: false }, aws: [{ name: "staging", status: "ok", source_profile: "sso-a", signin: { state: "expired" } }] };
+  const p = page({ window: { innerWidth: 1280 }, spawnPanelOn: () => false }); // no Sign in button here: its flow is the next tests'
+  p.ctx.spawnCreds = expired;
+  p.ctx.renderSpawnReach();
+  const sum = () => p.reach.querySelector(".reach-sum");
+  assert.strictEqual(sum().attrs["aria-expanded"], "true", "open by default");
+  assert.strictEqual(p.reach.querySelector(".reach-body").hidden, false);
+  assert.strictEqual(sum().textContent, "What it gets: AWS staging (sign-in: expired) · GitHub culiops ▾");
+  assert.deepStrictEqual(sum().querySelectorAll(".tone-warn").map((n) => n.textContent), ["AWS staging (sign-in: expired)"]);
+  // the row's own sign-in line is in the open rows
+  assert.ok(p.reach.querySelector(".reach-body").textContent.includes("Sign-in: expired"));
+  sum().click();
+  assert.strictEqual(sum().attrs["aria-expanded"], "false");
+  p.ctx.renderSpawnReach();
+  assert.strictEqual(sum().attrs["aria-expanded"], "false", "the user's close stands across a redraw");
+  assert.strictEqual(sum().querySelectorAll(".tone-warn").length, 1, "and the summary still says it");
+  p.reach.dataset.open = ""; // the dialog opening again
+  p.ctx.renderSpawnReach();
+  assert.strictEqual(sum().attrs["aria-expanded"], "true");
+  // nothing needs you: closed, as before
+  p.ctx.spawnCreds = { store: { initialized: true, locked: false }, aws: [{ name: "staging", status: "ok", source_profile: "sso-a", signin: { state: "renewable" } }] };
+  p.reach.dataset.open = "";
+  p.ctx.renderSpawnReach();
+  assert.strictEqual(sum().attrs["aria-expanded"], "false");
+  assert.strictEqual(sum().querySelectorAll(".tone-warn").length, 0);
+});
+
+test("the amber part has a colour on both layouts (R16)", () => {
+  const desk = rulesOf(read("desktop.css")).filter((r) => r.sel.some((s) => /\.reach-sum \.tone-warn$/.test(s))).map((r) => r.body).join(" ");
+  assert.match(desk, /color:\s*var\(--amber\)/);
+  assert.match(phoneRule("#spawn-reach .reach-sum .tone-warn"), /color:\s*var\(--warn\)/);
 });
 
 test("renderSpawnReach hands the summary the same input as the rows (tier, own login, clone)", () => {
@@ -306,7 +343,9 @@ test("renderSpawnReach with the store locked and no creds answer yet does not th
     p.ctx.spawnCreds = creds;
     assert.doesNotThrow(() => p.ctx.renderSpawnReach(), JSON.stringify(creds));
     const d = drawn(p.reach);
-    assert.strictEqual(d[0], "What it gets: AWS staging · GitHub culiops ▸");
+    // a locked store needs the user (R16): named in the line, and the box opens
+    const locked = !!(creds && creds.store && creds.store.locked);
+    assert.strictEqual(d[0], locked ? "What it gets: AWS staging · GitHub culiops · credential store locked ▾" : "What it gets: AWS staging · GitHub culiops ▸");
     assert.ok(d[1].length >= 1, "never a title over an empty grid");
   }
 });

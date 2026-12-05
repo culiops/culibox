@@ -6471,7 +6471,12 @@ function applyBoxMeta(meta) {
   boxDaemonReason = m.box_daemon_reason || "";
   boxNextStep = m.box_next_step || "";
   boxInstallUrl = m.box_install_url || "";
+  // Read with the box fields, so New session's refresh on open has the server's current answer (it caches the detection 60 s).
+  ownLogins = Array.isArray(m.own_logins) ? m.own_logins.filter((k) => k === "github" || k === "aws") : [];
 }
+// ownLogins: the credential kinds this machine has its own login for (/api/meta own_logins, #414 §11): "github", "aws". The Host card
+// says "your login" for the server's default (GitHub only) and Change offers only these kinds (spawnpanel.js spawnOwnLogin*).
+let ownLogins = [];
 // bundleImports: /api/bundle/imports exists on this instance (/api/meta
 // bundle_imports). The route is only registered when the CLAUDE.md bundle is on,
 // so with this false the page does not ask (it would answer 404 on every load).
@@ -7508,19 +7513,14 @@ $("spawn").addEventListener("submit", async (ev) => {
     setDialogError("spawn-modal", gate.text);
     return;
   }
-  // Host on a profile with bindings (its default credentials there, not a limit) or box settings Host drops: say so first, and send
-  // the yes. Before the busy state, so a No leaves the dialog as it was. Nothing is asked when there is neither (the profile is read
-  // from the same card the request is built from).
+  // Host on a profile with bindings (its default credentials there, not a limit) or box settings Host drops: the Host card already
+  // says so (its credentials, Uses and Left out lines), so there is no confirm (#414, spec §7 D5); the request carries the ack. The
+  // profile is read from the same card the request is built from.
   const w = spawnWhere();
-  const ownLogin = spawnOwnLoginPicked(); // #375: [] on the phone and on Box
   const hostDrops = w.runtime === "host" ? tierHostDrops(currentProfile()) : [];
   const hostGuardrail = w.runtime === "host" ? tierHostGuardrail(currentProfile()) : [];
-  // The profile's AWS connections the server marks full_access (/api/meta), named in the confirm.
-  const hostFull = hostGuardrail.length && !ownLogin.includes("aws") ? tierHostFullAccess(currentProfile(), awscEntries) : [];
-  if ((hostDrops.length || hostGuardrail.length) &&
-    !(await hostDropsConfirm($("agent").value, hostDrops, tierHostKeeps(currentProfile()), hostGuardrail, hostFull, ownLogin))) return;
   // A git folder on the clone card of a profile with no copy yet: the private-copy dialog first (it makes the profile's copy), then the
-  // session starts in it. Before the busy state, like the Host question above: backing out leaves the dialog as it was.
+  // session starts in it. Before the busy state: backing out leaves the dialog as it was.
   let copied = null;
   let madeProfile = ""; // a profile the copy dialog made for this try: a failure remembers it (SPAWN_TRIED_KEY)
   if (tierConvertNow()) {
@@ -7539,7 +7539,8 @@ $("spawn").addEventListener("submit", async (ev) => {
     replyable: $("spawn-replyable").checked, profile: currentProfile(),
     account: $("spawn-account-row").hidden ? "" : $("spawn-account").value,
     hostDropsBindings: hostDrops.length > 0 || hostGuardrail.length > 0,
-    hostOwnLogin: ownLogin,
+    // #375, #414 D8: what Change picked ([] included), null until Change was used and always on the phone: the server default then.
+    hostOwnLogin: spawnOwnLoginToSend(),
   });
   // Only this form asks: a folder outside every root becomes one when the session starts (the server decides, and only for
   // this signed-in browser). Duplicate, the bearer API and scripts never send it, nor does the phone (spawnAddsRoot).

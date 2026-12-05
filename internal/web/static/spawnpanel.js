@@ -286,72 +286,78 @@ function spawnPlistSelect() {
   }
 }
 
-// #375: which credential kinds a Host session takes from this machine's own login instead of the binding. Per spawn: forgotten
-// on a profile change (spawnOwnLoginReset), never stored, never sent from the phone or for a Box.
+// #375, #414: which credential kinds a Host start takes from this machine's own login instead of the project's binding. Until the
+// user uses Change on the Host card it is the server's default (ownLoginDefault, D8) and nothing is sent, so the server decides;
+// once a radio under Change is picked (touched) the choice is the user's and is sent, [] included. Per start: forgotten on a profile
+// change, a runtime change and every open (spawnOwnLoginReset), never stored, never sent from the phone (which has no Change) or for
+// a Box. `spawnOwnLogin` is the kinds on this machine's login once touched; `spawnOwnLoginOpen` is whether Change shows its radios.
 let spawnOwnLogin = [];
+let spawnOwnLoginTouched = false;
+let spawnOwnLoginOpen = false;
 
 function spawnOwnLoginReset() {
   spawnOwnLogin = [];
+  spawnOwnLoginTouched = false;
+  spawnOwnLoginOpen = false;
 }
 
+// spawnOwnLoginMachine: the kinds this machine has its own login for (/api/meta own_logins, app.js's ownLogins), [] before the
+// first answer (and in a page without app.js).
+function spawnOwnLoginMachine() {
+  return typeof ownLogins !== "undefined" && Array.isArray(ownLogins) ? ownLogins : [];
+}
+
+// spawnOwnLoginSet: a radio under Change. The first one makes the choice the user's, starting from what was in effect (the default).
 function spawnOwnLoginSet(kind, mine) {
+  if (!spawnOwnLoginTouched) spawnOwnLogin = spawnOwnLoginPicked();
+  spawnOwnLoginTouched = true;
   spawnOwnLogin = spawnOwnLogin.filter((k) => k !== kind);
   if (mine) spawnOwnLogin.push(kind);
-  renderSpawnOwnLogin();
   if (typeof renderTierPick === "function") renderTierPick();
   syncSpawnPreview();
 }
 
-// spawnOwnLoginPicked: the kinds on this machine's login, in the wire's fixed order, only those the profile on screen offers,
-// and only on the desktop with the Host tier picked.
+// spawnOwnLoginToggle: Change, which shows or hides the radios. Opening alone changes nothing that is sent.
+function spawnOwnLoginToggle() {
+  spawnOwnLoginOpen = !spawnOwnLoginOpen;
+  if (typeof renderTierPick === "function") renderTierPick();
+}
+
+// spawnOwnLoginPicked: the kinds the Host start takes from this machine's login, in the wire's fixed order, on the desktop and the
+// phone alike, so the Uses line and the reach box say what the start will do: the default until Change was used (always on the
+// phone), then the user's pick among the kinds still offered. [] on Box.
 function spawnOwnLoginPicked() {
-  if (!spawnPanelOn() || spawnCurrentTier() !== "host") return [];
-  const offered = ownLoginChoices(currentProfile()).map((c) => c.kind);
+  if (spawnCurrentTier() !== "host") return [];
+  const machine = spawnOwnLoginMachine();
+  if (!spawnPanelOn() || !spawnOwnLoginTouched) return ownLoginDefault(currentProfile(), machine);
+  const offered = ownLoginChoices(currentProfile(), machine).map((c) => c.kind);
   return ["github", "aws"].filter((k) => offered.includes(k) && spawnOwnLogin.includes(k));
 }
 
-// renderSpawnOwnLogin: one row per offered kind, "Use the binding" (default) or "Use this machine's login", and the GitHub
-// note when the binding cannot push. Hidden and empty off the desktop, on Box, or when the profile binds neither kind.
-function renderSpawnOwnLogin() {
-  const box = $("spawn-ownlogin");
-  if (!box) return;
-  // The rebuild below replaces the focused radio: remember it and focus its twin, so arrow keys keep working.
-  const ae = typeof document !== "undefined" ? document.activeElement : null;
-  const fname = ae && ae.getAttribute && box.contains && box.contains(ae) ? ae.getAttribute("name") : null;
-  const fval = fname ? ae.getAttribute("value") : null;
-  const choices = spawnPanelOn() && spawnCurrentTier() === "host" ? ownLoginChoices(currentProfile()) : [];
-  if (!choices.length) {
-    box.hidden = true;
-    box.replaceChildren();
-    return;
-  }
-  box.hidden = false;
-  const kids = [spawnPanelEl("div", "sr-title", "Credentials on Host")];
-  for (const c of choices) {
-    const mine = spawnOwnLogin.includes(c.kind);
-    const row = spawnPanelEl("div", "sr-own");
-    const opts = spawnPanelEl("div", "sr-own-opts");
-    const opt = (value, text, on) => {
-      const lab = spawnPanelEl("label", "spawn-check");
-      const r = spawnPanelEl("input");
-      r.type = "radio";
-      r.setAttribute("name", "ownlogin-" + c.kind);
-      r.setAttribute("value", value);
-      r.checked = on;
-      r.onchange = () => spawnOwnLoginSet(c.kind, value === "machine");
-      lab.append(r, spawnPanelEl("span", "", text));
-      return lab;
-    };
-    opts.append(opt("binding", OWN_LOGIN_BINDING, !mine), opt("machine", OWN_LOGIN_MACHINE, mine));
-    row.append(spawnPanelEl("div", "sr-own-k", c.label), opts);
-    if (c.note && !mine) row.append(spawnPanelEl("div", "sr-own-note", c.note));
-    kids.push(row);
-  }
-  box.replaceChildren(...kids);
-  if (fname) {
-    const again = box.querySelector('input[name="' + fname + '"][value="' + fval + '"]');
-    if (again && again.focus) again.focus();
-  }
+// spawnOwnLoginToSend: the request's host_own_login. null (not sent: the server default) until Change was used, and always on the
+// phone and on Box; after Change the pick, [] when every kind is on the project's binding (Review Focus 1).
+function spawnOwnLoginToSend() {
+  if (!spawnPanelOn() || !spawnOwnLoginTouched || spawnCurrentTier() !== "host") return null;
+  return spawnOwnLoginPicked();
+}
+
+// spawnOwnLoginView: what the Host card draws for Change (tierpick.js), null when there is nothing to choose: off the desktop, on
+// Box, or no kind both bound and on this machine. Each group is one kind, its default first (spec §7: GitHub "your login", AWS the
+// binding), each option {mine, text, on}.
+function spawnOwnLoginView() {
+  if (!spawnPanelOn() || spawnCurrentTier() !== "host") return null;
+  const p = currentProfile();
+  const machine = spawnOwnLoginMachine();
+  const choices = ownLoginChoices(p, machine);
+  if (!choices.length) return null;
+  const dflt = ownLoginDefault(p, machine);
+  const picked = spawnOwnLoginPicked();
+  const groups = choices.map((c) => {
+    const yours = { mine: true, text: OWN_LOGIN_YOURS, on: picked.includes(c.kind) };
+    const project = { mine: false, text: OWN_LOGIN_PROJECT + c.note, on: !picked.includes(c.kind) };
+    return { kind: c.kind, label: c.label, opts: dflt.includes(c.kind) ? [yours, project] : [project, yours] };
+  });
+  return { open: spawnOwnLoginOpen, groups };
 }
 
 // renderSpawnReach paints the "What it gets" box for what the form
@@ -359,8 +365,9 @@ function renderSpawnOwnLogin() {
 // workspace typed. The instance's connections and tokens come from /api/meta
 // (awscEntries, stEntries); the elevate window and the store state from
 // /api/credentials; the imports row from /api/meta's bundle_imports.
-// It is closed to one summary line (reachSummary) and a click opens the rows (spec §7). Open stays while the dialog is open: the
-// box's data-open remembers it across redraws, and opening the dialog clears it. The needs-a-box box is the exception: it is
+// It is closed to one summary line (reachSummary) and a click opens the rows (spec §7); a row that needs the user opens it by
+// default (R16). The user's open or close stays while the dialog is open: the box's data-open remembers it across redraws, and
+// opening the dialog clears it. The needs-a-box box is the exception: it is
 // the reason Start waits, so it is shown whole under its title.
 function renderSpawnReach() {
   const box = $("spawn-reach");
@@ -398,8 +405,12 @@ function renderSpawnReach() {
     bundleImports,
     desktop: !mobileActive(window.innerWidth), // "starting" on the desktop, the phone's "spawn" otherwise
   };
-  paintReachRows(box, reachRows(input), {
-    summary: { parts: reachSummary(input), open: box.dataset.open === "1", onToggle: (on) => { box.dataset.open = on ? "1" : ""; } },
+  const rows = reachRows(input);
+  // Closed by default, but open while a row needs the user (R16), unless they closed it: data-open is "1" opened, "0" closed by the
+  // user, "" not touched since the dialog opened.
+  const open = box.dataset.open === "1" || (box.dataset.open !== "0" && reachNeedsYou(rows));
+  paintReachRows(box, rows, {
+    summary: { parts: reachSummary(input), open, onToggle: (on) => { box.dataset.open = on ? "1" : "0"; } },
   });
 }
 
@@ -515,7 +526,7 @@ function paintReachRows(box, rows, opts) {
 // syncSpawnPreview: everything the dialog derives from the form. Called
 // from the places the form already re-derives itself (profile change, tier or
 // workspace change, account change), so it never needs a poll. The reach box is
-// the phone's too (#143); the profile list, own-login and the name placeholder are the desktop's.
+// the phone's too (#143); the profile list and the name placeholder are the desktop's.
 function syncSpawnPreview() {
   syncSpawnGate();
   syncSpawnCopyLine();
@@ -526,7 +537,6 @@ function syncSpawnPreview() {
     return;
   }
   spawnPlistSelect();
-  renderSpawnOwnLogin();
   if (nm) nm.placeholder = spawnNamePlaceholder(getCwd());
 }
 

@@ -2005,19 +2005,41 @@
                          border: 1px solid var(--line); border-radius: var(--r-ctl); background: transparent; color: var(--fg); text-align: left; cursor: pointer; font: inherit; }
   #spawn .tierpick .tp:hover { background: var(--hover); }
   #spawn .tierpick .tp.on { border-color: var(--accent); background: var(--raise); }
+  /* A card is a div[role=radio] (R17), so it draws the focus ring a button had. */
+  #spawn .tierpick .tp:focus-visible { outline: var(--focus); outline-offset: var(--focus-off); }
   #spawn .tierpick .tp .tp-rb { width: 14px; height: 14px; margin-top: 2px; border-radius: 50%; box-shadow: inset 0 0 0 1.5px var(--faint); }
   #spawn .tierpick .tp.on .tp-rb { box-shadow: inset 0 0 0 4px var(--accent); }
   #spawn .tierpick .tp .tp-i { display: flex; margin-top: 2px; color: var(--muted); }
   #spawn .tierpick .tp .tp-n { font-weight: var(--w-semibold); font-size: var(--t-md); }
   #spawn .tierpick .tp .tp-n .tp-dflt { font-weight: var(--w-regular); color: var(--muted); font-size: var(--t-xs); margin-left: 6px; }
-  /* A card is its title and ONE line (.tp-l); the picked Host card adds its own lines (.tp-host-l: credentials, Uses, Left out). */
-  #spawn .tierpick .tp .tp-l, #spawn .tierpick .tp .tp-host-l { grid-column: 3; display: block; font-size: var(--t-sm); color: var(--fg); }
-  #spawn .tierpick .tp .tp-l { margin-top: 2px; }
-  #spawn .tierpick .tp .tp-host-l { margin-top: 4px; }
+  /* A card is its title and ONE line (.tp-l). */
+  #spawn .tierpick .tp .tp-l { grid-column: 3; display: block; margin-top: 2px; font-size: var(--t-sm); color: var(--fg); }
   #spawn .tierpick .tp .tp-l code { font-family: var(--font-mono); font-size: var(--t-xs); }
   #spawn .tierpick .tp.dis { cursor: not-allowed; opacity: .55; }
   #spawn .tierpick .tp.dis:hover { background: transparent; }
   #spawn .tierpick .tp .tp-vm { grid-column: 3; margin-top: 4px; font-size: var(--t-sm); color: var(--muted); }
+  /* The picked Host card's own lines (.tp-host-l: credentials, Uses + Change, Left out) and Change's radios, in #tierpick-host: drawn
+     after the radiogroup so Change and the radios are not inside a radio (R17), and joined to the Host card (the group's last card,
+     tp-joined) so the two read as one card (mock-D2, D3). Its text starts where the card's line does: 1px border + 12px padding + the
+     18px and 16px columns with their two 8px gaps = 63px, so 62px inside its own 1px border. The -6px takes back the row's gap. */
+  #spawn .tierpick .tp.tp-joined { padding-bottom: 0; border-bottom: 0; border-bottom-left-radius: 0; border-bottom-right-radius: 0; }
+  #spawn #runtime-row > .tierpick-host:not([hidden]) { display: flex; flex-direction: column; gap: 4px; margin-top: -6px; padding: 4px 12px 9px 62px;
+                                                     border: 1px solid var(--accent); border-top: 0; border-radius: 0 0 var(--r-ctl) var(--r-ctl);
+                                                     background: var(--raise); font-size: var(--t-sm); color: var(--fg); }
+  #spawn .tierpick-host .tp-host-l { overflow-wrap: anywhere; }
+  /* Change: a link-look button at the end of the Uses line. */
+  #spawn .tierpick-host .tp-change { padding: 0; border: 0; background: none; color: var(--accent); font: inherit; cursor: pointer; }
+  #spawn .tierpick-host .tp-change:hover { text-decoration: underline; }
+  #spawn .tierpick-host .tp-change:focus-visible { outline: var(--focus); outline-offset: var(--focus-off); border-radius: var(--r-chip); }
+  /* Change open (mock-D3): a ruled block, one row per kind ("GitHub:" then its two radios), then the muted "For this start only." */
+  #spawn .tierpick-host .tp-own { display: flex; flex-direction: column; gap: 4px; margin: 2px 0; padding-left: 12px; border-left: 1px solid var(--line); }
+  /* The options wrap under each other (never under "GitHub:") when a long binding name does not fit; 14px radios, as the cards'. */
+  #spawn .tierpick-host .tp-own-g { display: flex; align-items: baseline; gap: 10px; }
+  #spawn .tierpick-host .tp-own-k { flex: none; min-width: 56px; color: var(--fg); }
+  #spawn .tierpick-host .tp-own-opts { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; min-width: 0; }
+  #spawn .tierpick-host .tp-own-opts label.spawn-check { flex: 0 1 auto; min-width: 0; gap: 6px; font-size: var(--t-sm); overflow-wrap: anywhere; }
+  #spawn .tierpick-host .tp-own-opts label.spawn-check input[type="radio"] { width: 14px; height: 14px; }
+  #spawn .tierpick-host .tp-own-once { color: var(--muted); }
   /* The danger tone: a full-access AWS connection in the Host card's Uses line and in the reach summary. */
   #spawn .tone-danger { color: var(--red); }
   /* The warning box (M4.2) is the kit's .elev: a red tint, 8px 12px. It says "<dir> cannot be boxed" on the box tier and nothing on
@@ -2065,7 +2087,6 @@
   #spawn > #spawn-carry-note { order: 9; }
   /* The line after a share's Apply (#387): first in the form, so it is seen without scrolling. */
   #spawn > #spawn-carry-note.is-share { order: -1; }
-  #spawn > #spawn-ownlogin { order: 10; }
   #spawn > #spawn-reach { order: 10; }
   #spawn > #spawn-unlock { order: 11; }
   #spawn > #spawn-err { order: 12; }
@@ -2172,7 +2193,7 @@
   /* The reach box (frame M4.1): what this session will be able to touch, from the profile. A --bg card with no border,
      the title, then ONE label/value grid (88px | the rest, 16px and 2px apart, baselines aligned) so every value starts
      on the same line. A row is only the grid's two cells (display: contents). A path in a value is machine text --t-sm. */
-  #spawn-reach, #spawn-ownlogin:not([hidden]) { display: flex; flex-direction: column; gap: var(--sp-2); box-sizing: border-box; padding: var(--sp-3) var(--sp-4); background: var(--bg); border-radius: var(--r-card); }
+  #spawn-reach { display: flex; flex-direction: column; gap: var(--sp-2); box-sizing: border-box; padding: var(--sp-3) var(--sp-4); background: var(--bg); border-radius: var(--r-card); }
   .sr-title { font-size: var(--t-sm); line-height: var(--lh-sm); font-weight: var(--w-semibold); color: var(--fg); }
   .sr-grid { display: grid; grid-template-columns: 88px minmax(0, 1fr); column-gap: var(--sp-4); row-gap: 2px; align-items: baseline; }
   .sr-row { display: contents; }
@@ -2183,17 +2204,14 @@
   .sr-k:not(.has-ic) { padding-left: 20px; }
   .sr-v { min-width: 0; overflow-wrap: anywhere; font-size: var(--t-md); line-height: var(--lh-md); color: var(--fg); }
   .sr-path { font-family: var(--font-mono); font-size: var(--t-sm); line-height: var(--lh-sm); }
-  /* #375: the per-kind "Use the binding / Use this machine's login" choice, a Host session on a profile with bindings. */
-  .sr-own { display: flex; flex-direction: column; gap: 2px; }
-  .sr-own-k { font-size: var(--t-sm); line-height: var(--lh-sm); color: var(--muted); }
-  .sr-own-opts { display: flex; flex-wrap: wrap; gap: var(--sp-2) var(--sp-4); }
-  .sr-own-note { font-size: var(--t-sm); line-height: var(--lh-sm); color: var(--amber); }
   #spawn-reach code { font-family: var(--font-mono); font-size: var(--t-xs); }
   /* "What it gets" closed (spec §7): one summary line that is a button; the rows are .reach-body, opened by a click. */
   #spawn-reach .reach-sum { display: block; width: 100%; padding: 0; border: 0; background: transparent; color: var(--fg); text-align: left; cursor: pointer; font: inherit; font-size: var(--t-sm); line-height: var(--lh-sm); overflow-wrap: anywhere; }
   #spawn-reach .reach-sum:hover .reach-chev { color: var(--fg); }
   #spawn-reach .reach-t { font-weight: var(--w-semibold); }
   #spawn-reach .reach-chev { color: var(--muted); white-space: nowrap; }
+  /* R16: a row that needs you (a sign-in, the locked store) is named in the summary line too, in amber. */
+  #spawn-reach .reach-sum .tone-warn { color: var(--amber); }
   #spawn-reach .reach-body[hidden] { display: none; }
   #spawn-reach .reach-body { margin-top: var(--sp-2); }
   .sr-row.tone-warn .sr-v { color: var(--amber); }

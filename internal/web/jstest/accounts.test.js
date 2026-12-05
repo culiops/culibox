@@ -218,3 +218,16 @@ test("Save token is a secondary on the desktop Settings page and the primary in 
   assert.strictEqual(saveBtn(acctPage(true)).className, "btn", "page: a row action");
   assert.strictEqual(saveBtn(acctPage(false)).className, "btn pri", "modal (the phone): as before");
 });
+
+// #414 removed New session's Host confirm (hostDropsConfirm). #384's Log in keeps its own: it starts a Host session from Settings,
+// where no Host card has said what Host is, so it still asks first with its own words and Cancel focused.
+test("Log in still asks before it starts a Host session (#384), with its own confirm, not New session's", () => {
+  const src = fs.readFileSync(path.join(__dirname, "..", "static", "accounts.js"), "utf8");
+  const at = src.indexOf("async function acctLogin(");
+  assert.ok(at > 0);
+  const body = src.slice(at, src.indexOf("\n}\n", at));
+  const ask = body.indexOf("if (!(await askConfirm(Object.assign({ focusCancel: true }, ACCT_LOGIN_CONFIRM)))) return;");
+  assert.ok(ask > 0, "acctLogin asks with ACCT_LOGIN_CONFIRM, Cancel focused");
+  assert.ok(ask < body.indexOf("spawnSession("), "before it starts anything");
+  assert.ok(!/hostDropsConfirm/.test(src), "never New session's removed confirm");
+});

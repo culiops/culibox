@@ -509,18 +509,33 @@ function reachWorkHome(p, repo) {
 // of, as shown (~ for home). It turns Files into the copy and adds Original and Work home before the copy exists.
 // signin (an AWS row only, never "this machine's login"): reachSignIn's line for that connection, read at x.nowMs
 // (a number, else Date.now()).
-// #375: the per-kind choice on a Host session. A kind is offered when the profile binds it (tokens always go through the
-// binding, so they never are). GitHub carries a note when its binding cannot push.
-const OWN_LOGIN_BINDING = "Use the binding";
-const OWN_LOGIN_MACHINE = "Use this machine's login";
-const ownLoginNoPush = (perms) => "This binding cannot push (contents: " + ((perms && perms.contents) || "none") + ")";
+// #375, #414: the per-kind choice on a Host start, which the Host card's Change opens (spec §7, mock-D3). A kind is offered when the
+// project binds it AND this machine has its own login for it (`machine`, /api/meta own_logins, §11): a kind with no own login has
+// nothing to choose. Tokens always go through the binding, so they never are. The words are the spec's: "your login" and "the
+// project's binding", the GitHub one with OWN_LOGIN_NO_PUSH when it cannot push, the AWS one with its connections' names.
+const OWN_LOGIN_YOURS = "your login";
+const OWN_LOGIN_PROJECT = "the project's binding";
+const OWN_LOGIN_NO_PUSH = " (read only, cannot push)";
+const OWN_LOGIN_ONCE = "For this start only.";
 const OWN_LOGIN_VALUE = "this machine's login";
-function ownLoginChoices(profile) {
+// ownLoginChoices: -> [{kind, label, note}], GitHub then AWS; `note` is what follows OWN_LOGIN_PROJECT on the binding's radio.
+function ownLoginChoices(profile, machine) {
   const p = profile || {};
+  const has = Array.isArray(machine) ? machine : [];
   const out = [];
-  if (spawnNames(p.github_owners).length) out.push({ kind: "github", label: "GitHub", note: p.github_write === true ? "" : ownLoginNoPush(p.github_permissions) });
-  if (spawnNames(p.aws_connections).length || p.aws_inline) out.push({ kind: "aws", label: "AWS", note: "" });
+  if (spawnNames(p.github_owners).length && has.includes("github")) {
+    out.push({ kind: "github", label: "GitHub", note: p.github_write === true ? "" : OWN_LOGIN_NO_PUSH });
+  }
+  const aws = spawnNames(p.aws_connections);
+  if ((aws.length || p.aws_inline) && has.includes("aws")) out.push({ kind: "aws", label: "AWS", note: aws.length ? " " + aws.join(", ") : "" });
   return out;
+}
+
+// ownLoginDefault: the kinds a Host start takes from this machine's login when the request does not say (D8, the server's
+// defaultOwnLogin, session/ownlogin.go): GitHub when the project binds it and this machine has its own GitHub login. AWS never.
+function ownLoginDefault(profile, machine) {
+  const p = profile || {};
+  return spawnNames(p.github_owners).length && Array.isArray(machine) && machine.includes("github") ? ["github"] : [];
 }
 
 // reachInput: reachModel's input with the profile read for this session: clone: false is a session in the workspace itself (Box ·
@@ -545,16 +560,27 @@ const REACH_TITLE = "What it gets";
 // draws the title before and the chevron after. o is reachModel's input, plus ownLogin as reachRows reads it: on Host, a kind
 // on this machine's login says "your login" and AWS then lists no connection (R4). Websites: "not contained" on Host, "any
 // public website" for an open box, else "built-in list" plus the project's own domains and its tokens' hosts as "+ N"; a profile
-// that says nothing about its network adds no websites part.
-// -> [{t, tone?: "danger"}]
+// that says nothing about its network adds no websites part. R16: what needs the user is in the line too, in amber ("warn"): an AWS
+// connection whose sign-in does ("AWS staging-read (sign-in: expired)", x.creds read at x.nowMs as reachRows does) and, last, the
+// locked store.
+// -> [{t, tone?: "danger" | "warn"}]
 function reachSummary(o) {
   const x = reachInput(o);
   const m = reachModel(x);
   const own = x.tier === "host" && Array.isArray(x.ownLogin) ? x.ownLogin : [];
+  const nowMs = typeof x.nowMs === "number" ? x.nowMs : Date.now();
   const out = [];
   const aws = m.cloud.filter((i) => i.kind === "AWS" || i.kind === "Old-style AWS");
   if (aws.length && own.includes("aws")) out.push({ t: "AWS your login" });
-  else for (const it of aws) out.push(it.facts.fullAccess ? { t: "AWS " + it.name + " (full access)", tone: "danger" } : { t: "AWS " + it.name });
+  else {
+    for (const it of aws) {
+      // R16: a sign-in that needs the user says so in the line, as the row's own "Sign-in: ..." does, in amber (full access keeps red).
+      const s = reachSignIn(it.name, x.creds, nowMs);
+      const ask = reachSignInNeedsYou(s) ? " (sign-in: " + s.text + ")" : "";
+      if (it.facts.fullAccess) out.push({ t: "AWS " + it.name + " (full access)" + ask, tone: "danger" });
+      else out.push(ask ? { t: "AWS " + it.name + ask, tone: "warn" } : { t: "AWS " + it.name });
+    }
+  }
   const gh = m.cloud.filter((i) => i.kind === "GitHub");
   if (gh.length) out.push({ t: own.includes("github") ? "GitHub your login" : "GitHub " + gh.map((i) => i.name).join(", ") });
   for (const it of m.cloud.filter((i) => i.kind === "Token")) out.push({ t: "token " + it.name });
@@ -573,7 +599,21 @@ function reachSummary(o) {
     }
     out.push({ t: "websites: built-in list" + (hosts.size ? " + " + hosts.size : "") });
   }
+  // R16: the locked store is the Store row's "needs you", last, in amber.
+  if (m.store && m.store.tone === "warn") out.push({ t: "credential store locked", tone: "warn" });
   return out;
+}
+
+// reachSignInNeedsYou: an AWS sign-in line (reachSignIn) that needs the user: amber (expired, ends within 15 minutes, never signed
+// in, a broken SSO profile) or one that offers Sign in.
+function reachSignInNeedsYou(s) {
+  return !!s && (s.tone === "warn" || s.needsSignIn === true);
+}
+
+// reachNeedsYou: any of reachRows' rows needs the user (R16): a warn row (the locked store, a box that is needed) or an AWS sign-in
+// that needs you. The closed "What it gets" box then opens by default, so the state is not one click away.
+function reachNeedsYou(rows) {
+  return (Array.isArray(rows) ? rows : []).some((r) => !!r && (r.tone === "warn" || reachSignInNeedsYou(r.signin)));
 }
 
 function reachRows(o) {
@@ -842,5 +882,5 @@ function spawnNamePlaceholder(cwd) {
 }
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { OWN_LOGIN_BINDING, OWN_LOGIN_MACHINE, OWN_LOGIN_VALUE, ownLoginNoPush, ownLoginChoices, spawnIsShellProfile, profileTouchLine, profileKind, PF_PROJECTS, PF_TEMPLATES, pfSamePath, pfFolder, pfKind, pfGroups, REACH_TITLE, reachSummary, reachRows, reachSignIn, reachModel, pickSpawnProfile, pickSpawnCwd, spawnCwdChoice, spawnCwdReselect, spawnGroupHolds, spawnBoxOwnedHit, spawnBoxOwnedLine, spawnWsNoteFor, spawnAcctHint, spawnNamePlaceholder, spawnHotkeyAction, spawnStoreLocked, spawnTierOf, ghReachValue, spawnNeedsBox, spawnBoxGate, spawnPhoneGate, spawnReachNeedsBox, spawnBoxRefusalLine };
+  module.exports = { OWN_LOGIN_YOURS, OWN_LOGIN_PROJECT, OWN_LOGIN_NO_PUSH, OWN_LOGIN_ONCE, OWN_LOGIN_VALUE, ownLoginChoices, ownLoginDefault, reachNeedsYou, spawnIsShellProfile, profileTouchLine, profileKind, PF_PROJECTS, PF_TEMPLATES, pfSamePath, pfFolder, pfKind, pfGroups, REACH_TITLE, reachSummary, reachRows, reachSignIn, reachModel, pickSpawnProfile, pickSpawnCwd, spawnCwdChoice, spawnCwdReselect, spawnGroupHolds, spawnBoxOwnedHit, spawnBoxOwnedLine, spawnWsNoteFor, spawnAcctHint, spawnNamePlaceholder, spawnHotkeyAction, spawnStoreLocked, spawnTierOf, ghReachValue, spawnNeedsBox, spawnBoxGate, spawnPhoneGate, spawnReachNeedsBox, spawnBoxRefusalLine };
 }

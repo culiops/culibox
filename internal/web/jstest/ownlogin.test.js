@@ -1,172 +1,364 @@
 "use strict";
-// #375: the New session form's per-kind "Use this machine's login" choice on a Host session (desktop only). The real
-// tier.js, spawnpreview.js and spawnpanel.js run in one scope against the shared fake DOM; app.js is read as source.
+// #375, #414: which kinds a Host start takes from this machine's own login. The Host card says it on its Uses line, and Change opens
+// one radio pair per kind this machine has a login for (desktop only). The UI sends host_own_login only after Change was used; an
+// absent field is the server's default (D8). The real tier.js, spawnpreview.js, spawnpanel.js and tierpick.js run in one scope
+// against the shared fake DOM; app.js is read as source.
 const test = require("node:test");
 const assert = require("node:assert");
 const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
-const { Node } = require("./fakedom.js");
+const { Node, Text } = require("./fakedom.js");
+const { ICON_SRC } = require("./iconpage.js");
 
 const STATIC = path.join(__dirname, "..", "static");
 const read = (f) => fs.readFileSync(path.join(STATIC, f), "utf8");
 const { spawnPayload } = require("../static/spawnform.js");
 
-const BOUND = { name: "infra", runtime: "host", github_owners: ["acme"], aws_connections: ["sandbox"], github_permissions: { contents: "read" } };
+// The spec's `work` (mock-D2/D3): GitHub (read only) and AWS staging-read bound, a token, and a folder Host leaves out.
+const WORK = {
+  name: "work", runtime: "box", github_owners: ["acme"], github_permissions: { contents: "read" }, aws_connections: ["staging-read"],
+  tokens: ["grafana-prod"], host_drops: ["context paths"], host_guardrail: ["AWS binding", "GitHub binding", "token binding"],
+};
 
 function page(over) {
   const doc = { activeElement: null };
   doc.createElement = (t) => new Node(t, doc);
-  const el = doc.createElement("div");
-  el.hidden = true;
+  doc.createElementNS = (ns, t) => doc.createElement(t);
+  doc.createTextNode = (t) => new Text(t);
+  const els = {};
+  for (const id of ["tierpick", "tierpick-host", "tierpick-doc", "runtime-seg", "spawn"]) els[id] = doc.createElement("div");
+  els["spawn-ws-input"] = doc.createElement("input");
+  els["tierpick-host"].hidden = true;
+  els["runtime-seg"].dataset.value = "box";
   const calls = [];
   const box = {
-    console, document: doc, window: { innerWidth: 1280 }, el, calls,
-    profile: BOUND, desktop: true, boxRuntime: "runc", where: { runtime: "host" },
-    drawerDesktop: () => box.desktop,
+    console, document: doc, window: { HOME_DIR: "/home/u", innerWidth: 1280 }, els, calls,
+    boxRuntime: "runc", cloneUnavailable: "", ownLogins: ["github"], profile: WORK, cwd: "/home/u/w", desktop: true, awscEntries: [],
+    $: (id) => els[id] || null,
     currentProfile: () => box.profile,
-    spawnWhere: () => box.where,
-    $: (id) => (id === "spawn-ownlogin" ? el : null),
-    renderTierPick: () => calls.push("renderTierPick"),
+    getCwd: () => box.cwd,
+    shortPath: (p) => p,
+    drawerDesktop: () => box.desktop,
+    segValue: (el) => (el && el.dataset && el.dataset.value) || "",
+    setSegValue: (el, v) => { el.dataset.value = v; },
+    setSpawnCwd: () => {}, onSpawnCwdChanged: () => {}, updateRuntimeWarning: () => {}, syncCritRmRow: () => {},
+    // tierPick's own calls (a card pick): Change and the radios must never cause one.
+    paintSpawnAcctHint: () => calls.push("tierPick"),
   };
   Object.assign(box, over || {});
   const ctx = vm.createContext(box);
-  vm.runInContext(read("tier.js") + "\n" + read("spawnpreview.js") + "\n" + read("spawnpanel.js"), ctx);
-  // spawnpanel.js declares syncSpawnPreview itself (the whole page's derive step): count the call instead of running it.
+  vm.runInContext([ICON_SRC, read("tier.js"), read("docslinks.js"), read("spawnpreview.js"), read("spawnpanel.js"), read("tierpick.js")].join("\n"), ctx);
+  // spawnpanel.js's page-wide derive steps read the whole dialog: counted here, not run.
   box.syncSpawnPreview = () => calls.push("syncSpawnPreview");
+  box.syncSpawnCopyLine = () => {};
+  box.syncSpawnGate = () => {};
   const run = (code) => {
     const r = vm.runInContext(code, ctx);
     return r && typeof r === "object" ? JSON.parse(JSON.stringify(r)) : r;
   };
-  return { box, el, calls, run };
+  const host = els["tierpick-host"];
+  return { box, els, calls, run, host, doc };
 }
-const radios = (el) => el.querySelectorAll("input");
-const labels = (el) => el.querySelectorAll("label").map((l) => l.textContent);
+const cards = (pg) => pg.els.tierpick.querySelectorAll('div[role="radio"]');
+const changeBtn = (pg) => pg.host.querySelector("button.tp-change");
+const groups = (pg) => pg.host.querySelectorAll('div[role="radiogroup"]');
+const radiosOf = (g) => g.querySelectorAll("input");
+const labelsOf = (g) => g.querySelectorAll("label").map((l) => l.textContent);
+const checkedOf = (g) => g.querySelectorAll("label").filter((l) => l.querySelector("input").checked).map((l) => l.textContent);
+const usesLine = (pg) => pg.host.querySelectorAll(".tp-host-l").map((n) => n.textContent).find((t) => t.startsWith("Uses: "));
+const pick = (g, text) => {
+  const lab = g.querySelectorAll("label").find((l) => l.textContent === text);
+  assert.ok(lab, "a radio labelled " + text);
+  const r = lab.querySelector("input");
+  r.checked = true;
+  r.onchange({ target: r });
+  return r;
+};
+const isInsideRadio = (n) => { for (let x = n.parent; x; x = x.parent) if (x.attrs && x.attrs.role === "radio") return true; return false; };
 
-test("spawnOwnLoginPicked: [] on the phone, on Box, and for a kind the profile does not offer (#375)", () => {
+test("Change lists only kinds on this machine; radio order puts the default first; For this start only", () => {
   const pg = page();
-  pg.run('spawnOwnLoginSet("github", true); spawnOwnLoginSet("aws", true)');
-  assert.deepEqual(pg.run("spawnOwnLoginPicked()"), ["github", "aws"]);
-  pg.box.desktop = false;
-  assert.deepEqual(pg.run("spawnOwnLoginPicked()"), []);
-  pg.box.desktop = true;
-  pg.box.where = { runtime: "box" };
-  assert.deepEqual(pg.run("spawnOwnLoginPicked()"), []);
-  pg.box.where = { runtime: "host" };
-  pg.box.profile = { name: "x", aws_connections: ["s"] };
-  assert.deepEqual(pg.run("spawnOwnLoginPicked()"), ["aws"], "github is no longer offered");
-  pg.run('spawnOwnLoginSet("github", false)');
-  pg.run('spawnOwnLoginSet("aws", false)');
-  assert.deepEqual(pg.run("spawnOwnLoginPicked()"), []);
+  pg.run('tierPick("host")');
+  assert.strictEqual(pg.host.hidden, false);
+  assert.strictEqual(usesLine(pg), "Uses: AWS staging-read · GitHub your login · token grafana-prod Change", "the default is on the Uses line before Change");
+  const ch = pg.host.querySelectorAll("button.tp-change");
+  assert.strictEqual(ch.length, 1);
+  assert.strictEqual(ch[0].textContent, "Change");
+  assert.strictEqual(ch[0].attrs.type, "button");
+  assert.strictEqual(ch[0].attrs["aria-expanded"], "false");
+  assert.strictEqual(groups(pg).length, 0, "closed until Change");
+  ch[0].click();
+  assert.strictEqual(changeBtn(pg).attrs["aria-expanded"], "true");
+  const gs = groups(pg);
+  assert.strictEqual(gs.length, 1, "no AWS group: this machine has no AWS login");
+  assert.strictEqual(gs[0].querySelector(".tp-own-k").textContent, "GitHub:");
+  assert.strictEqual(gs[0].attrs["aria-label"], "GitHub");
+  assert.deepStrictEqual(labelsOf(gs[0]), ["your login", "the project's binding (read only, cannot push)"]);
+  assert.deepStrictEqual(checkedOf(gs[0]), ["your login"]);
+  assert.ok(radiosOf(gs[0]).every((r) => r.type === "radio" && r.attrs.name === "tp-own-github"), "one native radio group per kind");
+  assert.strictEqual(pg.host.querySelector(".tp-own-once").textContent, "For this start only.");
+  assert.strictEqual(pg.run("spawnOwnLoginToSend()"), null, "opening Change alone sends nothing");
+  // A writable binding has nothing to warn about.
+  pg.box.profile = { ...WORK, github_write: true };
+  pg.run("renderTierPick()");
+  assert.deepStrictEqual(labelsOf(groups(pg)[0]), ["your login", "the project's binding"]);
+
+  // Both logins on this machine: AWS's default is the binding, so it comes first.
+  const both = page({ ownLogins: ["github", "aws"] });
+  both.run('tierPick("host")');
+  changeBtn(both).click();
+  const [gh, aws] = groups(both);
+  assert.deepStrictEqual(labelsOf(gh), ["your login", "the project's binding (read only, cannot push)"]);
+  assert.strictEqual(aws.querySelector(".tp-own-k").textContent, "AWS:");
+  assert.deepStrictEqual(labelsOf(aws), ["the project's binding staging-read", "your login"]);
+  assert.deepStrictEqual(checkedOf(aws), ["the project's binding staging-read"]);
+
+  // No login on this machine: nothing to choose, no Change.
+  const none = page({ ownLogins: [] });
+  none.run('tierPick("host")');
+  assert.strictEqual(changeBtn(none), null);
+  assert.strictEqual(usesLine(none), "Uses: AWS staging-read · GitHub the project's binding · token grafana-prod");
+  // Change closes again.
+  changeBtn(both).click();
+  assert.strictEqual(groups(both).length, 0);
 });
 
-test("renderSpawnOwnLogin: desktop Host draws a row per kind with 'Use the binding' checked and 'Use this machine's login', the GitHub note when read-only (#375)", () => {
-  const pg = page();
-  pg.run("renderSpawnOwnLogin()");
-  assert.equal(pg.el.hidden, false);
-  const text = pg.el.textContent;
-  assert.ok(text.includes("Credentials on Host"), text);
-  assert.ok(text.includes("GitHub") && text.includes("AWS"), text);
-  assert.ok(text.includes("This binding cannot push (contents: read)"), text);
-  assert.deepEqual(labels(pg.el).filter((t) => /Use /.test(t)),
-    ["Use the binding", "Use this machine's login", "Use the binding", "Use this machine's login"]);
-  const gh = radios(pg.el).filter((r) => r.attrs.name === "ownlogin-github");
-  assert.equal(gh.length, 2);
-  assert.equal(gh[0].checked, true);
-  assert.notEqual(gh[1].checked, true);
-  // the note goes while GitHub is on this machine's login, and comes back with the binding
-  pg.run('spawnOwnLoginSet("github", true)');
-  assert.ok(!pg.el.textContent.includes("cannot push"), pg.el.textContent);
-  pg.run('spawnOwnLoginSet("github", false)');
-  assert.ok(pg.el.textContent.includes("cannot push (contents: read)"), pg.el.textContent);
-  // the real contents value, not a fixed "read"
-  pg.box.profile = Object.assign({}, BOUND, { github_permissions: {} });
-  pg.run("renderSpawnOwnLogin()");
-  assert.ok(pg.el.textContent.includes("cannot push (contents: none)"), pg.el.textContent);
-  // a writable binding has no note
-  pg.box.profile = Object.assign({}, BOUND, { github_write: true });
-  pg.run("renderSpawnOwnLogin()");
-  assert.ok(!pg.el.textContent.includes("cannot push"));
+test("picking the binding for GitHub makes spawnOwnLoginToSend [] and the Uses line say 'GitHub the project's binding'", () => {
+  const pg = page({ ownLogins: ["github", "aws"] });
+  pg.run('tierPick("host")');
+  assert.strictEqual(pg.run("spawnOwnLoginToSend()"), null);
+  assert.deepStrictEqual(pg.run("spawnOwnLoginPicked()"), ["github"], "the default before Change");
+  changeBtn(pg).click();
+  const before = pg.calls.filter((c) => c === "syncSpawnPreview").length;
+  pick(groups(pg)[0], "the project's binding (read only, cannot push)");
+  assert.deepStrictEqual(pg.run("spawnOwnLoginToSend()"), [], "Review Focus 1: an explicit empty list");
+  assert.deepStrictEqual(pg.run("spawnOwnLoginPicked()"), []);
+  assert.strictEqual(usesLine(pg), "Uses: AWS staging-read · GitHub the project's binding · token grafana-prod Change");
+  assert.ok(pg.calls.filter((c) => c === "syncSpawnPreview").length > before, "the reach box follows");
+  assert.deepStrictEqual(spawnPayload({ agent: "work", runtime: "host", hostOwnLogin: pg.run("spawnOwnLoginToSend()") }).host_own_login, []);
+  // AWS on your login too: the binding's connection leaves the Uses line (R4), and both kinds are sent.
+  pick(groups(pg)[1], "your login");
+  assert.deepStrictEqual(pg.run("spawnOwnLoginToSend()"), ["aws"]);
+  assert.strictEqual(usesLine(pg), "Uses: AWS your login · GitHub the project's binding · token grafana-prod Change");
+  pick(groups(pg)[0], "your login");
+  assert.deepStrictEqual(pg.run("spawnOwnLoginToSend()"), ["github", "aws"], "the wire's fixed order");
+  assert.deepStrictEqual(checkedOf(groups(pg)[0]), ["your login"]);
+  assert.deepStrictEqual(checkedOf(groups(pg)[1]), ["your login"]);
+  // Back to the defaults by hand: still sent, as picked (the server default could differ by then).
+  pick(groups(pg)[1], "the project's binding staging-read");
+  assert.deepStrictEqual(pg.run("spawnOwnLoginToSend()"), ["github"]);
 });
 
-test("renderSpawnOwnLogin: hidden and empty on Box, on the phone and with nothing to choose (#375)", () => {
+test("a profile change forgets the Change choice (spawnOwnLoginToSend is null again)", () => {
   const pg = page();
-  pg.run("renderSpawnOwnLogin()");
-  assert.ok(pg.el.children.length > 0);
-  pg.box.where = { runtime: "box" };
-  pg.run("renderSpawnOwnLogin()");
-  assert.equal(pg.el.hidden, true);
-  assert.equal(pg.el.children.length, 0);
-  pg.box.where = { runtime: "host" };
-  pg.run("renderSpawnOwnLogin()");
-  assert.equal(pg.el.hidden, false);
-  pg.box.desktop = false;
-  pg.run("renderSpawnOwnLogin()");
-  assert.equal(pg.el.hidden, true);
-  assert.equal(pg.el.children.length, 0);
-  pg.box.desktop = true;
-  pg.box.profile = { name: "t", tokens: ["x"] };
-  pg.run("renderSpawnOwnLogin()");
-  assert.equal(pg.el.hidden, true);
+  pg.run('tierPick("host")');
+  changeBtn(pg).click();
+  pick(groups(pg)[0], "the project's binding (read only, cannot push)");
+  assert.deepStrictEqual(pg.run("spawnOwnLoginToSend()"), []);
+  pg.run("spawnOwnLoginReset()"); // syncRuntimeField, on a profile change and on every open
+  assert.strictEqual(pg.run("spawnOwnLoginToSend()"), null);
+  assert.deepStrictEqual(pg.run("spawnOwnLoginPicked()"), ["github"], "the default again");
+  pg.run("renderTierPick()");
+  assert.strictEqual(groups(pg).length, 0, "Change is closed again");
+  assert.match(read("app.js"), /tierReset\(\);[^\n]*\n\s*spawnOwnLoginReset\(\);/, "syncRuntimeField resets it with the card");
+  // A runtime change forgets it too (tierPick), so Host -> Box -> Host starts from the default.
+  changeBtn(pg).click();
+  pick(groups(pg)[0], "the project's binding (read only, cannot push)");
+  pg.run('tierPick("box")');
+  assert.strictEqual(pg.run("spawnOwnLoginToSend()"), null);
+  assert.deepStrictEqual(pg.run("spawnOwnLoginPicked()"), [], "nothing on Box");
+  assert.strictEqual(pg.host.hidden, true, "the Host lines go with the Host card");
+  assert.strictEqual(pg.host.children.length, 0);
+  pg.run('tierPick("host")');
+  assert.strictEqual(pg.run("spawnOwnLoginToSend()"), null);
+  assert.strictEqual(groups(pg).length, 0);
 });
 
-test("picking 'Use this machine's login' redraws the cards and the reach box; a profile change resets the choice (#375)", () => {
+test("the phone never sends host_own_login: spawnOwnLoginToSend() is null off the desktop", () => {
   const pg = page();
-  pg.run("renderSpawnOwnLogin()");
-  const mine = radios(pg.el).find((r) => r.attrs.name === "ownlogin-aws" && r.attrs.value === "machine");
-  assert.ok(mine, "the machine radio");
-  mine.checked = true;
-  mine.onchange({ target: mine });
-  assert.deepEqual(pg.run("spawnOwnLoginPicked()"), ["aws"]);
-  assert.ok(pg.calls.includes("renderTierPick") && pg.calls.includes("syncSpawnPreview"), JSON.stringify(pg.calls));
-  pg.run("spawnOwnLoginReset()");
-  assert.deepEqual(pg.run("spawnOwnLoginPicked()"), []);
+  pg.run('tierPick("host")');
+  changeBtn(pg).click();
+  pick(groups(pg)[0], "the project's binding (read only, cannot push)");
+  assert.deepStrictEqual(pg.run("spawnOwnLoginToSend()"), []);
+  pg.box.desktop = false; // narrowed to the phone after Change: the phone takes the server default
+  pg.els["runtime-seg"].dataset.value = "host";
+  assert.strictEqual(pg.run("spawnOwnLoginToSend()"), null);
+  assert.deepStrictEqual(pg.run("spawnOwnLoginPicked()"), ["github"], "the phone's Uses line says the server default");
+  assert.ok(!("host_own_login" in spawnPayload({ agent: "work", runtime: "host", hostOwnLogin: pg.run("spawnOwnLoginToSend()") })));
+  // A phone that never had a desktop: no Change anywhere, nothing sent, the default on Host and [] on Box.
+  const ph = page({ desktop: false });
+  ph.els["runtime-seg"].dataset.value = "host";
+  assert.strictEqual(ph.run("spawnOwnLoginView()"), null);
+  assert.strictEqual(ph.run("spawnOwnLoginToSend()"), null);
+  assert.deepStrictEqual(ph.run("spawnOwnLoginPicked()"), ["github"]);
+  ph.els["runtime-seg"].dataset.value = "box";
+  assert.deepStrictEqual(ph.run("spawnOwnLoginPicked()"), []);
 });
 
-test("picking a radio keeps keyboard focus on the same option (#375)", () => {
-  const pg = page();
-  pg.run("renderSpawnOwnLogin()");
-  const find = () => radios(pg.el).find((r) => r.attrs.name === "ownlogin-github" && r.attrs.value === "machine");
-  const mine = find();
-  mine.focus();
-  assert.equal(pg.box.document.activeElement, mine);
-  mine.checked = true;
-  mine.onchange({ target: mine });
-  const now = pg.box.document.activeElement;
-  assert.ok(now && now.attrs.name === "ownlogin-github" && now.attrs.value === "machine", "focus stays on the changed input");
-  assert.ok(pg.el.contains(now), "and that input is in the form");
-  assert.equal(now.checked, true);
+test("spawnOwnLoginPicked follows this machine's logins: a kind it lost is no longer taken from it", () => {
+  const pg = page({ ownLogins: ["github", "aws"] });
+  pg.run('tierPick("host")');
+  changeBtn(pg).click();
+  pick(groups(pg)[1], "your login");
+  assert.deepStrictEqual(pg.run("spawnOwnLoginPicked()"), ["github", "aws"]);
+  pg.box.ownLogins = ["github"]; // the next /api/meta says the AWS login is gone
+  assert.deepStrictEqual(pg.run("spawnOwnLoginPicked()"), ["github"]);
+  assert.deepStrictEqual(pg.run("spawnOwnLoginToSend()"), ["github"]);
+  // No meta yet (the page global not set): no own login at all.
+  const bare = page();
+  delete bare.box.ownLogins;
+  bare.run('tierPick("host")');
+  assert.deepStrictEqual(bare.run("spawnOwnLoginPicked()"), []);
+  assert.strictEqual(changeBtn(bare), null);
 });
 
-test("the payload carries the pick on desktop Host only (#375)", () => {
-  const pg = page();
-  pg.run('spawnOwnLoginSet("github", true)');
-  const req = (picked) => spawnPayload({ agent: "p", runtime: "host", hostOwnLogin: picked });
-  assert.deepEqual(req(pg.run("spawnOwnLoginPicked()")).host_own_login, ["github"]);
-  pg.box.desktop = false; // narrowed to phone width after picking
-  assert.ok(!("host_own_login" in req(pg.run("spawnOwnLoginPicked()"))));
+test("cards are div role=radio with aria-checked; Space and Enter pick; a click on Change or a radio does not re-pick", () => {
+  const pg = page({ profile: { ...WORK, host_block: "" } });
+  pg.run("renderTierPick()");
+  const cs = cards(pg);
+  assert.strictEqual(cs.length, 3);
+  assert.strictEqual(pg.els.tierpick.children.length, 3, "the radiogroup holds the three cards and nothing else");
+  for (const c of cs) {
+    assert.strictEqual(c.tag, "div");
+    assert.ok(c.className.split(" ").includes("tp"));
+    assert.strictEqual(c.attrs["aria-pressed"], undefined, "a radio, not a toggle button");
+  }
+  // work has no private-copy setup, so Box · clone is off: out of the tab order, as a disabled button was
+  assert.deepStrictEqual(cs.map((c) => c.tabIndex), [0, -1, 0], "each enabled card is in the tab order");
+  assert.deepStrictEqual(cs.map((c) => c.attrs["aria-checked"]), ["true", "false", "false"]);
+  const key = (el, k, extra) => {
+    const ev = Object.assign({ key: k, prevented: false, preventDefault() { this.prevented = true; } }, extra);
+    el.onkeydown(ev);
+    return ev;
+  };
+  const enter = key(cs[2], "Enter");
+  assert.ok(enter.prevented);
+  assert.strictEqual(pg.els.tierpick.dataset.value, "host");
+  assert.deepStrictEqual(cards(pg).map((c) => c.attrs["aria-checked"]), ["false", "false", "true"]);
+  const space = key(cards(pg)[0], " ");
+  assert.ok(space.prevented, "Space does not scroll the dialog");
+  assert.strictEqual(pg.els.tierpick.dataset.value, "box");
+  for (const [k, extra] of [["a", {}], ["Enter", { ctrlKey: true }], ["Enter", { metaKey: true }], ["Tab", {}]]) {
+    const ev = key(cards(pg)[2], k, extra);
+    assert.strictEqual(ev.prevented, false, k + " " + JSON.stringify(extra) + " is not the card's");
+    assert.strictEqual(pg.els.tierpick.dataset.value, "box");
+  }
+  // Change and the radios live outside the radiogroup, under the Host card: never inside a radio (R17).
+  key(cards(pg)[2], " ");
+  changeBtn(pg).click();
+  const ch = changeBtn(pg);
+  const radios = radiosOf(groups(pg)[0]);
+  for (const n of [ch, ...radios]) {
+    assert.ok(!isInsideRadio(n), "not inside a role=radio");
+    assert.ok(!pg.els.tierpick.contains(n), "not inside the radiogroup");
+  }
+  const picks = pg.calls.filter((c) => c === "tierPick").length;
+  ch.click(); // closes
+  changeBtn(pg).click(); // opens again
+  pick(groups(pg)[0], "the project's binding (read only, cannot push)");
+  assert.strictEqual(pg.calls.filter((c) => c === "tierPick").length, picks, "no card pick from Change or a radio");
+  assert.strictEqual(pg.els.tierpick.dataset.value, "host");
+  // A disabled card is a radio that says so, out of the tab order, and nothing picks it.
+  const blocked = page({ profile: { ...WORK, host_block: "it runs only in a box" } });
+  blocked.run("renderTierPick()");
+  const h = cards(blocked)[2];
+  assert.strictEqual(h.attrs["aria-disabled"], "true");
+  assert.strictEqual(h.tabIndex, -1);
+  assert.strictEqual(h.title, "It runs only in a box.");
+  assert.ok(!h.onclick && !h.onkeydown, "no handler on a disabled card");
+  assert.strictEqual(blocked.host.hidden, true);
 });
 
-test("the submit sends spawnOwnLoginPicked() as hostOwnLogin and drops it when the copy dialog turns the spawn into a Box clone (#375)", () => {
-  const app = read("app.js");
-  const at = app.indexOf("const w = spawnWhere();\n  const ownLogin");
+test("the focus stays on the control the user used: a card, Change, a radio", () => {
+  const pg = page({ ownLogins: ["github", "aws"] });
+  pg.run("renderTierPick()");
+  const host = cards(pg)[2];
+  host.focus();
+  host.onkeydown({ key: " ", preventDefault() {} });
+  const now = pg.doc.activeElement;
+  assert.ok(now !== host && pg.els.tierpick.contains(now), "the redrawn card");
+  assert.strictEqual(now.attrs["aria-checked"], "true");
+  assert.strictEqual(now.attrs["data-tp-focus"], "card-host");
+  changeBtn(pg).focus();
+  changeBtn(pg).click();
+  assert.strictEqual(pg.doc.activeElement, changeBtn(pg), "Change, redrawn open");
+  const r = groups(pg)[1].querySelectorAll("input")[1]; // AWS: your login
+  r.focus();
+  r.checked = true;
+  r.onchange({ target: r });
+  const f = pg.doc.activeElement;
+  assert.ok(f !== r && pg.host.contains(f), "the same radio after the redraw, so arrow keys keep working");
+  assert.strictEqual(f.attrs.name, "tp-own-aws");
+  assert.strictEqual(f.attrs.value, "mine");
+  assert.strictEqual(f.checked, true);
+  // A redraw while the focus is elsewhere leaves it there.
+  const other = pg.doc.createElement("input");
+  other.focus();
+  pg.run("renderTierPick()");
+  assert.strictEqual(pg.doc.activeElement, other);
+});
+
+test("the Host lines are text nodes only: a server name with markup stays text", () => {
+  const evil = "<img src=x onerror=alert(1)>";
+  const pg = page({ ownLogins: ["github", "aws"], profile: { ...WORK, aws_connections: [evil], host_drops: [evil] } });
+  pg.run('tierPick("host")');
+  changeBtn(pg).click();
+  assert.ok(usesLine(pg).includes("AWS " + evil));
+  assert.ok(labelsOf(groups(pg)[1]).includes("the project's binding " + evil));
+  assert.strictEqual(pg.host.querySelectorAll("img").length, 0);
+  for (const f of ["tierpick.js", "spawnpanel.js"]) assert.ok(!/innerHTML|insertAdjacentHTML|outerHTML/.test(read(f)), f);
+});
+
+test("the submit never calls hostDropsConfirm and sends host_drops_bindings on Host with drops or a guardrail", () => {
+  const src = read("app.js");
+  assert.ok(!/hostDropsConfirm/.test(src) && !/hostDropsConfirm/.test(read("tierpick.js")));
+  const at = src.indexOf('$("spawn").addEventListener("submit"');
   assert.ok(at > 0);
-  const tail = app.slice(at);
-  assert.match(tail, /const ownLogin = spawnOwnLoginPicked\(\);/);
-  assert.ok(tail.indexOf("const ownLogin = spawnOwnLoginPicked();") < tail.indexOf("spawnPayload({"));
-  assert.match(tail, /hostOwnLogin: ownLogin/);
-  assert.match(tail, /if \(copied\)[\s\S]*?delete req\.host_own_login/);
-  assert.match(app, /tierReset\(\);[^\n]*\n\s*spawnOwnLoginReset\(\);/);
+  const body = src.slice(at, src.indexOf("spawnSession(toSend", at));
+  assert.ok(!/askConfirm|hostFull/.test(body), "no modal anywhere in the submit");
+  assert.match(body, /const hostDrops = w\.runtime === "host" \? tierHostDrops\(currentProfile\(\)\) : \[\];/);
+  assert.match(body, /const hostGuardrail = w\.runtime === "host" \? tierHostGuardrail\(currentProfile\(\)\) : \[\];/);
+  const call = body.slice(body.indexOf("spawnPayload({"));
+  assert.match(call, /hostDropsBindings: hostDrops\.length > 0 \|\| hostGuardrail\.length > 0,/);
+  assert.match(call, /hostOwnLogin: spawnOwnLoginToSend\(\),/);
+  assert.ok(!/spawnOwnLoginPicked/.test(body), "the submit sends what Change picked, never the shown default");
+  // The copy dialog turns the start into a Box clone: no machine login to take.
+  assert.match(body, /if \(copied\) \{[\s\S]*?delete req\.host_own_login;/);
 });
 
-test("#spawn-ownlogin is hidden on the phone like #spawn-plist and sits before #spawn-reach (#375)", () => {
-  const css = read("app.css");
-  assert.match(css, /#spawn-plist, #spawn-ownlogin,/);
+test("the page reads own_logins from every /api/meta answer the box fields come from; unknown kinds are dropped", () => {
+  const app = read("app.js");
+  assert.match(app, /\nlet ownLogins = \[\];/);
+  const src = (name) => {
+    const m = new RegExp("function " + name + "\\(").exec(app);
+    const end = app.indexOf("\n}\n", m.index);
+    return app.slice(m.index, end + 2);
+  };
+  const ctx = vm.createContext({ ownLogins: [] });
+  vm.runInContext(src("applyBoxMeta") + "\nthis.apply = applyBoxMeta;", ctx);
+  ctx.apply({ own_logins: ["github", "aws"] });
+  assert.deepStrictEqual([...ctx.ownLogins], ["github", "aws"]);
+  ctx.apply({ own_logins: ["aws", "gitlab", 3, null] });
+  assert.deepStrictEqual([...ctx.ownLogins], ["aws"]);
+  ctx.apply({ own_logins: "github" });
+  assert.deepStrictEqual([...ctx.ownLogins], []);
+  ctx.apply(null);
+  assert.deepStrictEqual([...ctx.ownLogins], []);
+});
+
+test("the old Credentials on Host block is gone, with its CSS and words (R11)", () => {
   const html = read("index.html");
-  const a = html.indexOf('id="spawn-ownlogin"');
-  assert.ok(a > 0 && a < html.indexOf('id="spawn-reach"'));
-  assert.match(html, /<div class="span2" id="spawn-ownlogin" role="group" aria-label="Credentials on Host" hidden><\/div>/);
-  assert.match(read("desktop.css"), /#spawn > #spawn-ownlogin \{ order: 10; \}/);
+  assert.ok(!/spawn-ownlogin|Credentials on Host/.test(html));
+  for (const f of ["app.css", "desktop.css"]) assert.ok(!/spawn-ownlogin|\.sr-own/.test(read(f)), f);
+  for (const f of ["spawnpanel.js", "spawnpreview.js", "tierpick.js", "app.js"]) {
+    assert.ok(!/renderSpawnOwnLogin|OWN_LOGIN_BINDING|OWN_LOGIN_MACHINE|ownLoginNoPush|tierGuardrailLine|tierGuardrailParts|tierDropsLine|TP_GUARD_TAIL|tierOwnLoginGuard|tierOwnDep/.test(read(f)), f);
+  }
+  // #tierpick-host: after the radiogroup, before the docs link; hidden on the phone like the cards.
+  const g = html.indexOf('id="tierpick"'), h = html.indexOf('id="tierpick-host"'), d = html.indexOf('id="tierpick-doc"');
+  assert.ok(g > 0 && h > html.indexOf("</div>", g) && h < d, "a sibling after the radiogroup's closing tag");
+  assert.match(html, /<div class="tierpick-host" id="tierpick-host" hidden><\/div>/);
+  assert.match(read("app.css"), /#tierpick, #tierpick-host, /);
 });
 
 test("radios in the form have their own small-box rule, so #spawn input { width: 100% } does not stretch them (#375)", () => {

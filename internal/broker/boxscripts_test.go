@@ -294,7 +294,7 @@ func TestGitHelperBrokerErrorNoStdout(t *testing.T) {
 	}
 }
 
-const hostHint = "agentbox: the GitHub binding can read but not push (contents: read); to push from Host, start a session with \"Use this machine's login\" for GitHub.\n"
+const hostHint = "agentbox: the GitHub binding can read but not push (contents: read); to push from Host, start a new session and, on the Host card, use Change to pick \"your login\" for GitHub.\n"
 
 const hostGitIn = "protocol=https\nhost=github.com\npath=culiops/x\n\n"
 
@@ -350,7 +350,7 @@ func TestGitHelperHostRefusalPointsToMachineLogin(t *testing.T) {
 	f.status = 403
 	js := filepath.Join(ghScriptDir(t), "agentbox-cred.js")
 	env := append(brokerEnv(f), "AGENTBOX_DIR="+t.TempDir())
-	want := "agentbox: owner not allowed\nagentbox: to push from Host, start a session with \"Use this machine's login\" for GitHub.\n"
+	want := "agentbox: owner not allowed\nagentbox: to push from Host, start a new session and, on the Host card, use Change to pick \"your login\" for GitHub.\n"
 	for i := 0; i < 2; i++ { // every refusal, not once
 		out, stderr, code := runNode(t, "", hostGitIn, []string{js, "github-git", "get"}, env...)
 		if code != 0 || out != "" || stderr != want {

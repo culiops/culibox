@@ -225,7 +225,7 @@ test("index.html: the desktop nodes exist and the scripts load in dependency ord
 
 test("base CSS hides the desktop-only nodes, so a phone never draws them (the reach box is the phone's too, #143)", () => {
   const css = read("app.css");
-  assert.match(css, /#spawn-plist,\s*#spawn-ownlogin,\s*#spawn-foot-hint,\s*\.spawn-lbl-model\s*\{\s*display:\s*none;\s*\}/);
+  assert.match(css, /#spawn-plist,\s*#spawn-foot-hint,\s*\.spawn-lbl-model\s*\{\s*display:\s*none;\s*\}/);
 });
 
 test("Ctrl/Cmd+Enter is wired on the whole spawn form, not only the first message", () => {
@@ -982,8 +982,8 @@ test("desktop.css: the reach grid is 88px | 1fr (room for a 14px glyph and Domai
   assert.match(ruleOf(".sr-prod"), /color:\s*var\(--red\)/, "PROD stays red");
 });
 
-test("the reach box is painted on the phone too (#143); the profile list and own-login stay desktop-only", () => {
-  assert.match(read("app.css"), /#spawn-plist,\s*#spawn-ownlogin,\s*#spawn-foot-hint,\s*\.spawn-lbl-model\s*\{\s*display:\s*none;\s*\}/);
+test("the reach box is painted on the phone too (#143); the profile list stays desktop-only", () => {
+  assert.match(read("app.css"), /#spawn-plist,\s*#spawn-foot-hint,\s*\.spawn-lbl-model\s*\{\s*display:\s*none;\s*\}/);
   const sync = read("spawnpanel.js");
   const at = sync.indexOf("function syncSpawnPreview");
   const fn = sync.slice(at, sync.indexOf("\n}\n", at));
@@ -1436,22 +1436,44 @@ test("paintReachRows: a row's danger part is its own red span, also after a PROD
 });
 
 // --- #375: a Host session on this machine's own login ---------------------------------------------------------------
-const { ownLoginChoices, OWN_LOGIN_BINDING, OWN_LOGIN_MACHINE, ownLoginNoPush, OWN_LOGIN_VALUE } = require("../static/spawnpreview.js");
+const SP = require("../static/spawnpreview.js");
+const { ownLoginChoices, ownLoginDefault, OWN_LOGIN_VALUE } = SP;
 
-test("ownLoginChoices: GitHub then AWS, the read-only note, never tokens (#375)", () => {
-  assert.deepEqual(ownLoginChoices({ github_owners: ["acme"], aws_connections: ["a"], tokens: ["t"] }),
-    [{ kind: "github", label: "GitHub", note: "This binding cannot push (contents: none)" }, { kind: "aws", label: "AWS", note: "" }]);
-  assert.equal(ownLoginChoices({ github_owners: ["acme"], github_write: true })[0].note, "");
-  assert.deepEqual(ownLoginChoices({ aws_inline: { name: "x" } }).map((c) => c.kind), ["aws"]);
-  assert.deepEqual(ownLoginChoices({ tokens: ["t"] }), []);
-  assert.deepEqual(ownLoginChoices(null), []);
-  assert.equal(OWN_LOGIN_BINDING, "Use the binding");
-  assert.equal(OWN_LOGIN_MACHINE, "Use this machine's login");
-  assert.equal(ownLoginNoPush({ contents: "read" }), "This binding cannot push (contents: read)");
-  assert.equal(ownLoginNoPush({}), "This binding cannot push (contents: none)");
-  assert.equal(ownLoginNoPush(undefined), "This binding cannot push (contents: none)");
-  assert.equal(ownLoginChoices({ github_owners: ["acme"], github_permissions: { contents: "none" } })[0].note, "This binding cannot push (contents: none)");
-  assert.equal(OWN_LOGIN_VALUE, "this machine's login");
+test("ownLoginChoices: only kinds both bound and on this machine, GitHub then AWS, the binding's words, never tokens (#375, #414)", () => {
+  const both = ["github", "aws"];
+  assert.deepStrictEqual(ownLoginChoices({ github_owners: ["acme"], aws_connections: ["staging-read", "prod"], tokens: ["t"] }, both),
+    [{ kind: "github", label: "GitHub", note: " (read only, cannot push)" }, { kind: "aws", label: "AWS", note: " staging-read, prod" }]);
+  assert.deepStrictEqual(ownLoginChoices({ github_owners: ["acme"], github_write: true }, both), [{ kind: "github", label: "GitHub", note: "" }]);
+  assert.deepStrictEqual(ownLoginChoices({ aws_inline: { name: "x" } }, both), [{ kind: "aws", label: "AWS", note: "" }], "the old inline binding has no connection name");
+  // a kind this machine has no login for has nothing to choose
+  assert.deepStrictEqual(ownLoginChoices({ github_owners: ["acme"], aws_connections: ["a"] }, ["github"]).map((c) => c.kind), ["github"]);
+  assert.deepStrictEqual(ownLoginChoices({ github_owners: ["acme"], aws_connections: ["a"] }, ["aws"]).map((c) => c.kind), ["aws"]);
+  assert.deepStrictEqual(ownLoginChoices({ github_owners: ["acme"], aws_connections: ["a"] }, []), []);
+  assert.deepStrictEqual(ownLoginChoices({ github_owners: ["acme"], aws_connections: ["a"] }, undefined), []);
+  assert.deepStrictEqual(ownLoginChoices({ github_owners: ["acme"] }, ["x", "github"]).map((c) => c.kind), ["github"]);
+  assert.deepStrictEqual(ownLoginChoices({ tokens: ["t"] }, both), []);
+  assert.deepStrictEqual(ownLoginChoices(null, both), []);
+  assert.strictEqual(OWN_LOGIN_VALUE, "this machine's login");
+});
+
+test("ownLoginDefault: GitHub when the project binds it and this machine has its own login; AWS never (D8, as the server)", () => {
+  const p = { github_owners: ["acme"], aws_connections: ["a"] };
+  assert.deepStrictEqual(ownLoginDefault(p, ["github", "aws"]), ["github"]);
+  assert.deepStrictEqual(ownLoginDefault(p, ["github"]), ["github"]);
+  assert.deepStrictEqual(ownLoginDefault(p, ["aws"]), [], "AWS is never the machine login by default");
+  assert.deepStrictEqual(ownLoginDefault(p, []), []);
+  assert.deepStrictEqual(ownLoginDefault(p, null), []);
+  assert.deepStrictEqual(ownLoginDefault({ aws_connections: ["a"] }, ["github", "aws"]), [], "no GitHub binding, no default");
+  assert.deepStrictEqual(ownLoginDefault(null, ["github"]), []);
+});
+
+test("the own-login words are the spec's (§7, mock-D3)", () => {
+  assert.strictEqual(SP.OWN_LOGIN_YOURS, "your login");
+  assert.strictEqual(SP.OWN_LOGIN_PROJECT, "the project's binding");
+  assert.strictEqual(SP.OWN_LOGIN_NO_PUSH, " (read only, cannot push)");
+  assert.strictEqual(SP.OWN_LOGIN_ONCE, "For this start only.");
+  for (const gone of ["OWN_LOGIN_BINDING", "OWN_LOGIN_MACHINE", "ownLoginNoPush"]) assert.ok(!(gone in SP), gone + " has no caller left (R11)");
+  assert.ok(!/Use the binding|Use this machine's login/.test(read("spawnpreview.js") + read("spawnpanel.js") + read("tierpick.js")));
 });
 
 test("reachRows on Host: a kind on this machine's login is one row saying so, with no full-access part (#375)", () => {
@@ -1792,4 +1814,44 @@ test("reachSummary on Host: AWS on this machine's login is one 'AWS your login' 
   const cl = { ...WORK_BOX, profile: { ...WORK, clone_of: "/home/u/repo", clone_share: ["README.md"], context_paths: [] } };
   assert.ok(reachSummary(cl).some((p) => p.t === "1 folder it can read"), "the original's shared files are read-only reach");
   assert.ok(!reachSummary({ ...cl, clone: false }).some((p) => /folder/.test(p.t)), "clone: false drops them, as reachRows does");
+});
+
+// R16: the closed box must not hide a state that needs the user (#384-style visibility): the summary carries it in amber.
+const signinCreds = (state, until) => ({ store: { initialized: true, locked: false }, aws: [{ name: "staging-read", status: "ok", source_profile: "sso-a", signin: { state, until } }] });
+const LOCKED = { store: { initialized: true, locked: true, platform: "linux" }, aws: [] };
+
+test("reachSummary carries the amber word when a row needs you: an AWS sign-in, a locked store (R16)", () => {
+  const warn = (o) => reachSummary(o).filter((p) => p.tone);
+  assert.deepStrictEqual(warn({ ...WORK_BOX, creds: signinCreds("expired") }), [{ t: "AWS staging-read (sign-in: expired)", tone: "warn" }]);
+  assert.deepStrictEqual(warn({ ...WORK_BOX, creds: signinCreds("never") }), [{ t: "AWS staging-read (sign-in: not signed in)", tone: "warn" }]);
+  const soon = new Date(Date.parse("2026-12-05T10:10:00Z")).toISOString();
+  assert.deepStrictEqual(warn({ ...WORK_BOX, creds: signinCreds("signed_in", soon), nowMs: Date.parse("2026-12-05T10:00:00Z") }),
+    [{ t: "AWS staging-read (sign-in: expires in 10 min)", tone: "warn" }]);
+  // the part keeps its place in the line, where the connection was
+  assert.strictEqual(sumText(reachSummary({ ...WORK_BOX, creds: signinCreds("expired") })),
+    "What it gets: AWS staging-read (sign-in: expired) · token grafana-prod · 1 folder it can read · websites: built-in list + 2 ▸");
+  // nothing needs you: no amber part
+  assert.deepStrictEqual(warn({ ...WORK_BOX, creds: signinCreds("renewable") }), []);
+  assert.deepStrictEqual(warn({ ...WORK_BOX, creds: null }), []);
+  // the locked store is its own amber part, last
+  const parts = reachSummary({ ...WORK_BOX, creds: LOCKED });
+  assert.deepStrictEqual(parts[parts.length - 1], { t: "credential store locked", tone: "warn" });
+  assert.deepStrictEqual(warn({ ...WORK_BOX, creds: LOCKED }), [{ t: "credential store locked", tone: "warn" }]);
+  // AWS on this machine's login on Host: no connection, so no sign-in to ask for
+  assert.deepStrictEqual(warn({ ...WORK_HOST, creds: signinCreds("expired"), ownLogin: ["aws"] }), []);
+  // full access keeps the danger tone and still says the sign-in
+  const full = reachSummary({ ...FULL, creds: { store: { initialized: true }, aws: [{ name: "prod-admin", status: "ok", source_profile: "s", signin: { state: "expired" } }] } });
+  assert.deepStrictEqual(full.filter((p) => p.tone), [{ t: "AWS prod-admin (full access) (sign-in: expired)", tone: "danger" }]);
+});
+
+test("reachNeedsYou: a warn row, or an AWS sign-in that is amber or offers Sign in (R16)", () => {
+  const { reachNeedsYou } = SP;
+  assert.strictEqual(reachNeedsYou(reachRows({ ...WORK_BOX, creds: signinCreds("expired") })), true);
+  assert.strictEqual(reachNeedsYou(reachRows({ ...WORK_BOX, creds: signinCreds("never") })), true);
+  assert.strictEqual(reachNeedsYou(reachRows({ ...WORK_BOX, creds: LOCKED })), true);
+  assert.strictEqual(reachNeedsYou(reachRows({ ...WORK_BOX, creds: signinCreds("renewable") })), false);
+  assert.strictEqual(reachNeedsYou(reachRows(WORK_BOX)), false);
+  assert.strictEqual(reachNeedsYou([{ k: "AWS", v: "x", signin: { text: "x", tone: "", needsSignIn: true } }]), true, "a Sign in button needs you");
+  assert.strictEqual(reachNeedsYou([]), false);
+  assert.strictEqual(reachNeedsYou(undefined), false);
 });

@@ -76,7 +76,8 @@ function awsCredentialProcess(conn) {
   });
 }
 
-const HOST_PUSH_POINTER = 'to push from Host, start a session with "Use this machine\'s login" for GitHub.';
+// #414: the controls New session has for it: Change on the Host card, then "your login".
+const HOST_PUSH_POINTER = 'to push from Host, start a new session and, on the Host card, use Change to pick "your login" for GitHub.';
 
 // hostPushHint says once per Host session that the GitHub binding cannot push.
 // AGENTBOX_DIR is set only on Host; the marker file is the once-per-session memory

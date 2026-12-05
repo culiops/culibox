@@ -14,8 +14,11 @@ const STATIC = path.join(__dirname, "..", "static");
 
 // script -> { name: typeof it must have }
 const NEW_GLOBALS = {
-  "spawnpreview.js": { pfKind: "function", pfFolder: "function", pfGroups: "function", pfSamePath: "function", PF_PROJECTS: "string", PF_TEMPLATES: "string", reachSummary: "function", REACH_TITLE: "string" },
-  "tierpick.js": { tierOpensOn: "function", tierOpensOnText: "function", tierUsesParts: "function", tierUsesText: "function", tierLeftOutLine: "function", tierPhoneLines: "function" },
+  "spawnpreview.js": { pfKind: "function", pfFolder: "function", pfGroups: "function", pfSamePath: "function", PF_PROJECTS: "string", PF_TEMPLATES: "string", reachSummary: "function", REACH_TITLE: "string",
+    ownLoginDefault: "function", reachNeedsYou: "function", OWN_LOGIN_YOURS: "string", OWN_LOGIN_PROJECT: "string", OWN_LOGIN_NO_PUSH: "string", OWN_LOGIN_ONCE: "string" },
+  "tierpick.js": { tierOpensOn: "function", tierOpensOnText: "function", tierUsesParts: "function", tierUsesText: "function", tierLeftOutLine: "function", tierPhoneLines: "function", TP_CHANGE: "string" },
+  // Task 6: app.js's submit calls spawnOwnLoginToSend; tierpick.js draws Change from spawnOwnLoginView and opens it with spawnOwnLoginToggle.
+  "spawnpanel.js": { spawnOwnLoginToSend: "function", spawnOwnLoginView: "function", spawnOwnLoginToggle: "function" },
 };
 
 for (const [file, names] of Object.entries(NEW_GLOBALS)) {
@@ -59,4 +62,21 @@ test("the Host lines and reachSummary work as page globals (vm, no require)", ()
   assert.strictEqual(vm.runInContext("tierPhoneLines(tierModel({ profile: { name: 'p' }, cwd: '/h/x', home: '/h', picked: 'host' })).length", ctx), 2);
   assert.strictEqual(vm.runInContext("reachSummary({ profile: { aws_connections: ['a'], network: 'open' }, tier: 'box', meta: { aws_connections: [{ name: 'a' }] } }).map((p) => p.t).join('|')", ctx),
     "AWS a|websites: any public website");
+});
+
+// Task 6: the own-login state as app.js and tierpick.js call it, bare. A page that has no /api/meta answer yet (no ownLogins global)
+// takes nothing from this machine's login, and nothing is sent until Change was used.
+test("the own-login globals work called bare (vm, no require)", () => {
+  const ctx = vm.createContext({ drawerDesktop: () => true, boxRuntime: "runc", currentProfile: () => ({ github_owners: ["acme"] }) });
+  for (const f of ["tier.js", "spawnpreview.js", "spawnpanel.js", "tierpick.js"]) new vm.Script(fs.readFileSync(path.join(STATIC, f), "utf8"), { filename: f }).runInContext(ctx);
+  assert.strictEqual(vm.runInContext("typeof module + typeof require", ctx), "undefinedundefined");
+  vm.runInContext("spawnWhere = function () { return { runtime: 'host' }; };", ctx);
+  assert.strictEqual(vm.runInContext("spawnOwnLoginToSend()", ctx), null);
+  assert.strictEqual(vm.runInContext("spawnOwnLoginPicked().length", ctx), 0, "no ownLogins global yet: nothing");
+  ctx.ownLogins = ["github"];
+  assert.strictEqual(vm.runInContext("spawnOwnLoginPicked().join()", ctx), "github");
+  assert.strictEqual(vm.runInContext("spawnOwnLoginView().groups[0].opts.map((o) => o.text).join('|')", ctx), "your login|the project's binding (read only, cannot push)");
+  assert.strictEqual(vm.runInContext("ownLoginDefault({ github_owners: ['a'] }, ['github']).join()", ctx), "github");
+  assert.strictEqual(vm.runInContext("reachNeedsYou([{ tone: 'warn' }])", ctx), true);
+  assert.strictEqual(vm.runInContext("TP_CHANGE + '/' + OWN_LOGIN_ONCE", ctx), "Change/For this start only.");
 });

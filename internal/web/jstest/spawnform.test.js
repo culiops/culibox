@@ -350,10 +350,19 @@ test("T15: only the newest request is current", () => {
   assert.strictEqual(l.current(b), true);
 });
 
-test("spawnPayload sends host_own_login only when it holds a kind; Duplicate never carries it (#375)", () => {
-  assert.deepEqual(spawnPayload({ agent: "p", runtime: "host", hostOwnLogin: ["github"] }).host_own_login, ["github"]);
-  assert.ok(!("host_own_login" in spawnPayload({ agent: "p", runtime: "host", hostOwnLogin: [] })));
-  assert.ok(!("host_own_login" in spawnPayload({ agent: "p", runtime: "host" })));
+// #414 D8: an absent host_own_login is the server's default (GitHub's own login when this machine has one), so the empty list the
+// user picked with Change ("the project's binding" for every kind) must be sent as [], never dropped.
+test("spawnPayload sends an empty host_own_login after Change, and none before (Review Focus 1)", () => {
+  assert.deepStrictEqual(spawnPayload({ agent: "w", runtime: "host", hostOwnLogin: [] }).host_own_login, []);
+  assert.ok(!("host_own_login" in spawnPayload({ agent: "w", runtime: "host", hostOwnLogin: null })));
+  assert.deepStrictEqual(spawnPayload({ agent: "w", runtime: "host", hostOwnLogin: ["github"] }).host_own_login, ["github"]);
+  assert.ok(!("host_own_login" in spawnPayload({ agent: "w", runtime: "host" })), "undefined is absent too");
+  // a copy, not the form's own array
+  const mine = ["aws"];
+  const req = spawnPayload({ agent: "w", runtime: "host", hostOwnLogin: mine });
+  mine.push("github");
+  assert.deepStrictEqual(req.host_own_login, ["aws"]);
+  // Duplicate never carries it: the next start takes the default again
   const pre = spawnPrefill({ agent: "p", runtime: "host", host_own_login: ["github"] });
   assert.ok(!("host_own_login" in pre) && !("hostOwnLogin" in pre));
 });

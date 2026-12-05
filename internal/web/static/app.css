@@ -1392,7 +1392,6 @@
     #spawn label.spawn-check { display: flex; align-items: center; gap: 8px; text-transform: none; letter-spacing: 0; color: var(--fg); font-size: 13px; }
     #spawn label.spawn-check input[type="checkbox"] { width: 16px; height: 16px; padding: 0; accent-color: var(--accent); }
     #spawn label.spawn-check input[type="radio"] { width: 16px; height: 16px; padding: 0; margin: 0; flex: none; accent-color: var(--accent); }
-    #spawn .sr-own-opts > label { flex: none; }
     #spawn-bypass-warn { margin-top: 6px; }
     #options, #effort-slot { display: grid; gap: 8px; }
     #options .opt, #effort-slot .opt { display: flex; align-items: center; gap: 8px; min-width: 0; }
@@ -1473,12 +1472,13 @@
        branch prefix) so it sits where the children will appear. */
     #filetree .pending-line { font-size: inherit; padding: .11lh .55ch .11lh calc(.55ch + var(--ft-indent, 0ch)); }
     /* Desktop-only parts of the New session dialog (desktop.css shows them above
-       700px): the profile list, the own-login choice, the footer hint, and the "Model ·"
+       700px): the profile list, the footer hint, and the "Model ·"
        lead of the Effort label. Not rendered at all on a phone. The reach box is the
        phone's too (#143): its phone rules are in the max-width: 700px block below. */
-    #spawn-plist, #spawn-ownlogin, #spawn-foot-hint, .spawn-lbl-model { display: none; }
-    /* The tier cards, the account hint and its token paste, and the desktop label of the Where it runs row: desktop only, like the rule above (desktop.css shows them). */
-    #tierpick, #spawn-acct-hint, #spawn-acct-paste, #runtime-row .tp-lbl { display: none; }
+    #spawn-plist, #spawn-foot-hint, .spawn-lbl-model { display: none; }
+    /* The tier cards and the picked Host card's lines (Change has no phone form: the phone takes the server default), the account
+       hint and its token paste, and the desktop label of the Where it runs row: desktop only, like the rule above (desktop.css shows them). */
+    #tierpick, #tierpick-host, #spawn-acct-hint, #spawn-acct-paste, #runtime-row .tp-lbl { display: none; }
     /* Desktop-only parts of the Settings page (desktop.css shows them on the
        page above 700px): the nav's group labels, the profile form's Can touch
        box, section heads and Advanced fold, Discard, About's runtime line, the nav's
@@ -2964,6 +2964,8 @@
       #spawn-reach .reach-chev { color: var(--muted); white-space: nowrap; }
       #spawn-reach .reach-body[hidden] { display: none; }
       .tone-danger { color: var(--danger); }
+      /* R16: a row that needs you (a sign-in, the locked store) is named in the summary line too, in the warn colour. */
+      #spawn-reach .reach-sum .tone-warn { color: var(--warn); }
       .sr-grid { display: grid; grid-template-columns: 88px minmax(0, 1fr); column-gap: 12px; row-gap: 4px; align-items: baseline; }
       .sr-row { display: contents; }
       .sr-k { font-size: 12px; color: var(--muted); }

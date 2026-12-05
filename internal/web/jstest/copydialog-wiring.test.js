@@ -346,6 +346,8 @@ test("the page starts the new profile: card path, needs_copy retry and Restart s
   const app = read("app.js");
   assert.match(app, /if \(r\.profile\) spawnAdoptProfile\(r\.profile\);/);
   assert.match(app, /if \(copied\) \{\s*Object\.assign\(req, \{ runtime: "box", clone: true, cwd: copied\.dir \}, copied\.profile \? \{ agent: copied\.profile \} : \{\}\);/);
+  // #375/#414: the copy makes it a Box clone, which has no machine login to take, so a Change pick (even []) is not sent with it.
+  assert.match(app, /if \(copied\) \{\s*Object\.assign\(req, [^\n]*\n\s*delete req\.host_own_login;/);
   assert.match(app, /toSend = Object\.assign\(\{\}, req, \{ runtime: "box", clone: true, cwd: made\.dir \}, made\.profile \? \{ agent: made\.profile \} : \{\}\);/);
   assert.match(app, /agent: r\.profile \|\| s\.agent/);
   assert.match(app, /profile: profiles\.find\(\(x\) => x\.name === \(r\.profile \|\| s\.agent\)\) \|\| prof/);
