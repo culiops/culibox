@@ -163,7 +163,7 @@ Maybe. Open an [issue](https://github.com/culiops/culibox/issues) and explain th
 
 ### Does data leave my machine?
 
-CuliBox is self-hosted, and its audit log and analytics are local. Agents still communicate with their model API, which for Claude Code means Anthropic's API, and configured integrations talk to the services you allow. Setup downloads releases from GitHub and the box image from `ghcr.io`, and `box setup` checks the image's build provenance with `api.github.com` and `tuf-repo-cdn.sigstore.dev`.
+CuliBox is self-hosted, and its audit log and analytics are local. Agents still communicate with their model API, which for Claude Code means Anthropic's API, and configured integrations talk to the services you allow. Setup downloads releases from GitHub and the box image from `ghcr.io`, and when `box setup` has to pull or pin the published image it checks the image's build provenance with `api.github.com` and `tuf-repo-cdn.sigstore.dev`.
 
 ## Contributing
 

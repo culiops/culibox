@@ -106,7 +106,7 @@ pull. The check passes when GitHub's attestation store holds, for that index dig
 verifies against Sigstore's public-good trust root and was signed by the box-image workflow on `main` of
 `culiops/culibox`, run on a GitHub-hosted runner. One passing attestation is enough. A failed check fails
 `box setup`: it never falls back to a local build, and it never tags or pulls the image. The `FAIL image:` line
-names the one step to take.
+names the step to take.
 
 Every check needs the network, because it asks two hosts:
 

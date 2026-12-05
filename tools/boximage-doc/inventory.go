@@ -255,7 +255,7 @@ func Render(dockerfile []byte) (string, error) {
 	w("verifies against Sigstore's public-good trust root and was signed by the box-image workflow on `main` of\n")
 	w("`culiops/culibox`, run on a GitHub-hosted runner. One passing attestation is enough. A failed check fails\n")
 	w("`box setup`: it never falls back to a local build, and it never tags or pulls the image. The `FAIL image:` line\n")
-	w("names the one step to take.\n\n")
+	w("names the step to take.\n\n")
 	w("Every check needs the network, because it asks two hosts:\n\n")
 	w("- `api.github.com`, anonymously (no token), for the attestations of the digest. GitHub allows 60 anonymous\n")
 	w("  requests an hour per address; a check that hits the limit says about how long to wait, when GitHub reports it.\n")
