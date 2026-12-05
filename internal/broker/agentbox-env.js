@@ -3,7 +3,8 @@
 // on Host from the session's own dir (AGENTBOX_DIR).
 //
 //   agentbox-env NAME [NAME...] -- CMD [ARGS...]   run CMD with the named tokens in its env
-//   agentbox-env --list                            show what is bound (never a value)
+//   agentbox-env --list                            show what is bound (never a value), plus
+//                                                  each AWS connection's live write window
 //
 // It asks the agent-box broker on the host for each named static token, then runs
 // CMD (no shell) with the token(s) in its env for that one process only. Nothing
@@ -46,21 +47,24 @@ function usage() {
   process.exit(2);
 }
 
-// fetchToken asks the broker for one named entry. cb gets the parsed reply
-// ({ value, env, config_env }); every failure exits with "<name>: <message>".
-function fetchToken(name, cb) {
-  const die = (m) => fail(name + ': ' + m);
-  const body = JSON.stringify({ name });
+// brokerPost sends one POST to the broker (unix socket or http://host:port, with
+// the session's bearer) and calls cb once: cb(err) on a bad address, a transport
+// error, a timeout or a reply over 64 KiB (err.kind is 'config', 'large' or 'net';
+// err.message is the text to show), else cb(null, status, text).
+function brokerPost(path, body, timeout, cb) {
+  let done = false;
+  const finish = (err, status, text) => { if (!done) { done = true; cb(err, status, text); } };
+  const fail2 = (kind, msg) => { const e = new Error(msg); e.kind = kind; finish(e); };
   const opts = {
-    method: 'POST', path: '/v1/static/token', timeout: timeoutMs,
+    method: 'POST', path, timeout,
     headers: { Authorization: 'Bearer ' + tok, 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body) },
   };
   if (ep.startsWith('unix://')) {
     opts.socketPath = ep.slice('unix://'.length);
   } else {
     let u;
-    try { u = new URL(ep); } catch (e) { return die('bad AGENTBOX_BROKER ' + JSON.stringify(ep)); }
-    if (u.protocol !== 'http:') return die('AGENTBOX_BROKER must be unix:// or http://');
+    try { u = new URL(ep); } catch (e) { return fail2('config', 'bad AGENTBOX_BROKER ' + JSON.stringify(ep)); }
+    if (u.protocol !== 'http:') return fail2('config', 'AGENTBOX_BROKER must be unix:// or http://');
     opts.host = u.hostname;
     opts.port = u.port;
   }
@@ -69,25 +73,33 @@ function fetchToken(name, cb) {
     res.setEncoding('utf8');
     res.on('data', (c) => {
       out += c;
-      if (out.length > 65536) { req.destroy(); die('broker reply too large'); }
+      if (out.length > 65536) { fail2('large', 'broker reply too large'); req.destroy(); }
     });
-    res.on('end', () => {
-      if (res.statusCode === 200) {
-        let r = null;
-        try { r = JSON.parse(out); } catch (e) { /* handled below */ }
-        if (!r || typeof r.value !== 'string' || r.value === '' || !Array.isArray(r.env) || r.env.length === 0) {
-          return die('broker reply had no token');
-        }
-        return cb(r);
-      }
-      let msg = out.trim();
-      try { msg = JSON.parse(out).error || msg; } catch (e) { /* not JSON */ }
-      die(msg || 'broker returned HTTP ' + res.statusCode);
-    });
+    res.on('end', () => finish(null, res.statusCode, out));
   });
-  req.on('timeout', () => req.destroy(new Error('timed out after ' + timeoutMs / 1000 + 's')));
-  req.on('error', (e) => die('CuliBox broker unreachable (' + e.message + ')'));
+  req.on('timeout', () => req.destroy(new Error('timed out after ' + timeout / 1000 + 's')));
+  req.on('error', (e) => fail2('net', e.message));
   req.end(body);
+}
+
+// fetchToken asks the broker for one named entry. cb gets the parsed reply
+// ({ value, env, config_env }); every failure exits with "<name>: <message>".
+function fetchToken(name, cb) {
+  const die = (m) => fail(name + ': ' + m);
+  brokerPost('/v1/static/token', JSON.stringify({ name }), timeoutMs, (err, status, out) => {
+    if (err) return die(err.kind === 'net' ? 'CuliBox broker unreachable (' + err.message + ')' : err.message);
+    if (status === 200) {
+      let r = null;
+      try { r = JSON.parse(out); } catch (e) { /* handled below */ }
+      if (!r || typeof r.value !== 'string' || r.value === '' || !Array.isArray(r.env) || r.env.length === 0) {
+        return die('broker reply had no token');
+      }
+      return cb(r);
+    }
+    let msg = out.trim();
+    try { msg = JSON.parse(out).error || msg; } catch (e) { /* not JSON */ }
+    die(msg || 'broker returned HTTP ' + status);
+  });
 }
 
 // fetchAll fetches the names one after another (a failure names the first one
@@ -165,7 +177,96 @@ function baseState(c) {
   return 'unverified';
 }
 
-function awsSection(conns) {
+// clean strips control characters from a broker string and caps it at 200
+// characters (the broker is trusted; this is defence in depth for the terminal).
+function clean(s) {
+  return String(s).replace(/[\x00-\x1f\x7f]/g, '').slice(0, 200);
+}
+
+const NO_WINDOW_STATE = 'broker reply had no window state';
+
+// fetchWindow asks the broker for this session's live write-window state, once,
+// for every connection. cb gets { reply } (top level checked: a valid `now` and
+// a `connections` array) or { why } (the text for "unknown (<why>)"). Never exits.
+function fetchWindow(cb) {
+  if (!ep || !tok) return cb({ why: 'could not reach the CuliBox broker: AGENTBOX_BROKER or AGENTBOX_BROKER_TOKEN is unset' });
+  brokerPost('/v1/aws/window', '{}', Math.min(timeoutMs, 3000), (err, status, out) => {
+    if (err) {
+      if (err.kind === 'large') return cb({ why: NO_WINDOW_STATE });
+      return cb({ why: 'could not reach the CuliBox broker: ' + err.message });
+    }
+    let r = null;
+    try { r = JSON.parse(out); } catch (e) { /* handled below */ }
+    if (status !== 200) {
+      const m = r && typeof r.error === 'string' ? clean(r.error) : '';
+      return cb({ why: m || 'broker returned HTTP ' + status });
+    }
+    if (!r || typeof r !== 'object' || parseTime(r.now) === null || !Array.isArray(r.connections)) return cb({ why: NO_WINDOW_STATE });
+    cb({ reply: r });
+  });
+}
+
+// parseTime reads an RFC 3339 string into ms, or null for anything else.
+function parseTime(s) {
+  if (typeof s !== 'string' || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?(Z|[+-]\d\d:\d\d)$/.test(s)) return null;
+  const t = Date.parse(s);
+  return Number.isNaN(t) ? null : t;
+}
+
+function hhmm(t) {
+  const d = new Date(t);
+  return String(d.getUTCHours()).padStart(2, '0') + ':' + String(d.getUTCMinutes()).padStart(2, '0') + ' UTC';
+}
+
+// windowInfo is one connection's `write window:` line and whether its window is
+// open. c is its aws.json row; st is fetchWindow's result (or null: no request
+// was needed, because no row is write-capable). A write-capable row the reply
+// does not describe cleanly is "unknown", never "none".
+function windowInfo(c, st) {
+  if (c.write_capable !== true) return { line: '  write window: none (this connection has no write role)', open: false };
+  const unknown = (why) => ({ line: '  write window: unknown (' + why + ')', open: false });
+  if (!st || st.why) return unknown(st ? st.why : NO_WINDOW_STATE);
+  const now = parseTime(st.reply.now);
+  const row = st.reply.connections.find((x) => x && typeof x === 'object' && x.name === c.name);
+  if (!row || (row.window !== 'open' && row.window !== 'none')) return unknown(NO_WINDOW_STATE);
+  const opt = (k) => (row[k] === undefined ? undefined : parseTime(row[k]));
+  const until = opt('until');
+  const mints = opt('write_mints_until');
+  const valid = opt('write_valid_until');
+  if (until === null || mints === null || valid === null) return unknown(NO_WINDOW_STATE);
+  if (row.role !== undefined && typeof row.role !== 'string') return unknown(NO_WINDOW_STATE);
+  const role = row.role === undefined ? '' : clean(row.role);
+  // Credentials already issued count only while they are still valid.
+  const leftover = valid !== undefined && valid > now;
+  if (leftover && role === '') return unknown(NO_WINDOW_STATE);
+  const left = (t) => Math.ceil((t - now) / 60000);
+  if (row.window === 'open') {
+    if (until === undefined || mints === undefined || role === '') return unknown(NO_WINDOW_STATE);
+    let line = '  write window: open until ' + hhmm(until) + ' (' + left(until) + ' min left); new credentials use ';
+    if (now <= mints) {
+      line += 'the write role ' + role + ' until ' + hhmm(mints) + ', then the base role';
+    } else {
+      line += 'the base role';
+      if (leftover) line += '; write credentials already issued (role ' + role + ') stay valid until ' + hhmm(valid);
+    }
+    return { line, open: true };
+  }
+  if (leftover) {
+    return { line: '  write window: none; write credentials already issued (role ' + role + ') stay valid until ' + hhmm(valid) + ' (' + left(valid) + ' min left)', open: false };
+  }
+  const restarted = parseTime(st.reply.restarted_at);
+  const hold = parseTime(st.reply.restart_hold_until);
+  if (restarted !== null && hold !== null && now < hold) {
+    return { line: '  write window: none; CuliBox restarted at ' + hhmm(restarted) + ', so write credentials this session was given before then may stay valid until ' + hhmm(hold) + ' at the latest', open: false };
+  }
+  return { line: '  write window: none', open: false };
+}
+
+function windowLine(c, st) {
+  return windowInfo(c, st).line;
+}
+
+function awsSection(conns, st) {
   const blocks = conns.map((c) => {
     const head = [c.name];
     if (c.label) head.push('[' + c.label + ']');
@@ -174,6 +275,8 @@ function awsSection(conns) {
     const state = baseState(c);
     if (state === 'writes') head.push('[role can write]');
     else if (state === 'unverified') head.push('[base role: unverified]');
+    const win = windowInfo(c, st);
+    if (win.open) head.push('[write window open]');
     const direct = c.mode === 'sso_direct';
     const role = String(c.role_arn || '').split('/').pop();
     const lines = [head.join(' '), '  account ' + c.account_id + ' · ' + (direct ? 'SSO role directly' : 'role ' + role) + ' · region ' + c.region];
@@ -187,6 +290,7 @@ function awsSection(conns) {
     } else {
       lines.push('  base role: unverified (' + baseReasonText(c.base_access === 'unverified' ? (c.base_access_reason || 'not_checked') : 'not_checked') + ')');
     }
+    lines.push(win.line);
     if (c.description) lines.push('  ' + c.description);
     lines.push('  use: aws --profile ' + c.name + ' …   terraform: provider "aws" { profile = "' + c.name + '" }');
     return lines.join('\n');
@@ -239,7 +343,9 @@ function tokenSection(entries) {
 // list prints the AWS connections (when aws.json exists), the GitHub binding
 // (when github.json exists), then the tokens. A box with connections or GitHub
 // and no tokens has no tokens.json, which is not an error; neither is a box
-// written before github.json existed.
+// written before github.json existed. Each AWS connection also gets its live
+// write-window line (fetchWindow); a request that fails prints "unknown" and
+// never fails the listing.
 function list() {
   const conns = readList(awsFile, 'AWS connection list');
   const gh = readList(ghFile, 'GitHub list');
@@ -248,12 +354,17 @@ function list() {
     if (conns === null && gh === null) return fail('cannot read the token list (ENOENT: no such file or directory, open ' + JSON.stringify(listFile) + ')');
     entries = [];
   }
-  const sections = [];
-  if (conns && conns.length) sections.push(awsSection(conns));
-  if (gh && gh.length) sections.push(githubSection(gh));
-  if (entries.length) sections.push(tokenSection(entries));
-  if (sections.length === 0) return process.stdout.write('no credentials are bound to this session\n');
-  process.stdout.write(sections.join('\n\n') + '\n');
+  // One live request, only when some connection can write (none otherwise).
+  const live = conns && conns.some((c) => c && c.write_capable === true);
+  const print = (st) => {
+    const sections = [];
+    if (conns && conns.length) sections.push(awsSection(conns, st));
+    if (gh && gh.length) sections.push(githubSection(gh));
+    if (entries.length) sections.push(tokenSection(entries));
+    if (sections.length === 0) return process.stdout.write('no credentials are bound to this session\n');
+    process.stdout.write(sections.join('\n\n') + '\n');
+  };
+  if (live) fetchWindow(print); else print(null);
 }
 
 function main() {
