@@ -249,12 +249,12 @@ func TestHostNoteSaysAReadOnlyGitHubBindingCannotPush(t *testing.T) {
 	if got := hostCredGuidance(ro, nil); !strings.Contains(got, hostNoPushLine(contentsOf(ro))) {
 		t.Fatalf("read-only binding: no push line in %q", got)
 	}
-	if strings.Contains(credGuidance(ro), "refuses a push") {
+	if strings.Contains(credGuidance(ro), "git push from this Host session fails") {
 		t.Fatal("the box note must not carry the Host push line")
 	}
 	rw := testGitHub()
 	rw.Permissions = map[string]string{"contents": "write"}
-	if got := hostCredGuidance(config.Bindings{GitHub: rw}, nil); strings.Contains(got, "refuses a push") {
+	if got := hostCredGuidance(config.Bindings{GitHub: rw}, nil); strings.Contains(got, "git push from this Host session fails") {
 		t.Fatalf("write binding: push line in %q", got)
 	}
 }
@@ -270,17 +270,18 @@ func TestHostNoPushLineNamesTheRealContentsValue(t *testing.T) {
 	}
 }
 
-// #414: the way to a push names the controls New session has now: Change on the Host card, then "your login" (R14). The note is
-// neutral about who chose the machine login: CuliBox defaults GitHub to it when this machine has one (D8, R20).
-func TestHostNoteNamesTheControlsThatExist(t *testing.T) {
+// #414: the way to a push is what New session does now: a Host start uses this machine's own GitHub login by default when it has
+// one (D8), and Change offers GitHub only then, so the line says to sign in on this machine, never to pick it under Change (R14).
+// The note is neutral about who chose the machine login (R20).
+func TestHostNotePushLineMatchesWhatNewSessionOffers(t *testing.T) {
 	got := hostNoPushLine("read")
-	for _, want := range []string{"the Host card", "Change", "\"your login\" for GitHub"} {
+	for _, want := range []string{"read only (contents: read)", "git push from this Host session fails", "when this machine has one", "gh auth login", "start a new session"} {
 		if !strings.Contains(got, want) {
-			t.Fatalf("push line %q does not name %q", got, want)
+			t.Fatalf("push line %q does not say %q", got, want)
 		}
 	}
 	note := hostCredGuidance(config.Bindings{AWS: testBinding()}, []string{"github"})
-	for _, gone := range []string{"Use this machine's login", "the user chose"} {
+	for _, gone := range []string{"Change", "your login", "Use this machine's login", "the user chose"} {
 		if strings.Contains(got, gone) || strings.Contains(note, gone) {
 			t.Fatalf("stale %q in %q / %q", gone, got, note)
 		}
