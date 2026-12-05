@@ -484,6 +484,15 @@ func TestConfigWatchFollowsDataDir(t *testing.T) {
 	if st := w.State(); st.Error != "" {
 		t.Fatalf("entry in the new data dir: %+v", st)
 	}
+	// The stamp has settled on the new data dir: a later write to its
+	// credentials.json is noticed too (the entry goes away again).
+	w.State()
+	if err := os.Remove(credfile.Path(other)); err != nil {
+		t.Fatal(err)
+	}
+	if st := w.State(); st.Error == "" {
+		t.Fatalf("entry removed from the new data dir: %+v", st)
+	}
 }
 
 // A removed explicit -config file fails a restart, so the banner says so; a
@@ -505,5 +514,66 @@ func TestConfigWatchRemovedFile(t *testing.T) {
 		if !explicit && (st.Error != "" || len(st.Changed) == 0) {
 			t.Errorf("found candidate, removed: %+v, want changed keys and no error", st)
 		}
+	}
+}
+
+// A reference that nothing defines and that looks like a key (hex digits and
+// hyphens, 16 or more) is hidden; a name a person typed still shows.
+func TestConfigWatchHidesKeyShapedReferences(t *testing.T) {
+	const hex40 = "0123456789abcdef0123456789abcdef01234567"
+	const uuid = "3f1c2a9e-8b7d-4c6e-9a2f-1b2c3d4e5f60"
+	cases := []struct{ name, agent, want string }{
+		{"hex token in tokens", `"tokens":["` + hex40 + `"]`, `config: agent "a": tokens[0] "…" is not defined in static_tokens`},
+		{"uuid in aws_connections", `"aws_connections":["` + uuid + `"]`, `config: agent "a": aws_connections[0] "…" is not defined in aws_connections`},
+		{"hex in github owner token", `"github":{"owners":[{"owner":"o","token":"` + hex40 + `","repos":["r"]}]}`, `config: agent "a": github.owners[0].token "…" is not defined in static_tokens`},
+		{"short name", `"tokens":["svc"]`, `config: agent "a": tokens[0] "svc" is not defined in static_tokens`},
+		{"long name with letters", `"tokens":["grafana-production-readonly"]`, `config: agent "a": tokens[0] "grafana-production-readonly" is not defined in static_tokens`},
+	}
+	for i, tc := range cases {
+		root := t.TempDir()
+		p := filepath.Join(root, "config.json")
+		writeCfg(t, p, validCfg, 0)
+		w := startWatch(t, p, root)
+		writeCfg(t, p, `{"bind_addr":"127.0.0.1:8899","agents":[{"name":"a","bin":"claude","runtime":"box",`+tc.agent+`}]}`, 2+i)
+		if st := w.State(); st.Error != tc.want {
+			t.Errorf("%s:\n got  %q\n want %q", tc.name, st.Error, tc.want)
+		}
+	}
+	// A key-shaped name that an entry defines is a name, and shows.
+	if got := scrubMessage(`tokens[0] "`+hex40+`" is`, config.Config{
+		StaticTokens: []config.StaticToken{{Name: hex40}},
+		Agents:       []config.AgentConfig{{Name: "a", Tokens: []string{hex40}}},
+	}); !strings.Contains(got, hex40) {
+		t.Errorf("a defined key-shaped name was hidden: %q", got)
+	}
+}
+
+// A chmod alone on credentials.json moves its stamp: a file the start cannot
+// read is Bad, and boot then tolerates every reference to a web entry.
+func TestConfigWatchNoticesCredentialsChmod(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads a mode 000 file")
+	}
+	root := t.TempDir()
+	p := filepath.Join(root, "config.json")
+	writeCfg(t, p, validCfg, 0)
+	if err := credfile.Save(root, credfile.File{StaticTokens: []config.StaticToken{{
+		Name:   "other",
+		Value:  config.KeyRef{Type: "store", ID: "v1"},
+		Env:    []string{"SVC_TOKEN"},
+		Egress: []config.TokenEgress{{Host: "api.example.com"}},
+	}}}); err != nil {
+		t.Fatal(err)
+	}
+	w := startWatch(t, p, root)
+	writeCfg(t, p, `{"bind_addr":"127.0.0.1:8899","agents":[{"name":"a","bin":"claude","runtime":"box","tokens":["svc"]}]}`, 2)
+	if st := w.State(); st.Error == "" {
+		t.Fatalf("undefined entry: %+v", st)
+	}
+	if err := os.Chmod(credfile.Path(root), 0); err != nil {
+		t.Fatal(err)
+	}
+	if st := w.State(); st.Error != "" {
+		t.Fatalf("unreadable credentials.json tolerates the reference, as boot does: %+v", st)
 	}
 }

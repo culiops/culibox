@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -37,8 +38,8 @@ func watchedConfigPath(src config.Source) string {
 // configWatch tells the UI that config.json changed after serve started. Every
 // key is read once at start, so a change waits for a restart. It compares the
 // top-level keys (each value compacted, so whitespace and key order do not
-// count), stats the file on each call and re-reads it only when its mtime or
-// size moved.
+// count). On each call it stats the file and the credentials.json its check
+// read, and looks again only when the mtime, size or mode of either moved.
 type configWatch struct {
 	path    string
 	restart string
@@ -76,6 +77,7 @@ type credStamp struct {
 	exists bool
 	mtime  time.Time
 	size   int64
+	mode   fs.FileMode // a chmod can make the file unreadable: boot then tolerates every reference
 	err    string
 }
 
@@ -86,7 +88,7 @@ func statCred(path string) credStamp {
 	fi, err := os.Stat(path)
 	switch {
 	case err == nil:
-		return credStamp{exists: true, mtime: fi.ModTime(), size: fi.Size()}
+		return credStamp{exists: true, mtime: fi.ModTime(), size: fi.Size(), mode: fi.Mode()}
 	case errors.Is(err, fs.ErrNotExist):
 		return credStamp{}
 	default:
@@ -149,21 +151,17 @@ func (c *configWatch) State() web.ConfigState {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	cur := statCfg(c.path)
-	var credBefore string
 	if c.credPath != nil {
-		credBefore = c.credPath()
-		cur.cred = statCred(credBefore)
+		cur.cred = statCred(c.credPath())
 	}
 	if cur == c.seen {
 		return c.cached
 	}
 	c.cached = c.evaluate(cur)
-	// A data_dir change moves the credentials.json the check reads.
-	if c.credPath != nil {
-		if now := c.credPath(); now != credBefore {
-			cur.cred = statCred(now)
-		}
-	}
+	// The stamp keeps the stat taken before the read. After a data_dir change
+	// the check read another credentials.json; the next call sees that path
+	// differ from this stamp and checks once more, so a write to it between
+	// the read and now is not lost.
 	c.seen = cur
 	return c.cached
 }
@@ -189,7 +187,7 @@ func (c *configWatch) evaluate(cur cfgStamp) web.ConfigState {
 			st.Error = capError("cannot read config.json: " + err.Error())
 			return st
 		}
-		// What serve's start does with the file (see startCheck); parse only
+		// What serve's start does with the file (see startChecker); parse only
 		// when no check was set. Its message names fields, never values.
 		check := c.check
 		if check == nil {
@@ -326,9 +324,12 @@ var quotedString = regexp.MustCompile(`"(?:[^"\\]|\\.)*"`)
 // scrubMessage is msg with every quoted string replaced by "…", except the
 // strings shownStrings lists. Validation messages name the field and quote the
 // offending value (a runtime, a bind address, a token command with a secret in
-// it); the banner shows the field but never what was typed into it. This is
-// default-deny: a quoted string is hidden unless it is known to be fixed
-// vocabulary or the name of an entry.
+// it); the banner shows the field but not the quoted text typed into it. This
+// is default-deny: a quoted string is hidden unless it is known to be fixed
+// vocabulary or the name of an entry. Values a message writes without quotes
+// are not touched, and some still show: numbers, the paths of extra_ca_certs
+// files, a bind_addr that does not parse (the net error repeats it), option
+// choices and a cidr's masked form. None of those fields holds a secret.
 func scrubMessage(msg string, cfg config.Config) string {
 	show := shownStrings(cfg)
 	return quotedString.ReplaceAllStringFunc(msg, func(q string) string {
@@ -376,6 +377,24 @@ func validatorVocabulary() []string {
 	)
 }
 
+// A reference that no entry defines and that is at least keyLikeMin characters
+// of hex digits and hyphens is hidden: a 40-hex token or a UUID pasted into a
+// reference field has the entry-name shape, a typed name such as svc does not
+// look like one.
+const keyLikeMin = 16
+
+func keyLike(s string) bool {
+	if len(s) < keyLikeMin {
+		return false
+	}
+	for _, r := range s {
+		if (r < '0' || r > '9') && (r < 'a' || r > 'f') && r != '-' {
+			return false
+		}
+	}
+	return true
+}
+
 // Entry names: a string counts as one only at a position that names an entry
 // (a definition, or a profile's reference to one), never inside env or another
 // free-form map, and only when it has the shape an entry name has. The
@@ -386,7 +405,8 @@ func validatorVocabulary() []string {
 var looseNameShape = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9 ._-]{0,63}$`)
 
 // entryNames is every entry name in cfg (the merged config, so credentials.json
-// entries count too).
+// entries count too): the definitions first, then the references that are
+// defined or look like a name a person typed.
 func entryNames(cfg config.Config) map[string]bool {
 	names := map[string]bool{}
 	loose := func(s string) {
@@ -399,40 +419,50 @@ func entryNames(cfg config.Config) map[string]bool {
 			names[s] = true
 		}
 	}
-	apps := map[string]bool{}
 	for _, a := range cfg.GitHubApps {
 		loose(a.Name)
-		apps[a.Name] = looseNameShape.MatchString(a.Name)
 	}
 	for _, o := range cfg.Options {
 		loose(o.Key)
 	}
 	for _, t := range cfg.StaticTokens {
 		strict(t.Name)
-		if t.MCP != nil {
-			for _, x := range t.MCP.Extra {
-				strict(x)
-			}
-		}
 	}
 	for _, c := range cfg.AWSConnections {
 		strict(c.Name)
 	}
 	for _, a := range cfg.Agents {
 		loose(a.Name)
+	}
+	// A reference is shown when it is a defined name, or has the strict shape
+	// and does not look like a key.
+	defined := maps.Clone(names)
+	ref := func(s string) {
+		if config.ValidTokenName(s) && (defined[s] || !keyLike(s)) {
+			names[s] = true
+		}
+	}
+	for _, t := range cfg.StaticTokens {
+		if t.MCP != nil {
+			for _, x := range t.MCP.Extra {
+				ref(x)
+			}
+		}
+	}
+	for _, a := range cfg.Agents {
 		for _, x := range a.Tokens {
-			strict(x)
+			ref(x)
 		}
 		for _, x := range a.AWSConnections {
-			strict(x)
+			ref(x)
 		}
 		if a.GitHub != nil {
 			for _, o := range a.GitHub.Owners {
-				strict(o.Token)
-				if apps[o.App] { // a defined App keeps its name, whatever its case
+				ref(o.Token)
+				if defined[o.App] { // a defined App keeps its name, whatever its case
 					names[o.App] = true
 				} else {
-					strict(o.App)
+					ref(o.App)
 				}
 			}
 		}
