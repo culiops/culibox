@@ -733,11 +733,31 @@ func wantBusy(t *testing.T, err error, names ...string) {
 func (h *holdSetup) noPending(t *testing.T) {
 	t.Helper()
 	h.m.mu.Lock()
-	p := h.m.deskPending
+	n := len(h.m.deskPending)
 	h.m.mu.Unlock()
-	if p != [3]int{} {
-		t.Fatalf("Desk reservations leaked: %v", p)
+	if n != 0 {
+		t.Fatalf("%d Desk reservations leaked", n)
 	}
+}
+
+// pend puts a reservation of u in flight, as a spawn that holds one and has not
+// published yet; the returned func drops it.
+func (h *holdSetup) pend(u deskUse) func() {
+	h.m.mu.Lock()
+	defer h.m.mu.Unlock()
+	e := &u
+	h.m.deskPending = append(h.m.deskPending, e)
+	return func() {
+		h.m.mu.Lock()
+		defer h.m.mu.Unlock()
+		h.m.deskPending = slices.DeleteFunc(h.m.deskPending, func(x *deskUse) bool { return x == e })
+	}
+}
+
+func (h *holdSetup) pendingCount() int {
+	h.m.mu.Lock()
+	defer h.m.mu.Unlock()
+	return len(h.m.deskPending)
 }
 
 // A live boxed session in Desk's folder: a Host spawn in Desk is refused, and
@@ -747,7 +767,10 @@ func TestDeskHoldRefusesHostWhileBoxInDesk(t *testing.T) {
 	bs, err := h.boxed(t, h.dp)
 	b := h.live(t, bs, err)
 	_, err = h.host(t, h.dp)
-	wantBusy(t, err, b.Info().Name, "runs boxed with write access to Desk's folder", "Stop it first, or start this session in a box.")
+	wantBusy(t, err, b.Info().Name, "runs boxed with write access to this folder or to a link in its path", "does not start a host session here while it runs. Stop it first.")
+	if strings.Contains(err.Error(), "or start this session in a box") {
+		t.Fatalf("a box is refused here too, it does not clear it: %q", err)
+	}
 	if n := len(h.m.List()); n != 1 {
 		t.Fatalf("%d sessions after a refused spawn, want 1", n)
 	}
@@ -773,7 +796,7 @@ func TestDeskHoldRefusesBoxWhileHostInDesk(t *testing.T) {
 	hh := h.live(t, hs, err)
 	for _, cwd := range []string{h.dp, h.ws} {
 		_, err = h.boxed(t, cwd)
-		wantBusy(t, err, hh.Info().Name, "runs in Desk on the host", "does not start one while it runs. Stop it first.")
+		wantBusy(t, err, hh.Info().Name, "runs on the host in this folder, inside it, or through a link in it", "does not start one while it runs. Stop it first.")
 	}
 	if n := len(h.m.List()); n != 1 {
 		t.Fatalf("%d sessions after refused spawns, want 1", n)
@@ -847,13 +870,11 @@ func TestDeskHoldIgnoresUnrelated(t *testing.T) {
 	h.live(t, bd, err)
 	h.noPending(t)
 
-	// A clone-mode session is in its copy, not in Desk: it is not a boxed
-	// session in Desk for the Host spawn's sake.
+	// A clone-mode session in a copy outside Desk is not a use of Desk.
 	h2 := newHoldSetup(t)
 	cs, err := h2.boxed(t, h2.other)
 	h2.live(t, cs, err)
 	cs.mu.Lock()
-	cs.Cwd = h2.dp
 	cs.CloneOf = "o/r"
 	cs.mu.Unlock()
 	hs, err = h2.host(t, h2.dp)
@@ -865,27 +886,18 @@ func TestDeskHoldIgnoresUnrelated(t *testing.T) {
 func TestDeskHoldReservationBlocksConcurrentOpposite(t *testing.T) {
 	h := newHoldSetup(t)
 
-	h.m.mu.Lock()
-	h.m.deskPending[deskRoleHost] = 1
-	h.m.mu.Unlock()
+	drop := h.pend(deskUse{role: deskRoleHost, path: h.dp})
 	_, err := h.boxed(t, h.dp)
 	wantBusy(t, err)
-	h.m.mu.Lock()
-	p := h.m.deskPending
-	h.m.deskPending[deskRoleHost] = 0
-	h.m.mu.Unlock()
-	if p != [3]int{0, 1, 0} {
-		t.Fatalf("a refused spawn left or dropped a reservation: %v", p)
+	if n := h.pendingCount(); n != 1 {
+		t.Fatalf("a refused spawn left or dropped a reservation: %d in flight, want the one put there", n)
 	}
+	drop()
 
-	h.m.mu.Lock()
-	h.m.deskPending[deskRoleBox] = 1
-	h.m.mu.Unlock()
+	drop = h.pend(deskUse{role: deskRoleBox, whole: true, path: h.dp})
 	_, err = h.host(t, h.dp)
 	wantBusy(t, err)
-	h.m.mu.Lock()
-	h.m.deskPending[deskRoleBox] = 0
-	h.m.mu.Unlock()
+	drop()
 
 	// Released on a spawn that fails after the hold (the box layer refuses).
 	h.boxes.wrapErr = fmt.Errorf("%w: test", box.ErrBoxUnavailable)
@@ -977,14 +989,14 @@ func TestDeskHoldNamesAtMostThree(t *testing.T) {
 }
 
 // A Host spawn in Desk first has CuliBox stop the idle boxes over Desk's folder
-// (the box layer's ClaimForGrant), while it holds its reservation, and goes on
+// (the box layer's ClaimCovering), while it holds its reservation, and goes on
 // when none is left.
 func TestDeskHoldStopsIdleBoxBeforeHost(t *testing.T) {
 	h := newHoldSetup(t)
 	var pendingAtClaim int
 	h.boxes.claimFn = func(cwd, self string) (box.GrantBlock, error) {
 		h.m.mu.Lock()
-		pendingAtClaim = h.m.deskPending[deskRoleHost]
+		pendingAtClaim = len(h.m.deskPending)
 		h.m.mu.Unlock()
 		return box.GrantBlock{}, nil
 	}
@@ -1028,15 +1040,22 @@ func TestDeskHoldRefusesHostWhileABoxOverDeskStaysUp(t *testing.T) {
 	}
 
 	claim(box.GrantBlock{Why: "box ab-x uses /h/culibox; its sessions have ended but it could not be removed, try again", Stopping: true}, nil)
-	refused("A box over Desk is still stopping", "ab-x", "/h/culibox")
+	refused("A box over this folder or over a link in its path is still stopping and CuliBox could not remove it yet, so it does not start a host session here. Try again in a moment.", "ab-x", "/h/culibox", "start this session in a box")
 
-	const running = "A box over Desk is still running, so CuliBox does not start a host session in Desk. Stop the sessions that use it first, or start this session in a box."
+	// A live box of this instance: its sessions can be stopped.
+	const running = "A box over this folder or over a link in its path is still running, so CuliBox does not start a host session here. Stop the sessions that use it first."
 	claim(box.GrantBlock{Box: "ab-x", Why: "another box (instance 9f3a1c) uses /h/culibox; stop the session in it first"}, nil)
-	refused(running, "9f3a1c", "still stopping", "/h/culibox")
+	refused(running, "9f3a1c", "still stopping", "/h/culibox", "ab-x")
+	// No session of this CuliBox behind it (another instance's box, an unreadable
+	// row, a box with no workspace label, an older CuliBox's box): the step is to
+	// stop or remove that box, and the sentence names no box, instance or path.
+	const foreign = "A box that may use this folder or a link in its path is running and no session of this CuliBox uses it, so CuliBox does not start a host session here. Stop or remove that box (the CuliBox log says which), then start again."
 	claim(box.GrantBlock{Why: "another box (instance 9f3a1c) uses /h/culibox; stop the session in it first"}, nil)
-	refused(running, "9f3a1c", "still stopping")
+	refused(foreign, "9f3a1c", "still stopping", "/h/culibox", "Stop the sessions that use it")
+	claim(box.GrantBlock{Why: `container "ab-odd" carries CuliBox labels that cannot be read, so it may use /h/culibox; remove it first`}, nil)
+	refused(foreign, "ab-odd", "/h/culibox")
 
-	const unchecked = "CuliBox could not check whether a box over Desk is still running (Docker did not answer). Try again, or start this session in a box."
+	const unchecked = "CuliBox could not check whether a box over this folder is still running (Docker did not answer). Try again."
 	for _, e := range []error{
 		errors.New("box: listing boxes: docker ps: signal: killed unix:///var/run/docker.sock"),
 		fmt.Errorf("box: listing boxes: %w", context.DeadlineExceeded),
@@ -1057,6 +1076,32 @@ func TestDeskHoldRefusesHostWhileABoxOverDeskStaysUp(t *testing.T) {
 		hs, err := h.host(t, h.dp)
 		h.live(t, hs, err)
 		h.noPending(t)
+	}
+}
+
+// A claim that fails for a reason that is not Docker's, because a link on the
+// Host folder became a loop after the spawn's first look, says the folder cannot
+// be resolved (with its step), not "Docker did not answer"; the reservation is
+// released. The claimer makes the loop itself, so there is no race.
+func TestDeskClaimErrorOnAFolderThatDoesNotResolveSaysSo(t *testing.T) {
+	h := newHoldSetup(t)
+	loop := filepath.Join(h.dp, "loop")
+	h.boxes.claimFn = func(string, string) (box.GrantBlock, error) {
+		if err := os.Symlink(loop, loop); err != nil {
+			t.Fatal(err)
+		}
+		return box.GrantBlock{}, errors.New("box: walking the folder: too many links")
+	}
+	_, err := h.host(t, loop)
+	if !errors.Is(err, desk.ErrGitInDesk) || errors.Is(err, desk.ErrDeskBusy) ||
+		!strings.Contains(err.Error(), "cannot resolve "+loop) ||
+		!strings.Contains(err.Error(), "Start the session in another folder.") ||
+		strings.Contains(err.Error(), "Docker") {
+		t.Fatalf("err = %q, want the unresolved-folder refusal for %s", err, loop)
+	}
+	h.noPending(t)
+	if n := len(h.m.List()); n != 0 {
+		t.Fatalf("%d sessions after the refused spawn", n)
 	}
 }
 
@@ -1212,15 +1257,16 @@ func TestDeskHoldCoversHostInsideDesk(t *testing.T) {
 	_, err = h.boxed(t, h.dp)
 	wantBusy(t, err, hh.Info().Name)
 
-	// A boxed spawn inside Desk has no role and is not refused by it.
-	bsub, err := h.boxed(t, sub)
-	h.live(t, bsub, err)
+	// A boxed spawn in the very folder the Host session uses is refused (#404):
+	// the box can write the .git that git there follows.
+	_, err = h.boxed(t, sub)
+	wantBusy(t, err, hh.Info().Name)
 	h.noPending(t)
 }
 
 // A boxed session inside Desk is not a boxed session in Desk: a Host spawn in
-// Desk is not refused for it.
-func TestDeskHoldBoxInsideDeskHasNoRole(t *testing.T) {
+// Desk is not refused for it (git in Desk does not walk into its folder).
+func TestDeskHoldBoxInsideDeskDoesNotBlockHostInDesk(t *testing.T) {
 	h := newHoldSetup(t)
 	sub := filepath.Join(h.dp, "notes")
 	if err := os.Mkdir(sub, 0o755); err != nil {
@@ -1230,6 +1276,496 @@ func TestDeskHoldBoxInsideDeskHasNoRole(t *testing.T) {
 	h.live(t, bs, err)
 	hs, err := h.host(t, h.dp)
 	h.live(t, hs, err)
+}
+
+// deskTree is Desk with sub, sub/deeper and other folders in it, for the cases
+// of one box strictly inside Desk and a Host session in the same area (#404).
+func deskTree(t *testing.T, h *holdSetup) (sub, deeper, other string) {
+	t.Helper()
+	sub = filepath.Join(h.dp, "sub")
+	deeper = filepath.Join(sub, "deeper")
+	other = filepath.Join(h.dp, "other")
+	for _, d := range []string{deeper, other} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return sub, deeper, other
+}
+
+// The table of the rule: a box can write its folder and everything below it, and
+// git run by a Host session reads its folder and each parent up. They conflict
+// when the Host folder is the box's folder or below it. Both orders.
+func TestDeskHoldBoxInsideDeskByPathOverlap(t *testing.T) {
+	type pair struct {
+		name    string
+		box     func(d deskDirs) string
+		host    func(d deskDirs) string
+		refused bool
+	}
+	for _, c := range []pair{
+		{"box in sub, Host in sub", func(d deskDirs) string { return d.sub }, func(d deskDirs) string { return d.sub }, true},
+		{"box in sub, Host below sub", func(d deskDirs) string { return d.sub }, func(d deskDirs) string { return d.deeper }, true},
+		{"box in sub, Host in Desk", func(d deskDirs) string { return d.sub }, func(d deskDirs) string { return d.dp }, false},
+		{"box in sub, Host in another folder", func(d deskDirs) string { return d.sub }, func(d deskDirs) string { return d.other }, false},
+		{"box below sub, Host in sub", func(d deskDirs) string { return d.deeper }, func(d deskDirs) string { return d.sub }, false},
+	} {
+		for _, hostFirst := range []bool{false, true} {
+			name := c.name + " box first"
+			if hostFirst {
+				name = c.name + " Host first"
+			}
+			t.Run(name, func(t *testing.T) {
+				h := newHoldSetup(t)
+				sub, deeper, other := deskTree(t, h)
+				d := deskDirs{h.dp, sub, deeper, other}
+				var first, second *Session
+				var err error
+				if hostFirst {
+					first, err = h.host(t, c.host(d))
+					h.live(t, first, err)
+					second, err = h.boxed(t, c.box(d))
+				} else {
+					first, err = h.boxed(t, c.box(d))
+					h.live(t, first, err)
+					second, err = h.host(t, c.host(d))
+				}
+				if c.refused {
+					wantBusy(t, err, first.Info().Name)
+				} else {
+					h.live(t, second, err)
+				}
+				h.noPending(t)
+			})
+		}
+	}
+}
+
+type deskDirs struct{ dp, sub, deeper, other string }
+
+// The spellings of a folder are one folder: a link from outside Desk, `..`, a
+// trailing slash, a link inside Desk. On either side of the pair.
+func TestDeskHoldBoxInsideDeskBySpelling(t *testing.T) {
+	t.Run("Host through a link from outside Desk", func(t *testing.T) {
+		h := newHoldSetup(t)
+		sub, _, _ := deskTree(t, h)
+		link := filepath.Join(realDir(t), "l")
+		if err := os.Symlink(sub, link); err != nil {
+			t.Fatal(err)
+		}
+		bs, err := h.boxed(t, sub)
+		b := h.live(t, bs, err)
+		_, err = h.host(t, link)
+		wantBusy(t, err, b.Info().Name)
+	})
+	t.Run("box through a link from outside Desk", func(t *testing.T) {
+		h := newHoldSetup(t)
+		sub, deeper, _ := deskTree(t, h)
+		link := filepath.Join(realDir(t), "l")
+		if err := os.Symlink(sub, link); err != nil {
+			t.Fatal(err)
+		}
+		hs, err := h.host(t, deeper)
+		hh := h.live(t, hs, err)
+		_, err = h.boxed(t, link)
+		wantBusy(t, err, hh.Info().Name)
+	})
+	t.Run("dot dot and a trailing slash", func(t *testing.T) {
+		h := newHoldSetup(t)
+		sub, deeper, other := deskTree(t, h)
+		bs, err := h.boxed(t, sub+"/")
+		b := h.live(t, bs, err)
+		_, err = h.host(t, filepath.Join(other, "..", "sub", "deeper")+"/")
+		wantBusy(t, err, b.Info().Name)
+		_, err = h.host(t, deeper)
+		wantBusy(t, err, b.Info().Name)
+		hs, err := h.host(t, filepath.Join(sub, "..", "other"))
+		h.live(t, hs, err) // lands in Desk/other: no overlap
+	})
+	t.Run("a link inside Desk", func(t *testing.T) {
+		h := newHoldSetup(t)
+		sub, deeper, _ := deskTree(t, h)
+		hostLink := filepath.Join(h.dp, "hl")
+		if err := os.Symlink(deeper, hostLink); err != nil {
+			t.Fatal(err)
+		}
+		hs, err := h.host(t, hostLink)
+		hh := h.live(t, hs, err)
+		_, err = h.boxed(t, sub)
+		wantBusy(t, err, hh.Info().Name)
+	})
+}
+
+// Desk not recorded: a boxed session inside it takes no hold, as a Host one.
+func TestDeskHoldBoxInsideUnrecordedDeskTakesNoHold(t *testing.T) {
+	h := newHoldSetup(t)
+	h.fd.recorded = false
+	sub, _, _ := deskTree(t, h)
+	hs, err := h.host(t, sub)
+	h.live(t, hs, err)
+	bs, err := h.boxed(t, sub)
+	h.live(t, bs, err)
+	h.noPending(t)
+}
+
+// A boxed spawn in Desk/sub that is in flight refuses a Host spawn in Desk/sub
+// and not one in Desk, and the other way round. A dropped reservation frees it.
+func TestDeskHoldPendingByPath(t *testing.T) {
+	h := newHoldSetup(t)
+	sub, deeper, _ := deskTree(t, h)
+
+	drop := h.pend(deskUse{role: deskRoleBox, path: sub})
+	_, err := h.host(t, sub)
+	wantBusy(t, err)
+	_, err = h.host(t, deeper)
+	wantBusy(t, err)
+	hs, err := h.host(t, h.dp)
+	h.live(t, hs, err)
+	drop()
+	if err := h.m.Kill(hs.ID); err != nil {
+		t.Fatal(err)
+	}
+	waitStatus(t, hs, statusExited, 5*time.Second)
+
+	drop = h.pend(deskUse{role: deskRoleHost, path: sub})
+	_, err = h.boxed(t, sub)
+	wantBusy(t, err)
+	bs, err := h.boxed(t, deeper)
+	h.live(t, bs, err) // a box below the Host folder: git in sub does not walk into deeper
+	drop()
+	if err := h.m.Kill(bs.ID); err != nil {
+		t.Fatal(err)
+	}
+	waitStatus(t, bs, statusExited, 5*time.Second)
+
+	drop = h.pend(deskUse{role: deskRoleHost, path: h.dp})
+	bs, err = h.boxed(t, sub)
+	h.live(t, bs, err) // a Host session in Desk itself and a box in sub
+	drop()
+	h.noPending(t)
+}
+
+// Opposite spawns that overlap, started together, never both pass; ones that do
+// not overlap both run.
+func TestDeskHoldConcurrentOverlappingNeverBothRun(t *testing.T) {
+	for i := 0; i < 20; i++ {
+		h := newHoldSetup(t)
+		sub, deeper, _ := deskTree(t, h)
+		var wg sync.WaitGroup
+		res := make([]error, 2)
+		sess := make([]*Session, 2)
+		for k := 0; k < 2; k++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				if k == 0 {
+					sess[k], res[k] = h.host(t, deeper)
+				} else {
+					sess[k], res[k] = h.boxed(t, sub)
+				}
+			}()
+		}
+		wg.Wait()
+		for _, s := range sess {
+			if s != nil {
+				s := s
+				t.Cleanup(func() { _ = h.m.Kill(s.ID) })
+			}
+		}
+		if res[0] == nil && res[1] == nil {
+			t.Fatalf("round %d: a host and a boxed session both started in Desk/sub", i)
+		}
+		for _, err := range res {
+			if err != nil {
+				wantBusy(t, err)
+			}
+		}
+		h.noPending(t)
+	}
+	// Opposite uses that do not overlap both start.
+	h := newHoldSetup(t)
+	sub, _, _ := deskTree(t, h)
+	hs, err := h.host(t, h.dp)
+	h.live(t, hs, err)
+	bs, err := h.boxed(t, sub)
+	h.live(t, bs, err)
+	h.noPending(t)
+}
+
+// The Host start in Desk/sub passes its own folder to the box layer, not Desk's:
+// a box in Desk/other is not asked about, and the claim is for cwd.
+func TestDeskHoldClaimsTheHostFolder(t *testing.T) {
+	h := newHoldSetup(t)
+	sub, deeper, other := deskTree(t, h)
+	for _, cwd := range []string{h.dp, sub, deeper} {
+		h.boxes.mu.Lock()
+		h.boxes.claims = nil
+		h.boxes.mu.Unlock()
+		hs, err := h.host(t, cwd)
+		h.live(t, hs, err)
+		if len(h.boxes.claims) != 1 || h.boxes.claims[0] != cwd {
+			t.Fatalf("Host in %s: claims = %v, want exactly that folder", cwd, h.boxes.claims)
+		}
+	}
+	// A boxed spawn inside Desk claims nothing (no box is stopped for a boxed start).
+	h.boxes.mu.Lock()
+	h.boxes.claims = nil
+	h.boxes.mu.Unlock()
+	bs, err := h.boxed(t, other)
+	h.live(t, bs, err)
+	if len(h.boxes.claims) != 0 {
+		t.Fatalf("a boxed spawn claimed %v", h.boxes.claims)
+	}
+}
+
+// The Host spawn's box claim is on Desk's own spelling, the one box labels are
+// written in: a spelling that reaches Desk, or a folder of it, through a link
+// is claimed as the folder below Desk's path, not as the user typed it.
+func TestDeskHoldClaimsOnDesksOwnSpelling(t *testing.T) {
+	h := newHoldSetup(t)
+	sub, deeper, _ := deskTree(t, h)
+	out := realDir(t)
+	toDesk, toSub := filepath.Join(out, "d"), filepath.Join(out, "s")
+	if err := os.Symlink(h.dp, toDesk); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(sub, toSub); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		cwd, want string
+		missing   bool // the folder does not exist: the claim is asked whatever the spawn's outcome
+	}{
+		{toDesk, h.dp, false},
+		{toSub, sub, false},
+		{filepath.Join(toSub, "deeper"), deeper, false},
+		{filepath.Join(sub, "new", "x"), filepath.Join(sub, "new", "x"), true}, // only a spelling inside Desk is read as inside Desk while it does not exist
+		{filepath.Join(h.dp, "..", filepath.Base(h.dp), "sub"), sub, false},
+	} {
+		h.boxes.mu.Lock()
+		h.boxes.claims = nil
+		h.boxes.mu.Unlock()
+		if c.missing {
+			if _, err := os.Stat(c.want); err == nil {
+				t.Fatalf("%s exists", c.want)
+			}
+			if hs, err := h.host(t, c.cwd); err == nil {
+				t.Cleanup(func() { _ = h.m.Kill(hs.ID) })
+			}
+		} else {
+			hs, err := h.host(t, c.cwd)
+			h.live(t, hs, err)
+		}
+		if len(h.boxes.claims) != 1 || h.boxes.claims[0] != c.want {
+			t.Fatalf("Host in %s: claims = %v, want %s", c.cwd, h.boxes.claims, c.want)
+		}
+	}
+}
+
+// A clone session, and a session in a private copy, whose box folder is inside a
+// recorded Desk is a boxed use of that folder like any other: it and a Host
+// session in that folder or below never run at once. Both orders.
+// A clone whose box folder is outside Desk is held like a boxed session there
+// (#404): a live Host Desk session at Desk/a -> out/l -> Desk/other refuses a
+// clone over out, and a clone off that walk starts.
+func TestDeskHoldCloneOutsideDeskOnAHostSessionsWalk(t *testing.T) {
+	for _, c := range []struct {
+		name    string
+		onWalk  bool
+		refused bool
+	}{
+		{"a clone over the link's folder", true, true},
+		{"a clone off the walk", false, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			home := realDir(t)
+			dp := filepath.Join(home, "desk")
+			inner := filepath.Join(dp, "other")
+			out := filepath.Join(home, "out")
+			off := filepath.Join(home, "off")
+			for _, d := range []string{inner, out, off} {
+				if err := os.MkdirAll(d, 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.Symlink(inner, filepath.Join(out, "l")); err != nil {
+				t.Fatal(err)
+			}
+			a := filepath.Join(dp, "a")
+			if err := os.Symlink(filepath.Join(out, "l"), a); err != nil {
+				t.Fatal(err)
+			}
+			dir := off
+			if c.onWalk {
+				dir = out
+			}
+			l, _ := testCloneLauncher(t, config.RuntimeBox)
+			l.clone.Dir = dir
+			fd := &fakeDesk{path: dp, name: "desk", recorded: true, prep: desk.Prepared{Mounts: deskMounts(dp)}}
+			m, _ := cloneManager(t, l, &fakeCloneHooks{})
+			m.SetDesk(fd)
+			hs, err := m.Spawn(launcher.SpawnSpec{Agent: "desk", Runtime: config.RuntimeHost, Cwd: a})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = m.Kill(hs.ID) })
+			cs, err := m.Spawn(launcher.SpawnSpec{Agent: "clone", Runtime: config.RuntimeBox, Cwd: dir})
+			if c.refused {
+				wantBusy(t, err, hs.Info().Name)
+				return
+			}
+			if err != nil {
+				t.Fatalf("a clone off the Host session's walk: %v", err)
+			}
+			t.Cleanup(func() { _ = m.Kill(cs.ID) })
+		})
+	}
+}
+
+func TestDeskHoldCloneInsideDesk(t *testing.T) {
+	setup := func(t *testing.T) (*Manager, string, string) {
+		t.Helper()
+		home := realDir(t)
+		dp := filepath.Join(home, "desk")
+		sub := filepath.Join(dp, "sub")
+		if err := os.MkdirAll(filepath.Join(sub, "deeper"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		l, _ := testCloneLauncher(t, config.RuntimeBox)
+		l.clone.Dir = sub
+		fd := &fakeDesk{path: dp, name: "desk", recorded: true, prep: desk.Prepared{Mounts: deskMounts(dp)}}
+		m, _ := cloneManager(t, l, &fakeCloneHooks{})
+		m.SetDesk(fd)
+		return m, dp, sub
+	}
+	cloneSpawn := func(m *Manager, sub string) (*Session, error) {
+		return m.Spawn(launcher.SpawnSpec{Agent: "clone", Runtime: config.RuntimeBox, Cwd: sub})
+	}
+	hostSpawn := func(m *Manager, cwd string) (*Session, error) {
+		return m.Spawn(launcher.SpawnSpec{Agent: "desk", Runtime: config.RuntimeHost, Cwd: cwd})
+	}
+	t.Run("Host first, then a clone in the same folder", func(t *testing.T) {
+		m, _, sub := setup(t)
+		hs, err := hostSpawn(m, sub)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = m.Kill(hs.ID) })
+		_, err = cloneSpawn(m, sub)
+		wantBusy(t, err, hs.Info().Name)
+	})
+	t.Run("a clone first, then Host in the folder and below it", func(t *testing.T) {
+		m, _, sub := setup(t)
+		cs, err := cloneSpawn(m, sub)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = m.Kill(cs.ID) })
+		for _, cwd := range []string{sub, filepath.Join(sub, "deeper")} {
+			_, err = hostSpawn(m, cwd)
+			wantBusy(t, err, cs.Info().Name)
+		}
+	})
+	t.Run("a clone in Desk/sub and Host in Desk run together", func(t *testing.T) {
+		m, dp, sub := setup(t)
+		cs, err := cloneSpawn(m, sub)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = m.Kill(cs.ID) })
+		hs, err := hostSpawn(m, dp)
+		if err != nil {
+			t.Fatalf("Host in Desk with a clone in Desk/sub: %v", err)
+		}
+		t.Cleanup(func() { _ = m.Kill(hs.ID) })
+	})
+	t.Run("the clone's reservation is released once it is published", func(t *testing.T) {
+		m, _, sub := setup(t)
+		cs, err := cloneSpawn(m, sub)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = m.Kill(cs.ID) })
+		m.mu.Lock()
+		left := len(m.deskPending)
+		m.mu.Unlock()
+		if left != 0 {
+			t.Fatalf("%d reservations left after the clone session was published", left)
+		}
+	})
+	t.Run("Host in Desk first, then a clone whose folder holds Desk", func(t *testing.T) {
+		home := realDir(t)
+		work := filepath.Join(home, "work")
+		dp := filepath.Join(work, "desk")
+		if err := os.MkdirAll(dp, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		l, _ := testCloneLauncher(t, config.RuntimeBox)
+		l.clone.Dir = work
+		fd := &fakeDesk{path: dp, name: "desk", recorded: true, prep: desk.Prepared{Mounts: deskMounts(dp)}}
+		m, _ := cloneManager(t, l, &fakeCloneHooks{})
+		m.SetDesk(fd)
+		hs, err := m.Spawn(launcher.SpawnSpec{Agent: "desk", Runtime: config.RuntimeHost, Cwd: dp})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = m.Kill(hs.ID) })
+		_, err = m.Spawn(launcher.SpawnSpec{Agent: "clone", Runtime: config.RuntimeBox, Cwd: work})
+		wantBusy(t, err, hs.Info().Name)
+		if fd.calls != 1 {
+			t.Fatalf("Desk prepared %d times: a clone spawn must not prepare it", fd.calls)
+		}
+	})
+	t.Run("Host in Desk first, then a private copy whose folder holds Desk", func(t *testing.T) {
+		home := realDir(t)
+		work := filepath.Join(home, "work")
+		dp := filepath.Join(work, "desk")
+		if err := os.MkdirAll(filepath.Join(work, ".git"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(dp, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		l := cloneLauncher{tieredLauncher: tieredLauncher{argv: []string{"sh", "-c", "sleep 30"}, runtime: config.RuntimeBox}}
+		m, _ := cloneManager(t, l, &fakeCloneHooks{copyDir: work})
+		m.SetDesk(&fakeDesk{path: dp, name: "desk", recorded: true, prep: desk.Prepared{Mounts: deskMounts(dp)}})
+		hs, err := m.Spawn(launcher.SpawnSpec{Agent: "desk", Runtime: config.RuntimeHost, Cwd: dp})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = m.Kill(hs.ID) })
+		_, err = m.Spawn(launcher.SpawnSpec{Agent: "other", Runtime: config.RuntimeBox, Cwd: work, ParentID: "clone-1"})
+		wantBusy(t, err, hs.Info().Name)
+	})
+	t.Run("a private copy inside Desk", func(t *testing.T) {
+		home := realDir(t)
+		dp := filepath.Join(home, "desk")
+		repo := filepath.Join(dp, "sub", "repo")
+		if err := os.MkdirAll(filepath.Join(repo, ".git"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		l := cloneLauncher{tieredLauncher: tieredLauncher{argv: []string{"sh", "-c", "sleep 30"}, runtime: config.RuntimeBox}}
+		m, _ := cloneManager(t, l, &fakeCloneHooks{copyDir: repo})
+		m.SetDesk(&fakeDesk{path: dp, name: "desk", recorded: true})
+		h := &holdSetup{m: m, dp: dp}
+		drop := h.pend(deskUse{role: deskRoleHost, path: repo})
+		_, err := m.Spawn(launcher.SpawnSpec{Agent: "desk", Runtime: config.RuntimeBox, Cwd: repo, ParentID: "clone-1"})
+		wantBusy(t, err)
+		drop()
+		bs, err := m.Spawn(launcher.SpawnSpec{Agent: "desk", Runtime: config.RuntimeBox, Cwd: repo, ParentID: "clone-1"})
+		if err != nil {
+			t.Fatalf("private-copy spawn with no Host session: %v", err)
+		}
+		t.Cleanup(func() { _ = m.Kill(bs.ID) })
+		h.noPending(t)
+		// The live private-copy session is a boxed use of its folder: it stays in
+		// the snapshot holdDesk compares (a Host spawn in that folder is also met
+		// by the .git refusal first, so the comparison is made directly).
+		u := deskUseOf(m.desk, config.RuntimeBox, "desk", repo)
+		if u.role != deskRoleBox || u.whole || !deskConflict(u, deskUse{role: deskRoleHost, path: filepath.Join(repo, "x")}) {
+			t.Fatalf("use of a private copy inside Desk = %+v", u)
+		}
+	})
 }
 
 func TestDeskGitRefusalAppliesInsideDesk(t *testing.T) {
@@ -1282,15 +1818,240 @@ func TestDeskHoldBoxHoldingNotReadyDeskIsHeld(t *testing.T) {
 	h.noPending(t)
 }
 
-// A conflict with only a spawn in flight is worded as such: nothing to stop.
+// A conflict with only a spawn in flight is worded as such: no session to name, so the step is to stop it once it has started.
 func TestDeskHoldPendingOnlyWording(t *testing.T) {
 	h := newHoldSetup(t)
-	h.m.mu.Lock()
-	h.m.deskPending[deskRoleBox] = 1
-	h.m.mu.Unlock()
+	defer h.pend(deskUse{role: deskRoleBox, whole: true, path: h.dp})()
 	_, err := h.host(t, h.dp)
-	wantBusy(t, err, "Another session is starting in Desk", "Try again")
-	if strings.Contains(err.Error(), "Stop ") {
-		t.Fatalf("a starting session cannot be stopped: %q", err)
+	wantBusy(t, err, "Another session is starting in this folder or one that overlaps it",
+		"Once it has started, stop it, then start this session again.")
+	if strings.Contains(err.Error(), "Try again once") {
+		t.Fatalf("waiting does not clear it, the started session refuses the retry: %q", err)
+	}
+}
+
+// A box over Desk/sub can swap any name in it, so a Host session whose folder is
+// reached through a link that sits in Desk/sub can be sent elsewhere by it, even
+// when the folder itself is not in Desk/sub (#404): the link spelled in the path
+// (Desk/sub/link -> Desk/other), and a chain whose middle link sits there
+// (Desk/x -> Desk/sub/y -> Desk/other), which neither spelling shows. Both
+// orders. A link outside Desk/sub to the same folder is not held.
+func TestDeskHoldHostThroughALinkInTheBoxFolder(t *testing.T) {
+	for _, c := range []struct {
+		name    string
+		host    func(sub, other, dp string) string
+		refused bool
+	}{
+		{"a link in the box folder", func(sub, other, dp string) string { return filepath.Join(sub, "link") }, true},
+		{"a chain through a link in the box folder", func(sub, other, dp string) string { return filepath.Join(dp, "x") }, true},
+		{"a link outside the box folder", func(sub, other, dp string) string { return filepath.Join(dp, "plain") }, false},
+	} {
+		for _, hostFirst := range []bool{false, true} {
+			name := c.name + " box first"
+			if hostFirst {
+				name = c.name + " Host first"
+			}
+			t.Run(name, func(t *testing.T) {
+				h := newHoldSetup(t)
+				sub, _, other := deskTree(t, h)
+				for _, l := range [][2]string{
+					{other, filepath.Join(sub, "link")},
+					{filepath.Join(sub, "y"), filepath.Join(h.dp, "x")},
+					{other, filepath.Join(sub, "y")},
+					{other, filepath.Join(h.dp, "plain")},
+				} {
+					if err := os.Symlink(l[0], l[1]); err != nil {
+						t.Fatal(err)
+					}
+				}
+				hostCwd := c.host(sub, other, h.dp)
+				var first, second *Session
+				var err error
+				if hostFirst {
+					first, err = h.host(t, hostCwd)
+					h.live(t, first, err)
+					second, err = h.boxed(t, sub)
+				} else {
+					first, err = h.boxed(t, sub)
+					h.live(t, first, err)
+					second, err = h.host(t, hostCwd)
+				}
+				if c.refused {
+					wantBusy(t, err, first.Info().Name)
+				} else {
+					h.live(t, second, err)
+				}
+				h.noPending(t)
+			})
+		}
+	}
+}
+
+// A boxed session outside Desk can still change a link that a live Host Desk
+// session's path walks through: Desk/a -> elsewhere/l -> Desk/other ends inside
+// Desk, so the Host start is allowed, and a box over elsewhere could later point
+// l at a folder holding a .git (#404). The Host side's claim refuses such a box
+// when the box runs first; a boxed spawn after the Host session, or while its
+// spawn is in flight, must be held too. A box outside Desk off the walk is not.
+func TestDeskHoldBoxOutsideDeskOnAHostSessionsWalk(t *testing.T) {
+	setup := func(t *testing.T) (*holdSetup, string, string) {
+		h := newHoldSetup(t)
+		_, _, inner := deskTree(t, h)
+		l := filepath.Join(h.other, "l")
+		if err := os.Symlink(inner, l); err != nil {
+			t.Fatal(err)
+		}
+		a := filepath.Join(h.dp, "a")
+		if err := os.Symlink(l, a); err != nil {
+			t.Fatal(err)
+		}
+		off := realDir(t)
+		return h, a, off
+	}
+	t.Run("Host first, then a box over the link's folder", func(t *testing.T) {
+		h, a, _ := setup(t)
+		hs, err := h.host(t, a)
+		h.live(t, hs, err)
+		_, err = h.boxed(t, h.other)
+		wantBusy(t, err, hs.Info().Name)
+		h.noPending(t)
+	})
+	t.Run("a Host spawn in flight, then a box over the link's folder", func(t *testing.T) {
+		h, a, _ := setup(t)
+		drop := h.pend(deskUse{role: deskRoleHost, path: a})
+		_, err := h.boxed(t, h.other)
+		drop()
+		wantBusy(t, err)
+		h.noPending(t)
+	})
+	t.Run("Host first, then a box off the walk", func(t *testing.T) {
+		h, a, off := setup(t)
+		hs, err := h.host(t, a)
+		h.live(t, hs, err)
+		bs, err := h.boxed(t, off)
+		h.live(t, bs, err)
+		h.noPending(t)
+	})
+	t.Run("a box outside Desk with no Host session", func(t *testing.T) {
+		h, _, _ := setup(t)
+		bs, err := h.boxed(t, h.other)
+		h.live(t, bs, err)
+		h.noPending(t)
+	})
+}
+
+// The Host spawn's claim walks the spelling the session starts at as well as
+// Desk's own (#404): a link on the way that sits in a box's folder is a name that
+// box can change, though Desk's spelling of the folder does not pass it. The box
+// layer walks each (box.ClaimCovering); here, that the session's spelling reaches
+// it whenever it is not Desk's.
+func TestDeskHoldClaimsThroughTheSessionsSpelling(t *testing.T) {
+	h := newHoldSetup(t)
+	sub, _, other := deskTree(t, h)
+	out := realDir(t)
+	toSub := filepath.Join(out, "s")
+	if err := os.Symlink(sub, toSub); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(other, filepath.Join(sub, "link")); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		cwd, claim string
+		also       []string
+	}{
+		{filepath.Join(toSub, "link"), other, []string{filepath.Join(toSub, "link")}},
+		{filepath.Join(sub, "link"), filepath.Join(sub, "link"), nil},
+	} {
+		h.boxes.mu.Lock()
+		h.boxes.claims, h.boxes.claimAlso = nil, nil
+		h.boxes.mu.Unlock()
+		hs, err := h.host(t, c.cwd)
+		h.live(t, hs, err)
+		h.boxes.mu.Lock()
+		claims, also := slices.Clone(h.boxes.claims), slices.Clone(h.boxes.claimAlso)
+		h.boxes.mu.Unlock()
+		if len(claims) != 1 || claims[0] != c.claim || !slices.Equal(also[0], c.also) {
+			t.Fatalf("Host in %s: claims = %q also %q, want %q also %q", c.cwd, claims, also, c.claim, c.also)
+		}
+		// The spelling the claim gets passes Desk/sub, the box folder that holds the link.
+		spelled := append([]string{claims[0]}, also[0]...)
+		w, err := box.WalkPath(spelled[len(spelled)-1])
+		if err != nil || !slices.Contains(w.Looked, sub) {
+			t.Fatalf("the walk of %q does not look in %s: %+v %v", spelled[len(spelled)-1], sub, w, err)
+		}
+		if err := h.m.Kill(hs.ID); err != nil {
+			t.Fatal(err)
+		}
+		waitStatus(t, hs, statusExited, 5*time.Second)
+	}
+}
+
+// A boxed spawn is judged on the folder its box mounts (#404): the spelling is
+// resolved once, the hold judges that folder, and Wrap is told it
+// (BoxKey.Resolved, which box.Wrap refuses to differ from its own resolution).
+// The session's cwd stays as typed. A live boxed session is judged on its box's
+// folder too (its workspace), not on where its cwd leads now: after the link is
+// re-pointed, a Host start in the mounted folder is refused and one where the
+// link now leads is not. A gated Desk spawn tells Wrap Desk's own folder.
+func TestDeskHoldBoxedSpawnJudgesTheFolderItsBoxMounts(t *testing.T) {
+	h := newHoldSetup(t)
+	sub, _, other := deskTree(t, h)
+	link := filepath.Join(realDir(t), "l")
+	if err := os.Symlink(sub, link); err != nil {
+		t.Fatal(err)
+	}
+	var held []deskUse
+	h.boxes.mu.Lock()
+	h.boxes.onWrap = func() {
+		h.m.mu.Lock()
+		defer h.m.mu.Unlock()
+		held = nil
+		for _, p := range h.m.deskPending {
+			held = append(held, *p)
+		}
+	}
+	h.boxes.mu.Unlock()
+	bs, err := h.boxed(t, link)
+	b := h.live(t, bs, err)
+	h.boxes.mu.Lock()
+	key, cwd := h.boxes.lastKey, h.boxes.lastCwd
+	h.boxes.mu.Unlock()
+	if len(held) != 1 || held[0].role != deskRoleBox || held[0].path != sub {
+		t.Fatalf("the hold during Wrap = %+v, want one box use of %s", held, sub)
+	}
+	if key.Resolved != sub || cwd != link || b.Info().Cwd != link {
+		t.Fatalf("Wrap got cwd %q Resolved %q, session cwd %q; want %q, %q, %q", cwd, key.Resolved, b.Info().Cwd, link, sub, link)
+	}
+
+	if err := os.Remove(link); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(other, link); err != nil {
+		t.Fatal(err)
+	}
+	_, err = h.host(t, sub)
+	wantBusy(t, err, b.Info().Name)
+	hs, err := h.host(t, other)
+	h.live(t, hs, err)
+	h.noPending(t)
+
+	// Desk's own folder through a link: Wrap is told Desk's folder, where the
+	// spawn now runs.
+	toDesk := filepath.Join(realDir(t), "d")
+	if err := os.Symlink(h.dp, toDesk); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.m.Kill(hs.ID); err != nil {
+		t.Fatal(err)
+	}
+	waitStatus(t, hs, statusExited, 5*time.Second)
+	gs, err := h.boxed(t, toDesk)
+	h.live(t, gs, err)
+	h.boxes.mu.Lock()
+	key, cwd = h.boxes.lastKey, h.boxes.lastCwd
+	h.boxes.mu.Unlock()
+	if key.Resolved != h.dp || cwd != h.dp {
+		t.Fatalf("gated Desk spawn: Wrap got cwd %q Resolved %q, want %q for both", cwd, key.Resolved, h.dp)
 	}
 }

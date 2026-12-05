@@ -1380,3 +1380,36 @@ func TestInPlaceGuardFilesIsACopy(t *testing.T) {
 		t.Fatalf("a change to the returned slice reached the list: %q", b)
 	}
 }
+
+// BoxKey.Resolved (#404): the session layer judged the spawn (its Desk hold) on
+// the folder it resolved; Wrap resolves again. A workspace that now leads
+// anywhere else (a link on the path was re-pointed in between) is refused before
+// anything is created; one that still leads there starts as before.
+func TestWrapRefusesAWorkspaceThatNoLongerLeadsWhereItWasJudged(t *testing.T) {
+	ctx := context.Background()
+	m, f := newTestManagerWithFake(t)
+	root := realTemp(t)
+	judged, other := filepath.Join(root, "sub"), filepath.Join(root, "other")
+	mkdirs(t, judged, other)
+	link := filepath.Join(root, "l")
+	symlink(t, judged, link)
+	if _, _, _, err := m.Wrap(ctx, link, "s1", BoxKey{Resolved: judged}, []string{"sh"}, nil, nil); err != nil {
+		t.Fatalf("a workspace that leads where it was judged: %v", err)
+	}
+	runs := f.runs()
+	if err := os.Remove(link); err != nil {
+		t.Fatal(err)
+	}
+	symlink(t, other, link)
+	_, _, _, err := m.Wrap(ctx, link, "s2", BoxKey{Resolved: judged}, []string{"sh"}, nil, nil)
+	if !errors.Is(err, ErrUnboxableWorkspace) || !strings.Contains(err.Error(), "changed since the spawn was checked") {
+		t.Fatalf("a re-pointed workspace: err = %v, want the changed-folder refusal", err)
+	}
+	if f.runs() != runs {
+		t.Fatalf("a refused workspace started a box, runs %d -> %d", runs, f.runs())
+	}
+	// Unset: Wrap's own resolution is all there is, as before.
+	if _, _, _, err := m.Wrap(ctx, link, "s3", BoxKey{}, []string{"sh"}, nil, nil); err != nil {
+		t.Fatalf("no Resolved: %v", err)
+	}
+}

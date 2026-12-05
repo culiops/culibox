@@ -157,6 +157,49 @@ func Below(deskPath, cwd string, fold bool) bool {
 	return false
 }
 
+// Contains: a box whose workspace is ws can change what git run by a Host
+// session in p reads (#404). A box can change any name in a folder it can
+// write, so that is: p leads to ws or a folder below it, or the walk that
+// resolves p (box.WalkPath) looks a name up in ws or a folder below it, where
+// the box can swap that name for a link and send p elsewhere (a link in p's
+// spelling, or one a chain of links passes through, that sits in ws). By
+// identity: ws, read with symlinks followed, is p as spelled, where the walk
+// ends, a folder it looked in, or a parent of one of them; lexical
+// (case-folded when fold is set) only when ws's identity cannot be read. A p
+// that does not exist yet is decided by its nearest folder that does and its
+// spelling. A walk that cannot finish (a link loop, a name that cannot be
+// read) is covered: where p leads cannot be told.
+func Contains(ws, p string, fold bool) bool {
+	w, err := box.WalkPath(p)
+	if err != nil {
+		return true
+	}
+	forms := append([]string{filepath.Clean(p)}, w.Forms()...)
+	if wst := statOf(ws); wst != nil {
+		seen := map[string]bool{}
+		for _, f := range forms {
+			for _, a := range ancestors(f) {
+				if seen[a] {
+					continue
+				}
+				seen[a] = true
+				if st := statOf(a); st != nil && os.SameFile(st, wst) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	for _, wf := range pathForms(ws) {
+		for _, f := range forms {
+			if box.Within(f, wf, fold) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // RelUnder is p's path below the folder ws, by identity: the rel for which
 // ws/rel is p, found as the ancestor of p (as spelled, then as resolved) that is
 // ws. False when no ancestor of p is ws, or either cannot be read.

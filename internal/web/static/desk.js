@@ -189,7 +189,7 @@ function dkReadFailText(e) {
 }
 
 // dkRestartNamed: a restart refusal whose message the restart toast shows as it is. desk_busy (#404: a boxed and a Host session
-// in Desk at once) and desk_git are 409 too, and the row is ended, so the generic "only an ended session" line would be false.
+// on overlapping folders of Desk at once) and desk_git are 409 too, and the row is ended, so the generic "only an ended session" line would be false.
 function dkRestartNamed(status, code) {
   return (status === 409 && ["desk_not_ready", "desk_busy", "desk_git"].includes(code)) || (status === 500 && code === "desk_guides");
 }

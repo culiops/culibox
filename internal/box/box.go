@@ -848,6 +848,13 @@ type BoxKey struct {
 	// Every guard is derived as for any in-place workspace. Set by the session
 	// layer from the clone hooks' positive match. Not identity: nameFor ignores it.
 	CopyDir string
+	// Resolved is the workspace as the caller resolved it to judge the spawn
+	// (the session layer's Desk hold, #404); "" = none. Not identity: nameFor
+	// ignores it. When set, Wrap refuses, before anything is created, unless its
+	// own resolution of the workspace is exactly this path: a link on the path
+	// changed in between must not have the box mount a folder the caller did not
+	// judge.
+	Resolved string
 	// Context is config.ContextHash of the profile's context_paths ("" = none).
 	// It is part of the identity for the same reason Clone's hash is: reuseMounts
 	// compares in-box destinations only, so a changed list must not land in a box
@@ -1288,6 +1295,10 @@ func (m *Manager) Wrap(ctx context.Context, cwd, sessionID string, key BoxKey, a
 			return nil, nil, "", refuseUnboxable(cwd, reason, serr)
 		}
 		return nil, nil, "", err
+	}
+	if key.Resolved != "" && real != key.Resolved {
+		return nil, nil, "", fmt.Errorf("%w: %s leads to %s, not to %s where the spawn was checked: the folder changed since the spawn was checked. "+
+			"Start the session again", ErrUnboxableWorkspace, cwd, real, key.Resolved)
 	}
 	ws, err := workspaceAt(cwd, real, workspaceID)
 	if err != nil {
@@ -2406,7 +2417,7 @@ type GrantBlock struct {
 // It only reads: an idle box of this instance is not reported, because the
 // grant (ClaimForGrant) removes it.
 func (m *Manager) GrantBlocker(ctx context.Context, cwd, self string) (GrantBlock, error) {
-	return m.grantBlock(ctx, cwd, self, false)
+	return m.grantBlock(ctx, self, false, overlapJudge(cwd))
 }
 
 // ClaimForGrant is the grant's own check (spec correction 8, #325): as
@@ -2422,8 +2433,83 @@ func (m *Manager) ClaimForGrant(ctx context.Context, cwd, self string) (GrantBlo
 		return GrantBlock{}, fmt.Errorf("box: waiting for a box operation to finish: %w", err)
 	}
 	defer m.opMu.Unlock()
-	return m.grantBlock(ctx, cwd, self, true)
+	return m.grantBlock(ctx, self, true, overlapJudge(cwd))
 }
+
+// ClaimCovering is the Host side of the Desk hold (#404): a Host session in cwd
+// reads the folders from cwd up, a box can write its workspace and everything
+// below it, and it can swap any name in there for a link. So a box matters when
+// its workspace is, or holds, the folder cwd leads to or any folder the walk
+// that resolves cwd looks a name up in (WalkPath): a link in cwd's spelling that
+// sits in the box's folder, or one a chain of links passes through there. also
+// are other spellings of the same folder, each judged by its own walk (the Host
+// spawn passes the folder under Desk's own path as cwd, and the spelling the
+// session starts at in also). Box labels are compared as spelled (symlinks
+// resolved, as Wrap writes them), ignoring case on macOS. It is ClaimForGrant
+// (under opMu; an idle box of this instance in the way is removed; a live box,
+// another instance's box, an unreadable or unlabelled row blocks) with that
+// match. A box whose workspace covers none of those folders (one below cwd's
+// folder, say) is left alone: git run in cwd never walks into it. A folder that
+// does not exist yet is judged through its nearest parent that does. A walk
+// that cannot finish (a link loop, a name that cannot be read) is an error:
+// where the Host session would start cannot be told.
+func (m *Manager) ClaimCovering(ctx context.Context, cwd, self string, also ...string) (GrantBlock, error) {
+	if err := m.lockOp(ctx); err != nil {
+		return GrantBlock{}, fmt.Errorf("box: waiting for a box operation to finish: %w", err)
+	}
+	defer m.opMu.Unlock()
+	return m.grantBlock(ctx, self, true, coveringJudge(append([]string{cwd}, also...), runtime.GOOS == "darwin"))
+}
+
+// judge reads the folder a claim is about, under opMu: real names it in the
+// refusals, and hit says whether a box over the workspace ws matters for it.
+type judge func() (real string, hit func(ws string) bool, err error)
+
+// overlapJudge is the write window's (ClaimForGrant, GrantBlocker): cwd resolved,
+// and a box matters when its workspace overlaps it either way (a window covers
+// everything below its folder).
+func overlapJudge(cwd string) judge {
+	return func() (string, func(string) bool, error) {
+		real, err := filepath.EvalSymlinks(cwd)
+		if err != nil {
+			return "", nil, fmt.Errorf("box: resolving workspace %q: %w", cwd, err)
+		}
+		return real, func(ws string) bool { return Overlaps(ws, real) }, nil
+	}
+}
+
+// coveringJudge is ClaimCovering's: each path is walked (WalkPath), and a box
+// matters when its workspace covers where a walk ends or a folder one looked a
+// name up in. real is where the first path's walk ends.
+func coveringJudge(paths []string, fold bool) judge {
+	return func() (string, func(string) bool, error) {
+		var real string
+		var forms []string
+		for i, p := range paths {
+			w, err := WalkPath(p)
+			if err != nil {
+				return "", nil, fmt.Errorf("box: resolving %q: %w", p, err)
+			}
+			if i == 0 {
+				real = w.Folder
+			}
+			forms = append(forms, w.Forms()...)
+		}
+		return real, func(ws string) bool {
+			for _, f := range forms {
+				if workspaceCovers(ws, f, fold) {
+					return true
+				}
+			}
+			return false
+		}, nil
+	}
+}
+
+// workspaceCovers is whether a box over ws can write folder: folder is ws or
+// below it, compared by whole components, ignoring case when fold is set (macOS,
+// like Overlaps).
+func workspaceCovers(ws, folder string, fold bool) bool { return pathWithin(folder, ws, fold) }
 
 // lockOp takes opMu, or returns ctx's error if ctx ends first. An abandoned
 // wait still takes the lock when it frees up, and gives it straight back.
@@ -2448,12 +2534,13 @@ func (m *Manager) lockOp(ctx context.Context) error {
 	}
 }
 
-// grantBlock is GrantBlocker (remove false: read only) and ClaimForGrant
-// (remove true; caller holds opMu).
-func (m *Manager) grantBlock(ctx context.Context, cwd, self string, remove bool) (GrantBlock, error) {
-	real, err := filepath.EvalSymlinks(cwd)
+// grantBlock is GrantBlocker (remove false: read only), ClaimForGrant and
+// ClaimCovering (remove true; caller holds opMu). judge reads the folder and says
+// which boxes matter.
+func (m *Manager) grantBlock(ctx context.Context, self string, remove bool, judge judge) (GrantBlock, error) {
+	real, hit, err := judge()
 	if err != nil {
-		return GrantBlock{}, fmt.Errorf("box: resolving workspace %q: %w", cwd, err)
+		return GrantBlock{}, err
 	}
 	boxes, err := m.opts.Client.ListBoxes(ctx, LabelInstance)
 	if err != nil {
@@ -2481,7 +2568,7 @@ func (m *Manager) grantBlock(ctx context.Context, cwd, self string, remove bool)
 			return GrantBlock{Why: fmt.Sprintf("container %q carries CuliBox labels that cannot be read, so it may use %s; remove it first", b.Name, real)}, nil
 		case !knownWorkspace(b.Workspace):
 			return GrantBlock{Why: fmt.Sprintf("a box (instance %s) has no usable workspace label, so it may use %s; stop it first", b.Instance, real)}, nil
-		case !Overlaps(b.Workspace, real):
+		case !hit(b.Workspace):
 			continue
 		case !b.Claims:
 			return GrantBlock{Why: fmt.Sprintf("a box started by an older CuliBox (instance %s) uses %s; stop it or upgrade that instance first", b.Instance, b.Workspace)}, nil

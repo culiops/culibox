@@ -1959,9 +1959,9 @@ type Manager struct {
 	// desk is the Desk folder (SetDesk): a spawn in it is prepared, and none
 	// may be in its guides folder. Nil: neither applies.
 	desk DeskPrep
-	// deskPending counts, per deskRole, the spawns that hold a Desk reservation
-	// and are not yet published (holdDesk). Guarded by mu.
-	deskPending [3]int
+	// deskPending is the uses of the spawns that hold a Desk reservation and are
+	// not yet published (holdDesk). Guarded by mu; each entry is dropped once.
+	deskPending []*deskUse
 
 	// boxedRecorder persists a workspace as box-written before a boxed Wrap
 	// starts a box in it. Nil = nothing is recorded (tests, hosts without
@@ -2600,7 +2600,18 @@ func (m *Manager) Spawn(spec launcher.SpawnSpec) (*Session, error) {
 	m.mu.Lock()
 	dk := m.desk
 	m.mu.Unlock()
-	atDesk, inGuides := deskFolder(dk, spec.Cwd)
+	// deskCwd is the folder the Desk checks below judge (#404). For a boxed spawn
+	// it is the folder its box mounts, resolved once here (boxMountOf): Wrap is
+	// told it (BoxKey.Resolved) and refuses when its own resolution differs, so a
+	// link on the path changed in between cannot have the box mount a folder
+	// these checks did not judge. A Host spawn starts at spec.Cwd as spelled, and
+	// is judged on it. spec.Cwd itself (shown, saved) does not change.
+	deskCwd, boxMount := spec.Cwd, ""
+	if dk != nil && runtime == config.RuntimeBox && spec.Cwd != "" && absErr == nil {
+		boxMount = boxMountOf(spec.Cwd)
+		deskCwd = boxMount
+	}
+	atDesk, inGuides := deskFolder(dk, deskCwd)
 	if inGuides {
 		return nil, desk.GuidesWorkspaceError(spec.Cwd)
 	}
@@ -2718,13 +2729,14 @@ func (m *Manager) Spawn(spec launcher.SpawnSpec) (*Session, error) {
 	var startNotice string
 	deskGate := false
 	// The Desk reservation (#404), held until the new session is published or the
-	// spawn fails, so a spawn of the other tier started meanwhile refuses.
+	// spawn fails, so a spawn of the other tier on an overlapping folder started
+	// meanwhile refuses.
 	releaseDesk := func() {}
 	defer func() { releaseDesk() }()
 	if dk != nil && cl == nil && copyDir == "" {
 		gate := atDesk && gatesDesk(dk, spec.Agent)
 		deskGate = gate
-		holds := !gate && runtime == config.RuntimeBox && deskHolds(dk, spec.Cwd)
+		holds := !gate && runtime == config.RuntimeBox && deskHolds(dk, deskCwd)
 		if gate || holds {
 			p, err := prepareDesk(dk, spec.Agent)
 			switch {
@@ -2740,7 +2752,7 @@ func (m *Manager) Spawn(spec launcher.SpawnSpec) (*Session, error) {
 				if runtime != config.RuntimeBox {
 					role = deskRoleHost
 				}
-				rel, herr := m.takeDeskHold(dk, role, spec.Cwd)
+				rel, herr := m.takeDeskHold(dk, deskUse{role: role, whole: role == deskRoleBox, path: deskCwd})
 				if herr != nil {
 					return nil, herr
 				}
@@ -2749,13 +2761,18 @@ func (m *Manager) Spawn(spec launcher.SpawnSpec) (*Session, error) {
 				if gate {
 					spec.Cwd = dk.Path()
 					absCwd = spec.Cwd
+					if boxMount != "" {
+						// Desk's own path is what the box mounts now. The hold
+						// is for the whole of Desk, whatever the spelling.
+						boxMount = boxMountOf(spec.Cwd)
+					}
 				} else {
-					deskMounts = mountsInWorkspace(spec.Cwd, deskMounts)
+					deskMounts = mountsInWorkspace(deskCwd, deskMounts)
 				}
 			case holds && errors.Is(err, desk.ErrNotReady):
 				// Desk is not CuliBox's (nothing to mount), but the box still can
 				// write the folder a Host Desk session may be using.
-				rel, herr := m.takeDeskHold(dk, deskRoleBox, spec.Cwd)
+				rel, herr := m.takeDeskHold(dk, deskUse{role: deskRoleBox, whole: true, path: deskCwd})
 				if herr != nil {
 					return nil, herr
 				}
@@ -2772,7 +2789,51 @@ func (m *Manager) Spawn(spec launcher.SpawnSpec) (*Session, error) {
 			} else if gf != "" {
 				return nil, desk.GitInDeskError(gf)
 			}
-			rel, herr := m.takeDeskHold(dk, deskRoleHost, spec.Cwd)
+			rel, herr := m.takeDeskHold(dk, deskUse{role: deskRoleHost, path: spec.Cwd})
+			if herr != nil {
+				return nil, herr
+			}
+			releaseDesk = rel
+		} else if runtime == config.RuntimeBox && deskInside(dk, deskCwd) {
+			// A boxed session in a folder inside Desk can write what git run by a
+			// Host session in that folder, or below it, walks up through. Desk is
+			// not prepared and no mount is taken (the folder cannot reach guides/ or
+			// the marker; guides/ itself is refused above): only the hold, against
+			// the Host sessions that folder covers.
+			rel, herr := m.takeDeskHold(dk, deskUse{role: deskRoleBox, path: deskCwd})
+			if herr != nil {
+				return nil, herr
+			}
+			releaseDesk = rel
+		} else if runtime == config.RuntimeBox {
+			// A boxed session outside Desk can still change any name in its
+			// folder, so a Host Desk session whose path is resolved through that
+			// folder (a link there, or a chain through one, that ends back in
+			// Desk) would follow where the box points it. The Host side's claim
+			// refuses such a box when it runs first; this holds the other order and
+			// a Host spawn in flight. Only Host Desk sessions are compared, each by
+			// the walk of its path, so a box off every such walk is not held.
+			rel, herr := m.takeDeskHold(dk, deskUse{role: deskRoleBox, path: deskCwd})
+			if herr != nil {
+				return nil, herr
+			}
+			releaseDesk = rel
+		}
+	} else if dk != nil {
+		// A clone or private-copy session: the folder its box mounts writable is
+		// spec.Cwd (a clone's is its clone directory). It makes the use of Desk
+		// that deskUseOf reads for a live session of that folder, so a box use
+		// (inside Desk, or in a folder that holds it) and a Host session on an
+		// overlapping folder never run at once. Nothing is prepared and nothing is
+		// mounted: the copy is not Desk, and guides/ is refused above.
+		u := deskUseOf(dk, runtime, spec.Agent, deskCwd)
+		if u.role != deskRoleBox && runtime == config.RuntimeBox {
+			// Outside Desk: held against the Host Desk sessions whose path is
+			// resolved through its folder, as for a boxed session above.
+			u = deskUse{role: deskRoleBox, path: deskCwd}
+		}
+		if u.role == deskRoleBox {
+			rel, herr := m.takeDeskHold(dk, u)
 			if herr != nil {
 				return nil, herr
 			}
@@ -2979,7 +3040,7 @@ func (m *Manager) Spawn(spec launcher.SpawnSpec) (*Session, error) {
 		spawnBoxes = boxes
 		// Profile is not identity: it names the conversations folder a box this
 		// spawn creates mounts (#330), shared by the profile's boxes in this folder.
-		key := box.BoxKey{Account: acctName, PartialMounts: bundleFailed, Clone: cloneMounts, PreTrust: preTrust, NoImports: noImports, Profile: spec.Agent, CopyDir: copyDir}
+		key := box.BoxKey{Account: acctName, PartialMounts: bundleFailed, Clone: cloneMounts, PreTrust: preTrust, NoImports: noImports, Profile: spec.Agent, CopyDir: copyDir, Resolved: boxMount}
 		// The bypass option the user chose for the profile or this spawn is the
 		// consent: the box home it creates pre-accepts the warning that nothing
 		// would answer in an unattended session. Not tied to the bundle or the
