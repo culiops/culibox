@@ -7,7 +7,9 @@ package hostlogin
 import (
 	"bufio"
 	"io"
+	"io/fs"
 	"net/url"
+	"os"
 	"path/filepath"
 	"strings"
 
@@ -22,9 +24,12 @@ const maxFileBytes = 1 << 20
 // tests run over a fixture home; there is no GOOS branch (macOS uses the same
 // paths and its keychain is never touched).
 type Probe struct {
-	Getenv      func(string) string
-	Home        string
-	Open        func(path string) (io.ReadCloser, error)
+	Getenv func(string) string
+	Home   string
+	Open   func(path string) (io.ReadCloser, error)
+	// Stat is the file check made before every Open; nil means os.Stat. Only a
+	// regular file is opened: open(2) on a FIFO with no writer blocks forever.
+	Stat        func(path string) (fs.FileInfo, error)
 	AWSProfiles func() ([]awshost.Profile, error)
 }
 
@@ -78,8 +83,16 @@ func (p Probe) ghConfigDir() string {
 }
 
 // lines calls fn for each line of the file at path (at most maxFileBytes of it)
-// until fn returns true. A missing or unreadable file is no lines.
+// until fn returns true. A missing, unreadable or non-regular file (a FIFO, a
+// device, a directory, or a symlink to one) is no lines, and is never opened.
 func (p Probe) lines(path string, fn func(line string) bool) bool {
+	stat := p.Stat
+	if stat == nil {
+		stat = os.Stat // follows symlinks
+	}
+	if fi, err := stat(path); err != nil || !fi.Mode().IsRegular() {
+		return false
+	}
 	f, err := p.Open(path)
 	if err != nil {
 		return false

@@ -50,7 +50,8 @@ type rawProfile struct {
 
 // HostProfiles lists the profiles of the host's AWS config file (the first
 // AWS_CONFIG_FILE entry, else ~/.aws/config). A missing file is an empty list,
-// not an error. The shared credentials file is never read.
+// not an error, and neither is one that is not a regular file. The shared
+// credentials file is never read.
 func HostProfiles() ([]Profile, error) {
 	var path string
 	if cfgs, _ := SharedFiles(); len(cfgs) > 0 {
@@ -61,6 +62,19 @@ func HostProfiles() ([]Profile, error) {
 			return nil, nil
 		}
 		path = filepath.Join(home, ".aws", "config")
+	}
+	// Only a regular file is opened: open(2) on a FIFO with no writer blocks
+	// forever, and the /api/meta probe calls this under a lock. Anything else
+	// (a FIFO, a device, a directory, or a symlink to one) is no profiles.
+	fi, err := os.Stat(path)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	if !fi.Mode().IsRegular() {
+		return nil, nil
 	}
 	f, err := os.Open(path)
 	if err != nil {

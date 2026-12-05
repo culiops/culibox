@@ -3,9 +3,12 @@ package awshost
 import (
 	"encoding/json"
 	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 )
 
 func parse(t *testing.T, s string) []Profile {
@@ -135,6 +138,51 @@ func TestHostProfilesReadsConfigNotCredentials(t *testing.T) {
 	got, err := HostProfiles()
 	if err != nil || len(got) != 1 || got[0].Name != "a" {
 		t.Fatalf("got %+v, %v", got, err)
+	}
+}
+
+// A FIFO at the config path (or a symlink to one) is no profiles and is never
+// opened: open(2) on a FIFO with no writer blocks forever.
+func TestHostProfilesNeverOpensAFIFO(t *testing.T) {
+	for _, viaLink := range []bool{false, true} {
+		name := "fifo"
+		if viaLink {
+			name = "symlink to fifo"
+		}
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			pipe := filepath.Join(dir, "pipe")
+			if err := syscall.Mkfifo(pipe, 0o600); err != nil {
+				t.Skipf("no FIFOs here: %v", err)
+			}
+			t.Cleanup(func() { // release a reader a regression left blocked
+				if f, err := os.OpenFile(pipe, os.O_RDWR, 0); err == nil {
+					f.Close()
+				}
+			})
+			cfg := pipe
+			if viaLink {
+				cfg = filepath.Join(dir, "config")
+				if err := os.Symlink(pipe, cfg); err != nil {
+					t.Fatal(err)
+				}
+			}
+			t.Setenv("AWS_CONFIG_FILE", cfg)
+			type result struct {
+				got []Profile
+				err error
+			}
+			done := make(chan result, 1)
+			go func() { g, e := HostProfiles(); done <- result{g, e} }()
+			select {
+			case r := <-done:
+				if r.got != nil || r.err != nil {
+					t.Fatalf("got %v, %v; want no profiles, no error", r.got, r.err)
+				}
+			case <-time.After(3 * time.Second):
+				t.Fatal("HostProfiles is blocked: it opened a FIFO")
+			}
+		})
 	}
 }
 

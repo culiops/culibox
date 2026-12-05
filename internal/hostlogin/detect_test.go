@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"syscall"
 	"testing"
 	"time"
 
@@ -294,5 +295,90 @@ func TestCacheKindsIsAFreshSlice(t *testing.T) {
 	n := NewCache(time.Minute, time.Now, func() []string { return nil })
 	if got := n.Kinds(); got == nil || len(got) != 0 {
 		t.Fatalf("nil probe result: %#v, want empty non-nil", got)
+	}
+}
+
+// fifoAt makes a FIFO at path, or skips where the platform has none. The
+// cleanup releases a reader a regressed probe left blocked in open(2).
+func fifoAt(t *testing.T, path string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Mkfifo(path, 0o600); err != nil {
+		t.Skipf("no FIFOs here: %v", err)
+	}
+	t.Cleanup(func() {
+		if f, err := os.OpenFile(path, os.O_RDWR, 0); err == nil {
+			f.Close()
+		}
+	})
+}
+
+// within fails the test, rather than hanging it, when fn does not return.
+func within(t *testing.T, fn func() bool) bool {
+	t.Helper()
+	done := make(chan bool, 1)
+	go func() { done <- fn() }()
+	select {
+	case v := <-done:
+		return v
+	case <-time.After(3 * time.Second):
+		t.Fatal("the probe is blocked: it opened a FIFO")
+		return false
+	}
+}
+
+func TestGitHubNeverOpensAFIFO(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		path func(f *fixture) string
+	}{
+		{"hosts.yml", func(f *fixture) string { return f.hosts() }},
+		{".git-credentials", func(f *fixture) string { return filepath.Join(f.home, ".git-credentials") }},
+	} {
+		for _, viaLink := range []bool{false, true} {
+			name := tc.name + " fifo"
+			if viaLink {
+				name = tc.name + " symlink to fifo"
+			}
+			t.Run(name, func(t *testing.T) {
+				f := newFixture(t)
+				p := tc.path(f)
+				if viaLink {
+					target := filepath.Join(t.TempDir(), "pipe")
+					fifoAt(t, target)
+					if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.Symlink(target, p); err != nil {
+						t.Fatal(err)
+					}
+				} else {
+					fifoAt(t, p)
+				}
+				if within(t, f.probe().GitHub) {
+					t.Fatal("a FIFO must give no answer")
+				}
+				if len(f.opened) != 0 {
+					t.Fatalf("opened %v, want nothing", f.opened)
+				}
+			})
+		}
+	}
+}
+
+func TestGitHubStillReadsARegularFileBehindASymlink(t *testing.T) {
+	f := newFixture(t)
+	target := filepath.Join(t.TempDir(), "real-hosts.yml")
+	f.write(t, target, "github.com:\n    user: alice\n")
+	if err := os.MkdirAll(filepath.Dir(f.hosts()), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, f.hosts()); err != nil {
+		t.Fatal(err)
+	}
+	if !f.probe().GitHub() {
+		t.Fatal("a symlink to a regular file should still count")
 	}
 }
