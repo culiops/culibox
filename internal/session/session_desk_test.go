@@ -1830,6 +1830,59 @@ func TestDeskHoldHostThroughALinkInTheBoxFolder(t *testing.T) {
 	}
 }
 
+// A boxed session outside Desk can still change a link that a live Host Desk
+// session's path walks through: Desk/a -> elsewhere/l -> Desk/other ends inside
+// Desk, so the Host start is allowed, and a box over elsewhere could later point
+// l at a folder holding a .git (#404). The Host side's claim refuses such a box
+// when the box runs first; a boxed spawn after the Host session, or while its
+// spawn is in flight, must be held too. A box outside Desk off the walk is not.
+func TestDeskHoldBoxOutsideDeskOnAHostSessionsWalk(t *testing.T) {
+	setup := func(t *testing.T) (*holdSetup, string, string) {
+		h := newHoldSetup(t)
+		_, _, inner := deskTree(t, h)
+		l := filepath.Join(h.other, "l")
+		if err := os.Symlink(inner, l); err != nil {
+			t.Fatal(err)
+		}
+		a := filepath.Join(h.dp, "a")
+		if err := os.Symlink(l, a); err != nil {
+			t.Fatal(err)
+		}
+		off := realDir(t)
+		return h, a, off
+	}
+	t.Run("Host first, then a box over the link's folder", func(t *testing.T) {
+		h, a, _ := setup(t)
+		hs, err := h.host(t, a)
+		h.live(t, hs, err)
+		_, err = h.boxed(t, h.other)
+		wantBusy(t, err, hs.Info().Name)
+		h.noPending(t)
+	})
+	t.Run("a Host spawn in flight, then a box over the link's folder", func(t *testing.T) {
+		h, a, _ := setup(t)
+		drop := h.pend(deskUse{role: deskRoleHost, path: a})
+		_, err := h.boxed(t, h.other)
+		drop()
+		wantBusy(t, err)
+		h.noPending(t)
+	})
+	t.Run("Host first, then a box off the walk", func(t *testing.T) {
+		h, a, off := setup(t)
+		hs, err := h.host(t, a)
+		h.live(t, hs, err)
+		bs, err := h.boxed(t, off)
+		h.live(t, bs, err)
+		h.noPending(t)
+	})
+	t.Run("a box outside Desk with no Host session", func(t *testing.T) {
+		h, _, _ := setup(t)
+		bs, err := h.boxed(t, h.other)
+		h.live(t, bs, err)
+		h.noPending(t)
+	})
+}
+
 // The Host spawn's claim walks the spelling the session starts at as well as
 // Desk's own (#404): a link on the way that sits in a box's folder is a name that
 // box can change, though Desk's spelling of the folder does not pass it. The box

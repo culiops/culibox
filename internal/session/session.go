@@ -2805,6 +2805,19 @@ func (m *Manager) Spawn(spec launcher.SpawnSpec) (*Session, error) {
 				return nil, herr
 			}
 			releaseDesk = rel
+		} else if runtime == config.RuntimeBox {
+			// A boxed session outside Desk can still change any name in its
+			// folder, so a Host Desk session whose path is resolved through that
+			// folder (a link there, or a chain through one, that ends back in
+			// Desk) would follow where the box points it. The Host side's claim
+			// refuses such a box when it runs first; this holds the other order and
+			// a Host spawn in flight. Only Host Desk sessions are compared, each by
+			// the walk of its path, so a box off every such walk is not held.
+			rel, herr := m.takeDeskHold(dk, deskUse{role: deskRoleBox, path: deskCwd})
+			if herr != nil {
+				return nil, herr
+			}
+			releaseDesk = rel
 		}
 	} else if dk != nil {
 		// A clone or private-copy session: the folder its box mounts writable is
@@ -2813,7 +2826,13 @@ func (m *Manager) Spawn(spec launcher.SpawnSpec) (*Session, error) {
 		// (inside Desk, or in a folder that holds it) and a Host session on an
 		// overlapping folder never run at once. Nothing is prepared and nothing is
 		// mounted: the copy is not Desk, and guides/ is refused above.
-		if u := deskUseOf(dk, runtime, spec.Agent, deskCwd); u.role == deskRoleBox {
+		u := deskUseOf(dk, runtime, spec.Agent, deskCwd)
+		if u.role != deskRoleBox && runtime == config.RuntimeBox {
+			// Outside Desk: held against the Host Desk sessions whose path is
+			// resolved through its folder, as for a boxed session above.
+			u = deskUse{role: deskRoleBox, path: deskCwd}
+		}
+		if u.role == deskRoleBox {
 			rel, herr := m.takeDeskHold(dk, u)
 			if herr != nil {
 				return nil, herr
