@@ -429,3 +429,15 @@ func TestForceRedrawRestoreAfterCloseTouchesNothing(t *testing.T) {
 		t.Fatalf("another PTY was resized to %dx%d", ws.Rows, ws.Cols)
 	}
 }
+
+// #407: a session whose start is a guess (an adopted orphan with no record)
+// has no known start, so the broker is not told one; a recorded start is.
+func TestKnownStartZeroWhenGuessed(t *testing.T) {
+	when := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
+	if got := (&Session{Created: when}).KnownStart(); !got.Equal(when) {
+		t.Fatalf("KnownStart() = %v for a recorded start, want %v", got, when)
+	}
+	if got := (&Session{Created: when, createdGuessed: true}).KnownStart(); !got.IsZero() {
+		t.Fatalf("KnownStart() = %v for a guessed start, want the zero time", got)
+	}
+}
