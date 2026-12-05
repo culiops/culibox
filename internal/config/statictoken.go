@@ -367,7 +367,7 @@ func validateTokens(a AgentConfig) error {
 		return nil
 	}
 	if a.Runtime != RuntimeBox {
-		return WithField("tokens", errors.New("tokens require runtime: box (set it explicitly); the host tier cannot contain credentials"))
+		return WithField("tokens", errors.New("tokens require runtime: box (set it explicitly)"))
 	}
 	if len(a.Tokens) > maxBoundTokens {
 		return WithField("tokens", fmt.Errorf("tokens: at most %d entries, got %d", maxBoundTokens, len(a.Tokens)))

@@ -1954,14 +1954,16 @@ function pfvRunsSaveLabel(rec, c) {
 // pfvRemovalCount: one kind of what host removes, as the Runs in consequence line counts it: "2 AWS connections".
 const PFV_REMOVAL_COUNT = new Map([
   ["AWS connections", ["AWS connection", "AWS connections"]], ["Tokens", ["token", "tokens"]],
-  ["Readable folders", ["readable folder", "readable folders"]], ["Domains", ["domain", "domains"]],
+  ["Folders it can read", ["folder it can read", "folders it can read"]], ["Websites", ["website", "websites"]],
 ]);
 function pfvRemovalCount(r) {
   const n = r.names.length;
+  // The open-internet switch is listed under Websites with no names (profileedit.js pfvHostRemovals).
+  if (r.kind === "Websites" && n === 0) return "open access to websites";
   const word = PFV_REMOVAL_COUNT.get(r.kind);
   if (word) return n + " " + word[n === 1 ? 0 : 1];
   if (r.kind === "Old-style AWS") return "the old-style AWS setting";
-  return r.kind === "Network settings" ? "network settings" : r.kind;
+  return r.kind;
 }
 
 // The consequence under the cards (the mockup's when-host and when-box lines).
@@ -1969,7 +1971,7 @@ const PFV_HOST_RISK = "its sessions run with your whole home, your SSH keys and 
 function pfvHostConsequence(doc) {
   // The lock is in pfvHostRemovals for the confirms, but this line sits beside the Box only checkbox, whose pre-check refuses a
   // ticked lock and whose untick leaves nothing to list: it never names it.
-  const rm = pfvHostRemovals(doc).filter((r) => r.kind !== "Box only");
+  const rm = pfvHostRemovals(doc).filter((r) => r.kind !== "Never run on Host");
   const name = typeof doc.name === "string" && doc.name !== "" ? doc.name : pfvState.name;
   if (rm.length === 0) return "Its sessions run with your whole home, your SSH keys and the Docker socket.";
   return "A host profile cannot hold box-only access. Saving removes " + pfvJoin(rm.map(pfvRemovalCount)) + " from " + name + ", and " + PFV_HOST_RISK + ".";
@@ -1988,10 +1990,10 @@ function pfvBoxConsequence(doc) {
 
 // What the confirm calls each kind it lists (profileedit.js pfvHostRemovals gives the plural kind words): the singular
 // when the profile has one, as the mockup's dialog does ("Readable folder"). Folders and domains are machine text.
-const PFV_REMOVAL_ONE = new Map([["AWS connections", "AWS connection"], ["Tokens", "Token"], ["Readable folders", "Readable folder"], ["Domains", "Domain"]]);
-const PFV_REMOVAL_MONO = ["Readable folders", "Domains"];
+const PFV_REMOVAL_ONE = new Map([["AWS connections", "AWS connection"], ["Tokens", "Token"], ["Folders it can read", "Folder it can read"], ["Websites", "Website"]]);
+const PFV_REMOVAL_MONO = ["Folders it can read", "Websites"];
 // A setting that has no name to list.
-const PFV_REMOVAL_NONAME = new Map([["Network settings", "CuliBox's proxy and its allowlist"]]);
+const PFV_REMOVAL_NONAME = new Map([["Websites", "CuliBox's proxy and its allowlist"]]);
 
 // pfvHostConfirmNodes: what sits under the body of the "Save as host" question: why the list, the list (one row per
 // kind: a name and where it is, never a value), and the question itself last. Drawn in #ask-modal, so the classes
@@ -2458,6 +2460,8 @@ async function pfvSaveBlock(id, opts) {
   // instance's default, and the server wants an explicit box for credentials and egress. The tier did not change,
   // so there is nothing to confirm. With no box layer runtimeToSend keeps a blank unless the profile holds something that needs a box.
   if (!tierMerged) doc = pfvMergeBlock(doc, "runs", { tier: c.tier, boxAvailable: c.boxAvailable });
+  // What the user's own edit holds, before the kept websites join it: the moved line names that, not the websites it brings along.
+  const editReasons = pfBoxReasons(doc);
   // The websites the user chose to keep (the D9 panel's "Save with N websites"): added to egress_allow in this same PUT.
   if (keepHosts && keepHosts.length) doc = keepMerge(doc, keepHosts);
   // A box profile becoming host: say what that costs and what it removes, then save it without. Cancel saves nothing and
@@ -2467,6 +2471,13 @@ async function pfvSaveBlock(id, opts) {
     if (pfvState.name !== name) return false; // the page moved on while it was asked
     doc = pfvToHost(doc);
   }
+  // A Host or tier-less project that now holds credentials, folders, websites or a private copy is sent as Box in this same save
+  // (#414 D2): the server refuses those without an explicit box, and a refusal here was a loop. After the tier merge, the keep merge
+  // and the host question, so what it looks at is exactly what is sent. A project already on box, or one the user just chose
+  // Host for (the host question removed what a host cannot hold), has nothing to move.
+  const boxed = pfAutoBox(doc);
+  doc = boxed.doc;
+  const movedLine = boxed.moved ? pfMovedLine(editReasons.length ? editReasons : pfBoxReasons(doc)) : "";
   // The revision and schema in the body are the page's (withRev, withSchema), not copies the loaded profile carries.
   const send = Object.assign({}, doc);
   delete send.rev;
@@ -2507,7 +2518,7 @@ async function pfvSaveBlock(id, opts) {
       pfvState.doc = withSavedRev(doc, saved);
       pfvState.errors = ["Saved, but reloading it failed: " + (reloadErr && reloadErr.message ? reloadErr.message : "no answer")];
     }
-    pfvState.warnings = pfvWarnLines(saved);
+    pfvState.warnings = (movedLine ? [movedLine] : []).concat(pfvWarnLines(saved));
     // The first steps of a new profile end with its first change.
     pfvState.created = "";
     pfvMarkSaved(ids);

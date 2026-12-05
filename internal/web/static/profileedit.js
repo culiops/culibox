@@ -87,8 +87,8 @@ const PFE_FIELD_BLOCK = new Map([
 // words, keyed by the profile field the server names.
 const PFE_HOST_KIND = new Map([
   ["aws", "Old-style AWS"], ["aws_connections", "AWS connections"], ["github", "GitHub"], ["tokens", "Tokens"],
-  ["context_paths", "Readable folders"], ["egress_allow", "Domains"], ["egress_open", "Network settings"],
-  ["box_only", "Box only"],
+  ["context_paths", "Folders it can read"], ["egress_allow", "Websites"], ["egress_open", "Websites"],
+  ["box_only", "Never run on Host"],
 ]);
 
 const PFE_STALE_TEXT = "This profile changed elsewhere";
@@ -493,7 +493,8 @@ function pfeFieldText(field, sentence) {
   if (PFE_NEEDS_BOX.test(sentence)) {
     if (head === "clone_of") return PFE_HOST_REFUSAL;
     const kind = PFE_HOST_KIND.get(head);
-    if (kind) return kind + " can't be used when Runs in is On this machine. Set Runs in to Box, or remove the setting.";
+    // A fallback only: the editor sends runtime: box with the item (pfAutoBox), so this is what a race with another tab leaves.
+    if (kind) return kind + " needs New session to open on Box. Set Folder to Box, or remove it.";
   }
   return sentence;
 }

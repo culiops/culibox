@@ -137,6 +137,8 @@ func TestValidateGitHubRequiresBox(t *testing.T) {
 	p := AgentConfig{Name: "c", Bin: "claude", Runtime: RuntimeHost, GitHub: goodGitHub()}
 	if err := ValidateProfile(p, nil); err == nil || !strings.Contains(err.Error(), "box") {
 		t.Fatalf("host runtime must be refused, got %v", err)
+	} else {
+		assertRuntimeBoxText(t, err, "github binding requires runtime: box (set it explicitly)")
 	}
 	p.Runtime = ""
 	if err := ValidateProfile(p, nil); err == nil || !strings.Contains(err.Error(), "runtime: box") {

@@ -223,7 +223,7 @@ func validateAWS(a AgentConfig) error {
 		return nil
 	}
 	if a.Runtime != RuntimeBox {
-		return WithField("aws", errors.New("aws binding requires runtime: box (set it explicitly); the host tier cannot contain credentials"))
+		return WithField("aws", errors.New("aws binding requires runtime: box (set it explicitly)"))
 	}
 	return WithField("aws", a.AWS.Validate())
 }

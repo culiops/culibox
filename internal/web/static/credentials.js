@@ -365,7 +365,7 @@ const CRED_MAX_BOUND_CONNS = 16;
 
 // credUseChoices: every profile as {name, ok, why}, by name, for the "Use in project…" picker. A profile that cannot take the
 // connection is listed with the first reason it cannot (it is not hidden: "where is my profile?" has an answer). `profiles` is
-// GET /api/profiles; `source` is config | builtin | runtime, `runtime` the tier it runs on.
+// GET /api/profiles; `source` is config | builtin | runtime. A Host project is fine: the save moves it to Box (credBindBody).
 function credUseChoices(profiles, entry) {
   const conn = entry && entry.name;
   const why = (p) => {
@@ -373,7 +373,6 @@ function credUseChoices(profiles, entry) {
     if (bound.includes(conn)) return "already uses it";
     if (p.source === "config") return "set in the config file";
     if (p.source === "builtin") return "built in";
-    if (p.runtime !== "box") return "runs on this machine; set it to Box on its page first";
     if (p.aws_inline) return "has an old-style AWS setting; move it to a connection first";
     if (bound.length >= CRED_MAX_BOUND_CONNS) return "has " + CRED_MAX_BOUND_CONNS + " connections already";
     return "";
@@ -383,6 +382,9 @@ function credUseChoices(profiles, entry) {
     return { name: p.name, ok: w === "", why: w };
   }).sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
 }
+
+// credAutoBox: profileform.js's pfAutoBox, a page global (loaded after this file) or its export under node; the doc it gives back.
+const credAutoBox = (doc) => (typeof pfAutoBox === "function" ? pfAutoBox : require("./profileform.js").pfAutoBox)(doc).doc;
 
 // credBindBody: the save body that adds `conn` to the stored profile `doc` (GET /api/profiles/<name>): the doc as it is, with no
 // rev or schema (the caller adds the page's), the connection once at the end, and the Box tier written when the doc names none
@@ -395,8 +397,8 @@ function credBindBody(doc, conn) {
   const list = Array.isArray(doc.aws_connections) ? doc.aws_connections.slice() : [];
   if (!list.includes(conn)) list.push(conn);
   out.aws_connections = list;
-  if (!out.runtime) out.runtime = "box";
-  return out;
+  // The server wants an explicit box for a connection: a Host or tier-less project is saved as Box in this same body (#414).
+  return credAutoBox(out);
 }
 
 // credUseLine: the access the profile's sessions get, said before the save. Role and account of the connection, a write window
@@ -3679,6 +3681,7 @@ async function credUseAdd(st, hosts) {
   credUsePaint();
   const path = "/api/profiles/" + encodeURIComponent(profile);
   let saved = false;
+  let moved = "";
   try {
     const doc = await api(path);
     let body = credBindBody(doc, st.conn);
@@ -3690,6 +3693,9 @@ async function credUseAdd(st, hosts) {
     } else {
       await cdSendProfile(path, "PUT", withSchema(withRev(body, doc), pfSchema.get()));
       saved = true;
+      // The tier the project's list row showed (the effective one) was not Box: the save moved it, so say so (profileform.js).
+      const row = (st.profiles || []).find((p) => p.name === profile);
+      if (row && row.runtime !== "box") moved = pfMovedLine(pfBoxReasons(body));
     }
   } catch (e) {
     st.msg = staleSave(e) ? profile + " changed meanwhile. Try again." : (e && e.message) || "Something went wrong";
@@ -3700,7 +3706,7 @@ async function credUseAdd(st, hosts) {
     return;
   }
   st.done = true;
-  st.msg = "Added " + st.conn + " to " + profile + ".";
+  st.msg = "Added " + st.conn + " to " + profile + "." + (moved ? " " + moved : "");
   if (credUse === st) credUsePaint();
   // The one full repaint: the row's Used by cell says the profile now.
   await loadCredentials();

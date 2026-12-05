@@ -213,7 +213,7 @@ function page(over) {
   }, over);
   box.globalThis = box;
   const ctx = vm.createContext(box);
-  for (const f of ["icons.js", "iconmap.js", "svgicon.js", "kitmenu.js", "fsops.js", "handbackmodel.js", "workhome.js", "workmode.js", "sessionrow.js", "spawnpreview.js", "spawnform.js", "boxlogin.js", "profileform.js", "tierpick.js", "copydialog.js", "importsmodel.js", "envrows.js", "profileview.js", "profileedit.js", "settingshead.js"]) {
+  for (const f of ["icons.js", "iconmap.js", "svgicon.js", "kitmenu.js", "fsops.js", "handbackmodel.js", "workhome.js", "workmode.js", "sessionrow.js", "spawnpreview.js", "spawnform.js", "boxlogin.js", "tier.js", "profileform.js", "tierpick.js", "copydialog.js", "importsmodel.js", "envrows.js", "profileview.js", "profileedit.js", "settingshead.js"]) {
     new vm.Script(fs.readFileSync(path.join(STATIC, f), "utf8"), { filename: f }).runInContext(ctx);
   }
   for (const fn of ["buildSeg", "optApplies"]) new vm.Script(appFn(fn), { filename: "app.js:" + fn }).runInContext(ctx);
@@ -1813,7 +1813,7 @@ test("Runs in to On this machine saves through the same pipeline; a refusal from
   assert.strictEqual(t.box.puts[0].runtime, "host");
   const cloud = blockOf(t, "cloud");
   assert.ok(cloud.className.includes("pfv-editing"), "the block the server named opens");
-  assert.ok(texts(cloud, "pfv-ferr").concat(texts(cloud, "pfv-top-err")).some((s) => /Set Runs in to Box/.test(s)));
+  assert.ok(texts(cloud, "pfv-ferr").concat(texts(cloud, "pfv-top-err")).some((s) => /needs New session to open on Box/.test(s)));
   assert.ok(!/tokens\[0\]|requires runtime/.test(t.els["pfv-in"].textContent));
 });
 
@@ -4739,7 +4739,7 @@ test("switching to host lists what will be removed and saves without it", async 
   toHost(t);
   // Before Save: the cost is on the form and on the button, which is a way into losing the container.
   assert.deepStrictEqual(texts(blockOf(t, "runs"), "pfv-consq"), [
-    "A host profile cannot hold box-only access. Saving removes 2 AWS connections, GitHub, 2 tokens, 1 readable folder and 2 domains from aws-ops, and its sessions run with your whole home, your SSH keys and the Docker socket.",
+    "A host profile cannot hold box-only access. Saving removes 2 AWS connections, GitHub, 2 tokens, 1 folder it can read and 2 websites from aws-ops, and its sessions run with your whole home, your SSH keys and the Docker socket.",
   ]);
   assert.strictEqual(byText(blockOf(t, "runs"), "button", "Save as host…").length, 1);
   assert.ok(byText(blockOf(t, "runs"), "button", "Save as host…")[0].className.includes("pfv-btn-host"));
@@ -4760,7 +4760,7 @@ test("switching to host lists what will be removed and saves without it", async 
   assert.strictEqual(o.extra[2].textContent, "Save it that way?");
   assert.deepStrictEqual(extraRows(o), [
     ["AWS connections", "prod-read, staging-read"], ["GitHub", "culiops"], ["Tokens", "grafana-prod, sentry-staging"],
-    ["Readable folder", "/home/you/other-repo/docs"], ["Domains", "api.example.com, *.example.org"],
+    ["Folder it can read", "/home/you/other-repo/docs"], ["Websites", "api.example.com, *.example.org"],
   ]);
   // Folders and domains are machine text; the other names are words.
   const dds = o.extra[1].children.filter((n) => n.tag === "dd");
@@ -4782,9 +4782,9 @@ test("the host confirm names the network setting and the old-style AWS setting, 
   await t.box.pfvShow("aws-ops");
   clickBtn(blockOf(t, "runs"), "Edit");
   toHost(t);
-  assert.match(texts(blockOf(t, "runs"), "pfv-consq")[0], /Saving removes 2 AWS connections, the old-style AWS setting, GitHub, 2 tokens, 1 readable folder, 2 domains and network settings from aws-ops, and its sessions run/);
+  assert.match(texts(blockOf(t, "runs"), "pfv-consq")[0], /Saving removes 2 AWS connections, the old-style AWS setting, GitHub, 2 tokens, 1 folder it can read, 2 websites and open access to websites from aws-ops, and its sessions run/);
   await clickBtn(blockOf(t, "runs"), "Save as host…");
-  assert.deepStrictEqual(extraRows(asked[0]).slice(1, 2).concat(extraRows(asked[0]).slice(-1)), [["Old-style AWS", "old-aws"], ["Network settings", "CuliBox's proxy and its allowlist"]]);
+  assert.deepStrictEqual(extraRows(asked[0]).slice(1, 2).concat(extraRows(asked[0]).slice(-1)), [["Old-style AWS", "old-aws"], ["Websites", "CuliBox's proxy and its allowlist"]]);
 
   // Infra-terraform holds nothing box-only: the question has no list, and the body keeps its own closing question.
   const p = page();
@@ -8427,4 +8427,141 @@ test("D9 desktop: a keep-hosts call that fails lets another block save again", a
   assert.strictEqual(t.box.puts.length, 1, "failed: the normal save");
   assert.deepStrictEqual(t.box.puts[0].aws_connections, ["sandbox"]);
   assert.strictEqual(t.box.puts[0].egress_allow, undefined);
+});
+
+// --- #414 Task 10: adding access to a Host project names Box in the same save (J2c); no refusal loop -------------------------------
+const MOVED_CREDS = "New session now opens on Box, because this project holds credentials. Host is still one click away.";
+// infra-terraform as a legacy Host project that holds nothing: the page reads it as Host, and so does the stored document.
+function hostInfra(over, doc) {
+  const t = pickPage(Object.assign({ keepReply: { hosts: [], history: true, truncated: false } }, over));
+  t.box.profiles = t.box.profiles.map((p) => (p.name === "infra-terraform" ? Object.assign({}, p, { runtime: "host" }) : p));
+  t.box.docs["infra-terraform"] = Object.assign({}, DOCS["infra-terraform"], { runtime: "host" }, doc);
+  return t;
+}
+const movedLines = (t) => texts(t.els["pfv-in"], "pfv-warn").filter((s) => /^New session now opens on Box/.test(s));
+
+test("J2c: a Host project, + Add access, a connection, one Save: runtime box in that PUT, no refusal, and the page says why", async () => {
+  const t = hostInfra();
+  await t.box.pfvShow("infra-terraform");
+  assert.ok(/^On this machine/.test(texts(blockOf(t, "runs"), "pfv-main")[0]), "the page reads it as Host");
+  clickBtn(blockOf(t, "cloud"), "+ Add access");
+  optBtn(t, "cloud", "sandbox").click();
+  await settleN();
+  assert.strictEqual(await saveBlock(t, "cloud"), true, "saved at the first press");
+  assert.strictEqual(t.box.puts.length, 1, "one PUT");
+  assert.strictEqual(t.box.puts[0].runtime, "box");
+  assert.deepStrictEqual(t.box.puts[0].aws_connections, ["sandbox"]);
+  assert.deepStrictEqual(texts(t.els["pfv-in"], "pfv-ferr").concat(texts(t.els["pfv-in"], "pfv-top-err")), [], "no refusal text anywhere");
+  assert.deepStrictEqual(movedLines(t), [MOVED_CREDS]);
+  assert.strictEqual(t.run("pfvState").doc.runtime, "box", "what the page holds now is the saved project");
+});
+
+test("J2c with the D9 panel: 'Save with 2 websites' is the same one PUT, with Box, the connection and the websites", async () => {
+  const t = hostInfra({ keepReply: KEEP_REPLY });
+  await t.box.pfvShow("infra-terraform");
+  clickBtn(blockOf(t, "cloud"), "+ Add access");
+  optBtn(t, "cloud", "sandbox").click();
+  await settleN();
+  assert.ok(keepPanelOf(t), "the question still appears for a first credential");
+  await keepClick(t, "Save with 2 websites");
+  assert.strictEqual(t.box.puts.length, 1);
+  assert.strictEqual(t.box.puts[0].runtime, "box");
+  assert.deepStrictEqual(t.box.puts[0].aws_connections, ["sandbox"]);
+  assert.deepStrictEqual(t.box.puts[0].egress_allow, ["pypi.org", "files.pythonhosted.org"]);
+  assert.deepStrictEqual(movedLines(t), [MOVED_CREDS]);
+});
+
+test("J2c: a token added to a Host project moves it the same way", async () => {
+  const t = hostInfra();
+  await t.box.pfvShow("infra-terraform");
+  clickBtn(blockOf(t, "cloud"), "Edit");
+  assert.strictEqual(t.box.pfvAddRow("cloud", { kind: "token", name: "grafana-prod" }), true);
+  await settleN();
+  await saveBlock(t, "cloud");
+  assert.strictEqual(t.box.puts[0].runtime, "box");
+  assert.deepStrictEqual(t.box.puts[0].tokens, ["grafana-prod"]);
+  assert.deepStrictEqual(movedLines(t), [MOVED_CREDS]);
+});
+
+test("a Host project given a domain is moved too, and the line names websites, not credentials", async () => {
+  const t = hostInfra();
+  await t.box.pfvShow("infra-terraform");
+  clickBtn(blockOf(t, "reachable"), "Edit");
+  assert.strictEqual(t.box.pfvAddRow("reachable", { kind: "domain", name: "api.example.com" }), true);
+  field(t, "domain:0").value = "api.example.com";
+  field(t, "domain:0").oninput && field(t, "domain:0").oninput();
+  await settleN();
+  await saveBlock(t, "reachable");
+  assert.strictEqual(t.box.puts.length, 1);
+  assert.strictEqual(t.box.puts[0].runtime, "box");
+  assert.deepStrictEqual(t.box.puts[0].egress_allow, ["api.example.com"]);
+  assert.deepStrictEqual(movedLines(t), ["New session now opens on Box, because this project has websites. Host is still one click away."]);
+});
+
+test("a project that is already Box gets no note, and its save is the normal one", async () => {
+  const t = pickPage({ keepReply: { hosts: [], history: true, truncated: false } });
+  await t.box.pfvShow("infra-terraform");
+  clickBtn(blockOf(t, "cloud"), "+ Add access");
+  optBtn(t, "cloud", "sandbox").click();
+  await settleN();
+  await saveBlock(t, "cloud");
+  assert.strictEqual(t.box.puts[0].runtime, "box");
+  assert.deepStrictEqual(movedLines(t), []);
+  assert.deepStrictEqual(texts(t.els["pfv-in"], "pfv-warn"), []);
+});
+
+test("a Host project saved with nothing box-only added stays Host, with no note", async () => {
+  const t = hostInfra();
+  await t.box.pfvShow("infra-terraform");
+  clickBtn(blockOf(t, "agent"), "Edit");
+  pickModel(t, "claude-opus-5");
+  await saveBlock(t, "agent");
+  assert.strictEqual(t.box.puts.length, 1);
+  assert.strictEqual(t.box.puts[0].runtime, "host");
+  assert.deepStrictEqual(movedLines(t), []);
+});
+
+test("the server's warnings still show after the moved line, and a refused save shows no moved line", async () => {
+  const t = hostInfra();
+  t.box.putReply = { warnings: ["something the server said"] };
+  await t.box.pfvShow("infra-terraform");
+  clickBtn(blockOf(t, "cloud"), "+ Add access");
+  optBtn(t, "cloud", "sandbox").click();
+  await settleN();
+  await saveBlock(t, "cloud");
+  assert.deepStrictEqual(texts(t.els["pfv-in"], "pfv-warn"), [MOVED_CREDS, "something the server said"]);
+
+  const u = hostInfra();
+  u.box.putFail = apiErr(400, { error: 'profile "infra-terraform": aws_connections[0] "sandbox" is not defined in aws_connections', field: "aws_connections[0]" });
+  await u.box.pfvShow("infra-terraform");
+  clickBtn(blockOf(u, "cloud"), "+ Add access");
+  optBtn(u, "cloud", "sandbox").click();
+  await settleN();
+  await saveBlock(u, "cloud");
+  assert.deepStrictEqual(movedLines(u), [], "nothing was saved, so nothing moved");
+});
+
+test("choosing Host in the same save as a credential keeps the host question: the credential is removed, not moved", async () => {
+  const t = pickPage({ keepReply: { hosts: [], history: true, truncated: false } });
+  const asked = recordAsks(t, true);
+  await t.box.pfvShow("aws-ops");
+  clickBtn(blockOf(t, "runs"), "Edit");
+  toHost(t);
+  await clickBtn(blockOf(t, "runs"), "Save as host…");
+  assert.strictEqual(asked.length, 1);
+  assert.strictEqual(t.box.puts[0].runtime, "host");
+  assert.ok(!("aws_connections" in t.box.puts[0]));
+  assert.deepStrictEqual(movedLines(t), []);
+});
+
+test("the Box only lock beside Host is still refused on the page, and never built by the auto-box", async () => {
+  const t = page({ profiles: PROFILES.map((p) => (p.name === "infra-terraform" ? Object.assign({}, p, { box_only: true, host_block: "this profile is set to box only" }) : p)) });
+  t.box.docs["infra-terraform"] = Object.assign({}, DOCS["infra-terraform"], { box_only: true });
+  await t.box.pfvShow("infra-terraform");
+  clickBtn(blockOf(t, "runs"), "Edit");
+  field(t, "tier-host").checked = true;
+  field(t, "tier-host").onchange();
+  assert.strictEqual(await clickBtn(blockOf(t, "runs"), "Save as host…"), false);
+  assert.strictEqual(t.box.puts.length, 0, "refused before anything is sent");
+  assert.deepStrictEqual(texts(blockOf(t, "runs"), "pfv-ferr"), ["Box only is on, so this profile cannot be saved as host. Turn Box only off first."]);
 });

@@ -333,9 +333,9 @@ test("host removals list every bound kind in order", () => {
     { kind: "Old-style AWS", names: ["old-aws"] },
     { kind: "GitHub", names: ["culiops", "other"] },
     { kind: "Tokens", names: ["grafana-prod"] },
-    { kind: "Readable folders", names: ["/srv/a", "/srv/b"] },
-    { kind: "Domains", names: ["x.example.com"] },
-    { kind: "Network settings", names: [] },
+    { kind: "Folders it can read", names: ["/srv/a", "/srv/b"] },
+    { kind: "Websites", names: ["x.example.com"] },
+    { kind: "Websites", names: [] },
   ]);
 });
 
@@ -368,8 +368,8 @@ test("toHost removes them and sets runtime host", () => {
 
 test("a Box only lock is something the host switch removes", () => {
   const locked = { name: "p", bin: "claude", runtime: "box", box_only: true, tokens: ["t"] };
-  assert.deepStrictEqual(pfvHostRemovals(locked), [{ kind: "Tokens", names: ["t"] }, { kind: "Box only", names: [] }]);
-  assert.deepStrictEqual(pfvHostRemovals({ name: "p", bin: "claude", box_only: true }), [{ kind: "Box only", names: [] }]);
+  assert.deepStrictEqual(pfvHostRemovals(locked), [{ kind: "Tokens", names: ["t"] }, { kind: "Never run on Host", names: [] }]);
+  assert.deepStrictEqual(pfvHostRemovals({ name: "p", bin: "claude", box_only: true }), [{ kind: "Never run on Host", names: [] }]);
   assert.deepStrictEqual(pfvHostRemovals({ name: "p", bin: "claude", box_only: false }), []);
   const out = pfvToHost(locked);
   assert.ok(!("box_only" in out), "the server refuses box_only with runtime host");
@@ -379,7 +379,7 @@ test("a Box only lock is something the host switch removes", () => {
   // Duplicate: the copy of a locked profile, saved as host, no longer carries the lock.
   const dup = pfvDuplicateDoc({ name: "src", bin: "claude", runtime: "box", box_only: true, rev: "r1" }, "copy", { tier: "host", boxAvailable: true });
   assert.strictEqual(dup.box_only, true, "Duplicate copies the lock");
-  assert.deepStrictEqual(pfvHostRemovals(dup), [{ kind: "Box only", names: [] }]);
+  assert.deepStrictEqual(pfvHostRemovals(dup), [{ kind: "Never run on Host", names: [] }]);
   assert.ok(!("box_only" in pfvToHost(dup)));
 });
 
@@ -582,13 +582,13 @@ const refusals = {
     { field: "egress_allow[0]", error: 'egress_allow[0] "*.x": wildcard must be *. followed by a normalised host of at least two labels' },
   ],
   needsBox: [
-    { field: "aws", error: "aws binding requires runtime: box (set it explicitly); the host tier cannot contain credentials", kind: "Old-style AWS" },
-    { field: "aws_connections", error: 'profile "p": aws_connections require runtime: box (set it explicitly); the host tier cannot contain credentials', kind: "AWS connections" },
-    { field: "tokens", error: "tokens require runtime: box (set it explicitly); the host tier cannot contain credentials", kind: "Tokens" },
-    { field: "github", error: "github binding requires runtime: box (set it explicitly); the host tier cannot contain credentials", kind: "GitHub" },
-    { field: "context_paths", error: 'context_paths needs runtime "box"; host sessions can already read any path', kind: "Readable folders" },
-    { field: "egress_allow", error: "egress_allow and egress_open need runtime: box (set it explicitly)", kind: "Domains" },
-    { field: "egress_open", error: "egress_allow and egress_open need runtime: box (set it explicitly)", kind: "Network settings" },
+    { field: "aws", error: "aws binding requires runtime: box (set it explicitly)", kind: "Old-style AWS" },
+    { field: "aws_connections", error: 'profile "p": aws_connections require runtime: box (set it explicitly)', kind: "AWS connections" },
+    { field: "tokens", error: "tokens require runtime: box (set it explicitly)", kind: "Tokens" },
+    { field: "github", error: "github binding requires runtime: box (set it explicitly)", kind: "GitHub" },
+    { field: "context_paths", error: 'context_paths needs runtime "box"; host sessions can already read any path', kind: "Folders it can read" },
+    { field: "egress_allow", error: "egress_allow and egress_open need runtime: box (set it explicitly)", kind: "Websites" },
+    { field: "egress_open", error: "egress_allow and egress_open need runtime: box (set it explicitly)", kind: "Websites" },
   ],
   privateCopyOnHost: [
     { field: "clone_of", error: 'clone mode runs only in a box; remove runtime "host" or clone_of' },
@@ -621,7 +621,7 @@ test("save error words a box-only setting refused on host with the read view's n
   for (const r of refusals.needsBox) {
     const text = textOf(r);
     assert.ok(kinds.includes(r.kind), r.kind + " is a read-view word for what the host switch removes");
-    assert.strictEqual(text, r.kind + " can't be used when Runs in is On this machine. Set Runs in to Box, or remove the setting.", r.error);
+    assert.strictEqual(text, r.kind + " needs New session to open on Box. Set Folder to Box, or remove it.", r.error);
   }
   // A private copy has its own approved sentence.
   for (const r of refusals.privateCopyOnHost) assert.strictEqual(textOf(r), pfvHostRefusal({ clone_of: "/x" }), r.error);

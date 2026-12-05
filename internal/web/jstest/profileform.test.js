@@ -674,3 +674,111 @@ test("mergeHomeToSend: checked + acked sends the flag and the ack; unchecked sen
   // The server refuses clone_merge_home with clone_no_auto_return.
   assert.deepStrictEqual(mergeHomeToSend(false, true, true), {});
 });
+
+// --- #414 Task 10: a box-only item moves a Host or unset project to Box in the same save ----------------------------------------
+const { pfBoxReasons, pfAutoBox, pfMovedLine, pfHostLock, pfHostLockLine } = require("../static/profileform.js");
+const { tierPreselect } = require("../static/tierpick.js");
+
+test("pfBoxReasons: each kind of box-only item gives its word, in the fixed order", () => {
+  assert.deepStrictEqual(pfBoxReasons({}), []);
+  assert.deepStrictEqual(pfBoxReasons(null), []);
+  assert.deepStrictEqual(pfBoxReasons({ aws: { source_profile: "s" } }), ["credentials"]);
+  assert.deepStrictEqual(pfBoxReasons({ aws_connections: ["a"] }), ["credentials"]);
+  assert.deepStrictEqual(pfBoxReasons({ github: { owners: [] } }), ["credentials"]);
+  assert.deepStrictEqual(pfBoxReasons({ tokens: ["t"] }), ["credentials"]);
+  assert.deepStrictEqual(pfBoxReasons({ context_paths: ["/srv/a"] }), ["folders it can read"]);
+  assert.deepStrictEqual(pfBoxReasons({ egress_allow: ["x.example.com"] }), ["websites"]);
+  assert.deepStrictEqual(pfBoxReasons({ egress_open: true }), ["websites"]);
+  assert.deepStrictEqual(pfBoxReasons({ clone_of: "/srv/repo" }), ["a private copy"]);
+  assert.deepStrictEqual(pfBoxReasons({ box_only: true }), ["box-only options"]);
+  // Empty lists, false switches and blank strings hold nothing.
+  assert.deepStrictEqual(pfBoxReasons({ aws_connections: [], tokens: [], context_paths: [], egress_allow: [], egress_open: false, clone_of: " ", box_only: false }), []);
+  // Everything at once: one word per kind, once, in the spec's order whatever the key order is.
+  assert.deepStrictEqual(
+    pfBoxReasons({ box_only: true, clone_of: "/r", egress_open: true, egress_allow: ["a.example.com"], context_paths: ["/p"], tokens: ["t"], aws_connections: ["c"] }),
+    ["credentials", "folders it can read", "websites", "a private copy", "box-only options"]);
+});
+
+test("pfAutoBox: a box-only item on a Host or unset project moves it to Box in the same save", () => {
+  assert.deepStrictEqual(pfAutoBox({ runtime: "host", aws_connections: ["s"] }), { doc: { runtime: "box", aws_connections: ["s"] }, moved: true });
+  assert.strictEqual(pfAutoBox({ aws_connections: ["s"] }).doc.runtime, "box");
+  assert.strictEqual(pfAutoBox({ aws_connections: ["s"] }).moved, true);
+  assert.strictEqual(pfAutoBox({ runtime: "host" }).moved, false);
+  assert.strictEqual(pfAutoBox({ runtime: "box", tokens: ["t"] }).moved, false);
+  assert.strictEqual(pfAutoBox({ runtime: "box", tokens: ["t"] }).doc.runtime, "box");
+});
+
+test("pfAutoBox: nothing box-only leaves the doc and its tier as they were; the draft is never mutated", () => {
+  const host = { name: "p", runtime: "host", default_cwd: "/h/x" };
+  const r = pfAutoBox(host);
+  assert.deepStrictEqual(r.doc, host);
+  assert.strictEqual(r.moved, false);
+  assert.ok(!("runtime" in pfAutoBox({ name: "p" }).doc), "an unset tier with nothing box-only stays unset");
+  const held = { name: "p", runtime: "host", tokens: ["t"] };
+  const out = pfAutoBox(held);
+  assert.strictEqual(held.runtime, "host", "the draft keeps its own tier");
+  assert.notStrictEqual(out.doc, held);
+});
+
+test("pfAutoBox: every kind of box-only item moves a Host project, and the rest of the doc comes along untouched", () => {
+  for (const extra of [{ aws: { source_profile: "s" } }, { github: { owners: [] } }, { tokens: ["t"] }, { context_paths: ["/a"] }, { egress_allow: ["a.example.com"] }, { egress_open: true }, { clone_of: "/r", default_cwd: "/c" }, { box_only: true }]) {
+    const r = pfAutoBox(Object.assign({ name: "p", bin: "claude", runtime: "host" }, extra));
+    assert.strictEqual(r.doc.runtime, "box", Object.keys(extra)[0]);
+    assert.strictEqual(r.moved, true, Object.keys(extra)[0]);
+    assert.strictEqual(r.doc.bin, "claude");
+  }
+});
+
+test("pfMovedLine names the actual reason", () => {
+  assert.strictEqual(pfMovedLine(["credentials"]), "New session now opens on Box, because this project holds credentials. Host is still one click away.");
+  assert.strictEqual(pfMovedLine(["websites"]), "New session now opens on Box, because this project has websites. Host is still one click away.");
+  assert.strictEqual(pfMovedLine(["folders it can read"]), "New session now opens on Box, because this project has folders it can read. Host is still one click away.");
+  assert.strictEqual(pfMovedLine(["a private copy"]), "New session now opens on Box, because this project has a private copy. Host is still one click away.");
+  assert.strictEqual(pfMovedLine(["credentials", "websites"]), "New session now opens on Box, because this project holds credentials and websites. Host is still one click away.");
+  assert.strictEqual(pfMovedLine([]), "", "no reason, no line");
+});
+
+const LOCK_VIEWS = [
+  { name: "plain" },
+  { name: "guarded", host_guardrail: ["AWS binding"] },
+  { name: "folders", host_drops: ["context paths"], context_paths: ["/srv/a"] },
+  { name: "dropsOnly", host_drops: ["context paths"] },
+  { name: "env", host_drops: ["HTTPS_PROXY setting"] },
+  { name: "option", host_drops: ['"Sandbox" option'] },
+  { name: "sites", egress_allow: ["pypi.org"] },
+  { name: "open", egress_open: true },
+  { name: "copy", clone_of: "/h/repo", default_cwd: "/h/copy" },
+  { name: "lock", box_only: true, host_block: "this profile is set to box only" },
+  { name: "all", host_guardrail: ["GitHub binding"], context_paths: ["/a"], egress_open: true, clone_of: "/r", default_cwd: "/c", box_only: true, host_drops: ["context paths", "X option"] },
+];
+
+test("pfHostLock covers every case tierPreselect would pick Box, and the line", () => {
+  const home = "/h";
+  let boxed = 0;
+  for (const v of LOCK_VIEWS) {
+    if (tierPreselect({ profile: Object.assign({}, v, { runtime: "host" }), cwd: v.default_cwd, home }) !== "host") {
+      boxed++;
+      assert.ok(pfHostLock(v).length > 0, v.name);
+    }
+  }
+  assert.ok(boxed >= 7, "the table has real cases (" + boxed + ")");
+  assert.deepStrictEqual(pfHostLock({ name: "plain" }), []);
+  assert.deepStrictEqual(pfHostLock(null), []);
+  assert.strictEqual(pfHostLockLine(["credentials", "websites"]), "Box, because this project has credentials and websites. Host is one click away in New session.");
+  assert.strictEqual(pfHostLockLine(["a private copy"]), "Box, because this project has a private copy. Host is one click away in New session.");
+  assert.strictEqual(pfHostLockLine([]), "");
+});
+
+test("pfHostLock: the words, in the fixed order, from the view's own fields", () => {
+  assert.deepStrictEqual(pfHostLock({ host_guardrail: ["AWS binding"] }), ["credentials"]);
+  assert.deepStrictEqual(pfHostLock({ context_paths: ["/a"] }), ["folders it can read"]);
+  assert.deepStrictEqual(pfHostLock({ egress_allow: ["a.example.com"] }), ["websites"]);
+  assert.deepStrictEqual(pfHostLock({ egress_open: true }), ["websites"]);
+  assert.deepStrictEqual(pfHostLock({ clone_of: "/r" }), ["a private copy"]);
+  assert.deepStrictEqual(pfHostLock({ box_only: true }), ["box-only options"]);
+  assert.deepStrictEqual(pfHostLock({ host_drops: ["HTTPS_PROXY setting"] }), ["box-only options"]);
+  assert.deepStrictEqual(pfHostLock({ host_drops: ["context paths"] }), ["folders it can read"], "a drop of context paths is the folders word, not box-only options");
+  assert.deepStrictEqual(
+    pfHostLock({ box_only: true, clone_of: "/r", egress_open: true, context_paths: ["/a"], host_guardrail: ["AWS binding"] }),
+    ["credentials", "folders it can read", "websites", "a private copy", "box-only options"]);
+});

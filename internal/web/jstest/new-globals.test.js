@@ -22,6 +22,8 @@ const NEW_GLOBALS = {
   // Task 9: profilepage.js, credentials.js and the phone editor call these bare; keephosts.js reads accessmodel.js's accSharedHost at run time.
   "keephosts.js": { pfBound: "function", keepTrigger: "function", keepFetch: "function", keepModel: "function", keepTicked: "function", keepMerge: "function", keepSaveLabel: "function", keepPanel: "function",
     KEEP_TITLE: "string", KEEP_BODY: "string", KEEP_RISK: "string", KEEP_NONE: "string", KEEP_WITHOUT: "string" },
+  // Task 10: profilepage.js and credentials.js call these bare; pfMovedLine and pfHostLockLine read tier.js's tierJoinWords at run time.
+  "profileform.js": { pfBoxReasons: "function", pfAutoBox: "function", pfMovedLine: "function", pfHostLock: "function", pfHostLockLine: "function" },
 };
 
 for (const [file, names] of Object.entries(NEW_GLOBALS)) {
@@ -82,4 +84,15 @@ test("the own-login globals work called bare (vm, no require)", () => {
   assert.strictEqual(vm.runInContext("ownLoginDefault({ github_owners: ['a'] }, ['github']).join()", ctx), "github");
   assert.strictEqual(vm.runInContext("reachNeedsYou([{ tone: 'warn' }])", ctx), true);
   assert.strictEqual(vm.runInContext("TP_CHANGE + '/' + OWN_LOGIN_ONCE", ctx), "Change/For this start only.");
+});
+
+// Task 10: the moved line and the lock line join words with tier.js's tierJoinWords, a page global, not a require.
+test("pfMovedLine and pfHostLockLine work as page globals once tier.js and profileform.js are loaded (vm, no require)", () => {
+  const ctx = vm.createContext({});
+  for (const f of ["tier.js", "profileform.js"]) new vm.Script(fs.readFileSync(path.join(STATIC, f), "utf8"), { filename: f }).runInContext(ctx);
+  assert.strictEqual(vm.runInContext("typeof module + typeof require", ctx), "undefinedundefined");
+  assert.strictEqual(vm.runInContext("pfMovedLine(['credentials', 'websites'])", ctx), "New session now opens on Box, because this project holds credentials and websites. Host is still one click away.");
+  assert.strictEqual(vm.runInContext("pfHostLockLine(['credentials', 'websites'])", ctx), "Box, because this project has credentials and websites. Host is one click away in New session.");
+  assert.strictEqual(vm.runInContext("pfAutoBox({ runtime: 'host', tokens: ['t'] }).doc.runtime", ctx), "box");
+  assert.strictEqual(vm.runInContext("pfHostLock({ host_guardrail: ['AWS binding'] }).join()", ctx), "credentials");
 });

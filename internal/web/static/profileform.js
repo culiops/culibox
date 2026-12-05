@@ -148,6 +148,77 @@ function runtimeToSend(seg, stored, boxAvailable, profile) {
   return stored === "box" || stored === "host" ? stored : "";
 }
 
+// --- #414: a box-only item moves a Host or unset project to Box in the same save ---------------------------------
+// The words for what a box holds that the host tier does not: pfBoxReasons gives them for a stored profile (the raw AgentConfig as
+// it will be sent), pfHostLock for the profile's list row (ProfileView). Both give the same words in the same fixed order.
+const PF_REASON_CREDENTIALS = "credentials";
+const PF_REASON_FOLDERS = "folders it can read";
+const PF_REASON_WEBSITES = "websites";
+const PF_REASON_COPY = "a private copy";
+const PF_REASON_OPTIONS = "box-only options";
+
+// pfBoxReasons: why the profile as it will be sent needs a box, one word per kind: credentials (an AWS binding or connection, GitHub,
+// tokens), folders it can read, websites (egress_allow or egress_open), a private copy, box-only options (the lock).
+// [] when it holds none. An empty list, a false switch and a blank string hold nothing; an object counts as held (profileNeedsBox).
+function pfBoxReasons(doc) {
+  const x = doc && typeof doc === "object" ? doc : {};
+  const listed = (k) => Array.isArray(x[k]) && x[k].length > 0;
+  const held = (k) => x[k] !== null && typeof x[k] === "object" && !Array.isArray(x[k]);
+  const out = [];
+  if (held("aws") || held("github") || listed("aws_connections") || listed("tokens")) out.push(PF_REASON_CREDENTIALS);
+  if (listed("context_paths")) out.push(PF_REASON_FOLDERS);
+  if (listed("egress_allow") || x.egress_open === true) out.push(PF_REASON_WEBSITES);
+  if (typeof x.clone_of === "string" && x.clone_of.trim() !== "") out.push(PF_REASON_COPY);
+  if (x.box_only === true) out.push(PF_REASON_OPTIONS);
+  return out;
+}
+
+// pfAutoBox: the draft a save is about to send, with runtime "box" when it holds a box-only item and does not name box already. A Host
+// or tier-less project that is given credentials, folders, websites or a private copy then saves in one step: the server refuses
+// those without an explicit box, and asking the user to switch first was a loop. moved is true only when the tier changes
+// (non-box to box): a project already on box, or one that holds nothing box-only, gets no note. The draft is not mutated.
+function pfAutoBox(draft) {
+  const doc = Object.assign({}, draft && typeof draft === "object" ? draft : {});
+  if (doc.runtime === "box" || pfBoxReasons(doc).length === 0) return { doc, moved: false };
+  doc.runtime = "box";
+  return { doc, moved: true };
+}
+
+// pfJoin: tier.js's prose join, a global in the page and its export under node.
+const pfJoin = (words) => (typeof tierJoinWords === "function" ? tierJoinWords : require("./tier.js").tierJoinWords)(words);
+
+// pfMovedLine: the one line after a save that moved the project to Box, naming the real reason ("holds credentials", else "has
+// websites"). "" with no reason.
+function pfMovedLine(reasons) {
+  const l = Array.isArray(reasons) ? reasons.filter((x) => typeof x === "string" && x !== "") : [];
+  if (l.length === 0) return "";
+  return "New session now opens on Box, because this project " + (l[0] === PF_REASON_CREDENTIALS ? "holds " : "has ") + pfJoin(l) + ". Host is still one click away.";
+}
+
+// pfHostLock: why New session opens on Box for the project (ProfileView), in pfBoxReasons' words and order: credentials (the
+// host_guardrail bindings), folders (context_paths, or a host drop of "context paths"), websites, a private copy, box-only options (the
+// lock, or any other host drop: a box-only env or option). [] when nothing keeps it off Host. It covers every case tierPreselect
+// picks Box for on a profile saved as Host.
+function pfHostLock(view) {
+  const v = view && typeof view === "object" ? view : {};
+  const listed = (k) => Array.isArray(v[k]) && v[k].length > 0;
+  const drops = Array.isArray(v.host_drops) ? v.host_drops.filter((x) => typeof x === "string" && x !== "") : [];
+  const out = [];
+  if (listed("host_guardrail")) out.push(PF_REASON_CREDENTIALS);
+  if (listed("context_paths") || drops.includes("context paths")) out.push(PF_REASON_FOLDERS);
+  if (listed("egress_allow") || v.egress_open === true) out.push(PF_REASON_WEBSITES);
+  if (typeof v.clone_of === "string" && v.clone_of.trim() !== "") out.push(PF_REASON_COPY);
+  if (v.box_only === true || drops.some((x) => x !== "context paths")) out.push(PF_REASON_OPTIONS);
+  return out;
+}
+
+// pfHostLockLine: the line under the Host card's tier ("" with no reason).
+function pfHostLockLine(reasons) {
+  const l = Array.isArray(reasons) ? reasons.filter((x) => typeof x === "string" && x !== "") : [];
+  if (l.length === 0) return "";
+  return "Box, because this project has " + pfJoin(l) + ". Host is one click away in New session.";
+}
+
 // The readable-host-paths field (context_paths): one absolute path per line.
 // contextPathsFromText is what readForm sends: trimmed, blanks dropped, order
 // kept. The server does the real validation, so nothing is judged here.
@@ -607,5 +678,5 @@ function ghInstallURLOK(u) {
 }
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { autoReturnToSend, mergeHomeToSend, saveTarget, duplicateDraft, ticksAfterRefresh, awscPickerRows, awscExclusiveState, awscToSend, stGroups, stEntryLine, stTokensToSend, editorState, saveLabel, duplicateName, containmentConfirm, deleteProfileAsk, segValue, setSegValue, awsFieldsState, segFromRuntime, profileNeedsBox, runtimeToSend, contextPathsFromText, contextPathsToText, contextWarningsText, contextRowState, replyableToSend, GH_PERMS, GH_DEFAULT_PERMS, GH_WRITABLE, ghRepoChoices, ghReposToggle, ghReposShown, ghInstallURLOK, ghPermLevels, ghBindingFromForm, ghFormError, ghWriteWarning, ghRouteOf, ghUsableTokens, inlineAWSSummary, awsInlineToSend, convertConnName, convertAWSConfirm, convertAWSErrText, egressAllowFromText, egressAllowToText, egressToSend, withRev, withSavedRev, deletePath, withSchema, schemaPin, staleSave, profileSourceLabel, profileListLabels };
+  module.exports = { autoReturnToSend, mergeHomeToSend, saveTarget, duplicateDraft, ticksAfterRefresh, awscPickerRows, awscExclusiveState, awscToSend, stGroups, stEntryLine, stTokensToSend, editorState, saveLabel, duplicateName, containmentConfirm, deleteProfileAsk, segValue, setSegValue, awsFieldsState, segFromRuntime, profileNeedsBox, runtimeToSend, pfBoxReasons, pfAutoBox, pfMovedLine, pfHostLock, pfHostLockLine, contextPathsFromText, contextPathsToText, contextWarningsText, contextRowState, replyableToSend, GH_PERMS, GH_DEFAULT_PERMS, GH_WRITABLE, ghRepoChoices, ghReposToggle, ghReposShown, ghInstallURLOK, ghPermLevels, ghBindingFromForm, ghFormError, ghWriteWarning, ghRouteOf, ghUsableTokens, inlineAWSSummary, awsInlineToSend, convertConnName, convertAWSConfirm, convertAWSErrText, egressAllowFromText, egressAllowToText, egressToSend, withRev, withSavedRev, deletePath, withSchema, schemaPin, staleSave, profileSourceLabel, profileListLabels };
 }

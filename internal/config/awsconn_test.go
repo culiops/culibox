@@ -99,6 +99,9 @@ func TestValidateAWSConnBinding(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "runtime: box") {
 			t.Errorf("runtime %q must be refused, got %v", rt, err)
 		}
+		if err != nil {
+			assertRuntimeBoxText(t, err, "aws_connections require runtime: box (set it explicitly)")
+		}
 		if err := ValidateAWSConnBinding(a); err == nil {
 			t.Errorf("exported wrapper must refuse runtime %q", rt)
 		}

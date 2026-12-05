@@ -827,7 +827,7 @@ func TestSaveRefusalCarriesFieldPath(t *testing.T) {
 		{
 			name:  "aws_connections on the host tier",
 			body:  `{"name":"p","bin":"claude","runtime":"host","aws_connections":["acme-read"]}`,
-			want:  `profile "p": aws_connections require runtime: box (set it explicitly); the host tier cannot contain credentials`,
+			want:  `profile "p": aws_connections require runtime: box (set it explicitly)`,
 			field: "aws_connections",
 		},
 		{

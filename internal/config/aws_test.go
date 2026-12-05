@@ -18,6 +18,7 @@ func TestProfileWithAWSBindingMustBeBoxed(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "box") {
 		t.Fatalf("host-tier binding must be refused, got %v", err)
 	}
+	assertRuntimeBoxText(t, err, "aws binding requires runtime: box (set it explicitly)")
 	// An empty runtime means "the instance default", which may be host.
 	p.Runtime = ""
 	err = ValidateProfile(p, nil)

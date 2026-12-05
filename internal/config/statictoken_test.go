@@ -420,8 +420,11 @@ func TestValidateTokensRequiresBox(t *testing.T) {
 	for _, rt := range []string{"", RuntimeHost} {
 		a := ok
 		a.Runtime = rt
-		if err := ValidateProfile(a, nil); err == nil || !strings.Contains(err.Error(), "runtime: box") {
+		err := ValidateProfile(a, nil)
+		if err == nil || !strings.Contains(err.Error(), "runtime: box") {
 			t.Errorf("runtime %q must be refused, got %v", rt, err)
+		} else {
+			assertRuntimeBoxText(t, err, "tokens require runtime: box (set it explicitly)")
 		}
 	}
 	many := ok

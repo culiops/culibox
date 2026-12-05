@@ -1319,7 +1319,7 @@ test("credAWSActions: signin is offered for an ok AWS entry that is not signed i
   assert.strictEqual(credAWSActions(null).signin, false);
 });
 
-test("credUseChoices: only an editable Box profile that is not at its limit is ok, each other one says why", () => {
+test("credUseChoices: an editable profile that is not at its limit is ok (Host too: the save moves it to Box), each other one says why", () => {
   const conns = (n) => Array.from({ length: n }, (_, i) => "c" + i);
   const profiles = [
     { name: "p6", source: "runtime", runtime: "box", aws_connections: conns(16) },
@@ -1332,7 +1332,7 @@ test("credUseChoices: only an editable Box profile that is not at its limit is o
   ];
   assert.deepStrictEqual(credUseChoices(profiles, { name: "sandbox" }), [
     { name: "p1", ok: true, why: "" },
-    { name: "p2", ok: false, why: "runs on this machine; set it to Box on its page first" },
+    { name: "p2", ok: true, why: "" },
     { name: "p3", ok: false, why: "set in the config file" },
     { name: "p4", ok: false, why: "already uses it" },
     { name: "p5", ok: false, why: "has an old-style AWS setting; move it to a connection first" },
@@ -1344,6 +1344,13 @@ test("credUseChoices: only an editable Box profile that is not at its limit is o
   assert.strictEqual(credUseChoices([{ name: "a", source: "config", aws_connections: ["sandbox"] }], { name: "sandbox" })[0].why, "already uses it");
   // 15 is not at the limit.
   assert.strictEqual(credUseChoices([{ name: "a", source: "runtime", runtime: "box", aws_connections: conns(15) }], { name: "sandbox" })[0].ok, true);
+});
+
+test("credBindBody: a Host project gets Box in the same body; a Box one keeps it", () => {
+  assert.strictEqual(credBindBody({ name: "p", runtime: "host" }, "s").runtime, "box");
+  assert.deepStrictEqual(credBindBody({ name: "p", runtime: "host", default_cwd: "/h/x", rev: "r" }, "s"), { name: "p", runtime: "box", default_cwd: "/h/x", aws_connections: ["s"] });
+  assert.strictEqual(credBindBody({ name: "p", runtime: "box" }, "s").runtime, "box");
+  assert.strictEqual(credBindBody({ name: "p" }, "s").runtime, "box");
 });
 
 test("credBindBody: the doc without rev and schema, the connection appended once, the tier written when the doc names none", () => {

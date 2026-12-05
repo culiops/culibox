@@ -3253,7 +3253,7 @@ const USE_DOC = { name: "p-box", rev: "rev1", schema: "sch1", runtime: "box", bi
 // page's schema pin, the save path (cdSendProfile goes through the page's api, so p.calls sees it) and the two list refreshes.
 function usePage(opts, entries, replies) {
   const p = page({ width: 900, ...opts });
-  new vm.Script(fs.readFileSync(path.join(STATIC, "profileform.js"), "utf8"), { filename: "profileform.js" }).runInContext(vm.createContext(p.box));
+  for (const f of ["tier.js", "profileform.js"]) new vm.Script(fs.readFileSync(path.join(STATIC, f), "utf8"), { filename: f }).runInContext(vm.createContext(p.box));
   p.box.pfSchema = { get: () => "sch-page" };
   p.box.cdSendProfile = (pth, method, body) => p.box.api(pth, { method, headers: {}, body: JSON.stringify(body) });
   p.box.listsRefreshed = 0; p.box.quietRefreshed = 0;
@@ -3289,7 +3289,7 @@ test("Use in project: the button opens one panel that reads the profiles, lists 
     ["Choose a project…", false],
     ["cfg — set in the config file", true],
     ["p-box", false],
-    ["p-host — runs on this machine; set it to Box on its page first", true],
+    ["p-host", false],
   ]);
   assert.strictEqual(panel.querySelector("select").value, "", "nothing is preselected");
   assert.strictEqual(panelBtn(p, "Add to project").disabled, true, "Add waits for a choice");
@@ -3382,7 +3382,7 @@ test("Use in project: a profile that already uses it since the list was read is 
 });
 
 test("Use in project: with no profile that can take it the panel says where to make one, and Add stays off", async () => {
-  const p = usePage({}, null, { list: [USE_PROFILES[0], USE_PROFILES[2]] });
+  const p = usePage({}, null, { list: [USE_PROFILES[2]] });
   useBtn(p).onclick();
   await settle();
   assert.ok(usePanel(p).textContent.includes("No editable Box profile yet. Create one in Settings › Profiles."));
@@ -4041,4 +4041,36 @@ test("Sign in: in a narrow card the in-place panel goes where a full paint puts 
   assert.deepStrictEqual(inPlace, ["Sign in", "sso", "Use in project…", "use-panel"]);
   p.box.renderCredentials(p.view);
   assert.deepStrictEqual(order(card()), inPlace, "a full paint draws the same order");
+});
+
+// --- #414 Task 10: a Host project takes the connection and moves to Box in the same PUT ---------------------------------------------
+
+const HOST_DOC = { name: "p-host", rev: "rev1", schema: "sch1", runtime: "host", bin: "claude" };
+
+test("Use in project: a Host project is offered, and Add saves it with runtime box in that one PUT and says why it moved", async () => {
+  const p = usePage({}, null, { list: USE_PROFILES, doc: HOST_DOC });
+  const base = p.box.reply;
+  p.box.reply = (pth, opt) => (/\/keep-hosts$/.test(pth) ? { hosts: [], history: true, truncated: false } : base(pth, opt));
+  useBtn(p).onclick();
+  await settle();
+  const opt = usePanel(p).querySelectorAll("option").find((o) => o.textContent === "p-host");
+  assert.ok(opt && !opt.disabled, "p-host can be picked");
+  choose(p, "p-host");
+  await settle();
+  panelBtn(p, "Add to project").onclick();
+  await settle();
+  const puts = p.calls.filter((c) => c.method === "PUT");
+  assert.strictEqual(puts.length, 1);
+  assert.deepStrictEqual(puts[0].body, { name: "p-host", rev: "rev1", schema: "sch-page", runtime: "box", bin: "claude", aws_connections: ["sandbox"] });
+  assert.ok(usePanel(p).textContent.includes("Added sandbox to p-host. New session now opens on Box, because this project holds credentials. Host is still one click away."));
+});
+
+test("Use in project: a Box project's done line has no moved note", async () => {
+  const p = usePage();
+  useBtn(p).onclick();
+  await settle();
+  choose(p, "p-box");
+  panelBtn(p, "Add to project").onclick();
+  await settle();
+  assert.ok(!/New session now opens on Box/.test(usePanel(p).textContent));
 });
