@@ -1684,6 +1684,8 @@ func TestWriteSpawnErrDesk(t *testing.T) {
 			"A box over this folder is still stopping"},
 		{"busy, a box over Desk runs", desk.BoxRunningOverDeskError(), http.StatusConflict, "desk_busy",
 			"A box over this folder is still running"},
+		{"busy, a box over Desk that is not ours", desk.BoxNotOursOverDeskError(), http.StatusConflict, "desk_busy",
+			"no session of this CuliBox uses it"},
 		{"busy, the check failed", desk.BoxCheckFailedError(), http.StatusConflict, "desk_busy",
 			"Docker did not answer"},
 		{"busy, a spawn in flight", desk.DeskBusyError(true, "", false), http.StatusConflict, "desk_busy",

@@ -176,10 +176,11 @@ func deskConflictFold(a, b deskUse, fold bool) bool {
 }
 
 // deskUseOf is the use a session of this tier, profile and workspace makes of
-// Desk, from the same checks the spawn gate uses (a clone or private-copy spawn
-// has none and is not asked). A Host session is in Desk's own folder or inside
-// it; a boxed one is in Desk's folder or in a workspace that holds it (whole), or
-// strictly inside Desk (its own folder). It stats the disk: never under m.mu.
+// Desk, from the same checks the spawn gate uses. A Host session is in Desk's own
+// folder or inside it; a boxed one is in Desk's folder or in a workspace that
+// holds it (whole), or strictly inside Desk (its own folder). A clone or
+// private-copy session is read the same way, from its box folder. It stats the
+// disk: never under m.mu.
 func deskUseOf(dk DeskPrep, runtime, agent, cwd string) deskUse {
 	if dk == nil {
 		return deskUse{}
@@ -314,11 +315,15 @@ func (m *Manager) takeDeskHold(dk DeskPrep, use deskUse) (func(), error) {
 		case gb.Stopping:
 			return fail(desk.BoxOverDeskError())
 		case gb.Box != "":
+			// The box layer's own sentence names the box and instance: server log
+			// only, the refusal names neither.
+			log.Printf("desk: a host start in %s is held by a live box: %s", use.path, gb.Why)
 			return fail(desk.BoxRunningOverDeskError())
 		case gb.Why != "":
 			// No session of this CuliBox behind it (another instance's box, an
 			// unreadable or unlabelled row, an older CuliBox's box): nothing here
-			// to stop.
+			// to stop. The log is how the user finds the box.
+			log.Printf("desk: a host start in %s is held by a box with no session of this CuliBox: %s", use.path, gb.Why)
 			return fail(desk.BoxNotOursOverDeskError())
 		}
 	}
