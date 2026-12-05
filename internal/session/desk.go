@@ -167,7 +167,8 @@ func deskInside(dk DeskPrep, cwd string) bool {
 // that holds Desk, where the box can write Desk's root and its .git), and the
 // folder it runs in. A box strictly inside Desk is not whole: it conflicts only
 // with a Host session whose folder is the box's folder or inside it, because git
-// there walks up, never down.
+// there walks up, never down, or whose path is resolved through the box's folder,
+// where the box can swap a name for a link (desk.Contains).
 type deskUse struct {
 	role  deskRole
 	whole bool
@@ -175,7 +176,8 @@ type deskUse struct {
 }
 
 // deskConflict: the two uses have opposite roles and the box can write what git
-// run by the Host session reads. The folders are compared by identity.
+// run by the Host session reads, or change where the Host session's path leads.
+// The folders are compared by identity.
 func deskConflict(a, b deskUse) bool { return deskConflictFold(a, b, foldCase) }
 
 // deskConflictFold is deskConflict with the case folding as a parameter, for
@@ -299,7 +301,8 @@ const deskClaimTimeout = 30 * time.Second
 // is the Host session's folder: Desk or inside it). A box outlives its last
 // session by the idle TTL, and a process the agent left in it keeps write access
 // to the folder, so a Host spawn also has CuliBox stop the idle boxes that can
-// write its folder (invisible: no session uses them). A box with a live session
+// write its folder or change where its path leads (invisible: no session uses
+// them). A box with a live session
 // is refused through that session by holdDesk already; a box that cannot be
 // stopped, a check that fails, or another instance's box refuses the spawn.
 // Docker not running means no box runs, so it goes on. The reservation is held
