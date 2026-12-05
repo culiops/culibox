@@ -1429,6 +1429,7 @@ func TestCIWorkflow(t *testing.T) {
 		"scripts/ci/secret-scan.sh",
 		"bash scripts/ci/secret-scan_test.sh",
 		"sh scripts/ci/install-grype_test.sh",
+		"sh scripts/ci/install-syft_test.sh",
 		"sh scripts/ci/image-scan-report_test.sh",
 		// The custom private-identifier rules are tested with the pinned scanner, and
 		// the run fails (not skips) when the scanner is missing.

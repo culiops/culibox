@@ -42,6 +42,8 @@ sh scripts/release/build_test.sh
 bash scripts/ci/secret-scan_test.sh
 # The pinned Grype install's refusals (platform, sum before unpacking), against a stub curl.
 sh scripts/ci/install-grype_test.sh
+# The pinned Syft install's refusals (platform, sum before unpacking), against a stub curl.
+sh scripts/ci/install-syft_test.sh
 # The scan report (counts, accepted findings and their expiry, sanitising), against fixtures.
 sh scripts/ci/image-scan-report_test.sh
 # gitleaks for the rules test and the branch scan below, at CI's pinned version: the one
