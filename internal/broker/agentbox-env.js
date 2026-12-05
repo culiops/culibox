@@ -220,8 +220,10 @@ function parseTime(s) {
   return Number.isNaN(t) ? null : t;
 }
 
+// hhmm prints t (ms) as HH:MM UTC, rounded UP to the next minute when it has
+// seconds or milliseconds, so an end or expiry never reads earlier than it is.
 function hhmm(t) {
-  const d = new Date(t);
+  const d = new Date(Math.ceil(t / 60000) * 60000);
   return String(d.getUTCHours()).padStart(2, '0') + ':' + String(d.getUTCMinutes()).padStart(2, '0') + ' UTC';
 }
 
@@ -230,7 +232,7 @@ function hhmm(t) {
 // was needed, because no row is write-capable). A write-capable row the reply
 // does not describe cleanly is "unknown", never "none".
 function windowInfo(c, st) {
-  if (c.write_capable !== true) return { line: '  write window: none (this connection has no write role)', open: false };
+  if (c.write_capable !== true) return { line: '  write window: none (no write window can be granted on this connection)', open: false };
   const unknown = (why) => ({ line: '  write window: unknown (' + why + ')', open: false });
   if (!st || st.why) return unknown(st ? st.why : NO_WINDOW_STATE);
   const now = parseTime(st.reply.now);
@@ -246,7 +248,7 @@ function windowInfo(c, st) {
   // Credentials already issued count only while they are still valid.
   const leftover = valid !== undefined && valid > now;
   if (leftover && role === '') return unknown(NO_WINDOW_STATE);
-  const left = (t) => Math.ceil((t - now) / 60000);
+  const left = (t) => Math.max(0, Math.ceil((t - now) / 60000));
   if (row.window === 'open') {
     if (until === undefined || mints === undefined || role === '') return unknown(NO_WINDOW_STATE);
     let line = '  write window: open until ' + hhmm(until) + ' (' + left(until) + ' min left); new credentials use ';

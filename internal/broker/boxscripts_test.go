@@ -999,7 +999,7 @@ func TestEnvListAWSSection(t *testing.T) {
 		"acme-stg-read\n" +
 		"  account 222222222222 · role agent-read · region eu-west-1\n" +
 		"  base role: no broad writes found (scoped grants not detected)\n" +
-		"  write window: none (this connection has no write role)\n" +
+		"  write window: none (no write window can be granted on this connection)\n" +
 		"  use: aws --profile acme-stg-read …   terraform: provider \"aws\" { profile = \"acme-stg-read\" }\n" +
 		"\n"
 	if !strings.HasPrefix(out, want) {
@@ -1142,7 +1142,7 @@ func TestEnvListSSODirectConnection(t *testing.T) {
 		"ro\n" +
 		"  account 333333333333 · SSO role directly · region eu-west-1\n" +
 		"  read-only: the permission set passed CuliBox's read-only check when this session started\n" +
-		"  write window: none (this connection has no write role)\n" +
+		"  write window: none (no write window can be granted on this connection)\n" +
 		"  use: aws --profile ro …   terraform: provider \"aws\" { profile = \"ro\" }\n"
 	if !strings.HasPrefix(out, want) {
 		t.Fatalf("listing:\n%s\nwant prefix:\n%s", out, want)
@@ -1405,7 +1405,7 @@ func TestEnvListWindowOpenMintPhase(t *testing.T) {
 	if h := windowBlock(t, out, "q")[0]; strings.Contains(h, "write window") {
 		t.Errorf("q header: %q", h)
 	}
-	if got := windowLineOf(t, out, "r"); got != "  write window: none (this connection has no write role)" {
+	if got := windowLineOf(t, out, "r"); got != "  write window: none (no write window can be granted on this connection)" {
 		t.Errorf("r: %q", got)
 	}
 	if f.windowCalls != 1 || len(f.windowAuths) != 1 || f.windowAuths[0] != "Bearer sess-tok" {
@@ -1450,6 +1450,58 @@ func TestEnvListWindowDropped(t *testing.T) {
 	}
 }
 
+// Times print rounded UP to the next minute, so an end never reads earlier than
+// it is; a clock time that is exactly on the minute is unchanged.
+func TestEnvListWindowTimesRoundUp(t *testing.T) {
+	for _, tc := range []struct{ valid, want string }{
+		{"2026-12-04T14:56:00Z", "14:56"},
+		{"2026-12-04T14:56:01Z", "14:57"},
+		{"2026-12-04T14:56:00.001Z", "14:57"},
+		{"2026-12-04T14:56:59.999999999Z", "14:57"},
+		{"2026-12-04T14:59:30Z", "15:00"},
+	} {
+		f := newFakeTokenBroker(t)
+		f.window = `{"now":"2026-12-04T14:44:00Z","connections":[
+	 {"name":"p","window":"none","role":"agent-write","write_valid_until":"` + tc.valid + `"},
+	 {"name":"q","window":"none"},{"name":"r","window":"none"}]}`
+		out, _, _ := listWindow(t, f, windowAWSRows)
+		if got, want := windowLineOf(t, out, "p"), "stay valid until "+tc.want+" UTC"; !strings.Contains(got, want) {
+			t.Errorf("%s: %q lacks %q", tc.valid, got, want)
+		}
+	}
+	// Every printed time rounds up: until, write_mints_until, restarted_at and
+	// restart_hold_until too.
+	f := newFakeTokenBroker(t)
+	f.window = `{"now":"2026-12-04T14:44:00Z","connections":[
+	 {"name":"p","window":"open","role":"agent-write","until":"2026-12-04T15:42:10Z","write_mints_until":"2026-12-04T15:26:10Z"},
+	 {"name":"q","window":"none"},{"name":"r","window":"none"}]}`
+	out, _, _ := listWindow(t, f, windowAWSRows)
+	if got, want := windowLineOf(t, out, "p"), "  write window: open until 15:43 UTC (59 min left); new credentials use the write role agent-write until 15:27 UTC, then the base role"; got != want {
+		t.Errorf("open:\n got %q\nwant %q", got, want)
+	}
+	f = newFakeTokenBroker(t)
+	f.window = `{"now":"2026-12-04T14:44:00Z","restarted_at":"2026-12-04T14:40:20Z","restart_hold_until":"2026-12-04T14:56:20Z","connections":[
+	 {"name":"p","window":"none"},{"name":"q","window":"none"},{"name":"r","window":"none"}]}`
+	out, _, _ = listWindow(t, f, windowAWSRows)
+	if got, want := windowLineOf(t, out, "p"), "  write window: none; CuliBox restarted at 14:41 UTC, so write credentials this session was given before then may stay valid until 14:57 UTC at the latest"; got != want {
+		t.Errorf("restart:\n got %q\nwant %q", got, want)
+	}
+}
+
+// A host suspend can leave a window in force past its wall-clock end: the line
+// then says 0 min left, never a negative number.
+func TestEnvListWindowMinLeftNeverNegative(t *testing.T) {
+	f := newFakeTokenBroker(t)
+	f.window = `{"now":"2026-12-04T16:02:00Z","connections":[
+	 {"name":"p","window":"open","role":"agent-write","until":"2026-12-04T15:42:00Z","write_mints_until":"2026-12-04T15:26:00Z"},
+	 {"name":"q","window":"none"},{"name":"r","window":"none"}]}`
+	out, _, _ := listWindow(t, f, windowAWSRows)
+	want := "  write window: open until 15:42 UTC (0 min left); new credentials use the base role"
+	if got := windowLineOf(t, out, "p"); got != want {
+		t.Errorf("got %q\nwant %q", got, want)
+	}
+}
+
 func TestEnvListWindowRestart(t *testing.T) {
 	const restart = "  write window: none; CuliBox restarted at 14:40 UTC, so write credentials this session was given before then may stay valid until 14:56 UTC at the latest"
 	reply := func(now string) string {
@@ -1464,7 +1516,7 @@ func TestEnvListWindowRestart(t *testing.T) {
 			t.Errorf("%s: %q", n, got)
 		}
 	}
-	if got := windowLineOf(t, out, "r"); got != "  write window: none (this connection has no write role)" {
+	if got := windowLineOf(t, out, "r"); got != "  write window: none (no write window can be granted on this connection)" {
 		t.Errorf("r: %q", got)
 	}
 	// At and after the hold the note is gone.
@@ -1523,7 +1575,7 @@ func TestEnvListWindowHungBroker(t *testing.T) {
 			t.Errorf("%s: %q", n, got)
 		}
 	}
-	if got := windowLineOf(t, out, "r"); got != "  write window: none (this connection has no write role)" {
+	if got := windowLineOf(t, out, "r"); got != "  write window: none (no write window can be granted on this connection)" {
 		t.Errorf("r: %q", got)
 	}
 	if !strings.Contains(out, "use: aws --profile r") {
@@ -1628,7 +1680,7 @@ func TestEnvListWindowNoRequestWithoutWriteRole(t *testing.T) {
 	if f.windowCalls != 0 {
 		t.Errorf("windowCalls = %d", f.windowCalls)
 	}
-	if got := windowLineOf(t, out, "r"); got != "  write window: none (this connection has no write role)" {
+	if got := windowLineOf(t, out, "r"); got != "  write window: none (no write window can be granted on this connection)" {
 		t.Errorf("r: %q", got)
 	}
 }
@@ -1668,7 +1720,7 @@ func TestEnvListWindowReplyCutMidBody(t *testing.T) {
 			t.Errorf("%s: %q", n, got)
 		}
 	}
-	if got := windowLineOf(t, out, "r"); got != "  write window: none (this connection has no write role)" {
+	if got := windowLineOf(t, out, "r"); got != "  write window: none (no write window can be granted on this connection)" {
 		t.Errorf("r: %q", got)
 	}
 }

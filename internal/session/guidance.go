@@ -48,8 +48,9 @@ const maxGuidanceNames = 8
 // deleted on the host later is refused by the broker, not added back); live
 // state (the write window) is in agentbox-env --list; the base-role check
 // there is from session start; sign-in problems show in the broker's errors.
-// It does not claim the env holds no keys: legacy secrets are still plain env. A PAT owner never gets the App permissions: CuliBox does
-// not narrow a personal access token. "" when nothing is bound.
+// It does not claim the env holds no keys: legacy secrets are still plain env.
+// A PAT owner never gets the App permissions: CuliBox does not narrow a
+// personal access token. "" when nothing is bound.
 func credGuidance(bs config.Bindings) string {
 	if !bs.Any() {
 		return ""
