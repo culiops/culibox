@@ -601,3 +601,14 @@ test("spawnMCPFetch: a failed read, a non-list reply and a reopen draw nothing, 
   assert.ok(!p.reach.textContent.includes("MCP"));
   assert.strictEqual(replies.length, 2, "a reset asks again");
 });
+
+test("desktop.css: .mcp-host wraps whole first and inside only when it alone is wider (no nowrap); the sidebar brand name keeps its nowrap (#409)", () => {
+  const rules = rulesOf(read("desktop.css"));
+  const body = (sel) => rules.filter((r) => r.sel.includes(sel)).map((r) => r.body).join(" ");
+  const host = body(".mcp-host");
+  assert.match(host, /display:\s*inline-block/);
+  assert.match(host, /max-width:\s*100%/);
+  assert.match(host, /overflow-wrap:\s*anywhere/);
+  assert.doesNotMatch(host, /white-space:\s*nowrap/);
+  assert.match(body(".side-name"), /white-space:\s*nowrap/, "an unrelated rule an earlier edit changed by mistake");
+});

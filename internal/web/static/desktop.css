@@ -15,7 +15,7 @@
   #side-top { display: flex; flex: none; flex-direction: column; gap: var(--sp-3); padding: 12px 16px; }
   .side-brand { display: flex; align-items: center; gap: 8px; min-width: 0; }
   .side-logo { flex: none; }
-  .side-name { font-size: var(--t-lg); font-weight: 600; overflow-wrap: anywhere; }
+  .side-name { font-size: var(--t-lg); font-weight: 600; white-space: nowrap; }
   #side-version { font-size: var(--t-sm); color: var(--muted); white-space: nowrap; }
   #side-env {
     font-size: var(--t-xs); font-weight: 600; letter-spacing: .02em; color: #fff; background: var(--raise);
@@ -1670,7 +1670,7 @@
      only whole when it fits a row, and inside only when it alone is wider. */
   .mcp-lines { display: flex; flex-direction: column; gap: var(--sp-2); }
   .mcp-line { min-width: 0; }
-  .mcp-host { display: inline-block; max-width: 100%; white-space: nowrap; }
+  .mcp-host { display: inline-block; max-width: 100%; overflow-wrap: anywhere; }
   .mcp-line > .btn { margin-left: var(--sp-2); }
   .ac-kvs { display: grid; grid-template-columns: 140px minmax(0, 1fr); row-gap: var(--sp-1); padding: var(--sp-3) var(--sp-4); border-top: 1px solid var(--line); overflow-wrap: anywhere; }
 
