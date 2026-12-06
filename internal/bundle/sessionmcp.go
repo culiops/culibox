@@ -44,6 +44,9 @@ type SessionMCP struct {
 	Doc   []byte
 	Key   string
 	Drops []Drop
+	// LeftOut counts the remote servers a reach check refused (their drops are in
+	// Drops, coded). Zero when no reach check was given.
+	LeftOut int
 }
 
 // ComposeSessionMCP merges the three server sources with the precedence image >
@@ -109,7 +112,11 @@ func ComposeSessionMCP(user, image map[string]any, resolves map[string]bool, dro
 // image's. drops is what the caller already holds (the bundle grant's). The Key
 // names the file; it depends on the bundle and on includeUser, and the binding
 // dir it lands in is keyed by the token set, so one key is one content.
-func (p *Provider) SessionMCP(includeUser bool, drops []Drop, entries []EntryServer) (SessionMCP, error) {
+//
+// reach, when not nil, leaves out the remote servers a box cannot connect to,
+// each as a coded drop. It does not change the Key: the dir key already carries
+// the egress policy. Entry servers are stdio and never asked.
+func (p *Provider) SessionMCP(includeUser bool, drops []Drop, entries []EntryServer, reach Reach) (SessionMCP, error) {
 	built, err := p.m.Ensure()
 	if err != nil {
 		return SessionMCP{}, err
@@ -130,11 +137,42 @@ func (p *Provider) SessionMCP(includeUser bool, drops []Drop, entries []EntrySer
 		}
 	}
 	servers, drops := ComposeSessionMCP(user, image, built.Lock.EntryResolves, drops, entries, entryLauncher)
+	var leftOut int
+	if reach != nil {
+		var left []Drop
+		servers, left = LeaveOut(servers, reach)
+		drops = append(drops, left...)
+		leftOut = len(left)
+	}
 	doc, err := marshalMCPDoc(servers)
 	if err != nil {
 		return SessionMCP{}, err
 	}
-	return SessionMCP{Doc: doc, Key: built.Hash + suffix, Drops: drops}, nil
+	return SessionMCP{Doc: doc, Key: built.Hash + suffix, Drops: drops, LeftOut: leftOut}, nil
+}
+
+// PreviewMCP answers which remote servers a session would leave out, without
+// building or probing anything: the user's servers are read fresh from the host
+// file (a url server needs no probe), the image's from the last bundle Ensure
+// returned. Before any Ensure, or when that dir is gone, the image holds none.
+// The result holds only coded drops.
+func (p *Provider) PreviewMCP(includeUser bool, entries []EntryServer, reach Reach) ([]Drop, error) {
+	var user map[string]any
+	if includeUser {
+		user, _ = filterMCPSource(readMCPSource(p.m.opts.MCPFile), DenyAllProber{})
+	}
+	image := map[string]any{}
+	if dir := p.m.lastDir(); dir != "" {
+		if got, err := readServers(filepath.Join(dir, imageMCPName)); err == nil {
+			image = got
+		}
+	}
+	for n := range image {
+		delete(user, n)
+	}
+	servers, _ := ComposeSessionMCP(user, image, nil, nil, entries, entryLauncher)
+	_, left := LeaveOut(servers, reach)
+	return left, nil
 }
 
 // A config that carries the user's personal servers must never be readable from

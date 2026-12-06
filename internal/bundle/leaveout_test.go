@@ -1,0 +1,99 @@
+package bundle
+
+import (
+	"encoding/json"
+	"reflect"
+	"sort"
+	"strings"
+	"testing"
+)
+
+func stubReach(rawURL string) ReachVerdict {
+	switch {
+	case strings.Contains(rawURL, "//no."):
+		return ReachVerdict{Host: "no.example.com", Port: 443, Code: "not_allowed", Allowable: true}
+	case strings.Contains(rawURL, "//p."):
+		return ReachVerdict{Host: "p.example.org", Port: 80, Code: "http"}
+	}
+	return ReachVerdict{}
+}
+
+func leaveOutServers() map[string]any {
+	return map[string]any{
+		"a": map[string]any{"url": "https://ok.example.com/x"},
+		"b": map[string]any{"url": "https://no.example.com/mcp?token=S3CRET"},
+		"c": map[string]any{"command": "x"},
+		"d": map[string]any{"type": "http", "url": "http://p.example.org/"},
+	}
+}
+
+func TestLeaveOutSplitsByReach(t *testing.T) {
+	in := leaveOutServers()
+	kept, left := LeaveOut(in, stubReach)
+	names := []string{}
+	for n := range kept {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	if !reflect.DeepEqual(names, []string{"a", "c"}) {
+		t.Fatalf("kept = %v", names)
+	}
+	want := []Drop{
+		{Kind: "mcp", Name: "b", Reason: "no.example.com is not allowed", Host: "no.example.com", Port: 443, Code: "not_allowed", Allowable: true},
+		{Kind: "mcp", Name: "d", Reason: "uses http; a box connects over https only", Host: "p.example.org", Port: 80, Code: "http"},
+	}
+	if !reflect.DeepEqual(left, want) {
+		t.Fatalf("left = %+v\nwant   %+v", left, want)
+	}
+	if len(in) != 4 {
+		t.Fatalf("input mutated: %d servers", len(in))
+	}
+}
+
+func TestLeaveOutReasons(t *testing.T) {
+	cases := []struct {
+		v    ReachVerdict
+		want string
+	}{
+		{ReachVerdict{Host: "h.example.com", Port: 8443, Code: "port"}, "h.example.com uses port 8443; a box connects on port 443 only"},
+		{ReachVerdict{Host: "10.0.0.5", Port: 443, Code: "local"}, "10.0.0.5 is a local or IP address; a box cannot reach it"},
+		{ReachVerdict{Code: "bad_url"}, "its url is not valid"},
+	}
+	for _, c := range cases {
+		v := c.v
+		_, left := LeaveOut(map[string]any{"s": map[string]any{"url": "https://x/"}}, func(string) ReachVerdict { return v })
+		if len(left) != 1 || left[0].Reason != c.want || left[0].Code != c.v.Code {
+			t.Errorf("%s: left = %+v, want reason %q", c.v.Code, left, c.want)
+		}
+	}
+}
+
+func TestLeaveOutNeverCarriesTheURL(t *testing.T) {
+	_, left := LeaveOut(leaveOutServers(), stubReach)
+	b, err := json.Marshal(left)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{"S3CRET", "/mcp", "://"} {
+		if strings.Contains(string(b), bad) {
+			t.Fatalf("%q in %s", bad, b)
+		}
+	}
+}
+
+func TestLeaveOutNilReachKeepsAll(t *testing.T) {
+	kept, left := LeaveOut(leaveOutServers(), nil)
+	if len(kept) != 4 || len(left) != 0 {
+		t.Fatalf("kept %d left %+v", len(kept), left)
+	}
+}
+
+// filterMCPSource keeps servers as the named mcpServer type; LeaveOut must see
+// their url all the same.
+func TestLeaveOutSeesNamedServerType(t *testing.T) {
+	in := map[string]any{"b": mcpServer{"url": "https://no.example.com/"}}
+	kept, left := LeaveOut(in, stubReach)
+	if len(kept) != 0 || len(left) != 1 || left[0].Name != "b" {
+		t.Fatalf("kept %v left %+v", kept, left)
+	}
+}

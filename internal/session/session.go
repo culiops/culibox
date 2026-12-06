@@ -738,7 +738,7 @@ type Bundles interface {
 	// entries declaring MCP servers: the bundle's servers (when includeUser), the
 	// entries' and the image's. drops is the bundle grant's; the result's Drops
 	// is what to report.
-	SessionMCP(includeUser bool, drops []bundle.Drop, entries []bundle.EntryServer) (bundle.SessionMCP, error)
+	SessionMCP(includeUser bool, drops []bundle.Drop, entries []bundle.EntryServer, reach bundle.Reach) (bundle.SessionMCP, error)
 	// SessionMCPMount and WriteSessionMCP carry a session config that holds the
 	// user's personal servers (includeUser). It must not go in the binding dir,
 	// which every account's box with that binding mounts, so it has a directory
@@ -3618,7 +3618,7 @@ func (m *Manager) tokenMCP(spec launcher.SpawnSpec, brk BrokerHooks, bs config.B
 		sm = bundle.SessionMCP{Doc: doc, Key: "nobundle", Drops: d}
 	} else {
 		var err error
-		if sm, err = bundles.SessionMCP(includeUser, drops, entries); err != nil {
+		if sm, err = bundles.SessionMCP(includeUser, drops, entries, nil); err != nil {
 			return nil, nil, err
 		}
 	}

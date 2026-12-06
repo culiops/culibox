@@ -442,7 +442,7 @@ func (f *fakeBundles) WriteSessionMCP(bindingKey, key string, doc []byte) (strin
 	return bundle.BoxSessionMCPDir + "/mcp-" + key + ".json", nil
 }
 
-func (f *fakeBundles) SessionMCP(includeUser bool, drops []bundle.Drop, entries []bundle.EntryServer) (bundle.SessionMCP, error) {
+func (f *fakeBundles) SessionMCP(includeUser bool, drops []bundle.Drop, entries []bundle.EntryServer, _ bundle.Reach) (bundle.SessionMCP, error) {
 	f.smcpCalls++
 	f.smcpIncludeUser, f.smcpDrops, f.smcpEntries = includeUser, drops, entries
 	if f.smcpErr != nil {
