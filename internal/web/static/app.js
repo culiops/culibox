@@ -6843,14 +6843,22 @@ function paintSpawnAccount(prefillAccount, src) {
 // dialog keeps the user's value: it is this run's own choice. Called by tierStartLine each time it draws the line, by spawnNeedsCopy
 // once Start has its project, and after the paths that draw the picked profile's values (again: redraw a planned project's values
 // even when they were drawn before, since those paths painted the picked profile's account over them).
+// C4: when the project changes (not a redraw of the same one), what the user touched goes through the remember widening rule against
+// that project (spawnTouchedPlan): a touched value that would widen its own settings falls back to its saved value, and the carry
+// note names it. A redraw of the same project keeps every touched value: those are choices made for it.
 function spawnSyncValues(again) {
   const planned = tierPlannedProfile();
   const src = planned ? planned.profile : currentProfile();
   if (!src || (src.name === spawnValuesOf && !(again === true && planned))) return;
+  const moved = src.name !== spawnValuesOf;
   const root = $("spawn");
-  const kept = new Map();
-  for (const ctrl of Array.from(root.querySelectorAll("[data-key]"))) if (ctrl.dataset.touched === "1") kept.set(ctrl.dataset.key, optCtrlValue(ctrl));
-  const acct = spawnAcctTouched && !$("spawn-account-row").hidden ? $("spawn-account").value : undefined;
+  const touched = {};
+  for (const ctrl of Array.from(root.querySelectorAll("[data-key]"))) if (ctrl.dataset.touched === "1") touched[ctrl.dataset.key] = optCtrlValue(ctrl);
+  let acct = spawnAcctTouched && !$("spawn-account-row").hidden ? $("spawn-account").value : undefined;
+  const plan = moved ? spawnTouchedPlan(touched, acct, src, accountsCache) : { options: touched, account: acct, dropped: [] };
+  if (moved && acct !== undefined && plan.account === undefined) spawnAcctTouched = false; // dropped: the select shows the project's own
+  acct = plan.account;
+  const kept = new Map(Object.entries(plan.options));
   renderOptions(src);
   const carried = applySpawnCarry(src);
   for (const ctrl of Array.from(root.querySelectorAll("[data-key]"))) {
@@ -6861,8 +6869,23 @@ function spawnSyncValues(again) {
     else ctrl.value = String(v);
     ctrl.dataset.touched = "1";
   }
+  if (moved) spawnTouchedNoteSet(spawnTouchedNote(src.name, plan.dropped));
   paintSpawnAccount(acct !== undefined ? acct : carried, src);
   syncSpawnExtras(false);
+}
+
+// spawnTouchedNoteText: the line spawnSyncValues last put in the carry note for touched values it dropped (C4), "" for none.
+let spawnTouchedNoteText = "";
+// spawnTouchedNoteSet: the carry note says what the remembered choices (applySpawnCarry, just before) and the touched values dropped,
+// in that order. With nothing dropped, an earlier touched line is taken out and anything else in the note stays.
+function spawnTouchedNoteSet(text) {
+  const el = $("spawn-carry-note");
+  if (!el) return;
+  let base = el.hidden ? "" : String(el.textContent || "");
+  if (spawnTouchedNoteText && base.endsWith(spawnTouchedNoteText)) base = base.slice(0, base.length - spawnTouchedNoteText.length).trim();
+  spawnTouchedNoteText = text;
+  if (!text && base === (el.hidden ? "" : el.textContent)) return;
+  spawnCarryNoteSet([base, text].filter(Boolean).join(" "), el.classList.contains("is-share") && !text);
 }
 
 // spawnAcctPasteClose: empties and hides the token paste host. A half-typed token is only ever in that form's password field, so
@@ -7665,7 +7688,9 @@ async function spawnNeedsCopy(refusal) {
   if (r.profile) {
     // R29: a project this Start made is a copy of the one picked, so the form's values are already its own; a project that existed
     // before (used, or a Template's one project converted) starts with its own account and modes, except what the user changed here.
-    if (r.created) spawnValuesOf = r.profile;
+    // A made project is the picked one's copy: when the form holds the picked one's values they are already its own. When it still
+    // holds another project's (a stale plan whose line was not redrawn, C4), "" makes spawnSyncValues draw the made project's own.
+    if (r.created) spawnValuesOf = spawnValuesOf === (prof && prof.name) ? r.profile : "";
     spawnAdoptProfile(r.profile);
     spawnSyncValues();
   }

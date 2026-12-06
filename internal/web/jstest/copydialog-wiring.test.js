@@ -350,8 +350,9 @@ test("spawnAdoptProfile adds the new profile's option once, selects it, and fire
 
 test("the page starts the new profile: card path, needs_copy retry and Restart send agent = the new profile", () => {
   const app = read("app.js");
-  // R29: a made project keeps the form's values (spawnValuesOf names it first); another project's are drawn (spawnSyncValues).
-  assert.match(app, /if \(r\.profile\) \{\s*(?:\/\/[^\n]*\s*)*if \(r\.created\) spawnValuesOf = r\.profile;\s*spawnAdoptProfile\(r\.profile\);\s*spawnSyncValues\(\);\s*\}/);
+  // R29: a made project keeps the form's values when they are the picked one's (spawnValuesOf names it first), else its own are drawn
+  // (C4); another project's are drawn (spawnSyncValues).
+  assert.match(app, /if \(r\.profile\) \{\s*(?:\/\/[^\n]*\s*)*if \(r\.created\) spawnValuesOf = spawnValuesOf === \(prof && prof\.name\) \? r\.profile : "";\s*spawnAdoptProfile\(r\.profile\);\s*spawnSyncValues\(\);\s*\}/);
   assert.match(app, /if \(copied\) \{\s*Object\.assign\(req, \{ runtime: "box", clone: true, cwd: copied\.dir \}, copied\.profile \? \{ agent: copied\.profile \} : \{\}\);/);
   // #375/#414: the copy makes it a Box clone, which has no machine login to take, so a Change pick (even []) is not sent with it.
   assert.match(app, /if \(copied\) \{\s*Object\.assign\(req, [^\n]*\n\s*delete req\.host_own_login;/);
@@ -648,6 +649,7 @@ function needsCopyPage(o) {
     currentProfile: () => TPL, drawerDesktop: () => o.desktop !== false, getCwd: () => o.repo || qRefusal.repo,
     spawnAdoptProfile: (n) => adopted.push(n), setSpawnCwd() {}, onSpawnCwdChanged() {}, syncSpawnPreview() {}, tierPick() {}, setSegValue() {}, tierSegChanged() {},
     spawnSyncValues() {}, // R29: the form's values follow the project (spawn-plan-values.test.js runs the real one)
+    spawnValuesOf: "", // the project whose values the form holds (C4 reads it before a made project names it)
   });
   t.run(fnSource(read("app.js"), "spawnNeedsCopy"));
   return { t, adopted, go: (ref) => t.run("spawnNeedsCopy(" + JSON.stringify(ref) + ")") };
@@ -761,6 +763,7 @@ function submitPage(o) {
     showToast: (m) => log.push(["toast", m]), startVMApplyPoll() {},
     spawnAdoptProfile: (name) => { log.push(["adopt", name]); sel.value = name; },
     spawnSyncValues() {}, // R29: the form's values follow the project (spawn-plan-values.test.js runs the real one)
+    spawnValuesOf: "", // the project whose values the form holds (C4 reads it before a made project names it)
     refreshProfilesQuiet: async () => { log.push(["refresh"]); },
     api: async (p, op) => {
       log.push(["api", (op && op.method) || "GET", p]);

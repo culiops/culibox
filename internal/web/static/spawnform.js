@@ -200,11 +200,7 @@ function spawnCarryPlan(entry, profile, accounts) {
   const modeDef = defOf(PERM_MODE_KEY);
   const lastMode = last[PERM_MODE_KEY];
   if (offers(modeDef, lastMode)) {
-    const legacyKey = profile.legacy_bypass_key;
-    const legacyDef = legacyKey ? defOf(legacyKey) : undefined;
-    const cur = { [PERM_MODE_KEY]: modeDef.value };
-    if (legacyKey) cur[legacyKey] = legacyDef ? legacyDef.value : undefined;
-    const def = effectiveMode(cur, legacyKey);
+    const def = carryModeDefault(profile);
     if (lastMode !== def) {
       if (!permModeWidens(lastMode, def)) plan.options[PERM_MODE_KEY] = lastMode;
       else plan.dropped.push({ label: "Permission mode", value: permModeLabel(lastMode) });
@@ -220,11 +216,64 @@ function spawnCarryPlan(entry, profile, accounts) {
     const acct = e.account;
     const known = acct === "default" || (Array.isArray(accounts) ? accounts : []).some((a) => !!a && a.name === acct);
     if (typeof acct === "string" && acct !== "" && acct !== own && known) {
-      if (acctBringsPersonal(acct, accounts) && !acctBringsPersonal(own, accounts)) plan.dropped.push({ label: "Agent account", value: acct });
+      if (acctWidens(acct, own, accounts)) plan.dropped.push({ label: "Agent account", value: acct });
       else plan.account = acct;
     }
   }
   return plan;
+}
+
+// carryModeDefault: the profile's own permission mode, the one a carried or touched mode is ranked against: its permission_mode
+// default, else Bypass from its legacy bypass bool, else "" (the agent's own).
+function carryModeDefault(profile) {
+  const defs = Array.isArray(profile && profile.options) ? profile.options : [];
+  const defOf = (key) => defs.find((o) => o && o.key === key);
+  const modeDef = defOf(PERM_MODE_KEY);
+  const legacyKey = profile && profile.legacy_bypass_key;
+  const legacyDef = legacyKey ? defOf(legacyKey) : undefined;
+  const cur = { [PERM_MODE_KEY]: modeDef ? modeDef.value : undefined };
+  if (legacyKey) cur[legacyKey] = legacyDef ? legacyDef.value : undefined;
+  return effectiveMode(cur, legacyKey);
+}
+
+// acctWidens: the account would bring the personal config (skills, MCP servers) over a pin `own` that does not.
+function acctWidens(acct, own, accounts) {
+  return acctBringsPersonal(acct, accounts) && !acctBringsPersonal(own, accounts);
+}
+
+// spawnTouchedPlan (C4, #414): the values the user touched in New session (`touched`: option key -> value; `account`: the account
+// picked, or undefined) when the project Start runs changes to `profile`. The same widening rule as the remembered choices
+// (spawnCarryPlan): a permission mode less strict than the profile's own, a bool turned on that it has off, and an account that brings
+// the personal config over a pin that does not are dropped (the form then shows the profile's own value), and named in `dropped`.
+// Anything else touched, an equal or stricter value included, is kept. -> {options, account, dropped}
+function spawnTouchedPlan(touched, account, profile, accounts) {
+  const t = carryIsObject(touched) ? touched : {};
+  const defs = Array.isArray(profile && profile.options) ? profile.options : [];
+  const plan = { options: {}, account: undefined, dropped: [] };
+  for (const k of Object.keys(t)) {
+    const v = t[k];
+    const o = defs.find((d) => d && d.key === k);
+    if (k === PERM_MODE_KEY) {
+      const def = carryModeDefault(profile);
+      if (v !== def && permModeWidens(v, def)) { plan.dropped.push({ label: "Permission mode", value: permModeLabel(v) }); continue; }
+    } else if (o && o.type === "bool" && v === true && o.value !== true) {
+      plan.dropped.push({ label: o.label || o.key, value: "on" });
+      continue;
+    }
+    plan.options[k] = v;
+  }
+  if (typeof account === "string" && account !== "") {
+    const own = (profile && profile.account) || "default";
+    if (profile && profile.claude && account !== own && acctWidens(account, own, accounts)) plan.dropped.push({ label: "Agent account", value: account });
+    else plan.account = account;
+  }
+  return plan;
+}
+
+// spawnTouchedNote: the one line for what spawnTouchedPlan dropped on `name`; "" for none.
+function spawnTouchedNote(name, dropped) {
+  if (!Array.isArray(dropped) || dropped.length === 0) return "";
+  return "Not kept for " + name + ": " + dropped.map((d) => d.label + " " + d.value).join(", ") + ". Its own setting is stricter; choose again if this session needs it.";
 }
 
 // spawnCarryNote: the one line under the form for what spawnCarryPlan left out; "" for none.
@@ -516,5 +565,6 @@ if (typeof module !== "undefined" && module.exports) {
     PLIST_SEARCH_MIN, profileMatches,
     PERM_MODE_KEY, BYPASS_MODE, CRIT_RM_KEY, PERM_MODE_LABELS, PERM_MODE_LINES, CRIT_RM_COPY, permModeLabel, permModeLine, enumOwnsLegacyBypass, isLegacyBypassDef, legacyBypassKeyFromDefs, legacyKeysOwnedByEnum, optionDefApplies, effectiveMode, effectiveBypass, critRmView,
     SPAWN_CHOICES_KEY, SPAWN_CHOICES_MAX, SPAWN_CARRY_KEYS, PERM_MODE_RANK, spawnChoicesRead, spawnChoicesRecord, permModeWidens, acctBringsPersonal, spawnCarryPlan, spawnCarryNote,
+    carryModeDefault, acctWidens, spawnTouchedPlan, spawnTouchedNote,
   };
 }

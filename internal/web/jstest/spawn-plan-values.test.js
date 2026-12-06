@@ -97,7 +97,7 @@ function startPage(o) {
     profiles: o.profiles.slice(), accountsCache: ACCOUNTS, lastRateLimits: null, ownLogins: o.ownLogins, awscEntries: [], stEntries: [], spawnCreds: null, bundleImports: null,
     spawnBusy: false, spawnGateErr: "", spawnUnavailMsg: "", spawnPromptDraft: "", metaLoaded: true, boxRuntime: "runc", cloneUnavailable: "", repliesEnabled: true,
     boxUnavailableReason: "", boxDaemonReason: "", boxNextStep: "", boxInstallUrl: "", SPAWN_TRIED_KEY: "agent-box:spawnTried",
-    spawnValuesOf: "", spawnAcctTouched: false, tierPicked: "", tierNone: "",
+    spawnValuesOf: "", spawnAcctTouched: false, spawnTouchedNoteText: "", tierPicked: "", tierNone: "",
     spawnWsCheck: o.check === null ? null : { git_repo: o.repo || REPO, git_worktree: false, git_inside: false, git_home: false, suggested: "/home/u/box-clones/claude", path: o.cwd },
     localStorage: { setItem: (k, v) => { store[k] = String(v); }, getItem: (k) => (k in store ? store[k] : null), removeItem: (k) => { delete store[k]; } },
     drawerDesktop: () => o.desktop, mobileActive: () => !o.desktop, getCwd: () => box.cwd, cwd: o.cwd,
@@ -151,7 +151,7 @@ function startPage(o) {
   box.syncSpawnExtras = () => {};
   const fns = ["buildSeg", "isEffortOptionKey", "renderOptions", "getOptions", "optCtrlValue", "dialogOptions", "spawnCarryNoteSet", "applySpawnCarry",
     "paintSpawnAccount", "currentProfile", "spawnAdoptProfile", "spawnNeedsCopy", "spawnCopyPossible", "spawnSession", "loadRecentWorkspaces", "spawnUndoMade",
-    "spawnSyncValues", "spawnValuesProfile", "updateTierExplain", "applyBoxMeta"].map((n) => fnSource(APP, n)).filter(Boolean);
+    "spawnSyncValues", "spawnTouchedNoteSet", "spawnValuesProfile", "updateTierExplain", "applyBoxMeta"].map((n) => fnSource(APP, n)).filter(Boolean);
   const code = [appConst("LAST_SPAWN_KEY"), appConst("RECENT_WS_KEY")].concat(fns).join("\n") + "\nthis.submit = " + submitHandlerSrc() + ";";
   new vm.Script(code, { filename: "app.js" }).runInContext(ctx);
   // The dialog as it opens on the picked profile (openSpawnDialog): its options, its remembered choices, its account.
@@ -241,6 +241,102 @@ test("R29: with no line on screen, a Template's one project converted through th
   assert.strictEqual(post.agent, "claude-ops");
   assert.deepStrictEqual([post.account, post.options.permission_mode, post.options.effort], ["claude-box", "acceptEdits", "low"]);
   assert.strictEqual(remembered(pg)["claude-ops"].account, "claude-box");
+});
+
+// --- C4 (security fix-wave Low 2): a value touched before the line named the project obeys the remember widening rule -----------
+// spawnSyncValues keeps what the user touched when the project Start runs changes. Carried onto another project, a touched value
+// that would widen that project's own settings (a less strict permission mode, a bool turned on, an account that brings the
+// personal config over a pin that does not) falls back to the project's saved value, and the carry note names it. Equal or stricter
+// is kept.
+const carryNote = (pg) => (pg.els["spawn-carry-note"].hidden ? "" : pg.els["spawn-carry-note"].textContent);
+
+test("C4: Bypass touched on the Template, then the line names a project saved with acceptEdits: acceptEdits is sent, and the note says so", async () => {
+  const pg = startPage({});
+  pg.pick("permission_mode", "bypassPermissions"); // a click on the value it already shows marks it touched too
+  assert.strictEqual(pg.ctrl("permission_mode").dataset.touched, "1");
+  pg.paint();
+  assert.strictEqual(pg.els["tp-start-line"].textContent, "Starting uses the project culilab-assets (its private copy).");
+  assert.strictEqual(seg(pg, "permission_mode"), "acceptEdits", "the project's own, stricter mode");
+  assert.notStrictEqual(pg.ctrl("permission_mode").dataset.touched, "1", "the control no longer holds a choice of the user's");
+  assert.strictEqual(carryNote(pg), "Not kept for culilab-assets: Permission mode Bypass. Its own setting is stricter; choose again if this session needs it.");
+  await pg.submit();
+  const post = pg.sessionPosts()[0];
+  assert.strictEqual(post.agent, "culilab-assets");
+  assert.strictEqual(post.options.permission_mode, "acceptEdits");
+});
+
+test("C4: the default account touched over a project pinned to claude-box: claude-box is sent", async () => {
+  const pg = startPage({});
+  pg.els["spawn-account"].value = "default";
+  pg.run("spawnAcctTouched = true;"); // the select's change event (app.js page wiring)
+  pg.paint();
+  assert.strictEqual(pg.els["spawn-account"].value, "claude-box");
+  assert.match(carryNote(pg), /^Not kept for culilab-assets: Agent account default\./);
+  await pg.submit();
+  assert.strictEqual(pg.sessionPosts()[0].account, "claude-box", "the personal config never rides over the project's token pin");
+  assert.strictEqual(remembered(pg)["culilab-assets"].account, "claude-box");
+});
+
+test("C4: a stricter touched mode, and a touched effort, are kept on the project", async () => {
+  const pg = startPage({});
+  pg.pick("permission_mode", "plan");
+  pg.pick("effort", "medium");
+  pg.paint();
+  assert.deepStrictEqual([seg(pg, "permission_mode"), seg(pg, "effort")], ["plan", "medium"]);
+  assert.strictEqual(carryNote(pg), "", "nothing dropped, nothing said");
+  await pg.submit();
+  const post = pg.sessionPosts()[0];
+  assert.deepStrictEqual([post.options.permission_mode, post.options.effort, post.account], ["plan", "medium", "claude-box"]);
+});
+
+test("C4: a bool turned on before the line is dropped on a project that has it off; one already on there is kept", async () => {
+  const SKIP = (v) => ({ key: "skip_critical_rm_prompt", label: "Skip the critical rm prompt", type: "bool", value: v });
+  const tpl = Object.assign({}, TPL, { options: TPL.options.concat([SKIP(false)]) });
+  const off = Object.assign({}, ASSETS, { options: ASSETS.options.concat([SKIP(false)]) });
+  const pg = startPage({ profiles: [tpl, off] });
+  const box = pg.ctrl("skip_critical_rm_prompt");
+  box.checked = true;
+  box.onchange();
+  pg.paint();
+  assert.strictEqual(pg.ctrl("skip_critical_rm_prompt").checked, false);
+  assert.match(carryNote(pg), /Skip the critical rm prompt on/);
+  await pg.submit();
+  assert.strictEqual(pg.sessionPosts()[0].options.skip_critical_rm_prompt, false);
+  const on = Object.assign({}, ASSETS, { options: ASSETS.options.concat([SKIP(true)]) });
+  const kept = startPage({ profiles: [tpl, on] });
+  const k = kept.ctrl("skip_critical_rm_prompt");
+  k.checked = true;
+  k.onchange();
+  kept.paint();
+  assert.strictEqual(kept.ctrl("skip_critical_rm_prompt").checked, true, "not wider than the project's own");
+});
+
+test("C4: a choice made after the line named the project stays when the line is drawn again (R29), even a less strict one", async () => {
+  const pg = startPage({});
+  pg.paint();
+  pg.pick("permission_mode", "bypassPermissions");
+  pg.paint();
+  pg.run("spawnSyncValues(true)"); // the accounts fetch landing redraws the same project's values
+  assert.strictEqual(seg(pg, "permission_mode"), "bypassPermissions", "the user's own pick for this project");
+  assert.strictEqual(carryNote(pg), "");
+  await pg.submit();
+  assert.strictEqual(pg.sessionPosts()[0].options.permission_mode, "bypassPermissions");
+});
+
+test("C4 edge: a project Start makes from the Template while the form still shows a stale planned project's values starts with its own", async () => {
+  const pg = startPage({});
+  pg.paint(); // the line names culilab-assets: the form shows its claude-box, acceptEdits, low
+  assert.deepStrictEqual([pg.els["spawn-account"].value, seg(pg, "permission_mode"), seg(pg, "effort")], ["claude-box", "acceptEdits", "low"]);
+  // culilab-assets is deleted from another tab and the list refreshed, with nothing redrawing the line: it is stale. Start asks, and
+  // the user makes a new project for the repo (named culilab-assets again: the name is free), a copy of the Template.
+  pg.box.profiles = pg.box.profiles.filter((p) => p.name !== "culilab-assets");
+  pg.run("copyDialogAsk = async (r, a) => { log.push(['dialog', a.mode, a.newName]); return { outcome: 'confirm', dir: a.newDir || '/home/u/box-clones/new', ack: false }; };");
+  await pg.submit();
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(pg.log.filter((x) => x[0] === "dialog"))), [["dialog", "make", "culilab-assets"]]);
+  const post = pg.sessionPosts()[0];
+  assert.strictEqual(post.agent, "culilab-assets");
+  assert.deepStrictEqual([post.account, post.options.permission_mode, post.options.effort], ["default", "bypassPermissions", "high"],
+    "the made project's own values (the Template's copy), not the deleted project's");
 });
 
 // --- F3, R30: a Host start sends the own-login list its Host lines showed ------------------------------------------------------
