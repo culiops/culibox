@@ -40,6 +40,7 @@ function page({ desktop = true, check = null, cwd = "", profile = { name: "claud
   const warn = new Node("div", document);
   warn.id = "runtime-warn";
   warn.hidden = true;
+  const shown = [];
   const ctx = vm.createContext({
     document, console, boxRuntime, metaLoaded: true,
     window: { HOME_DIR: "/home/u" },
@@ -50,6 +51,8 @@ function page({ desktop = true, check = null, cwd = "", profile = { name: "claud
     currentProfile: () => profile,
     spawnWhere: () => (seg ? { runtime: seg } : {}),
     spawnOwnLoginPicked: () => ownLogin,
+    shown, // what updateTierExplain recorded as drawn (C3)
+    spawnOwnLoginShown: (surface, list) => shown.push([surface, list]),
     awscEntries: conns,
     $: (id) => (id === "tier-explain" ? box : id === "runtime-warn" ? warn : null),
   });
@@ -94,6 +97,15 @@ test("phone on Host: the card line, the credentials line, Uses (no Change) and L
   ]);
   assert.strictEqual(p.lines().length, 4);
   assert.ok(!/Change/.test(p.box.textContent), "no Change on the phone: the server default applies");
+  // C3: the list these lines drew is recorded, and that is what a phone Host start sends; off Host nothing is.
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(p.ctx.shown)), [["phone", []]]);
+  const mine = page({ desktop: false, cwd: "/home/u/work", profile, seg: "host", ownLogin: ["github"] });
+  mine.ctx.updateTierExplain();
+  assert.match(mine.lines()[2], /GitHub your login/);
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(mine.ctx.shown)), [["phone", ["github"]]]);
+  const boxed = page({ desktop: false, cwd: "/home/u/work", profile, seg: "box", ownLogin: ["github"] });
+  boxed.ctx.updateTierExplain();
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(boxed.ctx.shown)), [["phone", null]]);
   // a profile with nothing bound: no Uses line, and nothing left out
   const bare = page({ desktop: false, cwd: "/home/u/w", profile: { name: "sh", runtime: "host" }, seg: "host" });
   bare.ctx.updateTierExplain();

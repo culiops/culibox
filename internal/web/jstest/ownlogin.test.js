@@ -157,9 +157,10 @@ test("a profile change forgets the Change choice (spawnOwnLoginToSend is the def
   pick(groups(pg)[0], "the project's binding (read only, cannot push)");
   assert.deepStrictEqual(pg.run("spawnOwnLoginToSend()"), []);
   pg.run("spawnOwnLoginReset()"); // syncRuntimeField, on a profile change and on every open
-  assert.deepStrictEqual(pg.run("spawnOwnLoginToSend()"), ["github"], "the default again, sent as shown (R30)");
+  assert.deepStrictEqual(pg.run("spawnOwnLoginToSend()"), [], "C3: the reset forgets what was drawn; nothing undrawn is sent");
   assert.deepStrictEqual(pg.run("spawnOwnLoginPicked()"), ["github"], "the default again");
-  pg.run("renderTierPick()");
+  pg.run("renderTierPick()"); // syncRuntimeField's next step
+  assert.deepStrictEqual(pg.run("spawnOwnLoginToSend()"), ["github"], "the default again, sent as shown (R30)");
   assert.strictEqual(groups(pg).length, 0, "Change is closed again");
   assert.match(read("app.js"), /tierReset\(\);[^\n]*\n\s*spawnOwnLoginReset\(\);/, "syncRuntimeField resets it with the card");
   // A runtime change forgets it too (tierPick), so Host -> Box -> Host starts from the default.
@@ -184,12 +185,15 @@ test("the phone sends the list its Host lines show (R30), and has no Change: a p
   pg.box.desktop = false; // narrowed to the phone after Change: the phone shows the default, and sends it
   pg.els["runtime-seg"].dataset.value = "host";
   assert.deepStrictEqual(pg.run("spawnOwnLoginPicked()"), ["github"], "the phone's Uses line says the default");
-  assert.deepStrictEqual(pg.run("spawnOwnLoginToSend()"), ["github"], "and that is what it sends");
+  assert.deepStrictEqual(pg.run("spawnOwnLoginToSend()"), [], "C3: its lines are not drawn yet, so nothing the screen said is sent: the binding");
+  pg.run('spawnOwnLoginShown("phone", spawnOwnLoginPicked())'); // what app.js updateTierExplain does when it draws the phone's Host lines
+  assert.deepStrictEqual(pg.run("spawnOwnLoginToSend()"), ["github"], "and once drawn, that is what it sends");
   assert.deepStrictEqual(spawnPayload({ agent: "work", runtime: "host", hostOwnLogin: pg.run("spawnOwnLoginToSend()") }).host_own_login, ["github"]);
   // A phone that never had a desktop: no Change anywhere; the default shown is sent on Host, nothing on Box.
   const ph = page({ desktop: false });
   ph.els["runtime-seg"].dataset.value = "host";
   assert.strictEqual(ph.run("spawnOwnLoginView()"), null);
+  ph.run('spawnOwnLoginShown("phone", spawnOwnLoginPicked())');
   assert.deepStrictEqual(ph.run("spawnOwnLoginToSend()"), ["github"]);
   assert.deepStrictEqual(ph.run("spawnOwnLoginPicked()"), ["github"]);
   ph.els["runtime-seg"].dataset.value = "box";
@@ -205,6 +209,8 @@ test("spawnOwnLoginPicked follows this machine's logins: a kind it lost is no lo
   assert.deepStrictEqual(pg.run("spawnOwnLoginPicked()"), ["github", "aws"]);
   pg.box.ownLogins = ["github"]; // the next /api/meta says the AWS login is gone
   assert.deepStrictEqual(pg.run("spawnOwnLoginPicked()"), ["github"]);
+  assert.deepStrictEqual(pg.run("spawnOwnLoginToSend()"), ["github", "aws"], "C3: what the Host lines drew, until they are drawn again");
+  pg.run("renderTierPick()");
   assert.deepStrictEqual(pg.run("spawnOwnLoginToSend()"), ["github"]);
   // No meta yet (the page global not set): no own login at all.
   const bare = page();
@@ -212,6 +218,67 @@ test("spawnOwnLoginPicked follows this machine's logins: a kind it lost is no lo
   bare.run('tierPick("host")');
   assert.deepStrictEqual(bare.run("spawnOwnLoginPicked()"), []);
   assert.strictEqual(changeBtn(bare), null);
+});
+
+// C3 (security fix-wave Low 1, R30): the list a Host start sends is the one the Host lines drew, never one recomputed at Start from
+// the 30 s /api/meta poll. A poll that changes this machine's logins while Host is picked redraws the lines (spawnOwnLoginsChanged,
+// from applyBoxMeta), so the list sent follows what is on screen.
+test("C3 desktop: a GitHub login gained after the Host lines were drawn is not sent until the lines say so", () => {
+  const pg = page({ ownLogins: [] });
+  pg.els["spawn-modal"] = { open: true };
+  pg.run('tierPick("host")');
+  assert.strictEqual(usesLine(pg), "Uses: AWS staging-read · GitHub the project's binding · token grafana-prod");
+  assert.deepStrictEqual(pg.run("spawnOwnLoginToSend()"), []);
+  pg.box.ownLogins = ["github"]; // the poll's applyBoxMeta, before anything redraws
+  assert.strictEqual(usesLine(pg), "Uses: AWS staging-read · GitHub the project's binding · token grafana-prod", "the screen still says the binding");
+  assert.deepStrictEqual(pg.run("spawnOwnLoginToSend()"), [], "so the binding is sent, never ['github']");
+  pg.run("spawnOwnLoginsChanged()"); // what applyBoxMeta calls when the kinds changed
+  assert.strictEqual(usesLine(pg), "Uses: AWS staging-read · GitHub your login · token grafana-prod Change", "redrawn from the new answer");
+  assert.deepStrictEqual(pg.run("spawnOwnLoginToSend()"), ["github"], "and the list sent is the one now on screen");
+  // The login goes away again: the same, the other way.
+  pg.box.ownLogins = [];
+  assert.deepStrictEqual(pg.run("spawnOwnLoginToSend()"), ["github"], "drawn, so sent; the server refuses nothing it would not");
+  pg.run("spawnOwnLoginsChanged()");
+  assert.deepStrictEqual(pg.run("spawnOwnLoginToSend()"), []);
+  // A closed dialog is not redrawn by a poll, and Box sends nothing whatever was drawn.
+  pg.els["spawn-modal"].open = false;
+  pg.box.ownLogins = ["github"];
+  pg.run("spawnOwnLoginsChanged()");
+  assert.deepStrictEqual(pg.run("spawnOwnLoginToSend()"), []);
+  pg.els["spawn-modal"].open = true;
+  pg.run('tierPick("box")');
+  pg.run("spawnOwnLoginsChanged()");
+  assert.strictEqual(pg.run("spawnOwnLoginToSend()"), null, "nothing on Box");
+});
+
+test("C3: a Host card that draws no Host lines (Host off for this project) records nothing, so nothing is sent from an older draw", () => {
+  const pg = page({ ownLogins: ["github"] });
+  pg.run('tierPick("host")');
+  assert.deepStrictEqual(pg.run("spawnOwnLoginToSend()"), ["github"]);
+  pg.box.profile = Object.assign({}, WORK, { host_block: "box_only" });
+  pg.run("spawnOwnLoginReset(); renderTierPick()"); // a profile change: syncRuntimeField resets, then redraws
+  assert.strictEqual(pg.host.hidden, true, "no Host lines");
+  assert.deepStrictEqual(pg.run("spawnOwnLoginDrawn"), { desktop: null, phone: null });
+});
+
+test("C3: applyBoxMeta asks for the redraw only when this machine's login kinds changed", () => {
+  const app = read("app.js");
+  const m = /\nfunction applyBoxMeta\(/.exec(app);
+  const src = app.slice(m.index + 1, app.indexOf("\n}\n", m.index) + 2);
+  const calls = [];
+  const ctx = vm.createContext({ ownLogins: [], spawnOwnLoginsChanged: () => calls.push([...ctx.ownLogins]) });
+  vm.runInContext(src + "\nthis.apply = applyBoxMeta;", ctx);
+  ctx.apply({ own_logins: [] });
+  assert.deepStrictEqual(calls, [], "same kinds: no redraw");
+  ctx.apply({ own_logins: ["github"] });
+  ctx.apply({ own_logins: ["github", "gitlab"] });
+  ctx.apply({ own_logins: [] });
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(calls)), [["github"], []], "one redraw per change, after ownLogins holds the new kinds");
+  // A page without spawnpanel.js (no hook) still reads the kinds.
+  const bare = vm.createContext({ ownLogins: [] });
+  vm.runInContext(src + "\nthis.apply = applyBoxMeta;", bare);
+  bare.apply({ own_logins: ["aws"] });
+  assert.deepStrictEqual([...bare.ownLogins], ["aws"]);
 });
 
 test("cards are div role=radio with aria-checked; Space and Enter pick; a click on Change or a radio does not re-pick", () => {

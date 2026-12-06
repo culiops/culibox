@@ -518,6 +518,7 @@ function renderTierPick() {
     // No box layer: nothing is drawn, and nothing of an earlier draw stays.
     el.replaceChildren();
     tierHostBlock(null);
+    spawnOwnLoginShown("desktop", null);
     el.dataset.value = "";
     tierNone = "";
     tierStartLine(); // no box: nothing is made
@@ -533,9 +534,11 @@ function renderTierPick() {
   // The pick first (it never depends on the logins): the own-login kinds and Change read the tier from it (spawnWhere).
   el.dataset.value = tierModel(input).pick;
   // #375, #414: the kinds on this machine's login for this start (the default until Change), shaping the Host card's Uses line.
-  const m = tierModel(Object.assign(input, { ownLogin: spawnOwnLoginPicked() }));
+  const own = spawnOwnLoginPicked();
+  const m = tierModel(Object.assign(input, { ownLogin: own }));
   const hostCard = m.cards.find((c) => c.key === "host");
   const hostLines = hostCard.on && !hostCard.disabled ? tierHostLines(m.host, spawnOwnLoginView()) : null;
+  spawnOwnLoginShown("desktop", hostLines ? own : null); // C3: a Host start sends the list these lines show
   el.replaceChildren(...m.cards.map((c) => tierCard(c, c.key === "host" && !!hostLines)));
   tierHostBlock(hostLines);
   el.dataset.value = m.pick;

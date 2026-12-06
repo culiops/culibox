@@ -308,7 +308,7 @@ function tpPage(over) {
     critSyncs: 0, syncCritRmRow: () => { box.critSyncs++; },
     // spawnpanel.js's per-kind "this machine's login" pick (#375) and Change (#414): none unless a test gives some (ownlogin.test.js
     // runs the real ones).
-    spawnOwnLoginPicked: () => [], spawnOwnLoginReset: () => {}, spawnOwnLoginView: () => null,
+    spawnOwnLoginPicked: () => [], spawnOwnLoginReset: () => {}, spawnOwnLoginView: () => null, spawnOwnLoginShown: () => {},
   };
   Object.assign(box, over || {});
   const ctx = vm.createContext(box);

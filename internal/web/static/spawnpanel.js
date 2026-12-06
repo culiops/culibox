@@ -301,6 +301,29 @@ function spawnOwnLoginReset() {
   spawnOwnLogin = [];
   spawnOwnLoginTouched = false;
   spawnOwnLoginOpen = false;
+  spawnOwnLoginDrawn = { desktop: null, phone: null };
+}
+
+// spawnOwnLoginDrawn: the own-login list each Host surface last drew (C3, R30): `desktop` the Host card's lines (tierpick.js
+// renderTierPick), `phone` the phone's lines under the seg (app.js updateTierExplain); null while that surface shows no Host lines.
+// A Host start sends this, never a list worked out again at Start: the 30 s /api/meta poll can change this machine's logins while
+// the dialog is open, and the list sent must be the one the user read. A poll that changes them redraws the lines
+// (spawnOwnLoginsChanged), so the recorded list follows the screen.
+let spawnOwnLoginDrawn = { desktop: null, phone: null };
+
+// spawnOwnLoginShown: a surface drew its Host lines from `list` (spawnOwnLoginPicked at that draw), or none (null).
+function spawnOwnLoginShown(surface, list) {
+  spawnOwnLoginDrawn = Object.assign({}, spawnOwnLoginDrawn, { [surface]: Array.isArray(list) ? list.slice() : null });
+}
+
+// spawnOwnLoginsChanged: applyBoxMeta read other own-login kinds than before. While New session is open on Host, the Host lines
+// (the desktop card and the phone's lines) and "What it gets" are drawn again from the new answer, so what is sent is what is shown.
+function spawnOwnLoginsChanged() {
+  const dlg = $("spawn-modal");
+  if (!dlg || !dlg.open || spawnCurrentTier() !== "host") return;
+  if (typeof renderTierPick === "function") renderTierPick();
+  if (typeof updateTierExplain === "function") updateTierExplain();
+  renderSpawnReach();
 }
 
 // spawnOwnLoginMachine: the kinds this machine has its own login for (/api/meta own_logins, app.js's ownLogins), [] before the
@@ -336,12 +359,13 @@ function spawnOwnLoginPicked() {
   return ["github", "aws"].filter((k) => offered.includes(k) && spawnOwnLogin.includes(k));
 }
 
-// spawnOwnLoginToSend: the request's host_own_login. On Host, on the desktop and the phone alike, the list the Uses line and the
-// reach box show (spawnOwnLoginPicked): the default until Change was used, then the pick, [] when every kind is on the project's
-// binding (R30). null (not sent) on Box.
+// spawnOwnLoginToSend: the request's host_own_login. On Host, on the desktop and the phone alike, the list the Host lines drew
+// (spawnOwnLoginDrawn, C3): the default until Change was used, then the pick, [] when every kind is on the project's binding (R30).
+// [] too when that surface drew no Host lines: a list the screen did not show is never sent. null (not sent) on Box.
 function spawnOwnLoginToSend() {
   if (spawnCurrentTier() !== "host") return null;
-  return spawnOwnLoginPicked();
+  const drawn = spawnOwnLoginDrawn[spawnPanelOn() ? "desktop" : "phone"];
+  return Array.isArray(drawn) ? drawn.slice() : [];
 }
 
 // spawnOwnLoginView: what the Host card draws for Change (tierpick.js), null when there is nothing to choose: off the desktop, on

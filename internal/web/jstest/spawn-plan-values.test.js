@@ -11,6 +11,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
 const { Node, Text } = require("./fakedom.js");
+const { ICON_SRC } = require("./iconpage.js");
 
 const STATIC = path.join(__dirname, "..", "static");
 const read = (f) => fs.readFileSync(path.join(STATIC, f), "utf8");
@@ -66,11 +67,13 @@ function startPage(o) {
   const doc = { activeElement: null, readyState: "loading", addEventListener() {}, getElementById: () => null };
   doc.createElement = (t) => new Node(t, doc);
   doc.createTextNode = (t) => new Text(t);
+  doc.createElementNS = (ns, t) => doc.createElement(t);
   const els = {};
   const node = (id, tag) => (els[id] = new Node(tag || "div", doc));
   for (const id of ["options", "effort-slot", "effort-row", "spawn-adv", "spawn-carry-note", "spawn-account-row", "sess-name", "spawn-prompt",
     "spawn-replyable", "spawn-ws-input", "spawn-err", "spawn-progress", "tp-start-line", "spawn-prompt-row", "spawn-replies-row", "spawn-bypass-warn",
-    "spawn-reach", "spawn-acct-hint", "spawn-acct-paste"]) node(id);
+    "spawn-reach", "spawn-acct-hint", "spawn-acct-paste", "tierpick-host", "tierpick-doc", "tier-explain"]) node(id);
+  node("spawn-modal", "dialog").open = true;
   node("spawn", "form");
   node("spawn-account", "select");
   const go = new Node("button", doc);
@@ -132,9 +135,11 @@ function startPage(o) {
   box.globalThis = box;
   const ctx = vm.createContext(box);
   const stubs = Object.assign({}, box);
+  new vm.Script(ICON_SRC, { filename: "icons" }).runInContext(ctx); // the Host card draws its glyphs (C3)
   for (const f of ["spawnform.js", "profileform.js", "wspicker.js", "accounts.js", "spawnpreview.js", "tierpick.js", "copydialog.js", "spawnpanel.js"]) {
     new vm.Script(read(f), { filename: f }).runInContext(ctx);
   }
+  const real = { renderTierPick: box.renderTierPick }; // tierpick.js's own, for a test that draws the Host card (C3)
   Object.assign(box, stubs); // the stand-ins above win over what those scripts define (spawnHotkeyAction, syncSpawnGate...)
   vm.runInContext("accountsCache = " + JSON.stringify(ACCOUNTS) + ";", ctx); // accounts.js's own top-level let, not the box's property
   // The reach box ("What it gets", R27): the real renderSpawnReach; reachRows records what it is asked to draw.
@@ -146,7 +151,7 @@ function startPage(o) {
   box.syncSpawnExtras = () => {};
   const fns = ["buildSeg", "isEffortOptionKey", "renderOptions", "getOptions", "optCtrlValue", "dialogOptions", "spawnCarryNoteSet", "applySpawnCarry",
     "paintSpawnAccount", "currentProfile", "spawnAdoptProfile", "spawnNeedsCopy", "spawnCopyPossible", "spawnSession", "loadRecentWorkspaces", "spawnUndoMade",
-    "spawnSyncValues", "spawnValuesProfile"].map((n) => fnSource(APP, n)).filter(Boolean);
+    "spawnSyncValues", "spawnValuesProfile", "updateTierExplain", "applyBoxMeta"].map((n) => fnSource(APP, n)).filter(Boolean);
   const code = [appConst("LAST_SPAWN_KEY"), appConst("RECENT_WS_KEY")].concat(fns).join("\n") + "\nthis.submit = " + submitHandlerSrc() + ";";
   new vm.Script(code, { filename: "app.js" }).runInContext(ctx);
   // The dialog as it opens on the picked profile (openSpawnDialog): its options, its remembered choices, its account.
@@ -155,7 +160,7 @@ function startPage(o) {
   const sessionPosts = () => log.filter((x) => x[0] === "api" && x[2] === "/api/sessions").map((x) => x[3]);
   const ctrl = (key) => els.spawn.querySelector('[data-key="' + key + '"]');
   const pick = (key, v) => ctrl(key).querySelectorAll("button").find((b) => b.dataset.segvalue === v).click();
-  return { box, els, sel, go, log, store, reach, run, ctrl, pick, sessionPosts, submit: () => box.submit({ preventDefault() {} }), paint: () => run("tierStartLine()") };
+  return { box, els, sel, go, log, store, reach, run, ctrl, pick, sessionPosts, real, submit: () => box.submit({ preventDefault() {} }), paint: () => run("tierStartLine()") };
 }
 const seg = (pg, key) => pg.ctrl(key).dataset.value;
 const remembered = (pg) => JSON.parse(pg.store[CHOICES] || '{"profiles":{}}').profiles;
@@ -249,6 +254,8 @@ const workPage = (o) => startPage(Object.assign({ profiles: [WORK], cwd: "/home/
 test("R30: a desktop Host start with no Change sends the list the Host lines show: ['github'] with this machine's login, [] without", async () => {
   for (const [machine, want] of [[["github"], ["github"]], [[], []], [["aws"], []]]) {
     const pg = workPage({ ownLogins: machine });
+    pg.box.renderTierPick = pg.real.renderTierPick;
+    pg.run('tierPick("host")'); // the Host card draws its lines; what they draw is what is sent (C3)
     assert.deepStrictEqual(JSON.parse(JSON.stringify(pg.run("spawnOwnLoginPicked()"))), want, "what the Uses line shows");
     await pg.submit();
     const post = pg.sessionPosts()[0];
@@ -263,6 +270,7 @@ test("R30: a phone Host start sends the list its Host lines show, the same way (
   for (const [machine, want] of [[["github"], ["github"]], [[], []]]) {
     const pg = workPage({ ownLogins: machine, desktop: false });
     assert.strictEqual(pg.run("spawnOwnLoginView()"), null, "no Change on the phone");
+    pg.run("updateTierExplain()"); // the phone's Host lines (C3)
     await pg.submit();
     const post = pg.sessionPosts()[0];
     assert.strictEqual(post.runtime, "host");
@@ -273,6 +281,67 @@ test("R30: a phone Host start sends the list its Host lines show, the same way (
 test("R30: a Box start sends no host_own_login (a box has no machine login; the server ignores the field on Box anyway)", async () => {
   for (const desktop of [true, false]) {
     const pg = workPage({ ownLogins: ["github"], card: "clone", desktop });
+    await pg.submit();
+    const post = pg.sessionPosts()[0];
+    assert.strictEqual(post.runtime, "box");
+    assert.ok(!("host_own_login" in post), "desktop " + desktop + ": " + JSON.stringify(post));
+  }
+});
+
+// --- C3 (security fix-wave Low 1): the list sent is the list the Host lines drew -------------------------------------------------
+// The 30 s /api/meta poll (applyBoxMeta) can change this machine's logins while the dialog is open. A start never sends a list the
+// screen did not show: it sends what the Host lines (the desktop card, the phone's lines) last drew, and a poll that changes the kinds
+// while Host is picked redraws them first. The real submit, Host card and phone lines run here.
+const hostUses = (pg) => pg.els["tierpick-host"].querySelectorAll(".tp-host-l").map((n) => n.textContent).find((t) => t.startsWith("Uses: ")) || "";
+const phoneUses = (pg) => pg.els["tier-explain"].children.map((n) => n.textContent).find((t) => t.startsWith("Uses: ")) || "";
+
+test("C3 desktop: a GitHub login gained after the Host card was drawn is never sent while the card says the binding", async () => {
+  // A poll that changed the kinds without a redraw (any path that sets ownLogins): the drawn list is sent.
+  const stale = workPage({ ownLogins: [] });
+  stale.box.renderTierPick = stale.real.renderTierPick;
+  stale.run('tierPick("host")');
+  assert.strictEqual(hostUses(stale), "Uses: GitHub the project's binding");
+  stale.box.ownLogins = ["github"];
+  await stale.submit();
+  assert.strictEqual(hostUses(stale), "Uses: GitHub the project's binding", "nothing redrew the card");
+  assert.deepStrictEqual(stale.sessionPosts()[0].host_own_login, [], "the binding the card showed, never ['github']");
+  // The real poll path: applyBoxMeta sees the new kinds and redraws the card, and the start sends what the card now says.
+  const pg = workPage({ ownLogins: [] });
+  pg.box.renderTierPick = pg.real.renderTierPick;
+  pg.run('tierPick("host")');
+  pg.run('applyBoxMeta({ box_runtime: "runc", own_logins: ["github"] })');
+  assert.strictEqual(hostUses(pg), "Uses: GitHub your login Change", "redrawn by the poll");
+  await pg.submit();
+  const post = pg.sessionPosts()[0];
+  assert.strictEqual(post.runtime, "host");
+  assert.deepStrictEqual(post.host_own_login, ["github"], "what the card shows");
+});
+
+test("C3 phone: the same for the phone's Host lines", async () => {
+  const stale = workPage({ ownLogins: [], desktop: false });
+  stale.run("updateTierExplain()");
+  assert.strictEqual(phoneUses(stale), "Uses: GitHub the project's binding");
+  stale.box.ownLogins = ["github"];
+  await stale.submit();
+  assert.deepStrictEqual(stale.sessionPosts()[0].host_own_login, [], "phone: the binding its lines showed");
+  const pg = workPage({ ownLogins: [], desktop: false });
+  pg.run("updateTierExplain()");
+  pg.run('applyBoxMeta({ box_runtime: "runc", own_logins: ["github"] })');
+  assert.strictEqual(phoneUses(pg), "Uses: GitHub your login", "redrawn by the poll");
+  await pg.submit();
+  assert.deepStrictEqual(pg.sessionPosts()[0].host_own_login, ["github"], "phone: what its lines show");
+  // Lines never drawn (no Host lines on screen): the binding, never a list the screen did not show.
+  const blank = workPage({ ownLogins: ["github"], desktop: false });
+  await blank.submit();
+  assert.deepStrictEqual(blank.sessionPosts()[0].host_own_login, []);
+});
+
+test("C3: a Box start still sends no host_own_login, whatever the Host lines drew before", async () => {
+  for (const desktop of [true, false]) {
+    const pg = workPage({ ownLogins: ["github"], desktop });
+    if (desktop) { pg.box.renderTierPick = pg.real.renderTierPick; pg.run('tierPick("host")'); pg.run('tierPick("clone")'); }
+    else { pg.run("updateTierExplain()"); pg.els["runtime-seg"].dataset.value = "box"; pg.run("updateTierExplain()"); }
+    pg.run('applyBoxMeta({ box_runtime: "runc", own_logins: [] })');
     await pg.submit();
     const post = pg.sessionPosts()[0];
     assert.strictEqual(post.runtime, "box");

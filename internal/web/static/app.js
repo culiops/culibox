@@ -6541,15 +6541,19 @@ function updateTierExplain() {
   const p = currentProfile();
   if (!boxRuntime || !p) {
     box.replaceChildren();
+    spawnOwnLoginShown("phone", null);
     return;
   }
   const repo = spawnPhoneGitRepo();
+  const host = spawnCurrentTier() === "host";
+  const own = spawnOwnLoginPicked();
   const m = tierModel({
     profile: p, cwd: getCwd(), home: window.HOME_DIR || "", short: shortPath,
-    picked: spawnCurrentTier() === "host" ? "host" : (p.clone_of ? "clone" : "box"),
+    picked: host ? "host" : (p.clone_of ? "clone" : "box"),
     git: repo ? { repo } : null,
-    ownLogin: spawnOwnLoginPicked(), conns: awscEntries,
+    ownLogin: own, conns: awscEntries,
   });
+  spawnOwnLoginShown("phone", host ? own : null); // C3: a phone Host start sends the list these lines show
   box.replaceChildren(...tierPhoneLines(m).map((text) => {
     const line = document.createElement("div");
     line.textContent = text;
@@ -6603,7 +6607,10 @@ function applyBoxMeta(meta) {
   boxNextStep = m.box_next_step || "";
   boxInstallUrl = m.box_install_url || "";
   // Read with the box fields, so New session's refresh on open has the server's current answer (it caches the detection 60 s).
+  const before = typeof ownLogins !== "undefined" && Array.isArray(ownLogins) ? ownLogins.join(",") : "";
   ownLogins = Array.isArray(m.own_logins) ? m.own_logins.filter((k) => k === "github" || k === "aws") : [];
+  // C3: an open New session on Host draws its Host lines again, so the list a start sends stays the one on screen.
+  if (ownLogins.join(",") !== before && typeof spawnOwnLoginsChanged === "function") spawnOwnLoginsChanged();
 }
 // ownLogins: the credential kinds this machine has its own login for (/api/meta own_logins, #414 §11): "github", "aws". The Host card
 // says "your login" for the server's default (GitHub only) and Change offers only these kinds (spawnpanel.js spawnOwnLogin*).

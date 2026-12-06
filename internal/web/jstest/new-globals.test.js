@@ -24,7 +24,9 @@ const NEW_GLOBALS = {
     // Task 14 (R28): the phone's start line; spawnpanel.js's reach reads the planned project on the phone too.
     tierPhoneConvertNow: "function" },
   // Task 6: app.js's submit calls spawnOwnLoginToSend; tierpick.js draws Change from spawnOwnLoginView and opens it with spawnOwnLoginToggle.
-  "spawnpanel.js": { spawnOwnLoginToSend: "function", spawnOwnLoginView: "function", spawnOwnLoginToggle: "function" },
+  "spawnpanel.js": { spawnOwnLoginToSend: "function", spawnOwnLoginView: "function", spawnOwnLoginToggle: "function",
+    // C3: tierpick.js and app.js's updateTierExplain record the list they drew; app.js's applyBoxMeta asks for the redraw.
+    spawnOwnLoginShown: "function", spawnOwnLoginsChanged: "function" },
   // Task 9: profilepage.js, credentials.js and the phone editor call these bare; keephosts.js reads accessmodel.js's accSharedHost at run time.
   "keephosts.js": { pfBound: "function", keepTrigger: "function", keepFetch: "function", keepModel: "function", keepTicked: "function", keepMerge: "function", keepSaveLabel: "function", keepPanel: "function",
     KEEP_TITLE: "string", KEEP_BODY: "string", KEEP_RISK: "string", KEEP_NONE: "string", KEEP_WITHOUT: "string" },
