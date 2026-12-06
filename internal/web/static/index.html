@@ -536,11 +536,11 @@
           <p class="warnbox tiny" id="pf-st-err" role="alert" hidden></p>
         </div>
         <div id="pf-net-block">
-          <span class="flab">Network</span>
+          <span class="flab">Websites</span>
           <label class="flab" for="pf-egress-allow">Extra hosts this box may reach (one per line, exact or *.suffix)</label>
           <textarea id="pf-egress-allow" class="fld" rows="3" spellcheck="false" placeholder="api.example.com&#10;*.example.org"></textarea>
-          <label class="pf-check"><input type="checkbox" id="pf-egress-open"> Allow all internet hosts (no allowlist)</label>
-          <p class="warnbox tiny" id="pf-egress-open-warn" hidden>The agent can send this project's credentials to any internet host. Private, tailnet and host addresses stay blocked, and every host is logged. To build an allowlist, turn this on briefly, read Activity › Egress, add those hosts above, then turn it off.</p>
+          <label class="pf-check"><input type="checkbox" id="pf-egress-open"> Allow any public website</label>
+          <p class="warnbox tiny" id="pf-egress-open-warn" hidden>The agent can send this project's credentials to any internet host. Private, tailnet and host addresses stay blocked, and every host is logged. To build the list, turn this on briefly, read Activity › Egress, add those websites above, then turn it off.</p>
           <p class="tiny mut">Applies only when the project has a credential binding; without one the box already reaches any public host.</p>
         </div>
         <div id="pf-options"></div>
@@ -561,6 +561,7 @@
         <p class="hint">A project is what the agent <em>is</em>. These are its defaults;
           the New-session form can override containment and options for a single run.</p>
         <div class="warnbox" id="pf-stale" role="alert" hidden><span id="pf-stale-msg"></span> <button type="button" class="btn" id="pf-stale-reload">Load latest</button></div>
+        <p class="tiny mut" id="pf-moved-note" role="status" hidden></p>
         <div class="dlg-err" id="settings-err"></div>
       </div>
       <div id="pfv">

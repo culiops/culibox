@@ -102,7 +102,7 @@ const SCRIPTS = ["fsops.js", "accounts.js", "envrows.js", "workhome.js", "handba
 // app.js's editor, cut out by name.
 const APP_FNS = ["buildSeg", "renderPfRuntime", "syncPfHostLock", "selectedProfileName", "renderProfileList", "renderGhOwners", "readGhRows", "renderGhPerms",
   "readGhPerms", "syncGhWriteWarn", "renderStPicker", "readStTicked", "renderAwscPicker", "readAwscTicked", "paintPfAws", "closePfAwsConfirm",
-  "syncPfAwsAck", "fillForm", "syncEditorActions", "pfMode", "syncPfMode", "pfDeskLock", "paintPfMerge", "readForm", "pfSaveError", "saveProfile",
+  "syncPfAwsAck", "fillForm", "syncEditorActions", "pfMode", "syncPfMode", "pfDeskLock", "paintPfMerge", "readForm", "pfSaveError", "pfMovedNote", "saveProfile",
   "pfKeepAsk", "paintPfKeep"];
 
 // editorPage: the editor over a fake page. o.profiles: the /api/profiles rows; o.stored: name -> the GET /api/profiles/<name> doc;

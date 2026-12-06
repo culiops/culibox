@@ -345,6 +345,8 @@ function tierStartLine() {
     if (plan.lfs) el.append(tierEl("div", "", CD_LFS));
     el.hidden = false;
   }
+  // R29: the form's account and options follow the project Start runs (app.js spawnSyncValues), before "What it gets" reads them.
+  if (typeof spawnSyncValues === "function") spawnSyncValues();
   if (typeof renderSpawnReach === "function") renderSpawnReach();
 }
 
@@ -360,7 +362,8 @@ function tierStartLineShown() {
 
 // tierPlannedProfile: the project Start runs when it is not the one in the form (R27): the plan uses another project, or converts a
 // Template's one project for this repo. -> {profile, used} (used: its copy exists) or null. "What it gets" shows that project's
-// credentials before Start; the form keeps the Template, and its options are sent as they are.
+// credentials before Start; the form keeps the Template picked, and its account and options show that project's values (R29,
+// app.js spawnSyncValues).
 function tierPlannedProfile() {
   const plan = tierStartPlan();
   const cur = currentProfile() || {};

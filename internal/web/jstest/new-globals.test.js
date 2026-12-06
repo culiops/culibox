@@ -33,7 +33,9 @@ const NEW_GLOBALS = {
   // Task 11: profilepage.js, pfv-cloud.js and pfv-new.js call these bare; camehome.js's count is the project page's Came home tab's.
   "profileview.js": { pfvReadView: "function", pfvDetailView: "function", pfvWebsitesLine: "function", pfvLoginLine: "function", pfvLoginParts: "function", pfvMoreSummary: "function" },
   "camehome.js": { cameHomeCount: "function" },
-  "profilepage.js": { pfvFolderCheck: "function", pfvSetTab: "function", pfvCameTabPaint: "function" },
+  "profilepage.js": { pfvFolderCheck: "function", pfvSetTab: "function", pfvCameTabPaint: "function",
+    // Final wave (F12): pfv-cloud.js names a domain row "Website" through it (its Remove button's label).
+    pfvKindWord: "function" },
 };
 
 for (const [file, names] of Object.entries(NEW_GLOBALS)) {
@@ -80,13 +82,13 @@ test("the Host lines and reachSummary work as page globals (vm, no require)", ()
 });
 
 // Task 6: the own-login state as app.js and tierpick.js call it, bare. A page that has no /api/meta answer yet (no ownLogins global)
-// takes nothing from this machine's login, and nothing is sent until Change was used.
+// takes nothing from this machine's login, and sends that: [] on Host (R30).
 test("the own-login globals work called bare (vm, no require)", () => {
   const ctx = vm.createContext({ drawerDesktop: () => true, boxRuntime: "runc", currentProfile: () => ({ github_owners: ["acme"] }) });
   for (const f of ["tier.js", "spawnpreview.js", "spawnpanel.js", "tierpick.js"]) new vm.Script(fs.readFileSync(path.join(STATIC, f), "utf8"), { filename: f }).runInContext(ctx);
   assert.strictEqual(vm.runInContext("typeof module + typeof require", ctx), "undefinedundefined");
   vm.runInContext("spawnWhere = function () { return { runtime: 'host' }; };", ctx);
-  assert.strictEqual(vm.runInContext("spawnOwnLoginToSend()", ctx), null);
+  assert.strictEqual(vm.runInContext("JSON.stringify(spawnOwnLoginToSend())", ctx), "[]");
   assert.strictEqual(vm.runInContext("spawnOwnLoginPicked().length", ctx), 0, "no ownLogins global yet: nothing");
   ctx.ownLogins = ["github"];
   assert.strictEqual(vm.runInContext("spawnOwnLoginPicked().join()", ctx), "github");

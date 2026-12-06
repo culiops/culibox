@@ -287,10 +287,12 @@ function spawnPlistSelect() {
 }
 
 // #375, #414: which credential kinds a Host start takes from this machine's own login instead of the project's binding. Until the
-// user uses Change on the Host card it is the server's default (ownLoginDefault, D8) and nothing is sent, so the server decides;
-// once a radio under Change is picked (touched) the choice is the user's and is sent, [] included. Per start: forgotten on a profile
-// change, a runtime change and every open (spawnOwnLoginReset), never stored, never sent from the phone (which has no Change) or for
-// a Box. `spawnOwnLogin` is the kinds on this machine's login once touched; `spawnOwnLoginOpen` is whether Change shows its radios.
+// user uses Change on the Host card it is the default (ownLoginDefault, D8, the server's own rule); once a radio under Change is
+// picked (touched) the choice is the user's. Either way a Host start sends the list the Host lines show, [] included (R30), so the
+// start does what the screen said even when the server's default would now differ (a page older than the server, the detector's
+// cache turning over); an absent field stays the server default for API callers. The phone has no Change and sends what it shows.
+// Per start: forgotten on a profile change, a runtime change and every open (spawnOwnLoginReset), never stored, never sent for a
+// Box. `spawnOwnLogin` is the kinds on this machine's login once touched; `spawnOwnLoginOpen` is whether Change shows its radios.
 let spawnOwnLogin = [];
 let spawnOwnLoginTouched = false;
 let spawnOwnLoginOpen = false;
@@ -334,10 +336,11 @@ function spawnOwnLoginPicked() {
   return ["github", "aws"].filter((k) => offered.includes(k) && spawnOwnLogin.includes(k));
 }
 
-// spawnOwnLoginToSend: the request's host_own_login. null (not sent: the server default) until Change was used, and always on the
-// phone and on Box; after Change the pick, [] when every kind is on the project's binding (Review Focus 1).
+// spawnOwnLoginToSend: the request's host_own_login. On Host, on the desktop and the phone alike, the list the Uses line and the
+// reach box show (spawnOwnLoginPicked): the default until Change was used, then the pick, [] when every kind is on the project's
+// binding (R30). null (not sent) on Box.
 function spawnOwnLoginToSend() {
-  if (!spawnPanelOn() || !spawnOwnLoginTouched || spawnCurrentTier() !== "host") return null;
+  if (spawnCurrentTier() !== "host") return null;
   return spawnOwnLoginPicked();
 }
 

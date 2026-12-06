@@ -341,7 +341,19 @@ test("an empty Access block: its one Websites row says any public website, then 
   const body = byCls(acc, "pfv-body")[0];
   assert.deepStrictEqual(body.children.filter((n) => n instanceof Node).map((n) => n.className.split(/\s+/).slice(0, 2).join(" ")), ["pfv-arows", "pfv-link pfv-add"], "the rows, then + Add access");
   edit(t, "access");
-  assert.deepStrictEqual(texts(blockOf(t, "access"), "pfv-empty"), ["Nothing yet. It cannot use AWS, GitHub or any token, or read other folders."]);
+  assert.deepStrictEqual(texts(blockOf(t, "access"), "pfv-empty"), ["No access added yet."]);
+});
+
+// F9 (Task 16 defect 2, D2: access is tier-neutral): the empty Access editor claims nothing that is false on either tier. The old
+// sentence ("It cannot use AWS, GitHub or any token, or read other folders.") is the box's, and false on Host, which runs as you.
+test("F9: the empty Access editor of a Host project says no access was added, and never that it cannot use or read something", async () => {
+  const t = page();
+  await t.box.pfvShow("runbook-host");
+  assert.strictEqual(t.run("pfvState").view.runtime, "host");
+  edit(t, "access");
+  const words = texts(blockOf(t, "access"), "pfv-empty");
+  assert.deepStrictEqual(words, ["No access added yet."]);
+  assert.doesNotMatch(blockOf(t, "access").textContent, /cannot (use|read|reach)/, "no claim of a limit Host does not have");
 });
 
 test("pfvShow fetches the stored profile and draws the head and the four blocks (spec §8): no chip, no Applies tag, no Can reach", async () => {
@@ -1842,7 +1854,7 @@ test("Desk (#397): its folder is fixed (read-only in Folder, no private-copy par
   clickBtn(blockOf(t, "access"), "+ Add access");
   assert.deepStrictEqual(groupsOf(t).map((g) => texts(g, "menu-label")[0]), ["Folders and websites"], "nothing to bind");
   assert.strictEqual(t.box.pfvAddRow("access", { kind: "aws", name: "staging-read" }), false);
-  optBtn(t, "access", "Domain").click();
+  optBtn(t, "access", "Website").click();
   typeInto(field(t, "domain:0"), "api.example.com");
   assert.strictEqual(await saveBlock(t, "access"), true);
   assert.deepStrictEqual(t.box.puts[0].egress_allow, ["api.example.com"]);
@@ -1949,7 +1961,8 @@ test("Network edit is one switch with its consequence; it saves egress_open", as
   edit(t, "access");
   const net = blockOf(t, "access");
   assert.deepStrictEqual(texts(net, "pfv-flabel"), []);
-  assert.match(net.textContent, /Allow all internet hosts \(no allowlist\)/);
+  assert.match(net.textContent, /Allow any public website/);
+  assert.doesNotMatch(net.textContent, /allowlist|internet hosts/, "F12: Websites words");
   assert.match(net.textContent, /Private, tailnet and host addresses stay blocked either way\./);
   assert.strictEqual(byCls(net, "pfv-consq").length, 0, "no consequence until it is on");
   const sw = field(t, "egress_open");
@@ -2028,7 +2041,7 @@ test("a save that succeeds but returns warnings shows them in words", async () =
   const w = texts(t.els["pfv-in"], "pfv-warn");
   assert.strictEqual(w.length, 1);
   assert.ok(!/egress_/.test(w[0]));
-  assert.match(w[0], /^Network settings apply only to a project that holds cloud access or a token/);
+  assert.match(w[0], /^Website settings apply only to a project that holds cloud access or a token; without one the box already reaches any public website\.$/);
 });
 
 test("a save whose reload fails still says it saved, and the next save carries the revision the save answered with", async () => {
@@ -2580,7 +2593,7 @@ test("Cloud and tokens edit: every grant is a row with Remove, the read view's w
   edit(t, "access");
   const cloud = blockOf(t, "access");
   assert.ok(cloud.className.includes("pfv-editing"));
-  assert.deepStrictEqual(rowsOf(t, "access").map((r) => texts(r, "pfv-k")[0]), ["AWS", "AWS", "GitHub", "Token", "Token", "Folder", "Domain", "Domain"], "the cloud rows, then the folders and domains");
+  assert.deepStrictEqual(rowsOf(t, "access").map((r) => texts(r, "pfv-k")[0]), ["AWS", "AWS", "GitHub", "Token", "Token", "Folder", "Website", "Website"], "the cloud rows, then the folders and domains");
   assert.deepStrictEqual(texts(rowFor(t, "access", "AWS", "prod-read"), "pfv-scope"), ["Read only. Write only after you grant a window."]);
   assert.deepStrictEqual(texts(rowFor(t, "access", "AWS", "prod-read"), "pfv-tag"), ["PROD"]);
   assert.deepStrictEqual(texts(rowFor(t, "access", "Token", "grafana-prod"), "pfv-tag"), ["production"]);
@@ -2738,7 +2751,7 @@ test("the + Add picker is a dialog under its link: a filter, then AWS connection
     ["prod-read PROD", "staging-read", "sandbox", "sso-lab", "New AWS connection…"],
     ["Another org or user", "New GitHub App…"],
     ["grafana-prod production", "sentry-staging", "pagerduty", "gh-pat", "New service token…"],
-    ["Folder it can read", "Domain it can reach"],
+    ["Folder it can read", "Website"],
   ]);
   assert.deepStrictEqual(texts(popOf(t), "pfv-pick-note"), ["Tokens are long-lived, and the agent can read them while it runs."]);
   assert.strictEqual(t.run("pfvState").picker, "access");
@@ -3105,13 +3118,13 @@ test("+ Add access ends with Folders and websites: the two kinds, each an input 
   await t.box.pfvShow("aws-ops");
   clickBtn(blockOf(t, "access"), "+ Add access");
   const grp = groupsOf(t).find((g) => texts(g, "menu-label")[0] === "Folders and websites");
-  assert.deepStrictEqual(byCls(grp, "pfv-opt").map(optName), ["Folder it can read", "Domain it can reach"]);
+  assert.deepStrictEqual(byCls(grp, "pfv-opt").map(optName), ["Folder it can read", "Website"]);
   assert.deepStrictEqual(byCls(grp, "pfv-opt").map((b) => texts(b, "pfv-opt-s")[0]), [
     "Read only, at the same path inside the box. Never list a folder holding secrets: files named like .env*, *.pem, *.key, id_*, credentials*, *.tfstate, *.tfvars, kubeconfig and similar.",
     "A hostname or *.example.com, over HTTPS",
   ]);
   assert.strictEqual(t.box.puts.length, 0);
-  optBtn(t, "access", "Domain").click();
+  optBtn(t, "access", "Website").click();
   assert.strictEqual(byCls(blockOf(t, "access"), "pfv-opt").length, 0, "picking closes it");
   assert.strictEqual(Node.focused, field(t, "domain:2"), "focus goes to the new row's input");
   assert.strictEqual(unsavedNote(t).hidden, true, "a row that is still empty is no change");
@@ -3128,7 +3141,7 @@ test("pfvAllowHost opens Settings on the profile's Also reachable with the host 
   assert.deepStrictEqual(t.calls.filter((c) => c.startsWith("openSettings")), ["openSettings:manage"]);
   assert.strictEqual(t.run("pfvState").name, "aws-ops");
   assert.strictEqual(t.run("pfvState").openBlock, "access");
-  const domains = rowsOf(t, "access").filter((r) => ["Domain"].includes(texts(r, "pfv-k")[0]));
+  const domains = rowsOf(t, "access").filter((r) => ["Website"].includes(texts(r, "pfv-k")[0]));
   assert.strictEqual(domains.length, 3, "the two it has and the new one");
   const at = field(t, "domain:2");
   assert.strictEqual(at.value, "new.example.com");
@@ -3160,7 +3173,7 @@ test("pfvAllowHost is refused, and nothing is overwritten, while a block holds u
   const u = cloudPage();
   await u.box.pfvShow("aws-ops");
   clickBtn(blockOf(u, "access"), "+ Add access");
-  optBtn(u, "access", "Domain").click();
+  optBtn(u, "access", "Website").click();
   field(u, "domain:2").value = "typed.example.com"; field(u, "domain:2").oninput();
   assert.strictEqual(await u.box.pfvAllowHost("aws-ops", "new.example.com"), "refused");
   assert.strictEqual(field(u, "domain:2").value, "typed.example.com");
@@ -3248,9 +3261,10 @@ test("a domain is added as a row with the HTTPS-only hint and saves with the oth
   const t = cloudPage();
   await t.box.pfvShow("aws-ops");
   clickBtn(blockOf(t, "access"), "+ Add access");
-  optBtn(t, "access", "Domain").click();
+  optBtn(t, "access", "Website").click();
   const input = field(t, "domain:2");
-  assert.deepStrictEqual(texts(input.parent, "pfv-hint"), ["HTTPS only. IP addresses are not accepted. It adds this host to the box's allowed hosts; \"Allow all internet hosts\" in Network opens every public host instead."]);
+  assert.deepStrictEqual(texts(input.parent, "pfv-hint"), ["A website, e.g. api.example.com or *.example.com."], "one line (F12, spec §6 Websites)");
+  assert.strictEqual(input.getAttribute("title"), "HTTPS only. IP addresses are not accepted.", "the rule moved to the field's title, nothing lost");
   typeInto(input, "*.example.net");
   assert.strictEqual(await saveBlock(t, "access"), true);
   assert.deepStrictEqual(t.box.puts[0].egress_allow, ["api.example.com", "*.example.org", "*.example.net"]);
@@ -3262,7 +3276,7 @@ test("a refused domain says so in words under its row; a folder that is gone is 
   const t = cloudPage();
   await t.box.pfvShow("aws-ops");
   clickBtn(blockOf(t, "access"), "+ Add access");
-  optBtn(t, "access", "Domain").click();
+  optBtn(t, "access", "Website").click();
   typeInto(field(t, "domain:2"), "10.0.0.1");
   t.box.putFail = apiErr(400, { error: 'profile "aws-ops": egress_allow[2] "10.0.0.1": must be a normalised lowercase hostname (no trailing dot, no IP literal) or *.host', field: "egress_allow[2]" });
   await saveBlock(t, "access");
@@ -3289,7 +3303,7 @@ test("the Access block in edit has no Files rows: what a private copy shares and
   await t.box.pfvShow("aws-ops");
   edit(t, "access");
   assert.strictEqual(rowsOf(t, "access").filter((r) => texts(r, "pfv-k")[0] === "Files").length, 0);
-  assert.deepStrictEqual(rowsOf(t, "access").map((r) => texts(r, "pfv-k")[0]).slice(-3), ["Folder", "Domain", "Domain"]);
+  assert.deepStrictEqual(rowsOf(t, "access").map((r) => texts(r, "pfv-k")[0]).slice(-3), ["Folder", "Website", "Website"]);
   assert.ok(!/Set in Workspace|Set in Advanced/.test(blockOf(t, "access").textContent));
 });
 
@@ -3299,7 +3313,7 @@ test("Access: the footer says what reaches running sessions, by what changed (#9
   edit(t, "access");
   assert.deepStrictEqual(texts(blockOf(t, "access"), "pfv-fnote"), ["Saving gives the next session a new box. Running sessions keep theirs."]);
   clickBtn(blockOf(t, "access"), "+ Add access");
-  optBtn(t, "access", "Domain").click();
+  optBtn(t, "access", "Website").click();
   typeInto(field(t, "domain:2"), "new.example.com");
   assert.deepStrictEqual(texts(blockOf(t, "access"), "pfv-fnote"), ["Running sessions follow this setting from their next connection. Saving gives the next session a new box."]);
   byText(rowFor(t, "access", "Folder", "/home/you/other-repo/docs"), "button", "Remove")[0].click();
@@ -3836,7 +3850,7 @@ test("a refusal from another block's save names a folder or a domain by its plac
   assert.deepStrictEqual(folderErrs, [[], ["This folder no longer exists. Remove it or pick another."], []]);
   t.box.putFail = apiErr(400, { error: 'profile "aws-ops": egress_allow[1] "y.example.com": must be a normalised lowercase hostname (no trailing dot, no IP literal) or *.host', field: "egress_allow[1]" });
   await saveBlock(t, "more");
-  assert.deepStrictEqual(["x.example.com", "y.example.com"].map((h) => texts(rowFor(t, "access", "Domain", h), "pfv-ferr").length), [0, 1]);
+  assert.deepStrictEqual(["x.example.com", "y.example.com"].map((h) => texts(rowFor(t, "access", "Website", h), "pfv-ferr").length), [0, 1]);
 });
 
 test("a refusal from Cloud's own save lands under the row of the sorted list it sent", async () => {
@@ -3894,7 +3908,7 @@ test("Discard after several removes and adds sends nothing and leaves the profil
   // Opened again, the form starts from what is stored: nothing struck, nothing added.
   edit(t, "access");
   assert.strictEqual(byCls(blockOf(t, "access"), "pfv-removed").length, 0);
-  assert.deepStrictEqual(rowsOf(t, "access").map((r) => texts(r, "pfv-k")[0]), ["AWS", "AWS", "GitHub", "Token", "Token", "Folder", "Domain", "Domain"], "the cloud rows, then the folders and domains");
+  assert.deepStrictEqual(rowsOf(t, "access").map((r) => texts(r, "pfv-k")[0]), ["AWS", "AWS", "GitHub", "Token", "Token", "Folder", "Website", "Website"], "the cloud rows, then the folders and domains");
   assert.ok(unsavedNote(t).hidden);
 });
 
@@ -4726,7 +4740,7 @@ test("a blank added folder or domain row does not make the block dirty", async (
   clickBtn(blockOf(t, "access"), "+ Add access");
   optBtn(t, "access", "Folder").click();
   clickBtn(blockOf(t, "access"), "+ Add access");
-  optBtn(t, "access", "Domain").click();
+  optBtn(t, "access", "Website").click();
   assert.ok(field(t, "folder:1") && field(t, "domain:2"), "both rows are there to type in (after the one folder and two domains it holds)");
   assert.ok(unsavedNote(t).hidden, "no Unsaved changes");
   assert.deepStrictEqual(texts(blockOf(t, "access"), "pfv-st-dirty"), []);
@@ -4802,7 +4816,7 @@ test("pfvConfirmHost: today's words and button, Cancel focused, and under the bo
   assert.deepStrictEqual(dds.map((d) => byCls(d, "ask-mono").length), [0, 0, 0, 1, 2]);
   const old = Object.assign({}, CLOUD_DOC, { egress_open: true, aws: { source_profile: "s", region: "eu-west-1", label: "old-aws" } });
   await t.box.pfvConfirmHost(old);
-  assert.deepStrictEqual(extraRows(asked[1]).slice(1, 2).concat(extraRows(asked[1]).slice(-1)), [["Old-style AWS", "old-aws"], ["Websites", "CuliBox's proxy and its allowlist"]]);
+  assert.deepStrictEqual(extraRows(asked[1]).slice(1, 2).concat(extraRows(asked[1]).slice(-1)), [["Old-style AWS", "old-aws"], ["Websites", "CuliBox's proxy and its list of websites"]]);
 });
 
 test("Host on a project that holds nothing box-only asks the plain question, with no list, and the button reads Save as host… in red", async () => {
@@ -5050,7 +5064,7 @@ test("Esc with a picker open closes the picker only; the next Esc leaves the pag
   const u = cloudPage();
   await u.box.pfvShow("aws-ops");
   clickBtn(blockOf(u, "access"), "+ Add access");
-  optBtn(u, "access", "Domain").click();
+  optBtn(u, "access", "Website").click();
   assert.strictEqual(u.run("pfvState").picker, "");
   field(u, "domain:2").value = "api.example.net"; field(u, "domain:2").oninput();
   clickBtn(blockOf(u, "access"), "+ Add access");
@@ -5782,7 +5796,7 @@ test("a refusal from the server focuses its field too: an input, a segmented con
   await r.box.pfvShow("aws-ops");
   edit(r, "access");
   clickBtn(blockOf(r, "access"), "+ Add access");
-  optBtn(r, "access", "Domain").click();
+  optBtn(r, "access", "Website").click();
   typeInto(field(r, "domain:2"), "ok.example.com");
   r.box.putFail = gone400();
   assert.strictEqual(await saveBlock(r, "access"), false);
@@ -7636,8 +7650,8 @@ const openDomainRow = async (t, name, doc) => {
   if (doc) t.box.docs[name] = Object.assign({}, DOCS[name], doc);
   await t.box.pfvShow(name);
   clickBtn(blockOf(t, "access"), "+ Add access");
-  const sub = texts(optBtn(t, "access", "Domain"), "pfv-opt-s")[0];
-  optBtn(t, "access", "Domain").click();
+  const sub = texts(optBtn(t, "access", "Website"), "pfv-opt-s")[0];
+  optBtn(t, "access", "Website").click();
   const input = field(t, "domain:0");
   return { sub, input, row: input.parent.parent };
 };
@@ -7659,21 +7673,22 @@ test("domain row says it has no effect without a binding, dimmed and still edita
   const h = page();
   const dh = await openDomainRow(h, "runbook-host");
   assert.ok(dh.sub.includes("no effect"), dh.sub);
-  assert.strictEqual(hintsOf(dh.row).join(" "), h.run("PFV_DOMAIN_NO_EFFECT") + " " + h.run("PFC_DOMAIN_FORM"));
+  assert.strictEqual(hintsOf(dh.row).join(" "), h.run("PFV_DOMAIN_NO_EFFECT"));
+  assert.strictEqual(dh.input.getAttribute("title"), h.run("PFC_DOMAIN_FORM"));
   assert.ok(dh.row.className.includes("pfv-off"));
   // A Host project that holds a token: the domain works once it is in a box, and saving it puts it there (R21: never refused).
   const hb = page();
   const dhb = await openDomainRow(hb, "runbook-host", { tokens: ["grafana-prod"] });
   assert.ok(dhb.sub.includes(hb.run("PFV_DOMAIN_NEEDS_BOX")) && !dhb.sub.includes("no effect"), dhb.sub);
-  assert.strictEqual(hintsOf(dhb.row).join(" "), hb.run("PFV_DOMAIN_NEEDS_BOX") + " " + hb.run("PFC_DOMAIN_FORM"));
+  assert.strictEqual(hintsOf(dhb.row).join(" "), hb.run("PFV_DOMAIN_NEEDS_BOX"));
   assert.ok(!dhb.row.className.includes("pfv-off"));
-  // A bound profile says neither, and says how the hosts relate to "Allow all internet hosts".
+  // A bound profile says neither: its one line is the website example (F12).
   const b = page();
   const db = await openDomainRow(b, "infra-terraform", { tokens: ["grafana-prod"] });
   assert.ok(!db.sub.includes("no effect"), db.sub);
   assert.ok(!hintsOf(db.row).join(" ").includes("no effect"));
   assert.ok(!db.row.className.split(/\s+/).includes("pfv-off"));
-  assert.match(hintsOf(db.row).join(" "), /Allow all internet hosts/);
+  assert.strictEqual(hintsOf(db.row).join(" "), "A website, e.g. api.example.com or *.example.com.");
 });
 
 test("pfcBound is the server's rule (AgentConfig.EgressWarning): aws, aws_connections, github, tokens; an open Cloud draft replaces the saved fields", async () => {
@@ -7830,7 +7845,7 @@ test("unresolved secret warning reads plainly", async () => {
 
 test("a stored domain on an unbound profile is dimmed and says it has no effect, in the editor and in the read view; on a bound profile neither", async () => {
   const off = (n) => n.className.split(/\s+/).includes("pfv-off");
-  const domainRow = (t, id) => rowsOf(t, id).find((r) => texts(r, "pfv-k")[0] === "Domain");
+  const domainRow = (t, id) => rowsOf(t, id).find((r) => texts(r, "pfv-k")[0] === "Website");
   const unbound = (over) => {
     const t = page({ profiles: [PROFILES[0], PROFILES[1], view("infra-terraform", { egress_allow: ["api.example.com"], network: "open" }), PROFILES[3]] });
     t.box.docs["infra-terraform"] = Object.assign({}, DOCS["infra-terraform"], { egress_allow: ["api.example.com"] }, over);
@@ -7861,7 +7876,7 @@ test("a stored domain on an unbound profile is dimmed and says it has no effect,
 });
 
 test("a stored domain on a Host project that holds credentials says saving it makes New session open on Box (R21), in the editor", async () => {
-  const domainRow = (t, id) => rowsOf(t, id).find((r) => texts(r, "pfv-k")[0] === "Domain");
+  const domainRow = (t, id) => rowsOf(t, id).find((r) => texts(r, "pfv-k")[0] === "Website");
   const t = page({ profiles: [PROFILES[0], PROFILES[1], PROFILES[2], view("runbook-host", { runtime: "host", egress_allow: ["api.example.com"], tokens: ["grafana-prod"] })] });
   t.box.docs["runbook-host"] = Object.assign({}, DOCS["runbook-host"], { egress_allow: ["api.example.com"], tokens: ["grafana-prod"] });
   await t.box.pfvShow("runbook-host");
@@ -8129,7 +8144,7 @@ test("the Access block in edit: the kind column of each row draws its declared k
   edit(t, "access");
   assert.deepStrictEqual(kindIcons(rowsOf(t, "access")), [
     ["AWS", ["cloud"]], ["AWS", ["cloud"]], ["GitHub", ["si:github"]], ["Token", ["key-round"]], ["Token", ["key-round"]],
-    ["Folder", ["folder"]], ["Domain", ["globe"]], ["Domain", ["globe"]],
+    ["Folder", ["folder"]], ["Website", ["globe"]], ["Website", ["globe"]],
   ]);
   for (const r of rowsOf(t, "access")) {
     const k = byCls(r, "pfv-k")[0], ic = kindIc(r)[0];
@@ -8701,3 +8716,19 @@ test("choosing Host for a project the list row does not lock keeps the host ques
   assert.deepStrictEqual(movedLines(t), []);
 });
 
+
+// F12 (spec §6 words table, Task 16 J3b): the website paths say "Website", never "Domain", "allowed hosts" or "allowlist".
+test("F12: + Add access offers Website, its row is labelled Website, and its one help line gives an example", async () => {
+  const t = cloudPage();
+  await t.box.pfvShow("aws-ops");
+  clickBtn(blockOf(t, "access"), "+ Add access");
+  const names = byCls(blockOf(t, "access"), "pfv-opt").map((b) => texts(b, "pfv-opt-t")[0]);
+  assert.ok(names.includes("Website") && !names.some((x) => /Domain/.test(x)), JSON.stringify(names));
+  optBtn(t, "access", "Website").click();
+  const input = field(t, "domain:2");
+  const row = input.parent.parent;
+  assert.strictEqual(texts(row, "pfv-k")[0], "Website", "the kind column");
+  assert.strictEqual(byCls(input.parent, "pfv-sr")[0].textContent, "Website", "the field's label");
+  assert.deepStrictEqual(texts(input.parent, "pfv-hint"), ["A website, e.g. api.example.com or *.example.com."]);
+  assert.doesNotMatch(blockOf(t, "access").textContent, /Domain|allowed hosts|allowlist|internet hosts/);
+});

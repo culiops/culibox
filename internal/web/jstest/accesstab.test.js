@@ -119,7 +119,7 @@ test("containment is a card with four cells (Tier, Workspace, Network, Agent acc
   assert.ok(cells.children.every((c) => c.children[0].tag === "span" && c.children[0].className === "t-sm muted"), "the label is span.t-sm.muted");
   assert.ok(cells.children.every((c) => c.children[1].tag === "span" && c.children[1].className === "t-md"), "the value is span.t-md");
   assert.deepStrictEqual(cells.children.map((c) => [c.children[0].textContent, c.children[1].textContent]), [
-    ["Tier", "box"], ["Workspace", "~/culipulse"], ["Network", "allowlist · 214 allowed · 3 denied"], ["Agent account", "default"],
+    ["Tier", "box"], ["Workspace", "~/culipulse"], ["Websites", "listed only · 214 allowed · 3 denied"], ["Agent account", "default"],
   ]);
   const chip = cells.children[0].children[1].children[0];
   assert.ok(has(chip, "chip", "chip-box", "chip-fg"), "Tier is a box chip whose word is the value");
@@ -1746,7 +1746,7 @@ test("refused hosts: the Network cell is followed by 'Recently refused:' and at 
   const card = host.querySelector("section.ac-cont.card");
   const [, cells, block] = card.children;
   assert.strictEqual(cells.className, "ac-cells");
-  assert.strictEqual(cells.children[2].children[1].textContent, "allowlist · 214 allowed · 9 denied", "the Network cell is unchanged");
+  assert.strictEqual(cells.children[2].children[1].textContent, "listed only · 214 allowed · 9 denied", "the Websites cell is unchanged");
   assert.strictEqual(block.className, "ac-refused");
   assert.strictEqual(block.children[0].textContent, "Recently refused:");
   const rows = block.querySelectorAll(".ac-ref-row");

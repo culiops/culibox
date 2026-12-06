@@ -4458,6 +4458,11 @@ async function loadProfiles(retry = true) {
 function currentProfile() {
   return profiles.find((p) => p.name === $("agent").value);
 }
+// R29 (#414): spawnValuesOf is the project whose saved values the New session form's account and option controls show: the project
+// Start runs (spawnSyncValues). renderOptions sets it. spawnAcctTouched: the user changed the account select since the dialog opened
+// or another profile was picked, so that pick is this run's own and is kept when the project changes.
+let spawnValuesOf = "";
+let spawnAcctTouched = false;
 // spawnAdoptProfile: the copy dialog made a new profile and the New session dialog is to start it. refreshProfilesQuiet rebuilt the
 // profile list but not #agent, so the option is added here and picked. No change event: its handler runs renderOptions, which would
 // reset the option picks the user made in this dialog; the seg, the list and the cards are redrawn directly. The next loadProfiles
@@ -4527,8 +4532,9 @@ function isEffortOptionKey(key) {
 // Containment); every other option's row goes into #options (the Advanced
 // group) — getOptions() below reads both by [data-key], not by container, so
 // nothing is lost by living in a different slot.
-function renderOptions() {
-  const p = currentProfile();
+function renderOptions(src) {
+  const p = src || currentProfile();
+  spawnValuesOf = p ? p.name : ""; // R29: the controls now hold this project's values
   const opts = (p && p.options) || [];
   const effortRows = [], advRows = [];
   const deskModelSlot = drawerDesktop();
@@ -4556,13 +4562,15 @@ function renderOptions() {
       ctrl.type = "checkbox";
       ctrl.checked = o.value === true;
       lbl.htmlFor = "opt-" + o.key;
-      ctrl.onchange = () => syncSpawnExtras(false); // the bypass warning reads it
+      // touched (R29): the user's own pick for this run, kept when the project Start runs changes (spawnSyncValues).
+      ctrl.onchange = () => { ctrl.dataset.touched = "1"; syncSpawnExtras(false); }; // the bypass warning reads it
     } else {
       const choices = o.choices || [];
       if (!deskModel && choices.length > 0 && choices.length <= 5) {
         ctrl = document.createElement("div");
         ctrl.className = "seg";
-        buildSeg(ctrl, choices.map((c) => ({ value: c, label: optText(c) })), startValue, isMode ? () => syncSpawnExtras(false) : undefined);
+        const seg = ctrl;
+        buildSeg(seg, choices.map((c) => ({ value: c, label: optText(c) })), startValue, () => { seg.dataset.touched = "1"; if (isMode) syncSpawnExtras(false); });
         // A seg needs the row's full width, not half of it beside a label —
         // see #options .opt.opt-seg in app.css.
         row.className = "opt opt-seg";
@@ -4582,7 +4590,8 @@ function renderOptions() {
           ctrl.appendChild(co);
         }
         lbl.htmlFor = "opt-" + o.key;
-        if (isMode) ctrl.onchange = () => syncSpawnExtras(false);
+        const pickList = ctrl;
+        pickList.onchange = () => { pickList.dataset.touched = "1"; if (isMode) syncSpawnExtras(false); };
       }
     }
     ctrl.id = "opt-" + o.key;
@@ -4702,6 +4711,7 @@ function syncCritRmRow() {
 // tier it runs under. Leaving the tier behind would show the previous profile's
 // containment while naming this one.
 $("agent").addEventListener("change", () => {
+  spawnAcctTouched = false; // another profile: an account picked for the previous one is not this one's
   renderOptions();
   const carried = applySpawnCarry();
   syncRuntimeField();
@@ -4709,6 +4719,7 @@ $("agent").addEventListener("change", () => {
   applyProfileCwd();
   syncSpawnExtras(true);
   syncSpawnPreview();
+  spawnSyncValues(true); // R29: when Start runs another project for this folder, its values over the ones just drawn
 });
 
 // applyProfileCwd overwrites the workspace picker with the selected profile's
@@ -5490,6 +5501,8 @@ function fillForm(p) {
   pfLoaded = p;
   // A new load asks its own keep-websites question (paintPfKeep): the answer for the form it replaces does not carry over.
   pfKeep = null;
+  // The note a save left (saveProfile: it moved the project to Box) is about the form it replaces.
+  pfMovedNote("");
   // A profile naming no tier runs on the instance default; /api/profiles has
   // already resolved it, so the seg lights the tier it really runs on. With Host off for the project (pfHostLock) it lights Box,
   // where New session opens it, and a save writes that (the project page's rule).
@@ -5899,6 +5912,7 @@ function paintPfKeep() {
   const shown = !!k && k.state === "ready" && k.model.state !== "skip";
   const sig = !k ? "" : shown ? "ready:" + k.model.state + ":" + k.model.rows.map((r) => r.host).join(",") : k.state;
   if (sig !== pfKeepSig) {
+    const wasShown = pfKeepSig.startsWith("ready:"); // the question was on screen before this pass
     pfKeepSig = sig;
     const kids = [];
     if (k && k.state === "failed") {
@@ -5911,6 +5925,10 @@ function paintPfKeep() {
     }
     slot.replaceChildren(...kids);
     slot.hidden = kids.length === 0;
+    // Each time the question comes on screen it is brought into view: on a phone a first credential in the GitHub or Tokens block hides
+    // Save, and the question sits above, under AWS connections (measured off-screen at 390x800). "nearest" moves nothing when it is in
+    // view; a pass that keeps it up does not scroll (F6).
+    if (shown && !wasShown && typeof slot.scrollIntoView === "function") slot.scrollIntoView({ block: "nearest" });
   }
   const save = $("pf-save");
   save.hidden = shown && k.model.state === "list";
@@ -5925,6 +5943,15 @@ function paintPfKeep() {
 // pfSaveError: a Save that did not happen.
 function pfSaveError(msg) {
   setDialogError("settings-modal", msg);
+}
+// pfMovedNote: the neutral line under the form after a save that moved the project to Box (pfMovedLine): a status note, not the
+// error line, since the save worked (F11). "" hides it.
+function pfMovedNote(text) {
+  const el = $("pf-moved-note");
+  if (!el) return;
+  el.textContent = text;
+  el.hidden = text === "";
+  if (text && typeof el.scrollIntoView === "function") el.scrollIntoView({ block: "nearest" });
 }
 // saveProfile: the form's Save, and the keep-websites question's two buttons (keep: the websites ticked for "Save with N websites",
 // [] for "Save without them"; a click on #pf-save passes its event, which is no answer).
@@ -5941,6 +5968,7 @@ async function saveProfile(keep) {
   // The websites the question kept go into egress_allow in this same save.
   if (keepHosts && keepHosts.length) p = keepMerge(p, keepHosts);
   setDialogError("settings-modal", "");
+  pfMovedNote("");
   $("pf-stale").hidden = true;
   if (!p.name || !p.bin) { pfSaveError("Name and Command are required."); return; }
   const rowsErr = rowError(pfEnvRows);
@@ -6031,9 +6059,10 @@ async function saveProfile(keep) {
         if (!(await loadProfiles(false))) throw new Error("the project list could not be refreshed");
         fillForm(await api("/api/profiles/" + encodeURIComponent(p.name)));
       } catch (e) { reloadErr = "Saved, but reloading it failed: " + e.message; }
-      // The save moved the project to Box: the dialog's line says why, after the refill that shows it (pfMovedLine).
-      const said = [reloadErr, moved].filter(Boolean).join(" ");
-      if (said) setDialogError("settings-modal", said);
+      // The save moved the project to Box: the note under the form says why, after the refill that shows it (pfMovedLine); it is
+      // no error, so not on the error line, which keeps only a failed reload.
+      if (reloadErr) setDialogError("settings-modal", reloadErr);
+      pfMovedNote(moved);
       renderProfileList();
       // After fillForm, which clears the warning: the save is done, and what the box
       // may read is the user's call, so the warnings stay on the field (a toast would
@@ -6769,11 +6798,13 @@ function syncSpawnAccount(prefillAccount) {
       return;
     }
     paintSpawnAccount($("spawn-account-row").hidden ? prefillAccount : $("spawn-account").value);
+    spawnSyncValues(true); // R29: Start runs another project: the account shown stays that project's
   });
 }
-function paintSpawnAccount(prefillAccount) {
+// paintSpawnAccount: the account select for src (the project the form's values are for, spawnSyncValues), else the picked profile.
+function paintSpawnAccount(prefillAccount, src) {
   const row = $("spawn-account-row"), sel = $("spawn-account");
-  const prof = currentProfile();
+  const prof = src || currentProfile();
   const pick = acctSpawnPick(prefillAccount, prof && prof.account);
   const names = acctChoices(accountsCache, pick);
   if (!prof || !prof.claude || names.length < 2) {
@@ -6795,6 +6826,36 @@ function paintSpawnAccount(prefillAccount) {
   row.hidden = false;
   syncSpawnPreview(); // the reach box's Account row reads the picked account
   paintSpawnAcctHint();
+}
+
+// spawnSyncValues: R29 (#414). The form's account and option controls show the saved values of the project Start runs: the planned
+// project when Start uses or converts another project than the one picked (tierPlannedProfile, the start line names it), else the
+// picked one. When that project changes they are drawn again from it, as picking it in the form would draw them (renderOptions, its
+// remembered choices, its account), and the request sends what they show: another project never runs under the Template's account
+// or a less strict mode, and Start's remember never stores the Template's account under it. A control the user changed in this
+// dialog keeps the user's value: it is this run's own choice. Called by tierStartLine each time it draws the line, by spawnNeedsCopy
+// once Start has its project, and after the paths that draw the picked profile's values (again: redraw a planned project's values
+// even when they were drawn before, since those paths painted the picked profile's account over them).
+function spawnSyncValues(again) {
+  const planned = tierPlannedProfile();
+  const src = planned ? planned.profile : currentProfile();
+  if (!src || (src.name === spawnValuesOf && !(again === true && planned))) return;
+  const root = $("spawn");
+  const kept = new Map();
+  for (const ctrl of Array.from(root.querySelectorAll("[data-key]"))) if (ctrl.dataset.touched === "1") kept.set(ctrl.dataset.key, optCtrlValue(ctrl));
+  const acct = spawnAcctTouched && !$("spawn-account-row").hidden ? $("spawn-account").value : undefined;
+  renderOptions(src);
+  const carried = applySpawnCarry(src);
+  for (const ctrl of Array.from(root.querySelectorAll("[data-key]"))) {
+    if (!kept.has(ctrl.dataset.key)) continue;
+    const v = kept.get(ctrl.dataset.key);
+    if (ctrl.dataset.type === "bool") ctrl.checked = v === true;
+    else if (ctrl.classList.contains("seg")) setSegValue(ctrl, String(v));
+    else ctrl.value = String(v);
+    ctrl.dataset.touched = "1";
+  }
+  paintSpawnAccount(acct !== undefined ? acct : carried, src);
+  syncSpawnExtras(false);
 }
 
 // spawnAcctPasteClose: empties and hides the token paste host. A half-typed token is only ever in that form's password field, so
@@ -6924,12 +6985,13 @@ function spawnCarryNoteSet(text, top) {
 }
 
 // applySpawnCarry opens the form on this profile's last model, effort and account (U2), after renderOptions has drawn the
-// profile's own defaults. Desktop only; the phone returns undefined and touches nothing. spawnCarryPlan never lets a choice
+// profile's own defaults. src: the project the values are for (spawnSyncValues), else the one picked.
+// Desktop only; the phone returns undefined and touches nothing. spawnCarryPlan never lets a choice
 // through that gives the agent more than the profile does: those are named in the note instead. The tier, the workspace, the
 // replies box and the first message are never read from the store. Returns the account to start the select on.
-function applySpawnCarry() {
+function applySpawnCarry(src) {
   if (!drawerDesktop()) return undefined;
-  const p = currentProfile();
+  const p = src || currentProfile();
   let raw = null;
   try { raw = localStorage.getItem(SPAWN_CHOICES_KEY); } catch (_) {}
   const store = spawnChoicesRead(raw);
@@ -7095,6 +7157,7 @@ async function openSpawnDialog(preselectAgent, prefill) {
   // A share draft is not a Duplicate: the remembered model, effort and account still apply under it.
   const prefillApplies = !!(prefill && prefill.agent && want === prefill.agent && prefill.draft !== true);
   let carried;
+  spawnAcctTouched = false; // a fresh open: no account was picked in it yet
   if (want) {
     $("agent").value = want;
     renderOptions();
@@ -7472,7 +7535,7 @@ function initSpawnControl() {
   $("side-new").onclick = () => withPending($("side-new"), "Opening…", () => openSpawnDialog());
   dkInit(); // the Desk buttons (#397): sidebar, phone, the notice; the rail, Welcome and the palette read it
   $("spawn-replyable").onchange = () => syncSpawnExtras(false);
-  $("spawn-account").addEventListener("change", () => { syncSpawnPreview(); paintSpawnAcctHint(); });
+  $("spawn-account").addEventListener("change", () => { spawnAcctTouched = true; syncSpawnPreview(); paintSpawnAcctHint(); });
   $("spawn-prompt-hint").textContent = shortcutHint("spawn.submit", IS_MAC) + " spawns";
   paintSpawnChrome();
   // From any field of the form (it bubbles up from the first message, the name,
@@ -7592,7 +7655,13 @@ async function spawnNeedsCopy(refusal) {
     setSpawnCwd(refusal.repo, "");
     onSpawnCwdChanged();
   }
-  if (r.profile) spawnAdoptProfile(r.profile);
+  if (r.profile) {
+    // R29: a project this Start made is a copy of the one picked, so the form's values are already its own; a project that existed
+    // before (used, or a Template's one project converted) starts with its own account and modes, except what the user changed here.
+    if (r.created) spawnValuesOf = r.profile;
+    spawnAdoptProfile(r.profile);
+    spawnSyncValues();
+  }
   return r;
 }
 
@@ -7653,8 +7722,14 @@ $("spawn").addEventListener("submit", async (ev) => {
   const from = { agent: $("agent").value, cwd: getCwd() }; // where this Start began: the form goes back there when a project it made is deleted
   let copied = null;
   let made = null; // the project this Start made, name and rev: deleted again when CuliBox refuses the start (spawnUndoMade)
+  // The Start button's busy state (disabled, .busy, aria-busy and its label), from the press until the start resolves or fails (F5):
+  // "Preparing…" while Start makes, uses or converts the project (the copy is measured first, up to 15 s), "Starting…" for the POST.
+  const goBtn = $("spawn").querySelector('button[type="submit"]');
+  const btnBusy = (label) => { if (goBtn) { goBtn.disabled = true; goBtn.classList.add("busy"); goBtn.setAttribute("aria-busy", "true"); goBtn.textContent = label; } };
+  const btnIdle = () => { if (goBtn) { goBtn.disabled = false; goBtn.classList.remove("busy"); goBtn.removeAttribute("aria-busy"); goBtn.textContent = spawnSubmitLabel(drawerDesktop()); } };
   if (tierConvertNow()) {
     spawnBusy = true;
+    btnBusy("Preparing…");
     try {
       const refusal = await spawnCopyRefusal();
       if (refusal) copied = await spawnNeedsCopy(refusal);
@@ -7662,21 +7737,21 @@ $("spawn").addEventListener("submit", async (ev) => {
       spawnBusy = false;
     }
     if (!copied) {
+      btnIdle();
       syncSpawnGate(); // the button is live again: a blocked profile reads blocked
       return;
     }
     if (copied.created) made = { name: copied.profile, rev: copied.rev };
   }
   spawnBusy = true;
-  const goBtn = $("spawn").querySelector('button[type="submit"]');
-  if (goBtn) { goBtn.disabled = true; goBtn.classList.add("busy"); goBtn.setAttribute("aria-busy", "true"); goBtn.textContent = "Starting…"; }
+  btnBusy("Starting…");
   const req = spawnPayload({
     agent: $("agent").value, name: $("sess-name").value, cwd: spawnCwdFor(w), options: getOptions(),
     runtime: w.runtime || "", clone: w.clone, prompt: $("spawn-prompt").value,
     replyable: $("spawn-replyable").checked, profile: currentProfile(),
     account: $("spawn-account-row").hidden ? "" : $("spawn-account").value,
     hostDropsBindings: hostDrops.length > 0 || hostGuardrail.length > 0,
-    // #375, #414 D8: what Change picked ([] included), null until Change was used and always on the phone: the server default then.
+    // #375, #414 D8, R30: on Host, the list the Host lines show ([] included), the default until Change was used; null on Box.
     hostOwnLogin: spawnOwnLoginToSend(),
   });
   // Only this form asks: a folder outside every root becomes one when the session starts (the server decides, and only for
@@ -7712,16 +7787,16 @@ $("spawn").addEventListener("submit", async (ev) => {
   paintProg();
   prog.hidden = false;
   let progTimer = setInterval(paintProg, 1000);
-  // The conversion dialog is asked outside the busy state (no "Starting…" under it, as on the card path), then busy again.
-  const spawnIdle = () => {
+  // The retry's plan (the conversion dialog, or a quiet measure and save) runs without the progress line and with Start reading
+  // "Preparing…", as on the card path (F5), then "Starting…" again.
+  const spawnPreparing = () => {
     clearInterval(progTimer);
     prog.hidden = true;
-    spawnBusy = false;
-    if (goBtn) { goBtn.disabled = false; goBtn.classList.remove("busy"); goBtn.removeAttribute("aria-busy"); goBtn.textContent = spawnSubmitLabel(drawerDesktop()); }
+    btnBusy("Preparing…");
   };
   const spawnBusyAgain = () => {
     spawnBusy = true;
-    if (goBtn) { goBtn.disabled = true; goBtn.classList.add("busy"); goBtn.setAttribute("aria-busy", "true"); goBtn.textContent = "Starting…"; }
+    btnBusy("Starting…");
     prog.hidden = false;
     progTimer = setInterval(paintProg, 1000);
   };
@@ -7736,13 +7811,19 @@ $("spawn").addEventListener("submit", async (ev) => {
       } catch (e) {
         if (asked || !spawnRefusedNeedsCopy(e.status, e.code) || !e.body || !e.body.repo) throw e;
         asked = true;
-        spawnIdle();
+        spawnPreparing();
         spawnBusy = true; // as on the card path: no second Start while the copy is measured and the project saved
         const got = await spawnNeedsCopy(e.body);
         if (!got) break;
         if (got.created) made = { name: got.profile, rev: got.rev };
         spawnBusyAgain();
-        toSend = Object.assign({}, req, { runtime: "box", clone: true, cwd: got.dir }, got.profile ? { agent: got.profile } : {});
+        toSend = Object.assign({}, req, { runtime: "box", clone: true, cwd: got.dir }, got.profile ? { agent: got.profile, options: getOptions() } : {});
+        // R29: the account and options the form shows now (spawnNeedsCopy drew another project's own; a made copy keeps the form's).
+        if (got.profile) {
+          const acct = $("spawn-account-row").hidden ? "" : $("spawn-account").value;
+          if (acct) toSend.account = acct;
+          else delete toSend.account;
+        }
         again = true;
       }
     }
@@ -7801,7 +7882,7 @@ $("spawn").addEventListener("submit", async (ev) => {
     clearInterval(progTimer);
     prog.hidden = true;
     spawnBusy = false;
-    if (goBtn) { goBtn.disabled = false; goBtn.classList.remove("busy"); goBtn.removeAttribute("aria-busy"); goBtn.textContent = spawnSubmitLabel(drawerDesktop()); }
+    btnIdle();
     syncSpawnGate(); // the button is live again: a blocked profile reads blocked
   }
 });

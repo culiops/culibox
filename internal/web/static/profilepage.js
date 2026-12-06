@@ -67,6 +67,10 @@ const PFV_SAVED_MS = 2000;
 const PFV_EDIT_LABEL = { folder: "Edit folder", access: "Edit access", login: "Edit Claude login", more: "Edit more settings" };
 // The Advanced rows whose value is machine text (the rest are words).
 const PFV_MONO_KINDS = ["Arguments", "Environment", "Secrets", "Starting environment"];
+// The word a row's kind column shows when it is not the kind itself: a domain row is a "Website" (spec §6 words table, F12). The kind
+// stays "Domain" in the read model, where the code tells the rows apart.
+const PFV_KIND_WORDS = new Map([["Domain", "Website"]]);
+const pfvKindWord = (kind) => PFV_KIND_WORDS.get(kind) || kind;
 // Machine text inside a sentence: a path, a hostname, an account id, a region, an
 // environment variable name, the box/<branch> pattern, the files a copy shares and
 // the repos of a GitHub row. Mono is for machine text only (BRIEF); words stay Inter.
@@ -237,7 +241,12 @@ function pfvRenderNav() {
         b.setAttribute("title", "Defined in config.json (read-only)");
         b.append(pfvLockIcon(), pfvMk("span", "pfv-sr", "read-only, "));
       }
-      if (p.host_block) b.append(pfvMk("span", "pfv-ni-boxonly", "Never run on Host"));
+      if (p.host_block) {
+        // On a line of its own under the name (R31, desktop.css): it never cuts the name. Its words are its text and its title (R10).
+        const chip = pfvMk("span", "pfv-ni-boxonly", "Never run on Host");
+        chip.title = "Never run on Host";
+        b.append(chip);
+      }
       b.onclick = () => pfvSwitch(p.name);
       return b;
     };
@@ -453,7 +462,7 @@ function pfvDrawRow(r, known, err, o) {
     kind.className = "pfv-k has-ic";
     kind.append(uiIcon(glyph, { size: 14 }));
   }
-  kind.append(old ? "AWS" : r.kind);
+  kind.append(old ? "AWS" : pfvKindWord(r.kind));
   row.append(kind);
   const id = pfvMk("div", "pfv-id");
   const nm = pfvMk("p", "pfv-nm");
@@ -1086,7 +1095,7 @@ const PFV_FIELD_ROW = [
   [/^tokens\[(\d+)\]/, "Token"], [/^github\.owners\[(\d+)\]/, "GitHub"],
 ];
 const PFV_EGRESS_WARNING = /^egress_allow and egress_open apply only to a profile with a credential binding/;
-const PFV_EGRESS_WORDS = "Network settings apply only to a project that holds cloud access or a token; without one the box already reaches any public host.";
+const PFV_EGRESS_WORDS = "Website settings apply only to a project that holds cloud access or a token; without one the box already reaches any public website.";
 
 let pfvUid = 0;
 
@@ -2120,7 +2129,7 @@ const pfvToHostPending = (rec, c) => rec.values.tier === "host" && c.tier !== "h
 const PFV_REMOVAL_ONE = new Map([["AWS connections", "AWS connection"], ["Tokens", "Token"], ["Folders it can read", "Folder it can read"], ["Websites", "Website"]]);
 const PFV_REMOVAL_MONO = ["Folders it can read", "Websites"];
 // A setting that has no name to list.
-const PFV_REMOVAL_NONAME = new Map([["Websites", "CuliBox's proxy and its allowlist"]]);
+const PFV_REMOVAL_NONAME = new Map([["Websites", "CuliBox's proxy and its list of websites"]]);
 
 // pfvHostConfirmNodes: what sits under the body of the "Save as host" question: why the list, the list (one row per
 // kind: a name and where it is, never a value), and the question itself last. Drawn in #ask-modal, so the classes
@@ -2444,7 +2453,7 @@ function pfvNetworkForm(rec) {
   cb.checked = v.egress_open === true;
   cb.onchange = () => { v.egress_open = cb.checked; pfvChanged(rec, "egress_open"); };
   pfvReg(rec, "egress_open", cb);
-  const t = pfvMk("span", "pfv-check-t", "Allow all internet hosts (no allowlist)");
+  const t = pfvMk("span", "pfv-check-t", "Allow any public website");
   t.append(pfvMk("span", "pfv-check-d", "Private, tailnet and host addresses stay blocked either way."));
   lab.append(cb, t);
   const out = [lab];

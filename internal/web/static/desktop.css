@@ -3724,8 +3724,14 @@
   #page-host > #settings-modal.as-page #pf-navlist .pfv-ni-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   /* `box only` is the kit chip (§C5 `.chip`), drawn only when Host is blocked for the profile; a chip on the
      selected row steps down to --panel, because raise on raise is invisible. */
-  #page-host > #settings-modal.as-page #pf-navlist .pfv-ni-boxonly { display: inline-flex; align-items: center; flex: none; height: 18px; padding: 0 6px; border-radius: var(--r-chip); background: var(--raise); color: var(--muted); font-family: var(--font-mono); font-size: var(--t-xs); line-height: 18px; font-weight: 400; white-space: nowrap; }
+  #page-host > #settings-modal.as-page #pf-navlist .pfv-ni-boxonly { display: inline-flex; align-items: center; flex: none; order: 2; height: 18px; padding: 0 6px; border-radius: var(--r-chip); background: var(--raise); color: var(--muted); font-family: var(--font-mono); font-size: var(--t-xs); line-height: 18px; font-weight: 400; white-space: nowrap; }
   #page-host > #settings-modal.as-page #pf-navlist .pfv-ni[aria-current="true"] .pfv-ni-boxonly { background: var(--panel); }
+  /* R31 (#414): the chip takes nothing from the name. A row with it is two lines: the name (and a read-only row's lock) on the first,
+     with the whole row to itself, then the chip alone, after a zero-height break item that fills the first line's rest. */
+  #page-host > #settings-modal.as-page #pf-navlist .pfv-ni:has(> .pfv-ni-boxonly) { flex-wrap: wrap; height: auto; min-height: 30px; padding-top: 5px; padding-bottom: 5px; row-gap: 0; }
+  #page-host > #settings-modal.as-page #pf-navlist .pfv-ni:has(> .pfv-ni-boxonly)::after { content: ""; flex-basis: 100%; order: 1; height: 0; }
+  #page-host > #settings-modal.as-page #pf-navlist .pfv-ni:has(> .pfv-ni-boxonly) .pfv-ni-name { flex-basis: 0; }
+  #page-host > #settings-modal.as-page #pf-navlist .pfv-ni:has(> .pfv-ni-boxonly) .pfv-ni-boxonly { margin-top: 2px; }
   /* The "Templates" heading under "+ New project": the small caps group label of the New session list (.sp-grp), 10px in to line up with a row's name. */
   #page-host > #settings-modal.as-page #pf-navlist .pfv-nh { padding: var(--sp-2) 10px 4px; font-size: var(--t-xs); line-height: var(--lh-xs); font-weight: var(--w-semibold); letter-spacing: var(--track-caps); text-transform: uppercase; color: var(--muted); }
   /* "+ New project" is the kit .link-add (§C2, §B1.2 `.m2-addp`): accent 12/18, padding 6px 10px, underline on hover. */

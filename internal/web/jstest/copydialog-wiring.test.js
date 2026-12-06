@@ -123,10 +123,12 @@ test("the page opens the dialog from a needs_copy refusal of a start and of a re
   const app = read("app.js");
   assert.match(app, /spawnRefusedNeedsCopy\(e\.status, e\.code\)/);
   assert.match(app, /await restartNeedsCopy\(s, body\)/);
-  assert.match(app, /if \(tierConvertNow\(\)\) \{\s*spawnBusy = true;\s*try \{\s*const refusal = await spawnCopyRefusal\(\);\s*if \(refusal\) copied = await spawnNeedsCopy\(refusal\);/);
-  // The card path asks the server for this profile (its suggested folder and home verdict), and the retry asks outside the busy state.
+  // F5: the button reads "Preparing…" (busy) while the plan is prepared.
+  assert.match(app, /if \(tierConvertNow\(\)\) \{\s*spawnBusy = true;\s*btnBusy\("Preparing…"\);\s*try \{\s*const refusal = await spawnCopyRefusal\(\);\s*if \(refusal\) copied = await spawnNeedsCopy\(refusal\);/);
+  // The card path asks the server for this profile (its suggested folder and home verdict); the retry asks with Start still busy
+  // ("Preparing…", F5) and no progress line.
   assert.match(app, /"\/api\/workspace\/check\?path=" \+ encodeURIComponent\(getCwd\(\)\) \+ "&profile=" \+ encodeURIComponent\(\$\("agent"\)\.value\)/);
-  assert.match(app, /asked = true;\s*spawnIdle\(\);\s*spawnBusy = true;[^\n]*\s*const got = await spawnNeedsCopy\(e\.body\);\s*if \(!got\) break;\s*if \(got\.created\) made = \{ name: got\.profile, rev: got\.rev \};\s*spawnBusyAgain\(\);/);
+  assert.match(app, /asked = true;\s*spawnPreparing\(\);\s*spawnBusy = true;[^\n]*\s*const got = await spawnNeedsCopy\(e\.body\);\s*if \(!got\) break;\s*if \(got\.created\) made = \{ name: got\.profile, rev: got\.rev \};\s*spawnBusyAgain\(\);/);
   // The cards follow the check: a git answer turns Box · in place off.
   assert.match(app, /function setSpawnWsCheck\(check\) \{\s*spawnWsCheck = check;\s*renderTierPick\(\);/);
   const html = read("index.html");
@@ -348,11 +350,14 @@ test("spawnAdoptProfile adds the new profile's option once, selects it, and fire
 
 test("the page starts the new profile: card path, needs_copy retry and Restart send agent = the new profile", () => {
   const app = read("app.js");
-  assert.match(app, /if \(r\.profile\) spawnAdoptProfile\(r\.profile\);/);
+  // R29: a made project keeps the form's values (spawnValuesOf names it first); another project's are drawn (spawnSyncValues).
+  assert.match(app, /if \(r\.profile\) \{\s*(?:\/\/[^\n]*\s*)*if \(r\.created\) spawnValuesOf = r\.profile;\s*spawnAdoptProfile\(r\.profile\);\s*spawnSyncValues\(\);\s*\}/);
   assert.match(app, /if \(copied\) \{\s*Object\.assign\(req, \{ runtime: "box", clone: true, cwd: copied\.dir \}, copied\.profile \? \{ agent: copied\.profile \} : \{\}\);/);
   // #375/#414: the copy makes it a Box clone, which has no machine login to take, so a Change pick (even []) is not sent with it.
   assert.match(app, /if \(copied\) \{\s*Object\.assign\(req, [^\n]*\n\s*delete req\.host_own_login;/);
-  assert.match(app, /toSend = Object\.assign\(\{\}, req, \{ runtime: "box", clone: true, cwd: got\.dir \}, got\.profile \? \{ agent: got\.profile \} : \{\}\);/);
+  // R29: the retry sends the options and the account the form shows once spawnNeedsCopy has drawn the project's own.
+  assert.match(app, /toSend = Object\.assign\(\{\}, req, \{ runtime: "box", clone: true, cwd: got\.dir \}, got\.profile \? \{ agent: got\.profile, options: getOptions\(\) \} : \{\}\);/);
+  assert.match(app, /if \(got\.profile\) \{\s*const acct = \$\("spawn-account-row"\)\.hidden \? "" : \$\("spawn-account"\)\.value;\s*if \(acct\) toSend\.account = acct;\s*else delete toSend\.account;\s*\}/);
   assert.match(app, /agent: r\.profile \|\| s\.agent/);
   assert.match(app, /profile: profiles\.find\(\(x\) => x\.name === \(r\.profile \|\| s\.agent\)\) \|\| prof/);
 });
@@ -373,7 +378,7 @@ test("the CLONE-MODE doc says Start makes a project named after the repo folder 
   assert.doesNotMatch(doc, /named `<profile>-<repo folder>`|It names the profile it changes|Use a separate profile|"Not in the copy" line/);
 });
 
-test("Use <profile> leaves the form as picking that profile would, and the workspace where a made profile leaves it", async () => {
+test("Use <profile> leaves the form as picking that profile would; a used or converted project shows its own values, a made one keeps the form's (R29)", async () => {
   const app = read("app.js");
   // What the real change handler re-derives (pinned below), modelled by what the form then holds.
   const handler = /\$\("agent"\)\.addEventListener\("change", \(\) => \{([^]*?)\n\}\);/.exec(app)[1];
@@ -400,6 +405,15 @@ test("Use <profile> leaves the form as picking that profile would, and the works
       currentProfile: () => profs[sel.value], tierHostState: () => ({ ok: true }), drawerDesktop: () => true,
       tierSamePath: (a, b) => a === b, getCwd: () => form.cwd, setSpawnCwd: (p) => { form.cwd = p; },
       copyDialogRun: async () => answer, tierStartLineShown: () => "",
+      // R29, modelled: the form's values follow the project whose values it shows (spawn-plan-values.test.js runs the real one). No
+      // change event: the tier, the card and the folder are not reset.
+      spawnValuesOf: "claude",
+      spawnSyncValues: () => {
+        const p = profs[sel.value];
+        if (box.spawnValuesOf === p.name) return;
+        box.spawnValuesOf = p.name;
+        form.options = p.options; form.account = p.account;
+      },
     };
     const ctx = vm.createContext(box);
     new vm.Script(read("spawnpreview.js")).runInContext(ctx);
@@ -413,10 +427,17 @@ test("Use <profile> leaves the form as picking that profile would, and the works
     assert.strictEqual(used.sel.value, "claude-repo");
     assert.deepStrictEqual([used.form.options, used.form.account, used.form.tier], [["repo-opts"], "a-repo", "box"], "the adopted profile's, not the previous one's");
     assert.ok(used.form.preview > 0);
-    const made = await run({ dir: "/home/u/box-clones/claude-repo", profile: "claude-repo" }, start);
-    assert.strictEqual(used.form.cwd, made.form.cwd, "the workspace is the same for Use and for a made profile (" + start + ")");
+    // A project that existed before (Start used its copy, or converted a Template's one project): its own account and options, as
+    // the Use button gives (R29), with no change event (the card and the folder stay).
+    const existing = await run({ dir: "/home/u/box-clones/claude-repo", profile: "claude-repo" }, start);
+    assert.strictEqual(used.form.cwd, existing.form.cwd, "the workspace is the same for Use and for a project Start runs (" + start + ")");
     assert.strictEqual(used.form.cwd, repo);
-    assert.strictEqual(made.sel.events, undefined, "the made-profile path stays without a change event");
+    assert.strictEqual(existing.sel.events, undefined, "no change event: the tier and the card are not reset");
+    assert.deepStrictEqual([existing.form.options, existing.form.account], [["repo-opts"], "a-repo"], "that project's values, not the Template's");
+    // A project this Start made is the Template's copy: the form's values stay what they were.
+    const made = await run({ dir: "/home/u/box-clones/claude-repo", profile: "claude-repo", rev: "r9", created: true }, start);
+    assert.strictEqual(made.sel.events, undefined, "the made-project path stays without a change event");
+    assert.deepStrictEqual([made.form.options, made.form.account], [["claude-opts"], "a-claude"], "a made copy keeps the form's values");
   }
 });
 
@@ -626,6 +647,7 @@ function needsCopyPage(o) {
     $: (id) => (id === "agent" ? { value: "claude" } : id === "tp-start-line" ? line : null),
     currentProfile: () => TPL, drawerDesktop: () => o.desktop !== false, getCwd: () => o.repo || qRefusal.repo,
     spawnAdoptProfile: (n) => adopted.push(n), setSpawnCwd() {}, onSpawnCwdChanged() {}, syncSpawnPreview() {}, tierPick() {}, setSegValue() {}, tierSegChanged() {},
+    spawnSyncValues() {}, // R29: the form's values follow the project (spawn-plan-values.test.js runs the real one)
   });
   t.run(fnSource(read("app.js"), "spawnNeedsCopy"));
   return { t, adopted, go: (ref) => t.run("spawnNeedsCopy(" + JSON.stringify(ref) + ")") };
@@ -738,6 +760,7 @@ function submitPage(o) {
     dkSpawnErrKind: () => "", spawnBoxRefusalLine: (x) => x.message, syncSpawnPreview() {}, toastFailText: () => ({ text: "", detail: "" }),
     showToast: (m) => log.push(["toast", m]), startVMApplyPoll() {},
     spawnAdoptProfile: (name) => { log.push(["adopt", name]); sel.value = name; },
+    spawnSyncValues() {}, // R29: the form's values follow the project (spawn-plan-values.test.js runs the real one)
     refreshProfilesQuiet: async () => { log.push(["refresh"]); },
     api: async (p, op) => {
       log.push(["api", (op && op.method) || "GET", p]);
@@ -888,7 +911,8 @@ test("R28: a phone Start on a repo with one project uses that project quietly (t
   await pg.submit();
   assert.strictEqual(pg.asks.length, 0, "no dialog");
   assert.deepStrictEqual(pg.reqs.map((r) => r.agent), ["claude", "culilab-assets"], "refused in place, then the project's own copy");
-  assert.deepStrictEqual(pg.reqs[1], { agent: "culilab-assets", cwd: "/home/u/box-clones/culilab-assets", runtime: "box", clone: true });
+  // R29: the retry carries the options the form shows for that project (getOptions; the stub page has none).
+  assert.deepStrictEqual(pg.reqs[1], { agent: "culilab-assets", cwd: "/home/u/box-clones/culilab-assets", runtime: "box", clone: true, options: {} });
   assert.deepStrictEqual(pg.log.filter((x) => x[0] === "api"), [], "nothing saved: no POST /api/profiles, no culilab-assets-2");
   assert.ok(!pg.box.profiles.some((p) => p.name === "culilab-assets-2"));
   assert.ok(pg.log.some((x) => x[0] === "closed"), "the session started");

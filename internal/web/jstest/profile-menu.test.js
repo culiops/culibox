@@ -428,7 +428,7 @@ test("the Folders and websites group of + Add access: its two items declare kind
   const w = picker({ label: "Add access", filter: "", groups: [grp] });
   assert.deepStrictEqual(w.opts.map((o) => o.all((n) => n.tag === "svg").map((s) => [s.getAttribute("data-icon"), s.getAttribute("width")])), [[["folder", "14"]], [["globe", "14"]]]);
   assert.deepStrictEqual(byCls(w.pop, "grp-label").map((h) => [h.textContent, h.all((n) => n.tag === "svg").length]), [["Folders and websites", 0]], "a heading with no kind of its own draws no glyph");
-  assert.deepStrictEqual(w.opts.map((o) => byCls(o, "pfv-opt-t")[0].textContent), ["Folder it can read", "Domain it can reach"]);
+  assert.deepStrictEqual(w.opts.map((o) => byCls(o, "pfv-opt-t")[0].textContent), ["Folder it can read", "Website"]);
 });
 
 test("a picker item with an unknown or prototype kind draws no glyph", () => {

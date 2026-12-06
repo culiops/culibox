@@ -30,15 +30,17 @@
 // GitHub rules and the credential lists of app.js are globals read at call time.
 
 const PFC_FOLDER_HINT = "Read only. List a folder rather than a single file.";
-// A domain adds a host to the allowlist of a box that holds a credential binding. "Allow all internet hosts" (Network) opens every
-// public host on 443 instead (docs/CONFIG.md, egress_allow and egress_open). With no binding a box already reaches any public
-// host, so a domain does nothing: the same rule as the save warning (config.go AgentConfig.EgressWarning, pfcBound).
+// A website (egress_allow) is a host a box that holds a credential binding may reach; "Allow any public website" opens every public
+// host on 443 instead (docs/CONFIG.md, egress_allow and egress_open). With no binding a box already reaches any public host, so a
+// website does nothing: the same rule as the save warning (config.go AgentConfig.EgressWarning, pfcBound). The row's one help line is
+// an example (spec §6: "Websites"); the HTTPS-only, no-IP rule is the field's title (F12), and the server's refusal says it too.
 const PFC_DOMAIN_FORM = "HTTPS only. IP addresses are not accepted.";
-const PFC_DOMAIN_HINT = PFC_DOMAIN_FORM + " It adds this host to the box's allowed hosts; \"Allow all internet hosts\" in Network opens every public host instead.";
+const PFC_DOMAIN_HINT = "A website, e.g. api.example.com or *.example.com.";
 const PFC_DOMAIN_NO_EFFECT = PFV_DOMAIN_NO_EFFECT;
 const PFC_DOMAIN_NEEDS_BOX = PFV_DOMAIN_NEEDS_BOX;
-// The Access block in edit with no grant at all (draft, #414).
-const PFC_ACCESS_EMPTY = "Nothing yet. It cannot use AWS, GitHub or any token, or read other folders.";
+// The Access block in edit with no grant at all (draft, #414). Tier-neutral (D2): it claims no limit, since a Host session runs as
+// you, with this machine's own logins (F9, Task 16 defect 2).
+const PFC_ACCESS_EMPTY = "No access added yet.";
 const PFC_DOMAIN_PICK = "A hostname or *.example.com, over HTTPS";
 // The patterns are box/contextpaths.go SecretFilePatterns (the ones the server warns on), the common ones in short form.
 const PFC_FOLDER_PICK = "Read only, at the same path inside the box. Never list a folder holding secrets: files named like .env*, *.pem, *.key, id_*, credentials*, *.tfstate, *.tfvars, kubeconfig and similar.";
@@ -94,7 +96,7 @@ function pfcToggle(rec, list, e) {
 
 // pfcRowNode: a read view row with its Remove (Undo) at the right. o: {removed, key, toggle, err, off} (off: pfvDrawRow's).
 function pfcRowNode(rec, r, o) {
-  const rm = pfcRmButton(rec, r.kind + " " + r.name, o.key, o.removed, o.toggle);
+  const rm = pfcRmButton(rec, pfvKindWord(r.kind) + " " + r.name, o.key, o.removed, o.toggle);
   // A refusal that names a stored row has no input to sit under: the Remove beside it is what answers it (a folder that is gone is
   // removed or replaced), so that is what reads it and what takes focus.
   const row = pfvDrawRow(r, rec.known, o.err || "", { edit: true, block: rec.id, bad: (words) => pfvBad(rec, rm, words, true), off: o.off, needsBox: o.needsBox });
@@ -110,6 +112,7 @@ function pfcInputRow(rec, o) {
   row.append(pfvMk("span", "pfv-k", o.kind));
   const input = pfvTextCtl(rec, o.key, o.entry[o.prop], true, (val) => { o.entry[o.prop] = val; box.clear(); pfvPaint(); }, () => {});
   input.setAttribute("placeholder", o.placeholder);
+  if (o.title) input.setAttribute("title", o.title);
   const box = pfvFieldBox(rec, o.errKey, o.label, input, [o.hint]);
   box.children[0].classList.add("pfv-sr");
   row.append(box, pfcRmButton(rec, o.label, o.rmKey, false, o.toggle));
@@ -869,9 +872,9 @@ function pfcReachRows(rec, c, list) {
   v.domains.forEach((e, i) => {
     if (e.fresh !== true) return;
     list.append(pfcInputRow(rec, {
-      kind: "Domain", label: "Domain the agent can reach", entry: e, prop: "host", key: "domain:" + i, rmKey: "rm:domain:" + i,
+      kind: "Website", label: "Website", entry: e, prop: "host", key: "domain:" + i, rmKey: "rm:domain:" + i,
       errKey: domainAt(e) >= 0 ? "egress_allow[" + domainAt(e) + "]" : "", placeholder: "api.example.com or *.example.com",
-      hint: off ? PFC_DOMAIN_NO_EFFECT + " " + PFC_DOMAIN_FORM : needsBox ? PFC_DOMAIN_NEEDS_BOX + " " + PFC_DOMAIN_FORM : PFC_DOMAIN_HINT, off,
+      hint: off ? PFC_DOMAIN_NO_EFFECT : needsBox ? PFC_DOMAIN_NEEDS_BOX : PFC_DOMAIN_HINT, title: PFC_DOMAIN_FORM, off,
       toggle: () => pfcToggle(rec, v.domains, e),
     }));
   });
@@ -883,7 +886,7 @@ function pfcReachRows(rec, c, list) {
 const pfcReachPick = (off, needsBox) => ({
   title: "Folders and websites", note: "", items: [
     { title: "Folder it can read", kind: "folder", sub: PFC_FOLDER_PICK, add: { kind: "folder" } },
-    { title: "Domain it can reach", kind: "domain", sub: off ? PFC_DOMAIN_PICK + ". It has no effect until the project holds cloud access or a token." : needsBox ? PFC_DOMAIN_PICK + ". " + PFC_DOMAIN_NEEDS_BOX : PFC_DOMAIN_PICK, add: { kind: "domain" } },
+    { title: "Website", kind: "domain", sub: off ? PFC_DOMAIN_PICK + ". It has no effect until the project holds cloud access or a token." : needsBox ? PFC_DOMAIN_PICK + ". " + PFC_DOMAIN_NEEDS_BOX : PFC_DOMAIN_PICK, add: { kind: "domain" } },
   ],
 });
 

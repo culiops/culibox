@@ -2215,3 +2215,29 @@ test("the nav lists VM folders after Credentials, hidden by default, and orders 
   assert.match(HTML, /<div class="dbd pad" id="vmfolders" role="tabpanel" hidden>\s*<div class="set-head"><\/div>\s*<div id="vmf-body"><\/div>/);
   assert.ok(HTML.indexOf('/vmfolders.js') > HTML.indexOf('/settingshead.js') && HTML.indexOf('/vmfolders.js') < HTML.indexOf('/app.js"'), "script order");
 });
+
+// R31 (#414 final wave, Task 16 defect 1): at 1280x900 the "Never run on Host" chip cut a long name to "cla…" (the name shrank first). A
+// row with the chip is now two lines: the name keeps the whole row on the first (only the row's own width could still cut a name, not the
+// chip), and the chip sits under it, its words still on screen (R10), so they stay the row's accessible name; the chip's title says them too.
+test("R31: a row with the Never run on Host chip puts the chip on a line of its own under the name", () => {
+  const two = decls(NI + ":has(> .pfv-ni-boxonly)");
+  assert.strictEqual(two.get("flex-wrap"), "wrap", "the row wraps");
+  assert.strictEqual(two.get("height"), "auto", "and grows to two lines");
+  assert.strictEqual(two.get("min-height"), "30px");
+  assert.strictEqual(two.get("row-gap"), "0");
+  const brk = decls(NI + ":has(> .pfv-ni-boxonly)::after");
+  assert.strictEqual(brk.get("content"), '""', "a zero-height break item");
+  assert.strictEqual(brk.get("flex-basis"), "100%", "that fills the first line's rest, so the chip starts the next");
+  assert.strictEqual(brk.get("order"), "1");
+  const chip = decls(NI + "-boxonly");
+  assert.strictEqual(chip.get("order"), "2", "the chip after the break");
+  assert.strictEqual(chip.get("flex"), "none", "the chip never shrinks its words either");
+  // The name takes what the first line has (the lock beside it on a read-only row), whatever the chip's width.
+  const name = decls(NI + ":has(> .pfv-ni-boxonly) .pfv-ni-name");
+  assert.strictEqual(name.get("flex-basis"), "0");
+});
+
+test("R31: the chip keeps the R10 words as its text and its title", () => {
+  const src = fs.readFileSync(path.join(__dirname, "..", "static", "profilepage.js"), "utf8");
+  assert.match(src, /const chip = pfvMk\("span", "pfv-ni-boxonly", "Never run on Host"\);\s*chip\.title = "Never run on Host";/);
+});

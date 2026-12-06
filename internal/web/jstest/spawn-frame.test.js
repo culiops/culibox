@@ -72,9 +72,12 @@ test("the label and the hint are set from the helpers on open and after a failed
   assert.match(chrome, /to spawn/, "phone hint unchanged");
   assert.match(body(app, "openSpawnDialog"), /paintSpawnChrome\(/, "set on open");
   assert.match(body(app, "initSpawnControl"), /paintSpawnChrome\(/, "set at boot");
-  // The in-flight label is "Starting…"; the restore after the POST (failed, or closed) is the helper's, not a captured copy.
+  // The in-flight label is "Starting…" ("Preparing…" while Start makes, uses or converts the project, F5); the restore after the
+  // POST (failed, or closed) is the helper's, not a captured copy.
   const submit = app.slice(app.indexOf('$("spawn").addEventListener("submit"'));
-  assert.match(submit, /textContent = "Starting…"/);
+  assert.match(submit, /goBtn\.textContent = label;/);
+  assert.match(submit, /btnBusy\("Starting…"\);/);
+  assert.match(submit, /btnBusy\("Preparing…"\);/);
   assert.match(submit, /textContent = spawnSubmitLabel\(drawerDesktop\(\)\)/, "restore from the helper");
   assert.doesNotMatch(submit.slice(0, submit.indexOf("spawnBusy = false")), /goLabel/, "no captured label");
 });

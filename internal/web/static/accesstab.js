@@ -295,10 +295,11 @@ function accContainment(c, s) {
   cells.appendChild(tier);
   cells.appendChild(accCell("Workspace", c.workspace ? [accEl("span", "mono t-sm", shortPath(c.workspace))] : "—", c.workspace));
   const n = c.network;
+  // "Websites" (spec §6 words table, F12): the box reaches only the listed ones, or any public website.
   const net = !n.mode ? "no egress control"
-    : n.mode === "open" ? "open · " + n.denied + " denied"
-      : "allowlist · " + n.allowed + " allowed · " + n.denied + " denied";
-  cells.appendChild(accCell("Network", net, n.mode ? "Counted since the daemon started." : ""));
+    : n.mode === "open" ? "any public website · " + n.denied + " denied"
+      : "listed only · " + n.allowed + " allowed · " + n.denied + " denied";
+  cells.appendChild(accCell("Websites", net, n.mode ? "Counted since the daemon started." : ""));
   cells.appendChild(accCell("Agent account", c.account));
   card.appendChild(cells);
   if (c.refused) card.appendChild(accRefusedBlock(c.refused, s));

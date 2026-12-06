@@ -1138,7 +1138,8 @@ test("the account hint is repainted by the cards, the seg, the account select an
   assert.match(tp.match(/function tierPick\(key\)[\s\S]*?\n}/)[0], /paintSpawnAcctHint\(\)/);
   assert.match(tp.match(/function tierSegChanged\(v\)[\s\S]*?\n}/)[0], /paintSpawnAcctHint\(\)/);
   assert.match(appFnSrc("paintSpawnAccount"), /paintSpawnAcctHint\(\)/);
-  assert.match(readStatic("app.js"), /\$\("spawn-account"\)\.addEventListener\("change", \(\) => \{ syncSpawnPreview\(\); paintSpawnAcctHint\(\); \}\)/);
+  // R29: a pick there is this run's own (spawnAcctTouched), kept when the project Start runs changes.
+  assert.match(readStatic("app.js"), /\$\("spawn-account"\)\.addEventListener\("change", \(\) => \{ spawnAcctTouched = true; syncSpawnPreview\(\); paintSpawnAcctHint\(\); \}\)/);
 });
 
 test("syncSpawnAccount repaints the account hint after the fetch even when only an account's login_state changed", async () => {

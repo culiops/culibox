@@ -1,7 +1,7 @@
 "use strict";
 // #375, #414: which kinds a Host start takes from this machine's own login. The Host card says it on its Uses line, and Change opens
-// one radio pair per kind this machine has a login for (desktop only). The UI sends host_own_login only after Change was used; an
-// absent field is the server's default (D8). The real tier.js, spawnpreview.js, spawnpanel.js and tierpick.js run in one scope
+// one radio pair per kind this machine has a login for (desktop only). A Host start sends the list the Host lines show, the default
+// until Change was used, on the desktop and the phone (R30); an absent field is the server's default (D8), for API callers. The real tier.js, spawnpreview.js, spawnpanel.js and tierpick.js run in one scope
 // against the shared fake DOM; app.js is read as source.
 const test = require("node:test");
 const assert = require("node:assert");
@@ -98,7 +98,7 @@ test("Change lists only kinds on this machine; radio order puts the default firs
   assert.deepStrictEqual(checkedOf(gs[0]), ["your login"]);
   assert.ok(radiosOf(gs[0]).every((r) => r.type === "radio" && r.attrs.name === "tp-own-github"), "one native radio group per kind");
   assert.strictEqual(pg.host.querySelector(".tp-own-once").textContent, "For this start only.");
-  assert.strictEqual(pg.run("spawnOwnLoginToSend()"), null, "opening Change alone sends nothing");
+  assert.deepStrictEqual(pg.run("spawnOwnLoginToSend()"), ["github"], "opening Change alone changes nothing: the default shown is sent (R30)");
   // A writable binding has nothing to warn about.
   pg.box.profile = { ...WORK, github_write: true };
   pg.run("renderTierPick()");
@@ -127,7 +127,7 @@ test("Change lists only kinds on this machine; radio order puts the default firs
 test("picking the binding for GitHub makes spawnOwnLoginToSend [] and the Uses line say 'GitHub the project's binding'", () => {
   const pg = page({ ownLogins: ["github", "aws"] });
   pg.run('tierPick("host")');
-  assert.strictEqual(pg.run("spawnOwnLoginToSend()"), null);
+  assert.deepStrictEqual(pg.run("spawnOwnLoginToSend()"), ["github"], "R30: the default the Uses line shows is sent before Change too");
   assert.deepStrictEqual(pg.run("spawnOwnLoginPicked()"), ["github"], "the default before Change");
   changeBtn(pg).click();
   const before = pg.calls.filter((c) => c === "syncSpawnPreview").length;
@@ -150,14 +150,14 @@ test("picking the binding for GitHub makes spawnOwnLoginToSend [] and the Uses l
   assert.deepStrictEqual(pg.run("spawnOwnLoginToSend()"), ["github"]);
 });
 
-test("a profile change forgets the Change choice (spawnOwnLoginToSend is null again)", () => {
+test("a profile change forgets the Change choice (spawnOwnLoginToSend is the default again)", () => {
   const pg = page();
   pg.run('tierPick("host")');
   changeBtn(pg).click();
   pick(groups(pg)[0], "the project's binding (read only, cannot push)");
   assert.deepStrictEqual(pg.run("spawnOwnLoginToSend()"), []);
   pg.run("spawnOwnLoginReset()"); // syncRuntimeField, on a profile change and on every open
-  assert.strictEqual(pg.run("spawnOwnLoginToSend()"), null);
+  assert.deepStrictEqual(pg.run("spawnOwnLoginToSend()"), ["github"], "the default again, sent as shown (R30)");
   assert.deepStrictEqual(pg.run("spawnOwnLoginPicked()"), ["github"], "the default again");
   pg.run("renderTierPick()");
   assert.strictEqual(groups(pg).length, 0, "Change is closed again");
@@ -166,34 +166,35 @@ test("a profile change forgets the Change choice (spawnOwnLoginToSend is null ag
   changeBtn(pg).click();
   pick(groups(pg)[0], "the project's binding (read only, cannot push)");
   pg.run('tierPick("box")');
-  assert.strictEqual(pg.run("spawnOwnLoginToSend()"), null);
+  assert.strictEqual(pg.run("spawnOwnLoginToSend()"), null, "nothing is sent on Box");
   assert.deepStrictEqual(pg.run("spawnOwnLoginPicked()"), [], "nothing on Box");
   assert.strictEqual(pg.host.hidden, true, "the Host lines go with the Host card");
   assert.strictEqual(pg.host.children.length, 0);
   pg.run('tierPick("host")');
-  assert.strictEqual(pg.run("spawnOwnLoginToSend()"), null);
+  assert.deepStrictEqual(pg.run("spawnOwnLoginToSend()"), ["github"], "back on Host: the default, not the earlier pick");
   assert.strictEqual(groups(pg).length, 0);
 });
 
-test("the phone never sends host_own_login: spawnOwnLoginToSend() is null off the desktop", () => {
+test("the phone sends the list its Host lines show (R30), and has no Change: a pick made on the desktop does not travel", () => {
   const pg = page();
   pg.run('tierPick("host")');
   changeBtn(pg).click();
   pick(groups(pg)[0], "the project's binding (read only, cannot push)");
   assert.deepStrictEqual(pg.run("spawnOwnLoginToSend()"), []);
-  pg.box.desktop = false; // narrowed to the phone after Change: the phone takes the server default
+  pg.box.desktop = false; // narrowed to the phone after Change: the phone shows the default, and sends it
   pg.els["runtime-seg"].dataset.value = "host";
-  assert.strictEqual(pg.run("spawnOwnLoginToSend()"), null);
-  assert.deepStrictEqual(pg.run("spawnOwnLoginPicked()"), ["github"], "the phone's Uses line says the server default");
-  assert.ok(!("host_own_login" in spawnPayload({ agent: "work", runtime: "host", hostOwnLogin: pg.run("spawnOwnLoginToSend()") })));
-  // A phone that never had a desktop: no Change anywhere, nothing sent, the default on Host and [] on Box.
+  assert.deepStrictEqual(pg.run("spawnOwnLoginPicked()"), ["github"], "the phone's Uses line says the default");
+  assert.deepStrictEqual(pg.run("spawnOwnLoginToSend()"), ["github"], "and that is what it sends");
+  assert.deepStrictEqual(spawnPayload({ agent: "work", runtime: "host", hostOwnLogin: pg.run("spawnOwnLoginToSend()") }).host_own_login, ["github"]);
+  // A phone that never had a desktop: no Change anywhere; the default shown is sent on Host, nothing on Box.
   const ph = page({ desktop: false });
   ph.els["runtime-seg"].dataset.value = "host";
   assert.strictEqual(ph.run("spawnOwnLoginView()"), null);
-  assert.strictEqual(ph.run("spawnOwnLoginToSend()"), null);
+  assert.deepStrictEqual(ph.run("spawnOwnLoginToSend()"), ["github"]);
   assert.deepStrictEqual(ph.run("spawnOwnLoginPicked()"), ["github"]);
   ph.els["runtime-seg"].dataset.value = "box";
   assert.deepStrictEqual(ph.run("spawnOwnLoginPicked()"), []);
+  assert.strictEqual(ph.run("spawnOwnLoginToSend()"), null, "nothing on Box");
 });
 
 test("spawnOwnLoginPicked follows this machine's logins: a kind it lost is no longer taken from it", () => {
@@ -322,7 +323,7 @@ test("the submit never calls hostDropsConfirm and sends host_drops_bindings on H
   const call = body.slice(body.indexOf("spawnPayload({"));
   assert.match(call, /hostDropsBindings: hostDrops\.length > 0 \|\| hostGuardrail\.length > 0,/);
   assert.match(call, /hostOwnLogin: spawnOwnLoginToSend\(\),/);
-  assert.ok(!/spawnOwnLoginPicked/.test(body), "the submit sends what Change picked, never the shown default");
+  assert.ok(!/spawnOwnLoginPicked/.test(body), "the submit reads the list through spawnOwnLoginToSend (R30: what the Host lines show)");
   // The copy dialog turns the start into a Box clone: no machine login to take.
   assert.match(body, /if \(copied\) \{[\s\S]*?delete req\.host_own_login;/);
 });
