@@ -410,19 +410,23 @@ function spawnOwnLoginView() {
 
 // The remote MCP servers a Box start would leave out for the project and account on screen (#409): the preview's rows once the
 // reply for `key` (project and account) is in, and the server whose Allow for this project... confirm is open. A failed or slow
-// read leaves rows null: the box says nothing and Start is never touched.
-const spawnMCP = { key: "", rows: null, asked: null };
+// read leaves rows null: the box says nothing and Start is never touched. `retried` is the pairs a failed read was asked again for
+// since the dialog opened.
+const spawnMCP = { key: "", rows: null, asked: null, retried: [] };
 
 // spawnMCPReset: a fresh open of the dialog forgets the last answer and the open confirm.
 function spawnMCPReset() {
   spawnMCP.key = "";
   spawnMCP.rows = null;
   spawnMCP.asked = null;
+  spawnMCP.retried = [];
 }
 
 // spawnMCPFetch: ask the server once per project and account (a change of either asks again), and return the rows known now for
 // the pair on screen, or null while there are none. A reply for a pair that is no longer on screen is dropped; the others redraw the
-// box. The reply holds hosts only, never a URL.
+// box. A failed read (no answer, an error status, not a list) forgets the pair, so the next redraw asks again: once per pair while
+// the dialog is open, and the failure itself does not redraw, so a server that keeps failing is not asked in a loop. The reply holds
+// hosts only, never a URL.
 function spawnMCPFetch(p, account) {
   const key = p.name + "\u0000" + account;
   if (spawnMCP.key === key) return spawnMCP.rows;
@@ -435,7 +439,14 @@ function spawnMCPFetch(p, account) {
       const v = await api("/api/profiles/" + encodeURIComponent(p.name) + "/mcp-left-out" + (account ? "?account=" + encodeURIComponent(account) : ""), { signal: deadlineSignal(5000) });
       if (Array.isArray(v)) rows = v;
     } catch (_) { /* no answer: nothing is said */ }
-    if (spawnMCP.key !== key || !rows) return;
+    if (spawnMCP.key !== key) return;
+    if (!rows) {
+      if (!spawnMCP.retried.includes(key)) {
+        spawnMCP.retried.push(key);
+        spawnMCP.key = "";
+      }
+      return;
+    }
     spawnMCP.rows = rows;
     renderSpawnReach();
   })();

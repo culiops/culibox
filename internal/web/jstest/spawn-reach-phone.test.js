@@ -602,6 +602,38 @@ test("spawnMCPFetch: a failed read, a non-list reply and a reopen draw nothing, 
   assert.strictEqual(replies.length, 2, "a reset asks again");
 });
 
+test("spawnMCPFetch: a failed read is asked again on the next redraw, once per pair while the dialog is open (#409)", async () => {
+  for (const fail of [(r) => r.reject(new Error("HTTP 502")), (r) => r.resolve({ not: "a list" }), (r) => r.resolve(null)]) {
+    const replies = [];
+    const p = fetchPage(replies);
+    p.ctx.renderSpawnReach();
+    fail(replies[0]);
+    await tickP();
+    assert.strictEqual(p.paints(), 1, "a failure does not redraw by itself (no tight loop)");
+    p.ctx.renderSpawnReach(); // the next redraw asks again
+    assert.strictEqual(replies.length, 2, "the failed pair is asked again");
+    replies[1].resolve(MCP_ROWS);
+    await tickP();
+    assert.ok(p.reach.querySelector(".reach-sum").textContent.includes("2 MCP servers left out"), "the retry's rows are drawn");
+  }
+  // A second failure for the same pair is the last ask until the dialog opens again.
+  const replies = [];
+  const p = fetchPage(replies);
+  p.ctx.renderSpawnReach();
+  replies[0].reject(new Error("down"));
+  await tickP();
+  p.ctx.renderSpawnReach();
+  replies[1].reject(new Error("down"));
+  await tickP();
+  p.ctx.renderSpawnReach();
+  p.ctx.renderSpawnReach();
+  assert.strictEqual(replies.length, 2, "one retry per pair per open");
+  assert.ok(!p.reach.textContent.includes("MCP"));
+  p.ctx.spawnMCPReset();
+  p.ctx.renderSpawnReach();
+  assert.strictEqual(replies.length, 3, "a fresh open asks again");
+});
+
 test("desktop.css: .mcp-host wraps whole first and inside only when it alone is wider (no nowrap); the sidebar brand name keeps its nowrap (#409)", () => {
   const rules = rulesOf(read("desktop.css"));
   const body = (sel) => rules.filter((r) => r.sel.includes(sel)).map((r) => r.body).join(" ");
