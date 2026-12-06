@@ -6165,12 +6165,16 @@ async function pfPhoneAllowHost(name, host) {
   if (!(await editProfile(name))) return "unavailable";
   const box = $("pf-egress-allow");
   if (!box || box.disabled) return "unavailable";
-  if (String(box.value).split(/\r?\n/).some((l) => l.trim() === host)) return "present";
-  const base = String(box.value).replace(/\s+$/, "");
-  box.value = base === "" ? host : base + "\n" + host;
-  box.dispatchEvent(new Event("input", { bubbles: true }));
+  // The parser Save reads the box with (commas and newlines), so what Save would keep is what "present" means.
+  const present = egressAllowFromText(box.value).includes(host);
+  if (!present) {
+    const base = String(box.value).replace(/\s+$/, "");
+    box.value = base === "" ? host : base + "\n" + host;
+    box.dispatchEvent(new Event("input", { bubbles: true }));
+  }
   if (typeof box.scrollIntoView === "function") box.scrollIntoView({ block: "center" });
   box.focus();
+  if (present) return "present";
   return "added";
 }
 async function deleteProfile(name) {

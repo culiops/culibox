@@ -175,7 +175,7 @@ function editor(over) {
   };
   Object.assign(box, over || {});
   const ctx = vm.createContext(box);
-  vm.runInContext(fnSrc("app.js", "pfPhoneAllowHost"), ctx);
+  vm.runInContext(fnSrc("profileform.js", "egressAllowFromText") + "\n" + fnSrc("app.js", "pfPhoneAllowHost"), ctx);
   return { box, ta, fired, calls, run: (n, h) => vm.runInContext("pfPhoneAllowHost", ctx)(n, h) };
 }
 
@@ -210,9 +210,24 @@ test("pfPhoneAllowHost: the host already on a line is present, and nothing chang
   assert.strictEqual(await e.run("work", "mcp.example-kb.com"), "present");
   assert.strictEqual(e.ta.value, "a.example.com\n  mcp.example-kb.com \n");
   assert.strictEqual(e.fired.length, 0);
+  assert.strictEqual(JSON.stringify(e.ta.scrolled), JSON.stringify({ block: "center" }), "present shows the line where it is");
+  assert.strictEqual(e.ta.doc.activeElement, e.ta);
   const sub = editor();
   sub.box.fill = "x.mcp.example-kb.com";
   assert.strictEqual(await sub.run("work", "mcp.example-kb.com"), "added", "a longer host is another host");
+});
+
+test("pfPhoneAllowHost: a host in a comma-separated line is present, as Save reads the box", async () => {
+  const e = editor();
+  e.box.fill = "a.com, mcp.example-kb.com";
+  assert.strictEqual(await e.run("work", "mcp.example-kb.com"), "present");
+  assert.strictEqual(e.ta.value, "a.com, mcp.example-kb.com");
+  assert.strictEqual(e.fired.length, 0);
+  assert.strictEqual(JSON.stringify(e.ta.scrolled), JSON.stringify({ block: "center" }));
+  assert.strictEqual(e.ta.doc.activeElement, e.ta);
+  const other = editor();
+  other.box.fill = "a.com,mcp.example-kb.com.evil.example";
+  assert.strictEqual(await other.run("work", "mcp.example-kb.com"), "added");
 });
 
 test("pfPhoneAllowHost: the editor did not load, or its websites box is disabled: unavailable", async () => {
