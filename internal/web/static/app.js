@@ -2296,10 +2296,23 @@ async function restartNeedsCopy(s, refusal) {
   const prof = profiles.find((x) => x.name === s.agent);
   const r = await copyDialogRun(refusal, { profileName: s.agent, profile: prof, home: window.HOME_DIR || "", hostOk: false });
   if (!r || r.host) return;
+  const target = r.profile || s.agent;
+  const targetProfile = profiles.find((x) => x.name === target) || prof;
+  let options = s.options || {};
+  let account = s.account || "";
+  if (target !== s.agent) {
+    // R29 (#414): the start runs another project than the old session's. Its options and account pass the widening rule against
+    // that project; what would widen it is left out of the request, so the project's own value applies (an omitted option key and an
+    // absent account are the profile's own), and the toast names it.
+    const plan = spawnTouchedPlan(options, account, targetProfile, accountsCache);
+    options = plan.options;
+    account = plan.account || "";
+    const note = spawnTouchedNote(target, plan.dropped);
+    if (note) showToast(note);
+  }
   try {
     await spawnSession(spawnPayload({
-      agent: r.profile || s.agent, name: s.name, cwd: r.dir, options: s.options || {}, runtime: "box", clone: true, account: s.account || "",
-      profile: profiles.find((x) => x.name === (r.profile || s.agent)) || prof,
+      agent: target, name: s.name, cwd: r.dir, options, runtime: "box", clone: true, account, profile: targetProfile,
     }));
   } catch (e) {
     showToast("Start failed: " + e.message, { error: true });
