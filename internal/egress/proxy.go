@@ -513,15 +513,21 @@ type policy struct {
 // policyOf is the policy of a session view. No binding means open mode; a
 // bound session gets its allowlist, and open mode only with egress_open.
 func policyOf(v SessionView) policy {
-	bs := config.Bindings{AWS: v.AWS, AWSConns: v.AWSConns, GitHub: v.GitHub, Tokens: v.Tokens, PATs: v.PATs, EgressAllow: v.EgressAllow}
+	return policyFor(config.Bindings{AWS: v.AWS, AWSConns: v.AWSConns, GitHub: v.GitHub, Tokens: v.Tokens, PATs: v.PATs, EgressAllow: v.EgressAllow, EgressOpen: v.EgressOpen})
+}
+
+// policyFor is the policy of a set of bindings, the one rule the proxy and
+// MCPReach share. No binding means open mode; a bound set gets its allowlist,
+// and open mode only with EgressOpen.
+func policyFor(bs config.Bindings) policy {
 	if !bs.Any() {
 		return policy{open: true}
 	}
-	pol := policy{allow: Effective(bs), github: v.GitHub != nil}
-	pol.ports, pol.private = entryRules(v.Tokens, v.PATs)
+	pol := policy{allow: Effective(bs), github: bs.GitHub != nil}
+	pol.ports, pol.private = entryRules(bs.Tokens, bs.PATs)
 	// Open mode for a bound session skips only the host allowlist: the port
 	// check and the private-address filtering run for every principal.
-	pol.open = v.EgressOpen
+	pol.open = bs.EgressOpen
 	return pol
 }
 
@@ -536,10 +542,31 @@ func (pol policy) hostOK(name string) bool {
 	return pol.open || hostmatch.Match(pol.allow, name) || (pol.github && GitHubResultsHost(name))
 }
 
+// admitVerdict is the outcome of admit.
+type admitVerdict int
+
+const (
+	admitOK   admitVerdict = iota
+	admitPort              // the port is not one the policy allows for this host
+	admitHost              // the host is unreadable or not on the allowlist
+)
+
+// admit is the one CONNECT decision: the port first, then the host. name is the
+// normalised host; normal says whether the host could be normalised at all.
+func (pol policy) admit(name string, normal bool, port int) admitVerdict {
+	if !pol.portOK(name, port) {
+		return admitPort
+	}
+	if !normal || !pol.hostOK(name) {
+		return admitHost
+	}
+	return admitOK
+}
+
 // holds reports whether pol still admits a tunnel opened to host:port, through
 // a private exception when viaPrivate.
 func (pol policy) holds(host string, port int, viaPrivate bool) bool {
-	if !pol.portOK(host, port) || !pol.hostOK(host) {
+	if pol.admit(host, true, port) != admitOK {
 		return false
 	}
 	return !viaPrivate || slices.ContainsFunc(pol.private, func(r privateRule) bool { return r.host == host })
@@ -658,11 +685,11 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// 443 is fine for every allowed host; any other port only for the exact
 	// host of a token entry that declares it. Unbound open principals and probes have none; a bound open one keeps
 	// its token-entry ports.
-	if !pr.portOK(name, portN) {
+	switch pr.admit(name, ok, portN) {
+	case admitPort:
 		p.refuse(w, http.StatusMethodNotAllowed, row, OutcomeBadMethod, pr.key)
 		return
-	}
-	if !ok || !pr.hostOK(name) {
+	case admitHost:
 		if pr.probe != nil && !p.useProbe(pr, false) {
 			p.refuse(w, http.StatusProxyAuthRequired, row, OutcomeBadAuth, pr.key)
 			return
