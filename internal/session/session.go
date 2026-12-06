@@ -220,6 +220,17 @@ type Boxes interface {
 	Runtime() string
 }
 
+// LiveMountChecker is implemented by box layers that can say whether a box
+// serves sessions and was started without a mount. Optional on Boxes, like
+// RuntimeResolver on a launcher: without it a box counts as able to take the
+// mount.
+type LiveMountChecker interface {
+	// LiveWithout reports that box name runs sessions and does not mount
+	// boxPath, so a spawn that requires it there would be refused. A doubt
+	// (docker cannot say) answers true.
+	LiveWithout(name, boxPath string) bool
+}
+
 // RuntimeResolver is implemented by launchers that understand tiers. It is an
 // optional interface so existing fake builders keep compiling.
 type RuntimeResolver interface {
@@ -734,10 +745,11 @@ type Bundles interface {
 	// bin's agent needs, plus the bundle hash for the log line. A bin with no
 	// layout (a shell, or "" when unresolved) gets the mounts and no flags.
 	For(bin string, withImports bool) (bundle.Grant, error)
-	// SessionMCP builds the MCP config of a boxed claude session that binds token
-	// entries declaring MCP servers: the bundle's servers (when includeUser), the
-	// entries' and the image's. drops is the bundle grant's; the result's Drops
-	// is what to report.
+	// SessionMCP builds the MCP config of a bound boxed session: the bundle's
+	// servers (when includeUser), the token entries' and the image's. drops is
+	// the bundle grant's; the result's Drops is what to report. reach, when not
+	// nil, leaves out the remote servers the box cannot connect to (#409), each
+	// a coded drop, counted in LeftOut.
 	SessionMCP(includeUser bool, drops []bundle.Drop, entries []bundle.EntryServer, reach bundle.Reach) (bundle.SessionMCP, error)
 	// SessionMCPMount and WriteSessionMCP carry a session config that holds the
 	// user's personal servers (includeUser). It must not go in the binding dir,
@@ -914,6 +926,8 @@ type Info struct {
 	// key, an MCP server, the plugin set, or the whole bundle). Boxed sessions
 	// whose bundle was consulted only; absent otherwise, so a host session's
 	// wire shape is unchanged. Reasons are fixed strings, never an error text.
+	// A remote MCP server the box's websites list refuses (#409) is a coded
+	// row: Code, Host, Port and Allowable set, never its url.
 	BundleDrops []bundle.Drop `json:"bundle_drops,omitempty"`
 	// HostDropped is what this host session runs without because the host has
 	// no box layer: the profile's context paths and box-only settings
@@ -2930,6 +2944,7 @@ func (m *Manager) Spawn(spec launcher.SpawnSpec) (*Session, error) {
 	var noImports bool    // the bundle was asked without the CLAUDE.md imports: see box.BoxKey.NoImports
 	var importMounts int  // CLAUDE.md import mounts the bundle granted
 	var bundleDrops []bundle.Drop
+	var mcpPlan boxMCPPlan // boxed only: the MCP config decision, read again at the box check (C7)
 	if runtime == config.RuntimeBox {
 		m.mu.Lock()
 		bundles := m.bundles
@@ -2960,27 +2975,21 @@ func (m *Manager) Spawn(spec launcher.SpawnSpec) (*Session, error) {
 			spec.ExtraArgs = append(spec.ExtraArgs, g.Flags...)
 		}
 		// A token entry's MCP server lives in a config of this session's own,
-		// which replaces the shared bundle's path. Claude only: it is the agent
-		// that reads --mcp-config, and a shell is never handed agent flags.
+		// which replaces the shared bundle's path, and so does a bound box's
+		// config without the remote servers its websites list refuses (#409).
 		includeUser := acct.IsDefault || acct.InheritPersonal
-		if bundles != nil && !bundleFailed && includeUser && hasTokenMCP(bs.Tokens) {
-			// Whatever the bin: a box is shared by the bins of a workspace and its
-			// mounts are fixed at start, like the bundle's. Only boxes of an
-			// account that inherits the personal config get it (the config in it
-			// names the user's own servers).
-			mt, err := bundles.SessionMCPMount(bs.Hash())
-			if err != nil {
-				return nil, fmt.Errorf("spawn %s: preparing token MCP servers: %w", spec.Agent, err)
-			}
-			mt.Optional = !isClaudeBin(bin)
-			mounts = append(slices.Clip(mounts), mt)
+		plan, err := m.boxMCP(spec, brk, bs, bundles, bin, includeUser, bundleFailed, bundleDrops)
+		if err != nil {
+			return nil, err
 		}
-		if len(bs.Tokens) > 0 && takesMCPConfig(bin) {
-			flags, drops, err := m.tokenMCP(spec, brk, bs, bundles, includeUser, bundleFailed, bundleDrops)
-			if err != nil {
-				return nil, fmt.Errorf("spawn %s: preparing token MCP servers: %w", spec.Agent, err)
-			}
-			spec.ExtraArgs, bundleDrops = flags, drops
+		mcpPlan = plan
+		if mcpPlan.mount != nil {
+			mounts = append(slices.Clip(mounts), *mcpPlan.mount)
+		}
+		spec.ExtraArgs, bundleDrops = mcpPlan.args, mcpPlan.drops
+		if mcpPlan.fallback == nil {
+			// Else said after the box check below, which may keep them in.
+			logLeftOut(spec.Agent, bundleDrops)
 		}
 		// Claude only: a shell is never handed agent flags. Flag and value are
 		// separate argv elements, ahead of the "--" Build adds for a first message.
@@ -3104,6 +3113,20 @@ func (m *Manager) Spawn(spec launcher.SpawnSpec) (*Session, error) {
 			// symlink on the path flipped in between): a box made with the mounts
 			// prepared for another box would be taken for that box.
 			key.Expect = plannedBox
+			if fb := mcpPlan.fallback; fb != nil {
+				// #409 C7: the mount is required only for the left-out servers. A
+				// live box started without it would refuse this spawn, so the
+				// session keeps the bundle's config, servers and all, as before
+				// this feature, until the box is recreated. Never a refusal.
+				if lc, ok := boxes.(LiveMountChecker); ok && lc.LiveWithout(plannedBox, bundle.BoxSessionMCPDir) {
+					argv = fb.apply(argv)
+					mounts = slices.DeleteFunc(slices.Clone(mounts), func(mt box.Mount) bool { return mt.Box == bundle.BoxSessionMCPDir })
+					bundleDrops = fb.drops
+					log.Printf("spawn %s: box %s was started without the session MCP mount; %d remote MCP server(s) its websites list refuses stay in this session until the box is recreated", spec.Agent, plannedBox, fb.n)
+				} else {
+					logLeftOut(spec.Agent, bundleDrops)
+				}
+			}
 			var err error
 			if baseAccess, ssoInfo, err = bindingPrechecks(brk, bs, id, spec.Agent, false, &watched); err != nil {
 				return nil, err
@@ -3586,60 +3609,6 @@ func workspaceRootOfMeta(md sessionMeta, meta map[string]sessionMeta) string {
 		}
 	}
 	return workspaceRootOf(md.Cwd, md.CloneOf)
-}
-
-// tokenMCP writes the session's own MCP config when a bound token entry declares
-// a box-side server, and returns the agent's extra args pointing at it plus the
-// drops to report. The config replaces the shared bundle's, whose servers it
-// carries when includeUser says the account may have them; a session whose
-// account does not inherit them gets a config of entry and image servers only,
-// confined with --strict-mcp-config like every boxed claude.
-//
-// bundles is nil with the bundle off, and bundleFailed means the bundle could
-// not be built for this spawn: both still write the entries, unprobed and with
-// no image servers.
-func (m *Manager) tokenMCP(spec launcher.SpawnSpec, brk BrokerHooks, bs config.Bindings, bundles Bundles,
-	includeUser, bundleFailed bool, drops []bundle.Drop) ([]string, []bundle.Drop, error) {
-	entries, drops := tokenServers(bs, drops)
-	if len(entries) == 0 {
-		// Nothing to add (no entry declares a server, or each was left out): the
-		// session keeps the bundle's own flags, byte for byte.
-		return spec.ExtraArgs, drops, nil
-	}
-
-	var sm bundle.SessionMCP
-	if bundles == nil || bundleFailed {
-		log.Printf("spawn %s: no config bundle, so token MCP servers are written unprobed and without the image's servers", spec.Agent)
-		servers, d := bundle.ComposeSessionMCP(nil, nil, nil, drops, entries, boxEntryLauncher)
-		doc, err := bundle.MarshalSessionMCP(servers)
-		if err != nil {
-			return nil, nil, err
-		}
-		sm = bundle.SessionMCP{Doc: doc, Key: "nobundle", Drops: d}
-	} else {
-		var err error
-		if sm, err = bundles.SessionMCP(includeUser, drops, entries, nil); err != nil {
-			return nil, nil, err
-		}
-	}
-	// A document with the user's servers goes only where inheriting boxes look.
-	var path string
-	var err error
-	if bundles != nil && !bundleFailed && includeUser {
-		path, err = bundles.WriteSessionMCP(bs.Hash(), sm.Key, sm.Doc)
-	} else {
-		path, err = brk.WriteSessionMCP(bs, sm.Key, sm.Doc)
-	}
-	if err != nil {
-		return nil, nil, err
-	}
-	args := slices.Clone(spec.ExtraArgs) // never write into the caller's slice
-	if i := slices.Index(args, "--mcp-config"); i >= 0 && i+1 < len(args) {
-		args[i+1] = path
-	} else {
-		args = append(args, "--mcp-config", path, "--strict-mcp-config")
-	}
-	return args, sm.Drops, nil
 }
 
 // boxEntryLauncher is the command a box's token MCP server runs: the box

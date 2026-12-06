@@ -587,3 +587,62 @@ func TestBoxFromBeforePerBoxSocketsIsNeverReusedSilently(t *testing.T) {
 		}
 	})
 }
+
+// LiveWithout answers whether a box serves sessions and was started without a
+// mount (#409 C7): the session layer then keeps today's config instead of
+// asking for a mount the live box cannot get. A doubt answers true, so the
+// caller falls back rather than meets a refusal.
+func TestLiveWithout(t *testing.T) {
+	const sessMCP = "/opt/agent-session-mcp"
+	withMount := append(append([]Mount(nil), claudeMounts...), Mount{Host: "/b/session-mcp/k", Box: sessMCP})
+	ctx := context.Background()
+
+	t.Run("not active", func(t *testing.T) {
+		m, _ := newTestManagerWithFake(t)
+		dir := t.TempDir()
+		_, _, name, err := m.Wrap(ctx, dir, "c-1", BoxKey{}, []string{"claude"}, nil, claudeMounts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		m.ReleaseBox(name)
+		if m.LiveWithout(name, sessMCP) {
+			t.Fatal("an idle box is recreated with the mount, not live without it")
+		}
+		if m.LiveWithout("ab-box-none", sessMCP) {
+			t.Fatal("a box that does not exist is not live")
+		}
+	})
+	t.Run("active and mounts it", func(t *testing.T) {
+		m, _ := newTestManagerWithFake(t)
+		_, _, name, err := m.Wrap(ctx, t.TempDir(), "c-1", BoxKey{}, []string{"claude"}, nil, withMount)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if m.LiveWithout(name, sessMCP+"/") {
+			t.Fatal("a live box that mounts the path is not without it")
+		}
+	})
+	t.Run("active without it", func(t *testing.T) {
+		m, _ := newTestManagerWithFake(t)
+		_, _, name, err := m.Wrap(ctx, t.TempDir(), "c-1", BoxKey{}, []string{"claude"}, nil, claudeMounts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !m.LiveWithout(name, sessMCP) {
+			t.Fatal("a live box without the path must say so")
+		}
+	})
+	t.Run("active and inspect fails", func(t *testing.T) {
+		m, f := newTestManagerWithFake(t)
+		_, _, name, err := m.Wrap(ctx, t.TempDir(), "c-1", BoxKey{}, []string{"claude"}, nil, withMount)
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.mu.Lock()
+		f.mountsErr = errInspectBad
+		f.mu.Unlock()
+		if !m.LiveWithout(name, sessMCP) {
+			t.Fatal("an unknown mount set must answer true (fall back, never refuse)")
+		}
+	})
+}
