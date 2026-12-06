@@ -1,10 +1,11 @@
 package web
 
 import (
+	"errors"
 	"net/http"
 	"strings"
 
-	"github.com/culiops/culibox/internal/config"
+	"github.com/culiops/culibox/internal/account"
 	"github.com/culiops/culibox/internal/session"
 )
 
@@ -31,8 +32,10 @@ type mcpLeftOutView struct {
 // the remote MCP servers a box session of the saved project would leave out
 // because the box cannot reach them (#409), as {name, host, port, code,
 // allowable}. [] when nothing would be left out, and for a project that is
-// unbound, runs on the host, or has no previewer wired. The account defaults to
-// the project's own. An error never echoes its text: it can hold host paths or
+// unbound, or has no previewer wired. It answers what a Box start of the project
+// would leave out; the saved runtime is not read, because New session picks the
+// tier per run and the caller asks only when the Box card is picked. The account
+// defaults to the project's own. An error never echoes its text: it can hold host paths or
 // MCP config content. Same auth and CSRF guard as every profile route.
 func (s *Server) handleMCPLeftOut(w http.ResponseWriter, r *http.Request, profile string) {
 	if r.Method != http.MethodGet {
@@ -46,7 +49,7 @@ func (s *Server) handleMCPLeftOut(w http.ResponseWriter, r *http.Request, profil
 		return
 	}
 	out := []mcpLeftOutView{}
-	if s.MCPPreview == nil || s.Profiles.runtimeOf(p) != config.RuntimeBox {
+	if s.MCPPreview == nil {
 		writeJSON(w, http.StatusOK, out)
 		return
 	}
@@ -55,8 +58,12 @@ func (s *Server) handleMCPLeftOut(w http.ResponseWriter, r *http.Request, profil
 		name = p.Account
 	}
 	acct, err := s.Profiles.resolveAccount(name)
-	if err != nil {
+	if errors.Is(err, account.ErrUnknown) {
 		writeErr(w, http.StatusBadRequest, "unknown account")
+		return
+	}
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "could not resolve the account")
 		return
 	}
 	drops, err := session.PreviewMCPLeftOut(s.MCPPreview, p.Bin, acct, s.Profiles.DraftBindings(p))

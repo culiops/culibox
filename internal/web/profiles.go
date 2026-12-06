@@ -526,11 +526,6 @@ func (m *ProfileManager) DraftBindings(p config.AgentConfig) config.Bindings {
 	return m.draftBindingsLocked(p)
 }
 
-// runtimeOf is the tier a session of p runs in: its own, else the instance's.
-func (m *ProfileManager) runtimeOf(p config.AgentConfig) string {
-	return config.Config{DefaultRuntime: m.defaultRuntime}.RuntimeFor(p)
-}
-
 // resolveAccount resolves an agent account by name, by the rule of
 // AgentLauncher.AccountFor: "" and "default" are the default account, and
 // without a resolver only the default account exists. The caller turns "" into

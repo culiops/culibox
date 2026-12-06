@@ -43,7 +43,8 @@ func mcpLeftOutAPI(t *testing.T, fake *fakeMCPPreviewer) *Server {
 	pm := NewProfileManager([]config.AgentConfig{
 		{Name: "p", Bin: "claude", Runtime: config.RuntimeBox, AWS: aws},
 		{Name: "plain", Bin: "claude", Runtime: config.RuntimeBox},
-		{Name: "onhost", Bin: "claude", Runtime: config.RuntimeHost},
+		{Name: "onhost", Bin: "claude", Runtime: config.RuntimeHost, AWS: aws},
+		{Name: "mcp-left-out", Bin: "claude", Runtime: config.RuntimeBox},
 		{Name: "shell", Bin: "bash", Runtime: config.RuntimeBox, AWS: aws},
 	}, nil, "", nil, newFakeStore(), func([]config.AgentConfig) {})
 	pm.SetAccounts(fakeAccountsWeb{
@@ -82,19 +83,69 @@ func TestMCPLeftOutAPIMethod(t *testing.T) {
 func TestMCPLeftOutAPIUnbound(t *testing.T) {
 	fake := &fakeMCPPreviewer{drops: []bundle.Drop{secretDrop()}}
 	s := mcpLeftOutAPI(t, fake)
-	for _, name := range []string{"plain", "onhost", "shell"} {
+	for _, name := range []string{"plain", "shell"} {
 		rec := mcpLeftOutGet(s, name+"/mcp-left-out")
 		if rec.Code != http.StatusOK || strings.TrimSpace(rec.Body.String()) != "[]" {
 			t.Errorf("%s: status %d body %q, want 200 []", name, rec.Code, rec.Body)
 		}
 	}
 	if fake.calls != 0 {
-		t.Errorf("previewer called %d times for an unbound, host or non-claude profile", fake.calls)
+		t.Errorf("previewer called %d times for an unbound or non-claude profile", fake.calls)
 	}
 	s.MCPPreview = nil
 	rec := mcpLeftOutGet(s, "p/mcp-left-out")
 	if rec.Code != http.StatusOK || strings.TrimSpace(rec.Body.String()) != "[]" {
 		t.Errorf("no previewer: status %d body %q, want 200 []", rec.Code, rec.Body)
+	}
+}
+
+// The preview answers what a Box start would leave out: the saved runtime is
+// not read, since New session picks the tier per run.
+func TestMCPLeftOutAPIHostSavedBoundProjectGetsTheBoxAnswer(t *testing.T) {
+	fake := &fakeMCPPreviewer{drops: []bundle.Drop{secretDrop()}}
+	s := mcpLeftOutAPI(t, fake)
+	rec := mcpLeftOutGet(s, "onhost/mcp-left-out")
+	var got []map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil || rec.Code != http.StatusOK || len(got) != 1 ||
+		got[0]["name"] != "kb" || fake.calls != 1 {
+		t.Fatalf("status %d calls %d reply %q: %v", rec.Code, fake.calls, rec.Body, err)
+	}
+}
+
+type failingAccounts struct{}
+
+func (failingAccounts) Resolve(string) (account.Resolved, error) {
+	return account.Resolved{}, errors.New("read /home/u/accounts.json: S3CRET")
+}
+
+func TestMCPLeftOutAPIAccountErrors(t *testing.T) {
+	fake := &fakeMCPPreviewer{drops: []bundle.Drop{secretDrop()}}
+	s := mcpLeftOutAPI(t, fake)
+	s.Profiles.SetAccounts(failingAccounts{})
+	rec := mcpLeftOutGet(s, "p/mcp-left-out?account=x")
+	if rec.Code != http.StatusInternalServerError || strings.Contains(rec.Body.String(), "S3CRET") ||
+		strings.Contains(rec.Body.String(), "/home/u") || fake.calls != 0 {
+		t.Errorf("a resolve error that is not ErrUnknown: status %d body %q calls %d", rec.Code, rec.Body, fake.calls)
+	}
+}
+
+// Routing at the handler: only <profile>/mcp-left-out with a plain profile name
+// reaches the preview; every other spelling is the normal profile handler.
+func TestMCPLeftOutAPIRoutingAtTheHandler(t *testing.T) {
+	fake := &fakeMCPPreviewer{drops: []bundle.Drop{secretDrop()}}
+	s := mcpLeftOutAPI(t, fake)
+	rec := mcpLeftOutGet(s, "mcp-left-out")
+	var doc map[string]any
+	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &doc) != nil || doc["name"] != "mcp-left-out" {
+		t.Errorf("a profile named mcp-left-out: status %d body %q", rec.Code, rec.Body)
+	}
+	for _, path := range []string{"p/mcp-left-out/", "a%2Fb/mcp-left-out"} {
+		if rec := mcpLeftOutGet(s, path); rec.Code != http.StatusNotFound {
+			t.Errorf("%s: status %d body %q, want 404", path, rec.Code, rec.Body)
+		}
+	}
+	if fake.calls != 0 {
+		t.Errorf("previewer called %d times by routes that are not the preview", fake.calls)
 	}
 }
 
