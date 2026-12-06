@@ -23,7 +23,7 @@ const (
 // or userinfo.
 type MCPVerdict struct {
 	Host      string // normalised host; MCPLocal: the url's host cleaned as deniedName does; "" for MCPBadURL
-	Port      int    // the port a box would CONNECT to; 0 for MCPBadURL
+	Port      int    // the port a box would CONNECT to; 0 for MCPHTTP and MCPBadURL
 	Code      string // "" = kept
 	Allowable bool   // Code == MCPNotAllowed && HostAllowable(Host)
 }
@@ -34,7 +34,7 @@ type MCPVerdict struct {
 // several reasons apply, the first of: bad_url, http, local, port, not_allowed.
 func MCPReach(bs config.Bindings, rawURL string) MCPVerdict {
 	u, err := url.Parse(rawURL)
-	if err != nil || u.Opaque != "" || u.Host == "" {
+	if err != nil || u.Opaque != "" || u.Hostname() == "" {
 		return MCPVerdict{Code: MCPBadURL}
 	}
 	scheme := strings.ToLower(u.Scheme)
@@ -57,11 +57,7 @@ func MCPReach(bs config.Bindings, rawURL string) MCPVerdict {
 		host = deniedName(u.Hostname(), "", false)
 	}
 	if scheme == "http" {
-		v := MCPVerdict{Host: host, Port: port, Code: MCPHTTP}
-		if !portOK {
-			v.Port = 0
-		}
-		return v
+		return MCPVerdict{Host: host, Code: MCPHTTP}
 	}
 	if !portOK {
 		return MCPVerdict{Code: MCPBadURL}
