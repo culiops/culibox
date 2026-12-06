@@ -363,6 +363,27 @@ test("R30: a desktop Host start with no Change sends the list the Host lines sho
   }
 });
 
+test("#414 rework: an AWS 'your login' pick on a machine with no detected login goes through the real submit as host_own_login ['aws']", async () => {
+  const both = Object.assign({}, WORK, { aws_connections: ["staging-read"] });
+  const pg = workPage({ profiles: [both], ownLogins: [] });
+  pg.box.renderTierPick = pg.real.renderTierPick;
+  pg.run('tierPick("host")');
+  await pg.submit();
+  assert.deepStrictEqual(pg.sessionPosts()[0].host_own_login, [], "no pick: the binding, as drawn");
+  // The radio's own handler (tierpick.js) is spawnOwnLoginSet(kind, mine); then the submit handler of app.js builds the request.
+  pg.run('spawnOwnLoginSet("aws", true)');
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(pg.run("spawnOwnLoginPicked()"))), ["aws"]);
+  assert.match(hostUses(pg), /AWS your login/);
+  await pg.submit();
+  const post = pg.sessionPosts()[1];
+  assert.strictEqual(post.runtime, "host");
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(post.host_own_login)), ["aws"]);
+  // Then GitHub too: the wire's fixed order.
+  pg.run('spawnOwnLoginSet("github", true)');
+  await pg.submit();
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(pg.sessionPosts()[2].host_own_login)), ["github", "aws"]);
+});
+
 test("R30: a phone Host start sends the list its Host lines show, the same way (it still has no Change)", async () => {
   for (const [machine, want] of [[["github"], ["github"]], [[], []]]) {
     const pg = workPage({ ownLogins: machine, desktop: false });
@@ -397,10 +418,10 @@ test("C3 desktop: a GitHub login gained after the Host card was drawn is never s
   const stale = workPage({ ownLogins: [] });
   stale.box.renderTierPick = stale.real.renderTierPick;
   stale.run('tierPick("host")');
-  assert.strictEqual(hostUses(stale), "Uses: GitHub the project's binding");
+  assert.strictEqual(hostUses(stale), "Uses: GitHub the project's binding Change");
   stale.box.ownLogins = ["github"];
   await stale.submit();
-  assert.strictEqual(hostUses(stale), "Uses: GitHub the project's binding", "nothing redrew the card");
+  assert.strictEqual(hostUses(stale), "Uses: GitHub the project's binding Change", "nothing redrew the card");
   assert.deepStrictEqual(stale.sessionPosts()[0].host_own_login, [], "the binding the card showed, never ['github']");
   // The real poll path: applyBoxMeta sees the new kinds and redraws the card, and the start sends what the card now says.
   const pg = workPage({ ownLogins: [] });

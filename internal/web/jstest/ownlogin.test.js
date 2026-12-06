@@ -77,7 +77,7 @@ const pick = (g, text) => {
 };
 const isInsideRadio = (n) => { for (let x = n.parent; x; x = x.parent) if (x.attrs && x.attrs.role === "radio") return true; return false; };
 
-test("Change lists only kinds on this machine; radio order puts the default first; For this start only", () => {
+test("Change lists every kind the project binds, detected or not; radio order puts the default first; For this start only", () => {
   const pg = page();
   pg.run('tierPick("host")');
   assert.strictEqual(pg.host.hidden, false);
@@ -91,11 +91,13 @@ test("Change lists only kinds on this machine; radio order puts the default firs
   ch[0].click();
   assert.strictEqual(changeBtn(pg).attrs["aria-expanded"], "true");
   const gs = groups(pg);
-  assert.strictEqual(gs.length, 1, "no AWS group: this machine has no AWS login");
+  assert.strictEqual(gs.length, 2, "an AWS group too, though this machine has no AWS login: the project binds it");
   assert.strictEqual(gs[0].querySelector(".tp-own-k").textContent, "GitHub:");
   assert.strictEqual(gs[0].attrs["aria-label"], "GitHub");
   assert.deepStrictEqual(labelsOf(gs[0]), ["your login", "the project's binding (read only, cannot push)"]);
   assert.deepStrictEqual(checkedOf(gs[0]), ["your login"]);
+  assert.deepStrictEqual(labelsOf(gs[1]), ["the project's binding staging-read", "your login"]);
+  assert.deepStrictEqual(checkedOf(gs[1]), ["the project's binding staging-read"]);
   assert.ok(radiosOf(gs[0]).every((r) => r.type === "radio" && r.attrs.name === "tp-own-github"), "one native radio group per kind");
   assert.strictEqual(pg.host.querySelector(".tp-own-once").textContent, "For this start only.");
   assert.deepStrictEqual(pg.run("spawnOwnLoginToSend()"), ["github"], "opening Change alone changes nothing: the default shown is sent (R30)");
@@ -114,14 +116,97 @@ test("Change lists only kinds on this machine; radio order puts the default firs
   assert.deepStrictEqual(labelsOf(aws), ["the project's binding staging-read", "your login"]);
   assert.deepStrictEqual(checkedOf(aws), ["the project's binding staging-read"]);
 
-  // No login on this machine: nothing to choose, no Change.
+  // No login on this machine: Change is still there (the project binds both), binding first and checked, and nothing is sent.
   const none = page({ ownLogins: [] });
   none.run('tierPick("host")');
-  assert.strictEqual(changeBtn(none), null);
-  assert.strictEqual(usesLine(none), "Uses: AWS staging-read · GitHub the project's binding · token grafana-prod");
+  assert.strictEqual(usesLine(none), "Uses: AWS staging-read · GitHub the project's binding · token grafana-prod Change");
+  changeBtn(none).click();
+  assert.strictEqual(groups(none).length, 2);
+  for (const g of groups(none)) assert.strictEqual(checkedOf(g)[0].startsWith("the project's binding"), true);
+  assert.deepStrictEqual(none.run("spawnOwnLoginToSend()"), []);
+  // A project that binds neither GitHub nor AWS has nothing to choose: no Change.
+  const tokensOnly = page({ ownLogins: ["github", "aws"], profile: { ...WORK, github_owners: [], aws_connections: [] } });
+  tokensOnly.run('tierPick("host")');
+  assert.strictEqual(changeBtn(tokensOnly), null);
   // Change closes again.
   changeBtn(both).click();
   assert.strictEqual(groups(both).length, 0);
+});
+
+// The reach box's rows for what the screen says now: reachRows with the own-login list "What it gets" draws (spawnOwnLoginForReach).
+const reachOwn = (pg) => {
+  const rows = pg.run('reachRows({ profile: currentProfile(), tier: "host", cwd: "/home/u/w", meta: { aws_connections: [], static_tokens: [] }, ownLogin: spawnOwnLoginForReach() })');
+  const v = (k) => (rows.find((r) => r.k === k) || {}).v;
+  return { github: v("GitHub"), aws: v("AWS") };
+};
+
+test("#414 rework: a project that binds GitHub (read only) and AWS offers both kinds on a machine with no detected login, and every surface follows a pick", () => {
+  const pg = page({ ownLogins: [], awscEntries: [] });
+  pg.box.profile = { ...WORK, tokens: [] };
+  pg.run('tierPick("host")');
+  const BIND_GH = "the project's binding (read only, cannot push)", BIND_AWS = "the project's binding staging-read";
+  assert.strictEqual(usesLine(pg), "Uses: AWS staging-read · GitHub the project's binding Change", "no detection: the binding, as before");
+  changeBtn(pg).click();
+  const [gh, aws] = groups(pg);
+  assert.strictEqual(groups(pg).length, 2);
+  assert.deepStrictEqual(labelsOf(gh), [BIND_GH, "your login"], "GitHub: the binding first");
+  assert.deepStrictEqual(checkedOf(gh), [BIND_GH]);
+  assert.deepStrictEqual(labelsOf(aws), [BIND_AWS, "your login"], "AWS: the binding first");
+  assert.deepStrictEqual(checkedOf(aws), [BIND_AWS]);
+  for (const g of groups(pg)) assert.strictEqual(radiosOf(g).length, 2, "both radios");
+  assert.deepStrictEqual(pg.run("spawnOwnLoginPicked()"), [], "the default is unchanged: no login detected");
+  assert.deepStrictEqual(pg.run("spawnOwnLoginToSend()"), []);
+  assert.deepStrictEqual(reachOwn(pg), { github: "acme/* · read, 1-hour tokens", aws: "staging-read · read only" });
+
+  // GitHub on your login, then AWS.
+  pick(gh, "your login");
+  assert.deepStrictEqual(pg.run("spawnOwnLoginPicked()"), ["github"]);
+  assert.deepStrictEqual(pg.run("spawnOwnLoginToSend()"), ["github"]);
+  assert.strictEqual(usesLine(pg), "Uses: AWS staging-read · GitHub your login Change");
+  assert.strictEqual(reachOwn(pg).github, "this machine's login");
+  assert.strictEqual(reachOwn(pg).aws, "staging-read · read only");
+  pick(groups(pg)[1], "your login");
+  assert.deepStrictEqual(pg.run("spawnOwnLoginPicked()"), ["github", "aws"]);
+  assert.deepStrictEqual(pg.run("spawnOwnLoginToSend()"), ["github", "aws"], "the wire's fixed order");
+  assert.deepStrictEqual(spawnPayload({ agent: "work", runtime: "host", hostOwnLogin: pg.run("spawnOwnLoginToSend()") }).host_own_login, ["github", "aws"]);
+  assert.strictEqual(usesLine(pg), "Uses: AWS your login · GitHub your login Change");
+  assert.deepStrictEqual(reachOwn(pg), { github: "this machine's login", aws: "this machine's login" });
+  assert.deepStrictEqual(checkedOf(groups(pg)[0]), ["your login"]);
+  assert.deepStrictEqual(checkedOf(groups(pg)[1]), ["your login"]);
+
+  // Back to the binding for both: [] again, and the words and rows with it.
+  pick(groups(pg)[0], BIND_GH);
+  pick(groups(pg)[1], BIND_AWS);
+  assert.deepStrictEqual(pg.run("spawnOwnLoginPicked()"), []);
+  assert.deepStrictEqual(pg.run("spawnOwnLoginToSend()"), []);
+  assert.strictEqual(usesLine(pg), "Uses: AWS staging-read · GitHub the project's binding Change");
+  assert.deepStrictEqual(reachOwn(pg), { github: "acme/* · read, 1-hour tokens", aws: "staging-read · read only" });
+
+  // A GitHub-only project and an AWS-only project each offer just their kind.
+  for (const [over, kind] of [[{ aws_connections: [] }, "GitHub:"], [{ github_owners: [], github_permissions: undefined }, "AWS:"]]) {
+    const one = page({ ownLogins: [] });
+    one.box.profile = { ...WORK, ...over };
+    one.run('tierPick("host")');
+    changeBtn(one).click();
+    assert.deepStrictEqual(groups(one).map((g) => g.querySelector(".tp-own-k").textContent), [kind]);
+  }
+});
+
+test("#414 rework: with this machine's GitHub login detected, GitHub keeps 'your login' first and checked; AWS stays the binding first", () => {
+  const pg = page({ ownLogins: ["github"] });
+  pg.run('tierPick("host")');
+  changeBtn(pg).click();
+  const [gh, aws] = groups(pg);
+  assert.deepStrictEqual(labelsOf(gh), ["your login", "the project's binding (read only, cannot push)"]);
+  assert.deepStrictEqual(checkedOf(gh), ["your login"]);
+  assert.deepStrictEqual(labelsOf(aws), ["the project's binding staging-read", "your login"]);
+  assert.deepStrictEqual(checkedOf(aws), ["the project's binding staging-read"]);
+  assert.deepStrictEqual(pg.run("spawnOwnLoginToSend()"), ["github"]);
+  assert.strictEqual(reachOwn(pg).github, "this machine's login");
+  // Choosing AWS "your login" works on a machine whose AWS login was not detected; the default for GitHub stays.
+  pick(aws, "your login");
+  assert.deepStrictEqual(pg.run("spawnOwnLoginToSend()"), ["github", "aws"]);
+  assert.strictEqual(usesLine(pg), "Uses: AWS your login · GitHub your login · token grafana-prod Change");
 });
 
 test("picking the binding for GitHub makes spawnOwnLoginToSend [] and the Uses line say 'GitHub the project's binding'", () => {
@@ -201,23 +286,29 @@ test("the phone sends the list its Host lines show (R30), and has no Change: a p
   assert.strictEqual(ph.run("spawnOwnLoginToSend()"), null, "nothing on Box");
 });
 
-test("spawnOwnLoginPicked follows this machine's logins: a kind it lost is no longer taken from it", () => {
+test("spawnOwnLoginPicked: a kind picked as your login stays when the machine's detection changes; only the default follows it", () => {
   const pg = page({ ownLogins: ["github", "aws"] });
   pg.run('tierPick("host")');
   changeBtn(pg).click();
   pick(groups(pg)[1], "your login");
   assert.deepStrictEqual(pg.run("spawnOwnLoginPicked()"), ["github", "aws"]);
-  pg.box.ownLogins = ["github"]; // the next /api/meta says the AWS login is gone
-  assert.deepStrictEqual(pg.run("spawnOwnLoginPicked()"), ["github"]);
-  assert.deepStrictEqual(pg.run("spawnOwnLoginToSend()"), ["github", "aws"], "C3: what the Host lines drew, until they are drawn again");
+  pg.box.ownLogins = ["github"]; // the next /api/meta says the AWS login is gone: the pick is the user's, the server takes it
+  assert.deepStrictEqual(pg.run("spawnOwnLoginPicked()"), ["github", "aws"]);
+  assert.deepStrictEqual(pg.run("spawnOwnLoginToSend()"), ["github", "aws"], "C3: what the Host lines drew");
   pg.run("renderTierPick()");
-  assert.deepStrictEqual(pg.run("spawnOwnLoginToSend()"), ["github"]);
-  // No meta yet (the page global not set): no own login at all.
+  assert.deepStrictEqual(pg.run("spawnOwnLoginToSend()"), ["github", "aws"], "still the user's pick after the redraw");
+  assert.deepStrictEqual(checkedOf(groups(pg)[1]), ["your login"]);
+  // The GitHub default is what follows the detection: picked back to the binding it stays the binding.
+  pick(groups(pg)[0], "the project's binding (read only, cannot push)");
+  pg.box.ownLogins = [];
+  pg.run("renderTierPick()");
+  assert.deepStrictEqual(pg.run("spawnOwnLoginPicked()"), ["aws"]);
+  // No meta yet (the page global not set): no default, but Change still offers what the project binds.
   const bare = page();
   delete bare.box.ownLogins;
   bare.run('tierPick("host")');
   assert.deepStrictEqual(bare.run("spawnOwnLoginPicked()"), []);
-  assert.strictEqual(changeBtn(bare), null);
+  assert.strictEqual(changeBtn(bare).textContent, "Change");
 });
 
 // C3 (security fix-wave Low 1, R30): the list a Host start sends is the one the Host lines drew, never one recomputed at Start from
@@ -227,10 +318,10 @@ test("C3 desktop: a GitHub login gained after the Host lines were drawn is not s
   const pg = page({ ownLogins: [] });
   pg.els["spawn-modal"] = { open: true };
   pg.run('tierPick("host")');
-  assert.strictEqual(usesLine(pg), "Uses: AWS staging-read · GitHub the project's binding · token grafana-prod");
+  assert.strictEqual(usesLine(pg), "Uses: AWS staging-read · GitHub the project's binding · token grafana-prod Change");
   assert.deepStrictEqual(pg.run("spawnOwnLoginToSend()"), []);
   pg.box.ownLogins = ["github"]; // the poll's applyBoxMeta, before anything redraws
-  assert.strictEqual(usesLine(pg), "Uses: AWS staging-read · GitHub the project's binding · token grafana-prod", "the screen still says the binding");
+  assert.strictEqual(usesLine(pg), "Uses: AWS staging-read · GitHub the project's binding · token grafana-prod Change", "the screen still says the binding");
   assert.deepStrictEqual(pg.run("spawnOwnLoginToSend()"), [], "so the binding is sent, never ['github']");
   pg.run("spawnOwnLoginsChanged()"); // what applyBoxMeta calls when the kinds changed
   assert.strictEqual(usesLine(pg), "Uses: AWS staging-read · GitHub your login · token grafana-prod Change", "redrawn from the new answer");

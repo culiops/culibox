@@ -1452,20 +1452,23 @@ test("paintReachRows: a row's danger part is its own red span, also after a PROD
 const SP = require("../static/spawnpreview.js");
 const { ownLoginChoices, ownLoginDefault, OWN_LOGIN_VALUE } = SP;
 
-test("ownLoginChoices: only kinds both bound and on this machine, GitHub then AWS, the binding's words, never tokens (#375, #414)", () => {
-  const both = ["github", "aws"];
-  assert.deepStrictEqual(ownLoginChoices({ github_owners: ["acme"], aws_connections: ["staging-read", "prod"], tokens: ["t"] }, both),
+test("ownLoginChoices: every kind the project binds, detected or not, GitHub then AWS, the binding's words, never tokens (#375, #414)", () => {
+  assert.deepStrictEqual(ownLoginChoices({ github_owners: ["acme"], aws_connections: ["staging-read", "prod"], tokens: ["t"] }),
     [{ kind: "github", label: "GitHub", note: " (read only, cannot push)" }, { kind: "aws", label: "AWS", note: " staging-read, prod" }]);
-  assert.deepStrictEqual(ownLoginChoices({ github_owners: ["acme"], github_write: true }, both), [{ kind: "github", label: "GitHub", note: "" }]);
-  assert.deepStrictEqual(ownLoginChoices({ aws_inline: { name: "x" } }, both), [{ kind: "aws", label: "AWS", note: "" }], "the old inline binding has no connection name");
-  // a kind this machine has no login for has nothing to choose
-  assert.deepStrictEqual(ownLoginChoices({ github_owners: ["acme"], aws_connections: ["a"] }, ["github"]).map((c) => c.kind), ["github"]);
-  assert.deepStrictEqual(ownLoginChoices({ github_owners: ["acme"], aws_connections: ["a"] }, ["aws"]).map((c) => c.kind), ["aws"]);
-  assert.deepStrictEqual(ownLoginChoices({ github_owners: ["acme"], aws_connections: ["a"] }, []), []);
-  assert.deepStrictEqual(ownLoginChoices({ github_owners: ["acme"], aws_connections: ["a"] }, undefined), []);
-  assert.deepStrictEqual(ownLoginChoices({ github_owners: ["acme"] }, ["x", "github"]).map((c) => c.kind), ["github"]);
-  assert.deepStrictEqual(ownLoginChoices({ tokens: ["t"] }, both), []);
-  assert.deepStrictEqual(ownLoginChoices(null, both), []);
+  assert.deepStrictEqual(ownLoginChoices({ github_owners: ["acme"], github_write: true }), [{ kind: "github", label: "GitHub", note: "" }]);
+  assert.deepStrictEqual(ownLoginChoices({ aws_inline: { name: "x" } }), [{ kind: "aws", label: "AWS", note: "" }], "the old inline binding has no connection name");
+  // what this machine has a login for does not enter: a second argument, if a caller still passes one, is ignored
+  const p = { github_owners: ["acme"], aws_connections: ["a"] };
+  for (const machine of [[], undefined, ["github"], ["aws"], ["github", "aws"], ["x"]]) {
+    assert.deepStrictEqual(ownLoginChoices(p, machine).map((c) => c.kind), ["github", "aws"], "machine " + JSON.stringify(machine));
+  }
+  assert.strictEqual(ownLoginChoices.length, 1, "the machine is not a parameter");
+  assert.deepStrictEqual(ownLoginChoices({ github_owners: ["acme"] }).map((c) => c.kind), ["github"]);
+  assert.deepStrictEqual(ownLoginChoices({ aws_connections: ["a"] }).map((c) => c.kind), ["aws"]);
+  assert.deepStrictEqual(ownLoginChoices({ github_owners: [] }), [], "an empty binding is no binding");
+  assert.deepStrictEqual(ownLoginChoices({ tokens: ["t"] }), []);
+  assert.deepStrictEqual(ownLoginChoices({}), []);
+  assert.deepStrictEqual(ownLoginChoices(null), []);
   assert.strictEqual(OWN_LOGIN_VALUE, "this machine's login");
 });
 

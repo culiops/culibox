@@ -482,7 +482,7 @@ func childOf(t *testing.T, m *Manager, parent string) Info {
 
 func TestRestartStoppedShellAloneRefused(t *testing.T) {
 	m, _ := stoppedFamily(t, fakeLauncher{}, false, false)
-	if _, err := m.Restart("bash-1"); !errors.Is(err, ErrParentStopped) {
+	if _, err := m.Restart("bash-1", ""); !errors.Is(err, ErrParentStopped) {
 		t.Fatalf("Restart(stopped shell of a stopped parent) = %v, want ErrParentStopped", err)
 	}
 	got := infoByID(m)
@@ -499,7 +499,7 @@ func TestRestartStoppedShellAloneRefused(t *testing.T) {
 
 func TestRestartStoppedParentReopensShells(t *testing.T) {
 	m, path := stoppedFamily(t, fakeLauncher{}, false, false)
-	ns, err := m.Restart("claude-1")
+	ns, err := m.Restart("claude-1", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -528,7 +528,7 @@ func TestRestartStoppedParentReopensShells(t *testing.T) {
 
 func TestRestartStoppedShellUnderLiveParent(t *testing.T) {
 	m, _ := stoppedFamily(t, fakeLauncher{}, true, false)
-	ns, err := m.Restart("bash-1")
+	ns, err := m.Restart("bash-1", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -542,7 +542,7 @@ func TestRestartStoppedShellUnderLiveParent(t *testing.T) {
 
 func TestRestartStoppedParentRelinksLiveShell(t *testing.T) {
 	m, path := stoppedFamily(t, fakeLauncher{}, false, true)
-	ns, err := m.Restart("claude-1")
+	ns, err := m.Restart("claude-1", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -561,7 +561,7 @@ func TestRestartStoppedParentRelinksLiveShell(t *testing.T) {
 
 func TestRestartStoppedParentChildFailureKeepsChild(t *testing.T) {
 	m, path := stoppedFamily(t, failShellLauncher{}, false, false)
-	ns, err := m.Restart("claude-1")
+	ns, err := m.Restart("claude-1", "")
 	if err != nil {
 		t.Fatalf("the parent must reopen even when its shell cannot: %v", err)
 	}
@@ -581,7 +581,7 @@ func TestRestartStoppedParentChildFailureKeepsChild(t *testing.T) {
 		t.Fatalf("sidecar ParentID of the kept shell = %q, want %s", p, ns.ID)
 	}
 	// Its failure was its own: the shell is not marked as mid-restart.
-	if _, err := m.Restart("bash-1"); err == nil || errors.Is(err, ErrRestarting) || errors.Is(err, ErrParentStopped) {
+	if _, err := m.Restart("bash-1", ""); err == nil || errors.Is(err, ErrRestarting) || errors.Is(err, ErrParentStopped) {
 		t.Fatalf("Restart(kept shell) = %v, want the launcher's own error", err)
 	}
 }
@@ -606,7 +606,7 @@ func TestRestartStoppedParentSkipsOthersShells(t *testing.T) {
 			_ = m.Kill(in.ID)
 		}
 	})
-	if _, err := m.Restart("claude-1"); err != nil {
+	if _, err := m.Restart("claude-1", ""); err != nil {
 		t.Fatal(err)
 	}
 	if got := infoByID(m)["bash-1"]; got.ParentID != "claude-2" || !got.Stopped {
@@ -641,7 +641,7 @@ func TestRestartShellOfARestoredEndedParentOpensUnlinked(t *testing.T) {
 	if !got["bash-1"].Stopped || got["claude-1"].Stopped || !got["claude-1"].Exited || got["bash-1"].ParentID != "claude-1" {
 		t.Fatalf("setup: want a stopped shell under an ended parent, got %+v", got)
 	}
-	ns, err := m.Restart("bash-1")
+	ns, err := m.Restart("bash-1", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -705,7 +705,7 @@ func TestRestartDropsTheOldRecordRightAfterSpawn(t *testing.T) {
 			_ = m.Kill(in.ID)
 		}
 	})
-	ns, err := m.Restart("claude-1")
+	ns, err := m.Restart("claude-1", "")
 	if err != nil {
 		t.Fatal(err)
 	}

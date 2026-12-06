@@ -1051,7 +1051,8 @@ type Session struct {
 	// without the lock; Info hands out a copy.
 	HostDropped []string
 	// HostOwnLogin is Info.HostOwnLogin; hostOwnActor is who asked for it (the
-	// spawn's Actor, "web" when empty), so a Restart audits the same actor.
+	// spawn's OwnLoginActor, else its Actor, "web" when empty), so a Restart
+	// audits the same chooser.
 	// hostOwnDefaulted: HostOwnLogin is the server default of a start that sent
 	// no host_own_login (D8, #414). All immutable after publication; none is on
 	// the wire but the first.
@@ -2490,6 +2491,12 @@ func (m *Manager) Spawn(spec launcher.SpawnSpec) (*Session, error) {
 	if ownActor == "" {
 		ownActor = "web"
 	}
+	// The host_own_login row names who chose the machine login; spawn_env names
+	// who asked for this start. They differ only on a Restart.
+	ownLoginActor := spec.OwnLoginActor
+	if ownLoginActor == "" {
+		ownLoginActor = ownActor
+	}
 	if len(own) > 0 {
 		bound := boundOwnLoginKinds(binding, awsConns, ghBinding, pats)
 		var missing []string
@@ -3379,7 +3386,7 @@ func (m *Manager) Spawn(spec launcher.SpawnSpec) (*Session, error) {
 		log.Printf("session %s: host run of profile %q uses this machine's login for %s", id, spec.Agent, config.JoinKinds(own))
 		// The row is written before the process starts, and a failed write
 		// refuses the spawn: the deferred cleanup releases the Host socket.
-		if err := m.auditHostOwnLogin(HostOwnLoginRecord{SessionID: id, Profile: spec.Agent, Cwd: spec.Cwd, Actor: ownActor, Kinds: slices.Clone(own)}); err != nil {
+		if err := m.auditHostOwnLogin(HostOwnLoginRecord{SessionID: id, Profile: spec.Agent, Cwd: spec.Cwd, Actor: ownLoginActor, Kinds: slices.Clone(own)}); err != nil {
 			return nil, err
 		}
 	}
@@ -3488,7 +3495,7 @@ func (m *Manager) Spawn(spec launcher.SpawnSpec) (*Session, error) {
 	sess.HostDropped = slices.Clone(hostDropped)
 	sess.HostOwnLogin = slices.Clone(own)
 	if len(own) > 0 {
-		sess.hostOwnActor = ownActor
+		sess.hostOwnActor = ownLoginActor
 	}
 	sess.hostOwnDefaulted = defaulted
 	sess.Login = spec.Login && !acct.IsDefault && runtime != config.RuntimeBox

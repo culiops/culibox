@@ -81,7 +81,7 @@ func auditOf(h *dropsHarness) *fakeSpawnAudit {
 
 // ownLoginHarness is the harness the host_own_login tests run on: it is
 // newDropsHarness with a fake spawn audit installed.
-func ownLoginHarness(t *testing.T, l dropsLauncher) *dropsHarness {
+func ownLoginHarness(t *testing.T, l launcher.Builder) *dropsHarness {
 	t.Helper()
 	h := newDropsHarness(t, l)
 	fa := &fakeSpawnAudit{}
@@ -333,7 +333,7 @@ func TestRestartKeepsHostOwnLogin(t *testing.T) {
 	spec := ownSpec(t, launcher.OwnLoginGitHub)
 	spec.Actor = "bearer"
 	old := exitedSession(t, h.m, spec)
-	ns, err := h.m.Restart(old.ID)
+	ns, err := h.m.Restart(old.ID, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -354,7 +354,7 @@ func TestRestartDropsAKindTheProfileNoLongerBinds(t *testing.T) {
 	h := ownLoginHarness(t, l)
 	old := exitedSession(t, h.m, ownSpec(t, launcher.OwnLoginGitHub))
 	off.Store(true)
-	ns, err := h.m.Restart(old.ID)
+	ns, err := h.m.Restart(old.ID, "")
 	if err != nil {
 		t.Fatalf("a restart after the profile lost GitHub: %v", err)
 	}
@@ -373,7 +373,7 @@ func TestRestartDropsAKindTheProfileNoLongerBinds(t *testing.T) {
 		t.Fatalf("GitHub bound while off: %v", old2.GitHub)
 	}
 	off.Store(false)
-	ns2, err := h2.m.Restart(old2.ID)
+	ns2, err := h2.m.Restart(old2.ID, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -484,7 +484,7 @@ func TestRestartAuditsTheChoiceAgain(t *testing.T) {
 	spec := ownSpec(t, launcher.OwnLoginGitHub)
 	spec.Actor = "bearer"
 	old := exitedSession(t, h.m, spec)
-	ns, err := h.m.Restart(old.ID)
+	ns, err := h.m.Restart(old.ID, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -568,7 +568,7 @@ func TestTamperedBoxRecordKeepsEveryBindingAndWritesNoRow(t *testing.T) {
 	r.mu.Lock()
 	r.status = statusExited
 	r.mu.Unlock()
-	ns, err := m2.Restart(r.ID)
+	ns, err := m2.Restart(r.ID, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -846,7 +846,7 @@ func TestRestartNeverFlipsADefaultedChoice(t *testing.T) {
 		t.Fatalf("fixture: own=%q, want the default github", old.HostOwnLogin)
 	}
 	machine.set()
-	ns, err := h.m.Restart(old.ID)
+	ns, err := h.m.Restart(old.ID, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -870,7 +870,7 @@ func TestRestartNeverFlipsADefaultedChoice(t *testing.T) {
 		t.Fatalf("fixture: own=%q, want none", old2.HostOwnLogin)
 	}
 	machine2.set(launcher.OwnLoginGitHub)
-	ns2, err := h2.m.Restart(old2.ID)
+	ns2, err := h2.m.Restart(old2.ID, "")
 	if err != nil {
 		t.Fatal(err)
 	}

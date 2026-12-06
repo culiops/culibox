@@ -597,7 +597,7 @@ func TestRestartReentersTheCloneRefusals(t *testing.T) {
 	m.mu.Lock()
 	m.sessions[old.ID] = old
 	m.mu.Unlock()
-	_, err := m.Restart(old.ID)
+	_, err := m.Restart(old.ID, "")
 	if !errors.Is(err, box.ErrUnboxableWorkspace) {
 		t.Fatalf("Restart err = %v, want ErrUnboxableWorkspace", err)
 	}
@@ -1118,7 +1118,7 @@ func TestRestartRefreshesAgain(t *testing.T) {
 	for !s.Exited() && time.Now().Before(deadline) {
 		time.Sleep(10 * time.Millisecond)
 	}
-	ns, err := m.Restart(s.ID)
+	ns, err := m.Restart(s.ID, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1475,7 +1475,7 @@ func TestRestartInPlaceOnCloneProfileStaysInPlace(t *testing.T) {
 	t.Run("in place", func(t *testing.T) {
 		m, hooks, specs, _, a := newMgr(t)
 		old := exitedSession(t, m, launcher.SpawnSpec{Agent: "clone", Runtime: config.RuntimeBox, Clone: boolPtr(false), Cwd: a})
-		ns, err := m.Restart(old.ID)
+		ns, err := m.Restart(old.ID, "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1494,7 +1494,7 @@ func TestRestartInPlaceOnCloneProfileStaysInPlace(t *testing.T) {
 		// not fire.
 		m, hooks, _, _, a := newMgr(t)
 		old := exitedSession(t, m, launcher.SpawnSpec{Agent: "clone", Runtime: config.RuntimeHost, Clone: boolPtr(false), Cwd: a})
-		ns, err := m.Restart(old.ID)
+		ns, err := m.Restart(old.ID, "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1509,7 +1509,7 @@ func TestRestartInPlaceOnCloneProfileStaysInPlace(t *testing.T) {
 		if old.Info().CloneOf == "" {
 			t.Fatal("the original is not a clone session")
 		}
-		ns, err := m.Restart(old.ID)
+		ns, err := m.Restart(old.ID, "")
 		if err != nil {
 			t.Fatal(err)
 		}
