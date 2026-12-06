@@ -363,6 +363,27 @@ test("R30: a desktop Host start with no Change sends the list the Host lines sho
   }
 });
 
+test("#414 rework: an AWS 'your login' pick on a machine with no detected login goes through the real submit as host_own_login ['aws']", async () => {
+  const both = Object.assign({}, WORK, { aws_connections: ["staging-read"] });
+  const pg = workPage({ profiles: [both], ownLogins: [] });
+  pg.box.renderTierPick = pg.real.renderTierPick;
+  pg.run('tierPick("host")');
+  await pg.submit();
+  assert.deepStrictEqual(pg.sessionPosts()[0].host_own_login, [], "no pick: the binding, as drawn");
+  // The radio's own handler (tierpick.js) is spawnOwnLoginSet(kind, mine); then the submit handler of app.js builds the request.
+  pg.run('spawnOwnLoginSet("aws", true)');
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(pg.run("spawnOwnLoginPicked()"))), ["aws"]);
+  assert.match(hostUses(pg), /AWS your login/);
+  await pg.submit();
+  const post = pg.sessionPosts()[1];
+  assert.strictEqual(post.runtime, "host");
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(post.host_own_login)), ["aws"]);
+  // Then GitHub too: the wire's fixed order.
+  pg.run('spawnOwnLoginSet("github", true)');
+  await pg.submit();
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(pg.sessionPosts()[2].host_own_login)), ["github", "aws"]);
+});
+
 test("R30: a phone Host start sends the list its Host lines show, the same way (it still has no Change)", async () => {
   for (const [machine, want] of [[["github"], ["github"]], [[], []]]) {
     const pg = workPage({ ownLogins: machine, desktop: false });

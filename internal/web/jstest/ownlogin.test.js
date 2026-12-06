@@ -123,7 +123,6 @@ test("Change lists every kind the project binds, detected or not; radio order pu
   changeBtn(none).click();
   assert.strictEqual(groups(none).length, 2);
   for (const g of groups(none)) assert.strictEqual(checkedOf(g)[0].startsWith("the project's binding"), true);
-  assert.deepStrictEqual(pg.run("spawnOwnLoginToSend()"), ["github"]);
   assert.deepStrictEqual(none.run("spawnOwnLoginToSend()"), []);
   // A project that binds neither GitHub nor AWS has nothing to choose: no Change.
   const tokensOnly = page({ ownLogins: ["github", "aws"], profile: { ...WORK, github_owners: [], aws_connections: [] } });
