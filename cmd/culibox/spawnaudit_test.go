@@ -131,3 +131,27 @@ func TestSpawnAuditWritesSpawnEnvRow(t *testing.T) {
 		t.Fatalf("err = %v, want the recorder's own", err)
 	}
 }
+
+// An env key that is not a valid name (profiles.json does not validate env
+// keys) never reaches the detail as text: it could otherwise forge
+// " secrets=" or " account_token=" in the line the Audit page parses (final
+// review M1, security review S1). It is counted as "+N invalid name(s)".
+func TestSpawnEnvDetailForgedKeyCannotChangeTheLine(t *testing.T) {
+	r := session.SpawnEnvRecord{SessionID: "p-1", Tier: "host", Env: []string{"A secrets= account_token=no", "B", "X,Y"}, Secrets: []string{"GH_TOKEN"}, AccountToken: true}
+	d := spawnEnvDetail(r)
+	if want := "tier=host session=p-1 env=B,+2 invalid names secrets=GH_TOKEN account_token=yes"; d != want {
+		t.Fatalf("detail = %q, want %q", d, want)
+	}
+	if strings.Count(d, " secrets=") != 1 || strings.Count(d, " account_token=") != 1 {
+		t.Fatalf("a forged key added a field: %q", d)
+	}
+	one := spawnEnvDetail(session.SpawnEnvRecord{SessionID: "p-2", Tier: "box", Env: []string{"bad name"}})
+	if want := "tier=box session=p-2 env=+1 invalid name secrets= account_token=no"; one != want {
+		t.Fatalf("detail = %q, want %q", one, want)
+	}
+	// A long list still fits and still says how many were invalid.
+	long := spawnEnvDetail(session.SpawnEnvRecord{SessionID: "w-1", Tier: "box", Env: append(forty("VAR_NAME_"), "a=b")})
+	if len(long) > maxSpawnEnvDetail || !strings.Contains(long, ",+1 invalid name secrets=") || !strings.Contains(long, " more,") {
+		t.Fatalf("cut detail = %q (len %d)", long, len(long))
+	}
+}

@@ -305,15 +305,6 @@ type TokenResolver interface {
 	TokensFor(agent string) (tokens, pats []config.StaticToken, err error)
 }
 
-// SpawnEnvResolver is implemented by launchers that can name what a spawn of a
-// profile gets from its own env and secrets: the env keys sorted, the secret
-// names in profile order. Names only, never a value: they go into the
-// spawn_env audit row (#414 D6). Optional, like TokenResolver: without it that
-// row names no env or secret.
-type SpawnEnvResolver interface {
-	SpawnEnvFor(agent string) (env, secrets []string)
-}
-
 // EgressResolver is implemented by launchers that know a profile's network
 // policy: extra allowlist hosts and the open flag. Optional, like AWSResolver:
 // without it a session has no policy. It matters only to a bound session.
@@ -2287,6 +2278,18 @@ func NewManager(l launcher.Builder, backend Backend, ringCap int, retention time
 	return m
 }
 
+// build runs the launcher once and, when it can say them
+// (launcher.NamedBuilder), the env and secret names that very run put in the
+// env: the spawn_env row names those (#414 D6). A launcher that cannot say them
+// has no names, so its spawns write no such row.
+func (m *Manager) build(spec launcher.SpawnSpec) ([]string, []string, launcher.SpawnEnvNames, error) {
+	if nb, ok := m.launcher.(launcher.NamedBuilder); ok {
+		return nb.BuildNamed(spec)
+	}
+	argv, env, err := m.launcher.Build(spec)
+	return argv, env, launcher.SpawnEnvNames{}, err
+}
+
 // Spawn builds the agent command and starts a session — under the persistence
 // backend (abduco) if present, else a daemon-owned PTY directly.
 func (m *Manager) Spawn(spec launcher.SpawnSpec) (*Session, error) {
@@ -3002,7 +3005,7 @@ func (m *Manager) Spawn(spec launcher.SpawnSpec) (*Session, error) {
 		spec.ExtraArgs = append(slices.Clip(spec.ExtraArgs), "--append-system-prompt", deskHostGuidance)
 	}
 
-	argv, env, err := m.launcher.Build(spec)
+	argv, env, envNames, err := m.build(spec)
 	if err != nil {
 		return nil, err
 	}
@@ -3338,7 +3341,7 @@ func (m *Manager) Spawn(spec launcher.SpawnSpec) (*Session, error) {
 			bundleDrops = drops
 			if len(flags) > 0 {
 				spec.ExtraArgs = append(slices.Clip(spec.ExtraArgs), flags...)
-				if argv, env, err = m.launcher.Build(spec); err != nil {
+				if argv, env, envNames, err = m.build(spec); err != nil {
 					return nil, err
 				}
 				if len(argv) == 0 {
@@ -3381,22 +3384,19 @@ func (m *Manager) Spawn(spec launcher.SpawnSpec) (*Session, error) {
 		}
 	}
 	// D6 (#414): on both tiers, a start that passes the profile's env or
-	// secrets, or an account token (the launcher injects it under the same
-	// condition), writes one spawn_env row of names before the process starts.
-	// With a secret or the token a failed write refuses the spawn: the box goes
-	// back here, the deferred cleanup releases the Host socket.
-	var envNames, secretNames []string
-	if r, ok := m.launcher.(SpawnEnvResolver); ok {
-		envNames, secretNames = r.SpawnEnvFor(spec.Agent)
-	}
-	acctToken := acct.TokenSecret != "" && !acct.IsDefault
-	if len(envNames) > 0 || len(secretNames) > 0 || acctToken {
+	// secrets, or an account token, writes one spawn_env row of names before
+	// the process starts. The names are the ones the Build whose env the process
+	// gets put in it (m.build), never a second read of the profile, which a save
+	// during box creation could have changed. With a secret or the token a
+	// failed write refuses the spawn: the box goes back here, the deferred
+	// cleanup releases the Host socket.
+	if len(envNames.Env) > 0 || len(envNames.Secrets) > 0 || envNames.AccountToken {
 		tier := config.RuntimeHost
 		if runtime == config.RuntimeBox {
 			tier = config.RuntimeBox
 		}
 		if err := m.auditSpawnEnv(SpawnEnvRecord{SessionID: id, Profile: spec.Agent, Tier: tier, Actor: ownActor,
-			Env: envNames, Secrets: secretNames, AccountToken: acctToken}); err != nil {
+			Env: envNames.Env, Secrets: envNames.Secrets, AccountToken: envNames.AccountToken}); err != nil {
 			m.releaseBoxNamed(boxName)
 			return nil, err
 		}

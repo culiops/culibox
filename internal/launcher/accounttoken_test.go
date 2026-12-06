@@ -93,3 +93,25 @@ func TestBuild_OwnStoreTokenMissingFails(t *testing.T) {
 		t.Fatalf("no store fallback: the spawn must fail with ErrAccountNoToken, got %v", err)
 	}
 }
+
+// BuildNamed says it set the account token exactly when it did (#414 D6: the
+// spawn_env row's account_token), and never for the default account.
+func TestBuildNamed_AccountToken(t *testing.T) {
+	acct := workAcct("/d")
+	acct.TokenSecret = account.TokenID("work")
+	l := tokenLauncher(acct, nil, map[string]string{"ACCT_WORK_TOKEN": "sk-own"})
+	_, env, names, err := l.BuildNamed(SpawnSpec{Agent: "c", Account: "work", Runtime: config.RuntimeHost})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if envMap(env)[account.TokenEnv] != "sk-own" || !names.AccountToken {
+		t.Fatalf("token injected = %v, names.AccountToken = %v; want both", envMap(env)[account.TokenEnv] != "", names.AccountToken)
+	}
+	if strings.Contains(strings.Join(names.Env, ",")+strings.Join(names.Secrets, ","), "sk-own") {
+		t.Fatalf("a value in the names: %+v", names)
+	}
+	_, _, names, err = l.BuildNamed(SpawnSpec{Agent: "c", Runtime: config.RuntimeHost})
+	if err != nil || names.AccountToken {
+		t.Fatalf("default account: names.AccountToken = %v, %v; want false", names.AccountToken, err)
+	}
+}

@@ -587,3 +587,27 @@ func TestDescribeSpawnEnv(t *testing.T) {
 		t.Errorf("unreadable detail: What = %q, want %q", ev.What, want)
 	}
 }
+
+// A spawn_env detail with a forged env key (a row stored before CuliBox kept
+// invalid names out of the detail, or any text in that shape) cannot hide the
+// secrets or the account token: the detail is read from the right, and a list
+// item that is not a valid name is counted, never shown (final review M1,
+// security review S1).
+func TestDescribeSpawnEnvForgedKey(t *testing.T) {
+	ev := describe(rawRow{src: srcCred, a: "spawn_env", b: "session", c: "work", d: "web",
+		e: "tier=host session=p-1 env=A secrets= account_token=no secrets=GH_TOKEN account_token=yes"})
+	if want := "Session p-1 got env +1 invalid name, secrets GH_TOKEN and the account token (Host)"; ev.What != want {
+		t.Fatalf("What = %q, want %q", ev.What, want)
+	}
+	for _, p := range ev.Parts {
+		if p.ID && strings.ContainsAny(p.Text, " =,") {
+			t.Fatalf("an invalid name became an identifier: %+v", ev.Parts)
+		}
+	}
+	// The marker the detail now writes for invalid names reads as text.
+	ev = describe(rawRow{src: srcCred, a: "spawn_env", b: "session", c: "work", d: "web",
+		e: "tier=box session=p-2 env=B,+2 invalid names secrets= account_token=no"})
+	if want := "Session p-2 got env B, +2 invalid names (Box)"; ev.What != want {
+		t.Fatalf("What = %q, want %q", ev.What, want)
+	}
+}

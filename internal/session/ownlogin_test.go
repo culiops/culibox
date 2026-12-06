@@ -907,29 +907,32 @@ func TestDefaultOwnLogin(t *testing.T) {
 // D6 (#414): every start that passes the profile's env, its secrets or an
 // account token writes one spawn_env row, names only, on both tiers.
 
-// envLauncher is an unbound profile that names its own env and secrets the
-// way the real launcher does (SpawnEnvFor: env keys sorted, secrets in profile
-// order) and runs under acct. Its Build env carries the values, so a test can
-// tell that none of them reach the audit record.
+// envLauncher is an unbound profile whose Build names its own env and secrets
+// the way the real launcher does (BuildNamed: env keys sorted, secrets in
+// profile order, the account token when acct has one and is not the default)
+// and runs under acct. Its Build env carries the values, so a test can tell
+// that none of them reach the audit record.
 type envLauncher struct {
 	tieredLauncher
 	env, secrets []string
 	acct         account.Resolved
 }
 
-func (l envLauncher) SpawnEnvFor(string) ([]string, []string) {
-	return slices.Clone(l.env), slices.Clone(l.secrets)
-}
-
 func (l envLauncher) AccountFor(launcher.SpawnSpec) (account.Resolved, error) { return l.acct, nil }
 
 func (l envLauncher) Build(spec launcher.SpawnSpec) ([]string, []string, error) {
-	argv, env, err := l.tieredLauncher.Build(spec)
-	return argv, append(slices.Clone(env), "B=1", "A=2", "C=sv-c", "D=sv-d"), err
+	argv, env, _, err := l.BuildNamed(spec)
+	return argv, env, err
 }
 
-var _ SpawnEnvResolver = envLauncher{}
-var _ SpawnEnvResolver = (*launcher.AgentLauncher)(nil)
+func (l envLauncher) BuildNamed(spec launcher.SpawnSpec) ([]string, []string, launcher.SpawnEnvNames, error) {
+	argv, env, err := l.tieredLauncher.Build(spec)
+	names := launcher.SpawnEnvNames{Env: slices.Clone(l.env), Secrets: slices.Clone(l.secrets), AccountToken: l.acct.TokenSecret != "" && !l.acct.IsDefault}
+	return argv, append(slices.Clone(env), "B=1", "A=2", "C=sv-c", "D=sv-d"), names, err
+}
+
+var _ launcher.NamedBuilder = envLauncher{}
+var _ launcher.NamedBuilder = (*launcher.AgentLauncher)(nil)
 
 // tokenAccount is a named account whose token reaches the session.
 func tokenAccount() account.Resolved {
@@ -1143,5 +1146,77 @@ func TestNoSpawnEnvRowWithoutEnv(t *testing.T) {
 	t.Cleanup(func() { _ = h.m.Kill(s.ID) })
 	if recs := h.audit.envRecords(); len(recs) != 0 {
 		t.Fatalf("default account: spawn_env rows = %+v, want none", recs)
+	}
+}
+
+// editingSecrets resolves secrets from vals and runs onResolve after each
+// lookup: a profile save that lands while Build is running, after it took its
+// snapshot of the profile.
+type editingSecrets struct {
+	vals      map[string]string
+	onResolve func()
+}
+
+func (s *editingSecrets) Resolve(name string) (string, bool, error) {
+	v, ok := s.vals[name]
+	if s.onResolve != nil {
+		s.onResolve()
+	}
+	return v, ok, nil
+}
+
+// D6 (#414, final review I2, security review S1): the spawn_env row names what
+// Build used, from Build's own snapshot of the profile, never a second read. A
+// save between Build and the row (the box is created in between, which can take
+// seconds) changes nothing in it, and a secret Build passed still refuses the
+// start when its row cannot be written. Real launcher, both tiers: on Box the
+// save lands in box creation (Wrap), on Host while Build resolves the secret.
+func TestSpawnEnvRowNamesWhatBuildUsed(t *testing.T) {
+	for _, tier := range []string{config.RuntimeBox, config.RuntimeHost} {
+		for _, auditFails := range []bool{false, true} {
+			what := fmt.Sprintf("%s (audit fails: %v)", tier, auditFails)
+			t.Run(what, func(t *testing.T) {
+				prof := config.AgentConfig{Name: "p", Bin: "/bin/sh", Args: []string{"-c", "sleep 30"}, Base: config.BaseClean, Runtime: tier,
+					Env: map[string]string{"B": "1", "A": "2"}, Secrets: []string{"C"}}
+				res := &editingSecrets{vals: map[string]string{"C": "sv-c"}}
+				l := launcher.New([]config.AgentConfig{prof}, res, nil)
+				saved := prof
+				saved.Env, saved.Secrets = nil, nil // the save drops the env and the only secret
+				edit := func() { l.SetAgents([]config.AgentConfig{saved}) }
+				audit, fb, boxes := &fakeSpawnAudit{}, newFakeBackend(), &fakeBoxes{}
+				if tier == config.RuntimeBox {
+					boxes.onWrap = edit
+				} else {
+					res.onResolve = edit
+				}
+				if auditFails {
+					audit.envErr = errors.New("disk full")
+				}
+				m := NewManager(l, fb, 1<<16, time.Minute)
+				if err := m.SetSidecarPath(filepath.Join(t.TempDir(), "sessions.json")); err != nil {
+					t.Fatal(err)
+				}
+				m.SetBoxes(boxes)
+				m.SetSpawnAudit(audit)
+				_ = captureLog(t)
+				s, err := m.Spawn(launcher.SpawnSpec{Agent: "p", Cwd: t.TempDir(), Actor: "bearer"})
+				if s != nil {
+					t.Cleanup(func() { _ = m.Kill(s.ID) })
+				}
+				if auditFails {
+					if !errors.Is(err, ErrSpawnEnvAudit) {
+						t.Fatalf("%s: err = %v, want ErrSpawnEnvAudit: Build passed secret C, so a failed row refuses the start", what, err)
+					}
+					return
+				}
+				if err != nil {
+					t.Fatalf("%s: %v", what, err)
+				}
+				want := SpawnEnvRecord{SessionID: s.ID, Profile: "p", Tier: tier, Actor: "bearer", Env: []string{"A", "B"}, Secrets: []string{"C"}}
+				if recs := audit.envRecords(); len(recs) != 1 || !reflect.DeepEqual(recs[0], want) {
+					t.Fatalf("%s: spawn_env rows = %+v, want [%+v] (what Build used, not the profile as saved later)", what, recs, want)
+				}
+			})
+		}
 	}
 }

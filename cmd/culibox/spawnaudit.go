@@ -1,10 +1,12 @@
 package main
 
 import (
+	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/culiops/culibox/internal/broker"
+	"github.com/culiops/culibox/internal/config"
 	"github.com/culiops/culibox/internal/session"
 )
 
@@ -37,9 +39,14 @@ const maxSpawnEnvDetail = 200
 // spawnEnvDetail is "tier=<box|host> session=<id> env=A,B secrets=C,D
 // account_token=<yes|no>": names only. Over maxSpawnEnvDetail it drops whole
 // names from the end of the longest list until it fits, and that list ends
-// with "+N more" ("env=A,B,+3 more"), so a cut never splits a name.
+// with "+N more" ("env=A,B,+3 more"), so a cut never splits a name. A name
+// that is not a valid environment variable name (profiles.json does not check
+// env keys) is never written: it could hold " secrets=" or a comma and change
+// how the Audit page reads the line. Its list ends with "+N invalid name(s)".
 func spawnEnvDetail(r session.SpawnEnvRecord) string {
-	lists := [2]cutList{{names: r.Env}, {names: r.Secrets}}
+	env, envBad := validEnvNames(r.Env)
+	secrets, secretsBad := validEnvNames(r.Secrets)
+	lists := [2]cutList{{names: env, invalid: envBad}, {names: secrets, invalid: secretsBad}}
 	token := "no"
 	if r.AccountToken {
 		token = "yes"
@@ -65,19 +72,39 @@ func spawnEnvDetail(r session.SpawnEnvRecord) string {
 	}
 }
 
-// cutList is a list of names with the count of those dropped from its end.
+// validEnvNames splits names into the valid environment variable names
+// (config.ValidEnvName), in order, and the count of the others.
+func validEnvNames(names []string) ([]string, int) {
+	var ok []string
+	bad := 0
+	for _, n := range names {
+		if config.ValidEnvName(n) {
+			ok = append(ok, n)
+		} else {
+			bad++
+		}
+	}
+	return ok, bad
+}
+
+// cutList is a list of names with the count of those dropped from its end and
+// of those left out as invalid.
 type cutList struct {
-	names []string
-	more  int
+	names   []string
+	more    int
+	invalid int
 }
 
 func (l cutList) String() string {
-	s := strings.Join(l.names, ",")
-	if l.more == 0 {
-		return s
+	parts := slices.Clone(l.names)
+	if l.more > 0 {
+		parts = append(parts, "+"+strconv.Itoa(l.more)+" more")
 	}
-	if s != "" {
-		s += ","
+	switch {
+	case l.invalid == 1:
+		parts = append(parts, "+1 invalid name")
+	case l.invalid > 1:
+		parts = append(parts, "+"+strconv.Itoa(l.invalid)+" invalid names")
 	}
-	return s + "+" + strconv.Itoa(l.more) + " more"
+	return strings.Join(parts, ",")
 }

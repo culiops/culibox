@@ -130,6 +130,24 @@ type Builder interface {
 	Build(spec SpawnSpec) (argv []string, env []string, err error)
 }
 
+// SpawnEnvNames is what one Build put in the env from the profile's own `env`
+// and `secrets`, and whether it set an account token (the spawn_env audit row,
+// #414 D6): the env keys sorted, the secret names it injected in profile
+// order. Names only, never a value, and from the same snapshot of the profile
+// as that env.
+type SpawnEnvNames struct {
+	Env, Secrets []string
+	AccountToken bool
+}
+
+// NamedBuilder is a Builder that also says, for that very Build, the
+// SpawnEnvNames it used. The session audits those and never reads the profile
+// a second time, so a save that lands between the Build and the audit row (a
+// box can take seconds to make) cannot change what the row names.
+type NamedBuilder interface {
+	BuildNamed(spec SpawnSpec) (argv []string, env []string, names SpawnEnvNames, err error)
+}
+
 // First-message and resume refusals. The messages name only a reason, never
 // the text: they are returned to the API caller and logged.
 var (
@@ -785,25 +803,6 @@ func (l *AgentLauncher) TokensFor(agent string) (tokens, pats []config.StaticTok
 	return tokens, pats, nil
 }
 
-// SpawnEnvFor names what a spawn of the profile gets from its own `env` and
-// `secrets` (the spawn_env audit row, #414 D6): the env keys sorted, the secret
-// names in profile order. Names only, never a value. Both are nil for a profile
-// with none (or an unknown profile).
-func (l *AgentLauncher) SpawnEnvFor(agent string) (env, secrets []string) {
-	cfg, ok := l.agent(agent)
-	if !ok {
-		return nil, nil
-	}
-	for k := range cfg.Env {
-		env = append(env, k)
-	}
-	slices.Sort(env)
-	if len(cfg.Secrets) > 0 {
-		secrets = slices.Clone(cfg.Secrets)
-	}
-	return env, secrets
-}
-
 // CloneFor returns a copy of the profile's clone spec, or nil, nil for a profile
 // without clone_of (or an unknown one). A stored clone that no longer validates
 // is an error, never a partial spec: the spawn is refused rather than run
@@ -937,6 +936,24 @@ func ClonesOf(agents []config.AgentConfig) []config.Clone {
 // which need not exist in the image. Boxed therefore always composes from the
 // curated base and never login-wraps.
 func (l *AgentLauncher) Build(spec SpawnSpec) ([]string, []string, error) {
+	argv, env, _, err := l.BuildNamed(spec)
+	return argv, env, err
+}
+
+// BuildNamed is Build, plus the SpawnEnvNames of the env it composed: what the
+// spawn_env audit row names (NamedBuilder).
+func (l *AgentLauncher) BuildNamed(spec SpawnSpec) ([]string, []string, SpawnEnvNames, error) {
+	var names SpawnEnvNames
+	argv, env, err := l.build(spec, &names)
+	if err != nil {
+		return nil, nil, SpawnEnvNames{}, err
+	}
+	return argv, env, names, nil
+}
+
+// build is Build's body; it fills names as it puts the profile's env, its
+// secrets and the account token into the env.
+func (l *AgentLauncher) build(spec SpawnSpec, names *SpawnEnvNames) ([]string, []string, error) {
 	if err := l.SpawnRefusal(); err != nil {
 		return nil, nil, err
 	}
@@ -1009,7 +1026,9 @@ func (l *AgentLauncher) Build(spec SpawnSpec) ([]string, []string, error) {
 	}
 	for k, v := range cfg.Env { // static per-agent overrides
 		env[k] = v
+		names.Env = append(names.Env, k)
 	}
+	slices.Sort(names.Env)
 
 	// Merge option defaults ⊕ per-spawn overrides (profile keys only). Apply the
 	// ENV part at the static-env layer — BEFORE secrets — so an injected secret
@@ -1047,6 +1066,7 @@ func (l *AgentLauncher) Build(spec SpawnSpec) ([]string, []string, error) {
 			return nil, nil, l.unresolvedSecret(name, cfg.Runtime == config.RuntimeBox)
 		}
 		env[name] = v
+		names.Secrets = append(names.Secrets, name)
 	}
 	if !acct.IsDefault {
 		if !boxed { // in a box the per-account box home's .claude is the config dir
@@ -1067,6 +1087,7 @@ func (l *AgentLauncher) Build(spec SpawnSpec) ([]string, []string, error) {
 				return nil, nil, fmt.Errorf("launcher: account %q: token secret %s is not resolvable (check secret_sources)", acct.Name, acct.TokenSecret)
 			}
 			env[account.TokenEnv] = v
+			names.AccountToken = true
 		}
 	}
 	if _, ok := env["TERM"]; !ok { // explicit agent.env TERM wins; else default

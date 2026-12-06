@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/culiops/culibox/internal/broker"
+	"github.com/culiops/culibox/internal/config"
 	"github.com/culiops/culibox/internal/mask"
 )
 
@@ -224,8 +225,11 @@ const (
 // spawnEnvParts: "Session <id> got env A, B and secrets C, D (Host)", with
 // "the account token" as the last item when it was passed. The detail is
 // "tier=<box|host> session=<id> env=A,B secrets=C,D account_token=<yes|no>"
-// (cmd/culibox spawnEnvDetail); a cut list keeps its "+N more". nil when the
-// detail is not in that shape, so the caller falls back to the plain line.
+// (cmd/culibox spawnEnvDetail); a cut list keeps its "+N more". The lists are
+// read from the right (account_token, then secrets), so an env key with
+// " secrets=" in it (a row stored before spawnEnvDetail left invalid names out)
+// cannot hide the secrets or the token. nil when the detail is not in that
+// shape, so the caller falls back to the plain line.
 func spawnEnvParts(detail string) []Part {
 	rest, ok := strings.CutPrefix(detail, "tier=")
 	if !ok {
@@ -233,8 +237,8 @@ func spawnEnvParts(detail string) []Part {
 	}
 	tier, rest, ok1 := strings.Cut(rest, " session=")
 	id, rest, ok2 := strings.Cut(rest, " env=")
-	env, rest, ok3 := strings.Cut(rest, " secrets=")
-	secrets, token, ok4 := strings.Cut(rest, " account_token=")
+	rest, token, ok3 := cutLast(rest, " account_token=")
+	env, secrets, ok4 := cutLast(rest, " secrets=")
 	if !ok1 || !ok2 || !ok3 || !ok4 || id == "" {
 		return nil
 	}
@@ -274,26 +278,64 @@ func spawnEnvParts(detail string) []Part {
 	return mergeText(p)
 }
 
+// cutLast is strings.Cut at the last sep.
+func cutLast(s, sep string) (before, after string, found bool) {
+	i := strings.LastIndex(s, sep)
+	if i < 0 {
+		return s, "", false
+	}
+	return s[:i], s[i+len(sep):], true
+}
+
 // spawnEnvGroup is "<label>A, B, +3 more" for a comma list of names, each name
-// an identifier and "+N more" plain; nil for an empty list.
+// an identifier and "+N more" or "+N invalid names" plain; nil for an empty
+// list. An item that is not a valid environment variable name is never shown:
+// it is counted into a "+N invalid name(s)" at the end.
 func spawnEnvGroup(label, list string) []Part {
 	var p []Part
-	for _, n := range strings.Split(list, ",") {
-		if n = strings.TrimSpace(n); n == "" {
-			continue
-		}
+	add := func(part Part) {
 		if len(p) == 0 {
 			p = append(p, txt(label))
 		} else {
 			p = append(p, txt(", "))
 		}
-		if strings.HasPrefix(n, "+") && strings.HasSuffix(n, " more") {
-			p = append(p, txt(n))
-		} else {
-			p = append(p, ident(n))
+		p = append(p, part)
+	}
+	bad := 0
+	for _, n := range strings.Split(list, ",") {
+		if n = strings.TrimSpace(n); n == "" {
+			continue
+		}
+		switch {
+		case spawnEnvMarker(n):
+			add(txt(n))
+		case config.ValidEnvName(n):
+			add(ident(n))
+		default:
+			bad++
 		}
 	}
+	switch {
+	case bad == 1:
+		add(txt("+1 invalid name"))
+	case bad > 1:
+		add(txt("+" + strconv.Itoa(bad) + " invalid names"))
+	}
 	return p
+}
+
+// spawnEnvMarker: "+N more" or "+N invalid name(s)", the counts
+// spawnEnvDetail writes in a list.
+func spawnEnvMarker(n string) bool {
+	rest, ok := strings.CutPrefix(n, "+")
+	if !ok {
+		return false
+	}
+	num, word, ok := strings.Cut(rest, " ")
+	if _, err := strconv.Atoi(num); !ok || err != nil {
+		return false
+	}
+	return word == "more" || word == "invalid name" || word == "invalid names"
 }
 
 // mergeText joins neighbouring plain parts, so the parts stay few and What
