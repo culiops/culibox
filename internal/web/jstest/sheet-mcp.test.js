@@ -1,0 +1,308 @@
+"use strict";
+// #409 Task 6: the phone's ⋯ sheet names the remote MCP servers a box left out, and Allow fills the project's websites box.
+// A vm run of openActionsSheet, sheetMCPRow and pfPhoneAllowHost (app.js) over the fake DOM, beside the real accessmodel.js
+// and accesstab.js (the lines and the confirm are theirs), plus the phone.css rules. The browser check (390x800) is Task 7's.
+const test = require("node:test");
+const assert = require("node:assert");
+const fs = require("node:fs");
+const path = require("node:path");
+const vm = require("node:vm");
+const { Node, EvNode, Text } = require("./fakedom.js");
+
+const STATIC = path.join(__dirname, "..", "static");
+const read = (f) => fs.readFileSync(path.join(STATIC, f), "utf8");
+const tick = () => new Promise((r) => setImmediate(r));
+
+// A top-level function's source, from "function name(" to its closing brace at column 0.
+function fnSrc(file, name) {
+  const src = read(file);
+  const m = new RegExp("^(?:async )?function " + name + "\\(", "m").exec(src);
+  assert.ok(m, name + " is a top-level function of " + file);
+  const end = src.indexOf("\n}\n", m.index);
+  assert.ok(end > m.index, name + " ends at column 0");
+  return src.slice(m.index, end + 2);
+}
+const rulesOf = (css) => [...css.replace(/\/\*[\s\S]*?\*\//g, "").matchAll(/([^{}]+)\{([^{}]*)\}/g)].map((m) => ({ sel: m[1].trim().split(/\s*,\s*/), body: m[2].replace(/\s+/g, " ").trim() }));
+
+const MCPD = (name, host, code, over) => Object.assign({ kind: "mcp", name, reason: "r", host, port: 443, code: code || "not_allowed", allowable: (code || "not_allowed") === "not_allowed" }, over);
+const DROPS = [MCPD("kb", "mcp.example-kb.com"), MCPD("tracker", "mcp.tracker.example.net"), MCPD("plain", "mcp.plain.example.org", "http", { port: 80 })];
+const WORK = { name: "work", aws_connections: ["staging-read"], editable: true, egress_allow: [] };
+const session = (over) => Object.assign({ id: "s1", name: "work-1", agent: "work", runtime: "box", bundle_drops: DROPS }, over);
+
+const classes = (n) => n.className.split(/\s+/).filter(Boolean);
+const buttons = (n) => Array.from(n.querySelectorAll("button"));
+
+// One phone page: the sheet code from app.js, the model and the lines from their own files.
+function page(over) {
+  const doc = { activeElement: null };
+  doc.createElement = (t) => new EvNode(t, doc);
+  doc.createTextNode = (t) => new Text(t);
+  doc.body = doc.createElement("body");
+  const sheetBody = doc.createElement("div");
+  const calls = { closeSheet: 0, allow: [], actions: [], toasts: [], order: [] };
+  const box = {
+    document: doc, window: { innerWidth: 390 }, console, Promise, Array, Map, Set, Event: class { constructor(type, o) { this.type = type; Object.assign(this, o); } },
+    paneViewRenderers: {}, profiles: [WORK], boxRuntime: "runc", calls, sheetBody,
+    openSheet: (build) => { sheetBody.replaceChildren(); build(sheetBody); return true; },
+    closeSheet: () => { calls.closeSheet++; calls.order.push("closeSheet"); },
+    sessionDot: () => ({ cls: "dot" }), tierBadge: () => null, acctBadgeEl: () => null, awsBadgeEl: () => null,
+    terminalTabFor: () => null, sheetMeta: () => ({ cwd: "", started: "" }), shortPath: (p) => p,
+    sheetActions: () => [{ id: "open-terminal", label: "Open terminal", icon: "open-terminal" }, { id: "end", label: "End", icon: "end", danger: true }],
+    menuIconSvg: () => null, runSessionAction: (id, s) => calls.actions.push([id, s.id]),
+    mobileActive: () => true, showToast: (m, o) => calls.toasts.push([m, !!(o && o.error)]),
+    pfvAllowHost: async () => { calls.allow.push(["pfv"]); return "added"; },
+    pfPhoneAllowHost: async (n, h) => { calls.order.push("allow"); calls.allow.push([n, h]); return "added"; },
+  };
+  Object.assign(box, over || {});
+  box.globalThis = box;
+  const ctx = vm.createContext(box);
+  for (const f of ["accessmodel.js", "accesstab.js"]) new vm.Script(read(f), { filename: f }).runInContext(ctx);
+  vm.runInContext([fnSrc("app.js", "openActionsSheet"), fnSrc("app.js", "sheetMCPRow")].join("\n"), ctx);
+  return { box, doc, calls, body: sheetBody, run: (code) => vm.runInContext(code, ctx) };
+}
+const rowsOf = (body) => body.children;
+
+test("openActionsSheet shows one collapsed amber row for coded MCP drops, after the header and meta and before the first action", () => {
+  const p = page();
+  p.box.openActionsSheet(session());
+  const kids = rowsOf(p.body);
+  const at = kids.findIndex((k) => buttons(k).concat(k.tag === "button" ? [k] : []).some((b) => classes(b).includes("mcp-row")));
+  const rows = p.body.querySelectorAll("button.mcp-row");
+  assert.strictEqual(rows.length, 1);
+  const row = rows[0];
+  assert.strictEqual(row.textContent.replace(/^[▸▾]\s*/, ""), "3 MCP servers left out");
+  assert.strictEqual(row.getAttribute("aria-expanded"), "false");
+  assert.ok(classes(row).includes("arow") && classes(row).includes("tone-warn"));
+  assert.strictEqual(p.body.querySelectorAll(".mcp-line").length, 0);
+  assert.ok(classes(kids[0]).includes("shd") && classes(kids[1]).includes("sheet-meta"), "header and meta first");
+  assert.ok(at === 2, "the row is the third child, before the first action");
+  assert.ok(classes(kids[3]).includes("arow") && !classes(kids[3]).includes("mcp-row"), "the actions follow");
+});
+
+test("one left out is the singular word", () => {
+  const p = page();
+  p.box.openActionsSheet(session({ bundle_drops: [DROPS[0]] }));
+  assert.match(p.body.querySelector("button.mcp-row").textContent, /1 MCP server left out$/);
+});
+
+test("no coded drop, a Host session or the old uncoded kind: no row", () => {
+  for (const s of [session({ bundle_drops: [] }), session({ runtime: "host" }), session({ bundle_drops: [{ kind: "mcp", name: "local-stdio", reason: "x" }] }), session({ bundle_drops: undefined })]) {
+    const p = page();
+    p.box.openActionsSheet(s);
+    assert.strictEqual(p.body.querySelectorAll(".mcp-row").length, 0, JSON.stringify(s.runtime) + JSON.stringify(s.bundle_drops));
+    assert.ok(p.body.querySelectorAll(".arow").length === 2, "the actions are drawn");
+  }
+});
+
+test("the sheet row expands in place and collapses again", () => {
+  const p = page();
+  p.box.openActionsSheet(session());
+  const row = p.body.querySelector("button.mcp-row");
+  row.onclick();
+  const open = p.body.querySelector("button.mcp-row");
+  assert.strictEqual(open.getAttribute("aria-expanded"), "true");
+  assert.strictEqual(p.body.querySelectorAll(".mcp-line").length, 3);
+  assert.strictEqual(buttons(p.body).filter((b) => b.textContent === "Allow for this project…").length, 2);
+  assert.strictEqual(p.body.querySelectorAll("button.mcp-row").length, 1, "still one row");
+  assert.strictEqual(p.calls.closeSheet, 0);
+  p.body.querySelector("button.mcp-row").onclick();
+  assert.strictEqual(p.body.querySelector("button.mcp-row").getAttribute("aria-expanded"), "false");
+  assert.strictEqual(p.body.querySelectorAll(".mcp-line").length, 0);
+});
+
+test("Allow then Open closes the sheet, then asks the phone editor", async () => {
+  const p = page();
+  p.box.openActionsSheet(session());
+  p.body.querySelector("button.mcp-row").onclick();
+  buttons(p.body).find((b) => b.textContent === "Allow for this project…").click();
+  const asks = p.body.querySelectorAll(".ac-deny-ask");
+  assert.strictEqual(asks.length, 1);
+  assert.match(asks[0].querySelector("p").textContent, /^Allow mcp\.example-kb\.com for every session of work\? .* kb comes back in the next session\.$/);
+  assert.deepStrictEqual(buttons(asks[0]).map((b) => b.textContent), ["Cancel", "Open work with mcp.example-kb.com filled in"]);
+  assert.strictEqual(p.doc.activeElement, buttons(asks[0])[0], "the keyboard starts on Cancel");
+  assert.strictEqual(p.body.querySelector("button.mcp-row").getAttribute("aria-expanded"), "true", "the sheet stays open while it asks");
+  buttons(asks[0])[1].click();
+  await tick();
+  assert.deepStrictEqual(p.calls.order, ["closeSheet", "allow"]);
+  assert.deepStrictEqual(p.calls.allow, [["work", "mcp.example-kb.com"]]);
+});
+
+test("Cancel closes the confirm and the keyboard goes back to that line's Allow", () => {
+  const p = page();
+  p.box.openActionsSheet(session());
+  p.body.querySelector("button.mcp-row").onclick();
+  buttons(p.body).filter((b) => b.textContent === "Allow for this project…")[1].click();
+  assert.match(p.body.querySelector(".ac-deny-ask p").textContent, /^Allow mcp\.tracker\.example\.net /);
+  buttons(p.body.querySelector(".ac-deny-ask"))[0].click();
+  assert.strictEqual(p.body.querySelectorAll(".ac-deny-ask").length, 0);
+  assert.strictEqual(p.doc.activeElement, buttons(p.body).filter((b) => b.textContent === "Allow for this project…")[1]);
+  assert.strictEqual(p.calls.allow.length, 0);
+});
+
+test("a project that is not editable shows its note and no Allow", () => {
+  const p = page({ profiles: [{ ...WORK, editable: false }] });
+  p.box.openActionsSheet(session());
+  p.body.querySelector("button.mcp-row").onclick();
+  assert.strictEqual(buttons(p.body).filter((b) => b.textContent === "Allow for this project…").length, 0);
+  assert.strictEqual(p.body.querySelector(".ac-ref-note").textContent, "work is set in config.json: add the host to its egress_allow there.");
+});
+
+test("hostile server names and hosts are text in the sheet row", () => {
+  const p = page();
+  p.box.openActionsSheet(session({ bundle_drops: [MCPD("<img src=x onerror=alert(1)>", "<b>h.example.com</b>")] }));
+  p.body.querySelector("button.mcp-row").onclick();
+  assert.ok(p.body.querySelector(".mcp-line").textContent.includes("<img src=x onerror=alert(1)>"));
+  assert.strictEqual(p.body.querySelectorAll("img").length + p.body.querySelectorAll("b").length, 0);
+});
+
+// ---- pfPhoneAllowHost -------------------------------------------------------------------------------------
+
+function editor(over) {
+  const doc = { activeElement: null };
+  const ta = new EvNode("textarea", doc);
+  ta.value = "";
+  ta.scrolled = null;
+  ta.scrollIntoView = (o) => { ta.scrolled = o; };
+  const fired = [];
+  ta.addEventListener("input", (e) => fired.push(e));
+  const calls = { edit: [], closed: [], put: 0 };
+  const box = {
+    Promise, console, Event: class { constructor(type, o) { this.type = type; Object.assign(this, o); } },
+    $: (id) => (id === "pf-egress-allow" ? ta : null),
+    closeDialog: (id) => calls.closed.push(id),
+    editProfile: async (n) => { calls.edit.push(n); if (box.fill !== undefined) ta.value = box.fill; return box.loaded !== false; },
+    api: async () => { calls.put++; },
+  };
+  Object.assign(box, over || {});
+  const ctx = vm.createContext(box);
+  vm.runInContext(fnSrc("app.js", "pfPhoneAllowHost"), ctx);
+  return { box, ta, fired, calls, run: (n, h) => vm.runInContext("pfPhoneAllowHost", ctx)(n, h) };
+}
+
+test("pfPhoneAllowHost appends the host as a new line, unsaved, and fires input", async () => {
+  const e = editor();
+  e.box.fill = "a.example.com\n";
+  assert.strictEqual(await e.run("work", "mcp.example-kb.com"), "added");
+  assert.strictEqual(e.ta.value, "a.example.com\nmcp.example-kb.com");
+  assert.strictEqual(e.fired.length, 1);
+  assert.strictEqual(e.fired[0].bubbles, true);
+  assert.deepStrictEqual(e.calls.edit, ["work"]);
+  assert.strictEqual(e.calls.put, 0, "nothing is saved");
+  assert.strictEqual(JSON.stringify(e.ta.scrolled), JSON.stringify({ block: "center" }));
+  assert.strictEqual(e.ta.doc.activeElement, e.ta);
+  assert.deepStrictEqual(e.calls.closed, ["spawn-modal"]);
+});
+
+test("pfPhoneAllowHost: an empty box gets the host alone; no trailing newline gets one added", async () => {
+  const a = editor();
+  a.box.fill = "";
+  assert.strictEqual(await a.run("work", "h.example.com"), "added");
+  assert.strictEqual(a.ta.value, "h.example.com");
+  const b = editor();
+  b.box.fill = "a.example.com\nb.example.com";
+  await b.run("work", "h.example.com");
+  assert.strictEqual(b.ta.value, "a.example.com\nb.example.com\nh.example.com");
+});
+
+test("pfPhoneAllowHost: the host already on a line is present, and nothing changes", async () => {
+  const e = editor();
+  e.box.fill = "a.example.com\n  mcp.example-kb.com \n";
+  assert.strictEqual(await e.run("work", "mcp.example-kb.com"), "present");
+  assert.strictEqual(e.ta.value, "a.example.com\n  mcp.example-kb.com \n");
+  assert.strictEqual(e.fired.length, 0);
+  const sub = editor();
+  sub.box.fill = "x.mcp.example-kb.com";
+  assert.strictEqual(await sub.run("work", "mcp.example-kb.com"), "added", "a longer host is another host");
+});
+
+test("pfPhoneAllowHost: the editor did not load, or its websites box is disabled: unavailable", async () => {
+  const no = editor();
+  no.box.loaded = false;
+  no.box.fill = "a";
+  assert.strictEqual(await no.run("work", "h.example.com"), "unavailable");
+  assert.strictEqual(no.fired.length, 0);
+  const off = editor();
+  off.ta.disabled = true;
+  off.box.fill = "a";
+  assert.strictEqual(await off.run("work", "h.example.com"), "unavailable");
+  assert.strictEqual(off.ta.value, "a");
+  const blank = editor();
+  assert.strictEqual(await blank.run("", "h.example.com"), "unavailable");
+  assert.strictEqual(await blank.run("work", "  "), "unavailable");
+  assert.deepStrictEqual(blank.calls.edit, []);
+});
+
+// ---- accAllowOpen on the phone ----------------------------------------------------------------------------
+
+function allowPage(over) {
+  const calls = { phone: [], desk: [], toasts: [] };
+  const doc = { activeElement: null, createElement: (t) => new Node(t, null), createTextNode: (t) => new Text(t) };
+  const box = Object.assign({
+    document: doc, window: { innerWidth: 390 }, console, Promise, Array, Map, Set, paneViewRenderers: {},
+    mobileActive: (w) => w <= 700,
+    pfPhoneAllowHost: async (n, h) => { calls.phone.push([n, h]); return box.said || "added"; },
+    pfvAllowHost: async (n, h) => { calls.desk.push([n, h]); return box.said || "added"; },
+    showToast: (m, o) => calls.toasts.push([m, !!(o && o.error)]),
+  }, over || {});
+  const ctx = vm.createContext(box);
+  new vm.Script(read("accesstab.js"), { filename: "accesstab.js" }).runInContext(ctx);
+  return { box, calls, ctx };
+}
+
+test("accAllowOpen on the phone asks pfPhoneAllowHost, not the desktop page", async () => {
+  const p = allowPage();
+  await p.box.accAllowOpen("work", "mcp.example-kb.com");
+  assert.deepStrictEqual(p.calls.phone, [["work", "mcp.example-kb.com"]]);
+  assert.deepStrictEqual(p.calls.desk, []);
+  assert.deepStrictEqual(p.calls.toasts, [], "added needs no word");
+});
+
+test("accAllowOpen on the desktop keeps the desktop page", async () => {
+  const p = allowPage({ window: { innerWidth: 1280 } });
+  await p.box.accAllowOpen("work", "h.example.com");
+  assert.deepStrictEqual(p.calls.desk, [["work", "h.example.com"]]);
+  assert.deepStrictEqual(p.calls.phone, []);
+});
+
+test("accAllowOpen on the phone says why for present and unavailable, in the desktop's words", async () => {
+  const present = allowPage({ said: "present" });
+  await present.box.accAllowOpen("work", "h.example.com");
+  assert.deepStrictEqual(present.calls.toasts, [["h.example.com is already in work's websites. Save it there if it is not saved yet.", false]]);
+  const gone = allowPage({ said: "unavailable" });
+  await gone.box.accAllowOpen("work", "h.example.com");
+  assert.deepStrictEqual(gone.calls.toasts, [["Could not open the project work here.", false]]);
+});
+
+test("accAllowOpen with no phone page and no desktop page says so", async () => {
+  const p = allowPage({ pfPhoneAllowHost: undefined, pfvAllowHost: undefined });
+  await p.box.accAllowOpen("work", "h.example.com");
+  assert.deepStrictEqual(p.calls.toasts, [["The project page is not available here.", true]]);
+});
+
+// ---- phone.css --------------------------------------------------------------------------------------------
+
+const PHONE = read("phone.css");
+const phoneRules = rulesOf(PHONE);
+const phoneRule = (sel) => phoneRules.filter((r) => r.sel.includes(sel)).map((r) => r.body).join(" ");
+
+test("phone.css: a left-out host wraps whole and breaks inside only when it alone is wider than the row", () => {
+  const host = phoneRule("#sheet-modal .mcp-host");
+  assert.match(host, /display: inline-block/);
+  assert.match(host, /max-width: 100%/);
+  assert.match(host, /overflow-wrap: anywhere/);
+  assert.doesNotMatch(host, /white-space: nowrap/);
+  assert.doesNotMatch(phoneRule("#sheet-modal .mcp-line"), /overflow-wrap: anywhere|nowrap/);
+});
+
+test("phone.css: the sheet row is amber, its lines are indented under the label, the confirm has a look", () => {
+  assert.match(phoneRule("#sheet-modal .mcp-row"), /color: var\(--warn-fg\)/);
+  assert.match(phoneRule("#sheet-modal .mcp-lines"), /padding: 0 var\(--sp-4\) var\(--sp-3\) 36px/);
+  assert.ok(phoneRule("#sheet-modal .ac-deny-ask"), "the confirm has a phone rule (desktop.css's sits in the 701px block)");
+  assert.match(phoneRule("#sheet-modal .ac-deny-ask"), /display: flex/);
+  assert.match(phoneRule("#sheet-modal .ac-deny-open"), /white-space: normal/);
+});
+
+test("the sheet body scrolls when the row grows past the screen", () => {
+  const app = rulesOf(read("app.css"));
+  assert.match(app.filter((r) => r.sel.includes("#sheet-modal .sheet-body")).map((r) => r.body).join(" "), /overflow-y: auto/);
+});

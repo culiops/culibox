@@ -397,10 +397,13 @@ function accRefusedBlock(r, s) {
 // accAllowOpen: "Open <project> with <host> filled in": hand the host to the project's editor as a new unsaved row and say why
 // when that cannot be done. The confirm is already closed; this saves nothing.
 async function accAllowOpen(project, host) {
-  if (typeof pfvAllowHost !== "function") { showToast("The project page is not available here.", { error: true }); return; }
+  // The phone has no project page: its editor (app.js pfPhoneAllowHost) takes the host into the websites box (#409).
+  const phone = typeof mobileActive === "function" && typeof window !== "undefined" && mobileActive(window.innerWidth);
+  const ask = phone && typeof pfPhoneAllowHost === "function" ? pfPhoneAllowHost : typeof pfvAllowHost === "function" ? pfvAllowHost : null;
+  if (!ask) { showToast("The project page is not available here.", { error: true }); return; }
   try {
     // "added" needs no word: the new row is on screen. The others would otherwise be silent.
-    const said = await pfvAllowHost(project, host);
+    const said = await ask(project, host);
     if (said === "present") showToast(host + " is already in " + project + "'s websites. Save it there if it is not saved yet.");
     else if (said === "refused") showToast("Settings holds unsaved changes. Save or discard them, then open it again.");
     else if (said === "unavailable") showToast("Could not open the project " + project + " here.");
