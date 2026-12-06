@@ -162,15 +162,19 @@ func (p *Provider) PreviewMCP(includeUser bool, entries []EntryServer, reach Rea
 		user, _ = filterMCPSource(readMCPSource(p.m.opts.MCPFile), DenyAllProber{})
 	}
 	image := map[string]any{}
+	var resolves map[string]bool // the last build's probe of the entries' commands, as SessionMCP uses
 	if dir := p.m.lastDir(); dir != "" {
 		if got, err := readServers(filepath.Join(dir, imageMCPName)); err == nil {
 			image = got
+		}
+		if lock, ok := readLock(dir); ok {
+			resolves = lock.EntryResolves
 		}
 	}
 	for n := range image {
 		delete(user, n)
 	}
-	servers, _ := ComposeSessionMCP(user, image, nil, nil, entries, entryLauncher)
+	servers, _ := ComposeSessionMCP(user, image, resolves, nil, entries, entryLauncher)
 	_, left := LeaveOut(servers, reach)
 	return left, nil
 }

@@ -537,3 +537,62 @@ func TestPreviewMCPNeverProbes(t *testing.T) {
 		t.Fatalf("gone dir: left %+v", left)
 	}
 }
+
+// previewEntryManager has a user url server named like the grafana entry.
+func previewEntryManager(t *testing.T, resolves map[string]bool) *Manager {
+	t.Helper()
+	m, _ := entryManager(t, resolves, []string{"agentbox-env", "mcp-grafana"})
+	if err := os.WriteFile(m.opts.MCPFile, []byte(`{"mcpServers":{"grafana":{"url":"https://g.example.com/"}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return m
+}
+
+func TestPreviewMCPComposesEntriesLikeTheSession(t *testing.T) {
+	entries := []EntryServer{grafanaServer()}
+	refuse := reachRefusing("g.example.com")
+
+	t.Run("a resolved entry replaces the user server of its name", func(t *testing.T) {
+		m := previewEntryManager(t, map[string]bool{"agentbox-env": true, "mcp-grafana": true})
+		p := NewProvider(m)
+		if _, err := m.Ensure(); err != nil {
+			t.Fatal(err)
+		}
+		left, err := p.PreviewMCP(true, entries, refuse)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(left) != 0 {
+			t.Fatalf("left = %+v, want none: the entry replaces the server", left)
+		}
+		sm, err := p.SessionMCP(true, nil, entries, refuse)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if sm.LeftOut != 0 || !strings.Contains(string(sm.Doc), "agentbox-env") {
+			t.Fatalf("session disagrees: %+v %s", sm.Drops, sm.Doc)
+		}
+	})
+
+	t.Run("an entry whose command is missing leaves the user server to be refused", func(t *testing.T) {
+		m := previewEntryManager(t, map[string]bool{"agentbox-env": true})
+		p := NewProvider(m)
+		if _, err := m.Ensure(); err != nil {
+			t.Fatal(err)
+		}
+		left, err := p.PreviewMCP(true, entries, refuse)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(left) != 1 || left[0].Name != "grafana" || left[0].Code != "not_allowed" {
+			t.Fatalf("left = %+v, want grafana left out", left)
+		}
+		sm, err := p.SessionMCP(true, nil, entries, refuse)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if sm.LeftOut != 1 || strings.Contains(string(sm.Doc), "agentbox-env") {
+			t.Fatalf("session disagrees: %+v %s", sm.Drops, sm.Doc)
+		}
+	})
+}
