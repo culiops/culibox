@@ -274,4 +274,11 @@
      (app.css `.pf-check` is as tall as its text, 20px). The GitHub permission rows already ask for the floor. */
   #pf-mode-diff summary { box-sizing: border-box; min-height: var(--tap); padding: 14px 0; }
   .pf-check { min-height: var(--tap); }
+
+  /* --- #414 Task 14: the project editor (P1, spec §12) --- */
+  /* The list's group headings (app.js renderProfileList, li.plist-grp): the Projects and Templates of New session's list, in the
+     editor's own label look (app.css .flab), not a tap target. */
+  .plist-grp { padding: 14px 15px 6px; font-size: 10.5px; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
+  /* The keep-websites question (kit.css .keep-panel) under AWS connections, when the first credential asks it. */
+  #pf-keep { margin-top: 12px; }
 }

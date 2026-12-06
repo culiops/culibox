@@ -390,22 +390,23 @@
         <ul id="pf-list"></ul>
         <span class="grow"></span>
         <div class="plist-foot">
-          <button id="pf-new" type="button" class="btn pri">+ new profile</button>
+          <button id="pf-new" type="button" class="btn pri">+ new project</button>
         </div>
       </div>
       <div class="ped">
-        <div class="lockbar" id="pf-lock" hidden>Built-in profile — read only. Duplicate it to make one you own.</div>
+        <div class="lockbar" id="pf-lock" hidden>Built-in template — read only. Duplicate it to make one you own.</div>
         <div class="frow">
-          <div class="fcol" id="pf-name-col"><label class="flab" for="pf-name">Profile name</label>
-            <input id="pf-name" class="fld" type="text" placeholder="my-profile"></div>
+          <div class="fcol" id="pf-name-col"><label class="flab" for="pf-name">Project name</label>
+            <input id="pf-name" class="fld" type="text" placeholder="my-project"></div>
           <div class="fcol" id="pf-bin-col"><label class="flab" for="pf-bin">Binary</label>
             <input id="pf-bin" class="fld" type="text" list="pf-bins" placeholder="claude"></div>
         </div>
         <datalist id="pf-bins"><option value="claude"></option><option value="bash"></option></datalist>
         <div class="frow">
           <div class="fcol" id="pf-runtime-col">
-            <span class="flab">Default containment</span>
-            <div class="seg" id="pf-runtime" data-value="" role="group" aria-label="Default containment"></div>
+            <span class="flab">New session opens on</span>
+            <div class="seg" id="pf-runtime" data-value="" role="group" aria-label="New session opens on"></div>
+            <p class="tiny mut" id="pf-runtime-why" hidden></p>
             <div class="warnbox" id="pf-runtime-warn" hidden>
               <b>No container.</b> Every session from this profile runs as your user
               with everything you can reach — your whole home, your SSH keys, the Docker
@@ -471,7 +472,6 @@
         </div>
         <div class="frow" id="pf-context-row">
           <div class="fcol"><label class="flab" for="pf-context">Readable host paths</label>
-            <p class="tiny mut" id="pf-context-hint" hidden>needs runtime: box — clear these paths or switch to box</p>
             <textarea id="pf-context" class="fld" rows="3" spellcheck="false" placeholder="/home/you/other-repo/docs"></textarea>
             <p class="tiny mut">One absolute path per line. List a folder rather than a single file where you can: a file replaced on disk (git checkout, most editors) is not seen by a running box. The box can read these, and it has internet access, so never list secrets.</p>
             <p class="warnbox tiny" id="pf-context-warn" role="status" hidden></p></div>
@@ -483,17 +483,16 @@
             <p class="warnbox tiny" id="pf-imports-refused" hidden></p></div>
         </div>
         <div id="pf-awsc-block">
-          <span class="flab">AWS connections (boxed only)</span>
-          <p class="tiny mut" id="pf-awsc-hint" hidden>AWS connections need runtime: box. The host tier cannot contain credentials.</p>
+          <span class="flab">AWS connections</span>
           <p class="tiny mut" id="pf-awsc-note" hidden></p>
           <p class="tiny mut" id="pf-awsc-none" hidden>No AWS connection is defined. <a href="#" class="lnk" data-creds-group="aws">Add one in Credentials › AWS</a>.</p>
           <div id="pf-awsc-list"></div>
           <p class="warnbox tiny" id="pf-awsc-err" role="alert" hidden></p>
           <p class="tiny mut" id="pf-awsc-manage">Manage connections in <a href="#" class="lnk" data-creds-group="aws">Credentials › AWS</a>.</p>
         </div>
+        <div id="pf-keep" hidden></div>
         <div id="pf-aws-block" hidden>
           <span class="flab">AWS (defined on this profile)</span>
-          <p class="tiny mut" id="pf-aws-hint" hidden>AWS needs runtime: box. The host tier cannot contain credentials.</p>
           <div class="pf-sumbox" id="pf-aws-sum">
             <div class="pf-sumline"><span class="mut" id="pf-aws-sum-lab">Defined on this profile:</span> <span id="pf-aws-sum-text"></span></div>
             <p class="tiny mut" id="pf-aws-sum-note">Read only. This profile still runs unchanged until you convert it.</p>
@@ -519,8 +518,7 @@
           <p class="tiny mut" id="pf-aws-done" role="status" hidden></p>
         </div>
         <div id="pf-gh-block">
-          <span class="flab">GitHub (boxed only)</span>
-          <p class="tiny mut" id="pf-gh-hint" hidden>GitHub needs runtime: box. The host tier cannot contain credentials.</p>
+          <span class="flab">GitHub</span>
           <p class="tiny mut" id="pf-gh-noapps" hidden>No GitHub App or GitHub token is defined. <a href="#" class="lnk" data-creds-group="github">Add one in Credentials › GitHub</a>.</p>
           <div id="pf-gh-owners"></div>
           <button id="pf-gh-add" type="button" class="btn">+ owner</button>
@@ -532,7 +530,6 @@
         </div>
         <div id="pf-st-block">
           <span class="flab">Tokens</span>
-          <p class="tiny mut" id="pf-st-hint" hidden>Tokens need runtime: box. The host tier cannot contain credentials.</p>
           <p class="tiny mut" id="pf-st-none" hidden>No token is defined. <a href="#" class="lnk" data-creds-group="tokens">Add one in Credentials › Tokens</a>.</p>
           <div id="pf-st-list"></div>
           <p class="warnbox tiny" id="pf-st-warn">The agent can read this token. It is long-lived and is not revoked when the session ends.</p>

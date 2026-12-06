@@ -106,10 +106,13 @@ test("duplicateProfile clears the saved-mode memory, so no stale switch note nam
   assert.ok(after.indexOf("syncPfMode()") > after.indexOf("pfSavedCopyDir"), "re-synced after the reset");
 });
 
-test("the editor lock closes the work-mode radios too, and syncPfMode runs last", () => {
+test("the editor lock closes the work-mode radios too, and syncPfMode runs after it, then only the keep-websites question", () => {
   assert.match(app, /\.ped input\[type=radio\]/);
   const b = body(app, "syncEditorActions");
-  assert.ok(b.trimEnd().replace(/\}$/, "").trimEnd().endsWith("syncPfMode();"), "syncPfMode() is the last statement");
+  // paintPfKeep (#414 Task 14) only shows or hides Save and fills #pf-keep: it re-enables nothing Desk's lock (syncPfMode) closed.
+  assert.ok(b.trimEnd().replace(/\}$/, "").trimEnd().endsWith("syncPfMode();\n  // Last: the keep-websites question decides whether Save is on screen (its two buttons are the save while it lists websites).\n  paintPfKeep();"),
+    "syncPfMode() then paintPfKeep() end the pass");
+  assert.doesNotMatch(body(app, "paintPfKeep"), /\.disabled = false|classList\.remove\("off"\)/, "paintPfKeep never re-enables a control");
 });
 
 test("the meta reads set cloneUnavailable beside boxRuntime", () => {
@@ -306,4 +309,151 @@ test("renderPfNotHome: the last-merge line has a break opportunity after every s
   const detail = $("pf-nothome").children[0].children[1];
   assert.ok(detail.children.some((n) => n.tag === "wbr"), "wbr nodes, never innerHTML");
   assert.match(detail.textContent, /docs\/handover\/deep\/CLAUDE\.md$/);
+});
+
+// --- #414 Task 14 (R22): the phone editor (the legacy app.js form: readForm, runtimeToSend, saveProfile) gives a Host project access in
+// one save, as the project page does: no block is closed on Host, the save sends runtime "box" (pfAutoBox) and says so (pfMovedLine),
+// and the first credential asks which websites to keep (keephosts.js, D9) unless the draft keeps open access. Run for real over the
+// editor's markup (phoneeditor.js, R7). -----------------------------------------------------------------------------------------
+const { editorPage } = require("./phoneeditor.js");
+const HOSTP = { name: "ops", bin: "claude", runtime: "host", default_cwd: "/home/u/code/ops", rev: "r1" };
+const HOSTP_ROW = { name: "ops", editable: true, runtime: "host", default_cwd: "/home/u/code/ops" };
+const hostPage = (keep, over) => editorPage(Object.assign({ profiles: [HOSTP_ROW], stored: { ops: HOSTP }, awsc: [{ name: "sandbox", label: "Sandbox" }], keep }, over));
+const puts = (pg) => pg.sent.filter((x) => x[0] === "PUT");
+const asks = (pg) => pg.sent.filter((x) => /\/keep-hosts$/.test(x[1]));
+
+test("a Host project: ticking an AWS connection keeps the picker on; readForm sends runtime box; one PUT; the dialog line says why", async () => {
+  const pg = hostPage({ hosts: [], history: true }); // it has run in a box and reached nothing left to keep: no question
+  pg.open("ops");
+  const cb = pg.$("pf-awsc-list").querySelector("input[data-awsc]");
+  assert.strictEqual(cb.disabled, false, "the picker is on for a Host project");
+  pg.tick("sandbox");
+  assert.strictEqual(cb.disabled, false, "and stays on once ticked (no awsFieldsState host rule)");
+  assert.strictEqual(pg.$("pf-awsc-list").querySelector(".pf-st-entry").classList.contains("off"), false);
+  for (const id of ["pf-gh-block", "pf-st-block"]) {
+    assert.ok(pg.$(id).querySelectorAll(".fld, .btn, input[type=checkbox]").every((n) => !n.disabled), id + " is on for a Host project");
+  }
+  const draft = pg.run("readForm()");
+  assert.strictEqual(draft.runtime, "box");
+  assert.deepStrictEqual(Array.from(draft.aws_connections), ["sandbox"]);
+  await pg.flush();
+  assert.strictEqual(pg.$("pf-save").hidden, false);
+  assert.strictEqual(pg.$("pf-save").textContent, "Save", "no Save as host question: the save writes Box");
+  await pg.run("saveProfile()");
+  assert.deepStrictEqual(pg.box.asked, [], "no containment question for a save that writes Box");
+  assert.strictEqual(puts(pg).length, 1);
+  assert.strictEqual(puts(pg)[0][1], "/api/profiles/ops");
+  assert.strictEqual(puts(pg)[0][2].runtime, "box");
+  assert.deepStrictEqual(puts(pg)[0][2].aws_connections, ["sandbox"]);
+  const moved = pg.run('pfMovedLine(["credentials"])');
+  assert.strictEqual(moved, "New session now opens on Box, because this project holds credentials. Host is still one click away.");
+  assert.strictEqual(pg.said[pg.said.length - 1], moved);
+});
+
+test("the first credential with a box history: #pf-keep shows the question and #pf-save is hidden; Save with 1 website sends the host and runtime box in one PUT", async () => {
+  const pg = hostPage({ hosts: [{ host: "pypi.org", count: 520 }], history: true });
+  pg.open("ops");
+  assert.strictEqual(pg.$("pf-keep").hidden, true, "nothing to ask before the first credential");
+  pg.tick("sandbox");
+  assert.strictEqual(pg.$("pf-save").disabled, true, "Save waits for the answer");
+  await pg.flush();
+  assert.strictEqual(asks(pg).length, 1);
+  assert.strictEqual(asks(pg)[0][0], "POST");
+  assert.strictEqual(asks(pg)[0][1], "/api/profiles/ops/keep-hosts");
+  assert.deepStrictEqual(asks(pg)[0][2].aws_connections, ["sandbox"], "asked with the draft");
+  const keep = pg.$("pf-keep");
+  assert.strictEqual(keep.hidden, false);
+  assert.strictEqual(keep.querySelector(".keep-title").textContent, "Keep these websites reachable?");
+  assert.deepStrictEqual(keep.querySelectorAll(".keep-host").map((n) => n.textContent), ["pypi.org"]);
+  assert.strictEqual(pg.$("pf-save").hidden, true, "the question's two buttons are the save");
+  // Another pass keeps the panel (and its ticks) and asks nothing again.
+  pg.run("syncEditorActions()");
+  assert.strictEqual(asks(pg).length, 1);
+  assert.strictEqual(pg.$("pf-save").hidden, true);
+  const save = keep.querySelector(".keep-save");
+  assert.strictEqual(save.textContent, "Save with 1 website");
+  save.click();
+  await pg.flush();
+  assert.strictEqual(puts(pg).length, 1);
+  const body = puts(pg)[0][2];
+  assert.deepStrictEqual(body.egress_allow, ["pypi.org"]);
+  assert.strictEqual(body.runtime, "box");
+  assert.deepStrictEqual(body.aws_connections, ["sandbox"]);
+  assert.strictEqual(pg.said[pg.said.length - 1], pg.run('pfMovedLine(["credentials"])'), "the line names the user's edit, not the kept websites");
+});
+
+test("Save without them saves the credential alone; unticking it hides the question and brings Save back, and a new tick does not ask again", async () => {
+  const pg = hostPage({ hosts: [{ host: "pypi.org", count: 3 }, { host: "ghcr.io", count: 1 }], history: true });
+  pg.open("ops");
+  pg.tick("sandbox");
+  await pg.flush();
+  const cb = pg.$("pf-awsc-list").querySelector("input[data-awsc]");
+  cb.checked = false;
+  cb.dispatchEvent({ type: "change" });
+  assert.strictEqual(pg.$("pf-keep").hidden, true);
+  assert.strictEqual(pg.$("pf-save").hidden, false);
+  pg.tick("sandbox");
+  assert.strictEqual(asks(pg).length, 1, "asked once per load of the form");
+  assert.strictEqual(pg.$("pf-save").hidden, true);
+  pg.$("pf-keep").querySelector(".keep-without").click();
+  await pg.flush();
+  assert.strictEqual(puts(pg).length, 1);
+  assert.strictEqual(puts(pg)[0][2].egress_allow, undefined);
+  assert.strictEqual(puts(pg)[0][2].runtime, "box");
+});
+
+test("no box history: the one-line D9 text, Save stays and saves; a failed ask: the muted line, Save stays", async () => {
+  const none = hostPage({ hosts: [], history: false });
+  none.open("ops");
+  none.tick("sandbox");
+  await none.flush();
+  assert.strictEqual(none.$("pf-keep").hidden, false);
+  assert.match(none.$("pf-keep").textContent, /^Keep these websites reachable\?This project has not run in a box yet, so there is nothing to keep\./);
+  assert.strictEqual(none.$("pf-keep").querySelectorAll("button").length, 0);
+  assert.strictEqual(none.$("pf-save").hidden, false);
+  assert.strictEqual(none.$("pf-save").disabled, false);
+  await none.run("saveProfile()");
+  assert.strictEqual(puts(none).length, 1);
+  const failed = hostPage(new Error("no answer"));
+  failed.open("ops");
+  failed.tick("sandbox");
+  await failed.flush();
+  assert.strictEqual(failed.$("pf-keep").textContent, "Could not check which websites this project's box reached, so this saves without keeping any.");
+  assert.strictEqual(failed.$("pf-save").hidden, false);
+  assert.strictEqual(failed.$("pf-save").disabled, false);
+});
+
+test("the first credential of a project that keeps open access to websites: no question, the plain save", async () => {
+  const open = { name: "web", bin: "claude", runtime: "box", default_cwd: "/home/u/code/web", egress_open: true, rev: "r1" };
+  const pg = editorPage({ profiles: [{ name: "web", editable: true, runtime: "box", egress_open: true }], stored: { web: open }, awsc: [{ name: "sandbox" }], keep: { hosts: [{ host: "pypi.org", count: 1 }], history: true } });
+  pg.open("web");
+  pg.tick("sandbox");
+  await pg.flush();
+  assert.strictEqual(asks(pg).length, 0);
+  assert.strictEqual(pg.$("pf-keep").hidden, true);
+  assert.strictEqual(pg.$("pf-save").hidden, false);
+  await pg.run("saveProfile()");
+  assert.strictEqual(puts(pg)[0][2].egress_open, true);
+  assert.deepStrictEqual(pg.said.filter(Boolean), [], "already on Box: no moved line");
+});
+
+test("readable folders on a Host project: the row stays, and a path saves the project as Box with the moved line", async () => {
+  const pg = hostPage({ hosts: [], history: true });
+  pg.open("ops");
+  assert.strictEqual(pg.$("pf-context-row").hidden, false);
+  pg.$("pf-context").value = "/home/u/docs";
+  pg.run("syncEditorActions()");
+  assert.strictEqual(pg.$("pf-context-row").hidden, false);
+  await pg.run("saveProfile()");
+  assert.strictEqual(puts(pg)[0][2].runtime, "box");
+  assert.deepStrictEqual(puts(pg)[0][2].context_paths, ["/home/u/docs"]);
+  assert.strictEqual(pg.said[pg.said.length - 1], pg.run('pfMovedLine(["folders it can read"])'));
+});
+
+test("Desk keeps its folder and credentials fixed on the phone: the AWS picker stays off", () => {
+  const desk = { name: "desk", bin: "claude", runtime: "box", default_cwd: "/home/u/Desk", rev: "r1" };
+  const pg = editorPage({ profiles: [{ name: "desk", desk: true, editable: true, runtime: "box", default_cwd: "/home/u/Desk" }], stored: { desk }, awsc: [{ name: "sandbox" }] });
+  pg.open("desk");
+  assert.strictEqual(pg.$("pf-awsc-list").querySelector("input[data-awsc]").disabled, true);
+  assert.strictEqual(pg.$("pf-keep").hidden, true);
 });

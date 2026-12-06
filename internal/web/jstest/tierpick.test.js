@@ -1628,12 +1628,11 @@ test("the start line carries the Git LFS line when the check says lfs", () => {
   assert.strictEqual(lfs[0].textContent, "Git LFS files arrive as pointer files.");
 });
 
-test("no start line when Start makes, uses and changes no project: a project with its copy, a dialog case, a non-git folder, the phone, no box layer", () => {
+test("no start line when Start makes, uses and changes no project: a project with its copy, a dialog case, a non-git folder, no box layer", () => {
   const cases = [
     { profile: ASSETS13, cwd: "/home/u/box-clones/culilab-assets", spawnWsCheck: check13("/home/u/code/culilab-assets") },
     { profile: { name: "work", editable: true, default_cwd: "/home/u/code/work" }, cwd: "/home/u/code/other", spawnWsCheck: check13("/home/u/code/other") },
     { profile: TPL13, cwd: "/home/u/notes", spawnWsCheck: { git_repo: "" } },
-    { profile: TPL13, cwd: "/home/u/code/newproj1", spawnWsCheck: check13("/home/u/code/newproj1"), desktop: false },
     { profile: TPL13, cwd: "/home/u/code/newproj1", spawnWsCheck: check13("/home/u/code/newproj1"), boxRuntime: "" },
     // Fix round 1 (I1): no copy can be made, so no line may promise one (spawnCopyPossible): a linked worktree, a folder in the repo
     // at home (and a check with no home verdict), and the home repo itself, where a Template on ~ must not become the plan either.
@@ -1665,15 +1664,93 @@ test("tierPick on the clone card does not start anything when Start needs no dia
 });
 
 // --- fix round 1: the line on screen (R26) and the reach of the project Start runs (R27) ------------------------------------------
-test("tierStartLineShown: the start line on screen without its LFS line, and nothing while it is hidden (the phone)", () => {
+test("tierStartLineShown: the start line on screen without its LFS line, and nothing while it is hidden", () => {
   const pg = tpStartPage({ profile: TPL13, cwd: "/home/u/code/newproj1", profiles: [TPL13], spawnWsCheck: check13("/home/u/code/newproj1", { git_lfs: true }) });
   pg.run("renderTierPick()");
   assert.strictEqual(pg.run("tierStartLineShown()"), "Starting makes the project newproj1: a git repo runs in a box as a private copy (kept in ~/box-clones/newproj1).");
   pg.run('tierPick("host")');
   assert.strictEqual(pg.run("tierStartLineShown()"), "");
-  const phone = tpStartPage({ profile: TPL13, cwd: "/home/u/code/newproj1", profiles: [TPL13], spawnWsCheck: check13("/home/u/code/newproj1"), desktop: false });
-  phone.run("renderTierPick()");
-  assert.strictEqual(phone.run("tierStartLineShown()"), "");
+});
+
+// --- R28 (Task 14): the phone draws the same start line under its seg -----------------------------------------------------------
+// The phone has no cards: Box on its seg with a git folder the project's copy is not of is the clone card that converts (its Start is
+// refused in place, needs_copy, and makes, uses or converts the project). The same workspace check (spawnWsCheck, which the phone asks
+// too) and the same plan (cdStartPlan) paint the same words in the same #tp-start-line, which sits right under the seg on the phone.
+test("R28: the phone paints the start line under its seg on Box: make, use and convert, the same words; none on Host", () => {
+  const make = tpStartPage({ profile: TPL13, cwd: "/home/u/code/newproj1", profiles: [TPL13, OPS13, ASSETS13], spawnWsCheck: check13("/home/u/code/newproj1", { git_lfs: true }), desktop: false });
+  make.run("renderTierPick()");
+  assert.strictEqual(make.line.hidden, false);
+  assert.strictEqual(make.run("tierStartLineShown()"), "Starting makes the project newproj1: a git repo runs in a box as a private copy (kept in ~/box-clones/newproj1).");
+  assert.strictEqual(make.line.querySelector("b").textContent, "newproj1");
+  assert.strictEqual(make.line.querySelector("div").textContent, "Git LFS files arrive as pointer files.");
+  const use = tpStartPage({ profile: TPL13, cwd: "/home/u/code/culilab-assets", profiles: [TPL13, ASSETS13], spawnWsCheck: check13("/home/u/code/culilab-assets"), desktop: false });
+  use.run("renderTierPick()");
+  assert.strictEqual(use.run("tierStartLineShown()"), "Starting uses the project culilab-assets (its private copy).");
+  // A Host project: its seg opens on Host (no line); Box on the seg is the convert, as the desktop's clone card.
+  const ops = tpStartPage({ profile: OPS13, cwd: "/home/u/code/ops", profiles: [TPL13, OPS13], spawnWsCheck: check13("/home/u/code/ops", { suggested: "/home/u/box-clones/claude-ops" }), desktop: false });
+  ops.seg.dataset.value = "host";
+  ops.run("renderTierPick()");
+  assert.strictEqual(ops.line.hidden, true, "Host: Start changes nothing about the project");
+  ops.run("setSegValue($('runtime-seg'), 'box'); tierSegChanged('box')"); // a tap on the seg's Box
+  assert.strictEqual(ops.line.hidden, false);
+  assert.strictEqual(ops.line.textContent, "Starting on Box makes claude-ops open on Box from now on (private copy kept in ~/box-clones/claude-ops). Host stays one click away.");
+  ops.run("setSegValue($('runtime-seg'), 'host'); tierSegChanged('host')");
+  assert.strictEqual(ops.line.hidden, true);
+  assert.strictEqual(ops.run("tierStartLineShown()"), "");
+});
+
+test("R28: no line on the phone where the desktop draws none: a project with its copy, a dialog case, no copy possible, private copies off, no check yet", () => {
+  const cases = [
+    { profile: ASSETS13, cwd: "/home/u/code/culilab-assets", spawnWsCheck: check13("/home/u/code/culilab-assets") },
+    { profile: { name: "work", editable: true, default_cwd: "/home/u/code/work" }, cwd: "/home/u/code/other", spawnWsCheck: check13("/home/u/code/other") },
+    { profile: TPL13, cwd: "/home/u/code/wt", spawnWsCheck: check13("/home/u/code/wt", { git_worktree: true }) },
+    { profile: TPL13, cwd: "/home/u/code/newproj1", spawnWsCheck: check13("/home/u/code/newproj1"), cloneUnavailable: "private copies are off" },
+    { profile: TPL13, cwd: "/home/u/code/newproj1", spawnWsCheck: null },
+    { profile: TPL13, cwd: "/home/u/code/newproj1", spawnWsCheck: check13("/home/u/code/newproj1"), boxRuntime: "" },
+  ];
+  for (const c of cases) {
+    const pg = tpStartPage(Object.assign({ profiles: [TPL13, ASSETS13], desktop: false }, c));
+    pg.line.hidden = false;
+    pg.line.textContent = "stale";
+    pg.run("renderTierPick()");
+    assert.strictEqual(pg.line.hidden, true, JSON.stringify(c));
+    assert.strictEqual(pg.run("tierStartLineShown()"), "");
+  }
+});
+
+test("R28: the phone's cards stay unpainted and its seg untouched: the line is the only thing the check adds there", () => {
+  const pg = tpStartPage({ profile: TPL13, cwd: "/home/u/code/newproj1", profiles: [TPL13], spawnWsCheck: check13("/home/u/code/newproj1"), desktop: false });
+  pg.run("renderTierPick()");
+  assert.strictEqual(pg.pick.dataset.value, "box", "the cards (hidden on a phone) are drawn without the check: no git there");
+  assert.ok(!pg.calls.some((c) => c[0] === "setSegValue"), "the seg is not set from here");
+  assert.strictEqual(pg.run("tierConvertNow()"), false, "the submit's card path stays the desktop's");
+  assert.strictEqual(pg.run("tierBlock()"), "", "nothing blocks Start on the phone");
+  assert.strictEqual(pg.run("tierPhoneConvertNow()"), true);
+});
+
+test("R27 on the phone: Start uses another project, and What it gets shows that project's credentials", () => {
+  const assets = { ...ASSETS13, aws_connections: ["prod-admin"] };
+  const pg = tpReachPage({
+    profile: TPL13, cwd: "/home/u/code/culilab-assets", profiles: [TPL13, assets], spawnWsCheck: check13("/home/u/code/culilab-assets"),
+    awscEntries: [{ name: "prod-admin", full_access: true }], desktop: false,
+  });
+  pg.ctx.window.innerWidth = 390;
+  vm.runInContext(appFnSrc("spawnPhoneGitRepo"), pg.ctx);
+  pg.run("renderTierPick()");
+  assert.strictEqual(pg.line.textContent, "Starting uses the project culilab-assets (its private copy).");
+  const danger = pg.reach.querySelectorAll(".tone-danger");
+  assert.ok(danger.length > 0 && danger[0].textContent.startsWith("AWS prod-admin (full access)"), pg.reach.textContent);
+  assert.doesNotMatch(pg.reach.textContent, /made when you start/, "its copy exists");
+  assert.strictEqual(pg.run("currentProfile().name"), "claude", "the Template stays in the form");
+  // A make shows the Template's own reach, with the copy Start makes.
+  const tpl = { ...TPL13, tokens: ["tpl-token"] };
+  const mk = tpReachPage({ profile: tpl, cwd: "/home/u/code/newproj1", profiles: [tpl, assets], spawnWsCheck: check13("/home/u/code/newproj1"), awscEntries: [], desktop: false });
+  mk.ctx.window.innerWidth = 390;
+  vm.runInContext(appFnSrc("spawnPhoneGitRepo"), mk.ctx);
+  mk.run("renderTierPick()");
+  assert.match(mk.reach.textContent, /tpl-token/);
+  assert.match(mk.reach.textContent, /made when you start/);
+  assert.doesNotMatch(mk.reach.textContent, /prod-admin/);
 });
 
 test("R27: Start uses another project: What it gets shows that project's credentials, a full-access AWS connection in the danger tone", () => {

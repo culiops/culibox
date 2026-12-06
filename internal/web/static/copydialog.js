@@ -100,7 +100,7 @@ function cdNewProfileLine(source, name, repo, creds) {
 const cdAlreadyLead = "Already working on private copies of this repo:";
 
 // cdAlreadyLine: the profiles that already work on private copies of this repo, so the user can pick one of them instead.
-// The plain line is the phone's and Restart's: the desktop's New session shows Use buttons instead (copyDialogAsk).
+// The plain line is Restart's: New session (the desktop and the phone, R28) shows Use buttons instead (copyDialogAsk).
 function cdAlreadyLine(names) {
   return cdAlreadyLead + " " + (names || []).join(", ") + ". Pick one of them in New session to use its copy.";
 }
@@ -219,7 +219,7 @@ function cdStartPlan(o) {
 }
 
 // cdQuietStart: R26. Start makes, uses or converts the project with no copy dialog only when the line under the cards said so before
-// Start: `shown` is the start line on screen (tierStartLineShown; "" when none, as on the phone until it draws one), and it must be this
+// Start: `shown` is the start line on screen (tierStartLineShown; "" when none: no check yet, Host, or no plan), and it must be this
 // plan's line, made at submit from the live list. A stale line (the list changed since it was painted) or none asks, and the dialog
 // says the change in project words. choose and dialog always ask.
 function cdQuietStart(plan, shown) {
@@ -523,8 +523,8 @@ async function cdMeasure(repo, dir, sizes) {
 
 // copyDialogAsk: the conversion dialog once. o = {profile, profileName, home, dir, ackAsked, note, hostOk, sizes}. Resolves
 // {outcome: "confirm"|"host"|"cancel"|"use", dir, ack}. "host" only for a folder nothing here can convert, when Host is on offer.
-// o.useOk (the desktop's New session only): the profiles already copying this repo are Use buttons, not a plain line; a press closes
-// the dialog and answers {outcome: "use", profile}.
+// o.useOk (New session's, on the desktop and the phone; Restart passes none): the profiles already copying this repo are Use buttons,
+// not a plain line; a press closes the dialog and answers {outcome: "use", profile}.
 // The estimate is read for the location in the field, again 400 ms after it is edited; Start stays off until it says the copy fits.
 // o.sizes (a Map, repo -> full estimate) keeps the repo's measured sizes across the dialog's openings: once the repo is measured, an
 // edit of the location asks only for the free space there. A newer request aborts the one still out, and closing the dialog
@@ -665,7 +665,7 @@ async function copyDialogAsk(refusal, o) {
 // meanwhile asks again with the next free one), and the repo is not measured again (o.sizes).
 // o.shown (New session's Start): the start line on screen. When it is this plan's line (cdQuietStart, R26), make, use and convert go
 // with no dialog once the copy is measured and none of the dialog's checks needs the user (cdNeedsDialog); after one quiet try, every
-// later turn asks. Otherwise (no line, as on the phone; a stale line; Restart, which sends none) every plan asks, and use reads as
+// later turn asks. Otherwise (no line on screen; a stale line; Restart, which sends none) every plan asks, and use reads as
 // choose.
 // o = {profileName, profile, home, hostOk, useOk, shown}; o.profile is the ProfileView (editable, source, runtime, default_cwd).
 async function copyDialogRun(refusal, o) {

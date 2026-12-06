@@ -1620,7 +1620,6 @@
     #pf-imports-row[hidden] { display: none; }
     #pf-imports-list { margin: 4px 0 8px; overflow-wrap: anywhere; }
     #pf-imports-warn, #pf-imports-refused { white-space: pre-line; overflow-wrap: anywhere; }
-    #pf-context-hint { margin: 0 0 8px; }
     /* Work mode: two cards, stacked full width on a phone (the desktop page puts
        them side by side). The copy card dims, with its reason, when it cannot be
        picked here. */
@@ -1650,10 +1649,10 @@
        the host tier (or a lock) closes it; the hint says why. */
     #pf-awsc-block { margin-top: 14px; }
     #pf-awsc-block > .flab { display: block; margin-bottom: 6px; }
-    #pf-awsc-hint, #pf-awsc-note, #pf-awsc-none, #pf-awsc-manage { margin: 0 0 8px; }
+    #pf-awsc-note, #pf-awsc-none, #pf-awsc-manage { margin: 0 0 8px; }
     #pf-aws-block { margin-top: 14px; }
     #pf-aws-block > .flab { display: block; margin-bottom: 6px; }
-    #pf-aws-hint, #pf-aws-removed, #pf-aws-done { margin: 0 0 8px; }
+    #pf-aws-removed, #pf-aws-done { margin: 0 0 8px; }
     /* The legacy inline binding: a read-only summary, then Convert / Remove. The
        confirm opens under it, in place (no browser dialog). */
     .pf-sumbox { display: flex; flex-direction: column; gap: 10px; padding: 12px 14px; border: 1px solid var(--border); background: var(--bg); min-width: 0; }
@@ -1674,7 +1673,7 @@
        with the rest of the editor. */
     #pf-gh-block { margin-top: 14px; }
     #pf-gh-block > .flab { display: block; margin-bottom: 6px; }
-    #pf-gh-hint, #pf-gh-noapps { margin: 0 0 8px; }
+    #pf-gh-noapps { margin: 0 0 8px; }
     .pf-gh-owner { align-items: flex-start; }
     .pf-gh-owner .fcol.app { flex: 0 0 150px; }
     .pf-gh-owner .fcol.repos { flex: 2; }
@@ -1693,7 +1692,7 @@
     /* The Network block (egress hosts, open mode) follows Tokens with the same spacing. */
     #pf-net-block { margin-top: 14px; }
     #pf-net-block > .flab { display: block; margin-bottom: 6px; }
-    #pf-st-hint, #pf-st-none { margin: 0 0 8px; }
+    #pf-st-none { margin: 0 0 8px; }
     .pf-st-group { display: block; margin: 8px 0 2px; }
     .pf-st-entry { align-items: flex-start; margin-bottom: 6px; }
     /* A closed AWS picker row dims whole (the Tokens picker dims only its box). */

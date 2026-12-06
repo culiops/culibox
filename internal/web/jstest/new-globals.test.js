@@ -20,7 +20,9 @@ const NEW_GLOBALS = {
     // Task 13: renderTierPick paints the start line; tierPick reads the plan before it asks the dialog.
     tierStartPlan: "function", tierStartLine: "function",
     // Task 13 fix round 1: app.js's spawnNeedsCopy reads the line on screen (R26); spawnpanel.js's reach reads the planned project (R27).
-    tierStartLineShown: "function", tierPlannedProfile: "function" },
+    tierStartLineShown: "function", tierPlannedProfile: "function",
+    // Task 14 (R28): the phone's start line; spawnpanel.js's reach reads the planned project on the phone too.
+    tierPhoneConvertNow: "function" },
   // Task 6: app.js's submit calls spawnOwnLoginToSend; tierpick.js draws Change from spawnOwnLoginView and opens it with spawnOwnLoginToggle.
   "spawnpanel.js": { spawnOwnLoginToSend: "function", spawnOwnLoginView: "function", spawnOwnLoginToggle: "function" },
   // Task 9: profilepage.js, credentials.js and the phone editor call these bare; keephosts.js reads accessmodel.js's accSharedHost at run time.
@@ -175,4 +177,34 @@ test("copydialog.js defines the Start plan and the rollback as page globals, and
   ctx.api = async (p, o) => { sent.push(p + " " + o.method); return null; };
   assert.strictEqual(await vm.runInContext("cdRollback({ name: 'p', rev: 'r' })", ctx), true);
   assert.deepStrictEqual(sent, ["/api/profiles/p?rev=r DELETE"]);
+});
+
+// Task 14 (R6): the names app.js calls bare, with EVERY local script of index.html run in one context in page order, as the browser
+// runs them: a later script cannot shadow one, and a name the page never sees (only under module.exports) is caught. No module system.
+// A script that reaches the DOM or another browser API as it loads stops there, as it would on a page without one: its functions are
+// declared before it runs. Only a browser global may stop a script: a name of the page that is missing at load time is a load-order bug.
+test("app.js's new globals are functions with every page script loaded in page order (vm, no require)", () => {
+  const html = fs.readFileSync(path.join(STATIC, "index.html"), "utf8");
+  const files = [];
+  for (const m of html.matchAll(/<script\s+src="\/([^"?#]+\.js)"/g)) if (!m[1].startsWith("vendor/") && !files.includes(m[1])) files.push(m[1]);
+  assert.ok(files.length > 100, "found the page scripts");
+  assert.ok(files.indexOf("keephosts.js") < files.indexOf("app.js") && files.indexOf("profileform.js") < files.indexOf("app.js"));
+  const ctx = vm.createContext({});
+  const BROWSER = /^(document|window|navigator|location|localStorage|sessionStorage|TextEncoder|TextDecoder|matchMedia|requestAnimationFrame|fetch|setTimeout|setInterval|performance|ResizeObserver|MutationObserver|addEventListener) is not defined$/;
+  const stopped = [];
+  for (const f of files) {
+    try {
+      new vm.Script(fs.readFileSync(path.join(STATIC, f), "utf8"), { filename: f }).runInContext(ctx, { timeout: 5000 });
+    } catch (e) {
+      stopped.push(f);
+      assert.ok(e && e.name === "ReferenceError" && BROWSER.test(e.message), f + " stopped on " + (e && e.message));
+    }
+  }
+  assert.ok(stopped.includes("app.js"), "app.js's own wiring needs the DOM");
+  assert.strictEqual(vm.runInContext("typeof module + typeof require", ctx), "undefinedundefined", "the context has no module system");
+  for (const name of ["pfGroups", "pfKind", "tierPhoneLines", "spawnOwnLoginToSend", "cdStartPlan", "cdRollback", "cdRollbackOK",
+    "pfAutoBox", "pfMovedLine", "pfHostLock", "pfHostLockLine", "keepTrigger", "keepFetch", "keepModel", "keepMerge", "keepPanel",
+    "tierPhoneConvertNow"]) {
+    assert.strictEqual(vm.runInContext("typeof " + name, ctx), "function", name);
+  }
 });

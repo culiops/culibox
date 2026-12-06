@@ -153,6 +153,7 @@ function page(over) {
     spawnCwdFor: () => "/home/u/infra", shortPath: (p) => p.replace("/home/u", "~"),
     spawnOwnLoginPicked: () => [],
     spawnPhoneGitRepo: () => "",
+    tierPhoneConvertNow: () => false, // R28: the phone's start plan (tierpick.js); none unless a test gives one
     spawnWsCheck: null, copyDialogModel, cdRefusalFromCheck, // spawnCopyPossible below is app.js's own, over the dialog's own verdict
     iconOf: () => "", ICON_REACH: {}, uiIcon: () => new Node("svg"),
     spawnBoxGate, spawnReachNeedsBox, REACH_TITLE, reachNeedsYou,

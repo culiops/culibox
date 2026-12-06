@@ -366,7 +366,9 @@ test("the CLONE-MODE doc says Start makes a project named after the repo folder 
   assert.match(doc, /the project that Start made is deleted again/);
   // R26, R27 (fix round 1): the dialog when no line said it, the phone's dialog, and the reach of another project.
   assert.match(doc, /no line was shown, or the project list changed since it was drawn/);
-  assert.match(doc, /On the phone, which shows no line under its cards yet, the copy dialog then opens/);
+  // R28 (Task 14): the phone draws the same line under its seg.
+  assert.match(doc, /On the phone, the same line sits under the Containment choice/);
+  assert.doesNotMatch(doc, /which shows no line under its cards yet/);
   assert.match(doc, /"What it gets" shows that project's credentials/);
   assert.doesNotMatch(doc, /named `<profile>-<repo folder>`|It names the profile it changes|Use a separate profile|"Not in the copy" line/);
 });
@@ -418,9 +420,9 @@ test("Use <profile> leaves the form as picking that profile would, and the works
   }
 });
 
-test("spawnNeedsCopy asks for Use buttons on the desktop only and adopts the profile without starting; Restart asks for none", () => {
+test("spawnNeedsCopy asks for Use buttons on the desktop and the phone (R28) and adopts the profile without starting; Restart asks for none", () => {
   const app = read("app.js");
-  assert.match(fnSource(app, "spawnNeedsCopy"), /hostOk: tierHostState\(prof\)\.ok, useOk: drawerDesktop\(\), shown: tierStartLineShown\(\)/);
+  assert.match(fnSource(app, "spawnNeedsCopy"), /hostOk: tierHostState\(prof\)\.ok, useOk: true, shown: tierStartLineShown\(\)/);
   assert.match(fnSource(app, "spawnNeedsCopy"), /if \(r\.use\) \{\s*(?:\/\/[^\n]*\s*)*spawnAdoptProfile\(r\.use, true\);/);
   assert.doesNotMatch(fnSource(app, "restartNeedsCopy"), /useOk/);
 });
@@ -829,4 +831,81 @@ test("a second Start while the first one's project is being made is ignored (no 
   assert.deepStrictEqual(out.log.filter((x) => x[0] === "start"), []);
   assert.strictEqual(out.box.spawnBusy, false);
   assert.strictEqual(out.log[out.log.length - 1][0], "gate");
+});
+
+// --- R28 (Task 14): a phone Start on a repo that has one project uses it; it never makes <repo>-2 -------------------------------------
+// The real submit path at phone width: app.js's submit handler, spawnNeedsCopy and spawnCopyPossible; tierpick.js's spawnWhere (the
+// seg), tierConvertNow, tierStartLine and tierStartLineShown; copydialog.js's copyDialogRun and cdStartPlan; spawnpreview.js's pfKind.
+// The start line is painted by tierStartLine from the workspace check, as the phone paints it under its seg. The server is a stub: a
+// start of the Template on the git folder is refused needs_copy with api.go's body, the next start is made.
+function phoneStartPage(o) {
+  const repo = "/home/u/code/culilab-assets";
+  const assets = { name: "culilab-assets", editable: true, clone_of: repo, default_cwd: "/home/u/box-clones/culilab-assets" };
+  const needsCopy = () => Object.assign(new Error("a git repo boxes as a private copy"), {
+    status: 400, code: "needs_copy",
+    body: { error: "a git repo boxes as a private copy", code: "needs_copy", repo, suggested: "/home/u/box-clones/claude", worktree: false, inside: false, lfs: false, git_home: false },
+  });
+  const pg = submitPage({ desktop: false, card: false, fails: [needsCopy] });
+  const { Node: FNode, Text: FText } = require("./fakedom.js");
+  const doc = { createElement: (t) => new FNode(t, doc), createTextNode: (x) => new FText(x) };
+  const line = new FNode("div", doc);
+  line.hidden = true;
+  const seg = new FNode("div", doc);
+  seg.dataset.value = "box";
+  const asks = [];
+  const reqs = [];
+  const box = pg.box;
+  const $ = box.$;
+  const spawnSession = box.spawnSession;
+  Object.assign(box, {
+    document: doc, cwd: repo, cloneUnavailable: "", awscEntries: [], spawnWsCheck: { git_repo: repo, git_worktree: false, git_inside: false, git_home: false, suggested: "/home/u/box-clones/claude" },
+    profiles: [{ name: "claude", source: "builtin", editable: false, bin: "claude" }, assets],
+    window: { HOME_DIR: "/home/u", shellProfile: "" },
+    $: (id) => (id === "tp-start-line" ? line : id === "runtime-seg" ? seg : id === "tierpick" ? { dataset: { value: "box" } } : $(id)),
+    segValue: (el) => (el && el.dataset && el.dataset.value) || "",
+    renderSpawnReach() {}, syncSpawnPreview() {}, tierPick() {}, setSegValue() {}, tierSegChanged() {},
+    spawnSession: (req, opts) => { reqs.push(JSON.parse(JSON.stringify(req))); return spawnSession(req, opts); },
+  });
+  const ctx = vm.createContext(box);
+  // spawnpreview.js for pfKind (cdStartPlan reads it); the page's stand-ins above are put back over what it defines (spawnHotkeyAction...).
+  const stubs = Object.assign({}, box);
+  new vm.Script(read("spawnpreview.js"), { filename: "spawnpreview.js" }).runInContext(ctx);
+  Object.assign(box, stubs);
+  const tp = read("tierpick.js");
+  const real = ["spawnWhere", "tierConvertNow", "spawnCwdFor"].map((n) => fnSource(tp, n))
+    .concat(["spawnNeedsCopy", "spawnCopyPossible"].map((n) => fnSource(read("app.js"), n))).join("\n");
+  new vm.Script(real + "\ncopyDialogAsk = async (r, a) => { asked(a); return answer(a); };", { filename: "phone start" }).runInContext(ctx);
+  box.asked = (a) => asks.push(a);
+  box.answer = o && o.answer ? o.answer : () => ({ outcome: "cancel", dir: "", ack: false });
+  if (!o || o.line !== false) vm.runInContext("tierStartLine()", ctx);
+  return Object.assign(pg, { line, asks, reqs });
+}
+
+test("R28: a phone Start on a repo with one project uses that project quietly (the line said so): no new project, no dialog", async () => {
+  const pg = phoneStartPage();
+  assert.strictEqual(pg.line.hidden, false, "the phone paints the start line under its seg");
+  assert.strictEqual(pg.line.textContent, "Starting uses the project culilab-assets (its private copy).");
+  await pg.submit();
+  assert.strictEqual(pg.asks.length, 0, "no dialog");
+  assert.deepStrictEqual(pg.reqs.map((r) => r.agent), ["claude", "culilab-assets"], "refused in place, then the project's own copy");
+  assert.deepStrictEqual(pg.reqs[1], { agent: "culilab-assets", cwd: "/home/u/box-clones/culilab-assets", runtime: "box", clone: true });
+  assert.deepStrictEqual(pg.log.filter((x) => x[0] === "api"), [], "nothing saved: no POST /api/profiles, no culilab-assets-2");
+  assert.ok(!pg.box.profiles.some((p) => p.name === "culilab-assets-2"));
+  assert.ok(pg.log.some((x) => x[0] === "closed"), "the session started");
+});
+
+test("R28: with no line on screen (no check yet, a stale list) the phone asks, and its chooser offers Use culilab-assets, not only a new project", async () => {
+  const pg = phoneStartPage({ line: false });
+  assert.strictEqual(pg.line.hidden, true);
+  await pg.submit();
+  assert.strictEqual(pg.asks.length, 1);
+  assert.strictEqual(pg.asks[0].useOk, true, "the Use button, as on the desktop");
+  assert.deepStrictEqual(Array.from(pg.asks[0].repoProfiles), ["culilab-assets"]);
+  assert.deepStrictEqual(pg.log.filter((x) => x[0] === "api"), [], "backing out saves nothing");
+  // Use culilab-assets: the form takes the project and nothing is made; the next Start runs it.
+  const use = phoneStartPage({ line: false, answer: () => ({ outcome: "use", dir: "", ack: false, profile: "culilab-assets" }) });
+  await use.submit();
+  assert.deepStrictEqual(use.log.filter((x) => x[0] === "adopt").map((x) => x[1]), ["culilab-assets"]);
+  assert.deepStrictEqual(use.log.filter((x) => x[0] === "api"), []);
+  assert.deepStrictEqual(use.reqs.map((r) => r.agent), ["claude"], "the refused start only; the user presses Start again");
 });

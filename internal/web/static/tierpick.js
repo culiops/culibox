@@ -286,28 +286,39 @@ function tierEl(tag, cls, text) {
 }
 
 // tierGitNow: what the workspace check found for the folder in the field ({repo, worktree, inside}), null for a folder that is not
-// git or no check yet. The phone asks too (R2) but its answer feeds only the box line and the reach box (spawnPhoneGitRepo): this
-// stays desktop-read, so the phone's cards and Start still see no git and a git folder is refused at Start and opens the same dialog.
+// git or no check yet. The phone asks too (R2): its answer feeds the box line and the reach box (spawnPhoneGitRepo) and the start line
+// (tierPhoneConvertNow, R28), never its cards or its Start gate, so a git folder is still refused at a phone Start (needs_copy) and the
+// plan the line said is done from there.
 function tierGitNow() {
   const c = typeof spawnWsCheck !== "undefined" ? spawnWsCheck : null;
   return c && typeof c.git_repo === "string" && c.git_repo !== "" ? { repo: c.git_repo, worktree: c.git_worktree === true, inside: c.git_inside === true } : null;
 }
 
 // tierConvertNow: Start would send a clone from a profile with no copy yet, so the private-copy dialog comes first (desktop cards).
+// The submit's card path reads it: the phone's Start keeps its own way in (a needs_copy refusal), tierPhoneConvertNow.
 function tierConvertNow() {
   const el = $("tierpick");
   return !!el && drawerDesktop() && boxRuntime !== "" &&
     tierConvert({ profile: currentProfile(), cwd: getCwd(), home: window.HOME_DIR || "", git: tierGitNow(), pick: el.dataset.value });
 }
 
+// tierPhoneConvertNow: the phone's form of tierConvertNow (R28). The phone has no cards: Box on its seg with a git folder the project's
+// copy is not of is the clone card that converts there (the server refuses the start in place, needs_copy, and Start makes, uses or
+// converts the project, app.js spawnNeedsCopy). Read from the same workspace check (tierGitNow). Never with private copies off on this
+// instance (the desktop's clone card is off then), and never on the desktop.
+function tierPhoneConvertNow() {
+  return !drawerDesktop() && boxRuntime !== "" && !cloneUnavailable && spawnWhere().runtime === "box" &&
+    tierConvert({ profile: currentProfile(), cwd: getCwd(), home: window.HOME_DIR || "", git: tierGitNow(), pick: "clone" });
+}
+
 // tierStartPlan: what Start does with the project for the git folder of the live dialog (copydialog.js cdStartPlan, #414 spec 7), from
-// the workspace check's answer and the profile list; null when Start needs no plan (not the clone card, no git folder, a project that
-// already has its copy, the phone, no box layer) and when no copy can be made at all (a linked worktree, a folder in the repo at home:
-// app.js's spawnCopyPossible, the rule the reach box keeps too), so nothing promises one. copydialog.js and app.js load after this
-// file: their names are read when this runs.
+// the workspace check's answer and the profile list; null when Start needs no plan (not the clone card, or the phone's seg not on Box;
+// no git folder, a project that already has its copy, no box layer) and when no copy can be made at all (a linked worktree, a folder in
+// the repo at home: app.js's spawnCopyPossible, the rule the reach box keeps too), so nothing promises one. copydialog.js and app.js
+// load after this file: their names are read when this runs.
 function tierStartPlan() {
   const check = typeof spawnWsCheck !== "undefined" ? spawnWsCheck : null;
-  if (!check || !tierConvertNow() || !spawnCopyPossible()) return null;
+  if (!check || !(tierConvertNow() || tierPhoneConvertNow()) || !spawnCopyPossible()) return null;
   const refusal = cdRefusalFromCheck(check);
   if (!refusal) return null;
   const prof = currentProfile() || {};
@@ -317,7 +328,8 @@ function tierStartPlan() {
   return Object.assign(plan, { lfs: refusal.lfs === true });
 }
 
-// tierStartLine: the muted line under the cards (#tp-start-line, mock-D1) that says before Start what Start does with the project: makes
+// tierStartLine: the muted line under the cards (#tp-start-line, mock-D1; on the phone it sits right under the seg, R28, as the cards
+// are not drawn there) that says before Start what Start does with the project: makes
 // it, uses it or converts it, the name in bold; then "Git LFS files arrive as pointer files." when the repo uses LFS. Hidden and empty
 // when Start makes and changes no project, and for choose and dialog, whose dialog says it. "What it gets" is drawn again with it, so
 // the two always describe the same plan (R27: the project Start runs).
@@ -336,8 +348,8 @@ function tierStartLine() {
   if (typeof renderSpawnReach === "function") renderSpawnReach();
 }
 
-// tierStartLineShown: the start line on screen as the user reads it, without the LFS line under it; "" while it is hidden (the phone,
-// another card, no plan). R26: Start is quiet only when this is the line of the plan it runs (copydialog.js cdQuietStart).
+// tierStartLineShown: the start line on screen as the user reads it, without the LFS line under it; "" while it is hidden (another card,
+// Host on the phone's seg, no plan). R26: Start is quiet only when this is the line of the plan it runs (copydialog.js cdQuietStart).
 function tierStartLineShown() {
   const el = $("tp-start-line");
   if (!el || el.hidden) return "";
@@ -697,6 +709,6 @@ if (typeof module !== "undefined" && module.exports) {
   module.exports = {
     TP_KEYS, TP_NO_CARD, tierLeaves, tierConvert, tierGitRepo, tierWhere, tierSamePath, tierWhy, tierHostState, tierCloneState, tierPreselect, tierOpensOn, tierOpensOnText, tierModel, tierVmFetch,
     tierHostDrops, tierHostKeeps, tierHostGuardrail, tierHostFullAccess,
-    tierUsesParts, tierUsesText, tierLeftOutLine, tierPhoneLines, TP_CHANGE, tierStartPlan, tierStartLine, tierStartLineShown, tierPlannedProfile,
+    tierUsesParts, tierUsesText, tierLeftOutLine, tierPhoneLines, TP_CHANGE, tierStartPlan, tierStartLine, tierStartLineShown, tierPlannedProfile, tierPhoneConvertNow,
   };
 }

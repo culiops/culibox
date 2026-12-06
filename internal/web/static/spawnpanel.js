@@ -383,7 +383,8 @@ function renderSpawnReach() {
   }
   const acct = !$("spawn-account-row").hidden ? $("spawn-account").value : "";
   const w = spawnWhere(); // clone is the card's: false drops the copy's rows, true adds Work home, absent (the phone) is the profile's
-  const convertNow = w.clone === true && tierConvertNow();
+  // The phone's Box on a git folder converts as the desktop's clone card does (tierPhoneConvertNow, R28): the same plan, the same rows.
+  const convertNow = (w.clone === true && tierConvertNow()) || tierPhoneConvertNow();
   // R27: Start runs another project than the one in the form (it uses that project's copy, or converts a Template's one project for
   // this repo): its credentials are what the session gets, so the box shows them, a full-access connection in the danger tone.
   const planned = convertNow ? tierPlannedProfile() : null;
@@ -394,14 +395,15 @@ function renderSpawnReach() {
   const copyOf = convertNow && !(planned && planned.used) && spawnCopyPossible() ? shortPath(tierGitRepo(tierGitNow())) : "";
   const cwd = planned && planned.used && p.default_cwd ? p.default_cwd : spawnCwdFor(w); // a used project starts in its copy
   // The phone has no cards: for a git folder its Start is refused and the private-copy dialog makes the copy (app.js spawnNeedsCopy),
-  // so its rows are the same copy rows.
-  const phoneRepo = spawnPhoneGitRepo();
+  // so its rows are the same copy rows. A project Start uses (R27) has its copy already: its own rows, as on the desktop.
+  const used = !!planned && planned.used;
+  const phoneRepo = used ? "" : spawnPhoneGitRepo();
   const input = {
     profile: p,
     chosen: acct, // the account on screen names the row; the profile keeps its own pin for what the login rule can know (#384)
     accounts: accountsCache,
     tier: spawnCurrentTier(),
-    clone: phoneRepo ? true : w.clone,
+    clone: phoneRepo || used ? true : w.clone,
     copyOf: phoneRepo ? shortPath(phoneRepo) : copyOf,
     cwd: shortPath(cwd),
     cwdFull: cwd,

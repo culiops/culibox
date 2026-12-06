@@ -205,3 +205,58 @@ test("editProfile answers whether the profile was loaded", () => {
   assert.match(b, /loaded = false;/);
   assert.match(b, /return loaded;/);
 });
+
+// --- #414 Task 14 (P1, spec §12): "New session opens on", Box or Host, with the project page's Host rule. Run for real over the
+// editor's markup (phoneeditor.js, R7); the source pins above stay. ---------------------------------------------------------------
+const { editorPage } = require("./phoneeditor.js");
+const WORK = { name: "work", bin: "claude", runtime: "box", aws_connections: ["prod"], egress_allow: ["pypi.org"], clone_of: "/home/u/code/work", default_cwd: "/home/u/box-clones/work", rev: "r1" };
+const WORK_ROW = { name: "work", editable: true, runtime: "box", aws_connections: ["prod"], host_guardrail: ["AWS prod"], egress_allow: ["pypi.org"], clone_of: "/home/u/code/work", default_cwd: "/home/u/box-clones/work" };
+const OPS = { name: "ops", bin: "claude", runtime: "host", default_cwd: "/home/u/code/ops", rev: "r1" };
+const OPS_ROW = { name: "ops", editable: true, runtime: "host", default_cwd: "/home/u/code/ops" };
+const segButtons = (pg) => pg.$("pf-runtime").querySelectorAll("button");
+
+test("#pf-runtime is labelled New session opens on, with the choices Box and Host", () => {
+  const pg = editorPage({ profiles: [OPS_ROW], stored: { ops: OPS } });
+  pg.open("ops");
+  const col = pg.$("pf-runtime-col");
+  assert.strictEqual(col.querySelector(".flab").textContent, "New session opens on");
+  assert.strictEqual(pg.$("pf-runtime").getAttribute("aria-label"), "New session opens on");
+  assert.deepStrictEqual(segButtons(pg).map((b) => b.textContent), ["Box", "Host"]);
+  assert.deepStrictEqual(segButtons(pg).map((b) => b.dataset.segvalue), ["box", "host"]);
+});
+
+test("a work view: Host is off, with pfHostLockLine(credentials, websites, a private copy) under the seg and as its title; the seg shows Box", () => {
+  const pg = editorPage({ profiles: [WORK_ROW], stored: { work: WORK }, awsc: [{ name: "prod" }] });
+  pg.open("work");
+  const line = pg.run('pfHostLockLine(["credentials", "websites", "a private copy"])');
+  const host = segButtons(pg)[1];
+  assert.strictEqual(host.disabled, true, "after the lock loop of syncEditorActions, which re-enables every seg button");
+  assert.strictEqual(host.title, line);
+  assert.strictEqual(pg.$("pf-runtime-why").hidden, false);
+  assert.strictEqual(pg.$("pf-runtime-why").textContent, line);
+  assert.strictEqual(line, "Box, because this project has credentials, websites and a private copy. Host is one click away in New session.");
+  assert.strictEqual(pg.run('segValue($("pf-runtime"))'), "box");
+  // Any later pass keeps it off (an AWS tick runs syncEditorActions again).
+  pg.run("syncEditorActions()");
+  assert.strictEqual(host.disabled, true);
+});
+
+test("a plain Host project keeps Host: on, no reason; a Box project with nothing box-only may switch to Host, and Save asks first (containmentConfirm)", async () => {
+  const pg = editorPage({ profiles: [OPS_ROW], stored: { ops: OPS } });
+  pg.open("ops");
+  const host = segButtons(pg)[1];
+  assert.strictEqual(host.disabled, false);
+  assert.strictEqual(host.title, "");
+  assert.strictEqual(pg.$("pf-runtime-why").hidden, true);
+  assert.strictEqual(pg.run('segValue($("pf-runtime"))'), "host");
+  const box = { name: "plain", bin: "claude", runtime: "box", default_cwd: "/home/u/code/plain", rev: "r1" };
+  const pb = editorPage({ profiles: [{ name: "plain", editable: true, runtime: "box", default_cwd: "/home/u/code/plain" }], stored: { plain: box } });
+  pb.open("plain");
+  segButtons(pb)[1].click();
+  assert.strictEqual(pb.$("pf-save").textContent, "Save…", "the save asks");
+  await pb.run("saveProfile()");
+  assert.deepStrictEqual(pb.box.asked, ["Save as host"]);
+  const puts = pb.sent.filter((x) => x[0] === "PUT");
+  assert.strictEqual(puts.length, 1);
+  assert.strictEqual(puts[0][2].runtime, "host");
+});

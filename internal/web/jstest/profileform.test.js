@@ -5,7 +5,7 @@
 // is the whole point of the control.
 const test = require("node:test");
 const assert = require("node:assert");
-const { editorState, saveTarget, duplicateDraft, saveLabel, duplicateName, containmentConfirm, segValue, setSegValue, awsFieldsState, segFromRuntime, runtimeToSend, profileNeedsBox, replyableToSend, contextPathsFromText, contextPathsToText, contextWarningsText, contextRowState, autoReturnToSend, mergeHomeToSend, egressAllowFromText, egressAllowToText, egressToSend, withRev, withSchema, schemaPin, staleSave, profileSourceLabel, profileListLabels, deletePath, withSavedRev } =
+const { editorState, saveTarget, duplicateDraft, saveLabel, duplicateName, containmentConfirm, segValue, setSegValue, awsFieldsState, segFromRuntime, runtimeToSend, profileNeedsBox, replyableToSend, contextPathsFromText, contextPathsToText, contextWarningsText, autoReturnToSend, mergeHomeToSend, egressAllowFromText, egressAllowToText, egressToSend, withRev, withSchema, schemaPin, staleSave, profileSourceLabel, profileListLabels, deletePath, withSavedRev } =
   require("../static/profileform.js");
 
 test("a new profile can be saved but not deleted or duplicated", () => {
@@ -86,12 +86,12 @@ test("a segmented control's value round-trips through its container", () => {
   assert.strictEqual(segValue({ dataset: {} }), "");
 });
 
-test("the AWS block is off on a locked profile and on the host tier, never re-enabled by either", () => {
-  assert.deepStrictEqual(awsFieldsState(false, ""), { disabled: false, hint: false });
-  assert.deepStrictEqual(awsFieldsState(false, "host"), { disabled: true, hint: true });
-  // a locked box profile is disabled, but the hint is about the tier, not the lock
-  assert.deepStrictEqual(awsFieldsState(true, ""), { disabled: true, hint: false });
-  assert.deepStrictEqual(awsFieldsState(true, "host"), { disabled: true, hint: true });
+test("the credential blocks are off on a locked profile only: a Host project takes them, and the save moves it to Box (#414 D2)", () => {
+  assert.deepStrictEqual(awsFieldsState(false), { disabled: false });
+  assert.deepStrictEqual(awsFieldsState(true), { disabled: true });
+  // The tier no longer closes them (the phone editor passed it as a second argument): a Host project is offered every block.
+  assert.deepStrictEqual(awsFieldsState(false, "host"), { disabled: false });
+  assert.deepStrictEqual(awsFieldsState(true, "host"), { disabled: true });
 });
 
 test("the editor lights the tier the profile really runs on", () => {
@@ -107,6 +107,18 @@ test("the editor always sends the tier it shows", () => {
   assert.strictEqual(runtimeToSend("host", "box", true), "host");
   assert.strictEqual(runtimeToSend("", "host", true), "host");
   assert.strictEqual(runtimeToSend("", "", true), "");
+});
+
+// #414 Task 14: runtimeToSend keeps the pick the seg shows, Host included, whatever the profile holds; the move to Box of a Host project
+// given a box-only item is pfAutoBox's, run after it on the whole draft (readForm), so the two rules stay apart.
+test("runtimeToSend keeps an explicit pick; moving a Host project that holds a box-only item to Box is pfAutoBox's", () => {
+  const holds = { aws_connections: ["sandbox"] };
+  assert.strictEqual(runtimeToSend("host", "host", true, holds), "host");
+  assert.strictEqual(runtimeToSend("host", "", true, holds), "host");
+  assert.strictEqual(runtimeToSend("box", "host", true, {}), "box");
+  const { pfAutoBox } = require("../static/profileform.js");
+  assert.strictEqual(pfAutoBox(Object.assign({ runtime: runtimeToSend("host", "host", true, holds) }, holds)).doc.runtime, "box");
+  assert.strictEqual(pfAutoBox({ runtime: runtimeToSend("host", "host", true, {}) }).doc.runtime, "host", "nothing box-only: Host stays");
 });
 
 test("with no box layer, an unset tier lit as box stays unset", () => {
@@ -209,6 +221,7 @@ function runReadForm(loaded) {
     pfEnvRows: [],
     pfLoaded: loaded,
     ACCT_DEFAULT: "",
+    pfAutoBox: require("../static/profileform.js").pfAutoBox, // #414 Task 14: readForm sends a Host project holding a box-only item as Box
   };
   const guard = new Proxy(env, {
     has: () => true,
@@ -451,17 +464,11 @@ test("context warnings come from the save response body, safely absent", () => {
   assert.strictEqual(contextWarningsText(undefined), "");
 });
 
-test("readable host paths: hidden on an empty host profile, flagged on a filled one", () => {
-  // A boxed profile always shows the row, with no hint.
-  assert.deepStrictEqual(contextRowState("box", ""), { hidden: false, hint: false });
-  assert.deepStrictEqual(contextRowState("box", "/a"), { hidden: false, hint: false });
-  assert.deepStrictEqual(contextRowState("", "/a"), { hidden: false, hint: false });
-  // Host with nothing listed: nothing to say, the row hides.
-  assert.deepStrictEqual(contextRowState("host", ""), { hidden: true, hint: false });
-  assert.deepStrictEqual(contextRowState("host", "  \n \n"), { hidden: true, hint: false });
-  // Host with paths: the server will refuse the save, so the row stays visible
-  // with the "needs runtime: box" hint instead of hiding the conflict.
-  assert.deepStrictEqual(contextRowState("host", "/a\n"), { hidden: false, hint: true });
+// #414 D2: readable folders no longer hide on a Host project (the save moves it to Box, pfAutoBox), so the row has no tier rule left:
+// contextRowState went with it. The row itself is pinned where it runs (workmode-wiring.test.js, phoneeditor.js).
+test("readable host paths have no tier rule left: contextRowState is gone", () => {
+  assert.strictEqual(require("../static/profileform.js").contextRowState, undefined);
+  assert.doesNotMatch(fs.readFileSync(path.join(__dirname, "..", "static", "profileform.js"), "utf8"), /function contextRowState/);
 });
 
 test("autoReturnToSend: only an unticked switch is sent", () => {

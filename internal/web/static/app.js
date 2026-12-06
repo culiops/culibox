@@ -4865,16 +4865,16 @@ function renderPfOptions(current) {
     return row;
   }));
 }
-// renderPfRuntime builds the containment .seg. Which directories are
+// renderPfRuntime builds the "New session opens on" .seg: Box or Host (#414 spec §12). Which directories are
 // selectable depends on the tier, and Save's caption depends on it too (see
 // profileform.js's saveLabel), so both are re-derived the moment it changes —
 // leaving either behind is how a workspace that voids the box, or a stale
-// Save caption, gets left on screen.
+// Save caption, gets left on screen. Host is off when New session opens the project on Box anyway (syncPfHostLock).
 function renderPfRuntime(value) {
   const el = $("pf-runtime");
   buildSeg(el, [
-    { value: "box", label: "box" },
-    { value: "host", label: "host", danger: true },
+    { value: "box", label: "Box" },
+    { value: "host", label: "Host", danger: true },
   ], value || "box", (v) => {
     $("pf-runtime-warn").hidden = v !== "host";
     renderPfWorkspaceOptions(pfCwdValue($("pf-cwd").value, $("pf-cwd-custom").value));
@@ -4882,6 +4882,26 @@ function renderPfRuntime(value) {
     syncEditorActions();
   });
   $("pf-runtime-warn").hidden = (value || "") !== "host";
+  syncPfHostLock();
+}
+// syncPfHostLock: the project page's Host rule (#359, pfv-workspace.js pfwTierField): Host is off whenever the one preselect rule opens
+// the project on Box anyway (profileform.js pfHostLock over its list row), with the reason (pfHostLockLine) under the seg and as the
+// button's title. A draft (New, Duplicate) has no list row: Host is on. Run again after syncEditorActions' lock loop, which re-enables
+// every seg button, so the two cannot disagree.
+function syncPfHostLock() {
+  const view = profiles.find((x) => x.name === selectedProfileName()) || null;
+  const lock = view ? pfHostLock(view) : [];
+  const why = lock.length ? pfHostLockLine(lock) : "";
+  const host = Array.from($("pf-runtime").querySelectorAll("button")).find((b) => b.dataset.segvalue === "host");
+  if (host) {
+    if (why) {
+      host.disabled = true;
+      host.classList.add("off");
+    }
+    host.title = why;
+  }
+  $("pf-runtime-why").textContent = why;
+  $("pf-runtime-why").hidden = !why;
 }
 // renderPfAccount fills the profile's Agent account select. The default
 // account is value "" (a profile with no account stored). It paints from the
@@ -5468,10 +5488,13 @@ function fillForm(p) {
   $("pf-base").value = p.base || "inherit";
   pfStoredRuntime = p.runtime || "";
   pfLoaded = p;
+  // A new load asks its own keep-websites question (paintPfKeep): the answer for the form it replaces does not carry over.
+  pfKeep = null;
   // A profile naming no tier runs on the instance default; /api/profiles has
-  // already resolved it, so the seg lights the tier it really runs on.
-  const resolved = (profiles.find((x) => x.name === p.name) || {}).runtime;
-  renderPfRuntime(segFromRuntime(p.runtime, resolved));
+  // already resolved it, so the seg lights the tier it really runs on. With Host off for the project (pfHostLock) it lights Box,
+  // where New session opens it, and a save writes that (the project page's rule).
+  const row = profiles.find((x) => x.name === p.name) || {};
+  renderPfRuntime(pfHostLock(row).length ? "box" : segFromRuntime(p.runtime, row.runtime));
   renderPfAccount(p.account || "");
   $("pf-args").value = (p.args || []).join("\n");
   pfEnvRows = envRows(p);
@@ -5556,20 +5579,15 @@ function syncEditorActions() {
   nm.classList.toggle("off", st.nameLocked);
   nm.disabled = st.nameLocked;
   nm.title = st.nameLocked ? "A saved profile's name is fixed. Duplicate it to use another name." : "";
-  $("pf-save").textContent = saveLabel(segValue($("pf-runtime")));
-  // Readable host paths only mean something inside a box, so the host tier hides
-  // an empty row. A filled one stays visible with its "needs runtime: box" hint:
-  // readForm still sends the text and the server refuses it, so the paths must
-  // stay where the user can clear them (contextRowState).
-  const ctxRow = contextRowState(segValue($("pf-runtime")), $("pf-context").value);
-  $("pf-context-row").hidden = ctxRow.hidden;
-  $("pf-context-hint").hidden = !ctxRow.hint;
+  // After the lock loop above, which re-enabled every seg button: Host is off where New session opens the project on Box anyway.
+  syncPfHostLock();
+  // The caption follows what Save writes (readForm): a Host project given a box-only item is saved as Box and asks nothing (#414 D2).
+  $("pf-save").textContent = saveLabel(readForm().runtime === "host" ? "host" : "box");
   // After the lock loop above, which re-enabled the imports checkbox too.
   paintPfImports();
-  // After the lock loop above, which re-enabled every .fld: the AWS blocks are
-  // also closed by the host tier, and this is the only pass that knows both.
-  const aws = awsFieldsState(st.locked, segValue($("pf-runtime")));
-  $("pf-aws-hint").hidden = !aws.hint;
+  // After the lock loop above, which re-enabled every .fld: the credential blocks close on the lock only. A Host project is offered
+  // them, and the save that adds one moves it to Box (readForm, pfAutoBox).
+  const aws = awsFieldsState(st.locked);
   // A profile binds AWS inline or by named connections, never both: an inline
   // binding closes the picker until it is converted or removed (awscExclusiveState).
   // The picker also closes on the lock and the host tier, like the Tokens block.
@@ -5595,31 +5613,30 @@ function syncEditorActions() {
   for (const row of $("pf-awsc-list").querySelectorAll(".pf-st-entry")) {
     row.classList.toggle("off", aws.disabled || excl.pickerDisabled);
   }
-  $("pf-awsc-hint").hidden = !aws.hint;
   $("pf-awsc-note").textContent = excl.pickerDisabled ? excl.note : "";
   $("pf-awsc-note").hidden = !excl.pickerDisabled || aws.disabled;
   syncPfAwsAck();
-  // The GH block closes on exactly the same terms (lock, host tier).
+  // The GH block closes on exactly the same terms (the lock).
   for (const f of $("pf-gh-block").querySelectorAll(".fld, .btn, input[type=checkbox], .seg button")) {
     f.classList.toggle("off", aws.disabled);
     f.disabled = aws.disabled;
   }
-  $("pf-gh-hint").hidden = !aws.hint;
   // And so does the Tokens block.
   for (const f of $("pf-st-block").querySelectorAll(".fld, .btn, input[type=checkbox]")) {
     f.classList.toggle("off", aws.disabled);
     f.disabled = aws.disabled;
   }
-  $("pf-st-hint").hidden = !aws.hint;
   // The Network block is a box-tier setting: hidden on host, locked like the rest.
   $("pf-net-block").hidden = segValue($("pf-runtime")) === "host";
   for (const f of $("pf-net-block").querySelectorAll(".fld, input[type=checkbox]")) {
     f.classList.toggle("off", aws.disabled);
     f.disabled = aws.disabled;
   }
-  // Last: the lock loop above re-enabled every radio, and this is the pass that
+  // Last but one: the lock loop above re-enabled every radio, and this is the pass that
   // knows the tier, the instance and the lock together.
   syncPfMode();
+  // Last: the keep-websites question decides whether Save is on screen (its two buttons are the save while it lists websites).
+  paintPfKeep();
 }
 // pfMode: the work mode the editor shows. A disabled radio that is checked still
 // matches :checked, so a copy profile on a host seg or a copy-less instance
@@ -5839,7 +5856,66 @@ function readForm() {
   // egress, a readable folder or a private copy, and those keys are set above.
   const rt = runtimeToSend(segValue($("pf-runtime")), pfStoredRuntime, !metaLoaded || !!boxRuntime, p);
   if (rt) p.runtime = rt;
-  return p;
+  // A Host or tier-less project that holds credentials, folders it can read, websites or a private copy is sent as Box in this same
+  // save (#414 D2, profileform.js pfAutoBox): the server refuses those without an explicit box, and the phone's blocks are on for a Host
+  // project. The seg keeps the pick it shows (runtimeToSend); saveProfile says when the save moved it.
+  return pfAutoBox(p).doc;
+}
+// --- the first credential keeps the websites (#414 D9, keephosts.js), as the project page's Access block asks it ----------------
+// pfKeep: the question's state for the form on screen ({state: "loading" | "ready" | "failed", model, ticked}), null until the form's
+// draft first takes the saved project from no binding to one. fillForm forgets it. pfKeepSig: what #pf-keep shows, so a pass that
+// changes nothing does not rebuild the panel (its ticks and the focus stay).
+let pfKeep = null;
+let pfKeepSig = "";
+// pfKeepAsk: the state when `draft` (readForm's) is the saved project's first binding and cuts its network (keepTrigger: not with open
+// access to websites), else null. The ask goes out the first time, once per load of the form: removing the binding and adding it again
+// does not ask again (profilepage.js pfvKeepSync). A draft that is not saved yet (New, Duplicate) has no box history to ask about.
+function pfKeepAsk(draft) {
+  const name = selectedProfileName();
+  if (!name || !pfLoaded || !keepTrigger(pfLoaded, draft)) return null;
+  if (pfKeep) return pfKeep;
+  const k = { state: "loading", model: null, ticked: null };
+  pfKeep = k;
+  keepFetch(name, draft).then((reply) => {
+    k.model = keepModel(reply);
+    k.ticked = keepTicked(k.model);
+    k.state = "ready";
+  }, () => { k.state = "failed"; }).then(() => {
+    // The whole pass, not the panel alone: Save, off while the question was out, is the lock's again.
+    if (pfKeep === k) syncEditorActions();
+  });
+  return k;
+}
+// paintPfKeep: the question in #pf-keep, under AWS connections, and Save following it: hidden while the question lists websites (its
+// "Save with N websites" and "Save without them" are the save then), off while it is asked (bounded, keepFetch). With no box history
+// it is the title and one line, and Save stays; a failed ask is one muted line, and Save stays. The last step of syncEditorActions,
+// which has set Save's own state by then.
+function paintPfKeep() {
+  const slot = $("pf-keep");
+  if (!slot) return;
+  const k = pfKeepAsk(readForm());
+  const shown = !!k && k.state === "ready" && k.model.state !== "skip";
+  const sig = !k ? "" : shown ? "ready:" + k.model.state + ":" + k.model.rows.map((r) => r.host).join(",") : k.state;
+  if (sig !== pfKeepSig) {
+    pfKeepSig = sig;
+    const kids = [];
+    if (k && k.state === "failed") {
+      const note = document.createElement("p");
+      note.className = "keep-note";
+      note.textContent = KEEP_FAILED;
+      kids.push(note);
+    } else if (shown) {
+      kids.push(keepPanel(k.model, { onSave: (hosts) => saveProfile(hosts), onWithout: () => saveProfile([]) }, k.ticked));
+    }
+    slot.replaceChildren(...kids);
+    slot.hidden = kids.length === 0;
+  }
+  const save = $("pf-save");
+  save.hidden = shown && k.model.state === "list";
+  if (k && k.state === "loading") {
+    save.disabled = true;
+    save.classList.add("off");
+  }
 }
 // These three run while #settings-modal is open, so their errors go to the
 // dialog's own inline line. A toast is fixed-position and paints beneath a modal
@@ -5848,8 +5924,20 @@ function readForm() {
 function pfSaveError(msg) {
   setDialogError("settings-modal", msg);
 }
-async function saveProfile() {
-  const p = readForm();
+// saveProfile: the form's Save, and the keep-websites question's two buttons (keep: the websites ticked for "Save with N websites",
+// [] for "Save without them"; a click on #pf-save passes its event, which is no answer).
+async function saveProfile(keep) {
+  const keepHosts = Array.isArray(keep) ? keep : null;
+  // A question on screen is answered by its own buttons (Save is hidden then, and off while it is asked): the plain Save never goes
+  // past it, so a first credential is never saved unasked.
+  const k = keepHosts ? null : pfKeepAsk(readForm());
+  if (k && (k.state === "loading" || (k.state === "ready" && k.model.state === "list"))) return;
+  let p = readForm();
+  // The save moves a Host project to Box (readForm, pfAutoBox): the line after it names what the user's own edit holds, before the
+  // kept websites join it (the project page's rule).
+  const moved = segValue($("pf-runtime")) === "host" && p.runtime === "box" ? pfMovedLine(pfBoxReasons(p)) : "";
+  // The websites the question kept go into egress_allow in this same save.
+  if (keepHosts && keepHosts.length) p = keepMerge(p, keepHosts);
   setDialogError("settings-modal", "");
   $("pf-stale").hidden = true;
   if (!p.name || !p.bin) { pfSaveError("Name and Command are required."); return; }
@@ -5872,8 +5960,9 @@ async function saveProfile() {
   const target = saveTarget(selectedProfile, p.name, profiles.map((x) => x.name));
   if (target.error) { pfSaveError(target.error); return; }
   // Containment is the one field whose consequence is worth naming before it is
-  // written. box needs no question; host gives up the whole point of the box.
-  const ask = containmentConfirm(segValue($("pf-runtime")), p.name);
+  // written. box needs no question; host gives up the whole point of the box. Asked about what the save writes: a Host pick that
+  // the save moves to Box (pfAutoBox) asks nothing.
+  const ask = containmentConfirm(p.runtime === "host" ? "host" : "box", p.name);
   if (ask && !(await askConfirm(ask))) return;
   // From here the save is the slow part (PUT, refetch, fill), so the button
   // shows "Saving…" if it runs long and a second click is ignored. Validation
@@ -5933,12 +6022,16 @@ async function saveProfile() {
       // The save answered with the revision of what it stored: hold it, so a re-read that
       // fails below does not leave the old one (the next Save would be refused for this save).
       pfLoaded = withSavedRev(editing ? (pfLoaded || p) : p, saved);
+      let reloadErr = "";
       try {
         // No background retry: one that succeeds later would leave the "Saved, but
         // reloading it failed" line on screen next to a good list.
         if (!(await loadProfiles(false))) throw new Error("the profile list could not be refreshed");
         fillForm(await api("/api/profiles/" + encodeURIComponent(p.name)));
-      } catch (e) { setDialogError("settings-modal", "Saved, but reloading it failed: " + e.message); }
+      } catch (e) { reloadErr = "Saved, but reloading it failed: " + e.message; }
+      // The save moved the project to Box: the dialog's line says why, after the refill that shows it (pfMovedLine).
+      const said = [reloadErr, moved].filter(Boolean).join(" ");
+      if (said) setDialogError("settings-modal", said);
       renderProfileList();
       // After fillForm, which clears the warning: the save is done, and what the box
       // may read is the user's call, so the warnings stay on the field (a toast would
@@ -6056,8 +6149,17 @@ async function deleteProfile(name) {
 // marker is not inferred from the name.
 let selectedProfile = "";
 function selectedProfileName() { return selectedProfile; }
+// Grouped as New session groups them (pfGroups, #414 spec §12): a "Projects" and a "Templates" heading (li.plist-grp), each over its
+// rows; an empty group has no heading.
 function renderProfileList() {
-  $("pf-list").replaceChildren(...profiles.map((p) => {
+  const groups = pfGroups(profiles, window.HOME_DIR || "");
+  const heading = (label) => {
+    const li = document.createElement("li");
+    li.className = "plist-grp";
+    li.textContent = label;
+    return li;
+  };
+  $("pf-list").replaceChildren(...[[PF_PROJECTS, groups.projects], [PF_TEMPLATES, groups.templates]].filter(([, list]) => list.length).flatMap(([label, list]) => [heading(label), ...list.map((p) => {
     const li = document.createElement("li");
     const b = document.createElement("button");
     b.type = "button";
@@ -6095,7 +6197,7 @@ function renderProfileList() {
     b.onclick = () => editProfile(p.name);
     li.appendChild(b);
     return li;
-  }));
+  })]));
   // The desktop page lists the profiles in its nav instead (profilepage.js).
   if (typeof pfvRenderNav === "function") pfvRenderNav();
   // The Desk buttons name the one-click profile's folder and tier, and the setting lists every profile (#397).
@@ -6125,6 +6227,9 @@ $("pf-stale-reload").addEventListener("click", reloadStaleProfile);
 // The GitHub hint follows the GitHub and Tokens blocks, so every edit re-derives
 // the work-mode display (syncPfMode is display only and cheap).
 for (const ev of ["input", "change", "click"]) $("manage").querySelector(".ped").addEventListener(ev, syncPfMode);
+// And the keep-websites question follows every edit that can add or remove the first binding (a token ticked, a GitHub owner typed,
+// open access switched): paintPfKeep reads the whole draft and rebuilds the panel only when what it shows changed.
+for (const ev of ["input", "change"]) $("manage").querySelector(".ped").addEventListener(ev, paintPfKeep);
 // The two "+ add" buttons append a blank row of the matching kind and hand
 // focus to its name field, so typing the variable name is the very next thing
 // that happens.
@@ -6137,15 +6242,10 @@ function addEnvRow(kind) {
 }
 $("pf-env-add").addEventListener("click", () => addEnvRow("literal"));
 $("pf-secret-add").addEventListener("click", () => addEnvRow("secret"));
-// Re-scope the option list when the agent binary changes.
-// Only the hint follows typing: re-running the row rule here would hide the row
-// under the cursor the moment its last path is deleted on the host tier.
-$("pf-context").addEventListener("input", () => {
-  $("pf-context-hint").hidden = !contextRowState(segValue($("pf-runtime")), $("pf-context").value).hint;
-});
 $("pf-egress-open").addEventListener("change", () => {
   $("pf-egress-open-warn").hidden = !$("pf-egress-open").checked;
 });
+// Re-scope the option list when the agent binary changes.
 $("pf-bin").addEventListener("input", () => {
   renderPfOptions(readForm().options);
   syncPfReplyable();
@@ -7457,7 +7557,7 @@ async function spawnCopyRefusal() {
 
 // spawnNeedsCopy: a git folder reached Start (the cards knew, or the server refused with needs_copy, #371): Start makes, uses or converts
 // the project (#414 spec 7), with no private-copy dialog only when the line under the cards said so before Start (R26: the line on
-// screen is the plan's, tierStartLineShown; the phone draws none yet, so it asks) and no check needs the user. The submit's one way in,
+// screen is the plan's, tierStartLineShown; the phone draws it under its seg, R28) and no check needs the user. The submit's one way in,
 // for the card path and the needs_copy retry alike. Resolves
 // copyDialogRun's answer ({dir}, {dir, profile} or {dir, profile, rev, created}: the folder the session starts in, and the project
 // when it is not the one in the form), or null (the user backed out, or chose Host: the card then shows Host and Start is theirs to
@@ -7465,7 +7565,9 @@ async function spawnCopyRefusal() {
 async function spawnNeedsCopy(refusal) {
   const prof = currentProfile();
   const home = window.HOME_DIR || "";
-  const r = await copyDialogRun(refusal, { profileName: $("agent").value, profile: prof, home, hostOk: tierHostState(prof).ok, useOk: drawerDesktop(), shown: tierStartLineShown() });
+  // useOk on the phone too (R28): when the dialog asks (no line on screen, or a stale one), a project already copying this repo is a Use
+  // button, so a phone Start is never left with only a new project for it.
+  const r = await copyDialogRun(refusal, { profileName: $("agent").value, profile: prof, home, hostOk: tierHostState(prof).ok, useOk: true, shown: tierStartLineShown() });
   if (!r) return null;
   if (r.use) {
     // A copy that already exists: the dialog only picks it, the way the user's own pick in the form would (the change event). The

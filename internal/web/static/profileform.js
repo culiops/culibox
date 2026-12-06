@@ -90,14 +90,11 @@ function setSegValue(el, value) {
   }
 }
 
-// The AWS block's state. The credential broker only serves a boxed session, so
-// the fields are off on the host tier as well as on a locked profile. One
-// function decides both, because syncEditorActions re-enables every field of an
-// unlocked profile and would otherwise undo the host rule. hint = show "AWS
-// needs runtime: box" (the tier is the reason, not the lock).
-function awsFieldsState(locked, runtime) {
-  const host = runtime === "host";
-  return { disabled: !!locked || host, hint: host };
+// The credential blocks' state (AWS, GitHub, Tokens): off on a locked profile only. A Host project is offered them too: the save that
+// adds one sends runtime "box" with it (pfAutoBox, #414 D2), so the tier no longer closes them. syncEditorActions re-enables every
+// field of an unlocked profile, and this is the one rule its credential pass applies after that.
+function awsFieldsState(locked) {
+  return { disabled: !!locked };
 }
 
 // The runtime seg has two buttons, "box" and "host", and one of them is always
@@ -229,17 +226,6 @@ function contextPathsFromText(text) {
 // contextPathsToText fills the textarea; a profile with no paths gives "".
 function contextPathsToText(list) {
   return Array.isArray(list) ? list.join("\n") : "";
-}
-
-// contextRowState: the readable-host-paths row. The paths only mean something
-// in a box. On the host tier an empty row hides; a filled one stays visible with
-// hint = "needs runtime: box", because the server refuses the save and paths
-// hidden behind a tier flip would leave the user with an error and nothing to
-// clear. hidden/hint as for awsFieldsState.
-function contextRowState(runtime, text) {
-  const host = runtime === "host";
-  const filled = contextPathsFromText(text).length > 0;
-  return { hidden: host && !filled, hint: host && filled };
 }
 
 // contextWarningsText: the save response's warnings as the lines shown under the
@@ -678,5 +664,5 @@ function ghInstallURLOK(u) {
 }
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { autoReturnToSend, mergeHomeToSend, saveTarget, duplicateDraft, ticksAfterRefresh, awscPickerRows, awscExclusiveState, awscToSend, stGroups, stEntryLine, stTokensToSend, editorState, saveLabel, duplicateName, containmentConfirm, deleteProfileAsk, segValue, setSegValue, awsFieldsState, segFromRuntime, profileNeedsBox, runtimeToSend, pfBoxReasons, pfAutoBox, pfMovedLine, pfHostLock, pfHostLockLine, contextPathsFromText, contextPathsToText, contextWarningsText, contextRowState, replyableToSend, GH_PERMS, GH_DEFAULT_PERMS, GH_WRITABLE, ghRepoChoices, ghReposToggle, ghReposShown, ghInstallURLOK, ghPermLevels, ghBindingFromForm, ghFormError, ghWriteWarning, ghRouteOf, ghUsableTokens, inlineAWSSummary, awsInlineToSend, convertConnName, convertAWSConfirm, convertAWSErrText, egressAllowFromText, egressAllowToText, egressToSend, withRev, withSavedRev, deletePath, withSchema, schemaPin, staleSave, profileSourceLabel, profileListLabels };
+  module.exports = { autoReturnToSend, mergeHomeToSend, saveTarget, duplicateDraft, ticksAfterRefresh, awscPickerRows, awscExclusiveState, awscToSend, stGroups, stEntryLine, stTokensToSend, editorState, saveLabel, duplicateName, containmentConfirm, deleteProfileAsk, segValue, setSegValue, awsFieldsState, segFromRuntime, profileNeedsBox, runtimeToSend, pfBoxReasons, pfAutoBox, pfMovedLine, pfHostLock, pfHostLockLine, contextPathsFromText, contextPathsToText, contextWarningsText, replyableToSend, GH_PERMS, GH_DEFAULT_PERMS, GH_WRITABLE, ghRepoChoices, ghReposToggle, ghReposShown, ghInstallURLOK, ghPermLevels, ghBindingFromForm, ghFormError, ghWriteWarning, ghRouteOf, ghUsableTokens, inlineAWSSummary, awsInlineToSend, convertConnName, convertAWSConfirm, convertAWSErrText, egressAllowFromText, egressAllowToText, egressToSend, withRev, withSavedRev, deletePath, withSchema, schemaPin, staleSave, profileSourceLabel, profileListLabels };
 }
