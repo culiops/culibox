@@ -117,7 +117,8 @@ function mcpLineText(it, listed) {
 // sheet draw (#409). items: a session's bundle_drops (kind "mcp" and a reason code) or the preview's rows (no kind); p: the
 // project's list entry (null when unknown); project: its name. Allow is offered as for a refused host (#388): the project holds
 // a credential, the editor can take the host, it does not list it yet, and the server said the host can be allowed. A project
-// the editor cannot take a host for gets the #388 note instead. null when no item carries a code.
+// the editor cannot take a host for gets the #388 note instead; an unknown one (the session's project was deleted) gets neither
+// Allow nor a note, as there is no project to fix. null when no item carries a code.
 //   -> null | { lines: [{ name, host, port, code, text, allow, listed, shared }], note }
 function mcpLeftOutLines(items, p, project) {
   const raw = Array.isArray(items) ? items : [];
@@ -135,7 +136,9 @@ function mcpLeftOutLines(items, p, project) {
   if (!lines.length) return null;
   const wanted = raw.some((d) => d && d.code === "not_allowed" && d.allowable === true && typeof d.host === "string" && !accListed(p, d.host));
   let note = "";
-  if (!can && wanted) note = qualifies ? String(project || "") + " is set in config.json: add the host to its egress_allow there." : ACC_NO_ALLOW;
+  if (!can && wanted && p !== null && p !== undefined) {
+    note = qualifies ? String(project || "") + " is set in config.json: add the host to its egress_allow there." : ACC_NO_ALLOW;
+  }
   return { lines, note };
 }
 

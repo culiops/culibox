@@ -1011,11 +1011,20 @@ test("mcpLeftOutLines: notes", () => {
   const bare = mcpLeftOutLines(kb, { name: "work", editable: true }, "work");
   assert.strictEqual(bare.note, "Allowing a website needs a project with credentials.");
   assert.strictEqual(bare.lines[0].allow, false);
-  assert.strictEqual(mcpLeftOutLines(kb, null, "work").note, "Allowing a website needs a project with credentials.");
   const no = mcpLeftOutLines([{ name: "kb", host: "mcp.example-kb.com", code: "not_allowed", allowable: false }], MCP_PROJECT(), "work");
   assert.strictEqual(no.lines[0].allow, false);
   assert.strictEqual(no.note, "", "not allowable: no button and no note");
   assert.strictEqual(mcpLeftOutLines(MCP_ITEMS().slice(1), { name: "work" }, "work").note, "", "an unfixable reason needs no note");
+});
+
+test("mcpLeftOutLines: a session whose project is gone (no list entry) gets its lines with no note and no Allow (#409)", () => {
+  for (const gone of [null, undefined]) {
+    const m = mcpLeftOutLines(MCP_ITEMS(), gone, "work");
+    assert.ok(m && m.lines.length === MCP_ITEMS().length, "the lines still say what was left out");
+    assert.strictEqual(m.note, "", "not \"needs a project with credentials\": there is no project to fix");
+    assert.ok(m.lines.every((l) => l.allow === false), "no Allow: there is no project to open");
+    assert.strictEqual(m.lines[0].text, "kb \u2014 mcp.example-kb.com is not allowed");
+  }
 });
 
 test("mcpLeftOutLines: a shared file host is marked, other drops are ignored, hostile text stays text", () => {
