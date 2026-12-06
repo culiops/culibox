@@ -77,6 +77,10 @@ func (s *Server) handleProfile(w http.ResponseWriter, r *http.Request) {
 		s.handleKept(w, r, base, sub)
 		return
 	}
+	if base, ok := keepHostsRoute(name); ok {
+		s.handleKeepHosts(w, r, base)
+		return
+	}
 	if name == "" {
 		writeErr(w, http.StatusBadRequest, "name required")
 		return

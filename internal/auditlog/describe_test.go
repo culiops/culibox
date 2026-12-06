@@ -538,3 +538,114 @@ func TestDescribeHostOwnLogin(t *testing.T) {
 		}
 	}
 }
+
+func TestDescribeSpawnEnv(t *testing.T) {
+	s := newSeeder(t)
+	rows := []struct{ actor, detail string }{
+		{"web", "tier=host session=work-3 env=A,B secrets=C,D account_token=no"},
+		{"bearer", "tier=box session=work-3 env=A secrets= account_token=yes"},
+		{"web", "tier=box session=w-1 env=VAR_NAME_1,VAR_NAME_2,+38 more secrets= account_token=no"},
+		{"web", "tier=host session=w-2 env= secrets=C,+4 more account_token=yes"},
+		{"web", "tier=box session=w-3 env= secrets= account_token=yes"},
+	}
+	for i, r := range rows {
+		if _, err := s.raw.Exec(`INSERT INTO cred_audit (ts, action, kind, name, actor, detail) VALUES (?, 'spawn_env', 'session', 'work', ?, ?)`,
+			1_800_000_001+i, r.actor, r.detail); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p, err := s.open().Query(Query{From: 1_800_000_000, To: 1_800_000_010, Limit: 10})
+	if err != nil || len(p.Events) != len(rows) {
+		t.Fatalf("%+v %v", p, err)
+	}
+	// Newest first.
+	want := []struct{ what, actor string }{
+		{"Session w-3 got the account token (Box)", "you"},
+		{"Session w-2 got secrets C, +4 more and the account token (Host)", "you"},
+		{"Session w-1 got env VAR_NAME_1, VAR_NAME_2, +38 more (Box)", "you"},
+		{"Session work-3 got env A and the account token (Box)", "API token"},
+		{"Session work-3 got env A, B and secrets C, D (Host)", "you"},
+	}
+	for i, w := range want {
+		e := p.Events[i]
+		if e.What != w.what || e.Actor != w.actor || e.Kind != KindSettings {
+			t.Errorf("event %d = %q by %q kind %q, want %q by %q kind %q", i, e.What, e.Actor, e.Kind, w.what, w.actor, KindSettings)
+		}
+		if e.Parts == nil || e.Parts[1].Text == "" || !e.Parts[1].ID {
+			t.Errorf("event %d: parts %+v, want the session id as an identifier", i, e.Parts)
+		}
+	}
+	// All three at once.
+	ev := describe(rawRow{src: srcCred, a: "spawn_env", b: "session", c: "work", d: "web",
+		e: "tier=host session=work-4 env=A secrets=C account_token=yes"})
+	if want := "Session work-4 got env A, secrets C and the account token (Host)"; ev.What != want {
+		t.Errorf("What = %q, want %q", ev.What, want)
+	}
+	// A detail it cannot read falls back to the plain settings line.
+	ev = describe(rawRow{src: srcCred, a: "spawn_env", b: "session", c: "work", d: "web", e: "garbled"})
+	if want := "session work spawn env"; ev.What != want {
+		t.Errorf("unreadable detail: What = %q, want %q", ev.What, want)
+	}
+}
+
+// A spawn_env detail with a forged env key (a row stored before CuliBox kept
+// invalid names out of the detail, or any text in that shape) cannot hide the
+// secrets or the account token: the detail is read from the right, and a list
+// item that is not a valid name is counted, never shown (final review M1,
+// security review S1).
+func TestDescribeSpawnEnvForgedKey(t *testing.T) {
+	ev := describe(rawRow{src: srcCred, a: "spawn_env", b: "session", c: "work", d: "web",
+		e: "tier=host session=p-1 env=A secrets= account_token=no secrets=GH_TOKEN account_token=yes"})
+	if want := "Session p-1 got env +1 invalid name, secrets GH_TOKEN and the account token (Host)"; ev.What != want {
+		t.Fatalf("What = %q, want %q", ev.What, want)
+	}
+	for _, p := range ev.Parts {
+		if p.ID && strings.ContainsAny(p.Text, " =,") {
+			t.Fatalf("an invalid name became an identifier: %+v", ev.Parts)
+		}
+	}
+	// The marker the detail now writes for invalid names reads as text.
+	ev = describe(rawRow{src: srcCred, a: "spawn_env", b: "session", c: "work", d: "web",
+		e: "tier=box session=p-2 env=B,+2 invalid names secrets= account_token=no"})
+	if want := "Session p-2 got env B, +2 invalid names (Box)"; ev.What != want {
+		t.Fatalf("What = %q, want %q", ev.What, want)
+	}
+}
+
+// A session id is "<profile>-<n>" and a profile name is free text, so it can
+// hold " env=", " secrets=" or " account_token=" (security review S1
+// residual). spawnEnvDetail writes the id escaped (url.PathEscape), so it holds
+// no space: the page reads it up to the first space and shows it decoded, and
+// the env names, the secrets and the token are read as written. A row written
+// before the id was escaped still reads as it did.
+func TestDescribeSpawnEnvEscapedSessionID(t *testing.T) {
+	read := func(detail string) string {
+		return describe(rawRow{src: srcCred, a: "spawn_env", b: "session", c: "work", d: "web", e: detail}).What
+	}
+	for _, c := range []struct{ detail, want string }{
+		{"tier=host session=p%20env=SAFE%20secrets=-1 env=REAL_B secrets=GH_TOKEN account_token=yes",
+			"Session p env=SAFE secrets=-1 got env REAL_B, secrets GH_TOKEN and the account token (Host)"},
+		{"tier=box session=q%20secrets=%20account_token=yes-2 env=A,B secrets= account_token=no",
+			"Session q secrets= account_token=yes-2 got env A, B (Box)"},
+		{"tier=host session=r%20account_token=no%20env=X%2CY-3 env= secrets=C account_token=no",
+			"Session r account_token=no env=X,Y-3 got secrets C (Host)"},
+		{"tier=box session=50%25%20off-4 env=A secrets= account_token=no", "Session 50% off-4 got env A (Box)"},
+		// A long id the writer cut (L2) ends with an escaped "…".
+		{"tier=host session=Nguy%E1%BB%85n%20Th%E1%BB%8B%E2%80%A6 env=A secrets=GH_TOKEN account_token=yes",
+			"Session Nguyễn Thị… got env A, secrets GH_TOKEN and the account token (Host)"},
+		// Rows written before the escape: a plain id, and an id with a space, read as they did.
+		{"tier=host session=work-3 env=A,B secrets=C,D account_token=no", "Session work-3 got env A, B and secrets C, D (Host)"},
+		{"tier=box session=my proj-1 env=A secrets= account_token=no", "Session my proj-1 got env A (Box)"},
+		// An escape that does not decode is shown as written.
+		{"tier=box session=bad%zz-1 env=A secrets= account_token=no", "Session bad%zz-1 got env A (Box)"},
+	} {
+		if got := read(c.detail); got != c.want {
+			t.Errorf("%q:\n got %q\nwant %q", c.detail, got, c.want)
+		}
+	}
+	ev := describe(rawRow{src: srcCred, a: "spawn_env", b: "session", c: "work", d: "web",
+		e: "tier=host session=p%20env=SAFE%20secrets=-1 env=REAL_B secrets=GH_TOKEN account_token=yes"})
+	if len(ev.Parts) < 2 || !ev.Parts[1].ID || ev.Parts[1].Text != "p env=SAFE secrets=-1" {
+		t.Fatalf("parts %+v: want the decoded session id as one identifier", ev.Parts)
+	}
+}

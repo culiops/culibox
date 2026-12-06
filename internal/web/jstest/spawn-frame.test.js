@@ -72,9 +72,12 @@ test("the label and the hint are set from the helpers on open and after a failed
   assert.match(chrome, /to spawn/, "phone hint unchanged");
   assert.match(body(app, "openSpawnDialog"), /paintSpawnChrome\(/, "set on open");
   assert.match(body(app, "initSpawnControl"), /paintSpawnChrome\(/, "set at boot");
-  // The in-flight label is "Starting…"; the restore after the POST (failed, or closed) is the helper's, not a captured copy.
+  // The in-flight label is "Starting…" ("Preparing…" while Start makes, uses or converts the project, F5); the restore after the
+  // POST (failed, or closed) is the helper's, not a captured copy.
   const submit = app.slice(app.indexOf('$("spawn").addEventListener("submit"'));
-  assert.match(submit, /textContent = "Starting…"/);
+  assert.match(submit, /goBtn\.textContent = label;/);
+  assert.match(submit, /btnBusy\("Starting…"\);/);
+  assert.match(submit, /btnBusy\("Preparing…"\);/);
   assert.match(submit, /textContent = spawnSubmitLabel\(drawerDesktop\(\)\)/, "restore from the helper");
   assert.doesNotMatch(submit.slice(0, submit.indexOf("spawnBusy = false")), /goLabel/, "no captured label");
 });
@@ -200,7 +203,7 @@ test("profile rows are the kit's two lines: name --t-md 500, sub --t-sm muted; s
   assert.match(sel, /background:\s*var\(--raise\)/);
   assert.match(sel, /border-left-color:\s*var\(--accent\)/);
   assert.match(rule(".sp-item:hover"), /background:\s*var\(--hover\)/, "hover is quieter than selected");
-  const head = rule(".sp-head");
+  const head = rule(".sp-grp");
   assert.match(head, /padding:\s*var\(--sp-1\) var\(--sp-2\) 6px/);
   assert.match(head, /font-weight:\s*var\(--w-semibold\)/);
 });
@@ -322,7 +325,7 @@ test("Effort and Containment are the kit .seg; the host item is red only when pr
   assert.match(rule("#effort-slot .opt:not(.opt-seg)"), /align-self:\s*stretch/, "the Model select takes the column");
 });
 
-test("the host warning is the kit .elev with a bold red 'host' before today's sentence, on the desktop only", () => {
+test("the warning box is the kit .elev for the box tier's 'cannot be boxed' line; the Host label and sentence are gone", () => {
   const w = rule("#spawn #spawn-warn-row #runtime-warn");
   assert.match(w, /display:\s*flex/);
   assert.match(w, /gap:\s*10px/);
@@ -333,16 +336,19 @@ test("the host warning is the kit .elev with a bold red 'host' before today's se
   assert.match(w, /color:\s*var\(--fg\)/);
   assert.match(w, /font-size:\s*var\(--t-sm\)/);
   assert.match(rule("#spawn #spawn-warn-row #runtime-warn[hidden]"), /display:\s*none/);
-  // Only while host is the chosen tier: the box tier's "cannot be boxed" shares the element.
-  const label = rule("#spawn:has(#tierpick .tp-host.on) #spawn-warn-row #runtime-warn::before");
-  assert.deepStrictEqual(rulesFor("#spawn #spawn-warn-row #runtime-warn::before"), [], "never unconditional");
-  assert.match(label, /content:\s*"host"/);
-  assert.match(label, /color:\s*var\(--red\)/);
-  assert.match(label, /font-weight:\s*var\(--w-semibold\)/);
+  // The Host card carries its own warning now (its line says "as you, with your whole account"): no 'host' label before the box.
+  assert.deepStrictEqual(rulesFor("#spawn:has(#tierpick .tp-host.on) #spawn-warn-row #runtime-warn::before"), []);
+  assert.deepStrictEqual(rulesFor("#spawn #spawn-warn-row #runtime-warn::before"), []);
   // An empty row would still take a 14px grid gap.
   assert.match(rule("#spawn-warn-row:not(:has(> #runtime-warn:not([hidden])))"), /display:\s*none/);
-  // The phone's markup has no 'host' word: the sentence is as it was.
-  assert.match(read("index.html"), /<div class="warnbox" id="runtime-warn" hidden>Runs on your host with your user's full access: files, keys, network\.<\/div>/);
+  // The markup carries no sentence: the box says only what updateRuntimeWarning writes.
+  assert.match(read("index.html"), /<div class="warnbox" id="runtime-warn" hidden><\/div>/);
+});
+
+test("the fields run in the order Folder, Name, Where it runs, Model · effort, First message (spec §7)", () => {
+  const order = (sel) => Number(/order:\s*(\d+)/.exec(rule(sel))[1]);
+  assert.deepStrictEqual(["#spawn > #spawn-ws-row", "#spawn > #spawn-name-row", "#spawn > #runtime-row", "#spawn > #effort-row", "#spawn > #spawn-prompt-row"].map(order), [1, 2, 3, 4, 5]);
+  assert.match(read("index.html"), /<label for="spawn-ws-input">Folder<\/label>/);
 });
 
 test("the tier cards: the seg hides on the desktop, the cards stack, a disabled card is dimmed", () => {

@@ -270,6 +270,16 @@ type Server struct {
 	Audit              AuditReader
 	AuditRetentionDays int
 
+	// KeepHosts reads the websites a project's box sessions reached (the egress
+	// audit), for POST /api/profiles/{name}/keep-hosts. Nil (no egress layer) →
+	// that route answers an empty reply. The retention cap on its window is
+	// AuditRetentionDays above.
+	KeepHosts KeepHostsSource
+
+	// OwnLogins lists the credential kinds this machine already has its own
+	// login for ("github", "aws"), for /api/meta's own_logins. Nil means none.
+	OwnLogins func() []string
+
 	// MaxUploadBytes caps a single uploaded file; MaxArchiveBytes/Files cap a
 	// directory download. Zero means the built-in default in every case — unset
 	// must never be read as "unlimited".
@@ -461,6 +471,13 @@ func (s *Server) Handler() http.Handler {
 		if s.VMFolders != nil {
 			if j, ok := s.VMFolders.ApplyStatus(); ok && (j.State == "running" || j.State == "failed") {
 				meta["vm_apply"] = j
+			}
+		}
+		// The kinds this machine has its own login for; [] when none, never null.
+		meta["own_logins"] = []string{}
+		if s.OwnLogins != nil {
+			if kinds := s.OwnLogins(); len(kinds) > 0 {
+				meta["own_logins"] = kinds
 			}
 		}
 		// The App names the profile editor offers; [] when none are defined.

@@ -892,7 +892,7 @@ test("refused hosts: at most five, in the order sent, host text and count; Allow
 });
 
 test("refused hosts: the profile's tier and binding decide Allow; without one the hosts show and one muted line says why", () => {
-  const NOTE = "Allowing a host needs a box profile with a credential binding.";
+  const NOTE = "Allowing a website needs a project with credentials.";
   const hosts = [dh("a.example.org", 1, true)];
   for (const profile of [
     null, undefined,
@@ -949,7 +949,7 @@ test("refused hosts: a profile from config.json that does qualify is not told it
   assert.strictEqual(r.noAllowNote, "aws-ops is set in config.json: add the host to its egress_allow there.");
   // One that does not qualify keeps the general line, whoever defines it.
   const bare = refusedOf(hosts, { meta: { profile: { name: "aws-ops", editable: false, runtime: "box" } } });
-  assert.strictEqual(bare.noAllowNote, "Allowing a host needs a box profile with a credential binding.");
+  assert.strictEqual(bare.noAllowNote, "Allowing a website needs a project with credentials.");
   // The Desk built-in is editable: it gets Allow like any other.
   assert.strictEqual(refusedOf(hosts, { meta: { profile: { name: "aws-ops", editable: true, source: "builtin", runtime: "box", tokens: ["t"] } } }).canAllow, true);
 });

@@ -51,7 +51,7 @@ test("M9.2 whole home: no strip, the banner, Proposed folders; the body counts t
   assert.strictEqual(m.banner.action, "Apply (restart box VM)");
   assert.strictEqual(m.banner.terminal, "or, in a terminal, `culibox box share apply`");
   assert.strictEqual(m.title, "Proposed folders");
-  assert.strictEqual(m.subtitle, "Made from your profiles and the folders boxed sessions ran in");
+  assert.strictEqual(m.subtitle, "Made from your projects and the folders boxed sessions ran in");
   assert.strictEqual(m.under, VMF_HELPER);
 });
 

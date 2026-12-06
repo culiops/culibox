@@ -22,7 +22,7 @@ test("card state: an instance without clone mode says why, for a copy profile", 
   assert.deepStrictEqual(wmCardState({ runtime: "box", mode: "copy", unavailable: "no containment layer" }), {
     copyDisabled: true,
     copyReason: "Not available on this instance: no containment layer.",
-    hint: "Private copies are not available on this instance (no containment layer). Sessions of this profile will not start.",
+    hint: "Private copies are not available on this instance (no containment layer). Sessions of this project will not start.",
   });
   // folder mode: the hint speaks only about an existing copy profile
   assert.deepStrictEqual(wmCardState({ runtime: "box", mode: "folder", unavailable: "no containment layer" }), {

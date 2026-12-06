@@ -14,8 +14,8 @@ func TestHostBlock(t *testing.T) {
 		a    AgentConfig
 		want string
 	}{
-		{"box only", AgentConfig{BoxOnly: true}, "this profile is set to box only"},
-		{"box only and bound", AgentConfig{AWS: aws, GitHub: gh, BoxOnly: true}, "this profile is set to box only"},
+		{"box only", AgentConfig{BoxOnly: true}, "this project is set to never run on Host"},
+		{"box only and bound", AgentConfig{AWS: aws, GitHub: gh, BoxOnly: true}, "this project is set to never run on Host"},
 		{"aws", AgentConfig{AWS: aws, Runtime: "box"}, ""},
 		{"aws connections", AgentConfig{AWSConnections: []string{"prod"}}, ""},
 		{"github", AgentConfig{GitHub: gh}, ""},

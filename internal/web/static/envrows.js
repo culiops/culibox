@@ -68,7 +68,7 @@ function renderEnvRows(container, rows, onChange) {
       v = document.createElement("span");
       v.className = "v ref";
       v.textContent = "→ by reference";
-      v.title = "The value is resolved when the agent starts and is not stored in this profile.";
+      v.title = "The value is resolved when the agent starts and is not stored in this project.";
     } else {
       v = document.createElement("input");
       v.className = "fld v"; v.value = r.value; v.placeholder = "value";
@@ -85,7 +85,7 @@ function renderEnvRows(container, rows, onChange) {
   if (!rows.length) {
     const p = document.createElement("p");
     p.className = "kvempty";
-    p.textContent = "No variables. The agent gets the base environment for its profile.";
+    p.textContent = "No variables. The agent gets the base environment for its project.";
     container.replaceChildren(p);
     return;
   }

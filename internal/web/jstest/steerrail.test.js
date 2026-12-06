@@ -275,29 +275,29 @@ test("awsStatsRows: last error is its own wrapping row, verbatim", () => {
   assert.strictEqual(awsStatsRows({ stats: { mints: 3, last_mint: "0001-01-01T00:00:00Z", last_error: "" } }, 0).length, 1);
 });
 
-test("egressRow: absent without the egress object; allowlist and the denied count otherwise", () => {
+test("egressRow: absent without the egress object; listed websites only and the denied count otherwise (spec §6 words)", () => {
   assert.strictEqual(egressRow(null), null);
   assert.strictEqual(egressRow({ stats: {} }), null);
-  assert.deepStrictEqual(egressRow({ egress: { mode: "allowlist", denied: 0 } }), { k: "egress", v: "allowlist \u00b7 0 denied since start", wrap: true });
-  assert.deepStrictEqual(egressRow({ egress: { mode: "allowlist", denied: 3 } }), { k: "egress", v: "allowlist \u00b7 3 denied since start", wrap: true });
+  assert.deepStrictEqual(egressRow({ egress: { mode: "allowlist", denied: 0 } }), { k: "egress", v: "listed websites only \u00b7 0 denied since start", wrap: true });
+  assert.deepStrictEqual(egressRow({ egress: { mode: "allowlist", denied: 3 } }), { k: "egress", v: "listed websites only \u00b7 3 denied since start", wrap: true });
 });
 
 test("egressRow: a missing or non-numeric denied count reads as zero, never NaN", () => {
-  assert.strictEqual(egressRow({ egress: { mode: "allowlist" } }).v, "allowlist \u00b7 0 denied since start");
-  assert.strictEqual(egressRow({ egress: { mode: "allowlist", denied: "x" } }).v, "allowlist \u00b7 0 denied since start");
+  assert.strictEqual(egressRow({ egress: { mode: "allowlist" } }).v, "listed websites only \u00b7 0 denied since start");
+  assert.strictEqual(egressRow({ egress: { mode: "allowlist", denied: "x" } }).v, "listed websites only \u00b7 0 denied since start");
 });
 
-test("egressRow: open mode says open and counts denials; anything else stays allowlist", () => {
-  assert.strictEqual(egressRow({ egress: { mode: "open", denied: 2 } }).v, "open \u00b7 2 denied since start");
-  assert.strictEqual(egressRow({ egress: { mode: "open", denied: "x" } }).v, "open \u00b7 0 denied since start");
-  assert.strictEqual(egressRow({ egress: { mode: "allowlist", denied: 2 } }).v, "allowlist \u00b7 2 denied since start");
-  assert.strictEqual(egressRow({ egress: { denied: 1 } }).v, "allowlist \u00b7 1 denied since start");
+test("egressRow: open mode says any public website and counts denials; anything else stays listed websites only", () => {
+  assert.strictEqual(egressRow({ egress: { mode: "open", denied: 2 } }).v, "any public website \u00b7 2 denied since start");
+  assert.strictEqual(egressRow({ egress: { mode: "open", denied: "x" } }).v, "any public website \u00b7 0 denied since start");
+  assert.strictEqual(egressRow({ egress: { mode: "allowlist", denied: 2 } }).v, "listed websites only \u00b7 2 denied since start");
+  assert.strictEqual(egressRow({ egress: { denied: 1 } }).v, "listed websites only \u00b7 1 denied since start");
 });
 
 test("egressRow: the polled session's mode wins over the cached one, which is only as fresh as the last focus (#95)", () => {
-  assert.strictEqual(egressRow({ egress: { mode: "allowlist", denied: 1 } }, "open").v, "open \u00b7 1 denied since start");
-  assert.strictEqual(egressRow({ egress: { mode: "open", denied: 1 } }, "allowlist").v, "allowlist \u00b7 1 denied since start");
-  assert.strictEqual(egressRow({ egress: { mode: "open", denied: 1 } }, "").v, "open \u00b7 1 denied since start");
+  assert.strictEqual(egressRow({ egress: { mode: "allowlist", denied: 1 } }, "open").v, "any public website \u00b7 1 denied since start");
+  assert.strictEqual(egressRow({ egress: { mode: "open", denied: 1 } }, "allowlist").v, "listed websites only \u00b7 1 denied since start");
+  assert.strictEqual(egressRow({ egress: { mode: "open", denied: 1 } }, "").v, "any public website \u00b7 1 denied since start");
   assert.strictEqual(egressRow(null, "open"), null);
 });
 
@@ -330,10 +330,10 @@ test("policyRow: a narrowing names what was removed and the tunnels it closed, w
 
 test("policyRow: a hold says what the box holds back and why", () => {
   const r = policyRow({ egress_change: { open: false, held: ["pypi.org"], held_open: true, reason: "shared_box" } });
-  assert.strictEqual(r.v, "held back: pypi.org, open \u2014 another profile shares this box; applies when its sessions end, or on a new session");
+  assert.strictEqual(r.v, "held back: pypi.org, open \u2014 another project shares this box; applies when its sessions end, or on a new session");
   assert.strictEqual(r.chip, undefined);
   const g = policyRow({ egress_change: { at: "2026-11-24T09:05:00Z", removed: ["pypi.org"], open: false, reason: "profile_gone" } });
-  assert.ok(g.v.endsWith("profile removed or no longer boxed: only the binding's own hosts apply"), g.v);
+  assert.ok(g.v.endsWith("project removed or no longer boxed: only the binding's own hosts apply"), g.v);
 });
 
 // bundle_drops: what the config bundle left out of a box. The toast is a glance,

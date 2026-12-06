@@ -53,7 +53,7 @@ test("No session open: a 32 px app-window hero comes first, then the title, in t
   assert.match(g.attrs.class, /\bempty-hero\b/);
   assert.strictEqual(root.children[1].tag, "h1");
   assert.strictEqual(root.children[1].textContent, "No session open");
-  assert.strictEqual(root.children[2].textContent, "Pick a session on the left, or start an agent from a profile you used recently.");
+  assert.strictEqual(root.children[2].textContent, "Pick a session on the left, or start an agent from a project you used recently.");
 });
 
 test("first run: a 32 px box hero before the welcome title; the steps are untouched", () => {

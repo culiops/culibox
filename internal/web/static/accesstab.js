@@ -295,10 +295,11 @@ function accContainment(c, s) {
   cells.appendChild(tier);
   cells.appendChild(accCell("Workspace", c.workspace ? [accEl("span", "mono t-sm", shortPath(c.workspace))] : "—", c.workspace));
   const n = c.network;
+  // "Websites" (spec §6 words table, F12): the box reaches only the listed ones, or any public website.
   const net = !n.mode ? "no egress control"
-    : n.mode === "open" ? "open · " + n.denied + " denied"
-      : "allowlist · " + n.allowed + " allowed · " + n.denied + " denied";
-  cells.appendChild(accCell("Network", net, n.mode ? "Counted since the daemon started." : ""));
+    : n.mode === "open" ? "any public website · " + n.denied + " denied"
+      : "listed only · " + n.allowed + " allowed · " + n.denied + " denied";
+  cells.appendChild(accCell("Websites", net, n.mode ? "Counted since the daemon started." : ""));
   cells.appendChild(accCell("Agent account", c.account));
   card.appendChild(cells);
   if (c.refused) card.appendChild(accRefusedBlock(c.refused, s));
@@ -399,14 +400,14 @@ function accDenyConfirm(host, profile, done) {
   open.type = "button";
   open.onclick = async () => {
     done(null);
-    if (typeof pfvAllowHost !== "function") { showToast("The profile page is not available here.", { error: true }); return; }
+    if (typeof pfvAllowHost !== "function") { showToast("The project page is not available here.", { error: true }); return; }
     try {
       // "added" needs no word: the new row is on screen. The others would otherwise be silent.
       const said = await pfvAllowHost(profile, host);
-      if (said === "present") showToast(host + " is already in " + profile + "'s allowed hosts. Save it there if it is not saved yet.");
+      if (said === "present") showToast(host + " is already in " + profile + "'s websites. Save it there if it is not saved yet.");
       else if (said === "refused") showToast("Settings holds unsaved changes. Save or discard them, then open it again.");
-      else if (said === "unavailable") showToast("Could not open the " + profile + " profile here.");
-    } catch (e) { showToast(e && e.message ? e.message : "Could not open the profile.", { error: true }); }
+      else if (said === "unavailable") showToast("Could not open the project " + profile + " here.");
+    } catch (e) { showToast(e && e.message ? e.message : "Could not open the project.", { error: true }); }
   };
   acts.append(cancel, open);
   ask.appendChild(acts);

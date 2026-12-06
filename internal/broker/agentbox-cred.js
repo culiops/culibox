@@ -76,7 +76,11 @@ function awsCredentialProcess(conn) {
   });
 }
 
-const HOST_PUSH_POINTER = 'to push from Host, start a session with "Use this machine\'s login" for GitHub.';
+// #414: a Host start uses this machine's own GitHub login by default when it has one (D8), and New session offers no GitHub
+// choice without one, so the way to a push is that the user signs in on this machine and starts again. The agent reads this on
+// stderr, so it is told to ask the user, never to run a sign-in itself (security review S7: a device flow it started would end
+// with a full-scope token in the session's own gh folder).
+const HOST_PUSH_POINTER = 'CuliBox uses the user\'s own GitHub login on Host when this machine has one: ask the user to sign in with gh auth login on this machine, outside this session, then start a new session.';
 
 // hostPushHint says once per Host session that the GitHub binding cannot push.
 // AGENTBOX_DIR is set only on Host; the marker file is the once-per-session memory
@@ -89,7 +93,7 @@ function hostPushHint(contents) {
   } catch (e) {
     if (e && e.code === 'EEXIST') return;
   }
-  process.stderr.write('agentbox: the GitHub binding can read but not push (contents: ' + contents + '); ' + HOST_PUSH_POINTER + '\n');
+  process.stderr.write('agentbox: this project\'s GitHub binding is read only (contents: ' + contents + '), so git push from this Host session fails. ' + HOST_PUSH_POINTER + '\n');
 }
 
 // githubGit answers git's credential protocol. Anything it does not serve

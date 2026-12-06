@@ -144,9 +144,9 @@ test("the meta reads set bundleImports and boxUnavailableReason beside boxRuntim
 // The profile overview (Task 5): the read view replaces the form and the profile
 // list on the desktop page, so its two nodes sit where the page needs them, and
 // the base sheet hides them for a phone (the modal keeps today's form).
-test("#pf-navlist follows the Profiles tab", () => {
+test("#pf-navlist follows the Projects tab", () => {
   const tabs = /<div class="tabs" id="settings-tabs"[\s\S]*?<button type="button" class="t" data-tab="creds"/.exec(HTML)[0];
-  assert.match(tabs, /data-tab="manage"[^>]*>(?:<svg[^>]*><\/svg>)?Profiles<\/button>\s*<div id="pf-navlist"[^>]*><\/div>\s*<button type="button" class="t" data-tab="creds"/);
+  assert.match(tabs, /data-tab="manage"[^>]*>(?:<svg[^>]*><\/svg>)?Projects<\/button>\s*<div id="pf-navlist" role="group" aria-label="Projects and templates"><\/div>\s*<button type="button" class="t" data-tab="creds"/);
 });
 
 test("#pfv is inside #manage", () => {
@@ -288,4 +288,34 @@ test("the old form's desktop-only drivers are gone, and the wiring the phone and
   assert.match(APP, /\$\("pf-new"\)\.addEventListener\("click", \(\) => \{[^}]*pfvNew\(\); return;/);
   // The page reads the credentials view (the reach words' elevate minutes) and is told when it changes.
   assert.match(body(APP, "refreshPfCreds"), /pfCredsView = got;\s*if \(typeof pfvMetaChanged === "function"\) pfvMetaChanged\(\);/);
+});
+
+// #414 Task 14 (P1, spec §12): the phone's project list is grouped as New session groups it (pfGroups): a Projects and a Templates
+// heading (li.plist-grp), each over its rows, an empty group without one. Run for real over the editor's markup (phoneeditor.js, R7).
+test("renderProfileList draws .plist-grp headings Projects and Templates in pfGroups order, each over its rows", () => {
+  const { editorPage } = require("./phoneeditor.js");
+  const list = [
+    { name: "zeta", default_cwd: "/home/u/code/zeta", editable: true },
+    { name: "claude", source: "builtin", editable: false },
+    { name: "alpha", clone_of: "/home/u/code/alpha", default_cwd: "/home/u/box-clones/alpha", editable: true },
+    { name: "mine", editable: true },
+  ];
+  const pg = editorPage({ profiles: list });
+  pg.box.selectedProfile = "zeta";
+  pg.run("renderProfileList()");
+  const rows = pg.$("pf-list").children.map((li) => (li.className === "plist-grp" ? "# " + li.textContent : li.querySelector(".pnm").textContent));
+  const groups = pg.run("pfGroups(profiles, window.HOME_DIR)");
+  assert.deepStrictEqual(rows, ["# Projects", ...groups.projects.map((p) => p.name), "# Templates", ...groups.templates.map((p) => p.name)]);
+  assert.deepStrictEqual(rows, ["# Projects", "alpha", "zeta", "# Templates", "claude", "mine"]);
+  // The rows are the buttons they were: the open one is marked, a click opens the editor on it.
+  const zeta = pg.$("pf-list").querySelectorAll("button.pitem").find((b) => b.textContent === "zeta");
+  assert.ok(zeta.classList.contains("on"));
+  const opened = [];
+  pg.box.editProfile = (n) => opened.push(n);
+  zeta.click();
+  assert.deepStrictEqual(opened, ["zeta"]);
+  // An empty group has no heading.
+  const only = editorPage({ profiles: [{ name: "claude", source: "builtin" }] });
+  only.run("renderProfileList()");
+  assert.deepStrictEqual(only.$("pf-list").querySelectorAll(".plist-grp").map((h) => h.textContent), ["Templates"]);
 });

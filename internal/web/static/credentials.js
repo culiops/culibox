@@ -22,7 +22,7 @@ const CRED_STORE_FIRST = "Create the encrypted store first. The value is stored 
 // The two ways to give a box GitHub, side by side under "Add GitHub".
 const GH_ROUTE_CHOICES = [
   { id: "pat", title: "Personal access token \u2014 simple", line: "One token you create on github.com. The agent can read it; it is long-lived and not revoked when the session ends." },
-  { id: "app", title: "GitHub App \u2014 safer", line: "CuliBox mints 1-hour tokens limited to each profile's repositories and permissions. A few more minutes to set up." },
+  { id: "app", title: "GitHub App \u2014 safer", line: "CuliBox mints 1-hour tokens limited to each project's repositories and permissions. A few more minutes to set up." },
 ];
 
 const GH_PAT_SUGGESTION = 'Suggested: a fine-grained token with only the repositories you need \u00b7 Contents: Read and write \u00b7 Pull requests: Read and write \u00b7 Metadata: Read. Avoid Administration and "All repositories". Add Workflows only if the agent must change CI files.';
@@ -359,13 +359,13 @@ function credMissingProfileNode(e) {
   return t ? credEl("p", "hint", t) : null;
 }
 
-const CRED_USE_LABEL = "Use in profile\u2026";
+const CRED_USE_LABEL = "Use in project\u2026";
 // The most connections one profile may bind (internal/config/awsconn.go maxBoundAWSConnections).
 const CRED_MAX_BOUND_CONNS = 16;
 
-// credUseChoices: every profile as {name, ok, why}, by name, for the "Use in profile…" picker. A profile that cannot take the
+// credUseChoices: every profile as {name, ok, why}, by name, for the "Use in project…" picker. A profile that cannot take the
 // connection is listed with the first reason it cannot (it is not hidden: "where is my profile?" has an answer). `profiles` is
-// GET /api/profiles; `source` is config | builtin | runtime, `runtime` the tier it runs on.
+// GET /api/profiles; `source` is config | builtin | runtime. A Host project is fine: the save moves it to Box (credBindBody).
 function credUseChoices(profiles, entry) {
   const conn = entry && entry.name;
   const why = (p) => {
@@ -373,7 +373,6 @@ function credUseChoices(profiles, entry) {
     if (bound.includes(conn)) return "already uses it";
     if (p.source === "config") return "set in the config file";
     if (p.source === "builtin") return "built in";
-    if (p.runtime !== "box") return "runs on this machine; set it to Box on its page first";
     if (p.aws_inline) return "has an old-style AWS setting; move it to a connection first";
     if (bound.length >= CRED_MAX_BOUND_CONNS) return "has " + CRED_MAX_BOUND_CONNS + " connections already";
     return "";
@@ -383,6 +382,9 @@ function credUseChoices(profiles, entry) {
     return { name: p.name, ok: w === "", why: w };
   }).sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
 }
+
+// credAutoBox: profileform.js's pfAutoBox, a page global (loaded after this file) or its export under node; the doc it gives back.
+const credAutoBox = (doc) => (typeof pfAutoBox === "function" ? pfAutoBox : require("./profileform.js").pfAutoBox)(doc).doc;
 
 // credBindBody: the save body that adds `conn` to the stored profile `doc` (GET /api/profiles/<name>): the doc as it is, with no
 // rev or schema (the caller adds the page's), the connection once at the end, and the Box tier written when the doc names none
@@ -395,8 +397,8 @@ function credBindBody(doc, conn) {
   const list = Array.isArray(doc.aws_connections) ? doc.aws_connections.slice() : [];
   if (!list.includes(conn)) list.push(conn);
   out.aws_connections = list;
-  if (!out.runtime) out.runtime = "box";
-  return out;
+  // The server wants an explicit box for a connection: a Host or tier-less project is saved as Box in this same body (#414).
+  return credAutoBox(out);
 }
 
 // credUseLine: the access the profile's sessions get, said before the save. Role and account of the connection, a write window
@@ -425,7 +427,7 @@ function credTableRow(key, e) {
     // A connection that is not signed in has its own Sign in button in this cell, so the "Edit, then Check" hint and the host
     // command are not repeated under it (the phone card still shows them: it draws credSignIn's sub).
     if (credAWSActions(e).signin) { st.sub = ""; st.action = { id: "signin", label: "Sign in" }; }
-    // "Use in profile…" sits in the cell it acts on (the profiles that use this connection), so the actions column stays Edit / Delete.
+    // "Use in project…" sits in the cell it acts on (the projects that use this connection), so the actions column stays Edit / Delete.
     const usedAws = credAWSActions(e).use ? Object.assign({}, used, { action: { id: "use", label: CRED_USE_LABEL } }) : used;
     // A missing profile has its own Change profile button in the same cell (a web connection; a config.json one has the line only).
     if (credAWSActions(e).fixprofile) st.action = { id: "fixprofile", label: "Change profile" };
@@ -472,7 +474,7 @@ const CRED_REF_PREFIXES = [
   [/^static_tokens\/(.+)$/, "token "],
   [/^github_apps\/(.+)$/, "GitHub App "],
   [/^accounts\/(.+)\.token_secret$/, "account "],
-  [/^agents\/(.+)\.secrets$/, "profile "],
+  [/^agents\/(.+)\.secrets$/, "project "],
 ];
 
 // valueRefsText: what reads a stored value, in words. An unknown shape is shown as is.
@@ -933,7 +935,7 @@ function awsErrText(e) {
   if (e.code === "seed") return "That name belongs to an entry in config.json.";
   if (e.code === "in_use") {
     const by = e.body && Array.isArray(e.body.used_by) ? e.body.used_by.filter(Boolean) : [];
-    return "Used by profile " + (by.length ? by.join(", ") : "(unknown)") + ". Remove it there first.";
+    return "Used by project " + (by.length ? by.join(", ") : "(unknown)") + ". Remove it there first.";
   }
   return e.message || "Something went wrong";
 }
@@ -1125,7 +1127,7 @@ function credErrText(e, noun) {
     const b = e.body || {};
     const by = (Array.isArray(b.used_by) ? b.used_by : Array.isArray(b.by) ? b.by : []).filter(Boolean);
     if (noun === "value") return "Still used by " + valueRefsText(by) + ". Remove those first.";
-    return "Used by profile " + (by.length ? by.join(", ") : "(unknown)") + ". Remove it there first.";
+    return "Used by project " + (by.length ? by.join(", ") : "(unknown)") + ". Remove it there first.";
   }
   return e.message || "Something went wrong";
 }
@@ -1296,7 +1298,7 @@ function credAWSCard(e) {
       body.push(v);
     }
   }
-  // "Use in profile…" is the desktop page's (a narrow page draws cards); the phone's card is as it was.
+  // "Use in project…" is the desktop page's (a narrow page draws cards); the phone's card is as it was.
   const fix = credMissingProfileNode(e);
   if (fix) body.push(fix);
   if (credPageMode() && credAWSActions(e).fixprofile) {
@@ -2327,7 +2329,7 @@ function awsPaintFlow() {
   f.rowsEmpty = awsEl("p", "hint", "Tick a profile above to set up a connection for it.");
   if (framed) {
     // The mockup's line under the head: what ticking several does, and where each connection goes.
-    f.rowsTick = awsEl("p", "hint", "Tick several to create several. Each one you save joins this profile as an unsaved row.");
+    f.rowsTick = awsEl("p", "hint", "Tick several to create several. Each one you save joins this project as an unsaved row.");
     rsec.append(rh, f.rowsTick, f.rowsHost, f.rowsEmpty);
   } else {
     rsec.append(rh, f.rowsHost, f.rowsEmpty);
@@ -2559,8 +2561,8 @@ function awsBuildRow(row) {
   det.appendChild(row.advSummary);
   det.open = !!(row.egress || row.s3 || row.elevRole);
   const adv = awsEl("div", "frow");
-  adv.appendChild(awsField(row, "egress", "Extra hosts the agent may reach", { area: true, full: true, placeholder: "one per line, e.g. *.example.com",
-    hint: "Added to the allowed hosts of a box that uses this connection, on top of the defaults (AWS, Anthropic, GitHub, package registries and release hosts)." }).col);
+  adv.appendChild(awsField(row, "egress", "Extra websites the agent may reach", { area: true, full: true, placeholder: "one per line, e.g. *.example.com",
+    hint: "Added to the websites a box that uses this connection may reach, on top of the built-in list (AWS, Anthropic, GitHub, package registries and release hosts)." }).col);
   const s3f = awsField(row, "s3", "S3 buckets the agent may read", { area: true, full: true, placeholder: "one per line",
     hint: "The agent may read objects only in these buckets or prefixes (bucket, or bucket/prefix/). Other S3 object reads are denied, except in the box buckets an elevate window may use (set in the config file). Empty means no bucket of your own." });
   adv.appendChild(s3f.col);
@@ -3522,7 +3524,7 @@ async function credRowSignIn(profile) {
   credRowSSOPaint(profile, true);
 }
 
-// --- "Use in profile…" on an AWS connection (desktop page only) ------------------------------------------------------
+// --- "Use in project…" on an AWS connection (desktop page only) ------------------------------------------------------
 //
 // One panel at a time, under the connection's row (or in its card on a narrow page). It names what the profile's sessions
 // will be able to reach before anything is saved, then adds the connection to the profile through the profile's own PUT (the
@@ -3532,7 +3534,7 @@ async function credRowSignIn(profile) {
 // too, so the one reload after a save and a width repaint keep it. Opening adds the holder to the row's extra row, closing
 // takes it (and the extra row, once empty) away.
 
-let credUse = null; // {conn, profiles (null until read), pick, busy, msg, done, focusPending}
+let credUse = null; // {conn, profiles (null until read), pick, busy, msg, done, focusPending, keep (the D9 question for the pick, see credUseKeepStart)}
 let credUseDrawn = false;
 let credUseWired = false;
 
@@ -3584,7 +3586,7 @@ function credUseHost(btn) {
   return credEntryHost(btn);
 }
 
-// credUseOpen: the row's "Use in profile…". Draws the panel at once and reads the profiles; the list fills it in place.
+// credUseOpen: the row's "Use in project…". Draws the panel at once and reads the profiles; the list fills it in place.
 function credUseOpen(entry, tb, btn) {
   if (!credPageMode() || !credAWSActions(entry).use) return;
   const had = credUse && credUse.conn === entry.name;
@@ -3594,7 +3596,7 @@ function credUseOpen(entry, tb, btn) {
     if (el) el.focus();
     return;
   }
-  const st = { conn: entry.name, profiles: null, pick: "", busy: false, msg: "", done: false, focusPending: false };
+  const st = { conn: entry.name, profiles: null, pick: "", busy: false, msg: "", done: false, focusPending: false, keep: null };
   credUse = st;
   if (!credUseWired) {
     credUseWired = true;
@@ -3617,7 +3619,7 @@ function credUseOpen(entry, tb, btn) {
     credUsePaint();
   }, (e) => {
     if (credUse !== st) return;
-    st.msg = "Could not load the profiles: " + ((e && e.message) || "Something went wrong");
+    st.msg = "Could not load the projects: " + ((e && e.message) || "Something went wrong");
     credUsePaint();
   });
 }
@@ -3632,19 +3634,58 @@ function credUseClose() {
   if (back) back.focus();
 }
 
+// credUseKeepBound: the project's list row already holds a credential (accQualifies' fields), so adding one is no first binding.
+function credUseKeepBound(p) {
+  const n = (v) => Array.isArray(v) && v.length > 0;
+  return !!p && (n(p.aws_connections) || !!p.aws_inline || n(p.github_owners) || n(p.tokens));
+}
+
+// credUseKeepStart: the pick was made. When the project holds no credential yet, read it and ask which websites its box reached
+// (keephosts.js): adding the connection would cut its network to the built-in list. st.keep is the question's state (loading,
+// ready, failed, skip); a pick of a project that is bound already, or an egress_open one, has none. A failed ask never blocks
+// the add. Draws the panel in place when the answer is in.
+function credUseKeepStart(st) {
+  st.keep = null;
+  const name = st.pick;
+  const row = (st.profiles || []).find((p) => p.name === name);
+  if (!name || !row || credUseKeepBound(row)) return;
+  const k = { project: name, state: "loading", model: null, ticked: null };
+  st.keep = k;
+  (async () => {
+    try {
+      const doc = await api("/api/profiles/" + encodeURIComponent(name));
+      const body = credBindBody(doc, st.conn);
+      if (!body || !keepTrigger(doc, body)) { k.state = "skip"; return; }
+      delete body.rev;
+      delete body.schema;
+      const model = keepModel(await keepFetch(name, body));
+      k.model = model;
+      k.ticked = keepTicked(model);
+      k.state = model.state === "skip" ? "skip" : "ready";
+    } catch (e) {
+      k.state = "failed";
+    }
+  })().then(() => { if (credUse === st && st.keep === k) credUsePaint(); });
+}
+
 // credUseAdd: read the profile as it is now, add the connection, save with its revision. Nothing is written when the profile
-// moved since it was read (409 profile_changed, which the save itself decides) or holds the old inline AWS setting.
-async function credUseAdd(st) {
+// moved since it was read (409 profile_changed, which the save itself decides) or holds the old inline AWS setting. hosts: the
+// websites the D9 panel's "Save with N websites" ticked, merged into egress_allow in this same PUT (none for the plain Add).
+async function credUseAdd(st, hosts) {
   if (credUse !== st || st.busy || st.done || !st.pick) return;
+  // A question that is on screen is answered by its own buttons: the plain Add does not save past it.
+  if (hosts === undefined && st.keep && st.keep.state === "ready" && st.keep.model.state === "list") return;
   const profile = st.pick;
   st.busy = true;
   st.msg = "";
   credUsePaint();
   const path = "/api/profiles/" + encodeURIComponent(profile);
   let saved = false;
+  let moved = "";
   try {
     const doc = await api(path);
-    const body = credBindBody(doc, st.conn);
+    let body = credBindBody(doc, st.conn);
+    if (body && Array.isArray(hosts) && hosts.length) body = keepMerge(body, hosts);
     if (!body) {
       st.msg = profile + " has an old-style AWS setting; move it to a connection first.";
     } else if ((doc.aws_connections || []).includes(st.conn)) {
@@ -3652,6 +3693,9 @@ async function credUseAdd(st) {
     } else {
       await cdSendProfile(path, "PUT", withSchema(withRev(body, doc), pfSchema.get()));
       saved = true;
+      // The tier the project's list row showed (the effective one) was not Box: the save moved it, so say so (profileform.js).
+      const row = (st.profiles || []).find((p) => p.name === profile);
+      if (row && row.runtime !== "box") moved = pfMovedLine(pfBoxReasons(body));
     }
   } catch (e) {
     st.msg = staleSave(e) ? profile + " changed meanwhile. Try again." : (e && e.message) || "Something went wrong";
@@ -3662,7 +3706,7 @@ async function credUseAdd(st) {
     return;
   }
   st.done = true;
-  st.msg = "Added " + st.conn + " to " + profile + ".";
+  st.msg = "Added " + st.conn + " to " + profile + "." + (moved ? " " + moved : "");
   if (credUse === st) credUsePaint();
   // The one full repaint: the row's Used by cell says the profile now.
   await loadCredentials();
@@ -3676,7 +3720,7 @@ function credUseHolder(entry) {
   const box = credEl("div", "cred-use");
   box.dataset.useConn = entry.name;
   box.setAttribute("role", "group");
-  box.setAttribute("aria-label", "Use " + entry.name + " in a profile");
+  box.setAttribute("aria-label", "Use " + entry.name + " in a project");
   return box;
 }
 
@@ -3693,7 +3737,7 @@ function credUsePanel(entry) {
 
 // credUseNodes: what the panel holds for the state it is in.
 function credUseNodes(entry, st) {
-  const out = [credEl("p", "cred-use-t", "Use " + entry.name + " in a profile")];
+  const out = [credEl("p", "cred-use-t", "Use " + entry.name + " in a project")];
   const cancel = credEl("button", "btn", st.done ? "Close" : "Cancel");
   cancel.type = "button";
   cancel.disabled = st.busy;
@@ -3709,14 +3753,14 @@ function credUseNodes(entry, st) {
     return out;
   }
   if (!st.profiles) {
-    if (!st.msg) out.push(credEl("p", "hint", "Loading profiles\u2026"));
+    if (!st.msg) out.push(credEl("p", "hint", "Loading projects\u2026"));
     btns.appendChild(cancel);
     out.push(msg, btns);
     return out;
   }
   const choices = credUseChoices(st.profiles, entry);
-  if (!choices.some((c) => c.ok)) out.push(credEl("p", "hint", "No editable Box profile yet. Create one in Settings \u203a Profiles."));
-  const lab = credEl("label", "flab", "Profile");
+  if (!choices.some((c) => c.ok)) out.push(credEl("p", "hint", "No project you can edit yet. Create one in Settings \u203a Projects."));
+  const lab = credEl("label", "flab", "Project");
   lab.htmlFor = "cred-use-pick";
   const sel = document.createElement("select");
   sel.id = "cred-use-pick";
@@ -3724,7 +3768,7 @@ function credUseNodes(entry, st) {
   sel.disabled = st.busy || !choices.length;
   const none = document.createElement("option");
   none.value = "";
-  none.textContent = "Choose a profile\u2026";
+  none.textContent = "Choose a project\u2026";
   sel.appendChild(none);
   for (const c of choices) {
     const o = document.createElement("option");
@@ -3735,19 +3779,39 @@ function credUseNodes(entry, st) {
   }
   sel.value = st.pick;
   const line = credEl("p", "cred-use-line");
-  const add = credEl("button", "btn pri", "Add to profile");
+  const add = credEl("button", "btn pri", "Add to project");
   add.type = "button";
   // The line says what the choice gives, and the button waits for a choice: nothing is picked for the user.
   const sync = () => {
     line.textContent = st.pick ? credUseLine(entry, st.pick) : "";
     line.hidden = !st.pick;
-    add.disabled = !st.pick || st.busy;
+    // The D9 answer is out: the add waits for it (it is bounded), so a first credential is never added unasked.
+    add.disabled = !st.pick || st.busy || !!(st.keep && st.keep.state === "loading");
   };
-  sel.onchange = () => { st.pick = sel.value; st.msg = ""; msg.hidden = true; msg.textContent = ""; sync(); };
+  sel.onchange = () => {
+    st.pick = sel.value; st.msg = ""; msg.hidden = true; msg.textContent = "";
+    // A project with no credential yet gets the question (the panel is drawn in place once the answer is in); the question of the
+    // pick before it, if there was one, goes either way.
+    const had = !!st.keep;
+    credUseKeepStart(st);
+    if (had || st.keep) credUsePaint(); else sync();
+  };
   add.onclick = () => credUseAdd(st);
   sync();
-  btns.append(add, cancel);
-  out.push(lab, sel, line, credEl("p", "hint", "Running sessions keep what they have."), msg, btns);
+  const k = st.pick ? st.keep : null;
+  const ask = k && k.state === "ready" ? k.model : null;
+  const extra = [];
+  if (k && k.state === "failed") extra.push(credEl("p", "keep-note", KEEP_FAILED));
+  if (ask) {
+    const panel = keepPanel(ask, { onSave: (h) => credUseAdd(st, h), onWithout: () => credUseAdd(st, []) }, k.ticked);
+    // The panel's own buttons are the add while they are on screen; they wait while it is saving.
+    for (const b of panel.querySelectorAll("button")) b.disabled = st.busy;
+    extra.push(panel);
+  }
+  // "list": the panel's buttons replace Add to project; "none" (no box history) draws its line and Add stays.
+  if (!(ask && ask.state === "list")) btns.append(add);
+  btns.append(cancel);
+  out.push(lab, sel, line, ...extra, credEl("p", "hint", "Running sessions keep what they have."), msg, btns);
   return out;
 }
 

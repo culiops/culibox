@@ -58,7 +58,7 @@ func BindingPhrase(k []string) string {
 // only a host run is.
 func HostBlock(a AgentConfig) string {
 	if a.BoxOnly {
-		return "this profile is set to box only"
+		return "this project is set to never run on Host"
 	}
 	return ""
 }

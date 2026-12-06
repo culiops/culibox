@@ -352,7 +352,7 @@ test("the profile page stacks its blocks in narrow windows: container steps on #
   // The label on its own line above the body; Edit on the label's line, right-aligned; the body the full width, Advanced's too.
   assert.match(at(624), /\.pfv-block \{ grid-template-columns: minmax\(0, 1fr\) auto;/);
   assert.match(at(624), /\.pfv-act \{ grid-column: 2; grid-row: 1;/);
-  assert.match(at(624), /\.pfv-body, [^{]*\.pfv-adv-body \{ grid-column: 1 \/ -1; grid-row: 2;/);
+  assert.match(at(624), /\.pfv-body \{ grid-column: 1 \/ -1; grid-row: 2;/);
   assert.match(at(624), /\.pfv-rows \{ grid-template-columns: minmax\(0, 1fr\);/, "a row's track may be narrower than its longest word");
   // The head needs no step: it wraps its actions under the title from the start (UI plan 4 Task 3), so nothing of it is left here.
   assert.doesNotMatch(at(624), /\.pfv-head|\.pfv-acts|\.page-actions/);

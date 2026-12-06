@@ -5,7 +5,8 @@ const test = require("node:test");
 const assert = require("node:assert");
 const {
   copyDialogModel, cdEstimateBody, cdMergeFree, cdChangesLine, cdRefusalFromCheck, cdSavedDoc, cdIsInplaceHistory, cdSaveWithAck, cdSaveWithAcks, cdIsMergeHomeAck, cdMergeHomeDialog, cdSizeLine,
-  cdVMLine, cdKeepsProfile, cdNewProfileName, cdNewProfileDir, cdNewProfileDoc, cdNewProfileLine, cdAlreadyLine, cdAlreadyLead,
+  cdVMLine, cdKeepsProfile, pfNewName, cdNewProfileDir, cdNewProfileDoc, cdNewProfileLine, cdAlreadyLine, cdAlreadyLead,
+  cdStartPlan, cdNeedsDialog, cdRollbackOK, cdTilde, cdQuietStart,
   CD_NOT_SEE, CD_LFS, CD_NO_DISK, CD_HOME, CD_HOME_UNKNOWN, CD_ACK_LABEL, CD_BODY, CD_NAME_MAX,
 } = require("../static/copydialog.js");
 
@@ -80,14 +81,13 @@ const KEEP = [
   [{ ...plain, editable: false, source: "builtin" }, {}],
   [{ ...plain, editable: false, source: "config" }, {}],
   [{ name: "zsh" }, { profileName: "zsh", shellProfile: "zsh" }],
-  [{ ...plain, runtime: "host" }, {}],
   [{ ...plain, clone_of: "/home/u/other" }, {}],
   [{ ...plain, default_cwd: "/home/u/elsewhere" }, {}],
 ];
 
 test("cdKeepsProfile: the profiles a conversion must not change", () => {
   for (const [p, ctx] of KEEP) assert.strictEqual(cdKeepsProfile(refusal, p, { home, ...ctx }), true, JSON.stringify(p));
-  for (const p of [plain, { ...plain, default_cwd: "/home/u/repo/sub" }, { ...plain, clone_of: "/home/u/repo" }, { ...plain, editable: true, source: "runtime" }])
+  for (const p of [plain, { ...plain, default_cwd: "/home/u/repo/sub" }, { ...plain, clone_of: "/home/u/repo" }, { ...plain, editable: true, source: "runtime" }, { ...plain, runtime: "host", default_cwd: "/home/u/repo" }])
     assert.strictEqual(cdKeepsProfile(refusal, p, { home }), false, JSON.stringify(p));
 });
 
@@ -124,7 +124,7 @@ test("a kept profile gets a new profile: Start goes on, the body names it and sa
     assert.ok(!m.lines.some((l) => /Duplicate it|switch the profile to Box|separate profile|folder to the repo first|use another profile/.test(l)), m.lines.join("|"));
   }
   assert.strictEqual(cdNewProfileLine("claude", "claude-repo", "/home/u/repo"),
-    "This makes a new profile, claude-repo, with the settings of claude, that works on private copies of /home/u/repo. claude is not changed.");
+    "This makes a new project, claude-repo, with the settings of claude, that works on private copies of /home/u/repo. claude is not changed.");
 });
 
 test("a kept profile with no new name (an older caller) is not converted; not enough disk still stops it", () => {
@@ -158,24 +158,30 @@ test("copyDialogModel: the names already copying this repo are data (for Use but
   assert.strictEqual(cdAlreadyLead, "Already working on private copies of this repo:");
 });
 
-test("cdNewProfileName: <source>-<repo folder>, a clean copy-folder name, at most 24 bytes, unique", () => {
+test("pfNewName: base name slugged, cut to 24, -2 while taken (Review Focus 5)", () => {
   assert.strictEqual(CD_NAME_MAX, 24);
-  const cases = [
-    ["claude", "/home/u/payments-api", [], "claude-payments-api"],
-    ["claude", "/home/u/payments-api", ["claude-payments-api"], "claude-payments-api-2"],
-    ["claude", "/home/u/payments-api", ["claude-payments-api", "claude-payments-api-2"], "claude-payments-api-3"],
-    ["claude", "/home/u/My Repo!", [], "claude-My-Repo"],
-    ["claude", "/home/u/.dotfiles", [], "claude-dotfiles"],
-    ["claude copy", "/w/x", [], "claude-copy-x"],
-    ["claude", "/w/日本", [], "claude-copy"],
-    ["日本", "/w/x", [], "profile-x"],
-    ["claude", "/w/an-extremely-long-repository-name", [], "claude-an-extremely-long"],
-    ["claude", "/w/an-extremely-long-repository-name", ["claude-an-extremely-long"], "claude-an-extremely-lo-2"],
-  ];
-  for (const [src, repo, taken, want] of cases) {
-    const got = cdNewProfileName(src, repo, taken);
-    assert.strictEqual(got, want, src + " " + repo);
-    assert.match(got, /^[A-Za-z0-9_][A-Za-z0-9._-]{0,23}$/);
+  assert.strictEqual(pfNewName("/home/u/code/culilab-assets", []), "culilab-assets");
+  assert.strictEqual(pfNewName("/home/u/claude/", ["claude"]), "claude-2", "a trailing slash is no part; a Template's name is taken");
+  assert.strictEqual(pfNewName("/home/u/a", ["a", "a-2"]), "a-3");
+  assert.strictEqual(pfNewName("/home/u/日本", []), "project", "nothing of the name is left");
+  assert.strictEqual(pfNewName("/home/u/日本", ["project"]), "project-2");
+  assert.strictEqual(pfNewName("", []), "project");
+  assert.strictEqual(pfNewName("/", []), "project");
+  assert.strictEqual(pfNewName(undefined, ["project"]), "project-2");
+  assert.strictEqual(pfNewName("/home/u/My Repo.git", []), "My-Repo.git");
+  assert.strictEqual(pfNewName("/home/u/.dotfiles", []), "dotfiles", "a name may not start with a dot");
+  assert.strictEqual(pfNewName("/home/u/a b c", ["a-b-c"]), "a-b-c-2");
+  const cut = pfNewName("/home/u/" + "x".repeat(23) + "-y", []);
+  assert.strictEqual(cut, "x".repeat(23), "the cut at 24 would end on '-': that goes too");
+  assert.strictEqual(pfNewName("/home/u/" + "x".repeat(23) + ".y", []), "x".repeat(23), "and a '.'");
+  const long = "z".repeat(30);
+  assert.strictEqual(pfNewName("/home/u/" + long, []), "z".repeat(24));
+  assert.strictEqual(pfNewName("/home/u/" + long, ["z".repeat(24)]), "z".repeat(22) + "-2", "the suffix fits inside the 24");
+  assert.strictEqual(pfNewName("/home/u/" + long, ["z".repeat(24), "z".repeat(22) + "-2"]), "z".repeat(22) + "-3");
+  assert.strictEqual(pfNewName("/w/an-extremely-long-repository-name", []), "an-extremely-long-reposi");
+  // Every answer is a name the server takes: it starts alphanumeric and holds at most 24 of [A-Za-z0-9._-].
+  for (const f of ["/h/payments-api", "/h/My Repo!", "/h/_x", "/h/" + "a-".repeat(20), "/h/日本", "/h/a.b.c.d.e.f.g.h.i.j.k.l.m.n"]) {
+    for (const taken of [[], [pfNewName(f, [])]]) assert.match(pfNewName(f, taken), /^[A-Za-z0-9_][A-Za-z0-9._-]{0,22}[A-Za-z0-9_]$|^[A-Za-z0-9_]$/, f);
   }
 });
 
@@ -231,7 +237,7 @@ test("cdMergeFree: the cached sizes, partial and lfs stay; the free space and th
 // The save rewrites the profile for good (#371 C3): the dialog says which profile and what it will do from now on.
 test("the dialog body names the profile it changes and what it does from now on", () => {
   const m = copyDialogModel(refusal, est, plain, { home, profileName: "claude" });
-  assert.strictEqual(cdChangesLine("claude", "/home/u/repo"), "This changes the profile claude: it will work on private copies of /home/u/repo from now on.");
+  assert.strictEqual(cdChangesLine("claude", "/home/u/repo"), "This changes the project claude: it will work on private copies of /home/u/repo from now on.");
   assert.strictEqual(m.body, CD_BODY + " " + cdChangesLine("claude", "/home/u/repo"));
   assert.strictEqual(copyDialogModel(refusal, est, plain, { home }).body, m.body, "the profile's own name when none is given");
   assert.strictEqual(copyDialogModel({ ...refusal, worktree: true }, est, plain, { home }).body, "", "nothing is changed for a worktree");
@@ -355,6 +361,199 @@ test("cdSaveWithAck: a second inplace_history after the ack is not asked again",
   assert.strictEqual(asks, 1);
 });
 
+// --- Start makes, uses or converts the project (#414 spec 7, Task 13) -----------------------------------------------------------
+// The New session list as /api/profiles gives it: a built-in Template, a legacy Host project, a project with its private copy, a
+// project with credentials on a folder of its own, and two projects that copy one repo.
+const CLAUDE = { name: "claude", source: "builtin", editable: false, bin: "claude" };
+const OPS = { name: "claude-ops", runtime: "host", editable: true, default_cwd: "/home/u/code/ops" };
+const ASSETS = { name: "culilab-assets", editable: true, runtime: "box", clone_of: "/home/u/code/culilab-assets", default_cwd: "/home/u/box-clones/culilab-assets" };
+const WORK = { name: "work", editable: true, runtime: "box", default_cwd: "/home/u/code/work", aws_connections: ["staging-read"], tokens: ["grafana-prod"] };
+const TWO_A = { name: "a", editable: true, clone_of: "/home/u/code/twice", default_cwd: "/home/u/box-clones/a" };
+const TWO_B = { name: "b", editable: true, clone_of: "/home/u/code/twice", default_cwd: "/home/u/box-clones/b" };
+const LIST = [CLAUDE, OPS, ASSETS, WORK, TWO_A, TWO_B];
+const startOf = (repo, suggested) => ({ repo, suggested: suggested || "/home/u/box-clones/claude", worktree: false, inside: false, lfs: false, git_home: false });
+const USE_ONE = { profile: CLAUDE, profileName: "claude", kind: "template", refusal: startOf("/home/u/code/culilab-assets"), list: LIST, home };
+const USE_TWO = { profile: CLAUDE, profileName: "claude", kind: "template", refusal: startOf("/home/u/code/twice"), list: LIST, home };
+const REF_OTHER = startOf("/home/u/code/other", "/home/u/box-clones/work");
+const EST_OK = { git_bytes: 1, tree_bytes: 1, free_bytes: 10 * GB, enough: true };
+const CTX = { home, profileName: "work", newName: "other", conns: [{ name: "staging-read" }] };
+
+test("cdStartPlan: Template + new git repo makes <repo>; line says so", () => {
+  const p = cdStartPlan({ profile: CLAUDE, profileName: "claude", kind: "template", refusal: { repo: "/home/u/code/newproj1", suggested: "/home/u/box-clones/claude" }, list: LIST, home });
+  assert.deepStrictEqual([p.mode, p.name, p.dir], ["make", "newproj1", "/home/u/box-clones/newproj1"]);
+  assert.strictEqual(p.line, "Starting makes the project newproj1: a git repo runs in a box as a private copy (kept in ~/box-clones/newproj1).");
+  // The name is the bold part of the line (mock-D1); the segs read as the line.
+  assert.deepStrictEqual(p.segs.map((x) => x.b).filter((x) => x !== undefined), ["newproj1"]);
+  assert.strictEqual(p.segs.map((x) => (x.b !== undefined ? x.b : x.t)).join(""), p.line);
+  assert.deepStrictEqual(p.already, []);
+});
+
+test("cdStartPlan: a name or a copy folder another project holds moves to -2; kind comes from pfKind when absent", () => {
+  const list = LIST.concat([{ name: "newproj1", default_cwd: "/home/u/code/elsewhere" }, { name: "x", default_cwd: "~/box-clones/newproj1-2" }]);
+  const p = cdStartPlan({ profile: CLAUDE, profileName: "claude", refusal: startOf("/home/u/code/newproj1"), list, home });
+  assert.deepStrictEqual([p.mode, p.name, p.dir], ["make", "newproj1-2", "/home/u/box-clones/newproj1-2-2"]);
+});
+
+test("cdStartPlan: a legacy Host project converts in place", () => {
+  const p = cdStartPlan({ profile: { name: "claude-ops", runtime: "host", editable: true, default_cwd: "/home/u/code/ops" }, profileName: "claude-ops", kind: "project", refusal: { repo: "/home/u/code/ops", suggested: "/home/u/box-clones/claude-ops" }, list: LIST, home });
+  assert.strictEqual(p.mode, "convert");
+  assert.strictEqual(p.name, "claude-ops");
+  assert.strictEqual(p.dir, "/home/u/box-clones/claude-ops");
+  assert.strictEqual(p.line, "Starting on Box makes claude-ops open on Box from now on (private copy kept in ~/box-clones/claude-ops). Host stays one click away.");
+  assert.deepStrictEqual(p.segs.filter((x) => x.b !== undefined).map((x) => x.b), ["claude-ops"]);
+});
+
+test("cdStartPlan: a project Host is blocked for converts without promising Host (spec 3: nothing false on either tier)", () => {
+  const boxOnly = { ...OPS, runtime: "box", box_only: true, host_block: "box only is on" };
+  const p = cdStartPlan({ profile: boxOnly, profileName: "claude-ops", kind: "project", refusal: startOf("/home/u/code/ops", "/home/u/box-clones/claude-ops"), list: LIST, home });
+  assert.strictEqual(p.mode, "convert");
+  assert.strictEqual(p.line, "Starting on Box makes claude-ops open on Box from now on (private copy kept in ~/box-clones/claude-ops).");
+});
+
+test("cdStartPlan: Template + a repo that has one project uses it; several choose", () => {
+  assert.strictEqual(cdStartPlan(USE_ONE).line, "Starting uses the project culilab-assets (its private copy).");
+  assert.deepStrictEqual([cdStartPlan(USE_ONE).mode, cdStartPlan(USE_ONE).name, cdStartPlan(USE_ONE).dir], ["use", "culilab-assets", "/home/u/box-clones/culilab-assets"]);
+  assert.deepStrictEqual(cdStartPlan(USE_ONE).already, ["culilab-assets"], "a run that asks (Restart) still names it");
+  assert.deepStrictEqual([cdStartPlan(USE_TWO).mode, cdStartPlan(USE_TWO).already], ["choose", ["a", "b"]]);
+  assert.strictEqual(cdStartPlan(USE_TWO).line, "", "the dialog says it: no line under the cards");
+  // The project's folder (default_cwd) counts as the repo too: a trailing slash and the ~ form are the same folder.
+  const tilde = cdStartPlan({ ...USE_ONE, list: [CLAUDE, { ...ASSETS, clone_of: "~/code/culilab-assets/" }] });
+  assert.strictEqual(tilde.mode, "use");
+});
+
+test("cdStartPlan: a Template's one project for the repo with no copy yet (its folder is the repo) is converted, never duplicated", () => {
+  // A legacy Host project on the repo: Start uses it, and it needs its copy first (a clone start without one is refused, session.go).
+  const p = cdStartPlan({ profile: CLAUDE, profileName: "claude", kind: "template", refusal: startOf("/home/u/code/ops"), list: LIST, home });
+  assert.deepStrictEqual([p.mode, p.name, p.dir], ["convert", "claude-ops", "/home/u/box-clones/claude-ops"]);
+  assert.strictEqual(p.line, "Starting on Box makes claude-ops open on Box from now on (private copy kept in ~/box-clones/claude-ops). Host stays one click away.");
+  // One that cannot be changed (config.json) and has no copy is no project to use: a new one is made.
+  const cfg = cdStartPlan({ profile: CLAUDE, profileName: "claude", kind: "template", refusal: startOf("/home/u/code/ops"), list: [CLAUDE, { ...OPS, editable: false, source: "config" }], home });
+  assert.deepStrictEqual([cfg.mode, cfg.name], ["make", "ops"]);
+});
+
+test("cdStartPlan R3: a Template is never converted in place, an editable one with an empty folder or the home folder included", () => {
+  for (const tpl of [{ name: "mine", source: "runtime", editable: true }, { name: "mine", editable: true, default_cwd: "" }, { name: "mine", editable: true, default_cwd: "~" }, { name: "mine", editable: true, default_cwd: "/home/u/" }]) {
+    const p = cdStartPlan({ profile: tpl, profileName: "mine", refusal: startOf("/home/u/code/newproj1", "/home/u/box-clones/mine"), list: LIST.concat([tpl]), home });
+    assert.deepStrictEqual([p.mode, p.name, p.dir], ["make", "newproj1", "/home/u/box-clones/newproj1"], JSON.stringify(tpl));
+  }
+  // Desk is a Template whatever its folder.
+  const desk = { name: "desk", desk: true, editable: true, default_cwd: "/home/u/desk" };
+  assert.strictEqual(cdStartPlan({ profile: desk, profileName: "desk", refusal: startOf("/home/u/code/newproj1"), list: LIST, home }).mode, "make");
+});
+
+test("cdStartPlan: a project on a folder not its own keeps the dialog; a non-git folder has no plan", () => {
+  const p = cdStartPlan({ profile: WORK, profileName: "work", kind: "project", refusal: REF_OTHER, list: LIST, home });
+  assert.deepStrictEqual([p.mode, p.line], ["dialog", ""]);
+  for (const [prof, ctx] of [[{ ...ASSETS, name: "c2", clone_of: "/home/u/code/zzz" }, {}], [{ ...WORK, editable: false, source: "config", default_cwd: "/home/u/code/other" }, {}], [{ name: "zsh", default_cwd: "/home/u/code/other" }, { shellProfile: "zsh" }]]) {
+    assert.strictEqual(cdStartPlan({ profile: prof, profileName: prof.name, kind: "project", refusal: REF_OTHER, list: LIST, home, ...ctx }).mode, "dialog", JSON.stringify(prof));
+  }
+  assert.strictEqual(cdStartPlan({ profile: CLAUDE, profileName: "claude", kind: "template", refusal: null, list: LIST, home }).mode, "");
+  assert.strictEqual(cdStartPlan({ profile: CLAUDE, profileName: "claude", kind: "template", refusal: { repo: "" }, list: LIST, home }).mode, "");
+});
+
+test("cdStartPlan: a project on a folder not its own keeps the dialog, in project words naming the copied credentials", () => {
+  const m = copyDialogModel(REF_OTHER, EST_OK, WORK, CTX);
+  assert.match(m.body, /This makes a new project, other, with the settings of work, including its credentials \(AWS staging-read, token grafana-prod\)/);
+  assert.ok(m.body.endsWith(" that works on private copies of /home/u/code/other. work is not changed."), m.body);
+  // A full-access connection is named as the Host card names it.
+  const full = copyDialogModel(REF_OTHER, EST_OK, WORK, { ...CTX, conns: [{ name: "staging-read", full_access: true }] });
+  assert.match(full.body, /including its credentials \(AWS staging-read \(full access\), token grafana-prod\)/);
+  // No credentials: the clause is left out.
+  const bare = copyDialogModel(REF_OTHER, EST_OK, { name: "work", default_cwd: "/home/u/code/work" }, CTX);
+  assert.ok(bare.body.endsWith("This makes a new project, other, with the settings of work, that works on private copies of /home/u/code/other. work is not changed."), bare.body);
+  assert.strictEqual(cdNewProfileLine("s", "n", "/r", ["AWS x"]), "This makes a new project, n, with the settings of s, including its credentials (AWS x), that works on private copies of /r. s is not changed.");
+  assert.strictEqual(cdNewProfileLine("s", "n", "/r", []), "This makes a new project, n, with the settings of s, that works on private copies of /r. s is not changed.");
+});
+
+test("copyDialogModel takes the plan's mode (R3): a Template makes a new project, a converted project says it changes", () => {
+  const tpl = { name: "mine", editable: true, source: "runtime" };
+  const made = copyDialogModel(refusal, est, tpl, { home, profileName: "mine", newName: "repo", mode: "make" });
+  assert.strictEqual(made.newProfile, "repo");
+  assert.strictEqual(made.body, CD_BODY + " " + cdNewProfileLine("mine", "repo", "/home/u/repo", []));
+  const conv = copyDialogModel(refusal, est, OPS, { home, profileName: "claude-ops", newName: "x", mode: "convert" });
+  assert.strictEqual(conv.newProfile, "");
+  assert.strictEqual(conv.body, CD_BODY + " " + cdChangesLine("claude-ops", "/home/u/repo"));
+});
+
+// Fix round 1 (I1b): a Template is never the repo's project, so a repo at the home folder never converts or uses a Template on ~ (R3).
+test("cdStartPlan never takes a Template as the repo's project (R3): a repo at the home folder with Templates on ~", () => {
+  const codex = { name: "codex", editable: true, default_cwd: "~" };
+  const homeTpl = { name: "mine", editable: true, default_cwd: "/home/u/" };
+  const atHome = { ...startOf("/home/u"), git_home: true };
+  const p = cdStartPlan({ profile: CLAUDE, profileName: "claude", refusal: atHome, list: [CLAUDE, codex, homeTpl], home });
+  assert.strictEqual(p.mode, "make", JSON.stringify(p));
+  assert.ok(!["codex", "mine"].includes(p.name), p.name);
+  assert.deepStrictEqual(p.already, []);
+  // Several Templates on ~: still no chooser offering them.
+  const two = cdStartPlan({ profile: CLAUDE, profileName: "claude", refusal: atHome, list: [CLAUDE, codex, homeTpl, { ...codex, name: "codex2" }], home });
+  assert.deepStrictEqual([two.mode, two.already], ["make", []]);
+  // A Template never becomes the used project either, even with a clone_of-less folder equal to the repo (Desk).
+  const desk = { name: "desk", desk: true, editable: true, default_cwd: "/home/u/desk" };
+  assert.strictEqual(cdStartPlan({ profile: CLAUDE, profileName: "claude", refusal: startOf("/home/u/desk"), list: [CLAUDE, desk], home }).mode, "make");
+});
+
+// Fix round 1 (I1a, R26): no copy can be made of a linked worktree or a repo at home (the dialog offers Host only), so New session paints
+// no line for them (tierpick.test.js), and with no line on screen Start is never quiet.
+test("cdStartPlan on a linked worktree or a repo at home: the dialog is Host only, and with no line on screen Start never goes quiet", () => {
+  for (const r of [{ ...startOf("/home/u/code/wt"), worktree: true }, { ...startOf("/home/u/code/x"), git_home: true }, { ...startOf("/home/u/code/x"), git_home: undefined }, { ...startOf("/home/u"), git_home: true }]) {
+    const p = cdStartPlan({ profile: CLAUDE, profileName: "claude", refusal: r, list: LIST, home });
+    assert.strictEqual(copyDialogModel(r, null, null, null).hostOnly, true, JSON.stringify(r));
+    assert.strictEqual(cdQuietStart(p, ""), false, JSON.stringify(r));
+  }
+});
+
+// R26: Start goes on with no dialog only when the line for the same plan was on screen.
+test("cdQuietStart (R26): quiet only for make, use or convert whose line is the one on screen", () => {
+  const make = cdStartPlan({ profile: CLAUDE, profileName: "claude", refusal: startOf("/home/u/code/newproj1"), list: LIST, home });
+  const use = cdStartPlan(USE_ONE);
+  const conv = cdStartPlan({ profile: OPS, profileName: "claude-ops", refusal: startOf("/home/u/code/ops", "/home/u/box-clones/claude-ops"), list: LIST, home });
+  for (const p of [make, use, conv]) {
+    assert.strictEqual(cdQuietStart(p, p.line), true, p.mode);
+    assert.strictEqual(cdQuietStart(p, ""), false, p.mode + ": no line on screen (the phone)");
+    assert.strictEqual(cdQuietStart(p, undefined), false, p.mode + ": a caller that says nothing (Restart)");
+  }
+  assert.strictEqual(cdQuietStart(use, make.line), false, "a stale line: painted makes, the plan now uses");
+  assert.strictEqual(cdQuietStart(make, make.line + " "), false, "the exact text");
+  const choose = cdStartPlan(USE_TWO);
+  assert.strictEqual(cdQuietStart(choose, choose.line), false, "choose always asks");
+  const kept = cdStartPlan({ profile: WORK, profileName: "work", kind: "project", refusal: REF_OTHER, list: LIST, home });
+  assert.strictEqual(cdQuietStart(kept, ""), false, "dialog always asks");
+  assert.strictEqual(cdQuietStart(null, ""), false);
+});
+
+test("cdNeedsDialog: disk, VM share, home repo, worktree; LFS is a line, not a dialog", () => {
+  assert.strictEqual(cdNeedsDialog({ git_home: false }, { enough: true }), false);
+  assert.strictEqual(cdNeedsDialog({ git_home: false, lfs: true }, { enough: true }), false);
+  assert.strictEqual(cdNeedsDialog({ git_home: false }, { enough: true, lfs: true, vm: { ok: true } }), false);
+  for (const [r, e] of [[{ git_home: false }, { enough: false }], [{ git_home: false }, { enough: true, vm: { ok: false } }], [{ git_home: true }, { enough: true }], [{ worktree: true, git_home: false }, { enough: true }], [{ git_home: false }, null], [{}, { enough: true }]])
+    assert.strictEqual(cdNeedsDialog(r, e), true, JSON.stringify([r, e]));
+});
+
+test("cdRollbackOK only for a JSON refusal (Review Focus 2)", () => {
+  assert.strictEqual(cdRollbackOK({ status: 503, code: "box_unavailable", body: { error: "x" } }), true);
+  assert.strictEqual(cdRollbackOK({ status: 400, body: { error: "x" } }), true);
+  assert.strictEqual(cdRollbackOK(new TypeError("Failed to fetch")), false);
+  assert.strictEqual(cdRollbackOK({ status: 502, body: null }), false);
+  assert.strictEqual(cdRollbackOK({ name: "AbortError" }), false);
+  assert.strictEqual(cdRollbackOK({ name: "AbortError", status: 400, body: { error: "x" } }), false, "an aborted call is no refusal");
+  assert.strictEqual(cdRollbackOK({ timedOut: true, message: "no answer" }), false, "a deadline (actionTimeoutError)");
+  assert.strictEqual(cdRollbackOK({ status: 502, body: { message: "bad gateway" } }), false, "JSON without CuliBox's error field");
+  assert.strictEqual(cdRollbackOK(null), false);
+  assert.strictEqual(cdRollbackOK(undefined), false);
+});
+
+test("cdTilde: a folder under home reads with ~; anything else as it is", () => {
+  assert.strictEqual(cdTilde("/home/u/box-clones/x", "/home/u"), "~/box-clones/x");
+  assert.strictEqual(cdTilde("/home/u", "/home/u/"), "~");
+  assert.strictEqual(cdTilde("/home/user2/x", "/home/u"), "/home/user2/x", "a sibling sharing a prefix");
+  assert.strictEqual(cdTilde("/srv/x", ""), "/srv/x");
+});
+
+test("cdRefusalFromCheck reads the check's git_lfs (the LFS line under the cards)", () => {
+  assert.strictEqual(cdRefusalFromCheck({ git_repo: "/r", git_home: false, git_lfs: true }).lfs, true);
+  assert.strictEqual(cdRefusalFromCheck({ git_repo: "/r", git_home: false }).lfs, false);
+});
+
 // --- the DOM half, over a fake page ---------------------------------------------------------------------------
 // copyDialogAsk with askDialog, api and the timers as stand-ins: what it asks the server, and when (#371 C4, D1, C3).
 
@@ -447,7 +646,7 @@ test("a dialog opened again for the same repo (a refused save) asks only for the
   await pg.settle();
   pg.asks[0].resolve({ outcome: "cancel", value: "" });
   await first;
-  const again = pg.box.copyDialogAsk(refusal, { profile: plain, home, sizes, note: "Could not make this profile a private copy: x" });
+  const again = pg.box.copyDialogAsk(refusal, { profile: plain, home, sizes, note: "Could not make this project a private copy: x" });
   assert.strictEqual(pg.calls.length, 2);
   assert.strictEqual(pg.calls[1].body.free_only, true);
   pg.asks[1].resolve({ outcome: "cancel", value: "" });
@@ -458,7 +657,7 @@ test("the dialog names the profile it changes, and has a warning strip only for 
   const pg = cdPage();
   const done = pg.box.copyDialogAsk(refusal, { profile: plain, profileName: "claude", home });
   const o = pg.asks[0].opts;
-  assert.ok(o.body.endsWith("This changes the profile claude: it will work on private copies of /home/u/repo from now on."), o.body);
+  assert.ok(o.body.endsWith("This changes the project claude: it will work on private copies of /home/u/repo from now on."), o.body);
   assert.strictEqual(o.extra.filter((n) => n.className === "lk-warn").length, 0);
   pg.asks[0].resolve({ outcome: "cancel", value: "" });
   await done;
@@ -523,7 +722,7 @@ test("a hidden lk-warn is not drawn: display flex must not beat the hidden attri
 });
 
 test("CD_BODY says the files and branch stay, when branches are written into .git, and that merging is opt-in", () => {
-  assert.strictEqual(CD_BODY, "The agent works on its own copy of the repo. Your files and checked-out branch are not touched. About 10 seconds after each agent turn, CuliBox adds or updates box/<branch> branches in your repo's .git for you to review. It does not merge them unless you turn that on in the profile.");
+  assert.strictEqual(CD_BODY, "The agent works on its own copy of the repo. Your files and checked-out branch are not touched. About 10 seconds after each agent turn, CuliBox adds or updates box/<branch> branches in your repo's .git for you to review. It does not merge them unless you turn that on in the project.");
 });
 
 test("the dialog's repo line is plain English", () => {

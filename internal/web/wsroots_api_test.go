@@ -377,6 +377,7 @@ type checkResp struct {
 	GitWorktree bool   `json:"git_worktree"`
 	GitInside   bool   `json:"git_inside"`
 	GitHome     bool   `json:"git_home"`
+	GitLFS      bool   `json:"git_lfs"`
 	Suggested   string `json:"suggested"`
 }
 
@@ -661,9 +662,17 @@ func TestWorkspaceCheckGitShape(t *testing.T) {
 	if c.GitRepo != wt || !c.GitWorktree || c.GitInside {
 		t.Fatalf("a linked worktree: %+v", c)
 	}
+	if c.GitLFS {
+		t.Fatalf("a repo without LFS: %+v", c)
+	}
+	// A repo whose top-level .gitattributes names filter=lfs: the New session line says its LFS files arrive as pointer files (#414).
+	mustWrite(t, filepath.Join(repo, ".gitattributes"), "*.psd filter=lfs diff=lfs merge=lfs -text\n")
+	if c = decodeCheck(t, g.check(sub)); !c.GitLFS {
+		t.Fatalf("a folder inside an LFS repo: %+v", c)
+	}
 	plain := realTemp(t)
 	c = decodeCheck(t, g.check(plain))
-	if c.GitRepo != "" || c.GitWorktree || c.GitInside {
+	if c.GitRepo != "" || c.GitWorktree || c.GitInside || c.GitLFS {
 		t.Fatalf("a plain folder: %+v", c)
 	}
 	// A file or a missing path is never a repo.

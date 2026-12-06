@@ -5,7 +5,7 @@
 // is the whole point of the control.
 const test = require("node:test");
 const assert = require("node:assert");
-const { editorState, saveTarget, duplicateDraft, saveLabel, duplicateName, containmentConfirm, segValue, setSegValue, awsFieldsState, segFromRuntime, runtimeToSend, profileNeedsBox, replyableToSend, contextPathsFromText, contextPathsToText, contextWarningsText, contextRowState, autoReturnToSend, mergeHomeToSend, egressAllowFromText, egressAllowToText, egressToSend, withRev, withSchema, schemaPin, staleSave, profileSourceLabel, profileListLabels, deletePath, withSavedRev } =
+const { editorState, saveTarget, duplicateDraft, saveLabel, duplicateName, containmentConfirm, segValue, setSegValue, awsFieldsState, segFromRuntime, runtimeToSend, profileNeedsBox, replyableToSend, contextPathsFromText, contextPathsToText, contextWarningsText, autoReturnToSend, mergeHomeToSend, egressAllowFromText, egressAllowToText, egressToSend, withRev, withSchema, schemaPin, staleSave, profileSourceLabel, profileListLabels, deletePath, withSavedRev } =
   require("../static/profileform.js");
 
 test("a new profile can be saved but not deleted or duplicated", () => {
@@ -86,12 +86,12 @@ test("a segmented control's value round-trips through its container", () => {
   assert.strictEqual(segValue({ dataset: {} }), "");
 });
 
-test("the AWS block is off on a locked profile and on the host tier, never re-enabled by either", () => {
-  assert.deepStrictEqual(awsFieldsState(false, ""), { disabled: false, hint: false });
-  assert.deepStrictEqual(awsFieldsState(false, "host"), { disabled: true, hint: true });
-  // a locked box profile is disabled, but the hint is about the tier, not the lock
-  assert.deepStrictEqual(awsFieldsState(true, ""), { disabled: true, hint: false });
-  assert.deepStrictEqual(awsFieldsState(true, "host"), { disabled: true, hint: true });
+test("the credential blocks are off on a locked profile only: a Host project takes them, and the save moves it to Box (#414 D2)", () => {
+  assert.deepStrictEqual(awsFieldsState(false), { disabled: false });
+  assert.deepStrictEqual(awsFieldsState(true), { disabled: true });
+  // The tier no longer closes them (the phone editor passed it as a second argument): a Host project is offered every block.
+  assert.deepStrictEqual(awsFieldsState(false, "host"), { disabled: false });
+  assert.deepStrictEqual(awsFieldsState(true, "host"), { disabled: true });
 });
 
 test("the editor lights the tier the profile really runs on", () => {
@@ -107,6 +107,18 @@ test("the editor always sends the tier it shows", () => {
   assert.strictEqual(runtimeToSend("host", "box", true), "host");
   assert.strictEqual(runtimeToSend("", "host", true), "host");
   assert.strictEqual(runtimeToSend("", "", true), "");
+});
+
+// #414 Task 14: runtimeToSend keeps the pick the seg shows, Host included, whatever the profile holds; the move to Box of a Host project
+// given a box-only item is pfAutoBox's, run after it on the whole draft (readForm), so the two rules stay apart.
+test("runtimeToSend keeps an explicit pick; moving a Host project that holds a box-only item to Box is pfAutoBox's", () => {
+  const holds = { aws_connections: ["sandbox"] };
+  assert.strictEqual(runtimeToSend("host", "host", true, holds), "host");
+  assert.strictEqual(runtimeToSend("host", "", true, holds), "host");
+  assert.strictEqual(runtimeToSend("box", "host", true, {}), "box");
+  const { pfAutoBox } = require("../static/profileform.js");
+  assert.strictEqual(pfAutoBox(Object.assign({ runtime: runtimeToSend("host", "host", true, holds) }, holds)).doc.runtime, "box");
+  assert.strictEqual(pfAutoBox({ runtime: runtimeToSend("host", "host", true, {}) }).doc.runtime, "host", "nothing box-only: Host stays");
 });
 
 test("with no box layer, an unset tier lit as box stays unset", () => {
@@ -209,6 +221,7 @@ function runReadForm(loaded) {
     pfEnvRows: [],
     pfLoaded: loaded,
     ACCT_DEFAULT: "",
+    pfAutoBox: require("../static/profileform.js").pfAutoBox, // #414 Task 14: readForm sends a Host project holding a box-only item as Box
   };
   const guard = new Proxy(env, {
     has: () => true,
@@ -367,7 +380,7 @@ test("awsInlineToSend: Remove drops it, and a profile with none sends none", () 
 
 test("convertAWSConfirm: the exact sentence, with the connection name twice", () => {
   assert.strictEqual(convertAWSConfirm("ops-legacy"),
-    "This creates a connection named ops-legacy and points the profile at it. The next session gets a new box, and AWS_PROFILE becomes ops-legacy.");
+    "This creates a connection named ops-legacy and points the project at it. The next session gets a new box, and AWS_PROFILE becomes ops-legacy.");
 });
 
 test("convertConnName mirrors the server's slug: lowercase, [a-z0-9-] only, no leading dash, 63 max, 'aws' if empty", () => {
@@ -380,7 +393,7 @@ test("convertConnName mirrors the server's slug: lowercase, [a-z0-9-] only, no l
 
 test("convertAWSErrText: the two refusals with their own wording", () => {
   assert.strictEqual(convertAWSErrText({ status: 409, code: "profile_changed" }),
-    "This profile changed while converting; reload and try again");
+    "This project changed while converting; reload and try again");
   assert.strictEqual(convertAWSErrText({ status: 409, code: "no_broker" }),
     "AWS connections need the boxed runtime");
   assert.strictEqual(convertAWSErrText({ status: 409, code: "exists" }), "");
@@ -451,17 +464,11 @@ test("context warnings come from the save response body, safely absent", () => {
   assert.strictEqual(contextWarningsText(undefined), "");
 });
 
-test("readable host paths: hidden on an empty host profile, flagged on a filled one", () => {
-  // A boxed profile always shows the row, with no hint.
-  assert.deepStrictEqual(contextRowState("box", ""), { hidden: false, hint: false });
-  assert.deepStrictEqual(contextRowState("box", "/a"), { hidden: false, hint: false });
-  assert.deepStrictEqual(contextRowState("", "/a"), { hidden: false, hint: false });
-  // Host with nothing listed: nothing to say, the row hides.
-  assert.deepStrictEqual(contextRowState("host", ""), { hidden: true, hint: false });
-  assert.deepStrictEqual(contextRowState("host", "  \n \n"), { hidden: true, hint: false });
-  // Host with paths: the server will refuse the save, so the row stays visible
-  // with the "needs runtime: box" hint instead of hiding the conflict.
-  assert.deepStrictEqual(contextRowState("host", "/a\n"), { hidden: false, hint: true });
+// #414 D2: readable folders no longer hide on a Host project (the save moves it to Box, pfAutoBox), so the row has no tier rule left:
+// contextRowState went with it. The row itself is pinned where it runs (workmode-wiring.test.js, phoneeditor.js).
+test("readable host paths have no tier rule left: contextRowState is gone", () => {
+  assert.strictEqual(require("../static/profileform.js").contextRowState, undefined);
+  assert.doesNotMatch(fs.readFileSync(path.join(__dirname, "..", "static", "profileform.js"), "utf8"), /function contextRowState/);
 });
 
 test("autoReturnToSend: only an unticked switch is sent", () => {
@@ -574,7 +581,7 @@ test("staleSave tells a changed profile from a deleted one", () => {
   assert.strictEqual(c.message, "This" + changed.slice(4) + ". Your edits are still here; Load latest replaces them with the saved version.");
   assert.strictEqual(c.button, "Load latest");
   const g = staleSave({ status: 409, code: "profile_changed", message: gone, body: { error: gone, code: "profile_changed", gone: true } });
-  assert.strictEqual(g.message, "This" + gone.slice(4) + ". Your edits are still here; Duplicate saves them as a new profile, Load latest clears the form.");
+  assert.strictEqual(g.message, "This" + gone.slice(4) + ". Your edits are still here; Duplicate saves them as a new project, Load latest clears the form.");
   assert.strictEqual(g.button, "Load latest");
   assert.ok(!g.message.includes("saved version"));
   // Only a real true counts: no body, or a non-true "gone", is the changed text.
@@ -673,4 +680,112 @@ test("mergeHomeToSend: checked + acked sends the flag and the ack; unchecked sen
   assert.deepStrictEqual(mergeHomeToSend(true, false, false), {});
   // The server refuses clone_merge_home with clone_no_auto_return.
   assert.deepStrictEqual(mergeHomeToSend(false, true, true), {});
+});
+
+// --- #414 Task 10: a box-only item moves a Host or unset project to Box in the same save ----------------------------------------
+const { pfBoxReasons, pfAutoBox, pfMovedLine, pfHostLock, pfHostLockLine } = require("../static/profileform.js");
+const { tierPreselect } = require("../static/tierpick.js");
+
+test("pfBoxReasons: each kind of box-only item gives its word, in the fixed order", () => {
+  assert.deepStrictEqual(pfBoxReasons({}), []);
+  assert.deepStrictEqual(pfBoxReasons(null), []);
+  assert.deepStrictEqual(pfBoxReasons({ aws: { source_profile: "s" } }), ["credentials"]);
+  assert.deepStrictEqual(pfBoxReasons({ aws_connections: ["a"] }), ["credentials"]);
+  assert.deepStrictEqual(pfBoxReasons({ github: { owners: [] } }), ["credentials"]);
+  assert.deepStrictEqual(pfBoxReasons({ tokens: ["t"] }), ["credentials"]);
+  assert.deepStrictEqual(pfBoxReasons({ context_paths: ["/srv/a"] }), ["folders it can read"]);
+  assert.deepStrictEqual(pfBoxReasons({ egress_allow: ["x.example.com"] }), ["websites"]);
+  assert.deepStrictEqual(pfBoxReasons({ egress_open: true }), ["websites"]);
+  assert.deepStrictEqual(pfBoxReasons({ clone_of: "/srv/repo" }), ["a private copy"]);
+  assert.deepStrictEqual(pfBoxReasons({ box_only: true }), ["box-only options"]);
+  // Empty lists, false switches and blank strings hold nothing.
+  assert.deepStrictEqual(pfBoxReasons({ aws_connections: [], tokens: [], context_paths: [], egress_allow: [], egress_open: false, clone_of: " ", box_only: false }), []);
+  // Everything at once: one word per kind, once, in the spec's order whatever the key order is.
+  assert.deepStrictEqual(
+    pfBoxReasons({ box_only: true, clone_of: "/r", egress_open: true, egress_allow: ["a.example.com"], context_paths: ["/p"], tokens: ["t"], aws_connections: ["c"] }),
+    ["credentials", "folders it can read", "websites", "a private copy", "box-only options"]);
+});
+
+test("pfAutoBox: a box-only item on a Host or unset project moves it to Box in the same save", () => {
+  assert.deepStrictEqual(pfAutoBox({ runtime: "host", aws_connections: ["s"] }), { doc: { runtime: "box", aws_connections: ["s"] }, moved: true });
+  assert.strictEqual(pfAutoBox({ aws_connections: ["s"] }).doc.runtime, "box");
+  assert.strictEqual(pfAutoBox({ aws_connections: ["s"] }).moved, true);
+  assert.strictEqual(pfAutoBox({ runtime: "host" }).moved, false);
+  assert.strictEqual(pfAutoBox({ runtime: "box", tokens: ["t"] }).moved, false);
+  assert.strictEqual(pfAutoBox({ runtime: "box", tokens: ["t"] }).doc.runtime, "box");
+});
+
+test("pfAutoBox: nothing box-only leaves the doc and its tier as they were; the draft is never mutated", () => {
+  const host = { name: "p", runtime: "host", default_cwd: "/h/x" };
+  const r = pfAutoBox(host);
+  assert.deepStrictEqual(r.doc, host);
+  assert.strictEqual(r.moved, false);
+  assert.ok(!("runtime" in pfAutoBox({ name: "p" }).doc), "an unset tier with nothing box-only stays unset");
+  const held = { name: "p", runtime: "host", tokens: ["t"] };
+  const out = pfAutoBox(held);
+  assert.strictEqual(held.runtime, "host", "the draft keeps its own tier");
+  assert.notStrictEqual(out.doc, held);
+});
+
+test("pfAutoBox: every kind of box-only item moves a Host project, and the rest of the doc comes along untouched", () => {
+  for (const extra of [{ aws: { source_profile: "s" } }, { github: { owners: [] } }, { tokens: ["t"] }, { context_paths: ["/a"] }, { egress_allow: ["a.example.com"] }, { egress_open: true }, { clone_of: "/r", default_cwd: "/c" }, { box_only: true }]) {
+    const r = pfAutoBox(Object.assign({ name: "p", bin: "claude", runtime: "host" }, extra));
+    assert.strictEqual(r.doc.runtime, "box", Object.keys(extra)[0]);
+    assert.strictEqual(r.moved, true, Object.keys(extra)[0]);
+    assert.strictEqual(r.doc.bin, "claude");
+  }
+});
+
+test("pfMovedLine names the actual reason", () => {
+  assert.strictEqual(pfMovedLine(["credentials"]), "New session now opens on Box, because this project holds credentials. Host is still one click away.");
+  assert.strictEqual(pfMovedLine(["websites"]), "New session now opens on Box, because this project has websites. Host is still one click away.");
+  assert.strictEqual(pfMovedLine(["folders it can read"]), "New session now opens on Box, because this project has folders it can read. Host is still one click away.");
+  assert.strictEqual(pfMovedLine(["a private copy"]), "New session now opens on Box, because this project has a private copy. Host is still one click away.");
+  assert.strictEqual(pfMovedLine(["credentials", "websites"]), "New session now opens on Box, because this project holds credentials and websites. Host is still one click away.");
+  assert.strictEqual(pfMovedLine([]), "", "no reason, no line");
+});
+
+const LOCK_VIEWS = [
+  { name: "plain" },
+  { name: "guarded", host_guardrail: ["AWS binding"] },
+  { name: "folders", host_drops: ["context paths"], context_paths: ["/srv/a"] },
+  { name: "dropsOnly", host_drops: ["context paths"] },
+  { name: "env", host_drops: ["HTTPS_PROXY setting"] },
+  { name: "option", host_drops: ['"Sandbox" option'] },
+  { name: "sites", egress_allow: ["pypi.org"] },
+  { name: "open", egress_open: true },
+  { name: "copy", clone_of: "/h/repo", default_cwd: "/h/copy" },
+  { name: "lock", box_only: true, host_block: "this project is set to never run on Host" },
+  { name: "all", host_guardrail: ["GitHub binding"], context_paths: ["/a"], egress_open: true, clone_of: "/r", default_cwd: "/c", box_only: true, host_drops: ["context paths", "X option"] },
+];
+
+test("pfHostLock covers every case tierPreselect would pick Box, and the line", () => {
+  const home = "/h";
+  let boxed = 0;
+  for (const v of LOCK_VIEWS) {
+    if (tierPreselect({ profile: Object.assign({}, v, { runtime: "host" }), cwd: v.default_cwd, home }) !== "host") {
+      boxed++;
+      assert.ok(pfHostLock(v).length > 0, v.name);
+    }
+  }
+  assert.ok(boxed >= 7, "the table has real cases (" + boxed + ")");
+  assert.deepStrictEqual(pfHostLock({ name: "plain" }), []);
+  assert.deepStrictEqual(pfHostLock(null), []);
+  assert.strictEqual(pfHostLockLine(["credentials", "websites"]), "Box, because this project has credentials and websites. Host is one click away in New session.");
+  assert.strictEqual(pfHostLockLine(["a private copy"]), "Box, because this project has a private copy. Host is one click away in New session.");
+  assert.strictEqual(pfHostLockLine([]), "");
+});
+
+test("pfHostLock: the words, in the fixed order, from the view's own fields", () => {
+  assert.deepStrictEqual(pfHostLock({ host_guardrail: ["AWS binding"] }), ["credentials"]);
+  assert.deepStrictEqual(pfHostLock({ context_paths: ["/a"] }), ["folders it can read"]);
+  assert.deepStrictEqual(pfHostLock({ egress_allow: ["a.example.com"] }), ["websites"]);
+  assert.deepStrictEqual(pfHostLock({ egress_open: true }), ["websites"]);
+  assert.deepStrictEqual(pfHostLock({ clone_of: "/r" }), ["a private copy"]);
+  assert.deepStrictEqual(pfHostLock({ box_only: true }), ["box-only options"]);
+  assert.deepStrictEqual(pfHostLock({ host_drops: ["HTTPS_PROXY setting"] }), ["box-only options"]);
+  assert.deepStrictEqual(pfHostLock({ host_drops: ["context paths"] }), ["folders it can read"], "a drop of context paths is the folders word, not box-only options");
+  assert.deepStrictEqual(
+    pfHostLock({ box_only: true, clone_of: "/r", egress_open: true, context_paths: ["/a"], host_guardrail: ["AWS binding"] }),
+    ["credentials", "folders it can read", "websites", "a private copy", "box-only options"]);
 });

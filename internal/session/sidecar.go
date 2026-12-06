@@ -122,6 +122,10 @@ type sessionMeta struct {
 	// carries both. Records from before lack them and read as none.
 	HostOwnLogin []string `json:"host_own_login,omitempty"`
 	HostOwnActor string   `json:"host_own_login_actor,omitempty"`
+	// HostOwnLoginDefaulted: HostOwnLogin is the server default of a start that
+	// sent no host_own_login (D8, #414), not the caller's pick. Records from
+	// before lack it and read false.
+	HostOwnLoginDefaulted bool `json:"host_own_login_defaulted,omitempty"`
 	// Login marks a session that only signs an account in (#384), so a Restart
 	// and a reattach keep it one. Records from before lack it and read false.
 	Login bool `json:"login,omitempty"`

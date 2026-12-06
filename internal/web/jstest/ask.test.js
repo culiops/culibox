@@ -160,7 +160,7 @@ test("askDialog puts opts.extra under the body, widens the card, and the next as
   t.els["ask-modal"].close("confirm");
   assert.strictEqual(await first, true);
   // Another question, no extra: nothing of the last one is left (the same reset as the cancel label).
-  const second = t.ctx.askConfirm({ title: "Delete profile", body: "sure?", confirmLabel: "Delete", danger: true });
+  const second = t.ctx.askConfirm({ title: "Delete project", body: "sure?", confirmLabel: "Delete", danger: true });
   assert.deepStrictEqual(t.els["ask-extra"].children, []);
   assert.strictEqual(t.els["ask-extra"].hidden, true);
   assert.strictEqual(t.cls.has("wide"), false);

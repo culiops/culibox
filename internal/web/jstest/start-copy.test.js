@@ -185,3 +185,27 @@ test("a single id uses killSession as before", async () => {
 test("confirmKill hands every id to killSessions", () => {
   assert.match(fnSrc(read("app.js"), "confirmKill"), /await killSessions\(ids\)/);
 });
+
+// Task 13 (#414 spec 7): the error of a failed start shows at the top of the form, not the bottom. The line is #spawn's first child
+// (the phone's one column reads it first), and the desktop's grid order puts it first too: the one #spawn > #spawn-err rule (R12).
+test("#spawn-err is the form's first child and order -1 on the desktop", () => {
+  const html = read("index.html");
+  const at = html.indexOf('<form id="spawn">');
+  assert.ok(at >= 0);
+  const first = /^\s*(<[^>]+>)/.exec(html.slice(at + '<form id="spawn">'.length));
+  assert.strictEqual(first[1], '<div class="dlg-err span2" id="spawn-err" role="alert">');
+  assert.strictEqual(html.match(/id="spawn-err"/g).length, 1, "one error line");
+  const css = read("desktop.css").replace(/\/\*[\s\S]*?\*\//g, "");
+  const rules = css.match(/#spawn > #spawn-err\s*\{[^}]*\}/g) || [];
+  assert.deepStrictEqual(rules, ["#spawn > #spawn-err { order: -1; }"], "one rule (R12), first in the grid");
+  // Nothing else in the form is ordered before it but the share line (order -1 too, later in the markup).
+  const before = [...css.matchAll(/#spawn > ([#.][\w-]+(?:\.[\w-]+)?)\s*\{[^}]*order:\s*(-?\d+)/g)].filter((m) => Number(m[2]) < 0).map((m) => m[1]);
+  assert.deepStrictEqual(before.sort(), ["#spawn-carry-note.is-share", "#spawn-err"].sort());
+});
+
+test("#tp-start-line sits under the cards, before How containment works, hidden until there is something to say", () => {
+  const html = read("index.html");
+  const row = html.slice(html.indexOf('<div id="runtime-row"'), html.indexOf('<div id="effort-row">'));
+  assert.ok(row.indexOf('id="tierpick-host"') < row.indexOf('id="tp-start-line"') && row.indexOf('id="tp-start-line"') < row.indexOf('id="tierpick-doc"'), row);
+  assert.match(row, /<div class="form-hint tp-start-line" id="tp-start-line" hidden><\/div>/);
+});

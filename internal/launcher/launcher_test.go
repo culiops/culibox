@@ -958,3 +958,39 @@ func TestNormalizeHostOwnLogin(t *testing.T) {
 		}
 	}
 }
+
+// BuildNamed names what that Build put in the env from the profile's own env
+// and secrets (the spawn_env audit row, #414 D6): the env keys sorted, the
+// secret names in profile order, never a value; and the account token only when
+// it set one. The names come from the same snapshot as the env.
+func TestBuildNamedNamesOnly(t *testing.T) {
+	l := New([]config.AgentConfig{
+		{Name: "p", Bin: "/bin/cat", Base: "clean", Env: map[string]string{"B": "1", "A": "2"}, Secrets: []string{"D", "C"}},
+		{Name: "bare", Bin: "/bin/cat", Base: "clean"},
+	}, fakeResolver{vals: map[string]string{"C": "sv-c", "D": "sv-d"}}, nil)
+	_, env, names, err := l.BuildNamed(SpawnSpec{Agent: "p"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(names.Env, []string{"A", "B"}) || !slices.Equal(names.Secrets, []string{"D", "C"}) || names.AccountToken {
+		t.Fatalf("names = %+v, want env [A B], secrets [D C], no account token", names)
+	}
+	for _, n := range slices.Concat(names.Env, names.Secrets) {
+		if strings.ContainsAny(n, "=") || n == "1" || n == "2" || strings.HasPrefix(n, "sv-") {
+			t.Fatalf("a value in %+v", names)
+		}
+	}
+	if !slices.Contains(env, "C=sv-c") || !slices.Contains(env, "A=2") {
+		t.Fatalf("the env lacks what the names say: %q", env)
+	}
+	// Build is BuildNamed without the names: the same argv and env.
+	if _, env2, err := l.Build(SpawnSpec{Agent: "p"}); err != nil || !slices.Equal(env, env2) {
+		t.Fatalf("Build env = %q, %v; want BuildNamed's %q", env2, err, env)
+	}
+	if _, _, names, err := l.BuildNamed(SpawnSpec{Agent: "bare"}); err != nil || len(names.Env) != 0 || len(names.Secrets) != 0 || names.AccountToken {
+		t.Fatalf("bare: names = %+v, %v, want none", names, err)
+	}
+	if _, _, names, err := l.BuildNamed(SpawnSpec{Agent: "unknown"}); err == nil || len(names.Env) != 0 || len(names.Secrets) != 0 {
+		t.Fatalf("unknown: names = %+v, %v, want an error and no names", names, err)
+	}
+}

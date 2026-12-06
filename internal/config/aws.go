@@ -77,7 +77,10 @@ func (e AWSElevate) Max() int {
 	return e.MaxMinutes
 }
 
-const maxEgressAllow = 32
+// MaxEgressAllow is the most egress_allow entries a profile or binding may hold.
+const MaxEgressAllow = 32
+
+const maxEgressAllow = MaxEgressAllow
 
 var profileNameRe = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
 
@@ -220,7 +223,7 @@ func validateAWS(a AgentConfig) error {
 		return nil
 	}
 	if a.Runtime != RuntimeBox {
-		return WithField("aws", errors.New("aws binding requires runtime: box (set it explicitly); the host tier cannot contain credentials"))
+		return WithField("aws", errors.New("aws binding requires runtime: box (set it explicitly)"))
 	}
 	return WithField("aws", a.AWS.Validate())
 }

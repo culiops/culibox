@@ -53,7 +53,7 @@ test("another profile chosen for one click: its name, and the title names its fo
 test("a one-click profile that no longer exists: its name, and the title says to choose one", () => {
   const m = model({ desk: deskState({ one_click_profile: "gone" }) });
   assert.strictEqual(m.label, "gone");
-  assert.strictEqual(m.title, "One-click profile gone no longer exists; choose one in Settings › Profiles");
+  assert.strictEqual(m.title, "One-click start gone no longer exists; choose one in Settings › Projects");
   assert.strictEqual(m.disabled, false, "the click still opens New session");
 });
 
@@ -98,7 +98,7 @@ test("route: the plan's actions, a foreign Desk as its notice, a gone profile as
   assert.strictEqual(d.dkRoute({ action: "create", prefill }, deskState({ state: "absent" }), true), "create");
   assert.strictEqual(d.dkRoute({ action: "repair", prefill }, deskState({ state: "invalid" }), true), "repair");
   assert.strictEqual(d.dkRoute({ action: "dialog", reason: "x", prefill }, deskState(), true), "dialog");
-  assert.strictEqual(d.dkRoute({ action: "dialog", reason: "One-click profile x no longer exists; choose one in Settings › Profiles" }, deskState(), false), "gone");
+  assert.strictEqual(d.dkRoute({ action: "dialog", reason: "One-click start x no longer exists; choose one in Settings › Projects" }, deskState(), false), "gone");
   const foreign = deskState({ state: "foreign", reason: "~/culibox has files CuliBox did not make." });
   assert.strictEqual(d.dkRoute({ action: "refuse", reason: foreign.reason }, foreign, true), "foreign");
   // the box gate refuses first: its reason is a toast, never the not-ours notice
@@ -211,7 +211,7 @@ test("a deleted one-click profile shows the gap", () => {
   const m = d.dkOneClickModel({ desk: deskState({ one_click_profile: "gone" }), profiles: [deskProfile(), notes()] });
   assert.strictEqual(m.value, "gone");
   assert.deepStrictEqual(m.options[m.options.length - 1], { value: "gone", label: "gone (deleted)", disabled: true });
-  assert.strictEqual(m.gap, "One-click profile gone no longer exists; choose one in Settings › Profiles");
+  assert.strictEqual(m.gap, "One-click start gone no longer exists; choose one in Settings › Projects");
 });
 
 test("choosing Desk's own profile stores empty", () => {
@@ -270,18 +270,24 @@ test("lock model: Desk's locked fields and the sentence; nothing for another pro
 
 test("the profile page: Desk is editable except its locked blocks, which are read-only with the sentence", () => {
   const { pfvReadView } = require("../static/profileview.js");
-  const rv = pfvReadView({ view: deskProfile(), doc: { name: "desk", bin: "claude", runtime: "box", default_cwd: DESK }, boxRuntime: "runc" });
+  const rv = pfvReadView({ view: Object.assign(deskProfile(), { claude: true }), doc: { name: "desk", bin: "claude", runtime: "box", default_cwd: DESK }, boxRuntime: "runc" });
   assert.strictEqual(rv.header.readOnly, false);
   assert.strictEqual(rv.header.desk, true);
   assert.strictEqual(rv.note, "Desk's folder and credentials are fixed; the other changes are kept.");
+  // The project page's four blocks (#414 spec §8) each hold something Desk lets the user change: the tier (Folder; its folder field is
+  // read-only), folders and websites (Access; its cloud part is not drawn), the login, More settings.
   const by = Object.fromEntries(rv.blocks.map((b) => [b.id, b]));
-  assert.strictEqual(by.runs.edit, true, "the tier is the user's");
-  assert.strictEqual(by.workspace.edit, false);
-  assert.strictEqual(by.cloud.edit, false);
-  assert.strictEqual(by.cloud.add, "");
-  assert.strictEqual(by.agent.edit, true);
-  assert.strictEqual(by.reachable.edit, true);
-  assert.strictEqual(by.advanced.edit, true);
+  assert.deepStrictEqual(rv.blocks.map((b) => [b.id, b.edit]), [["folder", true], ["access", true], ["login", true], ["more", true]]);
+  assert.strictEqual(by.access.add, "+ Add access", "folders and websites stay the user's to add");
+  // The sections the fixed fields are in are read-only, as they were.
+  const { pfvDetailView } = require("../static/profileview.js");
+  const parts = Object.fromEntries(pfvDetailView({ view: deskProfile(), doc: { name: "desk", bin: "claude", runtime: "box", default_cwd: DESK }, boxRuntime: "runc" }).blocks.map((b) => [b.id, b]));
+  assert.strictEqual(parts.workspace.edit, false);
+  assert.strictEqual(parts.cloud.edit, false);
+  assert.strictEqual(parts.cloud.add, "");
+  assert.strictEqual(parts.agent.edit, true);
+  assert.strictEqual(parts.reachable.edit, true);
+  assert.strictEqual(parts.advanced.edit, true);
   // a built-in that is not Desk (the quick shell) stays read-only
   const sh = pfvReadView({ view: { name: "bash", editable: false, source: "builtin", runtime: "box" }, doc: { name: "bash", bin: "/bin/bash" }, boxRuntime: "runc" });
   assert.strictEqual(sh.header.readOnly, true);
@@ -594,11 +600,11 @@ const memStore = () => {
 
 test("a Desk profile not called desk is said once per name", () => {
   const st = memStore();
-  const want = "You already had a profile named desk, so CuliBox's Desk profile is called desk-culibox.";
+  const want = "You already had a project named desk, so CuliBox's Desk project is called desk-culibox.";
   assert.strictEqual(d.dkNameNotice(deskState({ profile: "desk-culibox" }), st), want);
   assert.strictEqual(d.dkNameNotice(deskState({ profile: "desk-culibox" }), st), "", "said once");
   assert.strictEqual(d.dkNameNotice(deskState({ profile: "desk-culibox-2" }), st),
-    "You already had a profile named desk, so CuliBox's Desk profile is called desk-culibox-2.", "a new name is said again");
+    "You already had a project named desk, so CuliBox's Desk project is called desk-culibox-2.", "a new name is said again");
   for (const name of ["desk", "", undefined]) assert.strictEqual(d.dkNameNotice(deskState({ profile: name }), memStore()), "", String(name));
   assert.strictEqual(d.dkNameNotice(null, memStore()), "");
   assert.strictEqual(d.dkNameNotice(deskState({ profile: "desk-culibox" }), null), "", "no store: nothing");
@@ -611,6 +617,6 @@ test("the page toasts the name notice once, after a read of /api/desk", async ()
   ctx.localStorage = memStore();
   await ctx.dkRefresh();
   await ctx.dkRefresh();
-  const said = log.toasts.filter(([t]) => t.startsWith("You already had a profile named desk"));
-  assert.deepStrictEqual(said, [["You already had a profile named desk, so CuliBox's Desk profile is called desk-culibox.", false]]);
+  const said = log.toasts.filter(([t]) => t.startsWith("You already had a project named desk"));
+  assert.deepStrictEqual(said, [["You already had a project named desk, so CuliBox's Desk project is called desk-culibox.", false]]);
 });

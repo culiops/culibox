@@ -28,6 +28,7 @@ import (
 	"github.com/culiops/culibox/internal/analytics"
 	"github.com/culiops/culibox/internal/auditlog"
 	"github.com/culiops/culibox/internal/auth"
+	"github.com/culiops/culibox/internal/awshost"
 	"github.com/culiops/culibox/internal/box"
 	"github.com/culiops/culibox/internal/boxedws"
 	"github.com/culiops/culibox/internal/boxvm"
@@ -39,6 +40,7 @@ import (
 	"github.com/culiops/culibox/internal/doctor"
 	"github.com/culiops/culibox/internal/egress"
 	"github.com/culiops/culibox/internal/health"
+	"github.com/culiops/culibox/internal/hostlogin"
 	"github.com/culiops/culibox/internal/instancelock"
 	"github.com/culiops/culibox/internal/launcher"
 	"github.com/culiops/culibox/internal/linktrust"
@@ -752,6 +754,12 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 	})
 	mgr.SetHandback(hb)
 	mgr.SetSpawnAudit(spawnAudit{rec: storeAudit})
+	// The kinds this machine has its own login for, read from the daemon user's
+	// own files (presence only), cached 60 s. One cache serves the Host start's
+	// default (D8, #414) and /api/meta, so both see the same answer.
+	loginProbe := hostlogin.Probe{Getenv: os.Getenv, Home: home, AWSProfiles: awshost.HostProfiles} // Open: nil is hostlogin.OpenRegular
+	ownLogins := hostlogin.NewCache(60*time.Second, time.Now, loginProbe.Kinds)
+	mgr.SetOwnLogins(ownLogins.Kinds)
 	if h != nil {
 		h.handback = hb
 	}
@@ -1138,6 +1146,15 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 	})
 	mgr.SetStoreLocked(func() bool { return vstore.Status().Locked })
 	configureServer(srv, cfg)
+
+	// The same own-login cache the Host start's default reads (SetOwnLogins).
+	srv.OwnLogins = ownLogins.Kinds
+
+	// The Keep these websites reachable panel reads the egress audit. Never a
+	// typed nil: a nil *egress.Audit in the interface would pass the nil check.
+	if egressSvc != nil && egressSvc.Audit != nil {
+		srv.KeepHosts = egressSvc.Audit
+	}
 
 	// Audit page: a read-only view of audit.db, opened after the broker and
 	// egress audits so their schemas exist. Not fatal: without it the routes are

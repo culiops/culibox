@@ -392,10 +392,10 @@ func TestReconcileSweepsHostDirsWithNothingLive(t *testing.T) {
 // the broker.
 func TestBoxOnlyStillRefusesHost(t *testing.T) {
 	l, _ := hostBoundLauncher(t, envDumpArgv)
-	l.hostBlock = "this profile is set to box only"
+	l.hostBlock = "this project is set to never run on Host"
 	h := newDropsHarness(t, l)
 	_, err := h.m.Spawn(hostAckSpec(t))
-	if err == nil || !errors.Is(err, box.ErrUnboxableWorkspace) || !strings.Contains(err.Error(), "set to box only") {
+	if err == nil || !errors.Is(err, box.ErrUnboxableWorkspace) || !strings.Contains(err.Error(), "set to never run on Host") {
 		t.Fatalf("err = %v, want the lock refusal", err)
 	}
 	h.untouched(t)

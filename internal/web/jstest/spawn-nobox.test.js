@@ -39,14 +39,14 @@ test("gate, no box layer: a box profile is blocked with the reason, in the words
   assert.strictEqual(g.blocked, true);
   assert.strictEqual(g.tone, "error");
   assert.strictEqual(g.line, "Boxes are unavailable on this machine: Docker is not installed.");
-  assert.strictEqual(g.more, "Sessions with this profile can't start until Docker is installed.");
+  assert.strictEqual(g.more, "Sessions of this project can't start until Docker is installed.");
   assert.strictEqual(g.text, g.line + " " + g.more);
   for (const p of [copyProfile, ctxProfile]) assert.strictEqual(spawnBoxGate({ ...NONE, profile: p, tier: "" }).blocked, true, p.name);
   const colima = spawnBoxGate({ ...NONE, boxUnavailableReason: "colima is not installed", profile: boxProfile, tier: "" });
-  assert.strictEqual(colima.more, "Sessions with this profile can't start until colima is installed.");
+  assert.strictEqual(colima.more, "Sessions of this project can't start until colima is installed.");
   const doctor = spawnBoxGate({ ...NONE, boxUnavailableReason: "run `culibox doctor` for details", profile: boxProfile, tier: "" });
   assert.strictEqual(doctor.line, "Boxes are unavailable on this machine: run `culibox doctor` for details.");
-  assert.strictEqual(doctor.more, "Sessions with this profile can't start until boxes are available.");
+  assert.strictEqual(doctor.more, "Sessions of this project can't start until boxes are available.");
   const bare = spawnBoxGate({ ...NONE, boxUnavailableReason: "", profile: boxProfile, tier: "" });
   assert.strictEqual(bare.line, "Boxes are unavailable on this machine.");
 });
@@ -76,12 +76,12 @@ test("gate, layer present but its daemon unusable (#154): the boxed tier is bloc
     const g = spawnBoxGate({ ...live, boxDaemonReason: r, tier: "box" });
     assert.deepStrictEqual([g.show, g.blocked, g.tone, g.noLayer], [true, true, "error", false], r);
     assert.strictEqual(g.line, "Boxes can't start right now: " + r + ".");
-    assert.strictEqual(g.more, "Sessions with this profile can't start until that is fixed.");
+    assert.strictEqual(g.more, "Sessions of this project can't start until that is fixed.");
   }
   // The doctor pointer is not a refusal: the spawn's own docker calls may still work. It warns and lets it through.
   const maybe = spawnBoxGate({ ...live, boxDaemonReason: "run `culibox doctor` for details", tier: "box" });
   assert.deepStrictEqual([maybe.show, maybe.blocked, maybe.tone], [true, false, "error"]);
-  assert.strictEqual(maybe.more, "Sessions with this profile may fail to start.");
+  assert.strictEqual(maybe.more, "Sessions of this project may fail to start.");
   // The user picked host for this run: nothing is wrong with it. No tier shown yet counts as the boxed default.
   assert.strictEqual(spawnBoxGate({ ...live, boxDaemonReason: "Docker is not running", tier: "host" }).show, false);
   assert.strictEqual(spawnBoxGate({ ...live, boxDaemonReason: "Docker is not running", tier: "" }).blocked, true);
@@ -102,9 +102,9 @@ test("reach box for a box profile with no boxes: says it needs one and why, neve
 test("refusal line (desktop dialog): plain words from what the page knows, the server's sentence otherwise", () => {
   const msg = "containment unavailable: boxes are not available: Docker was not found when CuliBox started. Install Docker Engine, run `culibox box setup`, then restart CuliBox: stop `culibox serve` (Ctrl+C) and start it again. To run this session without a box, start it on Host (not contained).";
   const noLayer = spawnBoxRefusalLine({ ...NONE, message: msg });
-  assert.strictEqual(noLayer, "Boxes are unavailable on this machine: Docker is not installed. Sessions with this profile can't start until Docker is installed.");
+  assert.strictEqual(noLayer, "Boxes are unavailable on this machine: Docker is not installed. Sessions of this project can't start until Docker is installed.");
   assert.ok(!/runtime|tier|boot log/.test(noLayer), "no API words");
-  assert.strictEqual(spawnBoxRefusalLine({ ...NONE, boxUnavailableReason: "", message: msg }), "Boxes are unavailable on this machine. Sessions with this profile can't start until boxes are available.");
+  assert.strictEqual(spawnBoxRefusalLine({ ...NONE, boxUnavailableReason: "", message: msg }), "Boxes are unavailable on this machine. Sessions of this project can't start until boxes are available.");
   // A layer whose daemon went away since the page loaded: the page knows the reason.
   assert.strictEqual(spawnBoxRefusalLine({ metaLoaded: true, boxRuntime: "runc", boxDaemonReason: "Docker is not running", message: msg }), "Boxes can't start right now: Docker is not running.");
   // Any other containment refusal (egress down, clone failed, SSO check) is already a plain, actionable sentence.
@@ -173,7 +173,7 @@ test("syncSpawnGate: no boxes + a box profile draws the red block and marks Spaw
   const g = ctx.syncSpawnGate();
   assert.strictEqual(g.blocked, true);
   assert.strictEqual(nobox.hidden, false);
-  assert.strictEqual(nobox.textContent, "Boxes are unavailable on this machine: Docker is not installed.Sessions with this profile can't start until Docker is installed.");
+  assert.strictEqual(nobox.textContent, "Boxes are unavailable on this machine: Docker is not installed.Sessions of this project can't start until Docker is installed.");
   assert.ok(nobox.className.split(/\s+/).includes("err"));
   const kids = nobox.children.map((c) => c.className);
   assert.deepStrictEqual(kids, ["nb-line", "nb-more"]);
@@ -407,7 +407,7 @@ test("next step: every Docker sentence uses it when the server sends one, and to
   assert.strictEqual(g.text, g.line + " " + NEXT);
   assert.strictEqual(g.link, URL);
   const old = spawnBoxGate({ ...NONE, profile: boxProfile, tier: "" });
-  assert.strictEqual(old.more, "Sessions with this profile can't start until Docker is installed.");
+  assert.strictEqual(old.more, "Sessions of this project can't start until Docker is installed.");
   assert.strictEqual(old.link, "", "no link without the server's next step (Welcome keeps its own fallback link)");
   for (const absent of [undefined, ""]) assert.strictEqual(spawnBoxGate({ ...NONE, profile: boxProfile, tier: "", boxNextStep: absent }).more, old.more);
   assert.strictEqual(spawnBoxGate({ ...NONE, profile: boxProfile, tier: "", boxNextStep: NEXT, boxInstallUrl: "" }).link, "", "macOS: no link");
@@ -425,7 +425,7 @@ test("next step: every Docker sentence uses it when the server sends one, and to
   // daemon down
   const d = { metaLoaded: true, boxRuntime: "runc", boxDaemonReason: "Docker is not running", profile: boxProfile, tier: "box" };
   assert.strictEqual(spawnBoxGate({ ...d, boxNextStep: DNEXT }).more, DNEXT);
-  assert.strictEqual(spawnBoxGate(d).more, "Sessions with this profile can't start until that is fixed.");
+  assert.strictEqual(spawnBoxGate(d).more, "Sessions of this project can't start until that is fixed.");
   // desktop refusal line
   assert.strictEqual(spawnBoxRefusalLine({ ...NONE, message: "x", boxNextStep: NEXT }), "Boxes are unavailable on this machine: Docker is not installed. " + NEXT);
   assert.strictEqual(spawnBoxRefusalLine({ ...d, message: "x", boxNextStep: DNEXT }), "Boxes can't start right now: Docker is not running. " + DNEXT);
@@ -491,7 +491,8 @@ test("a failed start after the copy dialog made a profile remembers it apart fro
   const at = h.indexOf("if (spawnRefusedLocked(e.status");
   const submitCatch = h.slice(h.lastIndexOf("} catch (e) {", at), h.indexOf("} finally {", at));
   assert.match(submitCatch, /localStorage\.setItem\(SPAWN_TRIED_KEY/);
-  assert.match(submitCatch, /if \(madeProfile && drawerDesktop\(\)\) try \{ localStorage\.setItem\(SPAWN_TRIED_KEY/, "M-2: written on the desktop only (F4)");
+  // Task 13: a project the start's refusal deleted again (cdRollback) is not remembered; copydialog-wiring.test.js runs the submit.
+  assert.match(submitCatch, /if \(made && !undone && drawerDesktop\(\)\) try \{ localStorage\.setItem\(SPAWN_TRIED_KEY, JSON\.stringify\(\{ agent: made\.name \}\)\)/, "M-2: written on the desktop only (F4)");
   assert.ok(!/LAST_SPAWN_KEY|RECENT_WS_KEY|loadLastSpawn/.test(submitCatch), "never the last-spawn record or a recent: Welcome must stay");
   assert.ok(submitCatch.indexOf("SPAWN_TRIED_KEY") < submitCatch.indexOf("if (spawnRefusedLocked"), "written before any branch, so every branch keeps it");
   // C-L7: only a successful start clears it: inside the record branch, so a host login (record:false) never does.

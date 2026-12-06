@@ -245,6 +245,10 @@ func classifySpawnErr(err error) (status int, msg, code string) {
 		// A fixed text: the wrapped error names the host path of profiles.json,
 		// which stays in the log (as writeSaveErr does for a save).
 		return http.StatusBadRequest, profilesNewerSpawnMsg, ""
+	case errors.Is(err, session.ErrSpawnEnvAudit):
+		// Nothing was started: the spawn_env row of a start that passes a secret could not be written (#414 D6).
+		// Before ErrSpawnAudit, which it wraps: its own words, the same status and code.
+		return http.StatusServiceUnavailable, session.ErrSpawnEnvAudit.Error(), "audit_unavailable"
 	case errors.Is(err, session.ErrSpawnAudit):
 		// Nothing was started: the audit row of a Host session on this machine's login could not be written.
 		return http.StatusServiceUnavailable, session.ErrSpawnAudit.Error(), "audit_unavailable"
@@ -336,8 +340,11 @@ func (a *API) handleSessions(w http.ResponseWriter, r *http.Request) {
 			// HostOwnLogin: kinds ("github", "aws") a host run takes from this
 			// machine's own login instead of the binding (#375). Shape is checked
 			// here; whether the profile binds the kind, and the Box tier ignoring
-			// it, are the session layer's.
-			HostOwnLogin []string `json:"host_own_login"`
+			// it, are the session layer's. A pointer, because absent (or null)
+			// and [] differ (D8, #414): absent lets the session layer pick the
+			// default for a Host run; a list, [] included, is used as given.
+			// Absent from the signed-in browser reads as [] (S3a, below).
+			HostOwnLogin *[]string `json:"host_own_login"`
 		}
 		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&req); err != nil || req.Agent == "" {
 			writeErr(w, http.StatusBadRequest, "agent required")
@@ -357,11 +364,21 @@ func (a *API) handleSessions(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusBadRequest, "a clone runs only in a box")
 			return
 		}
-		own, err := launcher.NormalizeHostOwnLogin(req.HostOwnLogin)
+		var ownIn []string
+		if req.HostOwnLogin != nil {
+			ownIn = *req.HostOwnLogin
+		}
+		own, err := launcher.NormalizeHostOwnLogin(ownIn)
 		if err != nil {
 			writeErr(w, http.StatusBadRequest, err.Error())
 			return
 		}
+		// D8's server default is for API callers (a bearer token). The signed-in
+		// browser's page sends the list its Host lines show whenever Host is
+		// picked (R30), so an absent field from a browser session is a page
+		// loaded before that, whose screen showed the binding: it gets the
+		// bindings ([]), the safe side, never this machine's login (S3a).
+		ownDefault := req.HostOwnLogin == nil && credKindOf(r) != credCookie
 		cwd := strings.TrimSpace(req.Cwd)
 		if req.Login {
 			// A login session runs in its account's own folder, which the session
@@ -389,7 +406,7 @@ func (a *API) handleSessions(w http.ResponseWriter, r *http.Request) {
 		spec := launcher.SpawnSpec{
 			Agent: req.Agent, Name: req.Name, Cwd: cwd, Options: req.Options, Runtime: req.Runtime,
 			Prompt: req.Prompt, Replyable: req.Replyable, Account: req.Account, Login: req.Login, Clone: req.Clone,
-			HostDropsAck: req.HostDropsAck, HostOwnLogin: own, Actor: spawnActor(r),
+			HostDropsAck: req.HostDropsAck, HostOwnLogin: own, HostOwnLoginDefault: ownDefault, Actor: spawnActor(r),
 		}
 		info, err := a.Sessions.Spawn(spec)
 		if err != nil {

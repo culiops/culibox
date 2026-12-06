@@ -97,7 +97,7 @@ function rvOutcome(res) {
     const s = res && res.status;
     if (!s) return msg("Could not reach the server", "err");
     if (s === 404) return msg("This file is not among the branch's changes, or the branch is gone", "err");
-    if (s === 409) return msg("This profile is not a private copy, so there is no branch to read", "err");
+    if (s === 409) return msg("This project is not a private copy, so there is no branch to read", "err");
     if (s === 503) return msg("Reading a box branch is unavailable here: git is missing", "err");
     return msg("Could not read the file's changes (HTTP " + s + ")", "err");
   }

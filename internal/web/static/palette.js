@@ -236,11 +236,11 @@ function paletteDeskCommand(m, run) {
 // h = { audit(), analytics(), settings(tab) }; the tab ids are the panel ids.
 function palettePageCommands(desktop, flags, h) {
   const settings = (label, tab) => ({ kind: "settings", label: "Settings · " + label, hint: "", run: () => h.settings(tab) });
-  if (!desktop) return [settings("Profiles", "manage"), settings("Font sizes", "settings")];
+  if (!desktop) return [settings("Projects", "manage"), settings("Font sizes", "settings")];
   const out = [];
   if (flags && flags.audit) out.push({ kind: "view", label: "Audit", hint: "", run: () => h.audit() });
   if (flags && flags.analytics) out.push({ kind: "view", label: "Analytics", hint: "", run: () => h.analytics() });
-  out.push(settings("Profiles", "manage"), settings("Agent accounts", "accounts"), settings("Credentials", "creds"));
+  out.push(settings("Projects", "manage"), settings("Agent accounts", "accounts"), settings("Credentials", "creds"));
   if (flags && flags.vm_folders) out.push(settings("VM folders", "vmfolders"));
   out.push(
     settings("Device tokens", "tokens"), settings("Appearance", "settings"), settings("About", "about"),

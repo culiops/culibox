@@ -141,3 +141,26 @@ test("spawnCarryNote: empty for nothing, one line naming everything otherwise", 
     f.spawnCarryNote([{ label: "Permission mode", value: "Bypass" }, { label: "Agent account", value: "default" }]),
     "Not carried over from your last start: Permission mode Bypass, Agent account default. Choose again if this session needs it.");
 });
+
+// C4 (#414): spawnTouchedPlan applies spawnCarryPlan's widening rule to the values touched in New session when the project Start runs
+// changes; unlike a remembered choice, a touched value of any option key is kept unless it widens.
+test("spawnTouchedPlan: drops a wider mode, a bool turned on and a personal account over a token pin; keeps the rest", () => {
+  const MODE = { key: "permission_mode", label: "Permission mode", type: "enum", choices: ["plan", "manual", "acceptEdits", "bypassPermissions"], value: "acceptEdits" };
+  const SKIP = { key: "skip_critical_rm_prompt", label: "Skip prompt", type: "bool", value: false };
+  const prof = { name: "x", claude: true, account: "claude-box", options: [MODE, SKIP, { key: "effort", type: "enum", choices: ["low", "high"], value: "low" }] };
+  const accts = [{ name: "claude-box" }, { name: "work", inherit_personal: true }, { name: "ci" }];
+  const p = f.spawnTouchedPlan({ permission_mode: "bypassPermissions", skip_critical_rm_prompt: true, effort: "high" }, "default", prof, accts);
+  assert.deepStrictEqual(p.options, { effort: "high" });
+  assert.strictEqual(p.account, undefined);
+  assert.deepStrictEqual(p.dropped.map((d) => d.label + " " + d.value), ["Permission mode Bypass", "Skip prompt on", "Agent account default"]);
+  assert.strictEqual(f.spawnTouchedNote("x", p.dropped), "Not kept for x: Permission mode Bypass, Skip prompt on, Agent account default. Its own setting is stricter; choose again if this session needs it.");
+  // Equal or stricter is kept; a bool turned off is kept; an account that brings nothing personal is kept.
+  const q = f.spawnTouchedPlan({ permission_mode: "plan", skip_critical_rm_prompt: false }, "ci", prof, accts);
+  assert.deepStrictEqual([q.options, q.account, q.dropped], [{ permission_mode: "plan", skip_critical_rm_prompt: false }, "ci", []]);
+  assert.strictEqual(f.spawnTouchedPlan({}, "work", prof, accts).account, undefined, "inherit_personal brings the personal config too");
+  assert.strictEqual(f.spawnTouchedPlan({}, "work", { ...prof, account: "" }, accts).account, "work", "over an unpinned project (default) nothing widens");
+  // A project whose legacy bypass bool is on ranks as Bypass: a touched Bypass is not wider there.
+  const legacy = { name: "l", claude: true, legacy_bypass_key: "dangerously_skip", options: [{ ...MODE, value: "" }, { key: "dangerously_skip", type: "bool", value: true }] };
+  assert.deepStrictEqual(f.spawnTouchedPlan({ permission_mode: "bypassPermissions" }, undefined, legacy, accts).dropped, []);
+  assert.strictEqual(f.spawnTouchedNote("x", []), "");
+});

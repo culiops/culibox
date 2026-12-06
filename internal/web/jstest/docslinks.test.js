@@ -72,7 +72,7 @@ test("index.html: Docs in the sidebar footer and About, both hidden on the phone
   assert.ok(at("docslinks.js") > 0);
   for (const f of ["steerrail.js", "tierpick.js", "copydialog.js", "app.js"]) assert.ok(at("docslinks.js") < at(f), "docslinks.js before " + f);
   assert.match(APPCSS, /@media[^{]*max-width:\s*700px[\s\S]*?\.docs-link\s*\{\s*display:\s*none/);
-  assert.ok(!/#spawn-plist, #spawn-ownlogin[^{]*\.docs-link/.test(APPCSS), "the pinned hidden lists are untouched");
+  assert.ok(!/#spawn-plist, #spawn-foot-hint[^{]*\.docs-link/.test(APPCSS), "the pinned hidden lists are untouched");
   assert.match(APPCSS, /\n\s*\.docs-link\s*\{\s*display:\s*none;\s*\}/, "its own rule, hidden below the desktop");
   assert.match(DESKCSS, /a\.docs-link\s*\{\s*display:\s*inline;/, "desktop.css shows it");
   assert.match(DESKCSS, /p\.docs-link\s*\{\s*display:\s*block;/);

@@ -1052,9 +1052,12 @@ type Session struct {
 	HostDropped []string
 	// HostOwnLogin is Info.HostOwnLogin; hostOwnActor is who asked for it (the
 	// spawn's Actor, "web" when empty), so a Restart audits the same actor.
-	// Both immutable after publication; neither is on the wire but the first.
-	HostOwnLogin []string
-	hostOwnActor string
+	// hostOwnDefaulted: HostOwnLogin is the server default of a start that sent
+	// no host_own_login (D8, #414). All immutable after publication; none is on
+	// the wire but the first.
+	HostOwnLogin     []string
+	hostOwnActor     string
+	hostOwnDefaulted bool
 	// Login marks a session that exists only to sign an account in (#384). It
 	// runs in the account's own login folder, and a Restart or a reattach keeps
 	// it a login session. Immutable after publication.
@@ -1948,6 +1951,11 @@ type Manager struct {
 	costSrc    CostSource    // prices a session's conversations (analytics); nil = off, no session reports a cost
 	repliesOn  bool          // config replies_enabled kill-switch; false = no reply, answer or opt-in
 
+	// machineLogins lists the kinds this machine has its own login for (D8,
+	// #414), for the default of a Host start that sent no host_own_login. Nil =
+	// none, so nothing is ever defaulted.
+	machineLogins func() []string
+
 	// contextCheck is the on-disk check of one context path (existence,
 	// symlinks, sockets, protected dirs). Nil = it cannot run, so a profile
 	// with context_paths is refused rather than mounted unchecked.
@@ -2270,6 +2278,18 @@ func NewManager(l launcher.Builder, backend Backend, ringCap int, retention time
 	return m
 }
 
+// build runs the launcher once and, when it can say them
+// (launcher.NamedBuilder), the env and secret names that very run put in the
+// env: the spawn_env row names those (#414 D6). A launcher that cannot say them
+// has no names, so its spawns write no such row.
+func (m *Manager) build(spec launcher.SpawnSpec) ([]string, []string, launcher.SpawnEnvNames, error) {
+	if nb, ok := m.launcher.(launcher.NamedBuilder); ok {
+		return nb.BuildNamed(spec)
+	}
+	argv, env, err := m.launcher.Build(spec)
+	return argv, env, launcher.SpawnEnvNames{}, err
+}
+
 // Spawn builds the agent command and starts a session — under the persistence
 // backend (abduco) if present, else a daemon-owned PTY directly.
 func (m *Manager) Spawn(spec launcher.SpawnSpec) (*Session, error) {
@@ -2456,6 +2476,15 @@ func (m *Manager) Spawn(spec launcher.SpawnSpec) (*Session, error) {
 	}
 	if runtime == config.RuntimeBox {
 		own = nil
+	}
+	// D8 (#414): a Host start that sent no host_own_login gets GitHub from this
+	// machine's login when the profile binds GitHub and the machine has one. A
+	// defaulted kind is a bound one, so the check below never refuses it, and
+	// it is audited (fail-closed) like a picked one.
+	defaulted := false
+	if spec.HostOwnLoginDefault && runtime != config.RuntimeBox && len(own) == 0 {
+		own = defaultOwnLogin(boundOwnLoginKinds(binding, awsConns, ghBinding, pats), m.ownLogins())
+		defaulted = len(own) > 0
 	}
 	ownActor := spec.Actor
 	if ownActor == "" {
@@ -2976,7 +3005,7 @@ func (m *Manager) Spawn(spec launcher.SpawnSpec) (*Session, error) {
 		spec.ExtraArgs = append(slices.Clip(spec.ExtraArgs), "--append-system-prompt", deskHostGuidance)
 	}
 
-	argv, env, err := m.launcher.Build(spec)
+	argv, env, envNames, err := m.build(spec)
 	if err != nil {
 		return nil, err
 	}
@@ -3312,7 +3341,7 @@ func (m *Manager) Spawn(spec launcher.SpawnSpec) (*Session, error) {
 			bundleDrops = drops
 			if len(flags) > 0 {
 				spec.ExtraArgs = append(slices.Clip(spec.ExtraArgs), flags...)
-				if argv, env, err = m.launcher.Build(spec); err != nil {
+				if argv, env, envNames, err = m.build(spec); err != nil {
 					return nil, err
 				}
 				if len(argv) == 0 {
@@ -3351,6 +3380,24 @@ func (m *Manager) Spawn(spec launcher.SpawnSpec) (*Session, error) {
 		// The row is written before the process starts, and a failed write
 		// refuses the spawn: the deferred cleanup releases the Host socket.
 		if err := m.auditHostOwnLogin(HostOwnLoginRecord{SessionID: id, Profile: spec.Agent, Cwd: spec.Cwd, Actor: ownActor, Kinds: slices.Clone(own)}); err != nil {
+			return nil, err
+		}
+	}
+	// D6 (#414): on both tiers, a start that passes the profile's env or
+	// secrets, or an account token, writes one spawn_env row of names before
+	// the process starts. The names are the ones the Build whose env the process
+	// gets put in it (m.build), never a second read of the profile, which a save
+	// during box creation could have changed. With a secret or the token a
+	// failed write refuses the spawn: the box goes back here, the deferred
+	// cleanup releases the Host socket.
+	if len(envNames.Env) > 0 || len(envNames.Secrets) > 0 || envNames.AccountToken {
+		tier := config.RuntimeHost
+		if runtime == config.RuntimeBox {
+			tier = config.RuntimeBox
+		}
+		if err := m.auditSpawnEnv(SpawnEnvRecord{SessionID: id, Profile: spec.Agent, Tier: tier, Actor: ownActor,
+			Env: envNames.Env, Secrets: envNames.Secrets, AccountToken: envNames.AccountToken}); err != nil {
+			m.releaseBoxNamed(boxName)
 			return nil, err
 		}
 	}
@@ -3443,6 +3490,7 @@ func (m *Manager) Spawn(spec launcher.SpawnSpec) (*Session, error) {
 	if len(own) > 0 {
 		sess.hostOwnActor = ownActor
 	}
+	sess.hostOwnDefaulted = defaulted
 	sess.Login = spec.Login && !acct.IsDefault && runtime != config.RuntimeBox
 	sess.HostBroker, sess.HostDir = heldHost, hostDir // published: the session now owns the Host socket and dir
 	sess.BrokerNonce = nonce
@@ -3485,7 +3533,7 @@ func (m *Manager) Spawn(spec launcher.SpawnSpec) (*Session, error) {
 	if sc != nil {
 		sc.put(id, sessionMeta{Agent: spec.Agent, Name: name, Cwd: spec.Cwd, Workspace: wsPath, TranscriptKey: transcriptKey, Created: created, Runtime: runtime, Box: boxName,
 			Replyable: replyable, Submitted: boolPtr(submitted), Options: opts,
-			Account: acctName, ConfigDir: cfgDir, AWS: binding, AWSConns: awsConns, GitHub: ghBinding, Tokens: tokens, PATs: pats, EgressAllow: egressAllow, EgressOpen: egressOpen, EgressLive: liveMeta, BrokerNonce: nonce, EgressNonce: enonce, BundleDrops: bundleDrops, HostDropped: slices.Clone(hostDropped), HostOwnLogin: slices.Clone(own), HostOwnActor: sess.hostOwnActor, Login: sess.Login, HostBroker: heldHost, Clone: cloneInfo.copy(), Exclusive: exclusive,
+			Account: acctName, ConfigDir: cfgDir, AWS: binding, AWSConns: awsConns, GitHub: ghBinding, Tokens: tokens, PATs: pats, EgressAllow: egressAllow, EgressOpen: egressOpen, EgressLive: liveMeta, BrokerNonce: nonce, EgressNonce: enonce, BundleDrops: bundleDrops, HostDropped: slices.Clone(hostDropped), HostOwnLogin: slices.Clone(own), HostOwnActor: sess.hostOwnActor, HostOwnLoginDefaulted: sess.hostOwnDefaulted, Login: sess.Login, HostBroker: heldHost, Clone: cloneInfo.copy(), Exclusive: exclusive,
 			ContextPaths: slices.Clone(ctxPaths), CloneOf: sess.CloneOf, WorkspaceRoot: wsRoot, LockedFiles: slices.Clone(lockedFiles),
 			BaseAccess: maps.Clone(baseAccess), SSODirect: maps.Clone(ssoInfo), ParentID: spec.ParentID, CostComplete: sess.costComplete})
 	}
@@ -4813,6 +4861,7 @@ func (m *Manager) applyMetaLocked(sess *Session, id string, md sessionMeta, bin 
 	if runtime == config.RuntimeHost {
 		sess.HostOwnLogin = slices.Clone(md.HostOwnLogin)
 		sess.hostOwnActor = md.HostOwnActor
+		sess.hostOwnDefaulted = md.HostOwnLoginDefaulted && len(md.HostOwnLogin) > 0
 		sess.Login = md.Login
 	}
 	sess.HostBroker = md.HostBroker && runtime == config.RuntimeHost

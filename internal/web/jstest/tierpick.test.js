@@ -3,9 +3,13 @@ const test = require("node:test");
 const { ICON_SRC } = require("./iconpage.js");
 const assert = require("node:assert");
 const {
-  TP_KEYS, TP_NOT_IN_COPY, TP_NOT_IN_COPY_HOW, TP_PHONE_NOT_IN_COPY, tierLeaves, tierWhere, tierSamePath, tierWhy, tierHostState, tierCloneState, tierPreselect, tierModel,
-  tierHostDrops, tierDropsLine, tierHostKeeps, tierHostGuardrail, tierGuardrailLine, tierHostFullAccess, tierOwnLoginGuard,
+  TP_KEYS, tierLeaves, tierWhere, tierSamePath, tierWhy, tierHostState, tierCloneState, tierPreselect, tierOpensOn, tierOpensOnText, tierModel,
+  tierHostDrops, tierHostKeeps, tierHostGuardrail, tierHostFullAccess,
+  tierUsesParts, tierUsesText, tierLeftOutLine, tierPhoneLines,
 } = require("../static/tierpick.js");
+
+const { spawnRuntimeDefault } = require("../static/tier.js");
+const { oneClickPlan } = require("../static/oneclick.js");
 
 const home = "/home/u";
 const short = (p) => p.replace("/home/u", "~");
@@ -14,12 +18,10 @@ const plain = { name: "claude" };
 const hostp = { name: "sh", runtime: "host" };
 const dropper = { name: "infra", runtime: "host", host_drops: ["context paths", "\"Sandbox\" option"] };
 const guarded = { name: "infra", runtime: "host", host_guardrail: ["AWS binding", "GitHub binding"] };
-const GUARD = "On Host: AWS and GitHub bindings are the default credentials, not a limit. The agent keeps your full access to this machine, including its own logins, and your shell's rc files can override the default.";
 const bound = { name: "infra", host_block: "this profile has credential bindings (AWS sandbox, GitHub), so it runs only in a box" };
 
-// A row's text as the user reads it: the segs joined.
-const flat = (row) => row.v.map((s) => s.t || s.b || s.code).join("");
-const rowOf = (card, k) => card.rows.find((r) => r.k === k);
+// A card line's text as the user reads it: the segs joined.
+const flat = (line) => line.map((s) => s.t || s.b || s.code).join("");
 
 test("tierWhere maps the three cards to the request", () => {
   assert.deepStrictEqual(TP_KEYS, ["box", "clone", "host"]);
@@ -64,29 +66,12 @@ test("tierHostDrops: the profile's host_drops as a clean string list (#359)", ()
   assert.deepStrictEqual(tierHostDrops({ host_drops: ["AWS binding", "", 3] }), ["AWS binding"]);
 });
 
-test("tierDropsLine joins like config.JoinKinds, with no logins tail (#360)", () => {
-  assert.strictEqual(tierDropsLine(["context paths", "\"Sandbox\" option"]), "Not on Host: context paths and \"Sandbox\" option.");
-  assert.strictEqual(tierDropsLine(["context paths"]), "Not on Host: context paths.");
-  assert.strictEqual(tierDropsLine(["context paths", "A setting", "B setting"]), "Not on Host: context paths, A setting and B setting.");
-  assert.strictEqual(tierDropsLine([]), "");
-});
-
 test("tierHostGuardrail: the profile's host_guardrail as a clean string list (#360)", () => {
   assert.deepStrictEqual(tierHostGuardrail(guarded), ["AWS binding", "GitHub binding"]);
   assert.deepStrictEqual(tierHostGuardrail(plain), []);
   assert.deepStrictEqual(tierHostGuardrail(null), []);
   assert.deepStrictEqual(tierHostGuardrail({ host_guardrail: "AWS binding" }), []);
   assert.deepStrictEqual(tierHostGuardrail({ host_guardrail: ["AWS binding", "", 3] }), ["AWS binding"]);
-});
-
-test("tierGuardrailLine says the bindings are the default credentials, not a limit (#360)", () => {
-  assert.strictEqual(tierGuardrailLine(["AWS binding", "GitHub binding"]), GUARD);
-  assert.strictEqual(tierGuardrailLine(["AWS binding", "GitHub binding", "token binding"]),
-    "On Host: AWS, GitHub and token bindings are the default credentials, not a limit. The agent keeps your full access to this machine, including its own logins, and your shell's rc files can override the default.");
-  assert.strictEqual(tierGuardrailLine(["GitHub binding"]),
-    "On Host: the GitHub binding is the default credential, not a limit. The agent keeps your full access to this machine, including its own logins, and your shell's rc files can override the default.");
-  assert.strictEqual(tierGuardrailLine([]), "");
-  assert.ok(!/instead/.test(tierGuardrailLine(["AWS binding"])), "never the old 'uses this machine's own logins instead'");
 });
 
 // Host review 2026-11-23 (#346): Host still passes the profile's own secrets and env, so the warning names them.
@@ -96,21 +81,48 @@ test("tierHostKeeps: the profile's host_keeps as a clean string list", () => {
   assert.deepStrictEqual(tierHostKeeps(null), []);
 });
 
-test("tierDropsLine names what Host still passes after what it drops", () => {
-  assert.strictEqual(tierDropsLine(["context paths"], ["GH_TOKEN secret", "FOO env"]),
-    "Not on Host: context paths. Still on Host: GH_TOKEN secret and FOO env.");
-  assert.strictEqual(tierDropsLine([], ["GH_TOKEN secret"]), "", "nothing dropped: no warning at all");
+test("Host lines: cred always; Uses with bindings or keeps; Left out only with drops (spec §7)", () => {
+  const p = { name: "work", runtime: "box", aws_connections: ["staging-read"], github_owners: ["acme"], tokens: ["grafana-prod"],
+    host_guardrail: ["AWS binding", "GitHub binding", "token binding"], host_keeps: ["GH_TOKEN secret"], host_drops: ["context paths"] };
+  const m = tierModel({ profile: p, cwd: "/home/u/w", home, short, ownLogin: ["github"], conns: [] });
+  assert.strictEqual(m.host.cred, "Credentials are the default, not a limit; your shell's rc files can override them.");
+  assert.strictEqual(tierUsesText(m.host.uses), "Uses: AWS staging-read · GitHub your login · token grafana-prod · secret GH_TOKEN");
+  assert.strictEqual(m.host.leftOut, "Left out on Host: context paths.");
+  const bare = tierModel({ profile: { name: "sh", runtime: "host" }, cwd: "/home/u/x", home, short });
+  assert.deepStrictEqual([bare.host.uses, bare.host.leftOut], [[], ""]);
+  assert.strictEqual(bare.host.cred, m.host.cred, "the credentials line is always there");
+  // keeps alone are enough for a Uses line (a profile with a secret and nothing else bound)
+  const keeps = tierModel({ profile: { ...hostp, host_keeps: ["GH_TOKEN secret", "FOO env"] }, cwd: "/home/u/x", home, short });
+  assert.strictEqual(tierUsesText(keeps.host.uses), "Uses: secret GH_TOKEN · env FOO");
+  assert.strictEqual(keeps.host.leftOut, "");
 });
 
-test("tierModel: the Host card has a Still on Host row when the profile drops or guards, and keeps", () => {
-  const p = { ...dropper, host_keeps: ["GH_TOKEN secret"] };
-  const host = tierModel({ profile: p, cwd: "/home/u/x", home, picked: "", short }).cards[2];
-  assert.deepStrictEqual(host.rows.map((r) => r.k), ["Your folder", "Rest of machine", "Not on Host", "Still on Host"]);
-  assert.strictEqual(flat(rowOf(host, "Still on Host")), "GH_TOKEN secret.");
-  const plain = tierModel({ profile: { ...hostp, host_keeps: ["GH_TOKEN secret"] }, cwd: "/home/u/x", home, picked: "", short }).cards[2];
-  assert.ok(!plain.rows.some((x) => x.k === "Still on Host"), "nothing dropped: the card says nothing new");
-  const g = tierModel({ profile: { ...guarded, host_keeps: ["GH_TOKEN secret"] }, cwd: "/home/u/x", home, picked: "", short }).cards[2];
-  assert.deepStrictEqual(g.rows.map((r) => r.k), ["Your folder", "Rest of machine", "On Host", "Still on Host"]);
+test("tierUsesParts: full access in the danger tone, the binding when GitHub is not on the machine login", () => {
+  const parts = tierUsesParts({ aws_connections: ["prod-admin"], github_owners: ["acme"] },
+    { own: [], conns: [{ name: "prod-admin", full_access: true }] });
+  assert.deepStrictEqual(parts, [{ t: "AWS prod-admin (full access)", tone: "danger" }, { t: "GitHub the project's binding" }]);
+  assert.deepStrictEqual(tierUsesParts({ aws_connections: ["a", "b"] }, { own: [], conns: [{ name: "a" }, { name: "b", full_access: false }] }),
+    [{ t: "AWS a" }, { t: "AWS b" }]);
+  assert.deepStrictEqual(tierUsesParts({ aws_inline: true }, { own: [], conns: [] }), [{ t: "AWS binding" }]);
+  assert.deepStrictEqual(tierUsesParts(null, { own: [], conns: [] }), []);
+  assert.deepStrictEqual(tierUsesParts({ tokens: ["t1", "t2"] }, undefined), [{ t: "token t1" }, { t: "token t2" }]);
+});
+
+test("tierUsesParts: AWS on this machine's login is one 'AWS your login' and lists no AWS connection (R4)", () => {
+  const p = { aws_connections: ["prod-admin", "staging-read"], aws_inline: true, github_owners: ["acme"], tokens: ["t"] };
+  const conns = [{ name: "prod-admin", full_access: true }];
+  assert.deepStrictEqual(tierUsesParts(p, { own: ["aws"], conns }), [{ t: "AWS your login" }, { t: "GitHub the project's binding" }, { t: "token t" }]);
+  assert.deepStrictEqual(tierUsesParts(p, { own: ["aws", "github"], conns }), [{ t: "AWS your login" }, { t: "GitHub your login" }, { t: "token t" }]);
+  assert.ok(!tierUsesParts(p, { own: ["aws"], conns }).some((x) => x.tone), "no full-access danger when AWS is the machine login");
+});
+
+test("tierUsesText and tierLeftOutLine", () => {
+  assert.strictEqual(tierUsesText([]), "");
+  assert.strictEqual(tierUsesText([{ t: "AWS a" }, { t: "token b", tone: "danger" }]), "Uses: AWS a · token b");
+  assert.strictEqual(tierLeftOutLine([]), "");
+  assert.strictEqual(tierLeftOutLine(undefined), "");
+  assert.strictEqual(tierLeftOutLine(["context paths"]), "Left out on Host: context paths.");
+  assert.strictEqual(tierLeftOutLine(["context paths", "\"Sandbox\" option"]), "Left out on Host: context paths and \"Sandbox\" option.");
 });
 
 test("tierPreselect: a host profile with host_drops opens on Box; a clone still wins on its workspace (#359)", () => {
@@ -119,47 +131,35 @@ test("tierPreselect: a host profile with host_drops opens on Box; a clone still 
   assert.strictEqual(tierPreselect({ profile: hostp, cwd: "/home/u/x", home }), "host");
 });
 
-test("tierModel: Host stays pickable with host_drops, and its card has the Not on Host row only then (#359)", () => {
+test("tierModel: Host stays pickable with host_drops, and its Left out line is there only then (#359)", () => {
   const m = tierModel({ profile: dropper, cwd: "/home/u/x", home, picked: "", short });
   assert.strictEqual(m.pick, "box");
   assert.strictEqual(m.dflt, "box");
-  const host = m.cards[2];
-  assert.strictEqual(host.disabled, false);
-  assert.deepStrictEqual(host.rows.map((r) => r.k), ["Your folder", "Rest of machine", "Not on Host"]);
-  const r = rowOf(host, "Not on Host");
-  assert.strictEqual(r.k + ": " + flat(r), tierDropsLine(dropper.host_drops));
+  assert.strictEqual(m.cards[2].disabled, false);
+  assert.strictEqual(m.host.leftOut, tierLeftOutLine(dropper.host_drops));
+  assert.strictEqual(m.host.leftOut, "Left out on Host: context paths and \"Sandbox\" option.");
   assert.strictEqual(tierModel({ profile: dropper, cwd: "/home/u/x", home, picked: "host", short }).pick, "host");
-  const none = tierModel({ profile: hostp, cwd: "/home/u/x", home, picked: "", short }).cards[2];
-  assert.deepStrictEqual(none.rows.map((x) => x.k), ["Your folder", "Rest of machine"]);
-  const box = m.cards[0];
-  assert.ok(!box.rows.some((x) => x.k === "Not on Host"));
+  assert.strictEqual(tierModel({ profile: hostp, cwd: "/home/u/x", home, picked: "", short }).host.leftOut, "");
 });
 
-test("tierModel: a guarded profile's Host card says its bindings are the default credentials, not a limit (#360)", () => {
+test("tierModel: a guarded profile opens on Box and Host stays one click away (#360)", () => {
   const m = tierModel({ profile: guarded, cwd: "/home/u/x", home, picked: "", short });
   assert.strictEqual(m.pick, "box", "Host is one click away, never the default");
-  const host = m.cards[2];
-  assert.strictEqual(host.disabled, false);
-  assert.deepStrictEqual(host.rows.map((r) => r.k), ["Your folder", "Rest of machine", "On Host"]);
-  const r = rowOf(host, "On Host");
-  assert.strictEqual(r.k + ": " + flat(r), GUARD);
+  assert.strictEqual(m.cards[2].disabled, false);
   assert.strictEqual(tierModel({ profile: guarded, cwd: "/home/u/x", home, picked: "host", short }).pick, "host");
-  assert.ok(!m.cards[0].rows.some((x) => x.k === "On Host"));
-  const both = tierModel({ profile: { ...guarded, host_drops: ["context paths"] }, cwd: "/home/u/x", home, picked: "", short }).cards[2];
-  assert.deepStrictEqual(both.rows.map((r) => r.k), ["Your folder", "Rest of machine", "On Host", "Not on Host"]);
-  assert.strictEqual(flat(rowOf(both, "Not on Host")), "context paths.");
+  const both = tierModel({ profile: { ...guarded, host_drops: ["context paths"] }, cwd: "/home/u/x", home, picked: "", short });
+  assert.strictEqual(both.host.leftOut, "Left out on Host: context paths.");
 });
 
 test("tierPreselect: a host profile with a guardrail opens on Box too (#360)", () => {
   assert.strictEqual(tierPreselect({ profile: guarded, cwd: "/home/u/x", home }), "box");
 });
 
-test("tierModel: the Not on Host row has no logins tail (#359)", () => {
+test("tierModel: the Left out line has no logins tail (#359)", () => {
   const p = { name: "ctx", runtime: "host", host_drops: ["context paths"] };
-  const host = tierModel({ profile: p, cwd: "/home/u/x", home, picked: "", short }).cards[2];
-  const r = rowOf(host, "Not on Host");
-  assert.strictEqual(r.k + ": " + flat(r), "Not on Host: context paths.");
-  assert.strictEqual(r.k + ": " + flat(r), tierDropsLine(p.host_drops));
+  const m = tierModel({ profile: p, cwd: "/home/u/x", home, picked: "", short });
+  assert.strictEqual(m.host.leftOut, "Left out on Host: context paths.");
+  assert.ok(!/login|account/.test(m.host.leftOut));
 });
 
 test("tierPreselect: clone at its repo or clone dir, else host if saved so, else in place", () => {
@@ -173,8 +173,8 @@ test("tierPreselect: clone at its repo or clone dir, else host if saved so, else
 
 test("tierCloneState: unavailable, no setup, another repo", () => {
   const o = { cwd: "/home/u/other", home, short };
-  assert.strictEqual(tierCloneState({ ...o, profile: plain }).why, "This profile has no clone setup (Settings ⚙ › profile › Workspace).");
-  assert.strictEqual(tierCloneState({ ...o, profile: clone }).why, "This profile's clone setup is for ~/repo.");
+  assert.strictEqual(tierCloneState({ ...o, profile: plain }).why, "This project has no private-copy setup (Settings ⚙ › project › Folder).");
+  assert.strictEqual(tierCloneState({ ...o, profile: clone }).why, "This project's private copy is of ~/repo.");
   assert.strictEqual(tierCloneState({ ...o, profile: clone, cloneUnavailable: "clone mode needs git 2.40" }).why, "Clone mode needs git 2.40.");
   assert.deepStrictEqual(tierCloneState({ ...o, profile: clone, cwd: "/home/u/repo" }), { ok: true, why: "" });
   assert.strictEqual(tierCloneState({ ...o, profile: clone }).ok, false);
@@ -206,74 +206,38 @@ test("tierModel keeps an enabled pick, drops a disabled one, and follows the wor
   assert.strictEqual(m.pick, "box");
 });
 
-test("clone card: files and branch not touched; work comes home after each turn, or on Bring work home now when auto-return is off", () => {
-  const card = (p) => tierModel({ profile: p, cwd: "/home/u/repo", home, picked: "", short }).cards.find((c) => c.key === "clone");
-  const txt = (rows) => rows.map((r) => r.k + ": " + r.v.map((x) => x.b || x.t || x.code).join("")).join(" | ");
-  assert.strictEqual(txt(card({ name: "claude" }).rows.slice(0, 2)),
-    "Your folder: files and checked-out branch not touched. The agent works on its own copy of the repo. | Its work: comes home after each agent turn as box/<branch> branches in your repo, for you to review and merge.");
-  assert.strictEqual(txt(card({ name: "c", clone_of: "/home/u/repo", default_cwd: "/home/u/box-clones/c" }).rows.slice(1, 2)), "Its work: comes home when you press Bring work home now.");
-  assert.strictEqual(txt(card({ name: "c", clone_of: "/home/u/repo", default_cwd: "/home/u/box-clones/c", auto_return: true }).rows.slice(1, 2)).startsWith("Its work: comes home after each agent turn"), true);
-  assert.ok(!JSON.stringify(card({ name: "claude" }).rows).includes("untouched"));
-});
-
-test("clone card with merge_home: says a fast-forward into the checked-out branch after each turn, and only when auto-return is on", () => {
-  const card = (p) => tierModel({ profile: p, cwd: "/home/u/repo", home, picked: "", short }).cards.find((c) => c.key === "clone");
-  const txt = (rows) => rows.map((r) => r.k + ": " + r.v.map((x) => x.b || x.t || x.code).join("")).join(" | ");
-  const mh = { name: "c", clone_of: "/home/u/repo", default_cwd: "/home/u/box-clones/c", merge_home: true };
-  // Auto-return on: the merge runs after each automatic return (internal/clone/return.go, ReturnAuto), fast-forward only.
-  assert.strictEqual(txt(card({ ...mh, auto_return: true }).rows.slice(0, 2)),
-    "Your folder: not touched while the agent works. The agent works on its own copy of the repo. | Its work: comes home after each agent turn as box/<branch> branches in your repo. Then your checked-out branch is fast-forwarded to its box/<branch> when that is possible (no diverged commits, no uncommitted changes to tracked files). Otherwise the box/<branch> branch stays for you to review.");
-  assert.ok(!JSON.stringify(card({ ...mh, auto_return: true }).rows).includes("not touched.") && !txt(card({ ...mh, auto_return: true }).rows).includes("checked-out branch not touched"));
-  // A profile with no copy yet gets the conversion, which turns auto-return on: same words.
-  assert.ok(txt(card({ name: "c", merge_home: true }).rows.slice(1, 2)).includes("fast-forwarded"));
-  // Auto-return off: Bring work home now is a forced fetch and never merges, so the card must not promise a merge.
-  const off = card(mh);
-  assert.strictEqual(txt(off.rows.slice(0, 2)),
-    "Your folder: files and checked-out branch not touched. The agent works on its own copy of the repo. | Its work: comes home when you press Bring work home now.");
-  assert.ok(!txt(off.rows).includes("fast-forward"));
-  // merge_home false or absent keeps the plain wording.
-  assert.ok(!txt(card({ ...mh, merge_home: false, auto_return: true }).rows).includes("fast-forward"));
-});
-
-test("tierModel card text is the issue's wording", () => {
-  const m = tierModel({ profile: plain, cwd: "/home/u/repo", home, picked: "", short });
+test("each card is its title plus one line (spec §7)", () => {
+  // A profile whose three cards are all on: a clone setup at its own clone dir.
+  const m = tierModel({ profile: clone, cwd: "/home/u/clones/repo", home, short });
   assert.deepStrictEqual(m.cards.map((c) => c.key), ["box", "clone", "host"]);
   assert.deepStrictEqual(m.cards.map((c) => c.title), ["Box · in place", "Box · clone", "Host · not contained"]);
-  const [box, cl, host] = m.cards;
-
-  assert.deepStrictEqual(box.rows.map((r) => r.k), ["Your folder", "Rest of machine"]);
-  assert.strictEqual(flat(rowOf(box, "Your folder")), "edited live. Each change lands in ~/repo as the agent makes it, uncommitted work included.");
-  assert.strictEqual(flat(rowOf(box, "Rest of machine")), "hidden");
-
-  assert.deepStrictEqual(cl.rows.map((r) => r.k), ["Your folder", "Its work", "Not in the copy", "Rest of machine"]);
-  assert.strictEqual(flat(rowOf(cl, "Your folder")), "files and checked-out branch not touched. The agent works on its own copy of the repo.");
-  assert.strictEqual(flat(rowOf(cl, "Its work")), "comes home after each agent turn as box/<branch> branches in your repo, for you to review and merge.");
-  assert.strictEqual(rowOf(cl, "Its work").v.find((s) => s.code).code, "box/<branch>");
-  assert.strictEqual(flat(rowOf(cl, "Not in the copy")), "Uncommitted, untracked and gitignored files. Share files read-only under the profile's \"Files to share from your repo\".");
-  assert.strictEqual(flat(rowOf(cl, "Rest of machine")), "hidden");
-
-  assert.deepStrictEqual(host.rows.map((r) => r.k), ["Your folder", "Rest of machine"]);
-  assert.strictEqual(flat(rowOf(host, "Your folder")), "edited live.");
-  assert.strictEqual(flat(rowOf(host, "Rest of machine")), "your whole account: every file, key and network this machine has.");
-  assert.strictEqual(rowOf(host, "Rest of machine").v.find((s) => s.b).b, "your whole account:");
-
-  // The bold lead of each consequence is a b seg, not plain text.
-  assert.strictEqual(rowOf(box, "Your folder").v[0].b, "edited live.");
-  assert.strictEqual(rowOf(cl, "Your folder").v[0].b, "files and checked-out branch not touched.");
-
-  // No workspace: the in-place text names the workspace.
-  const none = tierModel({ profile: plain, cwd: "", home, picked: "", short });
-  assert.strictEqual(flat(rowOf(none.cards[0], "Your folder")), "edited live. Each change lands in the workspace as the agent makes it, uncommitted work included.");
-
-  // In place from a clone dir edits the repo, not the clone dir.
-  const atClone = tierModel({ profile: clone, cwd: "/home/u/clones/repo", home, picked: "", short });
-  assert.match(flat(rowOf(atClone.cards[0], "Your folder")), /lands in ~\/repo as/);
-  assert.doesNotMatch(flat(rowOf(atClone.cards[0], "Your folder")), /clones/);
-
+  assert.deepStrictEqual(m.cards.map((c) => flat(c.line)), [
+    "Edits your folder live; the rest of the machine is hidden.",
+    "Works on its own copy; your folder is not touched. Work comes home as box/<branch>.",
+    "Edits your folder live, as you, with your whole account."]);
+  assert.ok(m.cards.every((c) => c.rows === undefined));
+  assert.strictEqual(m.cards[1].line.find((s) => s.code).code, "box/<branch>", "the branch name is machine text");
+  // The lines do not depend on the profile or the folder.
+  const other = tierModel({ profile: { ...clone, merge_home: true, auto_return: true }, cwd: "/home/u/repo", home, short });
+  assert.deepStrictEqual(other.cards.map((c) => flat(c.line)), m.cards.map((c) => flat(c.line)));
   // Only the pick has `on`, only the default has `dflt`.
   const picked = tierModel({ profile: clone, cwd: "/home/u/repo", home, picked: "box", short });
   assert.deepStrictEqual(picked.cards.map((c) => c.on), [true, false, false]);
   assert.deepStrictEqual(picked.cards.map((c) => c.dflt), [false, true, false]);
+});
+
+test("in place on a git repo is disabled with the line 'A git repo boxes as a private copy.'", () => {
+  const m = tierModel({ profile: plain, cwd: "/home/u/r", home, short, git: { repo: "/home/u/r" } });
+  assert.strictEqual(m.cards[0].disabled, true);
+  assert.strictEqual(flat(m.cards[0].line), "A git repo boxes as a private copy.");
+  assert.strictEqual(m.cards[0].why, "A git repo boxes as a private copy", "why stays what the tooltip says");
+  // Any disabled card's line is its reason with a full stop: no clone setup, a blocked Host.
+  const nc = tierModel({ profile: plain, cwd: "/home/u/x", home, short });
+  assert.strictEqual(nc.cards[1].disabled, true);
+  assert.strictEqual(flat(nc.cards[1].line), "This project has no private-copy setup (Settings ⚙ › project › Folder).");
+  const hb = tierModel({ profile: bound, cwd: "/home/u/x", home, short });
+  assert.strictEqual(flat(hb.cards[2].line), "This profile has credential bindings (AWS sandbox, GitHub), so it runs only in a box.");
+  assert.strictEqual(hb.host.uses.length, 0, "a blocked Host says nothing about what it uses");
 });
 
 test("tierModel: the VM line on the two Box cards only", () => {
@@ -319,12 +283,14 @@ function tpPage(over) {
   seg.dataset.value = "box";
   const ws = doc.createElement("input");
   const pdoc = doc.createElement("div"); // #tierpick-doc: the link's own element, a sibling after the radiogroup
+  const hostEl = doc.createElement("div"); // #tierpick-host: the picked Host card's lines, a sibling after the radiogroup (R17)
+  hostEl.hidden = true;
   const calls = [];
   const box = {
     console, document: doc, window: { HOME_DIR: "/home/u" },
     boxRuntime: "runc", cloneUnavailable: "", desktop: true, profile: clone, cwd: "/home/u/clones/repo",
-    seg, pick, pdoc, calls,
-    $: (id) => (id === "tierpick" ? pick : id === "tierpick-doc" ? pdoc : id === "runtime-seg" ? seg : id === "spawn-ws-input" ? ws : null),
+    seg, pick, pdoc, hostEl, calls,
+    $: (id) => (id === "tierpick" ? pick : id === "tierpick-doc" ? pdoc : id === "tierpick-host" ? hostEl : id === "runtime-seg" ? seg : id === "spawn-ws-input" ? ws : null),
     currentProfile: () => box.profile,
     getCwd: () => box.cwd,
     shortPath: (p) => short(p),
@@ -340,8 +306,9 @@ function tpPage(over) {
     renderSpawnReach: () => {}, // setSpawnWsCheck repaints the reach box (C-L4); not in `calls`, whose order is pinned
     // app.js's critical-rm row (#342): counted apart from `calls`, whose order the tests below pin.
     critSyncs: 0, syncCritRmRow: () => { box.critSyncs++; },
-    // spawnpanel.js's per-kind "this machine's login" pick (#375): none unless a test gives some.
-    spawnOwnLoginPicked: () => [], spawnOwnLoginReset: () => {},
+    // spawnpanel.js's per-kind "this machine's login" pick (#375) and Change (#414): none unless a test gives some (ownlogin.test.js
+    // runs the real ones).
+    spawnOwnLoginPicked: () => [], spawnOwnLoginReset: () => {}, spawnOwnLoginView: () => null, spawnOwnLoginShown: () => {}, spawnOwnLoginForReach: () => [],
   };
   Object.assign(box, over || {});
   const ctx = vm.createContext(box);
@@ -351,47 +318,107 @@ function tpPage(over) {
     const r = vm.runInContext(code, ctx);
     return r && typeof r === "object" ? JSON.parse(JSON.stringify(r)) : r;
   };
-  return { ctx, doc, pick, pdoc, seg, ws, calls, run };
+  return { ctx, doc, pick, pdoc, hostEl, seg, ws, calls, run };
 }
 
-const cardsOf = (pg) => pg.pick.querySelectorAll("button.tp");
+// tpStartPage: tpPage with what the line under the cards reads (#414 spec 7, Task 13): #tp-start-line, the profile list, and the
+// scripts the page loads around tierpick.js (spawnpreview.js's pfKind, copydialog.js's cdStartPlan), bare as the page calls them.
+function tpStartPage(over) {
+  const pg = tpPage(Object.assign({ profiles: [], reaches: 0 }, over));
+  const line = pg.doc.createElement("div");
+  line.hidden = true;
+  const base = pg.ctx.$;
+  pg.ctx.$ = (id) => (id === "tp-start-line" ? line : base(id));
+  for (const f of ["spawnpreview.js", "copydialog.js"]) vm.runInContext(readStatic(f), pg.ctx);
+  // app.js's own rule for whether a copy can be promised at all (a worktree or a repo at home cannot), over the dialog's verdict.
+  vm.runInContext(appFnSrc("spawnCopyPossible"), pg.ctx);
+  if (!over || !over.renderSpawnReach) pg.ctx.renderSpawnReach = () => { pg.ctx.reaches++; };
+  return Object.assign(pg, { line });
+}
+
+// staticFnSrc: one top-level function of a static script, cut by name (a script whose page wiring cannot run here).
+function staticFnSrc(file, name) {
+  const src = readStatic(file);
+  const m = new RegExp("function " + name + "\\s*\\(").exec(src);
+  assert.ok(m, name + " not found in " + file);
+  const open = src.indexOf("{", src.indexOf(")", m.index));
+  let depth = 0;
+  for (let i = open; i < src.length; i++) {
+    if (src[i] === "{") depth++;
+    else if (src[i] === "}" && --depth === 0) return src.slice(m.index, i + 1);
+  }
+  throw new Error("unbalanced braces in " + name);
+}
+
+// tpReachPage: tpStartPage with the real "What it gets" box (spawnpanel.js renderSpawnReach and paintReachRows over spawnpreview.js's
+// reachRows and reachSummary), so a test reads what the box says next to the line.
+// A node whose append takes strings, as the DOM's does (paintReachRows appends text parts).
+class StrNode extends Node {
+  append(...cs) { super.append(...cs.map((c) => (typeof c === "string" ? new Text(c) : c))); }
+}
+function tpReachPage(over) {
+  const reach = new StrNode("div");
+  const acctRow = new Node("div");
+  acctRow.hidden = true;
+  const pg = tpStartPage(Object.assign({
+    renderSpawnReach: true, // replaced below by the real one
+    metaLoaded: true, boxUnavailableReason: "", boxDaemonReason: "", boxNextStep: "", boxInstallUrl: "",
+    accountsCache: [], awscEntries: [], stEntries: [], spawnCreds: null, bundleImports: [],
+    mobileActive: (w) => Number(w) <= 700, spawnPhoneGitRepo: () => "",
+  }, over));
+  pg.ctx.window.innerWidth = 1280;
+  pg.doc.createElement = (t) => new StrNode(t, pg.doc);
+  // The reach's lazy page deps (spawnDep: workhome.js, sessionrow.js, profileview.js ...) come from the static files by name.
+  pg.ctx.require = (f) => require(path.join(STATIC, f));
+  const base = pg.ctx.$;
+  pg.ctx.$ = (id) => (id === "spawn-reach" ? reach : id === "spawn-account-row" ? acctRow : base(id));
+  vm.runInContext(["spawnPanelEl", "spawnCurrentTier", "spawnGateInput", "renderSpawnReach", "paintReachRows"].map((n) => staticFnSrc("spawnpanel.js", n)).join("\n"), pg.ctx);
+  return Object.assign(pg, { reach });
+}
+
+// The cards are div[role=radio] (R17: Change and its radios must not sit inside a button), the radiogroup's only children.
+const cardsOf = (pg) => pg.pick.querySelectorAll("div.tp");
 const hasClass = (n, c) => n.className.split(/\s+/).includes(c);
 
-test("renderTierPick draws three cards, the pick pressed, a disabled card with its reason", () => {
+test("renderTierPick draws three cards, the pick checked, a disabled card with its reason as its one line", () => {
   const pg = tpPage({ profile: bound, cwd: "/home/u/repo" });
   pg.run("renderTierPick()");
   const cards = cardsOf(pg);
   assert.strictEqual(cards.length, 3);
-  assert.deepStrictEqual(cards.map((c) => c.attrs["aria-pressed"]), ["true", "false", "false"]);
+  assert.deepStrictEqual(cards.map((c) => c.attrs.role), ["radio", "radio", "radio"]);
+  assert.deepStrictEqual(cards.map((c) => c.attrs["aria-checked"]), ["true", "false", "false"]);
   assert.strictEqual(pg.pick.dataset.value, "box");
   const host = cards[2];
   assert.ok(hasClass(host, "tp-host"));
-  assert.strictEqual(host.disabled, true);
   assert.strictEqual(host.attrs["aria-disabled"], "true");
+  assert.strictEqual(host.tabIndex, -1, "a disabled card is out of the tab order, as a disabled button was");
+  assert.ok(!host.onclick && !host.onkeydown, "and nothing picks it");
   assert.ok(hasClass(host, "dis"));
-  assert.strictEqual(host.attrs.type, "button");
-  const why = host.querySelector(".tp-why");
-  assert.ok(why);
-  assert.strictEqual(why.textContent, "This profile has credential bindings (AWS sandbox, GitHub), so it runs only in a box.");
+  assert.strictEqual(host.title, "This profile has credential bindings (AWS sandbox, GitHub), so it runs only in a box.");
+  assert.strictEqual(host.querySelector(".tp-l").textContent, "This profile has credential bindings (AWS sandbox, GitHub), so it runs only in a box.");
+  assert.strictEqual(host.querySelectorAll(".tp-why").length, 0, "no lock row: the reason is the line");
   assert.strictEqual(pg.pick.querySelectorAll(".tp-vm").length, 0);
   assert.ok(hasClass(cards[0], "on"));
   // the clone card is disabled too: this profile has no clone setup
-  assert.strictEqual(cards[1].disabled, true);
-  assert.strictEqual(cards[1].querySelector(".tp-why").textContent, "This profile has no clone setup (Settings ⚙ › profile › Workspace).");
+  assert.strictEqual(cards[1].attrs["aria-disabled"], "true");
+  assert.strictEqual(cards[1].querySelector(".tp-l").textContent, "This project has no private-copy setup (Settings ⚙ › project › Folder).");
+  assert.strictEqual(cards[1].querySelectorAll(".tp-why").length, 0);
 });
 
-test("renderTierPick draws the card text: title, default tag, rows with b and code, the icon and the radio", () => {
+test("renderTierPick draws the card text: title, the default tag, one line (with code), the icon and the radio", () => {
   const pg = tpPage({ profile: { ...clone, auto_return: true } });
   pg.run("renderTierPick()");
   assert.strictEqual(pg.pick.dataset.value, "clone", "a clone profile at its clone dir pre-selects the clone card");
   const [box, cl, host] = cardsOf(pg);
   assert.strictEqual(box.querySelector(".tp-n").textContent, "Box · in place");
-  assert.strictEqual(cl.querySelector(".tp-n").textContent, "Box · cloneprofile default");
-  assert.strictEqual(cl.querySelector(".tp-dflt").textContent, "profile default");
+  assert.strictEqual(cl.querySelector(".tp-n").textContent, "Box · clonedefault");
+  assert.strictEqual(cl.querySelector(".tp-dflt").textContent, "default");
   assert.strictEqual(box.querySelectorAll(".tp-dflt").length, 0);
   assert.strictEqual(host.querySelector(".tp-n").textContent, "Host · not contained");
   for (const c of [box, cl, host]) {
     assert.strictEqual(c.querySelectorAll(".tp-rb").length, 1);
+    assert.strictEqual(c.querySelectorAll(".tp-l").length, 1, "one line per card");
+    assert.strictEqual(c.querySelectorAll(".tp-k").length + c.querySelectorAll(".tp-v").length + c.querySelectorAll(".tp-d").length, 0, "the key/value rows are gone");
     const ic = c.querySelector(".tp-i");
     assert.ok(ic);
     const svg = ic.children[0];
@@ -399,25 +426,76 @@ test("renderTierPick draws the card text: title, default tag, rows with b and co
     assert.strictEqual(svg.attrs.viewBox, "0 0 24 24");
     assert.strictEqual(svg.attrs["stroke-width"], "2");
   }
-  const ks = (c) => c.querySelectorAll(".tp-k").map((n) => n.textContent);
-  const vs = (c) => c.querySelectorAll(".tp-v").map((n) => n.textContent);
-  assert.deepStrictEqual(ks(cl), ["Your folder", "Its work", "Not in the copy", "Rest of machine"]);
-  assert.deepStrictEqual(vs(cl), [
-    "files and checked-out branch not touched. The agent works on its own copy of the repo.",
-    "comes home after each agent turn as box/<branch> branches in your repo, for you to review and merge.",
-    "Uncommitted, untracked and gitignored files. Share files read-only under the profile's \"Files to share from your repo\".",
-    "hidden",
-  ]);
-  assert.strictEqual(cl.querySelector(".tp-v b").textContent, "files and checked-out branch not touched.");
-  assert.strictEqual(cl.querySelector(".tp-v code").textContent, "box/<branch>");
-  assert.deepStrictEqual(vs(box), [
-    "edited live. Each change lands in ~/repo as the agent makes it, uncommitted work included.",
-    "hidden",
-  ]);
-  assert.deepStrictEqual(vs(host), ["edited live.", "your whole account: every file, key and network this machine has."]);
-  assert.strictEqual(host.disabled, false);
+  assert.strictEqual(box.querySelector(".tp-l").textContent, "Edits your folder live; the rest of the machine is hidden.");
+  assert.strictEqual(cl.querySelector(".tp-l").textContent, "Works on its own copy; your folder is not touched. Work comes home as box/<branch>.");
+  assert.strictEqual(cl.querySelector(".tp-l code").textContent, "box/<branch>");
+  assert.strictEqual(host.querySelector(".tp-l").textContent, "Edits your folder live, as you, with your whole account.");
   assert.strictEqual(host.attrs["aria-disabled"], undefined);
+  assert.strictEqual(host.tabIndex, 0);
   assert.strictEqual(typeof box.onclick, "function", "a card's pick is its onclick");
+  assert.strictEqual(typeof box.onkeydown, "function", "and Space or Enter on it");
+});
+
+// R17: the Host lines are the Host card's lower half, drawn in #tierpick-host right after the radiogroup (the Host card is its last
+// card), so Change and its radios are never inside a radio. The card says it is joined (tp-joined) so the two draw as one card.
+test("the Host lines are drawn under the Host card only when it is picked", () => {
+  const p = { name: "work", runtime: "box", aws_connections: ["staging-read"], github_owners: ["acme"], tokens: ["grafana-prod"],
+    host_keeps: ["GH_TOKEN secret"], host_drops: ["context paths"] };
+  const pg = tpPage({ profile: p, cwd: "/home/u/w", awscEntries: [{ name: "staging-read" }] });
+  pg.run("renderTierPick()");
+  assert.strictEqual(pg.pick.dataset.value, "box");
+  assert.strictEqual(pg.hostEl.hidden, true, "Box picked: the Host card shows its one line only");
+  assert.strictEqual(pg.hostEl.children.length, 0);
+  assert.ok(!hasClass(cardsOf(pg)[2], "tp-joined"));
+  pg.run('tierPick("host")');
+  assert.strictEqual(pg.pick.dataset.value, "host");
+  assert.strictEqual(pg.hostEl.hidden, false);
+  const ls = pg.hostEl.querySelectorAll(".tp-host-l").map((n) => n.textContent);
+  assert.deepStrictEqual(ls, [
+    "Credentials are the default, not a limit; your shell's rc files can override them.",
+    "Uses: AWS staging-read · GitHub the project's binding · token grafana-prod · secret GH_TOKEN",
+    "Left out on Host: context paths.",
+  ]);
+  assert.strictEqual(pg.pick.querySelectorAll(".tp-host-l").length, 0, "never inside the radiogroup");
+  assert.ok(hasClass(cardsOf(pg)[2], "tp-joined"), "the Host card joins its lines");
+  assert.strictEqual(pg.hostEl.querySelectorAll("button").length, 0, "no Change without a choice to make (spawnOwnLoginView null)");
+  pg.run('tierPick("box")');
+  assert.strictEqual(pg.hostEl.hidden, true, "back on Box the lines go");
+  assert.strictEqual(pg.hostEl.children.length, 0);
+  assert.ok(!hasClass(cardsOf(pg)[2], "tp-joined"));
+  // A bare Host profile: the credentials line only.
+  const bare = tpPage({ profile: { name: "sh", runtime: "host" }, cwd: "/home/u/x" });
+  bare.run("renderTierPick()");
+  assert.deepStrictEqual(bare.hostEl.querySelectorAll(".tp-host-l").map((n) => n.textContent),
+    ["Credentials are the default, not a limit; your shell's rc files can override them."]);
+  // No box layer: nothing under the cards either.
+  bare.ctx.boxRuntime = "";
+  bare.run("renderTierPick()");
+  assert.strictEqual(bare.hostEl.hidden, true);
+  assert.strictEqual(bare.hostEl.children.length, 0);
+});
+
+test("the Host card's Uses line draws a full-access connection in the danger tone, and never in a disabled Host card", () => {
+  const p = { name: "w", runtime: "host", aws_connections: ["prod-admin", "staging-read"] };
+  const pg = tpPage({ profile: p, cwd: "/home/u/w", awscEntries: [{ name: "prod-admin", full_access: true }, { name: "staging-read" }] });
+  pg.run("renderTierPick()");
+  const uses = pg.hostEl.querySelectorAll(".tp-host-l")[1];
+  assert.strictEqual(uses.textContent, "Uses: AWS prod-admin (full access) · AWS staging-read");
+  const danger = uses.querySelectorAll(".tone-danger");
+  assert.deepStrictEqual(danger.map((n) => n.textContent), ["AWS prod-admin (full access)"]);
+  const blocked = tpPage({ profile: { ...p, host_block: "it runs only in a box" }, cwd: "/home/u/w", boxRuntime: "runc" });
+  blocked.run('tierPick("host")');
+  assert.strictEqual(blocked.hostEl.hidden, true);
+  assert.strictEqual(blocked.hostEl.querySelectorAll(".tp-host-l").length, 0);
+});
+
+test("the preselected card's tag reads default", () => {
+  const pg = tpPage({ profile: plain, cwd: "/home/u/x" });
+  pg.run("renderTierPick()");
+  const tags = pg.pick.querySelectorAll(".tp-dflt");
+  assert.strictEqual(tags.length, 1);
+  assert.strictEqual(tags[0].textContent, "default");
+  assert.ok(hasClass(cardsOf(pg)[0], "on"));
 });
 
 test("renderTierPick: a stopped VM adds the VM line on the two Box cards, and a redraw starts from scratch", () => {
@@ -427,8 +505,8 @@ test("renderTierPick: a stopped VM adds the VM line on the two Box cards, and a 
   assert.strictEqual(vms.length, 2);
   assert.strictEqual(vms[0].textContent, "Box VM is stopped; starting it takes about a minute.");
   pg.run("renderTierPick()");
-  assert.strictEqual(pg.pick.querySelectorAll(".tp-k").length, 8, "2 + 4 + 2 rows");
-  assert.strictEqual(pg.pick.querySelectorAll("button.tp").length, 3);
+  assert.strictEqual(pg.pick.querySelectorAll(".tp-l").length, 3, "3 cards, each with one line");
+  assert.strictEqual(pg.pick.querySelectorAll("div.tp").length, 3);
 });
 
 test("renderTierPick draws nothing without a box layer, and spawnWhere is {}", () => {
@@ -598,7 +676,8 @@ test("a profile change forgets the pick", () => {
   const ctx = vm.createContext({
     boxRuntime: "runc",
     $: (id) => ({ style: {}, id }),
-    currentProfile: () => ({}), spawnRuntimeDefault: () => "box", runtimeSegChoices: () => [],
+    window: { HOME_DIR: "/home/u" }, getCwd: () => "/home/u/x",
+    currentProfile: () => ({}), spawnRuntimeDefault: (...a) => { ctx.defaultArgs = a; return "box"; }, runtimeSegChoices: () => [],
     buildSeg: (el, ch, v, cb) => { order.push("buildSeg"); ctx.cb = cb; },
     tierSegChanged: function tierSegChanged() {}, tierReset: () => order.push("tierReset"), spawnOwnLoginReset: () => order.push("spawnOwnLoginReset"),
     renderTierPick: () => order.push("renderTierPick"), updateRuntimeWarning: () => order.push("updateRuntimeWarning"),
@@ -607,6 +686,8 @@ test("a profile change forgets the pick", () => {
   vm.runInContext("syncRuntimeField()", ctx);
   assert.deepStrictEqual(order, ["buildSeg", "tierReset", "spawnOwnLoginReset", "renderTierPick", "updateRuntimeWarning"]);
   assert.strictEqual(ctx.cb, ctx.tierSegChanged);
+  // the seg opens on the rule's answer for the form's folder, with the home that expands ~
+  assert.deepStrictEqual(ctx.defaultArgs, [{}, "runc", "/home/u/x", "/home/u"]);
 });
 
 test("applySpawnPrefill chooses the duplicate's card right after the seg, and nothing after it resets the card", () => {
@@ -722,7 +803,7 @@ test("the move to the repo ends, and the redraw it triggers shows the card of th
   assert.strictEqual(pg.calls.filter((c) => c[0] === "setSpawnCwd").length, 1);
   assert.strictEqual(pg.pick.dataset.value, "box");
   assert.strictEqual(pg.ctx.cwd, "/home/u/repo");
-  assert.strictEqual(pg.pick.querySelectorAll("button.tp").length, 3, "one set of cards");
+  assert.strictEqual(pg.pick.querySelectorAll("div.tp").length, 3, "one set of cards");
   const same = tpPage({ profile: { name: "c", clone_of: "/home/u/repo", default_cwd: "/home/u/repo" }, cwd: "/home/u/repo", cloneUnavailable: "no" });
   same.ctx.onSpawnCwdChanged = () => { same.calls.push(["onSpawnCwdChanged"]); same.run("renderTierPick()"); };
   same.ctx.setSpawnCwd = (p) => { same.calls.push(["setSpawnCwd", p]); };
@@ -773,10 +854,9 @@ test("tier cards draw ICON_LOCKED tier glyphs", () => {
     assert.strictEqual(svg.attrs.width, "14");
     assert.ok(svg.attrs.class.split(" ").includes("ui-icon"));
   }
-  // a disabled card's reason starts with the lock, at 12
-  const why = cards[2].querySelector(".tp-why");
-  assert.strictEqual(why.children[0].attrs["data-icon"], "lock");
-  assert.strictEqual(why.children[0].attrs.width, "12");
+  // a disabled card says its reason as its line: no lock row under it any more
+  assert.strictEqual(cards[2].querySelectorAll(".tp-why").length, 0);
+  assert.strictEqual(cards[2].querySelectorAll("[data-icon=\"lock\"]").length, 0);
   const src = readStatic("tierpick.js");
   for (const gone of ["TP_ICONS", "TP_LOCK_ICON", "tierIcon"]) assert.ok(!src.includes(gone), gone + " is gone");
 });
@@ -1058,7 +1138,8 @@ test("the account hint is repainted by the cards, the seg, the account select an
   assert.match(tp.match(/function tierPick\(key\)[\s\S]*?\n}/)[0], /paintSpawnAcctHint\(\)/);
   assert.match(tp.match(/function tierSegChanged\(v\)[\s\S]*?\n}/)[0], /paintSpawnAcctHint\(\)/);
   assert.match(appFnSrc("paintSpawnAccount"), /paintSpawnAcctHint\(\)/);
-  assert.match(readStatic("app.js"), /\$\("spawn-account"\)\.addEventListener\("change", \(\) => \{ syncSpawnPreview\(\); paintSpawnAcctHint\(\); \}\)/);
+  // R29: a pick there is this run's own (spawnAcctTouched), kept when the project Start runs changes.
+  assert.match(readStatic("app.js"), /\$\("spawn-account"\)\.addEventListener\("change", \(\) => \{ spawnAcctTouched = true; syncSpawnPreview\(\); paintSpawnAcctHint\(\); \}\)/);
 });
 
 test("syncSpawnAccount repaints the account hint after the fetch even when only an account's login_state changed", async () => {
@@ -1160,7 +1241,7 @@ test("tierVmFetch: an exception from renderTierPick is not swallowed as a failed
 test("openSpawnDialog takes a cwd-only prefill without the missing-profile toast", () => {
   const body = appFnSrc("openSpawnDialog");
   const cwdOnly = body.indexOf("!prefill.agent");
-  const toast = body.indexOf("showToast('Profile \"'");
+  const toast = body.indexOf("showToast('\"' + prefill.agent");
   assert.ok(cwdOnly > 0, "a branch on !prefill.agent");
   assert.ok(cwdOnly < toast, "before the missing-profile toast");
   assert.match(body.slice(cwdOnly, toast), /setSpawnCwd\(prefill\.cwd, prefill\.source \|\| ""\)/);
@@ -1186,99 +1267,21 @@ test("renderTierPick syncs the critical-rm row after the cards are drawn, with o
   assert.ok(picked.ctx.critSyncs > n, "a card pick syncs");
 });
 
-// --- the confirm before a host spawn that drops bindings (#359) ---------------------------------------------------
-
-test("hostDropsConfirm with drops only asks with the drops as a bullet list, Cancel focused (#359)", async () => {
-  const asked = [];
-  const pg = tpPage({ askConfirm: async (o) => { asked.push(o); return true; } });
-  const ok = await vm.runInContext('hostDropsConfirm("infra", ["context paths", "A setting"])', pg.ctx);
-  assert.strictEqual(ok, true);
-  const o = asked[0];
-  assert.strictEqual(o.title, "Start on Host without its box settings?");
-  assert.strictEqual(o.body, "infra will run with your user's full access to this machine. These do not apply on Host:");
-  assert.strictEqual(o.hint, undefined);
-  assert.ok(!o.notes || o.notes.length === 0, "no logins note");
-  assert.strictEqual(o.confirmLabel, "Start on Host");
-  assert.strictEqual(o.danger, true);
-  assert.strictEqual(o.focusCancel, true);
-  const nodes = Array.isArray(o.extra) ? o.extra : [o.extra];
-  const ul = nodes[0];
-  assert.strictEqual(ul.tag, "ul");
-  assert.deepStrictEqual(ul.querySelectorAll("li").map((li) => li.textContent), ["context paths", "A setting"]);
-});
-
-test("hostDropsConfirm with a guardrail only says the bindings are the default credentials, not a limit (#360)", async () => {
-  const asked = [];
-  const pg = tpPage({ askConfirm: async (o) => { asked.push(o); return true; } });
-  await vm.runInContext('hostDropsConfirm("infra", [], [], ["AWS binding", "GitHub binding"])', pg.ctx);
-  const o = asked[0];
-  assert.strictEqual(o.title, "Start on Host?");
-  assert.strictEqual(o.body, "infra will run with your user's full access to this machine, not in a box.");
-  assert.deepStrictEqual(JSON.parse(JSON.stringify(o.notes)), [[GUARD]]);
-  assert.ok(!o.extra || (Array.isArray(o.extra) && o.extra.length === 0), "no drops list");
-  assert.strictEqual(o.confirmLabel, "Start on Host");
-  assert.strictEqual(o.danger, true);
-  assert.strictEqual(o.focusCancel, true);
-});
-
-test("hostDropsConfirm with a guardrail and drops lists the drops and the guardrail line, then what Host still passes (#360)", async () => {
-  const asked = [];
-  const pg = tpPage({ askConfirm: async (o) => { asked.push(o); return true; } });
-  await vm.runInContext('hostDropsConfirm("infra", ["context paths"], ["GH_TOKEN secret", "FOO env"], ["AWS binding"])', pg.ctx);
-  const o = asked[0];
-  assert.strictEqual(o.title, "Start on Host without its box settings?");
-  assert.strictEqual(o.body, "infra will run with your user's full access to this machine. These do not apply on Host:");
-  const ul = (Array.isArray(o.extra) ? o.extra : [o.extra])[0];
-  assert.deepStrictEqual(ul.querySelectorAll("li").map((li) => li.textContent), ["context paths"]);
-  assert.deepStrictEqual(JSON.parse(JSON.stringify(o.notes)), [
-    ["On Host: the AWS binding is the default credential, not a limit. The agent keeps your full access to this machine, including its own logins, and your shell's rc files can override the default."],
-    ["Still passed to the agent on Host: GH_TOKEN secret and FOO env."],
-  ]);
-});
-
-test("hostDropsConfirm names the secrets and env Host still passes", async () => {
-  const asked = [];
-  const pg = tpPage({ askConfirm: async (o) => { asked.push(o); return true; } });
-  await vm.runInContext('hostDropsConfirm("infra", ["context paths"], ["GH_TOKEN secret"])', pg.ctx);
-  assert.deepStrictEqual(JSON.parse(JSON.stringify(asked[0].notes)), [["Still passed to the agent on Host: GH_TOKEN secret."]]);
-});
-
-test("hostDropsConfirm resolves what askConfirm resolves (#359)", async () => {
-  const pg = tpPage({ askConfirm: async () => false });
-  assert.strictEqual(await vm.runInContext('hostDropsConfirm("infra", ["context paths"])', pg.ctx), false);
-});
-
-test("the submit asks hostDropsConfirm only for a host spawn that drops or keeps bindings, and leaves without spawning on a No (#359, #360)", () => {
-  const src = readStatic("app.js");
-  const at = src.indexOf('$("spawn").addEventListener("submit"');
-  assert.ok(at > 0);
-  const body = src.slice(at, src.indexOf("spawnSession(req", at));
-  const ask = body.indexOf("hostDropsConfirm(");
-  assert.ok(ask > 0, "the handler asks");
-  assert.ok(ask < body.indexOf("Starting…"), "before the busy state and the Starting label");
-  assert.match(body, /w\.runtime === "host"/);
-  assert.match(body, /tierHostDrops\(currentProfile\(\)\)/);
-  assert.match(body, /tierHostGuardrail\(currentProfile\(\)\)/);
-  assert.match(body, /\(hostDrops\.length \|\| hostGuardrail\.length\) &&\s*!\(await hostDropsConfirm\(.*\)\) return;/);
-  assert.match(body, /hostDropsBindings/);
-  const call = body.slice(body.indexOf("spawnPayload({"));
-  assert.match(call, /hostDropsBindings: hostDrops\.length > 0 \|\| hostGuardrail\.length > 0/);
-});
-
-test("the Host card row and the Host confirm both say a shell's rc files can override the bindings (#360)", async () => {
-  const limit = "your shell's rc files can override the default";
-  for (const g of [["AWS binding"], ["AWS binding", "GitHub binding"]]) {
-    assert.ok(tierGuardrailLine(g).includes(limit), "card line: " + tierGuardrailLine(g));
+// #414: New session has no Host confirm any more (spec §7, D5): the Host card says what Host is, and the submit sends the ack.
+test("hostDropsConfirm and the guardrail sentence are gone with their last caller (R11)", () => {
+  const T = require("../static/tierpick.js");
+  for (const n of ["hostDropsConfirm", "tierGuardrailLine", "tierDropsLine", "tierOwnLoginGuard"]) assert.ok(!(n in T), n);
+  const src = readStatic("tierpick.js");
+  for (const n of ["hostDropsConfirm", "tierGuardrailLine", "tierGuardrailParts", "tierDropsLine", "TP_GUARD_TAIL", "tierOwnLoginGuard", "tierOwnDep"]) {
+    assert.ok(!new RegExp("\\b" + n + "\\b").test(src), n);
   }
-  const asked = [];
-  const pg = tpPage({ askConfirm: async (o) => { asked.push(o); return true; } });
-  await vm.runInContext('hostDropsConfirm("infra", [], [], ["GitHub binding"])', pg.ctx);
-  const notes = JSON.parse(JSON.stringify(asked[0].notes)).flat();
-  assert.ok(notes.some((n) => n.includes(limit)), "confirm notes: " + JSON.stringify(notes));
+  // The Host card's credentials line still says a shell's rc files can override them (#360).
+  assert.match(tierModel({ profile: hostp, cwd: "/home/u/x", home, short }).host.cred, /your shell's rc files can override them/);
 });
 
 // A git folder boxes only as a private copy (#371): Box · in place is off, and the clone card converts the profile.
 const gitRepo = { repo: "/home/u/repo", worktree: false, inside: false };
+const { tierConvert } = require("../static/tierpick.js");
 
 test("a git folder: Box · in place is disabled with its reason; the clone card is enabled and converts, and is the pick", () => {
   const m = tierModel({ profile: plain, cwd: "/home/u/repo", home, picked: "", short, git: gitRepo });
@@ -1286,7 +1289,7 @@ test("a git folder: Box · in place is disabled with its reason; the clone card 
   assert.strictEqual(box.disabled, true);
   assert.strictEqual(box.why, "A git repo boxes as a private copy");
   assert.strictEqual(cl.disabled, false);
-  assert.strictEqual(cl.convert, true);
+  assert.strictEqual(tierConvert({ profile: plain, cwd: "/home/u/repo", home, git: gitRepo, pick: "clone" }), true);
   assert.strictEqual(h.disabled, false);
   assert.strictEqual(m.pick, "clone");
   assert.strictEqual(m.dflt, "clone");
@@ -1304,7 +1307,7 @@ test("a git folder with a host profile opens on Host, not on a conversion", () =
 test("a git folder whose profile already has its copy: the clone card is the pick and converts nothing", () => {
   const m = tierModel({ profile: clone, cwd: "/home/u/repo", home, picked: "", short, git: gitRepo });
   assert.strictEqual(m.cards[0].disabled, true);
-  assert.strictEqual(m.cards[1].convert, false);
+  assert.strictEqual(tierConvert({ profile: clone, cwd: "/home/u/repo", home, git: gitRepo, pick: "clone" }), false);
   assert.strictEqual(m.pick, "clone");
 });
 
@@ -1329,15 +1332,13 @@ test("a profile with a copy for another repo: the clone card converts, and the d
   const other = { repo: "/home/u/other", worktree: false, inside: false };
   const m = tierModel({ profile: clone, cwd: "/home/u/other", home, picked: "", short, git: other });
   assert.strictEqual(m.cards[1].disabled, false);
-  assert.strictEqual(m.cards[1].convert, true);
   assert.strictEqual(m.pick, "clone");
   assert.strictEqual(m.none, "");
-  const { tierConvert } = require("../static/tierpick.js");
   assert.strictEqual(tierConvert({ profile: clone, cwd: "/home/u/other", home, git: other, pick: "clone" }), true);
   // Not a git folder: as before, the card is off with its reason.
   const plainDir = tierModel({ profile: clone, cwd: "/home/u/other", home, picked: "", short, git: null });
   assert.strictEqual(plainDir.cards[1].disabled, true);
-  assert.strictEqual(plainDir.cards[1].why, "This profile's clone setup is for ~/repo.");
+  assert.strictEqual(plainDir.cards[1].why, "This project's private copy is of ~/repo.");
   assert.strictEqual(plainDir.pick, "box");
 });
 
@@ -1346,9 +1347,7 @@ test("a git folder inside the repo the profile copies: the clone card is on and 
   const sub = { repo: "/home/u/repo", worktree: false, inside: true };
   const m = tierModel({ profile: clone, cwd: "/home/u/repo/src", home, picked: "", short, git: sub });
   assert.strictEqual(m.cards[1].disabled, false);
-  assert.strictEqual(m.cards[1].convert, false);
   assert.strictEqual(m.pick, "clone");
-  const { tierConvert } = require("../static/tierpick.js");
   assert.strictEqual(tierConvert({ profile: clone, cwd: "/home/u/repo/src", home, git: sub, pick: "clone" }), false);
 });
 
@@ -1357,12 +1356,10 @@ test("a folder inside the profile's own copy: the clone card is on and converts 
   const inCopy = { repo: "/home/u/clones/repo", worktree: false, inside: true };
   const m = tierModel({ profile: clone, cwd: "/home/u/clones/repo/src", home, picked: "", short, git: inCopy });
   assert.strictEqual(m.cards[1].disabled, false);
-  assert.strictEqual(m.cards[1].convert, false);
   assert.strictEqual(m.pick, "clone");
-  const { tierConvert } = require("../static/tierpick.js");
   assert.strictEqual(tierConvert({ profile: clone, cwd: "/home/u/clones/repo/src", home, git: inCopy, pick: "clone" }), false);
   // Spelled with ~ in the profile, as the editor may save it.
-  assert.strictEqual(tierModel({ profile: { ...clone, default_cwd: "~/clones/repo" }, cwd: "/home/u/clones/repo/src", home, picked: "", short, git: inCopy }).cards[1].convert, false);
+  assert.strictEqual(tierConvert({ profile: { ...clone, default_cwd: "~/clones/repo" }, cwd: "/home/u/clones/repo/src", home, git: inCopy, pick: "clone" }), false);
 });
 
 test("Host is preselected only for a profile saved as Host, git folder or not", () => {
@@ -1379,13 +1376,21 @@ test("a folder that is not git: the cards are as they were", () => {
   const m = tierModel({ profile: plain, cwd: "/home/u/x", home, picked: "", short, git: null });
   assert.strictEqual(m.cards[0].disabled, false);
   assert.strictEqual(m.cards[0].why, "");
-  assert.strictEqual(m.cards[1].convert, false);
+  assert.strictEqual(tierConvert({ profile: plain, cwd: "/home/u/x", home, git: null, pick: "clone" }), false);
   assert.strictEqual(m.pick, "box");
   assert.deepStrictEqual(tierModel({ profile: plain, cwd: "/home/u/x", home, picked: "", short }), m);
 });
 
+// R18: nothing reads a card's own `convert` any more (the card line that said it is gone); tierConvert is the one answer.
+test("a tierModel card has no convert field (R18)", () => {
+  for (const git of [null, gitRepo]) {
+    for (const c of tierModel({ profile: plain, cwd: "/home/u/repo", home, picked: "", short, git }).cards) {
+      assert.deepStrictEqual(Object.keys(c).sort(), ["dflt", "disabled", "key", "line", "on", "title", "vm", "why"]);
+    }
+  }
+});
+
 test("tierConvert: the clone pick on a git folder whose profile has no copy yet needs the conversion before Start", () => {
-  const { tierConvert } = require("../static/tierpick.js");
   assert.strictEqual(tierConvert({ profile: plain, cwd: "/home/u/repo", home, git: gitRepo, pick: "clone" }), true);
   assert.strictEqual(tierConvert({ profile: plain, cwd: "/home/u/repo", home, git: gitRepo, pick: "host" }), false);
   assert.strictEqual(tierConvert({ profile: plain, cwd: "/home/u/x", home, git: null, pick: "clone" }), false);
@@ -1403,7 +1408,7 @@ test("renderTierPick: a git folder with no card to pick presses none, and tierBl
   });
   pg.run("renderTierPick()");
   const cards = cardsOf(pg);
-  assert.deepStrictEqual(cards.map((c) => c.attrs["aria-pressed"]), ["false", "false", "false"]);
+  assert.deepStrictEqual(cards.map((c) => c.attrs["aria-checked"]), ["false", "false", "false"]);
   assert.strictEqual(pg.pick.dataset.value, "");
   assert.ok(!pg.calls.some((c) => c[0] === "setSegValue"), "the seg is left alone: " + JSON.stringify(pg.calls));
   assert.strictEqual(pg.run("tierBlock()"), "A git repo boxes as a private copy, which is not available here (Clone mode needs git 2.40). Pick Host to run it outside a box.");
@@ -1421,30 +1426,15 @@ test("renderTierPick: a git folder with no card to pick presses none, and tierBl
 test("tierPick on the clone card of a git folder whose profile copies another repo opens the conversion (Start)", () => {
   let submitted = 0;
   const form = { requestSubmit: () => { submitted++; } };
-  const pg = tpPage({
-    profile: clone, cwd: "/home/u/other",
-    spawnWsCheck: { git_repo: "/home/u/other", git_worktree: false, git_inside: false },
+  const pg = tpStartPage({
+    profile: clone, cwd: "/home/u/other", profiles: [clone],
+    spawnWsCheck: { git_repo: "/home/u/other", git_worktree: false, git_inside: false, git_home: false, suggested: "/home/u/box-clones/agent-box" },
   });
   const base = pg.ctx.$;
   pg.ctx.$ = (id) => (id === "spawn" ? form : base(id));
   pg.run('tierPick("clone")');
   assert.strictEqual(submitted, 1);
   assert.strictEqual(pg.run("tierConvertNow()"), true);
-});
-
-test("hostDropsConfirm names each full-access AWS connection with the label in the danger tone, in its own note (#374)", async () => {
-  const asked = [];
-  const FULL = require("../static/sessionrow.js").AWS_FULL_ACCESS_TEXT;
-  assert.strictEqual(FULL, "Full access: no read-only default, no write window");
-  const pg = tpPage({ askConfirm: async (o) => { asked.push(o); return true; }, AWS_FULL_ACCESS_TEXT: FULL });
-  await vm.runInContext('hostDropsConfirm("infra", [], [], ["AWS binding"], ["sbx", "lab"])', pg.ctx);
-  assert.deepStrictEqual(JSON.parse(JSON.stringify(asked[0].notes)), [
-    ["On Host: the AWS binding is the default credential, not a limit. The agent keeps your full access to this machine, including its own logins, and your shell's rc files can override the default."],
-    ["sbx: ", { red: FULL }, "."],
-    ["lab: ", { red: FULL }, "."],
-  ]);
-  await vm.runInContext('hostDropsConfirm("infra", [], [], ["AWS binding"])', pg.ctx);
-  assert.strictEqual(asked[1].notes.length, 1, "no full-access connection: no extra note");
 });
 
 test("tierHostFullAccess picks only the profile's connections the server marks full_access === true (#374)", () => {
@@ -1458,55 +1448,14 @@ test("tierHostFullAccess picks only the profile's connections the server marks f
 
 // --- Host on this machine's own login (#375) -------------------------------------------------------------------------------------
 
-test("tierOwnLoginGuard drops the kinds on this machine's login (#375)", () => {
-  assert.deepStrictEqual(tierOwnLoginGuard(["AWS binding", "GitHub binding", "token binding"], ["github"]), ["AWS binding", "token binding"]);
-  assert.deepStrictEqual(tierOwnLoginGuard(["AWS binding"], []), ["AWS binding"]);
-  assert.deepStrictEqual(tierOwnLoginGuard(["AWS binding"], undefined), ["AWS binding"]);
-});
-
-test("the Host card says 'Uses this machine's login: GitHub' and no longer lists GitHub under On Host (#375)", () => {
-  const host = (own, p) => tierModel({ profile: p || guarded, cwd: "/home/u/w", home, short, picked: "host", ownLogin: own }).cards.find((c) => c.key === "host");
-  const h = host(["github"]);
-  assert.deepStrictEqual(rowOf(h, "Uses this machine's login").v, [{ b: "GitHub" }]);
-  assert.match(flat(rowOf(h, "On Host")), /^the AWS binding is the default credential/);
-  assert.ok(!/GitHub/.test(flat(rowOf(h, "On Host"))));
-  const all = host(["github", "aws"]);
-  assert.strictEqual(rowOf(all, "On Host"), undefined, "every bound kind on this machine's login: no On Host row");
-  assert.deepStrictEqual(rowOf(all, "Uses this machine's login").v, [{ b: "GitHub, AWS" }]);
-  assert.deepStrictEqual(host(undefined).rows, host([]).rows);
-  assert.strictEqual(rowOf(host(undefined), "Uses this machine's login"), undefined);
-  assert.ok(rowOf(host(undefined), "On Host"), "no choice: today's rows");
-});
-
-test("hostDropsConfirm restates the choice and names only the bindings still in use (#375)", async () => {
-  const asked = [];
-  const pg = tpPage({ askConfirm: async (o) => { asked.push(o); return true; }, AWS_FULL_ACCESS_TEXT: "full access" });
-  const threeGuard = '["AWS binding", "GitHub binding", "token binding"]';
-  await vm.runInContext('hostDropsConfirm("infra", [], [], ' + threeGuard + ', [], ["github", "aws"])', pg.ctx);
-  const notes = JSON.parse(JSON.stringify(asked[0].notes));
-  assert.deepStrictEqual(notes[1], ["Uses this machine's login: GitHub, AWS."]);
-  assert.match(notes[0][0], /^On Host: the token binding is the default credential/);
-  assert.ok(!/GitHub|AWS/.test(notes[0][0]));
-  // the full-access names arrive already filtered by the submit: they are named as given
-  await vm.runInContext('hostDropsConfirm("infra", [], [], ' + threeGuard + ', ["prod-admin"], ["github"])', pg.ctx);
-  assert.ok(JSON.stringify(asked[1].notes).includes("prod-admin"));
-  // no choice: exactly the five-argument call (the phone's)
-  for (const tail of [", []", ", undefined", ""]) {
-    await vm.runInContext('hostDropsConfirm("infra", [], [], ' + threeGuard + ', ["prod-admin"]' + tail + ')', pg.ctx);
-  }
-  await vm.runInContext('hostDropsConfirm("infra", [], [], ' + threeGuard + ', ["prod-admin"])', pg.ctx);
-  const five = JSON.stringify(asked.pop());
-  for (const o of asked.slice(2)) assert.strictEqual(JSON.stringify(o), five);
-});
-
-test("the submit passes ownLogin to the confirm and clears hostFull for AWS on this machine's login (#375)", () => {
-  const app = readStatic("app.js");
-  const at = app.indexOf("const ownLogin = spawnOwnLoginPicked();");
-  assert.ok(at > 0);
-  const tail = app.slice(at);
-  assert.match(tail, /const hostFull = [^\n]*!ownLogin\.includes\("aws"\)[^\n]*: \[\];/);
-  assert.match(tail, /hostDropsConfirm\([\s\S]*?hostFull, ownLogin\)\)/);
-  assert.match(tail, /hostDropsBindings: hostDrops\.length > 0 \|\| hostGuardrail\.length > 0/);
+test("Uses says 'your login' for the kinds on this machine's login and the binding for the rest (#375, R4)", () => {
+  const host = (own, p) => tierModel({ profile: p || guarded2, cwd: "/home/u/w", home, short, picked: "host", ownLogin: own, conns: [] }).host;
+  const guarded2 = { name: "g", runtime: "host", aws_connections: ["staging-read"], github_owners: ["acme"], host_guardrail: ["AWS binding", "GitHub binding"] };
+  assert.strictEqual(tierUsesText(host(["github"]).uses), "Uses: AWS staging-read · GitHub your login");
+  assert.strictEqual(tierUsesText(host(["aws"]).uses), "Uses: AWS your login · GitHub the project's binding");
+  assert.strictEqual(tierUsesText(host(["github", "aws"]).uses), "Uses: AWS your login · GitHub your login");
+  assert.strictEqual(tierUsesText(host(undefined).uses), "Uses: AWS staging-read · GitHub the project's binding");
+  assert.deepStrictEqual(host(undefined).uses, host([]).uses);
 });
 
 test("a runtime change forgets the kinds put on this machine's login, Host -> Box -> Host too (#375)", () => {
@@ -1562,14 +1511,281 @@ test("renderTierPick: How containment works is a link in its own element after t
   assert.doesNotThrow(() => bare.run("renderTierPick()"), "a page without #tierpick-doc still renders");
 });
 
-test("the clone card's Not in the copy row and the conversion dialog's line come from one list (#387)", () => {
+test("the conversion dialog's line comes from the one list of what a private copy leaves out (#387)", () => {
   const { CD_NOT_SEE } = require("../static/copydialog.js");
   assert.strictEqual(tierLeaves("or"), "uncommitted, untracked or gitignored files");
+  assert.strictEqual(tierLeaves("and"), "uncommitted, untracked and gitignored files");
   assert.strictEqual(CD_NOT_SEE, "The box will not see uncommitted, untracked or gitignored files.");
-  assert.strictEqual(TP_NOT_IN_COPY, "Uncommitted, untracked and gitignored files.");
-  assert.strictEqual(TP_PHONE_NOT_IN_COPY, " Uncommitted, untracked and gitignored files are not in it.");
-  const cl = tierModel({ profile: { name: "claude" }, cwd: "/home/u/repo", home, picked: "", short }).cards[1];
-  assert.strictEqual(flat(rowOf(cl, "Not in the copy")), TP_NOT_IN_COPY + TP_NOT_IN_COPY_HOW);
-  assert.ok(!tierModel({ profile: { name: "claude" }, cwd: "/home/u/repo", home, picked: "", short }).cards[0].rows.some((r) => r.k === "Not in the copy"), "in place edits live: no copy, no row");
-  assert.ok(!tierModel({ profile: hostp, cwd: "/home/u/x", home, picked: "", short }).cards[2].rows.some((r) => r.k === "Not in the copy"));
+});
+
+test("tierOpensOnText", () => {
+  assert.strictEqual(tierOpensOnText("clone"), "Box · clone (automatic)");
+  assert.strictEqual(tierOpensOnText("box"), "Box · in place (automatic)");
+  assert.strictEqual(tierOpensOnText("host"), "Host");
+});
+
+// The fixtures of the one preselect rule (#414): plain, a saved Host, one that drops, one with a guardrail, a clone at its dir,
+// a legacy Host profile on a git folder, a Host profile Host refuses, and a plain profile on a git folder.
+const GIT = { repo: "/home/u/r", worktree: false, inside: false };
+const OPENS_ON = [
+  { n: "plain", p: { name: "p" }, cwd: "/home/u/x", git: null, want: "box" },
+  { n: "host", p: { name: "h", runtime: "host" }, cwd: "/home/u/x", git: null, want: "host" },
+  { n: "dropper", p: dropper, cwd: "/home/u/x", git: null, want: "box" },
+  { n: "guarded", p: guarded, cwd: "/home/u/x", git: null, want: "box" },
+  { n: "clone at its dir", p: clone, cwd: "/home/u/clones/repo", git: null, want: "clone" },
+  { n: "clone at its repo", p: clone, cwd: "~/repo", git: GIT, want: "clone" },
+  { n: "legacy host on a git folder", p: { name: "h", runtime: "host" }, cwd: "/home/u/r", git: GIT, want: "host" },
+  { n: "plain on a git folder", p: { name: "p" }, cwd: "/home/u/r", git: GIT, want: "clone" },
+  { n: "host blocked", p: { name: "b", box_only: true, runtime: "host", host_block: "it has credential bindings" }, cwd: "/home/u/x", git: null, want: "box" },
+];
+
+test("the cards, the page, the phone seg and one-click agree on every fixture", () => {
+  for (const f of OPENS_ON) {
+    const card = tierModel({ profile: f.p, cwd: f.cwd, home, git: f.git, short }).pick;
+    assert.strictEqual(card, f.want, f.n + ": the cards");
+    assert.strictEqual(tierOpensOn({ profile: f.p, cwd: f.cwd, home, git: f.git }), card, f.n + ": the page");
+    assert.strictEqual(spawnRuntimeDefault(f.p, "runc", f.cwd, home), tierWhere(card).runtime, f.n + ": the phone seg");
+    const plan = oneClickPlan({ profile: { ...f.p, default_cwd: f.cwd, source: "config" }, meta: { box_runtime: "runc" }, home, check: null, boxReady: true });
+    assert.strictEqual(plan.prefill.runtime, tierWhere(card).runtime, f.n + ": one-click");
+  }
+});
+
+// Task 2 review carry (#414 Task 11): the project page passes the folder check's git answer, so tierOpensOn weighs cloneUnavailable
+// exactly as tierModel does: the copy card off means in place without git, and no card at all on a git folder (never Host).
+test("tierOpensOn honours cloneUnavailable as tierModel's pick does, on every fixture", () => {
+  for (const f of OPENS_ON) {
+    for (const git of [f.git, GIT, null]) {
+      const pick = tierModel({ profile: f.p, cwd: f.cwd, home, git, short, cloneUnavailable: "clone mode is off" }).pick;
+      assert.strictEqual(tierOpensOn({ profile: f.p, cwd: f.cwd, home, git, cloneUnavailable: "clone mode is off" }), pick, f.n + (git ? " (git)" : ""));
+    }
+  }
+  assert.strictEqual(tierOpensOn({ profile: plain, cwd: "/home/u/x", home, git: GIT, cloneUnavailable: "off" }), "");
+  assert.strictEqual(tierOpensOn({ profile: plain, cwd: "/home/u/x", home, cloneUnavailable: "off" }), "box");
+  assert.strictEqual(tierOpensOn({ profile: clone, cwd: "/home/u/clones/repo", home, cloneUnavailable: "off" }), "box", "a clone at its dir, copies off: in place");
+  assert.strictEqual(tierOpensOn({ profile: hostp, cwd: "/home/u/x", home, git: GIT, cloneUnavailable: "off" }), "host", "Host stays Host");
+  assert.strictEqual(tierOpensOnText(""), "no card (a git repo boxes as a private copy, which is not available here)");
+});
+
+test("tierOpensOn: no git folder means Box in place; a git folder a box is not offered on means the copy", () => {
+  assert.strictEqual(tierOpensOn({ profile: plain, cwd: "/home/u/x", home }), "box");
+  assert.strictEqual(tierOpensOn({ profile: plain, cwd: "/home/u/x", home, git: GIT }), "clone");
+  assert.strictEqual(tierOpensOn({ profile: hostp, cwd: "/home/u/x", home, git: GIT }), "host");
+  assert.strictEqual(tierOpensOn({ profile: {}, cwd: "", home }), "box");
+});
+
+test("tierPhoneLines: the picked card's line; on Host also the credentials line, Uses (no Change) and Left out (spec §12)", () => {
+  const p = { name: "work", runtime: "box", aws_connections: ["staging-read"], github_owners: ["acme"], host_drops: ["1 extra folder"] };
+  const at = (picked, git) => tierPhoneLines(tierModel({ profile: p, cwd: "/home/u/w", home, short, picked, git, conns: [] }));
+  assert.deepStrictEqual(at("box"), ["Edits your folder live; the rest of the machine is hidden."]);
+  assert.deepStrictEqual(at("box", { repo: "/home/u/w" }), ["Works on its own copy; your folder is not touched. Work comes home as box/<branch>."],
+    "a git folder: in place is off, the pick falls to the copy card");
+  assert.deepStrictEqual(at("host"), [
+    "Edits your folder live, as you, with your whole account.",
+    "Credentials are the default, not a limit; your shell's rc files can override them.",
+    "Uses: AWS staging-read · GitHub the project's binding",
+    "Left out on Host: 1 extra folder.",
+  ]);
+  const bare = tierPhoneLines(tierModel({ profile: hostp, cwd: "/home/u/x", home, short, picked: "host" }));
+  assert.strictEqual(bare.length, 2, "no bindings and nothing left out: the card line and the credentials line");
+  assert.deepStrictEqual(tierPhoneLines({ cards: [], pick: "" }), [], "no card picked: no line");
+});
+
+// --- the line under the cards: what Start does with the project (#414 spec 7, mock-D1, Task 13) ------------------------------------
+const TPL13 = { name: "claude", source: "builtin", editable: false };
+const OPS13 = { name: "claude-ops", runtime: "host", editable: true, default_cwd: "/home/u/code/ops" };
+const ASSETS13 = { name: "culilab-assets", editable: true, clone_of: "/home/u/code/culilab-assets", default_cwd: "/home/u/box-clones/culilab-assets" };
+const check13 = (repo, extra) => Object.assign({ git_repo: repo, git_worktree: false, git_inside: false, git_home: false, suggested: "/home/u/box-clones/claude" }, extra || {});
+
+test("renderTierPick paints the start line under the cards: a Template on a new git repo makes the project (mock-D1)", () => {
+  const pg = tpStartPage({ profile: TPL13, cwd: "/home/u/code/newproj1", profiles: [TPL13, OPS13, ASSETS13], spawnWsCheck: check13("/home/u/code/newproj1") });
+  pg.run("renderTierPick()");
+  assert.strictEqual(pg.pick.dataset.value, "clone");
+  assert.strictEqual(pg.line.hidden, false);
+  assert.strictEqual(pg.line.textContent, "Starting makes the project newproj1: a git repo runs in a box as a private copy (kept in ~/box-clones/newproj1).");
+  assert.strictEqual(pg.line.querySelector("b").textContent, "newproj1", "the name in bold, as drawn");
+  assert.strictEqual(pg.line.querySelectorAll("div").length, 0, "no LFS line for a repo without LFS");
+});
+
+test("the start line says use for a Template's one project, and convert for a legacy Host project once Box · clone is picked", () => {
+  const use = tpStartPage({ profile: TPL13, cwd: "/home/u/code/culilab-assets", profiles: [TPL13, ASSETS13], spawnWsCheck: check13("/home/u/code/culilab-assets") });
+  use.run("renderTierPick()");
+  assert.strictEqual(use.line.textContent, "Starting uses the project culilab-assets (its private copy).");
+  const ops = tpStartPage({ profile: OPS13, cwd: "/home/u/code/ops", profiles: [TPL13, OPS13], spawnWsCheck: check13("/home/u/code/ops", { suggested: "/home/u/box-clones/claude-ops" }) });
+  ops.run("renderTierPick()");
+  assert.strictEqual(ops.pick.dataset.value, "host", "a plain Host project opens on Host");
+  assert.strictEqual(ops.line.hidden, true, "Host: Start changes nothing about the project");
+  ops.run('tierPick("clone")');
+  assert.strictEqual(ops.line.hidden, false);
+  assert.strictEqual(ops.line.textContent, "Starting on Box makes claude-ops open on Box from now on (private copy kept in ~/box-clones/claude-ops). Host stays one click away.");
+  ops.run('tierPick("host")');
+  assert.strictEqual(ops.line.hidden, true);
+});
+
+test("the start line carries the Git LFS line when the check says lfs", () => {
+  const pg = tpStartPage({ profile: TPL13, cwd: "/home/u/code/newproj1", profiles: [TPL13], spawnWsCheck: check13("/home/u/code/newproj1", { git_lfs: true }) });
+  pg.run("renderTierPick()");
+  const lfs = pg.line.querySelectorAll("div");
+  assert.strictEqual(lfs.length, 1);
+  assert.strictEqual(lfs[0].textContent, "Git LFS files arrive as pointer files.");
+});
+
+test("no start line when Start makes, uses and changes no project: a project with its copy, a dialog case, a non-git folder, no box layer", () => {
+  const cases = [
+    { profile: ASSETS13, cwd: "/home/u/box-clones/culilab-assets", spawnWsCheck: check13("/home/u/code/culilab-assets") },
+    { profile: { name: "work", editable: true, default_cwd: "/home/u/code/work" }, cwd: "/home/u/code/other", spawnWsCheck: check13("/home/u/code/other") },
+    { profile: TPL13, cwd: "/home/u/notes", spawnWsCheck: { git_repo: "" } },
+    { profile: TPL13, cwd: "/home/u/code/newproj1", spawnWsCheck: check13("/home/u/code/newproj1"), boxRuntime: "" },
+    // Fix round 1 (I1): no copy can be made, so no line may promise one (spawnCopyPossible): a linked worktree, a folder in the repo
+    // at home (and a check with no home verdict), and the home repo itself, where a Template on ~ must not become the plan either.
+    { profile: TPL13, cwd: "/home/u/code/wt", spawnWsCheck: check13("/home/u/code/wt", { git_worktree: true }) },
+    { profile: TPL13, cwd: "/home/u/proj", spawnWsCheck: check13("/home/u", { git_inside: true, git_home: true }) },
+    { profile: TPL13, cwd: "/home/u/code/x", spawnWsCheck: check13("/home/u/code/x", { git_home: undefined }) },
+    { profile: TPL13, cwd: "/home/u", spawnWsCheck: check13("/home/u", { git_home: true }), profiles: [TPL13, { name: "codex", editable: true, default_cwd: "~" }] },
+  ];
+  for (const c of cases) {
+    const pg = tpStartPage(Object.assign({ profiles: [TPL13, ASSETS13] }, c));
+    pg.line.hidden = false;
+    pg.line.textContent = "stale";
+    pg.run("renderTierPick()");
+    assert.strictEqual(pg.line.hidden, true, JSON.stringify(c));
+    assert.strictEqual(pg.line.textContent, "", "nothing of an earlier draw stays");
+  }
+});
+
+test("tierPick on the clone card does not start anything when Start needs no dialog (make, use, convert): the line says what Start will do", () => {
+  for (const [profile, repo] of [[TPL13, "/home/u/code/newproj1"], [TPL13, "/home/u/code/culilab-assets"], [OPS13, "/home/u/code/ops"]]) {
+    let submitted = 0;
+    const pg = tpStartPage({ profile, cwd: repo, profiles: [TPL13, OPS13, ASSETS13], spawnWsCheck: check13(repo) });
+    const base = pg.ctx.$;
+    pg.ctx.$ = (id) => (id === "spawn" ? { requestSubmit: () => { submitted++; } } : base(id));
+    pg.run('tierPick("host"); tierPick("clone")');
+    assert.strictEqual(submitted, 0, profile.name + " on " + repo);
+    assert.strictEqual(pg.line.hidden, false);
+  }
+});
+
+// --- fix round 1: the line on screen (R26) and the reach of the project Start runs (R27) ------------------------------------------
+test("tierStartLineShown: the start line on screen without its LFS line, and nothing while it is hidden", () => {
+  const pg = tpStartPage({ profile: TPL13, cwd: "/home/u/code/newproj1", profiles: [TPL13], spawnWsCheck: check13("/home/u/code/newproj1", { git_lfs: true }) });
+  pg.run("renderTierPick()");
+  assert.strictEqual(pg.run("tierStartLineShown()"), "Starting makes the project newproj1: a git repo runs in a box as a private copy (kept in ~/box-clones/newproj1).");
+  pg.run('tierPick("host")');
+  assert.strictEqual(pg.run("tierStartLineShown()"), "");
+});
+
+// --- R28 (Task 14): the phone draws the same start line under its seg -----------------------------------------------------------
+// The phone has no cards: Box on its seg with a git folder the project's copy is not of is the clone card that converts (its Start is
+// refused in place, needs_copy, and makes, uses or converts the project). The same workspace check (spawnWsCheck, which the phone asks
+// too) and the same plan (cdStartPlan) paint the same words in the same #tp-start-line, which sits right under the seg on the phone.
+test("R28: the phone paints the start line under its seg on Box: make, use and convert, the same words; none on Host", () => {
+  const make = tpStartPage({ profile: TPL13, cwd: "/home/u/code/newproj1", profiles: [TPL13, OPS13, ASSETS13], spawnWsCheck: check13("/home/u/code/newproj1", { git_lfs: true }), desktop: false });
+  make.run("renderTierPick()");
+  assert.strictEqual(make.line.hidden, false);
+  assert.strictEqual(make.run("tierStartLineShown()"), "Starting makes the project newproj1: a git repo runs in a box as a private copy (kept in ~/box-clones/newproj1).");
+  assert.strictEqual(make.line.querySelector("b").textContent, "newproj1");
+  assert.strictEqual(make.line.querySelector("div").textContent, "Git LFS files arrive as pointer files.");
+  const use = tpStartPage({ profile: TPL13, cwd: "/home/u/code/culilab-assets", profiles: [TPL13, ASSETS13], spawnWsCheck: check13("/home/u/code/culilab-assets"), desktop: false });
+  use.run("renderTierPick()");
+  assert.strictEqual(use.run("tierStartLineShown()"), "Starting uses the project culilab-assets (its private copy).");
+  // A Host project: its seg opens on Host (no line); Box on the seg is the convert, as the desktop's clone card.
+  const ops = tpStartPage({ profile: OPS13, cwd: "/home/u/code/ops", profiles: [TPL13, OPS13], spawnWsCheck: check13("/home/u/code/ops", { suggested: "/home/u/box-clones/claude-ops" }), desktop: false });
+  ops.seg.dataset.value = "host";
+  ops.run("renderTierPick()");
+  assert.strictEqual(ops.line.hidden, true, "Host: Start changes nothing about the project");
+  ops.run("setSegValue($('runtime-seg'), 'box'); tierSegChanged('box')"); // a tap on the seg's Box
+  assert.strictEqual(ops.line.hidden, false);
+  assert.strictEqual(ops.line.textContent, "Starting on Box makes claude-ops open on Box from now on (private copy kept in ~/box-clones/claude-ops). Host stays one click away.");
+  ops.run("setSegValue($('runtime-seg'), 'host'); tierSegChanged('host')");
+  assert.strictEqual(ops.line.hidden, true);
+  assert.strictEqual(ops.run("tierStartLineShown()"), "");
+});
+
+test("R28: no line on the phone where the desktop draws none: a project with its copy, a dialog case, no copy possible, private copies off, no check yet", () => {
+  const cases = [
+    { profile: ASSETS13, cwd: "/home/u/code/culilab-assets", spawnWsCheck: check13("/home/u/code/culilab-assets") },
+    { profile: { name: "work", editable: true, default_cwd: "/home/u/code/work" }, cwd: "/home/u/code/other", spawnWsCheck: check13("/home/u/code/other") },
+    { profile: TPL13, cwd: "/home/u/code/wt", spawnWsCheck: check13("/home/u/code/wt", { git_worktree: true }) },
+    { profile: TPL13, cwd: "/home/u/code/newproj1", spawnWsCheck: check13("/home/u/code/newproj1"), cloneUnavailable: "private copies are off" },
+    { profile: TPL13, cwd: "/home/u/code/newproj1", spawnWsCheck: null },
+    { profile: TPL13, cwd: "/home/u/code/newproj1", spawnWsCheck: check13("/home/u/code/newproj1"), boxRuntime: "" },
+  ];
+  for (const c of cases) {
+    const pg = tpStartPage(Object.assign({ profiles: [TPL13, ASSETS13], desktop: false }, c));
+    pg.line.hidden = false;
+    pg.line.textContent = "stale";
+    pg.run("renderTierPick()");
+    assert.strictEqual(pg.line.hidden, true, JSON.stringify(c));
+    assert.strictEqual(pg.run("tierStartLineShown()"), "");
+  }
+});
+
+test("R28: the phone's cards stay unpainted and its seg untouched: the line is the only thing the check adds there", () => {
+  const pg = tpStartPage({ profile: TPL13, cwd: "/home/u/code/newproj1", profiles: [TPL13], spawnWsCheck: check13("/home/u/code/newproj1"), desktop: false });
+  pg.run("renderTierPick()");
+  assert.strictEqual(pg.pick.dataset.value, "box", "the cards (hidden on a phone) are drawn without the check: no git there");
+  assert.ok(!pg.calls.some((c) => c[0] === "setSegValue"), "the seg is not set from here");
+  assert.strictEqual(pg.run("tierConvertNow()"), false, "the submit's card path stays the desktop's");
+  assert.strictEqual(pg.run("tierBlock()"), "", "nothing blocks Start on the phone");
+  assert.strictEqual(pg.run("tierPhoneConvertNow()"), true);
+});
+
+test("R27 on the phone: Start uses another project, and What it gets shows that project's credentials", () => {
+  const assets = { ...ASSETS13, aws_connections: ["prod-admin"] };
+  const pg = tpReachPage({
+    profile: TPL13, cwd: "/home/u/code/culilab-assets", profiles: [TPL13, assets], spawnWsCheck: check13("/home/u/code/culilab-assets"),
+    awscEntries: [{ name: "prod-admin", full_access: true }], desktop: false,
+  });
+  pg.ctx.window.innerWidth = 390;
+  vm.runInContext(appFnSrc("spawnPhoneGitRepo"), pg.ctx);
+  pg.run("renderTierPick()");
+  assert.strictEqual(pg.line.textContent, "Starting uses the project culilab-assets (its private copy).");
+  const danger = pg.reach.querySelectorAll(".tone-danger");
+  assert.ok(danger.length > 0 && danger[0].textContent.startsWith("AWS prod-admin (full access)"), pg.reach.textContent);
+  assert.doesNotMatch(pg.reach.textContent, /made when you start/, "its copy exists");
+  assert.strictEqual(pg.run("currentProfile().name"), "claude", "the Template stays in the form");
+  // A make shows the Template's own reach, with the copy Start makes.
+  const tpl = { ...TPL13, tokens: ["tpl-token"] };
+  const mk = tpReachPage({ profile: tpl, cwd: "/home/u/code/newproj1", profiles: [tpl, assets], spawnWsCheck: check13("/home/u/code/newproj1"), awscEntries: [], desktop: false });
+  mk.ctx.window.innerWidth = 390;
+  vm.runInContext(appFnSrc("spawnPhoneGitRepo"), mk.ctx);
+  mk.run("renderTierPick()");
+  assert.match(mk.reach.textContent, /tpl-token/);
+  assert.match(mk.reach.textContent, /made when you start/);
+  assert.doesNotMatch(mk.reach.textContent, /prod-admin/);
+});
+
+test("R27: Start uses another project: What it gets shows that project's credentials, a full-access AWS connection in the danger tone", () => {
+  const assets = { ...ASSETS13, aws_connections: ["prod-admin"] };
+  const pg = tpReachPage({
+    profile: TPL13, cwd: "/home/u/code/culilab-assets", profiles: [TPL13, assets], spawnWsCheck: check13("/home/u/code/culilab-assets"),
+    awscEntries: [{ name: "prod-admin", full_access: true }],
+  });
+  pg.run("renderTierPick()"); // the line is painted, and the reach with it: no separate call
+  assert.strictEqual(pg.line.textContent, "Starting uses the project culilab-assets (its private copy).");
+  const danger = pg.reach.querySelectorAll(".tone-danger");
+  assert.ok(danger.length > 0 && danger[0].textContent.startsWith("AWS prod-admin (full access)"), pg.reach.textContent);
+  assert.match(pg.reach.textContent, /prod-admin/);
+  // The Template stays the one in the form.
+  assert.strictEqual(pg.run("currentProfile().name"), "claude");
+  // The copy exists: no "made when you start" row for it.
+  assert.doesNotMatch(pg.reach.textContent, /made when you start/);
+});
+
+test("R27: a Template's one project converted by Start shows that project's credentials; a make shows the Template's (a Duplicate of it)", () => {
+  const ops = { ...OPS13, aws_connections: ["ops-read"] };
+  const tpl = { ...TPL13, tokens: ["tpl-token"] };
+  const conv = tpReachPage({ profile: tpl, cwd: "/home/u/code/ops", profiles: [tpl, ops], spawnWsCheck: check13("/home/u/code/ops"), awscEntries: [{ name: "ops-read" }] });
+  conv.run("renderTierPick()");
+  assert.match(conv.line.textContent, /^Starting on Box makes claude-ops open on Box/);
+  assert.match(conv.reach.textContent, /ops-read/);
+  assert.doesNotMatch(conv.reach.textContent, /tpl-token/);
+  assert.match(conv.reach.textContent, /made when you start/, "its copy is made at Start");
+  const make = tpReachPage({ profile: tpl, cwd: "/home/u/code/newproj1", profiles: [tpl, ops], spawnWsCheck: check13("/home/u/code/newproj1"), awscEntries: [{ name: "ops-read" }] });
+  make.run("renderTierPick()");
+  assert.match(make.line.textContent, /^Starting makes the project newproj1/);
+  assert.match(make.reach.textContent, /tpl-token/);
+  assert.doesNotMatch(make.reach.textContent, /ops-read/);
+  // Host picked: no plan, the Template's own reach again.
+  conv.run('tierPick("host")');
+  assert.doesNotMatch(conv.reach.textContent, /ops-read/);
 });

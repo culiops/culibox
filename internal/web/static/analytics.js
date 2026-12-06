@@ -344,7 +344,7 @@ function anWhereOptions(opts, current) {
   const key = current || "";
   if (!out.length) out.push({ key: "", text: AN_COPY.head.whereAll });
   if (!out.some((o) => o.key === key)) {
-    const name = key === "host" ? "Host" : key === "box" ? "Box · all profiles" : key === "unknown" ? "Unknown" : key === "box:" ? "Box · unnamed" : "Box · " + key.replace(/^box:/, "");
+    const name = key === "host" ? "Host" : key === "box" ? "Box · all projects" : key === "unknown" ? "Unknown" : key === "box:" ? "Box · unnamed" : "Box · " + key.replace(/^box:/, "");
     out.push({ key, text: anWhereLabel({ label: name, costUsd: 0 }) });
   }
   return out;

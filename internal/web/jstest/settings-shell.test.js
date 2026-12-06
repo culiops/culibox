@@ -166,7 +166,7 @@ test("the nested profile list is the M2 list: a flex column, 1px gap, 12px in, n
   assert.strictEqual(list.get("margin"), undefined);
 });
 
-test("a profile row: 30px, gap 6, name grows, a muted lock, a box only chip that steps down to --panel when selected", () => {
+test("a profile row: 30px, gap 6, name grows, a muted lock, a Never run on Host chip that steps down to --panel when selected", () => {
   const row = decls(NI);
   assert.strictEqual(row.get("display"), "flex");
   assert.strictEqual(row.get("align-items"), "center");
@@ -183,7 +183,7 @@ test("a profile row: 30px, gap 6, name grows, a muted lock, a box only chip that
   assert.strictEqual(name.get("flex"), "1 1 auto");
   assert.strictEqual(name.get("text-overflow"), "ellipsis");
   assert.strictEqual(name.get("min-width"), "0");
-  // §C5 `.chip`: 18px, 0 6px, raise fill, muted mono 11px at 400. The `box only` chip, drawn only when Host is blocked.
+  // §C5 `.chip`: 18px, 0 6px, raise fill, muted mono 11px at 400. The `Never run on Host` chip, drawn only when Host is blocked.
   const chip = decls(NI + "-boxonly");
   assert.strictEqual(chip.get("height"), "18px");
   assert.strictEqual(chip.get("padding"), "0 6px");
@@ -197,7 +197,7 @@ test("a profile row: 30px, gap 6, name grows, a muted lock, a box only chip that
   assert.strictEqual(decls(P + " #pf-navlist .pfv-lock").get("color"), "var(--muted)", "§B1.2: the lock is muted");
 });
 
-test('"+ New profile" is the kit .link-add: accent, 12/18, padding 6px 10px, no fill on hover', () => {
+test('"+ New project" is the kit .link-add: accent, 12/18, padding 6px 10px, no fill on hover', () => {
   const add = decls(NI + "-add");
   assert.strictEqual(add.get("color"), "var(--accent)");
   assert.strictEqual(add.get("font-size"), "var(--t-sm)");
@@ -416,7 +416,7 @@ const classesOf = (n) => (n.className || "").split(/\s+/).filter(Boolean);
 // The static paragraph of the Agent accounts panel, as index.html carries it (whitespace and all).
 const ACCOUNTS_P = /<div class="dbd pad" id="accounts"[\s\S]*?<p class="hint">([\s\S]*?)<\/p>/.exec(HTML)[1];
 const ACCOUNTS_LEAD = "Each agent account is a separate Claude login with its own history and quota.";
-const ACCOUNTS_REST = "You choose the account when you start a session. CuliBox never switches accounts for you. On the host tier this keeps config apart but is not a security boundary; use a boxed profile when the accounts must not see each other.";
+const ACCOUNTS_REST = "You choose the account when you start a session. CuliBox never switches accounts for you. On the host tier this keeps config apart but is not a security boundary; use a boxed project when the accounts must not see each other.";
 
 // A Settings dialog with the six panels (a .set-head slot first in each but Profiles), the About version line, the
 // Agent accounts paragraph and the hidden #fs-reset, and settingshead.js loaded beside it in a vm.
@@ -478,7 +478,7 @@ test("settingsHeadSpec carries the approved copy", () => {
   const { settingsHeadSpec } = require("../static/settingshead.js");
   assert.deepStrictEqual(settingsHeadSpec("creds", INFO), {
     title: "Credentials",
-    desc: "Cloud accounts and tokens a boxed profile can use. Profiles pick from this list.",
+    desc: "Cloud accounts and tokens a project can use in a box. Projects pick from this list.",
     action: { id: "set-act-creds", label: "Add credential", menu: true },
   });
   assert.deepStrictEqual(settingsHeadSpec("tokens", INFO), {
@@ -1135,10 +1135,8 @@ test("a block is the frame's row: label 132px, the value, then Edit; 24px betwee
   const l = bdecls(PV + " .pfv-label");
   assert.deepStrictEqual([l.get("font-size"), l.get("font-weight"), l.get("line-height")], ["var(--t-md)", "600", "20px"]);
   assert.deepStrictEqual([l.get("display"), l.get("flex-direction"), l.get("gap")], ["flex", "column", "2px"]);
-  // The Applies to tag in that column is a chip at the start of it, not a bar the width of the column.
-  const at = bdecls(PV + " .pfv-label > .pfv-applies");
-  assert.deepStrictEqual([at.get("align-self"), at.get("margin-left")], ["flex-start", "0"]);
-  assert.strictEqual(bdecls(PV + " .pfv-applies").get("color"), "var(--muted)");
+  // No Applies to tag in that column any more (#414 spec §8): its rules went with it.
+  assert.ok(!/pfv-applies/.test(DESK_CSS));
   // The value is --fg 500 and the helper --muted at --t-sm (§B2: no third text tier), with no measure of its own: it wraps with the column.
   const main = bdecls(PV + " .pfv-main");
   assert.strictEqual(main.get("font-weight"), "500");
@@ -1179,10 +1177,10 @@ test("a grant row is the frame's .m2-rows grid: 72px (room for a 14px kind glyph
   assert.strictEqual(row.get("grid-template-columns"), "72px minmax(0, 1fr) 196px", "three tracks: an empty fourth one would still cost a 16px gap in every read row");
   assert.strictEqual(row.get("column-gap"), "16px");
   assert.strictEqual(row.get("align-items"), "start");
-  // Remove / Undo and the "Set in ..." note of a row in edit take a trailing auto track of their own (column 4, the implicit one), as they did.
-  for (const sel of [PV + " .pfv-row > .pfv-rmbtn", PV + " .pfv-row > .pfv-inote"]) {
-    assert.deepStrictEqual([bdecls(sel).get("grid-column"), bdecls(sel).get("grid-row")], ["4", "1"], sel);
-  }
+  // Remove / Undo of a row in edit takes a trailing auto track of its own (column 4, the implicit one), as it did.
+  const rm = bdecls(PV + " .pfv-row > .pfv-rmbtn");
+  assert.deepStrictEqual([rm.get("grid-column"), rm.get("grid-row")], ["4", "1"]);
+  assert.ok(!/pfv-inote/.test(DESK_CSS), "the Set in ... note of the Files rows went with them (they are More settings' now)");
   // The narrow steps still put them in column 3 (863) or under the content (440): they come after the base and are not touched.
   const steps = parseRules(DESK_CSS).filter((r) => r.selector.startsWith(PV + " .pfv-row"));
   assert.ok(steps.some((r) => r.decls.get("grid-template-columns") === "72px minmax(0, 1fr) auto"), "863px: 72px, content, auto");
@@ -1254,13 +1252,13 @@ test("the native checkboxes of the page are the kit's .check-box look: 14px, --b
   for (const f of ["pfv-workspace.js", "pfv-advanced.js", "pfv-cloud.js"]) assert.match(read(f), /cb\.type = "checkbox"|type = "checkbox"/, f + " keeps a native checkbox");
 });
 
-test("Advanced is a normal block: its count under the label (12/18 --muted 400), no fold, no chevron, no .fold of the page's", () => {
-  const n = bdecls(PV + " .pfv-advst");
-  assert.deepStrictEqual([n.get("font-size"), n.get("line-height"), n.get("font-weight"), n.get("color")], ["var(--t-sm)", "var(--lh-sm)", "400", "var(--muted)"]);
-  assert.strictEqual(bdecls(PV + " .pfv-adv-sum").get("font-size"), "var(--t-sm)", "the helper line, as every block's");
+test("More settings is a normal block closed to one muted line (12/18 --muted), no fold, no chevron, no .fold of the page's", () => {
+  const n = bdecls(PV + " .pfv-more-sum");
+  assert.deepStrictEqual([n.get("font-size"), n.get("line-height"), n.get("color")], ["var(--t-sm)", "var(--lh-sm)", "var(--muted)"]);
+  assert.ok(!/pfv-advst|pfv-adv-sum/.test(DESK_CSS), "the Advanced count and helper went with the Advanced block");
   // §B2: "Disclosure chevron / expander: none on this page". Nothing of the old fold is left in the page's rules, base or narrow step.
   const all = DESK_CSS.slice(DESK_CSS.indexOf(PV + " .pfv-in"));
-  assert.doesNotMatch(all, /\.pfv-fold|\.pfv-chev|\.pfv-open|\.pfv-adv-label/, "no fold, chevron, open state or Advanced-only label rule");
+  assert.doesNotMatch(all, /\.pfv-fold(?![\w-])|\.pfv-chev|\.pfv-open|\.pfv-adv-label/, "no fold, chevron, open state or Advanced-only label rule (.pfv-folder is the head's folder line)");
   // The kit's .fold stays in the kit (Credentials' "Stored values" row will use it); the profile page does not.
   assert.strictEqual(bdecls(".fold").get("gap"), "var(--sp-2)");
   assert.doesNotMatch(all, /\.fold\b/);
@@ -2216,4 +2214,30 @@ test("the nav lists VM folders after Credentials, hidden by default, and orders 
   assert.strictEqual(decls(NAV + ' .t[hidden]').get("display"), "none", "a hidden nav button stays hidden under the .t rule's display:flex");
   assert.match(HTML, /<div class="dbd pad" id="vmfolders" role="tabpanel" hidden>\s*<div class="set-head"><\/div>\s*<div id="vmf-body"><\/div>/);
   assert.ok(HTML.indexOf('/vmfolders.js') > HTML.indexOf('/settingshead.js') && HTML.indexOf('/vmfolders.js') < HTML.indexOf('/app.js"'), "script order");
+});
+
+// R31 (#414 final wave, Task 16 defect 1): at 1280x900 the "Never run on Host" chip cut a long name to "cla…" (the name shrank first). A
+// row with the chip is now two lines: the name keeps the whole row on the first (only the row's own width could still cut a name, not the
+// chip), and the chip sits under it, its words still on screen (R10), so they stay the row's accessible name; the chip's title says them too.
+test("R31: a row with the Never run on Host chip puts the chip on a line of its own under the name", () => {
+  const two = decls(NI + ":has(> .pfv-ni-boxonly)");
+  assert.strictEqual(two.get("flex-wrap"), "wrap", "the row wraps");
+  assert.strictEqual(two.get("height"), "auto", "and grows to two lines");
+  assert.strictEqual(two.get("min-height"), "30px");
+  assert.strictEqual(two.get("row-gap"), "0");
+  const brk = decls(NI + ":has(> .pfv-ni-boxonly)::after");
+  assert.strictEqual(brk.get("content"), '""', "a zero-height break item");
+  assert.strictEqual(brk.get("flex-basis"), "100%", "that fills the first line's rest, so the chip starts the next");
+  assert.strictEqual(brk.get("order"), "1");
+  const chip = decls(NI + "-boxonly");
+  assert.strictEqual(chip.get("order"), "2", "the chip after the break");
+  assert.strictEqual(chip.get("flex"), "none", "the chip never shrinks its words either");
+  // The name takes what the first line has (the lock beside it on a read-only row), whatever the chip's width.
+  const name = decls(NI + ":has(> .pfv-ni-boxonly) .pfv-ni-name");
+  assert.strictEqual(name.get("flex-basis"), "0");
+});
+
+test("R31: the chip keeps the R10 words as its text and its title", () => {
+  const src = fs.readFileSync(path.join(__dirname, "..", "static", "profilepage.js"), "utf8");
+  assert.match(src, /const chip = pfvMk\("span", "pfv-ni-boxonly", "Never run on Host"\);\s*chip\.title = "Never run on Host";/);
 });

@@ -3,7 +3,7 @@
 const test = require("node:test");
 const assert = require("node:assert");
 const { reachSignIn } = require("../static/spawnpreview.js");
-const { profileTouchLine, profileKind, reachRows, reachModel, pickSpawnProfile, pickSpawnCwd, spawnCwdChoice, spawnCwdReselect, spawnGroupHolds, spawnBoxOwnedHit, spawnBoxOwnedLine, spawnWsNoteFor, spawnAcctHint, spawnNamePlaceholder, spawnHotkeyAction, ghReachValue } = require("../static/spawnpreview.js");
+const { profileTouchLine, profileKind, reachRows, reachSummary, REACH_TITLE, reachModel, pickSpawnProfile, pickSpawnCwd, spawnCwdChoice, spawnCwdReselect, spawnGroupHolds, spawnBoxOwnedHit, spawnBoxOwnedLine, spawnWsNoteFor, spawnAcctHint, spawnNamePlaceholder, spawnHotkeyAction, ghReachValue } = require("../static/spawnpreview.js");
 const { AWS_FULL_ACCESS_TEXT } = require("../static/sessionrow.js");
 const { spawnWsIdleNote } = require("../static/dirpicker.js");
 
@@ -59,10 +59,10 @@ test("touch line: a host profile reads like any other: its credentials, or none"
   assert.strictEqual(profileTouchLine({ runtime: "host", bin: "/bin/zsh" }), "");
 });
 
-test("touch line: box only is appended when the server blocks Host, after whatever else the line says", () => {
+test("touch line: Never run on Host is appended when the server blocks Host, after whatever else the line says", () => {
   const blocked = "this profile has credential bindings (AWS sandbox, GitHub), so it runs only in a box";
-  assert.strictEqual(profileTouchLine({ runtime: "box", aws_connections: ["sandbox"], host_block: blocked }), "aws sandbox · box only");
-  assert.strictEqual(profileTouchLine({ runtime: "box", host_block: blocked }), "box only");
+  assert.strictEqual(profileTouchLine({ runtime: "box", aws_connections: ["sandbox"], host_block: blocked }), "aws sandbox · Never run on Host");
+  assert.strictEqual(profileTouchLine({ runtime: "box", host_block: blocked }), "Never run on Host");
   assert.strictEqual(profileTouchLine({ runtime: "box", host_block: "" }), "");
   assert.strictEqual(profileTouchLine({ runtime: "box", host_block: undefined }), "");
   assert.strictEqual(profileTouchLine({ runtime: "box", runtime_asked: "box", host_block: blocked }, ""), "needs a box · unavailable", "no layer: the needs-a-box line is unchanged");
@@ -83,14 +83,14 @@ test("touch line: no box layer does not change a profile that does not need one"
 
 test("reach rows: a boxed claude session with a PROD connection (max window 60)", () => {
   const rows = reachRows({ profile: sre, tier: "box", cwd: "~/culipulse", meta, creds: creds() });
-  assert.deepStrictEqual(rows.map((r) => r.k), ["Files", "AWS", "GitHub", "Network", "Account"]);
+  assert.deepStrictEqual(rows.map((r) => r.k), ["Files", "AWS", "GitHub", "Websites", "Account"]);
   assert.strictEqual(byK(rows, "Files")[0].v, "~/culipulse read/write · nothing else on this machine");
   const aws = byK(rows, "AWS")[0];
   assert.strictEqual(aws.v, "culipulse-prod · read · write only after you elevate (max 60 min)");
   assert.strictEqual(aws.prod, true);
   assert.strictEqual(aws.name, "culipulse-prod");
   assert.strictEqual(byK(rows, "GitHub")[0].v, "culiops/* · read, 1-hour tokens");
-  assert.strictEqual(byK(rows, "Network")[0].v, "allowlist only");
+  assert.strictEqual(byK(rows, "Websites")[0].v, "built-in list");
   assert.strictEqual(byK(rows, "Account")[0].v, "default", "a Box row with no login fact is the bare name");
 });
 
@@ -131,7 +131,7 @@ test("reach rows: a locked store is silent for a profile with no binding, an unl
 test("reach rows: host reaches the whole account and is not contained", () => {
   const rows = reachRows({ profile: { name: "claude", runtime: "host", claude: true }, tier: "host", cwd: "~/x", meta, creds: null });
   assert.strictEqual(byK(rows, "Files")[0].v, "your whole user account");
-  assert.strictEqual(byK(rows, "Network")[0].v, "not contained");
+  assert.strictEqual(byK(rows, "Websites")[0].v, "not contained");
   assert.strictEqual(byK(rows, "AWS").length, 0);
 });
 
@@ -147,7 +147,7 @@ test("reach rows: network open, named account, tokens, non-claude has no Account
   const rows = reachRows({
     profile: { claude: true, account: "work", network: "open", tokens: ["npm"] }, tier: "box", cwd: "~/x", meta, creds: null,
   });
-  assert.strictEqual(byK(rows, "Network")[0].v, "open");
+  assert.strictEqual(byK(rows, "Websites")[0].v, "any public website");
   assert.strictEqual(byK(rows, "Account")[0].v, "work");
   assert.strictEqual(byK(rows, "Tokens")[0].v, "npm");
   assert.strictEqual(byK(reachRows({ profile: { name: "codex" }, tier: "box", cwd: "~/x" }), "Account").length, 0);
@@ -225,7 +225,7 @@ test("index.html: the desktop nodes exist and the scripts load in dependency ord
 
 test("base CSS hides the desktop-only nodes, so a phone never draws them (the reach box is the phone's too, #143)", () => {
   const css = read("app.css");
-  assert.match(css, /#spawn-plist,\s*#spawn-ownlogin,\s*#spawn-foot-hint,\s*\.spawn-lbl-model\s*\{\s*display:\s*none;\s*\}/);
+  assert.match(css, /#spawn-plist,\s*#spawn-foot-hint,\s*\.spawn-lbl-model\s*\{\s*display:\s*none;\s*\}/);
 });
 
 test("Ctrl/Cmd+Enter is wired on the whole spawn form, not only the first message", () => {
@@ -452,7 +452,7 @@ test("reachModel lists aws-ops as the mockup does", () => {
   assert.deepStrictEqual(pick(m.reachable[3], ["name", "scope"]), { name: "*.example.org", scope: "HTTPS, its subdomains" });
 
   assert.strictEqual(m.network.line, "Internet only through CuliBox's proxy, HTTPS to hostnames");
-  assert.strictEqual(m.network.sub, "Because this profile holds cloud access and tokens, it is limited to Anthropic, AWS, GitHub and package registries, plus the domains and token hosts above.");
+  assert.strictEqual(m.network.sub, "Because this project holds cloud access and tokens, it is limited to Anthropic, AWS, GitHub and package registries, plus the websites and token hosts above.");
   assert.strictEqual(m.files, "~/work/payments-api read/write · nothing else on this machine");
   assert.strictEqual(m.original, "");
   assert.strictEqual(m.account, "default");
@@ -557,7 +557,7 @@ test("reachModel: an sso_direct connection, a port, a missing window and the old
 test("reachModel: the network sentence, an open posture shown plainly, and no network block on host or without a posture", () => {
   const net = (over, tier) => reachModel(awsOpsIn({ profile: { ...awsOps, ...over }, tier })).network;
   assert.strictEqual(net({ network: "open" }).line, "Internet only through CuliBox's proxy, HTTPS to hostnames");
-  assert.strictEqual(net({ network: "open" }).sub, "All internet hosts (no allowlist).");
+  assert.strictEqual(net({ network: "open" }).sub, "Any public website (Allow any public website is on).");
   assert.strictEqual(net({ network: "" }), null);
   assert.strictEqual(net({}, "host"), null);
 });
@@ -570,30 +570,30 @@ test("reachModel: nothing bound says any public website, not an allowlist (b-cre
   assert.deepStrictEqual(m.cloud, []);
   assert.deepStrictEqual(m.network, {
     line: "Any public website over HTTPS, through CuliBox's proxy",
-    sub: "An allowlist starts once it holds cloud access or a token. Private, tailnet and host addresses stay blocked.",
+    sub: "A list of websites starts once it holds cloud access or a token. Private, tailnet and host addresses stay blocked.",
     open: true,
   });
   // The same unbound profile with a domain of its own listed: still nothing is bound.
   assert.strictEqual(reachModel({ profile: { ...bare, egress_allow: ["api.example.com"] }, tier: "box" }).network.line, "Any public website over HTTPS, through CuliBox's proxy");
   // The New session row is unchanged: an unbound box is open.
-  assert.deepStrictEqual(byK(reachRows({ profile: bare, tier: "box", cwd: "~/x" }), "Network"), [{ k: "Network", id: "network", v: "open" }]);
+  assert.deepStrictEqual(byK(reachRows({ profile: bare, tier: "box", cwd: "~/x" }), "Websites"), [{ k: "Websites", id: "websites", v: "any public website" }]);
 });
 
 test("reachModel: egress_open on a bound profile says all internet hosts, plainly", () => {
   // Bound (AWS, GitHub or a token) and open: the profile lifted its allowlist.
   for (const bound of [{ aws_connections: ["prod-read"] }, { github_owners: ["culiops"] }, { tokens: ["sentry-staging"] }, { aws_inline: { name: "legacy" } }]) {
     const n = reachModel({ profile: { claude: true, network: "open", ...bound }, tier: "box", meta: awsOpsMeta }).network;
-    assert.deepStrictEqual(n, { line: "Internet only through CuliBox's proxy, HTTPS to hostnames", sub: "All internet hosts (no allowlist).", open: true }, JSON.stringify(bound));
+    assert.deepStrictEqual(n, { line: "Internet only through CuliBox's proxy, HTTPS to hostnames", sub: "Any public website (Allow any public website is on).", open: true }, JSON.stringify(bound));
   }
   // A bound name that no longer exists in Credentials is still bound.
-  assert.strictEqual(reachModel({ profile: { network: "open", tokens: ["gone"] }, tier: "box", meta: awsOpsMeta }).network.sub, "All internet hosts (no allowlist).");
+  assert.strictEqual(reachModel({ profile: { network: "open", tokens: ["gone"] }, tier: "box", meta: awsOpsMeta }).network.sub, "Any public website (Allow any public website is on).");
 });
 
 test("reachModel: any credential bound gives the allowlist sentence, whatever it is bound to", () => {
   for (const bound of [{ aws_connections: ["prod-read"] }, { github_owners: ["culiops"] }, { tokens: ["sentry-staging"] }]) {
     const n = reachModel({ profile: { claude: true, network: "allowlist", ...bound }, tier: "box", meta: awsOpsMeta }).network;
     assert.strictEqual(n.line, "Internet only through CuliBox's proxy, HTTPS to hostnames");
-    assert.match(n.sub, /^Because this profile holds cloud access and tokens, it is limited to Anthropic, AWS, GitHub and package registries/);
+    assert.match(n.sub, /^Because this project holds cloud access and tokens, it is limited to Anthropic, AWS, GitHub and package registries/);
     assert.strictEqual(n.open, false);
   }
 });
@@ -608,9 +608,9 @@ test("reachModel: the store lock and the account", () => {
   assert.deepStrictEqual(reachModel(), reachModel({}), "nothing at all is still a model, never a throw");
 });
 
-test("reachRows keeps today's rows and appends Reads, Imports, Domains", () => {
+test("reachRows keeps today's rows and appends Reads, Imports, Websites", () => {
   const rows = reachRows(awsOpsIn());
-  assert.deepStrictEqual(rows.map((r) => r.k), ["Files", "AWS", "AWS", "GitHub", "Tokens", "Reads", "Imports", "Domains", "Network", "Account"]);
+  assert.deepStrictEqual(rows.map((r) => r.k), ["Files", "AWS", "AWS", "GitHub", "Tokens", "Reads", "Imports", "Websites", "Account"]);
   assert.strictEqual(byK(rows, "AWS")[0].v, "prod-read · read · write only after you elevate (max 30 min)");
   assert.strictEqual(byK(rows, "AWS")[0].prod, true);
   assert.strictEqual(byK(rows, "AWS")[1].v, "staging-read · read only");
@@ -618,8 +618,20 @@ test("reachRows keeps today's rows and appends Reads, Imports, Domains", () => {
   assert.strictEqual(byK(rows, "Tokens")[0].v, "grafana-prod, sentry-staging");
   assert.deepStrictEqual(byK(rows, "Reads")[0], { k: "Reads", id: "reads", v: "/home/you/other-repo/docs", path: "/home/you/other-repo/docs" });
   assert.deepStrictEqual(byK(rows, "Imports")[0], { k: "Imports", id: "imports", v: "CLAUDE.md imports, read-only copies" });
-  assert.deepStrictEqual(byK(rows, "Domains")[0], { k: "Domains", id: "domains", v: "api.example.com, *.example.org" });
-  assert.strictEqual(byK(rows, "Network")[0].v, "allowlist only");
+  // One Websites row (spec §6 words, F12): the built-in list plus the project's own websites and its tokens' hosts, the same set the
+  // summary line counts ("websites: built-in list + 4").
+  assert.deepStrictEqual(byK(rows, "Websites"), [{ k: "Websites", id: "websites", v: "built-in list + api.example.com, *.example.org, grafana.acme.example.com, sentry.io" }]);
+  assert.strictEqual(reachSummary(awsOpsIn()).map((p) => p.t).pop(), "websites: built-in list + 4");
+  // L1: the hosts the bindings add (the view's binding_hosts: a connection's or the legacy AWS binding's egress_allow, the GitHub
+  // binding's, the tokens' hosts) are listed and counted too, each once, so the row matches what the proxy allows.
+  const bound = awsOpsIn({ profile: { ...awsOps, binding_hosts: ["conn-extra.example.com", "sentry.io", "gh-extra.example.com"] } });
+  assert.deepStrictEqual(byK(reachRows(bound), "Websites")[0].v,
+    "built-in list + api.example.com, *.example.org, conn-extra.example.com, sentry.io, gh-extra.example.com, grafana.acme.example.com");
+  assert.strictEqual(reachSummary(bound).map((p) => p.t).pop(), "websites: built-in list + 6");
+  for (const r of rows) assert.doesNotMatch(r.k + " " + r.v, /Domain|Network|allowlist/, "no old word: " + r.k);
+  // egress_open on a bound profile: any public website; no posture (an old view) with a website listed: the list alone.
+  assert.strictEqual(byK(reachRows(awsOpsIn({ profile: { ...awsOps, network: "open" } })), "Websites")[0].v, "any public website");
+  assert.deepStrictEqual(byK(reachRows({ profile: { egress_allow: ["api.example.com"] }, tier: "box", cwd: "~/x" }), "Websites"), [{ k: "Websites", id: "websites", v: "api.example.com" }]);
   // Reads is folders and the original's shared paths, in one list.
   const copy = reachRows(awsOpsIn({ profile: { ...awsOps, clone_of: "/h/r", clone_share: ["CLAUDE.md", "docs"] } }));
   assert.strictEqual(byK(copy, "Reads")[0].v, "/home/you/other-repo/docs, CLAUDE.md, docs");
@@ -631,8 +643,8 @@ test("reachRows keeps today's rows and appends Reads, Imports, Domains", () => {
   // Without bundleImports the Imports row never appears; on host none of the three do.
   assert.strictEqual(byK(reachRows(awsOpsIn({ bundleImports: false })), "Imports").length, 0);
   const host = reachRows(awsOpsIn({ tier: "host" }));
-  for (const k of ["Reads", "Imports", "Domains"]) assert.strictEqual(byK(host, k).length, 0, k);
-  assert.strictEqual(byK(host, "Network")[0].v, "not contained");
+  for (const k of ["Reads", "Imports"]) assert.strictEqual(byK(host, k).length, 0, k);
+  assert.deepStrictEqual(byK(host, "Websites"), [{ k: "Websites", id: "websites", v: "not contained" }], "one Websites row on host, no list");
 });
 
 test("reachModel text never contains arn: or a token value", () => {
@@ -732,7 +744,7 @@ test("pickSpawnCwd is spawnCwdChoice's cwd, for every case above", () => {
 test("spawnWsNoteFor: the frames' help lines (M4.1 'From the profile', M4.2 'Last used'), the plain caption otherwise", () => {
   assert.strictEqual(spawnWsNoteFor("last", 48), "Last used · 48 project roots · type to filter · ↵ to pick");
   assert.strictEqual(spawnWsNoteFor("last", 1), "Last used · 1 project root · type to filter · ↵ to pick");
-  assert.strictEqual(spawnWsNoteFor("profile", 48), "From the profile · type to filter · ↵ to pick", "no count in the profile line");
+  assert.strictEqual(spawnWsNoteFor("profile", 48), "From the project · type to filter · ↵ to pick", "no count in the profile line");
   assert.strictEqual(spawnWsNoteFor("default", 1), spawnWsIdleNote(1));
   assert.strictEqual(spawnWsNoteFor("default", 48), spawnWsIdleNote(48));
   assert.strictEqual(spawnWsNoteFor("", 3), spawnWsIdleNote(3));
@@ -790,7 +802,7 @@ test("reach Account row: Box says which login the box uses; Host keeps ~/.claude
   assert.strictEqual(acct({ account: "claude-box", box_claude_credential: "yes" }, "box"), "claude-box · setup-token");
   assert.strictEqual(acct({ account: "work", box_claude_credential: "no" }, "box"), "work · no token for boxes (a box asks you to log in)");
   assert.strictEqual(acct({ account: "lk", box_claude_credential: "locked" }, "box"), "lk · setup-token (store locked)");
-  assert.strictEqual(acct({ box_claude_credential: "yes" }, "box"), "default · token from this profile's secrets");
+  assert.strictEqual(acct({ box_claude_credential: "yes" }, "box"), "default · token from this project's secrets");
   assert.strictEqual(acct({ box_claude_credential: "no" }, "host"), "default (~/.claude)");
   assert.strictEqual(acct({ account: "work" }, "host"), "work");
   const rows = reachRows({ profile: { claude: true, box_claude_credential: "no" }, tier: "box", cwd: "~/w", accounts });
@@ -982,13 +994,14 @@ test("desktop.css: the reach grid is 88px | 1fr (room for a 14px glyph and Domai
   assert.match(ruleOf(".sr-prod"), /color:\s*var\(--red\)/, "PROD stays red");
 });
 
-test("the reach box is painted on the phone too (#143); the profile list and own-login stay desktop-only", () => {
-  assert.match(read("app.css"), /#spawn-plist,\s*#spawn-ownlogin,\s*#spawn-foot-hint,\s*\.spawn-lbl-model\s*\{\s*display:\s*none;\s*\}/);
+test("the reach box is painted on the phone too (#143); the profile list stays desktop-only", () => {
+  assert.match(read("app.css"), /#spawn-plist,\s*#spawn-foot-hint,\s*\.spawn-lbl-model\s*\{\s*display:\s*none;\s*\}/);
   const sync = read("spawnpanel.js");
   const at = sync.indexOf("function syncSpawnPreview");
   const fn = sync.slice(at, sync.indexOf("\n}\n", at));
   assert.ok(fn.indexOf("renderSpawnReach()") < fn.indexOf("if (!spawnPanelOn())"), "renderSpawnReach is before the desktop gate");
-  assert.match(sync.slice(sync.indexOf("function renderSpawnReach"), sync.indexOf("function paintReachRows")), /cwdFull:\s*spawnCwdFor\(w\)/);
+  // The folder in full: the form's (spawnCwdFor), or the copy of the project Start uses (R27, tierpick.test.js runs it).
+  assert.match(sync.slice(sync.indexOf("function renderSpawnReach"), sync.indexOf("function paintReachRows")), /const cwd = [^;\n]*spawnCwdFor\(w\);[\s\S]*cwdFull:\s*cwd,/);
 });
 
 test("desktop.css: the Workspace list is a kit menu under the field, capped at 8 rows (frame M4.3)", () => {
@@ -1077,11 +1090,11 @@ function captionPage(over) {
   return { ctx, picker, state: () => Array.from(vm.runInContext("[spawnWsSource, spawnWsPrefill]", ctx)) };
 }
 
-test("a profile switch: the config's folder is re-chosen while untouched, and a folder the user typed stops claiming 'Default workspace'", () => {
+test("a profile switch: the config's folder is re-chosen while untouched, and a folder the user typed stops claiming 'Default folder'", () => {
   const pg = captionPage({ configCwd: "/home/u/work" });
   pg.ctx.profile = { name: "bash" };
   pg.ctx.setSpawnCwd("/home/u/work", "config");
-  assert.strictEqual(pg.ctx.spawnWsCaption(3), "Default workspace · type to filter · ↵ to pick");
+  assert.strictEqual(pg.ctx.spawnWsCaption(3), "Default folder · type to filter · ↵ to pick");
   pg.ctx.applyProfileCwd(); // untouched: chosen again, still the config's folder
   assert.deepStrictEqual(pg.state(), ["config", "/home/u/work"]);
   pg.picker.v = "/home/u/mine"; // the user's own folder
@@ -1105,7 +1118,7 @@ test("the caption names the source while the field still holds the prefilled val
   pg.ctx.desktop = true;
   pg.ctx.setSpawnCwd("/home/u/d", "profile");
   pg.picker.v = "/home/u/d";
-  assert.strictEqual(pg.ctx.spawnWsCaption(48), "From the profile · type to filter · ↵ to pick");
+  assert.strictEqual(pg.ctx.spawnWsCaption(48), "From the project · type to filter · ↵ to pick");
   pg.ctx.setSpawnCwd("/home/u/x");
   pg.picker.v = "/home/u/x";
   assert.deepStrictEqual(pg.state(), ["", "/home/u/x"], "no source: a Duplicate's folder claims nothing");
@@ -1314,15 +1327,15 @@ test("items declare kindId: aws_legacy, aws, github, token, folder, files, domai
   assert.deepStrictEqual(gone.cloud.map((i) => [i.kind, i.missing, i.kindId]), [["GitHub", true, "github"], ["Token", true, "token"]]);
 });
 
-test("reach rows declare id: files, original, workhome, aws, github, tokens, reads, imports, domains, network, account, store", () => {
+test("reach rows declare id: files, original, workhome, aws, github, tokens, reads, imports, websites, account, store", () => {
   const rows = reachRows({
     profile: Object.assign({}, RICH, { account: "work" }), tier: "box", clone: true, cwd: "~/x", meta: RICH_META,
     creds: { store: { initialized: true, locked: true, platform: "linux" }, aws: [] }, bundleImports: true,
   });
   assert.deepStrictEqual(rows.map((r) => [r.k, r.id]), [
     ["Files", "files"], ["Original", "original"], ["Work home", "workhome"], ["AWS", "aws"], ["AWS", "aws"], ["AWS", "aws"],
-    ["GitHub", "github"], ["Tokens", "tokens"], ["Reads", "reads"], ["Imports", "imports"], ["Domains", "domains"],
-    ["Network", "network"], ["Account", "account"], ["Store", "store"],
+    ["GitHub", "github"], ["Tokens", "tokens"], ["Reads", "reads"], ["Imports", "imports"], ["Websites", "websites"],
+    ["Account", "account"], ["Store", "store"],
   ]);
   const host = reachRows({ profile: { runtime: "host" }, tier: "host", cwd: "~/x" });
   assert.ok(host.length >= 2 && host.every((r) => typeof r.id === "string" && r.id !== ""), "the host rows declare an id too");
@@ -1337,7 +1350,7 @@ const reachIcons = (rows) => {
   });
 };
 
-test("paintReachRows: AWS, GitHub, Tokens, Reads, Imports, Domains and Store draw their glyph; Files, Original, Work home, Network, Account stay plain", () => {
+test("paintReachRows: AWS, GitHub, Tokens, Reads, Imports, Websites and Store draw their glyph; Files, Original, Work home, Account stay plain", () => {
   const rows = reachRows({
     profile: Object.assign({}, RICH, { account: "work" }), tier: "box", clone: true, cwd: "~/x", meta: RICH_META,
     creds: { store: { initialized: true, locked: true, platform: "linux" }, aws: [] }, bundleImports: true,
@@ -1345,8 +1358,8 @@ test("paintReachRows: AWS, GitHub, Tokens, Reads, Imports, Domains and Store dra
   const drawn = reachIcons(rows);
   assert.deepStrictEqual(drawn.map((d) => [d.text, d.icons.map((s) => s.attrs["data-icon"])]), [
     ["Files", []], ["Original", []], ["Work home", []], ["AWS", ["cloud"]], ["AWS", ["cloud"]], ["AWS", ["cloud"]],
-    ["GitHub", ["si:github"]], ["Tokens", ["key-round"]], ["Reads", ["folder"]], ["Imports", ["files"]], ["Domains", ["globe"]],
-    ["Network", []], ["Account", []], ["Store", ["lock"]],
+    ["GitHub", ["si:github"]], ["Tokens", ["key-round"]], ["Reads", ["folder"]], ["Imports", ["files"]], ["Websites", ["globe"]],
+    ["Account", []], ["Store", ["lock"]],
   ]);
   for (const d of drawn) {
     assert.strictEqual(d.cls.split(/\s+/).includes("has-ic"), d.icons.length === 1, d.text + " class");
@@ -1436,22 +1449,44 @@ test("paintReachRows: a row's danger part is its own red span, also after a PROD
 });
 
 // --- #375: a Host session on this machine's own login ---------------------------------------------------------------
-const { ownLoginChoices, OWN_LOGIN_BINDING, OWN_LOGIN_MACHINE, ownLoginNoPush, OWN_LOGIN_VALUE } = require("../static/spawnpreview.js");
+const SP = require("../static/spawnpreview.js");
+const { ownLoginChoices, ownLoginDefault, OWN_LOGIN_VALUE } = SP;
 
-test("ownLoginChoices: GitHub then AWS, the read-only note, never tokens (#375)", () => {
-  assert.deepEqual(ownLoginChoices({ github_owners: ["acme"], aws_connections: ["a"], tokens: ["t"] }),
-    [{ kind: "github", label: "GitHub", note: "This binding cannot push (contents: none)" }, { kind: "aws", label: "AWS", note: "" }]);
-  assert.equal(ownLoginChoices({ github_owners: ["acme"], github_write: true })[0].note, "");
-  assert.deepEqual(ownLoginChoices({ aws_inline: { name: "x" } }).map((c) => c.kind), ["aws"]);
-  assert.deepEqual(ownLoginChoices({ tokens: ["t"] }), []);
-  assert.deepEqual(ownLoginChoices(null), []);
-  assert.equal(OWN_LOGIN_BINDING, "Use the binding");
-  assert.equal(OWN_LOGIN_MACHINE, "Use this machine's login");
-  assert.equal(ownLoginNoPush({ contents: "read" }), "This binding cannot push (contents: read)");
-  assert.equal(ownLoginNoPush({}), "This binding cannot push (contents: none)");
-  assert.equal(ownLoginNoPush(undefined), "This binding cannot push (contents: none)");
-  assert.equal(ownLoginChoices({ github_owners: ["acme"], github_permissions: { contents: "none" } })[0].note, "This binding cannot push (contents: none)");
-  assert.equal(OWN_LOGIN_VALUE, "this machine's login");
+test("ownLoginChoices: only kinds both bound and on this machine, GitHub then AWS, the binding's words, never tokens (#375, #414)", () => {
+  const both = ["github", "aws"];
+  assert.deepStrictEqual(ownLoginChoices({ github_owners: ["acme"], aws_connections: ["staging-read", "prod"], tokens: ["t"] }, both),
+    [{ kind: "github", label: "GitHub", note: " (read only, cannot push)" }, { kind: "aws", label: "AWS", note: " staging-read, prod" }]);
+  assert.deepStrictEqual(ownLoginChoices({ github_owners: ["acme"], github_write: true }, both), [{ kind: "github", label: "GitHub", note: "" }]);
+  assert.deepStrictEqual(ownLoginChoices({ aws_inline: { name: "x" } }, both), [{ kind: "aws", label: "AWS", note: "" }], "the old inline binding has no connection name");
+  // a kind this machine has no login for has nothing to choose
+  assert.deepStrictEqual(ownLoginChoices({ github_owners: ["acme"], aws_connections: ["a"] }, ["github"]).map((c) => c.kind), ["github"]);
+  assert.deepStrictEqual(ownLoginChoices({ github_owners: ["acme"], aws_connections: ["a"] }, ["aws"]).map((c) => c.kind), ["aws"]);
+  assert.deepStrictEqual(ownLoginChoices({ github_owners: ["acme"], aws_connections: ["a"] }, []), []);
+  assert.deepStrictEqual(ownLoginChoices({ github_owners: ["acme"], aws_connections: ["a"] }, undefined), []);
+  assert.deepStrictEqual(ownLoginChoices({ github_owners: ["acme"] }, ["x", "github"]).map((c) => c.kind), ["github"]);
+  assert.deepStrictEqual(ownLoginChoices({ tokens: ["t"] }, both), []);
+  assert.deepStrictEqual(ownLoginChoices(null, both), []);
+  assert.strictEqual(OWN_LOGIN_VALUE, "this machine's login");
+});
+
+test("ownLoginDefault: GitHub when the project binds it and this machine has its own login; AWS never (D8, as the server)", () => {
+  const p = { github_owners: ["acme"], aws_connections: ["a"] };
+  assert.deepStrictEqual(ownLoginDefault(p, ["github", "aws"]), ["github"]);
+  assert.deepStrictEqual(ownLoginDefault(p, ["github"]), ["github"]);
+  assert.deepStrictEqual(ownLoginDefault(p, ["aws"]), [], "AWS is never the machine login by default");
+  assert.deepStrictEqual(ownLoginDefault(p, []), []);
+  assert.deepStrictEqual(ownLoginDefault(p, null), []);
+  assert.deepStrictEqual(ownLoginDefault({ aws_connections: ["a"] }, ["github", "aws"]), [], "no GitHub binding, no default");
+  assert.deepStrictEqual(ownLoginDefault(null, ["github"]), []);
+});
+
+test("the own-login words are the spec's (§7, mock-D3)", () => {
+  assert.strictEqual(SP.OWN_LOGIN_YOURS, "your login");
+  assert.strictEqual(SP.OWN_LOGIN_PROJECT, "the project's binding");
+  assert.strictEqual(SP.OWN_LOGIN_NO_PUSH, " (read only, cannot push)");
+  assert.strictEqual(SP.OWN_LOGIN_ONCE, "For this start only.");
+  for (const gone of ["OWN_LOGIN_BINDING", "OWN_LOGIN_MACHINE", "ownLoginNoPush"]) assert.ok(!(gone in SP), gone + " has no caller left (R11)");
+  assert.ok(!/Use the binding|Use this machine's login/.test(read("spawnpreview.js") + read("spawnpanel.js") + read("tierpick.js")));
 });
 
 test("reachRows on Host: a kind on this machine's login is one row saying so, with no full-access part (#375)", () => {
@@ -1677,7 +1712,7 @@ test("spawnCwdChoice: the config's default_cwd comes after the profile's own and
 });
 
 test("spawnWsNoteFor: a folder from the config says it is the default workspace", () => {
-  assert.strictEqual(spawnWsNoteFor("config", 3, "/home/u/work"), "Default workspace · type to filter · ↵ to pick");
+  assert.strictEqual(spawnWsNoteFor("config", 3, "/home/u/work"), "Default folder · type to filter · ↵ to pick");
 });
 
 test("spawnCwdReselect: a config prefill is the dialog's, so a profile switch chooses again", () => {
@@ -1727,7 +1762,7 @@ test("reach, Box · clone: a copy profile of ANOTHER repo shows the new copy's r
 test("touch line: nothing bound reads as nothing, never 'no credentials' (it read as 'not signed in')", () => {
   assert.strictEqual(profileTouchLine({ name: "claude" }, "runc"), "");
   assert.strictEqual(profileTouchLine({ name: "h", runtime: "host" }, "runc"), "", "Host too: the line leaves the tier to the cards (#340)");
-  assert.strictEqual(profileTouchLine({ name: "b", host_block: "x" }, "runc"), "box only");
+  assert.strictEqual(profileTouchLine({ name: "b", host_block: "x" }, "runc"), "Never run on Host");
   assert.strictEqual(profileTouchLine({ name: "b", runtime: "box", runtime_asked: "box" }, ""), "needs a box · unavailable");
 });
 
@@ -1738,4 +1773,98 @@ test("pickSpawnProfile: a profile the copy dialog made for a start that failed i
   assert.strictEqual(pickSpawnProfile(list, { agent: "claude" }, "zsh", "zsh"), "claude", "never the shell");
   assert.strictEqual(pickSpawnProfile(list, { agent: "claude" }, "zsh"), "claude", "no record: unchanged");
   assert.strictEqual(pickSpawnProfile(list, null, "zsh", "claude-repo"), "claude-repo", "with no last spawn too (a first start)");
+});
+
+// ---- reachSummary: the one line the "What it gets" box shows closed (spec §7) -----------------------------------------------
+
+// The summary as the user reads it: the title, the parts joined with " · ", and the closed chevron.
+const sumText = (parts) => REACH_TITLE + ": " + parts.map((p) => p.t).join(" · ") + " ▸";
+const WORK = { name: "work", runtime: "box", network: "allowlist", aws_connections: ["staging-read"], tokens: ["grafana-prod"],
+  context_paths: ["/home/u/docs"], egress_allow: ["a.example.com", "b.example.com"] };
+const WORK_META = { aws_connections: [{ name: "staging-read" }, { name: "prod-admin", full_access: true }], static_tokens: [{ name: "grafana-prod" }] };
+const WORK_BOX = { profile: WORK, tier: "box", meta: WORK_META, cwd: "~/work", cwdFull: "/home/u/work" };
+const WORK_HOST = { ...WORK_BOX, tier: "host" };
+const NO_CREDS_BOX = { profile: { name: "c", runtime: "box", network: "open" }, tier: "box", meta: WORK_META };
+const OPEN_BOX = { profile: { name: "o", runtime: "box", network: "open", aws_connections: ["staging-read"] }, tier: "box", meta: WORK_META };
+const FULL = { profile: { name: "f", runtime: "box", network: "allowlist", aws_connections: ["prod-admin"] }, tier: "box", meta: WORK_META };
+
+test("REACH_TITLE is What it gets", () => {
+  assert.strictEqual(REACH_TITLE, "What it gets");
+});
+
+test("reachSummary: one line, full access in danger, websites built-in list + N", () => {
+  assert.strictEqual(sumText(reachSummary(WORK_BOX)), "What it gets: AWS staging-read · token grafana-prod · 1 folder it can read · websites: built-in list + 2 ▸");
+  assert.strictEqual(reachSummary(NO_CREDS_BOX).find((p) => /^websites/.test(p.t)).t, "websites: any public website");
+  assert.strictEqual(reachSummary(OPEN_BOX).find((p) => /^websites/.test(p.t)).t, "websites: any public website");
+  assert.strictEqual(reachSummary(WORK_HOST).find((p) => /^websites/.test(p.t)).t, "websites: not contained");
+  assert.strictEqual(reachSummary(FULL).find((p) => p.tone === "danger").t, "AWS prod-admin (full access)");
+  assert.deepStrictEqual(reachSummary(WORK_BOX).filter((p) => p.tone), [], "no full access, no danger part");
+});
+
+test("reachSummary: folders count, GitHub, websites with no extra domains, nothing to say", () => {
+  const prof = (over) => ({ ...WORK_BOX, profile: { ...WORK, ...over } });
+  const texts = (o) => reachSummary(o).map((p) => p.t);
+  assert.ok(texts(prof({ context_paths: ["/a", "/b", "/c"] })).includes("3 folders it can read"));
+  assert.ok(!texts(prof({ context_paths: [] })).some((t) => /folder/.test(t)));
+  assert.strictEqual(texts(prof({ egress_allow: [] })).pop(), "websites: built-in list");
+  assert.ok(texts(prof({ github_owners: ["acme", "culiops"] })).includes("GitHub acme, culiops"));
+  // a token's own hosts are on the allowlist too: they count once with the project's domains
+  const withHosts = { ...WORK_BOX, meta: { ...WORK_META, static_tokens: [{ name: "grafana-prod", hosts: [{ host: "g.example.com" }, { host: "a.example.com" }] }] } };
+  assert.strictEqual(texts(withHosts).pop(), "websites: built-in list + 3");
+  // no network posture on the profile, nothing bound: no websites part and no parts at all
+  assert.deepStrictEqual(reachSummary({ profile: { name: "bare" }, tier: "box", meta: WORK_META }), []);
+  assert.deepStrictEqual(reachSummary(undefined), []);
+});
+
+test("reachSummary on Host: AWS on this machine's login is one 'AWS your login' and no connection is listed (R4)", () => {
+  const own = (kinds) => reachSummary({ ...WORK_HOST, profile: { ...WORK, github_owners: ["acme"] }, ownLogin: kinds }).map((p) => p.t);
+  assert.deepStrictEqual(own(["aws"]), ["AWS your login", "GitHub acme", "token grafana-prod", "websites: not contained"]);
+  assert.deepStrictEqual(own(["github", "aws"]), ["AWS your login", "GitHub your login", "token grafana-prod", "websites: not contained"]);
+  assert.deepStrictEqual(own([]), ["AWS staging-read", "GitHub acme", "token grafana-prod", "websites: not contained"]);
+  // on Box the choice is not a thing: ownLogin is ignored
+  assert.ok(reachSummary({ ...WORK_BOX, ownLogin: ["aws"] }).some((p) => p.t === "AWS staging-read"));
+  // a private copy read as in place has no original's shared files to count
+  const cl = { ...WORK_BOX, profile: { ...WORK, clone_of: "/home/u/repo", clone_share: ["README.md"], context_paths: [] } };
+  assert.ok(reachSummary(cl).some((p) => p.t === "1 folder it can read"), "the original's shared files are read-only reach");
+  assert.ok(!reachSummary({ ...cl, clone: false }).some((p) => /folder/.test(p.t)), "clone: false drops them, as reachRows does");
+});
+
+// R16: the closed box must not hide a state that needs the user (#384-style visibility): the summary carries it in amber.
+const signinCreds = (state, until) => ({ store: { initialized: true, locked: false }, aws: [{ name: "staging-read", status: "ok", source_profile: "sso-a", signin: { state, until } }] });
+const LOCKED = { store: { initialized: true, locked: true, platform: "linux" }, aws: [] };
+
+test("reachSummary carries the amber word when a row needs you: an AWS sign-in, a locked store (R16)", () => {
+  const warn = (o) => reachSummary(o).filter((p) => p.tone);
+  assert.deepStrictEqual(warn({ ...WORK_BOX, creds: signinCreds("expired") }), [{ t: "AWS staging-read (sign-in: expired)", tone: "warn" }]);
+  assert.deepStrictEqual(warn({ ...WORK_BOX, creds: signinCreds("never") }), [{ t: "AWS staging-read (sign-in: not signed in)", tone: "warn" }]);
+  const soon = new Date(Date.parse("2026-12-05T10:10:00Z")).toISOString();
+  assert.deepStrictEqual(warn({ ...WORK_BOX, creds: signinCreds("signed_in", soon), nowMs: Date.parse("2026-12-05T10:00:00Z") }),
+    [{ t: "AWS staging-read (sign-in: expires in 10 min)", tone: "warn" }]);
+  // the part keeps its place in the line, where the connection was
+  assert.strictEqual(sumText(reachSummary({ ...WORK_BOX, creds: signinCreds("expired") })),
+    "What it gets: AWS staging-read (sign-in: expired) · token grafana-prod · 1 folder it can read · websites: built-in list + 2 ▸");
+  // nothing needs you: no amber part
+  assert.deepStrictEqual(warn({ ...WORK_BOX, creds: signinCreds("renewable") }), []);
+  assert.deepStrictEqual(warn({ ...WORK_BOX, creds: null }), []);
+  // the locked store is its own amber part, last
+  const parts = reachSummary({ ...WORK_BOX, creds: LOCKED });
+  assert.deepStrictEqual(parts[parts.length - 1], { t: "credential store locked", tone: "warn" });
+  assert.deepStrictEqual(warn({ ...WORK_BOX, creds: LOCKED }), [{ t: "credential store locked", tone: "warn" }]);
+  // AWS on this machine's login on Host: no connection, so no sign-in to ask for
+  assert.deepStrictEqual(warn({ ...WORK_HOST, creds: signinCreds("expired"), ownLogin: ["aws"] }), []);
+  // full access keeps the danger tone and still says the sign-in
+  const full = reachSummary({ ...FULL, creds: { store: { initialized: true }, aws: [{ name: "prod-admin", status: "ok", source_profile: "s", signin: { state: "expired" } }] } });
+  assert.deepStrictEqual(full.filter((p) => p.tone), [{ t: "AWS prod-admin (full access) (sign-in: expired)", tone: "danger" }]);
+});
+
+test("reachNeedsYou: a warn row, or an AWS sign-in that is amber or offers Sign in (R16)", () => {
+  const { reachNeedsYou } = SP;
+  assert.strictEqual(reachNeedsYou(reachRows({ ...WORK_BOX, creds: signinCreds("expired") })), true);
+  assert.strictEqual(reachNeedsYou(reachRows({ ...WORK_BOX, creds: signinCreds("never") })), true);
+  assert.strictEqual(reachNeedsYou(reachRows({ ...WORK_BOX, creds: LOCKED })), true);
+  assert.strictEqual(reachNeedsYou(reachRows({ ...WORK_BOX, creds: signinCreds("renewable") })), false);
+  assert.strictEqual(reachNeedsYou(reachRows(WORK_BOX)), false);
+  assert.strictEqual(reachNeedsYou([{ k: "AWS", v: "x", signin: { text: "x", tone: "", needsSignIn: true } }]), true, "a Sign in button needs you");
+  assert.strictEqual(reachNeedsYou([]), false);
+  assert.strictEqual(reachNeedsYou(undefined), false);
 });

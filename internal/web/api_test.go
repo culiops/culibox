@@ -940,7 +940,7 @@ func TestSpawnErrShowsUnboxableWorkspace(t *testing.T) {
 // A host spawn the profile forbids reaches the caller with its reason, as the
 // 400 the New session dialog shows, never the generic "could not start session".
 func TestAPI_HostBlockedSpawnShowsReason(t *testing.T) {
-	wrapped := fmt.Errorf("%w: profile %q: %s", box.ErrUnboxableWorkspace, "p", "this profile is set to box only")
+	wrapped := fmt.Errorf("%w: profile %q: %s", box.ErrUnboxableWorkspace, "p", "this project is set to never run on Host")
 	m := &mockSvc{spawnErr: wrapped}
 	a := &API{Sessions: m}
 	rec := httptest.NewRecorder()
@@ -954,7 +954,7 @@ func TestAPI_HostBlockedSpawnShowsReason(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
 		t.Fatalf("body %s: %v", rec.Body, err)
 	}
-	if !strings.Contains(got.Error, "this profile is set to box only") || strings.Contains(got.Error, "could not start session") {
+	if !strings.Contains(got.Error, "this project is set to never run on Host") || strings.Contains(got.Error, "could not start session") {
 		t.Fatalf("error = %q, want the reason and not the generic message", got.Error)
 	}
 	if m.spawnedRuntime != "host" {
@@ -1608,6 +1608,116 @@ func TestAPI_HostOwnLoginPassedThrough(t *testing.T) {
 	}
 }
 
+// D8 (#414): a body without host_own_login asks the session layer for the
+// server default; the list stays empty, so the default is the session layer's.
+func TestAPI_HostOwnLoginAbsentAsksForTheDefault(t *testing.T) {
+	m := &mockSvc{}
+	a := &API{Sessions: m}
+	rec := httptest.NewRecorder()
+	a.handleSessions(rec, postReq("/api/sessions", `{"agent":"p","runtime":"host","host_drops_bindings":true}`))
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("code %d want 201: %s", rec.Code, rec.Body)
+	}
+	if !m.spawnedSpec.HostOwnLoginDefault || m.spawnedSpec.HostOwnLogin != nil {
+		t.Fatalf("HostOwnLoginDefault = %v, HostOwnLogin = %#v, want true and nil", m.spawnedSpec.HostOwnLoginDefault, m.spawnedSpec.HostOwnLogin)
+	}
+}
+
+// D8 (#414): a present list, [] included, is the caller's choice: [] means
+// every binding, and must never read as "pick for me".
+func TestAPI_HostOwnLoginEmptyListIsExplicit(t *testing.T) {
+	for body, want := range map[string][]string{
+		`{"agent":"p","runtime":"host","host_drops_bindings":true,"host_own_login":[]}`:         nil,
+		`{"agent":"p","runtime":"host","host_drops_bindings":true,"host_own_login":["github"]}`: {"github"},
+		`{"agent":"p","runtime":"host","host_drops_bindings":true,"host_own_login":["aws"]}`:    {"aws"},
+	} {
+		m := &mockSvc{}
+		a := &API{Sessions: m}
+		rec := httptest.NewRecorder()
+		a.handleSessions(rec, postReq("/api/sessions", body))
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("%s: code %d want 201: %s", body, rec.Code, rec.Body)
+		}
+		if m.spawnedSpec.HostOwnLoginDefault || !slices.Equal(m.spawnedSpec.HostOwnLogin, want) {
+			t.Fatalf("%s: HostOwnLoginDefault = %v, HostOwnLogin = %#v, want false and %v", body, m.spawnedSpec.HostOwnLoginDefault, m.spawnedSpec.HostOwnLogin, want)
+		}
+	}
+}
+
+// D8 (#414): JSON null is no list at all, so it reads as absent.
+func TestAPI_HostOwnLoginNullIsAbsent(t *testing.T) {
+	m := &mockSvc{}
+	a := &API{Sessions: m}
+	rec := httptest.NewRecorder()
+	a.handleSessions(rec, postReq("/api/sessions", `{"agent":"p","runtime":"host","host_drops_bindings":true,"host_own_login":null}`))
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("code %d want 201: %s", rec.Code, rec.Body)
+	}
+	if !m.spawnedSpec.HostOwnLoginDefault || m.spawnedSpec.HostOwnLogin != nil {
+		t.Fatalf("HostOwnLoginDefault = %v, HostOwnLogin = %#v, want true and nil", m.spawnedSpec.HostOwnLoginDefault, m.spawnedSpec.HostOwnLogin)
+	}
+}
+
+// S3a (#414 cleanup): the signed-in browser's own page always sends
+// host_own_login on Host (R30), so an absent or null field from a browser
+// session comes from a page loaded before that (a stale tab), whose screen
+// showed the binding: it reads as [] (the bindings), never the default. A
+// bearer caller keeps the D8 server default. A list, [] included, is used as
+// given from either.
+func TestAPI_HostOwnLoginAbsentFromTheBrowserIsTheBinding(t *testing.T) {
+	as := func(kind credKind, body string) *http.Request {
+		r := postReq("/api/sessions", body)
+		return r.WithContext(context.WithValue(r.Context(), credKindKey, kind))
+	}
+	for _, body := range []string{
+		`{"agent":"p","runtime":"host","host_drops_bindings":true}`,
+		`{"agent":"p","runtime":"host","host_drops_bindings":true,"host_own_login":null}`,
+	} {
+		m := &mockSvc{}
+		rec := httptest.NewRecorder()
+		(&API{Sessions: m}).handleSessions(rec, as(credCookie, body))
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("browser %s: code %d: %s", body, rec.Code, rec.Body)
+		}
+		if m.spawnedSpec.HostOwnLoginDefault || m.spawnedSpec.HostOwnLogin != nil {
+			t.Fatalf("browser %s: HostOwnLoginDefault = %v, HostOwnLogin = %#v, want false and nil (the bindings)", body, m.spawnedSpec.HostOwnLoginDefault, m.spawnedSpec.HostOwnLogin)
+		}
+		m = &mockSvc{}
+		rec = httptest.NewRecorder()
+		(&API{Sessions: m}).handleSessions(rec, as(credBearer, body))
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("bearer %s: code %d: %s", body, rec.Code, rec.Body)
+		}
+		if !m.spawnedSpec.HostOwnLoginDefault || m.spawnedSpec.HostOwnLogin != nil {
+			t.Fatalf("bearer %s: HostOwnLoginDefault = %v, HostOwnLogin = %#v, want true and nil (the server default)", body, m.spawnedSpec.HostOwnLoginDefault, m.spawnedSpec.HostOwnLogin)
+		}
+	}
+	for _, kind := range []credKind{credCookie, credBearer} {
+		for body, want := range map[string][]string{
+			`{"agent":"p","runtime":"host","host_drops_bindings":true,"host_own_login":[]}`:         nil,
+			`{"agent":"p","runtime":"host","host_drops_bindings":true,"host_own_login":["github"]}`: {"github"},
+			`{"agent":"p","runtime":"host","host_drops_bindings":true,"host_own_login":["aws"]}`:    {"aws"},
+		} {
+			m := &mockSvc{}
+			rec := httptest.NewRecorder()
+			(&API{Sessions: m}).handleSessions(rec, as(kind, body))
+			if rec.Code != http.StatusCreated || m.spawnedSpec.HostOwnLoginDefault || !slices.Equal(m.spawnedSpec.HostOwnLogin, want) {
+				t.Fatalf("kind %d %s: code %d, HostOwnLoginDefault = %v, HostOwnLogin = %#v, want 201, false and %v", kind, body, rec.Code, m.spawnedSpec.HostOwnLoginDefault, m.spawnedSpec.HostOwnLogin, want)
+			}
+		}
+	}
+	// Restart takes no body: the session layer re-sends what the session used, from either caller.
+	for _, kind := range []credKind{credCookie, credBearer} {
+		m := &mockSvc{}
+		rec := httptest.NewRecorder()
+		r := postReq("/api/sessions/claude-3/restart", "")
+		(&API{Sessions: m}).handleSession(rec, r.WithContext(context.WithValue(r.Context(), credKindKey, kind)))
+		if m.restartID != "claude-3" || m.spawnedSpec.Agent != "" {
+			t.Fatalf("kind %d: restart %q, spawned %+v: want Restart(claude-3) and no spawn", kind, m.restartID, m.spawnedSpec)
+		}
+	}
+}
+
 func TestAPI_HostOwnLoginUnknownKindIs400(t *testing.T) {
 	m := &mockSvc{}
 	a := &API{Sessions: m}
@@ -1747,5 +1857,22 @@ func TestSessionsListMarksSeenForBrowserOnly(t *testing.T) {
 		if rec.Code != 200 || svc.markSeenCalls != c.want {
 			t.Fatalf("cred %v: code %d, MarkSeen called %d times, want %d", c.kind, rec.Code, svc.markSeenCalls, c.want)
 		}
+	}
+}
+
+// A start refused because its spawn_env row could not be written says so in
+// its own words, not the Host own-login text, with the same status and code.
+func TestWriteSpawnErrSpawnEnvAuditIs503(t *testing.T) {
+	rec := httptest.NewRecorder()
+	writeSpawnErr(rec, "p", "", fmt.Errorf("x: %w", session.ErrSpawnEnvAudit))
+	var body map[string]string
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if rec.Code != http.StatusServiceUnavailable || body["code"] != "audit_unavailable" || body["error"] != session.ErrSpawnEnvAudit.Error() {
+		t.Fatalf("got %d %v", rec.Code, body)
+	}
+	if body["error"] == session.ErrSpawnAudit.Error() {
+		t.Fatalf("the spawn_env refusal shows the Host own-login text: %q", body["error"])
 	}
 }

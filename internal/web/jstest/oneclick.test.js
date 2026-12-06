@@ -85,15 +85,15 @@ test("Desk state unknown or missing: the dialog, never a direct spawn", () => {
 test("profile missing: dialog with the toast sentence naming it", () => {
   const r = oneClickPlan(deskInput({ profile: null, profileName: "gone" }));
   assert.strictEqual(r.action, "dialog");
-  assert.strictEqual(r.reason, "One-click profile gone no longer exists; choose one in Settings › Profiles");
+  assert.strictEqual(r.reason, "One-click start gone no longer exists; choose one in Settings › Projects");
   assert.strictEqual(r.prefill, undefined);
   // Without a name to say, the sentence still reads.
-  assert.match(oneClickPlan(deskInput({ profile: undefined })).reason, /^One-click profile .* no longer exists; choose one in Settings › Profiles$/);
+  assert.match(oneClickPlan(deskInput({ profile: undefined })).reason, /^One-click start .* no longer exists; choose one in Settings › Projects$/);
 });
 
 test("a missing profile is named from the Desk setting when the caller gives no name", () => {
   const r = oneClickPlan(deskInput({ profile: null, desk: deskOf({ one_click_profile: "old" }) }));
-  assert.strictEqual(r.reason, "One-click profile old no longer exists; choose one in Settings › Profiles");
+  assert.strictEqual(r.reason, "One-click start old no longer exists; choose one in Settings › Projects");
 });
 
 test("host tier: dialog (a host run needs the dialog's own confirmations)", () => {
@@ -244,7 +244,7 @@ test("a Desk profile in state ours with a git-looking folder is not a spawn (the
 });
 
 test("a profile that can reach more than its folder: dialog, so its reach preview is shown", () => {
-  const reason = "This profile has credentials or open network; check what it can reach.";
+  const reason = "This project has credentials or open network; check what it can reach.";
   const cases = {
     aws_inline: { aws_inline: { name: "aws", prod: false, mode: "" } },
     aws: { aws: { label: "dev" } },
@@ -287,6 +287,9 @@ test("in a browser-like context (no require, no module) oneClickPlan runs the wh
   const files = ["tier.js", "spawnform.js", "profileview.js", "spawnpreview.js", "wspicker.js", "oneclick.js"];
   for (const f of files) assert.ok(at(f) >= 0, f + " is in index.html");
   for (const f of files.slice(0, -1)) assert.ok(at(f) < at("oneclick.js"), f + " loads before oneclick.js");
+  // tierpick.js loads after tier.js (spawnRuntimeDefault reads tierPreselect when it runs), so it is in the page by any click.
+  files.push("tierpick.js");
+  assert.ok(at("tierpick.js") > at("tier.js"), "tierpick.js loads after tier.js");
   const ctx = vm.createContext({ repliesEnabled: true });
   assert.strictEqual(vm.runInContext("typeof require + typeof module", ctx), "undefinedundefined");
   for (const f of files.sort((a, b) => at(a) - at(b))) new vm.Script(fs.readFileSync(path.join(STATIC, f), "utf8"), { filename: f }).runInContext(ctx);

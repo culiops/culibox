@@ -1884,8 +1884,8 @@
     display: flex; flex-direction: column; gap: 2px; min-height: 0; box-sizing: border-box;
     padding: var(--sp-3) var(--sp-2); border-right: 1px solid var(--line); overflow: auto;
   }
-  /* The group label: the kit's .grp-label with 4px 8px 6px around it, so its text starts where a row's name does. */
-  .sp-head {
+  /* The group label (Projects, Templates): the kit's .grp-label with 4px 8px 6px around it, so its text starts where a row's name does. */
+  .sp-grp {
     padding: var(--sp-1) var(--sp-2) 6px; font-size: var(--t-xs); line-height: var(--lh-xs); font-weight: var(--w-semibold);
     letter-spacing: var(--track-caps); text-transform: uppercase; color: var(--muted);
   }
@@ -1913,7 +1913,9 @@
   #sp-rows {
     display: flex; flex: 1 1 auto; flex-direction: column; gap: 2px; min-height: 0; margin: -2px; padding: 2px; overflow-y: auto;
   }
-  #sp-rows .sp-item { flex: none; }
+  #sp-rows .sp-item, #sp-rows .sp-grp { flex: none; }
+  /* The second group's heading is set off from the rows above it. */
+  #sp-rows .sp-grp:not(:first-child) { margin-top: var(--sp-2); }
   .sp-item[hidden] { display: none; }
   .sp-empty { padding: 8px 10px; font-size: var(--t-sm); color: var(--muted); overflow-wrap: anywhere; }
   /* Hover is quieter than selected (the kit's .srow:hover is --hover, .is-selected --raise). */
@@ -1926,6 +1928,8 @@
     overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
   }
   .sp-touch { font-size: var(--t-sm); line-height: var(--lh-sm); font-weight: 400; color: var(--muted); overflow-wrap: anywhere; }
+  /* A Project's folder, its second line: one line with an ellipsis (its full path is the title). */
+  .sp-folder { max-width: 100%; font-size: var(--t-sm); line-height: var(--lh-sm); font-weight: 400; color: var(--muted); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
   /* The kind icon (a terminal or the Claude mark) sits before the name, in the name's own line box. .sp-name stays a block
      container on purpose: text-overflow: ellipsis does not apply to a flex container, so display:flex here would clip a
      long name without its "…". The 6px is the gap the frame gives the icon; vertical-align centres it on the x-height. */
@@ -1995,39 +1999,60 @@
   #spawn #runtime-row .tp-lbl { display: inline; }
   #spawn > #runtime-row { grid-column: 1 / -1; }
   #spawn #runtime-row > .tierpick { display: flex; flex-direction: column; gap: 6px; }
+  /* What Start does with the project (#414 spec 7, mock-D1): a muted line under the cards, the project's name in bold, then the LFS line. */
+  #spawn #runtime-row > .tp-start-line { overflow-wrap: anywhere; }
+  #spawn #runtime-row > .tp-start-line b { font-weight: var(--w-semibold); color: var(--fg); }
   /* "How containment works": the link after the cards, in its own element (never inside the radiogroup). Empty it takes no room. */
   #spawn #runtime-row > .tierpick-doc:not(:empty) { margin-top: 6px; font-size: var(--t-sm); }
   #spawn .tierpick .tp { display: grid; grid-template-columns: 18px 16px minmax(0, 1fr); column-gap: 8px; align-items: start; padding: 9px 12px;
                          border: 1px solid var(--line); border-radius: var(--r-ctl); background: transparent; color: var(--fg); text-align: left; cursor: pointer; font: inherit; }
   #spawn .tierpick .tp:hover { background: var(--hover); }
   #spawn .tierpick .tp.on { border-color: var(--accent); background: var(--raise); }
+  /* A card is a div[role=radio] (R17), so it draws the focus ring a button had. */
+  #spawn .tierpick .tp:focus-visible { outline: var(--focus); outline-offset: var(--focus-off); }
   #spawn .tierpick .tp .tp-rb { width: 14px; height: 14px; margin-top: 2px; border-radius: 50%; box-shadow: inset 0 0 0 1.5px var(--faint); }
   #spawn .tierpick .tp.on .tp-rb { box-shadow: inset 0 0 0 4px var(--accent); }
   #spawn .tierpick .tp .tp-i { display: flex; margin-top: 2px; color: var(--muted); }
   #spawn .tierpick .tp .tp-n { font-weight: var(--w-semibold); font-size: var(--t-md); }
   #spawn .tierpick .tp .tp-n .tp-dflt { font-weight: var(--w-regular); color: var(--muted); font-size: var(--t-xs); margin-left: 6px; }
-  #spawn .tierpick .tp .tp-d { grid-column: 3; display: grid; grid-template-columns: 112px minmax(0, 1fr); column-gap: 10px; row-gap: 1px; margin-top: 4px; font-size: var(--t-sm); }
-  #spawn .tierpick .tp .tp-d .tp-k { color: var(--muted); }
-  #spawn .tierpick .tp .tp-d .tp-v { color: var(--fg); }
-  #spawn .tierpick .tp .tp-d .tp-v b { font-weight: var(--w-semibold); }
-  #spawn .tierpick .tp .tp-d code { font-family: var(--font-mono); font-size: var(--t-xs); }
+  /* A card is its title and ONE line (.tp-l). */
+  #spawn .tierpick .tp .tp-l { grid-column: 3; display: block; margin-top: 2px; font-size: var(--t-sm); color: var(--fg); }
+  #spawn .tierpick .tp .tp-l code { font-family: var(--font-mono); font-size: var(--t-xs); }
   #spawn .tierpick .tp.dis { cursor: not-allowed; opacity: .55; }
   #spawn .tierpick .tp.dis:hover { background: transparent; }
-  #spawn .tierpick .tp .tp-why, #spawn .tierpick .tp .tp-vm { grid-column: 3; margin-top: 4px; font-size: var(--t-sm); color: var(--fg); }
-  #spawn .tierpick .tp .tp-why { display: flex; gap: 6px; align-items: flex-start; }
-  #spawn .tierpick .tp .tp-why svg { flex: none; margin-top: 3px; color: var(--muted); }
-  #spawn .tierpick .tp .tp-vm { color: var(--muted); }
-  /* The host warning (M4.2) is the kit's .elev: a red tint, 8px 12px, a bold red "host" before the sentence. The label is
-     drawn here, desktop only, so the phone's box keeps its one sentence, and only while host is the chosen tier: the same
-     box also says "<dir> cannot be boxed" on the box tier, which is not a host warning. An empty row would still take a
-     grid gap. */
+  #spawn .tierpick .tp .tp-vm { grid-column: 3; margin-top: 4px; font-size: var(--t-sm); color: var(--muted); }
+  /* The picked Host card's own lines (.tp-host-l: credentials, Uses + Change, Left out) and Change's radios, in #tierpick-host: drawn
+     after the radiogroup so Change and the radios are not inside a radio (R17), and joined to the Host card (the group's last card,
+     tp-joined) so the two read as one card (mock-D2, D3). Its text starts where the card's line does: 1px border + 12px padding + the
+     18px and 16px columns with their two 8px gaps = 63px, so 62px inside its own 1px border. The -6px takes back the row's gap. */
+  #spawn .tierpick .tp.tp-joined { padding-bottom: 0; border-bottom: 0; border-bottom-left-radius: 0; border-bottom-right-radius: 0; }
+  #spawn #runtime-row > .tierpick-host:not([hidden]) { display: flex; flex-direction: column; gap: 4px; margin-top: -6px; padding: 4px 12px 9px 62px;
+                                                     border: 1px solid var(--accent); border-top: 0; border-radius: 0 0 var(--r-ctl) var(--r-ctl);
+                                                     background: var(--raise); font-size: var(--t-sm); color: var(--fg); }
+  #spawn .tierpick-host .tp-host-l { overflow-wrap: anywhere; }
+  /* Change: a link-look button at the end of the Uses line. */
+  #spawn .tierpick-host .tp-change { padding: 0; border: 0; background: none; color: var(--accent); font: inherit; cursor: pointer; }
+  #spawn .tierpick-host .tp-change:hover { text-decoration: underline; }
+  #spawn .tierpick-host .tp-change:focus-visible { outline: var(--focus); outline-offset: var(--focus-off); border-radius: var(--r-chip); }
+  /* Change open (mock-D3): a ruled block, one row per kind ("GitHub:" then its two radios), then the muted "For this start only." */
+  #spawn .tierpick-host .tp-own { display: flex; flex-direction: column; gap: 4px; margin: 2px 0; padding-left: 12px; border-left: 1px solid var(--line); }
+  /* The options wrap under each other (never under "GitHub:") when a long binding name does not fit; 14px radios, as the cards'. */
+  #spawn .tierpick-host .tp-own-g { display: flex; align-items: baseline; gap: 10px; }
+  #spawn .tierpick-host .tp-own-k { flex: none; min-width: 56px; color: var(--fg); }
+  #spawn .tierpick-host .tp-own-opts { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; min-width: 0; }
+  #spawn .tierpick-host .tp-own-opts label.spawn-check { flex: 0 1 auto; min-width: 0; gap: 6px; font-size: var(--t-sm); overflow-wrap: anywhere; }
+  #spawn .tierpick-host .tp-own-opts label.spawn-check input[type="radio"] { width: 14px; height: 14px; }
+  #spawn .tierpick-host .tp-own-once { color: var(--muted); }
+  /* The danger tone: a full-access AWS connection in the Host card's Uses line and in the reach summary. */
+  #spawn .tone-danger { color: var(--red); }
+  /* The warning box (M4.2) is the kit's .elev: a red tint, 8px 12px. It says "<dir> cannot be boxed" on the box tier and nothing on
+     Host (the Host card says what Host is). An empty row would still take a grid gap. */
   #spawn #spawn-warn-row #runtime-warn {
     display: flex; align-items: center; gap: 10px; margin: 0; padding: 8px 12px;
     background: var(--red-tint); border: 0; border-bottom: 1px solid rgba(240, 106, 106, .45); border-radius: var(--r-ctl);
     color: var(--fg); font-size: var(--t-sm); line-height: var(--lh-md);
   }
   #spawn #spawn-warn-row #runtime-warn[hidden] { display: none; }
-  #spawn:has(#tierpick .tp-host.on) #spawn-warn-row #runtime-warn::before { content: "host"; color: var(--red); font-weight: var(--w-semibold); }
   #spawn-warn-row { margin-top: -4px; }
   #spawn-warn-row:not(:has(> #runtime-warn:not([hidden]))) { display: none; }
   .spawn-lbl-model { display: inline; }
@@ -2051,9 +2076,9 @@
   #spawn > #spawn-nobox .nb-link { align-self: flex-start; }
   #spawn > #spawn-ws-row { order: 1; }
   #spawn > #spawn-name-row { order: 2; }
-  #spawn > #spawn-prompt-row { order: 3; }
+  #spawn > #runtime-row { order: 3; }
   #spawn > #effort-row { order: 4; }
-  #spawn > #runtime-row { order: 5; }
+  #spawn > #spawn-prompt-row { order: 5; }
   #spawn > #spawn-account-row { order: 6; }
   #spawn > #spawn-acct-hint:not([hidden]) { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; order: 6; font-size: var(--t-sm); color: var(--fg); }
   #spawn > #spawn-acct-hint code { font-family: var(--font-mono); font-size: var(--t-xs); }
@@ -2065,10 +2090,10 @@
   #spawn > #spawn-carry-note { order: 9; }
   /* The line after a share's Apply (#387): first in the form, so it is seen without scrolling. */
   #spawn > #spawn-carry-note.is-share { order: -1; }
-  #spawn > #spawn-ownlogin { order: 10; }
   #spawn > #spawn-reach { order: 10; }
   #spawn > #spawn-unlock { order: 11; }
-  #spawn > #spawn-err { order: 12; }
+  /* A failed start's error line at the top of the form (#414 spec 7), first in the markup for the phone's one column too. */
+  #spawn > #spawn-err { order: -1; }
   #spawn > .spawn-actions { order: 13; }
   /* Advanced (frame .m4-adv): ONE row, the group label then the option, no rule above it. app.css's .spawn-adv (a
      border-top and 10px of padding) and .spawn-adv-label (400, .5px tracking, 8px under it) are the phone's too, so
@@ -2172,7 +2197,7 @@
   /* The reach box (frame M4.1): what this session will be able to touch, from the profile. A --bg card with no border,
      the title, then ONE label/value grid (88px | the rest, 16px and 2px apart, baselines aligned) so every value starts
      on the same line. A row is only the grid's two cells (display: contents). A path in a value is machine text --t-sm. */
-  #spawn-reach, #spawn-ownlogin:not([hidden]) { display: flex; flex-direction: column; gap: var(--sp-2); box-sizing: border-box; padding: var(--sp-3) var(--sp-4); background: var(--bg); border-radius: var(--r-card); }
+  #spawn-reach { display: flex; flex-direction: column; gap: var(--sp-2); box-sizing: border-box; padding: var(--sp-3) var(--sp-4); background: var(--bg); border-radius: var(--r-card); }
   .sr-title { font-size: var(--t-sm); line-height: var(--lh-sm); font-weight: var(--w-semibold); color: var(--fg); }
   .sr-grid { display: grid; grid-template-columns: 88px minmax(0, 1fr); column-gap: var(--sp-4); row-gap: 2px; align-items: baseline; }
   .sr-row { display: contents; }
@@ -2183,12 +2208,16 @@
   .sr-k:not(.has-ic) { padding-left: 20px; }
   .sr-v { min-width: 0; overflow-wrap: anywhere; font-size: var(--t-md); line-height: var(--lh-md); color: var(--fg); }
   .sr-path { font-family: var(--font-mono); font-size: var(--t-sm); line-height: var(--lh-sm); }
-  /* #375: the per-kind "Use the binding / Use this machine's login" choice, a Host session on a profile with bindings. */
-  .sr-own { display: flex; flex-direction: column; gap: 2px; }
-  .sr-own-k { font-size: var(--t-sm); line-height: var(--lh-sm); color: var(--muted); }
-  .sr-own-opts { display: flex; flex-wrap: wrap; gap: var(--sp-2) var(--sp-4); }
-  .sr-own-note { font-size: var(--t-sm); line-height: var(--lh-sm); color: var(--amber); }
   #spawn-reach code { font-family: var(--font-mono); font-size: var(--t-xs); }
+  /* "What it gets" closed (spec §7): one summary line that is a button; the rows are .reach-body, opened by a click. */
+  #spawn-reach .reach-sum { display: block; width: 100%; padding: 0; border: 0; background: transparent; color: var(--fg); text-align: left; cursor: pointer; font: inherit; font-size: var(--t-sm); line-height: var(--lh-sm); overflow-wrap: anywhere; }
+  #spawn-reach .reach-sum:hover .reach-chev { color: var(--fg); }
+  #spawn-reach .reach-t { font-weight: var(--w-semibold); }
+  #spawn-reach .reach-chev { color: var(--muted); white-space: nowrap; }
+  /* R16: a row that needs you (a sign-in, the locked store) is named in the summary line too, in amber. */
+  #spawn-reach .reach-sum .tone-warn { color: var(--amber); }
+  #spawn-reach .reach-body[hidden] { display: none; }
+  #spawn-reach .reach-body { margin-top: var(--sp-2); }
   .sr-row.tone-warn .sr-v { color: var(--amber); }
   /* U3: an AWS row's sign-in line and Sign in, after the value; wraps with it. Amber only for "needs you" (expired, ends
      within 15 minutes); the rest is muted status text. */
@@ -2983,7 +3012,7 @@
   /* The actions cell (§B4 `td.num > .m2-acts`): right-aligned, 5px above and below, the buttons 4px apart. */
   #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) .ctab .ctab-act { width: 1%; padding-top: 5px; padding-bottom: 5px; text-align: right; white-space: nowrap; }
   #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) .ctab .ent-act { justify-content: flex-end; gap: 4px; }
-  /* "Use in profile…" (credentials.js credUsePanel): the button under the Used by text, and the panel under the row (or in the card). */
+  /* "Use in project…" (credentials.js credUsePanel): the button under the Used by text, and the panel under the row (or in the card). */
   #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) .c-act { margin-top: 4px; }
   #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) .cred-use { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; border: 1px solid var(--accent); background: var(--sel-soft); border-radius: var(--r-ctl); padding: 12px 14px; font-size: var(--t-sm); line-height: var(--lh-sm); }
   #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) .cred-use p { margin: 0; overflow-wrap: anywhere; }
@@ -3695,19 +3724,27 @@
   #page-host > #settings-modal.as-page #pf-navlist .pfv-ni-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   /* `box only` is the kit chip (§C5 `.chip`), drawn only when Host is blocked for the profile; a chip on the
      selected row steps down to --panel, because raise on raise is invisible. */
-  #page-host > #settings-modal.as-page #pf-navlist .pfv-ni-boxonly { display: inline-flex; align-items: center; flex: none; height: 18px; padding: 0 6px; border-radius: var(--r-chip); background: var(--raise); color: var(--muted); font-family: var(--font-mono); font-size: var(--t-xs); line-height: 18px; font-weight: 400; white-space: nowrap; }
+  #page-host > #settings-modal.as-page #pf-navlist .pfv-ni-boxonly { display: inline-flex; align-items: center; flex: none; order: 2; height: 18px; padding: 0 6px; border-radius: var(--r-chip); background: var(--raise); color: var(--muted); font-family: var(--font-mono); font-size: var(--t-xs); line-height: 18px; font-weight: 400; white-space: nowrap; }
   #page-host > #settings-modal.as-page #pf-navlist .pfv-ni[aria-current="true"] .pfv-ni-boxonly { background: var(--panel); }
-  /* "+ New profile" is the kit .link-add (§C2, §B1.2 `.m2-addp`): accent 12/18, padding 6px 10px, underline on hover. */
+  /* R31 (#414): the chip takes nothing from the name. A row with it is two lines: the name (and a read-only row's lock) on the first,
+     with the whole row to itself, then the chip alone, after a zero-height break item that fills the first line's rest. */
+  #page-host > #settings-modal.as-page #pf-navlist .pfv-ni:has(> .pfv-ni-boxonly) { flex-wrap: wrap; height: auto; min-height: 30px; padding-top: 5px; padding-bottom: 5px; row-gap: 0; }
+  #page-host > #settings-modal.as-page #pf-navlist .pfv-ni:has(> .pfv-ni-boxonly)::after { content: ""; flex-basis: 100%; order: 1; height: 0; }
+  #page-host > #settings-modal.as-page #pf-navlist .pfv-ni:has(> .pfv-ni-boxonly) .pfv-ni-name { flex-basis: 0; }
+  #page-host > #settings-modal.as-page #pf-navlist .pfv-ni:has(> .pfv-ni-boxonly) .pfv-ni-boxonly { margin-top: 2px; }
+  /* The "Templates" heading under "+ New project": the small caps group label of the New session list (.sp-grp), 10px in to line up with a row's name. */
+  #page-host > #settings-modal.as-page #pf-navlist .pfv-nh { padding: var(--sp-2) 10px 4px; font-size: var(--t-xs); line-height: var(--lh-xs); font-weight: var(--w-semibold); letter-spacing: var(--track-caps); text-transform: uppercase; color: var(--muted); }
+  /* "+ New project" is the kit .link-add (§C2, §B1.2 `.m2-addp`): accent 12/18, padding 6px 10px, underline on hover. */
   #page-host > #settings-modal.as-page #pf-navlist .pfv-ni-add { height: auto; padding: 6px 10px; justify-content: flex-start; color: var(--accent); font-size: var(--t-sm); line-height: var(--lh-sm); }
   #page-host > #settings-modal.as-page #pf-navlist .pfv-ni-add:hover { background: transparent; text-decoration: underline; text-underline-offset: 2px; }
   #page-host > #settings-modal.as-page .pfv-lock { flex: none; }
   #page-host > #settings-modal.as-page #pf-navlist .pfv-lock { color: var(--muted); }
 
-  /* The head (§B1.4): the name and its containment chip (the kit's .chip .chip-box, §C5) over the agent line (13/20 --muted, the model in mono
-     12/18), then Start session, the ⋯ or Duplicate…, a divider and Esc ✕. Its box, columns, title, description, actions and divider are the
-     shared head rules (the .set-head ones, above); only the title row is the profile page's. New profile and Duplicate (pfv-new.js) draw the
-     same element (the kit's h1.page-title and p.page-desc, 18/24 and 13/20, as every head) with the title and the line alone, then Esc ✕ with no divider. */
-  /* The title row (§B1.4 `.m2-titlerow`): the name, then the chip, 8px apart. */
+  /* The head (§B1.4, #414 spec §8): the name over the project's folder (.pfv-folder below; no box/host chip, #340), then Start session, the ⋯ or
+     Duplicate…, a divider and Esc ✕. Its box, columns, title, description, actions and divider are the shared head rules (the .set-head ones,
+     above); only the title row is the project page's. New profile and Duplicate (pfv-new.js) draw the same element (the kit's h1.page-title
+     and p.page-desc, 18/24 and 13/20, as every head) with the title and the line alone, then Esc ✕ with no divider. */
+  /* The title row (§B1.4 `.m2-titlerow`): the name. */
   #page-host > #settings-modal.as-page #pfv .pfv-title { display: flex; align-items: center; gap: 8px; }
   #page-host > #settings-modal.as-page #pfv .pfv-dots { display: block; flex: none; }
   #page-host > #settings-modal.as-page #pfv .pfv-more { position: relative; }
@@ -3723,19 +3760,44 @@
   #page-host > #settings-modal.as-page #pfv .pfv-err { margin-bottom: 16px; font-size: var(--t-sm); color: var(--red); }
   #page-host > #settings-modal.as-page #pfv .pfv-err:first-child { margin-top: var(--sp-6); }
 
-  /* The sheet (§B2): one card of seven blocks (the kit's .card: --panel, --r-card; Advanced is the seventh), each a row of three columns: the label
+  /* The sheet (§B2): one card of blocks (the kit's .card: --panel, --r-card; the project page has four: Folder, Access, Claude login and More settings), each a row of three columns: the label
      (132px), the plain-words value and, beside it, Edit. It does not clip (overflow stays visible): the "+ Add" picker of a block in edit hangs out
      of the card. A block in edit is a card of its own (§B3), between the blocks before it and the blocks after it, 12px from each ("Gap between
      the three cards = body gap"). */
   #page-host > #settings-modal.as-page #pfv .pfv-sheet-h { margin-bottom: 10px; font-size: var(--t-lg); line-height: var(--lh-lg); font-weight: 600; }
   #page-host > #settings-modal.as-page #pfv .pfv-sheet { background: var(--panel); border-radius: var(--r-card); }
   #page-host > #settings-modal.as-page #pfv .pfv-sheet + .pfv-sheet { margin-top: 12px; }
-  /* What Host would reach instead, on a box profile (profilepage.js pfvDrawHostAlt): a card of its own under the sheets, closed until the native
-     summary is opened. The block inside is the sheet's own block, so it takes the sheet's three columns. */
-  #page-host > #settings-modal.as-page #pfv .pfv-hostalt { margin-top: 12px; background: var(--panel); border-radius: var(--r-card); }
-  #page-host > #settings-modal.as-page #pfv .pfv-hostalt > summary { padding: 14px 20px; font-size: var(--t-md); font-weight: 500; color: var(--muted); cursor: pointer; border-radius: var(--r-card); }
-  #page-host > #settings-modal.as-page #pfv .pfv-hostalt > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-  #page-host > #settings-modal.as-page #pfv .pfv-hostalt[open] > summary { border-bottom: 1px solid var(--line); border-radius: var(--r-card) var(--r-card) 0 0; }
+  /* The project's folder under its name (spec §8, mock-D4): machine text, 12/18 mono, muted, cut short on one line like the name. */
+  #page-host > #settings-modal.as-page #pfv .pfv-folder { margin-top: 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 400 var(--t-sm)/var(--lh-sm) var(--font-mono); color: var(--muted); }
+  /* Settings · Came home (N) (spec §8, §19: no kit tab, mock-D4/D9): a row of text tabs on a 1px rule, the lit one in --fg with a 2px accent
+     underline sitting on the rule. 18px under it before the sheet. */
+  #page-host > #settings-modal.as-page #pfv .pfv-tabs { display: flex; gap: 22px; margin-bottom: 18px; border-bottom: 1px solid var(--line); }
+  #page-host > #settings-modal.as-page #pfv .pfv-tab { position: relative; margin-bottom: -1px; padding: 0 0 10px; border: 0; border-bottom: 2px solid transparent; background: none; color: var(--muted); font: 500 var(--t-md)/20px var(--font-ui); cursor: pointer; }
+  #page-host > #settings-modal.as-page #pfv .pfv-tab:hover { color: var(--fg); }
+  #page-host > #settings-modal.as-page #pfv .pfv-tab.on { color: var(--fg); border-bottom-color: var(--accent); }
+  #page-host > #settings-modal.as-page #pfv .pfv-tab:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: var(--r-chip); }
+  #page-host > #settings-modal.as-page #pfv .pfv-tabpanel { min-width: 0; }
+  /* The Came home tab's panels: the first sits right under the tabs. */
+  #page-host > #settings-modal.as-page #pfv .pfv-tabpanel > .pfv-came > .pfv-came-sec:first-child { margin-top: 0; }
+  /* The Access rows and the shown More settings (mock-D4, D5): one line per grant or setting, a 136px kind column ("Folders it can read" on one
+     line), the value beside it, 10px between rows; a long value wraps under itself. */
+  #page-host > #settings-modal.as-page #pfv .pfv-arows { display: grid; gap: 10px; }
+  #page-host > #settings-modal.as-page #pfv .pfv-arow { display: grid; grid-template-columns: 136px minmax(0, 1fr); column-gap: 16px; align-items: start; }
+  #page-host > #settings-modal.as-page #pfv .pfv-ak { font-size: var(--t-sm); line-height: 20px; color: var(--muted); }
+  #page-host > #settings-modal.as-page #pfv .pfv-av { display: grid; gap: 2px; min-width: 0; }
+  #page-host > #settings-modal.as-page #pfv .pfv-aval { font-weight: 500; line-height: 20px; overflow-wrap: anywhere; }
+  #page-host > #settings-modal.as-page #pfv .pfv-aval .pfv-tag { margin-left: 2px; vertical-align: 1px; }
+  #page-host > #settings-modal.as-page #pfv .pfv-asub { display: block; font-size: var(--t-sm); font-weight: 400; color: var(--muted); }
+  /* More settings closed: the one muted line of what is inside (mock-D4). */
+  #page-host > #settings-modal.as-page #pfv .pfv-more-sum { font-size: var(--t-sm); line-height: var(--lh-sm); color: var(--muted); }
+  #page-host > #settings-modal.as-page #pfv .pfv-act > .pfv-more-btn { margin-top: -2px; }
+  /* More settings in edit: its parts (Agent, Private copy, Advanced, Never run on Host), each under a small heading, 24px apart. */
+  #page-host > #settings-modal.as-page #pfv .pfv-msec { display: grid; gap: var(--sp-4); }
+  #page-host > #settings-modal.as-page #pfv .pfv-msec + .pfv-msec { margin-top: 8px; padding-top: 16px; border-top: 1px solid var(--line); }
+  #page-host > #settings-modal.as-page #pfv .pfv-msec-h { font-size: var(--t-sm); line-height: var(--lh-sm); font-weight: 600; color: var(--muted); }
+  /* The box VM cannot give a box the copy location (#383): the line under the field. */
+  #page-host > #settings-modal.as-page #pfv .pfv-vmline { margin-top: 4px; font-size: var(--t-sm); line-height: var(--lh-sm); color: var(--red); }
+  #page-host > #settings-modal.as-page #pfv .pfv-vmline[hidden] { display: none; }
 
   /* Kept from boxes (keptview.js): what boxed agents wrote outside the repo, one row per folder under the sheet. Box-chosen names, so
      long ones wrap anywhere instead of widening the page. */
@@ -3795,16 +3857,15 @@
   #page-host > #settings-modal.as-page #pfv .pfv-red { color: var(--red); }
   #page-host > #settings-modal.as-page #pfv .pfv-red + .pfv-sub { margin-top: 2px; }
   #page-host > #settings-modal.as-page #pfv .pfv-empty { line-height: 20px; color: var(--muted); }
-  #page-host > #settings-modal.as-page #pfv .pfv-stmt-act { margin-top: 12px; }
 
   /* A grant is a row: kind, name (and its tag), scope in words (§B2 `.m2-rows`: a 72px kind column (52px in a narrow container), the value, a 196px status column, 16px between columns and
-     10px between rows). Three tracks only: an empty fourth one would still cost a 16px gap in every read row. Remove / Undo and the "Set in ..."
-     note of a row in edit sit in column 4, the implicit auto track, which exists only on those rows. The narrow steps below put them back in
+     10px between rows). Three tracks only: an empty fourth one would still cost a 16px gap in every read row. Remove / Undo
+     of a row in edit sit in column 4, the implicit auto track, which exists only on those rows. The narrow steps below put them back in
      column 3 (863px) or under the content (440px). The kind word, the status and the mono part are the frame's 12/18 `t-sm` lines (the value
      line around the mono part stays 20px). */
   #page-host > #settings-modal.as-page #pfv .pfv-rows { display: grid; gap: 10px; }
   #page-host > #settings-modal.as-page #pfv .pfv-row { display: grid; grid-template-columns: 72px minmax(0, 1fr) 196px; column-gap: 16px; align-items: start; }
-  #page-host > #settings-modal.as-page #pfv .pfv-row > .pfv-rmbtn, #page-host > #settings-modal.as-page #pfv .pfv-row > .pfv-inote { grid-column: 4; grid-row: 1; }
+  #page-host > #settings-modal.as-page #pfv .pfv-row > .pfv-rmbtn { grid-column: 4; grid-row: 1; }
   #page-host > #settings-modal.as-page #pfv .pfv-k { font-size: var(--t-sm); line-height: var(--lh-sm); color: var(--muted); }
   /* The kind column is 72px: a 14px glyph, 6px, and the longest word (Domain, GitHub). A kind word with no glyph is indented the glyph's 20px, so every
      word in the card starts on one line (#168 G1). The glyph is drawn only from a row's declared kindId. */
@@ -3818,9 +3879,6 @@
   #page-host > #settings-modal.as-page #pfv .pfv-mono { font-family: var(--font-mono); font-size: var(--t-sm); }
   #page-host > #settings-modal.as-page #pfv .pfv-nm .pfv-mono { line-height: var(--lh-sm); }
   #page-host > #settings-modal.as-page #pfv .pfv-tag { display: inline-flex; align-items: center; height: 17px; padding: 0 5px; border-radius: var(--r-chip); box-shadow: inset 0 0 0 1px rgba(240, 106, 106, .55); color: var(--red); font-size: var(--t-xs); font-weight: 600; letter-spacing: .02em; }
-  #page-host > #settings-modal.as-page #pfv .pfv-applies { display: inline-flex; align-items: center; height: 17px; padding: 0 5px; margin-left: 6px; border-radius: var(--r-chip); box-shadow: inset 0 0 0 1px var(--line); color: var(--muted); font-size: var(--t-xs); font-weight: 400; letter-spacing: .02em; }
-  /* In a block label (a flex column) the tag would stretch to the 132px column: keep it a chip at the start, flush with the name. */
-  #page-host > #settings-modal.as-page #pfv .pfv-label > .pfv-applies { align-self: flex-start; margin-left: 0; }
   #page-host > #settings-modal.as-page #pfv .pfv-miss { color: var(--red); }
   #page-host > #settings-modal.as-page #pfv .pfv-tnote { margin-top: 12px; font-size: var(--t-sm); color: var(--muted); }
   /* + Add access / + Add folder or domain is the kit's .link-add.t-sm (§C2): 400 12/18, no padding, no radius (the .pfv-link look above is the
@@ -3830,6 +3888,8 @@
   /* Paste a setup-token (the Agent block with no Claude token for a box): the same link as + Add, and the slot the paste form opens in. */
   #page-host > #settings-modal.as-page #pfv .pfv-token { display: block; width: fit-content; margin-top: 10px; padding: 0; border-radius: 0; font: 400 var(--t-sm)/var(--lh-sm) var(--font-ui); }
   #page-host > #settings-modal.as-page #pfv .pfv-token-slot { margin-top: 8px; max-width: 460px; }
+  /* In the Claude login line (spec §8: "… a box has no login · Paste a token"): the link is the line's last words, not a line of its own. */
+  #page-host > #settings-modal.as-page #pfv .pfv-main > .pfv-token { display: inline; margin-top: 0; font: inherit; }
   #page-host > #settings-modal.as-page #pfv .pfv-token-slot:empty { display: none; }
 
   /* Branches that did not come home: today's amber chip and rows (the old list and form). */
@@ -3844,11 +3904,9 @@
   #page-host > #settings-modal.as-page #pfv .pfv-nh-act { justify-self: start; }
   #page-host > #settings-modal.as-page #pfv .pfv-nh-row .btn { justify-self: start; margin-top: 4px; }
 
-  /* Advanced (§B2): a normal block, the seventh of the card, with no collapse. Its label carries the count under the name (§A2 `.m2-advst`: 12/18,
+  /* More settings (§B2, Advanced in the mockup): a normal block, the last of the card, with no collapse. Its label carries the count under the name (§A2 `.m2-advst`: 12/18,
      --muted, 400, in the label's column); with nothing set the helper is its value, with something set the list of what is. */
-  #page-host > #settings-modal.as-page #pfv .pfv-advst { font-size: var(--t-sm); line-height: var(--lh-sm); font-weight: 400; color: var(--muted); }
   #page-host > #settings-modal.as-page #pfv .pfv-muted { color: var(--muted); font-weight: 400; }
-  #page-host > #settings-modal.as-page #pfv .pfv-adv-sum { font-size: var(--t-sm); color: var(--muted); }
   #page-host > #settings-modal.as-page #pfv .pfv-dl { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); gap: 8px 16px; font-size: var(--t-md); }
   #page-host > #settings-modal.as-page #pfv .pfv-dl dt { color: var(--muted); }
   #page-host > #settings-modal.as-page #pfv .pfv-dl dd .pfv-muted { margin-left: 8px; }
@@ -3916,8 +3974,6 @@
   #page-host > #settings-modal.as-page #pfv .pfv-card-d { grid-column: 2; font-size: var(--t-sm); line-height: var(--lh-sm); color: var(--muted); }
   #page-host > #settings-modal.as-page #pfv .pfv-chip-word { display: inline-flex; align-items: center; height: 18px; padding: 0 6px; border-radius: var(--r-chip); background: var(--raise); color: var(--muted); font: 500 var(--t-sm)/1 var(--font-ui); }
   #page-host > #settings-modal.as-page #pfv .pfv-okdot { display: inline-block; width: 6px; height: 6px; margin-right: 6px; border-radius: 50%; background: var(--ok); vertical-align: 1px; }
-  #page-host > #settings-modal.as-page #pfv .pfv-refuse { max-width: 440px; margin-top: 12px; font-size: var(--t-sm); color: var(--red); }
-  #page-host > #settings-modal.as-page #pfv .pfv-refuse .pfv-link { font-size: var(--t-sm); }
   /* Network: one switch, its consequence under it. */
   /* The page's checkboxes (Bring work home automatically, the Network switch, a GitHub permission, an Advanced option) stay real inputs and take
      the kit's .check-box look (§C6, restated as the spawn form's do above): 14px, a --muted ring on --bg, accent and a tick when checked, the words
@@ -3963,7 +4019,6 @@
   #page-host > #settings-modal.as-page #pfv .pfv-removed .pfv-act-link { display: none; }
   #page-host > #settings-modal.as-page #pfv .pfv-removed .pfv-tag { color: var(--muted); box-shadow: inset 0 0 0 1px var(--line); }
   #page-host > #settings-modal.as-page #pfv .pfv-removed .c-red { color: var(--muted); }
-  #page-host > #settings-modal.as-page #pfv .pfv-inote { font-size: var(--t-sm); line-height: 20px; color: var(--muted); }
   #page-host > #settings-modal.as-page #pfv .pfv-row > .pfv-field, #page-host > #settings-modal.as-page #pfv .pfv-row > .pfv-rowfields { grid-column: 2 / 4; }
   #page-host > #settings-modal.as-page #pfv .pfv-rowedit { grid-column: 2 / -1; margin-top: 12px; padding: 14px 0 4px; border-top: 1px solid var(--line); }
   #page-host > #settings-modal.as-page #pfv .pfv-perms { display: grid; justify-items: start; }
@@ -4036,6 +4091,11 @@
   #page-host > #settings-modal.as-page #pfv .pfv-st-invalid { color: var(--red); }
   #page-host > #settings-modal.as-page #pfv .pfv-st-nudge { color: var(--fg); }
   #page-host > #settings-modal.as-page #pfv .pfv-fnote { font-size: var(--t-sm); color: var(--muted); }
+  /* The D9 question (keephosts.js, kit.css .keep-panel) sits under the form in its column, 560px at most like the form; its slot is nothing
+     while there is no question. The failed-ask line is the same slot's muted line. */
+  #page-host > #settings-modal.as-page #pfv .pfv-keep { min-width: 0; max-width: 560px; }
+  #page-host > #settings-modal.as-page #pfv .pfv-keep:empty { display: none; }
+  #page-host > #settings-modal.as-page #pfv .pfv-keep:not(:empty) { margin-top: 16px; }
   /* "Save as host…": a way into losing the container, so red text on a clear button, never a red fill (the mockup's). It is the same Save (.btn
      .btn-primary): this rule outranks the kit's fill, weight and hover, weighs 500 like a secondary, and rings the button's own 1px border (the
      kit's .btn-danger way) where the old page button, which had no border, drew an inset shadow. */
@@ -4055,6 +4115,11 @@
      two tier cards and the hints of an open block (the .pfv-field, .pfv-choice, .pfv-card rules above); only its frame and footer are its own. */
   #page-host > #settings-modal.as-page #pfv .pfv-newcard { max-width: 488px; padding: 22px 24px; background: var(--panel); border-radius: var(--r-card); }
   #page-host > #settings-modal.as-page #pfv .pfv-newfoot { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 24px; }
+  /* New project (mock-D8): "Name: <slug>" sits under the Folder field as part of it, not a field of its own (the card's 16px gap is taken back);
+     the link is the line's own size, not the 500 13px of a block's links. Nothing there until there is a folder: no empty grid row. */
+  #page-host > #settings-modal.as-page #pfv .pfn-namebox:empty { display: none; }
+  #page-host > #settings-modal.as-page #pfv .pfn-name { margin: -10px 0 0; }
+  #page-host > #settings-modal.as-page #pfv .pfn-name .pfv-link { padding: 0; font: 400 var(--t-sm)/var(--lh-sm) var(--font-ui); }
   #page-host > #settings-modal.as-page #pfv .pfv-dupfoot { align-items: center; margin-top: 20px; }
   #page-host > #settings-modal.as-page #pfv .pfv-newafter { max-width: 488px; margin-top: 14px; font-size: var(--t-sm); color: var(--muted); }
   #page-host > #settings-modal.as-page #pfv .pfv-dup-h { margin-top: 30px; }
@@ -4075,7 +4140,7 @@
   @container (max-width: 863px) {
     #page-host > #settings-modal.as-page #pfv .pfv-row { grid-template-columns: 72px minmax(0, 1fr) auto; }
     #page-host > #settings-modal.as-page #pfv .pfv-row > .pfv-scope { grid-column: 2; margin-top: 2px; }
-    #page-host > #settings-modal.as-page #pfv .pfv-row > .pfv-rmbtn, #page-host > #settings-modal.as-page #pfv .pfv-row > .pfv-inote { grid-column: 3; grid-row: 1; }
+    #page-host > #settings-modal.as-page #pfv .pfv-row > .pfv-rmbtn { grid-column: 3; grid-row: 1; }
     #page-host > #settings-modal.as-page #pfv .pfv-row > .pfv-field, #page-host > #settings-modal.as-page #pfv .pfv-row > .pfv-rowfields, #page-host > #settings-modal.as-page #pfv .pfv-row > .pfv-kv { grid-column: 2; }
   }
 
@@ -4092,7 +4157,7 @@
     #page-host > #settings-modal.as-page #pfv .pfv-block { grid-template-columns: minmax(0, 1fr) auto; row-gap: 8px; }
     #page-host > #settings-modal.as-page #pfv .pfv-label { grid-column: 1; grid-row: 1; }
     #page-host > #settings-modal.as-page #pfv .pfv-act { grid-column: 2; grid-row: 1; flex-direction: row; align-items: center; gap: 8px; }
-    #page-host > #settings-modal.as-page #pfv .pfv-body, #page-host > #settings-modal.as-page #pfv .pfv-adv-body { grid-column: 1 / -1; grid-row: 2; }
+    #page-host > #settings-modal.as-page #pfv .pfv-body { grid-column: 1 / -1; grid-row: 2; }
     /* A block in edit: the foot follows the form straight (the form's own 18px is the space; the grid's 8px row gap is not added to it). */
     #page-host > #settings-modal.as-page #pfv .pfv-editing > .pfv-foot { margin-top: -8px; }
     /* A row's track may be narrower than its longest word, and a path or an id breaks anywhere rather than run out of the page. */
@@ -4107,8 +4172,7 @@
     #page-host > #settings-modal.as-page #pfv .pfv-k .ui-icon { display: none; }
     #page-host > #settings-modal.as-page #pfv .pfv-k:not(.has-ic) { padding-left: 0; }
     #page-host > #settings-modal.as-page #pfv .pfv-row > .pfv-rmbtn { grid-column: 2; grid-row: auto; justify-self: end; }
-    #page-host > #settings-modal.as-page #pfv .pfv-row > .pfv-inote { grid-column: 2; grid-row: auto; }
-    #page-host > #settings-modal.as-page #pfv .pfv-kv, #page-host > #settings-modal.as-page #pfv .pfv-dl { grid-template-columns: minmax(0, 1fr); }
+    #page-host > #settings-modal.as-page #pfv .pfv-kv, #page-host > #settings-modal.as-page #pfv .pfv-dl, #page-host > #settings-modal.as-page #pfv .pfv-arow { grid-template-columns: minmax(0, 1fr); }
     #page-host > #settings-modal.as-page #pfv .pfv-choice { grid-template-columns: minmax(0, 1fr); }
     #page-host > #settings-modal.as-page #pfv .pfv-foot { flex-wrap: wrap; }
     #page-host > #settings-modal.as-page #pfv .pfv-status { flex: 1 0 100%; }

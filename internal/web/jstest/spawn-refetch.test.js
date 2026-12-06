@@ -40,7 +40,7 @@ test("openSpawnDialog is async and refetches profiles before opening", () => {
 test("openSpawnDialog says so when the refresh failed, and clears it otherwise", () => {
   const { text } = body("openSpawnDialog");
   const open = text.indexOf('openDialog("spawn-modal")');
-  const err = text.search(/setDialogError\("spawn-modal",\s*fresh\s*\?\s*""\s*:\s*"Could not refresh profiles/);
+  const err = text.search(/setDialogError\("spawn-modal",\s*fresh\s*\?\s*""\s*:\s*"Could not refresh projects/);
   assert.ok(err > open, 'setDialogError("spawn-modal", …) must follow openDialog');
   assert.match(text, /showing the settings loaded earlier\. Reopen to retry\./);
 });
@@ -59,6 +59,21 @@ test("loadProfiles reports success/failure and keeps the picked profile", () => 
   const rebuild = text.indexOf(".replaceChildren(");
   assert.ok(keep >= 0 && keep < rebuild, "capture #agent value before the rebuild");
   assert.match(text, /profiles\.some\(\(p\) => p\.name === prev\)/);
+});
+
+test("loadProfiles fills #agent with a Projects and a Templates optgroup from pfGroups (behaviour: projects-lists.test.js)", () => {
+  const { text } = body("loadProfiles");
+  assert.match(text, /pfGroups\(profiles,/);
+  assert.match(text, /createElement\("optgroup"\)/);
+  assert.match(text, /PF_PROJECTS/);
+  assert.match(text, /PF_TEMPLATES/);
+  assert.match(body("spawnAdoptProfile").text, /pfKind\(prof,/);
+});
+
+test("the spawn dialog's select is labelled Start from, the phone's hint says project", () => {
+  assert.match(HTML, /<label for="agent">Start from<\/label>/);
+  assert.match(HTML, /id="agent-seg" data-value="" role="group" aria-label="Start from"/);
+  assert.match(HTML, /Defaults come from the project \(Settings ⚙\)\. Anything\s+you change here applies to this run only\./);
 });
 
 test("saveProfile surfaces a failed profile reload", () => {

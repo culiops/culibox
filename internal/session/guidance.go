@@ -122,16 +122,19 @@ func credGuidance(bs config.Bindings) string {
 const hostCredLine = "This session runs on the host, not in a box: these are the default credentials, not a limit. Use them, not this machine's own logins."
 
 // hostNoPushLine is added to a Host note whose GitHub binding cannot push: the
-// user's way to a push is this machine's own login (#375).
+// user's way to a push is this machine's own login (#375). A Host start uses it
+// by default when this machine has one (#414 D8), and New session offers no
+// GitHub choice without one, so the way there is to sign in on this machine.
 func hostNoPushLine(contents string) string {
 	if contents == "" {
 		contents = "none"
 	}
-	return "GitHub refuses a push through the GitHub binding (contents: " + contents + "); to push from Host, the user can start a session with \"Use this machine's login\" for GitHub."
+	return "This project's GitHub binding is read only (contents: " + contents + "), so git push from this Host session fails. CuliBox uses the user's own GitHub login on Host when this machine has one: the user can sign in on this machine (gh auth login) if they have not, then start a new session."
 }
 
-// hostOwnLoginLine names the kinds the user took from this machine's own login
-// for this session (own: "github" / "aws").
+// hostOwnLoginLine names the kinds this session takes from this machine's own
+// login (own: "github" / "aws"), whether the user picked them or CuliBox did by
+// default (#414 D8), so it does not say who chose.
 func hostOwnLoginLine(own []string) string {
 	var labels []string
 	for _, k := range own {
@@ -142,7 +145,7 @@ func hostOwnLoginLine(own []string) string {
 			labels = append(labels, "AWS")
 		}
 	}
-	return "Exception to that, for this session only: for " + strings.Join(labels, " and ") + " the user chose this machine's own login, so use it."
+	return "Exception to that, for this session only: for " + strings.Join(labels, " and ") + ", use this machine's own login."
 }
 
 // hostCredGuidance is credGuidance for a bound Host session: the same note and

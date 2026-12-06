@@ -134,7 +134,7 @@ test("credRoleName is the part after role/ in an ARN", () => {
 test("value rows: referenced-by and updated text", () => {
   assert.strictEqual(valueRefsText([]), "nothing");
   assert.strictEqual(valueRefsText(["static_tokens/sentry"]), "token sentry");
-  assert.strictEqual(valueRefsText(["github_apps/bot", "accounts/coding.token_secret", "agents/ops.secrets"]), "GitHub App bot, account coding, profile ops");
+  assert.strictEqual(valueRefsText(["github_apps/bot", "accounts/coding.token_secret", "agents/ops.secrets"]), "GitHub App bot, account coding, project ops");
   assert.strictEqual(valueRefsText(["something/else"]), "something/else");
   assert.strictEqual(valueUpdatedText("2026-10-14T09:00:00Z"), "2026-10-14");
   assert.strictEqual(valueUpdatedText(null), "");
@@ -289,7 +289,7 @@ test("awsErrText: rate limit, no broker, exists, in_use, plain", () => {
   assert.match(awsErrText({ status: 409, code: "no_broker", message: "x" }), /no AWS signer/i);
   assert.match(awsErrText({ status: 409, code: "exists", message: "dup" }), /already exists/);
   assert.match(awsErrText({ status: 409, code: "seed", message: "x" }), /config\.json/);
-  assert.strictEqual(awsErrText({ status: 409, code: "in_use", message: "x", body: { used_by: ["p1", "p2"] } }), "Used by profile p1, p2. Remove it there first.");
+  assert.strictEqual(awsErrText({ status: 409, code: "in_use", message: "x", body: { used_by: ["p1", "p2"] } }), "Used by project p1, p2. Remove it there first.");
   assert.strictEqual(awsErrText({ status: 400, message: "bad region" }), "bad region");
   assert.strictEqual(awsErrText(null), "Something went wrong");
 });
@@ -448,8 +448,8 @@ test("credErrText: specific refusals read in words, the server's sentence otherw
   assert.match(credErrText({ status: 409, code: "store_missing", message: "x" }, "token"), /not created yet/);
   assert.strictEqual(credErrText({ status: 413, message: "the value is larger than 64 KiB" }, "value"), "the value is larger than 64 KiB");
   assert.strictEqual(credErrText({ status: 409, code: "in_use", message: "x", body: { used_by: ["static_tokens/sentry", "agents/p.secrets"] } }, "value"),
-    "Still used by token sentry, profile p. Remove those first.");
-  assert.strictEqual(credErrText({ status: 409, code: "in_use", message: "x", body: { used_by: ["p1"] } }, "token"), "Used by profile p1. Remove it there first.");
+    "Still used by token sentry, project p. Remove those first.");
+  assert.strictEqual(credErrText({ status: 409, code: "in_use", message: "x", body: { used_by: ["p1"] } }, "token"), "Used by project p1. Remove it there first.");
   assert.strictEqual(credErrText({ status: 400, message: "the value is empty" }, "token"), "the value is empty");
   assert.strictEqual(credErrText(null, "token"), "Something went wrong");
 });
@@ -993,7 +993,7 @@ test("Add GitHub offers a token or an App side by side", () => {
   assert.deepStrictEqual(GH_ROUTE_CHOICES.map((c) => c.id), ["pat", "app"]);
   assert.deepStrictEqual(GH_ROUTE_CHOICES.map((c) => c.title), ["Personal access token \u2014 simple", "GitHub App \u2014 safer"]);
   assert.strictEqual(GH_ROUTE_CHOICES[0].line, "One token you create on github.com. The agent can read it; it is long-lived and not revoked when the session ends.");
-  assert.strictEqual(GH_ROUTE_CHOICES[1].line, "CuliBox mints 1-hour tokens limited to each profile's repositories and permissions. A few more minutes to set up.");
+  assert.strictEqual(GH_ROUTE_CHOICES[1].line, "CuliBox mints 1-hour tokens limited to each project's repositories and permissions. A few more minutes to set up.");
 });
 
 test("the PAT suggestion names the minimal fine-grained setup, and the N3 warning is unchanged", () => {
@@ -1295,7 +1295,7 @@ test("rowSaveState: a stale acknowledgement stops orig.full_access counting unti
   assert.deepStrictEqual(rowSaveState({ mode: "sso_direct", gate: g, orig, ackStale: true, fullAck: true }), { canSave: true, needsAck: false });
 });
 
-// --- "Use in profile…": which profiles may take a connection, the body that adds it, the line that names the access ---
+// --- "Use in project…": which profiles may take a connection, the body that adds it, the line that names the access ---
 
 test("credAWSActions: use is offered for an ok AWS entry, config.json ones included, and for nothing else", () => {
   assert.strictEqual(credAWSActions({ kind: "aws", status: "ok", source: "web" }).use, true);
@@ -1319,7 +1319,7 @@ test("credAWSActions: signin is offered for an ok AWS entry that is not signed i
   assert.strictEqual(credAWSActions(null).signin, false);
 });
 
-test("credUseChoices: only an editable Box profile that is not at its limit is ok, each other one says why", () => {
+test("credUseChoices: an editable profile that is not at its limit is ok (Host too: the save moves it to Box), each other one says why", () => {
   const conns = (n) => Array.from({ length: n }, (_, i) => "c" + i);
   const profiles = [
     { name: "p6", source: "runtime", runtime: "box", aws_connections: conns(16) },
@@ -1332,7 +1332,7 @@ test("credUseChoices: only an editable Box profile that is not at its limit is o
   ];
   assert.deepStrictEqual(credUseChoices(profiles, { name: "sandbox" }), [
     { name: "p1", ok: true, why: "" },
-    { name: "p2", ok: false, why: "runs on this machine; set it to Box on its page first" },
+    { name: "p2", ok: true, why: "" },
     { name: "p3", ok: false, why: "set in the config file" },
     { name: "p4", ok: false, why: "already uses it" },
     { name: "p5", ok: false, why: "has an old-style AWS setting; move it to a connection first" },
@@ -1344,6 +1344,13 @@ test("credUseChoices: only an editable Box profile that is not at its limit is o
   assert.strictEqual(credUseChoices([{ name: "a", source: "config", aws_connections: ["sandbox"] }], { name: "sandbox" })[0].why, "already uses it");
   // 15 is not at the limit.
   assert.strictEqual(credUseChoices([{ name: "a", source: "runtime", runtime: "box", aws_connections: conns(15) }], { name: "sandbox" })[0].ok, true);
+});
+
+test("credBindBody: a Host project gets Box in the same body; a Box one keeps it", () => {
+  assert.strictEqual(credBindBody({ name: "p", runtime: "host" }, "s").runtime, "box");
+  assert.deepStrictEqual(credBindBody({ name: "p", runtime: "host", default_cwd: "/h/x", rev: "r" }, "s"), { name: "p", runtime: "box", default_cwd: "/h/x", aws_connections: ["s"] });
+  assert.strictEqual(credBindBody({ name: "p", runtime: "box" }, "s").runtime, "box");
+  assert.strictEqual(credBindBody({ name: "p" }, "s").runtime, "box");
 });
 
 test("credBindBody: the doc without rev and schema, the connection appended once, the tier written when the doc names none", () => {

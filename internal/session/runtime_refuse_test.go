@@ -98,7 +98,7 @@ type hostBlockLauncher struct {
 func (l hostBlockLauncher) HostBlockFor(string) (string, error) { return l.reason, nil }
 
 func TestSpawnHostRefusedByHostBlock(t *testing.T) {
-	const reason = "this profile is set to box only"
+	const reason = "this project is set to never run on Host"
 	l := hostBlockLauncher{tieredLauncher: tieredLauncher{argv: []string{"sh", "-c", "sleep 30"}, runtime: config.RuntimeBox}, reason: reason}
 	m := NewManager(l, nil, 1<<16, time.Minute)
 	boxes := &fakeBoxes{}
@@ -130,7 +130,7 @@ func TestSpawnHostRefusedByHostBlock(t *testing.T) {
 // own tier resolves to host, and an instance with no box layer at all (the tier
 // is host there), are both refused with the reason, never started.
 func TestSpawnHostBlockHoldsWithoutAnExplicitRuntime(t *testing.T) {
-	const reason = "this profile is set to box only"
+	const reason = "this project is set to never run on Host"
 	check := func(t *testing.T, m *Manager) {
 		t.Helper()
 		s, err := m.Spawn(launcher.SpawnSpec{Agent: "p", Cwd: t.TempDir()})

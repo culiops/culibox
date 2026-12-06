@@ -48,10 +48,10 @@ const ICON_RESOURCE = iconMapOf({
   files: "files", credential: "key-round", resource: "circle-dashed",
 });
 
-// The New session reach box's label column (G1 22-28), keyed by the row's declared `id` (reachRows). Files, Original, Work home,
-// Network and Account stay plain (G1 left-outs w, x, y, z), so they have no entry.
+// The New session reach box's label column (G1 22-28), keyed by the row's declared `id` (reachRows). Files, Original, Work home
+// and Account stay plain (G1's left-outs), so they have no entry. The Websites row (once Domains and Network) keeps Domains' globe.
 const ICON_REACH = iconMapOf({
-  aws: "cloud", github: "si:github", tokens: "key-round", reads: "folder", imports: "files", domains: "globe", store: "lock",
+  aws: "cloud", github: "si:github", tokens: "key-round", reads: "folder", imports: "files", websites: "globe", store: "lock",
 });
 
 // The tabs of a pane (G4 18-21).

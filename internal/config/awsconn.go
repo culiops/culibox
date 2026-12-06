@@ -151,7 +151,7 @@ func validateAWSConnBinding(a AgentConfig) error {
 		return nil
 	}
 	if a.Runtime != RuntimeBox {
-		return WithField("aws_connections", errors.New("aws_connections require runtime: box (set it explicitly); the host tier cannot contain credentials"))
+		return WithField("aws_connections", errors.New("aws_connections require runtime: box (set it explicitly)"))
 	}
 	if len(a.AWSConnections) > maxBoundAWSConnections {
 		return WithField("aws_connections", fmt.Errorf("aws_connections: at most %d entries, got %d", maxBoundAWSConnections, len(a.AWSConnections)))

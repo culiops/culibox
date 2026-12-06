@@ -74,3 +74,23 @@ test("the profile editor: the 'What's the difference?' summary and the egress ch
   assert.equal(declared(phone, "#pf-mode-diff summary", "min-height"), TAP);
   assert.equal(declared(phone, ".pf-check", "min-height"), TAP);
 });
+
+// #414 Task 14 (P1, spec §12): the phone's project editor says what the desktop says. Its credential blocks are no longer "boxed only"
+// (a Host project given one is saved as Box in the same save, pfAutoBox), the tier is "New session opens on", and the hints that said the
+// host tier refuses credentials or readable folders are gone with the refusal.
+test("the phone editor no longer says boxed only, Default containment or that the host tier cannot contain credentials", () => {
+  const html = read("index.html");
+  for (const gone of ["(boxed only)", "Default containment", "The host tier cannot contain credentials", "needs runtime: box"]) {
+    assert.ok(!html.includes(gone), "index.html still says " + gone);
+  }
+  for (const id of ["pf-awsc-hint", "pf-aws-hint", "pf-gh-hint", "pf-st-hint", "pf-context-hint"]) {
+    assert.ok(!html.includes('id="' + id + '"'), id + " is gone");
+    assert.ok(!read("app.js").includes('"' + id + '"'), "app.js no longer drives " + id);
+    assert.ok(!read("app.css").includes("#" + id), "app.css no longer styles " + id);
+  }
+});
+
+test("the phone editor's list groups and its D9 slot are styled inside the phone block", () => {
+  assert.ok(declared(phone, ".plist-grp", "text-transform"), "the Projects / Templates heading of the list");
+  assert.ok(declared(phone, "#pf-keep", "margin-top"), "the keep-websites question under AWS connections");
+});

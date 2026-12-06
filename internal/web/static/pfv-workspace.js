@@ -1,15 +1,17 @@
 "use strict";
 
-// The Workspace block's editor (spec 5.5): the folder (the shared folder picker, wspicker.js), how the
-// agent works on it ("Work in this folder" or "Work on a private copy") and, for a private copy, where
-// the copy is kept, which files of the repo it shares read-only and whether finished work comes home by
-// itself. What a save writes is profileedit.js's (pfvMergeBlock "workspace", through wmFieldsToSend);
-// this file draws the form, keeps what the user has typed and says what the client refuses before the
-// PUT. It registers itself with profilepage.js (pfvRegisterEditor), so it loads after it.
+// The project page's Folder editor (#414 spec §8) and the private-copy part of its More settings editor (spec 5.5). The Folder block
+// is the folder (the shared folder picker, wspicker.js) and where New session opens: Box (automatic: a private copy for a git repo,
+// else in place) or Host, Host off whenever the one preselect rule would pick Box anyway (pfHostLock), with the reason said. A
+// private copy's folder is the folder it copies (clone_of). The copy knobs (how it works on the folder, where the copy is kept,
+// which files of the repo it shares read-only, whether finished work comes home by itself and merges) are More settings' (spec
+// §8): pfv-advanced.js draws them with this file's pfwCopyDraw. What a save writes is profileedit.js's (pfvMergeBlock "folder", and
+// "more" through wmFieldsToSend); this file draws the forms, keeps what the user has typed and says what the client refuses before
+// the PUT. It registers the Folder editor with profilepage.js (pfvRegisterEditor), so it loads after it.
 //
 // Every top-level name here starts with pfw/PFW_ (the page scripts share one scope). Classic script:
 // profilepage.js's helpers (pfvMk, pfvReg, pfvCard, pfvChanged, pfvPaint, ...), workmode.js's rules (wm*),
-// profileform.js's contextPathsToText and the factory createWsPicker are globals read at call time.
+// profileform.js's contextPathsToText, pfHostLock and pfHostLockLine, and the factory createWsPicker are globals read at call time.
 //
 // The picker belongs to the form's nodes: each draw of the form builds a new one on the new input and the
 // framework releases the old one (rec.disposers) when the form is drawn again, closed or dropped. So a
@@ -27,7 +29,7 @@ const pfwCopyFields = (v) => ({ copyDir: v.copyDir, shareText: v.shareText, auto
 const pfwHome = () => (typeof window !== "undefined" && window.HOME_DIR) || "";
 const pfwUnavailable = () => (typeof cloneUnavailable === "string" ? cloneUnavailable : "");
 
-// pfwValues: the controls' starting values from the stored profile (the contract at the top of
+// pfwValues: the private-copy part's starting values from the stored profile (the contract at the top of
 // profileedit.js). A private copy's folder is clone_of and its own folder is default_cwd; for a profile
 // that works in its folder, default_cwd is the folder.
 function pfwValues(c) {
@@ -47,12 +49,23 @@ function pfwValues(c) {
   };
 }
 
-// pfwMergeValues: the values a save is built from: mergeAck is true only when the switch is on and the dialog the user
-// confirmed named the folder being saved (the folder is shared between the two ways of working, so it can change after the ack).
+// pfwFolderNow: the folder a save sends: the open Folder block's pending folder, else the one this block was opened with (r: More
+// settings' values), read the way pfaBin reads More's pending command. The Folder block edits the folder and goes into the same
+// save (merged last), so the merge dialog names this one and the ack is checked against it (#370: the ack names the repo the
+// dialog showed).
+function pfwFolderNow(r) {
+  const fb = typeof pfvState !== "undefined" ? pfvState.edits.folder : null;
+  const pending = fb && fb.values && typeof fb.values.folder === "string" ? fb.values.folder.trim() : "";
+  return pending !== "" ? pending : String(r.folder || "");
+}
+
+// pfwMergeValues: the workspace values a save is built from, with the folder the save sends (pfwFolderNow): mergeAck is true only
+// when the switch is on and the dialog the user confirmed named that folder (the Folder block can change it after the ack).
 function pfwMergeValues(rec) {
-  const v = Object.assign({}, rec.values);
-  v.mergeAck = wmMergeAcked(v.mergeHome, v.mergeAckRepo, v.folder);
-  delete v.mergeAckRepo;
+  const r = rec.values;
+  const folder = pfwFolderNow(r);
+  const v = { mode: r.mode, folder, copyDir: r.copyDir, shareText: r.shareText, autoReturn: r.autoReturn, mergeHome: r.mergeHome };
+  v.mergeAck = wmMergeAcked(r.mergeHome, r.mergeAckRepo, folder);
   return v;
 }
 
@@ -116,7 +129,7 @@ function pfwText(area, id) {
   return e;
 }
 
-// pfwFolderBox: a folder control, the one every place that asks for a folder on the profile page builds (the Workspace block
+// pfwFolderBox: a folder control, the one every place that asks for a folder on the profile page builds (the Folder block
 // here, the New profile and Duplicate page in pfv-new.js): the input and its dropdown, the shared picker (wspicker.js) on them,
 // and the field around them. rec.values.folder is the folder it starts with; o: {errKey, label, hint, placeholder, onPick}:
 // the key a refusal for it is drawn under, its label, the lines under it, a placeholder for an empty field, and what a pick, a
@@ -169,29 +182,15 @@ function pfwFolderBox(rec, o) {
   return box;
 }
 
-// pfwFolderField: the Workspace block's folder. The error key is the folder's own: clone_of when the folder is the one to copy,
-// default_cwd when the agent works in it.
-function pfwFolderField(rec, c, copy) {
-  return pfwFolderBox(rec, {
-    errKey: copy ? "clone_of" : "default_cwd", label: copy ? "Folder to copy" : "Folder", hint: [c.tier === "host" ? PFW_HINT_HOST : PFW_HINT_BOX],
-    onPick: (path) => pfwFolderChanged(rec, path),
-  });
-}
-
 // pfwModeField: the two ways of working on the folder, as cards.
-// card is wmCardState's answer. A private copy is a box's: where it cannot be chosen the card stays, off, with its reason and
-// Applies to Box (a host profile keeps the setting for the box). A profile that is stored as a copy keeps its card on, even
-// while the form is on the folder, so the way back is there.
+// card is wmCardState's answer. A private copy is a box's: where it cannot be chosen the card stays, off, with its reason. A
+// profile that is stored as a copy keeps its card on, even while the form is on the folder, so the way back is there.
 function pfwModeField(rec, copy, card, storedCopy) {
   const off = card.copyDisabled && !copy && !storedCopy;
   const mk = (key, mode, title, text) => {
     const desc = pfvMk("span", "pfv-card-d", text);
     const lines = [desc];
-    if (mode === "copy") {
-      // The tag sits in the description's line, after its words, where the card's grid has a place for it.
-      desc.append(" ", pfvAppliesTag("box"));
-      if (off) lines.push(pfvMk("span", "pfv-card-d", card.copyReason));
-    }
+    if (mode === "copy" && off) lines.push(pfvMk("span", "pfv-card-d", card.copyReason));
     return pfvCard(rec, key, {
       group: "pfv_mode", checked: copy === (mode === "copy"), disabled: mode === "copy" && off, title, chip: "", pick: () => pfwPickMode(rec, mode), lines,
     });
@@ -205,7 +204,34 @@ function pfwModeField(rec, copy, card, storedCopy) {
   return fs;
 }
 
-// pfwCopyFieldNodes: where the copy is kept, the files it shares read-only, and bring-work-home.
+// pfwVMCache: the box VM's answer for a copy location (#383, a Mac only: /api/clone/estimate's `vm`), per repo and location, for
+// this page load: {state: "loading" | "done", vm} where vm is null when the answer has none (not a Mac, or it failed).
+const pfwVMCache = new Map();
+
+// pfwCopyVM: the VM answer for a copy of `of` at `dir`, from the cache; the first ask of a pair sends a free-space-only estimate (it
+// reads nothing in the repo) and calls done(vm) once it has answered. null while there is nothing to say.
+function pfwCopyVM(of, dir, done) {
+  const repo = String(of || "").trim(), at = String(dir || "").trim();
+  if (!repo.startsWith("/") || !at.startsWith("/") || typeof api !== "function") return null;
+  const key = repo + "\n" + at;
+  const have = pfwVMCache.get(key);
+  if (have) return have.state === "done" ? have.vm : null;
+  const ent = { state: "loading", vm: null };
+  pfwVMCache.set(key, ent);
+  Promise.resolve(api("/api/clone/estimate", {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ of: repo, dir: at, free_only: true, git_bytes: 0, tree_bytes: 0 }),
+  })).then((got) => { ent.vm = got && got.vm && typeof got.vm === "object" ? got.vm : null; }, () => { ent.vm = null; })
+    .then(() => { ent.state = "done"; if (typeof done === "function") done(ent.vm); });
+  return null;
+}
+
+// pfwVMLine: the #383 line under the copy location when the box VM cannot give a box that folder ("" when it can, or nothing is known).
+function pfwVMLine(vm) {
+  return vm && vm.ok === false && typeof cdVMLine === "function" ? cdVMLine(vm) : "";
+}
+
+// pfwCopyFieldNodes: where the copy is kept (with the box VM's #383 line when it cannot share that folder), the files it shares
+// read-only, and bring-work-home.
 function pfwCopyFieldNodes(rec, storedCopy) {
   const v = rec.values;
   const ui = rec.ui;
@@ -214,7 +240,23 @@ function pfwCopyFieldNodes(rec, storedCopy) {
   dir.value = v.copyDir;
   pfvReg(rec, "copy-dir", dir);
   const dirBox = pfvFieldBox(rec, "default_cwd", "Where the copy is kept", dir, [storedCopy ? "CuliBox created it on the first session." : "CuliBox creates it on the first session."]);
-  dir.oninput = () => { v.copyDir = dir.value; dirBox.clear(); pfvPaint(); };
+  const vmLine = pfvMk("p", "pfv-vmline");
+  const paintVM = () => {
+    const text = pfwVMLine(pfwCopyVM(v.folder, v.copyDir, () => { if (pfvState.edits[rec.id] === rec) paintVM(); }));
+    vmLine.textContent = text;
+    vmLine.hidden = text === "";
+  };
+  let vmTimer = null;
+  dir.oninput = () => {
+    v.copyDir = dir.value;
+    dirBox.clear();
+    pfvPaint();
+    clearTimeout(vmTimer);
+    vmTimer = setTimeout(paintVM, 400);
+  };
+  rec.disposers.push(() => clearTimeout(vmTimer));
+  paintVM();
+  dirBox.append(vmLine);
   ui.copyInput = dir;
   const share = pfwText(true, "pfv-f" + ++pfvUid);
   share.value = v.shareText;
@@ -257,8 +299,9 @@ function pfwCopyFieldNodes(rec, storedCopy) {
   mcb.onchange = async () => {
     if (mcb.checked) {
       // Not on until the warning is confirmed: the dialog is modal, and the form stays as it was while it is open. It names the
-      // repo, so with no folder there is nothing to ask about: the box stays off (the folder field says what is missing).
-      const got = await wmMergeTurnOn(v.folder, cdAskMergeHome);
+      // repo the save sends (pfwFolderNow), so with no folder there is nothing to ask about: the box stays off (the folder field
+      // says what is missing).
+      const got = await wmMergeTurnOn(pfwFolderNow(v), cdAskMergeHome);
       v.mergeHome = got.mergeHome;
       v.mergeAckRepo = got.ackRepo;
       mcb.checked = got.mergeHome;
@@ -285,14 +328,18 @@ function pfwCopyFieldNodes(rec, storedCopy) {
   return out;
 }
 
-function pfwDraw(rec, c) {
+// pfwCopyDraw: the private-copy part of More settings: how it works on the folder and, for a private copy, its knobs. The folder
+// itself is the Folder block's (pfwFolderDraw); rec.values.folder is the one the block was opened with. Desk (#397) fixes its folder,
+// so its block has no copy part at all.
+function pfwCopyDraw(rec, c) {
   const v = rec.values;
   const ui = rec.ui;
+  if (typeof dkBlockLocked === "function" && c.view && dkBlockLocked(c.view, "workspace")) return [];
   const copy = v.mode === "copy";
   const storedCopy = wmModeOf(c.doc) === "copy";
   const card = wmCardState({ runtime: c.tier, mode: v.mode, unavailable: pfwUnavailable(), locked: false });
   if (!ui.copyInit) ui.copyInit = pfwCopyFields(v);
-  const out = [pfwFolderField(rec, c, copy)];
+  const out = [];
   // A control the user cannot use is not drawn, and its absence is said in one sentence. A profile that already is a
   // copy keeps both ways and the warning: switching it away is the user's to do.
   if (!card.copyDisabled || storedCopy || c.tier === "host") {
@@ -304,38 +351,117 @@ function pfwDraw(rec, c) {
   const gone = wmSwitchNote(storedCopy ? "copy" : "folder", v.mode, storedCopy ? c.doc.default_cwd : "", pfwHome());
   if (gone) out.push(pfvMk("p", "pfv-hint", gone));
   if (copy) out.push(...pfwCopyFieldNodes(rec, storedCopy));
-  // Focus goes to the folder when the block opens, without opening the dropdown.
-  rec.first = { focus() { ui.quiet = true; try { ui.folderInput.focus(); } finally { ui.quiet = false; } } };
   return out;
 }
 
-// pfwCheck: what the client refuses before the PUT. The folder field must show the folder it holds (a
-// half-typed search is not one), a private copy needs both folders, and the copy's folder is a full path.
-// {field, text} or null; the text is the words of today's form (wmFormError) or the spec's for a path.
-function pfwCheck(rec) {
+// pfwCopyCheck: what the client refuses of the private-copy part before the PUT: a private copy needs both folders, and the copy's
+// folder is a full path. {field, text} or null; the text is the words of today's form (wmFormError) or the spec's for a path.
+function pfwCopyCheck(rec) {
   const v = rec.values;
-  const ui = rec.ui;
-  const copy = v.mode === "copy";
-  const folderField = copy ? "clone_of" : "default_cwd";
-  if (ui.folderInput && ui.folderInput.value.trim() !== v.folder) {
-    ui.typed = ui.folderInput.value;
-    return { field: folderField, text: PFE_RELATIVE_PATH };
-  }
   const bad = wmFormError(v.mode, { folder: v.folder, copyDir: v.copyDir });
-  if (bad) return { field: v.folder.trim() === "" ? "clone_of" : "default_cwd", text: bad };
-  if (copy && !v.copyDir.trim().startsWith("/")) return { field: "default_cwd", text: PFE_RELATIVE_PATH };
+  if (bad) return { field: String(v.folder || "").trim() === "" ? "clone_of" : "default_cwd", text: bad };
+  if (v.mode === "copy" && !String(v.copyDir || "").trim().startsWith("/")) return { field: "default_cwd", text: PFE_RELATIVE_PATH };
   return null;
 }
 
-pfvRegisterEditor("workspace", {
-  values: pfwValues,
-  merge: pfwMergeValues,
-  draw: pfwDraw,
-  check: pfwCheck,
-  // What a forced close keeps with the edit (see PFV_EDITORS): the copy fields stashed and as opened, the copy folder that follows the
-  // folder while it is still the suggestion, and the text a refused Save left in the folder field. Not the picker, nor the inputs.
-  keep: ["copyInit", "copyStash", "autoDir", "typed"],
-  // The next session of a private copy is built from a new box; a folder in a box is drawn without the line (the mockup).
-  note: (rec, c) => c.tier === "box" && rec.values.mode === "copy",
+// --- the Folder block ---------------------------------------------------------------------------------------------------
+
+// The seg's line for each choice (drafts, #414: spec §8 "Box (automatic: a private copy for a git repo, else in place)").
+const PFW_BOX_LINE = "Automatic: a private copy for a git repo, else in place.";
+const PFW_HOST_LINE = PFV_HOST_LINE;
+const PFW_TIER_LABEL = "New session opens on";
+
+// pfwHostLock: why New session opens on Box whatever is saved (profileform.js pfHostLock over the project's list row): [] when Host can
+// be the project's tier.
+function pfwHostLock(c) {
+  return typeof pfHostLock === "function" ? pfHostLock(c.view) : [];
+}
+
+// pfwFolderValues: the folder (a private copy's is the folder it copies) and the tier New session opens on: the stored one, or Box
+// when the rule picks Box anyway (Host is off then, and a save of this block writes what it shows).
+function pfwFolderValues(c) {
+  const d = c.doc;
+  const copy = wmModeOf(d) === "copy";
+  const folder = copy ? d.clone_of : typeof d.default_cwd === "string" ? d.default_cwd : "";
+  return { folder, tier: pfwHostLock(c).length ? "box" : c.tier };
+}
+
+// pfwFolderDraw: the folder field (read-only words on Desk, which fixes it) and the "New session opens on" seg.
+function pfwFolderDraw(rec, c) {
+  const v = rec.values;
+  const ui = rec.ui;
+  const copy = wmModeOf(c.doc) === "copy";
+  const out = [];
+  const locked = typeof dkBlockLocked === "function" && c.view && dkBlockLocked(c.view, "workspace");
+  if (locked) {
+    const p = pfvMk("p", "pfv-main");
+    p.append(...pfvMonoNodes(v.folder ? shortPath(v.folder) : "No folder", []));
+    out.push(p);
+  } else {
+    out.push(pfwFolderBox(rec, {
+      errKey: copy ? "clone_of" : "default_cwd", label: copy ? "Folder to copy" : "Folder", hint: [c.tier === "host" ? PFW_HINT_HOST : PFW_HINT_BOX],
+      onPick: (path) => pfwFolderChanged(rec, path),
+    }));
+  }
+  out.push(pfwTierField(rec, c));
+  // Focus goes to the folder when the block opens, without opening the dropdown; on Desk to the seg.
+  if (!locked) rec.first = { focus() { ui.quiet = true; try { ui.folderInput.focus(); } finally { ui.quiet = false; } } };
+  return out;
+}
+
+// pfwTierField: Box or Host. Host is off, with its reason under the seg and as its title, whenever the rule picks Box anyway (#359:
+// the locked rule, shown honestly). Choosing Host on a Box project is a way out of the container: Save then asks first.
+function pfwTierField(rec, c) {
+  const v = rec.values;
+  const lock = pfwHostLock(c);
+  const why = lock.length ? pfHostLockLine(lock) : "";
+  const seg = pfvSegCtl(rec, "runtime", ["box", "host"], v.tier, (tier) => {
+    v.tier = tier;
+    rec.ferrs = rec.ferrs.filter((e) => !pfvFieldIs(e.field, "box_only"));
+    pfvChanged(rec, "runtime");
+  }, (t) => (t === "host" ? "Host" : "Box"));
+  const host = Array.from(seg.children).find((b) => b.dataset.segvalue === "host");
+  if (host && why) {
+    host.disabled = true;
+    host.setAttribute("title", why);
+  }
+  const hint = [];
+  if (why) hint.push(why);
+  else hint.push(v.tier === "host" ? PFW_HOST_LINE : PFW_BOX_LINE);
+  if (!c.boxAvailable && v.tier !== "host") hint.push(" " + pfvUnavailable(c.reason).line);
+  return pfvFieldBox(rec, "runtime", PFW_TIER_LABEL, seg, hint, "fieldset");
+}
+
+// pfwFolderCheck: what the client refuses before the PUT. The folder field must show the folder it holds (a half-typed search is not
+// one), a private copy needs the folder it copies, and Host is refused for a project the rule keeps on Box (the seg has it off; a
+// stale page could still send it) or one locked to Box.
+function pfwFolderCheck(rec, c) {
+  const v = rec.values;
+  const ui = rec.ui;
+  const copy = wmModeOf(c.doc) === "copy";
+  const field = copy ? "clone_of" : "default_cwd";
+  if (ui.folderInput && ui.folderInput.value.trim() !== String(v.folder || "")) {
+    ui.typed = ui.folderInput.value;
+    return { field, text: PFE_RELATIVE_PATH };
+  }
+  if (copy && String(v.folder || "").trim() === "") return { field, text: wmFormError("copy", { folder: "", copyDir: c.doc.default_cwd }) };
+  if (v.tier === "host" && c.tier !== "host") {
+    if (c.doc.box_only === true) return { field: "box_only", text: PFV_BOX_ONLY_HOST };
+    if (pfvHostRefusal(c.doc)) return { field: "runtime", text: pfvHostRefusal(c.doc) };
+  }
+  return null;
+}
+
+// Choosing Host on a project that is not saved as Host: Save is the way into it, and it asks (pfvConfirmHost).
+const pfwToHost = (rec, c) => rec.values.tier === "host" && c.tier !== "host";
+
+pfvRegisterEditor("folder", {
+  values: pfwFolderValues,
+  merge: (rec, c) => ({ folder: rec.values.folder, tier: rec.values.tier, boxAvailable: c.boxAvailable }),
+  draw: pfwFolderDraw,
+  check: pfwFolderCheck,
+  saveLabel: (rec, c) => (pfwToHost(rec, c) ? "Save as host…" : ""),
+  // What a forced close keeps with the edit (see PFV_EDITORS): the text a refused Save left in the folder field. Not the picker.
+  keep: ["typed"],
   fields: true,
 });

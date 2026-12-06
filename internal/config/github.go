@@ -379,7 +379,7 @@ func validateGitHub(a AgentConfig) error {
 		return nil
 	}
 	if a.Runtime != RuntimeBox {
-		return WithField("github", errors.New("github binding requires runtime: box (set it explicitly); the host tier cannot contain credentials"))
+		return WithField("github", errors.New("github binding requires runtime: box (set it explicitly)"))
 	}
 	return a.GitHub.Validate()
 }

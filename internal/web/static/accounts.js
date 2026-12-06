@@ -716,7 +716,7 @@ async function acctLogin(name) {
   setAcctErr("");
   setAcctNote("");
   const p = acctLoginProfile(profiles);
-  if (!p) { setAcctErr("Log in needs a claude profile that has no agent account set and can run on this machine."); return; }
+  if (!p) { setAcctErr("Log in needs a claude template or project that has no agent account set and can run on this machine."); return; }
   if (!(await askConfirm(Object.assign({ focusCancel: true }, ACCT_LOGIN_CONFIRM)))) return;
   let started;
   try {

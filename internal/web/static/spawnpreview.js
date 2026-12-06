@@ -1,7 +1,7 @@
 "use strict";
 
 // The New session dialog's pure decisions (spec 5.6): the one-line "touches"
-// summary of a profile, the "This agent will be able to" rows, which profile
+// summary of a profile, the "What it gets" rows, which profile
 // and workspace the dialog opens on. Everything here is built from names the
 // server already sent (/api/profiles, /api/meta, /api/credentials): a field that
 // is absent is left out, never guessed. DOM wiring lives in spawnpanel.js and
@@ -51,9 +51,10 @@ function spawnTierOf(profile, boxRuntime) {
 // "private copy of ~/culiops-agent-box"), the way every other path on the page is: shortPath (fsops.js) reads the page's
 // HOME_DIR and leaves a path outside home whole.
 // Its callers are the New session list and the empty state, both desktop-only.
+// opts.noCopy drops the "private copy of …" part: a Project's row already shows that folder as its own line (pfFolder).
 // boxRuntime is passed only once /api/meta has answered (`metaLoaded ? boxRuntime : undefined`): its "" before that reads as
 // "no box layer" and would call every box profile "needs a box · unavailable"; undefined falls back to the profile's own runtime.
-function profileTouchLine(p, boxRuntime) {
+function profileTouchLine(p, boxRuntime, opts) {
   const prof = p || {};
   // No box layer and the profile needs one (it asks for box, or holds a private copy or a readable folder): it will not run
   // on this machine, so it must not read like a host profile (#142).
@@ -63,9 +64,9 @@ function profileTouchLine(p, boxRuntime) {
   if (aws.length) parts.push("aws " + aws.join(", "));
   if (gh.length) parts.push("gh " + gh.join(", "));
   if (tok.length) parts.push("tok " + tok.join(", "));
-  if (prof.clone_of) parts.push("private copy of " + spawnDep("shortPath", "./fsops.js")(prof.clone_of));
-  // The server says Host is refused for this profile (S1 host_block): the row says so in two words; the sentence is the dialog's.
-  if (typeof prof.host_block === "string" && prof.host_block !== "") parts.push("box only");
+  if (prof.clone_of && !(opts && opts.noCopy)) parts.push("private copy of " + spawnDep("shortPath", "./fsops.js")(prof.clone_of));
+  // The server says Host is refused for this profile (S1 host_block): the row says so in a few words; the sentence is the dialog's.
+  if (typeof prof.host_block === "string" && prof.host_block !== "") parts.push("Never run on Host");
   return parts.join(" · ");
 }
 
@@ -74,6 +75,65 @@ function profileTouchLine(p, boxRuntime) {
 function profileKind(p) {
   if (spawnIsShellProfile(p)) return "shell";
   return spawnDep("claudeKindOf", "./claudemark.js")(p) ? "claude" : "";
+}
+
+// The two groups the New session list, the phone's Start from select and the Settings nav draw (#414).
+const PF_PROJECTS = "Projects";
+const PF_TEMPLATES = "Templates";
+
+// pfSamePath: two paths name the same folder: a leading ~ is expanded, a trailing slash ignored, an empty side never matches.
+// The same rule as tierpick.js tierSamePath/tierNormPath, copied under its own name because that script loads after this one and
+// a bare `require` of this file (the jstest) has no tierpick.js; projects.test.js checks the two agree.
+function pfSamePath(a, b, home) {
+  const norm = (v) => {
+    let s = String(v == null ? "" : v).trim();
+    if (s === "") return "";
+    if (home && (s === "~" || s.startsWith("~/"))) s = String(home) + s.slice(1);
+    s = s.replace(/\/+$/, "");
+    return s === "" ? "/" : s;
+  };
+  const x = norm(a), y = norm(b);
+  return x !== "" && y !== "" && x === y;
+}
+
+// pfFolder: the folder a Project is about: its private copy's source (clone_of), else its default_cwd; "" for none.
+function pfFolder(profile) {
+  const p = profile || {};
+  return p.clone_of || p.default_cwd || "";
+}
+
+// pfKind: "project" or "template", derived from the folder, never stored (spec 6). A Template has no folder of its own: no
+// clone_of, and a default_cwd that is empty or the home folder itself. Desk is always a Template. A config.json agent follows the
+// same rule: with a folder it is a Project (read-only, with its lock).
+function pfKind(profile, home) {
+  const p = profile || {};
+  if (p.desk === true) return "template";
+  if (typeof p.clone_of === "string" && p.clone_of !== "") return "project";
+  const cwd = typeof p.default_cwd === "string" ? p.default_cwd.trim() : "";
+  if (cwd === "" || cwd.replace(/\/+$/, "") === "~" || pfSamePath(cwd, home, home)) return "template";
+  return "project";
+}
+
+// pfTemplateRank: the order of the Templates group: config.json agents (API order), then the built-ins (the detected shell),
+// then Desk, then the user's own templates (A-Z).
+function pfTemplateRank(p) {
+  if (p.desk === true) return 2;
+  if (p.source === "config") return 0;
+  if (p.source === "builtin") return 1;
+  return 3;
+}
+
+// pfGroups: the profiles as {projects, templates}. Projects A-Z. Templates by pfTemplateRank; the first three ranks keep the
+// order the API gave (Array.sort is stable), the user's templates sort by name.
+function pfGroups(profiles, home) {
+  const list = Array.isArray(profiles) ? profiles : [];
+  const byName = (a, b) => String(a.name).localeCompare(String(b.name));
+  const projects = list.filter((p) => pfKind(p, home) === "project").sort(byName);
+  const templates = list.filter((p) => pfKind(p, home) === "template").sort((a, b) => {
+    const ra = pfTemplateRank(a), rb = pfTemplateRank(b);
+    return ra !== rb ? ra - rb : ra === 3 ? byName(a, b) : 0;
+  });
+  return { projects, templates };
 }
 
 // spawnNeedsBox: a session of this profile is refused without a box layer: the one rule of the profile page's Runs in block
@@ -124,7 +184,7 @@ function spawnBoxGate(o) {
     const step = refuses && typeof x.boxNextStep === "string" ? x.boxNextStep.trim() : "";
     return withText({
       show: true, tone: "error", line: "Boxes can't start right now: " + daemon + ".",
-      more: refuses ? step || "Sessions with this profile can't start until that is fixed." : "Sessions with this profile may fail to start.",
+      more: refuses ? step || "Sessions of this project can't start until that is fixed." : "Sessions of this project may fail to start.",
       blocked: refuses, noLayer: false, link: "",
     });
   }
@@ -141,7 +201,7 @@ function spawnPhoneGate(g) {
 }
 
 // spawnReachNeedsBox: the reach box's rows for a profile that needs a box when there is none. reachRows would describe the host
-// ("Files: your whole user account", "Network: not contained") for a session that will not start there.
+// ("Files: your whole user account", "Websites: not contained") for a session that will not start there.
 function spawnReachNeedsBox(reason) {
   const r = typeof reason === "string" ? reason.trim() : "";
   return [
@@ -241,7 +301,7 @@ function spawnTokenHosts(hosts) {
     .map((h) => (Number(h.port) > 0 && Number(h.port) !== 443 ? h.host + ":" + h.port : h.host));
 }
 
-// reachModel: everything the "This agent will be able to" views say, as data, in
+// reachModel: everything the "What it gets" views say, as data, in
 // the words of the profile page (spec 5.3). New session's box (reachRows, below)
 // and the profile read view both draw from it, so neither invents wording.
 //   o.profile       the ProfileView
@@ -365,15 +425,15 @@ function reachModel(o) {
     if (open && cloud.length === 0) {
       network = {
         line: "Any public website over HTTPS, through CuliBox's proxy",
-        sub: "An allowlist starts once it holds cloud access or a token. Private, tailnet and host addresses stay blocked.",
+        sub: "A list of websites starts once it holds cloud access or a token. Private, tailnet and host addresses stay blocked.",
         open,
       };
     } else {
       network = {
         line: "Internet only through CuliBox's proxy, HTTPS to hostnames",
         sub: open
-          ? "All internet hosts (no allowlist)."
-          : "Because this profile holds cloud access and tokens, it is limited to Anthropic, AWS, GitHub and package registries, plus the domains and token hosts above.",
+          ? "Any public website (Allow any public website is on)."
+          : "Because this project holds cloud access and tokens, it is limited to Anthropic, AWS, GitHub and package registries, plus the websites and token hosts above.",
         open,
       };
     }
@@ -403,7 +463,7 @@ function spawnAccountLine(p, chosen, accounts, host) {
   if (host) return name === "default" ? "default (" + SPAWN_CLAUDE_HOME + ")" : name;
   const st = spawnDep("boxLoginState", "./boxlogin.js")(p, name, accounts);
   if (st === "none") return name + " · no token for boxes (a box asks you to log in)";
-  if (st === "token") return name === "default" ? "default · token from this profile's secrets" : name + " · setup-token";
+  if (st === "token") return name === "default" ? "default · token from this project's secrets" : name + " · setup-token";
   if (st === "locked") return name + " · setup-token (store locked)";
   return name;
 }
@@ -421,7 +481,7 @@ function reachWorkHome(p, repo) {
   return spawnDep("workHomeSuffix", "./workhome.js")(p, pr).replace(/^ · /, "");
 }
 
-// reachRows: the rows of the "This agent will be able to" box, projected from
+// reachRows: the rows of the "What it gets" box, projected from
 // reachModel (one line per fact; the profile page draws the same model in blocks).
 //   profile  the ProfileView, as the server has it (its own account pin included)
 //   chosen   the account the form currently shows, if any: the Account row's name (the profile's pin is still what the
@@ -437,42 +497,138 @@ function reachWorkHome(p, repo) {
 //            store {initialized, locked, platform}, aws [{name, prod, elevate{max_minutes}}]
 //   bundleImports  /api/meta bundle_imports: lists the CLAUDE.md imports row
 // A row is {k, id, v, prod?, name?, tone?, full?, path?}: `id` declares the row's kind (files, original, workhome, aws, github,
-// tokens, reads, imports, domains, network, account, store) and the glyph comes from it, never from the label `k`; `full` is the tooltip text when it is longer than `v` (a path
+// tokens, reads, imports, websites, account, store) and the glyph comes from it, never from the label `k`; `full` is the tooltip text when it is longer than `v` (a path
 // not abbreviated), `path` the part of `v` drawn as machine text. An AWS row with prod set is drawn by the
 // caller as name + a red PROD tag + the rest of v (v starts with name). `danger` is
 // the part of v drawn red: the full-access label of a connection the server marks
 // full_access. tone: "warn" (amber, needs you). Containment is never coloured: red
 // is for PROD and write only (the PROD flag, full access), a host session is told
 // in words.
-// Reads, Imports and Domains come after Tokens; on host there are none of them.
+// Reads, Imports and Websites come after Tokens; on host there are no Reads or Imports, and Websites says not contained.
 // copyOf (reachRows only, with clone: true on a Box session whose profile holds no copy yet): the repo a private copy will be made
 // of, as shown (~ for home). It turns Files into the copy and adds Original and Work home before the copy exists.
 // signin (an AWS row only, never "this machine's login"): reachSignIn's line for that connection, read at x.nowMs
 // (a number, else Date.now()).
-// #375: the per-kind choice on a Host session. A kind is offered when the profile binds it (tokens always go through the
-// binding, so they never are). GitHub carries a note when its binding cannot push.
-const OWN_LOGIN_BINDING = "Use the binding";
-const OWN_LOGIN_MACHINE = "Use this machine's login";
-const ownLoginNoPush = (perms) => "This binding cannot push (contents: " + ((perms && perms.contents) || "none") + ")";
+// #375, #414: the per-kind choice on a Host start, which the Host card's Change opens (spec §7, mock-D3). A kind is offered when the
+// project binds it AND this machine has its own login for it (`machine`, /api/meta own_logins, §11): a kind with no own login has
+// nothing to choose. Tokens always go through the binding, so they never are. The words are the spec's: "your login" and "the
+// project's binding", the GitHub one with OWN_LOGIN_NO_PUSH when it cannot push, the AWS one with its connections' names.
+const OWN_LOGIN_YOURS = "your login";
+const OWN_LOGIN_PROJECT = "the project's binding";
+const OWN_LOGIN_NO_PUSH = " (read only, cannot push)";
+const OWN_LOGIN_ONCE = "For this start only.";
 const OWN_LOGIN_VALUE = "this machine's login";
-function ownLoginChoices(profile) {
+// ownLoginChoices: -> [{kind, label, note}], GitHub then AWS; `note` is what follows OWN_LOGIN_PROJECT on the binding's radio.
+function ownLoginChoices(profile, machine) {
   const p = profile || {};
+  const has = Array.isArray(machine) ? machine : [];
   const out = [];
-  if (spawnNames(p.github_owners).length) out.push({ kind: "github", label: "GitHub", note: p.github_write === true ? "" : ownLoginNoPush(p.github_permissions) });
-  if (spawnNames(p.aws_connections).length || p.aws_inline) out.push({ kind: "aws", label: "AWS", note: "" });
+  if (spawnNames(p.github_owners).length && has.includes("github")) {
+    out.push({ kind: "github", label: "GitHub", note: p.github_write === true ? "" : OWN_LOGIN_NO_PUSH });
+  }
+  const aws = spawnNames(p.aws_connections);
+  if ((aws.length || p.aws_inline) && has.includes("aws")) out.push({ kind: "aws", label: "AWS", note: aws.length ? " " + aws.join(", ") : "" });
   return out;
 }
 
-function reachRows(o) {
-  let x = o || {};
-  // clone: false is a session in the workspace itself (Box · in place): read the profile as if it had no copy, so there is
-  // no Original row and the original's shared files are not read. undefined is the profile deciding, as on the phone.
+// ownLoginDefault: the kinds a Host start takes from this machine's login when the request does not say (D8, the server's
+// defaultOwnLogin, session/ownlogin.go): GitHub when the project binds it and this machine has its own GitHub login. AWS never.
+function ownLoginDefault(profile, machine) {
+  const p = profile || {};
+  return spawnNames(p.github_owners).length && Array.isArray(machine) && machine.includes("github") ? ["github"] : [];
+}
+
+// reachInput: reachModel's input with the profile read for this session: clone: false is a session in the workspace itself (Box ·
+// in place), so the profile is read as if it had no copy: no Original row and the original's shared files are not read.
+// undefined is the profile deciding, as on the phone. Shared by reachRows and reachSummary, so the two never disagree.
+function reachInput(o) {
+  const x = o || {};
   if (x.clone === false && x.profile && (x.profile.clone_of || x.profile.clone_share)) {
     const bare = Object.assign({}, x.profile);
     delete bare.clone_of;
     delete bare.clone_share;
-    x = Object.assign({}, x, { profile: bare });
+    return Object.assign({}, x, { profile: bare });
   }
+  return x;
+}
+
+// The box's heading (spec §7): closed to one line, "What it gets: ...", by default.
+const REACH_TITLE = "What it gets";
+
+// reachWebsites: the websites a bound box reaches on top of the built-in list, for the summary line ("+ N") and the Websites row
+// alike, so the two cannot disagree: the project's own (egress_allow), the hosts its bindings add (the view's binding_hosts: an AWS
+// connection's or the legacy AWS binding's egress_allow, the GitHub binding's, its token entries' hosts; L1) and its tokens' hosts
+// (/api/meta static_tokens, for a view without binding_hosts), once each. m is reachModel's, x its input.
+function reachWebsites(m, x) {
+  const hosts = new Set(m.reachable.filter((i) => i.kind === "Domain").map((i) => i.name));
+  const p = x && x.profile && typeof x.profile === "object" ? x.profile : {};
+  for (const h of Array.isArray(p.binding_hosts) ? p.binding_hosts : []) if (typeof h === "string" && h !== "") hosts.add(h);
+  const tokens = x && x.meta && Array.isArray(x.meta.static_tokens) ? x.meta.static_tokens : [];
+  for (const it of m.cloud.filter((i) => i.kind === "Token")) {
+    const t = tokens.find((e) => e && e.name === it.name);
+    for (const h of spawnTokenHosts(t && t.hosts)) hosts.add(h);
+  }
+  return [...hosts];
+}
+
+// reachSummary: the one line the box shows while closed, as parts (spec §7): the AWS connections (a full-access one in the danger
+// tone, "AWS prod-admin (full access)"), GitHub, each token, "N folders it can read", and the websites it can reach. The caller
+// draws the title before and the chevron after. o is reachModel's input, plus ownLogin as reachRows reads it: on Host, a kind
+// on this machine's login says "your login" and AWS then lists no connection (R4). Websites: "not contained" on Host, "any
+// public website" for an open box, else "built-in list" plus the project's own websites and its tokens' hosts as "+ N"; a profile
+// that says nothing about its network adds no websites part. R16: what needs the user is in the line too, in amber ("warn"): an AWS
+// connection whose sign-in does ("AWS staging-read (sign-in: expired)", x.creds read at x.nowMs as reachRows does) and, last, the
+// locked store.
+// -> [{t, tone?: "danger" | "warn"}]
+function reachSummary(o) {
+  const x = reachInput(o);
+  const m = reachModel(x);
+  const own = x.tier === "host" && Array.isArray(x.ownLogin) ? x.ownLogin : [];
+  const nowMs = typeof x.nowMs === "number" ? x.nowMs : Date.now();
+  const out = [];
+  const aws = m.cloud.filter((i) => i.kind === "AWS" || i.kind === "Old-style AWS");
+  if (aws.length && own.includes("aws")) out.push({ t: "AWS your login" });
+  else {
+    for (const it of aws) {
+      // R16: a sign-in that needs the user says so in the line, as the row's own "Sign-in: ..." does, in amber (full access keeps red).
+      const s = reachSignIn(it.name, x.creds, nowMs);
+      const ask = reachSignInNeedsYou(s) ? " (sign-in: " + s.text + ")" : "";
+      if (it.facts.fullAccess) out.push({ t: "AWS " + it.name + " (full access)" + ask, tone: "danger" });
+      else out.push(ask ? { t: "AWS " + it.name + ask, tone: "warn" } : { t: "AWS " + it.name });
+    }
+  }
+  const gh = m.cloud.filter((i) => i.kind === "GitHub");
+  if (gh.length) out.push({ t: own.includes("github") ? "GitHub your login" : "GitHub " + gh.map((i) => i.name).join(", ") });
+  for (const it of m.cloud.filter((i) => i.kind === "Token")) out.push({ t: "token " + it.name });
+  const folders = m.reachable.filter((i) => i.kind === "Folder" || i.original === true).length;
+  if (folders) out.push({ t: folders + (folders === 1 ? " folder" : " folders") + " it can read" });
+  if (x.tier === "host") {
+    out.push({ t: "websites: not contained" });
+  } else if (m.network && m.network.open) {
+    out.push({ t: "websites: any public website" });
+  } else if (m.network) {
+    const n = reachWebsites(m, x).length;
+    out.push({ t: "websites: built-in list" + (n ? " + " + n : "") });
+  }
+  // R16: the locked store is the Store row's "needs you", last, in amber.
+  if (m.store && m.store.tone === "warn") out.push({ t: "credential store locked", tone: "warn" });
+  return out;
+}
+
+// reachSignInNeedsYou: an AWS sign-in line (reachSignIn) that needs the user: amber (expired, ends within 15 minutes, never signed
+// in, a broken SSO profile) or one that offers Sign in.
+function reachSignInNeedsYou(s) {
+  return !!s && (s.tone === "warn" || s.needsSignIn === true);
+}
+
+// reachNeedsYou: any of reachRows' rows needs the user (R16): a warn row (the locked store, a box that is needed) or an AWS sign-in
+// that needs you. The closed "What it gets" box then opens by default, so the state is not one click away.
+function reachNeedsYou(rows) {
+  return (Array.isArray(rows) ? rows : []).some((r) => !!r && (r.tone === "warn" || reachSignInNeedsYou(r.signin)));
+}
+
+function reachRows(o) {
+  const x = reachInput(o);
   const m = reachModel(x);
   const shortOf = spawnDep("shortPath", "./fsops.js");
   const files = { k: "Files", id: "files", v: m.files };
@@ -537,11 +693,13 @@ function reachRows(o) {
   const reads = m.reachable.filter((i) => i.kind === "Folder" || i.original === true).map((i) => i.name);
   if (reads.length) rows.push({ k: "Reads", id: "reads", v: reads.join(", "), path: reads.join(", ") });
   if (m.reachable.some((i) => i.kind === "Files" && i.original !== true)) rows.push({ k: "Imports", id: "imports", v: "CLAUDE.md imports, read-only copies" });
-  const domains = names(["Domain"]);
-  if (domains.length) rows.push({ k: "Domains", id: "domains", v: domains.join(", ") });
-
-  if (x.tier === "host") rows.push({ k: "Network", id: "network", v: "not contained" });
-  else if (m.network) rows.push({ k: "Network", id: "network", v: m.network.open ? "open" : "allowlist only" });
+  // One Websites row (spec §6 words: "Websites" replaces Domain / allowlist / Network), in the summary line's words: not contained on
+  // Host, any public website for an open box, else the built-in list plus the same websites the summary counts (reachWebsites).
+  const sites = reachWebsites(m, x);
+  if (x.tier === "host") rows.push({ k: "Websites", id: "websites", v: "not contained" });
+  else if (m.network && m.network.open) rows.push({ k: "Websites", id: "websites", v: "any public website" });
+  else if (m.network) rows.push({ k: "Websites", id: "websites", v: "built-in list" + (sites.length ? " + " + sites.join(", ") : "") });
+  else if (sites.length) rows.push({ k: "Websites", id: "websites", v: sites.join(", ") }); // no posture known (an old view): the list alone
 
   if (m.account) {
     const row = { k: "Account", id: "account", v: m.account };
@@ -583,7 +741,7 @@ function pickSpawnProfile(profiles, last, shellProfile, tried) {
 }
 
 // spawnCwdChoice: the workspace the dialog opens on, and where it came from (the help line under the field says
-// so: "From the profile", "Last used"). The profile's own default wins (it always did); then the last spawn's
+// so: "From the project", "Last used"). The profile's own default wins (it always did); then the last spawn's
 // directory, but only when that spawn was of THIS profile, so a leftover directory of another profile is never
 // prefilled; then o.configCwd (the config's top-level default_cwd, "" when unset); then the first workspace usable on the tier.
 //   o.skipScratch (default false; the desktop passes true): a last directory under /tmp is not prefilled either (the
@@ -664,9 +822,9 @@ function pickSpawnCwd(o) {
 }
 
 // spawnWsNoteFor: the help line under the Workspace field while it still holds what the dialog opened on (frames
-// M4.1 and M4.2): "Last used · 48 project roots · type to filter · ↵ to pick", "From the profile · type to
+// M4.1 and M4.2): "Last used · 48 project roots · type to filter · ↵ to pick", "From the project · type to
 // filter · ↵ to pick" (no count: the profile named the folder, the roots are not what is being offered),
-// "Default workspace · type to filter · ↵ to pick" (source "config": the configured default workspace, no count
+// "Default folder · type to filter · ↵ to pick" (source "config": the configured default folder, no count
 // either), and the plain caption for a default. "group" (a group header's +) names the folder's last segment: the field shows the full path.
 function spawnWsNoteFor(source, count, cwd) {
   const idle = spawnDep("spawnWsIdleNote", "./dirpicker.js");
@@ -675,8 +833,8 @@ function spawnWsNoteFor(source, count, cwd) {
     return "From the " + seg + " group's + \u00b7 type to change";
   }
   if (source === "last") return "Last used · " + idle(count);
-  if (source === "profile") return "From the profile · type to filter · \u21b5 to pick";
-  if (source === "config") return "Default workspace · type to filter · ↵ to pick";
+  if (source === "profile") return "From the project · type to filter · \u21b5 to pick";
+  if (source === "config") return "Default folder · type to filter · ↵ to pick";
   return idle(count);
 }
 
@@ -722,7 +880,7 @@ function spawnHotkeyAction(o) {
   return String(x.text == null ? "" : x.text).trim() === String(x.cwd == null ? "" : x.cwd).trim() ? "submit" : "pick";
 }
 
-// ghReachValue: the GitHub row of "This agent will be able to". A PAT's reach is
+// ghReachValue: the GitHub row of "What it gets". A PAT's reach is
 // whatever the token was scoped to on GitHub, which CuliBox cannot read.
 function ghReachValue(owners, write, pat) {
   const names = owners.map((n) => n + "/*").join(", ");
@@ -737,5 +895,5 @@ function spawnNamePlaceholder(cwd) {
 }
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { OWN_LOGIN_BINDING, OWN_LOGIN_MACHINE, OWN_LOGIN_VALUE, ownLoginNoPush, ownLoginChoices, spawnIsShellProfile, profileTouchLine, profileKind, reachRows, reachSignIn, reachModel, pickSpawnProfile, pickSpawnCwd, spawnCwdChoice, spawnCwdReselect, spawnGroupHolds, spawnBoxOwnedHit, spawnBoxOwnedLine, spawnWsNoteFor, spawnAcctHint, spawnNamePlaceholder, spawnHotkeyAction, spawnStoreLocked, spawnTierOf, ghReachValue, spawnNeedsBox, spawnBoxGate, spawnPhoneGate, spawnReachNeedsBox, spawnBoxRefusalLine };
+  module.exports = { OWN_LOGIN_YOURS, OWN_LOGIN_PROJECT, OWN_LOGIN_NO_PUSH, OWN_LOGIN_ONCE, OWN_LOGIN_VALUE, ownLoginChoices, ownLoginDefault, reachNeedsYou, spawnIsShellProfile, profileTouchLine, profileKind, PF_PROJECTS, PF_TEMPLATES, pfSamePath, pfFolder, pfKind, pfGroups, REACH_TITLE, reachSummary, reachRows, reachSignIn, reachModel, pickSpawnProfile, pickSpawnCwd, spawnCwdChoice, spawnCwdReselect, spawnGroupHolds, spawnBoxOwnedHit, spawnBoxOwnedLine, spawnWsNoteFor, spawnAcctHint, spawnNamePlaceholder, spawnHotkeyAction, spawnStoreLocked, spawnTierOf, ghReachValue, spawnNeedsBox, spawnBoxGate, spawnPhoneGate, spawnReachNeedsBox, spawnBoxRefusalLine };
 }

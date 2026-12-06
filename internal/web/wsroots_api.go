@@ -249,6 +249,7 @@ func (s *Server) handleWorkspaceCheck(w http.ResponseWriter, r *http.Request) {
 		"git_worktree":  shape.Worktree,
 		"git_inside":    shape.Inside,
 		"git_home":      gitIsHome(s.Home, shape.Repo),
+		"git_lfs":       shape.LFS, // New session says the repo's LFS files arrive as pointer files (#414)
 		"suggested":     suggested,
 	})
 }

@@ -13,6 +13,28 @@ test("the form opens on the tier the selected profile declares", () => {
   assert.equal(spawnRuntimeDefault({ runtime: "box" }, "runc"), "box");
 });
 
+test("spawnRuntimeDefault is tierPreselect: host only for a saved Host with no drops, guardrail or clone", () => {
+  assert.strictEqual(spawnRuntimeDefault({ runtime: "host" }, "runc"), "host");
+  assert.strictEqual(spawnRuntimeDefault({ runtime: "host", host_guardrail: ["AWS binding"] }, "runc"), "box");
+  assert.strictEqual(spawnRuntimeDefault({ runtime: "host", host_drops: ["context paths"] }, "runc"), "box");
+  assert.strictEqual(spawnRuntimeDefault({ runtime: "host", clone_of: "/home/u/r", default_cwd: "/home/u/c" }, "runc", "/home/u/c", "/home/u"), "box");
+  // cwd defaults to the profile's own folder, and ~ expands against home
+  assert.strictEqual(spawnRuntimeDefault({ runtime: "host", clone_of: "/home/u/r", default_cwd: "/home/u/c" }, "runc"), "box");
+  assert.strictEqual(spawnRuntimeDefault({ runtime: "host", clone_of: "/home/u/r", default_cwd: "~/c" }, "runc", undefined, "/home/u"), "box");
+  // a clone profile opened on a folder that is not its clone is not a clone session: Host stays Host
+  assert.strictEqual(spawnRuntimeDefault({ runtime: "host", clone_of: "/home/u/r", default_cwd: "/home/u/c" }, "runc", "/home/u/else", "/home/u"), "host");
+  assert.strictEqual(spawnRuntimeDefault({ runtime: "host" }, ""), "");
+});
+
+// box_only with no runtime and an instance default_runtime of host: the server sends the effective runtime "host" and a host_block, and
+// the cards and the page open on Box, so the seg must too (a Host open here is refused by the server).
+test("spawnRuntimeDefault never picks Host for a profile whose Host is blocked", () => {
+  const boxOnly = { name: "bo", box_only: true, runtime: "host", host_block: "this profile is set to run only in a box" };
+  assert.strictEqual(spawnRuntimeDefault(boxOnly, "runc"), "box");
+  assert.strictEqual(spawnRuntimeDefault(boxOnly, "runc", "/home/u/x", "/home/u"), "box");
+  assert.strictEqual(spawnRuntimeDefault(boxOnly, ""), "");
+});
+
 // Same fail-loud posture as the badge: anything unrecognised resolves to the
 // contained tier, never to host.
 test("an unknown or missing profile tier falls back to box", () => {

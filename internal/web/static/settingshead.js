@@ -28,7 +28,7 @@ function settingsHeadSpec(tab, info) {
     case "creds":
       return {
         title: "Credentials",
-        desc: "Cloud accounts and tokens a boxed profile can use. Profiles pick from this list.",
+        desc: "Cloud accounts and tokens a project can use in a box. Projects pick from this list.",
         action: { id: "set-act-creds", label: "Add credential", menu: true },
       };
     case "tokens":

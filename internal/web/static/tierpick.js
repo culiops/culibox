@@ -8,27 +8,26 @@
 
 const TP_KEYS = ["box", "clone", "host"];
 
-const TP_NO_CLONE = "This profile has no clone setup (Settings ⚙ › profile › Workspace).";
+const TP_NO_CLONE = "This project has no private-copy setup (Settings ⚙ › project › Folder).";
 const TP_VM_LINE = "Box VM is stopped; starting it takes about a minute.";
 // A git repo boxes only as a private copy (#371): the in-place card says so, and the clone card makes the copy first.
 const TP_GIT_COPY = "A git repo boxes as a private copy";
-const TP_CONVERT_LINE = "Makes a private copy of this repo first.";
 // No card can start a git folder here (#371 C1): Host is never chosen for the user, so Start waits with this reason.
 const TP_NO_CARD = "A git repo boxes as a private copy, which is not available here";
 
-// What a private copy leaves out (#387): one source for every place that says it (the Box · clone card, the phone's copy line, and
-// copydialog.js's CD_NOT_SEE). The parts are here and the sentences are made from them, so the wording cannot drift.
+// What a private copy leaves out (#387): the one list copydialog.js's CD_NOT_SEE is made from, so the wording cannot drift.
 const TP_LEAVES = ["uncommitted", "untracked", "gitignored"];
-// tierLeaves: "uncommitted, untracked or gitignored files" (conj "or") / "Uncommitted, untracked and gitignored files" (conj "and", cap).
-function tierLeaves(conj, cap) {
-  const s = TP_LEAVES.slice(0, -1).join(", ") + " " + conj + " " + TP_LEAVES[TP_LEAVES.length - 1] + " files";
-  return cap ? s.charAt(0).toUpperCase() + s.slice(1) : s;
+// tierLeaves: "uncommitted, untracked or gitignored files" (conj "or").
+function tierLeaves(conj) {
+  return TP_LEAVES.slice(0, -1).join(", ") + " " + conj + " " + TP_LEAVES[TP_LEAVES.length - 1] + " files";
 }
-// The card's row and the phone's sentence.
-const TP_NOT_IN_COPY = tierLeaves("and", true) + ".";
-// The profile editor's own label for clone_share (pfv-workspace.js), not the config key: the web UI never shows the key.
-const TP_NOT_IN_COPY_HOW = " Share files read-only under the profile's \"Files to share from your repo\".";
-const TP_PHONE_NOT_IN_COPY = " " + tierLeaves("and", true) + " are not in it.";
+// What each card says, one line each (spec §7). The copy card's line is built in tierModel: its branch name is machine text.
+const TP_LINE_BOX = "Edits your folder live; the rest of the machine is hidden.";
+const TP_LINE_HOST = "Edits your folder live, as you, with your whole account.";
+// The first line inside the Host card once it is picked (#360: the credentials are a default, not a limit).
+const TP_HOST_CRED = "Credentials are the default, not a limit; your shell's rc files can override them.";
+// The link after the Host card's Uses line that opens the per-kind own-login radios for this start (spec §7, mock-D3).
+const TP_CHANGE = "Change";
 
 // tierWhere: a card's request fields. Box · clone sends the same runtime as Box · in place; `clone` is what differs.
 function tierWhere(key) {
@@ -85,51 +84,68 @@ function tierHostGuardrail(profile) {
   return Array.isArray(g) ? g.filter((x) => typeof x === "string" && x !== "") : [];
 }
 
-// What a bound profile's Host run does with its bindings (#360): they are its default credentials, not a limit, since the agent
-// keeps the user's own access to the machine. The card row and the confirm say it the same way.
-const TP_GUARD_TAIL = "The agent keeps your full access to this machine, including its own logins, and your shell's rc files can override the default.";
-
-// #375: the kinds a Host session takes from this machine's own login are not on the binding, so the guardrail sentence and the
-// confirm stop naming them. tier.js owns the label and the kinds' text (a browser global; require in node).
-function tierOwnDep(name) {
-  if (name === "text") return typeof ownLoginText === "function" ? ownLoginText : require("./tier.js").ownLoginText;
-  return typeof OWN_LOGIN_ROW === "string" ? OWN_LOGIN_ROW : require("./tier.js").OWN_LOGIN_ROW;
+// tierLeftOutLine: the Host card's line about what a Host run leaves out ("" when nothing is).
+function tierLeftOutLine(drops) {
+  if (!Array.isArray(drops) || !drops.length) return "";
+  return "Left out on Host: " + tierJoin(drops) + ".";
 }
 
-// tierOwnLoginGuard: the guardrail without the "GitHub binding" / "AWS binding" of the kinds on this machine's login.
-function tierOwnLoginGuard(guard, ownLogin) {
-  const own = Array.isArray(ownLogin) ? ownLogin : [];
-  const gone = [];
-  if (own.includes("github")) gone.push("GitHub binding");
-  if (own.includes("aws")) gone.push("AWS binding");
-  return (Array.isArray(guard) ? guard : []).filter((g) => !gone.includes(g));
+// tierUsesParts: what a Host run of the project uses, as parts for the Host card's "Uses:" line (spec §7): each AWS connection
+// (a full-access one in the danger tone), the old-style inline AWS binding, GitHub, each token, then what Host still passes from the
+// project's own secrets and env (ProfileView.host_keeps, "GH_TOKEN secret" -> "secret GH_TOKEN"). A kind on this machine's login
+// (o.own: "aws", "github") reads "your login"; AWS on it lists no connection or binding, because the server drops the project's
+// AWS entries for that start (R4). o.conns is /api/meta's aws_connections, which marks full_access.
+// -> [{t, tone?: "danger"}]
+function tierUsesParts(profile, o) {
+  const p = profile || {};
+  const own = o && Array.isArray(o.own) ? o.own : [];
+  const names = (l) => (Array.isArray(l) ? l.filter((x) => typeof x === "string" && x !== "") : []);
+  const out = [];
+  if (own.includes("aws")) {
+    out.push({ t: "AWS your login" });
+  } else {
+    const full = tierHostFullAccess(p, o && o.conns);
+    for (const n of names(p.aws_connections)) out.push(full.includes(n) ? { t: "AWS " + n + " (full access)", tone: "danger" } : { t: "AWS " + n });
+    if (p.aws_inline) out.push({ t: "AWS binding" });
+  }
+  if (own.includes("github")) out.push({ t: "GitHub your login" });
+  else if (names(p.github_owners).length) out.push({ t: "GitHub the project's binding" });
+  for (const n of names(p.tokens)) out.push({ t: "token " + n });
+  for (const k of tierHostKeeps(p)) {
+    const m = /^(.+) (secret|env)$/.exec(k);
+    out.push({ t: m ? m[2] + " " + m[1] : k });
+  }
+  return out;
 }
 
-// tierGuardrailParts: the sentence about the bindings as {subject, rest}, so the card can bold the subject. One binding reads
-// "the GitHub binding is the default credential"; several "AWS, GitHub and token bindings are the default credentials".
-function tierGuardrailParts(guardrail) {
-  const kinds = guardrail.map((g) => g.replace(/ binding$/, ""));
-  if (kinds.length === 1) return { subject: "the " + kinds[0] + " binding", rest: " is the default credential, not a limit. " + TP_GUARD_TAIL };
-  return { subject: tierJoin(kinds) + " bindings", rest: " are the default credentials, not a limit. " + TP_GUARD_TAIL };
+// tierUsesText: the Uses line as text ("" when there is nothing to use).
+function tierUsesText(parts) {
+  return Array.isArray(parts) && parts.length ? "Uses: " + parts.map((x) => x.t).join(" · ") : "";
 }
 
-// tierGuardrailLine: the Host card's and the confirm's line about the bindings ("" when the profile has none).
-function tierGuardrailLine(guardrail) {
-  if (!guardrail || !guardrail.length) return "";
-  const p = tierGuardrailParts(guardrail);
-  return "On Host: " + p.subject + p.rest;
+// tierLineText: a card line (segs of {t}, {code} or {b}) as the text the user reads.
+function tierLineText(line) {
+  return line.map((s) => (s.t !== undefined ? s.t : s.b !== undefined ? s.b : s.code)).join("");
 }
 
-// tierDropsLine: the Host card's warning about what Host leaves out, as one sentence ("" when nothing is dropped), then what Host
-// still passes (keeps).
-function tierDropsLine(drops, keeps) {
-  if (!drops || !drops.length) return "";
-  const kept = Array.isArray(keeps) && keeps.length ? " Still on Host: " + tierJoin(keeps) + "." : "";
-  return "Not on Host: " + tierJoin(drops) + "." + kept;
+// tierPhoneLines: the phone's lines under its seg: the picked card's line and, on Host, the credentials line, Uses (no Change: the
+// phone takes the server default) and Left out (spec §12). -> string[] ([] with no card picked).
+function tierPhoneLines(model) {
+  const c = model && Array.isArray(model.cards) ? model.cards.find((x) => x.on) : null;
+  if (!c) return [];
+  const out = [tierLineText(c.line)];
+  if (c.key === "host" && model.host) {
+    out.push(model.host.cred);
+    const uses = tierUsesText(model.host.uses);
+    if (uses) out.push(uses);
+    if (model.host.leftOut) out.push(model.host.leftOut);
+  }
+  return out;
 }
 
 // tierHostState: Host is off when the server says the profile may not run there (ProfileView.host_block). host_drops does not
-// turn it off: Host runs with the box settings dropped and the bindings as its default credentials (host_guardrail), after a confirm.
+// turn it off: Host runs with the box settings dropped and the bindings as its default credentials (host_guardrail); the Host card
+// says so and the request carries the ack (host_drops_bindings), with no confirm (#414).
 function tierHostState(profile) {
   const b = profile && profile.host_block;
   if (typeof b === "string" && b !== "") return { ok: false, why: tierWhy(b) };
@@ -156,7 +172,7 @@ function tierCloneState(o) {
   if (tierGitRepo(o.git)) return { ok: true, why: "", convert: true };
   if (!p.clone_of) return { ok: false, why: TP_NO_CLONE };
   const short = typeof o.short === "function" ? o.short : (x) => x;
-  return { ok: false, why: "This profile's clone setup is for " + short(p.clone_of) + "." };
+  return { ok: false, why: "This project's private copy is of " + short(p.clone_of) + "." };
 }
 
 // tierPreselect: the card the profile and workspace point at, before any fallback (spec §5): a clone profile whose repo
@@ -170,13 +186,37 @@ function tierPreselect(o) {
   return "box";
 }
 
+// tierOpensOn: the card New session opens on with no pick yet (what tierModel's pick is then): the preselect, but Host only while Host is
+// on, and in place becomes the private copy on a git folder (in place is off there, so the copy card, which converts, is the fallback).
+// With private copies off on this instance (cloneUnavailable, tierCloneState's) the copy card is off as well: then in place is the
+// fallback without git, and on a git folder no card is ("": Start waits, tierModel's `none`). Never Host as a fallback (#371 C1).
+// o = {profile, cwd, home, git, cloneUnavailable}. Returns "clone", "box", "host" or "".
+function tierOpensOn(o) {
+  const p = o.profile || {};
+  const pre = tierPreselect({ profile: p, cwd: o.cwd, home: o.home });
+  let key = pre;
+  if (pre === "host" && !tierHostState(p).ok) key = tierGitRepo(o.git) ? "clone" : "box";
+  else if (pre === "box" && tierGitRepo(o.git)) key = "clone";
+  if (key === "clone" && o.cloneUnavailable) return tierGitRepo(o.git) ? "" : "box";
+  return key;
+}
+
+// tierOpensOnText: the words after "New session opens on: " on the project page, for a card key from tierOpensOn ("" for none).
+function tierOpensOnText(key) {
+  if (key === "") return "no card (" + TP_NO_CARD.charAt(0).toLowerCase() + TP_NO_CARD.slice(1) + ")";
+  return key === "clone" ? "Box · clone (automatic)" : key === "host" ? "Host" : "Box · in place (automatic)";
+}
+
 // tierConvert: Start would send a clone from a profile whose copy is not of this folder's repo (none yet, or another repo's), so the
 // private-copy dialog comes first. o = {profile, cwd, home, git, pick}.
 function tierConvert(o) {
   return o.pick === "clone" && tierCloneState({ profile: o.profile, cwd: o.cwd, home: o.home, git: o.git }).convert === true;
 }
 
-// tierModel: everything the cards need. o = {profile, cwd, home, picked, cloneUnavailable, vmStopped, short, git}.
+// tierModel: everything the cards need. o = {profile, cwd, home, picked, cloneUnavailable, vmStopped, short, git, ownLogin, conns}.
+// ownLogin: the kinds on this machine's login for this start; conns: /api/meta's aws_connections. Both only shape the Host lines.
+// Returns {pick, dflt, cards, none, host}: each card is {key, title, line, dflt, on, disabled, why, vm} and `host` is
+// {cred, uses, leftOut}, the lines drawn with the Host card while it is picked. Whether the clone card converts is tierConvert's.
 // `picked` is the user's own choice ("" when they have not made one); it stands unless its card is now disabled.
 // `git` is the workspace check's answer for the folder ({repo, worktree, inside}), null for a folder that is not git: Box · in place
 // is then off, and the pick falls to the clone card (which converts). Never to Host: Host is preselected only for a profile saved
@@ -200,71 +240,31 @@ function tierModel(o) {
     none = TP_NO_CARD + why + "." + (host.ok ? " Pick Host to run it outside a box." : "");
   }
 
-  // <ws>: the folder an in-place spawn edits. On a profile's clone dir that is the repo it was cloned from, because picking
-  // in place moves the workspace there.
-  const cwd = String(o.cwd == null ? "" : o.cwd);
-  let ws = "the workspace";
-  if (p.clone_of && tierSamePath(cwd, p.default_cwd, o.home)) ws = short(p.clone_of);
-  else if (cwd !== "") ws = short(cwd);
-
-  const rest = { k: "Rest of machine", v: [{ t: "hidden" }] };
-  // The clone rows. The server omits auto_return when it is false. A profile with no copy yet gets the conversion, which drops
-  // clone_no_auto_return, so its new copy brings work home after each turn: the default sentence holds for it.
-  // merge_home (#370): MergeHome runs only after an automatic return (clone/return.go, ReturnAuto), never after the forced
-  // "Bring work home now", and only fast-forwards the checked-out branch to its box/<branch> (clean tracked files, nothing guarded).
-  const autoOff = !!p.clone_of && p.auto_return !== true;
-  const mergeHome = p.merge_home === true && !autoOff;
-  const cloneRows = [
-    mergeHome
-      ? { k: "Your folder", v: [{ b: "not touched while the agent works." }, { t: " The agent works on its own copy of the repo." }] }
-      : { k: "Your folder", v: [{ b: "files and checked-out branch not touched." }, { t: " The agent works on its own copy of the repo." }] },
-    autoOff
-      ? { k: "Its work", v: [{ t: "comes home when you press Bring work home now." }] }
-      : mergeHome
-        ? { k: "Its work", v: [{ t: "comes home after each agent turn as " }, { code: "box/<branch>" }, { t: " branches in your repo. Then your checked-out branch is fast-forwarded to its box/<branch> when that is possible (no diverged commits, no uncommitted changes to tracked files). Otherwise the box/<branch> branch stays for you to review." }] }
-        : { k: "Its work", v: [{ t: "comes home after each agent turn as " }, { code: "box/<branch>" }, { t: " branches in your repo, for you to review and merge." }] },
-    { k: "Not in the copy", v: [{ t: TP_NOT_IN_COPY + TP_NOT_IN_COPY_HOW }] },
-    rest,
-  ];
-  const rows = {
-    box: [
-      { k: "Your folder", v: [{ b: "edited live." }, { t: " Each change lands in " + ws + " as the agent makes it, uncommitted work included." }] },
-      rest,
-    ],
-    clone: cloneRows,
-    host: [
-      { k: "Your folder", v: [{ b: "edited live." }] },
-      { k: "Rest of machine", v: [{ b: "your whole account:" }, { t: " every file, key and network this machine has." }] },
-    ],
+  // One line per card (spec §7). A card that is off says why instead, as a sentence.
+  const lines = {
+    box: [{ t: TP_LINE_BOX }],
+    clone: [{ t: "Works on its own copy; your folder is not touched. Work comes home as " }, { code: "box/<branch>" }, { t: "." }],
+    host: [{ t: TP_LINE_HOST }],
   };
-  const allGuard = tierHostGuardrail(p);
-  const guard = tierOwnLoginGuard(allGuard, o.ownLogin);
-  if (guard.length) {
-    const g = tierGuardrailParts(guard);
-    rows.host.push({ k: "On Host", v: [{ b: g.subject }, { t: g.rest }] });
-  }
-  const ownText = Array.isArray(o.ownLogin) ? tierOwnDep("text")(o.ownLogin) : "";
-  if (ownText) rows.host.push({ k: tierOwnDep("row"), v: [{ b: ownText }] });
-  const drops = tierHostDrops(p);
-  if (drops.length) rows.host.push({ k: "Not on Host", v: [{ b: tierJoin(drops) + "." }] });
-  if (allGuard.length || drops.length) {
-    const keeps = tierHostKeeps(p);
-    if (keeps.length) rows.host.push({ k: "Still on Host", v: [{ b: tierJoin(keeps) + "." }] });
-  }
   const titles = { box: "Box · in place", clone: "Box · clone", host: "Host · not contained" };
 
   const cards = TP_KEYS.map((key) => ({
     key,
     title: titles[key],
+    line: state[key].ok ? lines[key] : [{ t: tierWhy(state[key].why) }],
     dflt: key === dflt,
     on: key === pick,
     disabled: !state[key].ok,
     why: state[key].why,
-    convert: key === "clone" && state.clone.convert === true,
-    rows: rows[key],
     vm: o.vmStopped && key !== "host" ? TP_VM_LINE : "",
   }));
-  return { pick, dflt, cards, none };
+  // The lines inside the Host card once it is picked: the credentials line always, Uses and Left out when there is something to say.
+  const hostLines = {
+    cred: TP_HOST_CRED,
+    uses: tierUsesParts(p, { own: o.ownLogin, conns: o.conns }),
+    leftOut: tierLeftOutLine(tierHostDrops(p)),
+  };
+  return { pick, dflt, cards, none, host: hostLines };
 }
 
 // --- the DOM part -------------------------------------------------------------------------------------------------
@@ -286,56 +286,217 @@ function tierEl(tag, cls, text) {
 }
 
 // tierGitNow: what the workspace check found for the folder in the field ({repo, worktree, inside}), null for a folder that is not
-// git or no check yet. The phone asks too (R2) but its answer feeds only the box line and the reach box (spawnPhoneGitRepo): this
-// stays desktop-read, so the phone's cards and Start still see no git and a git folder is refused at Start and opens the same dialog.
+// git or no check yet. The phone asks too (R2): its answer feeds the box line and the reach box (spawnPhoneGitRepo) and the start line
+// (tierPhoneConvertNow, R28), never its cards or its Start gate, so a git folder is still refused at a phone Start (needs_copy) and the
+// plan the line said is done from there.
 function tierGitNow() {
   const c = typeof spawnWsCheck !== "undefined" ? spawnWsCheck : null;
   return c && typeof c.git_repo === "string" && c.git_repo !== "" ? { repo: c.git_repo, worktree: c.git_worktree === true, inside: c.git_inside === true } : null;
 }
 
 // tierConvertNow: Start would send a clone from a profile with no copy yet, so the private-copy dialog comes first (desktop cards).
+// The submit's card path reads it: the phone's Start keeps its own way in (a needs_copy refusal), tierPhoneConvertNow.
 function tierConvertNow() {
   const el = $("tierpick");
   return !!el && drawerDesktop() && boxRuntime !== "" &&
     tierConvert({ profile: currentProfile(), cwd: getCwd(), home: window.HOME_DIR || "", git: tierGitNow(), pick: el.dataset.value });
 }
 
-// tierCard: one button for one model card. It reads the card and never changes it (the box and clone cards share a row object).
-function tierCard(c) {
-  // tp-host is the one card with a class of its own: the host warning keys on it (desktop.css). Box and clone need none.
-  const b = tierEl("button", "tp" + (c.key === "host" ? " tp-host" : "") + (c.on ? " on" : "") + (c.disabled ? " dis" : ""));
-  b.type = "button";
-  b.setAttribute("type", "button");
-  b.setAttribute("aria-pressed", c.on ? "true" : "false");
+// tierPhoneConvertNow: the phone's form of tierConvertNow (R28). The phone has no cards: Box on its seg with a git folder the project's
+// copy is not of is the clone card that converts there (the server refuses the start in place, needs_copy, and Start makes, uses or
+// converts the project, app.js spawnNeedsCopy). Read from the same workspace check (tierGitNow). Never with private copies off on this
+// instance (the desktop's clone card is off then), and never on the desktop.
+function tierPhoneConvertNow() {
+  return !drawerDesktop() && boxRuntime !== "" && !cloneUnavailable && spawnWhere().runtime === "box" &&
+    tierConvert({ profile: currentProfile(), cwd: getCwd(), home: window.HOME_DIR || "", git: tierGitNow(), pick: "clone" });
+}
+
+// tierStartPlan: what Start does with the project for the git folder of the live dialog (copydialog.js cdStartPlan, #414 spec 7), from
+// the workspace check's answer and the profile list; null when Start needs no plan (not the clone card, or the phone's seg not on Box;
+// no git folder, a project that already has its copy, no box layer) and when no copy can be made at all (a linked worktree, a folder in
+// the repo at home: app.js's spawnCopyPossible, the rule the reach box keeps too), so nothing promises one. copydialog.js and app.js
+// load after this file: their names are read when this runs.
+function tierStartPlan() {
+  const check = typeof spawnWsCheck !== "undefined" ? spawnWsCheck : null;
+  if (!check || !(tierConvertNow() || tierPhoneConvertNow()) || !spawnCopyPossible()) return null;
+  const refusal = cdRefusalFromCheck(check);
+  if (!refusal) return null;
+  const prof = currentProfile() || {};
+  const list = typeof profiles !== "undefined" && Array.isArray(profiles) ? profiles : [];
+  const shellProfile = typeof window.shellProfile === "string" ? window.shellProfile : "";
+  const plan = cdStartPlan({ profile: prof, profileName: prof.name || "", refusal, list, home: window.HOME_DIR || "", shellProfile });
+  return Object.assign(plan, { lfs: refusal.lfs === true });
+}
+
+// tierStartLine: the muted line under the cards (#tp-start-line, mock-D1; on the phone it sits right under the seg, R28, as the cards
+// are not drawn there) that says before Start what Start does with the project: makes
+// it, uses it or converts it, the name in bold; then "Git LFS files arrive as pointer files." when the repo uses LFS. Hidden and empty
+// when Start makes and changes no project, and for choose and dialog, whose dialog says it. "What it gets" is drawn again with it, so
+// the two always describe the same plan (R27: the project Start runs).
+function tierStartLine() {
+  const el = $("tp-start-line");
+  if (!el) return;
+  const plan = tierStartPlan();
+  el.replaceChildren();
+  if (!plan || plan.line === "") {
+    el.hidden = true;
+  } else {
+    tierSegs(el, plan.segs);
+    if (plan.lfs) el.append(tierEl("div", "", CD_LFS));
+    el.hidden = false;
+  }
+  // R29: the form's account and options follow the project Start runs (app.js spawnSyncValues), before "What it gets" reads them.
+  if (typeof spawnSyncValues === "function") spawnSyncValues();
+  if (typeof renderSpawnReach === "function") renderSpawnReach();
+}
+
+// tierStartLineShown: the start line on screen as the user reads it, without the LFS line under it; "" while it is hidden (another card,
+// Host on the phone's seg, no plan). R26: Start is quiet only when this is the line of the plan it runs (copydialog.js cdQuietStart).
+function tierStartLineShown() {
+  const el = $("tp-start-line");
+  if (!el || el.hidden) return "";
+  const text = String(el.textContent || "");
+  const lfs = el.querySelector("div");
+  return lfs ? text.slice(0, text.length - String(lfs.textContent || "").length) : text;
+}
+
+// tierPlannedProfile: the project Start runs when it is not the one in the form (R27): the plan uses another project, or converts a
+// Template's one project for this repo. -> {profile, used} (used: its copy exists) or null. "What it gets" shows that project's
+// credentials before Start; the form keeps the Template picked, and its account and options show that project's values (R29,
+// app.js spawnSyncValues).
+function tierPlannedProfile() {
+  const plan = tierStartPlan();
+  const cur = currentProfile() || {};
+  if (!plan || (plan.mode !== "use" && plan.mode !== "convert") || plan.name === cur.name) return null;
+  const list = typeof profiles !== "undefined" && Array.isArray(profiles) ? profiles : [];
+  const p = list.find((x) => x.name === plan.name);
+  return p ? { profile: p, used: plan.mode === "use" } : null;
+}
+
+// tierSegs: a line's segs as nodes into `into`: {b} bold, {code} machine text, {t} text.
+function tierSegs(into, segs) {
+  for (const s of segs) {
+    if (s.b !== undefined) into.append(tierEl("b", "", s.b));
+    else if (s.code !== undefined) into.append(tierEl("code", "", s.code));
+    else into.append(document.createTextNode(s.t));
+  }
+}
+
+// tierHostLines: the picked Host card's own lines (tierModel's `host`), drawn in #tierpick-host: the credentials line, then "Uses: ..."
+// with a full-access connection in the danger tone and Change after it, the per-kind radios while Change is open, then what Host
+// leaves out. `change` is spawnOwnLoginView()'s (null: nothing to choose, so no Change). Text goes in through nodes only.
+function tierHostLines(h, change) {
+  const out = [tierEl("div", "tp-host-l", h.cred)];
+  if (h.uses.length) {
+    const l = tierEl("div", "tp-host-l");
+    l.append(document.createTextNode("Uses: "));
+    h.uses.forEach((part, i) => {
+      if (i > 0) l.append(document.createTextNode(" · "));
+      l.append(part.tone ? tierEl("span", "tone-" + part.tone, part.t) : document.createTextNode(part.t));
+    });
+    if (change) {
+      const b = tierEl("button", "tp-change", TP_CHANGE);
+      b.type = "button";
+      b.setAttribute("type", "button");
+      b.setAttribute("aria-expanded", change.open ? "true" : "false");
+      if (change.open) b.setAttribute("aria-controls", "tp-own");
+      b.dataset.tpFocus = "change";
+      b.onclick = () => spawnOwnLoginToggle();
+      l.append(document.createTextNode(" "), b);
+    }
+    out.push(l);
+  }
+  if (change && change.open) out.push(tierOwnRadios(change.groups));
+  if (h.leftOut) out.push(tierEl("div", "tp-host-l", h.leftOut));
+  return out;
+}
+
+// tierOwnRadios: Change opened (mock-D3): one native radio pair per kind, "GitHub:" then its two options (the default first), and
+// the muted "For this start only." Each pair is its own radiogroup (one name), so arrow keys move within it.
+function tierOwnRadios(groups) {
+  const box = tierEl("div", "tp-own");
+  box.id = "tp-own";
+  for (const g of groups) {
+    const row = tierEl("div", "tp-own-g");
+    row.setAttribute("role", "radiogroup");
+    row.setAttribute("aria-label", g.label);
+    const opts = tierEl("span", "tp-own-opts");
+    row.append(tierEl("span", "tp-own-k", g.label + ":"), opts);
+    for (const o of g.opts) {
+      const lab = tierEl("label", "spawn-check");
+      const r = tierEl("input");
+      r.type = "radio";
+      r.setAttribute("name", "tp-own-" + g.kind);
+      r.setAttribute("value", o.mine ? "mine" : "binding");
+      r.checked = o.on;
+      r.dataset.tpFocus = "own-" + g.kind + "-" + (o.mine ? "mine" : "binding");
+      r.onchange = () => spawnOwnLoginSet(g.kind, o.mine);
+      lab.append(r, tierEl("span", "", o.text));
+      opts.append(lab);
+    }
+    box.append(row);
+  }
+  box.append(tierEl("div", "tp-own-once", OWN_LOGIN_ONCE));
+  return box;
+}
+
+// tierCard: one radio for one model card: the title and its one line. A div with role="radio", not a button, and nothing
+// interactive inside it: the picked Host card's lines, Change and its radios are drawn after the radiogroup (#tierpick-host), and
+// `joined` lets that block read as the card's lower half (R17). Click, Space or Enter picks an enabled card; a disabled one is out
+// of the tab order and says why in its line and tooltip. It reads the card and never changes it.
+function tierCard(c, joined) {
+  // tp-host is the one card with a class of its own; tp-joined says its lines are drawn under it, which desktop.css joins to it.
+  const b = tierEl("div", "tp" + (c.key === "host" ? " tp-host" : "") + (c.on ? " on" : "") + (c.disabled ? " dis" : "") + (joined ? " tp-joined" : ""));
+  b.setAttribute("role", "radio");
+  b.setAttribute("aria-checked", c.on ? "true" : "false");
+  b.dataset.tpFocus = "card-" + c.key;
   if (c.disabled) {
-    b.disabled = true;
     b.setAttribute("aria-disabled", "true");
     if (c.why) b.title = c.why;
+  } else {
+    b.tabIndex = 0;
+    b.onclick = () => tierPick(c.key);
+    // A button's own keys: Space and Enter, with no modifier (Ctrl/Cmd+Enter is the form's Start). Space must not scroll the dialog.
+    b.onkeydown = (e) => {
+      if (!e || e.ctrlKey || e.metaKey || e.altKey || (e.key !== " " && e.key !== "Enter")) return;
+      e.preventDefault();
+      tierPick(c.key);
+    };
   }
-  b.onclick = () => tierPick(c.key);
   const ic = tierEl("span", "tp-i");
   ic.append(uiIcon(ICON_LOCKED["tier-" + c.key], { size: 14 }));
   const name = tierEl("span", "tp-n", c.title);
-  if (c.dflt) name.append(tierEl("span", "tp-dflt", "profile default"));
-  const rows = tierEl("span", "tp-d");
-  for (const r of c.rows) {
-    const v = tierEl("span", "tp-v");
-    for (const s of r.v) {
-      if (s.b !== undefined) v.append(tierEl("b", "", s.b));
-      else if (s.code !== undefined) v.append(tierEl("code", "", s.code));
-      else v.append(document.createTextNode(s.t));
-    }
-    rows.append(tierEl("span", "tp-k", r.k), v);
-  }
-  b.append(tierEl("span", "tp-rb"), ic, name, rows);
-  if (c.disabled && c.why) {
-    const why = tierEl("div", "tp-why");
-    why.append(uiIcon(ICON_STATUS.locked, { size: 12 }), tierEl("span", "", c.why));
-    b.append(why);
-  }
-  if (c.convert) b.append(tierEl("div", "tp-vm", TP_CONVERT_LINE));
+  if (c.dflt) name.append(tierEl("span", "tp-dflt", "default"));
+  const line = tierEl("span", "tp-l");
+  tierSegs(line, c.line);
+  b.append(tierEl("span", "tp-rb"), ic, name, line);
   if (c.vm) b.append(tierEl("div", "tp-vm", c.vm));
   return b;
+}
+
+// tierHostBlock: #tierpick-host holds `nodes` (the Host card's lines), or is emptied and hidden for null.
+function tierHostBlock(nodes) {
+  const box = $("tierpick-host");
+  if (!box) return;
+  if (nodes) box.replaceChildren(...nodes); else box.replaceChildren();
+  box.hidden = !nodes;
+}
+
+// tierFocusKey / tierRefocus: a redraw replaces the card, Change or radio the user just used; its data-tp-focus names it, so the
+// focus goes to its twin and Tab order and arrow keys keep working. Only when the focus was in the cards or the Host lines.
+function tierFocusKey() {
+  const ae = typeof document !== "undefined" && document ? document.activeElement : null;
+  if (!ae || typeof ae.getAttribute !== "function") return "";
+  const inside = ["tierpick", "tierpick-host"].some((id) => { const r = $(id); return !!r && r.contains(ae); });
+  return inside ? ae.getAttribute("data-tp-focus") || "" : "";
+}
+function tierRefocus(key) {
+  if (!key) return;
+  for (const id of ["tierpick", "tierpick-host"]) {
+    const r = $(id);
+    const n = r && r.querySelector('[data-tp-focus="' + key + '"]');
+    if (n && typeof n.focus === "function") { n.focus(); return; }
+  }
 }
 
 // tierDocLink: "How containment works" under the cards, in #tierpick-doc: its own element after the radiogroup, never a child of it
@@ -356,19 +517,34 @@ function renderTierPick() {
   if (!boxRuntime) {
     // No box layer: nothing is drawn, and nothing of an earlier draw stays.
     el.replaceChildren();
+    tierHostBlock(null);
+    spawnOwnLoginShown("desktop", null);
     el.dataset.value = "";
     tierNone = "";
+    tierStartLine(); // no box: nothing is made
     syncCritRmRow(); // no box: the box-only rows are hidden
     return;
   }
-  const m = tierModel({
+  const focus = tierFocusKey();
+  const input = {
     profile: currentProfile(), cwd: getCwd(), home: window.HOME_DIR || "", picked: tierPicked,
     cloneUnavailable, vmStopped: tierVmStopped, short: shortPath, git: drawerDesktop() ? tierGitNow() : null,
-    ownLogin: spawnOwnLoginPicked(), // #375: the kinds on this machine's login (only ever non-empty on the desktop Host card)
-  });
-  el.replaceChildren(...m.cards.map(tierCard));
+    conns: typeof awscEntries !== "undefined" ? awscEntries : [], // /api/meta aws_connections: marks the full-access ones
+  };
+  // The pick first (it never depends on the logins): the own-login kinds and Change read the tier from it (spawnWhere).
+  el.dataset.value = tierModel(input).pick;
+  // #375, #414: the kinds on this machine's login for this start (the default until Change), shaping the Host card's Uses line.
+  const own = spawnOwnLoginPicked();
+  const m = tierModel(Object.assign(input, { ownLogin: own }));
+  const hostCard = m.cards.find((c) => c.key === "host");
+  const hostLines = hostCard.on && !hostCard.disabled ? tierHostLines(m.host, spawnOwnLoginView()) : null;
+  spawnOwnLoginShown("desktop", hostLines ? own : null); // C3: a Host start sends the list these lines show
+  el.replaceChildren(...m.cards.map((c) => tierCard(c, c.key === "host" && !!hostLines)));
+  tierHostBlock(hostLines);
   el.dataset.value = m.pick;
   tierNone = m.none;
+  tierRefocus(focus);
+  tierStartLine(); // what Start does with the project, under the cards (#414 spec 7)
   // The seg is the phone's control and spawnWhere reads it there, so on the desktop it follows the cards: a window narrowed below
   // the breakpoint with the dialog open then submits what the cards showed (a host profile Host is blocked for shows Box, not the
   // seg's own default). The phone never has its seg touched from here.
@@ -478,8 +654,11 @@ function tierPick(key) {
   syncSpawnCopyLine();
   syncSpawnPreview();
   paintSpawnAcctHint();
-  // The clone card of a git folder: its Start is the conversion dialog, so a click on the card asks it now (Cancel changes nothing).
-  if (convert) $("spawn").requestSubmit();
+  // The clone card of a git folder whose Start is a dialog anyway (choose among the projects for this repo, or a new project from this
+  // one's settings): a click on the card asks it now (Cancel changes nothing). Make, use and convert are said by the line under the
+  // cards and done by Start, never by a click on a card (#414 spec 7).
+  const plan = convert ? tierStartPlan() : null;
+  if (plan && (plan.mode === "dialog" || plan.mode === "choose")) $("spawn").requestSubmit();
 }
 
 // tierSegChanged: the phone's seg changed. Host is host; Box keeps a clone card.
@@ -526,36 +705,6 @@ function tierHostFullAccess(profile, entries) {
   return names.filter((n) => list.some((c) => c && c.name === n && c.full_access === true));
 }
 
-// hostDropsConfirm: the question before a Host spawn of a profile that has bindings (guardrail, ProfileView.host_guardrail) or box
-// settings Host drops (drops). Resolves true only on "Start on Host"; Cancel has the focus. The drops are text nodes in a list,
-// never markup. The sentence about the bindings is a note in the body (the footer hint is hidden when too wide).
-// keeps (ProfileView.host_keeps) are the profile's own secrets and env Host still passes: a note names them.
-// ownLogin (#375): the kinds the form puts on this machine's login; the bindings of those kinds are not named as the default,
-// and a note says which kinds use the machine's login. fullAccess arrives already filtered by the submit (none for AWS on it).
-async function hostDropsConfirm(profileName, drops, keeps, guardrail, fullAccess, ownLogin) {
-  const guard = tierOwnLoginGuard(Array.isArray(guardrail) ? guardrail : [], ownLogin);
-  const dropped = Array.isArray(drops) ? drops : [];
-  const notes = guard.length ? [[tierGuardrailLine(guard)]] : [];
-  const ownText = Array.isArray(ownLogin) ? tierOwnDep("text")(ownLogin) : "";
-  if (ownText) notes.push([tierOwnDep("row") + ": " + ownText + "."]);
-  if (Array.isArray(keeps) && keeps.length) notes.push(["Still passed to the agent on Host: " + tierJoin(keeps) + "."]);
-  // fullAccess: the names of the profile's AWS connections the server marks full_access: each is named with the label, in the
-  // danger tone the Credentials card and the Access tab use.
-  for (const n of Array.isArray(fullAccess) ? fullAccess : []) notes.push([n + ": ", { red: AWS_FULL_ACCESS_TEXT }, "."]);
-  const o = { confirmLabel: "Start on Host", danger: true, focusCancel: true, notes };
-  if (!dropped.length) {
-    o.title = "Start on Host?";
-    o.body = profileName + " will run with your user's full access to this machine, not in a box.";
-    return askConfirm(o);
-  }
-  const ul = tierEl("ul", "ask-bullets");
-  for (const d of dropped) ul.append(tierEl("li", "", d));
-  o.title = "Start on Host without its box settings?";
-  o.body = profileName + " will run with your user's full access to this machine. These do not apply on Host:";
-  o.extra = [ul];
-  return askConfirm(o);
-}
-
 // spawnCwdFor: the folder the request names. A clone session starts in the profile's clone dir; every other card in the workspace.
 function spawnCwdFor(w) {
   if (w && w.clone) return (currentProfile() || {}).default_cwd || getCwd();
@@ -564,7 +713,8 @@ function spawnCwdFor(w) {
 
 if (typeof module !== "undefined" && module.exports) {
   module.exports = {
-    TP_KEYS, TP_NO_CARD, TP_NOT_IN_COPY, TP_NOT_IN_COPY_HOW, TP_PHONE_NOT_IN_COPY, tierLeaves, tierConvert, tierGitRepo, tierWhere, tierSamePath, tierWhy, tierHostState, tierCloneState, tierPreselect, tierModel, tierVmFetch,
-    tierHostDrops, tierDropsLine, tierHostKeeps, tierHostGuardrail, tierGuardrailLine, tierHostFullAccess, tierOwnLoginGuard,
+    TP_KEYS, TP_NO_CARD, tierLeaves, tierConvert, tierGitRepo, tierWhere, tierSamePath, tierWhy, tierHostState, tierCloneState, tierPreselect, tierOpensOn, tierOpensOnText, tierModel, tierVmFetch,
+    tierHostDrops, tierHostKeeps, tierHostGuardrail, tierHostFullAccess,
+    tierUsesParts, tierUsesText, tierLeftOutLine, tierPhoneLines, TP_CHANGE, tierStartPlan, tierStartLine, tierStartLineShown, tierPlannedProfile, tierPhoneConvertNow,
   };
 }

@@ -101,8 +101,10 @@ for (const [label, runtime] of [["with a box layer", "sysbox-runc"], ["without o
       const p = FIXTURES.find((x) => x.name === r.name);
       const line = pg.ctx.profileTouchLine(p, runtime);
       assert.strictEqual(r.touch, line, r.name + ": empty state");
-      assert.strictEqual(dialog[r.name], line, r.name + ": New session list");
-      assert.strictEqual(r.touch, dialog[r.name], r.name + ": the same words in both");
+      // A Project's row shows its folder as a line of its own, so its touch line leaves the "private copy of" part out (opts.noCopy).
+      const want = pg.ctx.profileTouchLine(p, runtime, { noCopy: pg.ctx.pfKind(p, "/home/u") === "project" });
+      assert.strictEqual(dialog[r.name], want, r.name + ": New session list");
+      if (!p.clone_of) assert.strictEqual(r.touch, dialog[r.name], r.name + ": the same words in both");
     }
   });
 }
@@ -119,8 +121,8 @@ test("before /api/meta answers a box profile is not called 'host · not containe
     const p = FIXTURES.find((x) => x.name === r.name);
     const line = pg.ctx.profileTouchLine(p); // no runtime given: the profile's own
     assert.strictEqual(r.touch, line, r.name + ": empty state");
-    assert.strictEqual(dialog[r.name], line, r.name + ": New session list");
-    assert.strictEqual(r.touch, dialog[r.name], r.name + ": the same words in both");
+    assert.strictEqual(dialog[r.name], pg.ctx.profileTouchLine(p, undefined, { noCopy: !!p.clone_of }), r.name + ": New session list");
+    if (!p.clone_of) assert.strictEqual(r.touch, dialog[r.name], r.name + ": the same words in both");
   }
   const by = Object.fromEntries(rows.map((r) => [r.name, r.touch]));
   assert.strictEqual(by["aws-ops"], "aws culipulse-prod, sandbox · gh culiops");
@@ -172,8 +174,12 @@ test("a private copy's source is written with ~ for the home prefix in the empty
   const want = { "agent-box": "private copy of ~/culiops-agent-box", elsewhere: "private copy of /srv/shared/api" };
   const rows = emptyRows(pg, ["agent-box", "elsewhere"]);
   assert.deepStrictEqual(Object.fromEntries(rows.map((r) => [r.name, r.touch])), want);
-  const dialog = dialogTouches(pg);
-  for (const k of Object.keys(want)) assert.strictEqual(dialog[k], want[k], k + ": New session list");
+  // The dialog list: the copy's source is the Project's folder line, written the same way, and the touch line no longer repeats it.
+  pg.ctx.renderSpawnPlist();
+  const row = (n) => pg.els["spawn-plist"].find("sp-item").find((r) => r.dataset.name === n);
+  assert.strictEqual(row("agent-box").find("sp-folder")[0].textContent, "~/culiops-agent-box");
+  assert.strictEqual(row("elsewhere").find("sp-folder")[0].textContent, "/srv/shared/api");
+  for (const k of Object.keys(want)) assert.strictEqual(row(k).find("sp-touch")[0].textContent, "", k + ": no private copy part");
 });
 
 test("a profile row's name starts with its kind icon: a terminal for a shell, the Claude mark for Claude, none for any other", () => {
@@ -232,7 +238,7 @@ test("the old profileTouches is gone and both empty-state callers use profileTou
   assert.doesNotMatch(APP, /\bprofileTouches\(/);
   assert.match(fnSource(APP, "emptyNoneEl"), /profileTouchLine\(p, metaLoaded \? boxRuntime : undefined\)/);
   assert.match(fnSource(APP, "emptyStateKey"), /profileTouchLine\(p, metaLoaded \? boxRuntime : undefined\)/);
-  assert.match(read("spawnpanel.js"), /spawnPanelEl\("span", "sp-touch", profileTouchLine\(p, metaLoaded \? boxRuntime : undefined\)\)/);
+  assert.match(read("spawnpanel.js"), /spawnPanelEl\("span", "sp-touch", profileTouchLine\(p, metaLoaded \? boxRuntime : undefined, \{ noCopy: group === "projects" \}\)\)/);
   assert.doesNotMatch(fnSource(APP, "emptyNoneEl"), /"Start"/);
 });
 

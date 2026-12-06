@@ -122,7 +122,7 @@ function page({ asPage = true, width = 800, tab = false } = {}) {
   const ctx = vm.createContext(box);
   // kitmenu.js loads before credentials.js on the page (index.html): the header menu is built from its rows. The glyph set,
   // its maps and the builder (icons.js, iconmap.js, svgicon.js) load before kitmenu.js, as there.
-  for (const f of ["icons.js", "iconmap.js", "svgicon.js", "pending.js", "store.js", "kitmenu.js", "sessionrow.js", "credentials.js"]) {
+  for (const f of ["icons.js", "iconmap.js", "svgicon.js", "pending.js", "store.js", "kitmenu.js", "sessionrow.js", "accessmodel.js", "keephosts.js", "credentials.js"]) {
     new vm.Script(fs.readFileSync(path.join(STATIC, f), "utf8"), { filename: f }).runInContext(ctx);
   }
   // The reload every action ends in repaints the whole screen; here it only counts.
@@ -218,7 +218,7 @@ test("table mode: a refused Delete keeps the confirmation, shows why, and re-ena
   await new Promise((r) => setImmediate(r));
   assert.strictEqual(p.box.reloaded, 0);
   assert.strictEqual(go.disabled, false);
-  assert.match(tb.querySelector(".confirm").querySelector(".ent-err").textContent, /Used by profile ops/);
+  assert.match(tb.querySelector(".confirm").querySelector(".ent-err").textContent, /Used by project ops/);
   assert.strictEqual(tb.querySelectorAll("tr.ctab-x").length, 1, "the row stays while the confirmation is open");
 });
 
@@ -336,7 +336,7 @@ test("AWS table: a refused Delete keeps the confirmation, shows why, and re-enab
   await settle();
   assert.strictEqual(p.box.reloaded, 0);
   assert.strictEqual(go.disabled, false);
-  assert.match(tb.querySelector(".confirm").querySelector(".ent-err").textContent, /Used by profile ops/);
+  assert.match(tb.querySelector(".confirm").querySelector(".ent-err").textContent, /Used by project ops/);
   assert.strictEqual(tb.querySelectorAll("tr.ctab-x").length, 1);
 });
 
@@ -1845,7 +1845,7 @@ test("framed AWS add: the crumb and intro are the header, the form stays in the 
   assert.strictEqual(opts.host.querySelector("p.intro"), null);
   const tick = opts.host.querySelectorAll("p.hint").find((h) => h.textContent.startsWith("Tick several"));
   assert.ok(tick, "the mockup's line");
-  assert.strictEqual(tick.textContent, "Tick several to create several. Each one you save joins this profile as an unsaved row.");
+  assert.strictEqual(tick.textContent, "Tick several to create several. Each one you save joins this project as an unsaved row.");
   assert.strictEqual(tick.hidden, true, "with no row there is the flow's own 'Tick a profile above' line instead");
   const ticks = opts.host.querySelectorAll("input").filter((i) => i.type === "checkbox");
   ticks[0].checked = true; ticks[0].onchange();
@@ -2713,12 +2713,12 @@ test("names are mono, 'nothing' is muted, PROD and the seed mark are chips (§A6
   assert.ok(classesOf(gh.cells[0].querySelector("div.c-main")).includes("mono"));
   // Used by: muted exactly when it says "nothing" (§A6: the AWS row's profile name is plain, the GitHub App's "nothing" is muted).
   const usedBy = [awsRows[0].rows[0].cells[4], awsRows[1].rows[0].cells[4], gh.cells[3]];
-  // The cell's own text is its .c-main; an ok AWS row also holds the Use in profile button (read apart, below).
+  // The cell's own text is its .c-main; an ok AWS row also holds the Use in project button (read apart, below).
   assert.deepStrictEqual(usedBy.map((c) => c.querySelector("div.c-main").textContent), ["gate-test-profile", "nothing", "nothing"]);
   assert.deepStrictEqual(usedBy.map((c) => classesOf(c).includes("muted")), [false, true, true]);
   for (const c of [usedBy[0], usedBy[1]]) {
     const acts = c.querySelectorAll("button.c-act");
-    assert.deepStrictEqual(acts.map((b) => b.textContent), ["Use in profile\u2026"], "an ok AWS row's Used by cell holds one Use in profile button");
+    assert.deepStrictEqual(acts.map((b) => b.textContent), ["Use in project\u2026"], "an ok AWS row's Used by cell holds one Use in project button");
   }
   assert.strictEqual(gh.cells[3].querySelectorAll("button").length, 0, "a GitHub App row has none");
 });
@@ -2836,9 +2836,10 @@ test("AWS Advanced: extra hosts say they add to the defaults, the S3 field says 
   const { opts } = hostOpts();
   p.box.reply = awsReply();
   await awsTick(p, opts, "acme-dev");
-  const hosts = hintOf(opts.host, "Added to the allowed hosts");
+  const hosts = hintOf(opts.host, "Added to the websites");
+  assert.ok(opts.host.textContent.includes("Extra websites the agent may reach") && !/Extra hosts/.test(opts.host.textContent), "the field's label says websites (spec §6)");
   assert.ok(hosts, "the extra-hosts hint is drawn");
-  assert.ok(/on top of the defaults/.test(hosts.textContent) && hosts.textContent.includes("Anthropic"), hosts.textContent);
+  assert.ok(/on top of the built-in list/.test(hosts.textContent) && !/allowed hosts/.test(hosts.textContent) && hosts.textContent.includes("Anthropic"), hosts.textContent);
   const s3 = hintOf(opts.host, "The agent may read objects only");
   assert.ok(s3, "the S3 hint is drawn");
   assert.ok(/other S3 object reads are denied/i.test(s3.textContent), s3.textContent);
@@ -3240,7 +3241,7 @@ test("sso_direct ack on an edit of a full-access connection: the note says it is
   assert.deepStrictEqual(puts()[1].body.ack_full_access, { refused: ["iam:*"], missing_perms: [] });
 });
 
-// --- "Use in profile…": the desktop page adds a connection to a Box profile after naming the access ---------------------------
+// --- "Use in project…": the desktop page adds a connection to a Box profile after naming the access ---------------------------
 
 const USE_PROFILES = [
   { name: "p-host", editable: true, source: "runtime", runtime: "host" },
@@ -3253,7 +3254,7 @@ const USE_DOC = { name: "p-box", rev: "rev1", schema: "sch1", runtime: "box", bi
 // page's schema pin, the save path (cdSendProfile goes through the page's api, so p.calls sees it) and the two list refreshes.
 function usePage(opts, entries, replies) {
   const p = page({ width: 900, ...opts });
-  new vm.Script(fs.readFileSync(path.join(STATIC, "profileform.js"), "utf8"), { filename: "profileform.js" }).runInContext(vm.createContext(p.box));
+  for (const f of ["tier.js", "profileform.js"]) new vm.Script(fs.readFileSync(path.join(STATIC, f), "utf8"), { filename: f }).runInContext(vm.createContext(p.box));
   p.box.pfSchema = { get: () => "sch-page" };
   p.box.cdSendProfile = (pth, method, body) => p.box.api(pth, { method, headers: {}, body: JSON.stringify(body) });
   p.box.listsRefreshed = 0; p.box.quietRefreshed = 0;
@@ -3274,48 +3275,48 @@ const panelBtn = (p, label) => usePanel(p).querySelectorAll("button").find((b) =
 const choose = (p, name) => { const sel = usePanel(p).querySelector("select"); sel.value = name; sel.onchange(); };
 const writes = (p) => p.calls.filter((c) => c.method !== "GET");
 
-test("Use in profile: the button opens one panel that reads the profiles, lists the ineligible ones disabled with their reason, and picks nothing", async () => {
+test("Use in project: the button opens one panel that reads the profiles, lists the ineligible ones disabled with their reason, and picks nothing", async () => {
   const p = usePage();
   const b = useBtn(p);
-  assert.strictEqual(b.getAttribute("aria-label"), "Use in profile… sandbox");
+  assert.strictEqual(b.getAttribute("aria-label"), "Use in project… sandbox");
   assert.ok(b.parent.parent.cells && b.parent.parent.cells.indexOf(b.parent) === 4, "in the Used by cell");
   b.onclick();
-  assert.match(usePanel(p).textContent, /Loading profiles/, "drawn at once, before the list answers");
+  assert.match(usePanel(p).textContent, /Loading projects/, "drawn at once, before the list answers");
   await settle();
   const panel = usePanel(p);
-  assert.strictEqual(panel.querySelector("p").textContent, "Use sandbox in a profile");
+  assert.strictEqual(panel.querySelector("p").textContent, "Use sandbox in a project");
   const opts = panel.querySelectorAll("option");
   assert.deepStrictEqual(opts.map((o) => [o.textContent, !!o.disabled]), [
-    ["Choose a profile…", false],
+    ["Choose a project…", false],
     ["cfg — set in the config file", true],
     ["p-box", false],
-    ["p-host — runs on this machine; set it to Box on its page first", true],
+    ["p-host", false],
   ]);
   assert.strictEqual(panel.querySelector("select").value, "", "nothing is preselected");
-  assert.strictEqual(panelBtn(p, "Add to profile").disabled, true, "Add waits for a choice");
+  assert.strictEqual(panelBtn(p, "Add to project").disabled, true, "Add waits for a choice");
   assert.ok(panel.textContent.includes("Running sessions keep what they have."));
   assert.strictEqual(Node.active, panel.querySelector("select"), "focus lands on the picker");
   assert.deepStrictEqual(p.calls, [{ path: "/api/profiles", method: "GET" }]);
 });
 
-test("Use in profile: a choice names the access (role, write windows, full access, PROD) before anything is saved", async () => {
+test("Use in project: a choice names the access (role, write windows, full access, PROD) before anything is saved", async () => {
   const p = usePage({}, [aws("sandbox", { prod: true, elevate: { role_arn: "arn:aws:iam::123456789012:role/agentbox-agent-write", max_minutes: 60 } })]);
   useBtn(p).onclick();
   await settle();
   choose(p, "p-box");
   const line = usePanel(p).querySelectorAll("p").find((x) => x.className === "cred-use-line");
   assert.strictEqual(line.textContent, "Sessions of p-box started from now on can use sandbox (account 123456789012, agentbox-agent) · write windows on request (agentbox-agent-write) · PROD");
-  assert.strictEqual(panelBtn(p, "Add to profile").disabled, false);
+  assert.strictEqual(panelBtn(p, "Add to project").disabled, false);
   assert.deepStrictEqual(writes(p), [], "a choice writes nothing");
 });
 
-test("Use in profile: Add reads the profile, saves it with the connection added, its revision and the page's schema, then reloads", async () => {
+test("Use in project: Add reads the profile, saves it with the connection added, its revision and the page's schema, then reloads", async () => {
   const p = usePage();
   useBtn(p).onclick();
   await settle();
   choose(p, "p-box");
-  panelBtn(p, "Add to profile").onclick();
-  assert.strictEqual(panelBtn(p, "Add to profile").disabled, true, "busy: no second press");
+  panelBtn(p, "Add to project").onclick();
+  assert.strictEqual(panelBtn(p, "Add to project").disabled, true, "busy: no second press");
   assert.strictEqual(panelBtn(p, "Cancel").disabled, true);
   await settle();
   assert.deepStrictEqual(p.calls.slice(1), [
@@ -3333,77 +3334,218 @@ test("Use in profile: Add reads the profile, saves it with the connection added,
   assert.strictEqual(usePanel(p), null);
 });
 
-test("Use in profile: a profile edited elsewhere (409 profile_changed) says so, and the one save wrote nothing", async () => {
+test("Use in project: a profile edited elsewhere (409 profile_changed) says so, and the one save wrote nothing", async () => {
   const stale = Object.assign(new Error("the profile changed since you opened it"), { status: 409, code: "profile_changed", body: {} });
   const p = usePage({}, null, { put: () => { throw stale; } });
   useBtn(p).onclick();
   await settle();
   choose(p, "p-box");
-  panelBtn(p, "Add to profile").onclick();
+  panelBtn(p, "Add to project").onclick();
   await settle();
   assert.strictEqual(usePanel(p).querySelector(".ent-err").textContent, "p-box changed meanwhile. Try again.");
   assert.strictEqual(p.calls.filter((c) => c.method === "PUT").length, 1, "one attempt, no retry");
   assert.strictEqual(p.box.reloaded, 0);
-  assert.strictEqual(panelBtn(p, "Add to profile").disabled, false, "can try again");
+  assert.strictEqual(panelBtn(p, "Add to project").disabled, false, "can try again");
   assert.strictEqual(usePanel(p).querySelector("select").value, "p-box", "the choice is kept");
 });
 
-test("Use in profile: any other refusal shows the server's words and keeps the panel", async () => {
+test("Use in project: any other refusal shows the server's words and keeps the panel", async () => {
   const p = usePage({}, null, { put: () => { throw Object.assign(new Error("aws_connections: too many"), { status: 400 }); } });
   useBtn(p).onclick();
   await settle();
   choose(p, "p-box");
-  panelBtn(p, "Add to profile").onclick();
+  panelBtn(p, "Add to project").onclick();
   await settle();
   assert.strictEqual(usePanel(p).querySelector(".ent-err").textContent, "aws_connections: too many");
   assert.strictEqual(p.box.reloaded, 0);
 });
 
-test("Use in profile: a profile that grew an old-style AWS setting since the list was read is not written", async () => {
+test("Use in project: a profile that grew an old-style AWS setting since the list was read is not written", async () => {
   const p = usePage({}, null, { doc: { ...USE_DOC, aws: { source_profile: "x" } } });
   useBtn(p).onclick();
   await settle();
   choose(p, "p-box");
-  panelBtn(p, "Add to profile").onclick();
+  panelBtn(p, "Add to project").onclick();
   await settle();
   assert.strictEqual(usePanel(p).querySelector(".ent-err").textContent, "p-box has an old-style AWS setting; move it to a connection first.");
   assert.deepStrictEqual(writes(p), []);
 });
 
-test("Use in profile: a profile that already uses it since the list was read is not written either", async () => {
+test("Use in project: a profile that already uses it since the list was read is not written either", async () => {
   const p = usePage({}, null, { doc: { ...USE_DOC, aws_connections: ["other", "sandbox"] } });
   useBtn(p).onclick();
   await settle();
   choose(p, "p-box");
-  panelBtn(p, "Add to profile").onclick();
+  panelBtn(p, "Add to project").onclick();
   await settle();
   assert.strictEqual(usePanel(p).querySelector(".ent-err").textContent, "p-box already uses sandbox.");
   assert.deepStrictEqual(writes(p), []);
 });
 
-test("Use in profile: with no profile that can take it the panel says where to make one, and Add stays off", async () => {
-  const p = usePage({}, null, { list: [USE_PROFILES[0], USE_PROFILES[2]] });
+test("Use in project: with no profile that can take it the panel says where to make one, and Add stays off", async () => {
+  const p = usePage({}, null, { list: [USE_PROFILES[2]] });
   useBtn(p).onclick();
   await settle();
-  assert.ok(usePanel(p).textContent.includes("No editable Box profile yet. Create one in Settings › Profiles."));
-  assert.strictEqual(panelBtn(p, "Add to profile").disabled, true);
+  assert.ok(usePanel(p).textContent.includes("No project you can edit yet. Create one in Settings › Projects."));
+  assert.strictEqual(panelBtn(p, "Add to project").disabled, true);
   const none = usePage({}, null, { list: [] });
   useBtn(none).onclick();
   await settle();
-  assert.ok(usePanel(none).textContent.includes("No editable Box profile yet."));
+  assert.ok(usePanel(none).textContent.includes("No project you can edit yet."));
 });
 
-test("Use in profile: a profile list that cannot be read is said, and Cancel closes the panel", async () => {
+// --- #414 D9: the first credential asks which recent websites to keep, inside the drawer ---------------------------------------
+
+const KEEP_PROFILES = USE_PROFILES.concat([{ name: "p-new", editable: true, source: "runtime", runtime: "box" }]);
+const KEEP_DOC = { name: "p-new", rev: "rev1", schema: "sch1", runtime: "box", bin: "claude" };
+const KEEP_REPLY = { hosts: [{ host: "pypi.org", count: 520 }, { host: "files.pythonhosted.org", count: 311 }, { host: "storage.googleapis.com", count: 9 }], history: true, truncated: false };
+// An unbound project p-new: the page's keep-hosts answer is the test's own (r.keep).
+function keepPage(over) {
+  const r = Object.assign({ keep: KEEP_REPLY }, over);
+  const p = usePage({}, null, { list: KEEP_PROFILES, doc: (pth) => (pth ? KEEP_DOC : KEEP_DOC), ...r.replies });
+  const base = p.box.reply;
+  p.box.reply = (pth, opt) => {
+    if (/\/keep-hosts$/.test(pth)) { p.keepPosts = (p.keepPosts || []).concat([{ path: pth, body: JSON.parse(opt.body) }]); if (r.keepFail) throw r.keepFail; return r.keep; }
+    if (pth === "/api/profiles/p-new" && !(opt && opt.method === "PUT")) return r.doc || KEEP_DOC;
+    return base(pth, opt);
+  };
+  return p;
+}
+const keepIn = (p) => usePanel(p).querySelector(".keep-panel");
+
+test("Use in project: picking an unbound project shows the panel inside the drawer, and its buttons replace Add to project", async () => {
+  const p = keepPage();
+  useBtn(p).onclick();
+  await settle();
+  choose(p, "p-new");
+  await settle();
+  assert.strictEqual(p.keepPosts.length, 1);
+  assert.strictEqual(p.keepPosts[0].path, "/api/profiles/p-new/keep-hosts");
+  assert.deepStrictEqual(p.keepPosts[0].body.aws_connections, ["sandbox"], "the draft: the project with the connection added");
+  assert.strictEqual(p.keepPosts[0].body.rev, undefined);
+  const panel = keepIn(p);
+  assert.ok(panel, "the panel is in the drawer");
+  assert.ok(usePanel(p).contains(panel));
+  assert.deepStrictEqual(panel.querySelectorAll(".keep-host").map((n) => n.textContent), ["pypi.org", "files.pythonhosted.org", "storage.googleapis.com"]);
+  assert.deepStrictEqual(panel.querySelectorAll("input").map((i) => i.checked), [true, true, false], "the shared file host starts unticked");
+  assert.deepStrictEqual(usePanel(p).querySelectorAll("button").filter((b) => !b.hidden).map((b) => b.textContent), ["Save with 2 websites", "Save without them", "Cancel"]);
+  assert.strictEqual(panelBtn(p, "Add to project"), undefined, "the panel's buttons replace it");
+});
+
+test("Use in project: 'Save with 2 websites' adds the connection and both hosts in one PUT", async () => {
+  const p = keepPage();
+  useBtn(p).onclick();
+  await settle();
+  choose(p, "p-new");
+  await settle();
+  panelBtn(p, "Save with 2 websites").onclick();
+  await settle();
+  const puts = p.calls.filter((c) => c.method === "PUT");
+  assert.strictEqual(puts.length, 1);
+  assert.deepStrictEqual(puts[0].body, { name: "p-new", rev: "rev1", schema: "sch-page", runtime: "box", bin: "claude", aws_connections: ["sandbox"], egress_allow: ["pypi.org", "files.pythonhosted.org"] });
+  assert.ok(usePanel(p).textContent.includes("Added sandbox to p-new."));
+  assert.strictEqual(keepIn(p), null, "the done state has no question");
+});
+
+test("Use in project: 'Save without them' adds only the connection", async () => {
+  const p = keepPage();
+  useBtn(p).onclick();
+  await settle();
+  choose(p, "p-new");
+  await settle();
+  panelBtn(p, "Save without them").onclick();
+  await settle();
+  const puts = p.calls.filter((c) => c.method === "PUT");
+  assert.strictEqual(puts.length, 1);
+  assert.deepStrictEqual(puts[0].body.aws_connections, ["sandbox"]);
+  assert.strictEqual(puts[0].body.egress_allow, undefined);
+});
+
+test("Use in project: no box history says so, and Add to project stays", async () => {
+  const p = keepPage({ keep: { hosts: [], history: false, truncated: false } });
+  useBtn(p).onclick();
+  await settle();
+  choose(p, "p-new");
+  await settle();
+  assert.ok(keepIn(p).querySelector(".keep-body").textContent.startsWith("This project has not run in a box yet"));
+  assert.strictEqual(keepIn(p).querySelectorAll("button").length, 0);
+  panelBtn(p, "Add to project").onclick();
+  await settle();
+  assert.strictEqual(p.calls.filter((c) => c.method === "PUT")[0].body.egress_allow, undefined);
+});
+
+test("Use in project: history with nothing to keep draws no panel; a bound project and an egress_open one never ask", async () => {
+  const none = keepPage({ keep: { hosts: [], history: true, truncated: false } });
+  useBtn(none).onclick();
+  await settle();
+  choose(none, "p-new");
+  await settle();
+  assert.strictEqual(none.keepPosts.length, 1);
+  assert.strictEqual(keepIn(none), null);
+  assert.strictEqual(panelBtn(none, "Add to project").disabled, false);
+  const bound = keepPage();
+  useBtn(bound).onclick();
+  await settle();
+  choose(bound, "p-box");
+  await settle();
+  assert.strictEqual((bound.keepPosts || []).length, 0, "p-box already holds a connection");
+  assert.strictEqual(keepIn(bound), null);
+  const open = keepPage({ doc: { ...KEEP_DOC, egress_open: true } });
+  useBtn(open).onclick();
+  await settle();
+  choose(open, "p-new");
+  await settle();
+  assert.strictEqual((open.keepPosts || []).length, 0, "its network is not cut");
+  assert.strictEqual(keepIn(open), null);
+  assert.strictEqual(panelBtn(open, "Add to project").disabled, false);
+});
+
+test("Use in project: a failed keep-hosts call never blocks the add: no panel, one muted line, the plain Add", async () => {
+  const p = keepPage({ keepFail: Object.assign(new Error("could not read the egress audit"), { status: 500 }) });
+  useBtn(p).onclick();
+  await settle();
+  choose(p, "p-new");
+  await settle();
+  assert.strictEqual(keepIn(p), null);
+  assert.deepStrictEqual(usePanel(p).querySelectorAll(".keep-note").map((n) => n.textContent), ["Could not check which websites this project's box reached, so this saves without keeping any."]);
+  assert.strictEqual(panelBtn(p, "Add to project").disabled, false);
+  panelBtn(p, "Add to project").onclick();
+  await settle();
+  const puts = p.calls.filter((c) => c.method === "PUT");
+  assert.strictEqual(puts.length, 1);
+  assert.strictEqual(puts[0].body.egress_allow, undefined);
+});
+
+test("Use in project: changing the pick drops the old question; Add waits while the answer is out", async () => {
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  const p = keepPage();
+  const inner = p.box.reply;
+  p.box.reply = (pth, opt) => (/keep-hosts$/.test(pth) ? gate.then(() => inner(pth, opt)) : inner(pth, opt));
+  useBtn(p).onclick();
+  await settle();
+  choose(p, "p-new");
+  await settle();
+  assert.strictEqual(panelBtn(p, "Add to project").disabled, true, "waiting for the answer");
+  choose(p, "p-box");
+  await settle();
+  release();
+  await settle();
+  assert.strictEqual(keepIn(p), null, "the late answer is for a pick that is gone");
+  assert.strictEqual(panelBtn(p, "Add to project").disabled, false);
+});
+
+test("Use in project: a profile list that cannot be read is said, and Cancel closes the panel", async () => {
   const p = usePage({}, null, { list: () => { throw new Error("Failed to fetch"); } });
   useBtn(p).onclick();
   await settle();
-  assert.strictEqual(usePanel(p).querySelector(".ent-err").textContent, "Could not load the profiles: Failed to fetch");
+  assert.strictEqual(usePanel(p).querySelector(".ent-err").textContent, "Could not load the projects: Failed to fetch");
   assert.strictEqual(usePanel(p).querySelectorAll("select").length, 0);
   panelBtn(p, "Cancel").onclick();
   assert.strictEqual(usePanel(p), null);
 });
 
-test("Use in profile: one panel at a time, kept through another repaint, text only", async () => {
+test("Use in project: one panel at a time, kept through another repaint, text only", async () => {
   const p = usePage({}, [aws("sandbox"), aws("staging")]);
   const btns = () => p.byId["creds-body"].querySelectorAll("button").filter((b) => b.className.includes("c-act"));
   assert.strictEqual(btns().length, 2);
@@ -3417,11 +3559,11 @@ test("Use in profile: one panel at a time, kept through another repaint, text on
   btns()[1].onclick();
   await settle();
   assert.strictEqual(p.byId["creds-body"].querySelectorAll(".cred-use").length, 1, "the first panel is replaced");
-  assert.ok(usePanel(p).textContent.startsWith("Use staging in a profile"));
+  assert.ok(usePanel(p).textContent.startsWith("Use staging in a project"));
   assert.strictEqual(usePanel(p).querySelector("select").value, "", "and the new one starts with no choice");
 });
 
-test("Use in profile: a profile name is text, never markup", async () => {
+test("Use in project: a profile name is text, never markup", async () => {
   const p = usePage({}, null, { list: [{ name: "<img src=x onerror=alert(1)>", source: "runtime", runtime: "box" }] });
   useBtn(p).onclick();
   await settle();
@@ -3430,7 +3572,7 @@ test("Use in profile: a profile name is text, never markup", async () => {
   assert.strictEqual(usePanel(p).querySelectorAll("img").length, 0);
 });
 
-test("Use in profile: a panel for a connection that is gone is forgotten, and the page's close forgets it too", async () => {
+test("Use in project: a panel for a connection that is gone is forgotten, and the page's close forgets it too", async () => {
   const p = usePage({}, [aws("sandbox"), aws("staging")]);
   useBtn(p).onclick();
   await settle();
@@ -3446,7 +3588,7 @@ test("Use in profile: a panel for a connection that is gone is forgotten, and th
   assert.strictEqual(usePanel(p), null, "closing Settings forgets a half-made choice");
 });
 
-test("Use in profile: a narrow desktop page draws it in the card; an invalid connection has none", async () => {
+test("Use in project: a narrow desktop page draws it in the card; an invalid connection has none", async () => {
   const p = usePage({ width: 300 }, [aws("sandbox"), aws("broken", { status: "invalid", error: "bad" })]);
   const cards = sectionOf(p.byId["creds-body"], "aws").querySelectorAll("article");
   assert.strictEqual(cards.length, 2);
@@ -3456,10 +3598,10 @@ test("Use in profile: a narrow desktop page draws it in the card; an invalid con
   assert.ok(usePanel(p) && usePanel(p).closest("article"), "the panel is in the card's body");
 });
 
-test("Use in profile: the phone has no button, and nothing opens from a call either", async () => {
+test("Use in project: the phone has no button, and nothing opens from a call either", async () => {
   for (const width of [300, 900]) {
     const p = usePage({ asPage: false, width });
-    assert.strictEqual(p.byId["creds-body"].querySelectorAll("button").filter((b) => b.className.includes("c-act") || b.textContent.includes("Use in profile")).length, 0);
+    assert.strictEqual(p.byId["creds-body"].querySelectorAll("button").filter((b) => b.className.includes("c-act") || b.textContent.includes("Use in project")).length, 0);
     p.box.credUseOpen(aws("sandbox"));
     await settle();
     assert.deepStrictEqual(p.calls, [], "no profile read");
@@ -3691,7 +3833,7 @@ function useTwoRows(replies) {
   return { p, rowA, rowB, confirm, openA: () => rowA.rows[0].querySelectorAll("button").find((b) => b.className.includes("c-act")).onclick() };
 }
 
-test("Use in profile: opening it, the list arriving, a choice, a refused Add and Close leave another row's open delete confirmation in place", async () => {
+test("Use in project: opening it, the list arriving, a choice, a refused Add and Close leave another row's open delete confirmation in place", async () => {
   const { p, rowB, confirm, openA } = useTwoRows({ put: () => { throw Object.assign(new Error("refused"), { status: 400 }); } });
   const body = p.byId["creds-body"];
   const first = body.children.slice();
@@ -3705,7 +3847,7 @@ test("Use in profile: opening it, the list arriving, a choice, a refused Add and
   assert.strictEqual(Node.active, keep, "the list arriving does not steal focus from where the user is");
   assert.deepStrictEqual(body.children, first, "the page's own nodes were never replaced");
   choose(p, "p-box");
-  panelBtn(p, "Add to profile").onclick();
+  panelBtn(p, "Add to project").onclick();
   await settle();
   assert.strictEqual(usePanel(p).querySelector(".ent-err").textContent, "refused");
   assert.ok(rowB.querySelector(".confirm") === confirm, "after a refused Add");
@@ -3717,7 +3859,7 @@ test("Use in profile: opening it, the list arriving, a choice, a refused Add and
   assert.deepStrictEqual(body.children, first);
 });
 
-test("Use in profile: focus moves into the panel on the user's own open, follows the picker once the list is in, and Close gives it back to the row's button", async () => {
+test("Use in project: focus moves into the panel on the user's own open, follows the picker once the list is in, and Close gives it back to the row's button", async () => {
   const { p, rowA, openA } = useTwoRows();
   const btn = rowA.rows[0].querySelectorAll("button").find((b) => b.className.includes("c-act"));
   openA();
@@ -3725,11 +3867,11 @@ test("Use in profile: focus moves into the panel on the user's own open, follows
   await settle();
   assert.strictEqual(Node.active, usePanel(p).querySelector("select"), "it was inside the panel, so it follows to the picker");
   panelBtn(p, "Cancel").onclick();
-  assert.strictEqual(Node.active, btn, "back on Use in profile…");
+  assert.strictEqual(Node.active, btn, "back on Use in project…");
   assert.strictEqual(rowA.querySelectorAll("tr.ctab-x").length, 0, "the extra row it made is gone with it");
 });
 
-test("Use in profile: it comes after the row's error and warning, last in the extra row, and closing keeps what else the row holds", async () => {
+test("Use in project: it comes after the row's error and warning, last in the extra row, and closing keeps what else the row holds", async () => {
   const p = usePage({}, [aws("sandbox", { error: "could not read the role", base: { state: "writes", actions: ["s3:PutObject"] } })]);
   const tb = p.byId["creds-body"].querySelectorAll("tbody").find((t) => t.rows[0].cells.length > 4);
   assert.deepStrictEqual(tb.querySelector(".ctab-ex").children.map((c) => c.className), ["ent-err", "warnbox"]);
@@ -3740,7 +3882,7 @@ test("Use in profile: it comes after the row's error and warning, last in the ex
   assert.deepStrictEqual(tb.querySelector(".ctab-ex").children.map((c) => c.className), ["ent-err", "warnbox"], "the row keeps the problem lines");
 });
 
-test("Use in profile: opening it on another connection takes the first panel and its row away, and a full repaint draws it again from the state", async () => {
+test("Use in project: opening it on another connection takes the first panel and its row away, and a full repaint draws it again from the state", async () => {
   const { p, rowA, rowB, openA } = useTwoRows();
   openA();
   await settle();
@@ -3796,12 +3938,12 @@ test("Sign in: a narrow desktop card shows the Sign in button in place of the si
   assert.ok(pc.textContent.includes("Sign-in"), "the phone card is as it was");
 });
 
-test("Use in profile: its done line is a polite live region", async () => {
+test("Use in project: its done line is a polite live region", async () => {
   const p = usePage();
   useBtn(p).onclick();
   await settle();
   choose(p, "p-box");
-  panelBtn(p, "Add to profile").onclick();
+  panelBtn(p, "Add to project").onclick();
   await settle();
   const done = usePanel(p).querySelectorAll("p").find((x) => x.textContent === "Added sandbox to p-box.");
   assert.strictEqual(done.getAttribute("aria-live"), "polite");
@@ -3892,12 +4034,44 @@ test("Sign in: in a narrow card the in-place panel goes where a full paint puts 
   p.box.reply = (pth, opt) => (pth === "/api/profiles" ? [{ name: "p-box", source: "runtime", runtime: "box" }] : orig(pth, opt));
   const card = () => sectionOf(p.byId["creds-body"], "aws").querySelectorAll("article")[0];
   const order = (c) => c.querySelector(".ent-body").children.map((n) => n.className.includes("cred-sso") ? "sso" : n.className.includes("cred-use") ? "use-panel" : n.tag === "button" ? n.textContent : "").filter(Boolean);
-  card().querySelectorAll("button").find((b) => b.textContent.startsWith("Use in profile")).onclick();
+  card().querySelectorAll("button").find((b) => b.textContent.startsWith("Use in project")).onclick();
   await settle();
   card().querySelectorAll("button").find((b) => b.textContent === "Sign in").onclick();
   await settle();
   const inPlace = order(card());
-  assert.deepStrictEqual(inPlace, ["Sign in", "sso", "Use in profile…", "use-panel"]);
+  assert.deepStrictEqual(inPlace, ["Sign in", "sso", "Use in project…", "use-panel"]);
   p.box.renderCredentials(p.view);
   assert.deepStrictEqual(order(card()), inPlace, "a full paint draws the same order");
+});
+
+// --- #414 Task 10: a Host project takes the connection and moves to Box in the same PUT ---------------------------------------------
+
+const HOST_DOC = { name: "p-host", rev: "rev1", schema: "sch1", runtime: "host", bin: "claude" };
+
+test("Use in project: a Host project is offered, and Add saves it with runtime box in that one PUT and says why it moved", async () => {
+  const p = usePage({}, null, { list: USE_PROFILES, doc: HOST_DOC });
+  const base = p.box.reply;
+  p.box.reply = (pth, opt) => (/\/keep-hosts$/.test(pth) ? { hosts: [], history: true, truncated: false } : base(pth, opt));
+  useBtn(p).onclick();
+  await settle();
+  const opt = usePanel(p).querySelectorAll("option").find((o) => o.textContent === "p-host");
+  assert.ok(opt && !opt.disabled, "p-host can be picked");
+  choose(p, "p-host");
+  await settle();
+  panelBtn(p, "Add to project").onclick();
+  await settle();
+  const puts = p.calls.filter((c) => c.method === "PUT");
+  assert.strictEqual(puts.length, 1);
+  assert.deepStrictEqual(puts[0].body, { name: "p-host", rev: "rev1", schema: "sch-page", runtime: "box", bin: "claude", aws_connections: ["sandbox"] });
+  assert.ok(usePanel(p).textContent.includes("Added sandbox to p-host. New session now opens on Box, because this project holds credentials. Host is still one click away."));
+});
+
+test("Use in project: a Box project's done line has no moved note", async () => {
+  const p = usePage();
+  useBtn(p).onclick();
+  await settle();
+  choose(p, "p-box");
+  panelBtn(p, "Add to project").onclick();
+  await settle();
+  assert.ok(!/New session now opens on Box/.test(usePanel(p).textContent));
 });

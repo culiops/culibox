@@ -1333,9 +1333,9 @@
     .dlg-err:empty { display: none; }
 
     /* --- spawn form (now inside the advanced dialog) ---------------------- */
-    /* D5's 2-column layout: Profile|Name, Working dir (full row), Containment|
-       Effort, then three full-row blocks (the box/host explainer, the host
-       warning, and the Advanced group), then the footer. Rows pair up
+    /* D5's 2-column layout: Profile|Name, Working dir (full row), Containment
+       (the box/host explainer under its seg)|Effort, then two full-row blocks
+       (the host warning and the Advanced group), then the footer. Rows pair up
        left-to-right in DOM order — see .span2 below for the full-row items. */
     #spawn { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 16px; }
     /* The line after a share's Apply (#387): first in the form on the phone too. */
@@ -1375,9 +1375,9 @@
        unwrapped in the old full-width column, now wrap to two lines in the
        narrower Effort column. That is expected, not an overflow. */
     #spawn > div { min-width: 0; }
-    /* A full-width row: Working dir, the box/host explainer, the host
-       warning, the Advanced group, and the footer. Everything else (Profile,
-       Name, Containment, Effort) stays in its own half. */
+    /* A full-width row: Working dir, the host warning, the Advanced group,
+       and the footer. Everything else (Profile, Name, Containment with its
+       explainer, Effort) stays in its own half. */
     #spawn > div.span2 { grid-column: 1 / -1; }
     #spawn .seg { flex-wrap: wrap; }
     /* First message (spec §2.1): same box as the inputs above, vertical resize only. */
@@ -1392,7 +1392,6 @@
     #spawn label.spawn-check { display: flex; align-items: center; gap: 8px; text-transform: none; letter-spacing: 0; color: var(--fg); font-size: 13px; }
     #spawn label.spawn-check input[type="checkbox"] { width: 16px; height: 16px; padding: 0; accent-color: var(--accent); }
     #spawn label.spawn-check input[type="radio"] { width: 16px; height: 16px; padding: 0; margin: 0; flex: none; accent-color: var(--accent); }
-    #spawn .sr-own-opts > label { flex: none; }
     #spawn-bypass-warn { margin-top: 6px; }
     #options, #effort-slot { display: grid; gap: 8px; }
     #options .opt, #effort-slot .opt { display: flex; align-items: center; gap: 8px; min-width: 0; }
@@ -1433,11 +1432,14 @@
        actually hide it without this override; see .warnbox[hidden] above for
        the identical pattern. */
     #agent-seg[hidden] { display: none; }
-    /* Plain copy, not a control — same muted look as .form-hint (reused as a
-       base class in the markup), but "host" carries the same --danger tone
-       as the Containment seg's own host button (.seg button.dgr) so the two
-       agree instead of inventing a second danger colour. */
-    #tier-explain { line-height: 1.5; }
+    /* Plain copy, not a control — the same muted look as .form-hint, written
+       out rather than taken from the class: it sits right before
+       #tp-start-line (a .form-hint) in the containment row, and the desktop's
+       `.form-hint + .form-hint` pull would move the start line even with
+       #tier-explain hidden there. "host" carries the same --danger tone as the
+       Containment seg's own host button (.seg button.dgr) so the two agree
+       instead of inventing a second danger colour. */
+    #tier-explain { margin-top: 6px; font-size: 11.5px; color: var(--muted); line-height: 1.5; }
     #tier-explain div + div { margin-top: 2px; }
     #tier-explain b.dgr { color: var(--danger); font-weight: 600; }
     /* The Advanced group (Model + Bypass permissions): per-run overrides D5
@@ -1473,12 +1475,13 @@
        branch prefix) so it sits where the children will appear. */
     #filetree .pending-line { font-size: inherit; padding: .11lh .55ch .11lh calc(.55ch + var(--ft-indent, 0ch)); }
     /* Desktop-only parts of the New session dialog (desktop.css shows them above
-       700px): the profile list, the own-login choice, the footer hint, and the "Model ·"
+       700px): the profile list, the footer hint, and the "Model ·"
        lead of the Effort label. Not rendered at all on a phone. The reach box is the
        phone's too (#143): its phone rules are in the max-width: 700px block below. */
-    #spawn-plist, #spawn-ownlogin, #spawn-foot-hint, .spawn-lbl-model { display: none; }
-    /* The tier cards, the account hint and its token paste, and the desktop label of the Where it runs row: desktop only, like the rule above (desktop.css shows them). */
-    #tierpick, #spawn-acct-hint, #spawn-acct-paste, #runtime-row .tp-lbl { display: none; }
+    #spawn-plist, #spawn-foot-hint, .spawn-lbl-model { display: none; }
+    /* The tier cards and the picked Host card's lines (Change has no phone form: the phone takes the server default), the account
+       hint and its token paste, and the desktop label of the Where it runs row: desktop only, like the rule above (desktop.css shows them). */
+    #tierpick, #tierpick-host, #spawn-acct-hint, #spawn-acct-paste, #runtime-row .tp-lbl { display: none; }
     /* Desktop-only parts of the Settings page (desktop.css shows them on the
        page above 700px): the nav's group labels, the profile form's Can touch
        box, section heads and Advanced fold, Discard, About's runtime line, the nav's
@@ -1620,7 +1623,6 @@
     #pf-imports-row[hidden] { display: none; }
     #pf-imports-list { margin: 4px 0 8px; overflow-wrap: anywhere; }
     #pf-imports-warn, #pf-imports-refused { white-space: pre-line; overflow-wrap: anywhere; }
-    #pf-context-hint { margin: 0 0 8px; }
     /* Work mode: two cards, stacked full width on a phone (the desktop page puts
        them side by side). The copy card dims, with its reason, when it cannot be
        picked here. */
@@ -1647,13 +1649,13 @@
     #pf-copy-err { overflow-wrap: anywhere; }
     .pf-check { display: flex; align-items: center; gap: 8px; }
     /* The AWS block is greyed with the rest of the editor's .off controls when
-       the host tier (or a lock) closes it; the hint says why. */
+       a lock closes it (a Host project is offered it); the lock line says why. */
     #pf-awsc-block { margin-top: 14px; }
     #pf-awsc-block > .flab { display: block; margin-bottom: 6px; }
-    #pf-awsc-hint, #pf-awsc-note, #pf-awsc-none, #pf-awsc-manage { margin: 0 0 8px; }
+    #pf-awsc-note, #pf-awsc-none, #pf-awsc-manage { margin: 0 0 8px; }
     #pf-aws-block { margin-top: 14px; }
     #pf-aws-block > .flab { display: block; margin-bottom: 6px; }
-    #pf-aws-hint, #pf-aws-removed, #pf-aws-done { margin: 0 0 8px; }
+    #pf-aws-removed, #pf-aws-done { margin: 0 0 8px; }
     /* The legacy inline binding: a read-only summary, then Convert / Remove. The
        confirm opens under it, in place (no browser dialog). */
     .pf-sumbox { display: flex; flex-direction: column; gap: 10px; padding: 12px 14px; border: 1px solid var(--border); background: var(--bg); min-width: 0; }
@@ -1670,11 +1672,11 @@
       .pf-sumbox .pf-btns .btn, .pf-confirm .pf-btns .btn { flex: 1 1 100%; min-height: var(--tap); }
     }
     /* The GitHub block sits beside the AWS one and is closed by the same rules
-       (lock, host tier). Owner rows reuse .frow/.fcol, so they stack on a phone
+       (the lock only). Owner rows reuse .frow/.fcol, so they stack on a phone
        with the rest of the editor. */
     #pf-gh-block { margin-top: 14px; }
     #pf-gh-block > .flab { display: block; margin-bottom: 6px; }
-    #pf-gh-hint, #pf-gh-noapps { margin: 0 0 8px; }
+    #pf-gh-noapps { margin: 0 0 8px; }
     .pf-gh-owner { align-items: flex-start; }
     .pf-gh-owner .fcol.app { flex: 0 0 150px; }
     .pf-gh-owner .fcol.repos { flex: 2; }
@@ -1693,7 +1695,7 @@
     /* The Network block (egress hosts, open mode) follows Tokens with the same spacing. */
     #pf-net-block { margin-top: 14px; }
     #pf-net-block > .flab { display: block; margin-bottom: 6px; }
-    #pf-st-hint, #pf-st-none { margin: 0 0 8px; }
+    #pf-st-none { margin: 0 0 8px; }
     .pf-st-group { display: block; margin: 8px 0 2px; }
     .pf-st-entry { align-items: flex-start; margin-bottom: 6px; }
     /* A closed AWS picker row dims whole (the Tokens picker dims only its box). */
@@ -2667,8 +2669,9 @@
       #pal-hints { flex-basis: 100%; justify-content: flex-end; padding: 2px 15px 8px; }
       #spawn-modal, #analytics-modal { width: 94vw; }
       /* D5's 2-column grid collapses to one column: Profile, Name, Working
-         dir, Containment, Effort, the explainer, the warning, and Advanced
-         all stack in DOM order instead of pairing left/right. */
+         dir, Containment (with its explainer and start line under the seg),
+         Effort, the warning, and Advanced all stack in DOM order instead of
+         pairing left/right. */
       #spawn { grid-template-columns: 1fr; }
       /* Desktop stacks a seg-type option's label above its control to give
          it the full row (see #options .opt.opt-seg above); that is a known
@@ -2951,13 +2954,21 @@
       #settings-modal:not(.as-page) #vmfolders .vmf-asktitle { display: block; }
       #settings-modal:not(.as-page) #vmfolders .vmf-fieldbox > .dlg-err { color: var(--danger); }
       #spawn input.is-invalid { border-color: var(--danger); }
-      /* The reach box ("This agent will be able to", #143): what reachRows says, as a card like the sheet's other blocks. The same
+      /* The reach box ("What it gets", #143): what reachRows says, as a card like the sheet's other blocks. The same
          .sr-* classes as desktop.css's reach box, which has its own rules (desktop.css's .sr-* rules); keep the two in step. Only
          tokens the phone has (the desktop-only --red, --sp-*, --t-* do not exist here and would silently drop the declaration),
          so literal px. An empty box draws no card. */
       #spawn-reach { display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; background: var(--panel); border: 1px solid var(--border); min-width: 0; }
       #spawn-reach:empty { display: none; }
       .sr-title { font-size: 12px; font-weight: 600; color: var(--fg); }
+      /* "What it gets" closed: one summary line that is a button, the rows in .reach-body (desktop.css has the same rules for the desktop). */
+      #spawn-reach .reach-sum { display: block; width: 100%; padding: 0; border: 0; background: transparent; color: var(--fg); text-align: left; font: inherit; font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
+      #spawn-reach .reach-t { font-weight: 600; }
+      #spawn-reach .reach-chev { color: var(--muted); white-space: nowrap; }
+      #spawn-reach .reach-body[hidden] { display: none; }
+      .tone-danger { color: var(--danger); }
+      /* R16: a row that needs you (a sign-in, the locked store) is named in the summary line too, in the warn colour. */
+      #spawn-reach .reach-sum .tone-warn { color: var(--warn); }
       .sr-grid { display: grid; grid-template-columns: 88px minmax(0, 1fr); column-gap: 12px; row-gap: 4px; align-items: baseline; }
       .sr-row { display: contents; }
       .sr-k { font-size: 12px; color: var(--muted); }
