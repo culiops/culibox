@@ -949,8 +949,8 @@ func TestProfileViewReadViewFields(t *testing.T) {
 
 // A legacy inline AWS binding reaches the view by name only: its label (or
 // "aws" when it has none, as the Access view names it), the prod flag and the
-// elevate window. Never the source profile, role ARNs, region, bucket list or
-// egress hosts.
+// elevate window. Never the source profile, role ARNs, region or bucket list.
+// Its egress hosts appear once, as host names in binding_hosts (#414 L1).
 func TestProfileViewSurfacesTheInlineAWSBinding(t *testing.T) {
 	seeds := []config.AgentConfig{
 		{Name: "legacy", Bin: "claude", Runtime: config.RuntimeBox, AWS: &config.AWSBinding{
@@ -1399,5 +1399,27 @@ func TestProfileViewBindingHosts(t *testing.T) {
 	raw, _ := json.Marshal(got["ops"])
 	if !strings.Contains(string(raw), `"binding_hosts":["legacy.example.com"`) {
 		t.Fatalf("wire: %s", raw)
+	}
+}
+
+// The GitHub hosts every GitHub binding gets are left out of binding_hosts only when the profile binds GitHub (the row names them
+// with the binding). Without one, a token or connection that lists api.github.com reaches it, so binding_hosts says so.
+func TestProfileViewBindingHostsKeepGitHubHostsWithoutAGitHubBinding(t *testing.T) {
+	seeds := []config.AgentConfig{
+		{Name: "tok", Bin: "claude", Runtime: config.RuntimeBox, Tokens: []string{"ghapi"}},
+		{Name: "gh", Bin: "claude", Runtime: config.RuntimeBox, Tokens: []string{"ghapi"},
+			GitHub: &config.GitHubBinding{Owners: []config.GitHubOwner{{Owner: "acme", App: "acme-app", Repos: []string{"web"}}}}},
+	}
+	pm := NewProfileManager(seeds, nil, "", nil, newFakeStore(), func([]config.AgentConfig) {})
+	pm.SetStaticTokens([]config.StaticToken{{Name: "ghapi", Egress: []config.TokenEgress{{Host: "api.github.com"}, {Host: "grafana.example.com"}}}})
+	got := map[string]ProfileView{}
+	for _, v := range pm.Views() {
+		got[v.Name] = v
+	}
+	if b := got["tok"].BindingHosts; !slices.Equal(b, []string{"api.github.com", "grafana.example.com"}) {
+		t.Fatalf("no GitHub binding: binding_hosts = %v, want api.github.com listed", b)
+	}
+	if b := got["gh"].BindingHosts; !slices.Equal(b, []string{"grafana.example.com"}) {
+		t.Fatalf("GitHub binding: binding_hosts = %v, want the GitHub hosts left to the binding", b)
 	}
 }

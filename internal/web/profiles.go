@@ -171,8 +171,9 @@ type ProfileView struct {
 	// bindings beyond the built-in list (and the GitHub hosts of any GitHub
 	// binding): the legacy AWS binding's and each named connection's
 	// egress_allow, the GitHub binding's egress_allow and each bound token
-	// entry's hosts, each once, in the proxy's order (bindingHosts). Names
-	// only. New session's Websites row lists them (#414 L1).
+	// entry's hosts, each once (bindingHosts). The set is the proxy's; the
+	// order is the profile's (a live session sorts connections and tokens by
+	// name). Names only. New session's Websites row lists them (#414 L1).
 	BindingHosts []string `json:"binding_hosts,omitempty"`
 	// Locked names the fields (by their json names) the profile's maker fixes:
 	// the user cannot change them, and the editor shows them read-only. Desk
@@ -526,12 +527,17 @@ func (m *ProfileManager) DraftBindings(p config.AgentConfig) config.Bindings {
 }
 
 // bindingHosts is what egress.Effective allows for bs beyond the built-in
-// list, the GitHub hosts and the profile's own egress_allow (a field of its
-// own): the hosts its bindings add, each once, in the proxy's order. nil when
-// they add none.
+// list, the GitHub hosts of a GitHub binding (the row names them with the
+// binding) and the profile's own egress_allow (a field of its own): the hosts
+// its bindings add, each once. The set is the proxy's; the order is the
+// profile's. Without a GitHub binding, a token or connection that lists a
+// GitHub host keeps it. nil when they add none.
 func bindingHosts(bs config.Bindings) []string {
 	bs.EgressAllow, bs.EgressOpen = nil, false
-	skip := append(egress.DefaultAllow(), egress.GitHubAllow()...)
+	skip := egress.DefaultAllow()
+	if bs.GitHub != nil {
+		skip = append(skip, egress.GitHubAllow()...)
+	}
 	var out []string
 	for _, h := range egress.Effective(bs) {
 		if !slices.Contains(skip, h) && !slices.Contains(out, h) {
