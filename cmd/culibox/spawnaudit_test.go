@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/culiops/culibox/internal/broker"
 	"github.com/culiops/culibox/internal/session"
@@ -186,5 +187,41 @@ func TestSpawnEnvDetailEscapesTheSessionID(t *testing.T) {
 	// A plain id is written as it was.
 	if d := spawnEnvDetail(session.SpawnEnvRecord{SessionID: "work-3", Tier: "box", Env: []string{"A"}}); d != "tier=box session=work-3 env=A secrets= account_token=no" {
 		t.Fatalf("plain id: %q", d)
+	}
+}
+
+// L2 (cleanup review): escaping makes a long non-ASCII profile name three bytes per byte, and past the 200-byte cap RecordCred would
+// cut " secrets=" and " account_token=" off. The escaped id is capped (maxSpawnEnvID) and ends with an escaped "…", so the three
+// list fields always fit, and the Audit page shows the start of the id.
+func TestSpawnEnvDetailCapsALongSessionID(t *testing.T) {
+	name := ""
+	for len([]rune(name)) < 120 {
+		name += "Nguyễn Thị Ánh Tuyết "
+	}
+	name = string([]rune(name)[:120])
+	id := name + "-12"
+	d := spawnEnvDetail(session.SpawnEnvRecord{SessionID: id, Tier: "host", Env: []string{"A", "B"}, Secrets: []string{"GH_TOKEN"}, AccountToken: true})
+	if len(d) > maxSpawnEnvDetail {
+		t.Fatalf("detail is %d bytes: %q", len(d), d)
+	}
+	if !strings.HasSuffix(d, " env=A,B secrets=GH_TOKEN account_token=yes") {
+		t.Fatalf("the list fields did not survive: %q", d)
+	}
+	esc, _, _ := strings.Cut(strings.TrimPrefix(d, "tier=host session="), " ")
+	if len(esc) > maxSpawnEnvID {
+		t.Fatalf("escaped id is %d bytes, cap %d", len(esc), maxSpawnEnvID)
+	}
+	back, err := url.PathUnescape(esc)
+	if err != nil || !strings.HasSuffix(back, "…") || !strings.HasPrefix(id, strings.TrimSuffix(back, "…")) || !utf8.ValidString(back) {
+		t.Fatalf("capped id %q reads back as %q (%v): want a whole-rune prefix of the id and …", esc, back, err)
+	}
+	// Even with long lists the cut drops names, never the fields.
+	long := spawnEnvDetail(session.SpawnEnvRecord{SessionID: id, Tier: "box", Env: forty("VAR_NAME_"), Secrets: forty("SECRET_"), AccountToken: true})
+	if len(long) > maxSpawnEnvDetail || !strings.Contains(long, " secrets=") || !strings.HasSuffix(long, " account_token=yes") {
+		t.Fatalf("long lists: %q (%d bytes)", long, len(long))
+	}
+	// A short id is written whole.
+	if d := spawnEnvDetail(session.SpawnEnvRecord{SessionID: "Ánh-1", Tier: "box"}); d != "tier=box session="+url.PathEscape("Ánh-1")+" env= secrets= account_token=no" {
+		t.Fatalf("short id: %q", d)
 	}
 }

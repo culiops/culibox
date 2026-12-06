@@ -37,6 +37,33 @@ func (a spawnAudit) RecordSpawnEnv(r session.SpawnEnvRecord) error {
 // cap (RecordCred's own cut stays the backstop).
 const maxSpawnEnvDetail = 200
 
+// maxSpawnEnvID caps the escaped session id in the detail, so a long profile
+// name (escaping makes a non-ASCII byte three) never pushes " secrets=" and
+// " account_token=" past maxSpawnEnvDetail: with the cap, the fixed fields
+// take at most 18+64+32 bytes, and the list cut has the rest (#414 L2).
+const maxSpawnEnvID = 64
+
+// spawnEnvEllipsis is "…" as the escaped id ends when it was cut.
+var spawnEnvEllipsis = url.PathEscape("…")
+
+// spawnEnvID is the session id as the detail writes it: url.PathEscape'd and,
+// over maxSpawnEnvID, cut at a whole character and ended with an escaped "…".
+func spawnEnvID(id string) string {
+	esc := url.PathEscape(id)
+	if len(esc) <= maxSpawnEnvID {
+		return esc
+	}
+	out := ""
+	for _, r := range id {
+		next := out + url.PathEscape(string(r))
+		if len(next)+len(spawnEnvEllipsis) > maxSpawnEnvID {
+			break
+		}
+		out = next
+	}
+	return out + spawnEnvEllipsis
+}
+
 // spawnEnvDetail is "tier=<box|host> session=<id> env=A,B secrets=C,D
 // account_token=<yes|no>": names only. Over maxSpawnEnvDetail it drops whole
 // names from the end of the longest list until it fits, and that list ends
@@ -47,7 +74,7 @@ const maxSpawnEnvDetail = 200
 // The tier and the session id are escaped (url.PathEscape), so neither holds a
 // space: the session id is "<profile>-<n>", and a profile name is free text
 // that could hold " env=" or " secrets=" (auditlog spawnEnvID reads it back).
-// A plain id ("work-3") is written as it is.
+// A plain id ("work-3") is written as it is; a long one is cut (spawnEnvID).
 func spawnEnvDetail(r session.SpawnEnvRecord) string {
 	env, envBad := validEnvNames(r.Env)
 	secrets, secretsBad := validEnvNames(r.Secrets)
@@ -56,8 +83,9 @@ func spawnEnvDetail(r session.SpawnEnvRecord) string {
 	if r.AccountToken {
 		token = "yes"
 	}
+	sid := spawnEnvID(r.SessionID)
 	for {
-		d := "tier=" + url.PathEscape(r.Tier) + " session=" + url.PathEscape(r.SessionID) + " env=" + lists[0].String() +
+		d := "tier=" + url.PathEscape(r.Tier) + " session=" + sid + " env=" + lists[0].String() +
 			" secrets=" + lists[1].String() + " account_token=" + token
 		if len(d) <= maxSpawnEnvDetail {
 			return d

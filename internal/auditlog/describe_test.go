@@ -630,6 +630,9 @@ func TestDescribeSpawnEnvEscapedSessionID(t *testing.T) {
 		{"tier=host session=r%20account_token=no%20env=X%2CY-3 env= secrets=C account_token=no",
 			"Session r account_token=no env=X,Y-3 got secrets C (Host)"},
 		{"tier=box session=50%25%20off-4 env=A secrets= account_token=no", "Session 50% off-4 got env A (Box)"},
+		// A long id the writer cut (L2) ends with an escaped "…".
+		{"tier=host session=Nguy%E1%BB%85n%20Th%E1%BB%8B%E2%80%A6 env=A secrets=GH_TOKEN account_token=yes",
+			"Session Nguyễn Thị… got env A, secrets GH_TOKEN and the account token (Host)"},
 		// Rows written before the escape: a plain id, and an id with a space, read as they did.
 		{"tier=host session=work-3 env=A,B secrets=C,D account_token=no", "Session work-3 got env A, B and secrets C, D (Host)"},
 		{"tier=box session=my proj-1 env=A secrets= account_token=no", "Session my proj-1 got env A (Box)"},
