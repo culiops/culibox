@@ -27,21 +27,27 @@ function fnSrc(name) {
 function world(over) {
   const sent = [];
   const toasts = [];
+  checkFixtures((over && over.profiles) || []);
   const box = Object.assign({
-    sent, toasts,
+    sent, toasts, spawnResult: undefined,
     profiles: [], accountsCache: [],
     copyDialogRun: async () => ({ dir: "/home/u/box-clones/repo" }),
-    spawnSession: async (req) => { sent.push(req); },
+    spawnSession: async (req) => { sent.push(req); return over && "spawnResult" in over ? over.spawnResult : { id: "new" }; },
     showToast: (t, o) => { toasts.push([t, o]); },
     window: { HOME_DIR: "/home/u" },
   }, over);
   box.globalThis = box;
   const ctx = vm.createContext(box);
+  new vm.Script(read("spawnpreview.js").replace(/if \(typeof module[\s\S]*$/, ""), { filename: "spawnpreview.js" }).runInContext(ctx); // profHasAgentLogin: the capability spawnTouchedPlan gates an account on
   new vm.Script(read("spawnform.js").replace(/if \(typeof module[\s\S]*$/, ""), { filename: "spawnform.js" }).runInContext(ctx);
   new vm.Script(fnSrc("restartNeedsCopy"), { filename: "app.js#restartNeedsCopy" }).runInContext(ctx);
   return { box, run: (code) => new vm.Script(code).runInContext(ctx) };
 }
 
+const { profHasAgentLogin } = require("../static/spawnpreview.js");
+// Fixtures marked `claude: true` must take an agent account by the capability the page asks, and the plain one must not: if what
+// marks an agent changes, this fails here instead of turning the fixtures into other commands.
+const checkFixtures = (profiles) => { for (const p of profiles) assert.strictEqual(profHasAgentLogin(p), p.bin !== "sh", "fixture " + p.name + ": agent account capability"); };
 const permDef = (value) => ({ key: "permission_mode", type: "choice", value });
 const refusal = { repo: "/home/u/repo" };
 // Objects built inside the vm have the vm's prototypes; compare them as plain data.
@@ -112,4 +118,77 @@ test("restartNeedsCopy: a backed-out dialog or Host starts nothing", async () =>
     await t.box.restartNeedsCopy({ id: "s1", agent: "claude", name: "n", options: {}, account: "" }, refusal);
     assert.strictEqual(t.box.sent.length, 0);
   }
+});
+
+test("restartNeedsCopy: a target the page does not list carries nothing (fails closed), and the toast names what was left out", async () => {
+  // The old project is manual and stricter than nothing: its profile is no stand-in for the unlisted target.
+  const t = world({
+    profiles: [{ name: "claude", claude: true, options: [permDef("bypassPermissions")] }],
+    copyDialogRun: async () => ({ profile: "ghost", dir: "/home/u/box-clones/repo" }),
+  });
+  const s = { id: "s1", agent: "claude", name: "n", options: { permission_mode: "auto", model: "opus" }, account: "work" };
+  await t.box.restartNeedsCopy(s, refusal);
+  assert.strictEqual(t.box.sent.length, 1);
+  const req = t.box.sent[0];
+  assert.strictEqual(req.agent, "ghost");
+  assert.deepStrictEqual(plain(req.options), {});
+  assert.ok(!("account" in req));
+  assert.strictEqual(t.box.toasts.length, 1);
+  assert.strictEqual(t.box.toasts[0][0], "Not kept for ghost: Permission mode Auto, model opus, Agent account work. Its own setting is stricter; choose again if this session needs it.");
+});
+
+test("restartNeedsCopy: an unlisted target with nothing to carry sends nothing and says nothing", async () => {
+  const t = world({ copyDialogRun: async () => ({ profile: "ghost", dir: "/home/u/box-clones/repo" }) });
+  await t.box.restartNeedsCopy({ id: "s1", agent: "claude", name: "n", options: {}, account: "" }, refusal);
+  assert.strictEqual(t.box.sent.length, 1);
+  assert.strictEqual(t.box.toasts.length, 0);
+});
+
+test("restartNeedsCopy: the note shows only after the start worked: not when it was declined (null) or failed", async () => {
+  const mk = (over) => world(Object.assign({
+    profiles: [{ name: "claude", claude: true, options: [permDef("manual")] }, { name: "claude-copy", claude: true, options: [permDef("manual")] }],
+    copyDialogRun: async () => ({ profile: "claude-copy", dir: "/home/u/box-clones/repo" }),
+  }, over));
+  const s = { id: "s1", agent: "claude", name: "n", options: { permission_mode: "bypassPermissions" }, account: "" };
+  const declined = mk({ spawnResult: null });
+  await declined.box.restartNeedsCopy(s, refusal);
+  assert.strictEqual(declined.box.sent.length, 1);
+  assert.strictEqual(declined.box.toasts.length, 0);
+  const failed = mk({ spawnSession: async () => { throw new Error("boom"); } });
+  await failed.box.restartNeedsCopy(s, refusal);
+  assert.strictEqual(failed.box.toasts.length, 1);
+  assert.deepStrictEqual(plain(failed.box.toasts[0]), ["Start failed: boom", { error: true }]);
+  const ok = mk({});
+  await ok.box.restartNeedsCopy(s, refusal);
+  assert.strictEqual(ok.box.toasts.length, 1);
+  assert.match(ok.box.toasts[0][0], /^Not kept for claude-copy: Permission mode Bypass\./);
+});
+
+test("restartNeedsCopy: a bool option the old session turned on is dropped when the target has it off, and kept when the target has it on", async () => {
+  const boolDef = (value) => ({ key: "verbose", label: "Verbose", type: "bool", value });
+  const mk = (value) => world({
+    profiles: [{ name: "claude", claude: true, options: [boolDef(false)] }, { name: "other", claude: true, options: [boolDef(value)] }],
+    copyDialogRun: async () => ({ profile: "other", dir: "/home/u/box-clones/repo" }),
+  });
+  const s = { id: "s1", agent: "claude", name: "n", options: { verbose: true }, account: "" };
+  const off = mk(false);
+  await off.box.restartNeedsCopy(s, refusal);
+  assert.ok(!("verbose" in off.box.sent[0].options));
+  assert.strictEqual(off.box.toasts[0][0], "Not kept for other: Verbose on. Its own setting is stricter; choose again if this session needs it.");
+  const on = mk(true);
+  await on.box.restartNeedsCopy(s, refusal);
+  assert.strictEqual(on.box.sent[0].options.verbose, true);
+  assert.strictEqual(on.box.toasts.length, 0);
+});
+
+test("restartNeedsCopy: an account is kept, never dropped, on a target that does not take an account", async () => {
+  // Behaviour, not the capability's name: a target with no agent account (a plain command) has no personal config for one to widen.
+  const t = world({
+    profiles: [{ name: "claude", claude: true, options: [] }, { name: "shell", bin: "sh", options: [] }],
+    accountsCache: [{ name: "work", inherit_personal: true }],
+    copyDialogRun: async () => ({ profile: "shell", dir: "/home/u/box-clones/repo" }),
+  });
+  await t.box.restartNeedsCopy({ id: "s1", agent: "claude", name: "n", options: {}, account: "work" }, refusal);
+  assert.strictEqual(t.box.sent[0].account, "work");
+  assert.strictEqual(t.box.toasts.length, 0);
 });
