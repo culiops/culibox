@@ -440,10 +440,14 @@ type fakeBundles struct {
 	writeKeys   []string // WriteSessionMCP calls: "<binding key>/<key>"
 	writeDocs   []string
 	writeErr    error
+	mountErr    error // returned by SessionMCPMount when set
 }
 
 func (f *fakeBundles) SessionMCPMount(bindingKey string) (box.Mount, error) {
 	f.mountKeys = append(f.mountKeys, bindingKey)
+	if f.mountErr != nil {
+		return box.Mount{}, f.mountErr
+	}
 	return box.Mount{Host: "/b/session-mcp/" + bindingKey, Box: bundle.BoxSessionMCPDir}, nil
 }
 

@@ -2978,7 +2978,7 @@ func (m *Manager) Spawn(spec launcher.SpawnSpec) (*Session, error) {
 		// which replaces the shared bundle's path, and so does a bound box's
 		// config without the remote servers its websites list refuses (#409).
 		includeUser := acct.IsDefault || acct.InheritPersonal
-		plan, err := m.boxMCP(spec, brk, bs, bundles, bin, includeUser, bundleFailed, bundleDrops)
+		plan, err := boxMCP(spec, brk, bs, bundles, bin, includeUser, bundleFailed, bundleDrops)
 		if err != nil {
 			return nil, err
 		}

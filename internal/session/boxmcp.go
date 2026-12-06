@@ -67,12 +67,12 @@ type mcpFallback struct {
 	n          int           // how many servers stay in
 }
 
-// apply returns argv with the one element that is the session config's path
-// replaced by the bundle's. argv is not modified.
+// apply returns argv with the value of its --mcp-config flag put back to the
+// bundle's, when that value is the session config's path. argv is not modified.
 func (f *mcpFallback) apply(argv []string) []string {
 	out := slices.Clone(argv)
-	if i := slices.Index(out, f.path); i >= 0 {
-		out[i] = f.bundlePath
+	if i := slices.Index(out, "--mcp-config"); i >= 0 && i+1 < len(out) && out[i+1] == f.path {
+		out[i+1] = f.bundlePath
 	}
 	return out
 }
@@ -91,18 +91,28 @@ func (f *mcpFallback) apply(argv []string) []string {
 //
 // bundles is nil with the bundle off; bundleFailed means it could not be built
 // for this spawn. Both still write the entries, unprobed, and leave nothing out.
-func (m *Manager) boxMCP(spec launcher.SpawnSpec, brk BrokerHooks, bs config.Bindings, bundles Bundles, bin string,
+//
+// An error refuses the spawn only on the token path, as before #409. When the
+// only reason for a session config is leaving servers out, an error leaves them
+// in instead: the plan is today's (D2, never a new refusal).
+func boxMCP(spec launcher.SpawnSpec, brk BrokerHooks, bs config.Bindings, bundles Bundles, bin string,
 	includeUser, bundleFailed bool, drops []bundle.Drop) (boxMCPPlan, error) {
 	plan := boxMCPPlan{args: spec.ExtraArgs, drops: drops}
 	have := bundles != nil && !bundleFailed
 	tokenMCP := hasTokenMCP(bs.Tokens)
 	entries, tdrops := tokenServers(bs, drops)
 	takes := takesMCPConfig(bin)
-	wrap := func(err error) error {
+	fail := func(err error) (boxMCPPlan, error) {
 		if tokenMCP {
-			return fmt.Errorf("spawn %s: preparing token MCP servers: %w", spec.Agent, err)
+			return boxMCPPlan{}, fmt.Errorf("spawn %s: preparing token MCP servers: %w", spec.Agent, err)
 		}
-		return fmt.Errorf("spawn %s: preparing the MCP config: %w", spec.Agent, err)
+		// err is not printed: a decode error can quote the user's MCP config.
+		log.Printf("spawn %s: could not prepare the session MCP config, so its remote MCP servers stay as they are", spec.Agent)
+		today := boxMCPPlan{args: spec.ExtraArgs, drops: drops}
+		if takes && len(bs.Tokens) > 0 {
+			today.drops = tdrops
+		}
+		return today, nil
 	}
 
 	// Composed when the flags need it, or (any bin) when only the left-out count
@@ -112,13 +122,13 @@ func (m *Manager) boxMCP(spec launcher.SpawnSpec, brk BrokerHooks, bs config.Bin
 	if have && bs.Any() && (includeUser || len(entries) > 0) && (takes || (includeUser && !tokenMCP)) {
 		var err error
 		if sm, err = bundles.SessionMCP(includeUser, tdrops, entries, mcpReach(bs)); err != nil {
-			return boxMCPPlan{}, wrap(err)
+			return fail(err)
 		}
 	}
 	if have && includeUser && (tokenMCP || sm.LeftOut > 0) {
 		mt, err := bundles.SessionMCPMount(bs.Hash())
 		if err != nil {
-			return boxMCPPlan{}, wrap(err)
+			return fail(err)
 		}
 		mt.Optional = !takes
 		plan.mount = &mt
@@ -140,7 +150,7 @@ func (m *Manager) boxMCP(spec launcher.SpawnSpec, brk BrokerHooks, bs config.Bin
 		servers, d := bundle.ComposeSessionMCP(nil, nil, nil, tdrops, entries, boxEntryLauncher)
 		doc, err := bundle.MarshalSessionMCP(servers)
 		if err != nil {
-			return boxMCPPlan{}, wrap(err)
+			return fail(err)
 		}
 		sm = bundle.SessionMCP{Doc: doc, Key: "nobundle", Drops: d}
 	}
@@ -152,7 +162,7 @@ func (m *Manager) boxMCP(spec launcher.SpawnSpec, brk BrokerHooks, bs config.Bin
 		path, err = brk.WriteSessionMCP(bs, sm.Key, sm.Doc)
 	}
 	if err != nil {
-		return boxMCPPlan{}, wrap(err)
+		return fail(err)
 	}
 	args := slices.Clone(spec.ExtraArgs) // never write into the caller's slice
 	var bundlePath string

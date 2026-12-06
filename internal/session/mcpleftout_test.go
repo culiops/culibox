@@ -2,6 +2,8 @@ package session
 
 import (
 	"encoding/json"
+	"errors"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -172,6 +174,10 @@ func TestSpawnLeftOutOutOfScope(t *testing.T) {
 
 func TestSpawnLeftOutNonInheritingAccount(t *testing.T) {
 	t.Run("token entry: image servers left out, binding dir", func(t *testing.T) {
+		// The fake answers the same servers whatever includeUser says: this pins
+		// where the document goes, not what it holds. The content gate (no
+		// personal server in a non-inheriting box) is pinned with the real
+		// provider by TestTokenMCPNeverLeaksPersonalServersToANonInheritingBox.
 		m, boxes, hooks := mcpManager(t, "claude", workAccount(false), grafanaEntry())
 		b := &fakeBundles{flags: bundleFlags, smcpServers: refusedServers()}
 		m.SetBundles(b)
@@ -261,6 +267,15 @@ func TestSpawnLeftOutLiveBoxWithoutMount(t *testing.T) {
 		if strings.Contains(logs.String(), "left out 1 remote MCP server") {
 			t.Fatalf("a kept server was logged as left out: %s", logs.String())
 		}
+		// Only the session MCP mount goes: the rest is what the same spawn into a
+		// box that can take the mount asks for, minus that one.
+		base, baseBoxes, _ := mcpManager(t, "claude", account.DefaultResolved(""), plainEntry())
+		base.SetBundles(&fakeBundles{flags: bundleFlags, smcpServers: refusedServers()})
+		spawnTok(t, base)
+		wantRO := slices.DeleteFunc(slices.Clone(baseBoxes.lastRO), func(mt box.Mount) bool { return mt.Box == bundle.BoxSessionMCPDir })
+		if len(wantRO) == len(baseBoxes.lastRO) || !reflect.DeepEqual(boxes.lastRO, wantRO) {
+			t.Fatalf("mounts = %+v\nwant %+v", boxes.lastRO, wantRO)
+		}
 	})
 	t.Run("not live without it: the mount is required", func(t *testing.T) {
 		m, boxes, _ := mcpManager(t, "claude", account.DefaultResolved(""), plainEntry())
@@ -334,3 +349,138 @@ func TestSpawnLeftOutNoURLAnywhere(t *testing.T) {
 // The real box layer answers the C7 question: without this the fallback would
 // never run and a live box without the mount would refuse the spawn.
 var _ LiveMountChecker = (*box.Manager)(nil)
+
+// D2: when leaving servers out is the only reason for a session config, a
+// failure to prepare it leaves them in, as before #409: never a refusal.
+func TestSpawnLeftOutFailureFailsOpen(t *testing.T) {
+	boom := errors.New("boom: {\"kb\":{\"url\":\"https://mcp.example-kb.com/mcp?token=S3CRET\"}}")
+	cases := []struct {
+		name string
+		bin  string
+		b    *fakeBundles
+	}{
+		{"compose", "claude", &fakeBundles{flags: bundleFlags, smcpServers: refusedServers(), smcpErr: boom}},
+		{"write", "claude", &fakeBundles{flags: bundleFlags, smcpServers: refusedServers(), writeErr: boom}},
+		{"mount", "claude", &fakeBundles{flags: bundleFlags, smcpServers: refusedServers(), mountErr: boom}},
+		{"shell compose", "bash", &fakeBundles{smcpServers: refusedServers(), smcpErr: boom}},
+		{"shell mount", "bash", &fakeBundles{smcpServers: refusedServers(), mountErr: boom}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			logs := captureLog(t)
+			m, boxes, hooks := mcpManager(t, c.bin, account.DefaultResolved(""), plainEntry())
+			m.SetBundles(c.b)
+			s := spawnTok(t, m)
+			if c.bin == "claude" {
+				want := append(slices.Clone(bundleFlags), tokNote(plainEntry())...)
+				if got := argvTail(boxes.lastArgv, len(want)); !slices.Equal(got, want) {
+					t.Fatalf("argv tail = %q, want %q", got, want)
+				}
+			} else if slices.Contains(boxes.lastArgv, "--mcp-config") {
+				t.Fatalf("a shell got MCP flags: %q", boxes.lastArgv)
+			}
+			if mt := sessionMCPMount(boxes); mt != nil {
+				t.Fatalf("session MCP mount = %+v", mt)
+			}
+			if len(codedDrops(s.BundleDrops)) != 0 || len(hooks.mcpKeys) != 0 {
+				t.Fatalf("drops %+v, binding-dir writes %q", s.BundleDrops, hooks.mcpKeys)
+			}
+			out := logs.String()
+			if !strings.Contains(out, "could not prepare the session MCP config") {
+				t.Fatalf("log = %s", out)
+			}
+			for _, bad := range []string{"boom", "S3CRET", "https://"} {
+				if strings.Contains(out, bad) {
+					t.Fatalf("log carries %q: %s", bad, out)
+				}
+			}
+		})
+	}
+	t.Run("the token path still refuses", func(t *testing.T) {
+		m, boxes, _ := mcpManager(t, "claude", account.DefaultResolved(""), grafanaEntry())
+		m.SetBundles(&fakeBundles{flags: bundleFlags, mountErr: errors.New("disk full")})
+		_, err := m.Spawn(launcher.SpawnSpec{Agent: "tok", Cwd: t.TempDir()})
+		if err == nil || !strings.Contains(err.Error(), "spawn tok: preparing token MCP servers: disk full") {
+			t.Fatalf("err = %v", err)
+		}
+		if boxes.wraps != 0 {
+			t.Fatal("a box was started for a refused spawn")
+		}
+	})
+}
+
+func TestMCPFallbackApplyAnchorsOnTheFlag(t *testing.T) {
+	const p, bp = "/opt/agent-session-mcp/mcp-x.json", "/opt/agent-bundle/mcp.json"
+	f := &mcpFallback{path: p, bundlePath: bp}
+	in := []string{"claude", "--append-system-prompt", p, "--mcp-config", p, "--strict-mcp-config"}
+	got := f.apply(in)
+	want := []string{"claude", "--append-system-prompt", p, "--mcp-config", bp, "--strict-mcp-config"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("apply = %q, want %q", got, want)
+	}
+	if in[4] != p {
+		t.Fatal("apply modified its input")
+	}
+	other := []string{"claude", "--mcp-config", "/elsewhere.json", p}
+	if got := f.apply(other); !slices.Equal(got, other) {
+		t.Fatalf("a --mcp-config naming another file was changed: %q", got)
+	}
+	if got := f.apply([]string{"claude", p}); !slices.Equal(got, []string{"claude", p}) {
+		t.Fatalf("no flag: %q", got)
+	}
+}
+
+// fakePreviewer records whether the preview was asked, and with what.
+type fakePreviewer struct {
+	calls       int
+	includeUser bool
+	entries     []bundle.EntryServer
+	reach       bundle.Reach
+}
+
+func (f *fakePreviewer) PreviewMCP(includeUser bool, entries []bundle.EntryServer, reach bundle.Reach) ([]bundle.Drop, error) {
+	f.calls++
+	f.includeUser, f.entries, f.reach = includeUser, entries, reach
+	return []bundle.Drop{kbDrop}, nil
+}
+
+func TestPreviewMCPLeftOutAnswersNilOutOfScope(t *testing.T) {
+	bound := config.Bindings{Tokens: []config.StaticToken{plainEntry()}}
+	cases := []struct {
+		name string
+		bin  string
+		acct account.Resolved
+		bs   config.Bindings
+	}{
+		{"unbound", "claude", account.DefaultResolved(""), config.Bindings{}},
+		{"shell", "bash", account.DefaultResolved(""), bound},
+		{"non-inheriting, no entry server", "claude", workAccount(false), bound},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			p := &fakePreviewer{}
+			got, err := PreviewMCPLeftOut(p, c.bin, c.acct, c.bs)
+			if err != nil || got != nil || p.calls != 0 {
+				t.Fatalf("got %+v, %v; previewer asked %d times", got, err, p.calls)
+			}
+		})
+	}
+	t.Run("nil source", func(t *testing.T) {
+		got, err := PreviewMCPLeftOut(nil, "claude", account.DefaultResolved(""), bound)
+		if err != nil || got != nil {
+			t.Fatalf("got %+v, %v", got, err)
+		}
+	})
+	t.Run("in scope: asked with the account gate and a reach check", func(t *testing.T) {
+		p := &fakePreviewer{}
+		got, err := PreviewMCPLeftOut(p, "claude", account.DefaultResolved(""), bound)
+		if err != nil || !slices.Equal(got, []bundle.Drop{kbDrop}) || p.calls != 1 || !p.includeUser || p.reach == nil || len(p.entries) != 0 {
+			t.Fatalf("got %+v, %v; previewer %+v", got, err, p)
+		}
+		w := &fakePreviewer{}
+		bs := config.Bindings{Tokens: []config.StaticToken{grafanaEntry()}}
+		if _, err := PreviewMCPLeftOut(w, "claude", workAccount(false), bs); err != nil || w.calls != 1 || w.includeUser || len(w.entries) != 1 {
+			t.Fatalf("non-inheriting with an entry server: %v; previewer %+v", err, w)
+		}
+	})
+}
