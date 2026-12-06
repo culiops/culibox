@@ -499,6 +499,19 @@ When a Host session uses this machine's login for a kind (GitHub or AWS),
 CuliBox sets and strips nothing for that kind. So `osxkeychain`, a
 Keychain-backed `gh` and your `~/.aws` (SSO cache included) apply. What a
 daemon started by launchd passes to the session follows `base: login`.
+CuliBox starts from the project's binding unless it detects a login of yours:
+for GitHub a `gh` login with a `user:` in `hosts.yml`, `GH_TOKEN` or
+`GITHUB_TOKEN`, or `~/.git-credentials`; for AWS a profile in `AWS_CONFIG_FILE`
+or `~/.aws/config` (and AWS is always the binding unless you pick your login).
+It does not detect a GitHub credential that lives only in a git credential
+helper (Apple git's `osxkeychain`, Git Credential Manager), SSH keys, or AWS
+from environment variables or a credentials file alone. For those the default
+is the binding, and `osxkeychain` does not apply until you pick your login:
+under **Change** on the Host card (desktop; the phone has no Change and starts
+with the default its Host lines show), pick "your login" for the kind, or send
+`host_own_login` from the API. A GitHub binding also sends `git@github.com:`
+remotes over HTTPS through the binding, so a push that relies on an SSH key
+needs "your login" too.
 Bindings on Host, and your own login on Host, have not been verified on a
 Mac yet (see the Mac test guide, section 31).
 

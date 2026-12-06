@@ -123,13 +123,16 @@ const hostCredLine = "This session runs on the host, not in a box: these are the
 
 // hostNoPushLine is added to a Host note whose GitHub binding cannot push: the
 // user's way to a push is this machine's own login (#375). A Host start uses it
-// by default when this machine has one (#414 D8), and New session offers no
-// GitHub choice without one, so the way there is to sign in on this machine.
+// by default when CuliBox detects one on this machine (#414 D8), and the desktop
+// Change on the Host card offers it for any bound kind, detected or not. The
+// agent cannot pick it, so the line tells it to ask the user: to sign in on this
+// machine (the same words as agentbox-cred.js's HOST_PUSH_POINTER), outside
+// this session, then start a new session.
 func hostNoPushLine(contents string) string {
 	if contents == "" {
 		contents = "none"
 	}
-	return "This project's GitHub binding is read only (contents: " + contents + "), so git push from this Host session fails. CuliBox uses the user's own GitHub login on Host when this machine has one: the user can sign in on this machine (gh auth login) if they have not, then start a new session."
+	return "This project's GitHub binding is read only (contents: " + contents + "), so git push from this Host session fails. CuliBox uses the user's own GitHub login on Host when this machine has one: ask the user to sign in with gh auth login on this machine, outside this session, then start a new session."
 }
 
 // hostOwnLoginLine names the kinds this session takes from this machine's own
