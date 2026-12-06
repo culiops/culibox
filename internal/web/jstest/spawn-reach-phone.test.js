@@ -634,6 +634,40 @@ test("spawnMCPFetch: a failed read is asked again on the next redraw, once per p
   assert.strictEqual(replies.length, 3, "a fresh open asks again");
 });
 
+test("spawnMCPFetch: only the latest read for the pair on screen acts: A, B, back to A, the first A fails late, the second A's rows are drawn (#409)", async () => {
+  const replies = [];
+  const p = fetchPage(replies);
+  const work = p.ctx.profile;
+  p.ctx.renderSpawnReach(); // A1
+  p.ctx.profile = { ...awsProfile, name: "other", editable: true };
+  p.ctx.renderSpawnReach(); // B
+  p.ctx.profile = work;
+  p.ctx.renderSpawnReach(); // A2
+  assert.deepStrictEqual(p.calls, ["/api/profiles/work/mcp-left-out", "/api/profiles/other/mcp-left-out", "/api/profiles/work/mcp-left-out"]);
+  replies[0].reject(new Error("late failure of A1"));
+  await tickP();
+  replies[2].resolve(MCP_ROWS);
+  await tickP();
+  assert.ok(p.reach.querySelector(".reach-sum").textContent.includes("2 MCP servers left out"), "A2's rows are drawn");
+  p.ctx.renderSpawnReach();
+  assert.strictEqual(p.calls.length, 3, "no extra read: A1's failure neither forgot the pair nor spent its retry");
+  // A late success of a superseded read is dropped too: it never replaces the latest read's answer.
+  replies[1].resolve([{ name: "zz", host: "z.example.com", port: 443, code: "not_allowed", allowable: true }]);
+  await tickP();
+  assert.ok(!p.reach.textContent.includes("zz"));
+  // A reset voids every read in flight.
+  p.ctx.spawnMCPReset();
+  p.ctx.renderSpawnReach(); // A3
+  p.ctx.spawnMCPReset();
+  p.ctx.renderSpawnReach(); // A4
+  replies[3].reject(new Error("A3 fails after the reset"));
+  await tickP();
+  replies[4].resolve(MCP_ROWS);
+  await tickP();
+  assert.ok(p.reach.querySelector(".reach-sum").textContent.includes("2 MCP servers left out"), "A4's rows are drawn");
+  assert.strictEqual(p.calls.length, 5);
+});
+
 test("the MCP preview of a Start that runs another project asks for a saved project only: a Template start that makes one asks for the Template (#409)", () => {
   const template = { name: "claude", runtime: "box", bin: "claude", aws_connections: ["staging"], editable: true, egress_allow: [] };
   const copy = { name: "work-copy", runtime: "box", bin: "claude", aws_connections: ["staging"], editable: true, egress_allow: [], default_cwd: "/home/u/work-copy" };

@@ -411,8 +411,8 @@ function spawnOwnLoginView() {
 // The remote MCP servers a Box start would leave out for the project and account on screen (#409): the preview's rows once the
 // reply for `key` (project and account) is in, and the server whose Allow for this project... confirm is open. A failed or slow
 // read leaves rows null: the box says nothing and Start is never touched. `retried` is the pairs a failed read was asked again for
-// since the dialog opened.
-const spawnMCP = { key: "", rows: null, asked: null, retried: [] };
+// since the dialog opened; `seq` numbers the reads, so only the latest one acts on its reply (it only ever grows).
+const spawnMCP = { key: "", rows: null, asked: null, retried: [], seq: 0 };
 
 // spawnMCPReset: a fresh open of the dialog forgets the last answer and the open confirm.
 function spawnMCPReset() {
@@ -420,12 +420,14 @@ function spawnMCPReset() {
   spawnMCP.rows = null;
   spawnMCP.asked = null;
   spawnMCP.retried = [];
+  spawnMCP.seq++; // a read in flight from before the open is void
 }
 
 // spawnMCPFetch: ask the server once per project and account (a change of either asks again), and return the rows known now for
-// the pair on screen, or null while there are none. A reply for a pair that is no longer on screen is dropped; the others redraw the
-// box. A failed read (no answer, an error status, not a list) forgets the pair, so the next redraw asks again: once per pair while
-// the dialog is open, and the failure itself does not redraw, so a server that keeps failing is not asked in a loop. The reply holds
+// the pair on screen, or null while there are none. Only the latest read acts on its reply: one for a pair no longer on screen, or
+// one a later read replaced (A, B, back to A: the first A's late reply is not the second's), is dropped. Its rows redraw the box.
+// A failed read (no answer, an error status, not a list) forgets the pair, so the next redraw asks again: once per pair while the
+// dialog is open, and the failure itself does not redraw, so a server that keeps failing is not asked in a loop. The reply holds
 // hosts only, never a URL.
 function spawnMCPFetch(p, account) {
   const key = p.name + "\u0000" + account;
@@ -433,13 +435,14 @@ function spawnMCPFetch(p, account) {
   spawnMCP.key = key;
   spawnMCP.rows = null;
   spawnMCP.asked = null;
+  const seq = ++spawnMCP.seq;
   (async () => {
     let rows = null;
     try {
       const v = await api("/api/profiles/" + encodeURIComponent(p.name) + "/mcp-left-out" + (account ? "?account=" + encodeURIComponent(account) : ""), { signal: deadlineSignal(5000) });
       if (Array.isArray(v)) rows = v;
     } catch (_) { /* no answer: nothing is said */ }
-    if (spawnMCP.key !== key) return;
+    if (spawnMCP.seq !== seq || spawnMCP.key !== key) return;
     if (!rows) {
       if (!spawnMCP.retried.includes(key)) {
         spawnMCP.retried.push(key);
