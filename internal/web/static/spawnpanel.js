@@ -337,7 +337,8 @@ function spawnOwnLoginForReach() {
   return own;
 }
 
-// spawnOwnLoginsChanged: applyBoxMeta read other own-login kinds than before. While New session is open on Host, the Host lines
+// spawnOwnLoginsChanged: applyBoxMeta read other own-login kinds than before. That moves the default (ownLoginDefault) and so the
+// untouched Uses line and each group's radio order; what Change offers does not depend on it. While New session is open on Host, the Host lines
 // (the desktop card and the phone's lines) and "What it gets" are drawn again from the new answer, so what is sent is what is shown.
 function spawnOwnLoginsChanged() {
   const dlg = $("spawn-modal");
@@ -371,12 +372,11 @@ function spawnOwnLoginToggle() {
 
 // spawnOwnLoginPicked: the kinds the Host start takes from this machine's login, in the wire's fixed order, on the desktop and the
 // phone alike, so the Uses line and the reach box say what the start will do: the default until Change was used (always on the
-// phone), then the user's pick among the kinds still offered. [] on Box.
+// phone), then the user's pick among the kinds the project binds (offered whether or not this machine's login was detected). [] on Box.
 function spawnOwnLoginPicked() {
   if (spawnCurrentTier() !== "host") return [];
-  const machine = spawnOwnLoginMachine();
-  if (!spawnPanelOn() || !spawnOwnLoginTouched) return ownLoginDefault(currentProfile(), machine);
-  const offered = ownLoginChoices(currentProfile(), machine).map((c) => c.kind);
+  if (!spawnPanelOn() || !spawnOwnLoginTouched) return ownLoginDefault(currentProfile(), spawnOwnLoginMachine());
+  const offered = ownLoginChoices(currentProfile()).map((c) => c.kind);
   return ["github", "aws"].filter((k) => offered.includes(k) && spawnOwnLogin.includes(k));
 }
 
@@ -390,15 +390,14 @@ function spawnOwnLoginToSend() {
 }
 
 // spawnOwnLoginView: what the Host card draws for Change (tierpick.js), null when there is nothing to choose: off the desktop, on
-// Box, or no kind both bound and on this machine. Each group is one kind, its default first (spec §7: GitHub "your login", AWS the
+// Box, or the project binds no GitHub or AWS. Each group is one kind, its default first (spec §7: GitHub "your login", AWS the
 // binding), each option {mine, text, on}.
 function spawnOwnLoginView() {
   if (!spawnPanelOn() || spawnCurrentTier() !== "host") return null;
   const p = currentProfile();
-  const machine = spawnOwnLoginMachine();
-  const choices = ownLoginChoices(p, machine);
+  const choices = ownLoginChoices(p);
   if (!choices.length) return null;
-  const dflt = ownLoginDefault(p, machine);
+  const dflt = ownLoginDefault(p, spawnOwnLoginMachine());
   const picked = spawnOwnLoginPicked();
   const groups = choices.map((c) => {
     const yours = { mine: true, text: OWN_LOGIN_YOURS, on: picked.includes(c.kind) };

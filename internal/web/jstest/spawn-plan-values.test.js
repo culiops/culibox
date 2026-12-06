@@ -397,10 +397,10 @@ test("C3 desktop: a GitHub login gained after the Host card was drawn is never s
   const stale = workPage({ ownLogins: [] });
   stale.box.renderTierPick = stale.real.renderTierPick;
   stale.run('tierPick("host")');
-  assert.strictEqual(hostUses(stale), "Uses: GitHub the project's binding");
+  assert.strictEqual(hostUses(stale), "Uses: GitHub the project's binding Change");
   stale.box.ownLogins = ["github"];
   await stale.submit();
-  assert.strictEqual(hostUses(stale), "Uses: GitHub the project's binding", "nothing redrew the card");
+  assert.strictEqual(hostUses(stale), "Uses: GitHub the project's binding Change", "nothing redrew the card");
   assert.deepStrictEqual(stale.sessionPosts()[0].host_own_login, [], "the binding the card showed, never ['github']");
   // The real poll path: applyBoxMeta sees the new kinds and redraws the card, and the start sends what the card now says.
   const pg = workPage({ ownLogins: [] });

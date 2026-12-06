@@ -510,24 +510,24 @@ function reachWorkHome(p, repo) {
 // signin (an AWS row only, never "this machine's login"): reachSignIn's line for that connection, read at x.nowMs
 // (a number, else Date.now()).
 // #375, #414: the per-kind choice on a Host start, which the Host card's Change opens (spec §7, mock-D3). A kind is offered when the
-// project binds it AND this machine has its own login for it (`machine`, /api/meta own_logins, §11): a kind with no own login has
-// nothing to choose. Tokens always go through the binding, so they never are. The words are the spec's: "your login" and "the
-// project's binding", the GitHub one with OWN_LOGIN_NO_PUSH when it cannot push, the AWS one with its connections' names.
+// project binds it, whether or not this machine's own login was detected (the server takes an explicit host_own_login for any bound
+// kind; only the absent-field default reads the detection, ownLoginDefault). Tokens always go through the binding, so they never
+// are. The words are the spec's: "your login" and "the project's binding", the GitHub one with OWN_LOGIN_NO_PUSH when it cannot
+// push, the AWS one with its connections' names.
 const OWN_LOGIN_YOURS = "your login";
 const OWN_LOGIN_PROJECT = "the project's binding";
 const OWN_LOGIN_NO_PUSH = " (read only, cannot push)";
 const OWN_LOGIN_ONCE = "For this start only.";
 const OWN_LOGIN_VALUE = "this machine's login";
 // ownLoginChoices: -> [{kind, label, note}], GitHub then AWS; `note` is what follows OWN_LOGIN_PROJECT on the binding's radio.
-function ownLoginChoices(profile, machine) {
+function ownLoginChoices(profile) {
   const p = profile || {};
-  const has = Array.isArray(machine) ? machine : [];
   const out = [];
-  if (spawnNames(p.github_owners).length && has.includes("github")) {
+  if (spawnNames(p.github_owners).length) {
     out.push({ kind: "github", label: "GitHub", note: p.github_write === true ? "" : OWN_LOGIN_NO_PUSH });
   }
   const aws = spawnNames(p.aws_connections);
-  if ((aws.length || p.aws_inline) && has.includes("aws")) out.push({ kind: "aws", label: "AWS", note: aws.length ? " " + aws.join(", ") : "" });
+  if (aws.length || p.aws_inline) out.push({ kind: "aws", label: "AWS", note: aws.length ? " " + aws.join(", ") : "" });
   return out;
 }
 

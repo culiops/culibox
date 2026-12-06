@@ -6613,7 +6613,7 @@ function applyBoxMeta(meta) {
   if (ownLogins.join(",") !== before && typeof spawnOwnLoginsChanged === "function") spawnOwnLoginsChanged();
 }
 // ownLogins: the credential kinds this machine has its own login for (/api/meta own_logins, #414 §11): "github", "aws". The Host card
-// says "your login" for the server's default (GitHub only) and Change offers only these kinds (spawnpanel.js spawnOwnLogin*).
+// says "your login" for the server's default (GitHub only); Change offers every kind the project binds, detected or not (spawnpanel.js spawnOwnLogin*).
 let ownLogins = [];
 // bundleImports: /api/bundle/imports exists on this instance (/api/meta
 // bundle_imports). The route is only registered when the CLAUDE.md bundle is on,
