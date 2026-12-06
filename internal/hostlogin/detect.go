@@ -7,9 +7,7 @@ package hostlogin
 import (
 	"bufio"
 	"io"
-	"io/fs"
 	"net/url"
-	"os"
 	"path/filepath"
 	"strings"
 
@@ -26,11 +24,23 @@ const maxFileBytes = 1 << 20
 type Probe struct {
 	Getenv func(string) string
 	Home   string
-	Open   func(path string) (io.ReadCloser, error)
-	// Stat is the file check made before every Open; nil means os.Stat. Only a
-	// regular file is opened: open(2) on a FIFO with no writer blocks forever.
-	Stat        func(path string) (fs.FileInfo, error)
+	// Open opens a file the probe reads; nil means OpenRegular, which is what
+	// the daemon uses. Only a regular file may be read: open(2) on a FIFO with
+	// no writer blocks forever, and the /api/meta probe runs under a lock.
+	Open        func(path string) (io.ReadCloser, error)
 	AWSProfiles func() ([]awshost.Profile, error)
+}
+
+// OpenRegular opens path for reading only when it is a regular file (a
+// symlink to one counts: gh and git follow them). The open never blocks and the
+// type is judged on the open file, so a FIFO swapped in after any earlier look
+// is refused, not waited on (awshost.OpenRegular).
+func OpenRegular(path string) (io.ReadCloser, error) {
+	f, err := awshost.OpenRegular(path)
+	if err != nil {
+		return nil, err
+	}
+	return f, nil
 }
 
 // GitHub reports whether the machine has a GitHub login. Sources, in order:
@@ -84,16 +94,13 @@ func (p Probe) ghConfigDir() string {
 
 // lines calls fn for each line of the file at path (at most maxFileBytes of it)
 // until fn returns true. A missing, unreadable or non-regular file (a FIFO, a
-// device, a directory, or a symlink to one) is no lines, and is never opened.
+// device, a directory, or a symlink to one) is no lines (OpenRegular).
 func (p Probe) lines(path string, fn func(line string) bool) bool {
-	stat := p.Stat
-	if stat == nil {
-		stat = os.Stat // follows symlinks
+	open := p.Open
+	if open == nil {
+		open = OpenRegular
 	}
-	if fi, err := stat(path); err != nil || !fi.Mode().IsRegular() {
-		return false
-	}
-	f, err := p.Open(path)
+	f, err := open(path)
 	if err != nil {
 		return false
 	}

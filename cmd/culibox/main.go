@@ -757,7 +757,7 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 	// The kinds this machine has its own login for, read from the daemon user's
 	// own files (presence only), cached 60 s. One cache serves the Host start's
 	// default (D8, #414) and /api/meta, so both see the same answer.
-	loginProbe := hostlogin.Probe{Getenv: os.Getenv, Home: home, Open: func(p string) (io.ReadCloser, error) { return os.Open(p) }, AWSProfiles: awshost.HostProfiles}
+	loginProbe := hostlogin.Probe{Getenv: os.Getenv, Home: home, AWSProfiles: awshost.HostProfiles} // Open: nil is hostlogin.OpenRegular
 	ownLogins := hostlogin.NewCache(60*time.Second, time.Now, loginProbe.Kinds)
 	mgr.SetOwnLogins(ownLogins.Kinds)
 	if h != nil {

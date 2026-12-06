@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"syscall"
 )
 
 // Profile is one profile of the host's AWS config file, reduced to what the
@@ -63,28 +64,54 @@ func HostProfiles() ([]Profile, error) {
 		}
 		path = filepath.Join(home, ".aws", "config")
 	}
-	// Only a regular file is opened: open(2) on a FIFO with no writer blocks
-	// forever, and the /api/meta probe calls this under a lock. Anything else
-	// (a FIFO, a device, a directory, or a symlink to one) is no profiles.
-	fi, err := os.Stat(path)
+	// Only a regular file is read (OpenRegular): open(2) on a FIFO with no
+	// writer blocks forever, and the /api/meta probe calls this under a lock.
+	// Anything else (a FIFO, a device, a directory, or a symlink to one) is no
+	// profiles.
+	f, err := OpenRegular(path)
 	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			return nil, nil
-		}
-		return nil, err
-	}
-	if !fi.Mode().IsRegular() {
-		return nil, nil
-	}
-	f, err := os.Open(path)
-	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
+		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, ErrNotRegular) {
 			return nil, nil
 		}
 		return nil, err
 	}
 	defer f.Close()
 	return ParseProfiles(io.LimitReader(f, maxConfigBytes))
+}
+
+// ErrNotRegular is OpenRegular's answer for a path that is not a regular file.
+var ErrNotRegular = errors.New("not a regular file")
+
+// openRegularHook, when set, runs between OpenRegular's Stat and its open: a
+// test swaps the file there, as a writer of the path could.
+var openRegularHook func(path string)
+
+// OpenRegular opens path read-only when it is a regular file, following a
+// symlink as gh, git and the AWS SDK do. Anything else is ErrNotRegular and is
+// never read. The Stat keeps a FIFO or a device from being opened at all in the
+// common case; what makes the read safe is the open itself: O_NONBLOCK, so a
+// FIFO swapped in after the Stat does not block the open, then the type judged
+// on the open file (fstat), which must be the very file the Stat saw.
+func OpenRegular(path string) (*os.File, error) {
+	fi, err := os.Stat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !fi.Mode().IsRegular() {
+		return nil, ErrNotRegular
+	}
+	if openRegularHook != nil {
+		openRegularHook(path)
+	}
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+	if fi2, err := f.Stat(); err != nil || !fi2.Mode().IsRegular() || !os.SameFile(fi, fi2) {
+		f.Close()
+		return nil, ErrNotRegular
+	}
+	return f, nil
 }
 
 // ParseProfiles reads AWS config-file text and returns its profiles in file

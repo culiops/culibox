@@ -24,7 +24,7 @@ const multiAccountHosts = `github.com:
 `
 
 // fixture builds a Probe over a temp home. env is a map lookup (never
-// os.Getenv); opened records every path Open is asked for.
+// os.Getenv); opened records every path the opener opened.
 type fixture struct {
 	home   string
 	env    map[string]string
@@ -41,9 +41,13 @@ func (f *fixture) probe() Probe {
 	return Probe{
 		Getenv: func(k string) string { return f.env[k] },
 		Home:   f.home,
+		// The daemon's opener; opened records what it actually opened.
 		Open: func(p string) (io.ReadCloser, error) {
-			f.opened = append(f.opened, p)
-			return os.Open(p)
+			r, err := OpenRegular(p)
+			if err == nil {
+				f.opened = append(f.opened, p)
+			}
+			return r, err
 		},
 		AWSProfiles: f.aws,
 	}
@@ -380,5 +384,37 @@ func TestGitHubStillReadsARegularFileBehindASymlink(t *testing.T) {
 	}
 	if !f.probe().GitHub() {
 		t.Fatal("a symlink to a regular file should still count")
+	}
+}
+
+// The Probe the daemon builds names no opener (main.go): its default reads
+// only regular files and never blocks on a FIFO, also one swapped in after any
+// earlier look (security review S4; awshost.OpenRegular, tested there).
+func TestProbeDefaultOpenerSkipsAFIFO(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		path func(home string) string
+	}{
+		{"hosts.yml", func(h string) string { return filepath.Join(h, ".config", "gh", "hosts.yml") }},
+		{".git-credentials", func(h string) string { return filepath.Join(h, ".git-credentials") }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			fifoAt(t, tc.path(home))
+			p := Probe{Getenv: func(string) string { return "" }, Home: home}
+			if within(t, p.GitHub) {
+				t.Fatal("a FIFO must give no answer")
+			}
+		})
+	}
+	home := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(home, ".config", "gh"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, ".config", "gh", "hosts.yml"), []byte("github.com:\n    user: alice\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if !(Probe{Getenv: func(string) string { return "" }, Home: home}).GitHub() {
+		t.Fatal("the default opener must still read a regular hosts.yml")
 	}
 }

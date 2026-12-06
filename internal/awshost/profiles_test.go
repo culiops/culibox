@@ -2,6 +2,8 @@ package awshost
 
 import (
 	"encoding/json"
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -218,5 +220,103 @@ func TestParseSubBlockStaysSkippedAndEndsAtNextKey(t *testing.T) {
 	// ...but after a non-empty key an indented line is a normal key again
 	if got[0].Kind != "other" || got[0].SSORoleName != "" {
 		t.Fatalf("got %+v", got[0])
+	}
+}
+
+// swapFIFOAt replaces the regular file at path with a FIFO, or skips where the
+// platform has none. The cleanup releases a reader a regression left blocked.
+func swapFIFOAt(t *testing.T, path string) {
+	t.Helper()
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Mkfifo(path, 0o600); err != nil {
+		t.Skipf("no FIFOs here: %v", err)
+	}
+	t.Cleanup(func() {
+		if f, err := os.OpenFile(path, os.O_RDWR, 0); err == nil {
+			f.Close()
+		}
+	})
+}
+
+// A FIFO swapped in after the file check (the stat-then-open race, security
+// review S4) neither blocks the open nor is read: the type is judged on the open
+// file. HostProfiles goes through the same opener.
+func TestOpenRegularFIFOSwappedInAfterTheCheck(t *testing.T) {
+	dir := t.TempDir()
+	cfg := filepath.Join(dir, "config")
+	writeFile(t, cfg, "[profile a]\nregion = eu-west-1\n")
+	openRegularHook = func(p string) {
+		if p == cfg {
+			swapFIFOAt(t, cfg)
+		}
+	}
+	t.Cleanup(func() { openRegularHook = nil })
+	type result struct {
+		got []Profile
+		err error
+	}
+	done := make(chan result, 1)
+	t.Setenv("AWS_CONFIG_FILE", cfg)
+	go func() { g, e := HostProfiles(); done <- result{g, e} }()
+	select {
+	case r := <-done:
+		if r.got != nil || r.err != nil {
+			t.Fatalf("got %v, %v; want no profiles, no error", r.got, r.err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("HostProfiles is blocked: it opened a FIFO swapped in after its check")
+	}
+	// The opener itself, on a fresh regular file swapped the same way.
+	writeFile(t, filepath.Join(dir, "other"), "x")
+	other := filepath.Join(dir, "other")
+	openRegularHook = func(p string) {
+		if p == other {
+			swapFIFOAt(t, other)
+		}
+	}
+	errc := make(chan error, 1)
+	go func() {
+		f, err := OpenRegular(other)
+		if f != nil {
+			f.Close()
+		}
+		errc <- err
+	}()
+	select {
+	case err := <-errc:
+		if !errors.Is(err, ErrNotRegular) {
+			t.Fatalf("OpenRegular = %v, want ErrNotRegular", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("OpenRegular is blocked on a FIFO")
+	}
+}
+
+// OpenRegular reads a regular file, also behind a symlink (gh and the AWS SDK
+// follow them), and refuses a directory without reading it.
+func TestOpenRegularFollowsSymlinksToRegularFiles(t *testing.T) {
+	dir := t.TempDir()
+	real := filepath.Join(dir, "real")
+	writeFile(t, real, "hello")
+	link := filepath.Join(dir, "link")
+	if err := os.Symlink(real, link); err != nil {
+		t.Fatal(err)
+	}
+	f, err := OpenRegular(link)
+	if err != nil {
+		t.Fatalf("OpenRegular(symlink to a file) = %v", err)
+	}
+	b := make([]byte, 5)
+	if n, _ := f.Read(b); string(b[:n]) != "hello" {
+		t.Fatalf("read %q", b[:n])
+	}
+	f.Close()
+	if _, err := OpenRegular(dir); !errors.Is(err, ErrNotRegular) {
+		t.Fatalf("OpenRegular(dir) = %v, want ErrNotRegular", err)
+	}
+	if _, err := OpenRegular(filepath.Join(dir, "missing")); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("OpenRegular(missing) = %v, want ErrNotExist", err)
 	}
 }
