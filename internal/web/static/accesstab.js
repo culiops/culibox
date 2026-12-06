@@ -342,7 +342,7 @@ function accContainment(c, s) {
       },
     };
     const nodes = [accMCPLines(c.mcp, s.agent, ask)];
-    if (c.dropped) nodes.push(accEl("div", "t-md", c.dropped.v));
+    if (c.dropped) nodes.push(accEl("div", "t-md mcp-rest", c.dropped.v));
     kv("Left out of the box", nodes, "", true);
   } else if (c.dropped) kv("Left out of the box", c.dropped.v);
   if (c.hostDropped) kv(c.hostDropped.k, c.hostDropped.v);

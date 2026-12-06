@@ -1672,6 +1672,8 @@
   .mcp-line { min-width: 0; }
   .mcp-host { display: inline-block; max-width: 100%; overflow-wrap: anywhere; }
   .mcp-line > .btn { margin-left: var(--sp-2); }
+  /* The Access tab's older uncoded drop text under the lines: the gap between two lines. */
+  .mcp-rest { margin-top: var(--sp-2); }
   .ac-kvs { display: grid; grid-template-columns: 140px minmax(0, 1fr); row-gap: var(--sp-1); padding: var(--sp-3) var(--sp-4); border-top: 1px solid var(--line); overflow-wrap: anywhere; }
 
   /* Cloud credentials (§B6): one grid per connection, 2fr then three 1fr and a 160px cell the buttons sit at the right of. Its

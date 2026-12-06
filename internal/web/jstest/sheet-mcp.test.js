@@ -317,6 +317,37 @@ test("phone.css: the sheet row is amber, its lines are indented under the label,
   assert.match(phoneRule("#sheet-modal .ac-deny-open"), /white-space: normal/);
 });
 
+// New session's "What it gets" draws the same lines (#spawn-reach, not #sheet-modal): the shared rules reach both (phone.css).
+test("phone.css: the lines and the confirm are styled in New session's What it gets as well as in the sheet", () => {
+  for (const scope of ["#sheet-modal", "#spawn-reach"]) {
+    const host = phoneRule(scope + " .mcp-host");
+    assert.match(host, /display: inline-block/, scope);
+    assert.match(host, /max-width: 100%/, scope);
+    assert.match(host, /overflow-wrap: anywhere/, scope);
+    assert.doesNotMatch(host, /white-space: nowrap/, scope);
+    assert.match(phoneRule(scope + " .mcp-lines"), /display: flex; flex-direction: column; gap: var\(--sp-3\)/, scope);
+    assert.match(phoneRule(scope + " .mcp-line"), /min-width: 0/, scope);
+    assert.match(phoneRule(scope + " .mcp-line > .btn"), /min-height: var\(--tap\)/, scope);
+    assert.match(phoneRule(scope + " .ac-deny-ask"), /display: flex[^;]*; flex-direction: column/, scope);
+    assert.match(phoneRule(scope + " .ac-deny-ask"), /border: 1px solid var\(--line\)/, scope);
+    const open = phoneRule(scope + " .ac-deny-open");
+    assert.match(open, /white-space: normal/, scope);
+    assert.match(open, /overflow-wrap: anywhere/, scope);
+    assert.match(open, /max-width: 100%/, scope);
+    assert.match(open, /min-width: 0/, scope);
+  }
+  // Only the sheet's own row is sheet-only: its amber tone and the indent under the label.
+  assert.ok(!phoneRule("#spawn-reach .mcp-row"));
+  assert.doesNotMatch(phoneRule("#spawn-reach .mcp-lines"), /36px/);
+});
+
+test("the Access tab's older drop text under the MCP lines has the gap between two lines (desktop.css)", () => {
+  const css = read("desktop.css");
+  const rule = rulesOf(css).find((r) => r.sel.includes(".mcp-rest"));
+  assert.ok(rule && /margin-top: var\(--sp-2\)/.test(rule.body));
+  assert.match(fnSrc("accesstab.js", "accContainment"), /accEl\("div", "t-md mcp-rest", c\.dropped\.v\)/, "the old text carries the class");
+});
+
 test("the sheet body scrolls when the row grows past the screen", () => {
   const app = rulesOf(read("app.css"));
   assert.match(app.filter((r) => r.sel.includes("#sheet-modal .sheet-body")).map((r) => r.body).join(" "), /overflow-y: auto/);
