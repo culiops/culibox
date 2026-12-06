@@ -1083,3 +1083,16 @@ test("mcpLeftOutLines (#409): a code this page does not know reads not available
   assert.strictEqual(m.lines[0].allow, false);
   assert.strictEqual(m.lines[1].text, "bu \u2014 its url is not valid");
 });
+
+test("accQualifies is accHoldsCredentials plus its runtime test: the credential field list lives once (#388, #409)", () => {
+  const src = require("node:fs").readFileSync(require("node:path").join(__dirname, "../static/accessmodel.js"), "utf8");
+  const body = src.slice(src.indexOf("function accQualifies("), src.indexOf("\n}\n", src.indexOf("function accQualifies(")));
+  assert.match(body, /accHoldsCredentials\(p\)/, "accQualifies asks accHoldsCredentials");
+  assert.doesNotMatch(body, /aws_connections|github_owners|tokens|aws_inline/, "and does not list the fields again");
+  const cases = [null, undefined, "x", {}, { runtime: "host", tokens: ["t"] }, { runtime: "box", tokens: ["t"] }, { tokens: [] },
+    { aws_connections: ["a"] }, { aws_inline: true }, { github_owners: ["o"] }, { runtime: "host" }, { runtime: "box", aws_connections: [] }];
+  for (const p of cases) {
+    const want = !!p && typeof p === "object" && p.runtime !== "host" && accHoldsCredentials(p);
+    assert.strictEqual(accQualifies(p), want, JSON.stringify(p));
+  }
+});

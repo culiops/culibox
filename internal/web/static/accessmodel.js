@@ -49,11 +49,10 @@ function accAllowText(host, profile, server) {
 // and holding a credential binding (the editor marks the block "off" otherwise).
 function accQualifies(p) {
   if (!p || typeof p !== "object" || p.runtime === "host") return false;
-  const n = (v) => Array.isArray(v) && v.length > 0;
-  return n(p.aws_connections) || !!p.aws_inline || n(p.github_owners) || n(p.tokens);
+  return accHoldsCredentials(p);
 }
 
-// accHoldsCredentials: the project holds a credential binding, whatever runtime it is saved with (accQualifies' fields without its
+// accHoldsCredentials: the project holds a credential binding, whatever runtime it is saved with (accQualifies without its
 // runtime test). A Box start of a project saved as Host still binds these, so the left-out MCP preview and its Allow use this (#409).
 function accHoldsCredentials(p) {
   if (!p || typeof p !== "object") return false;
