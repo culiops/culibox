@@ -611,3 +611,38 @@ func TestDescribeSpawnEnvForgedKey(t *testing.T) {
 		t.Fatalf("What = %q, want %q", ev.What, want)
 	}
 }
+
+// A session id is "<profile>-<n>" and a profile name is free text, so it can
+// hold " env=", " secrets=" or " account_token=" (security review S1
+// residual). spawnEnvDetail writes the id escaped (url.PathEscape), so it holds
+// no space: the page reads it up to the first space and shows it decoded, and
+// the env names, the secrets and the token are read as written. A row written
+// before the id was escaped still reads as it did.
+func TestDescribeSpawnEnvEscapedSessionID(t *testing.T) {
+	read := func(detail string) string {
+		return describe(rawRow{src: srcCred, a: "spawn_env", b: "session", c: "work", d: "web", e: detail}).What
+	}
+	for _, c := range []struct{ detail, want string }{
+		{"tier=host session=p%20env=SAFE%20secrets=-1 env=REAL_B secrets=GH_TOKEN account_token=yes",
+			"Session p env=SAFE secrets=-1 got env REAL_B, secrets GH_TOKEN and the account token (Host)"},
+		{"tier=box session=q%20secrets=%20account_token=yes-2 env=A,B secrets= account_token=no",
+			"Session q secrets= account_token=yes-2 got env A, B (Box)"},
+		{"tier=host session=r%20account_token=no%20env=X%2CY-3 env= secrets=C account_token=no",
+			"Session r account_token=no env=X,Y-3 got secrets C (Host)"},
+		{"tier=box session=50%25%20off-4 env=A secrets= account_token=no", "Session 50% off-4 got env A (Box)"},
+		// Rows written before the escape: a plain id, and an id with a space, read as they did.
+		{"tier=host session=work-3 env=A,B secrets=C,D account_token=no", "Session work-3 got env A, B and secrets C, D (Host)"},
+		{"tier=box session=my proj-1 env=A secrets= account_token=no", "Session my proj-1 got env A (Box)"},
+		// An escape that does not decode is shown as written.
+		{"tier=box session=bad%zz-1 env=A secrets= account_token=no", "Session bad%zz-1 got env A (Box)"},
+	} {
+		if got := read(c.detail); got != c.want {
+			t.Errorf("%q:\n got %q\nwant %q", c.detail, got, c.want)
+		}
+	}
+	ev := describe(rawRow{src: srcCred, a: "spawn_env", b: "session", c: "work", d: "web",
+		e: "tier=host session=p%20env=SAFE%20secrets=-1 env=REAL_B secrets=GH_TOKEN account_token=yes"})
+	if len(ev.Parts) < 2 || !ev.Parts[1].ID || ev.Parts[1].Text != "p env=SAFE secrets=-1" {
+		t.Fatalf("parts %+v: want the decoded session id as one identifier", ev.Parts)
+	}
+}

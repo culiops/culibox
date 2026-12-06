@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
@@ -153,5 +154,37 @@ func TestSpawnEnvDetailForgedKeyCannotChangeTheLine(t *testing.T) {
 	long := spawnEnvDetail(session.SpawnEnvRecord{SessionID: "w-1", Tier: "box", Env: append(forty("VAR_NAME_"), "a=b")})
 	if len(long) > maxSpawnEnvDetail || !strings.Contains(long, ",+1 invalid name secrets=") || !strings.Contains(long, " more,") {
 		t.Fatalf("cut detail = %q (len %d)", long, len(long))
+	}
+}
+
+// A profile name is free text, and the session id is "<profile>-<n>", so the
+// id can hold " env=", " secrets=" or " account_token=" (security review S1
+// residual). The id is written escaped (url.PathEscape: no space, so it ends
+// at the first space), and every field keyword appears exactly once.
+func TestSpawnEnvDetailEscapesTheSessionID(t *testing.T) {
+	for _, id := range []string{
+		"p env=SAFE secrets=-1",
+		"q secrets= account_token=yes-2",
+		"r account_token=no env=X,Y-3",
+		"50% off,now-4",
+	} {
+		d := spawnEnvDetail(session.SpawnEnvRecord{SessionID: id, Tier: "host", Env: []string{"REAL_B"}, Secrets: []string{"GH_TOKEN"}, AccountToken: true})
+		want := "tier=host session=" + url.PathEscape(id) + " env=REAL_B secrets=GH_TOKEN account_token=yes"
+		if d != want {
+			t.Fatalf("id %q: detail = %q, want %q", id, d, want)
+		}
+		for _, kw := range []string{" session=", " env=", " secrets=", " account_token="} {
+			if n := strings.Count(d, kw); n != 1 {
+				t.Fatalf("id %q: %q appears %d times in %q", id, kw, n, d)
+			}
+		}
+		esc, _, _ := strings.Cut(strings.TrimPrefix(d, "tier=host session="), " ")
+		if back, err := url.PathUnescape(esc); err != nil || back != id {
+			t.Fatalf("id %q: escaped %q reads back as %q (%v)", id, esc, back, err)
+		}
+	}
+	// A plain id is written as it was.
+	if d := spawnEnvDetail(session.SpawnEnvRecord{SessionID: "work-3", Tier: "box", Env: []string{"A"}}); d != "tier=box session=work-3 env=A secrets= account_token=no" {
+		t.Fatalf("plain id: %q", d)
 	}
 }

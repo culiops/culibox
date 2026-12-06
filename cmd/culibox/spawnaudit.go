@@ -1,6 +1,7 @@
 package main
 
 import (
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -43,6 +44,10 @@ const maxSpawnEnvDetail = 200
 // that is not a valid environment variable name (profiles.json does not check
 // env keys) is never written: it could hold " secrets=" or a comma and change
 // how the Audit page reads the line. Its list ends with "+N invalid name(s)".
+// The tier and the session id are escaped (url.PathEscape), so neither holds a
+// space: the session id is "<profile>-<n>", and a profile name is free text
+// that could hold " env=" or " secrets=" (auditlog spawnEnvID reads it back).
+// A plain id ("work-3") is written as it is.
 func spawnEnvDetail(r session.SpawnEnvRecord) string {
 	env, envBad := validEnvNames(r.Env)
 	secrets, secretsBad := validEnvNames(r.Secrets)
@@ -52,7 +57,7 @@ func spawnEnvDetail(r session.SpawnEnvRecord) string {
 		token = "yes"
 	}
 	for {
-		d := "tier=" + r.Tier + " session=" + r.SessionID + " env=" + lists[0].String() +
+		d := "tier=" + url.PathEscape(r.Tier) + " session=" + url.PathEscape(r.SessionID) + " env=" + lists[0].String() +
 			" secrets=" + lists[1].String() + " account_token=" + token
 		if len(d) <= maxSpawnEnvDetail {
 			return d

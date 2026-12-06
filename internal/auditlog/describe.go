@@ -2,6 +2,7 @@ package auditlog
 
 import (
 	"fmt"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -225,7 +226,8 @@ const (
 // spawnEnvParts: "Session <id> got env A, B and secrets C, D (Host)", with
 // "the account token" as the last item when it was passed. The detail is
 // "tier=<box|host> session=<id> env=A,B secrets=C,D account_token=<yes|no>"
-// (cmd/culibox spawnEnvDetail); a cut list keeps its "+N more". The lists are
+// (cmd/culibox spawnEnvDetail), the id escaped (spawnEnvID); a cut list keeps
+// its "+N more". The lists are
 // read from the right (account_token, then secrets), so an env key with
 // " secrets=" in it (a row stored before spawnEnvDetail left invalid names out)
 // cannot hide the secrets or the token. nil when the detail is not in that
@@ -236,7 +238,7 @@ func spawnEnvParts(detail string) []Part {
 		return nil
 	}
 	tier, rest, ok1 := strings.Cut(rest, " session=")
-	id, rest, ok2 := strings.Cut(rest, " env=")
+	id, rest, ok2 := spawnEnvID(rest)
 	rest, token, ok3 := cutLast(rest, " account_token=")
 	env, secrets, ok4 := cutLast(rest, " secrets=")
 	if !ok1 || !ok2 || !ok3 || !ok4 || id == "" {
@@ -276,6 +278,25 @@ func spawnEnvParts(detail string) []Part {
 		p = append(p, txt(" ("+tier+")"))
 	}
 	return mergeText(p)
+}
+
+// spawnEnvID splits "<id> env=<rest>" into the session id and the rest.
+// spawnEnvDetail writes the id escaped (url.PathEscape), so it holds no space:
+// it ends at the first space, which opens " env=", and it is shown decoded. A
+// profile name (the id is "<profile>-<n>") holding " env=" or " secrets="
+// then cannot move where the env names start. A row written before the id was
+// escaped holds it raw: when the first space does not open " env=", the id
+// runs to the first " env=", as it was read then. An escape that does not
+// decode is shown as written.
+func spawnEnvID(s string) (id, rest string, found bool) {
+	if sp := strings.IndexByte(s, ' '); sp >= 0 && strings.HasPrefix(s[sp:], " env=") {
+		id = s[:sp]
+		if dec, err := url.PathUnescape(id); err == nil {
+			id = dec
+		}
+		return id, s[sp+len(" env="):], true
+	}
+	return strings.Cut(s, " env=")
 }
 
 // cutLast is strings.Cut at the last sep.
