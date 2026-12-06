@@ -2,6 +2,8 @@ package session
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -270,12 +272,13 @@ func TestHostNoPushLineNamesTheRealContentsValue(t *testing.T) {
 	}
 }
 
-// #414: the way to a push is what New session does now: a Host start uses this machine's own GitHub login by default when it has
-// one (D8), and Change offers GitHub only then, so the line says to sign in on this machine, never to pick it under Change (R14).
-// The note is neutral about who chose the machine login (R20).
+// #414: the way to a push is what New session does now: a Host start uses this machine's own GitHub login by default when
+// CuliBox detects one (D8), so the line tells the agent to ask the user to sign in on this machine, outside this session (the
+// words of agentbox-cred.js's HOST_PUSH_POINTER), never to pick anything under Change (R14). The note is neutral about who chose
+// the machine login (R20).
 func TestHostNotePushLineMatchesWhatNewSessionOffers(t *testing.T) {
 	got := hostNoPushLine("read")
-	for _, want := range []string{"read only (contents: read)", "git push from this Host session fails", "when this machine has one", "gh auth login", "start a new session"} {
+	for _, want := range []string{"read only (contents: read)", "git push from this Host session fails", "when this machine has one", "ask the user to sign in with gh auth login on this machine, outside this session, then start a new session."} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("push line %q does not say %q", got, want)
 		}
@@ -285,6 +288,32 @@ func TestHostNotePushLineMatchesWhatNewSessionOffers(t *testing.T) {
 		if strings.Contains(got, gone) || strings.Contains(note, gone) {
 			t.Fatalf("stale %q in %q / %q", gone, got, note)
 		}
+	}
+}
+
+// The same sentence reaches the agent from two places: this note and the git helper's stderr hint (agentbox-cred.js's
+// HOST_PUSH_POINTER). Both must end the same way, so a wording change in one cannot leave the other behind.
+func TestHostNoPushLineEndsWithTheCredHelperPointer(t *testing.T) {
+	src, err := os.ReadFile(filepath.Join("..", "broker", "agentbox-cred.js"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const start = "const HOST_PUSH_POINTER = '"
+	i := strings.Index(string(src), start)
+	if i < 0 {
+		t.Fatal("agentbox-cred.js has no HOST_PUSH_POINTER constant")
+	}
+	rest := string(src)[i+len(start):]
+	j := strings.Index(rest, "';")
+	if j < 0 {
+		t.Fatal("HOST_PUSH_POINTER does not end in ';")
+	}
+	pointer := strings.ReplaceAll(rest[:j], `\'`, "'")
+	if pointer == "" {
+		t.Fatal("empty HOST_PUSH_POINTER")
+	}
+	if got := hostNoPushLine("read"); !strings.HasSuffix(got, pointer) {
+		t.Fatalf("hostNoPushLine does not end with the helper's pointer\n line: %q\n js:   %q", got, pointer)
 	}
 }
 

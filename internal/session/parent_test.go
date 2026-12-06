@@ -94,7 +94,7 @@ func TestRestartKeepsParentID(t *testing.T) {
 	l.argv = []string{"sh", "-c", "exit 0"}
 	l.mu.Unlock()
 	old := exitedSession(t, m, launcher.SpawnSpec{Agent: "bash", Cwd: t.TempDir(), ParentID: parent.ID})
-	ns, err := m.Restart(old.ID)
+	ns, err := m.Restart(old.ID, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -111,7 +111,7 @@ func TestRestartOfAShellWhoseParentIsGoneOpensUnlinked(t *testing.T) {
 	l := &ctlLauncher{argv: []string{"sh", "-c", "exit 0"}, bin: "/usr/bin/bash"}
 	m, _ := newCtlManager(t, l)
 	old := exitedSession(t, m, launcher.SpawnSpec{Agent: "bash", Cwd: t.TempDir(), ParentID: "p1"}) // no session p1
-	ns, err := m.Restart(old.ID)
+	ns, err := m.Restart(old.ID, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -129,7 +129,7 @@ func TestRestartOfAShellWhoseParentExitedOpensUnlinked(t *testing.T) {
 	m, _ := newCtlManager(t, l)
 	parent := exitedSession(t, m, launcher.SpawnSpec{Agent: "bash", Cwd: t.TempDir()})
 	old := exitedSession(t, m, launcher.SpawnSpec{Agent: "bash", Cwd: t.TempDir(), ParentID: parent.ID})
-	ns, err := m.Restart(old.ID)
+	ns, err := m.Restart(old.ID, "")
 	if err != nil {
 		t.Fatal(err)
 	}

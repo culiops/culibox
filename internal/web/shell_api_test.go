@@ -219,3 +219,13 @@ func TestShellSpawnErrorUsesSpawnErr(t *testing.T) {
 		t.Fatalf("got %d %s", rec.Code, rec.Body)
 	}
 }
+
+// A companion shell's spawn names its caller for the audit, as every spawn does.
+func TestShellSpawnNamesTheBrowserActor(t *testing.T) {
+	svc := &mockSvc{list: []session.Info{liveParent()}, spawnInfo: session.Info{ID: "s1"}}
+	rec := httptest.NewRecorder()
+	shellAPI(svc, "sh").handleSession(rec, shellReq("p1", "http://"+host, "", credCookie))
+	if rec.Code != http.StatusCreated || svc.spawnedSpec.Actor != storeActor {
+		t.Fatalf("code %d actor %q, want 201 and %q", rec.Code, svc.spawnedSpec.Actor, storeActor)
+	}
+}

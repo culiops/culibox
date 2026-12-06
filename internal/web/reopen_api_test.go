@@ -1,6 +1,7 @@
 package web
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -146,6 +147,28 @@ func TestSpawnErrTextMatchesWriteSpawnErr(t *testing.T) {
 		}
 		if got := spawnErrText(fmt.Errorf("ctx: %w", err)); got != body["error"] {
 			t.Errorf("%v: row text %q, HTTP message %q", err, got, body["error"])
+		}
+	}
+}
+
+// #414 rework: a Restart and "Reopen all" pass their caller to the session
+// layer, so the spawn_env row names a token's label or the browser's "web".
+func TestRestartAndReopenPassTheCaller(t *testing.T) {
+	for kind, want := range map[credKind]string{credBearer: "bearer", credCookie: "web"} {
+		svc := &mockSvc{restartInfo: session.Info{ID: "claude-9"}, reopenN: 1}
+		a := &API{Sessions: svc}
+		withKind := func(r *http.Request) *http.Request {
+			return r.WithContext(context.WithValue(r.Context(), credKindKey, kind))
+		}
+		rec := httptest.NewRecorder()
+		a.handleSession(rec, withKind(postReq("/api/sessions/claude-3/restart", "")))
+		if rec.Code != http.StatusCreated || svc.restartActor != want {
+			t.Errorf("kind %v: restart code %d actor %q, want %q", kind, rec.Code, svc.restartActor, want)
+		}
+		rec = httptest.NewRecorder()
+		a.handleSession(rec, withKind(postReq("/api/sessions/reopen-stopped", "")))
+		if rec.Code != http.StatusAccepted || svc.reopenActor != want {
+			t.Errorf("kind %v: reopen code %d actor %q, want %q", kind, rec.Code, svc.reopenActor, want)
 		}
 	}
 }

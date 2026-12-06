@@ -227,7 +227,7 @@ func TestBoxedResumeGuardLooksInTheFolderTheBoxMounts(t *testing.T) {
 		old.claudeSessionID = "abcd-1234"
 		old.mu.Unlock()
 		write(m, home, cwd)
-		ns, err := m.Restart(old.ID)
+		ns, err := m.Restart(old.ID, "")
 		if err != nil {
 			t.Fatal(err)
 		}

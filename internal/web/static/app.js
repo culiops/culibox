@@ -2296,12 +2296,42 @@ async function restartNeedsCopy(s, refusal) {
   const prof = profiles.find((x) => x.name === s.agent);
   const r = await copyDialogRun(refusal, { profileName: s.agent, profile: prof, home: window.HOME_DIR || "", hostOk: false });
   if (!r || r.host) return;
+  const target = r.profile || s.agent;
+  const known = profiles.find((x) => x.name === target);
+  let options = s.options || {};
+  let account = s.account || "";
+  let note = "";
+  if (target !== s.agent) {
+    // R29 (#414): the start runs another project than the old session's. Its options and account pass the widening rule against
+    // that project; what would widen it is left out of the request, so the project's own value applies (an omitted option key and an
+    // absent account are the project's own), and the toast names it. A project the page does not list cannot be ranked against, and the
+    // old project's settings are no stand-in for it: nothing is carried then (it fails closed), and no note is shown, since nothing was compared.
+    // The note of a compared start follows a start that worked.
+    if (known) {
+      const plan = spawnTouchedPlan(options, account, known, accountsCache);
+      options = plan.options;
+      account = plan.account || "";
+      note = spawnTouchedNote(target, plan.dropped);
+    } else {
+      options = {};
+      account = "";
+    }
+  }
+  // A project this call's dialog made (r.created) is deleted again when its start fails, as New session does (spawnUndoMade): on a
+  // decline (null: nothing started) or when CuliBox itself refused with its JSON reason (cdRollbackOK). Any other failure may have
+  // started the session, and its project stays, since Restart needs it. A project that existed before is never deleted.
+  const made = r.created === true && r.profile ? { name: r.profile, rev: r.rev } : null;
+  const undoMade = async (err) => {
+    if (made && (err === null || cdRollbackOK(err)) && (await cdRollback(made))) refreshProfilesQuiet();
+  };
   try {
-    await spawnSession(spawnPayload({
-      agent: r.profile || s.agent, name: s.name, cwd: r.dir, options: s.options || {}, runtime: "box", clone: true, account: s.account || "",
-      profile: profiles.find((x) => x.name === (r.profile || s.agent)) || prof,
+    const started = await spawnSession(spawnPayload({
+      agent: target, name: s.name, cwd: r.dir, options, runtime: "box", clone: true, account, profile: known,
     }));
+    if (started && note) showToast(note);
+    if (!started) await undoMade(null);
   } catch (e) {
+    await undoMade(e);
     showToast("Start failed: " + e.message, { error: true });
   }
 }
@@ -6613,7 +6643,7 @@ function applyBoxMeta(meta) {
   if (ownLogins.join(",") !== before && typeof spawnOwnLoginsChanged === "function") spawnOwnLoginsChanged();
 }
 // ownLogins: the credential kinds this machine has its own login for (/api/meta own_logins, #414 §11): "github", "aws". The Host card
-// says "your login" for the server's default (GitHub only) and Change offers only these kinds (spawnpanel.js spawnOwnLogin*).
+// says "your login" for the server's default (GitHub only); Change offers every kind the project binds, detected or not (spawnpanel.js spawnOwnLogin*).
 let ownLogins = [];
 // bundleImports: /api/bundle/imports exists on this instance (/api/meta
 // bundle_imports). The route is only registered when the CLAUDE.md bundle is on,

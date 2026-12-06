@@ -113,7 +113,7 @@ func TestReopenStoppedReopensAllInOrder(t *testing.T) {
 	metas, _ := threeStopped(t)
 	l := newReopenLauncher()
 	m := reopenManager(t, l, metas)
-	n, err := m.ReopenStopped()
+	n, err := m.ReopenStopped("")
 	if err != nil || n != 3 {
 		t.Fatalf("ReopenStopped = %d, %v, want 3, nil", n, err)
 	}
@@ -163,7 +163,7 @@ func TestReopenStoppedRunsFirstAloneThenAtMostTwo(t *testing.T) {
 	l := newReopenLauncher()
 	l.gate = make(chan struct{})
 	m := reopenManager(t, l, metas)
-	if _, err := m.ReopenStopped(); err != nil {
+	if _, err := m.ReopenStopped(""); err != nil {
 		t.Fatal(err)
 	}
 	// Only the first is in flight until it finishes.
@@ -187,7 +187,7 @@ func TestReopenStoppedSkipsEndedRows(t *testing.T) {
 		"bash-1":   {Agent: "bash", Cwd: t.TempDir(), Created: ended.Add(-time.Hour), EndedAt: &ended},
 		"claude-1": {Agent: "claude", Cwd: t.TempDir(), Created: ended.Add(-time.Hour)},
 	})
-	n, err := m.ReopenStopped()
+	n, err := m.ReopenStopped("")
 	if err != nil || n != 1 {
 		t.Fatalf("ReopenStopped = %d, %v, want 1, nil", n, err)
 	}
@@ -203,7 +203,7 @@ func TestReopenStoppedSkipsEndedRows(t *testing.T) {
 
 func TestReopenStoppedNothingStoppedIsNotAnError(t *testing.T) {
 	m := reopenManager(t, newReopenLauncher(), map[string]sessionMeta{})
-	if n, err := m.ReopenStopped(); n != 0 || err != nil {
+	if n, err := m.ReopenStopped(""); n != 0 || err != nil {
 		t.Fatalf("ReopenStopped = %d, %v, want 0, nil", n, err)
 	}
 	if st := m.ReopenState(); st.Running {
@@ -220,7 +220,7 @@ func TestReopenStoppedPartialFailure(t *testing.T) {
 		"codex-1":  {Agent: "codex", Cwd: t.TempDir(), Created: t1.Add(time.Hour)},
 		"claude-2": {Agent: "claude", Cwd: t.TempDir(), Created: t1.Add(2 * time.Hour)},
 	})
-	if n, err := m.ReopenStopped(); err != nil || n != 3 {
+	if n, err := m.ReopenStopped(""); err != nil || n != 3 {
 		t.Fatalf("ReopenStopped = %d, %v, want 3, nil", n, err)
 	}
 	if st := waitReopenDone(t, m); st != (ReopenStatus{Total: 3, Reopened: 2, Failed: 1}) {
@@ -241,7 +241,7 @@ func TestReopenStoppedPartialFailure(t *testing.T) {
 	}
 	// A retry that succeeds leaves no error behind (the row is a new session).
 	l.failing("")
-	if n, err := m.ReopenStopped(); err != nil || n != 1 {
+	if n, err := m.ReopenStopped(""); err != nil || n != 1 {
 		t.Fatalf("retry = %d, %v, want 1, nil", n, err)
 	}
 	waitReopenDone(t, m)
@@ -257,7 +257,7 @@ func TestReopenStoppedStoreLocked(t *testing.T) {
 	l := newReopenLauncher()
 	m := reopenManager(t, l, metas)
 	m.SetStoreLocked(func() bool { return true })
-	if n, err := m.ReopenStopped(); !errors.Is(err, launcher.ErrStoreLocked) || n != 0 {
+	if n, err := m.ReopenStopped(""); !errors.Is(err, launcher.ErrStoreLocked) || n != 0 {
 		t.Fatalf("ReopenStopped = %d, %v, want 0, ErrStoreLocked", n, err)
 	}
 	time.Sleep(100 * time.Millisecond)
@@ -276,13 +276,13 @@ func TestReopenStoppedRefusesWhileRunning(t *testing.T) {
 	l := newReopenLauncher()
 	l.gate = make(chan struct{})
 	m := reopenManager(t, l, metas)
-	if _, err := m.ReopenStopped(); err != nil {
+	if _, err := m.ReopenStopped(""); err != nil {
 		t.Fatal(err)
 	}
 	if st := m.ReopenState(); !st.Running || st.Total != 4 {
 		t.Fatalf("state during the run = %+v", st)
 	}
-	if n, err := m.ReopenStopped(); !errors.Is(err, ErrReopenRunning) || n != 0 {
+	if n, err := m.ReopenStopped(""); !errors.Is(err, ErrReopenRunning) || n != 0 {
 		t.Fatalf("second call = %d, %v, want 0, ErrReopenRunning", n, err)
 	}
 	close(l.gate)
@@ -298,7 +298,7 @@ func TestReopenStoppedMarksQueuedRows(t *testing.T) {
 	l := newReopenLauncher()
 	l.gate = make(chan struct{})
 	m := reopenManager(t, l, metas)
-	if _, err := m.ReopenStopped(); err != nil {
+	if _, err := m.ReopenStopped(""); err != nil {
 		t.Fatal(err)
 	}
 	got := infoByID(m)
@@ -329,7 +329,7 @@ func TestReopenStoppedSkipsARowBeingRestarted(t *testing.T) {
 	s.mu.Lock()
 	s.restarting = true
 	s.mu.Unlock()
-	if n, err := m.ReopenStopped(); err != nil || n != 2 {
+	if n, err := m.ReopenStopped(""); err != nil || n != 2 {
 		t.Fatalf("ReopenStopped = %d, %v, want 2, nil", n, err)
 	}
 	if st := waitReopenDone(t, m); st != (ReopenStatus{Total: 1, Reopened: 1}) {
@@ -351,7 +351,7 @@ func TestReopenStoppedCountsAShellThatFailed(t *testing.T) {
 		"claude-1": {Agent: "claude", Cwd: t.TempDir(), Created: t1},
 		"bash-1":   {Agent: "bash", Cwd: t.TempDir(), Created: t1.Add(time.Hour), ParentID: "claude-1"},
 	})
-	if n, err := m.ReopenStopped(); err != nil || n != 1 {
+	if n, err := m.ReopenStopped(""); err != nil || n != 1 {
 		t.Fatalf("ReopenStopped = %d, %v, want 1 (the shell is not queued itself), nil", n, err)
 	}
 	if st := waitReopenDone(t, m); st != (ReopenStatus{Total: 2, Reopened: 1, Failed: 1}) {
@@ -383,7 +383,7 @@ func TestReopenStoppedFailedParentDropsItsShells(t *testing.T) {
 		"claude-1": {Agent: "claude", Cwd: t.TempDir(), Created: t1},
 		"bash-1":   {Agent: "bash", Cwd: t.TempDir(), Created: t1.Add(time.Hour), ParentID: "claude-1"},
 	})
-	if _, err := m.ReopenStopped(); err != nil {
+	if _, err := m.ReopenStopped(""); err != nil {
 		t.Fatal(err)
 	}
 	if st := waitReopenDone(t, m); st != (ReopenStatus{Total: 1, Failed: 1}) {
@@ -405,7 +405,7 @@ func TestReopenStoppedStopsAtShutdown(t *testing.T) {
 	l := newReopenLauncher()
 	l.gate = make(chan struct{})
 	m := reopenManager(t, l, metas)
-	if _, err := m.ReopenStopped(); err != nil {
+	if _, err := m.ReopenStopped(""); err != nil {
 		t.Fatal(err)
 	}
 	deadline := time.Now().Add(5 * time.Second)

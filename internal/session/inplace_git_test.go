@@ -43,7 +43,7 @@ func TestBoxShellInAPrivateCopyIsNotRefused(t *testing.T) {
 	lx := cloneLauncher{tieredLauncher: tieredLauncher{argv: []string{"sh", "-c", "exit 0"}, runtime: config.RuntimeBox}}
 	mx, _ := cloneManager(t, lx, &fakeCloneHooks{copyDir: copyDir})
 	old := exitedSession(t, mx, launcher.SpawnSpec{Agent: "sh", Runtime: config.RuntimeBox, Cwd: repo, ParentID: "clone-1"})
-	ns, err := mx.Restart(old.ID)
+	ns, err := mx.Restart(old.ID, "")
 	if err != nil {
 		t.Fatalf("restart of a shell in a private copy: %v", err)
 	}
@@ -115,7 +115,7 @@ func TestRestartOfAnInPlaceGitSessionIsRefused(t *testing.T) {
 	m.mu.Lock()
 	m.sessions[old.ID] = old
 	m.mu.Unlock()
-	_, err := m.Restart(old.ID)
+	_, err := m.Restart(old.ID, "")
 	var nc *box.NeedsCopyError
 	if !errors.As(err, &nc) || nc.Repo != repo {
 		t.Fatalf("Restart err = %v, want *box.NeedsCopyError for %s", err, filepath.Base(repo))

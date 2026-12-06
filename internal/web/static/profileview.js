@@ -402,7 +402,7 @@ function pfvLoginLine(view, acct) {
 // o.replies: the instance offers sidebar replies for this project's command (repliesEnabled and a claude command).
 function pfvMoreSummary(view, o) {
   const v = view && typeof view === "object" ? view : {};
-  const parts = [v.claude === true ? "Model, effort, permissions" : "Command"];
+  const parts = [pfvDep("profHasAgentOptions", "./spawnpreview.js")(v) ? "Model, effort, permissions" : "Command"];
   if (pfvText(v.clone_of) !== "") parts.push("copy location", "shared files, bring work home");
   parts.push("CLAUDE.md imports", "environment and args", "Never run on Host");
   if (o && o.replies === true) parts.push("replies");
@@ -416,7 +416,7 @@ const PFV_ENV_KINDS = ["Starting environment", "Arguments", "Environment", "Secr
 function pfvMoreRows(view, doc, a, x) {
   const short = pfvDep("shortPath", "./fsops.js");
   const rows = [];
-  if (a.claude) {
+  if (pfvDep("profHasAgentOptions", "./spawnpreview.js")(a)) {
     rows.push(pfvRow("Model", a.model || "agent's default"));
     rows.push(pfvRow("Effort", a.effort || "agent's default"));
     const mode = pfvAgentModeRows(view, doc, x.defs, pfvText(pfvField(view, doc, "bin")) || a.bin);
@@ -615,14 +615,14 @@ function pfvReadView(o) {
   const name = pin && pin !== "default" ? pin : pfvText(bl.account);
   const acct = name && name !== "default" ? accounts.find((e) => !!e && e.name === name) || { name } : null;
   const lp = pfvLoginParts(view, acct);
-  const login = a.claude
+  const login = pfvDep("profHasAgentLogin", "./spawnpreview.js")(a)
     ? { id: "login", label: "Claude login", edit, add: "", lines: [lp.text], rows: [], count: 0, note: "", tokenAction: lp.paste && edit }
     : { id: "login", label: "Claude login", edit: false, add: "", lines: ["Not used: " + (a.bin || "this agent") + " does not sign in to Claude"], rows: [], count: 0, note: "" };
 
   const moreRows = pfvMoreRows(view, doc, a, x);
   const more = {
     id: "more", label: "More settings", edit, add: "", rows: moreRows, count: moreRows.length, note: "",
-    lines: [pfvMoreSummary(Object.assign({}, view, { claude: a.claude, clone_of: cloneOf }), { replies: x.replies === true })],
+    lines: [pfvMoreSummary(Object.assign({}, view, { clone_of: cloneOf }), { replies: x.replies === true })],
   };
 
   return {

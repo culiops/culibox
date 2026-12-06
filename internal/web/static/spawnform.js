@@ -263,8 +263,9 @@ function spawnTouchedPlan(touched, account, profile, accounts) {
     plan.options[k] = v;
   }
   if (typeof account === "string" && account !== "") {
+    const hasLogin = typeof profHasAgentLogin === "function" ? profHasAgentLogin : require("./spawnpreview.js").profHasAgentLogin;
     const own = (profile && profile.account) || "default";
-    if (profile && profile.claude && account !== own && acctWidens(account, own, accounts)) plan.dropped.push({ label: "Agent account", value: account });
+    if (hasLogin(profile) && account !== own && acctWidens(account, own, accounts)) plan.dropped.push({ label: "Agent account", value: account });
     else plan.account = account;
   }
   return plan;

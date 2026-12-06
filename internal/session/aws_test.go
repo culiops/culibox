@@ -764,7 +764,7 @@ func TestRemovedBoundSessionIsForgottenByTheBroker(t *testing.T) {
 func TestRestartOfABoundSessionGetsAFreshToken(t *testing.T) {
 	m, boxes, hooks, _ := boundManager(t, []string{"sh", "-c", "exit 0"}, config.RuntimeBox, time.Minute)
 	old := exitedSession(t, m, launcher.SpawnSpec{Agent: "aws", Cwd: t.TempDir()})
-	ns, err := m.Restart(old.ID)
+	ns, err := m.Restart(old.ID, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -945,7 +945,7 @@ func TestBoundSessionGoneForgetsEgress(t *testing.T) {
 	t.Run("restart", func(t *testing.T) {
 		m, _, _, eg := boundManager(t, []string{"sh", "-c", "exit 0"}, config.RuntimeBox, time.Minute)
 		old := exitedSession(t, m, launcher.SpawnSpec{Agent: "aws", Cwd: t.TempDir()})
-		ns, err := m.Restart(old.ID)
+		ns, err := m.Restart(old.ID, "")
 		if err != nil {
 			t.Fatal(err)
 		}
