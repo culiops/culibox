@@ -489,6 +489,9 @@ func (a *API) handleSpawnShell(w http.ResponseWriter, r *http.Request, targetID 
 		return
 	}
 	spec.Agent, spec.Name = shell, "sh:"+filepath.Base(spec.Cwd)
+	// Named like every other spawn's caller, though only a browser reaches here
+	// (a bearer token is refused above).
+	spec.Actor = spawnActor(r)
 	info, err := a.Sessions.Spawn(spec)
 	if err != nil {
 		writeSpawnErr(w, shell, a.Home, err)
@@ -499,7 +502,8 @@ func (a *API) handleSpawnShell(w http.ResponseWriter, r *http.Request, targetID 
 
 // handleReopenStopped serves "Reopen all": POST queues every stopped session
 // (202 {"queued": n}; 409 reopen_running while a run is going; 423 store_locked)
-// and GET answers the run's progress. No audit row: Restart writes none either.
+// and GET answers the run's progress. The request itself writes no audit row;
+// each session it restarts audits like any start, naming the caller (spawnActor).
 func (a *API) handleReopenStopped(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:

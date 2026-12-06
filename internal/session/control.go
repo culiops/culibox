@@ -185,10 +185,6 @@ func (m *Manager) restartCounted(id, parentOverride, actor string) (*Session, ca
 			ownActor = s.hostOwnActor
 		}
 	}
-	// A record from before the chooser was kept has none: the spawn's default.
-	if len(ownLogin) > 0 && ownActor == "" {
-		ownActor = "web"
-	}
 	ns, err := m.Spawn(launcher.SpawnSpec{
 		Agent: s.Agent, Name: name, Cwd: s.Cwd, Runtime: s.Runtime, Options: opts, Account: acct,
 		Resume: resumeFor(s.Runtime, bin, sid, s.Exclusive), ParentID: parent, Clone: clone,
@@ -200,6 +196,9 @@ func (m *Manager) restartCounted(id, parentOverride, actor string) (*Session, ca
 		// The recorded list is sent as the explicit choice, never as "pick for
 		// me" (D8, #414): a session the server defaulted keeps what it used,
 		// whatever this machine's logins are now, so a restart never flips it.
+		// Empty OwnLoginActor (no list left, or a hand-edited sidecar that has a
+		// list but no chooser) leaves the host_own_login row to Spawn's fallback:
+		// the actor below.
 		HostOwnLogin: ownLogin, HostOwnLoginDefault: false, OwnLoginActor: ownActor,
 		// The audit names the restart's caller; the machine-login row, its chooser.
 		Actor: actor,

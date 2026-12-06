@@ -1,9 +1,13 @@
 package session
 
 import (
+	"path/filepath"
 	"slices"
+	"sync/atomic"
 	"testing"
+	"time"
 
+	"github.com/culiops/culibox/internal/box"
 	"github.com/culiops/culibox/internal/launcher"
 )
 
@@ -112,4 +116,79 @@ type namedReopen struct{ reopenLauncher }
 func (l namedReopen) BuildNamed(spec launcher.SpawnSpec) ([]string, []string, launcher.SpawnEnvNames, error) {
 	argv, env, err := l.reopenLauncher.Build(spec)
 	return argv, env, launcher.SpawnEnvNames{Env: []string{"A"}}, err
+}
+
+// A restart whose own-login list was dropped (the profile no longer binds the
+// kind) writes no host_own_login row; spawn_env still names the caller.
+func TestRestartAfterTheListWasDroppedStillNamesTheCaller(t *testing.T) {
+	var off atomic.Bool
+	dl, _ := hostBoundLauncher(t, []string{"sh", "-c", "exit 0"})
+	dl.ghOff = &off
+	h := ownLoginHarness(t, namedDrops{dl})
+	spec := ownSpec(t, launcher.OwnLoginGitHub)
+	spec.Actor = "web"
+	old := exitedSession(t, h.m, spec)
+	off.Store(true)
+	ns, err := h.m.Restart(old.ID, "bearer")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = h.m.Kill(ns.ID) })
+	if ns.HostOwnLogin != nil {
+		t.Fatalf("restarted own = %q, want none", ns.HostOwnLogin)
+	}
+	if got, want := spawnEnvActors(auditOf(h).envRecords()), []string{"web", "bearer"}; !slices.Equal(got, want) {
+		t.Fatalf("spawn_env actors = %q, want %q", got, want)
+	}
+	if recs := auditOf(h).records(); len(recs) != 1 {
+		t.Fatalf("host_own_login rows = %+v, want only the original start's", recs)
+	}
+}
+
+// "Reopen all" over a Host session that chose the machine login: its
+// host_own_login row names the chooser, its spawn_env row the caller.
+func TestReopenStoppedOwnLoginSessionSplitsTheActors(t *testing.T) {
+	dl, _ := hostBoundLauncher(t, []string{"sleep", "300"})
+	// Like ownLoginHarness, but on a backend, so Reconcile restores a stopped row.
+	m := NewManager(namedDrops{dl}, newFakeBackend(), 1<<16, time.Minute)
+	h := &dropsHarness{m: m, boxes: &fakeBoxes{}, hooks: &fakeBrokerHooks{}, eg: &fakeEgressHooks{},
+		path: filepath.Join(t.TempDir(), "sessions.json")}
+	cwd := t.TempDir()
+	writeSidecarJSON(t, h.path, map[string]any{"p-1": map[string]any{
+		"agent": "p", "cwd": cwd, "runtime": "host", "created": time.Now().Add(-time.Hour),
+		"host_own_login": []string{launcher.OwnLoginGitHub}, "host_own_login_actor": "web",
+	}})
+	if err := m.SetSidecarPath(h.path); err != nil {
+		t.Fatal(err)
+	}
+	m.SetBoxes(h.boxes)
+	m.SetBroker(h.hooks)
+	m.SetEgress(h.eg)
+	m.SetEgressAll(true)
+	m.SetContextCheck(func(string) (*box.FileID, error) { return nil, nil })
+	fa := &fakeSpawnAudit{}
+	m.SetSpawnAudit(fa)
+	ownLoginAudits.Store(m, fa)
+	t.Cleanup(func() { ownLoginAudits.Delete(m) })
+	if err := h.m.Reconcile(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		for _, in := range h.m.List() {
+			_ = h.m.Kill(in.ID)
+		}
+	})
+	if n, err := h.m.ReopenStopped("bearer"); err != nil || n != 1 {
+		t.Fatalf("ReopenStopped = %d, %v, want 1, nil", n, err)
+	}
+	if st := waitReopenDone(t, h.m); st.Reopened != 1 {
+		t.Fatalf("state = %+v", st)
+	}
+	if got, want := spawnEnvActors(auditOf(h).envRecords()), []string{"bearer"}; !slices.Equal(got, want) {
+		t.Fatalf("spawn_env actors = %q, want %q", got, want)
+	}
+	recs := auditOf(h).records()
+	if len(recs) != 1 || recs[0].Actor != "web" || !slices.Equal(recs[0].Kinds, []string{launcher.OwnLoginGitHub}) {
+		t.Fatalf("host_own_login rows = %+v, want one naming the chooser web", recs)
+	}
 }
