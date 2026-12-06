@@ -172,9 +172,20 @@ func TestUnreadableFolderRefuses(t *testing.T) {
 	if e, err := GitEntry(deep); err == nil || e != "" || !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), "cannot look for a git repository in "+deep) {
 		t.Fatalf("GitEntry(inside) = %q, %v; want a refusal naming the repository look-up", e, err)
 	}
-	// The locked folder opens, but a lookup inside it fails.
+	// The locked folder itself: OpenRoot fails too (no read permission).
 	if e, err := GitEntry(locked); err == nil || e != "" || !errors.Is(err, ErrInvalid) {
 		t.Fatalf("GitEntry(locked) = %q, %v; want a refusal", e, err)
+	}
+	// A folder that can be listed but not searched (r--, no x) opens, and the
+	// lookup of each name inside it fails: gitEntryIn must refuse, never pass.
+	if err := os.Chmod(locked, 0o444); err != nil {
+		t.Fatal(err)
+	}
+	if e, err := GitEntry(locked); err == nil || e != "" || !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), "cannot look at .git in "+locked) {
+		t.Fatalf("GitEntry(r-- folder) = %q, %v; want the per-name lookup refusal", e, err)
+	}
+	if err := os.Chmod(locked, 0); err != nil {
+		t.Fatal(err)
 	}
 	p, e, err := GitFolder(dp, locked, false)
 	if err == nil || e != "" {
