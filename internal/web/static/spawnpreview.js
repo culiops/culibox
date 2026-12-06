@@ -425,15 +425,15 @@ function reachModel(o) {
     if (open && cloud.length === 0) {
       network = {
         line: "Any public website over HTTPS, through CuliBox's proxy",
-        sub: "An allowlist starts once it holds cloud access or a token. Private, tailnet and host addresses stay blocked.",
+        sub: "A list of websites starts once it holds cloud access or a token. Private, tailnet and host addresses stay blocked.",
         open,
       };
     } else {
       network = {
         line: "Internet only through CuliBox's proxy, HTTPS to hostnames",
         sub: open
-          ? "All internet hosts (no allowlist)."
-          : "Because this project holds cloud access and tokens, it is limited to Anthropic, AWS, GitHub and package registries, plus the domains and token hosts above.",
+          ? "Any public website (Allow any public website is on)."
+          : "Because this project holds cloud access and tokens, it is limited to Anthropic, AWS, GitHub and package registries, plus the websites and token hosts above.",
         open,
       };
     }
@@ -497,14 +497,14 @@ function reachWorkHome(p, repo) {
 //            store {initialized, locked, platform}, aws [{name, prod, elevate{max_minutes}}]
 //   bundleImports  /api/meta bundle_imports: lists the CLAUDE.md imports row
 // A row is {k, id, v, prod?, name?, tone?, full?, path?}: `id` declares the row's kind (files, original, workhome, aws, github,
-// tokens, reads, imports, domains, network, account, store) and the glyph comes from it, never from the label `k`; `full` is the tooltip text when it is longer than `v` (a path
+// tokens, reads, imports, websites, account, store) and the glyph comes from it, never from the label `k`; `full` is the tooltip text when it is longer than `v` (a path
 // not abbreviated), `path` the part of `v` drawn as machine text. An AWS row with prod set is drawn by the
 // caller as name + a red PROD tag + the rest of v (v starts with name). `danger` is
 // the part of v drawn red: the full-access label of a connection the server marks
 // full_access. tone: "warn" (amber, needs you). Containment is never coloured: red
 // is for PROD and write only (the PROD flag, full access), a host session is told
 // in words.
-// Reads, Imports and Domains come after Tokens; on host there are none of them.
+// Reads, Imports and Websites come after Tokens; on host there are no Reads or Imports, and Websites says not contained.
 // copyOf (reachRows only, with clone: true on a Box session whose profile holds no copy yet): the repo a private copy will be made
 // of, as shown (~ for home). It turns Files into the copy and adds Original and Work home before the copy exists.
 // signin (an AWS row only, never "this machine's login"): reachSignIn's line for that connection, read at x.nowMs
@@ -555,11 +555,24 @@ function reachInput(o) {
 // The box's heading (spec §7): closed to one line, "What it gets: ...", by default.
 const REACH_TITLE = "What it gets";
 
+// reachWebsites: the websites a bound box reaches on top of the built-in list, for the summary line ("+ N") and the Websites row
+// alike, so the two cannot disagree: the project's own (egress_allow) and its tokens' hosts (/api/meta static_tokens), once each.
+// m is reachModel's, x its input.
+function reachWebsites(m, x) {
+  const hosts = new Set(m.reachable.filter((i) => i.kind === "Domain").map((i) => i.name));
+  const tokens = x && x.meta && Array.isArray(x.meta.static_tokens) ? x.meta.static_tokens : [];
+  for (const it of m.cloud.filter((i) => i.kind === "Token")) {
+    const t = tokens.find((e) => e && e.name === it.name);
+    for (const h of spawnTokenHosts(t && t.hosts)) hosts.add(h);
+  }
+  return [...hosts];
+}
+
 // reachSummary: the one line the box shows while closed, as parts (spec §7): the AWS connections (a full-access one in the danger
 // tone, "AWS prod-admin (full access)"), GitHub, each token, "N folders it can read", and the websites it can reach. The caller
 // draws the title before and the chevron after. o is reachModel's input, plus ownLogin as reachRows reads it: on Host, a kind
 // on this machine's login says "your login" and AWS then lists no connection (R4). Websites: "not contained" on Host, "any
-// public website" for an open box, else "built-in list" plus the project's own domains and its tokens' hosts as "+ N"; a profile
+// public website" for an open box, else "built-in list" plus the project's own websites and its tokens' hosts as "+ N"; a profile
 // that says nothing about its network adds no websites part. R16: what needs the user is in the line too, in amber ("warn"): an AWS
 // connection whose sign-in does ("AWS staging-read (sign-in: expired)", x.creds read at x.nowMs as reachRows does) and, last, the
 // locked store.
@@ -591,13 +604,8 @@ function reachSummary(o) {
   } else if (m.network && m.network.open) {
     out.push({ t: "websites: any public website" });
   } else if (m.network) {
-    const hosts = new Set(m.reachable.filter((i) => i.kind === "Domain").map((i) => i.name));
-    const tokens = x.meta && Array.isArray(x.meta.static_tokens) ? x.meta.static_tokens : [];
-    for (const it of m.cloud.filter((i) => i.kind === "Token")) {
-      const t = tokens.find((e) => e && e.name === it.name);
-      for (const h of spawnTokenHosts(t && t.hosts)) hosts.add(h);
-    }
-    out.push({ t: "websites: built-in list" + (hosts.size ? " + " + hosts.size : "") });
+    const n = reachWebsites(m, x).length;
+    out.push({ t: "websites: built-in list" + (n ? " + " + n : "") });
   }
   // R16: the locked store is the Store row's "needs you", last, in amber.
   if (m.store && m.store.tone === "warn") out.push({ t: "credential store locked", tone: "warn" });
@@ -682,11 +690,13 @@ function reachRows(o) {
   const reads = m.reachable.filter((i) => i.kind === "Folder" || i.original === true).map((i) => i.name);
   if (reads.length) rows.push({ k: "Reads", id: "reads", v: reads.join(", "), path: reads.join(", ") });
   if (m.reachable.some((i) => i.kind === "Files" && i.original !== true)) rows.push({ k: "Imports", id: "imports", v: "CLAUDE.md imports, read-only copies" });
-  const domains = names(["Domain"]);
-  if (domains.length) rows.push({ k: "Domains", id: "domains", v: domains.join(", ") });
-
-  if (x.tier === "host") rows.push({ k: "Network", id: "network", v: "not contained" });
-  else if (m.network) rows.push({ k: "Network", id: "network", v: m.network.open ? "open" : "allowlist only" });
+  // One Websites row (spec §6 words: "Websites" replaces Domain / allowlist / Network), in the summary line's words: not contained on
+  // Host, any public website for an open box, else the built-in list plus the same websites the summary counts (reachWebsites).
+  const sites = reachWebsites(m, x);
+  if (x.tier === "host") rows.push({ k: "Websites", id: "websites", v: "not contained" });
+  else if (m.network && m.network.open) rows.push({ k: "Websites", id: "websites", v: "any public website" });
+  else if (m.network) rows.push({ k: "Websites", id: "websites", v: "built-in list" + (sites.length ? " + " + sites.join(", ") : "") });
+  else if (sites.length) rows.push({ k: "Websites", id: "websites", v: sites.join(", ") }); // no posture known (an old view): the list alone
 
   if (m.account) {
     const row = { k: "Account", id: "account", v: m.account };

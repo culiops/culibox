@@ -522,10 +522,11 @@ function pfvDetailView(o) {
     lines: cloud.length ? [] : ["Nothing yet", "It cannot use AWS, GitHub or any token."],
   });
   blocks.push({
-    id: "reachable", label: "Also reachable", edit, add: edit ? "+ Add folder or domain" : "", rows: reachable, count: reachable.length, note: "",
-    lines: reachable.length ? [] : ["Nothing yet", "It cannot read other folders or reach other domains."],
+    // The block headings in the spec §6 words (F12): "Websites" replaces Also reachable / Network; this block also holds folders.
+    id: "reachable", label: "Folders and websites", edit, add: edit ? "+ Add folder or website" : "", rows: reachable, count: reachable.length, note: "",
+    lines: reachable.length ? [] : ["Nothing yet", "It cannot read other folders or reach other websites."],
   });
-  blocks.push({ id: "network", label: "Network", edit, add: "", rows: [], count: 0, note: "", lines: m.network ? [m.network.line, m.network.sub] : [] });
+  blocks.push({ id: "network", label: "Websites", edit, add: "", rows: [], count: 0, note: "", lines: m.network ? [m.network.line, m.network.sub] : [] });
 
   const adv = pfvAdvancedItems(doc, tier, x.defs, pfvText(pfvField(view, doc, "bin")) || a.bin);
   const sentence = "Starting environment, arguments, environment variables, sidebar replies and CLAUDE.md imports.";

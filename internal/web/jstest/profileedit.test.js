@@ -821,7 +821,7 @@ const aws = { name: "aws-ops", bin: "claude", runtime: "box", options: { model: 
 test("copy list names every binding in read-view words", () => {
   const model = pfvDetailView(copyIn(copyView, aws));
   const list = pfvCopyList(model);
-  assert.deepStrictEqual(list.map((i) => i.label), ["Cloud and tokens", "Also reachable", "Agent", "Network", "Advanced"], "the mockup's order, without Runs in and Workspace (the three inputs)");
+  assert.deepStrictEqual(list.map((i) => i.label), ["Cloud and tokens", "Folders and websites", "Agent", "Websites", "Advanced"], "the mockup's order, without Runs in and Workspace (the three inputs)");
   const block = (id) => model.blocks.find((b) => b.id === id);
   const item = (id) => list.find((i) => i.id === id);
   // Every binding is a row of the read view's own: same kind, name, sub-line and scope words.

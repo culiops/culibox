@@ -6549,7 +6549,9 @@ test("Duplicate opens the New profile page filled in, with what the copy will al
   assert.ok(texts(root, "pfv-hint").includes("Copied from aws-ops. In a box, the only place it can write."));
   // The list: the read view's words, then the buttons.
   assert.deepStrictEqual(texts(root, "pfv-sheet-h"), ["This copy will also get"]);
-  assert.deepStrictEqual(texts(root, "pfv-label"), ["Cloud and tokens", "Also reachable", "Agent", "Network", "Advanced"]);
+  assert.deepStrictEqual(texts(root, "pfv-label"), ["Cloud and tokens", "Folders and websites", "Agent", "Websites", "Advanced"]);
+  // F12 (spec §6 words table): the sheet says Websites, never Also reachable, Domain, Network or allowlist.
+  assert.doesNotMatch(root.textContent, /Also reachable|Domain|Network|allowlist|internet hosts/);
   assert.deepStrictEqual(cloudNames(t), ["prod-readPROD", "staging-read", "grafana-prodproduction"], "the rows the read view lists");
   assert.deepStrictEqual(texts(blockOf(t, "cloud"), "pfv-tnote"), ["Long-lived; the agent can read it while it runs"]);
   assert.deepStrictEqual(texts(blockOf(t, "agent"), "pfv-main"), ["Claude Code with claude-opus-5-5, high effort"]);
@@ -8731,4 +8733,12 @@ test("F12: + Add access offers Website, its row is labelled Website, and its one
   assert.strictEqual(byCls(input.parent, "pfv-sr")[0].textContent, "Website", "the field's label");
   assert.deepStrictEqual(texts(input.parent, "pfv-hint"), ["A website, e.g. api.example.com or *.example.com."]);
   assert.doesNotMatch(blockOf(t, "access").textContent, /Domain|allowed hosts|allowlist|internet hosts/);
+});
+
+// F12 residual (spec §6 words table): the phone editor's websites field says Websites, never "hosts" or "allowlist".
+test("F12: the phone editor's websites field is labelled in website words", () => {
+  const html = fs.readFileSync(path.join(__dirname, "..", "static", "index.html"), "utf8");
+  const m = /<label class="flab" for="pf-egress-allow">([^<]*)<\/label>/.exec(html);
+  assert.ok(m, "the phone editor's websites label");
+  assert.strictEqual(m[1], "Extra websites this box may reach (one per line, exact or *.suffix)");
 });

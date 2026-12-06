@@ -206,13 +206,15 @@ test("the Cloud, Also reachable and Network values are reachModel's, unchanged",
   assert.deepStrictEqual(byId(v, "network").lines, [m.network.line, m.network.sub]);
   assert.strictEqual(byId(v, "cloud").note, "Long-lived; the agent can read it while it runs");
   assert.strictEqual(byId(v, "cloud").add, "+ Add access");
-  assert.strictEqual(byId(v, "reachable").add, "+ Add folder or domain");
+  assert.strictEqual(byId(v, "reachable").add, "+ Add folder or website");
   assert.deepStrictEqual(byId(v, "cloud").rows.map((r) => [r.kind, r.name, r.tag]), [
     ["AWS", "prod-read", "PROD"], ["AWS", "staging-read", ""], ["GitHub", "culiops", ""], ["Token", "grafana-prod", "production"], ["Token", "sentry-staging", ""],
   ]);
   assert.strictEqual(byId(v, "cloud").count, 5);
   assert.strictEqual(byId(v, "reachable").count, 4);
   assert.ok(!/"facts"/.test(JSON.stringify(v)), "reachModel's internal facts do not leave the read model");
+  // The block headings in the spec §6 words (F12): "Websites" replaces Also reachable / Network.
+  assert.deepStrictEqual([byId(v, "reachable").label, byId(v, "network").label], ["Folders and websites", "Websites"]);
 });
 
 test("a profile with nothing bound still lists Cloud and Also reachable, empty, with their add action", () => {
@@ -226,16 +228,16 @@ test("a profile with nothing bound still lists Cloud and Also reachable, empty, 
   // Nothing bound: the words b-created-1440.png shows, not the allowlist sentence.
   assert.deepStrictEqual(byId(v, "network").lines, [
     "Any public website over HTTPS, through CuliBox's proxy",
-    "An allowlist starts once it holds cloud access or a token. Private, tailnet and host addresses stay blocked.",
+    "A list of websites starts once it holds cloud access or a token. Private, tailnet and host addresses stay blocked.",
   ]);
   assert.deepStrictEqual(byId(v, "reachable").rows.map((r) => r.name), ["CLAUDE.md imports"]);
-  assert.strictEqual(byId(v, "reachable").add, "+ Add folder or domain");
+  assert.strictEqual(byId(v, "reachable").add, "+ Add folder or website");
   assert.deepStrictEqual(byId(v, "agent").lines, ["Claude Code with its default model", "Signs in on Host with your Claude login (~/.claude)."]);
   // Even with bundling off there is nothing to list, and the block still says so and offers the add.
   const bare = pfvDetailView({ view, doc: {}, meta, creds, boxRuntime: "runc", bundleImports: false });
   assert.deepStrictEqual(byId(bare, "reachable").rows, []);
-  assert.strictEqual(byId(bare, "reachable").add, "+ Add folder or domain");
-  assert.deepStrictEqual(byId(bare, "reachable").lines, ["Nothing yet", "It cannot read other folders or reach other domains."], "the value, then the helper");
+  assert.strictEqual(byId(bare, "reachable").add, "+ Add folder or website");
+  assert.deepStrictEqual(byId(bare, "reachable").lines, ["Nothing yet", "It cannot read other folders or reach other websites."], "the value, then the helper");
 });
 
 test("runbook-host: the same four blocks; New session opens on Host; its sections are today's", () => {
@@ -389,10 +391,10 @@ test("no box layer: the network block reads the posture the profile will have", 
   // Nothing bound: any public website over HTTPS (the b-created words), not an allowlist.
   assert.deepStrictEqual(noLayer(unbound), [
     "Any public website over HTTPS, through CuliBox's proxy",
-    "An allowlist starts once it holds cloud access or a token. Private, tailnet and host addresses stay blocked.",
+    "A list of websites starts once it holds cloud access or a token. Private, tailnet and host addresses stay blocked.",
   ]);
   // Bound with egress_open: all internet hosts, plainly.
-  assert.deepStrictEqual(noLayer({}, { egress_open: true }), ["Internet only through CuliBox's proxy, HTTPS to hostnames", "All internet hosts (no allowlist)."]);
+  assert.deepStrictEqual(noLayer({}, { egress_open: true }), ["Internet only through CuliBox's proxy, HTTPS to hostnames", "Any public website (Allow any public website is on)."]);
   // Bound: the allowlist sentence (each of AWS, GitHub, a token, the old-style AWS setting binds).
   for (const only of [{ aws_connections: ["prod-read"] }, { github_owners: ["culiops"] }, { tokens: ["sentry-staging"] }, { aws_inline: { name: "legacy" } }]) {
     const lines = noLayer({ ...unbound, ...only });

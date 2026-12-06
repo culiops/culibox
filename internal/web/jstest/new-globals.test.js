@@ -15,7 +15,7 @@ const STATIC = path.join(__dirname, "..", "static");
 // script -> { name: typeof it must have }
 const NEW_GLOBALS = {
   "spawnpreview.js": { pfKind: "function", pfFolder: "function", pfGroups: "function", pfSamePath: "function", PF_PROJECTS: "string", PF_TEMPLATES: "string", reachSummary: "function", REACH_TITLE: "string",
-    ownLoginDefault: "function", reachNeedsYou: "function", OWN_LOGIN_YOURS: "string", OWN_LOGIN_PROJECT: "string", OWN_LOGIN_NO_PUSH: "string", OWN_LOGIN_ONCE: "string" },
+    ownLoginDefault: "function", reachNeedsYou: "function", reachWebsites: "function", OWN_LOGIN_YOURS: "string", OWN_LOGIN_PROJECT: "string", OWN_LOGIN_NO_PUSH: "string", OWN_LOGIN_ONCE: "string" },
   "tierpick.js": { tierOpensOn: "function", tierOpensOnText: "function", tierUsesParts: "function", tierUsesText: "function", tierLeftOutLine: "function", tierPhoneLines: "function", TP_CHANGE: "string",
     // Task 13: renderTierPick paints the start line; tierPick reads the plan before it asks the dialog.
     tierStartPlan: "function", tierStartLine: "function",

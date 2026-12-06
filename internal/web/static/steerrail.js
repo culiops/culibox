@@ -165,7 +165,8 @@ function awsStatsRows(st, nowMs) {
 function egressRow(st, live) {
   const e = st && st.egress;
   if (!e) return null;
-  const mode = (live || e.mode) === "open" ? "open" : "allowlist";
+  // The spec §6 words, as the Access tab's Websites cell says them: "Websites" replaces allowlist.
+  const mode = (live || e.mode) === "open" ? "any public website" : "listed websites only";
   return { k: "egress", v: mode + " \u00b7 " + (Number(e.denied) || 0) + " denied since start", wrap: true };
 }
 
