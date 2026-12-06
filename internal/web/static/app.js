@@ -2317,12 +2317,21 @@ async function restartNeedsCopy(s, refusal) {
       account = "";
     }
   }
+  // A project this call's dialog made (r.created) is deleted again when its start fails, as New session does (spawnUndoMade): on a
+  // decline (null: nothing started) or when CuliBox itself refused with its JSON reason (cdRollbackOK). Any other failure may have
+  // started the session, and its project stays, since Restart needs it. A project that existed before is never deleted.
+  const made = r.created === true && r.profile ? { name: r.profile, rev: r.rev } : null;
+  const undoMade = async (err) => {
+    if (made && (err === null || cdRollbackOK(err)) && (await cdRollback(made))) refreshProfilesQuiet();
+  };
   try {
     const started = await spawnSession(spawnPayload({
       agent: target, name: s.name, cwd: r.dir, options, runtime: "box", clone: true, account, profile: known,
     }));
     if (started && note) showToast(note);
+    if (!started) await undoMade(null);
   } catch (e) {
+    await undoMade(e);
     showToast("Start failed: " + e.message, { error: true });
   }
 }
