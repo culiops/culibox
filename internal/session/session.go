@@ -2757,6 +2757,9 @@ func (m *Manager) Spawn(spec launcher.SpawnSpec) (*Session, error) {
 	var deskMounts []box.Mount
 	var startNotice string
 	deskGate := false
+	// A Host spawn that took a Desk hold with the Host role: git in it never
+	// walks above Desk (withGitCeiling).
+	hostInDesk := false
 	// The Desk reservation (#404), held until the new session is published or the
 	// spawn fails, so a spawn of the other tier on an overlapping folder started
 	// meanwhile refuses.
@@ -2787,6 +2790,7 @@ func (m *Manager) Spawn(spec launcher.SpawnSpec) (*Session, error) {
 					return nil, herr
 				}
 				releaseDesk = rel
+				hostInDesk = role == deskRoleHost
 				deskMounts, startNotice = p.Mounts, p.Notice
 				if gate {
 					spec.Cwd = dk.Path()
@@ -2824,6 +2828,7 @@ func (m *Manager) Spawn(spec launcher.SpawnSpec) (*Session, error) {
 				return nil, herr
 			}
 			releaseDesk = rel
+			hostInDesk = true
 		} else if runtime == config.RuntimeBox && deskInside(dk, deskCwd) {
 			// A boxed session in a folder inside Desk can write what git run by a
 			// Host session in that folder, or below it, walks up through. Desk is
@@ -3411,6 +3416,12 @@ func (m *Manager) Spawn(spec launcher.SpawnSpec) (*Session, error) {
 		hostReturn = m.hostReturnWithin(ch, id, absCwd)
 	}
 
+	if hostInDesk {
+		// Last, after every other change to env. env is never nil here (forced
+		// non-nil above, fail closed), so a nil env never becomes a one-entry
+		// env by this append.
+		env = withGitCeiling(env, dk.Path())
+	}
 	cmd, ptmx, err := m.startProcess(id, spec, argv, env)
 	if err != nil {
 		m.releaseBoxNamed(boxName) // never leak a box for a session that failed to start

@@ -3,6 +3,7 @@ package session
 import (
 	"os"
 	"os/exec"
+	"slices"
 	"sync"
 	"syscall"
 	"testing"
@@ -22,7 +23,8 @@ type fakeBackend struct {
 	attached map[string]*exec.Cmd // attach process per id (so we can crash/kill it)
 	list     []string             // ids returned by List (live sockets)
 	created  []string
-	cwds     []string // the cwd each Create was given
+	cwds     []string            // the cwd each Create was given
+	envs     map[string][]string // the env each Create was given, per id
 	killed   []string
 }
 
@@ -34,6 +36,10 @@ func (f *fakeBackend) Create(id, cwd string, argv, env []string) error {
 	f.mu.Lock()
 	f.created = append(f.created, id)
 	f.cwds = append(f.cwds, cwd)
+	if f.envs == nil {
+		f.envs = map[string][]string{}
+	}
+	f.envs[id] = slices.Clone(env)
 	f.alive[id] = true
 	f.mu.Unlock()
 	return nil
