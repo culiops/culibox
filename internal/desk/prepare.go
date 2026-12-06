@@ -154,7 +154,7 @@ func GitEntry(path string) (string, error) {
 		return "", nil
 	}
 	if err != nil {
-		return "", invalidf("CuliBox cannot look at .git in %s (%v). Try again.", path, err)
+		return "", invalidf("CuliBox cannot look for a git repository in %s (%v). Try again.", path, err)
 	}
 	defer root.Close()
 	return gitEntryIn(root)

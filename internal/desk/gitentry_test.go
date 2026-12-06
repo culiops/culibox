@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -45,9 +46,12 @@ func realTemp(t *testing.T) string {
 // the entry it must name ("" and "" for none).
 func wantFolder(t *testing.T, dp, cwd, folder, entry string) {
 	t.Helper()
-	p, e, err := GitFolder(dp, cwd, false)
-	if err != nil || p != folder || e != entry {
-		t.Fatalf("GitFolder(%s) = %q, %q, %v; want %q, %q", cwd, p, e, err, folder, entry)
+	// Both foldings give the same answer where the identity of Desk is readable.
+	for _, fold := range []bool{false, true} {
+		p, e, err := GitFolder(dp, cwd, fold)
+		if err != nil || p != folder || e != entry {
+			t.Fatalf("GitFolder(%s, fold=%v) = %q, %q, %v; want %q, %q", cwd, fold, p, e, err, folder, entry)
+		}
 	}
 }
 
@@ -126,6 +130,75 @@ func TestHeadWithOneOfTheThree(t *testing.T) {
 				t.Fatalf("Prepare: Git=%q err=%v; want HEAD", p.Git, err)
 			}
 		})
+	}
+}
+
+// An objects entry that is a plain file counts as well: git's own test is for
+// the entry, and CuliBox looks by name, never at its type.
+func TestObjectsAsAFileIsStillARepository(t *testing.T) {
+	dp := filepath.Join(realTemp(t), "culibox")
+	a := filepath.Join(dp, "a")
+	mkLayout(t, a, "HEAD")
+	if err := os.WriteFile(filepath.Join(a, "objects"), []byte("not a folder\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if e, err := GitEntry(a); e != "HEAD" || err != nil {
+		t.Fatalf("GitEntry = %q, %v; want HEAD", e, err)
+	}
+	wantFolder(t, dp, a, a, "HEAD")
+}
+
+// A folder that cannot be looked into is a refusal, never "no repository": the
+// lookup of HEAD inside it fails with EACCES, and a pass would start a session
+// where git may find one. Both the single-folder check and the walk say so.
+func TestUnreadableFolderRefuses(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads every folder; the lookup cannot fail")
+	}
+	dp := filepath.Join(realTemp(t), "culibox")
+	locked := filepath.Join(dp, "locked")
+	deep := filepath.Join(locked, "deep")
+	if err := os.MkdirAll(deep, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(locked, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(locked, 0o755) })
+	if _, err := os.Lstat(filepath.Join(locked, "HEAD")); !errors.Is(err, os.ErrPermission) {
+		t.Skipf("a folder with mode 0 is still readable here (%v)", err)
+	}
+	// A folder inside the locked one: OpenRoot itself fails.
+	if e, err := GitEntry(deep); err == nil || e != "" || !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), "cannot look for a git repository in "+deep) {
+		t.Fatalf("GitEntry(inside) = %q, %v; want a refusal naming the repository look-up", e, err)
+	}
+	// The locked folder opens, but a lookup inside it fails.
+	if e, err := GitEntry(locked); err == nil || e != "" || !errors.Is(err, ErrInvalid) {
+		t.Fatalf("GitEntry(locked) = %q, %v; want a refusal", e, err)
+	}
+	p, e, err := GitFolder(dp, locked, false)
+	if err == nil || e != "" {
+		t.Fatalf("GitFolder(locked) = %q, %q, %v; want a refusal", p, e, err)
+	}
+}
+
+// On a case-insensitive volume (macOS APFS) a lookup of HEAD finds head and
+// Objects, as git's own access() does, so such a layout is a repository there.
+// On Linux the probe below shows the volume is case-sensitive and the test skips;
+// it runs on the rented Mac.
+func TestCaseVariantLayoutOnACaseInsensitiveVolume(t *testing.T) {
+	dir := filepath.Join(realTemp(t), "culibox", "a")
+	if err := os.MkdirAll(filepath.Join(dir, "Objects"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "head"), []byte("ref: refs/heads/main\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(filepath.Join(dir, "HEAD")); err != nil {
+		t.Skip("this volume is case-sensitive; the test runs on a case-insensitive one (the rented Mac)")
+	}
+	if e, err := GitEntry(dir); e != "HEAD" || err != nil {
+		t.Fatalf("GitEntry = %q, %v; want HEAD for head + Objects", e, err)
 	}
 }
 
