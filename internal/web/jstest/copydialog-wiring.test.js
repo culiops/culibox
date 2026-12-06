@@ -361,7 +361,7 @@ test("the page starts the new profile: card path, needs_copy retry and Restart s
   assert.match(app, /if \(got\.profile\) \{\s*const acct = \$\("spawn-account-row"\)\.hidden \? "" : \$\("spawn-account"\)\.value;\s*if \(acct\) toSend\.account = acct;\s*else delete toSend\.account;\s*\}/);
   // Restart (restart-needs-copy.test.js runs it): the target is the made project, else the old session's.
   assert.match(app, /const target = r\.profile \|\| s\.agent;/);
-  assert.match(app, /agent: target, name: s\.name, cwd: r\.dir, options, runtime: "box", clone: true, account, profile: known || prof/);
+  assert.match(app, /agent: target, name: s\.name, cwd: r\.dir, options, runtime: "box", clone: true, account, profile: known/);
 });
 
 test("the CLONE-MODE doc says Start makes a project named after the repo folder or converts the project in place, and when the dialog opens", () => {

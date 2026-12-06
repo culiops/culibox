@@ -2305,24 +2305,21 @@ async function restartNeedsCopy(s, refusal) {
     // R29 (#414): the start runs another project than the old session's. Its options and account pass the widening rule against
     // that project; what would widen it is left out of the request, so the project's own value applies (an omitted option key and an
     // absent account are the project's own), and the toast names it. A project the page does not list cannot be ranked against, and the
-    // old project's settings are no stand-in for it: nothing is carried then (it fails closed). The toast follows a start that worked.
-    let dropped;
+    // old project's settings are no stand-in for it: nothing is carried then (it fails closed), and no note is shown, since nothing was compared.
+    // The note of a compared start follows a start that worked.
     if (known) {
       const plan = spawnTouchedPlan(options, account, known, accountsCache);
       options = plan.options;
       account = plan.account || "";
-      dropped = plan.dropped;
+      note = spawnTouchedNote(target, plan.dropped);
     } else {
-      dropped = Object.keys(options).map((k) => (k === PERM_MODE_KEY ? { label: "Permission mode", value: permModeLabel(options[k]) } : { label: k, value: String(options[k]) }));
-      if (account) dropped.push({ label: "Agent account", value: account });
       options = {};
       account = "";
     }
-    note = spawnTouchedNote(target, dropped);
   }
   try {
     const started = await spawnSession(spawnPayload({
-      agent: target, name: s.name, cwd: r.dir, options, runtime: "box", clone: true, account, profile: known || prof,
+      agent: target, name: s.name, cwd: r.dir, options, runtime: "box", clone: true, account, profile: known,
     }));
     if (started && note) showToast(note);
   } catch (e) {

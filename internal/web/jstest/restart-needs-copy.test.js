@@ -120,7 +120,7 @@ test("restartNeedsCopy: a backed-out dialog or Host starts nothing", async () =>
   }
 });
 
-test("restartNeedsCopy: a target the page does not list carries nothing (fails closed), and the toast names what was left out", async () => {
+test("restartNeedsCopy: a target the page does not list carries nothing (fails closed), and and no note is shown", async () => {
   // The old project is manual and stricter than nothing: its profile is no stand-in for the unlisted target.
   const t = world({
     profiles: [{ name: "claude", claude: true, options: [permDef("bypassPermissions")] }],
@@ -133,8 +133,7 @@ test("restartNeedsCopy: a target the page does not list carries nothing (fails c
   assert.strictEqual(req.agent, "ghost");
   assert.deepStrictEqual(plain(req.options), {});
   assert.ok(!("account" in req));
-  assert.strictEqual(t.box.toasts.length, 1);
-  assert.strictEqual(t.box.toasts[0][0], "Not kept for ghost: Permission mode Auto, model opus, Agent account work. Its own setting is stricter; choose again if this session needs it.");
+  assert.strictEqual(t.box.toasts.length, 0, "nothing was compared, so the 'its own setting is stricter' note does not apply");
 });
 
 test("restartNeedsCopy: an unlisted target with nothing to carry sends nothing and says nothing", async () => {
