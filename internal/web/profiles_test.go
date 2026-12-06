@@ -982,10 +982,14 @@ func TestProfileViewSurfacesTheInlineAWSBinding(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, bad := range []string{"src-profile-x", "arn:aws", "ReadOnlyX", "WriteX", "eu-west-1", "secret-bucket-x", "internal.example", "role_arn", "source_profile", "s3_read"} {
+	for _, bad := range []string{"src-profile-x", "arn:aws", "ReadOnlyX", "WriteX", "eu-west-1", "secret-bucket-x", "role_arn", "source_profile", "s3_read"} {
 		if strings.Contains(string(raw), bad) {
 			t.Errorf("profile JSON contains %q: %s", bad, raw)
 		}
+	}
+	// The binding's extra host is a host name the box reaches, and appears only as one (#414 L1: the Websites row lists it).
+	if strings.Count(string(raw), "internal.example") != 1 || !strings.Contains(string(raw), `"binding_hosts":["internal.example"]`) {
+		t.Errorf("the inline binding's egress host: %s", raw)
 	}
 	if !strings.Contains(string(raw), `"aws_inline":{"name":"legacy-prod","prod":true,"elevate_max_minutes":30}`) {
 		t.Errorf("wire shape: %s", raw)
@@ -1354,5 +1358,46 @@ func TestViewHostKeeps(t *testing.T) {
 	vs := m.Views()
 	if len(vs) != 1 || !slices.Equal(vs[0].HostKeeps, []string{"GH_TOKEN secret", "FOO env"}) {
 		t.Fatalf("views = %+v, want host_keeps GH_TOKEN secret, FOO env", vs)
+	}
+}
+
+// L1 (cleanup review): the read view names the hosts a bound box reaches through its bindings, beyond the built-in list (and beyond
+// the GitHub hosts every GitHub binding gets): the legacy AWS binding's and each named connection's egress_allow, the GitHub
+// binding's egress_allow and every bound token entry's hosts, each once, in the proxy's order (egress.Effective). The profile's own
+// egress_allow is its own field. New session's Websites row and its "+ N" count them, so they match what the proxy allows.
+func TestProfileViewBindingHosts(t *testing.T) {
+	seeds := []config.AgentConfig{
+		{
+			Name: "ops", Bin: "claude", Runtime: config.RuntimeBox,
+			AWS:            &config.AWSBinding{SourceProfile: "sso", RoleARN: "arn:aws:iam::111111111111:role/r", Region: "eu-west-1", EgressAllow: []string{"legacy.example.com"}},
+			AWSConnections: []string{"conn-a", "conn-b"},
+			GitHub:         &config.GitHubBinding{Owners: []config.GitHubOwner{{Owner: "acme", App: "acme-app", Repos: []string{"web"}}}, EgressAllow: []string{"gh-extra.example.com"}},
+			Tokens:         []string{"grafana"},
+			EgressAllow:    []string{"own.example.com"},
+		},
+		{Name: "plain", Bin: "claude", Runtime: config.RuntimeBox, EgressAllow: []string{"own.example.com"}},
+	}
+	pm := NewProfileManager(seeds, nil, "", nil, newFakeStore(), func([]config.AgentConfig) {})
+	conn := func(name string, hosts ...string) config.AWSConnection {
+		c := config.AWSConnection{Name: name}
+		c.EgressAllow = hosts
+		return c
+	}
+	pm.SetAWSConnections([]config.AWSConnection{conn("conn-a", "a.example.com", "legacy.example.com"), conn("conn-b", "b.example.com", "a.example.com")})
+	pm.SetStaticTokens([]config.StaticToken{{Name: "grafana", Egress: []config.TokenEgress{{Host: "grafana.example.com"}}}})
+	got := map[string]ProfileView{}
+	for _, v := range pm.Views() {
+		got[v.Name] = v
+	}
+	want := []string{"legacy.example.com", "a.example.com", "b.example.com", "gh-extra.example.com", "grafana.example.com"}
+	if b := got["ops"].BindingHosts; !slices.Equal(b, want) {
+		t.Fatalf("binding_hosts = %v, want %v", b, want)
+	}
+	if b := got["plain"].BindingHosts; b != nil {
+		t.Fatalf("an unbound profile has no binding hosts: %v", b)
+	}
+	raw, _ := json.Marshal(got["ops"])
+	if !strings.Contains(string(raw), `"binding_hosts":["legacy.example.com"`) {
+		t.Fatalf("wire: %s", raw)
 	}
 }

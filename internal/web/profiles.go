@@ -21,6 +21,7 @@ import (
 	"github.com/culiops/culibox/internal/config"
 	"github.com/culiops/culibox/internal/credfile"
 	"github.com/culiops/culibox/internal/desk"
+	"github.com/culiops/culibox/internal/egress"
 	"github.com/culiops/culibox/internal/launcher"
 	"github.com/culiops/culibox/internal/secretchain"
 	"github.com/culiops/culibox/internal/session"
@@ -166,6 +167,13 @@ type ProfileView struct {
 	GitHubPermissions map[string]string    `json:"github_permissions,omitempty"`
 	EgressAllow       []string             `json:"egress_allow,omitempty"`
 	CloneShare        []string             `json:"clone_share,omitempty"`
+	// BindingHosts are the hosts a box of this profile reaches through its
+	// bindings beyond the built-in list (and the GitHub hosts of any GitHub
+	// binding): the legacy AWS binding's and each named connection's
+	// egress_allow, the GitHub binding's egress_allow and each bound token
+	// entry's hosts, each once, in the proxy's order (bindingHosts). Names
+	// only. New session's Websites row lists them (#414 L1).
+	BindingHosts []string `json:"binding_hosts,omitempty"`
 	// Locked names the fields (by their json names) the profile's maker fixes:
 	// the user cannot change them, and the editor shows them read-only. Desk
 	// marks the built-in Desk profile, which is Source builtin and still
@@ -514,6 +522,27 @@ func (m *ProfileManager) AWSConnectionMetaList() []AWSConnectionMeta {
 func (m *ProfileManager) DraftBindings(p config.AgentConfig) config.Bindings {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	return m.draftBindingsLocked(p)
+}
+
+// bindingHosts is what egress.Effective allows for bs beyond the built-in
+// list, the GitHub hosts and the profile's own egress_allow (a field of its
+// own): the hosts its bindings add, each once, in the proxy's order. nil when
+// they add none.
+func bindingHosts(bs config.Bindings) []string {
+	bs.EgressAllow, bs.EgressOpen = nil, false
+	skip := append(egress.DefaultAllow(), egress.GitHubAllow()...)
+	var out []string
+	for _, h := range egress.Effective(bs) {
+		if !slices.Contains(skip, h) && !slices.Contains(out, h) {
+			out = append(out, h)
+		}
+	}
+	return out
+}
+
+// draftBindingsLocked is DraftBindings with m.mu held.
+func (m *ProfileManager) draftBindingsLocked(p config.AgentConfig) config.Bindings {
 	bs := config.Bindings{AWS: p.AWS, GitHub: p.GitHub, EgressAllow: p.EgressAllow, EgressOpen: p.EgressOpen}
 	for _, n := range p.AWSConnections {
 		if c, ok := config.AWSConnByName(m.awsConns, n); ok {
@@ -903,6 +932,7 @@ func (m *ProfileManager) viewsLocked() ([]ProfileView, func(config.AgentConfig) 
 			HostKeeps:      config.HostKeeps(a),
 			EgressAllow:    slices.Clone(a.EgressAllow),
 			CloneShare:     slices.Clone(a.CloneShare),
+			BindingHosts:   bindingHosts(m.draftBindingsLocked(a)),
 		}
 		if isLocked {
 			pv.Desk = true

@@ -556,10 +556,13 @@ function reachInput(o) {
 const REACH_TITLE = "What it gets";
 
 // reachWebsites: the websites a bound box reaches on top of the built-in list, for the summary line ("+ N") and the Websites row
-// alike, so the two cannot disagree: the project's own (egress_allow) and its tokens' hosts (/api/meta static_tokens), once each.
-// m is reachModel's, x its input.
+// alike, so the two cannot disagree: the project's own (egress_allow), the hosts its bindings add (the view's binding_hosts: an AWS
+// connection's or the legacy AWS binding's egress_allow, the GitHub binding's, its token entries' hosts; L1) and its tokens' hosts
+// (/api/meta static_tokens, for a view without binding_hosts), once each. m is reachModel's, x its input.
 function reachWebsites(m, x) {
   const hosts = new Set(m.reachable.filter((i) => i.kind === "Domain").map((i) => i.name));
+  const p = x && x.profile && typeof x.profile === "object" ? x.profile : {};
+  for (const h of Array.isArray(p.binding_hosts) ? p.binding_hosts : []) if (typeof h === "string" && h !== "") hosts.add(h);
   const tokens = x && x.meta && Array.isArray(x.meta.static_tokens) ? x.meta.static_tokens : [];
   for (const it of m.cloud.filter((i) => i.kind === "Token")) {
     const t = tokens.find((e) => e && e.name === it.name);

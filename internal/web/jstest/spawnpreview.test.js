@@ -622,6 +622,12 @@ test("reachRows keeps today's rows and appends Reads, Imports, Websites", () => 
   // summary line counts ("websites: built-in list + 4").
   assert.deepStrictEqual(byK(rows, "Websites"), [{ k: "Websites", id: "websites", v: "built-in list + api.example.com, *.example.org, grafana.acme.example.com, sentry.io" }]);
   assert.strictEqual(reachSummary(awsOpsIn()).map((p) => p.t).pop(), "websites: built-in list + 4");
+  // L1: the hosts the bindings add (the view's binding_hosts: a connection's or the legacy AWS binding's egress_allow, the GitHub
+  // binding's, the tokens' hosts) are listed and counted too, each once, so the row matches what the proxy allows.
+  const bound = awsOpsIn({ profile: { ...awsOps, binding_hosts: ["conn-extra.example.com", "sentry.io", "gh-extra.example.com"] } });
+  assert.deepStrictEqual(byK(reachRows(bound), "Websites")[0].v,
+    "built-in list + api.example.com, *.example.org, conn-extra.example.com, sentry.io, gh-extra.example.com, grafana.acme.example.com");
+  assert.strictEqual(reachSummary(bound).map((p) => p.t).pop(), "websites: built-in list + 6");
   for (const r of rows) assert.doesNotMatch(r.k + " " + r.v, /Domain|Network|allowlist/, "no old word: " + r.k);
   // egress_open on a bound profile: any public website; no posture (an old view) with a website listed: the list alone.
   assert.strictEqual(byK(reachRows(awsOpsIn({ profile: { ...awsOps, network: "open" } })), "Websites")[0].v, "any public website");
