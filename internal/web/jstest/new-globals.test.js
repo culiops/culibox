@@ -26,7 +26,9 @@ const NEW_GLOBALS = {
   // Task 6: app.js's submit calls spawnOwnLoginToSend; tierpick.js draws Change from spawnOwnLoginView and opens it with spawnOwnLoginToggle.
   "spawnpanel.js": { spawnOwnLoginToSend: "function", spawnOwnLoginView: "function", spawnOwnLoginToggle: "function",
     // C3: tierpick.js and app.js's updateTierExplain record the list they drew; app.js's applyBoxMeta asks for the redraw.
-    spawnOwnLoginShown: "function", spawnOwnLoginsChanged: "function" },
+    spawnOwnLoginShown: "function", spawnOwnLoginsChanged: "function",
+    // N1: renderSpawnReach draws the list the start sends; the submit reads what is on screen.
+    spawnOwnLoginForReach: "function", spawnOwnLoginOnScreen: "function" },
   // C4: app.js's spawnSyncValues runs the touched values through the widening rule.
   "spawnform.js": { spawnTouchedPlan: "function", spawnTouchedNote: "function", carryModeDefault: "function", acctWidens: "function" },
   // Task 9: profilepage.js, credentials.js and the phone editor call these bare; keephosts.js reads accessmodel.js's accSharedHost at run time.

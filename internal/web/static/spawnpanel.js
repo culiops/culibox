@@ -301,19 +301,40 @@ function spawnOwnLoginReset() {
   spawnOwnLogin = [];
   spawnOwnLoginTouched = false;
   spawnOwnLoginOpen = false;
-  spawnOwnLoginDrawn = { desktop: null, phone: null };
+  spawnOwnLoginDrawn = { desktop: null, phone: null, reach: null };
 }
 
 // spawnOwnLoginDrawn: the own-login list each Host surface last drew (C3, R30): `desktop` the Host card's lines (tierpick.js
 // renderTierPick), `phone` the phone's lines under the seg (app.js updateTierExplain); null while that surface shows no Host lines.
 // A Host start sends this, never a list worked out again at Start: the 30 s /api/meta poll can change this machine's logins while
 // the dialog is open, and the list sent must be the one the user read. A poll that changes them redraws the lines
-// (spawnOwnLoginsChanged), so the recorded list follows the screen.
-let spawnOwnLoginDrawn = { desktop: null, phone: null };
+// (spawnOwnLoginsChanged), so the recorded list follows the screen. `reach` is "What it gets" (renderSpawnReach) when it drew the
+// choice with no Host lines on screen: an instance with no box layer has no cards or phone lines, and the box is then where the
+// own-login choice shows (N1).
+let spawnOwnLoginDrawn = { desktop: null, phone: null, reach: null };
 
 // spawnOwnLoginShown: a surface drew its Host lines from `list` (spawnOwnLoginPicked at that draw), or none (null).
 function spawnOwnLoginShown(surface, list) {
   spawnOwnLoginDrawn = Object.assign({}, spawnOwnLoginDrawn, { [surface]: Array.isArray(list) ? list.slice() : null });
+}
+
+// spawnOwnLoginOnScreen: the list the screen shows for this start, or null: the current surface's Host lines (the desktop card, or
+// the phone's lines), else what "What it gets" drew without them.
+function spawnOwnLoginOnScreen() {
+  const lines = spawnOwnLoginDrawn[spawnPanelOn() ? "desktop" : "phone"];
+  if (Array.isArray(lines)) return lines.slice();
+  return Array.isArray(spawnOwnLoginDrawn.reach) ? spawnOwnLoginDrawn.reach.slice() : null;
+}
+
+// spawnOwnLoginForReach: the own-login list "What it gets" draws, so it and the request never disagree (N1): the list the Host lines
+// drew when they are on screen; else spawnOwnLoginPicked, recorded as what the box showed (no box layer: there are no Host lines).
+function spawnOwnLoginForReach() {
+  if (spawnCurrentTier() !== "host") return [];
+  const lines = spawnOwnLoginDrawn[spawnPanelOn() ? "desktop" : "phone"];
+  if (Array.isArray(lines)) return lines.slice();
+  const own = spawnOwnLoginPicked();
+  spawnOwnLoginShown("reach", own);
+  return own;
 }
 
 // spawnOwnLoginsChanged: applyBoxMeta read other own-login kinds than before. While New session is open on Host, the Host lines
@@ -359,13 +380,13 @@ function spawnOwnLoginPicked() {
   return ["github", "aws"].filter((k) => offered.includes(k) && spawnOwnLogin.includes(k));
 }
 
-// spawnOwnLoginToSend: the request's host_own_login. On Host, on the desktop and the phone alike, the list the Host lines drew
-// (spawnOwnLoginDrawn, C3): the default until Change was used, then the pick, [] when every kind is on the project's binding (R30).
-// [] too when that surface drew no Host lines: a list the screen did not show is never sent. null (not sent) on Box.
+// spawnOwnLoginToSend: the request's host_own_login. On Host, on the desktop and the phone alike, the list on screen
+// (spawnOwnLoginOnScreen, C3, N1): the Host lines' list, else what "What it gets" drew without them; the default until Change was
+// used, then the pick, [] when every kind is on the project's binding (R30). [] too when nothing drew it: a list the screen did not
+// show is never sent. null (not sent) on Box.
 function spawnOwnLoginToSend() {
   if (spawnCurrentTier() !== "host") return null;
-  const drawn = spawnOwnLoginDrawn[spawnPanelOn() ? "desktop" : "phone"];
-  return Array.isArray(drawn) ? drawn.slice() : [];
+  return spawnOwnLoginOnScreen() || [];
 }
 
 // spawnOwnLoginView: what the Host card draws for Change (tierpick.js), null when there is nothing to choose: off the desktop, on
@@ -436,7 +457,7 @@ function renderSpawnReach() {
     cwdFull: cwd,
     meta: { aws_connections: awscEntries, static_tokens: stEntries },
     creds: spawnCreds,
-    ownLogin: spawnOwnLoginPicked(),
+    ownLogin: spawnOwnLoginForReach(), // N1: the list the request sends
     bundleImports,
     desktop: !mobileActive(window.innerWidth), // "starting" on the desktop, the phone's "spawn" otherwise
   };

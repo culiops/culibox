@@ -152,6 +152,7 @@ function page(over) {
     spawnCurrentTier: () => "box",
     spawnCwdFor: () => "/home/u/infra", shortPath: (p) => p.replace("/home/u", "~"),
     spawnOwnLoginPicked: () => [],
+    spawnOwnLoginForReach: () => ctx.spawnOwnLoginPicked(), // spawnpanel.js's (N1): on screen, the list the start sends
     spawnPhoneGitRepo: () => "",
     tierPhoneConvertNow: () => false, // R28: the phone's start plan (tierpick.js); none unless a test gives one
     spawnWsCheck: null, copyDialogModel, cdRefusalFromCheck, // spawnCopyPossible below is app.js's own, over the dialog's own verdict

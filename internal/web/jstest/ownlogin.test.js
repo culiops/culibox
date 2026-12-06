@@ -258,7 +258,7 @@ test("C3: a Host card that draws no Host lines (Host off for this project) recor
   pg.box.profile = Object.assign({}, WORK, { host_block: "box_only" });
   pg.run("spawnOwnLoginReset(); renderTierPick()"); // a profile change: syncRuntimeField resets, then redraws
   assert.strictEqual(pg.host.hidden, true, "no Host lines");
-  assert.deepStrictEqual(pg.run("spawnOwnLoginDrawn"), { desktop: null, phone: null });
+  assert.deepStrictEqual(pg.run("spawnOwnLoginDrawn"), { desktop: null, phone: null, reach: null });
 });
 
 test("C3: applyBoxMeta asks for the redraw only when this machine's login kinds changed", () => {

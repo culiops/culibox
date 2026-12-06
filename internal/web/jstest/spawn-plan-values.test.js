@@ -136,14 +136,15 @@ function startPage(o) {
   const ctx = vm.createContext(box);
   const stubs = Object.assign({}, box);
   new vm.Script(ICON_SRC, { filename: "icons" }).runInContext(ctx); // the Host card draws its glyphs (C3)
-  for (const f of ["spawnform.js", "profileform.js", "wspicker.js", "accounts.js", "spawnpreview.js", "tierpick.js", "copydialog.js", "spawnpanel.js"]) {
+  for (const f of ["spawnform.js", "profileform.js", "wspicker.js", "accounts.js", "profileview.js", "spawnpreview.js", "tierpick.js", "copydialog.js", "spawnpanel.js"]) {
     new vm.Script(read(f), { filename: f }).runInContext(ctx);
   }
-  const real = { renderTierPick: box.renderTierPick }; // tierpick.js's own, for a test that draws the Host card (C3)
+  // tierpick.js's own renderTierPick, for a test that draws the Host card (C3); spawnpreview.js's own reachRows, to read a row (N1).
+  const real = { renderTierPick: box.renderTierPick, reachRows: box.reachRows };
   Object.assign(box, stubs); // the stand-ins above win over what those scripts define (spawnHotkeyAction, syncSpawnGate...)
   vm.runInContext("accountsCache = " + JSON.stringify(ACCOUNTS) + ";", ctx); // accounts.js's own top-level let, not the box's property
   // The reach box ("What it gets", R27): the real renderSpawnReach; reachRows records what it is asked to draw.
-  box.reachRows = (input) => { reach.push({ profile: input.profile && input.profile.name, chosen: input.chosen }); return []; };
+  box.reachRows = (input) => { reach.push({ profile: input.profile && input.profile.name, chosen: input.chosen, input }); return []; };
   box.reachNeedsYou = () => false;
   box.reachSummary = () => [];
   box.paintReachRows = () => {};
@@ -426,10 +427,42 @@ test("C3 phone: the same for the phone's Host lines", async () => {
   assert.strictEqual(phoneUses(pg), "Uses: GitHub your login", "redrawn by the poll");
   await pg.submit();
   assert.deepStrictEqual(pg.sessionPosts()[0].host_own_login, ["github"], "phone: what its lines show");
-  // Lines never drawn (no Host lines on screen): the binding, never a list the screen did not show.
+  // Nothing on screen drew it (no Host lines, and What it gets not drawn since the reset): the binding, never a list the screen did
+  // not show. Once What it gets draws it, that is what is sent (N1).
   const blank = workPage({ ownLogins: ["github"], desktop: false });
+  blank.run("spawnOwnLoginReset()");
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(blank.run("spawnOwnLoginToSend()"))), []);
+  blank.run("renderSpawnReach()");
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(blank.reach[blank.reach.length - 1].input.ownLogin)), ["github"]);
   await blank.submit();
-  assert.deepStrictEqual(blank.sessionPosts()[0].host_own_login, []);
+  assert.deepStrictEqual(blank.sessionPosts()[0].host_own_login, ["github"], "what What it gets showed");
+});
+
+// N1 (cleanup review): with no box layer there are no Host lines, and "What it gets" is where the own-login choice shows. It records
+// what it drew, and a start sends that: the row and the request never disagree, and D8's default (GitHub on this machine's login) holds.
+test("N1: with no box layer, What it gets says this machine's login and the start sends ['github'] (desktop and phone)", async () => {
+  for (const desktop of [true, false]) {
+    const pg = workPage({ ownLogins: ["github"], desktop });
+    pg.box.boxRuntime = "";
+    if (desktop) { pg.box.renderTierPick = pg.real.renderTierPick; pg.run("renderTierPick()"); } else pg.run("updateTierExplain()");
+    pg.run("renderSpawnReach()");
+    const last = pg.reach[pg.reach.length - 1].input;
+    assert.deepStrictEqual(JSON.parse(JSON.stringify(last.ownLogin)), ["github"], "desktop " + desktop + ": the reach box draws GitHub on this machine's login");
+    const row = pg.real.reachRows(last).find((r) => r.k === "GitHub");
+    assert.strictEqual(row && row.v, "this machine's login");
+    await pg.submit();
+    const post = pg.sessionPosts()[0];
+    assert.notStrictEqual(post.runtime, "box", "no box layer: the start runs on this machine");
+    assert.deepStrictEqual(post.host_own_login, ["github"], "desktop " + desktop + ": what the row said");
+    // The login goes away while the dialog is open: the poll redraws the box, and the next start follows it.
+    const gone = workPage({ ownLogins: ["github"], desktop });
+    gone.box.boxRuntime = "";
+    gone.run("renderSpawnReach()");
+    gone.run('applyBoxMeta({ box_runtime: "", own_logins: [] })');
+    assert.deepStrictEqual(JSON.parse(JSON.stringify(gone.reach[gone.reach.length - 1].input.ownLogin)), [], "redrawn: the binding");
+    await gone.submit();
+    assert.deepStrictEqual(gone.sessionPosts()[0].host_own_login, [], "desktop " + desktop);
+  }
 });
 
 test("C3: a Box start still sends no host_own_login, whatever the Host lines drew before", async () => {
