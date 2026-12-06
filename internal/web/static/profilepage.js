@@ -157,7 +157,7 @@ function pfvInputs() {
     // card for it is "Box · clone" only on a git folder and only where copies work.
     git: pfvGitNow(),
     cloneUnavailable: typeof cloneUnavailable === "string" ? cloneUnavailable : "",
-    replies: globalThis.repliesEnabled === true && !!pfvState.view && pfvState.view.claude === true,
+    replies: globalThis.repliesEnabled === true && !!pfvState.view && profOffersReplies(pfvState.view),
   };
 }
 

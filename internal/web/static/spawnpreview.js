@@ -35,6 +35,24 @@ function spawnIsShellProfile(p) {
   return !!p && SPAWN_SHELL_BINS.has(spawnBase(p.bin));
 }
 
+// The one-agent rule (CLAUDE.md): gate on what a project's command can do, never on "is it Claude". Until #91 lands the server's one
+// `claude` flag (ProfileView.claude; pfvAgentParts' copy of it) is the only signal for each of these, so each is named for the
+// capability it gates and reads the flag here, once. When #91 adds per-capability fields, only these bodies change. p: a profile
+// view, or anything carrying the same `claude` flag (pfvAgentParts' result). Not the pre-#414 gates (repliesFieldVisible,
+// promptFieldVisible, spawnTouchedPlan's option rows), which stay as they were.
+// profHasAgentLogin: the command signs in to an agent account, so an account can be picked for it and the page shows its login.
+function profHasAgentLogin(p) {
+  return !!p && p.claude === true;
+}
+// profHasAgentOptions: the command has the agent's model, effort and permission options (another command has only its own arguments).
+function profHasAgentOptions(p) {
+  return !!p && p.claude === true;
+}
+// profOffersReplies: the command can post sidebar replies (the instance's repliesEnabled switch is the caller's to check).
+function profOffersReplies(p) {
+  return !!p && p.claude === true;
+}
+
 // spawnTierOf: the tier a profile runs under. boxRuntime, when given, is the
 // answer of /api/meta: without a box layer every session is host tier whatever
 // the profile says.
@@ -895,5 +913,5 @@ function spawnNamePlaceholder(cwd) {
 }
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { OWN_LOGIN_YOURS, OWN_LOGIN_PROJECT, OWN_LOGIN_NO_PUSH, OWN_LOGIN_ONCE, OWN_LOGIN_VALUE, ownLoginChoices, ownLoginDefault, reachNeedsYou, spawnIsShellProfile, profileTouchLine, profileKind, PF_PROJECTS, PF_TEMPLATES, pfSamePath, pfFolder, pfKind, pfGroups, REACH_TITLE, reachSummary, reachRows, reachSignIn, reachModel, pickSpawnProfile, pickSpawnCwd, spawnCwdChoice, spawnCwdReselect, spawnGroupHolds, spawnBoxOwnedHit, spawnBoxOwnedLine, spawnWsNoteFor, spawnAcctHint, spawnNamePlaceholder, spawnHotkeyAction, spawnStoreLocked, spawnTierOf, ghReachValue, spawnNeedsBox, spawnBoxGate, spawnPhoneGate, spawnReachNeedsBox, spawnBoxRefusalLine };
+  module.exports = { OWN_LOGIN_YOURS, OWN_LOGIN_PROJECT, OWN_LOGIN_NO_PUSH, OWN_LOGIN_ONCE, OWN_LOGIN_VALUE, ownLoginChoices, ownLoginDefault, reachNeedsYou, spawnIsShellProfile, profHasAgentLogin, profHasAgentOptions, profOffersReplies, profileTouchLine, profileKind, PF_PROJECTS, PF_TEMPLATES, pfSamePath, pfFolder, pfKind, pfGroups, REACH_TITLE, reachSummary, reachRows, reachSignIn, reachModel, pickSpawnProfile, pickSpawnCwd, spawnCwdChoice, spawnCwdReselect, spawnGroupHolds, spawnBoxOwnedHit, spawnBoxOwnedLine, spawnWsNoteFor, spawnAcctHint, spawnNamePlaceholder, spawnHotkeyAction, spawnStoreLocked, spawnTierOf, ghReachValue, spawnNeedsBox, spawnBoxGate, spawnPhoneGate, spawnReachNeedsBox, spawnBoxRefusalLine };
 }

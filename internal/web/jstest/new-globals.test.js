@@ -15,7 +15,9 @@ const STATIC = path.join(__dirname, "..", "static");
 // script -> { name: typeof it must have }
 const NEW_GLOBALS = {
   "spawnpreview.js": { pfKind: "function", pfFolder: "function", pfGroups: "function", pfSamePath: "function", PF_PROJECTS: "string", PF_TEMPLATES: "string", reachSummary: "function", REACH_TITLE: "string",
-    ownLoginDefault: "function", reachNeedsYou: "function", reachWebsites: "function", OWN_LOGIN_YOURS: "string", OWN_LOGIN_PROJECT: "string", OWN_LOGIN_NO_PUSH: "string", OWN_LOGIN_ONCE: "string" },
+    ownLoginDefault: "function", reachNeedsYou: "function", reachWebsites: "function", OWN_LOGIN_YOURS: "string", OWN_LOGIN_PROJECT: "string", OWN_LOGIN_NO_PUSH: "string", OWN_LOGIN_ONCE: "string",
+    // Task 4 (rework): the named capabilities behind the .claude gates; spawnform.js, profileview.js, profilepage.js and pfv-new.js call them bare.
+    profHasAgentLogin: "function", profHasAgentOptions: "function", profOffersReplies: "function" },
   "tierpick.js": { tierOpensOn: "function", tierOpensOnText: "function", tierUsesParts: "function", tierUsesText: "function", tierLeftOutLine: "function", tierPhoneLines: "function", TP_CHANGE: "string",
     // Task 13: renderTierPick paints the start line; tierPick reads the plan before it asks the dialog.
     tierStartPlan: "function", tierStartLine: "function",
@@ -52,6 +54,16 @@ for (const [file, names] of Object.entries(NEW_GLOBALS)) {
     for (const [name, type] of Object.entries(names)) assert.strictEqual(vm.runInContext("typeof " + name, ctx), type, name);
   });
 }
+
+// The capability helpers read the server's one flag, and only a real true opens them (a missing or truthy-but-not-true flag does not).
+test("profHasAgentLogin, profHasAgentOptions and profOffersReplies read the claude flag once and take only true (vm, no require)", () => {
+  const ctx = vm.createContext({});
+  new vm.Script(fs.readFileSync(path.join(STATIC, "spawnpreview.js"), "utf8"), { filename: "spawnpreview.js" }).runInContext(ctx);
+  for (const fn of ["profHasAgentLogin", "profHasAgentOptions", "profOffersReplies"]) {
+    assert.strictEqual(vm.runInContext(fn + "({ claude: true })", ctx), true, fn);
+    for (const p of ["{ claude: false }", "{ claude: 'yes' }", "{}", "null", "undefined"]) assert.strictEqual(vm.runInContext(fn + "(" + p + ")", ctx), false, fn + " " + p);
+  }
+});
 
 // And they work called bare, as the page calls them.
 test("spawnpreview.js globals work called bare (vm, no require)", () => {
@@ -118,7 +130,7 @@ test("pfMovedLine and pfHostLockLine work as page globals once tier.js and profi
 // Task 11: the read view's new words, called bare as the page calls them (tierpick.js's tierOpensOn is read at run time).
 test("pfvWebsitesLine, pfvLoginLine and pfvMoreSummary work as page globals (vm, no require)", () => {
   const ctx = vm.createContext({});
-  for (const f of ["tierpick.js", "profileview.js"]) new vm.Script(fs.readFileSync(path.join(STATIC, f), "utf8"), { filename: f }).runInContext(ctx);
+  for (const f of ["spawnpreview.js", "tierpick.js", "profileview.js"]) new vm.Script(fs.readFileSync(path.join(STATIC, f), "utf8"), { filename: f }).runInContext(ctx);
   assert.strictEqual(vm.runInContext("typeof module + typeof require", ctx), "undefinedundefined");
   assert.strictEqual(vm.runInContext("pfvWebsitesLine({ tokens: ['t'], egress_allow: ['a.io'] })", ctx), "the built-in list + 1 more: a.io");
   assert.strictEqual(vm.runInContext("pfvLoginLine({ box_claude_credential: 'no' }, null)", ctx), "default · your login on Host; a box has no login · Paste a token");

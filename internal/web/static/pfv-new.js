@@ -431,7 +431,7 @@ function pfnRefuse(rec, bad, copy) {
 function pfNewSource(list, home) {
   const templates = pfGroups(list, home).templates;
   const named = templates.find((p) => p.name === "claude");
-  const agent = named || templates.find((p) => p.claude === true);
+  const agent = named || templates.find(profHasAgentOptions);
   return agent ? agent.name : null;
 }
 
