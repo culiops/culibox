@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -143,5 +144,83 @@ func TestLeftOutFileKeyFollowsPolicy(t *testing.T) {
 	}
 	if strings.Contains(doc1, `"kb"`) || !strings.Contains(doc2, `"kb"`) {
 		t.Fatalf("first:\n%s\nsecond:\n%s", doc1, doc2)
+	}
+}
+
+// countingImageProbe resolves every command and counts the image lookups: one
+// per bundle Ensure.
+type countingImageProbe struct {
+	everythingResolves
+	ids atomic.Int32
+}
+
+func (p *countingImageProbe) ImageID() (string, error) {
+	p.ids.Add(1)
+	return "sha256:img", nil
+}
+
+func (p *countingImageProbe) Probe(_ string, cmds []string) (bundle.ImageFacts, error) {
+	return bundle.ImageFacts{Resolves: p.Resolves(cmds)}, nil
+}
+
+// A bound spawn of the default account builds (or reuses) its bundle once: the
+// session MCP config is composed from the grant's own bundle, not a second
+// Ensure, with and without token entry servers and whether or not anything is
+// left out.
+func TestBoundSpawnEnsuresTheBundleOnce(t *testing.T) {
+	reachable := `{"mcpServers":{"ok":{"url":"https://something.amazonaws.com/mcp"}}}`
+	other := workAccount(false) // does not inherit: no grant, so SessionMCP builds the bundle itself
+	for _, tc := range []struct {
+		name    string
+		mcp     string
+		acct    account.Resolved
+		tokens  []config.StaticToken
+		session bool // --mcp-config is the session's own config
+	}{
+		{"left out", leftOutMCPFile, account.DefaultResolved(""), []config.StaticToken{plainEntry()}, true},
+		{"token entry", leftOutMCPFile, account.DefaultResolved(""), []config.StaticToken{grafanaEntry()}, true},
+		{"nothing left out", reachable, account.DefaultResolved(""), []config.StaticToken{plainEntry()}, false},
+		{"non-inheriting token entry", leftOutMCPFile, other, []config.StaticToken{grafanaEntry()}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			src := filepath.Join(dir, ".claude")
+			if err := os.MkdirAll(src, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			mcpFile := filepath.Join(dir, ".claude.json")
+			if err := os.WriteFile(mcpFile, []byte(tc.mcp), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			probe := &countingImageProbe{}
+			bm, err := bundle.New(bundle.Options{Source: src, Root: filepath.Join(dir, "bundle"), MCPFile: mcpFile, Prober: probe})
+			if err != nil {
+				t.Fatal(err)
+			}
+			stateRoot := filepath.Join(dir, "state")
+			if err := os.MkdirAll(stateRoot, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			l := egMCPLauncher{mcpLauncher: mcpLauncher{tokLauncher: tokLauncherFor(config.RuntimeBox), bin: "claude", acct: tc.acct}}
+			l.tokens = tc.tokens
+			m := NewManager(l, nil, 1<<16, time.Minute)
+			boxes := &fakeBoxes{}
+			m.SetBoxes(boxes)
+			m.SetBroker(realFilesHooks{fakeBrokerHooks: &fakeBrokerHooks{}, root: stateRoot})
+			m.SetEgress(&fakeEgressHooks{})
+			m.SetBundles(bundle.NewProvider(bm))
+			s, err := m.Spawn(launcher.SpawnSpec{Agent: "tok", Cwd: t.TempDir()})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = m.Kill(s.ID) })
+			if n := probe.ids.Load(); n != 1 {
+				t.Fatalf("%d bundle Ensures (image lookups) for one spawn, want 1", n)
+			}
+			path := argAfter(boxes.lastArgv, "--mcp-config")
+			if own := path != "" && path != "/opt/agent-bundle/mcp.json"; own != tc.session {
+				t.Fatalf("--mcp-config %q, want the session's own config: %v", path, tc.session)
+			}
+		})
 	}
 }

@@ -749,8 +749,9 @@ type Bundles interface {
 	// servers (when includeUser), the token entries' and the image's. drops is
 	// the bundle grant's; the result's Drops is what to report. reach, when not
 	// nil, leaves out the remote servers the box cannot connect to (#409), each
-	// a coded drop, counted in LeftOut.
-	SessionMCP(includeUser bool, drops []bundle.Drop, entries []bundle.EntryServer, reach bundle.Reach) (bundle.SessionMCP, error)
+	// a coded drop, counted in LeftOut. g is the spawn's grant from For (nil:
+	// none), whose bundle it composes from instead of ensuring it again.
+	SessionMCP(g *bundle.Grant, includeUser bool, drops []bundle.Drop, entries []bundle.EntryServer, reach bundle.Reach) (bundle.SessionMCP, error)
 	// SessionMCPMount and WriteSessionMCP carry a session config that holds the
 	// user's personal servers (includeUser). It must not go in the binding dir,
 	// which every account's box with that binding mounts, so it has a directory
@@ -2944,7 +2945,8 @@ func (m *Manager) Spawn(spec launcher.SpawnSpec) (*Session, error) {
 	var noImports bool    // the bundle was asked without the CLAUDE.md imports: see box.BoxKey.NoImports
 	var importMounts int  // CLAUDE.md import mounts the bundle granted
 	var bundleDrops []bundle.Drop
-	var mcpPlan boxMCPPlan // boxed only: the MCP config decision, read again at the box check (C7)
+	var grant *bundle.Grant // the bundle For granted this spawn, nil when none
+	var mcpPlan boxMCPPlan  // boxed only: the MCP config decision, read again at the box check (C7)
 	if runtime == config.RuntimeBox {
 		m.mu.Lock()
 		bundles := m.bundles
@@ -2967,6 +2969,7 @@ func (m *Manager) Spawn(spec launcher.SpawnSpec) (*Session, error) {
 			if err == nil {
 				bundleDrops = g.Drops
 				importMounts = g.Imports
+				grant = &g
 			}
 			// The flag itself, not "the bundle applied": only the claude layout
 			// carries it, so a shell, codex or wrapper-bin spawn that creates the
@@ -2978,7 +2981,7 @@ func (m *Manager) Spawn(spec launcher.SpawnSpec) (*Session, error) {
 		// which replaces the shared bundle's path, and so does a bound box's
 		// config without the remote servers its websites list refuses (#409).
 		includeUser := acct.IsDefault || acct.InheritPersonal
-		plan, err := boxMCP(spec, brk, bs, bundles, bin, includeUser, bundleFailed, bundleDrops)
+		plan, err := boxMCP(spec, brk, bs, bundles, grant, bin, includeUser, bundleFailed, bundleDrops)
 		if err != nil {
 			return nil, err
 		}

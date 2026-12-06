@@ -34,6 +34,12 @@ type Grant struct {
 	Drops []Drop
 	// Imports is how many of Mounts are CLAUDE.md imports.
 	Imports int
+	// Dir is the bundle dir the grant points into, and EntryResolves its lock's
+	// probe of the token entries' commands: what SessionMCP composes from, so a
+	// spawn's session config comes from the same bundle as its grant, without a
+	// second Ensure.
+	Dir           string
+	EntryResolves map[string]bool
 }
 
 // For returns the box's mounts and the agent's flags. The two are deliberately
@@ -119,7 +125,8 @@ func (p *Provider) For(bin string, withImports bool) (Grant, error) {
 		drops = append(drops, d)
 	}
 	drops = append(drops, built.pluginDrops...)
-	return Grant{Mounts: mounts, Flags: flags, Hash: built.Hash, Drops: drops, Imports: imports}, nil
+	return Grant{Mounts: mounts, Flags: flags, Hash: built.Hash, Drops: drops, Imports: imports,
+		Dir: built.Dir, EntryResolves: built.Lock.EntryResolves}, nil
 }
 
 // validImportBox is an absolute, clean in-box path that is not the root.

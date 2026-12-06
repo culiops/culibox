@@ -91,11 +91,13 @@ func (f *mcpFallback) apply(argv []string) []string {
 //
 // bundles is nil with the bundle off; bundleFailed means it could not be built
 // for this spawn. Both still write the entries, unprobed, and leave nothing out.
+// grant is the spawn's bundle grant (nil: none), which the session config is
+// composed from so the bundle is not ensured twice.
 //
 // An error refuses the spawn only on the token path, as before #409. When the
 // only reason for a session config is leaving servers out, an error leaves them
 // in instead: the plan is today's (D2, never a new refusal).
-func boxMCP(spec launcher.SpawnSpec, brk BrokerHooks, bs config.Bindings, bundles Bundles, bin string,
+func boxMCP(spec launcher.SpawnSpec, brk BrokerHooks, bs config.Bindings, bundles Bundles, grant *bundle.Grant, bin string,
 	includeUser, bundleFailed bool, drops []bundle.Drop) (boxMCPPlan, error) {
 	plan := boxMCPPlan{args: spec.ExtraArgs, drops: drops}
 	have := bundles != nil && !bundleFailed
@@ -121,7 +123,7 @@ func boxMCP(spec launcher.SpawnSpec, brk BrokerHooks, bs config.Bindings, bundle
 	var sm bundle.SessionMCP
 	if have && bs.Any() && (includeUser || len(entries) > 0) && (takes || (includeUser && !tokenMCP)) {
 		var err error
-		if sm, err = bundles.SessionMCP(includeUser, tdrops, entries, mcpReach(bs)); err != nil {
+		if sm, err = bundles.SessionMCP(grant, includeUser, tdrops, entries, mcpReach(bs)); err != nil {
 			return fail(err)
 		}
 	}

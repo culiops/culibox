@@ -158,7 +158,7 @@ func TestSessionMCPNonInheriting(t *testing.T) {
 	m, _ := entryManager(t, map[string]bool{"npx": true, "agentbox-env": true, "mcp-grafana": true}, []string{"agentbox-env", "mcp-grafana"})
 	p := NewProvider(m)
 
-	inherit, err := p.SessionMCP(true, nil, []EntryServer{grafanaServer()}, nil)
+	inherit, err := p.SessionMCP(nil, true, nil, []EntryServer{grafanaServer()}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -175,7 +175,7 @@ func TestSessionMCPNonInheriting(t *testing.T) {
 		t.Fatalf("key = %q", inherit.Key)
 	}
 
-	solo, err := p.SessionMCP(false, nil, []EntryServer{grafanaServer()}, nil)
+	solo, err := p.SessionMCP(nil, false, nil, []EntryServer{grafanaServer()}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -208,7 +208,7 @@ func TestSessionMCPUsesTheBundleProbe(t *testing.T) {
 	// config leaves the entry out without a second probe.
 	m, probe := entryManager(t, map[string]bool{"npx": true, "agentbox-env": true}, []string{"agentbox-env", "mcp-grafana"})
 	p := NewProvider(m)
-	got, err := p.SessionMCP(true, nil, []EntryServer{grafanaServer()}, nil)
+	got, err := p.SessionMCP(nil, true, nil, []EntryServer{grafanaServer()}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -295,7 +295,7 @@ func TestSessionMCPFileHasNoValue(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sm, err := NewProvider(m).SessionMCP(true, nil, []EntryServer{{Server: "grafana", Entry: "grafana-cloud", Command: "mcp-grafana", Args: args}}, nil)
+	sm, err := NewProvider(m).SessionMCP(nil, true, nil, []EntryServer{{Server: "grafana", Entry: "grafana-cloud", Command: "mcp-grafana", Args: args}}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -422,11 +422,11 @@ func TestSessionMCPLeavesOutWithReach(t *testing.T) {
 	}
 	p := NewProvider(m)
 	entries := []EntryServer{grafanaServer()}
-	plain, err := p.SessionMCP(true, nil, entries, nil)
+	plain, err := p.SessionMCP(nil, true, nil, entries, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	got, err := p.SessionMCP(true, nil, entries, reachRefusing("mcp.example-kb.com"))
+	got, err := p.SessionMCP(nil, true, nil, entries, reachRefusing("mcp.example-kb.com"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -454,7 +454,7 @@ func TestSessionMCPNilReachIsToday(t *testing.T) {
 	m, _ := entryManager(t, map[string]bool{"npx": true, "agentbox-env": true, "mcp-grafana": true}, []string{"agentbox-env", "mcp-grafana"})
 	p := NewProvider(m)
 	entries := []EntryServer{grafanaServer()}
-	got, err := p.SessionMCP(true, nil, entries, nil)
+	got, err := p.SessionMCP(nil, true, nil, entries, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -565,7 +565,7 @@ func TestPreviewMCPComposesEntriesLikeTheSession(t *testing.T) {
 		if len(left) != 0 {
 			t.Fatalf("left = %+v, want none: the entry replaces the server", left)
 		}
-		sm, err := p.SessionMCP(true, nil, entries, refuse)
+		sm, err := p.SessionMCP(nil, true, nil, entries, refuse)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -587,7 +587,7 @@ func TestPreviewMCPComposesEntriesLikeTheSession(t *testing.T) {
 		if len(left) != 1 || left[0].Name != "grafana" || left[0].Code != "not_allowed" {
 			t.Fatalf("left = %+v, want grafana left out", left)
 		}
-		sm, err := p.SessionMCP(true, nil, entries, refuse)
+		sm, err := p.SessionMCP(nil, true, nil, entries, refuse)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -595,4 +595,42 @@ func TestPreviewMCPComposesEntriesLikeTheSession(t *testing.T) {
 			t.Fatalf("session disagrees: %+v %s", sm.Drops, sm.Doc)
 		}
 	})
+}
+
+// With the spawn's grant, the session config is composed from the grant's own
+// bundle, not a second Ensure: a source change between For and SessionMCP does
+// not reach it, and the Key is the grant's hash, as it would be with Ensure.
+func TestSessionMCPFromGrantUsesItsBundle(t *testing.T) {
+	m, _ := entryManager(t, map[string]bool{"npx": true, "agentbox-env": true, "mcp-grafana": true}, []string{"agentbox-env", "mcp-grafana"})
+	p := NewProvider(m)
+	g, err := p.For("claude", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := p.SessionMCP(nil, true, nil, []EntryServer{grafanaServer()}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(m.opts.MCPFile, []byte(`{"mcpServers":{"later":{"command":"npx"}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, includeUser := range []bool{true, false} {
+		got, err := p.SessionMCP(&g, includeUser, nil, []EntryServer{grafanaServer()}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		suffix := map[bool]string{true: "-u", false: "-i"}[includeUser]
+		if got.Key != g.Hash+suffix {
+			t.Fatalf("key %q, want %q", got.Key, g.Hash+suffix)
+		}
+		if strings.Contains(string(got.Doc), `"later"`) {
+			t.Fatalf("composed from another bundle:\n%s", got.Doc)
+		}
+		if includeUser && (string(got.Doc) != string(want.Doc) || !reflect.DeepEqual(got.Drops, want.Drops)) {
+			t.Fatalf("grant doc %s drops %+v\nensure doc %s drops %+v", got.Doc, got.Drops, want.Doc, want.Drops)
+		}
+	}
+	if fresh, err := p.SessionMCP(nil, true, nil, []EntryServer{grafanaServer()}, nil); err != nil || fresh.Key == g.Hash+"-u" {
+		t.Fatalf("without a grant the new source was not built: key %q, %v", fresh.Key, err)
+	}
 }

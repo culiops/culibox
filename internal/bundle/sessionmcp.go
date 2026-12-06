@@ -116,12 +116,25 @@ func ComposeSessionMCP(user, image map[string]any, resolves map[string]bool, dro
 // reach, when not nil, leaves out the remote servers a box cannot connect to,
 // each as a coded drop. It does not change the Key: the dir key already carries
 // the egress policy. Entry servers are stdio and never asked.
-func (p *Provider) SessionMCP(includeUser bool, drops []Drop, entries []EntryServer, reach Reach) (SessionMCP, error) {
-	built, err := p.m.Ensure()
-	if err != nil {
-		return SessionMCP{}, err
+//
+// g is the spawn's grant from For, nil when it has none (an account that does
+// not inherit the personal config is never granted the bundle). With a grant the
+// config is composed from the grant's own bundle dir, so the spawn ensures the
+// bundle once and its flags and session config come from one bundle; without
+// one the bundle is ensured here.
+func (p *Provider) SessionMCP(g *Grant, includeUser bool, drops []Drop, entries []EntryServer, reach Reach) (SessionMCP, error) {
+	var dir, hash string
+	var resolves map[string]bool
+	if g != nil && g.Dir != "" {
+		dir, hash, resolves = g.Dir, g.Hash, g.EntryResolves
+	} else {
+		built, err := p.m.Ensure()
+		if err != nil {
+			return SessionMCP{}, err
+		}
+		dir, hash, resolves = built.Dir, built.Hash, built.Lock.EntryResolves
 	}
-	image, err := readServers(filepath.Join(built.Dir, imageMCPName))
+	image, err := readServers(filepath.Join(dir, imageMCPName))
 	if err != nil {
 		return SessionMCP{}, err
 	}
@@ -129,14 +142,14 @@ func (p *Provider) SessionMCP(includeUser bool, drops []Drop, entries []EntrySer
 	suffix := "-i"
 	if includeUser {
 		suffix = "-u"
-		if user, err = readServers(filepath.Join(built.Dir, mcpName)); err != nil {
+		if user, err = readServers(filepath.Join(dir, mcpName)); err != nil {
 			return SessionMCP{}, err
 		}
 		for n := range image { // the merged file already holds the image's servers
 			delete(user, n)
 		}
 	}
-	servers, drops := ComposeSessionMCP(user, image, built.Lock.EntryResolves, drops, entries, entryLauncher)
+	servers, drops := ComposeSessionMCP(user, image, resolves, drops, entries, entryLauncher)
 	var leftOut int
 	if reach != nil {
 		var left []Drop
@@ -148,7 +161,7 @@ func (p *Provider) SessionMCP(includeUser bool, drops []Drop, entries []EntrySer
 	if err != nil {
 		return SessionMCP{}, err
 	}
-	return SessionMCP{Doc: doc, Key: built.Hash + suffix, Drops: drops, LeftOut: leftOut}, nil
+	return SessionMCP{Doc: doc, Key: hash + suffix, Drops: drops, LeftOut: leftOut}, nil
 }
 
 // PreviewMCP answers which remote servers a session would leave out, without
