@@ -343,6 +343,7 @@ func (a *API) handleSessions(w http.ResponseWriter, r *http.Request) {
 			// it, are the session layer's. A pointer, because absent (or null)
 			// and [] differ (D8, #414): absent lets the session layer pick the
 			// default for a Host run; a list, [] included, is used as given.
+			// Absent from the signed-in browser reads as [] (S3a, below).
 			HostOwnLogin *[]string `json:"host_own_login"`
 		}
 		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&req); err != nil || req.Agent == "" {
@@ -372,6 +373,12 @@ func (a *API) handleSessions(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusBadRequest, err.Error())
 			return
 		}
+		// D8's server default is for API callers (a bearer token). The signed-in
+		// browser's page sends the list its Host lines show whenever Host is
+		// picked (R30), so an absent field from a browser session is a page
+		// loaded before that, whose screen showed the binding: it gets the
+		// bindings ([]), the safe side, never this machine's login (S3a).
+		ownDefault := req.HostOwnLogin == nil && credKindOf(r) != credCookie
 		cwd := strings.TrimSpace(req.Cwd)
 		if req.Login {
 			// A login session runs in its account's own folder, which the session
@@ -399,7 +406,7 @@ func (a *API) handleSessions(w http.ResponseWriter, r *http.Request) {
 		spec := launcher.SpawnSpec{
 			Agent: req.Agent, Name: req.Name, Cwd: cwd, Options: req.Options, Runtime: req.Runtime,
 			Prompt: req.Prompt, Replyable: req.Replyable, Account: req.Account, Login: req.Login, Clone: req.Clone,
-			HostDropsAck: req.HostDropsAck, HostOwnLogin: own, HostOwnLoginDefault: req.HostOwnLogin == nil, Actor: spawnActor(r),
+			HostDropsAck: req.HostDropsAck, HostOwnLogin: own, HostOwnLoginDefault: ownDefault, Actor: spawnActor(r),
 		}
 		info, err := a.Sessions.Spawn(spec)
 		if err != nil {
