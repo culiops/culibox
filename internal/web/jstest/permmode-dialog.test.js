@@ -130,7 +130,7 @@ test("a profile with a stored mode starts on it, and a stored Bypass is sent as 
 test("a profile whose own args turn Bypass on says so under Permission mode", () => {
   const t = page(prof({ bypass_args: true, options: [Object.assign({}, MODE, { value: "plan" })] }), { runtime: "box", clone: true });
   t.run("renderOptions()");
-  assert.match(rowText(seg(t)), /This profile's own arguments also turn Bypass on\./);
+  assert.match(rowText(seg(t)), /This project's own arguments also turn Bypass on\./);
   const u = page(prof({ options: [Object.assign({}, MODE, { value: "plan" })] }), { runtime: "box", clone: true });
   u.run("renderOptions()");
   assert.doesNotMatch(rowText(seg(u)), /own arguments/);

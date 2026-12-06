@@ -998,7 +998,7 @@ func TestProfilesListHostDrops(t *testing.T) {
 			t.Errorf("%s: host_drops must be absent, got %v", name, byName[name]["host_drops"])
 		}
 	}
-	if got, want := byName["locked"]["host_block"], "this profile is set to box only"; got != want {
+	if got, want := byName["locked"]["host_block"], "this project is set to never run on Host"; got != want {
 		t.Errorf("locked: host_block = %v, want %q", got, want)
 	}
 }
@@ -1072,7 +1072,7 @@ func TestProfilesListHostBlock(t *testing.T) {
 	for _, p := range raw {
 		byName[p["name"].(string)] = p
 	}
-	if got, want := byName["locked"]["host_block"], "this profile is set to box only"; got != want {
+	if got, want := byName["locked"]["host_block"], "this project is set to never run on Host"; got != want {
 		t.Errorf("locked: host_block = %v, want %q", got, want)
 	}
 	// #359: a binding is dropped on the host, not a lock, so it is no host_block.

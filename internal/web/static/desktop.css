@@ -3754,7 +3754,7 @@
   #page-host > #settings-modal.as-page #pfv .pfv-err { margin-bottom: 16px; font-size: var(--t-sm); color: var(--red); }
   #page-host > #settings-modal.as-page #pfv .pfv-err:first-child { margin-top: var(--sp-6); }
 
-  /* The sheet (§B2): one card of seven blocks (the kit's .card: --panel, --r-card; Advanced is the seventh), each a row of three columns: the label
+  /* The sheet (§B2): one card of blocks (the kit's .card: --panel, --r-card; the project page has four: Folder, Access, Claude login and More settings), each a row of three columns: the label
      (132px), the plain-words value and, beside it, Edit. It does not clip (overflow stays visible): the "+ Add" picker of a block in edit hangs out
      of the card. A block in edit is a card of its own (§B3), between the blocks before it and the blocks after it, 12px from each ("Gap between
      the three cards = body gap"). */
@@ -3853,8 +3853,8 @@
   #page-host > #settings-modal.as-page #pfv .pfv-empty { line-height: 20px; color: var(--muted); }
 
   /* A grant is a row: kind, name (and its tag), scope in words (§B2 `.m2-rows`: a 72px kind column (52px in a narrow container), the value, a 196px status column, 16px between columns and
-     10px between rows). Three tracks only: an empty fourth one would still cost a 16px gap in every read row. Remove / Undo and the "Set in ..."
-     note of a row in edit sit in column 4, the implicit auto track, which exists only on those rows. The narrow steps below put them back in
+     10px between rows). Three tracks only: an empty fourth one would still cost a 16px gap in every read row. Remove / Undo
+     of a row in edit sit in column 4, the implicit auto track, which exists only on those rows. The narrow steps below put them back in
      column 3 (863px) or under the content (440px). The kind word, the status and the mono part are the frame's 12/18 `t-sm` lines (the value
      line around the mono part stays 20px). */
   #page-host > #settings-modal.as-page #pfv .pfv-rows { display: grid; gap: 10px; }
@@ -3898,7 +3898,7 @@
   #page-host > #settings-modal.as-page #pfv .pfv-nh-act { justify-self: start; }
   #page-host > #settings-modal.as-page #pfv .pfv-nh-row .btn { justify-self: start; margin-top: 4px; }
 
-  /* Advanced (§B2): a normal block, the seventh of the card, with no collapse. Its label carries the count under the name (§A2 `.m2-advst`: 12/18,
+  /* More settings (§B2, Advanced in the mockup): a normal block, the last of the card, with no collapse. Its label carries the count under the name (§A2 `.m2-advst`: 12/18,
      --muted, 400, in the label's column); with nothing set the helper is its value, with something set the list of what is. */
   #page-host > #settings-modal.as-page #pfv .pfv-muted { color: var(--muted); font-weight: 400; }
   #page-host > #settings-modal.as-page #pfv .pfv-dl { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); gap: 8px 16px; font-size: var(--t-md); }
@@ -3968,8 +3968,6 @@
   #page-host > #settings-modal.as-page #pfv .pfv-card-d { grid-column: 2; font-size: var(--t-sm); line-height: var(--lh-sm); color: var(--muted); }
   #page-host > #settings-modal.as-page #pfv .pfv-chip-word { display: inline-flex; align-items: center; height: 18px; padding: 0 6px; border-radius: var(--r-chip); background: var(--raise); color: var(--muted); font: 500 var(--t-sm)/1 var(--font-ui); }
   #page-host > #settings-modal.as-page #pfv .pfv-okdot { display: inline-block; width: 6px; height: 6px; margin-right: 6px; border-radius: 50%; background: var(--ok); vertical-align: 1px; }
-  #page-host > #settings-modal.as-page #pfv .pfv-refuse { max-width: 440px; margin-top: 12px; font-size: var(--t-sm); color: var(--red); }
-  #page-host > #settings-modal.as-page #pfv .pfv-refuse .pfv-link { font-size: var(--t-sm); }
   /* Network: one switch, its consequence under it. */
   /* The page's checkboxes (Bring work home automatically, the Network switch, a GitHub permission, an Advanced option) stay real inputs and take
      the kit's .check-box look (§C6, restated as the spawn form's do above): 14px, a --muted ring on --bg, accent and a tick when checked, the words

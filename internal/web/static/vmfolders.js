@@ -99,7 +99,7 @@ function vmfModel(view, cardOpen) {
       terminal: "or, in a terminal, `culibox box share apply`",
     } : null,
     title: whole ? "Proposed folders" : "Shared folders",
-    subtitle: whole ? "Made from your profiles and the folders boxed sessions ran in" : "",
+    subtitle: whole ? "Made from your projects and the folders boxed sessions ran in" : "",
     count: live,
     rows,
     under: card || cardOpen ? "" : VMF_HELPER, // M9.1/2/3/5/6 only: not while the add card is open, applying or failed
@@ -112,7 +112,7 @@ function vmfModel(view, cardOpen) {
 function vmfPhoneModel(m) {
   const rows = m.rows.map((r) => Object.assign({}, r, {
     usedLabel: "Used by",
-    usedText: r.usedText || (r.data ? "" : "No profile"),
+    usedText: r.usedText || (r.data ? "" : "No project"),
     seg: r.seg ? { value: r.seg, items: [["rw", "Read & write"], ["ro", "Read only"]] } : null,
     action: r.data ? "" : r.action,
   }));
@@ -260,7 +260,7 @@ function vmfRowEl(row, locked) {
   if (row.seg) mode.appendChild(vmfSeg(row, locked));
   else mode.textContent = row.modeText;
   const used = td(row.usedText ? "" : "muted");
-  used.textContent = row.usedText || "No profile";
+  used.textContent = row.usedText || "No project";
   const act = td("num");
   if (!row.data) {
     const b = vmfBtn(row.action, "btn btn-ghost btn-sm", () => (row.removed ? vmfSave(() => vmfAdd(row.path, row.mode), row.path) : vmfRemoveClick(row)));
@@ -435,7 +435,7 @@ function vmfPhoneRow(r, locked) {
   if (r.chip) line.appendChild(vmfEl("span", "hint vmf-pchip", r.chip));
   li.append(line, vmfRich(vmfEl("div", "hint vmf-origin"), r.origin));
   const used = vmfEl("div", "vmf-pused");
-  used.append(vmfEl("span", "hint", r.usedLabel), vmfEl("span", r.usedText === "No profile" ? "hint" : "", r.usedText));
+  used.append(vmfEl("span", "hint", r.usedLabel), vmfEl("span", r.usedText === "No project" ? "hint" : "", r.usedText));
   if (r.seg) li.append(used, vmfSeg(r, locked));
   else li.append(used, vmfEl("div", "hint", r.modeText));
   if (r.action) {

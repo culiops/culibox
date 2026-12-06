@@ -65,7 +65,7 @@ test("CRIT_RM_COPY holds the approved sentences", () => {
   assert.strictEqual(CRIT_RM_COPY.clone, "The agent works on its own copy of the repo.");
   assert.strictEqual(CRIT_RM_COPY.inPlace, "Your own folder is mounted live. With this on, the agent can delete it, and everything in it, without asking.");
   assert.strictEqual(CRIT_RM_COPY.legacy("Bypass permissions"), "Set by Bypass permissions (older form)");
-  assert.strictEqual(CRIT_RM_COPY.args, "This profile's own arguments also turn Bypass on.");
+  assert.strictEqual(CRIT_RM_COPY.args, "This project's own arguments also turn Bypass on.");
 });
 
 test("effectiveMode: the enum wins, else the legacy bool reads as Bypass", () => {

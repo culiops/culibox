@@ -5379,7 +5379,7 @@ function syncPfAwsAck() {
 function openPfAwsConfirm() {
   if (!pfInlineAws || !selectedProfileName()) return;
   closePfAwsConfirm();
-  $("pf-aws-confirm-text").textContent = convertAWSConfirm(selectedProfileName()) + " Unsaved changes to this profile are discarded.";
+  $("pf-aws-confirm-text").textContent = convertAWSConfirm(selectedProfileName()) + " Unsaved changes to this project are discarded.";
   $("pf-aws-confirm").hidden = false;
   syncEditorActions();
   $("pf-aws-confirm-go").focus();
@@ -5419,7 +5419,7 @@ async function convertPfAws(ackWrite) {
     return;
   }
   pfAwsBusy = false;
-  await reloadPfAfterConvert(name, "Converted to the connection " + String(res && res.connection) + ". The profile now uses it; the next session gets a new box.");
+  await reloadPfAfterConvert(name, "Converted to the connection " + String(res && res.connection) + ". The project now uses it; the next session gets a new box.");
 }
 // reloadPfAfterConvert shows what the server now holds (the convert changed the
 // stored profile), then the result line.
@@ -5433,7 +5433,7 @@ async function reloadPfAfterConvert(name, done) {
     pfAwsDone = done;
     paintPfAws();
     renderProfileList();
-  } catch (e) { setDialogError("settings-modal", "Converted, but reloading the profile failed: " + e.message); }
+  } catch (e) { setDialogError("settings-modal", "Converted, but reloading the project failed: " + e.message); }
   syncEditorActions();
 }
 $("pf-aws-convert").addEventListener("click", openPfAwsConfirm);
@@ -5546,7 +5546,7 @@ function fillForm(p) {
 // only the look; the real disabled attribute is what actually closes a
 // control, and without it a dimmed button still takes a click and a
 // keystroke.
-const PF_LOCK_TEXT = "Built-in profile — read only. Duplicate it to make one you own.";
+const PF_LOCK_TEXT = "Built-in template — read only. Duplicate it to make one you own.";
 function syncEditorActions() {
   const view = profiles.find((p) => p.name === selectedProfileName()) || null;
   const st = editorState(view);
@@ -5578,7 +5578,7 @@ function syncEditorActions() {
   const nm = $("pf-name");
   nm.classList.toggle("off", st.nameLocked);
   nm.disabled = st.nameLocked;
-  nm.title = st.nameLocked ? "A saved profile's name is fixed. Duplicate it to use another name." : "";
+  nm.title = st.nameLocked ? "A saved project's name is fixed. Duplicate it to use another name." : "";
   // After the lock loop above, which re-enabled every seg button: Host is off where New session opens the project on Box anyway.
   syncPfHostLock();
   // After the lock loop above, which re-enabled the imports checkbox too.
@@ -5588,7 +5588,7 @@ function syncEditorActions() {
   const aws = awsFieldsState(st.locked);
   // A profile binds AWS inline or by named connections, never both: an inline
   // binding closes the picker until it is converted or removed (awscExclusiveState).
-  // The picker also closes on the lock and the host tier, like the Tokens block.
+  // The picker closes on the lock only, like the other credential blocks: a Host project is offered it (the save moves it to Box).
   const inline = awsInlineToSend(pfInlineAws, pfAwsRemoved);
   const excl = awscExclusiveState(readAwscTicked().length, inline ? inline.role_arn : "");
   for (const id of ["pf-aws-convert", "pf-aws-remove", "pf-aws-undo", "pf-aws-confirm-go", "pf-aws-confirm-cancel"]) {
@@ -5602,7 +5602,7 @@ function syncEditorActions() {
     $("pf-aws-convert").classList.add("off");
     $("pf-aws-convert").disabled = true;
   }
-  $("pf-aws-sum-note").textContent = excl.inlineDisabled ? excl.note : "Read only. This profile still runs unchanged until you convert it.";
+  $("pf-aws-sum-note").textContent = excl.inlineDisabled ? excl.note : "Read only. This project still runs unchanged until you convert it.";
   for (const f of $("pf-awsc-block").querySelectorAll(".fld, input[type=checkbox]")) {
     f.classList.toggle("off", aws.disabled || excl.pickerDisabled);
     f.disabled = aws.disabled || excl.pickerDisabled;
@@ -6028,7 +6028,7 @@ async function saveProfile(keep) {
       try {
         // No background retry: one that succeeds later would leave the "Saved, but
         // reloading it failed" line on screen next to a good list.
-        if (!(await loadProfiles(false))) throw new Error("the profile list could not be refreshed");
+        if (!(await loadProfiles(false))) throw new Error("the project list could not be refreshed");
         fillForm(await api("/api/profiles/" + encodeURIComponent(p.name)));
       } catch (e) { reloadErr = "Saved, but reloading it failed: " + e.message; }
       // The save moved the project to Box: the dialog's line says why, after the refill that shows it (pfMovedLine).
@@ -6068,7 +6068,7 @@ async function reloadStaleProfile() {
   const name = selectedProfileName();
   setDialogError("settings-modal", "");
   if (!(await loadProfiles(false))) {
-    setDialogError("settings-modal", "Load latest failed: the profile list could not be refreshed. Your edits are still here.");
+    setDialogError("settings-modal", "Load latest failed: the project list could not be refreshed. Your edits are still here.");
     return;
   }
   if (name && profiles.some((x) => x.name === name)) {
@@ -6331,7 +6331,7 @@ function initSpawnWsPicker() {
     recents: () => (drawerDesktop() ? loadRecentWorkspaces() : []),
     idleText: spawnWsCaption,
     // The one line under the field: what Start here does to the workspace roots (wspicker.js's wsCheckLine). Desktop only. The
-    // phone asks too (R2), but only its box line and its reach box read the answer (spawnPhoneGitRepo).
+    // phone asks too (R2), but only its box line, its reach box and its start line read the answer (spawnPhoneGitRepo, tierPhoneConvertNow).
     onCheck: setSpawnWsCheck, checkOn: () => true,
     // The project folders found outside home (spec 6.8) are offered on the desktop only, under the project roots.
     otherPlaces: drawerDesktop,
@@ -6368,10 +6368,10 @@ async function loadSpawnVMFilter() {
 }
 
 // The /api/workspace/check answer for the folder in the field, null while there is none. The phone asks too (R2), read-only,
-// for two things only: the box line (updateTierExplain) and the reach box (renderSpawnReach), both through spawnPhoneGitRepo,
-// so they can say a git folder is worked on in a private copy. Everything else reads it on the desktop only.
+// for three things only: the box line (updateTierExplain) and the reach box (renderSpawnReach), both through spawnPhoneGitRepo, and the
+// start line (tierPhoneConvertNow), so they can say a git folder is worked on in a private copy. Everything else reads it on the desktop only.
 // The line under the field and the Start gate are both drawn from it and the tier on screen (wsCheckLine / wsCheckBlock), so a
-// tier switch redraws them without another read. A clone card starts in the profile's own copy and never adds a root, so
+// tier switch redraws them without another read. A clone card starts in the project's own copy and never adds a root, so
 // it shows no line and blocks nothing.
 let spawnWsCheck = null;
 // spawnAddsRoot: whether a Start from the New session form may add its folder as a workspace root. Desktop only: the phone
@@ -7131,7 +7131,7 @@ async function openSpawnDialog(preselectAgent, prefill) {
     if (!prefill.agent) {
       if (typeof prefill.cwd === "string" && prefill.cwd !== "") setSpawnCwd(prefill.cwd, prefill.source || "");
     } else if (want === prefill.agent) applySpawnPrefill(prefill);
-    else showToast('Profile "' + prefill.agent + '" no longer exists — pick one', { error: true });
+    else showToast('"' + prefill.agent + '" no longer exists — pick one', { error: true });
   }
   onSpawnCwdChanged();
   if (spawnWsPicker) spawnWsPicker.showIdleNote();
@@ -7140,7 +7140,7 @@ async function openSpawnDialog(preselectAgent, prefill) {
   spawnPanelOpen();
   paintSpawnChrome();
   openDialog("spawn-modal");
-  setDialogError("spawn-modal", fresh ? "" : "Could not refresh profiles — showing the settings loaded earlier. Reopen to retry.");
+  setDialogError("spawn-modal", fresh ? "" : "Could not refresh projects — showing the settings loaded earlier. Reopen to retry.");
   syncSpawnGate(); // the line was just reset: the phone's no-box reason goes back on it
   // The reopen after Apply comes unasked, maybe while the user types elsewhere: focus the note, never a field a stray Enter submits.
   if (prefill && prefill.shared === true) $("spawn-carry-note").focus();
@@ -7204,7 +7204,7 @@ function emptyHint() {
   const pal = emptyEl("span");
   for (const k of IS_MAC ? Array.from(chord) : chord.split("+")) pal.append(emptyKbd(k), " ");
   pal.append("command palette");
-  hint.append(pal, emptyEl("span", "", "All profiles in New session"));
+  hint.append(pal, emptyEl("span", "", "All projects and templates in New session"));
   return hint;
 }
 
@@ -7219,7 +7219,7 @@ function emptyNoneEl(m) {
   root.append(
     emptyHero("none"),
     emptyEl("h1", "empst-title", "No session open"),
-    emptyEl("p", "empst-sub", "Pick a session on the left, or start an agent from a profile you used recently."),
+    emptyEl("p", "empst-sub", "Pick a session on the left, or start an agent from a project you used recently."),
   );
   if (m.profiles.length) {
     const rows = emptyEl("div", "empst-rows");
@@ -7351,7 +7351,7 @@ function emptyFirstEl(m) {
   );
   const hint = emptyEl("div", "empst-hint");
   const lead = emptyEl("span", "", "Settings \u2192 ");
-  lead.append(emptyLink("Profiles", () => openSettings("manage")), emptyEl("span", "", " \u00b7 "), emptyLink("Credentials", () => openSettings("creds")));
+  lead.append(emptyLink("Projects", () => openSettings("manage")), emptyEl("span", "", " \u00b7 "), emptyLink("Credentials", () => openSettings("creds")));
   hint.append(lead, emptyEl("span", "", "\u00b7"), docsLinkEl("How CuliBox works", "README.md"));
   // The guides as they are on this machine, in Desk (written when Desk is made, refreshed at every Desk start).
   root.append(steps, hint);
@@ -8584,7 +8584,7 @@ async function spawnShellRun(cell, placement, toastWait) {
     // withholds it once a stored profile takes over the seed's name, and profiles
     // can be created after this page loaded.
     const profile = await currentShellProfile();
-    if (!profile) { showToast("No shell profile available, check the console log.", { error: true }); return; }
+    if (!profile) { showToast("No shell template available, check the console log.", { error: true }); return; }
     const neighbour = await resolveCellNeighbour(cell);
     const plan = shellSpawnPlan(neighbour);
     if (plan.mode === "form") {

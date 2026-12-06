@@ -47,7 +47,7 @@
     <button id="palette-open" title="Command palette" aria-label="Open command palette"><span class="pal-long"></span><span class="pal-short">⌘</span></button>
     <button id="steer-toggle" type="button" title="Session detail rail" aria-label="Toggle the session detail rail" aria-pressed="false">◧</button>
     <button id="analytics-open" title="Token &amp; prompt analytics" aria-label="Analytics" hidden>▁▃▅</button>
-    <button id="settings-open" title="Settings: profiles and font sizes" aria-label="Settings" class="nf"></button>
+    <button id="settings-open" title="Settings: projects and font sizes" aria-label="Settings" class="nf"></button>
   </header>
   <div id="store-banner" role="region" aria-label="Secret store" hidden></div>
   <div id="layout">
@@ -362,7 +362,7 @@
 
   <dialog id="settings-modal">
     <div class="dhd">
-      <button type="button" class="btn gh" id="pf-back" aria-label="Back to profiles">&lsaquo;</button>
+      <button type="button" class="btn gh" id="pf-back" aria-label="Back to projects">&lsaquo;</button>
       <span class="grow">Settings</span>
       <button type="button" class="btn gh" id="settings-esc" data-close="settings-modal" aria-label="Close" title="Close (Esc)">&times;</button>
     </div>
@@ -408,7 +408,7 @@
             <div class="seg" id="pf-runtime" data-value="" role="group" aria-label="New session opens on"></div>
             <p class="tiny mut" id="pf-runtime-why" hidden></p>
             <div class="warnbox" id="pf-runtime-warn" hidden>
-              <b>No container.</b> Every session from this profile runs as your user
+              <b>No container.</b> Every session from this project runs as your user
               with everything you can reach — your whole home, your SSH keys, the Docker
               socket. Use it only where a box genuinely cannot work.
             </div>
@@ -492,10 +492,10 @@
         </div>
         <div id="pf-keep" hidden></div>
         <div id="pf-aws-block" hidden>
-          <span class="flab">AWS (defined on this profile)</span>
+          <span class="flab">AWS (defined on this project)</span>
           <div class="pf-sumbox" id="pf-aws-sum">
-            <div class="pf-sumline"><span class="mut" id="pf-aws-sum-lab">Defined on this profile:</span> <span id="pf-aws-sum-text"></span></div>
-            <p class="tiny mut" id="pf-aws-sum-note">Read only. This profile still runs unchanged until you convert it.</p>
+            <div class="pf-sumline"><span class="mut" id="pf-aws-sum-lab">Defined on this project:</span> <span id="pf-aws-sum-text"></span></div>
+            <p class="tiny mut" id="pf-aws-sum-note">Read only. This project still runs unchanged until you convert it.</p>
             <div class="pf-btns" id="pf-aws-btns">
               <button type="button" class="btn pri" id="pf-aws-convert">Convert to a connection</button>
               <button type="button" class="btn dgr" id="pf-aws-remove">Remove</button>
@@ -540,8 +540,8 @@
           <label class="flab" for="pf-egress-allow">Extra hosts this box may reach (one per line, exact or *.suffix)</label>
           <textarea id="pf-egress-allow" class="fld" rows="3" spellcheck="false" placeholder="api.example.com&#10;*.example.org"></textarea>
           <label class="pf-check"><input type="checkbox" id="pf-egress-open"> Allow all internet hosts (no allowlist)</label>
-          <p class="warnbox tiny" id="pf-egress-open-warn" hidden>The agent can send this profile's credentials to any internet host. Private, tailnet and host addresses stay blocked, and every host is logged. To build an allowlist, turn this on briefly, read Activity › Egress, add those hosts above, then turn it off.</p>
-          <p class="tiny mut">Applies only when the profile has a credential binding; without one the box already reaches any public host.</p>
+          <p class="warnbox tiny" id="pf-egress-open-warn" hidden>The agent can send this project's credentials to any internet host. Private, tailnet and host addresses stay blocked, and every host is logged. To build an allowlist, turn this on briefly, read Activity › Egress, add those hosts above, then turn it off.</p>
+          <p class="tiny mut">Applies only when the project has a credential binding; without one the box already reaches any public host.</p>
         </div>
         <div id="pf-options"></div>
         <div class="frow" id="pf-replyable-row" hidden>
@@ -558,7 +558,7 @@
           <button id="pf-env-add" type="button" class="btn">+ add variable</button>
           <button id="pf-secret-add" type="button" class="btn">+ add secret</button>
         </div>
-        <p class="hint">A profile is what the agent <em>is</em>. These are its defaults;
+        <p class="hint">A project is what the agent <em>is</em>. These are its defaults;
           the New-session form can override containment and options for a single run.</p>
         <div class="warnbox" id="pf-stale" role="alert" hidden><span id="pf-stale-msg"></span> <button type="button" class="btn" id="pf-stale-reload">Load latest</button></div>
         <div class="dlg-err" id="settings-err"></div>
@@ -640,7 +640,7 @@
       <p class="hint">Each agent account is a separate Claude login with its own history and quota.
         You choose the account when you start a session. CuliBox never switches accounts for you.
         On the host tier this keeps config apart but is not a security boundary; use a boxed
-        profile when the accounts must not see each other.</p>
+        project when the accounts must not see each other.</p>
       <ul id="acct-list"></ul>
       <p class="hint" id="acct-note" hidden></p>
       <div class="dlg-err" id="acct-err"></div>

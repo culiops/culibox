@@ -1,7 +1,7 @@
 "use strict";
 
 // The New session dialog's pure decisions (spec 5.6): the one-line "touches"
-// summary of a profile, the "This agent will be able to" rows, which profile
+// summary of a profile, the "What it gets" rows, which profile
 // and workspace the dialog opens on. Everything here is built from names the
 // server already sent (/api/profiles, /api/meta, /api/credentials): a field that
 // is absent is left out, never guessed. DOM wiring lives in spawnpanel.js and
@@ -65,8 +65,8 @@ function profileTouchLine(p, boxRuntime, opts) {
   if (gh.length) parts.push("gh " + gh.join(", "));
   if (tok.length) parts.push("tok " + tok.join(", "));
   if (prof.clone_of && !(opts && opts.noCopy)) parts.push("private copy of " + spawnDep("shortPath", "./fsops.js")(prof.clone_of));
-  // The server says Host is refused for this profile (S1 host_block): the row says so in two words; the sentence is the dialog's.
-  if (typeof prof.host_block === "string" && prof.host_block !== "") parts.push("box only");
+  // The server says Host is refused for this profile (S1 host_block): the row says so in a few words; the sentence is the dialog's.
+  if (typeof prof.host_block === "string" && prof.host_block !== "") parts.push("Never run on Host");
   return parts.join(" · ");
 }
 
@@ -184,7 +184,7 @@ function spawnBoxGate(o) {
     const step = refuses && typeof x.boxNextStep === "string" ? x.boxNextStep.trim() : "";
     return withText({
       show: true, tone: "error", line: "Boxes can't start right now: " + daemon + ".",
-      more: refuses ? step || "Sessions with this profile can't start until that is fixed." : "Sessions with this profile may fail to start.",
+      more: refuses ? step || "Sessions of this project can't start until that is fixed." : "Sessions of this project may fail to start.",
       blocked: refuses, noLayer: false, link: "",
     });
   }
@@ -301,7 +301,7 @@ function spawnTokenHosts(hosts) {
     .map((h) => (Number(h.port) > 0 && Number(h.port) !== 443 ? h.host + ":" + h.port : h.host));
 }
 
-// reachModel: everything the "This agent will be able to" views say, as data, in
+// reachModel: everything the "What it gets" views say, as data, in
 // the words of the profile page (spec 5.3). New session's box (reachRows, below)
 // and the profile read view both draw from it, so neither invents wording.
 //   o.profile       the ProfileView
@@ -433,7 +433,7 @@ function reachModel(o) {
         line: "Internet only through CuliBox's proxy, HTTPS to hostnames",
         sub: open
           ? "All internet hosts (no allowlist)."
-          : "Because this profile holds cloud access and tokens, it is limited to Anthropic, AWS, GitHub and package registries, plus the domains and token hosts above.",
+          : "Because this project holds cloud access and tokens, it is limited to Anthropic, AWS, GitHub and package registries, plus the domains and token hosts above.",
         open,
       };
     }
@@ -463,7 +463,7 @@ function spawnAccountLine(p, chosen, accounts, host) {
   if (host) return name === "default" ? "default (" + SPAWN_CLAUDE_HOME + ")" : name;
   const st = spawnDep("boxLoginState", "./boxlogin.js")(p, name, accounts);
   if (st === "none") return name + " · no token for boxes (a box asks you to log in)";
-  if (st === "token") return name === "default" ? "default · token from this profile's secrets" : name + " · setup-token";
+  if (st === "token") return name === "default" ? "default · token from this project's secrets" : name + " · setup-token";
   if (st === "locked") return name + " · setup-token (store locked)";
   return name;
 }
@@ -481,7 +481,7 @@ function reachWorkHome(p, repo) {
   return spawnDep("workHomeSuffix", "./workhome.js")(p, pr).replace(/^ · /, "");
 }
 
-// reachRows: the rows of the "This agent will be able to" box, projected from
+// reachRows: the rows of the "What it gets" box, projected from
 // reachModel (one line per fact; the profile page draws the same model in blocks).
 //   profile  the ProfileView, as the server has it (its own account pin included)
 //   chosen   the account the form currently shows, if any: the Account row's name (the profile's pin is still what the
@@ -728,7 +728,7 @@ function pickSpawnProfile(profiles, last, shellProfile, tried) {
 }
 
 // spawnCwdChoice: the workspace the dialog opens on, and where it came from (the help line under the field says
-// so: "From the profile", "Last used"). The profile's own default wins (it always did); then the last spawn's
+// so: "From the project", "Last used"). The profile's own default wins (it always did); then the last spawn's
 // directory, but only when that spawn was of THIS profile, so a leftover directory of another profile is never
 // prefilled; then o.configCwd (the config's top-level default_cwd, "" when unset); then the first workspace usable on the tier.
 //   o.skipScratch (default false; the desktop passes true): a last directory under /tmp is not prefilled either (the
@@ -809,7 +809,7 @@ function pickSpawnCwd(o) {
 }
 
 // spawnWsNoteFor: the help line under the Workspace field while it still holds what the dialog opened on (frames
-// M4.1 and M4.2): "Last used · 48 project roots · type to filter · ↵ to pick", "From the profile · type to
+// M4.1 and M4.2): "Last used · 48 project roots · type to filter · ↵ to pick", "From the project · type to
 // filter · ↵ to pick" (no count: the profile named the folder, the roots are not what is being offered),
 // "Default folder · type to filter · ↵ to pick" (source "config": the configured default folder, no count
 // either), and the plain caption for a default. "group" (a group header's +) names the folder's last segment: the field shows the full path.
@@ -820,7 +820,7 @@ function spawnWsNoteFor(source, count, cwd) {
     return "From the " + seg + " group's + \u00b7 type to change";
   }
   if (source === "last") return "Last used · " + idle(count);
-  if (source === "profile") return "From the profile · type to filter · \u21b5 to pick";
+  if (source === "profile") return "From the project · type to filter · \u21b5 to pick";
   if (source === "config") return "Default folder · type to filter · ↵ to pick";
   return idle(count);
 }
@@ -867,7 +867,7 @@ function spawnHotkeyAction(o) {
   return String(x.text == null ? "" : x.text).trim() === String(x.cwd == null ? "" : x.cwd).trim() ? "submit" : "pick";
 }
 
-// ghReachValue: the GitHub row of "This agent will be able to". A PAT's reach is
+// ghReachValue: the GitHub row of "What it gets". A PAT's reach is
 // whatever the token was scoped to on GitHub, which CuliBox cannot read.
 function ghReachValue(owners, write, pat) {
   const names = owners.map((n) => n + "/*").join(", ");

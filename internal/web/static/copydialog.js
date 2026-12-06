@@ -15,7 +15,7 @@ const CD_LFS = "Git LFS files arrive as pointer files.";
 const CD_NO_DISK = "Not enough free disk";
 const CD_HOME = "This folder is inside the git repo at your home directory. Pick Host, or move the folder out of that repo.";
 const CD_HOME_UNKNOWN = "CuliBox could not tell whether this repo is your home directory. Pick Host, or update CuliBox.";
-const CD_BODY = "The agent works on its own copy of the repo. Your files and checked-out branch are not touched. About 10 seconds after each agent turn, CuliBox adds or updates box/<branch> branches in your repo's .git for you to review. It does not merge them unless you turn that on in the profile.";
+const CD_BODY = "The agent works on its own copy of the repo. Your files and checked-out branch are not touched. About 10 seconds after each agent turn, CuliBox adds or updates box/<branch> branches in your repo's .git for you to review. It does not merge them unless you turn that on in the project.";
 const CD_WORKTREE = "A linked git worktree cannot be boxed or copied.";
 const CD_ACK_LABEL = "The .git folder here existed before any box ran in this folder.";
 // CD_NAME_MAX: the longest name a profile made here gets. Inferred (not measured here) from abduco/socketpath.go: on darwin the

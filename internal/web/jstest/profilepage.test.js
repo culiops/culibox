@@ -225,16 +225,16 @@ function page(over) {
   return { box, els, calls, doc, run: (code) => new vm.Script(code).runInContext(ctx) };
 }
 
-const LOCK = "this profile is set to box only";
+const LOCK = "this project is set to never run on Host";
 const lockedInfra = () => PROFILES.map((p) => (p.name === "infra-terraform" ? Object.assign({}, p, { box_only: true, host_block: LOCK }) : p));
 
-test("pfvRenderNav draws the projects, + New project, a Templates heading, then the templates; the read-only marker and box only stay on their rows", () => {
+test("pfvRenderNav draws the projects, + New project, a Templates heading, then the templates; the read-only marker and Never run on Host stay on their rows", () => {
   const t = page({ profiles: lockedInfra() });
   t.box.pfvRenderNav();
   const items = byCls(t.els["pf-navlist"], "pfv-ni").filter((n) => !hasCls("pfv-ni-add")(n));
   assert.deepStrictEqual(items.map((n) => byCls(n, "pfv-ni-name")[0].textContent), ["aws-ops", "runbook-host", "claude", "infra-terraform"]);
   // aws-ops holds an AWS binding and a token but no lock: Host is the user's choice, so no chip. Only the lock draws one.
-  assert.deepStrictEqual(items.map((n) => texts(n, "pfv-ni-boxonly")), [[], [], [], ["box only"]]);
+  assert.deepStrictEqual(items.map((n) => texts(n, "pfv-ni-boxonly")), [[], [], [], ["Never run on Host"]]);
   assert.strictEqual(byCls(t.els["pf-navlist"], "pfv-ni-tier").length, 0, "the tier chip is gone");
   // The marker: a lock glyph plus words for a screen reader, only on the config.json profile.
   assert.deepStrictEqual(items.map((n) => byCls(n, "pfv-lock").length), [0, 0, 1, 0]);
@@ -257,9 +257,9 @@ test("pfvRenderNav draws no Templates heading when there is no template, and the
   assert.deepStrictEqual(none.els["pf-navlist"].children.map((c) => c.textContent), ["+ New project"]);
 });
 
-// The M2 nav row: the name, then the lock, then `box only` when the server says Host is blocked for the profile. No tier chip:
+// The M2 nav row: the name, then the lock, then `Never run on Host` when the server says Host is blocked for the profile. No tier chip:
 // the tier is not a fixed property of a profile. The lock and its screen-reader words are the row's own children, before the chip.
-test("a nav row is name, lock, then box only when the lock is set", () => {
+test("a nav row is name, lock, then Never run on Host when the lock is set", () => {
   const t = page({ profiles: lockedInfra() });
   t.box.pfvRenderNav();
   const items = byCls(t.els["pf-navlist"], "pfv-ni").filter((n) => !hasCls("pfv-ni-add")(n));
@@ -282,11 +282,11 @@ test("the nav rebuilds when host_block changes, not when only runtime does", () 
   t.box.profiles = t.box.profiles.map((p) => (p.name === "infra-terraform" ? Object.assign({}, p, { runtime: "host" }) : p));
   t.box.pfvRenderNav();
   assert.strictEqual(t.els["pf-navlist"].children[at], kept, "only runtime changed: the same node");
-  t.box.profiles = t.box.profiles.map((p) => (p.name === "infra-terraform" ? Object.assign({}, p, { host_block: "this profile is set to box only" }) : p));
+  t.box.profiles = t.box.profiles.map((p) => (p.name === "infra-terraform" ? Object.assign({}, p, { host_block: "this project is set to never run on Host" }) : p));
   t.box.pfvRenderNav();
   const now = t.els["pf-navlist"].children[at];
   assert.notStrictEqual(now, kept, "host_block changed: a new node");
-  assert.deepStrictEqual(texts(now, "pfv-ni-boxonly"), ["box only"]);
+  assert.deepStrictEqual(texts(now, "pfv-ni-boxonly"), ["Never run on Host"]);
 });
 
 // The lock is the vendored lock at 12px (#168). Only the desktop page draws it: pfvRenderNav and pfvDrawNote run behind pfvOnPage(), and the
@@ -343,7 +343,6 @@ test("an empty Access block: its one Websites row says any public website, then 
   edit(t, "access");
   assert.deepStrictEqual(texts(blockOf(t, "access"), "pfv-empty"), ["Nothing yet. It cannot use AWS, GitHub or any token, or read other folders."]);
 });
-
 
 test("pfvShow fetches the stored profile and draws the head and the four blocks (spec §8): no chip, no Applies tag, no Can reach", async () => {
   const t = page();
@@ -667,7 +666,6 @@ test("Edit is a ghost small button in column 3 with the block's aria-label; More
 
 // Frame M2.1 (design digest §B2): Advanced is the last block of the one card, a normal block with an Edit button and no collapse:
 // its label with "none set" / "N set" under it, the helper as its value, Edit in column 3.
-const ADV_HELPER = "Starting environment, arguments, environment variables, sidebar replies and CLAUDE.md imports. All at their defaults.";
 
 test("More settings is the last block of the one card: closed to one muted line, Show opens what each setting is, Hide closes it", async () => {
   const t = page();
@@ -726,7 +724,7 @@ test("an editable profile has Start session and a menu with Duplicate… and a r
   assert.ok(classesOf(start).includes("btn-primary"));
   const menu = byCls(root, "menu")[0];
   assert.ok(menu.hidden, "closed until the ⋯ button opens it");
-  assert.strictEqual(menu.getAttribute("aria-label"), "aws-ops profile actions");
+  assert.strictEqual(menu.getAttribute("aria-label"), "aws-ops actions");
   const items = byCls(menu, "menu-item");
   assert.deepStrictEqual(items.map((i) => i.textContent), ["Duplicate…", "Delete…"]);
   assert.ok(items[1].className.includes("is-danger"));
@@ -906,7 +904,7 @@ test("boxes unavailable on a box profile: the Folder block's reason line is red,
   assert.strictEqual(sub.length, 3, "where New session opens, the reason, and the consequence");
   assert.strictEqual(sub[0].textContent, "New session opens on: Box · in place (automatic)");
   assert.ok(!sub[2].className.includes("pfv-red"));
-  assert.strictEqual(sub[2].textContent, "Sessions with this profile can't start until Docker is installed.");
+  assert.strictEqual(sub[2].textContent, "Sessions of this project can't start until Docker is installed.");
 });
 
 test("boxes unavailable on a profile that names no tier: it says its sessions start on this machine, in the same two lines", async () => {
@@ -930,16 +928,15 @@ test("boxes unavailable, a profile that names no tier under default_runtime box:
   });
   t.box.docs["infra-terraform"] = { name: "infra-terraform", bin: "claude", rev: "r2" };
   await t.box.pfvShow("infra-terraform");
-  assert.strictEqual(byCls(blockOf(t, "folder"), "pfv-sub")[2].textContent, "Sessions with this profile can't start until Docker is installed.");
+  assert.strictEqual(byCls(blockOf(t, "folder"), "pfv-sub")[2].textContent, "Sessions of this project can't start until Docker is installed.");
 });
-
 
 test("pfvDelete confirms in red, deletes, and shows the next profile in list order", async () => {
   const t = page();
   await t.box.pfvShow("aws-ops");
   t.box.gone = "aws-ops";
   await t.box.pfvDelete();
-  assert.ok(t.calls.includes("confirm:Delete profile:danger"));
+  assert.ok(t.calls.includes("confirm:Delete project:danger"));
   assert.ok(t.calls.includes("DELETE /api/profiles/aws-ops?rev=r1"), "the delete names the revision the page opened");
   assert.strictEqual(t.run("pfvState").name, "infra-terraform", "the profile that followed it in the list");
   assert.deepStrictEqual(titles(t.els["pfv-in"]), ["infra-terraform"]);
@@ -1219,7 +1216,6 @@ test("More settings of a private copy: the copy location and the shared files ar
   assert.deepStrictEqual(texts(row("Bring work home"), "pfv-mono"), ["box/<branch>"]);
 });
 
-
 // --- editing one block at a time (spec 5.5, 5.6) ----------------------------------------
 
 const field = (t, key) => t.els["pfv-in"].all((n) => n.dataset && n.dataset.pfvField === key)[0];
@@ -1331,7 +1327,7 @@ test("a 409 shows changed-elsewhere inside the block and keeps nothing pending a
   t.box.putFail = apiErr(409, { error: "the profile changed", code: "profile_changed" });
   assert.strictEqual(await clickBtn(blockOf(t, "more"), "Save"), false);
   const agent = blockOf(t, "more");
-  assert.deepStrictEqual(texts(agent, "pfv-top-err"), ["This profile changed elsewhere Reload"]);
+  assert.deepStrictEqual(texts(agent, "pfv-top-err"), ["This project changed elsewhere Reload"]);
   assert.strictEqual(byText(agent, "button", "Reload").length, 1);
   assert.strictEqual(t.run("pfvState").pending, true, "the change is still there until Reload");
   assert.strictEqual(field(t, "options.model").value, "claude-sonnet-5");
@@ -1354,10 +1350,10 @@ test("a 409 for a profile deleted meanwhile says so, offers no Reload, and moves
   t.box.putFail = apiErr(409, { error: "the profile changed", code: "profile_changed", gone: true });
   await clickBtn(blockOf(t, "more"), "Save");
   const agent = blockOf(t, "more");
-  assert.match(texts(agent, "pfv-top-err")[0], /^This profile was deleted elsewhere/);
+  assert.match(texts(agent, "pfv-top-err")[0], /^This project was deleted elsewhere/);
   assert.strictEqual(byText(agent, "button", "Reload").length, 0);
   t.box.gone = "aws-ops"; // the list no longer has it
-  await clickBtn(agent, "Show another profile");
+  await clickBtn(agent, "Show another project");
   assert.strictEqual(t.run("pfvState").name, "infra-terraform", "the profile that followed it, like Delete");
   assert.strictEqual(t.run("pfvState").pending, false);
   assert.strictEqual(t.run("pfvState").openBlock, "");
@@ -1373,7 +1369,7 @@ test("a Reload that finds the profile gone says so too", async () => {
   await clickBtn(blockOf(t, "more"), "Save");
   t.box.getFail = apiErr(404, { error: "no such profile" });
   await clickBtn(blockOf(t, "more"), "Reload");
-  assert.match(texts(blockOf(t, "more"), "pfv-top-err")[0], /^This profile was deleted elsewhere/);
+  assert.match(texts(blockOf(t, "more"), "pfv-top-err")[0], /^This project was deleted elsewhere/);
   assert.strictEqual(byText(blockOf(t, "more"), "button", "Reload").length, 0);
 });
 
@@ -1450,7 +1446,7 @@ test("an error no block owns shows at the top of the open block, and a network f
   assert.deepStrictEqual(texts(blockOf(t, "more"), "pfv-top-err"), ["something the server invented"]);
   t.box.putFail = new TypeError("Failed to fetch");
   await clickBtn(blockOf(t, "more"), "Save");
-  assert.deepStrictEqual(texts(blockOf(t, "more"), "pfv-top-err"), ["Could not save this profile."]);
+  assert.deepStrictEqual(texts(blockOf(t, "more"), "pfv-top-err"), ["Could not save this project."]);
   assert.strictEqual(t.run("pfvState").pending, true, "nothing was lost");
 });
 
@@ -1671,7 +1667,7 @@ test("Folder edit: Host is off for every reason the rule keeps a project on Box,
     [{ host_guardrail: ["token t"] }, "credentials"],
     [{ context_paths: ["/home/you/docs"] }, "folders it can read"],
     [{ egress_open: true }, "websites"],
-    [{ box_only: true, host_block: "this profile is set to box only" }, "box-only options"],
+    [{ box_only: true, host_block: "this project is set to never run on Host" }, "box-only options"],
   ];
   for (const [over, word] of reasons) {
     const t = page({ profiles: PROFILES.map((p) => (p.name === "runbook-host" ? Object.assign({}, p, over) : p)) });
@@ -1942,20 +1938,6 @@ test("the box line shows on a box project's Access, not on its Folder, Claude lo
   assert.deepStrictEqual(texts(blockOf(h, "access"), "pfv-fnote"), []);
 });
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 test("Network edit is one switch with its consequence; it saves egress_open", async () => {
   const t = page();
   // The list refetch after a save reports the posture of what was saved, as the daemon does.
@@ -1974,7 +1956,7 @@ test("Network edit is one switch with its consequence; it saves egress_open", as
   assert.strictEqual(sw.checked, false);
   sw.checked = true;
   sw.onchange();
-  assert.deepStrictEqual(texts(blockOf(t, "access"), "pfv-consq"), ["The agent could then send this profile's credentials to any website. Every host it contacts is logged in Activity."]);
+  assert.deepStrictEqual(texts(blockOf(t, "access"), "pfv-consq"), ["The agent could then send this project's credentials to any website. Every host it contacts is logged in Activity."]);
   await clickBtn(blockOf(t, "access"), "Save");
   assert.strictEqual(t.box.puts[0].egress_open, true);
   assert.ok(texts(blockOf(t, "access"), "pfv-aval").includes("any public website"), "the Websites row says the list is lifted");
@@ -2046,7 +2028,7 @@ test("a save that succeeds but returns warnings shows them in words", async () =
   const w = texts(t.els["pfv-in"], "pfv-warn");
   assert.strictEqual(w.length, 1);
   assert.ok(!/egress_/.test(w[0]));
-  assert.match(w[0], /^Network settings apply only to a profile that holds cloud access or a token/);
+  assert.match(w[0], /^Network settings apply only to a project that holds cloud access or a token/);
 });
 
 test("a save whose reload fails still says it saved, and the next save carries the revision the save answered with", async () => {
@@ -2454,7 +2436,6 @@ test("a Host project: Folder is one folder field; in More settings the private-c
   assert.notStrictEqual(field(t, "mode-folder").disabled, true);
 });
 
-
 test("More settings where private copies are not available: the choice is hidden with the reason; a profile that already is a copy keeps both and the warning", async () => {
   const t = page({ cloneUnavailable: "Docker is not installed" });
   await openCopy(t);
@@ -2465,7 +2446,7 @@ test("More settings where private copies are not available: the choice is hidden
   await openCopy(c, "gitops-clone");
   ws = blockOf(c, "more");
   assert.deepStrictEqual(texts(ws, "pfv-card-t"), ["Work in this folder", "Work on a private copy"]);
-  assert.ok(texts(ws, "pfv-hint").includes("Private copies are not available on this instance (Docker is not installed). Sessions of this profile will not start."));
+  assert.ok(texts(ws, "pfv-hint").includes("Private copies are not available on this instance (Docker is not installed). Sessions of this project will not start."));
   assert.strictEqual(field(c, "mode-copy").checked, true);
 });
 
@@ -2536,8 +2517,6 @@ test("a refused save in another block opens Folder as a repair form with the err
   assert.strictEqual(field(t, "folder").value, "/home/you/work/payments-api");
   assert.ok(byCls(blockOf(t, "more"), "pfv-top-err")[0].textContent.startsWith("Not saved: a folder in Folder needs a fix first."));
 });
-
-
 
 test("an editor in its own script registers through pfvRegisterEditor, once", () => {
   const t = page();
@@ -3355,7 +3334,7 @@ test("GitHub customise sends only writable keys as write", async () => {
   tick(t, "gh:perm:statuses", true);
   setLevel(t, "gh:level:contents", "write");
   setLevel(t, "gh:level:issues", "write");
-  assert.match(texts(blockOf(t, "access"), "pfv-warnw")[0], /^Write: this profile works in your folder/);
+  assert.match(texts(blockOf(t, "access"), "pfv-warnw")[0], /^Write: this project works in your folder/);
   assert.match(byCls(blockOf(t, "access"), "pfv-permsum")[0].textContent, /^Can write: contents, issues\. Read only: /);
   assert.strictEqual(await saveBlock(t, "access"), true);
   assert.deepStrictEqual(t.box.puts[0].github.permissions, {
@@ -3753,7 +3732,7 @@ test("the old-style AWS row offers Move to a saved connection, which asks and co
   assert.ok(t.calls.includes("confirm:Move to a saved connection:"));
   assert.deepStrictEqual(posts, [{}]);
   assert.ok(t.calls.includes("refreshCredLists"), "the new connection is listed before the profile is drawn");
-  assert.deepStrictEqual(texts(t.els["pfv-in"], "pfv-warn"), ["Converted to the connection aws-ops. The profile now uses it; the next session gets a new box."]);
+  assert.deepStrictEqual(texts(t.els["pfv-in"], "pfv-warn"), ["Converted to the connection aws-ops. The project now uses it; the next session gets a new box."]);
 });
 
 test("a convert that needs the write acknowledgement asks again, then sends it", async () => {
@@ -4514,7 +4493,7 @@ test("+ Add secret opens a menu; By name only with secret sources", async () => 
   assert.strictEqual(envRowsOf(none).length, 0, "the click adds no row");
   assert.strictEqual(popOf(none, "more").getAttribute("role"), "dialog");
   assert.strictEqual(none.run("pfvState").picker, "more");
-  assert.deepStrictEqual(texts(popOf(none, "more"), "pfv-opt-s"), ["Pick the account this profile signs in with.", "An API key or token for a service. It only reaches that service's hosts."]);
+  assert.deepStrictEqual(texts(popOf(none, "more"), "pfv-opt-s"), ["Pick the account this project signs in with.", "An API key or token for a service. It only reaches that service's hosts."]);
   const other = page({ secretSources: [] });
   await openAdv(other, "aws-ops", { bin: "codex" });
   assert.deepStrictEqual(menuTitles(other), ["A service token"], "Claude login is Claude's");
@@ -4612,7 +4591,7 @@ test("stored secrets show a true hint and round-trip", async () => {
   await openAdv(none, "aws-ops", { secrets: ["OLD_TOKEN"] });
   const hint = t0 => texts(envRowsOf(t0)[0], "pfv-hint");
   assert.deepStrictEqual(hint(none), [none.box.pfaSecretHint([])]);
-  assert.deepStrictEqual(hint(none), ["No secret source is configured, so a session with this profile will refuse to start. Use a service token instead."]);
+  assert.deepStrictEqual(hint(none), ["No secret source is configured, so a session with this project will refuse to start. Use a service token instead."]);
   assert.strictEqual(rowName(envRowsOf(none)[0]).value, "OLD_TOKEN", "the row stays, editable");
   typeArgs(none, "--x");
   assert.strictEqual(await clickBtn(advOf(none), "Save"), true);
@@ -4632,7 +4611,7 @@ test("on a profile that does not run in a box the secret pointers say a service 
   assert.match(hostHint, /Box tier/);
   assert.match(hostHint, /refuse to start/, "the true half of the line stays");
   assert.deepStrictEqual(menuTitles(host), ["Claude login", "A service token"], "the item stays on every tier");
-  assert.deepStrictEqual(texts(popOf(host, "more"), "pfv-opt-s"), ["Pick the account this profile signs in with.", "An API key or token for a service. It needs the Box tier."]);
+  assert.deepStrictEqual(texts(popOf(host, "more"), "pfv-opt-s"), ["Pick the account this project signs in with.", "An API key or token for a service. It needs the Box tier."]);
   // Sources configured: the hint names them whatever the tier.
   const withSrc = page({ secretSources: [{ type: "store" }] });
   await openAdv(withSrc, "runbook-host", { secrets: ["OLD_TOKEN"] });
@@ -4640,7 +4619,7 @@ test("on a profile that does not run in a box the secret pointers say a service 
   // A box profile: both strings as before.
   const box = page({ secretSources: [] });
   await openAdv(box, "aws-ops", { secrets: ["OLD_TOKEN"] });
-  assert.deepStrictEqual(texts(envRowsOf(box)[0], "pfv-hint"), ["No secret source is configured, so a session with this profile will refuse to start. Use a service token instead."]);
+  assert.deepStrictEqual(texts(envRowsOf(box)[0], "pfv-hint"), ["No secret source is configured, so a session with this project will refuse to start. Use a service token instead."]);
   assert.strictEqual(box.box.pfaSecretHint([], "box"), box.box.pfaSecretHint([]));
   assert.strictEqual(box.box.pfaSecretHint([], "host"), hostHint);
   // No explicit runtime: the page reads the instance default, and that is not box when the default is host.
@@ -4813,7 +4792,7 @@ test("pfvConfirmHost: today's words and button, Cancel focused, and under the bo
   assert.strictEqual(o.focusCancel, true);
   assert.strictEqual(o.body, 'Sessions from "aws-ops" will run with no container, as your user, with everything you can reach: your whole home directory, your SSH keys, your Docker socket.');
   assert.deepStrictEqual(Array.from(o.extra, (n) => n.className), ["ask-note", "ask-list", "ask-q"]);
-  assert.strictEqual(o.extra[0].textContent, "A host profile cannot hold these, so saving also removes them from aws-ops:");
+  assert.strictEqual(o.extra[0].textContent, "On Host a project cannot hold these, so saving also removes them from aws-ops:");
   assert.strictEqual(o.extra[2].textContent, "Save it that way?");
   assert.deepStrictEqual(extraRows(o), [
     ["AWS connections", "prod-read, staging-read"], ["GitHub", "culiops"], ["Tokens", "grafana-prod, sentry-staging"],
@@ -4902,8 +4881,6 @@ test("a private copy cannot choose host: Host is off with its reason, and a stal
   assert.strictEqual(t.box.puts.length, 0);
   assert.deepStrictEqual(texts(blockOf(t, "folder"), "pfv-ferr"), ["A private copy needs a box. In More settings, choose 'Work in this folder' first."], "under New session opens on");
 });
-
-
 
 test("leaving with unsaved changes asks; Discard leaves, Keep editing stays: switching profile", async () => {
   const t = page();
@@ -5229,7 +5206,7 @@ test("a kept edit is saved against the profile it was typed on, so a profile cha
   assert.strictEqual(t.box.puts.length, 1);
   assert.strictEqual(t.box.puts[0].rev, "r1", "the save carries the revision the edit began at");
   assert.strictEqual(t.box.puts[0].options.model, "claude-sonnet-5");
-  assert.deepStrictEqual(texts(blockOf(t, "more"), "pfv-top-err"), ["This profile changed elsewhere Reload"], "the existing stale path, never a silent overwrite");
+  assert.deepStrictEqual(texts(blockOf(t, "more"), "pfv-top-err"), ["This project changed elsewhere Reload"], "the existing stale path, never a silent overwrite");
   await clickBtn(blockOf(t, "more"), "Reload");
   assert.strictEqual(t.run("pfvState").doc.rev, "r9");
   assert.strictEqual(t.run("pfvState").pending, false);
@@ -5906,7 +5883,6 @@ test("pfvFocusInvalid is a success only when the focus landed, and tries the nex
   assert.strictEqual(t.box.pfvFocusInvalid({ ui: {}, invalid: [] }), false);
 });
 
-
 // --- New profile, the created state and Duplicate (spec 5.2, 5.8; pfv-new.js) ---------------------------------------------------
 
 const rootOf = (t) => t.els["pfv-in"];
@@ -6264,7 +6240,7 @@ test("a name taken meanwhile (409 profile_exists): the list is read again and th
   assert.strictEqual(t.box.posts.length, 1);
   assert.strictEqual(t.run("pfvState").page, "new", "still on the page");
   assert.strictEqual(field(t, "name").value, "culilab-assets-2", "the next free name is in the open name field");
-  assert.deepStrictEqual(nameErr(t), ['A profile named "culilab-assets" already exists. Pick another name.']);
+  assert.deepStrictEqual(nameErr(t), ['A project named "culilab-assets" already exists. Pick another name.']);
   assert.strictEqual(Node.focused, field(t, "name"));
   assert.strictEqual(field(t, "folder").value, FOLDER, "the folder stays");
   t.box.postFail = null;
@@ -6280,7 +6256,7 @@ test("a name taken meanwhile (409 profile_exists): the list is read again and th
   u.box.postFail = apiErr(409, { error: "a profile with this name already exists; nothing was saved", code: "profile_exists" });
   u.calls.length = 0;
   await btn(u, "Create").click();
-  assert.deepStrictEqual(nameErr(u), ['A profile named "fresh" already exists. Pick another name.']);
+  assert.deepStrictEqual(nameErr(u), ['A project named "fresh" already exists. Pick another name.']);
   assert.strictEqual(field(u, "name").value, "fresh");
   assert.ok(u.calls.includes("loadProfiles"));
 });
@@ -6338,7 +6314,7 @@ test("a typed name that is taken is refused under Name, with the field open", as
   typeName(t, "aws-ops");
   await btn(t, "Create").click();
   assert.deepStrictEqual(POSTS(t), [], "refused before anything is sent");
-  assert.deepStrictEqual(nameErr(t), ['A profile named "aws-ops" already exists. Pick another name.']);
+  assert.deepStrictEqual(nameErr(t), ['A project named "aws-ops" already exists. Pick another name.']);
   assert.deepStrictEqual(texts(rootOf(t), "pfv-err"), [], "under the field, not at the top of the page");
   assert.strictEqual(Node.focused, field(t, "name"));
   assert.strictEqual(field(t, "name").getAttribute("aria-invalid"), "true");
@@ -6551,7 +6527,7 @@ test("Duplicate opens the New profile page filled in, with what the copy will al
   const root = rootOf(t);
   assert.strictEqual(t.run("pfvState").page, "dup");
   assert.deepStrictEqual(titles(root), ["Copy of aws-ops"]);
-  assert.deepStrictEqual(subs(root), ["A new profile with the same settings as aws-ops. Give it a name and check the rest."]);
+  assert.deepStrictEqual(subs(root), ["A new project with the same settings as aws-ops. Give it a name and check the rest."]);
   assert.strictEqual(field(t, "name").value, "", "names cannot change later, so the user picks it");
   assert.strictEqual(field(t, "name").getAttribute("placeholder"), "aws-ops-copy");
   assert.strictEqual(field(t, "tier-box").checked, true, "where it runs is copied");
@@ -6579,7 +6555,7 @@ test("Create copy writes every binding under the typed name and the copy's overv
   const original = texts(blockOf(t, "access"), "pfv-aval");
   await dupFromMenu(t);
   await btn(t, "Create copy").click();
-  assert.deepStrictEqual(nameErr(t), ["Give the profile a name."]);
+  assert.deepStrictEqual(nameErr(t), ["Give the project a name."]);
   assert.deepStrictEqual(POSTS(t), []);
   typeName(t, "aws-ops-copy");
   await btn(t, "Create copy").click();
@@ -6590,7 +6566,7 @@ test("Create copy writes every binding under the typed name and the copy's overv
   assert.deepStrictEqual(titles(rootOf(t)), ["aws-ops-copy"]);
   assert.deepStrictEqual(texts(blockOf(t, "access"), "pfv-aval"), original, "the copy lists the same Access rows");
   // The status line, and no next steps: a copy already has what it needs (R59; the steps are New profile's, b-created).
-  assert.deepStrictEqual(texts(rootOf(t), "pfv-next-p"), ["Profile created. It can start sessions now."]);
+  assert.deepStrictEqual(texts(rootOf(t), "pfv-next-p"), ["Project created. It can start sessions now."]);
   assert.strictEqual(byCls(rootOf(t), "pfv-next-btn").length, 0);
   assert.deepStrictEqual(texts(rootOf(t), "pfv-next-h"), []);
 });
@@ -6601,7 +6577,7 @@ test("a taken name is refused under Name on a copy as well", async () => {
   await dupFromMenu(t);
   typeName(t, "infra-terraform");
   await btn(t, "Create copy").click();
-  assert.deepStrictEqual(nameErr(t), ['A profile named "infra-terraform" already exists. Pick another name.']);
+  assert.deepStrictEqual(nameErr(t), ['A project named "infra-terraform" already exists. Pick another name.']);
   assert.deepStrictEqual(POSTS(t), []);
 });
 
@@ -6755,7 +6731,6 @@ test("app.js gives the old New profile button the page's own New profile page on
   assert.doesNotMatch(appFn("duplicateProfile"), /pfv/);
 });
 
-
 // --- fix round 1 ---------------------------------------------------------------------------------------------------------
 
 // Every refusal Create can get lands where the user can see it: under the control it names, else at the top of the page.
@@ -6768,7 +6743,7 @@ test("every refusal of Create or Create copy is visible: under its field, else a
     [apiErr(400, { error: 'profile "x": aws_connections[0] "gone" is not defined in aws_connections', field: "aws_connections[0]" }), "top", "Not found in Credentials. Remove it or create it."],
     [apiErr(400, { error: "something with no field" }), "top", "something with no field"],
     [apiErr(409, { error: "CuliBox was updated since this page was loaded; reload the page, then save again; nothing was saved", code: "page_outdated" }), "top", "CuliBox was updated since this page was loaded; reload the page, then save again; nothing was saved"],
-    [new Error("boom"), "top", "Could not save this profile."],
+    [new Error("boom"), "top", "Could not save this project."],
   ];
   for (const [fail, where, words] of cases) {
     const t = await newPage();
@@ -6856,7 +6831,7 @@ test("no Docker: a copy of a box profile keeps Box selectable with the reason un
   typeName(t, "aws-box-copy");
   await btn(t, "Create copy").click();
   assert.strictEqual(t.box.posts[0].runtime, "box");
-  assert.deepStrictEqual(texts(rootOf(t), "pfv-next-p"), ["Profile created."]);
+  assert.deepStrictEqual(texts(rootOf(t), "pfv-next-p"), ["Project created."]);
   // And the user can choose On this machine, then Box again.
   const u = page(NO_DOCKER);
   await u.box.pfvShow("aws-ops");
@@ -7614,7 +7589,6 @@ test("no Applies to tag anywhere: pfvAppliesTag is gone from every page script",
   assert.ok(!/pfv-applies|pfv-hostalt/.test(css), "and their rules went with them");
 });
 
-
 // --- Hints that say what each choice does (#341 P1 item 2, 3, 6, 7, the `default` login, the Save warning) -----------------
 
 const hintsOf = (node) => texts(node, "pfv-hint");
@@ -8070,7 +8044,7 @@ test("Agent: critical-rm is saved with Bypass, false is not invented, and leavin
 test("Agent: the profile's own arguments that turn Bypass on say so and keep critical-rm on offer", async () => {
   const withArgs = PROFILES.map((p) => (p.name === "aws-ops" ? Object.assign({}, p, { bypass_args: true }) : p));
   const t = await pmPage({ options: { permission_mode: "plan" } }, { profiles: withArgs });
-  assert.ok(agentHints(t).includes("This profile's own arguments also turn Bypass on."));
+  assert.ok(agentHints(t).includes("This project's own arguments also turn Bypass on."));
   assert.ok(!critRm(t).parent.className.includes("pfv-off"));
   const plain = await pmPage({ options: { permission_mode: "plan" } });
   assert.ok(!agentHints(plain).includes("own arguments"));
@@ -8164,7 +8138,6 @@ test("the Access block in edit: the kind column of each row draws its declared k
     assert.ok(classesOf(k).includes("has-ic"), "the column says it holds a glyph");
   }
 });
-
 
 test("pfvDrawRow: the glyph follows kindId alone; Old-style AWS still draws the word AWS", () => {
   const t = page();
@@ -8343,8 +8316,6 @@ test("pfvInputs passes the page's next step to the read view", () => {
   const src = fs.readFileSync(path.join(STATIC, "profilepage.js"), "utf8");
   assert.match(src, /function pfvInputs\(\)[\s\S]*?boxNextStep: typeof boxNextStep === "string" \? boxNextStep : ""/);
 });
-
-
 
 // --- #414 D9: the first credential asks which recent websites to keep (keephosts.js) --------------------------------------------
 

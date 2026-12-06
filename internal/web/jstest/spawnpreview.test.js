@@ -59,10 +59,10 @@ test("touch line: a host profile reads like any other: its credentials, or none"
   assert.strictEqual(profileTouchLine({ runtime: "host", bin: "/bin/zsh" }), "");
 });
 
-test("touch line: box only is appended when the server blocks Host, after whatever else the line says", () => {
+test("touch line: Never run on Host is appended when the server blocks Host, after whatever else the line says", () => {
   const blocked = "this profile has credential bindings (AWS sandbox, GitHub), so it runs only in a box";
-  assert.strictEqual(profileTouchLine({ runtime: "box", aws_connections: ["sandbox"], host_block: blocked }), "aws sandbox · box only");
-  assert.strictEqual(profileTouchLine({ runtime: "box", host_block: blocked }), "box only");
+  assert.strictEqual(profileTouchLine({ runtime: "box", aws_connections: ["sandbox"], host_block: blocked }), "aws sandbox · Never run on Host");
+  assert.strictEqual(profileTouchLine({ runtime: "box", host_block: blocked }), "Never run on Host");
   assert.strictEqual(profileTouchLine({ runtime: "box", host_block: "" }), "");
   assert.strictEqual(profileTouchLine({ runtime: "box", host_block: undefined }), "");
   assert.strictEqual(profileTouchLine({ runtime: "box", runtime_asked: "box", host_block: blocked }, ""), "needs a box · unavailable", "no layer: the needs-a-box line is unchanged");
@@ -452,7 +452,7 @@ test("reachModel lists aws-ops as the mockup does", () => {
   assert.deepStrictEqual(pick(m.reachable[3], ["name", "scope"]), { name: "*.example.org", scope: "HTTPS, its subdomains" });
 
   assert.strictEqual(m.network.line, "Internet only through CuliBox's proxy, HTTPS to hostnames");
-  assert.strictEqual(m.network.sub, "Because this profile holds cloud access and tokens, it is limited to Anthropic, AWS, GitHub and package registries, plus the domains and token hosts above.");
+  assert.strictEqual(m.network.sub, "Because this project holds cloud access and tokens, it is limited to Anthropic, AWS, GitHub and package registries, plus the domains and token hosts above.");
   assert.strictEqual(m.files, "~/work/payments-api read/write · nothing else on this machine");
   assert.strictEqual(m.original, "");
   assert.strictEqual(m.account, "default");
@@ -593,7 +593,7 @@ test("reachModel: any credential bound gives the allowlist sentence, whatever it
   for (const bound of [{ aws_connections: ["prod-read"] }, { github_owners: ["culiops"] }, { tokens: ["sentry-staging"] }]) {
     const n = reachModel({ profile: { claude: true, network: "allowlist", ...bound }, tier: "box", meta: awsOpsMeta }).network;
     assert.strictEqual(n.line, "Internet only through CuliBox's proxy, HTTPS to hostnames");
-    assert.match(n.sub, /^Because this profile holds cloud access and tokens, it is limited to Anthropic, AWS, GitHub and package registries/);
+    assert.match(n.sub, /^Because this project holds cloud access and tokens, it is limited to Anthropic, AWS, GitHub and package registries/);
     assert.strictEqual(n.open, false);
   }
 });
@@ -732,7 +732,7 @@ test("pickSpawnCwd is spawnCwdChoice's cwd, for every case above", () => {
 test("spawnWsNoteFor: the frames' help lines (M4.1 'From the profile', M4.2 'Last used'), the plain caption otherwise", () => {
   assert.strictEqual(spawnWsNoteFor("last", 48), "Last used · 48 project roots · type to filter · ↵ to pick");
   assert.strictEqual(spawnWsNoteFor("last", 1), "Last used · 1 project root · type to filter · ↵ to pick");
-  assert.strictEqual(spawnWsNoteFor("profile", 48), "From the profile · type to filter · ↵ to pick", "no count in the profile line");
+  assert.strictEqual(spawnWsNoteFor("profile", 48), "From the project · type to filter · ↵ to pick", "no count in the profile line");
   assert.strictEqual(spawnWsNoteFor("default", 1), spawnWsIdleNote(1));
   assert.strictEqual(spawnWsNoteFor("default", 48), spawnWsIdleNote(48));
   assert.strictEqual(spawnWsNoteFor("", 3), spawnWsIdleNote(3));
@@ -790,7 +790,7 @@ test("reach Account row: Box says which login the box uses; Host keeps ~/.claude
   assert.strictEqual(acct({ account: "claude-box", box_claude_credential: "yes" }, "box"), "claude-box · setup-token");
   assert.strictEqual(acct({ account: "work", box_claude_credential: "no" }, "box"), "work · no token for boxes (a box asks you to log in)");
   assert.strictEqual(acct({ account: "lk", box_claude_credential: "locked" }, "box"), "lk · setup-token (store locked)");
-  assert.strictEqual(acct({ box_claude_credential: "yes" }, "box"), "default · token from this profile's secrets");
+  assert.strictEqual(acct({ box_claude_credential: "yes" }, "box"), "default · token from this project's secrets");
   assert.strictEqual(acct({ box_claude_credential: "no" }, "host"), "default (~/.claude)");
   assert.strictEqual(acct({ account: "work" }, "host"), "work");
   const rows = reachRows({ profile: { claude: true, box_claude_credential: "no" }, tier: "box", cwd: "~/w", accounts });
@@ -1106,7 +1106,7 @@ test("the caption names the source while the field still holds the prefilled val
   pg.ctx.desktop = true;
   pg.ctx.setSpawnCwd("/home/u/d", "profile");
   pg.picker.v = "/home/u/d";
-  assert.strictEqual(pg.ctx.spawnWsCaption(48), "From the profile · type to filter · ↵ to pick");
+  assert.strictEqual(pg.ctx.spawnWsCaption(48), "From the project · type to filter · ↵ to pick");
   pg.ctx.setSpawnCwd("/home/u/x");
   pg.picker.v = "/home/u/x";
   assert.deepStrictEqual(pg.state(), ["", "/home/u/x"], "no source: a Duplicate's folder claims nothing");
@@ -1750,7 +1750,7 @@ test("reach, Box · clone: a copy profile of ANOTHER repo shows the new copy's r
 test("touch line: nothing bound reads as nothing, never 'no credentials' (it read as 'not signed in')", () => {
   assert.strictEqual(profileTouchLine({ name: "claude" }, "runc"), "");
   assert.strictEqual(profileTouchLine({ name: "h", runtime: "host" }, "runc"), "", "Host too: the line leaves the tier to the cards (#340)");
-  assert.strictEqual(profileTouchLine({ name: "b", host_block: "x" }, "runc"), "box only");
+  assert.strictEqual(profileTouchLine({ name: "b", host_block: "x" }, "runc"), "Never run on Host");
   assert.strictEqual(profileTouchLine({ name: "b", runtime: "box", runtime_asked: "box" }, ""), "needs a box · unavailable");
 });
 

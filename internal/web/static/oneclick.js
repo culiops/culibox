@@ -17,7 +17,7 @@ function ocDep(name, file) {
 
 const OC_STATES = ["absent", "ours", "foreign", "invalid"];
 const ocText = (v) => (typeof v === "string" ? v.trim() : "");
-const ocGone = (name) => "One-click profile " + (ocText(name) || "(unnamed)") + " no longer exists; choose one in Settings › Profiles";
+const ocGone = (name) => "One-click start " + (ocText(name) || "(unnamed)") + " no longer exists; choose one in Settings › Projects";
 
 // ocReaches: the profile can reach more than its folder: a credential binding (AWS, inline or by connection; GitHub; static tokens), its
 // own secrets, or an open network (egress_open). /api/profiles names these as aws_inline, aws_connections, github_owners and
@@ -96,9 +96,9 @@ function oneClickPlan(input) {
     return null;
   };
 
-  // Tier: a Host run is the dialog's to confirm (hostDropsConfirm and the Host warning), never a one-click spawn. Desk can run on
+  // Tier: a Host run is the dialog's to confirm (its Host card and the Host warning), never a one-click spawn. Desk can run on
   // the host too (its tier is the user's), and its folder is made or repaired first, or the dialog's Start would be refused.
-  if (tier === "host") return deskStep() || dialog("This profile runs on the host.", prefill);
+  if (tier === "host") return deskStep() || dialog("This project runs on the host.", prefill);
 
   // Box gate: a profile that needs a box is refused here, with the same reason and fix the dialog shows (spec 6.5).
   const gate = ocDep("spawnBoxGate", "./spawnpreview.js")({
@@ -119,9 +119,9 @@ function oneClickPlan(input) {
   const step = deskStep();
   if (step) return step;
 
-  if (ocReaches(p)) return dialog("This profile has credentials or open network; check what it can reach.", prefill);
-  if (cwd === "") return dialog("This profile has no folder to start in.", prefill);
-  if (ocText(p.clone_of) !== "") return dialog("This profile works in a private copy.", prefill);
+  if (ocReaches(p)) return dialog("This project has credentials or open network; check what it can reach.", prefill);
+  if (cwd === "") return dialog("This project has no folder to start in.", prefill);
+  if (ocText(p.clone_of) !== "") return dialog("This project works in a private copy.", prefill);
   const check = x.check && typeof x.check === "object" ? x.check : null;
   if (!check) return dialog("The folder has not been checked yet.", prefill);
   if (typeof check.git_repo === "string" && check.git_repo !== "") return dialog("A git folder boxes as a private copy.", prefill);

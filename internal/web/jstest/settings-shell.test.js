@@ -166,7 +166,7 @@ test("the nested profile list is the M2 list: a flex column, 1px gap, 12px in, n
   assert.strictEqual(list.get("margin"), undefined);
 });
 
-test("a profile row: 30px, gap 6, name grows, a muted lock, a box only chip that steps down to --panel when selected", () => {
+test("a profile row: 30px, gap 6, name grows, a muted lock, a Never run on Host chip that steps down to --panel when selected", () => {
   const row = decls(NI);
   assert.strictEqual(row.get("display"), "flex");
   assert.strictEqual(row.get("align-items"), "center");
@@ -183,7 +183,7 @@ test("a profile row: 30px, gap 6, name grows, a muted lock, a box only chip that
   assert.strictEqual(name.get("flex"), "1 1 auto");
   assert.strictEqual(name.get("text-overflow"), "ellipsis");
   assert.strictEqual(name.get("min-width"), "0");
-  // §C5 `.chip`: 18px, 0 6px, raise fill, muted mono 11px at 400. The `box only` chip, drawn only when Host is blocked.
+  // §C5 `.chip`: 18px, 0 6px, raise fill, muted mono 11px at 400. The `Never run on Host` chip, drawn only when Host is blocked.
   const chip = decls(NI + "-boxonly");
   assert.strictEqual(chip.get("height"), "18px");
   assert.strictEqual(chip.get("padding"), "0 6px");
@@ -416,7 +416,7 @@ const classesOf = (n) => (n.className || "").split(/\s+/).filter(Boolean);
 // The static paragraph of the Agent accounts panel, as index.html carries it (whitespace and all).
 const ACCOUNTS_P = /<div class="dbd pad" id="accounts"[\s\S]*?<p class="hint">([\s\S]*?)<\/p>/.exec(HTML)[1];
 const ACCOUNTS_LEAD = "Each agent account is a separate Claude login with its own history and quota.";
-const ACCOUNTS_REST = "You choose the account when you start a session. CuliBox never switches accounts for you. On the host tier this keeps config apart but is not a security boundary; use a boxed profile when the accounts must not see each other.";
+const ACCOUNTS_REST = "You choose the account when you start a session. CuliBox never switches accounts for you. On the host tier this keeps config apart but is not a security boundary; use a boxed project when the accounts must not see each other.";
 
 // A Settings dialog with the six panels (a .set-head slot first in each but Profiles), the About version line, the
 // Agent accounts paragraph and the hidden #fs-reset, and settingshead.js loaded beside it in a vm.
@@ -478,7 +478,7 @@ test("settingsHeadSpec carries the approved copy", () => {
   const { settingsHeadSpec } = require("../static/settingshead.js");
   assert.deepStrictEqual(settingsHeadSpec("creds", INFO), {
     title: "Credentials",
-    desc: "Cloud accounts and tokens a boxed profile can use. Profiles pick from this list.",
+    desc: "Cloud accounts and tokens a project can use in a box. Projects pick from this list.",
     action: { id: "set-act-creds", label: "Add credential", menu: true },
   });
   assert.deepStrictEqual(settingsHeadSpec("tokens", INFO), {

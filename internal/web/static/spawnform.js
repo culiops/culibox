@@ -48,7 +48,7 @@ const CRIT_RM_COPY = {
   clone: "The agent works on its own copy of the repo.",
   inPlace: "Your own folder is mounted live. With this on, the agent can delete it, and everything in it, without asking.",
   legacy: (label) => "Set by " + label + " (older form)",
-  args: "This profile's own arguments also turn Bypass on.",
+  args: "This project's own arguments also turn Bypass on.",
 };
 
 // permModeLabel: the seg's button text. A choice a config.json def adds (not one of the five) shows as it is.

@@ -187,7 +187,7 @@ test("saveProfile keeps the revision the save answered with when the re-read fai
   const b = body("saveProfile");
   const keep = b.indexOf("withSavedRev(");
   assert.ok(keep >= 0, "saveProfile must take the revision from the save's answer");
-  assert.ok(keep < b.indexOf("the profile list could not be refreshed"), "before the re-read can fail");
+  assert.ok(keep < b.indexOf("the project list could not be refreshed"), "before the re-read can fail");
   assert.ok(keep > b.search(/method:\s*editing/), "after the write");
 });
 

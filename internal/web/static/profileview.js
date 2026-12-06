@@ -148,7 +148,7 @@ function pfvUnavailable(reason, refused, next) {
   let consequence;
   const n = pfvText(next);
   if (refused && n) consequence = n;
-  else if (refused) consequence = "Sessions with this profile can't start until " + (m ? m[1] + " is installed" : "boxes are available") + ".";
+  else if (refused) consequence = "Sessions of this project can't start until " + (m ? m[1] + " is installed" : "boxes are available") + ".";
   else consequence = (m ? "Until it is" : "Until boxes are available") + ", sessions start on this machine, uncontained.";
   return {
     line: "Boxes are unavailable on this machine" + (r ? ": " + r : "") + ".",
@@ -236,7 +236,7 @@ function pfvAgentLogin(acct, host, accounts, boxLogin) {
   const bl = boxLogin && typeof boxLogin === "object" ? boxLogin : {};
   const via = bl.account === "default" ? "" : bl.account;
   if (bl.state === "none") return { line: PFV_HOST_LOGIN + " In a box: no token yet; the box asks you to log in, and that login stays in that box.", tokenAction: true };
-  if (bl.state === "token") return { line: PFV_HOST_LOGIN + " In a box: " + (via ? "the " + via + " account's setup-token, your last pick in New session." : "the Claude token from this profile's secrets."), tokenAction: false };
+  if (bl.state === "token") return { line: PFV_HOST_LOGIN + " In a box: " + (via ? "the " + via + " account's setup-token, your last pick in New session." : "the Claude token from this project's secrets."), tokenAction: false };
   if (bl.state === "locked") return { line: PFV_HOST_LOGIN + " In a box: its setup-token, once the store is unlocked.", tokenAction: false };
   return { line: PFV_HOST_LOGIN, tokenAction: false };
 }
@@ -330,7 +330,7 @@ function pfvBoxStatus(host, unavailable, reason, refused, daemon, next) {
     // refused there: the spawn's own docker calls may still work.
     const refusing = pfvDaemonRefuses(daemon);
     const step = refusing ? pfvText(next) : "";
-    return { lines: [dline, refusing ? step || "Sessions with this profile can't start until that is fixed." : "Sessions with this profile may fail to start."], error: true };
+    return { lines: [dline, refusing ? step || "Sessions of this project can't start until that is fixed." : "Sessions of this project may fail to start."], error: true };
   }
   if (host) return { lines: unavailable ? [u.line] : [], error: false };
   if (unavailable) return { lines: [u.line, u.consequence], error: true };

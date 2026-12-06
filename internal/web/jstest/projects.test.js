@@ -67,8 +67,8 @@ test("pfSamePath agrees with tierpick.js tierSamePath (its copy: that script loa
 
 test("profileTouchLine opts.noCopy drops only the private copy part", () => {
   const p = { runtime: "box", aws_connections: ["a"], tokens: ["t"], clone_of: "/home/u/repo", host_block: "locked" };
-  assert.strictEqual(profileTouchLine(p, undefined), "aws a · tok t · private copy of /home/u/repo · box only");
-  assert.strictEqual(profileTouchLine(p, undefined, { noCopy: true }), "aws a · tok t · box only");
+  assert.strictEqual(profileTouchLine(p, undefined), "aws a · tok t · private copy of /home/u/repo · Never run on Host");
+  assert.strictEqual(profileTouchLine(p, undefined, { noCopy: true }), "aws a · tok t · Never run on Host");
   assert.strictEqual(profileTouchLine({ clone_of: "/home/u/repo" }, undefined, { noCopy: true }), "");
   assert.strictEqual(profileTouchLine(p, undefined, {}), profileTouchLine(p, undefined));
 });

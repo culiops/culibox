@@ -53,7 +53,7 @@ test("another profile chosen for one click: its name, and the title names its fo
 test("a one-click profile that no longer exists: its name, and the title says to choose one", () => {
   const m = model({ desk: deskState({ one_click_profile: "gone" }) });
   assert.strictEqual(m.label, "gone");
-  assert.strictEqual(m.title, "One-click profile gone no longer exists; choose one in Settings › Profiles");
+  assert.strictEqual(m.title, "One-click start gone no longer exists; choose one in Settings › Projects");
   assert.strictEqual(m.disabled, false, "the click still opens New session");
 });
 
@@ -98,7 +98,7 @@ test("route: the plan's actions, a foreign Desk as its notice, a gone profile as
   assert.strictEqual(d.dkRoute({ action: "create", prefill }, deskState({ state: "absent" }), true), "create");
   assert.strictEqual(d.dkRoute({ action: "repair", prefill }, deskState({ state: "invalid" }), true), "repair");
   assert.strictEqual(d.dkRoute({ action: "dialog", reason: "x", prefill }, deskState(), true), "dialog");
-  assert.strictEqual(d.dkRoute({ action: "dialog", reason: "One-click profile x no longer exists; choose one in Settings › Profiles" }, deskState(), false), "gone");
+  assert.strictEqual(d.dkRoute({ action: "dialog", reason: "One-click start x no longer exists; choose one in Settings › Projects" }, deskState(), false), "gone");
   const foreign = deskState({ state: "foreign", reason: "~/culibox has files CuliBox did not make." });
   assert.strictEqual(d.dkRoute({ action: "refuse", reason: foreign.reason }, foreign, true), "foreign");
   // the box gate refuses first: its reason is a toast, never the not-ours notice
@@ -211,7 +211,7 @@ test("a deleted one-click profile shows the gap", () => {
   const m = d.dkOneClickModel({ desk: deskState({ one_click_profile: "gone" }), profiles: [deskProfile(), notes()] });
   assert.strictEqual(m.value, "gone");
   assert.deepStrictEqual(m.options[m.options.length - 1], { value: "gone", label: "gone (deleted)", disabled: true });
-  assert.strictEqual(m.gap, "One-click profile gone no longer exists; choose one in Settings › Profiles");
+  assert.strictEqual(m.gap, "One-click start gone no longer exists; choose one in Settings › Projects");
 });
 
 test("choosing Desk's own profile stores empty", () => {
@@ -600,11 +600,11 @@ const memStore = () => {
 
 test("a Desk profile not called desk is said once per name", () => {
   const st = memStore();
-  const want = "You already had a profile named desk, so CuliBox's Desk profile is called desk-culibox.";
+  const want = "You already had a project named desk, so CuliBox's Desk project is called desk-culibox.";
   assert.strictEqual(d.dkNameNotice(deskState({ profile: "desk-culibox" }), st), want);
   assert.strictEqual(d.dkNameNotice(deskState({ profile: "desk-culibox" }), st), "", "said once");
   assert.strictEqual(d.dkNameNotice(deskState({ profile: "desk-culibox-2" }), st),
-    "You already had a profile named desk, so CuliBox's Desk profile is called desk-culibox-2.", "a new name is said again");
+    "You already had a project named desk, so CuliBox's Desk project is called desk-culibox-2.", "a new name is said again");
   for (const name of ["desk", "", undefined]) assert.strictEqual(d.dkNameNotice(deskState({ profile: name }), memStore()), "", String(name));
   assert.strictEqual(d.dkNameNotice(null, memStore()), "");
   assert.strictEqual(d.dkNameNotice(deskState({ profile: "desk-culibox" }), null), "", "no store: nothing");
@@ -617,6 +617,6 @@ test("the page toasts the name notice once, after a read of /api/desk", async ()
   ctx.localStorage = memStore();
   await ctx.dkRefresh();
   await ctx.dkRefresh();
-  const said = log.toasts.filter(([t]) => t.startsWith("You already had a profile named desk"));
-  assert.deepStrictEqual(said, [["You already had a profile named desk, so CuliBox's Desk profile is called desk-culibox.", false]]);
+  const said = log.toasts.filter(([t]) => t.startsWith("You already had a project named desk"));
+  assert.deepStrictEqual(said, [["You already had a project named desk, so CuliBox's Desk project is called desk-culibox.", false]]);
 });

@@ -380,7 +380,7 @@ test("awsInlineToSend: Remove drops it, and a profile with none sends none", () 
 
 test("convertAWSConfirm: the exact sentence, with the connection name twice", () => {
   assert.strictEqual(convertAWSConfirm("ops-legacy"),
-    "This creates a connection named ops-legacy and points the profile at it. The next session gets a new box, and AWS_PROFILE becomes ops-legacy.");
+    "This creates a connection named ops-legacy and points the project at it. The next session gets a new box, and AWS_PROFILE becomes ops-legacy.");
 });
 
 test("convertConnName mirrors the server's slug: lowercase, [a-z0-9-] only, no leading dash, 63 max, 'aws' if empty", () => {
@@ -393,7 +393,7 @@ test("convertConnName mirrors the server's slug: lowercase, [a-z0-9-] only, no l
 
 test("convertAWSErrText: the two refusals with their own wording", () => {
   assert.strictEqual(convertAWSErrText({ status: 409, code: "profile_changed" }),
-    "This profile changed while converting; reload and try again");
+    "This project changed while converting; reload and try again");
   assert.strictEqual(convertAWSErrText({ status: 409, code: "no_broker" }),
     "AWS connections need the boxed runtime");
   assert.strictEqual(convertAWSErrText({ status: 409, code: "exists" }), "");
@@ -581,7 +581,7 @@ test("staleSave tells a changed profile from a deleted one", () => {
   assert.strictEqual(c.message, "This" + changed.slice(4) + ". Your edits are still here; Load latest replaces them with the saved version.");
   assert.strictEqual(c.button, "Load latest");
   const g = staleSave({ status: 409, code: "profile_changed", message: gone, body: { error: gone, code: "profile_changed", gone: true } });
-  assert.strictEqual(g.message, "This" + gone.slice(4) + ". Your edits are still here; Duplicate saves them as a new profile, Load latest clears the form.");
+  assert.strictEqual(g.message, "This" + gone.slice(4) + ". Your edits are still here; Duplicate saves them as a new project, Load latest clears the form.");
   assert.strictEqual(g.button, "Load latest");
   assert.ok(!g.message.includes("saved version"));
   // Only a real true counts: no body, or a non-true "gone", is the changed text.
@@ -755,7 +755,7 @@ const LOCK_VIEWS = [
   { name: "sites", egress_allow: ["pypi.org"] },
   { name: "open", egress_open: true },
   { name: "copy", clone_of: "/h/repo", default_cwd: "/h/copy" },
-  { name: "lock", box_only: true, host_block: "this profile is set to box only" },
+  { name: "lock", box_only: true, host_block: "this project is set to never run on Host" },
   { name: "all", host_guardrail: ["GitHub binding"], context_paths: ["/a"], egress_open: true, clone_of: "/r", default_cwd: "/c", box_only: true, host_drops: ["context paths", "X option"] },
 ];
 

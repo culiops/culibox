@@ -1,7 +1,7 @@
 "use strict";
 
 // The desktop half of the New session dialog (spec 5.6): the profile list on the
-// left and the "This agent will be able to" box. The decisions are
+// left and the "What it gets" box. The decisions are
 // spawnpreview.js (pure); the form itself stays app.js's. Picking a profile only
 // sets #agent and fires its change event, so every existing per-profile step
 // (options, tier, account, replies, workspace) runs as it always did. Profile
@@ -389,8 +389,8 @@ function renderSpawnReach() {
   // this repo): its credentials are what the session gets, so the box shows them, a full-access connection in the danger tone.
   const planned = convertNow ? tierPlannedProfile() : null;
   const p = planned ? planned.profile : cur;
-  // The private copy Start will make of the repo the check found: only on the desktop, with Box · clone picked and a profile
-  // whose copy is not of this repo. The path is the repo top, not a folder inside it. Never for a linked worktree or a repo at the
+  // The private copy Start will make of the repo the check found: only when Start converts (convertNow: the desktop's Box · clone
+  // card or the phone's plan) and not onto a used project's own copy. The path is the repo top, not a folder inside it. Never for a linked worktree or a repo at the
   // home folder: no copy is made of those (spawnCopyPossible), so no row promises one. A used project's copy exists: its own rows.
   const copyOf = convertNow && !(planned && planned.used) && spawnCopyPossible() ? shortPath(tierGitRepo(tierGitNow())) : "";
   const cwd = planned && planned.used && p.default_cwd ? p.default_cwd : spawnCwdFor(w); // a used project starts in its copy
@@ -635,7 +635,7 @@ async function spawnSignIn(profile) {
 function spawnPanelOpen() {
   spawnSSOReset();
   const reach = $("spawn-reach");
-  if (reach) reach.dataset.open = ""; // "What it gets" starts closed on every open
+  if (reach) reach.dataset.open = ""; // "What it gets" forgets the last toggle on every open: closed, unless a row needs you (reachNeedsYou)
   syncSpawnPreview();
   spawnCredsRefetch(); // the phone's reach box has a Store row too
   if (!spawnPanelOn()) return;

@@ -25,7 +25,7 @@ const ACCESS_EVENTS = 20;
 
 // ACC_REFUSED: how many recently refused hosts the Network cell lists.
 const ACC_REFUSED = 5;
-const ACC_NO_ALLOW = "Allowing a host needs a box profile with a credential binding.";
+const ACC_NO_ALLOW = "Allowing a website needs a project with credentials.";
 // Hosts that store files for anyone: allowing one lets the agent upload data to a place any account can read (#388).
 const ACC_SHARED_HOSTS = ["*.blob.core.windows.net", "storage.googleapis.com", "*.storage.googleapis.com"];
 

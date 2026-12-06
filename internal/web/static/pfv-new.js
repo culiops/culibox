@@ -6,7 +6,7 @@
 // agent named claude, else the first agent Template) with default_cwd = the folder and runtime "box" (pfnNewDoc), and the page
 // opens. Nothing here asks where it runs: a project says that on its own page.
 //
-// Duplicate (page "dup") asks for the same three things as before, in the same card: Name ("You can't rename a profile later."),
+// Duplicate (page "dup") asks for the same three things as before, in the same card: Name ("You can't rename a project later."),
 // Where it runs (Box, recommended, with "Docker found" or the reason it is off; On this machine) and Workspace. It fills them from
 // the profile it copies and lists, under the card, everything else the copy will get, in the words of the read view
 // (profileedit.js pfvCopyList of profileview.js's pfvDetailView: one builder, so the list cannot drift from the page it leads
@@ -28,8 +28,8 @@
 // cdSendProfile), spawnpreview.js (pfGroups), the factory createWsPicker and the globals of app.js (api, askConfirm, profiles,
 // loadProfiles, pfSchema) are read at call time.
 
-const PFN_NAME_HINT = "You can't rename a profile later.";
-const PFN_NO_NAME = "Give the profile a name.";
+const PFN_NAME_HINT = "You can't rename a project later.";
+const PFN_NO_NAME = "Give the project a name.";
 const PFN_NO_FOLDER = "Pick the folder this project works in.";
 const PFN_COPY_NEEDS_BOX = "A private copy needs a box.";
 const PFN_FOLDER_HINT = "The folder it works in. In a box, the only place it can write.";
@@ -164,7 +164,7 @@ function pfnFolderField(rec, src, copy) {
   const v = rec.values;
   const isNew = pfvState.page === "new";
   return pfwFolderBox(rec, {
-    errKey: pfnFolderKey(copy), label: isNew ? "Folder" : "Workspace", hint: isNew ? [] : [pfnFolderHint(src, copy)], placeholder: PFN_FOLDER_PLACEHOLDER,
+    errKey: pfnFolderKey(copy), label: "Folder", hint: isNew ? [] : [pfnFolderHint(src, copy)], placeholder: PFN_FOLDER_PLACEHOLDER,
     onPick: (path) => {
       v.folder = path;
       if (isNew) {
@@ -331,7 +331,7 @@ function pfnDraw(rec, c) {
   title.append(h1);
   main.append(title);
   // New project is one field and says nothing under its title (mock-D8); a copy says what it is.
-  if (dup) main.append(pfvMk("p", "page-desc", "A new profile with the same settings as " + src.name + ". Give it a name and check the rest."));
+  if (dup) main.append(pfvMk("p", "page-desc", "A new project with the same settings as " + src.name + ". Give it a name and check the rest."));
   // The head ends as every Settings head does, Esc ✕ (the page has no other way to close, and the first-run New profile page is the only page
   // there is); it has no action of its own (Create is in the card's foot), so there is no divider before it.
   const acts = pfvMk("div", "page-actions");
@@ -613,7 +613,7 @@ function pfvNextSteps(rv) {
   const wrap = pfvMk("div", "pfv-next");
   wrap.setAttribute("role", "status");
   const head = pfvMk("div", "pfv-next-head");
-  head.append(pfvMk("p", "pfv-next-p", pfvEditCtx().boxAvailable || host ? "Profile created. It can start sessions now." : "Profile created."));
+  head.append(pfvMk("p", "pfv-next-p", pfvEditCtx().boxAvailable || host ? "Project created. It can start sessions now." : "Project created."));
   wrap.append(head);
   if (pfvState.createdBy === "dup") return wrap;
   head.append(pfvMk("span", "pfv-next-h", "Next, if this agent needs them"));

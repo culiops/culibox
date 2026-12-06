@@ -1649,7 +1649,7 @@
     #pf-copy-err { overflow-wrap: anywhere; }
     .pf-check { display: flex; align-items: center; gap: 8px; }
     /* The AWS block is greyed with the rest of the editor's .off controls when
-       the host tier (or a lock) closes it; the hint says why. */
+       a lock closes it (a Host project is offered it); the lock line says why. */
     #pf-awsc-block { margin-top: 14px; }
     #pf-awsc-block > .flab { display: block; margin-bottom: 6px; }
     #pf-awsc-note, #pf-awsc-none, #pf-awsc-manage { margin: 0 0 8px; }
@@ -1672,7 +1672,7 @@
       .pf-sumbox .pf-btns .btn, .pf-confirm .pf-btns .btn { flex: 1 1 100%; min-height: var(--tap); }
     }
     /* The GitHub block sits beside the AWS one and is closed by the same rules
-       (lock, host tier). Owner rows reuse .frow/.fcol, so they stack on a phone
+       (the lock only). Owner rows reuse .frow/.fcol, so they stack on a phone
        with the rest of the editor. */
     #pf-gh-block { margin-top: 14px; }
     #pf-gh-block > .flab { display: block; margin-bottom: 6px; }
@@ -2954,7 +2954,7 @@
       #settings-modal:not(.as-page) #vmfolders .vmf-asktitle { display: block; }
       #settings-modal:not(.as-page) #vmfolders .vmf-fieldbox > .dlg-err { color: var(--danger); }
       #spawn input.is-invalid { border-color: var(--danger); }
-      /* The reach box ("This agent will be able to", #143): what reachRows says, as a card like the sheet's other blocks. The same
+      /* The reach box ("What it gets", #143): what reachRows says, as a card like the sheet's other blocks. The same
          .sr-* classes as desktop.css's reach box, which has its own rules (desktop.css's .sr-* rules); keep the two in step. Only
          tokens the phone has (the desktop-only --red, --sp-*, --t-* do not exist here and would silently drop the declaration),
          so literal px. An empty box draws no card. */

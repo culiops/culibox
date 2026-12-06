@@ -107,7 +107,7 @@ test("pfvMoreMenu: the kit menu, exactly Duplicate…, a separator and a red Del
   assert.deepStrictEqual(wrap.children.map((c) => c.tag), ["button", "div"]);
   assert.strictEqual(pop.className, "menu", "the kit's .menu, not the page's own popover");
   assert.strictEqual(pop.getAttribute("role"), "menu");
-  assert.strictEqual(pop.getAttribute("aria-label"), "agent-box profile actions");
+  assert.strictEqual(pop.getAttribute("aria-label"), "agent-box actions");
   assert.strictEqual(pop.hidden, true);
   assert.deepStrictEqual(pop.children.map((c) => [c.tag, c.className, c.getAttribute("role")]), [
     ["button", "menu-item", "menuitem"],

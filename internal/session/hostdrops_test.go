@@ -347,7 +347,7 @@ func TestHostSpawnResolverErrorsBlockAfterAck(t *testing.T) {
 
 func TestHostSpawnBoxOnlyLockBeatsAck(t *testing.T) {
 	l := boundDropsLauncher([]string{"sh", "-c", "sleep 30"}, config.RuntimeBox)
-	l.hostBlock = "this profile is set to box only"
+	l.hostBlock = "this project is set to never run on Host"
 	h := newDropsHarness(t, l)
 	spec := hostSpec(t)
 	spec.HostDropsAck = true
@@ -355,7 +355,7 @@ func TestHostSpawnBoxOnlyLockBeatsAck(t *testing.T) {
 	if err == nil {
 		t.Fatal("the box_only lock was lifted by the ack")
 	}
-	if !errors.Is(err, box.ErrUnboxableWorkspace) || !strings.Contains(err.Error(), "set to box only") {
+	if !errors.Is(err, box.ErrUnboxableWorkspace) || !strings.Contains(err.Error(), "set to never run on Host") {
 		t.Fatalf("err = %v, want the lock refusal", err)
 	}
 	h.untouched(t)

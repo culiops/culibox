@@ -722,7 +722,7 @@ test("a hidden lk-warn is not drawn: display flex must not beat the hidden attri
 });
 
 test("CD_BODY says the files and branch stay, when branches are written into .git, and that merging is opt-in", () => {
-  assert.strictEqual(CD_BODY, "The agent works on its own copy of the repo. Your files and checked-out branch are not touched. About 10 seconds after each agent turn, CuliBox adds or updates box/<branch> branches in your repo's .git for you to review. It does not merge them unless you turn that on in the profile.");
+  assert.strictEqual(CD_BODY, "The agent works on its own copy of the repo. Your files and checked-out branch are not touched. About 10 seconds after each agent turn, CuliBox adds or updates box/<branch> branches in your repo's .git for you to review. It does not merge them unless you turn that on in the project.");
 });
 
 test("the dialog's repo line is plain English", () => {

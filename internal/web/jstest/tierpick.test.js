@@ -173,8 +173,8 @@ test("tierPreselect: clone at its repo or clone dir, else host if saved so, else
 
 test("tierCloneState: unavailable, no setup, another repo", () => {
   const o = { cwd: "/home/u/other", home, short };
-  assert.strictEqual(tierCloneState({ ...o, profile: plain }).why, "This profile has no clone setup (Settings ⚙ › profile › Workspace).");
-  assert.strictEqual(tierCloneState({ ...o, profile: clone }).why, "This profile's clone setup is for ~/repo.");
+  assert.strictEqual(tierCloneState({ ...o, profile: plain }).why, "This project has no private-copy setup (Settings ⚙ › project › Folder).");
+  assert.strictEqual(tierCloneState({ ...o, profile: clone }).why, "This project's private copy is of ~/repo.");
   assert.strictEqual(tierCloneState({ ...o, profile: clone, cloneUnavailable: "clone mode needs git 2.40" }).why, "Clone mode needs git 2.40.");
   assert.deepStrictEqual(tierCloneState({ ...o, profile: clone, cwd: "/home/u/repo" }), { ok: true, why: "" });
   assert.strictEqual(tierCloneState({ ...o, profile: clone }).ok, false);
@@ -234,7 +234,7 @@ test("in place on a git repo is disabled with the line 'A git repo boxes as a pr
   // Any disabled card's line is its reason with a full stop: no clone setup, a blocked Host.
   const nc = tierModel({ profile: plain, cwd: "/home/u/x", home, short });
   assert.strictEqual(nc.cards[1].disabled, true);
-  assert.strictEqual(flat(nc.cards[1].line), "This profile has no clone setup (Settings ⚙ › profile › Workspace).");
+  assert.strictEqual(flat(nc.cards[1].line), "This project has no private-copy setup (Settings ⚙ › project › Folder).");
   const hb = tierModel({ profile: bound, cwd: "/home/u/x", home, short });
   assert.strictEqual(flat(hb.cards[2].line), "This profile has credential bindings (AWS sandbox, GitHub), so it runs only in a box.");
   assert.strictEqual(hb.host.uses.length, 0, "a blocked Host says nothing about what it uses");
@@ -401,7 +401,7 @@ test("renderTierPick draws three cards, the pick checked, a disabled card with i
   assert.ok(hasClass(cards[0], "on"));
   // the clone card is disabled too: this profile has no clone setup
   assert.strictEqual(cards[1].attrs["aria-disabled"], "true");
-  assert.strictEqual(cards[1].querySelector(".tp-l").textContent, "This profile has no clone setup (Settings ⚙ › profile › Workspace).");
+  assert.strictEqual(cards[1].querySelector(".tp-l").textContent, "This project has no private-copy setup (Settings ⚙ › project › Folder).");
   assert.strictEqual(cards[1].querySelectorAll(".tp-why").length, 0);
 });
 
@@ -1240,7 +1240,7 @@ test("tierVmFetch: an exception from renderTierPick is not swallowed as a failed
 test("openSpawnDialog takes a cwd-only prefill without the missing-profile toast", () => {
   const body = appFnSrc("openSpawnDialog");
   const cwdOnly = body.indexOf("!prefill.agent");
-  const toast = body.indexOf("showToast('Profile \"'");
+  const toast = body.indexOf("showToast('\"' + prefill.agent");
   assert.ok(cwdOnly > 0, "a branch on !prefill.agent");
   assert.ok(cwdOnly < toast, "before the missing-profile toast");
   assert.match(body.slice(cwdOnly, toast), /setSpawnCwd\(prefill\.cwd, prefill\.source \|\| ""\)/);
@@ -1337,7 +1337,7 @@ test("a profile with a copy for another repo: the clone card converts, and the d
   // Not a git folder: as before, the card is off with its reason.
   const plainDir = tierModel({ profile: clone, cwd: "/home/u/other", home, picked: "", short, git: null });
   assert.strictEqual(plainDir.cards[1].disabled, true);
-  assert.strictEqual(plainDir.cards[1].why, "This profile's clone setup is for ~/repo.");
+  assert.strictEqual(plainDir.cards[1].why, "This project's private copy is of ~/repo.");
   assert.strictEqual(plainDir.pick, "box");
 });
 

@@ -218,7 +218,7 @@ test("table mode: a refused Delete keeps the confirmation, shows why, and re-ena
   await new Promise((r) => setImmediate(r));
   assert.strictEqual(p.box.reloaded, 0);
   assert.strictEqual(go.disabled, false);
-  assert.match(tb.querySelector(".confirm").querySelector(".ent-err").textContent, /Used by profile ops/);
+  assert.match(tb.querySelector(".confirm").querySelector(".ent-err").textContent, /Used by project ops/);
   assert.strictEqual(tb.querySelectorAll("tr.ctab-x").length, 1, "the row stays while the confirmation is open");
 });
 
@@ -336,7 +336,7 @@ test("AWS table: a refused Delete keeps the confirmation, shows why, and re-enab
   await settle();
   assert.strictEqual(p.box.reloaded, 0);
   assert.strictEqual(go.disabled, false);
-  assert.match(tb.querySelector(".confirm").querySelector(".ent-err").textContent, /Used by profile ops/);
+  assert.match(tb.querySelector(".confirm").querySelector(".ent-err").textContent, /Used by project ops/);
   assert.strictEqual(tb.querySelectorAll("tr.ctab-x").length, 1);
 });
 
@@ -1845,7 +1845,7 @@ test("framed AWS add: the crumb and intro are the header, the form stays in the 
   assert.strictEqual(opts.host.querySelector("p.intro"), null);
   const tick = opts.host.querySelectorAll("p.hint").find((h) => h.textContent.startsWith("Tick several"));
   assert.ok(tick, "the mockup's line");
-  assert.strictEqual(tick.textContent, "Tick several to create several. Each one you save joins this profile as an unsaved row.");
+  assert.strictEqual(tick.textContent, "Tick several to create several. Each one you save joins this project as an unsaved row.");
   assert.strictEqual(tick.hidden, true, "with no row there is the flow's own 'Tick a profile above' line instead");
   const ticks = opts.host.querySelectorAll("input").filter((i) => i.type === "checkbox");
   ticks[0].checked = true; ticks[0].onchange();
@@ -3280,7 +3280,7 @@ test("Use in project: the button opens one panel that reads the profiles, lists 
   assert.strictEqual(b.getAttribute("aria-label"), "Use in project… sandbox");
   assert.ok(b.parent.parent.cells && b.parent.parent.cells.indexOf(b.parent) === 4, "in the Used by cell");
   b.onclick();
-  assert.match(usePanel(p).textContent, /Loading profiles/, "drawn at once, before the list answers");
+  assert.match(usePanel(p).textContent, /Loading projects/, "drawn at once, before the list answers");
   await settle();
   const panel = usePanel(p);
   assert.strictEqual(panel.querySelector("p").textContent, "Use sandbox in a project");
@@ -3385,12 +3385,12 @@ test("Use in project: with no profile that can take it the panel says where to m
   const p = usePage({}, null, { list: [USE_PROFILES[2]] });
   useBtn(p).onclick();
   await settle();
-  assert.ok(usePanel(p).textContent.includes("No editable Box profile yet. Create one in Settings › Profiles."));
+  assert.ok(usePanel(p).textContent.includes("No project you can edit yet. Create one in Settings › Projects."));
   assert.strictEqual(panelBtn(p, "Add to project").disabled, true);
   const none = usePage({}, null, { list: [] });
   useBtn(none).onclick();
   await settle();
-  assert.ok(usePanel(none).textContent.includes("No editable Box profile yet."));
+  assert.ok(usePanel(none).textContent.includes("No project you can edit yet."));
 });
 
 // --- #414 D9: the first credential asks which recent websites to keep, inside the drawer ---------------------------------------
@@ -3538,7 +3538,7 @@ test("Use in project: a profile list that cannot be read is said, and Cancel clo
   const p = usePage({}, null, { list: () => { throw new Error("Failed to fetch"); } });
   useBtn(p).onclick();
   await settle();
-  assert.strictEqual(usePanel(p).querySelector(".ent-err").textContent, "Could not load the profiles: Failed to fetch");
+  assert.strictEqual(usePanel(p).querySelector(".ent-err").textContent, "Could not load the projects: Failed to fetch");
   assert.strictEqual(usePanel(p).querySelectorAll("select").length, 0);
   panelBtn(p, "Cancel").onclick();
   assert.strictEqual(usePanel(p), null);

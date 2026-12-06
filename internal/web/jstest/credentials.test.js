@@ -134,7 +134,7 @@ test("credRoleName is the part after role/ in an ARN", () => {
 test("value rows: referenced-by and updated text", () => {
   assert.strictEqual(valueRefsText([]), "nothing");
   assert.strictEqual(valueRefsText(["static_tokens/sentry"]), "token sentry");
-  assert.strictEqual(valueRefsText(["github_apps/bot", "accounts/coding.token_secret", "agents/ops.secrets"]), "GitHub App bot, account coding, profile ops");
+  assert.strictEqual(valueRefsText(["github_apps/bot", "accounts/coding.token_secret", "agents/ops.secrets"]), "GitHub App bot, account coding, project ops");
   assert.strictEqual(valueRefsText(["something/else"]), "something/else");
   assert.strictEqual(valueUpdatedText("2026-10-14T09:00:00Z"), "2026-10-14");
   assert.strictEqual(valueUpdatedText(null), "");
@@ -289,7 +289,7 @@ test("awsErrText: rate limit, no broker, exists, in_use, plain", () => {
   assert.match(awsErrText({ status: 409, code: "no_broker", message: "x" }), /no AWS signer/i);
   assert.match(awsErrText({ status: 409, code: "exists", message: "dup" }), /already exists/);
   assert.match(awsErrText({ status: 409, code: "seed", message: "x" }), /config\.json/);
-  assert.strictEqual(awsErrText({ status: 409, code: "in_use", message: "x", body: { used_by: ["p1", "p2"] } }), "Used by profile p1, p2. Remove it there first.");
+  assert.strictEqual(awsErrText({ status: 409, code: "in_use", message: "x", body: { used_by: ["p1", "p2"] } }), "Used by project p1, p2. Remove it there first.");
   assert.strictEqual(awsErrText({ status: 400, message: "bad region" }), "bad region");
   assert.strictEqual(awsErrText(null), "Something went wrong");
 });
@@ -448,8 +448,8 @@ test("credErrText: specific refusals read in words, the server's sentence otherw
   assert.match(credErrText({ status: 409, code: "store_missing", message: "x" }, "token"), /not created yet/);
   assert.strictEqual(credErrText({ status: 413, message: "the value is larger than 64 KiB" }, "value"), "the value is larger than 64 KiB");
   assert.strictEqual(credErrText({ status: 409, code: "in_use", message: "x", body: { used_by: ["static_tokens/sentry", "agents/p.secrets"] } }, "value"),
-    "Still used by token sentry, profile p. Remove those first.");
-  assert.strictEqual(credErrText({ status: 409, code: "in_use", message: "x", body: { used_by: ["p1"] } }, "token"), "Used by profile p1. Remove it there first.");
+    "Still used by token sentry, project p. Remove those first.");
+  assert.strictEqual(credErrText({ status: 409, code: "in_use", message: "x", body: { used_by: ["p1"] } }, "token"), "Used by project p1. Remove it there first.");
   assert.strictEqual(credErrText({ status: 400, message: "the value is empty" }, "token"), "the value is empty");
   assert.strictEqual(credErrText(null, "token"), "Something went wrong");
 });
@@ -993,7 +993,7 @@ test("Add GitHub offers a token or an App side by side", () => {
   assert.deepStrictEqual(GH_ROUTE_CHOICES.map((c) => c.id), ["pat", "app"]);
   assert.deepStrictEqual(GH_ROUTE_CHOICES.map((c) => c.title), ["Personal access token \u2014 simple", "GitHub App \u2014 safer"]);
   assert.strictEqual(GH_ROUTE_CHOICES[0].line, "One token you create on github.com. The agent can read it; it is long-lived and not revoked when the session ends.");
-  assert.strictEqual(GH_ROUTE_CHOICES[1].line, "CuliBox mints 1-hour tokens limited to each profile's repositories and permissions. A few more minutes to set up.");
+  assert.strictEqual(GH_ROUTE_CHOICES[1].line, "CuliBox mints 1-hour tokens limited to each project's repositories and permissions. A few more minutes to set up.");
 });
 
 test("the PAT suggestion names the minimal fine-grained setup, and the N3 warning is unchanged", () => {

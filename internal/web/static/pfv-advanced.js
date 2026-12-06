@@ -50,16 +50,16 @@ function pfaBaseLine(base, bin) {
   return [PFA_BASE_LINES[base] + (base === "inherit" && isClaudeBinName(bin) ? PFA_INHERIT_CLAUDE : "")];
 }
 const PFA_ARGS_HINT = "One per line.";
-const PFA_ENV_HINT = "Variables are saved as plain text in the profile. Put a token in Credentials instead.";
+const PFA_ENV_HINT = "Variables are saved as plain text in the project. Put a token in Credentials instead.";
 const PFA_ENV_NONE_BOX = "None. The agent gets the box's minimal environment.";
 const PFA_ENV_NONE_HOST = "None added on top of the starting environment.";
-const PFA_SECRET_NO_SOURCE = "No secret source is configured, so a session with this profile will refuse to start. Use a service token instead.";
+const PFA_SECRET_NO_SOURCE = "No secret source is configured, so a session with this project will refuse to start. Use a service token instead.";
 // On a profile that does not run in a box a token binding needs runtime "box" (config/statictoken.go validateTokens), which the save of
 // one sends along (profileform.js pfAutoBox, #414 D2), so the pointer to a service token says what it means. c.tier is the tier a save
 // writes (profilepage.js). Draft (#414): "set Runs in to Box" named a control that is gone.
-const PFA_SECRET_NO_SOURCE_NOT_BOX = "No secret source is configured, so a session with this profile will refuse to start. A service token needs the Box tier: adding one makes New session open on Box.";
+const PFA_SECRET_NO_SOURCE_NOT_BOX = "No secret source is configured, so a session with this project will refuse to start. A service token needs the Box tier: adding one makes New session open on Box.";
 const PFA_SECRET_PICK_LABEL = "Add a secret";
-const PFA_PICK_CLAUDE = "Pick the account this profile signs in with.";
+const PFA_PICK_CLAUDE = "Pick the account this project signs in with.";
 const PFA_PICK_TOKEN = "An API key or token for a service. It only reaches that service's hosts.";
 const PFA_PICK_TOKEN_NOT_BOX = "An API key or token for a service. It needs the Box tier.";
 

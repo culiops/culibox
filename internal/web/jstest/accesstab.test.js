@@ -1834,7 +1834,7 @@ test("refused hosts: without a box profile that has a binding the hosts show, wi
     assert.strictEqual(host.querySelectorAll(".ac-ref-row").length, 1);
     assert.strictEqual(allowBtn(host, "a.example.org"), undefined);
     const note = host.querySelector(".ac-refused .ac-ref-note");
-    assert.strictEqual(note.textContent, "Allowing a host needs a box profile with a credential binding.");
+    assert.strictEqual(note.textContent, "Allowing a website needs a project with credentials.");
     assert.ok(has(note, "t-sm", "muted"));
   }
   const ok = await mountRefused([DEN("a.example.org", 1, true)]);
@@ -1885,9 +1885,9 @@ test("refused hosts: what the profile page answers shows as one short line, 'add
     return p.box.toasts;
   };
   assert.deepStrictEqual(await say("added"), []);
-  assert.deepStrictEqual(await say("present"), [["api.example.org is already in claude's allowed hosts. Save it there if it is not saved yet.", false]]);
+  assert.deepStrictEqual(await say("present"), [["api.example.org is already in claude's websites. Save it there if it is not saved yet.", false]]);
   assert.deepStrictEqual(await say("refused"), [["Settings holds unsaved changes. Save or discard them, then open it again.", false]]);
-  assert.deepStrictEqual(await say("unavailable"), [["Could not open the claude profile here.", false]]);
+  assert.deepStrictEqual(await say("unavailable"), [["Could not open the project claude here.", false]]);
 });
 
 test("refused hosts: a long host wraps inside the confirm instead of widening its button past the card (#388)", async () => {

@@ -270,7 +270,7 @@ test("the footer's Settings words are links, plus How CuliBox works", () => {
   const { ctx, opened } = page();
   const hint = byClass(ctx.emptyFirstEl({ startTier: "box" }), "empst-hint").pop();
   assert.ok(hint.textContent.startsWith("Settings \u2192 "));
-  for (const [t, want] of [["Profiles", "settings:manage"], ["Credentials", "settings:creds"]]) {
+  for (const [t, want] of [["Projects", "settings:manage"], ["Credentials", "settings:creds"]]) {
     const b = all(hint).find((n) => n.textContent === t);
     assert.strictEqual(b.tag, "button");
     b.onclick();

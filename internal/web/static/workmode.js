@@ -35,7 +35,7 @@ function wmCardState(o) {
     return {
       copyDisabled: true,
       copyReason: "Not available on this instance: " + x.unavailable + ".",
-      hint: copy ? "Private copies are not available on this instance (" + x.unavailable + "). Sessions of this profile will not start." : "",
+      hint: copy ? "Private copies are not available on this instance (" + x.unavailable + "). Sessions of this project will not start." : "",
     };
   }
   return { copyDisabled: x.locked === true, copyReason: "", hint: "" };

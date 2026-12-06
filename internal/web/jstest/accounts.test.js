@@ -104,7 +104,7 @@ test("acctLoginProfile prefers the bare claude profile, else any unpinned claude
 });
 
 test("acctLoginProfile skips a profile that may not run on the host", () => {
-  const locked = "this profile is set to box only";
+  const locked = "this project is set to never run on Host";
   assert.equal(acctLoginProfile([{ name: "claude", claude: true, host_block: locked }, { name: "c2", claude: true }]).name, "c2");
   assert.equal(acctLoginProfile([{ name: "claude", claude: true, host_block: "x" }, { name: "c2", claude: true, host_block: "y" }]), null);
 });

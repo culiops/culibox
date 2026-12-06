@@ -59,7 +59,7 @@ function notHomeLine(st) {
 function notHomeReasonText(nh) {
   const b = "box/" + ((nh && nh.branch) || "");
   switch (nh && nh.reason) {
-    case "off": return b + " was not brought home: auto-return is off for this profile";
+    case "off": return b + " was not brought home: auto-return is off for this project";
     case "not-ff": return b + " on the host has commits this branch lacks";
     case "checked-out": return b + " is checked out in your repo, so it did not move";
     case "refused": return "the host refused the history of " + b;

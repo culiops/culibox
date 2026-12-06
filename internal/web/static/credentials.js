@@ -22,7 +22,7 @@ const CRED_STORE_FIRST = "Create the encrypted store first. The value is stored 
 // The two ways to give a box GitHub, side by side under "Add GitHub".
 const GH_ROUTE_CHOICES = [
   { id: "pat", title: "Personal access token \u2014 simple", line: "One token you create on github.com. The agent can read it; it is long-lived and not revoked when the session ends." },
-  { id: "app", title: "GitHub App \u2014 safer", line: "CuliBox mints 1-hour tokens limited to each profile's repositories and permissions. A few more minutes to set up." },
+  { id: "app", title: "GitHub App \u2014 safer", line: "CuliBox mints 1-hour tokens limited to each project's repositories and permissions. A few more minutes to set up." },
 ];
 
 const GH_PAT_SUGGESTION = 'Suggested: a fine-grained token with only the repositories you need \u00b7 Contents: Read and write \u00b7 Pull requests: Read and write \u00b7 Metadata: Read. Avoid Administration and "All repositories". Add Workflows only if the agent must change CI files.';
@@ -474,7 +474,7 @@ const CRED_REF_PREFIXES = [
   [/^static_tokens\/(.+)$/, "token "],
   [/^github_apps\/(.+)$/, "GitHub App "],
   [/^accounts\/(.+)\.token_secret$/, "account "],
-  [/^agents\/(.+)\.secrets$/, "profile "],
+  [/^agents\/(.+)\.secrets$/, "project "],
 ];
 
 // valueRefsText: what reads a stored value, in words. An unknown shape is shown as is.
@@ -935,7 +935,7 @@ function awsErrText(e) {
   if (e.code === "seed") return "That name belongs to an entry in config.json.";
   if (e.code === "in_use") {
     const by = e.body && Array.isArray(e.body.used_by) ? e.body.used_by.filter(Boolean) : [];
-    return "Used by profile " + (by.length ? by.join(", ") : "(unknown)") + ". Remove it there first.";
+    return "Used by project " + (by.length ? by.join(", ") : "(unknown)") + ". Remove it there first.";
   }
   return e.message || "Something went wrong";
 }
@@ -1127,7 +1127,7 @@ function credErrText(e, noun) {
     const b = e.body || {};
     const by = (Array.isArray(b.used_by) ? b.used_by : Array.isArray(b.by) ? b.by : []).filter(Boolean);
     if (noun === "value") return "Still used by " + valueRefsText(by) + ". Remove those first.";
-    return "Used by profile " + (by.length ? by.join(", ") : "(unknown)") + ". Remove it there first.";
+    return "Used by project " + (by.length ? by.join(", ") : "(unknown)") + ". Remove it there first.";
   }
   return e.message || "Something went wrong";
 }
@@ -2329,7 +2329,7 @@ function awsPaintFlow() {
   f.rowsEmpty = awsEl("p", "hint", "Tick a profile above to set up a connection for it.");
   if (framed) {
     // The mockup's line under the head: what ticking several does, and where each connection goes.
-    f.rowsTick = awsEl("p", "hint", "Tick several to create several. Each one you save joins this profile as an unsaved row.");
+    f.rowsTick = awsEl("p", "hint", "Tick several to create several. Each one you save joins this project as an unsaved row.");
     rsec.append(rh, f.rowsTick, f.rowsHost, f.rowsEmpty);
   } else {
     rsec.append(rh, f.rowsHost, f.rowsEmpty);
@@ -3619,7 +3619,7 @@ function credUseOpen(entry, tb, btn) {
     credUsePaint();
   }, (e) => {
     if (credUse !== st) return;
-    st.msg = "Could not load the profiles: " + ((e && e.message) || "Something went wrong");
+    st.msg = "Could not load the projects: " + ((e && e.message) || "Something went wrong");
     credUsePaint();
   });
 }
@@ -3753,13 +3753,13 @@ function credUseNodes(entry, st) {
     return out;
   }
   if (!st.profiles) {
-    if (!st.msg) out.push(credEl("p", "hint", "Loading profiles\u2026"));
+    if (!st.msg) out.push(credEl("p", "hint", "Loading projects\u2026"));
     btns.appendChild(cancel);
     out.push(msg, btns);
     return out;
   }
   const choices = credUseChoices(st.profiles, entry);
-  if (!choices.some((c) => c.ok)) out.push(credEl("p", "hint", "No editable Box profile yet. Create one in Settings \u203a Profiles."));
+  if (!choices.some((c) => c.ok)) out.push(credEl("p", "hint", "No project you can edit yet. Create one in Settings \u203a Projects."));
   const lab = credEl("label", "flab", "Project");
   lab.htmlFor = "cred-use-pick";
   const sel = document.createElement("select");

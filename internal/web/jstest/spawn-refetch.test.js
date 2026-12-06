@@ -40,7 +40,7 @@ test("openSpawnDialog is async and refetches profiles before opening", () => {
 test("openSpawnDialog says so when the refresh failed, and clears it otherwise", () => {
   const { text } = body("openSpawnDialog");
   const open = text.indexOf('openDialog("spawn-modal")');
-  const err = text.search(/setDialogError\("spawn-modal",\s*fresh\s*\?\s*""\s*:\s*"Could not refresh profiles/);
+  const err = text.search(/setDialogError\("spawn-modal",\s*fresh\s*\?\s*""\s*:\s*"Could not refresh projects/);
   assert.ok(err > open, 'setDialogError("spawn-modal", …) must follow openDialog');
   assert.match(text, /showing the settings loaded earlier\. Reopen to retry\./);
 });

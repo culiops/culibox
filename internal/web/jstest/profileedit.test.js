@@ -506,7 +506,7 @@ test("the client's GitHub permission lists are the server's", () => {
 
 test("save error 409 profile_changed is stale", () => {
   const body = { error: "this profile was changed after you opened it (another tab, another device or a restart); nothing was saved", code: "profile_changed" };
-  assert.deepStrictEqual(pfvSaveError(409, body), { kind: "stale", block: "", field: "", text: "This profile changed elsewhere" });
+  assert.deepStrictEqual(pfvSaveError(409, body), { kind: "stale", block: "", field: "", text: "This project changed elsewhere" });
   // gone is only ever the boolean true (profilerev.go writeSaveErr); anything else is a changed profile.
   for (const gone of [false, "true", 1, undefined, null]) assert.strictEqual(pfvSaveError(409, Object.assign({ gone }, body)).kind, "stale", String(gone));
 });
@@ -515,7 +515,7 @@ test("save error 409 profile_changed with gone is its own kind, not stale", () =
   // What the server sends for a profile deleted after the page opened it.
   const body = { error: "this profile no longer exists (it was deleted after you opened it); nothing was saved", code: "profile_changed", gone: true };
   const e = pfvSaveError(409, body);
-  assert.deepStrictEqual(e, { kind: "gone", block: "", field: "", text: "This profile was deleted elsewhere" });
+  assert.deepStrictEqual(e, { kind: "gone", block: "", field: "", text: "This project was deleted elsewhere" });
   // Only a 409 profile_changed can be gone.
   assert.strictEqual(pfvSaveError(400, { error: "x", gone: true }).kind, "block");
   assert.strictEqual(pfvSaveError(409, { error: "x", code: "profile_exists", gone: true }).kind, "block");
@@ -695,7 +695,7 @@ test("no known refusal class shows a key, an underscore, an index or a quote", (
     }
   }
   assert.ok(n >= 15);
-  for (const text of ["This profile changed elsewhere", "This profile was deleted elsewhere"]) assert.ok(!/[\[\]_"]/.test(text));
+  for (const text of ["This project changed elsewhere", "This project was deleted elsewhere"]) assert.ok(!/[\[\]_"]/.test(text));
 });
 
 test("save error recognises a class by the field as well as the sentence", () => {

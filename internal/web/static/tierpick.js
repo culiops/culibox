@@ -8,7 +8,7 @@
 
 const TP_KEYS = ["box", "clone", "host"];
 
-const TP_NO_CLONE = "This profile has no clone setup (Settings ⚙ › profile › Workspace).";
+const TP_NO_CLONE = "This project has no private-copy setup (Settings ⚙ › project › Folder).";
 const TP_VM_LINE = "Box VM is stopped; starting it takes about a minute.";
 // A git repo boxes only as a private copy (#371): the in-place card says so, and the clone card makes the copy first.
 const TP_GIT_COPY = "A git repo boxes as a private copy";
@@ -172,7 +172,7 @@ function tierCloneState(o) {
   if (tierGitRepo(o.git)) return { ok: true, why: "", convert: true };
   if (!p.clone_of) return { ok: false, why: TP_NO_CLONE };
   const short = typeof o.short === "function" ? o.short : (x) => x;
-  return { ok: false, why: "This profile's clone setup is for " + short(p.clone_of) + "." };
+  return { ok: false, why: "This project's private copy is of " + short(p.clone_of) + "." };
 }
 
 // tierPreselect: the card the profile and workspace point at, before any fallback (spec §5): a clone profile whose repo

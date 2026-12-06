@@ -49,7 +49,7 @@ test("label: empty, singular, plural, and the error-only label", () => {
 test("reason text: one line per known reason, naming box/<branch>", () => {
   const r = (reason) => notHomeReasonText({ branch: "feat", reason });
   assert.strictEqual(r("not-ff"), "box/feat on the host has commits this branch lacks");
-  assert.strictEqual(r("off"), "box/feat was not brought home: auto-return is off for this profile");
+  assert.strictEqual(r("off"), "box/feat was not brought home: auto-return is off for this project");
   assert.strictEqual(r("checked-out"), "box/feat is checked out in your repo, so it did not move");
   assert.strictEqual(r("refused"), "the host refused the history of box/feat");
   assert.strictEqual(r("too-large"), "box/feat is too large to bring home automatically");

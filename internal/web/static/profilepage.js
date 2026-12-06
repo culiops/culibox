@@ -237,7 +237,7 @@ function pfvRenderNav() {
         b.setAttribute("title", "Defined in config.json (read-only)");
         b.append(pfvLockIcon(), pfvMk("span", "pfv-sr", "read-only, "));
       }
-      if (p.host_block) b.append(pfvMk("span", "pfv-ni-boxonly", "box only"));
+      if (p.host_block) b.append(pfvMk("span", "pfv-ni-boxonly", "Never run on Host"));
       b.onclick = () => pfvSwitch(p.name);
       return b;
     };
@@ -297,7 +297,7 @@ function pfvMoreMenu(name, desk) {
   btn.append(pfvDotsIcon());
   const pop = pfvMk("div", "menu");
   pop.setAttribute("role", "menu");
-  pop.setAttribute("aria-label", name + " profile actions");
+  pop.setAttribute("aria-label", name + " actions");
   pop.hidden = true;
   const dup = kitMenuButton("Duplicate…", "duplicate", false, () => { pfvMenuClose(true); return pfvDuplicate(); });
   const rm = desk === true
@@ -428,7 +428,7 @@ function pfvDrawScope(r, known, o) {
 
 // A domain row on a profile with no credential binding: the box already reaches any public host, so it does nothing (the same rule
 // as the server's save warning, config.go AgentConfig.EgressWarning).
-const PFV_DOMAIN_NO_EFFECT = "This has no effect until the profile holds cloud access or a token: without one the box already reaches any public host.";
+const PFV_DOMAIN_NO_EFFECT = "This has no effect until the project holds cloud access or a token: without one the box already reaches any public host.";
 // A domain on a project that is not saved as Box: the server takes egress_allow only with runtime "box", set explicitly
 // (config/github.go validateEgressPolicy), so the save sends Box with it (profileform.js pfAutoBox, #414 D2) and the line says so
 // beforehand. Draft (#414, R21): the old line said the save is refused, which is no longer true.
@@ -560,7 +560,7 @@ function pfvDrawBody(b, known, rec) {
   // The Claude login line of a project whose box has no login: the paste, in place (#384), at the end of the line. The slot holds
   // boxlogin.js' form; the project is not written (the paste stores a token and remembers the account for its next New session only).
   if (b.tokenAction) {
-    const line = Array.from(body.children).find((n) => hasPfvCls(n, "pfv-main"));
+    const line = Array.from(body.children).find((n) => pfvHasCls(n, "pfv-main"));
     const link = pfvDrawLink("Paste a token", "pfv-token");
     const slot = pfvMk("div", "pfv-token-slot");
     link.onclick = () => boxLoginMount(slot, { rememberFor: pfvState.name, onSaved: () => pfvRender(), onCancel: () => slot.replaceChildren() });
@@ -571,8 +571,8 @@ function pfvDrawBody(b, known, rec) {
   return body;
 }
 
-// hasPfvCls: the node wears class `cls` (a node of this page: its className is the one source).
-const hasPfvCls = (n, cls) => !!n && typeof n.className === "string" && n.className.split(/\s+/).includes(cls);
+// pfvHasCls: the node wears class `cls` (a node of this page: its className is the one source).
+const pfvHasCls = (n, cls) => !!n && typeof n.className === "string" && n.className.split(/\s+/).includes(cls);
 
 // pfvDrawAccess: the Access block's body (spec §8, mock-D4): a row per kind (Cloud, GitHub, Tokens, Websites, Folders it can read),
 // each grant one line: its name, its tag, then what it can do, or "Not found in Credentials" in red with Remove (the server refuses
@@ -1086,7 +1086,7 @@ const PFV_FIELD_ROW = [
   [/^tokens\[(\d+)\]/, "Token"], [/^github\.owners\[(\d+)\]/, "GitHub"],
 ];
 const PFV_EGRESS_WARNING = /^egress_allow and egress_open apply only to a profile with a credential binding/;
-const PFV_EGRESS_WORDS = "Network settings apply only to a profile that holds cloud access or a token; without one the box already reaches any public host.";
+const PFV_EGRESS_WORDS = "Network settings apply only to a project that holds cloud access or a token; without one the box already reaches any public host.";
 
 let pfvUid = 0;
 
@@ -1313,7 +1313,7 @@ async function pfvLeaveGuard(action) {
   if (verdict === "refuse") { pfvNudge(); return false; }
   const ok = await askConfirm({
     title: "Discard unsaved changes?",
-    body: pfvState.page !== "" ? "The new profile has not been created. Leaving drops what you typed." : 'The changes to "' + pfvState.name + '" have not been saved. Leaving drops them.',
+    body: pfvState.page !== "" ? "The new project has not been created. Leaving drops what you typed." : 'The changes to "' + pfvState.name + '" have not been saved. Leaving drops them.',
     confirmLabel: "Discard",
     cancelLabel: "Keep editing",
     danger: true,
@@ -1895,7 +1895,7 @@ function pfvTopKids(rec) {
   const t = rec.top;
   if (t) {
     const p = topErr(t.text);
-    const link = t.kind === "stale" ? ["Reload", pfvReload] : t.kind === "gone" ? ["Show another profile", pfvLeaveGone] : t.kind === "repair" ? ["Show", () => pfvShowBlock(t.target)] : null;
+    const link = t.kind === "stale" ? ["Reload", pfvReload] : t.kind === "gone" ? ["Show another project", pfvLeaveGone] : t.kind === "repair" ? ["Show", () => pfvShowBlock(t.target)] : null;
     if (link) {
       const b = pfvDrawLink(link[0], "");
       b.onclick = link[1];
@@ -2126,7 +2126,7 @@ const PFV_REMOVAL_NONAME = new Map([["Websites", "CuliBox's proxy and its allowl
 // kind: a name and where it is, never a value), and the question itself last. Drawn in #ask-modal, so the classes
 // are the dialog's (ask-note, ask-list, ask-q), not the page's.
 function pfvHostConfirmNodes(name, removals, question) {
-  const out = [pfvMk("p", "ask-note", "A host profile cannot hold these, so saving also removes them from " + name + ":")];
+  const out = [pfvMk("p", "ask-note", "On Host a project cannot hold these, so saving also removes them from " + name + ":")];
   const dl = pfvMk("dl", "ask-list");
   for (const r of removals) {
     const dd = pfvMk("dd");
@@ -2454,7 +2454,7 @@ function pfvNetworkForm(rec) {
     pfvBad(rec, cb, words);
     out.push(words);
   }
-  if (v.egress_open) out.push(pfvMk("p", "pfv-consq", "The agent could then send this profile's credentials to any website. Every host it contacts is logged in Activity."));
+  if (v.egress_open) out.push(pfvMk("p", "pfv-consq", "The agent could then send this project's credentials to any website. Every host it contacts is logged in Activity."));
   return out;
 }
 
@@ -2661,7 +2661,7 @@ async function pfvReload() {
     if (!at) return;
     at.top = e && e.status === 404
       ? pfvSaveError(409, { code: "profile_changed", gone: true })
-      : { kind: "error", text: "Could not reload this profile." };
+      : { kind: "error", text: "Could not reload this project." };
     pfvPaint();
     return;
   }

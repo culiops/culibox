@@ -92,7 +92,7 @@ function cameHomeModel(d) {
   const skipped = typeof d.skipped === "number" && d.skipped > 0 ? d.skipped : 0;
   return {
     title: CAME_HOME_TITLE,
-    note: error ? "" : "box/* branches in " + d.repo + " with commits that are not on " + base + ". Review them in your repo. CuliBox does not merge them unless this profile merges work home.",
+    note: error ? "" : "box/* branches in " + d.repo + " with commits that are not on " + base + ". Review them in your repo. CuliBox does not merge them unless this project merges work home.",
     rows,
     merged: merged.length
       ? { text: cameHomePlural(merged.length, " box/* branch is", " box/* branches are") + " already on " + base + ".", prune: typeof d.prune === "string" ? d.prune : "" }

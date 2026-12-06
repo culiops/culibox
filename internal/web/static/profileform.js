@@ -25,7 +25,7 @@ function editorState(view) {
 // stale, so the editor says so before sending).
 function saveTarget(selected, formName, existing) {
   if (selected) return { method: "PUT", name: selected };
-  if ((existing || []).includes(formName)) return { error: 'A profile named "' + formName + '" already exists. Pick another name.' };
+  if ((existing || []).includes(formName)) return { error: 'A project named "' + formName + '" already exists. Pick another name.' };
   return { method: "POST" };
 }
 
@@ -69,8 +69,8 @@ function containmentConfirm(tier, name) {
 // Settings form (deleteProfile) alike. Resolves true only when Delete is chosen.
 function deleteProfileAsk(name) {
   return askConfirm({
-    title: "Delete profile",
-    body: 'Delete the profile "' + name + '"? Running sessions are unaffected. The profile\'s saved workspace default and environment allowlist will be lost. This cannot be undone.',
+    title: "Delete project",
+    body: 'Delete the project "' + name + '"? Running sessions are unaffected. The project\'s saved folder and environment allowlist will be lost. This cannot be undone.',
     confirmLabel: "Delete",
     danger: true,
   });
@@ -314,7 +314,7 @@ function ghWriteWarning(levels, inPlace) {
   const l = levels || {};
   if (!GH_WRITABLE.some((k) => l[k] === "write")) return "";
   if (inPlace) {
-    return "Write: this profile works in your folder, but the agent can still push branches, change files and open PRs and issues on these repositories for the session's lifetime; tokens expire in 1 hour.";
+    return "Write: this project works in your folder, but the agent can still push branches, change files and open PRs and issues on these repositories for the session's lifetime; tokens expire in 1 hour.";
   }
   return "Write: the agent can push and open PRs on these repositories for the session's lifetime; tokens expire in 1 hour.";
 }
@@ -455,14 +455,14 @@ function convertConnName(profile) {
 // convertAWSConfirm: the sentence the confirm shows before converting.
 function convertAWSConfirm(profile) {
   const n = convertConnName(profile);
-  return "This creates a connection named " + n + " and points the profile at it. The next session gets a new box, and AWS_PROFILE becomes " + n + ".";
+  return "This creates a connection named " + n + " and points the project at it. The next session gets a new box, and AWS_PROFILE becomes " + n + ".";
 }
 
 // convertAWSErrText: the wording for the two refusals that are specific to a
 // convert. "" means the generic AWS-screen wording applies (awsErrText).
 function convertAWSErrText(e) {
   if (!e) return "";
-  if (e.code === "profile_changed") return "This profile changed while converting; reload and try again";
+  if (e.code === "profile_changed") return "This project changed while converting; reload and try again";
   if (e.code === "no_broker") return "AWS connections need the boxed runtime";
   return "";
 }
@@ -593,7 +593,7 @@ function staleSave(err) {
   // what each button really does.
   const gone = !!err.body && err.body.gone === true;
   const what = gone
-    ? "Duplicate saves them as a new profile, Load latest clears the form."
+    ? "Duplicate saves them as a new project, Load latest clears the form."
     : "Load latest replaces them with the saved version.";
   // The server's messages are Go error strings, which start lowercase; on the
   // banner the message opens a sentence.

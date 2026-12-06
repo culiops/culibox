@@ -21,7 +21,7 @@ const D = () => ({
 test("cameHomeModel: rows, flags, the merged line and the note", () => {
   const m = C.cameHomeModel(D());
   assert.strictEqual(m.title, "Came home");
-  assert.strictEqual(m.note, "box/* branches in /r with commits that are not on main. Review them in your repo. CuliBox does not merge them unless this profile merges work home.");
+  assert.strictEqual(m.note, "box/* branches in /r with commits that are not on main. Review them in your repo. CuliBox does not merge them unless this project merges work home.");
   assert.strictEqual(m.rows.length, 1);
   const r = m.rows[0];
   assert.deepStrictEqual([r.name, r.aheadText, r.flaggedText], ["box/feat", "2 commits not on main", "1 file flagged"]);

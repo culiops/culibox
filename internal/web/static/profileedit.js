@@ -92,9 +92,9 @@ const PFE_HOST_KIND = new Map([
   ["box_only", "Never run on Host"],
 ]);
 
-const PFE_STALE_TEXT = "This profile changed elsewhere";
-const PFE_GONE_TEXT = "This profile was deleted elsewhere";
-const PFE_SAVE_FAILED = "Could not save this profile.";
+const PFE_STALE_TEXT = "This project changed elsewhere";
+const PFE_GONE_TEXT = "This project was deleted elsewhere";
+const PFE_SAVE_FAILED = "Could not save this project.";
 // Draft (#414): the way out of a private copy is More settings' "How it works on the folder" now (it was the Workspace block).
 const PFE_HOST_REFUSAL = "A private copy needs a box. In More settings, choose 'Work in this folder' first.";
 // ghFormError's sentence for a binding with no permission ticked (profileform.js; a test pins them equal).
@@ -543,7 +543,7 @@ function pfeFieldText(field, sentence) {
 
 // pfvSaveError: what a refused save means for the page. status and body are the
 // response's (body the parsed JSON, {error, code?, field?, gone?}).
-//   kind "stale"  409 profile_changed: the block says "This profile changed elsewhere"
+//   kind "stale"  409 profile_changed: the block says "This project changed elsewhere"
 //                 with Reload
 //   kind "gone"   409 profile_changed with gone (the profile was deleted meanwhile):
 //                 there is nothing to reload, so the page offers something else

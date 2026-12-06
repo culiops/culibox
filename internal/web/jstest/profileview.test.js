@@ -291,7 +291,7 @@ test("boxes unavailable on a box profile is an error line with the reason, under
     "/home/you/work/payments-api",
     "New session opens on: Box · in place (automatic)",
     "Boxes are unavailable on this machine: Docker is not installed.",
-    "Sessions with this profile can't start until Docker is installed.",
+    "Sessions of this project can't start until Docker is installed.",
   ]);
   assert.strictEqual(folder.tone, "error");
   assert.strictEqual(folder.toneAt, 2, "only the sentence that names the problem is red");
@@ -302,10 +302,10 @@ test("boxes unavailable on a box profile is an error line with the reason, under
   assert.deepStrictEqual(byId(noLayer, "network").lines, byId(pfvDetailView(awsIn()), "network").lines);
   const colima = byId(pfvReadView(awsIn({ boxRuntime: "", boxUnavailableReason: "colima is not installed" })), "folder");
   assert.strictEqual(colima.lines[2], "Boxes are unavailable on this machine: colima is not installed.");
-  assert.strictEqual(colima.lines[3], "Sessions with this profile can't start until colima is installed.");
+  assert.strictEqual(colima.lines[3], "Sessions of this project can't start until colima is installed.");
   const doctor = byId(pfvReadView(awsIn({ boxRuntime: "", boxUnavailableReason: "run `culibox doctor` for details" })), "folder");
   assert.strictEqual(doctor.lines[2], "Boxes are unavailable on this machine: run `culibox doctor` for details.");
-  assert.strictEqual(doctor.lines[3], "Sessions with this profile can't start until boxes are available.");
+  assert.strictEqual(doctor.lines[3], "Sessions of this project can't start until boxes are available.");
   assert.strictEqual(doctor.tone, "error");
   // An older server sends no reason: the sentence still stands, without a clause after it.
   const none = byId(pfvReadView(awsIn({ boxRuntime: "", boxUnavailableReason: "" })), "folder");
@@ -337,18 +337,18 @@ test("boxes unavailable on a profile that names no tier says its sessions start 
   assert.strictEqual(noTier("").lines[3], "Until boxes are available, sessions start on this machine, uncontained.");
   // The instance's own default_runtime: box is a tier a session of this profile asks for, and with no box layer that is refused.
   const asked = (runtimeAsked, reason) => byId(pfvReadView(awsIn({ boxRuntime: "", boxUnavailableReason: reason, view: { ...unnamedView, runtime_asked: runtimeAsked }, doc: unnamedDoc })), "folder").lines[3];
-  assert.strictEqual(asked("box", "Docker is not installed"), "Sessions with this profile can't start until Docker is installed.");
-  assert.strictEqual(asked("box", "colima is not installed"), "Sessions with this profile can't start until colima is installed.");
-  assert.strictEqual(asked("box", "run `culibox doctor` for details"), "Sessions with this profile can't start until boxes are available.");
+  assert.strictEqual(asked("box", "Docker is not installed"), "Sessions of this project can't start until Docker is installed.");
+  assert.strictEqual(asked("box", "colima is not installed"), "Sessions of this project can't start until colima is installed.");
+  assert.strictEqual(asked("box", "run `culibox doctor` for details"), "Sessions of this project can't start until boxes are available.");
   assert.strictEqual(asked("", "Docker is not installed"), "Until it is, sessions start on this machine, uncontained.", "nothing asked: an older server, or no default_runtime");
   assert.strictEqual(asked(undefined, "Docker is not installed"), "Until it is, sessions start on this machine, uncontained.");
   // The stored profile comes first: a stored host or box tier is not the default's to change.
   const hostDoc = { ...unnamedDoc, runtime: "host" };
   const storedHost = byId(pfvReadView(awsIn({ boxRuntime: "", boxUnavailableReason: "Docker is not installed", view: { ...awsOpsView, runtime: "host", runtime_asked: "host" }, doc: hostDoc })), "folder");
   assert.strictEqual(storedHost.lines.length, 3, "a host profile gets no box consequence at all: its folder, where New session opens, and the reason");
-  assert.strictEqual(byId(pfvReadView(awsIn({ boxRuntime: "", boxUnavailableReason: "Docker is not installed", view: { ...awsOpsView, runtime_asked: "" } })), "folder").lines[3], "Sessions with this profile can't start until Docker is installed.", "a stored box is named whatever the row says");
+  assert.strictEqual(byId(pfvReadView(awsIn({ boxRuntime: "", boxUnavailableReason: "Docker is not installed", view: { ...awsOpsView, runtime_asked: "" } })), "folder").lines[3], "Sessions of this project can't start until Docker is installed.", "a stored box is named whatever the row says");
   // A stored box tier is a named one: today's sentence stays.
-  assert.strictEqual(byId(pfvReadView(awsIn({ boxRuntime: "", boxUnavailableReason: "Docker is not installed" })), "folder").lines[3], "Sessions with this profile can't start until Docker is installed.");
+  assert.strictEqual(byId(pfvReadView(awsIn({ boxRuntime: "", boxUnavailableReason: "Docker is not installed" })), "folder").lines[3], "Sessions of this project can't start until Docker is installed.");
 });
 
 // A readable folder and a private copy only work in a box: a session that asks for no tier is refused for either when there is no
@@ -361,7 +361,7 @@ test("boxes unavailable on a profile that names no tier but holds a readable fol
   const bareView = { ...awsOpsView };
   delete bareView.context_paths;
   const line = (view, doc, reason) => byId(pfvReadView(awsIn({ boxRuntime: "", boxUnavailableReason: reason || "Docker is not installed", view, doc })), "folder").lines[3];
-  const CANT = "Sessions with this profile can't start until Docker is installed.";
+  const CANT = "Sessions of this project can't start until Docker is installed.";
   const SPAWNS = "Until it is, sessions start on this machine, uncontained.";
   const folders = ["/home/you/other-repo/docs"];
   const repo = "/home/you/work/k8s-gitops";
@@ -375,8 +375,8 @@ test("boxes unavailable on a profile that names no tier but holds a readable fol
   assert.strictEqual(line(bareView, { ...bare, clone_of: repo }), CANT);
   assert.strictEqual(line({ ...bareView, clone_of: "  " }, { ...bare, clone_of: "" }), SPAWNS, "a blank copy source is no copy");
   // The reason's wording still shapes the sentence.
-  assert.strictEqual(line({ ...bareView, context_paths: folders }, bare, "colima is not installed"), "Sessions with this profile can't start until colima is installed.");
-  assert.strictEqual(line({ ...bareView, clone_of: repo }, bare, "run `culibox doctor` for details"), "Sessions with this profile can't start until boxes are available.");
+  assert.strictEqual(line({ ...bareView, context_paths: folders }, bare, "colima is not installed"), "Sessions of this project can't start until colima is installed.");
+  assert.strictEqual(line({ ...bareView, clone_of: repo }, bare, "run `culibox doctor` for details"), "Sessions of this project can't start until boxes are available.");
   // A profile that stores host is not a box profile at all: it gets no consequence line.
   assert.strictEqual(byId(pfvReadView(awsIn({ boxRuntime: "", boxUnavailableReason: "Docker is not installed", view: { ...bareView, runtime: "host" }, doc: { ...bare, runtime: "host" } })), "folder").lines.length, 3, "its folder, where New session opens, and the reason: no consequence");
 });
@@ -397,7 +397,7 @@ test("no box layer: the network block reads the posture the profile will have", 
   for (const only of [{ aws_connections: ["prod-read"] }, { github_owners: ["culiops"] }, { tokens: ["sentry-staging"] }, { aws_inline: { name: "legacy" } }]) {
     const lines = noLayer({ ...unbound, ...only });
     assert.strictEqual(lines[0], "Internet only through CuliBox's proxy, HTTPS to hostnames");
-    assert.match(lines[1], /^Because this profile holds cloud access and tokens/, JSON.stringify(only));
+    assert.match(lines[1], /^Because this project holds cloud access and tokens/, JSON.stringify(only));
   }
   // A host profile's Network section reads as a box would, layer or not.
   assert.strictEqual(byId(pfvDetailView(hostIn({ boxRuntime: "" })), "network").lines[0], "Any public website over HTTPS, through CuliBox's proxy");
@@ -428,7 +428,7 @@ test("a box layer whose daemon cannot be used says why, on a box profile and qui
     "/home/you/work/payments-api",
     "New session opens on: Box · in place (automatic)",
     "Boxes can't start right now: Docker is not running.",
-    "Sessions with this profile can't start until that is fixed.",
+    "Sessions of this project can't start until that is fixed.",
   ]);
   assert.strictEqual(box.tone, "error");
   assert.strictEqual(box.toneAt, 2);
@@ -437,9 +437,9 @@ test("a box layer whose daemon cannot be used says why, on a box profile and qui
   assert.ok(!host.tone, "a host profile does not need a box: muted, never red");
   // An unclassified failure is not refused at spawn (only the two named ones are): the consequence is softer.
   const other = byId(pfvReadView(awsIn({ boxRuntime: "runc", boxDaemonReason: "run `culibox doctor` for details" })), "folder");
-  assert.deepStrictEqual(other.lines.slice(2), ["Boxes can't start right now: run `culibox doctor` for details.", "Sessions with this profile may fail to start."]);
+  assert.deepStrictEqual(other.lines.slice(2), ["Boxes can't start right now: run `culibox doctor` for details.", "Sessions of this project may fail to start."]);
   const denied = byId(pfvReadView(awsIn({ boxRuntime: "runc", boxDaemonReason: "no permission to use Docker" })), "folder");
-  assert.strictEqual(denied.lines[3], "Sessions with this profile can't start until that is fixed.");
+  assert.strictEqual(denied.lines[3], "Sessions of this project can't start until that is fixed.");
   // The daemon answering, an older server, and no layer at all keep today's lines.
   for (const over of [{ boxDaemonReason: "" }, {}, { boxDaemonReason: undefined }]) {
     const ok = byId(pfvReadView(awsIn({ boxRuntime: "runc", ...over })), "folder");
@@ -635,7 +635,7 @@ test("Agent block: never says a box uses ~/.claude", () => {
   let b = agent({}, { account: "default", state: "none" });
   assert.strictEqual(b.lines[1], H + " In a box: no token yet; the box asks you to log in, and that login stays in that box.");
   assert.strictEqual(b.tokenAction, true);
-  assert.strictEqual(agent({}, { account: "default", state: "token" }).lines[1], H + " In a box: the Claude token from this profile's secrets.");
+  assert.strictEqual(agent({}, { account: "default", state: "token" }).lines[1], H + " In a box: the Claude token from this project's secrets.");
   assert.strictEqual(agent({}, { account: "claude-box", state: "token" }).lines[1], H + " In a box: the claude-box account's setup-token, your last pick in New session.");
   assert.strictEqual(agent({}, { account: "default", state: "locked" }).lines[1], H + " In a box: its setup-token, once the store is unlocked.");
   assert.strictEqual(agent({}, null).lines[1], H);
@@ -845,7 +845,7 @@ test("Folder: the server's next step replaces the 'can't start until' tail, and 
   const next = "Docker was not found when CuliBox started. Install Docker Engine, run `culibox box setup`, then restart CuliBox: `culibox service restart`.";
   const runs = (o) => pfvReadView(awsIn({ boxRuntime: "", boxUnavailableReason: "Docker is not installed", ...o })).blocks[0].lines;
   assert.deepStrictEqual(runs({ boxNextStep: next }).slice(2), ["Boxes are unavailable on this machine: Docker is not installed.", next]);
-  assert.strictEqual(runs({})[3], "Sessions with this profile can't start until Docker is installed.");
+  assert.strictEqual(runs({})[3], "Sessions of this project can't start until Docker is installed.");
   for (const absent of [undefined, ""]) assert.strictEqual(runs({ boxNextStep: absent })[3], runs({})[3]);
   assert.strictEqual(pfvUnavailable("Docker is not installed", false, next).consequence, "Until it is, sessions start on this machine, uncontained.", "not refused: the consequence is about where it runs, unchanged");
   // the quiet host branch never takes it
@@ -855,7 +855,7 @@ test("Folder: the server's next step replaces the 'can't start until' tail, and 
   const dn = "Start the Docker service (for example `sudo systemctl start docker`).";
   const daemon = (r, n) => pfvReadView(awsIn({ boxDaemonReason: r, boxNextStep: n })).blocks[0].lines;
   assert.deepStrictEqual(daemon("Docker is not running", dn).slice(2), ["Boxes can't start right now: Docker is not running.", dn]);
-  assert.strictEqual(daemon("Docker is not running", "")[3], "Sessions with this profile can't start until that is fixed.");
-  assert.strictEqual(daemon("run `culibox doctor` for details", dn)[3], "Sessions with this profile may fail to start.");
+  assert.strictEqual(daemon("Docker is not running", "")[3], "Sessions of this project can't start until that is fixed.");
+  assert.strictEqual(daemon("run `culibox doctor` for details", dn)[3], "Sessions of this project may fail to start.");
 });
 

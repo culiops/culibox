@@ -399,14 +399,14 @@ function accDenyConfirm(host, profile, done) {
   open.type = "button";
   open.onclick = async () => {
     done(null);
-    if (typeof pfvAllowHost !== "function") { showToast("The profile page is not available here.", { error: true }); return; }
+    if (typeof pfvAllowHost !== "function") { showToast("The project page is not available here.", { error: true }); return; }
     try {
       // "added" needs no word: the new row is on screen. The others would otherwise be silent.
       const said = await pfvAllowHost(profile, host);
-      if (said === "present") showToast(host + " is already in " + profile + "'s allowed hosts. Save it there if it is not saved yet.");
+      if (said === "present") showToast(host + " is already in " + profile + "'s websites. Save it there if it is not saved yet.");
       else if (said === "refused") showToast("Settings holds unsaved changes. Save or discard them, then open it again.");
-      else if (said === "unavailable") showToast("Could not open the " + profile + " profile here.");
-    } catch (e) { showToast(e && e.message ? e.message : "Could not open the profile.", { error: true }); }
+      else if (said === "unavailable") showToast("Could not open the project " + profile + " here.");
+    } catch (e) { showToast(e && e.message ? e.message : "Could not open the project.", { error: true }); }
   };
   acts.append(cancel, open);
   ask.appendChild(acts);

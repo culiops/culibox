@@ -883,7 +883,7 @@ function pfcReachRows(rec, c, list) {
 const pfcReachPick = (off, needsBox) => ({
   title: "Folders and websites", note: "", items: [
     { title: "Folder it can read", kind: "folder", sub: PFC_FOLDER_PICK, add: { kind: "folder" } },
-    { title: "Domain it can reach", kind: "domain", sub: off ? PFC_DOMAIN_PICK + ". It has no effect until the profile holds cloud access or a token." : needsBox ? PFC_DOMAIN_PICK + ". " + PFC_DOMAIN_NEEDS_BOX : PFC_DOMAIN_PICK, add: { kind: "domain" } },
+    { title: "Domain it can reach", kind: "domain", sub: off ? PFC_DOMAIN_PICK + ". It has no effect until the project holds cloud access or a token." : needsBox ? PFC_DOMAIN_PICK + ". " + PFC_DOMAIN_NEEDS_BOX : PFC_DOMAIN_PICK, add: { kind: "domain" } },
   ],
 });
 
@@ -1002,7 +1002,7 @@ async function pfvConvertAws() {
         return false;
       }
     }
-    return pfcAfterConvert(name, "Converted to the connection " + String(res && res.connection) + ". The profile now uses it; the next session gets a new box.");
+    return pfcAfterConvert(name, "Converted to the connection " + String(res && res.connection) + ". The project now uses it; the next session gets a new box.");
   } finally {
     pfcConverting = false;
   }
@@ -1025,7 +1025,7 @@ async function pfcAfterConvert(name, line) {
     pfvRender();
   } catch (e) {
     if (pfvState.name === name) {
-      pfvState.errors = ["Converted, but reloading the profile failed: " + e.message];
+      pfvState.errors = ["Converted, but reloading the project failed: " + e.message];
       pfvRender();
     }
   }

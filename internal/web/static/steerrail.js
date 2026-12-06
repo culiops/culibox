@@ -195,10 +195,10 @@ function policyRow(s) {
   }
   if (c.reason === "shared_box") {
     const what = held.concat(c.held_open ? ["open"] : []);
-    parts.push("held back: " + (what.length ? what.join(", ") : "part of the profile's policy") +
-      " \u2014 another profile shares this box; applies when its sessions end, or on a new session");
+    parts.push("held back: " + (what.length ? what.join(", ") : "part of the project's policy") +
+      " \u2014 another project shares this box; applies when its sessions end, or on a new session");
   } else if (c.reason === "profile_gone") {
-    parts.push("profile removed or no longer boxed: only the binding's own hosts apply");
+    parts.push("project removed or no longer boxed: only the binding's own hosts apply");
   }
   if (!parts.length) return null;
   return {
@@ -206,7 +206,7 @@ function policyRow(s) {
     v: parts.join(" \u00b7 "),
     wrap: true,
     chip: added.length || (c.open && c.open_changed) ? "v warn" : undefined,
-    title: "The profile's egress settings changed while this session runs. The proxy applies them from the next connection.",
+    title: "The project's egress settings changed while this session runs. The proxy applies them from the next connection.",
   };
 }
 

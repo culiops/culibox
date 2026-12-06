@@ -37,7 +37,7 @@ const DK_FOREIGN_PATH_LABEL = "Choose another folder for Desk";
 const DK_NAME_SEEN_KEY = "agent-box:deskNameSeen:";
 
 const dkText = (v) => (typeof v === "string" ? v.trim() : "");
-const dkGone = (name) => "One-click profile " + (dkText(name) || "(unnamed)") + " no longer exists; choose one in Settings › Profiles";
+const dkGone = (name) => "One-click start " + (dkText(name) || "(unnamed)") + " no longer exists; choose one in Settings › Projects";
 const dkShortDefault = (p) => (typeof shortPath === "function" ? shortPath(p) : p);
 
 // dkButtonModel: what every Desk button shows.
@@ -97,7 +97,7 @@ function dkNameNotice(desk, store) {
   } catch (_) {
     return "";
   }
-  return "You already had a profile named desk, so CuliBox's Desk profile is called " + name + ".";
+  return "You already had a project named desk, so CuliBox's Desk project is called " + name + ".";
 }
 
 // dkStartLabel: the words of a Desk command that is not the button itself (Welcome, the palette).
@@ -320,7 +320,7 @@ function dkResetOutcome(e) {
 function dkResetAsk(name) {
   return askConfirm({
     title: "Reset Desk",
-    body: 'Reset the profile "' + name + '" to its defaults? Your changes to it (tier, model, effort, account, permission mode, network and readable folders) are dropped, so it runs in a box again. Its folder and credentials never change. Running sessions are unaffected.',
+    body: 'Reset the project "' + name + '" to its defaults? Your changes to it (tier, model, effort, account, permission mode, network and readable folders) are dropped, so it runs in a box again. Its folder and credentials never change. Running sessions are unaffected.',
     confirmLabel: "Reset",
     danger: true,
   });
@@ -446,7 +446,7 @@ async function dkSaveOneClick(body) {
     dkDesk = await dkPutOneClick(api, body);
     showToast(body.profile ? "The Desk button now starts " + body.profile + "." : "The Desk button starts Desk again.");
   } catch (e) {
-    showToast("Could not change the one-click profile: " + e.message, { error: true });
+    showToast("Could not change the one-click project: " + e.message, { error: true });
   }
   for (const slot of [document.getElementById("pf-oneclick"), document.getElementById("pfv-oneclick")]) if (slot) slot.dataset.key = "";
   dkPaint();

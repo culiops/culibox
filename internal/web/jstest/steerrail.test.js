@@ -330,10 +330,10 @@ test("policyRow: a narrowing names what was removed and the tunnels it closed, w
 
 test("policyRow: a hold says what the box holds back and why", () => {
   const r = policyRow({ egress_change: { open: false, held: ["pypi.org"], held_open: true, reason: "shared_box" } });
-  assert.strictEqual(r.v, "held back: pypi.org, open \u2014 another profile shares this box; applies when its sessions end, or on a new session");
+  assert.strictEqual(r.v, "held back: pypi.org, open \u2014 another project shares this box; applies when its sessions end, or on a new session");
   assert.strictEqual(r.chip, undefined);
   const g = policyRow({ egress_change: { at: "2026-11-24T09:05:00Z", removed: ["pypi.org"], open: false, reason: "profile_gone" } });
-  assert.ok(g.v.endsWith("profile removed or no longer boxed: only the binding's own hosts apply"), g.v);
+  assert.ok(g.v.endsWith("project removed or no longer boxed: only the binding's own hosts apply"), g.v);
 });
 
 // bundle_drops: what the config bundle left out of a box. The toast is a glance,
