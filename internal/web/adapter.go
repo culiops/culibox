@@ -64,15 +64,15 @@ func (a ManagerService) Answer(id, choice, askSHA256 string) error {
 	return a.M.Answer(id, choice, askSHA256)
 }
 
-func (a ManagerService) Restart(id string) (session.Info, error) {
-	s, err := a.M.Restart(id)
+func (a ManagerService) Restart(id, actor string) (session.Info, error) {
+	s, err := a.M.Restart(id, actor)
 	if err != nil {
 		return session.Info{}, err
 	}
 	return s.Info(), nil
 }
 
-func (a ManagerService) ReopenStopped() (int, error) { return a.M.ReopenStopped() }
+func (a ManagerService) ReopenStopped(actor string) (int, error) { return a.M.ReopenStopped(actor) }
 
 func (a ManagerService) ReopenState() session.ReopenStatus { return a.M.ReopenState() }
 

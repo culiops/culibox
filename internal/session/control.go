@@ -90,16 +90,21 @@ const resumeSkippedNote = "the previous conversation is not in this box's home"
 // companion shells: a stopped shell is restarted under the new parent, a live or
 // ended one is re-pointed at it. A stopped shell whose parent is stopped is
 // refused (ErrParentStopped) when restarted alone.
-func (m *Manager) Restart(id string) (*Session, error) {
-	return m.restart(id, "")
+//
+// actor is who asked for the restart, as the audit names it ("web" for the
+// signed-in browser, "bearer" for a token; "" means "web"): the new session's
+// spawn_env row carries it, while its host_own_login row keeps naming whoever
+// chose the machine login.
+func (m *Manager) Restart(id, actor string) (*Session, error) {
+	return m.restart(id, "", actor)
 }
 
 // restart is Restart; a non-empty parentOverride replaces the session's
 // ParentID in the new session's spec (a shell coming back under its restarted
 // parent) and lifts the ErrParentStopped refusal, which only guards a shell
 // restarted by itself.
-func (m *Manager) restart(id, parentOverride string) (*Session, error) {
-	ns, _, err := m.restartCounted(id, parentOverride)
+func (m *Manager) restart(id, parentOverride, actor string) (*Session, error) {
+	ns, _, err := m.restartCounted(id, parentOverride, actor)
 	return ns, err
 }
 
@@ -108,7 +113,7 @@ func (m *Manager) restart(id, parentOverride string) (*Session, error) {
 type carried struct{ reopened, failed int }
 
 // restartCounted is restart, also answering for the stopped shells it brought back.
-func (m *Manager) restartCounted(id, parentOverride string) (*Session, carried, error) {
+func (m *Manager) restartCounted(id, parentOverride, actor string) (*Session, carried, error) {
 	m.mu.Lock()
 	s := m.sessions[id]
 	var bin, acct string
@@ -180,6 +185,10 @@ func (m *Manager) restartCounted(id, parentOverride string) (*Session, carried, 
 			ownActor = s.hostOwnActor
 		}
 	}
+	// A record from before the chooser was kept has none: the spawn's default.
+	if len(ownLogin) > 0 && ownActor == "" {
+		ownActor = "web"
+	}
 	ns, err := m.Spawn(launcher.SpawnSpec{
 		Agent: s.Agent, Name: name, Cwd: s.Cwd, Runtime: s.Runtime, Options: opts, Account: acct,
 		Resume: resumeFor(s.Runtime, bin, sid, s.Exclusive), ParentID: parent, Clone: clone,
@@ -191,7 +200,9 @@ func (m *Manager) restartCounted(id, parentOverride string) (*Session, carried, 
 		// The recorded list is sent as the explicit choice, never as "pick for
 		// me" (D8, #414): a session the server defaulted keeps what it used,
 		// whatever this machine's logins are now, so a restart never flips it.
-		HostOwnLogin: ownLogin, HostOwnLoginDefault: false, Actor: ownActor,
+		HostOwnLogin: ownLogin, HostOwnLoginDefault: false, OwnLoginActor: ownActor,
+		// The audit names the restart's caller; the machine-login row, its chooser.
+		Actor: actor,
 		// A login session restarts as one, in the same account folder (#384).
 		Login: s.Login,
 	})
@@ -218,7 +229,7 @@ func (m *Manager) restartCounted(id, parentOverride string) (*Session, carried, 
 	}
 	var kids carried
 	if wasStopped {
-		kids = m.carryShellsTo(id, ns.ID)
+		kids = m.carryShellsTo(id, ns.ID, actor)
 	}
 	m.mu.Lock()
 	backend := m.backend
@@ -278,7 +289,7 @@ func (m *Manager) parentNotLiveLocked(s *Session) bool {
 // under m.mu and acted on after it is released: restart takes it again. A shell
 // that fails keeps its error (setReopenFailed) and is counted in the result. At
 // shutdown no shell is restarted: it is only re-pointed.
-func (m *Manager) carryShellsTo(oldParent, newParent string) (n carried) {
+func (m *Manager) carryShellsTo(oldParent, newParent, actor string) (n carried) {
 	type child struct {
 		id      string
 		s       *Session
@@ -303,7 +314,7 @@ func (m *Manager) carryShellsTo(oldParent, newParent string) (n carried) {
 	})
 	for _, k := range kids {
 		if k.stopped && !m.shuttingDown.Load() {
-			_, err := m.restart(k.id, newParent)
+			_, err := m.restart(k.id, newParent, actor)
 			switch {
 			case err == nil:
 				n.reopened++

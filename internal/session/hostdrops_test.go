@@ -157,7 +157,7 @@ type dropsHarness struct {
 	path  string
 }
 
-func newDropsHarness(t *testing.T, l dropsLauncher) *dropsHarness {
+func newDropsHarness(t *testing.T, l launcher.Builder) *dropsHarness {
 	t.Helper()
 	m := NewManager(l, nil, 1<<16, time.Minute)
 	h := &dropsHarness{m: m, boxes: &fakeBoxes{}, hooks: &fakeBrokerHooks{}, eg: &fakeEgressHooks{},
@@ -404,7 +404,7 @@ func TestRestartHostSessionOfBoundProfile(t *testing.T) {
 	if !slices.Equal(old.HostDropped, nodeDropped) {
 		t.Fatalf("old HostDropped = %q", old.HostDropped)
 	}
-	ns, err := h.m.Restart(old.ID)
+	ns, err := h.m.Restart(old.ID, "")
 	if err != nil {
 		t.Fatalf("a host session of a bound profile did not restart: %v", err)
 	}
@@ -418,7 +418,7 @@ func TestRestartHostSessionOfBoundProfile(t *testing.T) {
 func TestRestartBoxSessionStaysBox(t *testing.T) {
 	h := newDropsHarness(t, boundDropsLauncher([]string{"sh", "-c", "exit 0"}, config.RuntimeBox))
 	old := exitedSession(t, h.m, launcher.SpawnSpec{Agent: "p", Cwd: t.TempDir()})
-	ns, err := h.m.Restart(old.ID)
+	ns, err := h.m.Restart(old.ID, "")
 	if err != nil {
 		t.Fatal(err)
 	}

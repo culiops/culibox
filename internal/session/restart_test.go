@@ -145,7 +145,7 @@ func TestRestartRespawnsWithTheSameSpec(t *testing.T) {
 	old.claudeSessionID = "abcd-1234"
 	old.mu.Unlock()
 
-	ns, err := m.Restart(old.ID)
+	ns, err := m.Restart(old.ID, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -174,10 +174,10 @@ func TestRestartRefusesLiveAndUnknown(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = m.Kill(s.ID) })
-	if _, err := m.Restart(s.ID); !errors.Is(err, ErrNotExited) {
+	if _, err := m.Restart(s.ID, ""); !errors.Is(err, ErrNotExited) {
 		t.Fatalf("live: err=%v want ErrNotExited", err)
 	}
-	if _, err := m.Restart("nope-1"); !errors.Is(err, ErrNoSession) {
+	if _, err := m.Restart("nope-1", ""); !errors.Is(err, ErrNoSession) {
 		t.Fatalf("unknown: err=%v want ErrNoSession", err)
 	}
 }
@@ -193,7 +193,7 @@ func TestRestartTwiceStartsOneReplacement(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			if ns, err := m.Restart(old.ID); err == nil {
+			if ns, err := m.Restart(old.ID, ""); err == nil {
 				mu.Lock()
 				wins++
 				mu.Unlock()
@@ -284,7 +284,7 @@ func TestRestartBoxedResumesWhenTranscriptPresent(t *testing.T) {
 	old.mu.Unlock()
 	writeTx(t, boxHome, cwd, "abcd-1234", "hello", time.Now())
 
-	ns, err := m.Restart(old.ID)
+	ns, err := m.Restart(old.ID, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -309,7 +309,7 @@ func TestRestartBoxedStartsFreshWhenTranscriptMissing(t *testing.T) {
 	writeTx(t, boxHome, cwd, "other-1", "x", time.Now())
 	writeTx(t, boxHome, filepath.Join(cwd, "elsewhere"), "abcd-1234", "x", time.Now())
 
-	ns, err := m.Restart(old.ID)
+	ns, err := m.Restart(old.ID, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -342,7 +342,7 @@ func TestRestartBoxedDoesNotTrustASymlinkedTranscript(t *testing.T) {
 	if err := os.Symlink(target, filepath.Join(dir, "abcd-1234.jsonl")); err != nil {
 		t.Fatal(err)
 	}
-	ns, err := m.Restart(old.ID)
+	ns, err := m.Restart(old.ID, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -362,7 +362,7 @@ func TestRestartBoxedWithoutStateDirStartsFresh(t *testing.T) {
 	old.mu.Lock()
 	old.claudeSessionID = "abcd-1234"
 	old.mu.Unlock()
-	ns, err := m.Restart(old.ID)
+	ns, err := m.Restart(old.ID, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -442,7 +442,7 @@ func TestRestartBoxedDropsResumeDespiteDashDashInWrapperPrefix(t *testing.T) {
 		// /usr/bin/env -- <real wrapped argv...>: env accepts "--", so it still runs.
 		return append([]string{w[0], "--"}, w[1:]...)
 	}})
-	ns, err := m.Restart(old.ID)
+	ns, err := m.Restart(old.ID, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -484,7 +484,7 @@ func TestRestartBoxedFailsClosedWhenWrapperTailIsNotTheAgentArgv(t *testing.T) {
 	m.SetBoxes(wrapShapeBoxes{fb, func(w []string) []string {
 		return append(slices.Clone(w), "extra-trailing-arg")
 	}})
-	if _, err := m.Restart(old.ID); err == nil {
+	if _, err := m.Restart(old.ID, ""); err == nil {
 		t.Fatal("restart must fail when the drop cannot be done safely")
 	}
 	if wraps, releases, _ := fb.counts(); wraps != 2 || releases != 2 {
@@ -661,7 +661,7 @@ func TestRestartKeepsHistory(t *testing.T) {
 	m.noteClaudeSessionID(old, old.ID, "aaaa-1")
 	m.noteClaudeSessionID(old, old.ID, "bbbb-2")
 
-	ns, err := m.Restart(old.ID)
+	ns, err := m.Restart(old.ID, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -684,7 +684,7 @@ func TestRestartOfAnIncompleteSessionStaysIncomplete(t *testing.T) {
 	old.costComplete = false
 	old.mu.Unlock()
 
-	ns, err := m.Restart(old.ID)
+	ns, err := m.Restart(old.ID, "")
 	if err != nil {
 		t.Fatal(err)
 	}

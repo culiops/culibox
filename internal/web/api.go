@@ -50,10 +50,10 @@ type SessionService interface {
 	SendMessage(id, text string) error
 	Interrupt(id string) error
 	Answer(id, choice, askSHA256 string) error
-	Restart(id string) (session.Info, error)
+	Restart(id, actor string) (session.Info, error)
 	// ReopenStopped queues every stopped session for a restart and returns how
 	// many; ReopenState is the progress of that run (see session.Manager).
-	ReopenStopped() (int, error)
+	ReopenStopped(actor string) (int, error)
 	ReopenState() session.ReopenStatus
 	// BringHome starts a "now" return of a clone session's work; it returns at
 	// once (see session.Manager.BringHome). overwrite is the branches whose
@@ -508,7 +508,7 @@ func (a *API) handleReopenStopped(w http.ResponseWriter, r *http.Request) {
 		if !checkMutationGuard(w, r) {
 			return
 		}
-		n, err := a.Sessions.ReopenStopped()
+		n, err := a.Sessions.ReopenStopped(spawnActor(r))
 		switch {
 		case err == nil:
 			writeJSON(w, http.StatusAccepted, map[string]int{"queued": n})
@@ -809,7 +809,7 @@ func (a *API) handleSession(w http.ResponseWriter, r *http.Request) {
 		if !checkMutationGuard(w, r) {
 			return
 		}
-		info, err := a.Sessions.Restart(strings.TrimSuffix(id, "/restart"))
+		info, err := a.Sessions.Restart(strings.TrimSuffix(id, "/restart"), spawnActor(r))
 		switch {
 		case err == nil:
 			writeJSON(w, http.StatusCreated, info)

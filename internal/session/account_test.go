@@ -225,7 +225,7 @@ func TestRestartKeepsTheSessionsAccount(t *testing.T) {
 			}
 			l.setProfile(c.profileAfter) // the profile moves to another account
 
-			ns, err := m.Restart(old.ID)
+			ns, err := m.Restart(old.ID, "")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -400,7 +400,7 @@ func TestRestartKeepsLoginMode(t *testing.T) {
 		t.Fatal(err)
 	}
 	old := exitedSession(t, m, launcher.SpawnSpec{Agent: "claude", Account: "work", Runtime: config.RuntimeHost, Login: true})
-	ns, err := m.Restart(old.ID)
+	ns, err := m.Restart(old.ID, "")
 	if err != nil {
 		t.Fatal(err)
 	}

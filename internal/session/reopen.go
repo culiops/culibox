@@ -43,8 +43,9 @@ func (m *Manager) ReopenState() ReopenStatus {
 // top-level stopped sessions are queued: the stopped shells of a stopped parent
 // come back with it (see carryShellsTo), and ended rows are left alone. It
 // refuses while the store is locked (nothing spawned, nothing marked) and while
-// an earlier run is still going.
-func (m *Manager) ReopenStopped() (int, error) {
+// an earlier run is still going. actor is who asked, as Restart takes it: every
+// restart of the run (shells included) audits it.
+func (m *Manager) ReopenStopped(actor string) (int, error) {
 	m.mu.Lock()
 	locked := m.storeLocked
 	m.mu.Unlock()
@@ -60,6 +61,9 @@ func (m *Manager) ReopenStopped() (int, error) {
 	items := m.queueStopped()
 	if len(items) == 0 {
 		return 0, nil
+	}
+	for i := range items {
+		items[i].actor = actor
 	}
 	total := 0
 	for _, it := range items {
@@ -77,6 +81,7 @@ type reopenItem struct {
 	s       *Session
 	created time.Time
 	shells  int
+	actor   string // who asked for the run, for each restart's audit rows
 }
 
 // queueStopped marks and returns the top-level stopped sessions, oldest first.
@@ -157,7 +162,7 @@ func (m *Manager) reopenOne(it reopenItem) {
 		m.reopenSkip(it)
 		return
 	}
-	_, kids, err := m.restartCounted(it.id, "")
+	_, kids, err := m.restartCounted(it.id, "", it.actor)
 	if err == nil {
 		// The old row is gone; its flags went with it.
 		m.reopenCount(func(st *ReopenStatus) {

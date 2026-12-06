@@ -196,7 +196,7 @@ func TestRestart_KeepsTheSameName(t *testing.T) {
 	l := &ctlLauncher{argv: []string{"sh", "-c", "exit 0"}, bin: "/usr/bin/claude"}
 	m, _ := newCtlManager(t, l)
 	old := exitedSession(t, m, launcher.SpawnSpec{Agent: "claude", Name: "api", Cwd: t.TempDir()})
-	ns, err := m.Restart(old.ID)
+	ns, err := m.Restart(old.ID, "")
 	if err != nil {
 		t.Fatal(err)
 	}

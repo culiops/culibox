@@ -84,6 +84,11 @@ type SpawnSpec struct {
 	// signed-in browser, "bearer" for a token). "" means "web". Set by the web
 	// layer; the session layer's audit reads it; Build never reads it.
 	Actor string
+	// OwnLoginActor is who chose HostOwnLogin, for the host_own_login audit row
+	// and the Restart that replays it. "" means Actor. Only a Restart sets it:
+	// its Actor is the restart's caller, while the choice is the original
+	// chooser's. Build never reads it.
+	OwnLoginActor string
 	// ExtraArgs are flags the session layer adds (the boxed config bundle's).
 	// Build places them after the option flags and BEFORE the "--" that ends
 	// options — appended afterwards, they would become operands.

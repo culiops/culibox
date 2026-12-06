@@ -59,6 +59,7 @@ type mockSvc struct {
 	answerSHA        string
 	answerErr        error
 	restartID        string
+	restartActor     string
 	getAgent         string // Get's Info.Agent
 	restartInfo      session.Info
 	restartErr       error
@@ -70,6 +71,7 @@ type mockSvc struct {
 	reopenN          int
 	reopenErr        error
 	reopenCalls      int
+	reopenActor      string
 	reopenState      session.ReopenStatus
 }
 
@@ -220,12 +222,13 @@ func (m *mockSvc) Answer(id, choice, sha string) error {
 	m.answerID, m.answerChoice, m.answerSHA = id, choice, sha
 	return m.answerErr
 }
-func (m *mockSvc) Restart(id string) (session.Info, error) {
-	m.restartID = id
+func (m *mockSvc) Restart(id, actor string) (session.Info, error) {
+	m.restartID, m.restartActor = id, actor
 	return m.restartInfo, m.restartErr
 }
-func (m *mockSvc) ReopenStopped() (int, error) {
+func (m *mockSvc) ReopenStopped(actor string) (int, error) {
 	m.reopenCalls++
+	m.reopenActor = actor
 	return m.reopenN, m.reopenErr
 }
 func (m *mockSvc) ReopenState() session.ReopenStatus { return m.reopenState }
