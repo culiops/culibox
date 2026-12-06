@@ -2,6 +2,8 @@ package session
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -286,6 +288,32 @@ func TestHostNotePushLineMatchesWhatNewSessionOffers(t *testing.T) {
 		if strings.Contains(got, gone) || strings.Contains(note, gone) {
 			t.Fatalf("stale %q in %q / %q", gone, got, note)
 		}
+	}
+}
+
+// The same sentence reaches the agent from two places: this note and the git helper's stderr hint (agentbox-cred.js's
+// HOST_PUSH_POINTER). Both must end the same way, so a wording change in one cannot leave the other behind.
+func TestHostNoPushLineEndsWithTheCredHelperPointer(t *testing.T) {
+	src, err := os.ReadFile(filepath.Join("..", "broker", "agentbox-cred.js"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const start = "const HOST_PUSH_POINTER = '"
+	i := strings.Index(string(src), start)
+	if i < 0 {
+		t.Fatal("agentbox-cred.js has no HOST_PUSH_POINTER constant")
+	}
+	rest := string(src)[i+len(start):]
+	j := strings.Index(rest, "';")
+	if j < 0 {
+		t.Fatal("HOST_PUSH_POINTER does not end in ';")
+	}
+	pointer := strings.ReplaceAll(rest[:j], `\'`, "'")
+	if pointer == "" {
+		t.Fatal("empty HOST_PUSH_POINTER")
+	}
+	if got := hostNoPushLine("read"); !strings.HasSuffix(got, pointer) {
+		t.Fatalf("hostNoPushLine does not end with the helper's pointer\n line: %q\n js:   %q", got, pointer)
 	}
 }
 

@@ -499,10 +499,11 @@ When a Host session uses this machine's login for a kind (GitHub or AWS),
 CuliBox sets and strips nothing for that kind. So `osxkeychain`, a
 Keychain-backed `gh` and your `~/.aws` (SSO cache included) apply. What a
 daemon started by launchd passes to the session follows `base: login`.
-CuliBox starts from the project's binding unless it detects a login of yours:
-for GitHub a `gh` login with a `user:` in `hosts.yml`, `GH_TOKEN` or
-`GITHUB_TOKEN`, or `~/.git-credentials`; for AWS a profile in `AWS_CONFIG_FILE`
-or `~/.aws/config` (and AWS is always the binding unless you pick your login).
+Detection decides the GitHub default only. CuliBox starts GitHub on your login
+when it detects one (a `gh` login with a `user:` in `hosts.yml`, `GH_TOKEN` or
+`GITHUB_TOKEN`, or `~/.git-credentials`), and on the project's binding
+otherwise. AWS always starts on the binding, whether or not this machine has a
+profile in `AWS_CONFIG_FILE` or `~/.aws/config`, until you pick your login.
 It does not detect a GitHub credential that lives only in a git credential
 helper (Apple git's `osxkeychain`, Git Credential Manager), SSH keys, or AWS
 from environment variables or a credentials file alone. For those the default
