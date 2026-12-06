@@ -2769,11 +2769,12 @@ func (m *Manager) Spawn(spec launcher.SpawnSpec) (*Session, error) {
 		if gate || holds {
 			p, err := prepareDesk(dk, spec.Agent)
 			switch {
-			case err == nil && gate && p.HasGit:
-				// Desk never makes a .git: a boxed agent may have, and git on the
-				// host would follow its config. On either tier, as a box start
-				// is refused for a git folder anyway and points at Host.
-				return nil, desk.GitInDeskError(dk.Path())
+			case err == nil && gate && p.Git != "":
+				// Desk never makes a .git or the files of a git directory: a
+				// boxed agent may have, and git on the host would follow its
+				// config. On either tier, as a box start is refused for a git
+				// folder anyway and points at Host.
+				return nil, desk.GitInDeskError(dk.Path(), p.Git)
 			case err == nil:
 				// After the .git refusal: a boxed and a Host session never use
 				// Desk's folder at once.
@@ -2813,10 +2814,10 @@ func (m *Manager) Spawn(spec launcher.SpawnSpec) (*Session, error) {
 			// A Host session in a folder inside Desk: git there walks up to Desk's
 			// .git, so the same refusal and hold as in Desk itself. Desk is not
 			// prepared (the folder is not Desk's, and its mounts are the box's).
-			if gf, gerr := desk.GitFolder(dk.Path(), spec.Cwd, foldCase); gerr != nil {
+			if gf, ge, gerr := desk.GitFolder(dk.Path(), spec.Cwd, foldCase); gerr != nil {
 				return nil, gerr
 			} else if gf != "" {
-				return nil, desk.GitInDeskError(gf)
+				return nil, desk.GitInDeskError(gf, ge)
 			}
 			rel, herr := m.takeDeskHold(dk, deskUse{role: deskRoleHost, path: spec.Cwd})
 			if herr != nil {

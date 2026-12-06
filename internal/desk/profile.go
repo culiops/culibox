@@ -95,13 +95,20 @@ func GuidesWorkspaceError(path string) error {
 		msg: path + " is inside Desk's guides folder, which CuliBox replaces; choose another folder."}
 }
 
-// ErrGitInDesk: a spawn in Desk's folder while it holds a .git, which CuliBox
-// never makes (Prepared.HasGit).
-var ErrGitInDesk = errors.New("Desk's folder holds a .git that CuliBox did not make")
+// ErrGitInDesk: a spawn in Desk's folder while it holds a repository CuliBox
+// never makes: a .git, or the files of a git directory (a HEAD with objects, refs
+// or commondir, a bare layout; Prepared.Git).
+var ErrGitInDesk = errors.New("Desk's folder holds a git repository that CuliBox did not make")
 
-// GitInDeskError is the refusal of a spawn in Desk's folder while it holds a
-// .git; it is ErrGitInDesk and its text is a full sentence for the user.
-func GitInDeskError(path string) error {
+// GitInDeskError is the refusal of a spawn in Desk's folder (or a Host one in a
+// folder inside it) while the folder at path holds a repository; it is
+// ErrGitInDesk and its text is a full sentence for the user. entry is what was
+// found, as GitEntry says: ".git", or "HEAD" for the files of a git directory.
+func GitInDeskError(path, entry string) error {
+	if entry == "HEAD" {
+		return &deskError{kind: ErrGitInDesk,
+			msg: path + " holds the files of a git repository (HEAD with objects, refs or commondir) that CuliBox did not make. A boxed session can write them, and git on this machine would run what their config says, so CuliBox starts no session in Desk while they are there. Look at them and remove them yourself, then start again."}
+	}
 	return &deskError{kind: ErrGitInDesk,
 		msg: path + " holds a .git that CuliBox did not make. A boxed session can write one, and git on this machine would run what its config says, so CuliBox starts no session in Desk while it is there. Look at it and remove it yourself, then start again."}
 }

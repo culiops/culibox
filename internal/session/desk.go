@@ -354,7 +354,7 @@ func (m *Manager) takeDeskHold(dk DeskPrep, use deskUse) (func(), error) {
 			// A walk that failed inside the claim (a link on the path became a loop
 			// since the first look) is no Docker failure: the folder's own read says
 			// which, with its own step.
-			if _, gerr := desk.GitFolder(dk.Path(), use.path, foldCase); gerr != nil {
+			if _, _, gerr := desk.GitFolder(dk.Path(), use.path, foldCase); gerr != nil {
 				return fail(gerr)
 			}
 			return fail(desk.BoxCheckFailedError())
@@ -373,16 +373,16 @@ func (m *Manager) takeDeskHold(dk DeskPrep, use deskUse) (func(), error) {
 			return fail(desk.BoxNotOursOverDeskError())
 		}
 	}
-	// The look at .git before the claim is stale: a process left in the box may
-	// have planted one while it was stopped. After this nothing runs over the
+	// The look at .git and at the files of a git directory before the claim is
+	// stale: a process left in the box may have planted one while it was stopped. After this nothing runs over the
 	// folder, and the reservation holds off a boxed spawn until the session is
 	// published.
-	gf, gerr := desk.GitFolder(dk.Path(), use.path, foldCase)
+	gf, ge, gerr := desk.GitFolder(dk.Path(), use.path, foldCase)
 	switch {
 	case gerr != nil:
 		return fail(gerr)
 	case gf != "":
-		return fail(desk.GitInDeskError(gf))
+		return fail(desk.GitInDeskError(gf, ge))
 	}
 	return rel, nil
 }

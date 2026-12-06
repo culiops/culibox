@@ -607,7 +607,7 @@ func TestSpawnDeskWithAGitIsRefused(t *testing.T) {
 			if err := os.Mkdir(dp, 0o755); err != nil {
 				t.Fatal(err)
 			}
-			fd := &fakeDesk{path: dp, name: "desk", recorded: true, prep: desk.Prepared{HasGit: true}}
+			fd := &fakeDesk{path: dp, name: "desk", recorded: true, prep: desk.Prepared{Git: ".git"}}
 			m, boxes := deskSpawnManager(t, tier, fd)
 			_, err := m.Spawn(launcher.SpawnSpec{Agent: "desk", Cwd: dp})
 			if !errors.Is(err, desk.ErrGitInDesk) || !strings.Contains(err.Error(), dp) {
@@ -959,7 +959,7 @@ func TestDeskGitRefusalStillFirst(t *testing.T) {
 	h := newHoldSetup(t)
 	bs, err := h.boxed(t, h.dp)
 	h.live(t, bs, err)
-	h.fd.prep.HasGit = true
+	h.fd.prep.Git = ".git"
 	_, err = h.host(t, h.dp)
 	if !errors.Is(err, desk.ErrGitInDesk) || errors.Is(err, desk.ErrDeskBusy) {
 		t.Fatalf("err = %v, want desk.ErrGitInDesk only", err)
