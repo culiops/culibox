@@ -365,7 +365,7 @@ function tpReachPage(over) {
     metaLoaded: true, boxUnavailableReason: "", boxDaemonReason: "", boxNextStep: "", boxInstallUrl: "",
     accountsCache: [], awscEntries: [], stEntries: [], spawnCreds: null, bundleImports: [],
     mobileActive: (w) => Number(w) <= 700, spawnPhoneGitRepo: () => "",
-    accQualifies: () => false, spawnMCPFetch: () => null, // the left-out MCP preview (#409) is not asked here
+    accHoldsCredentials: () => false, spawnMCPFetch: () => null, // the left-out MCP preview (#409) is not asked here
   }, over));
   pg.ctx.window.innerWidth = 1280;
   pg.doc.createElement = (t) => new StrNode(t, pg.doc);

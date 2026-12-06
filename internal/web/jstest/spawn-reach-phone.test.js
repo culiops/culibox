@@ -14,7 +14,7 @@ class Node extends FakeNode {
 }
 const { copyDialogModel, cdRefusalFromCheck } = require("../static/copydialog.js");
 const { reachRows, reachSummary, reachNeedsYou, REACH_TITLE, spawnBoxGate, spawnReachNeedsBox, spawnStoreLocked } = require("../static/spawnpreview.js");
-const { accQualifies } = require("../static/accessmodel.js");
+const { accHoldsCredentials } = require("../static/accessmodel.js");
 
 const STATIC = path.join(__dirname, "..", "static");
 const read = (f) => fs.readFileSync(path.join(STATIC, f), "utf8");
@@ -159,7 +159,7 @@ function page(over) {
     spawnWsCheck: null, copyDialogModel, cdRefusalFromCheck, // spawnCopyPossible below is app.js's own, over the dialog's own verdict
     iconOf: () => "", ICON_REACH: {}, uiIcon: () => new Node("svg"),
     spawnBoxGate, spawnReachNeedsBox, REACH_TITLE, reachNeedsYou,
-    accQualifies, spawnMCPFetch: () => null, // the left-out MCP preview (#409): a test that wants it gives its own
+    accHoldsCredentials, spawnMCPFetch: () => null, // the left-out MCP preview (#409): a test that wants it gives its own
     reachSummary: (o) => { summaries.push(o); return reachSummary(o); },
     reachRows: (o) => { calls.push(o); return reachRows(o); },
   }, over));
@@ -512,6 +512,25 @@ test("no MCP row when the preview is not asked: Host, or a project with no crede
   const bare = page({ profile: { name: "bare", runtime: "box", bin: "claude" }, spawnMCPFetch: () => { seen.push("bare"); return MCP_ROWS; }, accMCPLines: () => new Node("div") });
   bare.ctx.renderSpawnReach();
   assert.deepStrictEqual(seen, []);
+});
+
+test("a project saved as Host with a credential still asks the preview when Box is picked, and Allow is offered; Host picked asks nothing (#409)", () => {
+  const asked = [];
+  const seen = [];
+  const hostSaved = { name: "work", runtime: "host", runtime_asked: "host", bin: "claude", aws_connections: ["staging"], editable: true, egress_allow: [] };
+  const mk = (tier) => page({
+    profile: hostSaved, spawnCurrentTier: () => tier,
+    spawnMCPFetch: (pr) => { asked.push([tier, pr.name]); return MCP_ROWS; },
+    accMCPLines: (m, project) => { seen.push({ m, project }); return new Node("div"); },
+    closeDialog() {}, spawnMCP: { key: "", rows: null, asked: null },
+  });
+  const box = mk("box");
+  box.ctx.renderSpawnReach();
+  assert.deepStrictEqual(asked, [["box", "work"]]);
+  assert.strictEqual(seen[0].m.lines[0].allow, true, "the editor can take the host whatever runtime the project is saved with");
+  assert.strictEqual(seen[0].m.note, "");
+  mk("host").ctx.renderSpawnReach();
+  assert.deepStrictEqual(asked, [["box", "work"]], "Host asks nothing");
 });
 
 function fetchPage(replies, over) {

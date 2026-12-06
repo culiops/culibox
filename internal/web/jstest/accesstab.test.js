@@ -2017,3 +2017,17 @@ test("MCP lines: hostile server names and hosts are text, never markup", async (
   assert.ok(line.textContent.includes("<b>h.example.com</b>"));
   assert.ok(!line.querySelectorAll("img").length && !line.querySelectorAll("b").length);
 });
+
+test("MCP lines: the host is its own span for not_allowed, port and local, and none for http, bad_url or an unknown code (#409)", async () => {
+  const p = await mountMCP([MCPD("kb", "mcp.example-kb.com"), MCPD("pt", "h.example.com", "port", { port: 8443 }), MCPD("ip", "10.0.0.5", "local"),
+    MCPD("pl", "mcp.plain.example.org", "http", { port: 80 }), MCPD("bu", "", "bad_url"), MCPD("x", "h.example.org", "newer_code")]);
+  const hosts = p.host.querySelectorAll(".mcp-line").map((l) => l.querySelectorAll(".mcp-host").map((h) => h.textContent));
+  assert.deepStrictEqual(hosts, [["mcp.example-kb.com"], ["h.example.com"], ["10.0.0.5"], [], [], []]);
+  assert.strictEqual(p.host.querySelectorAll(".mcp-line")[0].textContent.startsWith("kb \u2014 mcp.example-kb.com is not allowed"), true);
+  assert.strictEqual(p.host.querySelectorAll(".mcp-line")[5].textContent, "x \u2014 not available in this box");
+});
+
+test("MCP lines: a project saved as Host that holds a credential still gets Allow in the Access tab (#409)", async () => {
+  const p = await mountMCP([MCPD("kb", "mcp.example-kb.com")], { profiles: [{ ...WORK_PROJECT, runtime: "host" }] });
+  assert.ok(mcpAllow(p.host, 0));
+});

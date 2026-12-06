@@ -43,7 +43,7 @@ const NEW_GLOBALS = {
   "camehome.js": { cameHomeCount: "function" },
   // #409: spawnpreview.js reads the three accessmodel names bare when a Box start has left-out MCP servers; spawnpanel.js draws the
   // lines accesstab.js builds and asks for the preview.
-  "accessmodel.js": { mcpLeftOutLines: "function", mcpLeftOutWord: "function", accQualifies: "function", accListed: "function" },
+  "accessmodel.js": { mcpLeftOutLines: "function", mcpLeftOutWord: "function", accQualifies: "function", accHoldsCredentials: "function", accListed: "function" },
   "accesstab.js": { accMCPLines: "function", accAllowOpen: "function" },
   "profilepage.js": { pfvFolderCheck: "function", pfvSetTab: "function", pfvCameTabPaint: "function",
     // Final wave (F12): pfv-cloud.js names a domain row "Website" through it (its Remove button's label).

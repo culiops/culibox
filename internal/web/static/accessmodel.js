@@ -53,6 +53,14 @@ function accQualifies(p) {
   return n(p.aws_connections) || !!p.aws_inline || n(p.github_owners) || n(p.tokens);
 }
 
+// accHoldsCredentials: the project holds a credential binding, whatever runtime it is saved with (accQualifies' fields without its
+// runtime test). A Box start of a project saved as Host still binds these, so the left-out MCP preview and its Allow use this (#409).
+function accHoldsCredentials(p) {
+  if (!p || typeof p !== "object") return false;
+  const n = (v) => Array.isArray(v) && v.length > 0;
+  return n(p.aws_connections) || !!p.aws_inline || n(p.github_owners) || n(p.tokens);
+}
+
 // accListed: host is already covered by the profile's own egress_allow (Match's rule: an exact host, or *.suffix with a label
 // in front). The list is history: a host allowed and saved since keeps showing until the session ends.
 function accListed(p, host) {
@@ -100,7 +108,8 @@ function mcpLineText(it, listed) {
     case "http": return name + " \u2014 uses http; a box connects over https only";
     case "port": return name + " \u2014 " + host + " uses port " + it.port + "; a box connects on port 443 only";
     case "local": return name + " \u2014 " + host + " is a local or IP address; a box cannot reach it";
-    default: return name + " \u2014 its url is not valid";
+    case "bad_url": return name + " \u2014 its url is not valid";
+    default: return name + " \u2014 not available in this box"; // a code this page does not know (a newer server)
   }
 }
 
@@ -112,7 +121,7 @@ function mcpLineText(it, listed) {
 //   -> null | { lines: [{ name, host, port, code, text, allow, listed, shared }], note }
 function mcpLeftOutLines(items, p, project) {
   const raw = Array.isArray(items) ? items : [];
-  const qualifies = accQualifies(p);
+  const qualifies = accHoldsCredentials(p);
   const can = qualifies && p.editable !== false;
   const lines = raw.filter((d) => d && (d.kind === undefined || d.kind === "mcp") && typeof d.name === "string" && d.name !== "" && typeof d.code === "string" && d.code !== "").map((d) => {
     const host = typeof d.host === "string" ? d.host : "";
@@ -528,5 +537,5 @@ function grantFormState(f) {
 }
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { accessModel, accAllowText, accSharedHost, accQualifies, accListed, mcpLeftOutLines, mcpLeftOutWord, elevBanner, grantFormState, accEventTime, accReadReply, accLoadDone, accTone, ACCESS_EVENTS };
+  module.exports = { accessModel, accAllowText, accSharedHost, accQualifies, accHoldsCredentials, accListed, mcpLeftOutLines, mcpLeftOutWord, elevBanner, grantFormState, accEventTime, accReadReply, accLoadDone, accTone, ACCESS_EVENTS };
 }

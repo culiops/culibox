@@ -2,7 +2,7 @@
 // accessmodel.js: the Access view's pure model (spec 5.7) and the grant form's gate.
 const test = require("node:test");
 const assert = require("node:assert");
-const { accessModel, grantFormState, accTone, accEventTime, elevBanner, ACCESS_EVENTS, accAllowText, accSharedHost, accQualifies, accListed, mcpLeftOutLines, mcpLeftOutWord } = require("../static/accessmodel.js");
+const { accessModel, grantFormState, accTone, accEventTime, elevBanner, ACCESS_EVENTS, accAllowText, accSharedHost, accQualifies, accHoldsCredentials, accListed, mcpLeftOutLines, mcpLeftOutWord } = require("../static/accessmodel.js");
 const { hhmm } = require("../static/sessionrow.js");
 
 const NOW = Date.parse("2026-10-27T15:19:00Z");
@@ -1049,4 +1049,28 @@ test("accessModel: a box session's coded MCP drops are lines and the old text ke
   assert.strictEqual(only.containment.dropped, null);
   const host = accessModel({ session: sess({ agent: "work", runtime: "host", bundle_drops: drops }), meta: { profile: MCP_PROJECT() }, nowMs: NOW });
   assert.strictEqual(host.containment.mcp, null);
+});
+
+test("mcpLeftOutLines (#409): a project saved as Host that holds a credential gets Allow, no note; config.json and no-credential notes stay", () => {
+  const kb = MCP_ITEMS().slice(0, 1);
+  const hostSaved = MCP_PROJECT({ runtime: "host" });
+  const m = mcpLeftOutLines(kb, hostSaved, "work");
+  assert.strictEqual(m.lines[0].allow, true);
+  assert.strictEqual(m.note, "");
+  assert.strictEqual(accQualifies(hostSaved), false, "accQualifies (#388) is unchanged: it still refuses a Host project");
+  assert.strictEqual(accHoldsCredentials(hostSaved), true);
+  for (const own of [{ aws_inline: { label: "x" } }, { github_owners: ["o"] }, { tokens: ["t"] }]) {
+    assert.strictEqual(accHoldsCredentials({ name: "w", ...own }), true);
+  }
+  assert.strictEqual(accHoldsCredentials({ name: "w", aws_connections: [] }), false);
+  assert.strictEqual(accHoldsCredentials(null), false);
+  assert.strictEqual(mcpLeftOutLines(kb, { ...hostSaved, editable: false }, "work").note, "work is set in config.json: add the host to its egress_allow there.");
+  assert.strictEqual(mcpLeftOutLines(kb, { name: "work", runtime: "host" }, "work").note, "Allowing a website needs a project with credentials.");
+});
+
+test("mcpLeftOutLines (#409): a code this page does not know reads not available in this box, never the bad url sentence", () => {
+  const m = mcpLeftOutLines([{ name: "x", host: "h.example.com", code: "newer_code" }, { name: "bu", code: "bad_url" }], MCP_PROJECT(), "work");
+  assert.strictEqual(m.lines[0].text, "x \u2014 not available in this box");
+  assert.strictEqual(m.lines[0].allow, false);
+  assert.strictEqual(m.lines[1].text, "bu \u2014 its url is not valid");
 });

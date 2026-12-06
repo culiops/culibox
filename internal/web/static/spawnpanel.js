@@ -481,8 +481,8 @@ function renderSpawnReach() {
   const used = !!planned && planned.used;
   const phoneRepo = used ? "" : spawnPhoneGitRepo();
   const tier = spawnCurrentTier();
-  // #409: a Box start of a project that holds a credential asks which remote MCP servers it would leave out; Host never does.
-  const mcpRows = tier !== "host" && accQualifies(p) ? spawnMCPFetch(p, acct) : null;
+  // #409: a Box start of a project that holds a credential (whatever runtime it is saved with) asks which remote MCP servers it would leave out; Host never does.
+  const mcpRows = tier !== "host" && accHoldsCredentials(p) ? spawnMCPFetch(p, acct) : null;
   const input = {
     profile: p,
     chosen: acct, // the account on screen names the row; the profile keeps its own pin for what the login rule can know (#384)
