@@ -68,7 +68,7 @@ An owner bound with a personal access token shows `permissions: the token's own 
 A binding made with `contents: read` cannot push. On Host, a session can use your own GitHub login instead, when this machine has one (a `gh` login, `GH_TOKEN`/`GITHUB_TOKEN`, or `~/.git-credentials`; see `host_own_login` in [CONFIG.md](CONFIG.md)): New session does that by default, and Change on the Host card can keep the binding for one start. Without one, sign in on this machine (`gh auth login`), then start a new session. The session then uses your own git credential helpers, `gh` login and SSH keys, and CuliBox sets and strips nothing for GitHub. The choice is per spawn and is never stored in the profile. The first time a Host session fetches a GitHub credential from a binding that cannot push (any git network command: fetch, clone or push), the git helper prints this once per session on stderr:
 
 ```text
-agentbox: this project's GitHub binding is read only (contents: read), so git push from this Host session fails. CuliBox uses your own GitHub login on Host when this machine has one: sign in on this machine (gh auth login) if you have not, then start a new session.
+agentbox: this project's GitHub binding is read only (contents: read), so git push from this Host session fails. CuliBox uses the user's own GitHub login on Host when this machine has one: ask the user to sign in with gh auth login on this machine, outside this session, then start a new session.
 ```
 
 A broker refusal on Host gets the same pointer. A box never pushes through your login, and its helpers never print this hint.
