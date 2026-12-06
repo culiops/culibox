@@ -514,7 +514,7 @@ with the default its Host lines show), pick "your login" for the kind, or send
 remotes over HTTPS through the binding, so a push that relies on an SSH key
 needs "your login" too.
 Bindings on Host, and your own login on Host, have not been verified on a
-Mac yet (see the Mac test guide, section 31).
+Mac yet (see the Mac test guide, sections 31 and 47).
 
 ### In-place guard
 
