@@ -1333,9 +1333,9 @@
     .dlg-err:empty { display: none; }
 
     /* --- spawn form (now inside the advanced dialog) ---------------------- */
-    /* D5's 2-column layout: Profile|Name, Working dir (full row), Containment|
-       Effort, then three full-row blocks (the box/host explainer, the host
-       warning, and the Advanced group), then the footer. Rows pair up
+    /* D5's 2-column layout: Profile|Name, Working dir (full row), Containment
+       (the box/host explainer under its seg)|Effort, then two full-row blocks
+       (the host warning and the Advanced group), then the footer. Rows pair up
        left-to-right in DOM order — see .span2 below for the full-row items. */
     #spawn { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 16px; }
     /* The line after a share's Apply (#387): first in the form on the phone too. */
@@ -1375,9 +1375,9 @@
        unwrapped in the old full-width column, now wrap to two lines in the
        narrower Effort column. That is expected, not an overflow. */
     #spawn > div { min-width: 0; }
-    /* A full-width row: Working dir, the box/host explainer, the host
-       warning, the Advanced group, and the footer. Everything else (Profile,
-       Name, Containment, Effort) stays in its own half. */
+    /* A full-width row: Working dir, the host warning, the Advanced group,
+       and the footer. Everything else (Profile, Name, Containment with its
+       explainer, Effort) stays in its own half. */
     #spawn > div.span2 { grid-column: 1 / -1; }
     #spawn .seg { flex-wrap: wrap; }
     /* First message (spec §2.1): same box as the inputs above, vertical resize only. */
@@ -1432,11 +1432,14 @@
        actually hide it without this override; see .warnbox[hidden] above for
        the identical pattern. */
     #agent-seg[hidden] { display: none; }
-    /* Plain copy, not a control — same muted look as .form-hint (reused as a
-       base class in the markup), but "host" carries the same --danger tone
-       as the Containment seg's own host button (.seg button.dgr) so the two
-       agree instead of inventing a second danger colour. */
-    #tier-explain { line-height: 1.5; }
+    /* Plain copy, not a control — the same muted look as .form-hint, written
+       out rather than taken from the class: it sits right before
+       #tp-start-line (a .form-hint) in the containment row, and the desktop's
+       `.form-hint + .form-hint` pull would move the start line even with
+       #tier-explain hidden there. "host" carries the same --danger tone as the
+       Containment seg's own host button (.seg button.dgr) so the two agree
+       instead of inventing a second danger colour. */
+    #tier-explain { margin-top: 6px; font-size: 11.5px; color: var(--muted); line-height: 1.5; }
     #tier-explain div + div { margin-top: 2px; }
     #tier-explain b.dgr { color: var(--danger); font-weight: 600; }
     /* The Advanced group (Model + Bypass permissions): per-run overrides D5
@@ -2666,8 +2669,9 @@
       #pal-hints { flex-basis: 100%; justify-content: flex-end; padding: 2px 15px 8px; }
       #spawn-modal, #analytics-modal { width: 94vw; }
       /* D5's 2-column grid collapses to one column: Profile, Name, Working
-         dir, Containment, Effort, the explainer, the warning, and Advanced
-         all stack in DOM order instead of pairing left/right. */
+         dir, Containment (with its explainer and start line under the seg),
+         Effort, the warning, and Advanced all stack in DOM order instead of
+         pairing left/right. */
       #spawn { grid-template-columns: 1fr; }
       /* Desktop stacks a seg-type option's label above its control to give
          it the full row (see #options .opt.opt-seg above); that is a known

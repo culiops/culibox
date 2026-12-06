@@ -193,3 +193,36 @@ test("the phone check feeds only the tier line and the reach box (R2)", () => {
     assert.ok(!/\bspawnWsCheck\b/.test(read(f).replace(/\/\/.*$/gm, "")), f + " does not read the check answer");
   }
 });
+
+// Task 14 fix round 1 (V1, spec §12): on the phone everything that describes the containment pick sits under its seg, in one place: the
+// seg, then the lines box (#tier-explain: the picked choice's line, the Host lines, Left out), then the start line, then Effort. The New
+// session form is parsed from index.html (phoneeditor.js) and walked in document order; no base or phone rule reorders these rows (the
+// desktop's `order` rules live in desktop.css, where #tier-explain is hidden).
+test("the phone's lines sit under the containment seg: seg, #tier-explain, #tp-start-line, then the Effort row", () => {
+  const { El, parseInto } = require("./phoneeditor.js");
+  const doc = { createElement: (t) => new El(t, doc), createTextNode: (t) => new Text(t) };
+  const root = doc.createElement("div");
+  const html = read("index.html");
+  parseInto(doc, root, html.slice(html.indexOf('<form id="spawn">'), html.indexOf("</form>", html.indexOf('<form id="spawn">')) + 7));
+  const order = [];
+  const walk = (n) => { for (const c of n.children) if (c instanceof El) { if (c.id) order.push(c.id); walk(c); } };
+  walk(root);
+  const at = (id) => { const i = order.indexOf(id); assert.ok(i >= 0, id); return i; };
+  assert.ok(at("runtime-seg") < at("tier-explain") && at("tier-explain") < at("tp-start-line") && at("tp-start-line") < at("effort-row"), order.join(" "));
+  const byId = (id) => root.querySelectorAll("[id]").find((n) => n.id === id);
+  assert.strictEqual(byId("tier-explain").parent.id, "runtime-row", "inside the containment row, not a row of its own");
+  assert.strictEqual(byId("tp-start-line").parent.id, "runtime-row");
+  // Nothing between the seg and the lines is drawn on a phone: the cards and the Host card's block are desktop-only (app.css).
+  const between = order.slice(at("runtime-seg") + 1, at("tier-explain"));
+  assert.deepStrictEqual(between, ["tierpick", "tierpick-host"]);
+  assert.match(read("app.css"), /#tierpick, #tierpick-host, #spawn-acct-hint, #spawn-acct-paste, #runtime-row \.tp-lbl \{ display: none; \}/);
+  for (const f of ["app.css", "phone.css"]) {
+    const css = read(f).replace(/\/\*[\s\S]*?\*\//g, "");
+    assert.doesNotMatch(css, /#(runtime-row|effort-row|tier-explain|tp-start-line)[^{]*\{[^}]*\border\s*:/, f + " reorders none of them");
+  }
+  // The desktop keeps #tier-explain hidden, so its layout does not move. It is no .form-hint either: desktop.css pulls a .form-hint that
+  // follows another up by 4px (`#spawn .form-hint + .form-hint`), and a hidden one before #tp-start-line would move the start line.
+  assert.match(read("desktop.css"), /#tier-explain \{ display: none !important; \}/);
+  assert.ok(!byId("tier-explain").classList.contains("form-hint"), "#tier-explain wears its own look (app.css), not .form-hint");
+  assert.match(read("app.css"), /#tier-explain \{[^}]*margin-top: 6px;[^}]*color: var\(--muted\)/);
+});

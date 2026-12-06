@@ -5581,8 +5581,6 @@ function syncEditorActions() {
   nm.title = st.nameLocked ? "A saved profile's name is fixed. Duplicate it to use another name." : "";
   // After the lock loop above, which re-enabled every seg button: Host is off where New session opens the project on Box anyway.
   syncPfHostLock();
-  // The caption follows what Save writes (readForm): a Host project given a box-only item is saved as Box and asks nothing (#414 D2).
-  $("pf-save").textContent = saveLabel(readForm().runtime === "host" ? "host" : "box");
   // After the lock loop above, which re-enabled the imports checkbox too.
   paintPfImports();
   // After the lock loop above, which re-enabled every .fld: the credential blocks close on the lock only. A Host project is offered
@@ -5626,8 +5624,8 @@ function syncEditorActions() {
     f.classList.toggle("off", aws.disabled);
     f.disabled = aws.disabled;
   }
-  // The Network block is a box-tier setting: hidden on host, locked like the rest.
-  $("pf-net-block").hidden = segValue($("pf-runtime")) === "host";
+  // The Network block (websites, open access) is on for a Host project too, like the credential blocks: a save that adds a website
+  // moves the project to Box (readForm, pfAutoBox; #414 D2). Locked like the rest.
   for (const f of $("pf-net-block").querySelectorAll(".fld, input[type=checkbox]")) {
     f.classList.toggle("off", aws.disabled);
     f.disabled = aws.disabled;
@@ -5888,12 +5886,16 @@ function pfKeepAsk(draft) {
 }
 // paintPfKeep: the question in #pf-keep, under AWS connections, and Save following it: hidden while the question lists websites (its
 // "Save with N websites" and "Save without them" are the save then), off while it is asked (bounded, keepFetch). With no box history
-// it is the title and one line, and Save stays; a failed ask is one muted line, and Save stays. The last step of syncEditorActions,
-// which has set Save's own state by then.
+// it is the title and one line, and Save stays; a failed ask is one muted line, and Save stays. Save's caption follows what it writes
+// (readForm): a Host project given a box-only item is saved as Box and asks nothing (#414 D2), so it reads "Save", not "Save…". The last
+// step of syncEditorActions, which has set Save's own state by then, and the per-edit pass (the .ped input and change listener).
 function paintPfKeep() {
   const slot = $("pf-keep");
   if (!slot) return;
-  const k = pfKeepAsk(readForm());
+  const draft = readForm();
+  // Not while a save is running: withPending owns the label then.
+  if ($("pf-save").getAttribute("aria-busy") !== "true") $("pf-save").textContent = saveLabel(draft.runtime === "host" ? "host" : "box");
+  const k = pfKeepAsk(draft);
   const shown = !!k && k.state === "ready" && k.model.state !== "skip";
   const sig = !k ? "" : shown ? "ready:" + k.model.state + ":" + k.model.rows.map((r) => r.host).join(",") : k.state;
   if (sig !== pfKeepSig) {

@@ -457,3 +457,66 @@ test("Desk keeps its folder and credentials fixed on the phone: the AWS picker s
   assert.strictEqual(pg.$("pf-awsc-list").querySelector("input[data-awsc]").disabled, true);
   assert.strictEqual(pg.$("pf-keep").hidden, true);
 });
+
+// --- Task 14 fix round 1 (I1): websites and open access are box-only items like the rest (spec §12, D2): the Network block is on for a
+// Host project, and the save that adds one moves it to Box with the line. --------------------------------------------------------------
+test("a Host project given a website: one PUT with runtime box and egress_allow, and the line names the websites", async () => {
+  const pg = hostPage({ hosts: [], history: true });
+  pg.open("ops");
+  assert.strictEqual(pg.$("pf-net-block").hidden, false, "the Network block is shown on a Host project");
+  assert.ok(pg.$("pf-net-block").querySelectorAll(".fld, input[type=checkbox]").every((n) => !n.disabled), "and is on");
+  pg.$("pf-egress-allow").value = "pypi.org";
+  pg.run("syncEditorActions()");
+  assert.strictEqual(pg.$("pf-save").textContent, "Save", "the save writes Box: no Save as host question");
+  await pg.run("saveProfile()");
+  assert.deepStrictEqual(pg.box.asked, []);
+  assert.strictEqual(puts(pg).length, 1);
+  assert.strictEqual(puts(pg)[0][2].runtime, "box");
+  assert.deepStrictEqual(puts(pg)[0][2].egress_allow, ["pypi.org"]);
+  assert.strictEqual(asks(pg).length, 0, "no credential: no keep-websites question");
+  assert.strictEqual(pg.said[pg.said.length - 1], pg.run('pfMovedLine(["websites"])'));
+});
+
+test("a Host project given Allow all internet hosts: egress_open true and runtime box in one PUT", async () => {
+  const pg = hostPage({ hosts: [], history: true });
+  pg.open("ops");
+  pg.$("pf-egress-open").checked = true;
+  pg.run("syncEditorActions()");
+  await pg.run("saveProfile()");
+  assert.strictEqual(puts(pg).length, 1);
+  assert.strictEqual(puts(pg)[0][2].egress_open, true);
+  assert.strictEqual(puts(pg)[0][2].runtime, "box");
+  assert.strictEqual(pg.said[pg.said.length - 1], pg.run('pfMovedLine(["websites"])'));
+});
+
+test("a Host project's first credential with Allow all internet hosts ticked: no keep-websites question, one PUT", async () => {
+  const pg = hostPage({ hosts: [{ host: "pypi.org", count: 3 }], history: true });
+  pg.open("ops");
+  pg.$("pf-egress-open").checked = true;
+  pg.$("pf-egress-open").dispatchEvent({ type: "change" });
+  pg.tick("sandbox");
+  await pg.flush();
+  assert.strictEqual(asks(pg).length, 0, "the network is not cut: nothing to ask");
+  assert.strictEqual(pg.$("pf-keep").hidden, true);
+  assert.strictEqual(pg.$("pf-save").hidden, false);
+  await pg.run("saveProfile()");
+  assert.strictEqual(puts(pg).length, 1);
+  const body = puts(pg)[0][2];
+  assert.deepStrictEqual([body.runtime, body.egress_open, body.aws_connections], ["box", true, ["sandbox"]]);
+  assert.strictEqual(pg.said[pg.said.length - 1], pg.run('pfMovedLine(["credentials", "websites"])'));
+});
+
+// Found in the fix round's browser check: typing a website on a Host project left Save reading "Save…" (it asks nothing: the save writes
+// Box). The per-edit pass the .ped input/change listener runs (paintPfKeep) keeps the caption with what Save writes, as syncEditorActions does.
+test("the per-edit pass keeps Save's caption with what the save writes: a website typed on a Host project reads Save", () => {
+  const pg = hostPage({ hosts: [], history: true });
+  pg.open("ops");
+  assert.strictEqual(pg.$("pf-save").textContent, "Save…", "a Host project's save asks");
+  pg.$("pf-egress-allow").value = "pypi.org";
+  pg.run("paintPfKeep()"); // what the .ped input listener runs on a keystroke
+  assert.strictEqual(pg.$("pf-save").textContent, "Save");
+  pg.$("pf-egress-allow").value = "";
+  pg.run("paintPfKeep()");
+  assert.strictEqual(pg.$("pf-save").textContent, "Save…");
+  assert.match(app, /for \(const ev of \["input", "change"\]\) \$\("manage"\)\.querySelector\("\.ped"\)\.addEventListener\(ev, paintPfKeep\);/);
+});

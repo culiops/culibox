@@ -508,8 +508,9 @@ function egressAllowFromText(text) {
 }
 function egressAllowToText(list) { return (list || []).join("\n"); }
 // egressToSend: the egress keys of a save body. Only a visible Network block
-// (runtime box) sends them, since the server refuses both on the host tier;
-// each key only when set, so a profile without them stays as it was.
+// sends them; it is shown on either tier, and a save that holds one is sent as
+// Box (pfAutoBox, #414 D2), since the server refuses both on the host tier.
+// Each key only when set, so a profile without them stays as it was.
 function egressToSend(visible, text, open) {
   const out = {};
   if (!visible) return out;
