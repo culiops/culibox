@@ -129,6 +129,18 @@ func GitOutsideDeskError(path string) error {
 		msg: path + " leads to a folder outside Desk, where a boxed session may have left a .git that git on this machine would follow, so CuliBox does not start a host session through it. Start the session in a folder of Desk that is not reached through a link."}
 }
 
+// GitCeilingPathError: a Host start in Desk's folder or inside it where the
+// parent of Desk's resolved path holds a ':'. Git splits GIT_CEILING_DIRECTORIES
+// on ':' with no escape, so the ceiling that keeps git from walking above Desk
+// cannot name that parent, and CuliBox refuses instead of starting without it. It
+// is ErrGitInDesk. Desk's folder cannot be moved from the page once it is made
+// (CuliBox keeps one Desk), so the second step is the one in the Desk docs: move
+// the folder away and make Desk again at a path without a ':'.
+func GitCeilingPathError(parent string) error {
+	return &deskError{kind: ErrGitInDesk,
+		msg: "Desk is in " + parent + ", whose path holds a ':', which git cannot take as the folder to stop at, so CuliBox does not start a host session in Desk: git there could walk above Desk to a repository a box left. Start the session in a box, or move Desk's folder away and make Desk again in a folder whose path has no ':'."}
+}
+
 // ErrDeskBusy: a spawn that would put a boxed and a Host session where the box
 // can write what git run by the Host session reads (#404): Desk's folder, a folder
 // inside it, or a folder that holds it. The box can leave a .git there that git

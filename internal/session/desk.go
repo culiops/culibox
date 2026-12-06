@@ -387,32 +387,46 @@ func (m *Manager) takeDeskHold(dk DeskPrep, use deskUse) (func(), error) {
 	return rel, nil
 }
 
-// withGitCeiling keeps git in a Host Desk session from walking above Desk: it
-// sets GIT_CEILING_DIRECTORIES to the parent of Desk's resolved path. Desk's
+// gitCeilingOf is the value of GIT_CEILING_DIRECTORIES that keeps git in a Host
+// Desk session from walking above Desk: the parent of Desk's resolved path. Desk's
 // refusal looks at the folders from the session's folder up to Desk and no
 // further, and a box that held a folder holding Desk may have left a repository
 // above it (a .git, or the files of a bare one), which git run from Desk would
 // otherwise find and follow its config. Git counts only proper ancestors of the
 // folder it starts in as a ceiling, so a ceiling equal to Desk would be ignored;
-// hence the parent. Desk at the root of a filesystem has no parent to name, and
-// the env is returned unchanged.
+// hence the parent. Desk at the root of a filesystem has no parent to name: "" and
+// no error, and nothing is set.
 //
-// The value is the resolved path because git resolves each entry too, except
-// after an empty entry, where it stops resolving. Ours therefore goes first,
-// already resolved, and any value the env had follows it after a ':' (git's
-// separator on Linux and macOS). The result has exactly one entry of the name;
-// env itself is never modified.
-func withGitCeiling(env []string, deskPath string) []string {
+// Git splits the value on ':' with no way to escape one, so a parent whose path
+// holds a ':' would be read as several folders and stop nothing. That is refused
+// (desk.GitCeilingPathError, ErrGitInDesk) rather than started without the
+// ceiling: the caller refuses the Host start before it holds or starts anything.
+func gitCeilingOf(deskPath string) (string, error) {
 	resolved, err := filepath.EvalSymlinks(deskPath)
 	if err != nil {
 		resolved = filepath.Clean(deskPath)
 	}
 	parent := filepath.Dir(resolved)
 	if parent == resolved {
+		return "", nil
+	}
+	if strings.Contains(parent, ":") {
+		return "", desk.GitCeilingPathError(parent)
+	}
+	return parent, nil
+}
+
+// withGitCeiling sets GIT_CEILING_DIRECTORIES to ceiling (gitCeilingOf; "" leaves
+// env unchanged). Git resolves each entry too, except after an empty entry, where
+// it stops resolving: ours is already resolved and goes first, and any value the
+// env had follows it after a ':' (git's separator on Linux and macOS). The result
+// has exactly one entry of the name; env itself is never modified.
+func withGitCeiling(env []string, ceiling string) []string {
+	if ceiling == "" {
 		return env
 	}
 	const name = "GIT_CEILING_DIRECTORIES"
-	value := parent
+	value := ceiling
 	if old := envValue(env, name); old != "" {
 		value += ":" + old
 	}

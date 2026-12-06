@@ -216,8 +216,14 @@ type ceilingSetup struct {
 
 func newCeilingSetup(t *testing.T, env []string) *ceilingSetup {
 	t.Helper()
+	return newCeilingSetupAt(t, env, filepath.Join("work", "desk"))
+}
+
+// newCeilingSetupAt is newCeilingSetup with Desk at deskRel below a fresh home.
+func newCeilingSetupAt(t *testing.T, env []string, deskRel string) *ceilingSetup {
+	t.Helper()
 	home := realDir(t)
-	dp := filepath.Join(home, "work", "desk")
+	dp := filepath.Join(home, deskRel)
 	inside := filepath.Join(dp, "notes")
 	other := filepath.Join(home, "elsewhere")
 	for _, d := range []string{inside, other} {
@@ -322,6 +328,115 @@ func TestHostDeskGitCeilingKeepsAnExistingValue(t *testing.T) {
 	}
 }
 
+// Git splits GIT_CEILING_DIRECTORIES on ':' with no escape, so a ceiling whose
+// path holds one stops nothing. A Host start that would get the ceiling is
+// refused instead (fail closed), in Desk's folder and inside it, before any hold,
+// box or process; a boxed start there has no ceiling and is not refused.
+func TestHostDeskStartRefusedWhenCeilingHoldsAColon(t *testing.T) {
+	for _, where := range []string{"desk", "inside"} {
+		t.Run("host/"+where, func(t *testing.T) {
+			c := newCeilingSetupAt(t, []string{"TERM=xterm"}, filepath.Join("a:b", "Desk"))
+			cwd := map[string]string{"desk": c.dp, "inside": c.inside}[where]
+			_, err := c.m.Spawn(launcher.SpawnSpec{Agent: "desk", Cwd: cwd, Runtime: config.RuntimeHost})
+			if !errors.Is(err, desk.ErrGitInDesk) || errors.Is(err, desk.ErrDeskBusy) {
+				t.Fatalf("err = %v, want desk.ErrGitInDesk only", err)
+			}
+			if want := "Desk is in " + filepath.Dir(c.dp) + ", whose path holds a ':'"; !strings.Contains(err.Error(), want) {
+				t.Fatalf("err = %q, want it to say %q", err, want)
+			}
+			c.m.mu.Lock()
+			pending := len(c.m.deskPending)
+			c.m.mu.Unlock()
+			if pending != 0 {
+				t.Fatalf("%d Desk reservations leaked", pending)
+			}
+			if n := len(c.m.List()); n != 0 {
+				t.Fatalf("%d sessions after a refused spawn", n)
+			}
+			c.fb.mu.Lock()
+			started := len(c.fb.envs)
+			c.fb.mu.Unlock()
+			if started != 0 {
+				t.Fatalf("%d processes started for a refused spawn", started)
+			}
+			// Nothing is held: a boxed start in the same folder goes through.
+			if env := c.started(t, config.RuntimeBox, cwd); len(ceilingEntries(env)) != 0 {
+				t.Fatalf("a boxed start got a ceiling: %q", ceilingEntries(env))
+			}
+		})
+	}
+	t.Run("box is not refused", func(t *testing.T) {
+		c := newCeilingSetupAt(t, nil, filepath.Join("a:b", "Desk"))
+		for _, cwd := range []string{c.dp, c.inside} {
+			c.started(t, config.RuntimeBox, cwd)
+		}
+	})
+	t.Run("a ':' in Desk's own name is not the parent", func(t *testing.T) {
+		c := newCeilingSetupAt(t, nil, filepath.Join("work", "de:sk"))
+		c.started(t, config.RuntimeHost, c.dp)
+	})
+}
+
+func TestGitCeilingOf(t *testing.T) {
+	root := realDir(t)
+	t.Run("parent", func(t *testing.T) {
+		d := filepath.Join(root, "home", "culibox")
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		got, err := gitCeilingOf(d)
+		if err != nil || got != filepath.Join(root, "home") {
+			t.Fatalf("got %q, %v", got, err)
+		}
+	})
+	t.Run("colon in the parent", func(t *testing.T) {
+		d := filepath.Join(root, "a:b", "Desk")
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		got, err := gitCeilingOf(d)
+		if !errors.Is(err, desk.ErrGitInDesk) || got != "" {
+			t.Fatalf("got %q, %v; want no value and desk.ErrGitInDesk", got, err)
+		}
+	})
+	t.Run("colon in Desk's name only", func(t *testing.T) {
+		d := filepath.Join(root, "work", "a:b")
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := gitCeilingOf(d); err != nil || got != filepath.Join(root, "work") {
+			t.Fatalf("got %q, %v", got, err)
+		}
+	})
+	t.Run("colon above the parent is part of the path", func(t *testing.T) {
+		d := filepath.Join(root, "x:y", "w", "Desk")
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := gitCeilingOf(d); !errors.Is(err, desk.ErrGitInDesk) {
+			t.Fatalf("err = %v, want desk.ErrGitInDesk", err)
+		}
+	})
+	t.Run("a link whose resolved parent has a colon", func(t *testing.T) {
+		real := filepath.Join(root, "l:m", "Desk")
+		if err := os.MkdirAll(real, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		via := filepath.Join(root, "plain-link")
+		if err := os.Symlink(real, via); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := gitCeilingOf(via); !errors.Is(err, desk.ErrGitInDesk) {
+			t.Fatalf("err = %v, want desk.ErrGitInDesk (the ceiling is the resolved parent)", err)
+		}
+	})
+	t.Run("desk at the root", func(t *testing.T) {
+		if got, err := gitCeilingOf("/"); err != nil || got != "" {
+			t.Fatalf("got %q, %v; want no ceiling", got, err)
+		}
+	})
+}
+
 func TestWithGitCeiling(t *testing.T) {
 	root := realDir(t)
 	desk1 := filepath.Join(root, "home", "culibox")
@@ -330,9 +445,18 @@ func TestWithGitCeiling(t *testing.T) {
 	}
 	parent := filepath.Join(root, "home")
 	const name = "GIT_CEILING_DIRECTORIES"
+	// of is the ceiling Spawn computes once and applies at the end.
+	of := func(deskPath string) string {
+		t.Helper()
+		c, err := gitCeilingOf(deskPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
 	t.Run("none", func(t *testing.T) {
 		in := []string{"A=1"}
-		got := withGitCeiling(in, desk1)
+		got := withGitCeiling(in, of(desk1))
 		if !slices.Equal(got, []string{"A=1", name + "=" + parent}) {
 			t.Fatalf("got %q", got)
 		}
@@ -341,7 +465,7 @@ func TestWithGitCeiling(t *testing.T) {
 		}
 	})
 	t.Run("existing value follows ours", func(t *testing.T) {
-		got := withGitCeiling([]string{name + "=/a:/b", "A=1"}, desk1)
+		got := withGitCeiling([]string{name + "=/a:/b", "A=1"}, of(desk1))
 		if !slices.Equal(got, []string{"A=1", name + "=" + parent + ":/a:/b"}) {
 			t.Fatalf("got %q", got)
 		}
@@ -349,13 +473,13 @@ func TestWithGitCeiling(t *testing.T) {
 	t.Run("empty value", func(t *testing.T) {
 		// An empty value would be kept as a leading empty entry, after which git
 		// stops resolving: it is dropped, not appended.
-		got := withGitCeiling([]string{name + "=", "A=1"}, desk1)
+		got := withGitCeiling([]string{name + "=", "A=1"}, of(desk1))
 		if !slices.Equal(got, []string{"A=1", name + "=" + parent}) {
 			t.Fatalf("got %q", got)
 		}
 	})
 	t.Run("one entry only", func(t *testing.T) {
-		got := withGitCeiling([]string{name + "=/a", "A=1", name + "=/b"}, desk1)
+		got := withGitCeiling([]string{name + "=/a", "A=1", name + "=/b"}, of(desk1))
 		if n := len(ceilingEntries(got)); n != 1 {
 			t.Fatalf("got %q, want exactly one entry", got)
 		}
@@ -374,26 +498,26 @@ func TestWithGitCeiling(t *testing.T) {
 		if err := os.Symlink(desk1, via); err != nil {
 			t.Fatal(err)
 		}
-		got := withGitCeiling(nil, via)
+		got := withGitCeiling(nil, of(via))
 		if !slices.Equal(got, []string{name + "=" + parent}) {
-			t.Fatalf("got %q, want the parent of %s", got, desk1)
+			t.Fatalf("got %q, want the parent of %s", got, of(desk1))
 		}
 	})
 	t.Run("desk that is not there", func(t *testing.T) {
-		got := withGitCeiling(nil, filepath.Join(root, "gone", "x", ".."))
+		got := withGitCeiling(nil, of(filepath.Join(root, "gone", "x", "..")))
 		if !slices.Equal(got, []string{name + "=" + root}) {
 			t.Fatalf("got %q, want the parent of the cleaned path", got)
 		}
 	})
 	t.Run("desk at a root-level path", func(t *testing.T) {
-		got := withGitCeiling([]string{"A=1"}, "/culibox-406-no-such-desk")
+		got := withGitCeiling([]string{"A=1"}, of("/culibox-406-no-such-desk"))
 		if !slices.Equal(got, []string{"A=1", name + "=/"}) {
 			t.Fatalf("got %q", got)
 		}
 	})
 	t.Run("desk at the root", func(t *testing.T) {
 		in := []string{"A=1", name + "=/a"}
-		got := withGitCeiling(in, "/")
+		got := withGitCeiling(in, of("/"))
 		if !slices.Equal(got, in) {
 			t.Fatalf("got %q, want the env unchanged", got)
 		}
