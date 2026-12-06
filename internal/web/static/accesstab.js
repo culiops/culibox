@@ -37,6 +37,7 @@ const accErrs = new Map();   // sid -> the panel's inline error text
 const accBusy = new Set();   // sids with a grant or drop in flight
 const accReturning = new Set(); // sids with a "Bring work home now" in flight: a second press starts no second return
 const accDenyAsk = new Map(); // sid -> the refused host whose Allow… confirm is open (#388)
+const accDenyMCP = new Map(); // sid -> the left-out MCP server whose Allow for this project… confirm is open (#409)
 const accDenyFocus = new Map(); // sid -> the control the next repaint gives the keyboard to {conn, act}
 const accViews = new Map();  // sid -> repaint(force) of the view mounted for it
 const accSignIns = new Map(); // sid -> the Sign in pressed in an SSO cell: {conn, starting, command, login, doneAt}
@@ -132,7 +133,7 @@ function accLoad(sid, force) {
 function accPrune() {
   if (!lastSessions.length) return;
   const live = new Set(lastSessions.map((s) => s.id));
-  for (const m of [accData, accDrafts, accErrs, accSignIns, accDenyAsk, accDenyFocus]) for (const id of [...m.keys()]) if (!live.has(id)) m.delete(id);
+  for (const m of [accData, accDrafts, accErrs, accSignIns, accDenyAsk, accDenyMCP, accDenyFocus]) for (const id of [...m.keys()]) if (!live.has(id)) m.delete(id);
   for (const id of [...accSignInTimers.keys()]) if (!live.has(id)) accSignInStop(id);
 }
 
@@ -328,7 +329,22 @@ function accContainment(c, s) {
     if (c.clone.bringHome && (c.clone.notHome || c.clone.notSent)) lines.push(accBringHome(s));
     kv("Cloned from", lines, "", true);
   }
-  if (c.dropped) kv("Left out of the box", c.dropped.v);
+  // #409: the remote MCP servers the box left out are lines of their own, the other drops keep their text after them.
+  if (c.mcp) {
+    const sid = s.id;
+    const ask = {
+      asked: accDenyMCP.get(sid) || null,
+      set: (name, focus) => {
+        if (name) accDenyMCP.set(sid, name); else accDenyMCP.delete(sid);
+        if (focus) accDenyFocus.set(sid, focus);
+        const v = accViews.get(sid);
+        if (v) v(true);
+      },
+    };
+    const nodes = [accMCPLines(c.mcp, s.agent, ask)];
+    if (c.dropped) nodes.push(accEl("div", "t-md", c.dropped.v));
+    kv("Left out of the box", nodes, "", true);
+  } else if (c.dropped) kv("Left out of the box", c.dropped.v);
   if (c.hostDropped) kv(c.hostDropped.k, c.hostDropped.v);
   if (c.hostOwnLogin) kv(c.hostOwnLogin.k, c.hostOwnLogin.v);
   if (c.locked) kv("Locked files", c.locked.v);
@@ -378,9 +394,27 @@ function accRefusedBlock(r, s) {
   return block;
 }
 
-// accDenyConfirm: the question for allowing `host` in `profile`. Cancel is the one the keyboard starts on.
-function accDenyConfirm(host, profile, done) {
-  const t = accAllowText(host, profile);
+// accAllowOpen: "Open <project> with <host> filled in": hand the host to the project's editor as a new unsaved row and say why
+// when that cannot be done. The confirm is already closed; this saves nothing.
+async function accAllowOpen(project, host) {
+  if (typeof pfvAllowHost !== "function") { showToast("The project page is not available here.", { error: true }); return; }
+  try {
+    // "added" needs no word: the new row is on screen. The others would otherwise be silent.
+    const said = await pfvAllowHost(project, host);
+    if (said === "present") showToast(host + " is already in " + project + "'s websites. Save it there if it is not saved yet.");
+    else if (said === "refused") showToast("Settings holds unsaved changes. Save or discard them, then open it again.");
+    else if (said === "unavailable") showToast("Could not open the project " + project + " here.");
+  } catch (e) { showToast(e && e.message ? e.message : "Could not open the project.", { error: true }); }
+}
+
+// accDenyConfirm: the question for allowing `host` in `profile`. Cancel is the one the keyboard starts on. extra (#409) is for a
+// left-out MCP server: { server, beforeOpen } adds "<server> comes back in the next session." to the question, keys the buttons
+// by the server (two servers can share a host), and runs beforeOpen (the New session dialog closing) before the editor opens.
+function accDenyConfirm(host, profile, done, extra) {
+  const server = extra && extra.server ? extra.server : "";
+  const key = server ? "mcp:" + server : host;
+  const allowAct = server ? "mcp-allow" : "deny-allow";
+  const t = accAllowText(host, profile, server);
   const ask = accEl("div", "ac-deny-ask");
   ask.setAttribute("role", "group");
   ask.setAttribute("aria-label", "Allow " + host + "?");
@@ -389,25 +423,19 @@ function accDenyConfirm(host, profile, done) {
   q.appendChild(accEl("span", "mono", host));
   q.appendChild(document.createTextNode(" for every session of "));
   q.appendChild(accEl("span", "w-600", profile));
-  q.appendChild(document.createTextNode("? From its next connection the agent can send and receive anything there. CuliBox does not see what it sends."));
+  q.appendChild(document.createTextNode("? From its next connection the agent can send and receive anything there. CuliBox does not see what it sends." + (t.back ? " " + t.back : "")));
   ask.appendChild(q);
   if (t.shared) ask.appendChild(accEl("p", "t-sm w-600", t.shared));
   const acts = accEl("div", "ac-deny-acts");
-  const cancel = accKey(accEl("button", "btn btn-sm", "Cancel"), host, "deny-cancel");
+  const cancel = accKey(accEl("button", "btn btn-sm", "Cancel"), key, "deny-cancel");
   cancel.type = "button";
-  cancel.onclick = () => done({ conn: host, act: "deny-allow" });
-  const open = accKey(accEl("button", "btn btn-sm ac-deny-open", t.open), host, "deny-open");
+  cancel.onclick = () => done({ conn: key, act: allowAct });
+  const open = accKey(accEl("button", "btn btn-sm ac-deny-open", t.open), key, "deny-open");
   open.type = "button";
   open.onclick = async () => {
     done(null);
-    if (typeof pfvAllowHost !== "function") { showToast("The project page is not available here.", { error: true }); return; }
-    try {
-      // "added" needs no word: the new row is on screen. The others would otherwise be silent.
-      const said = await pfvAllowHost(profile, host);
-      if (said === "present") showToast(host + " is already in " + profile + "'s websites. Save it there if it is not saved yet.");
-      else if (said === "refused") showToast("Settings holds unsaved changes. Save or discard them, then open it again.");
-      else if (said === "unavailable") showToast("Could not open the project " + profile + " here.");
-    } catch (e) { showToast(e && e.message ? e.message : "Could not open the project.", { error: true }); }
+    if (extra && typeof extra.beforeOpen === "function") extra.beforeOpen();
+    await accAllowOpen(profile, host);
   };
   acts.append(cancel, open);
   ask.appendChild(acts);
@@ -418,6 +446,38 @@ function accDenyConfirm(host, profile, done) {
     cancel.onclick();
   };
   return ask;
+}
+
+// accMCPLines: the remote MCP servers a box left out (#409), one line each, drawn the same in New session's MCP row, the Access
+// tab's "Left out of the box" and the phone sheet. m is mcpLeftOutLines'; project the project's name. Each line is its text with
+// the host in a mono span, then Allow for this project… where the model offers it; the confirm opens under its own line. ask =
+// { asked: the server whose confirm is open or null, set(server|null, focus?) opens or closes it (focus = the control the next
+// repaint gives the keyboard to), beforeOpen?: runs before the editor opens }. Every name and host goes in as text.
+function accMCPLines(m, project, ask) {
+  const box = accEl("div", "mcp-lines");
+  for (const l of m.lines) {
+    const line = accEl("div", "mcp-line");
+    const at = l.host ? l.text.indexOf(l.host, l.name.length) : -1;
+    if (at < 0) line.appendChild(document.createTextNode(l.text));
+    else {
+      line.appendChild(document.createTextNode(l.text.slice(0, at)));
+      line.appendChild(accEl("span", "mcp-host mono", l.host));
+      line.appendChild(document.createTextNode(l.text.slice(at + l.host.length)));
+    }
+    if (l.allow) {
+      const key = "mcp:" + l.name;
+      const b = accKey(accEl("button", "btn btn-sm", "Allow for this project\u2026"), key, "mcp-allow");
+      b.type = "button";
+      b.onclick = () => ask.set(l.name, { conn: key, act: "deny-cancel" });
+      line.appendChild(b);
+      if (ask.asked === l.name) {
+        line.appendChild(accDenyConfirm(l.host, project, (focus) => ask.set(null, focus), { server: l.name, beforeOpen: ask.beforeOpen }));
+      }
+    }
+    box.appendChild(line);
+  }
+  if (m.note) box.appendChild(accEl("div", "t-sm muted ac-ref-note", m.note));
+  return box;
 }
 
 // accBringHomeRequest: start the return for the session's profile (one clone per profile) on the fast-forward-only
@@ -893,7 +953,10 @@ function mountAccess(host, sid0) {
     // A confirm for a host that is no longer on the list, or no longer offered, has nothing to ask about.
     const ask = accDenyAsk.get(sid);
     if (ask && !(model.containment.refused && model.containment.refused.items.some((i) => i.host === ask && i.allow))) accDenyAsk.delete(sid);
-    const k1 = JSON.stringify([model.containment, s.exited ? 1 : 0, s.runtime, accDenyAsk.get(sid) || ""]);
+    // The same for an MCP server's confirm (#409).
+    const askMCP = accDenyMCP.get(sid);
+    if (askMCP && !(model.containment.mcp && model.containment.mcp.lines.some((l) => l.name === askMCP && l.allow))) accDenyMCP.delete(sid);
+    const k1 = JSON.stringify([model.containment, s.exited ? 1 : 0, s.runtime, accDenyAsk.get(sid) || "", accDenyMCP.get(sid) || ""]);
     if (force || k1 !== keys.cont) {
       keys.cont = k1;
       fill(slots.cont, accContainment(model.containment, s));

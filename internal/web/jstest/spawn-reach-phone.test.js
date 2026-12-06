@@ -14,6 +14,7 @@ class Node extends FakeNode {
 }
 const { copyDialogModel, cdRefusalFromCheck } = require("../static/copydialog.js");
 const { reachRows, reachSummary, reachNeedsYou, REACH_TITLE, spawnBoxGate, spawnReachNeedsBox, spawnStoreLocked } = require("../static/spawnpreview.js");
+const { accQualifies } = require("../static/accessmodel.js");
 
 const STATIC = path.join(__dirname, "..", "static");
 const read = (f) => fs.readFileSync(path.join(STATIC, f), "utf8");
@@ -158,6 +159,7 @@ function page(over) {
     spawnWsCheck: null, copyDialogModel, cdRefusalFromCheck, // spawnCopyPossible below is app.js's own, over the dialog's own verdict
     iconOf: () => "", ICON_REACH: {}, uiIcon: () => new Node("svg"),
     spawnBoxGate, spawnReachNeedsBox, REACH_TITLE, reachNeedsYou,
+    accQualifies, spawnMCPFetch: () => null, // the left-out MCP preview (#409): a test that wants it gives its own
     reachSummary: (o) => { summaries.push(o); return reachSummary(o); },
     reachRows: (o) => { calls.push(o); return reachRows(o); },
   }, over));
@@ -463,4 +465,120 @@ test("the reach summary is a button styled on the phone and the desktop; the dan
   assert.match(desk, /cursor:\s*pointer/);
   assert.match(rulesOf(read("desktop.css")).filter((r) => r.sel.includes("#spawn .tone-danger")).map((r) => r.body).join(" "), /color:\s*var\(--red\)/);
   assert.match(read("index.html"), /id="spawn-reach" role="group" aria-label="What it gets"/);
+});
+
+// ---- #409: the MCP row and spawnMCPFetch ---------------------------------------------------------------------------------------
+
+const MCP_ROWS = [
+  { name: "kb", host: "mcp.example-kb.com", port: 443, code: "not_allowed", allowable: true },
+  { name: "plain", host: "mcp.plain.example.org", port: 80, code: "http" },
+];
+
+test("an MCP row draws accMCPLines for the row's lines and the project, and the summary says the amber word", () => {
+  const seen = [];
+  const lines = new Node("div");
+  lines.className = "mcp-lines";
+  const p = page({
+    spawnMCPFetch: () => MCP_ROWS,
+    accMCPLines: (m, project, ask) => { seen.push({ m, project, ask }); return lines; },
+    profile: { ...awsProfile, name: "work", editable: true },
+    closeDialog: (id) => seen.push({ closed: id }),
+    spawnMCP: { key: "", rows: null, asked: null },
+  });
+  p.ctx.renderSpawnReach();
+  assert.strictEqual(seen.length, 1);
+  assert.strictEqual(seen[0].project, "work");
+  assert.deepStrictEqual(seen[0].m.lines.map((l) => l.name), ["kb", "plain"]);
+  assert.strictEqual(seen[0].ask.asked, null);
+  assert.ok(p.reach.querySelector(".reach-sum").textContent.includes("2 MCP servers left out"));
+  assert.ok(p.reach.querySelector(".tone-warn"));
+  const row = p.reach.querySelectorAll(".sr-row").find((r) => r.children[0].textContent === "MCP");
+  assert.ok(row, "the row is there");
+  assert.strictEqual(row.children[1].children[0], lines, "its value is the lines");
+  assert.strictEqual(p.reach.querySelector(".reach-body").hidden, true, "closed by default: the MCP row does not need you");
+  // the confirm: set() asks and redraws; the open hook closes the dialog first
+  seen[0].ask.set("kb", null);
+  assert.strictEqual(seen[seen.length - 1].ask.asked, "kb");
+  seen[seen.length - 1].ask.beforeOpen();
+  assert.deepStrictEqual(seen[seen.length - 1], { closed: "spawn-modal" });
+});
+
+test("no MCP row when the preview is not asked: Host, or a project with no credentials", () => {
+  const seen = [];
+  const p = page({ spawnCurrentTier: () => "host", spawnMCPFetch: () => { seen.push("host"); return MCP_ROWS; }, accMCPLines: () => new Node("div") });
+  p.ctx.renderSpawnReach();
+  assert.deepStrictEqual(seen, []);
+  assert.ok(!p.reach.textContent.includes("MCP"));
+  const bare = page({ profile: { name: "bare", runtime: "box", bin: "claude" }, spawnMCPFetch: () => { seen.push("bare"); return MCP_ROWS; }, accMCPLines: () => new Node("div") });
+  bare.ctx.renderSpawnReach();
+  assert.deepStrictEqual(seen, []);
+});
+
+function fetchPage(replies, over) {
+  const calls = [];
+  let paints = 0;
+  const p = page(Object.assign({
+    api: (url) => { calls.push(url); return new Promise((resolve, reject) => replies.push({ url, resolve, reject })); },
+    deadlineSignal: () => undefined,
+    accMCPLines: () => new Node("div"),
+    closeDialog() {},
+    profile: { ...awsProfile, name: "work", editable: true },
+  }, over || {}));
+  vm.runInContext(read("spawnpanel.js").match(/^const spawnMCP = .*$/m)[0] + "\n" + fnSrc("spawnpanel.js", "spawnMCPFetch") + "\n" + fnSrc("spawnpanel.js", "spawnMCPReset"), p.ctx);
+  p.ctx.spawnMCPFetch = vm.runInContext("spawnMCPFetch", p.ctx);
+  p.calls = calls;
+  p.paints = () => paints;
+  const render = p.ctx.renderSpawnReach;
+  p.ctx.renderSpawnReach = () => { paints++; render(); };
+  return p;
+}
+const tickP = () => new Promise((r) => setImmediate(r));
+
+test("spawnMCPFetch asks once per project and account, then redraws with the rows", async () => {
+  const replies = [];
+  const p = fetchPage(replies);
+  p.ctx.renderSpawnReach();
+  p.ctx.renderSpawnReach();
+  assert.deepStrictEqual(p.calls, ["/api/profiles/work/mcp-left-out"], "one read for the pair, however often the box redraws");
+  assert.ok(!p.reach.textContent.includes("MCP"));
+  replies[0].resolve(MCP_ROWS);
+  await tickP();
+  assert.ok(p.reach.querySelector(".reach-sum").textContent.includes("2 MCP servers left out"));
+  p.ctx.renderSpawnReach();
+  assert.strictEqual(p.calls.length, 1);
+  // another account is another question, and its URL carries the account
+  p.ctx.accountsCache = [{ name: "a b" }];
+  p.ctx.$ = ((base) => (id) => (id === "spawn-account-row" ? { hidden: false } : id === "spawn-account" ? { value: "a b" } : base(id)))(p.ctx.$);
+  p.ctx.renderSpawnReach();
+  assert.deepStrictEqual(p.calls[1], "/api/profiles/work/mcp-left-out?account=a%20b");
+});
+
+test("spawnMCPFetch drops a reply for a stale key", async () => {
+  const replies = [];
+  const p = fetchPage(replies);
+  p.ctx.renderSpawnReach(); // asks for `work`
+  p.ctx.profile = { ...awsProfile, name: "other", editable: true };
+  p.ctx.renderSpawnReach(); // asks for `other`
+  assert.strictEqual(replies.length, 2);
+  replies[0].resolve(MCP_ROWS); // the answer for `work` arrives late
+  await tickP();
+  assert.ok(!p.reach.textContent.includes("MCP"), "nothing drawn for work while other is on screen");
+  replies[1].resolve([]);
+  await tickP();
+  assert.ok(!p.reach.textContent.includes("MCP"));
+});
+
+test("spawnMCPFetch: a failed read, a non-list reply and a reopen draw nothing, and Start is never touched", async () => {
+  const replies = [];
+  const p = fetchPage(replies);
+  p.ctx.renderSpawnReach();
+  replies[0].reject(new Error("boom"));
+  await tickP();
+  assert.ok(!p.reach.textContent.includes("MCP"));
+  p.ctx.spawnMCPReset();
+  p.ctx.renderSpawnReach();
+  replies[1].resolve({ not: "a list" });
+  await tickP();
+  assert.ok(!p.reach.textContent.includes("MCP"));
+  assert.strictEqual(replies.length, 2, "a reset asks again");
 });

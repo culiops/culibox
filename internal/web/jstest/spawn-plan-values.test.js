@@ -113,6 +113,7 @@ function startPage(o) {
     cloneLevel: () => "", markHostNotHomeSeen() {}, killSession() {},
     renderProfileSeg() {}, renderSpawnPlist() {}, paintSpawnAcctHint() {}, syncCritRmRow() {}, updateRuntimeWarning() {}, spawnPhoneGitRepo: () => "",
     renderTierPick: () => box.tierStartLine(), fetchAccounts: async () => {},
+    accQualifies: () => false, // the left-out MCP preview (#409) is not asked here
     api: async (p, op) => {
       const m = (op && op.method) || "GET";
       const body = op && op.body ? JSON.parse(op.body) : null;

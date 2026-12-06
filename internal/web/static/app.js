@@ -7230,6 +7230,7 @@ async function openSpawnDialog(preselectAgent, prefill) {
   if (spawnWsPicker) spawnWsPicker.showIdleNote();
   hideSpawnUnlock();
   spawnPlistResetSearch(); // a fresh open starts with an empty profile filter
+  spawnMCPReset(); // and no left-out MCP answer or open confirm from the last open (#409)
   spawnPanelOpen();
   paintSpawnChrome();
   openDialog("spawn-modal");
