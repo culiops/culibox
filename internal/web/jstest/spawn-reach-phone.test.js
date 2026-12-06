@@ -634,6 +634,30 @@ test("spawnMCPFetch: a failed read is asked again on the next redraw, once per p
   assert.strictEqual(replies.length, 3, "a fresh open asks again");
 });
 
+test("the MCP preview of a Start that runs another project asks for a saved project only: a Template start that makes one asks for the Template (#409)", () => {
+  const template = { name: "claude", runtime: "box", bin: "claude", aws_connections: ["staging"], editable: true, egress_allow: [] };
+  const copy = { name: "work-copy", runtime: "box", bin: "claude", aws_connections: ["staging"], editable: true, egress_allow: [], default_cwd: "/home/u/work-copy" };
+  const ask = (plan) => {
+    const asked = [];
+    const p = page({
+      profile: template, profiles: [template, copy], tierPhoneConvertNow: () => true,
+      tierStartPlan: () => plan,
+      spawnMCPFetch: (pr) => { asked.push(pr.name); return null; },
+    });
+    vm.runInContext(fnSrc("tierpick.js", "tierPlannedProfile"), p.ctx);
+    p.ctx.renderSpawnReach();
+    return asked;
+  };
+  // Start makes a new project (it copies the Template's bindings): the Template is asked, never the name not saved yet.
+  assert.deepStrictEqual(ask({ mode: "make", name: "repo-2" }), ["claude"]);
+  // A plan naming a project the list does not hold (yet) falls back the same way, whatever its mode.
+  assert.deepStrictEqual(ask({ mode: "convert", name: "ghost" }), ["claude"]);
+  assert.deepStrictEqual(ask({ mode: "use", name: "ghost" }), ["claude"]);
+  // A saved project Start uses or converts is the one asked (R27).
+  assert.deepStrictEqual(ask({ mode: "use", name: "work-copy" }), ["work-copy"]);
+  assert.deepStrictEqual(ask({ mode: "convert", name: "work-copy" }), ["work-copy"]);
+});
+
 test("desktop.css: .mcp-host wraps whole first and inside only when it alone is wider (no nowrap); the sidebar brand name keeps its nowrap (#409)", () => {
   const rules = rulesOf(read("desktop.css"));
   const body = (sel) => rules.filter((r) => r.sel.includes(sel)).map((r) => r.body).join(" ");

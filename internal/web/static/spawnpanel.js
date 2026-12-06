@@ -493,6 +493,7 @@ function renderSpawnReach() {
   const phoneRepo = used ? "" : spawnPhoneGitRepo();
   const tier = spawnCurrentTier();
   // #409: a Box start of a project that holds a credential (whatever runtime it is saved with) asks which remote MCP servers it would leave out; Host never does.
+  // p is always a saved project: tierPlannedProfile answers only one in the list, so a Start that makes a project asks for the Template it copies.
   const mcpRows = tier !== "host" && accHoldsCredentials(p) ? spawnMCPFetch(p, acct) : null;
   const input = {
     profile: p,
