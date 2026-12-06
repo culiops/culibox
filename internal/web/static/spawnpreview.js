@@ -201,7 +201,7 @@ function spawnPhoneGate(g) {
 }
 
 // spawnReachNeedsBox: the reach box's rows for a profile that needs a box when there is none. reachRows would describe the host
-// ("Files: your whole user account", "Network: not contained") for a session that will not start there.
+// ("Files: your whole user account", "Websites: not contained") for a session that will not start there.
 function spawnReachNeedsBox(reason) {
   const r = typeof reason === "string" ? reason.trim() : "";
   return [

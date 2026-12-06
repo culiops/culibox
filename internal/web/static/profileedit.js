@@ -117,9 +117,9 @@ const PFE_RELATIVE = /\bmust be an absolute path\b/;
 // box.CheckContextPathID: some component of the path is not there.
 const PFE_FOLDER_FIELD = /^context_paths\[\d+\]$/;
 const PFE_NOT_THERE = /\bdoes not exist\s*$/;
-// A domain the host check refuses (hostmatch.ValidPattern, run by validateEgressPolicy): an IP literal, an upper-case
+// A website (egress_allow entry) the host check refuses (hostmatch.ValidPattern, run by validateEgressPolicy): an IP literal, an upper-case
 // or dotted-off name, a wildcard that is not *.host.
-const PFE_BAD_DOMAIN = "Not a valid domain. Use a lowercase name like api.example.com or *.example.com; IP addresses are not accepted.";
+const PFE_BAD_DOMAIN = "Not a valid website. Use a lowercase name like api.example.com or *.example.com; IP addresses are not accepted.";
 const PFE_DOMAIN_FIELD = /^egress_allow\[\d+\]$/;
 const PFE_NOT_A_HOST = /\bnormalised\b/;
 // A box-only setting on the host tier: "requires/require/needs/need runtime: box",

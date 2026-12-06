@@ -1078,15 +1078,15 @@ function pfvRegisterEditor(id, spec) {
 const PFV_NEW_BOX = "Saving gives the next session a new box. Running sessions keep theirs.";
 // The network settings reach running sessions too (#95): their box stays, the proxy applies the change.
 const PFV_NEW_BOX_LIVE_NET = "Running sessions follow this setting from their next connection. Saving gives the next session a new box.";
-const PFV_NEW_BOX_LIVE_DOMAINS = "Running sessions get a domain change at their next connection; a folder change reaches only new sessions. Saving gives the next session a new box.";
+const PFV_NEW_BOX_LIVE_DOMAINS = "Running sessions get a website change at their next connection; a folder change reaches only new sessions. Saving gives the next session a new box.";
 const PFV_NUDGE = "Save or discard these changes first";
 const PFV_NO_COMMAND = "A command is required.";
-// What a refused field is, for the note on the block that was being saved ("Not saved: a folder in Also reachable ...").
+// What a refused field is, for the note on the block that was being saved ("Not saved: a folder in Access ...").
 const PFV_THING = new Map([
-  ["context_paths", "a folder"], ["egress_allow", "a domain"], ["aws_connections", "an AWS connection"], ["aws", "the old-style AWS setting"],
+  ["context_paths", "a folder"], ["egress_allow", "a website"], ["aws_connections", "an AWS connection"], ["aws", "the old-style AWS setting"],
   ["tokens", "a token"], ["github", "a GitHub setting"], ["clone_of", "a folder"], ["default_cwd", "a folder"], ["clone_share", "a shared file"],
   ["bin", "the command"], ["account", "the login"], ["options", "an option"], ["base", "the starting environment"], ["args", "an argument"],
-  ["env", "a variable"], ["secrets", "a secret"], ["egress_open", "a network setting"], ["runtime", "where it runs"],
+  ["env", "a variable"], ["secrets", "a secret"], ["egress_open", "the Allow any public website setting"], ["runtime", "where it runs"],
 ]);
 // The row a refused field names, by kind and position (the read model lists folders, domains, connections,
 // tokens and GitHub owners in the profile's own order).

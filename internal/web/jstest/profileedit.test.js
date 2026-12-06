@@ -662,7 +662,7 @@ test("save error words an undefined credential, a vanished folder and a relative
 
 test("save error words a domain the host check refuses, and leaves any other egress sentence as the server wrote it", () => {
   for (const r of refusals.badDomain) {
-    assert.strictEqual(textOf(r), "Not a valid domain. Use a lowercase name like api.example.com or *.example.com; IP addresses are not accepted.", r.error);
+    assert.strictEqual(textOf(r), "Not a valid website. Use a lowercase name like api.example.com or *.example.com; IP addresses are not accepted.", r.error);
   }
   assert.strictEqual(textOf({ field: "egress_allow", error: "egress_allow has more than 64 entries" }), "egress_allow has more than 64 entries");
   // The same words under another field are not the class.

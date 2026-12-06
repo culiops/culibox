@@ -2837,6 +2837,7 @@ test("AWS Advanced: extra hosts say they add to the defaults, the S3 field says 
   p.box.reply = awsReply();
   await awsTick(p, opts, "acme-dev");
   const hosts = hintOf(opts.host, "Added to the websites");
+  assert.ok(opts.host.textContent.includes("Extra websites the agent may reach") && !/Extra hosts/.test(opts.host.textContent), "the field's label says websites (spec §6)");
   assert.ok(hosts, "the extra-hosts hint is drawn");
   assert.ok(/on top of the built-in list/.test(hosts.textContent) && !/allowed hosts/.test(hosts.textContent) && hosts.textContent.includes("Anthropic"), hosts.textContent);
   const s3 = hintOf(opts.host, "The agent may read objects only");

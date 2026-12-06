@@ -3282,7 +3282,7 @@ test("a refused domain says so in words under its row; a folder that is gone is 
   await saveBlock(t, "access");
   const ferr = texts(blockOf(t, "access"), "pfv-ferr");
   assert.strictEqual(ferr.length, 1);
-  assert.match(ferr[0], /^Not a valid domain/);
+  assert.match(ferr[0], /^Not a valid website/);
   assert.ok(!/egress_allow|normalised/.test(ferr[0]), "no config keys");
   assert.ok(field(t, "domain:2").className.includes("pfv-bad"));
   t.box.putFail = apiErr(400, { error: 'profile "aws-ops": context_paths[0] "/home/you/other-repo/docs": does not exist', field: "context_paths[0]" });
@@ -3318,7 +3318,7 @@ test("Access: the footer says what reaches running sessions, by what changed (#9
   assert.deepStrictEqual(texts(blockOf(t, "access"), "pfv-fnote"), ["Running sessions follow this setting from their next connection. Saving gives the next session a new box."]);
   byText(rowFor(t, "access", "Folder", "/home/you/other-repo/docs"), "button", "Remove")[0].click();
   assert.deepStrictEqual(texts(blockOf(t, "access"), "pfv-fnote"),
-    ["Running sessions get a domain change at their next connection; a folder change reaches only new sessions. Saving gives the next session a new box."]);
+    ["Running sessions get a website change at their next connection; a folder change reaches only new sessions. Saving gives the next session a new box."]);
 });
 
 test("GitHub: the owner row shows its fields and a Read only preset; untouched, no permissions are written", async () => {
