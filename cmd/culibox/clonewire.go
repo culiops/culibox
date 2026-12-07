@@ -66,7 +66,7 @@ type cloneHooks struct {
 	ret                      func(context.Context, clone.Git, clone.Docker, clone.ReturnRequest) clone.ReturnResult // clone.Return, swappable for tests
 	// retRefresh is clone.ReturnAndRefresh: the spawn-time return and refresh
 	// in one container (#411), swappable for tests; nil runs ret then refresh.
-	retRefresh func(retCtx, refCtx context.Context, g clone.Git, d clone.Docker, rr clone.ReturnRequest, fr clone.RefreshRequest) (clone.ReturnResult, clone.RefreshResult)
+	retRefresh func(ctx context.Context, returnBudget time.Duration, g clone.Git, d clone.Docker, rr clone.ReturnRequest, fr clone.RefreshRequest) (clone.ReturnResult, clone.RefreshResult)
 
 	// hostRun lists the host-run files of the branches a return brought home
 	// and of those the session's last return carried (prev), minus the ones
@@ -203,11 +203,11 @@ func (h *cloneHooks) Refresh(ctx context.Context, c config.Clone, o session.Refr
 	switch {
 	case skip == "" && o.ReturnBudget > 0 && !c.MergeHome && h.retRefresh != nil && h.checkOf(c.Of) == nil:
 		// One container lists the clone for the return and then refreshes it
-		// (clone.ReturnAndRefresh). Merge-home keeps the pair: its return can
-		// move host base, which the refresh must then bring in.
-		bctx, cancel := context.WithTimeout(rctx, o.ReturnBudget)
-		rr, fr := h.retRefresh(bctx, rctx, h.env.Git, h.docker, h.returnRequest(c, mode, nil), freq)
-		cancel()
+		// (clone.ReturnAndRefresh). It runs under rctx, as the refresh did, and
+		// the return budget starts once it has exited. Merge-home keeps the
+		// pair: its return can move host base, which the refresh must then
+		// bring in.
+		rr, fr := h.retRefresh(rctx, o.ReturnBudget, h.env.Git, h.docker, h.returnRequest(c, mode, nil), freq)
 		sum := h.summaryOf(session.ReturnOnSpawn, c, rr)
 		ret, res = &sum, fr
 	default:

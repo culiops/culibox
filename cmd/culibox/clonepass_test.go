@@ -15,20 +15,21 @@ import (
 
 // passRec records the hooks' spawn pass (clone.ReturnAndRefresh).
 type passRec struct {
-	rets           []clone.ReturnRequest
-	refs           []clone.RefreshRequest
-	retCtx, refCtx []context.Context
-	retResult      clone.ReturnResult
-	refResult      clone.RefreshResult
+	rets      []clone.ReturnRequest
+	refs      []clone.RefreshRequest
+	ctxs      []context.Context
+	budgets   []time.Duration
+	retResult clone.ReturnResult
+	refResult clone.RefreshResult
 }
 
 func withPass(f *refreshFake) *passRec {
 	p := &passRec{}
-	f.h.retRefresh = func(retCtx, refCtx context.Context, _ clone.Git, _ clone.Docker, rr clone.ReturnRequest, fr clone.RefreshRequest) (clone.ReturnResult, clone.RefreshResult) {
+	f.h.retRefresh = func(ctx context.Context, budget time.Duration, _ clone.Git, _ clone.Docker, rr clone.ReturnRequest, fr clone.RefreshRequest) (clone.ReturnResult, clone.RefreshResult) {
 		f.mu.Lock()
 		defer f.mu.Unlock()
 		p.rets, p.refs = append(p.rets, rr), append(p.refs, fr)
-		p.retCtx, p.refCtx = append(p.retCtx, retCtx), append(p.refCtx, refCtx)
+		p.ctxs, p.budgets = append(p.ctxs, ctx), append(p.budgets, budget)
 		f.order = append(f.order, "pass")
 		return p.retResult, p.refResult
 	}
@@ -75,11 +76,13 @@ func TestCloneRefreshRunsTheSpawnPass(t *testing.T) {
 	if want := (clone.RefreshRequest{Clone: c, Image: "img:1", Instance: "DEV", DataDir: f.h.dataDir}); !reflect.DeepEqual(fr, want) {
 		t.Errorf("refresh request = %+v, want %+v", fr, want)
 	}
-	if dl, ok := p.retCtx[0].Deadline(); !ok || time.Until(dl) > time.Minute {
-		t.Errorf("the pass's return context has no budget deadline (ok=%v)", ok)
+	// The pass runs on the refresh's context; the budget is its own, counted
+	// from the container's exit (clone.ReturnAndRefresh).
+	if p.budgets[0] != time.Minute {
+		t.Errorf("budget = %v, want the spawn's return budget", p.budgets[0])
 	}
-	if _, ok := p.refCtx[0].Deadline(); ok {
-		t.Error("the refresh context carries the return budget")
+	if _, ok := p.ctxs[0].Deadline(); ok {
+		t.Error("the pass's context carries a deadline the spawn did not set (the return budget?)")
 	}
 	wantRet := returnSummaryOf(session.ReturnOnSpawn, c.Of, nil, p.retResult)
 	wantRet.Profile = "p1"

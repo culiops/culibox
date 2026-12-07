@@ -29,7 +29,7 @@ func TestSpawnPassInARealContainer(t *testing.T) {
 	rr := ReturnRequest{Clone: e.c, Mode: ReturnAuto, Image: e.image, Instance: citInstance,
 		TempDir: filepath.Join(e.data, "clone-fetch"), Home: e.home, DataDir: e.data}
 	fr := RefreshRequest{Clone: e.c, Image: e.image, Instance: citInstance, DataDir: e.data}
-	ret, ref := ReturnAndRefresh(ctx, ctx, e.g, e.d, rr, fr)
+	ret, ref := ReturnAndRefresh(ctx, time.Minute, e.g, e.d, rr, fr)
 	t.Logf("Return: %+v", ret)
 	t.Logf("Refresh: %+v", ref)
 
