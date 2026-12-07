@@ -314,7 +314,7 @@ func TestSpawnLeftOutRestartRecomputes(t *testing.T) {
 		t.Fatalf("first spawn drops = %+v", old.BundleDrops)
 	}
 	b.smcpServers = allowedServers()
-	ns, err := m.Restart(old.ID)
+	ns, err := m.Restart(old.ID, "")
 	if err != nil {
 		t.Fatal(err)
 	}
