@@ -66,27 +66,86 @@ func TestTrackedSharesLFSIsNotNamed(t *testing.T) {
 	}
 }
 
-func TestTrackedSharesLFSNeedsStdinGit(t *testing.T) {
+// noStdinGit is a Git that cannot feed stdin.
+type noStdinGit struct{ g Git }
+
+func (r noStdinGit) Run(ctx context.Context, dir string, env []string, args ...string) ([]byte, error) {
+	return r.g.Run(ctx, dir, env, args...)
+}
+
+func TestTrackedSharesFilterCheckNeedsStdinGit(t *testing.T) {
 	// A runner that cannot feed stdin cannot check attributes: no share is
-	// named in an LFS repo rather than a possibly false one.
+	// named rather than a possibly false one.
 	g := newRec(t)
 	of := lfsRepo(t)
-	got, err := TrackedShares(context.Background(), runOnlyGit{g}, of, []string{"CLAUDE.md", "assets"}, false)
+	got, err := TrackedShares(context.Background(), noStdinGit{g}, of, []string{"CLAUDE.md", "assets"}, false)
 	if err != nil || got != nil {
 		t.Errorf("got %v, %v; want nil, nil", got, err)
 	}
 }
 
-func TestTrackedSharesNoLFSRunsNoAttrCheck(t *testing.T) {
+func TestTrackedSharesNestedAttributesAndAnyFilter(t *testing.T) {
+	g, err := NewExecGit()
+	if err != nil {
+		t.Skip("no git on PATH")
+	}
+	of := trackedRepo(t, nil)
+	writeTracked(t, of, ".gitattributes", "secret/** filter=git-crypt diff=git-crypt\n")
+	writeTracked(t, of, "sub/.gitattributes", "*.bin filter=lfs diff=lfs merge=lfs -text\n")
+	writeTracked(t, of, "sub/a.bin", "pointer")
+	writeTracked(t, of, "sub/b.txt", "b")
+	writeTracked(t, of, "secret/k", "enc")
+	writeTracked(t, of, "plain/p", "p")
+	writeTracked(t, of, "CLAUDE.md", "c")
+	fixtureGit(t, of, "add", "-A")
+	fixtureGit(t, of, "commit", "-q", "-m", "c")
+	got, err := TrackedShares(context.Background(), g, of, []string{"sub", "sub/b.txt", "secret", "plain", "CLAUDE.md"}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// sub holds a nested-rule LFS file and secret a git-crypt one: neither is
+	// named; sub/b.txt, beside the LFS file, has no filter.
+	want := []TrackedShare{{"sub/b.txt", 1}, {"plain", 1}, {"CLAUDE.md", 1}}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("got %v, want %v", got, want)
+	}
+}
+
+func TestTrackedSharesInfoAttributes(t *testing.T) {
+	g, err := NewExecGit()
+	if err != nil {
+		t.Skip("no git on PATH")
+	}
+	of := trackedRepo(t, map[string]string{"x/a": "a", "CLAUDE.md": "c"})
+	writeTracked(t, of, ".git/info/attributes", "x/** filter=git-crypt\n")
+	got, err := TrackedShares(context.Background(), g, of, []string{"x", "CLAUDE.md"}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []TrackedShare{{"CLAUDE.md", 1}}; !reflect.DeepEqual(got, want) {
+		t.Errorf("got %v, want %v", got, want)
+	}
+}
+
+func TestTrackedSharesNoAttributesNamesThem(t *testing.T) {
 	g := newRec(t)
-	of := trackedRepo(t, map[string]string{"CLAUDE.md": "c", ".gitattributes": "*.sh text eol=lf\n"})
-	if _, err := TrackedShares(context.Background(), g, of, []string{"CLAUDE.md"}, false); err != nil {
+	of := trackedRepo(t, map[string]string{"CLAUDE.md": "c"})
+	got, err := TrackedShares(context.Background(), g, of, []string{"CLAUDE.md"}, false)
+	if err != nil || !reflect.DeepEqual(got, []TrackedShare{{"CLAUDE.md", 1}}) {
+		t.Errorf("got %v, %v", got, err)
+	}
+}
+
+func TestTrackedSharesNoMatchRunsNoAttrCheck(t *testing.T) {
+	g := newRec(t)
+	of := trackedRepo(t, map[string]string{"CLAUDE.md": "c"})
+	if _, err := TrackedShares(context.Background(), g, of, []string{"missing"}, false); err != nil {
 		t.Fatal(err)
 	}
 	for _, c := range g.calls {
 		for _, a := range c.args {
 			if a == "check-attr" {
-				t.Errorf("check-attr ran in a repo without LFS: %v", c.args)
+				t.Errorf("check-attr ran with no matched path: %v", c.args)
 			}
 		}
 	}

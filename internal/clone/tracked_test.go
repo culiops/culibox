@@ -3,6 +3,7 @@ package clone
 import (
 	"bytes"
 	"context"
+	"io"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -137,8 +138,13 @@ func TestTrackedSharesOddNames(t *testing.T) {
 	}
 }
 
-// runOnlyGit is a Git that is not a StreamGit: the listing comes back whole.
+// runOnlyGit is a Git that is not a StreamGit: the listing comes back whole. It
+// still takes stdin, as the attribute check needs.
 type runOnlyGit struct{ g Git }
+
+func (r runOnlyGit) RunStdin(ctx context.Context, dir string, env []string, stdin io.Reader, args ...string) ([]byte, error) {
+	return r.g.(StdinGit).RunStdin(ctx, dir, env, stdin, args...)
+}
 
 func (r runOnlyGit) Run(ctx context.Context, dir string, env []string, args ...string) ([]byte, error) {
 	return r.g.Run(ctx, dir, env, args...)
@@ -242,7 +248,7 @@ func TestShareMatcherGitlinkRecord(t *testing.T) {
 func TestShareMatcherPathBoundMarksUnverified(t *testing.T) {
 	m := newShareMatcher([]string{"docs", "other"}, false)
 	m.collect = true
-	for i := 0; i < maxLFSPaths; i++ {
+	for i := 0; i < maxFilterPaths; i++ {
 		m.paths = append(m.paths, "x")
 	}
 	m.Write([]byte("100644 blob 1\tdocs/a.md\x00"))

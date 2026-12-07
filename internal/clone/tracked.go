@@ -38,8 +38,7 @@ func TrackedShares(ctx context.Context, g Git, of string, shares []string, fold 
 		return nil, fmt.Errorf("reading HEAD of %s: %w", of, err)
 	}
 	m := newShareMatcher(shares, fold)
-	lfs := usesLFS(of)
-	m.collect = lfs
+	m.collect = true
 	args := hardened("ls-tree", "-r", "-z", "--full-tree", "HEAD")
 	if sg, ok := g.(StreamGit); ok {
 		// A big repo lists more than Run's 16 MiB cap; the names are matched as
@@ -55,18 +54,18 @@ func TrackedShares(ctx context.Context, g Git, of string, shares []string, fold 
 		m.Write(out)
 	}
 	m.flush()
-	if lfs {
-		// The copy of an LFS file is its pointer, not its content: a share over
-		// one is how the box sees the content. Anything that cannot be checked
-		// is not named (the line is advice; it must never be a false "the copy
-		// already has it").
-		hit, ok := lfsPaths(ctx, g, of, m.paths)
-		if !ok {
-			return nil, nil
-		}
-		for _, p := range hit {
-			m.block(p)
-		}
+	// A path a git filter processes (Git LFS, git-crypt, ...) is not what the copy
+	// holds: the copy has the pointer or the encrypted blob, not the content, so a
+	// share over it is how the box sees the content. The attributes are read by
+	// git itself (nested .gitattributes, .git/info/attributes), as merge.go's
+	// filtered does. Anything that cannot be checked is not named: the line is
+	// advice, and must never be a false "the copy already has it".
+	hit, ok := filteredPaths(ctx, g, of, m.paths)
+	if !ok {
+		return nil, nil
+	}
+	for _, p := range hit {
+		m.block(p)
 	}
 	var res []TrackedShare
 	for i, n := range m.counts {
@@ -77,16 +76,17 @@ func TrackedShares(ctx context.Context, g Git, of string, shares []string, fold 
 	return res, nil
 }
 
-// maxLFSCheck bounds the paths fed to one check-attr: a share over more tracked
-// files than this in an LFS repo is not named, as it cannot be checked whole.
+// maxFilterPaths and maxFilterPathBytes bound the paths fed to one check-attr: a share
+// over more tracked files than this is not named, as it cannot be checked whole.
 const (
-	maxLFSPaths     = 20000
-	maxLFSPathBytes = 4 << 20
+	maxFilterPaths     = 20000
+	maxFilterPathBytes = 4 << 20
 )
 
-// lfsPaths returns those of paths that carry the lfs filter attribute. ok is
-// false when the check cannot run or its answer is not whole.
-func lfsPaths(ctx context.Context, g Git, of string, paths []string) (hit []string, ok bool) {
+// filteredPaths returns those of paths that have a filter attribute set to any
+// value (the rule of merge.go's filtered). ok is false when the check cannot
+// run or its answer is not whole.
+func filteredPaths(ctx context.Context, g Git, of string, paths []string) (hit []string, ok bool) {
 	if len(paths) == 0 {
 		return nil, true
 	}
@@ -111,7 +111,7 @@ func lfsPaths(ctx context.Context, g Git, of string, paths []string) (hit []stri
 		if toks[i+1] != "filter" {
 			return nil, false
 		}
-		if toks[i+2] == "lfs" {
+		if v := toks[i+2]; v != "unspecified" && v != "unset" {
 			hit = append(hit, toks[i])
 		}
 	}
@@ -133,13 +133,13 @@ type shareMatcher struct {
 	shares     []string
 	want       []string // shares, folded when fold
 	counts     []int
-	blocked    []bool // the share is, or holds, a gitlink or an LFS file
+	blocked    []bool // the share is, or holds, a gitlink or a filtered file
 	unverified []bool // collect ran out of room before every file of it was kept
 	fold       bool
 	rest       []byte // the unfinished last record
 	skip       bool   // the current record outgrew maxTrackedName: drop it
 
-	collect   bool     // keep the matched file paths for the LFS check
+	collect   bool     // keep the matched file paths for the filter check
 	paths     []string // matched file paths, as written, once each
 	pathBytes int
 }
@@ -236,7 +236,7 @@ func (m *shareMatcher) match(rec string) {
 		if !m.collect {
 			continue
 		}
-		if len(m.paths) >= maxLFSPaths || m.pathBytes+len(path)+1 > maxLFSPathBytes {
+		if len(m.paths) >= maxFilterPaths || m.pathBytes+len(path)+1 > maxFilterPathBytes {
 			m.unverified[i] = true
 			continue
 		}
