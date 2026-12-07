@@ -30,7 +30,9 @@ const NEW_GLOBALS = {
     // C3: tierpick.js and app.js's updateTierExplain record the list they drew; app.js's applyBoxMeta asks for the redraw.
     spawnOwnLoginShown: "function", spawnOwnLoginsChanged: "function",
     // N1: renderSpawnReach draws the list the start sends; the submit reads what is on screen.
-    spawnOwnLoginForReach: "function", spawnOwnLoginOnScreen: "function" },
+    spawnOwnLoginForReach: "function", spawnOwnLoginOnScreen: "function",
+    // #409: renderSpawnReach asks the preview; app.js's openSpawnDialog resets it.
+    spawnMCPFetch: "function", spawnMCPReset: "function" },
   // C4: app.js's spawnSyncValues runs the touched values through the widening rule.
   "spawnform.js": { spawnTouchedPlan: "function", spawnTouchedNote: "function", carryModeDefault: "function", acctWidens: "function" },
   // Task 9: profilepage.js, credentials.js and the phone editor call these bare; keephosts.js reads accessmodel.js's accSharedHost at run time.
@@ -41,14 +43,21 @@ const NEW_GLOBALS = {
   // Task 11: profilepage.js, pfv-cloud.js and pfv-new.js call these bare; camehome.js's count is the project page's Came home tab's.
   "profileview.js": { pfvReadView: "function", pfvDetailView: "function", pfvWebsitesLine: "function", pfvLoginLine: "function", pfvLoginParts: "function", pfvMoreSummary: "function" },
   "camehome.js": { cameHomeCount: "function" },
+  // #409: spawnpreview.js reads the three accessmodel names bare when a Box start has left-out MCP servers; spawnpanel.js draws the
+  // lines accesstab.js builds and asks for the preview.
+  "accessmodel.js": { mcpLeftOutLines: "function", mcpLeftOutWord: "function", accQualifies: "function", accHoldsCredentials: "function", accListed: "function" },
+  "accesstab.js": { accMCPLines: "function", accAllowOpen: "function" },
   "profilepage.js": { pfvFolderCheck: "function", pfvSetTab: "function", pfvCameTabPaint: "function",
     // Final wave (F12): pfv-cloud.js names a domain row "Website" through it (its Remove button's label).
     pfvKindWord: "function" },
 };
 
+// A script's bare top-level dependency the page has before it runs: accesstab.js registers its pane view in app.js's table (line 977).
+const SEED = { "accesstab.js": { paneViewRenderers: {} } };
+
 for (const [file, names] of Object.entries(NEW_GLOBALS)) {
   test(file + " defines " + Object.keys(names).join(", ") + " as page globals (vm, no require)", () => {
-    const ctx = vm.createContext({});
+    const ctx = vm.createContext(Object.assign({}, SEED[file]));
     new vm.Script(fs.readFileSync(path.join(STATIC, file), "utf8"), { filename: file }).runInContext(ctx);
     assert.strictEqual(vm.runInContext("typeof module + typeof require", ctx), "undefinedundefined", "the context has no module system");
     for (const [name, type] of Object.entries(names)) assert.strictEqual(vm.runInContext("typeof " + name, ctx), type, name);
@@ -227,4 +236,14 @@ test("app.js's new globals are functions with every page script loaded in page o
     "tierPhoneConvertNow"]) {
     assert.strictEqual(vm.runInContext("typeof " + name, ctx), "function", name);
   }
+});
+
+// #409: reachSummary and reachRows read mcpLeftOutLines and mcpLeftOutWord through spawnDep; on the page they are accessmodel.js's
+// function declarations, with no require to fall back on.
+test("reachSummary says the left-out MCP servers with accessmodel.js's page globals (vm, no require)", () => {
+  const ctx = vm.createContext({});
+  for (const f of ["accessmodel.js", "spawnpreview.js"]) new vm.Script(fs.readFileSync(path.join(STATIC, f), "utf8"), { filename: f }).runInContext(ctx);
+  assert.strictEqual(vm.runInContext("typeof module + typeof require", ctx), "undefinedundefined");
+  const input = "({ profile: { name: 'work', runtime: 'box', aws_connections: ['a'] }, tier: 'box', mcpRows: [{ name: 'kb', host: 'mcp.example-kb.com', port: 443, code: 'not_allowed', allowable: true }] })";
+  assert.strictEqual(vm.runInContext("reachSummary(" + input + ").pop().t", ctx), "1 MCP server left out");
 });

@@ -407,6 +407,54 @@ function spawnOwnLoginView() {
   return { open: spawnOwnLoginOpen, groups };
 }
 
+// The remote MCP servers a Box start would leave out for the project and account on screen (#409): the preview's rows once the
+// reply for `key` (project and account) is in, and the server whose Allow for this project... confirm is open. A failed or slow
+// read leaves rows null: the box says nothing and Start is never touched. `retried` is the pairs a failed read was asked again for
+// since the dialog opened; `seq` numbers the reads, so only the latest one acts on its reply (it only ever grows).
+const spawnMCP = { key: "", rows: null, asked: null, retried: [], seq: 0 };
+
+// spawnMCPReset: a fresh open of the dialog forgets the last answer and the open confirm.
+function spawnMCPReset() {
+  spawnMCP.key = "";
+  spawnMCP.rows = null;
+  spawnMCP.asked = null;
+  spawnMCP.retried = [];
+  spawnMCP.seq++; // a read in flight from before the open is void
+}
+
+// spawnMCPFetch: ask the server once per project and account (a change of either asks again), and return the rows known now for
+// the pair on screen, or null while there are none. Only the latest read acts on its reply: one for a pair no longer on screen, or
+// one a later read replaced (A, B, back to A: the first A's late reply is not the second's), is dropped. Its rows redraw the box.
+// A failed read (no answer, an error status, not a list) forgets the pair, so the next redraw asks again: once per pair while the
+// dialog is open, and the failure itself does not redraw, so a server that keeps failing is not asked in a loop. The reply holds
+// hosts only, never a URL.
+function spawnMCPFetch(p, account) {
+  const key = p.name + "\u0000" + account;
+  if (spawnMCP.key === key) return spawnMCP.rows;
+  spawnMCP.key = key;
+  spawnMCP.rows = null;
+  spawnMCP.asked = null;
+  const seq = ++spawnMCP.seq;
+  (async () => {
+    let rows = null;
+    try {
+      const v = await api("/api/profiles/" + encodeURIComponent(p.name) + "/mcp-left-out" + (account ? "?account=" + encodeURIComponent(account) : ""), { signal: deadlineSignal(5000) });
+      if (Array.isArray(v)) rows = v;
+    } catch (_) { /* no answer: nothing is said */ }
+    if (spawnMCP.seq !== seq || spawnMCP.key !== key) return;
+    if (!rows) {
+      if (!spawnMCP.retried.includes(key)) {
+        spawnMCP.retried.push(key);
+        spawnMCP.key = "";
+      }
+      return;
+    }
+    spawnMCP.rows = rows;
+    renderSpawnReach();
+  })();
+  return null;
+}
+
 // renderSpawnReach paints the "What it gets" box for what the form
 // holds right now: the picked profile, the account and tier on screen, the
 // workspace typed. The instance's connections and tokens come from /api/meta
@@ -445,11 +493,16 @@ function renderSpawnReach() {
   // so its rows are the same copy rows. A project Start uses (R27) has its copy already: its own rows, as on the desktop.
   const used = !!planned && planned.used;
   const phoneRepo = used ? "" : spawnPhoneGitRepo();
+  const tier = spawnCurrentTier();
+  // #409: a Box start of a project that holds a credential (whatever runtime it is saved with) asks which remote MCP servers it would leave out; Host never does.
+  // p is always a saved project: tierPlannedProfile answers only one in the list, so a Start that makes a project asks for the Template it copies.
+  const mcpRows = tier !== "host" && accHoldsCredentials(p) ? spawnMCPFetch(p, acct) : null;
   const input = {
     profile: p,
     chosen: acct, // the account on screen names the row; the profile keeps its own pin for what the login rule can know (#384)
     accounts: accountsCache,
-    tier: spawnCurrentTier(),
+    tier,
+    mcpRows,
     clone: phoneRepo || used ? true : w.clone,
     copyOf: phoneRepo ? shortPath(phoneRepo) : copyOf,
     cwd: shortPath(cwd),
@@ -520,6 +573,17 @@ function paintReachRows(box, rows, opts) {
     if (state && state.state === "gone" && state.msg) flow.append(spawnPanelEl("p", "hint", state.msg));
     return flow;
   };
+  // #409: the MCP row's lines (accesstab.js), the confirm under the one asked. Opening the editor closes this dialog first.
+  const mcpAsk = {
+    get asked() { return spawnMCP.asked; },
+    set: (name, focus) => {
+      spawnMCP.asked = name;
+      renderSpawnReach();
+      const want = focus && Array.from(box.querySelectorAll("button")).find((b) => b.dataset.acAct === focus.act && (b.dataset.acConn || "") === focus.conn);
+      if (want) want.focus();
+    },
+    beforeOpen: () => closeDialog("spawn-modal"),
+  };
   const flowShown = new Set();
   const kids = [];
   if (o.title) kids.push(spawnPanelEl("div", "sr-title", o.title));
@@ -536,7 +600,8 @@ function paintReachRows(box, rows, opts) {
       k.append(uiIcon(glyph, { size: 14 }));
     }
     k.append(r.k);
-    const v = value(r, "sr-v");
+    const v = r.mcp ? spawnPanelEl("div", "sr-v") : value(r, "sr-v");
+    if (r.mcp) v.appendChild(accMCPLines(r.mcp, r.project || "", mcpAsk));
     if (r.signin) v.append(...signInNodes(r.signin));
     row.append(k, v);
     grid.append(row);

@@ -1,0 +1,79 @@
+package bundle
+
+import (
+	"fmt"
+	"sort"
+)
+
+// ReachVerdict is a reach check's answer for one remote MCP url. The bundle
+// package holds no egress policy: the caller supplies the check and adapts its
+// own verdict into this one. Host is the name only, never the url.
+type ReachVerdict struct {
+	Host      string
+	Port      int
+	Code      string // "" reachable; else not_allowed, port, http, local, bad_url
+	Allowable bool   // the user can fix it by allowing Host
+}
+
+// Reach answers whether a box can connect to a remote MCP server's url.
+type Reach func(rawURL string) ReachVerdict
+
+// leftOutReason is the words for one refusal, without the server's name. A
+// drop never holds the url: only the host the verdict names.
+func leftOutReason(v ReachVerdict) string {
+	switch v.Code {
+	case "not_allowed":
+		return v.Host + " is not allowed"
+	case "port":
+		return fmt.Sprintf("%s uses port %d; a box connects on port 443 only", v.Host, v.Port)
+	case "http":
+		return "uses http; a box connects over https only"
+	case "local":
+		return v.Host + " is a local or IP address; a box cannot reach it"
+	default:
+		return "its url is not valid"
+	}
+}
+
+// LeaveOut asks reach about each server that has a url and returns the servers a
+// box can reach, plus one coded drop per server it cannot (in name order).
+// Stdio servers have no url and are never asked. servers is not modified. A nil
+// reach keeps everything.
+func LeaveOut(servers map[string]any, reach Reach) (kept map[string]any, left []Drop) {
+	kept = make(map[string]any, len(servers))
+	if reach == nil {
+		for n, s := range servers {
+			kept[n] = s
+		}
+		return kept, nil
+	}
+	names := make([]string, 0, len(servers))
+	for n := range servers {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	for _, n := range names {
+		s := servers[n]
+		// A type switch matches exact types: filterMCPSource keeps the named
+		// mcpServer, a decoded file holds the plain map.
+		var u string
+		switch m := s.(type) {
+		case map[string]any:
+			u, _ = m["url"].(string)
+		case mcpServer:
+			u, _ = m["url"].(string)
+		}
+		if u == "" {
+			kept[n] = s
+			continue
+		}
+		v := reach(u)
+		if v.Code == "" {
+			kept[n] = s
+			continue
+		}
+		left = append(left, Drop{Kind: "mcp", Name: n, Reason: leftOutReason(v),
+			Host: v.Host, Port: v.Port, Code: v.Code, Allowable: v.Allowable})
+	}
+	return kept, left
+}

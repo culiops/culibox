@@ -35,8 +35,10 @@ function accSharedHost(host) {
 }
 
 // accAllowText: the words of the inline confirm for allowing `host` in `profile`. shared: the extra line for a shared file host.
-function accAllowText(host, profile) {
+// back: the sentence a left-out MCP server adds when `server` is given (#409): its session config does not change live.
+function accAllowText(host, profile, server) {
   return {
+    back: server ? server + " comes back in the next session." : "",
     question: "Allow " + host + " for every session of " + profile + "? From its next connection the agent can send and receive anything there. CuliBox does not see what it sends.",
     shared: accSharedHost(host) ? "This host stores files for anyone: allowing it lets the agent upload data there." : "",
     open: "Open " + profile + " with " + host + " filled in",
@@ -47,6 +49,13 @@ function accAllowText(host, profile) {
 // and holding a credential binding (the editor marks the block "off" otherwise).
 function accQualifies(p) {
   if (!p || typeof p !== "object" || p.runtime === "host") return false;
+  return accHoldsCredentials(p);
+}
+
+// accHoldsCredentials: the project holds a credential binding, whatever runtime it is saved with (accQualifies without its
+// runtime test). A Box start of a project saved as Host still binds these, so the left-out MCP preview and its Allow use this (#409).
+function accHoldsCredentials(p) {
+  if (!p || typeof p !== "object") return false;
   const n = (v) => Array.isArray(v) && v.length > 0;
   return n(p.aws_connections) || !!p.aws_inline || n(p.github_owners) || n(p.tokens);
 }
@@ -80,6 +89,56 @@ function accRefused(eg, s, profile) {
     note = qualifies ? name + " is set in config.json: add the host to its egress_allow there." : ACC_NO_ALLOW;
   }
   return { items, profile: name, canAllow: can, noAllowNote: note };
+}
+
+// mcpLeftOutWord: the amber phrase for N remote MCP servers a box left out (#409).
+function mcpLeftOutWord(n) {
+  return n === 1 ? "1 MCP server left out" : n + " MCP servers left out";
+}
+
+// mcpLineText: one left-out server's line (spec 409 section 6). A host the project lists since the session started reads
+// "allowed now": the session's own MCP config does not change live, so it is back in the next one.
+function mcpLineText(it, listed) {
+  const name = it.name;
+  const host = it.host;
+  switch (it.code) {
+    case "not_allowed":
+      return listed ? name + " \u2014 " + host + " is allowed now; back in the next session" : name + " \u2014 " + host + " is not allowed";
+    case "http": return name + " \u2014 uses http; a box connects over https only";
+    case "port": return name + " \u2014 " + host + " uses port " + it.port + "; a box connects on port 443 only";
+    case "local": return name + " \u2014 " + host + " is a local or IP address; a box cannot reach it";
+    case "bad_url": return name + " \u2014 its url is not valid";
+    default: return name + " \u2014 not available in this box"; // a code this page does not know (a newer server)
+  }
+}
+
+// mcpLeftOutLines: the remote MCP servers a box left out, as the lines the New session row, the Access tab and the phone
+// sheet draw (#409). items: a session's bundle_drops (kind "mcp" and a reason code) or the preview's rows (no kind); p: the
+// project's list entry (null when unknown); project: its name. Allow is offered as for a refused host (#388): the project holds
+// a credential, the editor can take the host, it does not list it yet, and the server said the host can be allowed. A project
+// the editor cannot take a host for gets the #388 note instead; an unknown one (the session's project was deleted) gets neither
+// Allow nor a note, as there is no project to fix. null when no item carries a code.
+//   -> null | { lines: [{ name, host, port, code, text, allow, listed, shared }], note }
+function mcpLeftOutLines(items, p, project) {
+  const raw = Array.isArray(items) ? items : [];
+  const qualifies = accHoldsCredentials(p);
+  const can = qualifies && p.editable !== false;
+  const lines = raw.filter((d) => d && (d.kind === undefined || d.kind === "mcp") && typeof d.name === "string" && d.name !== "" && typeof d.code === "string" && d.code !== "").map((d) => {
+    const host = typeof d.host === "string" ? d.host : "";
+    const listed = d.code === "not_allowed" && host !== "" && accListed(p, host);
+    const it = { name: d.name, host, port: Number(d.port) || 0, code: d.code };
+    return {
+      name: it.name, host, port: it.port, code: it.code, text: mcpLineText(it, listed), listed,
+      allow: can && !listed && d.code === "not_allowed" && d.allowable === true && host !== "", shared: host !== "" && accSharedHost(host),
+    };
+  });
+  if (!lines.length) return null;
+  const wanted = raw.some((d) => d && d.code === "not_allowed" && d.allowable === true && typeof d.host === "string" && !accListed(p, d.host));
+  let note = "";
+  if (!can && wanted && p !== null && p !== undefined) {
+    note = qualifies ? String(project || "") + " is set in config.json: add the host to its egress_allow there." : ACC_NO_ALLOW;
+  }
+  return { lines, note };
 }
 
 // accDep: a function defined by another page script (a global in the browser),
@@ -329,7 +388,9 @@ function accessModel(o) {
   const network = eg
     ? { mode: (s.egress || eg.mode) === "open" ? "open" : "allowlist", allowed: Number(eg.allowed) || 0, denied: Number(eg.denied) || 0 }
     : { mode: "", allowed: 0, denied: 0 };
-  const drops = accDep("dropsRow", "./steerrail.js")(s);
+  // A box session's coded MCP drops are lines of their own (#409); dropsRow keeps the rest as its text.
+  const mcp = tier === "box" ? mcpLeftOutLines(s.bundle_drops, meta.profile, s.agent) : null;
+  const drops = accDep("dropsRow", "./steerrail.js")(s, { skipCoded: mcp !== null });
   const locked = accDep("lockedRow", "./steerrail.js")(s);
   const guard = accDep("guardRow", "./steerrail.js")(s);
   const policy = accDep("policyRow", "./steerrail.js")(s);
@@ -351,6 +412,7 @@ function accessModel(o) {
     // notHome is the row's own not-home line (the caller computes it); notSent is the clone's head_in_host === false (in
     // the model so the view's repaint key sees it); bringHome says the view may offer "Bring work home now" (the profile route, fast-forward only).
     clone: s.clone_of || s.clone ? { of: s.clone_of || "", warn: cp.warn, info: cp.info, notHome: x.notHome || "", notSent: !!(s.clone && s.clone.head_in_host === false), bringHome: !!(s.clone_of && s.runtime === "box") } : null,
+    mcp,
     dropped: drops || null,
     hostDropped: hostDropped || null,
     hostOwnLogin: hostOwnLogin || null,
@@ -477,5 +539,5 @@ function grantFormState(f) {
 }
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { accessModel, accAllowText, accSharedHost, elevBanner, grantFormState, accEventTime, accReadReply, accLoadDone, accTone, ACCESS_EVENTS };
+  module.exports = { accessModel, accAllowText, accSharedHost, accQualifies, accHoldsCredentials, accListed, mcpLeftOutLines, mcpLeftOutWord, elevBanner, grantFormState, accEventTime, accReadReply, accLoadDone, accTone, ACCESS_EVENTS };
 }

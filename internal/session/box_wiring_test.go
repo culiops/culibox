@@ -75,6 +75,16 @@ type fakeBoxes struct {
 	conv       string                    // ConversationsKeyOf's answer
 	keptNews   func(key string) []string // TakeKeptNews's answer, when set
 	keptAsked  []string                  // the keys TakeKeptNews was asked about
+	// liveWithout is LiveWithout's answer: the box runs sessions and was
+	// started without the asked mount.
+	liveWithout bool
+}
+
+// LiveWithout is the box layer's LiveMountChecker.
+func (f *fakeBoxes) LiveWithout(string, string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.liveWithout
 }
 
 // ConversationsKeyFor is the box layer's: the key under instance "TEST".
@@ -420,16 +430,24 @@ type fakeBundles struct {
 	smcpIncludeUser bool
 	smcpDrops       []bundle.Drop
 	smcpEntries     []bundle.EntryServer
-	smcp            bundle.SessionMCP
-	smcpErr         error
-	mountKeys       []string // SessionMCPMount calls: the binding key
-	writeKeys       []string // WriteSessionMCP calls: "<binding key>/<key>"
-	writeDocs       []string
-	writeErr        error
+	smcpReach       bundle.Reach
+	// smcpServers, when set, is the composed server set the fake answers
+	// from: it leaves out what reach refuses, as the real provider does.
+	smcpServers map[string]any
+	smcp        bundle.SessionMCP
+	smcpErr     error
+	mountKeys   []string // SessionMCPMount calls: the binding key
+	writeKeys   []string // WriteSessionMCP calls: "<binding key>/<key>"
+	writeDocs   []string
+	writeErr    error
+	mountErr    error // returned by SessionMCPMount when set
 }
 
 func (f *fakeBundles) SessionMCPMount(bindingKey string) (box.Mount, error) {
 	f.mountKeys = append(f.mountKeys, bindingKey)
+	if f.mountErr != nil {
+		return box.Mount{}, f.mountErr
+	}
 	return box.Mount{Host: "/b/session-mcp/" + bindingKey, Box: bundle.BoxSessionMCPDir}, nil
 }
 
@@ -442,9 +460,9 @@ func (f *fakeBundles) WriteSessionMCP(bindingKey, key string, doc []byte) (strin
 	return bundle.BoxSessionMCPDir + "/mcp-" + key + ".json", nil
 }
 
-func (f *fakeBundles) SessionMCP(includeUser bool, drops []bundle.Drop, entries []bundle.EntryServer) (bundle.SessionMCP, error) {
+func (f *fakeBundles) SessionMCP(_ *bundle.Grant, includeUser bool, drops []bundle.Drop, entries []bundle.EntryServer, reach bundle.Reach) (bundle.SessionMCP, error) {
 	f.smcpCalls++
-	f.smcpIncludeUser, f.smcpDrops, f.smcpEntries = includeUser, drops, entries
+	f.smcpIncludeUser, f.smcpDrops, f.smcpEntries, f.smcpReach = includeUser, drops, entries, reach
 	if f.smcpErr != nil {
 		return bundle.SessionMCP{}, f.smcpErr
 	}
@@ -454,6 +472,14 @@ func (f *fakeBundles) SessionMCP(includeUser bool, drops []bundle.Drop, entries 
 	key := "deadbeef-i"
 	if includeUser {
 		key = "deadbeef-u"
+	}
+	if f.smcpServers != nil {
+		servers, left := bundle.LeaveOut(f.smcpServers, reach)
+		doc, err := bundle.MarshalSessionMCP(servers)
+		if err != nil {
+			return bundle.SessionMCP{}, err
+		}
+		return bundle.SessionMCP{Doc: doc, Key: key, Drops: append(slices.Clone(drops), left...), LeftOut: len(left)}, nil
 	}
 	return bundle.SessionMCP{Doc: []byte(`{"mcpServers":{}}`), Key: key, Drops: drops}, nil
 }

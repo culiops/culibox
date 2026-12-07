@@ -6184,6 +6184,29 @@ async function editProfile(name) {
   renderProfileList();
   return loaded;
 }
+// pfPhoneAllowHost: the phone's "Open <project> with <host> filled in" (#409, as pfvAllowHost on the desktop page): the project's editor
+// with <host> added as a new line of its websites box. Nothing is saved: the line sits in the box and the user's Save writes it.
+// Answers "added", "present" (a line already holds the host: the box is left as it is) or "unavailable" (the editor did not load, or
+// its websites box cannot be edited).
+async function pfPhoneAllowHost(name, host) {
+  host = typeof host === "string" ? host.trim() : "";
+  if (!name || host === "") return "unavailable";
+  closeDialog("spawn-modal");
+  if (!(await editProfile(name))) return "unavailable";
+  const box = $("pf-egress-allow");
+  if (!box || box.disabled) return "unavailable";
+  // The parser Save reads the box with (commas and newlines), so what Save would keep is what "present" means.
+  const present = egressAllowFromText(box.value).includes(host);
+  if (!present) {
+    const base = String(box.value).replace(/\s+$/, "");
+    box.value = base === "" ? host : base + "\n" + host;
+    box.dispatchEvent(new Event("input", { bubbles: true }));
+  }
+  if (typeof box.scrollIntoView === "function") box.scrollIntoView({ block: "center" });
+  box.focus();
+  if (present) return "present";
+  return "added";
+}
 async function deleteProfile(name) {
   // Desk (#397) cannot be deleted: its button is Reset, which drops its stored changes and shows it again.
   const view = profiles.find((p) => p.name === name);
@@ -7260,6 +7283,7 @@ async function openSpawnDialog(preselectAgent, prefill) {
   if (spawnWsPicker) spawnWsPicker.showIdleNote();
   hideSpawnUnlock();
   spawnPlistResetSearch(); // a fresh open starts with an empty profile filter
+  spawnMCPReset(); // and no left-out MCP answer or open confirm from the last open (#409)
   spawnPanelOpen();
   paintSpawnChrome();
   openDialog("spawn-modal");
@@ -8103,6 +8127,11 @@ function openActionsSheet(s) {
 
     body.append(shd, ml);
 
+    // The remote MCP servers a box left out (#409): one amber row that opens in place, with the same lines and Allow as the Access tab.
+    const prof = Array.from(profiles || []).find((p) => p && p.name === s.agent) || null;
+    const mcp = s.runtime === "box" ? mcpLeftOutLines(s.bundle_drops, prof, s.agent) : null;
+    if (mcp) body.append(sheetMCPRow(s, mcp));
+
     for (const a of sheetActions(s)) {
       const row = document.createElement("button");
       row.type = "button";
@@ -8119,6 +8148,45 @@ function openActionsSheet(s) {
       body.appendChild(row);
     }
   }, { height: "min(556px, 88dvh)" });
+}
+
+// sheetMCPRow: the sheet's "N MCP servers left out" row (#409). A button (aria-expanded) over a body that is empty while closed and
+// holds accMCPLines while open; a press or an Allow confirm redraws only that body, never the sheet. Open on an Allow confirm closes the
+// sheet first (beforeOpen), then the phone editor opens on the project.
+function sheetMCPRow(s, m) {
+  const wrap = document.createElement("div");
+  const head = document.createElement("button");
+  head.type = "button";
+  head.className = "arow mcp-row tone-warn";
+  const gl = document.createElement("span");
+  gl.className = "gl";
+  gl.setAttribute("aria-hidden", "true");
+  const lbl = document.createElement("span");
+  lbl.textContent = mcpLeftOutWord(m.lines.length);
+  head.append(gl, lbl);
+  const detail = document.createElement("div");
+  let open = false;
+  let asked = null;
+  const ask = {
+    get asked() { return asked; },
+    set: (name, focus) => {
+      asked = name;
+      paint();
+      const want = focus && Array.from(detail.querySelectorAll("button")).find((b) => b.dataset.acAct === focus.act && (b.dataset.acConn || "") === focus.conn);
+      if (want) want.focus();
+    },
+    beforeOpen: () => closeSheet(),
+  };
+  const paint = () => {
+    head.setAttribute("aria-expanded", open ? "true" : "false");
+    gl.textContent = open ? "\u25be" : "\u25b8";
+    detail.replaceChildren();
+    if (open) detail.append(accMCPLines(m, s.agent, ask));
+  };
+  head.onclick = () => { open = !open; if (!open) asked = null; paint(); };
+  paint();
+  wrap.append(head, detail);
+  return wrap;
 }
 
 // openReplySheet is the mobile (M4) counterpart to togglePeek's inline

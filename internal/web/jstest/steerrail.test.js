@@ -368,6 +368,16 @@ test("dropsRow: null without drops; otherwise one wrapping row grouped by kind a
   assert.strictEqual(two.v, "a \u2014 r; b \u2014 r");
 });
 
+test("dropsRow(s, {skipCoded}): leaves out the mcp rows that carry a reason code, keeps the others; dropsRow(s) is unchanged (#409)", () => {
+  const coded = { kind: "mcp", name: "kb", reason: "r1", host: "mcp.example-kb.com", code: "not_allowed", allowable: true };
+  const stdio = drop("mcp", "local-stdio", "command x does not exist inside the box image");
+  const s = { bundle_drops: [coded, stdio, { kind: "settings", name: "env", reason: "r2", code: "x" }] };
+  assert.strictEqual(dropsRow(s, { skipCoded: true }).v, "local-stdio \u2014 command x does not exist inside the box image; env \u2014 r2", "only kind mcp with a code is skipped");
+  assert.strictEqual(dropsRow(s).v, "kb \u2014 r1; local-stdio \u2014 command x does not exist inside the box image; env \u2014 r2");
+  assert.strictEqual(dropsRow({ bundle_drops: [coded] }, { skipCoded: true }), null, "nothing left after the skip: no row");
+  assert.strictEqual(dropsRow({ bundle_drops: [coded] }, {}).v, "kb \u2014 r1");
+});
+
 // N3: the steer rail's token rows. Only names, outcomes and times: the payload
 // has no value, variable name or path to print.
 const { stRowText, stRailRows } = require("../static/steerrail.js");

@@ -49,6 +49,24 @@
   #sheet-modal .arow .gl svg { width: 14px; height: 14px; }
   #sheet-modal .arow.dgr { color: var(--red); }
   #sheet-modal .arow.dgr .gl { color: var(--red); }
+  /* #409: the remote MCP servers a box left out, drawn in the ⋯ sheet and in New session's "What it gets" (#spawn-reach); the lines and
+     the confirm look the same in both (desktop.css draws them for the desktop: its rules sit in the 701px block). The sheet's row is one
+     amber button that opens in place (the glyph slot is the 16px one) and its lines are indented under the label. Each line is its text,
+     its host, then Allow for this project... on a line of its own. A host moves to its own line whole and breaks inside only when it
+     alone is wider than the row. The sheet body scrolls (app.css) when it grows. */
+  #sheet-modal .mcp-row { color: var(--warn-fg); }
+  #sheet-modal .mcp-row .gl { color: var(--warn-fg); }
+  #sheet-modal .mcp-lines { padding: 0 var(--sp-4) var(--sp-3) 36px; }
+  #sheet-modal .mcp-lines, #spawn-reach .mcp-lines { display: flex; flex-direction: column; gap: var(--sp-3); min-width: 0; overflow-wrap: break-word; }
+  #sheet-modal .mcp-line, #spawn-reach .mcp-line { min-width: 0; font-size: var(--t-sm); }
+  #sheet-modal .mcp-host, #spawn-reach .mcp-host { display: inline-block; max-width: 100%; overflow-wrap: anywhere; }
+  #sheet-modal .mcp-line > .btn, #spawn-reach .mcp-line > .btn { display: flex; align-items: center; width: fit-content; min-height: var(--tap); margin: var(--sp-1) 0 0; }
+  /* The confirm hangs under its line. A long host makes the Open label long: it wraps inside the card (the kit's .btn is nowrap). */
+  #sheet-modal .ac-deny-ask, #spawn-reach .ac-deny-ask { display: flex; flex-direction: column; gap: var(--sp-2); min-width: 0; padding: var(--sp-3); margin: var(--sp-2) 0; background: var(--bg); border: 1px solid var(--line); border-radius: var(--r-ctl); }
+  #sheet-modal .ac-deny-ask > p, #spawn-reach .ac-deny-ask > p { margin: 0; overflow-wrap: anywhere; }
+  #sheet-modal .ac-deny-acts, #spawn-reach .ac-deny-acts { display: flex; flex-wrap: wrap; gap: var(--sp-2); min-width: 0; }
+  #sheet-modal .ac-deny-acts .btn, #spawn-reach .ac-deny-acts .btn { min-height: var(--tap); }
+  #sheet-modal .ac-deny-open, #spawn-reach .ac-deny-open { white-space: normal; overflow-wrap: anywhere; max-width: 100%; min-width: 0; text-align: left; }
 
   /* --- the Terminal screen's ask strip (kit.css, "shared: ask strip"), in #term-ask under the header --- */
   /* app.css hides #term-ask on every screen but Terminal (and index.html starts it [hidden]); a strip in it shows it. */
