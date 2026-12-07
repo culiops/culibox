@@ -220,6 +220,17 @@ type Boxes interface {
 	Runtime() string
 }
 
+// LiveMountChecker is implemented by box layers that can say whether a box
+// serves sessions and was started without a mount. Optional on Boxes, like
+// RuntimeResolver on a launcher: without it a box counts as able to take the
+// mount.
+type LiveMountChecker interface {
+	// LiveWithout reports that box name runs sessions and does not mount
+	// boxPath, so a spawn that requires it there would be refused. A doubt
+	// (docker cannot say) answers true.
+	LiveWithout(name, boxPath string) bool
+}
+
 // RuntimeResolver is implemented by launchers that understand tiers. It is an
 // optional interface so existing fake builders keep compiling.
 type RuntimeResolver interface {
@@ -734,11 +745,13 @@ type Bundles interface {
 	// bin's agent needs, plus the bundle hash for the log line. A bin with no
 	// layout (a shell, or "" when unresolved) gets the mounts and no flags.
 	For(bin string, withImports bool) (bundle.Grant, error)
-	// SessionMCP builds the MCP config of a boxed claude session that binds token
-	// entries declaring MCP servers: the bundle's servers (when includeUser), the
-	// entries' and the image's. drops is the bundle grant's; the result's Drops
-	// is what to report.
-	SessionMCP(includeUser bool, drops []bundle.Drop, entries []bundle.EntryServer) (bundle.SessionMCP, error)
+	// SessionMCP builds the MCP config of a bound boxed session: the bundle's
+	// servers (when includeUser), the token entries' and the image's. drops is
+	// the bundle grant's; the result's Drops is what to report. reach, when not
+	// nil, leaves out the remote servers the box cannot connect to (#409), each
+	// a coded drop, counted in LeftOut. g is the spawn's grant from For (nil:
+	// none), whose bundle it composes from instead of ensuring it again.
+	SessionMCP(g *bundle.Grant, includeUser bool, drops []bundle.Drop, entries []bundle.EntryServer, reach bundle.Reach) (bundle.SessionMCP, error)
 	// SessionMCPMount and WriteSessionMCP carry a session config that holds the
 	// user's personal servers (includeUser). It must not go in the binding dir,
 	// which every account's box with that binding mounts, so it has a directory
@@ -914,6 +927,8 @@ type Info struct {
 	// key, an MCP server, the plugin set, or the whole bundle). Boxed sessions
 	// whose bundle was consulted only; absent otherwise, so a host session's
 	// wire shape is unchanged. Reasons are fixed strings, never an error text.
+	// A remote MCP server the box's websites list refuses (#409) is a coded
+	// row: Code, Host, Port and Allowable set, never its url.
 	BundleDrops []bundle.Drop `json:"bundle_drops,omitempty"`
 	// HostDropped is what this host session runs without because the host has
 	// no box layer: the profile's context paths and box-only settings
@@ -2292,8 +2307,19 @@ func (m *Manager) build(spec launcher.SpawnSpec) ([]string, []string, launcher.S
 }
 
 // Spawn builds the agent command and starts a session — under the persistence
-// backend (abduco) if present, else a daemon-owned PTY directly.
+// backend (abduco) if present, else a daemon-owned PTY directly. Every spawn,
+// refused or started, logs one line saying how long each phase took (#411).
 func (m *Manager) Spawn(spec launcher.SpawnSpec) (*Session, error) {
+	st := newSpawnTimer(time.Now)
+	st.setProfile(spec.Agent)
+	s, err := m.spawn(spec, st)
+	log.Print(st.line(err))
+	return s, err
+}
+
+// spawn is Spawn's body; st times the phases it runs and learns the session id
+// and the tier once they are known.
+func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer) (*Session, error) {
 	// Every start funnels through here (the API, Restart, a clone, a shell), so
 	// this is where a launcher that cannot vouch for its profiles stops them all
 	// before anything is prepared (#291).
@@ -2314,6 +2340,7 @@ func (m *Manager) Spawn(spec launcher.SpawnSpec) (*Session, error) {
 		return nil, err
 	}
 	spec.Runtime = runtime
+	st.setRuntime(runtime)
 
 	// The host is closed to a profile only by its box_only lock, by any route: a
 	// per-spawn "host", a host-tier profile, or an instance with no box layer.
@@ -2764,6 +2791,12 @@ func (m *Manager) Spawn(spec launcher.SpawnSpec) (*Session, error) {
 	var deskMounts []box.Mount
 	var startNotice string
 	deskGate := false
+	// A Host spawn that took a Desk hold with the Host role: git in it never
+	// walks above Desk (withGitCeiling). gitCeiling is the value, worked out
+	// before the hold is taken so a path git cannot use refuses the start with
+	// nothing to release.
+	hostInDesk := false
+	gitCeiling := ""
 	// The Desk reservation (#404), held until the new session is published or the
 	// spawn fails, so a spawn of the other tier on an overlapping folder started
 	// meanwhile refuses.
@@ -2776,23 +2809,28 @@ func (m *Manager) Spawn(spec launcher.SpawnSpec) (*Session, error) {
 		if gate || holds {
 			p, err := prepareDesk(dk, spec.Agent)
 			switch {
-			case err == nil && gate && p.HasGit:
-				// Desk never makes a .git: a boxed agent may have, and git on the
-				// host would follow its config. On either tier, as a box start
-				// is refused for a git folder anyway and points at Host.
-				return nil, desk.GitInDeskError(dk.Path())
+			case err == nil && gate && p.Git != "":
+				// Desk never makes a .git or the files of a git directory: a
+				// boxed agent may have, and git on the host would follow its
+				// config. On either tier, as a box start is refused for a git
+				// folder anyway and points at Host.
+				return nil, desk.GitInDeskError(dk.Path(), p.Git)
 			case err == nil:
 				// After the .git refusal: a boxed and a Host session never use
 				// Desk's folder at once.
 				role := deskRoleBox
 				if runtime != config.RuntimeBox {
 					role = deskRoleHost
+					if gitCeiling, err = gitCeilingOf(dk.Path()); err != nil {
+						return nil, err
+					}
 				}
 				rel, herr := m.takeDeskHold(dk, deskUse{role: role, whole: role == deskRoleBox, path: deskCwd})
 				if herr != nil {
 					return nil, herr
 				}
 				releaseDesk = rel
+				hostInDesk = role == deskRoleHost
 				deskMounts, startNotice = p.Mounts, p.Notice
 				if gate {
 					spec.Cwd = dk.Path()
@@ -2820,16 +2858,21 @@ func (m *Manager) Spawn(spec launcher.SpawnSpec) (*Session, error) {
 			// A Host session in a folder inside Desk: git there walks up to Desk's
 			// .git, so the same refusal and hold as in Desk itself. Desk is not
 			// prepared (the folder is not Desk's, and its mounts are the box's).
-			if gf, gerr := desk.GitFolder(dk.Path(), spec.Cwd, foldCase); gerr != nil {
+			if gf, ge, gerr := desk.GitFolder(dk.Path(), spec.Cwd, foldCase); gerr != nil {
 				return nil, gerr
 			} else if gf != "" {
-				return nil, desk.GitInDeskError(gf)
+				return nil, desk.GitInDeskError(gf, ge)
+			}
+			var cerr error
+			if gitCeiling, cerr = gitCeilingOf(dk.Path()); cerr != nil {
+				return nil, cerr
 			}
 			rel, herr := m.takeDeskHold(dk, deskUse{role: deskRoleHost, path: spec.Cwd})
 			if herr != nil {
 				return nil, herr
 			}
 			releaseDesk = rel
+			hostInDesk = true
 		} else if runtime == config.RuntimeBox && deskInside(dk, deskCwd) {
 			// A boxed session in a folder inside Desk can write what git run by a
 			// Host session in that folder, or below it, walks up through. Desk is
@@ -2883,7 +2926,10 @@ func (m *Manager) Spawn(spec launcher.SpawnSpec) (*Session, error) {
 		m.mu.Unlock()
 		// Before the bundle: its MCP probe runs a container, which on macOS
 		// needs the box VM up. An ErrBoxUnavailable reaches the user as-is.
-		if err := boxes.Prepare(context.Background()); err != nil {
+		stop := st.mark("box-prepare")
+		err := boxes.Prepare(context.Background())
+		stop()
+		if err != nil {
 			return nil, err
 		}
 	}
@@ -2901,7 +2947,9 @@ func (m *Manager) Spawn(spec launcher.SpawnSpec) (*Session, error) {
 	defer func() { releaseClone() }()
 	if cl != nil {
 		cctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+		stop := st.mark("clone-prepare")
 		cm, created, err := ch.Prepare(cctx, *cl, acct.IsDefault)
+		stop()
 		cancel()
 		if err != nil {
 			return nil, err
@@ -2911,7 +2959,9 @@ func (m *Manager) Spawn(spec launcher.SpawnSpec) (*Session, error) {
 		// hold the per-clone lock. Refresh itself runs outside m.mu: it can
 		// take a while and must not stall the manager.
 		rctx, rcancel := context.WithTimeout(context.Background(), cloneRefreshTimeout+cloneSpawnReturnBudget)
+		stop = st.mark("clone-refresh")
 		info, release := ch.Refresh(rctx, *cl, RefreshOpts{Created: created, LiveSession: m.cloneLive(cl.Dir, nil), ReturnBudget: cloneSpawnReturnBudget})
+		stop()
 		rcancel()
 		releaseClone = sync.OnceFunc(release)
 		cloneInfo = &info
@@ -2937,6 +2987,8 @@ func (m *Manager) Spawn(spec launcher.SpawnSpec) (*Session, error) {
 	var noImports bool    // the bundle was asked without the CLAUDE.md imports: see box.BoxKey.NoImports
 	var importMounts int  // CLAUDE.md import mounts the bundle granted
 	var bundleDrops []bundle.Drop
+	var grant *bundle.Grant // the bundle For granted this spawn, nil when none
+	var mcpPlan boxMCPPlan  // boxed only: the MCP config decision, read again at the box check (C7)
 	if runtime == config.RuntimeBox {
 		m.mu.Lock()
 		bundles := m.bundles
@@ -2946,7 +2998,9 @@ func (m *Manager) Spawn(spec launcher.SpawnSpec) (*Session, error) {
 		// account is part of the box key, so this gate never differs between
 		// two sessions that share a box.
 		if bundles != nil && (acct.IsDefault || acct.InheritPersonal) {
+			stop := st.mark("bundle")
 			g, err := bundles.For(bin, !importsOff)
+			stop()
 			noImports = importsOff
 			if err != nil {
 				bundleFailed = true
@@ -2959,6 +3013,7 @@ func (m *Manager) Spawn(spec launcher.SpawnSpec) (*Session, error) {
 			if err == nil {
 				bundleDrops = g.Drops
 				importMounts = g.Imports
+				grant = &g
 			}
 			// The flag itself, not "the bundle applied": only the claude layout
 			// carries it, so a shell, codex or wrapper-bin spawn that creates the
@@ -2967,27 +3022,21 @@ func (m *Manager) Spawn(spec launcher.SpawnSpec) (*Session, error) {
 			spec.ExtraArgs = append(spec.ExtraArgs, g.Flags...)
 		}
 		// A token entry's MCP server lives in a config of this session's own,
-		// which replaces the shared bundle's path. Claude only: it is the agent
-		// that reads --mcp-config, and a shell is never handed agent flags.
+		// which replaces the shared bundle's path, and so does a bound box's
+		// config without the remote servers its websites list refuses (#409).
 		includeUser := acct.IsDefault || acct.InheritPersonal
-		if bundles != nil && !bundleFailed && includeUser && hasTokenMCP(bs.Tokens) {
-			// Whatever the bin: a box is shared by the bins of a workspace and its
-			// mounts are fixed at start, like the bundle's. Only boxes of an
-			// account that inherits the personal config get it (the config in it
-			// names the user's own servers).
-			mt, err := bundles.SessionMCPMount(bs.Hash())
-			if err != nil {
-				return nil, fmt.Errorf("spawn %s: preparing token MCP servers: %w", spec.Agent, err)
-			}
-			mt.Optional = !isClaudeBin(bin)
-			mounts = append(slices.Clip(mounts), mt)
+		plan, err := boxMCP(spec, brk, bs, bundles, grant, bin, includeUser, bundleFailed, bundleDrops)
+		if err != nil {
+			return nil, err
 		}
-		if len(bs.Tokens) > 0 && takesMCPConfig(bin) {
-			flags, drops, err := m.tokenMCP(spec, brk, bs, bundles, includeUser, bundleFailed, bundleDrops)
-			if err != nil {
-				return nil, fmt.Errorf("spawn %s: preparing token MCP servers: %w", spec.Agent, err)
-			}
-			spec.ExtraArgs, bundleDrops = flags, drops
+		mcpPlan = plan
+		if mcpPlan.mount != nil {
+			mounts = append(slices.Clip(mounts), *mcpPlan.mount)
+		}
+		spec.ExtraArgs, bundleDrops = mcpPlan.args, mcpPlan.drops
+		if mcpPlan.fallback == nil {
+			// Else said after the box check below, which may keep them in.
+			logLeftOut(spec.Agent, bundleDrops)
 		}
 		// Claude only: a shell is never handed agent flags. Flag and value are
 		// separate argv elements, ahead of the "--" Build adds for a first message.
@@ -3029,6 +3078,7 @@ func (m *Manager) Spawn(spec launcher.SpawnSpec) (*Session, error) {
 	m.mu.Lock()
 	id := m.nextIDLocked(spec.Agent)
 	m.mu.Unlock()
+	st.setID(id)
 
 	// baseAccess is the base-role probe's results (AWS-bound sessions only). A key
 	// it leaves unverified is watched before the box starts, so the watch is in
@@ -3111,6 +3161,20 @@ func (m *Manager) Spawn(spec launcher.SpawnSpec) (*Session, error) {
 			// symlink on the path flipped in between): a box made with the mounts
 			// prepared for another box would be taken for that box.
 			key.Expect = plannedBox
+			if fb := mcpPlan.fallback; fb != nil {
+				// #409 C7: the mount is required only for the left-out servers. A
+				// live box started without it would refuse this spawn, so the
+				// session keeps the bundle's config, servers and all, as before
+				// this feature, until the box is recreated. Never a refusal.
+				if lc, ok := boxes.(LiveMountChecker); ok && lc.LiveWithout(plannedBox, bundle.BoxSessionMCPDir) {
+					argv = fb.apply(argv)
+					mounts = slices.DeleteFunc(slices.Clone(mounts), func(mt box.Mount) bool { return mt.Box == bundle.BoxSessionMCPDir })
+					bundleDrops = fb.drops
+					log.Printf("spawn %s: box %s was started without the session MCP mount; %d remote MCP server(s) its websites list refuses stay in this session until the box is recreated", spec.Agent, plannedBox, fb.n)
+				} else {
+					logLeftOut(spec.Agent, bundleDrops)
+				}
+			}
 			var err error
 			if baseAccess, ssoInfo, err = bindingPrechecks(brk, bs, id, spec.Agent, false, &watched); err != nil {
 				return nil, err
@@ -3134,7 +3198,9 @@ func (m *Manager) Spawn(spec launcher.SpawnSpec) (*Session, error) {
 			enonce = sesstoken.NewNonce()
 			ectx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			var err error
+			stop := st.mark("egress")
 			penv, err = eg.SpawnEnv(ectx, id, enonce)
+			stop()
 			cancel()
 			if err != nil {
 				// Shown to the user (writeSpawnErr): these are operator remedies
@@ -3231,7 +3297,9 @@ func (m *Manager) Spawn(spec launcher.SpawnSpec) (*Session, error) {
 			}
 		}
 		agentArgv := slices.Clone(argv) // the pre-Wrap argv: the tail Wrap must leave intact
+		stop := st.mark("box")
 		wrapped, wrappedEnv, name, err := boxes.Wrap(context.Background(), spec.Cwd, id, key, argv, env, mounts)
+		stop()
 		if err != nil {
 			if errors.Is(err, box.ErrContextMountChanged) {
 				// Shaped like the other context refusals, which name the profile.
@@ -3414,10 +3482,20 @@ func (m *Manager) Spawn(spec launcher.SpawnSpec) (*Session, error) {
 	// fails the spawn, and never waits past hostReturnBudget plus a short grace.
 	var hostReturn []ReturnSummary
 	if runtime != config.RuntimeBox && ch != nil && cl == nil && absErr == nil {
+		stop := st.mark("host-return")
 		hostReturn = m.hostReturnWithin(ch, id, absCwd)
+		stop()
 	}
 
+	if hostInDesk {
+		// Last, after every other change to env. env is never nil here (forced
+		// non-nil above, fail closed), so a nil env never becomes a one-entry
+		// env by this append.
+		env = withGitCeiling(env, gitCeiling)
+	}
+	stop := st.mark("start")
 	cmd, ptmx, err := m.startProcess(id, spec, argv, env)
+	stop()
 	if err != nil {
 		m.releaseBoxNamed(boxName) // never leak a box for a session that failed to start
 		return nil, err
@@ -3593,60 +3671,6 @@ func workspaceRootOfMeta(md sessionMeta, meta map[string]sessionMeta) string {
 		}
 	}
 	return workspaceRootOf(md.Cwd, md.CloneOf)
-}
-
-// tokenMCP writes the session's own MCP config when a bound token entry declares
-// a box-side server, and returns the agent's extra args pointing at it plus the
-// drops to report. The config replaces the shared bundle's, whose servers it
-// carries when includeUser says the account may have them; a session whose
-// account does not inherit them gets a config of entry and image servers only,
-// confined with --strict-mcp-config like every boxed claude.
-//
-// bundles is nil with the bundle off, and bundleFailed means the bundle could
-// not be built for this spawn: both still write the entries, unprobed and with
-// no image servers.
-func (m *Manager) tokenMCP(spec launcher.SpawnSpec, brk BrokerHooks, bs config.Bindings, bundles Bundles,
-	includeUser, bundleFailed bool, drops []bundle.Drop) ([]string, []bundle.Drop, error) {
-	entries, drops := tokenServers(bs, drops)
-	if len(entries) == 0 {
-		// Nothing to add (no entry declares a server, or each was left out): the
-		// session keeps the bundle's own flags, byte for byte.
-		return spec.ExtraArgs, drops, nil
-	}
-
-	var sm bundle.SessionMCP
-	if bundles == nil || bundleFailed {
-		log.Printf("spawn %s: no config bundle, so token MCP servers are written unprobed and without the image's servers", spec.Agent)
-		servers, d := bundle.ComposeSessionMCP(nil, nil, nil, drops, entries, boxEntryLauncher)
-		doc, err := bundle.MarshalSessionMCP(servers)
-		if err != nil {
-			return nil, nil, err
-		}
-		sm = bundle.SessionMCP{Doc: doc, Key: "nobundle", Drops: d}
-	} else {
-		var err error
-		if sm, err = bundles.SessionMCP(includeUser, drops, entries); err != nil {
-			return nil, nil, err
-		}
-	}
-	// A document with the user's servers goes only where inheriting boxes look.
-	var path string
-	var err error
-	if bundles != nil && !bundleFailed && includeUser {
-		path, err = bundles.WriteSessionMCP(bs.Hash(), sm.Key, sm.Doc)
-	} else {
-		path, err = brk.WriteSessionMCP(bs, sm.Key, sm.Doc)
-	}
-	if err != nil {
-		return nil, nil, err
-	}
-	args := slices.Clone(spec.ExtraArgs) // never write into the caller's slice
-	if i := slices.Index(args, "--mcp-config"); i >= 0 && i+1 < len(args) {
-		args[i+1] = path
-	} else {
-		args = append(args, "--mcp-config", path, "--strict-mcp-config")
-	}
-	return args, sm.Drops, nil
 }
 
 // boxEntryLauncher is the command a box's token MCP server runs: the box

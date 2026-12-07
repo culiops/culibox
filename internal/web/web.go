@@ -203,6 +203,11 @@ type Server struct {
 	// GET /api/bundle/imports. Nil → the route is not registered (bundle off, or
 	// no box layer).
 	Imports func() bundle.ImportSet
+	// MCPPreview answers which remote MCP servers a box session would leave out,
+	// behind GET /api/profiles/{name}/mcp-left-out (#409). Nil → every reply is
+	// []. Never store a nil *bundle.Provider here: a typed nil in the interface
+	// is not nil, and session.PreviewMCPLeftOut would call through it.
+	MCPPreview session.MCPPreviewer
 
 	// Accounts is the agent-account registry behind /api/accounts. Nil → the
 	// feature is off: no routes, and only the default account's quota is shown.

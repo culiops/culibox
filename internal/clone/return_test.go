@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -682,12 +681,23 @@ func TestReturnCountsUncommittedFromTheListing(t *testing.T) {
 }
 
 // needTimeout skips a test that runs the real listScript on a host without
-// coreutils timeout (the container image has it).
+// coreutils timeout (the container image has it). It looks on the PATH the
+// script runs with (CleanEnv's), not the test's: a Mac with Homebrew's gnubin
+// has timeout on the test's PATH only, and the script would still fail.
 func needTimeout(t *testing.T) {
 	t.Helper()
-	if _, err := exec.LookPath("timeout"); err != nil {
-		t.Skip("no timeout(1) on this host")
+	for _, kv := range CleanEnv() {
+		p, ok := strings.CutPrefix(kv, "PATH=")
+		if !ok {
+			continue
+		}
+		for _, d := range filepath.SplitList(p) {
+			if fi, err := os.Stat(filepath.Join(d, "timeout")); err == nil && fi.Mode().IsRegular() && fi.Mode()&0o111 != 0 {
+				return
+			}
+		}
 	}
+	t.Skip("no timeout(1) on the script's PATH")
 }
 
 func TestReturnCountsUncommittedForReal(t *testing.T) {

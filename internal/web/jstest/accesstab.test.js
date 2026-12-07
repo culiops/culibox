@@ -1912,3 +1912,122 @@ test("refused hosts: the confirm panel is drawn on --bg like the grant panel, so
   assert.match(rule[2], /background:\s*var\(--bg\)/);
   assert.doesNotMatch(rule[2], /background:\s*var\(--raise\)/);
 });
+
+// ---- #409: the left-out MCP servers as lines under "Left out of the box" ---------------------------------------------
+
+const MCPD = (name, host, code, over) => Object.assign({ kind: "mcp", name, reason: "r", host, port: 443, code: code || "not_allowed", allowable: (code || "not_allowed") === "not_allowed" }, over);
+const WORK_PROJECT = { name: "work", editable: true, runtime: "box", aws_connections: ["staging-read"], egress_allow: [] };
+const LOCAL_STDIO = { kind: "mcp", name: "local-stdio", reason: "command x does not exist inside the box image" };
+const mcpSession = (drops) => claudeBox({ id: "s1", agent: "work", runtime: "box", bundle_drops: drops });
+async function mountMCP(drops, over) {
+  const calls = [];
+  const p = await mount(mcpSession(drops), status(), Object.assign({
+    profiles: [WORK_PROJECT], pfvAllowHost: async (project, h) => { calls.push([project, h]); return "added"; },
+  }, over));
+  p.calls = calls;
+  return p;
+}
+const kvOf = (host, label) => {
+  const kvs = host.querySelector(".ac-kvs");
+  const at = kvs.children.findIndex((c) => c.textContent === label);
+  return at < 0 ? null : kvs.children[at + 1];
+};
+const mcpAllow = (host, i) => buttons(host).filter((b) => b.textContent === "Allow for this project…")[i || 0];
+
+test("Left out of the box lists coded MCP drops as lines with Allow", async () => {
+  const p = await mountMCP([MCPD("kb", "mcp.example-kb.com"), MCPD("tracker", "mcp.tracker.example.net"), MCPD("plain", "mcp.plain.example.org", "http", { port: 80 }), LOCAL_STDIO]);
+  const kv = kvOf(p.host, "Left out of the box");
+  assert.ok(kv, "the kv is drawn");
+  const lines = kv.querySelectorAll(".mcp-line");
+  assert.strictEqual(lines.length, 3);
+  assert.strictEqual(lines[0].textContent, "kb — mcp.example-kb.com is not allowed" + "Allow for this project…");
+  assert.strictEqual(lines[2].textContent, "plain — uses http; a box connects over https only");
+  const host0 = lines[0].querySelector(".mcp-host");
+  assert.ok(host0 && has(host0, "mono") && host0.textContent === "mcp.example-kb.com", "the host is its own mono span");
+  assert.strictEqual(buttons(kv).filter((b) => b.textContent === "Allow for this project…").length, 2);
+  assert.ok(has(mcpAllow(p.host, 0), "btn", "btn-sm"));
+  assert.strictEqual(kv.textContent.split("local-stdio — command x does not exist inside the box image").length, 2, "the old text once");
+  assert.ok(kv.textContent.indexOf("not allowed") < kv.textContent.indexOf("local-stdio"), "lines first, the old text after");
+  assert.strictEqual(askOf(p.host), null);
+});
+
+test("Left out of the box: only coded drops: lines alone; only the old kind: today's text, no lines", async () => {
+  const only = await mountMCP([MCPD("kb", "mcp.example-kb.com")]);
+  assert.ok(!kvOf(only.host, "Left out of the box").textContent.includes("local-stdio"));
+  const old = await mountMCP([LOCAL_STDIO]);
+  const kv = kvOf(old.host, "Left out of the box");
+  assert.strictEqual(kv.textContent, "local-stdio — command x does not exist inside the box image");
+  assert.strictEqual(kv.querySelectorAll(".mcp-line").length, 0);
+});
+
+test("MCP Allow: an inline confirm under the line with the server's own sentence, focus on Cancel, Esc closes, Open hands the project and host over", async () => {
+  const p = await mountMCP([MCPD("kb", "mcp.example-kb.com"), MCPD("tracker", "mcp.tracker.example.net"), LOCAL_STDIO]);
+  mcpAllow(p.host, 0).click();
+  const asks = p.host.querySelectorAll(".ac-deny-ask");
+  assert.strictEqual(asks.length, 1);
+  const q = asks[0].querySelector("p");
+  assert.strictEqual(q.textContent, "Allow mcp.example-kb.com for every session of work? From its next connection the agent can send and receive anything there. CuliBox does not see what it sends. kb comes back in the next session.");
+  assert.ok(q.textContent.endsWith("kb comes back in the next session."));
+  assert.ok(asks[0].parent.className.split(/\s+/).includes("mcp-line"), "the confirm hangs under its own line");
+  assert.deepStrictEqual(buttons(asks[0]).map((b) => b.textContent), ["Cancel", "Open work with mcp.example-kb.com filled in"]);
+  assert.strictEqual(p.doc.activeElement, btn(asks[0], "Cancel"));
+  let stopped = false;
+  askOf(p.host).onkeydown({ key: "Escape", preventDefault() {}, stopPropagation() { stopped = true; } });
+  assert.strictEqual(askOf(p.host), null);
+  assert.ok(stopped);
+  assert.strictEqual(p.doc.activeElement, mcpAllow(p.host, 0), "the keyboard goes back to that line's Allow");
+  mcpAllow(p.host, 1).click();
+  assert.match(askOf(p.host).querySelector("p").textContent, /^Allow mcp\.tracker\.example\.net /);
+  assert.strictEqual(p.host.querySelectorAll(".ac-deny-ask").length, 1);
+  btn(askOf(p.host), "Open work with mcp.tracker.example.net filled in").click();
+  await tick();
+  assert.deepStrictEqual(p.calls, [["work", "mcp.tracker.example.net"]]);
+  assert.strictEqual(askOf(p.host), null);
+});
+
+test("accMCPLines: two servers on one host open one confirm, under the one asked", async () => {
+  const p = await mountMCP([MCPD("kb", "mcp.example-kb.com"), MCPD("kb2", "mcp.example-kb.com")]);
+  mcpAllow(p.host, 1).click();
+  const ask = askOf(p.host);
+  assert.strictEqual(p.host.querySelectorAll(".ac-deny-ask").length, 1);
+  assert.ok(ask.querySelector("p").textContent.endsWith("kb2 comes back in the next session."));
+  const lines = p.host.querySelectorAll(".mcp-line");
+  assert.ok(!lines[0].contains(ask) && lines[1].contains(ask));
+});
+
+test("MCP lines: the notes, a listed host and a shared host", async () => {
+  const kb = [MCPD("kb", "mcp.example-kb.com")];
+  const cfg = await mountMCP(kb, { profiles: [{ ...WORK_PROJECT, editable: false }] });
+  assert.ok(!mcpAllow(cfg.host, 0));
+  assert.strictEqual(cfg.host.querySelector(".ac-ref-note").textContent, "work is set in config.json: add the host to its egress_allow there.");
+  const none = await mountMCP(kb, { profiles: [{ name: "work", editable: true }] });
+  assert.strictEqual(none.host.querySelector(".ac-ref-note").textContent, "Allowing a website needs a project with credentials.");
+  const listed = await mountMCP(kb, { profiles: [{ ...WORK_PROJECT, egress_allow: ["mcp.example-kb.com"] }] });
+  assert.ok(!mcpAllow(listed.host, 0));
+  assert.strictEqual(listed.host.querySelector(".mcp-line").textContent, "kb — mcp.example-kb.com is allowed now; back in the next session");
+  const sh = await mountMCP([MCPD("s", "acct.blob.core.windows.net")]);
+  mcpAllow(sh.host, 0).click();
+  assert.strictEqual(askOf(sh.host).querySelectorAll("p").length, 2, "the shared-file-host line follows");
+});
+
+test("MCP lines: hostile server names and hosts are text, never markup", async () => {
+  const p = await mountMCP([MCPD("<img src=x onerror=alert(1)>", "<b>h.example.com</b>")]);
+  const line = p.host.querySelector(".mcp-line");
+  assert.ok(line.textContent.includes("<img src=x onerror=alert(1)>"));
+  assert.ok(line.textContent.includes("<b>h.example.com</b>"));
+  assert.ok(!line.querySelectorAll("img").length && !line.querySelectorAll("b").length);
+});
+
+test("MCP lines: the host is its own span for not_allowed, port and local, and none for http, bad_url or an unknown code (#409)", async () => {
+  const p = await mountMCP([MCPD("kb", "mcp.example-kb.com"), MCPD("pt", "h.example.com", "port", { port: 8443 }), MCPD("ip", "10.0.0.5", "local"),
+    MCPD("pl", "mcp.plain.example.org", "http", { port: 80 }), MCPD("bu", "", "bad_url"), MCPD("x", "h.example.org", "newer_code")]);
+  const hosts = p.host.querySelectorAll(".mcp-line").map((l) => l.querySelectorAll(".mcp-host").map((h) => h.textContent));
+  assert.deepStrictEqual(hosts, [["mcp.example-kb.com"], ["h.example.com"], ["10.0.0.5"], [], [], []]);
+  assert.strictEqual(p.host.querySelectorAll(".mcp-line")[0].textContent.startsWith("kb \u2014 mcp.example-kb.com is not allowed"), true);
+  assert.strictEqual(p.host.querySelectorAll(".mcp-line")[5].textContent, "x \u2014 not available in this box");
+});
+
+test("MCP lines: a project saved as Host that holds a credential still gets Allow in the Access tab (#409)", async () => {
+  const p = await mountMCP([MCPD("kb", "mcp.example-kb.com")], { profiles: [{ ...WORK_PROJECT, runtime: "host" }] });
+  assert.ok(mcpAllow(p.host, 0));
+});

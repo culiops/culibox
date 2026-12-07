@@ -200,7 +200,8 @@ func TestSpawnTokenMCPFlags(t *testing.T) {
 		if got := boxes.lastArgv[len(boxes.lastArgv)-len(want):]; !slices.Equal(got, want) {
 			t.Fatalf("argv tail = %q", got)
 		}
-		if b.smcpCalls != 0 || len(hooks.mcpKeys) != 0 {
+		// Composed (#409 counts what it would leave out), never written.
+		if len(b.writeKeys) != 0 || len(hooks.mcpKeys) != 0 {
 			t.Fatal("an MCP config was written with nothing to add")
 		}
 	})

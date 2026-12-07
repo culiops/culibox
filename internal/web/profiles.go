@@ -526,6 +526,23 @@ func (m *ProfileManager) DraftBindings(p config.AgentConfig) config.Bindings {
 	return m.draftBindingsLocked(p)
 }
 
+// resolveAccount resolves an agent account by name, by the rule of
+// AgentLauncher.AccountFor: "" and "default" are the default account, and
+// without a resolver only the default account exists. The caller turns "" into
+// the project's own account first.
+func (m *ProfileManager) resolveAccount(name string) (account.Resolved, error) {
+	m.mu.Lock()
+	r := m.accounts
+	m.mu.Unlock()
+	if r == nil {
+		if name == "" || name == account.Default {
+			return account.DefaultResolved(""), nil
+		}
+		return account.Resolved{}, fmt.Errorf("%w %q (accounts not configured)", account.ErrUnknown, name)
+	}
+	return r.Resolve(name)
+}
+
 // bindingHosts is what egress.Effective allows for bs beyond the built-in
 // list, the GitHub hosts of a GitHub binding (the row names them with the
 // binding) and the profile's own egress_allow (a field of its own): the hosts

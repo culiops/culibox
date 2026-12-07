@@ -589,6 +589,14 @@ function reachWebsites(m, x) {
   return [...hosts];
 }
 
+// reachMCP: the remote MCP servers a Box start would leave out (#409), as accessmodel.js' mcpLeftOutLines has them, or null: on
+// Host nothing is left out, and no rows (the preview not asked or not answered) say nothing. x is reachInput's.
+function reachMCP(x) {
+  if (x.tier === "host" || !Array.isArray(x.mcpRows) || !x.mcpRows.length) return null;
+  const p = x.profile && typeof x.profile === "object" ? x.profile : null;
+  return spawnDep("mcpLeftOutLines", "./accessmodel.js")(x.mcpRows, p, p ? p.name : "");
+}
+
 // reachSummary: the one line the box shows while closed, as parts (spec §7): the AWS connections (a full-access one in the danger
 // tone, "AWS prod-admin (full access)"), GitHub, each token, "N folders it can read", and the websites it can reach. The caller
 // draws the title before and the chevron after. o is reachModel's input, plus ownLogin as reachRows reads it: on Host, a kind
@@ -596,7 +604,7 @@ function reachWebsites(m, x) {
 // public website" for an open box, else "built-in list" plus the project's own websites and its tokens' hosts as "+ N"; a profile
 // that says nothing about its network adds no websites part. R16: what needs the user is in the line too, in amber ("warn"): an AWS
 // connection whose sign-in does ("AWS staging-read (sign-in: expired)", x.creds read at x.nowMs as reachRows does) and, last, the
-// locked store.
+// locked store. A Box start that would leave remote MCP servers out says so in amber, after the websites (#409).
 // -> [{t, tone?: "danger" | "warn"}]
 function reachSummary(o) {
   const x = reachInput(o);
@@ -628,6 +636,8 @@ function reachSummary(o) {
     const n = reachWebsites(m, x).length;
     out.push({ t: "websites: built-in list" + (n ? " + " + n : "") });
   }
+  const mcp = reachMCP(x);
+  if (mcp) out.push({ t: spawnDep("mcpLeftOutWord", "./accessmodel.js")(mcp.lines.length), tone: "warn" });
   // R16: the locked store is the Store row's "needs you", last, in amber.
   if (m.store && m.store.tone === "warn") out.push({ t: "credential store locked", tone: "warn" });
   return out;
@@ -718,6 +728,10 @@ function reachRows(o) {
   else if (m.network && m.network.open) rows.push({ k: "Websites", id: "websites", v: "any public website" });
   else if (m.network) rows.push({ k: "Websites", id: "websites", v: "built-in list" + (sites.length ? " + " + sites.join(", ") : "") });
   else if (sites.length) rows.push({ k: "Websites", id: "websites", v: sites.join(", ") }); // no posture known (an old view): the list alone
+
+  // #409: the remote MCP servers this Box start leaves out, one line each (the row is closed with the box; it does not need you).
+  const mcp = reachMCP(x);
+  if (mcp) rows.push({ k: "MCP", id: "mcp", v: mcp.lines.map((l) => l.text).join("; "), mcp, project: x.profile && x.profile.name ? x.profile.name : "" });
 
   if (m.account) {
     const row = { k: "Account", id: "account", v: m.account };

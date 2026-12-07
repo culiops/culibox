@@ -220,15 +220,15 @@ func TestPrepareChangesNothingElse(t *testing.T) {
 func TestPrepareReportsAGitItDidNotMake(t *testing.T) {
 	f := readyDesk(t)
 	p, err := f.d.Prepare()
-	if err != nil || p.HasGit {
-		t.Fatalf("plain Desk: HasGit=%v err=%v", p.HasGit, err)
+	if err != nil || p.Git != "" {
+		t.Fatalf("plain Desk: Git=%q err=%v", p.Git, err)
 	}
 	g := filepath.Join(f.desk(), ".git")
 	if err := os.Mkdir(g, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if p, err = f.d.Prepare(); err != nil || !p.HasGit {
-		t.Fatalf(".git folder: HasGit=%v err=%v", p.HasGit, err)
+	if p, err = f.d.Prepare(); err != nil || p.Git != ".git" {
+		t.Fatalf(".git folder: Git=%q err=%v", p.Git, err)
 	}
 	if err := os.Remove(g); err != nil {
 		t.Fatal(err)
@@ -236,8 +236,8 @@ func TestPrepareReportsAGitItDidNotMake(t *testing.T) {
 	if err := os.WriteFile(g, []byte("gitdir: /elsewhere\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if p, err = f.d.Prepare(); err != nil || !p.HasGit {
-		t.Fatalf(".git file: HasGit=%v err=%v", p.HasGit, err)
+	if p, err = f.d.Prepare(); err != nil || p.Git != ".git" {
+		t.Fatalf(".git file: Git=%q err=%v", p.Git, err)
 	}
 	if b, _ := os.ReadFile(g); string(b) != "gitdir: /elsewhere\n" {
 		t.Fatal("Prepare changed the .git file")

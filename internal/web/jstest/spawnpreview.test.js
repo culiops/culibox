@@ -1871,3 +1871,38 @@ test("reachNeedsYou: a warn row, or an AWS sign-in that is amber or offers Sign 
   assert.strictEqual(reachNeedsYou([]), false);
   assert.strictEqual(reachNeedsYou(undefined), false);
 });
+
+// ---- #409: the remote MCP servers a box would leave out ---------------------------------------------------------------
+
+const MCP_PREVIEW = [
+  { name: "kb", host: "mcp.example-kb.com", port: 443, code: "not_allowed", allowable: true },
+  { name: "tracker", host: "mcp.tracker.example.net", port: 443, code: "not_allowed", allowable: true },
+  { name: "plain", host: "mcp.plain.example.org", port: 80, code: "http" },
+];
+
+test("reachSummary with MCP rows: an amber word after the websites, before the locked store", () => {
+  const parts = reachSummary({ ...WORK_BOX, mcpRows: MCP_PREVIEW });
+  assert.deepStrictEqual(parts.slice(-2), [{ t: "websites: built-in list + 2" }, { t: "3 MCP servers left out", tone: "warn" }]);
+  const locked = reachSummary({ ...WORK_BOX, mcpRows: MCP_PREVIEW, creds: LOCKED }).map((p) => p.t);
+  assert.deepStrictEqual(locked.slice(-3), ["websites: built-in list + 2", "3 MCP servers left out", "credential store locked"]);
+  assert.strictEqual(reachSummary({ ...WORK_BOX, mcpRows: MCP_PREVIEW.slice(0, 1) }).pop().t, "1 MCP server left out");
+  // Host, or no rows, or an empty list: no word
+  assert.ok(!reachSummary({ ...WORK_HOST, mcpRows: MCP_PREVIEW }).some((p) => /MCP/.test(p.t)));
+  assert.ok(!reachSummary({ ...WORK_BOX }).some((p) => /MCP/.test(p.t)));
+  assert.ok(!reachSummary({ ...WORK_BOX, mcpRows: [] }).some((p) => /MCP/.test(p.t)));
+  assert.ok(!reachSummary({ ...WORK_BOX, mcpRows: null }).some((p) => /MCP/.test(p.t)));
+});
+
+test("reachRows with MCP rows: one MCP row right after Websites; closed by default", () => {
+  const rows = reachRows({ ...WORK_BOX, mcpRows: MCP_PREVIEW });
+  const at = rows.findIndex((r) => r.k === "Websites");
+  assert.strictEqual(rows[at + 1].k, "MCP");
+  assert.strictEqual(rows[at + 1].id, "mcp");
+  assert.strictEqual(rows[at + 1].mcp.lines.length, 3);
+  assert.strictEqual(rows.filter((r) => r.k === "MCP").length, 1);
+  assert.strictEqual(SP.reachNeedsYou(rows), false, "the MCP row alone does not open the box (mock-A-01)");
+  assert.ok(!reachRows({ ...WORK_HOST, mcpRows: MCP_PREVIEW }).some((r) => r.k === "MCP"));
+  assert.ok(!reachRows({ ...WORK_BOX }).some((r) => r.k === "MCP"));
+  assert.ok(!reachRows({ ...WORK_BOX, mcpRows: [] }).some((r) => r.k === "MCP"));
+  for (const r of rows) assert.doesNotMatch(r.k + " " + r.v, /profile|allowlist|Domain|Network/);
+});

@@ -698,6 +698,10 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 	bundleSrc := ""
 	var bundleImports func() bundle.ImportSet
 	var bundles *bundle.Manager
+	// mcpPreview answers the MCP left-out preview (#409). It is set only when the
+	// bundle manager was built: a nil *bundle.Provider assigned to the interface
+	// would not be nil, and the preview would call through it.
+	var mcpPreview session.MCPPreviewer
 	if src := bundleSourceOf(cfg); layer != nil && src != "" {
 		bundleSrc = src
 		// Root is under the layer's state root: on macOS the symlink-resolved
@@ -718,7 +722,9 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 		if err != nil {
 			log.Printf("config bundle disabled (%v); boxed sessions will run without user config", err)
 		} else {
-			mgr.SetBundles(bundle.NewProvider(bm))
+			prov := bundle.NewProvider(bm)
+			mgr.SetBundles(prov)
+			mcpPreview = prov
 			bundleImports = bm.Imports
 			bundles = bm
 			log.Printf("config bundle source: %s", src)
@@ -1035,6 +1041,7 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 	srv := &web.Server{
 		ConfigCwd:        cfg.DefaultCwd,
 		Imports:          bundleImports,
+		MCPPreview:       mcpPreview,
 		API:              api,
 		Session:          sess,
 		Tokens:           tokens,

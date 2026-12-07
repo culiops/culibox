@@ -65,6 +65,9 @@ type cloneHooks struct {
 	listBoxes                func(context.Context) ([]box.BoxInfo, error)
 	refresh                  func(context.Context, clone.Git, clone.Docker, clone.RefreshRequest) clone.RefreshResult
 	ret                      func(context.Context, clone.Git, clone.Docker, clone.ReturnRequest) clone.ReturnResult // clone.Return, swappable for tests
+	// retRefresh is clone.ReturnAndRefresh: the spawn-time return and refresh
+	// in one container (#411), swappable for tests; nil runs ret then refresh.
+	retRefresh func(ctx context.Context, returnBudget time.Duration, g clone.Git, d clone.Docker, rr clone.ReturnRequest, fr clone.RefreshRequest) (clone.ReturnResult, clone.RefreshResult)
 
 	// hostRun lists the host-run files of the branches a return brought home
 	// and of those the session's last return carried (prev), minus the ones
@@ -195,15 +198,29 @@ func (h *cloneHooks) Refresh(ctx context.Context, c config.Clone, o session.Refr
 	// the refresh below sees it as host history. Only when the clone is about
 	// to be used and nothing else holds it.
 	var ret *session.ReturnSummary
-	if skip == "" && o.ReturnBudget > 0 {
-		bctx, cancel := context.WithTimeout(rctx, o.ReturnBudget)
-		sum := h.doReturn(bctx, c, session.ReturnOnSpawn, returnModeOf(c, session.ReturnOnSpawn), nil, nil)
-		cancel()
-		ret = &sum
+	var res clone.RefreshResult
+	freq := clone.RefreshRequest{Clone: c, Image: h.image, Instance: h.instance, DataDir: h.dataDir, Skip: skip}
+	mode := returnModeOf(c, session.ReturnOnSpawn)
+	switch {
+	case skip == "" && o.ReturnBudget > 0 && !c.MergeHome && h.retRefresh != nil && h.checkOf(c.Of) == nil:
+		// One container lists the clone for the return and then refreshes it
+		// (clone.ReturnAndRefresh). It runs under rctx, as the refresh did, and
+		// the return budget starts once it has exited. Merge-home keeps the
+		// pair: its return can move host base, which the refresh must then
+		// bring in.
+		rr, fr := h.retRefresh(rctx, o.ReturnBudget, h.env.Git, h.docker, h.returnRequest(c, mode, nil), freq)
+		sum := h.summaryOf(session.ReturnOnSpawn, c, rr)
+		ret, res = &sum, fr
+	default:
+		if skip == "" && o.ReturnBudget > 0 {
+			bctx, cancel := context.WithTimeout(rctx, o.ReturnBudget)
+			sum := h.doReturn(bctx, c, session.ReturnOnSpawn, mode, nil, nil)
+			cancel()
+			ret = &sum
+		}
+		res = h.refresh(rctx, h.env.Git, h.docker, freq)
 	}
-	info := cloneInfoOf(h.refresh(rctx, h.env.Git, h.docker, clone.RefreshRequest{
-		Clone: c, Image: h.image, Instance: h.instance, DataDir: h.dataDir, Skip: skip,
-	}), ret)
+	info := cloneInfoOf(res, ret)
 	if listErr != "" {
 		if info.Error != "" {
 			info.Error += "; "
@@ -409,18 +426,30 @@ func (h *cloneHooks) doReturn(ctx context.Context, c config.Clone, trigger strin
 	if err := h.checkOf(c.Of); err != nil {
 		return session.ReturnSummary{Trigger: trigger, At: time.Now(), Profile: c.Profile, Error: clone.Sanitize(err.Error())}
 	}
-	s := returnSummaryOf(trigger, c.Of, h.handback, h.ret(ctx, h.env.Git, h.docker, clone.ReturnRequest{
-		Clone: c, Mode: mode, Overwrite: overwrite, Image: h.image, Instance: h.instance,
-		TempDir: filepath.Join(h.dataDir, "clone-fetch"), Home: h.env.Home, DataDir: h.dataDir, Protected: h.env.Protected,
-		MergeAudit: h.mergeAudit(c.Profile),
-	}))
-	s.Profile = c.Profile
+	s := h.summaryOf(trigger, c, h.ret(ctx, h.env.Git, h.docker, h.returnRequest(c, mode, overwrite)))
 	// The phone's host-run line (#405) is read from the session's own return (exit, idle, now). The spawn-time and Host-spawn
 	// returns put their summaries where nothing reads host_run, and the user waits on both: they list nothing.
 	if h.hostRun != nil && s.Error == "" && s.Skipped == "" && trigger != session.ReturnOnSpawn && trigger != session.ReturnOnHost &&
 		(len(s.Home) > 0 || len(hostRunPrev) > 0) {
 		s.HostRun = h.hostRun(ctx, h.env.Git, c.Of, s.Home, hostRunPrev, s.Flagged)
 	}
+	return s
+}
+
+// returnRequest is the clone package's request for one return of c.
+func (h *cloneHooks) returnRequest(c config.Clone, mode clone.ReturnMode, overwrite []string) clone.ReturnRequest {
+	return clone.ReturnRequest{
+		Clone: c, Mode: mode, Overwrite: overwrite, Image: h.image, Instance: h.instance,
+		TempDir: filepath.Join(h.dataDir, "clone-fetch"), Home: h.env.Home, DataDir: h.dataDir, Protected: h.env.Protected,
+		MergeAudit: h.mergeAudit(c.Profile),
+	}
+}
+
+// summaryOf is the session's view of a return of c (returnSummaryOf, with the
+// profile).
+func (h *cloneHooks) summaryOf(trigger string, c config.Clone, r clone.ReturnResult) session.ReturnSummary {
+	s := returnSummaryOf(trigger, c.Of, h.handback, r)
+	s.Profile = c.Profile
 	return s
 }
 
@@ -954,6 +983,8 @@ func newCloneHooks(layer *boxLayer, home, memRoot, dataDir, instance string, pro
 		dataDir:  dataDir,
 		refresh:  clone.Refresh,
 		ret:      clone.Return,
+
+		retRefresh: clone.ReturnAndRefresh,
 	}
 	if layer == nil {
 		h.unavailable = "no containment layer"

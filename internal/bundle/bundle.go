@@ -23,6 +23,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/culiops/culibox/internal/box"
@@ -87,6 +88,12 @@ type Drop struct {
 	Kind   string `json:"kind"` // "mcp" | "settings" | "symlink" | "plugins" | "bundle" | "import"
 	Name   string `json:"name"`
 	Reason string `json:"reason"`
+	// Host, Port, Code and Allowable are set only on a remote MCP server left out
+	// because a box cannot reach it. Host is a name only, never the url.
+	Host      string `json:"host,omitempty"`
+	Port      int    `json:"port,omitempty"`
+	Code      string `json:"code,omitempty"`
+	Allowable bool   `json:"allowable,omitempty"`
 }
 
 // Lock is the manifest: a hash per file plus everything dropped and why.
@@ -172,6 +179,17 @@ type Manager struct {
 	gcMu sync.Mutex
 	// touch refreshes a dir's date; os.Chtimes outside a test of its failing.
 	touch func(path string, t time.Time) error
+	// last is the dir of the bundle the latest successful Ensure returned. The
+	// MCP preview reads the image's servers from it and never builds or probes.
+	last atomic.Pointer[string]
+}
+
+// lastDir is the dir of the last bundle Ensure returned, "" before the first.
+func (m *Manager) lastDir() string {
+	if p := m.last.Load(); p != nil {
+		return *p
+	}
+	return ""
 }
 
 func New(opts Options) (*Manager, error) {
@@ -252,6 +270,8 @@ func (m *Manager) Ensure() (*Built, error) {
 		}
 	}
 	built.pluginMounts, built.pluginDrops = ps.mounts, ps.drops
+	dirNow := built.Dir
+	m.last.Store(&dirNow)
 	return built, nil
 }
 

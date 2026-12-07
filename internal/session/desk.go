@@ -354,7 +354,7 @@ func (m *Manager) takeDeskHold(dk DeskPrep, use deskUse) (func(), error) {
 			// A walk that failed inside the claim (a link on the path became a loop
 			// since the first look) is no Docker failure: the folder's own read says
 			// which, with its own step.
-			if _, gerr := desk.GitFolder(dk.Path(), use.path, foldCase); gerr != nil {
+			if _, _, gerr := desk.GitFolder(dk.Path(), use.path, foldCase); gerr != nil {
 				return fail(gerr)
 			}
 			return fail(desk.BoxCheckFailedError())
@@ -373,18 +373,64 @@ func (m *Manager) takeDeskHold(dk DeskPrep, use deskUse) (func(), error) {
 			return fail(desk.BoxNotOursOverDeskError())
 		}
 	}
-	// The look at .git before the claim is stale: a process left in the box may
-	// have planted one while it was stopped. After this nothing runs over the
-	// folder, and the reservation holds off a boxed spawn until the session is
-	// published.
-	gf, gerr := desk.GitFolder(dk.Path(), use.path, foldCase)
+	// The look at .git and at the files of a git directory before the claim is
+	// stale: a process left in the box may have planted one while it was
+	// stopped. After this nothing runs over the folder, and the reservation
+	// holds off a boxed spawn until the session is published.
+	gf, ge, gerr := desk.GitFolder(dk.Path(), use.path, foldCase)
 	switch {
 	case gerr != nil:
 		return fail(gerr)
 	case gf != "":
-		return fail(desk.GitInDeskError(gf))
+		return fail(desk.GitInDeskError(gf, ge))
 	}
 	return rel, nil
+}
+
+// gitCeilingOf is the value of GIT_CEILING_DIRECTORIES that keeps git in a Host
+// Desk session from walking above Desk: the parent of Desk's resolved path. Desk's
+// refusal looks at the folders from the session's folder up to Desk and no
+// further, and a box that held a folder holding Desk may have left a repository
+// above it (a .git, or the files of a bare one), which git run from Desk would
+// otherwise find and follow its config. Git counts only proper ancestors of the
+// folder it starts in as a ceiling, so a ceiling equal to Desk would be ignored;
+// hence the parent. Desk at the root of a filesystem has no parent to name: "" and
+// no error, and nothing is set.
+//
+// Git splits the value on ':' with no way to escape one, so a parent whose path
+// holds a ':' would be read as several folders and stop nothing. That is refused
+// (desk.GitCeilingPathError, ErrGitInDesk) rather than started without the
+// ceiling: the caller refuses the Host start before it holds or starts anything.
+func gitCeilingOf(deskPath string) (string, error) {
+	resolved, err := filepath.EvalSymlinks(deskPath)
+	if err != nil {
+		resolved = filepath.Clean(deskPath)
+	}
+	parent := filepath.Dir(resolved)
+	if parent == resolved {
+		return "", nil
+	}
+	if strings.Contains(parent, ":") {
+		return "", desk.GitCeilingPathError(parent)
+	}
+	return parent, nil
+}
+
+// withGitCeiling sets GIT_CEILING_DIRECTORIES to ceiling (gitCeilingOf; "" leaves
+// env unchanged). Git resolves each entry too, except after an empty entry, where
+// it stops resolving: ours is already resolved and goes first, and any value the
+// env had follows it after a ':' (git's separator on Linux and macOS). The result
+// has exactly one entry of the name; env itself is never modified.
+func withGitCeiling(env []string, ceiling string) []string {
+	if ceiling == "" {
+		return env
+	}
+	const name = "GIT_CEILING_DIRECTORIES"
+	value := ceiling
+	if old := envValue(env, name); old != "" {
+		value += ":" + old
+	}
+	return append(withoutEnv(env, []string{name}), name+"="+value)
 }
 
 // deskNames lists at most three session names in quotes, then "and N more". ""

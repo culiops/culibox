@@ -1959,6 +1959,40 @@ func (m *Manager) reuseMounts(ctx context.Context, name, cwd string, have []stri
 	return StateMissing, nil
 }
 
+// LiveWithout reports that box name serves sessions of this process and was
+// started without a mount at boxPath, so reuseMounts would refuse a spawn that
+// requires one there (#409 C7: the session layer then asks for less instead).
+// An idle or missing box answers false: it is recreated with the mount. A box
+// whose mounts docker cannot report answers true, so the caller falls back to
+// today's config rather than meet a refusal.
+func (m *Manager) LiveWithout(name, boxPath string) bool {
+	m.mu.Lock()
+	live := m.active[name]
+	m.mu.Unlock()
+	if live == 0 {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	st, have, _, err := m.opts.Client.InspectMounts(ctx, name)
+	if err != nil {
+		return true
+	}
+	if st == StateMissing {
+		return false
+	}
+	return !slices.Contains(cleanPaths(have), filepath.Clean(boxPath))
+}
+
+// cleanPaths is paths, each filepath.Clean'ed.
+func cleanPaths(paths []string) []string {
+	out := make([]string, len(paths))
+	for i, p := range paths {
+		out[i] = filepath.Clean(p)
+	}
+	return out
+}
+
 // sameDir: a and b name the same directory, spelled alike or through symlinks.
 // An unresolvable path matches only an identical spelling.
 func sameDir(a, b string) bool {

@@ -47,19 +47,19 @@ func TestBelow(t *testing.T) {
 	}
 }
 
-func TestHasGit(t *testing.T) {
+func TestGitEntry(t *testing.T) {
 	dp := t.TempDir()
-	if ok, err := HasGit(dp); ok || err != nil {
-		t.Fatalf("empty: %v, %v", ok, err)
+	if e, err := GitEntry(dp); e != "" || err != nil {
+		t.Fatalf("empty: %q, %v", e, err)
 	}
-	if ok, err := HasGit(filepath.Join(dp, "absent")); ok || err != nil {
-		t.Fatalf("absent folder: %v, %v", ok, err)
+	if e, err := GitEntry(filepath.Join(dp, "absent")); e != "" || err != nil {
+		t.Fatalf("absent folder: %q, %v", e, err)
 	}
 	if err := os.WriteFile(filepath.Join(dp, ".git"), []byte("gitdir: x"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if ok, err := HasGit(dp); !ok || err != nil {
-		t.Fatalf("gitdir file: %v, %v", ok, err)
+	if e, err := GitEntry(dp); e != ".git" || err != nil {
+		t.Fatalf("gitdir file: %q, %v", e, err)
 	}
 }
 
@@ -82,11 +82,22 @@ func TestGitFolder(t *testing.T) {
 	}
 	got := func(cwd string) string {
 		t.Helper()
-		p, err := GitFolder(dp, cwd, false)
-		if err != nil {
-			t.Fatal(err)
+		var first string
+		for i, fold := range []bool{false, true} {
+			p, e, err := GitFolder(dp, cwd, fold)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if (p == "") != (e == "") || (p != "" && e != ".git") {
+				t.Fatalf("GitFolder(%s, fold=%v) = %q, entry %q; want a .git entry exactly when a folder is named", cwd, fold, p, e)
+			}
+			if i == 0 {
+				first = p
+			} else if p != first {
+				t.Fatalf("GitFolder(%s): fold=false names %q, fold=true names %q", cwd, first, p)
+			}
 		}
-		return p
+		return first
 	}
 	if p := got(deep); p != "" {
 		t.Fatalf("no .git up to Desk: %q", p)
@@ -130,22 +141,28 @@ func TestGitFolderWalksTheResolvedFolder(t *testing.T) {
 	if err := os.Symlink(filepath.Join("x", "y"), notes); err != nil {
 		t.Fatal(err)
 	}
-	if p, err := GitFolder(dp, notes, false); err != nil || p != "" {
-		t.Fatalf("no .git anywhere: %q, %v", p, err)
+	for _, fold := range []bool{false, true} {
+		if p, _, err := GitFolder(dp, notes, fold); err != nil || p != "" {
+			t.Fatalf("no .git anywhere (fold=%v): %q, %v", fold, p, err)
+		}
 	}
 	if err := os.Mkdir(filepath.Join(x, ".git"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if p, err := GitFolder(dp, notes, false); err != nil || p != x {
-		t.Fatalf("notes -> x/y with x/.git: %q, %v; want %s", p, err, x)
+	for _, fold := range []bool{false, true} {
+		if p, e, err := GitFolder(dp, notes, fold); err != nil || p != x || e != ".git" {
+			t.Fatalf("notes -> x/y with x/.git (fold=%v): %q, %q, %v; want %s", fold, p, e, err, x)
+		}
 	}
 	// Desk reached through a symlinked spelling of Desk itself.
 	alias := filepath.Join(home, "alias")
 	if err := os.Symlink(dp, alias); err != nil {
 		t.Fatal(err)
 	}
-	if p, err := GitFolder(alias, filepath.Join(alias, "notes"), false); err != nil || p != x {
-		t.Fatalf("through Desk's alias: %q, %v; want %s", p, err, x)
+	for _, fold := range []bool{false, true} {
+		if p, e, err := GitFolder(alias, filepath.Join(alias, "notes"), fold); err != nil || p != x || e != ".git" {
+			t.Fatalf("through Desk's alias (fold=%v): %q, %q, %v; want %s", fold, p, e, err, x)
+		}
 	}
 	// Links inside Desk that lead outside it: to a repo, below a folder whose
 	// .git git would find, or to a plain folder.
@@ -160,9 +177,11 @@ func TestGitFolderWalksTheResolvedFolder(t *testing.T) {
 		if err := os.Symlink(target, link); err != nil {
 			t.Fatal(err)
 		}
-		p, err := GitFolder(dp, link, false)
-		if !errors.Is(err, ErrGitInDesk) || p != link || !strings.Contains(err.Error(), link+" leads to a folder outside Desk") {
-			t.Fatalf("link to %s: %q, %v; want ErrGitInDesk naming %s", target, p, err, link)
+		for _, fold := range []bool{false, true} {
+			p, _, err := GitFolder(dp, link, fold)
+			if !errors.Is(err, ErrGitInDesk) || p != link || !strings.Contains(err.Error(), link+" leads to a folder outside Desk") {
+				t.Fatalf("link to %s (fold=%v): %q, %v; want ErrGitInDesk naming %s", target, fold, p, err, link)
+			}
 		}
 	}
 }
@@ -222,14 +241,16 @@ func TestGitFolderRefusesAFolderItCannotResolve(t *testing.T) {
 	if _, err := filepath.EvalSymlinks(filepath.Join(dp, "notes")); err == nil {
 		t.Skip("this filesystem resolves the long path; nothing to test")
 	}
-	p, err := GitFolder(dp, filepath.Join(dp, "notes"), false)
-	if err == nil {
-		t.Fatalf("GitFolder = %q, nil; want a refusal for a folder it cannot resolve", p)
-	}
-	if !errors.Is(err, ErrGitInDesk) {
-		t.Fatalf("err = %v, want ErrGitInDesk", err)
-	}
-	if p != filepath.Join(dp, "notes") || len(err.Error()) > 600 {
-		t.Fatalf("refusal names %q in %d bytes; want the folder as given, a short sentence", p, len(err.Error()))
+	for _, fold := range []bool{false, true} {
+		p, _, err := GitFolder(dp, filepath.Join(dp, "notes"), fold)
+		if err == nil {
+			t.Fatalf("GitFolder(fold=%v) = %q, nil; want a refusal for a folder it cannot resolve", fold, p)
+		}
+		if !errors.Is(err, ErrGitInDesk) {
+			t.Fatalf("err = %v, want ErrGitInDesk", err)
+		}
+		if p != filepath.Join(dp, "notes") || len(err.Error()) > 600 {
+			t.Fatalf("refusal names %q in %d bytes; want the folder as given, a short sentence", p, len(err.Error()))
+		}
 	}
 }

@@ -244,38 +244,45 @@ func parseReport(out []byte) Report {
 // effort: every failure lands in the result, never in an error. Host git runs
 // only in clone_of (hardened, CleanEnv); the clone is read without git.
 func Refresh(ctx context.Context, g Git, d Docker, r RefreshRequest) (res RefreshResult) {
+	defer refreshFinish(ctx, g, r, &res)
+	base, stale, run := refreshPrepare(ctx, g, r, &res)
+	if !run {
+		return res
+	}
+	name := containerName("clonerefresh", r.Instance)
+	out := &capBuffer{max: maxReportBytes}
+	err := runContainer(ctx, d, name, RefreshArgs(r, base, stale, name), out)
+	refreshDone(ctx, &res, base, err, out.buf.Bytes())
+	return res
+}
+
+// fail adds msg to the result's error.
+func (res *RefreshResult) fail(msg string) {
+	if res.Error != "" {
+		res.Error += "; "
+	}
+	res.Error += msg
+}
+
+// refreshPrepare is the host work before the refresh container: the host base,
+// its record and the stale SHAs. run says whether the container runs: not when
+// r.Skip is set, the base cannot be had, or it could not be recorded.
+func refreshPrepare(ctx context.Context, g Git, r RefreshRequest, res *RefreshResult) (base string, stale []string, run bool) {
 	res.Skipped = r.Skip
 	of, dir := r.Clone.Of, r.Clone.Dir
-	fail := func(msg string) {
-		if res.Error != "" {
-			res.Error += "; "
-		}
-		res.Error += msg
-	}
-	defer func() {
-		var sha string
-		res.Branch, sha, _ = ReadHead(dir) // read after the container exited
-		// A timed-out refresh still reports what the host can say about the
-		// clone, so this check gets its own short deadline.
-		hctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), hostCheckTimeout)
-		defer cancel()
-		res.HeadInHost = HeadInHost(hctx, g, of, sha)
-	}()
-
 	base, baseSHA, err := BaseBranch(ctx, g, of)
 	switch {
 	case err != nil:
-		fail("could not resolve the host base branch: " + sanitizeN(err.Error(), maxLongErr))
-		return res
+		res.fail("could not resolve the host base branch: " + sanitizeN(err.Error(), maxLongErr))
+		return "", nil, false
 	case base == "":
 		if res.Skipped == "" {
 			res.Skipped = SkipNoBase
 		}
-		return res
+		return "", nil, false
 	}
 	res.Base = base
 
-	var stale []string
 	recorded := true
 	if r.DataDir == "" {
 		res.Unverified = true
@@ -284,7 +291,7 @@ func Refresh(ctx context.Context, g Git, d Docker, r RefreshRequest) (res Refres
 			// The record must hold every base the clone can get: no record, no refresh.
 			if err := AppendBase(r.DataDir, dir, baseSHA); err != nil {
 				recorded = false
-				fail("could not record host " + base + ": " + sanitizeN(err.Error(), maxLongErr))
+				res.fail("could not record host " + base + ": " + sanitizeN(err.Error(), maxLongErr))
 			}
 		}
 		rec, err := ReadBaseRecord(r.DataDir, dir)
@@ -293,29 +300,40 @@ func Refresh(ctx context.Context, g Git, d Docker, r RefreshRequest) (res Refres
 			stale, err = StaleSHAs(ctx, g, of, base, rec.SHAs)
 			if err != nil {
 				stale = nil
-				fail("could not check host history: " + sanitizeN(err.Error(), maxLongErr))
+				res.fail("could not check host history: " + sanitizeN(err.Error(), maxLongErr))
 			}
 			res.Rewritten = len(stale) > 0
 		}
 	}
+	return base, stale, r.Skip == "" && recorded
+}
 
-	if r.Skip != "" || !recorded {
-		return res
-	}
-	name := containerName("clonerefresh", r.Instance)
-	out := &capBuffer{max: maxReportBytes}
-	if err := runContainer(ctx, d, name, RefreshArgs(r, base, stale, name), out); err != nil {
+// refreshDone records the refresh container's outcome: err is what running it
+// returned, under ctx, and report what it printed.
+func refreshDone(ctx context.Context, res *RefreshResult, base string, err error, report []byte) {
+	if err != nil {
 		switch {
 		case errors.Is(ctx.Err(), context.DeadlineExceeded):
-			fail("timed out")
+			res.fail("timed out")
 		case ctx.Err() != nil:
-			fail("cancelled")
+			res.fail("cancelled")
 		default:
-			fail("fetching host " + base + " in the box failed: " + sanitizeN(err.Error(), maxLongErr))
+			res.fail("fetching host " + base + " in the box failed: " + sanitizeN(err.Error(), maxLongErr))
 		}
-		return res
+		return
 	}
 	res.Refreshed = true
-	res.Report = parseReport(out.buf.Bytes())
-	return res
+	res.Report = parseReport(report)
+}
+
+// refreshFinish is the host check after the refresh container has exited (or
+// none ran): the clone's HEAD, and whether the host has it.
+func refreshFinish(ctx context.Context, g Git, r RefreshRequest, res *RefreshResult) {
+	var sha string
+	res.Branch, sha, _ = ReadHead(r.Clone.Dir) // read after the container exited
+	// A timed-out refresh still reports what the host can say about the
+	// clone, so this check gets its own short deadline.
+	hctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), hostCheckTimeout)
+	defer cancel()
+	res.HeadInHost = HeadInHost(hctx, g, r.Clone.Of, sha)
 }

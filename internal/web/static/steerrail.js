@@ -231,9 +231,13 @@ function toastDropsSuffix(drops) {
 // dropsRow: the rail's "left out" row. Drops are grouped by kind + reason in
 // first-seen order, so a dozen dropped settings keys that share one reason print
 // that reason once. null when there is nothing to say, like egressRow.
-function dropsRow(s) {
-  const drops = s && s.bundle_drops;
-  if (!drops || !drops.length) return null;
+// opts.skipCoded (#409): leaves out the mcp rows that carry a reason code; the Access tab draws those as lines of their own.
+function dropsRow(s, opts) {
+  const all = s && s.bundle_drops;
+  if (!all || !all.length) return null;
+  const skip = !!(opts && opts.skipCoded);
+  const drops = skip ? all.filter((d) => !(d && d.kind === "mcp" && typeof d.code === "string" && d.code !== "")) : all;
+  if (!drops.length) return null;
   const groups = new Map();
   for (const d of drops) {
     const key = d.kind + "\u0000" + d.reason;
