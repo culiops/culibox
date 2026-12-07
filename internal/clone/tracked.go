@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"os"
 	"strings"
 )
 
@@ -67,9 +68,23 @@ func TrackedShares(ctx context.Context, g Git, of string, shares []string, fold 
 	for _, p := range hit {
 		m.block(p)
 	}
+	if m.dropped {
+		// A record too long to read may be a file or a submodule of any share.
+		return nil, nil
+	}
+	// HEAD tracking a share is not enough: a folder share may also hold files
+	// the repo does not track (ignored, untracked), and a tracked file may hold
+	// edits not committed. The copy lacks both, so the share is named only when
+	// every file it shows on the host is HEAD's (copyHolds).
+	root, err := os.OpenRoot(of)
+	if err != nil {
+		return nil, fmt.Errorf("opening %s: %w", of, err)
+	}
+	defer root.Close()
+	b := &verifyBudget{entries: maxVerifyEntries, bytes: maxVerifyBytes}
 	var res []TrackedShare
 	for i, n := range m.counts {
-		if n > 0 && !m.blocked[i] && !m.unverified[i] {
+		if n > 0 && !m.blocked[i] && !m.unverified[i] && m.copyHolds(ctx, root, shares[i], b) {
 			res = append(res, TrackedShare{Path: shares[i], Files: n})
 		}
 	}
@@ -138,10 +153,20 @@ type shareMatcher struct {
 	fold       bool
 	rest       []byte // the unfinished last record
 	skip       bool   // the current record outgrew maxTrackedName: drop it
+	dropped    bool   // a record was dropped as too long: the listing is not whole
 
 	collect   bool     // keep the matched file paths for the filter check
 	paths     []string // matched file paths, as written, once each
 	pathBytes int
+	// heads holds, by normalised path, HEAD's mode and blob id of each kept
+	// path, for copyHolds. A path that two tracked names fold to is ambiguous.
+	heads map[string]headEntry
+}
+
+// headEntry is one tracked path's ls-tree mode and object id.
+type headEntry struct {
+	mode, oid string
+	ambiguous bool
 }
 
 func newShareMatcher(shares []string, fold bool) *shareMatcher {
@@ -172,7 +197,7 @@ func (m *shareMatcher) Write(p []byte) (int, error) {
 		if i < 0 {
 			if !m.skip {
 				if len(m.rest)+len(p) > maxTrackedName {
-					m.skip, m.rest = true, nil
+					m.skip, m.rest, m.dropped = true, nil, true
 				} else {
 					m.rest = append(m.rest, p...)
 				}
@@ -185,6 +210,7 @@ func (m *shareMatcher) Write(p []byte) (int, error) {
 			m.skip = false
 		case len(m.rest)+i > maxTrackedName:
 			// too long, whole or split across writes: dropped the same way
+			m.dropped = true
 		case len(m.rest) > 0:
 			m.match(string(append(m.rest, rec...)))
 		default:
@@ -219,8 +245,13 @@ func (m *shareMatcher) match(rec string) {
 		return
 	}
 	gitlink := false
+	var head headEntry
 	if f := strings.Fields(hdr); len(f) >= 2 {
 		gitlink = f[0] == "160000" || f[1] == "commit"
+		head.mode = f[0]
+		if len(f) >= 3 {
+			head.oid = f[2]
+		}
 	}
 	f := m.norm(path)
 	if gitlink {
@@ -243,6 +274,7 @@ func (m *shareMatcher) match(rec string) {
 		if !kept {
 			m.paths = append(m.paths, path)
 			m.pathBytes += len(path) + 1
+			m.keepHead(f, head)
 			kept = true
 		}
 	}
@@ -256,4 +288,15 @@ func (m *shareMatcher) block(path string) {
 			m.blocked[i] = true
 		}
 	}
+}
+
+// keepHead records HEAD's entry for the normalised path f.
+func (m *shareMatcher) keepHead(f string, e headEntry) {
+	if m.heads == nil {
+		m.heads = map[string]headEntry{}
+	}
+	if _, seen := m.heads[f]; seen {
+		e = headEntry{ambiguous: true}
+	}
+	m.heads[f] = e
 }
