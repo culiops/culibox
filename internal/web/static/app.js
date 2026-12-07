@@ -6953,8 +6953,10 @@ function spawnAcctPasteClose() {
 // The shared-path line (#410): a clone_share path the repo already tracks is in the copy anyway, so the line says so and offers to stop
 // sharing it. spawnShareCache holds the tracked-shares answers by spawnShareKey (cleared when the dialog opens, so a repo that changed
 // is asked again); spawnShareFlight the keys being asked; spawnShareBusy the key of a Stop in flight; spawnShareMsg what a refused Stop said.
+// spawnShareAborts holds the reads in flight: a reset aborts them, so a reopen does not leave host git running for the last open.
 const spawnShareCache = new Map();
 const spawnShareFlight = new Set();
+const spawnShareAborts = new Set();
 let spawnShareBusy = "";
 let spawnShareMsg = null;
 let spawnShareGen = 0; // bumped by a reset: an answer asked before it is dropped
@@ -6962,6 +6964,8 @@ function spawnShareReset() {
   spawnShareGen++;
   spawnShareCache.clear();
   spawnShareFlight.clear();
+  for (const c of spawnShareAborts) c.abort();
+  spawnShareAborts.clear();
   spawnShareMsg = null;
 }
 // spawnShareKey: what the answer is about: the project, its repo and its shared paths (an edit to any of them asks again).
@@ -6982,11 +6986,14 @@ async function spawnShareFetch(name, key) {
   if (spawnShareFlight.has(key)) return;
   const gen = spawnShareGen;
   spawnShareFlight.add(key);
+  const ctl = new AbortController();
+  spawnShareAborts.add(ctl);
   let tracked = [];
   try {
-    const got = await api("/api/clone/tracked-shares?profile=" + encodeURIComponent(name));
+    const got = await api("/api/clone/tracked-shares?profile=" + encodeURIComponent(name), { signal: ctl.signal });
     if (got && Array.isArray(got.tracked)) tracked = got.tracked;
-  } catch (_) { /* no clone, an older server, an error: no line */ }
+  } catch (_) { /* no clone, an older server, an error, an abort: no line */ }
+  spawnShareAborts.delete(ctl);
   if (gen !== spawnShareGen) return; // the dialog was reopened meanwhile: this answer is of the last open
   spawnShareFlight.delete(key);
   spawnShareCache.set(key, tracked);

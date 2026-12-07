@@ -31,7 +31,7 @@ function page(over) {
   const seg = doc.createElement("div");
   const log = [];
   const box = {
-    console, document: doc, window: { HOME_DIR: "/home/u" }, Map, Set, Promise, Array, Object, JSON, Error,
+    console, document: doc, window: { HOME_DIR: "/home/u" }, Map, Set, Promise, Array, Object, JSON, Error, AbortController,
     log, el, tierpick, seg, boxRuntime: "runc", desktop: true, where: { runtime: "box" }, cwd: "/home/u/repo",
     profiles: [prof()], answers: { "GET /api/clone/tracked-shares?profile=p": { tracked: [{ path: "CLAUDE.md", files: 1 }] } },
     $: (id) => (id === "spawn-share-hint" ? el : id === "tierpick" ? tierpick : id === "runtime-seg" ? (seg.dataset.value = box.where.runtime, seg) : null),
@@ -284,4 +284,24 @@ test("an answer asked before a reset (dialog reopen) is dropped", async () => {
   await tick();
   assert.strictEqual(pg.log.filter((l) => l.startsWith("GET /api/clone/tracked-shares")).length, 2, "the reopen asks for itself");
   assert.strictEqual(pg.el.hidden, false);
+});
+
+test("a reset (dialog reopen) aborts the read still in flight, so the server stops its host git; a finished read is not kept", async () => {
+  const signals = [];
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  const pg = page({ answers: { "GET /api/clone/tracked-shares?profile=p": (o) => { signals.push(o && o.signal); return gate.then(() => ({ tracked: [] })); } } });
+  pg.paintSpawnShareHint();
+  assert.strictEqual(signals.length, 1);
+  assert.ok(signals[0], "the read carries a signal");
+  assert.strictEqual(signals[0].aborted, false);
+  pg.spawnShareReset();
+  assert.strictEqual(signals[0].aborted, true, "the reopen aborts it");
+  release();
+  await tick();
+  pg.answers["GET /api/clone/tracked-shares?profile=p"] = (o) => { signals.push(o.signal); return { tracked: [] }; };
+  pg.paintSpawnShareHint();
+  await tick();
+  pg.spawnShareReset();
+  assert.strictEqual(signals[1].aborted, false, "a read that already answered is not aborted later");
 });
