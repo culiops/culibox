@@ -553,7 +553,7 @@ func TestTrackedSharesRouteOnlyWhenWired(t *testing.T) {
 		t.Errorf("bearer: %d %s", rec.Code, rec.Body)
 	}
 	s.CloneTrackedShares = nil
-	if rec := get(s.Handler(), true); strings.Contains(rec.Body.String(), `"tracked"`) {
-		t.Errorf("unwired: %d %s; want no such route", rec.Code, rec.Body)
+	if rec := get(s.Handler(), true); rec.Code != http.StatusNotFound || strings.Contains(rec.Body.String(), `"tracked"`) {
+		t.Errorf("unwired: %d %s; want %d and no such route", rec.Code, rec.Body, http.StatusNotFound)
 	}
 }
