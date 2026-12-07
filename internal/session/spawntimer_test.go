@@ -196,3 +196,21 @@ func TestSpawnTimerQuotesTheProfile(t *testing.T) {
 		t.Fatalf("line:\n got %q\nwant %q", got, want)
 	}
 }
+
+func TestSpawnLogsTimingOfAHostSpawnsReturn(t *testing.T) {
+	buf := captureLog(t) // from ownlogin_test.go; it restores the flags
+	log.SetFlags(0)
+	l := cloneLauncher{tieredLauncher: tieredLauncher{argv: []string{"sh", "-c", "sleep 30"}, runtime: config.RuntimeHost}}
+	hooks := &fakeCloneHooks{repoSums: []ReturnSummary{{Trigger: ReturnOnHost, Profile: "p"}}}
+	m, _ := cloneManager(t, l, hooks)
+	s, err := m.Spawn(launcher.SpawnSpec{Agent: "plain", Cwd: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = m.Kill(s.ID) })
+	got := timingLine(t, buf.String())
+	re := regexp.MustCompile(`^session ` + regexp.QuoteMeta(s.ID) + ` \(profile "plain", host\): spawn took \d+\.\d\ds: host-return=\d+\.\d\ds start=\d+\.\d\ds$`)
+	if !re.MatchString(got) {
+		t.Fatalf("timing line = %q", got)
+	}
+}

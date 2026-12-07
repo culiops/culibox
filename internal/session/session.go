@@ -3440,7 +3440,9 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer) (*Session, erro
 	// fails the spawn, and never waits past hostReturnBudget plus a short grace.
 	var hostReturn []ReturnSummary
 	if runtime != config.RuntimeBox && ch != nil && cl == nil && absErr == nil {
+		stop := st.mark("host-return")
 		hostReturn = m.hostReturnWithin(ch, id, absCwd)
+		stop()
 	}
 
 	stop := st.mark("start")
