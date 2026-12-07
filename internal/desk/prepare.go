@@ -21,11 +21,14 @@ var ErrNotReady = errors.New("Desk is not ready")
 type Prepared struct {
 	Mounts []box.Mount
 	Notice string
-	// HasGit: Desk's folder holds a .git (a folder, a gitdir file, anything).
-	// CuliBox never makes one, so someone else did, possibly a boxed agent, and
-	// git run there on the host would follow its config (hooks, fsmonitor). A
-	// spawn in Desk's folder refuses it (GitInDeskError); Prepare touches nothing.
-	HasGit bool
+	// Git: what Desk's folder holds that git reads as a repository: ".git" (a
+	// folder, a gitdir file, anything), "HEAD" (the files of a git directory: a
+	// HEAD with objects, refs or commondir, a bare layout), or "" for neither.
+	// CuliBox never makes either, so someone else did, possibly a boxed agent,
+	// and git run there on the host would follow its config (hooks, fsmonitor).
+	// A spawn in Desk's folder refuses it (GitInDeskError); Prepare touches
+	// nothing.
+	Git string
 }
 
 // ReplacedMsg is what a refused Desk mount says when its box was running while
@@ -105,10 +108,8 @@ func (d *Desk) prepareIn(in *inspection) (Prepared, error) {
 	} else if err != nil {
 		p.Notice = joinNotice(p.Notice, fmt.Sprintf("Desk could not look at .claude: %v.", err))
 	}
-	if _, err := in.root.Lstat(".git"); err == nil {
-		p.HasGit = true
-	} else if !errors.Is(err, fs.ErrNotExist) {
-		return Prepared{}, invalidf("CuliBox cannot look at .git in %s (%v). Try again.", in.path, err)
+	if p.Git, err = gitEntryIn(in.root); err != nil {
+		return Prepared{}, err
 	}
 	// The identity of the folders just verified, so the box compares what docker
 	// mounted with them (box.Mount.ID).
@@ -140,34 +141,70 @@ func joinNotice(a, b string) string {
 	return a + " " + b
 }
 
-// HasGit reports whether Desk's folder at path holds a .git (a folder, a gitdir
-// file, anything), read through os.Root as Prepare reads it, with nothing
-// touched. A folder that is not there holds none. It is the cheap check for a
-// spawn that does not go through Prepare (a Host session in a folder inside
-// Desk): git run there walks up to Desk's .git.
-func HasGit(path string) (bool, error) {
+// GitEntry says what Desk's folder at path holds that git reads as a repository:
+// ".git" (a folder, a gitdir file, anything), "HEAD" (the files of a git
+// directory: a HEAD with objects, refs or commondir), or "" for neither. It reads
+// through os.Root as Prepare does, with nothing touched. A folder that is not
+// there holds none. It is the cheap check for a spawn that does not go through
+// Prepare (a Host session in a folder inside Desk): git run there walks up to
+// Desk's repository.
+func GitEntry(path string) (string, error) {
 	root, err := os.OpenRoot(path)
 	if errors.Is(err, fs.ErrNotExist) {
-		return false, nil
+		return "", nil
 	}
 	if err != nil {
-		return false, invalidf("CuliBox cannot look at .git in %s (%v). Try again.", path, err)
+		return "", invalidf("CuliBox cannot look for a git repository in %s (%v). Try again.", path, err)
 	}
 	defer root.Close()
-	if _, err := root.Lstat(".git"); err == nil {
-		return true, nil
-	} else if !errors.Is(err, fs.ErrNotExist) {
-		return false, invalidf("CuliBox cannot look at .git in %s (%v). Try again.", path, err)
-	}
-	return false, nil
+	return gitEntryIn(root)
 }
 
-// GitFolder is the folder that holds the .git git would find from cwd inside
-// Desk: the first one from cwd up to and including Desk's folder (git walks up
-// and stops at the first), "" when there is none. A .git below cwd is not seen,
-// and one above Desk is not Desk's to refuse. cwd is Desk's folder or inside it;
+// gitEntryIn is what the folder of root holds that git reads as a repository: a
+// ".git" (any type), else "HEAD" when it has a HEAD together with an objects, a
+// refs or a commondir (any type), else "". The second is git's own test of a git
+// directory (is_git_directory in setup.c), which git applies to each folder of its
+// walk, so a bare layout in a folder is a repository there. Each name is looked up
+// by name with Lstat, never found in a listing: on a case-insensitive filesystem
+// (macOS) a lookup of HEAD matches head, as git's own access() does, and no Linux
+// test can show that.
+func gitEntryIn(root *os.Root) (string, error) {
+	has := func(name string) (bool, error) {
+		_, err := root.Lstat(name)
+		if err == nil {
+			return true, nil
+		}
+		if errors.Is(err, fs.ErrNotExist) {
+			return false, nil
+		}
+		return false, invalidf("CuliBox cannot look at %s in %s (%v). Try again.", name, root.Name(), err)
+	}
+	if ok, err := has(".git"); err != nil || ok {
+		if ok {
+			return ".git", nil
+		}
+		return "", err
+	}
+	if ok, err := has("HEAD"); err != nil || !ok {
+		return "", err
+	}
+	for _, n := range []string{"objects", "refs", "commondir"} {
+		if ok, err := has(n); err != nil {
+			return "", err
+		} else if ok {
+			return "HEAD", nil
+		}
+	}
+	return "", nil
+}
+
+// GitFolder is the folder that holds the repository git would find from cwd
+// inside Desk, and what it holds (entry, as GitEntry): the first one from cwd up
+// to and including Desk's folder (git walks up and stops at the first), "" and ""
+// when there is none. A .git or a bare layout below cwd is not seen, and one above
+// Desk is not Desk's to refuse. cwd is Desk's folder or inside it;
 // anything else is read as Desk's folder. By identity as in Below, lexical only
-// when Desk's identity cannot be read. Each folder is read with HasGit.
+// when Desk's identity cannot be read. Each folder is read with GitEntry.
 //
 // Git walks the physical folders (it starts from getcwd), so cwd as resolved is
 // walked first and names the folder git would use; the spelling is walked too
@@ -176,7 +213,7 @@ func HasGit(path string) (bool, error) {
 // that exists but cannot be resolved (a real path too long, a link loop) is
 // refused too: only its spelling could be walked, not the folders git walks. A
 // folder that does not exist yet is walked as spelled.
-func GitFolder(deskPath, cwd string, fold bool) (string, error) {
+func GitFolder(deskPath, cwd string, fold bool) (folder, entry string, err error) {
 	real, err := filepath.EvalSymlinks(cwd)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		// The cause only: the path in the error is the resolved one, which can
@@ -185,7 +222,7 @@ func GitFolder(deskPath, cwd string, fold bool) (string, error) {
 		if errors.As(err, &pe) {
 			err = pe.Err
 		}
-		return cwd, GitUnresolvedError(cwd, err)
+		return cwd, "", GitUnresolvedError(cwd, err)
 	}
 	dst := statOf(deskPath)
 	// toDesk is p and each parent of it up to Desk's folder, nil when they
@@ -210,7 +247,7 @@ func GitFolder(deskPath, cwd string, fold bool) (string, error) {
 	case real == "":
 		chains = [][]string{spelled}
 	case toDesk(real) == nil && spelled != nil:
-		return cwd, GitOutsideDeskError(cwd)
+		return cwd, "", GitOutsideDeskError(cwd)
 	case real == filepath.Clean(cwd):
 		chains = [][]string{spelled}
 	default:
@@ -223,16 +260,16 @@ func GitFolder(deskPath, cwd string, fold bool) (string, error) {
 		}
 		reached = true
 		for _, d := range chain {
-			if git, err := HasGit(d); err != nil || git {
-				return d, err
+			if e, err := GitEntry(d); err != nil || e != "" {
+				return d, e, err
 			}
 		}
 	}
 	if reached {
-		return "", nil
+		return "", "", nil
 	}
-	if git, err := HasGit(deskPath); err != nil || git {
-		return deskPath, err
+	if e, err := GitEntry(deskPath); err != nil || e != "" {
+		return deskPath, e, err
 	}
-	return "", nil
+	return "", "", nil
 }
