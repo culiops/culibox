@@ -34,7 +34,8 @@ type verifyBudget struct {
 // copyHolds is whether the copy holds everything share shows on the host: the
 // share is a regular file, or a folder whose every regular file and symlink
 // (at any depth) is a path HEAD tracks as the same kind, with the same content
-// (its git blob id). A file the repo does not track (ignored, untracked), a
+// (its git blob id) and, for a file, the same execute bit; an empty subfolder
+// is not in the copy either. A file the repo does not track (ignored, untracked), a
 // tracked file with edits not committed, a share that is itself a symlink, any
 // other kind of file, or anything that cannot be read or checked within b
 // gives false: the line must never be a false "the copy already has it".
@@ -66,7 +67,7 @@ func (m *shareMatcher) copyHolds(ctx context.Context, root *os.Root, share strin
 		if err != nil {
 			return false
 		}
-		ok := m.walkDir(ctx, root, d, dir, &dirs, b)
+		ok := m.walkDir(ctx, root, d, dir, dir != name, &dirs, b)
 		d.Close()
 		if !ok {
 			return false
@@ -76,10 +77,13 @@ func (m *shareMatcher) copyHolds(ctx context.Context, root *os.Root, share strin
 }
 
 // walkDir checks the entries of the open folder d (named dir in root) in
-// batches, and adds its subfolders to dirs.
-func (m *shareMatcher) walkDir(ctx context.Context, root *os.Root, d *os.File, dir string, dirs *[]string, b *verifyBudget) bool {
+// batches, and adds its subfolders to dirs. A subfolder (sub) with no entry is
+// not in the copy, which git makes only for the folders of tracked files.
+func (m *shareMatcher) walkDir(ctx context.Context, root *os.Root, d *os.File, dir string, sub bool, dirs *[]string, b *verifyBudget) bool {
+	seen := false
 	for {
 		names, err := d.Readdirnames(readDirBatch)
+		seen = seen || len(names) > 0
 		for _, n := range names {
 			if ctx.Err() != nil {
 				return false
@@ -108,7 +112,7 @@ func (m *shareMatcher) walkDir(ctx context.Context, root *os.Root, d *os.File, d
 			}
 		}
 		if errors.Is(err, io.EOF) {
-			return true
+			return seen || !sub
 		}
 		if err != nil {
 			return false
@@ -173,6 +177,11 @@ func (m *shareMatcher) head(name string) (headEntry, bool) {
 func (m *shareMatcher) sameFile(root *os.Root, name string, fi fs.FileInfo, b *verifyBudget) bool {
 	e, ok := m.head(name)
 	if !ok || (e.mode != "100644" && e.mode != "100755") {
+		return false
+	}
+	// git's own rule for the mode: the owner's execute bit. A chmod not
+	// committed is an edit the copy lacks.
+	if (fi.Mode()&0o100 != 0) != (e.mode == "100755") {
 		return false
 	}
 	size := fi.Size()

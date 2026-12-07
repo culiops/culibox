@@ -232,3 +232,47 @@ func TestCopyHoldsFoldAmbiguous(t *testing.T) {
 		t.Error("a case-only pair is taken as one tracked file")
 	}
 }
+
+// A chmod not committed is an edit the copy lacks (git's mode is the owner's
+// execute bit): not named either way. A committed executable that is still one
+// is named.
+func TestTrackedSharesUncommittedModeIsNotNamed(t *testing.T) {
+	g := newRec(t)
+	of := trackedRepo(t, map[string]string{"scripts/run.sh": "echo", "bin/tool": "t", "keep/x": "x"})
+	if err := os.Chmod(filepath.Join(of, "keep/x"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	fixtureGit(t, of, "add", "-A")
+	fixtureGit(t, of, "commit", "-q", "-m", "exec")
+	if err := os.Chmod(filepath.Join(of, "scripts/run.sh"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	got, err := TrackedShares(context.Background(), g, of, []string{"scripts", "keep"}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []TrackedShare{{"keep", 1}}; !reflect.DeepEqual(got, want) {
+		t.Errorf("got %v, want %v", got, want)
+	}
+	if err := os.Chmod(filepath.Join(of, "keep/x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got, err = TrackedShares(context.Background(), g, of, []string{"keep"}, false)
+	if err != nil || len(got) != 0 {
+		t.Errorf("exec bit dropped: got %v, %v; want empty", got, err)
+	}
+}
+
+// An empty folder inside a share is not in the copy (git makes no empty
+// folder). The share folder itself holding only tracked files is fine.
+func TestTrackedSharesEmptySubfolderIsNotNamed(t *testing.T) {
+	g := newRec(t)
+	of := trackedRepo(t, map[string]string{"docs/a.md": "a"})
+	if err := os.MkdirAll(filepath.Join(of, "docs/empty/deeper"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	got, err := TrackedShares(context.Background(), g, of, []string{"docs"}, false)
+	if err != nil || len(got) != 0 {
+		t.Errorf("got %v, %v; want empty", got, err)
+	}
+}
