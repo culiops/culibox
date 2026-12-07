@@ -6934,8 +6934,11 @@ const spawnShareCache = new Map();
 const spawnShareFlight = new Set();
 let spawnShareBusy = "";
 let spawnShareMsg = null;
+let spawnShareGen = 0; // bumped by a reset: an answer asked before it is dropped
 function spawnShareReset() {
+  spawnShareGen++;
   spawnShareCache.clear();
+  spawnShareFlight.clear();
   spawnShareMsg = null;
 }
 // spawnShareKey: what the answer is about: the project, its repo and its shared paths (an edit to any of them asks again).
@@ -6953,12 +6956,14 @@ function spawnShareIsClone(prof) {
 }
 async function spawnShareFetch(name, key) {
   if (spawnShareFlight.has(key)) return;
+  const gen = spawnShareGen;
   spawnShareFlight.add(key);
   let tracked = [];
   try {
     const got = await api("/api/clone/tracked-shares?profile=" + encodeURIComponent(name));
     if (got && Array.isArray(got.tracked)) tracked = got.tracked;
   } catch (_) { /* no clone, an older server, an error: no line */ }
+  if (gen !== spawnShareGen) return; // the dialog was reopened meanwhile: this answer is of the last open
   spawnShareFlight.delete(key);
   spawnShareCache.set(key, tracked);
   const cur = currentProfile();
@@ -6995,7 +7000,7 @@ function paintSpawnShareHint() {
     b.onclick = () => spawnShareOpenProject(prof.name);
   } else {
     b.className = "btn btn-sm";
-    b.disabled = spawnShareBusy === key;
+    b.disabled = spawnShareBusy !== ""; // one Stop at a time, whichever project it is for
     b.onclick = () => spawnShareStop(prof.name, h.paths, key);
   }
   el.append(said, b);
@@ -7026,7 +7031,10 @@ async function spawnShareStop(name, paths, key) {
       if ("clone_share" in next) row.clone_share = next.clone_share;
       else delete row.clone_share;
     }
+    // The saved list is a new key: seed it with what is known (the old answer minus the removed paths), so the line does not go and ask again.
+    const old = spawnShareCache.get(key);
     spawnShareCache.delete(key);
+    if (row && Array.isArray(old)) spawnShareCache.set(spawnShareKey(row), old.filter((t) => !(t && paths.includes(t.path))));
     await refreshProfilesQuiet();
     syncSpawnPreview(); // "What it gets" follows the saved project
   }

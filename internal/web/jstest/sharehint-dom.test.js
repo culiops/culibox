@@ -215,3 +215,60 @@ test("paintSpawnAcctHint repaints the share line first (every existing repaint p
   const css = read("app.css");
   assert.ok(!/#spawn-share-hint/.test(css.slice(css.indexOf("#tierpick, #tierpick-host"), css.indexOf("#tierpick, #tierpick-host") + 200)), "app.css does not hide it on the phone");
 });
+
+test("while one Stop runs, the button of any project is disabled", async () => {
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  const pg = page({ answers: {
+    "GET /api/clone/tracked-shares?profile=p": { tracked: [{ path: "CLAUDE.md", files: 1 }] },
+    "GET /api/clone/tracked-shares?profile=q": { tracked: [{ path: "docs", files: 1 }] },
+    "GET /api/profiles/p": { name: "p", rev: "r", clone_share: ["CLAUDE.md", "docs"] },
+    "PUT /api/profiles/p": () => gate.then(() => null),
+  } });
+  pg.paintSpawnShareHint();
+  await tick();
+  buttons(pg.el)[0].click();
+  await tick();
+  pg.profiles = [prof({ name: "q", clone_share: ["docs"] })]; // the form moved to another project
+  pg.paintSpawnShareHint();
+  await tick();
+  assert.strictEqual(pg.el.hidden, false);
+  assert.strictEqual(buttons(pg.el)[0].disabled, true, "q's button is disabled while p's Stop is in flight");
+  release();
+  await tick();
+  await tick();
+  assert.strictEqual(buttons(pg.el)[0].disabled, false, "free again once it ends");
+});
+
+test("after a Stop that leaves another tracked path shared, the line stays and nothing is asked again", async () => {
+  let held = ["CLAUDE.md", "docs"];
+  const pg = page({ answers: {
+    "GET /api/clone/tracked-shares?profile=p": { tracked: [{ path: "CLAUDE.md", files: 1 }, { path: "docs", files: 4 }] },
+    "GET /api/profiles/p": () => ({ name: "p", rev: "r", clone_of: "/home/u/repo", clone_share: held }),
+    "PUT /api/profiles/p": () => { held = ["docs"]; return null; },
+  } });
+  pg.paintSpawnShareHint();
+  await tick();
+  assert.strictEqual(pg.el.querySelectorAll("code").length, 2);
+  // Stop removes both named paths; stop only CLAUDE.md by calling the action as a click on a one-path line would.
+  await pg.spawnShareStop("p", ["CLAUDE.md"], "p\n/home/u/repo\nCLAUDE.md\ndocs");
+  assert.strictEqual(pg.el.hidden, false);
+  assert.deepStrictEqual(pg.el.querySelectorAll("code").map((c) => c.textContent), ["docs"]);
+  assert.strictEqual(pg.log.filter((l) => l.startsWith("GET /api/clone/tracked-shares")).length, 1, "the new list's answer is seeded, not fetched");
+});
+
+test("an answer asked before a reset (dialog reopen) is dropped", async () => {
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  const pg = page({ answers: { "GET /api/clone/tracked-shares?profile=p": () => gate.then(() => ({ tracked: [{ path: "CLAUDE.md", files: 1 }] })) } });
+  pg.paintSpawnShareHint();
+  pg.spawnShareReset();
+  release();
+  await tick();
+  assert.strictEqual(pg.el.hidden, true, "the old answer does not draw");
+  pg.answers["GET /api/clone/tracked-shares?profile=p"] = { tracked: [{ path: "CLAUDE.md", files: 1 }] };
+  pg.paintSpawnShareHint();
+  await tick();
+  assert.strictEqual(pg.log.filter((l) => l.startsWith("GET /api/clone/tracked-shares")).length, 2, "the reopen asks for itself");
+  assert.strictEqual(pg.el.hidden, false);
+});
