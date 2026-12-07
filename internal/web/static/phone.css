@@ -264,6 +264,11 @@
   /* --- Task 13: the remaining tap-floor offenders (the sweep of New session, Settings and the viewer menu) --- */
   /* New session: the name and workspace fields are plain inputs (app.css gives them 32px). */
   #sess-name, #spawn-ws-input { min-height: var(--tap); }
+  /* New session's shared-path line (#410): shown on the phone too (the no-token line next to it is the desktop's). The sentence and its action
+     wrap; the action is the 44px floor tall (a kit .btn-sm already is, through --h-sm; the link-styled Open the project is not). */
+  #spawn > #spawn-share-hint:not([hidden]) { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; font-size: var(--t-sm); color: var(--fg); overflow-wrap: anywhere; }
+  #spawn-share-hint code { font-family: var(--font-mono); font-size: var(--t-xs); }
+  #spawn-share-hint .link { min-height: var(--tap); padding: 0 4px; }
   /* The pane viewer's ⋯ menu (app.css draws its items 36px tall and the A- / A+ buttons 32px by 36px). */
   .vt-mi, .vt-size .vt-mi { min-height: var(--tap); }
   .vt-size .vt-mi { min-width: var(--tap); }

@@ -123,6 +123,7 @@ const ALLOW = [
   ["accesstab.js", "/api/profiles/", WHY_API],
   ["analytics.js", /^profile$/, WHY_FIELD],
   ["analytics.js", "box \u00b7 {profile}", "the {profile} placeholder of the usage label template, filled from the row's profile field"],
+  ["app.js", "/api/clone/tracked-shares?profile=", WHY_API],
   ["app.js", "/api/profiles", WHY_API],
   ["app.js", "&profile=", WHY_API],
   ["app.js", /^profile$/, WHY_FIELD + " (the New session folder's source tag)"],
