@@ -9,6 +9,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -333,6 +334,32 @@ func (h *cloneHooks) EstimateCopy(ctx context.Context, of, dir string) (clone.Es
 		return clone.Estimate{}, err
 	}
 	return h.copyEstimate(ctx, of, dir)
+}
+
+// TrackedShares says which of shares the HEAD of the repo of already tracks
+// (GET /api/clone/tracked-shares). of gets EstimateCopy's checks, in the same
+// order. A folder a box ever ran in (any in-place status but none) is not read:
+// its .git may be box-written, so the answer is nothing and no git runs. The
+// match folds case on macOS, where the copy's file system does.
+func (h *cloneHooks) TrackedShares(ctx context.Context, of string, shares []string) ([]clone.TrackedShare, error) {
+	if h.unavailable != "" || h.env.Git == nil {
+		return nil, fmt.Errorf("%w: clone mode is unavailable (%s)", box.ErrBoxUnavailable, h.unavailable)
+	}
+	if !usableDir(of) {
+		return nil, fmt.Errorf("%w: the repo must be an absolute clean path", box.ErrUnboxableWorkspace)
+	}
+	if err := h.checkOf(of); err != nil {
+		return nil, err
+	}
+	if err := clone.CheckOf(of, h.env.Home, h.env.Protected); err != nil {
+		return nil, err
+	}
+	if h.boxed != nil {
+		if st, _ := h.boxed.InPlaceStatus(of); st != boxedws.StatusNone {
+			return nil, nil
+		}
+	}
+	return clone.TrackedShares(ctx, h.env.Git, of, shares, runtime.GOOS == "darwin")
 }
 
 // copyEstimate is the copy estimate of both the dialog (EstimateCopy) and the
@@ -897,6 +924,15 @@ func cloneEstimateFunc(h *cloneHooks) func(context.Context, string, string) (clo
 		return nil
 	}
 	return h.EstimateCopy
+}
+
+// cloneTrackedSharesFunc is the hooks' tracked-shares lookup for the web
+// server; nil when there are no hooks, which leaves the route unregistered.
+func cloneTrackedSharesFunc(h *cloneHooks) func(context.Context, string, []string) ([]clone.TrackedShare, error) {
+	if h == nil {
+		return nil
+	}
+	return h.TrackedShares
 }
 
 // newCloneHooks builds the clone-mode hooks, on Linux and macOS alike: what

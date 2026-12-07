@@ -12,6 +12,7 @@ import (
 
 	"github.com/culiops/culibox/internal/box"
 	"github.com/culiops/culibox/internal/clone"
+	"github.com/culiops/culibox/internal/config"
 	"github.com/culiops/culibox/internal/vmshares"
 )
 
@@ -88,6 +89,50 @@ func (s *Server) handleCloneEstimate(w http.ResponseWriter, r *http.Request) {
 		log.Printf("clone estimate of %s: %v", req.Of, err)
 		writeErr(w, http.StatusInternalServerError, "could not estimate the copy; see the CuliBox log")
 	}
+}
+
+// handleCloneTrackedShares is GET /api/clone/tracked-shares?profile=<name>: the
+// clone_share paths of the stored profile that its repo already tracks (#410).
+// The repo and the shares come from the stored profile, never from the query,
+// so the page cannot point host git at a repo of its choosing. The reply is
+// {"tracked": [...]}, an array even when empty. The line it feeds is a hint, so
+// a failure is logged and answers the same empty array.
+func (s *Server) handleCloneTrackedShares(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		w.Header().Set("Allow", http.MethodGet)
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	name := r.URL.Query().Get("profile")
+	if name == "" {
+		writeErr(w, http.StatusBadRequest, "profile is required")
+		return
+	}
+	var p config.AgentConfig
+	var ok bool
+	if s.Profiles != nil {
+		p, ok = s.Profiles.Get(name)
+	}
+	if !ok {
+		writeErr(w, http.StatusNotFound, "no such profile")
+		return
+	}
+	tracked := []clone.TrackedShare{}
+	c, err := p.Clone()
+	switch {
+	case err != nil:
+		log.Printf("tracked shares of %s: %v", name, err)
+	case c != nil && len(c.Shares) > 0:
+		ctx, cancel := context.WithTimeout(r.Context(), estimateTimeout)
+		defer cancel()
+		got, err := s.CloneTrackedShares(ctx, c.Of, c.Shares)
+		if err != nil {
+			log.Printf("tracked shares of %s: %v", name, err)
+		} else if got != nil {
+			tracked = got
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string][]clone.TrackedShare{"tracked": tracked})
 }
 
 // copyNameOK is whether s can be the one path element of a suggested copy: a

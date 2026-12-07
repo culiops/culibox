@@ -442,3 +442,118 @@ func TestDefaultCopyParentIsTheSuggestionsFolder(t *testing.T) {
 		t.Fatalf("the suggestion's folder %q is not DefaultCopyParent", got)
 	}
 }
+
+// trackedSrv is a server with the profile "p" (clone_of /r, clone_share
+// CLAUDE.md) and "plain" (no clone), and a stub for the tracked-shares hook.
+func trackedSrv(stub func(ctx context.Context, of string, shares []string) ([]clone.TrackedShare, error)) *Server {
+	pm := NewProfileManager([]config.AgentConfig{
+		{Name: "p", Bin: "claude", CloneOf: "/r", DefaultCwd: "/c", CloneShare: []string{"CLAUDE.md"}},
+		{Name: "plain", Bin: "claude"},
+	}, nil, "", nil, newFakeStore(), func([]config.AgentConfig) {})
+	return &Server{Profiles: pm, CloneTrackedShares: stub}
+}
+
+func trackedGet(s *Server, method, target string) *httptest.ResponseRecorder {
+	rec := httptest.NewRecorder()
+	s.handleCloneTrackedShares(rec, httptest.NewRequest(method, target, nil))
+	return rec
+}
+
+// The repo and the shares come from the stored profile, never from the query:
+// the page cannot point host git at a repo of its choosing.
+func TestTrackedSharesUsesStoredProfile(t *testing.T) {
+	var gotOf string
+	var gotShares []string
+	s := trackedSrv(func(_ context.Context, of string, shares []string) ([]clone.TrackedShare, error) {
+		gotOf, gotShares = of, shares
+		return []clone.TrackedShare{{Path: "CLAUDE.md", Files: 1}}, nil
+	})
+	rec := trackedGet(s, http.MethodGet, "/api/clone/tracked-shares?profile=p&of=/etc&shares=x")
+	if rec.Code != http.StatusOK || strings.TrimSpace(rec.Body.String()) != `{"tracked":[{"path":"CLAUDE.md","files":1}]}` {
+		t.Fatalf("reply %d %s", rec.Code, rec.Body)
+	}
+	if gotOf != "/r" || len(gotShares) != 1 || gotShares[0] != "CLAUDE.md" {
+		t.Fatalf("hook got %q %q, want /r [CLAUDE.md]", gotOf, gotShares)
+	}
+}
+
+func TestTrackedSharesNoClone(t *testing.T) {
+	called := false
+	s := trackedSrv(func(context.Context, string, []string) ([]clone.TrackedShare, error) {
+		called = true
+		return nil, nil
+	})
+	rec := trackedGet(s, http.MethodGet, "/api/clone/tracked-shares?profile=plain")
+	if rec.Code != http.StatusOK || strings.TrimSpace(rec.Body.String()) != `{"tracked":[]}` || called {
+		t.Fatalf("reply %d %s, hook called %v; want an empty array and no call", rec.Code, rec.Body, called)
+	}
+}
+
+// A hook that returns nil (nothing tracked) still answers an array, never null.
+func TestTrackedSharesNilIsEmptyArray(t *testing.T) {
+	s := trackedSrv(func(context.Context, string, []string) ([]clone.TrackedShare, error) { return nil, nil })
+	rec := trackedGet(s, http.MethodGet, "/api/clone/tracked-shares?profile=p")
+	if rec.Code != http.StatusOK || strings.TrimSpace(rec.Body.String()) != `{"tracked":[]}` {
+		t.Fatalf("reply %d %s", rec.Code, rec.Body)
+	}
+}
+
+func TestTrackedSharesErrorIsEmpty(t *testing.T) {
+	s := trackedSrv(func(context.Context, string, []string) ([]clone.TrackedShare, error) {
+		return nil, errors.New("boom")
+	})
+	rec := trackedGet(s, http.MethodGet, "/api/clone/tracked-shares?profile=p")
+	if rec.Code != http.StatusOK || strings.TrimSpace(rec.Body.String()) != `{"tracked":[]}` {
+		t.Fatalf("reply %d %s; the line is a hint, so a failure shows nothing", rec.Code, rec.Body)
+	}
+}
+
+func TestTrackedSharesUnknownProfile(t *testing.T) {
+	s := trackedSrv(func(context.Context, string, []string) ([]clone.TrackedShare, error) { return nil, nil })
+	if rec := trackedGet(s, http.MethodGet, "/api/clone/tracked-shares?profile=nope"); rec.Code != http.StatusNotFound || !strings.Contains(rec.Body.String(), "no such profile") {
+		t.Fatalf("unknown profile: %d %s", rec.Code, rec.Body)
+	}
+	if rec := trackedGet(s, http.MethodGet, "/api/clone/tracked-shares"); rec.Code != http.StatusBadRequest {
+		t.Fatalf("empty name: %d %s, want 400", rec.Code, rec.Body)
+	}
+}
+
+func TestTrackedSharesMethod(t *testing.T) {
+	s := trackedSrv(func(context.Context, string, []string) ([]clone.TrackedShare, error) { return nil, nil })
+	rec := trackedGet(s, http.MethodPost, "/api/clone/tracked-shares?profile=p")
+	if rec.Code != http.StatusMethodNotAllowed || rec.Header().Get("Allow") != http.MethodGet {
+		t.Fatalf("POST: %d, Allow %q; want 405 and GET", rec.Code, rec.Header().Get("Allow"))
+	}
+}
+
+// The route sits behind the same auth as the profile API, and exists only when
+// the server has the hook.
+func TestTrackedSharesRouteOnlyWhenWired(t *testing.T) {
+	s, tok := testServerWithAuth(t)
+	s.Profiles = NewProfileManager([]config.AgentConfig{
+		{Name: "p", Bin: "claude", CloneOf: "/r", DefaultCwd: "/c", CloneShare: []string{"CLAUDE.md"}},
+	}, nil, "", nil, newFakeStore(), func([]config.AgentConfig) {})
+	s.CloneTrackedShares = func(context.Context, string, []string) ([]clone.TrackedShare, error) {
+		return []clone.TrackedShare{{Path: "CLAUDE.md", Files: 2}}, nil
+	}
+	get := func(h http.Handler, bearer bool) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, "/api/clone/tracked-shares?profile=p", nil)
+		req.Host = "example.com"
+		if bearer {
+			req.Header.Set("Authorization", "Bearer "+tok)
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+	if rec := get(s.Handler(), false); rec.Code == http.StatusOK {
+		t.Errorf("no credential: code %d, want a refusal", rec.Code)
+	}
+	if rec := get(s.Handler(), true); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"files":2`) {
+		t.Errorf("bearer: %d %s", rec.Code, rec.Body)
+	}
+	s.CloneTrackedShares = nil
+	if rec := get(s.Handler(), true); strings.Contains(rec.Body.String(), `"tracked"`) {
+		t.Errorf("unwired: %d %s; want no such route", rec.Code, rec.Body)
+	}
+}
