@@ -60,8 +60,19 @@ func TestSpawnPassArgsAreRefreshArgsButTheScript(t *testing.T) {
 			t.Errorf("the listing part lacks %q:\n%s", w, list)
 		}
 	}
-	if !strings.Contains(rest, `head -c 65536 "$HOME/culibox-list"`) {
-		t.Errorf("the frame does not print the listing's first 64 KiB:\n%s", rest)
+	for _, w := range []string{
+		`2> "$HOME/culibox-list-err"`, `tail -c 1024 "$HOME/culibox-list-err" > "$HOME/culibox-list"`,
+		`head -c 65536 "$HOME/culibox-list"`, `rm -f "$HOME/culibox-list" "$HOME/culibox-list-err"`,
+	} {
+		if frame := strings.TrimSuffix(script, refreshScript); !strings.Contains(frame, w) {
+			t.Errorf("the frame part lacks %q:\n%s", w, frame)
+		}
+	}
+	// The status copy cannot fail the listing, and its file is gone after.
+	for _, w := range []string{`head -c 65537 "$HOME/culibox-status"; } || :`, `rm -f "$HOME/culibox-status"`} {
+		if !strings.Contains(listCommands, w) {
+			t.Errorf("listCommands lacks %q:\n%s", w, listCommands)
+		}
 	}
 	// No host or box value is part of the script text.
 	for _, v := range []string{"/work/clone", "/src/of", "main", s1} {
@@ -302,6 +313,7 @@ func TestReturnAndRefreshEqualsReturnThenRefresh(t *testing.T) {
 		edit  func(t *testing.T, s *passSide)
 		old   []string // the containers of Return then Refresh
 		pass  []string // the containers of ReturnAndRefresh
+		check func(t *testing.T, r ReturnResult)
 	}{
 		{name: "nothing to bring and nothing to refresh", build: func(t *testing.T, of, _ string) string { return ofRev(t, of, "main") },
 			old: []string{"list", "refresh"}, pass: []string{"pass"}},
@@ -320,6 +332,18 @@ func TestReturnAndRefreshEqualsReturnThenRefresh(t *testing.T) {
 			}
 			return ofRev(t, of, "main")
 		}, old: []string{"list", "refresh"}, pass: []string{"pass"}},
+		{name: "a status over 64 KiB", build: func(t *testing.T, of, dir string) string {
+			for i := 0; i < 6000; i++ {
+				if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("untracked-%05d.txt", i)), nil, 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			return ofRev(t, of, "main")
+		}, old: []string{"list", "refresh"}, pass: []string{"pass"}, check: func(t *testing.T, r ReturnResult) {
+			if r.Uncommitted == nil || *r.Uncommitted == 0 || !r.UncommittedCut {
+				t.Errorf("Uncommitted = %v cut=%v, want a floor cut at 64 KiB", r.Uncommitted, r.UncommittedCut)
+			}
+		}},
 		{name: "auto-return off", build: hostMoved(false), edit: func(_ *testing.T, s *passSide) { s.rr.Mode = ReturnDry },
 			old: []string{"list", "refresh"}, pass: []string{"pass"}},
 		{name: "host history rewritten", build: func(t *testing.T, of, dir string) string {
@@ -382,8 +406,11 @@ func TestReturnAndRefreshEqualsReturnThenRefresh(t *testing.T) {
 			ctx := context.Background()
 			oldRet := Return(ctx, a.rec, a.dock, a.rr)
 			oldRef := Refresh(ctx, a.rec, a.dock, a.fr)
-			ret, ref := ReturnAndRefresh(ctx, ctx, b.rec, b.dock, b.rr, b.fr)
+			ret, ref := ReturnAndRefresh(ctx, time.Minute, b.rec, b.dock, b.rr, b.fr)
 
+			if c.check != nil {
+				c.check(t, ret)
+			}
 			if !slices.Equal(a.dock.kinds, c.old) {
 				t.Errorf("Return then Refresh ran %q, want %q", a.dock.kinds, c.old)
 			}
@@ -436,7 +463,7 @@ func TestSpawnPassListingLeavesTheIndex(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ret, ref := ReturnAndRefresh(context.Background(), context.Background(), b.rec, b.dock, b.rr, b.fr)
+	ret, ref := ReturnAndRefresh(context.Background(), time.Minute, b.rec, b.dock, b.rr, b.fr)
 	if ret.Error != "" || ref.Error != "" || !ref.Refreshed || !slices.Equal(b.dock.kinds, []string{"pass"}) {
 		t.Fatalf("ret = %+v\nref = %+v\nkinds = %q", ret, ref, b.dock.kinds)
 	}
@@ -453,10 +480,11 @@ func TestSpawnPassListingLeavesTheIndex(t *testing.T) {
 // every other container to the fetch fake.
 type frameDocker struct {
 	*fakeDocker
-	out   string
-	err   error
-	hang  bool
-	kinds []string
+	out     string
+	err     error
+	hang    bool
+	onStart func() // called when the spawn pass starts
+	kinds   []string
 }
 
 func (f *frameDocker) RunStream(ctx context.Context, args []string, stdout io.Writer) error {
@@ -464,6 +492,9 @@ func (f *frameDocker) RunStream(ctx context.Context, args []string, stdout io.Wr
 	f.kinds = append(f.kinds, k)
 	if k != "pass" {
 		return f.fakeDocker.RunStream(ctx, args, stdout)
+	}
+	if f.onStart != nil {
+		f.onStart()
 	}
 	if _, err := io.WriteString(stdout, f.out); err != nil {
 		return err
@@ -499,7 +530,7 @@ func TestReturnAndRefreshReadsTheFrame(t *testing.T) {
 
 	t.Run("a listing and a report", func(t *testing.T) {
 		d.out, d.err, d.kinds = frame(0, home+"#culibox-status\n M a.go\n", report), nil, nil
-		ret, ref := ReturnAndRefresh(context.Background(), context.Background(), x.rec, d, rr, x.req)
+		ret, ref := ReturnAndRefresh(context.Background(), time.Minute, x.rec, d, rr, x.req)
 		if ret.Error != "" || ret.Base != "main" || len(ret.Home) != 0 || len(ret.NotHome) != 0 || ret.Uncommitted == nil || *ret.Uncommitted != 1 {
 			t.Errorf("ret = %+v", ret)
 		}
@@ -511,18 +542,23 @@ func TestReturnAndRefreshReadsTheFrame(t *testing.T) {
 		}
 	})
 	t.Run("the listing failed", func(t *testing.T) {
-		d.out, d.err = frame(3, "", report), nil
-		ret, ref := ReturnAndRefresh(context.Background(), context.Background(), x.rec, d, rr, x.req)
-		if ret.Error != "listing the clone's branches failed: exit status 3" {
-			t.Errorf("ret.Error = %q", ret.Error)
-		}
-		if !ref.Refreshed || ref.Error != "" || !reportEqual(ref.Report, wantReport) {
-			t.Errorf("the refresh part must still count: %+v", ref)
+		for _, tc := range []struct{ tail, want string }{
+			{"", "exit status 3"},
+			{"warning: x\nfatal: boom\x1b[2J\n", "exit status 3: warning: x?fatal: boom?[2J"},
+		} {
+			d.out, d.err = frame(3, tc.tail, report), nil
+			ret, ref := ReturnAndRefresh(context.Background(), time.Minute, x.rec, d, rr, x.req)
+			if ret.Error != "listing the clone's branches failed: "+tc.want {
+				t.Errorf("ret.Error = %q, want the status and git's sanitized words %q", ret.Error, tc.want)
+			}
+			if !ref.Refreshed || ref.Error != "" || !reportEqual(ref.Report, wantReport) {
+				t.Errorf("the refresh part must still count: %+v", ref)
+			}
 		}
 	})
 	t.Run("an empty listing", func(t *testing.T) {
 		d.out, d.err = frame(0, "", report), nil
-		ret, ref := ReturnAndRefresh(context.Background(), context.Background(), x.rec, d, rr, x.req)
+		ret, ref := ReturnAndRefresh(context.Background(), time.Minute, x.rec, d, rr, x.req)
 		if ret.Error != "" || len(ret.Home)+len(ret.NotHome) != 0 || ret.Uncommitted != nil || len(ret.Warnings) != 0 {
 			t.Errorf("ret = %+v", ret)
 		}
@@ -533,7 +569,7 @@ func TestReturnAndRefreshReadsTheFrame(t *testing.T) {
 	t.Run("the container failed after a complete frame", func(t *testing.T) {
 		d.out, d.err = frame(0, home, "ff=none\n"), boom
 		d.removed = nil
-		ret, ref := ReturnAndRefresh(context.Background(), context.Background(), x.rec, d, rr, x.req)
+		ret, ref := ReturnAndRefresh(context.Background(), time.Minute, x.rec, d, rr, x.req)
 		if ret.Error != "" || ret.Base != "main" {
 			t.Errorf("the listing must count: %+v", ret)
 		}
@@ -560,7 +596,7 @@ func TestReturnAndRefreshReadsTheFrame(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			d.out, d.err = tc.out, tc.err
-			ret, ref := ReturnAndRefresh(context.Background(), context.Background(), x.rec, d, rr, x.req)
+			ret, ref := ReturnAndRefresh(context.Background(), time.Minute, x.rec, d, rr, x.req)
 			if ret.Error != "listing the clone's branches failed: "+tc.want {
 				t.Errorf("ret.Error = %q", ret.Error)
 			}
@@ -576,7 +612,7 @@ func TestReturnAndRefreshReadsTheFrame(t *testing.T) {
 		}
 		big := b.String()
 		d.out, d.err = fmt.Sprintf("#culibox-list 0 %d\n%s%s", len(big), big[:maxListBytes], report), nil
-		ret, ref := ReturnAndRefresh(context.Background(), context.Background(), x.rec, d, rr, x.req)
+		ret, ref := ReturnAndRefresh(context.Background(), time.Minute, x.rec, d, rr, x.req)
 		if len(ret.Warnings) != 1 || !strings.Contains(ret.Warnings[0], "not looked at") {
 			t.Errorf("Warnings = %q, want the cut warning", ret.Warnings)
 		}
@@ -586,7 +622,7 @@ func TestReturnAndRefreshReadsTheFrame(t *testing.T) {
 		// Over the cap in the status part: the count is a floor.
 		status := home + "#culibox-status\n" + strings.Repeat(" M a.go\n", maxListBytes/8)
 		d.out = fmt.Sprintf("#culibox-list 0 %d\n%s%s", len(status), status[:maxListBytes], report)
-		ret, _ = ReturnAndRefresh(context.Background(), context.Background(), x.rec, d, rr, x.req)
+		ret, _ = ReturnAndRefresh(context.Background(), time.Minute, x.rec, d, rr, x.req)
 		if ret.Uncommitted == nil || !ret.UncommittedCut || len(ret.Warnings) != 0 {
 			t.Errorf("Uncommitted = %v cut=%v warnings=%q, want a floor", ret.Uncommitted, ret.UncommittedCut, ret.Warnings)
 		}
@@ -598,17 +634,17 @@ func TestReturnAndRefreshReadsTheFrame(t *testing.T) {
 			fmt.Fprintf(&b, "stale=s%d\n", i)
 		}
 		d.out, d.err = frame(0, home, b.String()), nil
-		_, ref := ReturnAndRefresh(context.Background(), context.Background(), x.rec, d, rr, x.req)
+		_, ref := ReturnAndRefresh(context.Background(), time.Minute, x.rec, d, rr, x.req)
 		if want := parseReport([]byte(b.String()[:maxReportBytes])); !reportEqual(ref.Report, want) {
 			t.Errorf("Report = %+v, want the first %d bytes' %+v", ref.Report, maxReportBytes, want)
 		}
 	})
-	t.Run("the return budget runs out", func(t *testing.T) {
+	t.Run("the spawn's deadline runs out", func(t *testing.T) {
 		d.out, d.err, d.hang = frame(0, home, ""), nil, true
 		defer func() { d.hang = false }()
 		ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 		defer cancel()
-		ret, ref := ReturnAndRefresh(ctx, context.Background(), x.rec, d, rr, x.req)
+		ret, ref := ReturnAndRefresh(ctx, time.Minute, x.rec, d, rr, x.req)
 		if ret.Error != "timed out" {
 			t.Errorf("ret.Error = %q, want timed out", ret.Error)
 		}
@@ -618,32 +654,142 @@ func TestReturnAndRefreshReadsTheFrame(t *testing.T) {
 	})
 	t.Run("cancelled", func(t *testing.T) {
 		d.out, d.err, d.hang = "", nil, true
-		defer func() { d.hang = false }()
 		ctx, cancel := context.WithCancel(context.Background())
-		time.AfterFunc(20*time.Millisecond, cancel)
-		ret, ref := ReturnAndRefresh(ctx, context.Background(), x.rec, d, rr, x.req)
+		d.onStart = cancel // once the pass runs: the refresh's prepare is done
+		defer func() { d.hang, d.onStart = false, nil }()
+		ret, ref := ReturnAndRefresh(ctx, time.Minute, x.rec, d, rr, x.req)
 		if ret.Error != "cancelled" || ref.Error != "cancelled" {
 			t.Errorf("ret.Error = %q, ref.Error = %q, want cancelled", ret.Error, ref.Error)
 		}
 	})
 }
 
-// The refresh's host work runs on its own context: prepare and the host checks
-// are not cut by the return budget.
-func TestReturnAndRefreshContexts(t *testing.T) {
-	x, rr, d := newFramePass(t)
-	tip := ofRev(t, x.of, "main")
-	list := tip + " refs/heads/main\n"
-	d.out = fmt.Sprintf("#culibox-list 0 %d\n%sff=none\n", len(list), list)
-	refCtx, cancel := context.WithCancel(context.Background())
-	cancel()
-	ret, ref := ReturnAndRefresh(context.Background(), refCtx, x.rec, d, rr, x.req)
-	// The refresh's prepare saw its cancelled context: no container ran, and
-	// the return listed through its own.
-	if !strings.Contains(ref.Error, "could not resolve the host base branch") || ref.Refreshed {
-		t.Errorf("ref = %+v, want the prepare to fail on its own context", ref)
+// deadlineDocker records the deadline of each container's context, and when
+// the spawn pass exited; the pass waits delay before it exits.
+type deadlineDocker struct {
+	*passDocker
+	delay     time.Duration
+	deadlines map[string][]time.Time
+	passExit  time.Time
+}
+
+func (d *deadlineDocker) RunStream(ctx context.Context, args []string, stdout io.Writer) error {
+	dl, _ := ctx.Deadline()
+	k := containerKind(args)
+	d.deadlines[k] = append(d.deadlines[k], dl)
+	err := d.passDocker.RunStream(ctx, args, stdout)
+	if k == "pass" {
+		time.Sleep(d.delay)
+		d.passExit = time.Now()
 	}
-	if ret.Error != "" || !slices.Equal(d.kinds, []string{"list"}) {
-		t.Errorf("ret = %+v, containers %q; want the return's own listing", ret, d.kinds)
+	return err
+}
+
+// The pass runs under the spawn's context, as the refresh container did, and
+// the return's budget starts once it has exited: the fetches get all of it.
+func TestReturnAndRefreshDeadlines(t *testing.T) {
+	const budget = 30 * time.Second
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	spawnDL, _ := ctx.Deadline()
+
+	_, b := newPassSides(t, func(t *testing.T, of, dir string) string {
+		tip := ofRev(t, of, "main")
+		fixtureGit(t, dir, "checkout", "-q", "-b", "feat")
+		commitIn(t, dir, "feat.txt")
+		commitIn(t, of, "host.txt")
+		return tip
+	})
+	d := &deadlineDocker{passDocker: b.dock, delay: 300 * time.Millisecond, deadlines: map[string][]time.Time{}}
+	ret, ref := ReturnAndRefresh(ctx, budget, b.rec, d, b.rr, b.fr)
+	if ret.Error != "" || !slices.Equal(ret.Home, []string{"box/feat"}) || !ref.Refreshed || ref.Error != "" {
+		t.Fatalf("ret = %+v\nref = %+v", ret, ref)
+	}
+	if got := d.deadlines["pass"]; len(got) != 1 || !got[0].Equal(spawnDL) {
+		t.Errorf("the pass ran with deadline %v, want the spawn's %v", got, spawnDL)
+	}
+	got := d.deadlines["fetch"]
+	if len(got) != 1 || got[0].Before(d.passExit.Add(budget)) || got[0].After(d.passExit.Add(budget+5*time.Second)) {
+		t.Errorf("the fetch ran with deadline %v, want the budget %v counted from the pass's exit at %v", got, budget, d.passExit)
+	}
+
+	// A spent budget leaves the refresh whole: the return alone times out.
+	_, b = newPassSides(t, func(t *testing.T, of, _ string) string { return ofRev(t, of, "main") })
+	ret, ref = ReturnAndRefresh(ctx, time.Nanosecond, b.rec, b.dock, b.rr, b.fr)
+	if ret.Error != "timed out" || !ref.Refreshed || ref.Error != "" || !slices.Equal(b.dock.kinds, []string{"pass"}) {
+		t.Errorf("ret.Error = %q, ref = %+v, containers %q; want the return timed out and the refresh done", ret.Error, ref, b.dock.kinds)
+	}
+
+	// The pair keeps its shape too: the return under the budget, the refresh
+	// under the spawn's context.
+	_, b = newPassSides(t, func(t *testing.T, of, _ string) string { return ofRev(t, of, "main") })
+	b.rr.Clone.MergeHome, b.fr.Clone.MergeHome = true, true
+	d = &deadlineDocker{passDocker: b.dock, deadlines: map[string][]time.Time{}}
+	start := time.Now()
+	ReturnAndRefresh(ctx, budget, b.rec, d, b.rr, b.fr)
+	if got := d.deadlines["list"]; len(got) != 1 || got[0].Before(start.Add(budget)) || got[0].After(time.Now().Add(budget)) {
+		t.Errorf("the listing ran with deadline %v, want the budget %v from the start", got, budget)
+	}
+	if got := d.deadlines["refresh"]; len(got) != 1 || !got[0].Equal(spawnDL) {
+		t.Errorf("the refresh ran with deadline %v, want the spawn's %v", got, spawnDL)
+	}
+}
+
+// A listing git fails (a broken packed-refs) fails the return with git's own
+// words, as the listing container's error carried them; the refresh part
+// counts as in the pair.
+func TestReturnAndRefreshListingFailsWithGitsWords(t *testing.T) {
+	a, b := newPassSides(t, func(t *testing.T, of, dir string) string {
+		fixtureGit(t, dir, "pack-refs", "--all")
+		f, err := os.OpenFile(filepath.Join(dir, ".git", "packed-refs"), os.O_APPEND|os.O_WRONLY, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.WriteString("garbage line\n"); err != nil {
+			t.Fatal(err)
+		}
+		f.Close()
+		return ofRev(t, of, "main")
+	})
+	ctx := context.Background()
+	oldRet := Return(ctx, a.rec, a.dock, a.rr)
+	oldRef := Refresh(ctx, a.rec, a.dock, a.fr)
+	ret, ref := ReturnAndRefresh(ctx, time.Minute, b.rec, b.dock, b.rr, b.fr)
+	if !slices.Equal(b.dock.kinds, []string{"pass"}) {
+		t.Errorf("containers = %q, want the one pass", b.dock.kinds)
+	}
+	const words = "fatal: unexpected line in .git/packed-refs: garbage line"
+	if !strings.Contains(oldRet.Error, words) {
+		t.Fatalf("the fixture does not fail the old listing with git's words: %q", oldRet.Error)
+	}
+	if want := "listing the clone's branches failed: exit status 128: " + words; ret.Error != want {
+		t.Errorf("ret.Error = %q, want %q", ret.Error, want)
+	}
+	if got, want := passJSON(t, ref, a, b), passJSON(t, oldRef, a, a); got != want {
+		t.Errorf("RefreshResult:\n got %s\nwant %s", got, want)
+	}
+}
+
+// The status copy into the listing cannot fail the listing: the branches still
+// come, and the status file is removed from the tmpfs once copied.
+func TestSpawnPassStatusCopyIsBestEffort(t *testing.T) {
+	_, b := newPassSides(t, func(t *testing.T, of, dir string) string {
+		fixtureGit(t, dir, "checkout", "-q", "-b", "feat")
+		commitIn(t, dir, "feat.txt")
+		return ofRev(t, of, "main")
+	})
+	// A status file the copy cannot read: status still writes it, head fails.
+	home := b.dock.script.home
+	if err := os.WriteFile(filepath.Join(home, "culibox-status"), nil, 0o200); err != nil {
+		t.Fatal(err)
+	}
+	ret, ref := ReturnAndRefresh(context.Background(), time.Minute, b.rec, b.dock, b.rr, b.fr)
+	if ret.Error != "" || !slices.Equal(ret.Home, []string{"box/feat"}) || !ref.Refreshed {
+		t.Errorf("ret = %+v\nref = %+v; want the branch home and the refresh done", ret, ref)
+	}
+	for _, f := range []string{"culibox-status", "culibox-list", "culibox-list-err"} {
+		if _, err := os.Lstat(filepath.Join(home, f)); err == nil {
+			t.Errorf("%s is left on the tmpfs", f)
+		}
 	}
 }
