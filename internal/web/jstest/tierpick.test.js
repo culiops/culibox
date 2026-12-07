@@ -901,6 +901,7 @@ function acctPage(over) {
     $: (id) => ({ "spawn-acct-hint": hint, "spawn-acct-paste": paste, "spawn-account-row": row, "spawn-account": sel, tierpick: pg.pick, "runtime-seg": pg.seg })[id] || null,
     accountsCache: [{ name: "default", default: true, login_state: "logged_in" }, { name: "claude-box", login_state: "token" }, { name: "work", login_state: "token_locked" }],
     spawnAcctHint, acctChoices, boxLoginState,
+    paintSpawnShareHint: () => calls.push(["paintSpawnShareHint"]), // the shared-path line (#410): paintSpawnAcctHint repaints it first; drawn in sharehint-dom.test.js
     // the Task 6 component and the two repaints Save leads to: spies (the component itself is tested in boxlogin-dom.test.js)
     boxLoginMount: (host, opts) => calls.push(["boxLoginMount", host, opts]),
     fetchAccounts: async () => { calls.push(["fetchAccounts"]); },

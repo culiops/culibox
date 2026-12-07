@@ -1066,6 +1066,9 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 		BoxTrees:         boxTreesFunc(fsDenied, boxedReg, mgr.BoxedCwds, lnch.Clones),
 		ScratchDirs:      web.ScratchCandidates(os.Getenv, os.Getuid(), os.TempDir()),
 
+		// Which clone_share paths a profile's repo already tracks.
+		CloneTrackedShares: cloneTrackedSharesFunc(h),
+
 		// Why BoxRuntime is empty when the containment layer failed to build.
 		BoxUnavailableReason: boxUnavailable,
 		// What to do about it, and the Docker install page on Linux.

@@ -897,6 +897,43 @@ function spawnAcctHint(o) {
   return { kind: "nologin", account: chosen, uses };
 }
 
+// spawnShareHint: the line about a shared read-only path (clone_share) that the repo already tracks (#410), or null. The copy has the
+// file already, so sharing it only makes it read-only for the box. o = {profile, isClone, tracked}: isClone is whether the clone card is
+// the one on screen; `tracked` is the tracked-shares endpoint's array for this profile, null while it is not known. Only a path the
+// profile still shares is named (an answer for an older clone_share is not). Returns
+// {paths, text (the sentence after the names), action: "stop"|"open", label}; a profile that cannot be edited is sent to its page.
+function spawnShareHint(o) {
+  const x = o || {};
+  const p = x.profile || {};
+  if (!x.isClone || !Array.isArray(x.tracked)) return null;
+  const shared = spawnNames(p.clone_share);
+  const paths = [];
+  for (const t of x.tracked) {
+    const path = t && typeof t.path === "string" ? t.path : "";
+    if (path !== "" && shared.includes(path) && !paths.includes(path)) paths.push(path);
+  }
+  if (paths.length === 0) return null;
+  const one = paths.length === 1;
+  return {
+    paths,
+    text: one ? " is in this repo, so the copy already has it. Shared read-only, the box cannot change it."
+      : " are in this repo, so the copy already has them. Shared read-only, the box cannot change them.",
+    action: p.editable === false ? "open" : "stop",
+    label: p.editable === false ? "Open the project" : (one ? "Stop sharing it" : "Stop sharing them"),
+  };
+}
+
+// shareRemoveBody: a copy of the profile document with `paths` taken out of clone_share; the key goes when none is left, as the profile
+// page saves an empty list (profileedit.js pfeSet). The document is not changed.
+function shareRemoveBody(doc, paths) {
+  const out = Object.assign({}, doc);
+  const drop = spawnNames(paths);
+  const left = spawnNames(out.clone_share).filter((n) => !drop.includes(n));
+  if (left.length) out.clone_share = left;
+  else delete out.clone_share;
+  return out;
+}
+
 // spawnHotkeyAction: what a submit of the New session form does (the Spawn button,
 // Ctrl/Cmd+Enter from any field, Retry after unlock). The workspace field
 // doubles as a live search box, so its text can differ from the directory that
@@ -927,5 +964,5 @@ function spawnNamePlaceholder(cwd) {
 }
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { OWN_LOGIN_YOURS, OWN_LOGIN_PROJECT, OWN_LOGIN_NO_PUSH, OWN_LOGIN_ONCE, OWN_LOGIN_VALUE, ownLoginChoices, ownLoginDefault, reachNeedsYou, spawnIsShellProfile, profHasAgentLogin, profHasAgentOptions, profOffersReplies, profileTouchLine, profileKind, PF_PROJECTS, PF_TEMPLATES, pfSamePath, pfFolder, pfKind, pfGroups, REACH_TITLE, reachSummary, reachRows, reachSignIn, reachModel, pickSpawnProfile, pickSpawnCwd, spawnCwdChoice, spawnCwdReselect, spawnGroupHolds, spawnBoxOwnedHit, spawnBoxOwnedLine, spawnWsNoteFor, spawnAcctHint, spawnNamePlaceholder, spawnHotkeyAction, spawnStoreLocked, spawnTierOf, ghReachValue, spawnNeedsBox, spawnBoxGate, spawnPhoneGate, spawnReachNeedsBox, spawnBoxRefusalLine };
+  module.exports = { OWN_LOGIN_YOURS, OWN_LOGIN_PROJECT, OWN_LOGIN_NO_PUSH, OWN_LOGIN_ONCE, OWN_LOGIN_VALUE, ownLoginChoices, ownLoginDefault, reachNeedsYou, spawnIsShellProfile, profHasAgentLogin, profHasAgentOptions, profOffersReplies, profileTouchLine, profileKind, PF_PROJECTS, PF_TEMPLATES, pfSamePath, pfFolder, pfKind, pfGroups, REACH_TITLE, reachSummary, reachRows, reachSignIn, reachModel, pickSpawnProfile, pickSpawnCwd, spawnCwdChoice, spawnCwdReselect, spawnGroupHolds, spawnBoxOwnedHit, spawnBoxOwnedLine, spawnWsNoteFor, spawnAcctHint, spawnShareHint, shareRemoveBody, spawnNamePlaceholder, spawnHotkeyAction, spawnStoreLocked, spawnTierOf, ghReachValue, spawnNeedsBox, spawnBoxGate, spawnPhoneGate, spawnReachNeedsBox, spawnBoxRefusalLine };
 }

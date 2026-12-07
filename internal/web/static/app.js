@@ -6950,12 +6950,143 @@ function spawnAcctPasteClose() {
   paste.hidden = true;
 }
 
+// The shared-path line (#410): a clone_share path the repo already tracks is in the copy anyway, so the line says so and offers to stop
+// sharing it. spawnShareCache holds the tracked-shares answers by spawnShareKey (cleared when the dialog opens, so a repo that changed
+// is asked again); spawnShareFlight the keys being asked; spawnShareBusy the key of a Stop in flight; spawnShareMsg what a refused Stop said.
+// spawnShareAborts holds the reads in flight: a reset aborts them, so a reopen does not leave host git running for the last open.
+const spawnShareCache = new Map();
+const spawnShareFlight = new Set();
+const spawnShareAborts = new Set();
+let spawnShareBusy = "";
+let spawnShareMsg = null;
+let spawnShareGen = 0; // bumped by a reset: an answer asked before it is dropped
+function spawnShareReset() {
+  spawnShareGen++;
+  spawnShareCache.clear();
+  spawnShareFlight.clear();
+  for (const c of spawnShareAborts) c.abort();
+  spawnShareAborts.clear();
+  spawnShareMsg = null;
+}
+// spawnShareKey: what the answer is about: the project, its repo and its shared paths (an edit to any of them asks again).
+function spawnShareKey(p) {
+  return p.name + "\n" + (p.clone_of || "") + "\n" + (Array.isArray(p.clone_share) ? p.clone_share : []).join("\n");
+}
+// spawnShareIsClone: whether the clone card is the one on screen, for this project's own copy. The desktop reads the cards, and not a
+// clone card that converts (the folder is another repo: Start makes, uses or converts a project for that one, tierConvertNow); the phone
+// has no cards, so it reads its Box/Host seg and the card the project and folder point at (the same pre-selection as the desktop's).
+function spawnShareIsClone(prof) {
+  if (drawerDesktop()) {
+    const t = $("tierpick");
+    return !!t && t.dataset.value === "clone" && !tierConvertNow();
+  }
+  return spawnWhere().runtime === "box" && tierPreselect({ profile: prof, cwd: getCwd(), home: window.HOME_DIR || "" }) === "clone";
+}
+async function spawnShareFetch(name, key) {
+  if (spawnShareFlight.has(key)) return;
+  const gen = spawnShareGen;
+  spawnShareFlight.add(key);
+  const ctl = new AbortController();
+  spawnShareAborts.add(ctl);
+  let tracked = [];
+  try {
+    const got = await api("/api/clone/tracked-shares?profile=" + encodeURIComponent(name), { signal: ctl.signal });
+    if (got && Array.isArray(got.tracked)) tracked = got.tracked;
+  } catch (_) { /* no clone, an older server, an error, an abort: no line */ }
+  spawnShareAborts.delete(ctl);
+  if (gen !== spawnShareGen) return; // the dialog was reopened meanwhile: this answer is of the last open
+  spawnShareFlight.delete(key);
+  spawnShareCache.set(key, tracked);
+  const cur = currentProfile();
+  if (cur && spawnShareKey(cur) === key) paintSpawnShareHint();
+}
+function paintSpawnShareHint() {
+  const el = $("spawn-share-hint");
+  if (!el) return;
+  const prof = currentProfile();
+  const hide = () => { el.replaceChildren(); el.hidden = true; };
+  if (!prof || !Array.isArray(prof.clone_share) || prof.clone_share.length === 0 || !spawnShareIsClone(prof)) return hide();
+  const key = spawnShareKey(prof);
+  if (!spawnShareCache.has(key)) spawnShareFetch(prof.name, key);
+  const h = spawnShareHint({ profile: prof, isClone: true, tracked: spawnShareCache.has(key) ? spawnShareCache.get(key) : null });
+  if (h === null) return hide();
+  el.replaceChildren();
+  el.hidden = false;
+  const said = document.createElement("span");
+  if (spawnShareMsg && spawnShareMsg.key === key) said.textContent = spawnShareMsg.text;
+  else {
+    h.paths.forEach((path, i) => {
+      const code = document.createElement("code");
+      code.textContent = path;
+      said.append(code);
+      if (i < h.paths.length - 1) said.append(document.createTextNode(", "));
+    });
+    said.append(document.createTextNode(h.text));
+  }
+  const b = document.createElement("button");
+  b.type = "button";
+  b.textContent = h.label;
+  if (h.action === "open") {
+    b.className = "link";
+    b.onclick = () => spawnShareOpenProject(prof.name);
+  } else {
+    b.className = "btn btn-sm";
+    b.disabled = spawnShareBusy !== ""; // one Stop at a time, whichever project it is for
+    b.onclick = () => spawnShareStop(prof.name, h.paths, key);
+  }
+  el.append(said, b);
+}
+// spawnShareStop: take the paths out of the project's clone_share (the profile page's own save: read it, change that one list, PUT it at
+// the revision read). A refusal says why on the line and keeps the button. A save: the in-memory project loses the paths at once, the list
+// is read again, and the lines that follow the project (this one, "What it gets") are drawn again; the form's other values stay as they are.
+async function spawnShareStop(name, paths, key) {
+  if (spawnShareBusy) return;
+  spawnShareBusy = key;
+  spawnShareMsg = null;
+  paintSpawnShareHint();
+  const path = "/api/profiles/" + encodeURIComponent(name);
+  let saved = false;
+  try {
+    const doc = await api(path);
+    const body = shareRemoveBody(doc, paths);
+    await cdSendProfile(path, "PUT", withSchema(withRev(body, doc), pfSchema.get()));
+    saved = true;
+  } catch (e) {
+    spawnShareMsg = { key, text: staleSave(e) ? name + " changed meanwhile. Try again." : (e && e.message) || "Something went wrong" };
+  }
+  spawnShareBusy = "";
+  if (saved) {
+    const row = profiles.find((p) => p.name === name);
+    if (row) {
+      const next = shareRemoveBody(row, paths);
+      if ("clone_share" in next) row.clone_share = next.clone_share;
+      else delete row.clone_share;
+    }
+    // The saved list is a new key: seed it with what is known (the old answer minus the removed paths), so the line does not go and ask again.
+    const old = spawnShareCache.get(key);
+    spawnShareCache.delete(key);
+    if (row && Array.isArray(old)) spawnShareCache.set(spawnShareKey(row), old.filter((t) => !(t && paths.includes(t.path))));
+    await refreshProfilesQuiet();
+    syncSpawnPreview(); // "What it gets" follows the saved project
+  }
+  paintSpawnAcctHint(); // draws the shared-path line too
+}
+// spawnShareOpenProject: a project that cannot be edited here is read on its page; the dialog closes (no draft is kept: a draft would
+// come back at the next plain New session).
+async function spawnShareOpenProject(name) {
+  closeDialog("spawn-modal");
+  openSettings("manage");
+  if (typeof pfvOnPage === "function" && pfvOnPage()) await pfvSwitch(name);
+  else await editProfile(name);
+}
+
 // paintSpawnAcctHint: the hint under the account row (spawnAcctHint decides it): the store is locked, or the account a box would use
 // has no Claude token. Desktop only, and drawn from what the dialog shows now: the account the select holds (else the profile's own)
 // and the card picked. It does nothing for the account it is about once `Use: <name>` switches it. The no-token line can open the
 // token paste in #spawn-acct-paste; that form is left alone by a repaint that still draws the line (the accounts fetch landing, Use
 // pressed for no change) and goes with the line when it goes.
 function paintSpawnAcctHint() {
+  paintSpawnShareHint(); // every place that repaints this line repaints the shared-path line (#410), on the phone too
   const el = $("spawn-acct-hint");
   if (!el) return;
   const paste = $("spawn-acct-paste");
@@ -7218,6 +7349,7 @@ async function openSpawnDialog(preselectAgent, prefill) {
     spawnOpening = false;
   }
   spawnAcctPasteClose(); // an unsaved token never survives close and reopen: the paste form starts empty and hidden
+  spawnShareReset(); // the repo may have changed since the last open
   spawnCarryNoteSet(""); // the phone never writes it otherwise: a note from the last open must not stay
   // A plain New session open (no profile asked for, nothing to duplicate) takes the draft a share left behind and not yet restored
   // (an Apply that failed or did not finish): the same restore as after Apply, without its "Folder shared" line (#387).

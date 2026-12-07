@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -2672,5 +2673,89 @@ func TestMainWiresHostRunBeforeReconcile(t *testing.T) {
 	}
 	if strings.Count(src, "h.hostRun = ") != 1 {
 		t.Fatal("h.hostRun is set more than once")
+	}
+}
+
+// The New session line asks which shared paths the repo already tracks. A
+// folder a box ever ran in is not read (its .git may be box-written), so no
+// git runs and the answer is nothing (#410).
+func TestTrackedSharesHookSkipsGitWhenBoxedInPlace(t *testing.T) {
+	home := t.TempDir()
+	legacy := filepath.Join(home, "legacy")
+	if err := os.MkdirAll(filepath.Join(legacy, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	reg, _ := inPlaceRegistry(t)
+	if err := reg.Add(legacy); err != nil {
+		t.Fatal(err)
+	}
+	h := testHooks(t, noClones)
+	h.boxed = reg
+	h.env = clone.Env{Git: gitMustNotRun{t}, Home: home}
+	got, err := h.TrackedShares(context.Background(), legacy, filepath.Join(home, "copy"), []string{"CLAUDE.md"})
+	if err != nil || got != nil {
+		t.Fatalf("TrackedShares of a folder boxed in place = %v, %v; want nil, nil and no git run", got, err)
+	}
+}
+
+func TestTrackedSharesHookRefusesBoxOwned(t *testing.T) {
+	home := t.TempDir()
+	otherClone := filepath.Join(home, "work", "other-clone")
+	if err := os.MkdirAll(filepath.Join(otherClone, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	h := testHooks(t, func() []config.Clone {
+		return []config.Clone{{Of: filepath.Join(home, "repo"), Dir: otherClone}}
+	})
+	h.env = clone.Env{Git: gitMustNotRun{t}, Home: home}
+	_, err := h.TrackedShares(context.Background(), otherClone, filepath.Join(home, "copy"), []string{"CLAUDE.md"})
+	if !errors.Is(err, box.ErrUnboxableWorkspace) || !strings.Contains(err.Error(), "is box-owned") {
+		t.Fatalf("TrackedShares of a box-owned repo = %v, want the box-owned refusal", err)
+	}
+	if _, err := h.TrackedShares(context.Background(), "relative", filepath.Join(home, "copy"), []string{"x"}); !errors.Is(err, box.ErrUnboxableWorkspace) {
+		t.Errorf("a relative repo = %v, want ErrUnboxableWorkspace", err)
+	}
+	if _, err := h.TrackedShares(context.Background(), filepath.Join(home, "repo"), "copy", []string{"x"}); !errors.Is(err, box.ErrUnboxableWorkspace) {
+		t.Errorf("a relative copy = %v, want ErrUnboxableWorkspace", err)
+	}
+	h.unavailable = "no git"
+	if _, err := h.TrackedShares(context.Background(), filepath.Join(home, "repo"), filepath.Join(home, "copy"), []string{"x"}); !errors.Is(err, box.ErrBoxUnavailable) {
+		t.Errorf("an unavailable clone mode = %v, want ErrBoxUnavailable", err)
+	}
+}
+
+// Whether the share match folds case is the copy location's file system:
+// macOS folds, Linux does not.
+func TestTrackedSharesHookFold(t *testing.T) {
+	g, err := clone.NewExecGit()
+	if err != nil {
+		t.Skip("git not on PATH")
+	}
+	home := t.TempDir()
+	of := filepath.Join(home, "repo")
+	if err := os.MkdirAll(of, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	env := append(clone.CleanEnv(), "GIT_AUTHOR_NAME=F", "GIT_AUTHOR_EMAIL=f@x", "GIT_COMMITTER_NAME=F", "GIT_COMMITTER_EMAIL=f@x")
+	if err := os.WriteFile(filepath.Join(of, "CLAUDE.md"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"init", "-q"}, {"add", "CLAUDE.md"}, {"commit", "-q", "-m", "x"}} {
+		if _, err := g.Run(context.Background(), of, env, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h := testHooks(t, noClones)
+	h.env = clone.Env{Git: g, Home: home}
+	got, err := h.TrackedShares(context.Background(), of, filepath.Join(home, "copy"), []string{"claude.md"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := runtime.GOOS == "darwin"; (len(got) == 1) != want {
+		t.Fatalf("TrackedShares(claude.md) on %s = %v; want a match only on darwin", runtime.GOOS, got)
+	}
+	got, err = h.TrackedShares(context.Background(), of, filepath.Join(home, "copy"), []string{"CLAUDE.md"})
+	if err != nil || len(got) != 1 || got[0].Files != 1 {
+		t.Fatalf("TrackedShares(CLAUDE.md) = %v, %v; want one entry with 1 file", got, err)
 	}
 }

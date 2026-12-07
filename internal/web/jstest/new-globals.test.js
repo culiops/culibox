@@ -17,7 +17,9 @@ const NEW_GLOBALS = {
   "spawnpreview.js": { pfKind: "function", pfFolder: "function", pfGroups: "function", pfSamePath: "function", PF_PROJECTS: "string", PF_TEMPLATES: "string", reachSummary: "function", REACH_TITLE: "string",
     ownLoginDefault: "function", reachNeedsYou: "function", reachWebsites: "function", OWN_LOGIN_YOURS: "string", OWN_LOGIN_PROJECT: "string", OWN_LOGIN_NO_PUSH: "string", OWN_LOGIN_ONCE: "string",
     // Task 4 (rework): the named capabilities behind the .claude gates; spawnform.js, profileview.js, profilepage.js and pfv-new.js call them bare.
-    profHasAgentLogin: "function", profHasAgentOptions: "function", profOffersReplies: "function" },
+    profHasAgentLogin: "function", profHasAgentOptions: "function", profOffersReplies: "function",
+    // #410: app.js's shared-path line (paintSpawnShareHint) and Stop sharing call them bare.
+    spawnShareHint: "function", shareRemoveBody: "function" },
   "tierpick.js": { tierOpensOn: "function", tierOpensOnText: "function", tierUsesParts: "function", tierUsesText: "function", tierLeftOutLine: "function", tierPhoneLines: "function", TP_CHANGE: "string",
     // Task 13: renderTierPick paints the start line; tierPick reads the plan before it asks the dialog.
     tierStartPlan: "function", tierStartLine: "function",
