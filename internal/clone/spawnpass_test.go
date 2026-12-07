@@ -333,6 +333,7 @@ func TestReturnAndRefreshEqualsReturnThenRefresh(t *testing.T) {
 			return ofRev(t, of, "main")
 		}, old: []string{"list", "refresh"}, pass: []string{"pass"}},
 		{name: "a status over 64 KiB", build: func(t *testing.T, of, dir string) string {
+			needTimeout(t) // the count needs the script's status, which runs under timeout(1)
 			for i := 0; i < 6000; i++ {
 				if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("untracked-%05d.txt", i)), nil, 0o644); err != nil {
 					t.Fatal(err)
@@ -449,6 +450,7 @@ func TestReturnAndRefreshEqualsReturnThenRefresh(t *testing.T) {
 // The listing in the spawn pass has the clone mounted read-write: its status
 // must still not write the clone's index.
 func TestSpawnPassListingLeavesTheIndex(t *testing.T) {
+	needTimeout(t) // without the script's status the index is never at risk
 	_, b := newPassSides(t, func(t *testing.T, of, dir string) string {
 		// A tracked file whose stat no longer matches the index: a status with
 		// optional locks would refresh the index and write it.
@@ -782,6 +784,7 @@ func TestSpawnPassStatusCopyIsBestEffort(t *testing.T) {
 		commitIn(t, dir, "feat.txt")
 		return ofRev(t, of, "main")
 	})
+	needTimeout(t) // the copy follows a status that runs under timeout(1)
 	if os.Geteuid() == 0 {
 		t.Skip("root reads a mode 0200 file: the copy would not fail")
 	}
