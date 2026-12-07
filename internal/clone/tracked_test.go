@@ -1,0 +1,205 @@
+package clone
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"reflect"
+	"testing"
+)
+
+// trackedRepo makes a repo whose first commit holds files (path -> content),
+// with an author set by fixtureGit.
+func trackedRepo(t *testing.T, files map[string]string) string {
+	t.Helper()
+	of := filepath.Join(t.TempDir(), "of")
+	if err := os.MkdirAll(of, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	fixtureGit(t, of, "init", "-q")
+	for p, body := range files {
+		writeTracked(t, of, p, body)
+	}
+	if len(files) > 0 {
+		fixtureGit(t, of, "add", "-A")
+		fixtureGit(t, of, "commit", "-q", "-m", "c")
+	}
+	return of
+}
+
+func writeTracked(t *testing.T, root, p, body string) {
+	t.Helper()
+	full := filepath.Join(root, p)
+	if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(full, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestTrackedSharesFileAndFolder(t *testing.T) {
+	g := newRec(t)
+	of := trackedRepo(t, map[string]string{
+		"CLAUDE.md":         "c",
+		"docs/notes/a.md":   "a",
+		"docs/notes/x/b.md": "b",
+		".gitignore":        "local/\n",
+	})
+	writeTracked(t, of, "local/k.txt", "k") // ignored, untracked
+	got, err := TrackedShares(context.Background(), g, of, []string{"CLAUDE.md", "docs/notes", "local", "missing"}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []TrackedShare{{"CLAUDE.md", 1}, {"docs/notes", 2}}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("got %v, want %v", got, want)
+	}
+	// hardened and clean-env, like every host git call
+	for _, c := range g.calls {
+		if c.dir != of {
+			t.Errorf("git call %v ran in %q", c.args, c.dir)
+		}
+	}
+}
+
+func TestTrackedSharesOrderFollowsShares(t *testing.T) {
+	g := newRec(t)
+	of := trackedRepo(t, map[string]string{"a": "a", "b": "b"})
+	got, err := TrackedShares(context.Background(), g, of, []string{"b", "a"}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []TrackedShare{{"b", 1}, {"a", 1}}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("got %v, want %v", got, want)
+	}
+}
+
+func TestTrackedSharesComponentPrefix(t *testing.T) {
+	g := newRec(t)
+	of := trackedRepo(t, map[string]string{"docs/x.md": "x"})
+	got, err := TrackedShares(context.Background(), g, of, []string{"doc"}, false)
+	if err != nil || len(got) != 0 {
+		t.Errorf("got %v, %v; want empty", got, err)
+	}
+}
+
+func TestTrackedSharesFold(t *testing.T) {
+	g := newRec(t)
+	of := trackedRepo(t, map[string]string{"CLAUDE.md": "c", "docs/notes/a.md": "a"})
+	ctx := context.Background()
+	got, err := TrackedShares(ctx, g, of, []string{"claude.md"}, false)
+	if err != nil || len(got) != 0 {
+		t.Errorf("fold false: got %v, %v; want empty", got, err)
+	}
+	got, err = TrackedShares(ctx, g, of, []string{"claude.md", "Docs/Notes"}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []TrackedShare{{"claude.md", 1}, {"Docs/Notes", 1}}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("fold true: got %v, want %v", got, want)
+	}
+}
+
+func TestTrackedSharesNoCommit(t *testing.T) {
+	g := newRec(t)
+	of := trackedRepo(t, nil)
+	got, err := TrackedShares(context.Background(), g, of, []string{"a"}, false)
+	if got != nil || err != nil {
+		t.Errorf("got %v, %v; want nil, nil", got, err)
+	}
+}
+
+func TestTrackedSharesOddNames(t *testing.T) {
+	g := newRec(t)
+	of := trackedRepo(t, map[string]string{"a b/é*.md": "x", "a b/plain": "y"})
+	ctx := context.Background()
+	got, err := TrackedShares(ctx, g, of, []string{"a b", "a b/é*.md", "a b/*"}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []TrackedShare{{"a b", 2}, {"a b/é*.md", 1}}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("got %v, want %v", got, want)
+	}
+}
+
+// runOnlyGit is a Git that is not a StreamGit: the listing comes back whole.
+type runOnlyGit struct{ g Git }
+
+func (r runOnlyGit) Run(ctx context.Context, dir string, env []string, args ...string) ([]byte, error) {
+	return r.g.Run(ctx, dir, env, args...)
+}
+
+func TestTrackedSharesStreamsFromExecGit(t *testing.T) {
+	g, err := NewExecGit()
+	if err != nil {
+		t.Skip("no git on PATH")
+	}
+	var _ StreamGit = g
+	of := trackedRepo(t, map[string]string{"docs/a.md": "a", "docs/b.md": "b", "a b/é*.md": "x"})
+	got, err := TrackedShares(context.Background(), g, of, []string{"docs", "a b"}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []TrackedShare{{"docs", 2}, {"a b", 1}}; !reflect.DeepEqual(got, want) {
+		t.Errorf("got %v, want %v", got, want)
+	}
+}
+
+func TestTrackedSharesWithoutStreaming(t *testing.T) {
+	g := newRec(t)
+	of := trackedRepo(t, map[string]string{"docs/a.md": "a", "docs/b.md": "b"})
+	got, err := TrackedShares(context.Background(), runOnlyGit{g}, of, []string{"docs"}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []TrackedShare{{"docs", 2}}; !reflect.DeepEqual(got, want) {
+		t.Errorf("got %v, want %v", got, want)
+	}
+}
+
+func TestShareMatcherSplitWrites(t *testing.T) {
+	m := &shareMatcher{shares: []string{"docs"}, want: []string{"docs"}, counts: make([]int, 1)}
+	for _, p := range []string{"do", "cs/a.md\x00do", "cs/b", ".md\x00docsx/c\x00", "docs/tail"} {
+		m.Write([]byte(p))
+	}
+	m.flush()
+	if m.counts[0] != 3 {
+		t.Errorf("count = %d, want 3", m.counts[0])
+	}
+}
+
+func TestShareMatcherDropsOverlongRecord(t *testing.T) {
+	m := &shareMatcher{shares: []string{"docs"}, want: []string{"docs"}, counts: make([]int, 1)}
+	long := make([]byte, maxTrackedName+10)
+	copy(long, "docs/")
+	for i := 5; i < len(long); i++ {
+		long[i] = 'x'
+	}
+	m.Write(long[:maxTrackedName-1])
+	m.Write(long[maxTrackedName-1:])
+	m.Write([]byte("\x00docs/ok\x00"))
+	m.flush()
+	if m.counts[0] != 1 {
+		t.Errorf("count = %d, want 1 (the long record dropped, the next kept)", m.counts[0])
+	}
+}
+
+type failGit struct{ t *testing.T }
+
+func (f failGit) Run(context.Context, string, []string, ...string) ([]byte, error) {
+	f.t.Error("git ran with no shares")
+	return nil, nil
+}
+
+func TestTrackedSharesNoShares(t *testing.T) {
+	for _, s := range [][]string{nil, {}} {
+		got, err := TrackedShares(context.Background(), failGit{t}, "/nowhere", s, false)
+		if got != nil || err != nil {
+			t.Errorf("got %v, %v; want nil, nil", got, err)
+		}
+	}
+}
