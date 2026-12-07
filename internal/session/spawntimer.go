@@ -2,6 +2,7 @@ package session
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -66,7 +67,13 @@ func (t *spawnTimer) line(err error) string {
 	}
 	total := t.now().Sub(t.begun)
 	var b strings.Builder
-	fmt.Fprintf(&b, "session %s (profile %s, %s): ", or(t.id), or(t.profile), or(t.runtime))
+	// The profile is the caller's string, logged before it is validated: quoted,
+	// so a newline in it cannot start a line of its own.
+	profile := "-"
+	if t.profile != "" {
+		profile = strconv.Quote(t.profile)
+	}
+	fmt.Fprintf(&b, "session %s (profile %s, %s): ", or(t.id), profile, or(t.runtime))
 	switch {
 	case err == nil:
 		fmt.Fprintf(&b, "spawn took %.2fs", total.Seconds())
