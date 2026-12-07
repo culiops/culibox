@@ -132,6 +132,19 @@ test("the desktop reads the card on screen; the phone reads its Box/Host seg and
   assert.strictEqual(other.el.hidden, true, "phone, a folder that is not the project's repo: the project does not preselect its copy");
 });
 
+test("desktop: the clone card that converts to another repo names nothing (the line would be about a repo the Start is not for)", async () => {
+  const pg = page({ cwd: "/home/u/other", spawnWsCheck: { git_repo: "/home/u/other" } });
+  pg.paintSpawnShareHint();
+  await tick();
+  assert.strictEqual(pg.log.filter((l) => l.startsWith("GET")).length, 0, "nothing asked");
+  assert.strictEqual(pg.el.hidden, true);
+  // the same card on the project's own repo still shows the line
+  const own = page({ spawnWsCheck: { git_repo: "/home/u/repo" } });
+  own.paintSpawnShareHint();
+  await tick();
+  assert.strictEqual(own.el.hidden, false);
+});
+
 test("a project that is not editable gets a link-styled Open the project, which closes the dialog and opens the page (the phone: the editor)", async () => {
   const pg = page({ profiles: [prof({ editable: false })] });
   pg.paintSpawnShareHint();

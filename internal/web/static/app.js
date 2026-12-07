@@ -6945,12 +6945,13 @@ function spawnShareReset() {
 function spawnShareKey(p) {
   return p.name + "\n" + (p.clone_of || "") + "\n" + (Array.isArray(p.clone_share) ? p.clone_share : []).join("\n");
 }
-// spawnShareIsClone: whether the clone card is the one on screen. The desktop reads the cards; the phone has no cards, so it reads its
-// Box/Host seg and the card the project and folder point at (the same pre-selection as the desktop's).
+// spawnShareIsClone: whether the clone card is the one on screen, for this project's own copy. The desktop reads the cards, and not a
+// clone card that converts (the folder is another repo: Start makes, uses or converts a project for that one, tierConvertNow); the phone
+// has no cards, so it reads its Box/Host seg and the card the project and folder point at (the same pre-selection as the desktop's).
 function spawnShareIsClone(prof) {
   if (drawerDesktop()) {
     const t = $("tierpick");
-    return !!t && t.dataset.value === "clone";
+    return !!t && t.dataset.value === "clone" && !tierConvertNow();
   }
   return spawnWhere().runtime === "box" && tierPreselect({ profile: prof, cwd: getCwd(), home: window.HOME_DIR || "" }) === "clone";
 }
