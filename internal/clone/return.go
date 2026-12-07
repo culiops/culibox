@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -36,23 +37,29 @@ const (
 	statusSep = "#culibox-status"
 )
 
-// listScript is the whole program of the listing container, fixed text: the
-// clone's path is the positional $1, never part of it. The branch lines come
-// first (a failing for-each-ref fails the container: set -e). The status is
-// best effort and bounded: it runs under timeout 10 into a file on the HOME
-// tmpfs, and only when it exits 0 does the script print statusSep and the
-// file, one `git status --porcelain=v1` line per uncommitted file
+// listCommands lists the clone, fixed text: the clone's path is the positional
+// $1, never part of it. The branch lines come first (a failing for-each-ref
+// fails the listing: both callers run it under set -e). The status is best
+// effort and bounded: it runs under timeout 10 into a file on the HOME tmpfs,
+// and only when it exits 0 does the script print statusSep and the file's first
+// maxListBytes+1 bytes (all the host reads, plus the one that tells it the cap
+// was passed), one `git status --porcelain=v1` line per uncommitted file
 // (--untracked-files=all: every untracked file, not each directory once). A
 // failed or timed-out status prints no separator, so the count is unknown and
-// the container still exits 0: the branches come home. GIT_OPTIONAL_LOCKS=0 (in
-// the argv) keeps status from refreshing the index of a clone it only reads.
-const listScript = `set -e
-git -C "$1" -c core.hooksPath=/dev/null -c core.fsmonitor=false for-each-ref --format='%(objectname) %(refname)' refs/heads/
-if timeout 10 git -C "$1" -c core.hooksPath=/dev/null -c core.fsmonitor=false -c core.untrackedCache=false status --porcelain=v1 --untracked-files=all > "$HOME/culibox-status"; then
+// the listing still succeeds: the branches come home. GIT_OPTIONAL_LOCKS=0 on
+// both git calls keeps status from refreshing the index of a clone it only
+// reads, also where the clone is mounted read-write (the spawn pass).
+var listCommands = `GIT_OPTIONAL_LOCKS=0 git -C "$1" -c core.hooksPath=/dev/null -c core.fsmonitor=false for-each-ref --format='%(objectname) %(refname)' refs/heads/
+if GIT_OPTIONAL_LOCKS=0 timeout 10 git -C "$1" -c core.hooksPath=/dev/null -c core.fsmonitor=false -c core.untrackedCache=false status --porcelain=v1 --untracked-files=all > "$HOME/culibox-status"; then
 echo '` + statusSep + `'
-cat "$HOME/culibox-status"
+head -c ` + strconv.Itoa(maxListBytes+1) + ` "$HOME/culibox-status"
 fi
 `
+
+// listScript is the whole program of the listing container: listCommands under
+// set -e, so a failing for-each-ref fails the container. GIT_OPTIONAL_LOCKS=0
+// is in its argv as well.
+var listScript = "set -e\n" + listCommands
 
 type ReturnMode int
 
@@ -127,6 +134,39 @@ func ListArgs(r ReturnRequest, name string) []string {
 // failure lands in the result, never in an error. When r.DataDir is set the
 // outcome is written to the clone's return state.
 func Return(ctx context.Context, g Git, d Docker, r ReturnRequest) ReturnResult {
+	return returnWith(ctx, g, d, r, containerList(d, r))
+}
+
+// lister gives a return the clone's listing: the text (at most maxListBytes),
+// whether the listing ran past that cap, and why it could not be had.
+type lister func(ctx context.Context) (text string, over bool, err error)
+
+// containerList is Return's own listing: the listing container.
+func containerList(d Docker, r ReturnRequest) lister {
+	return func(ctx context.Context) (string, bool, error) {
+		name := containerName("clonelist", r.Instance)
+		out := &capBuffer{max: maxListBytes}
+		if err := runContainer(ctx, d, name, ListArgs(r, name), out); err != nil {
+			return "", false, err
+		}
+		return out.buf.String(), out.over, nil
+	}
+}
+
+// returnPrecheck is why no container may run over r's clone, "" when one may:
+// an unusable image, or a mount checkMounts refuses.
+func returnPrecheck(r ReturnRequest) string {
+	if r.Image == "" || strings.HasPrefix(r.Image, "-") {
+		return fmt.Sprintf("the box image %q is not usable", sanitize(r.Image))
+	}
+	if err := checkMounts(r.Clone, r.Home, r.Protected); err != nil {
+		return sanitizeN(err.Error(), maxLongErr)
+	}
+	return ""
+}
+
+// returnWith is Return with the listing from list.
+func returnWith(ctx context.Context, g Git, d Docker, r ReturnRequest, list lister) ReturnResult {
 	res := ReturnResult{At: time.Now()}
 	var prev ReturnState
 	if r.DataDir != "" {
@@ -134,7 +174,7 @@ func Return(ctx context.Context, g Git, d Docker, r ReturnRequest) ReturnResult 
 			prev = st
 		}
 	}
-	tips := returnBranches(ctx, g, d, r, prev, &res)
+	tips := returnBranches(ctx, g, d, r, prev, &res, list)
 	if res.Error != "" {
 		// Nothing was checked, so nothing is learned: what was not home stays so.
 		res.Home, res.NotHome = nil, slices.Clone(prev.NotHome)
@@ -175,9 +215,10 @@ func Return(ctx context.Context, g Git, d Docker, r ReturnRequest) ReturnResult 
 
 type listedBranch struct{ name, sha string }
 
-// returnBranches does the pass and returns this clone's listing, branch name
-// -> commit (nil when the listing did not run or failed).
-func returnBranches(ctx context.Context, g Git, d Docker, r ReturnRequest, prev ReturnState, res *ReturnResult) (tips map[string]string) {
+// returnBranches does the pass, with the listing from list, and returns this
+// clone's listing, branch name -> commit (nil when the listing did not run or
+// failed).
+func returnBranches(ctx context.Context, g Git, d Docker, r ReturnRequest, prev ReturnState, res *ReturnResult, list lister) (tips map[string]string) {
 	of := r.Clone.Of
 	stopped := func() string {
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
@@ -189,19 +230,14 @@ func returnBranches(ctx context.Context, g Git, d Docker, r ReturnRequest, prev 
 		res.NotHome = append(res.NotHome, NotHome{Branch: branch, Reason: reason, Detail: detail})
 	}
 
-	if r.Image == "" || strings.HasPrefix(r.Image, "-") {
-		res.Error = fmt.Sprintf("the box image %q is not usable", sanitize(r.Image))
-		return
-	}
-	if err := checkMounts(r.Clone, r.Home, r.Protected); err != nil {
-		res.Error = sanitizeN(err.Error(), maxLongErr)
+	if why := returnPrecheck(r); why != "" {
+		res.Error = why
 		return
 	}
 
 	// 1. What the clone has, from a container: the host never opens its .git.
-	name := containerName("clonelist", r.Instance)
-	out := &capBuffer{max: maxListBytes}
-	if err := runContainer(ctx, d, name, ListArgs(r, name), out); err != nil {
+	text, over, err := list(ctx)
+	if err != nil {
 		if ctx.Err() != nil {
 			res.Error = stopped()
 		} else {
@@ -209,14 +245,14 @@ func returnBranches(ctx context.Context, g Git, d Docker, r ReturnRequest, prev 
 		}
 		return
 	}
-	entries, cut := parseList(out.buf.String(), res)
+	entries, cut := parseList(text, res)
 	tips = make(map[string]string, len(entries))
 	for _, e := range entries {
 		tips[e.name] = e.sha
 	}
-	if out.over && res.Uncommitted != nil {
+	if over && res.Uncommitted != nil {
 		res.UncommittedCut = true // the cap fell in the status part
-	} else if out.over {
+	} else if over {
 		cut = true
 	}
 	if cut {
