@@ -34,7 +34,7 @@ test("both lines show together, each keeps its own button", async () => {
   els["spawn-account"] = { value: "work" };
   const prof = { name: "p", runtime: "box", clone_of: "/home/u/repo", default_cwd: "/home/u/c/repo", clone_share: ["CLAUDE.md"], editable: true, account: "work", box_claude_credential: "no", claude: true };
   const box = {
-    console, document: doc, window: { HOME_DIR: "/home/u" }, Map, Set, Promise, Array, Object, JSON, Error,
+    console, document: doc, window: { HOME_DIR: "/home/u" }, Map, Set, Promise, Array, Object, JSON, Error, AbortController,
     require: (f) => require(path.join(STATIC, f)),
     boxRuntime: "runc",
     $: (id) => els[id] || null,
