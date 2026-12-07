@@ -97,10 +97,19 @@ func (s *Server) handleCloneEstimate(w http.ResponseWriter, r *http.Request) {
 // so the page cannot point host git at a repo of its choosing. The reply is
 // {"tracked": [...]}, an array even when empty. The line it feeds is a hint, so
 // a failure is logged and answers the same empty array.
+//
+// It runs host git and reads the repo on every call, so like GET
+// /api/profiles/{name}/branches it answers only this page's own signed-in
+// browser session on a same-origin request: a cross-site page cannot make a
+// signed-in browser run it (csrfGuard lets a GET through).
 func (s *Server) handleCloneTrackedShares(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		w.Header().Set("Allow", http.MethodGet)
 		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	if credKindOf(r) != credCookie || !sameOrigin(r) {
+		writeErr(w, http.StatusForbidden, "this list needs this page's signed-in browser session")
 		return
 	}
 	name := r.URL.Query().Get("profile")

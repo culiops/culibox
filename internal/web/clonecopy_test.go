@@ -453,10 +453,58 @@ func trackedSrv(stub func(ctx context.Context, of string, shares []string) ([]cl
 	return &Server{Profiles: pm, CloneTrackedShares: stub}
 }
 
+// trackedGet calls the handler as the page's own signed-in browser session.
 func trackedGet(s *Server, method, target string) *httptest.ResponseRecorder {
 	rec := httptest.NewRecorder()
-	s.handleCloneTrackedShares(rec, httptest.NewRequest(method, target, nil))
+	r := httptest.NewRequest(method, target, nil)
+	s.handleCloneTrackedShares(rec, r.WithContext(context.WithValue(r.Context(), credKindKey, credCookie)))
 	return rec
+}
+
+// The GET runs host git, so like the branches list it answers only this page's
+// signed-in browser session on a same-origin request (#410 host review): a
+// cross-site page cannot make a signed-in browser run it, and a bearer token
+// is not a browser session. Through the whole handler chain, as the estimate's
+// test is.
+func TestTrackedSharesCrossSiteRefusedThroughHandlerChain(t *testing.T) {
+	called := 0
+	s := trackedSrv(func(context.Context, string, []string) ([]clone.TrackedShare, error) {
+		called++
+		return []clone.TrackedShare{{Path: "CLAUDE.md", Files: 1}}, nil
+	})
+	s.AllowedHosts = []string{"example.com"}
+	s.API = &API{Sessions: &mockSvc{}}
+	s.Terminal = http.NotFoundHandler()
+	ck := issueCookie(t, s)
+	h := s.Handler()
+	do := func(hdr [2]string) int {
+		r := httptest.NewRequest(http.MethodGet, "/api/clone/tracked-shares?profile=p", nil)
+		r.AddCookie(ck)
+		if hdr[0] != "" {
+			r.Header.Set(hdr[0], hdr[1])
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, r)
+		return rec.Code
+	}
+	for _, hdr := range [][2]string{
+		{"Sec-Fetch-Site", "cross-site"},
+		{"Sec-Fetch-Site", "same-site"},
+		{"Origin", "http://evil.example"},
+	} {
+		if got := do(hdr); got != http.StatusForbidden {
+			t.Errorf("cookie GET with %s: %s: got %d, want 403", hdr[0], hdr[1], got)
+		}
+	}
+	if called != 0 {
+		t.Fatalf("the lookup ran %d times for refused requests", called)
+	}
+	if got := do([2]string{"Sec-Fetch-Site", "same-origin"}); got != http.StatusOK {
+		t.Errorf("same-origin cookie GET: got %d, want 200", got)
+	}
+	if called != 1 {
+		t.Fatalf("the lookup ran %d times, want 1", called)
+	}
 }
 
 // The repo and the shares come from the stored profile, never from the query:
@@ -536,24 +584,31 @@ func TestTrackedSharesRouteOnlyWhenWired(t *testing.T) {
 	s.CloneTrackedShares = func(context.Context, string, []string) ([]clone.TrackedShare, error) {
 		return []clone.TrackedShare{{Path: "CLAUDE.md", Files: 2}}, nil
 	}
-	get := func(h http.Handler, bearer bool) *httptest.ResponseRecorder {
+	ck := issueCookie(t, s)
+	get := func(h http.Handler, cred string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(http.MethodGet, "/api/clone/tracked-shares?profile=p", nil)
 		req.Host = "example.com"
-		if bearer {
+		switch cred {
+		case "bearer":
 			req.Header.Set("Authorization", "Bearer "+tok)
+		case "cookie":
+			req.AddCookie(ck)
 		}
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, req)
 		return rec
 	}
-	if rec := get(s.Handler(), false); rec.Code == http.StatusOK {
+	if rec := get(s.Handler(), ""); rec.Code == http.StatusOK {
 		t.Errorf("no credential: code %d, want a refusal", rec.Code)
 	}
-	if rec := get(s.Handler(), true); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"files":2`) {
-		t.Errorf("bearer: %d %s", rec.Code, rec.Body)
+	if rec := get(s.Handler(), "bearer"); rec.Code != http.StatusForbidden {
+		t.Errorf("bearer: %d %s, want 403 (a browser session only)", rec.Code, rec.Body)
+	}
+	if rec := get(s.Handler(), "cookie"); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"files":2`) {
+		t.Errorf("cookie: %d %s", rec.Code, rec.Body)
 	}
 	s.CloneTrackedShares = nil
-	if rec := get(s.Handler(), true); rec.Code != http.StatusNotFound || strings.Contains(rec.Body.String(), `"tracked"`) {
+	if rec := get(s.Handler(), "cookie"); rec.Code != http.StatusNotFound || strings.Contains(rec.Body.String(), `"tracked"`) {
 		t.Errorf("unwired: %d %s; want %d and no such route", rec.Code, rec.Body, http.StatusNotFound)
 	}
 }
