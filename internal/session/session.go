@@ -2307,8 +2307,19 @@ func (m *Manager) build(spec launcher.SpawnSpec) ([]string, []string, launcher.S
 }
 
 // Spawn builds the agent command and starts a session — under the persistence
-// backend (abduco) if present, else a daemon-owned PTY directly.
+// backend (abduco) if present, else a daemon-owned PTY directly. Every spawn,
+// refused or started, logs one line saying how long each phase took (#411).
 func (m *Manager) Spawn(spec launcher.SpawnSpec) (*Session, error) {
+	st := newSpawnTimer(time.Now)
+	st.setProfile(spec.Agent)
+	s, err := m.spawn(spec, st)
+	log.Print(st.line(err))
+	return s, err
+}
+
+// spawn is Spawn's body; st times the phases it runs and learns the session id
+// and the tier once they are known.
+func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer) (*Session, error) {
 	// Every start funnels through here (the API, Restart, a clone, a shell), so
 	// this is where a launcher that cannot vouch for its profiles stops them all
 	// before anything is prepared (#291).
@@ -2329,6 +2340,7 @@ func (m *Manager) Spawn(spec launcher.SpawnSpec) (*Session, error) {
 		return nil, err
 	}
 	spec.Runtime = runtime
+	st.setRuntime(runtime)
 
 	// The host is closed to a profile only by its box_only lock, by any route: a
 	// per-spawn "host", a host-tier profile, or an instance with no box layer.
@@ -2914,7 +2926,10 @@ func (m *Manager) Spawn(spec launcher.SpawnSpec) (*Session, error) {
 		m.mu.Unlock()
 		// Before the bundle: its MCP probe runs a container, which on macOS
 		// needs the box VM up. An ErrBoxUnavailable reaches the user as-is.
-		if err := boxes.Prepare(context.Background()); err != nil {
+		stop := st.mark("box-prepare")
+		err := boxes.Prepare(context.Background())
+		stop()
+		if err != nil {
 			return nil, err
 		}
 	}
@@ -2932,7 +2947,9 @@ func (m *Manager) Spawn(spec launcher.SpawnSpec) (*Session, error) {
 	defer func() { releaseClone() }()
 	if cl != nil {
 		cctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+		stop := st.mark("clone-prepare")
 		cm, created, err := ch.Prepare(cctx, *cl, acct.IsDefault)
+		stop()
 		cancel()
 		if err != nil {
 			return nil, err
@@ -2942,7 +2959,9 @@ func (m *Manager) Spawn(spec launcher.SpawnSpec) (*Session, error) {
 		// hold the per-clone lock. Refresh itself runs outside m.mu: it can
 		// take a while and must not stall the manager.
 		rctx, rcancel := context.WithTimeout(context.Background(), cloneRefreshTimeout+cloneSpawnReturnBudget)
+		stop = st.mark("clone-refresh")
 		info, release := ch.Refresh(rctx, *cl, RefreshOpts{Created: created, LiveSession: m.cloneLive(cl.Dir, nil), ReturnBudget: cloneSpawnReturnBudget})
+		stop()
 		rcancel()
 		releaseClone = sync.OnceFunc(release)
 		cloneInfo = &info
@@ -2979,7 +2998,9 @@ func (m *Manager) Spawn(spec launcher.SpawnSpec) (*Session, error) {
 		// account is part of the box key, so this gate never differs between
 		// two sessions that share a box.
 		if bundles != nil && (acct.IsDefault || acct.InheritPersonal) {
+			stop := st.mark("bundle")
 			g, err := bundles.For(bin, !importsOff)
+			stop()
 			noImports = importsOff
 			if err != nil {
 				bundleFailed = true
@@ -3057,6 +3078,7 @@ func (m *Manager) Spawn(spec launcher.SpawnSpec) (*Session, error) {
 	m.mu.Lock()
 	id := m.nextIDLocked(spec.Agent)
 	m.mu.Unlock()
+	st.setID(id)
 
 	// baseAccess is the base-role probe's results (AWS-bound sessions only). A key
 	// it leaves unverified is watched before the box starts, so the watch is in
@@ -3176,7 +3198,9 @@ func (m *Manager) Spawn(spec launcher.SpawnSpec) (*Session, error) {
 			enonce = sesstoken.NewNonce()
 			ectx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			var err error
+			stop := st.mark("egress")
 			penv, err = eg.SpawnEnv(ectx, id, enonce)
+			stop()
 			cancel()
 			if err != nil {
 				// Shown to the user (writeSpawnErr): these are operator remedies
@@ -3273,7 +3297,9 @@ func (m *Manager) Spawn(spec launcher.SpawnSpec) (*Session, error) {
 			}
 		}
 		agentArgv := slices.Clone(argv) // the pre-Wrap argv: the tail Wrap must leave intact
+		stop := st.mark("box")
 		wrapped, wrappedEnv, name, err := boxes.Wrap(context.Background(), spec.Cwd, id, key, argv, env, mounts)
+		stop()
 		if err != nil {
 			if errors.Is(err, box.ErrContextMountChanged) {
 				// Shaped like the other context refusals, which name the profile.
@@ -3456,7 +3482,9 @@ func (m *Manager) Spawn(spec launcher.SpawnSpec) (*Session, error) {
 	// fails the spawn, and never waits past hostReturnBudget plus a short grace.
 	var hostReturn []ReturnSummary
 	if runtime != config.RuntimeBox && ch != nil && cl == nil && absErr == nil {
+		stop := st.mark("host-return")
 		hostReturn = m.hostReturnWithin(ch, id, absCwd)
+		stop()
 	}
 
 	if hostInDesk {
@@ -3465,7 +3493,9 @@ func (m *Manager) Spawn(spec launcher.SpawnSpec) (*Session, error) {
 		// env by this append.
 		env = withGitCeiling(env, gitCeiling)
 	}
+	stop := st.mark("start")
 	cmd, ptmx, err := m.startProcess(id, spec, argv, env)
+	stop()
 	if err != nil {
 		m.releaseBoxNamed(boxName) // never leak a box for a session that failed to start
 		return nil, err
