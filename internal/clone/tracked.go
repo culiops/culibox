@@ -37,11 +37,10 @@ func TrackedShares(ctx context.Context, g Git, of string, shares []string, fold 
 		}
 		return nil, fmt.Errorf("reading HEAD of %s: %w", of, err)
 	}
-	m := &shareMatcher{shares: shares, fold: fold, counts: make([]int, len(shares)), want: make([]string, len(shares))}
-	for i, s := range shares {
-		m.want[i] = m.norm(s)
-	}
-	args := hardened("ls-tree", "-r", "-z", "--name-only", "--full-tree", "HEAD")
+	m := newShareMatcher(shares, fold)
+	lfs := usesLFS(of)
+	m.collect = lfs
+	args := hardened("ls-tree", "-r", "-z", "--full-tree", "HEAD")
 	if sg, ok := g.(StreamGit); ok {
 		// A big repo lists more than Run's 16 MiB cap; the names are matched as
 		// they come.
@@ -56,28 +55,107 @@ func TrackedShares(ctx context.Context, g Git, of string, shares []string, fold 
 		m.Write(out)
 	}
 	m.flush()
+	if lfs {
+		// The copy of an LFS file is its pointer, not its content: a share over
+		// one is how the box sees the content. Anything that cannot be checked
+		// is not named (the line is advice; it must never be a false "the copy
+		// already has it").
+		hit, ok := lfsPaths(ctx, g, of, m.paths)
+		if !ok {
+			return nil, nil
+		}
+		for _, p := range hit {
+			m.block(p)
+		}
+	}
 	var res []TrackedShare
 	for i, n := range m.counts {
-		if n > 0 {
+		if n > 0 && !m.blocked[i] && !m.unverified[i] {
 			res = append(res, TrackedShare{Path: shares[i], Files: n})
 		}
 	}
 	return res, nil
 }
 
-// maxTrackedName bounds the unfinished record kept between writes; a path is
-// well under it (PATH_MAX is 4096 on the platforms that matter), and a longer
-// record is skipped whole rather than grown.
+// maxLFSCheck bounds the paths fed to one check-attr: a share over more tracked
+// files than this in an LFS repo is not named, as it cannot be checked whole.
+const (
+	maxLFSPaths     = 20000
+	maxLFSPathBytes = 4 << 20
+)
+
+// lfsPaths returns those of paths that carry the lfs filter attribute. ok is
+// false when the check cannot run or its answer is not whole.
+func lfsPaths(ctx context.Context, g Git, of string, paths []string) (hit []string, ok bool) {
+	if len(paths) == 0 {
+		return nil, true
+	}
+	sg, isStdin := g.(StdinGit)
+	if !isStdin {
+		return nil, false
+	}
+	var in bytes.Buffer
+	for _, p := range paths {
+		in.WriteString(p)
+		in.WriteByte(0)
+	}
+	out, err := sg.RunStdin(ctx, of, CleanEnv(), &in, hardened("check-attr", "-z", "--stdin", "filter")...)
+	if err != nil || len(out) == 0 || out[len(out)-1] != 0 {
+		return nil, false
+	}
+	toks := strings.Split(string(out[:len(out)-1]), "\x00")
+	if len(toks) != 3*len(paths) {
+		return nil, false
+	}
+	for i := 0; i < len(toks); i += 3 {
+		if toks[i+1] != "filter" {
+			return nil, false
+		}
+		if toks[i+2] == "lfs" {
+			hit = append(hit, toks[i])
+		}
+	}
+	return hit, true
+}
+
+// maxTrackedName bounds the unfinished record kept between writes; a record is
+// well under it (a path is under PATH_MAX, 4096 on the platforms that matter,
+// and the header is about 60 bytes), and a longer record is skipped whole rather
+// than grown.
 const maxTrackedName = 8 << 10
 
-// shareMatcher counts, per share, the NUL-separated paths written to it.
+// shareMatcher reads the NUL-separated records of "ls-tree -r -z" written to it
+// ("<mode> SP <type> SP <oid> TAB <path>") and counts, per share, the files at
+// or under it. A gitlink (a submodule, mode 160000) is never a file; a share
+// that is one or holds one is blocked, as the copy is made without submodules
+// and lacks it.
 type shareMatcher struct {
-	shares []string
-	want   []string // shares, folded when fold
-	counts []int
-	fold   bool
-	rest   []byte // the unfinished last record
-	skip   bool   // the current record outgrew maxTrackedName: drop it
+	shares     []string
+	want       []string // shares, folded when fold
+	counts     []int
+	blocked    []bool // the share is, or holds, a gitlink or an LFS file
+	unverified []bool // collect ran out of room before every file of it was kept
+	fold       bool
+	rest       []byte // the unfinished last record
+	skip       bool   // the current record outgrew maxTrackedName: drop it
+
+	collect   bool     // keep the matched file paths for the LFS check
+	paths     []string // matched file paths, as written, once each
+	pathBytes int
+}
+
+func newShareMatcher(shares []string, fold bool) *shareMatcher {
+	m := &shareMatcher{
+		shares: shares, fold: fold,
+		want:       make([]string, len(shares)),
+		counts:     make([]int, len(shares)),
+		blocked:    make([]bool, len(shares)),
+		unverified: make([]bool, len(shares)),
+	}
+	for i, s := range shares {
+		m.want[i] = m.norm(s)
+	}
+	return m
 }
 
 func (m *shareMatcher) norm(s string) string {
@@ -125,14 +203,57 @@ func (m *shareMatcher) flush() {
 	m.rest, m.skip = nil, false
 }
 
-func (m *shareMatcher) match(f string) {
-	if f == "" {
+// shareUnder is whether path f (already normalised) is the share want or lies under it.
+func shareUnder(f, want string) bool {
+	return f == want || strings.HasPrefix(f, want+"/")
+}
+
+// match takes one ls-tree record.
+func (m *shareMatcher) match(rec string) {
+	tab := strings.IndexByte(rec, '\t')
+	if tab < 0 {
 		return
 	}
-	f = m.norm(f)
+	hdr, path := rec[:tab], rec[tab+1:]
+	if path == "" {
+		return
+	}
+	gitlink := false
+	if f := strings.Fields(hdr); len(f) >= 2 {
+		gitlink = f[0] == "160000" || f[1] == "commit"
+	}
+	f := m.norm(path)
+	if gitlink {
+		m.block(path)
+		return
+	}
+	kept := false
 	for i, s := range m.want {
-		if f == s || strings.HasPrefix(f, s+"/") {
-			m.counts[i]++
+		if !shareUnder(f, s) {
+			continue
+		}
+		m.counts[i]++
+		if !m.collect {
+			continue
+		}
+		if len(m.paths) >= maxLFSPaths || m.pathBytes+len(path)+1 > maxLFSPathBytes {
+			m.unverified[i] = true
+			continue
+		}
+		if !kept {
+			m.paths = append(m.paths, path)
+			m.pathBytes += len(path) + 1
+			kept = true
+		}
+	}
+}
+
+// block marks every share that is path or holds it.
+func (m *shareMatcher) block(path string) {
+	f := m.norm(path)
+	for i, s := range m.want {
+		if shareUnder(f, s) {
+			m.blocked[i] = true
 		}
 	}
 }

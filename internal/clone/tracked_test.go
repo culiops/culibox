@@ -173,8 +173,8 @@ func TestTrackedSharesWithoutStreaming(t *testing.T) {
 }
 
 func TestShareMatcherSplitWrites(t *testing.T) {
-	m := &shareMatcher{shares: []string{"docs"}, want: []string{"docs"}, counts: make([]int, 1)}
-	for _, p := range []string{"do", "cs/a.md\x00do", "cs/b", ".md\x00docsx/c\x00", "docs/tail"} {
+	m := newShareMatcher([]string{"docs"}, false)
+	for _, p := range []string{"100644 blob 1\tdo", "cs/a.md\x00100644 blob 1\tdo", "cs/b", ".md\x00100644 blob 1\tdocsx/c\x00", "100644 blob 1\tdocs/tail"} {
 		m.Write([]byte(p))
 	}
 	m.flush()
@@ -184,15 +184,16 @@ func TestShareMatcherSplitWrites(t *testing.T) {
 }
 
 func TestShareMatcherDropsOverlongRecord(t *testing.T) {
-	m := &shareMatcher{shares: []string{"docs"}, want: []string{"docs"}, counts: make([]int, 1)}
+	m := newShareMatcher([]string{"docs"}, false)
+	const hdr = "100644 blob 1\tdocs/"
 	long := make([]byte, maxTrackedName+10)
-	copy(long, "docs/")
-	for i := 5; i < len(long); i++ {
+	copy(long, hdr)
+	for i := len(hdr); i < len(long); i++ {
 		long[i] = 'x'
 	}
 	m.Write(long[:maxTrackedName-1])
 	m.Write(long[maxTrackedName-1:])
-	m.Write([]byte("\x00docs/ok\x00"))
+	m.Write([]byte("\x00100644 blob 1\tdocs/ok\x00"))
 	m.flush()
 	if m.counts[0] != 1 {
 		t.Errorf("count = %d, want 1 (the long record dropped, the next kept)", m.counts[0])
@@ -200,9 +201,9 @@ func TestShareMatcherDropsOverlongRecord(t *testing.T) {
 }
 
 func TestShareMatcherDropsOverlongRecordWrittenWhole(t *testing.T) {
-	m := &shareMatcher{shares: []string{"docs"}, want: []string{"docs"}, counts: make([]int, 1)}
-	long := append([]byte("docs/"), bytes.Repeat([]byte{'x'}, maxTrackedName)...)
-	m.Write(append(long, "\x00docs/ok\x00"...))
+	m := newShareMatcher([]string{"docs"}, false)
+	long := append([]byte("100644 blob 1\tdocs/"), bytes.Repeat([]byte{'x'}, maxTrackedName)...)
+	m.Write(append(long, "\x00100644 blob 1\tdocs/ok\x00"...))
 	m.flush()
 	if m.counts[0] != 1 {
 		t.Errorf("count = %d, want 1 (the long record dropped, the next kept)", m.counts[0])
@@ -222,5 +223,30 @@ func TestTrackedSharesNoShares(t *testing.T) {
 		if got != nil || err != nil {
 			t.Errorf("got %v, %v; want nil, nil", got, err)
 		}
+	}
+}
+
+func TestShareMatcherGitlinkRecord(t *testing.T) {
+	m := newShareMatcher([]string{"vendor/lib", "vendor", "vendor/README", "other"}, false)
+	m.Write([]byte("100644 blob 1\tvendor/README\x00160000 commit 2\tvendor/lib\x00100644 blob 3\tother/a\x00"))
+	m.flush()
+	if want := []bool{true, true, false, false}; !reflect.DeepEqual(m.blocked, want) {
+		t.Errorf("blocked = %v, want %v", m.blocked, want)
+	}
+	// the gitlink is never a file
+	if want := []int{0, 1, 1, 1}; !reflect.DeepEqual(m.counts, want) {
+		t.Errorf("counts = %v, want %v", m.counts, want)
+	}
+}
+
+func TestShareMatcherPathBoundMarksUnverified(t *testing.T) {
+	m := newShareMatcher([]string{"docs", "other"}, false)
+	m.collect = true
+	for i := 0; i < maxLFSPaths; i++ {
+		m.paths = append(m.paths, "x")
+	}
+	m.Write([]byte("100644 blob 1\tdocs/a.md\x00"))
+	if want := []bool{true, false}; !reflect.DeepEqual(m.unverified, want) {
+		t.Errorf("unverified = %v, want %v", m.unverified, want)
 	}
 }
