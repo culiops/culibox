@@ -105,6 +105,8 @@ func (m *shareMatcher) Write(p []byte) (int, error) {
 		switch {
 		case m.skip:
 			m.skip = false
+		case len(m.rest)+i > maxTrackedName:
+			// too long, whole or split across writes: dropped the same way
 		case len(m.rest) > 0:
 			m.match(string(append(m.rest, rec...)))
 		default:

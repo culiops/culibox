@@ -1,6 +1,7 @@
 package clone
 
 import (
+	"bytes"
 	"context"
 	"os"
 	"path/filepath"
@@ -56,9 +57,19 @@ func TestTrackedSharesFileAndFolder(t *testing.T) {
 		t.Errorf("got %v, want %v", got, want)
 	}
 	// hardened and clean-env, like every host git call
+	if len(g.calls) == 0 {
+		t.Fatal("no git call recorded")
+	}
+	prefix := hardened()
 	for _, c := range g.calls {
 		if c.dir != of {
 			t.Errorf("git call %v ran in %q", c.args, c.dir)
+		}
+		if len(c.args) < len(prefix) || !reflect.DeepEqual(c.args[:len(prefix)], prefix) {
+			t.Errorf("git call %v does not start with the hardened flags %v", c.args, prefix)
+		}
+		if !reflect.DeepEqual(c.env, CleanEnv()) {
+			t.Errorf("git call %v ran with env %v, want CleanEnv()", c.args, c.env)
 		}
 	}
 }
@@ -182,6 +193,16 @@ func TestShareMatcherDropsOverlongRecord(t *testing.T) {
 	m.Write(long[:maxTrackedName-1])
 	m.Write(long[maxTrackedName-1:])
 	m.Write([]byte("\x00docs/ok\x00"))
+	m.flush()
+	if m.counts[0] != 1 {
+		t.Errorf("count = %d, want 1 (the long record dropped, the next kept)", m.counts[0])
+	}
+}
+
+func TestShareMatcherDropsOverlongRecordWrittenWhole(t *testing.T) {
+	m := &shareMatcher{shares: []string{"docs"}, want: []string{"docs"}, counts: make([]int, 1)}
+	long := append([]byte("docs/"), bytes.Repeat([]byte{'x'}, maxTrackedName)...)
+	m.Write(append(long, "\x00docs/ok\x00"...))
 	m.flush()
 	if m.counts[0] != 1 {
 		t.Errorf("count = %d, want 1 (the long record dropped, the next kept)", m.counts[0])
