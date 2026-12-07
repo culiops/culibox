@@ -128,6 +128,16 @@ func (m *shareMatcher) inCopy(name string, b *verifyBudget) bool {
 	if m.copy == nil {
 		return true
 	}
+	// os.Root follows a symlink that stays inside the copy; HEAD's folders are
+	// real folders, so every folder on the way must be one.
+	for i := 0; i < len(name); i++ {
+		if name[i] != '/' {
+			continue
+		}
+		if st, err := m.copy.Lstat(name[:i]); err != nil || !st.IsDir() || st.Mode()&fs.ModeSymlink != 0 {
+			return false
+		}
+	}
 	fi, err := m.copy.Lstat(name)
 	if err != nil {
 		return false

@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"syscall"
 	"testing"
+	"time"
 )
 
 // The host review's example (#410): a folder share that holds a tracked file and
@@ -327,5 +328,79 @@ func TestTrackedSharesExistingCopyMustHoldEveryFile(t *testing.T) {
 	writeTracked(t, filepath.Dir(file), "file", "f")
 	if got, err := TrackedShares(ctx, g, of, file, []string{"docs"}, false); err == nil && len(got) != 0 {
 		t.Errorf("copy is a file: got %v; want an error or empty", got)
+	}
+}
+
+// The copy folder gets create.go's guards before it is read (#410 security
+// review): a copy that is a symlink (here to the repo, which would name every
+// share), a symlink above it, or a FIFO in its place names nothing, and the FIFO
+// does not hang the call.
+func TestTrackedSharesCopyGuards(t *testing.T) {
+	g := newRec(t)
+	of := trackedRepo(t, map[string]string{"CLAUDE.md": "c", "docs/x.md": "x"})
+	ctx := context.Background()
+	shares := []string{"CLAUDE.md", "docs"}
+	base := t.TempDir()
+
+	link := filepath.Join(base, "copy-link")
+	if err := os.Symlink(of, link); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := TrackedShares(ctx, g, of, link, shares, false); err == nil || len(got) != 0 {
+		t.Errorf("copy is a symlink to the repo: got %v, %v; want a refusal", got, err)
+	}
+
+	realParent := filepath.Join(base, "real")
+	if err := os.MkdirAll(filepath.Join(realParent, "copy"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(realParent, filepath.Join(base, "via")); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := TrackedShares(ctx, g, of, filepath.Join(base, "via", "copy"), shares, false); err == nil || len(got) != 0 {
+		t.Errorf("a symlink above the copy: got %v, %v; want a refusal", got, err)
+	}
+
+	fifo := filepath.Join(base, "fifo")
+	if err := syscall.Mkfifo(fifo, 0o644); err != nil {
+		t.Skipf("mkfifo: %v", err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		got, err := TrackedShares(ctx, g, of, fifo, shares, false)
+		if len(got) != 0 {
+			t.Errorf("copy is a FIFO: got %v; want nothing named", got)
+		}
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Error("copy is a FIFO: no refusal")
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("a FIFO in the copy's place hung the call")
+	}
+}
+
+// A folder of the copy that is a symlink (even to a folder with the same
+// files) is not HEAD's tree: the share is not named.
+func TestTrackedSharesCopyFolderSymlinkIsNotNamed(t *testing.T) {
+	g := newRec(t)
+	of := trackedRepo(t, map[string]string{"docs/x.md": "x", "keep/k.md": "k"})
+	dir := filepath.Join(t.TempDir(), "copy")
+	fixtureGit(t, filepath.Dir(dir), "clone", "-q", of, dir)
+	if err := os.Rename(filepath.Join(dir, "docs"), filepath.Join(dir, "elsewhere")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("elsewhere", filepath.Join(dir, "docs")); err != nil {
+		t.Fatal(err)
+	}
+	got, err := TrackedShares(context.Background(), g, of, dir, []string{"docs", "keep"}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []TrackedShare{{"keep", 1}}; !reflect.DeepEqual(got, want) {
+		t.Errorf("got %v, want %v", got, want)
 	}
 }

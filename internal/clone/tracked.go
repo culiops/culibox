@@ -8,6 +8,8 @@ import (
 	"io/fs"
 	"os"
 	"strings"
+
+	"github.com/culiops/culibox/internal/config"
 )
 
 // TrackedShare is one clone_share entry that the repo's HEAD already tracks.
@@ -89,16 +91,13 @@ func TrackedShares(ctx context.Context, g Git, of, dir string, shares []string, 
 		return nil, fmt.Errorf("opening %s: %w", of, err)
 	}
 	defer root.Close()
-	switch _, err := os.Lstat(dir); {
-	case err == nil:
-		cp, err := os.OpenRoot(dir)
-		if err != nil {
-			return nil, fmt.Errorf("opening the copy %s: %w", dir, err)
-		}
+	cp, err := openCopy(of, dir)
+	if err != nil {
+		return nil, err
+	}
+	if cp != nil {
 		defer cp.Close()
 		m.copy = cp
-	case !errors.Is(err, fs.ErrNotExist):
-		return nil, fmt.Errorf("reading the copy %s: %w", dir, err)
 	}
 	b := &verifyBudget{entries: maxVerifyEntries, bytes: maxVerifyBytes}
 	var res []TrackedShare
@@ -321,4 +320,42 @@ func (m *shareMatcher) keepHead(f string, e headEntry) {
 		e = headEntry{ambiguous: true}
 	}
 	m.heads[f] = e
+}
+
+// openCopy opens the copy dir for copyHolds; nil and no error when it does not
+// exist yet. A box can write the copy, and another box may write above it, so
+// it gets create.go's guards before it is read: no symlink in its parent chain
+// (checkParents), and dir itself a real folder, not a symlink. The open never
+// blocks on a FIFO swapped in (the trailing slash makes os.Root refuse a
+// non-folder before it opens it), and what opened must be the folder Lstat'd,
+// and not the repo itself (a copy that is the repo would name every share).
+func openCopy(of, dir string) (*os.Root, error) {
+	if err := checkParents(config.Clone{Dir: dir}); err != nil {
+		return nil, err
+	}
+	st, err := os.Lstat(dir)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return nil, nil
+	case err != nil:
+		return nil, fmt.Errorf("reading the copy %s: %w", dir, err)
+	case st.Mode()&fs.ModeSymlink != 0 || !st.IsDir():
+		return nil, fmt.Errorf("the copy %s is not a real folder", dir)
+	}
+	slash, err := os.OpenRoot("/")
+	if err != nil {
+		return nil, err
+	}
+	defer slash.Close()
+	cp, err := slash.OpenRoot(strings.TrimPrefix(dir, "/") + "/")
+	if err != nil {
+		return nil, fmt.Errorf("opening the copy %s: %w", dir, err)
+	}
+	got, err := cp.Stat(".")
+	ofSt, oerr := os.Stat(of)
+	if err != nil || oerr != nil || !os.SameFile(got, st) || os.SameFile(got, ofSt) {
+		cp.Close()
+		return nil, fmt.Errorf("the copy %s changed while it was opened, or is the repo", dir)
+	}
+	return cp, nil
 }
