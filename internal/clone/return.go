@@ -47,14 +47,16 @@ const (
 // (--untracked-files=all: every untracked file, not each directory once). A
 // failed or timed-out status prints no separator, so the count is unknown and
 // the listing still succeeds: the branches come home. Nor does a copy that
-// fails (a full tmpfs in the spawn pass, where the listing goes to a file): a
-// torn status reads as a floor. The status file is removed once copied, so the
-// tmpfs has the room back. GIT_OPTIONAL_LOCKS=0 on both git calls keeps status
+// fails (a full tmpfs in the spawn pass, where the listing goes to a file): it
+// frees the status file first, then prints one byte with no newline, so the
+// last line is torn and the host marks the count as cut (a floor), never as a
+// clean tree. The status file is removed once copied, so the tmpfs has the
+// room back. GIT_OPTIONAL_LOCKS=0 on both git calls keeps status
 // from refreshing the index of a clone it only reads, also where the clone is
 // mounted read-write (the spawn pass).
 var listCommands = `GIT_OPTIONAL_LOCKS=0 git -C "$1" -c core.hooksPath=/dev/null -c core.fsmonitor=false for-each-ref --format='%(objectname) %(refname)' refs/heads/
 if GIT_OPTIONAL_LOCKS=0 timeout 10 git -C "$1" -c core.hooksPath=/dev/null -c core.fsmonitor=false -c core.untrackedCache=false status --porcelain=v1 --untracked-files=all > "$HOME/culibox-status"; then
-{ echo '` + statusSep + `'; head -c ` + strconv.Itoa(maxListBytes+1) + ` "$HOME/culibox-status"; } || :
+{ echo '` + statusSep + `'; head -c ` + strconv.Itoa(maxListBytes+1) + ` "$HOME/culibox-status"; } || { rm -f "$HOME/culibox-status"; printf '#'; } || :
 fi
 rm -f "$HOME/culibox-status"
 `

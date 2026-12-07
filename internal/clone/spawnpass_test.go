@@ -69,7 +69,7 @@ func TestSpawnPassArgsAreRefreshArgsButTheScript(t *testing.T) {
 		}
 	}
 	// The status copy cannot fail the listing, and its file is gone after.
-	for _, w := range []string{`head -c 65537 "$HOME/culibox-status"; } || :`, `rm -f "$HOME/culibox-status"`} {
+	for _, w := range []string{`head -c 65537 "$HOME/culibox-status"; } || { rm -f "$HOME/culibox-status"; printf '#'; } || :`, `rm -f "$HOME/culibox-status"`} {
 		if !strings.Contains(listCommands, w) {
 			t.Errorf("listCommands lacks %q:\n%s", w, listCommands)
 		}
@@ -545,6 +545,10 @@ func TestReturnAndRefreshReadsTheFrame(t *testing.T) {
 		for _, tc := range []struct{ tail, want string }{
 			{"", "exit status 3"},
 			{"warning: x\nfatal: boom\x1b[2J\n", "exit status 3: warning: x?fatal: boom?[2J"},
+			// Many warnings before the fatal line: the end is kept, as the
+			// listing container's error kept it.
+			{strings.Repeat("warning: ignoring broken ref\n", 30) + "fatal: the end\n", "exit status 3: " +
+				tailRunes(strings.Repeat("warning: ignoring broken ref?", 30)+"fatal: the end", maxErrRunes)},
 		} {
 			d.out, d.err = frame(3, tc.tail, report), nil
 			ret, ref := ReturnAndRefresh(context.Background(), time.Minute, x.rec, d, rr, x.req)
@@ -778,6 +782,9 @@ func TestSpawnPassStatusCopyIsBestEffort(t *testing.T) {
 		commitIn(t, dir, "feat.txt")
 		return ofRev(t, of, "main")
 	})
+	if os.Geteuid() == 0 {
+		t.Skip("root reads a mode 0200 file: the copy would not fail")
+	}
 	// A status file the copy cannot read: status still writes it, head fails.
 	home := b.dock.script.home
 	if err := os.WriteFile(filepath.Join(home, "culibox-status"), nil, 0o200); err != nil {
@@ -786,6 +793,10 @@ func TestSpawnPassStatusCopyIsBestEffort(t *testing.T) {
 	ret, ref := ReturnAndRefresh(context.Background(), time.Minute, b.rec, b.dock, b.rr, b.fr)
 	if ret.Error != "" || !slices.Equal(ret.Home, []string{"box/feat"}) || !ref.Refreshed {
 		t.Errorf("ret = %+v\nref = %+v; want the branch home and the refresh done", ret, ref)
+	}
+	// The count is not known: a failed copy reads as cut, never as a clean tree.
+	if !ret.UncommittedCut {
+		t.Errorf("UncommittedCut = false after a failed status copy (Uncommitted %v)", ret.Uncommitted)
 	}
 	for _, f := range []string{"culibox-status", "culibox-list", "culibox-list-err"} {
 		if _, err := os.Lstat(filepath.Join(home, f)); err == nil {

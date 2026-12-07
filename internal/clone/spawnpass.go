@@ -161,7 +161,9 @@ func ReturnAndRefresh(ctx context.Context, returnBudget time.Duration, g Git, d 
 	case po.rc != 0:
 		// The body is the listing's stderr: git's own words, sanitized by the return.
 		listErr = fmt.Errorf("exit status %d", po.rc)
-		if words := strings.TrimSpace(po.list); words != "" {
+		// The end of stderr carries git's fatal line: keep the end, as the old
+		// container error did.
+		if words := tailRunes(strings.TrimSpace(po.list), maxErrRunes); words != "" {
 			listErr = fmt.Errorf("%w: %s", listErr, words)
 		}
 	}
