@@ -3,7 +3,9 @@ package clone
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"strings"
 )
@@ -28,7 +30,13 @@ type TrackedShare struct {
 // lower-cased, for a copy location whose file system folds case. git runs as in
 // treeBytes: hardened, with the clean environment, and the listing is read as
 // it streams (-z: no quoting of odd names, no glob).
-func TrackedShares(ctx context.Context, g Git, of string, shares []string, fold bool) ([]TrackedShare, error) {
+//
+// dir is the copy (clone's default_cwd). HEAD is what the copy holds only when
+// it is made: later starts move the copy's base branch only by fast-forward,
+// and a box branch not at all. So once dir exists, a share is named only when
+// the copy also holds every file the host share shows (copyHolds reads it as
+// it reads the host: os.Root, no git). A missing dir is a copy not made yet.
+func TrackedShares(ctx context.Context, g Git, of, dir string, shares []string, fold bool) ([]TrackedShare, error) {
 	if len(shares) == 0 {
 		return nil, nil
 	}
@@ -81,6 +89,17 @@ func TrackedShares(ctx context.Context, g Git, of string, shares []string, fold 
 		return nil, fmt.Errorf("opening %s: %w", of, err)
 	}
 	defer root.Close()
+	switch _, err := os.Lstat(dir); {
+	case err == nil:
+		cp, err := os.OpenRoot(dir)
+		if err != nil {
+			return nil, fmt.Errorf("opening the copy %s: %w", dir, err)
+		}
+		defer cp.Close()
+		m.copy = cp
+	case !errors.Is(err, fs.ErrNotExist):
+		return nil, fmt.Errorf("reading the copy %s: %w", dir, err)
+	}
 	b := &verifyBudget{entries: maxVerifyEntries, bytes: maxVerifyBytes}
 	var res []TrackedShare
 	for i, n := range m.counts {
@@ -161,6 +180,9 @@ type shareMatcher struct {
 	// heads holds, by normalised path, HEAD's mode and blob id of each kept
 	// path, for copyHolds. A path that two tracked names fold to is ambiguous.
 	heads map[string]headEntry
+	// copy is the copy's folder when it exists: copyHolds checks each file
+	// there too.
+	copy *os.Root
 }
 
 // headEntry is one tracked path's ls-tree mode and object id.

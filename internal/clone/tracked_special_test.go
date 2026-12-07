@@ -20,7 +20,7 @@ func submoduleRepo(t *testing.T) string {
 func TestTrackedSharesSubmoduleIsNotNamed(t *testing.T) {
 	g := newRec(t)
 	of := submoduleRepo(t)
-	got, err := TrackedShares(context.Background(), g, of, []string{"vendor/lib", "vendor", "vendor/README", "CLAUDE.md", "docs"}, false)
+	got, err := TrackedShares(context.Background(), g, of, testNoCopy, []string{"vendor/lib", "vendor", "vendor/README", "CLAUDE.md", "docs"}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -56,7 +56,7 @@ func TestTrackedSharesLFSIsNotNamed(t *testing.T) {
 		t.Skip("no git on PATH")
 	}
 	of := lfsRepo(t)
-	got, err := TrackedShares(context.Background(), g, of, []string{"assets", "assets/img", "assets/logo.png", "CLAUDE.md", "docs"}, false)
+	got, err := TrackedShares(context.Background(), g, of, testNoCopy, []string{"assets", "assets/img", "assets/logo.png", "CLAUDE.md", "docs"}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -78,7 +78,7 @@ func TestTrackedSharesFilterCheckNeedsStdinGit(t *testing.T) {
 	// named rather than a possibly false one.
 	g := newRec(t)
 	of := lfsRepo(t)
-	got, err := TrackedShares(context.Background(), noStdinGit{g}, of, []string{"CLAUDE.md", "assets"}, false)
+	got, err := TrackedShares(context.Background(), noStdinGit{g}, of, testNoCopy, []string{"CLAUDE.md", "assets"}, false)
 	if err != nil || got != nil {
 		t.Errorf("got %v, %v; want nil, nil", got, err)
 	}
@@ -99,7 +99,7 @@ func TestTrackedSharesNestedAttributesAndAnyFilter(t *testing.T) {
 	writeTracked(t, of, "CLAUDE.md", "c")
 	fixtureGit(t, of, "add", "-A")
 	fixtureGit(t, of, "commit", "-q", "-m", "c")
-	got, err := TrackedShares(context.Background(), g, of, []string{"sub", "sub/b.txt", "secret", "plain", "CLAUDE.md"}, false)
+	got, err := TrackedShares(context.Background(), g, of, testNoCopy, []string{"sub", "sub/b.txt", "secret", "plain", "CLAUDE.md"}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -118,7 +118,7 @@ func TestTrackedSharesInfoAttributes(t *testing.T) {
 	}
 	of := trackedRepo(t, map[string]string{"x/a": "a", "CLAUDE.md": "c"})
 	writeTracked(t, of, ".git/info/attributes", "x/** filter=git-crypt\n")
-	got, err := TrackedShares(context.Background(), g, of, []string{"x", "CLAUDE.md"}, false)
+	got, err := TrackedShares(context.Background(), g, of, testNoCopy, []string{"x", "CLAUDE.md"}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -130,7 +130,7 @@ func TestTrackedSharesInfoAttributes(t *testing.T) {
 func TestTrackedSharesNoAttributesNamesThem(t *testing.T) {
 	g := newRec(t)
 	of := trackedRepo(t, map[string]string{"CLAUDE.md": "c"})
-	got, err := TrackedShares(context.Background(), g, of, []string{"CLAUDE.md"}, false)
+	got, err := TrackedShares(context.Background(), g, of, testNoCopy, []string{"CLAUDE.md"}, false)
 	if err != nil || !reflect.DeepEqual(got, []TrackedShare{{"CLAUDE.md", 1}}) {
 		t.Errorf("got %v, %v", got, err)
 	}
@@ -139,7 +139,7 @@ func TestTrackedSharesNoAttributesNamesThem(t *testing.T) {
 func TestTrackedSharesNoMatchRunsNoAttrCheck(t *testing.T) {
 	g := newRec(t)
 	of := trackedRepo(t, map[string]string{"CLAUDE.md": "c"})
-	if _, err := TrackedShares(context.Background(), g, of, []string{"missing"}, false); err != nil {
+	if _, err := TrackedShares(context.Background(), g, of, testNoCopy, []string{"missing"}, false); err != nil {
 		t.Fatal(err)
 	}
 	for _, c := range g.calls {

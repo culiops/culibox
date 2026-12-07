@@ -93,7 +93,7 @@ func (s *Server) handleCloneEstimate(w http.ResponseWriter, r *http.Request) {
 
 // handleCloneTrackedShares is GET /api/clone/tracked-shares?profile=<name>: the
 // clone_share paths of the stored profile that its repo already tracks (#410).
-// The repo and the shares come from the stored profile, never from the query,
+// The repo, the copy and the shares come from the stored profile, never from the query,
 // so the page cannot point host git at a repo of its choosing. The reply is
 // {"tracked": [...]}, an array even when empty. The line it feeds is a hint, so
 // a failure is logged and answers the same empty array.
@@ -134,7 +134,7 @@ func (s *Server) handleCloneTrackedShares(w http.ResponseWriter, r *http.Request
 	case c != nil && len(c.Shares) > 0:
 		ctx, cancel := context.WithTimeout(r.Context(), estimateTimeout)
 		defer cancel()
-		got, err := s.CloneTrackedShares(ctx, c.Of, c.Shares)
+		got, err := s.CloneTrackedShares(ctx, c.Of, c.Dir, c.Shares)
 		if err != nil {
 			log.Printf("tracked shares of %s: %v", name, err)
 		} else if got != nil {

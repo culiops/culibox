@@ -55,7 +55,7 @@ func (m *shareMatcher) copyHolds(ctx context.Context, root *os.Root, share strin
 	}
 	switch {
 	case fi.Mode().IsRegular():
-		return m.sameFile(root, name, fi, b)
+		return m.sameFile(root, name, fi, b) && m.inCopy(name, b)
 	case !fi.IsDir():
 		return false
 	}
@@ -100,11 +100,11 @@ func (m *shareMatcher) walkDir(ctx context.Context, root *os.Root, d *os.File, d
 			case mode.IsDir():
 				*dirs = append(*dirs, child)
 			case mode.IsRegular():
-				if !m.sameFile(root, child, fi, b) {
+				if !m.sameFile(root, child, fi, b) || !m.inCopy(child, b) {
 					return false
 				}
 			case mode&fs.ModeSymlink != 0:
-				if !m.sameLink(root, child) {
+				if !m.sameLink(root, child) || !m.inCopy(child, b) {
 					return false
 				}
 			default:
@@ -118,6 +118,27 @@ func (m *shareMatcher) walkDir(ctx context.Context, root *os.Root, d *os.File, d
 			return false
 		}
 	}
+}
+
+// inCopy is whether the copy, when it exists, holds HEAD's version of name
+// (a file or symlink the host share shows and that matched HEAD there): the
+// same kind, content and execute bit. With no copy yet, the copy will be HEAD.
+// The copy is box-written: it is only read, through os.Root, as the host is.
+func (m *shareMatcher) inCopy(name string, b *verifyBudget) bool {
+	if m.copy == nil {
+		return true
+	}
+	fi, err := m.copy.Lstat(name)
+	if err != nil {
+		return false
+	}
+	switch mode := fi.Mode(); {
+	case mode.IsRegular():
+		return m.sameFile(m.copy, name, fi, b)
+	case mode&fs.ModeSymlink != 0:
+		return m.sameLink(m.copy, name)
+	}
+	return false
 }
 
 // resolve gives the name of share in root as the host spells it. Without fold

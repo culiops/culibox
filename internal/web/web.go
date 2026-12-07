@@ -125,7 +125,7 @@ type Server struct {
 	// CloneTrackedShares says which of a profile's clone_share paths its repo
 	// already tracks (GET /api/clone/tracked-shares). Like CloneEstimate it must
 	// refuse a repo a box owns before any git runs there.
-	CloneTrackedShares func(ctx context.Context, of string, shares []string) ([]clone.TrackedShare, error)
+	CloneTrackedShares func(ctx context.Context, of, dir string, shares []string) ([]clone.TrackedShare, error)
 	// ShellProfile is the profile the UI's quick-shell (+sh) button spawns —
 	// the auto-detected $SHELL seed, or the user's own profile for that binary.
 	// Empty → the UI offers no quick shell.

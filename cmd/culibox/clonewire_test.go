@@ -2692,7 +2692,7 @@ func TestTrackedSharesHookSkipsGitWhenBoxedInPlace(t *testing.T) {
 	h := testHooks(t, noClones)
 	h.boxed = reg
 	h.env = clone.Env{Git: gitMustNotRun{t}, Home: home}
-	got, err := h.TrackedShares(context.Background(), legacy, []string{"CLAUDE.md"})
+	got, err := h.TrackedShares(context.Background(), legacy, filepath.Join(home, "copy"), []string{"CLAUDE.md"})
 	if err != nil || got != nil {
 		t.Fatalf("TrackedShares of a folder boxed in place = %v, %v; want nil, nil and no git run", got, err)
 	}
@@ -2708,15 +2708,18 @@ func TestTrackedSharesHookRefusesBoxOwned(t *testing.T) {
 		return []config.Clone{{Of: filepath.Join(home, "repo"), Dir: otherClone}}
 	})
 	h.env = clone.Env{Git: gitMustNotRun{t}, Home: home}
-	_, err := h.TrackedShares(context.Background(), otherClone, []string{"CLAUDE.md"})
+	_, err := h.TrackedShares(context.Background(), otherClone, filepath.Join(home, "copy"), []string{"CLAUDE.md"})
 	if !errors.Is(err, box.ErrUnboxableWorkspace) || !strings.Contains(err.Error(), "is box-owned") {
 		t.Fatalf("TrackedShares of a box-owned repo = %v, want the box-owned refusal", err)
 	}
-	if _, err := h.TrackedShares(context.Background(), "relative", []string{"x"}); !errors.Is(err, box.ErrUnboxableWorkspace) {
+	if _, err := h.TrackedShares(context.Background(), "relative", filepath.Join(home, "copy"), []string{"x"}); !errors.Is(err, box.ErrUnboxableWorkspace) {
 		t.Errorf("a relative repo = %v, want ErrUnboxableWorkspace", err)
 	}
+	if _, err := h.TrackedShares(context.Background(), filepath.Join(home, "repo"), "copy", []string{"x"}); !errors.Is(err, box.ErrUnboxableWorkspace) {
+		t.Errorf("a relative copy = %v, want ErrUnboxableWorkspace", err)
+	}
 	h.unavailable = "no git"
-	if _, err := h.TrackedShares(context.Background(), filepath.Join(home, "repo"), []string{"x"}); !errors.Is(err, box.ErrBoxUnavailable) {
+	if _, err := h.TrackedShares(context.Background(), filepath.Join(home, "repo"), filepath.Join(home, "copy"), []string{"x"}); !errors.Is(err, box.ErrBoxUnavailable) {
 		t.Errorf("an unavailable clone mode = %v, want ErrBoxUnavailable", err)
 	}
 }
@@ -2744,14 +2747,14 @@ func TestTrackedSharesHookFold(t *testing.T) {
 	}
 	h := testHooks(t, noClones)
 	h.env = clone.Env{Git: g, Home: home}
-	got, err := h.TrackedShares(context.Background(), of, []string{"claude.md"})
+	got, err := h.TrackedShares(context.Background(), of, filepath.Join(home, "copy"), []string{"claude.md"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if want := runtime.GOOS == "darwin"; (len(got) == 1) != want {
 		t.Fatalf("TrackedShares(claude.md) on %s = %v; want a match only on darwin", runtime.GOOS, got)
 	}
-	got, err = h.TrackedShares(context.Background(), of, []string{"CLAUDE.md"})
+	got, err = h.TrackedShares(context.Background(), of, filepath.Join(home, "copy"), []string{"CLAUDE.md"})
 	if err != nil || len(got) != 1 || got[0].Files != 1 {
 		t.Fatalf("TrackedShares(CLAUDE.md) = %v, %v; want one entry with 1 file", got, err)
 	}

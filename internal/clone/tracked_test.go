@@ -49,7 +49,7 @@ func TestTrackedSharesFileAndFolder(t *testing.T) {
 		".gitignore":        "local/\n",
 	})
 	writeTracked(t, of, "local/k.txt", "k") // ignored, untracked
-	got, err := TrackedShares(context.Background(), g, of, []string{"CLAUDE.md", "docs/notes", "local", "missing"}, false)
+	got, err := TrackedShares(context.Background(), g, of, testNoCopy, []string{"CLAUDE.md", "docs/notes", "local", "missing"}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -78,7 +78,7 @@ func TestTrackedSharesFileAndFolder(t *testing.T) {
 func TestTrackedSharesOrderFollowsShares(t *testing.T) {
 	g := newRec(t)
 	of := trackedRepo(t, map[string]string{"a": "a", "b": "b"})
-	got, err := TrackedShares(context.Background(), g, of, []string{"b", "a"}, false)
+	got, err := TrackedShares(context.Background(), g, of, testNoCopy, []string{"b", "a"}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -91,7 +91,7 @@ func TestTrackedSharesOrderFollowsShares(t *testing.T) {
 func TestTrackedSharesComponentPrefix(t *testing.T) {
 	g := newRec(t)
 	of := trackedRepo(t, map[string]string{"docs/x.md": "x"})
-	got, err := TrackedShares(context.Background(), g, of, []string{"doc"}, false)
+	got, err := TrackedShares(context.Background(), g, of, testNoCopy, []string{"doc"}, false)
 	if err != nil || len(got) != 0 {
 		t.Errorf("got %v, %v; want empty", got, err)
 	}
@@ -101,11 +101,11 @@ func TestTrackedSharesFold(t *testing.T) {
 	g := newRec(t)
 	of := trackedRepo(t, map[string]string{"CLAUDE.md": "c", "docs/notes/a.md": "a"})
 	ctx := context.Background()
-	got, err := TrackedShares(ctx, g, of, []string{"claude.md"}, false)
+	got, err := TrackedShares(ctx, g, of, testNoCopy, []string{"claude.md"}, false)
 	if err != nil || len(got) != 0 {
 		t.Errorf("fold false: got %v, %v; want empty", got, err)
 	}
-	got, err = TrackedShares(ctx, g, of, []string{"claude.md", "Docs/Notes"}, true)
+	got, err = TrackedShares(ctx, g, of, testNoCopy, []string{"claude.md", "Docs/Notes"}, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -118,7 +118,7 @@ func TestTrackedSharesFold(t *testing.T) {
 func TestTrackedSharesNoCommit(t *testing.T) {
 	g := newRec(t)
 	of := trackedRepo(t, nil)
-	got, err := TrackedShares(context.Background(), g, of, []string{"a"}, false)
+	got, err := TrackedShares(context.Background(), g, of, testNoCopy, []string{"a"}, false)
 	if got != nil || err != nil {
 		t.Errorf("got %v, %v; want nil, nil", got, err)
 	}
@@ -128,7 +128,7 @@ func TestTrackedSharesOddNames(t *testing.T) {
 	g := newRec(t)
 	of := trackedRepo(t, map[string]string{"a b/é*.md": "x", "a b/plain": "y"})
 	ctx := context.Background()
-	got, err := TrackedShares(ctx, g, of, []string{"a b", "a b/é*.md", "a b/*"}, false)
+	got, err := TrackedShares(ctx, g, of, testNoCopy, []string{"a b", "a b/é*.md", "a b/*"}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -157,7 +157,7 @@ func TestTrackedSharesStreamsFromExecGit(t *testing.T) {
 	}
 	var _ StreamGit = g
 	of := trackedRepo(t, map[string]string{"docs/a.md": "a", "docs/b.md": "b", "a b/é*.md": "x"})
-	got, err := TrackedShares(context.Background(), g, of, []string{"docs", "a b"}, false)
+	got, err := TrackedShares(context.Background(), g, of, testNoCopy, []string{"docs", "a b"}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -169,7 +169,7 @@ func TestTrackedSharesStreamsFromExecGit(t *testing.T) {
 func TestTrackedSharesWithoutStreaming(t *testing.T) {
 	g := newRec(t)
 	of := trackedRepo(t, map[string]string{"docs/a.md": "a", "docs/b.md": "b"})
-	got, err := TrackedShares(context.Background(), runOnlyGit{g}, of, []string{"docs"}, false)
+	got, err := TrackedShares(context.Background(), runOnlyGit{g}, of, testNoCopy, []string{"docs"}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -225,7 +225,7 @@ func (f failGit) Run(context.Context, string, []string, ...string) ([]byte, erro
 
 func TestTrackedSharesNoShares(t *testing.T) {
 	for _, s := range [][]string{nil, {}} {
-		got, err := TrackedShares(context.Background(), failGit{t}, "/nowhere", s, false)
+		got, err := TrackedShares(context.Background(), failGit{t}, "/nowhere", testNoCopy, s, false)
 		if got != nil || err != nil {
 			t.Errorf("got %v, %v; want nil, nil", got, err)
 		}

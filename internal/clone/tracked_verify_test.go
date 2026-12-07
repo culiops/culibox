@@ -22,7 +22,7 @@ func TestTrackedSharesMixedFolderIsNotNamed(t *testing.T) {
 		".gitignore":            ".claude/settings.local.json\n",
 	})
 	writeTracked(t, of, ".claude/settings.local.json", `{"local":true}`)
-	got, err := TrackedShares(context.Background(), g, of, []string{".claude", "docs", ".claude/settings.json"}, false)
+	got, err := TrackedShares(context.Background(), g, of, testNoCopy, []string{".claude", "docs", ".claude/settings.json"}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -36,7 +36,7 @@ func TestTrackedSharesUntrackedFileIsNotNamed(t *testing.T) {
 	g := newRec(t)
 	of := trackedRepo(t, map[string]string{"docs/a.md": "a", "other/b.md": "b"})
 	writeTracked(t, of, "docs/deep/new.md", "n") // untracked, not ignored
-	got, err := TrackedShares(context.Background(), g, of, []string{"docs", "other"}, false)
+	got, err := TrackedShares(context.Background(), g, of, testNoCopy, []string{"docs", "other"}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -52,7 +52,7 @@ func TestTrackedSharesUncommittedEditIsNotNamed(t *testing.T) {
 	of := trackedRepo(t, map[string]string{"CLAUDE.md": "c", "docs/a.md": "a", "keep/k.md": "k"})
 	writeTracked(t, of, "CLAUDE.md", "c, edited")
 	writeTracked(t, of, "docs/a.md", "a, edited")
-	got, err := TrackedShares(context.Background(), g, of, []string{"CLAUDE.md", "docs", "keep"}, false)
+	got, err := TrackedShares(context.Background(), g, of, testNoCopy, []string{"CLAUDE.md", "docs", "keep"}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -69,7 +69,7 @@ func TestTrackedSharesDeletedTrackedFileStillNamed(t *testing.T) {
 	if err := os.Remove(filepath.Join(of, "docs/b.md")); err != nil {
 		t.Fatal(err)
 	}
-	got, err := TrackedShares(context.Background(), g, of, []string{"docs"}, false)
+	got, err := TrackedShares(context.Background(), g, of, testNoCopy, []string{"docs"}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -85,7 +85,7 @@ func TestTrackedSharesMissingOnHostIsNotNamed(t *testing.T) {
 	if err := os.Remove(filepath.Join(of, "CLAUDE.md")); err != nil {
 		t.Fatal(err)
 	}
-	got, err := TrackedShares(context.Background(), g, of, []string{"CLAUDE.md"}, false)
+	got, err := TrackedShares(context.Background(), g, of, testNoCopy, []string{"CLAUDE.md"}, false)
 	if err != nil || len(got) != 0 {
 		t.Errorf("got %v, %v; want empty", got, err)
 	}
@@ -109,7 +109,7 @@ func TestTrackedSharesSymlinks(t *testing.T) {
 	fixtureGit(t, of, "commit", "-q", "-m", "links")
 	link("x.md", "other/untracked-link")
 	ctx := context.Background()
-	got, err := TrackedShares(ctx, g, of, []string{"docs", "other", "LINK.md"}, false)
+	got, err := TrackedShares(ctx, g, of, testNoCopy, []string{"docs", "other", "LINK.md"}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -121,7 +121,7 @@ func TestTrackedSharesSymlinks(t *testing.T) {
 		t.Fatal(err)
 	}
 	link("../real.md", "docs/l.md")
-	got, err = TrackedShares(ctx, g, of, []string{"docs"}, false)
+	got, err = TrackedShares(ctx, g, of, testNoCopy, []string{"docs"}, false)
 	if err != nil || len(got) != 0 {
 		t.Errorf("changed link: got %v, %v; want empty", got, err)
 	}
@@ -135,7 +135,7 @@ func TestTrackedSharesFIFOIsNotNamed(t *testing.T) {
 	if err := syscall.Mkfifo(filepath.Join(of, "docs/pipe"), 0o644); err != nil {
 		t.Skipf("mkfifo: %v", err)
 	}
-	got, err := TrackedShares(context.Background(), g, of, []string{"docs"}, false)
+	got, err := TrackedShares(context.Background(), g, of, testNoCopy, []string{"docs"}, false)
 	if err != nil || len(got) != 0 {
 		t.Errorf("got %v, %v; want empty", got, err)
 	}
@@ -155,7 +155,7 @@ func TestTrackedSharesKindChangeIsNotNamed(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeTracked(t, of, "docs/l", "a.md") // same bytes as the link's target, but a file
-	got, err := TrackedShares(context.Background(), g, of, []string{"docs"}, false)
+	got, err := TrackedShares(context.Background(), g, of, testNoCopy, []string{"docs"}, false)
 	if err != nil || len(got) != 0 {
 		t.Errorf("got %v, %v; want empty", got, err)
 	}
@@ -247,7 +247,7 @@ func TestTrackedSharesUncommittedModeIsNotNamed(t *testing.T) {
 	if err := os.Chmod(filepath.Join(of, "scripts/run.sh"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	got, err := TrackedShares(context.Background(), g, of, []string{"scripts", "keep"}, false)
+	got, err := TrackedShares(context.Background(), g, of, testNoCopy, []string{"scripts", "keep"}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -257,7 +257,7 @@ func TestTrackedSharesUncommittedModeIsNotNamed(t *testing.T) {
 	if err := os.Chmod(filepath.Join(of, "keep/x"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	got, err = TrackedShares(context.Background(), g, of, []string{"keep"}, false)
+	got, err = TrackedShares(context.Background(), g, of, testNoCopy, []string{"keep"}, false)
 	if err != nil || len(got) != 0 {
 		t.Errorf("exec bit dropped: got %v, %v; want empty", got, err)
 	}
@@ -271,8 +271,61 @@ func TestTrackedSharesEmptySubfolderIsNotNamed(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(of, "docs/empty/deeper"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	got, err := TrackedShares(context.Background(), g, of, []string{"docs"}, false)
+	got, err := TrackedShares(context.Background(), g, of, testNoCopy, []string{"docs"}, false)
 	if err != nil || len(got) != 0 {
 		t.Errorf("got %v, %v; want empty", got, err)
+	}
+}
+
+// testNoCopy is a copy location that does not exist: a copy not made yet.
+const testNoCopy = "/nonexistent/culibox-test-copy-410"
+
+// Once the copy exists, HEAD is not what it holds: a later start moves only its
+// base branch, by fast-forward. A share is named only when the copy also holds
+// every file the host share shows (#410 rework, founder pick 2026-12-07).
+func TestTrackedSharesExistingCopyMustHoldEveryFile(t *testing.T) {
+	g := newRec(t)
+	of := trackedRepo(t, map[string]string{"CLAUDE.md": "c", ".claude/a.md": "a", "docs/x.md": "x"})
+	dir := filepath.Join(t.TempDir(), "copy")
+	fixtureGit(t, filepath.Dir(dir), "clone", "-q", of, dir)
+	// the host commits a new file after the copy was made
+	writeTracked(t, of, ".claude/b.md", "b")
+	fixtureGit(t, of, "add", "-A")
+	fixtureGit(t, of, "commit", "-q", "-m", "later")
+	// the copy changed CLAUDE.md on its own branch
+	writeTracked(t, dir, "CLAUDE.md", "box edit")
+	ctx := context.Background()
+	shares := []string{"CLAUDE.md", ".claude", "docs"}
+	got, err := TrackedShares(ctx, g, of, dir, shares, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []TrackedShare{{"docs", 1}}; !reflect.DeepEqual(got, want) {
+		t.Errorf("existing copy: got %v, want %v", got, want)
+	}
+	// no copy yet: HEAD is what it will hold
+	got, err = TrackedShares(ctx, g, of, filepath.Join(t.TempDir(), "not-yet"), shares, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []TrackedShare{{"CLAUDE.md", 1}, {".claude", 2}, {"docs", 1}}; !reflect.DeepEqual(got, want) {
+		t.Errorf("no copy: got %v, want %v", got, want)
+	}
+	// the copy's file swapped for a symlink to the host's: not HEAD's kind
+	if err := os.Remove(filepath.Join(dir, "docs/x.md")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(of, "docs/x.md"), filepath.Join(dir, "docs/x.md")); err != nil {
+		t.Fatal(err)
+	}
+	got, err = TrackedShares(ctx, g, of, dir, []string{"docs"}, false)
+	if err != nil || len(got) != 0 {
+		t.Errorf("copy holds a symlink: got %v, %v; want empty", got, err)
+	}
+	// a copy location that is not a folder cannot hold the share
+	file := filepath.Join(t.TempDir(), "file")
+	writeTracked(t, filepath.Dir(file), "file", "f")
+	if got, err := TrackedShares(ctx, g, of, file, []string{"docs"}, false); err == nil && len(got) != 0 {
+		t.Errorf("copy is a file: got %v; want an error or empty", got)
 	}
 }

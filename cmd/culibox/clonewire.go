@@ -357,13 +357,15 @@ func (h *cloneHooks) EstimateCopy(ctx context.Context, of, dir string) (clone.Es
 // (GET /api/clone/tracked-shares). of gets EstimateCopy's checks, in the same
 // order. A folder a box ever ran in (any in-place status but none) is not read:
 // its .git may be box-written, so the answer is nothing and no git runs. The
-// match folds case on macOS, where the copy's file system does.
-func (h *cloneHooks) TrackedShares(ctx context.Context, of string, shares []string) ([]clone.TrackedShare, error) {
+// match folds case on macOS, where the copy's file system does. dir is the
+// copy: once it exists, a share is named only when it holds the share's files
+// too (clone.TrackedShares).
+func (h *cloneHooks) TrackedShares(ctx context.Context, of, dir string, shares []string) ([]clone.TrackedShare, error) {
 	if h.unavailable != "" || h.env.Git == nil {
 		return nil, fmt.Errorf("%w: clone mode is unavailable (%s)", box.ErrBoxUnavailable, h.unavailable)
 	}
-	if !usableDir(of) {
-		return nil, fmt.Errorf("%w: the repo must be an absolute clean path", box.ErrUnboxableWorkspace)
+	if !usableDir(of) || !usableDir(dir) {
+		return nil, fmt.Errorf("%w: the repo and the copy must be absolute clean paths", box.ErrUnboxableWorkspace)
 	}
 	if err := h.checkOf(of); err != nil {
 		return nil, err
@@ -376,7 +378,7 @@ func (h *cloneHooks) TrackedShares(ctx context.Context, of string, shares []stri
 			return nil, nil
 		}
 	}
-	return clone.TrackedShares(ctx, h.env.Git, of, shares, runtime.GOOS == "darwin")
+	return clone.TrackedShares(ctx, h.env.Git, of, dir, shares, runtime.GOOS == "darwin")
 }
 
 // copyEstimate is the copy estimate of both the dialog (EstimateCopy) and the
@@ -957,7 +959,7 @@ func cloneEstimateFunc(h *cloneHooks) func(context.Context, string, string) (clo
 
 // cloneTrackedSharesFunc is the hooks' tracked-shares lookup for the web
 // server; nil when there are no hooks, which leaves the route unregistered.
-func cloneTrackedSharesFunc(h *cloneHooks) func(context.Context, string, []string) ([]clone.TrackedShare, error) {
+func cloneTrackedSharesFunc(h *cloneHooks) func(context.Context, string, string, []string) ([]clone.TrackedShare, error) {
 	if h == nil {
 		return nil
 	}
