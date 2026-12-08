@@ -36,8 +36,12 @@ type Report struct {
 	SetupLine  string `json:"setup_line,omitempty"`
 }
 
-// Checker asks GitHub once a day for the newest release, keeps the answer in a
-// cache file and serves it to Report. Report never touches the network.
+// Checker asks GitHub for the newest release, keeps the answer in a cache file and
+// serves it to Report. Report never touches the network.
+//
+// Schedule (see Run): a good answer is repeated Interval later, a failed attempt
+// Retry later, both by the wall clock Now, so at most one good ask a day and one
+// failed ask per Retry, also across a laptop's sleep.
 type Checker struct {
 	Current   string // the running version tag
 	Exe       string // the running binary, symlinks resolved
@@ -45,17 +49,21 @@ type Checker struct {
 	Release   bool   // the binary is a release build; false: no lookup, no upgrade
 	Lookup    func(context.Context) (Release, error)
 	Now       func() time.Time // time.Now when nil
-	Interval  time.Duration    // 24h in production
+	Interval  time.Duration    // spacing after a good lookup; 24h in production
+	Retry     time.Duration    // spacing after a failed attempt and the longest sleep; 0 is 1h
 	Logf      func(string, ...any)
 
-	mu      sync.Mutex
-	loaded  bool
-	latest  string
-	notes   string
-	checked int64 // Unix ms of the last good lookup; 0 when none
-	probed  bool
-	instOK  bool
-	instWhy string
+	mu       sync.Mutex
+	stepped  bool                                 // the first step (cache load, probe) is done
+	failedAt time.Time                            // the last failed attempt since the last good one; never saved
+	after    func(time.Duration) <-chan time.Time // test seam for Run's sleep; nil: a timer
+	loaded   bool
+	latest   string
+	notes    string
+	checked  int64 // Unix ms of the last good lookup; 0 when none
+	probed   bool
+	instOK   bool
+	instWhy  string
 }
 
 // cacheFile is the on-disk form of the last good answer.
@@ -78,41 +86,91 @@ func (c *Checker) logf(format string, a ...any) {
 	}
 }
 
-// Run loads the cache, looks up when the cache is missing or older than Interval,
-// then looks up again every Interval until ctx is done. A binary that is not a
-// release build does nothing.
+// Run loads the cache and looks up when it is missing or Interval old, then keeps
+// that schedule until ctx is done. A binary that is not a release build does
+// nothing.
+//
+// The schedule is by wall clock (Now), not by a timer's length: Go's monotonic
+// clock stops while a laptop sleeps, so one 24 h timer can stretch to days. Run
+// sleeps at most Retry at a time and re-reads the clock on every wake, so sleep
+// drift is bounded to Retry. A good lookup is repeated Interval after it (Now minus
+// the cached checked_ms); a failed one is repeated Retry after the attempt. The
+// time of the last failed attempt is kept in memory only. Report never looks up.
 func (c *Checker) Run(ctx context.Context) {
 	if !c.Release {
 		return
 	}
-	wait := c.start(ctx)
-	t := time.NewTimer(wait)
-	defer t.Stop()
 	for {
+		d := c.step(ctx)
+		var wake <-chan time.Time
+		var t *time.Timer
+		if c.after != nil {
+			wake = c.after(d)
+		} else {
+			t = time.NewTimer(d)
+			wake = t.C
+		}
 		select {
 		case <-ctx.Done():
+			if t != nil {
+				t.Stop()
+			}
 			return
-		case <-t.C:
-			c.lookup(ctx)
-			t.Reset(c.Interval)
+		case <-wake:
 		}
 	}
 }
 
-// start loads the cache and looks up now when it is missing, invalid or older than
-// Interval. It returns how long until the next lookup is due.
-func (c *Checker) start(ctx context.Context) time.Duration {
-	c.mu.Lock()
-	c.loadLocked()
-	age := c.now().Sub(time.UnixMilli(c.checked))
-	have := c.checked != 0
-	c.mu.Unlock()
-	c.probe()
-	if have && age >= 0 && age < c.Interval {
-		return c.Interval - age
+// retry is Retry, 1 h when unset.
+func (c *Checker) retry() time.Duration {
+	if c.Retry > 0 {
+		return c.Retry
 	}
-	c.lookup(ctx)
-	return c.Interval
+	return time.Hour
+}
+
+// untilDue is how long until the next lookup is due by the wall clock: 0 or less
+// when it is due now.
+func (c *Checker) untilDue() time.Duration {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	now := c.now()
+	var wait time.Duration // due now unless a good answer or a failed attempt says later
+	if c.checked != 0 {
+		age := now.Sub(time.UnixMilli(c.checked))
+		if age >= 0 { // a clock set back below the answer's time makes it due, not never
+			wait = c.Interval - age
+		}
+	}
+	if !c.failedAt.IsZero() {
+		if w := c.retry() - now.Sub(c.failedAt); w > wait {
+			wait = w
+		}
+	}
+	return wait
+}
+
+// step does what one wake of Run does: the first call loads the cache and probes
+// Installable; a lookup follows when one is due; it returns how long to sleep, at
+// most Retry.
+func (c *Checker) step(ctx context.Context) time.Duration {
+	c.mu.Lock()
+	first := !c.stepped
+	c.stepped = true
+	c.loadLocked()
+	c.mu.Unlock()
+	if first {
+		c.probe()
+	}
+	wait := c.untilDue()
+	if wait <= 0 {
+		c.lookup(ctx)
+		wait = c.untilDue()
+	}
+	if r := c.retry(); wait > r || wait <= 0 {
+		wait = r
+	}
+	return wait
 }
 
 // lookup asks once. A failure is logged and keeps the last good answer; the cache
@@ -121,10 +179,15 @@ func (c *Checker) lookup(ctx context.Context) {
 	c.probe()
 	rel, err := c.Lookup(ctx)
 	if err != nil {
+		if ctx.Err() != nil {
+			return // shutdown cut the lookup short: nothing to log, nothing to retry
+		}
+		c.failed()
 		c.logf("upgrade check: %v", err)
 		return
 	}
 	if !ValidTag(rel.Tag) {
+		c.failed()
 		c.logf("upgrade check: the lookup returned a tag that is not vX.Y.Z")
 		return
 	}
@@ -136,10 +199,18 @@ func (c *Checker) lookup(ctx context.Context) {
 	c.mu.Lock()
 	c.loaded = true
 	c.latest, c.notes, c.checked = rel.Tag, notes, ms
+	c.failedAt = time.Time{}
 	c.mu.Unlock()
 	if err := writeCache(c.CachePath, cacheFile{Latest: rel.Tag, NotesURL: notes, CheckedMs: ms}); err != nil {
 		c.logf("upgrade check: cache not saved: %v", err)
 	}
+}
+
+// failed records the time of a failed attempt, in memory only.
+func (c *Checker) failed() {
+	c.mu.Lock()
+	c.failedAt = c.now()
+	c.mu.Unlock()
 }
 
 // probe refreshes the cached answer of Installable (once per tick and at start, so
