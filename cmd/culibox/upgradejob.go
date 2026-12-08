@@ -49,6 +49,7 @@ type upgradeDeps struct {
 	exeSame func() bool               // false: the binary was replaced on disk since serve began
 	now     func() time.Time          // time.Now when nil
 	install installFunc
+	doctor  *postUpgradeDoctor // the doctor run after an upgrade restart; nil when none ran
 }
 
 // upgradeJobs runs the upgrade in a goroutine of this process, one at a time, and
@@ -82,8 +83,14 @@ func (j *upgradeJobs) Report() selfupgrade.Report {
 	return r
 }
 
-// DoctorFailures is empty until the post-upgrade doctor exists.
-func (j *upgradeJobs) DoctorFailures() []web.DoctorLine { return nil }
+// DoctorFailures is the FAIL rows of the doctor run once after an in-UI upgrade:
+// nil when none ran, it is still running, or it found nothing.
+func (j *upgradeJobs) DoctorFailures() []web.DoctorLine {
+	if j.doctor == nil {
+		return nil
+	}
+	return j.doctor.Failures()
+}
 
 // Start begins a job for want: web.ErrUpgradeRunning while one runs or restarts,
 // web.ErrUpgradeBinaryReplaced when the executable changed on disk, and a
@@ -214,8 +221,9 @@ func (j *upgradeJobs) copyLocked() web.UpgradeJob {
 // upgradeHook builds web.Server.Upgrade: nil unless this is a release build, so a
 // development or source build has no upgrade route. checker is the daily check
 // (nil when update_check is off). restart replaces this process with the binary
-// at exe once the install is done.
-func upgradeHook(dataDir string, checker *selfupgrade.Checker, restart func(exe string) error) web.UpgradeJobs {
+// at exe once the install is done. doctor is the post-upgrade doctor whose FAIL
+// rows the page reads (nil: none).
+func upgradeHook(dataDir string, checker *selfupgrade.Checker, restart func(exe string) error, doctor *postUpgradeDoctor) web.UpgradeJobs {
 	if !releaseBuild() {
 		return nil
 	}
@@ -230,6 +238,7 @@ func upgradeHook(dataDir string, checker *selfupgrade.Checker, restart func(exe 
 		dataDir: dataDir,
 		report:  report,
 		restart: restart,
+		doctor:  doctor,
 		exeSame: exeUnchanged(exe),
 		install: func(ctx context.Context, want string, step func(string), logf func(string, ...any)) (selfupgrade.Result, error) {
 			return newInstaller(dataDir, exe, want, step, logf).Install(ctx)

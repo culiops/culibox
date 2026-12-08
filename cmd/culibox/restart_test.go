@@ -153,11 +153,11 @@ func TestUpgradeHookIsWired(t *testing.T) {
 	t.Cleanup(func() { channel, version = oldC, oldV })
 	channel, version = "release", "v1.0.0"
 	r := newSelfRestart(make(chan os.Signal, 1), t.TempDir())
-	if h := upgradeHook(t.TempDir(), nil, r.Request); h == nil {
+	if h := upgradeHook(t.TempDir(), nil, r.Request, nil); h == nil {
 		t.Fatal("upgradeHook is nil on a release build")
 	}
 	channel = ""
-	if h := upgradeHook(t.TempDir(), nil, r.Request); h != nil {
+	if h := upgradeHook(t.TempDir(), nil, r.Request, nil); h != nil {
 		t.Fatal("upgradeHook is not nil on a non-release build")
 	}
 }

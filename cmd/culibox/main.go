@@ -1312,7 +1312,8 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 	// nil otherwise. The web server will read it (nil: no check, no banner).
 	upgradeChecker, stopUpdateCheck := startUpdateCheck(cfg, dataDir, log.Printf)
 	// Set before srv.Handler() below: the route exists only when this is non-nil.
-	srv.Upgrade = upgradeHook(dataDir, upgradeChecker, restarter.Request)
+	upgradeDoc := newPostUpgradeDoctor(dataDir, version)
+	srv.Upgrade = upgradeHook(dataDir, upgradeChecker, restarter.Request, upgradeDoc)
 
 	// No WriteTimeout, deliberately: on macOS the first boxed spawn holds its
 	// POST while the box VM starts (20-30 s, see boxLayer.prepare), and the
@@ -1354,6 +1355,12 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 		// The only place the token is ever printed.
 		url, hint := loginURLFor(cfg, login.Secret)
 		fmt.Fprint(os.Stderr, loginBanner(url, hint, login.TokenPath))
+	}
+	// The listener is up, so the page can connect while doctor runs. The marker is
+	// consumed on every build; the result reaches the page only through the upgrade
+	// jobs, which a release build has.
+	if consumeUpgradeMarker(dataDir) {
+		go upgradeDoc.Run(doctorIn, upgradeDoctorTimeout)
 	}
 	if err := httpSrv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		log.Fatal(err)

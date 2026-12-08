@@ -386,11 +386,11 @@ func TestUpgradeHookAndNilChecker(t *testing.T) {
 	defer func() { channel, version = oldC, oldV }()
 
 	channel, version = "", "v1.0.0"
-	if upgradeHook(t.TempDir(), nil, func(string) error { return nil }) != nil {
+	if upgradeHook(t.TempDir(), nil, func(string) error { return nil }, nil) != nil {
 		t.Fatal("a hook on a non-release build")
 	}
 	channel = "release"
-	hook := upgradeHook(t.TempDir(), nil, func(string) error { return nil })
+	hook := upgradeHook(t.TempDir(), nil, func(string) error { return nil }, nil)
 	if hook == nil {
 		t.Fatal("no hook on a release build")
 	}
