@@ -160,10 +160,7 @@ func (v *Verifier) VerifyDigest(ctx context.Context, digest string) error {
 	if !digestRE.MatchString(digest) {
 		return &Error{Kind: Unexpected, Err: errors.New("the digest is not sha256:<64 hex>")}
 	}
-	sum, err := hex.DecodeString(strings.TrimPrefix(digest, "sha256:"))
-	if err != nil {
-		return &Error{Kind: Unexpected, Err: errors.New("the digest is not hex")}
-	}
+	sum, _ := hex.DecodeString(strings.TrimPrefix(digest, "sha256:")) // digestRE guarantees 64 hex digits
 	raw, err := fetchBundles(ctx, v.Client, v.API, digest)
 	if err != nil {
 		return err

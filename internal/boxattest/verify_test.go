@@ -604,6 +604,9 @@ func TestVerifyDigestReleaseWrongTag(t *testing.T) {
 	if e := kindOf(t, err); e.Kind != WrongSigner {
 		t.Fatalf("kind = %q (%v), want %q", e.Kind, err, WrongSigner)
 	}
+	if !strings.Contains(err.Error(), fixtureSAN) {
+		t.Errorf("error %q does not name the attestation's signer %q", err, fixtureSAN)
+	}
 }
 
 // A release tarball's attestation does not pass as a box image's.
@@ -666,5 +669,32 @@ func TestNewReleaseNeedsTagAndTimeout(t *testing.T) {
 	v, err := NewRelease(t.TempDir(), time.Second, "v0.54.1")
 	if err != nil || v == nil {
 		t.Fatalf("NewRelease = %v, %v", v, err)
+	}
+}
+
+// NewRelease installs ReleaseIdentity(tag): with its network pointed at a test server
+// and the test trust root, it accepts the fixture for its own tag and only that tag.
+func TestNewReleaseInstallsTagIdentity(t *testing.T) {
+	srv, _ := serveAttestations(t, listOf(fixtureAttestation(t)))
+	trust := loadTrust(t)
+	for _, c := range []struct {
+		tag  string
+		want Kind // "" is success
+	}{{"v0.54.1", ""}, {"v0.54.2", WrongSigner}} {
+		v, err := NewRelease(t.TempDir(), time.Second, c.tag)
+		if err != nil {
+			t.Fatal(err)
+		}
+		v.Client, v.API, v.Trust = srv.Client(), srv.URL, trust
+		err = v.VerifyDigest(context.Background(), fixtureDigest)
+		if c.want == "" {
+			if err != nil {
+				t.Errorf("tag %s: VerifyDigest = %v, want nil", c.tag, err)
+			}
+			continue
+		}
+		if e := kindOf(t, err); e.Kind != c.want {
+			t.Errorf("tag %s: kind = %q (%v), want %q", c.tag, e.Kind, err, c.want)
+		}
 	}
 }
