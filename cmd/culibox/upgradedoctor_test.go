@@ -106,7 +106,7 @@ func TestPostUpgradeDoctorNoLogStillRuns(t *testing.T) {
 	}
 	p := newPostUpgradeDoctor(dir, "v1")
 	p.runner = func(w io.Writer, _ doctor.Input) (int, []doctor.Result) {
-		io.WriteString(w, "x\n") // must not panic on a nil writer
+		io.WriteString(w, "x\n") // with no log the writer is io.Discard: the write goes nowhere and must not panic
 		return 1, []doctor.Result{{Status: doctor.Fail, Check: "a", Detail: "b"}}
 	}
 	p.Run(doctor.Input{}, time.Minute)

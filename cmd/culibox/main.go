@@ -843,7 +843,8 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 	// An upgrade from the page asks for a stop through this channel and execs the
 	// new binary once serve has returned. A normal stop that arrives while an
 	// install is still running does not wait for it: renames are atomic and a
-	// stale work dir is swept after 24 h.
+	// stale work dir is swept after 24 h. Nor does that install turn the stop into
+	// an exec: awaitShutdown's Stopping makes a later Request refuse.
 	restarter := newSelfRestart(stop, dataDir)
 	if signal.Ignored(syscall.SIGHUP) {
 		log.Printf("SIGHUP is ignored (nohup): closing the terminal will not stop culibox")
@@ -1327,6 +1328,7 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 	// Release attach clients on the way out (stop is registered before
 	// Reconcile, above); the signal waits in the buffer until this runs.
 	go awaitShutdown(stop, shutdownSteps{
+		Stopping:      restarter.Stopping,
 		BeginShutdown: mgr.BeginShutdown,
 		DrainEgress:   drainEgress,
 		DetachAll:     mgr.DetachAll,

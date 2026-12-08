@@ -378,6 +378,11 @@ type shutdownSteps struct {
 	// the broker is not running (no containment layer, or it could not listen).
 	StopBroker   func(context.Context)
 	ShutdownHTTP func(context.Context) error
+	// Stopping runs the moment the signal arrives, before BeginShutdown: it tells
+	// an upgrade's self-restart whether this stop is its own (an exec follows) or
+	// the user's (an install that finishes during the drain must not exec). Nil
+	// in tests that do not care.
+	Stopping func()
 }
 
 // awaitShutdown blocks until a signal arrives on stop, lets open egress
@@ -391,6 +396,9 @@ type shutdownSteps struct {
 // request is served once the console is draining.
 func awaitShutdown(stop <-chan os.Signal, s shutdownSteps, logf func(string, ...any)) {
 	sig := <-stop
+	if s.Stopping != nil {
+		s.Stopping()
+	}
 	if s.BeginShutdown != nil {
 		s.BeginShutdown()
 	}

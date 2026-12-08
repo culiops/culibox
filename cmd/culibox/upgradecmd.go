@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -99,7 +98,8 @@ func upgradeRestart(d serviceDeps, logPath string) func(context.Context, io.Writ
 
 // upgradeCommand runs `culibox upgrade` for main: the installer is the one the
 // page's job uses, on the data root `culibox service` uses, so <data>/sigstore-tuf
-// is the server's cache.
+// is the server's cache. Steps, notes and the result go to w; the installer's own
+// log lines go to <data>/upgrade.log only (on stderr they doubled w's lines).
 func upgradeCommand(cfg config.Config, home, xdg string, w io.Writer) int {
 	dataDir, err := filepath.Abs(cfg.ResolvedDataDir(home))
 	if err != nil {
@@ -115,10 +115,28 @@ func upgradeCommand(cfg config.Config, home, xdg string, w io.Writer) int {
 	ctx, cancel := context.WithTimeout(ctx, upgradeCmdTimeout)
 	defer cancel()
 
+	logf, closeLog := openUpgradeCLILog(filepath.Join(dataDir, upgradeLogName))
+	defer closeLog()
 	install := func(ctx context.Context) (selfupgrade.Result, error) {
 		step := func(s string) { fmt.Fprintf(w, "culibox upgrade: %s\n", s) }
-		return newInstaller(dataDir, exe, "", step, log.Printf).Install(ctx)
+		return newInstaller(dataDir, exe, "", step, nil, logf).Install(ctx)
 	}
 	restart := upgradeRestart(d, logPath)
 	return runUpgrade(ctx, install, restart, w)
+}
+
+// openUpgradeCLILog opens <data>/upgrade.log for `culibox upgrade` as the page's
+// job does (0600, never through a link, only a regular file) but appends, under a
+// header line, so the last page job's log stays. The returned logf writes one
+// timed line each; when the file cannot be opened both functions do nothing.
+func openUpgradeCLILog(path string) (logf func(string, ...any), closeLog func()) {
+	f, err := openSetupLogAppend(path)
+	if err != nil {
+		return func(string, ...any) {}, func() {}
+	}
+	fmt.Fprintf(f, "%s culibox upgrade from a terminal\n", time.Now().Format(time.RFC3339))
+	logf = func(format string, a ...any) {
+		fmt.Fprintf(f, "%s %s\n", time.Now().Format("15:04:05"), fmt.Sprintf(format, a...))
+	}
+	return logf, func() { f.Close() }
 }

@@ -41,9 +41,9 @@ const (
 )
 
 // installFunc runs one install of want (the tag the user confirmed); it reports
-// each step and writes its log lines through logf. The real one is newInstaller's
-// Install; tests replace it.
-type installFunc func(ctx context.Context, want string, step func(string), logf func(string, ...any)) (selfupgrade.Result, error)
+// each step, hands the release its fresh lookup found to seen, and writes its log
+// lines through logf. The real one is newInstaller's Install; tests replace it.
+type installFunc func(ctx context.Context, want string, step func(string), seen func(selfupgrade.Release), logf func(string, ...any)) (selfupgrade.Result, error)
 
 // upgradeDeps is what newUpgradeJobs needs; the zero value of an optional field
 // is its production default.
@@ -55,6 +55,10 @@ type upgradeDeps struct {
 	now     func() time.Time          // time.Now when nil
 	wait    func(time.Duration)       // the restart grace: time.Sleep when nil; tests block on a channel instead
 	install installFunc
+	// observe takes the release an install's fresh lookup found (the daily check's
+	// Observe), so a Stale refusal is followed by an offer of that release, not the
+	// old one. nil: no daily check (update_check off).
+	observe func(selfupgrade.Release)
 	doctor  *postUpgradeDoctor // the doctor run after an upgrade restart; nil when none ran
 }
 
@@ -163,7 +167,12 @@ func (j *upgradeJobs) run(id int, want, from string, f *os.File) {
 			j.job.Step = s
 		}
 	}
-	res, err := j.install(ctx, want, step, logf)
+	seen := func(r selfupgrade.Release) {
+		if j.observe != nil {
+			j.observe(r)
+		}
+	}
+	res, err := j.install(ctx, want, step, seen, logf)
 	if err != nil {
 		msg, nothing := "", false
 		var ue *selfupgrade.Error
@@ -246,22 +255,28 @@ func upgradeHook(dataDir string, checker *selfupgrade.Checker, restart func(exe 
 		}
 		return checker.Report()
 	}
+	var observe func(selfupgrade.Release)
+	if checker != nil {
+		observe = checker.Observe
+	}
 	return newUpgradeJobs(upgradeDeps{
 		dataDir: dataDir,
 		report:  report,
+		observe: observe,
 		restart: restart,
 		doctor:  doctor,
 		exeSame: exeUnchanged(exe),
-		install: func(ctx context.Context, want string, step func(string), logf func(string, ...any)) (selfupgrade.Result, error) {
-			return newInstaller(dataDir, exe, want, step, logf).Install(ctx)
+		install: func(ctx context.Context, want string, step func(string), seen func(selfupgrade.Release), logf func(string, ...any)) (selfupgrade.Result, error) {
+			return newInstaller(dataDir, exe, want, step, seen, logf).Install(ctx)
 		},
 	})
 }
 
 // newInstaller is the production Installer for exe (already resolved): the page's
 // job and `culibox upgrade` both build theirs here. Its client has no timeout of
-// its own: the caller's context bounds the download.
-func newInstaller(dataDir, exe, want string, step func(string), logf func(string, ...any)) *selfupgrade.Installer {
+// its own: the caller's context bounds the download. seen (nil: none) gets the
+// release the install's fresh lookup found.
+func newInstaller(dataDir, exe, want string, step func(string), seen func(selfupgrade.Release), logf func(string, ...any)) *selfupgrade.Installer {
 	return &selfupgrade.Installer{
 		Client:  &http.Client{},
 		API:     selfupgrade.DefaultAPI,
@@ -276,6 +291,7 @@ func newInstaller(dataDir, exe, want string, step func(string), logf func(string
 		},
 		Exec: execCapped,
 		Step: step,
+		Seen: seen,
 		Logf: logf,
 	}
 }

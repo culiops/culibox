@@ -28,8 +28,9 @@ type selfRestart struct {
 	stop    chan<- os.Signal
 	dataDir string
 
-	mu  sync.Mutex
-	exe string // set by the first Request; empty until then
+	mu       sync.Mutex
+	exe      string // set by the first Request; empty until then
+	stopping bool   // a stop that no Request asked for has begun: no Request is taken from now on
 }
 
 // newSelfRestart is built once in serve from its stop channel (the one
@@ -38,10 +39,24 @@ func newSelfRestart(stop chan<- os.Signal, dataDir string) *selfRestart {
 	return &selfRestart{stop: stop, dataDir: dataDir}
 }
 
+// errRestartStopping is Request's answer once a stop it did not ask for began.
+var errRestartStopping = errors.New("CuliBox was already stopping")
+
 // Request records exe, writes the doctor marker, and asks serve to stop through
-// its normal path with SIGTERM. A second call does nothing.
+// its normal path with SIGTERM. A second call does nothing. It refuses, records
+// nothing and sends nothing when exe is empty, and once a stop it did not ask for
+// began (Stopping): an install that finishes while serve drains for a user's stop
+// must not turn that stop into an exec. The job then says the binary is installed
+// and CuliBox must be restarted to finish.
 func (r *selfRestart) Request(exe string) error {
+	if exe == "" {
+		return errors.New("no binary to restart into")
+	}
 	r.mu.Lock()
+	if r.stopping {
+		r.mu.Unlock()
+		return errRestartStopping
+	}
 	if r.exe != "" {
 		r.mu.Unlock()
 		return nil
@@ -62,6 +77,18 @@ func (r *selfRestart) Request(exe string) error {
 	default:
 	}
 	return nil
+}
+
+// Stopping is awaitShutdown's first step on a stop signal. When no Request came
+// first, the signal is a stop of its own (Ctrl-C, a service stop): from now on
+// Request refuses. After a Request it does nothing, since that signal is the
+// Request's own SIGTERM.
+func (r *selfRestart) Stopping() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.exe == "" {
+		r.stopping = true
+	}
 }
 
 // Pending is the exe to exec once serve has stopped, or "" for a normal stop.

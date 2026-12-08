@@ -5,11 +5,15 @@ import (
 	"context"
 	"errors"
 	"io"
+	"log"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/culiops/culibox/internal/boxvm"
+	"github.com/culiops/culibox/internal/config"
 	"github.com/culiops/culibox/internal/selfupgrade"
 )
 
@@ -34,6 +38,9 @@ func TestParseArgsUpgrade(t *testing.T) {
 			continue
 		}
 		serve := strings.Index(usage, "run the web control-plane")
+		if serve < 0 {
+			t.Fatal(`usage lacks "run the web control-plane", the serve line the upgrade line aligns with`)
+		}
 		lineStart := strings.LastIndex(usage[:serve], "\n") + 1
 		if strings.Index(l, "install the newest") != serve-lineStart ||
 			!strings.HasSuffix(l, "install the newest CuliBox release (verified) and restart the service") {
@@ -186,4 +193,92 @@ func (r ctxRunner) Run(ctx context.Context, env []string, bin string, args ...st
 		return "", err
 	}
 	return r.Runner.Run(ctx, env, bin, args...)
+}
+
+// TestUpgradeCommandLogsToFileNotStderr: `culibox upgrade` says what happens on
+// stdout once. The installer's log lines (steps, notes, why it stopped) go to
+// <data>/upgrade.log under a header, appended to what the file holds, and never
+// to stderr, where they doubled the stdout lines.
+func TestUpgradeCommandLogsToFileNotStderr(t *testing.T) {
+	oldC, oldV := channel, version
+	t.Cleanup(func() { channel, version = oldC, oldV })
+	channel, version = "", "v1.0.0" // not a release: Install refuses before any request and logs why
+	var logged bytes.Buffer
+	oldOut := log.Writer()
+	log.SetOutput(&logged)
+	t.Cleanup(func() { log.SetOutput(oldOut) })
+	errFile, err := os.CreateTemp(t.TempDir(), "stderr")
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldErr := os.Stderr
+	os.Stderr = errFile
+	t.Cleanup(func() { os.Stderr = oldErr })
+
+	dataDir := t.TempDir()
+	logPath := filepath.Join(dataDir, "upgrade.log")
+	if err := os.WriteFile(logPath, []byte("an earlier job\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	code := upgradeCommand(config.Config{DataDir: dataDir}, t.TempDir(), "", &out)
+	os.Stderr = oldErr
+	if code != 1 || !strings.Contains(out.String(), "not-release: this CuliBox was not built from a release\n") ||
+		!strings.Contains(out.String(), selfupgrade.SetupLine) {
+		t.Fatalf("code=%d out=%q", code, out.String())
+	}
+	if logged.Len() != 0 {
+		t.Errorf("the log package got %q", logged.String())
+	}
+	if b, _ := os.ReadFile(errFile.Name()); len(b) != 0 {
+		t.Errorf("stderr got %q", b)
+	}
+	b, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSuffix(string(b), "\n"), "\n")
+	if len(lines) != 3 || lines[0] != "an earlier job" || !strings.HasSuffix(lines[1], " culibox upgrade from a terminal") ||
+		!strings.HasSuffix(lines[2], " upgrade stopped: not-release: this CuliBox was not built from a release") {
+		t.Fatalf("upgrade.log = %q", b)
+	}
+	if fi, _ := os.Stat(logPath); fi.Mode().Perm() != 0o600 {
+		t.Fatalf("upgrade.log mode = %v", fi.Mode())
+	}
+}
+
+// TestOpenUpgradeCLILogCannotOpen: no log (a directory or a link at the name) is
+// no log lines, never a write elsewhere or a panic.
+func TestOpenUpgradeCLILogCannotOpen(t *testing.T) {
+	var logged bytes.Buffer
+	oldOut := log.Writer()
+	log.SetOutput(&logged)
+	t.Cleanup(func() { log.SetOutput(oldOut) })
+
+	dir := t.TempDir()
+	asDir := filepath.Join(dir, "upgrade.log")
+	if err := os.Mkdir(asDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	logf, closeLog := openUpgradeCLILog(asDir)
+	logf("step: %s", "checking")
+	closeLog()
+
+	victim := filepath.Join(t.TempDir(), "victim")
+	if err := os.WriteFile(victim, []byte("keep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(t.TempDir(), "upgrade.log")
+	if err := os.Symlink(victim, link); err != nil {
+		t.Fatal(err)
+	}
+	logf, closeLog = openUpgradeCLILog(link)
+	logf("step: %s", "checking")
+	closeLog()
+	if b, _ := os.ReadFile(victim); string(b) != "keep" {
+		t.Fatalf("written through a link: %q", b)
+	}
+	if logged.Len() != 0 {
+		t.Fatalf("the log package got %q", logged.String())
+	}
 }

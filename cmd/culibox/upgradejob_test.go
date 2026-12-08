@@ -6,6 +6,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -81,7 +82,7 @@ func newUpgradeHarness(t *testing.T) *upgradeHarness {
 			next = next.Add(time.Second) // every reading is a second later
 			return t
 		},
-		install: func(ctx context.Context, want string, step func(string), logf func(string, ...any)) (selfupgrade.Result, error) {
+		install: func(ctx context.Context, want string, step func(string), _ func(selfupgrade.Release), logf func(string, ...any)) (selfupgrade.Result, error) {
 			h.installs.Add(1)
 			h.gotWant.Store(want)
 			return h.install(ctx, want, step, logf)
@@ -468,10 +469,18 @@ func TestNewInstallerFields(t *testing.T) {
 	oldC, oldV := channel, version
 	defer func() { channel, version = oldC, oldV }()
 	channel, version = "release", "v1.0.0"
-	in := newInstaller(t.TempDir(), "/opt/culibox", "v1.1.0", func(string) {}, func(string, ...any) {})
+	var seen []string
+	in := newInstaller(t.TempDir(), "/opt/culibox", "v1.1.0", func(string) {}, func(r selfupgrade.Release) { seen = append(seen, r.Tag) }, func(string, ...any) {})
 	if in.Client == nil || in.Client.Timeout != 0 || in.API != selfupgrade.DefaultAPI || in.Current != "v1.0.0" || !in.Release ||
-		in.Exe != "/opt/culibox" || in.GOOS == "" || in.GOARCH == "" || in.Want != "v1.1.0" || in.Verify == nil || in.Exec == nil {
+		in.Exe != "/opt/culibox" || in.GOOS == "" || in.GOARCH == "" || in.Want != "v1.1.0" || in.Verify == nil || in.Exec == nil || in.Seen == nil {
 		t.Fatalf("installer = %+v", in)
+	}
+	in.Seen(selfupgrade.Release{Tag: "v1.1.0"})
+	if len(seen) != 1 || seen[0] != "v1.1.0" {
+		t.Fatalf("Seen is not the caller's: %v", seen)
+	}
+	if newInstaller(t.TempDir(), "/opt/culibox", "", func(string) {}, nil, func(string, ...any) {}).Seen != nil {
+		t.Fatal("a nil seen became a Seen")
 	}
 	// Exec runs a command, with the output capped.
 	out, err := in.Exec(context.Background(), "sh", "-c", "head -c 100000 /dev/zero | tr '\\0' x")
@@ -505,5 +514,134 @@ func TestRealReleaseProvenanceArgs(t *testing.T) {
 	}
 	if gotDir != filepath.Join(dir, "sigstore-tuf") || gotTag != "v1.2.3" || gotTimeout != provenanceClientTimeout {
 		t.Fatalf("args = %q %q %v", gotDir, gotTag, gotTimeout)
+	}
+}
+
+// TestUpgradeJobStaleRefreshesReport: the install's fresh lookup finds v0.63.0
+// while the page confirmed v0.62.0. The job fails Stale, and the report (what GET
+// /api/upgrade returns) already offers v0.63.0, with the cache saying so, instead
+// of offering v0.62.0 until the next daily lookup.
+func TestUpgradeJobStaleRefreshesReport(t *testing.T) {
+	dir := t.TempDir()
+	exe := filepath.Join(t.TempDir(), "culibox")
+	if err := os.WriteFile(exe, []byte("x"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cache := filepath.Join(dir, "upgrade-check.json")
+	seed := `{"latest":"v0.62.0","notes_url":"https://github.com/culiops/culibox/releases/tag/v0.62.0","checked_ms":` +
+		strconv.FormatInt(time.Now().Add(-time.Hour).UnixMilli(), 10) + `}`
+	if err := os.WriteFile(cache, []byte(seed), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	checker := &selfupgrade.Checker{
+		Current: "v0.61.0", Exe: exe, CachePath: cache, Release: true, Interval: 24 * time.Hour,
+		Lookup: func(context.Context) (selfupgrade.Release, error) {
+			t.Error("the report looked up")
+			return selfupgrade.Release{}, errors.New("no")
+		},
+	}
+	jobs := newUpgradeJobs(upgradeDeps{
+		dataDir: dir,
+		report:  checker.Report,
+		observe: checker.Observe,
+		restart: func(string) error { t.Error("a refused install restarted"); return nil },
+		install: func(ctx context.Context, want string, step func(string), seen func(selfupgrade.Release), logf func(string, ...any)) (selfupgrade.Result, error) {
+			step("checking")
+			seen(selfupgrade.Release{Tag: "v0.63.0", NotesURL: "https://github.com/culiops/culibox/releases/tag/v0.63.0"})
+			return selfupgrade.Result{}, &selfupgrade.Error{Kind: selfupgrade.Stale, NothingChanged: true,
+				Err: errors.New("the latest release is v0.63.0, not the confirmed " + want)}
+		},
+	})
+	if r := jobs.Report(); r.Latest != "v0.62.0" {
+		t.Fatalf("seeded report = %+v", r)
+	}
+	if _, err := jobs.Start("v0.62.0"); err != nil {
+		t.Fatal(err)
+	}
+	j := waitUpgradeJob(t, jobs, "failed")
+	if j.Error != "stale: the latest release is v0.63.0, not the confirmed v0.62.0" || !j.NothingChanged {
+		t.Fatalf("job = %+v", j)
+	}
+	r := jobs.Report()
+	if r.Latest != "v0.63.0" || r.NotesURL != "https://github.com/culiops/culibox/releases/tag/v0.63.0" || !r.Newer || !r.CanUpgrade {
+		t.Fatalf("report after the Stale refusal = %+v", r)
+	}
+	if b, _ := os.ReadFile(cache); !strings.Contains(string(b), `"latest":"v0.63.0"`) {
+		t.Fatalf("cache = %s", b)
+	}
+}
+
+// TestUpgradeJobSeenWithoutChecker: with update_check off there is no checker to
+// tell; a release the install saw changes nothing and does not panic.
+func TestUpgradeJobSeenWithoutChecker(t *testing.T) {
+	jobs := newUpgradeJobs(upgradeDeps{
+		dataDir: t.TempDir(),
+		report:  func() selfupgrade.Report { return selfupgrade.Report{Current: "v0.61.0", CanUpgrade: true} },
+		restart: func(string) error { return nil },
+		install: func(ctx context.Context, want string, step func(string), seen func(selfupgrade.Release), logf func(string, ...any)) (selfupgrade.Result, error) {
+			seen(selfupgrade.Release{Tag: "v0.63.0"})
+			return selfupgrade.Result{}, &selfupgrade.Error{Kind: selfupgrade.Stale, NothingChanged: true}
+		},
+	})
+	if _, err := jobs.Start("v0.62.0"); err != nil {
+		t.Fatal(err)
+	}
+	waitUpgradeJob(t, jobs, "failed")
+}
+
+// TestUpgradeHookWiresObserve: the page's job hands what its install saw to the
+// daily check, when there is one.
+func TestUpgradeHookWiresObserve(t *testing.T) {
+	oldC, oldV := channel, version
+	defer func() { channel, version = oldC, oldV }()
+	channel, version = "release", "v1.0.0"
+	hook := upgradeHook(t.TempDir(), &selfupgrade.Checker{}, func(string) error { return nil }, nil)
+	if j, ok := hook.(*upgradeJobs); !ok || j.observe == nil {
+		t.Fatalf("hook = %#v, want an observe", hook)
+	}
+	hook = upgradeHook(t.TempDir(), nil, func(string) error { return nil }, nil)
+	if j, ok := hook.(*upgradeJobs); !ok || j.observe != nil {
+		t.Fatalf("nil-checker hook = %#v, want no observe", hook)
+	}
+}
+
+// waitUpgradeJob polls jobs until the last job is in state want.
+func waitUpgradeJob(t *testing.T, jobs *upgradeJobs, want string) web.UpgradeJob {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		if j, ok := jobs.Status(); ok && j.State == want {
+			return j
+		}
+		time.Sleep(time.Millisecond)
+	}
+	j, _ := jobs.Status()
+	t.Fatalf("job never reached %q: %+v", want, j)
+	return j
+}
+
+// TestReleaseTagRulesAgree: boxattest repeats selfupgrade.ValidTag's expression
+// (it does not import selfupgrade). Both must take exactly the same tags: one
+// offers and installs a version, the other builds the SAN its provenance must
+// carry.
+func TestReleaseTagRulesAgree(t *testing.T) {
+	valid := []string{"v0.0.0", "v0.61.0", "v1.0.0", "v10.20.30", "v123456789012345678901234567890.0.0"}
+	invalid := []string{"", "v", "v1", "v1.2", "v1.2.3.4", "1.2.3", "V1.2.3", "v01.2.3", "v1.02.3", "v1.2.03",
+		"v1.2.3-rc1", "v1.2.3+meta", "v0.61.0-3-gabc123-dirty", "v1.2.3\n", "\nv1.2.3", " v1.2.3", "v1.2.3 ",
+		"v1.2.3/../x", "v\uff11.2.3", "v-1.2.3", "v1..3", "main", "refs/tags/v1.2.3", "v1.2.3\x00"}
+	check := func(tag string, want bool) {
+		_, err := boxattest.ReleaseIdentity(tag)
+		if got := selfupgrade.ValidTag(tag); got != want {
+			t.Errorf("selfupgrade.ValidTag(%q) = %v, want %v", tag, got, want)
+		}
+		if got := err == nil; got != want {
+			t.Errorf("boxattest.ReleaseIdentity(%q) accepted = %v, want %v (%v)", tag, got, want, err)
+		}
+	}
+	for _, tag := range valid {
+		check(tag, true)
+	}
+	for _, tag := range invalid {
+		check(tag, false)
 	}
 }

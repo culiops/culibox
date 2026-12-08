@@ -64,7 +64,8 @@ func configInRoot(dataDir string, cfgFiles []string) bool {
 }
 
 // exePath is the running binary with symlinks resolved, or "culibox" when the
-// OS cannot say. The message appends ".prev" to it.
+// OS cannot say. The message appends ".prev" to it. An upgrade refuses that
+// relative fallback (selfupgrade.Installer wants an absolute path).
 func exePath() string {
 	exe, err := os.Executable()
 	if err != nil {
