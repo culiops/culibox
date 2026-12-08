@@ -224,9 +224,12 @@ func main() {
 	if err != nil {
 		log.Fatalf("config: %v", err)
 	}
-	serve(cfg, baseCfg, cred.File, cred.Bad, home, cfgFiles, doctor.Input{Config: cfg, Source: src,
+	if exe := serve(cfg, baseCfg, cred.File, cred.Bad, home, cfgFiles, doctor.Input{Config: cfg, Source: src,
 		Home: home, XDGConfig: xdg, Commit: buildCommit(), Version: version, ExplicitConfig: args.ConfigSet,
-		CredErrors: cred.Problems(), ConfigFiles: cfgFiles, EnvNotice: envNotice, RootNote: rootNote, Start: facts}, ring, args.Service, args.ConfigSet)
+		CredErrors: cred.Problems(), ConfigFiles: cfgFiles, EnvNotice: envNotice, RootNote: rootNote, Start: facts}, ring, args.Service, args.ConfigSet); exe != "" {
+		// serve has stopped through its normal shutdown after an upgrade from the page.
+		execSelf(exe, os.Args, os.Environ())
+	}
 }
 
 // boxConfigFiles: `box` uses the config files only for the macOS VM's
@@ -361,7 +364,7 @@ func buildCommit() string {
 }
 
 func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, home string, cfgFiles []string,
-	doctorIn doctor.Input, ring *logring.Ring, asService, explicitConfig bool) {
+	doctorIn doctor.Input, ring *logring.Ring, asService, explicitConfig bool) string {
 	started := time.Now()
 	// Absolute and clean: the darwin socket dir is a hash of this string, so two
 	// spellings of one dir must not yield two socket dirs.
@@ -834,6 +837,11 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 	// runs below; a Shutdown before Serve makes Serve return ErrServerClosed.
 	stop := make(chan os.Signal, 1)
 	signal.Notify(stop, shutdownSignalsFor(signal.Ignored)...)
+	// An upgrade from the page asks for a stop through this channel and execs the
+	// new binary once serve has returned. A normal stop that arrives while an
+	// install is still running does not wait for it: renames are atomic and a
+	// stale work dir is swept after 24 h.
+	restarter := newSelfRestart(stop, dataDir)
 	if signal.Ignored(syscall.SIGHUP) {
 		log.Printf("SIGHUP is ignored (nohup): closing the terminal will not stop culibox")
 	}
@@ -1303,7 +1311,8 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 	// Look daily for a newer release, on a release build with update_check not off;
 	// nil otherwise. The web server will read it (nil: no check, no banner).
 	upgradeChecker, stopUpdateCheck := startUpdateCheck(cfg, dataDir, log.Printf)
-	_ = upgradeChecker
+	// Set before srv.Handler() below: the route exists only when this is non-nil.
+	srv.Upgrade = upgradeHook(dataDir, upgradeChecker, restarter.Request)
 
 	// No WriteTimeout, deliberately: on macOS the first boxed spawn holds its
 	// POST while the box VM starts (20-30 s, see boxLayer.prepare), and the
@@ -1350,6 +1359,7 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 		log.Fatal(err)
 	}
 	log.Printf("culibox stopped")
+	return restarter.Pending()
 }
 
 // loginBanner is what serve prints to stderr in token mode: the login URL, an
