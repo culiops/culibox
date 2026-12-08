@@ -379,4 +379,4 @@ To start over, run `culibox init` now (with the same `CULIBOX_HOME` or `-config`
 
 ## Upgrading
 
-Upgrading an existing install, and going back: [UPGRADING.md](UPGRADING.md).
+Upgrading an existing install, and going back: [UPGRADING.md](UPGRADING.md). A release install upgrades later from the banner on the CuliBox page, or with `culibox upgrade` in a terminal.

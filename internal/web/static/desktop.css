@@ -271,15 +271,15 @@
   #config-banner-slot .banner.hl-crit { background: var(--red-tint); box-shadow: inset 0 0 0 1px rgba(240,106,106,.45); }
   #config-banner-slot .banner.hl-crit .banner-title { color: var(--red); }
   #config-banner-slot .banner p { color: var(--fg); }
-  /* The box-image banner (#389, imagebanner.js) sits under the config banner: the same amber .banner.is-needs; a failed setup is the
+  /* The box-image banner (#389, imagebanner.js) and the upgrade banner (upgradebanner.js, above it) sit under the config banner: the same amber .banner.is-needs; a failed setup is the
      red tint. The running line (the last output line) is muted; the failure's error line is the warning, so --fg. */
-  #image-banner-slot { flex: none; }
-  #image-banner-slot[hidden] { display: none; }
-  #image-banner-slot .banner-title .ui-icon { flex: none; }
-  #image-banner-slot .banner.hl-crit { background: var(--red-tint); box-shadow: inset 0 0 0 1px rgba(240,106,106,.45); }
-  #image-banner-slot .banner.hl-crit .banner-title { color: var(--red); }
-  #image-banner-slot .banner p { color: var(--fg); }
-  #image-banner-slot .banner p.muted { color: var(--muted); }
+  #image-banner-slot, #upgrade-banner-slot { flex: none; }
+  #image-banner-slot[hidden], #upgrade-banner-slot[hidden] { display: none; }
+  #image-banner-slot .banner-title .ui-icon, #upgrade-banner-slot .banner-title .ui-icon { flex: none; }
+  #image-banner-slot .banner.hl-crit, #upgrade-banner-slot .banner.hl-crit { background: var(--red-tint); box-shadow: inset 0 0 0 1px rgba(240,106,106,.45); }
+  #image-banner-slot .banner.hl-crit .banner-title, #upgrade-banner-slot .banner.hl-crit .banner-title { color: var(--red); }
+  #image-banner-slot .banner p, #upgrade-banner-slot .banner p { color: var(--fg); }
+  #image-banner-slot .banner p.muted, #upgrade-banner-slot .banner p.muted { color: var(--muted); }
   #disk-banner-slot .banner p { color: var(--fg); }
   /* The stopped-sessions banner (stoppedbanner.js) sits under the disk banner: the same amber .banner.is-needs. */
   #stopped-banner-slot { flex: none; }
