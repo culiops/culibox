@@ -28,9 +28,9 @@ type UpgradeJob struct {
 	Prev string `json:"prev,omitempty"`
 }
 
-// busy is whether the job still owns the binary: it runs, or it installed and
+// Busy is whether the job still owns the binary: it runs, or it installed and
 // waits to restart.
-func (j UpgradeJob) busy() bool { return j.State == "running" || j.State == "restarting" }
+func (j UpgradeJob) Busy() bool { return j.State == "running" || j.State == "restarting" }
 
 // DoctorLine is one failed check of the doctor that runs after an upgrade.
 type DoctorLine struct {

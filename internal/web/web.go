@@ -98,8 +98,9 @@ type Server struct {
 	// Upgrade runs the in-process upgrade for POST /api/upgrade and reports the
 	// daily check and the job on GET. nil (not a release build) → no route.
 	Upgrade UpgradeJobs
-	// BoxedSessions counts the live boxed sessions an upgrade restart would end
-	// (GET /api/upgrade). nil → 0.
+	// BoxedSessions counts the live boxed sessions (GET /api/upgrade). They keep
+	// running through an upgrade, but a box made by the older CuliBox lacks the new
+	// guard checks until it is recreated. nil → 0.
 	BoxedSessions func() int
 	// jobMu makes "is the other job busy? then start" atomic across box setup and
 	// the upgrade: a restart must not run under a box setup, nor the reverse.

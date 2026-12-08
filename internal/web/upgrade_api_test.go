@@ -6,6 +6,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/culiops/culibox/internal/selfupgrade"
 )
@@ -232,6 +233,93 @@ func TestUpgradeAPIConflicts(t *testing.T) {
 	if w := upgradePost(s, body, credCookie); w.Code != 202 {
 		t.Fatalf("upgrade after box setup: %d %s", w.Code, w.Body)
 	}
+}
+
+// blockingBoxSetup holds Start mid-call until release is closed.
+type blockingBoxSetup struct {
+	fakeBoxSetup
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (b *blockingBoxSetup) Start() (BoxSetupJob, error) {
+	b.entered <- struct{}{}
+	<-b.release
+	return b.fakeBoxSetup.Start()
+}
+
+// blockingUpgrade holds Start mid-call until release is closed.
+type blockingUpgrade struct {
+	fakeUpgrade
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (b *blockingUpgrade) Start(want string) (UpgradeJob, error) {
+	b.entered <- struct{}{}
+	<-b.release
+	return b.fakeUpgrade.Start(want)
+}
+
+// settleWindow is how long a POST that should be waiting on the Server mutex is
+// given to finish anyway. Without the mutex it finishes in microseconds; with it
+// the POST cannot finish before the test releases the other Start.
+const settleWindow = 100 * time.Millisecond
+
+// A POST for one job kind that arrives while the other kind's Start is in flight
+// must wait for it, then be refused: the in-flight Start has not set its state
+// yet, so only the Server mutex tells the two apart.
+func TestUpgradeAndBoxSetupMidStartExclusion(t *testing.T) {
+	post := func(s *Server, upgrade bool) chan *httptest.ResponseRecorder {
+		done := make(chan *httptest.ResponseRecorder, 1)
+		go func() {
+			if upgrade {
+				done <- upgradePost(s, `{"tag":"v1.2.3"}`, credCookie)
+				return
+			}
+			done <- do(s.handleBoxSetup, storeReq("POST", "/api/box-image/setup", "", "http://"+host, credCookie))
+		}()
+		return done
+	}
+	check := func(t *testing.T, name string, mid, other chan *httptest.ResponseRecorder, release chan struct{}, wantCode string) {
+		t.Helper()
+		select {
+		case w := <-other:
+			t.Fatalf("%s: the second POST finished while the first Start was in flight: %d %s", name, w.Code, w.Body)
+		case <-time.After(settleWindow):
+		}
+		close(release)
+		if w := <-mid; w.Code != 202 {
+			t.Fatalf("%s: the first POST: %d %s", name, w.Code, w.Body)
+		}
+		w := <-other
+		if code, _ := upgErrCode(t, w); w.Code != 409 || code != wantCode {
+			t.Fatalf("%s: the second POST: %d %s", name, w.Code, w.Body)
+		}
+	}
+
+	t.Run("upgrade POST during a box setup Start", func(t *testing.T) {
+		bs := &blockingBoxSetup{entered: make(chan struct{}, 1), release: make(chan struct{})}
+		f := &fakeUpgrade{}
+		s := &Server{Upgrade: f, BoxSetup: bs}
+		mid := post(s, false)
+		<-bs.entered
+		check(t, "upgrade during setup", mid, post(s, true), bs.release, "setup_running")
+		if f.starts != 0 {
+			t.Fatalf("the upgrade started: %d", f.starts)
+		}
+	})
+	t.Run("box setup POST during an upgrade Start", func(t *testing.T) {
+		bu := &blockingUpgrade{entered: make(chan struct{}, 1), release: make(chan struct{})}
+		bs := &fakeBoxSetup{}
+		s := &Server{Upgrade: bu, BoxSetup: bs}
+		mid := post(s, true)
+		<-bu.entered
+		check(t, "setup during upgrade", mid, post(s, false), bu.release, "upgrade_running")
+		if bs.starts != 0 {
+			t.Fatalf("box setup started: %d", bs.starts)
+		}
+	})
 }
 
 // Both start paths hold the one Server mutex around "is the other busy? then

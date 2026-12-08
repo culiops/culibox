@@ -34,7 +34,7 @@ var removeAllSites = map[string]int{
 	"internal/desk/guides.go":              2, // Desk's guides folder only: an entry the shipped guide set no longer has, and a directory where a guide file belongs, each removed through an os.Root on <desk>/guides, never through a link. No clone dir can be there: ProfileManager.checkGuidesCwd refuses, at save, any profile (clone or not) whose default_cwd is <desk>/guides or inside it; Manager.Spawn refuses, for every profile and tier, a workspace that is <desk>/guides or inside it (deskFolder in internal/session/desk.go, desk.GuidesWorkspaceError, pinned by TestSpawnRefusesDeskGuidesWorkspace), also through a symlink
 	"internal/secretstore/store.go":        1, // the secret store's own dir
 	"internal/broker/hostfiles.go":         1, // a Host session's own dir, broker/h/<12 hex> under the state root, through an os.Root on it; only 12-hex names, never a clone dir
-	"internal/selfupgrade/install.go":      1, // the upgrade's own work dir, made by MkdirTemp beside the binary in this run (.culibox-upgrade-<random>), removed on every return
+	"internal/selfupgrade/install.go":      1, // the upgrade's own work dir, made by MkdirTemp beside the binary in this run (.<binary>-upgrade-<random>), removed on every return
 	"internal/selfupgrade/installfiles.go": 1, // a stale upgrade work dir beside the binary: exact .<binary>-upgrade- prefix, Lstat a real directory (never a link), older than 24 h
 }
 

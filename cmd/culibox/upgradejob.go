@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"runtime/debug"
 	"sync"
 	"time"
 
@@ -87,11 +88,15 @@ func (j *upgradeJobs) DoctorFailures() []web.DoctorLine { return nil }
 // Start begins a job for want: web.ErrUpgradeRunning while one runs or restarts,
 // web.ErrUpgradeBinaryReplaced when the executable changed on disk, and a
 // web.ErrNotUpgradable when the report says this install cannot upgrade itself.
-// Nothing starts in those cases. The tag is checked by the caller and by Install.
+// Nothing starts in those cases, nor for a want that is not a release tag (a plain
+// error; the web handler answers that case itself with a 400).
 func (j *upgradeJobs) Start(want string) (web.UpgradeJob, error) {
+	if !selfupgrade.ValidTag(want) { // the handler checks too; an empty want would skip Install's stale pin
+		return web.UpgradeJob{}, errors.New("the version to install must be a release tag such as v1.2.3")
+	}
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	if j.job != nil && (j.job.State == "running" || j.job.State == "restarting") {
+	if j.job != nil && j.job.Busy() {
 		return web.UpgradeJob{}, web.ErrUpgradeRunning
 	}
 	if j.exeSame != nil && !j.exeSame() {
@@ -125,7 +130,7 @@ func (j *upgradeJobs) run(id int, want, from string, f *os.File) {
 	}
 	defer func() {
 		if p := recover(); p != nil {
-			log.Printf("upgrade from the page (job %d) panicked: %v", id, p)
+			log.Printf("upgrade from the page (job %d) panicked: %v\n%s", id, p, debug.Stack()) // the log only, never the job's Error
 			j.finish(id, func(c *web.UpgradeJob) { c.State, c.Error = "failed", "The upgrade stopped unexpectedly." })
 		}
 		if f != nil {
@@ -281,7 +286,8 @@ func (w *capWriter) Write(p []byte) (int, error) {
 }
 
 // boxedSessionCount is web.Server.BoxedSessions: the sum of the live boxed
-// sessions an upgrade restart would end.
+// sessions. They keep running through an upgrade, but a box made by the older
+// CuliBox lacks the new guard checks until it is recreated.
 func boxedSessionCount(m interface{ LiveBoxCounts() map[string]int }) func() int {
 	return func() int {
 		n := 0

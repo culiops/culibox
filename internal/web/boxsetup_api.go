@@ -68,7 +68,7 @@ func (s *Server) handleBoxSetup(w http.ResponseWriter, r *http.Request) {
 		s.jobMu.Lock()
 		defer s.jobMu.Unlock()
 		if s.Upgrade != nil {
-			if job, ok := s.Upgrade.Status(); ok && job.busy() {
+			if job, ok := s.Upgrade.Status(); ok && job.Busy() {
 				writeErrCode(w, http.StatusConflict, ErrUpgradeRunning.Error(), "upgrade_running")
 				return
 			}

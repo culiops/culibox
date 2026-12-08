@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -19,14 +20,15 @@ import (
 // upgradeHarness is a job over a fake installer and a fake restart. The test
 // holds the install mid-run with channels, never with sleeps.
 type upgradeHarness struct {
-	dir      string
-	jobs     *upgradeJobs
-	report   selfupgrade.Report
-	same     atomic.Bool
-	installs atomic.Int32
-	restarts []string
-	rmu      sync.Mutex
-	restErr  error
+	dir           string
+	jobs          *upgradeJobs
+	report        selfupgrade.Report
+	same          atomic.Bool
+	installs      atomic.Int32
+	restarts      []string
+	restartStates []string // the job's state at the moment restart was called
+	rmu           sync.Mutex
+	restErr       error
 
 	entered chan struct{} // the install began
 	release chan struct{} // let the install go on
@@ -61,6 +63,8 @@ func newUpgradeHarness(t *testing.T) *upgradeHarness {
 			h.rmu.Lock()
 			defer h.rmu.Unlock()
 			h.restarts = append(h.restarts, exe)
+			st, _ := h.jobs.Status()
+			h.restartStates = append(h.restartStates, st.State)
 			return h.restErr
 		},
 		exeSame: h.same.Load,
@@ -90,9 +94,15 @@ func (h *upgradeHarness) restartCalls() []string {
 // the job's own state), bounded by the test timeout.
 func (h *upgradeHarness) waitState(t *testing.T, want string) web.UpgradeJob {
 	t.Helper()
+	return h.waitJobState(t, 0, want)
+}
+
+// waitJobState is waitState for the job with this ID (0: whichever is last).
+func (h *upgradeHarness) waitJobState(t *testing.T, id int, want string) web.UpgradeJob {
+	t.Helper()
 	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
-		if j, ok := h.jobs.Status(); ok && j.State == want {
+		if j, ok := h.jobs.Status(); ok && j.State == want && (id == 0 || j.ID == id) {
 			return j
 		}
 		time.Sleep(time.Millisecond)
@@ -139,6 +149,12 @@ func TestUpgradeJobLifecycle(t *testing.T) {
 	}
 	if got := h.restartCalls(); len(got) != 1 || got[0] != "/opt/culibox" {
 		t.Fatalf("restart calls = %v", got)
+	}
+	h.rmu.Lock()
+	states := append([]string(nil), h.restartStates...)
+	h.rmu.Unlock()
+	if len(states) != 1 || states[0] != "restarting" {
+		t.Fatalf("job state when restart was called = %v, want [restarting]", states)
 	}
 	// Elapsed time is frozen after the install ended.
 	a, _ := h.jobs.Status()
@@ -208,6 +224,7 @@ func TestUpgradeJobFailure(t *testing.T) {
 		if err != nil || j2.ID != 2 {
 			t.Fatalf("second Start = %+v, %v", j2, err)
 		}
+		h.waitJobState(t, 2, "failed") // its goroutine ends before the test does
 	}
 }
 
@@ -232,6 +249,64 @@ func TestUpgradeJobBinaryReplaced(t *testing.T) {
 	if r := h.jobs.Report(); !r.CanUpgrade || r.Reason != "" {
 		t.Fatalf("Report after restore = %+v", r)
 	}
+}
+
+func TestUpgradeJobRefusesBadTag(t *testing.T) {
+	h := newUpgradeHarness(t)
+	for _, want := range []string{"", "latest", "1.1.0", "v1.1.0-rc1", "v1.1.0\n", "v1.1"} {
+		_, err := h.jobs.Start(want)
+		if err == nil || errors.Is(err, web.ErrUpgradeRunning) || errors.Is(err, web.ErrNotUpgradable) || errors.Is(err, web.ErrUpgradeBinaryReplaced) {
+			t.Errorf("Start(%q) = %v, want a plain tag error", want, err)
+		}
+	}
+	if h.installs.Load() != 0 {
+		t.Fatal("an install started for a bad tag")
+	}
+	if _, ok := h.jobs.Status(); ok {
+		t.Fatal("a refused Start left a job")
+	}
+}
+
+// A panic in the install fails the job, and the stack goes to the CuliBox log only.
+func TestUpgradeJobPanicLogsStack(t *testing.T) {
+	var buf lockedBuffer
+	log.SetOutput(&buf)
+	defer log.SetOutput(os.Stderr)
+	h := newUpgradeHarness(t)
+	h.install = func(context.Context, string, func(string), func(string, ...any)) (selfupgrade.Result, error) {
+		panic("boom in install")
+	}
+	if _, err := h.jobs.Start("v1.1.0"); err != nil {
+		t.Fatal(err)
+	}
+	j := h.waitState(t, "failed")
+	if j.Error != "The upgrade stopped unexpectedly." || strings.Contains(j.Error, "boom") {
+		t.Fatalf("job = %+v", j)
+	}
+	out := buf.String()
+	if !strings.Contains(out, "boom in install") || !strings.Contains(out, "goroutine ") || !strings.Contains(out, "upgradejob") {
+		t.Fatalf("log has no stack: %q", out)
+	}
+	if got := h.restartCalls(); len(got) != 0 {
+		t.Fatalf("restart after a panic: %v", got)
+	}
+}
+
+type lockedBuffer struct {
+	mu sync.Mutex
+	b  strings.Builder
+}
+
+func (l *lockedBuffer) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+
+func (l *lockedBuffer) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.String()
 }
 
 func TestUpgradeJobNotUpgradable(t *testing.T) {
