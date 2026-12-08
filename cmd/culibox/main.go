@@ -177,6 +177,9 @@ func main() {
 	if cfgErr != nil {
 		log.Fatalf("config: %v", cfgErr)
 	}
+	if args.Cmd == "upgrade" {
+		os.Exit(upgradeCommand(cfg, home, xdg, os.Stdout))
+	}
 	// Resolve only loads; the security invariants (bind, allowed_hosts, socket
 	// dir) are enforced here, for every source including built-in defaults.
 	warnings, err := cred.validateBoot(cfg)

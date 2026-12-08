@@ -60,6 +60,7 @@ const usage = `usage:
   culibox store init|status|unlock|lock|passwd|list [-config <path>]   the encrypted value store
   culibox store set|rm [-config <path>] <id>           put a value (read from stdin, never argv) or delete one
   culibox service install|uninstall|status|restart [-config <path>]   run serve as a systemd --user service (Linux) or a LaunchAgent (macOS); loopback only, opt-in
+  upgrade     install the newest CuliBox release (verified) and restart the service
   culibox version                                      print the version and commit
 
 Everything culibox writes, its config.json included, lives in one data root:
@@ -68,7 +69,7 @@ A ~/.local/share/agent-box from before the rename is moved there by serve, when 
 `
 
 type cliArgs struct {
-	Cmd        string // "serve" | "doctor" | "bug-report" | "init" | "box" | "clone" | "store" | "service" | "version"
+	Cmd        string // "serve" | "doctor" | "bug-report" | "init" | "box" | "clone" | "store" | "service" | "upgrade" | "version"
 	Sub        string // box: "setup" | "stop" | "status" | "share"; clone: "fetch"; store: "init" | "status" | ... | "list"; service: "install" | "uninstall" | "status" | "restart"
 	ID         string // store set|rm: the value id
 	ConfigPath string
@@ -134,6 +135,11 @@ func parseArgs(argv []string) (cliArgs, error) {
 			return cliArgs{}, errors.New("version takes no flags or arguments")
 		}
 		return cliArgs{Cmd: "version"}, nil
+	case "upgrade":
+		if len(argv) > 0 {
+			return cliArgs{}, errors.New("upgrade takes no flags or arguments")
+		}
+		return cliArgs{Cmd: "upgrade"}, nil
 	case "box":
 		if len(argv) == 0 || strings.HasPrefix(argv[0], "-") {
 			return cliArgs{}, errors.New("box needs a subcommand: setup, stop, status or share")

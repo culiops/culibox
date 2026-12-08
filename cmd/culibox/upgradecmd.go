@@ -1,0 +1,115 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"syscall"
+	"time"
+
+	"github.com/culiops/culibox/internal/config"
+	"github.com/culiops/culibox/internal/selfupgrade"
+)
+
+// upgradeCmdTimeout bounds the whole `culibox upgrade`, the same 15 minutes as
+// the job the page runs.
+const upgradeCmdTimeout = 15 * time.Minute
+
+// upgradeRestartWait bounds the service restart that follows an install. It is
+// cut from the install's context on purpose: Ctrl-C or the timeout must not stop
+// a restart after the binary is already replaced.
+const upgradeRestartWait = time.Minute
+
+// runUpgrade is `culibox upgrade` once its parts are chosen: install the newest
+// verified release, then restart the installed service. restart returns the exit
+// code of `culibox service restart`: 0 restarted, 3 no service, 1 failed. It
+// returns the process exit code and writes plain text to w.
+func runUpgrade(ctx context.Context, install func(context.Context) (selfupgrade.Result, error), restart func(context.Context, io.Writer) int, w io.Writer) int {
+	res, err := install(ctx)
+	if err != nil {
+		return upgradeFailed(err, w)
+	}
+	fmt.Fprintf(w, "culibox: upgraded %s → %s; the previous binary is %s\n", res.From, res.To, res.Prev)
+	for _, n := range res.Notes {
+		fmt.Fprintln(w, n)
+	}
+	switch restart(ctx, w) {
+	case 0:
+		return 0
+	case 3:
+		fmt.Fprintln(w, "Restart `culibox serve` to finish.")
+		return 0
+	}
+	// The binary is installed: only the restart is left, and the user must do it.
+	fmt.Fprintln(w, "The service restart failed; restart CuliBox to finish.")
+	return 1
+}
+
+// upgradeFailed prints why install stopped and returns the exit code.
+func upgradeFailed(err error, w io.Writer) int {
+	var ue *selfupgrade.Error
+	if !errors.As(err, &ue) {
+		fmt.Fprintln(w, cleanLine(err.Error()))
+		return 1
+	}
+	switch ue.Kind {
+	case selfupgrade.NotNewer:
+		fmt.Fprintf(w, "culibox %s is the newest release.\n", version)
+		return 0
+	case selfupgrade.NotRelease, selfupgrade.NotWritable:
+		fmt.Fprintln(w, ue.Error())
+		fmt.Fprintln(w, selfupgrade.SetupLine)
+		return 1
+	}
+	fmt.Fprintln(w, ue.Error())
+	if ue.NothingChanged {
+		fmt.Fprintln(w, "Nothing was changed.")
+	}
+	return 1
+}
+
+// upgradeCommand runs `culibox upgrade` for main: the installer is the one the
+// page's job uses, on the data root `culibox service` uses, so <data>/sigstore-tuf
+// is the server's cache.
+func upgradeCommand(cfg config.Config, home, xdg string, w io.Writer) int {
+	dataDir, err := filepath.Abs(cfg.ResolvedDataDir(home))
+	if err != nil {
+		fmt.Fprintf(w, "culibox upgrade: data dir: %v\n", err)
+		return 1
+	}
+	exe := exePath()
+	d := realServiceDeps(home, xdg)
+	logPath := filepath.Join(dataDir, "service.log")
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	ctx, cancel := context.WithTimeout(ctx, upgradeCmdTimeout)
+	defer cancel()
+
+	install := func(ctx context.Context) (selfupgrade.Result, error) {
+		step := func(s string) { fmt.Fprintf(w, "culibox upgrade: %s\n", s) }
+		return newInstaller(dataDir, exe, "", step, log.Printf).Install(ctx)
+	}
+	restart := func(ctx context.Context, w io.Writer) int {
+		if !d.Plat.Supported() {
+			return 3
+		}
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), upgradeRestartWait)
+		defer cancel()
+		// serviceRestart says "not installed" itself on 3; runUpgrade's own line
+		// replaces that, so its output is kept only for the other codes.
+		var buf bytes.Buffer
+		code := serviceRestart(ctx, d, logPath, &buf)
+		if code != 3 {
+			w.Write(buf.Bytes())
+		}
+		return code
+	}
+	return runUpgrade(ctx, install, restart, w)
+}
