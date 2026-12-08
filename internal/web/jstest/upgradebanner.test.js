@@ -686,22 +686,191 @@ test("restarting: a restart that fails (the job ends failed) shows the failure a
 const INSTALLING = { ...RUNNING, step: "installing" };
 const down = () => err(0, "", "failed to fetch"); // no HTTP answer at all (the real api() rejects with no status)
 
-test("lost contact before the install (downloading, verifying): the running view stays, no restart wait, and it recovers", async () => {
-  for (const step of ["checking", "downloading", "verifying"]) {
+const WAITING = (n) => "Upgrading to v0.62.0: waiting for CuliBox to answer (" + n + ")";
+const NOTBACK_LOST = "CuliBox has not come back. Check the terminal it runs in, or the service log.";
+
+test("lost contact (three in a row) during a running job, whatever the step: the neutral waiting view, no install claim", async () => {
+  for (const step of ["checking", "downloading", "verifying", "installing"]) {
     const { box, slot, tickMs, count, timeouts } = page();
-    box.upgrade = answer(OFFER, { ...RUNNING, step });
+    box.upgrade = answer(OFFER, { ...RUNNING, step, elapsed_ms: 5000 });
     box.upgradeBannerStart();
     await flush();
     box.upgrade = down();
-    for (let i = 0; i < 6; i++) { tickMs(JOBMS); await flush(); }
-    assert.ok(title(slot).startsWith("Upgrading to v0.62.0: "), step);
-    assert.strictEqual(count(METAMS), 0, step + ": no meta poll");
-    assert.strictEqual(timeouts.size, 0, step + ": no 90 s timer");
-    assert.strictEqual(count(JOBMS), 1, step + ": still polling the job");
-    box.upgrade = answer(OFFER, { ...RUNNING, step: "verifying", elapsed_ms: 12000 });
     tickMs(JOBMS); await flush();
-    assert.strictEqual(title(slot), "Upgrading to v0.62.0: Verifying (12 s)", step + ": recovered");
+    tickMs(JOBMS); await flush();
+    assert.ok(title(slot).startsWith("Upgrading to v0.62.0: "), step + ": two drops, still the running view");
+    assert.strictEqual(count(METAMS), 0, step);
+    tickMs(JOBMS); await flush();
+    assert.strictEqual(title(slot), WAITING("5 s"), step);
+    assert.ok(!title(slot).includes("Restarting") && !title(slot).includes("Installing"), step + ": no install claim");
+    assert.strictEqual(slot.querySelectorAll("code").length, 0, step + ": no rollback line");
+    assert.strictEqual(count(METAMS), 1, step + ": /api/meta every 2 s");
+    assert.strictEqual(count(JOBMS), 1, step + ": the job poll goes on");
+    assert.deepStrictEqual(Array.from(timeouts.values()).map((t) => t.ms), [BACKMS], step);
+    // The elapsed time keeps ticking from the job's start (the last answer's elapsed plus the time since it arrived).
+    box.nowMs += 20000;
+    tickMs(JOBMS); await flush();
+    assert.strictEqual(title(slot), WAITING("25 s"), step);
+    assert.deepStrictEqual(labels(slot), [], step);
   }
+});
+
+test("waiting: the neutral view ticks in place, and a running answer from CuliBox ends the wait", async () => {
+  const { box, slot, tickMs, count, timeouts } = page();
+  box.upgrade = answer(OFFER, { ...RUNNING, step: "verifying" });
+  box.upgradeBannerStart();
+  await flush();
+  box.upgrade = down();
+  for (let i = 0; i < 3; i++) { tickMs(JOBMS); await flush(); }
+  const b = slot.children[0];
+  assert.strictEqual(b.getAttribute("aria-live"), "off");
+  box.nowMs += 3000;
+  tickMs(JOBMS); await flush();
+  assert.strictEqual(slot.children[0], b, "updated in place, not rebuilt");
+  box.upgrade = answer(OFFER, { ...RUNNING, step: "verifying", elapsed_ms: 12000 });
+  tickMs(JOBMS); await flush();
+  assert.strictEqual(title(slot), "Upgrading to v0.62.0: Verifying (12 s)", "recovered");
+  assert.strictEqual(count(METAMS), 0);
+  assert.strictEqual(timeouts.size, 0);
+});
+
+test("waiting for 90 s: not back, WITHOUT the previous version and WITHOUT the mv line (no restarting job was seen)", async () => {
+  const { box, slot, tickMs, fireTimeout } = page();
+  box.upgrade = answer(OFFER, { ...RUNNING, step: "verifying" });
+  box.upgradeBannerStart();
+  await flush();
+  box.upgrade = down();
+  box.meta = down();
+  for (let i = 0; i < 3; i++) { tickMs(JOBMS); await flush(); }
+  tickMs(METAMS); await flush();
+  fireTimeout(BACKMS);
+  const b = slot.children[0];
+  assert.strictEqual(b.className, "banner is-needs hl-crit");
+  assert.strictEqual(title(slot), NOTBACK_LOST);
+  assert.strictEqual(slot.querySelector("code"), null);
+  assert.deepStrictEqual(labels(slot), []);
+});
+
+test("model: not back after lost contact never shows prev or the command, even if the state holds them; a restarting job does", () => {
+  const { box } = page();
+  const m = (over) => box.upgradeBannerModel(st({ job: RUNNING, restarting: true, notback: true, exe: "/a/culibox", prev: "/a/culibox.prev", target: "v0.62.0", ...over }), null, 0);
+  const lost = m({ lost: true });
+  assert.strictEqual(lost.kind, "notback");
+  assert.strictEqual(lost.mayRollback, false);
+  assert.strictEqual(lost.command, "");
+  assert.strictEqual(lost.title, NOTBACK_LOST);
+  assert.strictEqual(m({ lost: true, notback: false }).kind, "waiting");
+  const seen = m({ lost: true, job: { ...RESTARTING, exe: "/a/culibox", prev: "/a/culibox.prev" } });
+  assert.strictEqual(seen.mayRollback, true, "a job seen in restarting wins over lost");
+  assert.strictEqual(seen.command, "mv -f /a/culibox.prev /a/culibox");
+  assert.strictEqual(m({ lost: false, job: RESTARTING, exe: "", prev: "" }).kind, "notback");
+});
+
+test("lost contact is no answer or a proxy's 502/503/504; any other status (401, 403, 404, 500) is CuliBox itself answering", async () => {
+  for (const status of [0, undefined, 502, 503, 504]) {
+    const { box, slot, tickMs } = page();
+    box.upgrade = answer(OFFER, RUNNING);
+    box.upgradeBannerStart();
+    await flush();
+    box.upgrade = status === undefined ? Object.assign(new Error("failed to fetch"), {}) : err(status, "", "x");
+    for (let i = 0; i < 3; i++) { tickMs(JOBMS); await flush(); }
+    assert.strictEqual(title(slot), WAITING("5 s"), "status " + status);
+  }
+  const timedOut = Object.assign(new Error("timed out"), { timedOut: true });
+  const p = page();
+  p.box.upgrade = answer(OFFER, RUNNING);
+  p.box.upgradeBannerStart();
+  await flush();
+  p.box.upgrade = timedOut;
+  for (let i = 0; i < 3; i++) { p.tickMs(JOBMS); await flush(); }
+  assert.strictEqual(title(p.slot), WAITING("5 s"), "a timeout");
+  for (const status of [401, 403, 404, 500]) {
+    const { box, slot, tickMs, count } = page();
+    box.upgrade = answer(OFFER, RUNNING);
+    box.upgradeBannerStart();
+    await flush();
+    box.upgrade = err(status, "", "x");
+    for (let i = 0; i < 8; i++) { tickMs(JOBMS); await flush(); }
+    assert.strictEqual(title(slot), "Upgrading to v0.62.0: Downloading (5 s)", "status " + status);
+    assert.strictEqual(count(METAMS), 0, "status " + status);
+  }
+  // An HTTP answer between two drops starts the count over.
+  const { box, slot, tickMs } = page();
+  box.upgrade = answer(OFFER, RUNNING);
+  box.upgradeBannerStart();
+  await flush();
+  box.upgrade = down(); tickMs(JOBMS); await flush(); tickMs(JOBMS); await flush();
+  box.upgrade = err(401, "", "sign in"); tickMs(JOBMS); await flush();
+  box.upgrade = down(); tickMs(JOBMS); await flush(); tickMs(JOBMS); await flush();
+  assert.strictEqual(title(slot), "Upgrading to v0.62.0: Downloading (5 s)");
+});
+
+test("waiting, then a job-less answer whose current is the target: back, and the doctor watch starts", async () => {
+  const { box, slot, tickMs, count, timeouts } = page();
+  box.upgrade = answer(OFFER, { ...RUNNING, step: "verifying" });
+  box.upgradeBannerStart();
+  await flush();
+  box.upgrade = down();
+  for (let i = 0; i < 3; i++) { tickMs(JOBMS); await flush(); }
+  assert.strictEqual(title(slot), WAITING("5 s"));
+  box.upgrade = answer(CURRENT); // CuliBox v0.62.0 answers with no job
+  tickMs(JOBMS); await flush();
+  assert.strictEqual(slot.hidden, true);
+  assert.strictEqual(count(METAMS), 0);
+  assert.strictEqual(count(JOBMS), 0);
+  assert.strictEqual(timeouts.size, 0);
+  assert.strictEqual(count(10000), 1, "the doctor watch started");
+  box.upgrade = answer(CURRENT, null, { doctor_failures: DOCTOR });
+  tickMs(10000); await flush();
+  assert.strictEqual(title(slot), "After the upgrade, culibox doctor found problems:");
+});
+
+test("waiting, then a job-less answer from the OLD version (a crash before the install, a rollback): the wait ends, the report shows, no doctor watch", async () => {
+  for (const notback of [false, true]) {
+    const { box, slot, tickMs, count, timeouts, fireTimeout } = page();
+    box.upgrade = answer(OFFER, { ...RUNNING, step: "downloading" });
+    box.upgradeBannerStart();
+    await flush();
+    box.upgrade = down();
+    box.meta = down();
+    for (let i = 0; i < 3; i++) { tickMs(JOBMS); await flush(); }
+    if (notback) fireTimeout(BACKMS);
+    box.upgrade = answer(OFFER);
+    tickMs(JOBMS); await flush();
+    assert.strictEqual(title(slot), T_OFFER, "notback=" + notback);
+    assert.strictEqual(count(METAMS), 0);
+    assert.strictEqual(count(JOBMS), 0);
+    assert.strictEqual(count(10000), 0, "no doctor watch");
+    assert.strictEqual(timeouts.size, 0);
+  }
+});
+
+test("waiting, then CuliBox answers with a failed job: that view", async () => {
+  const { box, slot, tickMs, count } = page();
+  box.upgrade = answer(OFFER, { ...RUNNING, step: "verifying" });
+  box.upgradeBannerStart();
+  await flush();
+  box.upgrade = down();
+  for (let i = 0; i < 3; i++) { tickMs(JOBMS); await flush(); }
+  box.upgrade = answer(OFFER, FAILED);
+  tickMs(JOBMS); await flush();
+  assert.ok(title(slot).startsWith("The upgrade to v0.62.0 failed"));
+  assert.strictEqual(count(METAMS), 0);
+  assert.strictEqual(count(JOBMS), 0);
+});
+
+test("waiting, then /api/meta answers with the target version: back (the doctor watch starts)", async () => {
+  const { box, slot, tickMs, count } = page();
+  box.upgrade = answer(OFFER, { ...RUNNING, step: "verifying" });
+  box.upgradeBannerStart();
+  await flush();
+  box.upgrade = down();
+  for (let i = 0; i < 3; i++) { tickMs(JOBMS); await flush(); }
+  box.meta = { version: "v0.62.0" };
+  box.upgrade = answer(CURRENT);
+  tickMs(METAMS); await flush();
+  assert.strictEqual(slot.hidden, true);
+  assert.strictEqual(count(10000), 1);
 });
 
 test("a server that crashed before the install and came back with no job clears the running view", async () => {
@@ -734,28 +903,24 @@ test("401 answers never mean the server is gone: any HTTP answer proves it is up
   assert.strictEqual(count(METAMS), 0, "two and two with an HTTP answer between is not three in a row");
 });
 
-test("a drop after the install step began (three with no HTTP answer) starts the restart wait", async () => {
+test("waiting, then a poll sees the job in restarting: the restarting view, and not back then shows prev and the mv line", async () => {
   const { box, slot, tickMs, count, fireTimeout } = page();
-  box.upgrade = answer(OFFER, INSTALLING);
+  box.upgrade = answer(OFFER, { ...RUNNING, step: "installing" });
   box.upgradeBannerStart();
   await flush();
   box.upgrade = down();
-  tickMs(JOBMS); await flush();
-  tickMs(JOBMS); await flush();
-  assert.strictEqual(title(slot), "Upgrading to v0.62.0: Installing (5 s)", "two drops: still the running banner");
-  box.upgrade = answer(OFFER, { ...INSTALLING, elapsed_ms: 6000 });
-  tickMs(JOBMS); await flush(); // a success resets the count
-  box.upgrade = down();
-  tickMs(JOBMS); await flush();
-  tickMs(JOBMS); await flush();
-  assert.strictEqual(title(slot), "Upgrading to v0.62.0: Installing (6 s)");
+  for (let i = 0; i < 3; i++) { tickMs(JOBMS); await flush(); }
+  assert.strictEqual(title(slot), WAITING("5 s"));
+  box.upgrade = answer(OFFER, RESTARTING); // the server grace: it still answers for a moment
   tickMs(JOBMS); await flush();
   assert.strictEqual(title(slot), "Restarting CuliBox v0.62.0…");
   assert.strictEqual(count(JOBMS), 0);
-  assert.strictEqual(count(METAMS), 1);
+  assert.strictEqual(count(METAMS), 1, "still one wait, not two");
+  box.upgrade = down();
+  box.meta = down();
   fireTimeout(BACKMS);
-  assert.ok(title(slot).startsWith("CuliBox has not come back"));
-  assert.strictEqual(slot.querySelector("code"), null, "this job's install was never reported: no rollback line is invented");
+  assert.strictEqual(title(slot), "CuliBox has not come back. Check the terminal it runs in, or the service log. The previous version is at /home/u/.local/bin/culibox.prev.");
+  assert.strictEqual(slot.querySelector("code").textContent, "mv -f /home/u/.local/bin/culibox.prev /home/u/.local/bin/culibox");
 });
 
 test("a new job starts from nothing: an earlier upgrade's exe, prev and target never reach a later not-back line", async () => {

@@ -29,6 +29,7 @@ type upgradeHarness struct {
 	restartStates []string // the job's state at the moment restart was called
 	rmu           sync.Mutex
 	restErr       error
+	grace         func(time.Duration) // the restart grace; nil: no wait
 
 	entered chan struct{} // the install began
 	release chan struct{} // let the install go on
@@ -68,6 +69,11 @@ func newUpgradeHarness(t *testing.T) *upgradeHarness {
 			return h.restErr
 		},
 		exeSame: h.same.Load,
+		wait: func(d time.Duration) {
+			if h.grace != nil {
+				h.grace(d)
+			}
+		},
 		now: func() time.Time {
 			nmu.Lock()
 			defer nmu.Unlock()
@@ -110,6 +116,45 @@ func (h *upgradeHarness) waitJobState(t *testing.T, id int, want string) web.Upg
 	j, _ := h.jobs.Status()
 	t.Fatalf("job never reached %q: %+v", want, j)
 	return j
+}
+
+// TestUpgradeJobRestartGrace: after the install the job is "restarting" with the
+// target, exe and prev, and restart is not called until the 3 s grace has
+// elapsed. The grace is a channel here, never a sleep.
+func TestUpgradeJobRestartGrace(t *testing.T) {
+	h := newUpgradeHarness(t)
+	var got atomic.Int64
+	inGrace := make(chan struct{})
+	hold := make(chan struct{})
+	h.grace = func(d time.Duration) {
+		got.Store(int64(d))
+		close(inGrace)
+		<-hold
+	}
+	if _, err := h.jobs.Start("v1.1.0"); err != nil {
+		t.Fatal(err)
+	}
+	<-h.entered
+	close(h.release)
+	<-inGrace // the job is waiting out the grace
+	if time.Duration(got.Load()) != upgradeRestartGrace || upgradeRestartGrace != 3*time.Second {
+		t.Fatalf("grace = %v, want 3s", time.Duration(got.Load()))
+	}
+	j, _ := h.jobs.Status()
+	if j.State != "restarting" || j.Target != "v1.1.0" || j.Exe != "/opt/culibox" || j.Prev != "/opt/culibox.prev" {
+		t.Fatalf("during the grace = %+v", j)
+	}
+	if calls := h.restartCalls(); len(calls) != 0 {
+		t.Fatalf("restart called before the grace elapsed: %v", calls)
+	}
+	close(hold)
+	deadline := time.Now().Add(10 * time.Second)
+	for len(h.restartCalls()) == 0 && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	if calls := h.restartCalls(); len(calls) != 1 || calls[0] != "/opt/culibox" {
+		t.Fatalf("restart calls after the grace = %v", calls)
+	}
 }
 
 func TestUpgradeJobLifecycle(t *testing.T) {

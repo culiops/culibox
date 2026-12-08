@@ -31,6 +31,11 @@ const (
 	// test needs the first line only.
 	upgradeExecCap = 4 << 10
 
+	// upgradeRestartGrace is how long the job stays "restarting" before it calls
+	// restart: a page polls once a second, so every open page sees the state with
+	// exe and prev (the rollback line) before the server goes away.
+	upgradeRestartGrace = 3 * time.Second
+
 	// upgradeOffReason is the Report reason when the daily release check is off.
 	upgradeOffReason = "The daily release check is off (update_check: false); run culibox upgrade in a terminal."
 )
@@ -48,6 +53,7 @@ type upgradeDeps struct {
 	restart func(exe string) error    // replaces this process with the installed binary
 	exeSame func() bool               // false: the binary was replaced on disk since serve began
 	now     func() time.Time          // time.Now when nil
+	wait    func(time.Duration)       // the restart grace: time.Sleep when nil; tests block on a channel instead
 	install installFunc
 	doctor  *postUpgradeDoctor // the doctor run after an upgrade restart; nil when none ran
 }
@@ -175,6 +181,12 @@ func (j *upgradeJobs) run(id int, want, from string, f *os.File) {
 	log.Printf("upgrade from the page (job %d): installed %s, restarting", id, res.To)
 	if !j.finish(id, func(c *web.UpgradeJob) { c.State, c.Exe, c.Prev = "restarting", res.Exe, res.Prev }) {
 		return
+	}
+	// Stay "restarting" for the grace first, so the pages polling every second see exe and prev while this server still answers.
+	if j.wait != nil {
+		j.wait(upgradeRestartGrace)
+	} else {
+		time.Sleep(upgradeRestartGrace)
 	}
 	if err := j.restart(res.Exe); err != nil {
 		logf("restart failed: %v", err)

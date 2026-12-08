@@ -7,7 +7,10 @@
 // server's reason and the setup line, with Copy. While the job runs the banner follows it (GET /api/upgrade every second, only
 // while a job runs). The server installs, then execs the new binary in place: from the job's "restarting" state the banner polls
 // /api/meta every 2 s and clears when the version is the target (the "updated" banner takes over); after 90 s without that it says
-// CuliBox has not come back and shows the rollback line. After the restart the new server runs `culibox doctor` once; its failures
+// CuliBox has not come back and shows the rollback line. Contact lost (three requests with no answer, or a proxy's 502/503/504) during a
+// running job, before any "restarting" was seen, is only "waiting for CuliBox to answer": nothing says the install happened, so after
+// 90 s it says CuliBox has not come back, with no previous version and no rollback line. A job-less answer ends the wait: the target
+// version is the upgrade that finished (the doctor watch starts), any other is the old CuliBox again (the report decides). After the restart the new server runs `culibox doctor` once; its failures
 // come back in the same GET and show as a banner with Close. A failed job shows its reason, its log path and Close.
 // A route that is absent (404, a non-release build) shows nothing. Every string from the server reaches the page as text.
 //
@@ -36,7 +39,9 @@ const upgradeBannerS = {
   report: null, job: null, boxed: 0, doctor: [],
   closedJob: null, // "<id>:<started_ms>" of the failed job whose Close was pressed
   doctorClosed: null, // report.current when the doctor banner's Close was pressed
-  restarting: false, // installed, the server is going away or gone: the meta poll and the 90 s timer run
+  restarting: false, // the wait for the server: the meta poll and the 90 s timer run (a restarting job was seen, or contact was lost)
+  lost: false, // the wait began by lost contact during a running job: nothing says the install happened, so no install claim
+  jobSeenAt: null, // Date.now() when the job answer held in `job` arrived: its elapsed_ms is as of then
   notback: false, // the 90 s expired
   restartSince: null, // Date.now() when the restart wait began
   target: "", exe: "", prev: "", // kept from the last job seen: the server is gone during the restart
@@ -81,7 +86,7 @@ function upgradeBannerShellArg(p) {
 
 // upgradeBannerModel(state, dismissedTag, nowMs): {kind, ...}. kind is one of none, offer, cannot, running, failed, restarting,
 // notback, doctor. Precedence, the only place it is decided:
-//   restarting / notback > running > failed (not closed) > doctor (lines, not closed) > offer / cannot (newer, not dismissed) > none.
+//   restarting / waiting (lost contact during a job) / notback > running > failed (not closed) > doctor (lines, not closed) > offer / cannot (newer, not dismissed) > none.
 // nowMs matters only to the restart wait: 90 s after state.restartSince it is notback even if no timer fired (a sleeping tab).
 function upgradeBannerModel(state, dismissedTag, nowMs) {
   const s = state && typeof state === "object" ? state : {};
@@ -89,13 +94,20 @@ function upgradeBannerModel(state, dismissedTag, nowMs) {
   const report = s.report && typeof s.report === "object" ? s.report : null;
   const target = upgradeBannerStr(job && job.target) || upgradeBannerStr(s.target);
   if (s.restarting === true || (job && job.state === "restarting")) {
+    // Contact was lost during a running job and no restarting job was ever seen: the neutral view, with no install claim and no
+    // rollback line. Only a job actually seen in "restarting" may show prev and the mv command.
+    const lost = s.restarting === true && s.lost === true && !(job && job.state === "restarting");
     const since = typeof s.restartSince === "number" ? s.restartSince : null;
     const late = s.holdBack !== true && (s.notback === true || (since !== null && typeof nowMs === "number" && nowMs - since >= UPGRADE_BANNER_BACK_MS));
+    if (!late && lost) {
+      const seen = typeof s.jobSeenAt === "number" && typeof nowMs === "number" ? Math.max(0, nowMs - s.jobSeenAt) : 0;
+      return { kind: "waiting", target, title: "Upgrading to " + target + ": waiting for CuliBox to answer (" + upgradeBannerElapsed((job && job.elapsed_ms > 0 ? job.elapsed_ms : 0) + seen) + ")" };
+    }
     if (!late) return { kind: "restarting", title: "Restarting CuliBox " + target + "…", target };
-    const exe = upgradeBannerStr(job && job.exe) || upgradeBannerStr(s.exe);
-    const prev = upgradeBannerStr(job && job.prev) || upgradeBannerStr(s.prev);
+    const exe = lost ? "" : upgradeBannerStr(job && job.exe) || upgradeBannerStr(s.exe);
+    const prev = lost ? "" : upgradeBannerStr(job && job.prev) || upgradeBannerStr(s.prev);
     return {
-      kind: "notback",
+      kind: "notback", mayRollback: !lost,
       title: "CuliBox has not come back. Check the terminal it runs in, or the service log." + (prev ? " The previous version is at " + prev + "." : ""),
       prev, exe, command: prev && exe ? "mv -f " + upgradeBannerShellArg(prev) + " " + upgradeBannerShellArg(exe) : "",
     };
@@ -230,17 +242,17 @@ function upgradeBannerRoot(model) {
   const crit = model.kind === "failed" || model.kind === "notback";
   root.className = "banner is-needs" + (crit ? " hl-crit" : "");
   root.setAttribute("role", crit ? "alert" : "status");
-  if (model.kind === "running") root.setAttribute("aria-live", "off"); // the seconds tick in place; say it once, at the end
+  if (model.kind === "running" || model.kind === "waiting") root.setAttribute("aria-live", "off"); // the seconds tick in place; say it once, at the end
   return root;
 }
 
 // upgradeBannerTitleParts(model): the icon and the title text, in a span the running banner updates in place.
 function upgradeBannerTitleParts(model) {
-  const icon = model.kind === "running" || model.kind === "restarting" ? "refresh-cw"
+  const icon = model.kind === "running" || model.kind === "waiting" || model.kind === "restarting" ? "refresh-cw"
     : model.kind === "offer" || model.kind === "cannot" ? "download" : "circle-alert";
   const text = document.createElement("span");
   text.textContent = model.title;
-  if (model.kind === "running") upgradeBannerLive = { title: text };
+  if (model.kind === "running" || model.kind === "waiting") upgradeBannerLive = { title: text };
   return [uiIcon(icon, { size: 14 }), text];
 }
 
@@ -308,11 +320,11 @@ function upgradeBannerSync() {
   const side = phone ? "p|" : "d|";
   let key = null;
   if (model.kind !== "none") {
-    const body = model.kind === "running" ? "" : JSON.stringify([model.title, model.logPath, model.command, model.error, model.notesUrl, model.reason, model.setupLine, model.lines]);
+    const body = model.kind === "running" || model.kind === "waiting" ? "" : JSON.stringify([model.title, model.logPath, model.command, model.error, model.notesUrl, model.reason, model.setupLine, model.lines]);
     key = side + model.kind + "|" + body;
   }
   if (key === upgradeBannerKeyNow) {
-    if (model.kind === "running" && upgradeBannerLive && upgradeBannerLive.title) upgradeBannerLive.title.textContent = model.title;
+    if ((model.kind === "running" || model.kind === "waiting") && upgradeBannerLive && upgradeBannerLive.title) upgradeBannerLive.title.textContent = model.title;
     return;
   }
   upgradeBannerKeyNow = key;
@@ -368,9 +380,14 @@ function upgradeBannerStale(j) {
 function upgradeBannerApplyJob(job) {
   const s = upgradeBannerS;
   if (!job || typeof job !== "object") {
-    // No job: the server is a new process. During the restart wait the old one still has the "restarting" job, so this is the
-    // new CuliBox (or a rollback) answering: the wait is over, whatever its version.
-    if (s.restarting) { upgradeBannerBack(); return; }
+    // No job: the server is a new process (the old one holds its job until it exits). During the wait, who answered decides:
+    // the target version is the upgrade that finished (clear, and watch for the doctor); any other version is the old CuliBox again
+    // (a crash before the install, a manual rollback): the wait is over and the report says what is next.
+    if (s.restarting) {
+      const current = s.report && typeof s.report === "object" ? upgradeBannerStr(s.report.current) : "";
+      if (s.target && current === s.target) { upgradeBannerBack(); return; }
+      upgradeBannerRestartStop();
+    }
     s.job = null;
     s.target = s.exe = s.prev = "";
     upgradeBannerJobStop();
@@ -380,15 +397,16 @@ function upgradeBannerApplyJob(job) {
   // later drop can never offer the rollback line of an earlier upgrade.
   if (!s.job || s.job.started_ms !== job.started_ms) s.target = s.exe = s.prev = "";
   s.job = job;
+  s.jobSeenAt = Date.now();
   if (upgradeBannerStr(job.target)) s.target = job.target;
   if (upgradeBannerStr(job.exe)) s.exe = job.exe;
   if (upgradeBannerStr(job.prev)) s.prev = job.prev;
   if (job.state === "running") {
-    if (s.restarting) upgradeBannerRestartStop();
+    if (s.restarting) upgradeBannerRestartStop(); // it answers, and the job is still running: nothing was lost after all
     upgradeBannerJobStart();
   } else {
     upgradeBannerJobStop();
-    if (job.state === "restarting") upgradeBannerRestartStart();
+    if (job.state === "restarting") { s.lost = false; upgradeBannerRestartStart(); }
     else if (s.restarting) upgradeBannerRestartStop(); // the restart failed: the job says so
   }
 }
@@ -438,10 +456,18 @@ function upgradeBannerJobStop() {
   upgradeBannerJobFails = 0;
 }
 
-// One request at a time, each with a deadline. Only a request that got no HTTP answer at all (network error, timeout) says the
-// server may be gone; any HTTP answer, a 401 included, proves it is up. Three of those in a row while the job was in its
-// installing step mean the exec landed between two polls, so the wait for the restart begins (/api/meta and the 90 s timer give
-// the verdict). In any earlier step nothing was installed: the banner keeps its running view and the poll goes on.
+// upgradeBannerLostContact(e): a request that got no answer from CuliBox: no HTTP status at all (network error, timeout), or a
+// 502, 503 or 504 (a reverse proxy in front of a backend that is down or exec-ing). Any other status, a 401 or 403 included, was
+// CuliBox itself answering.
+function upgradeBannerLostContact(e) {
+  const st = e && typeof e.status === "number" ? e.status : 0;
+  return st <= 0 || st === 502 || st === 503 || st === 504;
+}
+
+// One request at a time, each with a deadline. Three lost contacts in a row while a job runs (any step) begin the wait: the server
+// may be restarting into the new binary, or may be down for any other reason, and nothing says which, so the banner says only
+// that it is waiting for CuliBox to answer. /api/meta every 2 s and the 90 s timer give the verdict; this poll goes on too, and
+// the first answer from CuliBox decides what is shown.
 function upgradeBannerJobTick() {
   if (upgradeBannerJobBusy) return Promise.resolve();
   upgradeBannerJobBusy = true;
@@ -451,11 +477,13 @@ function upgradeBannerJobTick() {
     upgradeBannerApplyAnswer(a);
   }, (e) => {
     upgradeBannerJobBusy = false;
-    if (e && typeof e.status === "number" && e.status > 0) { upgradeBannerJobFails = 0; return; }
-    const j = upgradeBannerS.job;
-    if (++upgradeBannerJobFails >= UPGRADE_BANNER_LOST_AFTER && j && j.state === "running" && j.step === "installing" && upgradeBannerS.target) {
-      upgradeBannerJobStop();
+    if (!upgradeBannerLostContact(e)) { upgradeBannerJobFails = 0; return; }
+    const s = upgradeBannerS;
+    if (s.restarting) { upgradeBannerSync(); return; } // already waiting: the seconds tick in place
+    const j = s.job;
+    if (++upgradeBannerJobFails >= UPGRADE_BANNER_LOST_AFTER && j && j.state === "running" && s.target) {
       upgradeBannerRestartStart();
+      s.lost = true;
       upgradeBannerSync();
     }
   });
@@ -481,6 +509,7 @@ function upgradeBannerRestartStart() {
 function upgradeBannerRestartStop() {
   const s = upgradeBannerS;
   s.restarting = false;
+  s.lost = false;
   s.notback = false;
   s.restartSince = null;
   if (upgradeBannerBackTimer !== null) { clearTimeout(upgradeBannerBackTimer); upgradeBannerBackTimer = null; }
