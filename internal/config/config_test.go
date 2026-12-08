@@ -715,3 +715,24 @@ func TestImageCheckOn(t *testing.T) {
 		t.Fatalf("image_check:false parsed to ImageCheckOn=%v (err %v)", c.ImageCheckOn(), err)
 	}
 }
+
+func TestUpdateCheckOn(t *testing.T) {
+	f, tr := false, true
+	for _, tc := range []struct {
+		name string
+		c    Config
+		want bool
+	}{
+		{"absent", Config{}, true},
+		{"false", Config{UpdateCheck: &f}, false},
+		{"true", Config{UpdateCheck: &tr}, true},
+	} {
+		if got := tc.c.UpdateCheckOn(); got != tc.want {
+			t.Errorf("%s: UpdateCheckOn() = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+	var c Config
+	if err := json.Unmarshal([]byte(`{"update_check": false}`), &c); err != nil || c.UpdateCheckOn() {
+		t.Fatalf("update_check:false parsed to UpdateCheckOn=%v (err %v)", c.UpdateCheckOn(), err)
+	}
+}

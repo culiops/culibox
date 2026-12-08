@@ -361,6 +361,10 @@ type shutdownSteps struct {
 	// StopImageCheck cancels the daily box image check and waits for it. It makes
 	// network calls only, so its order among the others does not matter.
 	StopImageCheck func()
+	// StopUpdateCheck cancels the daily release check and waits for it. It makes
+	// network calls only, so its order among the others does not matter. Nil when
+	// it does not run (not a release build, or update_check is off).
+	StopUpdateCheck func()
 	// StopGuardCheck cancels the periodic guard check and waits for it. It reads
 	// the host's files only, so its order among the others does not matter. Nil
 	// when it does not run (not Linux, or no containment).
@@ -416,6 +420,9 @@ func awaitShutdown(stop <-chan os.Signal, s shutdownSteps, logf func(string, ...
 	}
 	if s.StopImageCheck != nil {
 		s.StopImageCheck()
+	}
+	if s.StopUpdateCheck != nil {
+		s.StopUpdateCheck()
 	}
 	if s.StopGuardCheck != nil {
 		s.StopGuardCheck()

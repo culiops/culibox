@@ -1299,6 +1299,11 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 	// instance may ask at all is decided per pass from the config.
 	stopImageCheck := runImageCheck(imageCheckPass(cfg, dataDir, newImageChecker(), log.Printf), imageCheckFirst, imageCheckTick)
 
+	// Look daily for a newer release, on a release build with update_check not off;
+	// nil otherwise. The web server will read it (nil: no check, no banner).
+	upgradeChecker, stopUpdateCheck := startUpdateCheck(cfg, dataDir, log.Printf)
+	_ = upgradeChecker
+
 	// No WriteTimeout, deliberately: on macOS the first boxed spawn holds its
 	// POST while the box VM starts (20-30 s, see boxLayer.prepare), and the
 	// UI's spawn request has no deadline either. Adding a write timeout here
@@ -1317,12 +1322,13 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 				_ = analyticsSvc.Close()
 			}
 		},
-		StopRetention:  stopRetention,
-		StopBundleGC:   stopBundleGC,
-		StopImageCheck: stopImageCheck,
-		StopGuardCheck: stopGuardCheck,
-		StopEgress:     stopEgress,
-		StopBroker:     stopBroker,
+		StopRetention:   stopRetention,
+		StopBundleGC:    stopBundleGC,
+		StopImageCheck:  stopImageCheck,
+		StopUpdateCheck: stopUpdateCheck,
+		StopGuardCheck:  stopGuardCheck,
+		StopEgress:      stopEgress,
+		StopBroker:      stopBroker,
 		ShutdownHTTP: func(ctx context.Context) error {
 			// The reader closes after the drain, so no request reads a closed handle.
 			err := httpSrv.Shutdown(ctx)

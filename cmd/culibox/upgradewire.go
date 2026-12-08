@@ -1,12 +1,17 @@
 package main
 
 import (
+	"context"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
+	"github.com/culiops/culibox/internal/config"
+	"github.com/culiops/culibox/internal/selfupgrade"
 	"github.com/culiops/culibox/internal/upgradebackup"
 )
 
@@ -69,4 +74,46 @@ func exePath() string {
 		return p
 	}
 	return exe
+}
+
+// updateCheckEvery is how often the release check asks GitHub; the cache makes
+// it due once a day, also across restarts.
+const updateCheckEvery = 24 * time.Hour
+
+// updateCheckTimeout bounds one lookup of the newest release.
+const updateCheckTimeout = 30 * time.Second
+
+// startUpdateCheck starts the daily release check when this is a release build
+// and update_check is not off. Otherwise it returns a nil checker, which the web
+// server treats as "no check, no banner", and a nil stop. The stop cancels the
+// check and waits (bounded) for it.
+func startUpdateCheck(cfg config.Config, dataDir string, logf func(string, ...any)) (*selfupgrade.Checker, func()) {
+	if !cfg.UpdateCheckOn() || !releaseBuild() {
+		return nil, nil
+	}
+	client := &http.Client{Timeout: updateCheckTimeout}
+	c := &selfupgrade.Checker{
+		Current:   version,
+		Exe:       exePath(),
+		CachePath: filepath.Join(dataDir, "upgrade-check.json"),
+		Release:   true,
+		Lookup: func(ctx context.Context) (selfupgrade.Release, error) {
+			return selfupgrade.Latest(ctx, client, selfupgrade.DefaultAPI, runtime.GOOS, runtime.GOARCH)
+		},
+		Interval: updateCheckEvery,
+		Logf:     logf,
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		c.Run(ctx)
+	}()
+	return c, func() {
+		cancel()
+		select {
+		case <-done:
+		case <-time.After(retentionStopWait):
+		}
+	}
 }
