@@ -176,8 +176,14 @@ func TestExtractBombIsCapped(t *testing.T) {
 	n := int64(unpackSlack) + 4096
 	tw.WriteHeader(&tar.Header{Name: "junk", Typeflag: tar.TypeReg, Size: n, Mode: 0o644})
 	tw.Write(make([]byte, n))
+	// A good culibox after the junk: without the cap this archive would extract.
+	tw.WriteHeader(&tar.Header{Name: "culibox", Typeflag: tar.TypeReg, Size: 3, Mode: 0o755})
+	tw.Write([]byte("bin"))
 	tw.Close()
 	zw.Close()
 	_, err := extractRelease(&buf, t.TempDir())
 	wantKind(t, err, Extract)
+	if !strings.Contains(err.Error(), "unpacks to more than") {
+		t.Fatalf("err = %v, want the cap message", err)
+	}
 }

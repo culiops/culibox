@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -36,6 +37,7 @@ type insEnv struct {
 	tarball []byte
 	sums    string // "" = the correct line
 	apiSum  string // "" = the tarball's real digest
+	apiSize int64  // 0 = the tarball's real length; the API size is never trusted
 
 	// tarballHandler, when set, serves the tarball request itself.
 	tarballHandler http.HandlerFunc
@@ -78,12 +80,16 @@ func (e *insEnv) serve(w http.ResponseWriter, r *http.Request) {
 		if e.apiSum != "" {
 			digest = e.apiSum
 		}
+		size := int64(len(e.tarball))
+		if e.apiSize != 0 {
+			size = e.apiSize
+		}
 		rel := fakeRelease{
 			Tag:       e.tag,
 			HTMLURL:   "https://github.com/culiops/culibox/releases/tag/" + e.tag,
 			Published: "2026-12-01T10:00:00Z",
 			Assets: []fakeAsset{
-				{tarName, dl(e.tag, tarName), digest, int64(len(e.tarball))},
+				{tarName, dl(e.tag, tarName), digest, size},
 				{"SHA256SUMS", dl(e.tag, "SHA256SUMS"), testDigest, 100},
 			},
 		}
@@ -414,13 +420,18 @@ func TestInstallOversizeTarball(t *testing.T) {
 		wantNothingChanged(t, err, Download)
 		e.wantOnly("culibox")
 	})
-	t.Run("the API size is not trusted", func(t *testing.T) {
-		// The release JSON says 1 byte; the real body is larger and still within the cap.
-		e := newInsEnv(t)
-		if _, err := e.installer().Install(context.Background()); err != nil {
-			t.Fatal(err)
-		}
-	})
+	for name, size := range map[string]int64{"smaller": 1, "huge": 1 << 40} {
+		t.Run("the API size is not trusted, "+name, func(t *testing.T) {
+			// The release JSON lies about the size: the install neither refuses on a
+			// huge one nor truncates at a small one; the real body and the caps decide.
+			e := newInsEnv(t)
+			e.apiSize = size
+			if _, err := e.installer().Install(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			e.wantExe("NEW-BINARY")
+		})
+	}
 }
 
 func TestInstallDownloadStatusNotOK(t *testing.T) {
@@ -617,6 +628,9 @@ func TestInstallRefusesSymlinkExe(t *testing.T) {
 	in.Exe = link
 	_, err := in.Install(context.Background())
 	wantNothingChanged(t, err, Unexpected)
+	if !strings.Contains(err.Error(), "symlink") {
+		t.Fatalf("err = %v, want it to say symlink", err)
+	}
 	if len(e.reqs) != 0 {
 		t.Fatalf("requests %v", e.reqs)
 	}
@@ -785,10 +799,193 @@ func TestInstallAbducoSymlinkReplacedNotFollowed(t *testing.T) {
 	if fi.Mode()&os.ModeSymlink != 0 || readFile(t, ad) != "NEW-ABDUCO" {
 		t.Fatalf("abduco not replaced by a regular file: %v", fi.Mode())
 	}
-	if len(res.Notes) != 1 || !strings.Contains(res.Notes[0], "link") {
+	if got := readFile(t, ad+".prev"); got != "BREW-ABDUCO" {
+		t.Fatalf("abduco.prev = %q, want the bytes the link pointed at", got)
+	}
+	if pfi, _ := os.Lstat(ad + ".prev"); pfi.Mode()&os.ModeSymlink != 0 {
+		t.Fatal("abduco.prev is a link")
+	}
+	if !strings.Contains(strings.Join(res.Notes, "\n"), "link") {
 		t.Fatalf("notes = %v", res.Notes)
 	}
+	e.wantOnly("culibox", "culibox.prev", "abduco", "abduco.prev")
+}
+
+func TestInstallAbducoDanglingSymlinkReplaced(t *testing.T) {
+	e := newInsEnv(t)
+	ad := filepath.Join(e.dir, "abduco")
+	if err := os.Symlink(filepath.Join(t.TempDir(), "gone"), ad); err != nil {
+		t.Fatal(err)
+	}
+	res, err := e.installer().Install(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if readFile(t, ad) != "NEW-ABDUCO" || len(res.Notes) == 0 {
+		t.Fatalf("abduco %q notes %v", readFile(t, ad), res.Notes)
+	}
 	e.wantOnly("culibox", "culibox.prev", "abduco")
+}
+
+func TestInstallAbducoSymlinkToIdenticalSkipped(t *testing.T) {
+	e := newInsEnv(t)
+	target := filepath.Join(t.TempDir(), "abduco-real")
+	os.WriteFile(target, []byte("NEW-ABDUCO"), 0o755)
+	ad := filepath.Join(e.dir, "abduco")
+	os.Symlink(target, ad)
+	if _, err := e.installer().Install(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if fi, _ := os.Lstat(ad); fi.Mode()&os.ModeSymlink == 0 {
+		t.Fatal("an identical abduco behind a link replaced the link")
+	}
+	e.wantOnly("culibox", "culibox.prev", "abduco")
+}
+
+// installPromptly fails the test when Install does not return within a few seconds,
+// as it would if it opened a FIFO that has no writer.
+func installPromptly(t *testing.T, e *insEnv) (Result, error) {
+	t.Helper()
+	type out struct {
+		res Result
+		err error
+	}
+	ch := make(chan out, 1)
+	go func() {
+		r, err := e.installer().Install(context.Background())
+		ch <- out{r, err}
+	}()
+	select {
+	case o := <-ch:
+		return o.res, o.err
+	case <-time.After(5 * time.Second):
+		t.Fatal("Install did not return: it is stuck on a FIFO")
+		return Result{}, nil
+	}
+}
+
+func TestInstallAbducoFIFOSkipped(t *testing.T) {
+	for name, mk := range map[string]func(t *testing.T, ad string){
+		"fifo": func(t *testing.T, ad string) {
+			if err := syscallMkfifo(ad); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"symlink to a fifo": func(t *testing.T, ad string) {
+			fifo := filepath.Join(t.TempDir(), "fifo")
+			if err := syscallMkfifo(fifo); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(fifo, ad); err != nil {
+				t.Fatal(err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newInsEnv(t)
+			ad := filepath.Join(e.dir, "abduco")
+			mk(t, ad)
+			res, err := installPromptly(t, e)
+			if err != nil {
+				t.Fatal(err)
+			}
+			e.wantExe("NEW-BINARY")
+			if len(res.Notes) != 1 {
+				t.Fatalf("notes = %v", res.Notes)
+			}
+			if _, err := os.Lstat(ad); err != nil {
+				t.Fatal(err)
+			}
+			e.wantOnly("culibox", "culibox.prev", "abduco")
+		})
+	}
+}
+
+func TestInstallRemovesOnlyStaleWorkDirs(t *testing.T) {
+	e := newInsEnv(t)
+	old := time.Now().Add(-48 * time.Hour)
+	mkdir := func(name string, mtime time.Time) {
+		p := filepath.Join(e.dir, name)
+		if err := os.Mkdir(p, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		os.WriteFile(filepath.Join(p, "release.tar.gz"), []byte("x"), 0o600)
+		if err := os.Chtimes(p, mtime, mtime); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mkdir(".culibox-upgrade-old", old)
+	mkdir(".culibox-upgrade-fresh", time.Now().Add(-time.Hour))
+	mkdir(".other-upgrade-old", old) // another binary's name
+	// A symlink with the work-directory name, old target and all, must stay.
+	target := t.TempDir()
+	os.Chtimes(target, old, old)
+	os.WriteFile(filepath.Join(target, "keep"), []byte("k"), 0o600)
+	if err := os.Symlink(target, filepath.Join(e.dir, ".culibox-upgrade-link")); err != nil {
+		t.Fatal(err)
+	}
+	// An old regular file with the name, and an old probe file, stay too.
+	for _, n := range []string{".culibox-upgrade-file", ".culibox-upgrade-probe-123"} {
+		p := filepath.Join(e.dir, n)
+		os.WriteFile(p, []byte("f"), 0o600)
+		os.Chtimes(p, old, old)
+	}
+	if _, err := e.installer().Install(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	e.wantOnly("culibox", "culibox.prev", "abduco", ".culibox-upgrade-fresh", ".other-upgrade-old",
+		".culibox-upgrade-link", ".culibox-upgrade-file", ".culibox-upgrade-probe-123")
+	if readFile(t, filepath.Join(target, "keep")) != "k" {
+		t.Fatal("the symlink target was cleaned")
+	}
+	logged := false
+	for _, l := range e.logs {
+		if strings.Contains(l, "removed the old work directory") && strings.Contains(l, ".culibox-upgrade-old") {
+			logged = true
+		}
+	}
+	if !logged {
+		t.Fatalf("the removal was not logged: %v", e.logs)
+	}
+}
+
+func TestInstallStaleCleanupRunsAfterRefusals(t *testing.T) {
+	e := newInsEnv(t)
+	old := time.Now().Add(-48 * time.Hour)
+	p := filepath.Join(e.dir, ".culibox-upgrade-old")
+	os.Mkdir(p, 0o700)
+	os.Chtimes(p, old, old)
+	in := e.installer()
+	in.Release = false
+	if _, err := in.Install(context.Background()); err == nil {
+		t.Fatal("want a refusal")
+	}
+	if _, err := os.Stat(p); err != nil {
+		t.Fatal("a refused install cleaned up")
+	}
+}
+
+type failWriter struct{}
+
+func (failWriter) Write([]byte) (int, error) { return 0, errors.New("no space left on device") }
+
+type cutReader struct{}
+
+func (cutReader) Read([]byte) (int, error) { return 0, io.ErrUnexpectedEOF }
+
+func TestReadCappedWordsWriteAndReadErrors(t *testing.T) {
+	resp := &http.Response{Body: io.NopCloser(strings.NewReader("data")), ContentLength: 4}
+	err := readCapped(resp, failWriter{}, 100)
+	wantNothingChanged(t, err, Download)
+	if !strings.Contains(err.Error(), "could not save the download") || strings.Contains(err.Error(), "cut short") {
+		t.Fatalf("write error worded as %q", err)
+	}
+	resp = &http.Response{Body: io.NopCloser(cutReader{}), ContentLength: 4}
+	err = readCapped(resp, io.Discard, 100)
+	wantNothingChanged(t, err, Download)
+	if !strings.Contains(err.Error(), "cut short") {
+		t.Fatalf("read error worded as %q", err)
+	}
 }
 
 func TestInstallTarballWithoutAbducoStillInstalls(t *testing.T) {

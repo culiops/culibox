@@ -52,7 +52,8 @@ type Error struct {
 	Kind Kind
 	// NothingChanged is true when the failure happened before anything on disk
 	// beside the temp files was touched. The installer sets it; Latest leaves it
-	// false.
+	// false. It describes the running install: an existing .prev may have been
+	// replaced by a copy of the running binary before a failed final rename.
 	NothingChanged bool
 	Err            error // the cause; built by this package, so safe to print
 }

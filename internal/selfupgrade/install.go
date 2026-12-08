@@ -94,7 +94,7 @@ func (in *Installer) run(ctx context.Context) (Result, error) {
 	case err != nil:
 		return Result{}, untouched(Unexpected, "cannot look at the installed binary: %v", underlying(err))
 	case fi.Mode()&os.ModeSymlink != 0:
-		return Result{}, untouched(Unexpected, "the installed binary path is a symlink")
+		return Result{}, untouched(Unexpected, "%s is a symlink; upgrade the file it points to", in.Exe)
 	case !fi.Mode().IsRegular():
 		return Result{}, untouched(Unexpected, "the installed binary is not a regular file")
 	}
@@ -108,6 +108,8 @@ func (in *Installer) run(ctx context.Context) (Result, error) {
 	client := in.safeClient()
 	dir := filepath.Dir(in.Exe)
 	base := filepath.Base(in.Exe)
+
+	in.cleanStale(dir, base)
 
 	// (b) One fresh lookup.
 	in.step("checking")
@@ -253,8 +255,11 @@ func get(ctx context.Context, c *http.Client, url string, limit int64) (*http.Re
 // readCapped copies body to w, refusing more than limit bytes and a body shorter
 // than its declared length.
 func readCapped(resp *http.Response, w io.Writer, limit int64) error {
-	n, err := io.Copy(w, io.LimitReader(resp.Body, limit+1))
+	sw := &saveWriter{w: w}
+	n, err := io.Copy(sw, io.LimitReader(resp.Body, limit+1))
 	switch {
+	case sw.err != nil:
+		return untouched(Download, "could not save the download: %v", underlying(sw.err))
 	case err != nil:
 		return untouched(Download, "the download was cut short: %v", underlying(err))
 	case n > limit:
@@ -263,6 +268,21 @@ func readCapped(resp *http.Response, w io.Writer, limit int64) error {
 		return untouched(Download, "the download was cut short")
 	}
 	return nil
+}
+
+// saveWriter remembers a write error, so a full disk is not reported as a cut
+// connection.
+type saveWriter struct {
+	w   io.Writer
+	err error
+}
+
+func (s *saveWriter) Write(p []byte) (int, error) {
+	n, err := s.w.Write(p)
+	if err != nil && s.err == nil {
+		s.err = err
+	}
+	return n, err
 }
 
 // download saves url to path (created exclusively) and returns its SHA-256.
@@ -373,7 +393,9 @@ func (in *Installer) smoke(ctx context.Context, exe, tag string) error {
 
 // keepPrev copies the installed binary to prev by temp file and rename, so a failure
 // leaves nothing beside it. The copy is made inside work (same directory tree, so the
-// same filesystem), which the caller removes.
+// same filesystem), which the caller removes. A later failure to replace the binary
+// still reports NothingChanged: the running install is unchanged, but an existing
+// .prev may by then have been replaced by a copy of the running binary.
 func (in *Installer) keepPrev(work, prev string) error {
 	tmp := filepath.Join(work, "prev.tmp")
 	if err := copyFile(in.Exe, tmp); err != nil {
@@ -384,115 +406,4 @@ func (in *Installer) keepPrev(work, prev string) error {
 	}
 	in.logf("kept the previous binary as %s", prev)
 	return nil
-}
-
-// copyFile copies src to dst (created exclusively), mode 0755, fsynced.
-func copyFile(src, dst string) error {
-	in, err := os.Open(src)
-	if err != nil {
-		return err
-	}
-	defer in.Close()
-	out, err := os.OpenFile(dst, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o755)
-	if err != nil {
-		return err
-	}
-	_, err = io.Copy(out, in)
-	if err == nil {
-		err = out.Chmod(0o755)
-	}
-	if err == nil {
-		err = out.Sync()
-	}
-	if cerr := out.Close(); err == nil {
-		err = cerr
-	}
-	if err != nil {
-		os.Remove(dst)
-	}
-	return err
-}
-
-// sameContent is true when both files hold the same bytes.
-func sameContent(a, b string) bool {
-	fa, err := os.Open(a)
-	if err != nil {
-		return false
-	}
-	defer fa.Close()
-	fb, err := os.Open(b)
-	if err != nil {
-		return false
-	}
-	defer fb.Close()
-	ia, errA := fa.Stat()
-	ib, errB := fb.Stat()
-	if errA != nil || errB != nil || ia.Size() != ib.Size() {
-		return false
-	}
-	bufA, bufB := make([]byte, 64<<10), make([]byte, 64<<10)
-	for {
-		na, ea := io.ReadFull(fa, bufA)
-		nb, eb := io.ReadFull(fb, bufB)
-		if na != nb || !bytes.Equal(bufA[:na], bufB[:nb]) {
-			return false
-		}
-		if ea != nil || eb != nil {
-			return ea == eb || (isEOF(ea) && isEOF(eb))
-		}
-	}
-}
-
-func isEOF(err error) bool {
-	return err == io.EOF || err == io.ErrUnexpectedEOF
-}
-
-// installAbduco puts the new abduco next to the binary, as setup.sh's install_abduco
-// does. It never fails the upgrade: every problem is a note. The bundled abduco goes
-// only to dest; one on PATH or from a package manager is never touched.
-func (in *Installer) installAbduco(newPath, dest, work string) []string {
-	fi, err := os.Lstat(dest)
-	switch {
-	case err != nil && !errors.Is(err, os.ErrNotExist):
-		return []string{fmt.Sprintf("%s could not be checked, so the bundled abduco was not installed: %v", dest, underlying(err))}
-	case err == nil && fi.IsDir():
-		return []string{fmt.Sprintf("%s is a directory, so the bundled abduco was not installed", dest)}
-	case err == nil && fi.Mode()&os.ModeSymlink != 0:
-		if sameContent(newPath, dest) {
-			return []string{dest + " is a link to this abduco already"}
-		}
-		// A rename replaces the link itself; what it points at is not written.
-		if err := os.Rename(newPath, dest); err != nil {
-			return []string{fmt.Sprintf("%s is a link and the bundled abduco could not replace it: %v", dest, underlying(err))}
-		}
-		return []string{dest + " was a link; it now holds the bundled abduco and the file it pointed at is untouched (no .prev kept for a link)"}
-	case err == nil && !fi.Mode().IsRegular():
-		return []string{dest + " is not a regular file, so the bundled abduco was not installed"}
-	}
-	var notes []string
-	if err == nil {
-		if sameContent(newPath, dest) {
-			return []string{dest + " is already this abduco"}
-		}
-		tmp := filepath.Join(work, "abduco.prev.tmp")
-		if err := copyFile(dest, tmp); err != nil {
-			return []string{fmt.Sprintf("could not keep %s.prev, so the bundled abduco was not installed: %v", dest, underlying(err))}
-		}
-		if err := os.Rename(tmp, dest+".prev"); err != nil {
-			return []string{fmt.Sprintf("could not keep %s.prev, so the bundled abduco was not installed: %v", dest, underlying(err))}
-		}
-		notes = append(notes, "kept the previous abduco as "+dest+".prev")
-	}
-	if err := os.Rename(newPath, dest); err != nil {
-		return append(notes, fmt.Sprintf("the bundled abduco could not be installed at %s: %v", dest, underlying(err)))
-	}
-	return notes
-}
-
-// syncDir flushes a directory entry change; best effort.
-func syncDir(dir string) {
-	if d, err := os.Open(dir); err == nil {
-		d.Sync()
-		d.Close()
-	}
 }
