@@ -389,14 +389,18 @@ test("confirmed: POST the tag the user saw; the running banner follows the job e
   assert.strictEqual(title(slot), "The upgrade to v0.62.0 failed: GitHub did not answer. Nothing was changed.");
 });
 
+// duringConfirm(box, fn): the user reads the dialog; fn runs meanwhile (another tab acts), then they confirm.
+const duringConfirm = (box, fn) => { box.askConfirm = (o) => { box.confirms.push(o); fn(); return Promise.resolve(true); }; };
+
 test("409 upgrade_running: the page follows the running job (GET, then the running view), no error", async () => {
   const { box, slot, count } = page();
   box.postResult = err(409, "upgrade_running", "CuliBox is already being upgraded");
   box.upgradeBannerStart();
   await flush();
-  box.upgrade = answer(OFFER, { ...RUNNING, id: 4, started_ms: 3000 }); // another tab started it after this page loaded
+  duringConfirm(box, () => { box.upgrade = answer(OFFER, { ...RUNNING, id: 4, started_ms: 3000 }); }); // another tab clicked first
   btn(slot, "Upgrade…").click();
   await flush();
+  assert.deepStrictEqual(box.posts, [{ tag: "v0.62.0" }], "this page did POST, and was refused");
   assert.strictEqual(box.toasts.length, 0);
   assert.strictEqual(title(slot), "Upgrading to v0.62.0: Downloading (5 s)");
   assert.strictEqual(count(JOBMS), 1);
@@ -425,13 +429,49 @@ test("a 409 that says the page is out of date asks the server again", async () =
   box.postResult = err(409, "not_upgradable", "this CuliBox cannot upgrade itself");
   box.upgradeBannerStart();
   await flush();
-  box.upgrade = answer(CANNOT);
+  duringConfirm(box, () => { box.upgrade = answer(CANNOT); });
   const n = box.fetched.filter((p) => p === "/api/upgrade").length;
   btn(slot, "Upgrade…").click();
   await flush();
-  assert.strictEqual(box.fetched.filter((p) => p === "/api/upgrade").length, n + 1);
+  assert.strictEqual(box.fetched.filter((p) => p === "/api/upgrade").length, n + 2, "once before the confirm, once after the refusal");
   assert.deepStrictEqual(labels(slot), ["Copy", "Dismiss"], "now the cannot banner");
   assert.strictEqual(slot.querySelector(".img-err").textContent, "this CuliBox cannot upgrade itself");
+});
+
+test("the confirm asks the server first: the boxed count is today's (load said 0, now 2)", async () => {
+  const { box, slot } = page();
+  box.answer = false;
+  box.upgradeBannerStart();
+  await flush();
+  box.upgrade = answer(OFFER, null, { boxed_sessions: 2 }); // sessions were started in boxes after this page loaded
+  btn(slot, "Upgrade…").click();
+  await flush();
+  assert.strictEqual(box.confirms.length, 1);
+  assert.strictEqual(box.confirms[0].title + " " + box.confirms[0].body, CONFIRM + BOXED_N(2));
+});
+
+test("the confirm: a fresh GET that shows another tab's running job aborts it and follows the job", async () => {
+  const { box, slot, count } = page();
+  box.upgradeBannerStart();
+  await flush();
+  box.upgrade = answer(OFFER, { ...RUNNING, id: 2, started_ms: 4000 });
+  btn(slot, "Upgrade…").click();
+  await flush();
+  assert.strictEqual(box.confirms.length, 0, "no dialog");
+  assert.deepStrictEqual(box.posts, []);
+  assert.strictEqual(title(slot), "Upgrading to v0.62.0: Downloading (5 s)");
+  assert.strictEqual(count(JOBMS), 1);
+});
+
+test("the confirm: a fresh GET that shows the release is gone (or cannot be installed) shows that banner, no dialog", async () => {
+  const { box, slot } = page();
+  box.upgradeBannerStart();
+  await flush();
+  box.upgrade = answer(CANNOT);
+  btn(slot, "Upgrade…").click();
+  await flush();
+  assert.strictEqual(box.confirms.length, 0);
+  assert.deepStrictEqual(labels(slot), ["Copy", "Dismiss"]);
 });
 
 test("a job running at page load is picked up and polled", async () => {
@@ -643,25 +683,217 @@ test("restarting: a restart that fails (the job ends failed) shows the failure a
   assert.strictEqual(timeouts.size, 0);
 });
 
-test("job poll: three failures in a row during a running job mean the server is gone: the restart wait begins", async () => {
+const INSTALLING = { ...RUNNING, step: "installing" };
+const down = () => err(0, "", "failed to fetch"); // no HTTP answer at all (the real api() rejects with no status)
+
+test("lost contact before the install (downloading, verifying): the running view stays, no restart wait, and it recovers", async () => {
+  for (const step of ["checking", "downloading", "verifying"]) {
+    const { box, slot, tickMs, count, timeouts } = page();
+    box.upgrade = answer(OFFER, { ...RUNNING, step });
+    box.upgradeBannerStart();
+    await flush();
+    box.upgrade = down();
+    for (let i = 0; i < 6; i++) { tickMs(JOBMS); await flush(); }
+    assert.ok(title(slot).startsWith("Upgrading to v0.62.0: "), step);
+    assert.strictEqual(count(METAMS), 0, step + ": no meta poll");
+    assert.strictEqual(timeouts.size, 0, step + ": no 90 s timer");
+    assert.strictEqual(count(JOBMS), 1, step + ": still polling the job");
+    box.upgrade = answer(OFFER, { ...RUNNING, step: "verifying", elapsed_ms: 12000 });
+    tickMs(JOBMS); await flush();
+    assert.strictEqual(title(slot), "Upgrading to v0.62.0: Verifying (12 s)", step + ": recovered");
+  }
+});
+
+test("a server that crashed before the install and came back with no job clears the running view", async () => {
   const { box, slot, tickMs, count } = page();
-  box.upgrade = answer(OFFER, RUNNING);
+  box.upgrade = answer(OFFER, { ...RUNNING, step: "downloading" });
   box.upgradeBannerStart();
   await flush();
-  box.upgrade = err(0, "", "failed to fetch");
+  box.upgrade = down();
+  for (let i = 0; i < 4; i++) { tickMs(JOBMS); await flush(); }
+  box.upgrade = answer(OFFER); // a new process: the job is gone, nothing was installed
+  tickMs(JOBMS); await flush();
+  assert.strictEqual(title(slot), T_OFFER);
+  assert.strictEqual(count(JOBMS), 0);
+});
+
+test("401 answers never mean the server is gone: any HTTP answer proves it is up, even in the installing step", async () => {
+  const { box, slot, tickMs, count, timeouts } = page();
+  box.upgrade = answer(OFFER, INSTALLING);
+  box.upgradeBannerStart();
+  await flush();
+  box.upgrade = err(401, "", "sign in again");
+  for (let i = 0; i < 8; i++) { tickMs(JOBMS); await flush(); }
+  assert.strictEqual(title(slot), "Upgrading to v0.62.0: Installing (5 s)");
+  assert.strictEqual(count(METAMS), 0);
+  assert.strictEqual(timeouts.size, 0);
+  // Two drops, an HTTP answer in between: the count starts over.
+  box.upgrade = down(); tickMs(JOBMS); await flush(); tickMs(JOBMS); await flush();
+  box.upgrade = err(500, "", "boom"); tickMs(JOBMS); await flush();
+  box.upgrade = down(); tickMs(JOBMS); await flush(); tickMs(JOBMS); await flush();
+  assert.strictEqual(count(METAMS), 0, "two and two with an HTTP answer between is not three in a row");
+});
+
+test("a drop after the install step began (three with no HTTP answer) starts the restart wait", async () => {
+  const { box, slot, tickMs, count, fireTimeout } = page();
+  box.upgrade = answer(OFFER, INSTALLING);
+  box.upgradeBannerStart();
+  await flush();
+  box.upgrade = down();
   tickMs(JOBMS); await flush();
   tickMs(JOBMS); await flush();
-  assert.strictEqual(title(slot), "Upgrading to v0.62.0: Downloading (5 s)", "two failures: still the running banner");
-  box.upgrade = answer(OFFER, { ...RUNNING, elapsed_ms: 6000 });
+  assert.strictEqual(title(slot), "Upgrading to v0.62.0: Installing (5 s)", "two drops: still the running banner");
+  box.upgrade = answer(OFFER, { ...INSTALLING, elapsed_ms: 6000 });
   tickMs(JOBMS); await flush(); // a success resets the count
-  box.upgrade = err(0, "", "failed to fetch");
+  box.upgrade = down();
   tickMs(JOBMS); await flush();
   tickMs(JOBMS); await flush();
-  assert.strictEqual(title(slot), "Upgrading to v0.62.0: Downloading (6 s)");
+  assert.strictEqual(title(slot), "Upgrading to v0.62.0: Installing (6 s)");
   tickMs(JOBMS); await flush();
   assert.strictEqual(title(slot), "Restarting CuliBox v0.62.0…");
   assert.strictEqual(count(JOBMS), 0);
   assert.strictEqual(count(METAMS), 1);
+  fireTimeout(BACKMS);
+  assert.ok(title(slot).startsWith("CuliBox has not come back"));
+  assert.strictEqual(slot.querySelector("code"), null, "this job's install was never reported: no rollback line is invented");
+});
+
+test("a new job starts from nothing: an earlier upgrade's exe, prev and target never reach a later not-back line", async () => {
+  const { box, slot, tickMs, fireTimeout, run } = page();
+  box.upgrade = answer(OFFER, RESTARTING);
+  box.upgradeBannerStart();
+  await flush();
+  assert.strictEqual(run("upgradeBannerS.prev"), RESTARTING.prev);
+  // That restart failed to start: the job ends failed (same job, so exe and prev stay).
+  box.meta = { version: "v0.61.0" };
+  box.upgrade = answer(OFFER, { ...RESTARTING, state: "failed", error: "could not restart" });
+  tickMs(METAMS); await flush();
+  assert.strictEqual(run("upgradeBannerS.prev"), RESTARTING.prev);
+  // A new job (another start time, another target) reaches its install step, then the server drops.
+  box.upgrade = answer(OFFER, { id: 2, state: "running", step: "installing", target: "v0.63.0", started_ms: 9000, elapsed_ms: 100 });
+  run("upgradeBannerFetch()");
+  await flush();
+  assert.strictEqual(run("upgradeBannerS.prev"), "");
+  assert.strictEqual(run("upgradeBannerS.exe"), "");
+  assert.strictEqual(run("upgradeBannerS.target"), "v0.63.0");
+  box.upgrade = down();
+  for (let i = 0; i < 3; i++) { tickMs(JOBMS); await flush(); }
+  fireTimeout(BACKMS);
+  assert.ok(title(slot).startsWith("CuliBox has not come back"));
+  assert.ok(!title(slot).includes("culibox.prev"), "no stale previous-binary path");
+  assert.strictEqual(slot.querySelector("code"), null, "no stale mv line");
+});
+
+test("coming back clears target, exe and prev", async () => {
+  const { box, tickMs, run } = page();
+  box.upgrade = answer(OFFER, RESTARTING);
+  box.upgradeBannerStart();
+  await flush();
+  box.meta = { version: "v0.62.0" };
+  box.upgrade = answer(CURRENT);
+  tickMs(METAMS); await flush();
+  assert.strictEqual(run("upgradeBannerS.target + upgradeBannerS.exe + upgradeBannerS.prev"), "");
+});
+
+// ---- the tab becoming visible ----
+
+const becomeVisible = (doc) => { doc.hidden = false; for (const f of doc.ev.visibilitychange || []) f(); };
+
+test("visible again: one report fetch, so a hidden tab does not contradict the updated banner for 30 min", async () => {
+  const { box, doc, slot } = page();
+  box.upgradeBannerStart();
+  await flush();
+  const n = box.fetched.length;
+  doc.hidden = true;
+  doc.ev.visibilitychange.forEach((f) => f());
+  assert.strictEqual(box.fetched.length, n, "hidden: no fetch");
+  box.upgrade = answer(CURRENT);
+  becomeVisible(doc);
+  await flush();
+  assert.strictEqual(box.fetched.length, n + 1);
+  assert.strictEqual(slot.hidden, true);
+});
+
+test("visible again during the restart wait: one meta try before any not-back shows; it clears when the new version answers", async () => {
+  const { box, doc, slot, fireTimeout } = page();
+  box.upgrade = answer(OFFER, RESTARTING);
+  box.upgradeBannerStart();
+  await flush();
+  doc.hidden = true;
+  fireTimeout(BACKMS); // the throttled timer ran out while hidden
+  let resolve;
+  box.meta = new Promise((r) => { resolve = r; });
+  becomeVisible(doc);
+  await flush();
+  assert.strictEqual(title(slot), "Restarting CuliBox v0.62.0…", "no not-back flash before the meta try answers");
+  box.upgrade = answer(CURRENT);
+  resolve({ version: "v0.62.0" });
+  await flush();
+  assert.strictEqual(slot.hidden, true);
+});
+
+test("visible again during the restart wait: when the meta try fails too, not back shows", async () => {
+  const { box, doc, slot, fireTimeout } = page();
+  box.upgrade = answer(OFFER, RESTARTING);
+  box.upgradeBannerStart();
+  await flush();
+  doc.hidden = true;
+  fireTimeout(BACKMS);
+  box.meta = down();
+  box.upgrade = down();
+  becomeVisible(doc);
+  await flush();
+  assert.ok(title(slot).startsWith("CuliBox has not come back"));
+});
+
+// ---- the refused Upgrade's line, the doctor watch, Close ----
+
+test("a refused Upgrade's error line ends with the next successful periodic fetch", async () => {
+  const { box, slot, tickMs } = page();
+  box.postResult = err(403, "", "upgrading CuliBox needs this page's signed-in browser session");
+  box.upgradeBannerStart();
+  await flush();
+  btn(slot, "Upgrade…").click();
+  await flush();
+  assert.strictEqual(slot.querySelectorAll(".img-err").length, 1);
+  box.upgrade = err(500, "", "boom");
+  tickMs(POLLMS); await flush();
+  assert.strictEqual(slot.querySelectorAll(".img-err").length, 1, "a failed fetch keeps it");
+  box.upgrade = answer(OFFER);
+  tickMs(POLLMS); await flush();
+  assert.strictEqual(slot.querySelectorAll(".img-err").length, 0);
+  assert.strictEqual(title(slot), T_OFFER);
+});
+
+test("the doctor watch counts only the tries it made: hidden ticks cost nothing", async () => {
+  const { box, doc, tickMs, count } = page();
+  box.upgrade = answer(OFFER, RESTARTING);
+  box.upgradeBannerStart();
+  await flush();
+  box.meta = { version: "v0.62.0" };
+  box.upgrade = answer(CURRENT);
+  tickMs(METAMS); await flush();
+  const n = box.fetched.length;
+  doc.hidden = true;
+  for (let i = 0; i < 40; i++) { tickMs(10000); await flush(); }
+  assert.strictEqual(count(10000), 1, "still watching after 40 hidden ticks");
+  assert.strictEqual(box.fetched.length, n);
+  doc.hidden = false;
+  for (let i = 0; i < 15; i++) { tickMs(10000); await flush(); }
+  assert.strictEqual(box.fetched.length, n + 15, "15 visible tries");
+  tickMs(10000); await flush();
+  assert.strictEqual(count(10000), 0);
+});
+
+test("the doctor banner's Close with no version known stores nothing, and closes for this page load", async () => {
+  const { box, slot, store } = page();
+  box.upgrade = { report: null, job: null, boxed_sessions: 0, doctor_failures: DOCTOR };
+  box.upgradeBannerStart();
+  await flush();
+  assert.strictEqual(title(slot), "After the upgrade, culibox doctor found problems:");
+  btn(slot, "Close").click();
+  assert.strictEqual(store.has(DOCTOR_KEY), false);
+  assert.strictEqual(slot.hidden, true);
 });
 
 // ---- after the restart: doctor ----
@@ -885,17 +1117,24 @@ test("app.js starts the upgrade banner directly before the image banner", () => 
   assert.ok(a > 0 && b > a);
 });
 
-test("every CSS rule that lists #image-banner-slot also lists #upgrade-banner-slot", () => {
+test("every CSS rule that lists #image-banner-slot also lists #upgrade-banner-slot, nested @media blocks included", () => {
   for (const f of ["desktop.css", "phone.css", "app.css"]) {
     const css = read(f).replace(/\/\*[\s\S]*?\*\//g, "");
-    for (const rule of css.split("}")) {
-      const sel = rule.split("{")[0];
+    let seen = 0;
+    // Each "}" ends a rule; the selector is the text before the last "{" of the chunk, so the first rule after an "@media ... {"
+    // opening (chunk "@media x { sel { decls") is read too.
+    for (const chunk of css.split("}")) {
+      const parts = chunk.split("{");
+      if (parts.length < 2) continue;
+      const sel = parts[parts.length - 2];
       if (!sel.includes("#image-banner-slot")) continue;
+      seen++;
       for (const part of sel.split(",")) {
         if (!part.includes("#image-banner-slot")) continue;
         const twin = part.replace("#image-banner-slot", "#upgrade-banner-slot").trim();
         assert.ok(sel.split(",").some((p) => p.trim() === twin), f + ": " + part.trim());
       }
     }
+    if (f !== "app.css") assert.ok(seen >= 7, f + ": parsed " + seen + " image-banner rules");
   }
 });

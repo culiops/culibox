@@ -41,6 +41,7 @@ const upgradeBannerS = {
   restartSince: null, // Date.now() when the restart wait began
   target: "", exe: "", prev: "", // kept from the last job seen: the server is gone during the restart
   postError: "", // the server's words for a refused Upgrade
+  holdBack: false, // the tab just became visible: no "not back" until one /api/meta try has answered
 };
 let upgradeBannerDismissed = null; // the tag the user dismissed, or null
 let upgradeBannerTimer = null;
@@ -89,7 +90,7 @@ function upgradeBannerModel(state, dismissedTag, nowMs) {
   const target = upgradeBannerStr(job && job.target) || upgradeBannerStr(s.target);
   if (s.restarting === true || (job && job.state === "restarting")) {
     const since = typeof s.restartSince === "number" ? s.restartSince : null;
-    const late = s.notback === true || (since !== null && typeof nowMs === "number" && nowMs - since >= UPGRADE_BANNER_BACK_MS);
+    const late = s.holdBack !== true && (s.notback === true || (since !== null && typeof nowMs === "number" && nowMs - since >= UPGRADE_BANNER_BACK_MS));
     if (!late) return { kind: "restarting", title: "Restarting CuliBox " + target + "…", target };
     const exe = upgradeBannerStr(job && job.exe) || upgradeBannerStr(s.exe);
     const prev = upgradeBannerStr(job && job.prev) || upgradeBannerStr(s.prev);
@@ -344,7 +345,7 @@ function upgradeBannerClose() {
     upgradeBannerStore(UPGRADE_BANNER_CLOSED_JOB_KEY, m.jobKey);
   } else if (m.kind === "doctor") {
     upgradeBannerS.doctorClosed = m.current;
-    upgradeBannerStore(UPGRADE_BANNER_DOCTOR_CLOSED_KEY, m.current);
+    if (m.current) upgradeBannerStore(UPGRADE_BANNER_DOCTOR_CLOSED_KEY, m.current); // no version known: closed for this page load only
   }
   upgradeBannerSync();
 }
@@ -371,9 +372,13 @@ function upgradeBannerApplyJob(job) {
     // new CuliBox (or a rollback) answering: the wait is over, whatever its version.
     if (s.restarting) { upgradeBannerBack(); return; }
     s.job = null;
+    s.target = s.exe = s.prev = "";
     upgradeBannerJobStop();
     return;
   }
+  // What the restart wait keeps (target, exe, prev) belongs to one job: a job with another start time starts from nothing, so a
+  // later drop can never offer the rollback line of an earlier upgrade.
+  if (!s.job || s.job.started_ms !== job.started_ms) s.target = s.exe = s.prev = "";
   s.job = job;
   if (upgradeBannerStr(job.target)) s.target = job.target;
   if (upgradeBannerStr(job.exe)) s.exe = job.exe;
@@ -398,13 +403,32 @@ function upgradeBannerApplyAnswer(a) {
   upgradeBannerSync();
 }
 
+// upgradeBannerFetch: ask once; true when the server answered. A failure keeps what the banner said (a 404, no such route, was never a banner).
 function upgradeBannerFetch() {
-  return api("/api/upgrade").then(upgradeBannerApplyAnswer).catch(() => { /* keep what the banner said; a 404 (no such route) was never a banner */ });
+  return api("/api/upgrade").then((a) => { upgradeBannerApplyAnswer(a); return true; }, () => false);
+}
+
+// upgradeBannerRefresh: the periodic ask (the poll, the tab becoming visible). An answer also ends a refused Upgrade's error line.
+function upgradeBannerRefresh() {
+  return upgradeBannerFetch().then((ok) => {
+    if (ok && upgradeBannerS.postError) { upgradeBannerS.postError = ""; upgradeBannerSync(); }
+  });
 }
 
 function upgradeBannerTick() {
   if (document.hidden) return;
-  upgradeBannerFetch();
+  upgradeBannerRefresh();
+}
+
+// The tab became visible: one report ask now (a hidden tab must not contradict the "updated" banner for 30 min), and during the
+// restart wait one /api/meta try before any "not back" shows (the 90 s may have run out while the timers were throttled).
+function upgradeBannerVisible() {
+  if (document.hidden) return;
+  upgradeBannerRefresh();
+  if (!upgradeBannerS.restarting) return;
+  upgradeBannerS.holdBack = true;
+  upgradeBannerSync();
+  upgradeBannerMetaTick().then(() => { upgradeBannerS.holdBack = false; upgradeBannerSync(); });
 }
 
 // ---- the job poll ----
@@ -414,8 +438,10 @@ function upgradeBannerJobStop() {
   upgradeBannerJobFails = 0;
 }
 
-// One request at a time, each with a deadline. Three failures in a row mean the server is gone: during a running job that is the
-// restart (the exec can land between two polls), so the wait for it begins; /api/meta and the 90 s timer give the verdict.
+// One request at a time, each with a deadline. Only a request that got no HTTP answer at all (network error, timeout) says the
+// server may be gone; any HTTP answer, a 401 included, proves it is up. Three of those in a row while the job was in its
+// installing step mean the exec landed between two polls, so the wait for the restart begins (/api/meta and the 90 s timer give
+// the verdict). In any earlier step nothing was installed: the banner keeps its running view and the poll goes on.
 function upgradeBannerJobTick() {
   if (upgradeBannerJobBusy) return Promise.resolve();
   upgradeBannerJobBusy = true;
@@ -423,9 +449,11 @@ function upgradeBannerJobTick() {
     upgradeBannerJobBusy = false;
     upgradeBannerJobFails = 0;
     upgradeBannerApplyAnswer(a);
-  }, () => {
+  }, (e) => {
     upgradeBannerJobBusy = false;
-    if (++upgradeBannerJobFails >= UPGRADE_BANNER_LOST_AFTER && upgradeBannerS.target) {
+    if (e && typeof e.status === "number" && e.status > 0) { upgradeBannerJobFails = 0; return; }
+    const j = upgradeBannerS.job;
+    if (++upgradeBannerJobFails >= UPGRADE_BANNER_LOST_AFTER && j && j.state === "running" && j.step === "installing" && upgradeBannerS.target) {
       upgradeBannerJobStop();
       upgradeBannerRestartStart();
       upgradeBannerSync();
@@ -468,6 +496,7 @@ function upgradeBannerBack() {
   s.job = null;
   s.report = null;
   s.postError = "";
+  s.target = s.exe = s.prev = "";
   upgradeBannerSync();
   upgradeBannerFetch();
   upgradeBannerDoctorTries = 0;
@@ -479,8 +508,9 @@ function upgradeBannerDoctorStop() {
 }
 
 function upgradeBannerDoctorTick() {
-  if (upgradeBannerS.doctor.length > 0 || ++upgradeBannerDoctorTries > UPGRADE_BANNER_DOCTOR_TRIES) { upgradeBannerDoctorStop(); return; }
-  if (document.hidden) return;
+  if (upgradeBannerS.doctor.length > 0 || upgradeBannerDoctorTries >= UPGRADE_BANNER_DOCTOR_TRIES) { upgradeBannerDoctorStop(); return; }
+  if (document.hidden) return; // only a try that was made counts
+  upgradeBannerDoctorTries++;
   upgradeBannerFetch().then(() => { if (upgradeBannerS.doctor.length > 0) upgradeBannerDoctorStop(); });
 }
 
@@ -502,10 +532,14 @@ function upgradeBannerMetaTick() {
 // followed, not an error; any other refusal is the server's words, as one line in the banner.
 async function upgradeBannerUpgrade() {
   if (upgradeBannerAsking) return;
-  const report = upgradeBannerS.report;
-  if (!report || !upgradeBannerStr(report.latest)) return;
+  if (!upgradeBannerS.report || !upgradeBannerStr(upgradeBannerS.report.latest)) return;
   upgradeBannerAsking = true;
   try {
+    // Ask the server first: the boxed-session count in the confirm must be today's, and another tab may have started the job (or the
+    // install may have changed) since this page last asked. The fetch repaints; the confirm only follows an offer that still stands.
+    await upgradeBannerFetch();
+    if (upgradeBannerModel(upgradeBannerS, upgradeBannerDismissed, Date.now()).kind !== "offer") return;
+    const report = upgradeBannerS.report;
     const c = upgradeBannerConfirmParts(report, upgradeBannerS.boxed);
     const ok = await askConfirm({ title: c.title, body: c.body, confirmLabel: "Upgrade", focusCancel: true });
     if (!ok) return;
@@ -530,6 +564,7 @@ function upgradeBannerStart() {
   upgradeBannerS.doctorClosed = upgradeBannerLoad(UPGRADE_BANNER_DOCTOR_CLOSED_KEY);
   upgradeBannerFetch();
   upgradeBannerTimer = setInterval(upgradeBannerTick, UPGRADE_BANNER_POLL_MS);
+  document.addEventListener("visibilitychange", upgradeBannerVisible);
   if (typeof mobileMediaQuery === "function" && window.matchMedia) {
     window.matchMedia(mobileMediaQuery()).addEventListener("change", upgradeBannerSync);
   }
