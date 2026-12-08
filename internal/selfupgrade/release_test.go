@@ -193,7 +193,15 @@ func TestLatestRefuses(t *testing.T) {
 }
 
 func TestLatestRefusesBadBodies(t *testing.T) {
-	big := []byte(`{"tag_name":"v0.62.0","pad":"` + strings.Repeat("a", maxReleaseJSON) + `"}`)
+	// A fully valid release padded past the cap: only the cap can refuse it.
+	good := mustJSON(t, goodRelease())
+	big := append(append([]byte{}, good[:len(good)-1]...), []byte(`,"pad":"`+strings.Repeat("a", maxReleaseJSON)+`"}`)...)
+	if _, err := pick(good, "linux", "amd64"); err != nil {
+		t.Fatalf("the base release must be valid: %v", err)
+	}
+	if _, err := pick(big, "linux", "amd64"); err != nil {
+		t.Fatalf("the padded release must be valid apart from its size: %v", err)
+	}
 	exact := make([]byte, 0, maxReleaseJSON)
 	exact = append(exact, `{"tag_name":"v0.62.0","draft":true,"pad":"`...)
 	exact = append(exact, strings.Repeat("a", maxReleaseJSON-len(exact)-2)...)
@@ -214,6 +222,13 @@ func TestLatestRefusesBadBodies(t *testing.T) {
 			_, err := Latest(context.Background(), srv.Client(), srv.URL, "linux", "amd64")
 			wantKind(t, err, BadRelease)
 		})
+	}
+	// The over-cap case is refused for its size, not for anything else.
+	srvBig := serveBody(t, 200, nil, big)
+	_, errBig := Latest(context.Background(), srvBig.Client(), srvBig.URL, "linux", "amd64")
+	wantKind(t, errBig, BadRelease)
+	if errBig == nil || !strings.Contains(errBig.Error(), "larger than") {
+		t.Errorf("over-cap error = %v, want the cap's \"larger than\" text", errBig)
 	}
 	// A body of exactly the cap is read in full, so the draft flag in it is what
 	// refuses it (not the size).
