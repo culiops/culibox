@@ -5,9 +5,11 @@ import (
 	"context"
 	"errors"
 	"io"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/culiops/culibox/internal/boxvm"
 	"github.com/culiops/culibox/internal/selfupgrade"
 )
 
@@ -16,14 +18,30 @@ func TestParseArgsUpgrade(t *testing.T) {
 	if err != nil || got != (cliArgs{Cmd: "upgrade"}) {
 		t.Errorf("parseArgs(upgrade) = %+v,%v", got, err)
 	}
-	for _, bad := range [][]string{{"upgrade", "extra"}, {"upgrade", "-config", "/c.json"}, {"upgrade", "-force"}, {"upgrade", "v0.62.0"}} {
+	got, err = parseArgs([]string{"upgrade", "-config", "/c.json"})
+	if err != nil || got != (cliArgs{Cmd: "upgrade", ConfigPath: "/c.json", ConfigSet: true}) {
+		t.Errorf("parseArgs(upgrade -config) = %+v,%v", got, err)
+	}
+	for _, bad := range [][]string{{"upgrade", "extra"}, {"upgrade", "v0.62.0"}, {"upgrade", "-force"}, {"upgrade", "-rebuild"},
+		{"upgrade", "-check"}, {"upgrade", "-service"}, {"upgrade", "-nope"}, {"upgrade", "-config", "/c.json", "extra"}} {
 		if _, err := parseArgs(bad); err == nil {
 			t.Errorf("parseArgs(%q): want a usage error", bad)
 		}
 	}
-	if !strings.Contains(usage, "  upgrade     install the newest CuliBox release (verified) and restart the service") {
-		t.Error("usage lacks the upgrade line")
+	want := "  culibox upgrade [-config <path>]"
+	for _, l := range strings.Split(usage, "\n") {
+		if !strings.HasPrefix(l, want) {
+			continue
+		}
+		serve := strings.Index(usage, "run the web control-plane")
+		lineStart := strings.LastIndex(usage[:serve], "\n") + 1
+		if strings.Index(l, "install the newest") != serve-lineStart ||
+			!strings.HasSuffix(l, "install the newest CuliBox release (verified) and restart the service") {
+			t.Errorf("usage line is not aligned with its neighbours or has other text: %q", l)
+		}
+		return
 	}
+	t.Error("usage lacks the upgrade line")
 }
 
 // upgradeRun runs runUpgrade with a fixed install result and restart code, and
@@ -107,4 +125,65 @@ func TestRunUpgradeNotRelease(t *testing.T) {
 			t.Errorf("%s: code=%d restarted=%v out=%q", k, code, restarted, out)
 		}
 	}
+}
+
+// The restart closure of upgradeCommand, on the fake supervisor the service tests use.
+
+func TestUpgradeRestartNoUnit(t *testing.T) {
+	f := newUnitFixture(t)
+	var out strings.Builder
+	code := upgradeRestart(f.deps, "/data/service.log")(context.Background(), &out)
+	if code != 3 || out.String() != "culibox upgrade: restarting the service\n" {
+		t.Errorf("code=%d out=%q (serviceRestart's own text must be dropped on 3)", code, out.String())
+	}
+}
+
+func TestUpgradeRestartRunsAfterCancel(t *testing.T) {
+	f := newUnitFixture(t)
+	if code, out := f.run(t, "install"); code != 0 {
+		t.Fatalf("install: %d %s", code, out)
+	}
+	f.runner.calls = nil
+	f.deps.Plat.Run = ctxRunner{f.runner} // like exec: a cancelled ctx fails the call
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel() // Ctrl-C after the binary was replaced
+	var out strings.Builder
+	code := upgradeRestart(f.deps, "/data/service.log")(ctx, &out)
+	if code != 0 || !strings.HasPrefix(out.String(), "culibox upgrade: restarting the service\n") || !strings.Contains(out.String(), "restarted the service") {
+		t.Errorf("code=%d out=%q", code, out.String())
+	}
+	if !slices.ContainsFunc(f.runner.calls, func(c string) bool { return strings.HasPrefix(c, "systemctl --user restart ") }) {
+		t.Errorf("a cancelled ctx stopped the restart: %q", f.runner.calls)
+	}
+}
+
+func TestUpgradeRestartUnsupportedPlatform(t *testing.T) {
+	f := newUnitFixture(t)
+	f.deps.Plat.GOOS = "windows"
+	var out strings.Builder
+	code := upgradeRestart(f.deps, "/data/service.log")(context.Background(), &out)
+	if code != 3 || out.Len() != 0 || len(f.runner.calls) != 0 {
+		t.Errorf("code=%d out=%q calls=%q", code, out.String(), f.runner.calls)
+	}
+}
+
+func TestUpgradeRestartKeepsFailureText(t *testing.T) {
+	f := newUnitFixture(t)
+	f.run(t, "install")
+	f.deps.Exe = func() (string, error) { return "/usr/local/bin/culibox", nil }
+	var out strings.Builder
+	code := upgradeRestart(f.deps, "/data/service.log")(context.Background(), &out)
+	if code != 1 || !strings.Contains(out.String(), "the service runs /home/u/.local/bin/culibox, not this culibox") {
+		t.Errorf("code=%d out=%q", code, out.String())
+	}
+}
+
+// ctxRunner fails a call whose ctx is done, as a real command would.
+type ctxRunner struct{ boxvm.Runner }
+
+func (r ctxRunner) Run(ctx context.Context, env []string, bin string, args ...string) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	return r.Runner.Run(ctx, env, bin, args...)
 }

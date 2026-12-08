@@ -74,6 +74,29 @@ func upgradeFailed(err error, w io.Writer) int {
 	return 1
 }
 
+// upgradeRestart is runUpgrade's restart for the installed service. It says it is
+// restarting (the wait can last a minute), and keeps serviceRestart's own text
+// only for the codes runUpgrade does not explain: on 3 ("not installed") its
+// line is dropped, because runUpgrade tells the user to restart `culibox serve`.
+// A platform without a service manager is the same as no service. The restart is
+// cut from ctx's cancellation: the binary is already replaced.
+func upgradeRestart(d serviceDeps, logPath string) func(context.Context, io.Writer) int {
+	return func(ctx context.Context, w io.Writer) int {
+		if !d.Plat.Supported() {
+			return 3
+		}
+		fmt.Fprintln(w, "culibox upgrade: restarting the service")
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), upgradeRestartWait)
+		defer cancel()
+		var buf bytes.Buffer
+		code := serviceRestart(ctx, d, logPath, &buf)
+		if code != 3 {
+			w.Write(buf.Bytes())
+		}
+		return code
+	}
+}
+
 // upgradeCommand runs `culibox upgrade` for main: the installer is the one the
 // page's job uses, on the data root `culibox service` uses, so <data>/sigstore-tuf
 // is the server's cache.
@@ -96,20 +119,6 @@ func upgradeCommand(cfg config.Config, home, xdg string, w io.Writer) int {
 		step := func(s string) { fmt.Fprintf(w, "culibox upgrade: %s\n", s) }
 		return newInstaller(dataDir, exe, "", step, log.Printf).Install(ctx)
 	}
-	restart := func(ctx context.Context, w io.Writer) int {
-		if !d.Plat.Supported() {
-			return 3
-		}
-		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), upgradeRestartWait)
-		defer cancel()
-		// serviceRestart says "not installed" itself on 3; runUpgrade's own line
-		// replaces that, so its output is kept only for the other codes.
-		var buf bytes.Buffer
-		code := serviceRestart(ctx, d, logPath, &buf)
-		if code != 3 {
-			w.Write(buf.Bytes())
-		}
-		return code
-	}
+	restart := upgradeRestart(d, logPath)
 	return runUpgrade(ctx, install, restart, w)
 }
