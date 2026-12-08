@@ -1061,6 +1061,7 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 		BoxImage:         boxImageHook(cfg, dataDir, layerImageFacts(layer)),
 		ConfigState:      newStartConfigWatch(doctorIn.Source, explicitConfig, home, dataDir, asService).State,
 		BoxSetup:         boxSetupHook(layer, dataDir, explicitConfigPath(doctorIn.Source.Path, explicitConfig)),
+		BoxedSessions:    boxedSessionCount(mgr),
 		CloneUnavailable: cloneUnavailableReason(h),
 		CloneEstimate:    cloneEstimateFunc(h),
 		BoxTrees:         boxTreesFunc(fsDenied, boxedReg, mgr.BoxedCwds, lnch.Clones),

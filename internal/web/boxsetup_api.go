@@ -64,6 +64,15 @@ func (s *Server) handleBoxSetup(w http.ResponseWriter, r *http.Request) {
 		if !boxSetupBrowserOnly(w, r) {
 			return
 		}
+		// One lock for both job kinds: "is the other busy? then start" is atomic.
+		s.jobMu.Lock()
+		defer s.jobMu.Unlock()
+		if s.Upgrade != nil {
+			if job, ok := s.Upgrade.Status(); ok && job.busy() {
+				writeErrCode(w, http.StatusConflict, ErrUpgradeRunning.Error(), "upgrade_running")
+				return
+			}
+		}
 		job, err := s.BoxSetup.Start()
 		if errors.Is(err, ErrSetupRunning) {
 			writeErrCode(w, http.StatusConflict, err.Error(), "setup_running")
