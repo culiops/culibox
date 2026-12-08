@@ -280,6 +280,9 @@
   #image-banner-slot .banner.hl-crit .banner-title, #upgrade-banner-slot .banner.hl-crit .banner-title { color: var(--red); }
   #image-banner-slot .banner p, #upgrade-banner-slot .banner p { color: var(--fg); }
   #image-banner-slot .banner p.muted, #upgrade-banner-slot .banner p.muted { color: var(--muted); }
+  /* The upgrade banner's text can hold a long unbroken token (a URL or a path in a failure, the Log: line, a doctor line): it wraps
+     inside the sidebar instead of running under its edge, as phone.css does for the same banner. */
+  #upgrade-banner-slot .banner-title, #upgrade-banner-slot .banner p { overflow-wrap: anywhere; }
   #disk-banner-slot .banner p { color: var(--fg); }
   /* The stopped-sessions banner (stoppedbanner.js) sits under the disk banner: the same amber .banner.is-needs. */
   #stopped-banner-slot { flex: none; }

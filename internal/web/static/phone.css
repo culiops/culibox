@@ -233,6 +233,9 @@
   #disk-banner-slot .banner-row > .btn, #config-banner-slot .banner-row > .btn, #image-banner-slot .banner-row > .btn, #upgrade-banner-slot .banner-row > .btn, #stopped-banner-slot .banner-row > .btn { flex: none; }
   #disk-banner-slot .banner-more, #config-banner-slot .banner-more, #image-banner-slot .banner-more, #upgrade-banner-slot .banner-more, #stopped-banner-slot .banner-more { display: none; }
   #disk-banner-slot .banner.open .banner-more, #config-banner-slot .banner.open .banner-more, #image-banner-slot .banner.open .banner-more, #upgrade-banner-slot .banner.open .banner-more, #stopped-banner-slot .banner.open .banner-more { display: flex; flex-direction: column; gap: 6px; padding: 0 0 10px 0; }
+  /* An upgrade banner with nothing to expand (running, waiting, restarting, not back without the rollback line) has a plain title
+     in its row, not a disclosure button: it takes the row's room as the button would, and wraps. */
+  #upgrade-banner-slot .banner-row > div.banner-title { flex: 1 1 auto; min-width: 0; padding: 6px 0; }
 
   /* --- the review panel ("Flagged for your review", handbackview.js) and the session row's flagged line (#405) --- */
   /* desktop.css draws the panel (760px sheet, 60vh body) and is not loaded on a phone; these are the phone's own: a full-width sheet

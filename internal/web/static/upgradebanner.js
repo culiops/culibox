@@ -6,8 +6,10 @@
 // and Dismiss (remembered per offered tag: a newer release brings it back); an install that cannot upgrade itself shows the
 // server's reason and the setup line, with Copy. While the job runs the banner follows it (GET /api/upgrade every second, only
 // while a job runs). The server installs, then execs the new binary in place: from the job's "restarting" state the banner polls
-// /api/meta every 2 s and clears when the version is the target (the "updated" banner takes over); after 90 s without that it says
-// CuliBox has not come back and shows the rollback line. Contact lost (three requests with no answer, or a proxy's 502/503/504) during a
+// /api/meta every 2 s and clears when the version is the target (the "updated" banner takes over). The old server answers for a while
+// first (it lets open connections finish), so "not back" counts from its last answer: 90 s after it stops answering, the banner says
+// CuliBox has not come back and shows the rollback line. An old server that still answers 5 min after the wait began is not
+// restarting: the wait ends and the job decides what shows. Contact lost (three requests with no answer, or a proxy's 502/503/504) during a
 // running job, before any "restarting" was seen, is only "waiting for CuliBox to answer": nothing says the install happened, so after
 // 90 s it says CuliBox has not come back, with no previous version and no rollback line. A job-less answer ends the wait: the target
 // version is the upgrade that finished (the doctor watch starts), any other is the old CuliBox again (the report decides). After the restart the new server runs `culibox doctor` once; its failures
@@ -15,11 +17,15 @@
 // A route that is absent (404, a non-release build) shows nothing. Every string from the server reaches the page as text.
 //
 // On the phone it is the same banner in the same slot as one row (the title a disclosure button, Dismiss or Close beside it);
-// the rest sits in .banner-more. No poll of its own: crossing the phone edge repaints from the last answer.
+// the rest sits in .banner-more. A banner with nothing more to show (running, waiting, restarting, not back without the rollback line)
+// has a plain title and no disclosure. A failed upgrade's row says only that it failed; its reason goes in .banner-more. No poll of
+// its own: crossing the phone edge repaints from the last answer. A signed-out page (401 or 403 on the job poll) stops the job poll;
+// the next report fetch that shows the job running starts it again.
 
 const UPGRADE_BANNER_POLL_MS = 30 * 60 * 1000;
 const UPGRADE_BANNER_JOB_MS = 1000;
-const UPGRADE_BANNER_BACK_MS = 90 * 1000;
+const UPGRADE_BANNER_BACK_MS = 90 * 1000; // "not back": this long after the old server's last answer (or the wait's start)
+const UPGRADE_BANNER_OLD_CAP_MS = 5 * 60 * 1000; // an old server still answering this long after the wait began is not restarting
 const UPGRADE_BANNER_DISMISS_KEY = "agent-box:upgradeBannerDismissed";
 const UPGRADE_BANNER_CLOSED_JOB_KEY = "agent-box:upgradeBannerClosedJob";
 const UPGRADE_BANNER_DOCTOR_CLOSED_KEY = "agent-box:upgradeDoctorClosed";
@@ -43,7 +49,9 @@ const upgradeBannerS = {
   lost: false, // the wait began by lost contact during a running job: nothing says the install happened, so no install claim
   jobSeenAt: null, // Date.now() when the job answer held in `job` arrived: its elapsed_ms is as of then
   notback: false, // the 90 s expired
-  restartSince: null, // Date.now() when the restart wait began
+  restartSince: null, // Date.now() when the restart wait began, or of the old server's last answer since: "not back" counts from it
+  restartFirst: null, // Date.now() when the restart wait began: the 5 min cap counts from it
+  capped: null, // upgradeBannerJobKey of the job whose wait the cap ended: its later answers do not begin another
   target: "", exe: "", prev: "", // kept from the last job seen: the server is gone during the restart
   postError: "", // the server's words for a refused Upgrade
   holdBack: false, // the tab just became visible: no "not back" until one /api/meta try has answered
@@ -120,9 +128,16 @@ function upgradeBannerModel(state, dismissedTag, nowMs) {
     };
   }
   if (job && job.state === "failed" && upgradeBannerJobKey(job) !== s.closedJob) {
+    // The server's error has no final period of its own: one goes before "Nothing was changed." so it does not run on.
+    const changed = job.nothing_changed === true ? " Nothing was changed." : "";
+    let error = upgradeBannerStr(job.error);
+    if (error && changed && !/[.!?]$/.test(error)) error += ".";
     return {
       kind: "failed", target, jobKey: upgradeBannerJobKey(job),
-      title: "The upgrade to " + target + " failed" + (upgradeBannerStr(job.error) ? ": " + job.error : ".") + (job.nothing_changed === true ? " Nothing was changed." : ""),
+      title: "The upgrade to " + target + " failed" + (error ? ": " + error : ".") + changed,
+      // The phone's row: the title's prefix, the colon a period; the reason goes in .banner-more.
+      short: "The upgrade to " + target + " failed.",
+      detail: (error + changed).trim(),
       logPath: upgradeBannerStr(job.log_path),
     };
   }
@@ -196,9 +211,10 @@ function upgradeBannerNotesLink(url) {
   return a;
 }
 
-// upgradeBannerParts(model): {body: [paragraphs], rest: [buttons], main: [buttons]}. `main` sits beside the title on the phone's
-// row (Dismiss, Close); `rest` goes in .banner-more there. The desktop shows rest then main in one line.
-function upgradeBannerParts(model) {
+// upgradeBannerParts(model, phone): {body: [paragraphs], rest: [buttons], main: [buttons]}. `main` sits beside the title on the
+// phone's row (Dismiss, Close); `rest` goes in .banner-more there. The desktop shows rest then main in one line. A failed upgrade's
+// reason is in the desktop's title, and a paragraph of its own on the phone (whose row shows only the short title).
+function upgradeBannerParts(model, phone) {
   const body = [];
   const rest = [];
   const main = [];
@@ -220,6 +236,7 @@ function upgradeBannerParts(model) {
     if (model.error) body.push(upgradeBannerPara(model.error, "img-err t-sm"));
     main.push(upgradeBannerButton("Dismiss", upgradeBannerDismiss));
   } else if (model.kind === "failed") {
+    if (phone && model.detail) body.push(upgradeBannerPara(model.detail));
     if (model.logPath) body.push(upgradeBannerPara("Log: " + model.logPath));
     main.push(upgradeBannerButton("Close", upgradeBannerClose));
   } else if (model.kind === "notback") {
@@ -246,12 +263,13 @@ function upgradeBannerRoot(model) {
   return root;
 }
 
-// upgradeBannerTitleParts(model): the icon and the title text, in a span the running banner updates in place.
-function upgradeBannerTitleParts(model) {
+// upgradeBannerTitleParts(model, phone): the icon and the title text (the phone's short title when there is one), in a span the
+// running banner updates in place.
+function upgradeBannerTitleParts(model, phone) {
   const icon = model.kind === "running" || model.kind === "waiting" || model.kind === "restarting" ? "refresh-cw"
     : model.kind === "offer" || model.kind === "cannot" ? "download" : "circle-alert";
   const text = document.createElement("span");
-  text.textContent = model.title;
+  text.textContent = phone && model.short ? model.short : model.title;
   if (model.kind === "running" || model.kind === "waiting") upgradeBannerLive = { title: text };
   return [uiIcon(icon, { size: 14 }), text];
 }
@@ -261,9 +279,21 @@ function paintUpgradeBanner(slot, model, phone) {
   if (!slot) return;
   upgradeBannerLive = null;
   if (!model || model.kind === "none") { upgradeBannerOpen = false; upgradeBannerOpenKind = null; slot.replaceChildren(); slot.hidden = true; return; }
-  const parts = upgradeBannerParts(model);
+  const parts = upgradeBannerParts(model, phone);
   const root = upgradeBannerRoot(model);
-  if (phone) {
+  if (phone && !parts.body.length && !parts.rest.length) {
+    // Nothing to expand: a plain title in the row (no disclosure button, no ▾ over an empty .banner-more), Close beside it if any.
+    upgradeBannerOpen = false;
+    upgradeBannerOpenKind = model.kind;
+    const row = document.createElement("div");
+    row.className = "banner-row";
+    const title = document.createElement("div");
+    title.className = "banner-title";
+    title.append(...upgradeBannerTitleParts(model, phone));
+    row.appendChild(title);
+    for (const b of parts.main) row.appendChild(b);
+    root.appendChild(row);
+  } else if (phone) {
     if (upgradeBannerOpenKind !== model.kind) upgradeBannerOpen = false;
     upgradeBannerOpenKind = model.kind;
     const row = document.createElement("div");
@@ -272,7 +302,7 @@ function paintUpgradeBanner(slot, model, phone) {
     tog.type = "button";
     tog.className = "banner-title banner-tog";
     tog.setAttribute("aria-controls", "upgrade-banner-more");
-    tog.append(...upgradeBannerTitleParts(model));
+    tog.append(...upgradeBannerTitleParts(model, phone));
     const sync = () => {
       root.classList.toggle("open", upgradeBannerOpen);
       tog.setAttribute("aria-expanded", upgradeBannerOpen ? "true" : "false");
@@ -296,7 +326,7 @@ function paintUpgradeBanner(slot, model, phone) {
     upgradeBannerOpenKind = null;
     const title = document.createElement("div");
     title.className = "banner-title";
-    title.append(...upgradeBannerTitleParts(model));
+    title.append(...upgradeBannerTitleParts(model, phone));
     root.appendChild(title);
     for (const p of parts.body) root.appendChild(p);
     const buttons = parts.rest.concat(parts.main);
@@ -406,8 +436,13 @@ function upgradeBannerApplyJob(job) {
     upgradeBannerJobStart();
   } else {
     upgradeBannerJobStop();
-    if (job.state === "restarting") { s.lost = false; upgradeBannerRestartStart(); }
-    else if (s.restarting) upgradeBannerRestartStop(); // the restart failed: the job says so
+    if (job.state === "restarting") {
+      s.lost = false;
+      // The old server answering with its job during the wait: it is still draining, so "not back" counts from now. Once the 5 min
+      // cap ended this job's wait, its answers do not begin another.
+      if (s.restarting) upgradeBannerOldAnswer();
+      else if (upgradeBannerJobKey(job) !== s.capped) upgradeBannerRestartStart();
+    } else if (s.restarting) upgradeBannerRestartStop(); // the restart failed: the job says so
   }
 }
 
@@ -477,7 +512,13 @@ function upgradeBannerJobTick() {
     upgradeBannerApplyAnswer(a);
   }, (e) => {
     upgradeBannerJobBusy = false;
-    if (!upgradeBannerLostContact(e)) { upgradeBannerJobFails = 0; return; }
+    if (!upgradeBannerLostContact(e)) {
+      upgradeBannerJobFails = 0;
+      // Signed out: asking every second only gets 401s. The report fetch (every 30 min, and when the tab is shown again) starts
+      // the poll again when it sees the job running.
+      if (e && (e.status === 401 || e.status === 403)) upgradeBannerJobStop();
+      return;
+    }
     const s = upgradeBannerS;
     if (s.restarting) { upgradeBannerSync(); return; } // already waiting: the seconds tick in place
     const j = s.job;
@@ -496,14 +537,40 @@ function upgradeBannerJobStart() {
 
 // ---- the restart wait ----
 
+// upgradeBannerBackArm: (re)start the 90 s "not back" timer from now.
+function upgradeBannerBackArm() {
+  const s = upgradeBannerS;
+  if (upgradeBannerBackTimer !== null) clearTimeout(upgradeBannerBackTimer);
+  s.restartSince = Date.now();
+  upgradeBannerBackTimer = setTimeout(() => { upgradeBannerBackTimer = null; s.notback = true; upgradeBannerSync(); }, UPGRADE_BANNER_BACK_MS);
+}
+
 function upgradeBannerRestartStart() {
   const s = upgradeBannerS;
   if (s.restarting) return;
   s.restarting = true;
   s.notback = false;
-  s.restartSince = Date.now();
-  upgradeBannerBackTimer = setTimeout(() => { upgradeBannerBackTimer = null; s.notback = true; upgradeBannerSync(); }, UPGRADE_BANNER_BACK_MS);
+  upgradeBannerBackArm();
+  s.restartFirst = s.restartSince;
   upgradeBannerMetaTimer = setInterval(upgradeBannerMetaTick, UPGRADE_BANNER_META_MS);
+}
+
+// upgradeBannerOldAnswer: during the wait the old server answered (/api/meta with a version that is not the target, or its job still
+// restarting). It is draining open connections before it stops (up to 60 s on Linux), then the new version starts and backs up the
+// data root: "not back" counts 90 s from this, its last answer. One that still answers more than 5 min after the wait began is not
+// restarting at all: the wait ends, and the job (its next answer) and the report decide what shows.
+function upgradeBannerOldAnswer() {
+  const s = upgradeBannerS;
+  if (!s.restarting) return;
+  if (typeof s.restartFirst === "number" && Date.now() - s.restartFirst > UPGRADE_BANNER_OLD_CAP_MS) {
+    s.capped = upgradeBannerJobKey(s.job);
+    upgradeBannerRestartStop();
+    upgradeBannerSync();
+    return;
+  }
+  s.notback = false;
+  upgradeBannerBackArm();
+  upgradeBannerSync();
 }
 
 function upgradeBannerRestartStop() {
@@ -512,6 +579,7 @@ function upgradeBannerRestartStop() {
   s.lost = false;
   s.notback = false;
   s.restartSince = null;
+  s.restartFirst = null;
   if (upgradeBannerBackTimer !== null) { clearTimeout(upgradeBannerBackTimer); upgradeBannerBackTimer = null; }
   if (upgradeBannerMetaTimer !== null) { clearInterval(upgradeBannerMetaTimer); upgradeBannerMetaTimer = null; }
 }
@@ -550,7 +618,9 @@ function upgradeBannerMetaTick() {
     upgradeBannerMetaBusy = false;
     if (!upgradeBannerS.restarting) return;
     if (m && upgradeBannerS.target && m.version === upgradeBannerS.target) { upgradeBannerBack(); return; }
-    // Still the old server, going down: its job may have ended in "failed" (the restart did not start).
+    // Still the old server, going down: "not back" counts from this answer (or the 5 min cap ends the wait). Its job may have ended
+    // in "failed" (the restart did not start); the fetch tells.
+    upgradeBannerOldAnswer();
     return upgradeBannerFetch();
   }, () => { upgradeBannerMetaBusy = false; /* not up yet */ });
 }
