@@ -30,6 +30,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -577,5 +578,93 @@ func TestErrorBounded(t *testing.T) {
 	}
 	if s := (&Error{Kind: Invalid, Err: errors.New(strings.Repeat("x", maxErrRunes+1))}).Error(); !strings.HasSuffix(s, "…") {
 		t.Errorf("a cause over maxErrRunes is not marked as cut: %q", s)
+	}
+}
+
+func TestVerifyDigestRelease(t *testing.T) {
+	srv, _ := serveAttestations(t, listOf(fixtureAttestation(t)))
+	id, err := ReleaseIdentity("v0.54.1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := newTestVerifier(srv, loadTrust(t), id).VerifyDigest(context.Background(), fixtureDigest); err != nil {
+		t.Fatalf("VerifyDigest = %v, want nil", err)
+	}
+}
+
+// The same genuine tarball attestation, asked for as another tag, is a valid
+// attestation from another signer: an older release cannot pass as a newer one.
+func TestVerifyDigestReleaseWrongTag(t *testing.T) {
+	srv, _ := serveAttestations(t, listOf(fixtureAttestation(t)))
+	id, err := ReleaseIdentity("v0.54.2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = newTestVerifier(srv, loadTrust(t), id).VerifyDigest(context.Background(), fixtureDigest)
+	if e := kindOf(t, err); e.Kind != WrongSigner {
+		t.Fatalf("kind = %q (%v), want %q", e.Kind, err, WrongSigner)
+	}
+}
+
+// A release tarball's attestation does not pass as a box image's.
+func TestVerifyDigestBoxIdentityRefusesRelease(t *testing.T) {
+	srv, _ := serveAttestations(t, listOf(fixtureAttestation(t)))
+	id, err := BoxImageIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = newTestVerifier(srv, loadTrust(t), id).VerifyDigest(context.Background(), fixtureDigest)
+	if e := kindOf(t, err); e.Kind != WrongSigner {
+		t.Fatalf("kind = %q (%v), want %q", e.Kind, err, WrongSigner)
+	}
+}
+
+func TestVerifyDigestBadDigest(t *testing.T) {
+	srv, hits := serveAttestations(t, listOf(fixtureAttestation(t)))
+	id, err := ReleaseIdentity("v0.54.1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	v := newTestVerifier(srv, failTrust{t}, id)
+	for _, d := range []string{"sha256:xyz", "", fixtureDigest + "0", strings.ToUpper(fixtureDigest), "sha256:" + strings.Repeat("A", 64)} {
+		err := v.VerifyDigest(context.Background(), d)
+		if e := kindOf(t, err); e.Kind != Unexpected {
+			t.Errorf("digest %q: kind = %q (%v), want %q", d, e.Kind, err, Unexpected)
+		}
+	}
+	if n := hits.Load(); n != 0 {
+		t.Errorf("%d requests were sent, want 0", n)
+	}
+}
+
+func TestReleaseIdentityRejectsBadTag(t *testing.T) {
+	for _, tag := range []string{"v0.54", "v0.54.1-rc1", "main", "", "0.54.1", "v01.2.3", "v1.2.3\n", "v1.2.3/../x"} {
+		if _, err := ReleaseIdentity(tag); err == nil {
+			t.Errorf("ReleaseIdentity(%q) = nil error, want one", tag)
+		}
+	}
+	id, err := ReleaseIdentity("v0.54.1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := id.SubjectAlternativeName.SubjectAlternativeName; got != fixtureSAN {
+		t.Errorf("SAN = %q, want %q", got, fixtureSAN)
+	}
+	want, _ := BoxImageIdentity()
+	if id.Issuer.Issuer != want.Issuer.Issuer || id.Extensions != want.Extensions {
+		t.Errorf("issuer/extensions differ from the box image identity: %+v vs %+v", id, want)
+	}
+}
+
+func TestNewReleaseNeedsTagAndTimeout(t *testing.T) {
+	if _, err := NewRelease(t.TempDir(), 0, "v0.54.1"); err == nil {
+		t.Error("NewRelease with a zero timeout = nil error, want one")
+	}
+	if _, err := NewRelease(t.TempDir(), time.Second, "main"); err == nil {
+		t.Error("NewRelease with a bad tag = nil error, want one")
+	}
+	v, err := NewRelease(t.TempDir(), time.Second, "v0.54.1")
+	if err != nil || v == nil {
+		t.Fatalf("NewRelease = %v, %v", v, err)
 	}
 }
