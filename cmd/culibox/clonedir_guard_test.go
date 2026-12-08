@@ -17,23 +17,25 @@ import (
 // reaches a clone. A new one fails here until someone shows it cannot, or makes
 // it refuse while clone.ReadReturnState reports branches not home.
 var removeAllSites = map[string]int{
-	"internal/bundle/plugins.go":          2, // bundle staging dirs (a temp tree and a replaced final tree)
-	"internal/bundle/bundle.go":           4, // bundle staging dirs, and the imports temp dir and its replaced final dir
-	"internal/bundle/importsfs.go":        1, // the imports temp dir, under the bundle root
-	"internal/bundle/gc.go":               1, // a condemned bundle or imports dir: a direct child of the bundle root, exact generated name
-	"internal/web/fsops.go":               1, // the file tree's user-confirmed delete (a person's action, not cleanup)
-	"internal/box/boxout.go":              1, // box output dirs under the state root
-	"internal/box/reclaim.go":             3, // a box's home and out dirs under the state root (one call in a loop over those two paths), and one of four fixed cache paths inside a home through an os.Root, never through a symlink (two calls: the retry after the chmod walk)
-	"internal/box/keptview.go":            2, // the user's forget of a kept folder: one validated kept name (or its numbered clash copy) under boxstate/.kept/<key>/home or clash/<box>, removed from a parent reached one descriptor at a time, never through a link (two calls: the retry after the chmod walk)
-	"internal/clone/create.go":            1, // the temp dir a new clone is built in, before it is renamed into place
-	"internal/doctor/doctor.go":           1, // doctor's throwaway probe dir
-	"internal/boxvm/host.go":              1, // the os.MkdirTemp folder a `colima version` query ran in, made by that call (#368)
-	"internal/clone/lazyprobe.go":         1, // the GIT_NO_LAZY_FETCH probe's own new temp dir (MkdirTemp), never a clone dir
-	"internal/upgradebackup/copy.go":      1, // a leftover backups/.tmp-* dir, through an os.Root on the data root: only upgrade-backup copies of small files, never a clone dir (clone-dirs is copied as a file)
-	"internal/upgradebackup/retention.go": 1, // a pruned backups/<name> dir by retention, through an os.Root on the data root; the dir holds copies, never a clone dir
-	"internal/desk/guides.go":             2, // Desk's guides folder only: an entry the shipped guide set no longer has, and a directory where a guide file belongs, each removed through an os.Root on <desk>/guides, never through a link. No clone dir can be there: ProfileManager.checkGuidesCwd refuses, at save, any profile (clone or not) whose default_cwd is <desk>/guides or inside it; Manager.Spawn refuses, for every profile and tier, a workspace that is <desk>/guides or inside it (deskFolder in internal/session/desk.go, desk.GuidesWorkspaceError, pinned by TestSpawnRefusesDeskGuidesWorkspace), also through a symlink
-	"internal/secretstore/store.go":       1, // the secret store's own dir
-	"internal/broker/hostfiles.go":        1, // a Host session's own dir, broker/h/<12 hex> under the state root, through an os.Root on it; only 12-hex names, never a clone dir
+	"internal/bundle/plugins.go":           2, // bundle staging dirs (a temp tree and a replaced final tree)
+	"internal/bundle/bundle.go":            4, // bundle staging dirs, and the imports temp dir and its replaced final dir
+	"internal/bundle/importsfs.go":         1, // the imports temp dir, under the bundle root
+	"internal/bundle/gc.go":                1, // a condemned bundle or imports dir: a direct child of the bundle root, exact generated name
+	"internal/web/fsops.go":                1, // the file tree's user-confirmed delete (a person's action, not cleanup)
+	"internal/box/boxout.go":               1, // box output dirs under the state root
+	"internal/box/reclaim.go":              3, // a box's home and out dirs under the state root (one call in a loop over those two paths), and one of four fixed cache paths inside a home through an os.Root, never through a symlink (two calls: the retry after the chmod walk)
+	"internal/box/keptview.go":             2, // the user's forget of a kept folder: one validated kept name (or its numbered clash copy) under boxstate/.kept/<key>/home or clash/<box>, removed from a parent reached one descriptor at a time, never through a link (two calls: the retry after the chmod walk)
+	"internal/clone/create.go":             1, // the temp dir a new clone is built in, before it is renamed into place
+	"internal/doctor/doctor.go":            1, // doctor's throwaway probe dir
+	"internal/boxvm/host.go":               1, // the os.MkdirTemp folder a `colima version` query ran in, made by that call (#368)
+	"internal/clone/lazyprobe.go":          1, // the GIT_NO_LAZY_FETCH probe's own new temp dir (MkdirTemp), never a clone dir
+	"internal/upgradebackup/copy.go":       1, // a leftover backups/.tmp-* dir, through an os.Root on the data root: only upgrade-backup copies of small files, never a clone dir (clone-dirs is copied as a file)
+	"internal/upgradebackup/retention.go":  1, // a pruned backups/<name> dir by retention, through an os.Root on the data root; the dir holds copies, never a clone dir
+	"internal/desk/guides.go":              2, // Desk's guides folder only: an entry the shipped guide set no longer has, and a directory where a guide file belongs, each removed through an os.Root on <desk>/guides, never through a link. No clone dir can be there: ProfileManager.checkGuidesCwd refuses, at save, any profile (clone or not) whose default_cwd is <desk>/guides or inside it; Manager.Spawn refuses, for every profile and tier, a workspace that is <desk>/guides or inside it (deskFolder in internal/session/desk.go, desk.GuidesWorkspaceError, pinned by TestSpawnRefusesDeskGuidesWorkspace), also through a symlink
+	"internal/secretstore/store.go":        1, // the secret store's own dir
+	"internal/broker/hostfiles.go":         1, // a Host session's own dir, broker/h/<12 hex> under the state root, through an os.Root on it; only 12-hex names, never a clone dir
+	"internal/selfupgrade/install.go":      1, // the upgrade's own work dir, made by MkdirTemp beside the binary in this run (.culibox-upgrade-<random>), removed on every return
+	"internal/selfupgrade/installfiles.go": 1, // a stale upgrade work dir beside the binary: exact .<binary>-upgrade- prefix, Lstat a real directory (never a link), older than 24 h
 }
 
 func TestNothingRemovesACloneDir(t *testing.T) {
