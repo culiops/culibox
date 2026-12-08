@@ -12,6 +12,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/culiops/culibox/internal/selfupgrade"
 )
 
 // commit is stamped at build time: go build -ldflags "-X main.commit=<sha>".
@@ -21,6 +23,18 @@ var commit string
 // (scripts/version.sh): go build -ldflags "-X main.version=v0.1.0". Empty
 // when unstamped.
 var version string
+
+// channel is "release" only in binaries built by scripts/release/build.sh
+// (-X main.channel=release), and nothing else may set it. deploy-prod.sh and
+// setup.sh --from-source stamp a version too, so a version alone does not
+// prove a release build; TestChannelOnlyInReleaseBuild guards this.
+var channel string
+
+// releaseBuild reports whether this binary is a published release, the only
+// kind that may upgrade itself.
+func releaseBuild() bool {
+	return channel == "release" && selfupgrade.ValidTag(version)
+}
 
 // versionLine is what `culibox version` prints: the stamped release (dev when
 // unstamped) and the commit. The release smoke tests and the macOS verify
