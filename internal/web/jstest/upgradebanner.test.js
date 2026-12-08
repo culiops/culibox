@@ -1486,3 +1486,33 @@ test("a signed-out page (401 or 403 on the job poll) stops polling every second;
     assert.strictEqual(count(JOBMS), 1, status + ": the tab becoming visible resumed it");
   }
 });
+
+test("the 5 min cap counts from the first restarting answer, not from a lost-contact start: an old server back after 6 min still gets its wait", async () => {
+  for (const first of ["job", "meta"]) {
+    const { box, slot, tickMs, count, timeouts } = page();
+    box.upgrade = answer(OFFER, { ...RUNNING, step: "installing" });
+    box.upgradeBannerStart();
+    await flush();
+    box.upgrade = down();
+    box.meta = down();
+    for (let i = 0; i < 3; i++) { tickMs(JOBMS); await flush(); }
+    assert.strictEqual(title(slot), WAITING("5 s"), first);
+    box.nowMs += 6 * 60 * 1000; // six minutes with no answer at all
+    if (first === "meta") { // the old server's /api/meta answers before its job does
+      box.meta = { version: "v0.61.0" };
+      tickMs(METAMS); await flush();
+      assert.strictEqual(count(METAMS), 1, first + ": the old version answering a lost-contact wait does not end it");
+      box.meta = down();
+    }
+    box.upgrade = answer(OFFER, RESTARTING); // the first answer that says restarting
+    tickMs(JOBMS); await flush();
+    assert.strictEqual(title(slot), "Restarting CuliBox v0.62.0…", first);
+    assert.strictEqual(count(METAMS), 1, first + ": the meta poll goes on");
+    assert.strictEqual(timeouts.size, 1, first + ": the not-back timer runs");
+    box.nowMs += 30000; // the new server is up 30 s later
+    box.meta = { version: "v0.62.0" };
+    box.upgrade = answer(CURRENT);
+    tickMs(METAMS); await flush();
+    assert.strictEqual(slot.hidden, true, first + ": back, the banner clears");
+  }
+});

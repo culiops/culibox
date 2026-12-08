@@ -236,6 +236,9 @@
   /* An upgrade banner with nothing to expand (running, waiting, restarting, not back without the rollback line) has a plain title
      in its row, not a disclosure button: it takes the row's room as the button would, and wraps. */
   #upgrade-banner-slot .banner-row > div.banner-title { flex: 1 1 auto; min-width: 0; padding: 6px 0; }
+  /* Its expanded lines (a failure's reason and log, doctor lines, why it cannot upgrade, the setup line) sit .banner-more's 6 px gap
+     apart, as the desktop banner's lines sit the banner's gap apart (kit.css .banner > p), not a browser paragraph margin apart. */
+  #upgrade-banner-slot .banner-more p { margin: 0; }
 
   /* --- the review panel ("Flagged for your review", handbackview.js) and the session row's flagged line (#405) --- */
   /* desktop.css draws the panel (760px sheet, 60vh body) and is not loaded on a phone; these are the phone's own: a full-width sheet

@@ -8,8 +8,8 @@
 // while a job runs). The server installs, then execs the new binary in place: from the job's "restarting" state the banner polls
 // /api/meta every 2 s and clears when the version is the target (the "updated" banner takes over). The old server answers for a while
 // first (it lets open connections finish), so "not back" counts from its last answer: 90 s after it stops answering, the banner says
-// CuliBox has not come back and shows the rollback line. An old server that still answers 5 min after the wait began is not
-// restarting: the wait ends and the job decides what shows. Contact lost (three requests with no answer, or a proxy's 502/503/504) during a
+// CuliBox has not come back and shows the rollback line. An old server that still answers 5 min after "restarting" was first seen is
+// not restarting: the wait ends and the job decides what shows. Contact lost (three requests with no answer, or a proxy's 502/503/504) during a
 // running job, before any "restarting" was seen, is only "waiting for CuliBox to answer": nothing says the install happened, so after
 // 90 s it says CuliBox has not come back, with no previous version and no rollback line. A job-less answer ends the wait: the target
 // version is the upgrade that finished (the doctor watch starts), any other is the old CuliBox again (the report decides). After the restart the new server runs `culibox doctor` once; its failures
@@ -25,7 +25,7 @@
 const UPGRADE_BANNER_POLL_MS = 30 * 60 * 1000;
 const UPGRADE_BANNER_JOB_MS = 1000;
 const UPGRADE_BANNER_BACK_MS = 90 * 1000; // "not back": this long after the old server's last answer (or the wait's start)
-const UPGRADE_BANNER_OLD_CAP_MS = 5 * 60 * 1000; // an old server still answering this long after the wait began is not restarting
+const UPGRADE_BANNER_OLD_CAP_MS = 5 * 60 * 1000; // an old server still answering this long after "restarting" was first seen is not restarting
 const UPGRADE_BANNER_DISMISS_KEY = "agent-box:upgradeBannerDismissed";
 const UPGRADE_BANNER_CLOSED_JOB_KEY = "agent-box:upgradeBannerClosedJob";
 const UPGRADE_BANNER_DOCTOR_CLOSED_KEY = "agent-box:upgradeDoctorClosed";
@@ -50,7 +50,7 @@ const upgradeBannerS = {
   jobSeenAt: null, // Date.now() when the job answer held in `job` arrived: its elapsed_ms is as of then
   notback: false, // the 90 s expired
   restartSince: null, // Date.now() when the restart wait began, or of the old server's last answer since: "not back" counts from it
-  restartFirst: null, // Date.now() when the restart wait began: the 5 min cap counts from it
+  restartFirst: null, // Date.now() when "restarting" was first seen in this wait: the 5 min cap counts from it (no cap while `lost`)
   capped: null, // upgradeBannerJobKey of the job whose wait the cap ended: its later answers do not begin another
   target: "", exe: "", prev: "", // kept from the last job seen: the server is gone during the restart
   postError: "", // the server's words for a refused Upgrade
@@ -437,11 +437,15 @@ function upgradeBannerApplyJob(job) {
   } else {
     upgradeBannerJobStop();
     if (job.state === "restarting") {
+      const wasLost = s.lost;
       s.lost = false;
-      // The old server answering with its job during the wait: it is still draining, so "not back" counts from now. Once the 5 min
-      // cap ended this job's wait, its answers do not begin another.
-      if (s.restarting) upgradeBannerOldAnswer();
-      else if (upgradeBannerJobKey(job) !== s.capped) upgradeBannerRestartStart();
+      // The old server answering with its job during the wait: it is still draining, so "not back" counts from now. A wait begun
+      // by lost contact sees "restarting" for the first time here, so the 5 min cap counts from now too. Once the cap ended this
+      // job's wait, its answers do not begin another.
+      if (s.restarting) {
+        if (wasLost) s.restartFirst = Date.now();
+        upgradeBannerOldAnswer();
+      } else if (upgradeBannerJobKey(job) !== s.capped) upgradeBannerRestartStart();
     } else if (s.restarting) upgradeBannerRestartStop(); // the restart failed: the job says so
   }
 }
@@ -557,12 +561,13 @@ function upgradeBannerRestartStart() {
 
 // upgradeBannerOldAnswer: during the wait the old server answered (/api/meta with a version that is not the target, or its job still
 // restarting). It is draining open connections before it stops (up to 60 s on Linux), then the new version starts and backs up the
-// data root: "not back" counts 90 s from this, its last answer. One that still answers more than 5 min after the wait began is not
-// restarting at all: the wait ends, and the job (its next answer) and the report decide what shows.
+// data root: "not back" counts 90 s from this, its last answer. One that still answers more than 5 min after "restarting" was first
+// seen is not restarting at all: the wait ends, and the job (its next answer) and the report decide what shows. A wait begun by lost
+// contact has seen no "restarting" yet, so it has no cap until a restarting job answers (upgradeBannerApplyJob starts the count).
 function upgradeBannerOldAnswer() {
   const s = upgradeBannerS;
   if (!s.restarting) return;
-  if (typeof s.restartFirst === "number" && Date.now() - s.restartFirst > UPGRADE_BANNER_OLD_CAP_MS) {
+  if (!s.lost && typeof s.restartFirst === "number" && Date.now() - s.restartFirst > UPGRADE_BANNER_OLD_CAP_MS) {
     s.capped = upgradeBannerJobKey(s.job);
     upgradeBannerRestartStop();
     upgradeBannerSync();
