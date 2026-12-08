@@ -170,8 +170,10 @@ func (in *Installer) installAbduco(newPath, dest, work string) []string {
 			}
 		case isLink && errors.Is(err, os.ErrNotExist):
 			notes = append(notes, dest+" is a link to nothing, so no .prev was kept")
-		default:
+		case errors.Is(err, errNotRegular):
 			return []string{dest + " does not lead to a regular file, so the bundled abduco was not installed"}
+		default:
+			return []string{fmt.Sprintf("could not read %s, so the bundled abduco was not installed: %v", dest, underlying(err))}
 		}
 	}
 	if err := os.Rename(newPath, dest); err != nil {

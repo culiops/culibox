@@ -470,3 +470,91 @@ func quote(s string) string {
 }
 
 func syscallMkfifo(path string) error { return syscall.Mkfifo(path, 0o600) }
+
+// TestCheckerObserveUpdatesReportAndCache: a release the installer's own fresh
+// lookup found replaces the report's answer and the cache, as a good lookup does,
+// so a Stale refusal does not leave the banner on an older offer.
+func TestCheckerObserveUpdatesReportAndCache(t *testing.T) {
+	e := newCheckEnv(t, checkRelease("v1.3.0"), nil)
+	e.seed(t, "v1.3.0", time.Hour)
+	if r := e.c.Report(); r.Latest != "v1.3.0" {
+		t.Fatalf("seeded Report = %+v", r)
+	}
+	e.advance(time.Minute)
+	e.c.Observe(checkRelease("v1.4.0"))
+	r := e.c.Report()
+	if r.Latest != "v1.4.0" || r.NotesURL != releasePagePrefix+"tag/v1.4.0" || !r.Newer || r.CheckedMs != checkNow.Add(time.Minute).UnixMilli() {
+		t.Fatalf("Report after Observe = %+v", r)
+	}
+	cf, ok := readCache(e.cache)
+	if !ok || cf.Latest != "v1.4.0" || cf.NotesURL != releasePagePrefix+"tag/v1.4.0" || cf.CheckedMs != r.CheckedMs {
+		t.Fatalf("cache after Observe = %+v, %v", cf, ok)
+	}
+	fi, err := os.Stat(e.cache)
+	if err != nil || fi.Mode().Perm() != 0o600 {
+		t.Fatalf("cache mode = %v, %v", fi, err)
+	}
+	if n := e.calls.Load(); n != 0 {
+		t.Fatalf("Observe looked up %d times", n)
+	}
+	// A good answer also counts for the schedule: the next lookup is a day later.
+	if w := e.c.untilDue(); w != 24*time.Hour {
+		t.Fatalf("untilDue after Observe = %v", w)
+	}
+	ents, _ := os.ReadDir(e.dir)
+	if len(ents) != 1 {
+		t.Fatalf("data dir holds %v, want the cache alone", ents)
+	}
+}
+
+// TestCheckerObserveIgnoresInvalid: Observe applies the lookup's checks: a tag that
+// is not vX.Y.Z changes nothing, a notes URL off the release pages is dropped.
+func TestCheckerObserveIgnoresInvalid(t *testing.T) {
+	e := newCheckEnv(t, checkRelease("v1.3.0"), nil)
+	e.seed(t, "v1.3.0", time.Hour)
+	before, _ := os.ReadFile(e.cache)
+	for _, tag := range []string{"", "v1.4.0-rc1", "v1.4.0\n", "main", "v01.4.0"} {
+		e.c.Observe(Release{Tag: tag, NotesURL: releasePagePrefix + "tag/" + tag})
+	}
+	if r := e.c.Report(); r.Latest != "v1.3.0" || r.NotesURL != releasePagePrefix+"tag/v1.3.0" {
+		t.Fatalf("Report after invalid Observe = %+v", r)
+	}
+	if after, _ := os.ReadFile(e.cache); string(after) != string(before) {
+		t.Fatalf("an invalid Observe rewrote the cache: %s", after)
+	}
+	e.c.Observe(Release{Tag: "v1.4.0", NotesURL: "https://evil.example/x"})
+	if r := e.c.Report(); r.Latest != "v1.4.0" || r.NotesURL != "" {
+		t.Fatalf("Report after a foreign notes URL = %+v", r)
+	}
+	if cf, ok := readCache(e.cache); !ok || cf.Latest != "v1.4.0" || cf.NotesURL != "" {
+		t.Fatalf("cache = %+v, %v", cf, ok)
+	}
+}
+
+// TestCheckerObserveNilAndNotRelease: a nil checker (update_check off) and a
+// checker of a build that is not a release do nothing.
+func TestCheckerObserveNilAndNotRelease(t *testing.T) {
+	var nc *Checker
+	nc.Observe(checkRelease("v1.4.0")) // must not panic
+	e := newCheckEnv(t, checkRelease("v1.3.0"), nil)
+	e.c.Release = false
+	e.c.Observe(checkRelease("v1.4.0"))
+	if _, err := os.Stat(e.cache); err == nil {
+		t.Fatal("a checker that is not a release build wrote a cache")
+	}
+}
+
+// TestWriteCacheMode: the cache is 0600 with no chmod of its own (CreateTemp's
+// mode), whatever the umask.
+func TestWriteCacheMode(t *testing.T) {
+	old := syscall.Umask(0)
+	defer syscall.Umask(old)
+	p := filepath.Join(t.TempDir(), "upgrade-check.json")
+	if err := writeCache(p, cacheFile{Latest: "v1.0.0", CheckedMs: 1}); err != nil {
+		t.Fatal(err)
+	}
+	fi, err := os.Stat(p)
+	if err != nil || fi.Mode().Perm() != 0o600 {
+		t.Fatalf("mode = %v, %v", fi.Mode(), err)
+	}
+}

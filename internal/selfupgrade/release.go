@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode"
 )
 
 // Repo is the GitHub repository releases come from.
@@ -188,14 +189,16 @@ func checkAsset(tag string, a apiAsset) (Asset, error) {
 	return Asset{Name: a.Name, URL: a.URL, Digest: a.Digest, Size: a.Size}, nil
 }
 
-// plainURL is false for a URL with a control character, a space or a dot-dot
-// segment: the notes URL is shown as a link, so it stays plain.
+// plainURL is false for a URL with a dot-dot segment, a space, or a rune that does
+// not print (an ASCII or Unicode control, a line separator, a non-ASCII space) or
+// that reorders text (a bidi override or isolate): the notes URL is shown as a
+// link, so it stays plain.
 func plainURL(u string) bool {
 	if strings.Contains(u, "..") {
 		return false
 	}
 	for _, r := range u {
-		if r <= ' ' || r == 0x7f {
+		if r == ' ' || !unicode.IsPrint(r) || unicode.Is(unicode.Bidi_Control, r) {
 			return false
 		}
 	}

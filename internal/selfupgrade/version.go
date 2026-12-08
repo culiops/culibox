@@ -12,10 +12,10 @@ import (
 // v0.61.0-3-gabc123-dirty is a dev build, not a release.
 var tagRE = regexp.MustCompile(`^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$`)
 
-// ValidTag reports whether s is a release tag. The regexp's $ would accept a
-// trailing newline, so that is refused here.
+// ValidTag reports whether s is a release tag. Go's $ (RE2, no m flag) matches
+// only at the end of the text, so a trailing newline is refused by the regexp.
 func ValidTag(s string) bool {
-	return !strings.HasSuffix(s, "\n") && tagRE.MatchString(s)
+	return tagRE.MatchString(s)
 }
 
 // Newer reports whether latest is a later release than current. It is false

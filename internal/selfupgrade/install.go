@@ -22,7 +22,7 @@ type Installer struct {
 	API     string       // the GitHub API root; DefaultAPI in production
 	Current string       // the running version tag
 	Release bool         // the running binary is a release build
-	Exe     string       // the binary to replace, already resolved (not a symlink)
+	Exe     string       // the binary to replace: an absolute path, already resolved (not a symlink)
 	GOOS    string
 	GOARCH  string
 	// Want is the tag the user confirmed, or "" for whatever is latest (the CLI).
@@ -34,6 +34,10 @@ type Installer struct {
 	Exec func(ctx context.Context, name string, args ...string) ([]byte, error)
 	Step func(string)
 	Logf func(string, ...any)
+	// Seen, when set, gets the release the fresh lookup found, before any refusal
+	// that depends on it (Stale, NotNewer): the server's job hands it to the daily
+	// check, so a refused page is offered the release that refused it.
+	Seen func(Release)
 }
 
 // Result is a finished install.
@@ -89,6 +93,9 @@ func (in *Installer) run(ctx context.Context) (Result, error) {
 	if in.Exe == "" || in.Verify == nil || in.Exec == nil {
 		return Result{}, untouched(Unexpected, "the installer is not set up")
 	}
+	if !filepath.IsAbs(in.Exe) { // a relative name would probe and replace a file in the working directory
+		return Result{}, untouched(Unexpected, "the path of the installed binary is not known (%s is not an absolute path)", in.Exe)
+	}
 	fi, err := os.Lstat(in.Exe)
 	switch {
 	case err != nil:
@@ -125,6 +132,9 @@ func (in *Installer) run(ctx context.Context) (Result, error) {
 		}
 		return Result{}, untouched(Unexpected, "the release lookup failed")
 	}
+	if in.Seen != nil {
+		in.Seen(rel)
+	}
 	// (c) Refusals that need the answer, before any download.
 	if in.Want != "" && rel.Tag != in.Want {
 		return Result{}, untouched(Stale, "the latest release is %s, not the confirmed %s", rel.Tag, in.Want)
@@ -141,11 +151,13 @@ func (in *Installer) run(ctx context.Context) (Result, error) {
 	defer os.RemoveAll(tmp)
 
 	in.step("downloading")
-	tarPath := filepath.Join(tmp, "release.tar.gz")
-	sum, err := download(ctx, client, rel.Tarball.URL, tarPath)
+	// The tarball stays open from the download to the extract: the bytes unpacked are
+	// the bytes hashed and verified, whatever happens to the path meanwhile.
+	tarball, sum, err := download(ctx, client, rel.Tarball.URL, filepath.Join(tmp, "release.tar.gz"))
 	if err != nil {
 		return Result{}, err
 	}
+	defer tarball.Close()
 	sums, err := fetchSums(ctx, client, rel.Sums.URL)
 	if err != nil {
 		return Result{}, err
@@ -169,7 +181,7 @@ func (in *Installer) run(ctx context.Context) (Result, error) {
 	}
 	in.logf("provenance verified")
 
-	hasAbduco, err := in.unpack(tarPath, tmp)
+	hasAbduco, err := in.unpack(tarball, tmp)
 	if err != nil {
 		return Result{}, err
 	}
@@ -285,27 +297,25 @@ func (s *saveWriter) Write(p []byte) (int, error) {
 	return n, err
 }
 
-// download saves url to path (created exclusively) and returns its SHA-256.
-func download(ctx context.Context, c *http.Client, url, path string) ([]byte, error) {
+// download saves url to path (created exclusively) and returns the file, still
+// open for reading and writing, and its SHA-256. The caller closes the file.
+func download(ctx context.Context, c *http.Client, url, path string) (*os.File, []byte, error) {
 	resp, err := get(ctx, c, url, maxTarball)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer resp.Body.Close()
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0o600)
 	if err != nil {
-		return nil, untouched(Download, "cannot save the download: %v", underlying(err))
+		return nil, nil, untouched(Download, "cannot save the download: %v", underlying(err))
 	}
 	h := sha256.New()
 	err = readCapped(resp, io.MultiWriter(f, h), maxTarball)
 	if err != nil {
 		f.Close()
-		return nil, err
+		return nil, nil, err
 	}
-	if err := f.Close(); err != nil {
-		return nil, untouched(Download, "cannot save the download: %v", underlying(err))
-	}
-	return h.Sum(nil), nil
+	return f, h.Sum(nil), nil
 }
 
 // fetchSums downloads SHA256SUMS (at most maxSums bytes) into memory.
@@ -354,13 +364,11 @@ func isHex64(s string) bool {
 	return err == nil
 }
 
-// unpack extracts the tarball into dir.
-func (in *Installer) unpack(tarPath, dir string) (hasAbduco bool, err error) {
-	f, err := os.Open(tarPath)
-	if err != nil {
+// unpack extracts the downloaded tarball, read from its start, into dir.
+func (in *Installer) unpack(f *os.File, dir string) (hasAbduco bool, err error) {
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
 		return false, untouched(Extract, "cannot read the download: %v", underlying(err))
 	}
-	defer f.Close()
 	hasAbduco, err = extractRelease(f, dir)
 	if err != nil {
 		var e *Error

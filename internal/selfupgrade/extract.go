@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"path/filepath"
 	"syscall"
@@ -101,8 +102,14 @@ func writeEntry(path string, src io.Reader) error {
 	return nil
 }
 
-// underlying is the OS error without the path the *PathError carries.
+// underlying is the cause without the URL a *url.Error carries (a signed
+// release-assets URL is longer than the message bound, so it would push the cause
+// out of the message) or the path a *os.PathError carries.
 func underlying(err error) error {
+	var ue *url.Error
+	if errors.As(err, &ue) && ue.Err != nil {
+		err = ue.Err
+	}
 	var pe *os.PathError
 	if errors.As(err, &pe) {
 		return pe.Err

@@ -7,7 +7,10 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"os"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -316,5 +319,49 @@ func TestErrorTextIsBounded(t *testing.T) {
 	inner := errors.New("inner")
 	if !errors.Is(&Error{Kind: Download, Err: inner}, inner) {
 		t.Error("Unwrap does not reach the cause")
+	}
+}
+
+// TestPlainURLRefusesUnicodeControls: the notes link is shown on the page, so a
+// rune that does not print (a line separator) or that reorders text (a bidi
+// override or isolate) makes it not plain, as an ASCII control or a space does.
+func TestPlainURLRefusesUnicodeControls(t *testing.T) {
+	base := "https://github.com/culiops/culibox/releases/tag/v0.62.0"
+	if !plainURL(base) || !validNotesURL(base) {
+		t.Fatalf("plainURL(%q) = false", base)
+	}
+	for _, bad := range []string{"\u2028", "\u2029", "\u202e", "\u202a", "\u2066", "\u2069", "\u200e", "\u200f", "\u061c", "\u00a0", "\u3000", "\u0085", " ", "\t", "\x7f", "/../x"} {
+		u := base + bad
+		if plainURL(u) || validNotesURL(u) {
+			t.Errorf("plainURL(%q) = true", u)
+		}
+	}
+	r := goodRelease()
+	r.HTMLURL = base + "\u202e"
+	srv := serveRelease(t, r)
+	rel, err := Latest(context.Background(), srv.Client(), srv.URL, "linux", "amd64")
+	if err != nil || rel.NotesURL != "" {
+		t.Fatalf("NotesURL with a bidi override = %q, %v", rel.NotesURL, err)
+	}
+}
+
+// TestUnderlyingDropsURLAndPath: a *url.Error carries the request URL (a signed
+// release-assets URL can be longer than the message bound), a *os.PathError the
+// path; underlying keeps the cause only.
+func TestUnderlyingDropsURLAndPath(t *testing.T) {
+	cause := errors.New("connection reset by peer")
+	long := "https://release-assets.githubusercontent.com/x?X-Amz-Signature=" + strings.Repeat("a", 400)
+	if got := underlying(&url.Error{Op: "Get", URL: long, Err: cause}); got != cause {
+		t.Errorf("underlying(url.Error) = %v", got)
+	}
+	pe := &os.PathError{Op: "open", Path: "/x/y", Err: syscall.ENOSPC}
+	if got := underlying(&url.Error{Op: "Get", URL: long, Err: pe}); got != syscall.ENOSPC {
+		t.Errorf("underlying(url.Error(PathError)) = %v", got)
+	}
+	if got := underlying(pe); got != syscall.ENOSPC {
+		t.Errorf("underlying(PathError) = %v", got)
+	}
+	if got := underlying(cause); got != cause {
+		t.Errorf("underlying(plain) = %v", got)
 	}
 }

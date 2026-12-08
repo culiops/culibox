@@ -12,7 +12,10 @@ import (
 const maxErrRunes = 200
 
 // Kind is the class of a refused or failed upgrade step. The values are fixed
-// vocabulary: the UI maps a Kind to its own copy and never shows network text.
+// vocabulary for callers to branch on. A failure reaches the page and the
+// terminal as Error()'s text: the kind and a cause this package wrote. A cause may
+// quote short network text (a tag, an asset name) and an OS or network error,
+// never a response body; Error escapes it and cuts it to maxErrRunes.
 type Kind string
 
 const (

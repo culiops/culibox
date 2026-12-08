@@ -1050,3 +1050,135 @@ func TestInstallLogsDoNotCarryBodies(t *testing.T) {
 		t.Fatalf("the refusal was not logged: %v", e.logs)
 	}
 }
+
+// TestInstallSeenGetsTheFreshRelease: Seen gets the fresh lookup's release before
+// any refusal that depends on it (Stale, NotNewer) and on a good install; a failed
+// lookup calls nothing.
+func TestInstallSeenGetsTheFreshRelease(t *testing.T) {
+	for name, set := range map[string]func(e *insEnv, in *Installer){
+		"stale":     func(e *insEnv, in *Installer) { e.tag = "v0.63.0"; in.Want = "v0.62.0" },
+		"not newer": func(e *insEnv, in *Installer) { in.Current = "v0.62.0" },
+		"installed": func(e *insEnv, in *Installer) {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newInsEnv(t)
+			in := e.installer()
+			set(e, in)
+			var seen []Release
+			in.Seen = func(r Release) { seen = append(seen, r) }
+			in.Install(context.Background())
+			if len(seen) != 1 || seen[0].Tag != e.tag || seen[0].NotesURL != "https://github.com/culiops/culibox/releases/tag/"+e.tag {
+				t.Fatalf("Seen got %+v, want one call with %s", seen, e.tag)
+			}
+		})
+	}
+	e := newInsEnv(t)
+	e.srv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.Error(w, "x", 500) })
+	in := e.installer()
+	called := false
+	in.Seen = func(Release) { called = true }
+	in.Install(context.Background())
+	if called {
+		t.Fatal("Seen was called after a failed lookup")
+	}
+}
+
+// TestInstallRefusesRelativeExe: a relative Exe (exePath's fallback when the OS
+// cannot say) would make the installer probe and replace a file in the working
+// directory, so it is refused before any request.
+func TestInstallRefusesRelativeExe(t *testing.T) {
+	e := newInsEnv(t)
+	t.Chdir(e.dir)
+	in := e.installer()
+	in.Exe = "culibox"
+	_, err := in.Install(context.Background())
+	wantNothingChanged(t, err, Unexpected)
+	if len(e.reqs) != 0 || len(e.steps) != 0 {
+		t.Fatalf("requests %v steps %v", e.reqs, e.steps)
+	}
+	e.wantExe(oldBin)
+	e.wantOnly("culibox")
+}
+
+// TestInstallExtractsTheBytesItHashed: the tarball is extracted from the file the
+// download wrote and hashed, not re-opened by its path: a file renamed over that
+// path after the hash (here during Verify) is never read.
+func TestInstallExtractsTheBytesItHashed(t *testing.T) {
+	e := newInsEnv(t)
+	evil := buildTarball(t, releaseEnts("EVIL-BINARY", "EVIL-ABDUCO")...)
+	e.verifyFn = func(ctx context.Context, tag, digest string) error {
+		m, _ := filepath.Glob(filepath.Join(e.dir, ".culibox-upgrade-*", "release.tar.gz"))
+		if len(m) != 1 {
+			return fmt.Errorf("work tarball: %v", m)
+		}
+		swap := m[0] + ".swap"
+		if err := os.WriteFile(swap, evil, 0o600); err != nil {
+			return err
+		}
+		return os.Rename(swap, m[0])
+	}
+	if _, err := e.installer().Install(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	e.wantExe("NEW-BINARY")
+	if b := readFile(t, filepath.Join(e.dir, "abduco")); b != "NEW-ABDUCO" {
+		t.Fatalf("abduco = %q", b)
+	}
+}
+
+// TestInstallDownloadErrorKeepsItsCause: a failed download through a redirect to a
+// long signed URL reports the cause, not a URL cut at the message bound.
+func TestInstallDownloadErrorKeepsItsCause(t *testing.T) {
+	e := newInsEnv(t)
+	long := "https://release-assets.githubusercontent.com/github-production-release-asset/1/2?X-Amz-Signature=" + strings.Repeat("ab", 200)
+	e.tarballHandler = func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, long, http.StatusFound) }
+	in := e.installer()
+	in.Client.Transport = failHostTransport{host: "release-assets.githubusercontent.com", next: in.Client.Transport}
+	_, err := in.Install(context.Background())
+	wantNothingChanged(t, err, Download)
+	if msg := err.Error(); msg != "download: the download failed: connection reset by peer" {
+		t.Fatalf("err = %q", msg)
+	}
+	e.wantOnly("culibox")
+}
+
+// failHostTransport fails every request to host with "connection reset by peer".
+type failHostTransport struct {
+	host string
+	next http.RoundTripper
+}
+
+func (f failHostTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	if r.URL.Host == f.host {
+		return nil, errors.New("connection reset by peer")
+	}
+	return f.next.RoundTrip(r)
+}
+
+// TestInstallAbducoUnreadableNote: a regular <dir>/abduco that cannot be read is
+// left alone, and the note says it could not be read, not that it is not a
+// regular file.
+func TestInstallAbducoUnreadableNote(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads a 0000 file")
+	}
+	e := newInsEnv(t)
+	ad := filepath.Join(e.dir, "abduco")
+	if err := os.WriteFile(ad, []byte("OLD-ABDUCO"), 0o000); err != nil {
+		t.Fatal(err)
+	}
+	res, err := e.installer().Install(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.wantExe("NEW-BINARY")
+	if len(res.Notes) != 1 || !strings.HasPrefix(res.Notes[0], "could not read "+ad+", so the bundled abduco was not installed: ") ||
+		!strings.Contains(res.Notes[0], "permission denied") {
+		t.Fatalf("notes = %q", res.Notes)
+	}
+	os.Chmod(ad, 0o600)
+	if b := readFile(t, ad); b != "OLD-ABDUCO" {
+		t.Fatalf("abduco = %q", b)
+	}
+	e.wantOnly("culibox", "culibox.prev", "abduco")
+}

@@ -53,6 +53,7 @@ type Checker struct {
 	Retry     time.Duration    // spacing after a failed attempt and the longest sleep; 0 is 1h
 	Logf      func(string, ...any)
 
+	saveMu   sync.Mutex // held by take, around mu and the cache write
 	mu       sync.Mutex
 	stepped  bool                                 // the first step (cache load, probe) is done
 	failedAt time.Time                            // the last failed attempt since the last good one; never saved
@@ -186,15 +187,41 @@ func (c *Checker) lookup(ctx context.Context) {
 		c.logf("upgrade check: %v", err)
 		return
 	}
-	if !ValidTag(rel.Tag) {
+	if !c.take(rel) {
 		c.failed()
 		c.logf("upgrade check: the lookup returned a tag that is not vX.Y.Z")
+	}
+}
+
+// Observe takes a release that a fresh lookup outside Run found (the installer's
+// own lookup before an upgrade) as the newest answer, so the report never keeps
+// offering a release older than one already seen: after a Stale refusal the page
+// offers the release that refused it. It applies lookup's checks (a tag that is not
+// vX.Y.Z is ignored, a notes URL off the release pages is dropped) and, like a good
+// lookup, updates the report and the cache, and the next lookup is due Interval
+// later. A nil Checker, or one of a build that is not a release, does nothing.
+func (c *Checker) Observe(rel Release) {
+	if c == nil || !c.Release {
 		return
+	}
+	if !c.take(rel) {
+		c.logf("upgrade check: ignored a release whose tag is not vX.Y.Z")
+	}
+}
+
+// take records a good answer in memory and in the cache; false, with nothing
+// changed, when rel's tag is not vX.Y.Z. saveMu keeps two answers (Run's lookup and
+// an Observe) from leaving the memory on one and the file on the other.
+func (c *Checker) take(rel Release) bool {
+	if !ValidTag(rel.Tag) {
+		return false
 	}
 	notes := rel.NotesURL
 	if !validNotesURL(notes) {
 		notes = ""
 	}
+	c.saveMu.Lock()
+	defer c.saveMu.Unlock()
 	ms := c.now().UnixMilli()
 	c.mu.Lock()
 	c.loaded = true
@@ -204,6 +231,7 @@ func (c *Checker) lookup(ctx context.Context) {
 	if err := writeCache(c.CachePath, cacheFile{Latest: rel.Tag, NotesURL: notes, CheckedMs: ms}); err != nil {
 		c.logf("upgrade check: cache not saved: %v", err)
 	}
+	return true
 }
 
 // failed records the time of a failed attempt, in memory only.
@@ -295,9 +323,9 @@ func readCache(path string) (cacheFile, bool) {
 	return cf, true
 }
 
-// writeCache saves cf as 0600 through a temp file and a rename in the same
-// directory, so a reader never sees half a file and a planted link is replaced,
-// not written through.
+// writeCache saves cf as 0600 (CreateTemp's mode) through a temp file and a rename
+// in the same directory, so a reader never sees half a file and a planted link is
+// replaced, not written through.
 func writeCache(path string, cf cacheFile) error {
 	b, err := json.Marshal(cf)
 	if err != nil {
@@ -312,9 +340,6 @@ func writeCache(path string, cf cacheFile) error {
 	cerr := tmp.Close()
 	if werr == nil {
 		werr = cerr
-	}
-	if werr == nil {
-		werr = os.Chmod(name, 0o600)
 	}
 	if werr == nil {
 		werr = os.Rename(name, path)
