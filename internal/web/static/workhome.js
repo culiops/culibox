@@ -229,6 +229,7 @@ function mergeReasonText(m) {
     case "flagged": return "it has files flagged for review: " + mergePathsText(m);
     case "filter": return "it changes files that use a git filter (such as Git LFS): " + mergePathsText(m);
     case "moved": return x + " moved while it was checked; it is tried again on the next return";
+    case "override": return "it came home over a refusal; review box/" + x + " and merge it by hand";
     case "failed": return (m.attempted ? "git refused: " : "could not merge: ") + (m.detail || "");
     default: return "it was not merged";
   }
@@ -269,14 +270,14 @@ function mergeRefused(m) {
 }
 
 // mergeHomeTarget: where a refused merge's reason has its home (#424): {state, ctx} for openSafetyHome, or null when the reason
-// has no panel of its own. "flagged" opens the flagged files of the project's copy; "guarded" and "filter" open the files host
-// tools run by themselves, at the refused branch. view is the project (its repo), name the project's name. The branch is the
+// has no panel of its own. "flagged" opens the flagged files of the project's copy; "guarded", "filter" and "override" (it
+// came home over a refusal, #426) open the review of the refused branch. view is the project (its repo), name the project's name. The branch is the
 // merge result's (a host branch name, so also the box/ branch's): text from a box, data in ctx.
 function mergeHomeTarget(m, name, view) {
   if (!mergeRefused(m)) return null;
   const v = view || {};
   if (m.reason === "flagged") return { state: "flagged", ctx: { sel: workHomeHb("handbackProfileSel")(v) } };
-  if ((m.reason === "guarded" || m.reason === "filter") && typeof m.branch === "string" && m.branch !== "") {
+  if ((m.reason === "guarded" || m.reason === "filter" || m.reason === "override") && typeof m.branch === "string" && m.branch !== "") {
     return { state: "hostrun", ctx: { profile: name, branch: m.branch, of: typeof v.clone_of === "string" ? v.clone_of : "" } };
   }
   return null;

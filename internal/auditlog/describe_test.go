@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/culiops/culibox/internal/broker"
+	"github.com/culiops/culibox/internal/clone"
 	"github.com/culiops/culibox/internal/egress"
 	"github.com/culiops/culibox/internal/mask"
 )
@@ -721,25 +722,30 @@ func TestDescribeCloneDeleteBoxBranch(t *testing.T) {
 
 // An override from the page (#426) is written before the ref moves, so its line
 // says what was allowed, never that it moved: a compare-and-swap that refuses
-// afterwards writes no second row. Detail "box/<b> <old12|none>..<new12> <what>".
+// afterwards writes no second row. Detail "<old12|none>..<new12> <what>
+// box/<b>": the name is last, so the store's length cap can only cut the name.
 func TestDescribeCloneOverride(t *testing.T) {
 	for _, c := range []struct {
 		name, detail, want string
 	}{
-		{"overwrite", "box/fix-1 0123456789ab..fedcba987654 overwrite",
+		{"overwrite", "0123456789ab..fedcba987654 overwrite box/fix-1",
 			"Allowed box/fix-1 of proj home over a refusal (overwrite) · 0123456789ab..fedcba987654"},
-		{"old history, new ref", "box/a/b.c_d none..fedcba987654 stale-ancestor",
+		{"old history, new ref", "none..fedcba987654 stale-ancestor box/a/b.c_d",
 			"Allowed box/a/b.c_d of proj home over a refusal (stale ancestor) · none..fedcba987654"},
-		{"several checks", "box/x 0123456789ab..fedcba987654 overwrite,no-base-branch,unverified-history,rewritten-away",
+		{"several checks", "0123456789ab..fedcba987654 overwrite,no-base-branch,unverified-history,rewritten-away box/x",
 			"Allowed box/x of proj home over a refusal (overwrite, no base branch, unverified history, rewritten away) · 0123456789ab..fedcba987654"},
-		{"malformed: unknown word", "box/x none..fedcba987654 force", "clone proj clone override"},
-		{"malformed: empty word", "box/x none..fedcba987654 ", "clone proj clone override"},
-		{"malformed: not box", "main none..fedcba987654 overwrite", "clone proj clone override"},
-		{"malformed: bad name", "box/x;rm none..fedcba987654 overwrite", "clone proj clone override"},
-		{"malformed: upper tip", "box/x 0123456789AB..fedcba987654 overwrite", "clone proj clone override"},
-		{"malformed: short tip", "box/x none..fedcba overwrite", "clone proj clone override"},
-		{"malformed: no range", "box/x overwrite", "clone proj clone override"},
-		{"malformed: cut", "box/very-long-na…", "clone proj clone override"},
+		{"a name the cap cut", "none..fedcba987654 overwrite box/very-long-na…",
+			"Allowed box/very-long-na… of proj home over a refusal (overwrite) · none..fedcba987654"},
+		{"malformed: unknown word", "none..fedcba987654 force box/x", "clone proj clone override"},
+		{"malformed: empty word", "none..fedcba987654  box/x", "clone proj clone override"},
+		{"malformed: not box", "none..fedcba987654 overwrite main", "clone proj clone override"},
+		{"malformed: bad name", "none..fedcba987654 overwrite box/x;rm", "clone proj clone override"},
+		{"malformed: a cut inside the name", "none..fedcba987654 overwrite box/x…y", "clone proj clone override"},
+		{"malformed: only the cut", "none..fedcba987654 overwrite box/…", "clone proj clone override"},
+		{"malformed: upper tip", "0123456789AB..fedcba987654 overwrite box/x", "clone proj clone override"},
+		{"malformed: short tip", "none..fedcba overwrite box/x", "clone proj clone override"},
+		{"malformed: no range", "overwrite box/x", "clone proj clone override"},
+		{"malformed: the old order", "box/x none..fedcba987654 overwrite", "clone proj clone override"},
 		{"malformed: empty", "", "clone proj clone override"},
 	} {
 		ev := describe(rawRow{src: srcCred, a: "clone_override", b: "clone", c: "proj", d: "web", e: c.detail})
@@ -747,13 +753,27 @@ func TestDescribeCloneOverride(t *testing.T) {
 			t.Errorf("%s: What = %q kind %q actor %q, want %q", c.name, ev.What, ev.Kind, ev.Actor, c.want)
 		}
 	}
-	ev := describe(rawRow{src: srcCred, a: "clone_override", b: "clone", c: "proj", d: "web", e: "box/x none..fedcba987654 overwrite"})
+	ev := describe(rawRow{src: srcCred, a: "clone_override", b: "clone", c: "proj", d: "web", e: "none..fedcba987654 overwrite box/x"})
 	if len(ev.Parts) != 8 || !ev.Parts[1].ID || ev.Parts[1].Text != "box/x" || !ev.Parts[3].ID || ev.Parts[3].Text != "proj" ||
 		ev.Parts[5].ID || ev.Parts[5].Text != "none" || !ev.Parts[7].ID || ev.Parts[7].Text != "fedcba987654" {
 		t.Errorf("parts = %+v", ev.Parts)
 	}
 	// Another kind with the same action keeps the generic line.
-	if got := describe(rawRow{src: srcCred, a: "clone_override", b: "token", c: "n", e: "box/x none..fedcba987654 overwrite"}); strings.HasPrefix(got.What, "Allowed") {
+	if got := describe(rawRow{src: srcCred, a: "clone_override", b: "token", c: "n", e: "none..fedcba987654 overwrite box/x"}); strings.HasPrefix(got.What, "Allowed") {
 		t.Errorf("only clone rows get the sentence: %q", got.What)
+	}
+}
+
+// The override words the Audit page reads are exactly the clone package's
+// Override.What words: a word renamed or added there fails here.
+func TestCloneOverrideWordsMatchTheClonePackage(t *testing.T) {
+	want := []string{clone.OverrideOverwrite, clone.OverrideNoBase, clone.OverrideUnverified, clone.OverrideStaleAncestor, clone.OverrideRewrittenAway}
+	if len(cloneOverrideWords) != len(want) {
+		t.Fatalf("describe knows %d words, the clone package has %d", len(cloneOverrideWords), len(want))
+	}
+	for _, w := range want {
+		if cloneOverrideWords[w] == "" {
+			t.Errorf("no plain words for %q", w)
+		}
 	}
 }

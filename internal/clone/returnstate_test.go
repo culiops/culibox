@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -335,5 +336,80 @@ func TestReturnStateKeepsOverridable(t *testing.T) {
 	}
 	if got, _, _ := ReadReturnState(dd, dir); len(got.NotHome) != 1 || !got.NotHome[0].Overridable {
 		t.Errorf("after ForgetNotHome: %+v", got.NotHome)
+	}
+}
+
+// The override marks (#426): kept through a round trip, ForgetNotHome and a
+// mark added under the lock; bounded to the newest maxOverrideMarks; a tip that
+// is not a full commit id is dropped (it is never handed to git); one tip is
+// kept once, with its newest time.
+func TestReturnStateOverrideMarks(t *testing.T) {
+	dd, dir := t.TempDir(), "/some/clone"
+	at := time.Date(2026, 12, 9, 1, 2, 3, 0, time.UTC)
+	in := ReturnState{At: at, Base: "main", NotHome: []NotHome{{Branch: "a", Reason: ReasonNotFF}, {Branch: "b", Reason: ReasonOff}},
+		Overrides: []OverrideMark{{Branch: "feat", Tip: shaN(1), At: at}}}
+	if err := WriteReturnState(dd, dir, in); err != nil {
+		t.Fatal(err)
+	}
+	got, _, err := ReadReturnState(dd, dir)
+	if err != nil || len(got.Overrides) != 1 || got.Overrides[0] != in.Overrides[0] {
+		t.Fatalf("round trip: %+v, %v", got.Overrides, err)
+	}
+	// A mark added under the lock keeps everything else as it was, the time too.
+	later := at.Add(time.Hour)
+	if err := AddOverrideMark(dd, dir, OverrideMark{Branch: "fix", Tip: shaN(2), At: later}); err != nil {
+		t.Fatal(err)
+	}
+	got, _, _ = ReadReturnState(dd, dir)
+	if want := []OverrideMark{{Branch: "feat", Tip: shaN(1), At: at}, {Branch: "fix", Tip: shaN(2), At: later}}; !slices.Equal(got.Overrides, want) {
+		t.Fatalf("after add: %+v, want %+v", got.Overrides, want)
+	}
+	if !got.At.Equal(at) || len(got.NotHome) != 2 || got.Base != "main" {
+		t.Fatalf("adding a mark changed the rest: %+v", got)
+	}
+	// ForgetNotHome keeps them.
+	if err := ForgetNotHome(dd, dir, "a"); err != nil {
+		t.Fatal(err)
+	}
+	if got, _, _ = ReadReturnState(dd, dir); len(got.Overrides) != 2 || len(got.NotHome) != 1 {
+		t.Fatalf("after forget: %+v", got)
+	}
+	// The same tip again: one entry, at its newest time and branch.
+	if err := AddOverrideMark(dd, dir, OverrideMark{Branch: "feat2", Tip: shaN(1), At: later.Add(time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
+	got, _, _ = ReadReturnState(dd, dir)
+	if want := []OverrideMark{{Branch: "fix", Tip: shaN(2), At: later}, {Branch: "feat2", Tip: shaN(1), At: later.Add(time.Hour)}}; !slices.Equal(got.Overrides, want) {
+		t.Fatalf("same tip twice: %+v, want %+v", got.Overrides, want)
+	}
+	// No state file yet: the mark makes one.
+	other := "/another/clone"
+	if err := AddOverrideMark(dd, other, OverrideMark{Branch: "x", Tip: shaN(3), At: at}); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok, err := ReadReturnState(dd, other); err != nil || !ok || len(got.Overrides) != 1 {
+		t.Fatalf("new file: %+v %v %v", got, ok, err)
+	}
+	// A tip that is not a full commit id is refused when added and dropped when read.
+	if err := AddOverrideMark(dd, other, OverrideMark{Branch: "x", Tip: "-all", At: at}); err == nil {
+		t.Fatal("a mark with a tip that is not a commit id was added")
+	}
+	var many []OverrideMark
+	for i := range maxOverrideMarks + 5 {
+		many = append(many, OverrideMark{Branch: fmt.Sprintf("b%02d", i), Tip: shaN(100 + i), At: at.Add(time.Duration(i) * time.Minute)})
+	}
+	many = append(many, OverrideMark{Branch: "bad", Tip: "--output=/tmp/x", At: at}, OverrideMark{Branch: "short", Tip: "abc123", At: at},
+		OverrideMark{Branch: "upper", Tip: strings.ToUpper(shaN(9)), At: at}, OverrideMark{Branch: "sha256", Tip: strings.Repeat("ab", 32), At: at})
+	cl := cleanReturnState(ReturnState{Overrides: many})
+	if len(cl.Overrides) != maxOverrideMarks {
+		t.Fatalf("%d marks kept, want %d", len(cl.Overrides), maxOverrideMarks)
+	}
+	if last := cl.Overrides[len(cl.Overrides)-1]; last.Tip != strings.Repeat("ab", 32) {
+		t.Fatalf("the newest mark (a sha-256 id) was not kept: %+v", last)
+	}
+	for _, m := range cl.Overrides {
+		if !shaRE.MatchString(m.Tip) || m.Branch == "b00" {
+			t.Fatalf("kept %+v: an invalid tip, or an oldest mark past the bound", m)
+		}
 	}
 }

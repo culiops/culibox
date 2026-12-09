@@ -419,7 +419,8 @@ func returnModeOf(c config.Clone, trigger string) clone.ReturnMode {
 // returnModeFor is returnModeOf for one press: the profile page's press that
 // carries a person's override (o.Overwrite or o.AllowOldHistory) is forced, so
 // only the named branch overrides, the rest only fast-forward, and nothing is
-// merged home after it (MergeHome runs on ReturnAuto only).
+// merged home in this run (MergeHome runs on ReturnAuto only). Later runs never
+// merge the overridden tip by itself either (clone.OverrideMark).
 func returnModeFor(c config.Clone, o session.ReturnOpts) clone.ReturnMode {
 	if o.Trigger == session.ReturnNowFastForward && (len(o.Overwrite) > 0 || len(o.AllowOldHistory) > 0) {
 		return clone.ReturnForced
@@ -504,15 +505,15 @@ func (h *cloneHooks) overrideAudit(profile, actor string) func(clone.Override) e
 	}
 }
 
-// overrideDetail is a clone_override row's detail, "box/<b> <old12|none>..<new12>
-// <what>": the move the row allows, from the tip the compare-and-swap expects.
-// The store bounds it.
+// overrideDetail is a clone_override row's detail, "<old12|none>..<new12> <what>
+// box/<b>": the move the row allows, from the tip the compare-and-swap expects.
+// The store bounds it; the name is last, so its cap can only cut the name.
 func overrideDetail(o clone.Override) string {
 	old := "none"
 	if o.Old != "" {
 		old = sha12(o.Old)
 	}
-	return "box/" + o.Branch + " " + old + ".." + sha12(o.New) + " " + o.What
+	return old + ".." + sha12(o.New) + " " + o.What + " box/" + o.Branch
 }
 
 // sha12 is a commit id cut to its first 12 characters.

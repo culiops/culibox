@@ -1399,7 +1399,7 @@ func TestCameHomeBringHomeOverrideStale(t *testing.T) {
 
 // A matching override is today's bring-home with the one override: the
 // clone_bring_home row first, then a run that names only that branch, forced
-// (so it never merges home after it), in the asker's name.
+// (so it does not merge home in this run), in the asker's name.
 func TestCameHomeBringHomeOverrideRuns(t *testing.T) {
 	for _, c := range []struct {
 		word  string
@@ -1429,7 +1429,7 @@ func TestCameHomeBringHomeOverrideRuns(t *testing.T) {
 				t.Fatalf("opts %+v, want %+v", f.rets[0], c.want)
 			}
 			if got := returnModeFor(f.cl, f.rets[0]); got != clone.ReturnForced {
-				t.Fatalf("mode %v, want forced: only the named branch overrides and nothing merges after it", got)
+				t.Fatalf("mode %v, want forced: only the named branch overrides and nothing merges home in this run", got)
 			}
 		})
 	}
@@ -1538,7 +1538,7 @@ func TestCameHomeBringHomeOverrideRowThroughReturnWork(t *testing.T) {
 	}
 	want := []broker.CredEvent{
 		{Action: "clone_bring_home", Kind: "clone", Name: "cl", Actor: "web", Detail: "now"},
-		{Action: "clone_override", Kind: "clone", Name: "cl", Actor: "web", Detail: "box/feat aaaaaaaaaaaa..bbbbbbbbbbbb overwrite"},
+		{Action: "clone_override", Kind: "clone", Name: "cl", Actor: "web", Detail: "aaaaaaaaaaaa..bbbbbbbbbbbb overwrite box/feat"},
 	}
 	if !reflect.DeepEqual(f.audits, want) {
 		t.Fatalf("audits\n%+v\nwant\n%+v", f.audits, want)

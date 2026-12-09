@@ -1573,3 +1573,150 @@ func TestDenyFirstAsksEveryEntryOfARepeatedPath(t *testing.T) {
 		t.Fatalf("got %q", got)
 	}
 }
+
+// A tip that came home over a refusal (#426) is never merged by itself: box/X at
+// that tip, or on top of it, is refused with reason "override" before anything
+// is scanned or audited, until the host's X contains the tip (the user merged it
+// by hand). A mark box/X does not descend from, one whose commit is gone, or one
+// whose tip is not a commit id changes nothing; that last is never given to git.
+func TestMergeHomeOverrideHeld(t *testing.T) {
+	mark := func(tip string) []OverrideMark { return []OverrideMark{{Branch: "main", Tip: tip, At: time.Now()}} }
+	run := func(x *mergeFx, g Git, a *auditRec, marks []OverrideMark) *MergeResult {
+		t.Helper()
+		return MergeHome(context.Background(), g, MergeRequest{Of: x.of, Audit: a.fn, CloneTips: x.tips(), Overrides: marks})
+	}
+
+	t.Run("the tip itself", func(t *testing.T) {
+		x := newMergeFx(t, "main")
+		from := x.tip()
+		to := x.box("main", map[string]string{"b.txt": "b"})
+		a := &auditRec{}
+		r := newRec(t)
+		got := run(x, r, a, mark(to))
+		wantMergeReason(t, got, MergeOverride)
+		if got.From != from || got.To != to || !strings.Contains(got.Detail, to[:12]) || !strings.Contains(got.Detail, "came home over a refusal") {
+			t.Fatalf("result = %+v", got)
+		}
+		if x.tip() != from || len(a.calls) != 0 || inspected(r) {
+			t.Fatalf("main moved, audited %q or scanned", a.calls)
+		}
+		// The override check runs without replace refs, grafts or a commit-graph.
+		strict := false
+		for _, c := range r.calls {
+			if slices.Contains(c.args, "--is-ancestor") && slices.Contains(c.args, "core.commitGraph=false") &&
+				slices.Contains(c.env, "GIT_GRAFT_FILE=/nonexistent/grafts") && slices.Contains(c.env, "GIT_NO_REPLACE_OBJECTS=1") {
+				strict = true
+			}
+		}
+		if !strict {
+			t.Fatal("no ancestry check ran without replace refs, grafts and a commit-graph")
+		}
+	})
+	t.Run("a later tip on top of it", func(t *testing.T) {
+		x := newMergeFx(t, "main")
+		marked := x.box("main", map[string]string{"b.txt": "b"})
+		fixtureGit(t, x.of, "checkout", "-q", "-b", "side", marked)
+		x.commit("more", map[string]string{"c.txt": "c"})
+		later := x.out("rev-parse", "HEAD")
+		fixtureGit(t, x.of, "checkout", "-q", "main")
+		fixtureGit(t, x.of, "branch", "-q", "-D", "side")
+		fixtureGit(t, x.of, "update-ref", "refs/heads/box/main", later)
+		wantMergeReason(t, run(x, newRec(t), &auditRec{}, mark(marked)), MergeOverride)
+	})
+	t.Run("a mark on another branch that box/X carries", func(t *testing.T) {
+		x := newMergeFx(t, "main")
+		to := x.box("main", map[string]string{"b.txt": "b"})
+		marks := []OverrideMark{{Branch: "other", Tip: to, At: time.Now()}}
+		wantMergeReason(t, run(x, newRec(t), &auditRec{}, marks), MergeOverride)
+	})
+	t.Run("merged by hand: the host's X has it", func(t *testing.T) {
+		x := newMergeFx(t, "main")
+		marked := x.box("main", map[string]string{"b.txt": "b"})
+		fixtureGit(t, x.of, "merge", "-q", "--ff-only", marked)
+		fixtureGit(t, x.of, "checkout", "-q", "-b", "side")
+		x.commit("more", map[string]string{"c.txt": "c"})
+		later := x.out("rev-parse", "HEAD")
+		fixtureGit(t, x.of, "checkout", "-q", "main")
+		fixtureGit(t, x.of, "branch", "-q", "-D", "side")
+		fixtureGit(t, x.of, "update-ref", "refs/heads/box/main", later)
+		wantMerged(t, run(x, newRec(t), &auditRec{}, mark(marked)))
+	})
+	t.Run("unrelated, gone or not a commit id", func(t *testing.T) {
+		x := newMergeFx(t, "main")
+		x.commit("host only", map[string]string{"h.txt": "h"})
+		unrelated := x.tip()
+		fixtureGit(t, x.of, "reset", "-q", "--hard", "HEAD~1")
+		to := x.box("main", map[string]string{"b.txt": "b"})
+		r := newRec(t)
+		marks := []OverrideMark{
+			{Branch: "main", Tip: unrelated, At: time.Now()},
+			{Branch: "main", Tip: shaN(77), At: time.Now()},
+			{Branch: "main", Tip: "--output=/tmp/x", At: time.Now()},
+			{Branch: "main", Tip: "HEAD", At: time.Now()},
+		}
+		wantMerged(t, run(x, r, &auditRec{}, marks))
+		if x.tip() != to {
+			t.Fatalf("main = %s, want %s", x.tip(), to)
+		}
+		for _, c := range r.calls {
+			for _, arg := range c.args {
+				if strings.Contains(arg, "--output") || arg == "HEAD^{commit}" {
+					t.Fatalf("a mark that is not a commit id reached git: %q", c.args)
+				}
+			}
+		}
+	})
+	t.Run("no marks: merges as before", func(t *testing.T) {
+		x := newMergeFx(t, "main")
+		x.box("main", map[string]string{"b.txt": "b"})
+		wantMerged(t, run(x, newRec(t), &auditRec{}, nil))
+	})
+}
+
+// A mark is dropped once the host's checked-out branch is its own X (the
+// same-name rule) and contains its tip, or when its commit is gone; the others
+// are kept, also when git cannot answer (keeping one only holds a merge back).
+// Another checked-out branch that has the tip (box/X itself, a branch made at
+// it) drops nothing, nor does a detached HEAD.
+func TestKeepOverrides(t *testing.T) {
+	x := newMergeFx(t, "main")
+	inMain := x.tip()
+	boxTip := x.box("main", map[string]string{"b.txt": "b"})
+	at := time.Now()
+	marks := []OverrideMark{
+		{Branch: "main", Tip: inMain, At: at},
+		{Branch: "main", Tip: boxTip, At: at},
+		{Branch: "gone", Tip: shaN(5), At: at},
+		{Branch: "bad", Tip: "-x", At: at},
+	}
+	g := newRec(t)
+	got := keepOverrides(context.Background(), g, x.of, marks)
+	if want := []OverrideMark{{Branch: "main", Tip: boxTip, At: at}}; !slices.Equal(got, want) {
+		t.Fatalf("kept %+v, want %+v", got, want)
+	}
+	fixtureGit(t, x.of, "checkout", "-q", "--detach")
+	if got := keepOverrides(context.Background(), g, x.of, marks[:2]); len(got) != 2 {
+		t.Fatalf("a detached HEAD dropped marks: %+v", got)
+	}
+	for _, other := range []string{"box/main", "look"} {
+		if other == "look" {
+			fixtureGit(t, x.of, "checkout", "-q", "-b", other, boxTip)
+		} else {
+			fixtureGit(t, x.of, "checkout", "-q", other)
+		}
+		if got := keepOverrides(context.Background(), g, x.of, marks[:2]); len(got) != 2 {
+			t.Fatalf("checked out %s (it has the tip, but it is not main): dropped marks: %+v", other, got)
+		}
+	}
+	fixtureGit(t, x.of, "checkout", "-q", "main")
+	if got := keepOverrides(context.Background(), brokenGit{}, x.of, marks[:3]); len(got) != 3 {
+		t.Fatalf("git failing dropped marks: %+v", got)
+	}
+}
+
+// brokenGit fails every call.
+type brokenGit struct{}
+
+func (brokenGit) Run(context.Context, string, []string, ...string) ([]byte, error) {
+	return nil, errors.New("git is broken")
+}

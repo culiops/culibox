@@ -2787,8 +2787,8 @@ func TestReturnWorkOverrideIsAuditedInTheAskersName(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []broker.CredEvent{
-		{Action: "clone_override", Kind: "clone", Name: "dev", Actor: "web", Detail: "box/feat-x aaaaaaaaaaaa..bbbbbbbbbbbb overwrite"},
-		{Action: "clone_override", Kind: "clone", Name: "dev", Actor: "web", Detail: "box/y none..cccccccccccc stale-ancestor,rewritten-away"},
+		{Action: "clone_override", Kind: "clone", Name: "dev", Actor: "web", Detail: "aaaaaaaaaaaa..bbbbbbbbbbbb overwrite box/feat-x"},
+		{Action: "clone_override", Kind: "clone", Name: "dev", Actor: "web", Detail: "none..cccccccccccc stale-ancestor,rewritten-away box/y"},
 	}
 	if !reflect.DeepEqual(rows, want) {
 		t.Fatalf("rows\n%+v\nwant\n%+v", rows, want)

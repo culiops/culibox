@@ -248,14 +248,15 @@ const (
 	cloneKind               = "clone"
 	cloneDeleteAction       = "clone_delete_box_branch"
 	cloneDeleteFailedAction = "clone_delete_box_branch_failed"
-	// cloneOverrideAction is a bring-home from the page past a refusal (#426:
-	// an overwrite of a box/<b> the host moved on, or a refused history),
-	// written before the ref moves (cmd/culibox overrideAudit).
+	// cloneOverrideAction is a bring-home from the page or the session menu
+	// past a refusal (#426: an overwrite of a box/<b> the host moved on, or a
+	// refused history), written before the ref moves (cmd/culibox overrideAudit).
 	cloneOverrideAction = "clone_override"
 )
 
 // cloneOverrideWords are the words of an override row's what (clone.Override
-// .What), in plain words.
+// .What), in plain words; TestCloneOverrideWordsMatchTheClonePackage pins the
+// keys to the clone package's.
 var cloneOverrideWords = map[string]string{
 	"overwrite":          "overwrite",
 	"no-base-branch":     "no base branch",
@@ -265,20 +266,22 @@ var cloneOverrideWords = map[string]string{
 }
 
 // cloneOverrideParts: "Allowed box/<b> of <profile> home over a refusal
-// (<what>) · <old12|none>..<new12>", read from the detail "box/<b>
-// <old12|none>..<new12> <what>". The row is written before the ref moves and
-// a compare-and-swap may still refuse it, so the line says what was allowed,
-// never that it moved. nil when the row is not in that shape (a name cut by
-// the detail's bound, a word not on the list), so the caller falls back to the
-// plain line.
+// (<what>) · <old12|none>..<new12>", read from the detail "<old12|none>..<new12>
+// <what> box/<b>". The row is written before the ref moves and a
+// compare-and-swap may still refuse it, so the line says what was allowed,
+// never that it moved. The name is last, so the detail's bound can cut only
+// it: a name ending in the cut mark "…" is shown cut. nil when the row is not
+// in that shape (a word not on the list, a bad tip), so the caller falls back
+// to the plain line.
 func cloneOverrideParts(r rawRow) []Part {
 	if r.c == "" {
 		return nil
 	}
-	name, rest, ok := strings.Cut(r.e, " ")
-	span, what, ok2 := strings.Cut(rest, " ")
+	span, rest, ok := strings.Cut(r.e, " ")
+	what, name, ok2 := strings.Cut(rest, " ")
 	old, tip, ok3 := strings.Cut(span, "..")
-	if !ok || !ok2 || !ok3 || !cloneBoxName(name) || !hex12(tip) || (old != "none" && !hex12(old)) || what == "" {
+	whole, _ := strings.CutSuffix(name, "…")
+	if !ok || !ok2 || !ok3 || !cloneBoxName(whole) || !hex12(tip) || (old != "none" && !hex12(old)) || what == "" {
 		return nil
 	}
 	var words []string

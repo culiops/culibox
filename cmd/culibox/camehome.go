@@ -233,8 +233,9 @@ func (c *cameHome) BringHome(profile, actor string) error {
 // (#426). Only o's branch name and word come from the page: the return state is
 // read again here, and o must match it (overwrite: the branch is listed not-ff;
 // old-history: it is listed refused and overridable), else *web.CameHomeStale
-// and nothing is audited or started. The run is forced (returnModeFor) and may
-// override that branch only, every other branch only fast-forwards, and every
+// and nothing is audited or started. The run is forced (returnModeFor: no
+// merge-home in this run, and the tip is marked so no later run merges it by
+// itself) and may override that branch only, every other branch only fast-forwards, and every
 // check of Fetch runs again on a fresh bundle; the override is audited
 // (clone_override, in actor's name) right before the ref moves and is a
 // compare-and-swap on the tip the row names (overrideAudit, clone.Fetch).

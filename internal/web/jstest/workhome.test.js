@@ -436,6 +436,8 @@ test("merge toast parts: each refusal reason has its exact words", () => {
   assert.strictEqual(part("flagged", { paths: ["run.sh"] }), "box/main not merged into main: it has files flagged for review: run.sh");
   assert.strictEqual(part("filter", { paths: ["big.bin"] }), "box/main not merged into main: it changes files that use a git filter (such as Git LFS): big.bin");
   assert.strictEqual(part("moved"), "box/main not merged into main: main moved while it was checked; it is tried again on the next return");
+  assert.strictEqual(part("override", { detail: "it carries commit 0123456789ab that came home over a refusal on box/main" }),
+    "box/main not merged into main: it came home over a refusal; review box/main and merge it by hand");
   assert.strictEqual(part("failed", { attempted: true, detail: "untracked file in the way" }), "box/main not merged into main: git refused: untracked file in the way");
   assert.strictEqual(part("failed", { detail: "cannot check git attributes: x" }), "box/main not merged into main: could not merge: cannot check git attributes: x");
   assert.strictEqual(mergeReasonText(MG({ reason: "dirty" })), "main has uncommitted changes");
@@ -745,10 +747,10 @@ test("sessionNotHomeState: the session's own return when it ran, else the profil
 
 // --- a refused merge opens the review panel that holds the reason (#424) ------------------------------------------
 
-test("mergeHomeTarget: flagged opens the flagged files of the project, guarded and filter the host-run files of that branch, the rest nothing", () => {
+test("mergeHomeTarget: flagged opens the flagged files of the project, guarded, filter and override the review of that branch, the rest nothing", () => {
   const view = { name: "p", clone_of: "/r", default_cwd: "/c" };
   assert.deepStrictEqual(mergeHomeTarget(MG({ reason: "flagged", paths: ["x"] }), "p", view), { state: "flagged", ctx: { sel: { cloneOf: "/r" } } });
-  for (const reason of ["guarded", "filter"]) {
+  for (const reason of ["guarded", "filter", "override"]) {
     assert.deepStrictEqual(mergeHomeTarget(MG({ reason, paths: ["x"] }), "p", view), { state: "hostrun", ctx: { profile: "p", branch: "main", of: "/r" } }, reason);
   }
   for (const reason of ["detached", "diverged", "dirty", "moved", "failed", "from-a-newer-server"]) assert.strictEqual(mergeHomeTarget(MG({ reason }), "p", view), null, reason);
