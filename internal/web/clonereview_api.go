@@ -35,6 +35,18 @@ type CloneReviewView struct {
 	Rows  []clone.HostFile `json:"rows"`
 	More  int              `json:"more"`
 	Error string           `json:"error,omitempty"`
+	// Edited is the scripts the box only edited (#420), set whenever the base
+	// and tip were read.
+	Edited *CloneEdited `json:"edited,omitempty"`
+}
+
+// CloneEdited is the live list of the scripts a box only edited: Rows are raw
+// paths (at most clone.MaxEditedRows), Count is how many in all, Error a
+// sentence when the list could not be made. Rows is [] on the wire, never null.
+type CloneEdited struct {
+	Rows  []string `json:"rows"`
+	Count int      `json:"count"`
+	Error string   `json:"error,omitempty"`
 }
 
 // CloneReviewService is the read-only review of a box branch (cmd/culibox
@@ -141,6 +153,9 @@ func (s *Server) handleCloneReview(w http.ResponseWriter, r *http.Request) {
 		}
 		if v.Rows == nil {
 			v.Rows = []clone.HostFile{}
+		}
+		if v.Edited != nil && v.Edited.Rows == nil {
+			v.Edited.Rows = []string{}
 		}
 		writeJSON(w, http.StatusOK, v)
 		return

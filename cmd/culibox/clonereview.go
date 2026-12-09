@@ -29,37 +29,47 @@ const (
 // moves it, so an old list is never served for a new tip.
 type hostFilesKey struct{ of, base, tip string }
 
-type hostFilesEntry struct {
+type ttlEntry[V any] struct {
 	at time.Time
-	hf clone.HostFiles
+	v  V
 }
 
-// hostFilesCache holds at most max lists for ttl, evicting the oldest first.
-type hostFilesCache struct {
+// ttlCache holds at most max values for ttl, keyed by hostFilesKey, evicting
+// the oldest first. The host-run lists and the edited-script lists each have
+// their own.
+type ttlCache[V any] struct {
 	max int
 	ttl time.Duration
 	now func() time.Time
 
 	mu    sync.Mutex
-	m     map[hostFilesKey]hostFilesEntry
+	m     map[hostFilesKey]ttlEntry[V]
 	order []hostFilesKey // oldest first
 }
 
-func newHostFilesCache(max int, ttl time.Duration) *hostFilesCache {
-	return &hostFilesCache{max: max, ttl: ttl, now: time.Now, m: map[hostFilesKey]hostFilesEntry{}}
+type hostFilesCache = ttlCache[clone.HostFiles]
+type editedCache = ttlCache[clone.EditedScripts]
+
+func newTTLCache[V any](max int, ttl time.Duration) *ttlCache[V] {
+	return &ttlCache[V]{max: max, ttl: ttl, now: time.Now, m: map[hostFilesKey]ttlEntry[V]{}}
 }
 
-func (c *hostFilesCache) get(k hostFilesKey) (clone.HostFiles, bool) {
+func newHostFilesCache(max int, ttl time.Duration) *hostFilesCache {
+	return newTTLCache[clone.HostFiles](max, ttl)
+}
+
+func (c *ttlCache[V]) get(k hostFilesKey) (V, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	e, ok := c.m[k]
 	if !ok || c.now().Sub(e.at) >= c.ttl {
-		return clone.HostFiles{}, false
+		var zero V
+		return zero, false
 	}
-	return e.hf, true
+	return e.v, true
 }
 
-func (c *hostFilesCache) put(k hostFilesKey, hf clone.HostFiles) {
+func (c *ttlCache[V]) put(k hostFilesKey, v V) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if _, ok := c.m[k]; ok {
@@ -70,11 +80,11 @@ func (c *hostFilesCache) put(k hostFilesKey, hf clone.HostFiles) {
 	for len(c.order) > 0 && (len(c.order) >= c.max || now.Sub(c.m[c.order[0]].at) >= c.ttl) {
 		c.drop(c.order[0])
 	}
-	c.m[k] = hostFilesEntry{at: now, hf: hf}
+	c.m[k] = ttlEntry[V]{at: now, v: v}
 	c.order = append(c.order, k)
 }
 
-func (c *hostFilesCache) drop(k hostFilesKey) {
+func (c *ttlCache[V]) drop(k hostFilesKey) {
 	delete(c.m, k)
 	for i, o := range c.order {
 		if o == k {
@@ -84,7 +94,7 @@ func (c *hostFilesCache) drop(k hostFilesKey) {
 	}
 }
 
-func (c *hostFilesCache) len() int {
+func (c *ttlCache[V]) len() int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return len(c.m)
@@ -101,11 +111,15 @@ type cloneReview struct {
 	cloneOf func(profile string) (config.Clone, error)
 	list    func(ctx context.Context, g clone.Git, of, home, base, ref string, lim clone.HostFileLimits) clone.HostFiles // clone.ListHostFiles
 	cache   *hostFilesCache
+	// listEdited is clone.ListEditedScripts; editedCache holds its answers (#420).
+	listEdited  func(ctx context.Context, g clone.Git, of, baseSha, tip string) clone.EditedScripts
+	editedCache *editedCache
 }
 
 func newCloneReview(h *cloneHooks, f *flaggedView, cloneOf func(string) (config.Clone, error)) *cloneReview {
 	return &cloneReview{hooks: h, flagged: f, cloneOf: cloneOf, list: clone.ListHostFiles,
-		cache: newHostFilesCache(hostFilesCacheMax, hostFilesCacheTTL)}
+		cache:      newHostFilesCache(hostFilesCacheMax, hostFilesCacheTTL),
+		listEdited: clone.ListEditedScripts, editedCache: newTTLCache[clone.EditedScripts](hostFilesCacheMax, hostFilesCacheTTL)}
 }
 
 // reviewTarget is a resolved selection: the repo and the branch's name after "box/".
@@ -219,6 +233,13 @@ func (c *cloneReview) Review(ctx context.Context, sel web.CloneReviewSel) (web.C
 		v.Rows = hf.Rows
 	}
 	v.More, v.Error = hf.More, clone.Sanitize(hf.Error)
+	// The scripts the box only edited ride along whenever base and tip were
+	// read; a list that failed says so beside the host-run rows, not instead.
+	ed := c.edited(ctx, g, t.of, baseSha, tip)
+	v.Edited = &web.CloneEdited{Rows: ed.Paths, Count: ed.Count, Error: clone.Sanitize(ed.Error)}
+	if v.Edited.Rows == nil {
+		v.Edited.Rows = []string{}
+	}
 	return v, nil
 }
 
@@ -274,6 +295,21 @@ func (c *cloneReview) hostFiles(ctx context.Context, g clone.Git, of, baseSha, t
 		c.cache.put(k, hf)
 	}
 	return hf
+}
+
+// edited is the list of the scripts the commits baseSha..tip only edited (#420),
+// from its own cache while fresh, keyed like the host-run list. A list that
+// failed is never cached: the next look asks again.
+func (c *cloneReview) edited(ctx context.Context, g clone.Git, of, baseSha, tip string) clone.EditedScripts {
+	k := hostFilesKey{of, baseSha, tip}
+	if ed, ok := c.editedCache.get(k); ok {
+		return ed
+	}
+	ed := c.listEdited(ctx, g, of, baseSha, tip)
+	if ed.Error == "" {
+		c.editedCache.put(k, ed)
+	}
+	return ed
 }
 
 // forBranches is the came-home rows' host_files for the named branches of the
