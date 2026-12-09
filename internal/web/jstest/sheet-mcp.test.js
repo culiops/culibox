@@ -247,6 +247,79 @@ test("pfPhoneAllowHost: the editor did not load, or its websites box is disabled
   assert.deepStrictEqual(blank.calls.edit, []);
 });
 
+// ---- pfPhoneAddFolder (#428) ------------------------------------------------------------------------------
+
+function ctxEditor(over) {
+  const doc = { activeElement: null };
+  const ta = new EvNode("textarea", doc);
+  ta.value = "";
+  ta.scrolled = null;
+  ta.scrollIntoView = (o) => { ta.scrolled = o; };
+  const fired = [];
+  ta.addEventListener("input", (e) => fired.push(e));
+  const calls = { edit: [], put: 0 };
+  const box = {
+    Promise, console, Event: class { constructor(type, o) { this.type = type; Object.assign(this, o); } },
+    $: (id) => (id === "pf-context" ? ta : null),
+    editProfile: async (n) => { calls.edit.push(n); if (box.fill !== undefined) ta.value = box.fill; return box.loaded !== false; },
+    api: async () => { calls.put++; },
+  };
+  Object.assign(box, over || {});
+  const ctx = vm.createContext(box);
+  vm.runInContext(fnSrc("profileform.js", "contextPathsFromText") + "\n" + fnSrc("app.js", "pfPhoneAddFolder"), ctx);
+  return { box, ta, fired, calls, run: (n, p) => vm.runInContext("pfPhoneAddFolder", ctx)(n, p) };
+}
+
+test("pfPhoneAddFolder appends the path as one new line of the readable paths, unsaved, and fires input", async () => {
+  const e = ctxEditor();
+  e.box.fill = "/home/you/docs\n";
+  assert.strictEqual(await e.run("work", "/Users/me/notes"), "added");
+  assert.strictEqual(e.ta.value, "/home/you/docs\n/Users/me/notes");
+  assert.strictEqual(e.fired.length, 1);
+  assert.strictEqual(e.fired[0].bubbles, true);
+  assert.deepStrictEqual(e.calls.edit, ["work"]);
+  assert.strictEqual(e.calls.put, 0, "nothing is saved");
+  assert.strictEqual(JSON.stringify(e.ta.scrolled), JSON.stringify({ block: "center" }));
+  assert.strictEqual(e.ta.doc.activeElement, e.ta);
+  const empty = ctxEditor();
+  empty.box.fill = "";
+  await empty.run("work", "/Users/me/notes");
+  assert.strictEqual(empty.ta.value, "/Users/me/notes");
+  const bare = ctxEditor();
+  bare.box.fill = "/a\n/b";
+  await bare.run("work", "/Users/me/notes");
+  assert.strictEqual(bare.ta.value, "/a\n/b\n/Users/me/notes");
+});
+
+test("pfPhoneAddFolder: a path already on a line is present, and nothing changes", async () => {
+  const e = ctxEditor();
+  e.box.fill = "/a\n  /Users/me/notes \n";
+  assert.strictEqual(await e.run("work", "/Users/me/notes"), "present");
+  assert.strictEqual(e.ta.value, "/a\n  /Users/me/notes \n");
+  assert.strictEqual(e.fired.length, 0);
+  assert.strictEqual(e.ta.doc.activeElement, e.ta);
+  const sub = ctxEditor();
+  sub.box.fill = "/Users/me/notes/deeper";
+  assert.strictEqual(await sub.run("work", "/Users/me/notes"), "added", "a longer path is another path");
+});
+
+test("pfPhoneAddFolder: the editor did not load, or its readable paths box is disabled: unavailable", async () => {
+  const no = ctxEditor();
+  no.box.loaded = false;
+  no.box.fill = "/a";
+  assert.strictEqual(await no.run("work", "/Users/me/notes"), "unavailable");
+  assert.strictEqual(no.fired.length, 0);
+  const off = ctxEditor();
+  off.ta.disabled = true;
+  off.box.fill = "/a";
+  assert.strictEqual(await off.run("work", "/Users/me/notes"), "unavailable");
+  assert.strictEqual(off.ta.value, "/a");
+  const blank = ctxEditor();
+  assert.strictEqual(await blank.run("", "/Users/me/notes"), "unavailable");
+  assert.strictEqual(await blank.run("work", "  "), "unavailable");
+  assert.deepStrictEqual(blank.calls.edit, []);
+});
+
 // ---- accAllowOpen on the phone ----------------------------------------------------------------------------
 
 function allowPage(over) {

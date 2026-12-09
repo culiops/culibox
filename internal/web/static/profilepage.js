@@ -1428,7 +1428,30 @@ async function pfvSwitch(name) {
 // "unavailable" (not the desktop page, or the profile did not load).
 async function pfvAllowHost(name, host) {
   host = typeof host === "string" ? host.trim() : "";
-  if (!name || host === "") return "refused";
+  if (host === "") return "refused";
+  const rec = await pfvOpenAccessFor(name);
+  if (typeof rec === "string") return rec;
+  if (rec.values && pfcLive(rec.values.domains).some((e) => e.host.trim() === host)) return "present";
+  return pfvAddRow("access", { kind: "domain", host }) ? "added" : "refused";
+}
+
+// pfvAddFolder: the VM folders page's "Use in a project…" (#428), the same for a readable path: Settings on the project's Access block
+// with a new, unsaved Folder row holding `path`. Nothing is saved. Answers as pfvAllowHost does: "added", "present" (the project lists
+// the path already), "refused" or "unavailable".
+async function pfvAddFolder(name, path) {
+  path = typeof path === "string" ? path.trim() : "";
+  if (path === "") return "refused";
+  const rec = await pfvOpenAccessFor(name);
+  if (typeof rec === "string") return rec;
+  if (rec.values && pfcLive(rec.values.folders).some((e) => e.path.trim() === path)) return "present";
+  return pfvAddRow("access", { kind: "folder", path }) ? "added" : "refused";
+}
+
+// pfvOpenAccessFor: Settings on `name`'s Access block, open for a new row (the part pfvAllowHost and pfvAddFolder share). The block's
+// record when it is ready; else the answer to give: "refused" (no name, the project cannot be edited, or an open block holds
+// changes: the page's own refusal shows and nothing is replaced) or "unavailable" (not the desktop page, or the project did not load).
+async function pfvOpenAccessFor(name) {
+  if (!name) return "refused";
   if (typeof openSettings === "function") openSettings("manage");
   if (!pfvOnPage()) return "unavailable";
   if (name !== pfvState.name) {
@@ -1446,9 +1469,7 @@ async function pfvAllowHost(name, host) {
   // The Settings tab is where the block is.
   if (pfvState.tab !== "settings" && !pfvSetTab("settings")) return "refused";
   if (!pfvOpenBlock("access")) return "refused";
-  const rec = pfvState.edits.access;
-  if (rec && rec.values && pfcLive(rec.values.domains).some((e) => e.host.trim() === host)) return "present";
-  return pfvAddRow("access", { kind: "domain", host }) ? "added" : "refused";
+  return pfvState.edits.access || "refused";
 }
 
 // pfvTabLeave: another Settings tab (shell.js settingsLeave). Profiles itself is not leaving.

@@ -6259,6 +6259,27 @@ async function pfPhoneAllowHost(name, host) {
   if (present) return "present";
   return "added";
 }
+// pfPhoneAddFolder: the phone's "Use in a project…" (#428, as pfvAddFolder on the desktop page): the project's editor with <path> added as
+// a new line of its readable host paths. Nothing is saved: the line sits in the box and the user's Save writes it. Answers "added",
+// "present" (a line already holds the path: the box is left as it is) or "unavailable" (the editor did not load, or its readable paths
+// box cannot be edited).
+async function pfPhoneAddFolder(name, path) {
+  path = typeof path === "string" ? path.trim() : "";
+  if (!name || path === "") return "unavailable";
+  if (!(await editProfile(name))) return "unavailable";
+  const box = $("pf-context");
+  if (!box || box.disabled) return "unavailable";
+  // The parser Save reads the box with, so what Save would keep is what "present" means.
+  const present = contextPathsFromText(box.value).includes(path);
+  if (!present) {
+    const base = String(box.value).replace(/\s+$/, "");
+    box.value = base === "" ? path : base + "\n" + path;
+    box.dispatchEvent(new Event("input", { bubbles: true }));
+  }
+  if (typeof box.scrollIntoView === "function") box.scrollIntoView({ block: "center" });
+  box.focus();
+  return present ? "present" : "added";
+}
 async function deleteProfile(name) {
   // Desk (#397) cannot be deleted: its button is Reset, which drops its stored changes and shows it again.
   const view = profiles.find((p) => p.name === name);

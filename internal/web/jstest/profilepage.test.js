@@ -3245,6 +3245,73 @@ test("pfvAllowHost: the host is a value of the input, never markup", async () =>
   assert.strictEqual(t.els["pfv-in"].all((n) => n.tag === "img").length, 0);
 });
 
+// --- #428: pfvAddFolder, the VM folders page's "Use in a project…" --------------------------------------------------------
+
+test("pfvAddFolder opens Settings on the project's Also reachable with the path in a new unsaved Folder row; nothing is saved until Save", async () => {
+  const t = cloudPage();
+  assert.strictEqual(await t.box.pfvAddFolder("aws-ops", "/Users/me/notes"), "added");
+  assert.deepStrictEqual(t.calls.filter((c) => c.startsWith("openSettings")), ["openSettings:manage"]);
+  assert.strictEqual(t.run("pfvState").name, "aws-ops");
+  assert.strictEqual(t.run("pfvState").openBlock, "access");
+  const folders = rowsOf(t, "access").filter((r) => texts(r, "pfv-k")[0] === "Folder");
+  assert.strictEqual(folders.length, 2, "the one it has and the new one");
+  const at = field(t, "folder:1");
+  assert.strictEqual(at.value, "/Users/me/notes");
+  assert.strictEqual(Node.focused, at, "the new row has the keyboard");
+  assert.strictEqual(unsavedNote(t).hidden, false, "a filled row is a pending change");
+  assert.strictEqual(t.box.puts.length, 0, "nothing is saved by opening it");
+  assert.strictEqual(await saveBlock(t, "access"), true);
+  assert.deepStrictEqual(t.box.puts[0].context_paths, ["/home/you/other-repo/docs", "/Users/me/notes"]);
+});
+
+test("pfvAddFolder from another project shows the asked one first", async () => {
+  const t = cloudPage();
+  await t.box.pfvShow("infra-terraform");
+  assert.strictEqual(await t.box.pfvAddFolder("aws-ops", "/Users/me/notes"), "added");
+  assert.strictEqual(t.run("pfvState").name, "aws-ops");
+  assert.strictEqual(field(t, "folder:1").value, "/Users/me/notes");
+});
+
+test("pfvAddFolder is refused, and nothing is overwritten, while a block holds unsaved changes", async () => {
+  const t = cloudPage();
+  await t.box.pfvShow("aws-ops");
+  edit(t, "access");
+  byText(rowFor(t, "access", "AWS", "staging-read"), "button", "Remove")[0].click();
+  assert.strictEqual(await t.box.pfvAddFolder("aws-ops", "/Users/me/notes"), "refused");
+  assert.deepStrictEqual(Object.keys(t.run("pfvState").edits), ["access"], "the other block was not replaced");
+  assert.ok(rowFor(t, "access", "AWS", "staging-read").className.includes("pfv-removed"), "the pending removal is still there");
+  assert.strictEqual(t.run("pfvState").edits.access.nudge, true, "the page's own refusal shows");
+  const u = cloudPage();
+  await u.box.pfvShow("aws-ops");
+  clickBtn(blockOf(u, "access"), "+ Add access");
+  optBtn(u, "access", "Folder").click();
+  field(u, "folder:1").value = "/typed/by/hand"; field(u, "folder:1").oninput();
+  assert.strictEqual(await u.box.pfvAddFolder("aws-ops", "/Users/me/notes"), "refused");
+  assert.strictEqual(field(u, "folder:1").value, "/typed/by/hand", "the edit is kept");
+  assert.strictEqual(field(u, "folder:2"), undefined, "no row added");
+  assert.strictEqual(u.box.puts.length, 0);
+});
+
+test("pfvAddFolder: a path the project already lists adds no second row; a project that cannot be edited is refused", async () => {
+  const t = cloudPage();
+  assert.strictEqual(await t.box.pfvAddFolder("aws-ops", "/home/you/other-repo/docs"), "present");
+  assert.strictEqual(t.run("pfvState").openBlock, "access");
+  assert.strictEqual(field(t, "folder:1"), undefined);
+  assert.strictEqual(unsavedNote(t).hidden, true);
+  const r = cloudPage();
+  assert.strictEqual(await r.box.pfvAddFolder("claude", "/Users/me/notes"), "refused", "the built-in project is read-only");
+  assert.strictEqual(r.box.puts.length, 0);
+  assert.strictEqual(await r.box.pfvAddFolder("", "/Users/me/notes"), "refused");
+  assert.strictEqual(await r.box.pfvAddFolder("aws-ops", "  "), "refused");
+});
+
+test("pfvAddFolder: the path is a value of the input, never markup", async () => {
+  const t = cloudPage();
+  await t.box.pfvAddFolder("aws-ops", "/Users/me/<img src=x onerror=alert(1)>");
+  assert.strictEqual(field(t, "folder:1").value, "/Users/me/<img src=x onerror=alert(1)>");
+  assert.strictEqual(t.els["pfv-in"].all((n) => n.tag === "img").length, 0);
+});
+
 test("the picker stays inside the page column: it hangs on its link's wrapper at no more than the width the form has", () => {
   const css = fs.readFileSync(path.join(STATIC, "desktop.css"), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
   const rules = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map((m) => ({ sel: m[1].trim(), body: m[2] }));

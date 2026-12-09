@@ -1292,6 +1292,9 @@
     #ask-modal.info .ask-actions { flex: none; }
     #ask-modal.info #ask-cancel { display: none; }
     #ask-modal #ask-input { width: 100%; background: var(--bg); color: var(--fg); border: 1px solid var(--border); padding: 6px 8px; font-family: ui-monospace, Menlo, monospace; font-size: 12.5px; }
+    /* Use in a project… (#428): the project <select>, one tap tall at least, full width. */
+    #ask-modal .vmf-pick-label { display: block; margin: 12px 0 6px; font-size: 12px; color: var(--muted); }
+    #ask-modal .vmf-pick { display: block; width: 100%; box-sizing: border-box; min-height: var(--tap); background: var(--bg); color: var(--fg); border: 1px solid var(--border); padding: 6px 8px; font-size: 13px; }
     .ask-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }
     /* The footer's "Esc to cancel" is a desktop line (desktop.css shows it); the phone has no Esc. */
     #ask-hint { display: none; }

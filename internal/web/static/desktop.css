@@ -3594,6 +3594,13 @@
      --t-sm and wraps wherever it must (a 120-character workspace stays inside the card). */
   #ask-modal .ask-para { margin: var(--sp-4) 0 0; font-size: var(--t-md); line-height: var(--lh-md); color: var(--muted); overflow-wrap: anywhere; }
   #ask-modal .ask-para .mono { font-size: var(--t-sm); }
+  /* Use in a project… (#428, vmfolders.js): the project <select> is the prompt field's twin, under a muted label. */
+  #ask-modal .vmf-pick-label { display: block; margin: var(--sp-4) 0 6px; font-size: var(--t-sm); color: var(--muted); }
+  #ask-modal .vmf-pick {
+    display: block; width: 100%; box-sizing: border-box; height: var(--h-lg); padding: 0 10px; background: var(--bg); color: var(--fg);
+    border: 1px solid var(--faint); border-radius: var(--r-ctl); font-family: var(--font-ui); font-size: var(--t-md);
+  }
+  #ask-modal .vmf-pick:focus-visible { outline: none; border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
 
   /* Open this link? (#348, opts.cls "lk-ask" for a clean link, "lk-ask-warn" with any warning; linkgate.js).
      Never "link": that is the kit's accent-blue link text. A 520px card (it comes after .wide, which the gate also turns off): the link in a mono box with its host in bold, a muted meta line, one

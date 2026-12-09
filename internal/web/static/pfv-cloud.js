@@ -952,7 +952,7 @@ function pfcAccessSettled(v) {
 function pfcReachAdd(rec, what) {
   const v = rec.values;
   if (what.kind === "folder") {
-    v.folders.push({ path: "", fresh: true });
+    v.folders.push({ path: typeof what.path === "string" ? what.path : "", fresh: true }); // what.path: the VM folders page's "Use in a project…" (#428)
     return "folder:" + (v.folders.length - 1);
   }
   if (what.kind === "domain") {

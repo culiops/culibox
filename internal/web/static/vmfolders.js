@@ -298,6 +298,57 @@ function vmfUseBtn(row, cls) {
   return b;
 }
 
+// vmfUseInProject(path): the project picker behind "Use in a project…" (#428). An ask with the boxed projects (the ones that can take a
+// readable path: runtime "box", not a read-only built-in) and "Open project"; then the project's readable host paths open with `path`
+// filled in as a new, unsaved line. Nothing is saved: the user reads the line and saves the project. The ask is closed before the editor
+// opens (#424: nothing navigates while a dialog is up). Answers "cancel", "none" (no project runs in a box), or the opener's own
+// "added" / "present" / "refused" / "unavailable"; the last three are also said in a toast.
+async function vmfUseInProject(path) {
+  path = String(path || "");
+  if (path === "" || typeof askDialog !== "function") return "unavailable";
+  const all = typeof profiles !== "undefined" && Array.isArray(profiles) ? profiles : [];
+  const names = all.filter((p) => p && p.runtime === "box" && p.editable !== false && p.name).map((p) => String(p.name));
+  const extra = [];
+  let sel = null;
+  if (names.length) {
+    const label = vmfEl("label", "ask-para vmf-pick-label", "Project");
+    sel = vmfEl("select", "fld vmf-pick");
+    sel.id = "vmf-pick";
+    label.htmlFor = "vmf-pick";
+    for (const n of names) {
+      const o = vmfEl("option", "", n); // textContent: a project's name is text
+      o.value = n;
+      sel.appendChild(o);
+    }
+    sel.value = names[0];
+    extra.push(label, sel);
+  } else extra.push(vmfEl("p", "ask-para", "No project runs in a box yet."));
+  const r = await askDialog({
+    title: "Use " + path + " in a project",
+    body: names.length ? "Its readable host paths open with this folder filled in. Nothing is saved until you save the project." : "",
+    extra, confirmLabel: names.length ? "Open project" : "OK", footless: !names.length,
+  });
+  if (r.outcome !== "confirm") return "cancel";
+  if (!names.length) return "none";
+  const name = sel && names.includes(sel.value) ? sel.value : names[0];
+  const phone = typeof mobileActive === "function" && typeof window !== "undefined" && mobileActive(window.innerWidth);
+  const open = phone && typeof pfPhoneAddFolder === "function" ? pfPhoneAddFolder : typeof pfvAddFolder === "function" ? pfvAddFolder : null;
+  if (!open) { if (typeof showToast === "function") showToast("The project page is not available here.", { error: true }); return "unavailable"; }
+  try {
+    const said = await open(name, path);
+    // "added" needs no word: the new line is on screen. The others would otherwise be silent.
+    if (typeof showToast === "function") {
+      if (said === "present") showToast(path + " is already a readable path of " + name + ". Save it there if it is not saved yet.");
+      else if (said === "refused") showToast("Settings holds unsaved changes. Save or discard them, then open it again.");
+      else if (said === "unavailable") showToast("Could not open the project " + name + " here.");
+    }
+    return said;
+  } catch (e) {
+    if (typeof showToast === "function") showToast(e && e.message ? e.message : "Could not open the project.", { error: true });
+    return "unavailable";
+  }
+}
+
 function vmfRowEl(row, locked) {
   const tr = vmfRole(vmfEl("tr", row.removed ? "vmf-removed" : ""), "row");
   const td = (cls) => vmfRole(vmfEl("td", cls), "cell");

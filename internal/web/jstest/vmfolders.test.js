@@ -452,6 +452,8 @@ function vmfPage(extra) {
   const ctx = vm.createContext(Object.assign({ document: doc, console, useCalls: calls }, extra || {}));
   const read = (f) => fs.readFileSync(path.join(__dirname, "..", "static", f), "utf8");
   for (const f of ["icons.js", "iconmap.js", "svgicon.js", "vmfolders.js"]) new vm.Script(read(f), { filename: f }).runInContext(ctx);
+  // vmfolders.js declares vmfUseInProject itself (#428); a test that passes its own stand-in gets it back after the load.
+  if (extra && extra.vmfUseInProject) ctx.vmfUseInProject = extra.vmfUseInProject;
   return { ctx, calls };
 }
 const walk = (n, f, out = []) => { if (f(n)) out.push(n); for (const c of n.children || []) walk(c, f, out); return out; };
@@ -514,4 +516,95 @@ test("#428 a running-sessions row is not muted; In no box yet is; the button's n
   const b = useBtns(rowEl(m.rows[1], false))[0];
   assert.strictEqual(b.getAttribute("aria-label"), "Use in a project: ~/b");
   assert.ok(b.getAttribute("aria-label").startsWith(b.textContent.replace("…", "")));
+});
+
+// ---- #428 Use in a project…: the dialog and what follows it ---------------------------------------------------
+
+// A page that runs the real vmfUseInProject with stand-ins for the ask, the two openers and the toast. `answer(opts, sel)` plays the user.
+function usePage(over) {
+  const asks = [], toasts = [], opened = [];
+  const box = Object.assign({
+    asks, toasts, opened, window: { innerWidth: 1280 }, Promise,
+    mobileActive: (w) => w <= 700,
+    profiles: [
+      { name: "ops", runtime: "box", editable: true }, { name: "<b>hostile</b>", runtime: "box" }, { name: "laptop-only", runtime: "host", editable: true },
+      { name: "claude", runtime: "box", editable: false },
+    ],
+    askDialog: async (opts) => {
+      asks.push(opts);
+      const sel = (opts.extra || []).flatMap((n) => walk(n, (x) => x.tag === "select"))[0];
+      if (box.pick && sel) sel.value = box.pick;
+      return { outcome: box.outcome || "confirm", value: "" };
+    },
+    pfvAddFolder: async (n, p) => { opened.push(["desk", n, p]); return box.said || "added"; },
+    pfPhoneAddFolder: async (n, p) => { opened.push(["phone", n, p]); return box.said || "added"; },
+    showToast: (m, o) => toasts.push([m, !!(o && o.error)]),
+  }, over || {});
+  const { ctx } = vmfPage(box);
+  return { box, ctx, run: (p) => new vm.Script("vmfUseInProject").runInContext(ctx)(p) };
+}
+const selects = (opts) => (opts.extra || []).flatMap((n) => walk(n, (x) => x.tag === "select"));
+
+test("#428 Use in a project: the select lists the boxed, editable projects by name, as text; confirm is Open project", async () => {
+  const u = usePage();
+  await u.run("/Users/me/<i>notes</i>");
+  const o = u.box.asks[0];
+  assert.strictEqual(o.title, "Use /Users/me/<i>notes</i> in a project");
+  assert.strictEqual(o.confirmLabel, "Open project");
+  const sel = selects(o);
+  assert.strictEqual(sel.length, 1);
+  const opts = sel[0].children.filter((c) => c.tag === "option");
+  assert.deepStrictEqual(opts.map((c) => c.textContent), ["ops", "<b>hostile</b>"], "boxed and editable only");
+  assert.deepStrictEqual(opts.map((c) => c.value), ["ops", "<b>hostile</b>"]);
+  assert.strictEqual(walk(sel[0].parent || { children: [] }, (x) => x.tag === "b").length, 0, "no markup from a name");
+  assert.deepStrictEqual(u.box.opened, [["desk", "ops", "/Users/me/<i>notes</i>"]], "the first project is the one selected when the user changes nothing");
+});
+
+test("#428 Use in a project: the pick, not the first, is opened; desktop and phone", async () => {
+  const d = usePage({ pick: "<b>hostile</b>" });
+  assert.strictEqual(await d.run("/Users/me/notes"), "added");
+  assert.deepStrictEqual(d.box.opened, [["desk", "<b>hostile</b>", "/Users/me/notes"]]);
+  const p = usePage({ pick: "ops", window: { innerWidth: 390 } });
+  assert.strictEqual(await p.run("/Users/me/notes"), "added");
+  assert.deepStrictEqual(p.box.opened, [["phone", "ops", "/Users/me/notes"]]);
+  assert.deepStrictEqual(p.box.toasts, [], "added needs no word: the new line is on screen");
+});
+
+test("#428 Use in a project: no boxed project says so, draws no select and opens nothing", async () => {
+  const u = usePage({ profiles: [{ name: "laptop-only", runtime: "host", editable: true }] });
+  assert.strictEqual(await u.run("/Users/me/notes"), "none");
+  const o = u.box.asks[0];
+  assert.strictEqual(selects(o).length, 0);
+  const text = (o.extra || []).map((n) => n.textContent).join("|");
+  assert.ok(text.includes("No project runs in a box yet."), text);
+  assert.notStrictEqual(o.confirmLabel, "Open project");
+  assert.deepStrictEqual(u.box.opened, []);
+});
+
+test("#428 Use in a project: cancel opens nothing; a path-less call asks nothing", async () => {
+  const u = usePage({ outcome: "cancel" });
+  assert.strictEqual(await u.run("/Users/me/notes"), "cancel");
+  assert.deepStrictEqual(u.box.opened, []);
+  assert.strictEqual(await u.run(""), "unavailable");
+  assert.strictEqual(u.box.asks.length, 1);
+});
+
+test("#428 Use in a project: present, refused and unavailable are said; a throw is an error toast", async () => {
+  const say = async (said) => { const u = usePage({ said, pick: "ops" }); await u.run("/Users/me/notes"); return u.box.toasts; };
+  assert.deepStrictEqual(await say("present"), [["/Users/me/notes is already a readable path of ops. Save it there if it is not saved yet.", false]]);
+  assert.deepStrictEqual(await say("refused"), [["Settings holds unsaved changes. Save or discard them, then open it again.", false]]);
+  assert.deepStrictEqual(await say("unavailable"), [["Could not open the project ops here.", false]]);
+  const t = usePage({ pick: "ops", pfvAddFolder: async () => { throw new Error("boom"); } });
+  await t.run("/Users/me/notes");
+  assert.deepStrictEqual(t.box.toasts, [["boom", true]]);
+});
+
+test("#428 Use in a project: the opener runs after the ask has closed (the ask resolved first)", async () => {
+  const order = [];
+  const u = usePage({
+    askDialog: async () => { order.push("ask"); await Promise.resolve(); order.push("closed"); return { outcome: "confirm", value: "" }; },
+    pfvAddFolder: async () => { order.push("open"); return "added"; },
+  });
+  await u.run("/Users/me/notes");
+  assert.deepStrictEqual(order, ["ask", "closed", "open"]);
 });
