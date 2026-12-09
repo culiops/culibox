@@ -13,6 +13,34 @@ const VMF_HELP_DEFAULT = "A folder on this Mac. Not your whole home, and not a f
 const VMF_HELP_SPAWN = "From New session: a box couldn’t use this folder because the box VM can’t see it. After you add it, Apply restarts the VM; New session then opens again with what you typed.";
 const VMF_DEBOUNCE_MS = 250;
 
+// vmNotSharedText: the one sentence for a folder the box VM cannot use (#424), by state: "not_shared" (the default), "pending" (listed,
+// not applied yet) or "read_only". The path is the caller's own spelling (quoted, ~-form, or "" when it draws the path as code and
+// wants the phrase after it). No trailing period: each place adds its own tail.
+function vmNotSharedText(path, state) {
+  const p = String(path == null ? "" : path);
+  if (state === "pending") return p + " was added to the box VM folders but not applied yet";
+  if (state === "read_only") return p + " is a read-only box VM folder";
+  return p + " is not shared with the box VM";
+}
+
+// vmShareLinkFor: the "Share this folder…" button (safetyhome.js, "vmfolder"). null off a Mac (vmFoldersOn is the page's own meta
+// flag) or when safetyhome.js did not load. An empty path opens Settings > VM folders without the add card. from: where it was
+// pressed ("spawn", "settings"): the card's help line.
+function vmShareLinkFor(path, mode, from, opts) {
+  if (globalThis.vmFoldersOn !== true || typeof safetyHomeLink !== "function") return null;
+  const ctx = { path: String(path || ""), from };
+  if (mode) ctx.mode = mode;
+  return safetyHomeLink("Share this folder…", "vmfolder", ctx, Object.assign({ cls: "vm-share-link" }, opts));
+}
+
+// vmShareLink: the same for the box VM's answer about one folder, {ok, state, folder}. A refused folder is added read & write (a copy
+// needs it); a pending one is already listed, so its link opens the list and leaves the add card shut (its fix is Apply).
+function vmShareLink(vm, from, opts) {
+  if (!vm || vm.ok !== false) return null;
+  const folder = String(vm.folder || "");
+  return vm.state === "pending" ? vmShareLinkFor("", "", from, opts) : vmShareLinkFor(folder, "rw", from, opts);
+}
+
 // vmfNames: "a", "a and b", "a, b and c".
 function vmfNames(list) {
   const l = (list || []).slice();
@@ -877,5 +905,5 @@ globalThis.vmfApplyOpen = vmfApplyOpen;
 globalThis.vmfApplyChanged = vmfApplyChanged;
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { vmfPhoneModel, vmfFootModel, vmfModel, vmfAddState, vmfCheckFrom, vmfRemoveCopy, vmfAddHelp, vmfNames, VMF_HELPER, VMF_HELP_DEFAULT, VMF_HELP_SPAWN };
+  module.exports = { vmfPhoneModel, vmfFootModel, vmNotSharedText, vmShareLink, vmShareLinkFor, vmfModel, vmfAddState, vmfCheckFrom, vmfRemoveCopy, vmfAddHelp, vmfNames, VMF_HELPER, VMF_HELP_DEFAULT, VMF_HELP_SPAWN };
 }

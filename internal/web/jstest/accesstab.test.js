@@ -55,6 +55,9 @@ function page() {
     openAudit: (o) => box.audits.push({ ...o }),
     showToast: (m, o) => box.toasts.push([m, !!(o && o.error)]),
     refreshSessions() {},
+    opened: [],
+    openSettings() {}, pfvOnPage: () => false, pfvSwitch: async () => true, pfvSetTab: () => true, // the page's: no project page, so the editor opens
+    editProfile: async (name) => { box.opened.push(name); return true; },
     ssoStarting: new Set(), ssoModel: () => ({}),
     // Fake timers: a test fires an interval by hand and can see which are still live.
     timers: new Map(),
@@ -75,7 +78,7 @@ function page() {
   };
   box.globalThis = box;
   const ctx = vm.createContext(box);
-  for (const f of ["duration.js", "pending.js", "tier.js", "sessionrow.js", "steerrail.js", "elevation.js", "accessmodel.js", "accesstab.js", "elevbanner.js"]) {
+  for (const f of ["duration.js", "pending.js", "tier.js", "sessionrow.js", "steerrail.js", "elevation.js", "accessmodel.js", "accesstab.js", "elevbanner.js", "safetyhome.js"]) {
     new vm.Script(read(f), { filename: f }).runInContext(ctx);
   }
   box.elevGrant = async (sid, o) => { box.grants.push({ sid, ...o }); return null; };
@@ -150,31 +153,32 @@ const homeBtn = (host) => btn(host, "Bring work home now");
 const homeApi = (calls, answer) => async (path, opts) => { calls.push([path, opts && opts.method]); if (answer) return answer(path); return { started: true }; };
 const refuse = (status, message) => () => { const e = new Error(message); e.status = status; throw e; };
 
-test("the clone block (U5): Bring work home now sits beside the not-home line and POSTs the profile's bring-home", async () => {
+test("the clone block (#424): the not-home line is a link to the project's Branches, and the card has no Bring work home now for it", async () => {
   const s = cloneBox({ agent: "my agent/x" });
   const calls = [];
-  const sessionCalls = [];
-  const p = await mount(s, null, { sessionNotHomeLine: () => "1 branch not home", api: homeApi(calls), bringHomeNow: async (x) => { sessionCalls.push(x); } });
+  const p = await mount(s, null, { sessionNotHomeLine: () => "1 branch not home", api: homeApi(calls) });
   const kvs = p.host.querySelector(".ac-kvs");
   const i = kvs.children.findIndex((c) => c.textContent === "Cloned from");
   const block = kvs.children[i + 1];
-  const line = block.children.find((c) => c.textContent === "1 branch not home");
-  assert.ok(line && has(line, "t-sm", "w-600"), "the not-home line is a bold t-sm line");
-  assert.ok(!classes(line).includes("c-warn"), "never amber here (F2)");
-  const b = homeBtn(p.host);
-  assert.ok(b && has(b, "btn", "btn-sm", "ac-home") && b.parentNode === block, "the button is in the same block");
-  assert.ok(block.children.indexOf(b) > block.children.indexOf(line), "after the line");
-  b.onclick();
+  const link = block.children.find((c) => c.textContent === "1 branch not home");
+  assert.ok(link && link.tag === "button" && has(link, "safety-home"), "the line is a safety-home link");
+  assert.strictEqual(homeBtn(p.host), undefined, "the action lives at the home now");
+  link.onclick({ stopPropagation() {} });
   await tick();
-  assert.deepStrictEqual(calls, [["/api/profiles/my%20agent%2Fx/bring-home", "POST"]], "the ff-only profile route, name encoded");
-  assert.strictEqual(sessionCalls.length, 0, "never the session's forced route");
-  assert.deepStrictEqual(p.box.toasts, [["Bringing work home\u2026", false]]);
+  assert.deepStrictEqual(p.box.opened, ["my agent/x"], "opens the session's own project");
+  assert.deepStrictEqual(calls, [], "the link starts no return");
+});
+
+test("the clone block (#424): a not-home line with unsent commits still has one link and no button", async () => {
+  const p = await mount(cloneBox({ clone: { head_in_host: false } }), null, { sessionNotHomeLine: () => "1 branch not home" });
+  assert.ok(p.host.querySelectorAll("button").some((b) => has(b, "safety-home")));
+  assert.strictEqual(homeBtn(p.host), undefined);
 });
 
 test("the clone block (U5): a refusal (409 busy or not a clone) toasts its text and the button is usable again", async () => {
   for (const [status, msg] of [[409, "a return is already running"], [409, "not a private copy"], [503, "<b>the box layer</b> is not available"]]) {
     const calls = [];
-    const p = await mount(cloneBox(), null, { sessionNotHomeLine: () => "1 branch not home", api: homeApi(calls, refuse(status, msg)) });
+    const p = await mount(cloneBox({ clone: { head_in_host: false } }), null, { sessionNotHomeLine: () => "", api: homeApi(calls, refuse(status, msg)) });
     const b = homeBtn(p.host);
     b.onclick();
     assert.strictEqual(b.attrs["aria-disabled"], "true");
@@ -185,12 +189,12 @@ test("the clone block (U5): a refusal (409 busy or not a clone) toasts its text 
   }
 });
 
-test("the clone block (U5): a not-fast-forward not-home line never reaches the session's forced route", async () => {
+test("the clone block (U5): the unsent-commits button POSTs the profile's fast-forward route and never reaches the session's forced route", async () => {
   const s = cloneBox({ clone: { head_in_host: false } });
   const calls = [];
   const sessionCalls = [];
   const p = await mount(s, null, {
-    sessionNotHomeLine: () => "box/feat is not a fast-forward of your branch; not brought home",
+    sessionNotHomeLine: () => "",
     api: homeApi(calls), bringHomeNow: async (x) => { sessionCalls.push(x); },
     postSessionAction: async (...a) => { sessionCalls.push(a); return { ok: true }; },
     fetch: async (u, o) => { calls.push(["fetch " + u, o && o.method]); return { status: 204 }; },
@@ -200,6 +204,7 @@ test("the clone block (U5): a not-fast-forward not-home line never reaches the s
   assert.deepStrictEqual(sessionCalls, []);
   assert.ok(!calls.some((c) => /\/api\/sessions\/[^/]+\/bring-home/.test(c[0])), "no /api/sessions/{id}/bring-home");
   assert.ok(calls.some((c) => c[0] === "/api/profiles/claude/bring-home"));
+  assert.deepStrictEqual(p.box.toasts, [["Bringing work home\u2026", false]]);
 });
 
 test("the clone block (U5): commits the host does not have draw the button with no not-home line", async () => {
@@ -220,7 +225,7 @@ test("the clone block (U5): the button follows head_in_host itself, not the copy
 
 test("the clone block (U5): a repaint while a return is out leaves a usable button when it ends", async () => {
   let release;
-  const p = await mount(cloneBox(), null, { sessionNotHomeLine: () => "1 branch not home", api: () => new Promise((r) => { release = r; }) });
+  const p = await mount(cloneBox({ clone: { head_in_host: false } }), null, { sessionNotHomeLine: () => "", api: () => new Promise((r) => { release = r; }) });
   homeBtn(p.host).onclick();
   p.lex("accViews").get("s1")(true); // a repaint draws a new button while the request is out
   const mid = homeBtn(p.host);
@@ -243,17 +248,21 @@ test("the clone block (U5): nothing not home and nothing unsent means no button"
   assert.strictEqual(homeBtn(hostSess.host), undefined);
 });
 
-test("the clone block (U5): a box string is text, and a double press starts one return", async () => {
+test("the clone block (#424): a box string is the link's text, whole, and no element is made from it", async () => {
+  const evil = '<img src=x onerror=alert(1)> branch not home';
+  const p = await mount(cloneBox(), null, { sessionNotHomeLine: () => evil });
+  const line = p.host.querySelector(".ac-kvs").querySelectorAll("button").find((d) => d.textContent === evil);
+  assert.ok(line && has(line, "safety-home"), "the string is the link's text, whole");
+  assert.strictEqual(line.children.length, 0, "no element was made from it");
+});
+
+test("the clone block (U5): a double press of the unsent-commits button starts one return", async () => {
   let release;
   const calls = [];
-  const evil = '<img src=x onerror=alert(1)> branch not home';
-  const p = await mount(cloneBox(), null, {
-    sessionNotHomeLine: () => evil,
+  const p = await mount(cloneBox({ clone: { head_in_host: false } }), null, {
+    sessionNotHomeLine: () => "",
     api: (path) => { calls.push(path); return new Promise((r) => { release = r; }); },
   });
-  const line = p.host.querySelector(".ac-kvs").querySelectorAll("div").find((d) => d.textContent === evil);
-  assert.ok(line, "the string is a text node's content, whole");
-  assert.strictEqual(line.children.length, 0, "no element was made from it");
   const b = homeBtn(p.host);
   b.onclick();
   b.onclick();

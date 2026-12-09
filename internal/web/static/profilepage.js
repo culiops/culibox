@@ -480,6 +480,8 @@ function pfvDrawRow(r, known, err, o) {
     s.append(...(r.soft === true ? pathBreakNodes(sub, document) : pfvMonoNodes(sub, known)));
     id.append(s);
   }
+  // A row whose state has a home of its own (a refused merge, #424): one link to it.
+  if (r.home) id.append(safetyHomeLink(r.home.label, r.home.state, r.home.ctx, { cls: "pfv-merge-home", title: "Open the files this refusal names" }));
   if (r.kind === "Domain" && (off || needsBox)) id.append(pfvMk("p", "pfv-hint", off ? PFV_DOMAIN_NO_EFFECT : PFV_DOMAIN_NEEDS_BOX));
   if (err) {
     const words = pfvMk("p", "pfv-ferr", err);
@@ -653,8 +655,13 @@ function pfvDrawMore(b, known) {
     if (r.sub) dd.append(pfvMk("span", "pfv-asub", r.sub));
     // The box VM cannot give a box this copy location (#383, a Mac only).
     if (r.kind === "Copy location") {
-      const vm = pfwVMLine(pfwCopyVM(pfvState.doc && pfvState.doc.clone_of, r.copyDir, pfvRefreshMore));
-      if (vm) dd.append(pfvMk("span", "pfv-asub pfv-red", vm));
+      const ans = pfwCopyVM(pfvState.doc && pfvState.doc.clone_of, r.copyDir, pfvRefreshMore);
+      const vm = pfwVMLine(ans);
+      if (vm) {
+        dd.append(pfvMk("span", "pfv-asub pfv-red", vm));
+        const share = pfwVMShare(ans);
+        if (share) dd.append(share);
+      }
     }
     const row = pfvMk("div", "pfv-arow");
     row.append(pfvMk("dt", "pfv-ak", r.kind), dd);

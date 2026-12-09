@@ -2,7 +2,7 @@
 // workhome.js: the wording for where a private copy's work goes and what is not home.
 const test = require("node:test");
 const assert = require("node:assert");
-const { workHomeSuffix, notHomeCount, notHomeLabel, notHomeReasonText, notHomeTitle, notHomeFix, returnToastText, returnSig, notHomeNews, returnNews, uncommittedLabel, notHomeLine, hostReturnToast, notHomeSig, notHomeAnnounceSig, sessionNotHome, notHomePrefix, notHomeHostSigs, mergeReasonText, mergeToastPart, mergeSig, mergeLastLine, mergeHomeLine } = require("../static/workhome.js");
+const { workHomeSuffix, notHomeCount, notHomeLabel, notHomeReasonText, notHomeTitle, notHomeFix, returnToastText, returnSig, notHomeNews, returnNews, uncommittedLabel, notHomeLine, hostReturnToast, notHomeSig, notHomeAnnounceSig, sessionNotHome, sessionNotHomeState, notHomeHostSigs, mergeReasonText, mergeToastPart, mergeSig, mergeLastLine, mergeHomeLine, mergeHomeTarget } = require("../static/workhome.js");
 
 const ON = " · work comes home as box/* branches";
 const OFF = " · work stays in the copy (auto-return off)";
@@ -144,15 +144,15 @@ test("sig: name at at", () => {
 test("news: one toast for a new sig, none for the same sig again", () => {
   const profiles = [{ name: "p", not_home: { at: "A", branches: [{ branch: "feat", reason: "off" }] } }];
   const first = notHomeNews([], profiles);
-  assert.deepStrictEqual(first, { toasts: ["p: 1 branch not home"], profiles: ["p"], seen: ["p@feat:off"] });
+  assert.deepStrictEqual(first, { toasts: ["p: 1 branch not home"], profiles: ["p"], merges: [null], seen: ["p@feat:off"] });
   const again = notHomeNews(first.seen, profiles);
-  assert.deepStrictEqual(again, { toasts: [], profiles: [], seen: ["p@feat:off"] });
+  assert.deepStrictEqual(again, { toasts: [], profiles: [], merges: [], seen: ["p@feat:off"] });
 });
 
 test("news: a different not-home set toasts again", () => {
   const seen = ["p@feat:off"];
   const profiles = [{ name: "p", not_home: { at: "B", branches: [{ branch: "a", reason: "off" }, { branch: "b", reason: "not-ff" }] } }];
-  assert.deepStrictEqual(notHomeNews(seen, profiles), { toasts: ["p: 2 branches not home"], profiles: ["p"], seen: ["p@a:off,b:not-ff"] });
+  assert.deepStrictEqual(notHomeNews(seen, profiles), { toasts: ["p: 2 branches not home"], profiles: ["p"], merges: [null], seen: ["p@a:off,b:not-ff"] });
 });
 
 test("notHomeSig: a missing branch or reason is empty, never the word undefined", () => {
@@ -166,7 +166,7 @@ test("news: no toast for a profile with no branches, even with an error", () => 
     { name: "b", not_home: { at: "A", branches: [], error: "could not check" } },
     { name: "c" },
   ];
-  assert.deepStrictEqual(notHomeNews([], profiles), { toasts: [], profiles: [], seen: [] });
+  assert.deepStrictEqual(notHomeNews([], profiles), { toasts: [], profiles: [], merges: [], seen: [] });
 });
 
 test("news: seen is pruned to the sigs still not home, and the input is not mutated", () => {
@@ -175,7 +175,7 @@ test("news: seen is pruned to the sigs still not home, and the input is not muta
     { name: "p", not_home: { at: "A", branches: [{ branch: "feat", reason: "off" }] } },
     { name: "q", not_home: { at: "C", branches: [{ branch: "x", reason: "off" }] } },
   ];
-  assert.deepStrictEqual(notHomeNews(seen, profiles), { toasts: ["q: 1 branch not home"], profiles: ["q"], seen: ["p@feat:off", "q@x:off"] });
+  assert.deepStrictEqual(notHomeNews(seen, profiles), { toasts: ["q: 1 branch not home"], profiles: ["q"], merges: [null], seen: ["p@feat:off", "q@x:off"] });
   assert.deepStrictEqual(seen, ["gone@x:off", "p@feat:off"]);
 });
 
@@ -400,14 +400,6 @@ test("sessionNotHome: the session's own latest return wins, else the profile; no
   assert.strictEqual(sessionNotHome(null, prof), "");
 });
 
-test("notHomePrefix: the line first, joined with a middle dot; either part alone when the other is empty", () => {
-  assert.strictEqual(notHomePrefix("1 branch not home", "demo-clone · Private copy of ~/x"), "1 branch not home · demo-clone · Private copy of ~/x");
-  assert.strictEqual(notHomePrefix("1 branch not home", ""), "1 branch not home");
-  assert.strictEqual(notHomePrefix("", "summary"), "summary");
-  assert.strictEqual(notHomePrefix("", ""), "");
-  assert.strictEqual(notHomePrefix(undefined, undefined), "");
-});
-
 test("notHomeHostSigs: one sig per announced not-home set, so the profile load does not announce it again", () => {
   const nh = [{ branch: "feat", reason: "off" }];
   const list = [
@@ -504,7 +496,7 @@ test("merge refusal from the profile load: once per (to, reason), also with noth
   assert.deepStrictEqual(moved.seen, ["p|c2|dirty"], "pruned to the current one");
   // A merged state, or none, announces nothing and prunes.
   const ok = notHomeNews(moved.seen, [{ name: "p", not_home: { at: "D", merge: MG({ merged: true, commits: 1, files: 1 }) } }]);
-  assert.deepStrictEqual(ok, { toasts: [], profiles: [], seen: [] });
+  assert.deepStrictEqual(ok, { toasts: [], profiles: [], merges: [], seen: [] });
 });
 
 test("the session toast and the profile load do not both announce one refusal", () => {
@@ -738,4 +730,65 @@ test("notHomeAnnounceSig: the sig of the set a return announces, empty when it a
   assert.strictEqual(notHomeAnnounceSig("p", { trigger: "exit", not_home: [] }), "");
   assert.strictEqual(notHomeAnnounceSig("p", { trigger: "exit" }), "");
   assert.strictEqual(notHomeAnnounceSig("p", null), "");
+});
+
+test("sessionNotHomeState: the session's own return when it ran, else the profile's state; null for a non-clone (#424)", () => {
+  const prof = { not_home: { branches: [{ branch: "p" }] } };
+  assert.strictEqual(sessionNotHomeState({}, prof), null);
+  assert.strictEqual(sessionNotHomeState({ clone_of: "/r" }, prof), prof.not_home);
+  assert.strictEqual(sessionNotHomeState({ clone_of: "/r", return: { skipped: true } }, undefined), null);
+  const st = sessionNotHomeState({ clone_of: "/r", return: { not_home: [{ branch: "r" }], uncommitted: 2 } }, prof);
+  assert.deepStrictEqual(st.branches, [{ branch: "r" }]);
+  assert.strictEqual(st.uncommitted, 2);
+  assert.strictEqual(sessionNotHome({ clone_of: "/r", return: { not_home: [{ branch: "r" }], uncommitted: 2 } }, prof), "1 branch not home \u00b7 2 files not committed");
+});
+
+// --- a refused merge opens the review panel that holds the reason (#424) ------------------------------------------
+
+test("mergeHomeTarget: flagged opens the flagged files of the project, guarded and filter the host-run files of that branch, the rest nothing", () => {
+  const view = { name: "p", clone_of: "/r", default_cwd: "/c" };
+  assert.deepStrictEqual(mergeHomeTarget(MG({ reason: "flagged", paths: ["x"] }), "p", view), { state: "flagged", ctx: { sel: { cloneOf: "/r" } } });
+  for (const reason of ["guarded", "filter"]) {
+    assert.deepStrictEqual(mergeHomeTarget(MG({ reason, paths: ["x"] }), "p", view), { state: "hostrun", ctx: { profile: "p", branch: "main", of: "/r" } }, reason);
+  }
+  for (const reason of ["detached", "diverged", "dirty", "moved", "failed", "from-a-newer-server"]) assert.strictEqual(mergeHomeTarget(MG({ reason }), "p", view), null, reason);
+  assert.strictEqual(mergeHomeTarget(MG({ merged: true, commits: 1 }), "p", view), null, "a merge that happened has nothing to review");
+  assert.strictEqual(mergeHomeTarget(null, "p", view), null);
+  assert.strictEqual(mergeHomeTarget(MG({ reason: "guarded" }), "p", { name: "p" }).ctx.of, "", "a profile without a repo says so");
+  assert.strictEqual(mergeHomeTarget(MG({ reason: "guarded", branch: "" }), "p", view), null, "no branch to open");
+  const evil = '<img src=x onerror=1>"';
+  assert.strictEqual(mergeHomeTarget(MG({ reason: "guarded", branch: evil }), "p", view).ctx.branch, evil, "data, not markup");
+});
+
+test("notHomeNews: a refusal toast that can open its panel carries the target; a set already seen, or another reason, does not", () => {
+  const prof = (reason, extra) => [{ name: "p", clone_of: "/r", not_home: { at: "A", merge: MG(Object.assign({ reason, paths: ["a"] }, extra)) } }];
+  const n = notHomeNews([], prof("flagged"));
+  assert.strictEqual(n.toasts.length, 1);
+  assert.deepStrictEqual(n.merges, [{ state: "flagged", ctx: { sel: { cloneOf: "/r" } } }]);
+  assert.deepStrictEqual(notHomeNews([], prof("guarded")).merges, [{ state: "hostrun", ctx: { profile: "p", branch: "main", of: "/r" } }]);
+  assert.deepStrictEqual(notHomeNews([], prof("dirty")).merges, [null], "a reason with no panel has no link");
+  assert.deepStrictEqual(notHomeNews([mergeSig("p", MG({ reason: "flagged" }))], prof("flagged")).toasts, [], "seen: no toast");
+  // not-home count beside the refusal: both parts stay, the profile for the Open link is still reported
+  const both = notHomeNews([], [{ name: "p", clone_of: "/r", not_home: { at: "A", branches: [{ branch: "a", reason: "off" }], merge: MG({ reason: "flagged", paths: ["a"] }) } }]);
+  assert.deepStrictEqual(both.profiles, ["p"]);
+  assert.strictEqual(both.merges[0].state, "flagged");
+  // a count-only toast: no merge target
+  assert.deepStrictEqual(notHomeNews([], [{ name: "p", not_home: { at: "A", branches: [{ branch: "a", reason: "off" }] } }]).merges, [null]);
+});
+
+test("returnNews: a return whose toast says the merge refusal carries the target, for the session's project and copy", () => {
+  const ses = (merge, more) => [{ id: "s1", agent: "p", clone_of: "/r", return: Object.assign({ trigger: "exit", at: "t1", home: ["x"], merge }, more) }];
+  const first = returnNews(null, [], [{ id: "s1", agent: "p", clone_of: "/r" }]);
+  const a = returnNews(first.seen, first.cloneIds, ses(MG({ reason: "flagged", paths: ["a"] })));
+  assert.deepStrictEqual(a.mergeLinks, [{ state: "flagged", ctx: { sel: { cloneOf: "/r" } } }]);
+  const g = returnNews(first.seen, first.cloneIds, ses(MG({ reason: "filter", paths: ["a"] })));
+  assert.deepStrictEqual(g.mergeLinks, [{ state: "hostrun", ctx: { profile: "p", branch: "main", of: "/r" } }]);
+  // the same refusal on the next return is left out of the toast, so it has no link either
+  const b = returnNews(a.seen, a.cloneIds, ses(MG({ at: "t2", reason: "flagged", paths: ["a"] }), { at: "t2" }));
+  assert.deepStrictEqual(b.toasts, ["p: x came home"]);
+  assert.deepStrictEqual(b.mergeLinks, [null]);
+  // a merge that happened, or one with another reason, has none
+  assert.deepStrictEqual(returnNews(first.seen, first.cloneIds, ses(MG({ merged: true, commits: 1, files: 1 }))).mergeLinks, [null]);
+  assert.deepStrictEqual(returnNews(first.seen, first.cloneIds, ses(MG({ reason: "dirty" }))).mergeLinks, [null]);
+  assert.deepStrictEqual(returnNews(null, [], ses(MG({ reason: "flagged" }))).mergeLinks, [], "the seeding poll has no toasts");
 });

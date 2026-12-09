@@ -305,6 +305,13 @@ test("spawnNotSharedLine: the M9.9 sentence for a plain refusal, the server's fo
   assert.strictEqual(spawnNotSharedLine({ error: "Shared read-only.", path: "~/a", read_only: true }), "Shared read-only.");
 });
 
+test("spawnNotSharedLine: the sentence starts with the one source's words (vmNotSharedText); the tail is the dialog's own (#424)", () => {
+  const { spawnNotSharedLine, SPAWN_NOT_SHARED_TAIL } = require("../static/spawnform.js");
+  const { vmNotSharedText } = require("../static/vmfolders.js");
+  assert.strictEqual(SPAWN_NOT_SHARED_TAIL, ", so a box can’t use it.");
+  assert.strictEqual(spawnNotSharedLine({ path: "/a/<b>" }), vmNotSharedText("/a/<b>", "not_shared") + SPAWN_NOT_SHARED_TAIL);
+});
+
 test("vmShareFilter: applied rw shares only, case-folded, whole components; null when the VM list is not in force", () => {
   const { vmShareFilter } = require("../static/spawnform.js");
   const view = { state: "applied", rows: [

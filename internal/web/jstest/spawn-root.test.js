@@ -26,9 +26,10 @@ function world(fns, over) {
 }
 
 // --- spawnSession ---------------------------------------------------------------------------------------------
-function spawnWorld(reply) {
+function spawnWorld(reply, over) {
   const log = [];
-  const box = world([["app.js", "spawnSession"]], {
+  const opts = [], homes = [];
+  const box = world([["app.js", "spawnSession"]], Object.assign({
     closePage: () => true,
     api: async () => reply,
     LAST_SPAWN_KEY: "k", localStorage: { setItem() {} }, deskStorage: () => ({}), writeRecent() {}, readRecent: () => [], pushRecentProfile: () => [],
@@ -36,11 +37,12 @@ function spawnWorld(reply) {
     openTerminal: () => { log.push("open"); },
     loadWorkspaces: async () => { log.push("workspaces"); },
     loadWorkspaceRoots: async () => { log.push("roots"); },
-    showToast: (m, o) => { log.push(["toast", m, !!(o && o.warn === true)]); },
+    showToast: (m, o) => { log.push(["toast", m, !!(o && o.warn === true)]); opts.push(o); },
     mobileActive: () => false, shortPath: (p) => p, toastDropsSuffix: () => "", toastCloneSuffix: () => "", toastReturnSuffix: () => "", toastHostReturnSuffix: () => "", toastKeptSuffix: () => "", markHostNotHomeSeen: () => {}, cloneLevel: () => "",
     killSession() {},
-  });
-  return { box, log };
+    openSafetyHome: (state, ctx) => { homes.push([state, ctx]); },
+  }, over));
+  return { box, log, opts, homes };
 }
 
 test("spawnSession: a Start that added a root refreshes the workspaces and the roots before the pane opens", async () => {
@@ -88,6 +90,26 @@ test("spawnSession: a start_notice in the answer is toasted once as a warning, e
   assert.ok(!clean.log.some((e) => Array.isArray(e) && /refreshed/.test(e[1])));
 });
 
+// #424: the spawn toast's drops tail has a desktop link to the Access tab. (showToast lets Undo win over a link, and the spawn toast
+// keeps its Undo, so today the link is carried in the options and not drawn; the test pins what the toast asks for.)
+test("spawnSession: a spawn that left things out offers the Access link on the desktop, with the session's id; nothing else changes (#424)", async () => {
+  const drops = " \u00b7 box left out 1: kb";
+  const reply = { id: "s1", name: "n", cwd: "/home/u/x", bundle_drops: [{ kind: "mcp", name: "kb", code: "not_allowed", host: "h.example.com" }] };
+  const t = spawnWorld(reply, { toastDropsSuffix: () => drops });
+  await t.box.spawnSession({ agent: "claude" });
+  const o = t.opts[t.opts.length - 1];
+  assert.strictEqual(o.link.label, "Access");
+  assert.strictEqual(typeof o.undo, "function", "Undo stays");
+  o.link.run();
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(t.homes)), [["mcp", { sid: "s1" }]]);
+  const phone = spawnWorld(reply, { toastDropsSuffix: () => drops, mobileActive: () => true });
+  await phone.box.spawnSession({ agent: "claude" });
+  assert.strictEqual(phone.opts[phone.opts.length - 1].link, undefined, "no phone toast link");
+  const clean = spawnWorld({ id: "s1", name: "n", cwd: "/home/u/x" });
+  await clean.box.spawnSession({ agent: "claude" });
+  assert.strictEqual(clean.opts[clean.opts.length - 1].link, undefined, "no drops, no link");
+});
+
 // --- who sends add_root -----------------------------------------------------------------------------------------
 test("only the New session form's submit sends add_root; the account login and the payload builder do not", () => {
   const app = src("app.js");
@@ -128,7 +150,7 @@ function lineWorld(state) {
     $: (id) => (id === "spawn-ws-check" ? el : null),
     document: { createElement: (t) => new Node(t) },
     drawerDesktop: () => true,
-    renderTierPick: () => {}, paintSpawnAcctHint: () => {}, renderSpawnReach: () => {}, /* the check answer repaints the reach box (C-L4) */ updateTierExplain: () => {}, /* and the phone's box line (R2) */ /* the account line reads the card renderTierPick pre-selects (#384) */ // setSpawnWsCheck redraws the cards: a git folder turns Box · in place off
+    renderTierPick: () => {}, paintRuntimeWarn: () => {}, paintSpawnAcctHint: () => {}, renderSpawnReach: () => {}, /* the check answer repaints the reach box (C-L4) */ updateTierExplain: () => {}, /* and the phone's box line (R2) */ /* the account line reads the card renderTierPick pre-selects (#384) */ // setSpawnWsCheck redraws the cards: a git folder turns Box · in place off
     spawnWhere: () => ({ runtime: "box", clone: false }),
     spawnCurrentTier: () => "box",
     syncSpawnGate: () => calls.push("gate"),
@@ -138,7 +160,9 @@ function lineWorld(state) {
     openVMFoldersAdd: (...a) => calls.push(["add", ...a]),
   }, state));
   vm.runInContext("var spawnWsCheck = null;", box);
-  vm.runInContext(wsp.slice(wsp.indexOf("function wsCheckLine"), wsp.indexOf("function createWsPicker")), box);
+  vm.runInContext(fs.readFileSync(path.join(STATIC, "vmfolders.js"), "utf8"), box); // wsCheckLine says the sentence through vmNotSharedText (#424)
+  box.openVMFoldersAdd = (...a) => calls.push(["add", ...a]); // the script declared the real one over the stub
+  vm.runInContext(wsp.slice(wsp.indexOf("function wsVMWords"), wsp.indexOf("function createWsPicker")), box);
   return { el, box, calls };
 }
 const text = (el) => el.children.filter((c) => c.tag === "span").map((c) => c.textContent).join("");
@@ -173,7 +197,7 @@ test("an unshared folder on the box tier: the line warns, Start is blocked, and 
   const t = lineWorld({});
   t.box.setSpawnWsCheck(unseen);
   assert.strictEqual(t.el.className, "spawn-ws-check ck-warn");
-  assert.match(t.box.spawnWsCheckBlock(), /The box VM can't see \/srv\/x, so git status and boxes won't work there\.$/);
+  assert.match(t.box.spawnWsCheckBlock(), /\/srv\/x is not shared with the box VM, so git status and boxes won't work there\.$/);
   const btn = t.el.children.find((c) => c.tag === "button");
   assert.ok(btn && btn.textContent === "Share this folder…");
   t.calls.length = 0;

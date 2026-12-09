@@ -263,7 +263,11 @@ function confirmKillEnv(width, sessions, answer, profiles, realNotHome) {
   const code = src.slice(at, src.indexOf("\n}\n", at) + 2);
   const asked = [];
   const killed = [];
+  const { Node } = require("./fakedom.js");
+  const doc = { getElementById: () => null };
+  doc.createElement = (t) => new Node(t, doc);
   const box = {
+    document: doc,
     window: { innerWidth: width, HOME_DIR: "/home/u" },
     lastSessions: sessions,
     profiles: profiles || [],
@@ -275,7 +279,7 @@ function confirmKillEnv(width, sessions, answer, profiles, realNotHome) {
     Promise, Array,
   };
   const ctx = vm.createContext(box);
-  for (const f of ["fsops.js", "shellnest.js", "spawnpreview.js"]) new vm.Script(fs.readFileSync(path.join(__dirname, "..", "static", f), "utf8"), { filename: f }).runInContext(ctx);
+  for (const f of ["fsops.js", "shellnest.js", "spawnpreview.js", "safetyhome.js"]) new vm.Script(fs.readFileSync(path.join(__dirname, "..", "static", f), "utf8"), { filename: f }).runInContext(ctx);
   if (realNotHome) {
     for (const f of ["handbackmodel.js", "workhome.js"]) new vm.Script(fs.readFileSync(path.join(__dirname, "..", "static", f), "utf8"), { filename: f }).runInContext(ctx);
     vm.runInContext("sessionNotHomeLine = (s) => sessionNotHome(s, profiles.find((x) => x.name === s.agent));", ctx);
@@ -436,7 +440,7 @@ test("killDialogDeskOpts (U10): an exited session says it already stopped, never
   assert.strictEqual(n.killDialogDeskOpts("agent-box", "p", [], "~/x").body, "The agent stops now and agent-box leaves the sidebar. An ended session can't be restarted.");
 });
 
-test("killDialogDeskOpts (U10): work not home is the last note, with its count", () => {
+test("killDialogDeskOpts (U10): work not home is the last note, with its count", () => withDoc(() => {
   const o = n.killDialogDeskOpts("agent-box", "p", [], "", { exited: false, notHome: "1 branch not home \u00b7 3 files not committed" });
   assert.deepStrictEqual(plain(o.notes.at(-1)), ["Not home yet: 1 branch not home \u00b7 3 files not committed. It stays in the private copy until it comes home."]);
   // With shells open the shell note stays and the not-home note still comes last.
@@ -445,7 +449,7 @@ test("killDialogDeskOpts (U10): work not home is the last note, with its count",
   assert.match(JSON.stringify(plain(w.notes[1])), /It has 1 shell open/);
   assert.match(JSON.stringify(plain(w.notes[2])), /Not home yet: 2 branches not home/);
   assert.deepStrictEqual(plain(n.killDialogDeskOpts("a", "p", ["shell 1"], "~/x")), plain(n.killDialogDeskOpts("a", "p", ["shell 1"], "~/x", { exited: false, notHome: "" })));
-});
+}));
 
 test("confirmKill on the desktop (U10): an exited session with nothing pending ends without a question", async () => {
   const t = confirmKillEnv(1280, [{ id: "x", name: "done", status: "exited", exited: true }], "cancel");
@@ -520,4 +524,78 @@ test("confirmKill on the phone (U10): an exited session still asks today's quest
   await t.run("x", "done");
   assert.deepStrictEqual(plain(t.asked), [n.killDialogOpts("done", "x", 0)]);
   assert.deepStrictEqual(t.killed, []);
+});
+
+// --- #424: an End dialog for a clone with work not home carries one link to the project's Branches -------------------------------
+// The link is safetyhome.js's own button; in node it reads the page's `document`, so these tests give it the fake DOM.
+const { Node: FakeNode } = require("./fakedom.js");
+function withDoc(run) {
+  const doc = {};
+  doc.createElement = (t) => new FakeNode(t, doc);
+  global.document = doc;
+  try { return run(); } finally { delete global.document; }
+}
+const linkOf = (o) => (o.extra || [])[0];
+
+test("killDialogOpts (#424): work not home adds the not-home note and an Open Branches link that closes the ask first", () => {
+  withDoc(() => {
+    const o = n.killDialogOpts("s", "id", 0, { notHome: "1 branch not home", profile: "p" });
+    assert.deepStrictEqual(plain(o.notes), [n.notHomeNote("1 branch not home")]);
+    assert.strictEqual(o.extra.length, 1);
+    assert.strictEqual(linkOf(o).textContent, "Open Branches");
+    assert.match(linkOf(o).className, /\bsafety-home\b/);
+    // The rest of the dialog is today's, word for word.
+    const bare = n.killDialogOpts("s", "id", 0);
+    for (const k of Object.keys(bare)) assert.deepStrictEqual(plain(o[k]), plain(bare[k]), k);
+  });
+});
+
+test("killDialogOpts (#424): with shells the same note and link; without `more`, or with an empty not-home line, the object is today's", () => {
+  withDoc(() => {
+    const w = n.killDialogOpts("s", "id", 2, { notHome: "2 branches not home", profile: "p" });
+    assert.strictEqual(w.altLabel, "End session only");
+    assert.strictEqual(linkOf(w).textContent, "Open Branches");
+    assert.deepStrictEqual(plain(n.killDialogOpts("s", "id", 2)), plain(n.killDialogOpts("s", "id", 2, { notHome: "", profile: "p" })));
+    assert.deepStrictEqual(Object.keys(n.killDialogOpts("s", "id", 0)), ["title", "body", "confirmLabel", "danger"]);
+    assert.ok(!("extra" in n.killDialogOpts("s", "id", 0, { notHome: "", profile: "p" })));
+  });
+});
+
+test("killDialogDeskOpts (#424): the not-home note gets the same link; none without work not home", () => {
+  withDoc(() => {
+    const o = n.killDialogDeskOpts("agent-box", "p", ["shell 1"], "~/x", { exited: false, notHome: "2 branches not home", profile: "proj" });
+    assert.strictEqual(linkOf(o).textContent, "Open Branches");
+    assert.strictEqual(o.extra.length, 1);
+    const none = n.killDialogDeskOpts("agent-box", "p", [], "~/x", { exited: false, notHome: "", profile: "proj" });
+    assert.ok(!("extra" in none));
+  });
+});
+
+test("the End dialogs' link opens the project, and closes the ask with cancel first (it ends nothing)", async () => {
+  const doc = {};
+  doc.createElement = (t) => new FakeNode(t, doc);
+  const closed = [];
+  doc.getElementById = (id) => (id === "ask-modal" ? { close: (v) => closed.push(v) } : null);
+  global.document = doc;
+  const opened = [];
+  Object.assign(global, { openSettings() {}, pfvOnPage: () => false, pfvSwitch: async () => true, pfvSetTab: () => true, editProfile: async (p) => { opened.push(p); return true; } });
+  try {
+    const l = linkOf(n.killDialogOpts("s", "id", 0, { notHome: "1 branch not home", profile: "p<q>" }));
+    l.onclick({ stopPropagation() {} });
+    await new Promise((r) => setImmediate(r));
+    assert.deepStrictEqual(closed, ["cancel"]);
+    assert.deepStrictEqual(opened, ["p<q>"]);
+  } finally { for (const k of ["document", "openSettings", "pfvOnPage", "pfvSwitch", "pfvSetTab", "editProfile"]) delete global[k]; }
+});
+
+test("confirmKill (#424): the phone's End dialog gets the not-home note and the link, the desktop's too", async () => {
+  for (const width of [390, 1280]) {
+    const t = confirmKillEnv(width, [{ id: "c", name: "copy", agent: "proj", clone_of: "/r", nh: "2 branches not home" }], "cancel");
+    await t.run("c", "copy");
+    assert.strictEqual(t.asked.length, 1, String(width));
+    const o = t.asked[0];
+    assert.match(JSON.stringify(o.notes), /Not home yet: 2 branches not home/, String(width));
+    assert.strictEqual(o.extra.length, 1);
+    assert.strictEqual(o.extra[0].textContent, "Open Branches");
+  }
 });

@@ -47,12 +47,17 @@ const NEW_GLOBALS = {
   "camehome.js": { cameHomeCount: "function" },
   // #409: spawnpreview.js reads the three accessmodel names bare when a Box start has left-out MCP servers; spawnpanel.js draws the
   // lines accesstab.js builds and asks for the preview.
-  "accessmodel.js": { mcpLeftOutLines: "function", mcpLeftOutWord: "function", accQualifies: "function", accHoldsCredentials: "function", accListed: "function" },
+  "accessmodel.js": { mcpLineText: "function", mcpLeftOutLines: "function", mcpLeftOutWord: "function", accQualifies: "function", accHoldsCredentials: "function", accListed: "function" },
   "accesstab.js": { accMCPLines: "function", accAllowOpen: "function" },
   "profilepage.js": { pfvFolderCheck: "function", pfvSetTab: "function", pfvCameTabPaint: "function",
     // Final wave (F12): pfv-cloud.js names a domain row "Website" through it (its Remove button's label).
     pfvKindWord: "function" },
+  // #424: camehome.js's words and workhome.js's refusal target are looked up bare (a function by name, never a require in the page).
+  "handbackmodel.js": { handbackKeptText: "function", hostRunCountText: "function", handbackCountText: "function", handbackProfileSel: "function", HOSTFILE_TITLE: "string" },
+  "workhome.js": { mergeHomeTarget: "function" },
   // #424: the one opener; every "→ home" link (toasts, row lines, ask dialogs, banners) calls openSafetyHome / safetyHomeLink bare.
+  // #424: steerrail.js's dropsRow reads accessmodel.js's mcpLineText bare; safetyhome.js's image home calls imagebanner.js's imageBannerUndismiss bare.
+  "imagebanner.js": { imageBannerUndismiss: "function", imageBannerSync: "function", imageBannerModel: "function" },
   "safetyhome.js": { SAFETY_STATES: "object", openSafetyHome: "function", safetyHomeLink: "function" },
 };
 

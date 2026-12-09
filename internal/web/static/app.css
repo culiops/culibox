@@ -1594,8 +1594,12 @@
     #pf-nothome .pf-nh-fix { font-family: var(--font-mono, monospace); font-size: 11.5px; }
     #pf-nothome .pf-nh-why { color: var(--fg); }
     #pf-nothome .pf-nh-detail { color: var(--muted); }
-    /* "N files flagged for your review" (#346), a link into the review panel; added on the desktop only. */
-    #pf-nothome .pf-flagged { align-self: flex-start; padding: 0; background: none; border: 0; cursor: pointer; color: var(--warn-fg); text-align: left; font: inherit; }
+    #pf-nothome .pf-nh-bring { border-left: 0; background: none; padding: 0; }
+    #pf-nothome .pf-nh-act { align-self: flex-start; }
+    /* The merge row's Review (#424), a kit ghost button on its own line under the refusal. */
+    #pf-nothome .pf-nh-home { align-self: flex-start; margin-top: 4px; }
+    /* "N files flagged for your review" (#346), a link into the review panel, drawn at every width; it wraps (a long count must not overflow 390 px). */
+    #pf-nothome .pf-flagged { align-self: flex-start; padding: 0; background: none; border: 0; cursor: pointer; color: var(--warn-fg); text-align: left; font: inherit; white-space: normal; justify-content: flex-start; min-height: 0; }
     #pf-nothome .pf-flagged:hover { text-decoration: underline; }
     .pf-autoreturn { display: flex; align-items: center; gap: 8px; margin: 0 0 10px; font-size: 13px; text-transform: none; letter-spacing: 0; }
     /* The merge switch (#370) while automatic return is off: the label dims with its box, as the profile page's form does. */
@@ -3164,3 +3168,12 @@
     #desk-modal #desk-progress { margin: 0 0 8px; }
     /* The "→ home" link every safety state shows (safetyhome.js, #424): a kit ghost button that keeps its size beside the line it answers. */
     .safety-home { flex: none; }
+    /* "Share this folder…" under a sentence about a folder the box VM cannot see (vmfolders.js vmShareLink, #424): the kit's centred, no-wrap
+       button on its own line, as wide as its word, left-aligned, wrapping when the column is narrow. app.css loads before kit.css, so the selector is
+       `.btn.vm-share-link` (0,2,0): a lone `.vm-share-link` would lose to kit.css `.btn` at the same weight. The phone's --h-sm is already the tap floor. */
+    .btn.vm-share-link { display: flex; width: fit-content; max-width: 100%; margin-top: 4px; justify-content: flex-start; text-align: left; white-space: normal; }
+    #runtime-warn .btn.vm-share-link { margin-top: 0; }
+    /* The rail row's link (steerrail.js kvRow, "Open Access", #424): its own line under the row's words, right-aligned like the value. `.kv .btn.kv-home`
+       is (0,3,0): the kit's .btn / .btn-sm (0,1,0, loaded after this file) set display, centring, no-wrap and min-height. */
+    .kv.has-home { flex-wrap: wrap; }
+    .kv .btn.kv-home { flex: 0 0 100%; display: flex; justify-content: flex-end; height: auto; min-height: 0; padding: 0; border: 0; text-align: right; white-space: normal; }

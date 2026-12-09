@@ -355,3 +355,46 @@ test("the actions are wired to their bounds", () => {
   const html = read("index.html");
   assert.ok(html.indexOf('<script src="/deadline.js"></script>') > 0 && html.indexOf('<script src="/deadline.js"></script>') < html.indexOf('<script src="/app.js"></script>'));
 });
+
+// #424: a Restart refused with not_shared keeps the server's sentence; on a Mac the toast also offers Share this folder… (desktop only: showToast
+// ignores a link on the phone) with the refused path from the body.
+function restartRefusal(body, over) {
+  const toasts = [];
+  const opened = [];
+  const r = page(Object.assign({
+    vmFoldersOn: true, spawnRefusedNeedsCopy: () => false, spawnRefusedBoxUnavailable: () => false,
+    spawnRefusedNotShared: (s, c) => s === 400 && c === "not_shared", spawnShareMode: (b) => (b && b.need_write === false ? "ro" : "rw"),
+    showToast: (msg, opts) => toasts.push([msg, opts]), openSafetyHome: async (...a) => { opened.push(JSON.parse(JSON.stringify(a))); return true; },
+  }, over));
+  return { ...r, toasts, opened, run: async () => {
+    const done = r.ctx.restartSessionRun({ id: "s1", name: "docs" });
+    await tick();
+    r.hang.calls[0].answer({ ok: false, status: 400, statusText: "x", headers: { get: () => "" }, json: async () => body });
+    await done;
+  } };
+}
+
+test("Restart: a not_shared refusal keeps the server's sentence and links to the VM folders home with the refused path", async () => {
+  const t = restartRefusal({ error: "~/work/<x> is not shared with the box VM", code: "not_shared", path: "~/work/<x>", pending: false, read_only: false, need_write: true });
+  await t.run();
+  assert.strictEqual(t.toasts.length, 1);
+  assert.strictEqual(t.toasts[0][0], "Restart failed: ~/work/<x> is not shared with the box VM");
+  assert.strictEqual(t.toasts[0][1].error, true);
+  assert.strictEqual(t.toasts[0][1].link.label, "Share this folder…");
+  t.toasts[0][1].link.run();
+  assert.deepStrictEqual(t.opened, [["vmfolder", { path: "~/work/<x>", mode: "rw" }]]);
+});
+
+test("Restart: a context-path refusal (need_write false) opens the card read only; off a Mac, or another refusal, no link", async () => {
+  const ro = restartRefusal({ error: "e", code: "not_shared", path: "~/notes", need_write: false });
+  await ro.run();
+  ro.toasts[0][1].link.run();
+  assert.deepStrictEqual(ro.opened, [["vmfolder", { path: "~/notes", mode: "ro" }]]);
+  const off = restartRefusal({ error: "e", code: "not_shared", path: "~/notes" }, { vmFoldersOn: false });
+  await off.run();
+  assert.strictEqual(off.toasts[0][1].link, undefined);
+  assert.strictEqual(off.toasts[0][1].error, true);
+  const other = restartRefusal({ error: "nope", code: "unboxable_workspace" });
+  await other.run();
+  assert.strictEqual(other.toasts[0][1].link, undefined);
+});

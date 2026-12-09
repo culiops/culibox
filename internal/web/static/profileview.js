@@ -278,7 +278,9 @@ function pfvWorkspaceBlock(view, doc, host, edit) {
     if (mergeNote) {
       const last = view.not_home && view.not_home.merge;
       const when = (at) => { const d = new Date(at); return Number.isNaN(d.getTime()) ? String(at || "") : d.toLocaleString(); };
-      rows.push(pfvRow("Merge", mergeNote, { sub: pfvDep("mergeLastLine", "./workhome.js")(last, when), soft: true }));
+      // A refusal whose reason has a panel carries its target: the row draws Review for it (#424).
+      const target = pfvDep("mergeHomeTarget", "./workhome.js")(last, view.name || doc.name || "", view);
+      rows.push(pfvRow("Merge", mergeNote, { sub: pfvDep("mergeLastLine", "./workhome.js")(last, when), soft: true, home: target ? { label: "Review", state: target.state, ctx: target.ctx } : undefined }));
     }
     const share = pfvList(pfvField(view, doc, "clone_share"));
     if (cwd) rows.push(pfvRow("Copy", short(cwd), { sub: share.length ? "Shares " + share.join(", ") + " from the original, read only" : "", scope: "Read and write" }));

@@ -1657,6 +1657,8 @@
   .ac-cell { display: flex; flex-direction: column; gap: 2px; padding: var(--sp-3) var(--sp-4); min-width: 0; overflow-wrap: anywhere; }
   .ac-cell + .ac-cell { border-left: 1px solid var(--line); }
   .ac-home { margin-top: var(--sp-2); }
+  /* The Cloned from line's not-home link (#424): a kit ghost button that reads as the text line it replaced, so it wraps in the value column. */
+  .ac-kvs .ac-nh { display: inline; height: auto; min-height: 0; padding: 0; border: 0; text-align: left; justify-content: flex-start; white-space: normal; overflow-wrap: anywhere; }
   /* #388: the hosts the proxy refused, under the four cells. A row is the host, its count and Allow…; the confirm hangs under its
      row inline (no modal), the keyboard starts on Cancel. */
   .ac-refused { display: flex; flex-direction: column; gap: var(--sp-1); padding: var(--sp-3) var(--sp-4); border-top: 1px solid var(--line); min-width: 0; }
@@ -3471,6 +3473,12 @@
     color: var(--warn-fg);
   }
   #sessions .drow .sub.hb-line:hover { text-decoration: underline; }
+  /* The row's not-home line (#424): the same button-as-sub-line, in the sub-line's own tone (it is a count, not a warning). */
+  #sessions .drow .sub.nh-line {
+    display: block; width: 100%; height: auto; min-height: 0; padding: 0; border: 0; background: transparent; text-align: left; font-family: inherit;
+    font-size: var(--t-sm); line-height: var(--lh-sm); color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  #sessions .drow .sub.nh-line:hover { text-decoration: underline; }
 
   /* Ask / confirm / prompt dialog (shell.js askDialog), frame M5.2 (#173): a plain card, the title as the
      head, the body, and a footer that carries the "Esc to cancel" hint and the buttons. The box frame is hidden. */
@@ -3850,6 +3858,10 @@
   #page-host > #settings-modal.as-page #pfv .pfv-came-err { color: var(--red); }
   #page-host > #settings-modal.as-page #pfv .pfv-came-host { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; margin-top: 6px; font-size: var(--t-sm); }
   #page-host > #settings-modal.as-page #pfv .pfv-came-host-t { color: var(--warn-fg); }
+  /* The host-run line is one link to the panel (#424): a kit ghost button that reads as the text line it replaced, so it is as tall as
+     the text, left-aligned, and wraps when the column is narrow. */
+  #page-host > #settings-modal.as-page #pfv .pfv-came-host .safety-home { flex: 0 1 auto; min-height: 0; height: auto; padding: 0; border: 0; justify-content: flex-start; text-align: left; white-space: normal; overflow-wrap: anywhere; }
+  #page-host > #settings-modal.as-page #pfv .pfv-came-host .safety-home:hover { background: none; text-decoration: underline; }
   #page-host > #settings-modal.as-page #pfv .pfv-came-host-err { color: var(--red); overflow-wrap: anywhere; }
   #page-host > #settings-modal.as-page #pfv .pfv-came-hf { padding: 0; border: 0; background: transparent; font: var(--t-sm)/1.4 var(--font-mono); color: var(--fg); cursor: pointer; text-align: left; max-width: 100%; overflow-wrap: anywhere; text-decoration: underline; text-decoration-color: var(--faint); }
   #page-host > #settings-modal.as-page #pfv .pfv-came-same { font-size: var(--t-md); color: var(--muted); }
@@ -3893,6 +3905,8 @@
   #page-host > #settings-modal.as-page #pfv .pfv-k .ui-icon { margin-right: 6px; }
   #page-host > #settings-modal.as-page #pfv .pfv-k:not(.has-ic) { padding-left: 20px; }
   #page-host > #settings-modal.as-page #pfv .pfv-id { min-width: 0; }
+  /* A row's link to the panel its state is in (the Merge row's Review, #424): on its own line under the sub-line, as wide as its word. */
+  #page-host > #settings-modal.as-page #pfv .pfv-id .pfv-merge-home { display: flex; width: fit-content; margin-top: 4px; }
   #page-host > #settings-modal.as-page #pfv .pfv-nm { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; font-weight: 500; line-height: 20px; }
   #page-host > #settings-modal.as-page #pfv .pfv-rsub { font-size: var(--t-sm); color: var(--muted); overflow-wrap: anywhere; }
   #page-host > #settings-modal.as-page #pfv .pfv-scope { font-size: var(--t-sm); line-height: var(--lh-sm); }

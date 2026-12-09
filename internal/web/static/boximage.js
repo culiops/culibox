@@ -77,13 +77,24 @@ function biWantRows(r) {
   return [row];
 }
 
+// biBannerAction: the box-image banner would offer Set up box… for this report (imageBannerModel gives an update that is not pinned).
+// A dismissal does not count: the link brings a dismissed banner back.
+function biBannerAction(r) {
+  const model = typeof imageBannerModel === "function" ? imageBannerModel : require("./imagebanner.js").imageBannerModel;
+  const m = model(r, null, null, null, false);
+  return !!m && m.kind === "update" && m.explicit !== true;
+}
+
 // biUpdateRows is what the newer image is, how much it costs to fetch and the steps to take. Read-only: nothing here runs.
 function biUpdateRows(r) {
   const rows = biWantRows(r);
   if (typeof r.download_mb === "string" && r.download_mb) rows.push({ label: "", text: "about " + r.download_mb + " MB to download" });
   const line = typeof r.config_line === "string" ? r.config_line : "";
   if (line) rows.push(biDigestRow("", line, true));
-  rows.push({ label: "", text: (line ? "then run: " : "run: ") + (r.setup_cmd || BI_SETUP) });
+  // The banner (imagebanner.js) has Set up box… for a config the page can change: About points at it (#424) instead of printing the command.
+  // A pinned config keeps the line to set and the command: the banner shows nothing to click then.
+  if (biBannerAction(r)) rows.push({ label: "", text: "", home: { label: "Set up box\u2026", state: "image", ctx: {} } });
+  else rows.push({ label: "", text: (line ? "then run: " : "run: ") + (r.setup_cmd || BI_SETUP) });
   const at = biDate(r.checked_at, true);
   if (at) rows.push({ label: "", text: "Checked " + at + " · nothing changes until you do", fine: true });
   return rows;
@@ -155,7 +166,12 @@ function biRow(row) {
   const div = biEl("div", "bi-row");
   div.appendChild(biEl("span", "bi-l", row.label));
   const val = biEl("span", "bi-v");
-  val.appendChild(biValue(row));
+  if (row.home) {
+    const link = typeof safetyHomeLink === "function" ? safetyHomeLink : require("./safetyhome.js").safetyHomeLink;
+    val.appendChild(link(row.home.label, row.home.state, row.home.ctx, { title: "Open the box image banner" }));
+  } else {
+    val.appendChild(biValue(row));
+  }
   if (row.note) val.appendChild(biEl("span", "bi-note", row.note));
   if (row.copy) {
     const b = biEl("button", "btn btn-sm bi-copy", "Copy");

@@ -373,9 +373,61 @@ test("dropsRow(s, {skipCoded}): leaves out the mcp rows that carry a reason code
   const stdio = drop("mcp", "local-stdio", "command x does not exist inside the box image");
   const s = { bundle_drops: [coded, stdio, { kind: "settings", name: "env", reason: "r2", code: "x" }] };
   assert.strictEqual(dropsRow(s, { skipCoded: true }).v, "local-stdio \u2014 command x does not exist inside the box image; env \u2014 r2", "only kind mcp with a code is skipped");
-  assert.strictEqual(dropsRow(s).v, "kb \u2014 r1; local-stdio \u2014 command x does not exist inside the box image; env \u2014 r2");
+  assert.strictEqual(dropsRow(s).v, "kb \u2014 mcp.example-kb.com is not allowed; local-stdio \u2014 command x does not exist inside the box image; env \u2014 r2");
   assert.strictEqual(dropsRow({ bundle_drops: [coded] }, { skipCoded: true }), null, "nothing left after the skip: no row");
-  assert.strictEqual(dropsRow({ bundle_drops: [coded] }, {}).v, "kb \u2014 r1");
+  assert.strictEqual(dropsRow({ bundle_drops: [coded] }, {}).v, "kb \u2014 mcp.example-kb.com is not allowed");
+});
+
+// #424: a left-out MCP server's line is the Access tab's own words (accessmodel.js mcpLineText), and the row ends with a link to that tab.
+test("dropsRow: each coded mcp line reads as mcpLineText does, and the row carries the Open Access link with the session id (#424)", () => {
+  const { mcpLineText } = require("../static/accessmodel.js");
+  const mk = (code, extra) => Object.assign({ kind: "mcp", name: "kb", reason: "old reason words", host: "mcp.example-kb.com", code }, extra);
+  const drops = [mk("not_allowed"), mk("http", { name: "web" }), mk("port", { name: "p", port: 8443 }), mk("local", { name: "loc", host: "10.0.0.1" }), mk("bad_url", { name: "bad" }), mk("brand_new", { name: "nw" })];
+  const row = dropsRow({ id: "s1", bundle_drops: drops });
+  assert.strictEqual(row.v, drops.map((d) => mcpLineText({ name: d.name, host: d.host, port: Number(d.port) || 0, code: d.code }, false)).join("; "));
+  assert.ok(!/old reason words/.test(row.v), "the drop's own reason is not the words");
+  assert.deepStrictEqual(row.home, { label: "Open Access", state: "mcp", ctx: { sid: "s1" } });
+  assert.strictEqual(row.k, "left out");
+  assert.strictEqual(row.wrap, true);
+});
+
+test("dropsRow: drops that are not coded mcp lines keep today's row and get no link (#424)", () => {
+  const s = { id: "s1", bundle_drops: [drop("settings", "hooks", "r1"), drop("mcp", "stdio", "command x does not exist inside the box image"), drop("skill", "a", "r2")] };
+  assert.deepStrictEqual(dropsRow(s), { k: "left out", v: "hooks \u2014 r1; stdio \u2014 command x does not exist inside the box image; a \u2014 r2", wrap: true });
+  const coded = { kind: "mcp", name: "kb", reason: "r", host: "h.example.com", code: "http" };
+  assert.strictEqual(dropsRow({ id: "s1", bundle_drops: [coded, drop("skill", "a", "r2")] }, { skipCoded: true }).home, undefined, "the Access tab draws its own lines and needs no link to itself");
+  assert.strictEqual(dropsRow({ id: "s1", bundle_drops: [coded, drop("skill", "a", "r2")] }).home.ctx.sid, "s1");
+});
+
+test("kvRow with a home: the row ends with the safety-home button for that state; a host name with markup stays text (#424)", () => {
+  const { Node, Text } = require("./fakedom.js");
+  const doc = {};
+  doc.createElement = (t) => new Node(t, doc);
+  doc.createTextNode = (t) => new Text(t);
+  const keep = globalThis.document;
+  globalThis.document = doc;
+  try {
+    const evil = "<img src=x onerror=1>";
+    const row = dropsRow({ id: "s9", bundle_drops: [{ kind: "mcp", name: "'" + evil + "'", reason: "r", host: evil, code: "not_allowed" }] });
+    const el = kvRow(row.k, row.v, row.wrap, row.chip, row.title, row.doc, row.home);
+    assert.strictEqual(el.children.length, 3, "key, value, link");
+    const link = el.children[2];
+    assert.strictEqual(link.tag, "button");
+    assert.strictEqual(link.textContent, "Open Access");
+    assert.ok(link.className.split(/\s+/).includes("safety-home"));
+    assert.ok(el.children[1].textContent.includes(evil), "the host is text in the value");
+    const all = (n, out = []) => { out.push(n); n.children.forEach((c) => all(c, out)); return out; };
+    assert.ok(!all(el).some((n) => n.tag === "img"), "no element made from a host name");
+    assert.strictEqual(kvRow("k", "v", true).children.length, 2, "no home: the two spans it always was");
+    // the link is safetyHomeLink("Open Access", "mcp", {sid}): same arguments through the page's global
+    const calls = [];
+    const keepLink = globalThis.safetyHomeLink;
+    globalThis.safetyHomeLink = (label, state, ctx, opts) => { calls.push([label, state, ctx, opts]); return doc.createElement("button"); };
+    try { kvRow(row.k, row.v, row.wrap, row.chip, row.title, row.doc, row.home); } finally { if (keepLink === undefined) delete globalThis.safetyHomeLink; else globalThis.safetyHomeLink = keepLink; }
+    assert.deepStrictEqual(calls.map((c) => c.slice(0, 3)), [["Open Access", "mcp", { sid: "s9" }]]);
+  } finally {
+    if (keep === undefined) delete globalThis.document; else globalThis.document = keep;
+  }
 });
 
 // N3: the steer rail's token rows. Only names, outcomes and times: the payload

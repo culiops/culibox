@@ -236,16 +236,30 @@ function dropsRow(s, opts) {
   const all = s && s.bundle_drops;
   if (!all || !all.length) return null;
   const skip = !!(opts && opts.skipCoded);
-  const drops = skip ? all.filter((d) => !(d && d.kind === "mcp" && typeof d.code === "string" && d.code !== "")) : all;
+  const isCoded = (d) => !!d && d.kind === "mcp" && typeof d.code === "string" && d.code !== "";
+  const drops = skip ? all.filter((d) => !isCoded(d)) : all;
   if (!drops.length) return null;
+  // A coded MCP drop is one line of its own in the Access tab's words (#424: one source, mcpLineText); every other drop is grouped
+  // by kind + reason. The coded lines come first-seen with the groups, in the order their drops appear.
+  const mcpLine = typeof mcpLineText === "function" ? mcpLineText : require("./accessmodel.js").mcpLineText;
   const groups = new Map();
+  let coded = 0;
   for (const d of drops) {
+    if (isCoded(d)) {
+      coded++;
+      const it = { name: String(d.name), host: typeof d.host === "string" ? d.host : "", port: Number(d.port) || 0, code: d.code };
+      groups.set("\u0001" + groups.size, { line: mcpLine(it, false) });
+      continue;
+    }
     const key = d.kind + "\u0000" + d.reason;
     if (!groups.has(key)) groups.set(key, { reason: d.reason, labels: [] });
     groups.get(key).labels.push(dropLabel(d));
   }
-  const v = [...groups.values()].map((g) => g.labels.join(", ") + " \u2014 " + g.reason).join("; ");
-  return { k: "left out", v, wrap: true };
+  const v = [...groups.values()].map((g) => (g.line !== undefined ? g.line : g.labels.join(", ") + " \u2014 " + g.reason)).join("; ");
+  const row = { k: "left out", v, wrap: true };
+  // The row ends with a link to the Access tab, where the same servers are lines with Allow (#424). Only when it draws coded lines.
+  if (coded > 0 && s.id) row.home = { label: "Open Access", state: "mcp", ctx: { sid: s.id } };
+  return row;
 }
 
 // hostDroppedRow: the Access tab's row for a host session that ran without what its profile's box setup carries: context paths and box-only settings, and its bindings when node was missing (Info.host_dropped, #359, #360).
@@ -617,7 +631,7 @@ function renderSteerFacts(s) {
   const f = ctxFill(usage);
   const key = [s.id, meta.name, meta.activity,
     meta.tier ? meta.tier.label + ":" + meta.tier.cls + ":" + meta.tier.title : "",
-    meta.rows.map((r) => r.k + "=" + r.v + (r.title ? "@" + r.title : "")).join(","), f.pct, f.used, f.max, s.claude ? 1 : 0, ctxEmptyNote(s, usage), usage && usage.postCompact ? 1 : 0,
+    meta.rows.map((r) => r.k + "=" + r.v + (r.title ? "@" + r.title : "") + (r.home ? "#" + r.home.state : "")).join(","), f.pct, f.used, f.max, s.claude ? 1 : 0, ctxEmptyNote(s, usage), usage && usage.postCompact ? 1 : 0,
     (s.aws && s.aws.elevated_until) || "", JSON.stringify(s.aws || null), JSON.stringify(s.github || null),
     JSON.stringify(s.aws_connections || null)].join("|");
   if (key === steerFactsKey) return;
@@ -648,7 +662,7 @@ function renderSteerFacts(s) {
     if (meta.tier.title) b.title = meta.tier.title;
     hrow.appendChild(b);
   }
-  head.replaceChildren(hrow, ...meta.rows.map((r) => (r.kind ? connRowEl(s, r) : kvRow(r.k, r.v, r.wrap, r.chip, r.title, r.doc))));
+  head.replaceChildren(hrow, ...meta.rows.map((r) => (r.kind ? connRowEl(s, r) : kvRow(r.k, r.v, r.wrap, r.chip, r.title, r.doc, r.home))));
 
   // 2 — how full the window is. Drawn only when there is a number to draw.
   ctx.replaceChildren(railTitle("Context window"));
@@ -742,7 +756,8 @@ function connRowEl(s, r) {
 // docs: {text, path}, a citation inside v. Its first occurrence is drawn as a link to the docs (docslinks.js), the rest of v as text. A
 // docs whose text is not in v changes nothing. The link is class docs-cite, not docs-link: on the phone it keeps its words and is not a
 // link (the phone gets no docs links), so the sentence around it still reads.
-function kvRow(k, v, wrap, chip, title, docs) {
+// home: {label, state, ctx}, a safetyHomeLink (safetyhome.js) that ends the row: the row's one way to the state's home (#424).
+function kvRow(k, v, wrap, chip, title, docs, home) {
   const row = document.createElement("div");
   row.className = wrap ? "kv wrap" : "kv";
   const a = document.createElement("span");
@@ -762,6 +777,11 @@ function kvRow(k, v, wrap, chip, title, docs) {
   }
   b.title = title || v;
   row.append(a, b);
+  if (home) {
+    row.className += " has-home";
+    const link = typeof safetyHomeLink === "function" ? safetyHomeLink : require("./safetyhome.js").safetyHomeLink;
+    row.appendChild(link(home.label, home.state, home.ctx, { cls: "kv-home", title: home.title || "" }));
+  }
   return row;
 }
 

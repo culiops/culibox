@@ -41,22 +41,24 @@ function cameHomeLastText(last) {
 
 const cameHomePlural = (n, one, many) => n + (n === 1 ? one : many);
 
-// A row names this many of the files host tools run by themselves; "Review" opens the rest (#405).
-const CAME_HOME_HOST_PATHS = 3;
+// cameHomeHb: a function of handbackmodel.js, the one source of the words about flagged and host-run files (#424). The page
+// loads that file first; a node test of this file alone requires it.
+function cameHomeHb(name) {
+  return typeof globalThis[name] === "function" ? globalThis[name] : require("./handbackmodel.js")[name];
+}
 
 // cameHomeHostModel: a branch's host_files ({rows, count, error?}) as the row's second line, or null when
 // there is nothing to say (no files and no error). An error is the server's sentence: a list that could not
-// be made is not an empty list. The paths are plain strings.
+// be made is not an empty list. The line is one link to the panel, which lists the files (#424): the words are the shared ones.
 function cameHomeHostModel(hf) {
   if (!hf || typeof hf !== "object") return null;
   const error = typeof hf.error === "string" ? hf.error : "";
-  if (error) return { text: "", paths: [], error };
-  const paths = (Array.isArray(hf.rows) ? hf.rows : [])
-    .filter((r) => r && typeof r === "object" && typeof r.path === "string" && r.path !== "")
-    .map((r) => r.path);
-  const count = Math.max(typeof hf.count === "number" && hf.count > 0 ? Math.floor(hf.count) : 0, paths.length);
+  if (error) return { text: "", error };
+  const listed = (Array.isArray(hf.rows) ? hf.rows : [])
+    .filter((r) => r && typeof r === "object" && typeof r.path === "string" && r.path !== "").length;
+  const count = Math.max(typeof hf.count === "number" && hf.count > 0 ? Math.floor(hf.count) : 0, listed);
   if (count === 0) return null;
-  return { text: "Runs on the host by itself: " + count, paths: paths.slice(0, CAME_HOME_HOST_PATHS), error: "" };
+  return { text: cameHomeHb("hostRunCountText")(count, false), error: "" };
 }
 
 // CAME_HOME_WORKTREES_UNKNOWN: said instead of the kept sentence when the server could not read the worktrees.
@@ -99,7 +101,7 @@ function cameHomeOnBase(d, base) {
     }
     const parts = [];
     if (checkedOut) parts.push(cameHomePlural(checkedOut, " is", " are") + " checked out");
-    if (flagged) parts.push(cameHomePlural(flagged, " has", " have") + " files flagged for review");
+    if (flagged) parts.push(cameHomeHb("handbackKeptText")(flagged));
     mergedModel = {
       text: cameHomePlural(merged.length, " box/* branch is", " box/* branches are") + " merged into " + base + ".",
       count: deletable.length,
@@ -150,7 +152,7 @@ function cameHomeModel(d) {
       record: typeof b.record === "string" ? b.record : "",
       name: "box/" + b.branch,
       aheadText: cameHomePlural(ahead, " commit", " commits") + " not on " + base,
-      flaggedText: flagged > 0 ? cameHomePlural(flagged, " file", " files") + " flagged" : "",
+      flaggedText: cameHomeHb("handbackCountText")(flagged),
       host: cameHomeHostModel(b.host_files),
       edited: cameHomeEditedModel(b.edited),
     });
@@ -201,32 +203,23 @@ function cameHomeCopy(text) {
   copyText(text, (ok) => showToast(ok ? "Command copied" : "Could not copy. Select the command and copy it.", { error: !ok }));
 }
 
-// cameHomeHostLine: "Runs on the host by itself: N", up to 3 path buttons (data-hf-path; the path is the
-// button's plain text; one click opens it in the viewer) and Review, which opens the panel at this branch, or the
-// server's error sentence. A branch with a hand-back record has no Review here: the row's own Review opens that record,
-// whose panel has this list too.
+// cameHomeHostLine: the row's host-run line: "Runs on the host by itself: N" as one link that opens the panel at this branch
+// (the files and the way to open each are there, #424), or the server's error sentence. h.profile and h.of name the project and
+// the repo the branch is in.
 function cameHomeHostLine(r, h) {
   const line = cameHomeMk("div", "pfv-came-host");
   if (r.host.error) {
     line.append(cameHomeMk("span", "pfv-came-host-err", r.host.error));
     return line;
   }
-  line.append(cameHomeMk("span", "pfv-came-host-t", r.host.text));
-  for (const p of r.host.paths) {
-    const b = icSet(cameHomeMk("button", "pfv-came-hf"), p);
-    b.type = "button";
-    b.dataset.hfPath = p;
-    b.title = icText(p);
-    b.onclick = () => h.onOpenFile && h.onOpenFile(r, p);
-    line.append(b);
-  }
-  if (!r.record) line.append(cameHomeBtn("Review", "pfv-link", "Review the files of " + r.name + " that run on the host by themselves", () => h.onReviewBranch && h.onReviewBranch(r)));
+  line.append(safetyHomeLink(r.host.text, "hostrun", { profile: h.profile || "", branch: r.branch, of: h.of || "" },
+    { cls: "pfv-came-host-t", title: "Open the files of " + r.name + " that run on the host by themselves" }));
   return line;
 }
 
 // cameHomeDraw: the section for a model. hooks: onCopy(text) for the copy buttons, onDelete(entries, button) for Delete, onReview(record)
-// for a row's Review link, onReviewBranch(row) for the host-files line's Review and onOpenFile(row, path) for a path
-// button. Pure drawing: no fetch here.
+// for a row's Review link and onReviewBranch(row) for the edited-scripts link; hooks.profile and hooks.of name the project and its
+// repo for the host-run link. Pure drawing: no fetch here.
 function cameHomeDraw(model, hooks) {
   const h = hooks || {};
   const sec = cameHomeMk("div", "pfv-came-sec");
@@ -318,10 +311,10 @@ function cameHomePaint(host) {
     // A branch with a hand-back record opens that record (its panel reads the files by record); one without
     // opens the panel at the profile and branch.
     onReviewBranch: (r) => openHandback(r.record ? r.record : { profile: name, branch: r.branch, of: cameHomeRepo() }),
-    // A path opens in the read-only viewer, asked for by profile and branch (it needs no record). "Back to review"
-    // returns to the record's panel when the branch has one, else to the branch's.
-    // `of` is the repo the branch is in: two copies of different repos both have box/main, and the viewer tab is keyed by repo too.
-    onOpenFile: (r, path) => openReviewFile({ profile: name, of: cameHomeRepo(), branch: r.branch, base: r.base, path, back: r.record ? r.record : { profile: name, branch: r.branch, of: cameHomeRepo() } }),
+    // The host-run link opens the panel for this project and branch; `of` is the repo the branch is in (two copies of different
+    // repos both have box/main).
+    profile: name,
+    of: cameHomeRepo(),
   }));
 }
 

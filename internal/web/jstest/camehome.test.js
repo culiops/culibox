@@ -24,7 +24,7 @@ test("cameHomeModel: rows, flags and the head line that says what the list is an
   assert.strictEqual(m.note, "Work your boxes brought home that is not on main yet. Review a branch, then merge it in your repo or delete it.");
   assert.strictEqual(m.rows.length, 1);
   const r = m.rows[0];
-  assert.deepStrictEqual([r.name, r.aheadText, r.flaggedText], ["box/feat", "2 commits not on main", "1 file flagged"]);
+  assert.deepStrictEqual([r.name, r.aheadText, r.flaggedText], ["box/feat", "2 commits not on main", "1 file flagged for your review"]);
   assert.deepStrictEqual([r.branch, r.ahead, r.review, r.flagged, r.record], ["feat", 2, "git -C /r log -p main..box/feat", 1, "r1"]);
   assert.strictEqual(m.empty, "");
   assert.deepStrictEqual([m.error, m.cut, m.returning, m.last, m.unchecked, m.tooLarge], ["", "", "", "", "", ""]);
@@ -81,7 +81,7 @@ test("cameHomeModel: unchecked and too-large lines", () => {
 test("cameHomeModel: plurals, no flag text for 0 flagged, a base other than main", () => {
   const d = { repo: "/r", base: "dev", branches: [{ branch: "a", ahead: 1, review: "x", flagged: 0 }, { branch: "b", ahead: 3, review: "y", flagged: 2 }], on_base: [OB("merged", "p"), OB("merged", "q")] };
   const m = C.cameHomeModel(d);
-  assert.deepStrictEqual(m.rows.map((r) => [r.aheadText, r.flaggedText]), [["1 commit not on dev", ""], ["3 commits not on dev", "2 files flagged"]]);
+  assert.deepStrictEqual(m.rows.map((r) => [r.aheadText, r.flaggedText]), [["1 commit not on dev", ""], ["3 commits not on dev", "2 files flagged for your review"]]);
   assert.strictEqual(m.onBase.merged.text, "2 box/* branches are merged into dev.");
 });
 
@@ -159,7 +159,7 @@ function load(over) {
   }, over);
   g.window = g;
   const ctx = vm.createContext(g);
-  vm.runInContext(fs.readFileSync(path.join(STATIC, "invisiblechars.js"), "utf8") + "\n" + SRC + "\n;this.__c = { cameHomeHost, cameHomeReload, cameHomeBringHome, cameHomeDelete, cameHomeState, cameHomeDraw, cameHomeModel, cameHomeCount };", ctx);
+  vm.runInContext(fs.readFileSync(path.join(STATIC, "handbackmodel.js"), "utf8") + "\n" + fs.readFileSync(path.join(STATIC, "safetyhome.js"), "utf8") + "\n" + fs.readFileSync(path.join(STATIC, "invisiblechars.js"), "utf8") + "\n" + SRC + "\n;this.__c = { cameHomeHost, cameHomeReload, cameHomeBringHome, cameHomeDelete, cameHomeState, cameHomeDraw, cameHomeModel, cameHomeCount };", ctx);
   return Object.assign(ctx.__c, { g, root });
 }
 const tick = () => new Promise((r) => setImmediate(r));
@@ -350,21 +350,19 @@ test("a repo with nothing waiting says so, and an error is shown as the server w
 const HFB = (host_files, more) => Object.assign({ branch: "feat", ahead: 2, review: "git -C /r log -p main..box/feat", flagged: 0, record: "", host_files }, more);
 const dHF = (b) => ({ repo: "/r", base: "main", branches: Array.isArray(b) ? b : [b], on_base: [] });
 
-test("cameHomeModel: host files become a line with the count and at most 3 paths; none and no error is no line", () => {
+test("cameHomeModel: host files become a line with the count; none and no error is no line", () => {
   const rows = (b) => C.cameHomeModel(dHF(b)).rows[0];
   const some = rows(HFB({ rows: [{ path: "CLAUDE.md", kind: "agent" }, { path: ".mcp.json", kind: "mcp" }, { path: ".envrc", kind: "env" }], count: 5 }));
-  assert.deepStrictEqual(some.host, { text: "Runs on the host by itself: 5", paths: ["CLAUDE.md", ".mcp.json", ".envrc"], error: "" });
-  const four = rows(HFB({ rows: [1, 2, 3, 4].map((i) => ({ path: "p" + i, kind: "agent" })), count: 4 }));
-  assert.deepStrictEqual(four.host.paths, ["p1", "p2", "p3"], "never more than 3 buttons");
+  assert.deepStrictEqual(some.host, { text: "Runs on the host by itself: 5", error: "" }, "the words are the shared ones; the paths live in the panel");
   assert.strictEqual(rows(HFB({ rows: [{ path: "a", kind: "agent" }], count: 1 })).host.text, "Runs on the host by itself: 1");
   for (const hf of [{ rows: [], count: 0 }, undefined, null, "x", {}]) assert.strictEqual(rows(HFB(hf)).host, null, JSON.stringify(hf));
   const err = rows(HFB({ rows: [], count: 0, error: "did not finish in time; open the page again" }));
-  assert.deepStrictEqual(err.host, { text: "", paths: [], error: "did not finish in time; open the page again" });
+  assert.deepStrictEqual(err.host, { text: "", error: "did not finish in time; open the page again" });
   const bad = rows(HFB({ rows: [{ path: "" }, null, { kind: "x" }, { path: "ok", kind: "x" }], count: 1 }));
-  assert.deepStrictEqual(bad.host.paths, ["ok"]);
+  assert.strictEqual(bad.host.text, "Runs on the host by itself: 1");
 });
 
-test("the row draws 'Runs on the host by itself: N', the path buttons carrying data-hf-path, and Review for that branch", async () => {
+test("the row's host line is one link 'Runs on the host by itself: N' that opens the panel at that branch (#424)", async () => {
   const evil = "--output=x\n<img src=x onerror=alert(1)>";
   const d = dHF([
     HFB({ rows: [{ path: evil, kind: "agent" }, { path: "CLAUDE.md", kind: "agent" }], count: 2 }),
@@ -377,55 +375,45 @@ test("the row draws 'Runs on the host by itself: N', the path buttons carrying d
   await c.cameHomeReload("p");
   const lines = cls(host, "pfv-came-host");
   assert.strictEqual(lines.length, 3, "none for the branch with nothing and no error");
-  const first = lines[0];
-  assert.strictEqual(cls(first, "pfv-came-host-t")[0].textContent, "Runs on the host by itself: 2");
-  const paths = cls(first, "pfv-came-hf");
-  assert.deepStrictEqual(paths.map((b) => b.tag), ["button", "button"]);
-  assert.deepStrictEqual(paths.map((b) => b.attrs["data-hf-path"]), [evil, "CLAUDE.md"]);
-  assert.deepStrictEqual(paths.map((b) => b.textContent), [evil, "CLAUDE.md"], "the path is the plain text of the button");
-  assert.ok(first.all((n) => n.tag === "img").length === 0);
-  const review = buttons(first).filter((b) => b.textContent === "Review");
-  assert.strictEqual(review.length, 1);
-  assert.strictEqual(review[0].attrs["aria-label"], "Review the files of box/feat that run on the host by themselves");
-  review[0].onclick();
-  assert.deepStrictEqual(JSON.parse(JSON.stringify(c.g.opened)), [{ profile: "p", branch: "feat", of: "/r" }], "no record needed: a profile and branch selection");
+  const links = cls(lines[0], "safety-home");
+  assert.strictEqual(links.length, 1);
+  assert.strictEqual(links[0].tag, "button");
+  assert.strictEqual(links[0].textContent, "Runs on the host by itself: 2", "the one source's words");
+  assert.ok(/\bbtn-ghost\b/.test(links[0].className) && /\bbtn-sm\b/.test(links[0].className), "kit classes");
+  assert.strictEqual(cls(lines[0], "pfv-came-hf").length, 0, "no path buttons: the panel lists the files");
+  assert.deepStrictEqual(buttons(lines[0]).map((b) => b.textContent), ["Runs on the host by itself: 2"], "no separate Review on the line");
+  assert.ok(!lines[0].textContent.includes("onerror"), "the paths are not on the row");
+  links[0].onclick();
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(c.g.opened)), [{ profile: "p", branch: "feat", of: "/r" }], "the hostrun state, no record needed");
   assert.strictEqual(cls(lines[1], "pfv-came-host-err")[0].textContent, "could not list: git failed");
-  assert.strictEqual(cls(lines[1], "pfv-came-hf").length, 0);
+  assert.strictEqual(cls(lines[1], "safety-home").length, 0, "an error is a sentence, not a link");
   assert.ok(!/Runs on the host by itself: 0/.test(host.textContent));
-  // a branch that has a hand-back record shows ONE Review, the row's own, which opens that record (its panel has the section)
-  assert.strictEqual(buttons(lines[2]).filter((b) => b.textContent === "Review").length, 0, "no second Review on the host-files line");
+  // a branch that has a hand-back record: its flag Review is the row's own; the host line is the same one link
   const rows = cls(host, "pfv-came-row");
-  const mainReview = buttons(rows[3]).filter((b) => b.textContent === "Review");
-  assert.strictEqual(mainReview.length, 1, "one Review in the whole row");
-  mainReview[0].onclick();
-  assert.deepStrictEqual(c.g.opened[1], "rec9");
+  const flagReview = buttons(rows[3]).filter((b) => b.textContent === "Review");
+  assert.strictEqual(flagReview.length, 1, "the row's flag Review stays, once");
+  flagReview[0].onclick();
+  assert.strictEqual(c.g.opened[1], "rec9");
+  cls(lines[2], "safety-home")[0].onclick();
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(c.g.opened[2])), { profile: "p", branch: "flagged", of: "/r" });
 });
 
-test("a path button opens that file in the viewer by profile and branch, with the base and the way back", async () => {
-  const evil = "--output=x\n<img src=x onerror=alert(1)>";
-  const d = dHF([
-    HFB({ rows: [{ path: evil, kind: "agent" }, { path: "CLAUDE.md", kind: "agent" }], count: 2 }),
-    HFB({ rows: [{ path: "x", kind: "env" }], count: 1 }, { branch: "flagged", flagged: 1, record: "rec9" }),
-  ]);
-  const c = load({ api: async () => d });
+test("a hostile branch name is text on the row and data in the opener's selection", async () => {
+  const evil = '<img src=x onerror=1>"x';
+  const c = load({ api: async () => dHF(HFB({ rows: [{ path: "a", kind: "agent" }], count: 1 }, { branch: evil })) });
   const host = mount(c, "p");
   await c.cameHomeReload("p");
-  const [a, b] = cls(host, "pfv-came-hf");
-  a.onclick();
-  assert.deepStrictEqual(JSON.parse(JSON.stringify(c.g.files)), [{ profile: "p", of: "/r", branch: "feat", base: "main", path: evil, back: { profile: "p", branch: "feat", of: "/r" } }], "the path goes as it is, as data");
-  assert.deepStrictEqual(JSON.parse(JSON.stringify(c.g.opened)), [], "the panel is not opened by a path click");
-  b.onclick();
-  assert.strictEqual(c.g.files[1].path, "CLAUDE.md");
-  const last = cls(host, "pfv-came-hf")[2];
-  last.onclick();
-  assert.deepStrictEqual(JSON.parse(JSON.stringify(c.g.files[2])), { profile: "p", of: "/r", branch: "flagged", base: "main", path: "x", back: "rec9" }, "a branch with a record goes back to that record");
+  const link = cls(host, "safety-home")[0];
+  assert.strictEqual(link.textContent, "Runs on the host by itself: 1");
+  link.onclick();
+  assert.strictEqual(c.g.opened[0].branch, evil);
 });
 
 test("a row with host files keeps its other buttons; the text never says safe or clean", async () => {
   const c = load({ api: async () => dHF(HFB({ rows: [{ path: "a", kind: "agent" }], count: 1 })) });
   const host = mount(c, "p");
   await c.cameHomeReload("p");
-  assert.deepStrictEqual(buttons(host).map((b) => b.textContent), ["Copy review command", "a", "Review"]);
+  assert.deepStrictEqual(buttons(host).map((b) => b.textContent), ["Copy review command", "Runs on the host by itself: 1"]);
   assert.doesNotMatch(host.textContent, /\b(clean|safe|no threats)\b/i);
 });
 
@@ -542,21 +530,6 @@ test("camehome.js has no innerHTML and index.html loads it before keptview.js an
   assert.ok(at("camehome.js") < at("keptview.js") && at("camehome.js") < at("profilepage.js"));
 });
 
-test("a path with an invisible or direction-changing character is shown with its marker, and opens as the real path", async () => {
-  const evil = "docs/CLAUDE\u202E.md\u{E0041}";
-  const d = dHF([HFB({ rows: [{ path: evil, kind: "agent" }], count: 1 })]);
-  const c = load({ api: async () => d });
-  const host = mount(c, "p");
-  await c.cameHomeReload("p");
-  const [b] = cls(host, "pfv-came-hf");
-  assert.strictEqual(b.textContent, "docs/CLAUDE<U+202E>.md<U+E0041>", "text, with each character a visible marker");
-  assert.strictEqual(b.attrs["data-hf-path"], evil, "the data attribute and the click carry the real path");
-  assert.strictEqual(b.title, "docs/CLAUDE<U+202E>.md<U+E0041>");
-  b.onclick();
-  assert.strictEqual(c.g.files[0].path, evil);
-  assert.ok(b.all((n) => n.tag === "span").every((n) => n.className === "inv-mark"));
-});
-
 // #414 spec §8: the project page's "Came home (N)" tab counts the box/* branches of the last read of that project.
 test("cameHomeCount: the branches of the last read of that project; null before it, for another project, or after a refused read", async () => {
   const c = load({ api: async () => D() });
@@ -646,13 +619,13 @@ test("an edited error on a row with no record has a Review link into the panel; 
   assert.strictEqual(cls(cls(rows[1], "pfv-came-host")[0], "pfv-link").length, 0, "its Review is the row's own");
 });
 
-test("a row with no record, a host-run line and an edited error shows one Review link, not two", async () => {
+test("a row with no record, a host-run line and an edited error shows one way into the panel, not two", async () => {
   const c = load({ api: async () => dHF(ED({ count: 0, error: "Could not tell which scripts were only edited." }, { host_files: { count: 1, rows: [{ path: "CLAUDE.md", kind: "agent" }] } })) });
   const host = mount(c, "p");
   await c.cameHomeReload("p");
   const row = cls(host, "pfv-came-row")[0];
-  assert.ok(cls(row, "pfv-came-hf").length > 0, "the host-run line is there");
-  assert.strictEqual(cls(row, "pfv-link").length, 1, "one Review for the row's one panel");
+  assert.strictEqual(cls(row, "safety-home").length, 1, "the host-run line is there and is the row's one way into the panel");
+  assert.strictEqual(cls(row, "pfv-link").length, 0, "no second Review for the same panel");
   assert.ok(host.textContent.includes("Could not tell which scripts were only edited."));
 });
 

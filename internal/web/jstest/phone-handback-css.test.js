@@ -95,3 +95,121 @@ test("the edited-scripts row (.hb-ed, #420) is not in the amber flag rules: it s
   assert.match(declared(phone, "#handback-modal .hb-file", "background"), /warn-bg/);
   assert.strictEqual(declared(phone, "#handback-modal .hb-ed", "min-width"), "0");
 });
+
+// #424: the session row's not-home line is a kit ghost button (btn btn-ghost btn-sm: inline-flex, centred, 24px min-height, no wrap)
+// that has to read as the other sub-lines: left-aligned, no extra height on the desktop, the tap floor on the phone.
+test("the row's not-home line: phone rule is left-aligned (not the kit's centred flex) and keeps the tap floor", () => {
+  const sel = "#sessions .drow .sub.nh-line";
+  assert.strictEqual(declared(phone, sel, "justify-content"), "flex-start");
+  assert.strictEqual(declared(phone, sel, "text-align"), "left");
+  assert.strictEqual(declared(phone, sel, "min-height"), "var(--tap)");
+  assert.strictEqual(declared(phone, sel, "white-space"), "normal");
+});
+
+test("the row's not-home line: desktop rule is as tall as a sub-line (the kit's 24px min-height is cleared) and clips like one", () => {
+  const sel = "#sessions .drow .sub.nh-line";
+  assert.strictEqual(declared(desk, sel, "min-height"), "0");
+  assert.strictEqual(declared(desk, sel, "height"), "auto");
+  assert.strictEqual(declared(desk, sel, "text-align"), "left");
+  assert.strictEqual(declared(desk, sel, "white-space"), "nowrap");
+  assert.strictEqual(declared(desk, sel, "text-overflow"), "ellipsis");
+});
+
+test("the Access tab's not-home link wraps in the value column like the text line it replaced", () => {
+  const sel = ".ac-kvs .ac-nh";
+  assert.strictEqual(declared(desk, sel, "white-space"), "normal");
+  assert.strictEqual(declared(desk, sel, "min-height"), "0");
+  assert.strictEqual(declared(desk, sel, "text-align"), "left");
+  assert.strictEqual(declared(desk, sel, "justify-content"), "flex-start");
+  assert.strictEqual(declared(desk, sel, "padding"), "0");
+  assert.match(fs.readFileSync(path.join(STATIC, "accesstab.js"), "utf8"), /cls: "t-sm w-600 ac-nh"/);
+});
+
+// #424: the host-run link on a Came home row, the Settings Merge row's Review and the editor's Review are kit ghost buttons placed
+// where a text line was; the kit's centred, 24px, no-wrap button has to be undone for the first, and the others sit on their own line.
+test("Came home's host-run link reads as the text line it replaced: as tall as the text, left-aligned, wrapping", () => {
+  const sel = "#page-host > #settings-modal.as-page #pfv .pfv-came-host .safety-home";
+  assert.strictEqual(declared(desk, sel, "min-height"), "0");
+  assert.strictEqual(declared(desk, sel, "height"), "auto");
+  assert.strictEqual(declared(desk, sel, "padding"), "0");
+  assert.strictEqual(declared(desk, sel, "border"), "0");
+  assert.strictEqual(declared(desk, sel, "justify-content"), "flex-start");
+  assert.strictEqual(declared(desk, sel, "text-align"), "left");
+  assert.strictEqual(declared(desk, sel, "white-space"), "normal");
+  assert.match(fs.readFileSync(path.join(STATIC, "camehome.js"), "utf8"), /safetyHomeLink\(r\.host\.text, "hostrun"/);
+});
+
+test("the Settings Merge row's Review is on its own line, as wide as its word; the editor's sits at the start of its flex column", () => {
+  const sel = "#page-host > #settings-modal.as-page #pfv .pfv-id .pfv-merge-home";
+  assert.strictEqual(declared(desk, sel, "display"), "flex");
+  assert.strictEqual(declared(desk, sel, "width"), "fit-content");
+  const app = stripComments(read("app.css"));
+  assert.strictEqual(declared(app, "#pf-nothome .pf-nh-home", "align-self"), "flex-start");
+});
+
+// #424: the phone's "N files flagged" button is a .btn (white-space: nowrap): a long count wraps instead of overflowing 390 px.
+test("the project page's flagged button wraps, is left-aligned and as tall as its text; its comment no longer says desktop only", () => {
+  const app = stripComments(read("app.css"));
+  const sel = "#pf-nothome .pf-flagged";
+  assert.strictEqual(declared(app, sel, "white-space"), "normal");
+  assert.strictEqual(declared(app, sel, "text-align"), "left");
+  assert.strictEqual(declared(app, sel, "justify-content"), "flex-start");
+  assert.strictEqual(declared(app, sel, "min-height"), "0");
+  assert.ok(!/added on the desktop only/.test(read("app.css")), "the stale comment is gone");
+});
+
+// #424: "Share this folder…" (vmfolders.js vmShareLink) is a kit ghost button placed under a sentence in the copy dialog, the project page and
+// New session's warning: on its own line, as wide as its word, left-aligned, wrapping (the kit's is centred and never wraps).
+test("the Share this folder… link sits on its own line, left-aligned and wrapping; in New session's warning it sits beside the text", () => {
+  const app = stripComments(read("app.css"));
+  const sel = ".btn.vm-share-link";
+  assert.strictEqual(declared(app, sel, "display"), "flex");
+  assert.strictEqual(declared(app, sel, "width"), "fit-content");
+  assert.strictEqual(declared(app, sel, "max-width"), "100%");
+  assert.strictEqual(declared(app, sel, "justify-content"), "flex-start");
+  assert.strictEqual(declared(app, sel, "text-align"), "left");
+  assert.strictEqual(declared(app, sel, "white-space"), "normal");
+  assert.strictEqual(declared(app, "#runtime-warn .btn.vm-share-link", "margin-top"), "0");
+  assert.match(fs.readFileSync(path.join(STATIC, "vmfolders.js"), "utf8"), /cls: "vm-share-link"/);
+  assert.notStrictEqual(declared(phone, sel, "display"), "none", "the phone shows it too");
+});
+
+// The cascade, not just the text: index.html loads app.css, then kit.css, then phone.css, then desktop.css. The kit's `.btn` / `.btn-sm` /
+// `.btn-ghost` (0,1,0) set display, justify-content, white-space, min-height and padding, so a rule that re-sets them for a kit button used as a
+// text link has to be heavier than 0,1,0 whatever file it sits in (a rule of the same weight in an earlier file loses; #424 review).
+function specificity(sel) {
+  let s = sel.replace(/\[[^\]]*\]/g, " [a] ").replace(/::[\w-]+/g, " :e ");
+  const ids = (s.match(/#[\w-]+/g) || []).length;
+  s = s.replace(/#[\w-]+/g, " ");
+  const cls = (s.match(/\.[\w-]+|\[a\]|:(?!e\b)[\w-]+/g) || []).length;
+  s = s.replace(/\.[\w-]+|\[a\]|:[\w-]+(\([^)]*\))?/g, " ");
+  const els = (s.match(/(?:^|[\s>+~])[a-z][\w-]*/gi) || []).length;
+  return [ids, cls, els];
+}
+const heavier = (a, b) => a[0] !== b[0] ? a[0] > b[0] : a[1] !== b[1] ? a[1] > b[1] : a[2] > b[2];
+
+test("specificity helper: counts ids, classes and elements", () => {
+  assert.deepStrictEqual(specificity(".btn"), [0, 1, 0]);
+  assert.deepStrictEqual(specificity(".btn.vm-share-link"), [0, 2, 0]);
+  assert.deepStrictEqual(specificity("#sessions .drow .sub.nh-line"), [1, 3, 0]);
+  assert.deepStrictEqual(specificity("#a > #b.c #pfv .d .safety-home:hover"), [3, 4, 0]);
+  assert.deepStrictEqual(specificity("ul li a.x"), [0, 1, 3]);
+});
+
+test("every rule that restyles a kit button as an inline link is heavier than the kit's .btn (0,1,0), in the file's own cascade position", () => {
+  const app = stripComments(read("app.css"));
+  const places = [
+    [app, ".btn.vm-share-link"], [app, "#runtime-warn .btn.vm-share-link"], [app, ".kv .btn.kv-home"], [app, "#pf-nothome .pf-flagged"],
+    [desk, ".ac-kvs .ac-nh"], [desk, "#sessions .drow .sub.nh-line"], [phone, "#sessions .drow .sub.nh-line"],
+    [desk, "#page-host > #settings-modal.as-page #pfv .pfv-came-host .safety-home"],
+    [desk, "#page-host > #settings-modal.as-page #pfv .pfv-id .pfv-merge-home"],
+  ];
+  for (const [css, sel] of places) {
+    assert.ok(ruleBodies(css, sel).length > 0, sel + " has a rule");
+    assert.ok(heavier(specificity(sel), [0, 1, 0]), sel + " " + JSON.stringify(specificity(sel)) + " must beat .btn / .btn-sm / .btn-ghost");
+  }
+  // The rule that was lost to the kit: a lone .vm-share-link has no rule left.
+  assert.strictEqual(ruleBodies(app, ".vm-share-link").length, 0);
+  const html = read("index.html");
+  assert.ok(html.indexOf('href="/app.css"') < html.indexOf('href="/kit.css"'), "app.css is the earlier sheet: why the weight matters");
+});

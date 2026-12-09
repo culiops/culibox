@@ -386,6 +386,7 @@ test("the row's ⋯ is a kit ghost icon button, the phone's too (one builder)", 
 
 // ---- task 9b: the ask on the row reads "Asks to run" + the call in mono -------------------------------
 // paintCompactRow is cut out and run against the stand-ins it reads; rowSubline is the real one.
+const WH = require("../static/workhome.js");
 function paintRow(s, over) {
   const D = require("../static/deskshell.js");
   const li = new El("li");
@@ -397,9 +398,9 @@ function paintRow(s, over) {
     ...iconStubs(() => new El("svg")),
     rowChip: () => null, acctBadge: () => null, awsBadge: () => null, fmtSessionCost: () => "", tierBadge: () => null,
     rowSubline: D.rowSubline, rowMenuOpenFor: () => false, openSessionMenu: () => {}, openTerminal: () => {}, openPaneView: () => false, wmCopyLine: () => "", sessionWorkHome: () => "", handbackLine: () => null,
-    sessionNotHomeLine: () => "", notHomePrefix: require("../static/workhome.js").notHomePrefix,
+    sessionNotHomeLine: () => "", profiles: [], sessionNotHomeState: WH.sessionNotHomeState, notHomeTitle: WH.notHomeTitle,
   };
-  vm.runInNewContext(fn(app, "rowChipEls") + "\n" + fn(app, "paintCompactRow") + "\npaintCompactRow(li, sname, grow, s, {});", Object.assign(ctx, { li, sname, grow, s }, over && over.ctx));
+  vm.runInNewContext(fn(app, "rowChipEls") + "\n" + fn(read("safetyhome.js"), "safetyHomeLink") + "\n" + fn(app, "notHomeRowLine") + "\n" + fn(app, "paintCompactRow") + "\npaintCompactRow(li, sname, grow, s, {});", Object.assign(ctx, { li, sname, grow, s }, over && over.ctx));
   return { li, sname, grow, sub: grow.children[0] };
 }
 const ASKING = { id: "a", name: "a", activity: "waiting", need: "ask", ask: "Bash(terraform plan -out=tf.plan)" };
@@ -435,31 +436,63 @@ test("another tool's ask reads Asks to run Tool(args), the call mono; a plain su
   assert.equal(plain.children.length, 0);
 });
 
-// A clone session's not-home line leads the sub-line (no chip: the row keeps one), with the whole text as the
-// sub-line's title and a line of the row tooltip.
+// A clone session's not-home line is a line of its own under the sub-line (#424): a button that opens the project's Branches, drawn
+// whether or not the sub-line is amber. The whole text stays a line of the row tooltip.
 const NH = "1 branch not home · 4 files not committed";
 const nhCtx = { sessionNotHomeLine: () => NH, wmCopyLine: () => "Private copy of ~/x" };
+const nhLine = (r) => r.grow.children.find((c) => /\bnh-line\b/.test(c.className));
 
-test("a clone row's not-home line prefixes its sub-line, the whole text is the title, and the tooltip has it", () => {
-  const r = paintRow({ id: "c", name: "c", clone_of: "/r", activity: "working", summary: "fixing tests" }, { ctx: nhCtx });
-  assert.equal(r.sub.textContent, NH + " · fixing tests");
-  assert.equal(r.sub.title, NH + " · fixing tests");
+test("a clone row's not-home line is its own button under the sub-line; the sub-line keeps the summary, the tooltip has the line", () => {
+  const r = paintRow({ id: "c", name: "c", clone_of: "/r", agent: "proj", activity: "working", summary: "fixing tests" }, { ctx: nhCtx });
+  assert.equal(r.sub.textContent, "fixing tests");
+  assert.ok(!r.sub.title, "no prefix, so no whole-text title");
+  const l = nhLine(r);
+  assert.ok(l, "a .nh-line");
+  assert.equal(l.tag, "button");
+  assert.equal(l.textContent, NH);
+  assert.match(l.className, /\bsub\b/);
+  assert.match(l.className, /\bsafety-home\b/);
+  assert.equal(r.grow.children.indexOf(l), r.grow.children.indexOf(r.sub) + 1, "right after the sub-line");
   assert.deepEqual(r.li.title.split("\n"), ["c", "Private copy of ~/x", NH]);
   assert.equal(r.sname.children.filter((c) => /chip/.test(c.className || "")).length, 0, "no new chip");
 });
 
 test("a clone row with no sub-line text shows the not-home line alone", () => {
   const r = paintRow({ id: "c", name: "c", clone_of: "/r" }, { ctx: { ...nhCtx, rowSubline: () => ({ text: "", amber: false }) } });
-  assert.equal(r.sub.textContent, NH);
-  assert.equal(r.sub.title, NH);
+  assert.equal(r.grow.children.length, 1, "no empty sub-line beside it");
+  assert.equal(nhLine(r).textContent, NH);
 });
 
-test("a clone row that waits on an ask keeps the ask first and whole; the line is in the tooltip", () => {
+test("a clone row that waits on an ask keeps the ask first and whole, and still draws the not-home line", () => {
   const r = paintRow({ ...ASKING, clone_of: "/r" }, { ctx: nhCtx });
   assert.equal(r.sub.className, "sub amber");
   assert.equal(r.sub.children[0], "Asks to run ");
   assert.ok(!r.sub.title, "the ask line is unchanged");
   assert.ok(r.li.title.split("\n").includes(NH));
+  assert.equal(nhLine(r).textContent, NH, "an ask no longer hides it");
+});
+
+test("a nested shell draws no not-home line", () => {
+  const r = paintRow({ id: "c", name: "c", clone_of: "/r" }, { nested: true, ctx: nhCtx });
+  assert.equal(nhLine(r), undefined);
+});
+
+test("the not-home line is shown as text whatever the branch holds, and its tooltip names the reasons", () => {
+  const evil = '<b>x</b> not home';
+  const s = { id: "c", name: "c", clone_of: "/r", agent: "proj", return: { not_home: [{ branch: '<img src=x>', reason: "not-ff" }] } };
+  const r = paintRow(s, { ctx: { ...nhCtx, sessionNotHomeLine: () => evil, profiles: [{ name: "proj" }] } });
+  const l = nhLine(r);
+  assert.equal(l.textContent, evil);
+  assert.equal(l.children.length, 0, "no element made from it");
+  assert.ok(l.title.includes("<img src=x>"), "a reason line rides in the title, as text");
+});
+
+test("the not-home line opens the session's project, not the terminal", () => {
+  const opened = [], terminal = [];
+  const r = paintRow({ id: "c", name: "c", clone_of: "/r", agent: "proj" }, { ctx: { ...nhCtx, openTerminal: (...a) => terminal.push(a), openSafetyHome: (...a) => opened.push(a) } });
+  nhLine(r).onclick({ stopPropagation() {} });
+  assert.deepEqual(opened, [["nothome", { profile: "proj" }]]);
+  assert.deepEqual(terminal, []);
 });
 
 test("a row with nothing not home, and a non-clone row, are unchanged", () => {
@@ -468,6 +501,7 @@ test("a row with nothing not home, and a non-clone row, are unchanged", () => {
   assert.ok(!plain.sub.title);
   const host = paintRow({ id: "h", name: "h", activity: "working", summary: "s" }, { ctx: { sessionNotHomeLine: () => { throw new Error("asked for a host row"); } } });
   assert.equal(host.sub.textContent, "s");
+  assert.equal(nhLine(plain), undefined);
 });
 
 test("a sub-line click still opens the terminal (the span is inside the clickable line)", () => {

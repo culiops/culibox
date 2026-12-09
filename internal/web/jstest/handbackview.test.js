@@ -226,7 +226,7 @@ test("the sidebar entry shows only while something is pending, in the model's wo
   pg.state.records = [REC({ flags: [flag("x", ["archive"]), flag("y", ["archive"])] })];
   await pg.ctx.handbackRefresh();
   assert.strictEqual(pg.byId["side-flagged"].hidden, false);
-  assert.strictEqual(pg.byId["side-flagged"].textContent, "2 flagged for your review");
+  assert.strictEqual(pg.byId["side-flagged"].textContent, "2 files flagged for your review");
   pg.state.records = [];
   await pg.ctx.handbackRefresh();
   assert.strictEqual(pg.byId["side-flagged"].hidden, true);
@@ -392,6 +392,78 @@ test("noteReturns: a not-home toast links Open to the project's Branches; flagge
   // A return with nothing not home stays a plain toast.
   const plain = run(null, ses({ not_home: [], home: ["x"] }));
   assert.strictEqual(plain.calls[0][2], undefined);
+});
+
+// #424: a merge refusal's toast opens the panel that holds its reason; precedence is flagged Review > merge Review > not-home Open.
+test("noteReturns: a merge-refusal toast links Review to the panel of its reason, between the flagged Review and the not-home Open", () => {
+  const src = fs.readFileSync(path.join(STATIC, "app.js"), "utf8");
+  const m = /function noteReturns\(sessions\) \{[\s\S]*?\n\}\n/.exec(src);
+  const wh = require("../static/workhome.js");
+  const nh = [{ branch: "a", reason: "not-ff" }];
+  const run = (sessions) => {
+    const calls = [];
+    const ctx = vm.createContext(Object.assign({}, wh, {
+      returnsSeen: [], returnsCloneIds: [],
+      showToast: (t, o) => calls.push(["toast", t, o]),
+      handbackToast: (t, ids) => calls.push(["link", t, ids]),
+      handbackOnSessions: () => false, handbackRefresh: () => {},
+      notHomeSeenRead: () => null, notHomeSeenWrite: () => {}, refreshProfilesQuiet: () => {},
+      openSafetyHome: async (st, c) => { calls.push(["home", st, c]); return true; },
+    }));
+    new vm.Script(m[0] + "\nglobalThis.noteReturns = noteReturns;").runInContext(ctx);
+    ctx.noteReturns(sessions);
+    return calls;
+  };
+  const ses = (more) => [{ id: "s1", agent: "p", clone_of: "/r", return: Object.assign({ trigger: "exit", at: "t1", home: ["x"] }, more) }];
+  const refusal = (reason) => ({ merge: { at: "t1", branch: "feat", to: "c1", reason, paths: ["a"], merged: false } });
+  const f = run(ses(refusal("flagged")));
+  assert.strictEqual(f[0][0], "toast");
+  assert.strictEqual(f[0][2].link.label, "Review");
+  f[0][2].link.run();
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(f[1])), ["home", "flagged", { sel: { cloneOf: "/r" } }]);
+  const g = run(ses(refusal("guarded")));
+  g[0][2].link.run();
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(g[1])), ["home", "hostrun", { profile: "p", branch: "feat", of: "/r" }]);
+  // the merge Review beats the not-home Open; the flagged-ids Review beats both
+  const both = run(ses(Object.assign({ not_home: nh }, refusal("guarded"))));
+  assert.strictEqual(both[0][2].link.label, "Review");
+  both[0][2].link.run();
+  assert.strictEqual(both[1][1], "hostrun");
+  const top = run(ses(Object.assign({ not_home: nh, flagged: [{ id: "h1", count: 1 }] }, refusal("guarded"))));
+  assert.strictEqual(top[0][0], "link");
+  assert.strictEqual(top.filter((c) => c[0] === "toast").length, 0);
+  // a refusal with no panel of its own: the not-home Open as before, else a plain toast
+  assert.strictEqual(run(ses(Object.assign({ not_home: nh }, refusal("dirty"))))[0][2].link.label, "Open");
+  assert.strictEqual(run(ses(refusal("dirty")))[0][2], undefined);
+});
+
+test("notHomeToasts: a refusal toast gets the Review link of its panel, which beats the Open link", () => {
+  const src = fs.readFileSync(path.join(STATIC, "app.js"), "utf8");
+  const m = /function notHomeToasts\(\) \{[\s\S]*?\n\}\n/.exec(src);
+  const wh = require("../static/workhome.js");
+  const calls = [];
+  const merge = { at: "A", branch: "main", to: "c1", reason: "flagged", paths: ["a"], merged: false };
+  const ctx = vm.createContext(Object.assign({}, wh, {
+    profiles: [
+      { name: "p", clone_of: "/r", not_home: { branches: [{ branch: "a", reason: "off" }], merge } },
+      { name: "q", clone_of: "/s", not_home: { merge: Object.assign({}, merge, { reason: "filter" }) } },
+      { name: "r", not_home: { merge: Object.assign({}, merge, { reason: "dirty" }) } },
+    ],
+    notHomeSeenRead: () => [], notHomeSeenWrite: () => {},
+    showToast: (t, o) => calls.push([t, o]),
+    openSafetyHome: async (st, c) => { calls.push(["home", st, c]); return true; },
+  }));
+  new vm.Script(m[0] + "\nglobalThis.notHomeToasts = notHomeToasts;").runInContext(ctx);
+  ctx.notHomeToasts();
+  const toasts = calls.filter((c) => c[0] !== "home");
+  assert.strictEqual(toasts.length, 3);
+  assert.strictEqual(toasts[0][1].link.label, "Review");
+  toasts[0][1].link.run();
+  toasts[1][1].link.run();
+  assert.strictEqual(toasts[1][1].link.label, "Review");
+  assert.strictEqual(toasts[2][1], undefined, "a refusal with no panel and no count is a plain toast");
+  const homes = calls.filter((c) => c[0] === "home").map((c) => JSON.parse(JSON.stringify(c)));
+  assert.deepStrictEqual(homes, [["home", "flagged", { sel: { cloneOf: "/r" } }], ["home", "hostrun", { profile: "q", branch: "main", of: "/s" }]]);
 });
 
 test("the spawn toast's return suffix leaves out an announced set and marks the one it announces", () => {

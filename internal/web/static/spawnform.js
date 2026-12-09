@@ -501,15 +501,24 @@ function spawnInputRefusalLine(code, message) {
 }
 
 // The M9.9 sentence, after the folder's path (the path itself is drawn as code).
-const SPAWN_NOT_SHARED_TAIL = " is not shared with the box VM, so a box can’t use it.";
+// The words before it are the one source's (vmfolders.js vmNotSharedText, #424); vmfolders.js loads after this file, so it is read at call time.
+const SPAWN_NOT_SHARED_TAIL = ", so a box can’t use it.";
 const SPAWN_VM_SEES_HELP = "The list offers only folders the box VM can see.";
+
+// spawnVMWords: vmfolders.js's vmNotSharedText (the one source, #424). It loads after this file, so it is read at call time; a page where
+// it did not load (or a test without it, which has no require either) still gets the plain sentence instead of a throw.
+function spawnVMWords(path, state) {
+  if (typeof vmNotSharedText === "function") return vmNotSharedText(path, state);
+  if (typeof require === "function") return require("./vmfolders.js").vmNotSharedText(path, state);
+  return String(path == null ? "" : path) + " is not shared with the box VM";
+}
 
 // spawnNotSharedLine(body): the field error for a not_shared refusal body ({error, path, pending, read_only}). The plain case is
 // the M9.9 sentence built from the path; a folder that is only pending, or shared read-only, gets the server's own sentence.
 function spawnNotSharedLine(body) {
   const b = body || {};
   if ((b.pending === true || b.read_only === true) && b.error) return String(b.error);
-  return String(b.path || "") + SPAWN_NOT_SHARED_TAIL;
+  return spawnVMWords(String(b.path || ""), "not_shared") + SPAWN_NOT_SHARED_TAIL;
 }
 
 // vmShareFilter(view): the picker's folder filter on a Mac, from GET /api/vm-folders. Returns null (no filtering; the server still
@@ -559,7 +568,7 @@ function spawnProgressText(seconds, runtime) {
 
 if (typeof module !== "undefined" && module.exports) {
   module.exports = {
-    spawnRefusedLocked, spawnRefusedUnavailable, spawnRefusedBoxUnavailable, spawnRefusedNamesInput, spawnInputRefusalLine, SPAWN_KEPT_CODES, SPAWN_BOX_OWNED_LINE, spawnRefusedNotShared, spawnRefusedNeedsCopy, spawnRefusedRestarting, spawnNotSharedLine, vmShareFilter, spawnShareMode, spawnVMFilterFor, spawnLatest,
+    spawnRefusedLocked, spawnRefusedUnavailable, spawnRefusedBoxUnavailable, spawnRefusedNamesInput, spawnInputRefusalLine, SPAWN_KEPT_CODES, SPAWN_BOX_OWNED_LINE, spawnRefusedNotShared, spawnRefusedNeedsCopy, spawnRefusedRestarting, spawnNotSharedLine, spawnVMWords, vmShareFilter, spawnShareMode, spawnVMFilterFor, spawnLatest,
     SPAWN_NOT_SHARED_TAIL, SPAWN_VM_SEES_HELP, BYPASS_OPTION_KEY, isClaudeBinName, promptFieldVisible, repliesFieldVisible, bypassWarningShown,
     runtimeSegChoices, spawnPayload, spawnPrefill, isSubmitHotkey, spawnProgressText, spawnSubmitLabel, spawnFootHint,
     SPAWN_SHARE_DRAFT_KEY, SPAWN_SHARE_DRAFT_TTL_MS, SPAWN_SHARE_DONE_NOTE, spawnShareDraftBuild, spawnShareDraftParse, spawnShareDraftPrefill, spawnShareNote,

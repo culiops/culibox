@@ -265,15 +265,20 @@ function handbackPending(records) {
     ((Array.isArray(r.flags) && r.flags.length > 0) || (typeof r.truncated === "string" && r.truncated !== "")));
 }
 
-// handbackSidebarText: the sidebar entry, shown only while something is pending.
-// N is the files flagged; when only cut-short scans are pending (no files), it
-// is the number of those records, so the entry never says 0.
+// handbackSidebarText: the sidebar entry, shown only while something is pending, in the words every place says
+// (handbackCountText, #424). N is the files flagged; when only cut-short scans are pending (no files), it is the number of
+// those records, so the entry never says 0.
 function handbackSidebarText(records) {
   const pending = handbackPending(records);
   if (!pending.length) return "";
   const files = pending.reduce((a, r) => a + (Array.isArray(r.flags) ? r.flags.length : 0), 0);
-  const n = files > 0 ? files : pending.length;
-  return n + " flagged for your review";
+  return handbackCountText(files > 0 ? files : pending.length);
+}
+
+// handbackKeptText: the flagged part of Came home's "kept" sentence ("1 has files flagged for review"): one source for that
+// wording (#424). The checked-out part and the rest of the sentence stay in camehome.js.
+function handbackKeptText(n) {
+  return n + (n === 1 ? " has" : " have") + " files flagged for review";
 }
 
 // handbackSelect: which records a surface opens. undefined = every pending one;
@@ -350,6 +355,15 @@ function handbackNews(seen, sessions) {
   return { toasts, seen: now };
 }
 
+// hostRunCountText: the line for the files host tools run by themselves, in the words What came home and the phone row use:
+// the title and a number, ", not all checked" where some list could not be made and "not checked" where none could (#424).
+function hostRunCountText(total, failed) {
+  let text = HOSTFILE_TITLE + ": ";
+  if (!failed) text += total;
+  else text += total > 0 ? total + ", not all checked" : "not checked";
+  return text;
+}
+
 // handbackHostRunModel: the phone's session-row line for a branch that came home with files host tools run by
 // themselves and no flagged note (#405). null, or {text, sel}: text uses the words What came home uses ("Runs on the
 // host by itself: N"), with "not checked" / ", not all checked" where a list could not be made; sel is what
@@ -378,9 +392,7 @@ function handbackHostRunModel(s) {
   const profile = (typeof r.profile === "string" && r.profile) || (typeof s.agent === "string" ? s.agent : "");
   if (!branches.length || profile === "") return null;
   const of = typeof s.clone_of === "string" ? s.clone_of : "";
-  let text = HOSTFILE_TITLE + ": ";
-  if (!failed) text += total;
-  else text += total > 0 ? total + ", not all checked" : "not checked";
+  const text = hostRunCountText(total, failed);
   const sel = branches.length === 1 ? { profile, branch: branches[0], of } : { profile, branches, of };
   return { text, sel };
 }
@@ -393,5 +405,5 @@ function handbackDue(lastAt, now, minMs) {
 }
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { HANDBACK_LEAD, HANDBACK_REASON, handbackReasonText, EDITED_TITLE, EDITED_SUBLINE, editedRows, HOSTFILE_TITLE, HOSTFILE_SUBLINE, HOSTFILE_EMPTY, HOSTFILE_KIND_TEXT, hostFileKindText, hostFileRows, HANDBACK_TITLE, HANDBACK_GROUP_OVER, handbackClassText, handbackCountText, handbackEmptyText, handbackAlreadyText, handbackChangedText, handbackWindowText, handbackFooter, handbackRows, handbackNoteIds, handbackNoteText, handbackPending, handbackSidebarText, handbackSelect, handbackProfileSel, handbackSessionNotes, handbackSessionText, handbackNews, handbackDue, handbackHostRunModel };
+  module.exports = { HANDBACK_LEAD, HANDBACK_REASON, handbackReasonText, EDITED_TITLE, EDITED_SUBLINE, editedRows, HOSTFILE_TITLE, HOSTFILE_SUBLINE, HOSTFILE_EMPTY, HOSTFILE_KIND_TEXT, hostFileKindText, hostFileRows, HANDBACK_TITLE, HANDBACK_GROUP_OVER, handbackClassText, handbackCountText, handbackEmptyText, handbackAlreadyText, handbackChangedText, handbackWindowText, handbackFooter, handbackRows, handbackNoteIds, handbackNoteText, handbackPending, handbackSidebarText, handbackKeptText, hostRunCountText, handbackSelect, handbackProfileSel, handbackSessionNotes, handbackSessionText, handbackNews, handbackDue, handbackHostRunModel };
 }

@@ -1041,7 +1041,7 @@ test("a workspace change repaints the account line after the cards re-select (M1
   const calls = pg.calls;
   Object.assign(pg.ctx, {
     renderTierPick: () => calls.push(["renderTierPick"]),
-    hideSpawnNotShared: () => {}, updateTierExplain: () => {}, paintSpawnWsCheck: () => {}, syncSpawnGate: () => {},
+    hideSpawnNotShared: () => {}, updateTierExplain: () => {}, paintSpawnWsCheck: () => {}, paintRuntimeWarn: () => {}, syncSpawnGate: () => {},
   });
   vm.runInContext(appFnSrc("onSpawnCwdChanged") + "\n" + appFnSrc("setSpawnWsCheck"), pg.ctx);
   for (const code of ["onSpawnCwdChanged()", "setSpawnWsCheck(null)"]) {

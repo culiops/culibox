@@ -301,9 +301,91 @@ test("renderPfNotHome: a merge-on profile still shows 'could not be read' when t
   assert.match(text[1], /git said no/, "the error row is not hidden by the merge row");
 });
 
+// #424: the editor's not-home block is the phone's home for this state (the desktop modal draws it too), so it carries the action.
+for (const [label, phone] of [["phone", true], ["desktop modal", false]]) {
+  test("renderPfNotHome (" + label + "): a bringable not-home branch gets one Bring work home now that starts this project's return (#424)", () => {
+    const view = { name: "pro<j>", not_home: { at: "2026-12-09T10:00:00Z", branches: [{ branch: "a", reason: "deferred" }, { branch: "b", reason: "not-ff" }] } };
+    const calls = [];
+    const g = Object.assign({ profiles: [view], handbackCountText: () => "", openHandback: () => {}, handbackProfileSel: () => ({}), mobileActive: () => phone,
+      cameHomeBringHome: (...a) => calls.push(a) }, wh);
+    const { fn, $ } = harness(["renderPfNotHome"], g);
+    fn.renderPfNotHome("pro<j>");
+    const acts = [];
+    const walk = (n) => { if (n && n.children) { if (/\bpf-nh-act\b/.test(n.className || "")) acts.push(n); n.children.forEach(walk); } };
+    walk($("pf-nothome"));
+    assert.strictEqual(acts.length, 1);
+    const b = acts[0];
+    assert.strictEqual(b.tag, "button");
+    assert.strictEqual(b.textContent, "Bring work home now");
+    for (const c of ["btn", "btn-sm"]) assert.ok(new RegExp("\\b" + c + "\\b").test(b.className), c);
+    b.onclick();
+    assert.deepStrictEqual(calls, [["pro<j>", b]]);
+  });
+}
+
+test("renderPfNotHome: no button when no branch is one a plain return can bring (a typed command or nothing), or when there is no branch (#424)", () => {
+  const mk = (branches) => ({ name: "p", not_home: { at: "2026-12-09T10:00:00Z", branches, error: branches.length ? undefined : "git said no" } });
+  for (const branches of [[{ branch: "a", reason: "not-ff" }], [{ branch: "a", reason: "too-large" }], []]) {
+    const g = Object.assign({ profiles: [mk(branches)], handbackCountText: () => "", openHandback: () => {}, handbackProfileSel: () => ({}), cameHomeBringHome() {} }, wh);
+    const { fn, $ } = harness(["renderPfNotHome"], g);
+    fn.renderPfNotHome("p");
+    const acts = [];
+    const walk = (n) => { if (n && n.children) { if (/\bpf-nh-act\b/.test(n.className || "")) acts.push(n); n.children.forEach(walk); } };
+    walk($("pf-nothome"));
+    assert.strictEqual(acts.length, 0, JSON.stringify(branches));
+  }
+});
+
+// #424: the editor's flagged button is drawn at every width, and a refused merge's row has the Review link to its panel.
+for (const [label, phone] of [["phone", true], ["desktop modal", false]]) {
+  test("renderPfNotHome (" + label + "): the flagged button is there and opens the project's review panel (#424)", () => {
+    const view = { name: "p", clone_of: "/r", flagged: 2 };
+    const opened = [];
+    const g = Object.assign({ profiles: [view], handbackCountText: (n) => n + " files flagged for your review", openHandback: (sel) => opened.push(sel),
+      handbackProfileSel: (v) => ({ cloneOf: v.clone_of }), mobileActive: () => phone }, wh);
+    const { fn, $ } = harness(["renderPfNotHome"], g);
+    fn.renderPfNotHome("p");
+    const btns = [];
+    const walk = (n) => { if (n && n.children) { if (/\bpf-flagged\b/.test(n.className || "")) btns.push(n); n.children.forEach(walk); } };
+    walk($("pf-nothome"));
+    assert.strictEqual(btns.length, 1);
+    assert.strictEqual(btns[0].textContent, "2 files flagged for your review");
+    btns[0].onclick();
+    assert.deepStrictEqual(opened, [{ cloneOf: "/r" }]);
+  });
+
+  test("renderPfNotHome (" + label + "): a merge refused for flagged / guarded / filter gets a Review link to that panel; other reasons and merges get none (#424)", () => {
+    const evil = '<img src=x onerror=1>"';
+    const mk = (merge) => ({ name: "p", clone_of: "/r", merge_home: true, not_home: { at: "2026-12-09T10:00:00Z", merge } });
+    const run = (merge) => {
+      const links = [];
+      const safetyHomeLink = (lab, state, ctx, opts) => { const b = new Node("button", { createElement: () => null }); b.textContent = lab; b.className = "btn btn-ghost btn-sm safety-home " + ((opts && opts.cls) || ""); links.push({ lab, state, ctx, b }); return b; };
+      const g = Object.assign({ profiles: [mk(merge)], handbackCountText: () => "", openHandback: () => {}, handbackProfileSel: (v) => ({ cloneOf: v.clone_of }), mobileActive: () => phone, safetyHomeLink }, wh);
+      const { fn, $ } = harness(["renderPfNotHome"], g);
+      fn.renderPfNotHome("p");
+      return { links, $ };
+    };
+    const base = { at: "t", branch: evil, to: "c1", merged: false, paths: ["x"] };
+    const fl = run(Object.assign({ reason: "flagged" }, base));
+    assert.deepStrictEqual(fl.links.map((l) => [l.lab, l.state]), [["Review", "flagged"]]);
+    assert.deepStrictEqual(JSON.parse(JSON.stringify(fl.links[0].ctx)), { sel: { cloneOf: "/r" } });
+    const mergeRow = fl.$("pf-nothome").children[0];
+    assert.ok(/\bpf-nh-merge\b/.test(mergeRow.className) && mergeRow.children.includes(fl.links[0].b), "in the merge row");
+    assert.match(fl.links[0].b.className, /\bpf-nh-home\b/);
+    for (const reason of ["guarded", "filter"]) {
+      const r = run(Object.assign({ reason }, base));
+      assert.deepStrictEqual(r.links.map((l) => [l.lab, l.state]), [["Review", "hostrun"]], reason);
+      assert.deepStrictEqual(JSON.parse(JSON.stringify(r.links[0].ctx)), { profile: "p", branch: evil, of: "/r" }, "the branch is data");
+      assert.ok(r.$("pf-nothome").children[0].textContent.includes("box/" + evil), "and text in the row");
+    }
+    for (const reason of ["dirty", "diverged", "moved", "failed", "detached"]) assert.strictEqual(run(Object.assign({ reason }, base)).links.length, 0, reason);
+    assert.strictEqual(run({ at: "t", branch: "main", merged: true, commits: 1 }).links.length, 0);
+  });
+}
+
 test("renderPfNotHome: the last-merge line has a break opportunity after every slash and its text is unchanged (#370)", () => {
   const view = { name: "p", merge_home: true, not_home: { at: "2026-11-25T10:00:00Z", merge: { branch: "main", to: "c1", reason: "guarded", paths: ["docs/handover/deep/CLAUDE.md"] } } };
-  const g = Object.assign({ profiles: [view], handbackCountText: () => "", openHandback: () => {}, handbackProfileSel: () => ({}) }, wh);
+  const g = Object.assign({ profiles: [view], handbackCountText: () => "", openHandback: () => {}, handbackProfileSel: () => ({}), safetyHomeLink: () => ({ tag: "button" }) }, wh);
   const { fn, $ } = harness(["renderPfNotHome"], g);
   fn.renderPfNotHome("p");
   const detail = $("pf-nothome").children[0].children[1];
