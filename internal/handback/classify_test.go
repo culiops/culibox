@@ -283,6 +283,7 @@ func TestEditedScript(t *testing.T) {
 	sh2 := []byte("#!/bin/sh\necho changed\n")
 	crlf := []byte("#!/bin/sh\r\necho hi\r\n")
 	elf := elfHead(binary.LittleEndian, 2)
+	zip := append([]byte("PK\x03\x04"), make([]byte, 60)...)
 	const x = fs.FileMode(0o755)
 	tests := []struct {
 		name     string
@@ -312,6 +313,8 @@ func TestEditedScript(t *testing.T) {
 		{"base not a script", "run.sh", x, []byte("hello\n"), x, sh, false},
 		{"new not a script", "run.sh", x, sh, x, []byte("hello\n"), false},
 		{"empty heads", "run.sh", x, nil, x, nil, false},
+		{"new zip under a .sh name", "run.sh", x, sh, x, zip, false},
+		{"base zip under a .sh name", "run.sh", x, zip, x, sh, false},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
