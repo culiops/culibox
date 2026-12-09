@@ -1302,3 +1302,25 @@ func TestCameHomeDeleteRefusesALinkedBoxFolder(t *testing.T) {
 		t.Fatal("a ref was deleted")
 	}
 }
+
+// #424: Came home and `clone fetch` print the same review command, built by
+// one helper: the repo path and the base..ref range each quoted once.
+func TestReviewCommandOneFormat(t *testing.T) {
+	got := reviewCommand("/r it", "main", "box/x")
+	want := "git -C " + shellQuote("/r it") + " log -p " + shellQuote("main..box/x")
+	if got != want {
+		t.Errorf("reviewCommand = %q, want %q", got, want)
+	}
+	if !strings.HasPrefix(got, "git -C ") {
+		t.Errorf("reviewCommand = %q, want a git -C command", got)
+	}
+	// A ref with a shell metacharacter is quoted in the range, not left bare.
+	if g := reviewCommand("/r", "main", "box/a b"); g != "git -C /r log -p "+shellQuote("main..box/a b") {
+		t.Errorf("reviewCommand with a space = %q", g)
+	}
+	// A repo path with a single quote and a dollar sign: the quote is closed, escaped and reopened, and the $ stays inside quotes
+	// (no expansion). Written out literally so the test does not lean on shellQuote itself.
+	if g, w := reviewCommand("/r/it's $HOME", "main", "box/x"), `git -C '/r/it'\''s $HOME' log -p main..box/x`; g != w {
+		t.Errorf("reviewCommand with ' and $ = %q, want %q", g, w)
+	}
+}

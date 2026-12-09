@@ -628,11 +628,11 @@ test("End all confirm (#424): one clone not home gets one Open Branches link; se
   global.document = doc;
   try {
     const one = B.stoppedEndAllOpts(2, [{ name: "api", line: "1 branch not home", profile: "p1" }]);
-    assert.deepStrictEqual(one.extra.map((l) => l.textContent), ["Open Branches"]);
+    assert.deepStrictEqual(one.tail.map((l) => l.textContent), ["Open Branches"]);
     const two = B.stoppedEndAllOpts(3, [{ name: "api", line: "1 branch not home", profile: "p1" }, { name: "we<b>b", line: "2 files not committed", profile: "p2" }]);
-    assert.deepStrictEqual(two.extra.map((l) => l.textContent), ["Open api Branches", "Open we<b>b Branches"]);
-    assert.ok(two.extra.every((l) => l.children.length === 0), "a name is text, never an element");
-    assert.ok(!("extra" in B.stoppedEndAllOpts(2, [])), "no clone not home: no link");
+    assert.deepStrictEqual(two.tail.map((l) => l.textContent), ["Open api Branches", "Open we<b>b Branches"]);
+    assert.ok(two.tail.every((l) => l.children.length === 0), "a name is text, never an element");
+    assert.ok(!("tail" in B.stoppedEndAllOpts(2, [])), "no clone not home: no link");
   } finally { delete global.document; }
 });
 
@@ -640,13 +640,13 @@ test("End all confirm (#424): each link opens its own clone's project and closes
   const doc = {};
   doc.createElement = (t) => new EvNode(t, doc);
   const closed = [];
-  doc.getElementById = (id) => (id === "ask-modal" ? { close: (v) => closed.push(v) } : null);
+  doc.getElementById = (id) => (id === "ask-modal" ? { open: true, addEventListener(t, fn) { this.fn = fn; }, close(v) { closed.push(v); setImmediate(() => this.fn()); } } : null);
   global.document = doc;
   const opened = [];
   Object.assign(global, { openSettings() {}, pfvOnPage: () => false, pfvSwitch: async () => true, pfvSetTab: () => true, editProfile: async (p) => { opened.push(p); return true; } });
   try {
     const o = B.stoppedEndAllOpts(3, [{ name: "a", line: "x", profile: "p1" }, { name: "b", line: "y", profile: "p2" }]);
-    o.extra[1].onclick({ stopPropagation() {} });
+    o.tail[1].onclick({ stopPropagation() {} });
     await new Promise((r) => setImmediate(r));
     assert.deepStrictEqual(closed, ["cancel"]);
     assert.deepStrictEqual(opened, ["p2"]);

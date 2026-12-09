@@ -1658,7 +1658,9 @@
   .ac-cell + .ac-cell { border-left: 1px solid var(--line); }
   .ac-home { margin-top: var(--sp-2); }
   /* The Cloned from line's not-home link (#424): a kit ghost button that reads as the text line it replaced, so it wraps in the value column. */
-  .ac-kvs .ac-nh { display: inline; height: auto; min-height: 0; padding: 0; border: 0; text-align: left; justify-content: flex-start; white-space: normal; overflow-wrap: anywhere; }
+  .ac-kvs .ac-nh { display: inline; height: auto; min-height: 0; padding: 0; border: 0; text-align: left; justify-content: flex-start; white-space: normal; overflow-wrap: anywhere;
+    color: var(--fg); font-weight: var(--w-semibold); }
+  .ac-kvs .ac-nh:hover { color: var(--fg); }
   /* #388: the hosts the proxy refused, under the four cells. A row is the host, its count and Allow…; the confirm hangs under its
      row inline (no modal), the keyboard starts on Cancel. */
   .ac-refused { display: flex; flex-direction: column; gap: var(--sp-1); padding: var(--sp-3) var(--sp-4); border-top: 1px solid var(--line); min-width: 0; }
@@ -3898,6 +3900,9 @@
   #page-host > #settings-modal.as-page #pfv .pfv-rows { display: grid; gap: 10px; }
   #page-host > #settings-modal.as-page #pfv .pfv-row { display: grid; grid-template-columns: 72px minmax(0, 1fr) 196px; column-gap: 16px; align-items: start; }
   #page-host > #settings-modal.as-page #pfv .pfv-row > .pfv-rmbtn { grid-column: 4; grid-row: 1; }
+  /* The Branches and Flagged rows (#424) can be the first row under a block's own lines (the Folder block's red copy-location text):
+     the grid's 10px gap only separates rows from each other, so that first row gets the same 10px above it. */
+  #page-host > #settings-modal.as-page #pfv .pfv-rows > .pfv-home-row:first-child { margin-top: 10px; }
   #page-host > #settings-modal.as-page #pfv .pfv-k { font-size: var(--t-sm); line-height: var(--lh-sm); color: var(--muted); }
   /* The kind column is 72px: a 14px glyph, 6px, and the longest word (Domain, GitHub). A kind word with no glyph is indented the glyph's 20px, so every
      word in the card starts on one line (#168 G1). The glyph is drawn only from a row's declared kindId. */

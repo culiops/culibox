@@ -450,7 +450,8 @@ function pfvDrawRow(r, known, err, o) {
   // in o): the project is not saved as Box, so saving the domain also makes New session open on Box, and the line says that.
   const off = o && typeof o.off === "boolean" ? o.off : r.off === true;
   const needsBox = (o && o.needsBox === true) || r.needsBox === true;
-  const row = pfvMk("div", off ? "pfv-row pfv-off" : "pfv-row");
+  // The Merge row (#424) is a Folder-block row like Branches: pfv-home-row gives it the same first-row spacing (desktop.css).
+  const row = pfvMk("div", (off ? "pfv-row pfv-off" : "pfv-row") + (r.kind === "Merge" ? " pfv-home-row" : ""));
   // The old-style AWS setting is an AWS row named for what it is (the kind column is 72px, 52px in a narrow container: "Old-style AWS" would wrap
   // in three lines); the binding's own label is its sub-line.
   const old = r.kind === "Old-style AWS";
@@ -495,7 +496,7 @@ function pfvDrawRow(r, known, err, o) {
 // pfvDrawBranches: the branches that did not come home, today's chip and per-branch
 // rows (amber, as the old list and form paint them) inside the Folder block.
 function pfvDrawBranches(notHome, rows) {
-  const row = pfvMk("div", "pfv-row");
+  const row = pfvMk("div", "pfv-row pfv-home-row");
   row.append(pfvMk("span", "pfv-k", "Branches"));
   const box = pfvMk("div", "pfv-nhome");
   const chip = pfvMk("span", "pfv-nh-chip", notHome.label);
@@ -529,7 +530,7 @@ function pfvDrawBranches(notHome, rows) {
 
 // pfvDrawFlagged: "N files flagged for your review" (#346), a link that opens the review panel for this profile.
 function pfvDrawFlagged(f) {
-  const row = pfvMk("div", "pfv-row");
+  const row = pfvMk("div", "pfv-row pfv-home-row");
   row.append(pfvMk("span", "pfv-k", "Flagged"));
   const link = pfvDrawLink(f.text, "pfv-flagged");
   link.onclick = () => openHandback(f.sel);

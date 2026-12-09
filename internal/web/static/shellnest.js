@@ -92,7 +92,8 @@ function killDialogOpts(name, id, n, more) {
   const notHome = (more && more.notHome) || "";
   if (notHome) {
     opts.notes = [notHomeNote(notHome)];
-    opts.extra = [notHomeAskLink("Open Branches", more.profile)];
+    const link = notHomeAskLink("Open Branches", more.profile);
+    if (link) opts.tail = [link];
   }
   return opts;
 }
@@ -124,9 +125,11 @@ function notHomeNote(line) {
 
 // notHomeAskLink: the link an ask dialog carries to a project's Branches (#424): safetyhome.js's button, which closes the ask with
 // "cancel" (it ends nothing) and then opens the home. In the page safetyHomeLink is a global; node tests get it from the module.
-// Also the stopped banner's End all (stoppedbanner.js).
+// Also the stopped banner's End all (stoppedbanner.js). null when safetyhome.js did not load (no global, and no `require` in a browser):
+// the dialog then has its note and no link, never a throw.
 function notHomeAskLink(label, profile, title) {
-  const mk = typeof safetyHomeLink === "function" ? safetyHomeLink : require("./safetyhome.js").safetyHomeLink;
+  const mk = typeof safetyHomeLink === "function" ? safetyHomeLink : typeof module !== "undefined" && module.exports ? require("./safetyhome.js").safetyHomeLink : null;
+  if (!mk) return null;
   return mk(label, "nothome", { profile }, { inAsk: true, title: title || "Close this question and open the project's Branches" });
 }
 
@@ -159,7 +162,8 @@ function killDialogDeskOpts(name, id, shellNames, cwd, more) {
     cls: "end",
   };
   const homeNote = notHome ? [notHomeNote(notHome)] : null;
-  if (homeNote) opts.extra = [notHomeAskLink("Open Branches", more.profile)];
+  const homeLink = homeNote ? notHomeAskLink("Open Branches", more.profile) : null;
+  if (homeLink) opts.tail = [homeLink];
   if (!(n > 0)) {
     if (homeNote) notes.push(homeNote);
     return opts;

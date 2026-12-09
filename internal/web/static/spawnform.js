@@ -619,7 +619,7 @@ const SPAWN_VM_SEES_HELP = "The list offers only folders the box VM can see.";
 // it did not load (or a test without it, which has no require either) still gets the plain sentence instead of a throw.
 function spawnVMWords(path, state) {
   if (typeof vmNotSharedText === "function") return vmNotSharedText(path, state);
-  if (typeof require === "function") return require("./vmfolders.js").vmNotSharedText(path, state);
+  if (typeof exports === "object" && exports !== null) return require("./vmfolders.js").vmNotSharedText(path, state);
   return String(path == null ? "" : path) + " is not shared with the box VM";
 }
 
