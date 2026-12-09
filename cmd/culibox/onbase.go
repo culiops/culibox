@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"time"
 
@@ -41,15 +42,19 @@ type onBaseJob struct {
 type onBaseJobs struct {
 	// check decides one tip; an error means "not decided" and is never cached.
 	check func(ctx context.Context, of, base, tip string) (clone.OnBase, error)
+	// bound is how long one job may run (onBaseJobBound; tests shorten it).
+	bound time.Duration
 
 	mu    sync.Mutex
 	cache map[onBaseKey]clone.OnBase
+	order []onBaseKey           // cache keys, oldest first
 	jobs  map[string]*onBaseJob // by of
 }
 
 func newOnBaseJobs() *onBaseJobs {
 	return &onBaseJobs{
 		check: defaultOnBaseCheck,
+		bound: onBaseJobBound,
 		cache: map[onBaseKey]clone.OnBase{},
 		jobs:  map[string]*onBaseJob{},
 	}
@@ -63,13 +68,15 @@ func defaultOnBaseCheck(ctx context.Context, of, base, tip string) (clone.OnBase
 	return clone.BranchOnBase(ctx, g, of, base, tip, clone.OnBaseLimits{})
 }
 
-// store caches one decided verdict. j.mu is held.
+// store caches one decided verdict; a full cache drops its oldest answer
+// first. j.mu is held.
 func (j *onBaseJobs) store(k onBaseKey, v clone.OnBase) {
-	if _, ok := j.cache[k]; !ok && len(j.cache) >= onBaseCacheMax {
-		for old := range j.cache {
-			delete(j.cache, old)
-			break
+	if _, ok := j.cache[k]; !ok {
+		if len(j.cache) >= onBaseCacheMax {
+			delete(j.cache, j.order[0])
+			j.order = j.order[1:]
 		}
+		j.order = append(j.order, k)
 	}
 	j.cache[k] = v
 }
@@ -79,7 +86,8 @@ func (j *onBaseJobs) store(k onBaseKey, v clone.OnBase) {
 // job per repo (onBaseWorkers at a time, bounded by onBaseJobBound, not tied to
 // ctx); Verdicts waits for that job up to wait or until ctx ends, then reports
 // what the cache holds. A check that failed is not cached, so a later call tries
-// it again; OnBaseTooLarge is a decision and is kept.
+// it again; OnBaseTooLarge is a decision and is kept, as is the verdict of a
+// check that ran the whole job bound by itself.
 func (j *onBaseJobs) Verdicts(ctx context.Context, of, baseSha string, tips map[string]string, wait time.Duration) (map[string]clone.OnBase, int) {
 	j.mu.Lock()
 	var missing []onBaseKey
@@ -119,32 +127,12 @@ func (j *onBaseJobs) Verdicts(ctx context.Context, of, baseSha string, tips map[
 	return done, pending
 }
 
-// Verdict returns one key's verdict from the cache, or checks it now under ctx
-// and keeps the answer. The delete path does not need it (merged branches only).
-func (j *onBaseJobs) Verdict(ctx context.Context, of, baseSha, tip string) (clone.OnBase, error) {
-	k := onBaseKey{of, baseSha, tip}
-	j.mu.Lock()
-	v, ok := j.cache[k]
-	j.mu.Unlock()
-	if ok {
-		return v, nil
-	}
-	v, err := j.check(ctx, of, baseSha, tip)
-	if err != nil {
-		return clone.OnBaseWaiting, err
-	}
-	j.mu.Lock()
-	j.store(k, v)
-	j.mu.Unlock()
-	return v, nil
-}
-
 // enqueue adds keys the repo's job has not queued yet, starting the job when
 // none runs, and returns the job. j.mu is held.
 func (j *onBaseJobs) enqueue(of string, keys []onBaseKey) *onBaseJob {
 	job := j.jobs[of]
 	if job == nil {
-		ctx, cancel := context.WithTimeout(context.Background(), onBaseJobBound)
+		ctx, cancel := context.WithTimeout(context.Background(), j.bound)
 		job = &onBaseJob{queued: map[onBaseKey]bool{}, done: make(chan struct{}), ctx: ctx, cancel: cancel}
 		j.jobs[of] = job
 	}
@@ -183,13 +171,21 @@ func (j *onBaseJobs) work(of string, job *onBaseJob) {
 		job.busy++
 		j.mu.Unlock()
 
+		start := time.Now()
 		v, err := j.check(job.ctx, k.of, k.base, k.tip)
+		ran := time.Since(start)
 
 		j.mu.Lock()
 		job.busy--
 		delete(job.queued, k)
-		if err == nil {
+		switch {
+		case err == nil:
 			j.store(k, v)
+		case errors.Is(job.ctx.Err(), context.DeadlineExceeded) && ran >= j.bound-j.bound/4:
+			// This check alone used the whole bound (it started within the
+			// first quarter of it): the branch is too large, a decision.
+			// A check that started late and was cut stays undecided.
+			j.store(k, clone.OnBaseTooLarge)
 		}
 		j.mu.Unlock()
 	}

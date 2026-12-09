@@ -12,6 +12,17 @@ import (
 	"github.com/culiops/culibox/internal/clone"
 )
 
+// obGate is a channel closed once, by the test or by its cleanup, so a failing
+// test never leaves checks blocked.
+func obGate(t *testing.T) (ch chan struct{}, open func()) {
+	t.Helper()
+	ch = make(chan struct{})
+	var once sync.Once
+	open = func() { once.Do(func() { close(ch) }) }
+	t.Cleanup(open)
+	return ch, open
+}
+
 // obTips returns n branch names mapped to distinct tips.
 func obTips(n int) map[string]string {
 	m := map[string]string{}
@@ -22,7 +33,7 @@ func obTips(n int) map[string]string {
 }
 
 func TestOnBaseJobsWaitThenFinishInBackground(t *testing.T) {
-	release := make(chan struct{})
+	release, openRelease := obGate(t)
 	var calls atomic.Int32
 	j := newOnBaseJobs()
 	j.check = func(ctx context.Context, of, base, tip string) (clone.OnBase, error) {
@@ -35,7 +46,7 @@ func TestOnBaseJobsWaitThenFinishInBackground(t *testing.T) {
 	if pending != 2 || len(done) != 0 {
 		t.Fatalf("while blocked: done=%v pending=%d, want none decided and 2 pending", done, pending)
 	}
-	close(release)
+	openRelease()
 	done, pending = j.Verdicts(context.Background(), "/r", "base", tips, 5*time.Second)
 	if pending != 0 || len(done) != 2 || done["b0"] != clone.OnBaseSame || done["b1"] != clone.OnBaseSame {
 		t.Fatalf("after release: done=%v pending=%d, want both decided", done, pending)
@@ -46,8 +57,7 @@ func TestOnBaseJobsWaitThenFinishInBackground(t *testing.T) {
 }
 
 func TestOnBaseJobsStopsWaitingWhenCtxEnds(t *testing.T) {
-	release := make(chan struct{})
-	defer close(release)
+	release, _ := obGate(t)
 	j := newOnBaseJobs()
 	j.check = func(ctx context.Context, of, base, tip string) (clone.OnBase, error) {
 		<-release
@@ -63,7 +73,7 @@ func TestOnBaseJobsStopsWaitingWhenCtxEnds(t *testing.T) {
 }
 
 func TestOnBaseJobsSingleFlight(t *testing.T) {
-	release := make(chan struct{})
+	release, openRelease := obGate(t)
 	var mu sync.Mutex
 	calls := map[string]int{}
 	j := newOnBaseJobs()
@@ -75,7 +85,7 @@ func TestOnBaseJobsSingleFlight(t *testing.T) {
 		return clone.OnBaseSame, nil
 	}
 	tips := obTips(3)
-	time.AfterFunc(40*time.Millisecond, func() { close(release) })
+	time.AfterFunc(40*time.Millisecond, func() { openRelease() })
 	var wg sync.WaitGroup
 	for i := 0; i < 2; i++ {
 		wg.Add(1)
@@ -177,7 +187,7 @@ func TestOnBaseJobsCacheBound(t *testing.T) {
 }
 
 func TestOnBaseJobsAtMostFourWorkers(t *testing.T) {
-	release := make(chan struct{})
+	release, openRelease := obGate(t)
 	started := make(chan struct{}, 20)
 	var inflight, maxSeen atomic.Int32
 	j := newOnBaseJobs()
@@ -212,7 +222,7 @@ func TestOnBaseJobsAtMostFourWorkers(t *testing.T) {
 		t.Fatal("a fifth check started while four were blocked")
 	case <-time.After(50 * time.Millisecond):
 	}
-	close(release)
+	openRelease()
 	done, pending := j.Verdicts(context.Background(), "/r", "base", tips, 10*time.Second)
 	if pending != 0 || len(done) != 10 {
 		t.Fatalf("done=%d pending=%d, want all 10 decided", len(done), pending)
@@ -223,7 +233,7 @@ func TestOnBaseJobsAtMostFourWorkers(t *testing.T) {
 }
 
 func TestOnBaseJobsLateKeysJoinRunningJob(t *testing.T) {
-	release := make(chan struct{})
+	release, openRelease := obGate(t)
 	var calls atomic.Int32
 	j := newOnBaseJobs()
 	j.check = func(ctx context.Context, of, base, tip string) (clone.OnBase, error) {
@@ -236,7 +246,7 @@ func TestOnBaseJobsLateKeysJoinRunningJob(t *testing.T) {
 	if _, p := j.Verdicts(context.Background(), "/r", "base", first, 10*time.Millisecond); p != 1 {
 		t.Fatalf("pending %d, want 1", p)
 	}
-	time.AfterFunc(30*time.Millisecond, func() { close(release) })
+	time.AfterFunc(30*time.Millisecond, func() { openRelease() })
 	done, pending := j.Verdicts(context.Background(), "/r", "base", both, 10*time.Second)
 	if pending != 0 || len(done) != 2 {
 		t.Fatalf("done=%v pending=%d, want both decided", done, pending)
@@ -246,20 +256,76 @@ func TestOnBaseJobsLateKeysJoinRunningJob(t *testing.T) {
 	}
 }
 
-func TestOnBaseJobsVerdictSingle(t *testing.T) {
+func TestOnBaseJobsCheckOverTheBoundIsTooLarge(t *testing.T) {
 	var calls atomic.Int32
 	j := newOnBaseJobs()
+	j.bound = 300 * time.Millisecond
 	j.check = func(ctx context.Context, of, base, tip string) (clone.OnBase, error) {
 		calls.Add(1)
-		return clone.OnBaseSame, nil
+		<-ctx.Done() // a hopeless branch: runs until the job bound cuts it
+		return clone.OnBaseWaiting, ctx.Err()
 	}
-	for i := 0; i < 2; i++ {
-		v, err := j.Verdict(context.Background(), "/r", "base", "tip")
-		if err != nil || v != clone.OnBaseSame {
-			t.Fatalf("Verdict = %v, %v", v, err)
-		}
+	tips := obTips(1)
+	done, pending := j.Verdicts(context.Background(), "/r", "base", tips, 10*time.Second)
+	if pending != 0 || done["b0"] != clone.OnBaseTooLarge {
+		t.Fatalf("first call: done=%v pending=%d, want decided too large", done, pending)
+	}
+	done, pending = j.Verdicts(context.Background(), "/r", "base", tips, 10*time.Second)
+	if pending != 0 || done["b0"] != clone.OnBaseTooLarge {
+		t.Fatalf("second call: done=%v pending=%d, want decided too large", done, pending)
 	}
 	if n := calls.Load(); n != 1 {
-		t.Fatalf("check called %d times, want 1", n)
+		t.Fatalf("check called %d times, want 1 (too large is kept)", n)
+	}
+}
+
+func TestOnBaseJobsLateKeyCutByDeadlineIsNotCached(t *testing.T) {
+	var calls atomic.Int32
+	j := newOnBaseJobs()
+	j.bound = 300 * time.Millisecond
+	j.check = func(ctx context.Context, of, base, tip string) (clone.OnBase, error) {
+		switch n := calls.Add(1); {
+		case n <= int32(onBaseWorkers):
+			// the first four finish well inside the bound, the fifth starts
+			// after them and is cut by the deadline
+			select {
+			case <-time.After(180 * time.Millisecond):
+			case <-ctx.Done():
+			}
+			return clone.OnBaseSame, nil
+		case n == int32(onBaseWorkers)+1:
+			<-ctx.Done()
+			return clone.OnBaseWaiting, ctx.Err()
+		default:
+			return clone.OnBaseSame, nil
+		}
+	}
+	tips := obTips(onBaseWorkers + 1)
+	done, pending := j.Verdicts(context.Background(), "/r", "base", tips, 10*time.Second)
+	if pending != 1 || len(done) != onBaseWorkers {
+		t.Fatalf("first call: done=%d pending=%d, want %d decided and the late key undecided", len(done), pending, onBaseWorkers)
+	}
+	done, pending = j.Verdicts(context.Background(), "/r", "base", tips, 10*time.Second)
+	if pending != 0 || len(done) != onBaseWorkers+1 {
+		t.Fatalf("second call: done=%d pending=%d, want all decided", len(done), pending)
+	}
+	if n := calls.Load(); n != int32(onBaseWorkers)+2 {
+		t.Fatalf("check called %d times, want %d (the late key retried once)", n, onBaseWorkers+2)
+	}
+}
+
+func TestOnBaseJobsCacheDropsOldestFirst(t *testing.T) {
+	j := newOnBaseJobs()
+	j.mu.Lock()
+	for i := 0; i < onBaseCacheMax+3; i++ {
+		j.store(onBaseKey{"/r", "base", fmt.Sprintf("%040x", i)}, clone.OnBaseSame)
+	}
+	_, first := j.cache[onBaseKey{"/r", "base", fmt.Sprintf("%040x", 2)}]
+	_, third := j.cache[onBaseKey{"/r", "base", fmt.Sprintf("%040x", 3)}]
+	_, last := j.cache[onBaseKey{"/r", "base", fmt.Sprintf("%040x", onBaseCacheMax+2)}]
+	n := len(j.cache)
+	j.mu.Unlock()
+	if n != onBaseCacheMax || first || !third || !last {
+		t.Fatalf("len=%d oldest-dropped=%v 4th-kept=%v newest-kept=%v, want the 3 oldest gone and the rest kept", n, !first, third, last)
 	}
 }
