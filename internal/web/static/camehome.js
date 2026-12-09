@@ -1,20 +1,19 @@
 "use strict";
 
 // "Came home" on the profile page (desktop only: the page itself is): the box/* branches in a private
-// copy's repo that have commits the base lacks, each with the exact command to review it, and the
-// Bring work home action. It is a thin list: no diff viewer and no merge control (merging stays the
-// user's, or the clone_merge_home opt-in's). The model and the copy are pure; the drawing and the
+// copy's repo that have work the base lacks, each with the exact command to review it, the Bring work
+// home action, and one Delete for the box/* branches already merged into the base (#421). It is a thin
+// list: no diff viewer and no merge control (merging stays the user's, or the clone_merge_home opt-in's). The model and the copy are pure; the drawing and the
 // fetches follow (keptview.js has the same shape). Every string that came from a repo, a box or the
 // server goes on the page as a text node, never as markup: this file has no innerHTML. The only
-// commands the page offers to copy are the server's shell-quoted `review` and `prune`, and the
-// client's notHomeCommand. Top-level names are cameHome-prefixed: the page scripts share one scope.
-// Classic script: api, showToast, withPending, copyText, openHandback, refreshProfilesQuiet and the
+// commands the page offers to copy are the server's shell-quoted `review` and the client's notHomeCommand. Top-level names are cameHome-prefixed: the page scripts share one scope.
+// Classic script: api, showToast, withPending, askConfirm, copyText, openHandback, refreshProfilesQuiet and the
 // profiles list are page globals.
 
 const CAME_HOME_TITLE = "Came home";
 const CAME_HOME_RETURNING = "Bringing work home…";
 const CAME_HOME_CUT = "Showing the first 50.";
-const CAME_HOME_PRUNE_HINT = "git refuses any branch that is not merged into the branch you have checked out.";
+const CAME_HOME_MERGED_CUT = "Showing the first 500; the rest show after these are deleted.";
 const CAME_HOME_POLL_MS = 3000;
 const CAME_HOME_POLL_MAX_MS = 5 * 60 * 1000;
 
@@ -60,11 +59,78 @@ function cameHomeHostModel(hf) {
   return { text: "Runs on the host by itself: " + count, paths: paths.slice(0, CAME_HOME_HOST_PATHS), error: "" };
 }
 
+// CAME_HOME_WORKTREES_UNKNOWN: said instead of the kept sentence when the server could not read the worktrees.
+const CAME_HOME_WORKTREES_UNKNOWN = "CuliBox could not read your repo's worktrees, so nothing is offered for delete. Open the tab again.";
+
+// cameHomeCount0: a server count as a whole number, 0 when it is not a positive number.
+const cameHomeCount0 = (n) => (typeof n === "number" && n > 0 ? Math.floor(n) : 0);
+
+// cameHomeEditedModel: a branch's `edited` ({count, error?}: the scripts main already has that the box only changed, #420)
+// as {text, n, error}, or null when there is nothing to say (absent, or none and no error). An error is the server's
+// sentence and no count: a list that could not be made is not 0.
+function cameHomeEditedModel(ed) {
+  if (!ed || typeof ed !== "object") return null;
+  const error = typeof ed.error === "string" ? ed.error : "";
+  if (error) return { text: "", n: 0, error };
+  const n = cameHomeCount0(ed.count);
+  return n > 0 ? { text: cameHomePlural(n, " script edited", " scripts edited"), n, error: "" } : null;
+}
+
+// cameHomeOnBase: the model of GET's on_base (see cameHomeModel). An entry with no branch name, or a `how` this page
+// does not know, is left out.
+function cameHomeOnBase(d, base) {
+  const merged = [], same = [];
+  for (const e of Array.isArray(d.on_base) ? d.on_base : []) {
+    if (!e || typeof e !== "object" || typeof e.branch !== "string" || e.branch === "") continue;
+    if (e.how === "merged") merged.push(e);
+    else if (e.how === "same-changes") same.push(e);
+  }
+  let mergedModel = null;
+  if (merged.length) {
+    let checkedOut = 0, flagged = 0;
+    const deletable = [];
+    // With the worktree list unread every entry says checked_out, but that is not a fact the page may state.
+    const unknown = d.worktrees_unknown === true;
+    for (const e of merged) {
+      if (unknown) continue;
+      if (e.checked_out === true) checkedOut++;
+      else if (cameHomeCount0(e.flagged) > 0) flagged++;
+      else if (typeof e.tip === "string" && e.tip !== "") deletable.push({ branch: e.branch, tip: e.tip });
+    }
+    const parts = [];
+    if (checkedOut) parts.push(cameHomePlural(checkedOut, " is", " are") + " checked out");
+    if (flagged) parts.push(cameHomePlural(flagged, " has", " have") + " files flagged for review");
+    mergedModel = {
+      text: cameHomePlural(merged.length, " box/* branch is", " box/* branches are") + " merged into " + base + ".",
+      count: deletable.length,
+      deletable,
+      kept: unknown ? CAME_HOME_WORKTREES_UNKNOWN
+        : parts.length ? parts.join(" and ") + ", so " + (checkedOut + flagged === 1 ? "it is" : "they are") + " kept." : "",
+      cut: d.on_base_cut === true ? CAME_HOME_MERGED_CUT : "",
+    };
+  }
+  const tail = " the same changes on " + base + " under other commits. They stay: the box still has them and would bring them back.";
+  let sameText = "";
+  if (same.length) {
+    const n = same.length;
+    sameText = mergedModel
+      ? n + (n === 1 ? " more has" : " more have") + tail
+      : cameHomePlural(n, " box/* branch has", " box/* branches have") + tail;
+  }
+  return { merged: mergedModel, same: sameText };
+}
+
 // cameHomeModel: what the section shows, from GET /api/profiles/{name}/branches, or null when there is
 // no section (not loaded, or not a private copy).
-// rows: one per box/* branch {branch, base, ahead, review, flagged, record, name, aheadText, flaggedText, host}
-// (host: the files host tools run by themselves, {text, paths, error}, or null).
-// merged: {text, prune} for the branches already on the base, or null. empty: the line for a repo with
+// rows: one per box/* branch {branch, base, ahead, review, flagged, record, name, aheadText, flaggedText, host, edited}
+// (host: the files host tools run by themselves, {text, paths, error}, or null; edited: the scripts the box only edited,
+// {text: "3 scripts edited", n: 3, error}, or null).
+// onBase: the branches whose work is already on the base. merged: {text, count, deletable, kept, cut} or null
+// (text counts every merged branch; deletable is [{branch, tip}] of those the server may delete: not checked
+// out, nothing flagged, a tip to send; count is its length; kept names why the others stay; cut: the list
+// stopped at its bound). same: one sentence for the branches whose changes are on the base under other commits,
+// "" when none. unchecked / tooLarge: lines for branches the server could not check, which are listed as
+// waiting. empty: the line for a repo with
 // nothing waiting. error: a state the server named (no base, git failed). cut: the list stopped at its
 // bound, so the count is not complete. skipped: branches left out for a name CuliBox does not use, so the
 // list is not total (and never says "nothing waiting"). returning: a return is running. last: why the last Bring work
@@ -86,22 +152,26 @@ function cameHomeModel(d) {
       aheadText: cameHomePlural(ahead, " commit", " commits") + " not on " + base,
       flaggedText: flagged > 0 ? cameHomePlural(flagged, " file", " files") + " flagged" : "",
       host: cameHomeHostModel(b.host_files),
+      edited: cameHomeEditedModel(b.edited),
     });
   }
-  const merged = Array.isArray(d.merged) ? d.merged.filter((m) => typeof m === "string" && m !== "") : [];
   const skipped = typeof d.skipped === "number" && d.skipped > 0 ? d.skipped : 0;
   return {
     title: CAME_HOME_TITLE,
-    note: error ? "" : "box/* branches in " + d.repo + " with commits that are not on " + base + ". Review them in your repo. CuliBox does not merge them unless this project merges work home.",
+    note: error ? "" : "Work your boxes brought home that is not on " + base + " yet. Review a branch, then merge it in your repo or delete it.",
     rows,
-    merged: merged.length
-      ? { text: cameHomePlural(merged.length, " box/* branch is", " box/* branches are") + " already on " + base + ".", prune: typeof d.prune === "string" ? d.prune : "" }
-      : null,
-    empty: !error && !skipped && !rows.length ? "Nothing waiting: no box/* branch has commits that are not on " + base + "." : "",
+    onBase: cameHomeOnBase(d, base),
+    empty: !error && !skipped && !rows.length ? "Nothing waiting: no box/* branch has work that is not on " + base + "." : "",
     error,
     cut: d.cut === true ? CAME_HOME_CUT : "",
     skipped: skipped
       ? skipped + (skipped === 1 ? " box/* branch with a name CuliBox does not use is" : " box/* branches with names CuliBox does not use are") + " not listed."
+      : "",
+    unchecked: cameHomeCount0(d.unchecked) > 0
+      ? cameHomePlural(d.unchecked, " branch is", " branches are") + " still being checked against " + base + "; " + (d.unchecked === 1 ? "it is" : "they are") + " listed as waiting for now. Open the tab again in a moment."
+      : "",
+    tooLarge: cameHomeCount0(d.too_large) > 0
+      ? cameHomePlural(d.too_large, " branch is", " branches are") + " too large to check against " + base + "; " + (d.too_large === 1 ? "it is" : "they are") + " listed as waiting."
       : "",
     returning: d.returning === true ? CAME_HOME_RETURNING : "",
     last: cameHomeLastText(d.last),
@@ -154,7 +224,7 @@ function cameHomeHostLine(r, h) {
   return line;
 }
 
-// cameHomeDraw: the section for a model. hooks: onCopy(text) for the copy buttons, onReview(record)
+// cameHomeDraw: the section for a model. hooks: onCopy(text) for the copy buttons, onDelete(entries, button) for Delete, onReview(record)
 // for a row's Review link, onReviewBranch(row) for the host-files line's Review and onOpenFile(row, path) for a path
 // button. Pure drawing: no fetch here.
 function cameHomeDraw(model, hooks) {
@@ -169,31 +239,45 @@ function cameHomeDraw(model, hooks) {
     const text = cameHomeMk("span", "pfv-came-line");
     text.append(cameHomeMk("span", "pfv-came-name", r.name), cameHomeMk("span", "pfv-came-meta", r.aheadText));
     if (r.flaggedText) text.append(cameHomeMk("span", "pfv-came-flag", r.flaggedText));
+    if (r.edited && r.edited.text) text.append(cameHomeBtn(r.edited.text, "pfv-link pfv-came-edited", "Review the " + cameHomePlural(r.edited.n, " script", " scripts") + " " + r.name + " edited", () => h.onReviewBranch && h.onReviewBranch(r)));
     const acts = cameHomeMk("span", "pfv-came-acts");
     if (r.record) acts.append(cameHomeBtn("Review", "pfv-link", "Review " + r.name, () => h.onReview && h.onReview(r.record)));
     if (r.review) acts.append(cameHomeBtn("Copy review command", "btn btn-ghost btn-sm", "Copy the review command for " + r.name, () => h.onCopy && h.onCopy(r.review)));
     line.append(text, acts);
     row.append(line);
     if (r.host) row.append(cameHomeHostLine(r, h));
+    if (r.edited && r.edited.error) {
+      const eline = cameHomeMk("div", "pfv-came-host");
+      eline.append(cameHomeMk("span", "pfv-came-host-err", r.edited.error));
+      // A row with no record has no Review link of its own: this one is its way into the panel, where the error is said again.
+      // Not when the host-run line already carries one (it opens the same panel).
+      const hostReview = r.host && !r.host.error;
+      if (!r.record && !hostReview) eline.append(cameHomeBtn("Review", "pfv-link", "Review " + r.name, () => h.onReviewBranch && h.onReviewBranch(r)));
+      row.append(eline);
+    }
     card.append(row);
   }
   if (model.empty) card.append(cameHomeMk("p", "pfv-came-msg", model.empty));
   if (model.error) card.append(cameHomeMk("p", "pfv-came-msg pfv-came-err", model.error));
-  if (model.merged) {
+  const om = model.onBase.merged;
+  if (om) {
     const m = cameHomeMk("div", "pfv-came-merged");
     const line = cameHomeMk("div", "pfv-came-main");
-    line.append(cameHomeMk("span", "pfv-came-line", model.merged.text));
-    if (model.merged.prune) {
+    line.append(cameHomeMk("span", "pfv-came-line", om.text));
+    if (om.count > 0) {
       const acts = cameHomeMk("span", "pfv-came-acts");
-      acts.append(cameHomeBtn("Copy prune command", "btn btn-ghost btn-sm", "Copy the command that removes the merged box/* branches", () => h.onCopy && h.onCopy(model.merged.prune)));
+      const del = cameHomeBtn("Delete " + om.count + "…", "btn btn-ghost btn-sm", "Delete the " + cameHomePlural(om.count, " merged box/* branch", " merged box/* branches"), null);
+      del.onclick = () => h.onDelete && h.onDelete(om.deletable, del);
+      acts.append(del);
       line.append(acts);
     }
     m.append(line);
-    if (model.merged.prune) m.append(cameHomeMk("p", "pfv-came-hint", CAME_HOME_PRUNE_HINT));
+    for (const t of [om.kept, om.cut]) if (t) m.append(cameHomeMk("p", "pfv-came-hint", t));
     card.append(m);
   }
+  if (model.onBase.same) card.append(cameHomeMk("div", "pfv-came-same", model.onBase.same));
   sec.append(card);
-  for (const s of [model.cut, model.skipped, model.returning, model.last]) if (s) sec.append(cameHomeMk("p", "pfv-came-status", s));
+  for (const s of [model.cut, model.skipped, model.unchecked, model.tooLarge, model.returning, model.last]) if (s) sec.append(cameHomeMk("p", "pfv-came-status", s));
   return sec;
 }
 
@@ -229,6 +313,7 @@ function cameHomePaint(host) {
   if (!model) return;
   host.append(cameHomeDraw(model, {
     onCopy: cameHomeCopy,
+    onDelete: (entries, btn) => cameHomeDelete(name, entries, btn),
     onReview: (record) => openHandback(record),
     // A branch with a hand-back record opens that record (its panel reads the files by record); one without
     // opens the panel at the profile and branch.
@@ -322,6 +407,48 @@ function cameHomeBringHome(name, btn) {
     if (!(cameHomeState.data && cameHomeState.data.returning) && typeof refreshProfilesQuiet === "function") refreshProfilesQuiet();
   };
   return btn ? withPending(btn, "Starting…", run) : run();
+}
+
+// cameHomeKeptText: " · 2 kept: box/x moved, box/y is checked out" for the answer's kept list, "" when none. The
+// branch is the name after box/; the reason is the server's sentence, shown as text.
+function cameHomeKeptText(kept) {
+  const list = (Array.isArray(kept) ? kept : []).filter((k) => k && typeof k.branch === "string");
+  if (!list.length) return "";
+  return " \u00b7 " + list.length + " kept: " + list.map((k) => "box/" + k.branch + (typeof k.why === "string" && k.why !== "" ? " " + k.why : "")).join(", ");
+}
+
+// cameHomeDelete: delete the merged box/* branches of a private copy ("Delete 73…"). One confirm names how many
+// and the repo; the POST carries each branch with the tip the page showed, so a branch that moved since is kept by
+// the server. After any answer, a refusal included, the list is read again.
+async function cameHomeDelete(name, entries, btn) {
+  const list = Array.isArray(entries) ? entries : [];
+  if (!list.length) return;
+  const n = list.length;
+  const what = cameHomePlural(n, " box/* branch", " box/* branches");
+  const d = cameHomeState.data;
+  const base = d && typeof d.base === "string" ? d.base : "";
+  const ok = await askConfirm({
+    title: "Delete " + what + "?",
+    body: "They are merged into " + base + ", so no work is lost. CuliBox deletes them from " + cameHomeRepo() + " and records each branch's last commit in its audit log.",
+    confirmLabel: "Delete",
+    danger: true,
+  });
+  if (!ok) return;
+  const run = async () => {
+    try {
+      const r = await api("/api/profiles/" + encodeURIComponent(name) + "/delete-branches", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ branches: list.map((e) => ({ branch: e.branch, tip: e.tip })) }),
+      });
+      const done = r && Array.isArray(r.deleted) ? r.deleted.length : 0;
+      showToast((done > 0 ? "Deleted " + cameHomePlural(done, " box/* branch", " box/* branches") : "Nothing deleted") + cameHomeKeptText(r && r.kept));
+    } catch (e) {
+      showToast("Delete failed: " + (e && e.message ? e.message : "unknown error"), { error: true });
+    }
+    await cameHomeReload(name);
+  };
+  return btn ? withPending(btn, "Deleting…", run) : run();
 }
 
 if (typeof module !== "undefined" && module.exports) {

@@ -13,7 +13,7 @@ import (
 // records still waiting for review, and marking one reviewed.
 type HandbackStore interface {
 	Pending() ([]handback.Record, error)
-	Reviewed(id string, revision int64) error
+	Reviewed(id string, revision int64, actor string) error
 }
 
 // handleHandback serves the files a boxed session handed back that the user has
@@ -21,7 +21,8 @@ type HandbackStore interface {
 //
 //	GET  /api/handback                  -> 200 {"records": [...]}, pending only
 //	POST /api/handback/{id}/reviewed    -> 204; 400 bad id or body; 404 unknown id;
-//	                                       409 scanned again since the page read it
+//	                                       409 scanned again since the page read it;
+//	                                       500 the audit row could not be written (flags stay)
 //
 // The POST body is {"revision": N}, the revision of the record as the page
 // listed it: a record that changed since may hold flags the user has not seen,
@@ -81,7 +82,7 @@ func (a *API) markReviewed(w http.ResponseWriter, r *http.Request, id string) {
 		writeErr(w, http.StatusBadRequest, "revision is required")
 		return
 	}
-	switch err := a.Handback.Reviewed(id, *body.Revision); {
+	switch err := a.Handback.Reviewed(id, *body.Revision, spawnActor(r)); {
 	case err == nil:
 		w.WriteHeader(http.StatusNoContent)
 	case errors.Is(err, handback.ErrChanged):
@@ -90,6 +91,9 @@ func (a *API) markReviewed(w http.ResponseWriter, r *http.Request, id string) {
 		writeErr(w, http.StatusBadRequest, "invalid record id")
 	case errors.Is(err, handback.ErrNotFound):
 		writeErr(w, http.StatusNotFound, "no such record")
+	case errors.Is(err, handback.ErrReviewNotRecorded):
+		log.Printf("handback: marking %q reviewed: %v", id, err)
+		writeErr(w, http.StatusInternalServerError, "Could not record the review, so the flags stay.")
 	default:
 		log.Printf("handback: marking %q reviewed: %v", id, err)
 		writeErr(w, http.StatusInternalServerError, "could not mark the record reviewed")

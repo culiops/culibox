@@ -31,6 +31,10 @@ var (
 	// since the caller read it: the caller has not seen everything in it, so
 	// nothing is cleared. Callers map it to 409.
 	ErrChanged = errors.New("handback: record changed since it was read")
+	// ErrReviewNotRecorded is returned by Reviewed when the audit row could not
+	// be written (or there is no audit sink): the record is left as it is, flags
+	// included (#420). Callers map it to 500 with a sentence the page shows.
+	ErrReviewNotRecorded = errors.New("could not record the review, so the flags stay")
 )
 
 // errUnreadable marks a regular record file that is corrupt or over the cap.
@@ -365,7 +369,15 @@ func (s Store) Pending() ([]Record, error) {
 // record changed since, it may hold flags the caller has not seen and nothing
 // is cleared (ErrChanged). A successful review bumps the revision. A well-formed id with no record is
 // ErrNotFound, a malformed id is ErrInvalidID, a corrupt record is neither.
-func (s Store) Reviewed(id string, revision int64) error {
+//
+// The review is audited (#420): after the revision check and before the write,
+// still under the lock, audit is called with the record as it stands, flags
+// included. When it fails, or is nil, nothing is cleared and the error wraps
+// ErrReviewNotRecorded: no row, no clear, for every kind of record (a record
+// holding only a note too). A record write that fails after a good row leaves
+// the flags and a row that says what was asked; the other order could clear
+// flags with no row.
+func (s Store) Reviewed(id string, revision int64, audit func(Record) error) error {
 	if !recordIDRe.MatchString(id) {
 		return ErrInvalidID
 	}
@@ -383,6 +395,12 @@ func (s Store) Reviewed(id string, revision int64) error {
 	}
 	if rec.Revision != revision {
 		return ErrChanged
+	}
+	if audit == nil {
+		return ErrReviewNotRecorded
+	}
+	if err := audit(rec); err != nil {
+		return fmt.Errorf("%w: %v", ErrReviewNotRecorded, err)
 	}
 	known := make(map[string]bool, len(rec.ReviewedFP))
 	for _, fp := range rec.ReviewedFP {

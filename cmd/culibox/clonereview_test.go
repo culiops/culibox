@@ -127,7 +127,7 @@ func newReviewFix(t *testing.T, r *reviewRepo) *reviewFix {
 	f := &reviewFix{r: r, git: &argLog{ExecGit: clone.ExecGit{Bin: r.bin}},
 		store: handback.Store{Dir: filepath.Join(t.TempDir(), "handback")}}
 	h.env.Git = f.git
-	ch := newCameHome(h, newFlaggedView(f.store))
+	ch := newCameHome(h, newFlaggedView(f.store, nil))
 	f.c = ch.review
 	return f
 }
@@ -426,7 +426,7 @@ func TestCameHomeBranchesCarryHostFiles(t *testing.T) {
 	r.boxBranch("none", map[string]string{"src/x.go": "package x\n"})
 	f := newReviewFix(t, r)
 	h := f.c.hooks
-	ch := newCameHome(h, newFlaggedView(f.store))
+	ch := newCameHome(h, newFlaggedView(f.store, nil))
 	v, err := ch.Branches(context.Background(), "cl")
 	if err != nil || v.Error != "" {
 		t.Fatalf("%v %q", err, v.Error)
@@ -452,7 +452,7 @@ func TestCameHomeBranchesHostFilesErrorIsASentence(t *testing.T) {
 	f.c.list = func(_ context.Context, _ clone.Git, _, _, base, ref string, _ clone.HostFileLimits) clone.HostFiles {
 		return clone.HostFiles{Rows: []clone.HostFile{}, Error: "cannot list the files host tools run: .mcp.json is not readable"}
 	}
-	ch := newCameHome(f.c.hooks, newFlaggedView(f.store))
+	ch := newCameHome(f.c.hooks, newFlaggedView(f.store, nil))
 	ch.review = f.c
 	v, err := ch.Branches(context.Background(), "cl")
 	if err != nil || len(v.Branches) != 1 {
@@ -645,5 +645,140 @@ func TestCloneReviewHostRunNotesCarriedFailuresStayVisible(t *testing.T) {
 	got = f.c.hostRunNotes(context.Background(), f.git, filepath.Join(t.TempDir(), "nope"), nil, []string{"a"}, nil)
 	if want := []session.HostRunNote{{Branch: "a", Failed: true}}; !slices.Equal(got, want) {
 		t.Fatalf("a carried branch, base unreadable: %+v, want %+v", got, want)
+	}
+}
+
+// scriptOn commits an executable shell script on box/<name> (or main when
+// name is "") and returns to main.
+func (r *reviewRepo) scriptOn(name, rel, body string) {
+	r.t.Helper()
+	if name != "" {
+		if r.git("branch", "--list", "box/"+name) != "" {
+			r.git("checkout", "-q", "box/"+name)
+		} else {
+			r.git("checkout", "-q", "-b", "box/"+name, "main")
+		}
+	}
+	p := filepath.Join(r.of, filepath.FromSlash(rel))
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		r.t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte(body), 0o755); err != nil {
+		r.t.Fatal(err)
+	}
+	r.git("add", "-f", "--", rel)
+	r.git("commit", "-q", "-m", "script")
+	r.git("checkout", "-q", "main")
+}
+
+func TestCloneReviewCarriesEditedScripts(t *testing.T) {
+	r := newReviewRepo(t)
+	r.scriptOn("", "scripts/x.sh", "#!/bin/sh\necho one\n")
+	r.scriptOn("b", "scripts/x.sh", "#!/bin/sh\necho two\n")
+	r.boxBranch("b", map[string]string{"src/y.go": "package y\n"})
+	f := newReviewFix(t, r)
+	v, err := f.c.Review(context.Background(), web.CloneReviewSel{Profile: "cl", Branch: "b"})
+	if err != nil || v.Error != "" {
+		t.Fatalf("%v %q", err, v.Error)
+	}
+	if v.Edited == nil || !slices.Equal(v.Edited.Rows, []string{"scripts/x.sh"}) || v.Edited.Count != 1 || v.Edited.Error != "" {
+		t.Fatalf("edited = %+v, want scripts/x.sh once", v.Edited)
+	}
+}
+
+// .husky/pre-commit runs on the host (#405) and was only edited: it is on both lists.
+func TestCloneReviewEditedHostRunFileStaysOnHostList(t *testing.T) {
+	r := newReviewRepo(t)
+	r.scriptOn("", ".husky/pre-commit", "#!/bin/sh\necho one\n")
+	r.scriptOn("b", ".husky/pre-commit", "#!/bin/sh\necho two\n")
+	f := newReviewFix(t, r)
+	v, err := f.c.Review(context.Background(), web.CloneReviewSel{Profile: "cl", Branch: "b"})
+	if err != nil || v.Error != "" {
+		t.Fatalf("%v %q", err, v.Error)
+	}
+	if got := rowPaths(v.Rows); !slices.Equal(got, []string{".husky/pre-commit"}) {
+		t.Errorf("host-run rows = %v, want .husky/pre-commit", got)
+	}
+	if v.Edited == nil || !slices.Equal(v.Edited.Rows, []string{".husky/pre-commit"}) || v.Edited.Count != 1 {
+		t.Errorf("edited = %+v, want .husky/pre-commit", v.Edited)
+	}
+}
+
+func TestCloneReviewEditedErrorIsASentence(t *testing.T) {
+	r := newReviewRepo(t)
+	r.boxBranch("b", map[string]string{"src/y.go": "package y\n", ".envrc": "export A=1\n"})
+	f := newReviewFix(t, r)
+	f.c.listEdited = func(context.Context, clone.Git, string, string, string) clone.EditedScripts {
+		return clone.EditedScripts{Paths: []string{}, Error: "could not list the edited scripts: ran out of time or was cancelled before it finished"}
+	}
+	v, err := f.c.Review(context.Background(), web.CloneReviewSel{Profile: "cl", Branch: "b"})
+	if err != nil || v.Error != "" {
+		t.Fatalf("a failed edited list must not fail the view: %v %q", err, v.Error)
+	}
+	if v.Edited == nil || v.Edited.Error == "" || v.Edited.Count != 0 || v.Edited.Rows == nil || len(v.Edited.Rows) != 0 {
+		t.Fatalf("edited = %+v, want the sentence with empty rows", v.Edited)
+	}
+	// The host-run rows are the same as when the edited list works.
+	if got := rowPaths(v.Rows); !slices.Equal(got, []string{".envrc"}) {
+		t.Fatalf("host-run rows = %v, want .envrc while the edited list failed", got)
+	}
+	// Without a streaming git the real lister also answers with a sentence, not a count.
+	got := f.c.edited(context.Background(), plainGit{f.git}, r.of, "nothex", "nothex")
+	if got.Error == "" || got.Count != 0 {
+		t.Fatalf("bad ids: %+v", got)
+	}
+}
+
+// plainGit hides the streaming half of a Git.
+type plainGit struct{ g clone.Git }
+
+func (p plainGit) Run(ctx context.Context, dir string, env []string, args ...string) ([]byte, error) {
+	return p.g.Run(ctx, dir, env, args...)
+}
+
+func TestCloneReviewEditedCached(t *testing.T) {
+	r := newReviewRepo(t)
+	r.scriptOn("", "scripts/x.sh", "#!/bin/sh\necho one\n")
+	r.scriptOn("b", "scripts/x.sh", "#!/bin/sh\necho two\n")
+	f := newReviewFix(t, r)
+	calls := 0
+	inner := f.c.listEdited
+	f.c.listEdited = func(ctx context.Context, g clone.Git, of, base, tip string) clone.EditedScripts {
+		calls++
+		return inner(ctx, g, of, base, tip)
+	}
+	sel := web.CloneReviewSel{Profile: "cl", Branch: "b"}
+	for i := 0; i < 2; i++ {
+		v, err := f.c.Review(context.Background(), sel)
+		if err != nil || v.Edited == nil || v.Edited.Count != 1 {
+			t.Fatalf("look %d: %+v %v", i, v.Edited, err)
+		}
+	}
+	if calls != 1 {
+		t.Fatalf("two looks at one tip listed the edited scripts %d times, want 1", calls)
+	}
+	// A new tip is listed again.
+	r.scriptOn("b", "scripts/z.sh", "#!/bin/sh\n")
+	f.c.Review(context.Background(), sel)
+	if calls != 2 {
+		t.Fatalf("a new tip listed %d times, want 2", calls)
+	}
+	// A failure is not cached.
+	n := 0
+	f.c.listEdited = func(context.Context, clone.Git, string, string, string) clone.EditedScripts {
+		n++
+		if n == 1 {
+			return clone.EditedScripts{Paths: []string{}, Error: "could not list the edited scripts: x"}
+		}
+		return clone.EditedScripts{Paths: []string{"a.sh"}, Count: 1}
+	}
+	r.scriptOn("b", "scripts/w.sh", "#!/bin/sh\n")
+	v, _ := f.c.Review(context.Background(), sel)
+	if v.Edited == nil || v.Edited.Error == "" {
+		t.Fatalf("first: %+v", v.Edited)
+	}
+	v, _ = f.c.Review(context.Background(), sel)
+	if v.Edited == nil || v.Edited.Error != "" || n != 2 {
+		t.Fatalf("second: %+v calls %d", v.Edited, n)
 	}
 }

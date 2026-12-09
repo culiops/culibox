@@ -49,4 +49,8 @@ type Report struct {
 	Inspected  int    `json:"inspected"`
 	Truncated  string `json:"truncated,omitempty"`
 	Incomplete bool   `json:"incomplete,omitempty"`
+	// Edited lists the paths a branch scan held back from Flags because the base
+	// tip already has them as plain scripts and the box only edited them (#420).
+	// Raw, sorted, once each. Not stored in records; MergeScan ignores it.
+	Edited []string `json:"-"`
 }

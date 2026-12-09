@@ -3435,6 +3435,7 @@
   #handback-modal .hb-file { padding: 6px 10px; border-left: 2px solid var(--warn); background: var(--warn-bg); overflow-wrap: anywhere; }
   #handback-modal .hb-path { font: var(--t-sm)/1.4 var(--font-mono); color: var(--fg); }
   #handback-modal .hb-why { font-size: var(--t-sm); color: var(--warn-fg); }
+  #handback-modal .hb-reason { font-size: var(--t-sm); color: var(--fg); }
   #handback-modal .hb-open { padding: 0; border: 0; background: transparent; font: inherit; color: inherit; cursor: pointer; text-align: left; max-width: 100%; overflow-wrap: anywhere; text-decoration: underline; text-decoration-color: var(--faint); }
   #handback-modal .hb-open:hover { text-decoration-color: currentColor; }
   #handback-modal .hb-open:focus-visible { outline: var(--focus); outline-offset: var(--focus-off); }
@@ -3451,8 +3452,12 @@
   /* Runs on the host by itself (#405): the guard's list, above the flags. Same warning tone, no "all good" colour. */
   #handback-modal .hb-host { margin: 0 0 12px; }
   #handback-modal .hb-host-h { margin: 0 0 2px; font-size: var(--t-md); font-weight: 600; }
+  #handback-modal .hb-lead { margin: 0 0 12px; font-size: var(--t-sm); color: var(--muted); }
+  #handback-modal .hb-edited { margin: 0 0 12px; }
   #handback-modal .hb-host-sub { margin: 0 0 8px; font-size: var(--t-sm); color: var(--muted); }
   #handback-modal .hb-hf { padding: 6px 10px; border-left: 2px solid var(--warn); background: var(--warn-bg); overflow-wrap: anywhere; }
+  /* A script the box only edited (#420) is not flagged: the row has the flag row's layout but no warning tint or bar. */
+  #handback-modal .hb-ed { padding: 6px 10px; border-left: 2px solid var(--line); background: none; overflow-wrap: anywhere; }
   #handback-modal .hb-host-more { margin: 0 0 10px; }
   #handback-modal .hb-host-more .hb-list { margin: 8px 0 0; }
   #handback-modal .hb-host-wait, #handback-modal .hb-host-empty, #handback-modal .hb-host-cut { margin: 0 0 10px; font-size: var(--t-sm); color: var(--muted); }
@@ -3829,8 +3834,8 @@
      branch names came from a box, so long ones wrap anywhere instead of widening the page. */
   #page-host > #settings-modal.as-page #pfv .pfv-came-sec { margin-top: 24px; }
   #page-host > #settings-modal.as-page #pfv .pfv-came-note { margin: -4px 0 10px; font-size: var(--t-sm); color: var(--muted); }
-  #page-host > #settings-modal.as-page #pfv .pfv-came-row, #page-host > #settings-modal.as-page #pfv .pfv-came-merged { padding: 12px 20px; }
-  #page-host > #settings-modal.as-page #pfv .pfv-came-row + .pfv-came-row, #page-host > #settings-modal.as-page #pfv .pfv-came-row + .pfv-came-merged { border-top: 1px solid var(--line); }
+  #page-host > #settings-modal.as-page #pfv .pfv-came-row, #page-host > #settings-modal.as-page #pfv .pfv-came-merged, #page-host > #settings-modal.as-page #pfv .pfv-came-same { padding: 12px 20px; }
+  #page-host > #settings-modal.as-page #pfv .pfv-came-row + .pfv-came-row, #page-host > #settings-modal.as-page #pfv .pfv-came-row + .pfv-came-merged, #page-host > #settings-modal.as-page #pfv .pfv-came-row + .pfv-came-same, #page-host > #settings-modal.as-page #pfv .pfv-came-merged + .pfv-came-same, #page-host > #settings-modal.as-page #pfv .pfv-came-msg + .pfv-came-same { border-top: 1px solid var(--line); }
   #page-host > #settings-modal.as-page #pfv .pfv-came-main { display: flex; align-items: baseline; gap: 12px; }
   #page-host > #settings-modal.as-page #pfv .pfv-came-line { flex: 1 1 auto; min-width: 0; display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; overflow-wrap: anywhere; font-size: var(--t-md); }
   #page-host > #settings-modal.as-page #pfv .pfv-came-name { font-family: var(--font-mono); }
@@ -3844,6 +3849,7 @@
   #page-host > #settings-modal.as-page #pfv .pfv-came-host-t { color: var(--warn-fg); }
   #page-host > #settings-modal.as-page #pfv .pfv-came-host-err { color: var(--red); overflow-wrap: anywhere; }
   #page-host > #settings-modal.as-page #pfv .pfv-came-hf { padding: 0; border: 0; background: transparent; font: var(--t-sm)/1.4 var(--font-mono); color: var(--fg); cursor: pointer; text-align: left; max-width: 100%; overflow-wrap: anywhere; text-decoration: underline; text-decoration-color: var(--faint); }
+  #page-host > #settings-modal.as-page #pfv .pfv-came-same { font-size: var(--t-md); color: var(--muted); }
   #page-host > #settings-modal.as-page #pfv .pfv-came-hint { margin: 4px 0 0; font-size: var(--t-sm); color: var(--muted); }
   #page-host > #settings-modal.as-page #pfv .pfv-came-status { margin: 8px 0 0; font-size: var(--t-sm); color: var(--muted); }
   #page-host > #settings-modal.as-page #pfv .pfv-block { display: grid; grid-template-columns: 132px minmax(0, 1fr) auto; column-gap: 24px; align-items: start; position: relative; padding: 14px 16px 14px 20px; }
@@ -3857,6 +3863,8 @@
   #page-host > #settings-modal.as-page #pfv .pfv-act > .btn { margin-top: -2px; }
   #page-host > #settings-modal.as-page #pfv .pfv-link { padding: 0 2px; border: 0; border-radius: var(--r-chip); background: none; color: var(--accent); font: 500 var(--t-md)/20px var(--font-ui); cursor: pointer; }
   #page-host > #settings-modal.as-page #pfv .pfv-link:hover { text-decoration: underline; }
+  /* "3 scripts edited" (#420): a link button inline in the row's text line, at the size of the flag text beside it. */
+  #page-host > #settings-modal.as-page #pfv .pfv-came-edited { font: 500 var(--t-sm)/var(--lh-sm) var(--font-ui); }
   /* Remove and "Move to a saved connection" sit inside a scope line, so they take its size. */
   #page-host > #settings-modal.as-page #pfv .pfv-rm, #page-host > #settings-modal.as-page #pfv .pfv-act-link { font-size: var(--t-md); }
   /* The value is --fg 500, the helper --muted at --t-sm and as wide as the value column (§B2: no third text tier, no measure of its own). */

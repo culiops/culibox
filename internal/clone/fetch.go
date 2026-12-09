@@ -629,7 +629,10 @@ func Fetch(ctx context.Context, g Git, d Docker, r FetchRequest) (res FetchResul
 	// Inspecting what came home never fails the fetch, and runs on every exit
 	// from here on (a later step failing does not unmove the ref). It is a
 	// defer so that it runs once, after steps 8 and 9, whatever they return.
-	defer func() { res.Handback = InspectBranch(ctx, g, c.Of, base, ref, handback.DefaultLimits()) }()
+	defer func() {
+		res.Handback = InspectBranch(ctx, g, c.Of, base, ref, handback.DefaultLimits())
+		logEdited(res.Handback, ref, "return")
+	}()
 	if len(overridden) > 0 {
 		res.Warnings = append([]string{fmt.Sprintf("-allow-old-history: the history check was overridden (%s); review box/%s before any merge or push",
 			strings.Join(overridden, "; "), r.Branch)}, res.Warnings...)
@@ -861,17 +864,12 @@ func gitFail(ctx context.Context, err error) error {
 // ref checked out. Every update of box/<branch> that must not leave a host work
 // tree behind its ref goes through it.
 func refuseCheckedOut(ctx context.Context, g Git, of, branch, ref string) error {
-	out, err := g.Run(ctx, of, CleanEnv(), hardened("worktree", "list", "--porcelain")...)
+	where, err := checkedOutWhere(ctx, g, of)
 	if err != nil {
-		return gitFail(ctx, err)
+		return err
 	}
-	var where string
-	for _, line := range strings.Split(string(out), "\n") {
-		if p, ok := strings.CutPrefix(line, "worktree "); ok {
-			where = p
-		} else if line == "branch "+ref {
-			return refused(ReasonCheckedOut, fmt.Errorf("box/%s is checked out in %s; not moved", branch, sanitizeN(where, maxErrRunes)))
-		}
+	if p, ok := where[ref]; ok {
+		return refused(ReasonCheckedOut, fmt.Errorf("box/%s is checked out in %s; not moved", branch, sanitizeN(p, maxErrRunes)))
 	}
 	return nil
 }

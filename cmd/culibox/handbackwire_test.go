@@ -812,7 +812,7 @@ func TestScanInPlaceWindowRollbackIsForScansThatCouldNotWalk(t *testing.T) {
 		if !strings.Contains(rec.Truncated, "could not be read") || rec.LastScan.Before(time.Now().Add(-time.Minute)) {
 			t.Fatalf("scan 1 must advance LastScan despite the unreadable directory: %+v", rec)
 		}
-		if err := h.store.Reviewed(rec.ID, rec.Revision); err != nil {
+		if err := h.store.Reviewed(rec.ID, rec.Revision, okAudit); err != nil {
 			t.Fatal(err)
 		}
 		// Scan 2 reaches back (the exit scan looks at the last check) and
@@ -908,7 +908,7 @@ func TestScanInPlaceCountsOnlyUnreviewedFlags(t *testing.T) {
 		t.Fatal(err)
 	}
 	rec := recordOf(t, h.store, key)
-	if err := h.store.Reviewed(rec.ID, rec.Revision); err != nil {
+	if err := h.store.Reviewed(rec.ID, rec.Revision, okAudit); err != nil {
 		t.Fatal(err)
 	}
 	note, err := h.ScanInPlace(context.Background(), ws, started, true)
@@ -981,7 +981,7 @@ func TestScanInPlaceCappedScanCostsOnce(t *testing.T) {
 	if rec.LastScanComplete || rec.LastScan.Before(time.Now().Add(-time.Minute)) {
 		t.Fatalf("scan 1: record = %+v, want the window moved to the scan's start and marked incomplete", rec)
 	}
-	if err := h.store.Reviewed(rec.ID, rec.Revision); err != nil {
+	if err := h.store.Reviewed(rec.ID, rec.Revision, okAudit); err != nil {
 		t.Fatal(err)
 	}
 
@@ -1020,7 +1020,7 @@ func TestScanInPlaceEntryCapIsSaidEveryTime(t *testing.T) {
 	if !strings.Contains(rec.Truncated, "entry cap of 3") || !strings.Contains(rec.Truncated, notReachedNote) || rec.LastScanComplete {
 		t.Fatalf("scan 1: record = %+v", rec)
 	}
-	if err := h.store.Reviewed(rec.ID, rec.Revision); err != nil {
+	if err := h.store.Reviewed(rec.ID, rec.Revision, okAudit); err != nil {
 		t.Fatal(err)
 	}
 	h.OnStop("box-1", ws)
@@ -1147,7 +1147,7 @@ func TestScanInPlaceWindowMarginAddsNoFlag(t *testing.T) {
 	t.Run("a reviewed file read again in the margin is not flagged again", func(t *testing.T) {
 		h, ws := withPDF(t)
 		rec := firstScan(t, h, ws)
-		if err := h.store.Reviewed(rec.ID, rec.Revision); err != nil {
+		if err := h.store.Reviewed(rec.ID, rec.Revision, okAudit); err != nil {
 			t.Fatal(err)
 		}
 		note, err := h.ScanInPlace(context.Background(), ws, time.Now().Add(time.Hour), true)

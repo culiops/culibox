@@ -120,7 +120,7 @@ func cloneBranchRows(cfg config.Config, home string) func(ctx context.Context) [
 			var list clone.BoxBranchList
 			err := gitErr
 			if err == nil {
-				list, err = clone.ListBoxBranches(ctx, g, c.Of, maxDoctorBranches, false)
+				list, err = clone.ListBoxBranches(ctx, g, c.Of, maxDoctorBranches, maxDoctorBranches, false)
 			}
 			if err != nil {
 				out = append(out, doctor.Result{Status: doctor.Warn, Check: "clone-branches " + c.Profile,
@@ -132,14 +132,16 @@ func cloneBranchRows(cfg config.Config, home string) func(ctx context.Context) [
 			}
 			names := make([]string, len(list.Merged))
 			for i, n := range list.Merged {
-				names[i] = shellQuote("box/" + n)
+				names[i] = shellQuote("box/" + n.Name)
 			}
 			count := fmt.Sprintf("%d", len(list.Merged))
-			if list.Cut {
+			// The row lists merged names only, so only that side's cut makes the
+			// count a floor.
+			if list.CutMerged {
 				count = "at least " + count
 			}
 			out = append(out, doctor.Result{Status: doctor.Pass, Check: "clone-branches " + c.Profile,
-				Detail: fmt.Sprintf("%s box/* branch(es) in %s already merged into %s; CuliBox does not delete them. To remove them, run in that repo: git branch -d %s",
+				Detail: fmt.Sprintf("%s box/* branch(es) in %s already merged into %s; you can also delete them with Delete on the project's Came home tab. To remove them from the shell, run in that repo: git branch -d %s",
 					count, c.Of, list.Base, strings.Join(names, " "))})
 		}
 		return out

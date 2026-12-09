@@ -1,7 +1,9 @@
 package web
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -10,14 +12,37 @@ import (
 	"testing"
 	"time"
 
+	"github.com/culiops/culibox/internal/broker"
 	"github.com/culiops/culibox/internal/config"
 	"github.com/culiops/culibox/internal/handback"
 )
 
+// auditedHandback is the daemon's flaggedView in miniature: Reviewed writes
+// one handback_reviewed row through sink (recording it in rows) before the
+// store clears anything.
+type auditedHandback struct {
+	handback.Store
+	sink func(broker.CredEvent) error
+	rows []broker.CredEvent
+}
+
+func (h *auditedHandback) Reviewed(id string, revision int64, actor string) error {
+	return h.Store.Reviewed(id, revision, func(rec handback.Record) error {
+		e := broker.CredEvent{Action: "handback_reviewed", Kind: rec.Kind, Name: rec.ID, Actor: actor}
+		if h.sink != nil {
+			if err := h.sink(e); err != nil {
+				return err
+			}
+		}
+		h.rows = append(h.rows, e)
+		return nil
+	})
+}
+
 func handbackAPI(t *testing.T) (*API, handback.Store) {
 	t.Helper()
 	st := handback.Store{Dir: filepath.Join(t.TempDir(), "handback")}
-	return &API{Handback: st}, st
+	return &API{Handback: &auditedHandback{Store: st}}, st
 }
 
 func mergeFlag(t *testing.T, st handback.Store, key string, base handback.Record, at time.Time, rep handback.Report) handback.Record {
@@ -279,5 +304,52 @@ func TestFlaggedUnwiredIsZero(t *testing.T) {
 	pm := NewProfileManager([]config.AgentConfig{{Name: "a", Bin: "claude", Runtime: config.RuntimeBox, DefaultCwd: t.TempDir()}}, nil, "", nil, newFakeStore(), func([]config.AgentConfig) {})
 	if v := pm.Views(); len(v) != 1 || v[0].Flagged != 0 {
 		t.Fatalf("views = %+v", v)
+	}
+}
+
+func TestHandbackReviewedAuditFailsKeepsFlags(t *testing.T) {
+	st := handback.Store{Dir: filepath.Join(t.TempDir(), "handback")}
+	h := &auditedHandback{Store: st, sink: func(broker.CredEvent) error { return errors.New("audit store: disk full") }}
+	a := &API{Handback: h}
+	rec := mergeFlag(t, st, handback.InPlaceKey("/ws"), handback.Record{Kind: handback.KindInPlace, Workspace: "/ws"}, time.Unix(1, 0), oneFlag("a.pdf"))
+
+	w := httptest.NewRecorder()
+	a.handleHandback(w, postReq("/api/handback/"+rec.ID+"/reviewed", revisionBody(rec)))
+	if w.Code != http.StatusInternalServerError || !strings.Contains(w.Body.String(), "Could not record the review, so the flags stay.") {
+		t.Fatalf("POST = %d %s, want 500 with the sentence", w.Code, w.Body)
+	}
+	if strings.Contains(w.Body.String(), "disk full") {
+		t.Errorf("the cause must stay in the log, not the page: %s", w.Body)
+	}
+	if got := listRecords(t, a); len(got) != 1 || got[0].ID != rec.ID || len(got[0].Flags) != 1 {
+		t.Fatalf("the record must still be pending with its flag: %+v", got)
+	}
+}
+
+func TestHandbackReviewedPassesActor(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		kind credKind
+		want string
+	}{
+		{"cookie", credCookie, storeActor},
+		{"bearer", credBearer, broker.CredBearer},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := handback.Store{Dir: filepath.Join(t.TempDir(), "handback")}
+			h := &auditedHandback{Store: st}
+			a := &API{Handback: h}
+			rec := mergeFlag(t, st, handback.InPlaceKey("/ws"), handback.Record{Kind: handback.KindInPlace, Workspace: "/ws"}, time.Unix(1, 0), oneFlag("a.pdf"))
+			r := postReq("/api/handback/"+rec.ID+"/reviewed", revisionBody(rec))
+			r = r.WithContext(context.WithValue(r.Context(), credKindKey, tc.kind))
+			w := httptest.NewRecorder()
+			a.handleHandback(w, r)
+			if w.Code != http.StatusNoContent {
+				t.Fatalf("POST = %d %s", w.Code, w.Body)
+			}
+			if len(h.rows) != 1 || h.rows[0].Actor != tc.want || h.rows[0].Kind != "in-place" || h.rows[0].Name != rec.ID {
+				t.Fatalf("rows = %+v, want one by %q", h.rows, tc.want)
+			}
+		})
 	}
 }

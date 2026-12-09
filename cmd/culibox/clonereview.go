@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log"
 	"slices"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -29,37 +30,47 @@ const (
 // moves it, so an old list is never served for a new tip.
 type hostFilesKey struct{ of, base, tip string }
 
-type hostFilesEntry struct {
+type ttlEntry[V any] struct {
 	at time.Time
-	hf clone.HostFiles
+	v  V
 }
 
-// hostFilesCache holds at most max lists for ttl, evicting the oldest first.
-type hostFilesCache struct {
+// ttlCache holds at most max values for ttl, keyed by hostFilesKey, evicting
+// the oldest first. The host-run lists and the edited-script lists each have
+// their own.
+type ttlCache[V any] struct {
 	max int
 	ttl time.Duration
 	now func() time.Time
 
 	mu    sync.Mutex
-	m     map[hostFilesKey]hostFilesEntry
+	m     map[hostFilesKey]ttlEntry[V]
 	order []hostFilesKey // oldest first
 }
 
-func newHostFilesCache(max int, ttl time.Duration) *hostFilesCache {
-	return &hostFilesCache{max: max, ttl: ttl, now: time.Now, m: map[hostFilesKey]hostFilesEntry{}}
+type hostFilesCache = ttlCache[clone.HostFiles]
+type editedCache = ttlCache[clone.EditedScripts]
+
+func newTTLCache[V any](max int, ttl time.Duration) *ttlCache[V] {
+	return &ttlCache[V]{max: max, ttl: ttl, now: time.Now, m: map[hostFilesKey]ttlEntry[V]{}}
 }
 
-func (c *hostFilesCache) get(k hostFilesKey) (clone.HostFiles, bool) {
+func newHostFilesCache(max int, ttl time.Duration) *hostFilesCache {
+	return newTTLCache[clone.HostFiles](max, ttl)
+}
+
+func (c *ttlCache[V]) get(k hostFilesKey) (V, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	e, ok := c.m[k]
 	if !ok || c.now().Sub(e.at) >= c.ttl {
-		return clone.HostFiles{}, false
+		var zero V
+		return zero, false
 	}
-	return e.hf, true
+	return e.v, true
 }
 
-func (c *hostFilesCache) put(k hostFilesKey, hf clone.HostFiles) {
+func (c *ttlCache[V]) put(k hostFilesKey, v V) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if _, ok := c.m[k]; ok {
@@ -70,11 +81,11 @@ func (c *hostFilesCache) put(k hostFilesKey, hf clone.HostFiles) {
 	for len(c.order) > 0 && (len(c.order) >= c.max || now.Sub(c.m[c.order[0]].at) >= c.ttl) {
 		c.drop(c.order[0])
 	}
-	c.m[k] = hostFilesEntry{at: now, hf: hf}
+	c.m[k] = ttlEntry[V]{at: now, v: v}
 	c.order = append(c.order, k)
 }
 
-func (c *hostFilesCache) drop(k hostFilesKey) {
+func (c *ttlCache[V]) drop(k hostFilesKey) {
 	delete(c.m, k)
 	for i, o := range c.order {
 		if o == k {
@@ -84,7 +95,7 @@ func (c *hostFilesCache) drop(k hostFilesKey) {
 	}
 }
 
-func (c *hostFilesCache) len() int {
+func (c *ttlCache[V]) len() int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return len(c.m)
@@ -101,11 +112,15 @@ type cloneReview struct {
 	cloneOf func(profile string) (config.Clone, error)
 	list    func(ctx context.Context, g clone.Git, of, home, base, ref string, lim clone.HostFileLimits) clone.HostFiles // clone.ListHostFiles
 	cache   *hostFilesCache
+	// listEdited is clone.ListEditedScripts; editedCache holds its answers (#420).
+	listEdited  func(ctx context.Context, g clone.Git, of, baseSha, tip string) clone.EditedScripts
+	editedCache *editedCache
 }
 
 func newCloneReview(h *cloneHooks, f *flaggedView, cloneOf func(string) (config.Clone, error)) *cloneReview {
 	return &cloneReview{hooks: h, flagged: f, cloneOf: cloneOf, list: clone.ListHostFiles,
-		cache: newHostFilesCache(hostFilesCacheMax, hostFilesCacheTTL)}
+		cache:      newHostFilesCache(hostFilesCacheMax, hostFilesCacheTTL),
+		listEdited: clone.ListEditedScripts, editedCache: newTTLCache[clone.EditedScripts](hostFilesCacheMax, hostFilesCacheTTL)}
 }
 
 // reviewTarget is a resolved selection: the repo and the branch's name after "box/".
@@ -219,6 +234,13 @@ func (c *cloneReview) Review(ctx context.Context, sel web.CloneReviewSel) (web.C
 		v.Rows = hf.Rows
 	}
 	v.More, v.Error = hf.More, clone.Sanitize(hf.Error)
+	// The scripts the box only edited ride along whenever base and tip were
+	// read; a list that failed says so beside the host-run rows, not instead.
+	ed := c.edited(ctx, g, t.of, baseSha, tip)
+	v.Edited = &web.CloneEdited{Rows: ed.Paths, Count: ed.Count, Error: clone.Sanitize(ed.Error)}
+	if v.Edited.Rows == nil {
+		v.Edited.Rows = []string{}
+	}
 	return v, nil
 }
 
@@ -276,39 +298,49 @@ func (c *cloneReview) hostFiles(ctx context.Context, g clone.Git, of, baseSha, t
 	return hf
 }
 
-// forBranches is the came-home rows' host_files for the named branches of the
-// repo: the first cameHomeHostRows paths and the count. A branch whose list
-// could not be made carries the sentence, never an empty list; once ctx is
-// spent the remaining branches say so.
-func (c *cloneReview) forBranches(ctx context.Context, g clone.Git, of string, names []string) map[string]*web.CameHomeHostFiles {
-	out := make(map[string]*web.CameHomeHostFiles, len(names))
-	failAll := func(msg string) map[string]*web.CameHomeHostFiles {
-		for _, n := range names {
-			out[n] = &web.CameHomeHostFiles{Rows: []clone.HostFile{}, Error: msg}
-		}
+// edited is the list of the scripts the commits baseSha..tip only edited (#420),
+// from its own cache while fresh, keyed like the host-run list. A list that
+// failed is never cached: the next look asks again.
+func (c *cloneReview) edited(ctx context.Context, g clone.Git, of, baseSha, tip string) clone.EditedScripts {
+	k := hostFilesKey{of, baseSha, tip}
+	if ed, ok := c.editedCache.get(k); ok {
+		return ed
+	}
+	ed := c.listEdited(ctx, g, of, baseSha, tip)
+	if ed.Error == "" {
+		c.editedCache.put(k, ed)
+	}
+	return ed
+}
+
+// forBranches is the came-home rows' host_files for the branches in tips (name
+// -> the tip the row was listed at) of the repo, all against baseSha: the first
+// cameHomeHostRows paths and the count. The caller holds the snapshot, so a
+// row's list describes the same base..tip as the row. A branch whose list could
+// not be made carries the sentence, never an empty list; once ctx is spent the
+// remaining branches say so.
+func (c *cloneReview) forBranches(ctx context.Context, g clone.Git, of, baseSha string, tips map[string]string) map[string]*web.CameHomeHostFiles {
+	out := make(map[string]*web.CameHomeHostFiles, len(tips))
+	if len(tips) == 0 {
 		return out
 	}
-	if len(names) == 0 {
-		return out
-	}
-	_, baseSha, err := clone.BaseBranch(ctx, g, of)
-	if err != nil || baseSha == "" {
-		return failAll("could not read the base branch to list the files host tools run")
-	}
+	names := sortedKeys(tips)
+	fail := func(n, msg string) { out[n] = &web.CameHomeHostFiles{Rows: []clone.HostFile{}, Error: msg} }
 	for _, n := range names {
-		fail := func(msg string) { out[n] = &web.CameHomeHostFiles{Rows: []clone.HostFile{}, Error: msg} }
-		if ctx.Err() != nil {
-			fail("the check did not finish in time; open the page again to continue")
+		switch {
+		case ctx.Err() != nil:
+			fail(n, "the check did not finish in time; open the page again to continue")
+			continue
+		case baseSha == "":
+			fail(n, "could not read the base branch to list the files host tools run")
+			continue
+		case tips[n] == "":
+			fail(n, "could not read the branch to list the files host tools run")
 			continue
 		}
-		tip, err := clone.BoxBranchTip(ctx, g, of, n)
-		if err != nil || tip == "" {
-			fail("could not read the branch to list the files host tools run")
-			continue
-		}
-		hf := c.hostFiles(ctx, g, of, baseSha, tip)
+		hf := c.hostFiles(ctx, g, of, baseSha, tips[n])
 		if hf.Error != "" {
-			fail(clone.Sanitize(hf.Error))
+			fail(n, clone.Sanitize(hf.Error))
 			continue
 		}
 		rows := hf.Rows
@@ -321,6 +353,50 @@ func (c *cloneReview) forBranches(ctx context.Context, g clone.Git, of string, n
 		out[n] = &web.CameHomeHostFiles{Rows: rows, Count: len(hf.Rows) + hf.More}
 	}
 	return out
+}
+
+// editedForBranches is the came-home rows' edited count for the branches in tips
+// (#420), against the same baseSha and tips as forBranches: how many scripts
+// each only edited. A branch with none has no entry. A branch whose list could
+// not be made carries the sentence, never a zero; once ctx is spent the
+// remaining branches say so. Run it after forBranches, on the same ctx: the
+// host-run lists keep what they made.
+func (c *cloneReview) editedForBranches(ctx context.Context, g clone.Git, of, baseSha string, tips map[string]string) map[string]*web.CameHomeEdited {
+	out := make(map[string]*web.CameHomeEdited, len(tips))
+	const late = "not checked in time; open the tab again"
+	for _, n := range sortedKeys(tips) {
+		switch {
+		case ctx.Err() != nil:
+			out[n] = &web.CameHomeEdited{Error: late}
+			continue
+		case baseSha == "":
+			out[n] = &web.CameHomeEdited{Error: "could not read the base branch to list the edited scripts"}
+			continue
+		case tips[n] == "":
+			out[n] = &web.CameHomeEdited{Error: "could not read the branch to list the edited scripts"}
+			continue
+		}
+		ed := c.edited(ctx, g, of, baseSha, tips[n])
+		switch {
+		case ed.Error != "" && ctx.Err() != nil:
+			out[n] = &web.CameHomeEdited{Error: late}
+		case ed.Error != "":
+			out[n] = &web.CameHomeEdited{Error: clone.Sanitize(ed.Error)}
+		case ed.Count > 0:
+			out[n] = &web.CameHomeEdited{Count: ed.Count}
+		}
+	}
+	return out
+}
+
+// sortedKeys is the keys of m, sorted.
+func sortedKeys(m map[string]string) []string {
+	ks := make([]string, 0, len(m))
+	for k := range m {
+		ks = append(ks, k)
+	}
+	sort.Strings(ks)
+	return ks
 }
 
 // hostRunBudget bounds the host-run listings of one return; once spent every
