@@ -11,6 +11,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"maps"
 	"os"
@@ -39,6 +40,7 @@ import (
 	"github.com/culiops/culibox/internal/desk"
 	"github.com/culiops/culibox/internal/gitrepo"
 	"github.com/culiops/culibox/internal/launcher"
+	"github.com/culiops/culibox/internal/ptyrun"
 	"github.com/culiops/culibox/internal/secretstore"
 	"github.com/culiops/culibox/internal/sesstoken"
 )
@@ -194,7 +196,9 @@ func (s *Session) endInputMute() {
 // (ephemeral: sessions die with the daemon) — used by the streaming-core tests.
 type Backend interface {
 	Create(id, cwd string, argv, env []string) error
-	Attach(id string, rows, cols uint16) (*exec.Cmd, *os.File, error)
+	// Attach returns the attach process, its PTY master (input, resize, Close)
+	// and the reader its output comes from.
+	Attach(id string, rows, cols uint16) (*exec.Cmd, *os.File, io.Reader, error)
 	Alive(id string) bool
 	InnerAlive(id string) bool
 	Kill(id string) error
@@ -1195,6 +1199,9 @@ type Session struct {
 
 	cmd  *exec.Cmd
 	ptmx *os.File
+	// out is where pump reads the child's output: a reader started before the
+	// child (ptyrun, #415), or ptmx itself in tests that build a Session directly.
+	out io.Reader
 
 	// trim removes abduco's attach preamble; nil for an ephemeral session,
 	// which has no abduco in front of it. Only pump touches it.
@@ -1291,9 +1298,14 @@ type subscription struct {
 }
 
 func newSession(id, agent, name, cwd string, created time.Time, cmd *exec.Cmd, ptmx *os.File, ringCap int, backend Backend) *Session {
+	return newSessionFrom(id, agent, name, cwd, created, cmd, ptmx, ptmx, ringCap, backend)
+}
+
+// newSessionFrom is newSession with the pump reading out instead of ptmx.
+func newSessionFrom(id, agent, name, cwd string, created time.Time, cmd *exec.Cmd, ptmx *os.File, out io.Reader, ringCap int, backend Backend) *Session {
 	s := &Session{
 		ID: id, Agent: agent, Cwd: cwd, Created: created,
-		cmd: cmd, ptmx: ptmx,
+		cmd: cmd, ptmx: ptmx, out: out,
 		rb:         newRing(ringCap),
 		done:       make(chan struct{}),
 		removed:    make(chan struct{}),
@@ -1332,7 +1344,7 @@ func (s *Session) pump() {
 	}()
 	buf := make([]byte, 4096)
 	for {
-		n, err := s.ptmx.Read(buf)
+		n, err := s.out.Read(buf)
 		if n > 0 {
 			chunk := buf[:n]
 			if s.trim != nil {
@@ -3494,7 +3506,7 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer) (*Session, erro
 		env = withGitCeiling(env, gitCeiling)
 	}
 	stop := st.mark("start")
-	cmd, ptmx, err := m.startProcess(id, spec, argv, env)
+	cmd, ptmx, out, err := m.startProcess(id, spec, argv, env)
 	stop()
 	if err != nil {
 		m.releaseBoxNamed(boxName) // never leak a box for a session that failed to start
@@ -3558,7 +3570,7 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer) (*Session, erro
 		}
 		return false
 	})
-	sess := newSession(id, spec.Agent, name, spec.Cwd, created, cmd, ptmx, m.ringCap, m.backend)
+	sess := newSessionFrom(id, spec.Agent, name, spec.Cwd, created, cmd, ptmx, out, m.ringCap, m.backend)
 	sess.Runtime = runtime
 	sess.Box = boxName
 	sess.Bin = bin
@@ -4073,34 +4085,36 @@ func (m *Manager) brokerReleaseBox(s *Session) {
 	}
 }
 
-// startProcess creates the OS process + PTY for a session. With a backend the
-// agent runs under abduco (survives restart) and the daemon holds an `abduco -a`
-// attach PTY; without one the daemon owns the agent PTY directly (ephemeral).
-func (m *Manager) startProcess(id string, spec launcher.SpawnSpec, argv, env []string) (*exec.Cmd, *os.File, error) {
+// startProcess creates the OS process + PTY for a session and returns where its
+// output is read from. With a backend the agent runs under abduco (survives
+// restart) and the daemon holds an `abduco -a` attach PTY; without one the daemon
+// owns the agent PTY directly (ephemeral). Either way the PTY is read from before
+// its process starts, so a fast exit cannot lose its output on macOS (ptyrun, #415).
+func (m *Manager) startProcess(id string, spec launcher.SpawnSpec, argv, env []string) (*exec.Cmd, *os.File, io.Reader, error) {
 	if m.backend != nil {
 		if err := m.backend.Create(id, spec.Cwd, argv, env); err != nil {
 			// Create may fail after abduco created the session (e.g. an agent that
 			// exits within the readiness poll). Tear down so we never leak it.
 			_ = m.backend.Kill(id)
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
-		cmd, ptmx, err := m.backend.Attach(id, 24, 80)
+		cmd, ptmx, out, err := m.backend.Attach(id, 24, 80)
 		if err != nil {
 			_ = m.backend.Kill(id) // tear down a session the user never saw start
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
-		return cmd, ptmx, nil
+		return cmd, ptmx, out, nil
 	}
 	cmd := exec.Command(argv[0], argv[1:]...)
 	if spec.Cwd != "" {
 		cmd.Dir = spec.Cwd
 	}
 	cmd.Env = env
-	ptmx, err := pty.StartWithSize(cmd, &pty.Winsize{Rows: 24, Cols: 80})
+	ptmx, out, err := ptyrun.Start(cmd, &pty.Winsize{Rows: 24, Cols: 80})
 	if err != nil {
-		return nil, nil, fmt.Errorf("session: start pty: %w", err)
+		return nil, nil, nil, fmt.Errorf("session: start pty: %w", err)
 	}
-	return cmd, ptmx, nil
+	return cmd, ptmx, out, nil
 }
 
 // watchRetention retains an exited session (so the user can read why it died)
@@ -4951,7 +4965,7 @@ func (m *Manager) applyMetaLocked(sess *Session, id string, md sessionMeta, bin 
 // reattach connects a fresh attach PTY to a surviving abduco session and rebuilds
 // its Session, nudging a repaint (best-effort, no cross-restart scrollback).
 func (m *Manager) reattach(id string, md sessionMeta) error {
-	cmd, ptmx, err := m.backend.Attach(id, 24, 80)
+	cmd, ptmx, out, err := m.backend.Attach(id, 24, 80)
 	if err != nil {
 		return err
 	}
@@ -5011,7 +5025,7 @@ func (m *Manager) reattach(id string, md sessionMeta) error {
 		cwdForms = cwdFormsOf(md.Cwd)
 	}
 	m.mu.Lock()
-	sess := newSession(id, md.Agent, metaName(md, id), md.Cwd, created, cmd, ptmx, m.ringCap, m.backend)
+	sess := newSessionFrom(id, md.Agent, metaName(md, id), md.Cwd, created, cmd, ptmx, out, m.ringCap, m.backend)
 	m.applyMetaLocked(sess, id, md, bin, cwdForms)
 	// What only a re-attached session holds: its box's broker socket reference
 	// and its own Host dir.
