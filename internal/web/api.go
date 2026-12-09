@@ -58,8 +58,9 @@ type SessionService interface {
 	ReopenState() session.ReopenStatus
 	// BringHome starts a "now" return of a clone session's work; it returns at
 	// once (see session.Manager.BringHome). overwrite is the branches whose
-	// box/<branch> the user confirmed overwriting.
-	BringHome(id string, overwrite []string) error
+	// box/<branch> the user confirmed overwriting; actor is who asked
+	// (spawnActor), in whose name each overwrite is audited before it happens.
+	BringHome(id string, overwrite []string, actor string) error
 	// SessionsInBox is the live (not exited) sessions running in the named box,
 	// oldest first, at most maxBoxSessions. A refused start names the box that
 	// refused; the page offers to end these (#425).
@@ -948,7 +949,8 @@ func (a *API) handleSession(w http.ResponseWriter, r *http.Request) {
 	// return and answer 202 at once; the result lands on the session's return state.
 	// The optional body {"overwrite": [branch, ...]} names the branches whose
 	// box/<branch> the user confirmed overwriting; every other branch only
-	// fast-forwards.
+	// fast-forwards. Each overwrite is audited (clone_override, in the name of
+	// who asked) before the ref moves, and refused when it cannot be.
 	if sid, ok := strings.CutSuffix(id, "/bring-home"); ok {
 		if !checkMutationGuard(w, r) {
 			return
@@ -957,7 +959,7 @@ func (a *API) handleSession(w http.ResponseWriter, r *http.Request) {
 		if !ok {
 			return
 		}
-		switch err := a.Sessions.BringHome(sid, overwrite); {
+		switch err := a.Sessions.BringHome(sid, overwrite, spawnActor(r)); {
 		case err == nil:
 			writeJSON(w, http.StatusAccepted, map[string]bool{"started": true})
 		case errors.Is(err, session.ErrNoSession):

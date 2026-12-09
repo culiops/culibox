@@ -718,3 +718,42 @@ func TestDescribeCloneDeleteBoxBranch(t *testing.T) {
 		t.Errorf("bring home: %q", ev.What)
 	}
 }
+
+// An override from the page (#426) is written before the ref moves, so its line
+// says what was allowed, never that it moved: a compare-and-swap that refuses
+// afterwards writes no second row. Detail "box/<b> <old12|none>..<new12> <what>".
+func TestDescribeCloneOverride(t *testing.T) {
+	for _, c := range []struct {
+		name, detail, want string
+	}{
+		{"overwrite", "box/fix-1 0123456789ab..fedcba987654 overwrite",
+			"Allowed box/fix-1 of proj home over a refusal (overwrite) · 0123456789ab..fedcba987654"},
+		{"old history, new ref", "box/a/b.c_d none..fedcba987654 stale-ancestor",
+			"Allowed box/a/b.c_d of proj home over a refusal (stale ancestor) · none..fedcba987654"},
+		{"several checks", "box/x 0123456789ab..fedcba987654 overwrite,no-base-branch,unverified-history,rewritten-away",
+			"Allowed box/x of proj home over a refusal (overwrite, no base branch, unverified history, rewritten away) · 0123456789ab..fedcba987654"},
+		{"malformed: unknown word", "box/x none..fedcba987654 force", "clone proj clone override"},
+		{"malformed: empty word", "box/x none..fedcba987654 ", "clone proj clone override"},
+		{"malformed: not box", "main none..fedcba987654 overwrite", "clone proj clone override"},
+		{"malformed: bad name", "box/x;rm none..fedcba987654 overwrite", "clone proj clone override"},
+		{"malformed: upper tip", "box/x 0123456789AB..fedcba987654 overwrite", "clone proj clone override"},
+		{"malformed: short tip", "box/x none..fedcba overwrite", "clone proj clone override"},
+		{"malformed: no range", "box/x overwrite", "clone proj clone override"},
+		{"malformed: cut", "box/very-long-na…", "clone proj clone override"},
+		{"malformed: empty", "", "clone proj clone override"},
+	} {
+		ev := describe(rawRow{src: srcCred, a: "clone_override", b: "clone", c: "proj", d: "web", e: c.detail})
+		if ev.What != c.want || ev.Kind != KindSettings || ev.Actor != "you" {
+			t.Errorf("%s: What = %q kind %q actor %q, want %q", c.name, ev.What, ev.Kind, ev.Actor, c.want)
+		}
+	}
+	ev := describe(rawRow{src: srcCred, a: "clone_override", b: "clone", c: "proj", d: "web", e: "box/x none..fedcba987654 overwrite"})
+	if len(ev.Parts) != 8 || !ev.Parts[1].ID || ev.Parts[1].Text != "box/x" || !ev.Parts[3].ID || ev.Parts[3].Text != "proj" ||
+		ev.Parts[5].ID || ev.Parts[5].Text != "none" || !ev.Parts[7].ID || ev.Parts[7].Text != "fedcba987654" {
+		t.Errorf("parts = %+v", ev.Parts)
+	}
+	// Another kind with the same action keeps the generic line.
+	if got := describe(rawRow{src: srcCred, a: "clone_override", b: "token", c: "n", e: "box/x none..fedcba987654 overwrite"}); strings.HasPrefix(got.What, "Allowed") {
+		t.Errorf("only clone rows get the sentence: %q", got.What)
+	}
+}

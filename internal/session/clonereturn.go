@@ -58,10 +58,19 @@ type ReturnOpts struct {
 	// Like RefreshOpts.LiveSession, the hooks call it only after taking the
 	// per-clone lock. nil means false.
 	LiveSession func() bool
-	// Overwrite is, for a ReturnNow, the branches whose box/<b> the user
-	// confirmed overwriting by name; every other branch only fast-forwards.
-	// Ignored by the other triggers.
+	// Overwrite is, for a ReturnNow or a ReturnNowFastForward, the branches
+	// whose box/<b> the user confirmed overwriting by name; every other branch
+	// only fast-forwards. Ignored by the other triggers.
 	Overwrite []string
+	// AllowOldHistory is, for a ReturnNowFastForward, the branch whose refused
+	// history the user confirmed bringing home anyway (the profile page's
+	// "Bring home anyway"); it still only fast-forwards. Ignored by the other
+	// triggers.
+	AllowOldHistory []string
+	// Actor is who asked for this return, as the web names them (spawnActor):
+	// every override it makes is audited in their name before the ref moves.
+	// "" for a return no one asked for, which may not override anything.
+	Actor string
 	// HostRunPrev is the bare names of the branches the session's last return
 	// listed host-run files for (ReturnSummary.HostRun), so this return lists
 	// them again even when it brings nothing home: the phone's line stays while
@@ -75,6 +84,9 @@ type NotHomeBranch struct {
 	Branch string `json:"branch"`
 	Reason string `json:"reason"`
 	Detail string `json:"detail,omitempty"`
+	// Overridable: a refused history the page may offer to bring home anyway
+	// (clone.NotHome.Overridable).
+	Overridable bool `json:"overridable,omitempty"`
 }
 
 // MergeNote is the last automatic merge of a returned box/X into the host's
@@ -227,13 +239,14 @@ func (m *Manager) cloneLive(dir string, except *Session) func() bool {
 // when the profile still names this session's clone, never on the strength of a
 // stale spawn-time snapshot.
 func (m *Manager) returnWork(sess *Session, trigger string) {
-	m.returnWorkTimeout(sess, trigger, nil, cloneExitReturnTimeout)
+	m.returnWorkTimeout(sess, trigger, nil, "", cloneExitReturnTimeout)
 }
 
 // returnWorkTimeout is returnWork with the return's time limit chosen by the
 // caller: exit and "now" use cloneExitReturnTimeout, idle a shorter one.
-// overwrite is ReturnOpts.Overwrite (a "now" return's confirmed branches).
-func (m *Manager) returnWorkTimeout(sess *Session, trigger string, overwrite []string, timeout time.Duration) {
+// overwrite is ReturnOpts.Overwrite (a "now" return's confirmed branches) and
+// actor ReturnOpts.Actor (who confirmed them).
+func (m *Manager) returnWorkTimeout(sess *Session, trigger string, overwrite []string, actor string, timeout time.Duration) {
 	m.mu.Lock()
 	h := m.clone
 	m.mu.Unlock()
@@ -263,7 +276,7 @@ func (m *Manager) returnWorkTimeout(sess *Session, trigger string, overwrite []s
 	for _, n := range prev {
 		prevNames = append(prevNames, n.Branch)
 	}
-	sum := h.ReturnWork(ctx, *cl, ReturnOpts{Trigger: trigger, LiveSession: m.cloneLive(cl.Dir, sess), Overwrite: overwrite, HostRunPrev: prevNames})
+	sum := h.ReturnWork(ctx, *cl, ReturnOpts{Trigger: trigger, LiveSession: m.cloneLive(cl.Dir, sess), Overwrite: overwrite, Actor: actor, HostRunPrev: prevNames})
 	if sum.Skipped != "" || sum.Error != "" {
 		// A return that did not run (or could not read the repo) says nothing about the branches it did not look at.
 		sum.HostRun = prev
@@ -292,7 +305,9 @@ func (s *Session) setReturn(r *ReturnSummary) {
 // overwrite names the branches whose box/<b> the user confirmed overwriting
 // (the menu names each one the host moved on); every other branch only
 // fast-forwards, so a box/<b> the host moved since is kept and reported not-ff.
-func (m *Manager) BringHome(id string, overwrite []string) error {
+// actor is who asked (the web's spawnActor): an overwrite is audited in their
+// name before the ref moves.
+func (m *Manager) BringHome(id string, overwrite []string, actor string) error {
 	overwrite = slices.Clone(overwrite) // the return runs after the caller has moved on
 	m.mu.Lock()
 	s, ok := m.sessions[id]
@@ -317,7 +332,7 @@ func (m *Manager) BringHome(id string, overwrite []string) error {
 			s.returning = false
 			s.mu.Unlock()
 		}()
-		m.returnWorkTimeout(s, ReturnNow, overwrite, cloneExitReturnTimeout)
+		m.returnWorkTimeout(s, ReturnNow, overwrite, actor, cloneExitReturnTimeout)
 	}()
 	return nil
 }

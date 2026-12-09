@@ -317,8 +317,16 @@ func returnBranches(ctx context.Context, g Git, d Docker, r ReturnRequest, prev 
 		return
 	}
 
-	// 3. Bring them. A branch that was refused for a reason that waits on a
-	// person goes last, so it cannot use up the attempts of the others.
+	// 3. Bring them. A branch a person named for an override (an Overwrite of
+	// a forced run, an AllowOldHistory with a hook to record it) goes first,
+	// so neither the attempt cap nor the run's time budget can defer the one
+	// branch the click was for. A branch that was refused for a reason that
+	// waits on a person goes last, so it cannot use up the attempts of the
+	// others.
+	named := func(b string) bool {
+		return r.Mode == ReturnForced && slices.Contains(r.Overwrite, b) ||
+			r.BeforeOverride != nil && slices.Contains(r.AllowOldHistory, b)
+	}
 	waits := func(b string) bool {
 		for _, n := range prev.NotHome {
 			if n.Branch == b {
@@ -327,15 +335,16 @@ func returnBranches(ctx context.Context, g Git, d Docker, r ReturnRequest, prev 
 		}
 		return false
 	}
-	slices.SortStableFunc(todo, func(a, b string) int {
-		switch wa, wb := waits(a), waits(b); {
-		case wa == wb:
+	rank := func(b string) int {
+		switch {
+		case named(b):
 			return 0
-		case wa:
-			return 1
+		case waits(b):
+			return 2
 		}
-		return -1
-	})
+		return 1
+	}
+	slices.SortStableFunc(todo, func(a, b string) int { return rank(a) - rank(b) })
 	attempts := 0
 	for _, b := range todo {
 		if ctx.Err() != nil {

@@ -416,19 +416,53 @@ func returnModeOf(c config.Clone, trigger string) clone.ReturnMode {
 	return clone.ReturnAuto
 }
 
+// returnModeFor is returnModeOf for one press: the profile page's press that
+// carries a person's override (o.Overwrite or o.AllowOldHistory) is forced, so
+// only the named branch overrides, the rest only fast-forward, and nothing is
+// merged home after it (MergeHome runs on ReturnAuto only).
+func returnModeFor(c config.Clone, o session.ReturnOpts) clone.ReturnMode {
+	if o.Trigger == session.ReturnNowFastForward && (len(o.Overwrite) > 0 || len(o.AllowOldHistory) > 0) {
+		return clone.ReturnForced
+	}
+	return returnModeOf(c, o.Trigger)
+}
+
+// returnOverrides is what a person asked one return to override and who they
+// are (session.ReturnOpts.Actor); nil, or an empty actor, for a return no one
+// asked for.
+type returnOverrides struct {
+	overwrite, allowOldHistory []string
+	actor                      string
+}
+
+// overridesOf is the overrides a press carries: the session menu's Overwrite
+// ("now"), the profile page's one override ("now-ff"); the other triggers
+// carry none. The actor is kept either way.
+func overridesOf(o session.ReturnOpts) *returnOverrides {
+	ov := &returnOverrides{actor: o.Actor}
+	switch o.Trigger {
+	case session.ReturnNow:
+		ov.overwrite = o.Overwrite
+	case session.ReturnNowFastForward:
+		ov.overwrite, ov.allowOldHistory = o.Overwrite, o.AllowOldHistory
+	}
+	return ov
+}
+
 // doReturn runs one return with the clone's lock already held. Host git runs in
 // clone_of, so a clone_of that has become box-owned since the spawn (another
 // profile's clone, a dir now in the clone-dirs record, or a record that cannot
 // be read) is refused before anything runs: a box could have planted hooks or
 // config there. A refused return runs nothing, so the state file is left as it
-// was. overwrite is clone.ReturnRequest.Overwrite (nil outside the session
-// menu's press). hostRunPrev is the bare names of the branches the session's
-// last return listed host-run files for (session.ReturnOpts.HostRunPrev).
-func (h *cloneHooks) doReturn(ctx context.Context, c config.Clone, trigger string, mode clone.ReturnMode, overwrite, hostRunPrev []string) session.ReturnSummary {
+// was. ov is what a person asked it to override (nil outside the session menu's
+// and the profile page's presses). hostRunPrev is the bare names of the
+// branches the session's last return listed host-run files for
+// (session.ReturnOpts.HostRunPrev).
+func (h *cloneHooks) doReturn(ctx context.Context, c config.Clone, trigger string, mode clone.ReturnMode, ov *returnOverrides, hostRunPrev []string) session.ReturnSummary {
 	if err := h.checkOf(c.Of); err != nil {
 		return session.ReturnSummary{Trigger: trigger, At: time.Now(), Profile: c.Profile, Error: clone.Sanitize(err.Error())}
 	}
-	s := h.summaryOf(trigger, c, h.ret(ctx, h.env.Git, h.docker, h.returnRequest(c, mode, overwrite)))
+	s := h.summaryOf(trigger, c, h.ret(ctx, h.env.Git, h.docker, h.returnRequest(c, mode, ov)))
 	// The phone's host-run line (#405) is read from the session's own return (exit, idle, now). The spawn-time and Host-spawn
 	// returns put their summaries where nothing reads host_run, and the user waits on both: they list nothing.
 	if h.hostRun != nil && s.Error == "" && s.Skipped == "" && trigger != session.ReturnOnSpawn && trigger != session.ReturnOnHost &&
@@ -438,14 +472,51 @@ func (h *cloneHooks) doReturn(ctx context.Context, c config.Clone, trigger strin
 	return s
 }
 
-// returnRequest is the clone package's request for one return of c.
-func (h *cloneHooks) returnRequest(c config.Clone, mode clone.ReturnMode, overwrite []string) clone.ReturnRequest {
+// returnRequest is the clone package's request for one return of c, with the
+// overrides of ov (nil: none). Every request carries a BeforeOverride, so an
+// override Return makes is recorded first or not made at all; with no one who
+// asked it refuses every one.
+func (h *cloneHooks) returnRequest(c config.Clone, mode clone.ReturnMode, ov *returnOverrides) clone.ReturnRequest {
+	if ov == nil {
+		ov = &returnOverrides{}
+	}
 	return clone.ReturnRequest{
-		Clone: c, Mode: mode, Overwrite: overwrite, Image: h.image, Instance: h.instance,
+		Clone: c, Mode: mode, Overwrite: ov.overwrite, AllowOldHistory: ov.allowOldHistory, Image: h.image, Instance: h.instance,
 		TempDir: filepath.Join(h.dataDir, "clone-fetch"), Home: h.env.Home, DataDir: h.dataDir, Protected: h.env.Protected,
-		MergeAudit: h.mergeAudit(c.Profile),
+		MergeAudit: h.mergeAudit(c.Profile), BeforeOverride: h.overrideAudit(c.Profile, ov.actor),
 	}
 }
+
+// overrideAudit is a return's BeforeOverride for one profile: it writes the
+// clone_override row in actor's name before an override (an overwrite of a
+// box/<b> the host moved on, a refused history brought home anyway) moves the
+// ref. With no one who asked (actor ""), no audit store or a write that fails
+// it returns an error, and Fetch moves nothing.
+func (h *cloneHooks) overrideAudit(profile, actor string) func(clone.Override) error {
+	return func(o clone.Override) error {
+		if actor == "" {
+			return errors.New("no one asked for this override")
+		}
+		if h.audit == nil {
+			return errors.New("no audit store")
+		}
+		return h.audit(broker.CredEvent{Action: "clone_override", Kind: "clone", Name: profile, Actor: actor, Detail: overrideDetail(o)})
+	}
+}
+
+// overrideDetail is a clone_override row's detail, "box/<b> <old12|none>..<new12>
+// <what>": the move the row allows, from the tip the compare-and-swap expects.
+// The store bounds it.
+func overrideDetail(o clone.Override) string {
+	old := "none"
+	if o.Old != "" {
+		old = sha12(o.Old)
+	}
+	return "box/" + o.Branch + " " + old + ".." + sha12(o.New) + " " + o.What
+}
+
+// sha12 is a commit id cut to its first 12 characters.
+func sha12(s string) string { return s[:min(len(s), 12)] }
 
 // summaryOf is the session's view of a return of c (returnSummaryOf, with the
 // profile).
@@ -493,7 +564,7 @@ func returnSummaryOf(trigger, of string, hb *handbackHooks, r clone.ReturnResult
 		s.Uncommitted = &n
 	}
 	for _, n := range r.NotHome {
-		s.NotHome = append(s.NotHome, session.NotHomeBranch{Branch: n.Branch, Reason: n.Reason, Detail: n.Detail})
+		s.NotHome = append(s.NotHome, session.NotHomeBranch{Branch: n.Branch, Reason: n.Reason, Detail: n.Detail, Overridable: n.Overridable})
 	}
 	flagged, warns := hb.flaggedOf(of, r.Handback)
 	s.Flagged = flagged
@@ -529,7 +600,7 @@ func (h *cloneHooks) ReturnWork(ctx context.Context, c config.Clone, o session.R
 		sum.Skipped, sum.Error = skip, listErr
 		return sum
 	}
-	return h.doReturn(ctx, c, o.Trigger, returnModeOf(c, o.Trigger), o.Overwrite, o.HostRunPrev)
+	return h.doReturn(ctx, c, o.Trigger, returnModeFor(c, o), overridesOf(o), o.HostRunPrev)
 }
 
 // ReturnForRepo brings home the clones whose clone_of is cwd or holds it, before
@@ -660,7 +731,7 @@ func (h *cloneHooks) NotHome(c config.Clone) *session.NotHomeState {
 		out.Uncommitted, out.UncommittedCut = &n, st.UncommittedCut
 	}
 	for _, n := range st.NotHome {
-		out.Branches = append(out.Branches, session.NotHomeBranch{Branch: n.Branch, Reason: n.Reason, Detail: n.Detail})
+		out.Branches = append(out.Branches, session.NotHomeBranch{Branch: n.Branch, Reason: n.Reason, Detail: n.Detail, Overridable: n.Overridable})
 	}
 	return out
 }

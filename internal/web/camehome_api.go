@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"strings"
@@ -24,12 +25,47 @@ type CameHomeService interface {
 	// BringHome starts the return in the background; actor is who asked, as
 	// spawnActor names them. It returns once the return is audited and running.
 	BringHome(profile, actor string) error
+	// BringHomeOverride is BringHome with one override a not-home row offers:
+	// it re-reads the return state and answers *CameHomeStale when the branch
+	// is no longer listed the way o needs; else the run may override that
+	// branch only, and audits the override before the ref moves.
+	BringHomeOverride(profile, actor string, o CameHomeOverride) error
 	// DeleteBranches deletes the box/* branches of want that are merged into the
 	// base, still at the sent tip, checked out nowhere and not flagged for
 	// review, and says which it kept and why. Every deleted branch is audited
 	// first (actor is who asked); a row that cannot be written means nothing is
 	// deleted (ErrCameHomeAudit), a ref that moved ErrCameHomeMoved.
 	DeleteBranches(ctx context.Context, profile, actor string, want []CameHomeDelete) (CameHomeDeleted, error)
+}
+
+// CameHomeOverride is the one override a bring-home from a not-home row asks
+// for: the branch (its name after "box/") and the word. Nothing else from the
+// page is used: the service reads the reason, the host's tip and the box's tip
+// itself.
+type CameHomeOverride struct {
+	Branch   string `json:"branch"`
+	Override string `json:"override"`
+}
+
+// The words of CameHomeOverride.Override: overwrite a box/<b> the host moved
+// on (a not-ff row), or bring home a history the host refused (a refused row
+// marked overridable).
+const (
+	CameHomeOverwrite  = "overwrite"
+	CameHomeOldHistory = "old-history"
+)
+
+// CameHomeStale is an override for a row the page drew that no longer holds:
+// the branch is not listed, or not for the reason the word needs. The page
+// reloads the profile; nothing ran.
+type CameHomeStale struct{ Branch, Override string }
+
+func (e *CameHomeStale) Error() string {
+	is := "diverged on the host"
+	if e.Override == CameHomeOldHistory {
+		is = "a refused history that can be brought home anyway"
+	}
+	return "box/" + e.Branch + " is no longer " + is + "; the list is up to date now"
 }
 
 // CameHomeDelete is one branch the page asks to delete: its name after "box/"
@@ -172,7 +208,8 @@ func cameHomeRoute(p string) (profile, sub string, ok bool) {
 // handleCameHome serves, for a profile that is a private copy:
 //
 //	GET  /api/profiles/{name}/branches    the box/* branches of its repo
-//	POST /api/profiles/{name}/bring-home  start the return ("Bring work home now")
+//	POST /api/profiles/{name}/bring-home  start the return ("Bring work home now");
+//	     an optional body {"branch","override"} asks for one not-home row's override
 //	POST /api/profiles/{name}/delete-branches  delete the merged box/* branches it names
 //
 // All are for the page's own signed-in browser session (the list runs host git
@@ -233,7 +270,16 @@ func (s *Server) handleCameHome(w http.ResponseWriter, r *http.Request, profile,
 		s.handleCameHomeDelete(w, r, profile)
 		return
 	}
-	err := s.CameHome.BringHome(profile, spawnActor(r))
+	o, ok := cameHomeOverrideBody(w, r)
+	if !ok {
+		return
+	}
+	var err error
+	if o == nil {
+		err = s.CameHome.BringHome(profile, spawnActor(r))
+	} else {
+		err = s.CameHome.BringHomeOverride(profile, spawnActor(r), *o)
+	}
 	if cameHomeRefused(w, err) {
 		return
 	}
@@ -244,6 +290,41 @@ func (s *Server) handleCameHome(w http.ResponseWriter, r *http.Request, profile,
 	}
 	writeJSON(w, http.StatusAccepted, map[string]bool{"started": true})
 }
+
+// cameHomeOverrideBody is the optional body of POST .../bring-home: none (nil,
+// today's fast-forward bring-home) or exactly {"branch": <a name
+// clone.ValidBranch accepts>, "override": "overwrite" | "old-history"}, at most
+// cameHomeOverrideBodyMax bytes. Anything else answers 400 and ok is false.
+func cameHomeOverrideBody(w http.ResponseWriter, r *http.Request) (o *CameHomeOverride, ok bool) {
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, cameHomeOverrideBodyMax))
+	dec.DisallowUnknownFields()
+	var req CameHomeOverride
+	switch err := dec.Decode(&req); {
+	case errors.Is(err, io.EOF):
+		return nil, true
+	case err != nil:
+		writeErr(w, http.StatusBadRequest, "bad request")
+		return nil, false
+	}
+	// One value and nothing after it (the bound covers the rest too).
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		writeErr(w, http.StatusBadRequest, "bad request")
+		return nil, false
+	}
+	if req.Override != CameHomeOverwrite && req.Override != CameHomeOldHistory {
+		writeErr(w, http.StatusBadRequest, `override must be "overwrite" or "old-history"`)
+		return nil, false
+	}
+	if clone.ValidBranch(req.Branch) != nil {
+		writeErr(w, http.StatusBadRequest, "the branch name is not valid")
+		return nil, false
+	}
+	return &req, true
+}
+
+// cameHomeOverrideBodyMax bounds a bring-home body: a branch name is at most
+// 200 bytes.
+const cameHomeOverrideBodyMax = 4 << 10
 
 // The most one delete request may carry: the page lists at most this many merged
 // branches. The body bound holds 500 entries of the longest name ValidBranch
@@ -327,9 +408,12 @@ func (s *Server) handleCameHomeDelete(w http.ResponseWriter, r *http.Request, pr
 // cameHomeRefused answers the errors the user can act on and reports whether it did.
 func cameHomeRefused(w http.ResponseWriter, err error) bool {
 	var unavailable *CameHomeUnavailable
+	var stale *CameHomeStale
 	switch {
 	case err == nil:
 		return false
+	case errors.As(err, &stale):
+		writeErrCode(w, http.StatusConflict, stale.Error(), "stale")
 	case errors.Is(err, ErrCameHomeNotClone), errors.Is(err, ErrCameHomeNoCopy), errors.Is(err, ErrCameHomeBusy), errors.Is(err, ErrCameHomeMoved):
 		writeErr(w, http.StatusConflict, err.Error())
 	case errors.Is(err, ErrCameHomeAudit):

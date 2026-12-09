@@ -204,6 +204,11 @@ func settingsParts(r rawRow) []Part {
 			return p
 		}
 	}
+	if r.b == cloneKind && r.a == cloneOverrideAction {
+		if p := cloneOverrideParts(r); p != nil {
+			return p
+		}
+	}
 	kind, action := words(r.b), words(r.a)
 	if r.c == "" {
 		return compact(txt(joinNonEmpty(kind, action)))
@@ -243,7 +248,83 @@ const (
 	cloneKind               = "clone"
 	cloneDeleteAction       = "clone_delete_box_branch"
 	cloneDeleteFailedAction = "clone_delete_box_branch_failed"
+	// cloneOverrideAction is a bring-home from the page past a refusal (#426:
+	// an overwrite of a box/<b> the host moved on, or a refused history),
+	// written before the ref moves (cmd/culibox overrideAudit).
+	cloneOverrideAction = "clone_override"
 )
+
+// cloneOverrideWords are the words of an override row's what (clone.Override
+// .What), in plain words.
+var cloneOverrideWords = map[string]string{
+	"overwrite":          "overwrite",
+	"no-base-branch":     "no base branch",
+	"unverified-history": "unverified history",
+	"stale-ancestor":     "stale ancestor",
+	"rewritten-away":     "rewritten away",
+}
+
+// cloneOverrideParts: "Allowed box/<b> of <profile> home over a refusal
+// (<what>) · <old12|none>..<new12>", read from the detail "box/<b>
+// <old12|none>..<new12> <what>". The row is written before the ref moves and
+// a compare-and-swap may still refuse it, so the line says what was allowed,
+// never that it moved. nil when the row is not in that shape (a name cut by
+// the detail's bound, a word not on the list), so the caller falls back to the
+// plain line.
+func cloneOverrideParts(r rawRow) []Part {
+	if r.c == "" {
+		return nil
+	}
+	name, rest, ok := strings.Cut(r.e, " ")
+	span, what, ok2 := strings.Cut(rest, " ")
+	old, tip, ok3 := strings.Cut(span, "..")
+	if !ok || !ok2 || !ok3 || !cloneBoxName(name) || !hex12(tip) || (old != "none" && !hex12(old)) || what == "" {
+		return nil
+	}
+	var words []string
+	for _, w := range strings.Split(what, ",") {
+		plain, known := cloneOverrideWords[w]
+		if !known {
+			return nil
+		}
+		words = append(words, plain)
+	}
+	from := ident(old)
+	if old == "none" {
+		from = txt(old)
+	}
+	return []Part{txt("Allowed "), ident(name), txt(" of "), ident(r.c),
+		txt(" home over a refusal (" + strings.Join(words, ", ") + ") · "), from, txt(".."), ident(tip)}
+}
+
+// hex12 is a commit id cut to 12 lowercase hex digits.
+func hex12(s string) bool {
+	if len(s) != 12 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if c := s[i]; !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') {
+			return false
+		}
+	}
+	return true
+}
+
+// cloneBoxName is "box/<name>" with a name of the characters a branch name
+// may hold (clone.ValidBranch's set).
+func cloneBoxName(s string) bool {
+	if !strings.HasPrefix(s, "box/") || len(s) == len("box/") {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		switch c := s[i]; {
+		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9', c == '.', c == '_', c == '/', c == '-':
+		default:
+			return false
+		}
+	}
+	return true
+}
 
 // cloneDeleteParts: "box/<name> deleted from <profile> · tip <12 hex>" for a
 // delete row, read from its detail "<tip> box/<name> <clone_of>" (the repo path
@@ -264,18 +345,11 @@ func cloneDeleteParts(r rawRow) []Part {
 	}
 	tip, rest, ok := strings.Cut(r.e, " ")
 	name, repo, ok2 := strings.Cut(rest, " ")
-	if !ok || !ok2 || repo == "" || (len(tip) != 40 && len(tip) != 64) || !strings.HasPrefix(name, "box/") || len(name) == len("box/") {
+	if !ok || !ok2 || repo == "" || (len(tip) != 40 && len(tip) != 64) || !cloneBoxName(name) {
 		return nil
 	}
 	for i := 0; i < len(tip); i++ {
 		if c := tip[i]; !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') {
-			return nil
-		}
-	}
-	for i := 0; i < len(name); i++ {
-		switch c := name[i]; {
-		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9', c == '.', c == '_', c == '/', c == '-':
-		default:
 			return nil
 		}
 	}

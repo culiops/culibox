@@ -94,6 +94,8 @@ type returnCall struct {
 	clone       config.Clone
 	live        bool
 	overwrite   []string
+	allowOld    []string
+	actor       string
 	hostRunPrev []string
 }
 
@@ -107,7 +109,8 @@ func (f *fakeCloneHooks) ReturnWork(_ context.Context, c config.Clone, o ReturnO
 	live := o.LiveSession != nil && o.LiveSession()
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.returns = append(f.returns, returnCall{trigger: o.Trigger, clone: c, live: live, overwrite: slices.Clone(o.Overwrite), hostRunPrev: slices.Clone(o.HostRunPrev)})
+	f.returns = append(f.returns, returnCall{trigger: o.Trigger, clone: c, live: live, overwrite: slices.Clone(o.Overwrite),
+		allowOld: slices.Clone(o.AllowOldHistory), actor: o.Actor, hostRunPrev: slices.Clone(o.HostRunPrev)})
 	sum := f.retSum
 	sum.Trigger = o.Trigger
 	return sum

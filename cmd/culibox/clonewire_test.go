@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -2757,5 +2758,124 @@ func TestTrackedSharesHookFold(t *testing.T) {
 	got, err = h.TrackedShares(context.Background(), of, filepath.Join(home, "copy"), []string{"CLAUDE.md"})
 	if err != nil || len(got) != 1 || got[0].Files != 1 {
 		t.Fatalf("TrackedShares(CLAUDE.md) = %v, %v; want one entry with 1 file", got, err)
+	}
+}
+
+// Every return request carries a BeforeOverride, so no forced update or
+// old-history override that Return makes is ever unrecorded. It writes
+// clone_override in the name of whoever asked (the session menu's actor, via
+// ReturnOpts.Actor), and refuses with no audit store, a failed write or no
+// one named: an override nobody asked for moves nothing.
+func TestReturnWorkOverrideIsAuditedInTheAskersName(t *testing.T) {
+	f := newRefreshFake(t)
+	f.h.listBoxes = func(context.Context) ([]box.BoxInfo, error) { return nil, nil }
+	var rows []broker.CredEvent
+	f.h.audit = func(e broker.CredEvent) error { rows = append(rows, e); return nil }
+	dir := cloneDir(t)
+	cl := config.Clone{Of: "/r", Dir: dir, Profile: "dev"}
+
+	// The session menu's Overwrite (POST /api/sessions/{id}/bring-home).
+	f.h.ReturnWork(context.Background(), cl, session.ReturnOpts{Trigger: session.ReturnNow, Overwrite: []string{"feat-x"}, Actor: "web"})
+	req := f.lastRet(t)
+	if req.Mode != clone.ReturnForced || !slices.Equal(req.Overwrite, []string{"feat-x"}) || req.BeforeOverride == nil {
+		t.Fatalf("mode %v overwrite %q hook %v", req.Mode, req.Overwrite, req.BeforeOverride != nil)
+	}
+	if err := req.BeforeOverride(clone.Override{Branch: "feat-x", Old: tipA, New: tipB, What: clone.OverrideOverwrite}); err != nil {
+		t.Fatal(err)
+	}
+	if err := req.BeforeOverride(clone.Override{Branch: "y", New: tipC, What: "stale-ancestor,rewritten-away"}); err != nil {
+		t.Fatal(err)
+	}
+	want := []broker.CredEvent{
+		{Action: "clone_override", Kind: "clone", Name: "dev", Actor: "web", Detail: "box/feat-x aaaaaaaaaaaa..bbbbbbbbbbbb overwrite"},
+		{Action: "clone_override", Kind: "clone", Name: "dev", Actor: "web", Detail: "box/y none..cccccccccccc stale-ancestor,rewritten-away"},
+	}
+	if !reflect.DeepEqual(rows, want) {
+		t.Fatalf("rows\n%+v\nwant\n%+v", rows, want)
+	}
+
+	// An API token's press is audited as the token's.
+	rows = nil
+	f.h.ReturnWork(context.Background(), cl, session.ReturnOpts{Trigger: session.ReturnNow, Overwrite: []string{"feat-x"}, Actor: broker.CredBearer})
+	if err := f.lastRet(t).BeforeOverride(clone.Override{Branch: "feat-x", Old: tipA, New: tipB, What: clone.OverrideOverwrite}); err != nil || len(rows) != 1 || rows[0].Actor != broker.CredBearer {
+		t.Fatalf("bearer: %v, rows %+v", err, rows)
+	}
+
+	// A return no one asked for (idle, exit, spawn, host) still has the hook,
+	// and it refuses: nothing there may override.
+	rows = nil
+	f.h.ReturnWork(context.Background(), cl, session.ReturnOpts{Trigger: session.ReturnOnIdle, LiveSession: never})
+	req = f.lastRet(t)
+	if req.BeforeOverride == nil {
+		t.Fatal("an idle return has no BeforeOverride: an override there would be unrecorded")
+	}
+	if err := req.BeforeOverride(clone.Override{Branch: "x", New: tipC, What: clone.OverrideOverwrite}); err == nil || len(rows) != 0 {
+		t.Fatalf("no asker: %v, rows %+v; want a refusal and no row", err, rows)
+	}
+
+	// No audit store, or a write that fails: an error, so Fetch moves nothing.
+	f.h.ReturnWork(context.Background(), cl, session.ReturnOpts{Trigger: session.ReturnNow, Overwrite: []string{"feat-x"}, Actor: "web"})
+	req = f.lastRet(t)
+	f.h.audit = nil
+	if err := req.BeforeOverride(clone.Override{Branch: "feat-x", Old: tipA, New: tipB, What: clone.OverrideOverwrite}); err == nil {
+		t.Fatal("no audit store: the hook said yes")
+	}
+	f.h.audit = func(broker.CredEvent) error { return errors.New("db locked") }
+	if err := req.BeforeOverride(clone.Override{Branch: "feat-x", Old: tipA, New: tipB, What: clone.OverrideOverwrite}); err == nil {
+		t.Fatal("a failed write: the hook said yes")
+	}
+}
+
+// The page's own press keeps its mode: fast-forward only (ReturnAuto, which
+// may merge home) without an override, forced with one; the session menu's
+// press is forced either way.
+func TestReturnModeForOverrides(t *testing.T) {
+	cl := config.Clone{}
+	for _, c := range []struct {
+		o    session.ReturnOpts
+		want clone.ReturnMode
+	}{
+		{session.ReturnOpts{Trigger: session.ReturnNowFastForward}, clone.ReturnAuto},
+		{session.ReturnOpts{Trigger: session.ReturnNowFastForward, Overwrite: []string{"x"}}, clone.ReturnForced},
+		{session.ReturnOpts{Trigger: session.ReturnNowFastForward, AllowOldHistory: []string{"x"}}, clone.ReturnForced},
+		{session.ReturnOpts{Trigger: session.ReturnNow}, clone.ReturnForced},
+		// The other triggers ignore the lists.
+		{session.ReturnOpts{Trigger: session.ReturnOnIdle, Overwrite: []string{"x"}, AllowOldHistory: []string{"x"}}, clone.ReturnAuto},
+	} {
+		if got := returnModeFor(cl, c.o); got != c.want {
+			t.Errorf("%+v: mode %v, want %v", c.o, got, c.want)
+		}
+	}
+}
+
+// A refusal the page can override is said so on the profile row and in a
+// session's return: overridable reaches the JSON the page reads.
+func TestNotHomeCarriesOverridable(t *testing.T) {
+	h := testHooks(t, noClones)
+	h.dataDir = t.TempDir()
+	dir := cloneDir(t)
+	c := config.Clone{Of: "/r", Dir: dir}
+	nh := []clone.NotHome{
+		{Branch: "a", Reason: clone.ReasonRefused, Detail: "stale", Overridable: true},
+		{Branch: "b", Reason: clone.ReasonRefused, Detail: "no shared history"},
+	}
+	if err := clone.WriteReturnState(h.dataDir, dir, clone.ReturnState{At: time.Now(), Base: "main", NotHome: nh}); err != nil {
+		t.Fatal(err)
+	}
+	wantRows := []session.NotHomeBranch{
+		{Branch: "a", Reason: clone.ReasonRefused, Detail: "stale", Overridable: true},
+		{Branch: "b", Reason: clone.ReasonRefused, Detail: "no shared history"},
+	}
+	got := h.NotHome(c)
+	if got == nil || !reflect.DeepEqual(got.Branches, wantRows) {
+		t.Fatalf("NotHome = %+v, want rows %+v", got, wantRows)
+	}
+	raw, err := json.Marshal(got.Branches)
+	if err != nil || string(raw) != `[{"branch":"a","reason":"refused","detail":"stale","overridable":true},{"branch":"b","reason":"refused","detail":"no shared history"}]` {
+		t.Fatalf("json = %s (%v)", raw, err)
+	}
+	sum := returnSummaryOf(session.ReturnNow, "/r", nil, clone.ReturnResult{NotHome: nh})
+	if !reflect.DeepEqual(sum.NotHome, wantRows) {
+		t.Fatalf("summary NotHome = %+v, want %+v", sum.NotHome, wantRows)
 	}
 }

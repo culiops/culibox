@@ -79,8 +79,8 @@ func (a ManagerService) ReopenStopped(actor string) (int, error) { return a.M.Re
 
 func (a ManagerService) ReopenState() session.ReopenStatus { return a.M.ReopenState() }
 
-func (a ManagerService) BringHome(id string, overwrite []string) error {
-	return a.M.BringHome(id, overwrite)
+func (a ManagerService) BringHome(id string, overwrite []string, actor string) error {
+	return a.M.BringHome(id, overwrite, actor)
 }
 
 // awsRecentRows is how many audit rows a status reply carries. Fixed, not a

@@ -15,6 +15,7 @@ import (
 	"github.com/culiops/culibox/internal/abduco"
 	"github.com/culiops/culibox/internal/account"
 	"github.com/culiops/culibox/internal/box"
+	"github.com/culiops/culibox/internal/broker"
 	"github.com/culiops/culibox/internal/desk"
 	"github.com/culiops/culibox/internal/launcher"
 	"github.com/culiops/culibox/internal/secretstore"
@@ -65,6 +66,7 @@ type mockSvc struct {
 	restartErr       error
 	bringHomeID      string
 	bringHomeOver    []string
+	bringHomeActor   string
 	bringHomeErr     error
 	boxOut           map[string]string // session id -> box output dir (boxed sessions only)
 	markSeenCalls    int
@@ -233,8 +235,8 @@ func (m *mockSvc) ReopenStopped(actor string) (int, error) {
 }
 func (m *mockSvc) SessionsInBox(string) []BoxSession { return nil }
 func (m *mockSvc) ReopenState() session.ReopenStatus { return m.reopenState }
-func (m *mockSvc) BringHome(id string, overwrite []string) error {
-	m.bringHomeID, m.bringHomeOver = id, overwrite
+func (m *mockSvc) BringHome(id string, overwrite []string, actor string) error {
+	m.bringHomeID, m.bringHomeOver, m.bringHomeActor = id, overwrite, actor
 	return m.bringHomeErr
 }
 
@@ -1260,6 +1262,18 @@ func TestBringHomeEndpoint(t *testing.T) {
 	}
 	if svc.bringHomeOver != nil {
 		t.Fatalf("no body: overwrite %q, want none (fast-forward only)", svc.bringHomeOver)
+	}
+	// Who asked reaches the session: an overwrite it confirms is audited in
+	// their name (the page's cookie is "web", an API token "bearer").
+	if svc.bringHomeActor != "web" {
+		t.Fatalf("actor %q, want web", svc.bringHomeActor)
+	}
+	bearer := &mockSvc{}
+	req := postReq("/api/sessions/claude-3/bring-home", `{"overwrite":["feat"]}`)
+	rec = httptest.NewRecorder()
+	(&API{Sessions: bearer}).handleSession(rec, req.WithContext(context.WithValue(req.Context(), credKindKey, credBearer)))
+	if rec.Code != http.StatusAccepted || bearer.bringHomeActor != broker.CredBearer || !slices.Equal(bearer.bringHomeOver, []string{"feat"}) {
+		t.Fatalf("bearer: code %d actor %q overwrite %q", rec.Code, bearer.bringHomeActor, bearer.bringHomeOver)
 	}
 	for _, c := range []struct {
 		err  error

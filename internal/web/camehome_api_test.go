@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -20,10 +21,12 @@ type fakeCameHome struct {
 	listed   []string
 	brought  [][2]string
 	bringErr error
-	deleted  []CameHomeDelete
-	delActor string
-	delRes   CameHomeDeleted
-	delErr   error
+	// overrides is every BringHomeOverride call: profile, actor and override.
+	overrides []cameHomeOverrideCall
+	deleted   []CameHomeDelete
+	delActor  string
+	delRes    CameHomeDeleted
+	delErr    error
 }
 
 func (f *fakeCameHome) DeleteBranches(_ context.Context, _, actor string, want []CameHomeDelete) (CameHomeDeleted, error) {
@@ -44,6 +47,18 @@ func (f *fakeCameHome) BringHome(profile, actor string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.brought = append(f.brought, [2]string{profile, actor})
+	return f.bringErr
+}
+
+type cameHomeOverrideCall struct {
+	profile, actor string
+	o              CameHomeOverride
+}
+
+func (f *fakeCameHome) BringHomeOverride(profile, actor string, o CameHomeOverride) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.overrides = append(f.overrides, cameHomeOverrideCall{profile, actor, o})
 	return f.bringErr
 }
 
@@ -356,5 +371,116 @@ func TestCameHomeDeleteRoute(t *testing.T) {
 	}
 	if w := do(cameHomeSrv(nil).handleProfile, storeReq("POST", "/api/profiles/cl/delete-branches", one, origin, credCookie)); w.Code != 404 {
 		t.Fatalf("nil service: %d", w.Code)
+	}
+}
+
+// A bring-home body names one branch and one override word, and nothing else:
+// anything another shape, a word not on the list, a name ValidBranch refuses or
+// a body over 4 KiB is a 400 before the service runs. No body is today's
+// fast-forward bring-home.
+func TestCameHomeBringHomeOverrideBody(t *testing.T) {
+	origin := "http://" + host
+	path := "/api/profiles/cl/bring-home"
+	for _, c := range []struct {
+		body string
+		want CameHomeOverride
+	}{
+		{`{"branch":"feat/x","override":"overwrite"}`, CameHomeOverride{Branch: "feat/x", Override: CameHomeOverwrite}},
+		{`{"override":"old-history","branch":"fix-1"}`, CameHomeOverride{Branch: "fix-1", Override: CameHomeOldHistory}},
+	} {
+		f := &fakeCameHome{}
+		w := do(cameHomeSrv(f).handleProfile, storeReq("POST", path, c.body, origin, credCookie))
+		if w.Code != 202 || strings.TrimSpace(w.Body.String()) != `{"started":true}` {
+			t.Fatalf("%s: %d %s", c.body, w.Code, w.Body)
+		}
+		if len(f.brought) != 0 || len(f.overrides) != 1 || f.overrides[0] != (cameHomeOverrideCall{"cl", "web", c.want}) {
+			t.Fatalf("%s: plain %v, overrides %+v; want one override %+v", c.body, f.brought, f.overrides, c.want)
+		}
+	}
+	for _, body := range []string{"", " \n"} {
+		f := &fakeCameHome{}
+		if w := do(cameHomeSrv(f).handleProfile, storeReq("POST", path, body, origin, credCookie)); w.Code != 202 {
+			t.Fatalf("empty body %q: %d %s", body, w.Code, w.Body)
+		}
+		if len(f.brought) != 1 || len(f.overrides) != 0 {
+			t.Fatalf("empty body %q: plain %v, overrides %+v; want the plain bring-home", body, f.brought, f.overrides)
+		}
+	}
+	for _, body := range []string{
+		`[`,
+		`null`,
+		`{}`,
+		`[]`,
+		`{"branch":"x"}`,
+		`{"override":"overwrite"}`,
+		`{"branch":"","override":"overwrite"}`,
+		`{"branch":"x","override":""}`,
+		`{"branch":"x","override":"force"}`,
+		`{"branch":"x","override":"Overwrite"}`,
+		`{"branch":"x","override":"overwrite,old-history"}`,
+		`{"branch":"-x","override":"overwrite"}`,
+		`{"branch":"a..b","override":"overwrite"}`,
+		`{"branch":"x y","override":"overwrite"}`,
+		`{"branch":"x\u0000","override":"overwrite"}`,
+		`{"branch":"` + strings.Repeat("a", 201) + `","override":"overwrite"}`,
+		`{"branch":["x"],"override":"overwrite"}`,
+		`{"branch":"x","override":"overwrite","old":"` + strings.Repeat("0", 40) + `"}`,
+		`{"branch":"x","override":"overwrite","tip":"abc"}`,
+		`{"branch":"x","override":"overwrite"}{"branch":"y","override":"overwrite"}`,
+		`{"branch":"x","override":"overwrite"} x`,
+		`{"branch":"x","override":"overwrite","pad":"` + strings.Repeat("p", 5<<10) + `"}`,
+		`{"branch":"x","override":"overwrite"}` + strings.Repeat(" ", 5<<10),
+	} {
+		f := &fakeCameHome{}
+		w := do(cameHomeSrv(f).handleProfile, storeReq("POST", path, body, origin, credCookie))
+		if w.Code != 400 {
+			t.Errorf("%.60q: %d %s, want 400", body, w.Code, w.Body)
+		}
+		if len(f.brought) != 0 || len(f.overrides) != 0 {
+			t.Errorf("%.60q: the service ran: plain %v, overrides %+v", body, f.brought, f.overrides)
+		}
+	}
+	// The browser-session gate comes first, body or not.
+	f := &fakeCameHome{}
+	if w := do(cameHomeSrv(f).handleProfile, storeReq("POST", path, `{"branch":"x","override":"overwrite"}`, origin, credBearer)); w.Code != 403 {
+		t.Fatalf("bearer: %d %s", w.Code, w.Body)
+	}
+	if len(f.overrides) != 0 {
+		t.Fatalf("a bearer override reached the service: %+v", f.overrides)
+	}
+}
+
+// The service says the row the page drew no longer holds: 409 with code
+// "stale" and a sentence naming the branch, so the page reloads the profile.
+// The other refusals answer as the plain bring-home's do.
+func TestCameHomeBringHomeOverrideErrors(t *testing.T) {
+	origin := "http://" + host
+	path := "/api/profiles/cl/bring-home"
+	for _, c := range []struct {
+		name string
+		err  error
+		code int
+		want map[string]string
+	}{
+		{"stale overwrite", &CameHomeStale{Branch: "feat/x", Override: CameHomeOverwrite}, 409,
+			map[string]string{"code": "stale", "error": "box/feat/x is no longer diverged on the host; the list is up to date now"}},
+		{"stale old history", &CameHomeStale{Branch: "fix", Override: CameHomeOldHistory}, 409,
+			map[string]string{"code": "stale", "error": "box/fix is no longer a refused history that can be brought home anyway; the list is up to date now"}},
+		{"busy", ErrCameHomeBusy, 409, map[string]string{"error": ErrCameHomeBusy.Error()}},
+		{"unavailable", &CameHomeUnavailable{Reason: "no containment layer"}, 503, map[string]string{"error": "no containment layer"}},
+		{"no audit store", errors.New("no audit store"), 500, map[string]string{"error": "bring home failed"}},
+	} {
+		f := &fakeCameHome{bringErr: c.err}
+		body := `{"branch":"feat/x","override":"overwrite"}`
+		w := do(cameHomeSrv(f).handleProfile, storeReq("POST", path, body, origin, credCookie))
+		var got map[string]string
+		if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || w.Code != c.code || !reflect.DeepEqual(got, c.want) {
+			t.Errorf("%s: %d %s, want %d %v", c.name, w.Code, w.Body, c.code, c.want)
+		}
+	}
+	// A stale answer from the plain bring-home is the same answer.
+	f := &fakeCameHome{bringErr: &CameHomeStale{Branch: "x", Override: CameHomeOverwrite}}
+	if w := do(cameHomeSrv(f).handleProfile, storeReq("POST", path, "", origin, credCookie)); w.Code != 409 || !strings.Contains(w.Body.String(), `"code":"stale"`) {
+		t.Fatalf("plain: %d %s", w.Code, w.Body)
 	}
 }

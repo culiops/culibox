@@ -471,6 +471,59 @@ func TestReturnCapsAttempts(t *testing.T) {
 	}
 }
 
+// The branch a person named for an override (an Overwrite of a forced run, an
+// AllowOldHistory with a hook to record it) is tried first: a click is never
+// answered "deferred" because the branch waited behind the attempt cap, as a
+// refused branch otherwise does.
+func TestReturnNamedOverrideGoesFirst(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		set  func(*ReturnRequest)
+		want string // the named branch, home
+	}{
+		{"overwrite", func(r *ReturnRequest) { r.Mode, r.Overwrite = ReturnForced, []string{"b01"} }, "box/b01"},
+		{"old-history", func(r *ReturnRequest) { r.Mode, r.AllowOldHistory = ReturnForced, []string{"b02"} }, "box/b02"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			x := newFetchFx(t)
+			manyBranches(x, 25)
+			err := WriteReturnState(x.req.DataDir, x.req.Clone.Dir, ReturnState{At: time.Now(), NotHome: []NotHome{
+				{Branch: "b01", Reason: ReasonNotFF}, {Branch: "b02", Reason: ReasonRefused, Overridable: true}, {Branch: "b03", Reason: ReasonCheckedOut},
+			}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			req := x.retReq(ReturnAuto)
+			req.BeforeOverride = func(Override) error { return nil }
+			c.set(&req)
+			res := Return(context.Background(), x.rec, x.dock, req)
+			if !slices.Contains(res.Home, c.want) {
+				t.Errorf("Home = %q, want the named %s brought (NotHome %q)", res.Home, c.want, branchesOf(res.NotHome))
+			}
+			if len(res.Home) != maxReturnAttempts {
+				t.Errorf("%d branches home, want %d", len(res.Home), maxReturnAttempts)
+			}
+		})
+	}
+
+	// The run's time budget: the named branch is the first fetch, so a deadline
+	// after one fetch defers the others, not it.
+	x := newReturnFx(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	g := &cancelGit{recGit: x.rec, cancel: cancel, match: func(a []string) bool { return slices.Contains(a, "--no-show-signature") }}
+	req := x.retReq(ReturnForced)
+	req.Overwrite = []string{"main"}
+	req.BeforeOverride = func(Override) error { return nil }
+	res := Return(ctx, g, x.dock, req)
+	if want := []string{"box/main"}; !slices.Equal(res.Home, want) {
+		t.Errorf("Home = %q, want %q", res.Home, want)
+	}
+	if want := []string{"feat:deferred"}; !slices.Equal(branchesOf(res.NotHome), want) {
+		t.Errorf("NotHome = %q, want %q", branchesOf(res.NotHome), want)
+	}
+}
+
 // cancelGit cancels the run's context right after a host git call that
 // matches, like a deadline that falls between two branches.
 type cancelGit struct {
