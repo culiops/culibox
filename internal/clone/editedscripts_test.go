@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"path/filepath"
 	"slices"
@@ -322,6 +323,12 @@ func TestListEditedScriptsMatchesScan(t *testing.T) {
 	x.write("scripts/restored.sh", shScript, 0o755)
 	x.write("scripts/bin.sh", shScript, 0o755)
 	x.write("scripts/link.sh", shScript, 0o755)
+	// names that are pathspec magic if they ever reach git as one; a.sh is not edited
+	magic := []string{":(glob)x.sh", "*.sh", "[a].sh"}
+	for _, m := range magic {
+		x.write(m, shScript+"# "+m+"\n", 0o755)
+	}
+	x.write("a.sh", shScript+"# a\n", 0o755)
 	x.commit("more main files")
 	x.base = x.rev("main")
 	fixtureGit(t, x.of, "checkout", "-q", "-B", "box")
@@ -329,6 +336,10 @@ func TestListEditedScriptsMatchesScan(t *testing.T) {
 	x.mainAdds("scripts/late.sh", shScript, 0o755)
 
 	// commit 1: edit restored.sh, x.sh; add new.sh; exec bit on notes.txt; replace bin/tool; late.sh own content; two breaks
+	for _, m := range magic {
+		x.write(m, shScript+"# "+m+"\n# edited\n", 0o755)
+	}
+	x.write("b.sh", shScript+"# new, matched by *.sh if that were a glob\n", 0o755)
 	x.write("scripts/restored.sh", shScript+"# temporary\n", 0o755)
 	x.write("scripts/x.sh", shScript+"echo more\n", 0o755)
 	x.write("scripts/new.sh", shScript, 0o755)
@@ -352,7 +363,8 @@ func TestListEditedScriptsMatchesScan(t *testing.T) {
 	if l.Error != "" {
 		t.Fatalf("list error %q", l.Error)
 	}
-	want := []string{"scripts/late.sh", "scripts/restored.sh", "scripts/x.sh"}
+	want := append([]string{"scripts/late.sh", "scripts/restored.sh", "scripts/x.sh"}, magic...)
+	slices.Sort(want)
 	if !slices.Equal(sortedCopy(rep.Edited), want) {
 		t.Fatalf("scan Edited = %q, want %q (flags %+v)", rep.Edited, want, rep.Flags)
 	}
@@ -364,7 +376,7 @@ func TestListEditedScriptsMatchesScan(t *testing.T) {
 			t.Errorf("%s is flagged and held back", f.Path)
 		}
 	}
-	for _, p := range []string{"scripts/new.sh", "notes.txt", "bin/tool", "scripts/bin.sh", "scripts/link.sh"} {
+	for _, p := range []string{"b.sh", "scripts/new.sh", "notes.txt", "bin/tool", "scripts/bin.sh", "scripts/link.sh"} {
 		if _, ok := flagFor(rep, p); !ok {
 			t.Errorf("%s is not flagged: %+v", p, rep.Flags)
 		}
@@ -479,5 +491,21 @@ func TestListEditedScriptsReadsOnlyWhatTheBaseHas(t *testing.T) {
 	}
 	if id := x.rev("box:scripts/big.sh"); !slices.Contains(ids, id) {
 		t.Errorf("big.sh was not read")
+	}
+}
+
+func TestLogEditedIsCountsOnly(t *testing.T) {
+	var buf strings.Builder
+	log.SetOutput(&buf)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	logEdited(handback.Report{Edited: []string{"secret/a.sh", "b.sh"}}, "refs/heads/box/feat")
+	out := buf.String()
+	if !strings.Contains(out, "2 scripts the base has were only edited") || !strings.Contains(out, "box/feat") || strings.Contains(out, "a.sh") {
+		t.Errorf("log = %q", out)
+	}
+	buf.Reset()
+	logEdited(handback.Report{}, "refs/heads/box/feat")
+	if buf.Len() != 0 {
+		t.Errorf("a scan that held nothing back logged %q", buf.String())
 	}
 }

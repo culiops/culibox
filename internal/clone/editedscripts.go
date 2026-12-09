@@ -19,6 +19,14 @@ import (
 // set. Both judge the same input: the base..tip raw log against the base tip's
 // tree, through settleHeld and baseScripts below. Every doubt ends as a flag.
 
+// logEdited writes one counts-only line when a scan held back edited scripts, so how often the rule fires
+// can be measured (no paths: they are box-written).
+func logEdited(rep handback.Report, ref string) {
+	if n := len(rep.Edited); n > 0 {
+		log.Printf("hand-back: %d scripts the base has were only edited (not flagged) on %q", n, sanitizeN(ref, 200))
+	}
+}
+
 // MaxEditedRows is how many edited-script paths ListEditedScripts keeps; Count is the full number.
 const MaxEditedRows = 200
 
