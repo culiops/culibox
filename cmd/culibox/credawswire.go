@@ -73,6 +73,8 @@ type awsCredService struct {
 	newIAM func(aws.Config) iamListRoles
 	rec    web.CredRecorder // the sign-in result row; nil = none
 	gate   ssoGater         // nil = no broker gate: sso_direct checks are unverified
+	// callerARN is the identity lookup behind a denied check; nil = awsprobe.SourceCallerARN.
+	callerARN func(ctx context.Context, profile, region string) (string, error)
 
 	// Test seams; zero = the constants above.
 	checkTimeout time.Duration
@@ -81,7 +83,24 @@ type awsCredService struct {
 	scanCap      int
 }
 
-var _ web.AWSCredService = (*awsCredService)(nil)
+var (
+	_ web.AWSCredService   = (*awsCredService)(nil)
+	_ web.SignerIdentifier = (*awsCredService)(nil)
+)
+
+// SignerARN is the caller ARN of the host profile's own credentials (the same ones Check mints from), so a denied
+// check can say who the role has to trust (#425). The web layer bounds it; no AWS error text leaves here.
+func (s *awsCredService) SignerARN(ctx context.Context, profile, region string) (string, error) {
+	f := s.callerARN
+	if f == nil {
+		f = awsprobe.SourceCallerARN
+	}
+	arn, err := f(ctx, profile, region)
+	if err != nil {
+		return "", errors.New("signer identity unavailable")
+	}
+	return arn, nil
+}
 
 // awsServiceFor builds the AWS service for a running broker. With no broker it
 // returns untyped nils: a nil *awsCredService stored in an interface would not

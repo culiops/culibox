@@ -235,7 +235,7 @@ func (s *Server) handleWorkspaceCheck(w http.ResponseWriter, r *http.Request) {
 			suggested = suggestCopyDir(s.Home, r.URL.Query().Get("profile"), shape.Repo)
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
+	resp := map[string]any{
 		"path":          path,
 		"exists":        exists,
 		"is_dir":        isDir,
@@ -251,7 +251,31 @@ func (s *Server) handleWorkspaceCheck(w http.ResponseWriter, r *http.Request) {
 		"git_home":      gitIsHome(s.Home, shape.Repo),
 		"git_lfs":       shape.LFS, // New session says the repo's LFS files arrive as pointer files (#414)
 		"suggested":     suggested,
-	})
+	}
+	if shape.Worktree {
+		if m := mainRepoOf(shape.Repo); m != "" {
+			resp["main_repo"] = m // the page offers it as the folder (#425)
+		}
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+// mainRepoOf is the main checkout of the linked worktree rooted at wt, for the page to offer as the folder (#425).
+// It is gitrepo.WorkspaceRoot's own answer, so it holds only when the main checkout sits near the worktree and the
+// gitdir walk follows no link; "" when it is the worktree itself (the main is not found) or has no .git directory.
+func mainRepoOf(wt string) string {
+	wt = gitrepo.Normalize(wt)
+	if r, ok := gitrepo.Locate(wt); !ok || !r.Linked || r.Top != wt {
+		return "" // not the root of a linked worktree
+	}
+	m := gitrepo.WorkspaceRoot(wt)
+	if m == "" || m == wt {
+		return ""
+	}
+	if fi, err := os.Lstat(filepath.Join(m, ".git")); err != nil || !fi.IsDir() {
+		return ""
+	}
+	return m
 }
 
 // vmShared reports whether the box VM can see p: always true without a VM

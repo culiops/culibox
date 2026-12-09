@@ -724,3 +724,35 @@ func TestWorkspaceCheckGitHomeAndSuggested(t *testing.T) {
 		t.Fatalf("a plain folder: %+v", c)
 	}
 }
+
+// The pre-check names the main checkout of a linked worktree, when it is near, so the page can offer it (#425).
+func TestWorkspaceCheckMainRepo(t *testing.T) {
+	g := newRootsAPIRig(t)
+	main, wt := mainRepoFixture(t, "main", "wt")
+	var raw map[string]any
+	if err := json.Unmarshal(g.check(wt).Body.Bytes(), &raw); err != nil {
+		t.Fatal(err)
+	}
+	if raw["main_repo"] != main {
+		t.Fatalf("a worktree beside its main: main_repo = %v, want %s", raw["main_repo"], main)
+	}
+	// A folder inside the worktree names it as well.
+	sub := filepath.Join(wt, "pkg")
+	if err := os.Mkdir(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	raw = nil
+	json.Unmarshal(g.check(sub).Body.Bytes(), &raw)
+	if raw["main_repo"] != main {
+		t.Fatalf("a folder inside the worktree: main_repo = %v", raw["main_repo"])
+	}
+	// The main checkout itself, and a worktree whose main is far away: no field.
+	_, far := mainRepoFixture(t, "a/b/main", "wt")
+	for name, p := range map[string]string{"main": main, "far": far} {
+		raw = nil
+		json.Unmarshal(g.check(p).Body.Bytes(), &raw)
+		if _, has := raw["main_repo"]; has {
+			t.Errorf("%s: main_repo = %v, want none", name, raw["main_repo"])
+		}
+	}
+}

@@ -406,10 +406,18 @@ func (s *Server) credAWSCheck(w http.ResponseWriter, r *http.Request, _ string) 
 		s.Creds.RecordVerdict(req.SourceProfile, req.RoleARN, res)
 	}
 	v := verdictOf(res)
-	writeJSON(w, http.StatusOK, map[string]any{
+	body := map[string]any{
 		"assume": assumeOf(res), "verdict": v.State, "actions": v.Actions,
 		"reason": v.Reason, "reason_text": v.ReasonText, "checked_at": v.CheckedAt,
-	})
+	}
+	// A role that does not trust the signer: say who the signer is, so the admin's request can name it (#425).
+	// Looked up for this verdict only; any failure leaves the field out.
+	if body["assume"] == "denied" {
+		if arn := s.signerARNOf(r.Context(), req.SourceProfile, req.Region); arn != "" {
+			body["signer_arn"] = arn
+		}
+	}
+	writeJSON(w, http.StatusOK, body)
 }
 
 // ssoCheckTimeout bounds one sso_direct check: the mint (20 s) and the gate
@@ -679,4 +687,29 @@ func writeCredErr(w http.ResponseWriter, err error) {
 	default:
 		writeErr(w, http.StatusBadRequest, err.Error())
 	}
+}
+
+// signerLookupTimeout bounds the signer lookup behind a denied check (a variable so a test can shorten it).
+var signerLookupTimeout = 5 * time.Second
+
+// SignerIdentifier names the host profile's own identity (sts:GetCallerIdentity, which needs no permission). An
+// AWSCredService may implement it; without it a denied check names no signer.
+type SignerIdentifier interface {
+	SignerARN(ctx context.Context, profile, region string) (string, error)
+}
+
+// signerARNOf is the caller ARN of the check's base credentials, "" on any failure or when the service cannot say.
+// Its bound is its own, so a slow lookup never holds the answer the page is waiting for.
+func (s *Server) signerARNOf(ctx context.Context, profile, region string) string {
+	si, ok := s.CredAWS.(SignerIdentifier)
+	if !ok {
+		return ""
+	}
+	ctx, cancel := context.WithTimeout(ctx, signerLookupTimeout)
+	defer cancel()
+	arn, err := si.SignerARN(ctx, profile, region)
+	if err != nil {
+		return ""
+	}
+	return arn
 }

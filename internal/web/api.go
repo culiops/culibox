@@ -224,6 +224,11 @@ func writeSpawnErr(w http.ResponseWriter, svc SessionService, agent, home string
 		body = map[string]any{"error": msg, "code": code,
 			"repo": nc.Repo, "suggested": suggestCopyDir(home, agent, nc.Repo),
 			"worktree": nc.Worktree, "inside": nc.Inside, "lfs": nc.LFS, "git_home": gitIsHome(home, nc.Repo)}
+		if nc.Worktree {
+			if m := mainRepoOf(nc.Repo); m != "" {
+				body["main_repo"] = m // the page offers it as the folder (#425)
+			}
+		}
 	case spawnFailedCode:
 		// The one class whose text is not fixed: the error's own reason, after the full error went to the log
 		// above. Scrubbed, on one line, bounded; the page shows it as text and offers a bug report.

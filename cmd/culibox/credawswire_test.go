@@ -466,3 +466,24 @@ func TestGitHubServiceForNilBroker(t *testing.T) {
 		t.Fatal("a broker without an App minter must give an untyped nil")
 	}
 }
+
+// SignerARN asks the lookup with the check's profile and region and never returns its error text (it can name the SSO
+// principal and host paths).
+func TestAWSCredServiceSignerARN(t *testing.T) {
+	var gotP, gotR string
+	s := &awsCredService{callerARN: func(_ context.Context, p, r string) (string, error) {
+		gotP, gotR = p, r
+		return "arn:aws:sts::123456789012:assumed-role/R/ann", nil
+	}}
+	arn, err := s.SignerARN(context.Background(), "p", "us-east-1")
+	if err != nil || arn != "arn:aws:sts::123456789012:assumed-role/R/ann" || gotP != "p" || gotR != "us-east-1" {
+		t.Fatalf("%q %v (%q, %q)", arn, err, gotP, gotR)
+	}
+	s.callerARN = func(context.Context, string, string) (string, error) {
+		return "", errors.New("sts: /home/u/.aws/sso/cache/x.json: token expired for arn:aws:sts::1:assumed-role/Y")
+	}
+	arn, err = s.SignerARN(context.Background(), "p", "us-east-1")
+	if err == nil || arn != "" || strings.Contains(err.Error(), "/home") || strings.Contains(err.Error(), "arn:") {
+		t.Fatalf("%q %v", arn, err)
+	}
+}
