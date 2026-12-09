@@ -127,6 +127,18 @@ function resizeToSend(sent, rows, cols) {
   return { type: "resize", rows, cols };
 }
 
+// REDRAW_SETTLE_MS: how long a size change must hold still before the page asks
+// the server for one repaint nudge (#416, the server's Session.Redraw). The ask
+// strip takes rows from the grid when the agent starts waiting, and a TUI that
+// does not repaint for the smaller grid keeps its bottom rows (Claude Code's
+// prompt box, a question's last options) out of view until it next prints.
+// Longer than one frame, so a splitter drag or the strip growing when its full
+// text arrives asks once, after the last change; short enough that a cut bottom
+// is gone before anyone reads it. The socket's first size asks for nothing: the
+// server already nudges on it (terminal.go firstResize).
+const REDRAW_SETTLE_MS = 200;
+const REDRAW_MSG = JSON.stringify({ type: "redraw" });
+
 const webglPool = makeWebglPool(webglCapFor(typeof navigator !== "undefined" ? navigator.userAgent : ""));
 
 // TOUCH_SLOP_PX is how far a finger has to travel before the gesture counts as a
@@ -818,6 +830,7 @@ class TerminalTab {
     // outlives it must not release the next one.
     this.gestureAt = 0;
     this.sentSize = null; // a new socket sends its size once: the server repaints on it
+    this.clearRedraw(); // a wait the old socket started: the new one's first size gets the server's nudge
     const rp = { hold: 2, old: 1, ring: 2 };
     this.replay = rp;
     this.clearRetry();
@@ -996,8 +1009,27 @@ class TerminalTab {
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
     const msg = resizeToSend(this.sentSize, this.term.rows, this.term.cols);
     if (!msg) return;
+    const changed = !!this.sentSize; // not this socket's first size
     this.ws.send(JSON.stringify(msg));
     this.sentSize = { rows: msg.rows, cols: msg.cols };
+    if (changed) this.scheduleRedraw();
+  }
+
+  // scheduleRedraw asks the server for one repaint once the size has held still
+  // for REDRAW_SETTLE_MS; each change restarts the wait. Only the socket that sent
+  // the size may ask, and only while the tab is open.
+  scheduleRedraw() {
+    this.clearRedraw();
+    const ws = this.ws;
+    this.redrawTimer = setTimeout(() => {
+      this.redrawTimer = null;
+      if (this.closed || this.ws !== ws || ws.readyState !== WebSocket.OPEN) return;
+      ws.send(REDRAW_MSG);
+    }, REDRAW_SETTLE_MS);
+  }
+
+  clearRedraw() {
+    if (this.redrawTimer) { clearTimeout(this.redrawTimer); this.redrawTimer = null; }
   }
 
   // sendText writes text into the session exactly as typing would. It never
@@ -1216,6 +1248,7 @@ class TerminalTab {
   dispose() {
     this.closed = true;
     this.clearRetry();
+    this.clearRedraw();
     if (this.onDocMouseDown) document.removeEventListener("mousedown", this.onDocMouseDown, true);
     this.dropOsc52Release();
     if (this.resizeObserver) { try { this.resizeObserver.disconnect(); } catch (_) {} }
@@ -1456,5 +1489,5 @@ function termKeyAction(e, mac, hasSelection) {
 }
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { TerminalTab, openTerminalUrl, termTheme, currentTermTheme, applyTermThemeAll, resizeToSend, makeWebglPool, webglCapFor, webglPool, loadWebgl, dropWebgl, termKeyAction, osc52Decision, osc52Gesture, osc52PressArms, osc52Lines, osc52HintText, isBrokenMouseReport, isTerminalReply, resolveTermPath, classifyTermPath, hasSize, cellHeightOf, measureCellHeight, touchScrollStep, installTouchScroll, appOwnsMouse, emitWheel, installSwipe };
+  module.exports = { TerminalTab, openTerminalUrl, termTheme, currentTermTheme, applyTermThemeAll, resizeToSend, REDRAW_SETTLE_MS, makeWebglPool, webglCapFor, webglPool, loadWebgl, dropWebgl, termKeyAction, osc52Decision, osc52Gesture, osc52PressArms, osc52Lines, osc52HintText, isBrokenMouseReport, isTerminalReply, resolveTermPath, classifyTermPath, hasSize, cellHeightOf, measureCellHeight, touchScrollStep, installTouchScroll, appOwnsMouse, emitWheel, installSwipe };
 }

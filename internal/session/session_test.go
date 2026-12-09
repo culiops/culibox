@@ -404,6 +404,67 @@ func TestForceRedrawALaterRedrawOwnsTheRestore(t *testing.T) {
 	}
 }
 
+// #416: a viewer whose size settled asks for one repaint. Redraw is the same
+// narrower hold as ForceRedraw, and the repaint it causes is not agent work: the
+// session must stay "waiting" so the ask strip that caused the resize stays up.
+func TestRedrawNudgesAndMutesActivity(t *testing.T) {
+	holdFor(t, 300*time.Millisecond)
+	s := startProc(t, 1<<12, "sleep", "5")
+	_ = s.Resize(30, 100)
+	s.mu.Lock()
+	s.activityMutedUntil = time.Time{}
+	s.mu.Unlock()
+	if !s.Redraw() {
+		t.Fatal("Redraw with no hold pending did not nudge")
+	}
+	if ws, _ := pty.GetsizeFull(s.ptmx); ws.Rows != 30 || ws.Cols != 99 {
+		t.Fatalf("right after Redraw: %dx%d, want 30x99 held", ws.Rows, ws.Cols)
+	}
+	s.mu.Lock()
+	muted := s.activityMutedUntil.After(time.Now())
+	s.mu.Unlock()
+	if !muted {
+		t.Fatal("the repaint Redraw causes would count as agent activity")
+	}
+	if !waitSize(s, 30, 100, 2*time.Second) {
+		t.Fatal("Redraw did not restore the size")
+	}
+}
+
+// A redraw while a hold is pending adds nothing (that hold's restore repaints at
+// the latest size), so it is refused: a client that sends redraw in a loop keeps
+// at most one hold, and one timer, per session.
+func TestRedrawIsRefusedWhileAHoldIsPending(t *testing.T) {
+	holdFor(t, 300*time.Millisecond)
+	s := startProc(t, 1<<12, "sleep", "5")
+	_ = s.Resize(30, 100)
+	if !s.Redraw() {
+		t.Fatal("first Redraw did not nudge")
+	}
+	if s.Redraw() {
+		t.Fatal("a Redraw inside the hold nudged again")
+	}
+	s.ForceRedraw() // an attach inside the hold still nudges: its replay needs the repaint after it
+	if !waitSize(s, 30, 100, 2*time.Second) {
+		t.Fatal("not restored")
+	}
+	time.Sleep(50 * time.Millisecond)
+	if !s.Redraw() {
+		t.Fatal("a Redraw after the hold ended was refused")
+	}
+}
+
+func TestRedrawWithoutAPTYOrSizeDoesNothing(t *testing.T) {
+	if (&Session{}).Redraw() {
+		t.Fatal("a restored session with no PTY nudged")
+	}
+	s := startProc(t, 1<<12, "sleep", "5")
+	_ = s.Resize(10, 1)
+	if s.Redraw() {
+		t.Fatal("a one-column PTY has no narrower size to hold")
+	}
+}
+
 // The restore fires on a timer, so it can run after the session closed its
 // PTY: it must not panic or resize the PTY that took the freed fd number. This
 // pins the after-Close outcome only; the race between reading the fd and a

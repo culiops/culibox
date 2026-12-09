@@ -134,12 +134,20 @@ loop:
 			}
 		case websocket.MessageText:
 			var ctl control
-			if json.Unmarshal(data, &ctl) == nil && ctl.Type == "resize" {
+			if json.Unmarshal(data, &ctl) != nil {
+				continue
+			}
+			switch ctl.Type {
+			case "resize":
 				_ = sess.Resize(ctl.Rows, ctl.Cols)
 				if firstResize {
 					firstResize = false
 					sess.ForceRedraw() // repaint a TUI over the best-effort replay
 				}
+			case "redraw":
+				// The page's size settled after a change (#416); a nudge that is
+				// still holding answers it already.
+				sess.Redraw()
 			}
 		}
 	}

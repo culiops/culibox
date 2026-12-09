@@ -195,3 +195,58 @@ func TestAttachHandler_SessionEndIsNotSuperseded(t *testing.T) {
 func wsURL(httpURL, path string) string {
 	return "ws" + strings.TrimPrefix(httpURL, "http") + path
 }
+
+// winchBuilder runs a shell that prints its tty size on every SIGWINCH, so a test
+// can see each size the agent was given.
+type winchBuilder struct{}
+
+func (winchBuilder) Build(launcher.SpawnSpec) ([]string, []string, error) {
+	return []string{"sh", "-c", `trap 'echo "size=$(stty size)"' WINCH; echo ready; while :; do sleep 0.05; done`}, nil, nil
+}
+
+// #416: a "redraw" control frame gives the agent the one-column-narrower hold
+// and then its size back, as the first resize on a socket does, so a TUI that
+// skipped its repaint after a resize paints the grid again.
+func TestAttachHandler_RedrawFrameNudgesTheAgent(t *testing.T) {
+	m := session.NewManager(winchBuilder{}, nil, 1<<16, time.Minute)
+	sess, err := m.Spawn(launcher.SpawnSpec{Agent: "sh"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Kill(sess.ID)
+	ts := httptest.NewServer(NewAttachHandler(m.Get))
+	defer ts.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	ws, _, err := websocket.Dial(ctx, wsURL(ts.URL, "/ws/"+sess.ID), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ws.CloseNow()
+	if _, err := readUntil(ctx, ws, "ready"); err != nil {
+		t.Fatal(err)
+	}
+	write := func(s string) {
+		t.Helper()
+		if err := ws.Write(ctx, websocket.MessageText, []byte(s)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(`{"type":"resize","rows":30,"cols":100}`) // the first: the attach nudge
+	if _, err := readUntil(ctx, ws, "size=30 100"); err != nil {
+		t.Fatal(err)
+	}
+	write(`{"type":"resize","rows":25,"cols":100}`) // the strip took 5 rows
+	if _, err := readUntil(ctx, ws, "size=25 100"); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(300 * time.Millisecond) // past the attach nudge's hold
+	write(`{"type":"redraw"}`)
+	got, err := readUntil(ctx, ws, "size=25 99")
+	if err != nil {
+		t.Fatalf("no narrower hold after redraw; got %q (err %v)", got, err)
+	}
+	if _, err := readUntil(ctx, ws, "size=25 100"); err != nil {
+		t.Fatal("the size was not given back after the hold")
+	}
+}
