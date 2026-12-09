@@ -129,6 +129,19 @@ func TestCloneBranchRowsSayAtLeastWhenTheListIsCut(t *testing.T) {
 	}
 }
 
+// The row counts merged names only: a cut on the not-merged side leaves the
+// count exact.
+func TestCloneBranchRowsCountIsExactWhenOnlyTheAheadSideIsCut(t *testing.T) {
+	f := newBranchesFix(t) // box/old merged, box/feat ahead
+	for i := 0; i <= maxDoctorBranches; i++ {
+		f.git("branch", fmt.Sprintf("box/a%03d", i), "box/feat")
+	}
+	d := f.rows(t)[0].Detail
+	if !strings.Contains(d, "1 box/* branch(es)") || strings.Contains(d, "at least") {
+		t.Fatalf("detail = %.200q", d)
+	}
+}
+
 // No git on PATH: one WARN naming the repo, never a silent pass.
 func TestCloneBranchRowsWarnWhenGitIsMissing(t *testing.T) {
 	f := newBranchesFix(t)

@@ -132,7 +132,7 @@ func fileOnlyEnv() []string {
 // nothing extra). An older git ignores both keys.
 var hardenFlags = []string{"-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false",
 	"-c", "maintenance.auto=false", "-c", "gc.auto=0", "-c", "protocol.allow=never",
-	"-c", "fetch.bundleURI=", "-c", "transfer.bundleURI=false"}
+	"-c", "fetch.bundleURI=", "-c", "transfer.bundleURI=false", "-c", "log.showSignature=false"}
 
 // hardened is args with hardenFlags in front, before the subcommand (and before
 // any caller -c, which is for the fetch's fsck options).

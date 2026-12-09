@@ -2,7 +2,9 @@ package web
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
 	"net/http"
 	"strings"
@@ -14,23 +16,60 @@ import (
 // CameHomeService is the profile page's "Came home" list of a private copy's
 // box/* branches and the return that brings its work home (cmd/culibox
 // cameHome). Everything in a view came from a repo or a box: it is data, never
-// markup or a command to run (Review and Prune are the exception the page may
-// offer to copy, and they are shell-quoted by the service).
+// markup or a command to run (Review is the exception the page may offer to
+// copy, and it is shell-quoted by the service).
 type CameHomeService interface {
 	// Branches lists the profile's repo. It runs host git, so the caller bounds ctx.
 	Branches(ctx context.Context, profile string) (CameHomeView, error)
 	// BringHome starts the return in the background; actor is who asked, as
 	// spawnActor names them. It returns once the return is audited and running.
 	BringHome(profile, actor string) error
+	// DeleteBranches deletes the box/* branches of want that are merged into the
+	// base, still at the sent tip, checked out nowhere and not flagged for
+	// review, and says which it kept and why. Every deleted branch is audited
+	// first (actor is who asked); a row that cannot be written means nothing is
+	// deleted (ErrCameHomeAudit), a ref that moved ErrCameHomeMoved.
+	DeleteBranches(ctx context.Context, profile, actor string, want []CameHomeDelete) (CameHomeDeleted, error)
+}
+
+// CameHomeDelete is one branch the page asks to delete: its name after "box/"
+// and the tip the page saw.
+type CameHomeDelete struct {
+	Branch string `json:"branch"`
+	Tip    string `json:"tip"`
+}
+
+// CameHomeDeleted is the answer to a delete; both lists are [] on the wire,
+// never null.
+type CameHomeDeleted struct {
+	Deleted []string       `json:"deleted"`
+	Kept    []CameHomeKept `json:"kept"`
+}
+
+// CameHomeKept is a requested branch that was not deleted, and why.
+type CameHomeKept struct {
+	Branch string `json:"branch"`
+	Why    string `json:"why"`
 }
 
 // CameHomeView is one profile's repo against its base branch.
 type CameHomeView struct {
 	Repo     string           `json:"repo"`
 	Base     string           `json:"base"`
-	Branches []CameHomeBranch `json:"branches"` // [] on the wire, never null
-	Merged   []string         `json:"merged"`   // [] on the wire, never null
-	Prune    string           `json:"prune,omitempty"`
+	Branches []CameHomeBranch `json:"branches"` // the waiting ones; [] on the wire, never null
+	// OnBase is the branches whose work is already on the base, merged or the
+	// same changes under other commits; [] on the wire, never null. OnBaseCut
+	// says it stopped at its bound.
+	OnBase    []CameHomeOnBase `json:"on_base"`
+	OnBaseCut bool             `json:"on_base_cut,omitempty"`
+	// Unchecked and TooLarge count branches in Branches whose check against the
+	// base is not finished yet or gave up; they are listed as waiting.
+	Unchecked int `json:"unchecked,omitempty"`
+	TooLarge  int `json:"too_large,omitempty"`
+	// WorktreesUnknown says the repo's worktree list could not be read: every
+	// OnBase entry then reads as checked out (none is offered for delete), but
+	// the page must not say a worktree has them.
+	WorktreesUnknown bool `json:"worktrees_unknown,omitempty"`
 	// Skipped counts refs the list left out (a name git would not be given); it
 	// is not a total. Cut says the list stopped at its bound and is incomplete.
 	Skipped   int  `json:"skipped,omitempty"`
@@ -53,7 +92,20 @@ type CameHomeLast struct {
 	Error   string `json:"error,omitempty"`
 }
 
-// CameHomeBranch is one box/* branch with commits its base lacks.
+// CameHomeOnBase is one box/* branch whose work is on the base: How is
+// "merged" (git reports it merged) or "same-changes" (every commit has an
+// identical patch on the base under another id). CheckedOut is a worktree of
+// the repo having it checked out; Flagged the files a pending hand-back record
+// flagged for review. Tip is the commit the entry was judged at.
+type CameHomeOnBase struct {
+	Branch     string `json:"branch"`
+	Tip        string `json:"tip"`
+	How        string `json:"how"`
+	CheckedOut bool   `json:"checked_out,omitempty"`
+	Flagged    int    `json:"flagged,omitempty"`
+}
+
+// CameHomeBranch is one box/* branch with work its base lacks.
 type CameHomeBranch struct {
 	Branch  string `json:"branch"`
 	Ahead   int    `json:"ahead"`
@@ -79,6 +131,8 @@ var (
 	ErrCameHomeNotClone = errors.New("this profile is not a private copy")
 	ErrCameHomeNoCopy   = errors.New("this profile's private copy has not been made yet")
 	ErrCameHomeBusy     = errors.New("already bringing this profile's work home")
+	ErrCameHomeMoved    = errors.New("the branches changed while deleting; nothing was deleted")
+	ErrCameHomeAudit    = errors.New("could not record the delete; nothing was deleted")
 )
 
 // CameHomeUnavailable is a refusal the user can read: clone mode cannot run.
@@ -90,7 +144,7 @@ func (e *CameHomeUnavailable) Error() string { return e.Reason }
 const cameHomeListTimeout = 10 * time.Second
 
 // cameHomeRoute splits a /api/profiles/ remainder of the form
-// <profile>/branches or <profile>/bring-home. A profile name has no "/", so a
+// <profile>/branches, <profile>/bring-home or <profile>/delete-branches. A profile name has no "/", so a
 // profile that is itself called "branches" is never mistaken for one.
 func cameHomeRoute(p string) (profile, sub string, ok bool) {
 	profile, rest, found := strings.Cut(p, "/")
@@ -98,7 +152,7 @@ func cameHomeRoute(p string) (profile, sub string, ok bool) {
 		return "", "", false
 	}
 	switch rest {
-	case "branches", "bring-home":
+	case "branches", "bring-home", "delete-branches":
 		return profile, rest, true
 	}
 	return "", "", false
@@ -108,13 +162,14 @@ func cameHomeRoute(p string) (profile, sub string, ok bool) {
 //
 //	GET  /api/profiles/{name}/branches    the box/* branches of its repo
 //	POST /api/profiles/{name}/bring-home  start the return ("Bring work home now")
+//	POST /api/profiles/{name}/delete-branches  delete the merged box/* branches it names
 //
-// Both are for the page's own signed-in browser session (the list runs host git
+// All are for the page's own signed-in browser session (the list runs host git
 // on every call and the return moves branches in the user's repo); the POST
 // also needs the strict same-origin check. There is no merge here.
 func (s *Server) handleCameHome(w http.ResponseWriter, r *http.Request, profile, sub string) {
 	method := http.MethodGet
-	if sub == "bring-home" {
+	if sub != "branches" {
 		method = http.MethodPost
 	}
 	if r.Method != method {
@@ -125,6 +180,10 @@ func (s *Server) handleCameHome(w http.ResponseWriter, r *http.Request, profile,
 	if sub == "branches" {
 		if credKindOf(r) != credCookie || !sameOrigin(r) {
 			writeErr(w, http.StatusForbidden, "this list needs this page's signed-in browser session")
+			return
+		}
+	} else if sub == "delete-branches" {
+		if !browserOnly(w, r, "deleting branches needs this page's signed-in browser session") {
 			return
 		}
 	} else if !browserOnly(w, r, "bringing work home needs this page's signed-in browser session") {
@@ -153,10 +212,14 @@ func (s *Server) handleCameHome(w http.ResponseWriter, r *http.Request, profile,
 		if v.Branches == nil {
 			v.Branches = []CameHomeBranch{}
 		}
-		if v.Merged == nil {
-			v.Merged = []string{}
+		if v.OnBase == nil {
+			v.OnBase = []CameHomeOnBase{}
 		}
 		writeJSON(w, http.StatusOK, v)
+		return
+	}
+	if sub == "delete-branches" {
+		s.handleCameHomeDelete(w, r, profile)
 		return
 	}
 	err := s.CameHome.BringHome(profile, spawnActor(r))
@@ -171,14 +234,95 @@ func (s *Server) handleCameHome(w http.ResponseWriter, r *http.Request, profile,
 	writeJSON(w, http.StatusAccepted, map[string]bool{"started": true})
 }
 
+// The most one delete request may carry: the page lists at most this many merged
+// branches. The body bound holds 500 entries of the longest name ValidBranch
+// takes (200 bytes) and a 64-digit tip, about 150 KiB, with room to spare.
+const (
+	cameHomeDeleteMax  = 500
+	cameHomeDeleteBody = 256 << 10
+)
+
+// cameHomeTip is a full commit id as git prints it: 40 (sha-1) or 64 (sha-256)
+// lowercase hex digits.
+func cameHomeTip(s string) bool {
+	if len(s) != 40 && len(s) != 64 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if c := s[i]; !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') {
+			return false
+		}
+	}
+	return true
+}
+
+// handleCameHomeDelete is POST .../delete-branches, after the browser-session
+// gate. The body is {"branches":[{"branch":"x","tip":"<sha>"}]}: 1 to 500
+// entries, each a name clone.ValidBranch accepts (the service puts "box/" in
+// front of it) and a full commit id. Anything else is a 400 before the service
+// runs.
+func (s *Server) handleCameHomeDelete(w http.ResponseWriter, r *http.Request, profile string) {
+	var req struct {
+		Branches []CameHomeDelete `json:"branches"`
+	}
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, cameHomeDeleteBody))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil || dec.More() {
+		writeErr(w, http.StatusBadRequest, "bad request")
+		return
+	}
+	if n := len(req.Branches); n < 1 || n > cameHomeDeleteMax {
+		writeErr(w, http.StatusBadRequest, fmt.Sprintf("send 1 to %d branches", cameHomeDeleteMax))
+		return
+	}
+	// A name asked twice with one tip is asked once; with two tips it is refused.
+	var want []CameHomeDelete
+	seen := map[string]string{}
+	for _, b := range req.Branches {
+		if clone.ValidBranch(b.Branch) != nil || !cameHomeTip(b.Tip) {
+			writeErr(w, http.StatusBadRequest, "a branch name or tip is not valid")
+			return
+		}
+		if tip, dup := seen[b.Branch]; dup {
+			if tip != b.Tip {
+				writeErr(w, http.StatusBadRequest, "a branch is listed twice with different tips")
+				return
+			}
+			continue
+		}
+		seen[b.Branch] = b.Tip
+		want = append(want, b)
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), cameHomeListTimeout)
+	defer cancel()
+	res, err := s.CameHome.DeleteBranches(ctx, profile, spawnActor(r), want)
+	if cameHomeRefused(w, err) {
+		return
+	}
+	if err != nil {
+		log.Printf("came home: delete branches of %q: %v", profile, err)
+		writeErr(w, http.StatusInternalServerError, "could not delete the branches")
+		return
+	}
+	if res.Deleted == nil {
+		res.Deleted = []string{}
+	}
+	if res.Kept == nil {
+		res.Kept = []CameHomeKept{}
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
 // cameHomeRefused answers the errors the user can act on and reports whether it did.
 func cameHomeRefused(w http.ResponseWriter, err error) bool {
 	var unavailable *CameHomeUnavailable
 	switch {
 	case err == nil:
 		return false
-	case errors.Is(err, ErrCameHomeNotClone), errors.Is(err, ErrCameHomeNoCopy), errors.Is(err, ErrCameHomeBusy):
+	case errors.Is(err, ErrCameHomeNotClone), errors.Is(err, ErrCameHomeNoCopy), errors.Is(err, ErrCameHomeBusy), errors.Is(err, ErrCameHomeMoved):
 		writeErr(w, http.StatusConflict, err.Error())
+	case errors.Is(err, ErrCameHomeAudit):
+		writeErr(w, http.StatusInternalServerError, ErrCameHomeAudit.Error())
 	case errors.As(err, &unavailable):
 		writeErr(w, http.StatusServiceUnavailable, unavailable.Reason)
 	default:

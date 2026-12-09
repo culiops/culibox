@@ -196,6 +196,11 @@ func settingsParts(r rawRow) []Part {
 			return p
 		}
 	}
+	if r.b == cloneKind && (r.a == cloneDeleteAction || r.a == cloneDeleteFailedAction) {
+		if p := cloneDeleteParts(r); p != nil {
+			return p
+		}
+	}
 	kind, action := words(r.b), words(r.a)
 	if r.c == "" {
 		return compact(txt(joinNonEmpty(kind, action)))
@@ -222,6 +227,53 @@ const (
 	hostOwnLoginAction = "host_own_login"
 	spawnEnvAction     = "spawn_env"
 )
+
+// cloneKind and the two actions of the Came home page's delete of merged box/*
+// branches (cmd/culibox cameHome.DeleteBranches, #421): one row per branch
+// deleted, written before the delete, and one row when the delete did not
+// happen.
+const (
+	cloneKind               = "clone"
+	cloneDeleteAction       = "clone_delete_box_branch"
+	cloneDeleteFailedAction = "clone_delete_box_branch_failed"
+)
+
+// cloneDeleteParts: "box/<name> deleted from <profile> · tip <12 hex>" for a
+// delete row, read from its detail "<tip> box/<name> <clone_of>" (the repo path
+// stays off the page; a name cut by the detail's length bound has no repo after
+// it, so it is not read); "Deleting box/* branches of <profile> failed: nothing
+// deleted" for the failed row, or "failed: check the repo" when its detail
+// says "not confirmed" (the delete may have run in part). nil when the row is not in that shape, so the
+// caller falls back to the plain line.
+func cloneDeleteParts(r rawRow) []Part {
+	if r.c == "" {
+		return nil
+	}
+	if r.a == cloneDeleteFailedAction {
+		if strings.HasPrefix(r.e, "not confirmed") { // the delete may have run in part
+			return []Part{txt("Deleting box/* branches of "), ident(r.c), txt(" failed: check the repo")}
+		}
+		return []Part{txt("Deleting box/* branches of "), ident(r.c), txt(" failed: nothing deleted")}
+	}
+	tip, rest, ok := strings.Cut(r.e, " ")
+	name, repo, ok2 := strings.Cut(rest, " ")
+	if !ok || !ok2 || repo == "" || (len(tip) != 40 && len(tip) != 64) || !strings.HasPrefix(name, "box/") || len(name) == len("box/") {
+		return nil
+	}
+	for i := 0; i < len(tip); i++ {
+		if c := tip[i]; !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') {
+			return nil
+		}
+	}
+	for i := 0; i < len(name); i++ {
+		switch c := name[i]; {
+		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9', c == '.', c == '_', c == '/', c == '-':
+		default:
+			return nil
+		}
+	}
+	return []Part{ident(name), txt(" deleted from "), ident(r.c), txt(" · tip "), ident(tip[:12])}
+}
 
 // spawnEnvParts: "Session <id> got env A, B and secrets C, D (Host)", with
 // "the account token" as the last item when it was passed. The detail is

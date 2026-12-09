@@ -144,7 +144,7 @@ function page(over) {
     profiles: PROFILES.slice(), profilesLoaded: true, selectedProfile: "", metaLoaded: true,
     boxRuntime: "runc", boxUnavailableReason: "", bundleImports: true, optionDefs: OPTION_DEFS,
     accountsCache: [{ name: "work" }], acctChoices: ACCT.acctChoices, ACCT_DEFAULT: ACCT.ACCT_DEFAULT,
-    withPending: PENDING.withPending, branchGets: [], branches: { repo: "/r", base: "main", branches: [], merged: [] }, toasts: [], copied: [], pfSchema: SCHEMA(), docs: {}, puts: [], posts: [], asked: [], revN: 1, keepPosts: [], keepReply: { hosts: [], history: true, truncated: false }, wsCheckGets: [], estimates: [],
+    withPending: PENDING.withPending, branchGets: [], branches: { repo: "/r", base: "main", branches: [], on_base: [] }, toasts: [], copied: [], pfSchema: SCHEMA(), docs: {}, puts: [], posts: [], asked: [], revN: 1, keepPosts: [], keepReply: { hosts: [], history: true, truncated: false }, wsCheckGets: [], estimates: [],
     awscEntries: [{ name: "prod-read", prod: true, write_capable: true, account_id: "222222222222", region: "eu-west-1" }, { name: "staging-read", account_id: "111111111111", region: "eu-west-1" }],
     stEntries: [{ name: "grafana-prod", prod: true, env: ["GRAFANA_SERVICE_ACCOUNT_TOKEN"], hosts: [{ host: "grafana.acme.example.com", port: 443 }] }],
     pfCredsView: { store: { initialized: true, locked: false }, aws: [] },
@@ -840,7 +840,7 @@ test("U5: a private copy has the tabs Settings · Came home (N); the Came home t
   const branches = {
     repo: "/home/you/work/k8s-gitops", base: "main",
     branches: [{ branch: "feat", ahead: 2, review: "git -C /home/you/work/k8s-gitops log -p main..box/feat", flagged: 1, record: "r1" }],
-    merged: ["old"], prune: "git -C /home/you/work/k8s-gitops branch -d box/old",
+    on_base: [{ branch: "old", tip: "t1", how: "merged" }],
   };
   const { t } = await cloneShow(null, { branches });
   assert.deepStrictEqual(t.box.branchGets, ["/api/profiles/gitops-clone/branches"]);
@@ -865,8 +865,9 @@ test("U5: a private copy has the tabs Settings · Came home (N); the Came home t
   byText(sec, "button", "Review")[0].click();
   assert.deepStrictEqual(opened, ["r1"]);
   byText(sec, "button", "Copy review command")[0].click();
-  byText(sec, "button", "Copy prune command")[0].click();
-  assert.deepStrictEqual(t.box.copied, ["git -C /home/you/work/k8s-gitops log -p main..box/feat", "git -C /home/you/work/k8s-gitops branch -d box/old"]);
+  assert.deepStrictEqual(byText(sec, "button", "Delete 1…").length, 1, "the merged line has its Delete button");
+  assert.strictEqual(byText(sec, "button", "Copy prune command").length, 0);
+  assert.deepStrictEqual(t.box.copied, ["git -C /home/you/work/k8s-gitops log -p main..box/feat"]);
   assert.ok(!byText(sec, "button", BRING).length && !sec.all((n) => n.tag === "button" && /merge/i.test(n.textContent) && !/already/.test(n.textContent)).length, "no merge control");
 });
 
@@ -1734,7 +1735,7 @@ test("where private copies are off (cloneUnavailable), a git folder has no card 
 });
 
 test("the tabs: Tab reaches the lit one, the arrow keys, Home and End move between them, and the Came home count follows a re-read", async () => {
-  const branches = (n) => ({ repo: "/home/you/work/k8s-gitops", base: "main", branches: Array.from({ length: n }, (_, i) => ({ branch: "b" + i, ahead: 1 })), merged: [] });
+  const branches = (n) => ({ repo: "/home/you/work/k8s-gitops", base: "main", branches: Array.from({ length: n }, (_, i) => ({ branch: "b" + i, ahead: 1 })), on_base: [] });
   const prof = view("gitops-clone", { default_cwd: "/home/you/box-clones/k8s-gitops", clone_of: "/home/you/work/k8s-gitops", auto_return: true });
   const { t } = await cloneShow(null, { branches: branches(3), profiles: [prof, PROFILES[1]] });
   const tabs = () => byCls(t.els["pfv-in"], "pfv-tab");

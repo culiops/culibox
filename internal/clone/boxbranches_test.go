@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -34,12 +35,22 @@ func boxFeatRepo(t *testing.T) string {
 	return of
 }
 
+// mergedNames is the names of the merged side.
+func mergedNames(l BoxBranchList) []string {
+	var out []string
+	for _, b := range l.Merged {
+		out = append(out, b.Name)
+	}
+	return out
+}
+
 func TestListBoxBranchesAheadAndMerged(t *testing.T) {
 	g := newRec(t)
 	of := boxFeatRepo(t)
-	got, err := ListBoxBranches(context.Background(), g, of, 50, true)
-	if err != nil || got.Base != "main" || len(got.Ahead) != 1 || got.Ahead[0] != (BoxBranch{Name: "feat", Ahead: 2}) ||
-		!slices.Equal(got.Merged, []string{"old"}) || got.Skipped != 0 || got.Cut {
+	got, err := ListBoxBranches(context.Background(), g, of, 50, 50, true)
+	feat, old := ofRev(t, of, "box/feat"), ofRev(t, of, "box/old")
+	if err != nil || got.Base != "main" || len(got.Ahead) != 1 || got.Ahead[0] != (BoxBranch{Name: "feat", Tip: feat, Ahead: 2}) ||
+		!slices.Equal(got.Merged, []BoxBranch{{Name: "old", Tip: old}}) || got.Skipped != 0 || got.CutAhead || got.CutMerged {
 		t.Fatalf("got %+v, %v", got, err)
 	}
 	if len(g.calls) == 0 {
@@ -60,8 +71,8 @@ func TestListBoxBranchesAheadAndMerged(t *testing.T) {
 func TestListBoxBranchesWithoutCountsRunsNoRevList(t *testing.T) {
 	g := newRec(t)
 	of := boxFeatRepo(t)
-	got, err := ListBoxBranches(context.Background(), g, of, 200, false)
-	if err != nil || len(got.Ahead) != 1 || got.Ahead[0] != (BoxBranch{Name: "feat", Ahead: 0}) || !slices.Equal(got.Merged, []string{"old"}) {
+	got, err := ListBoxBranches(context.Background(), g, of, 200, 200, false)
+	if err != nil || len(got.Ahead) != 1 || got.Ahead[0] != (BoxBranch{Name: "feat", Tip: ofRev(t, of, "box/feat")}) || len(got.Merged) != 1 || got.Merged[0].Name != "old" {
 		t.Fatalf("got %+v, %v", got, err)
 	}
 	if rl := callsWith(g, "rev-list"); len(rl) != 0 {
@@ -79,8 +90,8 @@ func TestListBoxBranchesSortsByName(t *testing.T) {
 	for _, n := range []string{"zed", "alpha", "mid"} {
 		fixtureGit(t, of, "branch", "box/"+n)
 	}
-	got, err := ListBoxBranches(context.Background(), g, of, 50, false)
-	if err != nil || !slices.Equal(got.Merged, []string{"alpha", "mid", "zed"}) {
+	got, err := ListBoxBranches(context.Background(), g, of, 50, 50, false)
+	if err != nil || !slices.Equal(mergedNames(got), []string{"alpha", "mid", "zed"}) {
 		t.Fatalf("got %+v, %v", got, err)
 	}
 }
@@ -93,11 +104,11 @@ func TestListBoxBranchesSkipsNamesThatFailValidBranch(t *testing.T) {
 	fixtureGit(t, of, "update-ref", "refs/heads/box/a;b", "main")  // merged side
 	fixtureGit(t, of, "update-ref", "refs/heads/box/x$(id)", feat) // not-merged side
 	fixtureGit(t, of, "update-ref", "refs/heads/box/-x", "main")   // merged side
-	got, err := ListBoxBranches(context.Background(), g, of, 50, true)
+	got, err := ListBoxBranches(context.Background(), g, of, 50, 50, true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.Skipped != 3 || len(got.Ahead) != 1 || got.Ahead[0] != (BoxBranch{Name: "feat", Ahead: 2}) || len(got.Merged) != 0 {
+	if got.Skipped != 3 || len(got.Ahead) != 1 || got.Ahead[0] != (BoxBranch{Name: "feat", Tip: feat, Ahead: 2}) || len(got.Merged) != 0 {
 		t.Fatalf("got %+v", got)
 	}
 	for _, c := range g.calls {
@@ -116,8 +127,8 @@ func TestListBoxBranchesIgnoresRefsOutsideBox(t *testing.T) {
 	of := boxFeatRepo(t)
 	fixtureGit(t, of, "branch", "feature-x", "main")
 	fixtureGit(t, of, "branch", "boxy/z", "main")
-	got, err := ListBoxBranches(context.Background(), g, of, 50, true)
-	if err != nil || got.Skipped != 0 || !slices.Equal(got.Merged, []string{"old"}) || len(got.Ahead) != 1 {
+	got, err := ListBoxBranches(context.Background(), g, of, 50, 50, true)
+	if err != nil || got.Skipped != 0 || !slices.Equal(mergedNames(got), []string{"old"}) || len(got.Ahead) != 1 {
 		t.Fatalf("got %+v, %v", got, err)
 	}
 }
@@ -127,8 +138,8 @@ func TestListBoxBranchesNoBaseAndCut(t *testing.T) {
 	of := makeOf(t, true)
 	fixtureGit(t, of, "branch", "-M", "trunk")
 	fixtureGit(t, of, "branch", "box/x")
-	got, err := ListBoxBranches(context.Background(), g, of, 50, true)
-	if err != nil || got.Base != "" || len(got.Ahead) != 0 || len(got.Merged) != 0 || got.Skipped != 0 || got.Cut {
+	got, err := ListBoxBranches(context.Background(), g, of, 50, 50, true)
+	if err != nil || got.Base != "" || len(got.Ahead) != 0 || len(got.Merged) != 0 || got.Skipped != 0 || got.CutAhead || got.CutMerged || got.BaseSha != "" {
 		t.Fatalf("no base: got %+v, %v", got, err)
 	}
 	if fe := callsWith(g, "for-each-ref"); len(fe) != 0 {
@@ -147,9 +158,9 @@ func TestListBoxBranchesNoBaseAndCut(t *testing.T) {
 		commitIn(t, of, fmt.Sprintf("f%d", i))
 	}
 	fixtureGit(t, of, "checkout", "-q", "main")
-	got, err = ListBoxBranches(context.Background(), g, of, 2, true)
+	got, err = ListBoxBranches(context.Background(), g, of, 2, 2, true)
 	if err != nil || len(got.Ahead) != 2 || got.Ahead[0].Name != "f1" || got.Ahead[1].Name != "f2" ||
-		!slices.Equal(got.Merged, []string{"m1", "m2"}) || !got.Cut {
+		!slices.Equal(mergedNames(got), []string{"m1", "m2"}) || !got.CutAhead || !got.CutMerged {
 		t.Fatalf("cut: got %+v, %v", got, err)
 	}
 	if rl := callsWith(g, "rev-list"); len(rl) != 2 {
@@ -162,15 +173,15 @@ func TestListBoxBranchesNoBaseAndCut(t *testing.T) {
 	}
 
 	// Exactly max on each side is not a cut.
-	got, err = ListBoxBranches(context.Background(), g, of, 3, false)
-	if err != nil || got.Cut || len(got.Ahead) != 3 || len(got.Merged) != 3 {
+	got, err = ListBoxBranches(context.Background(), g, of, 3, 3, false)
+	if err != nil || got.CutAhead || got.CutMerged || len(got.Ahead) != 3 || len(got.Merged) != 3 {
 		t.Fatalf("exactly max: got %+v, %v", got, err)
 	}
 }
 
 func TestListBoxBranchesErrors(t *testing.T) {
 	g := newRec(t)
-	if _, err := ListBoxBranches(context.Background(), g, t.TempDir(), 50, true); err == nil {
+	if _, err := ListBoxBranches(context.Background(), g, t.TempDir(), 50, 50, true); err == nil {
 		t.Fatal("a directory that is not a repo listed without error")
 	} else {
 		var ee *exec.ExitError
@@ -178,7 +189,83 @@ func TestListBoxBranchesErrors(t *testing.T) {
 			t.Fatalf("err = %v, want a wrapped git failure", err)
 		}
 	}
-	if _, err := ListBoxBranches(context.Background(), g, t.TempDir(), 0, true); err == nil {
+	if _, err := ListBoxBranches(context.Background(), g, t.TempDir(), 0, 50, true); err == nil {
 		t.Fatal("max 0 accepted")
+	}
+}
+
+func TestListBoxBranchesCarriesTips(t *testing.T) {
+	g := newRec(t)
+	of := boxFeatRepo(t)
+	got, err := ListBoxBranches(context.Background(), g, of, 50, 50, false)
+	if err != nil || len(got.Ahead) != 1 || len(got.Merged) != 1 {
+		t.Fatalf("got %+v, %v", got, err)
+	}
+	if want := ofRev(t, of, "box/feat"); got.Ahead[0].Tip != want || !shaRE.MatchString(want) {
+		t.Fatalf("feat tip = %q, want %q", got.Ahead[0].Tip, want)
+	}
+	if want := ofRev(t, of, "box/old"); got.Merged[0].Tip != want {
+		t.Fatalf("old tip = %q, want %q", got.Merged[0].Tip, want)
+	}
+	if want := ofRev(t, of, "refs/heads/main"); got.BaseSha != want {
+		t.Fatalf("BaseSha = %q, want %q", got.BaseSha, want)
+	}
+}
+
+func TestListBoxBranchesMergedCapIsSeparate(t *testing.T) {
+	g := newRec(t)
+	of := makeOf(t, true)
+	fixtureGit(t, of, "branch", "-M", "main")
+	fixtureGit(t, of, "branch", "box/m1")
+	fixtureGit(t, of, "branch", "box/m2")
+	for _, n := range []string{"f1", "f2"} {
+		fixtureGit(t, of, "checkout", "-q", "-b", "box/"+n, "main")
+		commitIn(t, of, n)
+	}
+	fixtureGit(t, of, "checkout", "-q", "main")
+	got, err := ListBoxBranches(context.Background(), g, of, 1, 3, false)
+	if err != nil || len(got.Ahead) != 1 || len(got.Merged) != 2 || !got.CutAhead || got.CutMerged {
+		t.Fatalf("got %+v, %v", got, err)
+	}
+	// Each side is bounded to its own max+1: not-merged 1+1, merged 3+1.
+	counts := map[string]string{}
+	for _, c := range callsWith(g, "for-each-ref") {
+		for _, a := range c.args {
+			if a == "--no-merged=refs/heads/main" || a == "--merged=refs/heads/main" {
+				for _, x := range c.args {
+					if strings.HasPrefix(x, "--count=") {
+						counts[a] = x
+					}
+				}
+			}
+		}
+	}
+	want := map[string]string{"--no-merged=refs/heads/main": "--count=2", "--merged=refs/heads/main": "--count=4"}
+	if n := len(callsWith(g, "for-each-ref")); !reflect.DeepEqual(counts, want) || n != 2 {
+		t.Fatalf("for-each-ref counts = %v (calls %d), want %v", counts, n, want)
+	}
+}
+
+// badTipGit answers for-each-ref with every tip replaced by text that is not a commit id.
+type badTipGit struct{ Git }
+
+func (b badTipGit) Run(ctx context.Context, dir string, env []string, args ...string) ([]byte, error) {
+	out, err := b.Git.Run(ctx, dir, env, args...)
+	if err == nil && len(args) > len(hardenFlags) && args[len(hardenFlags)] == "for-each-ref" {
+		var lines []string
+		for _, l := range strings.Split(strings.TrimSuffix(string(out), "\n"), "\n") {
+			ref, _, _ := strings.Cut(l, " ")
+			lines = append(lines, ref+" nothex")
+		}
+		out = []byte(strings.Join(lines, "\n") + "\n")
+	}
+	return out, err
+}
+
+func TestListBoxBranchesSkipsATipThatIsNotACommitId(t *testing.T) {
+	of := boxFeatRepo(t)
+	got, err := ListBoxBranches(context.Background(), badTipGit{newRec(t)}, of, 50, 50, true)
+	if err != nil || got.Skipped != 2 || len(got.Ahead) != 0 || len(got.Merged) != 0 {
+		t.Fatalf("got %+v, %v", got, err)
 	}
 }

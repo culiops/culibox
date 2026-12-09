@@ -20,6 +20,17 @@ type fakeCameHome struct {
 	listed   []string
 	brought  [][2]string
 	bringErr error
+	deleted  []CameHomeDelete
+	delActor string
+	delRes   CameHomeDeleted
+	delErr   error
+}
+
+func (f *fakeCameHome) DeleteBranches(_ context.Context, _, actor string, want []CameHomeDelete) (CameHomeDeleted, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.deleted, f.delActor = want, actor
+	return f.delRes, f.delErr
 }
 
 func (f *fakeCameHome) Branches(_ context.Context, profile string) (CameHomeView, error) {
@@ -71,8 +82,8 @@ func TestCameHomeBranchesNeedsTheBrowserSession(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &raw); err != nil {
 		t.Fatal(err)
 	}
-	if string(raw["branches"]) != "[]" || string(raw["merged"]) != "[]" {
-		t.Fatalf("branches/merged must be [] not null: %s", w.Body)
+	if string(raw["branches"]) != "[]" || string(raw["on_base"]) != "[]" {
+		t.Fatalf("branches/on_base must be [] not null: %s", w.Body)
 	}
 	if string(raw["repo"]) != `"/r"` || string(raw["base"]) != `"main"` {
 		t.Fatalf("view not passed through: %s", w.Body)
@@ -187,7 +198,7 @@ func TestCameHomeRouteDoesNotShadowProfileNames(t *testing.T) {
 	if len(f.listed) != 0 {
 		t.Fatalf("the profile GET reached the came-home service: %v", f.listed)
 	}
-	for _, p := range []string{"branches", "bring-home", "cl/branch", "cl/branches/x", "/branches"} {
+	for _, p := range []string{"branches", "bring-home", "delete-branches", "cl/branch", "cl/branches/x", "/branches"} {
 		if _, _, ok := cameHomeRoute(p); ok {
 			t.Errorf("cameHomeRoute(%q) matched", p)
 		}
@@ -215,5 +226,135 @@ func TestCameHomeLastIsOnTheWireOnlyWhenThereIsOne(t *testing.T) {
 	f.view.Last = &CameHomeLast{At: "2026-11-28T10:00:00Z", Skipped: "in-use"}
 	if got := string(get()["last"]); got != `{"at":"2026-11-28T10:00:00Z","skipped":"in-use"}` {
 		t.Fatalf("last = %s", got)
+	}
+}
+
+func TestCameHomeViewOnBaseNeverNull(t *testing.T) {
+	f := &fakeCameHome{view: CameHomeView{Repo: "/r", Base: "main"}}
+	s := cameHomeSrv(f)
+	get := func() map[string]json.RawMessage {
+		t.Helper()
+		w := do(s.handleProfile, storeReq("GET", "/api/profiles/cl/branches", "", "", credCookie))
+		var raw map[string]json.RawMessage
+		if err := json.Unmarshal(w.Body.Bytes(), &raw); err != nil || w.Code != 200 {
+			t.Fatalf("%d %v %s", w.Code, err, w.Body)
+		}
+		return raw
+	}
+	raw := get()
+	if got := string(raw["on_base"]); got != "[]" {
+		t.Fatalf("on_base = %s, want []", got)
+	}
+	if got := string(raw["branches"]); got != "[]" {
+		t.Fatalf("branches = %s, want []", got)
+	}
+	for _, gone := range []string{"merged", "prune", "on_base_cut", "unchecked", "too_large"} {
+		if _, ok := raw[gone]; ok {
+			t.Errorf("%q is on the wire for an empty view", gone)
+		}
+	}
+	f.view.OnBase = []CameHomeOnBase{{Branch: "m", Tip: "abc", How: "merged", CheckedOut: true, Flagged: 2}}
+	if got := string(get()["on_base"]); got != `[{"branch":"m","tip":"abc","how":"merged","checked_out":true,"flagged":2}]` {
+		t.Fatalf("on_base = %s", got)
+	}
+}
+
+func TestCameHomeDeleteRoute(t *testing.T) {
+	origin := "http://" + host
+	tip := strings.Repeat("a", 40)
+	one := `{"branches":[{"branch":"x","tip":"` + tip + `"}]}`
+	many := func(n int) string {
+		var parts []string
+		for i := 0; i < n; i++ {
+			parts = append(parts, fmt.Sprintf(`{"branch":"b%d","tip":"%s"}`, i, tip))
+		}
+		return `{"branches":[` + strings.Join(parts, ",") + `]}`
+	}
+	for _, c := range []struct {
+		name   string
+		method string
+		body   string
+		origin string
+		kind   credKind
+		err    error
+		code   int
+	}{
+		{"GET", "GET", "", origin, credCookie, nil, 405},
+		{"bearer", "POST", one, origin, credBearer, nil, 403},
+		{"cross-origin cookie", "POST", one, "https://evil.example", credCookie, nil, 403},
+		{"cookie without Origin", "POST", one, "", credCookie, nil, 403},
+		{"empty object", "POST", `{}`, origin, credCookie, nil, 400},
+		{"empty list", "POST", `{"branches":[]}`, origin, credCookie, nil, 400},
+		{"not json", "POST", `nope`, origin, credCookie, nil, 400},
+		{"501 entries", "POST", many(501), origin, credCookie, nil, 400},
+		{"bad name", "POST", `{"branches":[{"branch":"../main","tip":"` + tip + `"}]}`, origin, credCookie, nil, 400},
+		{"name starting with a dash", "POST", `{"branches":[{"branch":"-x","tip":"` + tip + `"}]}`, origin, credCookie, nil, 400},
+		{"bad tip", "POST", `{"branches":[{"branch":"x","tip":"HEAD"}]}`, origin, credCookie, nil, 400},
+		{"upper-case tip", "POST", `{"branches":[{"branch":"x","tip":"` + strings.Repeat("A", 40) + `"}]}`, origin, credCookie, nil, 400},
+		{"short tip", "POST", `{"branches":[{"branch":"x","tip":"abc123"}]}`, origin, credCookie, nil, 400},
+		{"unknown field", "POST", `{"branches":[{"branch":"x","tip":"` + tip + `","force":true}]}`, origin, credCookie, nil, 400},
+		{"unknown top field", "POST", `{"branches":[{"branch":"x","tip":"` + tip + `"}],"all":true}`, origin, credCookie, nil, 400},
+		{"trailing data", "POST", one + one, origin, credCookie, nil, 400},
+		{"too large", "POST", `{"branches":` + strings.Repeat(" ", 300<<10) + `[{"branch":"x","tip":"` + tip + `"}]}`, origin, credCookie, nil, 400},
+		{"big but under the limit", "POST", `{"branches":` + strings.Repeat(" ", 200<<10) + `[{"branch":"x","tip":"` + tip + `"}]}`, origin, credCookie, nil, 200},
+		{"duplicate with another tip", "POST", `{"branches":[{"branch":"x","tip":"` + tip + `"},{"branch":"x","tip":"` + strings.Repeat("b", 40) + `"}]}`, origin, credCookie, nil, 400},
+		{"duplicate with the same tip", "POST", `{"branches":[{"branch":"x","tip":"` + tip + `"},{"branch":"x","tip":"` + tip + `"}]}`, origin, credCookie, nil, 200},
+		{"unreadable records", "POST", one, origin, credCookie, &CameHomeUnavailable{Reason: "could not read this project's review records; nothing was deleted"}, 503},
+		{"ok", "POST", one, origin, credCookie, nil, 200},
+		{"ok 500", "POST", many(500), origin, credCookie, nil, 200},
+		{"ok sha-256", "POST", `{"branches":[{"branch":"x","tip":"` + strings.Repeat("b", 64) + `"}]}`, origin, credCookie, nil, 200},
+		{"moved", "POST", one, origin, credCookie, ErrCameHomeMoved, 409},
+		{"busy", "POST", one, origin, credCookie, fmt.Errorf("w: %w", ErrCameHomeBusy), 409},
+		{"audit", "POST", one, origin, credCookie, fmt.Errorf("%w: disk full /secret", ErrCameHomeAudit), 500},
+		{"other", "POST", one, origin, credCookie, errors.New("secret detail"), 500},
+	} {
+		f := &fakeCameHome{delErr: c.err, delRes: CameHomeDeleted{Deleted: []string{"x"}}}
+		s := cameHomeSrv(f)
+		w := do(s.handleProfile, storeReq(c.method, "/api/profiles/cl/delete-branches", c.body, c.origin, c.kind))
+		if w.Code != c.code {
+			t.Fatalf("%s: %d %s, want %d", c.name, w.Code, w.Body, c.code)
+		}
+		if (c.code == 400 || c.code == 403 || c.code == 405) && f.deleted != nil {
+			t.Fatalf("%s: a refused request reached the service: %v", c.name, f.deleted)
+		}
+		if strings.Contains(w.Body.String(), "secret") {
+			t.Fatalf("%s: error text leaked: %s", c.name, w.Body)
+		}
+		if c.name == "GET" && w.Header().Get("Allow") != "POST" {
+			t.Fatalf("Allow = %q", w.Header().Get("Allow"))
+		}
+		if c.name == "audit" && !strings.Contains(w.Body.String(), "nothing was deleted") {
+			t.Fatalf("audit body %s", w.Body)
+		}
+		if c.name == "ok" {
+			if strings.TrimSpace(w.Body.String()) != `{"deleted":["x"],"kept":[]}` {
+				t.Fatalf("ok body %s", w.Body)
+			}
+			if len(f.deleted) != 1 || f.deleted[0] != (CameHomeDelete{Branch: "x", Tip: tip}) || f.delActor != "web" {
+				t.Fatalf("service saw %+v actor %q", f.deleted, f.delActor)
+			}
+		}
+		if c.name == "duplicate with the same tip" && len(f.deleted) != 1 {
+			t.Fatalf("service saw %d entries for one name", len(f.deleted))
+		}
+		if c.name == "unreadable records" && !strings.Contains(w.Body.String(), "review records") {
+			t.Fatalf("body %s", w.Body)
+		}
+		if c.name == "ok 500" && len(f.deleted) != 500 {
+			t.Fatalf("service saw %d", len(f.deleted))
+		}
+	}
+	// An empty answer is [] on the wire, never null.
+	f := &fakeCameHome{}
+	w := do(cameHomeSrv(f).handleProfile, storeReq("POST", "/api/profiles/cl/delete-branches", one, origin, credCookie))
+	if w.Code != 200 || strings.TrimSpace(w.Body.String()) != `{"deleted":[],"kept":[]}` {
+		t.Fatalf("empty answer: %d %s", w.Code, w.Body)
+	}
+	// Unknown profile and no service.
+	if w := do(cameHomeSrv(&fakeCameHome{}).handleProfile, storeReq("POST", "/api/profiles/nope/delete-branches", one, origin, credCookie)); w.Code != 404 {
+		t.Fatalf("unknown profile: %d", w.Code)
+	}
+	if w := do(cameHomeSrv(nil).handleProfile, storeReq("POST", "/api/profiles/cl/delete-branches", one, origin, credCookie)); w.Code != 404 {
+		t.Fatalf("nil service: %d", w.Code)
 	}
 }

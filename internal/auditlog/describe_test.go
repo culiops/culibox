@@ -649,3 +649,41 @@ func TestDescribeSpawnEnvEscapedSessionID(t *testing.T) {
 		t.Fatalf("parts %+v: want the decoded session id as one identifier", ev.Parts)
 	}
 }
+
+func TestDescribeCloneDeleteBoxBranch(t *testing.T) {
+	tip := "0123456789abcdef0123456789abcdef01234567"
+	for _, c := range []struct {
+		name, action, detail, want string
+	}{
+		{"deleted", "clone_delete_box_branch", tip + " box/fix-1 /home/u/repo", "box/fix-1 deleted from proj · tip 0123456789ab"},
+		{"nested name", "clone_delete_box_branch", tip + " box/a/b.c_d /home/u/repo", "box/a/b.c_d deleted from proj · tip 0123456789ab"},
+		{"sha-256 tip", "clone_delete_box_branch", strings.Repeat("ab", 32) + " box/x /r", "box/x deleted from proj · tip abababababab"},
+		{"failed", "clone_delete_box_branch_failed", "nothing deleted: 3 branches: moved", "Deleting box/* branches of proj failed: nothing deleted"},
+		{"failed, not confirmed", "clone_delete_box_branch_failed", "not confirmed: 3 branches: failed: check the repo", "Deleting box/* branches of proj failed: check the repo"},
+		{"failed without detail", "clone_delete_box_branch_failed", "", "Deleting box/* branches of proj failed: nothing deleted"},
+		{"malformed: no tip", "clone_delete_box_branch", "box/x /home/u/repo", "clone proj clone delete box branch"},
+		{"malformed: short tip", "clone_delete_box_branch", "0123 box/x /home/u/repo", "clone proj clone delete box branch"},
+		{"malformed: upper tip", "clone_delete_box_branch", strings.ToUpper(tip) + " box/x /r", "clone proj clone delete box branch"},
+		{"malformed: not box", "clone_delete_box_branch", tip + " main /home/u/repo", "clone proj clone delete box branch"},
+		{"malformed: bad name", "clone_delete_box_branch", tip + " box/x;rm /r", "clone proj clone delete box branch"},
+		{"malformed: cut name", "clone_delete_box_branch", tip + " box/very-long-na", "clone proj clone delete box branch"},
+		{"malformed: empty", "clone_delete_box_branch", "", "clone proj clone delete box branch"},
+	} {
+		ev := describe(rawRow{src: srcCred, a: c.action, b: "clone", c: "proj", d: "web", e: c.detail})
+		if ev.What != c.want || ev.Kind != KindSettings || ev.Actor != "you" {
+			t.Errorf("%s: What = %q kind %q actor %q, want %q", c.name, ev.What, ev.Kind, ev.Actor, c.want)
+		}
+		if strings.Contains(ev.What, "/home/u") {
+			t.Errorf("%s: the repo path is on the page: %q", c.name, ev.What)
+		}
+	}
+	ev := describe(rawRow{src: srcCred, a: "clone_delete_box_branch", b: "clone", c: "proj", d: "web", e: tip + " box/x /r"})
+	if len(ev.Parts) != 5 || !ev.Parts[0].ID || ev.Parts[0].Text != "box/x" || !ev.Parts[2].ID || !ev.Parts[4].ID {
+		t.Errorf("parts = %+v", ev.Parts)
+	}
+	// Other clone actions keep the plain line.
+	ev = describe(rawRow{src: srcCred, a: "clone_bring_home", b: "clone", c: "proj", d: "web", e: "now"})
+	if ev.What != "clone proj clone bring home" {
+		t.Errorf("bring home: %q", ev.What)
+	}
+}
