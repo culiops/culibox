@@ -34,9 +34,9 @@ type RateLimits struct {
 	// treats every bucket as one more reading and shows the highest live one.
 	ByModel map[string]BucketLimits `json:"by_model,omitempty"`
 	// Seen is filled by the daemon, never read from a file: the readings it has
-	// seen for each window that has not reset yet, one per resets_at (the highest
-	// percentage), so the client can show the highest of them even when the file
-	// only ever holds the last writer's numbers.
+	// seen for each window that has not reset yet, one per resets_at (the newest),
+	// so the client can show the highest of them even when the file only ever
+	// holds the last writer's numbers (see remember for what is dropped).
 	Seen *SeenLimits `json:"seen,omitempty"`
 }
 
@@ -82,6 +82,10 @@ type rlEntry struct {
 // seven_day. The windows are 5h and 7d long; five_hour gets an hour more in case
 // Claude rounds the window start up, so a legitimate reading is not dropped.
 var windowSpan = [2]time.Duration{5*time.Hour + time.Hour, 7 * 24 * time.Hour}
+
+// windowLen is each window's length, without windowSpan's slack: five_hour,
+// seven_day. resets_at minus it is when that reading's window began.
+var windowLen = [2]time.Duration{5 * time.Hour, 7 * 24 * time.Hour}
 
 // rateLimitsClock is the clock of the quota code; tests replace it.
 var rateLimitsClock = time.Now
@@ -221,11 +225,19 @@ func (s *Server) storeValueChanged(id string) {
 }
 
 // remember records every live reading of rl: its top-level windows and each
-// bucket's. Per window and resets_at only the highest percentage is kept (within
-// one window usage only rises, so the highest is never an overstatement). Readings
-// whose window has reset, or whose reset time is further away than the window is
-// long, are dropped, and at most rateLimitsSeenMax remain per window: the oldest
-// resets_at are evicted first.
+// bucket's. Per window and resets_at only the newest reading is kept (the higher
+// of two equally new ones), and prune drops a reading taken before a newer
+// reading's window began. Usage does not only rise within a window: a usage reset
+// either zeroes the counters and keeps resets_at, or starts a new window with a
+// later resets_at, and the highest reading would show the pre-reset number until
+// its old reset time (#417). Two model buckets whose windows begin hours apart
+// (#78) both stay, except a reading taken between the two starts, which looks
+// like a pre-reset one until that bucket reports again. Known limit: a session
+// that re-renders its statusLine without an API call re-stamps its old numbers as
+// new (#105), which now wins over an older, higher reading of the same resets_at.
+// Readings whose window has reset, or whose reset time is further away than the
+// window is long, are dropped, and at most rateLimitsSeenMax remain per window:
+// the oldest resets_at are evicted first.
 func (e *rlEntry) remember(rl RateLimits, now time.Time) {
 	cut := rlLastGood.cut[e.acct] // 0 for the default account and for no change
 	add := func(i int, w *RateLimitWindow, updated int64) {
@@ -237,7 +249,7 @@ func (e *rlEntry) remember(rl RateLimits, now time.Time) {
 			e.seen[i] = map[int64]SeenReading{}
 		}
 		cur, have := e.seen[i][w.ResetsAt]
-		if !have || w.UsedPercentage > cur.UsedPercentage || (w.UsedPercentage == cur.UsedPercentage && updated > cur.UpdatedAt) {
+		if !have || updated > cur.UpdatedAt || (updated == cur.UpdatedAt && w.UsedPercentage > cur.UsedPercentage) {
 			e.seen[i][w.ResetsAt] = SeenReading{UsedPercentage: w.UsedPercentage, ResetsAt: w.ResetsAt, UpdatedAt: updated}
 		}
 	}
@@ -252,13 +264,27 @@ func (e *rlEntry) remember(rl RateLimits, now time.Time) {
 	}
 }
 
-// prune drops the readings of window i that have reset, then the oldest resets_at
-// beyond rateLimitsSeenMax.
+// prune drops the readings of window i that have reset, then those taken before a
+// newer live reading's window began (judged against the same set, so the result
+// does not depend on map order), then the oldest resets_at beyond
+// rateLimitsSeenMax.
 func (e *rlEntry) prune(i int, now time.Time) {
 	for r := range e.seen[i] {
 		if r <= now.Unix() {
 			delete(e.seen[i], r)
 		}
+	}
+	var old []int64
+	for r, a := range e.seen[i] {
+		for _, b := range e.seen[i] {
+			if predates(a.UpdatedAt, b.UpdatedAt, b.ResetsAt, windowLen[i]) {
+				old = append(old, r)
+				break
+			}
+		}
+	}
+	for _, r := range old {
+		delete(e.seen[i], r)
 	}
 	for len(e.seen[i]) > rateLimitsSeenMax {
 		oldest := int64(math.MaxInt64)
@@ -267,6 +293,14 @@ func (e *rlEntry) prune(i int, now time.Time) {
 		}
 		delete(e.seen[i], oldest)
 	}
+}
+
+// predates reports whether a reading taken at `at` was taken before the window of
+// a newer reading (taken at bAt, resetting at bReset, of window length span)
+// began: it cannot describe that window. No slack: a reading taken just before a
+// usage reset must go (#417).
+func predates(at, bAt, bReset int64, span time.Duration) bool {
+	return bAt > at && at < bReset-int64(span/time.Second)
 }
 
 // seenLimits returns the readings still live at now, oldest resets_at first; nil

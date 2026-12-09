@@ -121,3 +121,25 @@ test("renderRateLimitsInto does not mark a window past its reset as stale", () =
   assert.equal(five.classList.contains("stale"), false);
   assert.equal(five.children.length, 4);
 });
+
+// #417: after a usage reset the weekly row kept the pre-reset 95% and that
+// reading's own "12h old". The post-reset reading shows instead, with its age.
+test("after a reset the weekly row shows the new reading with its own age, for either kind of reset", () => {
+  const reset = NOW - 12 * 3600 + 300;
+  const five = win(1, NOW + 4 * 3600 + 44 * 60);
+  const newWindow = {
+    updated_at: NOW - 60, five_hour: five, seven_day: win(1, reset + 7 * DAY),
+    seen: { seven_day: [seen(95, NOW + 44 * 3600, NOW - 12 * 3600), seen(1, reset + 7 * DAY, NOW - 60)] },
+  };
+  const sameReset = {
+    updated_at: NOW - 60, five_hour: five, seven_day: win(1, NOW + 44 * 3600),
+    seen: { seven_day: [seen(95, NOW + 44 * 3600, NOW - 12 * 3600)] },
+  };
+  for (const l of [newWindow, sameReset]) {
+    assert.equal(acctOptionLabel("default", l, NOW), "default · 5h 1% · wk 1%");
+    const [fiveRow, week] = render(acctBestLimits(l, NOW));
+    assert.equal(fiveRow.classList.contains("stale"), false);
+    assert.equal(week.classList.contains("stale"), false);
+    assert.equal(week.children.length, 4, "a fresh row has no age span");
+  }
+});

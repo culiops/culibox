@@ -4,9 +4,9 @@ const assert = require("node:assert");
 const { acctOptionLabel, acctBestLimits } = require("../static/accounts.js");
 
 // acctBestLimits: whether the quota is per account or per model is not known, so
-// each window shows the HIGHEST reading still inside its window. Within one
-// window usage only rises: per account that is the freshest reading, per model it
-// is the most constraining limit. It never understates.
+// each window shows the HIGHEST current reading still inside its window: per
+// model it is the most constraining limit. A reading a usage reset outdated is
+// not current (#417, at the end of this file).
 const NOW = 1000;
 const win = (pct, resets) => ({ used_percentage: pct, resets_at: resets });
 
@@ -113,4 +113,79 @@ test("acctBestLimits copes with a malformed seen block", () => {
 test("acctOptionLabel (the spawn picker) uses the remembered readings too", () => {
   const lim = { updated_at: NOW - 10, five_hour: win(9, 5000), seven_day: win(76, 9000), seen: { seven_day: [seen(94, 8000, NOW - 60), seen(76, 9000, NOW - 10)] } };
   assert.equal(acctOptionLabel("default", lim, NOW), "default · 5h 9% · wk 94%");
+});
+
+// #417: usage does not only rise within a window. A usage reset either zeroes the
+// counters and keeps resets_at, or starts a new window with a later resets_at;
+// the highest live reading then kept the pre-reset weekly 95% for days. Per
+// resets_at the newest reading counts, and a reading taken before a newer
+// reading's window began is dropped. Realistic times: window lengths matter here.
+const T = 1_800_000_000, H = 3600, D = 86400;
+
+test("acctBestLimits after a reset that keeps resets_at: the newer, lower reading wins, with its own age", () => {
+  const viaSeen = { updated_at: T - 60, seven_day: win(1, T + 44 * H), seen: { seven_day: [seen(95, T + 44 * H, T - 12 * H)] } };
+  const viaBucket = { updated_at: T - 60, seven_day: win(1, T + 44 * H), by_model: { haiku: { updated_at: T - 12 * H, seven_day: win(95, T + 44 * H) } } };
+  for (const lim of [viaSeen, viaBucket]) {
+    const b = acctBestLimits(lim, T);
+    assert.equal(b.seven_day.used_percentage, 1);
+    assert.equal(b.seven_day.updated_at, T - 60);
+  }
+});
+
+test("acctBestLimits after a reset that starts a new window: a reading from before it began is dropped", () => {
+  // The founder's meter, 2026-12-09: "5h 1% · 4h 44m left", "wk 95% · 1d 20h left · 12h old".
+  const reset = T - 12 * H + 300;
+  const five = win(1, T + 4 * H + 44 * 60);
+  const viaSeen = {
+    updated_at: T - 60, five_hour: five, seven_day: win(1, reset + 7 * D),
+    seen: { seven_day: [seen(95, T + 44 * H, T - 12 * H), seen(1, reset + 7 * D, T - 60)] },
+  };
+  const viaBucket = {
+    updated_at: T - 60, five_hour: five, seven_day: win(1, reset + 7 * D),
+    by_model: { haiku: { updated_at: T - 12 * H, seven_day: win(95, T + 44 * H) } }, // unused since the reset
+  };
+  for (const lim of [viaSeen, viaBucket]) {
+    const b = acctBestLimits(lim, T);
+    assert.equal(b.seven_day.used_percentage, 1);
+    assert.equal(b.seven_day.resets_at, reset + 7 * D);
+    assert.equal(b.seven_day.updated_at, T - 60);
+    assert.equal(b.updated_at, T - 60);
+  }
+});
+
+test("acctBestLimits drops a pre-reset five-hour reading the same way", () => {
+  const reset = T - H + 300;
+  const lim = { updated_at: T - 60, five_hour: win(2, reset + 5 * H), seen: { five_hour: [seen(80, T + 3 * H, T - H)] } };
+  assert.equal(acctBestLimits(lim, T).five_hour.used_percentage, 2);
+});
+
+test("acctBestLimits #78 two buckets whose weeks begin hours apart: the higher live one still shows", () => {
+  const weekH = T + 3 * D, weekO = T + 3 * D + 6 * H; // haiku began 4d ago, opus 6h later
+  const buckets = {
+    opus: { updated_at: T, seven_day: win(76, weekO) },
+    haiku: { updated_at: T - H, seven_day: win(94, weekH) },
+  };
+  const opusLast = { updated_at: T, seven_day: win(76, weekO), by_model: buckets };
+  const haikuLast = { updated_at: T - H, seven_day: win(94, weekH), by_model: buckets };
+  const viaSeen = { updated_at: T, seven_day: win(76, weekO), seen: { seven_day: [seen(94, weekH, T - H), seen(76, weekO, T)] } };
+  for (const lim of [opusLast, haikuLast, viaSeen]) {
+    const b = acctBestLimits(lim, T);
+    assert.equal(b.seven_day.used_percentage, 94);
+    assert.equal(b.seven_day.resets_at, weekH);
+  }
+});
+
+test("acctBestLimits: a bucket reading from between two buckets' week starts is dropped until that bucket reports again", () => {
+  // The price of the rule: such a reading cannot be told from a pre-reset one.
+  const weekH = T + 3 * D, weekO = T + 3 * D + 6 * H;
+  const gap = T - 4 * D + 3 * H; // after weekH began, before weekO did
+  const lim = { updated_at: T, seven_day: win(20, weekO), by_model: { haiku: { updated_at: gap, seven_day: win(30, weekH) } } };
+  assert.equal(acctBestLimits(lim, T).seven_day.used_percentage, 20);
+  lim.by_model.haiku = { updated_at: T + 5, seven_day: win(31, weekH) };
+  assert.equal(acctBestLimits(lim, T + 5).seven_day.used_percentage, 31);
+});
+
+test("acctBestLimits: two equally new readings of one resets_at show the higher", () => {
+  const lim = { updated_at: T, seven_day: win(70, T + 3 * D), by_model: { opus: { updated_at: T, seven_day: win(77, T + 3 * D) } } };
+  assert.equal(acctBestLimits(lim, T).seven_day.used_percentage, 77);
 });
