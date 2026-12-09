@@ -2,7 +2,7 @@
 // workhome.js: the wording for where a private copy's work goes and what is not home.
 const test = require("node:test");
 const assert = require("node:assert");
-const { workHomeSuffix, notHomeCount, notHomeLabel, notHomeReasonText, notHomeTitle, notHomeFix, returnToastText, returnSig, notHomeNews, returnNews, uncommittedLabel, notHomeLine, hostReturnToast, notHomeSig, notHomeAnnounceSig, sessionNotHome, notHomePrefix, notHomeHostSigs, mergeReasonText, mergeToastPart, mergeSig, mergeLastLine, mergeHomeLine } = require("../static/workhome.js");
+const { workHomeSuffix, notHomeCount, notHomeLabel, notHomeReasonText, notHomeTitle, notHomeFix, returnToastText, returnSig, notHomeNews, returnNews, uncommittedLabel, notHomeLine, hostReturnToast, notHomeSig, notHomeAnnounceSig, sessionNotHome, sessionNotHomeState, notHomeHostSigs, mergeReasonText, mergeToastPart, mergeSig, mergeLastLine, mergeHomeLine } = require("../static/workhome.js");
 
 const ON = " · work comes home as box/* branches";
 const OFF = " · work stays in the copy (auto-return off)";
@@ -400,14 +400,6 @@ test("sessionNotHome: the session's own latest return wins, else the profile; no
   assert.strictEqual(sessionNotHome(null, prof), "");
 });
 
-test("notHomePrefix: the line first, joined with a middle dot; either part alone when the other is empty", () => {
-  assert.strictEqual(notHomePrefix("1 branch not home", "demo-clone · Private copy of ~/x"), "1 branch not home · demo-clone · Private copy of ~/x");
-  assert.strictEqual(notHomePrefix("1 branch not home", ""), "1 branch not home");
-  assert.strictEqual(notHomePrefix("", "summary"), "summary");
-  assert.strictEqual(notHomePrefix("", ""), "");
-  assert.strictEqual(notHomePrefix(undefined, undefined), "");
-});
-
 test("notHomeHostSigs: one sig per announced not-home set, so the profile load does not announce it again", () => {
   const nh = [{ branch: "feat", reason: "off" }];
   const list = [
@@ -738,4 +730,15 @@ test("notHomeAnnounceSig: the sig of the set a return announces, empty when it a
   assert.strictEqual(notHomeAnnounceSig("p", { trigger: "exit", not_home: [] }), "");
   assert.strictEqual(notHomeAnnounceSig("p", { trigger: "exit" }), "");
   assert.strictEqual(notHomeAnnounceSig("p", null), "");
+});
+
+test("sessionNotHomeState: the session's own return when it ran, else the profile's state; null for a non-clone (#424)", () => {
+  const prof = { not_home: { branches: [{ branch: "p" }] } };
+  assert.strictEqual(sessionNotHomeState({}, prof), null);
+  assert.strictEqual(sessionNotHomeState({ clone_of: "/r" }, prof), prof.not_home);
+  assert.strictEqual(sessionNotHomeState({ clone_of: "/r", return: { skipped: true } }, undefined), null);
+  const st = sessionNotHomeState({ clone_of: "/r", return: { not_home: [{ branch: "r" }], uncommitted: 2 } }, prof);
+  assert.deepStrictEqual(st.branches, [{ branch: "r" }]);
+  assert.strictEqual(st.uncommitted, 2);
+  assert.strictEqual(sessionNotHome({ clone_of: "/r", return: { not_home: [{ branch: "r" }], uncommitted: 2 } }, prof), "1 branch not home \u00b7 2 files not committed");
 });

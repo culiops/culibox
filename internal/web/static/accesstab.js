@@ -320,13 +320,14 @@ function accContainment(c, s) {
   if (c.clone) {
     const lines = [];
     if (c.clone.of) lines.push(accEl("div", "mono t-sm", c.clone.of));
-    if (c.clone.notHome) lines.push(accEl("div", "t-sm w-600", c.clone.notHome));
+    // Work not home: the line opens the project's Branches, where "Bring work home now" lives (#424). Never amber here (F2).
+    if (c.clone.notHome) lines.push(safetyHomeLink(c.clone.notHome, "nothome", { profile: s.agent }, { cls: "t-sm w-600", title: "Open this project's Branches" }));
     for (const w of c.clone.warn) lines.push(accEl("div", "t-sm w-600", w));
     for (const i of c.clone.info) lines.push(accEl("div", "t-sm muted", i));
-    // "Bring work home now" through the profile's fast-forward-only route (the one the profile page uses), only where there
-    // is something to bring: the row's not-home line, or commits the host does not have (head_in_host false). The
-    // session menu's own item is the forced one; this view never forces. No merge.
-    if (c.clone.bringHome && (c.clone.notHome || c.clone.notSent)) lines.push(accBringHome(s));
+    // "Bring work home now" through the profile's fast-forward-only route (the one the profile page uses), only for commits the
+    // host does not have (head_in_host false) with no not-home line: a not-home set is acted on at its home (#424), one click
+    // from the line above. The session menu's own item is the forced one; this view never forces. No merge.
+    if (c.clone.bringHome && c.clone.notSent && !c.clone.notHome) lines.push(accBringHome(s));
     kv("Cloned from", lines, "", true);
   }
   // #409: the remote MCP servers the box left out are lines of their own, the other drops keep their text after them.

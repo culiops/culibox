@@ -301,6 +301,41 @@ test("renderPfNotHome: a merge-on profile still shows 'could not be read' when t
   assert.match(text[1], /git said no/, "the error row is not hidden by the merge row");
 });
 
+// #424: the editor's not-home block is the phone's home for this state (the desktop modal draws it too), so it carries the action.
+for (const [label, phone] of [["phone", true], ["desktop modal", false]]) {
+  test("renderPfNotHome (" + label + "): a bringable not-home branch gets one Bring work home now that starts this project's return (#424)", () => {
+    const view = { name: "pro<j>", not_home: { at: "2026-12-09T10:00:00Z", branches: [{ branch: "a", reason: "deferred" }, { branch: "b", reason: "not-ff" }] } };
+    const calls = [];
+    const g = Object.assign({ profiles: [view], handbackCountText: () => "", openHandback: () => {}, handbackProfileSel: () => ({}), mobileActive: () => phone,
+      cameHomeBringHome: (...a) => calls.push(a) }, wh);
+    const { fn, $ } = harness(["renderPfNotHome"], g);
+    fn.renderPfNotHome("pro<j>");
+    const acts = [];
+    const walk = (n) => { if (n && n.children) { if (/\bpf-nh-act\b/.test(n.className || "")) acts.push(n); n.children.forEach(walk); } };
+    walk($("pf-nothome"));
+    assert.strictEqual(acts.length, 1);
+    const b = acts[0];
+    assert.strictEqual(b.tag, "button");
+    assert.strictEqual(b.textContent, "Bring work home now");
+    for (const c of ["btn", "btn-sm"]) assert.ok(new RegExp("\\b" + c + "\\b").test(b.className), c);
+    b.onclick();
+    assert.deepStrictEqual(calls, [["pro<j>", b]]);
+  });
+}
+
+test("renderPfNotHome: no button when no branch is one a plain return can bring (a typed command or nothing), or when there is no branch (#424)", () => {
+  const mk = (branches) => ({ name: "p", not_home: { at: "2026-12-09T10:00:00Z", branches, error: branches.length ? undefined : "git said no" } });
+  for (const branches of [[{ branch: "a", reason: "not-ff" }], [{ branch: "a", reason: "too-large" }], []]) {
+    const g = Object.assign({ profiles: [mk(branches)], handbackCountText: () => "", openHandback: () => {}, handbackProfileSel: () => ({}), cameHomeBringHome() {} }, wh);
+    const { fn, $ } = harness(["renderPfNotHome"], g);
+    fn.renderPfNotHome("p");
+    const acts = [];
+    const walk = (n) => { if (n && n.children) { if (/\bpf-nh-act\b/.test(n.className || "")) acts.push(n); n.children.forEach(walk); } };
+    walk($("pf-nothome"));
+    assert.strictEqual(acts.length, 0, JSON.stringify(branches));
+  }
+});
+
 test("renderPfNotHome: the last-merge line has a break opportunity after every slash and its text is unchanged (#370)", () => {
   const view = { name: "p", merge_home: true, not_home: { at: "2026-11-25T10:00:00Z", merge: { branch: "main", to: "c1", reason: "guarded", paths: ["docs/handover/deep/CLAUDE.md"] } } };
   const g = Object.assign({ profiles: [view], handbackCountText: () => "", openHandback: () => {}, handbackProfileSel: () => ({}) }, wh);

@@ -2190,10 +2190,19 @@ function toastKeptSuffix(s) {
 }
 
 // sessionNotHomeLine: the clone session row's not-home line ("1 branch not home ·
-// 3 files not committed"), or "" for none. The rows put it FIRST in their line
-// (notHomePrefix): both clip it, and a clipped line keeps its start.
+// 3 files not committed"), or "" for none.
 function sessionNotHomeLine(s) {
   return sessionNotHome(s, profiles.find((x) => x.name === s.agent));
+}
+
+// notHomeRowLine: the session row's own line for work not home (#424), or null for none. A button, like handbackLine: it opens the
+// project's Branches (the home of this state), not the terminal. The caller leaves a nested shell out. The title keeps one line per
+// branch (the reasons); every string is text.
+function notHomeRowLine(s) {
+  const text = sessionNotHomeLine(s);
+  if (!text) return null;
+  const why = notHomeTitle(sessionNotHomeState(s, profiles.find((x) => x.name === s.agent)));
+  return safetyHomeLink(text, "nothome", { profile: s.agent }, { cls: "sub nh-line", title: (why ? why + "\n" : "") + "Open this project's Branches" });
 }
 
 // markHostNotHomeSeen: the Host spawn toast just announced these clones' not-home
@@ -2899,9 +2908,9 @@ function paintCompactRow(li, sname, grow, s, conn, phone) {
   const aws = awsBadge(s, nowMs);
   if (aws) facts.push("AWS: " + aws.title);
   if (s.clone_of) facts.push(wmCopyLine(s.clone_of, window.HOME_DIR) + sessionWorkHome(s));
-  // Work that has not come home: a prefix of the sub-line below (no chip: the row keeps one) and a line of the tooltip.
-  const nh = s.clone_of && !li.classList.contains("nested") ? sessionNotHomeLine(s) : "";
-  if (nh) facts.push(nh);
+  // Work that has not come home: a line of its own under the sub-line (no chip: the row keeps one) and a line of the tooltip.
+  const nhl = s.clone_of && !li.classList.contains("nested") ? notHomeRowLine(s) : null;
+  if (nhl) facts.push(nhl.textContent);
   li.title = facts.join("\n");
   // No per-session cost on the row (the M1 frames draw none; founder 2026-11-08): the pane
   // header's meta and Analytics show it.
@@ -2930,14 +2939,10 @@ function paintCompactRow(li, sname, grow, s, conn, phone) {
   }
   sname.appendChild(kb); // on the name line, after the chip
   // A nested shell has no sub-line: it has no summary and no ask to show.
-  let sub = li.classList.contains("nested") ? { text: "" } : rowSubline(s, conn);
-  // An ask or sign-in (amber) stays first and whole: what blocks the session outranks the count, which the tooltip still carries.
-  const withNh = !!nh && !sub.amber;
-  if (withNh) sub = { ...sub, text: notHomePrefix(nh, sub.text) };
+  const sub = li.classList.contains("nested") ? { text: "" } : rowSubline(s, conn);
   if (sub.text) {
     const d = document.createElement("div");
     d.className = sub.amber ? "sub amber" : "sub";
-    if (withNh) d.title = sub.text; // the sub-line clips: its whole text is the tooltip
     if (sub.mono) {
       // An ask: "Asks to run" and the tool call after it, the call in mono (machine text, frame m1-1).
       const m = document.createElement("span");
@@ -2946,13 +2951,15 @@ function paintCompactRow(li, sname, grow, s, conn, phone) {
       d.append(sub.lead, m);
     } else d.textContent = sub.text;
     // A stopped row's help (or why its reopen failed) is the hover text, set as a title, never as markup.
-    if (sub.title) d.title = withNh ? d.title + "\n" + sub.title : sub.title;
+    if (sub.title) d.title = sub.title;
     // The name button is the keyboard path; the sub-line is the same action for
     // a pointer (spec 7: it replaces the old summary-to-peek click). An SSO
     // sign-in line opens the session's Access view instead, where sign-in lives.
     d.onclick = () => { if (sub.view === "access" && openPaneView(s.id, "access")) return; openTerminal(s.id, s.name); };
     grow.appendChild(d);
   }
+  // Work that has not come home (#424): its own line, whether or not the sub-line above is amber. It opens the project's Branches.
+  if (nhl) grow.appendChild(nhl);
   // Its CPU and memory, then the box's memory-cap and OOM warnings (#130, resline.js). The phone keeps only the guard
   // warning (#400): it comes from the session record, so it needs no poll.
   if (typeof resRowEls === "function") grow.append(...(phone ? resRowEls(s, { guardOnly: true }) : resRowEls(s)));
@@ -5781,6 +5788,19 @@ function renderPfNotHome(name) {
     fix.className = "pf-nh-fix mut";
     fix.textContent = notHomeFix(name, nh.base, b, !mobileActive(window.innerWidth));
     row.appendChild(fix);
+    rows.push(row);
+  }
+  // This block is the project's home for work not home on the phone and in the modal (#424): the one action sits here, the same
+  // fast-forward-only return the project page's button starts. Drawn when a plain return can bring some branch.
+  if (nh && notHomeBring(nh.branches)) {
+    const row = document.createElement("div");
+    row.className = "pf-nh-row pf-nh-bring";
+    const go = document.createElement("button");
+    go.type = "button";
+    go.className = "btn btn-sm pf-nh-act";
+    go.textContent = "Bring work home now";
+    go.onclick = () => cameHomeBringHome(name, go);
+    row.appendChild(go);
     rows.push(row);
   }
   if (!rows.length && nh && nh.error) {
@@ -8831,9 +8851,9 @@ async function confirmKill(id, name) {
   const nh = session && session.clone_of ? sessionNotHomeLine(session) : "";
   if (!mobile && !endNeedsAsk(session, shells.length, nh)) { await killSessions([id]); return; }
   const outcome = await askChoice(mobile || shellSession || isNestedShell(session, lastSessions)
-    ? killDialogOpts(name, id, shells.length)
+    ? killDialogOpts(name, id, shells.length, { notHome: nh, profile: session && session.agent })
     : killDialogDeskOpts(name, id, shells.map((s) => shellLabel(s, lastSessions)), session && session.cwd ? shortPath(session.cwd) : "",
-      { exited: !!(session && session.exited), notHome: nh }));
+      { exited: !!(session && session.exited), notHome: nh, profile: session && session.agent }));
   // "End session only" leaves the shells running as top-level rows (the parent
   // is gone, so nothing nests them any more).
   const ids = killIdsFor(outcome, id, shells);

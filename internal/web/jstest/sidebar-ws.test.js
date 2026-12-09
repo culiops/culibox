@@ -278,7 +278,7 @@ function paintRow(chip, tier, phone, acct, extra) {
     rowChip: () => chip, acctBadge: () => (acct === undefined ? null : acct), awsBadge: () => null, tierBadge: () => tier || null,
     rowSubline: () => ({ text: "" }), rowMenuOpenFor: () => false, openSessionMenu: (...a) => calls.menu.push(a), openTerminal: () => {},
     openActionsSheet: (...a) => calls.actions.push(a), resRowEls: (...a) => { calls.res.push(a); return []; },
-    openPaneView: () => false, wmCopyLine: () => "", sessionWorkHome: () => "",
+    openPaneView: () => false, wmCopyLine: () => "", sessionWorkHome: () => "", sessionNotHomeLine: () => "", notHomeRowLine: () => null,
     handbackLine: () => { calls.handback++; return extra && extra.flagLine ? extra.flagLine() : null; },
     handbackHostRunLine: (s) => { calls.hostRun++; calls.hostRunArg = s; return extra && extra.hostLine ? extra.hostLine() : null; },
     li, sname, grow, s: { id: "a" }, phone,

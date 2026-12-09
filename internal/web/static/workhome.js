@@ -362,13 +362,6 @@ function notHomeAnnounceSig(profile, sum) {
   return notHomeSig(profile, { branches: sum.not_home });
 }
 
-// notHomePrefix: the not-home line as the first part of a row's meta or sub-line
-// (a clipped line keeps its start, so the count is what stays readable). Either
-// part may be empty: the other stands alone.
-function notHomePrefix(line, rest) {
-  return line && rest ? line + " \u00b7 " + rest : line || rest || "";
-}
-
 // notHomeHostSigs: the notHomeSig of every clone whose not-home set the Host spawn
 // toast announced (hostReturnToast names it for a summary that was not skipped
 // and has branches not home), so the next profile load does not announce the same
@@ -385,16 +378,19 @@ function notHomeHostSigs(list) {
   return out;
 }
 
-// sessionNotHome: the not-home line for a clone session's sidebar row. The
-// session's own latest return speaks when it ran (not skipped); otherwise the
-// profile's last state does. "" for a session that is not a private copy.
-function sessionNotHome(s, profile) {
-  if (!s || !s.clone_of) return "";
+// sessionNotHomeState: the not-home state behind a clone session's row (the shape notHomeLine and notHomeTitle read), or null
+// for a session that is not a private copy. The session's own latest return speaks when it ran (not skipped); otherwise the
+// profile's last state does.
+function sessionNotHomeState(s, profile) {
+  if (!s || !s.clone_of) return null;
   const r = s.return;
-  if (r && !r.skipped) {
-    return notHomeLine({ branches: r.not_home, error: r.error, uncommitted: r.uncommitted, uncommitted_cut: r.uncommitted_cut });
-  }
-  return notHomeLine(profile && profile.not_home);
+  if (r && !r.skipped) return { branches: r.not_home, error: r.error, uncommitted: r.uncommitted, uncommitted_cut: r.uncommitted_cut };
+  return (profile && profile.not_home) || null;
+}
+
+// sessionNotHome: the not-home line for a clone session's sidebar row. "" for a session that is not a private copy.
+function sessionNotHome(s, profile) {
+  return notHomeLine(sessionNotHomeState(s, profile));
 }
 
 // notHomeNews: a toast for each profile whose last return left branches behind
@@ -487,5 +483,5 @@ function returnNews(seen, cloneIds, sessions, nhKnown) {
 }
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { workHomeSuffix, notHomeCount, notHomeLabel, notHomeReasonText, notHomeTitle, notHomeFix, notHomeAction, notHomeCommand, notHomeBring, notHomeNotFF, notHomeOverwriteAsk, returnToastText, returnSig, notHomeNews, returnNews, uncommittedLabel, notHomeLine, hostReturnToast, notHomeSig, notHomeAnnounceSig, sessionNotHome, notHomePrefix, notHomeHostSigs, mergeReasonText, mergeToastPart, mergeSig, mergeLastLine, mergeHomeLine, mergeRefused, pathBreakParts, pathBreakNodes };
+  module.exports = { workHomeSuffix, notHomeCount, notHomeLabel, notHomeReasonText, notHomeTitle, notHomeFix, notHomeAction, notHomeCommand, notHomeBring, notHomeNotFF, notHomeOverwriteAsk, returnToastText, returnSig, notHomeNews, returnNews, uncommittedLabel, notHomeLine, hostReturnToast, notHomeSig, notHomeAnnounceSig, sessionNotHome, sessionNotHomeState, notHomeHostSigs, mergeReasonText, mergeToastPart, mergeSig, mergeLastLine, mergeHomeLine, mergeRefused, pathBreakParts, pathBreakNodes };
 }

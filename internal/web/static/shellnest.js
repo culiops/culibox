@@ -70,23 +70,31 @@ function liveShellsOf(parentId, sessions) {
 // plain End dialog, word for word what shipped before nesting; with n > 0 it
 // adds the second way out ("End session only" leaves the shells as top-level
 // rows, the parent being gone).
-function killDialogOpts(name, id, n) {
+//
+// `more` is optional: { notHome, profile } (#424). A clone session with work not home (`notHome` is its not-home line) adds the
+// not-home note and a link to the project's Branches; leaving `more` out, or an empty line, gives today's object word for word.
+function killDialogOpts(name, id, n, more) {
   const label = name || id;
-  if (!(n > 0)) {
-    return {
+  const opts = !(n > 0)
+    ? {
       title: "End session",
       body: 'End session "' + label + '"? This cannot be undone.',
       confirmLabel: "End",
       danger: true,
+    }
+    : {
+      title: "End session",
+      body: 'End "' + label + '" and its ' + n + (n === 1 ? " shell" : " shells") + "? This cannot be undone.",
+      confirmLabel: "End all",
+      altLabel: "End session only",
+      danger: true,
     };
+  const notHome = (more && more.notHome) || "";
+  if (notHome) {
+    opts.notes = [notHomeNote(notHome)];
+    opts.extra = [notHomeAskLink("Open Branches", more.profile)];
   }
-  return {
-    title: "End session",
-    body: 'End "' + label + '" and its ' + n + (n === 1 ? " shell" : " shells") + "? This cannot be undone.",
-    confirmLabel: "End all",
-    altLabel: "End session only",
-    danger: true,
-  };
+  return opts;
 }
 
 // shellList: "shell 1", "shell 1 and shell 2", "shell 1, shell 2 and shell 3".
@@ -114,6 +122,13 @@ function notHomeNote(line) {
   return "Not home yet: " + line + ". It stays in the private copy until it comes home.";
 }
 
+// notHomeAskLink: the link an ask dialog carries to the project's Branches (#424): safetyhome.js's button, which closes the ask with
+// "cancel" (it ends nothing) and then opens the home. In the page safetyHomeLink is a global; node tests get it from the module.
+function notHomeAskLink(label, profile) {
+  const mk = typeof safetyHomeLink === "function" ? safetyHomeLink : require("./safetyhome.js").safetyHomeLink;
+  return mk(label, "nothome", { profile }, { inAsk: true, title: "Close this question and open the project's Branches" });
+}
+
 // killDialogDeskOpts: the desktop End session dialog (frame M5.2): what ends, what
 // is left alone, and the second way out named for what it keeps. shellNames are
 // the live shells' labels ("shell 1"); cwd is the workspace as the page shows it
@@ -121,7 +136,7 @@ function notHomeNote(line) {
 // leaving a sentence about nothing. Both answers mean what killIdsFor says:
 // confirm ends the parent and its shells, alt the parent only. One shell is the
 // frame's "End both"; two or more keep today's "End all", since "both" would not
-// be true. The phone keeps killDialogOpts. `more` is optional: { exited, notHome }. An exited session's body says it
+// be true. The phone keeps killDialogOpts. `more` is optional: { exited, notHome, profile }. An exited session's body says it
 // already stopped (the agent is not about to stop), and a clone session's not-home line is the last note; leaving `more`
 // out gives the live-session options, word for word.
 function killDialogDeskOpts(name, id, shellNames, cwd, more) {
@@ -143,6 +158,7 @@ function killDialogDeskOpts(name, id, shellNames, cwd, more) {
     cls: "end",
   };
   const homeNote = notHome ? [notHomeNote(notHome)] : null;
+  if (homeNote) opts.extra = [notHomeAskLink("Open Branches", more.profile)];
   if (!(n > 0)) {
     if (homeNote) notes.push(homeNote);
     return opts;
