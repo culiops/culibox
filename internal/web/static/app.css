@@ -3173,3 +3173,7 @@
        `.btn.vm-share-link` (0,2,0): a lone `.vm-share-link` would lose to kit.css `.btn` at the same weight. The phone's --h-sm is already the tap floor. */
     .btn.vm-share-link { display: flex; width: fit-content; max-width: 100%; margin-top: 4px; justify-content: flex-start; text-align: left; white-space: normal; }
     #runtime-warn .btn.vm-share-link { margin-top: 0; }
+    /* The rail row's link (steerrail.js kvRow, "Open Access", #424): its own line under the row's words, right-aligned like the value. `.kv .btn.kv-home`
+       is (0,3,0): the kit's .btn / .btn-sm (0,1,0, loaded after this file) set display, centring, no-wrap and min-height. */
+    .kv.has-home { flex-wrap: wrap; }
+    .kv .btn.kv-home { flex: 0 0 100%; display: flex; justify-content: flex-end; height: auto; min-height: 0; padding: 0; border: 0; text-align: right; white-space: normal; }

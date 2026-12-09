@@ -54,7 +54,7 @@ function page() {
     askConfirm: (o) => { box.confirms.push(o); return Promise.resolve(box.answer); },
     copyText: (t, done) => { box.copied.push(t); done(true); },
     showToast: (m, o) => { box.toasts.push([m, o && o.error]); },
-    localStorage: { getItem: (k) => (store.has(k) ? store.get(k) : null), setItem: (k, v) => { store.set(k, String(v)); } },
+    localStorage: { getItem: (k) => (store.has(k) ? store.get(k) : null), setItem: (k, v) => { store.set(k, String(v)); }, removeItem: (k) => { store.delete(k); } },
     setInterval: (fn, ms) => { const id = nextTimer++; timers.set(id, { fn, ms }); return id; },
     clearInterval: (id) => { timers.delete(id); },
   };
@@ -190,6 +190,37 @@ test("Dismiss stores want, hides the banner, survives a reload and ends when wan
   p2.box.imageBannerStart();
   await flush();
   assert.strictEqual(p2.slot.hidden, true);
+});
+
+test("imageBannerUndismiss clears the stored dismissal and the one in memory; the next imageBannerSync paints the banner again (#424)", async () => {
+  const { box, slot, store } = page();
+  box.imageBannerStart();
+  await flush();
+  btn(slot, "Dismiss").click();
+  assert.strictEqual(store.get(KEY), "sha256:aaa");
+  assert.strictEqual(slot.hidden, true);
+  box.imageBannerUndismiss();
+  assert.strictEqual(store.has(KEY), false, "the localStorage entry is removed");
+  assert.strictEqual(slot.hidden, true, "undismiss alone repaints nothing");
+  box.imageBannerSync();
+  assert.strictEqual(slot.hidden, false, "the banner is back");
+  assert.deepStrictEqual(labels(slot), ["Set up box…", "Dismiss"]);
+  // A page load after it no longer finds the dismissal.
+  const p2 = page();
+  p2.store.set(KEY, "sha256:aaa");
+  p2.box.imageBannerUndismiss();
+  assert.strictEqual(p2.store.has(KEY), false);
+});
+
+test("imageBannerUndismiss with a localStorage that throws does not throw and still shows the banner (#424)", async () => {
+  const { box, slot } = page();
+  box.imageBannerStart();
+  await flush();
+  btn(slot, "Dismiss").click();
+  box.localStorage = { getItem() { throw new Error("denied"); }, setItem() { throw new Error("denied"); }, removeItem() { throw new Error("denied"); } };
+  assert.doesNotThrow(() => box.imageBannerUndismiss());
+  box.imageBannerSync();
+  assert.strictEqual(slot.hidden, false);
 });
 
 test("a localStorage that throws does not break the banner or Dismiss", async () => {

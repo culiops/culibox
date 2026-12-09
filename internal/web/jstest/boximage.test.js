@@ -97,7 +97,9 @@ test("update without a config line (the release default) says run, with no confi
   const rows = boxImageRows(report({
     verdict: "update", want: NEW, want_source: "baked", explicit: false, configured: REPO + ":latest", setup_cmd: "culibox box setup",
   }));
-  assert.ok(byText(rows, /^run: culibox box setup$/));
+  // #424: the banner has the action here, so About points at it instead of printing the command.
+  assert.ok(!rows.some((r) => /culibox box setup/.test(r.text)), "no culibox box setup line");
+  assert.deepEqual(rows.find((r) => r.home), { label: "", text: "", home: { label: "Set up box\u2026", state: "image", ctx: {} } });
   assert.ok(!rows.some((r) => r.copy && /box_image/.test(r.text)));
   assert.ok(!rows.some((r) => /MB to download/.test(r.text)));
   assert.equal(rows.find((r) => r.label === "For this version").note, undefined);
@@ -175,18 +177,21 @@ function page(apiImpl, win) {
   el.hidden = true;
   doc.getElementById = (id) => (id === "about-image" ? el : null);
   doc.created.length = 0;
-  const copied = [], opened = [];
+  const copied = [], opened = [], links = [];
   const ctx = {
     document: doc,
     api: apiImpl,
     copyText: (t, cb) => { copied.push(t); cb(true); },
     openAgentLink: (u, c) => { opened.push([u, c]); return Promise.resolve(true); },
     showToast: () => {},
+    // safetyhome.js's button and imagebanner.js's model, as the page has them (index.html loads both before About draws).
+    safetyHomeLink: (label, state, c) => { links.push([label, state, c]); const b = mk("button"); b.textContent = label; return b; },
   };
   if (win) ctx.window = win;
   vm.createContext(ctx);
+  new vm.Script(read("imagebanner.js"), { filename: "imagebanner.js" }).runInContext(ctx);
   new vm.Script(read("boximage.js"), { filename: "boximage.js" }).runInContext(ctx);
-  return { ctx, el, doc, copied, opened };
+  return { ctx, el, doc, copied, opened, links };
 }
 const all = (n, out = []) => { out.push(n); n.children.forEach((c) => all(c, out)); return out; };
 
@@ -346,4 +351,34 @@ test("desktop.css draws the rows in the About card with kit tokens only", () => 
   assert.ok(!/(^|\})\s*#about-image/m.test(css.replace(/@media \(min-width: 701px\) \{[\s\S]*$/, "")));
   // The runtime row is no longer the card's only top row once the image rows follow it: it keeps the top radius, the last row the bottom one.
   assert.match(css, /#about > #about-runtime \{[^}]*border-radius: var\(--r-card\) var\(--r-card\) 0 0/);
+});
+
+// --- #424: the update rows point at the banner ----------------------------------------------------------------------------------
+test("a pinned config keeps the run line and has no Set up link; stale-unknown unpinned adds none either (#424)", () => {
+  const pinned = boxImageRows(report({ verdict: "update", want: NEW, explicit: true, config_line: '"box_image": "' + NEW + '"', setup_cmd: "culibox box setup" }));
+  assert.ok(byText(pinned, /^then run: culibox box setup$/));
+  assert.ok(!pinned.some((r) => r.home));
+  const pinnedNoLine = boxImageRows(report({ verdict: "update", want: NEW, explicit: true, setup_cmd: "culibox box setup" }));
+  assert.ok(byText(pinnedNoLine, /^run: culibox box setup$/), "a pinned config the banner shows no line for keeps today's run line");
+  assert.ok(!pinnedNoLine.some((r) => r.home));
+  const stale = boxImageRows(report({ verdict: "stale-unknown", explicit: false }));
+  assert.ok(!stale.some((r) => r.home), "no run row there to replace");
+});
+
+test("the Set up box\u2026 row is a safety-home link to the image home; its label is the fixed words (#424)", async () => {
+  const p = page(async () => report({ verdict: "update", want: NEW, explicit: false, configured: REPO + ":latest", setup_cmd: "culibox box setup" }));
+  await p.ctx.loadBoxImage();
+  assert.ok(!/culibox box setup/.test(p.el.textContent));
+  assert.deepEqual(p.links, [["Set up box\u2026", "image", {}]]);
+  const btn = all(p.el).find((n) => n.tag === "button" && n.textContent === "Set up box\u2026");
+  assert.ok(btn, "the link sits in the row");
+});
+
+test("an image ref with markup in an update report stays text next to the Set up link (#424)", async () => {
+  const evil = '<img src=x onerror="alert(1)">';
+  const p = page(async () => report({ verdict: "update", want: evil, explicit: false, configured: evil, info: { present: false }, setup_cmd: evil }));
+  await p.ctx.loadBoxImage();
+  assert.ok(p.el.textContent.includes(evil));
+  assert.ok(!all(p.el).some((n) => n.tag === "img"));
+  assert.ok(!p.doc.created.includes("img"));
 });

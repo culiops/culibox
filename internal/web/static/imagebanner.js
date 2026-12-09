@@ -273,6 +273,13 @@ function imageBannerDismiss() {
   imageBannerSync();
 }
 
+// imageBannerUndismiss: forget a Dismiss, in the page and in localStorage, so the next imageBannerSync paints the banner again. The
+// "Set up box…" link in About (safetyhome.js "image" home) calls it: a dismissed banner is otherwise the one place that answer lives.
+function imageBannerUndismiss() {
+  imageBannerDismissed = null;
+  try { localStorage.removeItem(IMAGE_BANNER_DISMISS_KEY); } catch (_) { /* a page that cannot store has nothing stored */ }
+}
+
 function imageBannerClose() {
   if (imageBannerJob) imageBannerClosed = imageBannerJob.id;
   imageBannerReport = null; // the cached report predates the setup: never repaint "a newer image" from it
