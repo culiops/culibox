@@ -395,6 +395,7 @@ func (s *Server) Handler() http.Handler {
 	if s.VMFolders != nil {
 		protected.HandleFunc("/api/vm-folders", s.handleVMFolders)
 		protected.HandleFunc("/api/vm-folders/apply", s.handleVMFoldersApply)
+		protected.HandleFunc("/api/vm-folders/check", s.handleVMFolderCheck)
 	}
 	if s.Desk != nil {
 		protected.HandleFunc("/api/desk", s.handleDesk)

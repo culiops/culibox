@@ -127,6 +127,32 @@ func (s *Server) handleVMFolders(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// handleVMFolderCheck serves GET /api/vm-folders/check?path=<abs>: whether a
+// box could use the path today. A read like the folder view, so a bearer may
+// ask; it names nothing the view does not already show.
+func (s *Server) handleVMFolderCheck(w http.ResponseWriter, r *http.Request) {
+	if s.VMFolders == nil {
+		writeErr(w, http.StatusNotFound, "not found")
+		return
+	}
+	if r.Method != http.MethodGet {
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	p := r.URL.Query().Get("path")
+	if !filepath.IsAbs(p) || len(p) > 4096 {
+		writeErr(w, http.StatusBadRequest, "path must be an absolute path")
+		return
+	}
+	state, ro, err := s.VMFolders.Check(p)
+	if err != nil {
+		log.Printf("box VM folders: checking a path: %v", err)
+		writeErr(w, http.StatusInternalServerError, "could not check the path")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"state": state, "read_only": ro})
+}
+
 // handleVMFoldersApply serves /api/vm-folders/apply (POST start, GET last job).
 func (s *Server) handleVMFoldersApply(w http.ResponseWriter, r *http.Request) {
 	if s.VMFolders == nil {

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -793,5 +794,140 @@ func TestAddWorkspaceListsOnceAndSkipsACoveredFolder(t *testing.T) {
 	}
 	if covered, err = s.AddWorkspace(ws); err != nil || covered != "" || !listHas(s.Listed(), ws) {
 		t.Fatalf("a read-only entry must become read & write: covered=%q err=%v list=%+v", covered, err, s.Listed())
+	}
+}
+
+func TestViewRowsSayHowEachBoxedProjectUsesTheFolder(t *testing.T) {
+	f := newSvcFixture(t)
+	code := f.sub(t, "code")
+	s := f.svc(t) // an empty list: the folder is added by hand below
+	if _, _, err := s.Add(code, "rw", false); err != nil {
+		t.Fatal(err)
+	}
+	f.profiles = []vmshares.Profile{
+		{Name: "b", Workspace: filepath.Join(code, "b"), ContextPaths: []string{filepath.Join(code, "docs")}},
+		{Name: "a", Clone: true, CloneOf: filepath.Join(code, "o"), Workspace: filepath.Join(code, "copies", "a")},
+	}
+	f.ctl.applied = []vmshares.Share{{Path: code, Mode: vmshares.RW}}
+	v, err := s.View()
+	if err != nil || len(v.Rows) != 1 {
+		t.Fatalf("%+v %v", v, err)
+	}
+	want := []web.VMFolderUse{{Profile: "a", As: "copies"}, {Profile: "a", As: "original"}, {Profile: "b", As: "workspace"}, {Profile: "b", As: "readable"}}
+	if !reflect.DeepEqual(v.Rows[0].Uses, want) {
+		t.Fatalf("uses = %+v", v.Rows[0].Uses)
+	}
+	if !reflect.DeepEqual(v.Rows[0].UsedBy, []string{"a", "b"}) {
+		t.Fatalf("used_by = %v", v.Rows[0].UsedBy)
+	}
+}
+
+func TestViewRowUsesIsEmptyForAFolderOnlyAHostProjectUses(t *testing.T) {
+	f := newSvcFixture(t)
+	notes := f.sub(t, "notes")
+	cfg := config.Config{DefaultRuntime: config.RuntimeBox}
+	all := []config.AgentConfig{{Name: "h", Runtime: config.RuntimeHost, DefaultCwd: notes, ContextPaths: []string{notes}}}
+	f.profiles = vmProfiles(cfg, all)
+	s := f.svc(t)
+	if _, _, err := s.Add(notes, "ro", false); err != nil {
+		t.Fatal(err)
+	}
+	f.ctl.applied = []vmshares.Share{{Path: notes, Mode: vmshares.RO}}
+	v, _ := s.View()
+	if len(v.Rows) != 1 || v.Rows[0].Uses == nil || len(v.Rows[0].Uses) != 0 || len(v.Rows[0].UsedBy) != 0 {
+		t.Fatalf("a host-only folder must say it is in no box: %+v", v.Rows)
+	}
+}
+
+func TestCheckStates(t *testing.T) {
+	f := newSvcFixture(t)
+	rw, ro, pend := f.sub(t, "rw"), f.sub(t, "ro"), f.sub(t, "pend")
+	other := f.sub(t, "other")
+	s := f.svc(t)
+	f.ctl.applied = []vmshares.Share{{Path: rw, Mode: vmshares.RW}, {Path: ro, Mode: vmshares.RO}}
+	if _, _, err := s.Add(pend, "rw", false); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		path, state string
+		readOnly    bool
+	}{
+		{rw, "shared", false},
+		{filepath.Join(rw, "deep", "not-yet"), "shared", false},
+		{ro, "shared", true},
+		{pend, "pending", false},
+		{filepath.Join(pend, "x"), "pending", false},
+		{other, "not_shared", false},
+		{f.home, "not_shared", false},
+	} {
+		st, r, err := s.Check(c.path)
+		if err != nil || st != c.state || r != c.readOnly {
+			t.Errorf("%s: %q ro=%v err=%v, want %q ro=%v", c.path, st, r, err, c.state, c.readOnly)
+		}
+	}
+}
+
+func TestCheckCaseAndTrailingSlashFollowTheBoxStartRule(t *testing.T) {
+	f := newSvcFixture(t) // Fold: APFS
+	notes := f.sub(t, "Notes")
+	s := f.svc(t)
+	f.ctl.applied = []vmshares.Share{{Path: notes, Mode: vmshares.RW}}
+	for _, p := range []string{notes + "/", strings.ToLower(notes), strings.ToUpper(notes) + "/sub/"} {
+		if st, _, err := s.Check(p); err != nil || st != "shared" {
+			t.Errorf("%s: %q %v", p, st, err)
+		}
+	}
+	f.env.Fold = false
+	s2 := f.svc(t)
+	if st, _, _ := s2.Check(strings.ToLower(notes)); st != "not_shared" {
+		t.Errorf("without folding a different case is another folder: %q", st)
+	}
+}
+
+func TestCheckFollowsASymlinkIntoAShare(t *testing.T) {
+	f := newSvcFixture(t)
+	real := f.sub(t, "real")
+	link := filepath.Join(f.home, "link")
+	if err := os.Symlink(real, link); err != nil {
+		t.Skip(err)
+	}
+	s := f.svc(t)
+	f.ctl.applied = []vmshares.Share{{Path: real, Mode: vmshares.RW}}
+	if st, _, _ := s.Check(link); st != "shared" {
+		t.Errorf("a link into a share: %q", st)
+	}
+}
+
+func TestCheckWholeHomeAndNotSetUp(t *testing.T) {
+	f := newSvcFixture(t)
+	a := f.sub(t, "a")
+	s := f.svc(t)
+	f.ctl.whole = true
+	f.ctl.applied = []vmshares.Share{{Path: f.home, Mode: vmshares.RW}}
+	if st, _, _ := s.Check(a); st != "shared" {
+		t.Errorf("whole home: %q", st)
+	}
+	f.ctl.notSetUp, f.ctl.applied, f.ctl.whole = true, nil, false
+	if st, _, err := s.Check(a); err != nil || st == "shared" {
+		t.Errorf("no VM yet: %q %v", st, err)
+	}
+}
+
+func TestCheckIgnoresAListThatCannotBeTrusted(t *testing.T) {
+	f := newSvcFixture(t)
+	a := f.sub(t, "a")
+	if err := os.WriteFile(filepath.Join(f.dir, "vm-shares.json"), []byte("{broken"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s := f.svc(t)
+	if st, _, _ := s.Check(a); st != "not_shared" {
+		t.Errorf("corrupt list: %q", st)
+	}
+}
+
+func TestBrokenVMFoldersCheckRefuses(t *testing.T) {
+	b := brokenVMFolders{err: errors.New("boom")}
+	if _, _, err := b.Check("/a"); err == nil {
+		t.Fatal("a stub that cannot manage folders must not claim a state")
 	}
 }

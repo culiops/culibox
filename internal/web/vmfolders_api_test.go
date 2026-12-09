@@ -22,6 +22,10 @@ type fakeVMFolders struct {
 	job      *VMApply
 	gotDry   bool
 	adds     int
+	checkSt  string
+	checkRO  bool
+	checkErr error
+	checked  []string
 }
 
 func (f *fakeVMFolders) View() (VMFoldersView, error) {
@@ -35,7 +39,11 @@ func (f *fakeVMFolders) Add(p, m string, dry bool) (VMFoldersView, VMAddResult, 
 }
 func (f *fakeVMFolders) SetMode(p, m string) (VMFoldersView, error) { return f.View() }
 func (f *fakeVMFolders) Remove(p string) (VMFoldersView, error)     { return f.View() }
-func (f *fakeVMFolders) Apply() (VMApply, error)                    { return VMApply{ID: 1, State: "running"}, f.applyErr }
+func (f *fakeVMFolders) Check(p string) (string, bool, error) {
+	f.checked = append(f.checked, p)
+	return f.checkSt, f.checkRO, f.checkErr
+}
+func (f *fakeVMFolders) Apply() (VMApply, error) { return VMApply{ID: 1, State: "running"}, f.applyErr }
 func (f *fakeVMFolders) ApplyStatus() (VMApply, bool) {
 	if f.job == nil {
 		return VMApply{}, false
@@ -302,5 +310,88 @@ func TestVMFoldersUnknownErrorIsFixedCopy(t *testing.T) {
 	w = do(s.handleVMFoldersApply, vmReq("POST", "/api/vm-folders/apply", "", "http://"+host, credCookie))
 	if w.Code != http.StatusInternalServerError || strings.Contains(w.Body.String(), "/home/me") {
 		t.Errorf("apply: %d %s", w.Code, w.Body)
+	}
+}
+
+func TestVMFolderCheckStates(t *testing.T) {
+	s, f := vmSrv()
+	for _, c := range []struct {
+		state string
+		ro    bool
+		want  string
+	}{
+		{"shared", false, `{"read_only":false,"state":"shared"}`},
+		{"shared", true, `{"read_only":true,"state":"shared"}`},
+		{"pending", false, `{"read_only":false,"state":"pending"}`},
+		{"not_shared", false, `{"read_only":false,"state":"not_shared"}`},
+	} {
+		f.checkSt, f.checkRO = c.state, c.ro
+		w := do(s.handleVMFolderCheck, vmReq("GET", "/api/vm-folders/check?path=/Users/a/notes", "", "", credCookie))
+		if w.Code != 200 || strings.TrimSpace(w.Body.String()) != c.want {
+			t.Errorf("%s/%v: %d %s", c.state, c.ro, w.Code, w.Body)
+		}
+	}
+	if len(f.checked) != 4 || f.checked[0] != "/Users/a/notes" {
+		t.Errorf("service saw %v", f.checked)
+	}
+	// a bearer may read, as it may read the folder view
+	if w := do(s.handleVMFolderCheck, vmReq("GET", "/api/vm-folders/check?path=/Users/a/notes", "", "", credBearer)); w.Code != 200 {
+		t.Errorf("bearer read: %d", w.Code)
+	}
+}
+
+func TestVMFolderCheckRefusesWhatIsNotAnAbsolutePath(t *testing.T) {
+	s, f := vmSrv()
+	for _, q := range []string{"", "?path=", "?path=notes", "?path=~/notes", "?path=../x"} {
+		w := do(s.handleVMFolderCheck, vmReq("GET", "/api/vm-folders/check"+q, "", "", credCookie))
+		if w.Code != 400 {
+			t.Errorf("%q: %d %s", q, w.Code, w.Body)
+		}
+	}
+	if len(f.checked) != 0 {
+		t.Errorf("a refused path reached the service: %v", f.checked)
+	}
+	if w := do(s.handleVMFolderCheck, vmReq("POST", "/api/vm-folders/check?path=/a", "", "http://"+host, credCookie)); w.Code != 405 {
+		t.Errorf("POST: %d", w.Code)
+	}
+}
+
+func TestVMFolderCheckServiceFailureIsFixedText(t *testing.T) {
+	s, f := vmSrv()
+	f.checkErr = errors.New("colima: open /Users/a/.colima/default/colima.yaml: boom")
+	w := do(s.handleVMFolderCheck, vmReq("GET", "/api/vm-folders/check?path=/Users/a/notes", "", "", credCookie))
+	if w.Code != 500 || strings.Contains(w.Body.String(), "colima") || strings.Contains(w.Body.String(), "/Users/a/.colima") {
+		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+}
+
+func TestVMFolderCheckRouteOnlyWithService(t *testing.T) {
+	get := func(s *Server, tok string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest("GET", "/api/vm-folders/check?path=/a/b", nil)
+		r.Host = "example.com"
+		r.Header.Set("Authorization", "Bearer "+tok)
+		w := httptest.NewRecorder()
+		s.Handler().ServeHTTP(w, r)
+		return w
+	}
+	with, tok := routedServer(t)
+	with.VMFolders = &fakeVMFolders{checkSt: "not_shared"}
+	if w := get(with, tok); w.Code != 200 || !strings.Contains(w.Body.String(), `"state":"not_shared"`) {
+		t.Fatalf("with a service: %d %s", w.Code, w.Body)
+	}
+	without, tok := routedServer(t)
+	if w := get(without, tok); w.Code != 404 {
+		t.Fatalf("Linux: no VM folders, no check route: %d %s", w.Code, w.Body)
+	}
+	direct := &Server{}
+	if w := do(direct.handleVMFolderCheck, vmReq("GET", "/api/vm-folders/check?path=/a", "", "", credCookie)); w.Code != 404 {
+		t.Fatalf("handler without a service: %d", w.Code)
+	}
+}
+
+func TestVMFolderRowUsesJSON(t *testing.T) {
+	b, _ := json.Marshal(VMFolderRow{Path: "/a", Uses: []VMFolderUse{{Profile: "p", As: "readable"}}})
+	if !strings.Contains(string(b), `"uses":[{"profile":"p","as":"readable"}]`) {
+		t.Fatalf("%s", b)
 	}
 }

@@ -12,6 +12,16 @@ type Row struct {
 	Share
 	Display, Origin string
 	UsedBy          []string
+	// Uses is every way a boxed profile uses the folder, in profile-name order:
+	// one entry per way, so a profile that uses it two ways appears twice.
+	Uses []Use
+}
+
+// Use is one way a profile uses a shared folder. As is "workspace" (its own
+// folder), "copies" (the folder its clones are written to), "original" (the
+// folder it is cloned from) or "readable" (a read-only context path).
+type Use struct {
+	Profile, As string
 }
 
 // WholeHomeLine is the doctor/serve warning for a VM that still shares all of
@@ -29,31 +39,33 @@ func Describe(list []Share, profiles []Profile, recorded []string, home string, 
 	for _, s := range list {
 		in := func(p string) bool { return p != "" && Within(p, s.Path, fold) }
 		var used, wsOf, copiers, keepers, ctxOf, origOf []string
+		uses := []Use{}
 		for _, p := range sortedProfiles {
-			uses := false
+			n := len(uses)
 			if in(p.Workspace) {
-				uses = true
 				if p.Clone {
 					if in(filepath.Dir(p.Workspace)) {
 						keepers = append(keepers, p.Name)
 					}
+					uses = append(uses, Use{p.Name, "copies"})
 				} else {
 					wsOf = append(wsOf, p.Name)
+					uses = append(uses, Use{p.Name, "workspace"})
 				}
 			}
 			if p.Clone && in(p.CloneOf) {
-				uses = true
 				copiers = append(copiers, p.Name)
 				origOf = append(origOf, p.Name)
+				uses = append(uses, Use{p.Name, "original"})
 			}
 			for _, c := range p.ContextPaths {
 				if in(c) {
-					uses = true
 					ctxOf = append(ctxOf, p.Name)
+					uses = append(uses, Use{p.Name, "readable"})
 					break
 				}
 			}
-			if uses {
+			if len(uses) > n {
 				used = append(used, p.Name)
 			}
 		}
@@ -79,7 +91,7 @@ func Describe(list []Share, profiles []Profile, recorded []string, home string, 
 		default:
 			origin = "Added by you"
 		}
-		rows = append(rows, Row{Share: s, Display: Display(s.Path, home), Origin: origin, UsedBy: used})
+		rows = append(rows, Row{Share: s, Display: Display(s.Path, home), Origin: origin, UsedBy: used, Uses: uses})
 	}
 	return rows
 }
