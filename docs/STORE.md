@@ -41,6 +41,10 @@ An id is 1 to 64 characters of letters, digits, `_` and `-`, starting with a let
 
 The protection exists only once every plaintext copy is gone.
 
+**On macOS** there is no lock cycle: the Keychain holds the master key, `status` shows `expires: never`, and `unlock`, `lock` and `passwd` do nothing.
+
+### Docker's seccomp profile
+
 **Docker's seccomp profile must stay on.** The box barrier for the master key is Docker's default seccomp profile, which refuses the `keyctl` calls a box would need to read it. On Linux, at each boxed spawn CuliBox checks that seccomp is active, and when it is not (and a store exists) it refuses the spawn, and `culibox doctor` fails. A box that was already running when you ran `culibox store init` is not re-checked: a container keeps the seccomp profile it was created with, so a box created while seccomp was off can read the keyring once the store is unlocked. If your host runs Docker with seccomp off, stop those boxes before `store init`. macOS boxes run in a VM and the store key stays in the host Keychain, so this gate does not apply there.
 
-**On macOS** there is no lock cycle: the Keychain holds the master key, `status` shows `expires: never`, and `unlock`, `lock` and `passwd` do nothing.
+**To turn it back on.** Docker applies its default seccomp profile unless the daemon was started with `--seccomp-profile=unconfined`, or `/etc/docker/daemon.json` has `"seccomp-profile": "unconfined"`. Remove that setting, then restart Docker (`sudo systemctl restart docker`). To check, run `docker info --format '{{.SecurityOptions}}'`: with the profile on it lists `name=seccomp,profile=builtin` (older Docker says `profile=default`). CuliBox reads the same line. It counts seccomp as on only when `name=seccomp` is listed and `profile=unconfined` is not, and it refuses the spawn when Docker cannot be asked. A refused start shows **How to turn it back on**, which opens this section; the change is in Docker's settings, so CuliBox does not make it for you. Boxes that are already running keep the profile they were created with (see above), so end them and start new ones.
