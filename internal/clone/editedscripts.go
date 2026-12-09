@@ -29,15 +29,14 @@ type EditedScripts struct {
 	Error string   // a sentence when the list could not be made; then Paths is empty and Count 0 means nothing
 }
 
-// baseScripts returns which of paths the base tip's tree holds as a regular
-// 100755 blob that is a handback.PlainScript. Bounded: one streamed
-// `ls-tree -r -z -l --full-tree <base>` filtered by the path set (box paths are
-// never on argv), then one `cat-file --batch` of those blobs. A blob larger than
-// maxBytes (the scan's per-file read cap) is not read and counts as absent. A
-// path it cannot place is simply absent from the result; an error means the
-// lookup failed and the caller must treat every path as absent.
-func baseScripts(ctx context.Context, sg StreamGit, of, base string, paths []string, maxBytes int64) (map[string]bool, error) {
-	out := map[string]bool{}
+// baseTree returns, for each of paths that the base tip's tree holds as a
+// regular 100755 blob, that blob's id. One streamed `ls-tree -r -z --full-tree
+// <base>` filtered by the path set (box paths are never on argv); it stops once
+// every wanted path is placed. A path the base does not have, or has as
+// anything else, is absent. An error means the lookup failed: the caller must
+// treat every path as absent. The map is never nil without an error.
+func baseTree(ctx context.Context, sg StreamGit, of, base string, paths []string) (map[string]string, error) {
+	out := map[string]string{}
 	if len(paths) == 0 {
 		return out, nil
 	}
@@ -48,8 +47,6 @@ func baseScripts(ctx context.Context, sg StreamGit, of, base string, paths []str
 	for _, p := range paths {
 		want[p] = struct{}{}
 	}
-	idPaths := map[string][]string{} // blob id -> wanted paths the base holds as 100755 blobs
-	var ids []string
 	met := 0
 	split := &nulSplitter{max: maxRawToken, fn: func(tok []byte, over bool) error {
 		if over {
@@ -63,33 +60,64 @@ func baseScripts(ctx context.Context, sg StreamGit, of, base string, paths []str
 			return nil
 		}
 		met++
-		// "<mode> <type> <id> <size>": the size is padded with spaces, and "-" for a non-blob.
-		f := strings.Fields(meta)
-		if len(f) != 4 || f[0] != "100755" || f[1] != "blob" || !blobIDRE.MatchString(f[2]) {
-			// not a 100755 blob: placed, but not a script
-		} else if n, err := strconv.ParseInt(f[3], 10, 64); err == nil && n >= 0 && n <= maxBytes {
-			if _, seen := idPaths[f[2]]; !seen {
-				ids = append(ids, f[2])
-			}
-			idPaths[f[2]] = append(idPaths[f[2]], p)
+		// "<mode> <type> <id>"
+		if f := strings.Fields(meta); len(f) == 3 && f[0] == "100755" && f[1] == "blob" && blobIDRE.MatchString(f[2]) {
+			out[p] = f[2]
 		}
 		if met == len(want) {
 			return errStop // every wanted path is placed; the rest of the tree cannot matter
 		}
 		return nil
 	}}
-	err := streamGit(ctx, sg, of, nil, split, "ls-tree", "-r", "-z", "-l", "--full-tree", base)
+	err := streamGit(ctx, sg, of, nil, split, "ls-tree", "-r", "-z", "--full-tree", base)
 	if errors.Is(err, errStop) {
 		err = nil
-	} else if err == nil {
-		if split.close() != nil {
-			err = errors.New("git ls-tree: output ended inside a token")
-		}
+	} else if err == nil && split.close() != nil {
+		err = errors.New("git ls-tree: output ended inside a token")
 	}
 	if err != nil {
 		return nil, err
 	}
+	return out, nil
+}
+
+// baseHeads returns which of the paths in tree (path -> blob id of a 100755
+// blob) hold a handback.PlainScript. A blob larger than maxBytes (the scan's
+// per-file read cap) is not read and counts as absent: its size comes from one
+// `cat-file --batch-check` of these ids only, its head from one
+// `cat-file --batch` of the rest. An error means the lookup failed.
+func baseHeads(ctx context.Context, sg StreamGit, of string, tree map[string]string, maxBytes int64) (map[string]bool, error) {
+	out := map[string]bool{}
+	idPaths := map[string][]string{}
+	var ids []string
+	for p, id := range tree {
+		if _, seen := idPaths[id]; !seen {
+			ids = append(ids, id)
+		}
+		idPaths[id] = append(idPaths[id], p)
+	}
 	if len(ids) == 0 {
+		return out, nil
+	}
+	slices.Sort(ids)
+	sizes := &capBuffer{max: maxGitStdout}
+	if err := streamGit(ctx, sg, of, strings.NewReader(strings.Join(ids, "\n")+"\n"), sizes, "cat-file", "--batch-check"); err != nil {
+		return nil, err
+	}
+	if sizes.over {
+		return nil, errors.New("cat-file --batch-check: output too large")
+	}
+	var small []string
+	for _, line := range strings.Split(sizes.buf.String(), "\n") {
+		f := strings.Fields(line)
+		if len(f) != 3 || f[1] != "blob" {
+			continue // "<id> missing", or not a blob
+		}
+		if n, err := strconv.ParseInt(f[2], 10, 64); err == nil && n >= 0 && n <= maxBytes && idPaths[f[0]] != nil {
+			small = append(small, f[0])
+		}
+	}
+	if len(small) == 0 {
 		return out, nil
 	}
 	var head []byte
@@ -110,16 +138,54 @@ func baseScripts(ctx context.Context, sg StreamGit, of, base string, paths []str
 		},
 		missing: func(string) {},
 	}
-	if err := streamGit(ctx, sg, of, strings.NewReader(strings.Join(ids, "\n")+"\n"), p, "cat-file", "--batch"); err != nil {
+	if err := streamGit(ctx, sg, of, strings.NewReader(strings.Join(small, "\n")+"\n"), p, "cat-file", "--batch"); err != nil {
 		return nil, err
 	}
 	return out, nil
 }
 
-// settleHeld splits the flags held back by done() in two: the paths the base
+// baseScripts returns which of paths the base tip's tree holds as a regular
+// 100755 blob that is a handback.PlainScript (baseTree, then baseHeads). A path
+// it cannot place is simply absent from the result; an error means the lookup
+// failed and the caller must treat every path as absent.
+func baseScripts(ctx context.Context, sg StreamGit, of, base string, paths []string, maxBytes int64) (map[string]bool, error) {
+	tree, err := baseTree(ctx, sg, of, base, paths)
+	if err != nil {
+		return nil, err
+	}
+	return baseHeads(ctx, sg, of, tree, maxBytes)
+}
+
+// keepInBase is the live list's first step: of the 0o755 entries it keeps only
+// those whose path the base tip holds as a 100755 blob, because no other entry
+// can be held back. The scan reads every head; the list reads only these. It
+// reports false, with a reason on the scan, when the lookup failed (the list
+// then says so; it never shows a short list as complete).
+func (s *branchScan) keepInBase(base string) bool {
+	seen := map[string]bool{}
+	var paths []string
+	for _, e := range s.entries {
+		if !e.cut && !seen[e.path] {
+			seen[e.path] = true
+			paths = append(paths, e.path)
+		}
+	}
+	tree, err := baseTree(s.ctx, s.sg, s.of, base, paths)
+	if err != nil {
+		if !s.stopped() {
+			s.reasons = append(s.reasons, "could not read the base: "+err.Error())
+		}
+		return false
+	}
+	s.baseTree = tree
+	s.keepEntries(func(e branchEntry) bool { _, ok := tree[e.path]; return ok && !e.cut })
+	return true
+}
+
+// settleHeld splits the entries held back by done() in two: the paths the base
 // tip already has as plain scripts (edited: raw, sorted, once each) and the
-// held flags to offer as before (rest). Any failure, or no time left, puts
-// every held flag in rest and returns the error.
+// held entries to flag as before (rest). Any failure, or no time left, puts
+// every held entry in rest and returns the error.
 func (s *branchScan) settleHeld(base string) (edited []string, rest []heldFlag, err error) {
 	if len(s.held) == 0 {
 		return nil, nil, nil
@@ -130,12 +196,25 @@ func (s *branchScan) settleHeld(base string) (edited []string, rest []heldFlag, 
 	seen := map[string]bool{}
 	var paths []string
 	for _, h := range s.held {
-		if !seen[h.path] {
-			seen[h.path] = true
-			paths = append(paths, h.path)
+		if p := s.entries[h.i].path; !seen[p] {
+			seen[p] = true
+			paths = append(paths, p)
 		}
 	}
-	have, err := baseScripts(s.ctx, s.sg, s.of, base, paths, s.lim.HashPerFile)
+	tree := s.baseTree // the live list looked the base tree up already
+	if tree == nil {
+		tree, err = baseTree(s.ctx, s.sg, s.of, base, paths)
+	}
+	var have map[string]bool
+	if err == nil {
+		sub := make(map[string]string, len(paths))
+		for _, p := range paths {
+			if id, ok := tree[p]; ok {
+				sub[p] = id
+			}
+		}
+		have, err = baseHeads(s.ctx, s.sg, s.of, sub, s.lim.HashPerFile)
+	}
 	if err == nil {
 		err = s.ctx.Err() // a lookup that ended as time ran out is not trusted
 	}
@@ -146,10 +225,9 @@ func (s *branchScan) settleHeld(base string) (edited []string, rest []heldFlag, 
 		return nil, s.held, err
 	}
 	for _, h := range s.held {
-		if have[h.path] {
-			continue
+		if !have[s.entries[h.i].path] {
+			rest = append(rest, h)
 		}
-		rest = append(rest, h)
 	}
 	for _, p := range paths {
 		if have[p] {

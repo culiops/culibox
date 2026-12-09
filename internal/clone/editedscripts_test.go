@@ -428,3 +428,56 @@ func TestListEditedScriptsError(t *testing.T) {
 		t.Errorf("no StreamGit: %+v", l2)
 	}
 }
+
+// catFileSpyGit records every object id handed to cat-file, on stdin or argv.
+type catFileSpyGit struct {
+	ExecGit
+	ids *[]string
+	// calls holds one "cat-file <flag>" string per call
+	calls *[]string
+}
+
+func (c catFileSpyGit) Stream(ctx context.Context, dir string, env []string, stdin io.Reader, stdout io.Writer, args ...string) error {
+	if i := slices.Index(args, "cat-file"); i >= 0 {
+		*c.calls = append(*c.calls, strings.Join(args[i:min(len(args), i+2)], " "))
+		if stdin != nil {
+			b, _ := io.ReadAll(stdin)
+			*c.ids = append(*c.ids, strings.Fields(string(b))...)
+			stdin = strings.NewReader(string(b))
+		}
+		*c.ids = append(*c.ids, args[i+1:]...)
+	}
+	return c.ExecGit.Stream(ctx, dir, env, stdin, stdout, args...)
+}
+
+func TestListEditedScriptsReadsOnlyWhatTheBaseHas(t *testing.T) {
+	x := newScriptFx(t)
+	fixtureGit(t, x.of, "checkout", "-q", "main")
+	bigBase := shScript + strings.Repeat("# padding padding padding\n", 12000) // over listBatchMax
+	x.write("scripts/big.sh", bigBase, 0o755)
+	x.commit("big on main")
+	x.base = x.rev("main")
+	fixtureGit(t, x.of, "checkout", "-q", "-B", "box")
+	x.write("scripts/x.sh", shScript+"echo more\n", 0o755)
+	x.write("scripts/big.sh", bigBase+"echo more\n", 0o755)
+	x.write("bin/new", string(elfBytes(500000, 7)), 0o755)     // a 0755 binary the base does not have
+	x.write("scripts/new.sh", shScript+"# brand new\n", 0o755) // a new script
+	x.write("bin/tool", string(elfBytes(300, 9)), 0o755)       // the base has bin/tool, as a binary
+	x.commit("edits")
+	var ids, calls []string
+	l := ListEditedScripts(context.Background(), catFileSpyGit{ExecGit: x.g, ids: &ids, calls: &calls}, x.of, x.base, x.rev("refs/heads/box"))
+	if l.Error != "" || !slices.Equal(l.Paths, []string{"scripts/big.sh", "scripts/x.sh"}) {
+		t.Fatalf("list = %+v", l)
+	}
+	for _, p := range []string{"bin/new", "scripts/new.sh"} {
+		if id := x.rev("box:" + p); slices.Contains(ids, id) {
+			t.Errorf("the blob of %s (not in the base) was handed to cat-file", p)
+		}
+	}
+	if !slices.Contains(calls, "cat-file blob") {
+		t.Errorf("cat-file calls = %q, want the big script read by its own head-only cat-file", calls)
+	}
+	if id := x.rev("box:scripts/big.sh"); !slices.Contains(ids, id) {
+		t.Errorf("big.sh was not read")
+	}
+}

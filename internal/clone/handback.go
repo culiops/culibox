@@ -34,6 +34,10 @@ const (
 	symlinkTooLong  = "symlink target longer than 4 KiB"
 )
 
+// listBatchMax is the size up to which the live list reads a blob whole through the shared cat-file --batch;
+// a larger one is read by its own cat-file that stops after the head.
+const listBatchMax = 256 << 10
+
 // blobIDRE is a full object id: SHA-1 (40) or SHA-256 (64) hex.
 var blobIDRE = regexp.MustCompile(`^(?:[0-9a-f]{40}|[0-9a-f]{64})$`)
 
@@ -125,7 +129,7 @@ func InspectBranch(ctx context.Context, g Git, of, base, ref string, lim handbac
 		edited, rest, _ = s.settleHeld(base)
 	}
 	for _, h := range rest {
-		s.flags.Offer(h.flag, nil)
+		s.flags.Offer(s.flagOfHeld(h), nil)
 	}
 	rep.Edited = edited
 	rep.Inspected = s.inspected
@@ -160,14 +164,29 @@ type branchScan struct {
 	// held is a flag for a script the box only may have edited (see heldCandidate),
 	// kept aside until the base lookup says whether the base tip has it.
 	held []heldFlag
-	// listOnly is the live list (ListEditedScripts): only 0o755 entries are read and nothing is flagged.
+	// listOnly is the live list (ListEditedScripts): only 0o755 entries the base has are read and nothing is flagged.
 	listOnly bool
+	// baseTree is the live list's base lookup (path -> blob id of a 100755 blob), made before the heads are read.
+	baseTree map[string]string
 }
 
-// heldFlag is the flag a held-back entry would have raised.
+// heldFlag is a held-back entry: its index in entries, and what the flag it
+// would have raised needs from the blob read (the entry itself has the rest).
 type heldFlag struct {
-	path string // the entry's stored path, raw
-	flag handback.Flag
+	i      int
+	detail string
+	sum    string
+	note   string
+}
+
+// flagOfHeld is the flag the entry would have raised: a held entry is always exactly [exec-script].
+func (s *branchScan) flagOfHeld(h heldFlag) handback.Flag {
+	fl := handback.Flag{Path: handback.SanitizePath(s.entries[h.i].path), Classes: []handback.Class{handback.ClassScript},
+		Detail: handback.SanitizePath(h.detail), SHA256: h.sum}
+	if h.sum == "" {
+		fl.HashNote = h.note
+	}
+	return fl
 }
 
 // heldCandidate reports whether e is a script the base tip may already have:
@@ -231,7 +250,10 @@ func (s *branchScan) run(base, ref string) {
 		s.reasons = append(s.reasons, fmt.Sprintf("%d paths longer than 1 MiB were not inspected", s.longPaths))
 	}
 	if s.listOnly {
-		s.keepExecOnly()
+		s.keepEntries(func(e branchEntry) bool { return e.mode == 0o755 })
+		if !s.keepInBase(base) {
+			return
+		}
 	}
 	if len(s.entries) == 0 {
 		return
@@ -379,13 +401,13 @@ func (s *branchScan) add(e branchEntry) {
 	}
 }
 
-// keepExecOnly drops every entry that is not mode 0o755 (and the blobs only
-// they used), so the live list reads no more than the heads it needs.
-func (s *branchScan) keepExecOnly() {
+// keepEntries drops every entry keep says no to (and the blobs only they
+// used), so the live list reads no more than the heads it needs.
+func (s *branchScan) keepEntries(keep func(branchEntry) bool) {
 	old := s.entries
 	s.entries, s.blobs, s.order = nil, map[string]*blobInfo{}, nil
 	for _, e := range old {
-		if e.mode == 0o755 {
+		if keep(e) {
 			s.add(e)
 		}
 	}
@@ -425,6 +447,8 @@ func (s *branchScan) readBlobs() {
 		case bi.size == 0:
 			sum := sha256.Sum256(nil)
 			s.done(bi, nil, hex.EncodeToString(sum[:]))
+		case s.listOnly && bi.size > listBatchMax:
+			big = append(big, id) // only the head is wanted: one cat-file that stops after it, not the whole blob
 		case bi.size > s.lim.HashPerFile:
 			if !bi.linkOnly {
 				bi.note = handback.NoteTooLarge
@@ -539,16 +563,16 @@ func (s *branchScan) done(bi *blobInfo, head []byte, sum string) {
 		if len(classes) == 0 {
 			continue
 		}
-		fl := handback.Flag{Path: handback.SanitizePath(e.path), Classes: classes, Detail: handback.SanitizePath(detail), SHA256: sum}
-		if sum == "" {
-			fl.HashNote = bi.note
-		}
 		if heldCandidate(e, head) {
-			s.held = append(s.held, heldFlag{path: e.path, flag: fl})
+			s.held = append(s.held, heldFlag{i: i, detail: detail, sum: sum, note: bi.note})
 			continue
 		}
 		if s.listOnly {
 			continue
+		}
+		fl := handback.Flag{Path: handback.SanitizePath(e.path), Classes: classes, Detail: handback.SanitizePath(detail), SHA256: sum}
+		if sum == "" {
+			fl.HashNote = bi.note
 		}
 		s.flags.Offer(fl, nil)
 	}
