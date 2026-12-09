@@ -94,7 +94,9 @@ test("handbackPending, handbackSidebarText: only records with flags or a cut-sho
   assert.strictEqual(hb.handbackPending(rs).length, 2);
   assert.strictEqual(hb.handbackSidebarText(rs), "2 files flagged for your review");
   assert.strictEqual(hb.handbackSidebarText([rs[0]].slice(0, 1).map((r) => Object.assign({}, r, { flags: [flag("a", ["archive"])] }))), "1 file flagged for your review");
-  assert.strictEqual(hb.handbackSidebarText([rs[1]]), "1 file flagged for your review", "a cut-short record alone still counts as one");
+  assert.strictEqual(hb.handbackSidebarText([rs[1]]), hb.HANDBACK_CUT_SHORT, "a cut-short record alone is not counted as a file");
+  assert.strictEqual(hb.handbackSidebarText([rs[1], rs[1]]), hb.HANDBACK_CUT_SHORT, "two cut-short records: still no file count");
+  assert.strictEqual(hb.handbackSidebarText([rs[0], rs[1]]), "2 files flagged for your review", "files flagged count files, not records");
   assert.strictEqual(hb.handbackSidebarText([rs[2]]), "");
   assert.strictEqual(hb.handbackSidebarText(null), "");
 });

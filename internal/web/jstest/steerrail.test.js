@@ -689,3 +689,31 @@ test("hostOwnLoginRow: host only, the kinds as text (#375)", () => {
   assert.equal(hostOwnLoginRow({ runtime: "host" }), null);
   assert.equal(hostOwnLoginRow(null), null);
 });
+
+test("kvRow without safetyhome.js (no global and no require, as in a browser where it failed to load): the row draws, with no link and no throw", () => {
+  const vm = require("node:vm");
+  const fs = require("node:fs");
+  const { Node: FakeNode } = require("./fakedom.js");
+  const doc = {};
+  doc.createElement = (t) => new FakeNode(t, doc);
+  doc.createTextNode = (t) => { const x = new FakeNode("#text", doc); x.own = String(t); return x; };
+  const ctx = vm.createContext({ document: doc });
+  new vm.Script(fs.readFileSync(require("node:path").join(__dirname, "..", "static", "steerrail.js"), "utf8"), { filename: "steerrail.js" }).runInContext(ctx);
+  const find = (n, cls) => (n.className && String(n.className).includes(cls) ? [n] : []).concat(...(n.children || []).map((c) => find(c, cls)));
+  const row = ctx.kvRow("left out", "kb is not allowed", true, undefined, "", undefined, { label: "Open Access", state: "mcp", ctx: { sid: "s1" } });
+  assert.strictEqual(row.children.length, 2, "the label and the value, as ever");
+  assert.strictEqual(row.children[1].textContent, "kb is not allowed");
+  assert.strictEqual(find(row, "kv-home").length, 0);
+});
+
+test("dropsRow: a coded mcp drop with no name is skipped, never shown as undefined (#424)", () => {
+  const coded = { kind: "mcp", reason: "r", host: "h.example.com", code: "http" };
+  assert.strictEqual(dropsRow({ id: "s1", bundle_drops: [coded] }), null, "only nameless coded drops: no row");
+  assert.strictEqual(dropsRow({ id: "s1", bundle_drops: [{ kind: "mcp", name: "", code: "http", reason: "r" }] }), null);
+  const row = dropsRow({ id: "s1", bundle_drops: [coded, drop("skill", "a", "r2")] });
+  assert.strictEqual(row.v, "a — r2");
+  assert.ok(!/undefined/.test(row.v));
+  assert.strictEqual(row.home, undefined, "no coded line drawn, so no link");
+  const named = dropsRow({ id: "s1", bundle_drops: [coded, Object.assign({}, coded, { name: "kb" })] });
+  assert.ok(named.v.startsWith("kb") && !/undefined/.test(named.v));
+});

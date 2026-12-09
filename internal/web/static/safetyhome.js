@@ -57,14 +57,24 @@ async function openSafetyHome(state, ctx) {
         if (!shNeed(openHandback)) return false;
         await openHandback({ profile: ctx.profile, branch: ctx.branch, of: ctx.of });
         return true;
-      case "vmfolder":
-        if (globalThis.vmFoldersOn !== true || !shNeed(openSettings)) return false;
-        openSettings("vmfolders");
-        if (typeof ctx.path === "string" && ctx.path !== "") {
-          if (!shNeed(openVMFoldersAdd)) return false;
-          openVMFoldersAdd(ctx.path, ctx.mode || "rw", ctx.from || "");
+      case "vmfolder": {
+        if (globalThis.vmFoldersOn !== true) return false;
+        if (typeof ctx.path !== "string" || ctx.path === "") {
+          if (!shNeed(openSettings)) return false;
+          openSettings("vmfolders");
+          return true;
         }
+        // With a path openVMFoldersAdd opens Settings itself when the panel is hidden, so openSettings is not called here too.
+        // The profile page's unsaved-changes question is answered first (settingsLeave), so the add card is never built under it.
+        if (!shNeed(openVMFoldersAdd)) return false;
+        const panel = document.getElementById("vmfolders");
+        if ((!panel || panel.hidden) && typeof settingsLeave === "function") {
+          const leave = settingsLeave("vmfolders");
+          if (leave !== true && !(await leave)) return false;
+        }
+        openVMFoldersAdd(ctx.path, ctx.mode || "rw", ctx.from || "");
         return true;
+      }
       case "mcp": {
         if (!shPhone()) return shNeed(openPaneView) ? openPaneView(ctx.sid, "access") === true : false;
         if (!shNeed(openActionsSheet)) return false;
@@ -98,9 +108,16 @@ function safetyHomeLink(label, state, ctx, opts) {
   b.title = opts.title || "";
   b.onclick = (e) => {
     if (e && typeof e.stopPropagation === "function") e.stopPropagation();
-    if (opts.inAsk) {
-      const ask = document.getElementById("ask-modal");
-      if (ask && typeof ask.close === "function") ask.close("cancel");
+    const ask = opts.inAsk ? document.getElementById("ask-modal") : null;
+    if (ask && typeof ask.close === "function") {
+      // close() queues the dialog's close event as a later task. The home can ask its own question (unsaved edits) through this
+      // same dialog, and the old event would answer that new question as a cancel, so the home opens from the close event.
+      if (ask.open === false) openSafetyHome(state, ctx);
+      else {
+        ask.addEventListener("close", () => { openSafetyHome(state, ctx); }, { once: true });
+        ask.close("cancel");
+      }
+      return;
     }
     openSafetyHome(state, ctx);
   };

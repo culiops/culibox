@@ -532,3 +532,55 @@ test("askDialog (#200): each destructive builder opens on Cancel on the desktop 
     }
   }
 });
+
+test("askDialog draws opts.tail after the notes (under the last note), widens like extra, and the next ask clears it", async () => {
+  const t = askEnv();
+  const link = { textContent: "Open Branches" };
+  const first = t.ctx.askChoice({ title: "End session x?", body: "b", notes: [["one"], ["Not home yet: 2 branches not home."]], tail: [link] });
+  const kids = t.els["ask-extra"].children;
+  assert.strictEqual(kids.length, 3);
+  assert.deepStrictEqual(kids.slice(0, 2).map(noteText), ["one", "Not home yet: 2 branches not home."]);
+  assert.strictEqual(kids[2], link, "the tail comes after every note");
+  assert.strictEqual(t.cls.has("wide"), true);
+  t.els["ask-modal"].close("cancel");
+  await first;
+  // opts.extra still comes first, a single tail node is accepted, and the next ask without a tail has none.
+  const x = { textContent: "x" };
+  const second = t.ctx.askChoice({ title: "t", body: "b", extra: [x], notes: [["n"]], tail: link });
+  assert.strictEqual(t.els["ask-extra"].children[0], x);
+  assert.strictEqual(t.els["ask-extra"].children[2], link);
+  t.els["ask-modal"].close("cancel");
+  await second;
+  const third = t.ctx.askConfirm({ title: "t", body: "b", notes: [["n"]] });
+  assert.strictEqual(t.els["ask-extra"].children.length, 1);
+  assert.strictEqual(t.cls.has("wide"), false);
+  t.els["ask-modal"].close("cancel");
+  await third;
+});
+
+// The End dialogs end on the link: a real askDialog drawing the opts shellnest.js and stoppedbanner.js build puts the link right
+// after the "Not home yet" note (desktop with and without shells, the phone's dialog, the stopped banner's End all).
+test("the End dialogs draw the Open Branches link after the Not home yet note", async () => {
+  const fs = require("node:fs");
+  const path = require("node:path");
+  const vm = require("node:vm");
+  const link = (label) => ({ textContent: label, isLink: true });
+  const t = askEnv({ ctx: { safetyHomeLink: (label) => link(label), mobileActive: () => false, window: { innerWidth: 1280 } } });
+  for (const f of ["shellnest.js", "stoppedbanner.js"]) {
+    new vm.Script(fs.readFileSync(path.join(__dirname, "..", "static", f), "utf8"), { filename: f }).runInContext(t.ctx);
+  }
+  const order = () => t.els["ask-extra"].children.map((c) => (c.isLink ? "link:" + c.textContent : noteText(c).slice(0, 12)));
+  const show = async (opts) => { const a = t.ctx.askChoice(opts); const o = order(); t.els["ask-modal"].close("cancel"); await a; return o; };
+  const more = { notHome: "2 branches not home", profile: "p" };
+  const noShells = await show(t.ctx.killDialogDeskOpts("agent-box", "p", [], "~/x", more));
+  assert.deepStrictEqual(noShells.slice(-2), ["Not home yet", "link:Open Branches"]);
+  const shells = await show(t.ctx.killDialogDeskOpts("agent-box", "p", ["shell 1"], "~/x", more));
+  assert.strictEqual(shells[shells.length - 1], "link:Open Branches");
+  assert.strictEqual(shells[shells.length - 2], "Not home yet");
+  assert.strictEqual(shells.filter((x) => x.startsWith("link:")).length, 1);
+  const phone = await show(t.ctx.killDialogOpts("s", "id", 0, more));
+  assert.deepStrictEqual(phone.slice(-2), ["Not home yet", "link:Open Branches"]);
+  const banner = await show(t.ctx.stoppedEndAllOpts(1, [{ name: "api", line: "1 branch not home", profile: "p1" }]));
+  assert.strictEqual(banner[banner.length - 1], "link:Open Branches");
+  assert.ok(!banner[banner.length - 2].startsWith("link:"));
+});

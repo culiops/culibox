@@ -266,13 +266,13 @@ function handbackPending(records) {
 }
 
 // handbackSidebarText: the sidebar entry, shown only while something is pending, in the words every place says
-// (handbackCountText, #424). N is the files flagged; when only cut-short scans are pending (no files), it is the number of
-// those records, so the entry never says 0.
+// (handbackCountText, #424). N is the files flagged; when only cut-short scans are pending (no files at all) it says so
+// (HANDBACK_CUT_SHORT) rather than count records as files.
 function handbackSidebarText(records) {
   const pending = handbackPending(records);
   if (!pending.length) return "";
   const files = pending.reduce((a, r) => a + (Array.isArray(r.flags) ? r.flags.length : 0), 0);
-  return handbackCountText(files > 0 ? files : pending.length);
+  return files > 0 ? handbackCountText(files) : HANDBACK_CUT_SHORT;
 }
 
 // handbackKeptText: the flagged part of Came home's "kept" sentence ("1 has files flagged for review"): one source for that
@@ -405,5 +405,5 @@ function handbackDue(lastAt, now, minMs) {
 }
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { HANDBACK_LEAD, HANDBACK_REASON, handbackReasonText, EDITED_TITLE, EDITED_SUBLINE, editedRows, HOSTFILE_TITLE, HOSTFILE_SUBLINE, HOSTFILE_EMPTY, HOSTFILE_KIND_TEXT, hostFileKindText, hostFileRows, HANDBACK_TITLE, HANDBACK_GROUP_OVER, handbackClassText, handbackCountText, handbackEmptyText, handbackAlreadyText, handbackChangedText, handbackWindowText, handbackFooter, handbackRows, handbackNoteIds, handbackNoteText, handbackPending, handbackSidebarText, handbackKeptText, hostRunCountText, handbackSelect, handbackProfileSel, handbackSessionNotes, handbackSessionText, handbackNews, handbackDue, handbackHostRunModel };
+  module.exports = { HANDBACK_LEAD, HANDBACK_CUT_SHORT, HANDBACK_REASON, handbackReasonText, EDITED_TITLE, EDITED_SUBLINE, editedRows, HOSTFILE_TITLE, HOSTFILE_SUBLINE, HOSTFILE_EMPTY, HOSTFILE_KIND_TEXT, hostFileKindText, hostFileRows, HANDBACK_TITLE, HANDBACK_GROUP_OVER, handbackClassText, handbackCountText, handbackEmptyText, handbackAlreadyText, handbackChangedText, handbackWindowText, handbackFooter, handbackRows, handbackNoteIds, handbackNoteText, handbackPending, handbackSidebarText, handbackKeptText, hostRunCountText, handbackSelect, handbackProfileSel, handbackSessionNotes, handbackSessionText, handbackNews, handbackDue, handbackHostRunModel };
 }

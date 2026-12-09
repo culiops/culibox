@@ -122,6 +122,10 @@ test("the Access tab's not-home link wraps in the value column like the text lin
   assert.strictEqual(declared(desk, sel, "text-align"), "left");
   assert.strictEqual(declared(desk, sel, "justify-content"), "flex-start");
   assert.strictEqual(declared(desk, sel, "padding"), "0");
+  // The kit's ghost colour (muted) and .btn weight (500) beat .w-600, so the line keeps its prominence here.
+  assert.strictEqual(declared(desk, sel, "color"), "var(--fg)");
+  assert.strictEqual(declared(desk, sel, "font-weight"), "var(--w-semibold)");
+  assert.strictEqual(declared(desk, sel + ":hover", "color"), "var(--fg)");
   assert.match(fs.readFileSync(path.join(STATIC, "accesstab.js"), "utf8"), /cls: "t-sm w-600 ac-nh"/);
 });
 
@@ -212,4 +216,34 @@ test("every rule that restyles a kit button as an inline link is heavier than th
   assert.strictEqual(ruleBodies(app, ".vm-share-link").length, 0);
   const html = read("index.html");
   assert.ok(html.indexOf('href="/app.css"') < html.indexOf('href="/kit.css"'), "app.css is the earlier sheet: why the weight matters");
+});
+
+// Playwright pass at 42502235: the project editor's flagged button was 17 px tall on the phone (app.css min-height 0), and the desktop
+// Branches row sat tight under the Folder block's copy-location text.
+test("the project editor's flagged button wears the phone's 44px floor; its other buttons are kit .btn-sm and nothing shortens them", () => {
+  const app = stripComments(read("app.css"));
+  assert.strictEqual(declared(app, "#pf-nothome .pf-flagged", "min-height"), "0", "app.css keeps the desktop look");
+  assert.strictEqual(declared(phone, "#pf-nothome .pf-flagged", "min-height"), "var(--tap)");
+  assert.ok(phone.indexOf("#pf-nothome .pf-flagged") > phone.indexOf("@media"), "inside phone.css's one block");
+  // phone.css loads after app.css, so the equal-specificity phone rule wins.
+  const html = read("index.html");
+  assert.ok(html.indexOf('href="/app.css"') < html.indexOf('href="/phone.css"'));
+  const js = read("app.js");
+  assert.match(js, /go\.className = "btn btn-sm pf-nh-act"/);
+  assert.match(read("kit.css"), /\.btn-sm \{ min-height: var\(--h-sm\)/);
+  assert.match(phone, /--h-sm: var\(--tap\)/);
+  for (const sel of ["#pf-nothome .pf-nh-act", "#pf-nothome .pf-nh-home"]) {
+    for (const css of [app, desk, phone]) {
+      for (const prop of ["height", "min-height", "max-height"]) assert.strictEqual(declared(css, sel, prop), null, sel + " " + prop);
+    }
+  }
+});
+
+test("the desktop Branches and Flagged rows get the grid's 10px above them when they are the first row under a block's lines", () => {
+  const sel = "#page-host > #settings-modal.as-page #pfv .pfv-rows > .pfv-home-row:first-child";
+  assert.strictEqual(declared(desk, sel, "margin-top"), "10px");
+  assert.strictEqual(declared(desk, "#page-host > #settings-modal.as-page #pfv .pfv-rows", "gap"), "10px", "the same 10px the rows already keep between each other");
+  const js = read("profilepage.js");
+  assert.match(js, /function pfvDrawBranches[\s\S]*?pfvMk\("div", "pfv-row pfv-home-row"\)/);
+  assert.match(js, /function pfvDrawFlagged[\s\S]*?pfvMk\("div", "pfv-row pfv-home-row"\)/);
 });

@@ -168,8 +168,8 @@ function biRow(row) {
   div.appendChild(biEl("span", "bi-l", row.label));
   const val = biEl("span", "bi-v");
   if (row.home) {
-    const link = typeof safetyHomeLink === "function" ? safetyHomeLink : require("./safetyhome.js").safetyHomeLink;
-    val.appendChild(link(row.home.label, row.home.state, row.home.ctx, { title: "Open the box image banner" }));
+    const link = typeof safetyHomeLink === "function" ? safetyHomeLink : typeof require === "function" ? require("./safetyhome.js").safetyHomeLink : null;
+    if (link) val.appendChild(link(row.home.label, row.home.state, row.home.ctx, { title: "Open the box image banner" }));
   } else {
     val.appendChild(biValue(row));
   }

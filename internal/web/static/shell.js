@@ -916,13 +916,15 @@ function askDialog(opts) {
   document.getElementById("ask-body").textContent = opts.body || "";
   // Optional nodes under the body (the host switch lists what it removes), then opts.notes as muted paragraphs.
   // Reset on every ask, like the cancel label. The card widens for opts.extra (a list needs the room) unless
-  // opts.wide says otherwise; notes are prose and keep the card's width.
+  // opts.wide says otherwise; notes are prose and keep the card's width. opts.tail: nodes drawn after the notes (the End
+  // dialogs' link to the project's Branches, right under the "Not home yet" note); it widens the card like extra does.
   const extra = document.getElementById("ask-extra");
   if (extra) {
     const nodes = Array.isArray(opts.extra) ? opts.extra : opts.extra ? [opts.extra] : [];
-    extra.replaceChildren(...nodes, ...askNoteNodes(opts.notes));
+    const tail = Array.isArray(opts.tail) ? opts.tail : opts.tail ? [opts.tail] : [];
+    extra.replaceChildren(...nodes, ...askNoteNodes(opts.notes), ...tail);
     extra.hidden = !extra.children.length;
-    d.classList.toggle("wide", opts.wide === undefined ? nodes.length > 0 : !!opts.wide);
+    d.classList.toggle("wide", opts.wide === undefined ? nodes.length + tail.length > 0 : !!opts.wide);
   }
   // One class for this ask only (the End session card is .end), and the footer's "Esc to cancel": an info
   // dialog has no Cancel to name. footless drops the footer for this ask; Esc and the X still close it.

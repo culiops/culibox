@@ -237,7 +237,9 @@ function dropsRow(s, opts) {
   if (!all || !all.length) return null;
   const skip = !!(opts && opts.skipCoded);
   const isCoded = (d) => !!d && d.kind === "mcp" && typeof d.code === "string" && d.code !== "";
-  const drops = skip ? all.filter((d) => !isCoded(d)) : all;
+  // A coded MCP drop with no name has no line to draw (mcpLeftOutLines skips it too): it is left out here, never shown as "undefined".
+  const nameless = (d) => isCoded(d) && (typeof d.name !== "string" || d.name === "");
+  const drops = (skip ? all.filter((d) => !isCoded(d)) : all).filter((d) => !nameless(d));
   if (!drops.length) return null;
   // A coded MCP drop is one line of its own in the Access tab's words (#424: one source, mcpLineText); every other drop is grouped
   // by kind + reason. The coded lines come first-seen with the groups, in the order their drops appear.
@@ -249,7 +251,7 @@ function dropsRow(s, opts) {
   for (const d of drops) {
     if (isCoded(d)) {
       coded++;
-      const it = { name: String(d.name), host: typeof d.host === "string" ? d.host : "", port: Number(d.port) || 0, code: d.code };
+      const it = { name: d.name, host: typeof d.host === "string" ? d.host : "", port: Number(d.port) || 0, code: d.code };
       groups.set("\u0001" + groups.size, { line: am.mcpLineText(it, d.code === "not_allowed" && it.host !== "" && am.accListed(prof, it.host)) });
       continue;
     }
@@ -781,8 +783,8 @@ function kvRow(k, v, wrap, chip, title, docs, home) {
   row.append(a, b);
   if (home) {
     // Inside the value, as a block under its words, so the row stays label beside value and the link never takes a line of its own beside the label.
-    const link = typeof safetyHomeLink === "function" ? safetyHomeLink : require("./safetyhome.js").safetyHomeLink;
-    b.appendChild(link(home.label, home.state, home.ctx, { cls: "kv-home", title: home.title || "" }));
+    const link = typeof safetyHomeLink === "function" ? safetyHomeLink : typeof require === "function" ? require("./safetyhome.js").safetyHomeLink : null;
+    if (link) b.appendChild(link(home.label, home.state, home.ctx, { cls: "kv-home", title: home.title || "" }));
   }
   return row;
 }

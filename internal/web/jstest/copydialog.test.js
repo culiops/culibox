@@ -577,7 +577,8 @@ function cdPage(over) {
   const timers = []; // every setTimeout: {fn, ms, cleared}
   const opened = []; // every openSafetyHome call
   const closed = []; // every outcome the ask dialog was closed with
-  els["ask-modal"].close = (v) => closed.push(v);
+  // close() answers like a <dialog>: not open any more, and the "close" event fires as a LATER task (what a link in the ask waits for).
+  els["ask-modal"].close = (v) => { closed.push(v); els["ask-modal"].open = false; setImmediate(() => els["ask-modal"].dispatchEvent({ type: "close" })); };
   const box = {
     console, document: doc, window: { shellProfile: "" }, AbortController,
     humanBytes: (n) => n + " B",
@@ -823,6 +824,7 @@ test("the dialog shows the box VM line under the size as soon as the estimate sa
 async function vmLineDialog(o, vmAnswer, on) {
   const pg = cdPage(on === false ? {} : { vmFoldersOn: true });
   const done = pg.box.copyDialogAsk(refusal, Object.assign({ profile: plain, profileName: "claude", home }, o));
+  pg.els["ask-modal"].open = true; // the ask is showing: its link closes it and waits for the close event
   const lines = pg.asks[0].opts.extra.find((n) => n.className === "cd-lines");
   pg.calls[0].resolve({ ...est, vm: vmAnswer });
   await pg.settle();
@@ -851,8 +853,11 @@ test("New session's copy dialog keeps the spawn draft before the link opens the 
   const order = [];
   const { pg, lines, done } = await vmLineDialog({ beforeShare: () => order.push("draft") }, { ok: false, state: "not_shared", folder: "~/a" });
   pg.ctx.openSafetyHome = async (...a) => { order.push("home:" + a[1].from); return true; };
-  pg.els["ask-modal"].close = (v) => order.push("close:" + v);
+  const real = pg.els["ask-modal"].close;
+  pg.els["ask-modal"].close = (v) => { order.push("close:" + v); real(v); };
   shareBtns(lines)[0].onclick({});
+  assert.deepStrictEqual(order, ["draft", "close:cancel"], "the home waits for the dialog's close event");
+  await pg.settle();
   await pg.settle();
   assert.deepStrictEqual(order, ["draft", "close:cancel", "home:spawn"], "draft first, then the dialog closes, then the home; from names New session");
   pg.asks[0].resolve({ outcome: "cancel", value: "" });

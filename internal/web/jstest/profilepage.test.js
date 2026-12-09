@@ -1864,7 +1864,7 @@ test("the copy location's box VM line has a Share this folder… link in More se
   btns[0].click();
   await settle();
   assert.deepStrictEqual(t.calls.filter((c) => Array.isArray(c)), [["add", "/srv/<clones>", "rw", "settings"]]);
-  assert.ok(t.calls.includes("openSettings:vmfolders"));
+  assert.ok(!t.calls.includes("openSettings:vmfolders"), "with a path openVMFoldersAdd opens the page itself: no separate openSettings");
   // under the field in edit
   t.calls.length = 0;
   edit(t, "more");

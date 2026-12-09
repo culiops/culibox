@@ -495,7 +495,7 @@ function pfvDrawRow(r, known, err, o) {
 // pfvDrawBranches: the branches that did not come home, today's chip and per-branch
 // rows (amber, as the old list and form paint them) inside the Folder block.
 function pfvDrawBranches(notHome, rows) {
-  const row = pfvMk("div", "pfv-row");
+  const row = pfvMk("div", "pfv-row pfv-home-row");
   row.append(pfvMk("span", "pfv-k", "Branches"));
   const box = pfvMk("div", "pfv-nhome");
   const chip = pfvMk("span", "pfv-nh-chip", notHome.label);
@@ -529,7 +529,7 @@ function pfvDrawBranches(notHome, rows) {
 
 // pfvDrawFlagged: "N files flagged for your review" (#346), a link that opens the review panel for this profile.
 function pfvDrawFlagged(f) {
-  const row = pfvMk("div", "pfv-row");
+  const row = pfvMk("div", "pfv-row pfv-home-row");
   row.append(pfvMk("span", "pfv-k", "Flagged"));
   const link = pfvDrawLink(f.text, "pfv-flagged");
   link.onclick = () => openHandback(f.sel);
