@@ -67,7 +67,7 @@ func TestSpawnErrNextKinds(t *testing.T) {
 		if code != http.StatusBadRequest || b.Next == nil || b.Next.Kind != tc.kind || b.Next.Command != tc.cmd {
 			t.Errorf("%s: %d next=%+v, want 400 kind %q command %q", tc.name, code, b.Next, tc.kind, tc.cmd)
 		}
-		if b.Code != "box_unavailable" && tc.name != "seccomp_doc" {
+		if b.Code != "box_unavailable" {
 			t.Errorf("%s: code %q, want box_unavailable unchanged", tc.name, b.Code)
 		}
 		if b.Next != nil && len(b.Next.Sessions) != 0 {
@@ -179,6 +179,31 @@ func TestSpawnErrGenericShowsScrubbedReason(t *testing.T) {
 func TestSpawnErrGenericShortReasonIsKept(t *testing.T) {
 	_, b := spawnErrBody(t, &mockSvc{}, errors.New("open /x: boom"))
 	if b.Error != "could not start the session: open /x: boom" {
+		t.Errorf("error = %q", b.Error)
+	}
+}
+
+// A key on the line after the only AWS hint survives Scrub on its own (it works per line), so the reason is
+// folded to one line first: the hint then covers the key.
+func TestSpawnErrGenericFoldsBeforeScrub(t *testing.T) {
+	const key = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"
+	_, b := spawnErrBody(t, &mockSvc{}, errors.New("aws call failed\nbad key "+key))
+	if strings.Contains(b.Error, key) {
+		t.Errorf("the key on the next line survived: %q", b.Error)
+	}
+	if !strings.Contains(b.Error, "bad key") {
+		t.Errorf("the rest of the reason is gone: %q", b.Error)
+	}
+}
+
+// A next-step tag beats report: an error the box layer tagged but nothing classifies keeps its reason and
+// its code, and its own next step, not report.
+func TestSpawnErrTagBeatsReport(t *testing.T) {
+	code, b := spawnErrBody(t, &mockSvc{}, box.WithNext(errors.New("box did not answer"), box.NextRetry))
+	if code != http.StatusBadRequest || b.Code != "spawn_failed" || b.Next == nil || b.Next.Kind != "retry" {
+		t.Errorf("%d code=%q next=%+v, want spawn_failed with retry", code, b.Code, b.Next)
+	}
+	if b.Error != "could not start the session: box did not answer" {
 		t.Errorf("error = %q", b.Error)
 	}
 }

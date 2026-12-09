@@ -818,31 +818,32 @@ func TestSpawnPromptRefusalsAreShown(t *testing.T) {
 	}
 }
 
-// assertGenericSpawnFailure pins the generic start failure's whole body (#425): the code, the next step, and
-// the reason as bugreport.Scrub gives it, so a regression that answers err.Error() unscrubbed or unbounded
-// shows. A listing row keeps the fixed sentence (TestSessionsListReopenErrorIsDisplaySafe).
-func assertGenericSpawnFailure(t *testing.T, body string, cause error) {
+// assertGenericSpawnFailure pins the generic start failure's whole body (#425) against a literal: the code,
+// the next step and the reason text. A listing row keeps the fixed sentence instead
+// (TestSessionsListReopenErrorIsDisplaySafe).
+func assertGenericSpawnFailure(t *testing.T, body, wantReason string) {
 	t.Helper()
 	want, _ := json.Marshal(map[string]any{
-		"error": spawnFailedPrefix + spawnReason(cause), "code": "spawn_failed",
+		"error": "could not start the session: " + wantReason, "code": "spawn_failed",
 		"next": map[string]string{"kind": "report"}})
 	if body != string(want)+"\n" {
 		t.Fatalf("body = %q, want exactly %q", body, want)
 	}
 }
 
-// TestSpawnErrHidesDetailByDefault is writeSpawnErr's generic branch. Since #425 it shows the error's reason
-// (scrubbed, one line, bounded) with code spawn_failed and the next step report, instead of pointing at the log;
-// the full error still goes to the log first.
-func TestSpawnErrHidesDetailByDefault(t *testing.T) {
-	leaky := errors.New(`launcher: resolving secret "DB_PASSWORD": open /etc/agent-box/secrets/db: permission denied`)
-	a := &API{Sessions: &mockSvc{spawnErr: leaky}}
+// leakyGeneric is an unclassified failure: Scrub does not touch it, so the answer shows it whole.
+const leakyGeneric = `launcher: open /etc/agent-box/secrets/db: permission denied`
+
+// TestSpawnErrGenericBody is writeSpawnErr's generic branch. Since #425 it answers the error's reason (Scrub'd,
+// one line, bounded) with code spawn_failed and next report; the full error still goes to the log first.
+func TestSpawnErrGenericBody(t *testing.T) {
+	a := &API{Sessions: &mockSvc{spawnErr: errors.New(leakyGeneric)}}
 	rec := httptest.NewRecorder()
 	a.handleSessions(rec, postReq("/api/sessions", `{"agent":"claude","cwd":"/w"}`))
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("code %d want 400", rec.Code)
 	}
-	assertGenericSpawnFailure(t, rec.Body.String(), leaky)
+	assertGenericSpawnFailure(t, rec.Body.String(), leakyGeneric)
 }
 
 // TestSpawnErrShowsFixedReasons: four failure classes whose reason is safe to
@@ -1068,18 +1069,17 @@ func TestSpawnErrShowsWorkspaceHeld(t *testing.T) {
 	}
 }
 
-// TestRestartErrHidesDetailByDefault: /restart's unrecognised-error branch
+// TestRestartErrGenericBody: /restart's unrecognised-error branch
 // also goes through writeSpawnErr (see the brief's "(restart <id>)" agent
-// label) — same hide-the-detail contract applies there too.
-func TestRestartErrHidesDetailByDefault(t *testing.T) {
-	leaky := errors.New(`launcher: resolving secret "DB_PASSWORD": open /etc/agent-box/secrets/db: permission denied`)
-	a := &API{Sessions: &mockSvc{restartErr: leaky}}
+// label) — the same generic body applies there too.
+func TestRestartErrGenericBody(t *testing.T) {
+	a := &API{Sessions: &mockSvc{restartErr: errors.New(leakyGeneric)}}
 	rec := httptest.NewRecorder()
 	a.handleSession(rec, postReq("/api/sessions/claude-3/restart", ""))
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("code %d want 400", rec.Code)
 	}
-	assertGenericSpawnFailure(t, rec.Body.String(), leaky)
+	assertGenericSpawnFailure(t, rec.Body.String(), leakyGeneric)
 }
 
 // TestRestartErrShowsUnboxableWorkspace: the same actionable exception on the

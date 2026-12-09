@@ -197,8 +197,11 @@ var sha256HexRe = regexp.MustCompile(`^[0-9a-f]{64}$`)
 // more classes whose reason is safe to show get a fixed sentence that names no
 // path, binary, account or profile (an unknown profile, a program that is not
 // installed, an account with no token, a session socket path that is too long).
-// Anything else stays generic, points at the log, and the detail goes to the
-// server log only. None of these messages carries the prompt text.
+// Anything else is the generic failure: 400, code spawn_failed, next "report", and
+// the error's own reason after "could not start the session: ", folded to one line,
+// run through bugreport.Scrub and cut to 300 runes (spawnReason). The full error
+// goes to the server log first; only a listing row keeps the fixed sentence
+// spawnFailedMsg. None of these messages carries the prompt text.
 // The refusals that name the user's own input (box_owned, unboxable_workspace,
 // account_no_token, bin_not_found) also carry a code, so the New session dialog
 // can keep them on its own line. unboxable_workspace covers every refusal
@@ -224,17 +227,16 @@ func writeSpawnErr(w http.ResponseWriter, svc SessionService, agent, home string
 	case spawnFailedCode:
 		// The one class whose text is not fixed: the error's own reason, after the full error went to the log
 		// above. Scrubbed, on one line, bounded; the page shows it as text and offers a bug report.
-		body = map[string]any{"error": spawnFailedPrefix + spawnReason(err), "code": code,
-			"next": map[string]any{"kind": "report"}}
+		body = map[string]any{"error": spawnFailedPrefix + spawnReason(err), "code": code}
 	case "":
 		body = map[string]any{"error": msg}
 	default:
 		body = map[string]any{"error": msg, "code": code}
 	}
-	if _, has := body["next"]; !has {
-		if next := nextOf(svc, err); next != nil {
-			body["next"] = next
-		}
+	if next := nextOf(svc, err); next != nil {
+		body["next"] = next // a tagged refusal's own step beats report
+	} else if code == spawnFailedCode {
+		body["next"] = map[string]any{"kind": "report"}
 	}
 	writeJSON(w, status, body)
 }
@@ -267,10 +269,12 @@ func nextOf(svc SessionService, err error) map[string]any {
 }
 
 // spawnReason is the reason of a start that failed for a cause nothing classifies: the error text through
-// bugreport.Scrub (tokens, bearer headers, AWS keys, secret= pairs, URL userinfo, account ids), every run of
-// whitespace folded to one space so it is one line, cut to maxSpawnReason runes.
+// every run of whitespace folded to one space so it is one line, then bugreport.Scrub (tokens, bearer headers,
+// AWS keys, secret= pairs, URL userinfo, account ids), cut to maxSpawnReason runes. Folding comes first: Scrub
+// matches an AWS secret key only on a line that mentions aws or a secret, so a key on the next line would
+// survive it, and the fold would then join the two.
 func spawnReason(err error) string {
-	r := []rune(strings.Join(strings.Fields(bugreport.Scrub(err.Error())), " "))
+	r := []rune(bugreport.Scrub(strings.Join(strings.Fields(err.Error()), " ")))
 	if len(r) > maxSpawnReason {
 		r = r[:maxSpawnReason]
 	}
@@ -500,9 +504,9 @@ func (a *API) handleSessions(w http.ResponseWriter, r *http.Request) {
 		}
 		// Name is a free-form display label (blank → working-dir default), so a
 		// spawn no longer fails on the name.
-		// The generic message hides most refusals; a refusal that is actionable
-		// and names only what the caller just supplied (an unboxable workspace,
-		// a rejected first message) is shown instead — see writeSpawnErr.
+		// A refusal that is actionable and names only what the caller just supplied
+		// (an unboxable workspace, a rejected first message) is shown as it is; any
+		// other failure answers its scrubbed reason with code spawn_failed — see writeSpawnErr.
 		spec := launcher.SpawnSpec{
 			Agent: req.Agent, Name: req.Name, Cwd: cwd, Options: req.Options, Runtime: req.Runtime,
 			Prompt: req.Prompt, Replyable: req.Replyable, Account: req.Account, Login: req.Login, Clone: req.Clone,

@@ -15,7 +15,8 @@ var (
 		`(^|[^A-Za-z0-9])(?:gh[oprsu]_[A-Za-z0-9]{20,}` +
 			`|github_pat_[A-Za-z0-9_]{20,}` +
 			`|(?:AKIA|ASIA)[A-Z0-9]{16}` +
-			`|xox[a-z]-[A-Za-z0-9-]+)`)
+			`|xox[a-z]-[A-Za-z0-9-]+` +
+			`|sk-ant-[A-Za-z0-9_-]{20,})`)
 
 	// scheme://user:pass@host: the userinfo is a credential. Greedy up to the
 	// LAST "@" before the first "/" so a password containing "@" is not left
