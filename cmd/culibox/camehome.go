@@ -71,6 +71,7 @@ func newCameHome(h *cloneHooks, f *flaggedView) *cameHome {
 		returning:   map[string]bool{},
 		last:        map[string]*web.CameHomeLast{},
 	}
+	c.jobs.useGit(func() clone.Git { return h.env.Git })
 	c.review = newCloneReview(h, f, c.cloneOf)
 	return c
 }
@@ -179,6 +180,7 @@ func (c *cameHome) Branches(ctx context.Context, profile string) (web.CameHomeVi
 	}
 	sort.Slice(v.OnBase, func(i, j int) bool { return v.OnBase[i].Branch < v.OnBase[j].Branch })
 
+	v.WorktreesUnknown = worktreesErr != nil
 	for i, e := range v.OnBase {
 		v.OnBase[i].CheckedOut = worktreesErr != nil || checkedOut["refs/heads/box/"+e.Branch]
 		if r, ok := flags["box/"+e.Branch]; ok {
@@ -374,6 +376,8 @@ func (c *cameHome) DeleteBranches(ctx context.Context, profile, actor string, wa
 		case errors.Is(err, clone.ErrDeleteUnconfirmed):
 			log.Printf("came home: delete in %q not confirmed: %v", cl.Of, err)
 			return empty, &web.CameHomeUnavailable{Reason: clone.ErrDeleteUnconfirmed.Error()}
+		case errors.Is(err, clone.ErrBoxRefsLinked):
+			return empty, &web.CameHomeUnavailable{Reason: clone.ErrBoxRefsLinked.Error()}
 		}
 		return empty, err
 	}

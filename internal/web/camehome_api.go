@@ -66,6 +66,10 @@ type CameHomeView struct {
 	// base is not finished yet or gave up; they are listed as waiting.
 	Unchecked int `json:"unchecked,omitempty"`
 	TooLarge  int `json:"too_large,omitempty"`
+	// WorktreesUnknown says the repo's worktree list could not be read: every
+	// OnBase entry then reads as checked out (none is offered for delete), but
+	// the page must not say a worktree has them.
+	WorktreesUnknown bool `json:"worktrees_unknown,omitempty"`
 	// Skipped counts refs the list left out (a name git would not be given); it
 	// is not a total. Cut says the list stopped at its bound and is incomplete.
 	Skipped   int  `json:"skipped,omitempty"`

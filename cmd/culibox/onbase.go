@@ -61,11 +61,44 @@ func newOnBaseJobs() *onBaseJobs {
 }
 
 func defaultOnBaseCheck(ctx context.Context, of, base, tip string) (clone.OnBase, error) {
-	g, err := clone.NewExecGit()
+	return (&onBaseGit{}).check(ctx, of, base, tip)
+}
+
+// onBaseGit picks the git an on-base check runs: the one get returns when it is
+// a clone.StreamGit (the hooks' git, the one the rest of the page uses), else
+// the host's own, looked up once and kept, not per check.
+type onBaseGit struct {
+	get      func() clone.Git
+	once     sync.Once
+	fallback clone.StreamGit
+	err      error
+}
+
+func (o *onBaseGit) git() (clone.StreamGit, error) {
+	if o.get != nil {
+		if sg, ok := o.get().(clone.StreamGit); ok {
+			return sg, nil
+		}
+	}
+	o.once.Do(func() {
+		g, err := clone.NewExecGit()
+		o.fallback, o.err = g, err
+	})
+	return o.fallback, o.err
+}
+
+func (o *onBaseGit) check(ctx context.Context, of, base, tip string) (clone.OnBase, error) {
+	g, err := o.git()
 	if err != nil {
 		return clone.OnBaseWaiting, err
 	}
 	return clone.BranchOnBase(ctx, g, of, base, tip, clone.OnBaseLimits{})
+}
+
+// useGit makes the checks run on the git get returns (read at each check, so a
+// git set after construction counts); see onBaseGit.
+func (j *onBaseJobs) useGit(get func() clone.Git) {
+	j.check = (&onBaseGit{get: get}).check
 }
 
 // store caches one decided verdict; a full cache drops its oldest answer
