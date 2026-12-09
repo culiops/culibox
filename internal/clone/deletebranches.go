@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 )
@@ -32,6 +34,61 @@ var ErrDeleteUnconfirmed = errors.New("the delete did not finish cleanly; check 
 // so a closed browser tab or the request's deadline never kills git mid-commit.
 const deleteTxTimeout = 10 * time.Second
 
+// deleteRereadTimeout bounds each read that follows a failed transaction. It
+// starts fresh (not from what is left of deleteTxTimeout), so the answer to
+// "what did the repo end up as" is not lost to a slow lock.
+const deleteRereadTimeout = 5 * time.Second
+
+// ErrBoxRefsLinked: refs/heads, refs/heads/box or a folder under it is a
+// symbolic link in the repo's git dir. A delete of refs/heads/box/<name> would
+// then remove another ref (measured: box -> "." deleted refs/heads/<name>), so
+// the whole request is refused and nothing is audited or deleted.
+var ErrBoxRefsLinked = errors.New("a refs folder of this repo is a link, so nothing was deleted")
+
+// refsLinked reports ErrBoxRefsLinked when refs, refs/heads, refs/heads/box or
+// the folders between box/ and a requested branch are symbolic links in the
+// repo's common git dir (where refs live, also for a linked worktree).
+func refsLinked(ctx context.Context, g Git, of string, list []BoxBranch) error {
+	out, err := g.Run(ctx, of, noReplaceEnv(), hardened("rev-parse", "--git-common-dir")...)
+	if err != nil {
+		return err
+	}
+	dir := strings.TrimSpace(string(out))
+	if dir == "" {
+		return fmt.Errorf("rev-parse --git-common-dir printed nothing")
+	}
+	if !filepath.IsAbs(dir) {
+		dir = filepath.Join(of, dir)
+	}
+	linked := func(rel string) (bool, error) {
+		fi, err := os.Lstat(filepath.Join(dir, filepath.FromSlash(rel)))
+		if errors.Is(err, os.ErrNotExist) {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		return fi.Mode()&os.ModeSymlink != 0, nil
+	}
+	check := map[string]bool{"refs": true, "refs/heads": true, "refs/heads/box": true}
+	for _, b := range list {
+		parts := strings.Split(b.Name, "/")
+		for i := 1; i < len(parts); i++ {
+			check["refs/heads/box/"+strings.Join(parts[:i], "/")] = true
+		}
+	}
+	for rel := range check {
+		l, err := linked(rel)
+		if err != nil {
+			return err
+		}
+		if l {
+			return ErrBoxRefsLinked
+		}
+	}
+	return nil
+}
+
 // DeleteMergedBoxBranches deletes the refs/heads/box/<Name> of want that are
 // still at their Tip, checked out in no worktree of of, and an ancestor of
 // baseSha, all in one `update-ref --stdin` transaction: every delete carries
@@ -48,7 +105,7 @@ const deleteTxTimeout = 10 * time.Second
 //
 // Only refs/heads/box/<name> can be named: a name must pass ValidBranch and a
 // tip a commit id before any git runs, names and ids travel on stdin and in
-// argv only after those checks. Host git, CleanEnv and hardened.
+// argv only after those checks. Host git, noReplaceEnv and hardened.
 func DeleteMergedBoxBranches(ctx context.Context, g StdinGit, of, base, baseSha string, want []BoxBranch, before func(del []BoxBranch) error) (DeleteResult, error) {
 	res := DeleteResult{Deleted: []string{}, Kept: []KeptBranch{}}
 	if err := ValidBranch(base); err != nil {
@@ -81,6 +138,12 @@ func DeleteMergedBoxBranches(ctx context.Context, g StdinGit, of, base, baseSha 
 		return fmt.Errorf("delete box branches: %s", sanitizeN(err.Error(), maxLongErr))
 	}
 
+	if err := refsLinked(ctx, g, of, list); err != nil {
+		if errors.Is(err, ErrBoxRefsLinked) {
+			return res, err
+		}
+		return res, fail(err)
+	}
 	checkedOut, err := CheckedOutRefs(ctx, g, of)
 	if err != nil {
 		return res, fail(err)
@@ -128,12 +191,14 @@ func DeleteMergedBoxBranches(ctx context.Context, g StdinGit, of, base, baseSha 
 	// From here on the delete must not be cut short by the caller's context.
 	tctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), deleteTxTimeout)
 	defer cancel()
-	_, err = g.RunStdin(tctx, of, CleanEnv(), strings.NewReader(tx.String()), hardened("update-ref", "--no-deref", "--stdin")...)
+	_, err = g.RunStdin(tctx, of, noReplaceEnv(), strings.NewReader(tx.String()), hardened("update-ref", "--no-deref", "--stdin")...)
 	if err != nil {
 		// Say what the repo now shows, not what git's exit code suggests: a
 		// ref that is gone may have been deleted by this transaction.
 		kept := DeleteResult{Deleted: []string{}, Kept: res.Kept}
-		now, _, rerr := boxRefTips(tctx, g, of, "")
+		rctx, rcancel := context.WithTimeout(context.WithoutCancel(ctx), deleteRereadTimeout)
+		defer rcancel()
+		now, _, rerr := boxRefTips(rctx, g, of, "")
 		if rerr != nil {
 			return kept, fmt.Errorf("%w: %s", ErrDeleteUnconfirmed, sanitizeN(err.Error(), maxLongErr))
 		}
@@ -151,7 +216,17 @@ func DeleteMergedBoxBranches(ctx context.Context, g StdinGit, of, base, baseSha 
 		if moved {
 			return kept, ErrBranchesMoved
 		}
-		if sha, _, _ := baseTip(tctx, g, of, base); sha != baseSha {
+		bctx, bcancel := context.WithTimeout(context.WithoutCancel(ctx), deleteRereadTimeout)
+		defer bcancel()
+		sha, _, berr := baseTip(bctx, g, of, base)
+		if berr != nil {
+			// A base that is gone is a base that moved; one that could not be
+			// read at all is a failure, not a reason to say "moved".
+			if code, ok := exitCode(berr); !ok || code != 1 {
+				return kept, fmt.Errorf("delete box branches: %s", sanitizeN(err.Error(), maxLongErr))
+			}
+		}
+		if sha != baseSha {
 			return kept, ErrBranchesMoved
 		}
 		return kept, fmt.Errorf("delete box branches: %s", sanitizeN(err.Error(), maxLongErr))
@@ -175,7 +250,7 @@ func boxRefTips(ctx context.Context, g Git, of, mergedInto string) (tips map[str
 		args = append(args, "--merged="+mergedInto)
 	}
 	args = append(args, boxRefPrefix)
-	out, err := g.Run(ctx, of, CleanEnv(), hardened(args...)...)
+	out, err := g.Run(ctx, of, noReplaceEnv(), hardened(args...)...)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -195,7 +270,7 @@ func boxRefTips(ctx context.Context, g Git, of, mergedInto string) (tips map[str
 
 // baseTip is the commit id of refs/heads/<base> ("" when it is gone).
 func baseTip(ctx context.Context, g Git, of, base string) (string, bool, error) {
-	out, err := g.Run(ctx, of, CleanEnv(), hardened("rev-parse", "--verify", "--quiet", "--end-of-options", "refs/heads/"+base+"^{commit}")...)
+	out, err := g.Run(ctx, of, noReplaceEnv(), hardened("rev-parse", "--verify", "--quiet", "--end-of-options", "refs/heads/"+base+"^{commit}")...)
 	if err != nil {
 		return "", false, err
 	}

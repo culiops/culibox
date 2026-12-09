@@ -4,9 +4,12 @@ import (
 	"context"
 	"errors"
 	"io"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // deleteRepo is a repo on main with box/m (merged), box/s (the same change as a
@@ -72,8 +75,13 @@ func TestDeleteMergedDeletesOnlyMerged(t *testing.T) {
 		t.Fatal("wrong refs left")
 	}
 	for _, c := range g.calls {
-		if c.dir != of || !slices.Equal(c.env, CleanEnv()) || !slices.Equal(c.args[:len(hardenFlags)], hardenFlags) {
-			t.Fatalf("a call not hardened: %+v", c)
+		// Every call that reads a commit sees no replace refs; the worktree list reads none.
+		wantEnv := noReplaceEnv()
+		if c.args[len(hardenFlags)] == "worktree" {
+			wantEnv = CleanEnv()
+		}
+		if c.dir != of || !slices.Equal(c.env, wantEnv) || !slices.Equal(c.args[:len(hardenFlags)], hardenFlags) {
+			t.Fatalf("a call not hardened or not free of replace refs: %+v", c)
 		}
 	}
 }
@@ -373,5 +381,134 @@ func TestDeleteMergedFailureWithRefsIntactIsPlain(t *testing.T) {
 	_, err := DeleteMergedBoxBranches(context.Background(), g, of, "main", baseOf(t, of), wantOf(t, of, "m"), func([]BoxBranch) error { return nil })
 	if err == nil || errors.Is(err, ErrDeleteUnconfirmed) || errors.Is(err, ErrBranchesMoved) || !refExists(t, of, "refs/heads/box/m") {
 		t.Fatalf("err=%v", err)
+	}
+}
+
+// A refs/replace entry that gives main's tip the unmerged box tip as a parent
+// must not make the branch read as merged (measured on git 2.39.5:
+// for-each-ref --merged follows the replacement of the commit it walks from).
+func TestDeleteMergedIgnoresReplaceRefs(t *testing.T) {
+	g := newRec(t)
+	of := deleteRepo(t)
+	w := wantOf(t, of, "w")
+	base := baseOf(t, of)
+	g2, err := NewExecGit()
+	if err != nil {
+		t.Skip("no git on PATH")
+	}
+	fake, err := g2.Run(context.Background(), of, append(CleanEnv(), "GIT_AUTHOR_NAME=F", "GIT_AUTHOR_EMAIL=f@x", "GIT_COMMITTER_NAME=F", "GIT_COMMITTER_EMAIL=f@x"),
+		"commit-tree", "-p", w[0].Tip, "-m", "fake", base+"^{tree}")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixtureGit(t, of, "replace", base, strings.TrimSpace(string(fake)))
+	res, err := DeleteMergedBoxBranches(context.Background(), g, of, "main", baseOf(t, of), w, func([]BoxBranch) error {
+		t.Fatal("before ran: the branch was taken for merged")
+		return nil
+	})
+	if err != nil || len(res.Deleted) != 0 || keptMap(res)["w"] != "not merged into main" || !refExists(t, of, "refs/heads/box/w") {
+		t.Fatalf("res=%+v err=%v", res, err)
+	}
+}
+
+// A refs/heads/box (or refs/heads, or a folder under box/) that is a link
+// makes `delete refs/heads/box/feature` remove refs/heads/feature: the whole
+// request is refused, nothing is audited or deleted.
+func TestDeleteMergedRefusesLinkedRefsFolders(t *testing.T) {
+	for _, tc := range []struct{ name, link, target string }{
+		{"box", "refs/heads/box", "."},
+		{"heads", "refs/heads", "heads.real"},
+		{"subfolder", "refs/heads/box/team", ".."},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := newRec(t)
+			of := makeOf(t, true)
+			fixtureGit(t, of, "branch", "-M", "main")
+			fixtureGit(t, of, "branch", "feature")
+			fixtureGit(t, of, "branch", "box/feature")
+			fixtureGit(t, of, "branch", "box/m")
+			want := wantOf(t, of, "feature", "m")
+			tip := ofRev(t, of, "main")
+			fixtureGit(t, of, "pack-refs", "--all")
+			// Loose files again, then the link in place of the folder.
+			fixtureGit(t, of, "update-ref", "refs/heads/feature", tip)
+			link := filepath.Join(of, ".git", filepath.FromSlash(tc.link))
+			if tc.name == "heads" {
+				// git still works through this one: the folder moved, a link in its place.
+				if err := os.Rename(link, filepath.Join(filepath.Dir(link), tc.target)); err != nil {
+					t.Fatal(err)
+				}
+			} else if err := os.RemoveAll(link); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.MkdirAll(filepath.Dir(link), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(tc.target, link); err != nil {
+				t.Fatal(err)
+			}
+			if tc.name == "subfolder" {
+				want = append(want, BoxBranch{Name: "team/x", Tip: tip})
+			}
+			before := false
+			res, err := DeleteMergedBoxBranches(context.Background(), g, of, "main", tip, want, func([]BoxBranch) error { before = true; return nil })
+			if !errors.Is(err, ErrBoxRefsLinked) || before || len(res.Deleted) != 0 {
+				t.Fatalf("res=%+v err=%v before=%v", res, err, before)
+			}
+			if !refExists(t, of, "refs/heads/feature") {
+				t.Fatal("refs/heads/feature was removed through the link")
+			}
+		})
+	}
+}
+
+// recordsCtx remembers the deadline of the read-only calls that follow a
+// failed transaction, and fails the transaction after running it for real.
+type recordsCtx struct {
+	*recGit
+	txDeadline time.Time
+	reread     []time.Time
+	failBase   bool
+}
+
+func (r *recordsCtx) RunStdin(ctx context.Context, dir string, env []string, stdin io.Reader, args ...string) ([]byte, error) {
+	r.txDeadline, _ = ctx.Deadline()
+	return nil, errors.New("git update-ref: cannot lock")
+}
+
+func (r *recordsCtx) Run(ctx context.Context, dir string, env []string, args ...string) ([]byte, error) {
+	if !r.txDeadline.IsZero() {
+		dl, _ := ctx.Deadline()
+		r.reread = append(r.reread, dl)
+		if r.failBase && slices.Contains(args, "rev-parse") {
+			return nil, errors.New("git rev-parse: injected")
+		}
+	}
+	return r.recGit.Run(ctx, dir, env, args...)
+}
+
+// The read after a failed transaction has its own bound, not what is left of
+// the transaction's 10 s.
+func TestDeleteMergedRereadHasItsOwnBound(t *testing.T) {
+	of := deleteRepo(t)
+	g := &recordsCtx{recGit: newRec(t)}
+	_, _ = DeleteMergedBoxBranches(context.Background(), g, of, "main", baseOf(t, of), wantOf(t, of, "m"), func([]BoxBranch) error { return nil })
+	if len(g.reread) == 0 {
+		t.Fatal("no read after the failed transaction")
+	}
+	for _, dl := range g.reread {
+		if dl.IsZero() || dl.Equal(g.txDeadline) || time.Until(dl) > deleteRereadTimeout || time.Until(dl) < deleteRereadTimeout-2*time.Second {
+			t.Fatalf("re-read deadline %v (transaction's %v): want about %v from now, its own", dl, g.txDeadline, deleteRereadTimeout)
+		}
+	}
+}
+
+// A base that cannot be read again after the failure is a failure, not "moved".
+func TestDeleteMergedUnreadableBaseAfterFailureIsNotMoved(t *testing.T) {
+	of := deleteRepo(t)
+	g := &recordsCtx{recGit: newRec(t), failBase: true}
+	_, err := DeleteMergedBoxBranches(context.Background(), g, of, "main", baseOf(t, of), wantOf(t, of, "m"), func([]BoxBranch) error { return nil })
+	if err == nil || errors.Is(err, ErrBranchesMoved) || errors.Is(err, ErrDeleteUnconfirmed) {
+		t.Fatalf("err = %v; want a plain failure", err)
 	}
 }
