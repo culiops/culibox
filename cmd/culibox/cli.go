@@ -12,6 +12,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/culiops/culibox/internal/selfupgrade"
 )
 
 // commit is stamped at build time: go build -ldflags "-X main.commit=<sha>".
@@ -21,6 +23,18 @@ var commit string
 // (scripts/version.sh): go build -ldflags "-X main.version=v0.1.0". Empty
 // when unstamped.
 var version string
+
+// channel is "release" only in binaries built by scripts/release/build.sh
+// (-X main.channel=release), and nothing else may set it. deploy-prod.sh and
+// setup.sh --from-source stamp a version too, so a version alone does not
+// prove a release build; TestChannelOnlyInReleaseBuild guards this.
+var channel string
+
+// releaseBuild reports whether this binary is a published release, the only
+// kind that may upgrade itself.
+func releaseBuild() bool {
+	return channel == "release" && selfupgrade.ValidTag(version)
+}
 
 // versionLine is what `culibox version` prints: the stamped release (dev when
 // unstamped) and the commit. The release smoke tests and the macOS verify
@@ -46,6 +60,7 @@ const usage = `usage:
   culibox store init|status|unlock|lock|passwd|list [-config <path>]   the encrypted value store
   culibox store set|rm [-config <path>] <id>           put a value (read from stdin, never argv) or delete one
   culibox service install|uninstall|status|restart [-config <path>]   run serve as a systemd --user service (Linux) or a LaunchAgent (macOS); loopback only, opt-in
+  culibox upgrade [-config <path>]                     install the newest CuliBox release (verified) and restart the service
   culibox version                                      print the version and commit
 
 Everything culibox writes, its config.json included, lives in one data root:
@@ -54,7 +69,7 @@ A ~/.local/share/agent-box from before the rename is moved there by serve, when 
 `
 
 type cliArgs struct {
-	Cmd        string // "serve" | "doctor" | "bug-report" | "init" | "box" | "clone" | "store" | "service" | "version"
+	Cmd        string // "serve" | "doctor" | "bug-report" | "init" | "box" | "clone" | "store" | "service" | "upgrade" | "version"
 	Sub        string // box: "setup" | "stop" | "status" | "share"; clone: "fetch"; store: "init" | "status" | ... | "list"; service: "install" | "uninstall" | "status" | "restart"
 	ID         string // store set|rm: the value id
 	ConfigPath string
@@ -114,7 +129,7 @@ func parseArgs(argv []string) (cliArgs, error) {
 	}
 	sub := ""
 	switch cmd {
-	case "serve", "doctor", "bug-report", "init":
+	case "serve", "doctor", "bug-report", "init", "upgrade":
 	case "version":
 		if len(argv) > 0 {
 			return cliArgs{}, errors.New("version takes no flags or arguments")
@@ -347,6 +362,10 @@ type shutdownSteps struct {
 	// StopImageCheck cancels the daily box image check and waits for it. It makes
 	// network calls only, so its order among the others does not matter.
 	StopImageCheck func()
+	// StopUpdateCheck cancels the daily release check and waits for it. It makes
+	// network calls only, so its order among the others does not matter. Nil when
+	// it does not run (not a release build, or update_check is off).
+	StopUpdateCheck func()
 	// StopGuardCheck cancels the periodic guard check and waits for it. It reads
 	// the host's files only, so its order among the others does not matter. Nil
 	// when it does not run (not Linux, or no containment).
@@ -359,6 +378,11 @@ type shutdownSteps struct {
 	// the broker is not running (no containment layer, or it could not listen).
 	StopBroker   func(context.Context)
 	ShutdownHTTP func(context.Context) error
+	// Stopping runs the moment the signal arrives, before BeginShutdown: it tells
+	// an upgrade's self-restart whether this stop is its own (an exec follows) or
+	// the user's (an install that finishes during the drain must not exec). Nil
+	// in tests that do not care.
+	Stopping func()
 }
 
 // awaitShutdown blocks until a signal arrives on stop, lets open egress
@@ -372,6 +396,9 @@ type shutdownSteps struct {
 // request is served once the console is draining.
 func awaitShutdown(stop <-chan os.Signal, s shutdownSteps, logf func(string, ...any)) {
 	sig := <-stop
+	if s.Stopping != nil {
+		s.Stopping()
+	}
 	if s.BeginShutdown != nil {
 		s.BeginShutdown()
 	}
@@ -402,6 +429,9 @@ func awaitShutdown(stop <-chan os.Signal, s shutdownSteps, logf func(string, ...
 	}
 	if s.StopImageCheck != nil {
 		s.StopImageCheck()
+	}
+	if s.StopUpdateCheck != nil {
+		s.StopUpdateCheck()
 	}
 	if s.StopGuardCheck != nil {
 		s.StopGuardCheck()

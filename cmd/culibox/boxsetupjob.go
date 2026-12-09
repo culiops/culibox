@@ -340,8 +340,13 @@ var errLogNotRegular = errors.New("not a regular file")
 // never through a symlink (O_NOFOLLOW), and only a regular file. O_NONBLOCK makes a
 // FIFO there fail with ENXIO instead of blocking Start, which holds the job lock; it
 // does nothing to a regular file, which is all the child gets.
-func openSetupLog(path string) (*os.File, error) {
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0o600)
+func openSetupLog(path string) (*os.File, error) { return openPrivateLog(path, os.O_TRUNC) }
+
+// openSetupLogAppend is openSetupLog that keeps what the file holds and appends.
+func openSetupLogAppend(path string) (*os.File, error) { return openPrivateLog(path, os.O_APPEND) }
+
+func openPrivateLog(path string, mode int) (*os.File, error) {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|mode|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0o600)
 	if err != nil {
 		if errors.Is(err, syscall.ELOOP) || errors.Is(err, syscall.ENXIO) { // a symlink; a FIFO nobody reads
 			return nil, errLogNotRegular

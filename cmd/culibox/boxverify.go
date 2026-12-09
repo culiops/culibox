@@ -201,3 +201,21 @@ func verifyBeforePin(ctx context.Context, ref string, baked bool, t imageTrust, 
 	fmt.Fprintln(w, failLine(err, baked, ref, t.current, time.Now()))
 	return false
 }
+
+// newReleaseVerifier is boxattest.NewRelease; a variable so a test can see the
+// arguments without a network.
+var newReleaseVerifier = boxattest.NewRelease
+
+// realReleaseProvenance checks that the release tarball with this digest
+// ("sha256:<hex>") is build provenance of this repository's release workflow at tag.
+// The Sigstore trust root is cached in <dataDir>/sigstore-tuf. The selfupgrade
+// installer wraps whatever this returns as a provenance failure.
+func realReleaseProvenance(ctx context.Context, tag, digest, dataDir string) error {
+	v, err := newReleaseVerifier(filepath.Join(dataDir, "sigstore-tuf"), provenanceClientTimeout, tag)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(ctx, provenanceTimeout)
+	defer cancel()
+	return v.VerifyDigest(ctx, digest)
+}

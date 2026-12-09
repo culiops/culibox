@@ -10,6 +10,7 @@ import (
 
 	"github.com/sigstore/sigstore-go/pkg/root"
 	"github.com/sigstore/sigstore-go/pkg/tuf"
+	"github.com/sigstore/sigstore-go/pkg/verify"
 	"github.com/theupdateframework/go-tuf/v2/metadata/fetcher"
 )
 
@@ -107,12 +108,28 @@ func (t tufTrust) fail(ctx context.Context, err error) *Error {
 // TUF mirror. A timeout of zero or less would let a stalled server hang the caller,
 // so New refuses it.
 func New(cacheDir string, timeout time.Duration) (*Verifier, error) {
-	if timeout <= 0 {
-		return nil, &Error{Kind: Unexpected, Err: errors.New("the provenance verifier needs a positive timeout")}
-	}
 	id, err := BoxImageIdentity()
 	if err != nil {
 		return nil, &Error{Kind: Unexpected, Err: fmt.Errorf("the box image identity is not valid: %q", err.Error())}
+	}
+	return newVerifier(cacheDir, timeout, id)
+}
+
+// NewRelease is New for a release tarball: the same client, options, API and trust
+// root, with ReleaseIdentity(tag), so VerifyDigest accepts only provenance signed by
+// release.yml at that tag. A tag that is not vMAJOR.MINOR.PATCH is refused.
+func NewRelease(cacheDir string, timeout time.Duration, tag string) (*Verifier, error) {
+	id, err := ReleaseIdentity(tag)
+	if err != nil {
+		return nil, &Error{Kind: Unexpected, Err: err}
+	}
+	return newVerifier(cacheDir, timeout, id)
+}
+
+// newVerifier is the Verifier for identity id, built the one way for every caller.
+func newVerifier(cacheDir string, timeout time.Duration, id verify.CertificateIdentity) (*Verifier, error) {
+	if timeout <= 0 {
+		return nil, &Error{Kind: Unexpected, Err: errors.New("the provenance verifier needs a positive timeout")}
 	}
 	client := &http.Client{Timeout: timeout}
 	return &Verifier{

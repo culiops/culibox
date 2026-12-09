@@ -128,6 +128,12 @@ if (cd "$tmp/o5" && sha256sum -c SHA256SUMS >/dev/null 2>&1); then pass "SHA256S
 run v1.2.3 "$tmp/o6" "$tmp/a5"
 if cmp -s "$tmp/o5/SHA256SUMS" "$tmp/o6/SHA256SUMS"; then pass "two runs give the same SHA256SUMS"; else fail "two runs differ"; fi
 
+# 5b. Every build carries the release channel marker (only this script may set it).
+: >"$GO_ARGV"
+run v1.2.3 "$tmp/o5b" "$tmp/a5"
+n=$(grep -cF -- "-X main.channel=release" "$GO_ARGV" || true)
+if [ "$n" = 4 ]; then pass "all four builds carry -X main.channel=release"; else fail "$n of 4 builds carry the channel marker"; fi
+
 # 6. The box image ref (#335): baked when given, validated before anything is written.
 ref=ghcr.io/culiops/culibox@sha256:$(printf 'a%.0s' $(seq 64))
 flag="-X github.com/culiops/culibox/docker/culibox.published=$ref"

@@ -17,6 +17,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"regexp"
 	"strings"
 
 	"github.com/sigstore/sigstore-go/pkg/bundle"
@@ -74,12 +75,39 @@ type Verifier struct {
 	options  []verify.VerifierOption
 }
 
+// releaseSANPrefix and the tag make a release tarball's certificate SAN: the
+// release workflow at the tag it ran for.
+const releaseSANPrefix = "https://github.com/culiops/culibox/.github/workflows/release.yml@refs/tags/"
+
+// releaseTagRE is a release tag: v, then three numbers without leading zeros. It
+// repeats selfupgrade.ValidTag's expression because this package does not import
+// selfupgrade; a SAN is built from a tag only after it matches.
+var releaseTagRE = regexp.MustCompile(`^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$`)
+
 // BoxImageIdentity is the signer a box image's provenance must come from: SAN
 // SignerWorkflow and issuer OIDCIssuer, both exact, with the extensions SourceRepo,
 // SourceRepoID, SourceOwnerID and RunnerHosted. sigstore-go's CompareExtensions
 // compares every field set here against the certificate's, so a missing one fails.
 func BoxImageIdentity() (verify.CertificateIdentity, error) {
-	san, err := verify.NewSANMatcher(SignerWorkflow, "")
+	return identityFor(SignerWorkflow)
+}
+
+// ReleaseIdentity is the signer a release tarball's provenance must come from: the
+// box image identity with the SAN
+// https://github.com/culiops/culibox/.github/workflows/release.yml@refs/tags/<tag>,
+// exact. The tag in the SAN ties the bytes to that version, so an older genuine
+// tarball cannot pass as a newer one. A tag that is not vMAJOR.MINOR.PATCH is an error.
+func ReleaseIdentity(tag string) (verify.CertificateIdentity, error) {
+	if !releaseTagRE.MatchString(tag) {
+		return verify.CertificateIdentity{}, errors.New("the release tag is not vMAJOR.MINOR.PATCH")
+	}
+	return identityFor(releaseSANPrefix + tag)
+}
+
+// identityFor is the identity of a certificate with the exact SAN san and everything
+// else the same for every culibox signer.
+func identityFor(sanValue string) (verify.CertificateIdentity, error) {
+	san, err := verify.NewSANMatcher(sanValue, "")
 	if err != nil {
 		return verify.CertificateIdentity{}, err
 	}
@@ -118,14 +146,21 @@ func (v *Verifier) Verify(ctx context.Context, ref string) error {
 	if !boximage.ValidPublished(ref) {
 		return &Error{Kind: Unexpected, Err: errors.New("the image is not " + boximage.PublishedRepo + "@sha256:<64 hex>")}
 	}
+	return v.VerifyDigest(ctx, strings.TrimPrefix(ref, boximage.PublishedRepo+"@"))
+}
+
+// VerifyDigest is Verify for a bare digest, "sha256:<64 hex>": nil when GitHub holds
+// an attestation of it that verifies against Trust's root and is build provenance
+// from v's identity. With NewRelease's Verifier the digest is a release tarball's.
+// A digest of any other shape is Unexpected, with no request sent.
+func (v *Verifier) VerifyDigest(ctx context.Context, digest string) error {
 	if v.Client == nil || v.Trust == nil || len(v.options) == 0 || !hasIdentity(v.identity) {
 		return &Error{Kind: Unexpected, Err: errors.New("the provenance verifier is not set up")}
 	}
-	digest := strings.TrimPrefix(ref, boximage.PublishedRepo+"@")
-	sum, err := hex.DecodeString(strings.TrimPrefix(digest, "sha256:"))
-	if err != nil {
-		return &Error{Kind: Unexpected, Err: errors.New("the image digest is not hex")}
+	if !digestRE.MatchString(digest) {
+		return &Error{Kind: Unexpected, Err: errors.New("the digest is not sha256:<64 hex>")}
 	}
+	sum, _ := hex.DecodeString(strings.TrimPrefix(digest, "sha256:")) // digestRE guarantees 64 hex digits
 	raw, err := fetchBundles(ctx, v.Client, v.API, digest)
 	if err != nil {
 		return err

@@ -95,6 +95,16 @@ type Server struct {
 	// BoxSetup runs `culibox box setup` for POST /api/box-image/setup and
 	// reports the job on GET. nil (no box layer) → the route does not exist.
 	BoxSetup BoxSetupJobs
+	// Upgrade runs the in-process upgrade for POST /api/upgrade and reports the
+	// daily check and the job on GET. nil (not a release build) → no route.
+	Upgrade UpgradeJobs
+	// BoxedSessions counts the live boxed sessions (GET /api/upgrade). They keep
+	// running through an upgrade, but a box made by the older CuliBox lacks the new
+	// guard checks until it is recreated. nil → 0.
+	BoxedSessions func() int
+	// jobMu makes "is the other job busy? then start" atomic across box setup and
+	// the upgrade: a restart must not run under a box setup, nor the reverse.
+	jobMu sync.Mutex
 	// BoxUnavailableReason is a plain sentence for why BoxRuntime is empty
 	// because the containment layer failed to build ("Docker is not installed");
 	// empty when it did build. Published in /api/meta as
@@ -356,6 +366,9 @@ func (s *Server) Handler() http.Handler {
 	protected.HandleFunc("/api/config-state", s.handleConfigState)
 	if s.BoxSetup != nil {
 		protected.HandleFunc("/api/box-image/setup", s.handleBoxSetup)
+	}
+	if s.Upgrade != nil {
+		protected.HandleFunc("/api/upgrade", s.handleUpgrade)
 	}
 	protected.HandleFunc("/api/handback", s.API.handleHandback)
 	protected.HandleFunc("/api/handback/", s.API.handleHandback)

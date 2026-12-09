@@ -32,7 +32,7 @@ var digestRE = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
 // a leak can reach. api is the base URL. Every error is an *Error.
 func fetchBundles(ctx context.Context, c *http.Client, api, digest string) ([]json.RawMessage, error) {
 	if !digestRE.MatchString(digest) {
-		return nil, &Error{Kind: Unexpected, Err: errors.New("the image digest is not sha256:<64 hex>")}
+		return nil, &Error{Kind: Unexpected, Err: errors.New("the digest is not sha256:<64 hex>")}
 	}
 	u := api + "/repos/culiops/culibox/attestations/" + digest + "?per_page=100"
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)

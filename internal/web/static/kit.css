@@ -559,7 +559,7 @@
   .banner-acts { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); }
   /* The config banner's restart line (configbanner.js): "Restart: <command>", the command in the mono face. */
   .cfg-restart { color: var(--fg); overflow-wrap: anywhere; }
-  /* The box-image banner (imagebanner.js): the last output line while setup runs, a failure's error line and its terminal hint. */
+  /* The box-image banner (imagebanner.js, also the upgrade banner's error line .img-err): the last output line while setup runs, a failure's error line and its terminal hint. */
   .img-last, .img-err, .img-hint { overflow-wrap: anywhere; }
   .img-err { color: var(--fg); }
   .cfg-cmd { font-family: var(--font-mono); font-size: var(--t-xs); color: var(--fg); overflow-wrap: anywhere; }

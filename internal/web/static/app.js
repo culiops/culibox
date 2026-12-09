@@ -3922,6 +3922,8 @@ document.addEventListener("visibilitychange", () => {
 if (typeof diskBannerStart === "function") diskBannerStart();
 // The config banner (#389): config.json edited since this serve started, so a restart applies it (configbanner.js, 60 s poll of /api/config-state).
 if (typeof configBannerStart === "function") configBannerStart();
+// The upgrade banner: a newer release exists; Upgrade… installs it and the page reconnects (upgradebanner.js, /api/upgrade at load and every 30 min).
+if (typeof upgradeBannerStart === "function") upgradeBannerStart();
 // The box-image banner (#389): a newer box image exists; Set up box runs `culibox box setup` with its progress (imagebanner.js, /api/box-image at load and every 30 min).
 if (typeof imageBannerStart === "function") imageBannerStart();
 // The stopped-sessions banner (reboot session restore): Reopen all / End all, repainted from each sessions poll (stoppedbanner.js).
