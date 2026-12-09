@@ -115,6 +115,17 @@ type CameHomeBranch struct {
 	// HostFiles is what the branch's change holds that host tools run by
 	// themselves (#405); absent when the service could not be asked at all.
 	HostFiles *CameHomeHostFiles `json:"host_files,omitempty"`
+	// Edited is how many scripts the box only edited (#420); absent when there
+	// are none and the count could be made.
+	Edited *CameHomeEdited `json:"edited,omitempty"`
+}
+
+// CameHomeEdited is a came-home row's count of the scripts its box only edited.
+// Error is a sentence saying the count could not be made (Count is then 0 and
+// means nothing, never "none").
+type CameHomeEdited struct {
+	Count int    `json:"count"`
+	Error string `json:"error,omitempty"`
 }
 
 // CameHomeHostFiles is a came-home row's short list of the files a branch

@@ -243,3 +243,33 @@ func TestCloneReviewFileSaysWhereItWasRead(t *testing.T) {
 		t.Errorf("ShortCommit short = %q", got)
 	}
 }
+
+// Edited.Rows is [] on the wire, never null, whatever the service returned (#420).
+func TestCloneReviewViewEditedRowsNeverNull(t *testing.T) {
+	f := &fakeCloneReview{view: CloneReviewView{Profile: "cl", Branch: "b", Base: "main",
+		Edited: &CloneEdited{Count: 0, Error: "could not list the edited scripts: x"}}}
+	s := cloneReviewSrv(f)
+	_, body := crGet(s, "/api/clone-review", q("profile", "cl", "branch", "b"))
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(body), &raw); err != nil {
+		t.Fatal(err)
+	}
+	var ed map[string]json.RawMessage
+	if err := json.Unmarshal(raw["edited"], &ed); err != nil {
+		t.Fatalf("edited missing: %s", body)
+	}
+	if string(ed["rows"]) != "[]" || string(ed["count"]) != "0" || string(ed["error"]) != `"could not list the edited scripts: x"` {
+		t.Fatalf("edited shape: %s", raw["edited"])
+	}
+	// A good list keeps its rows; no edited block at all stays absent.
+	f.view = CloneReviewView{Edited: &CloneEdited{Rows: []string{"scripts/x.sh"}, Count: 1}}
+	_, body = crGet(s, "/api/clone-review", q("profile", "cl", "branch", "b"))
+	if !strings.Contains(body, `"edited":{"rows":["scripts/x.sh"],"count":1}`) {
+		t.Fatalf("rows: %s", body)
+	}
+	f.view = CloneReviewView{}
+	_, body = crGet(s, "/api/clone-review", q("profile", "cl", "branch", "b"))
+	if strings.Contains(body, `"edited"`) {
+		t.Fatalf("edited present with none read: %s", body)
+	}
+}

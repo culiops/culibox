@@ -94,6 +94,25 @@ func Classify(name string, mode fs.FileMode, head []byte) (classes []Class, deta
 	return classes, detail
 }
 
+// PlainScript reports whether a file is a plain exec-bit script: its mode is
+// exactly a regular 0o755 (so no setuid/setgid bit, no symlink, no other
+// permission bits) and Classify gives exactly [ClassScript], with no
+// extension mismatch and no set-id class.
+func PlainScript(name string, mode fs.FileMode, head []byte) bool {
+	if mode != 0o755 {
+		return false
+	}
+	classes, _ := Classify(name, mode, head)
+	return slices.Equal(classes, []Class{ClassScript})
+}
+
+// EditedScript reports whether a path that a base branch already has as a
+// plain script was only edited by the box: PlainScript holds for both the
+// base version and the box's version at the same path.
+func EditedScript(name string, baseMode fs.FileMode, baseHead []byte, newMode fs.FileMode, newHead []byte) bool {
+	return PlainScript(name, baseMode, baseHead) && PlainScript(name, newMode, newHead)
+}
+
 // executableKind names the ELF, Mach-O or PE kind in head, or "" if it is none.
 // Magic and header fields only; the debug/* NewFile readers seek past the head.
 func executableKind(head []byte) string {

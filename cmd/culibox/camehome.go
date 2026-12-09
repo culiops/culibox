@@ -23,7 +23,8 @@ import (
 const cameHomeMax = 50
 
 // cameHomeHostReserve is the time of a list request kept for the host-run
-// files of the waiting rows: the verdict wait never reaches into it.
+// files and the edited-script count of the waiting rows: the verdict wait never
+// reaches into it.
 const cameHomeHostReserve = 2 * time.Second
 
 // cameHomeMergedMax bounds the merged side of the list.
@@ -189,14 +190,18 @@ func (c *cameHome) Branches(ctx context.Context, profile string) (web.CameHomeVi
 	}
 
 	// The host-run files are listed for the waiting rows only.
-	names := make([]string, len(waiting))
-	for i, b := range waiting {
-		names[i] = b.Name
+	// Both read the base and tips this list was made at, the same commits the
+	// row's ahead count and verdict describe.
+	waitingTips := make(map[string]string, len(waiting))
+	for _, b := range waiting {
+		waitingTips[b.Name] = b.Tip
 	}
-	hostFiles := c.review.forBranches(ctx, g, cl.Of, names)
+	hostFiles := c.review.forBranches(ctx, g, cl.Of, res.BaseSha, waitingTips)
+	edited := c.review.editedForBranches(ctx, g, cl.Of, res.BaseSha, waitingTips)
 	for _, b := range waiting {
 		row := web.CameHomeBranch{
 			HostFiles: hostFiles[b.Name],
+			Edited:    edited[b.Name],
 			Branch:    b.Name,
 			Ahead:     b.Ahead,
 			Review:    "git -C " + of + " log -p " + shellQuote(res.Base+"..box/"+b.Name),

@@ -196,6 +196,9 @@ func settingsParts(r rawRow) []Part {
 			return p
 		}
 	}
+	if r.a == handbackReviewedAction && (r.b == "clone" || r.b == "in-place") {
+		return compact(txt("Marked reviewed: " + r.e))
+	}
 	if r.b == cloneKind && (r.a == cloneDeleteAction || r.a == cloneDeleteFailedAction) {
 		if p := cloneDeleteParts(r); p != nil {
 			return p
@@ -226,6 +229,10 @@ const (
 	sessionKind        = "session"
 	hostOwnLoginAction = "host_own_login"
 	spawnEnvAction     = "spawn_env"
+	// handbackReviewedAction is the row Mark reviewed writes (#420); its kind
+	// is the record's ("clone" or "in-place") and its detail holds counts, class
+	// words and a branch or workspace path, no secret.
+	handbackReviewedAction = "handback_reviewed"
 )
 
 // cloneKind and the two actions of the Came home page's delete of merged box/*

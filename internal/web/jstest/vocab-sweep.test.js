@@ -218,11 +218,13 @@ test("every ALLOW entry still matches something (no stale entries) and carries a
 });
 
 // R10: the Host lock is "Never run on Host" wherever a person reads it, never "box only" or "never on Host". The literals below use
-// "box only" in another sense ("inside the box only", "notes a box only reads", and "box-only options": what a Host save would drop).
+// "box only" in another sense ("inside the box only", "notes a box only reads", "a box only changed": the scripts a box edited but did not
+// add, #420, and "box-only options": what a Host save would drop).
 const BOX_ONLY_OK = [
   ["terminal-tab.js", "inside the box only"],
   ["vmfolders.js", "a box only reads"],
   ["profileform.js", "box-only options"],
+  ["handbackmodel.js", "the box only changed"],
 ];
 test("the Host lock reads Never run on Host: no static text says 'box only' or 'never on Host'", () => {
   const all = [];

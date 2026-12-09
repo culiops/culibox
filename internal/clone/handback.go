@@ -34,6 +34,10 @@ const (
 	symlinkTooLong  = "symlink target longer than 4 KiB"
 )
 
+// listBatchMax is the size up to which the live list reads a blob whole through the shared cat-file --batch;
+// a larger one is read by its own cat-file that stops after the head.
+const listBatchMax = 256 << 10
+
 // blobIDRE is a full object id: SHA-1 (40) or SHA-256 (64) hex.
 var blobIDRE = regexp.MustCompile(`^(?:[0-9a-f]{40}|[0-9a-f]{64})$`)
 
@@ -49,6 +53,7 @@ type branchEntry struct {
 	path string
 	id   string
 	mode fs.FileMode // 0o644, 0o755 or fs.ModeSymlink
+	cut  bool        // path is the last maxStoredPath bytes of a longer one: not the real path, never looked up in the base
 }
 
 // blobInfo is what the scan knows about one blob. Its head (the first bytes) is
@@ -115,6 +120,18 @@ func InspectBranch(ctx context.Context, g Git, of, base, ref string, lim handbac
 	s := &branchScan{ctx: ctx, sg: sg, of: of, lim: lim, blobs: map[string]*blobInfo{}, hashLeft: lim.HashTotal,
 		flags: handback.NewFlagSet(lim.MaxFlags)}
 	s.run(base, ref)
+	// Held-back scripts are judged against the base tip once, after every blob
+	// is classified. Any doubt (a failed lookup, no time left) offers them all.
+	// A scan that was cut for any reason holds nothing back, so what it stops
+	// flagging is always what the live list shows (which errors on a cut).
+	edited, rest := []string(nil), s.held
+	if len(s.reasons) == 0 {
+		edited, rest, _ = s.settleHeld(base)
+	}
+	for _, h := range rest {
+		s.flags.Offer(s.flagOfHeld(h), nil)
+	}
+	rep.Edited = edited
 	rep.Inspected = s.inspected
 	rep.Flags = s.flags.Sorted()
 	if d := s.flags.Dropped(); d > 0 {
@@ -143,11 +160,54 @@ type branchScan struct {
 	inspected  int
 	unreadable int
 	longPaths  int
+
+	// held is a flag for a script the box only may have edited (see heldCandidate),
+	// kept aside until the base lookup says whether the base tip has it.
+	held []heldFlag
+	// listOnly is the live list (ListEditedScripts): only 0o755 entries the base has are read and nothing is flagged.
+	listOnly bool
+	// baseTree is the live list's base lookup (path -> blob id of a 100755 blob), made before the heads are read.
+	baseTree map[string]string
+}
+
+// heldFlag is a held-back entry: its index in entries, and what the flag it
+// would have raised needs from the blob read (the entry itself has the rest).
+type heldFlag struct {
+	i      int
+	detail string
+	sum    string
+	note   string
+}
+
+// flagOfHeld is the flag the entry would have raised: a held entry is always exactly [exec-script].
+func (s *branchScan) flagOfHeld(h heldFlag) handback.Flag {
+	fl := handback.Flag{Path: handback.SanitizePath(s.entries[h.i].path), Classes: []handback.Class{handback.ClassScript},
+		Detail: handback.SanitizePath(h.detail), SHA256: h.sum}
+	if h.sum == "" {
+		fl.HashNote = h.note
+	}
+	return fl
+}
+
+// heldCandidate reports whether e is a script the base tip may already have:
+// handback.PlainScript on the box's version (mode exactly 0o755, classified
+// exactly [exec-script]) and a path that is the real one (a cut path is a
+// guess, so it is always a flag). Everything that is not a candidate is
+// flagged as before.
+func heldCandidate(e branchEntry, head []byte) bool {
+	return !e.cut && handback.PlainScript(path.Base(e.path), e.mode, head)
 }
 
 // stream runs one hardened host git in of, handing stdout to w.
 func (s *branchScan) stream(stdin io.Reader, w io.Writer, args ...string) error {
-	err := s.sg.Stream(s.ctx, s.of, noReplaceEnv(), stdin, w, hardened(args...)...)
+	return streamGit(s.ctx, s.sg, s.of, stdin, w, args...)
+}
+
+// streamGit runs one hardened host git in of with no replace refs, handing
+// stdout to w. It returns errStop as is, ctx's error when ctx is done, and
+// otherwise git's own error cut and sanitized.
+func streamGit(ctx context.Context, sg StreamGit, of string, stdin io.Reader, w io.Writer, args ...string) error {
+	err := sg.Stream(ctx, of, noReplaceEnv(), stdin, w, hardened(args...)...)
 	if err == nil || errors.Is(err, errStop) {
 		return err
 	}
@@ -157,8 +217,8 @@ func (s *branchScan) stream(stdin io.Reader, w io.Writer, args ...string) error 
 		// InspectBranch's recover on this goroutine, which reports the scan as stopped.
 		panic(err)
 	}
-	if s.ctx.Err() != nil {
-		return s.ctx.Err()
+	if ctx.Err() != nil {
+		return ctx.Err()
 	}
 	// git's own text can name refs and paths a box wrote.
 	return errors.New(sanitizeN(err.Error(), maxLongErr))
@@ -188,6 +248,12 @@ func (s *branchScan) run(base, ref string) {
 	// half-way through a long log must not erase what it had already said.
 	if s.longPaths > 0 {
 		s.reasons = append(s.reasons, fmt.Sprintf("%d paths longer than 1 MiB were not inspected", s.longPaths))
+	}
+	if s.listOnly {
+		s.keepEntries(func(e branchEntry) bool { return e.mode == 0o755 })
+		if !s.keepInBase(base) {
+			return
+		}
 	}
 	if len(s.entries) == 0 {
 		return
@@ -286,7 +352,8 @@ func (s *branchScan) collect(base, ref string) error {
 			return nil
 		}
 		p := storedPath(tok)
-		key := p + "\x00" + m.id + "\x00" + strconv.Itoa(int(m.mode))
+		cut := len(tok) > maxStoredPath
+		key := p + "\x00" + m.id + "\x00" + strconv.Itoa(int(m.mode)) + "\x00" + strconv.FormatBool(cut)
 		if seen[key] {
 			return nil
 		}
@@ -299,17 +366,7 @@ func (s *branchScan) collect(base, ref string) error {
 			return errStop
 		}
 		seen[key] = true
-		s.entries = append(s.entries, branchEntry{path: p, id: m.id, mode: m.mode})
-		bi := s.blobs[m.id]
-		if bi == nil {
-			bi = &blobInfo{linkOnly: true}
-			s.blobs[m.id] = bi
-			s.order = append(s.order, m.id)
-		}
-		bi.uses = append(bi.uses, len(s.entries)-1)
-		if m.mode != fs.ModeSymlink {
-			bi.linkOnly = false
-		}
+		s.add(branchEntry{path: p, id: m.id, mode: m.mode, cut: cut})
 		return nil
 	}}
 	err := s.stream(nil, split, "log", "--root", "--no-show-signature", "--no-ext-diff", "--no-textconv", "--no-renames", "--format=", "--raw", "-r",
@@ -327,6 +384,33 @@ func (s *branchScan) collect(base, ref string) error {
 		err = split.close()
 	}
 	return err
+}
+
+// add records one entry and the use it makes of its blob.
+func (s *branchScan) add(e branchEntry) {
+	s.entries = append(s.entries, e)
+	bi := s.blobs[e.id]
+	if bi == nil {
+		bi = &blobInfo{linkOnly: true}
+		s.blobs[e.id] = bi
+		s.order = append(s.order, e.id)
+	}
+	bi.uses = append(bi.uses, len(s.entries)-1)
+	if e.mode != fs.ModeSymlink {
+		bi.linkOnly = false
+	}
+}
+
+// keepEntries drops every entry keep says no to (and the blobs only they
+// used), so the live list reads no more than the heads it needs.
+func (s *branchScan) keepEntries(keep func(branchEntry) bool) {
+	old := s.entries
+	s.entries, s.blobs, s.order = nil, map[string]*blobInfo{}, nil
+	for _, e := range old {
+		if keep(e) {
+			s.add(e)
+		}
+	}
 }
 
 // sizes asks, in one cat-file --batch-check, how big every blob is.
@@ -363,6 +447,8 @@ func (s *branchScan) readBlobs() {
 		case bi.size == 0:
 			sum := sha256.Sum256(nil)
 			s.done(bi, nil, hex.EncodeToString(sum[:]))
+		case s.listOnly && bi.size > listBatchMax:
+			big = append(big, id) // only the head is wanted: one cat-file that stops after it, not the whole blob
 		case bi.size > s.lim.HashPerFile:
 			if !bi.linkOnly {
 				bi.note = handback.NoteTooLarge
@@ -475,6 +561,13 @@ func (s *branchScan) done(bi *blobInfo, head []byte, sum string) {
 		}
 		classes, detail := handback.Classify(path.Base(e.path), e.mode, head)
 		if len(classes) == 0 {
+			continue
+		}
+		if heldCandidate(e, head) {
+			s.held = append(s.held, heldFlag{i: i, detail: detail, sum: sum, note: bi.note})
+			continue
+		}
+		if s.listOnly {
 			continue
 		}
 		fl := handback.Flag{Path: handback.SanitizePath(e.path), Classes: classes, Detail: handback.SanitizePath(detail), SHA256: sum}
