@@ -196,6 +196,9 @@ func settingsParts(r rawRow) []Part {
 			return p
 		}
 	}
+	if r.a == handbackReviewedAction && (r.b == "clone" || r.b == "in-place") {
+		return compact(txt("Marked reviewed: " + r.e))
+	}
 	kind, action := words(r.b), words(r.a)
 	if r.c == "" {
 		return compact(txt(joinNonEmpty(kind, action)))
@@ -221,6 +224,10 @@ const (
 	sessionKind        = "session"
 	hostOwnLoginAction = "host_own_login"
 	spawnEnvAction     = "spawn_env"
+	// handbackReviewedAction is the row Mark reviewed writes (#420); its kind
+	// is the record's ("clone" or "in-place") and its detail holds counts, class
+	// words and a branch or workspace path, no secret.
+	handbackReviewedAction = "handback_reviewed"
 )
 
 // spawnEnvParts: "Session <id> got env A, B and secrets C, D (Host)", with

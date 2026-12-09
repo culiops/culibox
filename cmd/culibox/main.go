@@ -775,7 +775,7 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 	// The hand-back store the hooks write, as the profile rows' flag count and the /api/handback endpoints read it (#346), and
 	// the came-home review (#405). Built here, before Reconcile: that reattaches sessions and arms their exit returns, which list
 	// the host-run files through h.hostRun, so it must be set by then.
-	flagged := newFlaggedView(hb.store)
+	flagged := newFlaggedView(hb.store, storeAudit.RecordCred) // Mark reviewed is audited, and refused when the row cannot be written (#420)
 	var ch *cameHome
 	if h != nil {
 		ch = newCameHome(h, flagged)

@@ -649,3 +649,34 @@ func TestDescribeSpawnEnvEscapedSessionID(t *testing.T) {
 		t.Fatalf("parts %+v: want the decoded session id as one identifier", ev.Parts)
 	}
 }
+
+func TestDescribeHandbackReviewed(t *testing.T) {
+	s := newSeeder(t)
+	for i, row := range [][4]string{
+		{"clone", "web", "4 flags exec-script=3 archive=1 box/x", "x"},
+		{"in-place", "bearer", "0 flags /home/u/ws", "y"},
+	} {
+		if _, err := s.raw.Exec(`INSERT INTO cred_audit (ts, action, kind, name, actor, detail) VALUES (?, 'handback_reviewed', ?, ?, ?, ?)`,
+			1_800_000_001+i, row[0], row[3], row[1], row[2]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p, err := s.open().Query(Query{From: 1_800_000_000, To: 1_800_000_010, Limit: 10})
+	if err != nil || len(p.Events) != 2 {
+		t.Fatalf("%+v %v", p, err)
+	}
+	want := []struct{ what, actor string }{
+		{"Marked reviewed: 0 flags /home/u/ws", "API token"},
+		{"Marked reviewed: 4 flags exec-script=3 archive=1 box/x", "you"},
+	}
+	for i, w := range want {
+		e := p.Events[i]
+		if e.What != w.what || e.Actor != w.actor || e.Kind != KindSettings {
+			t.Errorf("event %d = %q by %q kind %q, want %q by %q", i, e.What, e.Actor, e.Kind, w.what, w.actor)
+		}
+	}
+	// Another kind with the same action keeps the generic line.
+	if got := describe(rawRow{src: srcCred, a: "handback_reviewed", b: "token", c: "n", e: "secret-ish"}); strings.HasPrefix(got.What, "Marked reviewed") {
+		t.Errorf("only clone and in-place rows get the sentence: %q", got.What)
+	}
+}

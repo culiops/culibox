@@ -127,7 +127,7 @@ func newReviewFix(t *testing.T, r *reviewRepo) *reviewFix {
 	f := &reviewFix{r: r, git: &argLog{ExecGit: clone.ExecGit{Bin: r.bin}},
 		store: handback.Store{Dir: filepath.Join(t.TempDir(), "handback")}}
 	h.env.Git = f.git
-	ch := newCameHome(h, newFlaggedView(f.store))
+	ch := newCameHome(h, newFlaggedView(f.store, nil))
 	f.c = ch.review
 	return f
 }
@@ -426,7 +426,7 @@ func TestCameHomeBranchesCarryHostFiles(t *testing.T) {
 	r.boxBranch("none", map[string]string{"src/x.go": "package x\n"})
 	f := newReviewFix(t, r)
 	h := f.c.hooks
-	ch := newCameHome(h, newFlaggedView(f.store))
+	ch := newCameHome(h, newFlaggedView(f.store, nil))
 	v, err := ch.Branches(context.Background(), "cl")
 	if err != nil || v.Error != "" {
 		t.Fatalf("%v %q", err, v.Error)
@@ -452,7 +452,7 @@ func TestCameHomeBranchesHostFilesErrorIsASentence(t *testing.T) {
 	f.c.list = func(_ context.Context, _ clone.Git, _, _, base, ref string, _ clone.HostFileLimits) clone.HostFiles {
 		return clone.HostFiles{Rows: []clone.HostFile{}, Error: "cannot list the files host tools run: .mcp.json is not readable"}
 	}
-	ch := newCameHome(f.c.hooks, newFlaggedView(f.store))
+	ch := newCameHome(f.c.hooks, newFlaggedView(f.store, nil))
 	ch.review = f.c
 	v, err := ch.Branches(context.Background(), "cl")
 	if err != nil || len(v.Branches) != 1 {

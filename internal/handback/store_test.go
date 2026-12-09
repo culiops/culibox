@@ -10,6 +10,7 @@ import (
 	"reflect"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -18,6 +19,9 @@ func newStore(t *testing.T) Store {
 	t.Helper()
 	return Store{Dir: filepath.Join(t.TempDir(), "handback")}
 }
+
+// okAudit is an audit callback that always succeeds.
+func okAudit(Record) error { return nil }
 
 func fl(path string, c Class) Flag {
 	return Flag{Path: path, Classes: []Class{c}, Detail: "d " + path}
@@ -165,7 +169,7 @@ func TestStoreReviewedClearsKeepsLastScan(t *testing.T) {
 	if p, err := s.Pending(); err != nil || len(p) != 1 {
 		t.Fatalf("pending = %v %v", p, err)
 	}
-	if err := s.Reviewed(rec.ID, rec.Revision); err != nil {
+	if err := s.Reviewed(rec.ID, rec.Revision, okAudit); err != nil {
 		t.Fatal(err)
 	}
 	if p, err := s.Pending(); err != nil || len(p) != 0 {
@@ -185,7 +189,7 @@ func TestStoreReviewedClearsKeepsLastScan(t *testing.T) {
 func TestStoreReviewedRejectsBadID(t *testing.T) {
 	s := newStore(t)
 	for _, id := range []string{"../x", "", "abc", strings.Repeat("g", 32), strings.Repeat("A", 32), strings.Repeat("a", 33), "../" + strings.Repeat("a", 29)} {
-		if err := s.Reviewed(id, 1); !errors.Is(err, ErrInvalidID) {
+		if err := s.Reviewed(id, 1, okAudit); !errors.Is(err, ErrInvalidID) {
 			t.Errorf("Reviewed(%q) = %v, want ErrInvalidID", id, err)
 		}
 	}
@@ -193,7 +197,7 @@ func TestStoreReviewedRejectsBadID(t *testing.T) {
 
 func TestStoreReviewedUnknownIDIsNotFound(t *testing.T) {
 	s := newStore(t)
-	err := s.Reviewed(RecordID("unknown"), 1)
+	err := s.Reviewed(RecordID("unknown"), 1, okAudit)
 	if !errors.Is(err, ErrNotFound) || !errors.Is(err, fs.ErrNotExist) || errors.Is(err, ErrInvalidID) {
 		t.Fatalf("Reviewed of a valid absent id = %v, want ErrNotFound (wrapping fs.ErrNotExist)", err)
 	}
@@ -201,7 +205,7 @@ func TestStoreReviewedUnknownIDIsNotFound(t *testing.T) {
 	if _, err := s.Merge(InPlaceKey("/w"), Record{Kind: "in-place"}, time.Unix(1, 0), Report{}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Reviewed(RecordID("unknown"), 1); !errors.Is(err, ErrNotFound) {
+	if err := s.Reviewed(RecordID("unknown"), 1, okAudit); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("got %v, want ErrNotFound", err)
 	}
 }
@@ -333,7 +337,7 @@ func TestStoreRefusesBadRecordFiles(t *testing.T) {
 			if _, _, err := s.LastScan(key); err == nil {
 				t.Error("LastScan: want error")
 			}
-			if err := s.Reviewed(id, 1); err == nil || errors.Is(err, ErrNotFound) {
+			if err := s.Reviewed(id, 1, okAudit); err == nil || errors.Is(err, ErrNotFound) {
 				t.Errorf("Reviewed: want a non-NotFound error, got %v", err)
 			}
 			if _, err := s.Pending(); err == nil {
@@ -561,7 +565,7 @@ func TestStorePendingKeepsAZeroFlagRecordWithATruncatedNote(t *testing.T) {
 	if err != nil || len(p) != 1 || p[0].ID != cut.ID || len(p[0].Flags) != 0 || p[0].Truncated == "" {
 		t.Fatalf("Pending = %+v %v, want only the cut-short record", p, err)
 	}
-	if err := s.Reviewed(cut.ID, cut.Revision); err != nil {
+	if err := s.Reviewed(cut.ID, cut.Revision, okAudit); err != nil {
 		t.Fatal(err)
 	}
 	if p, err := s.Pending(); err != nil || len(p) != 0 {
@@ -571,7 +575,7 @@ func TestStorePendingKeepsAZeroFlagRecordWithATruncatedNote(t *testing.T) {
 
 func reviewOf(t *testing.T, s Store, rec Record) {
 	t.Helper()
-	if err := s.Reviewed(rec.ID, rec.Revision); err != nil {
+	if err := s.Reviewed(rec.ID, rec.Revision, okAudit); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -713,10 +717,10 @@ func TestStoreRevisionNeverRepeatsAfterAReplacedRecord(t *testing.T) {
 	if err := json.Unmarshal(raw, &viaFloat); err != nil || int64(viaFloat.Revision) != again.Revision {
 		t.Fatalf("revision %d came back as %v through a float64: %v", again.Revision, viaFloat.Revision, err)
 	}
-	if err := s.Reviewed(rec.ID, rec.Revision); !errors.Is(err, ErrChanged) {
+	if err := s.Reviewed(rec.ID, rec.Revision, okAudit); !errors.Is(err, ErrChanged) {
 		t.Fatalf("a page holding the old revision: %v, want ErrChanged", err)
 	}
-	if err := s.Reviewed(rec.ID, again.Revision); err != nil {
+	if err := s.Reviewed(rec.ID, again.Revision, okAudit); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -892,20 +896,20 @@ func TestStoreReviewedErrChanged(t *testing.T) {
 	if !again.LastScan.Equal(rec.LastScan) || again.Revision <= rec.Revision {
 		t.Fatalf("LastScan %v -> %v, revision %d -> %d: want the same LastScan and a higher revision", rec.LastScan, again.LastScan, rec.Revision, again.Revision)
 	}
-	if err := s.Reviewed(rec.ID, rec.Revision); !errors.Is(err, ErrChanged) {
+	if err := s.Reviewed(rec.ID, rec.Revision, okAudit); !errors.Is(err, ErrChanged) {
 		t.Fatalf("Reviewed with a stale revision = %v, want ErrChanged", err)
 	}
-	if err := s.Reviewed(rec.ID, 0); !errors.Is(err, ErrChanged) {
+	if err := s.Reviewed(rec.ID, 0, okAudit); !errors.Is(err, ErrChanged) {
 		t.Fatalf("Reviewed with revision 0 = %v, want ErrChanged", err)
 	}
 	if p, err := s.Pending(); err != nil || len(p) != 1 || len(p[0].Flags) != 2 {
 		t.Fatalf("a refused review must leave the flags: %+v %v", p, err)
 	}
-	if err := s.Reviewed(rec.ID, again.Revision); err != nil {
+	if err := s.Reviewed(rec.ID, again.Revision, okAudit); err != nil {
 		t.Fatal(err)
 	}
 	// Reviewing bumps it too: a second tab holding the old revision is refused.
-	if err := s.Reviewed(rec.ID, again.Revision); !errors.Is(err, ErrChanged) {
+	if err := s.Reviewed(rec.ID, again.Revision, okAudit); !errors.Is(err, ErrChanged) {
 		t.Fatalf("a second Reviewed with the same revision = %v, want ErrChanged", err)
 	}
 }
@@ -959,5 +963,107 @@ func TestStoreLastScanInfo(t *testing.T) {
 	// An unknown kind on disk is not trusted.
 	if c := cleanRecord(Record{LastScanKind: "bogus\x00"}, "x"); c.LastScanKind != "" {
 		t.Fatalf("kind = %q", c.LastScanKind)
+	}
+}
+
+func reviewedFixture(t *testing.T, s Store, rep Report) Record {
+	t.Helper()
+	rec, err := s.Merge(CloneKey("/repo", "box/x"), Record{Kind: KindClone, CloneOf: "/repo", Branch: "box/x"}, time.Unix(1000, 0).UTC(), rep)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return rec
+}
+
+func TestStoreReviewedCallsAuditUnderLockBeforeWrite(t *testing.T) {
+	s := newStore(t)
+	rec := reviewedFixture(t, s, Report{Flags: []Flag{fl("a", ClassArchive), fl("b", ClassScript)}})
+	var seen []Record
+	err := s.Reviewed(rec.ID, rec.Revision, func(r Record) error {
+		seen = append(seen, r)
+		// Under the lock: a second locker would block, so take it non-blocking.
+		lf, oerr := os.OpenFile(filepath.Join(s.Dir, ".lock"), os.O_RDWR, 0)
+		if oerr != nil {
+			t.Fatal(oerr)
+		}
+		if lerr := syscall.Flock(int(lf.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); lerr == nil {
+			t.Error("audit ran without the store lock")
+		}
+		lf.Close()
+		// Before the write: the file still holds the flags.
+		if disk, err := s.Pending(); err != nil || len(disk) != 1 || len(disk[0].Flags) != 2 {
+			t.Errorf("record already written when audit ran: %+v %v", disk, err)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(seen) != 1 || len(seen[0].Flags) != 2 || seen[0].ID != rec.ID {
+		t.Fatalf("audit saw %+v, want the record with its two flags", seen)
+	}
+	if got, _ := s.Pending(); len(got) != 0 {
+		t.Fatalf("flags not cleared after a good row: %+v", got)
+	}
+}
+
+func TestStoreReviewedAuditErrorKeepsFlags(t *testing.T) {
+	s := newStore(t)
+	rec := reviewedFixture(t, s, Report{Flags: []Flag{fl("a", ClassArchive)}})
+	err := s.Reviewed(rec.ID, rec.Revision, func(Record) error { return errors.New("disk full") })
+	if !errors.Is(err, ErrReviewNotRecorded) || !strings.Contains(err.Error(), "disk full") {
+		t.Fatalf("err = %v, want ErrReviewNotRecorded carrying the cause", err)
+	}
+	got, _ := s.Pending()
+	if len(got) != 1 || len(got[0].Flags) != 1 || got[0].Revision != rec.Revision || len(got[0].ReviewedFP) != 0 {
+		t.Fatalf("record changed by a refused review: %+v", got)
+	}
+}
+
+func TestStoreReviewedNilAuditRefuses(t *testing.T) {
+	s := newStore(t)
+	rec := reviewedFixture(t, s, Report{Flags: []Flag{fl("a", ClassArchive)}})
+	if err := s.Reviewed(rec.ID, rec.Revision, nil); !errors.Is(err, ErrReviewNotRecorded) {
+		t.Fatalf("err = %v, want ErrReviewNotRecorded", err)
+	}
+	if got, _ := s.Pending(); len(got) != 1 {
+		t.Fatalf("flags did not stay: %+v", got)
+	}
+}
+
+func TestStoreReviewedRevisionMismatchNeverAudits(t *testing.T) {
+	s := newStore(t)
+	rec := reviewedFixture(t, s, Report{Flags: []Flag{fl("a", ClassArchive)}})
+	called := false
+	err := s.Reviewed(rec.ID, rec.Revision+5, func(Record) error { called = true; return nil })
+	if !errors.Is(err, ErrChanged) || called {
+		t.Fatalf("err = %v, audit called = %v; a stale revision must be ErrChanged with no row", err, called)
+	}
+	called = false
+	if err := s.Reviewed(RecordID("unknown"), 1, func(Record) error { called = true; return nil }); !errors.Is(err, ErrNotFound) || called {
+		t.Fatalf("unknown id: err = %v, audit called = %v", err, called)
+	}
+}
+
+func TestStoreReviewedNoteOnlyRecordAudits(t *testing.T) {
+	s := newStore(t)
+	rec := reviewedFixture(t, s, Report{Truncated: "cap hit"})
+	var seen []Record
+	if err := s.Reviewed(rec.ID, rec.Revision, func(r Record) error { seen = append(seen, r); return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if len(seen) != 1 || len(seen[0].Flags) != 0 || seen[0].Truncated != "cap hit" {
+		t.Fatalf("audit saw %+v, want the note-only record", seen)
+	}
+	if got, _ := s.Pending(); len(got) != 0 {
+		t.Fatalf("note not cleared: %+v", got)
+	}
+	// And a note-only record is refused the same way when the row fails.
+	rec = reviewedFixture(t, s, Report{Truncated: "again"})
+	if err := s.Reviewed(rec.ID, rec.Revision, func(Record) error { return errors.New("x") }); !errors.Is(err, ErrReviewNotRecorded) {
+		t.Fatalf("err = %v", err)
+	}
+	if got, _ := s.Pending(); len(got) != 1 || got[0].Truncated == "" {
+		t.Fatalf("note did not stay: %+v", got)
 	}
 }

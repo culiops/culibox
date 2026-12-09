@@ -56,7 +56,7 @@ func newCameHomeFix(t *testing.T, of string) *cameHomeFix {
 		f.order = append(f.order, "audit")
 		return nil
 	}
-	f.c = newCameHome(h, newFlaggedView(handback.Store{Dir: filepath.Join(t.TempDir(), "handback")}))
+	f.c = newCameHome(h, newFlaggedView(handback.Store{Dir: filepath.Join(t.TempDir(), "handback")}, nil))
 	f.c.list = func(context.Context, clone.Git, string, int) (clone.BoxBranchList, error) {
 		f.mu.Lock()
 		defer f.mu.Unlock()

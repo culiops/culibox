@@ -157,6 +157,21 @@ test("Mark reviewed refused with 409 refreshes the list and says what happened",
   assert.deepStrictEqual(JSON.parse(pg.log.bodies[i]), { revision: 4 });
 });
 
+test("Mark reviewed refused with 500 keeps the section and shows the sentence", async () => {
+  const pg = page();
+  pg.state.records = [REC({ revision: 3, flags: [flag("x", ["archive"])] })];
+  await pg.ctx.openHandback();
+  pg.state.fail = { when: (p, o) => o && o.method === "POST", err: Object.assign(new Error("Could not record the review, so the flags stay."), { status: 500 }) };
+  const btn = pg.byId["hb-body"].querySelector(".hb-reviewed");
+  pg.log.profiles = 0;
+  btn.onclick();
+  await tick(); await tick(); await tick();
+  assert.deepStrictEqual(pg.log.errors.at(-1), ["handback-modal", "Could not mark this reviewed: Could not record the review, so the flags stay."]);
+  assert.strictEqual(pg.byId["hb-body"].querySelectorAll(".hb-rec").length, 1, "the section stays: nothing was cleared");
+  assert.strictEqual(btn.disabled, false, "the user can try again");
+  assert.strictEqual(pg.log.profiles, 0, "the profile badges are not refreshed as if it had worked");
+});
+
 test("a 409 whose reload fails re-enables Mark reviewed and shows the error", async () => {
   const pg = page();
   pg.state.records = [REC({ revision: 3, flags: [flag("x", ["archive"])] })];
