@@ -8,7 +8,7 @@ const {
   templateForm, fromTemplateBody, valueFieldCleared, credUniqueName, credKeep, credState, credErrText,
   tokenEditBody, appBody, storeCreateCheck, valueIdsText, CRED_SECRET_KEYS, ghKeyID, awsSSOTimedOut, credTemplateSuffixes,
   credTableRows, credTableHead, awsRolesShown, awsAgentRolePick, awsRolesNote, AWS_AGENT_ROLE_DOC,
-  awsIsWriteRole, awsWriteRolePick, awsSignerOf, awsAgentRoleCommand, CRED_TRUST_HELP, awsTrustRequest,
+  awsIsWriteRole, awsWriteRolePick, awsSignerOf, awsAgentRoleCommand, CRED_TRUST_HELP, awsTrustRequest, awsSignerPrincipal,
   awsGateView, awsGateBoxEmpty, awsModeText, awsAckBody, awsHoursFromExpiry, awsDataReadName, awsRowStateFor,
   GH_ROUTE_CHOICES, GH_PAT_SUGGESTION, ghPatValueWarning, GH_APP_HELP, credDeleteText, credColumnCount,
   credTablesAt, AWS_REGIONS, awsRegionSuggest, awsProfileSuggest, credGroupIcon,
@@ -786,20 +786,55 @@ test("awsCheckView: Trust missing names the permission set and the principal; wi
 });
 
 const TRUST_ROLE = "arn:aws:iam::210987654321:role/agentbox-agent";
-const TRUST_SIGNER_ARN = "arn:aws:sts::111122223333:assumed-role/AWSReservedSSO_Dev_0123abcd/ana";
+const TRUST_SIGNER_ARN = "arn:aws:sts::111122223333:assumed-role/AWSReservedSSO_Dev_0123456789abcdef/ana";
 const trustText = (who, role) => "Please let " + who + " assume\nthe role " + role + " for read-only use by CuliBox: its trust policy needs to allow sts:AssumeRole and\n" +
   "sts:SetSourceIdentity for that principal. CuliBox does not need write access through this role.";
 
 test("awsTrustRequest: the principal is the server's signer ARN, else the SSO pattern, else the profile", () => {
   const ask = { roleArn: TRUST_ROLE, profile: "corp" };
-  const a = awsCheckView({ assume: "denied", signer_arn: TRUST_SIGNER_ARN }, { account: "210987654321", permissionSet: "Dev", profile: "corp" }, ask);
-  assert.strictEqual(awsTrustRequest(a), trustText(TRUST_SIGNER_ARN, TRUST_ROLE), "signer_arn wins over the pattern");
+  const IAM_USER = "arn:aws:iam::111122223333:user/ops/ana";
+  const a = awsCheckView({ assume: "denied", signer_arn: IAM_USER }, { account: "210987654321", permissionSet: "Dev", profile: "corp" }, ask);
+  assert.strictEqual(awsTrustRequest(a), trustText(IAM_USER, TRUST_ROLE), "signer_arn wins over the pattern");
   const b = awsCheckView({ assume: "denied" }, { account: "210987654321", permissionSet: "Dev", profile: "corp" }, ask);
   assert.strictEqual(awsTrustRequest(b), trustText("arn:aws:iam::210987654321:role/aws-reserved/sso.amazonaws.com/*AWSReservedSSO_Dev_*", TRUST_ROLE));
   const c = awsCheckView({ assume: "denied" }, null, ask);
   assert.strictEqual(awsTrustRequest(c), trustText("the identity of AWS profile corp", TRUST_ROLE));
   assert.strictEqual(c.text, CRED_TRUST_HELP, "the phone keeps today's sentence");
   assert.strictEqual(c.request, awsTrustRequest(c), "the view carries the request");
+});
+
+test("awsSignerPrincipal: an IAM user or role ARN is used as it is", () => {
+  assert.strictEqual(awsSignerPrincipal("arn:aws:iam::111122223333:user/ops/ana", ""), "arn:aws:iam::111122223333:user/ops/ana");
+  assert.strictEqual(awsSignerPrincipal("arn:aws:iam::111122223333:role/ci/runner", "Dev"), "arn:aws:iam::111122223333:role/ci/runner");
+});
+
+test("awsSignerPrincipal: an SSO session becomes the permission-set pattern, the page's permission set first, else the one in the role name", () => {
+  const ssoSession = "arn:aws:sts::111122223333:assumed-role/AWSReservedSSO_Dev_0123456789abcdef/ana@example.com";
+  assert.strictEqual(awsSignerPrincipal(ssoSession, "Ops"), "arn:aws:iam::111122223333:role/aws-reserved/sso.amazonaws.com/*AWSReservedSSO_Ops_*");
+  assert.strictEqual(awsSignerPrincipal(ssoSession, ""), "arn:aws:iam::111122223333:role/aws-reserved/sso.amazonaws.com/*AWSReservedSSO_Dev_*");
+  assert.strictEqual(awsSignerPrincipal("arn:aws:sts::111122223333:assumed-role/AWSReservedSSO_Power_User_0123456789abcdef/xy", ""),
+    "arn:aws:iam::111122223333:role/aws-reserved/sso.amazonaws.com/*AWSReservedSSO_Power_User_*", "a permission-set name with an underscore keeps it");
+  assert.ok(!awsSignerPrincipal(ssoSession, "").includes("ana@example.com"), "the session name does not travel");
+});
+
+test("awsSignerPrincipal: any other assumed role names the role and account, its IAM ARN and the session", () => {
+  const s = "arn:aws:sts::111122223333:assumed-role/deploy/ci-42";
+  assert.strictEqual(awsSignerPrincipal(s, "Dev"), "the role deploy in account 111122223333 (its IAM ARN is arn:aws:iam::111122223333:role/deploy, plus its path if it has one; this session was " + s + ")");
+});
+
+test("awsSignerPrincipal: anything else gives nothing, so today's fallbacks apply", () => {
+  for (const a of ["", undefined, "arn:aws:iam::111122223333:root", "arn:aws:sts::111122223333:federated-user/x", "arn:aws:sts::1:assumed-role/r/s", "arn:aws:sts::111122223333:assumed-role/r", "arn:aws:iam::111122223333:group/g", "nonsense"]) {
+    assert.strictEqual(awsSignerPrincipal(a, "Dev"), "", String(a));
+  }
+  const ask = { roleArn: TRUST_ROLE, profile: "corp" };
+  const v = awsCheckView({ assume: "denied", signer_arn: "arn:aws:iam::111122223333:root" }, { account: "210987654321", permissionSet: "Dev" }, ask);
+  assert.ok(awsTrustRequest(v).includes("*AWSReservedSSO_Dev_*"), "the page's pattern is the fallback");
+});
+
+test("awsTrustRequest: a session ARN from the server reaches the request as the principal, in spec F's sentence", () => {
+  const ask = { roleArn: TRUST_ROLE, profile: "corp" };
+  const v = awsCheckView({ assume: "denied", signer_arn: TRUST_SIGNER_ARN }, null, ask);
+  assert.strictEqual(awsTrustRequest(v), trustText("arn:aws:iam::111122223333:role/aws-reserved/sso.amazonaws.com/*AWSReservedSSO_Dev_*", TRUST_ROLE));
 });
 
 test("awsTrustRequest: holds ARNs and a profile name only; anything else from the page or the server is left out", () => {

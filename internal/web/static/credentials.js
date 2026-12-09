@@ -867,12 +867,31 @@ function awsGateView(gate) {
 const AWS_PRINCIPAL_ARN_RE = /^arn:aws[a-z-]*:(iam|sts)::[0-9]{12}:[A-Za-z0-9+=,.@_\/:-]{1,512}$/;
 const AWS_ROLE_ARN_RE = /^arn:aws[a-z-]*:iam::[0-9]{12}:role\/[A-Za-z0-9+=,.@_\/-]{1,512}$/;
 
+// awsSignerPrincipal: the signer ARN the server read, as a principal a trust policy can name. An IAM user or role is
+// used as it is. An SSO session (assumed-role/AWSReservedSSO_<permission set>_<hash>/<session>) becomes the permission-set
+// pattern, in the signer's account, with the page's permission set when it has one, else the one in the role name; the
+// session name never travels. Any other assumed role is named as a role plus its IAM ARN and the session. "" for
+// anything else (root, a federated user, a malformed ARN), so the page's own pattern or the profile applies.
+function awsSignerPrincipal(arn, permissionSet) {
+  const a = String(arn == null ? "" : arn);
+  if (/^arn:aws[a-z-]*:iam::[0-9]{12}:(user|role)\/[A-Za-z0-9+=,.@_\/-]{1,512}$/.test(a)) return a;
+  const m = /^arn:(aws[a-z-]*):sts::([0-9]{12}):assumed-role\/([A-Za-z0-9+=,.@_-]{1,64})\/([A-Za-z0-9+=,.@_-]{2,64})$/.exec(a);
+  if (!m) return "";
+  const [, part, acct, role] = m;
+  const sso = /^AWSReservedSSO_(.+?)(?:_[0-9a-f]{16})?$/.exec(role);
+  if (sso) {
+    const ps = AWS_PERMSET_RE.test(permissionSet || "") ? permissionSet : sso[1];
+    if (AWS_PERMSET_RE.test(ps)) return "arn:" + part + ":iam::" + acct + ":role/aws-reserved/sso.amazonaws.com/*AWSReservedSSO_" + ps + "_*";
+  }
+  return "the role " + role + " in account " + acct + " (its IAM ARN is arn:" + part + ":iam::" + acct + ":role/" + role + ", plus its path if it has one; this session was " + a + ")";
+}
+
 // awsTrustRequest: what the account admin is asked to do for a denied assume, ready to copy (spec F of #425). The
 // principal is the signer ARN the server read, else the SSO pattern the page names, else the signing profile; "" when
 // the view lacks the role or any of those, so no button is drawn. It holds ARNs and a profile name, never a secret.
 function awsTrustRequest(view) {
   const v = view || {};
-  const who = v.signerArn || v.principal || (v.profile ? "the identity of AWS profile " + v.profile : "");
+  const who = awsSignerPrincipal(v.signerArn, v.permissionSet) || v.principal || (v.profile ? "the identity of AWS profile " + v.profile : "");
   if (!who || !v.roleArn) return "";
   return "Please let " + who + " assume\nthe role " + v.roleArn + " for read-only use by CuliBox: its trust policy needs to allow sts:AssumeRole and\n" +
     "sts:SetSourceIdentity for that principal. CuliBox does not need write access through this role.";
@@ -887,7 +906,7 @@ const CRED_TRUST_HELP = "The role does not trust the signer. Ask the account adm
 // the assume failed.
 function awsCheckView(res, signer, ask) {
   const r = res || {};
-  const out = { assume: r.assume || "", badge: "", text: "", tone: "warn", verdict: null, actions: [], needsAck: false, signIn: false, principal: "", signerArn: "", roleArn: "", profile: "", request: "" };
+  const out = { assume: r.assume || "", badge: "", text: "", tone: "warn", verdict: null, actions: [], needsAck: false, signIn: false, principal: "", permissionSet: "", signerArn: "", roleArn: "", profile: "", request: "" };
   switch (r.assume) {
     case "ok":
       out.tone = "ok";
@@ -902,6 +921,7 @@ function awsCheckView(res, signer, ask) {
       out.text = CRED_TRUST_HELP;
       if (signer && AWS_PERMSET_RE.test(signer.permissionSet || "")) {
         const ps = signer.permissionSet;
+        out.permissionSet = ps;
         out.text = "The role does not let " + ps + " assume it. If you made it with the agent-role module, add \"" + ps + "\" to sso_permission_sets, then plan and apply again. " +
           ps + " itself must also allow sts:AssumeRole and sts:SetSourceIdentity on the role. CuliBox changes neither.";
         out.principal = "arn:aws:iam::" + (/^[0-9]{12}$/.test(signer.account || "") ? signer.account : "<account>") + ":role/aws-reserved/sso.amazonaws.com/*AWSReservedSSO_" + ps + "_*";
@@ -1160,7 +1180,7 @@ if (typeof module !== "undefined" && module.exports) {
     awsConnName, awsRowFromProfile, rowSaveState, awsSplitList, awsRoleARN, awsConnFromRow, awsCheckView, awsErrText,
     AWS_REGIONS, awsRegionSuggest, awsProfileSuggest,
     awsGateView, awsAckBody, awsModeText, awsHoursFromExpiry, awsDataReadName, awsRowStateFor,
-    awsRolesShown, awsAgentRolePick, awsWriteRolePick, awsIsWriteRole, awsRolesNote, awsSignerOf, awsAgentRoleCommand, CRED_TRUST_HELP, awsTrustRequest, AWS_AGENT_ROLE_DOC, awsFootNote, awsFootReasons, setDisabledReason,
+    awsRolesShown, awsAgentRolePick, awsWriteRolePick, awsIsWriteRole, awsRolesNote, awsSignerOf, awsAgentRoleCommand, CRED_TRUST_HELP, awsTrustRequest, awsSignerPrincipal, AWS_AGENT_ROLE_DOC, awsFootNote, awsFootReasons, setDisabledReason,
     CRED_D4, CRED_N3, CRED_FILE_BAD, CRED_D4_REMEDY,
     GH_ROUTE_CHOICES, GH_PAT_SUGGESTION, ghPatValueWarning, GH_APP_HELP, credDeleteText, credColumnCount,
     CRED_TABLE_MIN_WIDTH, credTablesAt, credSignIn, credClock,

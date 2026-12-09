@@ -3140,7 +3140,8 @@ test("T7 Trust missing: the desktop names the permission set and the principal; 
 test("#425 Trust missing: both widths get Copy request for the admin, with the role ARN and the right principal", async () => {
   const REQ = (who) => "Please let " + who + " assume\nthe role " + ROLE_ACCT + "agentbox-agent for read-only use by CuliBox: its trust policy needs to allow sts:AssumeRole and\n" +
     "sts:SetSourceIdentity for that principal. CuliBox does not need write access through this role.";
-  const SIGNER = "arn:aws:sts::210987654321:assumed-role/AWSReservedSSO_AdministratorAccess_0123abcd/ana";
+  const sso = "arn:aws:iam::210987654321:role/aws-reserved/sso.amazonaws.com/*AWSReservedSSO_AdministratorAccess_*";
+  const SIGNER = "arn:aws:sts::210987654321:assumed-role/AWSReservedSSO_AdministratorAccess_0123456789abcdef/ana";
   const askBtn = (host) => host.querySelectorAll("button").filter((b) => b.textContent === "Copy request for the admin");
   for (const asPage of [true, false]) {
     const w = await findRolesPage(asPage);
@@ -3150,13 +3151,12 @@ test("#425 Trust missing: both widths get Copy request for the admin, with the r
     vmEval(w.p, "awsPaintRes(awsFlow.rows[0])");
     assert.strictEqual(askBtn(w.opts.host).length, 1, "one button, asPage=" + asPage);
     askBtn(w.opts.host)[0].onclick();
-    const sso = "arn:aws:iam::210987654321:role/aws-reserved/sso.amazonaws.com/*AWSReservedSSO_AdministratorAccess_*";
     assert.deepStrictEqual(copied, [REQ(asPage ? sso : "the identity of AWS profile corp")], "no signer_arn: pattern on the desktop, profile on the phone");
     w.row.signerArn = SIGNER;
     vmEval(w.p, "awsPaintRes(awsFlow.rows[0])");
     assert.strictEqual(askBtn(w.opts.host).length, 1);
     askBtn(w.opts.host)[0].onclick();
-    assert.strictEqual(copied[1], REQ(SIGNER), "the server's signer ARN wins");
+    assert.strictEqual(copied[1], REQ(sso), "the server's SSO session reads as the permission-set pattern, on both widths");
     if (!asPage) {
       assert.ok(w.opts.host.textContent.includes(vmEval(w.p, "CRED_TRUST_HELP")), "the phone keeps today's sentence");
       assert.ok(!w.opts.host.textContent.includes("sso_permission_sets"));
