@@ -756,6 +756,97 @@ test("sendResize sends each size once per socket and again on a new one", () => 
   } finally { delete global.WebSocket; delete global.location; }
 });
 
+// #416: the ask strip mounting under the header takes rows from the grid while the
+// agent waits, and a TUI that does not repaint for the smaller size leaves its
+// bottom rows (Claude Code's prompt box, a question's last options) out of the
+// grid until it next prints. Once a size change has held still, the page asks the
+// server for one repaint nudge (ForceRedraw). The socket's first size gets none:
+// the server already nudges on it.
+function redrawRig() {
+  const { TerminalTab, REDRAW_SETTLE_MS } = require("../static/terminal-tab.js");
+  const sockets = [];
+  const timers = [];
+  global.location = { protocol: "http:", host: "127.0.0.1:8899" };
+  global.WebSocket = class {
+    constructor() { this.readyState = 0; this.sent = []; sockets.push(this); }
+    send(m) { this.sent.push(JSON.parse(m)); }
+    close() {}
+  };
+  global.WebSocket.OPEN = 1;
+  const realSet = global.setTimeout, realClear = global.clearTimeout;
+  global.setTimeout = (fn, ms) => { const t = { fn, ms, live: true }; timers.push(t); return t; };
+  global.clearTimeout = (t) => { if (t && typeof t === "object") t.live = false; };
+  const restore = () => {
+    global.setTimeout = realSet; global.clearTimeout = realClear;
+    delete global.WebSocket; delete global.location;
+  };
+  const tab = Object.create(TerminalTab.prototype);
+  tab.term = { rows: 24, cols: 80, reset() {}, focus() {} };
+  const open = () => { tab.connect(); const s = sockets[sockets.length - 1]; s.readyState = 1; s.onopen(); return s; };
+  // fire runs the live timers that ask for a redraw, as the clock passing would.
+  const fire = () => { for (const t of timers.splice(0)) if (t.live && t.ms === REDRAW_SETTLE_MS) t.fn(); };
+  const pending = () => timers.filter((t) => t.live && t.ms === REDRAW_SETTLE_MS).length;
+  return { tab, open, fire, pending, restore, REDRAW_SETTLE_MS };
+}
+const redraws = (s) => s.sent.filter((m) => m.type === "redraw").length;
+
+test("a size change asks for one repaint once it holds still, not at once (#416)", () => {
+  const r = redrawRig();
+  try {
+    const s = r.open();
+    assert.strictEqual(r.pending(), 0, "the socket's first size: the server already repaints on it");
+    r.tab.term.rows = 21; // the strip mounted
+    r.tab.sendResize();
+    assert.strictEqual(redraws(s), 0, "not before the size settles");
+    assert.strictEqual(r.pending(), 1);
+    r.fire();
+    assert.deepStrictEqual(s.sent, [{ type: "resize", rows: 24, cols: 80 }, { type: "resize", rows: 21, cols: 80 }, { type: "redraw" }]);
+  } finally { r.restore(); }
+});
+
+test("a burst of size changes asks for one repaint, after the last (#416)", () => {
+  const r = redrawRig();
+  try {
+    const s = r.open();
+    for (const rows of [23, 22, 21]) { r.tab.term.rows = rows; r.tab.sendResize(); }
+    r.tab.sendResize(); // a repeat of the same size changes nothing
+    assert.strictEqual(r.pending(), 1, "each change restarts the wait; one timer is live");
+    r.fire();
+    assert.strictEqual(redraws(s), 1);
+    assert.deepStrictEqual(s.sent[s.sent.length - 1], { type: "redraw" }, "after the last size");
+  } finally { r.restore(); }
+});
+
+test("a repeated size asks for no repaint (#416)", () => {
+  const r = redrawRig();
+  try {
+    const s = r.open();
+    r.tab.sendResize(); r.tab.sendResize();
+    r.fire();
+    assert.strictEqual(redraws(s), 0);
+  } finally { r.restore(); }
+});
+
+test("a pending repaint never reaches a socket that was replaced or a closed tab (#416)", () => {
+  const r = redrawRig();
+  try {
+    const s1 = r.open();
+    r.tab.term.rows = 21; r.tab.sendResize();
+    const s2 = r.open(); // reconnect before the wait ends: the new socket's first size gets the server's nudge
+    r.fire();
+    assert.strictEqual(redraws(s1) + redraws(s2), 0);
+    r.tab.term.rows = 20; r.tab.sendResize();
+    r.tab.closed = true; // what dispose sets (the real one needs a DOM)
+    r.fire();
+    assert.strictEqual(redraws(s2), 0, "a closed tab sends nothing");
+  } finally { r.restore(); }
+});
+
+test("the settle wait is longer than a frame and short enough not to be seen (#416)", () => {
+  const { REDRAW_SETTLE_MS } = require("../static/terminal-tab.js");
+  assert.ok(REDRAW_SETTLE_MS > 50 && REDRAW_SETTLE_MS <= 300, String(REDRAW_SETTLE_MS));
+});
+
 // #178: double-clicking a session name opens the pane on the first click, and the
 // terminal focuses itself later (onShow, or the socket's open on a cold pane),
 // which pulled focus off the rename input that the second click had just opened:
@@ -1095,4 +1186,59 @@ test("a session with no link in its folder leaves cwdResolved empty", async () =
     assert.strictEqual(r.tab.cwd, "/home/u/w");
     assert.strictEqual(r.tab.cwdResolved, "");
   } finally { r.cleanup(); }
+});
+
+// #418: the server reads one WebSocket message of at most 32 KiB (terminal.go
+// inputReadLimit); a bigger one closes the socket (1009), the paste never reaches
+// the session and the pane reconnects as if the page reloaded. Input goes out in
+// pieces of at most INPUT_CHUNK_BYTES, in order, so the bytes the PTY gets are the
+// ones typed or pasted.
+const { inputChunks, INPUT_CHUNK_BYTES } = require("../static/terminal-tab.js");
+const joinBytes = (parts) => Buffer.concat(parts.map((p) => Buffer.from(p))).toString("utf8");
+const bigText = (n) => { let s = ""; for (let i = 0; s.length < n; i++) s += "dòng " + i + " Tiếng Việt có dấu ✓\r"; return s.slice(0, n); };
+
+test("a small input is one piece, unchanged (#418)", () => {
+  const b = new TextEncoder().encode("ls -la\r");
+  const parts = inputChunks(b);
+  assert.strictEqual(parts.length, 1);
+  assert.strictEqual(parts[0], b, "the fast path sends the encoded bytes as they are");
+});
+
+test("a 100 KiB input goes out in pieces under the limit whose bytes join to the original (#418)", () => {
+  const text = bigText(100 * 1024);
+  const b = new TextEncoder().encode(text);
+  const parts = inputChunks(b);
+  assert.ok(parts.length >= Math.ceil(b.length / INPUT_CHUNK_BYTES), String(parts.length));
+  for (const p of parts) assert.ok(p.length > 0 && p.length <= INPUT_CHUNK_BYTES, String(p.length));
+  assert.strictEqual(joinBytes(parts), text, "split mid-character is fine: the PTY gets the bytes in order");
+});
+
+test("the piece size leaves room under the server's 32 KiB message limit (#418)", () => {
+  assert.ok(INPUT_CHUNK_BYTES > 0 && INPUT_CHUNK_BYTES <= 16 * 1024, String(INPUT_CHUNK_BYTES));
+});
+
+function inputRig() {
+  const { TerminalTab } = require("../static/terminal-tab.js");
+  const sent = [];
+  global.WebSocket = { OPEN: 1 };
+  global.enc = new TextEncoder(); // app.js's, as in the browser
+  const tab = Object.create(TerminalTab.prototype);
+  tab.ws = { readyState: 1, send(m) { sent.push(m); } };
+  tab.replayingOld = () => false;
+  return { tab, sent, restore: () => { delete global.WebSocket; delete global.enc; } };
+}
+
+test("a 100 KiB paste typed into the terminal, sendText and sendKey all go out in pieces, in order (#418)", () => {
+  const text = bigText(100 * 1024);
+  const safe = text.replace(/\r/g, " "); // sendText refuses a newline; a paste carries them
+  for (const [name, call, want] of [["onInput", (t) => t.onInput(text), text], ["sendText", (t) => t.sendText(safe), safe], ["sendKey", (t) => t.sendKey(text), text]]) {
+    const r = inputRig();
+    try {
+      const ret = call(r.tab);
+      if (name !== "onInput") assert.strictEqual(ret, true, name);
+      assert.ok(r.sent.length > 1, name + " sent " + r.sent.length + " message(s)");
+      for (const m of r.sent) assert.ok(m.length <= INPUT_CHUNK_BYTES, name + ": " + m.length);
+      assert.strictEqual(joinBytes(r.sent), want, name);
+    } finally { r.restore(); }
+  }
 });
