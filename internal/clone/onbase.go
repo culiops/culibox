@@ -41,8 +41,11 @@ var errOnBaseTooLarge = errors.New("diff stream over the limit")
 // logPatchArgs are the arguments both sides' `git log -p` start with. --binary,
 // --no-renames, --no-ext-diff and --no-textconv make the diff the commit's own
 // bytes (a binary change carries its content, so two different binary changes
-// never share a patch id; a driver from the repo's config is never run).
-var logPatchArgs = []string{"log", "-p", "--binary", "--no-renames", "--no-merges", "--no-ext-diff", "--no-textconv", "--no-color", "--format=commit %H"}
+// never share a patch id; a driver from the repo's config is never run). -U3 and
+// --submodule=short pin what the repo's own config (diff.context, diff.submodule)
+// could change: with diff.context=0 or diff.submodule=log two different changes
+// got the same verbatim id.
+var logPatchArgs = []string{"log", "-p", "--binary", "--no-renames", "--no-merges", "--no-ext-diff", "--no-textconv", "--no-color", "-U3", "--submodule=short", "--format=commit %H"}
 
 // BranchOnBase judges whether every commit of tip (a branch tip not merged into
 // base) already has a patch on base that is byte-for-byte the same, ignoring
@@ -115,20 +118,37 @@ func BranchOnBase(ctx context.Context, g StreamGit, of, baseSha, tipSha string, 
 		return OnBaseWaiting, nil
 	}
 
-	// The branch's own patch ids, one per commit.
+	// The branch's own patch ids, one per commit. The MaxStream cut on this side
+	// is not redundant with the base side's: it also bounds the memory of the path
+	// set and of this map, so it must stay.
+	inSet := make(map[string]bool, len(set))
+	for _, c := range set {
+		inSet[c] = true
+	}
 	ids := make(map[string]string, len(set)) // commit -> patch id
+	odd := false                             // a commit printed twice, or one outside the set
 	err = patchIDs(ctx, g, of, nil, append(append([]string{}, logPatchArgs...), "--end-of-options", rng), lim.MaxStream,
-		func(id, commit string) { ids[commit] = id })
+		func(id, commit string) {
+			if _, dup := ids[commit]; dup || !inSet[commit] {
+				odd = true
+			}
+			ids[commit] = id
+		})
 	if err != nil {
 		return verdictOf(err)
 	}
-	want := make(map[string]bool, len(set))
+	if odd {
+		return OnBaseWaiting, nil
+	}
+	// Two commits with the same patch (a change, its removal, the change again)
+	// need two base commits with it: ids are counted, not collected.
+	want := make(map[string]int, len(set))
 	for _, c := range set {
 		id, ok := ids[c]
 		if !ok {
 			return OnBaseWaiting, nil // an empty commit: nothing to compare
 		}
-		want[id] = true
+		want[id]++
 	}
 
 	// The paths the branch touched.
@@ -164,14 +184,14 @@ func BranchOnBase(ctx context.Context, g StreamGit, of, baseSha, tipSha string, 
 	}
 	baseArgs := append([]string{"--literal-pathspecs", "log", "--full-diff"}, logPatchArgs[1:]...)
 	baseArgs = append(baseArgs, "--stdin")
-	have := make(map[string]bool)
+	have := make(map[string]int)
 	err = patchIDs(ctx, g, of, strings.NewReader(stdin.String()), baseArgs, lim.MaxStream,
-		func(id, _ string) { have[id] = true })
+		func(id, _ string) { have[id]++ })
 	if err != nil {
 		return verdictOf(err)
 	}
-	for id := range want {
-		if !have[id] {
+	for id, n := range want {
+		if have[id] < n {
 			return OnBaseWaiting, nil
 		}
 	}
@@ -230,7 +250,7 @@ func branchPaths(ctx context.Context, g StreamGit, of, rng string, max int) (pat
 		if cerr := ctx.Err(); cerr != nil {
 			return nil, false, cerr
 		}
-		return nil, false, fmt.Errorf("on base: %s", sanitize(err.Error()))
+		return nil, false, &boxBranchError{msg: "on base: " + sanitize(err.Error()), err: err}
 	}
 	return paths, false, nil
 }
@@ -260,7 +280,7 @@ func (s *pathSplitter) Write(p []byte) (int, error) {
 		if len(field) > maxPathField {
 			return 0, errors.New("a path is longer than allowed")
 		}
-		if err := s.fn(strings.Trim(string(field), "\n")); err != nil {
+		if err := s.fn(string(field)); err != nil {
 			return 0, err
 		}
 		p = p[i+1:]
@@ -274,7 +294,7 @@ func (s *pathSplitter) flush() error {
 	}
 	f := string(s.buf)
 	s.buf = nil
-	return s.fn(strings.Trim(f, "\n"))
+	return s.fn(f)
 }
 
 // patchIDs runs `git <logArgs>` and pipes its output into `git patch-id
@@ -316,7 +336,7 @@ func patchIDs(ctx context.Context, g StreamGit, of string, logStdin io.Reader, l
 	}
 	for _, err := range []error{logErr, idErr} {
 		if err != nil {
-			return fmt.Errorf("on base: %s", sanitize(err.Error()))
+			return &boxBranchError{msg: "on base: " + sanitize(err.Error()), err: err}
 		}
 	}
 	return nil

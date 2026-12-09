@@ -7,9 +7,11 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 // obRec records every git call (arguments and stdin) of BranchOnBase and passes
@@ -297,5 +299,201 @@ func TestOnBaseHonoursCancelledContext(t *testing.T) {
 	got, err := BranchOnBase(ctx, newObRec(t), x.of, x.out("rev-parse", "main"), x.out("rev-parse", "box/x"), OnBaseLimits{})
 	if err == nil || got != OnBaseWaiting {
 		t.Fatalf("verdict = %v, err = %v; want waiting and an error", got, err)
+	}
+}
+
+// A change, its removal and the same change again: two box commits share a
+// patch, so one matching base commit is not enough.
+func TestOnBaseReappliedChangeIsWaiting(t *testing.T) {
+	x := newMergeFx(t, "main")
+	x.box("x", map[string]string{"f.txt": "x"}, map[string]string{"f.txt": ""}, map[string]string{"f.txt": "x"})
+	x.commit("host", map[string]string{"h.txt": "h"})
+	shas := obShas(x, "x")
+	x.out("cherry-pick", shas[0])
+	x.out("cherry-pick", shas[1])
+	// The box tip has f.txt, the base does not.
+	obWant(t, newObRec(t), x, "x", OnBaseLimits{}, OnBaseWaiting)
+	x.out("cherry-pick", shas[2])
+	obWant(t, newObRec(t), x, "x", OnBaseLimits{}, OnBaseSame)
+}
+
+// goroutinesBack fails the test if the goroutines of the code under test are
+// still running after it returned (polled briefly: exec's copiers wind down).
+func goroutinesBack(t *testing.T, base int) {
+	t.Helper()
+	for i := 0; i < 100; i++ {
+		if runtime.NumGoroutine() <= base {
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	t.Fatalf("goroutines: %d now, %d before: a pipe side was left running", runtime.NumGoroutine(), base)
+}
+
+// bigLines is n bytes of distinct lines (more than any pipe buffer holds).
+func bigLines(n int) string {
+	var b strings.Builder
+	for i := 0; b.Len() < n; i++ {
+		b.WriteString("a line of text number ")
+		b.WriteString(strings.Repeat("x", i%13))
+		b.WriteString(time.Duration(i).String())
+		b.WriteString("\n")
+	}
+	return b.String()
+}
+
+// pipeFx is a cherry-picked branch whose diff is far bigger than a pipe buffer.
+func pipeFx(t *testing.T) *mergeFx {
+	t.Helper()
+	x := newMergeFx(t, "main")
+	x.box("x", map[string]string{"big.txt": bigLines(1 << 20)})
+	x.commit("host", map[string]string{"h.txt": "h"})
+	x.out("cherry-pick", obShas(x, "x")[0])
+	return x
+}
+
+// obWrap runs the real git, with two hooks: idArgs replaces the arguments of
+// patch-id, onLog wraps the writer of the branch-side log.
+type obWrap struct {
+	ExecGit
+	idArgs []string
+	onLog  func()
+}
+
+func (w obWrap) Stream(ctx context.Context, dir string, env []string, stdin io.Reader, stdout io.Writer, args ...string) error {
+	c := obCall{args: args}
+	switch {
+	case c.sub() == "patch-id" && w.idArgs != nil:
+		args = w.idArgs
+	case c.sub() == "log" && w.onLog != nil:
+		stdout = &hookWriter{w: stdout, hook: w.onLog}
+	}
+	return w.ExecGit.Stream(ctx, dir, env, stdin, stdout, args...)
+}
+
+type hookWriter struct {
+	w    io.Writer
+	hook func()
+	once sync.Once
+}
+
+func (h *hookWriter) Write(p []byte) (int, error) {
+	h.once.Do(h.hook)
+	return h.w.Write(p)
+}
+
+// The tests below run the production pipe: no recorder reads patch-id's stdin
+// for it, so a side that does not close its end of the pipe hangs here.
+
+func TestOnBaseCutOnABigStreamEndsBothGits(t *testing.T) {
+	x := pipeFx(t)
+	base := runtime.NumGoroutine()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	got, err := BranchOnBase(ctx, hostExec(t), x.of, x.out("rev-parse", "main"), x.out("rev-parse", "box/x"), OnBaseLimits{MaxStream: 200 << 10})
+	if err != nil || got != OnBaseTooLarge {
+		t.Fatalf("verdict = %v, err = %v; want too large and no error", got, err)
+	}
+	goroutinesBack(t, base)
+}
+
+func TestOnBasePatchIDFailingFirstDoesNotHang(t *testing.T) {
+	x := pipeFx(t)
+	base := runtime.NumGoroutine()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	// A git that exits non-zero without reading its stdin, in place of patch-id.
+	g := obWrap{ExecGit: hostExec(t), idArgs: hardened("rev-parse", "--verify", "--quiet", "refs/heads/does-not-exist")}
+	got, err := BranchOnBase(ctx, g, x.of, x.out("rev-parse", "main"), x.out("rev-parse", "box/x"), OnBaseLimits{})
+	if ctx.Err() != nil {
+		t.Fatal("hung until the deadline")
+	}
+	if err == nil || got != OnBaseWaiting {
+		t.Fatalf("verdict = %v, err = %v; want waiting and an error", got, err)
+	}
+	goroutinesBack(t, base)
+}
+
+func TestOnBaseCancelOnFirstWriteDoesNotHang(t *testing.T) {
+	x := pipeFx(t)
+	base := runtime.NumGoroutine()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	g := obWrap{ExecGit: hostExec(t), onLog: cancel}
+	got, err := BranchOnBase(ctx, g, x.of, x.out("rev-parse", "main"), x.out("rev-parse", "box/x"), OnBaseLimits{})
+	if !errors.Is(err, context.Canceled) || got != OnBaseWaiting {
+		t.Fatalf("verdict = %v, err = %v; want waiting and context.Canceled", got, err)
+	}
+	goroutinesBack(t, base)
+}
+
+// obIDs runs the verbatim stage alone over rng and returns the patch ids of its commits.
+func obIDs(t *testing.T, x *mergeFx, rng string) []string {
+	t.Helper()
+	var ids []string
+	err := patchIDs(context.Background(), hostExec(t), x.of, nil, append(append([]string{}, logPatchArgs...), "--end-of-options", rng),
+		1<<20, func(id, _ string) { ids = append(ids, id) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ids
+}
+
+func TestOnBaseVerbatimStageTellsBinaryContentApart(t *testing.T) {
+	x := newMergeFx(t, "main")
+	x.commit("add bin", map[string]string{"b.bin": "a\x00b"})
+	x.box("one", map[string]string{"b.bin": "box\x00one"})
+	x.box("two", map[string]string{"b.bin": "box\x00two"})
+	a, b := obIDs(t, x, "main..box/one"), obIDs(t, x, "main..box/two")
+	if len(a) != 1 || len(b) != 1 || a[0] == b[0] {
+		t.Fatalf("ids %v and %v: two different binary contents must not share a patch id", a, b)
+	}
+	if again := obIDs(t, x, "main..box/one"); again[0] != a[0] {
+		t.Fatal("the same range gave two ids")
+	}
+}
+
+func TestOnBaseVerbatimStageSeesAModeChange(t *testing.T) {
+	x := newMergeFx(t, "main")
+	x.commit("script", map[string]string{"run.sh": "echo 1\n"})
+	x.box("plain", map[string]string{"run.sh": "echo 2\n"})
+	fixtureGit(t, x.of, "checkout", "-q", "-b", "side")
+	x.write("run.sh", "echo 2\n")
+	if err := os.Chmod(filepath.Join(x.of, "run.sh"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	fixtureGit(t, x.of, "add", "run.sh")
+	fixtureGit(t, x.of, "commit", "-q", "-m", "script 2")
+	fixtureGit(t, x.of, "update-ref", "refs/heads/box/exec", x.out("rev-parse", "HEAD"))
+	fixtureGit(t, x.of, "checkout", "-q", "main")
+	fixtureGit(t, x.of, "branch", "-q", "-D", "side")
+	a, b := obIDs(t, x, "main..box/plain"), obIDs(t, x, "main..box/exec")
+	if len(a) != 1 || len(b) != 1 || a[0] == b[0] {
+		t.Fatalf("ids %v and %v: a mode change must change the patch id", a, b)
+	}
+}
+
+// diff.context=0 in the repo's own config must not make two different changes
+// (the same edit of the same text in two places) share an id.
+func TestOnBaseRepoDiffContextDoesNotMergeIds(t *testing.T) {
+	x := newMergeFx(t, "main")
+	var lines []string
+	for i := 0; i < 40; i++ {
+		lines = append(lines, "line "+strings.Repeat("k", i))
+	}
+	lines[9], lines[29] = "dup", "dup"
+	x.commit("file", map[string]string{"f.txt": strings.Join(lines, "\n") + "\n"})
+	edit := func(i int) map[string]string {
+		l := append([]string{}, lines...)
+		l[i] = "changed"
+		return map[string]string{"f.txt": strings.Join(l, "\n") + "\n"}
+	}
+	x.box("one", edit(9))
+	x.box("two", edit(29))
+	fixtureGit(t, x.of, "config", "diff.context", "0")
+	fixtureGit(t, x.of, "config", "diff.submodule", "log")
+	a, b := obIDs(t, x, "main..box/one"), obIDs(t, x, "main..box/two")
+	if len(a) != 1 || len(b) != 1 || a[0] == b[0] {
+		t.Fatalf("ids %v and %v: the repo's diff.context must not change what is compared", a, b)
 	}
 }
