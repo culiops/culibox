@@ -556,7 +556,7 @@ test("#428 Use in a project: the select lists the boxed, editable projects by na
   const opts = sel[0].children.filter((c) => c.tag === "option");
   assert.deepStrictEqual(opts.map((c) => c.textContent), ["ops", "<b>hostile</b>"], "boxed and editable only");
   assert.deepStrictEqual(opts.map((c) => c.value), ["ops", "<b>hostile</b>"]);
-  assert.strictEqual(walk(sel[0].parent || { children: [] }, (x) => x.tag === "b").length, 0, "no markup from a name");
+  assert.strictEqual((o.extra || []).flatMap((n) => walk(n, (x) => x.tag === "b")).length, 0, "no markup from a name: the dialog's own nodes hold none");
   assert.deepStrictEqual(u.box.opened, [["desk", "ops", "/Users/me/<i>notes</i>"]], "the first project is the one selected when the user changes nothing");
 });
 
@@ -577,7 +577,8 @@ test("#428 Use in a project: no boxed project says so, draws no select and opens
   assert.strictEqual(selects(o).length, 0);
   const text = (o.extra || []).map((n) => n.textContent).join("|");
   assert.ok(text.includes("No project runs in a box yet."), text);
-  assert.notStrictEqual(o.confirmLabel, "Open project");
+  assert.strictEqual(o.footless, true, "no footer: there is nothing to confirm");
+  assert.strictEqual(o.confirmLabel, undefined, "no OK button");
   assert.deepStrictEqual(u.box.opened, []);
 });
 

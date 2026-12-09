@@ -308,29 +308,28 @@ async function vmfUseInProject(path) {
   if (path === "" || typeof askDialog !== "function") return "unavailable";
   const all = typeof profiles !== "undefined" && Array.isArray(profiles) ? profiles : [];
   const names = all.filter((p) => p && p.runtime === "box" && p.editable !== false && p.name).map((p) => String(p.name));
-  const extra = [];
-  let sel = null;
-  if (names.length) {
-    const label = vmfEl("label", "ask-para vmf-pick-label", "Project");
-    sel = vmfEl("select", "fld vmf-pick");
-    sel.id = "vmf-pick";
-    label.htmlFor = "vmf-pick";
-    for (const n of names) {
-      const o = vmfEl("option", "", n); // textContent: a project's name is text
-      o.value = n;
-      sel.appendChild(o);
-    }
-    sel.value = names[0];
-    extra.push(label, sel);
-  } else extra.push(vmfEl("p", "ask-para", "No project runs in a box yet."));
+  const title = "Use " + path + " in a project";
+  // No boxed project: a line and no footer (Esc or the X close it). Nothing can be confirmed, so nothing opens.
+  if (!names.length) {
+    await askDialog({ title, body: "", extra: [vmfEl("p", "ask-para", "No project runs in a box yet.")], footless: true });
+    return "none";
+  }
+  const label = vmfEl("label", "ask-para vmf-pick-label", "Project");
+  const sel = vmfEl("select", "fld vmf-pick");
+  sel.id = "vmf-pick";
+  label.htmlFor = "vmf-pick";
+  for (const n of names) {
+    const o = vmfEl("option", "", n); // textContent: a project's name is text
+    o.value = n;
+    sel.appendChild(o);
+  }
+  sel.value = names[0];
   const r = await askDialog({
-    title: "Use " + path + " in a project",
-    body: names.length ? "Its readable host paths open with this folder filled in. Nothing is saved until you save the project." : "",
-    extra, confirmLabel: names.length ? "Open project" : "OK", footless: !names.length,
+    title, body: "Its readable host paths open with this folder filled in. Nothing is saved until you save the project.",
+    extra: [label, sel], confirmLabel: "Open project",
   });
   if (r.outcome !== "confirm") return "cancel";
-  if (!names.length) return "none";
-  const name = sel && names.includes(sel.value) ? sel.value : names[0];
+  const name = names.includes(sel.value) ? sel.value : names[0];
   const phone = typeof mobileActive === "function" && typeof window !== "undefined" && mobileActive(window.innerWidth);
   const open = phone && typeof pfPhoneAddFolder === "function" ? pfPhoneAddFolder : typeof pfvAddFolder === "function" ? pfvAddFolder : null;
   if (!open) { if (typeof showToast === "function") showToast("The project page is not available here.", { error: true }); return "unavailable"; }
