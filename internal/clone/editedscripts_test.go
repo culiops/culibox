@@ -447,6 +447,8 @@ type catFileSpyGit struct {
 	ids *[]string
 	// calls holds one "cat-file <flag>" string per call
 	calls *[]string
+	// batched, if set, gets the ids sent on stdin (to --batch or --batch-check), apart from ids on argv
+	batched *[]string
 }
 
 func (c catFileSpyGit) Stream(ctx context.Context, dir string, env []string, stdin io.Reader, stdout io.Writer, args ...string) error {
@@ -455,6 +457,9 @@ func (c catFileSpyGit) Stream(ctx context.Context, dir string, env []string, std
 		if stdin != nil {
 			b, _ := io.ReadAll(stdin)
 			*c.ids = append(*c.ids, strings.Fields(string(b))...)
+			if c.batched != nil && slices.Contains(args, "--batch") {
+				*c.batched = append(*c.batched, strings.Fields(string(b))...)
+			}
 			stdin = strings.NewReader(string(b))
 		}
 		*c.ids = append(*c.ids, args[i+1:]...)
@@ -498,14 +503,54 @@ func TestLogEditedIsCountsOnly(t *testing.T) {
 	var buf strings.Builder
 	log.SetOutput(&buf)
 	t.Cleanup(func() { log.SetOutput(os.Stderr) })
-	logEdited(handback.Report{Edited: []string{"secret/a.sh", "b.sh"}}, "refs/heads/box/feat")
+	logEdited(handback.Report{Edited: []string{"secret/a.sh", "b.sh"}}, "refs/heads/box/feat", "merge")
 	out := buf.String()
-	if !strings.Contains(out, "2 scripts the base has were only edited") || !strings.Contains(out, "box/feat") || strings.Contains(out, "a.sh") {
+	if !strings.Contains(out, "hand-back (merge): 2 scripts the base has were only edited") || !strings.Contains(out, "box/feat") || strings.Contains(out, "a.sh") {
 		t.Errorf("log = %q", out)
 	}
 	buf.Reset()
-	logEdited(handback.Report{}, "refs/heads/box/feat")
+	logEdited(handback.Report{}, "refs/heads/box/feat", "return")
 	if buf.Len() != 0 {
 		t.Errorf("a scan that held nothing back logged %q", buf.String())
 	}
+}
+
+func TestScanReadsABigBaseScriptHeadOnly(t *testing.T) {
+	x := newBranchFx(t)
+	fixtureGit(t, x.of, "checkout", "-q", "main")
+	big := shScript + strings.Repeat("# padding padding padding\n", 12000) // over listBatchMax
+	x.write("scripts/big.sh", big, 0o755)
+	x.write("scripts/small.sh", shScript, 0o755)
+	x.commit("main")
+	x.base = x.rev("main")
+	fixtureGit(t, x.of, "checkout", "-q", "-B", "box")
+	x.write("scripts/big.sh", big+"echo more\n", 0o755)
+	x.write("scripts/small.sh", shScript+"echo more\n", 0o755)
+	x.commit("edit")
+	var ids, calls, batched []string
+	rep := InspectBranch(context.Background(), catFileSpyGit{ExecGit: x.g, ids: &ids, calls: &calls, batched: &batched}, x.of, x.base, "refs/heads/box", handback.DefaultLimits())
+	if len(rep.Flags) != 0 || !slices.Equal(rep.Edited, []string{"scripts/big.sh", "scripts/small.sh"}) {
+		t.Fatalf("flags %+v edited %q", rep.Flags, rep.Edited)
+	}
+	// the base's big blob is read by its own head-only cat-file, never through the batch
+	bigBase := x.rev("main:scripts/big.sh")
+	if !slices.Contains(ids, bigBase) {
+		t.Fatalf("the base's big.sh was never read: %q", ids)
+	}
+	if slices.Contains(batched, bigBase) {
+		t.Errorf("the base's big.sh went through cat-file --batch, which reads it whole")
+	}
+	if !slices.Contains(batched, x.rev("main:scripts/small.sh")) {
+		t.Errorf("the base's small script was not read through the batch: %q", batched)
+	}
+}
+
+func countArg(calls []string, want string) int {
+	n := 0
+	for _, c := range calls {
+		if c == want {
+			n++
+		}
+	}
+	return n
 }

@@ -631,7 +631,7 @@ func Fetch(ctx context.Context, g Git, d Docker, r FetchRequest) (res FetchResul
 	// defer so that it runs once, after steps 8 and 9, whatever they return.
 	defer func() {
 		res.Handback = InspectBranch(ctx, g, c.Of, base, ref, handback.DefaultLimits())
-		logEdited(res.Handback, ref)
+		logEdited(res.Handback, ref, "return")
 	}()
 	if len(overridden) > 0 {
 		res.Warnings = append([]string{fmt.Sprintf("-allow-old-history: the history check was overridden (%s); review box/%s before any merge or push",

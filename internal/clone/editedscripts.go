@@ -20,10 +20,11 @@ import (
 // tree, through settleHeld and baseScripts below. Every doubt ends as a flag.
 
 // logEdited writes one counts-only line when a scan held back edited scripts, so how often the rule fires
-// can be measured (no paths: they are box-written).
-func logEdited(rep handback.Report, ref string) {
+// can be measured (no paths: they are box-written). source is a fixed word, "return" or "merge", so the
+// scan of a return and the scan of its merge are counted apart.
+func logEdited(rep handback.Report, ref, source string) {
 	if n := len(rep.Edited); n > 0 {
-		log.Printf("hand-back: %d scripts the base has were only edited (not flagged) on %q", n, sanitizeN(ref, 200))
+		log.Printf("hand-back (%s): %d scripts the base has were only edited (not flagged) on %q", source, n, sanitizeN(ref, 200))
 	}
 }
 
@@ -115,15 +116,34 @@ func baseHeads(ctx context.Context, sg StreamGit, of string, tree map[string]str
 	if sizes.over {
 		return nil, errors.New("cat-file --batch-check: output too large")
 	}
-	var small []string
+	var small, large []string
 	for _, line := range strings.Split(sizes.buf.String(), "\n") {
 		f := strings.Fields(line)
-		if len(f) != 3 || f[1] != "blob" {
-			continue // "<id> missing", or not a blob
+		if len(f) != 3 || f[1] != "blob" || idPaths[f[0]] == nil {
+			continue // "<id> missing", not a blob, or an id that was not asked for
 		}
-		if n, err := strconv.ParseInt(f[2], 10, 64); err == nil && n >= 0 && n <= maxBytes && idPaths[f[0]] != nil {
+		switch n, err := strconv.ParseInt(f[2], 10, 64); {
+		case err != nil || n < 0 || n > maxBytes:
+		case n > listBatchMax:
+			large = append(large, f[0])
+		default:
 			small = append(small, f[0])
 		}
+	}
+	judge := func(id string, head []byte) {
+		for _, bp := range idPaths[id] {
+			if handback.PlainScript(path.Base(bp), 0o755, head) {
+				out[bp] = true
+			}
+		}
+	}
+	// A big blob is read by its own cat-file that stops after the head: 8 KiB, not up to the whole read cap.
+	for _, id := range large {
+		head, err := headOnly(ctx, sg, of, id)
+		if err != nil {
+			return nil, err
+		}
+		judge(id, head)
 	}
 	if len(small) == 0 {
 		return out, nil
@@ -137,11 +157,7 @@ func baseHeads(ctx context.Context, sg StreamGit, of string, tree map[string]str
 			}
 		},
 		end: func(id string) {
-			for _, bp := range idPaths[id] {
-				if handback.PlainScript(path.Base(bp), 0o755, head) {
-					out[bp] = true
-				}
-			}
+			judge(id, head)
 			head = nil
 		},
 		missing: func(string) {},
@@ -150,6 +166,24 @@ func baseHeads(ctx context.Context, sg StreamGit, of string, tree map[string]str
 		return nil, err
 	}
 	return out, nil
+}
+
+// headOnly reads the first handback.HeadBytes of blob id with one cat-file that
+// is stopped once it has them.
+func headOnly(ctx context.Context, sg StreamGit, of, id string) ([]byte, error) {
+	var head []byte
+	w := writerFunc(func(p []byte) (int, error) {
+		head = append(head, p[:min(len(p), handback.HeadBytes-len(head))]...)
+		if len(head) >= handback.HeadBytes {
+			return len(p), errStop
+		}
+		return len(p), nil
+	})
+	err := streamGit(ctx, sg, of, nil, w, "cat-file", "blob", id)
+	if err != nil && !errors.Is(err, errStop) {
+		return nil, err
+	}
+	return head, nil
 }
 
 // baseScripts returns which of paths the base tip's tree holds as a regular

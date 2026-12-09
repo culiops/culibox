@@ -646,6 +646,16 @@ test("an edited error on a row with no record has a Review link into the panel; 
   assert.strictEqual(cls(cls(rows[1], "pfv-came-host")[0], "pfv-link").length, 0, "its Review is the row's own");
 });
 
+test("a row with no record, a host-run line and an edited error shows one Review link, not two", async () => {
+  const c = load({ api: async () => dHF(ED({ count: 0, error: "Could not tell which scripts were only edited." }, { host_files: { count: 1, rows: [{ path: "CLAUDE.md", kind: "agent" }] } })) });
+  const host = mount(c, "p");
+  await c.cameHomeReload("p");
+  const row = cls(host, "pfv-came-row")[0];
+  assert.ok(cls(row, "pfv-came-hf").length > 0, "the host-run line is there");
+  assert.strictEqual(cls(row, "pfv-link").length, 1, "one Review for the row's one panel");
+  assert.ok(host.textContent.includes("Could not tell which scripts were only edited."));
+});
+
 test("nothing deleted: the toast says so, not 'Deleted 0'", async () => {
   const c = loadDel(() => ({ deleted: [], kept: [{ branch: "b", why: "moved" }, { branch: "x", why: "is checked out" }] }));
   const host = mount(c, "p");

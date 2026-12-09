@@ -462,7 +462,7 @@ func (m *merger) check(r MergeRequest, now func() time.Time) *MergeResult {
 	// complete scan refuses. A scan that found none but could not finish (a
 	// deadline, a git failure) is run again; flags found are held above.
 	rep := InspectBranch(m.ctx, m.g, m.of, m.from, m.to, r.Lim)
-	logEdited(rep, m.to)
+	logEdited(rep, m.to, "merge")
 	if len(rep.Flags) > 0 || rep.Truncated != "" || rep.Incomplete {
 		var fp []string
 		for _, f := range rep.Flags {

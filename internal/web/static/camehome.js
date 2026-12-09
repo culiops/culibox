@@ -250,7 +250,9 @@ function cameHomeDraw(model, hooks) {
       const eline = cameHomeMk("div", "pfv-came-host");
       eline.append(cameHomeMk("span", "pfv-came-host-err", r.edited.error));
       // A row with no record has no Review link of its own: this one is its way into the panel, where the error is said again.
-      if (!r.record) eline.append(cameHomeBtn("Review", "pfv-link", "Review " + r.name, () => h.onReviewBranch && h.onReviewBranch(r)));
+      // Not when the host-run line already carries one (it opens the same panel).
+      const hostReview = r.host && !r.host.error;
+      if (!r.record && !hostReview) eline.append(cameHomeBtn("Review", "pfv-link", "Review " + r.name, () => h.onReviewBranch && h.onReviewBranch(r)));
       row.append(eline);
     }
     card.append(row);
