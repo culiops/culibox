@@ -1667,6 +1667,7 @@ func (s *Session) redrawLocked() bool {
 	s.redrawSeq++
 	seq := s.redrawSeq
 	s.redrawHeld = true
+	s.redrawAgain = false // this hold starts at the latest size: it answers any request so far
 	_ = setPTYSize(s.ptmx, r, c-1)
 	time.AfterFunc(redrawGap, func() {
 		s.sizeMu.Lock()

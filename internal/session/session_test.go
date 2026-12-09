@@ -453,11 +453,39 @@ func TestRedrawDuringAHoldHoldsOnceMoreAfterIt(t *testing.T) {
 		t.Fatal("the second hold did not restore")
 	}
 	time.Sleep(2 * redrawGap)
-	if ws, _ := pty.GetsizeFull(s.ptmx); ws.Rows != 25 || ws.Cols != 100 {
-		t.Fatalf("a third hold followed: %dx%d", ws.Rows, ws.Cols)
+	if n := redraws(s); n != 2 {
+		t.Fatalf("%d holds, want 2: the attach nudge and one more", n)
 	}
 	if !s.Redraw() {
 		t.Fatal("a Redraw after the holds ended was refused")
+	}
+}
+
+// redraws counts the holds a session has started.
+func redraws(s *Session) uint64 {
+	s.sizeMu.Lock()
+	defer s.sizeMu.Unlock()
+	return s.redrawSeq
+}
+
+// A hold that starts after a Redraw was refused (a new socket's attach nudge)
+// starts at the latest size, so it answers that request: no hold follows it.
+func TestANewHoldAnswersARefusedRedraw(t *testing.T) {
+	holdFor(t, 200*time.Millisecond)
+	s := startProc(t, 1<<12, "sleep", "5")
+	_ = s.Resize(30, 100)
+	s.ForceRedraw()
+	_ = s.Resize(25, 100)
+	if s.Redraw() {
+		t.Fatal("a Redraw inside the hold started a second hold")
+	}
+	s.ForceRedraw() // a reconnect's first resize, inside the hold
+	if !waitSize(s, 25, 100, 2*time.Second) {
+		t.Fatal("not restored")
+	}
+	time.Sleep(2 * redrawGap)
+	if n := redraws(s); n != 2 {
+		t.Fatalf("%d holds, want 2: the refused Redraw was already answered by the second", n)
 	}
 }
 
