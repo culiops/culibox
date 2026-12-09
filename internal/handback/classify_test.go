@@ -277,3 +277,50 @@ func TestDefaultLimits(t *testing.T) {
 		t.Fatalf("HeadBytes = %d", HeadBytes)
 	}
 }
+
+func TestEditedScript(t *testing.T) {
+	sh := []byte("#!/bin/sh\necho hi\n")
+	sh2 := []byte("#!/bin/sh\necho changed\n")
+	crlf := []byte("#!/bin/sh\r\necho hi\r\n")
+	elf := elfHead(binary.LittleEndian, 2)
+	const x = fs.FileMode(0o755)
+	tests := []struct {
+		name     string
+		file     string
+		baseMode fs.FileMode
+		baseHead []byte
+		newMode  fs.FileMode
+		newHead  []byte
+		want     bool
+	}{
+		{"both scripts 0755", "run.sh", x, sh, x, sh2, true},
+		{"no extension", "run", x, sh, x, sh2, true},
+		{"CRLF shebang both", "run.sh", x, crlf, x, crlf, true},
+		{"base 0644", "run.sh", 0o644, sh, x, sh2, false},
+		{"new 0644", "run.sh", x, sh, 0o644, sh2, false},
+		{"base 0775", "run.sh", 0o775, sh, x, sh2, false},
+		{"new 0775", "run.sh", x, sh, 0o775, sh2, false},
+		{"base ELF, new script", "run.sh", x, elf, x, sh, false},
+		{"new ELF, base script", "run.sh", x, sh, x, elf, false},
+		{"mismatch extension both", "notes.txt", x, sh, x, sh2, false},
+		{"base symlink", "run.sh", fs.ModeSymlink, sh, x, sh2, false},
+		{"new symlink", "run.sh", x, sh, fs.ModeSymlink | 0o755, sh2, false},
+		{"base setuid 0o4755", "run.sh", 0o4755, sh, x, sh2, false},
+		{"base ModeSetuid", "run.sh", fs.ModeSetuid | x, sh, x, sh2, false},
+		{"new ModeSetuid", "run.sh", x, sh, fs.ModeSetuid | x, sh2, false},
+		{"new ModeSetgid", "run.sh", x, sh, fs.ModeSetgid | x, sh2, false},
+		{"base not a script", "run.sh", x, []byte("hello\n"), x, sh, false},
+		{"new not a script", "run.sh", x, sh, x, []byte("hello\n"), false},
+		{"empty heads", "run.sh", x, nil, x, nil, false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := EditedScript(tc.file, tc.baseMode, tc.baseHead, tc.newMode, tc.newHead); got != tc.want {
+				t.Errorf("EditedScript = %v, want %v", got, tc.want)
+			}
+		})
+	}
+	if !PlainScript("run.sh", x, sh) || PlainScript("run.sh", 0o644, sh) || PlainScript("run.sh", x, elf) {
+		t.Error("PlainScript wrong on its basic cases")
+	}
+}
