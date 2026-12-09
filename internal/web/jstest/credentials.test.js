@@ -788,7 +788,7 @@ test("awsCheckView: Trust missing names the permission set and the principal; wi
 const TRUST_ROLE = "arn:aws:iam::210987654321:role/agentbox-agent";
 const TRUST_SIGNER_ARN = "arn:aws:sts::111122223333:assumed-role/AWSReservedSSO_Dev_0123456789abcdef/ana";
 const trustText = (who, role) => "Please let " + who + " assume\nthe role " + role + " for read-only use by CuliBox: its trust policy needs to allow sts:AssumeRole and\n" +
-  "sts:SetSourceIdentity for that principal. CuliBox does not need write access through this role.";
+  "sts:SetSourceIdentity for that principal, and that principal needs permission to call sts:AssumeRole on the role. CuliBox does not need write access through this role.";
 
 test("awsTrustRequest: the principal is the server's signer ARN, else the SSO pattern, else the profile", () => {
   const ask = { roleArn: TRUST_ROLE, profile: "corp" };

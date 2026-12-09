@@ -252,7 +252,7 @@ func (s *Server) handleWorkspaceCheck(w http.ResponseWriter, r *http.Request) {
 		"git_lfs":       shape.LFS, // New session says the repo's LFS files arrive as pointer files (#414)
 		"suggested":     suggested,
 	}
-	if shape.Worktree {
+	if shape.Worktree && credKindOf(r) == credCookie { // the signed-in browser only: a token's answer never lists what a folder holds
 		if m := mainRepoOf(s.Home, shape.Repo); m != "" {
 			resp["main_repo"] = m // the page offers it as the folder (#425)
 		}

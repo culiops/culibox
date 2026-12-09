@@ -3139,7 +3139,7 @@ test("T7 Trust missing: the desktop names the permission set and the principal; 
 
 test("#425 Trust missing: both widths get Copy request for the admin, with the role ARN and the right principal", async () => {
   const REQ = (who) => "Please let " + who + " assume\nthe role " + ROLE_ACCT + "agentbox-agent for read-only use by CuliBox: its trust policy needs to allow sts:AssumeRole and\n" +
-    "sts:SetSourceIdentity for that principal. CuliBox does not need write access through this role.";
+    "sts:SetSourceIdentity for that principal, and that principal needs permission to call sts:AssumeRole on the role. CuliBox does not need write access through this role.";
   const sso = "arn:aws:iam::210987654321:role/aws-reserved/sso.amazonaws.com/*AWSReservedSSO_AdministratorAccess_*";
   const SIGNER = "arn:aws:sts::210987654321:assumed-role/AWSReservedSSO_AdministratorAccess_0123456789abcdef/ana";
   const askBtn = (host) => host.querySelectorAll("button").filter((b) => b.textContent === "Copy request for the admin");

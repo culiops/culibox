@@ -786,12 +786,42 @@ func TestMainRepoSkipsTheHomeRepo(t *testing.T) {
 		t.Fatalf("check offers the home repo: %v", raw)
 	}
 	rec := httptest.NewRecorder()
-	writeSpawnErr(rec, nil, "work", main, &box.NeedsCopyError{Repo: wt, Worktree: true})
+	writeSpawnErr(rec, cookieReq(), nil, "work", main, &box.NeedsCopyError{Repo: wt, Worktree: true})
 	var b map[string]any
 	if err := json.Unmarshal(rec.Body.Bytes(), &b); err != nil || b["code"] != "needs_copy" {
 		t.Fatalf("%v %s", err, rec.Body)
 	}
 	if _, has := b["main_repo"]; has {
 		t.Fatalf("needs_copy offers the home repo: %v", b)
+	}
+}
+
+// main_repo names a folder the caller did not give, so an API token never gets it (docs/SECURITY.md: the check
+// never lists what a folder holds); the signed-in browser does, on the check and on a needs_copy refusal (#425).
+func TestMainRepoOnlyToTheBrowser(t *testing.T) {
+	main, wt := mainRepoFixture(t, "main", "wt")
+	g := newRootsAPIRig(t)
+	for _, c := range []struct {
+		name string
+		kind credKind
+		want bool
+	}{{"cookie", credCookie, true}, {"bearer", credBearer, false}} {
+		w := do(g.s.handleWorkspaceCheck, storeReq("GET", "/api/workspace/check?path="+url.QueryEscape(wt), "", "", c.kind))
+		var raw map[string]any
+		if err := json.Unmarshal(w.Body.Bytes(), &raw); err != nil || raw["git_worktree"] != true {
+			t.Fatalf("%s check: %v %v", c.name, err, raw)
+		}
+		if got, has := raw["main_repo"]; has != c.want || (c.want && got != main) {
+			t.Errorf("%s check: main_repo = %v (present %v), want present %v", c.name, got, has, c.want)
+		}
+		rec := httptest.NewRecorder()
+		writeSpawnErr(rec, storeReq("POST", "/api/sessions", "", "", c.kind), nil, "work", "/h", &box.NeedsCopyError{Repo: wt, Worktree: true})
+		var b map[string]any
+		if err := json.Unmarshal(rec.Body.Bytes(), &b); err != nil || b["code"] != "needs_copy" {
+			t.Fatalf("%s spawn: %v %s", c.name, err, rec.Body)
+		}
+		if got, has := b["main_repo"]; has != c.want || (c.want && got != main) {
+			t.Errorf("%s needs_copy: main_repo = %v (present %v), want present %v", c.name, got, has, c.want)
+		}
 	}
 }

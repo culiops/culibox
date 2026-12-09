@@ -141,7 +141,7 @@ func TestSpawnErrTextMatchesWriteSpawnErr(t *testing.T) {
 		launcher.ErrAccountNoToken, session.ErrSpawnAudit,
 	} {
 		rec := httptest.NewRecorder()
-		writeSpawnErr(rec, nil, "claude", "", fmt.Errorf("ctx: %w", err))
+		writeSpawnErr(rec, cookieReq(), nil, "claude", "", fmt.Errorf("ctx: %w", err))
 		var body map[string]string
 		if e := json.Unmarshal(rec.Body.Bytes(), &body); e != nil {
 			t.Fatal(e)

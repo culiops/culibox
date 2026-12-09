@@ -897,7 +897,7 @@ function awsTrustRequest(view) {
   const who = awsSignerPrincipal(v.signerArn, v.permissionSet) || (filled ? v.principal : "") || (v.profile ? "the identity of AWS profile " + v.profile : "");
   if (!who || !v.roleArn) return "";
   return "Please let " + who + " assume\nthe role " + v.roleArn + " for read-only use by CuliBox: its trust policy needs to allow sts:AssumeRole and\n" +
-    "sts:SetSourceIdentity for that principal. CuliBox does not need write access through this role.";
+    "sts:SetSourceIdentity for that principal, and that principal needs permission to call sts:AssumeRole on the role. CuliBox does not need write access through this role.";
 }
 
 const CRED_TRUST_HELP = "The role does not trust the signer. Ask the account admin for a role without write access that trusts CuliBox's signing identity; CuliBox does not create it.";
