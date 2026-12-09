@@ -80,7 +80,7 @@ func TestReadRateLimits_resetDropsAnUnusedBucketsPreResetReading(t *testing.T) {
 	oldWeek := now.Add(44 * time.Hour).Unix()
 	newWeek := pre.Add(5*time.Minute + 7*24*time.Hour).Unix()
 	f := filepath.Join(t.TempDir(), "rl.json")
-	writeRLBody(t, f, fmt.Sprintf(`{"updated_at":%d,"seven_day":{"used_percentage":1,"resets_at":%d},`+
+	writeRLBody(t, f, fmt.Sprintf(`{"updated_at":%d,"model_family":"opus","seven_day":{"used_percentage":1,"resets_at":%d},`+
 		`"by_model":{"opus":{"updated_at":%d,"seven_day":{"used_percentage":1,"resets_at":%d}},`+
 		`"haiku":{"updated_at":%d,"seven_day":{"used_percentage":95,"resets_at":%d}}}}`,
 		now.Unix(), newWeek, now.Unix(), newWeek, pre.Unix(), oldWeek))
@@ -90,13 +90,13 @@ func TestReadRateLimits_resetDropsAnUnusedBucketsPreResetReading(t *testing.T) {
 	}
 }
 
-// One write can carry the top level and a bucket with the same resets_at and the
-// same updated_at but different numbers: the higher one is kept.
+// One write can carry the top level and its own bucket with the same resets_at
+// and updated_at but different numbers: the higher one is kept.
 func TestReadRateLimits_seenTieOnTimeKeepsTheHigher(t *testing.T) {
 	now := time.Unix(1_800_000_000, 0)
 	week := now.Add(3 * 24 * time.Hour).Unix()
 	f := filepath.Join(t.TempDir(), "rl.json")
-	writeRLBody(t, f, fmt.Sprintf(`{"updated_at":%d,"seven_day":{"used_percentage":70,"resets_at":%d},`+
+	writeRLBody(t, f, fmt.Sprintf(`{"updated_at":%d,"model_family":"opus","seven_day":{"used_percentage":70,"resets_at":%d},`+
 		`"by_model":{"opus":{"updated_at":%d,"seven_day":{"used_percentage":77,"resets_at":%d}}}}`,
 		now.Unix(), week, now.Unix(), week))
 	rl, _ := readRateLimitsAt(f, now)
@@ -176,5 +176,134 @@ func TestMergeBoxRateLimits_resetInABoxDropsTheHostFilesPreResetReading(t *testi
 	}
 	if got.SevenDay == nil || got.SevenDay.UsedPercentage != 1 {
 		t.Fatalf("top level = %+v, want the box's post-reset reading", got.SevenDay)
+	}
+}
+
+// seenBy is the remembered readings of window i (0 five_hour, 1 seven_day) keyed
+// "bucket@resets_at".
+func seenBy(rl RateLimits, i int) map[string]float64 {
+	out := map[string]float64{}
+	if rl.Seen != nil {
+		for _, r := range [][]SeenReading{rl.Seen.FiveHour, rl.Seen.SevenDay}[i] {
+			out[fmt.Sprintf("%s@%d", r.Bucket, r.ResetsAt)] = r.UsedPercentage
+		}
+	}
+	return out
+}
+
+// abWeek writes an agent-box-shaped snapshot: the top level is the writing
+// session's family, by_model carries every family's latest weekly reading.
+func abWeek(t *testing.T, f string, updated int64, fam string, buckets map[string][3]int64) {
+	t.Helper()
+	top := buckets[fam]
+	body := fmt.Sprintf(`{"updated_at":%d,"model_family":%q,"seven_day":{"used_percentage":%d,"resets_at":%d},"by_model":{`, updated, fam, top[1], top[2])
+	first := true
+	for name, b := range buckets { // b = updated_at, percent, resets_at
+		if !first {
+			body += ","
+		}
+		first = false
+		body += fmt.Sprintf(`%q:{"updated_at":%d,"seven_day":{"used_percentage":%d,"resets_at":%d}}`, name, b[0], b[1], b[2])
+	}
+	writeRLBody(t, f, body+"}}")
+}
+
+// Review I-2a: two model buckets can share one weekly resets_at (whole hours, a
+// reset that restarts every window at once). Keyed by resets_at alone, the newest
+// of the two won and the meter flipped with each write; keyed by bucket, both stay.
+func TestReadRateLimits_twoNamedBucketsSharingAResetBothStay(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	r := now.Add(3 * 24 * time.Hour).Unix()
+	f := filepath.Join(t.TempDir(), "rl.json")
+	t0 := now.Unix()
+	abWeek(t, f, t0, "opus", map[string][3]int64{"opus": {t0, 76, r}})
+	readRateLimitsAt(f, now)
+	abWeek(t, f, t0+20, "haiku", map[string][3]int64{"opus": {t0, 76, r}, "haiku": {t0 + 20, 94, r}})
+	readRateLimitsAt(f, now)
+	abWeek(t, f, t0+50, "opus", map[string][3]int64{"opus": {t0 + 50, 77, r}, "haiku": {t0 + 20, 94, r}})
+	rl, _ := readRateLimitsAt(f, now)
+	want := map[string]float64{fmt.Sprintf("opus@%d", r): 77, fmt.Sprintf("haiku@%d", r): 94}
+	if got := seenBy(rl, 1); len(got) != 2 || got[fmt.Sprintf("opus@%d", r)] != 77 || got[fmt.Sprintf("haiku@%d", r)] != 94 {
+		t.Fatalf("seen week readings = %v, want %v", got, want)
+	}
+}
+
+// Review M-1: Claude's resets_at are whole hours. When the new window's resets_at
+// is rounded down, the pre-reset reading taken earlier in the reset's own hour is
+// after the computed window start; within one named bucket an hour of slack drops
+// it. Across buckets there is no slack (it would bring back #78's flip), so
+// another bucket's reading from that hour stays until that bucket reports.
+func TestReadRateLimits_resetWithAWholeHourResetDropsTheSameBucketsReadingFromThatHour(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0) // a whole hour
+	pre := now.Unix() + 2400           // 00:40
+	reset := now.Unix() + 3000         // 00:50
+	oldR := now.Add(44 * time.Hour).Unix()
+	newR := now.Add(7 * 24 * time.Hour).Unix() // the reset's hour, rounded down, + 7d
+	f := filepath.Join(t.TempDir(), "rl.json")
+	abWeek(t, f, pre, "opus", map[string][3]int64{"opus": {pre, 95, oldR}, "haiku": {pre - 60, 40, oldR}})
+	readRateLimitsAt(f, time.Unix(pre, 0))
+	at := reset + 600
+	abWeek(t, f, at, "opus", map[string][3]int64{"opus": {at, 1, newR}, "haiku": {pre - 60, 40, oldR}})
+	rl, _ := readRateLimitsAt(f, time.Unix(at, 0))
+	got := seenBy(rl, 1)
+	if _, have := got[fmt.Sprintf("opus@%d", oldR)]; have || got[fmt.Sprintf("opus@%d", newR)] != 1 {
+		t.Fatalf("seen week readings = %v, want opus's pre-reset reading gone and the new one kept", got)
+	}
+	if got[fmt.Sprintf("haiku@%d", oldR)] != 40 {
+		t.Fatalf("seen week readings = %v, want haiku's reading from the reset's hour kept (no slack across buckets)", got)
+	}
+}
+
+// Known limit (review I-2b): a reset that keeps resets_at shows only in the
+// buckets that report after it; another bucket's pre-reset reading stays until
+// that bucket reports or its own window ends.
+func TestReadRateLimits_resetKeepingResetsAtShowsOnlyInBucketsThatReport(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	rH, rO := now.Add(2*24*time.Hour).Unix(), now.Add(3*24*time.Hour).Unix()
+	f := filepath.Join(t.TempDir(), "rl.json")
+	t0 := now.Unix()
+	abWeek(t, f, t0, "opus", map[string][3]int64{"opus": {t0, 76, rO}, "haiku": {t0 - 3600, 94, rH}})
+	readRateLimitsAt(f, now)
+	abWeek(t, f, t0+600, "opus", map[string][3]int64{"opus": {t0 + 600, 1, rO}, "haiku": {t0 - 3600, 94, rH}})
+	rl, _ := readRateLimitsAt(f, time.Unix(t0+600, 0))
+	if got := seenBy(rl, 1); got[fmt.Sprintf("opus@%d", rO)] != 1 || got[fmt.Sprintf("haiku@%d", rH)] != 94 {
+		t.Fatalf("seen week readings = %v, want opus 1 (reset) and haiku 94 (not reported since)", got)
+	}
+	abWeek(t, f, t0+900, "haiku", map[string][3]int64{"opus": {t0 + 600, 1, rO}, "haiku": {t0 + 900, 0, rH}})
+	rl, _ = readRateLimitsAt(f, time.Unix(t0+900, 0))
+	if got := seenBy(rl, 1); got[fmt.Sprintf("haiku@%d", rH)] != 0 {
+		t.Fatalf("seen week readings = %v, want haiku's own post-reset reading", got)
+	}
+}
+
+// Review I-1: once the newest reading of a window wins, a host file stamped in
+// the future would outrank every real reading until that time, and a top-level
+// window resetting further away than its length would date its window's start
+// after every real reading. Neither is taken from a host file.
+func TestReadRateLimits_hostStampFromTheFutureDoesNotPinTheMeter(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	r := now.Add(3 * 24 * time.Hour).Unix()
+	fiveR := now.Add(2 * time.Hour).Unix()
+	f := filepath.Join(t.TempDir(), "rl.json")
+	writeRL(t, f, now.Add(400*24*time.Hour).Unix(), 1, fiveR, 5, r)
+	if _, ok := readRateLimitsAt(f, now); ok {
+		t.Fatal("a snapshot stamped 400 days ahead was served")
+	}
+	later := now.Add(time.Minute)
+	writeRL(t, f, later.Unix(), 1, fiveR, 90, r)
+	rl, ok := readRateLimitsAt(f, later)
+	if got := seenWeek(rl); !ok || len(got) != 1 || got[r] != 90 {
+		t.Fatalf("seen week readings = %v ok=%v, want the real reading {%d:90}", got, ok, r)
+	}
+}
+
+func TestReadRateLimits_hostTopLevelResettingBeyondItsLengthIsDropped(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	fiveR := now.Add(2 * time.Hour).Unix()
+	f := filepath.Join(t.TempDir(), "rl.json")
+	writeRL(t, f, now.Unix(), 3, fiveR, 0, now.Add(30*24*time.Hour).Unix())
+	rl, ok := readRateLimitsAt(f, now)
+	if !ok || rl.SevenDay != nil || rl.FiveHour == nil || rl.FiveHour.UsedPercentage != 3 {
+		t.Fatalf("got %+v ok=%v, want the weekly window dropped and the five-hour one kept", rl, ok)
 	}
 }

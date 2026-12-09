@@ -123,9 +123,12 @@ test("acctOptionLabel (the spawn picker) uses the remembered readings too", () =
 const T = 1_800_000_000, H = 3600, D = 86400;
 
 test("acctBestLimits after a reset that keeps resets_at: the newer, lower reading wins, with its own age", () => {
-  const viaSeen = { updated_at: T - 60, seven_day: win(1, T + 44 * H), seen: { seven_day: [seen(95, T + 44 * H, T - 12 * H)] } };
-  const viaBucket = { updated_at: T - 60, seven_day: win(1, T + 44 * H), by_model: { haiku: { updated_at: T - 12 * H, seven_day: win(95, T + 44 * H) } } };
-  for (const lim of [viaSeen, viaBucket]) {
+  const unnamed = { updated_at: T - 60, seven_day: win(1, T + 44 * H), seen: { seven_day: [seen(95, T + 44 * H, T - 12 * H)] } };
+  const named = {
+    updated_at: T - 60, model_family: "opus", seven_day: win(1, T + 44 * H),
+    seen: { seven_day: [Object.assign(seen(95, T + 44 * H, T - 12 * H), { bucket: "opus" })] },
+  };
+  for (const lim of [unnamed, named]) {
     const b = acctBestLimits(lim, T);
     assert.equal(b.seven_day.used_percentage, 1);
     assert.equal(b.seven_day.updated_at, T - 60);
@@ -185,7 +188,44 @@ test("acctBestLimits: a bucket reading from between two buckets' week starts is 
   assert.equal(acctBestLimits(lim, T + 5).seven_day.used_percentage, 31);
 });
 
-test("acctBestLimits: two equally new readings of one resets_at show the higher", () => {
-  const lim = { updated_at: T, seven_day: win(70, T + 3 * D), by_model: { opus: { updated_at: T, seven_day: win(77, T + 3 * D) } } };
+test("acctBestLimits: two equally new readings of one bucket and resets_at show the higher", () => {
+  const lim = { updated_at: T, model_family: "opus", seven_day: win(70, T + 3 * D), by_model: { opus: { updated_at: T, seven_day: win(77, T + 3 * D) } } };
   assert.equal(acctBestLimits(lim, T).seven_day.used_percentage, 77);
+});
+
+const named = (pct, resets, at, bucket) => Object.assign(seen(pct, resets, at), { bucket });
+
+test("acctBestLimits: two named buckets sharing one resets_at both count, whichever wrote last (no flip)", () => {
+  // A reset that restarts every window at once gives the buckets one resets_at.
+  const r = T + 3 * D;
+  const buckets = (o, h) => ({ opus: { updated_at: o[0], seven_day: win(o[1], r) }, haiku: { updated_at: h[0], seven_day: win(h[1], r) } });
+  const states = [
+    { updated_at: T + 20, model_family: "haiku", seven_day: win(94, r), by_model: buckets([T, 76], [T + 20, 94]) },
+    { updated_at: T + 50, model_family: "opus", seven_day: win(77, r), by_model: buckets([T + 50, 77], [T + 20, 94]) },
+    { updated_at: T + 50, model_family: "opus", seven_day: win(77, r), seen: { seven_day: [named(94, r, T + 20, "haiku"), named(77, r, T + 50, "opus")] } },
+  ];
+  for (const lim of states) assert.equal(acctBestLimits(lim, T + 60).seven_day.used_percentage, 94);
+});
+
+test("acctBestLimits: a whole-hour reset drops the same bucket's reading from the reset's own hour, not another bucket's", () => {
+  const pre = T + 2400, at = T + 3600; // pre-reset at 00:40, reset at 00:50, new resets_at rounded down to 00:00 + 7d
+  const oldR = T + 44 * H, newR = T + 7 * D;
+  const lim = {
+    updated_at: at, model_family: "opus", seven_day: win(1, newR),
+    seen: { seven_day: [named(95, oldR, pre, "opus"), named(1, newR, at, "opus")] },
+  };
+  assert.equal(acctBestLimits(lim, at).seven_day.used_percentage, 1);
+  lim.by_model = { haiku: { updated_at: pre - 60, seven_day: win(40, oldR) } };
+  assert.equal(acctBestLimits(lim, at).seven_day.used_percentage, 40); // no slack across buckets
+});
+
+test("acctBestLimits known limit: a reset that keeps resets_at shows only in the buckets that report after it", () => {
+  const rH = T + 2 * D, rO = T + 3 * D;
+  const lim = {
+    updated_at: T + 600, model_family: "opus", seven_day: win(1, rO),
+    by_model: { opus: { updated_at: T + 600, seven_day: win(1, rO) }, haiku: { updated_at: T - H, seven_day: win(94, rH) } },
+  };
+  assert.equal(acctBestLimits(lim, T + 600).seven_day.used_percentage, 94);
+  lim.by_model.haiku = { updated_at: T + 900, seven_day: win(0, rH) };
+  assert.equal(acctBestLimits(lim, T + 900).seven_day.used_percentage, 1);
 });

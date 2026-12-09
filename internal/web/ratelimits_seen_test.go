@@ -97,7 +97,7 @@ func TestReadRateLimits_seenIsCappedPerWindow(t *testing.T) {
 	f := filepath.Join(t.TempDir(), "rl.json")
 	var last RateLimits
 	for i := 1; i <= rateLimitsSeenMax+3; i++ {
-		writeRL(t, f, now.Unix()+int64(i), 1, fiveR, float64(i), now.Add(time.Duration(i)*24*time.Hour).Unix())
+		writeRL(t, f, now.Unix()+int64(i), 1, fiveR, float64(i), now.Add(time.Duration(i)*12*time.Hour).Unix())
 		last, _ = readRateLimitsAt(f, now)
 	}
 	got := seenWeek(last)
@@ -106,7 +106,7 @@ func TestReadRateLimits_seenIsCappedPerWindow(t *testing.T) {
 	}
 	// The oldest resets_at are evicted: the newest windows are kept.
 	for i := 4; i <= rateLimitsSeenMax+3; i++ {
-		if _, have := got[now.Add(time.Duration(i)*24*time.Hour).Unix()]; !have {
+		if _, have := got[now.Add(time.Duration(i)*12*time.Hour).Unix()]; !have {
 			t.Fatalf("window %d was evicted, the oldest should go first: %v", i, got)
 		}
 	}
