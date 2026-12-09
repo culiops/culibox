@@ -52,6 +52,9 @@ const NEW_GLOBALS = {
   "profilepage.js": { pfvFolderCheck: "function", pfvSetTab: "function", pfvCameTabPaint: "function",
     // Final wave (F12): pfv-cloud.js names a domain row "Website" through it (its Remove button's label).
     pfvKindWord: "function" },
+  // #424: camehome.js's words and workhome.js's refusal target are looked up bare (a function by name, never a require in the page).
+  "handbackmodel.js": { handbackKeptText: "function", hostRunCountText: "function", handbackCountText: "function", handbackProfileSel: "function", HOSTFILE_TITLE: "string" },
+  "workhome.js": { mergeHomeTarget: "function" },
   // #424: the one opener; every "→ home" link (toasts, row lines, ask dialogs, banners) calls openSafetyHome / safetyHomeLink bare.
   "safetyhome.js": { SAFETY_STATES: "object", openSafetyHome: "function", safetyHomeLink: "function" },
 };

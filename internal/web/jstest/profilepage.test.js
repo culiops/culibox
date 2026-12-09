@@ -221,7 +221,7 @@ function page(over) {
     new vm.Script(fs.readFileSync(path.join(STATIC, f), "utf8"), { filename: f }).runInContext(ctx);
   }
   for (const fn of ["buildSeg", "optApplies"]) new vm.Script(appFn(fn), { filename: "app.js:" + fn }).runInContext(ctx);
-  for (const f of ["accessmodel.js", "keephosts.js", "invisiblechars.js", "camehome.js", "keptview.js", "profilepage.js", "pfv-workspace.js", "pfv-cloud.js", "pfv-advanced.js", "pfv-new.js"]) new vm.Script(fs.readFileSync(path.join(STATIC, f), "utf8"), { filename: f }).runInContext(ctx);
+  for (const f of ["accessmodel.js", "keephosts.js", "invisiblechars.js", "camehome.js", "safetyhome.js", "keptview.js", "profilepage.js", "pfv-workspace.js", "pfv-cloud.js", "pfv-advanced.js", "pfv-new.js"]) new vm.Script(fs.readFileSync(path.join(STATIC, f), "utf8"), { filename: f }).runInContext(ctx);
   return { box, els, calls, doc, run: (code) => new vm.Script(code).runInContext(ctx) };
 }
 
@@ -859,7 +859,7 @@ test("U5: a private copy has the tabs Settings · Came home (N); the Came home t
   assert.deepStrictEqual(texts(sec, "pfv-sheet-h"), ["Came home"]);
   assert.deepStrictEqual(texts(sec, "pfv-came-name"), ["box/feat"]);
   assert.deepStrictEqual(texts(sec, "pfv-came-meta"), ["2 commits not on main"]);
-  assert.deepStrictEqual(texts(sec, "pfv-came-flag"), ["1 file flagged"]);
+  assert.deepStrictEqual(texts(sec, "pfv-came-flag"), ["1 file flagged for your review"]);
   const opened = [];
   t.box.openHandback = (sel) => opened.push(sel);
   byText(sec, "button", "Review")[0].click();
@@ -8742,4 +8742,38 @@ test("F12: the phone editor's websites field is labelled in website words", () =
   const m = /<label class="flab" for="pf-egress-allow">([^<]*)<\/label>/.exec(html);
   assert.ok(m, "the phone editor's websites label");
   assert.strictEqual(m[1], "Extra websites this box may reach (one per line, exact or *.suffix)");
+});
+
+// #424: a refused merge's Merge row has a Review link to the panel its reason is in.
+test("the Settings Merge row of a refused merge draws Review, which opens the flagged files or the host-run files of that branch", async () => {
+  for (const [reason, state, want] of [["flagged", "flagged", { cloneOf: "/home/you/work/k8s-gitops" }], ["guarded", "hostrun", { profile: "gitops-clone", branch: "main", of: "/home/you/work/k8s-gitops" }], ["filter", "hostrun", { profile: "gitops-clone", branch: "main", of: "/home/you/work/k8s-gitops" }]]) {
+    const merge = { at: "2026-12-09T10:00:00Z", branch: "main", to: "c1", reason, paths: ["a/<b>.sh"], merged: false };
+    const prof = view("gitops-clone", { default_cwd: "/home/you/box-clones/k8s-gitops", clone_of: "/home/you/work/k8s-gitops", auto_return: true, merge_home: true, not_home: { at: "2026-12-09T10:00:00Z", merge } });
+    const t = page({ profiles: [prof] });
+    const opened = [];
+    t.box.openHandback = (sel) => opened.push(sel);
+    const real = t.box.api;
+    t.box.api = async (p, o) => (p === "/api/profiles/gitops-clone" ? { name: "gitops-clone", bin: "claude", runtime: "box" } : real(p, o));
+    await t.box.pfvShow("gitops-clone");
+    const ws = byCls(t.els["pfv-in"], "pfv-block").find((b) => b.dataset.block === "folder");
+    const links = byCls(ws, "safety-home").filter((b) => b.textContent === "Review");
+    assert.strictEqual(links.length, 1, reason);
+    assert.match(links[0].className, /\bbtn-ghost\b/);
+    assert.match(links[0].className, /\bpfv-merge-home\b/);
+    links[0].click();
+    assert.deepStrictEqual(JSON.parse(JSON.stringify(opened)), [want], reason);
+    assert.ok(byCls(ws, "pfv-rsub").some((n) => n.textContent.includes("a/<b>.sh")), "the path stays text in the sub-line");
+  }
+});
+
+test("the Settings Merge row has no Review for a merge that happened or a refusal with no panel of its own", async () => {
+  for (const merge of [{ at: "t", branch: "main", merged: true, commits: 1, files: 1 }, { at: "t", branch: "main", to: "c1", reason: "dirty", merged: false }]) {
+    const prof = view("gitops-clone", { default_cwd: "/home/you/box-clones/k8s-gitops", clone_of: "/home/you/work/k8s-gitops", auto_return: true, merge_home: true, not_home: { at: "t", merge } });
+    const t = page({ profiles: [prof] });
+    const real = t.box.api;
+    t.box.api = async (p, o) => (p === "/api/profiles/gitops-clone" ? { name: "gitops-clone", bin: "claude", runtime: "box" } : real(p, o));
+    await t.box.pfvShow("gitops-clone");
+    const ws = byCls(t.els["pfv-in"], "pfv-block").find((b) => b.dataset.block === "folder");
+    assert.strictEqual(byCls(ws, "safety-home").length, 0);
+  }
 });

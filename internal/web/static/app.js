@@ -2227,9 +2227,12 @@ function noteReturns(sessions) {
   n.toasts.forEach((t, i) => {
     const ids = n.links[i] || [];
     const nh = n.nhLinks[i] || "";
+    const mg = n.mergeLinks[i] || null;
     // Files flagged for review (#346): the toast opens the review; the pending list is read again for the sidebar entry.
-    // One link per toast: the review wins. A toast that carries a not-home count opens the project's Branches (#424).
+    // One link per toast, in this order (#424): the flagged review, then the review a merge refusal's reason is in, then the
+    // project's Branches when the toast carries a not-home count.
     if (ids.length) handbackToast(t, ids);
+    else if (mg) showToast(t, { link: { label: "Review", run: () => openSafetyHome(mg.state, mg.ctx) } });
     else if (nh) showToast(t, { link: { label: "Open", run: () => openSafetyHome("nothome", { profile: nh }) } });
     else showToast(t);
   });
@@ -2279,11 +2282,13 @@ function notHomeToasts() {
   const seen = notHomeSeenRead();
   const news = notHomeNews(seen || [], profiles);
   // First load with nothing stored (or no storage) only records what is there.
-  // The toast's link opens that project's Branches row (#424).
+  // The toast's link opens a merge refusal's review panel, else that project's Branches row (#424).
   if (seen !== null) {
     news.toasts.forEach((t, i) => {
       const profile = news.profiles[i] || "";
-      if (profile) showToast(t, { link: { label: "Open", run: () => openSafetyHome("nothome", { profile }) } });
+      const mg = news.merges[i] || null;
+      if (mg) showToast(t, { link: { label: "Review", run: () => openSafetyHome(mg.state, mg.ctx) } });
+      else if (profile) showToast(t, { link: { label: "Open", run: () => openSafetyHome("nothome", { profile }) } });
       else showToast(t);
     });
   }
@@ -5827,6 +5832,9 @@ function renderPfNotHome(name) {
       d.append(...pathBreakNodes(lastText, document));
       row.appendChild(d);
     }
+    // A refusal whose reason has a panel (files flagged for review, files host tools run by themselves) opens it (#424).
+    const home = mergeHomeTarget(last, name, view);
+    if (home) row.appendChild(safetyHomeLink("Review", home.state, home.ctx, { cls: "pf-nh-home", title: "Open the files this refusal names" }));
     rows.unshift(row);
   }
   // Files in the copy that no commit has: they do not come home, so the editor says so beside the branches.
@@ -5837,9 +5845,9 @@ function renderPfNotHome(name) {
     row.textContent = uncText;
     rows.push(row);
   }
-  // Files flagged for review (#346): the count opens the review of this profile's records.
+  // Files flagged for review (#346): the count opens the review of this profile's records, at every width (#424).
   const flText = handbackCountText(view && view.flagged);
-  if (flText && !mobileActive(window.innerWidth)) {
+  if (flText) {
     const row = document.createElement("div");
     row.className = "pf-nh-row";
     const open = document.createElement("button");

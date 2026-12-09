@@ -124,3 +124,25 @@ test("the Access tab's not-home link wraps in the value column like the text lin
   assert.strictEqual(declared(desk, sel, "padding"), "0");
   assert.match(fs.readFileSync(path.join(STATIC, "accesstab.js"), "utf8"), /cls: "t-sm w-600 ac-nh"/);
 });
+
+// #424: the host-run link on a Came home row, the Settings Merge row's Review and the editor's Review are kit ghost buttons placed
+// where a text line was; the kit's centred, 24px, no-wrap button has to be undone for the first, and the others sit on their own line.
+test("Came home's host-run link reads as the text line it replaced: as tall as the text, left-aligned, wrapping", () => {
+  const sel = "#page-host > #settings-modal.as-page #pfv .pfv-came-host .safety-home";
+  assert.strictEqual(declared(desk, sel, "min-height"), "0");
+  assert.strictEqual(declared(desk, sel, "height"), "auto");
+  assert.strictEqual(declared(desk, sel, "padding"), "0");
+  assert.strictEqual(declared(desk, sel, "border"), "0");
+  assert.strictEqual(declared(desk, sel, "justify-content"), "flex-start");
+  assert.strictEqual(declared(desk, sel, "text-align"), "left");
+  assert.strictEqual(declared(desk, sel, "white-space"), "normal");
+  assert.match(fs.readFileSync(path.join(STATIC, "camehome.js"), "utf8"), /safetyHomeLink\(r\.host\.text, "hostrun"/);
+});
+
+test("the Settings Merge row's Review is on its own line, as wide as its word; the editor's sits at the start of its flex column", () => {
+  const sel = "#page-host > #settings-modal.as-page #pfv .pfv-id .pfv-merge-home";
+  assert.strictEqual(declared(desk, sel, "display"), "flex");
+  assert.strictEqual(declared(desk, sel, "width"), "fit-content");
+  const app = stripComments(read("app.css"));
+  assert.strictEqual(declared(app, "#pf-nothome .pf-nh-home", "align-self"), "flex-start");
+});

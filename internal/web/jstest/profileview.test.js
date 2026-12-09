@@ -812,6 +812,23 @@ test("Agent read rows: the older bypass bool reads as Bypass only when true, wit
   assert.deepStrictEqual(byId(pmRead({ skip_permissions_legacy: true, permission_mode: "plan" }, { defs: noBypassDefs }), "agent").rows.map((r) => r.name), ["Plan"], "a set mode wins");
 });
 
+test("pfvDetailView: the Merge row of a refused merge carries the target of its panel (#424)", () => {
+  const mk = (merge) => {
+    const view = { name: "m", editable: true, source: "runtime", runtime: "box", bin: "claude", claude: true, default_cwd: "/home/you/box-clones/r", clone_of: "/home/you/work/r",
+      auto_return: true, network: "allowlist", merge_home: true, not_home: { at: "2026-12-09T10:00:00Z", merge } };
+    const doc = { name: "m", bin: "claude", clone_of: view.clone_of, default_cwd: view.default_cwd };
+    return byId(pfvDetailView({ view, doc, meta, creds, boxRuntime: "runc", bundleImports: true, defs }), "workspace").rows.find((r) => r.kind === "Merge");
+  };
+  const m = (reason, more) => ({ at: "t", branch: "main", to: "c1", merged: false, reason, paths: ["x"], ...more });
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(mk(m("flagged")).home)), { label: "Review", state: "flagged", ctx: { sel: { cloneOf: "/home/you/work/r" } } });
+  for (const reason of ["guarded", "filter"]) {
+    assert.deepStrictEqual(JSON.parse(JSON.stringify(mk(m(reason)).home)), { label: "Review", state: "hostrun", ctx: { profile: "m", branch: "main", of: "/home/you/work/r" } }, reason);
+  }
+  for (const reason of ["dirty", "diverged", "moved", "failed", "detached"]) assert.strictEqual(mk(m(reason)).home, undefined, reason);
+  assert.strictEqual(mk({ at: "t", branch: "main", merged: true, commits: 1, files: 1 }).home, undefined);
+  assert.strictEqual(mk(m("guarded", { branch: '<img src=x>"' })).home.ctx.branch, '<img src=x>"', "the branch is data");
+});
+
 test("pfvReadView: the Folder block carries the flagged-files link only while the profile has flagged files (#346)", () => {
   const view = { name: "p", clone_of: "/r", default_cwd: "/c", flagged: 3, editable: true };
   const ws = pfvReadView({ view, doc: {} }).blocks.find((b) => b.id === "folder");
