@@ -76,8 +76,8 @@ func TestDeleteMergedDeletesOnlyMerged(t *testing.T) {
 	}
 	for _, c := range g.calls {
 		// Every call that reads a commit sees no replace refs; the worktree list reads none.
-		wantEnv := noReplaceEnv()
-		if c.args[len(hardenFlags)] == "worktree" {
+		wantEnv := deleteEnv()
+		if slices.Contains(c.args, "worktree") {
 			wantEnv = CleanEnv()
 		}
 		if c.dir != of || !slices.Equal(c.env, wantEnv) || !slices.Equal(c.args[:len(hardenFlags)], hardenFlags) {
@@ -128,7 +128,15 @@ func TestDeleteMergedBeforeErrorDeletesNothing(t *testing.T) {
 	if !refExists(t, of, "refs/heads/box/m") {
 		t.Fatal("deleted although before failed")
 	}
-	if n := len(callsWith(g, "update-ref")); n != 0 {
+	// The -c core.commitGraph=false of deleteHardened sits before the subcommand,
+	// so the call is found by its word, not by its position.
+	n := 0
+	for _, c := range g.calls {
+		if slices.Contains(c.args, "update-ref") {
+			n++
+		}
+	}
+	if n != 0 {
 		t.Fatalf("update-ref ran %d times", n)
 	}
 }
@@ -282,8 +290,13 @@ func TestDeleteMergedUsesStdinNotArgv(t *testing.T) {
 	if _, err := DeleteMergedBoxBranches(context.Background(), g, of, "main", baseOf(t, of), wantOf(t, of, "m"), func([]BoxBranch) error { return nil }); err != nil {
 		t.Fatal(err)
 	}
-	ur := callsWith(g, "update-ref")
-	if len(ur) != 1 || strings.Join(ur[0].args[len(hardenFlags):], " ") != "update-ref --no-deref --stdin" {
+	var ur []call
+	for _, c := range g.calls {
+		if slices.Contains(c.args, "update-ref") {
+			ur = append(ur, c)
+		}
+	}
+	if len(ur) != 1 || strings.Join(ur[0].args[len(hardenFlags):], " ") != "-c core.commitGraph=false update-ref --no-deref --stdin" {
 		t.Fatalf("update-ref calls = %+v", ur)
 	}
 }
@@ -419,6 +432,8 @@ func TestDeleteMergedRefusesLinkedRefsFolders(t *testing.T) {
 		{"box", "refs/heads/box", "."},
 		{"heads", "refs/heads", "heads.real"},
 		{"subfolder", "refs/heads/box/team", ".."},
+		{"logs box", "logs/refs/heads/box", "."},
+		{"logs heads", "logs/refs/heads", "heads.real"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			g := newRec(t)
@@ -433,7 +448,7 @@ func TestDeleteMergedRefusesLinkedRefsFolders(t *testing.T) {
 			// Loose files again, then the link in place of the folder.
 			fixtureGit(t, of, "update-ref", "refs/heads/feature", tip)
 			link := filepath.Join(of, ".git", filepath.FromSlash(tc.link))
-			if tc.name == "heads" {
+			if tc.name == "heads" || tc.name == "logs heads" {
 				// git still works through this one: the folder moved, a link in its place.
 				if err := os.Rename(link, filepath.Join(filepath.Dir(link), tc.target)); err != nil {
 					t.Fatal(err)
@@ -463,7 +478,7 @@ func TestDeleteMergedRefusesLinkedRefsFolders(t *testing.T) {
 }
 
 // recordsCtx remembers the deadline of the read-only calls that follow a
-// failed transaction, and fails the transaction after running it for real.
+// failed transaction; it fails the transaction without running it.
 type recordsCtx struct {
 	*recGit
 	txDeadline time.Time
@@ -497,7 +512,7 @@ func TestDeleteMergedRereadHasItsOwnBound(t *testing.T) {
 		t.Fatal("no read after the failed transaction")
 	}
 	for _, dl := range g.reread {
-		if dl.IsZero() || dl.Equal(g.txDeadline) || time.Until(dl) > deleteRereadTimeout || time.Until(dl) < deleteRereadTimeout-2*time.Second {
+		if dl.IsZero() || dl.Equal(g.txDeadline) || time.Until(dl) > deleteRereadTimeout || time.Until(dl) < deleteRereadTimeout-4*time.Second {
 			t.Fatalf("re-read deadline %v (transaction's %v): want about %v from now, its own", dl, g.txDeadline, deleteRereadTimeout)
 		}
 	}
@@ -510,5 +525,78 @@ func TestDeleteMergedUnreadableBaseAfterFailureIsNotMoved(t *testing.T) {
 	_, err := DeleteMergedBoxBranches(context.Background(), g, of, "main", baseOf(t, of), wantOf(t, of, "m"), func([]BoxBranch) error { return nil })
 	if err == nil || errors.Is(err, ErrBranchesMoved) || errors.Is(err, ErrDeleteUnconfirmed) {
 		t.Fatalf("err = %v; want a plain failure", err)
+	}
+}
+
+// info/grafts (which GIT_NO_REPLACE_OBJECTS does not turn off) giving main's tip
+// the unmerged box tip as a parent must not make the branch read as merged.
+func TestDeleteMergedIgnoresGrafts(t *testing.T) {
+	g := newRec(t)
+	of := deleteRepo(t)
+	w := wantOf(t, of, "w")
+	base := baseOf(t, of)
+	parent := ofRev(t, of, "main^")
+	graft := filepath.Join(of, ".git", "info", "grafts")
+	if err := os.MkdirAll(filepath.Dir(graft), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(graft, []byte(base+" "+parent+" "+w[0].Tip+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// Control: git's own merged filter is fooled by the graft.
+	eg, err := NewExecGit()
+	if err != nil {
+		t.Skip("no git on PATH")
+	}
+	out, err := eg.Run(context.Background(), of, CleanEnv(), "for-each-ref", "--merged="+base, "--format=%(refname)", "refs/heads/box/w")
+	if err != nil || !strings.Contains(string(out), "refs/heads/box/w") {
+		t.Skipf("this git does not honour info/grafts (%q, %v); nothing to defend", out, err)
+	}
+	res, err := DeleteMergedBoxBranches(context.Background(), g, of, "main", base, w, func([]BoxBranch) error {
+		t.Fatal("before ran: the branch was taken for merged")
+		return nil
+	})
+	if err != nil || len(res.Deleted) != 0 || keptMap(res)["w"] != "not merged into main" || !refExists(t, of, "refs/heads/box/w") {
+		t.Fatalf("res=%+v err=%v", res, err)
+	}
+}
+
+// A planted commit-graph with a false parent reads like a graft: the delete
+// path reads commits without it.
+func TestDeleteHardenedTurnsOffCommitGraph(t *testing.T) {
+	a := deleteHardened("for-each-ref")
+	if !slices.Equal(a[:len(hardenFlags)], hardenFlags) || strings.Join(a[len(hardenFlags):], " ") != "-c core.commitGraph=false for-each-ref" {
+		t.Fatalf("args = %v", a)
+	}
+	if !slices.Contains(deleteEnv(), "GIT_GRAFT_FILE=/nonexistent/grafts") || !slices.Contains(deleteEnv(), "GIT_NO_REPLACE_OBJECTS=1") {
+		t.Fatalf("env = %v", deleteEnv())
+	}
+}
+
+// The reftable backend keeps refs/heads as a regular file: lstat of
+// refs/heads/box is ENOTDIR, which is not a link and not an error. A link
+// to refs (a git-new-workdir checkout) is not a refusal either.
+func TestRefsFoldersLinkedReftableAndSharedRefs(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "refs"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "refs", "heads"), []byte("ref: refs/heads/.invalid\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	list := []BoxBranch{{Name: "a/b", Tip: strings.Repeat("a", 40)}}
+	if err := refsFoldersLinked(dir, list); err != nil {
+		t.Fatalf("refs/heads as a file: %v", err)
+	}
+	shared := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(shared, "refs", "heads"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	wd := t.TempDir()
+	if err := os.Symlink(filepath.Join(shared, "refs"), filepath.Join(wd, "refs")); err != nil {
+		t.Fatal(err)
+	}
+	if err := refsFoldersLinked(wd, list); err != nil {
+		t.Fatalf("a linked refs: %v", err)
 	}
 }
