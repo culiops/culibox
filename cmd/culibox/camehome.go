@@ -5,7 +5,7 @@ import (
 	"errors"
 	"log"
 	"os"
-	"strings"
+	"sort"
 	"sync"
 	"time"
 
@@ -17,8 +17,8 @@ import (
 	"github.com/culiops/culibox/internal/web"
 )
 
-// cameHomeMax bounds each side of the list (not merged, merged) one page load
-// reads from the user's repo.
+// cameHomeMax bounds the not-merged side of the list one page load reads from
+// the user's repo.
 const cameHomeMax = 50
 
 // cameHomeMergedMax bounds the merged side of the list.
@@ -30,9 +30,14 @@ const cameHomeMergedMax = 500
 type cameHome struct {
 	hooks   *cloneHooks
 	flagged *flaggedView
+	jobs    *onBaseJobs                                                                   // the on-base checks and their cached verdicts (#421)
 	review  *cloneReview                                                                  // the host-run files of each branch (#405)
 	list    func(context.Context, clone.Git, string) (clone.BoxBranchList, error)         // clone.ListBoxBranches
 	ret     func(context.Context, config.Clone, session.ReturnOpts) session.ReturnSummary // hooks.ReturnWork
+
+	// verdictWait is the most a list waits for the on-base checks
+	// (cameHomeVerdictWait; tests shorten it).
+	verdictWait time.Duration
 
 	mu        sync.Mutex
 	returning map[string]bool              // profile -> a bring-home is running
@@ -46,9 +51,11 @@ func newCameHome(h *cloneHooks, f *flaggedView) *cameHome {
 		list: func(ctx context.Context, g clone.Git, of string) (clone.BoxBranchList, error) {
 			return clone.ListBoxBranches(ctx, g, of, cameHomeMax, cameHomeMergedMax, true)
 		},
-		ret:       h.ReturnWork,
-		returning: map[string]bool{},
-		last:      map[string]*web.CameHomeLast{},
+		ret:         h.ReturnWork,
+		jobs:        newOnBaseJobs(),
+		verdictWait: cameHomeVerdictWait,
+		returning:   map[string]bool{},
+		last:        map[string]*web.CameHomeLast{},
 	}
 	c.review = newCloneReview(h, f, c.cloneOf)
 	return c
@@ -74,7 +81,7 @@ func (c *cameHome) Branches(ctx context.Context, profile string) (web.CameHomeVi
 	if err != nil {
 		return web.CameHomeView{}, err
 	}
-	v := web.CameHomeView{Repo: cl.Of, Branches: []web.CameHomeBranch{}, Merged: []string{}}
+	v := web.CameHomeView{Repo: cl.Of, Branches: []web.CameHomeBranch{}, OnBase: []web.CameHomeOnBase{}}
 	if err := c.hooks.checkOf(cl.Of); err != nil {
 		v.Error = clone.Sanitize(err.Error())
 		return v, nil
@@ -96,7 +103,7 @@ func (c *cameHome) Branches(ctx context.Context, profile string) (web.CameHomeVi
 		v.Error = "no main or master branch in " + cl.Of
 		return v, nil
 	}
-	v.Base, v.Skipped, v.Cut = res.Base, res.Skipped, res.CutAhead || res.CutMerged
+	v.Base, v.Skipped, v.Cut, v.OnBaseCut = res.Base, res.Skipped, res.CutAhead, res.CutMerged
 	of := shellQuote(cl.Of)
 
 	// What each branch flagged for review: the records a return left for this
@@ -113,12 +120,59 @@ func (c *cameHome) Branches(ctx context.Context, profile string) (web.CameHomeVi
 			}
 		}
 	}
-	names := make([]string, len(res.Ahead))
-	for i, b := range res.Ahead {
+	// Which of the not-merged branches have all their work on the base under
+	// other commits: the exact-patch check runs in the background, and this
+	// request waits for it no longer than verdictWait nor than its own ctx.
+	tips := make(map[string]string, len(res.Ahead))
+	for _, b := range res.Ahead {
+		tips[b.Name] = b.Tip
+	}
+	wait := c.verdictWait
+	if dl, ok := ctx.Deadline(); ok {
+		wait = min(wait, time.Until(dl))
+	}
+	verdicts, _ := c.jobs.Verdicts(ctx, cl.Of, res.BaseSha, tips, wait)
+
+	var waiting []clone.BoxBranch
+	for _, b := range res.Ahead {
+		switch verdict, decided := verdicts[b.Name]; {
+		case decided && verdict == clone.OnBaseSame:
+			v.OnBase = append(v.OnBase, web.CameHomeOnBase{Branch: b.Name, Tip: b.Tip, How: "same-changes"})
+			continue
+		case !decided:
+			v.Unchecked++
+		case verdict == clone.OnBaseTooLarge:
+			v.TooLarge++
+		}
+		waiting = append(waiting, b)
+	}
+	for _, m := range res.Merged {
+		v.OnBase = append(v.OnBase, web.CameHomeOnBase{Branch: m.Name, Tip: m.Tip, How: "merged"})
+	}
+	sort.Slice(v.OnBase, func(i, j int) bool { return v.OnBase[i].Branch < v.OnBase[j].Branch })
+
+	// A branch a worktree has checked out is never offered for delete; with the
+	// worktree list unreadable every entry counts as checked out.
+	if len(v.OnBase) > 0 {
+		out, err := clone.CheckedOutRefs(ctx, g, cl.Of)
+		if err != nil {
+			log.Printf("came home: the worktrees of %q could not be listed: %v", cl.Of, err)
+		}
+		for i, e := range v.OnBase {
+			v.OnBase[i].CheckedOut = err != nil || out["refs/heads/box/"+e.Branch]
+			if r, ok := flags["box/"+e.Branch]; ok {
+				v.OnBase[i].Flagged = len(r.Flags)
+			}
+		}
+	}
+
+	// The host-run files are listed for the waiting rows only.
+	names := make([]string, len(waiting))
+	for i, b := range waiting {
 		names[i] = b.Name
 	}
 	hostFiles := c.review.forBranches(ctx, g, cl.Of, names)
-	for _, b := range res.Ahead {
+	for _, b := range waiting {
 		row := web.CameHomeBranch{
 			HostFiles: hostFiles[b.Name],
 			Branch:    b.Name,
@@ -129,14 +183,6 @@ func (c *cameHome) Branches(ctx context.Context, profile string) (web.CameHomeVi
 			row.Flagged, row.Record = len(r.Flags), r.ID
 		}
 		v.Branches = append(v.Branches, row)
-	}
-	if len(res.Merged) > 0 {
-		refs := make([]string, len(res.Merged))
-		for i, m := range res.Merged {
-			v.Merged = append(v.Merged, m.Name)
-			refs[i] = shellQuote("box/" + m.Name)
-		}
-		v.Prune = "git -C " + of + " branch -d " + strings.Join(refs, " ")
 	}
 	c.mu.Lock()
 	v.Returning = c.returning[profile]

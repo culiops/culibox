@@ -861,17 +861,12 @@ func gitFail(ctx context.Context, err error) error {
 // ref checked out. Every update of box/<branch> that must not leave a host work
 // tree behind its ref goes through it.
 func refuseCheckedOut(ctx context.Context, g Git, of, branch, ref string) error {
-	out, err := g.Run(ctx, of, CleanEnv(), hardened("worktree", "list", "--porcelain")...)
+	where, err := checkedOutWhere(ctx, g, of)
 	if err != nil {
-		return gitFail(ctx, err)
+		return err
 	}
-	var where string
-	for _, line := range strings.Split(string(out), "\n") {
-		if p, ok := strings.CutPrefix(line, "worktree "); ok {
-			where = p
-		} else if line == "branch "+ref {
-			return refused(ReasonCheckedOut, fmt.Errorf("box/%s is checked out in %s; not moved", branch, sanitizeN(where, maxErrRunes)))
-		}
+	if p, ok := where[ref]; ok {
+		return refused(ReasonCheckedOut, fmt.Errorf("box/%s is checked out in %s; not moved", branch, sanitizeN(p, maxErrRunes)))
 	}
 	return nil
 }

@@ -135,7 +135,9 @@ func cloneBranchRows(cfg config.Config, home string) func(ctx context.Context) [
 				names[i] = shellQuote("box/" + n.Name)
 			}
 			count := fmt.Sprintf("%d", len(list.Merged))
-			if list.CutAhead || list.CutMerged {
+			// The row lists merged names only, so only that side's cut makes the
+			// count a floor.
+			if list.CutMerged {
 				count = "at least " + count
 			}
 			out = append(out, doctor.Result{Status: doctor.Pass, Check: "clone-branches " + c.Profile,

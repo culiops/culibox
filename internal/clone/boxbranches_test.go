@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -226,10 +227,22 @@ func TestListBoxBranchesMergedCapIsSeparate(t *testing.T) {
 	if err != nil || len(got.Ahead) != 1 || len(got.Merged) != 2 || !got.CutAhead || got.CutMerged {
 		t.Fatalf("got %+v, %v", got, err)
 	}
+	// Each side is bounded to its own max+1: not-merged 1+1, merged 3+1.
+	counts := map[string]string{}
 	for _, c := range callsWith(g, "for-each-ref") {
-		if !slices.Contains(c.args, "--count=2") && !slices.Contains(c.args, "--count=4") {
-			t.Fatalf("for-each-ref is not bounded to its own max+1: %v", c.args)
+		for _, a := range c.args {
+			if a == "--no-merged=refs/heads/main" || a == "--merged=refs/heads/main" {
+				for _, x := range c.args {
+					if strings.HasPrefix(x, "--count=") {
+						counts[a] = x
+					}
+				}
+			}
 		}
+	}
+	want := map[string]string{"--no-merged=refs/heads/main": "--count=2", "--merged=refs/heads/main": "--count=4"}
+	if n := len(callsWith(g, "for-each-ref")); !reflect.DeepEqual(counts, want) || n != 2 {
+		t.Fatalf("for-each-ref counts = %v (calls %d), want %v", counts, n, want)
 	}
 }
 

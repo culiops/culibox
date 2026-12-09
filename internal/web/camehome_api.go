@@ -14,8 +14,8 @@ import (
 // CameHomeService is the profile page's "Came home" list of a private copy's
 // box/* branches and the return that brings its work home (cmd/culibox
 // cameHome). Everything in a view came from a repo or a box: it is data, never
-// markup or a command to run (Review and Prune are the exception the page may
-// offer to copy, and they are shell-quoted by the service).
+// markup or a command to run (Review is the exception the page may offer to
+// copy, and it is shell-quoted by the service).
 type CameHomeService interface {
 	// Branches lists the profile's repo. It runs host git, so the caller bounds ctx.
 	Branches(ctx context.Context, profile string) (CameHomeView, error)
@@ -28,9 +28,16 @@ type CameHomeService interface {
 type CameHomeView struct {
 	Repo     string           `json:"repo"`
 	Base     string           `json:"base"`
-	Branches []CameHomeBranch `json:"branches"` // [] on the wire, never null
-	Merged   []string         `json:"merged"`   // [] on the wire, never null
-	Prune    string           `json:"prune,omitempty"`
+	Branches []CameHomeBranch `json:"branches"` // the waiting ones; [] on the wire, never null
+	// OnBase is the branches whose work is already on the base, merged or the
+	// same changes under other commits; [] on the wire, never null. OnBaseCut
+	// says it stopped at its bound.
+	OnBase    []CameHomeOnBase `json:"on_base"`
+	OnBaseCut bool             `json:"on_base_cut,omitempty"`
+	// Unchecked and TooLarge count branches in Branches whose check against the
+	// base is not finished yet or gave up; they are listed as waiting.
+	Unchecked int `json:"unchecked,omitempty"`
+	TooLarge  int `json:"too_large,omitempty"`
 	// Skipped counts refs the list left out (a name git would not be given); it
 	// is not a total. Cut says the list stopped at its bound and is incomplete.
 	Skipped   int  `json:"skipped,omitempty"`
@@ -53,7 +60,20 @@ type CameHomeLast struct {
 	Error   string `json:"error,omitempty"`
 }
 
-// CameHomeBranch is one box/* branch with commits its base lacks.
+// CameHomeOnBase is one box/* branch whose work is on the base: How is
+// "merged" (git reports it merged) or "same-changes" (every commit has an
+// identical patch on the base under another id). CheckedOut is a worktree of
+// the repo having it checked out; Flagged the files a pending hand-back record
+// flagged for review. Tip is the commit the entry was judged at.
+type CameHomeOnBase struct {
+	Branch     string `json:"branch"`
+	Tip        string `json:"tip"`
+	How        string `json:"how"`
+	CheckedOut bool   `json:"checked_out,omitempty"`
+	Flagged    int    `json:"flagged,omitempty"`
+}
+
+// CameHomeBranch is one box/* branch with work its base lacks.
 type CameHomeBranch struct {
 	Branch  string `json:"branch"`
 	Ahead   int    `json:"ahead"`
@@ -153,8 +173,8 @@ func (s *Server) handleCameHome(w http.ResponseWriter, r *http.Request, profile,
 		if v.Branches == nil {
 			v.Branches = []CameHomeBranch{}
 		}
-		if v.Merged == nil {
-			v.Merged = []string{}
+		if v.OnBase == nil {
+			v.OnBase = []CameHomeOnBase{}
 		}
 		writeJSON(w, http.StatusOK, v)
 		return

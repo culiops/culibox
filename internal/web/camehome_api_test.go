@@ -71,8 +71,8 @@ func TestCameHomeBranchesNeedsTheBrowserSession(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &raw); err != nil {
 		t.Fatal(err)
 	}
-	if string(raw["branches"]) != "[]" || string(raw["merged"]) != "[]" {
-		t.Fatalf("branches/merged must be [] not null: %s", w.Body)
+	if string(raw["branches"]) != "[]" || string(raw["on_base"]) != "[]" {
+		t.Fatalf("branches/on_base must be [] not null: %s", w.Body)
 	}
 	if string(raw["repo"]) != `"/r"` || string(raw["base"]) != `"main"` {
 		t.Fatalf("view not passed through: %s", w.Body)
@@ -215,5 +215,35 @@ func TestCameHomeLastIsOnTheWireOnlyWhenThereIsOne(t *testing.T) {
 	f.view.Last = &CameHomeLast{At: "2026-11-28T10:00:00Z", Skipped: "in-use"}
 	if got := string(get()["last"]); got != `{"at":"2026-11-28T10:00:00Z","skipped":"in-use"}` {
 		t.Fatalf("last = %s", got)
+	}
+}
+
+func TestCameHomeViewOnBaseNeverNull(t *testing.T) {
+	f := &fakeCameHome{view: CameHomeView{Repo: "/r", Base: "main"}}
+	s := cameHomeSrv(f)
+	get := func() map[string]json.RawMessage {
+		t.Helper()
+		w := do(s.handleProfile, storeReq("GET", "/api/profiles/cl/branches", "", "", credCookie))
+		var raw map[string]json.RawMessage
+		if err := json.Unmarshal(w.Body.Bytes(), &raw); err != nil || w.Code != 200 {
+			t.Fatalf("%d %v %s", w.Code, err, w.Body)
+		}
+		return raw
+	}
+	raw := get()
+	if got := string(raw["on_base"]); got != "[]" {
+		t.Fatalf("on_base = %s, want []", got)
+	}
+	if got := string(raw["branches"]); got != "[]" {
+		t.Fatalf("branches = %s, want []", got)
+	}
+	for _, gone := range []string{"merged", "prune", "on_base_cut", "unchecked", "too_large"} {
+		if _, ok := raw[gone]; ok {
+			t.Errorf("%q is on the wire for an empty view", gone)
+		}
+	}
+	f.view.OnBase = []CameHomeOnBase{{Branch: "m", Tip: "abc", How: "merged", CheckedOut: true, Flagged: 2}}
+	if got := string(get()["on_base"]); got != `[{"branch":"m","tip":"abc","how":"merged","checked_out":true,"flagged":2}]` {
+		t.Fatalf("on_base = %s", got)
 	}
 }

@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -57,6 +58,10 @@ func newCameHomeFix(t *testing.T, of string) *cameHomeFix {
 		return nil
 	}
 	f.c = newCameHome(h, newFlaggedView(handback.Store{Dir: filepath.Join(t.TempDir(), "handback")}))
+	// No test here runs the real on-base check unless it says so: every branch
+	// is decided "waiting" at once.
+	f.c.jobs.check = func(context.Context, string, string, string) (clone.OnBase, error) { return clone.OnBaseWaiting, nil }
+	f.c.verdictWait = 200 * time.Millisecond
 	f.c.list = func(context.Context, clone.Git, string) (clone.BoxBranchList, error) {
 		f.mu.Lock()
 		defer f.mu.Unlock()
@@ -90,13 +95,21 @@ func waitFor(t *testing.T, what string, ok func() bool) {
 	}
 }
 
+const (
+	tipA = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	tipB = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	tipC = "cccccccccccccccccccccccccccccccccccccccc"
+	tipD = "dddddddddddddddddddddddddddddddddddddddd"
+	tipM = "1111111111111111111111111111111111111111"
+)
+
 func TestCameHomeReviewCommandIsShellQuoted(t *testing.T) {
 	f := newCameHomeFix(t, "/home/u/my repo")
 	f.c.list = func(context.Context, clone.Git, string) (clone.BoxBranchList, error) {
 		return clone.BoxBranchList{
 			Base:      "main",
 			Ahead:     []clone.BoxBranch{{Name: "feat", Ahead: 2}},
-			Merged:    []clone.BoxBranch{{Name: "old"}},
+			Merged:    []clone.BoxBranch{{Name: "old", Tip: tipM}},
 			Skipped:   1,
 			CutMerged: true,
 		}, nil
@@ -111,14 +124,12 @@ func TestCameHomeReviewCommandIsShellQuoted(t *testing.T) {
 	if want := "git -C '/home/u/my repo' log -p main..box/feat"; v.Branches[0].Review != want {
 		t.Errorf("Review = %q, want %q", v.Branches[0].Review, want)
 	}
-	if want := "git -C '/home/u/my repo' branch -d box/old"; v.Prune != want {
-		t.Errorf("Prune = %q, want %q", v.Prune, want)
-	}
-	if v.Repo != "/home/u/my repo" || v.Base != "main" || !reflect.DeepEqual(v.Merged, []string{"old"}) {
+	if v.Repo != "/home/u/my repo" || v.Base != "main" ||
+		!reflect.DeepEqual(v.OnBase, []web.CameHomeOnBase{{Branch: "old", Tip: tipM, How: "merged"}}) {
 		t.Errorf("view %+v", v)
 	}
-	if !v.Cut || v.Skipped != 1 {
-		t.Errorf("Cut/Skipped not passed on: %+v", v)
+	if v.Cut || !v.OnBaseCut || v.Skipped != 1 {
+		t.Errorf("Cut/OnBaseCut/Skipped not passed on: %+v", v)
 	}
 }
 
@@ -168,7 +179,7 @@ func TestCameHomeBoxOwnedCloneOfIsAStateNotAGitCall(t *testing.T) {
 	if err != nil {
 		t.Fatalf("a refused clone_of is a state to show, not an error: %v", err)
 	}
-	if v.Error == "" || v.Repo != f.of || v.Branches == nil || v.Merged == nil {
+	if v.Error == "" || v.Repo != f.of || v.Branches == nil || v.OnBase == nil {
 		t.Fatalf("view %+v", v)
 	}
 	if f.listed != 0 {
@@ -353,7 +364,7 @@ func TestCameHomeDefaultListCountsAheadWithRealGit(t *testing.T) {
 	if len(v.Branches) != 1 || v.Branches[0].Branch != "feat" || v.Branches[0].Ahead != 2 {
 		t.Fatalf("branches %+v", v.Branches)
 	}
-	if !reflect.DeepEqual(v.Merged, []string{"old"}) || v.Base != "main" {
+	if len(v.OnBase) != 1 || v.OnBase[0].Branch != "old" || v.OnBase[0].How != "merged" || v.Base != "main" {
 		t.Fatalf("view %+v", v)
 	}
 }
@@ -416,5 +427,251 @@ func TestCameHomeLastOutcomeOfASkippedReturn(t *testing.T) {
 	}
 	if v := idle(); v.Last != nil {
 		t.Fatalf("Last = %+v after a return that worked", v.Last)
+	}
+}
+
+// The waiting list keeps what is not decided "same changes"; the on-base list
+// takes merged and same-changes branches, and the counts say what was not
+// checked.
+func TestCameHomeSplitsWaitingSameAndMerged(t *testing.T) {
+	f := newCameHomeFix(t, "")
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	f.c.list = func(context.Context, clone.Git, string) (clone.BoxBranchList, error) {
+		return clone.BoxBranchList{
+			Base: "main", BaseSha: strings.Repeat("9", 40),
+			Ahead:  []clone.BoxBranch{{Name: "a", Tip: tipA, Ahead: 1}, {Name: "b", Tip: tipB, Ahead: 2}, {Name: "c", Tip: tipC, Ahead: 3}, {Name: "d", Tip: tipD, Ahead: 4}},
+			Merged: []clone.BoxBranch{{Name: "m", Tip: tipM}},
+		}, nil
+	}
+	f.c.jobs.check = func(ctx context.Context, _, _, tip string) (clone.OnBase, error) {
+		switch tip {
+		case tipA:
+			return clone.OnBaseWaiting, nil
+		case tipB:
+			return clone.OnBaseSame, nil
+		case tipD:
+			return clone.OnBaseTooLarge, nil
+		}
+		select { // c: not decided within the wait
+		case <-release:
+		case <-ctx.Done():
+		}
+		return clone.OnBaseWaiting, errors.New("not decided")
+	}
+	v, err := f.c.Branches(context.Background(), "cl")
+	if err != nil || v.Error != "" {
+		t.Fatalf("%v %q", err, v.Error)
+	}
+	var waiting []string
+	for _, b := range v.Branches {
+		waiting = append(waiting, b.Branch)
+	}
+	if !reflect.DeepEqual(waiting, []string{"a", "c", "d"}) {
+		t.Errorf("branches = %v, want a c d", waiting)
+	}
+	want := []web.CameHomeOnBase{{Branch: "b", Tip: tipB, How: "same-changes"}, {Branch: "m", Tip: tipM, How: "merged"}}
+	if !reflect.DeepEqual(v.OnBase, want) {
+		t.Errorf("on_base = %+v, want %+v", v.OnBase, want)
+	}
+	if v.Unchecked != 1 || v.TooLarge != 1 {
+		t.Errorf("unchecked %d too_large %d, want 1 and 1", v.Unchecked, v.TooLarge)
+	}
+	if v.Cut || v.OnBaseCut {
+		t.Errorf("cut flags set: %+v", v)
+	}
+}
+
+func TestCameHomeCutFlagsAreKeptApart(t *testing.T) {
+	f := newCameHomeFix(t, "")
+	f.c.list = func(context.Context, clone.Git, string) (clone.BoxBranchList, error) {
+		return clone.BoxBranchList{Base: "main", BaseSha: strings.Repeat("9", 40), CutAhead: true}, nil
+	}
+	v, err := f.c.Branches(context.Background(), "cl")
+	if err != nil || !v.Cut || v.OnBaseCut {
+		t.Fatalf("%v %+v", err, v)
+	}
+	f.c.list = func(context.Context, clone.Git, string) (clone.BoxBranchList, error) {
+		return clone.BoxBranchList{Base: "main", BaseSha: strings.Repeat("9", 40), CutMerged: true}, nil
+	}
+	v, err = f.c.Branches(context.Background(), "cl")
+	if err != nil || v.Cut || !v.OnBaseCut {
+		t.Fatalf("%v %+v", err, v)
+	}
+}
+
+// The wait for verdicts never outlasts the request's own deadline.
+func TestCameHomeVerdictWaitIsBoundedByTheRequest(t *testing.T) {
+	f := newCameHomeFix(t, "")
+	f.c.verdictWait = time.Minute
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	f.c.list = func(context.Context, clone.Git, string) (clone.BoxBranchList, error) {
+		return clone.BoxBranchList{Base: "main", BaseSha: strings.Repeat("9", 40), Ahead: []clone.BoxBranch{{Name: "a", Tip: tipA, Ahead: 1}}}, nil
+	}
+	f.c.jobs.check = func(ctx context.Context, _, _, _ string) (clone.OnBase, error) {
+		select {
+		case <-release:
+		case <-ctx.Done():
+		}
+		return clone.OnBaseWaiting, errors.New("not decided")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	v, err := f.c.Branches(ctx, "cl")
+	if err != nil || len(v.Branches) != 1 || v.Unchecked != 1 {
+		t.Fatalf("%v %+v", err, v)
+	}
+	if time.Since(start) > 5*time.Second {
+		t.Fatalf("took %v with a 150ms request", time.Since(start))
+	}
+}
+
+// failWorktreeGit fails `worktree list` and nothing else is asked of it.
+type failWorktreeGit struct{ nopGit }
+
+func (failWorktreeGit) Run(_ context.Context, _ string, _ []string, args ...string) ([]byte, error) {
+	if slices.Contains(args, "worktree") {
+		return nil, errors.New("worktree list failed")
+	}
+	return nil, nil
+}
+
+// With the worktree list unreadable no branch may be offered for delete.
+func TestCameHomeWorktreeListFailsMarksAllCheckedOut(t *testing.T) {
+	f := newCameHomeFix(t, "")
+	f.c.hooks.env.Git = failWorktreeGit{}
+	f.c.list = func(context.Context, clone.Git, string) (clone.BoxBranchList, error) {
+		return clone.BoxBranchList{Base: "main", BaseSha: strings.Repeat("9", 40),
+			Merged: []clone.BoxBranch{{Name: "m1", Tip: tipM}, {Name: "m2", Tip: tipM}}}, nil
+	}
+	v, err := f.c.Branches(context.Background(), "cl")
+	if err != nil || v.Error != "" || len(v.OnBase) != 2 {
+		t.Fatalf("%v %+v", err, v)
+	}
+	for _, e := range v.OnBase {
+		if !e.CheckedOut {
+			t.Errorf("%+v not marked checked out after the worktree list failed", e)
+		}
+	}
+}
+
+// Real git: a merged branch a linked worktree has checked out says so; one with a
+// pending hand-back record carries its flagged count; a third carries neither.
+func TestCameHomeOnBaseCarriesCheckedOutAndFlagged(t *testing.T) {
+	b := newBranchesFix(t)
+	b.git("branch", "box/m")
+	b.git("branch", "box/n")
+	b.git("branch", "box/p")
+	wt := filepath.Join(t.TempDir(), "wt")
+	b.git("worktree", "add", "-q", wt, "box/m")
+
+	f := newCameHomeFix(t, b.repo)
+	f.c = newCameHome(f.c.hooks, f.c.flagged)
+	f.c.jobs.check = func(context.Context, string, string, string) (clone.OnBase, error) { return clone.OnBaseWaiting, nil }
+	f.c.hooks.env.Git = clone.ExecGit{Bin: mustGit(t)}
+	two := handback.Report{Flags: []handback.Flag{{Path: "a"}, {Path: "b"}}}
+	if _, err := f.c.flagged.store.Merge(handback.CloneKey(b.repo, "n"),
+		handback.Record{Kind: handback.KindClone, CloneOf: b.repo, Branch: "box/n"}, time.Unix(100, 0).UTC(), two); err != nil {
+		t.Fatal(err)
+	}
+	v, err := f.c.Branches(context.Background(), "cl")
+	if err != nil || v.Error != "" {
+		t.Fatalf("%v %q", err, v.Error)
+	}
+	got := map[string]web.CameHomeOnBase{}
+	for _, e := range v.OnBase {
+		got[e.Branch] = e
+	}
+	if len(got) != 4 { // old, m, n, p
+		t.Fatalf("on_base = %+v", v.OnBase)
+	}
+	if e := got["m"]; !e.CheckedOut || e.Flagged != 0 || e.How != "merged" || len(e.Tip) != 40 {
+		t.Errorf("m = %+v", e)
+	}
+	if e := got["n"]; e.CheckedOut || e.Flagged != 2 {
+		t.Errorf("n = %+v", e)
+	}
+	if e := got["p"]; e.CheckedOut || e.Flagged != 0 {
+		t.Errorf("p = %+v", e)
+	}
+	if len(v.Branches) != 1 || v.Branches[0].Branch != "feat" {
+		t.Errorf("branches = %+v", v.Branches)
+	}
+}
+
+func mustGit(t *testing.T) string {
+	t.Helper()
+	bin, err := exec.LookPath("git")
+	if err != nil {
+		t.Skip("no git")
+	}
+	return bin
+}
+
+// recordGit records the args of every host git call.
+type recordGit struct {
+	g    clone.Git
+	mu   sync.Mutex
+	args [][]string
+}
+
+func (r *recordGit) Run(ctx context.Context, dir string, env []string, args ...string) ([]byte, error) {
+	r.mu.Lock()
+	r.args = append(r.args, slices.Clone(args))
+	r.mu.Unlock()
+	return r.g.Run(ctx, dir, env, args...)
+}
+
+func (r *recordGit) touched(ref string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, a := range r.args {
+		if slices.ContainsFunc(a, func(x string) bool { return strings.Contains(x, ref) }) && !slices.Contains(a, "for-each-ref") && !slices.Contains(a, "rev-list") { // the list itself counts every ahead branch
+			return true
+		}
+	}
+	return false
+}
+
+// The host-run files are listed for the waiting rows only: a branch already on
+// the base is never read for them.
+func TestCameHomeHostFilesOnlyForWaitingRows(t *testing.T) {
+	b := newBranchesFix(t) // box/old merged, box/feat ahead
+	b.git("checkout", "-q", "-b", "box/same", "main")
+	b.git("commit", "-q", "--allow-empty", "-m", "s")
+	b.git("checkout", "-q", "main")
+	f := newCameHomeFix(t, b.repo)
+	f.c = newCameHome(f.c.hooks, f.c.flagged)
+	rec := &recordGit{g: clone.ExecGit{Bin: mustGit(t)}}
+	f.c.hooks.env.Git = rec
+	f.c.jobs.check = func(_ context.Context, _, _, tip string) (clone.OnBase, error) {
+		out, err := exec.Command("git", "-C", b.repo, "rev-parse", "refs/heads/box/same").Output()
+		if err != nil {
+			return clone.OnBaseWaiting, err
+		}
+		if strings.TrimSpace(string(out)) == tip {
+			return clone.OnBaseSame, nil
+		}
+		return clone.OnBaseWaiting, nil
+	}
+	v, err := f.c.Branches(context.Background(), "cl")
+	if err != nil || v.Error != "" {
+		t.Fatalf("%v %q", err, v.Error)
+	}
+	if len(v.Branches) != 1 || v.Branches[0].Branch != "feat" || v.Branches[0].HostFiles == nil {
+		t.Fatalf("branches = %+v", v.Branches)
+	}
+	if len(v.OnBase) != 2 {
+		t.Fatalf("on_base = %+v", v.OnBase)
+	}
+	if !rec.touched("refs/heads/box/feat") {
+		t.Error("the waiting row's branch was not read for host files")
+	}
+	for _, n := range []string{"box/same", "box/old"} {
+		if rec.touched(n) {
+			t.Errorf("%s is on the base but was read for host files", n)
+		}
 	}
 }
