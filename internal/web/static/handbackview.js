@@ -209,7 +209,8 @@ function hbHostPaint(box, hf, nav) {
       if (m.unlisted) d.appendChild(hbEl("p", "hb-host-cut", m.unlisted));
       kids.push(d);
     } else {
-      kids.push(hbEl("p", "hb-host-cut", m.moreText + ". " + m.unlisted));
+      // No row is listed to fold: the count in "and N more" is the cut rows, so one sentence says it.
+      kids.push(hbEl("p", "hb-host-cut", m.unlisted));
     }
   }
   box.replaceChildren(...kids);
@@ -228,8 +229,8 @@ function hbEditedPaint(box, ed, nav) {
     sec.appendChild(hbEl("p", "hb-host-err", m.error));
   } else {
     const row = (p) => {
-      const li = hbEl("li", "hb-hf");
-      li.dataset.hfPath = p;
+      const li = hbEl("li", "hb-ed");
+      li.dataset.edPath = p;
       li.appendChild(hbPathCell(p, nav));
       return li;
     };
@@ -246,7 +247,7 @@ function hbEditedPaint(box, ed, nav) {
         if (m.unlisted) d.appendChild(hbEl("p", "hb-host-cut", m.unlisted));
         sec.appendChild(d);
       } else {
-        sec.appendChild(hbEl("p", "hb-host-cut", m.moreText + ". " + m.unlisted));
+        sec.appendChild(hbEl("p", "hb-host-cut", m.unlisted));
       }
     }
   }

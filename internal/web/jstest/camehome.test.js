@@ -582,3 +582,48 @@ test("cameHomeReload tells the project page's tab to repaint its count, when the
   const bare = load({ api: async () => D() });
   await assert.doesNotReject(bare.cameHomeReload("p"), "no page tab: nothing to tell");
 });
+
+const ED = (edited, more) => HFB(undefined, Object.assign({ edited }, more));
+
+test("a waiting row says N scripts edited and one click opens the panel at that branch", async () => {
+  const d = dHF([
+    ED({ count: 3, rows: ["a.sh", "b.sh", "c.sh"] }),
+    ED({ count: 2 }, { branch: "rec", record: "rec7" }),
+    ED({ count: 0 }, { branch: "none" }),
+    HFB(undefined, { branch: "absent" }),
+  ]);
+  const c = load({ api: async () => d });
+  const host = mount(c, "p");
+  await c.cameHomeReload("p");
+  const rows = cls(host, "pfv-came-row");
+  const eds = cls(host, "pfv-came-edited");
+  assert.strictEqual(eds.length, 2, "none for a count of 0 or no edited");
+  assert.deepStrictEqual(eds.map((b) => b.textContent), ["3 scripts edited", "2 scripts edited"]);
+  assert.strictEqual(eds[0].tag, "button");
+  assert.strictEqual(eds[0].attrs["aria-label"], "Review the 3 scripts box/feat edited");
+  assert.ok(cls(rows[0], "pfv-came-line")[0].all((n) => n === eds[0]).length === 1, "in the row's text line");
+  assert.strictEqual(cls(rows[2], "pfv-came-edited").length, 0);
+  eds[0].onclick();
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(c.g.opened.at(-1))), { profile: "p", branch: "feat", of: "/r" });
+  eds[1].onclick();
+  assert.strictEqual(c.g.opened.at(-1), "rec7", "a branch with a hand-back record opens that record");
+});
+
+test("one edited script reads '1 script edited'", async () => {
+  const c = load({ api: async () => dHF(ED({ count: 1, rows: ["a.sh"] })) });
+  const host = mount(c, "p");
+  await c.cameHomeReload("p");
+  const e = cls(host, "pfv-came-edited")[0];
+  assert.strictEqual(e.textContent, "1 script edited");
+  assert.strictEqual(e.attrs["aria-label"], "Review the 1 script box/feat edited");
+});
+
+test("an edited error shows as a line under the row, never as a count", async () => {
+  const c = load({ api: async () => dHF(ED({ count: 0, error: "Could not tell which scripts were only edited." })) });
+  const host = mount(c, "p");
+  await c.cameHomeReload("p");
+  assert.strictEqual(cls(host, "pfv-came-edited").length, 0);
+  const errs = cls(host, "pfv-came-host-err");
+  assert.deepStrictEqual(errs.map((e) => e.textContent), ["Could not tell which scripts were only edited."]);
+  assert.ok(!/ 0 scripts/.test(host.textContent));
+});

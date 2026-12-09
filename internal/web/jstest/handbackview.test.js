@@ -448,8 +448,8 @@ test("exactly 20 rows have no fold; rows the server cut say so", async () => {
   await pg.ctx.openHandback();
   await tick();
   const sec = pg.byId["hb-body"].querySelector(".hb-host");
-  assert.match(sec.textContent, /and 3 more/);
-  assert.match(sec.textContent, /3 more are not listed here\./);
+  assert.strictEqual(sec.querySelector(".hb-host-cut").textContent, "3 more are not listed here.");
+  assert.doesNotMatch(sec.textContent, /and 3 more/);
 });
 
 test("an empty list says the exact sentence; an error says its sentence and never 'None found'", async () => {
@@ -869,6 +869,29 @@ test("an edited section also paints on a branch with no record", async () => {
   assert.deepStrictEqual([pg.log.opened.at(-1).path, pg.log.opened.at(-1).profile, pg.log.opened.at(-1).branch], ["x.sh", "p", "feat"]);
 });
 
+test("an edited row has its own marker, not the host-run one", async () => {
+  const pg = page();
+  pg.state.records = [CLONE()];
+  pg.state.review = HF([hfr("CLAUDE.md")], { edited: EDITED(["a.sh", "b.sh"]) });
+  await pg.ctx.openHandback();
+  await tick();
+  const body = pg.byId["hb-body"];
+  assert.deepStrictEqual(body.querySelectorAll(".hb-ed").map((r) => r.getAttribute("data-ed-path")), ["a.sh", "b.sh"]);
+  assert.strictEqual(body.querySelectorAll(".hb-ed[data-hf-path]").length, 0);
+  assert.deepStrictEqual(body.querySelectorAll(".hb-hf").map((r) => r.getAttribute("data-hf-path")), ["CLAUDE.md"], "only the host-run row keeps hb-hf");
+});
+
+test("edited scripts the server cut, with fewer than 20 rows, say it in one sentence", async () => {
+  const pg = page();
+  pg.state.records = [CLONE()];
+  pg.state.review = HF([], { edited: EDITED(["a.sh"], { count: 226 }) });
+  await pg.ctx.openHandback();
+  await tick();
+  const sec = pg.byId["hb-body"].querySelector(".hb-edited");
+  assert.strictEqual(sec.querySelector(".hb-host-cut").textContent, "225 more are not listed here.");
+  assert.doesNotMatch(sec.textContent, /and 225 more/);
+});
+
 test("more than 20 edited scripts collapse behind 'and N more'", async () => {
   const pg = page();
   pg.state.records = [CLONE()];
@@ -877,10 +900,10 @@ test("more than 20 edited scripts collapse behind 'and N more'", async () => {
   await tick();
   const sec = pg.byId["hb-body"].querySelector(".hb-edited");
   assert.strictEqual(sec.querySelector(".hb-host-h").textContent, "Scripts edited: 230");
-  assert.strictEqual(sec.querySelectorAll(".hb-hf").length, 27);
+  assert.strictEqual(sec.querySelectorAll(".hb-ed").length, 27);
   const d = sec.querySelector("details");
   assert.strictEqual(d.querySelector("summary").textContent, "and 210 more");
-  assert.strictEqual(d.querySelectorAll(".hb-hf").length, 7);
+  assert.strictEqual(d.querySelectorAll(".hb-ed").length, 7);
   assert.match(d.textContent, /203 more are not listed here\./);
   assert.strictEqual(sec.querySelectorAll(".hb-host-more").length, 1);
 });
@@ -895,7 +918,7 @@ test("an edited error is a sentence, never 0", async () => {
   assert.ok(sec);
   assert.strictEqual(sec.querySelector(".hb-host-err").textContent, "Could not tell which scripts were only edited.");
   assert.doesNotMatch(sec.textContent, /: 0/);
-  assert.strictEqual(sec.querySelectorAll(".hb-hf").length, 0);
+  assert.strictEqual(sec.querySelectorAll(".hb-ed").length, 0);
 });
 
 test("no edited section when count is 0 or the answer has none", async () => {

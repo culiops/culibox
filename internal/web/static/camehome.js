@@ -62,6 +62,17 @@ function cameHomeHostModel(hf) {
 // cameHomeCount0: a server count as a whole number, 0 when it is not a positive number.
 const cameHomeCount0 = (n) => (typeof n === "number" && n > 0 ? Math.floor(n) : 0);
 
+// cameHomeEditedModel: a branch's `edited` ({count, error?}: the scripts main already has that the box only changed, #420)
+// as {text, error}, or null when there is nothing to say (absent, or none and no error). An error is the server's
+// sentence and no count: a list that could not be made is not 0.
+function cameHomeEditedModel(ed) {
+  if (!ed || typeof ed !== "object") return null;
+  const error = typeof ed.error === "string" ? ed.error : "";
+  if (error) return { text: "", error };
+  const n = cameHomeCount0(ed.count);
+  return n > 0 ? { text: cameHomePlural(n, " script edited", " scripts edited"), error: "" } : null;
+}
+
 // cameHomeOnBase: the model of GET's on_base (see cameHomeModel). An entry with no branch name, or a `how` this page
 // does not know, is left out.
 function cameHomeOnBase(d, base) {
@@ -104,8 +115,9 @@ function cameHomeOnBase(d, base) {
 
 // cameHomeModel: what the section shows, from GET /api/profiles/{name}/branches, or null when there is
 // no section (not loaded, or not a private copy).
-// rows: one per box/* branch {branch, base, ahead, review, flagged, record, name, aheadText, flaggedText, host}
-// (host: the files host tools run by themselves, {text, paths, error}, or null).
+// rows: one per box/* branch {branch, base, ahead, review, flagged, record, name, aheadText, flaggedText, host, edited}
+// (host: the files host tools run by themselves, {text, paths, error}, or null; edited: the scripts the box only edited,
+// {text: "3 scripts edited", error}, or null).
 // onBase: the branches whose work is already on the base. merged: {text, count, deletable, kept, cut} or null
 // (text counts every merged branch; deletable is [{branch, tip}] of those the server may delete: not checked
 // out, nothing flagged, a tip to send; count is its length; kept names why the others stay; cut: the list
@@ -133,6 +145,7 @@ function cameHomeModel(d) {
       aheadText: cameHomePlural(ahead, " commit", " commits") + " not on " + base,
       flaggedText: flagged > 0 ? cameHomePlural(flagged, " file", " files") + " flagged" : "",
       host: cameHomeHostModel(b.host_files),
+      edited: cameHomeEditedModel(b.edited),
     });
   }
   const skipped = typeof d.skipped === "number" && d.skipped > 0 ? d.skipped : 0;
@@ -219,12 +232,18 @@ function cameHomeDraw(model, hooks) {
     const text = cameHomeMk("span", "pfv-came-line");
     text.append(cameHomeMk("span", "pfv-came-name", r.name), cameHomeMk("span", "pfv-came-meta", r.aheadText));
     if (r.flaggedText) text.append(cameHomeMk("span", "pfv-came-flag", r.flaggedText));
+    if (r.edited && r.edited.text) text.append(cameHomeBtn(r.edited.text, "pfv-link pfv-came-edited", "Review the " + r.edited.text.replace(/ edited$/, "") + " " + r.name + " edited", () => h.onReviewBranch && h.onReviewBranch(r)));
     const acts = cameHomeMk("span", "pfv-came-acts");
     if (r.record) acts.append(cameHomeBtn("Review", "pfv-link", "Review " + r.name, () => h.onReview && h.onReview(r.record)));
     if (r.review) acts.append(cameHomeBtn("Copy review command", "btn btn-ghost btn-sm", "Copy the review command for " + r.name, () => h.onCopy && h.onCopy(r.review)));
     line.append(text, acts);
     row.append(line);
     if (r.host) row.append(cameHomeHostLine(r, h));
+    if (r.edited && r.edited.error) {
+      const eline = cameHomeMk("div", "pfv-came-host");
+      eline.append(cameHomeMk("span", "pfv-came-host-err", r.edited.error));
+      row.append(eline);
+    }
     card.append(row);
   }
   if (model.empty) card.append(cameHomeMk("p", "pfv-came-msg", model.empty));
