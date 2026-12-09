@@ -215,7 +215,7 @@ func TestShellSpawnErrorUsesSpawnErr(t *testing.T) {
 	svc := &mockSvc{list: []session.Info{liveParent()}, spawnErr: errors.New("boom")}
 	rec := httptest.NewRecorder()
 	shellAPI(svc, "sh").handleSession(rec, shellReq("p1", "http://"+host, "", credCookie))
-	if rec.Code != 400 || !strings.Contains(rec.Body.String(), "could not start session") {
+	if rec.Code != 400 || !strings.Contains(rec.Body.String(), "could not start the session: boom") {
 		t.Fatalf("got %d %s", rec.Code, rec.Body)
 	}
 }

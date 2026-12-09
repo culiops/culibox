@@ -18,6 +18,9 @@ type ManagerService struct{ M *session.Manager }
 
 func (a ManagerService) List() []session.Info { return a.M.List() }
 
+// SessionsInBox is the live sessions of the named box, oldest first (see sessionsInBox).
+func (a ManagerService) SessionsInBox(box string) []BoxSession { return sessionsInBox(a.M.List(), box) }
+
 func (a ManagerService) MarkSeen() { a.M.MarkSeen() }
 
 func (a ManagerService) Spawn(spec launcher.SpawnSpec) (session.Info, error) {

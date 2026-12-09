@@ -825,6 +825,9 @@ type Info struct {
 	ReplyReady *bool  `json:"reply_ready,omitempty"`
 	Name       string `json:"name"`              // mutable display label (id is the stable key)
 	Runtime    string `json:"runtime,omitempty"` // box | host
+	// Box is the container name of a boxed session ("" on the host tier). A refused start names the box it
+	// ran into, and the page ends the sessions listed under that name (#425).
+	Box string `json:"box,omitempty"`
 	// ParentID is the session this one is a companion shell of ("" = top-level).
 	ParentID string `json:"parent_id,omitempty"`
 	// Options are the per-spawn option overrides this session started with
@@ -1738,7 +1741,7 @@ func (s *Session) Info() Info {
 	if s.status != statusDetached {
 		activity = activityOf(s.exited, s.exitCodeKnown, s.exitCode, s.lastActivityAt, time.Now(), idleThreshold, s.agentKind, s.submitted)
 	}
-	in := Info{ID: s.ID, Agent: s.Agent, Cwd: s.Cwd, Created: s.Created, Exited: s.exited, Status: s.status, Activity: activity, Name: s.name, Runtime: s.Runtime, ParentID: s.ParentID, Attached: s.sub != nil, Replyable: s.replyable, Options: s.options, Account: s.Account, ResumeSkipped: s.resumeSkipped, StartNotice: s.startNotice}
+	in := Info{ID: s.ID, Agent: s.Agent, Cwd: s.Cwd, Created: s.Created, Exited: s.exited, Status: s.status, Activity: activity, Name: s.name, Runtime: s.Runtime, Box: s.Box, ParentID: s.ParentID, Attached: s.sub != nil, Replyable: s.replyable, Options: s.options, Account: s.Account, ResumeSkipped: s.resumeSkipped, StartNotice: s.startNotice}
 	if s.stopped {
 		in.Stopped = true
 		t := s.stoppedAt

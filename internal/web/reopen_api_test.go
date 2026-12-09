@@ -132,15 +132,16 @@ func TestSessionsListReopenErrorIsDisplaySafe(t *testing.T) {
 	}
 }
 
-// writeSpawnErr and the row text come from one mapping: for every error the text
-// on a row is exactly the message the HTTP answer carries.
+// writeSpawnErr and the row text come from one mapping: for every classified error the text
+// on a row is exactly the message the HTTP answer carries. (The generic failure is the exception: the
+// answer shows the scrubbed reason, the row keeps the fixed sentence.)
 func TestSpawnErrTextMatchesWriteSpawnErr(t *testing.T) {
 	for _, err := range []error{
 		launcher.ErrStoreLocked, launcher.ErrUnknownAgent, launcher.ErrBinNotFound, launcher.ErrProfilesNewer,
-		launcher.ErrAccountNoToken, session.ErrSpawnAudit, fmt.Errorf("plain: %s", "x"),
+		launcher.ErrAccountNoToken, session.ErrSpawnAudit,
 	} {
 		rec := httptest.NewRecorder()
-		writeSpawnErr(rec, "claude", "", fmt.Errorf("ctx: %w", err))
+		writeSpawnErr(rec, nil, "claude", "", fmt.Errorf("ctx: %w", err))
 		var body map[string]string
 		if e := json.Unmarshal(rec.Body.Bytes(), &body); e != nil {
 			t.Fatal(e)
