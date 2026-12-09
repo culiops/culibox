@@ -291,6 +291,9 @@ func (c *cloneReview) forBranches(ctx context.Context, g clone.Git, of string, n
 	if len(names) == 0 {
 		return out
 	}
+	if ctx.Err() != nil {
+		return failAll("the check did not finish in time; open the page again to continue")
+	}
 	_, baseSha, err := clone.BaseBranch(ctx, g, of)
 	if err != nil || baseSha == "" {
 		return failAll("could not read the base branch to list the files host tools run")

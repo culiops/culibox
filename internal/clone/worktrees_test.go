@@ -22,7 +22,9 @@ func TestCheckedOutRefsPorcelainShapes(t *testing.T) {
 	out := "worktree /r\nHEAD aaaa\nbranch refs/heads/main\n\n" +
 		"worktree /d\nHEAD bbbb\ndetached\n\n" +
 		"worktree /b\nbare\n\n" +
-		"worktree /l\nHEAD cccc\nbranch refs/heads/box/a\nlocked reason here\n\n"
+		"worktree /l\nHEAD cccc\nbranch refs/heads/box/a\nlocked reason here\n\n" +
+		"worktree /gone\nHEAD dddd\ndetached\nprunable gitdir file points to non-existent location\n\n" +
+		"worktree /tmp/branch refs/heads/box/z\nHEAD eeee\ndetached\n\n"
 	got, err := CheckedOutRefs(context.Background(), stubOut{out: []byte(out)}, "/r")
 	if err != nil {
 		t.Fatal(err)

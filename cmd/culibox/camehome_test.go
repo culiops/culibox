@@ -500,7 +500,9 @@ func TestCameHomeCutFlagsAreKeptApart(t *testing.T) {
 	}
 }
 
-// The wait for verdicts never outlasts the request's own deadline.
+// The wait for verdicts never outlasts the request's own deadline. It guards
+// the overall bound (Verdicts also returns on ctx.Done); the time kept for the
+// host-run list is pinned by TestCameHomeSlowVerdictKeepsWorktreesAndHostRunList.
 func TestCameHomeVerdictWaitIsBoundedByTheRequest(t *testing.T) {
 	f := newCameHomeFix(t, "")
 	f.c.verdictWait = time.Minute
@@ -672,6 +674,62 @@ func TestCameHomeHostFilesOnlyForWaitingRows(t *testing.T) {
 	for _, n := range []string{"box/same", "box/old"} {
 		if rec.touched(n) {
 			t.Errorf("%s is on the base but was read for host files", n)
+		}
+	}
+}
+
+// A request with little time left reads the worktrees before the verdict wait
+// and keeps time for the host-run list: checked_out is the real one and the
+// waiting row never says the base branch could not be read.
+func TestCameHomeSlowVerdictKeepsWorktreesAndHostRunList(t *testing.T) {
+	b := newBranchesFix(t) // box/old merged, box/feat ahead
+	b.git("branch", "box/free")
+	wt := filepath.Join(t.TempDir(), "wt")
+	b.git("worktree", "add", "-q", wt, "box/old")
+	f := newCameHomeFix(t, b.repo)
+	f.c = newCameHome(f.c.hooks, f.c.flagged)
+	f.c.hooks.env.Git = clone.ExecGit{Bin: mustGit(t)}
+	f.c.verdictWait = time.Minute
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	f.c.jobs.check = func(ctx context.Context, _, _, _ string) (clone.OnBase, error) {
+		select {
+		case <-release:
+		case <-ctx.Done():
+		}
+		return clone.OnBaseWaiting, errors.New("not decided")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	v, err := f.c.Branches(ctx, "cl")
+	if err != nil || v.Error != "" {
+		t.Fatalf("%v %q", err, v.Error)
+	}
+	got := map[string]bool{}
+	for _, e := range v.OnBase {
+		got[e.Branch] = e.CheckedOut
+	}
+	if !reflect.DeepEqual(got, map[string]bool{"old": true, "free": false}) {
+		t.Errorf("checked_out = %v, want old true and free false", got)
+	}
+	if len(v.Branches) != 1 || v.Unchecked != 1 {
+		t.Fatalf("branches %+v unchecked %d", v.Branches, v.Unchecked)
+	}
+	if hf := v.Branches[0].HostFiles; hf == nil || hf.Error != "" {
+		t.Errorf("host files = %+v, want a list made with the time that was kept", hf)
+	}
+}
+
+// Once the request's time is spent the host-run list says so, not that the base
+// branch could not be read.
+func TestCameHomeForBranchesOutOfTimeSaysSo(t *testing.T) {
+	f := newCameHomeFix(t, "")
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	out := f.c.review.forBranches(ctx, nopGit{}, f.of, []string{"a", "b"})
+	for _, n := range []string{"a", "b"} {
+		if hf := out[n]; hf == nil || hf.Error != "the check did not finish in time; open the page again to continue" {
+			t.Errorf("%s = %+v", n, hf)
 		}
 	}
 }

@@ -21,6 +21,10 @@ import (
 // the user's repo.
 const cameHomeMax = 50
 
+// cameHomeHostReserve is the time of a list request kept for the host-run
+// files of the waiting rows: the verdict wait never reaches into it.
+const cameHomeHostReserve = 2 * time.Second
+
 // cameHomeMergedMax bounds the merged side of the list.
 const cameHomeMergedMax = 500
 
@@ -120,17 +124,31 @@ func (c *cameHome) Branches(ctx context.Context, profile string) (web.CameHomeVi
 			}
 		}
 	}
+	// A branch a worktree has checked out is never offered for delete; with the
+	// worktree list unreadable every entry counts as checked out. It is read
+	// before the verdict wait, which may use up the request's time.
+	var checkedOut map[string]bool
+	var worktreesErr error
+	if len(res.Ahead) > 0 || len(res.Merged) > 0 {
+		checkedOut, worktreesErr = clone.CheckedOutRefs(ctx, g, cl.Of)
+		if worktreesErr != nil {
+			log.Printf("came home: the worktrees of %q could not be listed: %v", cl.Of, worktreesErr)
+		}
+	}
+
 	// Which of the not-merged branches have all their work on the base under
 	// other commits: the exact-patch check runs in the background, and this
-	// request waits for it no longer than verdictWait nor than its own ctx.
+	// request waits for it no longer than verdictWait, and never into the last
+	// cameHomeHostReserve of its own ctx, which the host-run list needs.
 	tips := make(map[string]string, len(res.Ahead))
 	for _, b := range res.Ahead {
 		tips[b.Name] = b.Tip
 	}
 	wait := c.verdictWait
 	if dl, ok := ctx.Deadline(); ok {
-		wait = min(wait, time.Until(dl))
+		wait = min(wait, time.Until(dl)-cameHomeHostReserve)
 	}
+	wait = max(wait, 0)
 	verdicts, _ := c.jobs.Verdicts(ctx, cl.Of, res.BaseSha, tips, wait)
 
 	var waiting []clone.BoxBranch
@@ -151,18 +169,10 @@ func (c *cameHome) Branches(ctx context.Context, profile string) (web.CameHomeVi
 	}
 	sort.Slice(v.OnBase, func(i, j int) bool { return v.OnBase[i].Branch < v.OnBase[j].Branch })
 
-	// A branch a worktree has checked out is never offered for delete; with the
-	// worktree list unreadable every entry counts as checked out.
-	if len(v.OnBase) > 0 {
-		out, err := clone.CheckedOutRefs(ctx, g, cl.Of)
-		if err != nil {
-			log.Printf("came home: the worktrees of %q could not be listed: %v", cl.Of, err)
-		}
-		for i, e := range v.OnBase {
-			v.OnBase[i].CheckedOut = err != nil || out["refs/heads/box/"+e.Branch]
-			if r, ok := flags["box/"+e.Branch]; ok {
-				v.OnBase[i].Flagged = len(r.Flags)
-			}
+	for i, e := range v.OnBase {
+		v.OnBase[i].CheckedOut = worktreesErr != nil || checkedOut["refs/heads/box/"+e.Branch]
+		if r, ok := flags["box/"+e.Branch]; ok {
+			v.OnBase[i].Flagged = len(r.Flags)
 		}
 	}
 
