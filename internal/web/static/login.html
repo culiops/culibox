@@ -74,7 +74,9 @@
       label { font-size: var(--t-sm); line-height: var(--lh-sm); font-weight: var(--w-medium); color: var(--fg); }
       /* Input border at rest is --faint (kit G12; a border, not text); red when the last guess was wrong. */
       input[type=password] { display: block; border-color: var(--faint); }
-      input[type=password].is-invalid { border-color: var(--red); }
+      /* As heavy as desktop.css's card rule (body > main.card input[type=password], 0,2,3) plus the class, or
+         that rule's border wins whenever the field is not focused (#177). */
+      body > main.card input[type=password].is-invalid { border-color: var(--red); }
       /* Checking: the field dims with the button (it stays readOnly, not disabled, so it is submitted). */
       input[type=password].is-disabled { opacity: .65; cursor: progress; }
       /* The error moves under the field; the boxed block above the form is the phone's. */

@@ -383,3 +383,43 @@ test("a field rule without an id that is as heavy as the field focus rule has a 
   assert.deepStrictEqual(beat, [], "page rules at or above the field focus rule's weight (" + mine.join(",") + ") and no focus rule beside them");
   assert.ok(specificity("dialog:not(.as-page):not([box-]):not(.sheet-dialog) .fld").join() === "0,4,1", "the specificity helper agrees with the browser on a known selector");
 });
+
+// ---- the login field's red border stays when the field is not focused (#177) -----------------------
+// After a wrong guess login.html marks the password field .is-invalid. On a rented Mac (and in every desktop
+// browser) the border went red only while focused: desktop.css's card rule `body > main.card input[type=password]`
+// (0,2,3) set the border and out-ranked login.html's `input[type=password].is-invalid` (0,2,1). Here the winning
+// resting border colour is worked out the browser's way: of the rules for the field that carry no pseudo-class,
+// the heaviest wins and a tie goes to the later one (kit.css, desktop.css, then the page's own <style>).
+test("the login field's border is red at rest after a wrong guess, and not red otherwise", () => {
+  const html = fs.readFileSync(path.join(STATIC, "login.html"), "utf8");
+  const pageStyle = stripComments([...html.matchAll(/<style[^>]*>([\s\S]*?)<\/style>/g)].map((m) => m[1]).join("\n"));
+  const sheets = [...desktopRules(desktop), ...desktopRules(pageStyle)];
+  const borderColor = (r) => {
+    const c = decl(r, "border-color");
+    if (c) return c;
+    const b = decl(r, "border");
+    return b ? b.split(" ").find((t) => /^var\(|^#|^rgb|^currentcolor$/i.test(t)) : undefined;
+  };
+  const resting = (invalid) => {
+    let win = null;
+    sheets.forEach((r, order) => {
+      const c = borderColor(r);
+      if (!c) return;
+      for (const s of parts(r.selector)) {
+        if (/:/.test(s)) continue; // focus, hover and the like are not the resting state
+        const subject = s.split(/[\s>+~]+/).pop();
+        if (!/^input\[type=password\](\.is-invalid)?$/.test(subject)) continue;
+        if (/\.is-invalid/.test(subject) && !invalid) continue;
+        if (/^body > main\.card /.test(s) === false && /\s/.test(s)) continue; // another page's field
+        const sp = specificity(s);
+        if (!win || heavier(sp, win.sp) > 0 || (heavier(sp, win.sp) === 0 && order >= win.order)) win = { sp, order, c, s };
+      }
+    });
+    return win;
+  };
+  const bad = resting(true);
+  assert.ok(bad, "a resting border rule applies to the field");
+  assert.strictEqual(bad.c, "var(--red)", "after a wrong guess the resting border is red; it is " + bad.c + " from `" + bad.s + "` (" + bad.sp.join(",") + ")");
+  const ok = resting(false);
+  assert.ok(ok && ok.c !== "var(--red)", "with no wrong guess the resting border is not red");
+});
