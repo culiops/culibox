@@ -3,9 +3,10 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log"
 	"os"
-	"strings"
+	"sort"
 	"sync"
 	"time"
 
@@ -17,9 +18,20 @@ import (
 	"github.com/culiops/culibox/internal/web"
 )
 
-// cameHomeMax bounds each side of the list (not merged, merged) one page load
-// reads from the user's repo.
+// cameHomeMax bounds the not-merged side of the list one page load reads from
+// the user's repo.
 const cameHomeMax = 50
+
+// cameHomeHostReserve is the time of a list request kept for the host-run
+// files of the waiting rows: the verdict wait never reaches into it.
+const cameHomeHostReserve = 2 * time.Second
+
+// cameHomeMergedMax bounds the merged side of the list.
+const cameHomeMergedMax = 500
+
+// cameHomeLockWait is how long a delete waits for the clone's lock before it
+// answers busy.
+const cameHomeLockWait = 3 * time.Second
 
 // cameHome is the profile page's "Came home" list and its "Bring work home
 // now": the box/* branches of a private copy's repo against main, and the
@@ -27,9 +39,18 @@ const cameHomeMax = 50
 type cameHome struct {
 	hooks   *cloneHooks
 	flagged *flaggedView
+	jobs    *onBaseJobs                                                                   // the on-base checks and their cached verdicts (#421)
 	review  *cloneReview                                                                  // the host-run files of each branch (#405)
-	list    func(context.Context, clone.Git, string, int) (clone.BoxBranchList, error)    // clone.ListBoxBranches
+	list    func(context.Context, clone.Git, string) (clone.BoxBranchList, error)         // clone.ListBoxBranches
 	ret     func(context.Context, config.Clone, session.ReturnOpts) session.ReturnSummary // hooks.ReturnWork
+
+	// lockWait is the most a delete waits for the clone's lock (cameHomeLockWait;
+	// tests shorten it).
+	lockWait time.Duration
+
+	// verdictWait is the most a list waits for the on-base checks
+	// (cameHomeVerdictWait; tests shorten it).
+	verdictWait time.Duration
 
 	mu        sync.Mutex
 	returning map[string]bool              // profile -> a bring-home is running
@@ -40,12 +61,15 @@ func newCameHome(h *cloneHooks, f *flaggedView) *cameHome {
 	c := &cameHome{
 		hooks:   h,
 		flagged: f,
-		list: func(ctx context.Context, g clone.Git, of string, max int) (clone.BoxBranchList, error) {
-			return clone.ListBoxBranches(ctx, g, of, max, true)
+		list: func(ctx context.Context, g clone.Git, of string) (clone.BoxBranchList, error) {
+			return clone.ListBoxBranches(ctx, g, of, cameHomeMax, cameHomeMergedMax, true)
 		},
-		ret:       h.ReturnWork,
-		returning: map[string]bool{},
-		last:      map[string]*web.CameHomeLast{},
+		ret:         h.ReturnWork,
+		jobs:        newOnBaseJobs(),
+		verdictWait: cameHomeVerdictWait,
+		lockWait:    cameHomeLockWait,
+		returning:   map[string]bool{},
+		last:        map[string]*web.CameHomeLast{},
 	}
 	c.review = newCloneReview(h, f, c.cloneOf)
 	return c
@@ -71,7 +95,7 @@ func (c *cameHome) Branches(ctx context.Context, profile string) (web.CameHomeVi
 	if err != nil {
 		return web.CameHomeView{}, err
 	}
-	v := web.CameHomeView{Repo: cl.Of, Branches: []web.CameHomeBranch{}, Merged: []string{}}
+	v := web.CameHomeView{Repo: cl.Of, Branches: []web.CameHomeBranch{}, OnBase: []web.CameHomeOnBase{}}
 	if err := c.hooks.checkOf(cl.Of); err != nil {
 		v.Error = clone.Sanitize(err.Error())
 		return v, nil
@@ -84,7 +108,7 @@ func (c *cameHome) Branches(ctx context.Context, profile string) (web.CameHomeVi
 		}
 		g = eg
 	}
-	res, err := c.list(ctx, g, cl.Of, cameHomeMax)
+	res, err := c.list(ctx, g, cl.Of)
 	if err != nil {
 		v.Error = "could not list the box/* branches: " + clone.Sanitize(err.Error())
 		return v, nil
@@ -93,7 +117,7 @@ func (c *cameHome) Branches(ctx context.Context, profile string) (web.CameHomeVi
 		v.Error = "no main or master branch in " + cl.Of
 		return v, nil
 	}
-	v.Base, v.Skipped, v.Cut = res.Base, res.Skipped, res.Cut
+	v.Base, v.Skipped, v.Cut, v.OnBaseCut = res.Base, res.Skipped, res.CutAhead, res.CutMerged
 	of := shellQuote(cl.Of)
 
 	// What each branch flagged for review: the records a return left for this
@@ -110,12 +134,65 @@ func (c *cameHome) Branches(ctx context.Context, profile string) (web.CameHomeVi
 			}
 		}
 	}
-	names := make([]string, len(res.Ahead))
-	for i, b := range res.Ahead {
+	// A branch a worktree has checked out is never offered for delete; with the
+	// worktree list unreadable every entry counts as checked out. It is read
+	// before the verdict wait, which may use up the request's time.
+	var checkedOut map[string]bool
+	var worktreesErr error
+	if len(res.Ahead) > 0 || len(res.Merged) > 0 {
+		checkedOut, worktreesErr = clone.CheckedOutRefs(ctx, g, cl.Of)
+		if worktreesErr != nil {
+			log.Printf("came home: the worktrees of %q could not be listed: %v", cl.Of, worktreesErr)
+		}
+	}
+
+	// Which of the not-merged branches have all their work on the base under
+	// other commits: the exact-patch check runs in the background, and this
+	// request waits for it no longer than verdictWait, and never into the last
+	// cameHomeHostReserve of its own ctx, which the host-run list needs.
+	tips := make(map[string]string, len(res.Ahead))
+	for _, b := range res.Ahead {
+		tips[b.Name] = b.Tip
+	}
+	wait := c.verdictWait
+	if dl, ok := ctx.Deadline(); ok {
+		wait = min(wait, time.Until(dl)-cameHomeHostReserve)
+	}
+	wait = max(wait, 0)
+	verdicts, _ := c.jobs.Verdicts(ctx, cl.Of, res.BaseSha, tips, wait)
+
+	var waiting []clone.BoxBranch
+	for _, b := range res.Ahead {
+		switch verdict, decided := verdicts[b.Name]; {
+		case decided && verdict == clone.OnBaseSame:
+			v.OnBase = append(v.OnBase, web.CameHomeOnBase{Branch: b.Name, Tip: b.Tip, How: "same-changes"})
+			continue
+		case !decided:
+			v.Unchecked++
+		case verdict == clone.OnBaseTooLarge:
+			v.TooLarge++
+		}
+		waiting = append(waiting, b)
+	}
+	for _, m := range res.Merged {
+		v.OnBase = append(v.OnBase, web.CameHomeOnBase{Branch: m.Name, Tip: m.Tip, How: "merged"})
+	}
+	sort.Slice(v.OnBase, func(i, j int) bool { return v.OnBase[i].Branch < v.OnBase[j].Branch })
+
+	for i, e := range v.OnBase {
+		v.OnBase[i].CheckedOut = worktreesErr != nil || checkedOut["refs/heads/box/"+e.Branch]
+		if r, ok := flags["box/"+e.Branch]; ok {
+			v.OnBase[i].Flagged = len(r.Flags)
+		}
+	}
+
+	// The host-run files are listed for the waiting rows only.
+	names := make([]string, len(waiting))
+	for i, b := range waiting {
 		names[i] = b.Name
 	}
 	hostFiles := c.review.forBranches(ctx, g, cl.Of, names)
-	for _, b := range res.Ahead {
+	for _, b := range waiting {
 		row := web.CameHomeBranch{
 			HostFiles: hostFiles[b.Name],
 			Branch:    b.Name,
@@ -126,14 +203,6 @@ func (c *cameHome) Branches(ctx context.Context, profile string) (web.CameHomeVi
 			row.Flagged, row.Record = len(r.Flags), r.ID
 		}
 		v.Branches = append(v.Branches, row)
-	}
-	if len(res.Merged) > 0 {
-		v.Merged = append(v.Merged, res.Merged...)
-		refs := make([]string, len(res.Merged))
-		for i, m := range res.Merged {
-			refs[i] = shellQuote("box/" + m)
-		}
-		v.Prune = "git -C " + of + " branch -d " + strings.Join(refs, " ")
 	}
 	c.mu.Lock()
 	v.Returning = c.returning[profile]
@@ -191,6 +260,118 @@ func (c *cameHome) BringHome(profile, actor string) error {
 		c.finish(profile, sum)
 	}()
 	return nil
+}
+
+// DeleteBranches deletes the box/* branches of the profile's repo that the page
+// listed as merged, at the tip the page saw. Order: the repo guard (checkOf),
+// busy when a return from this page runs, the clone's lock (the one every
+// return and refresh holds), then the base; entries with a pending hand-back
+// record are kept; clone.DeleteMergedBoxBranches re-checks every remaining one
+// (still at its tip, an ancestor of the base, checked out nowhere) and deletes
+// them in one transaction. One audit row per branch is written first, and with
+// no audit sink or a row that cannot be written nothing is deleted (fail
+// closed). Same-changes branches are never deleted: they are not merged.
+func (c *cameHome) DeleteBranches(ctx context.Context, profile, actor string, want []web.CameHomeDelete) (web.CameHomeDeleted, error) {
+	out := web.CameHomeDeleted{Deleted: []string{}, Kept: []web.CameHomeKept{}}
+	cl, err := c.cloneOf(profile)
+	if err != nil {
+		return out, err
+	}
+	if err := c.hooks.checkOf(cl.Of); err != nil {
+		return out, &web.CameHomeUnavailable{Reason: clone.Sanitize(err.Error())}
+	}
+	c.mu.Lock()
+	busy := c.returning[profile]
+	c.mu.Unlock()
+	if busy {
+		return out, web.ErrCameHomeBusy
+	}
+	lctx, cancel := context.WithTimeout(ctx, c.lockWait)
+	defer cancel()
+	release, locked := c.hooks.lockClone(lctx, cloneKey(cl.Dir))
+	defer release()
+	if !locked {
+		return out, web.ErrCameHomeBusy
+	}
+	var g clone.StdinGit
+	switch hg := c.hooks.env.Git.(type) {
+	case nil:
+		eg, err := clone.NewExecGit()
+		if err != nil {
+			return out, &web.CameHomeUnavailable{Reason: err.Error()}
+		}
+		g = eg
+	case clone.StdinGit:
+		g = hg
+	default:
+		return out, errors.New("the host git cannot take commands on stdin")
+	}
+	base, baseSha, err := clone.BaseBranch(ctx, g, cl.Of)
+	if err != nil {
+		return out, fmt.Errorf("find the base branch: %s", clone.Sanitize(err.Error()))
+	}
+	if base == "" {
+		return out, &web.CameHomeUnavailable{Reason: "no main or master branch in " + cl.Of}
+	}
+
+	// A branch with a pending hand-back record is never deleted. With the
+	// records unreadable nothing is.
+	flagged := map[string]bool{}
+	if c.flagged != nil {
+		recs, err := c.flagged.Pending()
+		if err != nil {
+			return out, fmt.Errorf("the hand-back records could not be read: %s", clone.Sanitize(err.Error()))
+		}
+		for _, r := range recs {
+			if r.Kind == handback.KindClone && r.CloneOf == cl.Of {
+				flagged[r.Branch] = true
+			}
+		}
+	}
+	var ask []clone.BoxBranch
+	for _, w := range want {
+		if flagged["box/"+w.Branch] {
+			out.Kept = append(out.Kept, web.CameHomeKept{Branch: w.Branch, Why: "has files flagged for review"})
+			continue
+		}
+		ask = append(ask, clone.BoxBranch{Name: w.Branch, Tip: w.Tip})
+	}
+
+	audited := 0
+	res, err := clone.DeleteMergedBoxBranches(ctx, g, cl.Of, base, baseSha, ask, func(del []clone.BoxBranch) error {
+		if c.hooks.audit == nil {
+			return fmt.Errorf("%w: no audit store", web.ErrCameHomeAudit)
+		}
+		for _, b := range del {
+			if err := c.hooks.audit(broker.CredEvent{Action: "clone_delete_box_branch", Kind: "clone", Name: profile, Actor: actor,
+				Detail: b.Tip + " box/" + b.Name + " " + cl.Of}); err != nil {
+				return fmt.Errorf("%w: %v", web.ErrCameHomeAudit, err)
+			}
+			audited++
+		}
+		return nil
+	})
+	if err != nil {
+		if audited > 0 {
+			why := "failed"
+			if errors.Is(err, clone.ErrBranchesMoved) {
+				why = "moved"
+			}
+			if aerr := c.hooks.audit(broker.CredEvent{Action: "clone_delete_box_branch_failed", Kind: "clone", Name: profile, Actor: actor,
+				Detail: fmt.Sprintf("nothing deleted: %d branches: %s", audited, why)}); aerr != nil {
+				log.Printf("came home: the failed delete of %q could not be audited: %v", profile, aerr)
+			}
+		}
+		if errors.Is(err, clone.ErrBranchesMoved) {
+			return web.CameHomeDeleted{Deleted: []string{}, Kept: []web.CameHomeKept{}}, web.ErrCameHomeMoved
+		}
+		return web.CameHomeDeleted{Deleted: []string{}, Kept: []web.CameHomeKept{}}, err
+	}
+	out.Deleted = append(out.Deleted, res.Deleted...)
+	for _, k := range res.Kept {
+		out.Kept = append(out.Kept, web.CameHomeKept{Branch: k.Branch, Why: k.Why})
+	}
+	return out, nil
 }
 
 // finish records how a return ended and frees the profile, in one step so the
