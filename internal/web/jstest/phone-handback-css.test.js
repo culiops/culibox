@@ -95,3 +95,32 @@ test("the edited-scripts row (.hb-ed, #420) is not in the amber flag rules: it s
   assert.match(declared(phone, "#handback-modal .hb-file", "background"), /warn-bg/);
   assert.strictEqual(declared(phone, "#handback-modal .hb-ed", "min-width"), "0");
 });
+
+// #424: the session row's not-home line is a kit ghost button (btn btn-ghost btn-sm: inline-flex, centred, 24px min-height, no wrap)
+// that has to read as the other sub-lines: left-aligned, no extra height on the desktop, the tap floor on the phone.
+test("the row's not-home line: phone rule is left-aligned (not the kit's centred flex) and keeps the tap floor", () => {
+  const sel = "#sessions .drow .sub.nh-line";
+  assert.strictEqual(declared(phone, sel, "justify-content"), "flex-start");
+  assert.strictEqual(declared(phone, sel, "text-align"), "left");
+  assert.strictEqual(declared(phone, sel, "min-height"), "var(--tap)");
+  assert.strictEqual(declared(phone, sel, "white-space"), "normal");
+});
+
+test("the row's not-home line: desktop rule is as tall as a sub-line (the kit's 24px min-height is cleared) and clips like one", () => {
+  const sel = "#sessions .drow .sub.nh-line";
+  assert.strictEqual(declared(desk, sel, "min-height"), "0");
+  assert.strictEqual(declared(desk, sel, "height"), "auto");
+  assert.strictEqual(declared(desk, sel, "text-align"), "left");
+  assert.strictEqual(declared(desk, sel, "white-space"), "nowrap");
+  assert.strictEqual(declared(desk, sel, "text-overflow"), "ellipsis");
+});
+
+test("the Access tab's not-home link wraps in the value column like the text line it replaced", () => {
+  const sel = ".ac-kvs .ac-nh";
+  assert.strictEqual(declared(desk, sel, "white-space"), "normal");
+  assert.strictEqual(declared(desk, sel, "min-height"), "0");
+  assert.strictEqual(declared(desk, sel, "text-align"), "left");
+  assert.strictEqual(declared(desk, sel, "justify-content"), "flex-start");
+  assert.strictEqual(declared(desk, sel, "padding"), "0");
+  assert.match(fs.readFileSync(path.join(STATIC, "accesstab.js"), "utf8"), /cls: "t-sm w-600 ac-nh"/);
+});

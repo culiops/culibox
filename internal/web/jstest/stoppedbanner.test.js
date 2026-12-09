@@ -135,7 +135,7 @@ function page(opts) {
     pendingToast: (t) => { box.pending = t; return (r) => { box.pendingDone = r === undefined ? "none" : r; }; },
     askConfirm: (op) => { box.asked.push(op); return Promise.resolve(box.answer); },
     sessionNotHomeLine: (s) => s.notHome || "",
-    safetyHomeLink: (label, state, ctx, opts) => ({ label, state, ctx, opts }),
+    notHomeAskLink: (label, profile) => ({ label, profile }),
     notHomeNote: shellnest.notHomeNote,
     killSession: async (id, batch) => {
       box.killed.push(id); box.batches.push(batch);

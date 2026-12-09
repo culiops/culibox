@@ -99,8 +99,8 @@ function stoppedEndAllOpts(count, notHome) {
   };
   // One link per clone with work not home (#424): each closes this question and opens that clone's project Branches.
   if (items.length) {
-    const mk = typeof safetyHomeLink === "function" ? safetyHomeLink : require("./safetyhome.js").safetyHomeLink;
-    opts.extra = items.map((it) => mk(items.length > 1 ? "Open " + it.name + " Branches" : "Open Branches", "nothome", { profile: it.profile }, { inAsk: true }));
+    const link = typeof notHomeAskLink === "function" ? notHomeAskLink : require("./shellnest.js").notHomeAskLink;
+    opts.extra = items.map((it) => link(items.length > 1 ? "Open " + it.name + " Branches" : "Open Branches", it.profile));
   }
   return opts;
 }

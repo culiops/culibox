@@ -321,7 +321,7 @@ function accContainment(c, s) {
     const lines = [];
     if (c.clone.of) lines.push(accEl("div", "mono t-sm", c.clone.of));
     // Work not home: the line opens the project's Branches, where "Bring work home now" lives (#424). Never amber here (F2).
-    if (c.clone.notHome) lines.push(safetyHomeLink(c.clone.notHome, "nothome", { profile: s.agent }, { cls: "t-sm w-600", title: "Open this project's Branches" }));
+    if (c.clone.notHome) lines.push(safetyHomeLink(c.clone.notHome, "nothome", { profile: s.agent }, { cls: "t-sm w-600 ac-nh", title: "Open this project's Branches" }));
     for (const w of c.clone.warn) lines.push(accEl("div", "t-sm w-600", w));
     for (const i of c.clone.info) lines.push(accEl("div", "t-sm muted", i));
     // "Bring work home now" through the profile's fast-forward-only route (the one the profile page uses), only for commits the

@@ -290,7 +290,7 @@
   }
   /* The row's not-home line (#424): the same button-as-sub-line; it wraps so the whole count reads, and is the 44px floor tall. */
   #sessions .drow .sub.nh-line {
-    display: flex; align-items: center; box-sizing: border-box; width: 100%; min-height: var(--tap); height: auto; padding: 0; border: 0; background: transparent;
+    display: flex; align-items: center; justify-content: flex-start; box-sizing: border-box; width: 100%; min-height: var(--tap); height: auto; padding: 0; border: 0; background: transparent;
     text-align: left; font-family: inherit; font-size: var(--t-sm); line-height: var(--lh-sm); color: var(--muted); white-space: normal; overflow-wrap: anywhere;
   }
 

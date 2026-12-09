@@ -122,11 +122,12 @@ function notHomeNote(line) {
   return "Not home yet: " + line + ". It stays in the private copy until it comes home.";
 }
 
-// notHomeAskLink: the link an ask dialog carries to the project's Branches (#424): safetyhome.js's button, which closes the ask with
+// notHomeAskLink: the link an ask dialog carries to a project's Branches (#424): safetyhome.js's button, which closes the ask with
 // "cancel" (it ends nothing) and then opens the home. In the page safetyHomeLink is a global; node tests get it from the module.
-function notHomeAskLink(label, profile) {
+// Also the stopped banner's End all (stoppedbanner.js).
+function notHomeAskLink(label, profile, title) {
   const mk = typeof safetyHomeLink === "function" ? safetyHomeLink : require("./safetyhome.js").safetyHomeLink;
-  return mk(label, "nothome", { profile }, { inAsk: true, title: "Close this question and open the project's Branches" });
+  return mk(label, "nothome", { profile }, { inAsk: true, title: title || "Close this question and open the project's Branches" });
 }
 
 // killDialogDeskOpts: the desktop End session dialog (frame M5.2): what ends, what
@@ -198,5 +199,5 @@ function shellEndList(labels) {
 }
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { shellEndList, shellChildren, isNestedShell, shellLabel, liveShellsOf, killDialogOpts, notHomeNote, killDialogDeskOpts, endNeedsAsk, killIdsFor, shellMidTrunc };
+  module.exports = { notHomeAskLink, shellEndList, shellChildren, isNestedShell, shellLabel, liveShellsOf, killDialogOpts, notHomeNote, killDialogDeskOpts, endNeedsAsk, killIdsFor, shellMidTrunc };
 }
