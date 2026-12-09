@@ -138,6 +138,12 @@ test("acctBestLimits after a reset that keeps resets_at: the newer, lower readin
 test("acctBestLimits after a reset that starts a new window: a reading from before it began is dropped", () => {
   // The founder's meter, 2026-12-09: "5h 1% · 4h 44m left", "wk 95% · 1d 20h left · 12h old".
   const reset = T - 12 * H + 300;
+  // Whole-hour resets_at: the reset at 00:50 gets its hour rounded down + 7d, and
+  // the last pre-reset reading (00:40) is after that computed start. The host file
+  // names no model, so the weekly hour of slack applies (founder 2026-12-09).
+  const pre = T - 13 * H + 40 * 60, newR = T - 13 * H + 7 * D;
+  const aligned = { updated_at: T - 60, seven_day: win(1, newR), seen: { seven_day: [seen(95, T + 44 * H, pre), seen(1, newR, T - 60)] } };
+  assert.equal(acctBestLimits(aligned, T).seven_day.used_percentage, 1);
   const five = win(1, T + 4 * H + 44 * 60);
   const viaSeen = {
     updated_at: T - 60, five_hour: five, seven_day: win(1, reset + 7 * D),
@@ -228,4 +234,13 @@ test("acctBestLimits known limit: a reset that keeps resets_at shows only in the
   assert.equal(acctBestLimits(lim, T + 600).seven_day.used_percentage, 94);
   lim.by_model.haiku = { updated_at: T + 900, seven_day: win(0, rH) };
   assert.equal(acctBestLimits(lim, T + 900).seven_day.used_percentage, 1);
+});
+
+test("acctBestLimits: unnamed readings get the hour of slack on the weekly window only", () => {
+  const weekA = T + 5 * D, weekB = T + 6 * D; // weeks began T-2d and T-1d
+  const wk = { updated_at: T, seven_day: win(20, weekB), seen: { seven_day: [seen(30, weekA, T - D + 1800), seen(20, weekB, T)] } };
+  assert.equal(acctBestLimits(wk, T).seven_day.used_percentage, 20); // first hour of the newer week: dropped
+  const fiveA = T + 2 * H, fiveB = T + 4 * H; // began T-3h and T-1h
+  const five = { updated_at: T, five_hour: win(10, fiveB), seen: { five_hour: [seen(30, fiveA, T - H + 1800), seen(10, fiveB, T)] } };
+  assert.equal(acctBestLimits(five, T).five_hour.used_percentage, 30); // five-hour: no slack, kept
 });

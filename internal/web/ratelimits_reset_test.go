@@ -35,12 +35,15 @@ func writeRLBody(t *testing.T, f, body string) {
 
 // The founder's case (2026-12-09): weekly 95% with 1d 20h left, then a reset that
 // started a new week. Twelve hours later the meter still showed 95%, "12h old".
+// The host's own statusLine names no model, and weekly resets_at are whole hours:
+// here the new one is the reset's hour rounded down, so the last pre-reset
+// reading, ten minutes before the reset, is after the computed week start. An
+// hour of slack drops it (founder 2026-12-09, review round 2).
 func TestReadRateLimits_resetWithANewWeekDropsThePreResetReading(t *testing.T) {
-	now := time.Unix(1_800_000_000, 0)
-	pre := now.Add(-12 * time.Hour)
-	reset := pre.Add(5 * time.Minute)
+	now := time.Unix(1_800_000_000, 0) // a whole hour
+	pre := now.Add(-12*time.Hour + 40*time.Minute)
 	oldWeek := now.Add(44 * time.Hour).Unix()
-	newWeek := reset.Add(7 * 24 * time.Hour).Unix()
+	newWeek := now.Add(-12*time.Hour + 7*24*time.Hour).Unix() // reset at -11h10m, rounded down
 	f := filepath.Join(t.TempDir(), "rl.json")
 	writeRL(t, f, pre.Unix(), 40, pre.Add(2*time.Hour).Unix(), 95, oldWeek)
 	readRateLimitsAt(f, pre)
@@ -305,5 +308,46 @@ func TestReadRateLimits_hostTopLevelResettingBeyondItsLengthIsDropped(t *testing
 	rl, ok := readRateLimitsAt(f, now)
 	if !ok || rl.SevenDay != nil || rl.FiveHour == nil || rl.FiveHour.UsedPercentage != 3 {
 		t.Fatalf("got %+v ok=%v, want the weekly window dropped and the five-hour one kept", rl, ok)
+	}
+}
+
+// Review round 2, M-2: model_family was ignored before #417; a value that is not
+// a string must not make the whole file unreadable now that it is read.
+func TestReadRateLimits_oddModelFamilyDoesNotBreakTheFile(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	f := filepath.Join(t.TempDir(), "rl.json")
+	writeRLBody(t, f, fmt.Sprintf(`{"updated_at":%d,"model_family":{"x":1},"seven_day":{"used_percentage":12,"resets_at":%d}}`,
+		now.Unix(), now.Add(24*time.Hour).Unix()))
+	rl, ok := readRateLimitsAt(f, now)
+	if !ok || rl.SevenDay == nil || rl.SevenDay.UsedPercentage != 12 || rl.ModelFamily != "" {
+		t.Fatalf("got %+v ok=%v, want the reading with no model family", rl, ok)
+	}
+}
+
+// The cost of the weekly slack for unnamed readings (founder 2026-12-09): one host
+// file fed by two models whose weeks begin at different times drops the other
+// model's reading from the first hour of the newer reading's week, until that
+// model writes again after the newer reading. The five-hour window has no such
+// slack for unnamed readings.
+func TestReadRateLimits_unnamedWeeklySlackDropsAReadingFromTheFirstHourOfANewerWeek(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	weekA := now.Add(5 * 24 * time.Hour).Unix() // began now-2d
+	weekB := now.Add(6 * 24 * time.Hour).Unix() // began now-1d
+	f := filepath.Join(t.TempDir(), "rl.json")
+	firstHour := now.Add(-24*time.Hour + 30*time.Minute).Unix()
+	writeRL(t, f, firstHour, 0, now.Add(time.Hour).Unix(), 30, weekA)
+	readRateLimitsAt(f, now)
+	writeRL(t, f, now.Unix(), 0, now.Add(time.Hour).Unix(), 20, weekB)
+	rl, _ := readRateLimitsAt(f, now)
+	if got := seenWeek(rl); len(got) != 1 || got[weekB] != 20 {
+		t.Fatalf("seen week readings = %v, want only {%d:20}", got, weekB)
+	}
+	fiveA, fiveB := now.Add(2*time.Hour).Unix(), now.Add(4*time.Hour).Unix() // began now-3h, now-1h
+	writeRL(t, f, now.Add(-time.Hour+30*time.Minute).Unix(), 30, fiveA, 20, weekB)
+	readRateLimitsAt(f, now)
+	writeRL(t, f, now.Unix()+1, 10, fiveB, 20, weekB)
+	rl, _ = readRateLimitsAt(f, now)
+	if got := seenFive(rl); got[fiveA] != 30 || got[fiveB] != 10 {
+		t.Fatalf("seen five-hour readings = %v, want both: no slack on the five-hour window", got)
 	}
 }

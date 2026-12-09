@@ -30,7 +30,7 @@ type RateLimits struct {
 	// ModelFamily is the model family of the session whose reading the top level
 	// is (agent-box's own statusLine script writes it; other writers do not), so
 	// the top level counts as that family's bucket (see remember).
-	ModelFamily string `json:"model_family,omitempty"`
+	ModelFamily lenientString `json:"model_family,omitempty"`
 	// ByModel is the latest reading per model family, written by agent-box's own
 	// statusLine script (which also records model and model_family for diagnosis;
 	// nothing here reads those). The quota may be per model bucket, so the client
@@ -41,6 +41,20 @@ type RateLimits struct {
 	// (the newest), so the client can show the highest of them even when the file
 	// only ever holds the last writer's numbers (see remember for what is dropped).
 	Seen *SeenLimits `json:"seen,omitempty"`
+}
+
+// lenientString is a JSON string field that any other JSON value leaves empty,
+// so an odd value in a field nothing depends on never makes the whole snapshot
+// unreadable (model_family was ignored before #417).
+type lenientString string
+
+func (s *lenientString) UnmarshalJSON(b []byte) error {
+	var v string
+	if json.Unmarshal(b, &v) != nil {
+		v = ""
+	}
+	*s = lenientString(v)
+	return nil
 }
 
 // SeenReading is one remembered reading of a window.
@@ -122,8 +136,8 @@ func rlAcctKey(name string) string { return "acct\x00" + name }
 // on the OLD token (host or boxed) that renders again, which writes old-token
 // readings stamped after the cutoff; buckets copied forward in a reused box; and a
 // token change the daemon never sees (agent-box store set, a /login, an external
-// secret_sources rotation). The remembered maximum then holds the old number until
-// the old sessions stop and that window resets (a restart clears the in-memory part).
+// secret_sources rotation). The old token's readings then show until the old
+// sessions stop and that window resets (a restart clears the in-memory part).
 var rlLastGood = struct {
 	mu   sync.Mutex
 	m    map[string]*rlEntry
@@ -250,7 +264,9 @@ func (s *Server) storeValueChanged(id string) {
 // that report after it, so another bucket's pre-reset reading stays until that
 // bucket reports or its window ends; a writer that names no bucket (the host's
 // own statusLine script) cannot tell two models' readings of one resets_at
-// apart, so the newest of them wins; a session that re-renders its statusLine
+// apart, so the newest of them wins, and its five-hour readings get no rounding
+// slack (predates), so a reset in the same clock hour as its last pre-reset
+// reading can leave that reading until the old five-hour window ends; a session that re-renders its statusLine
 // without an API call re-stamps its old numbers as new (#105); a reading with no
 // updated_at counts as the oldest; a boxed agent can write a reading that looks
 // like a fresh reset and so lower its own account's meter, and a box clock
@@ -276,8 +292,8 @@ func (e *rlEntry) remember(rl RateLimits, now time.Time) {
 			e.seen[i][k] = SeenReading{UsedPercentage: w.UsedPercentage, ResetsAt: w.ResetsAt, UpdatedAt: updated, Bucket: bucket}
 		}
 	}
-	add(0, rl.FiveHour, rl.UpdatedAt, rl.ModelFamily)
-	add(1, rl.SevenDay, rl.UpdatedAt, rl.ModelFamily)
+	add(0, rl.FiveHour, rl.UpdatedAt, string(rl.ModelFamily))
+	add(1, rl.SevenDay, rl.UpdatedAt, string(rl.ModelFamily))
 	for name, b := range rl.ByModel {
 		add(0, b.FiveHour, b.UpdatedAt, name)
 		add(1, b.SevenDay, b.UpdatedAt, name)
@@ -300,7 +316,7 @@ func (e *rlEntry) prune(i int, now time.Time) {
 	var old []seenKey
 	for k, a := range e.seen[i] {
 		for _, b := range e.seen[i] {
-			if predates(a, b, windowLen[i]) {
+			if predates(a, b, i) {
 				old = append(old, k)
 				break
 			}
@@ -324,18 +340,23 @@ func (e *rlEntry) prune(i int, now time.Time) {
 }
 
 // predates reports whether reading a was taken before the window of the newer
-// reading b began (b's resets_at minus the window length span), so it cannot
-// describe that window: a reset started a new one (#417). Within one named
-// bucket an hour of slack covers a resets_at rounded down to the hour (Claude's
-// are whole hours), so the reading taken earlier in the reset's own hour goes
-// too. Across buckets, or without a name, there is none: another bucket's
-// reading from the first hour of b's window would be dropped, come back with
-// its next write and be dropped again by b's (#78's flip). A reading taken in the
-// hours between two buckets' window starts is dropped the same way as a
+// reading b began (b's resets_at minus window i's length), so it cannot describe
+// that window: a reset started a new one (#417). Claude's weekly resets_at are
+// whole hours (the five-hour ones measured at :20) and may be rounded down, so
+// the reading taken earlier in the reset's own hour would be after the computed
+// start: within one bucket an hour of slack drops it too. That holds for a named
+// bucket on both windows, and for unnamed readings (the host's own statusLine
+// file) on the weekly window only (founder 2026-12-09): one file fed by two
+// models whose weeks begin at different times then drops the other model's
+// reading from the first hour of the newer reading's week until it writes again.
+// Across buckets, and for unnamed five-hour readings, there is no slack: another
+// bucket's reading from the first hour of b's window would be dropped, come back
+// with its next write and be dropped again by b's (#78's flip). A reading taken
+// in the hours between two buckets' window starts is dropped the same way as a
 // pre-reset one, until its bucket reports again.
-func predates(a, b SeenReading, span time.Duration) bool {
-	start := b.ResetsAt - int64(span/time.Second)
-	if a.Bucket != "" && a.Bucket == b.Bucket {
+func predates(a, b SeenReading, i int) bool {
+	start := b.ResetsAt - int64(windowLen[i]/time.Second)
+	if a.Bucket == b.Bucket && (a.Bucket != "" || i == 1) {
 		start += int64(time.Hour / time.Second)
 	}
 	return b.UpdatedAt > a.UpdatedAt && a.UpdatedAt < start
@@ -642,7 +663,7 @@ func boundHost(rl RateLimits, now time.Time) (RateLimits, bool) {
 		}
 	}
 	rl.Seen = nil // daemon-filled only: never trust one from the file
-	rl.ModelFamily = clip(rl.ModelFamily, 40)
+	rl.ModelFamily = lenientString(clip(string(rl.ModelFamily), 40))
 	rl.ByModel = sanitizeBuckets(rl.ByModel, now)
 	return rl, true
 }
@@ -659,7 +680,7 @@ func sanitizeRateLimits(rl RateLimits, now time.Time) (RateLimits, bool) {
 		rl.UpdatedAt = 0
 	}
 	rl.Seen = nil // daemon-filled only (remember)
-	rl.ModelFamily = clip(rl.ModelFamily, 40)
+	rl.ModelFamily = lenientString(clip(string(rl.ModelFamily), 40))
 	rl.FiveHour, rl.SevenDay = cleanWindow(rl.FiveHour, now, windowSpan[0]), cleanWindow(rl.SevenDay, now, windowSpan[1])
 	rl.ByModel = sanitizeBuckets(rl.ByModel, now)
 	if !rl.hasWindows() {
