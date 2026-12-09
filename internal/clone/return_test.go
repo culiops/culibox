@@ -592,8 +592,9 @@ func TestReturnNeverRunsHostGitInTheClone(t *testing.T) {
 			if !slices.Equal(c.env, fileOnlyEnv()) {
 				t.Errorf("the bundle import %v: env = %v, want fileOnlyEnv()", c.args, c.env)
 			}
-		} else if !slices.Equal(c.env, clean) && !slices.Equal(c.env, append(slices.Clone(clean), "GIT_NO_REPLACE_OBJECTS=1")) {
-			t.Errorf("git %v: env is neither CleanEnv() nor CleanEnv()+GIT_NO_REPLACE_OBJECTS=1", c.args)
+		} else if !slices.Equal(c.env, clean) && !slices.Equal(c.env, append(slices.Clone(clean), "GIT_NO_REPLACE_OBJECTS=1")) &&
+			!slices.Equal(c.env, deleteEnv()) { // the box/<b> update: no replace refs, no grafts
+			t.Errorf("git %v: env is neither CleanEnv() nor CleanEnv()+GIT_NO_REPLACE_OBJECTS=1 nor deleteEnv()", c.args)
 		}
 		if !slices.Contains(c.args, "core.hooksPath=/dev/null") || !slices.Contains(c.args, "core.fsmonitor=false") {
 			t.Errorf("git %v is not hardened", c.args)

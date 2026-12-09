@@ -685,8 +685,13 @@ func Fetch(ctx context.Context, g Git, d Docker, r FetchRequest) (res FetchResul
 		logEdited(res.Handback, ref, "return")
 	}()
 	if len(overridden) > 0 {
-		res.Warnings = append([]string{fmt.Sprintf("-allow-old-history: the history check was overridden (%s); review box/%s before any merge or push",
-			strings.Join(overridden, "; "), r.Branch)}, res.Warnings...)
+		// The CLI's user typed the flag; the page's user pressed a button and typed none.
+		flag := "-allow-old-history: "
+		if r.BeforeOverride != nil {
+			flag = ""
+		}
+		res.Warnings = append([]string{fmt.Sprintf("%sthe history check was overridden (%s); review box/%s before any merge or push",
+			flag, strings.Join(overridden, "; "), r.Branch)}, res.Warnings...)
 	}
 
 	// 8. What came: sanitized lines, and the attribution trailers a push must not carry.
@@ -925,59 +930,98 @@ func refuseCheckedOut(ctx context.Context, g Git, of, branch, ref string) error 
 	return nil
 }
 
+// boxRefRun runs one git call of a daemon update of box/<branch> in of: hardened,
+// with no replace refs, no grafts and no commit-graph (deleteEnv,
+// deleteHardened), so neither can make the host's commits look like the tip's
+// ancestors.
+func boxRefRun(ctx context.Context, g Git, of string, args ...string) ([]byte, error) {
+	return g.Run(ctx, of, deleteEnv(), deleteHardened(args...)...)
+}
+
+// readBoxRef is the object ref (refs/heads/box/<branch>) names, "" when there is
+// no such ref, for an update the daemon makes. It refuses (ReasonFailed) when a
+// refs folder on the way to ref is a link: refs/heads/box -> "." makes
+// refs/heads/box/<b> the host's own <b>, and an update moves it, --no-deref or
+// not (measured, git 2.39.5; #421's refsLinked guards the delete the same way).
+// It also refuses a ref that is a symbolic ref: a host-made box/main ->
+// refs/heads/main is not a box branch, and an update through it would move main.
+// A dangling symbolic ref is not listed and reads as no ref; the update's
+// --no-deref then replaces only it.
+func readBoxRef(ctx context.Context, g Git, of, branch, ref string) (string, error) {
+	if err := refsLinked(ctx, g, of, []BoxBranch{{Name: branch}}); err != nil {
+		if errors.Is(err, ErrBoxRefsLinked) {
+			return "", refused(ReasonFailed, fmt.Errorf("clone fetch: box/%s not moved: a refs folder of %s is a link, so the update could move another branch", branch, of))
+		}
+		return "", gitFail(ctx, err)
+	}
+	out, err := boxRefRun(ctx, g, of, "for-each-ref", "--format=%(refname) %(objectname) %(symref)", ref)
+	if err != nil {
+		return "", gitFail(ctx, err)
+	}
+	for _, l := range strings.Split(string(out), "\n") {
+		f := strings.SplitN(l, " ", 3)
+		if len(f) < 2 || f[0] != ref {
+			continue
+		}
+		if len(f) == 3 && f[2] != "" {
+			return "", refused(ReasonFailed, fmt.Errorf("box/%s on the host is a symbolic ref, not a plain branch; not moved", branch))
+		}
+		if !shaRE.MatchString(f[1]) {
+			return "", fmt.Errorf("clone fetch: %s: unexpected for-each-ref output", ref)
+		}
+		return f[1], nil
+	}
+	return "", nil
+}
+
+// notFF is the refusal of an update that may only fast-forward box/<branch>.
+func notFF(branch string) error {
+	return refused(ReasonNotFF, fmt.Errorf("box/%s on the host has commits %s lacks; not overwritten (culibox clone fetch overwrites it)", branch, branch))
+}
+
+// refuseNotFF is notFF when tip does not descend from old (merge-base's exit 1),
+// nil when it does or old is "" (no ref yet). Any other git failure is an error,
+// never a pass.
+func refuseNotFF(ctx context.Context, g Git, of, branch, old, tip string) error {
+	if old == "" {
+		return nil
+	}
+	_, err := boxRefRun(ctx, g, of, "merge-base", "--is-ancestor", old, tip)
+	if err == nil {
+		return nil
+	}
+	if code, ok := exitCode(err); ok && code == 1 && ctx.Err() == nil {
+		return notFF(branch)
+	}
+	return gitFail(ctx, err)
+}
+
 // fastForwardRef moves ref to tip only when it is new or tip descends from it,
 // and never while a worktree of of has it checked out. update-ref carries the
 // value read here as its old value, so a ref that moved since is refused, not
-// overwritten.
+// overwritten, and --no-deref, so it moves ref itself and never a branch a
+// symbolic ref names (readBoxRef also refuses one, and a linked refs folder).
 func fastForwardRef(ctx context.Context, g Git, of, branch, ref, tip string) error {
-	run := func(args ...string) ([]byte, error) {
-		return g.Run(ctx, of, CleanEnv(), hardened(args...)...)
-	}
-	fail := func(err error) error { return gitFail(ctx, err) }
-	// read is the commit ref names; "" when there is no such ref (exit 1 of --quiet).
-	read := func() (string, error) {
-		out, err := run("rev-parse", "--verify", "--quiet", "--end-of-options", ref+"^{commit}")
-		if code, ok := exitCode(err); ok && code == 1 {
-			return "", nil
-		}
-		if err != nil {
-			return "", fail(err)
-		}
-		sha := strings.TrimSpace(string(out))
-		if !shaRE.MatchString(sha) {
-			return "", fmt.Errorf("clone fetch: %s: unexpected rev-parse output", ref)
-		}
-		return sha, nil
-	}
-
-	old, err := read()
+	old, err := readBoxRef(ctx, g, of, branch, ref)
 	if err != nil {
 		return err
 	}
-
 	if err := refuseCheckedOut(ctx, g, of, branch, ref); err != nil {
 		return err
 	}
-
-	notFF := refused(ReasonNotFF, fmt.Errorf("box/%s on the host has commits %s lacks; not overwritten (culibox clone fetch overwrites it)", branch, branch))
-	if old != "" {
-		if _, err := run("merge-base", "--is-ancestor", old, tip); err != nil {
-			if code, ok := exitCode(err); ok && code == 1 {
-				return notFF
-			}
-			return fail(err)
-		}
+	if err := refuseNotFF(ctx, g, of, branch, old, tip); err != nil {
+		return err
 	}
 	// old == "" tells update-ref the ref must not exist yet.
-	if _, err := run("update-ref", ref, tip, old); err != nil {
+	if _, err := boxRefRun(ctx, g, of, "update-ref", "--no-deref", ref, tip, old); err != nil {
 		if ctx.Err() != nil {
-			return fail(err)
+			return gitFail(ctx, err)
 		}
 		// If the ref no longer holds what was read, another writer won.
-		if now, rerr := read(); rerr == nil && now != old {
-			return notFF
+		if now, rerr := readBoxRef(ctx, g, of, branch, ref); rerr == nil && now != old {
+			return notFF(branch)
 		}
-		return fail(err)
+		return gitFail(ctx, err)
 	}
 	return nil
 }
@@ -989,39 +1033,17 @@ const overrideTxTimeout = 10 * time.Second
 
 // overrideRef moves ref to tip for a fetch with a BeforeOverride: a forced
 // update (ffOnly false), or one past the history checks AllowOldHistory let
-// through (checks). It reads ref once, as it is (through a symbolic ref, the
-// commit it names); refuses a ref a worktree of of has checked out (refuseCO)
-// and, when ffOnly, a tip that does not descend from what the ref holds. When
-// the update overrides (checks, or a forced update over another tip) it calls
-// before with that value as Old, and an error moves nothing. Then
-// `update-ref --no-deref ref tip <old>` (the zero id when there was no ref): the
-// compare-and-swap moves ref only from the value before was given, and only
-// ref itself, never a branch it points to. A ref that changed since the read
-// is a not-ff refusal. New git calls here run without replace refs or grafts
-// (deleteEnv), so neither can make the host's commits look like the tip's
-// ancestors.
+// through (checks). It reads ref once (readBoxRef: the object it names, after
+// refusing a linked refs folder or a symbolic ref); refuses a ref a worktree of
+// of has checked out (refuseCO) and, when ffOnly, a tip that does not descend
+// from what the ref holds. When the update overrides (checks, or a forced update
+// over another tip) it calls before with that value as Old, and an error moves
+// nothing. Then `update-ref --no-deref ref tip <old>` (the zero id when there was
+// no ref): the compare-and-swap moves ref only from the value before was given,
+// and only ref itself, never a branch it points to. A ref that changed since the
+// read is a not-ff refusal.
 func overrideRef(ctx context.Context, g Git, of, branch, ref, tip string, ffOnly, refuseCO bool, checks []string, before func(Override) error) error {
-	run := func(ctx context.Context, args ...string) ([]byte, error) {
-		return g.Run(ctx, of, deleteEnv(), deleteHardened(args...)...)
-	}
-	// read is the object ref names; "" when there is no such ref.
-	read := func(ctx context.Context) (string, error) {
-		out, err := run(ctx, "for-each-ref", "--format=%(refname) %(objectname)", ref)
-		if err != nil {
-			return "", gitFail(ctx, err)
-		}
-		for _, l := range strings.Split(string(out), "\n") {
-			if name, sha, ok := strings.Cut(l, " "); ok && name == ref {
-				if !shaRE.MatchString(sha) {
-					return "", fmt.Errorf("clone fetch: %s: unexpected for-each-ref output", ref)
-				}
-				return sha, nil
-			}
-		}
-		return "", nil
-	}
-
-	old, err := read(ctx)
+	old, err := readBoxRef(ctx, g, of, branch, ref)
 	if err != nil {
 		return err
 	}
@@ -1032,14 +1054,11 @@ func overrideRef(ctx context.Context, g Git, of, branch, ref, tip string, ffOnly
 	}
 	what := slices.Clone(checks)
 	switch {
-	case ffOnly && old != "":
-		if _, err := run(ctx, "merge-base", "--is-ancestor", old, tip); err != nil {
-			if code, ok := exitCode(err); ok && code == 1 && ctx.Err() == nil {
-				return refused(ReasonNotFF, fmt.Errorf("box/%s on the host has commits %s lacks; not overwritten (culibox clone fetch overwrites it)", branch, branch))
-			}
-			return gitFail(ctx, err)
+	case ffOnly:
+		if err := refuseNotFF(ctx, g, of, branch, old, tip); err != nil {
+			return err
 		}
-	case !ffOnly && old != "" && old != tip:
+	case old != "" && old != tip:
 		what = append([]string{OverrideOverwrite}, what...)
 	}
 	if len(what) > 0 {
@@ -1054,10 +1073,10 @@ func overrideRef(ctx context.Context, g Git, of, branch, ref, tip string, ffOnly
 	}
 	tctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), overrideTxTimeout)
 	defer cancel()
-	if _, err := run(tctx, "update-ref", "--no-deref", ref, tip, expect); err != nil {
+	if _, err := boxRefRun(tctx, g, of, "update-ref", "--no-deref", ref, tip, expect); err != nil {
 		rctx, rcancel := context.WithTimeout(context.WithoutCancel(ctx), overrideTxTimeout)
 		defer rcancel()
-		if now, rerr := read(rctx); rerr == nil && now != old {
+		if now, rerr := readBoxRef(rctx, g, of, branch, ref); rerr == nil && now != old {
 			return refused(ReasonNotFF, fmt.Errorf("box/%s on the host changed while it was being brought home; not moved", branch))
 		}
 		return gitFail(tctx, err)

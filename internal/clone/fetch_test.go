@@ -1971,6 +1971,23 @@ func TestFetchRefusalOverridableFlag(t *testing.T) {
 			os.Remove(p)
 			return x.rec
 		}, true, true},
+		{"unverified record", func(t *testing.T, x *fetchFx) Git {
+			p, err := baseRecordPath(x.req.DataDir, x.req.Clone.Dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			tip, _ := x.ofRev("refs/heads/main")
+			os.WriteFile(p, []byte("unverified\n"+tip+"\n"), 0o600)
+			return x.rec
+		}, true, true},
+		{"corrupt record", func(t *testing.T, x *fetchFx) Git {
+			p, err := baseRecordPath(x.req.DataDir, x.req.Clone.Dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			os.WriteFile(p, []byte("not a sha\n"), 0o600)
+			return x.rec
+		}, true, true},
 		{"no data dir", func(t *testing.T, x *fetchFx) Git { x.req.DataDir = ""; return x.rec }, true, true},
 		{"stale ancestor", func(t *testing.T, x *fetchFx) Git { x.rewriteHostMain(); return x.rec }, true, true},
 		{"rewritten away", func(t *testing.T, x *fetchFx) Git { x.hostRewrittenAway(); return x.rec }, true, true},
@@ -2316,8 +2333,9 @@ func TestFetchAllowOldHistoryCallsBeforeOverride(t *testing.T) {
 			if ups := x.updateRefs("refs/heads/box/feat"); len(ups) != 1 || !slices.Equal(ups[0], []string{"update-ref", "--no-deref", "refs/heads/box/feat", tip, zero}) {
 				t.Errorf("update-ref calls = %q, want one compare-and-swap on the zero id", ups)
 			}
-			// The CLI's loud warning stays.
-			if len(res.Warnings) == 0 || !strings.HasPrefix(res.Warnings[0], "-allow-old-history: the history check was overridden (") {
+			// Still loud, but the page's user typed no flag: the warning names none.
+			if len(res.Warnings) == 0 || !strings.HasPrefix(res.Warnings[0], "the history check was overridden (") ||
+				!strings.HasSuffix(res.Warnings[0], "; review box/feat before any merge or push") {
 				t.Errorf("Warnings = %q", res.Warnings)
 			}
 		})
@@ -2339,5 +2357,112 @@ func TestFetchAllowOldHistoryCallsBeforeOverride(t *testing.T) {
 	}
 	if got, _ := x.ofRev("refs/heads/box/feat"); got != first {
 		t.Errorf("box/feat = %s, want it unchanged at %s", got, first)
+	}
+}
+
+// A refs folder on the way to box/<b> that is a link makes box/<b> another
+// branch (measured, git 2.39.5: with refs/heads/box -> ".", an update of
+// refs/heads/box/feat, --no-deref or not, moves the host's own feat). Every
+// update the daemon makes refuses it before any record or move; the CLI's forced
+// update is unchanged.
+func TestFetchRefusesALinkedBoxRefsFolder(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		set  func(x *fetchFx, o *overrideRec)
+	}{
+		{"fast-forward only", func(x *fetchFx, o *overrideRec) { x.req.FastForwardOnly = true }},
+		{"page overwrite", func(x *fetchFx, o *overrideRec) {
+			x.req.RefuseCheckedOut, x.req.BeforeOverride = true, o.hook
+		}},
+		{"page old history", func(x *fetchFx, o *overrideRec) {
+			p, err := baseRecordPath(x.req.DataDir, x.req.Clone.Dir)
+			if err != nil {
+				x.t.Fatal(err)
+			}
+			os.Remove(p)
+			x.req.FastForwardOnly, x.req.AllowOldHistory, x.req.BeforeOverride = true, true, o.hook
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			x := newFetchFx(t)
+			fixtureGit(t, x.of, "branch", "feat", "main")
+			hostFeat, err := x.ofRev("refs/heads/feat")
+			if err != nil {
+				t.Fatal(err)
+			}
+			mustSymlink(t, ".", filepath.Join(x.of, ".git", "refs", "heads", "box"))
+			o := &overrideRec{x: x}
+			tc.set(x, o)
+			_, err = x.fetch()
+			wantReason(t, err, ReasonFailed)
+			if !strings.Contains(err.Error(), "box/feat not moved: a refs folder of "+x.of+" is a link") {
+				t.Errorf("err = %v, want the linked-folder refusal", err)
+			}
+			if got, _ := x.ofRev("refs/heads/feat"); got != hostFeat {
+				t.Errorf("the host's feat = %s, want it unchanged at %s", got, hostFeat)
+			}
+			if len(o.calls) != 0 {
+				t.Errorf("BeforeOverride called for a refused update: %+v", o.calls)
+			}
+		})
+	}
+}
+
+// A host-made symbolic ref at box/<b> is refused, never followed: an update
+// through box/main -> refs/heads/main would move the host's own main.
+func TestFetchRefusesASymrefBoxRef(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		set  func(x *fetchFx, o *overrideRec)
+	}{
+		{"fast-forward only", func(x *fetchFx, o *overrideRec) { x.req.FastForwardOnly = true }},
+		{"page overwrite", func(x *fetchFx, o *overrideRec) {
+			x.req.RefuseCheckedOut, x.req.BeforeOverride = true, o.hook
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			x := newReturnFx(t) // the clone's main is one commit ahead of the host's
+			x.req.Branch = "main"
+			hostMain, err := x.ofRev("refs/heads/main")
+			if err != nil {
+				t.Fatal(err)
+			}
+			fixtureGit(t, x.of, "symbolic-ref", "refs/heads/box/main", "refs/heads/main")
+			o := &overrideRec{x: x}
+			tc.set(x, o)
+			_, err = x.fetch()
+			wantReason(t, err, ReasonFailed)
+			if !strings.Contains(err.Error(), "box/main on the host is a symbolic ref, not a plain branch; not moved") {
+				t.Errorf("err = %v, want the symbolic-ref refusal", err)
+			}
+			if got, _ := x.ofRev("refs/heads/main"); got != hostMain {
+				t.Errorf("the host's main = %s, want it unchanged at %s", got, hostMain)
+			}
+			if got := strings.TrimSpace(gitIn(t, x.of, "", "symbolic-ref", "refs/heads/box/main")); got != "refs/heads/main" {
+				t.Errorf("box/main is now %q, want the symbolic ref left as it was", got)
+			}
+			if len(o.calls) != 0 {
+				t.Errorf("BeforeOverride called for a refused update: %+v", o.calls)
+			}
+		})
+	}
+}
+
+// Every update-ref the fast-forward path runs leaves symbolic refs alone and
+// runs with no replace refs or grafts.
+func TestFetchFastForwardOnlyUpdateIsNoDerefAndHardened(t *testing.T) {
+	x, first := ffOnlyFx(t)
+	x.rec.reset()
+	if _, err := x.fetch(); err != nil {
+		t.Fatal(err)
+	}
+	ups := x.updateRefs("refs/heads/box/feat")
+	if want := []string{"update-ref", "--no-deref", "refs/heads/box/feat", x.cloneTip(), first}; len(ups) != 1 || !slices.Equal(ups[0], want) {
+		t.Errorf("update-ref calls = %q, want one %q", ups, want)
+	}
+	for _, c := range x.rec.calls {
+		if slices.Contains(c.args, "--no-deref") && (!slices.Contains(c.env, "GIT_NO_REPLACE_OBJECTS=1") || !slices.Contains(c.env, "GIT_GRAFT_FILE=/nonexistent/grafts")) {
+			t.Errorf("the update runs with replace refs or grafts on: env %q", c.env)
+		}
 	}
 }
