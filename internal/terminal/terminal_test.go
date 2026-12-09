@@ -205,6 +205,14 @@ func wsURL(httpURL, path string) string {
 // server refuses a bigger message than inputReadLimit. Read the page's constant
 // from the file the browser loads, so neither side can move alone.
 func TestInputChunkFitsTheReadLimit(t *testing.T) {
+	if chunk := pageInputChunk(t); chunk <= 0 || chunk > inputReadLimit/2 {
+		t.Fatalf("INPUT_CHUNK_BYTES %d must be positive and at most half of inputReadLimit %d", chunk, inputReadLimit)
+	}
+}
+
+// pageInputChunk reads INPUT_CHUNK_BYTES from the file the browser loads.
+func pageInputChunk(t *testing.T) int {
+	t.Helper()
 	src, err := os.ReadFile(filepath.Join("..", "web", "static", "terminal-tab.js"))
 	if err != nil {
 		t.Fatal(err)
@@ -214,9 +222,7 @@ func TestInputChunkFitsTheReadLimit(t *testing.T) {
 		t.Fatal("terminal-tab.js has no `const INPUT_CHUNK_BYTES = <n> * 1024;`")
 	}
 	kib, _ := strconv.Atoi(string(m[1]))
-	if chunk := kib * 1024; chunk <= 0 || chunk > inputReadLimit/2 {
-		t.Fatalf("INPUT_CHUNK_BYTES %d must be positive and at most half of inputReadLimit %d", chunk, inputReadLimit)
-	}
+	return kib * 1024
 }
 
 // quietCatBuilder runs cat with the tty's echo off, so the session's output is
@@ -266,7 +272,7 @@ func TestAttachHandler_ChunkedPasteReachesTheSession(t *testing.T) {
 		s, err := readUntil(ctx, ws, last)
 		got <- result{s, err}
 	}()
-	const chunk = 16 * 1024 // the page's INPUT_CHUNK_BYTES (pinned above)
+	chunk := pageInputChunk(t) // the pieces the page sends
 	for b := []byte(want); len(b) > 0; {
 		n := min(chunk, len(b))
 		if err := ws.Write(ctx, websocket.MessageBinary, b[:n]); err != nil {
