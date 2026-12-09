@@ -3829,8 +3829,8 @@
      branch names came from a box, so long ones wrap anywhere instead of widening the page. */
   #page-host > #settings-modal.as-page #pfv .pfv-came-sec { margin-top: 24px; }
   #page-host > #settings-modal.as-page #pfv .pfv-came-note { margin: -4px 0 10px; font-size: var(--t-sm); color: var(--muted); }
-  #page-host > #settings-modal.as-page #pfv .pfv-came-row, #page-host > #settings-modal.as-page #pfv .pfv-came-merged { padding: 12px 20px; }
-  #page-host > #settings-modal.as-page #pfv .pfv-came-row + .pfv-came-row, #page-host > #settings-modal.as-page #pfv .pfv-came-row + .pfv-came-merged { border-top: 1px solid var(--line); }
+  #page-host > #settings-modal.as-page #pfv .pfv-came-row, #page-host > #settings-modal.as-page #pfv .pfv-came-merged, #page-host > #settings-modal.as-page #pfv .pfv-came-same { padding: 12px 20px; }
+  #page-host > #settings-modal.as-page #pfv .pfv-came-row + .pfv-came-row, #page-host > #settings-modal.as-page #pfv .pfv-came-row + .pfv-came-merged, #page-host > #settings-modal.as-page #pfv .pfv-came-row + .pfv-came-same, #page-host > #settings-modal.as-page #pfv .pfv-came-merged + .pfv-came-same, #page-host > #settings-modal.as-page #pfv .pfv-came-msg + .pfv-came-same { border-top: 1px solid var(--line); }
   #page-host > #settings-modal.as-page #pfv .pfv-came-main { display: flex; align-items: baseline; gap: 12px; }
   #page-host > #settings-modal.as-page #pfv .pfv-came-line { flex: 1 1 auto; min-width: 0; display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; overflow-wrap: anywhere; font-size: var(--t-md); }
   #page-host > #settings-modal.as-page #pfv .pfv-came-name { font-family: var(--font-mono); }
@@ -3844,6 +3844,7 @@
   #page-host > #settings-modal.as-page #pfv .pfv-came-host-t { color: var(--warn-fg); }
   #page-host > #settings-modal.as-page #pfv .pfv-came-host-err { color: var(--red); overflow-wrap: anywhere; }
   #page-host > #settings-modal.as-page #pfv .pfv-came-hf { padding: 0; border: 0; background: transparent; font: var(--t-sm)/1.4 var(--font-mono); color: var(--fg); cursor: pointer; text-align: left; max-width: 100%; overflow-wrap: anywhere; text-decoration: underline; text-decoration-color: var(--faint); }
+  #page-host > #settings-modal.as-page #pfv .pfv-came-same { font-size: var(--t-md); color: var(--muted); }
   #page-host > #settings-modal.as-page #pfv .pfv-came-hint { margin: 4px 0 0; font-size: var(--t-sm); color: var(--muted); }
   #page-host > #settings-modal.as-page #pfv .pfv-came-status { margin: 8px 0 0; font-size: var(--t-sm); color: var(--muted); }
   #page-host > #settings-modal.as-page #pfv .pfv-block { display: grid; grid-template-columns: 132px minmax(0, 1fr) auto; column-gap: 24px; align-items: start; position: relative; padding: 14px 16px 14px 20px; }

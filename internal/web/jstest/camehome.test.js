@@ -15,36 +15,83 @@ const C = require("../static/camehome.js");
 const D = () => ({
   repo: "/r", base: "main",
   branches: [{ branch: "feat", ahead: 2, review: "git -C /r log -p main..box/feat", flagged: 1, record: "r1" }],
-  merged: ["old"], prune: "git -C /r branch -d box/old",
+  on_base: [{ branch: "old", tip: "t1", how: "merged" }],
 });
 
-test("cameHomeModel: rows, flags, the merged line and the note", () => {
+test("cameHomeModel: rows, flags and the head line that says what the list is and what to do", () => {
   const m = C.cameHomeModel(D());
   assert.strictEqual(m.title, "Came home");
-  assert.strictEqual(m.note, "box/* branches in /r with commits that are not on main. Review them in your repo. CuliBox does not merge them unless this project merges work home.");
+  assert.strictEqual(m.note, "Work your boxes brought home that is not on main yet. Review a branch, then merge it in your repo or delete it.");
   assert.strictEqual(m.rows.length, 1);
   const r = m.rows[0];
   assert.deepStrictEqual([r.name, r.aheadText, r.flaggedText], ["box/feat", "2 commits not on main", "1 file flagged"]);
   assert.deepStrictEqual([r.branch, r.ahead, r.review, r.flagged, r.record], ["feat", 2, "git -C /r log -p main..box/feat", 1, "r1"]);
-  assert.deepStrictEqual(m.merged, { text: "1 box/* branch is already on main.", prune: "git -C /r branch -d box/old" });
   assert.strictEqual(m.empty, "");
-  assert.deepStrictEqual([m.error, m.cut, m.returning, m.last], ["", "", "", ""]);
+  assert.deepStrictEqual([m.error, m.cut, m.returning, m.last, m.unchecked, m.tooLarge], ["", "", "", "", "", ""]);
+  assert.strictEqual(C.cameHomeModel(Object.assign(D(), { base: "dev" })).note, "Work your boxes brought home that is not on dev yet. Review a branch, then merge it in your repo or delete it.");
+  assert.ok(!("prune" in m) && !("merged" in m), "no prune command and no old merged list on the model");
+});
+
+const OB = (how, branch, more) => Object.assign({ branch, tip: "tip-" + branch, how }, more);
+
+test("cameHomeModel: the merged line counts every merged entry, the button only the deletable ones, and the kept ones are named", () => {
+  const d = { repo: "/r", base: "main", branches: [], on_base: [OB("merged", "a"), OB("merged", "b"), OB("merged", "c", { checked_out: true }), OB("merged", "d", { flagged: 2 })] };
+  const m = C.cameHomeModel(d).onBase.merged;
+  assert.strictEqual(m.text, "4 box/* branches are merged into main.");
+  assert.deepStrictEqual(m.deletable, [{ branch: "a", tip: "tip-a" }, { branch: "b", tip: "tip-b" }]);
+  assert.strictEqual(m.count, 2);
+  assert.strictEqual(m.kept, "1 is checked out and 1 has files flagged for review, so they are kept.");
+  const one = C.cameHomeModel({ repo: "/r", base: "dev", branches: [], on_base: [OB("merged", "a")] }).onBase.merged;
+  assert.deepStrictEqual([one.text, one.kept, one.count], ["1 box/* branch is merged into dev.", "", 1]);
+  const co = C.cameHomeModel({ repo: "/r", base: "main", branches: [], on_base: [OB("merged", "a"), OB("merged", "b", { checked_out: true })] }).onBase.merged;
+  assert.strictEqual(co.kept, "1 is checked out, so it is kept.");
+  const fl = C.cameHomeModel({ repo: "/r", base: "main", branches: [], on_base: [OB("merged", "a", { flagged: 1 }), OB("merged", "b", { flagged: 3 }), OB("merged", "c", { checked_out: true, flagged: 1 }), OB("merged", "e", { checked_out: true })] }).onBase.merged;
+  assert.strictEqual(fl.kept, "2 are checked out and 2 have files flagged for review, so they are kept.", "a branch that is both counts once, as checked out");
+  assert.strictEqual(fl.count, 0);
+  assert.deepStrictEqual(fl.deletable, []);
+  assert.strictEqual(C.cameHomeModel(d).onBase.merged.cut, "");
+  assert.strictEqual(C.cameHomeModel(Object.assign({}, d, { on_base_cut: true })).onBase.merged.cut, "Showing the first 500; the rest show after these are deleted.");
+});
+
+test("cameHomeModel: same-changes entries are one sentence, worded by whether a merged line comes first", () => {
+  const same = (n) => Array.from({ length: n }, (_, i) => OB("same-changes", "s" + i));
+  const tail = " the same changes on main under other commits. They stay: the box still has them and would bring them back.";
+  const withMerged = (n) => C.cameHomeModel({ repo: "/r", base: "main", branches: [], on_base: [OB("merged", "m")].concat(same(n)) }).onBase;
+  assert.strictEqual(withMerged(8).same, "8 more have" + tail);
+  assert.strictEqual(withMerged(1).same, "1 more has" + tail);
+  const only = (n) => C.cameHomeModel({ repo: "/r", base: "dev", branches: [], on_base: same(n) }).onBase;
+  assert.strictEqual(only(8).same, "8 box/* branches have" + tail.replace("main", "dev"));
+  assert.strictEqual(only(1).same, "1 box/* branch has" + tail.replace("main", "dev"));
+  assert.strictEqual(only(2).merged, null);
+  assert.strictEqual(C.cameHomeModel(D()).onBase.same, "");
+  const none = C.cameHomeModel({ repo: "/r", base: "main", branches: [], on_base: [] }).onBase;
+  assert.deepStrictEqual(none, { merged: null, same: "" });
+  assert.deepStrictEqual(C.cameHomeModel({ repo: "/r", base: "main", branches: [] }).onBase, { merged: null, same: "" }, "no on_base at all");
+});
+
+test("cameHomeModel: unchecked and too-large lines", () => {
+  const m = (x) => C.cameHomeModel(Object.assign(D(), x));
+  assert.strictEqual(m({ unchecked: 3 }).unchecked, "3 branches are still being checked against main; they are listed as waiting for now. Open the tab again in a moment.");
+  assert.strictEqual(m({ unchecked: 1 }).unchecked, "1 branch is still being checked against main; it is listed as waiting for now. Open the tab again in a moment.");
+  assert.strictEqual(m({ too_large: 1 }).tooLarge, "1 branch is too large to check against main; it is listed as waiting.");
+  assert.strictEqual(m({ too_large: 2 }).tooLarge, "2 branches are too large to check against main; they are listed as waiting.");
+  assert.deepStrictEqual([m({}).unchecked, m({}).tooLarge, m({ unchecked: 0, too_large: 0 }).unchecked], ["", "", ""]);
 });
 
 test("cameHomeModel: plurals, no flag text for 0 flagged, a base other than main", () => {
-  const d = { repo: "/r", base: "dev", branches: [{ branch: "a", ahead: 1, review: "x", flagged: 0 }, { branch: "b", ahead: 3, review: "y", flagged: 2 }], merged: ["p", "q"], prune: "z" };
+  const d = { repo: "/r", base: "dev", branches: [{ branch: "a", ahead: 1, review: "x", flagged: 0 }, { branch: "b", ahead: 3, review: "y", flagged: 2 }], on_base: [OB("merged", "p"), OB("merged", "q")] };
   const m = C.cameHomeModel(d);
   assert.deepStrictEqual(m.rows.map((r) => [r.aheadText, r.flaggedText]), [["1 commit not on dev", ""], ["3 commits not on dev", "2 files flagged"]]);
-  assert.strictEqual(m.merged.text, "2 box/* branches are already on dev.");
+  assert.strictEqual(m.onBase.merged.text, "2 box/* branches are merged into dev.");
 });
 
 test("cameHomeModel: null, empty, error, cut, returning and the last return that did not run", () => {
   assert.strictEqual(C.cameHomeModel(null), null);
   assert.strictEqual(C.cameHomeModel(undefined), null);
-  const none = C.cameHomeModel({ repo: "/r", base: "main", branches: [], merged: [] });
-  assert.strictEqual(none.empty, "Nothing waiting: no box/* branch has commits that are not on main.");
-  assert.strictEqual(none.merged, null);
-  const err = C.cameHomeModel({ repo: "", base: "", branches: [], merged: [], error: "no base branch" });
+  const none = C.cameHomeModel({ repo: "/r", base: "main", branches: [], on_base: [] });
+  assert.strictEqual(none.empty, "Nothing waiting: no box/* branch has work that is not on main.");
+  assert.strictEqual(none.onBase.merged, null);
+  const err = C.cameHomeModel({ repo: "", base: "", branches: [], error: "no base branch" });
   assert.strictEqual(err.error, "no base branch");
   assert.strictEqual(err.empty, "", "an error is not 'nothing waiting'");
   assert.strictEqual(err.note, "");
@@ -64,17 +111,19 @@ test("cameHomeModel: null, empty, error, cut, returning and the last return that
 });
 
 test("cameHomeModel: skipped refs say the list is not total, and the empty state does not claim nothing is waiting", () => {
-  const none = C.cameHomeModel({ repo: "/r", base: "main", branches: [], merged: [], skipped: 2 });
+  const none = C.cameHomeModel({ repo: "/r", base: "main", branches: [], skipped: 2 });
   assert.strictEqual(none.skipped, "2 box/* branches with names CuliBox does not use are not listed.");
   assert.strictEqual(none.empty, "");
   assert.strictEqual(C.cameHomeModel(Object.assign(D(), { skipped: 1 })).skipped, "1 box/* branch with a name CuliBox does not use is not listed.");
   assert.strictEqual(C.cameHomeModel(D()).skipped, "");
 });
 
-test("cameHomeModel: a merged list with no prune command offers none; an unusable row is left out", () => {
-  const m = C.cameHomeModel({ repo: "/r", base: "main", branches: [{ branch: "" }, null, { branch: "ok", ahead: 1, review: "r" }], merged: ["old"] });
+test("cameHomeModel: an unusable row or on_base entry is left out", () => {
+  const m = C.cameHomeModel({ repo: "/r", base: "main", branches: [{ branch: "" }, null, { branch: "ok", ahead: 1, review: "r" }], on_base: [null, { branch: "", how: "merged", tip: "t" }, { branch: "x", how: "merged" }, { branch: "y", how: "other", tip: "t" }, OB("merged", "good")] });
   assert.strictEqual(m.rows.length, 1);
-  assert.strictEqual(m.merged.prune, "");
+  assert.deepStrictEqual(m.onBase.merged.deletable, [{ branch: "good", tip: "tip-good" }], "no tip, no delete");
+  assert.strictEqual(m.onBase.merged.text, "2 box/* branches are merged into main.", "a merged entry without a tip is still merged, but cannot be deleted");
+  assert.strictEqual(m.onBase.same, "");
 });
 
 // --- the drawing --------------------------------------------------------------------------------
@@ -110,7 +159,7 @@ function load(over) {
   }, over);
   g.window = g;
   const ctx = vm.createContext(g);
-  vm.runInContext(fs.readFileSync(path.join(STATIC, "invisiblechars.js"), "utf8") + "\n" + SRC + "\n;this.__c = { cameHomeHost, cameHomeReload, cameHomeBringHome, cameHomeState, cameHomeDraw, cameHomeModel, cameHomeCount };", ctx);
+  vm.runInContext(fs.readFileSync(path.join(STATIC, "invisiblechars.js"), "utf8") + "\n" + SRC + "\n;this.__c = { cameHomeHost, cameHomeReload, cameHomeBringHome, cameHomeDelete, cameHomeState, cameHomeDraw, cameHomeModel, cameHomeCount };", ctx);
   return Object.assign(ctx.__c, { g, root });
 }
 const tick = () => new Promise((r) => setImmediate(r));
@@ -129,17 +178,144 @@ test("cameHomeHost: draws through textContent only, no merge control, and each c
   assert.ok(all.every((n) => n.tag !== "img" && n.tag !== "script"), "no element was made from a branch name");
   assert.ok(host.textContent.includes("box/" + evil), "the name is on the page as characters");
   const labels = buttons(host).map((b) => b.textContent);
-  assert.deepStrictEqual(labels, ["Review", "Copy review command", "Copy review command", "Copy prune command"]);
-  assert.ok(!labels.some((l) => /merge/i.test(l)), "no merge control");
+  assert.deepStrictEqual(labels, ["Review", "Copy review command", "Copy review command", "Delete 1…"]);
+  assert.ok(!labels.some((l) => /merge|prune/i.test(l)), "no merge control and no prune command");
   assert.ok(!all.some((n) => n.tag === "a"), "no link out");
   buttons(host)[1].onclick();
   buttons(host)[2].onclick();
-  buttons(host)[3].onclick();
-  assert.deepStrictEqual(c.g.copied, [d.branches[0].review, d.branches[1].review, "git -C /r branch -d box/old"]);
-  assert.deepStrictEqual(c.g.toasts, [["Command copied", ""], ["Command copied", ""], ["Command copied", ""]]);
+  assert.deepStrictEqual(c.g.copied, [d.branches[0].review, d.branches[1].review]);
+  assert.deepStrictEqual(c.g.toasts, [["Command copied", ""], ["Command copied", ""]]);
   buttons(host)[0].onclick();
   assert.deepStrictEqual(c.g.opened, ["r1"], "Review opens the hand-back record");
-  assert.ok(host.textContent.includes("git refuses any branch that is not merged into the branch you have checked out."));
+  assert.ok(!host.textContent.includes("git refuses any branch"), "the prune hint is gone");
+});
+
+test("the merged line, its kept sentence and the same-changes line are drawn, with a button only for deletable branches", async () => {
+  const d = { repo: "/r", base: "main", branches: [], on_base: [OB("merged", "a"), OB("merged", "b", { checked_out: true }), OB("same-changes", "s"), OB("same-changes", "t")], on_base_cut: true, unchecked: 2, too_large: 1 };
+  const c = load({ api: async () => d });
+  const host = mount(c, "p");
+  await c.cameHomeReload("p");
+  const merged = cls(host, "pfv-came-merged");
+  assert.strictEqual(merged.length, 1);
+  assert.strictEqual(cls(merged[0], "pfv-came-line")[0].textContent, "2 box/* branches are merged into main.");
+  assert.deepStrictEqual(cls(merged[0], "pfv-came-hint").map((n) => n.textContent), ["1 is checked out, so it is kept.", "Showing the first 500; the rest show after these are deleted."]);
+  assert.deepStrictEqual(buttons(host).map((b) => b.textContent), ["Delete 1…"]);
+  assert.strictEqual(buttons(host)[0].className, "btn btn-ghost btn-sm");
+  assert.deepStrictEqual(cls(host, "pfv-came-same").map((n) => n.textContent), ["2 more have the same changes on main under other commits. They stay: the box still has them and would bring them back."]);
+  assert.deepStrictEqual(cls(host, "pfv-came-status").map((n) => n.textContent), [
+    "2 branches are still being checked against main; they are listed as waiting for now. Open the tab again in a moment.",
+    "1 branch is too large to check against main; it is listed as waiting."]);
+});
+
+test("same-changes only: a line, no merged line and no button", async () => {
+  const c = load({ api: async () => ({ repo: "/r", base: "main", branches: [], on_base: [OB("same-changes", "s")] }) });
+  const host = mount(c, "p");
+  await c.cameHomeReload("p");
+  assert.strictEqual(cls(host, "pfv-came-merged").length, 0);
+  assert.strictEqual(buttons(host).length, 0);
+  assert.strictEqual(cls(host, "pfv-came-same")[0].textContent, "1 box/* branch has the same changes on main under other commits. They stay: the box still has them and would bring them back.");
+  assert.strictEqual(cls(host, "pfv-came-msg").length, 1, "and the page still says nothing is waiting");
+});
+
+test("merged entries that are all kept: the line and the reason, no button", async () => {
+  const c = load({ api: async () => ({ repo: "/r", base: "main", branches: [], on_base: [OB("merged", "a", { checked_out: true })] }) });
+  const host = mount(c, "p");
+  await c.cameHomeReload("p");
+  assert.strictEqual(buttons(host).length, 0);
+  assert.strictEqual(cls(host, "pfv-came-line").map((n) => n.textContent).join("|"), "1 box/* branch is merged into main.");
+  assert.strictEqual(cls(host, "pfv-came-hint")[0].textContent, "1 is checked out, so it is kept.");
+});
+
+// --- Delete -------------------------------------------------------------------------------------
+
+const DEL = () => ({ repo: "/r", base: "main", branches: [], on_base: [OB("merged", "a"), OB("merged", "b"), OB("merged", "c", { flagged: 1 })] });
+// loadDel: a page whose GET answers DEL(); a POST is captured and answered by `post`.
+function loadDel(post, confirm) {
+  const posts = [], asked = [];
+  const c = load({
+    api: async (u, o) => { if (o && o.method === "POST") { posts.push([u, JSON.parse(o.body)]); return post(); } return DEL(); },
+    askConfirm: async (o) => { asked.push(o); return confirm === undefined ? true : confirm; },
+  });
+  c.posts = posts; c.asked = asked;
+  return c;
+}
+
+test("Delete asks once, naming how many and the repo, and POSTs names and tips", async () => {
+  const c = loadDel(() => ({ deleted: ["a", "b"], kept: [] }));
+  const host = mount(c, "p");
+  await c.cameHomeReload("p");
+  const btn = buttons(host)[0];
+  assert.strictEqual(btn.textContent, "Delete 2…");
+  await btn.onclick();
+  assert.strictEqual(c.asked.length, 1);
+  const q = c.asked[0];
+  assert.strictEqual(q.title, "Delete 2 box/* branches?");
+  assert.strictEqual(q.body, "They are merged into main, so no work is lost. CuliBox deletes them from /r and records each branch's last commit in its audit log.");
+  assert.strictEqual(q.confirmLabel, "Delete");
+  assert.strictEqual(q.danger, true);
+  assert.deepStrictEqual(c.posts, [["/api/profiles/p/delete-branches", { branches: [{ branch: "a", tip: "tip-a" }, { branch: "b", tip: "tip-b" }] }]]);
+  assert.deepStrictEqual(c.g.toasts, [["Deleted 2 box/* branches", ""]]);
+});
+
+test("Delete with one branch says branch, not branches", async () => {
+  const c = load({ api: async (u, o) => (o ? { deleted: ["a"], kept: [] } : { repo: "/r", base: "main", branches: [], on_base: [OB("merged", "a")] }), askConfirm: async (o) => { c.q = o; return true; } });
+  const host = mount(c, "p");
+  await c.cameHomeReload("p");
+  await buttons(host)[0].onclick();
+  assert.strictEqual(c.q.title, "Delete 1 box/* branch?");
+  assert.deepStrictEqual(c.g.toasts, [["Deleted 1 box/* branch", ""]]);
+});
+
+test("a cancelled confirm posts nothing and does not reload", async () => {
+  const c = loadDel(() => ({ deleted: [], kept: [] }), false);
+  const host = mount(c, "p");
+  await c.cameHomeReload("p");
+  let gets = 0;
+  const api = c.g.api;
+  c.g.api = async (u, o) => { gets++; return api(u, o); };
+  await buttons(host)[0].onclick();
+  assert.strictEqual(c.asked.length, 1);
+  assert.deepStrictEqual(c.posts, []);
+  assert.strictEqual(gets, 0);
+  assert.deepStrictEqual(c.g.toasts, []);
+});
+
+test("kept branches are named in the toast, and the list reloads after the answer", async () => {
+  const c = loadDel(() => ({ deleted: ["a"], kept: [{ branch: "b", why: "moved" }, { branch: "x", why: "is checked out" }] }));
+  const host = mount(c, "p");
+  await c.cameHomeReload("p");
+  let gets = 0;
+  const api = c.g.api;
+  c.g.api = async (u, o) => { if (!o) gets++; return api(u, o); };
+  await buttons(host)[0].onclick();
+  assert.deepStrictEqual(c.g.toasts, [["Deleted 1 box/* branch \u00b7 2 kept: box/b moved, box/x is checked out", ""]]);
+  assert.strictEqual(gets, 1, "reloaded once");
+});
+
+test("a refusal is an error toast and the list reloads", async () => {
+  const c = loadDel(() => { throw Object.assign(new Error("the branches changed while deleting; nothing was deleted"), { status: 409 }); });
+  const host = mount(c, "p");
+  await c.cameHomeReload("p");
+  let gets = 0;
+  const api = c.g.api;
+  c.g.api = async (u, o) => { if (!o) gets++; return api(u, o); };
+  await buttons(host)[0].onclick();
+  assert.deepStrictEqual(c.g.toasts, [["Delete failed: the branches changed while deleting; nothing was deleted", "error"]]);
+  assert.strictEqual(gets, 1);
+  const c2 = loadDel(() => { throw new Error(""); });
+  await c2.cameHomeReload("p");
+  await buttons(mount(c2, "p"))[0].onclick();
+  assert.deepStrictEqual(c2.g.toasts, [["Delete failed: unknown error", "error"]]);
+});
+
+test("Delete runs inside withPending, so a second click while it runs is not possible", async () => {
+  const c = loadDel(() => ({ deleted: ["a", "b"], kept: [] }));
+  const host = mount(c, "p");
+  await c.cameHomeReload("p");
+  const labels = [];
+  c.g.withPending = (el, label, fn) => { labels.push(label); return fn(); };
+  await buttons(host)[0].onclick();
+  assert.deepStrictEqual(labels, ["Deleting…"]);
 });
 
 test("a copy that fails says what to do, as an error", async () => {
@@ -158,11 +334,11 @@ test("the section says when the list is cut, when a return runs, and why the las
 });
 
 test("a repo with nothing waiting says so, and an error is shown as the server worded it", async () => {
-  const c = load({ api: async () => ({ repo: "/r", base: "main", branches: [], merged: [] }) });
+  const c = load({ api: async () => ({ repo: "/r", base: "main", branches: [], on_base: [] }) });
   const host = mount(c, "p");
   await c.cameHomeReload("p");
-  assert.deepStrictEqual(cls(host, "pfv-came-msg").map((n) => n.textContent), ["Nothing waiting: no box/* branch has commits that are not on main."]);
-  const e = load({ api: async () => ({ repo: "", base: "", branches: [], merged: [], error: "<b>no base</b>" }) });
+  assert.deepStrictEqual(cls(host, "pfv-came-msg").map((n) => n.textContent), ["Nothing waiting: no box/* branch has work that is not on main."]);
+  const e = load({ api: async () => ({ repo: "", base: "", branches: [], error: "<b>no base</b>" }) });
   const eh = mount(e, "p");
   await e.cameHomeReload("p");
   assert.deepStrictEqual(cls(eh, "pfv-came-err").map((n) => n.textContent), ["<b>no base</b>"]);
@@ -172,7 +348,7 @@ test("a repo with nothing waiting says so, and an error is shown as the server w
 // --- the guard's list on a row (#405) ------------------------------------------------------------
 
 const HFB = (host_files, more) => Object.assign({ branch: "feat", ahead: 2, review: "git -C /r log -p main..box/feat", flagged: 0, record: "", host_files }, more);
-const dHF = (b) => ({ repo: "/r", base: "main", branches: Array.isArray(b) ? b : [b], merged: [] });
+const dHF = (b) => ({ repo: "/r", base: "main", branches: Array.isArray(b) ? b : [b], on_base: [] });
 
 test("cameHomeModel: host files become a line with the count and at most 3 paths; none and no error is no line", () => {
   const rows = (b) => C.cameHomeModel(dHF(b)).rows[0];
