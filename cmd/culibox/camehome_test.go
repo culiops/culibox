@@ -670,13 +670,24 @@ func TestCameHomeHostFilesOnlyForWaitingRows(t *testing.T) {
 	if len(v.OnBase) != 2 {
 		t.Fatalf("on_base = %+v", v.OnBase)
 	}
-	if !rec.touched("refs/heads/box/feat") {
+	// The lists are made from the commit ids the row was listed at, not ref names.
+	tipOf := func(ref string) string {
+		out, err := exec.Command("git", "-C", b.repo, "rev-parse", ref).Output()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	if !rec.touched(tipOf("refs/heads/box/feat")) {
 		t.Error("the waiting row's branch was not read for host files")
 	}
 	for _, n := range []string{"box/same", "box/old"} {
 		if rec.touched(n) {
 			t.Errorf("%s is on the base but was read for host files", n)
 		}
+	}
+	if rec.touched(tipOf("refs/heads/box/same")) {
+		t.Error("box/same is on the base but its commits were read for host files")
 	}
 }
 
@@ -728,7 +739,7 @@ func TestCameHomeForBranchesOutOfTimeSaysSo(t *testing.T) {
 	f := newCameHomeFix(t, "")
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	out := f.c.review.forBranches(ctx, nopGit{}, f.of, []string{"a", "b"})
+	out := f.c.review.forBranches(ctx, nopGit{}, f.of, tipA, map[string]string{"a": tipA, "b": tipB})
 	for _, n := range []string{"a", "b"} {
 		if hf := out[n]; hf == nil || hf.Error != "the check did not finish in time; open the page again to continue" {
 			t.Errorf("%s = %+v", n, hf)
@@ -1110,5 +1121,32 @@ func TestCameHomeEditedOnlyForWaitingRows(t *testing.T) {
 		if rec.touched(n) {
 			t.Errorf("%s is on the base but was read", n)
 		}
+	}
+}
+
+// A request whose time runs out between two rows keeps the count of the row
+// already made and says so on the later ones.
+func TestCameHomeEditedMidLoopExpiry(t *testing.T) {
+	_, f := editedBranchFix(t) // waiting: ed (one edited script), feat
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var calls []string
+	f.c.review.listEdited = func(_ context.Context, _ clone.Git, _, _, tip string) clone.EditedScripts {
+		calls = append(calls, tip)
+		cancel() // the first list finishes, then the time is gone
+		return clone.EditedScripts{Paths: []string{"scripts/x.sh"}, Count: 1}
+	}
+	v, err := f.c.Branches(ctx, "cl")
+	if err != nil || v.Error != "" {
+		t.Fatalf("%v %q", err, v.Error)
+	}
+	if len(calls) != 1 {
+		t.Errorf("edited lists ran %d times, want 1 (the second row had no time)", len(calls))
+	}
+	if e := rowOf(t, v, "ed").Edited; e == nil || e.Count != 1 || e.Error != "" {
+		t.Errorf("first row edited = %+v, want its count kept", e)
+	}
+	if e := rowOf(t, v, "feat").Edited; e == nil || e.Error != "not checked in time; open the tab again" || e.Count != 0 {
+		t.Errorf("later row edited = %+v, want the out-of-time sentence", e)
 	}
 }

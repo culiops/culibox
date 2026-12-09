@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log"
 	"slices"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -312,42 +313,34 @@ func (c *cloneReview) edited(ctx context.Context, g clone.Git, of, baseSha, tip 
 	return ed
 }
 
-// forBranches is the came-home rows' host_files for the named branches of the
-// repo: the first cameHomeHostRows paths and the count. A branch whose list
-// could not be made carries the sentence, never an empty list; once ctx is
-// spent the remaining branches say so.
-func (c *cloneReview) forBranches(ctx context.Context, g clone.Git, of string, names []string) map[string]*web.CameHomeHostFiles {
-	out := make(map[string]*web.CameHomeHostFiles, len(names))
-	failAll := func(msg string) map[string]*web.CameHomeHostFiles {
-		for _, n := range names {
-			out[n] = &web.CameHomeHostFiles{Rows: []clone.HostFile{}, Error: msg}
-		}
+// forBranches is the came-home rows' host_files for the branches in tips (name
+// -> the tip the row was listed at) of the repo, all against baseSha: the first
+// cameHomeHostRows paths and the count. The caller holds the snapshot, so a
+// row's list describes the same base..tip as the row. A branch whose list could
+// not be made carries the sentence, never an empty list; once ctx is spent the
+// remaining branches say so.
+func (c *cloneReview) forBranches(ctx context.Context, g clone.Git, of, baseSha string, tips map[string]string) map[string]*web.CameHomeHostFiles {
+	out := make(map[string]*web.CameHomeHostFiles, len(tips))
+	if len(tips) == 0 {
 		return out
 	}
-	if len(names) == 0 {
-		return out
-	}
-	if ctx.Err() != nil {
-		return failAll("the check did not finish in time; open the page again to continue")
-	}
-	_, baseSha, err := clone.BaseBranch(ctx, g, of)
-	if err != nil || baseSha == "" {
-		return failAll("could not read the base branch to list the files host tools run")
-	}
+	names := sortedKeys(tips)
+	fail := func(n, msg string) { out[n] = &web.CameHomeHostFiles{Rows: []clone.HostFile{}, Error: msg} }
 	for _, n := range names {
-		fail := func(msg string) { out[n] = &web.CameHomeHostFiles{Rows: []clone.HostFile{}, Error: msg} }
-		if ctx.Err() != nil {
-			fail("the check did not finish in time; open the page again to continue")
+		switch {
+		case ctx.Err() != nil:
+			fail(n, "the check did not finish in time; open the page again to continue")
+			continue
+		case baseSha == "":
+			fail(n, "could not read the base branch to list the files host tools run")
+			continue
+		case tips[n] == "":
+			fail(n, "could not read the branch to list the files host tools run")
 			continue
 		}
-		tip, err := clone.BoxBranchTip(ctx, g, of, n)
-		if err != nil || tip == "" {
-			fail("could not read the branch to list the files host tools run")
-			continue
-		}
-		hf := c.hostFiles(ctx, g, of, baseSha, tip)
+		hf := c.hostFiles(ctx, g, of, baseSha, tips[n])
 		if hf.Error != "" {
-			fail(clone.Sanitize(hf.Error))
+			fail(n, clone.Sanitize(hf.Error))
 			continue
 		}
 		rows := hf.Rows
@@ -362,48 +355,28 @@ func (c *cloneReview) forBranches(ctx context.Context, g clone.Git, of string, n
 	return out
 }
 
-// editedForBranches is the came-home rows' edited count for the named branches
-// (#420): how many scripts each only edited. A branch with none has no entry. A
-// branch whose list could not be made carries the sentence, never a zero; once
-// ctx is spent the remaining branches say so. Run it after forBranches, on the
-// same ctx: the host-run lists keep what they made.
-func (c *cloneReview) editedForBranches(ctx context.Context, g clone.Git, of string, names []string) map[string]*web.CameHomeEdited {
-	out := make(map[string]*web.CameHomeEdited, len(names))
+// editedForBranches is the came-home rows' edited count for the branches in tips
+// (#420), against the same baseSha and tips as forBranches: how many scripts
+// each only edited. A branch with none has no entry. A branch whose list could
+// not be made carries the sentence, never a zero; once ctx is spent the
+// remaining branches say so. Run it after forBranches, on the same ctx: the
+// host-run lists keep what they made.
+func (c *cloneReview) editedForBranches(ctx context.Context, g clone.Git, of, baseSha string, tips map[string]string) map[string]*web.CameHomeEdited {
+	out := make(map[string]*web.CameHomeEdited, len(tips))
 	const late = "not checked in time; open the tab again"
-	failAll := func(msg string) map[string]*web.CameHomeEdited {
-		for _, n := range names {
-			out[n] = &web.CameHomeEdited{Error: msg}
-		}
-		return out
-	}
-	if len(names) == 0 {
-		return out
-	}
-	if ctx.Err() != nil {
-		return failAll(late)
-	}
-	_, baseSha, err := clone.BaseBranch(ctx, g, of)
-	if err != nil || baseSha == "" {
-		if ctx.Err() != nil {
-			return failAll(late)
-		}
-		return failAll("could not read the base branch to list the edited scripts")
-	}
-	for _, n := range names {
-		if ctx.Err() != nil {
+	for _, n := range sortedKeys(tips) {
+		switch {
+		case ctx.Err() != nil:
 			out[n] = &web.CameHomeEdited{Error: late}
 			continue
-		}
-		tip, err := clone.BoxBranchTip(ctx, g, of, n)
-		if err != nil || tip == "" {
-			msg := "could not read the branch to list the edited scripts"
-			if ctx.Err() != nil {
-				msg = late
-			}
-			out[n] = &web.CameHomeEdited{Error: msg}
+		case baseSha == "":
+			out[n] = &web.CameHomeEdited{Error: "could not read the base branch to list the edited scripts"}
+			continue
+		case tips[n] == "":
+			out[n] = &web.CameHomeEdited{Error: "could not read the branch to list the edited scripts"}
 			continue
 		}
-		ed := c.edited(ctx, g, of, baseSha, tip)
+		ed := c.edited(ctx, g, of, baseSha, tips[n])
 		switch {
 		case ed.Error != "" && ctx.Err() != nil:
 			out[n] = &web.CameHomeEdited{Error: late}
@@ -414,6 +387,16 @@ func (c *cloneReview) editedForBranches(ctx context.Context, g clone.Git, of str
 		}
 	}
 	return out
+}
+
+// sortedKeys is the keys of m, sorted.
+func sortedKeys(m map[string]string) []string {
+	ks := make([]string, 0, len(m))
+	for k := range m {
+		ks = append(ks, k)
+	}
+	sort.Strings(ks)
+	return ks
 }
 
 // hostRunBudget bounds the host-run listings of one return; once spent every
