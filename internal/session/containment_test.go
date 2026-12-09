@@ -7,6 +7,7 @@ import (
 
 	"github.com/culiops/culibox/internal/config"
 	"github.com/culiops/culibox/internal/launcher"
+	"github.com/culiops/culibox/internal/ptyrun"
 	"github.com/culiops/culibox/internal/secrets"
 )
 
@@ -31,6 +32,12 @@ func TestManager_CleanBaseContainsSecrets(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer m.Kill(s.ID)
+	// Read from before the child started (#415): on macOS a child that prints and
+	// exits at once loses its output to a late reader. Only darwin can show that
+	// loss, so pin the path here, where every platform runs it.
+	if _, ok := s.out.(*ptyrun.Output); !ok {
+		t.Fatalf("the session reads %T, want the reader ptyrun started before the child", s.out)
+	}
 
 	out, cancel, _ := s.Subscribe()
 	defer cancel()

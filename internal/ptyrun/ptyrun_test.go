@@ -79,7 +79,9 @@ func TestOutputReadAheadIsBoundedAndLossless(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = ptmx.Close() }()
-	go func() { _ = cmd.Wait() }()
+	waited := make(chan struct{})
+	go func() { _ = cmd.Wait(); close(waited) }()
+	t.Cleanup(func() { <-waited }) // no goroutine of this test outlives it
 
 	queued := func() int {
 		out.mu.Lock()
@@ -122,11 +124,28 @@ func TestOutputReturnsDataBeforeTheError(t *testing.T) {
 	}
 }
 
+// openFDs counts this process's open descriptors (Linux /proc, macOS /dev/fd).
+func openFDs(t *testing.T) int {
+	t.Helper()
+	dir := "/proc/self/fd"
+	if _, err := os.Stat(dir); err != nil {
+		dir = "/dev/fd"
+	}
+	ents, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return len(ents)
+}
+
 // A child that cannot start leaves nothing behind: the error comes back, no PTY
-// or reader is returned, and the reader goroutine has ended.
+// or reader is returned, and by the time Start returns its descriptors are closed
+// (the master only closes for real once the reader's read has returned, so this
+// also pins that Start waited for the reader) and the reader goroutine has ended.
 func TestStartFailureLeavesNothingBehind(t *testing.T) {
 	before := runtime.NumGoroutine()
 	for range 20 {
+		fds := openFDs(t)
 		cmd := exec.Command("/nonexistent/culibox-no-such-binary")
 		ptmx, out, err := Start(cmd, winsize)
 		if err == nil {
@@ -135,6 +154,9 @@ func TestStartFailureLeavesNothingBehind(t *testing.T) {
 		}
 		if ptmx != nil || out != nil {
 			t.Fatal("a failed start returned a PTY or a reader")
+		}
+		if n := openFDs(t); n != fds {
+			t.Fatalf("open descriptors: %d before a failed start, %d after it returned", fds, n)
 		}
 	}
 	// Start waits for the reader before it returns; allow the runtime a moment to
