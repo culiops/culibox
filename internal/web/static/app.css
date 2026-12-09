@@ -3037,6 +3037,7 @@
       #settings-modal:not(.as-page) #vmfolders .vmf-opt.is-on { background: var(--sel-soft); border-color: var(--accent); }
       #settings-modal:not(.as-page) #vmfolders .vmf-opt > input { grid-row: 1 / span 2; margin: 3px 0 0; }
       #settings-modal:not(.as-page) #vmfolders .vmf-opt-d { grid-column: 2; }
+      #settings-modal:not(.as-page) #vmfolders .vmf-twosteps { margin: 0; }
       #settings-modal:not(.as-page) #vmfolders .vmf-add-foot { display: flex; flex-direction: column; gap: 8px; }
       #settings-modal:not(.as-page) #vmfolders .vmf-add-foot .btn { width: 100%; }
       #settings-modal:not(.as-page) #vmfolders .vmf-add-foot .vmf-hint { order: -1; }

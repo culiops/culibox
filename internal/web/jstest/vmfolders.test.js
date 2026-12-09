@@ -12,10 +12,10 @@ const row = (p, o) => Object.assign({ path: "/Users/me" + p, display: "~" + p, m
 const APPLIED = {
   state: "applied", added: 0, removed: 0, switched: 0, data_root: "~/.local/share/agent-box", running_boxed: ["culibox"], apply: null, list_error: "",
   rows: [
-    row("/code/culibox", { origin: "Workspace of profile culibox; culibox-clone copies it", used_by: ["culibox", "culibox-clone"] }),
+    row("/code/culibox", { origin: "Workspace of profile culibox; culibox-clone copies it", used_by: ["culibox", "culibox-clone"], uses: [{ profile: "culibox", as: "workspace" }, { profile: "culibox-clone", as: "original" }] }),
     row("/code/infra", { origin: "A boxed session ran here; no profile uses it", running: 1 }),
-    row("/box-clones", { origin: "Where culibox-clone keeps its copies", used_by: ["culibox-clone"] }),
-    row("/notes/runbooks", { mode: "ro", origin: "Context path of profile ops", used_by: ["ops"] }),
+    row("/box-clones", { origin: "Where culibox-clone keeps its copies", used_by: ["culibox-clone"], uses: [{ profile: "culibox-clone", as: "copies" }] }),
+    row("/notes/runbooks", { mode: "ro", origin: "Context path of profile ops", used_by: ["ops"], uses: [{ profile: "ops", as: "readable" }] }),
   ],
 };
 
@@ -36,10 +36,10 @@ test("M9.1 applied: strip with a dot, 4 rows then the data row, count 4, the hel
   assert.strictEqual(m.headAddDisabled, false);
 });
 
-test("used by: profile names, else the running sessions, else No profile (empty, painted muted)", () => {
+test("used by: each use with its kind, else the running sessions, else In no box yet (#428)", () => {
   const m = vmfModel(APPLIED);
-  assert.deepStrictEqual(m.rows.slice(0, 4).map((r) => r.usedText), ["culibox, culibox-clone", "1 running session", "culibox-clone", "ops"]);
-  assert.strictEqual(vmfModel({ state: "applied", rows: [row("/x", { running: 3 }), row("/y")] }).rows.map((r) => r.usedText).slice(0, 2).join("|"), "3 running sessions|");
+  assert.deepStrictEqual(m.rows.slice(0, 4).map((r) => r.usedText), ["Workspace of culibox · Original of culibox-clone", "1 running session", "Copies of culibox-clone kept here", "Readable path of ops"]);
+  assert.strictEqual(vmfModel({ state: "applied", rows: [row("/x", { running: 3 }), row("/y")] }).rows.map((r) => r.usedText).slice(0, 2).join("|"), "3 running sessions|In no box yet");
   assert.deepStrictEqual(m.rows.map((r) => r.seg).slice(0, 4), ["rw", "rw", "rw", "ro"]);
 });
 
@@ -197,7 +197,7 @@ test("phone M9.1: a card per folder with path, origin, Used by, a two-way switch
   assert.strictEqual(a.display, "~/code/culibox");
   assert.strictEqual(a.origin, "Workspace of profile culibox; culibox-clone copies it");
   assert.strictEqual(a.usedLabel, "Used by");
-  assert.strictEqual(a.usedText, "culibox, culibox-clone");
+  assert.strictEqual(a.usedText, "Workspace of culibox · Original of culibox-clone");
   assert.deepStrictEqual(a.seg, { value: "rw", items: [["rw", "Read & write"], ["ro", "Read only"]] });
   assert.strictEqual(a.action, "Remove");
   assert.strictEqual(b.usedText, "1 running session");
@@ -206,7 +206,7 @@ test("phone M9.1: a card per folder with path, origin, Used by, a two-way switch
   assert.strictEqual(data.seg, null);
   assert.strictEqual(data.action, "");
   assert.strictEqual(data.modeText, "Set by CuliBox");
-  assert.strictEqual(m.rows.filter((r) => r.usedText === "").length, 0, "an empty Used by is the muted No profile");
+  assert.strictEqual(m.rows.filter((r) => r.usedText === "").length, 0, "every row says something in Used by");
 });
 
 test("phone M9.3: the removed-pending row shows its chip, plain text and Undo; the armed question is the M9.5 text", () => {
@@ -394,4 +394,95 @@ test("the callers' accessors fall back to the plain sentence when vmfolders.js i
     ctx.vmNotSharedText = (p, s) => "global:" + p + ":" + s; // with it loaded, the one source wins
     assert.strictEqual(ctx[name]("~/a", "pending"), "global:~/a:pending", file);
   }
+});
+
+// #428: a row says which projects use the folder and how; a row in no box says so and offers "Use in a project…".
+const { vmfUsesText, VMF_HELP_TWO_STEPS } = require("../static/vmfolders.js");
+
+test("#428 vmfUsesText: each use with its kind, joined by ·; none says In no box yet; the data row never does", () => {
+  const u = (as, profile) => ({ profile, as });
+  assert.strictEqual(vmfUsesText({ uses: [u("workspace", "culibox")] }), "Workspace of culibox");
+  assert.strictEqual(vmfUsesText({ uses: [u("copies", "culibox-clone")] }), "Copies of culibox-clone kept here");
+  assert.strictEqual(vmfUsesText({ uses: [u("readable", "ops")] }), "Readable path of ops");
+  assert.strictEqual(vmfUsesText({ uses: [u("original", "web")] }), "Original of web");
+  assert.strictEqual(vmfUsesText({ uses: [u("workspace", "a"), u("readable", "b"), u("copies", "c")] }), "Workspace of a · Readable path of b · Copies of c kept here");
+  assert.strictEqual(vmfUsesText({ uses: [] }), "In no box yet");
+  assert.strictEqual(vmfUsesText({}), "In no box yet");
+  assert.strictEqual(vmfUsesText({ data: true, uses: [] }), "Every box", "the data row has its own words, never In no box yet");
+  assert.strictEqual(vmfUsesText({ uses: [{ profile: "x", as: "something-new" }] }), "Used by x", "an unknown kind still names the project");
+});
+
+test("#428 model: a row in no box says In no box yet and carries noBox; a used row and the data row do not", () => {
+  const view = {
+    state: "applied",
+    rows: [
+      row("/code/culibox", { used_by: ["culibox"], uses: [{ profile: "culibox", as: "workspace" }] }),
+      row("/code/new", { uses: [] }),
+      row("/code/two", { used_by: ["a", "b"], uses: [{ profile: "a", as: "workspace" }, { profile: "b", as: "readable" }] }),
+      row("/gone", { uses: [], pending: "removed" }),
+    ],
+  };
+  const m = vmfModel(view);
+  assert.deepStrictEqual(m.rows.map((r) => r.usedText), ["Workspace of culibox", "In no box yet", "Workspace of a · Readable path of b", "In no box yet", "Every box"]);
+  assert.deepStrictEqual(m.rows.map((r) => !!r.noBox), [false, true, false, false, false], "a folder being removed gets no offer; the data row neither");
+  assert.strictEqual(m.rows[4].data, true);
+  assert.strictEqual(m.rows[4].usedText, "Every box");
+  const p = vmfPhoneModel(m);
+  assert.deepStrictEqual(p.rows.map((r) => r.usedText), m.rows.map((r) => r.usedText));
+  assert.deepStrictEqual(p.rows.map((r) => !!r.noBox), [false, true, false, false, false]);
+});
+
+test("#428 model: a boxed session running there still reads as running sessions (it is in a box), with the offer", () => {
+  const m = vmfModel({ state: "applied", rows: [row("/x", { uses: [], running: 2 })] });
+  assert.strictEqual(m.rows[0].usedText, "2 running sessions");
+  assert.strictEqual(m.rows[0].noBox, true);
+});
+
+test("#428 Add card line", () => {
+  assert.strictEqual(VMF_HELP_TWO_STEPS, "The box VM seeing a folder does not put it in a box: a project uses it as its workspace or a readable path.");
+  const src = fs.readFileSync(path.join(__dirname, "../static/vmfolders.js"), "utf8");
+  assert.ok(/VMF_HELP_TWO_STEPS/.test(src.slice(src.indexOf("function vmfBuildCard"))), "vmfBuildCard draws it");
+});
+
+function vmfPage(extra) {
+  const doc = {};
+  doc.createElement = (t) => new Node(t, doc);
+  doc.createElementNS = (_ns, t) => new Node(t, doc);
+  doc.createTextNode = (t) => { const n = new Node("#text", doc); n.own = String(t); return n; };
+  doc.getElementById = () => null; // no settings modal: the phone's list is drawn when asked
+  const calls = [];
+  const ctx = vm.createContext(Object.assign({ document: doc, console, useCalls: calls }, extra || {}));
+  const read = (f) => fs.readFileSync(path.join(__dirname, "..", "static", f), "utf8");
+  for (const f of ["icons.js", "iconmap.js", "svgicon.js", "vmfolders.js"]) new vm.Script(read(f), { filename: f }).runInContext(ctx);
+  return { ctx, calls };
+}
+const walk = (n, f, out = []) => { if (f(n)) out.push(n); for (const c of n.children || []) walk(c, f, out); return out; };
+const useBtns = (n) => walk(n, (x) => x.tag === "button" && x.textContent === "Use in a project…");
+
+test("#428 desktop row: the button only on a row in no box; its click calls vmfUseInProject(path); a missing function is a no-op", () => {
+  const { ctx, calls } = vmfPage({ vmfUseInProject: (p) => calls.push(p) });
+  const m = new vm.Script("vmfModel").runInContext(ctx)({ state: "applied", rows: [row("/code/new", { uses: [] }), row("/code/culibox", { uses: [{ profile: "culibox", as: "workspace" }] })] });
+  const rowEl = new vm.Script("vmfRowEl").runInContext(ctx);
+  const a = rowEl(m.rows[0], false), b = rowEl(m.rows[1], false), d = rowEl(m.rows[2], false);
+  assert.strictEqual(useBtns(a).length, 1);
+  assert.strictEqual(useBtns(b).length, 0);
+  assert.strictEqual(useBtns(d).length, 0, "the data row");
+  assert.ok(walk(a, (x) => x.textContent === "In no box yet").length > 0);
+  useBtns(a)[0].onclick();
+  assert.deepStrictEqual(calls, ["/Users/me/code/new"]);
+  const bare = vmfPage();
+  const rb = new vm.Script("vmfRowEl").runInContext(bare.ctx)(m.rows[0], false);
+  assert.doesNotThrow(() => useBtns(rb)[0].onclick());
+});
+
+test("#428 phone row: the same button and text", () => {
+  const { ctx, calls } = vmfPage({ vmfUseInProject: (p) => calls.push(p) });
+  const m = vmfPhoneModel(new vm.Script("vmfModel").runInContext(ctx)({ state: "applied", rows: [row("/code/new", { uses: [] }), row("/code/culibox", { uses: [{ profile: "culibox", as: "workspace" }] })] }));
+  const prow = new vm.Script("vmfPhoneRow").runInContext(ctx);
+  const a = prow(m.rows[0], false), b = prow(m.rows[1], false);
+  assert.strictEqual(useBtns(a).length, 1);
+  assert.strictEqual(useBtns(b).length, 0);
+  assert.ok(walk(a, (x) => x.textContent === "In no box yet").length > 0);
+  useBtns(a)[0].onclick();
+  assert.deepStrictEqual(calls, ["/Users/me/code/new"]);
 });

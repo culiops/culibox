@@ -11,6 +11,8 @@
 const VMF_HELPER = "Changes take effect when the box VM restarts. A folder that does not exist yet can be listed; boxes see it once you create it.";
 const VMF_HELP_DEFAULT = "A folder on this Mac. Not your whole home, and not a folder that holds keys, like `~/.ssh`, `~/.aws` or `~/Library`.";
 const VMF_HELP_SPAWN = "From New session: a box couldn’t use this folder because the box VM can’t see it. After you add it, Apply restarts the VM; New session then opens again with what you typed.";
+// The Add card's reminder (#428): the VM seeing a folder is step one; a project using it is step two.
+const VMF_HELP_TWO_STEPS = "The box VM seeing a folder does not put it in a box: a project uses it as its workspace or a readable path.";
 const VMF_DEBOUNCE_MS = 250;
 
 // vmNotSharedText: the one sentence for a folder the box VM cannot use (#424), by state: "not_shared" (the default), "pending" (listed,
@@ -77,10 +79,23 @@ function vmfPendingNote(view) {
   return "Applying restarts the box VM, about 20 s. " + tail;
 }
 
-function vmfUsedBy(r) {
-  if (r.used_by && r.used_by.length) return r.used_by.join(", ");
-  if (r.running > 0) return vmfPlural(r.running, "running session", "running sessions");
-  return "";
+// vmfUsesText(row): how the projects use a folder (#428), from the server's `uses` ([{profile, as}]): "Workspace of X", "Copies of Y
+// kept here", "Readable path of Z", "Original of W", joined by " · ". None: "In no box yet" (the VM sees the folder, no project puts it
+// in a box). The CuliBox data row is every box's, never "in no box".
+function vmfUsesText(row) {
+  const r = row || {};
+  if (r.data) return "Every box";
+  const how = { workspace: "Workspace of ", copies: "Copies of ", readable: "Readable path of ", original: "Original of " };
+  const tail = { copies: " kept here" };
+  const parts = (Array.isArray(r.uses) ? r.uses : []).map((u) => (how[u.as] || "Used by ") + u.profile + (tail[u.as] || ""));
+  return parts.length ? parts.join(" · ") : "In no box yet";
+}
+
+// vmfUsedText(r): the Used by cell. A folder no project uses but a boxed session is running in still names the sessions.
+function vmfUsedText(r) {
+  const none = !(Array.isArray(r.uses) && r.uses.length);
+  if (none && r.running > 0) return vmfPlural(r.running, "running session", "running sessions");
+  return vmfUsesText(r);
 }
 
 // vmfModel(view): everything the page draws, as data. rows ends with the fixed CuliBox data row (data: true); count is the
@@ -102,7 +117,8 @@ function vmfModel(view, cardOpen) {
       seg: removed ? null : r.mode,
       modeText: r.mode === "ro" ? "Read only" : "Read & write",
       usedBy: used, running: r.running || 0,
-      usedText: vmfUsedBy(r),
+      usedText: vmfUsedText(r),
+      noBox: !removed && !(Array.isArray(r.uses) && r.uses.length), // offers "Use in a project…"
       action: removed ? "Undo" : "Remove",
     };
   });
@@ -140,7 +156,6 @@ function vmfModel(view, cardOpen) {
 function vmfPhoneModel(m) {
   const rows = m.rows.map((r) => Object.assign({}, r, {
     usedLabel: "Used by",
-    usedText: r.usedText || (r.data ? "" : "No project"),
     seg: r.seg ? { value: r.seg, items: [["rw", "Read & write"], ["ro", "Read only"]] } : null,
     action: r.data ? "" : r.action,
   }));
@@ -275,6 +290,14 @@ function vmfSeg(row, locked) {
   return seg;
 }
 
+// "Use in a project…" on a row in no box (#428): the project picker is vmfUseInProject (profile page flow). A missing function is a no-op.
+function vmfUseBtn(row, cls) {
+  const b = vmfBtn("Use in a project…", cls, () => { if (typeof vmfUseInProject === "function") vmfUseInProject(row.path); });
+  b.setAttribute("aria-label", "Use " + row.display + " in a project");
+  b.dataset.vmfUse = row.path;
+  return b;
+}
+
 function vmfRowEl(row, locked) {
   const tr = vmfRole(vmfEl("tr", row.removed ? "vmf-removed" : ""), "row");
   const td = (cls) => vmfRole(vmfEl("td", cls), "cell");
@@ -287,8 +310,9 @@ function vmfRowEl(row, locked) {
   const mode = td(row.data || row.removed ? "muted" : "");
   if (row.seg) mode.appendChild(vmfSeg(row, locked));
   else mode.textContent = row.modeText;
-  const used = td(row.usedText ? "" : "muted");
-  used.textContent = row.usedText || "No project";
+  const used = td(row.noBox ? "muted" : "");
+  used.appendChild(vmfEl("div", "", row.usedText));
+  if (row.noBox) used.appendChild(vmfUseBtn(row, "btn btn-ghost btn-sm vmf-use"));
   const act = td("num");
   if (!row.data) {
     const b = vmfBtn(row.action, "btn btn-ghost btn-sm", () => (row.removed ? vmfSave(() => vmfAdd(row.path, row.mode), row.path) : vmfRemoveClick(row)));
@@ -463,9 +487,10 @@ function vmfPhoneRow(r, locked) {
   if (r.chip) line.appendChild(vmfEl("span", "hint vmf-pchip", r.chip));
   li.append(line, vmfRich(vmfEl("div", "hint vmf-origin"), r.origin));
   const used = vmfEl("div", "vmf-pused");
-  used.append(vmfEl("span", "hint", r.usedLabel), vmfEl("span", r.usedText === "No project" ? "hint" : "", r.usedText));
+  used.append(vmfEl("span", "hint", r.usedLabel), vmfEl("span", r.noBox ? "hint" : "", r.usedText));
   if (r.seg) li.append(used, vmfSeg(r, locked));
   else li.append(used, vmfEl("div", "hint", r.modeText));
+  if (r.noBox) li.appendChild(vmfUseBtn(r, "btn"));
   if (r.action) {
     const b = vmfBtn(r.action === "Remove" ? "Remove…" : r.action, "btn" + (r.action === "Remove" ? " dgr" : ""), () => (r.removed ? vmfSave(() => vmfAdd(r.path, r.mode), r.path) : vmfRemoveClick(r)));
     b.setAttribute("aria-label", r.action + " " + r.display);
@@ -721,6 +746,7 @@ function vmfBuildCard(path, mode, from) {
   const opts = vmfEl("div", "vmf-optrow");
   opts.append(rw, ro);
   fs.appendChild(opts);
+  fs.appendChild(vmfEl("p", (phone ? "hint" : "t-sm muted") + " vmf-twosteps", VMF_HELP_TWO_STEPS));
   form.append(field, fs);
   body.appendChild(form);
 
@@ -905,5 +931,5 @@ globalThis.vmfApplyOpen = vmfApplyOpen;
 globalThis.vmfApplyChanged = vmfApplyChanged;
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { vmfPhoneModel, vmfFootModel, vmNotSharedText, vmShareLink, vmShareLinkFor, vmfModel, vmfAddState, vmfCheckFrom, vmfRemoveCopy, vmfAddHelp, vmfNames, VMF_HELPER, VMF_HELP_DEFAULT, VMF_HELP_SPAWN };
+  module.exports = { vmfUsesText, VMF_HELP_TWO_STEPS, vmfPhoneModel, vmfFootModel, vmNotSharedText, vmShareLink, vmShareLinkFor, vmfModel, vmfAddState, vmfCheckFrom, vmfRemoveCopy, vmfAddHelp, vmfNames, VMF_HELPER, VMF_HELP_DEFAULT, VMF_HELP_SPAWN };
 }

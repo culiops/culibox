@@ -2469,6 +2469,10 @@
   #vmfolders .vmf-tbl td.num { padding-top: 6px; padding-bottom: 6px; }
   #vmfolders .vmf-path { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
   #vmfolders .vmf-origin { margin-top: 1px; }
+  /* #428: "Use in a project…" under the "In no box yet" text. #vmfolders makes this heavier than kit.css .btn / .btn-sm (0,1,0), which
+     app.css (loaded first) cannot do alone. */
+  #vmfolders .vmf-tbl .btn.vmf-use { margin-top: 4px; margin-left: -8px; max-width: 100%; white-space: normal; text-align: left; }
+  #vmfolders .vmf-twosteps { margin: 4px 0 0; }
   #vmfolders .vmf-lock { flex: none; color: var(--muted); }
   #vmfolders .vmf-removed .vmf-path .mono { color: var(--muted); }
   #vmfolders .vmf-seg { display: inline-flex; max-width: 100%; }

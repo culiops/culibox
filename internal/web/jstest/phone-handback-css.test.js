@@ -207,6 +207,7 @@ test("every rule that restyles a kit button as an inline link is heavier than th
     [desk, ".ac-kvs .ac-nh"], [desk, "#sessions .drow .sub.nh-line"], [phone, "#sessions .drow .sub.nh-line"],
     [desk, "#page-host > #settings-modal.as-page #pfv .pfv-came-host .safety-home"],
     [desk, "#page-host > #settings-modal.as-page #pfv .pfv-id .pfv-merge-home"],
+    [desk, "#vmfolders .vmf-tbl .btn.vmf-use"], // #428: "Use in a project…" in the VM folders table
   ];
   for (const [css, sel] of places) {
     assert.ok(ruleBodies(css, sel).length > 0, sel + " has a rule");
