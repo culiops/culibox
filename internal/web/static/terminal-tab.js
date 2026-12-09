@@ -139,6 +139,23 @@ function resizeToSend(sent, rows, cols) {
 const REDRAW_SETTLE_MS = 200;
 const REDRAW_MSG = JSON.stringify({ type: "redraw" });
 
+// INPUT_CHUNK_BYTES is the most input bytes one WebSocket message carries (#418).
+// The server reads at most inputReadLimit (32 KiB, internal/terminal/terminal.go)
+// per message and closes the socket on a bigger one, so a large paste never
+// reached the session and the pane reconnected as if the page reloaded. Half the
+// limit leaves room; TestInputChunkFitsTheReadLimit reads this line.
+const INPUT_CHUNK_BYTES = 16 * 1024;
+
+// inputChunks splits encoded input into pieces of at most `max` bytes, in order.
+// A cut can fall inside a UTF-8 character or an escape sequence: the PTY gets the
+// bytes in the same order either way. Input that fits is returned as it is.
+function inputChunks(bytes, max = INPUT_CHUNK_BYTES) {
+  if (bytes.length <= max) return [bytes];
+  const out = [];
+  for (let i = 0; i < bytes.length; i += max) out.push(bytes.subarray(i, i + max));
+  return out;
+}
+
 const webglPool = makeWebglPool(webglCapFor(typeof navigator !== "undefined" ? navigator.userAgent : ""));
 
 // TOUCH_SLOP_PX is how far a finger has to travel before the gesture counts as a
@@ -751,10 +768,18 @@ class TerminalTab {
       if (typeof renderMobileKeybar === "function") renderMobileKeybar();
       if (d.length === 1) {
         const b = ctrlByte(d);
-        if (b) { if (this.ws && this.ws.readyState === WebSocket.OPEN) this.ws.send(enc.encode(b)); return; }
+        if (b) { if (this.ws && this.ws.readyState === WebSocket.OPEN) this.sendInput(b); return; }
       }
     }
-    if (this.ws && this.ws.readyState === WebSocket.OPEN) this.ws.send(enc.encode(d));
+    if (this.ws && this.ws.readyState === WebSocket.OPEN) this.sendInput(d);
+  }
+
+  // sendInput writes input to the open socket in INPUT_CHUNK_BYTES pieces (#418),
+  // so a paste of any size reaches the session; typing is one piece. Every input
+  // path (onInput, sendText, sendKey) goes through here. The caller checks the
+  // socket is open.
+  sendInput(s) {
+    for (const part of inputChunks(enc.encode(s))) this.ws.send(part);
   }
 
   // holdForReplay names what a frame is, and takes its holds: "old" (output a
@@ -1044,7 +1069,7 @@ class TerminalTab {
     // once echoed. Callers validate too; this is the last gate before the PTY.
     if (typeof UNSAFE_TEXT !== "undefined" && UNSAFE_TEXT.test(text)) return false;
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return false;
-    this.ws.send(enc.encode(text));
+    this.sendInput(text);
     return true;
   }
 
@@ -1058,7 +1083,7 @@ class TerminalTab {
   sendKey(bytes) {
     if (!bytes) return false;
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return false;
-    this.ws.send(enc.encode(bytes));
+    this.sendInput(bytes);
     return true;
   }
 
@@ -1489,5 +1514,5 @@ function termKeyAction(e, mac, hasSelection) {
 }
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { TerminalTab, openTerminalUrl, termTheme, currentTermTheme, applyTermThemeAll, resizeToSend, REDRAW_SETTLE_MS, makeWebglPool, webglCapFor, webglPool, loadWebgl, dropWebgl, termKeyAction, osc52Decision, osc52Gesture, osc52PressArms, osc52Lines, osc52HintText, isBrokenMouseReport, isTerminalReply, resolveTermPath, classifyTermPath, hasSize, cellHeightOf, measureCellHeight, touchScrollStep, installTouchScroll, appOwnsMouse, emitWheel, installSwipe };
+  module.exports = { TerminalTab, openTerminalUrl, termTheme, currentTermTheme, applyTermThemeAll, resizeToSend, REDRAW_SETTLE_MS, INPUT_CHUNK_BYTES, inputChunks, makeWebglPool, webglCapFor, webglPool, loadWebgl, dropWebgl, termKeyAction, osc52Decision, osc52Gesture, osc52PressArms, osc52Lines, osc52HintText, isBrokenMouseReport, isTerminalReply, resolveTermPath, classifyTermPath, hasSize, cellHeightOf, measureCellHeight, touchScrollStep, installTouchScroll, appOwnsMouse, emitWheel, installSwipe };
 }

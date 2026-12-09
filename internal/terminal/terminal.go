@@ -22,6 +22,14 @@ import (
 // this exact code and stops reconnecting; every other close still retries.
 const wsSuperseded = websocket.StatusCode(4001)
 
+// inputReadLimit is the largest WebSocket message the attach socket reads, in
+// bytes: coder/websocket's default, named here (#418). The server holds a whole
+// message in memory before it writes it to the PTY, so it stays bounded; a bigger
+// one closes the socket with 1009. The page sends input in pieces of at most
+// INPUT_CHUNK_BYTES (terminal-tab.js), which TestInputChunkFitsTheReadLimit keeps
+// at most half of this.
+const inputReadLimit = 32 * 1024
+
 type control struct {
 	Type string `json:"type"`
 	Rows uint16 `json:"rows"`
@@ -62,6 +70,7 @@ func (h *AttachHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer c.CloseNow()
+	c.SetReadLimit(inputReadLimit)
 
 	out, cancel, superseded := sess.Subscribe()
 	defer cancel()

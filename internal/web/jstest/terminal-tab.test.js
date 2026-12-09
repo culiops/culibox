@@ -1187,3 +1187,58 @@ test("a session with no link in its folder leaves cwdResolved empty", async () =
     assert.strictEqual(r.tab.cwdResolved, "");
   } finally { r.cleanup(); }
 });
+
+// #418: the server reads one WebSocket message of at most 32 KiB (terminal.go
+// inputReadLimit); a bigger one closes the socket (1009), the paste never reaches
+// the session and the pane reconnects as if the page reloaded. Input goes out in
+// pieces of at most INPUT_CHUNK_BYTES, in order, so the bytes the PTY gets are the
+// ones typed or pasted.
+const { inputChunks, INPUT_CHUNK_BYTES } = require("../static/terminal-tab.js");
+const joinBytes = (parts) => Buffer.concat(parts.map((p) => Buffer.from(p))).toString("utf8");
+const bigText = (n) => { let s = ""; for (let i = 0; s.length < n; i++) s += "dòng " + i + " Tiếng Việt có dấu ✓\r"; return s.slice(0, n); };
+
+test("a small input is one piece, unchanged (#418)", () => {
+  const b = new TextEncoder().encode("ls -la\r");
+  const parts = inputChunks(b);
+  assert.strictEqual(parts.length, 1);
+  assert.strictEqual(parts[0], b, "the fast path sends the encoded bytes as they are");
+});
+
+test("a 100 KiB input goes out in pieces under the limit whose bytes join to the original (#418)", () => {
+  const text = bigText(100 * 1024);
+  const b = new TextEncoder().encode(text);
+  const parts = inputChunks(b);
+  assert.ok(parts.length >= Math.ceil(b.length / INPUT_CHUNK_BYTES), String(parts.length));
+  for (const p of parts) assert.ok(p.length > 0 && p.length <= INPUT_CHUNK_BYTES, String(p.length));
+  assert.strictEqual(joinBytes(parts), text, "split mid-character is fine: the PTY gets the bytes in order");
+});
+
+test("the piece size leaves room under the server's 32 KiB message limit (#418)", () => {
+  assert.ok(INPUT_CHUNK_BYTES > 0 && INPUT_CHUNK_BYTES <= 16 * 1024, String(INPUT_CHUNK_BYTES));
+});
+
+function inputRig() {
+  const { TerminalTab } = require("../static/terminal-tab.js");
+  const sent = [];
+  global.WebSocket = { OPEN: 1 };
+  global.enc = new TextEncoder(); // app.js's, as in the browser
+  const tab = Object.create(TerminalTab.prototype);
+  tab.ws = { readyState: 1, send(m) { sent.push(m); } };
+  tab.replayingOld = () => false;
+  return { tab, sent, restore: () => { delete global.WebSocket; delete global.enc; } };
+}
+
+test("a 100 KiB paste typed into the terminal, sendText and sendKey all go out in pieces, in order (#418)", () => {
+  const text = bigText(100 * 1024);
+  const safe = text.replace(/\r/g, " "); // sendText refuses a newline; a paste carries them
+  for (const [name, call, want] of [["onInput", (t) => t.onInput(text), text], ["sendText", (t) => t.sendText(safe), safe], ["sendKey", (t) => t.sendKey(text), text]]) {
+    const r = inputRig();
+    try {
+      const ret = call(r.tab);
+      if (name !== "onInput") assert.strictEqual(ret, true, name);
+      assert.ok(r.sent.length > 1, name + " sent " + r.sent.length + " message(s)");
+      for (const m of r.sent) assert.ok(m.length <= INPUT_CHUNK_BYTES, name + ": " + m.length);
+      assert.strictEqual(joinBytes(r.sent), want, name);
+    } finally { r.restore(); }
+  }
+});
