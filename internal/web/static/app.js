@@ -6853,12 +6853,8 @@ async function spawnSession(req, opts) {
   if (opts.toast !== false) {
     // Report the directory the SERVER chose, not the one requested.
     const where = s.cwd || req.cwd;
-    // What the box left out is on the session's Access tab (#424). A toast has one link and showToast lets Undo win over it, so this
-    // one is carried for the day the toast has no Undo; the phone has no toast links (its sheet shows the same row).
-    const dropsLink = toastDropsSuffix(s.bundle_drops) !== "" && !mobileActive(window.innerWidth)
-      ? { label: "Access", run: () => openSafetyHome("mcp", { sid: s.id }) } : undefined;
     showToast((mobileActive(window.innerWidth) ? "Spawned" : "Started") + ' "' + (s.name || s.id) + '" in ' + (where ? shortPath(where) : "the default dir") + toastDropsSuffix(s.bundle_drops) + toastCloneSuffix(s) + toastReturnSuffix(s) + toastHostReturnSuffix(s) + toastKeptSuffix(s),
-      { undo: () => killSession(s.id), warn: cloneLevel(s.clone) === "warn", link: dropsLink });
+      { undo: () => killSession(s.id), warn: cloneLevel(s.clone) === "warn" });
     markHostNotHomeSeen(s.host_return);
   }
   return s;

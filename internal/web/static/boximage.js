@@ -81,6 +81,7 @@ function biWantRows(r) {
 // A dismissal does not count: the link brings a dismissed banner back.
 function biBannerAction(r) {
   const model = typeof imageBannerModel === "function" ? imageBannerModel : require("./imagebanner.js").imageBannerModel;
+  // imageBannerModel(report, job, dismissedWant, closedJobId, lost): no job, nothing dismissed or closed, contact not lost.
   const m = model(r, null, null, null, false);
   return !!m && m.kind === "update" && m.explicit !== true;
 }

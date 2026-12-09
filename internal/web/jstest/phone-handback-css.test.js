@@ -199,7 +199,7 @@ test("specificity helper: counts ids, classes and elements", () => {
 test("every rule that restyles a kit button as an inline link is heavier than the kit's .btn (0,1,0), in the file's own cascade position", () => {
   const app = stripComments(read("app.css"));
   const places = [
-    [app, ".btn.vm-share-link"], [app, "#runtime-warn .btn.vm-share-link"], [app, ".kv .btn.kv-home"], [app, "#pf-nothome .pf-flagged"],
+    [app, ".btn.vm-share-link"], [app, "#runtime-warn .btn.vm-share-link"], [app, ".kv .v .btn.kv-home"], [app, "#pf-nothome .pf-flagged"],
     [desk, ".ac-kvs .ac-nh"], [desk, "#sessions .drow .sub.nh-line"], [phone, "#sessions .drow .sub.nh-line"],
     [desk, "#page-host > #settings-modal.as-page #pfv .pfv-came-host .safety-home"],
     [desk, "#page-host > #settings-modal.as-page #pfv .pfv-id .pfv-merge-home"],

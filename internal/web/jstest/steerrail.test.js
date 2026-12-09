@@ -391,6 +391,17 @@ test("dropsRow: each coded mcp line reads as mcpLineText does, and the row carri
   assert.strictEqual(row.wrap, true);
 });
 
+test("dropsRow: a host the session's project lists since it began reads allowed now, as on the Access tab (#424)", () => {
+  const coded = { kind: "mcp", name: "kb", reason: "r", host: "mcp.example-kb.com", code: "not_allowed" };
+  const keep = globalThis.profiles;
+  globalThis.profiles = [{ name: "other", egress_allow: [] }, { name: "work", egress_allow: ["*.example-kb.com"] }];
+  try {
+    assert.strictEqual(dropsRow({ id: "s1", agent: "work", bundle_drops: [coded] }).v, "kb \u2014 mcp.example-kb.com is allowed now; back in the next session");
+    assert.strictEqual(dropsRow({ id: "s1", agent: "other", bundle_drops: [coded] }).v, "kb \u2014 mcp.example-kb.com is not allowed");
+    assert.strictEqual(dropsRow({ id: "s1", agent: "gone", bundle_drops: [coded] }).v, "kb \u2014 mcp.example-kb.com is not allowed", "a deleted project");
+  } finally { if (keep === undefined) delete globalThis.profiles; else globalThis.profiles = keep; }
+});
+
 test("dropsRow: drops that are not coded mcp lines keep today's row and get no link (#424)", () => {
   const s = { id: "s1", bundle_drops: [drop("settings", "hooks", "r1"), drop("mcp", "stdio", "command x does not exist inside the box image"), drop("skill", "a", "r2")] };
   assert.deepStrictEqual(dropsRow(s), { k: "left out", v: "hooks \u2014 r1; stdio \u2014 command x does not exist inside the box image; a \u2014 r2", wrap: true });
@@ -399,7 +410,7 @@ test("dropsRow: drops that are not coded mcp lines keep today's row and get no l
   assert.strictEqual(dropsRow({ id: "s1", bundle_drops: [coded, drop("skill", "a", "r2")] }).home.ctx.sid, "s1");
 });
 
-test("kvRow with a home: the row ends with the safety-home button for that state; a host name with markup stays text (#424)", () => {
+test("kvRow with a home: the value ends with the safety-home button for that state; a host name with markup stays text (#424)", () => {
   const { Node, Text } = require("./fakedom.js");
   const doc = {};
   doc.createElement = (t) => new Node(t, doc);
@@ -410,8 +421,8 @@ test("kvRow with a home: the row ends with the safety-home button for that state
     const evil = "<img src=x onerror=1>";
     const row = dropsRow({ id: "s9", bundle_drops: [{ kind: "mcp", name: "'" + evil + "'", reason: "r", host: evil, code: "not_allowed" }] });
     const el = kvRow(row.k, row.v, row.wrap, row.chip, row.title, row.doc, row.home);
-    assert.strictEqual(el.children.length, 3, "key, value, link");
-    const link = el.children[2];
+    assert.strictEqual(el.children.length, 2, "key and value: the link is inside the value, so the row keeps label beside value");
+    const link = el.children[1].children[el.children[1].children.length - 1];
     assert.strictEqual(link.tag, "button");
     assert.strictEqual(link.textContent, "Open Access");
     assert.ok(link.className.split(/\s+/).includes("safety-home"));
