@@ -2162,9 +2162,15 @@ function sessionWorkHome(s) {
 }
 
 // toastReturnSuffix: the spawn toast's tail for the return that ran before the
-// spawn. "" when it has nothing to say.
+// spawn. "" when it has nothing to say. A not-home set already announced stays out of it (#424), and one it announces is
+// marked seen, so the profile load and the next return stay silent for that set.
 function toastReturnSuffix(s) {
-  const t = returnToastText(s.agent, s.clone && s.clone.return);
+  const ret = s.clone && s.clone.return;
+  const stored = notHomeSeenRead();
+  const t = returnToastText(s.agent, ret, false, new Set(stored || []));
+  const sig = ret && !ret.skipped && ret.trigger !== "idle" && notHomeCount({ branches: ret.not_home }) > 0 ? notHomeSig(s.agent, { branches: ret.not_home }) : "";
+  // With no stored list there is nothing to add to: the next load seeds it whole.
+  if (sig && stored && !stored.includes(sig)) notHomeSeenWrite(stored.concat(sig));
   return t ? " \u00b7 " + t : "";
 }
 
@@ -2172,7 +2178,7 @@ function toastReturnSuffix(s) {
 // clones of this folder's repo said before the session started (profile names
 // are text in the toast, never markup). "" when it has nothing to say.
 function toastHostReturnSuffix(s) {
-  const t = hostReturnToast(s.host_return);
+  const t = hostReturnToast(s.host_return, new Set(notHomeSeenRead() || []));
   return t ? " \u00b7 " + t : "";
 }
 
@@ -2196,7 +2202,7 @@ function sessionNotHomeLine(s) {
 function markHostNotHomeSeen(hostReturn) {
   const sigs = notHomeHostSigs(hostReturn);
   const stored = sigs.length ? notHomeSeenRead() : null;
-  if (stored) notHomeSeenWrite(stored.concat(sigs));
+  if (stored) notHomeSeenWrite(stored.concat(sigs.filter((x) => !stored.includes(x))));
 }
 
 // What the last sessions poll showed, for returnNews: seen is null until the
@@ -2206,13 +2212,16 @@ let returnsSeen = null;
 let returnsCloneIds = [];
 // noteReturns: the sessions poll's return handling, a thin caller of returnNews.
 function noteReturns(sessions) {
-  const n = returnNews(returnsSeen, returnsCloneIds, sessions);
+  const n = returnNews(returnsSeen, returnsCloneIds, sessions, new Set(notHomeSeenRead() || []));
   returnsSeen = n.seen;
   returnsCloneIds = n.cloneIds;
   n.toasts.forEach((t, i) => {
     const ids = n.links[i] || [];
+    const nh = n.nhLinks[i] || "";
     // Files flagged for review (#346): the toast opens the review; the pending list is read again for the sidebar entry.
+    // One link per toast: the review wins. A toast that carries a not-home count opens the project's Branches (#424).
     if (ids.length) handbackToast(t, ids);
+    else if (nh) showToast(t, { link: { label: "Open", run: () => openSafetyHome("nothome", { profile: nh }) } });
     else showToast(t);
   });
   if (n.links.some((l) => l.length)) handbackRefresh();
@@ -2261,7 +2270,14 @@ function notHomeToasts() {
   const seen = notHomeSeenRead();
   const news = notHomeNews(seen || [], profiles);
   // First load with nothing stored (or no storage) only records what is there.
-  if (seen !== null) for (const t of news.toasts) showToast(t);
+  // The toast's link opens that project's Branches row (#424).
+  if (seen !== null) {
+    news.toasts.forEach((t, i) => {
+      const profile = news.profiles[i] || "";
+      if (profile) showToast(t, { link: { label: "Open", run: () => openSafetyHome("nothome", { profile }) } });
+      else showToast(t);
+    });
+  }
   notHomeSeenWrite(news.seen);
 }
 

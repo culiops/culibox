@@ -355,6 +355,89 @@ test("noteReturns: a flagged return toasts with a link; the others are plain toa
   ]);
 });
 
+// #424: a toast that carries a not-home count opens the project's Branches; the flagged Review link wins; the stored set is passed in.
+test("noteReturns: a not-home toast links Open to the project's Branches; flagged wins; the stored set is passed to returnNews", () => {
+  const src = fs.readFileSync(path.join(STATIC, "app.js"), "utf8");
+  const m = /function noteReturns\(sessions\) \{[\s\S]*?\n\}\n/.exec(src);
+  const wh = require("../static/workhome.js");
+  const nh = [{ branch: "a", reason: "not-ff" }];
+  const run = (stored, sessions) => {
+    const calls = [];
+    const ctx = vm.createContext(Object.assign({}, wh, {
+      returnsSeen: [], returnsCloneIds: [],
+      showToast: (t, o) => calls.push(["toast", t, o]),
+      handbackToast: (t, ids) => calls.push(["link", t, ids]),
+      handbackOnSessions: () => false, handbackRefresh: () => {},
+      notHomeSeenRead: () => stored, notHomeSeenWrite: () => {}, refreshProfilesQuiet: () => {},
+      openSafetyHome: async (st, c) => { calls.push(["home", st, c]); return true; },
+    }));
+    new vm.Script(m[0] + "\nglobalThis.noteReturns = noteReturns;").runInContext(ctx);
+    ctx.noteReturns(sessions);
+    return { calls, ctx };
+  };
+  const ses = (more) => [{ id: "s1", agent: "p", clone_of: "/r", return: Object.assign({ trigger: "exit", at: "t1", home: [], not_home: nh }, more) }];
+  const a = run(null, ses());
+  assert.strictEqual(a.calls[0][1], "p: 1 branch not home");
+  assert.strictEqual(a.calls[0][2].link.label, "Open");
+  a.calls[0][2].link.run();
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(a.calls[1])), ["home", "nothome", { profile: "p" }]);
+  // The stored set is passed in: the same set is silent, a changed one speaks.
+  const sig = wh.notHomeSig("p", { branches: nh });
+  assert.deepStrictEqual(run([sig], ses()).calls, []);
+  assert.strictEqual(run([sig], ses({ not_home: [{ branch: "a", reason: "off" }] })).calls.length, 1);
+  // Flagged files: the Review link wins, no second link.
+  const f = run(null, ses({ flagged: [{ id: "h1", count: 1 }] }));
+  assert.strictEqual(f.calls[0][0], "link");
+  assert.strictEqual(f.calls.filter((c) => c[0] === "toast").length, 0);
+  // A return with nothing not home stays a plain toast.
+  const plain = run(null, ses({ not_home: [], home: ["x"] }));
+  assert.strictEqual(plain.calls[0][2], undefined);
+});
+
+test("the spawn toast's return suffix leaves out an announced set and marks the one it announces", () => {
+  const src = fs.readFileSync(path.join(STATIC, "app.js"), "utf8");
+  const m = /function toastReturnSuffix\(s\) \{[\s\S]*?\n\}\n/.exec(src);
+  assert.ok(m, "toastReturnSuffix found");
+  const wh = require("../static/workhome.js");
+  const nh = [{ branch: "a", reason: "not-ff" }];
+  const run = (stored, ret) => {
+    const writes = [];
+    const ctx = vm.createContext(Object.assign({}, wh, { notHomeSeenRead: () => stored, notHomeSeenWrite: (l) => writes.push(l) }));
+    new vm.Script(m[0] + "\nglobalThis.f = toastReturnSuffix;").runInContext(ctx);
+    return { text: ctx.f({ agent: "p", clone: { return: ret } }), writes: JSON.parse(JSON.stringify(writes)) };
+  };
+  const ret = { trigger: "host", home: ["b"], not_home: nh };
+  const sig = wh.notHomeSig("p", { branches: nh });
+  const first = run(["x@"], ret);
+  assert.strictEqual(first.text, " \u00b7 p: b came home \u00b7 1 branch not home");
+  assert.deepStrictEqual(first.writes, [["x@", sig]]);
+  const again = run(["x@", sig], ret);
+  assert.strictEqual(again.text, " \u00b7 p: b came home");
+  assert.deepStrictEqual(again.writes, []);
+  assert.deepStrictEqual(run(null, ret).writes, [], "no stored list: the next load seeds it whole");
+  assert.deepStrictEqual(run(["x@"], { trigger: "idle", home: [], not_home: nh }).writes, [], "an idle return marks nothing");
+});
+
+test("notHomeToasts: each profile-load toast gets the same Open link; a refusal-only toast has none", () => {
+  const src = fs.readFileSync(path.join(STATIC, "app.js"), "utf8");
+  const m = /function notHomeToasts\(\) \{[\s\S]*?\n\}\n/.exec(src);
+  assert.ok(m, "notHomeToasts found");
+  const wh = require("../static/workhome.js");
+  const calls = [];
+  const ctx = vm.createContext(Object.assign({}, wh, {
+    profiles: [{ name: "p", not_home: { branches: [{ branch: "a", reason: "off" }] } }],
+    notHomeSeenRead: () => [], notHomeSeenWrite: () => {},
+    showToast: (t, o) => calls.push([t, o]),
+    openSafetyHome: async (st, c) => { calls.push(["home", st, c]); return true; },
+  }));
+  new vm.Script(m[0] + "\nglobalThis.notHomeToasts = notHomeToasts;").runInContext(ctx);
+  ctx.notHomeToasts();
+  assert.strictEqual(calls[0][0], "p: 1 branch not home");
+  assert.strictEqual(calls[0][1].link.label, "Open");
+  calls[0][1].link.run();
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(calls[1])), ["home", "nothome", { profile: "p" }]);
+});
+
 // Item 12: the profile badge counts flags from an in-place scan too, so a new in-place note refreshes the profiles.
 test("noteReturns refreshes the profiles quietly when handbackOnSessions reports a new in-place note", () => {
   const src = fs.readFileSync(path.join(STATIC, "app.js"), "utf8");

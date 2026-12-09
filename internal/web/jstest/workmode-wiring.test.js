@@ -196,7 +196,7 @@ test("a session with no profile gets no work-home suffix; the spawn line and the
   assert.match(body(app, "sessionNotHomeLine"), /sessionNotHome\(s, profiles\.find/);
   assert.match(app, /toastHostReturnSuffix\(s\)(?: \+ toastKeptSuffix\(s\))?,\s*\{ undo[^\n]*\n\s*markHostNotHomeSeen\(s\.host_return\)/, "the Host toast marks what it announced as seen");
   assert.match(app, /toastReturnSuffix\(s\) \+ toastHostReturnSuffix\(s\)/, "the spawn toast appends the Host return");
-  assert.match(body(app, "toastHostReturnSuffix"), /hostReturnToast\(s\.host_return\)/);
+  assert.match(body(app, "toastHostReturnSuffix"), /hostReturnToast\(s\.host_return, new Set\(notHomeSeenRead\(\) \|\| \[\]\)\)/, "the Host toast leaves out the sets already announced (#424)");
   const sp = fs.readFileSync(path.join(STATIC, "spawnpanel.js"), "utf8");
   assert.match(body(sp, "syncSpawnCopyLine"), /workHomeSuffix\(p, !!\(p\.clone_of && p\.github_write\)\)/);
   assert.match(body(sp, "renderSpawnPlist"), /sp-nothome/);

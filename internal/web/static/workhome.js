@@ -300,8 +300,9 @@ function mergeLastLine(m, fmt) {
 // flagged: not-home state lives on the profile and the sidebar, so a turn that
 // changes nothing never repeats it. A host return (before a Host spawn) adds
 // the files not committed. A merge result (#370) adds its part: the merge, or the refusal, which a caller that has
-// announced it already leaves out (quietMerge).
-function returnToastText(profile, sum, quietMerge) {
+// announced it already leaves out (quietMerge). nhKnown (#424): a Set of the not-home sigs already announced; a set in it is
+// left out of the line (the profile's Branches row is its home), so one set is announced once and a changed set again.
+function returnToastText(profile, sum, quietMerge, nhKnown) {
   if (!sum) return "";
   if (sum.skipped) {
     if (sum.trigger !== "host") return "";
@@ -312,7 +313,9 @@ function returnToastText(profile, sum, quietMerge) {
   const parts = [];
   if (home.length) parts.push(home.join(", ") + " came home");
   const idle = sum.trigger === "idle";
-  if (notHome.length && !idle) parts.push(notHome.length === 1 ? "1 branch not home" : notHome.length + " branches not home");
+  if (notHome.length && !idle && !(nhKnown && nhKnown.has(notHomeSig(profile, { branches: notHome })))) {
+    parts.push(notHomeLabel({ branches: notHome }));
+  }
   if (sum.trigger === "host") {
     const unc = uncommittedLabel(sum.uncommitted, sum.uncommitted_cut);
     if (unc) parts.push(unc);
@@ -334,9 +337,9 @@ function returnToastText(profile, sum, quietMerge) {
 // hostReturnToast: what bringing home the clones of a Host session's repo said,
 // one part per clone that has something to say, "" when none does. Each summary
 // carries its own profile name.
-function hostReturnToast(list) {
+function hostReturnToast(list, nhKnown) {
   if (!Array.isArray(list)) return "";
-  return list.map((sum) => returnToastText(sum && sum.profile, sum)).filter(Boolean).join(" \u00b7 ");
+  return list.map((sum) => returnToastText(sum && sum.profile, sum, false, nhKnown)).filter(Boolean).join(" \u00b7 ");
 }
 
 // returnSig: the dedupe key for one session's last return.
@@ -388,19 +391,22 @@ function sessionNotHome(s, profile) {
 }
 
 // notHomeNews: a toast for each profile whose last return left branches behind
-// and whose sig is not in seen. seen comes back pruned to the profiles that are
+// and whose sig is not in seen (profiles runs in step with toasts: the profile name when the toast carries the
+// not-home count, else ""). seen comes back pruned to the profiles that are
 // still not home, so it cannot grow without bound; the input is not changed.
 function notHomeNews(seen, profiles) {
   const known = new Set(Array.isArray(seen) ? seen : []);
   const toasts = [];
+  const profs = [];
   const next = [];
   for (const p of Array.isArray(profiles) ? profiles : []) {
     if (!p) continue;
     const parts = [];
+    let carries = false;
     if (notHomeCount(p.not_home) > 0) {
       const sig = notHomeSig(p.name, p.not_home);
       next.push(sig);
-      if (!known.has(sig)) parts.push(notHomeLabel(p.not_home));
+      if (!known.has(sig)) { parts.push(notHomeLabel(p.not_home)); carries = true; }
     }
     // A refused merge (#370) is news once per (tip, reason), with or without branches left behind.
     const m = p.not_home && p.not_home.merge;
@@ -409,9 +415,12 @@ function notHomeNews(seen, profiles) {
       next.push(sig);
       if (!known.has(sig)) parts.push(mergeToastPart(m));
     }
-    if (parts.length) toasts.push(p.name + ": " + parts.join(" \u00b7 "));
+    if (parts.length) {
+      toasts.push(p.name + ": " + parts.join(" \u00b7 "));
+      profs.push(carries ? p.name : ""); // the profile whose Branches row the toast's link opens (#424)
+    }
   }
-  return { toasts, seen: next };
+  return { toasts, profiles: profs, seen: next };
 }
 
 // returnNews: what one sessions poll means for returns. seen is the array of
@@ -420,11 +429,12 @@ function notHomeNews(seen, profiles) {
 // toasts to show, the PROFILE sigs (notHomeSig of the return's not-home set; none
 // for an idle return, whose toast omits not-home) to mark seen for
 // notHomeNews so the same return is not announced twice, the next seen/cloneIds
-// to keep (links runs in step with toasts: the hand-back record ids each one opens, often none),
+// to keep (links runs in step with toasts: the hand-back record ids each one opens, often none; nhLinks too: the profile
+// whose not-home count the toast carries, else ""; nhKnown is the Set of not-home sigs already announced, #424),
 // and whether the profile list needs a refresh: a new return landed or
 // a clone session left the list (a kill). seen is pruned to the sessions still
 // listed, so it cannot grow. Inputs are not changed.
-function returnNews(seen, cloneIds, sessions) {
+function returnNews(seen, cloneIds, sessions, nhKnown) {
   const list = Array.isArray(sessions) ? sessions : [];
   const nextClones = list.filter((s) => s && s.clone_of).map((s) => s.id);
   const nextSeen = list.filter((s) => s && s.return).map((s) => returnSig(s.id, s.return.at));
@@ -432,10 +442,12 @@ function returnNews(seen, cloneIds, sessions) {
   // return sigs (and goes with the session), so the same refusal on the next return is silent.
   const refusals = list.filter((s) => s && s.return && mergeRefused(s.return.merge)).map((s) => mergeSig(s.agent, s.return.merge));
   for (const sig of refusals) if (!nextSeen.includes(sig)) nextSeen.push(sig);
-  if (!Array.isArray(seen)) return { toasts: [], links: [], sigs: [], seen: nextSeen, cloneIds: nextClones, refetch: false };
+  if (!Array.isArray(seen)) return { toasts: [], links: [], nhLinks: [], sigs: [], seen: nextSeen, cloneIds: nextClones, refetch: false };
   const known = new Set(seen);
+  const nhSeen = new Set(nhKnown || []);
   const toasts = [];
   const links = [];
+  const nhLinks = [];
   const sigs = [];
   let fresh = false;
   for (const s of list) {
@@ -443,14 +455,18 @@ function returnNews(seen, cloneIds, sessions) {
     fresh = true;
     const refused = mergeRefused(s.return.merge);
     const msig = refused ? mergeSig(s.agent, s.return.merge) : "";
-    const text = returnToastText(s.agent, s.return, refused && known.has(msig));
+    const text = returnToastText(s.agent, s.return, refused && known.has(msig), nhSeen);
+    const nhSig = notHomeSig(s.agent, { branches: s.return.not_home });
+    const nhNew = !s.return.skipped && s.return.trigger !== "idle" && notHomeCount({ branches: s.return.not_home }) > 0 && !nhSeen.has(nhSig);
     if (text) {
       toasts.push(text);
       links.push(workHomeHb("handbackNoteIds")(s.return.flagged)); // the records the toast opens, if any
+      nhLinks.push(nhNew ? s.agent : ""); // the profile whose Branches row the toast opens, if it carries the count
     }
+    if (nhNew) nhSeen.add(nhSig); // two sessions of one profile with one set in one poll: one toast
     // An idle toast omits not-home, so it must not mark the set seen: the next
     // profile poll announces a set first found by an idle return, once.
-    if (s.return.trigger !== "idle") sigs.push(notHomeSig(s.agent, { branches: s.return.not_home }));
+    if (s.return.trigger !== "idle") sigs.push(nhSig);
     // The merge refusal is in the toast on every trigger, so the profile load must find it seen.
     if (refused) {
       sigs.push(msig);
@@ -459,7 +475,7 @@ function returnNews(seen, cloneIds, sessions) {
   }
   const now = new Set(nextClones);
   const left = (Array.isArray(cloneIds) ? cloneIds : []).some((id) => !now.has(id));
-  return { toasts, links, sigs, seen: nextSeen, cloneIds: nextClones, refetch: fresh || left };
+  return { toasts, links, nhLinks, sigs, seen: nextSeen, cloneIds: nextClones, refetch: fresh || left };
 }
 
 if (typeof module !== "undefined" && module.exports) {

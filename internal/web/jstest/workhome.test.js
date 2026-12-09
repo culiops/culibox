@@ -144,15 +144,15 @@ test("sig: name at at", () => {
 test("news: one toast for a new sig, none for the same sig again", () => {
   const profiles = [{ name: "p", not_home: { at: "A", branches: [{ branch: "feat", reason: "off" }] } }];
   const first = notHomeNews([], profiles);
-  assert.deepStrictEqual(first, { toasts: ["p: 1 branch not home"], seen: ["p@feat:off"] });
+  assert.deepStrictEqual(first, { toasts: ["p: 1 branch not home"], profiles: ["p"], seen: ["p@feat:off"] });
   const again = notHomeNews(first.seen, profiles);
-  assert.deepStrictEqual(again, { toasts: [], seen: ["p@feat:off"] });
+  assert.deepStrictEqual(again, { toasts: [], profiles: [], seen: ["p@feat:off"] });
 });
 
 test("news: a different not-home set toasts again", () => {
   const seen = ["p@feat:off"];
   const profiles = [{ name: "p", not_home: { at: "B", branches: [{ branch: "a", reason: "off" }, { branch: "b", reason: "not-ff" }] } }];
-  assert.deepStrictEqual(notHomeNews(seen, profiles), { toasts: ["p: 2 branches not home"], seen: ["p@a:off,b:not-ff"] });
+  assert.deepStrictEqual(notHomeNews(seen, profiles), { toasts: ["p: 2 branches not home"], profiles: ["p"], seen: ["p@a:off,b:not-ff"] });
 });
 
 test("notHomeSig: a missing branch or reason is empty, never the word undefined", () => {
@@ -166,7 +166,7 @@ test("news: no toast for a profile with no branches, even with an error", () => 
     { name: "b", not_home: { at: "A", branches: [], error: "could not check" } },
     { name: "c" },
   ];
-  assert.deepStrictEqual(notHomeNews([], profiles), { toasts: [], seen: [] });
+  assert.deepStrictEqual(notHomeNews([], profiles), { toasts: [], profiles: [], seen: [] });
 });
 
 test("news: seen is pruned to the sigs still not home, and the input is not mutated", () => {
@@ -175,7 +175,7 @@ test("news: seen is pruned to the sigs still not home, and the input is not muta
     { name: "p", not_home: { at: "A", branches: [{ branch: "feat", reason: "off" }] } },
     { name: "q", not_home: { at: "C", branches: [{ branch: "x", reason: "off" }] } },
   ];
-  assert.deepStrictEqual(notHomeNews(seen, profiles), { toasts: ["q: 1 branch not home"], seen: ["p@feat:off", "q@x:off"] });
+  assert.deepStrictEqual(notHomeNews(seen, profiles), { toasts: ["q: 1 branch not home"], profiles: ["q"], seen: ["p@feat:off", "q@x:off"] });
   assert.deepStrictEqual(seen, ["gone@x:off", "p@feat:off"]);
 });
 
@@ -504,7 +504,7 @@ test("merge refusal from the profile load: once per (to, reason), also with noth
   assert.deepStrictEqual(moved.seen, ["p|c2|dirty"], "pruned to the current one");
   // A merged state, or none, announces nothing and prunes.
   const ok = notHomeNews(moved.seen, [{ name: "p", not_home: { at: "D", merge: MG({ merged: true, commits: 1, files: 1 }) } }]);
-  assert.deepStrictEqual(ok, { toasts: [], seen: [] });
+  assert.deepStrictEqual(ok, { toasts: [], profiles: [], seen: [] });
 });
 
 test("the session toast and the profile load do not both announce one refusal", () => {
@@ -656,4 +656,75 @@ test("notHomeOverwriteAsk: names every branch it would overwrite, says where the
   assert.strictEqual(w.notHomeOverwriteAsk(["a", "b", "c"]).body, "box/a, box/b and box/c on the host have commits the box's branches lack.");
   // Branch names are box-written text: the opts carry them as plain strings (askDialog sets textContent).
   assert.ok(w.notHomeOverwriteAsk(["<img src=x>"]).body.startsWith("box/<img src=x> on the host"));
+});
+
+// --- A not-home set is announced once (#424) ---------------------------------------------------------
+
+test("returnToastText leaves out a not-home set already announced", () => {
+  const nhKnown = new Set([notHomeSig("p", { branches: [{ branch: "a", reason: "not-ff" }] })]);
+  const sum = { trigger: "exit", home: ["b"], not_home: [{ branch: "a", reason: "not-ff" }] };
+  assert.strictEqual(returnToastText("p", sum, false, nhKnown), "p: b came home");
+  assert.strictEqual(returnToastText("p", { trigger: "exit", home: [], not_home: sum.not_home }, false, nhKnown), "");
+});
+
+test("returnToastText announces a changed set", () => {
+  const nhKnown = new Set([notHomeSig("p", { branches: [{ branch: "a", reason: "not-ff" }] })]);
+  const t = returnToastText("p", { trigger: "exit", home: ["b"], not_home: [{ branch: "a", reason: "refused" }] }, false, nhKnown);
+  assert.ok(t.includes("1 branch not home"), t);
+  const two = returnToastText("p", { trigger: "exit", home: [], not_home: [{ branch: "a", reason: "not-ff" }, { branch: "c", reason: "off" }] }, false, nhKnown);
+  assert.strictEqual(two, "p: 2 branches not home");
+});
+
+test("returnNews marks and links", () => {
+  const nh = [{ branch: "a", reason: "not-ff" }];
+  const first = returnNews(null, [], [{ id: "s1", agent: "p", clone_of: "/r" }, { id: "s2", agent: "q", clone_of: "/r" }]);
+  const list = [
+    { id: "s1", agent: "p", clone_of: "/r", return: { trigger: "exit", at: "t1", home: [], not_home: nh } },
+    { id: "s2", agent: "q", clone_of: "/r", return: { trigger: "idle", at: "t2", home: ["x"], not_home: nh } },
+  ];
+  const n = returnNews(first.seen, first.cloneIds, list);
+  assert.deepStrictEqual(n.toasts, ["p: 1 branch not home", "q: x came home"]);
+  assert.deepStrictEqual(n.sigs, [notHomeSig("p", { branches: nh })], "an idle return marks nothing");
+  assert.deepStrictEqual(n.nhLinks, ["p", ""]);
+});
+
+test("returnNews: a set already known is silent, links nothing; a flagged-only toast has no not-home link", () => {
+  const nh = [{ branch: "a", reason: "not-ff" }];
+  const first = returnNews(null, [], [{ id: "s1", agent: "p", clone_of: "/r" }]);
+  const list = [{ id: "s1", agent: "p", clone_of: "/r", return: { trigger: "exit", at: "t1", home: ["b"], not_home: nh } }];
+  const known = new Set([notHomeSig("p", { branches: nh })]);
+  const n = returnNews(first.seen, first.cloneIds, list, known);
+  assert.deepStrictEqual(n.toasts, ["p: b came home"]);
+  assert.deepStrictEqual(n.nhLinks, [""]);
+  assert.strictEqual(known.size, 1, "the caller's set is not changed");
+});
+
+test("returnNews: two sessions of one profile with the same set announce it once", () => {
+  const nh = [{ branch: "a", reason: "not-ff" }];
+  const first = returnNews(null, [], []);
+  const list = [
+    { id: "s1", agent: "p", clone_of: "/r", return: { trigger: "exit", at: "t1", home: [], not_home: nh } },
+    { id: "s2", agent: "p", clone_of: "/r", return: { trigger: "exit", at: "t2", home: ["z"], not_home: nh } },
+  ];
+  const n = returnNews(first.seen, first.cloneIds, list);
+  assert.deepStrictEqual(n.toasts, ["p: 1 branch not home", "p: z came home"]);
+  assert.deepStrictEqual(n.nhLinks, ["p", ""]);
+});
+
+test("hostReturnToast passes the known set", () => {
+  const nh = [{ branch: "a", reason: "not-ff" }];
+  const sum = { trigger: "host", profile: "p", home: ["box/x"], not_home: nh };
+  assert.strictEqual(hostReturnToast([sum]), "p: box/x came home · 1 branch not home");
+  const known = new Set([notHomeSig("p", { branches: nh })]);
+  assert.strictEqual(hostReturnToast([sum], known), "p: box/x came home");
+});
+
+test("notHomeNews: profiles runs in step with toasts, naming the profile whose toast carries a not-home count", () => {
+  const nh = { branches: [{ branch: "a", reason: "not-ff" }] };
+  const n = notHomeNews([], [{ name: "p", not_home: nh }, { name: "q", not_home: { branches: [], merge: { merged: false, reason: "dirty", branch: "main", tip: "t" } } }]);
+  assert.strictEqual(n.profiles.length, n.toasts.length);
+  assert.deepStrictEqual(n.profiles, ["p", ""], "a refusal-only toast has no not-home count to open");
+  const seenAll = notHomeNews([notHomeSig("p", nh)], [{ name: "p", not_home: nh }]);
+  assert.deepStrictEqual(seenAll.toasts, []);
+  assert.deepStrictEqual(seenAll.profiles, []);
 });
