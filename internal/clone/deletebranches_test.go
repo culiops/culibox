@@ -128,7 +128,15 @@ func TestDeleteMergedBeforeErrorDeletesNothing(t *testing.T) {
 	if !refExists(t, of, "refs/heads/box/m") {
 		t.Fatal("deleted although before failed")
 	}
-	if n := len(callsWith(g, "update-ref")); n != 0 {
+	// The -c core.commitGraph=false of deleteHardened sits before the subcommand,
+	// so the call is found by its word, not by its position.
+	n := 0
+	for _, c := range g.calls {
+		if slices.Contains(c.args, "update-ref") {
+			n++
+		}
+	}
+	if n != 0 {
 		t.Fatalf("update-ref ran %d times", n)
 	}
 }
