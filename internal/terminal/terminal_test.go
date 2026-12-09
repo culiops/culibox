@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -201,12 +202,50 @@ func wsURL(httpURL, path string) string {
 type winchBuilder struct{}
 
 func (winchBuilder) Build(launcher.SpawnSpec) ([]string, []string, error) {
-	return []string{"sh", "-c", `trap 'echo "size=$(stty size)"' WINCH; echo ready; while :; do sleep 0.05; done`}, nil, nil
+	return []string{"sh", "-c", `trap 'echo "size=$(stty size)"' WINCH; echo ready; while :; do sleep 0.02; done`}, nil, nil
+}
+
+// outputLog keeps everything a socket sends, so a test can look for one string
+// after another without losing bytes that came in the same frame.
+type outputLog struct {
+	mu  sync.Mutex
+	buf strings.Builder
+}
+
+func (o *outputLog) drain(ctx context.Context, c *websocket.Conn) {
+	for {
+		typ, data, err := c.Read(ctx)
+		if err != nil {
+			return
+		}
+		if typ == websocket.MessageBinary {
+			o.mu.Lock()
+			o.buf.Write(data)
+			o.mu.Unlock()
+		}
+	}
+}
+
+// waitFor returns the end of the first want at or after from, or -1 after d.
+func (o *outputLog) waitFor(from int, want string, d time.Duration) int {
+	for end := time.Now().Add(d); time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
+		o.mu.Lock()
+		s := o.buf.String()
+		o.mu.Unlock()
+		if from <= len(s) {
+			if i := strings.Index(s[from:], want); i >= 0 {
+				return from + i + len(want)
+			}
+		}
+	}
+	return -1
 }
 
 // #416: a "redraw" control frame gives the agent the one-column-narrower hold
 // and then its size back, as the first resize on a socket does, so a TUI that
-// skipped its repaint after a resize paints the grid again.
+// skipped its repaint after a resize paints the grid again. The shell sees the
+// narrow size only if its trap runs inside the 100 ms hold, so a loaded machine
+// gets a few tries.
 func TestAttachHandler_RedrawFrameNudgesTheAgent(t *testing.T) {
 	m := session.NewManager(winchBuilder{}, nil, 1<<16, time.Minute)
 	sess, err := m.Spawn(launcher.SpawnSpec{Agent: "sh"})
@@ -216,37 +255,46 @@ func TestAttachHandler_RedrawFrameNudgesTheAgent(t *testing.T) {
 	defer m.Kill(sess.ID)
 	ts := httptest.NewServer(NewAttachHandler(m.Get))
 	defer ts.Close()
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	ws, _, err := websocket.Dial(ctx, wsURL(ts.URL, "/ws/"+sess.ID), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer ws.CloseNow()
-	if _, err := readUntil(ctx, ws, "ready"); err != nil {
-		t.Fatal(err)
-	}
+	var out outputLog
+	go out.drain(ctx, ws)
 	write := func(s string) {
 		t.Helper()
 		if err := ws.Write(ctx, websocket.MessageText, []byte(s)); err != nil {
 			t.Fatal(err)
 		}
 	}
+	at := out.waitFor(0, "ready", 5*time.Second)
+	if at < 0 {
+		t.Fatal("the shell never started")
+	}
 	write(`{"type":"resize","rows":30,"cols":100}`) // the first: the attach nudge
-	if _, err := readUntil(ctx, ws, "size=30 100"); err != nil {
-		t.Fatal(err)
+	if at = out.waitFor(at, "size=30 100", 5*time.Second); at < 0 {
+		t.Fatal("the first size never reached the shell")
 	}
 	write(`{"type":"resize","rows":25,"cols":100}`) // the strip took 5 rows
-	if _, err := readUntil(ctx, ws, "size=25 100"); err != nil {
-		t.Fatal(err)
+	if at = out.waitFor(at, "size=25 100", 5*time.Second); at < 0 {
+		t.Fatal("the strip's size never reached the shell")
 	}
-	time.Sleep(300 * time.Millisecond) // past the attach nudge's hold
-	write(`{"type":"redraw"}`)
-	got, err := readUntil(ctx, ws, "size=25 99")
-	if err != nil {
-		t.Fatalf("no narrower hold after redraw; got %q (err %v)", got, err)
-	}
-	if _, err := readUntil(ctx, ws, "size=25 100"); err != nil {
-		t.Fatal("the size was not given back after the hold")
+	for try := 0; ; try++ {
+		time.Sleep(300 * time.Millisecond) // past any hold still running
+		write(`{"type":"redraw"}`)
+		narrow := out.waitFor(at, "size=25 99", time.Second)
+		if narrow < 0 {
+			if try < 4 {
+				continue // the trap ran after the hold: try again
+			}
+			t.Fatal("no narrower hold after redraw in 5 tries")
+		}
+		if out.waitFor(narrow, "size=25 100", 5*time.Second) < 0 {
+			t.Fatal("the size was not given back after the hold")
+		}
+		return
 	}
 }

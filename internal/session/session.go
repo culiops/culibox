@@ -1203,10 +1203,12 @@ type Session struct {
 	// sizeMu orders every PTY size change (Resize, ForceRedraw and its restore)
 	// with the size it records; taken before mu, never inside it. redrawSeq
 	// (guarded by sizeMu) names the latest ForceRedraw, the only one that restores;
-	// redrawHeld (guarded by sizeMu) is true from a nudge until its restore.
-	sizeMu     sync.Mutex
-	redrawSeq  uint64
-	redrawHeld bool
+	// redrawHeld (guarded by sizeMu) is true from a nudge until its restore;
+	// redrawAgain (guarded by sizeMu) is a Redraw that came during that hold.
+	sizeMu      sync.Mutex
+	redrawSeq   uint64
+	redrawHeld  bool
+	redrawAgain bool
 
 	mu   sync.Mutex
 	cond *sync.Cond
@@ -1632,10 +1634,12 @@ func (s *Session) ForceRedraw() {
 // Redraw is a viewer's request for one repaint once its size has settled (#416):
 // the ask strip takes rows from the pane while the agent waits, and a TUI that
 // does not repaint for the smaller grid leaves its bottom rows out of view until
-// it next prints. It is ForceRedraw's hold, refused while a hold is pending: that
-// hold's restore gives the agent the latest size anyway, and the refusal keeps a
-// client that sends redraw in a loop to one hold and one timer per session.
-// Reports whether it nudged.
+// it next prints. It is ForceRedraw's hold. While a hold is pending it does not
+// start another (a client that sends redraw in a loop keeps one hold and one
+// timer per session): it asks for one more hold when the pending one ends,
+// because the size may have changed inside it (a first resize, a second one and
+// a redraw arriving together after a stalled link), and an agent that read only
+// the final size saw a rows-only change. Reports whether it nudged now.
 func (s *Session) Redraw() bool {
 	if s.ptmx == nil {
 		return false
@@ -1643,6 +1647,7 @@ func (s *Session) Redraw() bool {
 	s.sizeMu.Lock()
 	defer s.sizeMu.Unlock()
 	if s.redrawHeld {
+		s.redrawAgain = true
 		return false
 	}
 	return s.redrawLocked()
@@ -1668,6 +1673,12 @@ func (s *Session) redrawLocked() bool {
 		defer s.sizeMu.Unlock()
 		if s.redrawSeq != seq {
 			return
+		}
+		if s.redrawAgain { // a Redraw came during the hold: hold once more at the latest size
+			s.redrawAgain = false
+			if s.redrawLocked() {
+				return
+			}
 		}
 		s.redrawHeld = false
 		s.mu.Lock()

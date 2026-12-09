@@ -431,26 +431,33 @@ func TestRedrawNudgesAndMutesActivity(t *testing.T) {
 	}
 }
 
-// A redraw while a hold is pending adds nothing (that hold's restore repaints at
-// the latest size), so it is refused: a client that sends redraw in a loop keeps
-// at most one hold, and one timer, per session.
-func TestRedrawIsRefusedWhileAHoldIsPending(t *testing.T) {
-	holdFor(t, 300*time.Millisecond)
+// A redraw while a hold is pending does not start a second hold (a client that
+// sends redraw in a loop keeps one hold and one timer per session), but the size
+// may have changed inside the hold: the agent gets one more hold, at the latest
+// size, when the pending one ends. Several requests in one hold make one more.
+func TestRedrawDuringAHoldHoldsOnceMoreAfterIt(t *testing.T) {
+	holdFor(t, 250*time.Millisecond)
 	s := startProc(t, 1<<12, "sleep", "5")
 	_ = s.Resize(30, 100)
+	s.ForceRedraw() // the attach nudge
+	_ = s.Resize(25, 100)
+	for i := 0; i < 3; i++ {
+		if s.Redraw() {
+			t.Fatal("a Redraw inside the hold started a second hold")
+		}
+	}
+	if !waitSize(s, 25, 99, 2*time.Second) {
+		t.Fatal("no second hold at the latest size after the first ended")
+	}
+	if !waitSize(s, 25, 100, 2*time.Second) {
+		t.Fatal("the second hold did not restore")
+	}
+	time.Sleep(2 * redrawGap)
+	if ws, _ := pty.GetsizeFull(s.ptmx); ws.Rows != 25 || ws.Cols != 100 {
+		t.Fatalf("a third hold followed: %dx%d", ws.Rows, ws.Cols)
+	}
 	if !s.Redraw() {
-		t.Fatal("first Redraw did not nudge")
-	}
-	if s.Redraw() {
-		t.Fatal("a Redraw inside the hold nudged again")
-	}
-	s.ForceRedraw() // an attach inside the hold still nudges: its replay needs the repaint after it
-	if !waitSize(s, 30, 100, 2*time.Second) {
-		t.Fatal("not restored")
-	}
-	time.Sleep(50 * time.Millisecond)
-	if !s.Redraw() {
-		t.Fatal("a Redraw after the hold ended was refused")
+		t.Fatal("a Redraw after the holds ended was refused")
 	}
 }
 
