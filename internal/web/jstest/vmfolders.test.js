@@ -609,3 +609,122 @@ test("#428 Use in a project: the opener runs after the ask has closed (the ask r
   await u.run("/Users/me/notes");
   assert.deepStrictEqual(order, ["ask", "closed", "open"]);
 });
+
+// ---- #428: the readable-path line (vmrpMount) -------------------------------------------------------------------------------
+
+// A page with a mocked /api/vm-folders/check, a stand-in safetyHomeLink that records what it was given, and timers the test runs.
+function rpPage(over) {
+  const box = { vmFoldersOn: true, gets: [], timers: [], links: [], answers: {}, ctxs: [] };
+  box.globalThis = box;
+  Object.assign(box, {
+    api: async (p) => {
+      box.gets.push(p);
+      const path = decodeURIComponent(p.split("path=")[1]);
+      const a = box.answers[path];
+      if (a instanceof Error) throw a;
+      return a === undefined ? { state: "shared", read_only: false } : a;
+    },
+    setTimeout: (fn, ms) => { box.timers.push({ fn, ms }); return box.timers.length; },
+    clearTimeout: (id) => { if (box.timers[id - 1]) box.timers[id - 1].gone = true; },
+    safetyHomeLink: (label, state, ctx, o) => {
+      box.ctxs.push([label, state, ctx, o && o.cls]);
+      const b = new Node("button", box.document);
+      b.textContent = label;
+      return b;
+    },
+  }, over || {});
+  const t = vmfPage(box);
+  box.document = t.ctx.document;
+  const mount = (host) => new vm.Script("vmrpMount").runInContext(t.ctx)(host || new Node("div", t.ctx.document));
+  // The timers a test runs: the debounce ones that were set and not cleared.
+  const flush = async () => { for (const tm of box.timers.splice(0)) if (!tm.gone) await tm.fn(); await new Promise((r) => setImmediate(r)); };
+  const settle = () => new Promise((r) => setImmediate(r));
+  return { ctx: t.ctx, box, mount, flush, settle };
+}
+const lineTexts = (host) => walk(host, (x) => x.className.split(" ").includes("vmrp-line")).map((p) => p.children.map((c) => c.textContent).join("|"));
+
+test("#428 readable line: not_shared and pending draw the #424 sentence and Share this folder…; shared and anything else draw nothing", async () => {
+  const p = rpPage();
+  p.box.answers = { "/Users/me/a": { state: "not_shared" }, "/Users/me/b": { state: "pending" }, "/Users/me/c": { state: "shared" }, "/Users/me/d": { state: "weird" } };
+  const host = new Node("div", p.ctx.document);
+  p.mount(host).set(["/Users/me/a", "/Users/me/b", "/Users/me/c", "/Users/me/d"], 0);
+  await p.settle();
+  assert.deepStrictEqual(lineTexts(host), [
+    "/Users/me/a is not shared with the box VM, so a box can’t read it.|Share this folder…",
+    "/Users/me/b was added to the box VM folders but not applied yet, so a box can’t read it.|Share this folder…",
+  ]);
+  // not_shared: the add card filled in, read only (a readable path is never writable); pending: already listed, so the list only.
+  assert.deepStrictEqual(p.box.ctxs.map((c) => [c[1], c[2].path, c[2].mode, c[2].from]), [["vmfolder", "/Users/me/a", "ro", "settings"], ["vmfolder", "", undefined, "settings"]]);
+});
+
+test("#428 readable line: nothing is asked off a Mac, for a relative or blank path, or twice for one path; a failed check draws nothing and is asked again", async () => {
+  const off = rpPage({ vmFoldersOn: false });
+  const h0 = new Node("div", off.ctx.document);
+  off.mount(h0).set(["/Users/me/a"], 0);
+  await off.settle();
+  assert.deepStrictEqual(off.box.gets, []);
+  assert.deepStrictEqual(lineTexts(h0), []);
+  const p = rpPage();
+  p.box.answers = { "/Users/me/a": { state: "not_shared" }, "/Users/me/bad": new Error("boom"), "/Users/me/null": null };
+  const host = new Node("div", p.ctx.document);
+  const m = p.mount(host);
+  m.set(["relative/path", "", "  ", "~/home", "/Users/me/a", "/Users/me/a"], 0);
+  await p.settle();
+  assert.deepStrictEqual(p.box.gets, ["/api/vm-folders/check?path=%2FUsers%2Fme%2Fa"], "one request, for the one absolute path");
+  m.set(["/Users/me/a"], 0);
+  await p.settle();
+  assert.strictEqual(p.box.gets.length, 1, "the answer is cached per path");
+  m.set(["/Users/me/bad", "/Users/me/null"], 0);
+  await p.settle();
+  assert.deepStrictEqual(lineTexts(host), [], "a failed or empty check draws nothing and shows no error");
+  m.set(["/Users/me/bad"], 0);
+  await p.settle();
+  assert.strictEqual(p.box.gets.filter((g) => g.includes("bad")).length, 2, "a failure is not kept");
+});
+
+test("#428 readable line: an edit waits 400 ms, clears the old line at once, and a stale answer never paints", async () => {
+  const p = rpPage();
+  p.box.answers = { "/Users/me/a": { state: "not_shared" }, "/Users/me/b": { state: "pending" } };
+  const host = new Node("div", p.ctx.document);
+  const m = p.mount(host);
+  m.set(["/Users/me/a"], 0);
+  await p.settle();
+  assert.strictEqual(lineTexts(host).length, 1);
+  m.set(["/Users/me/b"], 400);
+  assert.deepStrictEqual(lineTexts(host), [], "the line for the old text is gone before the new answer");
+  assert.deepStrictEqual(p.box.timers.map((t) => t.ms), [400]);
+  assert.strictEqual(p.box.gets.length, 1, "nothing asked until the pause ends");
+  m.set(["/Users/me/a"], 400);
+  assert.strictEqual(p.box.timers[0].gone, true, "typing again restarts the wait");
+  await p.flush();
+  assert.strictEqual(lineTexts(host).length, 1);
+  assert.ok(lineTexts(host)[0].startsWith("/Users/me/a is not shared"));
+  // A slow answer for text that is no longer there.
+  let release;
+  p.ctx.api = (u) => new Promise((r) => { release = () => r({ state: "not_shared" }); p.box.gets.push(u); });
+  m.set(["/Users/me/slow"], 0);
+  await p.settle();
+  m.set([], 0);
+  release();
+  await p.settle();
+  assert.deepStrictEqual(lineTexts(host), []);
+});
+
+test("#428 readable line: the cache is dropped when the VM folders list changes; a path is text, never markup", async () => {
+  const p = rpPage();
+  p.box.answers = { "/Users/me/<img src=x onerror=alert(1)>": { state: "not_shared" } };
+  const host = new Node("div", p.ctx.document);
+  const m = p.mount(host);
+  m.set(["/Users/me/<img src=x onerror=alert(1)>"], 0);
+  await p.settle();
+  assert.strictEqual(lineTexts(host)[0].split("|")[0], "/Users/me/<img src=x onerror=alert(1)> is not shared with the box VM, so a box can’t read it.");
+  assert.strictEqual(walk(host, (x) => x.tag === "img").length, 0);
+  p.box.answers["/Users/me/<img src=x onerror=alert(1)>"] = { state: "shared" };
+  m.set(["/Users/me/<img src=x onerror=alert(1)>"], 0);
+  await p.settle();
+  assert.strictEqual(lineTexts(host).length, 1, "still the cached answer");
+  new vm.Script("vmfSetView").runInContext(p.ctx)({ state: "applied", rows: [] });
+  m.set(["/Users/me/<img src=x onerror=alert(1)>"], 0);
+  await p.settle();
+  assert.deepStrictEqual(lineTexts(host), [], "a new list: asked again, now shared");
+});

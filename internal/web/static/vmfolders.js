@@ -43,6 +43,68 @@ function vmShareLink(vm, from, opts) {
   return vm.state === "pending" ? vmShareLinkFor("", "", from, opts) : vmShareLinkFor(folder, "rw", from, opts);
 }
 
+// ---- a readable path the box VM cannot see (#428) --------------------------------------------------------------------------
+// The project form's readable paths (the desktop Folder rows, the phone's textarea) ask GET /api/vm-folders/check for each absolute
+// path, only on a Mac (vmFoldersOn; Linux has no such route), and say so under a path the VM cannot see, with the one way on:
+// Share this folder…. The save-time refusal still guards, so a check that fails or is slow draws nothing and shows no error.
+
+const VMRP_DEBOUNCE_MS = 400;
+const VMRP_TAIL = ", so a box can’t read it.";
+const vmrpCache = new Map(); // path -> Promise of "shared" | "pending" | "not_shared" | null (a failure is dropped, not kept)
+
+// vmrpForget: the VM folders list changed (vmfSetView), so what the VM sees may have too.
+function vmrpForget() { vmrpCache.clear(); }
+
+// vmrpState(path): the VM's state for one path, or null when nothing can be said (off a Mac, not an absolute path, the check failed).
+function vmrpState(path) {
+  const p = String(path == null ? "" : path).trim();
+  if (globalThis.vmFoldersOn !== true || p.charAt(0) !== "/" || typeof api !== "function") return Promise.resolve(null);
+  let hit = vmrpCache.get(p);
+  if (!hit) {
+    hit = Promise.resolve()
+      .then(() => api("/api/vm-folders/check?path=" + encodeURIComponent(p)))
+      .then((r) => (r && (r.state === "shared" || r.state === "pending" || r.state === "not_shared") ? r.state : null), () => null);
+    vmrpCache.set(p, hit);
+    hit.then((st) => { if (st === null && vmrpCache.get(p) === hit) vmrpCache.delete(p); });
+  }
+  return hit;
+}
+
+// vmrpLine(path, state): the line for one path, or null when the VM can read it (or nothing is known). A pending path is listed
+// already, so its link opens the list and leaves the add card shut (its fix is Apply); a not_shared one fills the card, read only.
+function vmrpLine(path, state) {
+  if (state !== "not_shared" && state !== "pending") return null;
+  const line = vmfEl("p", "vmrp-line");
+  line.appendChild(vmfEl("span", "vmrp-t", vmNotSharedText(path, state) + VMRP_TAIL)); // textContent: a path is user input
+  const link = state === "pending" ? vmShareLinkFor("", "", "settings") : vmShareLinkFor(path, "ro", "settings");
+  if (link) line.appendChild(link);
+  return line;
+}
+
+// vmrpMount(host): draws the lines for a list of paths into `host`. set(paths, delay): the old lines go at once (they were for other
+// text); after `delay` ms (an edit waits for a pause) each absolute path is checked and the lines that apply are drawn, one per path,
+// in the order given. An answer that arrives after a newer set() is dropped.
+function vmrpMount(host) {
+  let seq = 0, timer = null;
+  const draw = async (paths, mine) => {
+    const states = await Promise.all(paths.map(vmrpState));
+    if (mine !== seq) return;
+    host.replaceChildren(...paths.map((p, i) => vmrpLine(p, states[i])).filter(Boolean));
+  };
+  return {
+    set(paths, delay) {
+      const mine = ++seq;
+      if (timer !== null) { clearTimeout(timer); timer = null; }
+      host.replaceChildren();
+      if (globalThis.vmFoldersOn !== true) return;
+      const list = [...new Set((paths || []).map((p) => String(p == null ? "" : p).trim()).filter((p) => p.charAt(0) === "/"))];
+      if (!list.length) return;
+      if (delay > 0) timer = setTimeout(() => { timer = null; draw(list, mine); }, delay);
+      else draw(list, mine);
+    },
+  };
+}
+
 // vmfNames: "a", "a and b", "a, b and c".
 function vmfNames(list) {
   const l = (list || []).slice();
@@ -590,6 +652,7 @@ function vmfSyncHead() {
 
 function vmfSetView(v) {
   vmfView = v;
+  vmrpForget();
   if (vmfArmed && !(v.rows || []).some((r) => r.path === vmfArmed && r.pending !== "removed")) vmfArmed = "";
   vmfPaint();
 }
@@ -981,5 +1044,5 @@ globalThis.vmfApplyOpen = vmfApplyOpen;
 globalThis.vmfApplyChanged = vmfApplyChanged;
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { vmfUsesText, VMF_HELP_TWO_STEPS, vmfPhoneModel, vmfFootModel, vmNotSharedText, vmShareLink, vmShareLinkFor, vmfModel, vmfAddState, vmfCheckFrom, vmfRemoveCopy, vmfAddHelp, vmfNames, VMF_HELPER, VMF_HELP_DEFAULT, VMF_HELP_SPAWN };
+  module.exports = { vmrpMount, vmrpState, vmrpLine, vmrpForget, VMRP_DEBOUNCE_MS, vmfUsesText, VMF_HELP_TWO_STEPS, vmfPhoneModel, vmfFootModel, vmNotSharedText, vmShareLink, vmShareLinkFor, vmfModel, vmfAddState, vmfCheckFrom, vmfRemoveCopy, vmfAddHelp, vmfNames, VMF_HELPER, VMF_HELP_DEFAULT, VMF_HELP_SPAWN };
 }

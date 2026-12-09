@@ -5595,6 +5595,7 @@ function fillForm(p) {
   $("pf-copy-err").hidden = true;
   renderPfOptions(p.options || {});
   $("pf-context").value = contextPathsToText(p.context_paths);
+  pfContextVMSync(false);
   $("pf-context-warn").hidden = true;
   $("pf-egress-allow").value = egressAllowToText(p.egress_allow);
   $("pf-egress-open").checked = !!p.egress_open;
@@ -6259,6 +6260,14 @@ async function pfPhoneAllowHost(name, host) {
   if (present) return "present";
   return "added";
 }
+// pfContextVMSync(edit): the lines under the readable paths box about paths the box VM cannot see (#428, vmfolders.js vmrpMount), one per
+// path, drawn into #pf-context-vm. Only on a Mac. edit: the box was typed in, so the check waits for a pause; otherwise it runs at once.
+function pfContextVMSync(edit) {
+  const host = $("pf-context-vm"), box = $("pf-context");
+  if (!host || !box || typeof vmrpMount !== "function") return;
+  if (!host.vmrp) host.vmrp = vmrpMount(host);
+  host.vmrp.set(contextPathsFromText(box.value), edit ? VMRP_DEBOUNCE_MS : 0);
+}
 // pfPhoneAddFolder: the phone's "Use in a project…" (#428, as pfvAddFolder on the desktop page): the project's editor with <path> added as
 // a new line of its readable host paths. Nothing is saved: the line sits in the box and the user's Save writes it. Answers "added",
 // "present" (a line already holds the path: the box is left as it is) or "unavailable" (the editor did not load, or its readable paths
@@ -6361,6 +6370,7 @@ function renderProfileList() {
   if (typeof dkPaint === "function") dkPaint();
 }
 $("pf-save").addEventListener("click", saveProfile);
+$("pf-context").addEventListener("input", () => pfContextVMSync(true));
 // newProfile() also runs once at boot (below) to seed the editor pane with a
 // blank form before any profile is loaded — that call must NOT drill into the
 // mobile editor view, so the class is added here, at the actual button press,

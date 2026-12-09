@@ -320,6 +320,89 @@ test("pfPhoneAddFolder: the editor did not load, or its readable paths box is di
   assert.deepStrictEqual(blank.calls.edit, []);
 });
 
+// ---- the phone's readable-path lines (#428) ---------------------------------------------------------------
+
+// The #pf-context textarea and its #pf-context-vm host, with the real vmfolders.js (vmrpMount) and profileform.js (the parser Save reads).
+const walkAll = (n, f, out = []) => { for (const c of n.children || []) { if (f(c)) out.push(c); walkAll(c, f, out); } return out; };
+function ctxVMPage(over) {
+  const doc = { activeElement: null };
+  doc.createElement = (t) => new Node(t, doc);
+  doc.createTextNode = (t) => new Text(t);
+  const ta = new EvNode("textarea", doc);
+  const host = new Node("div", doc);
+  const box = Object.assign({
+    document: doc, console, Promise, Array, Map, Set, encodeURIComponent, decodeURIComponent,
+    vmFoldersOn: true, gets: [], timers: [], answers: {}, ctxs: [],
+    $: (id) => (id === "pf-context" ? ta : id === "pf-context-vm" ? host : null),
+    api: async (p) => { box.gets.push(decodeURIComponent(p.split("path=")[1])); return box.answers[decodeURIComponent(p.split("path=")[1])] || { state: "shared" }; },
+    setTimeout: (fn, ms) => { box.timers.push({ fn, ms }); return box.timers.length; },
+    clearTimeout: (id) => { if (box.timers[id - 1]) box.timers[id - 1].gone = true; },
+    safetyHomeLink: (label, state, ctx) => { box.ctxs.push([state, ctx.path, ctx.mode]); const b = new Node("button", doc); b.textContent = label; return b; },
+  }, over || {});
+  box.globalThis = box;
+  const ctx = vm.createContext(box);
+  new vm.Script(read("vmfolders.js"), { filename: "vmfolders.js" }).runInContext(ctx);
+  vm.runInContext(fnSrc("profileform.js", "contextPathsFromText") + "\n" + fnSrc("app.js", "pfContextVMSync"), ctx);
+  const lines = () => walkAll(host, (n) => n.className.split(" ").includes("vmrp-line")).map((n) => n.textContent);
+  const flush = async () => { for (const t of box.timers.splice(0)) if (!t.gone) await t.fn(); await tick(); await tick(); };
+  return { box, ta, host, lines, flush, sync: (edit) => vm.runInContext("pfContextVMSync", ctx)(edit) };
+}
+
+test("phone readable paths: one line per path the VM cannot see, in the box's order; none for a shared one; relative lines are skipped", async () => {
+  const e = ctxVMPage();
+  e.box.answers = { "/Users/me/a": { state: "not_shared" }, "/Users/me/c": { state: "pending" } };
+  e.ta.value = "/Users/me/a\n/Users/me/b\n  \nrelative/dir\n/Users/me/c\n/Users/me/a\n";
+  e.sync(false);
+  await tick(); await tick();
+  assert.deepStrictEqual(e.lines(), [
+    "/Users/me/a is not shared with the box VM, so a box can’t read it.Share this folder…",
+    "/Users/me/c was added to the box VM folders but not applied yet, so a box can’t read it.Share this folder…",
+  ]);
+  assert.deepStrictEqual(e.box.gets.sort(), ["/Users/me/a", "/Users/me/b", "/Users/me/c"], "each absolute path asked once");
+  assert.deepStrictEqual(e.box.ctxs, [["vmfolder", "/Users/me/a", "ro"], ["vmfolder", "", undefined]]);
+});
+
+test("phone readable paths: an edit waits 400 ms; the lines go at once; a Linux page, or a failed check, draws nothing", async () => {
+  const e = ctxVMPage();
+  e.box.answers = { "/Users/me/a": { state: "not_shared" } };
+  e.ta.value = "/Users/me/a";
+  e.sync(false);
+  await tick(); await tick();
+  assert.strictEqual(e.lines().length, 1);
+  e.ta.value = "/Users/me/a\n/Users/me/new";
+  e.sync(true);
+  assert.deepStrictEqual(e.lines(), [], "the lines were for the old text");
+  assert.deepStrictEqual(e.box.timers.map((t) => t.ms), [400]);
+  await e.flush();
+  assert.strictEqual(e.lines().length, 1);
+  const off = ctxVMPage({ vmFoldersOn: false });
+  off.ta.value = "/Users/me/a";
+  off.sync(false);
+  await tick();
+  assert.deepStrictEqual(off.box.gets, []);
+  assert.deepStrictEqual(off.lines(), []);
+  const bad = ctxVMPage({ api: async () => { throw new Error("busy"); } });
+  bad.ta.value = "/Users/me/a";
+  bad.sync(false);
+  await tick(); await tick();
+  assert.deepStrictEqual(bad.lines(), []);
+});
+
+test("phone readable paths: a path with markup is text; fillForm and the box's input event both run the sync; the host is in the page", () => {
+  const e = ctxVMPage();
+  e.box.answers = { "/x/<img src=x onerror=alert(1)>": { state: "not_shared" } };
+  e.ta.value = "/x/<img src=x onerror=alert(1)>";
+  e.sync(false);
+  return tick().then(tick).then(() => {
+    assert.strictEqual(e.lines()[0], "/x/<img src=x onerror=alert(1)> is not shared with the box VM, so a box can’t read it.Share this folder…");
+    assert.strictEqual(walkAll(e.host, (n) => n.tag === "img").length, 0);
+    const app = read("app.js");
+    assert.match(fnSrc("app.js", "fillForm"), /\$\("pf-context"\)\.value = contextPathsToText\(p\.context_paths\);\n\s*pfContextVMSync\(false\);/);
+    assert.match(app, /\$\("pf-context"\)\.addEventListener\("input", \(\) => pfContextVMSync\(true\)\);/);
+    assert.match(read("index.html"), /<p class="warnbox tiny" id="pf-context-warn"[^>]*><\/p>\s*<div id="pf-context-vm" class="vmrp-lines"><\/div>/);
+  });
+});
+
 // ---- accAllowOpen on the phone ----------------------------------------------------------------------------
 
 function allowPage(over) {

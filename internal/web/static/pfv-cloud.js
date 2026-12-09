@@ -94,27 +94,29 @@ function pfcToggle(rec, list, e) {
   pfvChanged(rec, "");
 }
 
-// pfcRowNode: a read view row with its Remove (Undo) at the right. o: {removed, key, toggle, err, off} (off: pfvDrawRow's).
+// pfcRowNode: a read view row with its Remove (Undo) at the right. o: {removed, key, toggle, err, off, line} (off, line: pfvDrawRow's).
 function pfcRowNode(rec, r, o) {
   const rm = pfcRmButton(rec, pfvKindWord(r.kind) + " " + r.name, o.key, o.removed, o.toggle);
   // A refusal that names a stored row has no input to sit under: the Remove beside it is what answers it (a folder that is gone is
   // removed or replaced), so that is what reads it and what takes focus.
-  const row = pfvDrawRow(r, rec.known, o.err || "", { edit: true, block: rec.id, bad: (words) => pfvBad(rec, rm, words, true), off: o.off, needsBox: o.needsBox });
+  const row = pfvDrawRow(r, rec.known, o.err || "", { edit: true, block: rec.id, bad: (words) => pfvBad(rec, rm, words, true), off: o.off, needsBox: o.needsBox, line: o.line });
   if (o.removed) row.classList.add("pfv-removed");
   row.append(rm);
   return row;
 }
 
 // pfcInputRow: a row that is one input: a folder or a domain being added. The kind column is its visible label. o.off: the row
-// has no effect as things stand (drawn dimmed, .pfv-off; the input stays usable).
+// has no effect as things stand (drawn dimmed, .pfv-off; the input stays usable). o.vm: a pfcVMLine, the line under a folder the box
+// VM cannot see: it is asked again 400 ms after the text last changed.
 function pfcInputRow(rec, o) {
   const row = pfvMk("div", o.off === true ? "pfv-row pfv-off" : "pfv-row");
   row.append(pfvMk("span", "pfv-k", o.kind));
-  const input = pfvTextCtl(rec, o.key, o.entry[o.prop], true, (val) => { o.entry[o.prop] = val; box.clear(); pfvPaint(); }, () => {});
+  const input = pfvTextCtl(rec, o.key, o.entry[o.prop], true, (val) => { o.entry[o.prop] = val; box.clear(); if (o.vm) o.vm.set(val, VMRP_DEBOUNCE_MS); pfvPaint(); }, () => {});
   input.setAttribute("placeholder", o.placeholder);
   if (o.title) input.setAttribute("title", o.title);
   const box = pfvFieldBox(rec, o.errKey, o.label, input, [o.hint]);
   box.children[0].classList.add("pfv-sr");
+  if (o.vm) box.append(o.vm.host);
   row.append(box, pfcRmButton(rec, o.label, o.rmKey, false, o.toggle));
   return row;
 }
@@ -831,6 +833,16 @@ function pfcDomainState(rec, c) {
   return { off, needsBox: !off && c.tier !== "box" };
 }
 
+// pfcVMLine(path): the line under a readable path the box VM cannot see (#428, vmfolders.js vmrpMount): {host, set(text, delay)}, null off a
+// Mac or where vmfolders.js did not load. `path` is checked at once (the cache answers a path asked before); set() is the edit's.
+function pfcVMLine(path) {
+  if (globalThis.vmFoldersOn !== true || typeof vmrpMount !== "function") return null;
+  const host = pfvMk("div", "vmrp-lines");
+  const m = vmrpMount(host);
+  m.set([path], 0);
+  return { host, set: (text, delay) => m.set([text], delay) };
+}
+
 // pfcReachRows: the reachable part's rows (folders, then domains, then the ones being added) into `list`. What a private copy
 // shares and the CLAUDE.md imports are More settings' (they were Files rows of Also reachable).
 function pfcReachRows(rec, c, list) {
@@ -848,8 +860,9 @@ function pfcReachRows(rec, c, list) {
   v.folders.forEach((e, i) => {
     if (e.fresh === true) return;
     const gone = e.removed === true;
+    const vm = gone ? null : pfcVMLine(e.path);
     list.append(pfcRowNode(rec, pfcRowOf(rows, "Folder", e.path), {
-      removed: gone, key: "rm:folder:" + i, toggle: () => pfcToggle(rec, v.folders, e),
+      removed: gone, key: "rm:folder:" + i, toggle: () => pfcToggle(rec, v.folders, e), line: vm && vm.host,
       err: gone || folderAt(e) < 0 ? "" : pfvFerr(rec, "context_paths[" + folderAt(e) + "]"),
     }));
   });
@@ -866,7 +879,7 @@ function pfcReachRows(rec, c, list) {
     list.append(pfcInputRow(rec, {
       kind: "Folder", label: "Folder the agent can read", entry: e, prop: "path", key: "folder:" + i, rmKey: "rm:folder:" + i,
       errKey: folderAt(e) >= 0 ? "context_paths[" + folderAt(e) + "]" : "", placeholder: "/home/you/other-repo/docs", hint: PFC_FOLDER_HINT,
-      toggle: () => pfcToggle(rec, v.folders, e),
+      toggle: () => pfcToggle(rec, v.folders, e), vm: pfcVMLine(e.path),
     }));
   });
   v.domains.forEach((e, i) => {

@@ -103,7 +103,7 @@ const SCRIPTS = ["fsops.js", "accounts.js", "envrows.js", "workhome.js", "handba
 const APP_FNS = ["buildSeg", "renderPfRuntime", "syncPfHostLock", "selectedProfileName", "renderProfileList", "renderGhOwners", "readGhRows", "renderGhPerms",
   "readGhPerms", "syncGhWriteWarn", "renderStPicker", "readStTicked", "renderAwscPicker", "readAwscTicked", "paintPfAws", "closePfAwsConfirm",
   "syncPfAwsAck", "fillForm", "syncEditorActions", "pfMode", "syncPfMode", "pfDeskLock", "paintPfMerge", "readForm", "pfSaveError", "pfMovedNote", "saveProfile",
-  "pfKeepAsk", "paintPfKeep"];
+  "pfKeepAsk", "paintPfKeep", "pfContextVMSync"];
 
 // editorPage: the editor over a fake page. o.profiles: the /api/profiles rows; o.stored: name -> the GET /api/profiles/<name> doc;
 // o.keep: the keep-hosts reply (or a function of the body it was asked with); o.awsc: /api/meta's aws_connections. Every request is

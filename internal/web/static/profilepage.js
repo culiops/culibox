@@ -489,6 +489,8 @@ function pfvDrawRow(r, known, err, o) {
     if (o && typeof o.bad === "function") o.bad(words);
     id.append(words);
   }
+  // o.line: a node the caller draws under the row's words (a readable path's line about the box VM, #428).
+  if (o && o.line) id.append(o.line);
   row.append(id, pfvDrawScope(r, known, o));
   return row;
 }

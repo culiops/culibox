@@ -3177,6 +3177,11 @@
        `.btn.vm-share-link` (0,2,0): a lone `.vm-share-link` would lose to kit.css `.btn` at the same weight. The phone's --h-sm is already the tap floor. */
     .btn.vm-share-link { display: flex; width: fit-content; max-width: 100%; margin-top: 4px; justify-content: flex-start; text-align: left; white-space: normal; }
     #runtime-warn .btn.vm-share-link { margin-top: 0; }
+    /* A readable path the box VM cannot see (vmfolders.js vmrpMount, #428): under the desktop Folder row's field and under the phone's readable paths box, one
+       line per path: the sentence in the warning colour, then the Share this folder… button above (its own rule). Empty, the host takes no room. */
+    .vmrp-lines:empty { display: none; }
+    .vmrp-line { margin: 6px 0 0; font-size: 12px; line-height: 1.5; color: var(--warn-fg); overflow-wrap: anywhere; }
+    .vmrp-line + .vmrp-line { margin-top: 10px; }
     /* The rail row's link (steerrail.js kvRow, "Open Access", #424): the last block inside the row's value, right-aligned like it, so the row keeps the label
        beside the value. `.kv .v .btn.kv-home` is (0,4,0): the kit's .btn / .btn-sm (0,1,0, loaded after this file) set display, centring, no-wrap and min-height. */
     .kv .v .btn.kv-home { display: flex; margin-left: auto; justify-content: flex-end; height: auto; min-height: 0; padding: 0; border: 0; text-align: right; white-space: normal; }
