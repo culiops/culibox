@@ -976,6 +976,13 @@ func TestPrepareMissingRemoteImageNeverPulls(t *testing.T) {
 		t.Fatalf("a missing pinned image must fail the spawn: %v", pinned)
 	}
 	wantNoNext(t, pinned)
+	// A dated tag on a registry ref is a remote image: `box setup` pulls it.
+	l.image = "ghcr.io/culiops/culibox:2026-10-18"
+	remoteDated := l.prepare(context.Background())
+	if !errors.Is(remoteDated, box.ErrBoxUnavailable) || !strings.Contains(remoteDated.Error(), "run `culibox box setup` to pull it") {
+		t.Fatalf("a missing remote dated image must name box setup: %v", remoteDated)
+	}
+	wantNext(t, remoteDated, box.NextSetupImage, "")
 	for _, line := range strings.Split(d.log(), "\n") {
 		if strings.Contains(line, "pull") {
 			t.Fatalf("spawn pulled an image: %s", d.log())

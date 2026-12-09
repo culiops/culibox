@@ -425,11 +425,13 @@ func linuxImageRefusal(image string, st boximage.ImageState) string {
 	return "The box image is not on this machine: run `culibox box setup` (the box image is about 4 GB)."
 }
 
-// imageNext tags an image refusal with the setup step, except for a pinned
-// (dated) box_image: CuliBox never builds, rebuilds or pulls a pinned tag, so
-// its refusal keeps its config line and has no setup button.
+// imageNext tags an image refusal with the setup step, except for a local
+// pinned (dated) box_image: CuliBox never builds, rebuilds or pulls it, so its
+// refusal keeps its config line and has no setup button. A remote ref is
+// checked as remote even when its tag is dated (CheckFor says `box setup` pulls
+// it), so it keeps the setup step.
 func imageNext(err error, image string) error {
-	if boximage.IsDated(image) {
+	if boximage.IsDated(image) && !boximage.IsRemote(image) {
 		return err
 	}
 	return box.WithNext(err, box.NextSetupImage)
@@ -595,8 +597,9 @@ func (l *boxLayer) egressVerify(svc *egress.Service) func(ctx context.Context, n
 			err = boxvm.ProbeLoopbackBound(ctx, l.execNode(name))
 		}
 		if err != nil {
-			refusal := fmt.Errorf("%w: %v%s", box.ErrBoxUnavailable, err, l.recreateHint())
-			if l.recreateHint() != "" {
+			hint := l.recreateHint()
+			refusal := fmt.Errorf("%w: %v%s", box.ErrBoxUnavailable, err, hint)
+			if hint != "" {
 				// A destructive fix CuliBox never runs for the user (#389).
 				return box.WithNextCommand(refusal, "culibox box setup -recreate")
 			}
