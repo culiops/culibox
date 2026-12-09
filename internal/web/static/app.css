@@ -3162,3 +3162,5 @@
     #desk-modal #desk-path-row[hidden], #desk-modal #desk-progress[hidden] { display: none; }
     #desk-modal #desk-path { width: 100%; }
     #desk-modal #desk-progress { margin: 0 0 8px; }
+    /* The "→ home" link every safety state shows (safetyhome.js, #424): a kit ghost button that keeps its size beside the line it answers. */
+    .safety-home { flex: none; }

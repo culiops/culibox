@@ -52,6 +52,8 @@ const NEW_GLOBALS = {
   "profilepage.js": { pfvFolderCheck: "function", pfvSetTab: "function", pfvCameTabPaint: "function",
     // Final wave (F12): pfv-cloud.js names a domain row "Website" through it (its Remove button's label).
     pfvKindWord: "function" },
+  // #424: the one opener; every "→ home" link (toasts, row lines, ask dialogs, banners) calls openSafetyHome / safetyHomeLink bare.
+  "safetyhome.js": { SAFETY_STATES: "object", openSafetyHome: "function", safetyHomeLink: "function" },
 };
 
 // A script's bare top-level dependency the page has before it runs: accesstab.js registers its pane view in app.js's table (line 977).
