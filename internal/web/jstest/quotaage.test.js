@@ -14,8 +14,9 @@ const NOW = 1_000_000;
 const DAY = 86400;
 const win = (pct, resets) => ({ used_percentage: pct, resets_at: resets });
 const seen = (pct, resets, at) => ({ used_percentage: pct, resets_at: resets, updated_at: at });
-// The opus week resets five days out and began 6h before the haiku reading below
-// was taken (#78 measured two weeks 6h apart), so that reading stays current.
+// The opus week resets 4d18h out, so it began 6h before the two-day-old reading
+// below (the haiku-like one) was taken (#78 measured two weeks 6h apart): that
+// reading stays current.
 const OPUS_WEEK = NOW + 5 * DAY - 6 * 3600;
 
 // The reviewer's case: a fresh opus reading (9% five-hour, 76% week) and a haiku

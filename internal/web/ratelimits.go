@@ -265,9 +265,10 @@ func (s *Server) storeValueChanged(id string) {
 // bucket reports or its window ends; a writer that names no bucket (the host's
 // own statusLine script) cannot tell two models' readings of one resets_at
 // apart, so the newest of them wins, and its five-hour readings get no rounding
-// slack (predates), so a reset in the same clock hour as its last pre-reset
-// reading can leave that reading until the old five-hour window ends; a session that re-renders its statusLine
-// without an API call re-stamps its old numbers as new (#105); a reading with no
+// slack (predates), so if a five-hour resets_at is rounded down, a reset in the
+// same clock hour as the last pre-reset reading can leave that reading until the
+// old five-hour window ends; a session that re-renders its statusLine without an
+// API call re-stamps its old numbers as new (#105); a reading with no
 // updated_at counts as the oldest; a boxed agent can write a reading that looks
 // like a fresh reset and so lower its own account's meter, and a box clock
 // running behind (a colima VM after sleep) makes its readings look older. All of
@@ -348,7 +349,8 @@ func (e *rlEntry) prune(i int, now time.Time) {
 // bucket on both windows, and for unnamed readings (the host's own statusLine
 // file) on the weekly window only (founder 2026-12-09): one file fed by two
 // models whose weeks begin at different times then drops the other model's
-// reading from the first hour of the newer reading's week until it writes again.
+// reading from the first hour of the newer reading's week, until it writes again
+// after that hour.
 // Across buckets, and for unnamed five-hour readings, there is no slack: another
 // bucket's reading from the first hour of b's window would be dropped, come back
 // with its next write and be dropped again by b's (#78's flip). A reading taken
