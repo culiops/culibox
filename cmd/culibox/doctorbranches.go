@@ -120,7 +120,7 @@ func cloneBranchRows(cfg config.Config, home string) func(ctx context.Context) [
 			var list clone.BoxBranchList
 			err := gitErr
 			if err == nil {
-				list, err = clone.ListBoxBranches(ctx, g, c.Of, maxDoctorBranches, false)
+				list, err = clone.ListBoxBranches(ctx, g, c.Of, maxDoctorBranches, maxDoctorBranches, false)
 			}
 			if err != nil {
 				out = append(out, doctor.Result{Status: doctor.Warn, Check: "clone-branches " + c.Profile,
@@ -132,10 +132,10 @@ func cloneBranchRows(cfg config.Config, home string) func(ctx context.Context) [
 			}
 			names := make([]string, len(list.Merged))
 			for i, n := range list.Merged {
-				names[i] = shellQuote("box/" + n)
+				names[i] = shellQuote("box/" + n.Name)
 			}
 			count := fmt.Sprintf("%d", len(list.Merged))
-			if list.Cut {
+			if list.CutAhead || list.CutMerged {
 				count = "at least " + count
 			}
 			out = append(out, doctor.Result{Status: doctor.Pass, Check: "clone-branches " + c.Profile,

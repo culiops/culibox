@@ -57,7 +57,7 @@ func newCameHomeFix(t *testing.T, of string) *cameHomeFix {
 		return nil
 	}
 	f.c = newCameHome(h, newFlaggedView(handback.Store{Dir: filepath.Join(t.TempDir(), "handback")}))
-	f.c.list = func(context.Context, clone.Git, string, int) (clone.BoxBranchList, error) {
+	f.c.list = func(context.Context, clone.Git, string) (clone.BoxBranchList, error) {
 		f.mu.Lock()
 		defer f.mu.Unlock()
 		f.listed++
@@ -92,13 +92,13 @@ func waitFor(t *testing.T, what string, ok func() bool) {
 
 func TestCameHomeReviewCommandIsShellQuoted(t *testing.T) {
 	f := newCameHomeFix(t, "/home/u/my repo")
-	f.c.list = func(context.Context, clone.Git, string, int) (clone.BoxBranchList, error) {
+	f.c.list = func(context.Context, clone.Git, string) (clone.BoxBranchList, error) {
 		return clone.BoxBranchList{
-			Base:    "main",
-			Ahead:   []clone.BoxBranch{{Name: "feat", Ahead: 2}},
-			Merged:  []string{"old"},
-			Skipped: 1,
-			Cut:     true,
+			Base:      "main",
+			Ahead:     []clone.BoxBranch{{Name: "feat", Ahead: 2}},
+			Merged:    []clone.BoxBranch{{Name: "old"}},
+			Skipped:   1,
+			CutMerged: true,
 		}, nil
 	}
 	v, err := f.c.Branches(context.Background(), "cl")
@@ -124,7 +124,7 @@ func TestCameHomeReviewCommandIsShellQuoted(t *testing.T) {
 
 func TestCameHomeJoinsPendingFlagsPerBranch(t *testing.T) {
 	f := newCameHomeFix(t, "")
-	f.c.list = func(context.Context, clone.Git, string, int) (clone.BoxBranchList, error) {
+	f.c.list = func(context.Context, clone.Git, string) (clone.BoxBranchList, error) {
 		return clone.BoxBranchList{Base: "main", Ahead: []clone.BoxBranch{{Name: "feat", Ahead: 1}, {Name: "plain", Ahead: 1}}}, nil
 	}
 	at := time.Unix(100, 0).UTC()
@@ -188,7 +188,7 @@ func TestCameHomeBoxOwnedCloneOfIsAStateNotAGitCall(t *testing.T) {
 
 func TestCameHomeListFailureAndNoBaseAreStates(t *testing.T) {
 	f := newCameHomeFix(t, "")
-	f.c.list = func(context.Context, clone.Git, string, int) (clone.BoxBranchList, error) {
+	f.c.list = func(context.Context, clone.Git, string) (clone.BoxBranchList, error) {
 		return clone.BoxBranchList{}, errors.New("boom\x1b[31m")
 	}
 	v, err := f.c.Branches(context.Background(), "cl")
@@ -198,7 +198,7 @@ func TestCameHomeListFailureAndNoBaseAreStates(t *testing.T) {
 	if want := clone.Sanitize("boom\x1b[31m"); v.Error != "could not list the box/* branches: "+want {
 		t.Errorf("Error = %q, not sanitized", v.Error)
 	}
-	f.c.list = func(context.Context, clone.Git, string, int) (clone.BoxBranchList, error) {
+	f.c.list = func(context.Context, clone.Git, string) (clone.BoxBranchList, error) {
 		return clone.BoxBranchList{}, nil
 	}
 	v, err = f.c.Branches(context.Background(), "cl")

@@ -21,6 +21,9 @@ import (
 // reads from the user's repo.
 const cameHomeMax = 50
 
+// cameHomeMergedMax bounds the merged side of the list.
+const cameHomeMergedMax = 500
+
 // cameHome is the profile page's "Came home" list and its "Bring work home
 // now": the box/* branches of a private copy's repo against main, and the
 // existing clone return (hooks.ReturnWork). It merges nothing.
@@ -28,7 +31,7 @@ type cameHome struct {
 	hooks   *cloneHooks
 	flagged *flaggedView
 	review  *cloneReview                                                                  // the host-run files of each branch (#405)
-	list    func(context.Context, clone.Git, string, int) (clone.BoxBranchList, error)    // clone.ListBoxBranches
+	list    func(context.Context, clone.Git, string) (clone.BoxBranchList, error)         // clone.ListBoxBranches
 	ret     func(context.Context, config.Clone, session.ReturnOpts) session.ReturnSummary // hooks.ReturnWork
 
 	mu        sync.Mutex
@@ -40,8 +43,8 @@ func newCameHome(h *cloneHooks, f *flaggedView) *cameHome {
 	c := &cameHome{
 		hooks:   h,
 		flagged: f,
-		list: func(ctx context.Context, g clone.Git, of string, max int) (clone.BoxBranchList, error) {
-			return clone.ListBoxBranches(ctx, g, of, max, true)
+		list: func(ctx context.Context, g clone.Git, of string) (clone.BoxBranchList, error) {
+			return clone.ListBoxBranches(ctx, g, of, cameHomeMax, cameHomeMergedMax, true)
 		},
 		ret:       h.ReturnWork,
 		returning: map[string]bool{},
@@ -84,7 +87,7 @@ func (c *cameHome) Branches(ctx context.Context, profile string) (web.CameHomeVi
 		}
 		g = eg
 	}
-	res, err := c.list(ctx, g, cl.Of, cameHomeMax)
+	res, err := c.list(ctx, g, cl.Of)
 	if err != nil {
 		v.Error = "could not list the box/* branches: " + clone.Sanitize(err.Error())
 		return v, nil
@@ -93,7 +96,7 @@ func (c *cameHome) Branches(ctx context.Context, profile string) (web.CameHomeVi
 		v.Error = "no main or master branch in " + cl.Of
 		return v, nil
 	}
-	v.Base, v.Skipped, v.Cut = res.Base, res.Skipped, res.Cut
+	v.Base, v.Skipped, v.Cut = res.Base, res.Skipped, res.CutAhead || res.CutMerged
 	of := shellQuote(cl.Of)
 
 	// What each branch flagged for review: the records a return left for this
@@ -128,10 +131,10 @@ func (c *cameHome) Branches(ctx context.Context, profile string) (web.CameHomeVi
 		v.Branches = append(v.Branches, row)
 	}
 	if len(res.Merged) > 0 {
-		v.Merged = append(v.Merged, res.Merged...)
 		refs := make([]string, len(res.Merged))
 		for i, m := range res.Merged {
-			refs[i] = shellQuote("box/" + m)
+			v.Merged = append(v.Merged, m.Name)
+			refs[i] = shellQuote("box/" + m.Name)
 		}
 		v.Prune = "git -C " + of + " branch -d " + strings.Join(refs, " ")
 	}
