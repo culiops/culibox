@@ -3455,7 +3455,9 @@
   #handback-modal .hb-lead { margin: 0 0 12px; font-size: var(--t-sm); color: var(--muted); }
   #handback-modal .hb-edited { margin: 0 0 12px; }
   #handback-modal .hb-host-sub { margin: 0 0 8px; font-size: var(--t-sm); color: var(--muted); }
-  #handback-modal .hb-hf, #handback-modal .hb-ed { padding: 6px 10px; border-left: 2px solid var(--warn); background: var(--warn-bg); overflow-wrap: anywhere; }
+  #handback-modal .hb-hf { padding: 6px 10px; border-left: 2px solid var(--warn); background: var(--warn-bg); overflow-wrap: anywhere; }
+  /* A script the box only edited (#420) is not flagged: the row has the flag row's layout but no warning tint or bar. */
+  #handback-modal .hb-ed { padding: 6px 10px; border-left: 2px solid var(--line); background: none; overflow-wrap: anywhere; }
   #handback-modal .hb-host-more { margin: 0 0 10px; }
   #handback-modal .hb-host-more .hb-list { margin: 8px 0 0; }
   #handback-modal .hb-host-wait, #handback-modal .hb-host-empty, #handback-modal .hb-host-cut { margin: 0 0 10px; font-size: var(--t-sm); color: var(--muted); }

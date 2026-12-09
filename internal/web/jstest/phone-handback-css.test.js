@@ -80,3 +80,18 @@ test("nothing in phone.css hides the panel or its line", () => {
     assert.notStrictEqual(declared(phone, sel, "display"), "none", sel);
   }
 });
+
+test("the edited-scripts row (.hb-ed, #420) is not in the amber flag rules: it says 'not flagged', so it wears a neutral bar and no tint", () => {
+  for (const [name, css] of [["phone.css", phone], ["desktop.css", desk]]) {
+    const amber = ruleBodies(css, "#handback-modal .hb-ed").some((b) => /var\(--warn|--warn-bg/.test(b));
+    assert.ok(!amber, name + ": .hb-ed has a warn colour");
+    assert.match(declared(css, "#handback-modal .hb-ed", "border-left"), /var\(--line\)/, name);
+    assert.strictEqual(declared(css, "#handback-modal .hb-ed", "background"), "none", name);
+    assert.strictEqual(declared(css, "#handback-modal .hb-ed", "overflow-wrap"), "anywhere", name + " keeps the wrapping");
+    // flag rows and the host-run rows keep the amber look
+    assert.match(declared(css, "#handback-modal .hb-hf", "border-left"), /var\(--warn\)/, name);
+    assert.strictEqual(declared(css, "#handback-modal .hb-hf", "background"), "var(--warn-bg)", name);
+  }
+  assert.match(declared(phone, "#handback-modal .hb-file", "background"), /warn-bg/);
+  assert.strictEqual(declared(phone, "#handback-modal .hb-ed", "min-width"), "0");
+});
