@@ -405,12 +405,17 @@ test("the login field's border is red at rest after a wrong guess, and not red o
     sheets.forEach((r, order) => {
       const c = borderColor(r);
       if (!c) return;
-      for (const s of parts(r.selector)) {
-        if (/:/.test(s)) continue; // focus, hover and the like are not the resting state
-        const subject = s.split(/[\s>+~]+/).pop();
-        if (!/^input\[type=password\](\.is-invalid)?$/.test(subject)) continue;
-        if (/\.is-invalid/.test(subject) && !invalid) continue;
-        if (/^body > main\.card /.test(s) === false && /\s/.test(s)) continue; // another page's field
+      for (const raw of parts(r.selector)) {
+        const s = raw.replace(/"/g, "");
+        // A state the resting field is not in (focus, hover, a disabled or read-only field) is not the resting state.
+        if (/:(focus|focus-visible|focus-within|hover|active|disabled|read-only|autofill|-webkit-autofill)\b/.test(s)) continue;
+        // :not(), :is() and :where() stay in: they can apply at rest, so they are weighed like any rule.
+        const subject = s.replace(/:(not|is|where)\([^)]*\)/g, "").split(/[\s>+~]+/).pop();
+        const m = /^(input)?(\[type=password\]|#password)?((?:\.is-invalid|\[aria-invalid=true\])*)$/.exec(subject);
+        if (!m || (!m[1] && !m[2]) || (m[1] && !m[2] && !m[3])) continue; // not this field (a bare `input` only counts with the invalid state)
+        if (m[3] && !invalid) continue;
+        const scope = s.slice(0, s.length - subject.length).trim().replace(/\s*>\s*$/, "").replace(/\s*>\s*/g, " > ");
+        if (scope && !/^(body > )?main(\.card)?$|^(body )?\.card$/.test(scope)) continue; // another page's field
         const sp = specificity(s);
         if (!win || heavier(sp, win.sp) > 0 || (heavier(sp, win.sp) === 0 && order >= win.order)) win = { sp, order, c, s };
       }
@@ -422,4 +427,11 @@ test("the login field's border is red at rest after a wrong guess, and not red o
   assert.strictEqual(bad.c, "var(--red)", "after a wrong guess the resting border is red; it is " + bad.c + " from `" + bad.s + "` (" + bad.sp.join(",") + ")");
   const ok = resting(false);
   assert.ok(ok && ok.c !== "var(--red)", "with no wrong guess the resting border is not red");
+  // Focused after a wrong guess the kit's invalid focus rule must still out-rank both the resting rule above and
+  // desktop.css's own focus rule for the card field, or the field loses its 2px of accent outside the red.
+  const kf = fieldRule(true);
+  assert.ok(kf, "the kit's invalid focus rule exists");
+  const kfw = parts(kf.selector).map(specificity).sort((a, b) => heavier(b, a))[0];
+  assert.ok(heavier(kfw, bad.sp) > 0, "the kit's invalid focus rule (" + kfw.join(",") + ") out-ranks the resting red rule (" + bad.sp.join(",") + ")");
+  assert.ok(heavier(kfw, specificity("body > main.card input[type=password]:focus-visible")) > 0, "and the card field's own focus rule");
 });
