@@ -1,6 +1,7 @@
 package session
 
 import (
+	"io"
 	"os"
 	"os/exec"
 	"slices"
@@ -12,6 +13,7 @@ import (
 	"github.com/creack/pty"
 
 	"github.com/culiops/culibox/internal/launcher"
+	"github.com/culiops/culibox/internal/ptyrun"
 )
 
 // fakeBackend simulates abduco with real cheap processes on PTYs, so reap's
@@ -45,16 +47,16 @@ func (f *fakeBackend) Create(id, cwd string, argv, env []string) error {
 	return nil
 }
 
-func (f *fakeBackend) Attach(id string, rows, cols uint16) (*exec.Cmd, *os.File, error) {
+func (f *fakeBackend) Attach(id string, rows, cols uint16) (*exec.Cmd, *os.File, io.Reader, error) {
 	cmd := exec.Command("sleep", "300") // stand-in for `abduco -a`; long-lived
-	ptmx, err := pty.StartWithSize(cmd, &pty.Winsize{Rows: rows, Cols: cols})
+	ptmx, out, err := ptyrun.Start(cmd, &pty.Winsize{Rows: rows, Cols: cols})
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	f.mu.Lock()
 	f.attached[id] = cmd
 	f.mu.Unlock()
-	return cmd, ptmx, nil
+	return cmd, ptmx, out, nil
 }
 
 func (f *fakeBackend) Alive(id string) bool { return f.InnerAlive(id) }

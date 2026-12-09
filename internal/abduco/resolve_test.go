@@ -466,7 +466,7 @@ func TestBundledAdapterAdoptsPathAbducoSession(t *testing.T) {
 	if !a.Alive(id) || !a.InnerAlive(id) {
 		t.Fatal("the PATH abduco's session is not alive through the bundled adapter")
 	}
-	cmd, f, err := a.Attach(id, 24, 80)
+	cmd, f, _, err := a.Attach(id, 24, 80)
 	if err != nil {
 		t.Fatalf("attach: %v", err)
 	}

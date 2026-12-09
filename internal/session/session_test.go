@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/creack/pty"
+
+	"github.com/culiops/culibox/internal/ptyrun"
 )
 
 // startProc starts a real process on a PTY and wraps it in a Session (bypassing
@@ -16,12 +18,14 @@ func startProc(t *testing.T, ringCap int, name string, args ...string) *Session 
 	t.Helper()
 	cmd := exec.Command(name, args...)
 	cmd.Env = append(os.Environ(), "TERM=xterm-256color")
-	ptmx, err := pty.StartWithSize(cmd, &pty.Winsize{Rows: 24, Cols: 80})
+	// Read from before the child starts, as Spawn does: a child that prints and
+	// exits at once must not race the pump on macOS (#415).
+	ptmx, out, err := ptyrun.Start(cmd, &pty.Winsize{Rows: 24, Cols: 80})
 	if err != nil {
 		t.Fatalf("start pty: %v", err)
 	}
 	t.Cleanup(func() { _ = ptmx.Close() })
-	return newSession("test-1", "test", "test-1", "", time.Now(), cmd, ptmx, ringCap, nil)
+	return newSessionFrom("test-1", "test", "test-1", "", time.Now(), cmd, ptmx, out, ringCap, nil)
 }
 
 func readUntil(out <-chan []byte, want string, d time.Duration) (string, bool) {

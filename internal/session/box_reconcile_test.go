@@ -1,6 +1,7 @@
 package session
 
 import (
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -16,8 +17,8 @@ import (
 // PTY — the daemon-restart case where the agent survived but re-attaching fails.
 type failingAttachBackend struct{ *fakeBackend }
 
-func (f failingAttachBackend) Attach(string, uint16, uint16) (*exec.Cmd, *os.File, error) {
-	return nil, nil, os.ErrPermission
+func (f failingAttachBackend) Attach(string, uint16, uint16) (*exec.Cmd, *os.File, io.Reader, error) {
+	return nil, nil, nil, os.ErrPermission
 }
 
 // F2 PROBE: reattach fails, but the agent is still alive inside its box.

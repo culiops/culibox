@@ -1,16 +1,19 @@
-package session
+package ptyrun
 
 import (
 	"bytes"
 	"io"
 	"os"
 	"os/exec"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/creack/pty"
 )
+
+var winsize = &pty.Winsize{Rows: 24, Cols: 80}
 
 // readToEnd reads r until it returns an error, bounded so a reader that never
 // ends fails the test instead of hanging the package.
@@ -48,9 +51,9 @@ func readToEnd(t *testing.T, r io.Reader, d time.Duration) string {
 // prints and exits at once must still have its output read in full, however
 // late the caller gets to it (#415). On Linux the kernel keeps unread output,
 // so this guards the darwin path; it runs on every platform.
-func TestStartOnPTYKeepsAFastChildsOutputPastTheDrainWindow(t *testing.T) {
+func TestStartKeepsAFastChildsOutputPastTheDrainWindow(t *testing.T) {
 	cmd := exec.Command("/bin/echo", "FAST_EXIT_MARKER")
-	ptmx, out, err := startOnPTY(cmd, &pty.Winsize{Rows: 24, Cols: 80})
+	ptmx, out, err := Start(cmd, winsize)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -67,13 +70,11 @@ func TestStartOnPTYKeepsAFastChildsOutputPastTheDrainWindow(t *testing.T) {
 // The read-ahead is bounded: past its cap the reader stops reading, so a child
 // that writes faster than the session consumes blocks on its PTY as it did
 // before, and nothing is dropped or reordered.
-func TestPTYOutputReadAheadIsBoundedAndLossless(t *testing.T) {
-	defer func(old int) { ptyOutputMax = old }(ptyOutputMax)
-	ptyOutputMax = 8 << 10
-
+func TestOutputReadAheadIsBoundedAndLossless(t *testing.T) {
+	const max = 8 << 10
 	const lines = 50000 // 100 KB of "y\n", far past the cap
 	cmd := exec.Command("/bin/sh", "-c", "yes | head -n 50000")
-	ptmx, out, err := startOnPTY(cmd, &pty.Winsize{Rows: 24, Cols: 80})
+	ptmx, out, err := start(cmd, winsize, max)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -85,14 +86,14 @@ func TestPTYOutputReadAheadIsBoundedAndLossless(t *testing.T) {
 		defer out.mu.Unlock()
 		return out.queued
 	}
-	for deadline := time.Now().Add(5 * time.Second); queued() < ptyOutputMax; time.Sleep(10 * time.Millisecond) {
+	for deadline := time.Now().Add(5 * time.Second); queued() < max; time.Sleep(10 * time.Millisecond) {
 		if time.Now().After(deadline) {
-			t.Fatalf("the reader never filled its %d-byte cap (queued %d)", ptyOutputMax, queued())
+			t.Fatalf("the reader never filled its %d-byte cap (queued %d)", max, queued())
 		}
 	}
 	time.Sleep(200 * time.Millisecond) // a reader that ignored the cap would keep going here
-	if q := queued(); q > ptyOutputMax+4096 {
-		t.Fatalf("read ahead %d bytes, cap is %d", q, ptyOutputMax)
+	if q := queued(); q > max+4096 {
+		t.Fatalf("read ahead %d bytes, cap is %d", q, max)
 	}
 	got := readToEnd(t, out, 10*time.Second)
 	if n := strings.Count(got, "y"); n != lines {
@@ -100,17 +101,48 @@ func TestPTYOutputReadAheadIsBoundedAndLossless(t *testing.T) {
 	}
 }
 
-// A child that cannot start leaves nothing behind: the error comes back and
-// the reader ends.
-func TestStartOnPTYStartFailureReturnsTheError(t *testing.T) {
-	cmd := exec.Command("/nonexistent/culibox-no-such-binary")
-	ptmx, out, err := startOnPTY(cmd, &pty.Winsize{Rows: 24, Cols: 80})
-	if err == nil {
-		_ = ptmx.Close()
-		t.Fatal("a missing binary started")
+// The error comes after the data: a reader that hit EOF still hands over every
+// byte read before it.
+func TestOutputReturnsDataBeforeTheError(t *testing.T) {
+	out := newOutput(strings.NewReader("abc"), 1<<10)
+	b := make([]byte, 2)
+	var got []byte
+	for {
+		n, err := out.Read(b)
+		got = append(got, b[:n]...)
+		if err != nil {
+			if err != io.EOF {
+				t.Fatalf("err = %v, want EOF", err)
+			}
+			break
+		}
 	}
-	if ptmx != nil || out != nil {
-		t.Fatal("a failed start returned a PTY or a reader")
+	if string(got) != "abc" {
+		t.Fatalf("got %q, want abc", got)
+	}
+}
+
+// A child that cannot start leaves nothing behind: the error comes back, no PTY
+// or reader is returned, and the reader goroutine has ended.
+func TestStartFailureLeavesNothingBehind(t *testing.T) {
+	before := runtime.NumGoroutine()
+	for range 20 {
+		cmd := exec.Command("/nonexistent/culibox-no-such-binary")
+		ptmx, out, err := Start(cmd, winsize)
+		if err == nil {
+			_ = ptmx.Close()
+			t.Fatal("a missing binary started")
+		}
+		if ptmx != nil || out != nil {
+			t.Fatal("a failed start returned a PTY or a reader")
+		}
+	}
+	// Start waits for the reader before it returns; allow the runtime a moment to
+	// retire unrelated goroutines.
+	for deadline := time.Now().Add(2 * time.Second); runtime.NumGoroutine() > before; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("goroutines: %d before 20 failed starts, %d after", before, runtime.NumGoroutine())
+		}
 	}
 }
 
@@ -118,17 +150,19 @@ func TestStartOnPTYStartFailureReturnsTheError(t *testing.T) {
 // (pty.StartWithSize, then a late first read) does with a fast child's output
 // on this platform. On a darwin runner:
 //
-//	CULIBOX_PTY_PROBE=1 go test -count=20 -v -run 'TestPTYProbe' ./internal/session/
+//	CULIBOX_PTY_PROBE=1 go test -count=20 -v -run 'TestPTYProbe|TestStartKeeps' ./internal/ptyrun/
 //
 // A "lost" line on darwin with no failure of
-// TestStartOnPTYKeepsAFastChildsOutputPastTheDrainWindow measures the cause.
+// TestStartKeepsAFastChildsOutputPastTheDrainWindow measures the cause. The
+// "StartWithSize took" figure tells whether pty.StartWithSize itself waited
+// out the 0.6 s drain (its own close of the slave was the last one).
 func TestPTYProbeLateReadAfterStartWithSize(t *testing.T) {
 	if os.Getenv("CULIBOX_PTY_PROBE") == "" {
 		t.Skip("set CULIBOX_PTY_PROBE=1 to measure the old start path")
 	}
 	cmd := exec.Command("/bin/echo", "FAST_EXIT_MARKER")
 	start := time.Now()
-	ptmx, err := pty.StartWithSize(cmd, &pty.Winsize{Rows: 24, Cols: 80})
+	ptmx, err := pty.StartWithSize(cmd, winsize)
 	if err != nil {
 		t.Fatal(err)
 	}

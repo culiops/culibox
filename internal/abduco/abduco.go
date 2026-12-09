@@ -15,6 +15,7 @@ package abduco
 import (
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -28,6 +29,7 @@ import (
 	"github.com/creack/pty"
 
 	"github.com/culiops/culibox/internal/procinfo"
+	"github.com/culiops/culibox/internal/ptyrun"
 )
 
 // ErrNotFound means the session was never created / has no usable pidfile.
@@ -136,8 +138,10 @@ func (a *Adapter) Create(id, cwd string, argv, env []string) error {
 // lives on the attach client (it intercepts it) so a user typing through the WS
 // can't accidentally detach with the default Ctrl-\. Resizing this PTY forwards
 // SIGWINCH to the agent (POC-verified) so the caller's existing resize path is
-// unchanged.
-func (a *Adapter) Attach(id string, rows, cols uint16) (*exec.Cmd, *os.File, error) {
+// unchanged. The PTY's output is read from the returned reader, which reads the
+// master from before the client starts: an agent that ends just after the attach
+// keeps its last bytes and abduco's exit line on macOS (ptyrun, #415).
+func (a *Adapter) Attach(id string, rows, cols uint16) (*exec.Cmd, *os.File, io.Reader, error) {
 	var lastErr error
 	for i := 0; i < 25; i++ {
 		if !a.Alive(id) {
@@ -147,14 +151,14 @@ func (a *Adapter) Attach(id string, rows, cols uint16) (*exec.Cmd, *os.File, err
 		}
 		cmd := exec.Command(a.Bin, "-e", a.DetachKey, "-a", id)
 		cmd.Env = a.withSocketDir(os.Environ())
-		f, err := pty.StartWithSize(cmd, &pty.Winsize{Rows: rows, Cols: cols})
+		f, out, err := ptyrun.Start(cmd, &pty.Winsize{Rows: rows, Cols: cols})
 		if err == nil {
-			return cmd, f, nil
+			return cmd, f, out, nil
 		}
 		lastErr = err
 		time.Sleep(20 * time.Millisecond)
 	}
-	return nil, nil, fmt.Errorf("abduco attach %q: %w", id, lastErr)
+	return nil, nil, nil, fmt.Errorf("abduco attach %q: %w", id, lastErr)
 }
 
 // List returns live session names by walking the socket dir for socket files

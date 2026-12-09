@@ -12,6 +12,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/culiops/culibox/internal/ptyrun"
 )
 
 // shortTempDir makes /tmp/<5 hex digits> (mode 0700, 10 bytes) and removes it when
@@ -85,9 +87,14 @@ func TestCreateListAttachKill(t *testing.T) {
 		t.Fatalf("List = %v, want [%s]", ls, id)
 	}
 
-	_, f, err := a.Attach(id, 24, 80)
+	_, f, out, err := a.Attach(id, 24, 80)
 	if err != nil {
 		t.Fatalf("attach: %v", err)
+	}
+	// The attach PTY is read from before the client starts (#415): an agent that
+	// ends just after the attach keeps its last bytes and the exit line on macOS.
+	if _, ok := out.(*ptyrun.Output); !ok {
+		t.Fatalf("attach output is %T, want the reader ptyrun started before the client", out)
 	}
 	_ = f.Close()
 
