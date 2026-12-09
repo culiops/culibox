@@ -330,6 +330,7 @@ func TestPrepareVerifiesMountsAfterStart(t *testing.T) {
 	if !errors.Is(err, box.ErrBoxUnavailable) || !strings.Contains(err.Error(), "folders do not match its folder list") || !strings.Contains(err.Error(), "culibox doctor") {
 		t.Fatalf("%v", err)
 	}
+	wantNext(t, err, box.NextVMFolders, "")
 	if l.foldersVerified() {
 		t.Fatal("a failed check must be remembered")
 	}

@@ -162,6 +162,7 @@ func TestSpawnIsRefusedWhileTheRuntimeCannotBeRead(t *testing.T) {
 	if !errors.Is(err, ErrBoxUnavailable) || !strings.Contains(err.Error(), "isolation runtime") {
 		t.Fatalf("spawn with the runtime unknown: %v, want ErrBoxUnavailable naming the runtime", err)
 	}
+	wantNext(t, err, NextRetry, "")
 	if f.runs() != 0 {
 		t.Fatalf("a box was created with the runtime unknown (%d runs)", f.runs())
 	}

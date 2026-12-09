@@ -84,6 +84,9 @@ func TestWrapRefusesToCreateABoxWithAnotherBoxsBrokerDir(t *testing.T) {
 			if !errors.Is(err, ErrBoxUnavailable) {
 				t.Fatalf("err = %v, want ErrBoxUnavailable", err)
 			}
+			if tc.expect {
+				wantNext(t, err, NextRetry, "") // the planned name moved: a fresh start re-plans it
+			}
 			if f.runs() != 0 || f.stops() != 0 {
 				t.Fatalf("a container was created or removed: runs=%d stops=%d", f.runs(), f.stops())
 			}
@@ -191,6 +194,11 @@ func TestReusedBoxWithAnotherBoxsBrokerDir(t *testing.T) {
 		}
 		if !strings.Contains(err.Error(), "broker") || !strings.Contains(err.Error(), "end them") {
 			t.Fatalf("the refusal must say what is wrong and what to do: %v", err)
+		}
+		wantNext(t, err, NextEndSessions, "")
+		var le *LiveSessionsError
+		if !errors.As(err, &le) || le.N != 1 || le.Box != boundBoxName(t, m, dir) {
+			t.Fatalf("the refusal must name its box and count: %+v", le)
 		}
 		if f.stops() != 0 || f.runs() != 1 {
 			t.Fatalf("a live box must never be removed or replaced: stops=%d runs=%d", f.stops(), f.runs())

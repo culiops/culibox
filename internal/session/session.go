@@ -2622,13 +2622,13 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer) (*Session, erro
 		}
 		if runtime == config.RuntimeBox && eg == nil {
 			// ErrBoxUnavailable: a containment refusal the UI shows verbatim.
-			return nil, fmt.Errorf("%w: profile %q has %s but egress control is not running, so it cannot spawn",
-				box.ErrBoxUnavailable, spec.Agent, kind)
+			return nil, box.WithNext(fmt.Errorf("%w: profile %q has %s but egress control is not running, so it cannot spawn",
+				box.ErrBoxUnavailable, spec.Agent, kind), box.NextRestartServe)
 		}
 	} else if needEgress && eg == nil {
 		// Fail closed before Prepare: a box with no proxy in front of it would
 		// have the open network the egress control exists to close.
-		return nil, fmt.Errorf("%w: egress control is not running, so no box can start", box.ErrBoxUnavailable)
+		return nil, box.WithNext(fmt.Errorf("%w: egress control is not running, so no box can start", box.ErrBoxUnavailable), box.NextRestartServe)
 	}
 
 	// A clone profile runs only in a box, only in its own clone. Refused before
@@ -3376,8 +3376,8 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer) (*Session, erro
 			// Fail closed: the socket mounted into this box was prepared for another
 			// box's name. Give back what Wrap took (the defer gives back the socket).
 			m.releaseBoxNamed(name)
-			return nil, fmt.Errorf("%w: spawn %s: box %s is not %s, the box its broker access was prepared for; not starting",
-				box.ErrBoxUnavailable, spec.Agent, name, heldBrokerBox)
+			return nil, box.WithNext(fmt.Errorf("%w: spawn %s: box %s is not %s, the box its broker access was prepared for; not starting",
+				box.ErrBoxUnavailable, spec.Agent, name, heldBrokerBox), box.NextRetry)
 		}
 		argv, env, boxName = wrapped, wrappedEnv, name
 		wsPath = spawnWorkspace(boxes, spec.Cwd, key, name)

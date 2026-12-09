@@ -209,6 +209,15 @@ func TestContextMountMismatchKeepsALiveBox(t *testing.T) {
 	if !strings.Contains(err.Error(), "still runs 1 session(s)") || !strings.Contains(err.Error(), "end them so the box is recreated") {
 		t.Fatalf("err = %v, want the remedy for a live box", err)
 	}
+	// A context mount refusal is not an ErrBoxUnavailable (it never was): the
+	// tag is read straight off it.
+	if n, _, ok := NextOf(err); !ok || n != NextEndSessions {
+		t.Fatalf("NextOf = %q, %v; want end_sessions", n, ok)
+	}
+	var le *LiveSessionsError
+	if !errors.As(err, &le) || le.N != 1 {
+		t.Fatalf("errors.As LiveSessionsError = %+v", le)
+	}
 	if f.stops() != 0 || f.runs() != 1 {
 		t.Fatalf("stops=%d runs=%d, want the live box kept and reused", f.stops(), f.runs())
 	}

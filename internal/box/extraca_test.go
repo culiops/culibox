@@ -428,6 +428,11 @@ func TestEnsureRefusesLiveBoxWithOtherCALabel(t *testing.T) {
 			if !strings.Contains(err.Error(), "end them, then spawn again (macOS: or run `culibox box stop`)") || !strings.Contains(err.Error(), name) {
 				t.Fatalf("the refusal must give the remedy and the box: %v", err)
 			}
+			wantNext(t, err, NextEndSessions, "")
+			var le *LiveSessionsError
+			if !errors.As(err, &le) || le.Box != name || le.N != 1 {
+				t.Fatalf("the refusal must name its box and count: %+v", le)
+			}
 			if f.stops() != 0 || f.runs() != 1 {
 				t.Fatalf("a box with a live session is never touched: stops=%d runs=%d", f.stops(), f.runs())
 			}

@@ -42,6 +42,7 @@ func TestLiveBoxWithoutDeskMountsIsRefused(t *testing.T) {
 	if !strings.Contains(err.Error(), "was started without") || !strings.Contains(err.Error(), ms[0].Box) {
 		t.Fatalf("the refusal must name the missing guides mount: %v", err)
 	}
+	wantNext(t, err, NextEndSessions, "")
 	if f.stops() != 0 || f.runs() != 1 {
 		t.Fatalf("a box with a live session must not be touched: stops=%d runs=%d", f.stops(), f.runs())
 	}

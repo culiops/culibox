@@ -438,8 +438,8 @@ func (m *Manager) refuseMountChanged(ctx context.Context, name string, created b
 	live := m.active[name]
 	m.mu.Unlock()
 	if !created && live > 0 {
-		return fmt.Errorf("%w (box %s still runs %d session(s) and is kept; end them so the box is recreated, then spawn again)",
-			cerr, name, live)
+		return &LiveSessionsError{Box: name, N: live, cause: cerr,
+			Msg: fmt.Sprintf("(box %s still runs %d session(s) and is kept; end them so the box is recreated, then spawn again)", name, live)}
 	}
 	m.unverify(name)
 	if err := m.opts.Client.Stop(ctx, name); err != nil {

@@ -209,6 +209,27 @@ func freshDarwinLayer(t *testing.T, dir string) *boxLayer {
 	return l
 }
 
+// wantNext asserts the next step a start refusal carries (#425), and that it
+// is still an ErrBoxUnavailable.
+func wantNext(t *testing.T, err error, want box.NextStep, wantCmd string) {
+	t.Helper()
+	if !errors.Is(err, box.ErrBoxUnavailable) {
+		t.Fatalf("err = %v, want ErrBoxUnavailable", err)
+	}
+	n, cmd, ok := box.NextOf(err)
+	if !ok || n != want || cmd != wantCmd {
+		t.Fatalf("NextOf(%v) = %q, %q, %v; want %q, %q", err, n, cmd, ok, want, wantCmd)
+	}
+}
+
+// wantNoNext asserts a refusal carries no next step.
+func wantNoNext(t *testing.T, err error) {
+	t.Helper()
+	if n, cmd, ok := box.NextOf(err); ok {
+		t.Fatalf("NextOf(%v) = %q, %q; want no next step", err, n, cmd)
+	}
+}
+
 // darwinLayer builds a darwin layer over the fakes, with the VM set up (its
 // stamp written) unless notSetUp.
 func darwinLayer(t *testing.T, notSetUp bool) (*boxLayer, *fakeColima, *fakeDocker) {
@@ -834,6 +855,7 @@ func TestPrepareHasADeadline(t *testing.T) {
 		if !errors.Is(err, box.ErrBoxUnavailable) || !strings.Contains(err.Error(), "did not answer") {
 			t.Fatalf("spawn %d: a hung VM check must fail as unavailable: %v", i, err)
 		}
+		wantNext(t, err, box.NextRetry, "")
 		if time.Since(start) > 3*time.Second {
 			t.Fatalf("spawn %d: prepare ignored its deadline: %s", i, time.Since(start))
 		}
@@ -846,6 +868,7 @@ func TestPrepareNotSetUpIsUnavailable(t *testing.T) {
 	if !errors.Is(err, box.ErrBoxUnavailable) || !strings.Contains(err.Error(), "box setup") {
 		t.Fatalf("not set up must point at box setup: %v", err)
 	}
+	wantNext(t, err, box.NextSetupImage, "")
 	if fc.called("start") {
 		t.Fatal("a VM that is not set up must not be started")
 	}
@@ -864,6 +887,7 @@ func TestPrepareNamesTheColimaCacheFolder(t *testing.T) {
 	if !strings.Contains(err.Error(), "brew upgrade colima") || strings.Contains(err.Error(), "culibox doctor") {
 		t.Fatalf("want the upgrade advice only: %v", err)
 	}
+	wantNext(t, err, box.NextCopy, "brew upgrade colima")
 }
 
 // A failed start reaches the browser as CuliBox's own sentence; colima's
@@ -880,12 +904,14 @@ func TestPrepareStartFailureKeepsColimaOutputOutOfTheError(t *testing.T) {
 	if !strings.Contains(err.Error(), "CuliBox's log has the reason") {
 		t.Fatalf("the sentence must not say whose reason it is: %v", err)
 	}
+	wantNext(t, err, box.NextRetry, "")
 	l, fc, _ = darwinLayer(t, false)
 	fc.startErr = fmt.Errorf("%s: %w", raw, boxvm.ErrVMDiskShrink)
 	err = l.prepare(context.Background())
 	if !errors.Is(err, boxvm.ErrVMDiskShrink) || strings.Contains(err.Error(), "secret-path") || !strings.Contains(err.Error(), "-recreate") {
 		t.Fatalf("want the disk-shrink advice only: %v", err)
 	}
+	wantNext(t, err, box.NextCopy, "culibox box setup -recreate -force")
 }
 
 // The first boxed spawn starts the VM; every box in a freshly started VM is a
@@ -918,11 +944,13 @@ func TestPrepareRefusesAMissingOrForeignImage(t *testing.T) {
 	if !errors.Is(err, box.ErrBoxUnavailable) || !strings.Contains(err.Error(), "not set up") {
 		t.Fatalf("a missing image must fail the spawn: %v", err)
 	}
+	wantNext(t, err, box.NextSetupImage, "")
 	d.set(t, "image", "amd64|"+boximage.Hash()+"\n")
 	err = l.prepare(context.Background())
 	if !errors.Is(err, box.ErrBoxUnavailable) || !strings.Contains(err.Error(), "emulated") {
 		t.Fatalf("a wrong-arch image must fail the spawn: %v", err)
 	}
+	wantNext(t, err, box.NextSetupImage, "")
 	d.set(t, "image", "arm64|0ld\n")
 	if err := l.prepare(context.Background()); err != nil {
 		t.Fatalf("a stale image still runs: %v", err)
@@ -939,6 +967,15 @@ func TestPrepareMissingRemoteImageNeverPulls(t *testing.T) {
 	if !errors.Is(err, box.ErrBoxUnavailable) || !strings.Contains(err.Error(), "culibox box setup") {
 		t.Fatalf("a missing remote image must fail the spawn and name box setup: %v", err)
 	}
+	wantNext(t, err, box.NextSetupImage, "")
+	// A pinned (dated) box_image keeps its config line: CuliBox never pulls or
+	// rebuilds a pinned tag, so no setup button.
+	l.image = "culiops/culibox:2026-10-18"
+	pinned := l.prepare(context.Background())
+	if !errors.Is(pinned, box.ErrBoxUnavailable) || !strings.Contains(pinned.Error(), "pinned box image") {
+		t.Fatalf("a missing pinned image must fail the spawn: %v", pinned)
+	}
+	wantNoNext(t, pinned)
 	for _, line := range strings.Split(d.log(), "\n") {
 		if strings.Contains(line, "pull") {
 			t.Fatalf("spawn pulled an image: %s", d.log())
@@ -1610,6 +1647,7 @@ func TestLinuxPrepareRefusesAMissingImage(t *testing.T) {
 	if want := "containment unavailable: The box image is not on this machine: run `culibox box setup` (the box image is about 4 GB)."; !errors.Is(err, box.ErrBoxUnavailable) || err.Error() != want {
 		t.Fatalf("missing default image: %v", err)
 	}
+	wantNext(t, err, box.NextSetupImage, "")
 	// The legacy default adopted under the new name is present (Review Focus 4).
 	d = adoptDocker(t, config.LegacyDefaultBoxImage)
 	if err := layer(d, "").boxes.Prepare(ctx); err != nil {
@@ -1622,11 +1660,13 @@ func TestLinuxPrepareRefusesAMissingImage(t *testing.T) {
 	if !errors.Is(err, box.ErrBoxUnavailable) || !strings.Contains(err.Error(), "box image "+remote+" is not on this daemon; run `culibox box setup` to pull it") || strings.Contains(d.log(), "pull") {
 		t.Fatalf("missing remote image: %v\n%s", err, d.log())
 	}
+	wantNext(t, err, box.NextSetupImage, "")
 	// A pinned dated tag that is missing: never "box setup downloads it".
 	err = layer(adoptDocker(t), "culiops/culibox:2026-10-18").boxes.Prepare(ctx)
 	if !errors.Is(err, box.ErrBoxUnavailable) || !strings.Contains(err.Error(), "pinned box image culiops/culibox:2026-10-18 is missing") {
 		t.Fatalf("missing pin: %v", err)
 	}
+	wantNoNext(t, err)
 	// An inspect that fails for another reason is not a refusal: docker run says what is wrong.
 	d = adoptDocker(t)
 	d.set(t, "down", "")

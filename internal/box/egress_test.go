@@ -67,6 +67,7 @@ func TestBoundWrapRefusedWithoutEgress(t *testing.T) {
 	if !errors.Is(err, ErrBoxUnavailable) || !strings.Contains(err.Error(), "egress control is not running") {
 		t.Fatalf("err = %v", err)
 	}
+	wantNext(t, err, NextRestartServe, "")
 	if f.runs() != 0 {
 		t.Fatal("docker run happened without egress control")
 	}
@@ -133,6 +134,7 @@ func TestPreEgressBoxWithLiveSessionsIsRefusedNotRemoved(t *testing.T) {
 	if !errors.Is(err, ErrBoxUnavailable) || !strings.Contains(err.Error(), "still runs 1 session") {
 		t.Fatalf("err = %v", err)
 	}
+	wantNext(t, err, NextEndSessions, "")
 	if f.stops() != 0 {
 		t.Fatal("a box with a live session was removed")
 	}
@@ -245,6 +247,7 @@ func TestUnboundWrapRefusedWithoutEgressWhenEgressAll(t *testing.T) {
 	if !errors.Is(err, ErrBoxUnavailable) || !strings.Contains(err.Error(), "egress control is not running") {
 		t.Fatalf("err = %v", err)
 	}
+	wantNext(t, err, NextRestartServe, "")
 	if strings.Contains(err.Error(), "AWS") {
 		t.Fatalf("an unbound box's refusal must not talk about AWS: %v", err)
 	}

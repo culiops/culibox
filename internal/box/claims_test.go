@@ -325,6 +325,8 @@ func TestListingFailureRefusesEveryBoxedSpawn(t *testing.T) {
 	f.listErr = errors.New("daemon unreachable")
 	if _, _, _, err := m.Wrap(context.Background(), t.TempDir(), "u-1", BoxKey{}, []string{"sh"}, nil, nil); !errors.Is(err, ErrBoxUnavailable) {
 		t.Fatalf("want ErrBoxUnavailable, got %v", err)
+	} else {
+		wantNext(t, err, NextRetry, "")
 	}
 	if f.runs() != 0 {
 		t.Fatal("docker run happened after a failed workspace check")
