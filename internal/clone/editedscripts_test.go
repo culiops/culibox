@@ -33,7 +33,7 @@ func newScriptFx(t *testing.T) *branchFx {
 
 func (x *branchFx) list() EditedScripts {
 	x.t.Helper()
-	return ListEditedScripts(context.Background(), x.g, x.of, x.base, "refs/heads/box")
+	return ListEditedScripts(context.Background(), x.g, x.of, x.base, x.rev("refs/heads/box"))
 }
 
 func sortedCopy(p []string) []string {
@@ -158,15 +158,104 @@ func TestInspectBranchBaseLookupFailsFlagsAll(t *testing.T) {
 	}
 }
 
-func TestInspectBranchContextDoneFlagsAll(t *testing.T) {
+// cancelOnLsTreeGit cancels the caller's context when ls-tree runs (before it, or, with after set, right after the
+// first cat-file --batch that follows it returns).
+type cancelOnLsTreeGit struct {
+	ExecGit
+	cancel func()
+	after  bool
+	seenLs *bool
+}
+
+func (c cancelOnLsTreeGit) Stream(ctx context.Context, dir string, env []string, stdin io.Reader, stdout io.Writer, args ...string) error {
+	if slices.Contains(args, "ls-tree") {
+		*c.seenLs = true
+		if !c.after {
+			c.cancel()
+		}
+	}
+	err := c.ExecGit.Stream(ctx, dir, env, stdin, stdout, args...)
+	if c.after && *c.seenLs && slices.Contains(args, "--batch") {
+		c.cancel()
+	}
+	return err
+}
+
+func TestInspectBranchContextDoneInTheBaseLookupFlagsAll(t *testing.T) {
+	for _, after := range []bool{false, true} {
+		t.Run(fmt.Sprintf("after=%v", after), func(t *testing.T) {
+			x := newScriptFx(t)
+			x.write("scripts/x.sh", shScript+"echo more\n", 0o755)
+			x.commit("edit")
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			seen := false
+			rep := InspectBranch(ctx, cancelOnLsTreeGit{ExecGit: x.g, cancel: cancel, after: after, seenLs: &seen}, x.of, x.base, "refs/heads/box", handback.DefaultLimits())
+			if !seen {
+				t.Fatal("the base lookup never ran")
+			}
+			if f, ok := flagFor(rep, "scripts/x.sh"); !ok || !hasClass(f, handback.ClassScript) || len(rep.Edited) != 0 {
+				t.Fatalf("flags = %+v edited %q, want the flag kept", rep.Flags, rep.Edited)
+			}
+		})
+	}
+}
+
+func TestInspectBranchCutScanFlagsHeldScripts(t *testing.T) {
+	x := newScriptFx(t)
+	x.write("a.txt", "a", 0o644)
+	x.write("b.txt", "b", 0o644)
+	x.commit("older")
+	x.write("scripts/x.sh", shScript+"echo more\n", 0o755)
+	x.commit("edit") // newest first: x.sh, then a.txt, then b.txt hits the cap
+	lim := handback.DefaultLimits()
+	lim.Candidates = 2
+	rep := x.inspect(lim)
+	if rep.Truncated == "" {
+		t.Fatal("the scan was not cut")
+	}
+	if f, ok := flagFor(rep, "scripts/x.sh"); !ok || !hasClass(f, handback.ClassScript) || len(rep.Edited) != 0 {
+		t.Fatalf("flags = %+v edited %q, want the flag kept in a cut scan", rep.Flags, rep.Edited)
+	}
+}
+
+func TestInspectBranchBaseScriptOverTheReadCapIsAFlag(t *testing.T) {
+	x := newBranchFx(t)
+	fixtureGit(t, x.of, "checkout", "-q", "main")
+	small := shScript
+	big := shScript + strings.Repeat("# padding\n", 40)
+	x.write("scripts/big.sh", big, 0o755)
+	x.write("scripts/small.sh", small, 0o755)
+	x.commit("main")
+	x.base = x.rev("main")
+	fixtureGit(t, x.of, "checkout", "-q", "-B", "box")
+	x.write("scripts/big.sh", big+"echo more\n", 0o755)
+	x.write("scripts/small.sh", small+"echo more\n", 0o755)
+	x.commit("edit")
+	lim := handback.DefaultLimits()
+	lim.HashPerFile = int64(len(small)) + 20 // small.sh stays under it, big.sh does not
+	rep := x.inspect(lim)
+	if f, ok := flagFor(rep, "scripts/big.sh"); !ok || !hasClass(f, handback.ClassScript) {
+		t.Fatalf("big.sh (base over the cap) is not a flag: %+v edited %q", rep.Flags, rep.Edited)
+	}
+	if !slices.Equal(rep.Edited, []string{"scripts/small.sh"}) {
+		t.Fatalf("Edited = %q, want only small.sh", rep.Edited)
+	}
+}
+
+func TestListEditedScriptsChecksItsCommitIds(t *testing.T) {
 	x := newScriptFx(t)
 	x.write("scripts/x.sh", shScript+"echo more\n", 0o755)
 	x.commit("edit")
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	rep := InspectBranch(ctx, x.g, x.of, x.base, "refs/heads/box", handback.DefaultLimits())
-	if len(rep.Edited) != 0 {
-		t.Fatalf("Edited = %q with a done context", rep.Edited)
+	called := false
+	g := seenArgsGit{ExecGit: x.g, seen: func([]string) { called = true }}
+	for _, c := range [][2]string{{"refs/heads/main", x.rev("box")}, {x.base, "refs/heads/box"}, {"--output=x", x.rev("box")}, {"", ""}} {
+		if l := ListEditedScripts(context.Background(), g, x.of, c[0], c[1]); l.Error == "" || l.Count != 0 {
+			t.Errorf("(%q,%q): %+v, want an error sentence", c[0], c[1], l)
+		}
+	}
+	if called {
+		t.Error("git ran for a value that is not a commit id")
 	}
 }
 
@@ -331,11 +420,11 @@ func TestListEditedScriptsError(t *testing.T) {
 	x := newScriptFx(t)
 	x.write("scripts/x.sh", shScript+"echo more\n", 0o755)
 	x.commit("edit")
-	l := ListEditedScripts(context.Background(), failAllGit{x.g}, x.of, x.base, "refs/heads/box")
+	l := ListEditedScripts(context.Background(), failAllGit{x.g}, x.of, x.base, x.rev("refs/heads/box"))
 	if l.Error == "" || l.Count != 0 || len(l.Paths) != 0 {
 		t.Fatalf("list = %+v, want an error sentence and nothing else", l)
 	}
-	if l2 := ListEditedScripts(context.Background(), noStreamGit{x.g}, x.of, x.base, "refs/heads/box"); l2.Error == "" {
+	if l2 := ListEditedScripts(context.Background(), noStreamGit{x.g}, x.of, x.base, x.rev("refs/heads/box")); l2.Error == "" {
 		t.Errorf("no StreamGit: %+v", l2)
 	}
 }

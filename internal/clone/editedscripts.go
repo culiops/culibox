@@ -7,6 +7,7 @@ import (
 	"log"
 	"path"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/culiops/culibox/internal/handback"
@@ -30,11 +31,12 @@ type EditedScripts struct {
 
 // baseScripts returns which of paths the base tip's tree holds as a regular
 // 100755 blob that is a handback.PlainScript. Bounded: one streamed
-// `ls-tree -r -z --full-tree <base>` filtered by the path set (box paths are
-// never on argv), then one `cat-file --batch` of those blobs. A path it
-// cannot place is simply absent from the result; an error means the lookup
-// failed and the caller must treat every path as absent.
-func baseScripts(ctx context.Context, sg StreamGit, of, base string, paths []string) (map[string]bool, error) {
+// `ls-tree -r -z -l --full-tree <base>` filtered by the path set (box paths are
+// never on argv), then one `cat-file --batch` of those blobs. A blob larger than
+// maxBytes (the scan's per-file read cap) is not read and counts as absent. A
+// path it cannot place is simply absent from the result; an error means the
+// lookup failed and the caller must treat every path as absent.
+func baseScripts(ctx context.Context, sg StreamGit, of, base string, paths []string, maxBytes int64) (map[string]bool, error) {
 	out := map[string]bool{}
 	if len(paths) == 0 {
 		return out, nil
@@ -61,7 +63,11 @@ func baseScripts(ctx context.Context, sg StreamGit, of, base string, paths []str
 			return nil
 		}
 		met++
-		if f := strings.Fields(meta); len(f) == 3 && f[0] == "100755" && f[1] == "blob" && blobIDRE.MatchString(f[2]) {
+		// "<mode> <type> <id> <size>": the size is padded with spaces, and "-" for a non-blob.
+		f := strings.Fields(meta)
+		if len(f) != 4 || f[0] != "100755" || f[1] != "blob" || !blobIDRE.MatchString(f[2]) {
+			// not a 100755 blob: placed, but not a script
+		} else if n, err := strconv.ParseInt(f[3], 10, 64); err == nil && n >= 0 && n <= maxBytes {
 			if _, seen := idPaths[f[2]]; !seen {
 				ids = append(ids, f[2])
 			}
@@ -72,11 +78,13 @@ func baseScripts(ctx context.Context, sg StreamGit, of, base string, paths []str
 		}
 		return nil
 	}}
-	err := streamGit(ctx, sg, of, nil, split, "ls-tree", "-r", "-z", "--full-tree", base)
+	err := streamGit(ctx, sg, of, nil, split, "ls-tree", "-r", "-z", "-l", "--full-tree", base)
 	if errors.Is(err, errStop) {
 		err = nil
 	} else if err == nil {
-		err = split.close()
+		if split.close() != nil {
+			err = errors.New("git ls-tree: output ended inside a token")
+		}
 	}
 	if err != nil {
 		return nil, err
@@ -127,11 +135,14 @@ func (s *branchScan) settleHeld(base string) (edited []string, rest []heldFlag, 
 			paths = append(paths, h.path)
 		}
 	}
-	have, err := baseScripts(s.ctx, s.sg, s.of, base, paths)
+	have, err := baseScripts(s.ctx, s.sg, s.of, base, paths, s.lim.HashPerFile)
 	if err == nil {
 		err = s.ctx.Err() // a lookup that ended as time ran out is not trusted
 	}
 	if err != nil {
+		if s.ctx.Err() == nil {
+			log.Printf("clone: the base lookup of %s in %s failed, so its edited scripts stay flags: %v", base, s.of, err)
+		}
 		return nil, s.held, err
 	}
 	for _, h := range s.held {
@@ -167,6 +178,10 @@ func ListEditedScripts(ctx context.Context, g Git, of, baseSha, tip string) (res
 	sg, ok := g.(StreamGit)
 	if !ok {
 		res.Error = fail + ": inspection unavailable"
+		return res
+	}
+	if !shaRE.MatchString(baseSha) || !shaRE.MatchString(tip) {
+		res.Error = fail + ": it needs two commit ids"
 		return res
 	}
 	lim := handback.DefaultLimits().WithDefaults()

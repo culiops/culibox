@@ -118,7 +118,12 @@ func InspectBranch(ctx context.Context, g Git, of, base, ref string, lim handbac
 	s.run(base, ref)
 	// Held-back scripts are judged against the base tip once, after every blob
 	// is classified. Any doubt (a failed lookup, no time left) offers them all.
-	edited, rest, _ := s.settleHeld(base)
+	// A scan that was cut for any reason holds nothing back, so what it stops
+	// flagging is always what the live list shows (which errors on a cut).
+	edited, rest := []string(nil), s.held
+	if len(s.reasons) == 0 {
+		edited, rest, _ = s.settleHeld(base)
+	}
 	for _, h := range rest {
 		s.flags.Offer(h.flag, nil)
 	}
