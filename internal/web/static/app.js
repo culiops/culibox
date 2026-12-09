@@ -6648,13 +6648,34 @@ function spawnNextEndList(names) {
   return ul;
 }
 
+// askEndSessions(opts): the End sessions confirm (spawnEndConfirm's options): the names are drawn as a list of text, never markup.
+function askEndSessions(opts) {
+  return askChoice(Object.assign({}, opts, { names: undefined, wide: false, extra: spawnNextEndList(opts.names || []) }));
+}
+
+// endBoxSessions(box): the "End this box's sessions…" button of a dropped-guard warning (#425; resline.js, steerrail.js). The live sessions
+// of that box in the page's list, one confirm naming them (Cancel has focus), then each ends: one that ended meanwhile is not an error. Nothing is
+// started: the next start gets a fresh box. A box with no live session (the list moved on), or a second press while this runs, does nothing.
+let endBoxBusy = false;
+async function endBoxSessions(box) {
+  if (endBoxBusy) return false;
+  const list = boxSessionsOf({ box }, lastSessions);
+  if (!list.length) return false;
+  endBoxBusy = true;
+  try {
+    if ((await askEndSessions(spawnEndConfirm(list, "End sessions"))) !== "confirm") return false;
+    await killSessions(list.map((x) => x.id), { skipGone: true });
+    return true;
+  } finally { endBoxBusy = false; }
+}
+
 // spawnNextDeps(o): what spawnNextRun calls. o.resubmit starts the refused thing again; o.inFlight says one is under way; o.inDialog is
 // the New session dialog, which gives way to a page that shows a progress or a setting (the draft of the first message is kept).
 function spawnNextDeps(o) {
   const inDialog = o.inDialog === true;
   return {
     inFlight: o.inFlight,
-    ask: (opts) => askChoice(Object.assign({}, opts, { names: undefined, wide: false, extra: spawnNextEndList(opts.names || []) })),
+    ask: askEndSessions,
     kill: (ids) => killSessions(ids, { skipGone: true }), // one that ended meanwhile is not an error: the goal is met
     resubmit: o.resubmit,
     // The image banner's own confirm and job. Its progress shows in the banner, behind a modal: the dialog closes once a job runs.

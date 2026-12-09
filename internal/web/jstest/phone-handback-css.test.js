@@ -198,12 +198,14 @@ test("specificity helper: counts ids, classes and elements", () => {
 
 test("every rule that restyles a kit button as an inline link is heavier than the kit's .btn (0,1,0), in the file's own cascade position", () => {
   const app = stripComments(read("app.css"));
+  const kit = stripComments(read("kit.css"));
   const places = [
     [app, ".btn.vm-share-link"], [app, "#runtime-warn .btn.vm-share-link"], [app, ".kv .btn.kv-home"], [app, "#pf-nothome .pf-flagged"],
     [desk, ".ac-kvs .ac-nh"], [desk, "#sessions .drow .sub.nh-line"], [phone, "#sessions .drow .sub.nh-line"],
     [desk, "#page-host > #settings-modal.as-page #pfv .pfv-came-host .safety-home"],
     [desk, "#page-host > #settings-modal.as-page #pfv .pfv-id .pfv-merge-home"],
     [app, "#spawn-err .spawn-next .btn"], // #425: the refused start's next-step control
+    [kit, "#sessions .drow .hl-cap .btn.hl-end-box"], // #425: the dropped guard's End this box's sessions… button (kit.css loads after app.css)
   ];
   for (const [css, sel] of places) {
     assert.ok(ruleBodies(css, sel).length > 0, sel + " has a rule");
@@ -213,4 +215,13 @@ test("every rule that restyles a kit button as an inline link is heavier than th
   assert.strictEqual(ruleBodies(app, ".vm-share-link").length, 0);
   const html = read("index.html");
   assert.ok(html.indexOf('href="/app.css"') < html.indexOf('href="/kit.css"'), "app.css is the earlier sheet: why the weight matters");
+});
+
+test("the dropped guard's End this box's sessions… button keeps the kit's height: on the phone that is the 44px tap floor (#425)", () => {
+  const kit = stripComments(read("kit.css"));
+  const sel = "#sessions .drow .hl-cap .btn.hl-end-box";
+  assert.ok(ruleBodies(kit, sel).length > 0);
+  for (const prop of ["height", "min-height", "max-height", "padding"]) assert.strictEqual(declared(kit, sel, prop), null, prop + " is the kit's");
+  assert.strictEqual(declared(phone, ":root", "--h-sm"), "var(--tap)", "phone.css sets the kit's small control height to the tap floor");
+  assert.notStrictEqual(declared(phone, sel, "display"), "none", "the phone shows it too");
 });

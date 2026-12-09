@@ -30,7 +30,7 @@ function page(over) {
   form.requestSubmit = () => { log.push(["submit"]); box.spawnBusy = true; }; // the real handler holds spawnBusy from its first line
   const box = Object.assign({
     console, document: doc, Promise, Array, Object, JSON, Error, String, Event: class {},
-    log, err, form, spawnBusy: false, spawnPromptDraft: "",
+    log, err, form, spawnBusy: false, spawnPromptDraft: "", lastSessions: [],
     $: (id) => (id === "spawn-err" ? err : id === "spawn" ? form : id === "spawn-prompt" ? { value: "hello" } : null),
     setDialogError: (id, msg) => { for (const c of err.children) c.isConnected = false; err.textContent = msg || ""; },
     askChoice: async (o) => { log.push(["ask", o]); return box.answer; }, answer: "confirm",
@@ -42,10 +42,50 @@ function page(over) {
   }, over);
   box.globalThis = box;
   const ctx = vm.createContext(box);
-  for (const f of ["spawnform.js", "configbanner.js"]) new vm.Script(read(f).replace(/if \(typeof module[\s\S]*$/, ""), { filename: f }).runInContext(ctx);
-  vm.runInContext(BLOCK + "\nthis.show = spawnShowRefusal; this.clear = spawnNextClear; this.enable = spawnNextEnable; this.deps = spawnNextDeps;", ctx);
+  for (const f of ["spawnform.js", "configbanner.js", "resline.js"]) new vm.Script(read(f).replace(/if \(typeof module[\s\S]*$/, ""), { filename: f }).runInContext(ctx);
+  vm.runInContext(BLOCK + "\nthis.show = spawnShowRefusal; this.clear = spawnNextClear; this.enable = spawnNextEnable; this.deps = spawnNextDeps; this.endBox = endBoxSessions;", ctx);
   return box;
 }
+const BOXN = "ab-box-0123456789ab";
+test("End this box's sessions…: one confirm (danger, focusCancel, End sessions) naming exactly that box's live sessions, then they end; no start", async () => {
+  const b = page({ lastSessions: [
+    { id: "s1", name: "<img src=x onerror=alert(1)>", box: BOXN }, { id: "s2", name: "docs", box: BOXN },
+    { id: "s3", name: "other box", box: "ab-box-ffffffffffff" }, { id: "s4", name: "host" }, { id: "s5", name: "done", box: BOXN, exited: true },
+  ] });
+  assert.strictEqual(await b.endBox(BOXN), true);
+  const ask = b.log.find((l) => l[0] === "ask")[1];
+  assert.strictEqual(ask.title, "End 2 sessions?");
+  assert.strictEqual(ask.body, "Their agents stop now; files in their workspaces are not touched.");
+  assert.strictEqual(ask.confirmLabel, "End sessions");
+  assert.strictEqual(ask.danger, true);
+  assert.strictEqual(ask.focusCancel, true);
+  assert.deepStrictEqual(ask.extra.children.map((li) => li.textContent), ["<img src=x onerror=alert(1)>", "docs"]);
+  assert.ok(ask.extra.children.every((li) => li.children.length === 0), "names are text");
+  same(b.log.filter((l) => l[0] === "kill"), [["kill", ["s1", "s2"], { skipGone: true }]]);
+  assert.strictEqual(b.log.filter((l) => l[0] === "submit").length, 0, "nothing is started: the next start gets a fresh box");
+});
+
+test("End this box's sessions…: Cancel ends nothing; a box with no live session, or no name, asks nothing", async () => {
+  const b = page({ answer: "cancel", lastSessions: [{ id: "s1", name: "one", box: BOXN }] });
+  assert.strictEqual(await b.endBox(BOXN), false);
+  assert.deepStrictEqual(b.log.map((l) => l[0]), ["ask"]);
+  const c = page({ lastSessions: [{ id: "s1", name: "one", box: BOXN }] });
+  assert.strictEqual(await c.endBox("ab-box-ffffffffffff"), false);
+  assert.strictEqual(await c.endBox(""), false);
+  assert.strictEqual(await c.endBox(undefined), false);
+  assert.deepStrictEqual(c.log, []);
+});
+
+test("End this box's sessions…: a second press while the first runs does nothing", async () => {
+  const b = page({ lastSessions: [{ id: "s1", name: "one", box: BOXN }] });
+  const first = b.endBox(BOXN);
+  const second = b.endBox(BOXN);
+  assert.strictEqual(await second, false);
+  assert.strictEqual(await first, true);
+  assert.strictEqual(b.log.filter((l) => l[0] === "ask").length, 1);
+  assert.strictEqual(await b.endBox(BOXN), true, "free again afterwards");
+});
+
 const body = (next) => ({ error: "x", code: "box_unavailable", next });
 const btns = (b) => b.err.querySelectorAll("button");
 

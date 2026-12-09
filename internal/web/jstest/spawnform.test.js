@@ -444,6 +444,12 @@ test("spawnEndConfirm: the brief's words, danger and focusCancel, the names as p
   assert.strictEqual(o.focusCancel, true);
   assert.deepStrictEqual(o.names, ["<b>one</b>", "b"], "text, never markup: the page draws them with textContent");
   assert.strictEqual(spawnEndConfirm([{ id: "a", name: "one" }]).title, "End 1 session?");
+  // The same confirm for the dropped-guard button (#425): only the confirm button's word differs.
+  const b = spawnEndConfirm([{ id: "a", name: "one" }], "End sessions");
+  assert.strictEqual(b.confirmLabel, "End sessions");
+  assert.strictEqual(b.danger, true);
+  assert.strictEqual(b.focusCancel, true);
+  assert.strictEqual(b.body, o.body);
 });
 
 test("spawnRestartRefusalLine: the sentence, then the config banner's restart words", () => {

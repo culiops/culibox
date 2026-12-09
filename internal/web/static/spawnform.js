@@ -558,15 +558,16 @@ function spawnRestartRefusalLine(message, restart) {
 }
 
 // spawnEndConfirm(sessions): the End sessions confirm (askChoice options). The names are for the page to draw as text; danger and
-// focusCancel make Enter cancel (#425: ending an agent is not undoable, the Cancel button has focus).
-function spawnEndConfirm(sessions) {
+// focusCancel make Enter cancel (#425: ending an agent is not undoable, the Cancel button has focus). confirmLabel is the confirm button's
+// word: "End and start" when a start follows, "End sessions" for the dropped-guard button, which only ends them.
+function spawnEndConfirm(sessions, confirmLabel) {
   const list = Array.isArray(sessions) ? sessions : [];
   const n = list.length;
   return {
     title: "End " + n + (n === 1 ? " session?" : " sessions?"),
     body: "Their agents stop now; files in their workspaces are not touched.",
     names: list.map((s) => String((s && (s.name || s.id)) || "")),
-    confirmLabel: "End and start",
+    confirmLabel: confirmLabel || "End and start",
     danger: true,
     focusCancel: true,
   };

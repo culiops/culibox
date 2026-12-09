@@ -758,6 +758,12 @@
   #sessions .drow .hl-cap { display: flex; gap: 6px; align-items: flex-start; margin: 4px 0 2px 19px; padding: 5px 8px; border-radius: var(--r-ctl); background: var(--amber-tint); color: var(--amber); font-size: var(--t-sm); line-height: var(--lh-sm); }
   #sessions .drow .hl-cap .ui-icon { flex: none; margin-top: 3px; }
   #sessions .drow .hl-cap.hl-oom.is-new { background: var(--red-tint); color: var(--red); }
+  /* A warning with a button (the dropped guard's "End this box's sessions…", #425): the sentence takes the whole line beside the icon and the
+     button wraps under it, aligned with the words. `.btn.hl-end-box` under #sessions is heavier than the kit's `.btn` / `.btn-sm` (0,1,0); the
+     phone's --h-sm is already the 44px tap floor, so no min-height is set here. */
+  #sessions .drow .hl-cap.hl-cap-act { flex-wrap: wrap; row-gap: 4px; }
+  #sessions .drow .hl-cap.hl-cap-act > span { flex: 1 1 calc(100% - 18px); min-width: 0; }
+  #sessions .drow .hl-cap .btn.hl-end-box { flex: none; margin-left: 18px; max-width: calc(100% - 18px); white-space: normal; text-align: left; }
   /* === end shared: session rows === */
 
   /* === shared: ask strip (desktop and phone) === */

@@ -17,6 +17,7 @@
 
 const RES_POLL_MS = 30000;
 const RES_MEASURING_MS = 5000;
+const END_BOX_LABEL = "End this box's sessions…";
 
 let resStarted = false;
 let resTimer = null; // the one pending poll; null while stopped (hidden tab, phone)
@@ -44,13 +45,38 @@ function guardWarnText(files) {
   return f.join(", ") + (f.length > 1 ? " are" : " is") + " no longer read-only in this box";
 }
 
+// boxSessionsOf(s, sessions): the live sessions that share session `s`'s box, as {id, name} (the name falls back to the id), for the
+// End this box's sessions… confirm (#425). [] for a session with no box (a Host session, or a server that does not say): there is no
+// box to end the sessions of. `sessions` is the page's list (lastSessions).
+function boxSessionsOf(s, sessions) {
+  const b = s && typeof s.box === "string" ? s.box : "";
+  if (!b || !Array.isArray(sessions)) return [];
+  return sessions.filter((x) => x && x.box === b && !x.exited).map((x) => ({ id: x.id, name: x.name || x.id }));
+}
+
+// endBoxButton(box): the "End this box's sessions…" control of a guard warning (#425), or null without a box name. Pressing it hands the box
+// name to the page's endBoxSessions (app.js: one confirm, then the sessions end). The press is the button's own: it never opens the row.
+function endBoxButton(box) {
+  if (!box || typeof box !== "string") return null;
+  const b = document.createElement("button");
+  b.setAttribute("type", "button");
+  b.className = "btn btn-sm hl-end-box";
+  b.textContent = END_BOX_LABEL;
+  b.onclick = (e) => {
+    if (e && typeof e.stopPropagation === "function") e.stopPropagation();
+    if (typeof endBoxSessions === "function") endBoxSessions(box);
+  };
+  return b;
+}
+
 // resRowSig(id, s): the row signature's part for this line: what the row is made of, never its numbers or the time.
 // `s` is the session record: a guard warning rides on it, not on the resources poll, so it moves the signature itself.
 function resRowSig(id, s) {
   const m = resModelFor(id);
   const g = guardWarnText(s && s.guard_dropped);
   if (!m && !g) return "";
-  return JSON.stringify(m ? ["line", !!m.cap, !!m.oom, !!(m.oom && m.oom.isNew), g] : ["guard", g]);
+  const e = g && s && s.box ? 1 : 0; // the End this box's sessions… button (#425)
+  return JSON.stringify(m ? ["line", !!m.cap, !!m.oom, !!(m.oom && m.oom.isNew), g, e] : ["guard", g, e]);
 }
 
 // resLineClick: the line was pressed: the session's process panel opens, or closes when it is the one open.
@@ -60,16 +86,17 @@ function resLineClick(id, btn) {
   else procPanelOpen(id, btn);
 }
 
-// resWarn: a warning under the line (`kind` "cap", "oom" or "guard"): the triangle and the text.
-function resWarn(id, kind, cls, text) {
+// resWarn: a warning under the line (`kind` "cap", "oom" or "guard"): the triangle and the text, then `action` (an element) when given.
+function resWarn(id, kind, cls, text, action) {
   const d = document.createElement("div");
-  d.className = cls;
+  d.className = action ? cls + " hl-cap-act" : cls;
   d.setAttribute("role", "status");
   d.dataset.sid = id;
   d.dataset.res = kind;
   const t = document.createElement("span");
   t.textContent = text;
   d.append(uiIcon("triangle-alert", { size: 12 }), t);
+  if (action) d.appendChild(action);
   return d;
 }
 
@@ -89,9 +116,10 @@ function resRowEls(s, opts) {
   if (!s || s.exited) return [];
   if (typeof isNestedShell === "function" && isNestedShell(s, lastSessions)) return [];
   const guard = guardWarnText(s.guard_dropped);
-  if (opts && opts.guardOnly) return guard ? [resWarn(s.id, "guard", "hl-cap", guard)] : [];
+  const guardEl = () => resWarn(s.id, "guard", "hl-cap", guard, endBoxButton(s.box));
+  if (opts && opts.guardOnly) return guard ? [guardEl()] : [];
   const m = resModelFor(s.id);
-  if (!m) return guard ? [resWarn(s.id, "guard", "hl-cap", guard)] : [];
+  if (!m) return guard ? [guardEl()] : [];
   const b = document.createElement("button");
   b.setAttribute("type", "button");
   b.className = "hl-res";
@@ -107,7 +135,7 @@ function resRowEls(s, opts) {
   resSetLine(b, m.line);
   b.onclick = () => resLineClick(s.id, b);
   const out = [b];
-  if (guard) out.push(resWarn(s.id, "guard", "hl-cap", guard));
+  if (guard) out.push(guardEl());
   if (m.cap) out.push(resWarn(s.id, "cap", "hl-cap", m.cap));
   if (m.oom) out.push(resWarn(s.id, "oom", "hl-cap hl-oom" + (m.oom.isNew ? " is-new" : ""), m.oom.text));
   return out;
@@ -169,5 +197,5 @@ function resStart() {
 }
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { resStart, resRowSig, resRowEls };
+  module.exports = { resStart, resRowSig, resRowEls, boxSessionsOf, endBoxButton };
 }

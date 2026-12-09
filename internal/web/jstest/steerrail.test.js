@@ -665,6 +665,42 @@ test("guardRow: null without dropped guards; otherwise a wrapping warn row namin
     "Replaced on the host while this box runs, so no longer read-only in it: CLAUDE.md, .mcp.json. An agent here can change them. End this box's sessions to get a fresh box.");
 });
 
+test("guardRow: a boxed session's row also carries the End this box's sessions… control; a Host session's does not (#425)", () => {
+  assert.deepStrictEqual(guardRow({ box: "ab-box-0123", guard_dropped: ["CLAUDE.md"] }).end, { label: "End this box's sessions…", box: "ab-box-0123" });
+  assert.strictEqual(guardRow({ guard_dropped: ["CLAUDE.md"] }).end, undefined);
+  assert.strictEqual(guardRow({ box: "", guard_dropped: ["CLAUDE.md"] }).end, undefined);
+  assert.strictEqual("end" in guardRow({ guard_dropped: ["CLAUDE.md"] }), false, "the row without a box is exactly what it was");
+});
+
+test("kvRow with an end control: a button after the value that hands the box name to the page's confirm; none without (#425)", () => {
+  const { Node, Text } = require("./fakedom.js");
+  const doc = {};
+  doc.createElement = (t) => new Node(t, doc);
+  doc.createTextNode = (t) => new Text(t);
+  const keep = globalThis.document, keepEnd = globalThis.endBoxSessions;
+  globalThis.document = doc;
+  const calls = [];
+  globalThis.endBoxSessions = (b) => calls.push(b);
+  try {
+    const row = guardRow({ box: "ab-box-0123", guard_dropped: ["<img src=x onerror=1>"] });
+    const el = kvRow(row.k, row.v, row.wrap, row.chip, row.title, row.doc, row.home, row.end);
+    assert.strictEqual(el.children.length, 3, "key, value, button");
+    const b = el.children[2];
+    assert.strictEqual(b.tag, "button");
+    assert.strictEqual(b.textContent, "End this box's sessions…");
+    assert.ok(b.className.split(/\s+/).includes("btn"));
+    assert.ok(el.className.split(/\s+/).includes("has-home"), "its own line under the words, as the safety-home link");
+    b.onclick({});
+    assert.deepStrictEqual(calls, ["ab-box-0123"]);
+    const all = (n, out = []) => { out.push(n); n.children.forEach((c) => all(c, out)); return out; };
+    assert.ok(!all(el).some((n) => n.tag === "img"));
+    assert.strictEqual(kvRow(row.k, row.v, row.wrap, row.chip, row.title, row.doc, row.home).children.length, 2, "no end: the two spans");
+  } finally {
+    if (keep === undefined) delete globalThis.document; else globalThis.document = keep;
+    if (keepEnd === undefined) delete globalThis.endBoxSessions; else globalThis.endBoxSessions = keepEnd;
+  }
+});
+
 test("guardRow: the row sits in the rail's extra rows (#400)", () => {
   const rail = require("node:fs").readFileSync(require("node:path").join(__dirname, "../static/steerrail.js"), "utf8");
   assert.match(rail, /lockedRow\(s\), guardRow\(s\), cloneRow\(s\)\]/);

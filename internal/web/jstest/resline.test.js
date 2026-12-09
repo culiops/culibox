@@ -203,6 +203,52 @@ test("resRowEls guardOnly (the phone row): only the guard warning, never the CPU
   assert.strictEqual(box.resRowEls({ id: "sh-1", exited: true, guard_dropped: ["a.json"] }, { guardOnly: true }).length, 0);
 });
 
+test("boxSessionsOf: the live sessions of the same box, as {id, name}; none without a box name (#425)", async () => {
+  const { box } = await started();
+  const list = [
+    { id: "a", name: "one", box: BOX }, { id: "b", name: "", box: BOX }, { id: "c", name: "other", box: "ab-box-other" },
+    { id: "d", name: "host" }, { id: "e", name: "gone", box: BOX, exited: true }, null,
+  ];
+  const of = (s, l) => JSON.parse(JSON.stringify(box.boxSessionsOf(s, l))); // the vm's arrays are another realm's
+  assert.deepStrictEqual(of({ id: "a", box: BOX }, list), [{ id: "a", name: "one" }, { id: "b", name: "b" }]);
+  assert.deepStrictEqual(of({ id: "d" }, list), [], "a Host session has no box");
+  assert.deepStrictEqual(of({ id: "d", box: "" }, list), []);
+  assert.deepStrictEqual(of(null, list), []);
+  assert.deepStrictEqual(of({ box: BOX }, undefined), []);
+});
+
+test("resRowEls: the guard warning of a boxed session carries End this box's sessions…; a Host session gets none (#425)", async () => {
+  const { box } = await started();
+  const calls = [];
+  box.endBoxSessions = (s) => calls.push(s);
+  const g = box.resRowEls({ id: "sh-1", box: BOX, guard_dropped: ["CLAUDE.md"] })[1];
+  const btn = g.querySelector("button");
+  assert.ok(btn, "a button in the warning");
+  assert.strictEqual(btn.textContent, "End this box's sessions…");
+  assert.strictEqual(btn.getAttribute("type"), "button");
+  assert.deepStrictEqual(btn.className.split(/\s+/).sort(), ["btn", "btn-sm", "hl-end-box"]);
+  assert.strictEqual(g.children[1].textContent, "CLAUDE.md is no longer read-only in this box", "the sentence is its own span");
+  btn.onclick({});
+  assert.deepStrictEqual(calls, [BOX], "the page's confirm and end flow gets the box name");
+  assert.strictEqual(box.resRowEls({ id: "sh-1", guard_dropped: ["CLAUDE.md"] })[1].querySelector("button"), null, "no box name, no button");
+  assert.strictEqual(box.resRowEls({ id: "sh-1", box: "", guard_dropped: ["CLAUDE.md"] })[1].querySelector("button"), null);
+  // The phone row (guardOnly) has it too, and a session the poll does not know still gets it.
+  assert.ok(box.resRowEls({ id: "sh-1", box: BOX, guard_dropped: ["a.json"] }, { guardOnly: true })[0].querySelector("button"));
+  assert.ok(box.resRowEls({ id: "sh-9", box: BOX, guard_dropped: ["a.json"] })[0].querySelector("button"));
+  // The press does not open the row: it stops the click there.
+  let stopped = 0;
+  btn.onclick({ stopPropagation: () => stopped++ });
+  assert.strictEqual(stopped, 1);
+});
+
+test("resRowSig: a box name appearing or going moves the signature (the button comes or goes) (#425)", async () => {
+  const { box } = await started();
+  const a = box.resRowSig("sh-1", { id: "sh-1", guard_dropped: ["CLAUDE.md"] });
+  const b = box.resRowSig("sh-1", { id: "sh-1", box: BOX, guard_dropped: ["CLAUDE.md"] });
+  assert.notStrictEqual(a, b);
+  assert.strictEqual(b, box.resRowSig("sh-1", { id: "sh-1", box: "ab-box-another", guard_dropped: ["CLAUDE.md"] }), "only whether there is a box matters, not which");
+});
+
 test("resRowEls: the guard warning is not rewritten by a poll answer, and stays with the cap warning (#400)", async () => {
   const p = await started(RES({ boxes: [bx({ at_cap: true })], box_top: [{ box: BOX, comm: "chromium", rss: 4.5 * GiB }] }));
   const els = p.box.resRowEls({ id: "sh-1", guard_dropped: ["CLAUDE.md"] });

@@ -297,12 +297,16 @@ function lockedRow(s) {
 // guardRow: the rail's "guard" row for a boxed session whose box lost a guarded file's read-only mount because the file was
 // replaced on the host while the box runs (Info.guard_dropped, Linux #400). A warn chip: the agent can now change the file.
 // null without any. The names are file names the server derived; they are only ever put in a string rendered with textContent.
+// A boxed session's row also carries `end` {label, box}: kvRow draws it as the End this box's sessions… button (#425); a Host session
+// has no box, so its row is the line alone.
 function guardRow(s) {
   const files = s && s.guard_dropped;
   if (!files || !files.length) return null;
-  return { k: "guard", v: "Replaced on the host while this box runs, so no longer read-only in it: " + files.join(", ") +
+  const row = { k: "guard", v: "Replaced on the host while this box runs, so no longer read-only in it: " + files.join(", ") +
     ". An agent here can change " + (files.length > 1 ? "them" : "it") + ". End this box's sessions to get a fresh box.",
   wrap: true, chip: "v warn" };
+  if (typeof s.box === "string" && s.box) row.end = { label: "End this box's sessions…", box: s.box };
+  return row;
 }
 
 // cloneParts: what a clone-mode session's refresh state says, as plain strings.
@@ -631,7 +635,7 @@ function renderSteerFacts(s) {
   const f = ctxFill(usage);
   const key = [s.id, meta.name, meta.activity,
     meta.tier ? meta.tier.label + ":" + meta.tier.cls + ":" + meta.tier.title : "",
-    meta.rows.map((r) => r.k + "=" + r.v + (r.title ? "@" + r.title : "") + (r.home ? "#" + r.home.state : "")).join(","), f.pct, f.used, f.max, s.claude ? 1 : 0, ctxEmptyNote(s, usage), usage && usage.postCompact ? 1 : 0,
+    meta.rows.map((r) => r.k + "=" + r.v + (r.title ? "@" + r.title : "") + (r.home ? "#" + r.home.state : "") + (r.end ? "!" + r.end.box : "")).join(","), f.pct, f.used, f.max, s.claude ? 1 : 0, ctxEmptyNote(s, usage), usage && usage.postCompact ? 1 : 0,
     (s.aws && s.aws.elevated_until) || "", JSON.stringify(s.aws || null), JSON.stringify(s.github || null),
     JSON.stringify(s.aws_connections || null)].join("|");
   if (key === steerFactsKey) return;
@@ -662,7 +666,7 @@ function renderSteerFacts(s) {
     if (meta.tier.title) b.title = meta.tier.title;
     hrow.appendChild(b);
   }
-  head.replaceChildren(hrow, ...meta.rows.map((r) => (r.kind ? connRowEl(s, r) : kvRow(r.k, r.v, r.wrap, r.chip, r.title, r.doc, r.home))));
+  head.replaceChildren(hrow, ...meta.rows.map((r) => (r.kind ? connRowEl(s, r) : kvRow(r.k, r.v, r.wrap, r.chip, r.title, r.doc, r.home, r.end))));
 
   // 2 — how full the window is. Drawn only when there is a number to draw.
   ctx.replaceChildren(railTitle("Context window"));
@@ -757,7 +761,7 @@ function connRowEl(s, r) {
 // docs whose text is not in v changes nothing. The link is class docs-cite, not docs-link: on the phone it keeps its words and is not a
 // link (the phone gets no docs links), so the sentence around it still reads.
 // home: {label, state, ctx}, a safetyHomeLink (safetyhome.js) that ends the row: the row's one way to the state's home (#424).
-function kvRow(k, v, wrap, chip, title, docs, home) {
+function kvRow(k, v, wrap, chip, title, docs, home, end) {
   const row = document.createElement("div");
   row.className = wrap ? "kv wrap" : "kv";
   const a = document.createElement("span");
@@ -781,6 +785,15 @@ function kvRow(k, v, wrap, chip, title, docs, home) {
     row.className += " has-home";
     const link = typeof safetyHomeLink === "function" ? safetyHomeLink : require("./safetyhome.js").safetyHomeLink;
     row.appendChild(link(home.label, home.state, home.ctx, { cls: "kv-home", title: home.title || "" }));
+  }
+  if (end && end.box) {
+    const mk = typeof endBoxButton === "function" ? endBoxButton : require("./resline.js").endBoxButton;
+    const b = mk(end.box);
+    if (b) {
+      row.className += " has-home"; // its own line under the words, like the link above
+      b.className += " btn-ghost kv-home"; // the same look as the safety-home link
+      row.appendChild(b);
+    }
   }
   return row;
 }
