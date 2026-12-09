@@ -379,3 +379,19 @@ test("vmShareLink: nothing off a Mac, with the VM able to use the folder, or wit
   assert.strictEqual(on.ctx.vmShareLink(null, "settings"), null);
   assert.strictEqual(on.ctx.vmShareLink({ ok: false, state: "not_shared", folder: "" }, "settings").textContent, "Share this folder…", "an empty folder still opens the home");
 });
+
+// The three callers (spawnform.js, wspicker.js, copydialog.js) reach vmNotSharedText through a guarded accessor: a page where vmfolders.js did
+// not load, and where there is no require (a browser), still says the plain sentence instead of throwing (#424 review).
+test("the callers' accessors fall back to the plain sentence when vmfolders.js is missing and there is no require", () => {
+  for (const [file, name] of [["spawnform.js", "spawnVMWords"], ["wspicker.js", "wsVMWords"], ["copydialog.js", "cdVMWords"]]) {
+    const ctx = vm.createContext({});
+    const src = fs.readFileSync(path.join(__dirname, "..", "static", file), "utf8");
+    const at = src.indexOf("function " + name + "(");
+    assert.ok(at > 0, name);
+    vm.runInContext(src.slice(at, src.indexOf("\n}\n", at) + 3), ctx);
+    assert.strictEqual(ctx[name]("~/a", "not_shared"), "~/a is not shared with the box VM", file);
+    assert.strictEqual(ctx[name](null, "not_shared"), " is not shared with the box VM", file);
+    ctx.vmNotSharedText = (p, s) => "global:" + p + ":" + s; // with it loaded, the one source wins
+    assert.strictEqual(ctx[name]("~/a", "pending"), "global:~/a:pending", file);
+  }
+});

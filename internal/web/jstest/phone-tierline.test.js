@@ -155,7 +155,7 @@ function warnPage({ seg = "box", cwd = "/home/u/w", boxable = true, check = null
   warn.hidden = false;
   const segEl = new Node("div", document);
   const ctx = vm.createContext({
-    document, console, boxRuntime: "runc", metaLoaded: true, workspacesCache: [], drawerDesktop: () => desktop, spawnWsCheck: check, SPAWN_NOT_SHARED_TAIL: require("../static/spawnform.js").SPAWN_NOT_SHARED_TAIL,
+    document, console, boxRuntime: "runc", metaLoaded: true, workspacesCache: [], drawerDesktop: () => desktop, spawnWsCheck: check, SPAWN_NOT_SHARED_TAIL: require("../static/spawnform.js").SPAWN_NOT_SHARED_TAIL, spawnVMWords: require("../static/spawnform.js").spawnVMWords,
     syncSpawnPreview() {}, updateTierExplain() {}, syncSpawnVMFilter() {}, updateSpawnBoxOwned() {}, paintSpawnWsCheck() {},
     window: { HOME_DIR: "/home/u" }, shortPath: (p) => p.replace("/home/u", "~"), getCwd: () => cwd,
     spawnWhere: () => ({ runtime: seg }),

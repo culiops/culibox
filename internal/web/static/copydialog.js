@@ -50,20 +50,26 @@ function cdSizeLine(est) {
   return "Copy " + (est.partial ? "≥" : "≈") + " " + cdFmt(total) + free;
 }
 
+// cdVMWords: vmfolders.js's vmNotSharedText (the one source, #424). It loads after this file, so it is read at call time; a page where
+// it did not load (or a test without it, which has no require either) still gets the plain sentence instead of a throw.
+function cdVMWords(path, state) {
+  if (typeof vmNotSharedText === "function") return vmNotSharedText(path, state);
+  if (typeof require === "function") return require("./vmfolders.js").vmNotSharedText(path, state);
+  return String(path == null ? "" : path) + " is not shared with the box VM";
+}
+
 // cdVMLine: the box VM's answer for the copy location (the estimate's `vm`, on a Mac only, #383) when a box could not write a
 // copy there: the folder the server named and the one step that fixes it. The save would be refused for the same reason, so the
 // dialog says it before Start, not after.
 function cdVMLine(vm) {
   const f = String((vm && vm.folder) || "");
-  // The words before the tail are vmfolders.js's one source (#424); it loads after this file, so it is read at call time.
-  const said = typeof vmNotSharedText === "function" ? vmNotSharedText : require("./vmfolders.js").vmNotSharedText;
   switch (vm && vm.state) {
     case "pending":
-      return said(f, "pending") + ". Apply it in Settings › VM folders (this restarts the box VM).";
+      return cdVMWords(f, "pending") + ". Apply it in Settings › VM folders (this restarts the box VM).";
     case "read_only":
-      return said(f, "read_only") + ", and a copy needs read & write. Pick a location outside it.";
+      return cdVMWords(f, "read_only") + ", and a copy needs read & write. Pick a location outside it.";
     default:
-      return said(f, "not_shared") + ", so a box can’t use a copy there. Add it read & write in Settings › VM folders and apply (this restarts the box VM).";
+      return cdVMWords(f, "not_shared") + ", so a box can’t use a copy there. Add it read & write in Settings › VM folders and apply (this restarts the box VM).";
   }
 }
 

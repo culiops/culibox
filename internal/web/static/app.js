@@ -6576,7 +6576,7 @@ function showSpawnNotShared(body) {
   else {
     const code = document.createElement("code");
     code.textContent = b.path || "";
-    line.append(code, vmNotSharedText("", "not_shared") + SPAWN_NOT_SHARED_TAIL);
+    line.append(code, spawnVMWords("", "not_shared") + SPAWN_NOT_SHARED_TAIL);
   }
   const btn = document.createElement("button");
   btn.type = "button";
@@ -7380,7 +7380,7 @@ function paintRuntimeWarn() {
     const chk = spawnWsCheck;
     const unseen = !!chk && chk.path === cwd && !!chk.box && chk.box.code === "not_shared";
     if (unseen) {
-      warn.textContent = "⚠ " + vmNotSharedText(label, "not_shared") + SPAWN_NOT_SHARED_TAIL + " Pick a project root, or choose host deliberately.";
+      warn.textContent = "⚠ " + spawnVMWords(label, "not_shared") + SPAWN_NOT_SHARED_TAIL + " Pick a project root, or choose host deliberately.";
       const link = spawnShareLink(chk.add_root_path || chk.path);
       if (link) warn.append(link);
     } else {

@@ -140,7 +140,7 @@ function lineWorld(state) {
   vm.runInContext("var spawnWsCheck = null;", box);
   vm.runInContext(fs.readFileSync(path.join(STATIC, "vmfolders.js"), "utf8"), box); // wsCheckLine says the sentence through vmNotSharedText (#424)
   box.openVMFoldersAdd = (...a) => calls.push(["add", ...a]); // the script declared the real one over the stub
-  vm.runInContext(wsp.slice(wsp.indexOf("function wsCheckLine"), wsp.indexOf("function createWsPicker")), box);
+  vm.runInContext(wsp.slice(wsp.indexOf("function wsVMWords"), wsp.indexOf("function createWsPicker")), box);
   return { el, box, calls };
 }
 const text = (el) => el.children.filter((c) => c.tag === "span").map((c) => c.textContent).join("");

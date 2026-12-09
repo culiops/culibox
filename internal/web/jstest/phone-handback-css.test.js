@@ -162,14 +162,54 @@ test("the project page's flagged button wraps, is left-aligned and as tall as it
 // New session's warning: on its own line, as wide as its word, left-aligned, wrapping (the kit's is centred and never wraps).
 test("the Share this folder… link sits on its own line, left-aligned and wrapping; in New session's warning it sits beside the text", () => {
   const app = stripComments(read("app.css"));
-  const sel = ".vm-share-link";
+  const sel = ".btn.vm-share-link";
   assert.strictEqual(declared(app, sel, "display"), "flex");
   assert.strictEqual(declared(app, sel, "width"), "fit-content");
   assert.strictEqual(declared(app, sel, "max-width"), "100%");
   assert.strictEqual(declared(app, sel, "justify-content"), "flex-start");
   assert.strictEqual(declared(app, sel, "text-align"), "left");
   assert.strictEqual(declared(app, sel, "white-space"), "normal");
-  assert.strictEqual(declared(app, "#runtime-warn .vm-share-link", "margin-top"), "0");
+  assert.strictEqual(declared(app, "#runtime-warn .btn.vm-share-link", "margin-top"), "0");
   assert.match(fs.readFileSync(path.join(STATIC, "vmfolders.js"), "utf8"), /cls: "vm-share-link"/);
   assert.notStrictEqual(declared(phone, sel, "display"), "none", "the phone shows it too");
+});
+
+// The cascade, not just the text: index.html loads app.css, then kit.css, then phone.css, then desktop.css. The kit's `.btn` / `.btn-sm` /
+// `.btn-ghost` (0,1,0) set display, justify-content, white-space, min-height and padding, so a rule that re-sets them for a kit button used as a
+// text link has to be heavier than 0,1,0 whatever file it sits in (a rule of the same weight in an earlier file loses; #424 review).
+function specificity(sel) {
+  let s = sel.replace(/\[[^\]]*\]/g, " [a] ").replace(/::[\w-]+/g, " :e ");
+  const ids = (s.match(/#[\w-]+/g) || []).length;
+  s = s.replace(/#[\w-]+/g, " ");
+  const cls = (s.match(/\.[\w-]+|\[a\]|:(?!e\b)[\w-]+/g) || []).length;
+  s = s.replace(/\.[\w-]+|\[a\]|:[\w-]+(\([^)]*\))?/g, " ");
+  const els = (s.match(/(?:^|[\s>+~])[a-z][\w-]*/gi) || []).length;
+  return [ids, cls, els];
+}
+const heavier = (a, b) => a[0] !== b[0] ? a[0] > b[0] : a[1] !== b[1] ? a[1] > b[1] : a[2] > b[2];
+
+test("specificity helper: counts ids, classes and elements", () => {
+  assert.deepStrictEqual(specificity(".btn"), [0, 1, 0]);
+  assert.deepStrictEqual(specificity(".btn.vm-share-link"), [0, 2, 0]);
+  assert.deepStrictEqual(specificity("#sessions .drow .sub.nh-line"), [1, 3, 0]);
+  assert.deepStrictEqual(specificity("#a > #b.c #pfv .d .safety-home:hover"), [3, 4, 0]);
+  assert.deepStrictEqual(specificity("ul li a.x"), [0, 1, 3]);
+});
+
+test("every rule that restyles a kit button as an inline link is heavier than the kit's .btn (0,1,0), in the file's own cascade position", () => {
+  const app = stripComments(read("app.css"));
+  const places = [
+    [app, ".btn.vm-share-link"], [app, "#runtime-warn .btn.vm-share-link"], [app, "#pf-nothome .pf-flagged"],
+    [desk, ".ac-kvs .ac-nh"], [desk, "#sessions .drow .sub.nh-line"], [phone, "#sessions .drow .sub.nh-line"],
+    [desk, "#page-host > #settings-modal.as-page #pfv .pfv-came-host .safety-home"],
+    [desk, "#page-host > #settings-modal.as-page #pfv .pfv-id .pfv-merge-home"],
+  ];
+  for (const [css, sel] of places) {
+    assert.ok(ruleBodies(css, sel).length > 0, sel + " has a rule");
+    assert.ok(heavier(specificity(sel), [0, 1, 0]), sel + " " + JSON.stringify(specificity(sel)) + " must beat .btn / .btn-sm / .btn-ghost");
+  }
+  // The rule that was lost to the kit: a lone .vm-share-link has no rule left.
+  assert.strictEqual(ruleBodies(app, ".vm-share-link").length, 0);
+  const html = read("index.html");
+  assert.ok(html.indexOf('href="/app.css"') < html.indexOf('href="/kit.css"'), "app.css is the earlier sheet: why the weight matters");
 });
