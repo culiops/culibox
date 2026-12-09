@@ -760,6 +760,8 @@ function submitPage(o) {
       opts.onCreated({ id: "s1" });
       return { id: "s1" };
     },
+    // #425: the refusal's next-step control is drawn by app.js's own helpers (spawnshowrefusal.test.js runs them); here they only record the line
+    spawnShowRefusal: (line) => { if (line) log.push(["error", line]); }, spawnNextClear() {}, spawnNextEnable() {},
     dkSpawnErrKind: () => "", spawnBoxRefusalLine: (x) => x.message, syncSpawnPreview() {}, toastFailText: () => ({ text: "", detail: "" }),
     showToast: (m) => log.push(["toast", m]), startVMApplyPoll() {},
     spawnAdoptProfile: (name) => { log.push(["adopt", name]); sel.value = name; },

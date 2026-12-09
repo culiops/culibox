@@ -7,6 +7,7 @@ const {
   BYPASS_OPTION_KEY, isClaudeBinName, promptFieldVisible, repliesFieldVisible, bypassWarningShown,
   runtimeSegChoices, spawnPayload, spawnPrefill, isSubmitHotkey, spawnProgressText,
   spawnRefusedNamesInput, spawnInputRefusalLine, SPAWN_KEPT_CODES, SPAWN_BOX_OWNED_LINE,
+  spawnRefusedFailed, spawnFailedLine, spawnNextControl, spawnNextKind, spawnRestartRefusalLine, spawnEndConfirm, spawnNextRun, SPAWN_SECCOMP_DOC,
   PERM_MODE_LABELS, PERM_MODE_LINES, CRIT_RM_COPY, permModeLabel, permModeLine, enumOwnsLegacyBypass, legacyBypassKeyFromDefs, legacyKeysOwnedByEnum, effectiveMode, effectiveBypass, critRmView,
 } = require("../static/spawnform.js");
 const { spawnRuntimeDefault } = require("../static/tier.js");
@@ -374,9 +375,9 @@ test("spawnPayload sends an empty host_own_login after Change, and none before (
   assert.ok(!("host_own_login" in pre) && !("hostOwnLogin" in pre));
 });
 
-test("spawnRefusedNamesInput: a 400 with one of the five codes, nothing else", () => {
-  assert.deepStrictEqual(SPAWN_KEPT_CODES, ["box_owned", "unboxable_workspace", "account_no_token", "bin_not_found", "desk_guides_workspace"]);
-  for (const c of ["box_owned", "unboxable_workspace", "account_no_token", "bin_not_found", "desk_guides_workspace"]) assert.strictEqual(spawnRefusedNamesInput(400, c), true, c);
+test("spawnRefusedNamesInput: a 400 with one of the six codes, nothing else", () => {
+  assert.deepStrictEqual(SPAWN_KEPT_CODES, ["box_owned", "unboxable_workspace", "account_no_token", "bin_not_found", "desk_guides_workspace", "spawn_failed"]);
+  for (const c of ["box_owned", "unboxable_workspace", "account_no_token", "bin_not_found", "desk_guides_workspace", "spawn_failed"]) assert.strictEqual(spawnRefusedNamesInput(400, c), true, c);
   for (const [s, c] of [[400, ""], [400, "box_unavailable"], [400, "needs_copy"], [423, "box_owned"], [503, "bin_not_found"], [400, undefined]])
     assert.strictEqual(spawnRefusedNamesInput(s, c), false, s + " " + c);
 });
@@ -387,4 +388,150 @@ test("spawnInputRefusalLine: the box-owned refusal in plain words, the others as
     "This folder is the agent's private copy. Pick the original repo instead.");
   assert.strictEqual(spawnInputRefusalLine("bin_not_found", "the profile's program is not installed \u2026"), "the profile's program is not installed \u2026");
   assert.strictEqual(spawnInputRefusalLine("unboxable_workspace", undefined), "");
+});
+
+// ---- #425: the one next step a refused start carries ----------------------------------------------------------------------------
+
+const nx = (next) => ({ error: "x", code: "box_unavailable", next });
+
+test("spawnNextControl: one control per kind, the labels the brief gives", () => {
+  assert.deepStrictEqual(spawnNextControl(nx({ kind: "end_sessions", sessions: [{ id: "a", name: "one" }, { id: "b", name: "two" }] })),
+    { label: "End 2 sessions…", act: "end_sessions", sessions: [{ id: "a", name: "one" }, { id: "b", name: "two" }] });
+  assert.strictEqual(spawnNextControl(nx({ kind: "end_sessions", sessions: [{ id: "a", name: "one" }] })).label, "End 1 session…");
+  assert.deepStrictEqual(spawnNextControl(nx({ kind: "retry" })), { label: "Try again", act: "retry" });
+  assert.deepStrictEqual(spawnNextControl(nx({ kind: "setup_image" })), { label: "Set up box…", act: "setup_image" });
+  assert.deepStrictEqual(spawnNextControl(nx({ kind: "vm_folders" })), { label: "Open VM folders", act: "vm_folders" });
+  assert.deepStrictEqual(spawnNextControl(nx({ kind: "seccomp_doc" })), { label: "How to turn it back on", act: "link", href: SPAWN_SECCOMP_DOC });
+  assert.deepStrictEqual(spawnNextControl(nx({ kind: "copy", command: "culibox box setup -recreate" })), { label: "Copy", act: "copy", command: "culibox box setup -recreate" });
+  assert.deepStrictEqual(spawnNextControl(nx({ kind: "report" })), { label: "Report it…", act: "report" });
+});
+
+test("spawnNextControl: restart_serve has no button, and nothing unknown or empty draws one", () => {
+  assert.strictEqual(spawnNextControl(nx({ kind: "restart_serve" })), null, "the founder rule: no restart button");
+  assert.strictEqual(spawnNextKind(nx({ kind: "restart_serve" })), "restart_serve");
+  for (const b of [null, undefined, {}, { next: null }, { next: "retry" }, nx({ kind: "reboot" }), nx({}), nx({ kind: "copy" }), nx({ kind: "copy", command: "  " })]) assert.strictEqual(spawnNextControl(b), null, JSON.stringify(b));
+  assert.strictEqual(spawnNextKind({}), "");
+});
+
+test("spawnNextControl: an end_sessions list with no live session reads as Try again, never an empty End; a bad row is dropped", () => {
+  assert.deepStrictEqual(spawnNextControl(nx({ kind: "end_sessions", sessions: [] })), { label: "Try again", act: "retry" });
+  assert.deepStrictEqual(spawnNextControl(nx({ kind: "end_sessions" })), { label: "Try again", act: "retry" });
+  const c = spawnNextControl(nx({ kind: "end_sessions", sessions: [null, { id: "" }, { id: 7 }, { id: "a" }, "x"] }));
+  assert.deepStrictEqual(c.sessions, [{ id: "a", name: "a" }], "a session with no name shows its id");
+});
+
+test("spawnNextControl: no kind restarts CuliBox or the box VM, and none runs box setup: the commands only travel as Copy text", () => {
+  const acts = new Set();
+  for (const kind of ["end_sessions", "retry", "setup_image", "vm_folders", "restart_serve", "seccomp_doc", "copy", "report"]) {
+    const c = spawnNextControl(nx({ kind, command: "culibox box setup -recreate", sessions: [{ id: "a", name: "n" }] }));
+    if (c) acts.add(c.act);
+  }
+  assert.deepStrictEqual([...acts].sort(), ["copy", "end_sessions", "link", "report", "retry", "setup_image", "vm_folders"]);
+  // setup_image is the image banner's own confirm and job: never -force, -recreate or the unverified-image override.
+  assert.ok(!/recreate|force|rebuild|allow-unverified/.test(JSON.stringify(spawnNextControl(nx({ kind: "setup_image" })))));
+});
+
+test("the seccomp doc link is the STORE.md heading Task 9 writes, on the repo's main branch", () => {
+  assert.strictEqual(SPAWN_SECCOMP_DOC, "https://github.com/culiops/culibox/blob/main/docs/STORE.md#dockers-seccomp-profile");
+});
+
+test("spawnEndConfirm: the brief's words, danger and focusCancel, the names as plain strings", () => {
+  const o = spawnEndConfirm([{ id: "a", name: "<b>one</b>" }, { id: "b", name: "" }]);
+  assert.strictEqual(o.title, "End 2 sessions?");
+  assert.strictEqual(o.body, "Their agents stop now; files in their workspaces are not touched.");
+  assert.strictEqual(o.confirmLabel, "End and start");
+  assert.strictEqual(o.danger, true);
+  assert.strictEqual(o.focusCancel, true);
+  assert.deepStrictEqual(o.names, ["<b>one</b>", "b"], "text, never markup: the page draws them with textContent");
+  assert.strictEqual(spawnEndConfirm([{ id: "a", name: "one" }]).title, "End 1 session?");
+});
+
+test("spawnRestartRefusalLine: the sentence, then the config banner's restart words", () => {
+  assert.strictEqual(spawnRestartRefusalLine("Egress control is not running.", "culibox service restart"), "Egress control is not running. Restart: culibox service restart");
+  assert.strictEqual(spawnRestartRefusalLine("Egress control is not running.", ""), "Egress control is not running. Stop the running culibox serve and start it again.");
+  assert.strictEqual(spawnRestartRefusalLine("", "culibox service restart"), "Restart: culibox service restart");
+  assert.strictEqual(spawnRestartRefusalLine(undefined, undefined), "Stop the running culibox serve and start it again.");
+});
+
+test("spawn_failed: the dialog keeps its line (first letter up), not a toast", () => {
+  assert.strictEqual(spawnRefusedFailed(400, "spawn_failed"), true);
+  for (const [s, c] of [[500, "spawn_failed"], [400, ""], [400, "box_unavailable"]]) assert.strictEqual(spawnRefusedFailed(s, c), false);
+  assert.strictEqual(spawnFailedLine("could not start the session: pty: no such device"), "Could not start the session: pty: no such device");
+  assert.strictEqual(spawnFailedLine(""), "Could not start the session.");
+  assert.strictEqual(spawnRefusedNamesInput(400, "spawn_failed"), true);
+});
+
+function runDeps(over) {
+  const log = [];
+  const deps = Object.assign({
+    inFlight: () => false,
+    ask: async (o) => { log.push(["ask", o]); return "confirm"; },
+    kill: async (ids) => { log.push(["kill", ids.slice()]); },
+    resubmit: () => log.push(["resubmit"]),
+    setupImage: async () => log.push(["setup"]),
+    openFolders: async () => log.push(["folders"]),
+    report: async () => log.push(["report"]),
+    copy: (t) => log.push(["copy", t]),
+  }, over);
+  return { deps, log };
+}
+const endCtl = () => spawnNextControl(nx({ kind: "end_sessions", sessions: [{ id: "a", name: "one" }, { id: "b", name: "two" }] }));
+
+test("End sessions: one confirm (danger, focusCancel), then the ids end, then the start runs once", async () => {
+  const { deps, log } = runDeps();
+  assert.strictEqual(await spawnNextRun(endCtl(), deps), true);
+  assert.deepStrictEqual(log.map((l) => l[0]), ["ask", "kill", "resubmit"]);
+  assert.strictEqual(log[0][1].focusCancel, true);
+  assert.strictEqual(log[0][1].danger, true);
+  assert.deepStrictEqual(log[1][1], ["a", "b"]);
+});
+
+test("End sessions: a cancel ends nothing and starts nothing", async () => {
+  const { deps, log } = runDeps({ ask: async () => "cancel" });
+  assert.strictEqual(await spawnNextRun(endCtl(), deps), false);
+  assert.deepStrictEqual(log, []);
+});
+
+test("End sessions: a session that ended meanwhile (the DELETE answers 404) does not stop the rest or the one re-start", async () => {
+  const gone = Object.assign(new Error("not found"), { status: 404 });
+  const { deps, log } = runDeps({ kill: async (ids) => { log.push(["kill", ids.slice()]); throw gone; } });
+  assert.strictEqual(await spawnNextRun(endCtl(), deps), true);
+  assert.strictEqual(log.filter((l) => l[0] === "resubmit").length, 1);
+});
+
+test("Try again: one start, however fast it is pressed; nothing while a start is in flight", async () => {
+  let flying = false;
+  const { deps, log } = runDeps({ resubmit: () => { flying = true; log.push(["resubmit"]); }, inFlight: () => flying });
+  const retry = spawnNextControl(nx({ kind: "retry" }));
+  const a = spawnNextRun(retry, deps);
+  const b = spawnNextRun(retry, deps);
+  assert.deepStrictEqual(await Promise.all([a, b]), [true, false]);
+  assert.strictEqual(log.filter((l) => l[0] === "resubmit").length, 1);
+  assert.strictEqual(await spawnNextRun(retry, deps), false, "still in flight");
+  flying = false;
+  assert.strictEqual(await spawnNextRun(retry, deps), true, "the start ended: pressable again");
+});
+
+test("End sessions while its confirm is open: a second press is ignored", async () => {
+  let release;
+  const { deps, log } = runDeps({ ask: (o) => new Promise((r) => { log.push(["ask", o]); release = r; }) });
+  const first = spawnNextRun(endCtl(), deps);
+  assert.strictEqual(await spawnNextRun(endCtl(), deps), false);
+  release("cancel");
+  await first;
+  assert.strictEqual(log.filter((l) => l[0] === "ask").length, 1);
+});
+
+test("the other controls call their one helper", async () => {
+  for (const [ctl, want] of [
+    [spawnNextControl(nx({ kind: "setup_image" })), ["setup"]],
+    [spawnNextControl(nx({ kind: "vm_folders" })), ["folders"]],
+    [spawnNextControl(nx({ kind: "report" })), ["report"]],
+    [spawnNextControl(nx({ kind: "copy", command: "brew upgrade colima" })), ["copy", "brew upgrade colima"]],
+  ]) {
+    const { deps, log } = runDeps();
+    assert.strictEqual(await spawnNextRun(ctl, deps), true);
+    assert.deepStrictEqual(log, [want]);
+  }
+  assert.strictEqual(await spawnNextRun(spawnNextControl(nx({ kind: "seccomp_doc" })), runDeps().deps), false, "a link is an anchor, not a run");
 });

@@ -2401,7 +2401,18 @@ async function restartSessionRun(s) {
     if (spawnRefusedNotShared(res.status, code) && globalThis.vmFoldersOn === true) {
       toastOpts.link = { label: "Share this folder…", run: () => openSafetyHome("vmfolder", { path: body.path || "", mode: spawnShareMode(body) }) };
     }
-    showToast(named ? "Restart failed: " + shown : actionFailText("restart", res.status), toastOpts);
+    // The server's next step (#425), desktop: the toast's one link (Try again, End N sessions…, Set up box…, How to turn it back on, Copy,
+    // Report it…). restart_serve has no link: the config banner's restart words end the sentence. An existing link (Share this folder…) wins.
+    let toastMsg = shown;
+    if (named && res.status === 400) {
+      if (spawnNextKind(body) === "restart_serve") toastMsg = spawnRestartRefusalLine(shown, await spawnRestartCommand());
+      const ctl = spawnNextControl(body);
+      if (ctl && !toastOpts.link) {
+        const deps = spawnNextDeps({ inDialog: false, inFlight: () => false, resubmit: () => { restartSession(s); } });
+        toastOpts.link = ctl.act === "link" ? { label: ctl.label, run: () => window.open(ctl.href, "_blank", "noopener,noreferrer") } : { label: ctl.label, run: () => spawnNextRun(ctl, deps) };
+      }
+    }
+    showToast(named ? "Restart failed: " + toastMsg : actionFailText("restart", res.status), toastOpts);
     if (res.status === 423) refreshStore();
     await refreshSessions();
     return;
@@ -6601,6 +6612,134 @@ function hideSpawnNotShared() {
   if (input) { input.classList.remove("is-invalid"); input.removeAttribute("aria-invalid"); }
 }
 
+// ---- the next step a refused start carries (#425) -------------------------------------------------------------------------------
+// A refusal's body says {error, code, next: {kind, ...}}; spawnform.js turns it into one control (spawnNextControl). The dialog draws
+// it after the refusal's line in #spawn-err; a Restart refusal gives the desktop toast the same control as its link. Every string from
+// the server or a box (the sentence, the command, the session names) reaches the page by textContent.
+
+// The row holding the dialog's control, while there is one: the next Start clears it with the line it belongs to.
+let spawnNextRow = null;
+let spawnRefusalSeq = 0; // a restart_serve line is completed after a fetch; a newer refusal or a new Start ends the older one
+
+// spawnRestartCommand: the command that restarts this serve, from /api/config-state (the config banner's own source). "" for a
+// hand-run serve, and when the answer does not come: the line then says the hand-run words.
+async function spawnRestartCommand() {
+  try {
+    const st = await api("/api/config-state", { timeoutMs: 4000 });
+    return st && typeof st.restart === "string" ? st.restart : "";
+  } catch (_) { return ""; }
+}
+
+// spawnNextCopy: copies a command, and says whether it worked.
+function spawnNextCopy(text) {
+  copyText(text, (ok) => showToast(ok ? "Command copied" : "Could not copy. Select the command and copy it.", { error: !ok }));
+}
+
+// spawnNextEndList: the sessions the confirm lists, one line each, as text.
+function spawnNextEndList(names) {
+  const ul = document.createElement("ul");
+  ul.className = "spawn-end-list";
+  for (const n of names) {
+    const li = document.createElement("li");
+    li.textContent = n;
+    ul.appendChild(li);
+  }
+  return ul;
+}
+
+// spawnNextDeps(o): what spawnNextRun calls. o.resubmit starts the refused thing again; o.inFlight says one is under way; o.inDialog is
+// the New session dialog, which gives way to a page that shows a progress or a setting (the draft of the first message is kept).
+function spawnNextDeps(o) {
+  const inDialog = o.inDialog === true;
+  return {
+    inFlight: o.inFlight,
+    ask: (opts) => askChoice(Object.assign({}, opts, { names: undefined, wide: false, extra: spawnNextEndList(opts.names || []) })),
+    kill: (ids) => killSessions(ids),
+    resubmit: o.resubmit,
+    // The image banner's own confirm and job. Its progress shows in the banner, behind a modal: the dialog closes once a job runs.
+    setupImage: async () => {
+      await imageBannerSetup();
+      if (inDialog && typeof imageBannerJob !== "undefined" && imageBannerJob && imageBannerJob.state === "running") {
+        spawnPromptDraft = $("spawn-prompt").value;
+        closeDialog("spawn-modal");
+      }
+    },
+    // Settings > VM folders, where Apply is; the New session form comes back filled in after the Apply (the share draft, #387).
+    openFolders: async () => {
+      if (inDialog) spawnShareDraftSave();
+      if ((await openSafetyHome("vmfolder", {})) && inDialog) closeDialog("spawn-modal");
+    },
+    report: () => openBugReport(),
+    copy: spawnNextCopy,
+  };
+}
+
+// spawnNextButton(ctl, run): the control as a kit button (a link for the doc). `run` is awaited; the button stays off while it runs and,
+// when a start is in flight after it (Try again, End and start), until that start ends (spawnNextEnable).
+function spawnNextButton(ctl, run) {
+  if (ctl.act === "link") {
+    const a = document.createElement("a");
+    a.className = "btn btn-sm";
+    a.href = ctl.href;
+    a.target = "_blank";
+    a.rel = "noopener noreferrer";
+    a.textContent = ctl.label;
+    return a;
+  }
+  const b = document.createElement("button");
+  b.type = "button";
+  b.className = "btn btn-sm";
+  b.textContent = ctl.label;
+  b.onclick = async () => {
+    b.disabled = true;
+    try { await run(ctl); } finally { if (!spawnBusy) b.disabled = false; }
+  };
+  return b;
+}
+
+// spawnNextEnable: a start ended: its control (still on the line when the start left it alone) can be pressed again.
+function spawnNextEnable() {
+  if (spawnNextRow && spawnNextRow.isConnected) for (const b of spawnNextRow.querySelectorAll("button")) b.disabled = false;
+}
+
+// spawnNextClear: a new Start begins; the control goes with the line it belonged to.
+function spawnNextClear() {
+  spawnRefusalSeq++;
+  if (spawnNextRow && spawnNextRow.isConnected) setDialogError("spawn-modal", "");
+  spawnNextRow = null;
+}
+
+// spawnShowRefusal(line, body): the dialog's error line, then the one control the refusal's `next` names. restart_serve has no
+// button: the line gets the config banner's restart words (and a Copy for the command, which only copies).
+function spawnShowRefusal(line, body) {
+  const seq = ++spawnRefusalSeq;
+  spawnNextRow = null;
+  setDialogError("spawn-modal", line);
+  const err = $("spawn-err");
+  if (!err) return;
+  const draw = (ctl) => {
+    const row = document.createElement("div");
+    row.className = "spawn-next";
+    row.appendChild(spawnNextButton(ctl, (c) => spawnNextRun(c, spawnNextDeps({
+      inDialog: true,
+      inFlight: () => spawnBusy,
+      resubmit: () => { const f = $("spawn"); if (typeof f.requestSubmit === "function") f.requestSubmit(); else f.dispatchEvent(new Event("submit", { cancelable: true })); },
+    }))));
+    err.appendChild(row);
+    spawnNextRow = row;
+  };
+  if (spawnNextKind(body) === "restart_serve") {
+    spawnRestartCommand().then((cmd) => {
+      if (seq !== spawnRefusalSeq || err.textContent !== line) return; // a newer line is on the screen
+      setDialogError("spawn-modal", spawnRestartRefusalLine(line, cmd));
+      if (cmd) draw({ label: "Copy", act: "copy", command: cmd });
+    });
+    return;
+  }
+  const ctl = spawnNextControl(body);
+  if (ctl) draw(ctl);
+}
+
 // spawnWsCaption: the steady-state line under the field: the plain "N project roots · type to filter · ↵ to pick", with
 // where the value came from in front of it while the field holds that value, on the desktop only.
 function spawnWsCaption(count) {
@@ -8081,6 +8220,7 @@ $("spawn").addEventListener("submit", async (ev) => {
   // A Keychain refusal left on the line by the previous try is stale now; any
   // other note there (profiles could not be refreshed) is not ours to clear.
   if (spawnUnavailMsg && $("spawn-err").textContent === spawnUnavailMsg) setDialogError("spawn-modal", "");
+  spawnNextClear(); // a refusal's line with its next-step control (#425) goes the same way
   spawnUnavailMsg = "";
   // The POST returns only once the session exists (#36): say it is working.
   const prog = $("spawn-progress");
@@ -8163,15 +8303,20 @@ $("spawn").addEventListener("submit", async (ev) => {
       // The containment refusal (no box layer, the daemon went away since the page loaded, egress control down, ...): the
       // dialog stays open with the form as it was (name, first message, workspace, options) and the line says why in plain
       // words; the server's sentence is shown as it is when the page has nothing plainer. The phone too: its raw sentence never reaches a toast.
+      // The server's `next` (#425) is the one control after the line: Try again, End N sessions…, Set up box…, and so on.
       spawnUnavailMsg = spawnBoxRefusalLine({ message: e.message, metaLoaded, boxRuntime, boxUnavailableReason, boxDaemonReason, boxNextStep });
-      setDialogError("spawn-modal", spawnUnavailMsg);
+      spawnShowRefusal(spawnUnavailMsg, e.body);
       refreshBoxMeta().then(syncSpawnPreview); // the reason may have changed since the page loaded; the block follows it
+    } else if (spawnRefusedFailed(e.status, e.code)) {
+      // The generic failure (#425): the server's scrubbed reason stays in the dialog, on the phone too, and Report it… is the step.
+      spawnUnavailMsg = spawnFailedLine(e.message);
+      spawnShowRefusal(spawnUnavailMsg, e.body);
     } else if (spawnRefusedNamesInput(e.status, e.code) && drawerDesktop()) {
       // A refusal about the folder, account or program the user chose (a copy folder, a profile setting a box cannot honour, an
       // account with no token, a program that is not installed): the dialog stays open with the form as it was so the choice can
       // change. The phone keeps its toast (F4).
       spawnUnavailMsg = spawnInputRefusalLine(e.code, e.message);
-      setDialogError("spawn-modal", spawnUnavailMsg);
+      spawnShowRefusal(spawnUnavailMsg, e.body); // a tagged one (a context-mount change) carries its step too (#425)
     } else {
       closeSpawn();
       spawnPromptDraft = draft; // reopening New session restores it
@@ -8186,6 +8331,7 @@ $("spawn").addEventListener("submit", async (ev) => {
     prog.hidden = true;
     spawnBusy = false;
     btnIdle();
+    spawnNextEnable(); // the refusal's control, if the start left it on the line, can be pressed again
     syncSpawnGate(); // the button is live again: a blocked profile reads blocked
   }
 });
