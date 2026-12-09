@@ -1,0 +1,341 @@
+package clone
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/culiops/culibox/internal/handback"
+)
+
+const shScript = "#!/bin/sh\necho hi\n"
+
+// newScriptFx is a host repo whose main holds scripts/x.sh (0755 script), bin/tool
+// (0755 ELF) and notes.txt (0644), with the branch "box" forked from it and checked out.
+func newScriptFx(t *testing.T) *branchFx {
+	t.Helper()
+	x := newBranchFx(t)
+	fixtureGit(t, x.of, "checkout", "-q", "main")
+	x.write("scripts/x.sh", shScript, 0o755)
+	x.write("bin/tool", string(elfBytes(200, 1)), 0o755)
+	x.write("notes.txt", "plain words", 0o644)
+	x.commit("main files")
+	x.base = x.rev("main")
+	fixtureGit(t, x.of, "checkout", "-q", "-B", "box")
+	return x
+}
+
+func (x *branchFx) list() EditedScripts {
+	x.t.Helper()
+	return ListEditedScripts(context.Background(), x.g, x.of, x.base, "refs/heads/box")
+}
+
+func sortedCopy(p []string) []string {
+	out := append([]string{}, p...)
+	slices.Sort(out)
+	return out
+}
+
+func TestInspectBranchEditedTrackedScriptIsNotAFlag(t *testing.T) {
+	x := newScriptFx(t)
+	x.write("scripts/x.sh", shScript+"echo more\n", 0o755)
+	x.commit("edit")
+	rep := x.inspect(handback.DefaultLimits())
+	if len(rep.Flags) != 0 || rep.Truncated != "" {
+		t.Fatalf("flags = %+v truncated %q, want none", rep.Flags, rep.Truncated)
+	}
+	if !slices.Equal(rep.Edited, []string{"scripts/x.sh"}) {
+		t.Fatalf("Edited = %q", rep.Edited)
+	}
+	if rep.Inspected != 1 {
+		t.Errorf("Inspected = %d, want 1 (held entries still count as inspected)", rep.Inspected)
+	}
+}
+
+func TestInspectBranchNewScriptIsAFlag(t *testing.T) {
+	x := newScriptFx(t)
+	x.write("scripts/new.sh", shScript, 0o755)
+	x.commit("add")
+	rep := x.inspect(handback.DefaultLimits())
+	if f, ok := flagFor(rep, "scripts/new.sh"); !ok || !hasClass(f, handback.ClassScript) || len(rep.Edited) != 0 {
+		t.Fatalf("flags = %+v edited %q", rep.Flags, rep.Edited)
+	}
+}
+
+func TestInspectBranchGainedExecBitIsAFlag(t *testing.T) {
+	x := newScriptFx(t)
+	x.write("notes.txt", shScript, 0o755)
+	x.commit("gain")
+	rep := x.inspect(handback.DefaultLimits())
+	if f, ok := flagFor(rep, "notes.txt"); !ok || !hasClass(f, handback.ClassScript) || len(rep.Edited) != 0 {
+		t.Fatalf("flags = %+v edited %q", rep.Flags, rep.Edited)
+	}
+}
+
+func TestInspectBranchBaseNotAScriptIsAFlag(t *testing.T) {
+	x := newScriptFx(t)
+	x.write("bin/tool", shScript, 0o755)
+	x.commit("replace")
+	rep := x.inspect(handback.DefaultLimits())
+	if f, ok := flagFor(rep, "bin/tool"); !ok || !hasClass(f, handback.ClassScript) || len(rep.Edited) != 0 {
+		t.Fatalf("flags = %+v edited %q", rep.Flags, rep.Edited)
+	}
+}
+
+func TestInspectBranchTrackedScriptBecameBinary(t *testing.T) {
+	x := newScriptFx(t)
+	x.write("scripts/x.sh", string(elfBytes(200, 2)), 0o755)
+	x.commit("binary")
+	rep := x.inspect(handback.DefaultLimits())
+	if f, ok := flagFor(rep, "scripts/x.sh"); !ok || !hasClass(f, handback.ClassExecutable) || len(rep.Edited) != 0 {
+		t.Fatalf("flags = %+v edited %q", rep.Flags, rep.Edited)
+	}
+}
+
+func TestInspectBranchTrackedScriptBecameOutLink(t *testing.T) {
+	x := newScriptFx(t)
+	if err := os.Remove(filepath.Join(x.of, "scripts/x.sh")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("../../etc/passwd", filepath.Join(x.of, "scripts/x.sh")); err != nil {
+		t.Fatal(err)
+	}
+	x.commit("link")
+	rep := x.inspect(handback.DefaultLimits())
+	if f, ok := flagFor(rep, "scripts/x.sh"); !ok || !hasClass(f, handback.ClassSymlinkOut) || len(rep.Edited) != 0 {
+		t.Fatalf("flags = %+v edited %q", rep.Flags, rep.Edited)
+	}
+}
+
+// mainAdds moves main on after the fork by one commit and makes it the base.
+func (x *branchFx) mainAdds(name, content string, mode os.FileMode) {
+	x.t.Helper()
+	fixtureGit(x.t, x.of, "checkout", "-q", "main")
+	x.write(name, content, mode)
+	x.commit("main moves")
+	x.base = x.rev("main")
+	fixtureGit(x.t, x.of, "checkout", "-q", "box")
+}
+
+func TestInspectBranchMainAddedAfterFork(t *testing.T) {
+	x := newScriptFx(t)
+	x.mainAdds("scripts/late.sh", shScript, 0o755)
+	x.write("scripts/late.sh", shScript+"# the box's own\n", 0o755)
+	x.commit("same path")
+	rep := x.inspect(handback.DefaultLimits())
+	if len(rep.Flags) != 0 || !slices.Equal(rep.Edited, []string{"scripts/late.sh"}) {
+		t.Fatalf("flags = %+v edited %q, want none and late.sh", rep.Flags, rep.Edited)
+	}
+}
+
+// lsTreeFailsGit fails every ls-tree.
+type lsTreeFailsGit struct{ ExecGit }
+
+func (l lsTreeFailsGit) Stream(ctx context.Context, dir string, env []string, stdin io.Reader, stdout io.Writer, args ...string) error {
+	if slices.Contains(args, "ls-tree") {
+		return errors.New("ls-tree: boom")
+	}
+	return l.ExecGit.Stream(ctx, dir, env, stdin, stdout, args...)
+}
+
+func TestInspectBranchBaseLookupFailsFlagsAll(t *testing.T) {
+	x := newScriptFx(t)
+	x.write("scripts/x.sh", shScript+"echo more\n", 0o755)
+	x.commit("edit")
+	rep := InspectBranch(context.Background(), lsTreeFailsGit{x.g}, x.of, x.base, "refs/heads/box", handback.DefaultLimits())
+	if f, ok := flagFor(rep, "scripts/x.sh"); !ok || !hasClass(f, handback.ClassScript) || len(rep.Edited) != 0 {
+		t.Fatalf("flags = %+v edited %q, want the flag kept", rep.Flags, rep.Edited)
+	}
+	// the failure itself is not a reason sentence: the scan was not cut
+	if rep.Truncated != "" {
+		t.Errorf("Truncated = %q", rep.Truncated)
+	}
+}
+
+func TestInspectBranchContextDoneFlagsAll(t *testing.T) {
+	x := newScriptFx(t)
+	x.write("scripts/x.sh", shScript+"echo more\n", 0o755)
+	x.commit("edit")
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	rep := InspectBranch(ctx, x.g, x.of, x.base, "refs/heads/box", handback.DefaultLimits())
+	if len(rep.Edited) != 0 {
+		t.Fatalf("Edited = %q with a done context", rep.Edited)
+	}
+}
+
+// longPathCommits builds, with git plumbing (a 5000-byte path cannot be made on disk),
+// a base commit holding a 0755 script at tail, the last maxStoredPath bytes of a
+// 5000-byte path, and a box commit adding a 0755 script at the whole path. The scan
+// stores the cut path, which the base does have: only the cut flag keeps it from
+// being taken for an edit.
+func longPathCommits(t *testing.T, x *branchFx) (base, tip, p string) {
+	t.Helper()
+	p = strings.Repeat("ab/", 1666) + "x.sh"
+	if len(p) <= maxStoredPath {
+		t.Fatalf("path is %d bytes", len(p))
+	}
+	tail := p[len(p)-maxStoredPath:]
+	if storedPath([]byte(p)) != tail {
+		t.Fatal("the stored path is not the plain tail")
+	}
+	ctx := context.Background()
+	idx := filepath.Join(t.TempDir(), "index")
+	env := append(CleanEnv(), "GIT_INDEX_FILE="+idx, "GIT_AUTHOR_NAME=F", "GIT_AUTHOR_EMAIL=f@x", "GIT_COMMITTER_NAME=F", "GIT_COMMITTER_EMAIL=f@x")
+	run := func(stdin string, args ...string) string {
+		t.Helper()
+		out, err := x.g.RunStdin(ctx, x.of, env, strings.NewReader(stdin), args...)
+		if err != nil {
+			t.Fatalf("git %v: %v", args[:min(len(args), 2)], err)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	commit := func(file, content string, parents ...string) string {
+		blob := run(content, "hash-object", "-w", "--stdin")
+		run("", "update-index", "--add", "--cacheinfo", "100755,"+blob+","+file)
+		tree := run("", "write-tree")
+		args := []string{"commit-tree", tree, "-m", "c"}
+		for _, par := range parents {
+			args = append(args, "-p", par)
+		}
+		return run("", args...)
+	}
+	base = commit(tail, shScript)
+	tip = commit(p, shScript+"echo more\n", base)
+	return base, tip, p
+}
+
+func TestInspectBranchCutPathIsAFlag(t *testing.T) {
+	x := newScriptFx(t)
+	base, tip, _ := longPathCommits(t, x)
+	rep := InspectBranch(context.Background(), x.g, x.of, base, tip, handback.DefaultLimits())
+	if len(rep.Edited) != 0 {
+		t.Fatalf("Edited = %d paths, want none for a cut path", len(rep.Edited))
+	}
+	if len(rep.Flags) != 1 || !hasClass(rep.Flags[0], handback.ClassScript) {
+		t.Fatalf("flags = %+v, want the cut path flagged", rep.Flags)
+	}
+	if l := ListEditedScripts(context.Background(), x.g, x.of, base, tip); l.Error != "" || l.Count != 0 {
+		t.Errorf("list = %+v, want empty", l)
+	}
+}
+
+func TestListEditedScriptsMatchesScan(t *testing.T) {
+	x := newScriptFx(t)
+	// More tracked files on main: a script to restore, a script that turns binary, one that turns into a link.
+	fixtureGit(t, x.of, "checkout", "-q", "main")
+	x.write("scripts/restored.sh", shScript, 0o755)
+	x.write("scripts/bin.sh", shScript, 0o755)
+	x.write("scripts/link.sh", shScript, 0o755)
+	x.commit("more main files")
+	x.base = x.rev("main")
+	fixtureGit(t, x.of, "checkout", "-q", "-B", "box")
+	// main moves on after the fork
+	x.mainAdds("scripts/late.sh", shScript, 0o755)
+
+	// commit 1: edit restored.sh, x.sh; add new.sh; exec bit on notes.txt; replace bin/tool; late.sh own content; two breaks
+	x.write("scripts/restored.sh", shScript+"# temporary\n", 0o755)
+	x.write("scripts/x.sh", shScript+"echo more\n", 0o755)
+	x.write("scripts/new.sh", shScript, 0o755)
+	x.write("notes.txt", shScript, 0o755)
+	x.write("bin/tool", shScript, 0o755)
+	x.write("scripts/late.sh", shScript+"# the box's\n", 0o755)
+	x.write("scripts/bin.sh", string(elfBytes(200, 3)), 0o755)
+	if err := os.Remove(filepath.Join(x.of, "scripts/link.sh")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("../../etc/passwd", filepath.Join(x.of, "scripts/link.sh")); err != nil {
+		t.Fatal(err)
+	}
+	x.commit("c1")
+	// commit 2: restored.sh back to what main has
+	x.write("scripts/restored.sh", shScript, 0o755)
+	x.commit("c2")
+
+	rep := x.inspect(handback.DefaultLimits())
+	l := x.list()
+	if l.Error != "" {
+		t.Fatalf("list error %q", l.Error)
+	}
+	want := []string{"scripts/late.sh", "scripts/restored.sh", "scripts/x.sh"}
+	if !slices.Equal(sortedCopy(rep.Edited), want) {
+		t.Fatalf("scan Edited = %q, want %q (flags %+v)", rep.Edited, want, rep.Flags)
+	}
+	if !slices.Equal(sortedCopy(l.Paths), sortedCopy(rep.Edited)) || l.Count != len(rep.Edited) {
+		t.Fatalf("list = %+v, scan Edited = %q: not the same set", l, rep.Edited)
+	}
+	for _, f := range rep.Flags {
+		if slices.Contains(rep.Edited, f.Path) {
+			t.Errorf("%s is flagged and held back", f.Path)
+		}
+	}
+	for _, p := range []string{"scripts/new.sh", "notes.txt", "bin/tool", "scripts/bin.sh", "scripts/link.sh"} {
+		if _, ok := flagFor(rep, p); !ok {
+			t.Errorf("%s is not flagged: %+v", p, rep.Flags)
+		}
+	}
+}
+
+func TestListEditedScriptsCap(t *testing.T) {
+	x := newBranchFx(t)
+	fixtureGit(t, x.of, "checkout", "-q", "main")
+	const n = 205
+	for i := range n {
+		x.write(fmt.Sprintf("s/%03d.sh", i), shScript, 0o755)
+	}
+	x.commit("many")
+	x.base = x.rev("main")
+	fixtureGit(t, x.of, "checkout", "-q", "-B", "box")
+	for i := range n {
+		x.write(fmt.Sprintf("s/%03d.sh", i), shScript+"# edit\n", 0o755)
+	}
+	x.commit("edit all")
+	l := x.list()
+	if l.Error != "" || l.Count != n || len(l.Paths) != MaxEditedRows {
+		t.Fatalf("Count %d len %d error %q, want %d / %d", l.Count, len(l.Paths), l.Error, n, MaxEditedRows)
+	}
+	if !slices.IsSorted(l.Paths) {
+		t.Error("Paths not sorted")
+	}
+}
+
+func TestListEditedScriptsRawPath(t *testing.T) {
+	x := newBranchFx(t)
+	fixtureGit(t, x.of, "checkout", "-q", "main")
+	name := "a‮b.sh"
+	x.write(name, shScript, 0o755)
+	x.commit("rlo")
+	x.base = x.rev("main")
+	fixtureGit(t, x.of, "checkout", "-q", "-B", "box")
+	x.write(name, shScript+"# edit\n", 0o755)
+	x.commit("edit")
+	l := x.list()
+	if l.Error != "" || !slices.Equal(l.Paths, []string{name}) || l.Count != 1 {
+		t.Fatalf("list = %+v, want the raw name %q", l, name)
+	}
+}
+
+type failAllGit struct{ ExecGit }
+
+func (failAllGit) Stream(context.Context, string, []string, io.Reader, io.Writer, ...string) error {
+	return errors.New("git: boom")
+}
+
+func TestListEditedScriptsError(t *testing.T) {
+	x := newScriptFx(t)
+	x.write("scripts/x.sh", shScript+"echo more\n", 0o755)
+	x.commit("edit")
+	l := ListEditedScripts(context.Background(), failAllGit{x.g}, x.of, x.base, "refs/heads/box")
+	if l.Error == "" || l.Count != 0 || len(l.Paths) != 0 {
+		t.Fatalf("list = %+v, want an error sentence and nothing else", l)
+	}
+	if l2 := ListEditedScripts(context.Background(), noStreamGit{x.g}, x.of, x.base, "refs/heads/box"); l2.Error == "" {
+		t.Errorf("no StreamGit: %+v", l2)
+	}
+}
