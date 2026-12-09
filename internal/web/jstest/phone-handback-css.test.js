@@ -146,3 +146,14 @@ test("the Settings Merge row's Review is on its own line, as wide as its word; t
   const app = stripComments(read("app.css"));
   assert.strictEqual(declared(app, "#pf-nothome .pf-nh-home", "align-self"), "flex-start");
 });
+
+// #424: the phone's "N files flagged" button is a .btn (white-space: nowrap): a long count wraps instead of overflowing 390 px.
+test("the project page's flagged button wraps, is left-aligned and as tall as its text; its comment no longer says desktop only", () => {
+  const app = stripComments(read("app.css"));
+  const sel = "#pf-nothome .pf-flagged";
+  assert.strictEqual(declared(app, sel, "white-space"), "normal");
+  assert.strictEqual(declared(app, sel, "text-align"), "left");
+  assert.strictEqual(declared(app, sel, "justify-content"), "flex-start");
+  assert.strictEqual(declared(app, sel, "min-height"), "0");
+  assert.ok(!/added on the desktop only/.test(read("app.css")), "the stale comment is gone");
+});

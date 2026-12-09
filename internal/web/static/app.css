@@ -1598,8 +1598,8 @@
     #pf-nothome .pf-nh-act { align-self: flex-start; }
     /* The merge row's Review (#424), a kit ghost button on its own line under the refusal. */
     #pf-nothome .pf-nh-home { align-self: flex-start; margin-top: 4px; }
-    /* "N files flagged for your review" (#346), a link into the review panel; added on the desktop only. */
-    #pf-nothome .pf-flagged { align-self: flex-start; padding: 0; background: none; border: 0; cursor: pointer; color: var(--warn-fg); text-align: left; font: inherit; }
+    /* "N files flagged for your review" (#346), a link into the review panel, drawn at every width; it wraps (a long count must not overflow 390 px). */
+    #pf-nothome .pf-flagged { align-self: flex-start; padding: 0; background: none; border: 0; cursor: pointer; color: var(--warn-fg); text-align: left; font: inherit; white-space: normal; justify-content: flex-start; min-height: 0; }
     #pf-nothome .pf-flagged:hover { text-decoration: underline; }
     .pf-autoreturn { display: flex; align-items: center; gap: 8px; margin: 0 0 10px; font-size: 13px; text-transform: none; letter-spacing: 0; }
     /* The merge switch (#370) while automatic return is off: the label dims with its box, as the profile page's form does. */
