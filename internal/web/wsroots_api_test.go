@@ -728,11 +728,16 @@ func TestWorkspaceCheckGitHomeAndSuggested(t *testing.T) {
 // The pre-check names the main checkout of a linked worktree, when it is near, so the page can offer it (#425).
 func TestWorkspaceCheckMainRepo(t *testing.T) {
 	g := newRootsAPIRig(t)
-	main, wt := mainRepoFixture(t, "main", "wt")
-	var raw map[string]any
-	if err := json.Unmarshal(g.check(wt).Body.Bytes(), &raw); err != nil {
-		t.Fatal(err)
+	get := func(p string) map[string]any {
+		t.Helper()
+		var raw map[string]any
+		if err := json.Unmarshal(g.check(p).Body.Bytes(), &raw); err != nil || raw["path"] == nil {
+			t.Fatalf("check %s: %v %v", p, err, raw)
+		}
+		return raw
 	}
+	main, wt := mainRepoFixture(t, "main", "wt")
+	raw := get(wt)
 	if raw["main_repo"] != main {
 		t.Fatalf("a worktree beside its main: main_repo = %v, want %s", raw["main_repo"], main)
 	}
@@ -741,18 +746,52 @@ func TestWorkspaceCheckMainRepo(t *testing.T) {
 	if err := os.Mkdir(sub, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	raw = nil
-	json.Unmarshal(g.check(sub).Body.Bytes(), &raw)
-	if raw["main_repo"] != main {
+	if raw = get(sub); raw["main_repo"] != main {
 		t.Fatalf("a folder inside the worktree: main_repo = %v", raw["main_repo"])
 	}
-	// The main checkout itself, and a worktree whose main is far away: no field.
+	// The main checkout itself, and a worktree whose main is far away: a real answer, no field.
 	_, far := mainRepoFixture(t, "a/b/main", "wt")
 	for name, p := range map[string]string{"main": main, "far": far} {
-		raw = nil
-		json.Unmarshal(g.check(p).Body.Bytes(), &raw)
+		raw = get(p)
 		if _, has := raw["main_repo"]; has {
 			t.Errorf("%s: main_repo = %v, want none", name, raw["main_repo"])
 		}
+		if raw["git_repo"] != p || raw["is_dir"] != true || raw["git_worktree"] != (name == "far") {
+			t.Errorf("%s: the check did not answer for the folder: %v", name, raw)
+		}
+	}
+}
+
+// The main checkout that is the git repo at the home directory is never copied: offering it would lead to another
+// refusal, so the field is left out (#425).
+func TestMainRepoSkipsTheHomeRepo(t *testing.T) {
+	main, wt := mainRepoFixture(t, "main", "wt")
+	if got := mainRepoOf("", wt); got != main {
+		t.Fatalf("no home: %q, want %s", got, main)
+	}
+	if got := mainRepoOf(filepath.Dir(main), wt); got != main {
+		t.Fatalf("home elsewhere: %q, want %s", got, main)
+	}
+	if got := mainRepoOf(main, wt); got != "" {
+		t.Fatalf("main is home: %q, want none", got)
+	}
+	// Through both surfaces.
+	g := newRootsAPIRig(t)
+	g.s.Home = main
+	var raw map[string]any
+	if err := json.Unmarshal(g.check(wt).Body.Bytes(), &raw); err != nil || raw["git_worktree"] != true {
+		t.Fatalf("%v %v", err, raw)
+	}
+	if _, has := raw["main_repo"]; has {
+		t.Fatalf("check offers the home repo: %v", raw)
+	}
+	rec := httptest.NewRecorder()
+	writeSpawnErr(rec, nil, "work", main, &box.NeedsCopyError{Repo: wt, Worktree: true})
+	var b map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &b); err != nil || b["code"] != "needs_copy" {
+		t.Fatalf("%v %s", err, rec.Body)
+	}
+	if _, has := b["main_repo"]; has {
+		t.Fatalf("needs_copy offers the home repo: %v", b)
 	}
 }

@@ -32,7 +32,7 @@ func (STSMinter) Mint(ctx context.Context, in MintInput) (Creds, error) {
 	if in.Mode == config.AWSModeSSODirect {
 		return mintSSODirect(ctx, in)
 	}
-	opts := append(awshost.LoadOpts(), awsconfig.WithSharedConfigProfile(in.SourceProfile), awsconfig.WithRegion(in.Region))
+	opts := awshost.ProfileLoadOpts(in.SourceProfile, in.Region)
 	cfg, err := awsconfig.LoadDefaultConfig(ctx, opts...)
 	if err != nil {
 		return Creds{}, withCode(classify(err), "ConfigError")
@@ -86,7 +86,7 @@ func mintSSODirect(ctx context.Context, in MintInput) (Creds, error) {
 	if why := notSSOProfile(sc); why != "" {
 		return Creds{}, &MintError{Code: codeNotSSOProfile, Detail: fmt.Sprintf("profile %q %s", in.SourceProfile, why)}
 	}
-	opts := append(awshost.LoadOpts(), awsconfig.WithSharedConfigProfile(in.SourceProfile), awsconfig.WithRegion(in.Region))
+	opts := awshost.ProfileLoadOpts(in.SourceProfile, in.Region)
 	cfg, err := awsconfig.LoadDefaultConfig(ctx, opts...)
 	if err != nil {
 		return Creds{}, withCode(classify(err), "ConfigError")

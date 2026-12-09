@@ -699,7 +699,7 @@ type SignerIdentifier interface {
 }
 
 // signerARNOf is the caller ARN of the check's base credentials, "" on any failure or when the service cannot say.
-// Its bound is its own, so a slow lookup never holds the answer the page is waiting for.
+// The lookup waits at most signerLookupTimeout, so a slow one delays the answer by that much and no more.
 func (s *Server) signerARNOf(ctx context.Context, profile, region string) string {
 	si, ok := s.CredAWS.(SignerIdentifier)
 	if !ok {

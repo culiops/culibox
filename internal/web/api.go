@@ -225,7 +225,7 @@ func writeSpawnErr(w http.ResponseWriter, svc SessionService, agent, home string
 			"repo": nc.Repo, "suggested": suggestCopyDir(home, agent, nc.Repo),
 			"worktree": nc.Worktree, "inside": nc.Inside, "lfs": nc.LFS, "git_home": gitIsHome(home, nc.Repo)}
 		if nc.Worktree {
-			if m := mainRepoOf(nc.Repo); m != "" {
+			if m := mainRepoOf(home, nc.Repo); m != "" {
 				body["main_repo"] = m // the page offers it as the folder (#425)
 			}
 		}

@@ -253,7 +253,7 @@ func (s *Server) handleWorkspaceCheck(w http.ResponseWriter, r *http.Request) {
 		"suggested":     suggested,
 	}
 	if shape.Worktree {
-		if m := mainRepoOf(shape.Repo); m != "" {
+		if m := mainRepoOf(s.Home, shape.Repo); m != "" {
 			resp["main_repo"] = m // the page offers it as the folder (#425)
 		}
 	}
@@ -262,8 +262,9 @@ func (s *Server) handleWorkspaceCheck(w http.ResponseWriter, r *http.Request) {
 
 // mainRepoOf is the main checkout of the linked worktree rooted at wt, for the page to offer as the folder (#425).
 // It is gitrepo.WorkspaceRoot's own answer, so it holds only when the main checkout sits near the worktree and the
-// gitdir walk follows no link; "" when it is the worktree itself (the main is not found) or has no .git directory.
-func mainRepoOf(wt string) string {
+// gitdir walk follows no link; "" when it is the worktree itself (the main is not found), has no .git directory, or is
+// the git repo at the home directory (never copied, so offering it would only lead to another refusal).
+func mainRepoOf(home, wt string) string {
 	wt = gitrepo.Normalize(wt)
 	if r, ok := gitrepo.Locate(wt); !ok || !r.Linked || r.Top != wt {
 		return "" // not the root of a linked worktree
@@ -272,7 +273,7 @@ func mainRepoOf(wt string) string {
 	if m == "" || m == wt {
 		return ""
 	}
-	if fi, err := os.Lstat(filepath.Join(m, ".git")); err != nil || !fi.IsDir() {
+	if fi, err := os.Lstat(filepath.Join(m, ".git")); err != nil || !fi.IsDir() || gitIsHome(home, m) {
 		return ""
 	}
 	return m
