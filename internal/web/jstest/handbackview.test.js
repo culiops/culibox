@@ -166,7 +166,7 @@ test("Mark reviewed refused with 500 keeps the section and shows the sentence", 
   pg.log.profiles = 0;
   btn.onclick();
   await tick(); await tick(); await tick();
-  assert.deepStrictEqual(pg.log.errors.at(-1), ["handback-modal", "Could not mark this reviewed: Could not record the review, so the flags stay."]);
+  assert.deepStrictEqual(pg.log.errors.at(-1), ["handback-modal", "Could not record the review, so the flags stay."]);
   assert.strictEqual(pg.byId["hb-body"].querySelectorAll(".hb-rec").length, 1, "the section stays: nothing was cleared");
   assert.strictEqual(btn.disabled, false, "the user can try again");
   assert.strictEqual(pg.log.profiles, 0, "the profile badges are not refreshed as if it had worked");
@@ -788,4 +788,143 @@ test("a branches selection with an empty or non-string entry is not a branch sel
   await tick();
   assert.strictEqual(pg.byId["hb-body"].querySelectorAll(".hb-hf").length, 1);
   assert.deepStrictEqual(pg.log.api.filter((a) => a[0].startsWith("/api/clone-review")), [["/api/clone-review?profile=p&branch=feat", "GET"]]);
+});
+
+// --- #420: why the panel lists files, and the scripts a box only edited ---------------------------
+
+const LEAD = "Files a box brought back that can run as a program or are not what their name says. Open one to see its change.";
+
+test("the panel says what it lists before the first record, and not on the empty state", async () => {
+  const pg = page();
+  pg.state.records = [REC({ flags: [flag("a.pdf", ["extension-mismatch"])] }), REC({ id: "b".repeat(32), flags: [flag("x", ["archive"])] })];
+  await pg.ctx.openHandback();
+  const body = pg.byId["hb-body"];
+  assert.strictEqual(body.children[0].className, "hb-lead");
+  assert.strictEqual(body.children[0].textContent, LEAD);
+  assert.strictEqual(body.querySelectorAll(".hb-lead").length, 1, "once for the whole panel");
+  assert.strictEqual(body.children[1].className, "hb-rec");
+  pg.state.records = [];
+  await pg.ctx.openHandback();
+  assert.strictEqual(pg.byId["hb-body"].querySelectorAll(".hb-lead").length, 0);
+  pg.state.records = [REC({ id: "1".repeat(32), flags: [flag("a", ["archive"])] })];
+  await pg.ctx.openHandback("9".repeat(32));
+  assert.strictEqual(pg.byId["hb-body"].querySelectorAll(".hb-lead").length, 0, "the already-reviewed sentence has no lead");
+});
+
+test("a branch selection (one or several) carries the lead first", async () => {
+  const pg = page();
+  pg.state.review = HF([]);
+  await pg.ctx.openHandback({ profile: "p", branch: "feat" });
+  assert.strictEqual(pg.byId["hb-body"].children[0].className, "hb-lead");
+  assert.strictEqual(pg.byId["hb-body"].children[0].textContent, LEAD);
+  await pg.ctx.openHandback({ profile: "p", branches: ["a", "b"] });
+  assert.strictEqual(pg.byId["hb-body"].children[0].className, "hb-lead");
+  assert.strictEqual(pg.byId["hb-body"].querySelectorAll(".hb-lead").length, 1);
+});
+
+test("each flag row carries its reason line above the class text", async () => {
+  const pg = page();
+  pg.state.records = [REC({ flags: [flag("a.pdf", ["archive", "extension-mismatch"]), flag("tool", ["exec-script"]), flag("odd", ["from-the-future"])] })];
+  await pg.ctx.openHandback();
+  const rows = pg.byId["hb-body"].querySelectorAll(".hb-file");
+  assert.strictEqual(rows[0].querySelector(".hb-reason").textContent, "Its content is not what its name says.");
+  const kids = rows[0].children.map((c) => c.className);
+  assert.ok(kids.indexOf("hb-reason") > kids.indexOf("hb-path") && kids.indexOf("hb-reason") < kids.indexOf("hb-why"), kids.join());
+  assert.strictEqual(rows[1].querySelector(".hb-reason").textContent, "A script with the exec bit: it can run as a program.");
+  assert.strictEqual(rows[2].querySelector(".hb-reason"), null, "an unknown class has no reason line");
+});
+
+const EDITED = (paths, more) => Object.assign({ rows: paths, count: paths.length }, more);
+
+test("an edited section lists each path as a button that opens its diff", async () => {
+  const pg = page();
+  pg.state.records = [CLONE()];
+  pg.state.review = HF([hfr("CLAUDE.md")], { edited: EDITED(["scripts/<b>.sh", "run.sh"]) });
+  await pg.ctx.openHandback();
+  await tick();
+  const sec = pg.byId["hb-body"].querySelector(".hb-edited");
+  assert.ok(sec);
+  assert.strictEqual(sec.querySelector(".hb-host-h").textContent, "Scripts edited: 2");
+  assert.strictEqual(sec.querySelector(".hb-host-sub").textContent, "Scripts main already has that the box only changed. They are not flagged. Open one to see its change.");
+  const btns = sec.querySelectorAll("button");
+  assert.deepStrictEqual(btns.map((b) => b.textContent), ["scripts/<b>.sh", "run.sh"]);
+  btns[0].onclick();
+  assert.strictEqual(pg.log.opened.at(-1).path, "scripts/<b>.sh");
+  assert.strictEqual(pg.log.opened.at(-1).record, "a".repeat(32));
+  // After the host-run body, inside the same host section.
+  const host = pg.byId["hb-body"].querySelector(".hb-host");
+  assert.ok(host.contains(sec));
+  const kids = host.children.map((c) => c.className.split(" ")[0]);
+  assert.ok(kids.indexOf("hb-edited") > kids.indexOf("hb-host-body"), kids.join());
+});
+
+test("an edited section also paints on a branch with no record", async () => {
+  const pg = page();
+  pg.state.review = HF([], { edited: EDITED(["x.sh"]) });
+  await pg.ctx.openHandback({ profile: "p", branch: "feat" });
+  await tick();
+  const sec = pg.byId["hb-body"].querySelector(".hb-edited");
+  assert.ok(sec);
+  sec.querySelector("button").onclick();
+  assert.deepStrictEqual([pg.log.opened.at(-1).path, pg.log.opened.at(-1).profile, pg.log.opened.at(-1).branch], ["x.sh", "p", "feat"]);
+});
+
+test("more than 20 edited scripts collapse behind 'and N more'", async () => {
+  const pg = page();
+  pg.state.records = [CLONE()];
+  pg.state.review = HF([], { edited: EDITED(Array.from({ length: 27 }, (_, i) => "s/" + i + ".sh"), { count: 230 }) });
+  await pg.ctx.openHandback();
+  await tick();
+  const sec = pg.byId["hb-body"].querySelector(".hb-edited");
+  assert.strictEqual(sec.querySelector(".hb-host-h").textContent, "Scripts edited: 230");
+  assert.strictEqual(sec.querySelectorAll(".hb-hf").length, 27);
+  const d = sec.querySelector("details");
+  assert.strictEqual(d.querySelector("summary").textContent, "and 210 more");
+  assert.strictEqual(d.querySelectorAll(".hb-hf").length, 7);
+  assert.match(d.textContent, /203 more are not listed here\./);
+  assert.strictEqual(sec.querySelectorAll(".hb-host-more").length, 1);
+});
+
+test("an edited error is a sentence, never 0", async () => {
+  const pg = page();
+  pg.state.records = [CLONE()];
+  pg.state.review = HF([hfr("CLAUDE.md")], { edited: { rows: [], count: 0, error: "Could not tell which scripts were only edited." } });
+  await pg.ctx.openHandback();
+  await tick();
+  const sec = pg.byId["hb-body"].querySelector(".hb-edited");
+  assert.ok(sec);
+  assert.strictEqual(sec.querySelector(".hb-host-err").textContent, "Could not tell which scripts were only edited.");
+  assert.doesNotMatch(sec.textContent, /: 0/);
+  assert.strictEqual(sec.querySelectorAll(".hb-hf").length, 0);
+});
+
+test("no edited section when count is 0 or the answer has none", async () => {
+  const pg = page();
+  pg.state.records = [CLONE()];
+  pg.state.review = HF([hfr("CLAUDE.md")], { edited: { rows: [], count: 0 } });
+  await pg.ctx.openHandback();
+  await tick();
+  assert.strictEqual(pg.byId["hb-body"].querySelectorAll(".hb-edited").length, 0);
+  pg.state.review = HF([hfr("CLAUDE.md")]);
+  await pg.ctx.openHandback();
+  await tick();
+  assert.strictEqual(pg.byId["hb-body"].querySelectorAll(".hb-edited").length, 0);
+  pg.state.review = { error: "git failed" };
+  await pg.ctx.openHandback();
+  await tick();
+  assert.strictEqual(pg.byId["hb-body"].querySelectorAll(".hb-edited").length, 0);
+});
+
+test("a refused Mark reviewed shows the server's sentence alone; other errors keep the prefix", async () => {
+  const pg = page();
+  pg.state.records = [REC({ revision: 3, flags: [flag("x", ["archive"])] })];
+  await pg.ctx.openHandback();
+  pg.state.fail = { when: (p, o) => o && o.method === "POST", err: Object.assign(new Error("boom"), { status: 500 }) };
+  pg.byId["hb-body"].querySelector(".hb-reviewed").onclick();
+  await tick(); await tick(); await tick();
+  assert.deepStrictEqual(pg.log.errors.at(-1), ["handback-modal", "Could not mark this reviewed: boom"]);
+  pg.state.fail = { when: (p, o) => o && o.method === "POST", err: Object.assign(new Error("Could not record the review, so the flags stay."), { status: 400 }) };
+  pg.byId["hb-body"].querySelector(".hb-reviewed").onclick();
+  await tick(); await tick(); await tick();
+  assert.strictEqual(pg.log.errors.at(-1)[1], "Could not mark this reviewed: Could not record the review, so the flags stay.", "only a 500 carries the bare sentence");
 });

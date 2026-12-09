@@ -31,6 +31,28 @@ const HANDBACK_CLASS_TEXT = {
   "symlink-outside": "Symlink pointing outside the folder",
 };
 
+// What the panel says it lists, once, above the first record or branch (#420).
+const HANDBACK_LEAD = "Files a box brought back that can run as a program or are not what their name says. Open one to see its change.";
+
+// Why a file is listed: one line per class, shown above the class name on its row (#420).
+const HANDBACK_REASON = {
+  "extension-mismatch": "Its content is not what its name says.",
+  "setuid-setgid": "It runs with its owner's rights, not yours.",
+  "symlink-outside": "It points outside the repo.",
+  "executable": "A compiled program.",
+  "exec-script": "A script with the exec bit: it can run as a program.",
+  "archive": "An archive: CuliBox does not look inside it.",
+};
+// The order a row's classes are judged in: the first one present gives the row its reason.
+const HANDBACK_REASON_RANK = ["extension-mismatch", "setuid-setgid", "symlink-outside", "executable", "exec-script", "archive"];
+
+// handbackReasonText: the reason of the strongest class in the list, "" when none is known (a newer daemon's class).
+function handbackReasonText(classes) {
+  const have = Array.isArray(classes) ? classes : [];
+  for (const c of HANDBACK_REASON_RANK) if (have.includes(c)) return HANDBACK_REASON[c];
+  return "";
+}
+
 // handbackClassText: what one flag class means, in words. An unknown class (a
 // newer daemon) comes back as it is.
 function handbackClassText(c) {
@@ -184,6 +206,34 @@ function hostFileRows(hf) {
   if (out.rest.length + cut > 0) out.moreText = "and " + (out.rest.length + cut) + " more";
   if (cut > 0) out.unlisted = cut + (cut === 1 ? " more is" : " more are") + " not listed here.";
   if (!all.length && !cut) out.empty = HOSTFILE_EMPTY;
+  return out;
+}
+
+// --- scripts a box only edited (#420) ------------------------------------------------------------
+// Scripts main already has that the box changed without making them new or executable are not flags; the review lists them
+// here so the user can still open each one's change. The server sends {rows: [path], count, error?}: rows are raw paths (at most
+// 200), count is the full number.
+
+const EDITED_TITLE = "Scripts edited";
+const EDITED_SUBLINE = "Scripts main already has that the box only changed. They are not flagged. Open one to see its change.";
+
+// editedRows: the section's body from a review's `edited`. null when there is nothing to say (absent, or none and no error).
+// count: the full number; shown: the first 20 paths; rest: the others, folded behind moreText ("and N more", counting the
+// ones the server cut); unlisted: the sentence for those cut ones, which cannot be opened here; error: the server's sentence
+// (an unreadable list is never painted as 0).
+function editedRows(ed) {
+  if (!ed || typeof ed !== "object") return null;
+  const error = typeof ed.error === "string" ? ed.error : "";
+  const all = (Array.isArray(ed.rows) ? ed.rows : []).filter((p) => typeof p === "string" && p !== "");
+  const count = Math.max(typeof ed.count === "number" && ed.count > 0 ? Math.floor(ed.count) : 0, all.length);
+  if (!error && count === 0) return null;
+  const out = { count, shown: [], rest: [], moreText: "", unlisted: "", error };
+  if (error) return out;
+  out.shown = all.slice(0, HOSTFILE_SHOW);
+  out.rest = all.slice(HOSTFILE_SHOW);
+  if (count > out.shown.length) out.moreText = "and " + (count - out.shown.length) + " more";
+  const cut = count - all.length;
+  if (cut > 0) out.unlisted = cut + (cut === 1 ? " more is" : " more are") + " not listed here.";
   return out;
 }
 
@@ -343,5 +393,5 @@ function handbackDue(lastAt, now, minMs) {
 }
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { HOSTFILE_TITLE, HOSTFILE_SUBLINE, HOSTFILE_EMPTY, HOSTFILE_KIND_TEXT, hostFileKindText, hostFileRows, HANDBACK_TITLE, HANDBACK_GROUP_OVER, handbackClassText, handbackCountText, handbackEmptyText, handbackAlreadyText, handbackChangedText, handbackWindowText, handbackFooter, handbackRows, handbackNoteIds, handbackNoteText, handbackPending, handbackSidebarText, handbackSelect, handbackProfileSel, handbackSessionNotes, handbackSessionText, handbackNews, handbackDue, handbackHostRunModel };
+  module.exports = { HANDBACK_LEAD, HANDBACK_REASON, handbackReasonText, EDITED_TITLE, EDITED_SUBLINE, editedRows, HOSTFILE_TITLE, HOSTFILE_SUBLINE, HOSTFILE_EMPTY, HOSTFILE_KIND_TEXT, hostFileKindText, hostFileRows, HANDBACK_TITLE, HANDBACK_GROUP_OVER, handbackClassText, handbackCountText, handbackEmptyText, handbackAlreadyText, handbackChangedText, handbackWindowText, handbackFooter, handbackRows, handbackNoteIds, handbackNoteText, handbackPending, handbackSidebarText, handbackSelect, handbackProfileSel, handbackSessionNotes, handbackSessionText, handbackNews, handbackDue, handbackHostRunModel };
 }

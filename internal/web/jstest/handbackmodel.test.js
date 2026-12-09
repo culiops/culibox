@@ -312,3 +312,48 @@ test("handbackHostRunModel: a hostile branch name is data in the selection; the 
   assert.strictEqual(m.text, "Runs on the host by itself: 1");
   assert.doesNotMatch(m.text, /\b(clean|safe|no threats)\b/i);
 });
+
+// --- #420: why the panel lists files, and the scripts a box only edited ---
+
+test("handbackReasonText picks the strongest class", () => {
+  assert.strictEqual(hb.handbackReasonText(["exec-script", "setuid-setgid"]), "It runs with its owner's rights, not yours.");
+  assert.strictEqual(hb.handbackReasonText(["archive", "executable"]), "A compiled program.");
+  assert.strictEqual(hb.handbackReasonText(["archive", "exec-script", "extension-mismatch"]), "Its content is not what its name says.");
+  assert.strictEqual(hb.handbackReasonText(["symlink-outside", "executable"]), "It points outside the repo.");
+  assert.strictEqual(hb.handbackReasonText(["executable", "exec-script"]), "A compiled program.");
+  assert.strictEqual(hb.handbackReasonText(["exec-script"]), "A script with the exec bit: it can run as a program.");
+  assert.strictEqual(hb.handbackReasonText(["archive"]), "An archive: CuliBox does not look inside it.");
+  assert.strictEqual(hb.handbackReasonText(["from-the-future"]), "");
+  assert.strictEqual(hb.handbackReasonText([]), "");
+  assert.strictEqual(hb.handbackReasonText(undefined), "");
+  assert.strictEqual(hb.handbackReasonText(["toString", "constructor"]), "");
+});
+
+test("the lead and the edited copy are the spec's words", () => {
+  assert.strictEqual(hb.HANDBACK_LEAD, "Files a box brought back that can run as a program or are not what their name says. Open one to see its change.");
+  assert.strictEqual(hb.EDITED_TITLE, "Scripts edited");
+  assert.strictEqual(hb.EDITED_SUBLINE, "Scripts main already has that the box only changed. They are not flagged. Open one to see its change.");
+});
+
+test("editedRows: null when absent or empty, rows split at 20, an error is a sentence", () => {
+  assert.strictEqual(hb.editedRows(undefined), null);
+  assert.strictEqual(hb.editedRows(null), null);
+  assert.strictEqual(hb.editedRows({ rows: [], count: 0 }), null);
+  const one = hb.editedRows({ rows: ["a.sh"], count: 1 });
+  assert.deepStrictEqual({ count: one.count, shown: one.shown, rest: one.rest, error: one.error, moreText: one.moreText, unlisted: one.unlisted },
+    { count: 1, shown: ["a.sh"], rest: [], error: "", moreText: "", unlisted: "" });
+  const paths = Array.from({ length: 27 }, (_, i) => "s/" + i + ".sh");
+  const many = hb.editedRows({ rows: paths, count: 27 });
+  assert.strictEqual(many.shown.length, 20);
+  assert.strictEqual(many.rest.length, 7);
+  assert.strictEqual(many.moreText, "and 7 more");
+  const cut = hb.editedRows({ rows: paths.slice(0, 5), count: 230 });
+  assert.strictEqual(cut.count, 230);
+  assert.strictEqual(cut.moreText, "and 225 more");
+  assert.strictEqual(cut.unlisted, "225 more are not listed here.");
+  const err = hb.editedRows({ rows: [], count: 0, error: "Could not read the scripts." });
+  assert.strictEqual(err.error, "Could not read the scripts.");
+  assert.strictEqual(err.count, 0);
+  assert.deepStrictEqual(err.shown, []);
+  assert.strictEqual(hb.editedRows({ rows: [1, "", null, "ok.sh"], count: 4 }).shown.length, 1, "only non-empty strings are paths");
+});

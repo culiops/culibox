@@ -244,11 +244,13 @@
   #handback-modal .hb-rec { min-width: 0; padding: 0 0 14px; margin: 0 0 14px; border-bottom: 1px solid var(--line); }
   #handback-modal .hb-rec:last-child { margin-bottom: 0; border-bottom: 0; }
   #handback-modal .hb-head { margin: 0 0 4px; font-size: var(--t-md); font-weight: 600; overflow-wrap: anywhere; }
-  #handback-modal .hb-window, #handback-modal .hb-host-sub { margin: 0 0 10px; font-size: var(--t-sm); color: var(--muted); }
+  #handback-modal .hb-window, #handback-modal .hb-host-sub, #handback-modal .hb-lead { margin: 0 0 10px; font-size: var(--t-sm); color: var(--muted); overflow-wrap: anywhere; }
+  #handback-modal .hb-edited { min-width: 0; margin: 0 0 12px; }
   #handback-modal .hb-list { min-width: 0; list-style: none; margin: 0 0 10px; padding: 0; display: flex; flex-direction: column; gap: 6px; }
   /* A listed file: the warning tint and bar (a guard row and a #346 flag row alike), the path then the reason under it. */
   #handback-modal .hb-file, #handback-modal .hb-hf { min-width: 0; padding: 2px 10px 6px; border-left: 2px solid var(--warn); background: var(--warn-bg); overflow-wrap: anywhere; }
   #handback-modal .hb-path { font: var(--t-sm)/1.4 var(--font-mono); color: var(--fg); }
+  #handback-modal .hb-reason { font-size: var(--t-sm); color: var(--fg); overflow-wrap: anywhere; }
   #handback-modal .hb-why { font-size: var(--t-sm); color: var(--warn-fg); overflow-wrap: anywhere; }
   #handback-modal .hb-detail { font-size: var(--t-sm); color: var(--muted); overflow-wrap: anywhere; }
   /* The path is the button that opens the file's diff: the whole line is the tap target, at least the 44px floor tall. */

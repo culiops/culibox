@@ -3435,6 +3435,7 @@
   #handback-modal .hb-file { padding: 6px 10px; border-left: 2px solid var(--warn); background: var(--warn-bg); overflow-wrap: anywhere; }
   #handback-modal .hb-path { font: var(--t-sm)/1.4 var(--font-mono); color: var(--fg); }
   #handback-modal .hb-why { font-size: var(--t-sm); color: var(--warn-fg); }
+  #handback-modal .hb-reason { font-size: var(--t-sm); color: var(--fg); }
   #handback-modal .hb-open { padding: 0; border: 0; background: transparent; font: inherit; color: inherit; cursor: pointer; text-align: left; max-width: 100%; overflow-wrap: anywhere; text-decoration: underline; text-decoration-color: var(--faint); }
   #handback-modal .hb-open:hover { text-decoration-color: currentColor; }
   #handback-modal .hb-open:focus-visible { outline: var(--focus); outline-offset: var(--focus-off); }
@@ -3451,6 +3452,8 @@
   /* Runs on the host by itself (#405): the guard's list, above the flags. Same warning tone, no "all good" colour. */
   #handback-modal .hb-host { margin: 0 0 12px; }
   #handback-modal .hb-host-h { margin: 0 0 2px; font-size: var(--t-md); font-weight: 600; }
+  #handback-modal .hb-lead { margin: 0 0 12px; font-size: var(--t-sm); color: var(--muted); }
+  #handback-modal .hb-edited { margin: 0 0 12px; }
   #handback-modal .hb-host-sub { margin: 0 0 8px; font-size: var(--t-sm); color: var(--muted); }
   #handback-modal .hb-hf { padding: 6px 10px; border-left: 2px solid var(--warn); background: var(--warn-bg); overflow-wrap: anywhere; }
   #handback-modal .hb-host-more { margin: 0 0 10px; }

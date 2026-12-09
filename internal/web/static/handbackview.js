@@ -140,6 +140,8 @@ function hbFileRow(f, nav) {
   const li = hbEl("li", "hb-file");
   li.appendChild(hbPathCell(f.path, nav));
   const why = f.classes.map(handbackClassText).join(" · ");
+  const reason = handbackReasonText(f.classes);
+  if (reason) li.appendChild(hbEl("div", "hb-reason", reason));
   if (why) li.appendChild(hbEl("div", "hb-why", why));
   if (f.detail) li.appendChild(hbEl("div", "hb-detail", f.detail));
   if (f.target) li.appendChild(hbEl("div", "hb-detail", "Points to: " + f.target));
@@ -213,6 +215,46 @@ function hbHostPaint(box, hf, nav) {
   box.replaceChildren(...kids);
 }
 
+// hbEditedPaint: the "Scripts edited: N" section for what the review says a box only edited, placed right after the host-run
+// body in the same section. Each path is the button that opens that file's diff. Nothing is painted when there is nothing
+// to say; an error is its sentence, never a 0.
+function hbEditedPaint(box, ed, nav) {
+  const m = editedRows(ed);
+  if (!m || !box.parentNode) return;
+  const sec = hbEl("section", "hb-edited");
+  sec.appendChild(hbEl("h4", "hb-host-h", EDITED_TITLE + (m.error ? "" : ": " + m.count)));
+  sec.appendChild(hbEl("p", "hb-host-sub", EDITED_SUBLINE));
+  if (m.error) {
+    sec.appendChild(hbEl("p", "hb-host-err", m.error));
+  } else {
+    const row = (p) => {
+      const li = hbEl("li", "hb-hf");
+      li.dataset.hfPath = p;
+      li.appendChild(hbPathCell(p, nav));
+      return li;
+    };
+    const ul = hbEl("ul", "hb-list");
+    for (const p of m.shown) ul.appendChild(row(p));
+    if (m.shown.length) sec.appendChild(ul);
+    if (m.moreText) {
+      if (m.rest.length) {
+        const d = hbEl("details", "hb-host-more");
+        d.appendChild(hbEl("summary", "hb-gsum", m.moreText));
+        const more = hbEl("ul", "hb-list");
+        for (const p of m.rest) more.appendChild(row(p));
+        d.appendChild(more);
+        if (m.unlisted) d.appendChild(hbEl("p", "hb-host-cut", m.unlisted));
+        sec.appendChild(d);
+      } else {
+        sec.appendChild(hbEl("p", "hb-host-cut", m.moreText + ". " + m.unlisted));
+      }
+    }
+  }
+  const old = box.parentNode.querySelector ? box.parentNode.querySelector(".hb-edited") : null;
+  if (old) old.remove();
+  box.after(sec);
+}
+
 // HB_REVIEW_MS: how long the panel waits for one review. The server gives up after 20 s and says why in a sentence; waiting
 // longer than that shows its sentence instead of a timeout of our own.
 const HB_REVIEW_MS = 25000;
@@ -233,6 +275,7 @@ async function hbHostLoad(url, box, nav) {
   if (nav && typeof hf.profile === "string" && hf.profile) nav.q.profile = hf.profile;
   if (nav && typeof hf.branch === "string" && hf.branch) nav.q.branch = hf.branch;
   hbHostPaint(box, hf, nav);
+  hbEditedPaint(box, hf.edited, nav);
 }
 
 // hbHostSection: "Runs on the host by itself" for one branch, read from url. Shows "Checking…" until the
@@ -261,6 +304,11 @@ function hbIsBranchSel(sel) {
 function hbIsBranchesSel(sel) {
   return !!sel && typeof sel === "object" && !Array.isArray(sel) && typeof sel.profile === "string" && sel.profile !== "" &&
     Array.isArray(sel.branches) && sel.branches.length > 0 && sel.branches.every((b) => typeof b === "string" && b !== "");
+}
+
+// hbLead: the sentence that says what the panel lists, first in the body when it lists records or branches.
+function hbLead() {
+  return hbEl("p", "hb-lead", HANDBACK_LEAD);
 }
 
 // hbBranchSection: the panel's body for a branch that has no record: its host-run files only (there is
@@ -318,7 +366,17 @@ function handbackRender(records, emptyText) {
   const onReviewed = (r, btn) => handbackMarkReviewed(r, btn, seen);
   const secs = records.map((r) => { const s = hbRecord(r, onReviewed); seen.push(s); return s; });
   if (!secs.length) body.replaceChildren(hbEl("p", "hb-empty", emptyText || handbackEmptyText()));
-  else body.replaceChildren(...secs);
+  else body.replaceChildren(hbLead(), ...secs);
+}
+
+// HB_NOT_RECORDED: the server's own sentence when it could not write the review row. It says everything, so it stands alone.
+const HB_NOT_RECORDED = "Could not record the review, so the flags stay.";
+
+// hbMarkErrorText: what a refused Mark reviewed says. The server's sentence (a 500) alone; any other failure behind a prefix.
+function hbMarkErrorText(e) {
+  const msg = (e && e.message) || "unknown error";
+  if (e && e.status === 500 && msg === HB_NOT_RECORDED) return msg;
+  return "Could not mark this reviewed: " + msg;
 }
 
 // handbackMarkReviewed: POST the revision of the record as the user saw it, then drop the section, repaint
@@ -338,7 +396,7 @@ async function handbackMarkReviewed(r, btn, secs) {
     if (e && e.status === 409) { handbackReload(btn); return; }
     if (!e || e.status !== 404) {
       btn.disabled = false;
-      setDialogError("handback-modal", "Could not mark this reviewed: " + ((e && e.message) || "unknown error"));
+      setDialogError("handback-modal", hbMarkErrorText(e));
       return;
     }
   }
@@ -379,7 +437,7 @@ async function openHandback(sel) {
   if (hbIsBranchSel(sel)) {
     // A branch with no record: its files that run on the host by themselves, read for that branch.
     handbackShownIds = [];
-    body.replaceChildren(hbBranchSection(sel));
+    body.replaceChildren(hbLead(), hbBranchSection(sel));
     openDialog("handback-modal");
     return;
   }
@@ -390,7 +448,7 @@ async function openHandback(sel) {
     const head = hbEl("section", "hb-host-intro");
     head.appendChild(hbEl("h4", "hb-host-h", HOSTFILE_TITLE));
     head.appendChild(hbEl("p", "hb-host-sub", HOSTFILE_SUBLINE));
-    body.replaceChildren(head, ...sel.branches.map((b) => hbBranchSection({ profile: sel.profile, branch: b, of: back.of }, back, true)),
+    body.replaceChildren(hbLead(), head, ...sel.branches.map((b) => hbBranchSection({ profile: sel.profile, branch: b, of: back.of }, back, true)),
       hbEl("p", "hint hb-foot", HANDBACK_NOT_A_SCAN));
     openDialog("handback-modal");
     return;
