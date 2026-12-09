@@ -31,7 +31,7 @@ function page(over) {
     openSettings: rec("openSettings"),
     pfvOnPage: () => true,
     pfvSwitch: rec("pfvSwitch", async (n) => { pfvState.name = n; return true; }),
-    pfvSetTab: rec("pfvSetTab"),
+    pfvSetTab: rec("pfvSetTab", true),
     editProfile: rec("editProfile", async () => true),
     openHandback: rec("openHandback"),
     openVMFoldersAdd: rec("openVMFoldersAdd"),
@@ -62,6 +62,13 @@ test("nothome desktop keeps unsaved edits", async () => {
   pg.pfvState.name = "other";
   assert.strictEqual(await pg.ctx.openSafetyHome("nothome", { profile: "p1" }), false);
   assert.ok(!names(pg).includes("pfvSetTab"));
+  assert.deepStrictEqual(pg.log.scrolls, []);
+});
+
+test("nothome desktop stops when the page keeps an open edit", async () => {
+  const pg = page({ pfvSetTab: (id) => { pg.log.calls.push(["pfvSetTab", id]); return false; } });
+  assert.strictEqual(await pg.ctx.openSafetyHome("nothome", { profile: "p1" }), false);
+  assert.deepStrictEqual(names(pg), ["openSettings", "pfvSwitch", "pfvSetTab"]);
   assert.deepStrictEqual(pg.log.scrolls, []);
 });
 

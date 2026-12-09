@@ -28,7 +28,7 @@ async function shNotHome(profile) {
       // pfvSwitch runs the page's own unsaved-changes check; on "keep editing" the page stays on the other project.
       await pfvSwitch(profile);
       if (pfvState.name !== profile) return false;
-      pfvSetTab("settings");
+      if (!pfvSetTab("settings")) return false; // false: an open block keeps its edits (the page nudges), so no scroll
       shScroll(document.querySelector(".pfv-nhome"), "center");
       return true;
     }
