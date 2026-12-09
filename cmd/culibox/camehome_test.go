@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"io"
 	"log"
 	"os"
 	"os/exec"
@@ -731,5 +732,243 @@ func TestCameHomeForBranchesOutOfTimeSaysSo(t *testing.T) {
 		if hf := out[n]; hf == nil || hf.Error != "the check did not finish in time; open the page again to continue" {
 			t.Errorf("%s = %+v", n, hf)
 		}
+	}
+}
+
+// deleteFix is a cameHome over a real repo on main with box/m1 and box/m2
+// merged and box/w one commit ahead, host git the real one.
+type deleteFix struct {
+	*cameHomeFix
+	bin  string
+	repo string
+}
+
+func (d *deleteFix) git(t *testing.T, args ...string) string {
+	t.Helper()
+	cmd := exec.Command(d.bin, append([]string{"-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"}, args...)...)
+	cmd.Dir = d.repo
+	cmd.Env = []string{"HOME=" + t.TempDir(), "PATH=" + os.Getenv("PATH"), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_SYSTEM=/dev/null"}
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %v: %v\n%s", args, err, out)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+func (d *deleteFix) has(t *testing.T, branch string) bool {
+	t.Helper()
+	cmd := exec.Command(d.bin, "rev-parse", "--verify", "--quiet", "refs/heads/box/"+branch)
+	cmd.Dir = d.repo
+	return cmd.Run() == nil
+}
+
+func (d *deleteFix) tip(t *testing.T, branch string) string {
+	return d.git(t, "rev-parse", "refs/heads/box/"+branch)
+}
+
+func newDeleteFix(t *testing.T) *deleteFix {
+	t.Helper()
+	bin := mustGit(t)
+	d := &deleteFix{bin: bin, repo: t.TempDir()}
+	d.git(t, "init", "-q", "-b", "main")
+	d.git(t, "commit", "-q", "--allow-empty", "-m", "base")
+	d.git(t, "branch", "box/m1")
+	d.git(t, "branch", "box/m2")
+	d.git(t, "checkout", "-q", "-b", "box/w")
+	d.git(t, "commit", "-q", "--allow-empty", "-m", "work")
+	d.git(t, "checkout", "-q", "main")
+	d.cameHomeFix = newCameHomeFix(t, d.repo)
+	d.c.hooks.env.Git = clone.ExecGit{Bin: bin}
+	d.c.lockWait = 100 * time.Millisecond
+	return d
+}
+
+func (d *deleteFix) ask(t *testing.T, names ...string) []web.CameHomeDelete {
+	var w []web.CameHomeDelete
+	for _, n := range names {
+		w = append(w, web.CameHomeDelete{Branch: n, Tip: d.tip(t, n)})
+	}
+	return w
+}
+
+func TestCameHomeDeleteAuditsEachTipFirst(t *testing.T) {
+	d := newDeleteFix(t)
+	m1, m2 := d.tip(t, "m1"), d.tip(t, "m2")
+	var stillThere []bool
+	d.c.hooks.audit = func(e broker.CredEvent) error {
+		// The row is written while the ref still exists.
+		stillThere = append(stillThere, d.has(t, "m1") && d.has(t, "m2"))
+		d.audits = append(d.audits, e)
+		return nil
+	}
+	res, err := d.c.DeleteBranches(context.Background(), "cl", "web", d.ask(t, "m1", "m2", "w"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(res.Deleted, []string{"m1", "m2"}) || len(res.Kept) != 1 || res.Kept[0] != (web.CameHomeKept{Branch: "w", Why: "not merged into main"}) {
+		t.Fatalf("res = %+v", res)
+	}
+	if d.has(t, "m1") || d.has(t, "m2") || !d.has(t, "w") {
+		t.Fatal("wrong branches left")
+	}
+	want := []broker.CredEvent{
+		{Action: "clone_delete_box_branch", Kind: "clone", Name: "cl", Actor: "web", Detail: m1 + " box/m1 " + d.repo},
+		{Action: "clone_delete_box_branch", Kind: "clone", Name: "cl", Actor: "web", Detail: m2 + " box/m2 " + d.repo},
+	}
+	if !reflect.DeepEqual(d.audits, want) {
+		t.Fatalf("audits = %+v\nwant %+v", d.audits, want)
+	}
+	if !slices.Equal(stillThere, []bool{true, true}) {
+		t.Fatalf("an audit row was written after the delete: %v", stillThere)
+	}
+	if len(d.audits) != 2 {
+		t.Fatal("a kept branch was audited")
+	}
+}
+
+func TestCameHomeDeleteNoAuditNothingDeleted(t *testing.T) {
+	d := newDeleteFix(t)
+	d.c.hooks.audit = nil
+	res, err := d.c.DeleteBranches(context.Background(), "cl", "web", d.ask(t, "m1", "m2"))
+	if !errors.Is(err, web.ErrCameHomeAudit) || len(res.Deleted) != 0 {
+		t.Fatalf("res=%+v err=%v", res, err)
+	}
+	if !d.has(t, "m1") || !d.has(t, "m2") {
+		t.Fatal("deleted without an audit sink")
+	}
+	// A row that fails to write, the second one: nothing is deleted either, and
+	// the first row's promise is withdrawn by a failed row.
+	n := 0
+	d.c.hooks.audit = func(e broker.CredEvent) error {
+		n++
+		if n == 2 {
+			return errors.New("disk full")
+		}
+		d.audits = append(d.audits, e)
+		return nil
+	}
+	res, err = d.c.DeleteBranches(context.Background(), "cl", "web", d.ask(t, "m1", "m2"))
+	if !errors.Is(err, web.ErrCameHomeAudit) || len(res.Deleted) != 0 || !d.has(t, "m1") || !d.has(t, "m2") {
+		t.Fatalf("res=%+v err=%v", res, err)
+	}
+	if got := d.audits[len(d.audits)-1]; got.Action != "clone_delete_box_branch_failed" {
+		t.Fatalf("last row = %+v, want the failed row", got)
+	}
+}
+
+func TestCameHomeDeleteKeepsFlagged(t *testing.T) {
+	d := newDeleteFix(t)
+	two := handback.Report{Flags: []handback.Flag{{Path: "a"}}}
+	if _, err := d.c.flagged.store.Merge(handback.CloneKey(d.repo, "m1"),
+		handback.Record{Kind: handback.KindClone, CloneOf: d.repo, Branch: "box/m1"}, time.Unix(100, 0).UTC(), two); err != nil {
+		t.Fatal(err)
+	}
+	res, err := d.c.DeleteBranches(context.Background(), "cl", "web", d.ask(t, "m1", "m2"))
+	if err != nil || !slices.Equal(res.Deleted, []string{"m2"}) ||
+		len(res.Kept) != 1 || res.Kept[0] != (web.CameHomeKept{Branch: "m1", Why: "has files flagged for review"}) {
+		t.Fatalf("res=%+v err=%v", res, err)
+	}
+	if !d.has(t, "m1") || d.has(t, "m2") {
+		t.Fatal("wrong branches left")
+	}
+	for _, a := range d.audits {
+		if strings.Contains(a.Detail, "box/m1") {
+			t.Fatalf("a kept branch was audited: %+v", a)
+		}
+	}
+}
+
+func TestCameHomeDeleteBusyWhileReturning(t *testing.T) {
+	d := newDeleteFix(t)
+	// A return holds the clone's lock (ReturnWork's).
+	release, ok := d.c.hooks.lockClone(context.Background(), cloneKey(d.cl.Dir))
+	if !ok {
+		t.Fatal("could not take the lock")
+	}
+	start := time.Now()
+	res, err := d.c.DeleteBranches(context.Background(), "cl", "web", d.ask(t, "m1"))
+	if !errors.Is(err, web.ErrCameHomeBusy) || len(res.Deleted) != 0 || !d.has(t, "m1") {
+		t.Fatalf("res=%+v err=%v", res, err)
+	}
+	if time.Since(start) > 2*time.Second {
+		t.Fatal("the lock wait was not bounded")
+	}
+	release()
+	// A bring-home from the page that is still running.
+	d.c.mu.Lock()
+	d.c.returning["cl"] = true
+	d.c.mu.Unlock()
+	if _, err := d.c.DeleteBranches(context.Background(), "cl", "web", d.ask(t, "m1")); !errors.Is(err, web.ErrCameHomeBusy) || !d.has(t, "m1") {
+		t.Fatalf("err=%v", err)
+	}
+	if len(d.audits) != 0 {
+		t.Fatalf("a busy refusal wrote audit rows: %+v", d.audits)
+	}
+	d.c.mu.Lock()
+	delete(d.c.returning, "cl")
+	d.c.mu.Unlock()
+	if res, err := d.c.DeleteBranches(context.Background(), "cl", "web", d.ask(t, "m1")); err != nil || len(res.Deleted) != 1 {
+		t.Fatalf("after: res=%+v err=%v", res, err)
+	}
+	if _, err := d.c.DeleteBranches(context.Background(), "nope", "web", nil); !errors.Is(err, web.ErrCameHomeNotClone) {
+		t.Fatalf("not a clone: %v", err)
+	}
+}
+
+// movingStdinGit moves box/m2 right before the first update-ref transaction.
+type movingStdinGit struct {
+	clone.ExecGit
+	t     *testing.T
+	d     *deleteFix
+	moved bool
+}
+
+func (m *movingStdinGit) Run(ctx context.Context, dir string, env []string, args ...string) ([]byte, error) {
+	return m.ExecGit.Run(ctx, dir, env, args...)
+}
+
+func (m *movingStdinGit) RunStdin(ctx context.Context, dir string, env []string, stdin io.Reader, args ...string) ([]byte, error) {
+	if !m.moved && slices.Contains(args, "update-ref") {
+		m.moved = true
+		m.d.git(m.t, "checkout", "-q", "box/m2")
+		m.d.git(m.t, "commit", "-q", "--allow-empty", "-m", "late")
+		m.d.git(m.t, "checkout", "-q", "main")
+	}
+	return m.ExecGit.RunStdin(ctx, dir, env, stdin, args...)
+}
+
+func TestCameHomeDeleteMovedWritesFailedRow(t *testing.T) {
+	d := newDeleteFix(t)
+	mg := &movingStdinGit{ExecGit: clone.ExecGit{Bin: d.bin}, t: t, d: d}
+	d.c.hooks.env.Git = mg
+	res, err := d.c.DeleteBranches(context.Background(), "cl", "web", d.ask(t, "m1", "m2"))
+	if !errors.Is(err, web.ErrCameHomeMoved) || len(res.Deleted) != 0 || !mg.moved {
+		t.Fatalf("res=%+v err=%v moved=%v", res, err, mg.moved)
+	}
+	if !d.has(t, "m1") || !d.has(t, "m2") {
+		t.Fatal("a branch was deleted although the transaction refused")
+	}
+	if len(d.audits) != 3 {
+		t.Fatalf("audits = %+v, want two rows and the failed row", d.audits)
+	}
+	if f := d.audits[2]; f != (broker.CredEvent{Action: "clone_delete_box_branch_failed", Kind: "clone", Name: "cl", Actor: "web", Detail: "nothing deleted: 2 branches: moved"}) {
+		t.Fatalf("failed row = %+v", f)
+	}
+}
+
+func TestCameHomeDeleteKeepsCheckedOutAndNeverTouchesOtherRefs(t *testing.T) {
+	d := newDeleteFix(t)
+	d.git(t, "worktree", "add", "-q", filepath.Join(t.TempDir(), "wt"), "box/m1")
+	main := d.git(t, "rev-parse", "main")
+	// Only box/<name> can be asked for: a name that climbs out is refused.
+	if _, err := d.c.DeleteBranches(context.Background(), "cl", "web", []web.CameHomeDelete{{Branch: "../main", Tip: main}}); err == nil {
+		t.Fatal("../main accepted")
+	}
+	res, err := d.c.DeleteBranches(context.Background(), "cl", "web", d.ask(t, "m1", "m2"))
+	if err != nil || !slices.Equal(res.Deleted, []string{"m2"}) || len(res.Kept) != 1 || res.Kept[0].Why != "checked out" {
+		t.Fatalf("res=%+v err=%v", res, err)
+	}
+	if !d.has(t, "m1") || d.git(t, "rev-parse", "main") != main {
+		t.Fatal("a checked-out branch or main was touched")
 	}
 }

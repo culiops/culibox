@@ -20,6 +20,17 @@ type fakeCameHome struct {
 	listed   []string
 	brought  [][2]string
 	bringErr error
+	deleted  []CameHomeDelete
+	delActor string
+	delRes   CameHomeDeleted
+	delErr   error
+}
+
+func (f *fakeCameHome) DeleteBranches(_ context.Context, _, actor string, want []CameHomeDelete) (CameHomeDeleted, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.deleted, f.delActor = want, actor
+	return f.delRes, f.delErr
 }
 
 func (f *fakeCameHome) Branches(_ context.Context, profile string) (CameHomeView, error) {
@@ -187,7 +198,7 @@ func TestCameHomeRouteDoesNotShadowProfileNames(t *testing.T) {
 	if len(f.listed) != 0 {
 		t.Fatalf("the profile GET reached the came-home service: %v", f.listed)
 	}
-	for _, p := range []string{"branches", "bring-home", "cl/branch", "cl/branches/x", "/branches"} {
+	for _, p := range []string{"branches", "bring-home", "delete-branches", "cl/branch", "cl/branches/x", "/branches"} {
 		if _, _, ok := cameHomeRoute(p); ok {
 			t.Errorf("cameHomeRoute(%q) matched", p)
 		}
@@ -245,5 +256,95 @@ func TestCameHomeViewOnBaseNeverNull(t *testing.T) {
 	f.view.OnBase = []CameHomeOnBase{{Branch: "m", Tip: "abc", How: "merged", CheckedOut: true, Flagged: 2}}
 	if got := string(get()["on_base"]); got != `[{"branch":"m","tip":"abc","how":"merged","checked_out":true,"flagged":2}]` {
 		t.Fatalf("on_base = %s", got)
+	}
+}
+
+func TestCameHomeDeleteRoute(t *testing.T) {
+	origin := "http://" + host
+	tip := strings.Repeat("a", 40)
+	one := `{"branches":[{"branch":"x","tip":"` + tip + `"}]}`
+	many := func(n int) string {
+		var parts []string
+		for i := 0; i < n; i++ {
+			parts = append(parts, fmt.Sprintf(`{"branch":"b%d","tip":"%s"}`, i, tip))
+		}
+		return `{"branches":[` + strings.Join(parts, ",") + `]}`
+	}
+	for _, c := range []struct {
+		name   string
+		method string
+		body   string
+		origin string
+		kind   credKind
+		err    error
+		code   int
+	}{
+		{"GET", "GET", "", origin, credCookie, nil, 405},
+		{"bearer", "POST", one, origin, credBearer, nil, 403},
+		{"cross-origin cookie", "POST", one, "https://evil.example", credCookie, nil, 403},
+		{"cookie without Origin", "POST", one, "", credCookie, nil, 403},
+		{"empty object", "POST", `{}`, origin, credCookie, nil, 400},
+		{"empty list", "POST", `{"branches":[]}`, origin, credCookie, nil, 400},
+		{"not json", "POST", `nope`, origin, credCookie, nil, 400},
+		{"501 entries", "POST", many(501), origin, credCookie, nil, 400},
+		{"bad name", "POST", `{"branches":[{"branch":"../main","tip":"` + tip + `"}]}`, origin, credCookie, nil, 400},
+		{"name starting with a dash", "POST", `{"branches":[{"branch":"-x","tip":"` + tip + `"}]}`, origin, credCookie, nil, 400},
+		{"bad tip", "POST", `{"branches":[{"branch":"x","tip":"HEAD"}]}`, origin, credCookie, nil, 400},
+		{"upper-case tip", "POST", `{"branches":[{"branch":"x","tip":"` + strings.Repeat("A", 40) + `"}]}`, origin, credCookie, nil, 400},
+		{"short tip", "POST", `{"branches":[{"branch":"x","tip":"abc123"}]}`, origin, credCookie, nil, 400},
+		{"unknown field", "POST", `{"branches":[{"branch":"x","tip":"` + tip + `","force":true}]}`, origin, credCookie, nil, 400},
+		{"unknown top field", "POST", `{"branches":[{"branch":"x","tip":"` + tip + `"}],"all":true}`, origin, credCookie, nil, 400},
+		{"trailing data", "POST", one + one, origin, credCookie, nil, 400},
+		{"too large", "POST", `{"branches":[],"x":"` + strings.Repeat("a", 129<<10) + `"}`, origin, credCookie, nil, 400},
+		{"ok", "POST", one, origin, credCookie, nil, 200},
+		{"ok 500", "POST", many(500), origin, credCookie, nil, 200},
+		{"ok sha-256", "POST", `{"branches":[{"branch":"x","tip":"` + strings.Repeat("b", 64) + `"}]}`, origin, credCookie, nil, 200},
+		{"moved", "POST", one, origin, credCookie, ErrCameHomeMoved, 409},
+		{"busy", "POST", one, origin, credCookie, fmt.Errorf("w: %w", ErrCameHomeBusy), 409},
+		{"audit", "POST", one, origin, credCookie, fmt.Errorf("%w: disk full /secret", ErrCameHomeAudit), 500},
+		{"other", "POST", one, origin, credCookie, errors.New("secret detail"), 500},
+	} {
+		f := &fakeCameHome{delErr: c.err, delRes: CameHomeDeleted{Deleted: []string{"x"}}}
+		s := cameHomeSrv(f)
+		w := do(s.handleProfile, storeReq(c.method, "/api/profiles/cl/delete-branches", c.body, c.origin, c.kind))
+		if w.Code != c.code {
+			t.Fatalf("%s: %d %s, want %d", c.name, w.Code, w.Body, c.code)
+		}
+		if (c.code == 400 || c.code == 403 || c.code == 405) && f.deleted != nil {
+			t.Fatalf("%s: a refused request reached the service: %v", c.name, f.deleted)
+		}
+		if strings.Contains(w.Body.String(), "secret") {
+			t.Fatalf("%s: error text leaked: %s", c.name, w.Body)
+		}
+		if c.name == "GET" && w.Header().Get("Allow") != "POST" {
+			t.Fatalf("Allow = %q", w.Header().Get("Allow"))
+		}
+		if c.name == "audit" && !strings.Contains(w.Body.String(), "nothing was deleted") {
+			t.Fatalf("audit body %s", w.Body)
+		}
+		if c.name == "ok" {
+			if strings.TrimSpace(w.Body.String()) != `{"deleted":["x"],"kept":[]}` {
+				t.Fatalf("ok body %s", w.Body)
+			}
+			if len(f.deleted) != 1 || f.deleted[0] != (CameHomeDelete{Branch: "x", Tip: tip}) || f.delActor != "web" {
+				t.Fatalf("service saw %+v actor %q", f.deleted, f.delActor)
+			}
+		}
+		if c.name == "ok 500" && len(f.deleted) != 500 {
+			t.Fatalf("service saw %d", len(f.deleted))
+		}
+	}
+	// An empty answer is [] on the wire, never null.
+	f := &fakeCameHome{}
+	w := do(cameHomeSrv(f).handleProfile, storeReq("POST", "/api/profiles/cl/delete-branches", one, origin, credCookie))
+	if w.Code != 200 || strings.TrimSpace(w.Body.String()) != `{"deleted":[],"kept":[]}` {
+		t.Fatalf("empty answer: %d %s", w.Code, w.Body)
+	}
+	// Unknown profile and no service.
+	if w := do(cameHomeSrv(&fakeCameHome{}).handleProfile, storeReq("POST", "/api/profiles/nope/delete-branches", one, origin, credCookie)); w.Code != 404 {
+		t.Fatalf("unknown profile: %d", w.Code)
+	}
+	if w := do(cameHomeSrv(nil).handleProfile, storeReq("POST", "/api/profiles/cl/delete-branches", one, origin, credCookie)); w.Code != 404 {
+		t.Fatalf("nil service: %d", w.Code)
 	}
 }
