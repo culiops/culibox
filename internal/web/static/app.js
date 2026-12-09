@@ -6619,6 +6619,7 @@ function hideSpawnNotShared() {
 
 // The row holding the dialog's control, while there is one: the next Start clears it with the line it belongs to.
 let spawnNextRow = null;
+let spawnRefusalShown = ""; // the line as shown (a restart_serve line is longer than the sentence spawnUnavailMsg holds): what the next Start clears
 let spawnRefusalSeq = 0; // a restart_serve line is completed after a fetch; a newer refusal or a new Start ends the older one
 
 // spawnRestartCommand: the command that restarts this serve, from /api/config-state (the config banner's own source). "" for a
@@ -6654,7 +6655,7 @@ function spawnNextDeps(o) {
   return {
     inFlight: o.inFlight,
     ask: (opts) => askChoice(Object.assign({}, opts, { names: undefined, wide: false, extra: spawnNextEndList(opts.names || []) })),
-    kill: (ids) => killSessions(ids),
+    kill: (ids) => killSessions(ids, { skipGone: true }), // one that ended meanwhile is not an error: the goal is met
     resubmit: o.resubmit,
     // The image banner's own confirm and job. Its progress shows in the banner, behind a modal: the dialog closes once a job runs.
     setupImage: async () => {
@@ -6705,7 +6706,10 @@ function spawnNextEnable() {
 // spawnNextClear: a new Start begins; the control goes with the line it belonged to.
 function spawnNextClear() {
   spawnRefusalSeq++;
-  if (spawnNextRow && spawnNextRow.isConnected) setDialogError("spawn-modal", "");
+  const err = $("spawn-err");
+  // The line is still the one this file drew (a control after it only adds text): a note someone else wrote there is not ours to clear.
+  if (spawnRefusalShown !== "" && err && err.textContent.startsWith(spawnRefusalShown)) setDialogError("spawn-modal", "");
+  spawnRefusalShown = "";
   spawnNextRow = null;
 }
 
@@ -6714,6 +6718,7 @@ function spawnNextClear() {
 function spawnShowRefusal(line, body) {
   const seq = ++spawnRefusalSeq;
   spawnNextRow = null;
+  spawnRefusalShown = String(line == null ? "" : line);
   setDialogError("spawn-modal", line);
   const err = $("spawn-err");
   if (!err) return;
@@ -6731,7 +6736,8 @@ function spawnShowRefusal(line, body) {
   if (spawnNextKind(body) === "restart_serve") {
     spawnRestartCommand().then((cmd) => {
       if (seq !== spawnRefusalSeq || err.textContent !== line) return; // a newer line is on the screen
-      setDialogError("spawn-modal", spawnRestartRefusalLine(line, cmd));
+      spawnRefusalShown = spawnRestartRefusalLine(line, cmd);
+      setDialogError("spawn-modal", spawnRefusalShown);
       if (cmd) draw({ label: "Copy", act: "copy", command: cmd });
     });
     return;
@@ -9058,8 +9064,10 @@ async function confirmKill(id, name) {
 // toast. Every step is killSession's: `batch` only swaps its own toast for a collector. Each id is marked
 // ended-by-me up front, so the poll that lands while the parent's DELETE is still running cannot announce
 // "Ended" for a shell this tab is also ending. The phone keeps one toast per session.
-async function killSessions(ids) {
-  if (ids.length < 2 || mobileActive(window.innerWidth)) { for (const sid of ids) await killSession(sid); return; }
+// opts.skipGone: an id the server no longer knows (404) is done, not a failure: the goal (it is not running) is met (#425 End sessions).
+async function killSessions(ids, opts) {
+  const skipGone = !!(opts && opts.skipGone);
+  if (ids.length < 2 || mobileActive(window.innerWidth)) { for (const sid of ids) await killSession(sid, skipGone ? { skipGone: true } : undefined); return; }
   const labels = new Map(ids.map((sid) => {
     const s = (lastSessions || []).find((x) => x.id === sid);
     return [sid, (s ? shellLabel(s, lastSessions) : "") || sid];
@@ -9068,9 +9076,9 @@ async function killSessions(ids) {
   for (const sid of ids) if (!killing.has(sid)) endedMark(endedByMe, sid, now);
   const done = pendingToast("Ending " + shellEndList(ids.map((sid) => labels.get(sid))) + "…");
   const items = [];
-  const batch = { collect: (sid) => (result) => items.push({ sid, result }) };
+  const batch = { skipGone, collect: (sid) => (result) => items.push({ sid, result }) };
   for (const sid of ids) await killSession(sid, batch);
-  const ok = items.filter((i) => !i.result.opts.error);
+  const ok = items.filter((i) => !i.result.opts.error && !i.result.opts.gone);
   const bad = items.filter((i) => i.result.opts.error);
   if (ok.length) {
     done({ msg: "Ended " + shellEndList(ok.map((i) => labels.get(i.sid))), opts: { desktopOnly: true } });
@@ -9082,6 +9090,8 @@ async function killSessions(ids) {
   for (const i of bad) showToast(i.result.msg, i.result.opts);
 }
 
+// batch: {collect(id) -> done(result), skipGone}. skipGone works without a collector too (a single id): a 404 then ends the pending toast
+// and says nothing.
 async function killSession(id, batch) {
   if (killing.has(id)) return; // already tearing down: ignore repeat clicks
   killing.add(id);
@@ -9094,7 +9104,7 @@ async function killSession(id, batch) {
   // gets "End failed: <raw>" only, since the row leaving says it ended.
   const sess = (lastSessions || []).find((s) => s.id === id);
   const name = (sess && (sess.name || sess.id)) || id;
-  const done = batch ? batch.collect(id) : pendingToast("Ending " + name + "…");
+  const done = batch && batch.collect ? batch.collect(id) : pendingToast("Ending " + name + "…");
   let failure = null;
   let result = { msg: "Ended " + name, opts: { desktopOnly: true } };
   try {
@@ -9105,7 +9115,7 @@ async function killSession(id, batch) {
     const f = toastFailText("end " + name, e);
     result = { msg: "End failed: " + e.message, opts: { error: true, human: f.text, detail: f.detail } };
     // End all on the stopped banner (stoppedbanner.js) asks to skip an id that is already gone: a 404 is then done, not a failure.
-    if (batch && batch.skipGone && e && e.status === 404) { failure = null; result = { msg: "", opts: { gone: true } }; }
+    if (batch && batch.skipGone && e && e.status === 404) { failure = null; result = batch.collect ? { msg: "", opts: { gone: true } } : null; }
   } finally {
     done(result);
   }

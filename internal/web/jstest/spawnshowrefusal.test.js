@@ -34,7 +34,7 @@ function page(over) {
     $: (id) => (id === "spawn-err" ? err : id === "spawn" ? form : id === "spawn-prompt" ? { value: "hello" } : null),
     setDialogError: (id, msg) => { for (const c of err.children) c.isConnected = false; err.textContent = msg || ""; },
     askChoice: async (o) => { log.push(["ask", o]); return box.answer; }, answer: "confirm",
-    killSessions: async (ids) => { log.push(["kill", ids.slice()]); },
+    killSessions: async (ids, o) => { log.push(["kill", ids.slice(), o]); },
     imageBannerSetup: async () => { log.push(["setup"]); }, openBugReport: async () => { log.push(["report"]); },
     openSafetyHome: async (s, c) => { log.push(["home", s, c]); return true; }, spawnShareDraftSave: () => log.push(["draft"]),
     closeDialog: (id) => log.push(["close", id]), copyText: (t, done) => { log.push(["copy", t]); done(true); },
@@ -98,7 +98,7 @@ test("End N sessions…: one confirm with the names as text (danger, focusCancel
   const items = ask.extra.children;
   assert.deepStrictEqual(items.map((li) => li.textContent), ["<img src=x onerror=alert(1)>", "docs"]);
   assert.ok(items.every((li) => li.tag === "li" && li.children.length === 0), "plain text nodes: no element made from a name");
-  same(b.log.filter((l) => l[0] === "kill"), [["kill", ["s1", "s2"]]]);
+  same(b.log.filter((l) => l[0] === "kill"), [["kill", ["s1", "s2"], { skipGone: true }]]); // an id that ended meanwhile is not an error
   assert.strictEqual(b.log.filter((l) => l[0] === "submit").length, 1);
   assert.ok(b.log.findIndex((l) => l[0] === "kill") < b.log.findIndex((l) => l[0] === "submit"), "end first, then start");
 });
@@ -205,6 +205,26 @@ test("the next Start clears the line and its control, and nothing else; a stale 
   b.err.textContent = "Profiles could not be refreshed.";
   b.clear();
   assert.strictEqual(b.err.textContent, "Profiles could not be refreshed.");
+});
+
+test("restart_serve: the next Start clears the longer line, with or without a command, and its Copy", async () => {
+  for (const cmd of ["culibox service restart", ""]) {
+    const b = page({ api: async () => ({ restart: cmd }) });
+    b.show("Egress control is not running.", body({ kind: "restart_serve" }));
+    await tick();
+    assert.ok(b.err.own.length > "Egress control is not running.".length, "the screen shows the sentence and the restart words");
+    b.clear();
+    assert.strictEqual(b.err.textContent, "", "cleared for cmd=" + JSON.stringify(cmd));
+    assert.strictEqual(btns(b).length, 0);
+  }
+  // a start that begins before the restart words arrive: the late answer does not write a line back
+  let release;
+  const late = page({ api: () => new Promise((r) => { release = r; }) });
+  late.show("Egress control is not running.", body({ kind: "restart_serve" }));
+  late.clear();
+  release({ restart: "culibox service restart" });
+  await tick();
+  assert.strictEqual(late.err.textContent, "");
 });
 
 test("the block never writes markup: every server string goes through textContent", () => {

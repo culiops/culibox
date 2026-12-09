@@ -103,7 +103,7 @@ const SESS = [
   { id: "s2", name: "sh-b", parent_id: "p", status: "live", created: "2026-10-27T09:20:00Z" },
 ];
 
-function endEnv({ width = 1280, failIds = [] } = {}) {
+function endEnv({ width = 1280, failIds = [], goneIds = [] } = {}) {
   const log = [], toasts = [], closed = [], deleted = [];
   const endedByMe = new Map();
   const ctx = vm.createContext({
@@ -117,6 +117,7 @@ function endEnv({ width = 1280, failIds = [] } = {}) {
       const id = decodeURIComponent(url.split("/").pop());
       deleted.push(id);
       if (failIds.includes(id)) throw Object.assign(new Error("docker stop failed"), { status: 500 });
+      if (goneIds.includes(id)) throw Object.assign(new Error("not found"), { status: 404 });
     },
     pendingToast: (text) => { log.push(["pending", text]); return (r) => log.push(["done", r]); },
     toastFailText, ACTION_TIMEOUT_MS: 60000,
@@ -128,7 +129,7 @@ function endEnv({ width = 1280, failIds = [] } = {}) {
   new vm.Script(read("shellnest.js") + "\n" + fnSrc(src, "killSession") + "\n" + fnSrc(src, "killSessions")
     + "\nglobalThis.killSessions = killSessions;").runInContext(ctx);
   const plain = (x) => JSON.parse(JSON.stringify(x));
-  return { run: (ids) => ctx.killSessions(ids), log: () => plain(log), toasts: () => plain(toasts), closed, deleted, endedByMe, ctx };
+  return { run: (ids, opts) => ctx.killSessions(ids, opts), log: () => plain(log), toasts: () => plain(toasts), closed, deleted, endedByMe, ctx };
 }
 
 test("End both: one pending toast becomes one Ended toast naming the session and the shell", async () => {
@@ -180,6 +181,45 @@ test("a single id uses killSession as before", async () => {
   const t = endEnv();
   await t.run(["p"]);
   assert.deepStrictEqual(t.log(), [["pending", "Ending agent-box…"], ["done", { msg: "Ended agent-box", opts: { desktopOnly: true } }]]);
+});
+
+// #425 End sessions (the New session refusal's step): a session that ended since the refusal answers 404 and is done, not an error. The real
+// killSession and killSessions run; skipGone works for one id (no collector) as for the batch.
+test("skipGone: a single id that is already gone (404) ends quietly: no error toast, the pending toast just closes, the terminal is closed", async () => {
+  const t = endEnv({ goneIds: ["p"] });
+  await t.run(["p"], { skipGone: true });
+  assert.deepStrictEqual(t.toasts(), []);
+  assert.deepStrictEqual(t.log(), [["pending", "Ending agent-box…"], ["done", null]]);
+  assert.deepStrictEqual(t.closed, ["p"]);
+  assert.deepStrictEqual([...t.endedByMe.keys()], ["p"], "the mark stays: the poll that sees it gone must not announce Ended");
+});
+
+test("skipGone: two ids on the desktop, one already gone: the other ends, 'Ended' names only it, nothing fails", async () => {
+  const t = endEnv({ goneIds: ["s1"] });
+  await t.run(["p", "s1"], { skipGone: true });
+  assert.deepStrictEqual(t.deleted, ["p", "s1"], "the rest still end");
+  assert.deepStrictEqual(t.log()[1], ["done", { msg: "Ended agent-box", opts: { desktopOnly: true } }]);
+  assert.deepStrictEqual(t.toasts(), []);
+  const all = endEnv({ goneIds: ["p", "s1"] });
+  await all.run(["p", "s1"], { skipGone: true });
+  assert.deepStrictEqual(all.toasts(), []);
+  assert.deepStrictEqual(all.log()[1], ["done", null], "every id gone: the pending toast just closes");
+});
+
+test("skipGone: the phone's per-session path is quiet too; a real failure (500) still fails loudly", async () => {
+  const phone = endEnv({ width: 390, goneIds: ["p"] });
+  await phone.run(["p", "s1"], { skipGone: true });
+  assert.deepStrictEqual(phone.toasts(), []);
+  assert.deepStrictEqual(phone.deleted, ["p", "s1"]);
+  const bad = endEnv({ failIds: ["p"] });
+  await bad.run(["p"], { skipGone: true });
+  assert.strictEqual(bad.log()[1][1].opts.error, true);
+});
+
+test("without skipGone a 404 is still today's error", async () => {
+  const t = endEnv({ goneIds: ["p"] });
+  await t.run(["p"]);
+  assert.strictEqual(t.log()[1][1].opts.error, true);
 });
 
 test("confirmKill hands every id to killSessions", () => {
