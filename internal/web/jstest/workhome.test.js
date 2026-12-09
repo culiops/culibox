@@ -2,7 +2,7 @@
 // workhome.js: the wording for where a private copy's work goes and what is not home.
 const test = require("node:test");
 const assert = require("node:assert");
-const { workHomeSuffix, notHomeCount, notHomeLabel, notHomeReasonText, notHomeTitle, notHomeFix, returnToastText, returnSig, notHomeNews, returnNews, uncommittedLabel, notHomeLine, hostReturnToast, notHomeSig, sessionNotHome, notHomePrefix, notHomeHostSigs, mergeReasonText, mergeToastPart, mergeSig, mergeLastLine, mergeHomeLine } = require("../static/workhome.js");
+const { workHomeSuffix, notHomeCount, notHomeLabel, notHomeReasonText, notHomeTitle, notHomeFix, returnToastText, returnSig, notHomeNews, returnNews, uncommittedLabel, notHomeLine, hostReturnToast, notHomeSig, notHomeAnnounceSig, sessionNotHome, notHomePrefix, notHomeHostSigs, mergeReasonText, mergeToastPart, mergeSig, mergeLastLine, mergeHomeLine } = require("../static/workhome.js");
 
 const ON = " · work comes home as box/* branches";
 const OFF = " · work stays in the copy (auto-return off)";
@@ -727,4 +727,15 @@ test("notHomeNews: profiles runs in step with toasts, naming the profile whose t
   const seenAll = notHomeNews([notHomeSig("p", nh)], [{ name: "p", not_home: nh }]);
   assert.deepStrictEqual(seenAll.toasts, []);
   assert.deepStrictEqual(seenAll.profiles, []);
+});
+
+test("notHomeAnnounceSig: the sig of the set a return announces, empty when it announces none", () => {
+  const nh = [{ branch: "a", reason: "not-ff" }];
+  assert.strictEqual(notHomeAnnounceSig("p", { trigger: "exit", not_home: nh }), notHomeSig("p", { branches: nh }));
+  assert.strictEqual(notHomeAnnounceSig("p", { trigger: "host", not_home: nh }), notHomeSig("p", { branches: nh }));
+  assert.strictEqual(notHomeAnnounceSig("p", { trigger: "idle", not_home: nh }), "", "an idle return omits not-home");
+  assert.strictEqual(notHomeAnnounceSig("p", { trigger: "exit", skipped: "off", not_home: nh }), "", "a skipped return says nothing");
+  assert.strictEqual(notHomeAnnounceSig("p", { trigger: "exit", not_home: [] }), "");
+  assert.strictEqual(notHomeAnnounceSig("p", { trigger: "exit" }), "");
+  assert.strictEqual(notHomeAnnounceSig("p", null), "");
 });

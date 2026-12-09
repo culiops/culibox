@@ -2168,7 +2168,7 @@ function toastReturnSuffix(s) {
   const ret = s.clone && s.clone.return;
   const stored = notHomeSeenRead();
   const t = returnToastText(s.agent, ret, false, new Set(stored || []));
-  const sig = ret && !ret.skipped && ret.trigger !== "idle" && notHomeCount({ branches: ret.not_home }) > 0 ? notHomeSig(s.agent, { branches: ret.not_home }) : "";
+  const sig = notHomeAnnounceSig(s.agent, ret);
   // With no stored list there is nothing to add to: the next load seeds it whole.
   if (sig && stored && !stored.includes(sig)) notHomeSeenWrite(stored.concat(sig));
   return t ? " \u00b7 " + t : "";
@@ -2229,7 +2229,7 @@ function noteReturns(sessions) {
   const inPlaceNew = handbackOnSessions(sessions);
   // With no stored list there is nothing to add to: the next load seeds it whole.
   const stored = n.sigs.length ? notHomeSeenRead() : null;
-  if (stored) notHomeSeenWrite(stored.concat(n.sigs));
+  if (stored) notHomeSeenWrite(stored.concat(n.sigs.filter((x) => !stored.includes(x))));
   if (n.refetch || inPlaceNew) refreshProfilesQuiet();
 }
 

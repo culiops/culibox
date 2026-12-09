@@ -355,6 +355,13 @@ function notHomeSig(name, st) {
   return name + "@" + list.map((b) => ((b && b.branch) || "") + ":" + ((b && b.reason) || "")).sort().join(",");
 }
 
+// notHomeAnnounceSig: the notHomeSig of the not-home set a return announces in its toast (#424), or "" when it announces none:
+// a skipped return says nothing, an idle one omits not-home, and a return with no branches left behind has no set to name.
+function notHomeAnnounceSig(profile, sum) {
+  if (!sum || sum.skipped || sum.trigger === "idle" || notHomeCount({ branches: sum.not_home }) === 0) return "";
+  return notHomeSig(profile, { branches: sum.not_home });
+}
+
 // notHomePrefix: the not-home line as the first part of a row's meta or sub-line
 // (a clipped line keeps its start, so the count is what stays readable). Either
 // part may be empty: the other stands alone.
@@ -457,13 +464,14 @@ function returnNews(seen, cloneIds, sessions, nhKnown) {
     const msig = refused ? mergeSig(s.agent, s.return.merge) : "";
     const text = returnToastText(s.agent, s.return, refused && known.has(msig), nhSeen);
     const nhSig = notHomeSig(s.agent, { branches: s.return.not_home });
-    const nhNew = !s.return.skipped && s.return.trigger !== "idle" && notHomeCount({ branches: s.return.not_home }) > 0 && !nhSeen.has(nhSig);
+    const annSig = notHomeAnnounceSig(s.agent, s.return);
+    const nhNew = annSig !== "" && !nhSeen.has(annSig);
     if (text) {
       toasts.push(text);
       links.push(workHomeHb("handbackNoteIds")(s.return.flagged)); // the records the toast opens, if any
       nhLinks.push(nhNew ? s.agent : ""); // the profile whose Branches row the toast opens, if it carries the count
     }
-    if (nhNew) nhSeen.add(nhSig); // two sessions of one profile with one set in one poll: one toast
+    if (nhNew) nhSeen.add(annSig); // two sessions of one profile with one set in one poll: one toast
     // An idle toast omits not-home, so it must not mark the set seen: the next
     // profile poll announces a set first found by an idle return, once.
     if (s.return.trigger !== "idle") sigs.push(nhSig);
@@ -479,5 +487,5 @@ function returnNews(seen, cloneIds, sessions, nhKnown) {
 }
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { workHomeSuffix, notHomeCount, notHomeLabel, notHomeReasonText, notHomeTitle, notHomeFix, notHomeAction, notHomeCommand, notHomeBring, notHomeNotFF, notHomeOverwriteAsk, returnToastText, returnSig, notHomeNews, returnNews, uncommittedLabel, notHomeLine, hostReturnToast, notHomeSig, sessionNotHome, notHomePrefix, notHomeHostSigs, mergeReasonText, mergeToastPart, mergeSig, mergeLastLine, mergeHomeLine, mergeRefused, pathBreakParts, pathBreakNodes };
+  module.exports = { workHomeSuffix, notHomeCount, notHomeLabel, notHomeReasonText, notHomeTitle, notHomeFix, notHomeAction, notHomeCommand, notHomeBring, notHomeNotFF, notHomeOverwriteAsk, returnToastText, returnSig, notHomeNews, returnNews, uncommittedLabel, notHomeLine, hostReturnToast, notHomeSig, notHomeAnnounceSig, sessionNotHome, notHomePrefix, notHomeHostSigs, mergeReasonText, mergeToastPart, mergeSig, mergeLastLine, mergeHomeLine, mergeRefused, pathBreakParts, pathBreakNodes };
 }

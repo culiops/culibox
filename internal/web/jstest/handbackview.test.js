@@ -418,6 +418,23 @@ test("the spawn toast's return suffix leaves out an announced set and marks the 
   assert.deepStrictEqual(run(["x@"], { trigger: "idle", home: [], not_home: nh }).writes, [], "an idle return marks nothing");
 });
 
+test("noteReturns: the stored list gets each sig once", () => {
+  const src = fs.readFileSync(path.join(STATIC, "app.js"), "utf8");
+  const m = /function noteReturns\(sessions\) \{[\s\S]*?\n\}\n/.exec(src);
+  const wh = require("../static/workhome.js");
+  const writes = [];
+  const ctx = vm.createContext(Object.assign({}, wh, {
+    returnsSeen: [], returnsCloneIds: [], showToast: () => {}, handbackToast: () => {}, handbackRefresh: () => {},
+    handbackOnSessions: () => false, refreshProfilesQuiet: () => {},
+    notHomeSeenRead: () => ["x@", wh.notHomeSig("p", { branches: [] })], notHomeSeenWrite: (l) => writes.push(l),
+    openSafetyHome: async () => true,
+  }));
+  new vm.Script(m[0] + "\nglobalThis.noteReturns = noteReturns;").runInContext(ctx);
+  // A return with no branches left behind marks the empty-set sig, which the list already holds.
+  ctx.noteReturns([{ id: "s1", agent: "p", clone_of: "/r", return: { trigger: "exit", at: "t1", home: ["b"], not_home: [] } }]);
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(writes)), [["x@", wh.notHomeSig("p", { branches: [] })]]);
+});
+
 test("notHomeToasts: each profile-load toast gets the same Open link; a refusal-only toast has none", () => {
   const src = fs.readFileSync(path.join(STATIC, "app.js"), "utf8");
   const m = /function notHomeToasts\(\) \{[\s\S]*?\n\}\n/.exec(src);
