@@ -306,3 +306,34 @@ func TestCleanReturnStateMerge(t *testing.T) {
 		t.Errorf("long strings not capped: %d %d", len(m.Detail), len(m.Paths[1]))
 	}
 }
+
+// Overridable survives the state file, which is what the page and the
+// bring-home route read; false is left out of the file.
+func TestReturnStateKeepsOverridable(t *testing.T) {
+	dd, dir := t.TempDir(), "/some/clone"
+	in := ReturnState{At: time.Now().UTC(), NotHome: []NotHome{
+		{Branch: "a", Reason: ReasonRefused, Detail: "stale", Overridable: true},
+		{Branch: "b", Reason: ReasonRefused, Detail: "no shared history"},
+	}}
+	if err := WriteReturnState(dd, dir, in); err != nil {
+		t.Fatal(err)
+	}
+	got, ok, err := ReadReturnState(dd, dir)
+	if err != nil || !ok || len(got.NotHome) != 2 || got.NotHome[0] != in.NotHome[0] || got.NotHome[1] != in.NotHome[1] {
+		t.Fatalf("got %+v, %v, %v; want %+v", got.NotHome, ok, err, in.NotHome)
+	}
+	raw, err := os.ReadFile(filepath.Join(dd, returnStateDir, mustStateName(t, dir)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(string(raw), `"overridable":true`); n != 1 || strings.Contains(string(raw), `"overridable":false`) {
+		t.Errorf("state file %s: want one \"overridable\":true and no false", raw)
+	}
+	// ForgetNotHome keeps it on the entries it leaves.
+	if err := ForgetNotHome(dd, dir, "b"); err != nil {
+		t.Fatal(err)
+	}
+	if got, _, _ := ReadReturnState(dd, dir); len(got.NotHome) != 1 || !got.NotHome[0].Overridable {
+		t.Errorf("after ForgetNotHome: %+v", got.NotHome)
+	}
+}

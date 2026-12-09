@@ -39,6 +39,9 @@ type NotHome struct {
 	Branch string `json:"branch"`
 	Reason string `json:"reason"`
 	Detail string `json:"detail,omitempty"` // sanitized, <= 200 runes
+	// Overridable: a refused history that ReturnRequest.AllowOldHistory would
+	// let through (Refusal.Overridable), so the page may offer to bring it home anyway.
+	Overridable bool `json:"overridable,omitempty"`
 }
 
 type ReturnState struct {
@@ -212,7 +215,7 @@ func cleanReturnState(st ReturnState) ReturnState {
 		st.NotHome = st.NotHome[:maxNotHome]
 	}
 	for i, n := range st.NotHome {
-		st.NotHome[i] = NotHome{Branch: sanitize(n.Branch), Reason: sanitize(n.Reason), Detail: sanitize(n.Detail)}
+		st.NotHome[i] = NotHome{Branch: sanitize(n.Branch), Reason: sanitize(n.Reason), Detail: sanitize(n.Detail), Overridable: n.Overridable}
 	}
 	if m := st.Merge; m != nil {
 		c := *m

@@ -2,6 +2,7 @@ package clone
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -993,5 +994,112 @@ func TestReturnAutoKeepsADivergedBoxRefAndMovesTheRest(t *testing.T) {
 	}
 	if got, err := x.ofRev("refs/heads/box/main"); err != nil || got == "" {
 		t.Errorf("the fast-forwardable branch did not come home: %q, %v", got, err)
+	}
+}
+
+// AllowOldHistory lets through only the branches it names, still fast-forward
+// only, and only with BeforeOverride set: an override is never unrecorded. The
+// refusals it leaves keep Overridable, in the result and the state.
+func TestReturnAllowOldHistoryOnlyNamedBranch(t *testing.T) {
+	setup := func(t *testing.T) *fetchFx {
+		x := newReturnFx(t)
+		x.rewriteHostMain() // the clone's feat and main both carry the dropped host tip
+		return x
+	}
+	find := func(nh []NotHome, b string) (NotHome, bool) {
+		for _, n := range nh {
+			if n.Branch == b {
+				return n, true
+			}
+		}
+		return NotHome{}, false
+	}
+
+	x := setup(t)
+	var calls []Override
+	req := x.retReq(ReturnAuto)
+	req.AllowOldHistory = []string{"feat"}
+	req.BeforeOverride = func(o Override) error { calls = append(calls, o); return nil }
+	res := Return(context.Background(), x.rec, x.dock, req)
+	if res.Error != "" {
+		t.Fatalf("Error = %q", res.Error)
+	}
+	if !slices.Contains(res.Home, "box/feat") || slices.Contains(res.Home, "box/main") {
+		t.Errorf("Home = %q, want box/feat and not box/main", res.Home)
+	}
+	if len(calls) != 1 || calls[0].Branch != "feat" || calls[0].Old != "" || !strings.Contains(calls[0].What, "stale-ancestor") {
+		t.Errorf("BeforeOverride calls = %+v, want one for feat naming stale-ancestor", calls)
+	}
+	m, ok := find(res.NotHome, "main")
+	if !ok || m.Reason != ReasonRefused || !m.Overridable {
+		t.Errorf("main = %+v (listed %v), want refused and overridable", m, ok)
+	}
+	st, ok, err := ReadReturnState(x.req.DataDir, x.req.Clone.Dir)
+	if err != nil || !ok || !slices.Equal(st.NotHome, res.NotHome) {
+		t.Errorf("state = %+v, %v, %v; want NotHome %+v", st, ok, err, res.NotHome)
+	}
+
+	// Without BeforeOverride the list is ignored: nothing comes home unrecorded.
+	x = setup(t)
+	req = x.retReq(ReturnAuto)
+	req.AllowOldHistory = []string{"feat"}
+	res = Return(context.Background(), x.rec, x.dock, req)
+	if f, ok := find(res.NotHome, "feat"); !ok || f.Reason != ReasonRefused || !f.Overridable {
+		t.Errorf("feat = %+v (listed %v), want still refused (overridable)", f, ok)
+	}
+	if _, err := x.ofRev("refs/heads/box/feat"); err == nil {
+		t.Error("box/feat came home with AllowOldHistory but no BeforeOverride")
+	}
+
+	// Named, but the host's box/feat has commits the box lacks: fast-forward
+	// only still refuses it, and nothing is recorded.
+	x = setup(t)
+	racer := strings.TrimSpace(gitIn(t, x.of, "", "commit-tree", "-m", "racer", "main^{tree}"))
+	fixtureGit(t, x.of, "update-ref", "refs/heads/box/feat", racer)
+	calls = nil
+	req = x.retReq(ReturnForced)
+	req.AllowOldHistory = []string{"feat"}
+	req.BeforeOverride = func(o Override) error { calls = append(calls, o); return nil }
+	res = Return(context.Background(), x.rec, x.dock, req)
+	if f, ok := find(res.NotHome, "feat"); !ok || f.Reason != ReasonNotFF || f.Overridable {
+		t.Errorf("feat = %+v (listed %v), want not-ff and not overridable", f, ok)
+	}
+	if got, _ := x.ofRev("refs/heads/box/feat"); got != racer {
+		t.Errorf("box/feat = %s, want the host's %s kept", got, racer)
+	}
+	if len(calls) != 0 {
+		t.Errorf("BeforeOverride calls = %+v, want none", calls)
+	}
+
+	// A refusal of the recording itself: not home, failed, nothing moved.
+	x = setup(t)
+	req = x.retReq(ReturnAuto)
+	req.AllowOldHistory = []string{"feat"}
+	req.BeforeOverride = func(Override) error { return errors.New("no audit store") }
+	res = Return(context.Background(), x.rec, x.dock, req)
+	if f, ok := find(res.NotHome, "feat"); !ok || f.Reason != ReasonFailed || !strings.Contains(f.Detail, "the override could not be recorded, so nothing moved") {
+		t.Errorf("feat = %+v (listed %v), want failed: could not be recorded", f, ok)
+	}
+	if _, err := x.ofRev("refs/heads/box/feat"); err == nil {
+		t.Error("box/feat moved although the override was not recorded")
+	}
+}
+
+// The session menu's Overwrite goes through the same BeforeOverride.
+func TestReturnForcedOverwriteCallsBeforeOverride(t *testing.T) {
+	x := newReturnFx(t)
+	racer := strings.TrimSpace(gitIn(t, x.of, "", "commit-tree", "-m", "racer", "main^{tree}"))
+	fixtureGit(t, x.of, "update-ref", "refs/heads/box/feat", racer)
+	var calls []Override
+	req := x.retReq(ReturnForced)
+	req.Overwrite = []string{"feat"}
+	req.BeforeOverride = func(o Override) error { calls = append(calls, o); return nil }
+	res := Return(context.Background(), x.rec, x.dock, req)
+	if want := []string{"box/feat", "box/main"}; !slices.Equal(res.Home, want) || len(res.NotHome) != 0 {
+		t.Errorf("result = %+v", res)
+	}
+	tip := strings.TrimSpace(gitIn(t, x.req.Clone.Dir, "", "rev-parse", "refs/heads/feat"))
+	if want := (Override{Branch: "feat", Old: racer, New: tip, What: "overwrite"}); len(calls) != 1 || calls[0] != want {
+		t.Errorf("BeforeOverride calls = %+v, want one %+v", calls, want)
 	}
 }

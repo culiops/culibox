@@ -185,13 +185,46 @@ type FetchRequest struct {
 	// changes. Return sets it for every mode that fetches; the CLI leaves it
 	// false. FastForwardOnly implies it.
 	RefuseCheckedOut bool
+
+	// BeforeOverride records an override before it happens (the page's audit
+	// row). Fetch calls it once, right before the ref update, when that update
+	// goes past a guard: a forced update (FastForwardOnly false) over a
+	// box/<Branch> that holds another tip, or a history check AllowOldHistory
+	// let through. An error from it refuses (ReasonFailed) and nothing moves.
+	// With it set, every update that may override is a compare-and-swap on the
+	// Old it was given (update-ref --no-deref, the zero id for none), so a host
+	// change between the call and the move refuses instead of overwriting work
+	// nobody saw. Nil is the CLI: today's updates, with no record here.
+	BeforeOverride func(Override) error
 }
+
+// Override is one ref update that goes past a guard, as BeforeOverride is told
+// of it before it happens.
+type Override struct {
+	Branch string // the clone's branch; the ref is refs/heads/box/<Branch>
+	Old    string // what box/<Branch> held when it was read for this update; "" when there was none
+	New    string // the tip it moves to
+	What   string // OverrideOverwrite and/or the overridden history checks, joined by ","
+}
+
+// The words of Override.What.
+const (
+	OverrideOverwrite     = "overwrite"          // a forced update over another tip
+	OverrideNoBase        = "no-base-branch"     // clone_of has no main or master to check the history against
+	OverrideUnverified    = "unverified-history" // no trusted base record to check it against
+	OverrideStaleAncestor = "stale-ancestor"     // a recorded host base the host rewrote away is in its history
+	OverrideRewrittenAway = "rewritten-away"     // a host commit no host branch reaches any more is in its history
+)
 
 // Refusal is a Fetch error with a reason Return records. Error() is the
 // wrapped error's text, unchanged, so every existing message and CLI test stays.
 type Refusal struct {
 	Reason string
 	Err    error
+	// Overridable: AllowOldHistory would let this history through (no base
+	// branch, an unverified base record, a stale ancestor, a commit rewritten
+	// away). A refusal the flag cannot override is false.
+	Overridable bool
 }
 
 func (r *Refusal) Error() string { return r.Err.Error() }
@@ -201,6 +234,11 @@ func (r *Refusal) Unwrap() error { return r.Err }
 const reasonEmpty = "empty"
 
 func refused(reason string, err error) error { return &Refusal{Reason: reason, Err: err} }
+
+// refusedHistory is a ReasonRefused refusal that AllowOldHistory overrides.
+func refusedHistory(err error) error {
+	return &Refusal{Reason: ReasonRefused, Err: err, Overridable: true}
+}
 
 // FetchResult is what came home.
 type FetchResult struct {
@@ -388,11 +426,13 @@ func Fetch(ctx context.Context, g Git, d Docker, r FetchRequest) (res FetchResul
 		rebase = r.Base
 	}
 	var overridden []string // what -allow-old-history let through, for the warning
+	var checks []string     // the same, as Override.What words
 	if bb == "" {
 		if !r.AllowOldHistory {
-			return res, refused(ReasonRefused, fmt.Errorf("clone fetch: cannot check %s against host history: %s has no main or master branch", r.Branch, c.Of))
+			return res, refusedHistory(fmt.Errorf("clone fetch: cannot check %s against host history: %s has no main or master branch", r.Branch, c.Of))
 		}
 		overridden = append(overridden, c.Of+" has no main or master branch to check against")
+		checks = append(checks, OverrideNoBase)
 	}
 	var rec BaseRecord
 	var recErr error
@@ -423,9 +463,10 @@ func Fetch(ctx context.Context, g Git, d Docker, r FetchRequest) (res FetchResul
 			if recErr != nil {
 				msg += " (" + unverified + ")"
 			}
-			return res, refused(ReasonRefused, errors.New(msg))
+			return res, refusedHistory(errors.New(msg))
 		}
 		overridden = append(overridden, unverified)
+		checks = append(checks, OverrideUnverified)
 	}
 
 	// 4. A fresh 0600 temp file the host chose; removed on every path out.
@@ -583,11 +624,12 @@ func Fetch(ctx context.Context, g Git, d Docker, r FetchRequest) (res FetchResul
 		}
 		if hit != "" {
 			if !r.AllowOldHistory {
-				return res, refused(ReasonRefused, fmt.Errorf("clone fetch: refusing %s: it carries history host %s no longer has (recorded tip %s is an ancestor of %s). "+
+				return res, refusedHistory(fmt.Errorf("clone fetch: refusing %s: it carries history host %s no longer has (recorded tip %s is an ancestor of %s). "+
 					"In the box: git rebase origin/%s, or start the clone over (docs/CLONE-MODE.md, \"Starting a clone over\"). The refused objects stay unreachable in %s until git gc; "+
 					"a push sends only reachable objects, so do not point a ref at them.", r.Branch, bb, hit[:12], r.Branch, bb, c.Of))
 			}
 			overridden = append(overridden, fmt.Sprintf("recorded tip %s of host %s is an ancestor of %s", hit[:12], bb, r.Branch))
+			checks = append(checks, OverrideStaleAncestor)
 		}
 	}
 
@@ -601,21 +643,30 @@ func Fetch(ctx context.Context, g Git, d Docker, r FetchRequest) (res FetchResul
 	}
 	if hit != "" {
 		if !r.AllowOldHistory {
-			return res, refused(ReasonRefused, fmt.Errorf("clone fetch: refusing %s: it carries commit %s that %s had but no branch there reaches any more "+
+			return res, refusedHistory(fmt.Errorf("clone fetch: refusing %s: it carries commit %s that %s had but no branch there reaches any more "+
 				"(history rewritten away, or a branch you deleted). In the box: git rebase origin/%s. After review: -allow-old-history",
 				r.Branch, hit[:12], c.Of, rebase))
 		}
 		overridden = append(overridden, fmt.Sprintf("commit %s of %s is no longer reached by any branch there", hit[:12], c.Of))
+		checks = append(checks, OverrideRewrittenAway)
 	}
 
 	// 7c. Checked: box/<branch> takes the tip; the deferred delete drops the
-	// quarantine ref. Forced, except for auto-return.
+	// quarantine ref. Forced, except for auto-return. With BeforeOverride set,
+	// an update that may override (forced, or past a history check) is
+	// recorded first and is a compare-and-swap; without it (the CLI) every
+	// update is today's.
 	ref := "refs/heads/box/" + r.Branch
-	if r.FastForwardOnly {
+	switch {
+	case r.BeforeOverride != nil && (!r.FastForwardOnly || len(checks) > 0):
+		if err := overrideRef(ctx, g, c.Of, r.Branch, ref, tip, r.FastForwardOnly, r.FastForwardOnly || r.RefuseCheckedOut, checks, r.BeforeOverride); err != nil {
+			return res, err
+		}
+	case r.FastForwardOnly:
 		if err := fastForwardRef(ctx, g, c.Of, r.Branch, ref, tip); err != nil {
 			return res, err
 		}
-	} else {
+	default:
 		if r.RefuseCheckedOut {
 			if err := refuseCheckedOut(ctx, g, c.Of, r.Branch, ref); err != nil {
 				return res, err
@@ -927,6 +978,89 @@ func fastForwardRef(ctx context.Context, g Git, of, branch, ref, tip string) err
 			return notFF
 		}
 		return fail(err)
+	}
+	return nil
+}
+
+// overrideTxTimeout bounds the update once BeforeOverride has recorded it, and
+// the read after a failed one. Both run on a context the caller cannot cancel,
+// so a closed page or the fetch's deadline never cuts git short mid-update.
+const overrideTxTimeout = 10 * time.Second
+
+// overrideRef moves ref to tip for a fetch with a BeforeOverride: a forced
+// update (ffOnly false), or one past the history checks AllowOldHistory let
+// through (checks). It reads ref once, as it is (through a symbolic ref, the
+// commit it names); refuses a ref a worktree of of has checked out (refuseCO)
+// and, when ffOnly, a tip that does not descend from what the ref holds. When
+// the update overrides (checks, or a forced update over another tip) it calls
+// before with that value as Old, and an error moves nothing. Then
+// `update-ref --no-deref ref tip <old>` (the zero id when there was no ref): the
+// compare-and-swap moves ref only from the value before was given, and only
+// ref itself, never a branch it points to. A ref that changed since the read
+// is a not-ff refusal. New git calls here run without replace refs or grafts
+// (deleteEnv), so neither can make the host's commits look like the tip's
+// ancestors.
+func overrideRef(ctx context.Context, g Git, of, branch, ref, tip string, ffOnly, refuseCO bool, checks []string, before func(Override) error) error {
+	run := func(ctx context.Context, args ...string) ([]byte, error) {
+		return g.Run(ctx, of, deleteEnv(), deleteHardened(args...)...)
+	}
+	// read is the object ref names; "" when there is no such ref.
+	read := func(ctx context.Context) (string, error) {
+		out, err := run(ctx, "for-each-ref", "--format=%(refname) %(objectname)", ref)
+		if err != nil {
+			return "", gitFail(ctx, err)
+		}
+		for _, l := range strings.Split(string(out), "\n") {
+			if name, sha, ok := strings.Cut(l, " "); ok && name == ref {
+				if !shaRE.MatchString(sha) {
+					return "", fmt.Errorf("clone fetch: %s: unexpected for-each-ref output", ref)
+				}
+				return sha, nil
+			}
+		}
+		return "", nil
+	}
+
+	old, err := read(ctx)
+	if err != nil {
+		return err
+	}
+	if refuseCO {
+		if err := refuseCheckedOut(ctx, g, of, branch, ref); err != nil {
+			return err
+		}
+	}
+	what := slices.Clone(checks)
+	switch {
+	case ffOnly && old != "":
+		if _, err := run(ctx, "merge-base", "--is-ancestor", old, tip); err != nil {
+			if code, ok := exitCode(err); ok && code == 1 && ctx.Err() == nil {
+				return refused(ReasonNotFF, fmt.Errorf("box/%s on the host has commits %s lacks; not overwritten (culibox clone fetch overwrites it)", branch, branch))
+			}
+			return gitFail(ctx, err)
+		}
+	case !ffOnly && old != "" && old != tip:
+		what = append([]string{OverrideOverwrite}, what...)
+	}
+	if len(what) > 0 {
+		if err := before(Override{Branch: branch, Old: old, New: tip, What: strings.Join(what, ",")}); err != nil {
+			return &Refusal{Reason: ReasonFailed, Err: fmt.Errorf("clone fetch: box/%s: the override could not be recorded, so nothing moved (%w)", branch, err)}
+		}
+	}
+
+	expect := old
+	if expect == "" {
+		expect = strings.Repeat("0", len(tip)) // the zero id of the repo's hash: the ref must not exist yet
+	}
+	tctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), overrideTxTimeout)
+	defer cancel()
+	if _, err := run(tctx, "update-ref", "--no-deref", ref, tip, expect); err != nil {
+		rctx, rcancel := context.WithTimeout(context.WithoutCancel(ctx), overrideTxTimeout)
+		defer rcancel()
+		if now, rerr := read(rctx); rerr == nil && now != old {
+			return refused(ReasonNotFF, fmt.Errorf("box/%s on the host changed while it was being brought home; not moved", branch))
+		}
+		return gitFail(tctx, err)
 	}
 	return nil
 }

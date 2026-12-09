@@ -90,6 +90,16 @@ type ReturnRequest struct {
 	// MergeAudit writes the audit row MergeHome needs before it moves the host's
 	// checked-out branch; nil means no row can be written and nothing is merged.
 	MergeAudit func(action, detail string) error
+	// AllowOldHistory names the branches (as in Overwrite) whose known stale or
+	// unverified history may come home anyway (FetchRequest.AllowOldHistory):
+	// the user was shown the refusal and confirmed. They still only
+	// fast-forward. It takes effect only with BeforeOverride set, so an
+	// override from this list is never unrecorded. Ignored by ReturnDry.
+	AllowOldHistory []string
+	// BeforeOverride is every fetch's FetchRequest.BeforeOverride: it records
+	// an override (an Overwrite branch over another tip, an AllowOldHistory
+	// check) before the ref moves; an error leaves that branch where it was.
+	BeforeOverride func(Override) error
 }
 
 type ReturnResult struct {
@@ -340,8 +350,11 @@ func returnBranches(ctx context.Context, g Git, d Docker, r ReturnRequest, prev 
 		fr, err := Fetch(ctx, g, d, FetchRequest{
 			Clone: r.Clone, Branch: b, Base: bb, Image: r.Image, Instance: r.Instance, TempDir: r.TempDir,
 			Home: r.Home, Protected: r.Protected, DataDir: r.DataDir,
+			// Only with a hook to record it: an old-history override is never unrecorded.
+			AllowOldHistory:  r.BeforeOverride != nil && slices.Contains(r.AllowOldHistory, b),
 			FastForwardOnly:  !(r.Mode == ReturnForced && slices.Contains(r.Overwrite, b)),
 			RefuseCheckedOut: true,
+			BeforeOverride:   r.BeforeOverride,
 		})
 		var refusal *Refusal
 		switch {
@@ -354,7 +367,8 @@ func returnBranches(ctx context.Context, g Git, d Docker, r ReturnRequest, prev 
 			continue
 		case errors.As(err, &refusal):
 			if refusal.Reason != reasonEmpty { // nothing to fetch: already home
-				notHome(b, refusal.Reason, sanitizeN(err.Error(), maxErrRunes))
+				res.NotHome = append(res.NotHome, NotHome{Branch: b, Reason: refusal.Reason, Detail: sanitizeN(err.Error(), maxErrRunes),
+					Overridable: refusal.Overridable})
 			}
 			continue
 		default:
