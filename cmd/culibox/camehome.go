@@ -192,9 +192,11 @@ func (c *cameHome) Branches(ctx context.Context, profile string) (web.CameHomeVi
 		names[i] = b.Name
 	}
 	hostFiles := c.review.forBranches(ctx, g, cl.Of, names)
+	edited := c.review.editedForBranches(ctx, g, cl.Of, names)
 	for _, b := range waiting {
 		row := web.CameHomeBranch{
 			HostFiles: hostFiles[b.Name],
+			Edited:    edited[b.Name],
 			Branch:    b.Name,
 			Ahead:     b.Ahead,
 			Review:    "git -C " + of + " log -p " + shellQuote(res.Base+"..box/"+b.Name),

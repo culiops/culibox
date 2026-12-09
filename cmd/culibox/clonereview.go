@@ -362,6 +362,60 @@ func (c *cloneReview) forBranches(ctx context.Context, g clone.Git, of string, n
 	return out
 }
 
+// editedForBranches is the came-home rows' edited count for the named branches
+// (#420): how many scripts each only edited. A branch with none has no entry. A
+// branch whose list could not be made carries the sentence, never a zero; once
+// ctx is spent the remaining branches say so. Run it after forBranches, on the
+// same ctx: the host-run lists keep what they made.
+func (c *cloneReview) editedForBranches(ctx context.Context, g clone.Git, of string, names []string) map[string]*web.CameHomeEdited {
+	out := make(map[string]*web.CameHomeEdited, len(names))
+	const late = "not checked in time; open the tab again"
+	failAll := func(msg string) map[string]*web.CameHomeEdited {
+		for _, n := range names {
+			out[n] = &web.CameHomeEdited{Error: msg}
+		}
+		return out
+	}
+	if len(names) == 0 {
+		return out
+	}
+	if ctx.Err() != nil {
+		return failAll(late)
+	}
+	_, baseSha, err := clone.BaseBranch(ctx, g, of)
+	if err != nil || baseSha == "" {
+		if ctx.Err() != nil {
+			return failAll(late)
+		}
+		return failAll("could not read the base branch to list the edited scripts")
+	}
+	for _, n := range names {
+		if ctx.Err() != nil {
+			out[n] = &web.CameHomeEdited{Error: late}
+			continue
+		}
+		tip, err := clone.BoxBranchTip(ctx, g, of, n)
+		if err != nil || tip == "" {
+			msg := "could not read the branch to list the edited scripts"
+			if ctx.Err() != nil {
+				msg = late
+			}
+			out[n] = &web.CameHomeEdited{Error: msg}
+			continue
+		}
+		ed := c.edited(ctx, g, of, baseSha, tip)
+		switch {
+		case ed.Error != "" && ctx.Err() != nil:
+			out[n] = &web.CameHomeEdited{Error: late}
+		case ed.Error != "":
+			out[n] = &web.CameHomeEdited{Error: clone.Sanitize(ed.Error)}
+		case ed.Count > 0:
+			out[n] = &web.CameHomeEdited{Count: ed.Count}
+		}
+	}
+	return out
+}
+
 // hostRunBudget bounds the host-run listings of one return; once spent every
 // branch not yet listed is Failed.
 const hostRunBudget = 5 * time.Second

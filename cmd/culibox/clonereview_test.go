@@ -648,7 +648,7 @@ func TestCloneReviewHostRunNotesCarriedFailuresStayVisible(t *testing.T) {
 	}
 }
 
-// scriptFile commits an executable shell script on box/<name> (or main when
+// scriptOn commits an executable shell script on box/<name> (or main when
 // name is "") and returns to main.
 func (r *reviewRepo) scriptOn(name, rel, body string) {
 	r.t.Helper()
@@ -706,7 +706,7 @@ func TestCloneReviewEditedHostRunFileStaysOnHostList(t *testing.T) {
 
 func TestCloneReviewEditedErrorIsASentence(t *testing.T) {
 	r := newReviewRepo(t)
-	r.boxBranch("b", map[string]string{"src/y.go": "package y\n"})
+	r.boxBranch("b", map[string]string{"src/y.go": "package y\n", ".envrc": "export A=1\n"})
 	f := newReviewFix(t, r)
 	f.c.listEdited = func(context.Context, clone.Git, string, string, string) clone.EditedScripts {
 		return clone.EditedScripts{Paths: []string{}, Error: "could not list the edited scripts: ran out of time or was cancelled before it finished"}
@@ -717,6 +717,10 @@ func TestCloneReviewEditedErrorIsASentence(t *testing.T) {
 	}
 	if v.Edited == nil || v.Edited.Error == "" || v.Edited.Count != 0 || v.Edited.Rows == nil || len(v.Edited.Rows) != 0 {
 		t.Fatalf("edited = %+v, want the sentence with empty rows", v.Edited)
+	}
+	// The host-run rows are the same as when the edited list works.
+	if got := rowPaths(v.Rows); !slices.Equal(got, []string{".envrc"}) {
+		t.Fatalf("host-run rows = %v, want .envrc while the edited list failed", got)
 	}
 	// Without a streaming git the real lister also answers with a sentence, not a count.
 	got := f.c.edited(context.Background(), plainGit{f.git}, r.of, "nothex", "nothex")

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"log"
@@ -970,5 +971,144 @@ func TestCameHomeDeleteKeepsCheckedOutAndNeverTouchesOtherRefs(t *testing.T) {
 	}
 	if !d.has(t, "m1") || d.git(t, "rev-parse", "main") != main {
 		t.Fatal("a checked-out branch or main was touched")
+	}
+}
+
+// editedBranchFix adds a script to main and a box/ed branch that only edits it
+// (#420), and returns the fixture with the host git set to the real one.
+func editedBranchFix(t *testing.T) (*branchesFix, *cameHomeFix) {
+	t.Helper()
+	b := newBranchesFix(t) // box/old merged, box/feat ahead (no script)
+	put := func(body string) {
+		t.Helper()
+		p := filepath.Join(b.repo, "scripts", "x.sh")
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		b.git("add", "-f", "--", "scripts/x.sh")
+		b.git("commit", "-q", "-m", "script")
+	}
+	put("#!/bin/sh\necho one\n")
+	b.git("checkout", "-q", "-b", "box/ed", "main")
+	put("#!/bin/sh\necho two\n")
+	b.git("checkout", "-q", "main")
+	f := newCameHomeFix(t, b.repo)
+	f.c = newCameHome(f.c.hooks, f.c.flagged)
+	f.c.hooks.env.Git = clone.ExecGit{Bin: mustGit(t)}
+	f.c.verdictWait = 200 * time.Millisecond
+	f.c.jobs.check = func(context.Context, string, string, string) (clone.OnBase, error) { return clone.OnBaseWaiting, nil }
+	return b, f
+}
+
+func rowOf(t *testing.T, v web.CameHomeView, name string) web.CameHomeBranch {
+	t.Helper()
+	for _, r := range v.Branches {
+		if r.Branch == name {
+			return r
+		}
+	}
+	t.Fatalf("no row %q in %+v", name, v.Branches)
+	return web.CameHomeBranch{}
+}
+
+// A waiting row carries how many scripts its box only edited; a row with none
+// carries nothing.
+func TestCameHomeRowCarriesEditedCount(t *testing.T) {
+	_, f := editedBranchFix(t)
+	v, err := f.c.Branches(context.Background(), "cl")
+	if err != nil || v.Error != "" {
+		t.Fatalf("%v %q", err, v.Error)
+	}
+	if e := rowOf(t, v, "ed").Edited; e == nil || e.Count != 1 || e.Error != "" {
+		t.Errorf("ed edited = %+v, want count 1", e)
+	}
+	if e := rowOf(t, v, "feat").Edited; e != nil {
+		t.Errorf("feat edited = %+v, want none", e)
+	}
+	// The wire form leaves the field out when there is nothing to say.
+	raw, _ := json.Marshal(rowOf(t, v, "feat"))
+	if strings.Contains(string(raw), "edited") {
+		t.Errorf("feat row json = %s, want no edited", raw)
+	}
+	// A failed list says so, never zero.
+	f.c.review.editedCache = newTTLCache[clone.EditedScripts](hostFilesCacheMax, hostFilesCacheTTL)
+	f.c.review.listEdited = func(context.Context, clone.Git, string, string, string) clone.EditedScripts {
+		return clone.EditedScripts{Paths: []string{}, Error: "could not list the edited scripts: boom"}
+	}
+	v, _ = f.c.Branches(context.Background(), "cl")
+	if e := rowOf(t, v, "ed").Edited; e == nil || e.Error == "" || e.Count != 0 {
+		t.Errorf("failed list edited = %+v, want the sentence", e)
+	}
+}
+
+// A request that runs out of time after the host-run list says so on the
+// edited line and keeps the host-run result.
+func TestCameHomeEditedOutOfTimeSaysSo(t *testing.T) {
+	b, f := editedBranchFix(t)
+	b.git("branch", "-D", "box/feat")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	f.c.review.list = func(context.Context, clone.Git, string, string, string, string, clone.HostFileLimits) clone.HostFiles {
+		cancel()
+		return clone.HostFiles{Rows: []clone.HostFile{{Path: ".envrc"}}}
+	}
+	f.c.review.listEdited = func(context.Context, clone.Git, string, string, string) clone.EditedScripts {
+		t.Error("the edited list ran with no time left")
+		return clone.EditedScripts{}
+	}
+	v, err := f.c.Branches(ctx, "cl")
+	if err != nil || v.Error != "" {
+		t.Fatalf("%v %q", err, v.Error)
+	}
+	row := rowOf(t, v, "ed")
+	if row.Edited == nil || row.Edited.Error != "not checked in time; open the tab again" || row.Edited.Count != 0 {
+		t.Errorf("edited = %+v, want the out-of-time sentence", row.Edited)
+	}
+	if hf := row.HostFiles; hf == nil || hf.Error != "" || hf.Count != 1 {
+		t.Errorf("host files = %+v, want the list that was made", hf)
+	}
+}
+
+// The edited scripts are listed for the waiting rows only.
+func TestCameHomeEditedOnlyForWaitingRows(t *testing.T) {
+	b, f := editedBranchFix(t)
+	b.git("checkout", "-q", "-b", "box/same", "main")
+	b.git("commit", "-q", "--allow-empty", "-m", "s")
+	b.git("checkout", "-q", "main")
+	rec := &recordGit{g: clone.ExecGit{Bin: mustGit(t)}}
+	f.c.hooks.env.Git = rec
+	f.c.jobs.check = func(_ context.Context, _, _, tip string) (clone.OnBase, error) {
+		out, err := exec.Command("git", "-C", b.repo, "rev-parse", "refs/heads/box/same").Output()
+		if err == nil && strings.TrimSpace(string(out)) == tip {
+			return clone.OnBaseSame, nil
+		}
+		return clone.OnBaseWaiting, nil
+	}
+	var mu sync.Mutex
+	var tips []string
+	inner := f.c.review.listEdited
+	f.c.review.listEdited = func(ctx context.Context, g clone.Git, of, base, tip string) clone.EditedScripts {
+		mu.Lock()
+		tips = append(tips, tip)
+		mu.Unlock()
+		return inner(ctx, g, of, base, tip)
+	}
+	v, err := f.c.Branches(context.Background(), "cl")
+	if err != nil || v.Error != "" {
+		t.Fatalf("%v %q", err, v.Error)
+	}
+	if len(v.Branches) != 2 || len(v.OnBase) != 2 {
+		t.Fatalf("branches %+v on_base %+v", v.Branches, v.OnBase)
+	}
+	if len(tips) != 2 {
+		t.Errorf("edited lists ran for %d branches, want the 2 waiting ones", len(tips))
+	}
+	for _, n := range []string{"box/same", "box/old"} {
+		if rec.touched(n) {
+			t.Errorf("%s is on the base but was read", n)
+		}
 	}
 }
