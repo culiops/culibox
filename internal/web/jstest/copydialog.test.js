@@ -575,6 +575,9 @@ function cdPage(over) {
   const calls = []; // every api request: {path, body, signal, resolve, reject}
   const asks = []; // every askDialog: {opts, resolve}
   const timers = []; // every setTimeout: {fn, ms, cleared}
+  const opened = []; // every openSafetyHome call
+  const closed = []; // every outcome the ask dialog was closed with
+  els["ask-modal"].close = (v) => closed.push(v);
   const box = {
     console, document: doc, window: { shellProfile: "" }, AbortController,
     humanBytes: (n) => n + " B",
@@ -595,11 +598,14 @@ function cdPage(over) {
   vm.runInContext(fs.readFileSync(path.join(STATIC, "docslinks.js"), "utf8"), ctx);
   vm.runInContext(fs.readFileSync(path.join(STATIC, "tierpick.js"), "utf8"), ctx); // loads before copydialog.js: tierLeaves (#387)
   vm.runInContext(fs.readFileSync(path.join(STATIC, "copydialog.js"), "utf8"), ctx);
+  vm.runInContext(fs.readFileSync(path.join(STATIC, "vmfolders.js"), "utf8"), ctx); // the box VM sentence and the Share link (#424)
+  vm.runInContext(fs.readFileSync(path.join(STATIC, "safetyhome.js"), "utf8"), ctx);
+  ctx.openSafetyHome = async (...a) => { opened.push(a); return true; }; // after the load: the script declares the real one
   // fire: the pending, uncleared timers of `ms` (the 400 ms edit debounce), as if that time had passed.
   const fire = (ms) => timers.filter((t) => !t.cleared && t.ms === ms).forEach((t) => { t.cleared = true; t.fn(); });
   const settle = () => new Promise((r) => setImmediate(r));
   const edit = (v) => { els["ask-input"].value = v; els["ask-input"].dispatchEvent({ type: "input" }); };
-  return { box, ctx, els, calls, asks, fire, settle, edit };
+  return { box, ctx, els, calls, asks, fire, settle, edit, opened, closed };
 }
 
 test("the dialog measures the repo once, then asks only for the free space on a location edit, aborting the request still out", async () => {
@@ -810,4 +816,70 @@ test("the dialog shows the box VM line under the size as soon as the estimate sa
   assert.strictEqual(pg.els["ask-ok"].disabled, false);
   pg.asks[0].resolve({ outcome: "cancel", value: "" });
   await done;
+});
+
+// #424: the VM line carries "Share this folder…" (a Mac only) right under it. In New session the spawn draft is kept first (beforeShare);
+// in Restart the dialog just closes (outcome "cancel": it ends and deletes nothing) and the home opens.
+async function vmLineDialog(o, vmAnswer, on) {
+  const pg = cdPage(on === false ? {} : { vmFoldersOn: true });
+  const done = pg.box.copyDialogAsk(refusal, Object.assign({ profile: plain, profileName: "claude", home }, o));
+  const lines = pg.asks[0].opts.extra.find((n) => n.className === "cd-lines");
+  pg.calls[0].resolve({ ...est, vm: vmAnswer });
+  await pg.settle();
+  return { pg, lines, done };
+}
+const shareBtns = (lines) => Array.from(lines.children).filter((n) => n.tag === "button");
+
+test("the box VM line gets a Share this folder… link under it: add card for a refused folder, no card for a pending one", async () => {
+  for (const [state, want] of [["not_shared", { path: "~/box-clones", mode: "rw" }], ["read_only", { path: "~/box-clones", mode: "rw" }], ["pending", { path: "" }]]) {
+    const { pg, lines, done } = await vmLineDialog({}, { ok: false, state, folder: "~/box-clones" });
+    const kids = Array.from(lines.children);
+    const btns = shareBtns(lines);
+    assert.strictEqual(btns.length, 1, state);
+    assert.strictEqual(btns[0].textContent, "Share this folder…");
+    assert.strictEqual(kids.indexOf(btns[0]), kids.findIndex((n) => /box VM/.test(n.textContent) && n.tag === "p") + 1, state + ": right under the sentence");
+    btns[0].onclick({});
+    await pg.settle();
+    assert.deepStrictEqual(pg.closed, ["cancel"], state + ": the ask closes as cancel");
+    assert.deepStrictEqual(JSON.parse(JSON.stringify(pg.opened)), [["vmfolder", Object.assign({}, want, { from: "" })]], state);
+    pg.asks[0].resolve({ outcome: "cancel", value: "" });
+    await done;
+  }
+});
+
+test("New session's copy dialog keeps the spawn draft before the link opens the home; Restart's has no such step", async () => {
+  const order = [];
+  const { pg, lines, done } = await vmLineDialog({ beforeShare: () => order.push("draft") }, { ok: false, state: "not_shared", folder: "~/a" });
+  pg.ctx.openSafetyHome = async (...a) => { order.push("home:" + a[1].from); return true; };
+  pg.els["ask-modal"].close = (v) => order.push("close:" + v);
+  shareBtns(lines)[0].onclick({});
+  await pg.settle();
+  assert.deepStrictEqual(order, ["draft", "close:cancel", "home:spawn"], "draft first, then the dialog closes, then the home; from names New session");
+  pg.asks[0].resolve({ outcome: "cancel", value: "" });
+  await done;
+});
+
+test("the box VM link: no button off a Mac, none when the VM can use the folder; a path with markup is text", async () => {
+  const off = await vmLineDialog({}, { ok: false, state: "not_shared", folder: "~/a" }, false);
+  assert.strictEqual(shareBtns(off.lines).length, 0);
+  assert.ok(Array.from(off.lines.children).some((n) => /is not shared with the box VM/.test(n.textContent)), "the sentence stays");
+  off.pg.asks[0].resolve({ outcome: "cancel", value: "" });
+  await off.done;
+  const ok = await vmLineDialog({}, { ok: true });
+  assert.strictEqual(shareBtns(ok.lines).length, 0);
+  ok.pg.asks[0].resolve({ outcome: "cancel", value: "" });
+  await ok.done;
+  const hostile = await vmLineDialog({}, { ok: false, state: "not_shared", folder: "/a/<img src=x onerror=1>" });
+  const p = Array.from(hostile.lines.children).find((n) => /is not shared/.test(n.textContent));
+  assert.ok(p.textContent.startsWith("/a/<img src=x onerror=1> is not shared with the box VM"));
+  assert.ok(Array.from(hostile.lines.children).every((n) => n.tag === "p" || n.tag === "button"), "no element made from the path");
+  hostile.pg.asks[0].resolve({ outcome: "cancel", value: "" });
+  await hostile.done;
+});
+
+test("the VM sentences all start with vmNotSharedText (the one source)", () => {
+  const { vmNotSharedText } = require("../static/vmfolders.js");
+  for (const state of ["not_shared", "pending", "read_only"]) {
+    assert.ok(cdVMLine({ ok: false, state, folder: "/a/<b>" }).startsWith(vmNotSharedText("/a/<b>", state)), state);
+  }
 });

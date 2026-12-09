@@ -55,13 +55,15 @@ function cdSizeLine(est) {
 // dialog says it before Start, not after.
 function cdVMLine(vm) {
   const f = String((vm && vm.folder) || "");
+  // The words before the tail are vmfolders.js's one source (#424); it loads after this file, so it is read at call time.
+  const said = typeof vmNotSharedText === "function" ? vmNotSharedText : require("./vmfolders.js").vmNotSharedText;
   switch (vm && vm.state) {
     case "pending":
-      return f + " was added to the box VM folders but not applied yet. Apply it in Settings › VM folders (this restarts the box VM).";
+      return said(f, "pending") + ". Apply it in Settings › VM folders (this restarts the box VM).";
     case "read_only":
-      return f + " is a read-only box VM folder, and a copy needs read & write. Pick a location outside it.";
+      return said(f, "read_only") + ", and a copy needs read & write. Pick a location outside it.";
     default:
-      return f + " is not shared with the box VM, so a box can’t use a copy there. Add it read & write in Settings › VM folders and apply (this restarts the box VM).";
+      return said(f, "not_shared") + ", so a box can’t use a copy there. Add it read & write in Settings › VM folders and apply (this restarts the box VM).";
   }
 }
 
@@ -270,7 +272,7 @@ function copyDialogModel(refusal, estimate, profile, ctx) {
   const name = c.profileName || p.name || "";
   const m = {
     repo: r.repo || "", suggested: r.suggested || "", body: CD_BODY, lines: [], canConvert: false,
-    needsAck: !!c.ackAsked, worktreeOnly: !!r.worktree, hostOnly: false, loading: false, newProfile: "", already: [],
+    needsAck: !!c.ackAsked, worktreeOnly: !!r.worktree, hostOnly: false, loading: false, newProfile: "", already: [], vmLine: "", vmShare: null,
   };
   if (r.worktree) {
     m.hostOnly = true;
@@ -290,7 +292,11 @@ function copyDialogModel(refusal, estimate, profile, ctx) {
   const vmRefused = !!est && !!est.vm && est.vm.ok === false;
   if (est) {
     m.lines.push(cdSizeLine(est));
-    if (vmRefused) m.lines.push(cdVMLine(est.vm));
+    if (vmRefused) {
+      m.vmLine = cdVMLine(est.vm);
+      m.vmShare = est.vm; // the dialog draws "Share this folder…" under that line (a Mac only)
+      m.lines.push(m.vmLine);
+    }
     if (est.enough === false) m.lines.push(CD_NO_DISK);
   } else if (c.estimateError) {
     m.lines.push(String(c.estimateError));
@@ -579,7 +585,23 @@ async function copyDialogAsk(refusal, o) {
   const draw = () => {
     const m = copyDialogModel(refusal, est, profile, ctx);
     const plain = cdAlreadyLine(m.already);
-    const kids = m.lines.filter((t) => !(useNames.length > 0 && t === plain)).map((t) => cdEl("p", "lk-meta", t));
+    const kids = [];
+    for (const t of m.lines) {
+      if (useNames.length > 0 && t === plain) continue;
+      kids.push(cdEl("p", "lk-meta", t));
+      // "Share this folder…" right under the box VM's line. In New session the form is kept first (beforeShare, as the start refusal's
+      // button does); the link then closes this dialog as a cancel and opens Settings > VM folders. Not drawn off a Mac.
+      if (m.vmShare && t === m.vmLine && typeof vmShareLink === "function") {
+        const link = vmShareLink(m.vmShare, typeof o.beforeShare === "function" ? "spawn" : "", { inAsk: true });
+        if (link) {
+          if (typeof o.beforeShare === "function") {
+            const go = link.onclick;
+            link.onclick = (e) => { o.beforeShare(); go(e); };
+          }
+          kids.push(link);
+        }
+      }
+    }
     if (m.loading) kids.push(cdEl("p", "lk-meta", "Measuring the copy…"));
     lines.replaceChildren(...kids);
     if (!first.hostOnly && ok()) ok().disabled = !(m.canConvert && (!ack || ack.input.checked));
@@ -667,7 +689,8 @@ async function copyDialogAsk(refusal, o) {
 // with no dialog once the copy is measured and none of the dialog's checks needs the user (cdNeedsDialog); after one quiet try, every
 // later turn asks. Otherwise (no line on screen; a stale line; Restart, which sends none) every plan asks, and use reads as
 // choose.
-// o = {profileName, profile, home, hostOk, useOk, shown}; o.profile is the ProfileView (editable, source, runtime, default_cwd).
+// o = {profileName, profile, home, hostOk, useOk, shown, beforeShare}; o.profile is the ProfileView (editable, source, runtime, default_cwd).
+// o.beforeShare (New session's): run before the box VM line's Share link closes the dialog (keep the form, close New session).
 async function copyDialogRun(refusal, o) {
   let ackAsked = false;
   let note = "";
@@ -700,7 +723,7 @@ async function copyDialogRun(refusal, o) {
       mayQuiet = false; // a Start the user was asked about never goes on without asking again
       r = await copyDialogAsk(refusal, {
         profile: targetProfile, profileName: target, home: o.home, hostOk: o.hostOk, useOk: o.useOk === true, dir: dir || (convert ? plan.dir : ""), ackAsked, note, sizes,
-        newName, newDir, repoProfiles: convert ? [] : plan.already, mode: convert ? "convert" : "make", conns,
+        newName, newDir, repoProfiles: convert ? [] : plan.already, mode: convert ? "convert" : "make", conns, beforeShare: o.beforeShare,
       });
     }
     if (r.outcome === "host") return { host: true };

@@ -937,3 +937,12 @@ test("R28: with no line on screen (no check yet, a stale list) the phone asks, a
   assert.deepStrictEqual(use.log.filter((x) => x[0] === "api"), []);
   assert.deepStrictEqual(use.reqs.map((r) => r.agent), ["claude"], "the refused start only; the user presses Start again");
 });
+
+// #424: the box VM line's Share link keeps the New session form (draft + close) first; Restart passes no such step.
+test("spawnNeedsCopy hands copyDialogRun the share step (draft, then close New session); restartNeedsCopy hands none", () => {
+  const app = read("app.js");
+  const spawn = app.slice(app.indexOf("async function spawnNeedsCopy"), app.indexOf("// spawnUndoMade"));
+  assert.match(spawn, /beforeShare: \(\) => \{ spawnShareDraftSave\(\); closeDialog\("spawn-modal"\); \}/);
+  const restart = app.slice(app.indexOf("async function restartNeedsCopy"), app.indexOf("async function restartNeedsCopy") + 600);
+  assert.doesNotMatch(restart, /beforeShare/);
+});

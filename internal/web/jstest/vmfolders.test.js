@@ -4,7 +4,9 @@ const test = require("node:test");
 const assert = require("node:assert");
 const fs = require("node:fs");
 const path = require("node:path");
-const { vmfModel, vmfAddState, vmfCheckFrom, vmfRemoveCopy, vmfAddHelp, VMF_HELPER, vmfPhoneModel, vmfFootModel } = require("../static/vmfolders.js");
+const vm = require("node:vm");
+const { Node } = require("./fakedom.js");
+const { vmfModel, vmfAddState, vmfCheckFrom, vmfRemoveCopy, vmfAddHelp, VMF_HELPER, vmfPhoneModel, vmfFootModel, vmNotSharedText } = require("../static/vmfolders.js");
 
 const row = (p, o) => Object.assign({ path: "/Users/me" + p, display: "~" + p, mode: "rw", origin: "Added by you", used_by: [], running: 0, pending: "" }, o);
 const APPLIED = {
@@ -325,4 +327,55 @@ test("failed card: the terminal line and its Copy follow the job's command, else
   assert.strictEqual(other.querySelector(".vmf-cmd code").textContent, "culibox box share apply");
   other.querySelector(".vmf-cmd button").onclick();
   assert.deepStrictEqual(copied, ["culibox box setup -recreate -force", "culibox box share apply"]);
+});
+
+// #424: "X is not shared with the box VM" is said one way (vmNotSharedText); every place adds only its own tail and, on a Mac, the
+// Share this folder… link (vmShareLink), which opens Settings > VM folders through openSafetyHome.
+test("vmNotSharedText: the three states of a folder the box VM cannot use, no trailing period", () => {
+  assert.strictEqual(vmNotSharedText("~/work/api", "not_shared"), "~/work/api is not shared with the box VM");
+  assert.strictEqual(vmNotSharedText("~/work/api", "pending"), "~/work/api was added to the box VM folders but not applied yet");
+  assert.strictEqual(vmNotSharedText("~/code", "read_only"), "~/code is a read-only box VM folder");
+  assert.strictEqual(vmNotSharedText("/a/<b>", "not_shared"), "/a/<b> is not shared with the box VM", "a path is text, whatever it holds");
+  assert.strictEqual(vmNotSharedText("", "not_shared"), " is not shared with the box VM", "no path: the phrase after it, for a caller that draws the path as code");
+  assert.strictEqual(vmNotSharedText("~/x", "something else"), "~/x is not shared with the box VM", "an unknown state reads as the plain case");
+});
+
+function sharePage(on) {
+  const doc = {};
+  doc.createElement = (t) => new Node(t, doc);
+  doc.getElementById = () => null;
+  const opened = [];
+  const ctx = vm.createContext({ document: doc });
+  if (on !== undefined) ctx.vmFoldersOn = on;
+  vm.runInContext(fs.readFileSync(path.join(__dirname, "..", "static", "safetyhome.js"), "utf8"), ctx);
+  vm.runInContext(fs.readFileSync(path.join(__dirname, "..", "static", "vmfolders.js"), "utf8"), ctx);
+  ctx.openSafetyHome = async (...a) => { opened.push(a); return true; }; // after the load: the script declares the real one
+  return { ctx, opened };
+}
+const plainJSON = (x) => JSON.parse(JSON.stringify(x));
+
+test("vmShareLink: a Share this folder… button per refused state, drawn only on a Mac (vmFoldersOn), with the path as text", async () => {
+  const on = sharePage(true);
+  const b = on.ctx.vmShareLink({ ok: false, state: "not_shared", folder: "/a/<b>" }, "settings");
+  assert.strictEqual(b.textContent, "Share this folder…");
+  assert.match(b.className, /\bsafety-home\b/);
+  assert.match(b.className, /\bvm-share-link\b/);
+  b.onclick({});
+  await Promise.resolve();
+  assert.deepStrictEqual(plainJSON(on.opened), [["vmfolder", { path: "/a/<b>", mode: "rw", from: "settings" }]]);
+  // read-only is shared read & write the same way; pending has its fix in Apply, so the link only opens the home (no add card)
+  on.opened.length = 0;
+  on.ctx.vmShareLink({ ok: false, state: "read_only", folder: "~/code" }, "spawn").onclick({});
+  on.ctx.vmShareLink({ ok: false, state: "pending", folder: "~/code" }, "spawn").onclick({});
+  assert.deepStrictEqual(plainJSON(on.opened), [["vmfolder", { path: "~/code", mode: "rw", from: "spawn" }], ["vmfolder", { path: "", from: "spawn" }]]);
+});
+
+test("vmShareLink: nothing off a Mac, with the VM able to use the folder, or without an answer", () => {
+  for (const off of [sharePage(false), sharePage(undefined)]) {
+    assert.strictEqual(off.ctx.vmShareLink({ ok: false, state: "not_shared", folder: "~/a" }, "settings"), null);
+  }
+  const on = sharePage(true);
+  assert.strictEqual(on.ctx.vmShareLink({ ok: true, folder: "~/a" }, "settings"), null);
+  assert.strictEqual(on.ctx.vmShareLink(null, "settings"), null);
+  assert.strictEqual(on.ctx.vmShareLink({ ok: false, state: "not_shared", folder: "" }, "settings").textContent, "Share this folder…", "an empty folder still opens the home");
 });

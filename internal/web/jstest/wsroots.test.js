@@ -66,7 +66,8 @@ function page(over) {
   Object.assign(box, over || {});
   box.globalThis = box;
   const ctx = vm.createContext(box);
-  for (const f of ["wspicker.js", "wsroots.js"]) new vm.Script(read(f), { filename: f }).runInContext(ctx);
+  for (const f of ["wspicker.js", "vmfolders.js", "wsroots.js"]) new vm.Script(read(f), { filename: f }).runInContext(ctx);
+  box.openVMFoldersAdd = (p, mode, from) => box.vmAdds.push([p, mode, from]); // vmfolders.js (wsCheckLine's words) declared the real one
   // The real factory is a function declaration, so it lands on the context and is replaced here, after it, by the stub.
   box.createWsPicker = (o) => {
     box.picker = { opts: o, set: (v) => { box.picker.value = v; o.input.value = v; }, destroy() { box.picker.gone = true; }, open() {}, isOpen: () => false };

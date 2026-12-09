@@ -230,6 +230,11 @@ function pfwVMLine(vm) {
   return vm && vm.ok === false && typeof cdVMLine === "function" ? cdVMLine(vm) : "";
 }
 
+// pfwVMShare: "Share this folder…" for that line, from Settings (null off a Mac, or when the VM can use the folder).
+function pfwVMShare(vm) {
+  return vm && vm.ok === false && typeof vmShareLink === "function" ? vmShareLink(vm, "settings") : null;
+}
+
 // pfwCopyFieldNodes: where the copy is kept (with the box VM's #383 line when it cannot share that folder), the files it shares
 // read-only, and bring-work-home.
 function pfwCopyFieldNodes(rec, storedCopy) {
@@ -241,10 +246,14 @@ function pfwCopyFieldNodes(rec, storedCopy) {
   pfvReg(rec, "copy-dir", dir);
   const dirBox = pfvFieldBox(rec, "default_cwd", "Where the copy is kept", dir, [storedCopy ? "CuliBox created it on the first session." : "CuliBox creates it on the first session."]);
   const vmLine = pfvMk("p", "pfv-vmline");
+  const vmBox = pfvMk("div"); // the sentence and, under it, "Share this folder…" (a Mac only), redrawn together
   const paintVM = () => {
-    const text = pfwVMLine(pfwCopyVM(v.folder, v.copyDir, () => { if (pfvState.edits[rec.id] === rec) paintVM(); }));
+    const vm = pfwCopyVM(v.folder, v.copyDir, () => { if (pfvState.edits[rec.id] === rec) paintVM(); });
+    const text = pfwVMLine(vm);
     vmLine.textContent = text;
     vmLine.hidden = text === "";
+    const link = text === "" ? null : pfwVMShare(vm);
+    vmBox.replaceChildren(...(link ? [vmLine, link] : [vmLine]));
   };
   let vmTimer = null;
   dir.oninput = () => {
@@ -256,7 +265,7 @@ function pfwCopyFieldNodes(rec, storedCopy) {
   };
   rec.disposers.push(() => clearTimeout(vmTimer));
   paintVM();
-  dirBox.append(vmLine);
+  dirBox.append(vmBox);
   ui.copyInput = dir;
   const share = pfwText(true, "pfv-f" + ++pfvUid);
   share.value = v.shareText;

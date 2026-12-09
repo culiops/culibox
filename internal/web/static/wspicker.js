@@ -93,7 +93,8 @@ function wsCheckLine(check, tier) {
     text = "Starting here also lets CuliBox's Files, git and search open " + where + (where !== path ? " (the repo this folder is in)" : "") + ".";
   }
   if (unseen) {
-    text += (text ? " " : "") + "The box VM can't see " + where + ", so git status and boxes won't work there.";
+    const said = typeof vmNotSharedText === "function" ? vmNotSharedText : require("./vmfolders.js").vmNotSharedText;
+    text += (text ? " " : "") + said(where, "not_shared") + ", so git status and boxes won't work there.";
   } else if (boxBad) {
     const why = String((c.box && c.box.reason) || "").trim();
     if (why) text += (text ? " " : "") + why + (/[.!?]$/.test(why) ? "" : ".");

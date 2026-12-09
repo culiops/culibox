@@ -655,8 +655,13 @@ function pfvDrawMore(b, known) {
     if (r.sub) dd.append(pfvMk("span", "pfv-asub", r.sub));
     // The box VM cannot give a box this copy location (#383, a Mac only).
     if (r.kind === "Copy location") {
-      const vm = pfwVMLine(pfwCopyVM(pfvState.doc && pfvState.doc.clone_of, r.copyDir, pfvRefreshMore));
-      if (vm) dd.append(pfvMk("span", "pfv-asub pfv-red", vm));
+      const ans = pfwCopyVM(pfvState.doc && pfvState.doc.clone_of, r.copyDir, pfvRefreshMore);
+      const vm = pfwVMLine(ans);
+      if (vm) {
+        dd.append(pfvMk("span", "pfv-asub pfv-red", vm));
+        const share = pfwVMShare(ans);
+        if (share) dd.append(share);
+      }
     }
     const row = pfvMk("div", "pfv-arow");
     row.append(pfvMk("dt", "pfv-ak", r.kind), dd);

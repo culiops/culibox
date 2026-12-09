@@ -217,7 +217,7 @@ function page(over) {
   }, over);
   box.globalThis = box;
   const ctx = vm.createContext(box);
-  for (const f of ["icons.js", "iconmap.js", "svgicon.js", "kitmenu.js", "fsops.js", "handbackmodel.js", "workhome.js", "workmode.js", "sessionrow.js", "spawnpreview.js", "spawnform.js", "boxlogin.js", "tier.js", "profileform.js", "tierpick.js", "copydialog.js", "importsmodel.js", "envrows.js", "profileview.js", "profileedit.js", "settingshead.js"]) {
+  for (const f of ["icons.js", "iconmap.js", "svgicon.js", "kitmenu.js", "fsops.js", "handbackmodel.js", "workhome.js", "workmode.js", "sessionrow.js", "spawnpreview.js", "spawnform.js", "boxlogin.js", "tier.js", "profileform.js", "tierpick.js", "copydialog.js", "vmfolders.js", "importsmodel.js", "envrows.js", "profileview.js", "profileedit.js", "settingshead.js"]) {
     new vm.Script(fs.readFileSync(path.join(STATIC, f), "utf8"), { filename: f }).runInContext(ctx);
   }
   for (const fn of ["buildSeg", "optApplies"]) new vm.Script(appFn(fn), { filename: "app.js:" + fn }).runInContext(ctx);
@@ -1837,6 +1837,49 @@ test("the copy location says when the box VM cannot give a box that folder (#383
   await settle();
   const okRow = byCls(blockOf(ok, "more"), "pfv-arow").find((r) => texts(r, "pfv-ak")[0] === "Copy location");
   assert.deepStrictEqual(texts(okRow, "pfv-asub"), []);
+});
+
+// #424: the box VM line is said by vmNotSharedText and carries "Share this folder…" (a Mac only), from "settings", in More settings'
+// Copy location row and under the field in edit. The link sits after the sentence, never inside it.
+test("the copy location's box VM line has a Share this folder… link in More settings and under the field in edit; none off a Mac", async () => {
+  const vm = { ok: false, state: "not_shared", folder: "/srv/<clones>" };
+  const mk = async (on) => {
+    const t = clonePage({ estimateReply: { free_bytes: 1, enough: true, vm } });
+    if (on) t.box.vmFoldersOn = true;
+    t.box.docs["gitops-clone"] = Object.assign({}, CLONE_DOC, { default_cwd: "/srv/<clones>/k8s-gitops" });
+    t.box.profiles = t.box.profiles.map((p) => (p.name === "gitops-clone" ? Object.assign({}, p, { default_cwd: "/srv/<clones>/k8s-gitops" }) : p));
+    t.box.openVMFoldersAdd = (...a) => t.calls.push(["add", ...a]); // the script declared the real one over the stub
+    await t.box.pfvShow("gitops-clone");
+    clickBtn(blockOf(t, "more"), "Show");
+    await settle();
+    return t;
+  };
+  const t = await mk(true);
+  const row = byCls(blockOf(t, "more"), "pfv-arow").find((r) => texts(r, "pfv-ak")[0] === "Copy location");
+  const line = t.run("cdVMLine")(vm);
+  assert.ok(line.startsWith(t.run("vmNotSharedText")("/srv/<clones>", "not_shared")), "the one source's words");
+  assert.ok(texts(row, "pfv-asub").includes(line), "the sentence alone in its span");
+  const btns = byText(row, "button", "Share this folder…");
+  assert.strictEqual(btns.length, 1);
+  btns[0].click();
+  await settle();
+  assert.deepStrictEqual(t.calls.filter((c) => Array.isArray(c)), [["add", "/srv/<clones>", "rw", "settings"]]);
+  assert.ok(t.calls.includes("openSettings:vmfolders"));
+  // under the field in edit
+  t.calls.length = 0;
+  edit(t, "more");
+  await settle();
+  const under = byText(blockOf(t, "more"), "button", "Share this folder…");
+  assert.strictEqual(under.length, 1, "one link under the field, redrawn not stacked");
+  assert.deepStrictEqual(texts(blockOf(t, "more"), "pfv-vmline").filter(Boolean), [line]);
+  under[0].click();
+  await settle();
+  assert.deepStrictEqual(t.calls.filter((c) => Array.isArray(c)), [["add", "/srv/<clones>", "rw", "settings"]]);
+  // off a Mac: the sentence stays, no link
+  const off = await mk(false);
+  const offRow = byCls(blockOf(off, "more"), "pfv-arow").find((r) => texts(r, "pfv-ak")[0] === "Copy location");
+  assert.ok(texts(offRow, "pfv-asub").includes(line));
+  assert.strictEqual(byText(blockOf(off, "more"), "button", "Share this folder…").length, 0);
 });
 
 test("Desk (#397): its folder is fixed (read-only in Folder, no private-copy part in More), its credentials too (Access draws folders and websites only)", async () => {

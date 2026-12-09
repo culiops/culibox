@@ -83,7 +83,7 @@ function env(extra) {
     clearTimeout: (id) => { if (timers[id - 1]) timers[id - 1].live = false; },
   }, extra);
   const ctx = vm.createContext(box);
-  for (const f of ["dirpicker.js", "wspicker.js"]) new vm.Script(fs.readFileSync(path.join(STATIC, f), "utf8"), { filename: f }).runInContext(ctx);
+  for (const f of ["dirpicker.js", "wspicker.js", "vmfolders.js"]) new vm.Script(fs.readFileSync(path.join(STATIC, f), "utf8"), { filename: f }).runInContext(ctx);
   const e = {
     box, doc, win, server, toasts,
     // The debounce timers that are still due (the 4 s fetch deadlines are not run).
@@ -839,7 +839,7 @@ test("wsCheckLine: would_add is the neutral line, with the repo note when the ro
 test("wsCheckLine: a folder the VM cannot see adds the share sentence and asks for the button; box tier makes it a warning", () => {
   const t = env();
   const unseen = chk({ vm_shared: false, box: { ok: false, reason: "not shared", code: "not_shared" } });
-  const share = " The box VM can't see /srv/x, so git status and boxes won't work there.";
+  const share = " /srv/x is not shared with the box VM, so git status and boxes won't work there.";
   let l = t.box.wsCheckLine(unseen, "host");
   assert.deepStrictEqual(JSON.parse(JSON.stringify(l)), { kind: "info", text: "Starting here also lets CuliBox's Files, git and search open /srv/x." + share, share: true });
   l = t.box.wsCheckLine(unseen, "box");
@@ -862,7 +862,7 @@ test("wsCheckLine: a box that would refuse a visible folder says why; a covered 
   assert.strictEqual(t.box.wsCheckLine(mac, "host").kind, "none");
   const m = t.box.wsCheckLine(mac, "box");
   assert.strictEqual(m.kind, "warn");
-  assert.strictEqual(m.text, "The box VM can't see /srv/x, so git status and boxes won't work there.");
+  assert.strictEqual(m.text, "/srv/x is not shared with the box VM, so git status and boxes won't work there.");
   assert.strictEqual(m.share, true);
   assert.deepStrictEqual(JSON.parse(JSON.stringify(t.box.wsCheckLine(null, "box"))), { kind: "none", text: "", share: false });
 });
@@ -870,7 +870,7 @@ test("wsCheckLine: a box that would refuse a visible folder says why; a covered 
 test("wsCheckBlock: Start waits only on the box tier with a folder the box would refuse", () => {
   const t = env();
   const unseen = chk({ vm_shared: false, box: { ok: false, reason: "not shared", code: "not_shared" } });
-  assert.match(t.box.wsCheckBlock(unseen, "box"), /^Starting here .*The box VM can't see \/srv\/x/);
+  assert.match(t.box.wsCheckBlock(unseen, "box"), /^Starting here .*\/srv\/x is not shared with the box VM/);
   assert.strictEqual(t.box.wsCheckBlock(unseen, "host"), "", "switching to host clears it");
   assert.strictEqual(t.box.wsCheckBlock(chk(), "box"), "");
   assert.strictEqual(t.box.wsCheckBlock(chk({ exists: false, is_dir: false, box: { ok: false, reason: "x", code: "" } }), "box"), "", "a missing folder is the error line's, not a block");

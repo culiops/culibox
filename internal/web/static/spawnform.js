@@ -501,7 +501,8 @@ function spawnInputRefusalLine(code, message) {
 }
 
 // The M9.9 sentence, after the folder's path (the path itself is drawn as code).
-const SPAWN_NOT_SHARED_TAIL = " is not shared with the box VM, so a box can’t use it.";
+// The words before it are the one source's (vmfolders.js vmNotSharedText, #424); vmfolders.js loads after this file, so it is read at call time.
+const SPAWN_NOT_SHARED_TAIL = ", so a box can’t use it.";
 const SPAWN_VM_SEES_HELP = "The list offers only folders the box VM can see.";
 
 // spawnNotSharedLine(body): the field error for a not_shared refusal body ({error, path, pending, read_only}). The plain case is
@@ -509,7 +510,8 @@ const SPAWN_VM_SEES_HELP = "The list offers only folders the box VM can see.";
 function spawnNotSharedLine(body) {
   const b = body || {};
   if ((b.pending === true || b.read_only === true) && b.error) return String(b.error);
-  return String(b.path || "") + SPAWN_NOT_SHARED_TAIL;
+  const said = typeof vmNotSharedText === "function" ? vmNotSharedText : require("./vmfolders.js").vmNotSharedText;
+  return said(String(b.path || ""), "not_shared") + SPAWN_NOT_SHARED_TAIL;
 }
 
 // vmShareFilter(view): the picker's folder filter on a Mac, from GET /api/vm-folders. Returns null (no filtering; the server still

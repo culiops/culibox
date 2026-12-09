@@ -157,3 +157,19 @@ test("the project page's flagged button wraps, is left-aligned and as tall as it
   assert.strictEqual(declared(app, sel, "min-height"), "0");
   assert.ok(!/added on the desktop only/.test(read("app.css")), "the stale comment is gone");
 });
+
+// #424: "Share this folder…" (vmfolders.js vmShareLink) is a kit ghost button placed under a sentence in the copy dialog, the project page and
+// New session's warning: on its own line, as wide as its word, left-aligned, wrapping (the kit's is centred and never wraps).
+test("the Share this folder… link sits on its own line, left-aligned and wrapping; in New session's warning it sits beside the text", () => {
+  const app = stripComments(read("app.css"));
+  const sel = ".vm-share-link";
+  assert.strictEqual(declared(app, sel, "display"), "flex");
+  assert.strictEqual(declared(app, sel, "width"), "fit-content");
+  assert.strictEqual(declared(app, sel, "max-width"), "100%");
+  assert.strictEqual(declared(app, sel, "justify-content"), "flex-start");
+  assert.strictEqual(declared(app, sel, "text-align"), "left");
+  assert.strictEqual(declared(app, sel, "white-space"), "normal");
+  assert.strictEqual(declared(app, "#runtime-warn .vm-share-link", "margin-top"), "0");
+  assert.match(fs.readFileSync(path.join(STATIC, "vmfolders.js"), "utf8"), /cls: "vm-share-link"/);
+  assert.notStrictEqual(declared(phone, sel, "display"), "none", "the phone shows it too");
+});

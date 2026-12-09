@@ -3168,3 +3168,7 @@
     #desk-modal #desk-progress { margin: 0 0 8px; }
     /* The "→ home" link every safety state shows (safetyhome.js, #424): a kit ghost button that keeps its size beside the line it answers. */
     .safety-home { flex: none; }
+    /* "Share this folder…" under a sentence about a folder the box VM cannot see (vmfolders.js vmShareLink, #424): the kit's centred, no-wrap
+       button on its own line, as wide as its word, left-aligned, wrapping when the column is narrow. The phone's --h-sm is already the tap floor. */
+    .vm-share-link { display: flex; width: fit-content; max-width: 100%; margin-top: 4px; justify-content: flex-start; text-align: left; white-space: normal; }
+    #runtime-warn .vm-share-link { margin-top: 0; }

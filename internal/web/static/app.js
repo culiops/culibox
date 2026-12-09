@@ -2395,7 +2395,13 @@ async function restartSessionRun(s) {
     const named = (res.status === 400 || res.status === 423 || spawnRefusedUnavailable(res.status, code) || dkRestartNamed(res.status, code)) && msg;
     // A box refusal is said in the page's plain words (the same line the dialog shows); boxNextStep is the server's next step, when there is one.
     const shown = spawnRefusedBoxUnavailable(res.status, code) ? spawnBoxRefusalLine({ message: msg, metaLoaded, boxRuntime, boxUnavailableReason, boxDaemonReason, boxNextStep }) : msg;
-    showToast(named ? "Restart failed: " + shown : actionFailText("restart", res.status), { error: true });
+    const toastOpts = { error: true };
+    // A folder the box VM cannot see (a Mac only): the toast, on the desktop, opens Settings > VM folders with the refused folder
+    // in the add card, as the New session refusal's button does (#424). The phone ignores a toast link.
+    if (spawnRefusedNotShared(res.status, code) && globalThis.vmFoldersOn === true) {
+      toastOpts.link = { label: "Share this folder…", run: () => openSafetyHome("vmfolder", { path: body.path || "", mode: spawnShareMode(body) }) };
+    }
+    showToast(named ? "Restart failed: " + shown : actionFailText("restart", res.status), toastOpts);
     if (res.status === 423) refreshStore();
     await refreshSessions();
     return;
@@ -6515,6 +6521,7 @@ function setSpawnWsCheck(check) {
   renderTierPick(); // a git folder turns Box · in place off and the clone card into the conversion (the check carries git_repo)
   paintSpawnAcctHint(); // the account line reads the card that call just pre-selected (spawnWhere)
   paintSpawnWsCheck();
+  paintRuntimeWarn(); // a folder the box VM cannot see is known from this answer (#424)
   updateTierExplain(); // the phone's box line names the copy of the repo it found
   renderSpawnReach(); // the check answer arrives after the first paint: the reach box names the copy of the repo it found
   syncSpawnGate();
@@ -6569,7 +6576,7 @@ function showSpawnNotShared(body) {
   else {
     const code = document.createElement("code");
     code.textContent = b.path || "";
-    line.append(code, SPAWN_NOT_SHARED_TAIL);
+    line.append(code, vmNotSharedText("", "not_shared") + SPAWN_NOT_SHARED_TAIL);
   }
   const btn = document.createElement("button");
   btn.type = "button";
@@ -7331,6 +7338,23 @@ function updateRuntimeWarning() {
   syncSpawnVMFilter(); // a box lists only shared folders; a host session lists them all
   updateSpawnBoxOwned();
   paintSpawnWsCheck(); // the line follows the tier and the clone card
+  paintRuntimeWarn();
+}
+
+// spawnShareLink: "Share this folder…" for New session's own lines (vmfolders.js vmShareLinkFor, a Mac only): the form is kept and
+// New session closes first, as the start refusal's button does (#387), then Settings > VM folders opens with the add card filled in.
+function spawnShareLink(path) {
+  const link = vmShareLinkFor(path, "rw", "spawn");
+  if (!link) return null;
+  const go = link.onclick;
+  link.onclick = (e) => { spawnShareDraftSave(); closeDialog("spawn-modal"); go(e); };
+  return link;
+}
+
+// paintRuntimeWarn: #runtime-warn itself. Also repainted when the workspace check answers (setSpawnWsCheck), because a folder the
+// box VM cannot see is known from that answer's machine-readable code (box.code "not_shared"), never from the reason's English:
+// then the warning says it in vmfolders.js's words and offers Share this folder… (#424). Any other reason stays the server's.
+function paintRuntimeWarn() {
   const seg = $("runtime-seg"), warn = $("runtime-warn");
   if (!seg || !warn) return;
   if (drawerDesktop() && metaLoaded && !boxRuntime) {
@@ -7352,7 +7376,16 @@ function updateRuntimeWarning() {
   const reason = known ? (!known.boxable && known.reason) : (cwd ? unboxableCwdReason(cwd, window.HOME_DIR || "") : null);
   if (reason) {
     const label = known ? known.label : shortPath(cwd);
-    warn.textContent = "⚠ " + label + " cannot be boxed — " + reason + ". Pick a project root, or choose host deliberately.";
+    // The check is of this folder (its answer for another one is not this warning's), and says the box VM cannot see it.
+    const chk = spawnWsCheck;
+    const unseen = !!chk && chk.path === cwd && !!chk.box && chk.box.code === "not_shared";
+    if (unseen) {
+      warn.textContent = "⚠ " + vmNotSharedText(label, "not_shared") + SPAWN_NOT_SHARED_TAIL + " Pick a project root, or choose host deliberately.";
+      const link = spawnShareLink(chk.add_root_path || chk.path);
+      if (link) warn.append(link);
+    } else {
+      warn.textContent = "⚠ " + label + " cannot be boxed — " + reason + ". Pick a project root, or choose host deliberately.";
+    }
     warn.hidden = false;
   } else {
     warn.hidden = true;
@@ -7894,7 +7927,9 @@ async function spawnNeedsCopy(refusal) {
   const home = window.HOME_DIR || "";
   // useOk on the phone too (R28): when the dialog asks (no line on screen, or a stale one), a project already copying this repo is a Use
   // button, so a phone Start is never left with only a new project for it.
-  const r = await copyDialogRun(refusal, { profileName: $("agent").value, profile: prof, home, hostOk: tierHostState(prof).ok, useOk: true, shown: tierStartLineShown() });
+  const r = await copyDialogRun(refusal, { profileName: $("agent").value, profile: prof, home, hostOk: tierHostState(prof).ok, useOk: true, shown: tierStartLineShown(),
+    // The box VM line's "Share this folder…": the form is kept and New session closes, as the start refusal's button does (#387, #424).
+    beforeShare: () => { spawnShareDraftSave(); closeDialog("spawn-modal"); } });
   if (!r) return null;
   if (r.use) {
     // A copy that already exists: the dialog only picks it, the way the user's own pick in the form would (the change event). The

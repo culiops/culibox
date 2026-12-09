@@ -366,7 +366,7 @@ test("restart: a box_unavailable refusal is said in the page's plain words", () 
 test("the dialog has the block, above the fields, and the no-layer red 'cannot be boxed' warning is not drawn on the desktop", () => {
   assert.match(HTML, /<div class="span2" id="spawn-nobox" role="status" hidden><\/div>/);
   assert.ok(HTML.indexOf('id="spawn-nobox"') < HTML.indexOf('id="spawn-ws-row"'));
-  const warn = fnSource(APP, "updateRuntimeWarning");
+  const warn = fnSource(APP, "paintRuntimeWarn"); // updateRuntimeWarning's own paint (also run when the workspace check answers)
   assert.match(warn, /drawerDesktop\(\) && metaLoaded && !boxRuntime[\s\S]*warn\.hidden = true;[\s\S]*return;/);
   assert.ok(warn.indexOf("drawerDesktop() && metaLoaded && !boxRuntime") < warn.indexOf("cannot be boxed"));
   const panel = fnSource(read("spawnpanel.js"), "renderSpawnReach");
