@@ -628,6 +628,24 @@ test("an edited error shows as a line under the row, never as a count", async ()
   assert.ok(!/ 0 scripts/.test(host.textContent));
 });
 
+test("an edited error on a row with no record has a Review link into the panel; a row with a record does not repeat it", async () => {
+  const d = dHF([
+    ED({ count: 0, error: "Could not tell which scripts were only edited." }),
+    ED({ count: 0, error: "Could not tell which scripts were only edited." }, { branch: "rec", record: "rec7" }),
+  ]);
+  const c = load({ api: async () => d });
+  const host = mount(c, "p");
+  await c.cameHomeReload("p");
+  const rows = cls(host, "pfv-came-row");
+  const link = cls(cls(rows[0], "pfv-came-host")[0], "pfv-link");
+  assert.strictEqual(link.length, 1);
+  assert.strictEqual(link[0].textContent, "Review");
+  assert.strictEqual(link[0].attrs["aria-label"], "Review box/feat");
+  link[0].onclick();
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(c.g.opened.at(-1))), { profile: "p", branch: "feat", of: "/r" });
+  assert.strictEqual(cls(cls(rows[1], "pfv-came-host")[0], "pfv-link").length, 0, "its Review is the row's own");
+});
+
 test("nothing deleted: the toast says so, not 'Deleted 0'", async () => {
   const c = loadDel(() => ({ deleted: [], kept: [{ branch: "b", why: "moved" }, { branch: "x", why: "is checked out" }] }));
   const host = mount(c, "p");
