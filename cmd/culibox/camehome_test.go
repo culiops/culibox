@@ -972,3 +972,80 @@ func TestCameHomeDeleteKeepsCheckedOutAndNeverTouchesOtherRefs(t *testing.T) {
 		t.Fatal("a checked-out branch or main was touched")
 	}
 }
+
+func TestCameHomeDeleteFinishesAfterAuditWhenTheRequestIsCancelled(t *testing.T) {
+	d := newDeleteFix(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	d.c.hooks.audit = func(e broker.CredEvent) error { d.audits = append(d.audits, e); cancel(); return nil }
+	res, err := d.c.DeleteBranches(ctx, "cl", "web", d.ask(t, "m1", "m2"))
+	if err != nil || !slices.Equal(res.Deleted, []string{"m1", "m2"}) || d.has(t, "m1") || d.has(t, "m2") {
+		t.Fatalf("res=%+v err=%v", res, err)
+	}
+}
+
+// diesAfterTxn runs the transaction and then reports git failing.
+type diesAfterTxn struct{ clone.ExecGit }
+
+func (g diesAfterTxn) RunStdin(ctx context.Context, dir string, env []string, stdin io.Reader, args ...string) ([]byte, error) {
+	out, err := g.ExecGit.RunStdin(ctx, dir, env, stdin, args...)
+	if err == nil && slices.Contains(args, "update-ref") {
+		err = errors.New("git died")
+	}
+	return out, err
+}
+
+// A failure that may have deleted something does not claim "nothing deleted".
+func TestCameHomeDeleteUnconfirmedFailureIsNotNothingDeleted(t *testing.T) {
+	d := newDeleteFix(t)
+	d.c.hooks.env.Git = diesAfterTxn{clone.ExecGit{Bin: d.bin}}
+	_, err := d.c.DeleteBranches(context.Background(), "cl", "web", d.ask(t, "m1"))
+	var un *web.CameHomeUnavailable
+	if !errors.As(err, &un) || !strings.Contains(un.Reason, "check the repo") {
+		t.Fatalf("err = %v", err)
+	}
+	if n := len(d.audits); n != 2 {
+		t.Fatalf("audits = %+v", d.audits)
+	}
+	if f := d.audits[1]; f.Action != "clone_delete_box_branch_failed" || strings.Contains(f.Detail, "nothing deleted") || !strings.Contains(f.Detail, "check the repo") {
+		t.Fatalf("failed row = %+v", f)
+	}
+}
+
+// Records that cannot be read: a readable refusal, nothing deleted, no rows.
+func TestCameHomeDeleteUnreadableRecordsIsARefusal(t *testing.T) {
+	d := newDeleteFix(t)
+	dir := d.c.flagged.store.Dir
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, strings.Repeat("a", 32)+".json"), []byte("{not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.c.flagged.Pending(); err == nil {
+		t.Skip("the store reads this file; the fixture does not make an unreadable record")
+	}
+	_, err := d.c.DeleteBranches(context.Background(), "cl", "web", d.ask(t, "m1"))
+	var un *web.CameHomeUnavailable
+	if !errors.As(err, &un) || !strings.Contains(un.Reason, "nothing was deleted") || !d.has(t, "m1") || len(d.audits) != 0 {
+		t.Fatalf("err=%v audits=%+v", err, d.audits)
+	}
+}
+
+func TestCameHomeDeleteKeepsASymref(t *testing.T) {
+	d := newDeleteFix(t)
+	d.git(t, "branch", "feature")
+	d.git(t, "symbolic-ref", "refs/heads/box/alias", "refs/heads/feature")
+	res, err := d.c.DeleteBranches(context.Background(), "cl", "web",
+		[]web.CameHomeDelete{{Branch: "alias", Tip: d.git(t, "rev-parse", "feature")}, {Branch: "m1", Tip: d.tip(t, "m1")}})
+	if err != nil || !slices.Equal(res.Deleted, []string{"m1"}) || len(res.Kept) != 1 || res.Kept[0].Why != "not a plain branch" {
+		t.Fatalf("res=%+v err=%v", res, err)
+	}
+	if d.git(t, "rev-parse", "--verify", "refs/heads/feature") == "" || !d.has(t, "alias") {
+		t.Fatal("the symref or its target is gone")
+	}
+	for _, a := range d.audits {
+		if strings.Contains(a.Detail, "box/alias") {
+			t.Fatalf("a symref was audited as deleted: %+v", a)
+		}
+	}
+}

@@ -320,7 +320,8 @@ func (c *cameHome) DeleteBranches(ctx context.Context, profile, actor string, wa
 	if c.flagged != nil {
 		recs, err := c.flagged.Pending()
 		if err != nil {
-			return out, fmt.Errorf("the hand-back records could not be read: %s", clone.Sanitize(err.Error()))
+			log.Printf("came home: the hand-back records of %q could not be read; nothing was deleted: %v", cl.Of, err)
+			return out, &web.CameHomeUnavailable{Reason: "could not read this project's review records; nothing was deleted"}
 		}
 		for _, r := range recs {
 			if r.Kind == handback.KindClone && r.CloneOf == cl.Of {
@@ -353,19 +354,28 @@ func (c *cameHome) DeleteBranches(ctx context.Context, profile, actor string, wa
 	})
 	if err != nil {
 		if audited > 0 {
-			why := "failed"
-			if errors.Is(err, clone.ErrBranchesMoved) {
-				why = "moved"
+			// "nothing deleted" is said only where it is known: a failure that
+			// left a ref gone may have deleted some, so that row says to check.
+			detail := fmt.Sprintf("nothing deleted: %d branches: failed", audited)
+			switch {
+			case errors.Is(err, clone.ErrBranchesMoved):
+				detail = fmt.Sprintf("nothing deleted: %d branches: moved", audited)
+			case errors.Is(err, clone.ErrDeleteUnconfirmed):
+				detail = fmt.Sprintf("not confirmed: %d branches: failed: check the repo", audited)
 			}
-			if aerr := c.hooks.audit(broker.CredEvent{Action: "clone_delete_box_branch_failed", Kind: "clone", Name: profile, Actor: actor,
-				Detail: fmt.Sprintf("nothing deleted: %d branches: %s", audited, why)}); aerr != nil {
+			if aerr := c.hooks.audit(broker.CredEvent{Action: "clone_delete_box_branch_failed", Kind: "clone", Name: profile, Actor: actor, Detail: detail}); aerr != nil {
 				log.Printf("came home: the failed delete of %q could not be audited: %v", profile, aerr)
 			}
 		}
-		if errors.Is(err, clone.ErrBranchesMoved) {
-			return web.CameHomeDeleted{Deleted: []string{}, Kept: []web.CameHomeKept{}}, web.ErrCameHomeMoved
+		empty := web.CameHomeDeleted{Deleted: []string{}, Kept: []web.CameHomeKept{}}
+		switch {
+		case errors.Is(err, clone.ErrBranchesMoved):
+			return empty, web.ErrCameHomeMoved
+		case errors.Is(err, clone.ErrDeleteUnconfirmed):
+			log.Printf("came home: delete in %q not confirmed: %v", cl.Of, err)
+			return empty, &web.CameHomeUnavailable{Reason: clone.ErrDeleteUnconfirmed.Error()}
 		}
-		return web.CameHomeDeleted{Deleted: []string{}, Kept: []web.CameHomeKept{}}, err
+		return empty, err
 	}
 	out.Deleted = append(out.Deleted, res.Deleted...)
 	for _, k := range res.Kept {

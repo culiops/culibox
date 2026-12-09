@@ -231,10 +231,11 @@ func (s *Server) handleCameHome(w http.ResponseWriter, r *http.Request, profile,
 }
 
 // The most one delete request may carry: the page lists at most this many merged
-// branches, and the body of that many stays far below cameHomeDeleteBody.
+// branches. The body bound holds 500 entries of the longest name ValidBranch
+// takes (200 bytes) and a 64-digit tip, about 150 KiB, with room to spare.
 const (
 	cameHomeDeleteMax  = 500
-	cameHomeDeleteBody = 128 << 10
+	cameHomeDeleteBody = 256 << 10
 )
 
 // cameHomeTip is a full commit id as git prints it: 40 (sha-1) or 64 (sha-256)
@@ -270,15 +271,27 @@ func (s *Server) handleCameHomeDelete(w http.ResponseWriter, r *http.Request, pr
 		writeErr(w, http.StatusBadRequest, fmt.Sprintf("send 1 to %d branches", cameHomeDeleteMax))
 		return
 	}
+	// A name asked twice with one tip is asked once; with two tips it is refused.
+	var want []CameHomeDelete
+	seen := map[string]string{}
 	for _, b := range req.Branches {
 		if clone.ValidBranch(b.Branch) != nil || !cameHomeTip(b.Tip) {
 			writeErr(w, http.StatusBadRequest, "a branch name or tip is not valid")
 			return
 		}
+		if tip, dup := seen[b.Branch]; dup {
+			if tip != b.Tip {
+				writeErr(w, http.StatusBadRequest, "a branch is listed twice with different tips")
+				return
+			}
+			continue
+		}
+		seen[b.Branch] = b.Tip
+		want = append(want, b)
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), cameHomeListTimeout)
 	defer cancel()
-	res, err := s.CameHome.DeleteBranches(ctx, profile, spawnActor(r), req.Branches)
+	res, err := s.CameHome.DeleteBranches(ctx, profile, spawnActor(r), want)
 	if cameHomeRefused(w, err) {
 		return
 	}

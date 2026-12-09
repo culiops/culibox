@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 )
 
 // KeptBranch is a branch DeleteMergedBoxBranches did not delete, and why.
@@ -21,12 +22,24 @@ type DeleteResult struct {
 // transaction refused and nothing was deleted.
 var ErrBranchesMoved = errors.New("the branches changed while deleting; nothing was deleted")
 
+// ErrDeleteUnconfirmed: the transaction failed and a ref it was to delete is
+// gone, so the repo may be partly changed. The caller must not say nothing was
+// deleted; the repo's box/* branches are the truth.
+var ErrDeleteUnconfirmed = errors.New("the delete did not finish cleanly; check the repo's box/* branches")
+
+// deleteTxTimeout bounds the transaction (and the read after a failure) once
+// the audit rows are written: it runs on a context the request cannot cancel,
+// so a closed browser tab or the request's deadline never kills git mid-commit.
+const deleteTxTimeout = 10 * time.Second
+
 // DeleteMergedBoxBranches deletes the refs/heads/box/<Name> of want that are
 // still at their Tip, checked out in no worktree of of, and an ancestor of
 // baseSha, all in one `update-ref --stdin` transaction: every delete carries
 // its tip as the old value and the base ref must still be at baseSha, so a ref
 // that moved since the checks fails the whole transaction and nothing is
-// deleted. Same-changes branches are not ancestors and so are never deleted.
+// deleted. A ref under box/ that is a symbolic ref is never deleted
+// ("not a plain branch"): update-ref's delete follows it and would remove the
+// branch it points at, so the transaction also runs with --no-deref. Same-changes branches are not ancestors and so are never deleted.
 //
 // before runs once, with the branches about to be deleted, before the
 // transaction; an error from it deletes nothing and is returned as it is (the
@@ -72,11 +85,11 @@ func DeleteMergedBoxBranches(ctx context.Context, g StdinGit, of, base, baseSha 
 	if err != nil {
 		return res, fail(err)
 	}
-	tips, err := boxRefTips(ctx, g, of, "")
+	tips, symrefs, err := boxRefTips(ctx, g, of, "")
 	if err != nil {
 		return res, fail(err)
 	}
-	merged, err := boxRefTips(ctx, g, of, baseSha)
+	merged, _, err := boxRefTips(ctx, g, of, baseSha)
 	if err != nil {
 		return res, fail(err)
 	}
@@ -84,6 +97,8 @@ func DeleteMergedBoxBranches(ctx context.Context, g StdinGit, of, base, baseSha 
 	for _, b := range list {
 		ref := boxRefPrefix + b.Name
 		switch {
+		case symrefs[ref]:
+			res.Kept = append(res.Kept, KeptBranch{b.Name, "not a plain branch"})
 		case tips[ref] != b.Tip:
 			res.Kept = append(res.Kept, KeptBranch{b.Name, "moved"})
 		case checkedOut[ref]:
@@ -110,23 +125,36 @@ func DeleteMergedBoxBranches(ctx context.Context, g StdinGit, of, base, baseSha 
 		fmt.Fprintf(&tx, "delete %s%s %s\n", boxRefPrefix, b.Name, b.Tip)
 	}
 	tx.WriteString("prepare\ncommit\n")
-	_, err = g.RunStdin(ctx, of, CleanEnv(), strings.NewReader(tx.String()), hardened("update-ref", "--stdin")...)
+	// From here on the delete must not be cut short by the caller's context.
+	tctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), deleteTxTimeout)
+	defer cancel()
+	_, err = g.RunStdin(tctx, of, CleanEnv(), strings.NewReader(tx.String()), hardened("update-ref", "--no-deref", "--stdin")...)
 	if err != nil {
-		if ctx.Err() == nil {
-			// A ref that no longer holds what was sent (or a base that moved)
-			// made the transaction refuse: say so, not "git failed".
-			if now, rerr := boxRefTips(ctx, g, of, ""); rerr == nil {
-				for _, b := range del {
-					if now[boxRefPrefix+b.Name] != b.Tip {
-						return DeleteResult{Deleted: []string{}, Kept: res.Kept}, ErrBranchesMoved
-					}
-				}
-				if sha, _, _ := baseTip(ctx, g, of, base); sha != baseSha {
-					return DeleteResult{Deleted: []string{}, Kept: res.Kept}, ErrBranchesMoved
-				}
-			}
+		// Say what the repo now shows, not what git's exit code suggests: a
+		// ref that is gone may have been deleted by this transaction.
+		kept := DeleteResult{Deleted: []string{}, Kept: res.Kept}
+		now, _, rerr := boxRefTips(tctx, g, of, "")
+		if rerr != nil {
+			return kept, fmt.Errorf("%w: %s", ErrDeleteUnconfirmed, sanitizeN(err.Error(), maxLongErr))
 		}
-		return DeleteResult{Deleted: []string{}, Kept: res.Kept}, fail(err)
+		moved := false
+		for _, b := range del {
+			cur, there := now[boxRefPrefix+b.Name]
+			if !there {
+				return kept, fmt.Errorf("%w: %s", ErrDeleteUnconfirmed, sanitizeN(err.Error(), maxLongErr))
+			}
+			moved = moved || cur != b.Tip
+		}
+		// Every ref is still there: nothing was deleted. A ref that no longer
+		// holds what was sent (or a base that moved) made the transaction
+		// refuse: say so, not "git failed".
+		if moved {
+			return kept, ErrBranchesMoved
+		}
+		if sha, _, _ := baseTip(tctx, g, of, base); sha != baseSha {
+			return kept, ErrBranchesMoved
+		}
+		return kept, fmt.Errorf("delete box branches: %s", sanitizeN(err.Error(), maxLongErr))
 	}
 	for _, b := range del {
 		res.Deleted = append(res.Deleted, b.Name)
@@ -136,27 +164,33 @@ func DeleteMergedBoxBranches(ctx context.Context, g StdinGit, of, base, baseSha 
 
 // boxRefTips maps every refs/heads/box/* ref to its commit id; with mergedInto
 // set, only those whose commit is an ancestor of (or is) that commit. mergedInto
-// is a commit id checked by the caller; it is passed as --merged=<id>.
-func boxRefTips(ctx context.Context, g Git, of, mergedInto string) (map[string]string, error) {
-	args := []string{"for-each-ref", "--format=%(refname) %(objectname)"}
+// is a commit id checked by the caller; it is passed as --merged=<id>. symrefs
+// is the set of those refs that are symbolic refs (their id is the target's).
+func boxRefTips(ctx context.Context, g Git, of, mergedInto string) (tips map[string]string, symrefs map[string]bool, err error) {
+	args := []string{"for-each-ref", "--format=%(refname) %(objectname) %(symref)"}
 	if mergedInto != "" {
 		if !shaRE.MatchString(mergedInto) {
-			return nil, fmt.Errorf("for-each-ref: not a commit id")
+			return nil, nil, fmt.Errorf("for-each-ref: not a commit id")
 		}
 		args = append(args, "--merged="+mergedInto)
 	}
 	args = append(args, boxRefPrefix)
 	out, err := g.Run(ctx, of, CleanEnv(), hardened(args...)...)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	m := map[string]string{}
+	tips, symrefs = map[string]string{}, map[string]bool{}
 	for _, l := range strings.Split(string(out), "\n") {
-		if ref, tip, ok := strings.Cut(l, " "); ok && strings.HasPrefix(ref, boxRefPrefix) && shaRE.MatchString(tip) {
-			m[ref] = tip
+		f := strings.SplitN(l, " ", 3)
+		if len(f) < 2 || !strings.HasPrefix(f[0], boxRefPrefix) || !shaRE.MatchString(f[1]) {
+			continue
+		}
+		tips[f[0]] = f[1]
+		if len(f) == 3 && f[2] != "" {
+			symrefs[f[0]] = true
 		}
 	}
-	return m, nil
+	return tips, symrefs, nil
 }
 
 // baseTip is the commit id of refs/heads/<base> ("" when it is gone).

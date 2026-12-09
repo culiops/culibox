@@ -275,7 +275,103 @@ func TestDeleteMergedUsesStdinNotArgv(t *testing.T) {
 		t.Fatal(err)
 	}
 	ur := callsWith(g, "update-ref")
-	if len(ur) != 1 || strings.Join(ur[0].args[len(hardenFlags):], " ") != "update-ref --stdin" {
+	if len(ur) != 1 || strings.Join(ur[0].args[len(hardenFlags):], " ") != "update-ref --no-deref --stdin" {
 		t.Fatalf("update-ref calls = %+v", ur)
+	}
+}
+
+// A box/ ref that is a symbolic ref is kept: update-ref's delete would follow it
+// and remove the branch it points at (measured on git 2.39.5).
+func TestDeleteMergedNeverFollowsASymref(t *testing.T) {
+	for _, target := range []string{"feature", "main"} {
+		g := newRec(t)
+		of := makeOf(t, true)
+		fixtureGit(t, of, "branch", "-M", "main")
+		fixtureGit(t, of, "branch", "feature")
+		fixtureGit(t, of, "branch", "box/m")
+		fixtureGit(t, of, "symbolic-ref", "refs/heads/box/alias", "refs/heads/"+target)
+		mainTip := baseOf(t, of)
+		want := append(wantOf(t, of, "m"), BoxBranch{Name: "alias", Tip: ofRev(t, of, target)})
+		res, err := DeleteMergedBoxBranches(context.Background(), g, of, "main", mainTip, want, func(del []BoxBranch) error {
+			if len(del) != 1 || del[0].Name != "m" {
+				t.Fatalf("before saw %+v", del)
+			}
+			return nil
+		})
+		if err != nil || !slices.Equal(res.Deleted, []string{"m"}) || keptMap(res)["alias"] != "not a plain branch" {
+			t.Fatalf("%s: res=%+v err=%v", target, res, err)
+		}
+		if !refExists(t, of, "refs/heads/"+target) || !refExists(t, of, "refs/heads/box/alias") || refExists(t, of, "refs/heads/box/m") {
+			t.Fatalf("%s: a symref or its target was deleted", target)
+		}
+		// Only the symref is asked for: nothing is deleted at all.
+		res, err = DeleteMergedBoxBranches(context.Background(), g, of, "main", mainTip, want[1:], func([]BoxBranch) error { t.Fatal("before ran"); return nil })
+		if err != nil || len(res.Deleted) != 0 || !refExists(t, of, "refs/heads/"+target) {
+			t.Fatalf("%s: res=%+v err=%v", target, res, err)
+		}
+	}
+}
+
+// Even if a symref got past the list (it moved there after the check), the
+// transaction does not follow it.
+func TestDeleteTransactionUsesNoDeref(t *testing.T) {
+	g := newRec(t)
+	of := makeOf(t, true)
+	fixtureGit(t, of, "branch", "-M", "main")
+	fixtureGit(t, of, "branch", "feature")
+	fixtureGit(t, of, "branch", "box/m")
+	tip := ofRev(t, of, "feature")
+	fixtureGit(t, of, "symbolic-ref", "refs/heads/box/alias", "refs/heads/feature")
+	_, err := g.RunStdin(context.Background(), of, CleanEnv(), strings.NewReader("start\ndelete refs/heads/box/alias "+tip+"\nprepare\ncommit\n"),
+		hardened("update-ref", "--no-deref", "--stdin")...)
+	if !refExists(t, of, "refs/heads/feature") {
+		t.Fatalf("--no-deref still deleted the target (err=%v)", err)
+	}
+}
+
+func TestDeleteMergedFinishesWhenTheRequestIsCancelled(t *testing.T) {
+	g := newRec(t)
+	of := deleteRepo(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	res, err := DeleteMergedBoxBranches(ctx, g, of, "main", baseOf(t, of), wantOf(t, of, "m"), func([]BoxBranch) error { cancel(); return nil })
+	if err != nil || !slices.Equal(res.Deleted, []string{"m"}) || refExists(t, of, "refs/heads/box/m") {
+		t.Fatalf("res=%+v err=%v", res, err)
+	}
+}
+
+// failsAfterTxn runs the transaction for real and then reports a failure, as a
+// git that died after the commit would.
+type failsAfterTxn struct{ *recGit }
+
+func (f failsAfterTxn) RunStdin(ctx context.Context, dir string, env []string, stdin io.Reader, args ...string) ([]byte, error) {
+	out, err := f.recGit.RunStdin(ctx, dir, env, stdin, args...)
+	if err == nil && slices.Contains(args, "update-ref") {
+		return out, errors.New("git update-ref: died after commit")
+	}
+	return out, err
+}
+
+func TestDeleteMergedFailureAfterDeleteIsUnconfirmedNotNothingDeleted(t *testing.T) {
+	of := deleteRepo(t)
+	g := failsAfterTxn{newRec(t)}
+	res, err := DeleteMergedBoxBranches(context.Background(), g, of, "main", baseOf(t, of), wantOf(t, of, "m"), func([]BoxBranch) error { return nil })
+	if !errors.Is(err, ErrDeleteUnconfirmed) || errors.Is(err, ErrBranchesMoved) || len(res.Deleted) != 0 {
+		t.Fatalf("res=%+v err=%v", res, err)
+	}
+}
+
+// failsBeforeTxn fails the transaction without running it.
+type failsBeforeTxn struct{ *recGit }
+
+func (f failsBeforeTxn) RunStdin(context.Context, string, []string, io.Reader, ...string) ([]byte, error) {
+	return nil, errors.New("git update-ref: cannot lock")
+}
+
+func TestDeleteMergedFailureWithRefsIntactIsPlain(t *testing.T) {
+	of := deleteRepo(t)
+	g := failsBeforeTxn{newRec(t)}
+	_, err := DeleteMergedBoxBranches(context.Background(), g, of, "main", baseOf(t, of), wantOf(t, of, "m"), func([]BoxBranch) error { return nil })
+	if err == nil || errors.Is(err, ErrDeleteUnconfirmed) || errors.Is(err, ErrBranchesMoved) || !refExists(t, of, "refs/heads/box/m") {
+		t.Fatalf("err=%v", err)
 	}
 }
