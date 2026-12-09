@@ -125,17 +125,26 @@ func TestOutputReturnsDataBeforeTheError(t *testing.T) {
 }
 
 // openFDs counts this process's open descriptors (Linux /proc, macOS /dev/fd).
+// It lists names only: os.ReadDir also stats entries whose type is unknown, and on
+// darwin CI that failed with "fstatat /dev/fd: bad file descriptor" (some descriptor
+// in the list cannot be statted through /dev/fd). The descriptors that read the
+// directory are counted every time, so two counts compare equal.
 func openFDs(t *testing.T) int {
 	t.Helper()
 	dir := "/proc/self/fd"
 	if _, err := os.Stat(dir); err != nil {
 		dir = "/dev/fd"
 	}
-	ents, err := os.ReadDir(dir)
+	f, err := os.Open(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return len(ents)
+	defer f.Close()
+	names, err := f.Readdirnames(-1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return len(names)
 }
 
 // A child that cannot start leaves nothing behind: the error comes back, no PTY
