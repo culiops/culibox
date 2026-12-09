@@ -8085,19 +8085,28 @@ async function spawnCopyRefusal() {
   return null;
 }
 
+// spawnOpenFolderPicker: the New session folder field, focused with its list open, for "Choose another folder" (#425). The dialog that asked
+// has closed by now, so nothing is open over the field.
+function spawnOpenFolderPicker() {
+  const input = $("spawn-ws-input");
+  if (!input) return;
+  input.focus();
+  if (spawnWsPicker) spawnWsPicker.open();
+}
+
 // spawnNeedsCopy: a git folder reached Start (the cards knew, or the server refused with needs_copy, #371): Start makes, uses or converts
 // the project (#414 spec 7), with no private-copy dialog only when the line under the cards said so before Start (R26: the line on
 // screen is the plan's, tierStartLineShown; the phone draws it under its seg, R28) and no check needs the user. The submit's one way in,
 // for the card path and the needs_copy retry alike. Resolves
 // copyDialogRun's answer ({dir}, {dir, profile} or {dir, profile, rev, created}: the folder the session starts in, and the project
-// when it is not the one in the form), or null (the user backed out, or chose Host: the card then shows Host and Start is theirs to
-// press). The workspace becomes the repo, which is what a copy setup of the project is for.
+// when it is not the one in the form), or null (the user backed out, chose Host: the card then shows Host and Start is theirs to
+// press; or chose a folder: the New session folder is set, or its picker opened, and Start is theirs to press). The workspace becomes the repo, which is what a copy setup of the project is for.
 async function spawnNeedsCopy(refusal) {
   const prof = currentProfile();
   const home = window.HOME_DIR || "";
   // useOk on the phone too (R28): when the dialog asks (no line on screen, or a stale one), a project already copying this repo is a Use
   // button, so a phone Start is never left with only a new project for it.
-  const r = await copyDialogRun(refusal, { profileName: $("agent").value, profile: prof, home, hostOk: tierHostState(prof).ok, useOk: true, shown: tierStartLineShown(),
+  const r = await copyDialogRun(refusal, { profileName: $("agent").value, profile: prof, home, hostOk: tierHostState(prof).ok, useOk: true, folderOk: true, shown: tierStartLineShown(),
     // The box VM line's "Share this folder…": the form is kept and New session closes, as the start refusal's button does (#387, #424).
     beforeShare: () => { spawnShareDraftSave(); closeDialog("spawn-modal"); } });
   if (!r) return null;
@@ -8111,6 +8120,17 @@ async function spawnNeedsCopy(refusal) {
       onSpawnCwdChanged();
     }
     syncSpawnPreview();
+    return null;
+  }
+  // The dialog closed first, then this runs: the folder the way a pick sets it (the picker re-reads its check), and the user presses Start.
+  if (r.folder) {
+    setSpawnCwd(r.folder, "");
+    onSpawnCwdChanged();
+    syncSpawnPreview();
+    return null;
+  }
+  if (r.choose) {
+    spawnOpenFolderPicker();
     return null;
   }
   if (r.host) {

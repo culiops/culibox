@@ -225,3 +225,13 @@ test("the dropped guard's End this box's sessions… button keeps the kit's heig
   assert.strictEqual(declared(phone, ":root", "--h-sm"), "var(--tap)", "phone.css sets the kit's small control height to the tap floor");
   assert.notStrictEqual(declared(phone, sel, "display"), "none", "the phone shows it too");
 });
+
+test("the private-copy dialog's step buttons beat the kit's .btn, wrap their long path and keep the kit's height (#425)", () => {
+  const app = stripComments(read("app.css"));
+  const sel = "#ask-modal .cd-step .btn";
+  assert.ok(ruleBodies(app, sel).length > 0);
+  assert.ok(heavier(specificity(sel), [0, 1, 0]));
+  assert.strictEqual(declared(app, sel, "white-space"), "normal");
+  assert.strictEqual(declared(app, sel, "overflow-wrap"), "anywhere");
+  for (const prop of ["height", "min-height", "max-height"]) assert.strictEqual(declared(app, sel, prop), null, prop + " is the kit's (the phone's tap floor)");
+});

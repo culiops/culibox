@@ -306,6 +306,10 @@
     /* #425: the control after a refused start's line. Heavier than the kit's .btn (0,1,0), which app.css loads before; the label may wrap. */
     #spawn-err .spawn-next { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px; }
     #spawn-err .spawn-next .btn { white-space: normal; text-align: left; justify-content: flex-start; max-width: 100%; text-decoration: none; }
+    /* #425: the private-copy dialog's way forward (Use the main repo <path>, Choose another folder). Heavier than the kit's .btn (0,1,0), which
+       app.css loads before; the path may be long, so the label wraps. No height: the kit's (the phone's tap floor) stays. */
+    #ask-modal .cd-step { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+    #ask-modal .cd-step .btn { white-space: normal; text-align: left; justify-content: flex-start; max-width: 100%; overflow-wrap: anywhere; }
     /* The End sessions confirm's list: names as text, wrapped, scrolling when long. */
     #ask-modal .spawn-end-list { margin: 8px 0 0; padding: 0 0 0 20px; max-height: 40vh; overflow-y: auto; overflow-wrap: anywhere; font-size: 13px; }
     .spawn-ns-line { color: var(--danger); font-size: 12px; overflow-wrap: anywhere; min-width: 0; }
