@@ -104,14 +104,13 @@ function acctWinText(label, win, nowSec) {
 // quota is per account or per model bucket is not known, and the snapshot's top
 // level is only whichever session wrote last, so two sessions on one token made
 // the meters flip. Each window therefore shows the HIGHEST used_percentage among
-// the top level and every limits.by_model bucket whose window has not reset yet,
-// with that reading's own resets_at. Within one window usage only rises, so per
-// account the highest is the freshest, and per model it is the most constraining
-// limit: it never understates. updated_at is the oldest reading shown. A window
-// no reading of which is live is returned as the top level has it (or the
-// freshest bucket's), so meterModel renders it as reset.
+// the current readings (acctCurrentReadings) of the top level and every
+// limits.by_model bucket whose window has not reset yet, with that reading's own
+// resets_at: per model it is the most constraining limit. updated_at is the
+// oldest reading shown. A window no reading of which is live is returned as the
+// top level has it (or the freshest bucket's), so meterModel renders it as reset.
 //
-// The readings the daemon remembered (limits.seen, one per window and resets_at)
+// The readings the daemon remembered (limits.seen, one per bucket and resets_at)
 // join the candidates: a host file written by sessions on different models only
 // ever holds the last writer's numbers, and by_model is absent from it.
 function acctBestLimits(limits, nowSec) {
@@ -121,13 +120,13 @@ function acctBestLimits(limits, nowSec) {
   if (!byModel && !seen) return limits;
   const pick = (key) => {
     const cands = [];
-    const add = (w, at) => {
-      if (w && typeof w.used_percentage === "number") cands.push({ w, at: Number(at) || 0 });
+    const add = (w, at, bucket) => {
+      if (w && typeof w.used_percentage === "number") cands.push({ w, at: Number(at) || 0, bucket: typeof bucket === "string" ? bucket : "" });
     };
-    add(limits[key], limits.updated_at);
-    for (const b of Object.values(byModel || {})) if (b && typeof b === "object") add(b[key], b.updated_at);
-    for (const r of Array.isArray(seen && seen[key]) ? seen[key] : []) if (r && typeof r === "object") add(r, r.updated_at);
-    const live = cands.filter((c) => !(c.w.resets_at > 0 && c.w.resets_at <= nowSec));
+    add(limits[key], limits.updated_at, limits.model_family);
+    for (const [name, b] of Object.entries(byModel || {})) if (b && typeof b === "object") add(b[key], b.updated_at, name);
+    for (const r of Array.isArray(seen && seen[key]) ? seen[key] : []) if (r && typeof r === "object") add(r, r.updated_at, r.bucket);
+    const live = acctCurrentReadings(cands.filter((c) => !(c.w.resets_at > 0 && c.w.resets_at <= nowSec)), key);
     if (live.length) return live.reduce((m, c) => (c.w.used_percentage > m.w.used_percentage || (c.w.used_percentage === m.w.used_percentage && c.at > m.at) ? c : m));
     if (limits[key]) return cands.find((c) => c.w === limits[key]) || null;
     return cands.length ? cands.reduce((m, c) => (c.at > m.at ? c : m)) : null;
@@ -142,6 +141,35 @@ function acctBestLimits(limits, nowSec) {
   }
   out.updated_at = ats.length ? Math.min(...ats) : limits.updated_at; // the oldest shown
   return out;
+}
+
+// acctCurrentReadings: of the live readings ({w, at, bucket}) of one window (key
+// "five_hour" or "seven_day"), those a usage reset has not outdated (#417). The
+// daemon's remember and predates (ratelimits.go) apply the same rules to
+// limits.seen and list the known limits. A bucket is a model family: a by_model
+// name, or the top level's model_family ("" when the writer named none). Usage
+// does not only rise within a window: a reset either zeroes the counters and
+// keeps resets_at, or starts a new window with a later resets_at. So per bucket
+// and resets_at only the newest reading counts (the higher of two equally new
+// ones); readings of different buckets are different quotas even with one
+// resets_at (#78). And a reading taken before a newer reading's window began
+// (its resets_at minus the window length) is dropped, judged against the same
+// set. resets_at is a whole hour and may be rounded down, so within one bucket
+// the start is an hour later: for a named bucket on both windows, for unnamed
+// readings on the weekly window only (founder 2026-12-09). Across buckets, and
+// for unnamed five-hour readings, it is exact, or another bucket's reading from
+// the first hour of a window would flip in and out with each write.
+function acctCurrentReadings(cands, key) {
+  const spanSec = key === "five_hour" ? 5 * 3600 : 7 * 86400;
+  const byKey = new Map();
+  for (const c of cands) {
+    const k = c.bucket + "\u0000" + c.w.resets_at;
+    const cur = byKey.get(k);
+    if (!cur || c.at > cur.at || (c.at === cur.at && c.w.used_percentage > cur.w.used_percentage)) byKey.set(k, c);
+  }
+  const kept = [...byKey.values()];
+  const slack = (a, b) => (a.bucket === b.bucket && (a.bucket !== "" || key === "seven_day") ? 3600 : 0);
+  return kept.filter((a) => !kept.some((b) => b.at > a.at && a.at < b.w.resets_at - spanSec + slack(a, b)));
 }
 
 // acctChoices: the names an account <select> offers, default first. `keep` is

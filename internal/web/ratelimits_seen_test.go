@@ -59,7 +59,9 @@ func TestReadRateLimits_remembersBothModelsReadings(t *testing.T) {
 	}
 }
 
-func TestReadRateLimits_seenKeepsTheHighestPerReset(t *testing.T) {
+// A lower, newer reading of the same window (same resets_at) means the usage was
+// reset with the window kept (#417): the newest reading is the one remembered.
+func TestReadRateLimits_seenKeepsTheNewestPerReset(t *testing.T) {
 	now := time.Unix(1_800_000_000, 0)
 	weekA := now.Add(5 * 24 * time.Hour).Unix()
 	fiveR := now.Add(2 * time.Hour).Unix()
@@ -68,8 +70,8 @@ func TestReadRateLimits_seenKeepsTheHighestPerReset(t *testing.T) {
 	readRateLimitsAt(f, now)
 	writeRL(t, f, now.Unix()+5, 9, fiveR, 70, weekA) // lower reading of the same window
 	rl, _ := readRateLimitsAt(f, now)
-	if got := seenWeek(rl)[weekA]; got != 77 {
-		t.Fatalf("remembered %v for the window, want the highest (77)", got)
+	if got := seenWeek(rl)[weekA]; got != 70 {
+		t.Fatalf("remembered %v for the window, want the newest (70)", got)
 	}
 }
 
@@ -95,7 +97,7 @@ func TestReadRateLimits_seenIsCappedPerWindow(t *testing.T) {
 	f := filepath.Join(t.TempDir(), "rl.json")
 	var last RateLimits
 	for i := 1; i <= rateLimitsSeenMax+3; i++ {
-		writeRL(t, f, now.Unix()+int64(i), 1, fiveR, float64(i), now.Add(time.Duration(i)*24*time.Hour).Unix())
+		writeRL(t, f, now.Unix()+int64(i), 1, fiveR, float64(i), now.Add(time.Duration(i)*12*time.Hour).Unix())
 		last, _ = readRateLimitsAt(f, now)
 	}
 	got := seenWeek(last)
@@ -104,7 +106,7 @@ func TestReadRateLimits_seenIsCappedPerWindow(t *testing.T) {
 	}
 	// The oldest resets_at are evicted: the newest windows are kept.
 	for i := 4; i <= rateLimitsSeenMax+3; i++ {
-		if _, have := got[now.Add(time.Duration(i)*24*time.Hour).Unix()]; !have {
+		if _, have := got[now.Add(time.Duration(i)*12*time.Hour).Unix()]; !have {
 			t.Fatalf("window %d was evicted, the oldest should go first: %v", i, got)
 		}
 	}

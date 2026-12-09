@@ -2,7 +2,6 @@ package web
 
 import (
 	"encoding/json"
-	"math"
 	"os"
 	"path/filepath"
 	"sort"
@@ -28,16 +27,34 @@ type RateLimits struct {
 	UpdatedAt int64            `json:"updated_at,omitempty"`
 	FiveHour  *RateLimitWindow `json:"five_hour,omitempty"`
 	SevenDay  *RateLimitWindow `json:"seven_day,omitempty"`
+	// ModelFamily is the model family of the session whose reading the top level
+	// is (agent-box's own statusLine script writes it; other writers do not), so
+	// the top level counts as that family's bucket (see remember).
+	ModelFamily lenientString `json:"model_family,omitempty"`
 	// ByModel is the latest reading per model family, written by agent-box's own
 	// statusLine script (which also records model and model_family for diagnosis;
 	// nothing here reads those). The quota may be per model bucket, so the client
 	// treats every bucket as one more reading and shows the highest live one.
 	ByModel map[string]BucketLimits `json:"by_model,omitempty"`
 	// Seen is filled by the daemon, never read from a file: the readings it has
-	// seen for each window that has not reset yet, one per resets_at (the highest
-	// percentage), so the client can show the highest of them even when the file
-	// only ever holds the last writer's numbers.
+	// seen for each window that has not reset yet, one per bucket and resets_at
+	// (the newest), so the client can show the highest of them even when the file
+	// only ever holds the last writer's numbers (see remember for what is dropped).
 	Seen *SeenLimits `json:"seen,omitempty"`
+}
+
+// lenientString is a JSON string field that any other JSON value leaves empty,
+// so an odd value in a field nothing depends on never makes the whole snapshot
+// unreadable (model_family was ignored before #417).
+type lenientString string
+
+func (s *lenientString) UnmarshalJSON(b []byte) error {
+	var v string
+	if json.Unmarshal(b, &v) != nil {
+		v = ""
+	}
+	*s = lenientString(v)
+	return nil
 }
 
 // SeenReading is one remembered reading of a window.
@@ -45,6 +62,9 @@ type SeenReading struct {
 	UsedPercentage float64 `json:"used_percentage"`
 	ResetsAt       int64   `json:"resets_at"`
 	UpdatedAt      int64   `json:"updated_at,omitempty"`
+	// Bucket is the model family the reading belongs to: its by_model name, or
+	// the top level's model_family; "" when the writer named none.
+	Bucket string `json:"bucket,omitempty"`
 }
 
 // SeenLimits holds the remembered readings of each window.
@@ -63,7 +83,7 @@ type BucketLimits struct {
 const (
 	rateLimitsCacheMax   = 64 // sources remembered (see rlLastGood)
 	rateLimitsMaxBuckets = 8  // by_model entries kept per snapshot
-	rateLimitsSeenMax    = 4  // remembered readings per window (one per resets_at)
+	rateLimitsSeenMax    = 8  // remembered readings per window (one per bucket and resets_at)
 )
 
 // rlEntry is what is remembered about one snapshot source: a file path (its last
@@ -72,16 +92,26 @@ const (
 type rlEntry struct {
 	last    RateLimits
 	hasLast bool
-	seen    [2]map[int64]SeenReading // five_hour, seven_day: by resets_at
-	acct    string                   // the account this source belongs to ("" = none)
-	box     bool                     // a box's snapshot: evicted before the rest
-	used    uint64                   // rlLastGood.tick when last used (LRU)
+	seen    [2]map[seenKey]SeenReading // five_hour, seven_day
+	acct    string                     // the account this source belongs to ("" = none)
+	box     bool                       // a box's snapshot: evicted before the rest
+	used    uint64                     // rlLastGood.tick when last used (LRU)
+}
+
+// seenKey is one remembered reading's slot: a bucket's window period.
+type seenKey struct {
+	bucket string
+	reset  int64
 }
 
 // windowSpan is how far from now each window's reset can plausibly be: five_hour,
 // seven_day. The windows are 5h and 7d long; five_hour gets an hour more in case
 // Claude rounds the window start up, so a legitimate reading is not dropped.
 var windowSpan = [2]time.Duration{5*time.Hour + time.Hour, 7 * 24 * time.Hour}
+
+// windowLen is each window's length, without windowSpan's slack: five_hour,
+// seven_day. resets_at minus it is when that reading's window began.
+var windowLen = [2]time.Duration{5 * time.Hour, 7 * 24 * time.Hour}
 
 // rateLimitsClock is the clock of the quota code; tests replace it.
 var rateLimitsClock = time.Now
@@ -106,8 +136,8 @@ func rlAcctKey(name string) string { return "acct\x00" + name }
 // on the OLD token (host or boxed) that renders again, which writes old-token
 // readings stamped after the cutoff; buckets copied forward in a reused box; and a
 // token change the daemon never sees (agent-box store set, a /login, an external
-// secret_sources rotation). The remembered maximum then holds the old number until
-// the old sessions stop and that window resets (a restart clears the in-memory part).
+// secret_sources rotation). The old token's readings then show until the old
+// sessions stop and that window resets (a restart clears the in-memory part).
 var rlLastGood = struct {
 	mu   sync.Mutex
 	m    map[string]*rlEntry
@@ -220,53 +250,118 @@ func (s *Server) storeValueChanged(id string) {
 	}
 }
 
-// remember records every live reading of rl: its top-level windows and each
-// bucket's. Per window and resets_at only the highest percentage is kept (within
-// one window usage only rises, so the highest is never an overstatement). Readings
-// whose window has reset, or whose reset time is further away than the window is
-// long, are dropped, and at most rateLimitsSeenMax remain per window: the oldest
-// resets_at are evicted first.
+// remember records every live reading of rl: its top-level windows (in the
+// top level's model_family bucket) and each by_model bucket's. Usage does not
+// only rise within a window: a usage reset either zeroes the counters and keeps
+// resets_at, or starts a new window with a later resets_at, and keeping the
+// highest reading showed the pre-reset number until its old reset time (#417).
+// So per bucket and resets_at only the newest reading is kept (the higher of two
+// equally new ones), and prune drops a reading taken before a newer reading's
+// window began (predates). Readings of different buckets are different quotas,
+// even with one resets_at, and the client shows the highest (#78).
+//
+// Known limits (#417): a reset that keeps resets_at is seen only in the buckets
+// that report after it, so another bucket's pre-reset reading stays until that
+// bucket reports or its window ends; a writer that names no bucket (the host's
+// own statusLine script) cannot tell two models' readings of one resets_at
+// apart, so the newest of them wins, and its five-hour readings get no rounding
+// slack (predates), so if a five-hour resets_at is rounded down, a reset in the
+// same clock hour as the last pre-reset reading can leave that reading until the
+// old five-hour window ends; a session that re-renders its statusLine without an
+// API call re-stamps its old numbers as new (#105); a reading with no
+// updated_at counts as the oldest; a boxed agent can write a reading that looks
+// like a fresh reset and so lower its own account's meter, and a box clock
+// running behind (a colima VM after sleep) makes its readings look older. All of
+// these change the number on the meter only, never what Claude allows.
+//
+// Readings whose window has reset, or whose reset time is further away than the
+// window is long, are dropped, and at most rateLimitsSeenMax remain per window:
+// the oldest resets_at are evicted first.
 func (e *rlEntry) remember(rl RateLimits, now time.Time) {
 	cut := rlLastGood.cut[e.acct] // 0 for the default account and for no change
-	add := func(i int, w *RateLimitWindow, updated int64) {
+	add := func(i int, w *RateLimitWindow, updated int64, bucket string) {
 		w = cleanWindow(w, now, windowSpan[i])
 		if w == nil || (cut > 0 && updated <= cut) {
 			return
 		}
 		if e.seen[i] == nil {
-			e.seen[i] = map[int64]SeenReading{}
+			e.seen[i] = map[seenKey]SeenReading{}
 		}
-		cur, have := e.seen[i][w.ResetsAt]
-		if !have || w.UsedPercentage > cur.UsedPercentage || (w.UsedPercentage == cur.UsedPercentage && updated > cur.UpdatedAt) {
-			e.seen[i][w.ResetsAt] = SeenReading{UsedPercentage: w.UsedPercentage, ResetsAt: w.ResetsAt, UpdatedAt: updated}
+		k := seenKey{bucket, w.ResetsAt}
+		cur, have := e.seen[i][k]
+		if !have || updated > cur.UpdatedAt || (updated == cur.UpdatedAt && w.UsedPercentage > cur.UsedPercentage) {
+			e.seen[i][k] = SeenReading{UsedPercentage: w.UsedPercentage, ResetsAt: w.ResetsAt, UpdatedAt: updated, Bucket: bucket}
 		}
 	}
-	add(0, rl.FiveHour, rl.UpdatedAt)
-	add(1, rl.SevenDay, rl.UpdatedAt)
-	for _, b := range rl.ByModel {
-		add(0, b.FiveHour, b.UpdatedAt)
-		add(1, b.SevenDay, b.UpdatedAt)
+	add(0, rl.FiveHour, rl.UpdatedAt, string(rl.ModelFamily))
+	add(1, rl.SevenDay, rl.UpdatedAt, string(rl.ModelFamily))
+	for name, b := range rl.ByModel {
+		add(0, b.FiveHour, b.UpdatedAt, name)
+		add(1, b.SevenDay, b.UpdatedAt, name)
 	}
 	for i := range e.seen {
 		e.prune(i, now)
 	}
 }
 
-// prune drops the readings of window i that have reset, then the oldest resets_at
-// beyond rateLimitsSeenMax.
+// prune drops the readings of window i that have reset, then those taken before a
+// newer reading's window began (judged against the same set, so the result does
+// not depend on map order), then the oldest resets_at beyond rateLimitsSeenMax
+// (among equal resets_at the oldest reading, then the smaller bucket name).
 func (e *rlEntry) prune(i int, now time.Time) {
-	for r := range e.seen[i] {
-		if r <= now.Unix() {
-			delete(e.seen[i], r)
+	for k := range e.seen[i] {
+		if k.reset <= now.Unix() {
+			delete(e.seen[i], k)
 		}
+	}
+	var old []seenKey
+	for k, a := range e.seen[i] {
+		for _, b := range e.seen[i] {
+			if predates(a, b, i) {
+				old = append(old, k)
+				break
+			}
+		}
+	}
+	for _, k := range old {
+		delete(e.seen[i], k)
 	}
 	for len(e.seen[i]) > rateLimitsSeenMax {
-		oldest := int64(math.MaxInt64)
-		for r := range e.seen[i] {
-			oldest = min(oldest, r)
+		var victim seenKey
+		found := false
+		for k, r := range e.seen[i] {
+			v := e.seen[i][victim]
+			if !found || k.reset < victim.reset || (k.reset == victim.reset &&
+				(r.UpdatedAt < v.UpdatedAt || (r.UpdatedAt == v.UpdatedAt && k.bucket < victim.bucket))) {
+				victim, found = k, true
+			}
 		}
-		delete(e.seen[i], oldest)
+		delete(e.seen[i], victim)
 	}
+}
+
+// predates reports whether reading a was taken before the window of the newer
+// reading b began (b's resets_at minus window i's length), so it cannot describe
+// that window: a reset started a new one (#417). Claude's weekly resets_at are
+// whole hours (the five-hour ones measured at :20) and may be rounded down, so
+// the reading taken earlier in the reset's own hour would be after the computed
+// start: within one bucket an hour of slack drops it too. That holds for a named
+// bucket on both windows, and for unnamed readings (the host's own statusLine
+// file) on the weekly window only (founder 2026-12-09): one file fed by two
+// models whose weeks begin at different times then drops the other model's
+// reading from the first hour of the newer reading's week, until it writes again
+// after that hour.
+// Across buckets, and for unnamed five-hour readings, there is no slack: another
+// bucket's reading from the first hour of b's window would be dropped, come back
+// with its next write and be dropped again by b's (#78's flip). A reading taken
+// in the hours between two buckets' window starts is dropped the same way as a
+// pre-reset one, until its bucket reports again.
+func predates(a, b SeenReading, i int) bool {
+	start := b.ResetsAt - int64(windowLen[i]/time.Second)
+	if a.Bucket == b.Bucket && (a.Bucket != "" || i == 1) {
+		start += int64(time.Hour / time.Second)
+	}
+	return b.UpdatedAt > a.UpdatedAt && a.UpdatedAt < start
 }
 
 // seenLimits returns the readings still live at now, oldest resets_at first; nil
@@ -278,7 +373,12 @@ func (e *rlEntry) seenLimits(now time.Time) *SeenLimits {
 		for _, r := range e.seen[i] {
 			*dst = append(*dst, r)
 		}
-		sort.Slice(*dst, func(a, b int) bool { return (*dst)[a].ResetsAt < (*dst)[b].ResetsAt })
+		sort.Slice(*dst, func(a, b int) bool {
+			if (*dst)[a].ResetsAt != (*dst)[b].ResetsAt {
+				return (*dst)[a].ResetsAt < (*dst)[b].ResetsAt
+			}
+			return (*dst)[a].Bucket < (*dst)[b].Bucket
+		})
 	}
 	if len(out.FiveHour) == 0 && len(out.SevenDay) == 0 {
 		return nil
@@ -365,8 +465,7 @@ func readSnapshot(path, acct string, remember bool, now time.Time) (RateLimits, 
 		ok = false
 	}
 	if ok {
-		rl.Seen = nil // daemon-filled only: never trust one from the file
-		rl.ByModel = sanitizeBuckets(rl.ByModel, now)
+		rl, ok = boundHost(rl, now)
 	}
 	rlLastGood.mu.Lock()
 	defer rlLastGood.mu.Unlock()
@@ -549,10 +648,32 @@ func pickDefaultBox(files []session.BoxFile, rls []RateLimits, now time.Time) in
 	return best
 }
 
+// boundHost applies to a host file the two checks that matter once the newest
+// reading of a window wins (#417): a snapshot stamped more than
+// rateLimitsFutureSlack ahead of now is refused (ok=false), since it would
+// outrank every real reading until then, and a top-level window that resets
+// further away than the window is long (plus that slack) is dropped, since the
+// client would date its window's start after every real reading. The rest stays
+// as written; the buckets are sanitized like a box's.
+func boundHost(rl RateLimits, now time.Time) (RateLimits, bool) {
+	if rl.UpdatedAt > now.Add(rateLimitsFutureSlack).Unix() {
+		return RateLimits{}, false
+	}
+	for i, w := range []**RateLimitWindow{&rl.FiveHour, &rl.SevenDay} {
+		if *w != nil && (*w).ResetsAt > now.Add(windowSpan[i]+rateLimitsFutureSlack).Unix() {
+			*w = nil
+		}
+	}
+	rl.Seen = nil // daemon-filled only: never trust one from the file
+	rl.ModelFamily = lenientString(clip(string(rl.ModelFamily), 40))
+	rl.ByModel = sanitizeBuckets(rl.ByModel, now)
+	return rl, true
+}
+
 // sanitizeRateLimits validates a snapshot a boxed session wrote (untrusted).
 // ok=false when updated_at is more than rateLimitsFutureSlack ahead of now, or
 // when no window survives. used_percentage is clamped to [0,100]; a window whose
-// resets_at is not a plausible unix time (>= 1e9 and <= now+400d) is dropped.
+// resets_at is not plausible (cleanWindow) is dropped.
 func sanitizeRateLimits(rl RateLimits, now time.Time) (RateLimits, bool) {
 	if rl.UpdatedAt > now.Add(rateLimitsFutureSlack).Unix() {
 		return RateLimits{}, false
@@ -560,7 +681,8 @@ func sanitizeRateLimits(rl RateLimits, now time.Time) (RateLimits, bool) {
 	if rl.UpdatedAt < 0 {
 		rl.UpdatedAt = 0
 	}
-	rl.Seen = nil // daemon-filled only (rememberBoxReadings)
+	rl.Seen = nil // daemon-filled only (remember)
+	rl.ModelFamily = lenientString(clip(string(rl.ModelFamily), 40))
 	rl.FiveHour, rl.SevenDay = cleanWindow(rl.FiveHour, now, windowSpan[0]), cleanWindow(rl.SevenDay, now, windowSpan[1])
 	rl.ByModel = sanitizeBuckets(rl.ByModel, now)
 	if !rl.hasWindows() {

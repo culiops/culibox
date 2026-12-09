@@ -14,14 +14,18 @@ const NOW = 1_000_000;
 const DAY = 86400;
 const win = (pct, resets) => ({ used_percentage: pct, resets_at: resets });
 const seen = (pct, resets, at) => ({ used_percentage: pct, resets_at: resets, updated_at: at });
+// The opus week resets 4d18h out, so it began 6h before the two-day-old reading
+// below (the haiku-like one) was taken (#78 measured two weeks 6h apart): that
+// reading stays current.
+const OPUS_WEEK = NOW + 5 * DAY - 6 * 3600;
 
 // The reviewer's case: a fresh opus reading (9% five-hour, 76% week) and a haiku
 // weekly reading of 94% that is two days old but still inside its window.
 const lim = {
   updated_at: NOW - 60,
   five_hour: win(9, NOW + 3600),
-  seven_day: win(76, NOW + 5 * DAY),
-  seen: { seven_day: [seen(94, NOW + 3 * DAY, NOW - 2 * DAY), seen(76, NOW + 5 * DAY, NOW - 60)] },
+  seven_day: win(76, OPUS_WEEK),
+  seen: { seven_day: [seen(94, NOW + 3 * DAY, NOW - 2 * DAY), seen(76, OPUS_WEEK, NOW - 60)] },
 };
 
 test("acctBestLimits carries each window's own updated_at", () => {
@@ -52,7 +56,7 @@ test("acctOptionLabel (spawn picker) puts the age on the window that is old", ()
 
 test("acctOptionLabel gives each stale window its own age when they differ", () => {
   const l = {
-    updated_at: NOW - 6 * 3600, five_hour: win(9, NOW + 3600), seven_day: win(76, NOW + 5 * DAY),
+    updated_at: NOW - 6 * 3600, five_hour: win(9, NOW + 3600), seven_day: win(76, OPUS_WEEK),
     seen: { seven_day: [seen(94, NOW + 3 * DAY, NOW - 2 * DAY)] },
   };
   assert.equal(acctOptionLabel("work", l, NOW), "work · 5h 9% (6h old) · wk 94% (48h old)");
@@ -120,4 +124,29 @@ test("renderRateLimitsInto does not mark a window past its reset as stale", () =
   assert.equal(five.classList.contains("unk"), true);
   assert.equal(five.classList.contains("stale"), false);
   assert.equal(five.children.length, 4);
+});
+
+// #417: after a usage reset the weekly row kept the pre-reset 95% and that
+// reading's own "12h old". The post-reset reading shows instead, with its age.
+test("after a reset the weekly row shows the new reading with its own age, for either kind of reset", () => {
+  // The reset ten minutes after the last pre-reset reading gets a whole-hour
+  // resets_at: its hour rounded down + 7d.
+  const pre = NOW - 12 * 3600, reset = pre + 600;
+  const newR = reset - (reset % 3600) + 7 * DAY;
+  const five = win(1, NOW + 4 * 3600 + 44 * 60);
+  const newWindow = {
+    updated_at: NOW - 60, five_hour: five, seven_day: win(1, newR),
+    seen: { seven_day: [seen(95, NOW + 44 * 3600, pre), seen(1, newR, NOW - 60)] },
+  };
+  const sameReset = {
+    updated_at: NOW - 60, five_hour: five, seven_day: win(1, NOW + 44 * 3600),
+    seen: { seven_day: [seen(95, NOW + 44 * 3600, NOW - 12 * 3600)] },
+  };
+  for (const l of [newWindow, sameReset]) {
+    assert.equal(acctOptionLabel("default", l, NOW), "default · 5h 1% · wk 1%");
+    const [fiveRow, week] = render(acctBestLimits(l, NOW));
+    assert.equal(fiveRow.classList.contains("stale"), false);
+    assert.equal(week.classList.contains("stale"), false);
+    assert.equal(week.children.length, 4, "a fresh row has no age span");
+  }
 });
