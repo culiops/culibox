@@ -64,14 +64,15 @@ async function openSafetyHome(state, ctx) {
           openSettings("vmfolders");
           return true;
         }
-        // With a path openVMFoldersAdd opens Settings itself when the panel is hidden, so openSettings is not called here too.
-        // The profile page's unsaved-changes question is answered first (settingsLeave), so the add card is never built under it.
-        if (!shNeed(openVMFoldersAdd)) return false;
-        const panel = document.getElementById("vmfolders");
-        if ((!panel || panel.hidden) && typeof settingsLeave === "function") {
+        // With a path: the profile page's unsaved-changes question first (settingsLeave), so nothing opens under an unanswered one; then
+        // Settings is opened here, always. openVMFoldersAdd only opens it when #vmfolders is hidden, and that panel stays un-hidden
+        // after Settings is closed, so leaving it to openVMFoldersAdd built the card inside a closed dialog.
+        if (!shNeed(openSettings, openVMFoldersAdd)) return false;
+        if (typeof settingsLeave === "function") {
           const leave = settingsLeave("vmfolders");
           if (leave !== true && !(await leave)) return false;
         }
+        openSettings("vmfolders");
         openVMFoldersAdd(ctx.path, ctx.mode || "rw", ctx.from || "");
         return true;
       }

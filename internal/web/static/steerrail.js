@@ -783,7 +783,7 @@ function kvRow(k, v, wrap, chip, title, docs, home) {
   row.append(a, b);
   if (home) {
     // Inside the value, as a block under its words, so the row stays label beside value and the link never takes a line of its own beside the label.
-    const link = typeof safetyHomeLink === "function" ? safetyHomeLink : typeof require === "function" ? require("./safetyhome.js").safetyHomeLink : null;
+    const link = typeof safetyHomeLink === "function" ? safetyHomeLink : typeof module !== "undefined" && module.exports ? require("./safetyhome.js").safetyHomeLink : null;
     if (link) b.appendChild(link(home.label, home.state, home.ctx, { cls: "kv-home", title: home.title || "" }));
   }
   return row;

@@ -68,7 +68,7 @@ const WSP_DEBOUNCE_MS = 120, WSP_FETCH_MS = 4000, WSP_CHECK_MS = 250;
 // it did not load (or a test without it, which has no require either) still gets the plain sentence instead of a throw.
 function wsVMWords(path, state) {
   if (typeof vmNotSharedText === "function") return vmNotSharedText(path, state);
-  if (typeof require === "function") return require("./vmfolders.js").vmNotSharedText(path, state);
+  if (typeof exports === "object" && exports !== null) return require("./vmfolders.js").vmNotSharedText(path, state);
   return String(path == null ? "" : path) + " is not shared with the box VM";
 }
 

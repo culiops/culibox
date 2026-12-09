@@ -118,23 +118,36 @@ test("vmfolder is off without vm folders", async () => {
   assert.deepStrictEqual(off.log.calls, []);
   const on = page();
   assert.strictEqual(await on.ctx.openSafetyHome("vmfolder", { path: "/x", from: "spawn" }), true);
-  assert.deepStrictEqual(on.log.calls, [["openVMFoldersAdd", "/x", "rw", "spawn"]], "with a path openVMFoldersAdd opens the page itself: no second openSettings");
+  assert.deepStrictEqual(on.log.calls, [["openSettings", "vmfolders"], ["openVMFoldersAdd", "/x", "rw", "spawn"]], "Settings is opened here, then the add card");
 });
 
-test("vmfolder with a path waits for the unsaved-changes answer before the add card is built", async () => {
-  let answer;
-  const pg = page({ settingsLeave: () => new Promise((r) => { answer = r; }) });
-  pg.byId.vmfolders = Object.assign(new Node("div", pg.doc), { hidden: true });
-  const done = pg.ctx.openSafetyHome("vmfolder", { path: "/x", from: "spawn" });
-  await new Promise((r) => setImmediate(r));
-  assert.deepStrictEqual(pg.log.calls, [], "the card is not built while the question is open");
-  answer(true);
-  assert.strictEqual(await done, true);
-  assert.deepStrictEqual(pg.log.calls, [["openVMFoldersAdd", "/x", "rw", "spawn"]]);
-  const keep = page({ settingsLeave: async () => false });
-  keep.byId.vmfolders = Object.assign(new Node("div", keep.doc), { hidden: true });
-  assert.strictEqual(await keep.ctx.openSafetyHome("vmfolder", { path: "/x" }), false);
-  assert.deepStrictEqual(keep.log.calls, [], "keep editing: nothing opens");
+// The reviewer's probe: #vmfolders is only ever hidden by selectSettingsTab and stays un-hidden after Settings is closed, so
+// openVMFoldersAdd (which opens Settings only for a hidden panel) would build the card inside a closed dialog. Settings is opened here.
+test("vmfolder with a path always opens Settings first, even when #vmfolders is still un-hidden from an earlier visit", async () => {
+  for (const hidden of [false, true]) {
+    const pg = page();
+    pg.byId.vmfolders = Object.assign(new Node("div", pg.doc), { hidden });
+    assert.strictEqual(await pg.ctx.openSafetyHome("vmfolder", { path: "/x", from: "spawn" }), true, "hidden=" + hidden);
+    assert.deepStrictEqual(pg.log.calls, [["openSettings", "vmfolders"], ["openVMFoldersAdd", "/x", "rw", "spawn"]], "hidden=" + hidden);
+  }
+});
+
+test("vmfolder with a path waits for the unsaved-changes answer (Discard opens, Keep editing opens nothing), panel un-hidden or not", async () => {
+  for (const hidden of [false, true]) {
+    let answer;
+    const pg = page({ settingsLeave: () => new Promise((r) => { answer = r; }) });
+    pg.byId.vmfolders = Object.assign(new Node("div", pg.doc), { hidden });
+    const done = pg.ctx.openSafetyHome("vmfolder", { path: "/x", from: "spawn" });
+    await new Promise((r) => setImmediate(r));
+    assert.deepStrictEqual(pg.log.calls, [], "nothing opens while the question is open (hidden=" + hidden + ")");
+    answer(true);
+    assert.strictEqual(await done, true);
+    assert.deepStrictEqual(pg.log.calls, [["openSettings", "vmfolders"], ["openVMFoldersAdd", "/x", "rw", "spawn"]]);
+    const keep = page({ settingsLeave: async () => false });
+    keep.byId.vmfolders = Object.assign(new Node("div", keep.doc), { hidden });
+    assert.strictEqual(await keep.ctx.openSafetyHome("vmfolder", { path: "/x" }), false);
+    assert.deepStrictEqual(keep.log.calls, [], "keep editing: nothing opens");
+  }
 });
 
 test("vmfolder without a path only opens the section", async () => {

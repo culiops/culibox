@@ -128,7 +128,7 @@ function notHomeNote(line) {
 // Also the stopped banner's End all (stoppedbanner.js). null when safetyhome.js did not load (no global, and no `require` in a browser):
 // the dialog then has its note and no link, never a throw.
 function notHomeAskLink(label, profile, title) {
-  const mk = typeof safetyHomeLink === "function" ? safetyHomeLink : typeof require === "function" ? require("./safetyhome.js").safetyHomeLink : null;
+  const mk = typeof safetyHomeLink === "function" ? safetyHomeLink : typeof module !== "undefined" && module.exports ? require("./safetyhome.js").safetyHomeLink : null;
   if (!mk) return null;
   return mk(label, "nothome", { profile }, { inAsk: true, title: title || "Close this question and open the project's Branches" });
 }

@@ -617,3 +617,19 @@ test("the End dialogs without safetyhome.js (no global, no require, as in a brow
   assert.match(JSON.stringify(phone.notes), /Not home yet/);
   assert.ok(!("tail" in phone));
 });
+
+test("a page with the editor's AMD require (Monaco loaded) and no module: the link fallbacks do not call require", () => {
+  const vm = require("node:vm");
+  const fs = require("node:fs");
+  const read = (f) => fs.readFileSync(require("node:path").join(__dirname, "..", "static", f), "utf8");
+  let required = 0;
+  const ctx = vm.createContext({ tierLeaves: () => "x", require: () => { required++; throw new Error("AMD require called"); } });
+  for (const f of ["shellnest.js", "stoppedbanner.js", "boximage.js", "copydialog.js"]) new vm.Script(read(f), { filename: f }).runInContext(ctx);
+  assert.strictEqual(ctx.notHomeAskLink("Open Branches", "p"), null);
+  const o = ctx.killDialogDeskOpts("agent-box", "p", [], "~/x", { exited: false, notHome: "1 branch not home", profile: "p" });
+  assert.ok(!("tail" in o));
+  const e = ctx.stoppedEndAllOpts(1, [{ name: "api", line: "1 branch not home", profile: "p1" }]);
+  assert.ok(!("tail" in e));
+  assert.match(ctx.cdVMWords("/a", "not_shared"), /is not shared with the box VM/);
+  assert.strictEqual(required, 0);
+});

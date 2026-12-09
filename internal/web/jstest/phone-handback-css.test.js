@@ -246,4 +246,6 @@ test("the desktop Branches and Flagged rows get the grid's 10px above them when 
   const js = read("profilepage.js");
   assert.match(js, /function pfvDrawBranches[\s\S]*?pfvMk\("div", "pfv-row pfv-home-row"\)/);
   assert.match(js, /function pfvDrawFlagged[\s\S]*?pfvMk\("div", "pfv-row pfv-home-row"\)/);
+  // The Merge row (clone_merge_home on) is the first row there too and sat flush under the red copy-location text.
+  assert.match(js, /function pfvDrawRow[\s\S]*?r\.kind === "Merge" \? " pfv-home-row" : ""/);
 });
