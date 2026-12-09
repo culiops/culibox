@@ -2,7 +2,12 @@ package terminal
 
 import (
 	"context"
+	"fmt"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -194,4 +199,87 @@ func TestAttachHandler_SessionEndIsNotSuperseded(t *testing.T) {
 
 func wsURL(httpURL, path string) string {
 	return "ws" + strings.TrimPrefix(httpURL, "http") + path
+}
+
+// #418: the page sends input in pieces of at most INPUT_CHUNK_BYTES because the
+// server refuses a bigger message than inputReadLimit. Read the page's constant
+// from the file the browser loads, so neither side can move alone.
+func TestInputChunkFitsTheReadLimit(t *testing.T) {
+	src, err := os.ReadFile(filepath.Join("..", "web", "static", "terminal-tab.js"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := regexp.MustCompile(`(?m)^const INPUT_CHUNK_BYTES = (\d+) \* 1024;`).FindSubmatch(src)
+	if m == nil {
+		t.Fatal("terminal-tab.js has no `const INPUT_CHUNK_BYTES = <n> * 1024;`")
+	}
+	kib, _ := strconv.Atoi(string(m[1]))
+	if chunk := kib * 1024; chunk <= 0 || chunk > inputReadLimit/2 {
+		t.Fatalf("INPUT_CHUNK_BYTES %d must be positive and at most half of inputReadLimit %d", chunk, inputReadLimit)
+	}
+}
+
+// quietCatBuilder runs cat with the tty's echo off, so the session's output is
+// exactly what cat read back.
+type quietCatBuilder struct{}
+
+func (quietCatBuilder) Build(launcher.SpawnSpec) ([]string, []string, error) {
+	return []string{"sh", "-c", "stty -echo; echo ready; exec cat"}, nil, nil
+}
+
+// #418: a 100 KiB paste sent the page's way (pieces under the limit) reaches the
+// session whole and in order, and the socket stays open. Lines stay under 4096
+// bytes, the tty's canonical line buffer.
+func TestAttachHandler_ChunkedPasteReachesTheSession(t *testing.T) {
+	m := session.NewManager(quietCatBuilder{}, nil, 1<<16, time.Minute)
+	sess, err := m.Spawn(launcher.SpawnSpec{Agent: "sh"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Kill(sess.ID)
+	ts := httptest.NewServer(NewAttachHandler(m.Get))
+	defer ts.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	ws, _, err := websocket.Dial(ctx, wsURL(ts.URL, "/ws/"+sess.ID), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ws.CloseNow()
+	if _, err := readUntil(ctx, ws, "ready"); err != nil {
+		t.Fatal(err)
+	}
+	var paste strings.Builder
+	for i := 0; paste.Len() < 100*1024; i++ {
+		fmt.Fprintf(&paste, "L%05d dòng có dấu %s\n", i, strings.Repeat("x", 60))
+	}
+	want := paste.String()
+	type result struct {
+		out string
+		err error
+	}
+	got := make(chan result, 1)
+	go func() { // read while writing: cat's output must drain or the PTY stalls
+		// the whole last line (its number is unique), without its newline: the
+		// tty sends that back as \r\n
+		last := want[strings.LastIndex(want[:len(want)-1], "\n")+1 : len(want)-1]
+		s, err := readUntil(ctx, ws, last)
+		got <- result{s, err}
+	}()
+	const chunk = 16 * 1024 // the page's INPUT_CHUNK_BYTES (pinned above)
+	for b := []byte(want); len(b) > 0; {
+		n := min(chunk, len(b))
+		if err := ws.Write(ctx, websocket.MessageBinary, b[:n]); err != nil {
+			t.Fatalf("write: %v", err)
+		}
+		b = b[n:]
+	}
+	r := <-got
+	if r.err != nil {
+		t.Fatalf("the paste's last line never came back (socket: %v)", r.err)
+	}
+	out := strings.ReplaceAll(r.out, "\r\n", "\n")
+	if !strings.Contains(out, want) {
+		t.Fatalf("the session did not get the paste whole and in order: got %d bytes, want %d", len(out), len(want))
+	}
 }
