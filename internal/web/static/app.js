@@ -5808,7 +5808,7 @@ function renderPfNotHome(name) {
     }
     const fix = document.createElement("span");
     fix.className = "pf-nh-fix mut";
-    fix.textContent = notHomeFix(name, nh.base, b, !mobileActive(window.innerWidth));
+    fix.textContent = notHomeFix(name, nh.base, b);
     row.appendChild(fix);
     rows.push(row);
   }

@@ -823,9 +823,9 @@ test("U5: a not-ff row beside plain ones keeps its Copy command, and the one but
   assert.strictEqual(byText(ws, "button", "Copy command").length, 1, "only the override row has a copy button");
 });
 
-test("U5: a branch over the size cap has plain text and neither button nor command", async () => {
+test("U5: a branch over the size cap has plain text, the one Bring work home now its text points at, and no command", async () => {
   const { ws } = await cloneShow({ base: "main", branches: [{ branch: "t", reason: "too-large" }] });
-  assert.strictEqual(byText(ws, "button", BRING).length, 0);
+  assert.strictEqual(byText(ws, "button", BRING).length, 1);
   assert.strictEqual(byText(ws, "button", "Copy command").length, 0);
   assert.deepStrictEqual(texts(ws, "pfv-nh-fix"), ["Over 512 MiB. Make the branch smaller in the box (drop large files from its commits), then Bring work home now."]);
 });

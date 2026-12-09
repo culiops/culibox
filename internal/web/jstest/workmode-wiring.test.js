@@ -323,9 +323,30 @@ for (const [label, phone] of [["phone", true], ["desktop modal", false]]) {
   });
 }
 
-test("renderPfNotHome: no button when no branch is one a plain return can bring (a typed command or nothing), or when there is no branch (#424)", () => {
+// #425: the too-large, checked-out and name texts end "then Bring work home now", so the one button is drawn for them, at both widths.
+for (const [label, phone] of [["phone", true], ["desktop modal", false]]) {
+  test("renderPfNotHome (" + label + "): a list of only too-large, checked-out and name draws the one Bring work home now (#425)", () => {
+    for (const reason of ["too-large", "checked-out", "name"]) {
+      const view = { name: "p", not_home: { at: "2026-12-09T10:00:00Z", branches: [{ branch: "a", reason, detail: "box/a is checked out in /w; not moved" }] } };
+      const calls = [];
+      const g = Object.assign({ profiles: [view], handbackCountText: () => "", openHandback: () => {}, handbackProfileSel: () => ({}), mobileActive: () => phone,
+        cameHomeBringHome: (...a) => calls.push(a) }, wh);
+      const { fn, $ } = harness(["renderPfNotHome"], g);
+      fn.renderPfNotHome("p");
+      const acts = [];
+      const walk = (n) => { if (n && n.children) { if (/\bpf-nh-act\b/.test(n.className || "")) acts.push(n); n.children.forEach(walk); } };
+      walk($("pf-nothome"));
+      assert.strictEqual(acts.length, 1, reason);
+      assert.strictEqual(acts[0].textContent, "Bring work home now");
+      acts[0].onclick();
+      assert.deepStrictEqual(calls, [["p", acts[0]]], reason);
+    }
+  });
+}
+
+test("renderPfNotHome: no button when only a typed command is left, or when there is no branch (#424)", () => {
   const mk = (branches) => ({ name: "p", not_home: { at: "2026-12-09T10:00:00Z", branches, error: branches.length ? undefined : "git said no" } });
-  for (const branches of [[{ branch: "a", reason: "not-ff" }], [{ branch: "a", reason: "too-large" }], []]) {
+  for (const branches of [[{ branch: "a", reason: "not-ff" }], [{ branch: "a", reason: "refused" }], []]) {
     const g = Object.assign({ profiles: [mk(branches)], handbackCountText: () => "", openHandback: () => {}, handbackProfileSel: () => ({}), cameHomeBringHome() {} }, wh);
     const { fn, $ } = harness(["renderPfNotHome"], g);
     fn.renderPfNotHome("p");

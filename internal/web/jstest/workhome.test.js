@@ -595,7 +595,12 @@ test("notHomeBring: one button whenever a plain return can bring any branch, a n
   assert.strictEqual(w.notHomeBring(nh("off", "deferred", "not-ff")), true, "the return only fast-forwards: it cannot overwrite the not-ff branch");
   assert.strictEqual(w.notHomeBring(nh("failed", "refused")), true);
   assert.strictEqual(w.notHomeBring(nh("not-ff")), false, "nothing a button could bring");
-  assert.strictEqual(w.notHomeBring(nh("refused", "too-large", "checked-out", "name")), false);
+  assert.strictEqual(w.notHomeBring(nh("refused")), false);
+  for (const r of ["too-large", "checked-out", "name"]) {
+    assert.strictEqual(w.notHomeBring(nh(r)), true, r + ": its fix text ends with Bring work home now, so the button is there");
+    assert.strictEqual(w.notHomeAction({ branch: "b", reason: r }), "", r + ": no button on its own row");
+  }
+  assert.strictEqual(w.notHomeBring(nh("not-ff", "refused", "checked-out")), true);
   assert.strictEqual(w.notHomeBring([]), false);
   assert.strictEqual(w.notHomeBring(null), false);
 });

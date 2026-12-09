@@ -471,6 +471,7 @@ test("U5: a plain return's branches carry no fix text, a not-ff beside them keep
   assert.ok(!/culibox clone fetch/.test(big.fix), "a fetch fails at the cap too");
   assert.strictEqual(notHomeFix("gitops-clone", "main", { branch: "t", reason: "too-large" }, false), big.fix, "the phone says the same");
   assert.strictEqual(mk([{ branch: "c", reason: "not-ff" }]).notHome.bring, false, "nothing a button could bring");
+  for (const reason of ["too-large", "checked-out", "name"]) assert.strictEqual(mk([{ branch: "c", reason }]).notHome.bring, true, reason + ": its fix text points at Bring work home now");
 });
 
 test("private copy workspace lists not-home branches with today's reason text", () => {
@@ -503,7 +504,7 @@ test("private copy workspace lists not-home branches with today's reason text", 
   assert.strictEqual(b.scope, "box/bump-ingress-chart is checked out in your repo, so it did not move");
   assert.strictEqual(b.fix, "Switch your repo to another branch, then Bring work home now.", "this detail does not name a worktree path, so it falls back");
   assert.strictEqual(b.sub, "checked out at /home/you/work/k8s-gitops", "the server's detail rides along as today's form shows it");
-  assert.deepStrictEqual(ws.notHome, { label: notHomeLabel(notHome), title: notHomeTitle(notHome), name: "gitops-clone", bring: false });
+  assert.deepStrictEqual(ws.notHome, { label: notHomeLabel(notHome), title: notHomeTitle(notHome), name: "gitops-clone", bring: true });
   assert.deepStrictEqual([a.act, b.act], ["command", ""], "not-ff keeps a typed command; a branch checked out has no action");
   assert.strictEqual(a.cmd, "culibox clone fetch -base master gitops-clone fix-drift");
   assert.strictEqual(b.cmd, "");

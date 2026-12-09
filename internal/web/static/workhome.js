@@ -119,11 +119,17 @@ function notHomeCommand(profile, base, nh) {
   }
 }
 
-// notHomeBring: whether the profile page draws one "Bring work home now" for these not-home branches: some
-// branch is one a plain return can bring. The button's return only fast-forwards (the server never overwrites a
-// host box/<branch>), so a not-ff branch beside it stays not home and keeps its typed command.
+// notHomeBring: whether the page draws one "Bring work home now" for these not-home branches: some branch is
+// one a plain return can bring, or one whose fix text ends "then Bring work home now" (too-large, checked-out,
+// name: after the person acts a plain fast-forward return is the next step, and the server decides again, so the
+// same reason comes back if nothing changed). The button's return only fast-forwards (the server never overwrites
+// a host box/<branch>), so a not-ff branch beside it stays not home and keeps its typed command. Those three have
+// no button of their own row (notHomeAction ""): the one button is the page's.
 function notHomeBring(branches) {
-  return (Array.isArray(branches) ? branches : []).some((b) => notHomeAction(b) === "bringhome");
+  return (Array.isArray(branches) ? branches : []).some((b) => {
+    const r = b && b.reason;
+    return notHomeAction(b) === "bringhome" || r === "too-large" || r === "checked-out" || r === "name";
+  });
 }
 
 // notHomeNotFF: the branches of session s's private copy whose box/<branch> the host has moved on (reason not-ff),
@@ -193,7 +199,7 @@ function checkedOutPath(detail) {
 // shown only when the base is not main (an empty base means main). The too-large, checked-out and name texts
 // are what the person does: neither Bring work home now nor a fetch can move such a branch, and CuliBox does
 // not switch a branch in your repo (that is your work tree). The detail's path is plain text for the caller.
-function notHomeFix(profile, base, nh, desktop) {
+function notHomeFix(profile, base, nh) {
   const branch = (nh && nh.branch) || "";
   const pull = "`" + notHomeFetch(profile, base, branch, "") + "`";
   switch (nh && nh.reason) {
