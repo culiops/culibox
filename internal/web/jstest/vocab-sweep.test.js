@@ -140,6 +140,7 @@ const ALLOW = [
   ["credentials.js", "Not an SSO profile", WHY_AWS],
   ["credentials.js", "SSO profile incomplete", WHY_AWS],
   ["credentials.js", "Profile not found", WHY_AWS],
+  ["credentials.js", "the identity of AWS profile ", WHY_AWS],
   ["credentials.js", "source_profile in config.json", WHY_AWS],
   ["credentials.js", "Change profile", WHY_AWS],
   ["credentials.js", "This profile can't list roles", WHY_AWS],

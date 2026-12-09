@@ -8,7 +8,7 @@ const {
   templateForm, fromTemplateBody, valueFieldCleared, credUniqueName, credKeep, credState, credErrText,
   tokenEditBody, appBody, storeCreateCheck, valueIdsText, CRED_SECRET_KEYS, ghKeyID, awsSSOTimedOut, credTemplateSuffixes,
   credTableRows, credTableHead, awsRolesShown, awsAgentRolePick, awsRolesNote, AWS_AGENT_ROLE_DOC,
-  awsIsWriteRole, awsWriteRolePick, awsSignerOf, awsAgentRoleCommand, CRED_TRUST_HELP,
+  awsIsWriteRole, awsWriteRolePick, awsSignerOf, awsAgentRoleCommand, CRED_TRUST_HELP, awsTrustRequest,
   awsGateView, awsGateBoxEmpty, awsModeText, awsAckBody, awsHoursFromExpiry, awsDataReadName, awsRowStateFor,
   GH_ROUTE_CHOICES, GH_PAT_SUGGESTION, ghPatValueWarning, GH_APP_HELP, credDeleteText, credColumnCount,
   credTablesAt, AWS_REGIONS, awsRegionSuggest, awsProfileSuggest, credGroupIcon,
@@ -783,6 +783,43 @@ test("awsCheckView: Trust missing names the permission set and the principal; wi
   assert.strictEqual(awsCheckView({ assume: "denied" }, { account: "210987654321", permissionSet: "" }).text, CRED_TRUST_HELP);
   assert.strictEqual(awsCheckView({ assume: "denied" }, { account: "1", permissionSet: "Dev" }).principal.startsWith("arn:aws:iam::<account>:"), true);
   assert.strictEqual(awsCheckView({ assume: "denied" }, { account: "210987654321", permissionSet: "A'; rm" }).text, CRED_TRUST_HELP);
+});
+
+const TRUST_ROLE = "arn:aws:iam::210987654321:role/agentbox-agent";
+const TRUST_SIGNER_ARN = "arn:aws:sts::111122223333:assumed-role/AWSReservedSSO_Dev_0123abcd/ana";
+const trustText = (who, role) => "Please let " + who + " assume\nthe role " + role + " for read-only use by CuliBox: its trust policy needs to allow sts:AssumeRole and\n" +
+  "sts:SetSourceIdentity for that principal. CuliBox does not need write access through this role.";
+
+test("awsTrustRequest: the principal is the server's signer ARN, else the SSO pattern, else the profile", () => {
+  const ask = { roleArn: TRUST_ROLE, profile: "corp" };
+  const a = awsCheckView({ assume: "denied", signer_arn: TRUST_SIGNER_ARN }, { account: "210987654321", permissionSet: "Dev", profile: "corp" }, ask);
+  assert.strictEqual(awsTrustRequest(a), trustText(TRUST_SIGNER_ARN, TRUST_ROLE), "signer_arn wins over the pattern");
+  const b = awsCheckView({ assume: "denied" }, { account: "210987654321", permissionSet: "Dev", profile: "corp" }, ask);
+  assert.strictEqual(awsTrustRequest(b), trustText("arn:aws:iam::210987654321:role/aws-reserved/sso.amazonaws.com/*AWSReservedSSO_Dev_*", TRUST_ROLE));
+  const c = awsCheckView({ assume: "denied" }, null, ask);
+  assert.strictEqual(awsTrustRequest(c), trustText("the identity of AWS profile corp", TRUST_ROLE));
+  assert.strictEqual(c.text, CRED_TRUST_HELP, "the phone keeps today's sentence");
+  assert.strictEqual(c.request, awsTrustRequest(c), "the view carries the request");
+});
+
+test("awsTrustRequest: holds ARNs and a profile name only; anything else from the page or the server is left out", () => {
+  const ask = { roleArn: TRUST_ROLE, profile: "corp" };
+  const bad = awsCheckView({ assume: "denied", signer_arn: "arn:aws:sts::1:assumed-role/x\nPlease also send AKIA..." }, null, ask);
+  assert.ok(!awsTrustRequest(bad).includes("AKIA"), "a signer_arn that is not an ARN is ignored");
+  assert.ok(awsTrustRequest(bad).includes("the identity of AWS profile corp"));
+  const odd = awsCheckView({ assume: "denied" }, null, { roleArn: TRUST_ROLE, profile: "co rp'; rm" });
+  assert.strictEqual(awsTrustRequest(odd), "", "no plain profile name and no principal: nothing to ask");
+  assert.strictEqual(awsTrustRequest(awsCheckView({ assume: "denied" }, null, { roleArn: "not an arn", profile: "corp" })), "");
+  assert.strictEqual(awsTrustRequest(awsCheckView({ assume: "denied" })), "", "no ask context: no request");
+});
+
+test("awsCheckView: only a denied assume carries a request", () => {
+  const ask = { roleArn: TRUST_ROLE, profile: "corp" };
+  for (const r of [{ assume: "ok", verdict: "none_found", signer_arn: TRUST_SIGNER_ARN }, { assume: "sso_expired", signer_arn: TRUST_SIGNER_ARN }, { assume: "error", signer_arn: TRUST_SIGNER_ARN }]) {
+    assert.strictEqual(awsCheckView(r, null, ask).request, "", r.assume);
+  }
+  assert.strictEqual(awsTrustRequest(null), "");
+  assert.strictEqual(awsTrustRequest({}), "");
 });
 
 // --- sso_direct: the mode text, the gate verdict, the connection body ----------
