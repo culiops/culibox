@@ -44,8 +44,11 @@ var errOnBaseTooLarge = errors.New("diff stream over the limit")
 // never share a patch id; a driver from the repo's config is never run). -U3 and
 // --submodule=short pin what the repo's own config (diff.context, diff.submodule)
 // could change: with diff.context=0 or diff.submodule=log two different changes
-// got the same verbatim id.
-var logPatchArgs = []string{"log", "-p", "--binary", "--no-renames", "--no-merges", "--no-ext-diff", "--no-textconv", "--no-color", "-U3", "--submodule=short", "--format=commit %H"}
+// got the same verbatim id. --ignore-submodules=none: a .gitmodules "ignore = all"
+// (even an untracked one) hid a new gitlink from the diff, so a branch that
+// changed one read as the same changes. --no-show-signature: a repo's
+// log.showSignature=true with its gpg.program must not run.
+var logPatchArgs = []string{"log", "-p", "--binary", "--no-renames", "--no-merges", "--no-ext-diff", "--no-textconv", "--no-color", "-U3", "--submodule=short", "--ignore-submodules=none", "--no-show-signature", "--format=commit %H"}
 
 // BranchOnBase judges whether every commit of tip (a branch tip not merged into
 // base) already has a patch on base that is byte-for-byte the same, ignoring
@@ -239,7 +242,7 @@ func branchPaths(ctx context.Context, g StreamGit, of, rng string, max int) (pat
 		paths = append(paths, p)
 		return nil
 	}}
-	err = g.Stream(ctx, of, noReplaceEnv(), nil, w, hardened("log", "--no-merges", "--no-renames", "--name-only", "-z", "--format=", "--end-of-options", rng)...)
+	err = g.Stream(ctx, of, noReplaceEnv(), nil, w, hardened("log", "--no-merges", "--no-renames", "--no-show-signature", "--ignore-submodules=none", "--name-only", "-z", "--format=", "--end-of-options", rng)...)
 	if err == nil {
 		err = w.flush()
 	}
