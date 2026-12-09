@@ -27,10 +27,11 @@ test("reach row: desktop says start, the phone (no flag) keeps spawn", () => {
   assert.strictEqual(reachModel({ profile: sre, tier: "box", meta, creds: locked, desktop: true }).store.v, "credential store locked — unlock before starting");
 });
 
-test("work-home fix: desktop says start, the phone keeps spawn", () => {
-  const nh = { reason: "checked-out", branch: "feat" };
-  assert.strictEqual(notHomeFix("p", "main", nh, true), "switch your repo off box/feat; it comes home at the next exit or start");
-  assert.strictEqual(notHomeFix("p", "main", nh), "switch your repo off box/feat; it comes home at the next exit or spawn");
+test("work-home fix: the checked-out text is the same at both widths (#425)", () => {
+  const nh = { reason: "checked-out", branch: "feat", detail: "box/feat is checked out in /w/k; not moved" };
+  const want = "Switch the worktree at /w/k to another branch, then Bring work home now.";
+  assert.strictEqual(notHomeFix("p", "main", nh, true), want);
+  assert.strictEqual(notHomeFix("p", "main", nh), want);
 });
 
 test("read-only gate tooltip: desktop says at start, the phone keeps at spawn", () => {

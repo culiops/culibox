@@ -827,7 +827,7 @@ test("U5: a branch over the size cap has plain text and neither button nor comma
   const { ws } = await cloneShow({ base: "main", branches: [{ branch: "t", reason: "too-large" }] });
   assert.strictEqual(byText(ws, "button", BRING).length, 0);
   assert.strictEqual(byText(ws, "button", "Copy command").length, 0);
-  assert.deepStrictEqual(texts(ws, "pfv-nh-fix"), ["Too large to bring home (over 512 MiB). Make the branch smaller in the box, then try again."]);
+  assert.deepStrictEqual(texts(ws, "pfv-nh-fix"), ["Over 512 MiB. Make the branch smaller in the box (drop large files from its commits), then Bring work home now."]);
 });
 
 test("U5: an override that is the only thing not home keeps its command with Copy, and no button", async () => {

@@ -182,18 +182,31 @@ function notHomeOverwriteAsk(branches) {
   };
 }
 
-// notHomeFix: the action for nh's reason. Commands are backticked; -base is
-// shown only when the base is not main (an empty base means main).
+// checkedOutPath: the worktree path in a checked-out entry's detail, "box/<b> is checked out in <path>; not
+// moved" (internal/clone refuseCheckedOut); "" when the detail is not that shape.
+function checkedOutPath(detail) {
+  const m = typeof detail === "string" ? /^box\/\S* is checked out in (.+); not moved$/.exec(detail) : null;
+  return m ? m[1] : "";
+}
+
+// notHomeFix: the action for nh's reason, the same at every width. Commands are backticked; -base is
+// shown only when the base is not main (an empty base means main). The too-large, checked-out and name texts
+// are what the person does: neither Bring work home now nor a fetch can move such a branch, and CuliBox does
+// not switch a branch in your repo (that is your work tree). The detail's path is plain text for the caller.
 function notHomeFix(profile, base, nh, desktop) {
   const branch = (nh && nh.branch) || "";
   const pull = "`" + notHomeFetch(profile, base, branch, "") + "`";
   switch (nh && nh.reason) {
     case "off": return pull;
     case "not-ff": return pull + " overwrites box/" + branch;
-    case "checked-out": return "switch your repo off box/" + branch + "; it comes home at the next exit or " + (desktop ? "start" : "spawn");
+    case "too-large": return "Over 512 MiB. Make the branch smaller in the box (drop large files from its commits), then Bring work home now.";
+    case "checked-out": {
+      const path = checkedOutPath(nh.detail);
+      return (path ? "Switch the worktree at " + path : "Switch your repo") + " to another branch, then Bring work home now.";
+    }
     case "refused":
       return "rebase it in the box onto origin/" + (base || "main") + "; or, after checking it, `" + notHomeCommand(profile, base, nh) + "`";
-    case "name": return "rename the branch in the box";
+    case "name": return "Rename the branch in the box: letters, digits and . _ / -, starting with a letter or digit.";
     default: return 'use "Bring work home now", or ' + pull;
   }
 }
