@@ -404,6 +404,102 @@ func TestForceRedrawALaterRedrawOwnsTheRestore(t *testing.T) {
 	}
 }
 
+// #416: a viewer whose size settled asks for one repaint. Redraw is the same
+// narrower hold as ForceRedraw, and the repaint it causes is not agent work: the
+// session must stay "waiting" so the ask strip that caused the resize stays up.
+func TestRedrawNudgesAndMutesActivity(t *testing.T) {
+	holdFor(t, 300*time.Millisecond)
+	s := startProc(t, 1<<12, "sleep", "5")
+	_ = s.Resize(30, 100)
+	s.mu.Lock()
+	s.activityMutedUntil = time.Time{}
+	s.mu.Unlock()
+	if !s.Redraw() {
+		t.Fatal("Redraw with no hold pending did not nudge")
+	}
+	if ws, _ := pty.GetsizeFull(s.ptmx); ws.Rows != 30 || ws.Cols != 99 {
+		t.Fatalf("right after Redraw: %dx%d, want 30x99 held", ws.Rows, ws.Cols)
+	}
+	s.mu.Lock()
+	muted := s.activityMutedUntil.After(time.Now())
+	s.mu.Unlock()
+	if !muted {
+		t.Fatal("the repaint Redraw causes would count as agent activity")
+	}
+	if !waitSize(s, 30, 100, 2*time.Second) {
+		t.Fatal("Redraw did not restore the size")
+	}
+}
+
+// A redraw while a hold is pending does not start a second hold (a client that
+// sends redraw in a loop keeps one hold and one timer per session), but the size
+// may have changed inside the hold: the agent gets one more hold, at the latest
+// size, when the pending one ends. Several requests in one hold make one more.
+func TestRedrawDuringAHoldHoldsOnceMoreAfterIt(t *testing.T) {
+	holdFor(t, 250*time.Millisecond)
+	s := startProc(t, 1<<12, "sleep", "5")
+	_ = s.Resize(30, 100)
+	s.ForceRedraw() // the attach nudge
+	_ = s.Resize(25, 100)
+	for i := 0; i < 3; i++ {
+		if s.Redraw() {
+			t.Fatal("a Redraw inside the hold started a second hold")
+		}
+	}
+	if !waitSize(s, 25, 99, 2*time.Second) {
+		t.Fatal("no second hold at the latest size after the first ended")
+	}
+	if !waitSize(s, 25, 100, 2*time.Second) {
+		t.Fatal("the second hold did not restore")
+	}
+	time.Sleep(2 * redrawGap)
+	if n := redraws(s); n != 2 {
+		t.Fatalf("%d holds, want 2: the attach nudge and one more", n)
+	}
+	if !s.Redraw() {
+		t.Fatal("a Redraw after the holds ended was refused")
+	}
+}
+
+// redraws counts the holds a session has started.
+func redraws(s *Session) uint64 {
+	s.sizeMu.Lock()
+	defer s.sizeMu.Unlock()
+	return s.redrawSeq
+}
+
+// A hold that starts after a Redraw was refused (a new socket's attach nudge)
+// starts at the latest size, so it answers that request: no hold follows it.
+func TestANewHoldAnswersARefusedRedraw(t *testing.T) {
+	holdFor(t, 200*time.Millisecond)
+	s := startProc(t, 1<<12, "sleep", "5")
+	_ = s.Resize(30, 100)
+	s.ForceRedraw()
+	_ = s.Resize(25, 100)
+	if s.Redraw() {
+		t.Fatal("a Redraw inside the hold started a second hold")
+	}
+	s.ForceRedraw() // a reconnect's first resize, inside the hold
+	if !waitSize(s, 25, 100, 2*time.Second) {
+		t.Fatal("not restored")
+	}
+	time.Sleep(2 * redrawGap)
+	if n := redraws(s); n != 2 {
+		t.Fatalf("%d holds, want 2: the refused Redraw was already answered by the second", n)
+	}
+}
+
+func TestRedrawWithoutAPTYOrSizeDoesNothing(t *testing.T) {
+	if (&Session{}).Redraw() {
+		t.Fatal("a restored session with no PTY nudged")
+	}
+	s := startProc(t, 1<<12, "sleep", "5")
+	_ = s.Resize(10, 1)
+	if s.Redraw() {
+		t.Fatal("a one-column PTY has no narrower size to hold")
+	}
+}
+
 // The restore fires on a timer, so it can run after the session closed its
 // PTY: it must not panic or resize the PTY that took the freed fd number. This
 // pins the after-Close outcome only; the race between reading the fd and a

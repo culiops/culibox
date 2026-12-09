@@ -1202,9 +1202,13 @@ type Session struct {
 
 	// sizeMu orders every PTY size change (Resize, ForceRedraw and its restore)
 	// with the size it records; taken before mu, never inside it. redrawSeq
-	// (guarded by sizeMu) names the latest ForceRedraw, the only one that restores.
-	sizeMu    sync.Mutex
-	redrawSeq uint64
+	// (guarded by sizeMu) names the latest ForceRedraw, the only one that restores;
+	// redrawHeld (guarded by sizeMu) is true from a nudge until its restore;
+	// redrawAgain (guarded by sizeMu) is a Redraw that came during that hold.
+	sizeMu      sync.Mutex
+	redrawSeq   uint64
+	redrawHeld  bool
+	redrawAgain bool
 
 	mu   sync.Mutex
 	cond *sync.Cond
@@ -1624,15 +1628,46 @@ func (s *Session) ForceRedraw() {
 	}
 	s.sizeMu.Lock()
 	defer s.sizeMu.Unlock()
+	s.redrawLocked()
+}
+
+// Redraw is a viewer's request for one repaint once its size has settled (#416):
+// the ask strip takes rows from the pane while the agent waits, and a TUI that
+// does not repaint for the smaller grid leaves its bottom rows out of view until
+// it next prints. It is ForceRedraw's hold. While a hold is pending it does not
+// start another (a client that sends redraw in a loop keeps one hold and one
+// timer per session): it asks for one more hold when the pending one ends,
+// because the size may have changed inside it (a first resize, a second one and
+// a redraw arriving together after a stalled link), and an agent that read only
+// the final size saw a rows-only change. Reports whether it nudged now.
+func (s *Session) Redraw() bool {
+	if s.ptmx == nil {
+		return false
+	}
+	s.sizeMu.Lock()
+	defer s.sizeMu.Unlock()
+	if s.redrawHeld {
+		s.redrawAgain = true
+		return false
+	}
+	return s.redrawLocked()
+}
+
+// redrawLocked holds the PTY one column narrower for redrawGap, then restores
+// the size recorded when the timer fires. The caller holds sizeMu. Reports
+// whether it nudged (a PTY under 2 columns has no narrower size).
+func (s *Session) redrawLocked() bool {
 	s.mu.Lock()
 	r, c := s.rows, s.cols
 	s.muteActivity(time.Now())
 	s.mu.Unlock()
 	if c < 2 {
-		return
+		return false
 	}
 	s.redrawSeq++
 	seq := s.redrawSeq
+	s.redrawHeld = true
+	s.redrawAgain = false // this hold starts at the latest size: it answers any request so far
 	_ = setPTYSize(s.ptmx, r, c-1)
 	time.AfterFunc(redrawGap, func() {
 		s.sizeMu.Lock()
@@ -1640,11 +1675,19 @@ func (s *Session) ForceRedraw() {
 		if s.redrawSeq != seq {
 			return
 		}
+		if s.redrawAgain { // a Redraw came during the hold: hold once more at the latest size
+			s.redrawAgain = false
+			if s.redrawLocked() {
+				return
+			}
+		}
+		s.redrawHeld = false
 		s.mu.Lock()
 		r, c := s.rows, s.cols
 		s.mu.Unlock()
 		_ = setPTYSize(s.ptmx, r, c)
 	})
+	return true
 }
 
 // setPTYSize sets the PTY size through the file's own reference. pty.Setsize
