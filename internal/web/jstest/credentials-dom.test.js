@@ -3166,6 +3166,19 @@ test("#425 Trust missing: both widths get Copy request for the admin, with the r
   }
 });
 
+test("#425 Trust missing: a copy that fails says Could not copy on the button", async () => {
+  const w = await findRolesPage(true);
+  w.p.box.copyText = (_t, done) => done(false);
+  w.row.assume = "denied";
+  vmEval(w.p, "awsPaintRes(awsFlow.rows[0])");
+  const btn = () => w.opts.host.querySelectorAll("button").find((b) => b.textContent === "Copy request for the admin" || b.textContent === "Could not copy" || b.textContent === "Request copied");
+  btn().onclick();
+  assert.strictEqual(btn().textContent, "Could not copy");
+  w.p.box.copyText = (_t, done) => done(true);
+  btn().onclick();
+  assert.strictEqual(btn().textContent, "Request copied");
+});
+
 test("#425 Trust missing: the check answer's signer_arn reaches the row; other verdicts draw no request button", async () => {
   const w = await findRolesPage(true);
   w.p.box.reply = (path) => (path === "/api/credentials/aws/check" ? { assume: "denied", reason: "assume_denied", signer_arn: "arn:aws:sts::210987654321:assumed-role/X/ana" } : {});

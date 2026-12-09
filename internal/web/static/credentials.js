@@ -869,7 +869,7 @@ const AWS_ROLE_ARN_RE = /^arn:aws[a-z-]*:iam::[0-9]{12}:role\/[A-Za-z0-9+=,.@_\/
 
 // awsSignerPrincipal: the signer ARN the server read, as a principal a trust policy can name. An IAM user or role is
 // used as it is. An SSO session (assumed-role/AWSReservedSSO_<permission set>_<hash>/<session>) becomes the permission-set
-// pattern, in the signer's account, with the page's permission set when it has one, else the one in the role name; the
+// pattern, in the signer's account, with the permission set in the role name (the page's only when the name has no hash); the
 // session name never travels. Any other assumed role is named as a role plus its IAM ARN and the session. "" for
 // anything else (root, a federated user, a malformed ARN), so the page's own pattern or the profile applies.
 function awsSignerPrincipal(arn, permissionSet) {
@@ -878,9 +878,11 @@ function awsSignerPrincipal(arn, permissionSet) {
   const m = /^arn:(aws[a-z-]*):sts::([0-9]{12}):assumed-role\/([A-Za-z0-9+=,.@_-]{1,64})\/([A-Za-z0-9+=,.@_-]{2,64})$/.exec(a);
   if (!m) return "";
   const [, part, acct, role] = m;
-  const sso = /^AWSReservedSSO_(.+?)(?:_[0-9a-f]{16})?$/.exec(role);
+  const sso = /^AWSReservedSSO_(.+?)(_[0-9a-f]{16})?$/.exec(role);
   if (sso) {
-    const ps = AWS_PERMSET_RE.test(permissionSet || "") ? permissionSet : sso[1];
+    // The signer ARN is what the credentials really are: its permission set wins when the hash proves the name's shape;
+    // without the hash the page's permission set is the better reading.
+    const ps = sso[2] || !AWS_PERMSET_RE.test(permissionSet || "") ? sso[1] : permissionSet;
     if (AWS_PERMSET_RE.test(ps)) return "arn:" + part + ":iam::" + acct + ":role/aws-reserved/sso.amazonaws.com/*AWSReservedSSO_" + ps + "_*";
   }
   return "the role " + role + " in account " + acct + " (its IAM ARN is arn:" + part + ":iam::" + acct + ":role/" + role + ", plus its path if it has one; this session was " + a + ")";
@@ -891,7 +893,8 @@ function awsSignerPrincipal(arn, permissionSet) {
 // the view lacks the role or any of those, so no button is drawn. It holds ARNs and a profile name, never a secret.
 function awsTrustRequest(view) {
   const v = view || {};
-  const who = awsSignerPrincipal(v.signerArn, v.permissionSet) || v.principal || (v.profile ? "the identity of AWS profile " + v.profile : "");
+  const filled = v.principal && !v.principal.includes("<account>"); // a pattern with its account unknown is not a request to send
+  const who = awsSignerPrincipal(v.signerArn, v.permissionSet) || (filled ? v.principal : "") || (v.profile ? "the identity of AWS profile " + v.profile : "");
   if (!who || !v.roleArn) return "";
   return "Please let " + who + " assume\nthe role " + v.roleArn + " for read-only use by CuliBox: its trust policy needs to allow sts:AssumeRole and\n" +
     "sts:SetSourceIdentity for that principal. CuliBox does not need write access through this role.";

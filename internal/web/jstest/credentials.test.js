@@ -808,9 +808,11 @@ test("awsSignerPrincipal: an IAM user or role ARN is used as it is", () => {
   assert.strictEqual(awsSignerPrincipal("arn:aws:iam::111122223333:role/ci/runner", "Dev"), "arn:aws:iam::111122223333:role/ci/runner");
 });
 
-test("awsSignerPrincipal: an SSO session becomes the permission-set pattern, the page's permission set first, else the one in the role name", () => {
+test("awsSignerPrincipal: an SSO session becomes the permission-set pattern, the signer's own permission set first", () => {
   const ssoSession = "arn:aws:sts::111122223333:assumed-role/AWSReservedSSO_Dev_0123456789abcdef/ana@example.com";
-  assert.strictEqual(awsSignerPrincipal(ssoSession, "Ops"), "arn:aws:iam::111122223333:role/aws-reserved/sso.amazonaws.com/*AWSReservedSSO_Ops_*");
+  assert.strictEqual(awsSignerPrincipal(ssoSession, "Ops"), "arn:aws:iam::111122223333:role/aws-reserved/sso.amazonaws.com/*AWSReservedSSO_Dev_*", "the signer's own permission set wins over the page's");
+  assert.strictEqual(awsSignerPrincipal("arn:aws:sts::111122223333:assumed-role/AWSReservedSSO_Dev/ana", "Ops"), "arn:aws:iam::111122223333:role/aws-reserved/sso.amazonaws.com/*AWSReservedSSO_Ops_*", "no hash: the page's");
+  assert.strictEqual(awsSignerPrincipal("arn:aws:sts::111122223333:assumed-role/AWSReservedSSO_Dev/ana", ""), "arn:aws:iam::111122223333:role/aws-reserved/sso.amazonaws.com/*AWSReservedSSO_Dev_*");
   assert.strictEqual(awsSignerPrincipal(ssoSession, ""), "arn:aws:iam::111122223333:role/aws-reserved/sso.amazonaws.com/*AWSReservedSSO_Dev_*");
   assert.strictEqual(awsSignerPrincipal("arn:aws:sts::111122223333:assumed-role/AWSReservedSSO_Power_User_0123456789abcdef/xy", ""),
     "arn:aws:iam::111122223333:role/aws-reserved/sso.amazonaws.com/*AWSReservedSSO_Power_User_*", "a permission-set name with an underscore keeps it");
@@ -820,6 +822,27 @@ test("awsSignerPrincipal: an SSO session becomes the permission-set pattern, the
 test("awsSignerPrincipal: any other assumed role names the role and account, its IAM ARN and the session", () => {
   const s = "arn:aws:sts::111122223333:assumed-role/deploy/ci-42";
   assert.strictEqual(awsSignerPrincipal(s, "Dev"), "the role deploy in account 111122223333 (its IAM ARN is arn:aws:iam::111122223333:role/deploy, plus its path if it has one; this session was " + s + ")");
+});
+
+test("awsSignerPrincipal: a parsed permission set longer than 32 characters reads as an ordinary assumed role", () => {
+  // An IAM role name is at most 64 characters, so with the 16-hex hash a permission set never passes 32; without the hash it can.
+  const long = "A".repeat(33);
+  const s = "arn:aws:sts::111122223333:assumed-role/AWSReservedSSO_" + long + "/ana";
+  const out = awsSignerPrincipal(s, "");
+  assert.ok(out.startsWith("the role AWSReservedSSO_" + long + " in account 111122223333 (its IAM ARN is "), out);
+  assert.ok(!out.includes("aws-reserved/sso.amazonaws.com"));
+  assert.strictEqual(awsSignerPrincipal("arn:aws:sts::111122223333:assumed-role/AWSReservedSSO_" + "A".repeat(33) + "_0123456789abcdef/ana", ""), "", "a role name past 64 characters is no ARN");
+});
+
+test("awsTrustRequest: a pattern whose account is unknown never reaches the request; the profile line stands in", () => {
+  const ask = { roleArn: TRUST_ROLE, profile: "corp" };
+  for (const account of ["", "1", undefined]) {
+    const v = awsCheckView({ assume: "denied" }, { account, permissionSet: "Dev" }, ask);
+    assert.ok(v.principal.includes("<account>"), "the screen still shows its placeholder pattern");
+    assert.strictEqual(awsTrustRequest(v), trustText("the identity of AWS profile corp", TRUST_ROLE), String(account));
+    assert.ok(!awsTrustRequest(v).includes("<"));
+  }
+  assert.strictEqual(awsTrustRequest(awsCheckView({ assume: "denied" }, { account: "", permissionSet: "Dev" }, { roleArn: TRUST_ROLE, profile: "" })), "", "no profile either: no request");
 });
 
 test("awsSignerPrincipal: anything else gives nothing, so today's fallbacks apply", () => {
