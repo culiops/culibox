@@ -11,6 +11,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"maps"
 	"os"
@@ -1195,6 +1196,9 @@ type Session struct {
 
 	cmd  *exec.Cmd
 	ptmx *os.File
+	// out is where pump reads the child's output: ptmx itself, or for an
+	// ephemeral session a reader started before its child (ptyOutput, #415).
+	out io.Reader
 
 	// trim removes abduco's attach preamble; nil for an ephemeral session,
 	// which has no abduco in front of it. Only pump touches it.
@@ -1291,9 +1295,14 @@ type subscription struct {
 }
 
 func newSession(id, agent, name, cwd string, created time.Time, cmd *exec.Cmd, ptmx *os.File, ringCap int, backend Backend) *Session {
+	return newSessionFrom(id, agent, name, cwd, created, cmd, ptmx, ptmx, ringCap, backend)
+}
+
+// newSessionFrom is newSession with the pump reading out instead of ptmx.
+func newSessionFrom(id, agent, name, cwd string, created time.Time, cmd *exec.Cmd, ptmx *os.File, out io.Reader, ringCap int, backend Backend) *Session {
 	s := &Session{
 		ID: id, Agent: agent, Cwd: cwd, Created: created,
-		cmd: cmd, ptmx: ptmx,
+		cmd: cmd, ptmx: ptmx, out: out,
 		rb:         newRing(ringCap),
 		done:       make(chan struct{}),
 		removed:    make(chan struct{}),
@@ -1332,7 +1341,7 @@ func (s *Session) pump() {
 	}()
 	buf := make([]byte, 4096)
 	for {
-		n, err := s.ptmx.Read(buf)
+		n, err := s.out.Read(buf)
 		if n > 0 {
 			chunk := buf[:n]
 			if s.trim != nil {
@@ -3494,7 +3503,7 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer) (*Session, erro
 		env = withGitCeiling(env, gitCeiling)
 	}
 	stop := st.mark("start")
-	cmd, ptmx, err := m.startProcess(id, spec, argv, env)
+	cmd, ptmx, out, err := m.startProcess(id, spec, argv, env)
 	stop()
 	if err != nil {
 		m.releaseBoxNamed(boxName) // never leak a box for a session that failed to start
@@ -3558,7 +3567,7 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer) (*Session, erro
 		}
 		return false
 	})
-	sess := newSession(id, spec.Agent, name, spec.Cwd, created, cmd, ptmx, m.ringCap, m.backend)
+	sess := newSessionFrom(id, spec.Agent, name, spec.Cwd, created, cmd, ptmx, out, m.ringCap, m.backend)
 	sess.Runtime = runtime
 	sess.Box = boxName
 	sess.Bin = bin
@@ -4073,34 +4082,36 @@ func (m *Manager) brokerReleaseBox(s *Session) {
 	}
 }
 
-// startProcess creates the OS process + PTY for a session. With a backend the
-// agent runs under abduco (survives restart) and the daemon holds an `abduco -a`
-// attach PTY; without one the daemon owns the agent PTY directly (ephemeral).
-func (m *Manager) startProcess(id string, spec launcher.SpawnSpec, argv, env []string) (*exec.Cmd, *os.File, error) {
+// startProcess creates the OS process + PTY for a session and returns where its
+// output is read from. With a backend the agent runs under abduco (survives
+// restart) and the daemon holds an `abduco -a` attach PTY, read directly; without
+// one the daemon owns the agent PTY (ephemeral), read from before the agent
+// starts so a fast exit cannot lose its output on macOS (startOnPTY, #415).
+func (m *Manager) startProcess(id string, spec launcher.SpawnSpec, argv, env []string) (*exec.Cmd, *os.File, io.Reader, error) {
 	if m.backend != nil {
 		if err := m.backend.Create(id, spec.Cwd, argv, env); err != nil {
 			// Create may fail after abduco created the session (e.g. an agent that
 			// exits within the readiness poll). Tear down so we never leak it.
 			_ = m.backend.Kill(id)
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 		cmd, ptmx, err := m.backend.Attach(id, 24, 80)
 		if err != nil {
 			_ = m.backend.Kill(id) // tear down a session the user never saw start
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
-		return cmd, ptmx, nil
+		return cmd, ptmx, ptmx, nil
 	}
 	cmd := exec.Command(argv[0], argv[1:]...)
 	if spec.Cwd != "" {
 		cmd.Dir = spec.Cwd
 	}
 	cmd.Env = env
-	ptmx, err := pty.StartWithSize(cmd, &pty.Winsize{Rows: 24, Cols: 80})
+	ptmx, out, err := startOnPTY(cmd, &pty.Winsize{Rows: 24, Cols: 80})
 	if err != nil {
-		return nil, nil, fmt.Errorf("session: start pty: %w", err)
+		return nil, nil, nil, fmt.Errorf("session: start pty: %w", err)
 	}
-	return cmd, ptmx, nil
+	return cmd, ptmx, out, nil
 }
 
 // watchRetention retains an exited session (so the user can read why it died)
