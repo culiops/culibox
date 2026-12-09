@@ -249,13 +249,17 @@ const (
 // delete row, read from its detail "<tip> box/<name> <clone_of>" (the repo path
 // stays off the page; a name cut by the detail's length bound has no repo after
 // it, so it is not read); "Deleting box/* branches of <profile> failed: nothing
-// deleted" for the failed row. nil when the row is not in that shape, so the
+// deleted" for the failed row, or "failed: check the repo" when its detail
+// says "not confirmed" (the delete may have run in part). nil when the row is not in that shape, so the
 // caller falls back to the plain line.
 func cloneDeleteParts(r rawRow) []Part {
 	if r.c == "" {
 		return nil
 	}
 	if r.a == cloneDeleteFailedAction {
+		if strings.HasPrefix(r.e, "not confirmed") { // the delete may have run in part
+			return []Part{txt("Deleting box/* branches of "), ident(r.c), txt(" failed: check the repo")}
+		}
 		return []Part{txt("Deleting box/* branches of "), ident(r.c), txt(" failed: nothing deleted")}
 	}
 	tip, rest, ok := strings.Cut(r.e, " ")

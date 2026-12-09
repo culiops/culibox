@@ -295,7 +295,11 @@ func TestCameHomeDeleteRoute(t *testing.T) {
 		{"unknown field", "POST", `{"branches":[{"branch":"x","tip":"` + tip + `","force":true}]}`, origin, credCookie, nil, 400},
 		{"unknown top field", "POST", `{"branches":[{"branch":"x","tip":"` + tip + `"}],"all":true}`, origin, credCookie, nil, 400},
 		{"trailing data", "POST", one + one, origin, credCookie, nil, 400},
-		{"too large", "POST", `{"branches":[],"x":"` + strings.Repeat("a", 129<<10) + `"}`, origin, credCookie, nil, 400},
+		{"too large", "POST", `{"branches":` + strings.Repeat(" ", 300<<10) + `[{"branch":"x","tip":"` + tip + `"}]}`, origin, credCookie, nil, 400},
+		{"big but under the limit", "POST", `{"branches":` + strings.Repeat(" ", 200<<10) + `[{"branch":"x","tip":"` + tip + `"}]}`, origin, credCookie, nil, 200},
+		{"duplicate with another tip", "POST", `{"branches":[{"branch":"x","tip":"` + tip + `"},{"branch":"x","tip":"` + strings.Repeat("b", 40) + `"}]}`, origin, credCookie, nil, 400},
+		{"duplicate with the same tip", "POST", `{"branches":[{"branch":"x","tip":"` + tip + `"},{"branch":"x","tip":"` + tip + `"}]}`, origin, credCookie, nil, 200},
+		{"unreadable records", "POST", one, origin, credCookie, &CameHomeUnavailable{Reason: "could not read this project's review records; nothing was deleted"}, 503},
 		{"ok", "POST", one, origin, credCookie, nil, 200},
 		{"ok 500", "POST", many(500), origin, credCookie, nil, 200},
 		{"ok sha-256", "POST", `{"branches":[{"branch":"x","tip":"` + strings.Repeat("b", 64) + `"}]}`, origin, credCookie, nil, 200},
@@ -329,6 +333,12 @@ func TestCameHomeDeleteRoute(t *testing.T) {
 			if len(f.deleted) != 1 || f.deleted[0] != (CameHomeDelete{Branch: "x", Tip: tip}) || f.delActor != "web" {
 				t.Fatalf("service saw %+v actor %q", f.deleted, f.delActor)
 			}
+		}
+		if c.name == "duplicate with the same tip" && len(f.deleted) != 1 {
+			t.Fatalf("service saw %d entries for one name", len(f.deleted))
+		}
+		if c.name == "unreadable records" && !strings.Contains(w.Body.String(), "review records") {
+			t.Fatalf("body %s", w.Body)
 		}
 		if c.name == "ok 500" && len(f.deleted) != 500 {
 			t.Fatalf("service saw %d", len(f.deleted))

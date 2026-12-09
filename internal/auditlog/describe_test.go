@@ -690,6 +690,7 @@ func TestDescribeCloneDeleteBoxBranch(t *testing.T) {
 		{"nested name", "clone_delete_box_branch", tip + " box/a/b.c_d /home/u/repo", "box/a/b.c_d deleted from proj · tip 0123456789ab"},
 		{"sha-256 tip", "clone_delete_box_branch", strings.Repeat("ab", 32) + " box/x /r", "box/x deleted from proj · tip abababababab"},
 		{"failed", "clone_delete_box_branch_failed", "nothing deleted: 3 branches: moved", "Deleting box/* branches of proj failed: nothing deleted"},
+		{"failed, not confirmed", "clone_delete_box_branch_failed", "not confirmed: 3 branches: failed: check the repo", "Deleting box/* branches of proj failed: check the repo"},
 		{"failed without detail", "clone_delete_box_branch_failed", "", "Deleting box/* branches of proj failed: nothing deleted"},
 		{"malformed: no tip", "clone_delete_box_branch", "box/x /home/u/repo", "clone proj clone delete box branch"},
 		{"malformed: short tip", "clone_delete_box_branch", "0123 box/x /home/u/repo", "clone proj clone delete box branch"},

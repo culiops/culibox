@@ -59,6 +59,9 @@ function cameHomeHostModel(hf) {
   return { text: "Runs on the host by itself: " + count, paths: paths.slice(0, CAME_HOME_HOST_PATHS), error: "" };
 }
 
+// CAME_HOME_WORKTREES_UNKNOWN: said instead of the kept sentence when the server could not read the worktrees.
+const CAME_HOME_WORKTREES_UNKNOWN = "CuliBox could not read your repo's worktrees, so nothing is offered for delete. Open the tab again.";
+
 // cameHomeCount0: a server count as a whole number, 0 when it is not a positive number.
 const cameHomeCount0 = (n) => (typeof n === "number" && n > 0 ? Math.floor(n) : 0);
 
@@ -86,7 +89,10 @@ function cameHomeOnBase(d, base) {
   if (merged.length) {
     let checkedOut = 0, flagged = 0;
     const deletable = [];
+    // With the worktree list unread every entry says checked_out, but that is not a fact the page may state.
+    const unknown = d.worktrees_unknown === true;
     for (const e of merged) {
+      if (unknown) continue;
       if (e.checked_out === true) checkedOut++;
       else if (cameHomeCount0(e.flagged) > 0) flagged++;
       else if (typeof e.tip === "string" && e.tip !== "") deletable.push({ branch: e.branch, tip: e.tip });
@@ -98,7 +104,8 @@ function cameHomeOnBase(d, base) {
       text: cameHomePlural(merged.length, " box/* branch is", " box/* branches are") + " merged into " + base + ".",
       count: deletable.length,
       deletable,
-      kept: parts.length ? parts.join(" and ") + ", so " + (checkedOut + flagged === 1 ? "it is" : "they are") + " kept." : "",
+      kept: unknown ? CAME_HOME_WORKTREES_UNKNOWN
+        : parts.length ? parts.join(" and ") + ", so " + (checkedOut + flagged === 1 ? "it is" : "they are") + " kept." : "",
       cut: d.on_base_cut === true ? CAME_HOME_MERGED_CUT : "",
     };
   }
@@ -431,7 +438,7 @@ async function cameHomeDelete(name, entries, btn) {
         body: JSON.stringify({ branches: list.map((e) => ({ branch: e.branch, tip: e.tip })) }),
       });
       const done = r && Array.isArray(r.deleted) ? r.deleted.length : 0;
-      showToast("Deleted " + cameHomePlural(done, " box/* branch", " box/* branches") + cameHomeKeptText(r && r.kept));
+      showToast((done > 0 ? "Deleted " + cameHomePlural(done, " box/* branch", " box/* branches") : "Nothing deleted") + cameHomeKeptText(r && r.kept));
     } catch (e) {
       showToast("Delete failed: " + (e && e.message ? e.message : "unknown error"), { error: true });
     }

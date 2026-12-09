@@ -627,3 +627,33 @@ test("an edited error shows as a line under the row, never as a count", async ()
   assert.deepStrictEqual(errs.map((e) => e.textContent), ["Could not tell which scripts were only edited."]);
   assert.ok(!/ 0 scripts/.test(host.textContent));
 });
+
+test("nothing deleted: the toast says so, not 'Deleted 0'", async () => {
+  const c = loadDel(() => ({ deleted: [], kept: [{ branch: "b", why: "moved" }, { branch: "x", why: "is checked out" }] }));
+  const host = mount(c, "p");
+  await c.cameHomeReload("p");
+  await buttons(host)[0].onclick();
+  assert.deepStrictEqual(c.g.toasts, [["Nothing deleted · 2 kept: box/b moved, box/x is checked out", ""]]);
+  const c2 = loadDel(() => ({ deleted: [], kept: [] }));
+  const host2 = mount(c2, "p");
+  await c2.cameHomeReload("p");
+  await buttons(host2)[0].onclick();
+  assert.deepStrictEqual(c2.g.toasts, [["Nothing deleted", ""]]);
+});
+
+test("worktrees_unknown: the page does not say 'checked out', says it could not read them, and offers no Delete", () => {
+  const d = { repo: "/r", base: "main", branches: [], worktrees_unknown: true, on_base: [OB("merged", "a", { checked_out: true }), OB("merged", "b", { checked_out: true })] };
+  const m = C.cameHomeModel(d).onBase.merged;
+  assert.strictEqual(m.kept, "CuliBox could not read your repo's worktrees, so nothing is offered for delete. Open the tab again.");
+  assert.strictEqual(m.count, 0);
+  assert.deepStrictEqual(m.deletable, []);
+  // even an entry the server forgot to mark is not offered while the worktrees are unknown
+  const d2 = Object.assign({}, d, { on_base: [OB("merged", "a")] });
+  assert.strictEqual(C.cameHomeModel(d2).onBase.merged.count, 0);
+  const c = load({ api: async () => d });
+  const host = mount(c, "p");
+  return c.cameHomeReload("p").then(() => {
+    assert.strictEqual(buttons(host).length, 0, "no Delete button");
+    assert.ok(!host.textContent.includes("checked out") && host.textContent.includes("could not read your repo"));
+  });
+});

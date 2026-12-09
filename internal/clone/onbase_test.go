@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -495,5 +496,90 @@ func TestOnBaseRepoDiffContextDoesNotMergeIds(t *testing.T) {
 	a, b := obIDs(t, x, "main..box/one"), obIDs(t, x, "main..box/two")
 	if len(a) != 1 || len(b) != 1 || a[0] == b[0] {
 		t.Fatalf("ids %v and %v: the repo's diff.context must not change what is compared", a, b)
+	}
+}
+
+// A repo's own log.showSignature=true with a gpg.program must not make the
+// verdict run that program: the commits' signatures are never what it judges.
+func TestOnBaseNeverRunsGpgProgram(t *testing.T) {
+	x := newMergeFx(t, "main")
+	x.box("x", map[string]string{"one.txt": "1\n"})
+	// Re-write the box commit with a gpgsig header.
+	raw := x.out("cat-file", "commit", "box/x")
+	head, msg, _ := strings.Cut(raw, "\n\n")
+	signed := head + "\ngpgsig -----BEGIN PGP SIGNATURE-----\n \n fake\n -----END PGP SIGNATURE-----\n\n" + msg + "\n"
+	f := filepath.Join(t.TempDir(), "commit.txt")
+	if err := os.WriteFile(f, []byte(signed), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	sha := x.out("hash-object", "-t", "commit", "-w", f)
+	x.out("update-ref", "refs/heads/box/x", sha)
+	x.commit("other", map[string]string{"o.txt": "o"})
+	x.out("cherry-pick", sha)
+
+	dir := t.TempDir()
+	marker := filepath.Join(dir, "ran")
+	prog := filepath.Join(dir, "gpg.sh")
+	if err := os.WriteFile(prog, []byte("#!/bin/sh\ntouch '"+marker+"'\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	fixtureGit(t, x.of, "config", "log.showSignature", "true")
+	fixtureGit(t, x.of, "config", "gpg.program", prog)
+	// Control: a plain `git log` of the repo does run the program.
+	x.out("log", "-1", "box/x")
+	if _, err := os.Stat(marker); err != nil {
+		t.Skipf("this git does not run gpg.program for log.showSignature (%v); nothing to defend", err)
+	}
+	if err := os.Remove(marker); err != nil {
+		t.Fatal(err)
+	}
+
+	obWant(t, newObRec(t), x, "x", OnBaseLimits{}, OnBaseSame)
+	if _, err := os.Stat(marker); err == nil {
+		t.Fatal("BranchOnBase ran the repo's gpg.program")
+	}
+}
+
+func TestHardenFlagsPinLogShowSignature(t *testing.T) {
+	if !strings.Contains(strings.Join(hardenFlags, " ")+" ", "-c log.showSignature=false ") {
+		t.Fatalf("hardenFlags lack -c log.showSignature=false: %v", hardenFlags)
+	}
+}
+
+// A submodule ignore setting (.gitmodules ignore=all, or diff.ignoreSubmodules)
+// hides a gitlink change from the log: the branch's new gitlink must still be
+// compared, so a branch that adds one is waiting, not "same changes".
+func TestOnBaseSubmoduleIgnoreDoesNotHideAGitlink(t *testing.T) {
+	for _, mode := range []string{"gitmodules", "config"} {
+		t.Run(mode, func(t *testing.T) {
+			x := newMergeFx(t, "main")
+			x.commit("text", map[string]string{"t.txt": "base\n"})
+			link := x.out("rev-parse", "HEAD") // any commit id works as a gitlink target
+			x.out("checkout", "-q", "-b", "side")
+			x.commit("text hunk", map[string]string{"t.txt": "base\nmore\n"})
+			x.out("update-index", "--add", "--cacheinfo", "160000,"+link+",sub")
+			x.out("commit", "-q", "-m", "gitlink")
+			x.out("reset", "-q", "--soft", "HEAD~2")
+			x.out("commit", "-q", "-m", "box: text hunk and a gitlink")
+			x.out("update-ref", "refs/heads/box/x", "HEAD")
+			x.out("checkout", "-q", "main")
+			x.out("branch", "-q", "-D", "side")
+			x.commit("main has the hunk", map[string]string{"t.txt": "base\nmore\n"})
+			switch mode {
+			case "gitmodules":
+				x.write(".gitmodules", "[submodule \"sub\"]\n\tpath = sub\n\turl = ./nowhere\n\tignore = all\n")
+			case "config":
+				fixtureGit(t, x.of, "config", "diff.ignoreSubmodules", "all")
+			}
+			obWant(t, newObRec(t), x, "x", OnBaseLimits{}, OnBaseWaiting)
+		})
+	}
+}
+
+func TestOnBaseLogArgsNeverShowSignatures(t *testing.T) {
+	for _, want := range []string{"--no-show-signature", "--ignore-submodules=none"} {
+		if !slices.Contains(logPatchArgs, want) {
+			t.Errorf("logPatchArgs lack %s: %v", want, logPatchArgs)
+		}
 	}
 }

@@ -66,6 +66,10 @@ type CameHomeView struct {
 	// base is not finished yet or gave up; they are listed as waiting.
 	Unchecked int `json:"unchecked,omitempty"`
 	TooLarge  int `json:"too_large,omitempty"`
+	// WorktreesUnknown says the repo's worktree list could not be read: every
+	// OnBase entry then reads as checked out (none is offered for delete), but
+	// the page must not say a worktree has them.
+	WorktreesUnknown bool `json:"worktrees_unknown,omitempty"`
 	// Skipped counts refs the list left out (a name git would not be given); it
 	// is not a total. Cut says the list stopped at its bound and is incomplete.
 	Skipped   int  `json:"skipped,omitempty"`
@@ -242,10 +246,11 @@ func (s *Server) handleCameHome(w http.ResponseWriter, r *http.Request, profile,
 }
 
 // The most one delete request may carry: the page lists at most this many merged
-// branches, and the body of that many stays far below cameHomeDeleteBody.
+// branches. The body bound holds 500 entries of the longest name ValidBranch
+// takes (200 bytes) and a 64-digit tip, about 150 KiB, with room to spare.
 const (
 	cameHomeDeleteMax  = 500
-	cameHomeDeleteBody = 128 << 10
+	cameHomeDeleteBody = 256 << 10
 )
 
 // cameHomeTip is a full commit id as git prints it: 40 (sha-1) or 64 (sha-256)
@@ -281,15 +286,27 @@ func (s *Server) handleCameHomeDelete(w http.ResponseWriter, r *http.Request, pr
 		writeErr(w, http.StatusBadRequest, fmt.Sprintf("send 1 to %d branches", cameHomeDeleteMax))
 		return
 	}
+	// A name asked twice with one tip is asked once; with two tips it is refused.
+	var want []CameHomeDelete
+	seen := map[string]string{}
 	for _, b := range req.Branches {
 		if clone.ValidBranch(b.Branch) != nil || !cameHomeTip(b.Tip) {
 			writeErr(w, http.StatusBadRequest, "a branch name or tip is not valid")
 			return
 		}
+		if tip, dup := seen[b.Branch]; dup {
+			if tip != b.Tip {
+				writeErr(w, http.StatusBadRequest, "a branch is listed twice with different tips")
+				return
+			}
+			continue
+		}
+		seen[b.Branch] = b.Tip
+		want = append(want, b)
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), cameHomeListTimeout)
 	defer cancel()
-	res, err := s.CameHome.DeleteBranches(ctx, profile, spawnActor(r), req.Branches)
+	res, err := s.CameHome.DeleteBranches(ctx, profile, spawnActor(r), want)
 	if cameHomeRefused(w, err) {
 		return
 	}

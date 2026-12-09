@@ -72,6 +72,7 @@ func newCameHome(h *cloneHooks, f *flaggedView) *cameHome {
 		returning:   map[string]bool{},
 		last:        map[string]*web.CameHomeLast{},
 	}
+	c.jobs.useGit(func() clone.Git { return h.env.Git })
 	c.review = newCloneReview(h, f, c.cloneOf)
 	return c
 }
@@ -180,6 +181,7 @@ func (c *cameHome) Branches(ctx context.Context, profile string) (web.CameHomeVi
 	}
 	sort.Slice(v.OnBase, func(i, j int) bool { return v.OnBase[i].Branch < v.OnBase[j].Branch })
 
+	v.WorktreesUnknown = worktreesErr != nil
 	for i, e := range v.OnBase {
 		v.OnBase[i].CheckedOut = worktreesErr != nil || checkedOut["refs/heads/box/"+e.Branch]
 		if r, ok := flags["box/"+e.Branch]; ok {
@@ -325,7 +327,8 @@ func (c *cameHome) DeleteBranches(ctx context.Context, profile, actor string, wa
 	if c.flagged != nil {
 		recs, err := c.flagged.Pending()
 		if err != nil {
-			return out, fmt.Errorf("the hand-back records could not be read: %s", clone.Sanitize(err.Error()))
+			log.Printf("came home: the hand-back records of %q could not be read; nothing was deleted: %v", cl.Of, err)
+			return out, &web.CameHomeUnavailable{Reason: "could not read this project's review records; nothing was deleted"}
 		}
 		for _, r := range recs {
 			if r.Kind == handback.KindClone && r.CloneOf == cl.Of {
@@ -358,19 +361,30 @@ func (c *cameHome) DeleteBranches(ctx context.Context, profile, actor string, wa
 	})
 	if err != nil {
 		if audited > 0 {
-			why := "failed"
-			if errors.Is(err, clone.ErrBranchesMoved) {
-				why = "moved"
+			// "nothing deleted" is said only where it is known: a failure that
+			// left a ref gone may have deleted some, so that row says to check.
+			detail := fmt.Sprintf("nothing deleted: %d branches: failed", audited)
+			switch {
+			case errors.Is(err, clone.ErrBranchesMoved):
+				detail = fmt.Sprintf("nothing deleted: %d branches: moved", audited)
+			case errors.Is(err, clone.ErrDeleteUnconfirmed):
+				detail = fmt.Sprintf("not confirmed: %d branches: failed: check the repo", audited)
 			}
-			if aerr := c.hooks.audit(broker.CredEvent{Action: "clone_delete_box_branch_failed", Kind: "clone", Name: profile, Actor: actor,
-				Detail: fmt.Sprintf("nothing deleted: %d branches: %s", audited, why)}); aerr != nil {
+			if aerr := c.hooks.audit(broker.CredEvent{Action: "clone_delete_box_branch_failed", Kind: "clone", Name: profile, Actor: actor, Detail: detail}); aerr != nil {
 				log.Printf("came home: the failed delete of %q could not be audited: %v", profile, aerr)
 			}
 		}
-		if errors.Is(err, clone.ErrBranchesMoved) {
-			return web.CameHomeDeleted{Deleted: []string{}, Kept: []web.CameHomeKept{}}, web.ErrCameHomeMoved
+		empty := web.CameHomeDeleted{Deleted: []string{}, Kept: []web.CameHomeKept{}}
+		switch {
+		case errors.Is(err, clone.ErrBranchesMoved):
+			return empty, web.ErrCameHomeMoved
+		case errors.Is(err, clone.ErrDeleteUnconfirmed):
+			log.Printf("came home: delete in %q not confirmed: %v", cl.Of, err)
+			return empty, &web.CameHomeUnavailable{Reason: clone.ErrDeleteUnconfirmed.Error()}
+		case errors.Is(err, clone.ErrBoxRefsLinked):
+			return empty, &web.CameHomeUnavailable{Reason: clone.ErrBoxRefsLinked.Error()}
 		}
-		return web.CameHomeDeleted{Deleted: []string{}, Kept: []web.CameHomeKept{}}, err
+		return empty, err
 	}
 	out.Deleted = append(out.Deleted, res.Deleted...)
 	for _, k := range res.Kept {

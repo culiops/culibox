@@ -559,6 +559,52 @@ func TestCameHomeWorktreeListFailsMarksAllCheckedOut(t *testing.T) {
 			t.Errorf("%+v not marked checked out after the worktree list failed", e)
 		}
 	}
+	// The page must not state "checked out" as a fact it did not read.
+	if !v.WorktreesUnknown {
+		t.Error("worktrees_unknown not set after the worktree list failed")
+	}
+}
+
+// With the list readable the flag stays off (and is absent on the wire).
+func TestCameHomeWorktreesKnownLeavesFlagOff(t *testing.T) {
+	b := newBranchesFix(t)
+	f := newCameHomeFix(t, b.repo)
+	f.c.hooks.env.Git = clone.ExecGit{Bin: mustGit(t)}
+	f.c.list = func(context.Context, clone.Git, string) (clone.BoxBranchList, error) {
+		return clone.BoxBranchList{Base: "main", BaseSha: strings.Repeat("9", 40), Merged: []clone.BoxBranch{{Name: "old", Tip: tipM}}}, nil
+	}
+	v, err := f.c.Branches(context.Background(), "cl")
+	if err != nil || v.WorktreesUnknown {
+		t.Fatalf("%v %+v", err, v)
+	}
+}
+
+// The on-base checks run on the git the hooks hold (a StreamGit), not on one
+// looked up per check.
+func TestOnBaseChecksUseTheHooksGit(t *testing.T) {
+	b := newBranchesFix(t)
+	f := newCameHomeFix(t, b.repo)
+	f.c = newCameHome(f.c.hooks, f.c.flagged)
+	lg := &argLog{ExecGit: clone.ExecGit{Bin: mustGit(t)}}
+	f.c.hooks.env.Git = lg
+	out := func(ref string) string {
+		o, err := exec.Command("git", "-C", b.repo, "rev-parse", ref).Output()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.TrimSpace(string(o))
+	}
+	if _, err := f.c.jobs.check(context.Background(), b.repo, out("main"), out("refs/heads/box/feat")); err != nil {
+		t.Fatal(err)
+	}
+	if len(lg.calls) == 0 {
+		t.Fatal("the on-base check did not run on the hooks' git")
+	}
+	// A git that cannot stream falls back to the host's own, kept for later checks.
+	f.c.hooks.env.Git = nopGit{}
+	if _, err := f.c.jobs.check(context.Background(), b.repo, out("main"), out("refs/heads/box/feat")); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // Real git: a merged branch a linked worktree has checked out says so; one with a
@@ -712,7 +758,8 @@ func TestCameHomeSlowVerdictKeepsWorktreesAndHostRunList(t *testing.T) {
 		}
 		return clone.OnBaseWaiting, errors.New("not decided")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	// The 2 s reserve is fixed, so the request needs real time on a loaded box.
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	v, err := f.c.Branches(ctx, "cl")
 	if err != nil || v.Error != "" {
@@ -1124,6 +1171,83 @@ func TestCameHomeEditedOnlyForWaitingRows(t *testing.T) {
 	}
 }
 
+func TestCameHomeDeleteFinishesAfterAuditWhenTheRequestIsCancelled(t *testing.T) {
+	d := newDeleteFix(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	d.c.hooks.audit = func(e broker.CredEvent) error { d.audits = append(d.audits, e); cancel(); return nil }
+	res, err := d.c.DeleteBranches(ctx, "cl", "web", d.ask(t, "m1", "m2"))
+	if err != nil || !slices.Equal(res.Deleted, []string{"m1", "m2"}) || d.has(t, "m1") || d.has(t, "m2") {
+		t.Fatalf("res=%+v err=%v", res, err)
+	}
+}
+
+// diesAfterTxn runs the transaction and then reports git failing.
+type diesAfterTxn struct{ clone.ExecGit }
+
+func (g diesAfterTxn) RunStdin(ctx context.Context, dir string, env []string, stdin io.Reader, args ...string) ([]byte, error) {
+	out, err := g.ExecGit.RunStdin(ctx, dir, env, stdin, args...)
+	if err == nil && slices.Contains(args, "update-ref") {
+		err = errors.New("git died")
+	}
+	return out, err
+}
+
+// A failure that may have deleted something does not claim "nothing deleted".
+func TestCameHomeDeleteUnconfirmedFailureIsNotNothingDeleted(t *testing.T) {
+	d := newDeleteFix(t)
+	d.c.hooks.env.Git = diesAfterTxn{clone.ExecGit{Bin: d.bin}}
+	_, err := d.c.DeleteBranches(context.Background(), "cl", "web", d.ask(t, "m1"))
+	var un *web.CameHomeUnavailable
+	if !errors.As(err, &un) || !strings.Contains(un.Reason, "check the repo") {
+		t.Fatalf("err = %v", err)
+	}
+	if n := len(d.audits); n != 2 {
+		t.Fatalf("audits = %+v", d.audits)
+	}
+	if f := d.audits[1]; f.Action != "clone_delete_box_branch_failed" || strings.Contains(f.Detail, "nothing deleted") || !strings.Contains(f.Detail, "check the repo") {
+		t.Fatalf("failed row = %+v", f)
+	}
+}
+
+// Records that cannot be read: a readable refusal, nothing deleted, no rows.
+func TestCameHomeDeleteUnreadableRecordsIsARefusal(t *testing.T) {
+	d := newDeleteFix(t)
+	dir := d.c.flagged.store.Dir
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, strings.Repeat("a", 32)+".json"), []byte("{not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.c.flagged.Pending(); err == nil {
+		t.Skip("the store reads this file; the fixture does not make an unreadable record")
+	}
+	_, err := d.c.DeleteBranches(context.Background(), "cl", "web", d.ask(t, "m1"))
+	var un *web.CameHomeUnavailable
+	if !errors.As(err, &un) || !strings.Contains(un.Reason, "nothing was deleted") || !d.has(t, "m1") || len(d.audits) != 0 {
+		t.Fatalf("err=%v audits=%+v", err, d.audits)
+	}
+}
+
+func TestCameHomeDeleteKeepsASymref(t *testing.T) {
+	d := newDeleteFix(t)
+	d.git(t, "branch", "feature")
+	d.git(t, "symbolic-ref", "refs/heads/box/alias", "refs/heads/feature")
+	res, err := d.c.DeleteBranches(context.Background(), "cl", "web",
+		[]web.CameHomeDelete{{Branch: "alias", Tip: d.git(t, "rev-parse", "feature")}, {Branch: "m1", Tip: d.tip(t, "m1")}})
+	if err != nil || !slices.Equal(res.Deleted, []string{"m1"}) || len(res.Kept) != 1 || res.Kept[0].Why != "not a plain branch" {
+		t.Fatalf("res=%+v err=%v", res, err)
+	}
+	if d.git(t, "rev-parse", "--verify", "refs/heads/feature") == "" || !d.has(t, "alias") {
+		t.Fatal("the symref or its target is gone")
+	}
+	for _, a := range d.audits {
+		if strings.Contains(a.Detail, "box/alias") {
+			t.Fatalf("a symref was audited as deleted: %+v", a)
+		}
+	}
+}
+
 // A request whose time runs out between two rows keeps the count of the row
 // already made and says so on the later ones.
 func TestCameHomeEditedMidLoopExpiry(t *testing.T) {
@@ -1148,5 +1272,33 @@ func TestCameHomeEditedMidLoopExpiry(t *testing.T) {
 	}
 	if e := rowOf(t, v, "feat").Edited; e == nil || e.Error != "not checked in time; open the tab again" || e.Count != 0 {
 		t.Errorf("later row edited = %+v, want the out-of-time sentence", e)
+	}
+}
+
+// A refs/heads/box that is a link makes a delete of box/<name> remove another
+// ref: the whole request is refused with a readable reason, no audit row is
+// written and nothing is deleted.
+func TestCameHomeDeleteRefusesALinkedBoxFolder(t *testing.T) {
+	d := newDeleteFix(t)
+	d.git(t, "branch", "feature")
+	d.git(t, "pack-refs", "--all")
+	ask := d.ask(t, "m1")
+	box := filepath.Join(d.repo, ".git", "refs", "heads", "box")
+	if err := os.RemoveAll(box); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(".", box); err != nil {
+		t.Fatal(err)
+	}
+	_, err := d.c.DeleteBranches(context.Background(), "cl", "web", ask)
+	var un *web.CameHomeUnavailable
+	if !errors.As(err, &un) || !strings.Contains(un.Reason, "link") {
+		t.Fatalf("err = %v; want a readable refusal", err)
+	}
+	if len(d.audits) != 0 {
+		t.Fatalf("audit rows written: %+v", d.audits)
+	}
+	if d.git(t, "rev-parse", "--verify", "refs/heads/feature") == "" || !d.has(t, "m1") {
+		t.Fatal("a ref was deleted")
 	}
 }
