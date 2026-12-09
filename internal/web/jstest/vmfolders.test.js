@@ -438,10 +438,8 @@ test("#428 model: a boxed session running there still reads as running sessions 
   assert.strictEqual(m.rows[0].noBox, true);
 });
 
-test("#428 Add card line", () => {
+test("#428 Add card line text", () => {
   assert.strictEqual(VMF_HELP_TWO_STEPS, "The box VM seeing a folder does not put it in a box: a project uses it as its workspace or a readable path.");
-  const src = fs.readFileSync(path.join(__dirname, "../static/vmfolders.js"), "utf8");
-  assert.ok(/VMF_HELP_TWO_STEPS/.test(src.slice(src.indexOf("function vmfBuildCard"))), "vmfBuildCard draws it");
 });
 
 function vmfPage(extra) {
@@ -485,4 +483,35 @@ test("#428 phone row: the same button and text", () => {
   assert.ok(walk(a, (x) => x.textContent === "In no box yet").length > 0);
   useBtns(a)[0].onclick();
   assert.deepStrictEqual(calls, ["/Users/me/code/new"]);
+});
+
+// Drives vmfBuildCard itself: the line is drawn inside the mode fieldset, on the page and on the phone.
+for (const phone of [false, true]) {
+  test("#428 Add card (" + (phone ? "phone" : "desktop") + ") draws the two-steps line under the mode cards", () => {
+    const { ctx } = vmfPage();
+    const slot = new Node("div", ctx.document);
+    ctx.document.getElementById = (id) => id === "vmf-card-slot" ? slot : id === "settings-modal" && !phone ? { classList: { contains: (c) => c === "as-page" } } : null;
+    ctx.document.querySelector = () => null;
+    const mk = ctx.document.createElement;
+    ctx.document.createElement = (t) => Object.assign(mk(t), { addEventListener() {} });
+    new vm.Script('vmfBuildCard("", "rw", "")').runInContext(ctx);
+    const fsets = walk(slot, (x) => x.tag === "fieldset" && /\bvmf-modes\b/.test(x.className));
+    assert.strictEqual(fsets.length, 1);
+    const ps = walk(fsets[0], (x) => x.tag === "p" && /\bvmf-twosteps\b/.test(x.className));
+    assert.strictEqual(ps.length, 1);
+    assert.strictEqual(ps[0].textContent, VMF_HELP_TWO_STEPS);
+    assert.ok(fsets[0].children.indexOf(ps[0]) > fsets[0].children.findIndex((c) => /\bvmf-optrow\b/.test(c.className)), "after the mode cards");
+  });
+}
+
+test("#428 a running-sessions row is not muted; In no box yet is; the button's name starts with its words", () => {
+  const { ctx } = vmfPage();
+  const m = new vm.Script("vmfModel").runInContext(ctx)({ state: "applied", rows: [row("/a", { uses: [], running: 2 }), row("/b", { uses: [] })] });
+  const rowEl = new vm.Script("vmfRowEl").runInContext(ctx);
+  const cellOf = (el) => walk(el, (x) => x.tag === "td")[2];
+  assert.doesNotMatch(cellOf(rowEl(m.rows[0], false)).className, /muted/);
+  assert.match(cellOf(rowEl(m.rows[1], false)).className, /muted/);
+  const b = useBtns(rowEl(m.rows[1], false))[0];
+  assert.strictEqual(b.getAttribute("aria-label"), "Use in a project: ~/b");
+  assert.ok(b.getAttribute("aria-label").startsWith(b.textContent.replace("…", "")));
 });

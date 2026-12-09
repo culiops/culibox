@@ -293,7 +293,7 @@ function vmfSeg(row, locked) {
 // "Use in a project…" on a row in no box (#428): the project picker is vmfUseInProject (profile page flow). A missing function is a no-op.
 function vmfUseBtn(row, cls) {
   const b = vmfBtn("Use in a project…", cls, () => { if (typeof vmfUseInProject === "function") vmfUseInProject(row.path); });
-  b.setAttribute("aria-label", "Use " + row.display + " in a project");
+  b.setAttribute("aria-label", "Use in a project: " + row.display); // starts with the visible words
   b.dataset.vmfUse = row.path;
   return b;
 }
@@ -310,7 +310,7 @@ function vmfRowEl(row, locked) {
   const mode = td(row.data || row.removed ? "muted" : "");
   if (row.seg) mode.appendChild(vmfSeg(row, locked));
   else mode.textContent = row.modeText;
-  const used = td(row.noBox ? "muted" : "");
+  const used = td(row.usedText === "In no box yet" ? "muted" : ""); // "2 running sessions" is a fact, not muted
   used.appendChild(vmfEl("div", "", row.usedText));
   if (row.noBox) used.appendChild(vmfUseBtn(row, "btn btn-ghost btn-sm vmf-use"));
   const act = td("num");
@@ -487,7 +487,7 @@ function vmfPhoneRow(r, locked) {
   if (r.chip) line.appendChild(vmfEl("span", "hint vmf-pchip", r.chip));
   li.append(line, vmfRich(vmfEl("div", "hint vmf-origin"), r.origin));
   const used = vmfEl("div", "vmf-pused");
-  used.append(vmfEl("span", "hint", r.usedLabel), vmfEl("span", r.noBox ? "hint" : "", r.usedText));
+  used.append(vmfEl("span", "hint", r.usedLabel), vmfEl("span", r.usedText === "In no box yet" ? "hint" : "", r.usedText));
   if (r.seg) li.append(used, vmfSeg(r, locked));
   else li.append(used, vmfEl("div", "hint", r.modeText));
   if (r.noBox) li.appendChild(vmfUseBtn(r, "btn"));
