@@ -273,6 +273,7 @@ func TestLoginSpawnRunsInAccountFolder(t *testing.T) {
 	l := newLoginLauncher(t)
 	fb := newFakeBackend()
 	m := NewManager(l, fb, 1<<16, time.Minute)
+	m.SetSpawnAudit(&fakeSpawnAudit{}) // a login writes its row first (#427)
 	path := filepath.Join(t.TempDir(), "sessions.json")
 	if err := m.SetSidecarPath(path); err != nil {
 		t.Fatal(err)
@@ -332,6 +333,7 @@ func TestLoginSpawnRefusesAnotherFolder(t *testing.T) {
 	l := newLoginLauncher(t)
 	fb := newFakeBackend()
 	m := NewManager(l, fb, 1<<16, time.Minute)
+	m.SetSpawnAudit(&fakeSpawnAudit{}) // a login writes its row first (#427)
 	if err := m.SetSidecarPath(filepath.Join(t.TempDir(), "sessions.json")); err != nil {
 		t.Fatal(err)
 	}
@@ -396,6 +398,7 @@ func TestRestartKeepsLoginMode(t *testing.T) {
 	l := newLoginLauncher(t)
 	l.argv = []string{"sh", "-c", "exit 0"}
 	m := NewManager(l, nil, 1<<16, time.Minute)
+	m.SetSpawnAudit(&fakeSpawnAudit{}) // a login writes its row first (#427)
 	if err := m.SetSidecarPath(filepath.Join(t.TempDir(), "sessions.json")); err != nil {
 		t.Fatal(err)
 	}
@@ -420,6 +423,7 @@ func TestReconcileRestoresLogin(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "sessions.json")
 	fb := newFakeBackend()
 	m := NewManager(l, fb, 1<<16, time.Minute)
+	m.SetSpawnAudit(&fakeSpawnAudit{}) // a login writes its row first (#427)
 	if err := m.SetSidecarPath(path); err != nil {
 		t.Fatal(err)
 	}

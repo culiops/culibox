@@ -23,31 +23,31 @@ import (
 )
 
 type mockSvc struct {
-	list            []session.Info
-	getOK           bool
-	killed          string
-	spawnInfo       session.Info
-	spawnErr        error
-	spawnedCwd      string
-	spawnedOptions  map[string]any
-	spawnedRuntime  string
-	spawnedAccount  string
-	spawnedLogin    bool
-	renamedID       string
-	renamedName     string
-	renameErr       error
-	usage           session.Usage
-	usageOK         bool
-	attr            session.Attribution
-	attrOK          bool
-	peek            session.Peek
-	peekOK          bool
-	setReplyableID  string
-	setReplyableV   bool
-	setReplyableErr error
-	sendMessageID   string
-	sendMessageV    string
-	sendMessageErr  error
+	list             []session.Info
+	getOK            bool
+	killed, killedBy string
+	spawnInfo        session.Info
+	spawnErr         error
+	spawnedCwd       string
+	spawnedOptions   map[string]any
+	spawnedRuntime   string
+	spawnedAccount   string
+	spawnedLogin     bool
+	renamedID        string
+	renamedName      string
+	renameErr        error
+	usage            session.Usage
+	usageOK          bool
+	attr             session.Attribution
+	attrOK           bool
+	peek             session.Peek
+	peekOK           bool
+	setReplyableID   string
+	setReplyableV    bool
+	setReplyableErr  error
+	sendMessageID    string
+	sendMessageV     string
+	sendMessageErr   error
 
 	spawnedPrompt    string
 	spawnedReplyable *bool
@@ -191,7 +191,7 @@ func TestAPI_SpawnAccountRefusalsAreShown(t *testing.T) {
 	}
 }
 
-func (m *mockSvc) Kill(id string) error { m.killed = id; return nil }
+func (m *mockSvc) Kill(id, actor string) error { m.killed, m.killedBy = id, actor; return nil }
 func (m *mockSvc) Get(id string) (session.Info, bool) {
 	return session.Info{ID: id, Name: m.renamedName, Agent: m.getAgent}, m.getOK
 }
@@ -1773,6 +1773,38 @@ func TestAPI_SpawnActorFromCredential(t *testing.T) {
 	}
 }
 
+// #427: the Host confirmation and login rows have their own sentences, the same 503.
+func TestWriteSpawnErrHostAckAndLoginAuditHaveOwnWords(t *testing.T) {
+	for _, want := range []error{session.ErrHostAckAudit, session.ErrHostLoginAudit} {
+		rec := httptest.NewRecorder()
+		writeSpawnErr(rec, nil, "p", "", fmt.Errorf("x: %w", want))
+		var body map[string]string
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+			t.Fatal(err)
+		}
+		if rec.Code != http.StatusServiceUnavailable || body["code"] != "audit_unavailable" || body["error"] != want.Error() ||
+			body["error"] == session.ErrSpawnAudit.Error() {
+			t.Fatalf("%v: got %d %v", want, rec.Code, body)
+		}
+	}
+}
+
+// #427: ending a session names who asked (the page's cookie is "web", an API token "bearer").
+func TestDeleteSessionPassesTheActor(t *testing.T) {
+	for _, tc := range []struct {
+		kind credKind
+		want string
+	}{{credCookie, "web"}, {credBearer, broker.CredBearer}} {
+		svc := &mockSvc{getOK: true}
+		req := httptest.NewRequest("DELETE", "/api/sessions/bash-1", nil)
+		rec := httptest.NewRecorder()
+		(&API{Sessions: svc}).handleSession(rec, req.WithContext(context.WithValue(req.Context(), credKindKey, tc.kind)))
+		if rec.Code != 204 || svc.killed != "bash-1" || svc.killedBy != tc.want {
+			t.Errorf("kind %v: code %d killed %q by %q, want by %q", tc.kind, rec.Code, svc.killed, svc.killedBy, tc.want)
+		}
+	}
+}
+
 func TestWriteSpawnErrAuditUnavailableIs503(t *testing.T) {
 	rec := httptest.NewRecorder()
 	writeSpawnErr(rec, nil, "p", "", fmt.Errorf("x: %w", session.ErrSpawnAudit))
@@ -1865,7 +1897,7 @@ func TestSessionsListMarksSeenForBrowserOnly(t *testing.T) {
 		kind credKind
 		want int
 	}{{credCookie, 1}, {credBearer, 0}, {credNone, 0}} {
-		svc := &mockSvc{list: []session.Info{{ID: "bash-1"}}}
+		svc := &mockSvc{getOK: true}
 		a := &API{Sessions: svc}
 		r := httptest.NewRequest("GET", "/api/sessions", nil)
 		r = r.WithContext(context.WithValue(r.Context(), credKindKey, c.kind))

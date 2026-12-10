@@ -26,6 +26,54 @@ func (a spawnAudit) RecordHostOwnLogin(r session.HostOwnLoginRecord) error {
 	})
 }
 
+// RecordHostAck writes host_bindings_ack: "<session id> · keeps: AWS,GitHub ·
+// drops: context paths". A list with nothing in it is left out. The session id
+// is escaped and bounded as in spawn_env, so a profile name never forges a
+// field; the lists are cut by RecordCred (200 bytes), the drops last because
+// an option label is free text.
+func (a spawnAudit) RecordHostAck(r session.HostAckRecord) error {
+	d := spawnEnvID(r.SessionID)
+	if len(r.Keeps) > 0 {
+		d += " · keeps: " + strings.Join(r.Keeps, ",")
+	}
+	if len(r.Drops) > 0 {
+		d += " · drops: " + strings.Join(r.Drops, ",")
+	}
+	return a.rec.RecordCred(broker.CredEvent{
+		Action: broker.CredHostBindingsAck, Kind: "session", Name: r.Profile, Actor: r.Actor, Detail: d,
+	})
+}
+
+// RecordHostLogin writes host_login: "<session id> · account <name>".
+func (a spawnAudit) RecordHostLogin(r session.HostLoginRecord) error {
+	return a.rec.RecordCred(broker.CredEvent{
+		Action: broker.CredHostLogin, Kind: "session", Name: r.Profile, Actor: r.Actor,
+		Detail: spawnEnvID(r.SessionID) + " · account " + r.Account,
+	})
+}
+
+// RecordSessionEndNotHome writes session_end_not_home: "<session id> · <N>
+// branches not home[, <M> files not committed]". A count cut at a floor is
+// written "M+".
+func (a spawnAudit) RecordSessionEndNotHome(r session.SessionEndRecord) error {
+	return a.rec.RecordCred(broker.CredEvent{
+		Action: broker.CredSessionEndNotHome, Kind: "session", Name: r.Profile, Actor: r.Actor,
+		Detail: sessionEndDetail(r),
+	})
+}
+
+func sessionEndDetail(r session.SessionEndRecord) string {
+	d := spawnEnvID(r.SessionID) + " · " + strconv.Itoa(r.Branches) + " branches not home"
+	if r.Uncommitted > 0 {
+		n := strconv.Itoa(r.Uncommitted)
+		if r.UncommittedCut {
+			n += "+"
+		}
+		d += ", " + n + " files not committed"
+	}
+	return d
+}
+
 func (a spawnAudit) RecordSpawnEnv(r session.SpawnEnvRecord) error {
 	return a.rec.RecordCred(broker.CredEvent{
 		Action: broker.CredSpawnEnv, Kind: "session", Name: r.Profile, Actor: r.Actor,

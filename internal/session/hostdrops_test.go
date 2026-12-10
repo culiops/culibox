@@ -170,6 +170,9 @@ func newDropsHarness(t *testing.T, l launcher.Builder) *dropsHarness {
 	m.SetEgress(h.eg)
 	m.SetEgressAll(true)
 	m.SetContextCheck(func(string) (*box.FileID, error) { return nil, nil })
+	// A Host start that confirms bindings or drops writes a row first (#427) and
+	// is refused without an auditor: the tests that look at the rows install their own.
+	m.SetSpawnAudit(&fakeSpawnAudit{})
 	return h
 }
 

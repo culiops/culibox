@@ -31,7 +31,7 @@ func (a ManagerService) Spawn(spec launcher.SpawnSpec) (session.Info, error) {
 	return sess.Info(), nil
 }
 
-func (a ManagerService) Kill(id string) error { return a.M.Kill(id) }
+func (a ManagerService) Kill(id, actor string) error { return a.M.KillAs(id, actor) }
 
 func (a ManagerService) Rename(id, name string) error { return a.M.Rename(id, name) }
 

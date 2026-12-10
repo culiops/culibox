@@ -35,7 +35,7 @@ type SessionService interface {
 	// of ended rows restored at start; see session.Manager.MarkSeen).
 	MarkSeen()
 	Spawn(launcher.SpawnSpec) (session.Info, error)
-	Kill(id string) error
+	Kill(id, actor string) error
 	Rename(id, name string) error
 	Get(id string) (session.Info, bool)
 	UsageFor(id string) (session.Usage, bool)
@@ -351,6 +351,12 @@ func classifySpawnErr(err error) (status int, msg, code string) {
 		// Nothing was started: the spawn_env row of a start that passes a secret could not be written (#414 D6).
 		// Before ErrSpawnAudit, which it wraps: its own words, the same status and code.
 		return http.StatusServiceUnavailable, session.ErrSpawnEnvAudit.Error(), "audit_unavailable"
+	case errors.Is(err, session.ErrHostAckAudit):
+		// Nothing was started: the row that records the Host start's confirmation could not be written (#427).
+		return http.StatusServiceUnavailable, session.ErrHostAckAudit.Error(), "audit_unavailable"
+	case errors.Is(err, session.ErrHostLoginAudit):
+		// Nothing was started: the row that records a login on this machine could not be written (#427).
+		return http.StatusServiceUnavailable, session.ErrHostLoginAudit.Error(), "audit_unavailable"
 	case errors.Is(err, session.ErrSpawnAudit):
 		// Nothing was started: the audit row of a Host session on this machine's login could not be written.
 		return http.StatusServiceUnavailable, session.ErrSpawnAudit.Error(), "audit_unavailable"
@@ -981,7 +987,7 @@ func (a *API) handleSession(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusNotFound, "no such session")
 			return
 		}
-		if err := a.Sessions.Kill(id); err != nil {
+		if err := a.Sessions.Kill(id, spawnActor(r)); err != nil {
 			if errors.Is(err, session.ErrNotFound) { // pruned between Get and Kill
 				writeErr(w, http.StatusNotFound, "no such session")
 				return

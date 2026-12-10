@@ -336,3 +336,77 @@ func (m *Manager) BringHome(id string, overwrite []string, actor string) error {
 	}()
 	return nil
 }
+
+// notHomeReader is the optional half of CloneHooks that answers a clone
+// profile's last return state (cmd/culibox's hooks implement it). Without it the
+// end-of-session row reads only the session's own return.
+type notHomeReader interface {
+	NotHome(config.Clone) *NotHomeState
+}
+
+// endNotHome is what a clone session leaves behind when it ends: branches not
+// home and files no commit has. It reads the session's last return when that
+// return ran, else the profile's state (the session never returned, or its
+// last return was skipped or failed and says nothing). Never waits for a return
+// that is running: s.ret is the last one finished. zero means nothing to say.
+func (m *Manager) endNotHome(s *Session) (branches, uncommitted int, cut bool) {
+	s.mu.Lock()
+	ret := s.ret.copy()
+	s.mu.Unlock()
+	if ret != nil && ret.Skipped == "" && ret.Error == "" {
+		return len(ret.NotHome), derefInt(ret.Uncommitted), ret.UncommittedCut
+	}
+	m.mu.Lock()
+	h := m.clone
+	m.mu.Unlock()
+	nr, ok := h.(notHomeReader)
+	if !ok {
+		return 0, 0, false
+	}
+	cr, ok := m.launcher.(CloneResolver)
+	if !ok {
+		return 0, 0, false
+	}
+	cl, err := cr.CloneFor(s.Agent)
+	if err != nil || cl == nil {
+		return 0, 0, false
+	}
+	st := nr.NotHome(*cl)
+	if st == nil {
+		return 0, 0, false
+	}
+	return len(st.Branches), derefInt(st.Uncommitted), st.UncommittedCut
+}
+
+func derefInt(p *int) int {
+	if p == nil {
+		return 0
+	}
+	return *p
+}
+
+// auditEndNotHome writes the session_end_not_home row (#427) for a clone
+// session being ended with work not home. Best-effort: an error is logged, and
+// no auditor means no row; the end goes on either way.
+func (m *Manager) auditEndNotHome(s *Session, actor string) {
+	if s.Runtime != config.RuntimeBox || s.CloneOf == "" {
+		return
+	}
+	branches, uncommitted, cut := m.endNotHome(s)
+	if branches == 0 && uncommitted == 0 {
+		return
+	}
+	m.mu.Lock()
+	a := m.spawnAudit
+	m.mu.Unlock()
+	if a == nil {
+		return
+	}
+	if actor == "" {
+		actor = "culibox"
+	}
+	if err := a.RecordSessionEndNotHome(SessionEndRecord{SessionID: s.ID, Profile: s.Agent, Actor: actor,
+		Branches: branches, Uncommitted: uncommitted, UncommittedCut: cut}); err != nil {
+		log.Printf("session %s: session_end_not_home audit: %v; ending it anyway", s.ID, err)
+	}
+}

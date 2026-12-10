@@ -2410,6 +2410,7 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer) (*Session, erro
 	// spawn that has not given it is refused with the list. Gate order: lock,
 	// the spawn's own box-only option, then the guardrail and drops.
 	var hostDropped, hostGuard []string
+	var ackKeeps, ackDrops []string // what the caller confirmed: audited (#427) once every refusal is behind us
 	if runtime != config.RuntimeBox {
 		if hr, ok := m.launcher.(HostBlockResolver); ok {
 			reason, err := hr.HostBlockFor(spec.Agent)
@@ -2445,6 +2446,10 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer) (*Session, erro
 				return nil, hostAckRefusal(spec.Agent, guard, drops)
 			}
 			hostDropped, hostGuard = drops, guard
+			ackDrops = slices.Clone(drops)
+			for _, g := range guard {
+				ackKeeps = append(ackKeeps, strings.TrimSuffix(g, " binding"))
+			}
 		}
 	}
 	// A launcher that lists drops decides here what the host run lacks, so the
@@ -3508,6 +3513,20 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer) (*Session, erro
 	if len(hostDropped) > 0 {
 		log.Printf("session %s: host run of profile %q without %s", id, spec.Agent, config.JoinKinds(hostDropped))
 	}
+	// #427: the answers that unlock a Host start are rows before the process
+	// exists, and a failed write refuses the start (the deferred cleanup releases
+	// the Host socket): the confirmation of what the run keeps and drops, and a
+	// login on this machine.
+	if len(ackKeeps) > 0 || len(ackDrops) > 0 {
+		if err := m.auditHostAck(HostAckRecord{SessionID: id, Profile: spec.Agent, Actor: ownActor, Keeps: ackKeeps, Drops: ackDrops}); err != nil {
+			return nil, err
+		}
+	}
+	if spec.Login && !acct.IsDefault && runtime != config.RuntimeBox {
+		if err := m.auditHostLogin(HostLoginRecord{SessionID: id, Profile: spec.Agent, Account: acct.Name, Actor: ownActor}); err != nil {
+			return nil, err
+		}
+	}
 	if len(own) > 0 {
 		log.Printf("session %s: host run of profile %q uses this machine's login for %s", id, spec.Agent, config.JoinKinds(own))
 		// The row is written before the process starts, and a failed write
@@ -4564,13 +4583,20 @@ func (m *Manager) DetachAll() int {
 // server (TERM→KILL inside the adapter) and we finalize DIRECTLY — never waiting
 // on `done`, so a `detached` session (which has no live reaper) cannot hang the
 // call. Without one, we signal the process group and wait as before.
-func (m *Manager) Kill(id string) error {
+func (m *Manager) Kill(id string) error { return m.KillAs(id, "culibox") }
+
+// KillAs is Kill for a caller that has a name: actor goes on the
+// session_end_not_home row (#427) when the session is a clone's and work is not
+// home. The row is best-effort and written before anything is touched; ending
+// never waits on it beyond the store's own busy timeout, and never fails on it.
+func (m *Manager) KillAs(id, actor string) error {
 	m.mu.Lock()
 	s, ok := m.sessions[id]
 	m.mu.Unlock()
 	if !ok {
 		return ErrNotFound
 	}
+	m.auditEndNotHome(s, actor)
 	// Signals do not cross `docker exec`: killing the host-side client leaves the
 	// agent running inside a box that other sessions keep alive. Reach the real
 	// process first, then tear down the host side.
