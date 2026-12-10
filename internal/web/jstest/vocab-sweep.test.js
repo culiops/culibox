@@ -183,7 +183,6 @@ const ALLOW = [
   ["reviewviewer.js", "profile=", WHY_API],
   ["spawnpanel.js", "/api/profiles/", WHY_API],
   ["spawnpreview.js", /^profile$/, WHY_FIELD + " (the New session folder's source tag)"],
-  ["steerrail.js", "<profile>", WHY_CMD],
   ["index.html", "login: source profile", "the base environment 'login' sources the user's shell profile (.profile), not a CuliBox profile"],
 ];
 

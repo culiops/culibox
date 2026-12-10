@@ -320,8 +320,8 @@ function guardRow(s) {
 // `warn` clauses want attention; `info` clauses are a status line. `unsent`,
 // `skipped` and `refreshed` are the same clauses as in `info`, kept apart so the
 // toast can pick the one that matters most.
-function cloneClauses(c, profile) {
-  const out = { warn: [], info: [], unsent: "", skipped: "", refreshed: "" };
+function cloneClauses(c) {
+  const out = { warn: [], info: [], unsent: "", unsentBranch: false, skipped: "", refreshed: "" };
   if (!c) return out;
   const b = c.base || "main";
   const br = c.branch;
@@ -332,7 +332,7 @@ function cloneClauses(c, profile) {
   if (c.rewritten && (stale.length || !c.refreshed)) {
     out.warn.push("Host " + b + " was rewritten since this clone last saw it. " +
       (stale.length ? "Branches " + stale.join(", ") + " still carry the old history" : "Branches may carry the old history") +
-      ": rebase them onto origin/" + b + ", or start the clone over before `clone fetch` (docs/CLONE-MODE.md, \"Starting a clone over\").");
+      ": rebase them onto origin/" + b + ", or start the clone over (docs/CLONE-MODE.md, \"Starting a clone over\").");
   } else if (c.rewritten) {
     out.info.push("host " + b + " was rewritten earlier; no branch here carries the old history");
   }
@@ -341,19 +341,18 @@ function cloneClauses(c, profile) {
     // mean the box is on older code.
     out.warn.push(c.refreshed ? "Clone refreshed, but " + c.error + "." : "Clone not refreshed: " + c.error + "; the box is on older code.");
   }
-  // No recreate action exists: the manual route is in docs/CLONE-MODE.md. The
-  // -allow-old-history flag widens what comes home, so the clause keeps "after
-  // you have checked it".
+  // No recreate action exists: the manual route is in docs/CLONE-MODE.md. Bringing a refused history home widens what comes home, so
+  // the clause keeps "after you have checked it". The button is on the project's Branches (#426), so no command is typed.
   if (c.unverified) {
-    out.warn.push("This clone's history is unverified (made before refresh tracking). To clear it: end its sessions, bring each branch home with `culibox clone fetch -allow-old-history " +
-      (profile || "<profile>") + " <branch>` after you have checked it, move the clone folder aside, then start a new session. CuliBox makes a fresh copy (docs/CLONE-MODE.md, \"Starting a clone over\").");
+    out.warn.push("This clone's history is unverified (made before refresh tracking). To clear it: end its sessions, bring each branch home from the project's Branches after you have checked it (Bring home anyway\u2026 where the host refuses its history), move the clone folder aside, then start a new session. CuliBox makes a fresh copy (docs/CLONE-MODE.md, \"Starting a clone over\").");
   }
   if (c.head_in_host === false && !c.rewritten) {
     if (!br) out.unsent = "detached HEAD: commits not sent to host";
     else {
       const n = Number(c.ahead) || 0;
       out.unsent = "branch " + br + ": " + (n > 0 ? n + " commit" + (n === 1 ? "" : "s") : "commits") +
-        " not sent to host (`culibox clone fetch " + (b === "main" ? "" : "-base " + b + " ") + profile + " " + br + "`)";
+        " not sent to host";
+      out.unsentBranch = true;
     }
     out.info.push(out.unsent);
   }
@@ -381,26 +380,29 @@ function cloneClauses(c, profile) {
   return out;
 }
 
-function cloneParts(c, profile) {
-  const o = cloneClauses(c, profile);
+function cloneParts(c) {
+  const o = cloneClauses(c);
   return { warn: o.warn, info: o.info };
 }
 
 // cloneLevel: the severity of a session's clone state, null when it has none.
 function cloneLevel(c) {
   if (!c) return null;
-  return cloneClauses(c, "").warn.length ? "warn" : "info";
+  return cloneClauses(c).warn.length ? "warn" : "info";
 }
 
 // CLONE_DOC: the citation cloneClauses prints and the page it is in the docs (kvRow draws the text as a link to it).
 const CLONE_DOC = { text: 'docs/CLONE-MODE.md, "Starting a clone over"', path: "docs/CLONE-MODE.md#starting-a-clone-over" };
 
+const BRING_HOME_LABEL = "Bring work home now";
+
 // cloneRow: the rail's "clone" row, one wrapping line. null without s.clone.
-// `s.agent` is the profile name used in the `clone fetch` hint.
+// A branch with commits not sent to host carries `bring` ({label}): kvRow draws the session's Bring work home now button under the words,
+// where the typed `clone fetch` command used to be (#426). A detached HEAD names no branch the button could bring, so it has none.
 function cloneRow(s) {
   const c = s && s.clone;
   if (!c) return null;
-  const p = cloneParts(c, s.agent);
+  const p = cloneParts(c);
   const v = [...p.warn, ...p.info].join(" \u00b7 ");
   return {
     k: "clone",
@@ -408,6 +410,7 @@ function cloneRow(s) {
     wrap: true,
     chip: p.warn.length ? "v warn" : undefined,
     title: "In the box, `git fetch origin` refreshes origin/" + (c.base || "main") + " at any time.",
+    ...(cloneClauses(c).unsentBranch ? { bring: { label: BRING_HOME_LABEL } } : {}),
     // The citation in the sentence is a link on the desktop (kvRow); the toast keeps it as plain text.
     ...(v.includes(CLONE_DOC.text) ? { doc: { ...CLONE_DOC } } : {}),
   };
@@ -419,7 +422,7 @@ function cloneRow(s) {
 function toastCloneSuffix(s) {
   const c = s && s.clone;
   if (!c) return "";
-  const o = cloneClauses(c, s.agent);
+  const o = cloneClauses(c);
   if (o.warn.length) return " \u00b7 " + o.warn[0];
   const first = o.unsent || o.skipped || o.refreshed;
   return first ? " \u00b7 clone: " + first : "";
@@ -670,7 +673,7 @@ function renderSteerFacts(s) {
     if (meta.tier.title) b.title = meta.tier.title;
     hrow.appendChild(b);
   }
-  head.replaceChildren(hrow, ...meta.rows.map((r) => (r.kind ? connRowEl(s, r) : kvRow(r.k, r.v, r.wrap, r.chip, r.title, r.doc, r.home, r.end))));
+  head.replaceChildren(hrow, ...meta.rows.map((r) => (r.kind ? connRowEl(s, r) : kvRow(r.k, r.v, r.wrap, r.chip, r.title, r.doc, r.home, r.end, r.bring ? () => bringHomeNow(s) : null))));
 
   // 2 — how full the window is. Drawn only when there is a number to draw.
   ctx.replaceChildren(railTitle("Context window"));
@@ -766,7 +769,7 @@ function connRowEl(s, r) {
 // link (the phone gets no docs links), so the sentence around it still reads.
 // home: {label, state, ctx}, a safetyHomeLink (safetyhome.js) that ends the row's value: the row's one way to the state's home (#424).
 // end: {box}, the dropped guard's End this box's sessions… button (#425), placed like home: a block under the value's words.
-function kvRow(k, v, wrap, chip, title, docs, home, end) {
+function kvRow(k, v, wrap, chip, title, docs, home, end, bring) {
   const row = document.createElement("div");
   row.className = wrap ? "kv wrap" : "kv";
   const a = document.createElement("span");
@@ -798,6 +801,18 @@ function kvRow(k, v, wrap, chip, title, docs, home, end) {
       btn.className += " btn-ghost kv-home"; // the same look and place as the safety-home link: inside the value, under its words
       b.appendChild(btn);
     }
+  }
+  if (typeof bring === "function") {
+    // Bring work home now (#426): the same place and look as the End this box button; the press is the page's, with the session in hand.
+    const btn = document.createElement("button");
+    btn.setAttribute("type", "button");
+    btn.className = "btn btn-sm btn-ghost kv-home";
+    btn.textContent = BRING_HOME_LABEL;
+    btn.onclick = (e) => {
+      if (e && typeof e.stopPropagation === "function") e.stopPropagation();
+      bring();
+    };
+    b.appendChild(btn);
   }
   return row;
 }

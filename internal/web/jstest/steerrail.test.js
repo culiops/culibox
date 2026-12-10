@@ -531,16 +531,23 @@ test("kvRow with a doc: the text before, a link with doc.text, the text after; e
   }
 });
 
-test("cloneRow: unsent work names the fetch command; detached has none", () => {
+test("cloneRow: unsent work says so in words, no typed command, and carries the Bring work home now button; detached has none (#426)", () => {
   const r = cloneRow({ agent: "ab", clone: { refreshed: true, head_in_host: false, branch: "feat", ahead: 2 } });
-  assert.ok(r.v.includes("branch feat: 2 commits not sent to host (`culibox clone fetch ab feat`)"));
+  assert.ok(r.v.includes("branch feat: 2 commits not sent to host"));
+  assert.ok(!/clone fetch|culibox|`/.test(r.v), r.v);
+  assert.deepStrictEqual(r.bring, { label: "Bring work home now" });
   const one = cloneRow({ agent: "ab", clone: { head_in_host: false, branch: "feat", ahead: 1 } });
   assert.ok(one.v.includes("1 commit not sent"));
   const zero = cloneRow({ agent: "ab", clone: { head_in_host: false, branch: "feat", ahead: 0 } });
-  assert.ok(zero.v.includes("branch feat: commits not sent to host (`culibox clone fetch ab feat`)"));
+  assert.ok(zero.v.includes("branch feat: commits not sent to host") && !zero.v.includes("`"));
+  assert.ok(zero.bring && one.bring);
   const d = cloneRow({ agent: "ab", clone: { head_in_host: false, branch: "" } });
   assert.ok(d.v.includes("detached HEAD: commits not sent to host"));
   assert.ok(!d.v.includes("clone fetch"));
+  assert.strictEqual(d.bring, undefined, "a detached HEAD is no branch the button can bring");
+  assert.strictEqual(cloneRow({ agent: "ab", clone: { refreshed: true, head_in_host: true, branch: "feat" } }).bring, undefined);
+  // A rewritten host base suppresses the unsent clause, and the button with it.
+  assert.strictEqual(cloneRow({ agent: "ab", clone: { rewritten: true, refreshed: false, head_in_host: false, branch: "feat", ahead: 1 } }).bring, undefined);
   // Unknown (absent) is not "unsent".
   assert.ok(!cloneRow({ agent: "ab", clone: { refreshed: true, branch: "feat" } }).v.includes("not sent"));
 });
@@ -548,10 +555,10 @@ test("cloneRow: unsent work names the fetch command; detached has none", () => {
 test("cloneRow: rewritten is a warning naming stale branches, or 'may carry'", () => {
   const r = cloneRow({ clone: { rewritten: true, refreshed: true, base: "main", stale_branches: ["a", "b"] } });
   assert.strictEqual(r.chip, "v warn");
-  assert.ok(r.v.startsWith("Host main was rewritten since this clone last saw it. Branches a, b still carry the old history: rebase them onto origin/main, or start the clone over before `clone fetch` (docs/CLONE-MODE.md, \"Starting a clone over\")."));
+  assert.ok(r.v.startsWith("Host main was rewritten since this clone last saw it. Branches a, b still carry the old history: rebase them onto origin/main, or start the clone over (docs/CLONE-MODE.md, \"Starting a clone over\")."));
   const m = cloneRow({ clone: { rewritten: true, refreshed: false, base: "main", stale_branches: [] } });
   assert.strictEqual(m.chip, "v warn");
-  assert.ok(m.v.includes("Branches may carry the old history: rebase them onto origin/main, or start the clone over before `clone fetch` (docs/CLONE-MODE.md, \"Starting a clone over\")."));
+  assert.ok(m.v.includes("Branches may carry the old history: rebase them onto origin/main, or start the clone over (docs/CLONE-MODE.md, \"Starting a clone over\")."));
   assert.strictEqual(cloneLevel({ rewritten: true, refreshed: false }), "warn");
 });
 
@@ -571,14 +578,11 @@ test("cloneRow: master base is used in every clause", () => {
   assert.ok(r.v.includes("feat is 2 behind master"));
   assert.ok(!r.v.includes("main"));
   assert.ok(r.title.includes("origin/master"));
-  // The fetch hint carries -base (flags before positionals) off the default branch only.
+  // No clause carries a typed command, whatever the base (#426).
   const u = cloneRow({ agent: "ab", clone: { base: "master", head_in_host: false, branch: "feat", ahead: 1 } });
-  assert.ok(u.v.includes("`culibox clone fetch -base master ab feat`"));
+  assert.ok(u.v.includes("branch feat: 1 commit not sent to host"));
+  assert.ok(!/clone fetch|-base|culibox/.test(u.v), u.v);
   assert.ok(!u.v.includes("main"));
-  const um = cloneRow({ agent: "ab", clone: { base: "main", head_in_host: false, branch: "feat", ahead: 1 } });
-  assert.ok(um.v.includes("`culibox clone fetch ab feat`"));
-  assert.ok(!um.v.includes("-base"));
-  assert.ok(!cloneRow({ agent: "ab", clone: { head_in_host: false, branch: "feat", ahead: 1 } }).v.includes("-base"));
   // A missing or garbled ff_count drops the "(+N)" instead of printing undefined.
   assert.strictEqual(cloneRow({ clone: { refreshed: true, base: "main", ff_from: "aaaaaaaaaa", ff_to: "bbbbbbbbbb" } }).v, "main updated aaaaaaa..bbbbbbb");
   assert.ok(!cloneRow({ clone: { refreshed: true, ff_from: "aaaaaaaaaa", ff_to: "bbbbbbbbbb", ff_count: "x" } }).v.includes("+"));
@@ -596,10 +600,8 @@ test("cloneRow: error and unverified are warnings", () => {
   const r = cloneRow({ clone: { error: "x", unverified: true } });
   assert.strictEqual(r.chip, "v warn");
   assert.ok(r.v.includes("Clone not refreshed: x; the box is on older code."));
-  assert.ok(r.v.includes("This clone's history is unverified (made before refresh tracking). To clear it: end its sessions, bring each branch home with `culibox clone fetch -allow-old-history <profile> <branch>` after you have checked it, move the clone folder aside, then start a new session. CuliBox makes a fresh copy (docs/CLONE-MODE.md, \"Starting a clone over\")."));
-  // With a profile, the command names it.
-  const p = cloneRow({ agent: "ab", clone: { unverified: true } });
-  assert.ok(p.v.includes("`culibox clone fetch -allow-old-history ab <branch>` after you have checked it"));
+  assert.ok(r.v.includes("This clone's history is unverified (made before refresh tracking). To clear it: end its sessions, bring each branch home from the project's Branches after you have checked it (Bring home anyway\u2026 where the host refuses its history), move the clone folder aside, then start a new session. CuliBox makes a fresh copy (docs/CLONE-MODE.md, \"Starting a clone over\")."));
+  assert.ok(!/clone fetch|allow-old-history|culibox/.test(cloneRow({ agent: "ab", clone: { unverified: true } }).v));
 });
 
 test("cloneParts: no clause says a bare 'recreate'; each dead end points at Starting a clone over", () => {
@@ -631,8 +633,8 @@ test("toastCloneSuffix: one warn clause, else one short info clause", () => {
   // The spawn toast still carries exactly one clause. The unverified one is long
   // for a toast; Task 13 row 11 looks at it.
   assert.strictEqual(toastCloneSuffix({ agent: "ab", clone: { unverified: true } }),
-    " \u00b7 This clone's history is unverified (made before refresh tracking). To clear it: end its sessions, bring each branch home with `culibox clone fetch -allow-old-history ab <branch>` after you have checked it, move the clone folder aside, then start a new session. CuliBox makes a fresh copy (docs/CLONE-MODE.md, \"Starting a clone over\").");
-  assert.strictEqual(toastCloneSuffix(s), " \u00b7 clone: branch f: 1 commit not sent to host (`culibox clone fetch ab f`)");
+    " \u00b7 This clone's history is unverified (made before refresh tracking). To clear it: end its sessions, bring each branch home from the project's Branches after you have checked it (Bring home anyway\u2026 where the host refuses its history), move the clone folder aside, then start a new session. CuliBox makes a fresh copy (docs/CLONE-MODE.md, \"Starting a clone over\").");
+  assert.strictEqual(toastCloneSuffix(s), " \u00b7 clone: branch f: 1 commit not sent to host");
   assert.strictEqual(toastCloneSuffix({ clone: { skipped: "in-use" } }), " \u00b7 clone: not refreshed: another session is using this clone");
   assert.strictEqual(toastCloneSuffix({ clone: { refreshed: true, base: "main" } }), " \u00b7 clone: up to date with host main");
   assert.strictEqual(toastCloneSuffix({ clone: {} }), "");
@@ -713,6 +715,40 @@ test("kvRow with an end control: a button after the value that hands the box nam
     if (keep === undefined) delete globalThis.document; else globalThis.document = keep;
     if (keepEnd === undefined) delete globalThis.endBoxSessions; else globalThis.endBoxSessions = keepEnd;
   }
+});
+
+test("kvRow with a bring control: a Bring work home now button inside the value, handing the press to the page; none without (#426)", () => {
+  const { Node, Text } = require("./fakedom.js");
+  const doc = {};
+  doc.createElement = (t) => new Node(t, doc);
+  doc.createTextNode = (t) => new Text(t);
+  const keep = globalThis.document;
+  globalThis.document = doc;
+  const calls = [];
+  try {
+    const row = cloneRow({ agent: "ab", clone: { head_in_host: false, branch: "<img src=x onerror=1>", ahead: 2 } });
+    const el = kvRow(row.k, row.v, row.wrap, row.chip, row.title, row.doc, row.home, row.end, () => calls.push("run"));
+    assert.strictEqual(el.children.length, 2, "key, value");
+    const val = el.children[1];
+    const b = val.children[val.children.length - 1];
+    assert.strictEqual(b.tag, "button");
+    assert.strictEqual(b.textContent, "Bring work home now");
+    const cls = b.className.split(/\s+/);
+    assert.ok(cls.includes("btn") && cls.includes("btn-ghost") && cls.includes("kv-home"), "the same look and place as the End this box button");
+    b.onclick({});
+    assert.deepStrictEqual(calls, ["run"]);
+    const all = (n, out = []) => { out.push(n); n.children.forEach((c) => all(c, out)); return out; };
+    assert.ok(!all(el).some((n) => n.tag === "img"));
+    assert.strictEqual(kvRow(row.k, row.v, row.wrap, row.chip, row.title, row.doc).children[1].children.length, 0, "no run function: no button");
+  } finally {
+    if (keep === undefined) delete globalThis.document; else globalThis.document = keep;
+  }
+});
+
+test("the rail hands a bring row's press to the session's bringHomeNow (#426)", () => {
+  const rail = require("node:fs").readFileSync(require("node:path").join(__dirname, "../static/steerrail.js"), "utf8");
+  assert.match(rail, /kvRow\(r\.k, r\.v, r\.wrap, r\.chip, r\.title, r\.doc, r\.home, r\.end, r\.bring \? \(\) => bringHomeNow\(s\) : null\)/);
+  assert.ok(!/clone fetch|allow-old-history/.test(rail.replace(/\/\/.*$/gm, "")), "no typed clone command in the rail's strings");
 });
 
 test("guardRow: the row sits in the rail's extra rows (#400)", () => {
