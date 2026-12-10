@@ -306,6 +306,21 @@ func wordsCredential(s string) (string, bool) {
 // credential ("userinfo (user:password@)"), never its value.
 func URLCredential(raw string) (string, bool) { return urlCredential(raw) }
 
+// URLCredentialShapes is URLCredential with the generic "random-looking path
+// segment" heuristic switchable. With randomPath false the path is still
+// checked for token prefixes (ghp_, glpat-, ...) but not for a long mixed
+// letter and digit run, which a normal repository or folder name can match.
+func URLCredentialShapes(raw string, randomPath bool) (string, bool) {
+	return urlCredentialShapes(raw, randomPath)
+}
+
+// SecretShaped reports a value (a percent-decoded path segment, query value or
+// fragment) shaped like an API token; generic adds the random-looking-segment
+// heuristic.
+func SecretShaped(s string, generic bool) bool {
+	return tokenShaped.MatchString(s) || (generic && randomSegment(s))
+}
+
 // ReachReason is the words for one reach refusal (leaveout.go), for a caller
 // that checks one url before any request: the same text a left-out server shows.
 // code is a ReachVerdict.Code; host is the name only, never the url.
@@ -342,7 +357,9 @@ func randomSegment(s string) bool {
 // (a token is often the bare username), a credential-named query or fragment
 // parameter, a token-shaped string anywhere, or a random-looking path segment.
 // A url that does not parse is refused: a check that can't see is not a pass.
-func urlCredential(raw string) (string, bool) {
+func urlCredential(raw string) (string, bool) { return urlCredentialShapes(raw, true) }
+
+func urlCredentialShapes(raw string, randomPath bool) (string, bool) {
 	raw = strings.TrimSpace(raw)
 	if tokenShaped.MatchString(raw) {
 		return "a value shaped like an API token", true
@@ -360,9 +377,11 @@ func urlCredential(raw string) (string, bool) {
 	if what, ok := paramCredential(u.Fragment); ok {
 		return what + " in its fragment", true
 	}
-	for _, seg := range strings.Split(u.EscapedPath(), "/") {
-		if randomSegment(seg) {
-			return "a random-looking path segment", true
+	if randomPath {
+		for _, seg := range strings.Split(u.EscapedPath(), "/") {
+			if randomSegment(seg) {
+				return "a random-looking path segment", true
+			}
 		}
 	}
 	return "", false

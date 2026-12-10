@@ -7,6 +7,7 @@ import (
 	"github.com/culiops/culibox/internal/bundle"
 	"github.com/culiops/culibox/internal/config"
 	"github.com/culiops/culibox/internal/egress"
+	"github.com/culiops/culibox/internal/hostmatch"
 )
 
 // maxAddressBytes caps the one address a user types.
@@ -58,10 +59,13 @@ func reachRefusal(code, host string, port int) *Refusal {
 	return &Refusal{Code: "reach", Text: bundle.ReachReason(code, host, port)}
 }
 
-var (
-	errNotValid = &Refusal{Code: "bad_address", Text: AddressNotValidText}
-	errSecret   = &Refusal{Code: "secret_in_address", Text: SecretInAddressText}
-)
+func errNotValid() *Refusal {
+	return &Refusal{Code: "bad_address", Text: AddressNotValidText}
+}
+
+func errSecret() *Refusal {
+	return &Refusal{Code: "secret_in_address", Text: SecretInAddressText}
+}
 
 // ParseAddress is the first check on an address, made before any request:
 // size, secrets, the #409 reach rule (https, port 443, a public name), and the
@@ -69,7 +73,7 @@ var (
 func ParseAddress(raw string) (Address, error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" || len(raw) > maxAddressBytes {
-		return Address{}, errNotValid
+		return Address{}, errNotValid()
 	}
 	for _, r := range raw {
 		if r <= ' ' || r == 0x7f {
@@ -81,19 +85,20 @@ func ParseAddress(raw string) (Address, error) {
 		return Address{}, reachRefusal(egress.MCPBadURL, "", 0)
 	}
 	// Secrets first: a refusal must not echo a part of the address, and this
-	// one names none. The percent-decoded form is checked too, so an encoded
-	// token shape is seen.
-	if _, ok := bundle.URLCredential(raw); ok {
-		return Address{}, errSecret
+	// one names none. On github.com and gitlab.com a path is a repository or
+	// folder name, so only token prefixes count there, not the generic
+	// random-looking-segment heuristic; every other host keeps every check.
+	name, _ := hostmatch.Normalize(u.Hostname())
+	generic := name != "github.com" && name != "gitlab.com"
+	if _, ok := bundle.URLCredentialShapes(raw, generic); ok {
+		return Address{}, errSecret()
 	}
-	if dec, derr := url.PathUnescape(raw); derr == nil && dec != raw {
-		// A NUL or other control character hidden in an escape is no address.
-		if strings.ContainsFunc(dec, func(r rune) bool { return r < ' ' || r == 0x7f }) {
-			return Address{}, errNotValid
-		}
-		if _, ok := bundle.URLCredential(dec); ok {
-			return Address{}, errSecret
-		}
+	secret, invalid := decodedSecret(u, generic)
+	if secret {
+		return Address{}, errSecret()
+	}
+	if invalid {
+		return Address{}, errNotValid()
 	}
 	// Empty bindings: only the lexical checks of #409 apply (bad url, http,
 	// local, port). Whether a host is allowed is not asked here.
@@ -123,16 +128,67 @@ func ParseAddress(raw string) (Address, error) {
 	if a.Browse {
 		rem, derr := url.PathUnescape(strings.Join(segs, "/"))
 		if derr != nil || badRemainder(rem) {
-			return Address{}, errNotValid
+			return Address{}, errNotValid()
 		}
 		a.Ref, a.Path, _ = strings.Cut(rem, "/")
+	}
+	// Trim ".git" from the last repository segment only, never from the host.
+	if n := len(repoSegs); n > 0 {
+		last := repoSegs[n-1]
+		if len(last) > 4 && strings.EqualFold(last[len(last)-4:], ".git") {
+			last = last[:len(last)-4]
+		}
+		repoSegs = append(append([]string(nil), repoSegs[:n-1]...), last)
 	}
 	a.Repo = "https://" + a.Host
 	if len(repoSegs) > 0 {
 		a.Repo += "/" + strings.Join(repoSegs, "/")
 	}
-	a.Repo = strings.TrimSuffix(a.Repo, ".git")
 	return a, nil
+}
+
+// decodedSecret looks for a token shape hidden behind percent-encoding, one
+// part at a time: each path segment, each query key and value, the fragment.
+// An escape that does not decode, or a control character hidden in one, makes
+// the address invalid; it is never a pass. A part that decodes into text that
+// would not parse as a url is not a secret for that reason. Secret wins over
+// invalid when both are found.
+func decodedSecret(u *url.URL, generic bool) (secret, invalid bool) {
+	ctl := func(s string) bool {
+		return strings.ContainsFunc(s, func(r rune) bool { return r < ' ' || r == 0x7f })
+	}
+	check := func(dec string, g bool) {
+		if ctl(dec) {
+			invalid = true
+		}
+		for _, part := range strings.Split(dec, "/") {
+			if bundle.SecretShaped(part, g) {
+				secret = true
+			}
+		}
+	}
+	for _, seg := range strings.Split(u.EscapedPath(), "/") {
+		dec, err := url.PathUnescape(seg)
+		if err != nil {
+			invalid = true
+			continue
+		}
+		check(dec, generic)
+	}
+	for _, pair := range strings.FieldsFunc(u.RawQuery, func(r rune) bool { return r == '&' || r == ';' }) {
+		k, v, _ := strings.Cut(pair, "=")
+		for _, part := range []string{k, v} {
+			dec, err := url.QueryUnescape(part)
+			if err != nil {
+				invalid = true
+				continue
+			}
+			check(dec, false)
+		}
+	}
+	// url.Parse already decoded the fragment (and refused a bad escape).
+	check(u.Fragment, false)
+	return secret, invalid
 }
 
 // addrSegments splits an escaped url path into segments, dropping empty ones (a
@@ -148,14 +204,15 @@ func addrSegments(p string) []string {
 }
 
 // badRemainder reports a decoded browse remainder (ref and folder) that could
-// point outside the skill folder or into git's own data: "..", a ".git"
-// component in any case, a backslash, a NUL.
+// point outside the skill folder or into git's own data: a backslash or NUL; an
+// empty component (so no absolute path, no "//"); a "." or ".." component; a
+// ".git" component in any case, also with trailing dots or spaces.
 func badRemainder(s string) bool {
-	if strings.ContainsAny(s, "\\\x00") || strings.Contains(s, "..") {
+	if strings.ContainsAny(s, "\\\x00") {
 		return true
 	}
 	for _, c := range strings.Split(s, "/") {
-		if strings.EqualFold(c, ".git") {
+		if c == "" || c == "." || c == ".." || strings.EqualFold(strings.TrimRight(c, " ."), ".git") {
 			return true
 		}
 	}

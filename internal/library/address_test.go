@@ -102,10 +102,7 @@ func TestParseAddressBadAddress(t *testing.T) {
 	// 2048 bytes exactly is allowed.
 	pad := 2048 - len("https://example.com/")
 	if _, err := ParseAddress("https://example.com/" + strings.Repeat("a", pad)); err != nil {
-		var rr *Refusal
-		if errors.As(err, &rr) && rr.Code == "bad_address" {
-			t.Errorf("2048 bytes refused: %v", err)
-		}
+		t.Errorf("2048 bytes refused: %v", err)
 	}
 }
 
@@ -229,6 +226,13 @@ func TestParseAddressPathEscapes(t *testing.T) {
 		"backslash":           "https://github.com/o/r/tree/main/a%5Cb",
 		"raw backslash":       "https://github.com/o/r/tree/main/a\\b",
 		"nul":                 "https://github.com/o/r/tree/main/a%00b",
+		"absolute":            "https://github.com/o/r/tree/main/%2Fetc",
+		"trailing encoded /":  "https://github.com/o/r/tree/main/a%2F",
+		"double encoded /":    "https://github.com/o/r/tree/main/a%2F%2Fb",
+		".git with space":     "https://github.com/o/r/tree/main/.git%20/x",
+		".git with dot":       "https://github.com/o/r/tree/main/.git./x",
+		".git with dots":      "https://github.com/o/r/tree/main/.git.../x",
+		"dot component":       "https://github.com/o/r/tree/main/a/./b",
 		"gitlab dot dot":      "https://gitlab.com/g/r/-/tree/main/%2e%2e/x",
 		"ref is dot dot":      "https://github.com/o/r/tree/../x",
 		"gitlab .git in path": "https://gitlab.com/g/r/-/tree/main/.git/hooks",
@@ -250,5 +254,150 @@ func TestParseAddressPathEscapes(t *testing.T) {
 		if _, err := ParseAddress(addr); err != nil {
 			t.Errorf("%s refused: %v", addr, err)
 		}
+	}
+}
+
+// ".." is refused as a component, not as a substring.
+func TestParseAddressDotDotIsAComponent(t *testing.T) {
+	a, err := ParseAddress("https://github.com/o/r/tree/main/skills/v1..2")
+	if err != nil || a.Path != "skills/v1..2" {
+		t.Errorf("v1..2: %+v, %v", a, err)
+	}
+	if _, err := ParseAddress("https://github.com/o/r/tree/main/skills/..x/a"); err != nil {
+		t.Errorf("..x refused: %v", err)
+	}
+	if _, err := ParseAddress("https://github.com/o/r/tree/main/skills/.."); err == nil {
+		t.Error("a .. component was accepted")
+	}
+}
+
+// ".git" is trimmed from the repository segment only; the host never changes.
+func TestParseAddressRepoKeepsHost(t *testing.T) {
+	cases := []struct{ addr, repo string }{
+		{"https://github.com.git", "https://github.com.git"},
+		{"https://github.com.git/", "https://github.com.git"},
+		{"https://example.com.git/o/r.GIT", "https://example.com.git/o/r"},
+		{"https://github.com/o/r.Git", "https://github.com/o/r"},
+		{"https://github.com/o/.git", "https://github.com/o/.git"},
+		{"https://git.example.com/o/r.git/", "https://git.example.com/o/r"},
+		{"https://gitlab.com/g/s/r.git/-/tree/main/a", "https://gitlab.com/g/s/r"},
+	}
+	for _, c := range cases {
+		a, err := ParseAddress(c.addr)
+		if err != nil {
+			t.Errorf("%s: %v", c.addr, err)
+			continue
+		}
+		if a.Repo != c.repo {
+			t.Errorf("%s: Repo = %q, want %q", c.addr, a.Repo, c.repo)
+		}
+		if !strings.HasPrefix(a.Repo, "https://"+a.Host) || strings.TrimPrefix(a.Repo, "https://"+a.Host) != "" && !strings.HasPrefix(strings.TrimPrefix(a.Repo, "https://"+a.Host), "/") {
+			t.Errorf("%s: Repo %q does not keep host %q", c.addr, a.Repo, a.Host)
+		}
+	}
+	// A name that ends in .git is a host name (a two-label name), kept whole.
+	for _, addr := range []string{"https://localhost.git", "https://1.2.3.4.git/", "https://github.com.git"} {
+		a, err := ParseAddress(addr)
+		if err != nil {
+			t.Errorf("%s: %v", addr, err)
+			continue
+		}
+		if !strings.HasSuffix(a.Host, ".git") || a.Repo != "https://"+a.Host {
+			t.Errorf("%s: Host %q Repo %q", addr, a.Host, a.Repo)
+		}
+	}
+}
+
+func parseErr(addr string) error { _, err := ParseAddress(addr); return err }
+
+// A token hidden behind percent-encoding is seen part by part; a part that does
+// not decode is refused, never a pass; text that merely fails to parse once
+// decoded is not a secret.
+func TestParseAddressDecodedParts(t *testing.T) {
+	tok := "ghp_" + strings.Repeat("a1", 18)
+	enc := "ghp%5F" + strings.Repeat("a1", 18)
+	secrets := map[string]string{
+		"bad escape then encoded token in query": "https://mcp.x.com/mcp?x=%zz&q=" + enc,
+		"encoded token in query value":           "https://mcp.x.com/mcp?q=" + enc,
+		"encoded token in fragment":              "https://mcp.x.com/mcp#" + enc,
+		"encoded token in path":                  "https://mcp.x.com/" + enc,
+		"encoded token after a bad percent":      "https://mcp.x.com/50%25-off/" + enc,
+		"encoded token on github":                "https://github.com/o/" + enc,
+		"plain token on github":                  "https://github.com/o/" + tok,
+		"plain token on gitlab, browse":          "https://gitlab.com/g/r/-/tree/main/" + tok,
+	}
+	for name, addr := range secrets {
+		t.Run(name, func(t *testing.T) {
+			r := refusal(t, parseErr(addr))
+			if r.Code != "secret_in_address" {
+				t.Errorf("code = %q, want secret_in_address", r.Code)
+			}
+		})
+	}
+	invalid := map[string]string{
+		"bad escape in query":    "https://mcp.x.com/mcp?x=%zz",
+		"bad escape in path":     "https://mcp.x.com/a%zz",
+		"bad escape in fragment": "https://mcp.x.com/mcp#a%zz",
+		"nul in query":           "https://mcp.x.com/mcp?x=%00",
+	}
+	for name, addr := range invalid {
+		t.Run(name, func(t *testing.T) {
+			err := parseErr(addr)
+			r := refusal(t, err)
+			if r.Code == "secret_in_address" {
+				t.Errorf("a part that does not decode was called a secret: %+v", r)
+			}
+		})
+	}
+	// Decoded text that no longer parses as a url is not a secret.
+	if _, err := ParseAddress("https://github.com/o/r/tree/main/50%25-off"); err != nil {
+		t.Errorf("50%%-off refused: %v", err)
+	}
+	r := refusal(t, parseErr("https://[fe80::1%25eth0]/"))
+	if r.Code != "reach" {
+		t.Errorf("zone literal: %+v", r)
+	}
+}
+
+// On github.com and gitlab.com a normal repository or folder name is not a
+// secret; every other host keeps the generic check.
+func TestParseAddressGitHostsKeepNormalNames(t *testing.T) {
+	for _, addr := range []string{
+		"https://github.com/SomeOrg/Claude-Skills-Collection2025",
+		"https://github.com/SomeOrg/Claude-Skills-Collection2025/tree/main/skills/My-Awesome-Skill-Pack-2024",
+		"https://gitlab.com/SomeOrg/Claude-Skills-Collection2025/-/tree/main/skills/My-Awesome-Skill-Pack-2024",
+	} {
+		if _, err := ParseAddress(addr); err != nil {
+			t.Errorf("%s refused: %v", addr, err)
+		}
+	}
+	for _, addr := range []string{
+		"https://git.example.com/SomeOrg/Claude-Skills-Collection2025/tree/main/skills/My-Awesome-Skill-Pack-2024",
+		"https://mcp.example.com/s/Ab3dEf7hIj9kLm2nOp4qRs6tUv",
+	} {
+		r := refusal(t, parseErr(addr))
+		if r.Code != "secret_in_address" {
+			t.Errorf("%s: code %q", addr, r.Code)
+		}
+	}
+	// Userinfo, query and fragment checks still apply on github.com.
+	for _, addr := range []string{"https://u@github.com/o/r", "https://github.com/o/r?token=a", "https://github.com/o/r#access_token=a"} {
+		if r := refusal(t, parseErr(addr)); r.Code != "secret_in_address" {
+			t.Errorf("%s: code %q", addr, r.Code)
+		}
+	}
+}
+
+// Each refusal is a fresh value: a caller may change it without touching the next.
+func TestParseAddressRefusalsAreFresh(t *testing.T) {
+	_, e1 := ParseAddress("https://u@github.com/o/r")
+	_, e2 := ParseAddress("https://u@github.com/o/r")
+	if e1 == e2 {
+		t.Error("the same *Refusal was returned twice")
+	}
+	_, n1 := ParseAddress(" ")
+	_, n2 := ParseAddress(" ")
+	if n1 == n2 {
+		t.Error("the same not-valid *Refusal was returned twice")
 	}
 }

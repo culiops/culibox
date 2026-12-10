@@ -179,3 +179,39 @@ func TestReachReasonMatchesLeaveOut(t *testing.T) {
 		}
 	}
 }
+
+// With the random-segment heuristic off, a normal long mixed name passes and a
+// token prefix, userinfo, query and fragment checks still refuse.
+func TestURLCredentialShapesWithoutRandomPath(t *testing.T) {
+	name := "https://github.com/SomeOrg/Claude-Skills-Collection2025/tree/main/My-Awesome-Skill-Pack-2024"
+	if _, ok := URLCredentialShapes(name, true); !ok {
+		t.Skip("the heuristic no longer flags this name")
+	}
+	if what, ok := URLCredentialShapes(name, false); ok {
+		t.Errorf("URLCredentialShapes(%q, false) = %q, true", name, what)
+	}
+	for _, u := range []string{
+		"https://github.com/o/ghp_abcdefghijklmnopqrstuvwxyz0123456789",
+		"https://u@github.com/o/r",
+		"https://github.com/o/r?token=zz",
+		"https://github.com/o/r#access_token=zz",
+	} {
+		if _, ok := URLCredentialShapes(u, false); !ok {
+			t.Errorf("URLCredentialShapes(%q, false) passed", u)
+		}
+	}
+}
+
+func TestSecretShaped(t *testing.T) {
+	tok := "ghp_abcdefghijklmnopqrstuvwxyz0123456789"
+	if !SecretShaped(tok, false) || !SecretShaped(tok, true) {
+		t.Error("a token prefix must count with or without the heuristic")
+	}
+	mixed := "Ab3dEf7hIj9kLm2nOp4qRs6tUv"
+	if SecretShaped(mixed, false) || !SecretShaped(mixed, true) {
+		t.Error("the random-looking shape counts only with generic")
+	}
+	if SecretShaped("my-skill", true) {
+		t.Error("a slug is not a secret")
+	}
+}
