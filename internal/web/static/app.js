@@ -5542,9 +5542,9 @@ let pfStoredRuntime = "";
 // row cannot speak for: replyable (replyableToSend) and imports_off
 // (importsOffToSend) are written back as stored when their row is not usable.
 let pfLoaded = null;
-// pfFormDirty: the editor (the phone's, and the desktop's old form) holds a change nobody saved. fillForm clears it; typing, ticking and a
-// segmented pick set it (below). pfPhoneAddFolder reads it before it would replace the form with another project.
-let pfFormDirty = false;
+// pfFormSnapshot: what readForm() gave for the form as fillForm last filled it (null when it could not be read). pfFormIsDirty compares the
+// form with it, so any change counts, whatever made it (typing, a pick, a row's ×, AWS Remove), not only the ones that fire an event.
+let pfFormSnapshot = null;
 // The work mode and copy directory the loaded profile was saved with, for the
 // "switching never deletes the copy" note (wmSwitchNote). Set by fillForm.
 let pfSavedMode = "folder";
@@ -5623,7 +5623,18 @@ function fillForm(p) {
   syncPfReplyable();
   syncEditorActions();
   refreshPfImports();
-  pfFormDirty = false; // last: the form shows what it was given
+  pfFormSnapshot = pfFormSig(); // last: the form shows what it was given
+}
+// pfFormSig: the form as readForm reads it, as text; null when it cannot be read (an incomplete form).
+function pfFormSig() {
+  try { return JSON.stringify(readForm()); } catch (e) { return null; }
+}
+// pfFormIsDirty: the editor holds something nobody saved. An unsaved new or duplicated project (no saved name) always does; a saved project
+// does when the form no longer reads as it did when it was filled, or cannot be read at all.
+function pfFormIsDirty() {
+  if (selectedProfile === "") return true;
+  const now = pfFormSig();
+  return now === null || now !== pfFormSnapshot;
 }
 // syncEditorActions is the single place that decides what the editor may do,
 // so a dimmed button and the reason it is dimmed can never disagree. .off is
@@ -6286,7 +6297,7 @@ async function pfPhoneAddFolder(name, path) {
   if (editing && selectedProfile === name) {
     if (typeof openSettings === "function") openSettings("manage"); // the editor may be behind another Settings tab
   } else {
-    if (editing && pfFormDirty) return "refused";
+    if (editing && pfFormIsDirty()) return "refused";
     if (!(await editProfile(name))) return "unavailable";
   }
   const box = $("pf-context");
@@ -6384,15 +6395,6 @@ function renderProfileList() {
 }
 $("pf-save").addEventListener("click", saveProfile);
 $("pf-context").addEventListener("input", () => pfContextVMSync(true));
-{
-  const ped = document.querySelector("#settings-modal .ped");
-  const mark = () => { pfFormDirty = true; };
-  if (ped) {
-    ped.addEventListener("input", mark);
-    ped.addEventListener("change", mark);
-    ped.addEventListener("click", (e) => { if (e.target && typeof e.target.closest === "function" && e.target.closest(".seg")) mark(); });
-  }
-}
 // newProfile() also runs once at boot (below) to seed the editor pane with a
 // blank form before any profile is loaded — that call must NOT drill into the
 // mobile editor view, so the class is added here, at the actual button press,

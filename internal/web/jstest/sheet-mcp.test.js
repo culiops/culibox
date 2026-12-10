@@ -262,7 +262,7 @@ function ctxEditor(over) {
     Promise, console, Event: class { constructor(type, o) { this.type = type; Object.assign(this, o); } },
     $: (id) => (id === "pf-context" ? ta : id === "settings-modal" ? { classList: { contains: (c) => c === "editing" && box.editing === true } } : null),
     // The editor on the phone: which project it shows (selectedProfile, with the modal's .editing) and whether it holds unsaved edits.
-    selectedProfile: "", pfFormDirty: false, editing: false,
+    selectedProfile: "", pfFormDirty: false, editing: false, pfFormIsDirty: () => box.pfFormDirty === true, // the real one is run in phone-editor-dirty.test.js
     editProfile: async (n) => { calls.edit.push(n); if (box.fill !== undefined) ta.value = box.fill; return box.loaded !== false; },
     openSettings: (t) => { calls.open.push(t); },
     api: async () => { calls.put++; },
