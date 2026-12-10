@@ -711,6 +711,33 @@ test("an MCP name refusal reopens step 2 with the typed name and the server's wo
   assert.deepStrictEqual(L.calls.filter((c) => c[0] === "/api/library/add").map((c) => c[2].name), ["grafana", "kb-docs"]);
 });
 
+test("R15: an MCP name the server calls bad_name reopens step 2 with the typed name and the server's words, like name_taken and name_reserved", async () => {
+  for (const code of ["name_taken", "name_reserved", "bad_name"]) {
+    let n = 0;
+    const L = libApi();
+    const inner = L.api;
+    const words = code + " words from the server.";
+    const api = async (path, o) => {
+      if (path === "/api/library/check") return CHECK_MCP;
+      if (path === "/api/library/add" && ++n === 1) { L.calls.push([path, "POST", JSON.parse(o.body)]); throw refusal(words, code, 409); }
+      return inner(path, o);
+    };
+    const p = page({ api });
+    const flow = p.lex("libpAddStart")();
+    answer(await asks(p, 1), "confirm", "https://mcp.example-kb.com/mcp");
+    answer(await asks(p, 2), "confirm", "Bad Name");
+    const again = await asks(p, 3);
+    assert.strictEqual(again.opts.title, "Add example-kb to the library?", code);
+    assert.strictEqual(again.opts.value, "Bad Name", code + ": the refused name stays in the field");
+    const err = again.opts.extra.find((x) => classes(x).includes("lib-help"));
+    assert.strictEqual(err.className, "lib-help err", code);
+    assert.strictEqual(err.textContent, words, code);
+    answer(again, "confirm", "kb-docs");
+    await flow;
+    assert.deepStrictEqual(L.calls.filter((c) => c[0] === "/api/library/add").map((c) => c[2].name), ["Bad Name", "kb-docs"], code);
+  }
+});
+
 test("an expired check sends the user back to step 1 with the server's words and the address", async () => {
   const L = libApi({ "POST /api/library/check": CHECK_SKILL, "POST /api/library/add": refusal("This check has expired. Check the address again.", "check_expired", 410) });
   const p = page({ api: L.api });

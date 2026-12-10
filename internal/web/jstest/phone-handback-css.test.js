@@ -226,6 +226,8 @@ test("every rule that restyles a kit button as an inline link is heavier than th
     [kit, "#sessions .drow .hl-cap .btn.hl-end-box"], // #425: the dropped guard's End this box's sessions… button (kit.css loads after app.css)
     [desk, "#vmfolders .vmf-tbl .btn.vmf-use"], // #428: "Use in a project…" in the VM folders table
     [app, ".vmrp-lines .btn.vm-share-link"], // #428: the link under a readable path the box VM cannot see
+    [desk, "#page-host > #settings-modal.as-page #pfv .lib-need .pfv-link"], // Library 1a: the fix link under a ticked MCP entry (the .pfv-link look at 12px)
+    [desk, "#ask-modal .lib-kvs .link"], // Library 1a: View in step 2 of the add dialog (the kit's .link, restyled to the row's font)
   ];
   for (const [css, sel] of places) {
     assert.ok(ruleBodies(css, sel).length > 0, sel + " has a rule");

@@ -420,7 +420,7 @@ async function libpSkillStep(res) {
   }
 }
 
-// libpMcpStep: step 2 for an MCP server: the Name field takes the host's name; a name refusal asks again with the server's words.
+// libpMcpStep: step 2 for an MCP server: the Name field takes the host's name; a name refusal (taken, reserved or bad_name: R15) asks again with the server's words.
 async function libpMcpStep(res) {
   let name = libpStr(res.name);
   let note = "";
@@ -445,7 +445,7 @@ async function libpMcpStep(res) {
     try {
       await api("/api/library/add", libpPost({ check: res.check, name }));
     } catch (e) {
-      if (e.code === "name_taken" || e.code === "name_reserved") { note = e.message; continue; }
+      if (e.code === "name_taken" || e.code === "name_reserved" || e.code === "bad_name") { note = e.message; continue; }
       return { again: e.message };
     }
     return "added";
